@@ -36,14 +36,14 @@ sysroot = sys.argv[1] if len(sys.argv) > 1 else (
 DLLS = [
     ("KERNEL32", "kernel32"), ("USER32", "user32"), ("GDI32", "gdi32"),
     ("ADVAPI32", "advapi32"), ("COMDLG32", "comdlg32"), ("MSIMG32", "msimg32"),
-    ("OLE32", "ole32"), ("OLEAUT32", "oleaut32"),
+    ("OLE32", "ole32"), ("OLEAUT32", "oleaut32"), ("COMCTL32", "comctl32"), ("VERSION", "version"),
     # Not (yet) implemented: every import is a stub (the kernel's
     # WIN32_MODULES maps them to W32STUB), and W32KERN's LoadLibrary and
     # GetModuleHandle give them a handle whose GetProcAddress finds the
     # stubs (Rs2W32StubDll).
     ("OLEDLG", "oledlg"),
-    ("SHELL32", "shell32"), ("SHLWAPI", "shlwapi"), ("COMCTL32", "comctl32"),
-    ("VERSION", "version"), ("WINMM", "winmm"), ("MSACM32", "msacm32"),
+    ("SHELL32", "shell32"), ("SHLWAPI", "shlwapi"),
+    ("WINMM", "winmm"), ("MSACM32", "msacm32"),
     ("WSOCK32", "wsock32"), ("WS2_32", "ws2_32"), ("MPR", "mpr"),
     ("WINSPOOL", "winspool"), ("IMM32", "imm32"), ("URLMON", "urlmon"),
     ("WININET", "wininet"), ("UXTHEME", "uxtheme"), ("RPCRT4", "rpcrt4"),
@@ -54,9 +54,10 @@ DLLS = [
     ("HLINK", "hlink"), ("ODBC32", "odbc32"), ("MAPI32", "mapi32"),
     ("OPENGL32", "opengl32"), ("GLU32", "glu32"), ("DDRAW", "ddraw"),
     ("DSOUND", "dsound"), ("DINPUT", "dinput"),
+    ("OLEPRO32", "olepro32"), ("IMAGEHLP", "imagehlp"),
 ]
 
-IMPLEMENTED = {"KERNEL32", "USER32", "GDI32", "ADVAPI32", "COMDLG32", "MSIMG32", "OLE32", "OLEAUT32"}
+IMPLEMENTED = {"KERNEL32", "USER32", "GDI32", "ADVAPI32", "COMDLG32", "MSIMG32", "OLE32", "OLEAUT32", "COMCTL32", "VERSION"}
 
 # Failure values.
 E_NOTIMPL = 0x80004001
@@ -77,7 +78,7 @@ def exports(lib):
         if len(parts) != 3 or parts[1] != "T":
             continue
         sym = parts[2]
-        if not sym.startswith("_") or sym.startswith("__"):
+        if not sym.startswith("_"):
             continue
         sym = sym[1:]
         m = re.fullmatch(r"(\w+)@(\d+)", sym)

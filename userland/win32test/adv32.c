@@ -11,6 +11,7 @@
 #include <ole2.h>
 #include <oleauto.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static int failures, checks;
@@ -317,8 +318,24 @@ static void stubs(void)
     /* An OLE32 function W32OLE lacks: E_NOTIMPL. */
     hr = CoRegisterClassObject(&g, NULL, CLSCTX_INPROC_SERVER, REGCLS_MULTIPLEUSE, &dummy);
     checkv("CoRegisterClassObject: E_NOTIMPL", hr == E_NOTIMPL, hr);
-    /* DLLs rs2 has none of: VERSION, WS2_32. */
-    check("GetFileVersionInfoSizeA: 0", GetFileVersionInfoSizeA("C:\\OS2\\DLL\\W32KERN.DLL", &dummy) == 0);
+    /* VERSION: no version for a file that is not a PE file; COMCTL32
+     * (W32CCTL) says 5.81, as programs that check for 4.71 want. */
+    check("GetFileVersionInfoSizeA of an OS/2 DLL: 0", GetFileVersionInfoSizeA("C:\\OS2\\DLL\\W32KERN.DLL", &dummy) == 0);
+    {
+        DWORD n = GetFileVersionInfoSizeA("comctl32.dll", &dummy);
+        char *vb = n ? malloc(n) : NULL;
+        VS_FIXEDFILEINFO *fi = NULL;
+        char *s = NULL;
+        UINT len = 0;
+        check("GetFileVersionInfoSizeA(comctl32)", n > 0);
+        check("GetFileVersionInfoA(comctl32)", vb && GetFileVersionInfoA("comctl32.dll", 0, n, vb));
+        check("VerQueryValueA(\\): COMCTL32 5.81", vb && VerQueryValueA(vb, "\\", (void **)&fi, &len) && len == sizeof *fi
+            && fi->dwSignature == 0xfeef04bd && fi->dwFileVersionMS == MAKELONG(81, 5));
+        check("VerQueryValueA(FileVersion)", vb && VerQueryValueA(vb, "\\StringFileInfo\\040904B0\\FileVersion", (void **)&s, &len)
+            && strcmp(s, "5.81.4704.1100") == 0);
+        free(vb);
+    }
+    /* A DLL rs2 has none of: WS2_32. */
     r = WSAStartup(MAKEWORD(2, 2), &wsa);
     checkv("WSAStartup: WSASYSNOTREADY", r == WSASYSNOTREADY, r);
     /* A system DLL rs2 has only stubs for is loaded as on Windows (VCL's
@@ -331,6 +348,11 @@ static void stubs(void)
     check("LoadLibraryA(NOSUCH) fails", LoadLibraryA("NOSUCH.DLL") == NULL && GetLastError() == ERROR_MOD_NOT_FOUND);
     check("GetProcAddress of a missing function", GetProcAddress(GetModuleHandleA("KERNEL32"), "GetNumaHighestNodeNumber") == NULL);
     check("LoadLibraryA(ADVAPI32)", LoadLibraryA("ADVAPI32.DLL") != NULL);
+    /* COMCTL32 is W32CCTL; what it lacks is the stubs (Delphi's CommCtrl
+     * calls FlatSB_* found so without a check). */
+    h = LoadLibraryA("COMCTL32.DLL");
+    check("LoadLibraryA(COMCTL32)", h != NULL && GetProcAddress(h, "ImageList_Create") != NULL);
+    check("GetProcAddress(COMCTL32) of a stub", GetProcAddress(h, "FlatSB_GetScrollPos") != NULL);
 }
 
 int main(void)

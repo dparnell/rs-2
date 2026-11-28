@@ -1,0 +1,14 @@
+[package]
+name = "w32cctl-dll"
+description = "W32CCTL.DLL: COMCTL32 of rs2's Win32 layer: image lists and the common controls (docs/WIN32.md)"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+autolib = false
+
+[[bin]]
+name = "w32cctl"
+path = "src/lib.rs"
+
+[dependencies]
+os2 = { path = "../os2" }

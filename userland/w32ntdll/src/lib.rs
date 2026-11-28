@@ -461,16 +461,27 @@ fn dll_main(m: &Mod, reason: u32, reserved: u32) -> bool {
 }
 
 fn attach_new(reserved: u32) -> bool {
-    let new = refresh();
+    // Every module not attached yet: also those another call brought into
+    // the list (LoadLibrary asks Rs2W32BaseOfHmte first, which refreshes
+    // it), not only the ones this refresh finds.
+    refresh();
+    let new: Vec<Mod> = {
+        let _g = MODS.lock();
+        modules().iter().filter(|m| !m.attached).copied().collect()
+    };
     tls_alloc_thread();
     let mut ok = true;
     for m in &new {
+        // Marked first: a DllMain that loads a DLL comes back here.
+        {
+            let _g = MODS.lock();
+            match modules().iter_mut().find(|x| x.base == m.base) {
+                Some(x) if !x.attached => x.attached = true,
+                _ => continue,
+            }
+        }
         if !dll_main(m, DLL_PROCESS_ATTACH, reserved) {
             ok = false;
-        }
-        let _g = MODS.lock();
-        if let Some(x) = modules().iter_mut().find(|x| x.base == m.base) {
-            x.attached = true;
         }
     }
     ok

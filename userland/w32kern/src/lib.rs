@@ -44,6 +44,7 @@ mod res;
 mod sync;
 mod text;
 mod time;
+mod version;
 mod thunks;
 #[path = "../../w32ntdll/src/pe.rs"]
 mod pe;

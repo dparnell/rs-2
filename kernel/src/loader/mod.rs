@@ -948,14 +948,16 @@ pub const WIN32_MODULES: &[(&str, &str)] = &[
     ("ADVAPI32", "W32ADV"),
     ("OLE32", "W32OLE"),
     ("OLEAUT32", "W32OLE"),
+    ("COMCTL32", "W32CCTL"),
+    ("VERSION", "W32KERN"),
     // System DLLs rs2 has no DLL for yet: every import of them is one of
     // W32STUB's polite stubs (docs/WIN32.md, "Polite stubs"). The list is
     // tools/scripts/gen_w32_stubs.py's, less the DLLs above.
     ("OLEDLG", STUB_DLL),
+    ("OLEPRO32", STUB_DLL),
+    ("IMAGEHLP", STUB_DLL),
     ("SHELL32", STUB_DLL),
     ("SHLWAPI", STUB_DLL),
-    ("COMCTL32", STUB_DLL),
-    ("VERSION", STUB_DLL),
     ("WINMM", STUB_DLL),
     ("MSACM32", STUB_DLL),
     ("WSOCK32", STUB_DLL),

@@ -1177,6 +1177,13 @@ pub fn draw_text_bytes(hdc: u16, text: &[u8], rect: [i32; 4], fmt: u16) -> (i32,
             if fmt & DT_CALCRECT != 0 && fmt & DT_WORDBREAK == 0 {
                 lr.r = lr.l + 0x7fff;
             }
+            // DT_CALCRECT measures in whatever rectangle it is given, even
+            // one with no height (Delphi's MessageDlg sizes its buttons
+            // from Rect(0, 0, 0, 0)); PM's WinDrawText measures nothing in
+            // an empty one.
+            if fmt & DT_CALCRECT != 0 && lr.t - lr.b < lh {
+                lr.b = lr.t - lh;
+            }
             // The extent: for DT_CALCRECT and the opaque background.
             let mut ext = lr;
             let pm = crate::kern::to_pm(rest);

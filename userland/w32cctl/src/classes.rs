@@ -1,0 +1,94 @@
+//! The common controls' window classes. Each is registered once a
+//! process (CS_GLOBALCLASS, as Windows' are); a class whose control is
+//! not written yet gets `Rs2CctlPlainProc`: it paints its background and
+//! answers every control message with 0.
+
+use core::sync::atomic::{AtomicBool, Ordering};
+
+use crate::win::*;
+
+const CS_DBLCLKS: u32 = 0x8;
+const CS_HREDRAW: u32 = 0x2;
+const CS_VREDRAW: u32 = 0x1;
+const CS_GLOBALCLASS: u32 = 0x4000;
+const COLOR_WINDOW: u32 = 5;
+const COLOR_BTNFACE: u32 = 15;
+
+unsafe extern "C" {
+    fn __w32t_Rs2CctlPlainProc();
+    fn __w32t_Rs2CctlTabProc();
+    fn __w32t_Rs2CctlTreeProc();
+    fn __w32t_Rs2CctlStatusProc();
+}
+
+/// (class, background colour + 1, window bytes, procedure).
+fn classes() -> [(&'static str, u32, i32, u32); 16] {
+    let plain = __w32t_Rs2CctlPlainProc as usize as u32;
+    let tab = __w32t_Rs2CctlTabProc as usize as u32;
+    let tree = __w32t_Rs2CctlTreeProc as usize as u32;
+    let status = __w32t_Rs2CctlStatusProc as usize as u32;
+    [
+        ("SysTreeView32", COLOR_WINDOW + 1, 4, tree),
+        ("SysListView32", COLOR_WINDOW + 1, 4, plain),
+        ("SysHeader32", COLOR_BTNFACE + 1, 4, plain),
+        ("msctls_statusbar32", COLOR_BTNFACE + 1, 4, status),
+        ("ToolbarWindow32", COLOR_BTNFACE + 1, 4, plain),
+        ("ReBarWindow32", COLOR_BTNFACE + 1, 4, plain),
+        ("SysTabControl32", COLOR_BTNFACE + 1, 4, tab),
+        ("tooltips_class32", COLOR_WINDOW + 1, 4, plain),
+        ("msctls_progress32", COLOR_BTNFACE + 1, 4, plain),
+        ("msctls_trackbar32", COLOR_BTNFACE + 1, 4, plain),
+        ("msctls_updown32", COLOR_BTNFACE + 1, 4, plain),
+        ("msctls_hotkey32", COLOR_WINDOW + 1, 4, plain),
+        ("SysAnimate32", COLOR_BTNFACE + 1, 4, plain),
+        ("SysDateTimePick32", COLOR_WINDOW + 1, 4, plain),
+        ("SysMonthCal32", COLOR_WINDOW + 1, 4, plain),
+        ("ComboBoxEx32", COLOR_WINDOW + 1, 4, plain),
+    ]
+}
+
+static DONE: AtomicBool = AtomicBool::new(false);
+pub static HMOD: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+pub fn register() {
+    if DONE.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    for (name, bg, extra, proc_) in classes() {
+        let n = wz(name);
+        let wc = WndClassW {
+            style: CS_GLOBALCLASS | CS_DBLCLKS | CS_HREDRAW | CS_VREDRAW,
+            proc_,
+            cls_extra: 0,
+            wnd_extra: extra,
+            hinst: HMOD.load(Ordering::Relaxed),
+            icon: 0,
+            cursor: 0,
+            background: bg,
+            menu: core::ptr::null(),
+            name: n.as_ptr(),
+        };
+        unsafe { RegisterClassW(&wc) };
+    }
+}
+
+const WM_PAINT: u32 = 0x0f;
+const WM_GETDLGCODE: u32 = 0x87;
+
+/// The procedure of a control not written yet.
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn Rs2CctlPlainProc(h: u32, m: u32, w: u32, l: u32) -> u32 {
+    match m {
+        WM_PAINT => {
+            let mut ps = [0u32; 16];
+            unsafe {
+                BeginPaint(h, &mut ps);
+                EndPaint(h, &ps);
+            }
+            0
+        }
+        WM_GETDLGCODE => 0,
+        0..0x400 => unsafe { DefWindowProcW(h, m, w, l) },
+        _ => 0,
+    }
+}

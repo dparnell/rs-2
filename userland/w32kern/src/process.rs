@@ -544,7 +544,7 @@ fn module_path(hmte: u32) -> Option<Vec<u8>> {
 }
 
 /// "FOO" of "C:\X\FOO.DLL" or "foo.dll", upper case.
-fn base_name(p: &[u8]) -> Vec<u8> {
+pub(crate) fn base_name(p: &[u8]) -> Vec<u8> {
     let b = p.rsplit(|&c| c == b'\\' || c == b'/' || c == b':').next().unwrap_or(p);
     let b = b.split(|&c| c == b'.').next().unwrap_or(b);
     b.to_ascii_uppercase()
@@ -552,15 +552,16 @@ fn base_name(p: &[u8]) -> Vec<u8> {
 
 /// The rs2 DLL a Windows system DLL is (as the kernel's PE loader maps
 /// imports).
-fn win32_module(name: &[u8]) -> Option<&'static [u8]> {
+pub(crate) fn win32_module(name: &[u8]) -> Option<&'static [u8]> {
     let b = base_name(name);
     if b.starts_with(b"API-MS-WIN-CRT-") {
         return Some(b"W32CRT");
     }
     match &b[..] {
-        b"KERNEL32" => Some(b"W32KERN"),
+        b"KERNEL32" | b"VERSION" => Some(b"W32KERN"),
         b"ADVAPI32" => Some(b"W32ADV"),
         b"OLE32" | b"OLEAUT32" => Some(b"W32OLE"),
+        b"COMCTL32" => Some(b"W32CCTL"),
         b"NTDLL" => Some(b"W32NTDLL"),
         b"USER32" | b"GDI32" | b"MSIMG32" | b"COMDLG32" => Some(b"W32USER"),
         b"MSVCRT" | b"MSVCR70" | b"MSVCR71" | b"MSVCR80" | b"MSVCR90" | b"MSVCR100" | b"MSVCR110" | b"MSVCR120" | b"UCRTBASE" => Some(b"W32CRT"),
@@ -596,7 +597,7 @@ fn w32stub() -> u32 {
 }
 
 /// The pseudo handle of a system DLL rs2 has only stubs for.
-fn stub_dll(name: &[u8]) -> Option<u32> {
+pub(crate) fn stub_dll(name: &[u8]) -> Option<u32> {
     let hm = w32stub();
     let mut pfn = 0usize;
     if hm == 0 || unsafe { os2::DosQueryProcAddr(hm, 0, b"Rs2W32StubDll\0".as_ptr(), &mut pfn) } != 0 {
@@ -622,7 +623,16 @@ fn stub_proc(h: u32, name: *const u8) -> u32 {
     if dll.is_null() {
         return fail(err::PROC_NOT_FOUND, 0);
     }
-    let mut full = unsafe { cstr(dll) }.to_vec();
+    stub_named(unsafe { cstr(dll) }, name)
+}
+
+/// W32STUB's stub "DLL.name", or 0 (PROC_NOT_FOUND).
+fn stub_named(dll: &[u8], name: *const u8) -> u32 {
+    let hm = w32stub();
+    if hm == 0 || (name as u32) < 0x10000 {
+        return fail(err::PROC_NOT_FOUND, 0);
+    }
+    let mut full = dll.to_vec();
     full.push(b'.');
     full.extend_from_slice(unsafe { cstr(name) });
     full.push(0);
@@ -631,6 +641,14 @@ fn stub_proc(h: u32, name: *const u8) -> u32 {
         return fail(err::PROC_NOT_FOUND, 0);
     }
     p as u32
+}
+
+/// Whether `hmte` is W32CCTL (COMCTL32): GetProcAddress gives its
+/// missing functions' stubs, as the loader binds its imports to them.
+/// Delphi's CommCtrl calls FlatSB_* found so without a check.
+fn is_comctl(hmte: u32) -> bool {
+    let mut h = 0;
+    (unsafe { os2::DosQueryModuleHandle(b"W32CCTL\0".as_ptr(), &mut h) }) == 0 && h == hmte
 }
 
 fn is_stub_handle(h: u32) -> bool {
@@ -837,6 +855,9 @@ pub unsafe extern "stdcall" fn GetProcAddress(h: u32, name: *const u8) -> u32 {
         unsafe { os2::DosQueryProcAddr(hmte, 0, name, &mut pfn) }
     };
     if rc != 0 || pfn == 0 {
+        if is_comctl(hmte) {
+            return stub_named(b"COMCTL32", name);
+        }
         return fail(err::PROC_NOT_FOUND, 0);
     }
     pfn as u32
