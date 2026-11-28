@@ -243,6 +243,8 @@ pub struct Wnd {
     pub icons: (u32, u32),
     /// DestroyWindow is under way: it sends WM_DESTROY itself.
     pub destroying: bool,
+    /// SetWindowRgn's region (window coordinates), for GetWindowRgn.
+    pub rgn: Option<crate::region::Rects>,
 }
 
 /// A PM message being handled as a Windows message.
@@ -1037,6 +1039,7 @@ pub fn create(c: &Create) -> u16 {
         tid: tid(),
         icons: (0, 0),
         destroying: false,
+        rgn: None,
     }));
     if !child && parent != 0 {
         let of = wnd(top_level(parent)).map_or(0, |w| w.frame);
@@ -1834,6 +1837,40 @@ pub fn scroll_window(h: u16, dx: i32, dy: i32, r: Option<[i32; 4]>, clip: Option
             fl,
         )
     };
+}
+
+/// SetWindowRgn: the window shows, and takes the mouse, only in the
+/// region (window coordinates, which the system now owns: it is
+/// deleted); 0 removes it. PM's window tree keeps it as a shape that its
+/// parent and siblings draw around (Rs2WinSetWindowRgn). Qt (Delphi's
+/// CLX) shapes its transparent labels so.
+pub fn set_window_rgn(h: u16, r: u16, _redraw: bool) -> bool {
+    let Some(f) = wnd(h).map(|w| w.frame) else { return false };
+    let rs = if r == 0 { None } else { crate::region::rects(r) };
+    if r != 0 {
+        crate::gdi32::DeleteObject(r as u32);
+        if rs.is_none() {
+            return false;
+        }
+    }
+    let mut swp = Swp::default();
+    unsafe { WinQueryWindowPos(f, &mut swp) };
+    let hps = crate::bitmap::scratch_ps();
+    let pm = match &rs {
+        Some(v) => {
+            let pm: Vec<RectL> = v.iter().map(|q| RectL { l: q[0], b: swp.cy - q[3], r: q[2], t: swp.cy - q[1] }).collect();
+            unsafe { GpiCreateRegion(hps, pm.len() as i32, pm.as_ptr()) }
+        }
+        None => 0,
+    };
+    let ok = unsafe { Rs2WinSetWindowRgn(f, pm) } != 0;
+    if pm != 0 {
+        unsafe { GpiDestroyRegion(hps, pm) };
+    }
+    if let Some(w) = wnd(h) {
+        w.rgn = rs;
+    }
+    ok
 }
 
 /// GetDC: a DC on the window's client area (0: the screen).

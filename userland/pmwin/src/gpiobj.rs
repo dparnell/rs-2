@@ -654,7 +654,34 @@ pub extern "C" fn WinSetClipRegion(h: u32, hrgn: u32) -> u32 {
         }
         Some(t)
     };
-    st().desk.set_shape(h, shape);
+    st().desk.set_shape(h, shape, false);
+    1
+}
+
+/// Rs2WinSetWindowRgn(hwnd, hrgn) (PMWIN 9035, rs2's own): a Windows
+/// window region (SetWindowRgn, for W32USER): as WinSetClipRegion, but
+/// the window's parent and siblings draw outside the region, the mouse
+/// there goes to what is below, and its children are clipped to it too.
+/// Any window but the desktop; NULLHANDLE removes it.
+#[unsafe(no_mangle)]
+pub extern "C" fn Rs2WinSetWindowRgn(h: u32, hrgn: u32) -> u32 {
+    let s = st();
+    if h == pmwin::HWND_DESKTOP || s.desk.get(h).is_none_or(|w| w.parent == 0) {
+        crate::misc::set_error(0x1001); // PMERR_INVALID_HWND
+        return 0;
+    }
+    let shape = if hrgn == 0 {
+        None
+    } else {
+        let Some(g) = region(hrgn) else { return 0 };
+        let mut t = pmwin::Region::new();
+        for r in g.rects() {
+            t.add(r);
+        }
+        Some(t)
+    };
+    let win = shape.is_some();
+    st().desk.set_shape(h, shape, win);
     1
 }
 

@@ -912,16 +912,16 @@ pub extern "stdcall" fn GetDlgItem(h: u32, id: i32) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SetWindowRgn(_h: u32, r: u32, _redraw: i32) -> i32 {
-    if r != 0 {
-        crate::gdi32::DeleteObject(r);
-    }
-    1
+pub extern "stdcall" fn SetWindowRgn(h: u32, r: u32, redraw: i32) -> i32 {
+    crate::wnd::set_window_rgn(hw(h), r as u16, redraw != 0) as i32
 }
 
+/// GetWindowRgn: a copy of the window's region in `r`; its complexity,
+/// or ERROR (0) when it has none.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetWindowRgn(_h: u32, _r: u32) -> i32 {
-    0
+pub extern "stdcall" fn GetWindowRgn(h: u32, r: u32) -> i32 {
+    let Some(rs) = wnd(hw(h)).and_then(|w| w.rgn.clone()) else { return 0 };
+    crate::region::set(r as u16, rs) as i32
 }
 
 /// WINDOWPLACEMENT: length, flags, showCmd, ptMinPosition,

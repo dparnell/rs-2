@@ -2304,14 +2304,59 @@ pub extern "stdcall" fn StretchBlt(h: u32, x: i32, y: i32, w: i32, hh: i32, src:
     drawing(dst, src, || bitmap::blt(dst, x, y, w, hh, src, sx, sy, sw, sh, rop) as i32)
 }
 
-/// MaskBlt: a BitBlt where the mask is 1 (the mask's 0s keep the
-/// target): the mask is ANDed out and the source ORed in.
+/// MaskBlt: the foreground ROP (the low 24 bits of `rop`) where the
+/// monochrome mask is 1, the background ROP (its high byte) where it is
+/// 0. Both results are made in bitmaps from a copy of the target, the
+/// mask cuts each down to its pels (a monochrome source gives the text
+/// colour for 0s and the background colour for 1s) and their OR goes
+/// back. (Qt, Delphi's CLX, draws transparent labels so: the text on a
+/// black pixmap, MAKEROP4(D, SRCCOPY) with the text's mask.)
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn MaskBlt(h: u32, x: i32, y: i32, w: i32, hh: i32, src: u32, sx: i32, sy: i32, mask: u32, _mx: i32, _my: i32, rop: u32) -> i32 {
-    if mask == 0 {
-        return BitBlt(h, x, y, w, hh, src, sx, sy, rop & 0x00ff_ffff);
+pub extern "stdcall" fn MaskBlt(h: u32, x: i32, y: i32, w: i32, hh: i32, src: u32, sx: i32, sy: i32, mask: u32, mx: i32, my: i32, rop: u32) -> i32 {
+    const SRCCOPY: u32 = 0x00cc_0020;
+    const SRCAND: u32 = 0x0088_00c6;
+    const SRCPAINT: u32 = 0x00ee_0086;
+    const DSNA: u32 = 0x0022_0326;
+    let fore = rop & 0x00ff_ffff;
+    let back = (rop >> 8) & 0x00ff_0000;
+    if mask == 0 || fore >> 16 == back >> 16 {
+        return BitBlt(h, x, y, w, hh, src, sx, sy, fore);
     }
-    BitBlt(h, x, y, w, hh, src, sx, sy, 0x00cc_0020)
+    if w <= 0 || hh <= 0 {
+        return 1;
+    }
+    // The mask's DC: the one it is selected in (Qt keeps its bitmaps
+    // selected), else one of ours.
+    let held = gdi::hdc_with_bitmap(h16(mask)).map(|d| d as u32);
+    let mdc = held.unwrap_or_else(|| CreateCompatibleDC(h));
+    let old_mask = if held.is_none() { SelectObject(mdc, mask) } else { 0 };
+    let brush = gdi::brush_of(h16(h)) as u32;
+    let part = |r: u32, keep: u32| -> (u32, u32, u32) {
+        let t = CreateCompatibleDC(h);
+        let b = CreateCompatibleBitmap(h, w, hh);
+        let old = SelectObject(t, b);
+        SelectObject(t, brush);
+        BitBlt(t, 0, 0, w, hh, h, x, y, SRCCOPY);
+        BitBlt(t, 0, 0, w, hh, src, sx, sy, r);
+        SetTextColor(t, 0);
+        SetBkColor(t, 0x00ff_ffff);
+        BitBlt(t, 0, 0, w, hh, mdc, mx, my, keep);
+        (t, b, old)
+    };
+    let (f, fb, fold) = part(fore, SRCAND);
+    let (b, bb, bold) = part(back, DSNA);
+    BitBlt(b, 0, 0, w, hh, f, 0, 0, SRCPAINT);
+    let ok = BitBlt(h, x, y, w, hh, b, 0, 0, SRCCOPY);
+    for (t, bm, old) in [(f, fb, fold), (b, bb, bold)] {
+        SelectObject(t, old);
+        DeleteDC(t);
+        DeleteObject(bm);
+    }
+    if held.is_none() {
+        SelectObject(mdc, old_mask);
+        DeleteDC(mdc);
+    }
+    ok
 }
 
 /// TransparentBlt (MSIMG32): the source but its pels of one colour.

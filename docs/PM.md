@@ -1061,7 +1061,11 @@ The GPI covers:
   a child window's own drawing is clipped to a copy of the region, its
   siblings, children and hit testing still see its rectangle; refused
   for the desktop and its top-level windows): the shaped graphic
-  buttons of MMPM/2's SW.DLL.
+  buttons of MMPM/2's SW.DLL. rs2's own `Rs2WinSetWindowRgn` (PMWIN
+  9035) makes the shape a Windows window region, for W32USER's
+  SetWindowRgn: the parent and siblings draw outside it, the mouse
+  there goes to what is below, the window's children are clipped to it
+  too, and top-level windows may have one.
 - Bitmaps: `GpiCreateBitmap`, bits in and out in 1/4/8/24 bpp with 1.x
   and 2.x headers (and RLE4/RLE8 input), `GpiLoadBitmap` from
   `RT_BITMAP` resources, `GpiBitBlt` (ternary ROPs, stretching,

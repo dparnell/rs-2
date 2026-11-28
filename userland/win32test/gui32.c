@@ -535,6 +535,36 @@ static void gdi_checks(void)
         DeleteObject(dib);
     }
 
+    /* MaskBlt: the background ROP where the mask is 0, the foreground
+       one where it is 1; MAKEROP4(D, SRCCOPY) as Qt draws its labels,
+       with the mask still selected in a DC of its own. */
+    {
+        HDC ms = CreateCompatibleDC(screen), md = CreateCompatibleDC(screen);
+        HBITMAP sb = CreateCompatibleBitmap(screen, 8, 8), mk = CreateBitmap(8, 8, 1, 1, NULL);
+        HBRUSH blue = CreateSolidBrush(RGB(0, 0, 255));
+        RECT q = {0, 0, 8, 8}, all = {0, 0, 16, 16};
+        HGDIOBJ o1 = SelectObject(ms, sb), o2 = SelectObject(md, mk);
+        SelectObject(mem, bm);
+        FillRect(mem, &all, red);
+        FillRect(ms, &q, blue);
+        PatBlt(md, 0, 0, 8, 8, WHITENESS);
+        PatBlt(md, 0, 0, 4, 8, BLACKNESS);
+        check("MaskBlt", MaskBlt(mem, 0, 0, 8, 8, ms, 0, 0, mk, 0, 0, MAKEROP4(0x00AA0029, SRCCOPY)));
+        c = GetPixel(mem, 1, 1);
+        checkv("MaskBlt: the source where the mask is 0", c == RGB(0, 0, 255), (long)c);
+        c = GetPixel(mem, 6, 6);
+        checkv("MaskBlt: the target kept where the mask is 1", c == RGB(255, 0, 0), (long)c);
+        c = GetPixel(mem, 10, 1);
+        checkv("MaskBlt: nothing outside", c == RGB(255, 0, 0), (long)c);
+        SelectObject(ms, o1);
+        SelectObject(md, o2);
+        DeleteDC(ms);
+        DeleteDC(md);
+        DeleteObject(sb);
+        DeleteObject(mk);
+        DeleteObject(blue);
+    }
+
     /* Text. */
     SelectObject(mem, GetStockObject(SYSTEM_FONT));
     check("GetTextExtentPoint32A", GetTextExtentPoint32A(mem, "Hello", 5, &sz) && sz.cx > 0 && sz.cy > 0);

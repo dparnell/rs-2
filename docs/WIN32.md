@@ -334,6 +334,8 @@ told otherwise); `cargo xtask build` puts them on drive C: as
   a dialog in its resources. See "Stage 2 as built".
 - `ADV32.EXE`: stage 3's checks (`adv32.c`): ADVAPI32, OLE32 and
   OLEAUT32, and the polite stubs. See "Stage 3 as built".
+- `REGIMP.EXE FILE.REG` (`regimp.c`): not a test; merges a REGEDIT4
+  file into the registry, as `regedit /s` does (see "Delphi 7").
 
 A load that fails names the import in the kernel's log
 (`loader:` lines); `apitrace=W32TEST` on the kernel command line traces
@@ -357,7 +359,7 @@ the program's OS/2 calls, among them W32KERN's on its behalf.
 | Printing: printer DCs, StartDoc...EndDoc, Escape, PrintDlg | done (PageSetupDlg not yet) |
 | COMDLG32: Open, Save As, Color, Font, Find, Replace, Print, Print Setup (A and W), GetFileTitle | done (PageSetupDlg fails) |
 
-`GUI32.EXE` passes `gui32 done: 0 failure(s) in 163 checks`
+`GUI32.EXE` passes `gui32 done: 0 failure(s) in 167 checks`
 (`cargo xtask run --headless --timeout 120 --init "RS2\GUI32.EXE"`;
 `RS2\GUI32.EXE WAIT` keeps its window and dialog up; `OPEN`, `COLOR` and
 `FONT` leave that common dialog up, for a screenshot).
@@ -596,8 +598,35 @@ uncompressed `Install\program files\Borland\Delphi7` tree (`Bin` and
 -Q -UE:\D7\LIB` compiles a console program (SysUtils, Classes, a
 TStringList, exceptions, TRegistry) and a VCL form program; both run.
 The form shows its label and button, and a click runs the button's
-OnClick. The IDE (`delphi32.exe`) is only in the CD's CAB files, and
-the installer needs Windows Installer (MSI).
+OnClick.
+
+The IDE (`delphi32.exe`) runs up to its registration check. Its
+installer needs Windows Installer (MSI), so the install is laid out by
+hand on an HPFS disk at `E:\D7`:
+
+- `Bin`, `Lib`, `Imports` and `Objrepos` from the CD's
+  `Install\program files\Borland\Delphi7`, an empty `Projects\Bpl`,
+  and `dent.slip` (the CD's licence slip, without which the IDE says the
+  licence it found is not valid);
+- the runtime packages of `Install\System32` (rtl70.bpl, vcl70.bpl, ...)
+  in `Bin`, next to `delphi32.exe`;
+- `delphi32.exe` and the three other packages that are only in the CD's
+  CAB files (`DELPHI~1.cab`, `DCLMCN~1.cab`, `DSNAPC~1.cab`: Microsoft
+  cabinets, which macOS's `tar` unpacks);
+- the installer's HKLM settings (RootDir, Known Packages, the Library
+  paths, the palette), from the Registry table of `Borland Delphi 7.msi`:
+  `tools/scripts/msi2reg.py` turns it into a REGEDIT4 file
+  (`INSTALLDIR=E:\D7\ ROOT_DIR=E:\D7\ SHARED_FILES_DIR=E:\D7\Shared\
+  SystemFolder=E:\D7\Bin\`, skipping `^Software\\Microsoft`), which
+  `REGIMP.EXE` (userland/win32test, `regedit /s` for rs2) merges before
+  the IDE starts.
+
+The IDE loads its packages and starts D7REG.EXE, Borland's registration
+wizard, which asks for the product's serial number and authorization
+key; the IDE itself is untested past that. The wizard is a CLX (Qt)
+program, and needed two things of W32USER: SetWindowRgn (Qt shapes its
+transparent labels to their text with window regions: PM's window tree
+now has Windows-style regions, `Rs2WinSetWindowRgn`) and a real MaskBlt.
 
 ## Out of scope
 

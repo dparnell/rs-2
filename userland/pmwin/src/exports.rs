@@ -523,10 +523,11 @@ aligned! {
     __a_WinDrawText => crate::win::WinDrawText, 7, 494;
     __a_WinSetDesktopWorkArea => crate::frame::WinSetDesktopWorkArea, 2, 495;
     __a_WinQueryDesktopWorkArea => crate::frame::WinQueryDesktopWorkArea, 2, 496;
+    __a_Rs2WinSetWindowRgn => crate::gpiobj::Rs2WinSetWindowRgn, 2, 497;
 }
 
 /// Export names and argument counts by trampoline index.
-pub static NAMES: [(&str, u8); 497] = [
+pub static NAMES: [(&str, u8); 498] = [
     ("WinLoadAccelTable", 3),
     ("WinCreateAccelTable", 2),
     ("WinDestroyAccelTable", 1),
@@ -1024,4 +1025,5 @@ pub static NAMES: [(&str, u8); 497] = [
     ("WinDrawText", 7),
     ("WinSetDesktopWorkArea", 2),
     ("WinQueryDesktopWorkArea", 2),
+    ("Rs2WinSetWindowRgn", 2),
 ];

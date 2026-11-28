@@ -168,6 +168,15 @@ pub fn memory_ps() -> (u32, u32) {
     (dc, hps)
 }
 
+/// A memory PS of the process's for odd jobs (regions, a bitmap's bits).
+pub fn scratch_ps() -> u32 {
+    let s = SCRATCH.get();
+    if *s == 0 {
+        *s = memory_ps().1;
+    }
+    *s
+}
+
 /// Run `f` on a PS that has the bitmap `h` selected: the DC's that has
 /// it, or the scratch PS.
 pub fn with_ps<R>(h: u16, f: impl FnOnce(u32, i32) -> R) -> Option<R> {
@@ -175,11 +184,7 @@ pub fn with_ps<R>(h: u16, f: impl FnOnce(u32, i32) -> R) -> Option<R> {
     if let Some(hps) = gdi::dc_with_bitmap(h) {
         return Some(f(hps, bh));
     }
-    let s = SCRATCH.get();
-    if *s == 0 {
-        *s = memory_ps().1;
-    }
-    let hps = *s;
+    let hps = scratch_ps();
     if hps == 0 || unsafe { GpiSetBitmap(hps, hbm) } == u32::MAX {
         return None;
     }

@@ -522,7 +522,7 @@ pub extern "C" fn WinWindowFromPoint(parent: u32, pptl: *const PointL, children:
     'down: loop {
         let kids = s.desk.get(cur).map_or(Vec::new(), |w| w.children.clone());
         for &c in kids.iter().rev() {
-            if s.desk.get(c).is_some_and(|x| x.visible_style()) && s.desk.screen_rect(c).contains(at) {
+            if s.desk.get(c).is_some_and(|x| x.visible_style()) && s.desk.covers(c, at) {
                 if children == 0 {
                     return c;
                 }

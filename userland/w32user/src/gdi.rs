@@ -609,6 +609,11 @@ pub fn dc_with_bitmap(h: u16) -> Option<u32> {
     g().dcs.iter().find(|d| d.bitmap == h).map(|d| d.hps)
 }
 
+/// The memory DC that has the bitmap selected.
+pub fn hdc_with_bitmap(h: u16) -> Option<u16> {
+    g().dcs.iter().find(|d| d.kind == DcKind::Memory && d.bitmap == h).map(|d| d.hdc)
+}
+
 /// The DC's brush.
 pub fn brush_of(hdc: u16) -> u16 {
     dc(hdc).map_or(0, |d| d.s.brush)

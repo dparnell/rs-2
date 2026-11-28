@@ -49,6 +49,10 @@ pub struct Window {
     /// only there (as IBM's, it clips the window's own drawing: siblings,
     /// children and hit testing still see its rectangle).
     pub shape: Option<Region>,
+    /// The shape is a Windows window region (Rs2WinSetWindowRgn, for
+    /// SetWindowRgn): its parent, its siblings and hit testing see only
+    /// the shape, and it clips the window's children too.
+    pub win_region: bool,
 }
 
 impl Window {
@@ -95,14 +99,31 @@ impl Desktop {
         g
     }
 
+    /// What a window hides of what is below it and takes for hit
+    /// testing, on the screen: its rectangle, or its shape when that is a
+    /// Windows window region.
+    pub fn cover(&self, h: Hwnd) -> Region {
+        match self.get(h) {
+            Some(w) if w.win_region && w.shape.is_some() => self.screen_area(h),
+            _ => Region::from_rect(self.screen_rect(h)),
+        }
+    }
+
+    /// Whether a device point is on a window (`cover`).
+    pub fn covers(&self, h: Hwnd, p: Point) -> bool {
+        self.screen_rect(h).contains(p) && self.get(h).is_some_and(|w| !w.win_region || w.shape.as_ref().is_none_or(|_| self.screen_area(h).rects.iter().any(|r| r.contains(p))))
+    }
+
     /// WinSetClipRegion: the window draws only in `shape`
-    /// (window coordinates; None: all of it).
-    pub fn set_shape(&mut self, h: Hwnd, shape: Option<Region>) {
+    /// (window coordinates; None: all of it); `win_region`: a Windows
+    /// window region (`Window::win_region`).
+    pub fn set_shape(&mut self, h: Hwnd, shape: Option<Region>, win_region: bool) {
         let r = self.screen_rect(h);
         let showing = self.is_showing(h);
         let above = self.above_painted(h);
         if let Some(w) = self.windows.get_mut(&h) {
             w.shape = shape;
+            w.win_region = win_region;
         }
         self.generation = self.generation.wrapping_add(1);
         if showing {
@@ -151,6 +172,7 @@ impl Desktop {
                 ghost: Region::new(),
                 validated: 0,
                 shape: None,
+                win_region: false,
             });
         }
         d
@@ -222,6 +244,7 @@ impl Desktop {
             ghost: Region::new(),
             validated: 0,
             shape: None,
+            win_region: false,
         });
         self.windows.get_mut(&parent)?.children.push(hwnd);
         // Only a window that shows needs painting (Desktop::invalidate):
@@ -311,6 +334,9 @@ impl Desktop {
         while let Some(w) = self.get(cur) {
             let Some(p) = self.get(w.parent) else { break };
             g.intersect(&self.screen_rect(w.parent));
+            if p.win_region && p.shape.is_some() {
+                g = clip_to(&g, &self.screen_area(w.parent).rects);
+            }
             if w.parent != HWND_DESKTOP && w.style & crate::ws::CLIPSIBLINGS == 0 {
                 cur = w.parent;
                 continue;
@@ -318,7 +344,9 @@ impl Desktop {
             let above = p.children.iter().skip_while(|&&c| c != cur).skip(1);
             for &s in above {
                 if self.get(s).is_some_and(|x| x.visible_style() && x.style & crate::ws::TRANSPARENT == 0) {
-                    g.subtract(&self.screen_rect(s));
+                    for r in self.cover(s).rects {
+                        g.subtract(&r);
+                    }
                 }
             }
             cur = w.parent;
@@ -326,7 +354,9 @@ impl Desktop {
         if clip_children {
             for &c in &self.get(h).map_or(Vec::new(), |w| w.children.clone()) {
                 if self.get(c).is_some_and(|x| x.visible_style() && x.style & crate::ws::TRANSPARENT == 0) {
-                    g.subtract(&self.screen_rect(c));
+                    for r in self.cover(c).rects {
+                        g.subtract(&r);
+                    }
                 }
             }
         }
@@ -489,7 +519,7 @@ impl Desktop {
         'down: loop {
             let Some(w) = self.get(cur) else { return HWND_DESKTOP };
             for &c in w.children.iter().rev() {
-                if self.get(c).is_some_and(|x| x.visible_style()) && self.screen_rect(c).contains(p) {
+                if self.get(c).is_some_and(|x| x.visible_style()) && self.covers(c, p) {
                     cur = c;
                     continue 'down;
                 }
@@ -528,7 +558,9 @@ impl Desktop {
             let Some(p) = self.get(w.parent) else { break };
             for &s in p.children.iter().skip_while(|&&c| c != cur).skip(1) {
                 if self.get(s).is_some_and(|x| x.visible_style()) {
-                    g.subtract(&self.screen_rect(s));
+                    for r in self.cover(s).rects {
+                        g.subtract(&r);
+                    }
                 }
             }
             cur = w.parent;
@@ -896,6 +928,25 @@ mod tests {
         let destroyed = d.destroy(f);
         assert_eq!(destroyed, alloc::vec![c, f]);
         assert!(!d.exists(c));
+    }
+
+    #[test]
+    fn a_window_region_shows_what_is_below_outside_it() {
+        let mut d = desk();
+        let f = d.create(HWND_DESKTOP, 0, 1, ws::VISIBLE, Rect::new(100, 100, 300, 300), 1, 1, 0, 0).unwrap();
+        let c = d.create(f, f, 2, ws::VISIBLE, Rect::new(10, 10, 110, 110), 0x8008, 1, 0, 0).unwrap();
+        let g = d.create(c, c, 2, ws::VISIBLE, Rect::new(0, 0, 100, 100), 0x8008, 1, 0, 0).unwrap();
+        // IBM's WinSetClipRegion clips only the window's own drawing.
+        d.set_shape(c, Some(Region::from_rect(Rect::new(0, 0, 10, 10))), false);
+        assert_eq!(d.visible_region(f, true).area(), 200 * 200 - 100 * 100);
+        assert_eq!(d.window_at(Point::new(150, 150)), g);
+        // A Windows window region: the parent draws and takes the mouse
+        // outside it, and the window's children are clipped to it.
+        d.set_shape(c, Some(Region::from_rect(Rect::new(0, 0, 10, 10))), true);
+        assert_eq!(d.visible_region(f, true).area(), 200 * 200 - 10 * 10);
+        assert_eq!(d.window_at(Point::new(150, 150)), f);
+        assert_eq!(d.window_at(Point::new(115, 115)), g);
+        assert_eq!(d.visible_region(g, false).area(), 10 * 10);
     }
 
     #[test]
