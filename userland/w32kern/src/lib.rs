@@ -14,6 +14,7 @@
 //! - time.rs: times and clocks;
 //! - console.rs: the console on VIO and KBD;
 //! - res.rs: resources of PE modules;
+//! - atom.rs: atoms (PM's atom tables);
 //! - misc.rs: versions, system information, errors, the rest.
 //!
 //! Text is the process's OS/2 code page (GetACP says which); W calls
@@ -31,6 +32,7 @@ extern crate os2;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, Ordering};
 
+mod atom;
 mod console;
 mod cptab;
 mod file;

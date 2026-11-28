@@ -1,5 +1,6 @@
 /* ADV32: tests of rs2's ADVAPI32 (W32ADV.DLL) and of the polite stubs
- * (W32STUB.DLL) for functions and DLLs rs2 lacks (docs/WIN32.md). Each
+ * (W32STUB.DLL) for functions and DLLs rs2 lacks, and of OLE32 and
+ * OLEAUT32's basics (W32OLE.DLL) (docs/WIN32.md). Each
  * failed check prints a line (also to the debugger output, rs2's kernel
  * log), then "adv32 done: N failure(s) in M checks"; the exit code is N.
  * Built with MinGW-w64 (build.sh).
@@ -7,6 +8,8 @@
 #include <winsock2.h>
 #include <windows.h>
 #include <sddl.h>
+#include <ole2.h>
+#include <oleauto.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -190,16 +193,116 @@ static void crypto(void)
     check("DeregisterEventSource", DeregisterEventSource(ev));
 }
 
+/* OLE32 and OLEAUT32 (W32OLE). */
+static void ole(void)
+{
+    static const GUID want = {0x12345678, 0x9abc, 0xdef0, {0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef}};
+    GUID g, g2;
+    WCHAR w[64];
+    BSTR b, b2;
+    VARIANT v, v2;
+    SAFEARRAY *sa;
+    SAFEARRAYBOUND bd[2];
+    LONG idx[2], lo, hi, x;
+    IMalloc *m;
+    void *p;
+    IUnknown *u;
+    HRESULT hr;
+
+    check("CoInitialize", SUCCEEDED(CoInitialize(NULL)));
+    hr = CoCreateInstance(&want, NULL, CLSCTX_INPROC_SERVER, &IID_IUnknown, (void **)&u);
+    checkv("CoCreateInstance: class not registered", hr == REGDB_E_CLASSNOTREG && u == NULL, hr);
+    check("StringFromGUID2", StringFromGUID2(&want, w, 64) == 39
+        && !wcscmp(w, L"{12345678-9ABC-DEF0-0123-456789ABCDEF}"));
+    check("CLSIDFromString", CLSIDFromString(w, &g) == S_OK && IsEqualGUID(&g, &want));
+    check("CLSIDFromString of junk", CLSIDFromString(L"{nonsense}", &g) == CO_E_CLASSSTRING);
+    check("CoCreateGuid", CoCreateGuid(&g) == S_OK && CoCreateGuid(&g2) == S_OK && !IsEqualGUID(&g, &g2)
+        && (g.Data3 >> 12) == 4);
+    p = CoTaskMemAlloc(100);
+    p = CoTaskMemRealloc(p, 1000);
+    check("CoTaskMemAlloc/Realloc", p != NULL);
+    CoTaskMemFree(p);
+    check("CoGetMalloc", CoGetMalloc(1, &m) == S_OK && m);
+    p = m->lpVtbl->Alloc(m, 64);
+    check("IMalloc::Alloc and GetSize", p && m->lpVtbl->GetSize(m, p) >= 64);
+    m->lpVtbl->Free(m, p);
+
+    b = SysAllocString(L"hello");
+    check("SysAllocString", b && SysStringLen(b) == 5 && SysStringByteLen(b) == 10 && !wcscmp(b, L"hello"));
+    check("SysReAllocStringLen from itself", SysReAllocStringLen(&b, b + 1, 3) && SysStringLen(b) == 3 && !wcscmp(b, L"ell"));
+    b2 = SysAllocStringLen(NULL, 4);
+    check("SysAllocStringLen(NULL, 4)", b2 && SysStringLen(b2) == 4 && b2[4] == 0);
+    SysFreeString(b2);
+    SysFreeString(NULL);
+
+    VariantInit(&v);
+    VariantInit(&v2);
+    v.vt = VT_BSTR;
+    v.bstrVal = b;
+    check("VariantCopy of a BSTR copies it", VariantCopy(&v2, &v) == S_OK && v2.vt == VT_BSTR
+        && v2.bstrVal != b && !wcscmp(v2.bstrVal, L"ell"));
+    VariantClear(&v2);
+    v.bstrVal = SysAllocString(L" 42 ");
+    SysFreeString(b);
+    check("VariantChangeType BSTR to I4", VariantChangeType(&v2, &v, 0, VT_I4) == S_OK && v2.vt == VT_I4 && v2.lVal == 42);
+    VariantClear(&v);
+    v.vt = VT_R8;
+    v.dblVal = 2.5;
+    check("VariantChangeType R8 2.5 to I4 rounds to even", VariantChangeType(&v2, &v, 0, VT_I4) == S_OK && v2.lVal == 2);
+    check("VariantChangeType R8 to BSTR", VariantChangeType(&v2, &v, 0, VT_BSTR) == S_OK && v2.vt == VT_BSTR
+        && !wcscmp(v2.bstrVal, L"2.5"));
+    check("VariantChangeType BSTR to R8 in place", VariantChangeType(&v2, &v2, 0, VT_R8) == S_OK && v2.dblVal == 2.5);
+    v.vt = VT_I4;
+    v.lVal = 100000;
+    hr = VariantChangeType(&v2, &v, 0, VT_I2);
+    checkv("VariantChangeType overflow", hr == DISP_E_OVERFLOW, hr);
+    v.vt = VT_BOOL;
+    v.boolVal = VARIANT_TRUE;
+    check("VariantChangeType BOOL to BSTR", VariantChangeType(&v2, &v, 0, VT_BSTR) == S_OK && !wcscmp(v2.bstrVal, L"True"));
+    VariantClear(&v2);
+
+    bd[0].cElements = 3;
+    bd[0].lLbound = 1;
+    bd[1].cElements = 4;
+    bd[1].lLbound = 0;
+    sa = SafeArrayCreate(VT_I4, 2, bd);
+    check("SafeArrayCreate", sa && SafeArrayGetDim(sa) == 2 && SafeArrayGetElemsize(sa) == 4);
+    check("SafeArrayGetLBound/UBound", SafeArrayGetLBound(sa, 1, &lo) == S_OK && lo == 1
+        && SafeArrayGetUBound(sa, 2, &hi) == S_OK && hi == 3);
+    idx[0] = 2;
+    idx[1] = 3;
+    x = 77;
+    check("SafeArrayPutElement", SafeArrayPutElement(sa, idx, &x) == S_OK);
+    x = 0;
+    check("SafeArrayGetElement", SafeArrayGetElement(sa, idx, &x) == S_OK && x == 77);
+    check("the first index varies fastest", ((LONG *)sa->pvData)[1 + 3 * 3] == 77);
+    idx[0] = 4;
+    check("an index out of range", SafeArrayGetElement(sa, idx, &x) == DISP_E_BADINDEX);
+    check("SafeArrayDestroy", SafeArrayDestroy(sa) == S_OK);
+    sa = SafeArrayCreateVector(VT_BSTR, 0, 2);
+    idx[0] = 1;
+    b = SysAllocString(L"kept");
+    check("SafeArrayPutElement of a BSTR copies it", SafeArrayPutElement(sa, idx, b) == S_OK
+        && ((BSTR *)sa->pvData)[1] != b);
+    SysFreeString(b);
+    bd[0].cElements = 5;
+    bd[0].lLbound = 0;
+    check("SafeArrayRedim", SafeArrayRedim(sa, bd) == S_OK && SafeArrayGetUBound(sa, 1, &hi) == S_OK && hi == 4
+        && !wcscmp(((BSTR *)sa->pvData)[1], L"kept") && ((BSTR *)sa->pvData)[4] == NULL);
+    check("SafeArrayDestroy of BSTRs", SafeArrayDestroy(sa) == S_OK);
+    CoUninitialize();
+}
+
 /* Functions rs2 lacks: the polite stubs. */
 WINBASEAPI BOOL WINAPI GetNumaHighestNodeNumber(PULONG);
 
 static void stubs(void)
 {
     GUID g = {0};
-    WCHAR w[64];
     WSADATA wsa;
     ULONG node = 7;
     DWORD dummy;
+    HMODULE h;
     HRESULT hr;
     int r;
 
@@ -211,17 +314,21 @@ static void stubs(void)
     /* A missing ADVAPI32 function: the service manager. */
     check("OpenSCManagerA fails", OpenSCManagerA(NULL, NULL, SC_MANAGER_CONNECT) == NULL
         && GetLastError() == ERROR_CALL_NOT_IMPLEMENTED);
-    /* DLLs rs2 has none of: OLE32's HRESULTs are E_NOTIMPL. */
-    hr = CoInitialize(NULL);
-    checkv("CoInitialize: E_NOTIMPL", hr == E_NOTIMPL, hr);
-    check("StringFromGUID2: 0", StringFromGUID2(&g, w, 64) == 0);
+    /* An OLE32 function W32OLE lacks: E_NOTIMPL. */
+    hr = CoRegisterClassObject(&g, NULL, CLSCTX_INPROC_SERVER, REGCLS_MULTIPLEUSE, &dummy);
+    checkv("CoRegisterClassObject: E_NOTIMPL", hr == E_NOTIMPL, hr);
+    /* DLLs rs2 has none of: VERSION, WS2_32. */
     check("GetFileVersionInfoSizeA: 0", GetFileVersionInfoSizeA("C:\\OS2\\DLL\\W32KERN.DLL", &dummy) == 0);
     r = WSAStartup(MAKEWORD(2, 2), &wsa);
     checkv("WSAStartup: WSASYSNOTREADY", r == WSASYSNOTREADY, r);
-    /* LoadLibrary of a DLL rs2 lacks fails; GetProcAddress of a missing
-     * function is NULL (programs that look for them see they are not
-     * there). */
-    check("LoadLibraryA(OLE32) fails", LoadLibraryA("OLE32.DLL") == NULL && GetLastError() == ERROR_MOD_NOT_FOUND);
+    /* A system DLL rs2 has only stubs for is loaded as on Windows (VCL's
+     * CommCtrl finds COMCTL32 with GetModuleHandle), its functions are
+     * the stubs; a DLL nobody has is not; in a DLL rs2 implements, a
+     * missing function is NULL (programs probe for optional calls). */
+    h = LoadLibraryA("WS2_32.DLL");
+    check("LoadLibraryA(WS2_32)", h != NULL && GetModuleHandleA("ws2_32.dll") == h);
+    check("GetProcAddress of a stub", GetProcAddress(h, "WSAStartup") != NULL && GetProcAddress(h, "NoSuchFunction") == NULL);
+    check("LoadLibraryA(NOSUCH) fails", LoadLibraryA("NOSUCH.DLL") == NULL && GetLastError() == ERROR_MOD_NOT_FOUND);
     check("GetProcAddress of a missing function", GetProcAddress(GetModuleHandleA("KERNEL32"), "GetNumaHighestNodeNumber") == NULL);
     check("LoadLibraryA(ADVAPI32)", LoadLibraryA("ADVAPI32.DLL") != NULL);
 }
@@ -232,6 +339,7 @@ int main(void)
     registry();
     security();
     crypto();
+    ole();
     stubs();
     snprintf(b, sizeof b, "adv32 done: %d failure(s) in %d checks", failures, checks);
     say(b);

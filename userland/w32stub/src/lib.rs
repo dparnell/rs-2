@@ -40,6 +40,43 @@ const TEB_LAST_ERROR: u32 = 0x34;
 /// The stubs called so far (each is logged once).
 static CALLED: [AtomicU32; table::COUNT.div_ceil(32)] = [const { AtomicU32::new(0) }; table::COUNT.div_ceil(32)];
 
+/// Rs2W32StubDll: the number (from 1) of a system DLL rs2 has only
+/// these stubs for, by its name ("COMCTL32", upper case), else 0 (W32KERN:
+/// LoadLibrary and GetModuleHandle of it).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Rs2W32StubDll(name: *const u8) -> u32 {
+    let mut n = 0;
+    while unsafe { *name.add(n) } != 0 {
+        n += 1;
+    }
+    let s = unsafe { core::slice::from_raw_parts(name, n) };
+    table::STUB_DLLS.iter().position(|d| d.as_bytes() == s).map_or(0, |i| i as u32 + 1)
+}
+
+/// Rs2W32StubDllName: the name of DLL number `i` (NUL-terminated), or
+/// null.
+#[unsafe(no_mangle)]
+pub extern "C" fn Rs2W32StubDllName(i: u32) -> *const u8 {
+    static NAMES: [[u8; 16]; 64] = {
+        let mut out = [[0u8; 16]; 64];
+        let mut i = 0;
+        while i < table::STUB_DLLS.len() && i < 64 {
+            let b = table::STUB_DLLS[i].as_bytes();
+            let mut j = 0;
+            while j < b.len() && j < 15 {
+                out[i][j] = b[j];
+                j += 1;
+            }
+            i += 1;
+        }
+        out
+    };
+    match (i as usize).checked_sub(1) {
+        Some(k) if k < table::STUB_DLLS.len() => NAMES[k].as_ptr(),
+        _ => core::ptr::null(),
+    }
+}
+
 /// The name of stub `id`.
 fn name(id: usize) -> &'static str {
     table::NAMES.split('\0').nth(id).unwrap_or("?")

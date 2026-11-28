@@ -907,6 +907,7 @@ const USER_PROGRAMS: &[(&str, &str)] =
         ("w32crt", "OS2\\DLL\\W32CRT.DLL"),
         ("w32adv", "OS2\\DLL\\W32ADV.DLL"),
         ("w32stub", "OS2\\DLL\\W32STUB.DLL"),
+        ("w32ole", "OS2\\DLL\\W32OLE.DLL"),
         ("pmbidi", "OS2\\DLL\\PMBIDI.DLL"),
         ("pmddeml", "OS2\\DLL\\PMDDEML.DLL"),
         ("pmviop", "OS2\\DLL\\PMVIOP.DLL"),

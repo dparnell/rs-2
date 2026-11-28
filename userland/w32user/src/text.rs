@@ -171,6 +171,21 @@ pub unsafe extern "stdcall" fn OemToCharA(s: *const u8, d: *mut u8) -> i32 {
     unsafe { CharToOemA(s, d) }
 }
 
+/// CharToOemBuff: `n` bytes (ANSI and OEM are both the process's code
+/// page, as CharToOem's).
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn CharToOemBuffA(s: *const u8, d: *mut u8, n: u32) -> i32 {
+    if !s.is_null() && !d.is_null() {
+        unsafe { core::ptr::copy(s, d, n as usize) };
+    }
+    1
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn OemToCharBuffA(s: *const u8, d: *mut u8, n: u32) -> i32 {
+    unsafe { CharToOemBuffA(s, d, n) }
+}
+
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn IsCharAlphaA(c: u8) -> i32 {
     to_char(c).is_alphabetic() as i32

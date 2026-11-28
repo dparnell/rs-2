@@ -1,0 +1,14 @@
+[package]
+name = "w32ole-dll"
+description = "W32OLE.DLL: OLE32 and OLEAUT32 of rs2's Win32 layer: BSTRs, VARIANTs, SafeArrays, CoTaskMem, GUIDs (docs/WIN32.md)"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+autolib = false
+
+[[bin]]
+name = "w32ole"
+path = "src/lib.rs"
+
+[dependencies]
+os2 = { path = "../os2" }

@@ -94,7 +94,10 @@ WIN16's USER and GDI core (plan: docs/WIN32.md).
 - stage 2's rest: Explorer-style file dialogs, PageSetupDlg, the window
   manager's tables locked for windows on several threads, paths and
   world transforms, the other kinds of hook
-- stage 3: COMCTL32, SHELL32, WINMM, Winsock, OLE
+- stage 3 (ADVAPI32, OLE32/OLEAUT32's basics and the polite stubs are
+  done): COMCTL32, SHELL32, VERSION, WINMM, Winsock, COM classes from
+  the registry, KERNEL32's date and time formats (GetDateFormat,
+  GetTimeFormat)
 
 ## Milestone 5: install media
 

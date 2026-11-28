@@ -560,11 +560,81 @@ fn win32_module(name: &[u8]) -> Option<&'static [u8]> {
     match &b[..] {
         b"KERNEL32" => Some(b"W32KERN"),
         b"ADVAPI32" => Some(b"W32ADV"),
+        b"OLE32" | b"OLEAUT32" => Some(b"W32OLE"),
         b"NTDLL" => Some(b"W32NTDLL"),
         b"USER32" | b"GDI32" | b"MSIMG32" | b"COMDLG32" => Some(b"W32USER"),
         b"MSVCRT" | b"MSVCR70" | b"MSVCR71" | b"MSVCR80" | b"MSVCR90" | b"MSVCR100" | b"MSVCR110" | b"MSVCR120" | b"UCRTBASE" => Some(b"W32CRT"),
         _ => None,
     }
+}
+
+// ---- System DLLs rs2 has only W32STUB's stubs for ----
+//
+// A program that imports COMCTL32 finds it loaded on Windows, and
+// GetModuleHandle and GetProcAddress of its functions work: here such a
+// DLL gets a pseudo handle (STUB_BASE + 16 * its number in W32STUB's
+// list) whose GetProcAddress gives the stub ("COMCTL32.Function"). The
+// DLLs rs2 implements keep NULL for a function they lack, as programs
+// probe for optional calls that way.
+
+const STUB_BASE: u32 = 0xfff0_0000;
+
+/// W32STUB's module handle (loaded on first use).
+fn w32stub() -> u32 {
+    static H: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+    let h = H.load(core::sync::atomic::Ordering::Relaxed);
+    if h != 0 {
+        return h;
+    }
+    let mut h = 0;
+    let mut f = [0u8; 64];
+    if unsafe { os2::DosLoadModule(f.as_mut_ptr(), 64, b"W32STUB\0".as_ptr(), &mut h) } != 0 {
+        return 0;
+    }
+    H.store(h, core::sync::atomic::Ordering::Relaxed);
+    h
+}
+
+/// The pseudo handle of a system DLL rs2 has only stubs for.
+fn stub_dll(name: &[u8]) -> Option<u32> {
+    let hm = w32stub();
+    let mut pfn = 0usize;
+    if hm == 0 || unsafe { os2::DosQueryProcAddr(hm, 0, b"Rs2W32StubDll\0".as_ptr(), &mut pfn) } != 0 {
+        return None;
+    }
+    let f: unsafe extern "C" fn(*const u8) -> u32 = unsafe { core::mem::transmute(pfn) };
+    let b = z(&base_name(name));
+    match unsafe { f(b.as_ptr()) } {
+        0 => None,
+        i => Some(STUB_BASE + 16 * i),
+    }
+}
+
+/// The stub of function `name` of the DLL of a pseudo handle.
+fn stub_proc(h: u32, name: *const u8) -> u32 {
+    let hm = w32stub();
+    let mut pfn = 0usize;
+    if hm == 0 || (name as u32) < 0x10000 || unsafe { os2::DosQueryProcAddr(hm, 0, b"Rs2W32StubDllName\0".as_ptr(), &mut pfn) } != 0 {
+        return fail(err::PROC_NOT_FOUND, 0);
+    }
+    let f: unsafe extern "C" fn(u32) -> *const u8 = unsafe { core::mem::transmute(pfn) };
+    let dll = unsafe { f((h - STUB_BASE) / 16) };
+    if dll.is_null() {
+        return fail(err::PROC_NOT_FOUND, 0);
+    }
+    let mut full = unsafe { cstr(dll) }.to_vec();
+    full.push(b'.');
+    full.extend_from_slice(unsafe { cstr(name) });
+    full.push(0);
+    let mut p = 0usize;
+    if unsafe { os2::DosQueryProcAddr(hm, 0, full.as_ptr(), &mut p) } != 0 {
+        return fail(err::PROC_NOT_FOUND, 0);
+    }
+    p as u32
+}
+
+fn is_stub_handle(h: u32) -> bool {
+    h >= STUB_BASE && h - STUB_BASE < 16 * 256 && h % 16 == 0 && h != STUB_BASE
 }
 
 /// The PE modules of the process: (image base, OS/2 module handle).
@@ -597,6 +667,9 @@ pub unsafe extern "stdcall" fn GetModuleHandleA(name: *const u8) -> u32 {
             return h;
         }
         return fail(err::MOD_NOT_FOUND, 0);
+    }
+    if let Some(h) = stub_dll(n) {
+        return h;
     }
     let want = base_name(n);
     for (base, hmte) in pe_modules() {
@@ -666,6 +739,9 @@ pub fn load_library(name: &[u8]) -> u32 {
         }
         return h;
     }
+    if let Some(h) = stub_dll(name) {
+        return h;
+    }
     let base = name.rsplit(|&c| c == b'\\' || c == b'/').next().unwrap_or(name);
     let mut file = name.to_vec();
     if !base.contains(&b'.') {
@@ -731,6 +807,9 @@ pub unsafe extern "stdcall" fn LoadLibraryExW(name: *const u16, _file: u32, _fla
 /// the process's end).
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn FreeLibrary(h: u32) -> i32 {
+    if is_stub_handle(h) {
+        return TRUE;
+    }
     if hmte_of(h) == 0 {
         return fail(err::INVALID_HANDLE, FALSE);
     }
@@ -744,6 +823,9 @@ pub extern "stdcall" fn FreeLibraryAndExitThread(_h: u32, code: u32) -> ! {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn GetProcAddress(h: u32, name: *const u8) -> u32 {
+    if is_stub_handle(h) {
+        return stub_proc(h, name);
+    }
     let hmte = hmte_of(h);
     if hmte == 0 {
         return fail(err::INVALID_HANDLE, 0);

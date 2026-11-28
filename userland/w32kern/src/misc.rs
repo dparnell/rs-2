@@ -336,3 +336,16 @@ pub extern "stdcall" fn GetThreadContext(_h: u32, _ctx: u32) -> i32 {
 pub extern "stdcall" fn SetThreadContext(_h: u32, _ctx: u32) -> i32 {
     fail(err::CALL_NOT_IMPLEMENTED, FALSE)
 }
+
+/// MulDiv: a * b / c rounded half away from zero, -1 on overflow or for
+/// c = 0.
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn MulDiv(a: i32, b: i32, c: i32) -> i32 {
+    if c == 0 {
+        return -1;
+    }
+    let p = a as i64 * b as i64;
+    let (p, c) = if c < 0 { (-p, -(c as i64)) } else { (p, c as i64) };
+    let q = if p >= 0 { (p + c / 2) / c } else { (p - c / 2) / c };
+    i32::try_from(q).unwrap_or(-1)
+}
