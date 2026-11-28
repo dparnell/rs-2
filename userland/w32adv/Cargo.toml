@@ -1,0 +1,15 @@
+[package]
+name = "w32adv-dll"
+description = "W32ADV.DLL: ADVAPI32 of rs2's Win32 layer: the registry (REGISTRY.DLL), security, event log and crypto calls (docs/WIN32.md)"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+autolib = false
+
+[[bin]]
+name = "w32adv"
+path = "src/lib.rs"
+
+[dependencies]
+os2 = { path = "../os2" }
+rs2crypto = { path = "../../crates/rs2crypto" }

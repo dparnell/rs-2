@@ -1,0 +1,333 @@
+//! The registry: REGISTRY.DLL's calls as stdcall, and those it lacks.
+
+use crate::{cstr, err, to_wide, wstr};
+
+
+const HKEY_CURRENT_USER: u32 = 0x8000_0001;
+const KEY_READ: u32 = 0x2_0019;
+
+/// RegConnectRegistry: the local machine's keys; no remote registry.
+unsafe fn connect(machine_empty: bool, key: u32, out: *mut u32) -> u32 {
+    if out.is_null() {
+        return err::INVALID_PARAMETER;
+    }
+    if !machine_empty {
+        return err::BAD_NETPATH;
+    }
+    unsafe { *out = key };
+    err::SUCCESS
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn RegConnectRegistryA(machine: *const u8, key: u32, out: *mut u32) -> u32 {
+    let m = unsafe { cstr(machine) };
+    unsafe { connect(m.is_empty() || m == b"." || m == b"\\\\.", key, out) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn RegConnectRegistryW(machine: *const u16, key: u32, out: *mut u32) -> u32 {
+    let m = unsafe { wstr(machine) };
+    unsafe { connect(m.is_empty() || m == to_wide(b".") || m == to_wide(b"\\\\."), key, out) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn RegOpenCurrentUser(_sam: u32, out: *mut u32) -> u32 {
+    if out.is_null() {
+        return err::INVALID_PARAMETER;
+    }
+    unsafe { *out = HKEY_CURRENT_USER };
+    err::SUCCESS
+}
+
+/// RegNotifyChangeKeyValue: accepted; the change never comes.
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn RegNotifyChangeKeyValue(_key: u32, _subtree: i32, _filter: u32, _event: u32, _async: i32) -> u32 {
+    err::SUCCESS
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn RegDisablePredefinedCache() -> u32 {
+    err::SUCCESS
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn RegDeleteKeyExA(key: u32, sub: *const u8, _sam: u32, _res: u32) -> u32 {
+    unsafe { r_RegDeleteKeyA(key, sub as u32) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn RegDeleteKeyExW(key: u32, sub: *const u16, _sam: u32, _res: u32) -> u32 {
+    unsafe { r_RegDeleteKeyW(key, sub as u32) }
+}
+
+// RegGetValue's RRF_RT_* flags: the types wanted, by bit (1 << type).
+const RRF_RT_ANY: u32 = 0xffff;
+const RRF_ZEROONFAILURE: u32 = 0x2000_0000;
+const ERROR_UNSUPPORTED_TYPE: u32 = 1630;
+
+/// RegGetValue: RegQueryValueEx of a subkey's value with a check of its
+/// type (REG_EXPAND_SZ strings come back unexpanded, as with RRF_NOEXPAND).
+unsafe fn get_value(key: u32, ty: *mut u32, data: *mut u8, len: *mut u32, flags: u32, query: impl Fn(u32, *mut u32, *mut u8, *mut u32) -> u32, open: Option<u32>) -> u32 {
+    let k = open.unwrap_or(key);
+    let mut t = 0;
+    let size = if len.is_null() { 0 } else { unsafe { *len } };
+    let r = query(k, &mut t, data, len);
+    if open.is_some() {
+        unsafe { r_RegCloseKey(k) };
+    }
+    let want = if flags & RRF_RT_ANY == 0 { RRF_RT_ANY } else { flags & RRF_RT_ANY };
+    let r = if r == err::SUCCESS && t < 16 && want & (1 << t) == 0 { ERROR_UNSUPPORTED_TYPE } else { r };
+    if r != err::SUCCESS && r != err::MORE_DATA && flags & RRF_ZEROONFAILURE != 0 && !data.is_null() {
+        unsafe { core::ptr::write_bytes(data, 0, size as usize) };
+    }
+    if !ty.is_null() {
+        unsafe { *ty = t };
+    }
+    r
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn RegGetValueA(key: u32, sub: *const u8, name: *const u8, flags: u32, ty: *mut u32, data: *mut u8, len: *mut u32) -> u32 {
+    let mut open = None;
+    if !sub.is_null() && unsafe { *sub } != 0 {
+        let mut k = 0;
+        let r = unsafe { r_RegOpenKeyExA(key, sub as u32, 0, KEY_READ, &mut k as *mut u32 as u32) };
+        if r != err::SUCCESS {
+            return r;
+        }
+        open = Some(k);
+    }
+    unsafe { get_value(key, ty, data, len, flags, |k, t, d, l| r_RegQueryValueExA(k, name as u32, 0, t as u32, d as u32, l as u32), open) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn RegGetValueW(key: u32, sub: *const u16, name: *const u16, flags: u32, ty: *mut u32, data: *mut u8, len: *mut u32) -> u32 {
+    let mut open = None;
+    if !sub.is_null() && unsafe { *sub } != 0 {
+        let mut k = 0;
+        let r = unsafe { r_RegOpenKeyExW(key, sub as u32, 0, KEY_READ, &mut k as *mut u32 as u32) };
+        if r != err::SUCCESS {
+            return r;
+        }
+        open = Some(k);
+    }
+    unsafe { get_value(key, ty, data, len, flags, |k, t, d, l| r_RegQueryValueExW(k, name as u32, 0, t as u32, d as u32, l as u32), open) }
+}
+
+// ---- REGISTRY.DLL's calls ----
+//
+// REGISTRY exports them cdecl (IBM's REGISTRY is _System, the caller
+// pops), Windows calls them stdcall: each export here calls it.
+
+unsafe extern "C" {
+    #[link_name = "REGISTRY.RegOpenKeyExA"]
+    fn r_RegOpenKeyExA(a0: u32, a1: u32, a2: u32, a3: u32, a4: u32) -> u32;
+    #[link_name = "REGISTRY.RegOpenKeyA"]
+    fn r_RegOpenKeyA(a0: u32, a1: u32, a2: u32) -> u32;
+    #[link_name = "REGISTRY.RegCreateKeyExA"]
+    fn r_RegCreateKeyExA(a0: u32, a1: u32, a2: u32, a3: u32, a4: u32, a5: u32, a6: u32, a7: u32, a8: u32) -> u32;
+    #[link_name = "REGISTRY.RegCreateKeyA"]
+    fn r_RegCreateKeyA(a0: u32, a1: u32, a2: u32) -> u32;
+    #[link_name = "REGISTRY.RegCloseKey"]
+    fn r_RegCloseKey(a0: u32) -> u32;
+    #[link_name = "REGISTRY.RegFlushKey"]
+    fn r_RegFlushKey(a0: u32) -> u32;
+    #[link_name = "REGISTRY.RegDeleteKeyA"]
+    fn r_RegDeleteKeyA(a0: u32, a1: u32) -> u32;
+    #[link_name = "REGISTRY.RegDeleteValueA"]
+    fn r_RegDeleteValueA(a0: u32, a1: u32) -> u32;
+    #[link_name = "REGISTRY.RegEnumKeyExA"]
+    fn r_RegEnumKeyExA(a0: u32, a1: u32, a2: u32, a3: u32, a4: u32, a5: u32, a6: u32, a7: u32) -> u32;
+    #[link_name = "REGISTRY.RegEnumKeyA"]
+    fn r_RegEnumKeyA(a0: u32, a1: u32, a2: u32, a3: u32) -> u32;
+    #[link_name = "REGISTRY.RegEnumValueA"]
+    fn r_RegEnumValueA(a0: u32, a1: u32, a2: u32, a3: u32, a4: u32, a5: u32, a6: u32, a7: u32) -> u32;
+    #[link_name = "REGISTRY.RegQueryValueExA"]
+    fn r_RegQueryValueExA(a0: u32, a1: u32, a2: u32, a3: u32, a4: u32, a5: u32) -> u32;
+    #[link_name = "REGISTRY.RegQueryValueA"]
+    fn r_RegQueryValueA(a0: u32, a1: u32, a2: u32, a3: u32) -> u32;
+    #[link_name = "REGISTRY.RegSetValueExA"]
+    fn r_RegSetValueExA(a0: u32, a1: u32, a2: u32, a3: u32, a4: u32, a5: u32) -> u32;
+    #[link_name = "REGISTRY.RegSetValueA"]
+    fn r_RegSetValueA(a0: u32, a1: u32, a2: u32, a3: u32, a4: u32) -> u32;
+    #[link_name = "REGISTRY.RegQueryInfoKeyA"]
+    fn r_RegQueryInfoKeyA(a0: u32, a1: u32, a2: u32, a3: u32, a4: u32, a5: u32, a6: u32, a7: u32, a8: u32, a9: u32, a10: u32, a11: u32) -> u32;
+    #[link_name = "REGISTRY.RegOpenKeyExW"]
+    fn r_RegOpenKeyExW(a0: u32, a1: u32, a2: u32, a3: u32, a4: u32) -> u32;
+    #[link_name = "REGISTRY.RegOpenKeyW"]
+    fn r_RegOpenKeyW(a0: u32, a1: u32, a2: u32) -> u32;
+    #[link_name = "REGISTRY.RegCreateKeyExW"]
+    fn r_RegCreateKeyExW(a0: u32, a1: u32, a2: u32, a3: u32, a4: u32, a5: u32, a6: u32, a7: u32, a8: u32) -> u32;
+    #[link_name = "REGISTRY.RegCreateKeyW"]
+    fn r_RegCreateKeyW(a0: u32, a1: u32, a2: u32) -> u32;
+    #[link_name = "REGISTRY.RegDeleteKeyW"]
+    fn r_RegDeleteKeyW(a0: u32, a1: u32) -> u32;
+    #[link_name = "REGISTRY.RegDeleteValueW"]
+    fn r_RegDeleteValueW(a0: u32, a1: u32) -> u32;
+    #[link_name = "REGISTRY.RegEnumKeyExW"]
+    fn r_RegEnumKeyExW(a0: u32, a1: u32, a2: u32, a3: u32, a4: u32, a5: u32, a6: u32, a7: u32) -> u32;
+    #[link_name = "REGISTRY.RegEnumKeyW"]
+    fn r_RegEnumKeyW(a0: u32, a1: u32, a2: u32, a3: u32) -> u32;
+    #[link_name = "REGISTRY.RegEnumValueW"]
+    fn r_RegEnumValueW(a0: u32, a1: u32, a2: u32, a3: u32, a4: u32, a5: u32, a6: u32, a7: u32) -> u32;
+    #[link_name = "REGISTRY.RegQueryValueExW"]
+    fn r_RegQueryValueExW(a0: u32, a1: u32, a2: u32, a3: u32, a4: u32, a5: u32) -> u32;
+    #[link_name = "REGISTRY.RegQueryValueW"]
+    fn r_RegQueryValueW(a0: u32, a1: u32, a2: u32, a3: u32) -> u32;
+    #[link_name = "REGISTRY.RegSetValueExW"]
+    fn r_RegSetValueExW(a0: u32, a1: u32, a2: u32, a3: u32, a4: u32, a5: u32) -> u32;
+    #[link_name = "REGISTRY.RegSetValueW"]
+    fn r_RegSetValueW(a0: u32, a1: u32, a2: u32, a3: u32, a4: u32) -> u32;
+    #[link_name = "REGISTRY.RegQueryInfoKeyW"]
+    fn r_RegQueryInfoKeyW(a0: u32, a1: u32, a2: u32, a3: u32, a4: u32, a5: u32, a6: u32, a7: u32, a8: u32, a9: u32, a10: u32, a11: u32) -> u32;
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn RegOpenKeyExA(a0: u32, a1: u32, a2: u32, a3: u32, a4: u32) -> u32 {
+    unsafe { r_RegOpenKeyExA(a0, a1, a2, a3, a4) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn RegOpenKeyA(a0: u32, a1: u32, a2: u32) -> u32 {
+    unsafe { r_RegOpenKeyA(a0, a1, a2) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn RegCreateKeyExA(a0: u32, a1: u32, a2: u32, a3: u32, a4: u32, a5: u32, a6: u32, a7: u32, a8: u32) -> u32 {
+    unsafe { r_RegCreateKeyExA(a0, a1, a2, a3, a4, a5, a6, a7, a8) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn RegCreateKeyA(a0: u32, a1: u32, a2: u32) -> u32 {
+    unsafe { r_RegCreateKeyA(a0, a1, a2) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn RegCloseKey(a0: u32) -> u32 {
+    unsafe { r_RegCloseKey(a0) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn RegFlushKey(a0: u32) -> u32 {
+    unsafe { r_RegFlushKey(a0) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn RegDeleteKeyA(a0: u32, a1: u32) -> u32 {
+    unsafe { r_RegDeleteKeyA(a0, a1) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn RegDeleteValueA(a0: u32, a1: u32) -> u32 {
+    unsafe { r_RegDeleteValueA(a0, a1) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn RegEnumKeyExA(a0: u32, a1: u32, a2: u32, a3: u32, a4: u32, a5: u32, a6: u32, a7: u32) -> u32 {
+    unsafe { r_RegEnumKeyExA(a0, a1, a2, a3, a4, a5, a6, a7) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn RegEnumKeyA(a0: u32, a1: u32, a2: u32, a3: u32) -> u32 {
+    unsafe { r_RegEnumKeyA(a0, a1, a2, a3) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn RegEnumValueA(a0: u32, a1: u32, a2: u32, a3: u32, a4: u32, a5: u32, a6: u32, a7: u32) -> u32 {
+    unsafe { r_RegEnumValueA(a0, a1, a2, a3, a4, a5, a6, a7) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn RegQueryValueExA(a0: u32, a1: u32, a2: u32, a3: u32, a4: u32, a5: u32) -> u32 {
+    unsafe { r_RegQueryValueExA(a0, a1, a2, a3, a4, a5) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn RegQueryValueA(a0: u32, a1: u32, a2: u32, a3: u32) -> u32 {
+    unsafe { r_RegQueryValueA(a0, a1, a2, a3) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn RegSetValueExA(a0: u32, a1: u32, a2: u32, a3: u32, a4: u32, a5: u32) -> u32 {
+    unsafe { r_RegSetValueExA(a0, a1, a2, a3, a4, a5) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn RegSetValueA(a0: u32, a1: u32, a2: u32, a3: u32, a4: u32) -> u32 {
+    unsafe { r_RegSetValueA(a0, a1, a2, a3, a4) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn RegQueryInfoKeyA(a0: u32, a1: u32, a2: u32, a3: u32, a4: u32, a5: u32, a6: u32, a7: u32, a8: u32, a9: u32, a10: u32, a11: u32) -> u32 {
+    unsafe { r_RegQueryInfoKeyA(a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn RegOpenKeyExW(a0: u32, a1: u32, a2: u32, a3: u32, a4: u32) -> u32 {
+    unsafe { r_RegOpenKeyExW(a0, a1, a2, a3, a4) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn RegOpenKeyW(a0: u32, a1: u32, a2: u32) -> u32 {
+    unsafe { r_RegOpenKeyW(a0, a1, a2) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn RegCreateKeyExW(a0: u32, a1: u32, a2: u32, a3: u32, a4: u32, a5: u32, a6: u32, a7: u32, a8: u32) -> u32 {
+    unsafe { r_RegCreateKeyExW(a0, a1, a2, a3, a4, a5, a6, a7, a8) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn RegCreateKeyW(a0: u32, a1: u32, a2: u32) -> u32 {
+    unsafe { r_RegCreateKeyW(a0, a1, a2) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn RegDeleteKeyW(a0: u32, a1: u32) -> u32 {
+    unsafe { r_RegDeleteKeyW(a0, a1) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn RegDeleteValueW(a0: u32, a1: u32) -> u32 {
+    unsafe { r_RegDeleteValueW(a0, a1) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn RegEnumKeyExW(a0: u32, a1: u32, a2: u32, a3: u32, a4: u32, a5: u32, a6: u32, a7: u32) -> u32 {
+    unsafe { r_RegEnumKeyExW(a0, a1, a2, a3, a4, a5, a6, a7) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn RegEnumKeyW(a0: u32, a1: u32, a2: u32, a3: u32) -> u32 {
+    unsafe { r_RegEnumKeyW(a0, a1, a2, a3) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn RegEnumValueW(a0: u32, a1: u32, a2: u32, a3: u32, a4: u32, a5: u32, a6: u32, a7: u32) -> u32 {
+    unsafe { r_RegEnumValueW(a0, a1, a2, a3, a4, a5, a6, a7) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn RegQueryValueExW(a0: u32, a1: u32, a2: u32, a3: u32, a4: u32, a5: u32) -> u32 {
+    unsafe { r_RegQueryValueExW(a0, a1, a2, a3, a4, a5) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn RegQueryValueW(a0: u32, a1: u32, a2: u32, a3: u32) -> u32 {
+    unsafe { r_RegQueryValueW(a0, a1, a2, a3) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn RegSetValueExW(a0: u32, a1: u32, a2: u32, a3: u32, a4: u32, a5: u32) -> u32 {
+    unsafe { r_RegSetValueExW(a0, a1, a2, a3, a4, a5) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn RegSetValueW(a0: u32, a1: u32, a2: u32, a3: u32, a4: u32) -> u32 {
+    unsafe { r_RegSetValueW(a0, a1, a2, a3, a4) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn RegQueryInfoKeyW(a0: u32, a1: u32, a2: u32, a3: u32, a4: u32, a5: u32, a6: u32, a7: u32, a8: u32, a9: u32, a10: u32, a11: u32) -> u32 {
+    unsafe { r_RegQueryInfoKeyW(a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11) }
+}

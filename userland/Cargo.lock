@@ -1020,6 +1020,14 @@ name = "vt100"
 version = "0.1.0"
 
 [[package]]
+name = "w32adv-dll"
+version = "0.1.0"
+dependencies = [
+ "os2",
+ "rs2crypto",
+]
+
+[[package]]
 name = "w32crt-dll"
 version = "0.1.0"
 dependencies = [
@@ -1035,6 +1043,13 @@ dependencies = [
 
 [[package]]
 name = "w32ntdll-dll"
+version = "0.1.0"
+dependencies = [
+ "os2",
+]
+
+[[package]]
+name = "w32stub-dll"
 version = "0.1.0"
 dependencies = [
  "os2",

@@ -1,0 +1,14 @@
+[package]
+name = "w32stub-dll"
+description = "W32STUB.DLL: rs2's Win32 layer's polite stubs for the Windows functions and DLLs it lacks (docs/WIN32.md)"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+autolib = false
+
+[[bin]]
+name = "w32stub"
+path = "src/lib.rs"
+
+[dependencies]
+os2 = { path = "../os2" }

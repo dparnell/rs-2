@@ -176,10 +176,22 @@ pub fn load(
     let mut missing = 0;
     for (mi, imp) in imports_pe.iter().enumerate() {
         for (slot, by) in &imp.entries {
-            let t = match by {
+            let mut t = match by {
                 pe::ImportBy::Ordinal(o) => imports.target(mi as u16 + 1, ImportBy::Ordinal(*o as u32)),
                 pe::ImportBy::Name { name, .. } => imports.target(mi as u16 + 1, ImportBy::Name(&s(name))),
             };
+            // A function a system DLL lacks: W32STUB's polite stub.
+            if let (Err(_), pe::ImportBy::Name { name, .. }) = (&t, by) {
+                let dll = s(imp.dll);
+                if super::win32_system(&dll) {
+                    t = stub(&mut imports, &dll, &s(name));
+                    // (Every import of a DLL rs2 lacks is a stub: only
+                    // those of the DLLs it has are worth a line.)
+                    if t.is_ok() && !load_names[mi].eq_ignore_ascii_case(super::STUB_DLL) {
+                        crate::trace!("loader: {path}: import {dll}.{} is a stub", s(name));
+                    }
+                }
+            }
             match t {
                 Ok(t) => {
                     if let Some(b) = img.get_mut(*slot as usize..*slot as usize + 4) {
@@ -245,6 +257,19 @@ pub fn load(
         tls: Default::default(),
         image: Some(data.clone()),
     }))
+}
+
+/// W32STUB's stub for function `name` of system DLL `dll`, loading
+/// W32STUB if it is not among the imports yet.
+fn stub(imports: &mut Imports, dll: &str, name: &str) -> Result<Target, u32> {
+    let i = match imports.index(super::STUB_DLL) {
+        Some(i) => i,
+        None => {
+            imports.push(super::load_global(super::STUB_DLL)?);
+            imports.index(super::STUB_DLL).ok_or(err::PROC_NOT_FOUND)?
+        }
+    };
+    imports.target(i, ImportBy::Name(&alloc::format!("{}.{name}", super::module_name(dll))))
 }
 
 /// A forwarder, "DLL.Name" or "DLL.#12", to a module of Win32's names.

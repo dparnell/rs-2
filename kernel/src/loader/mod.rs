@@ -869,6 +869,11 @@ impl Imports {
         self.0.push(Ok(m));
     }
 
+    /// The number (from 1, as in `target`) of the loaded module `name`.
+    fn index(&self, name: &str) -> Option<u16> {
+        self.0.iter().position(|i| matches!(i, Ok(m) if m.name.eq_ignore_ascii_case(name))).map(|i| i as u16 + 1)
+    }
+
     /// The loaded ones, for [`Module::imports`].
     fn modules(self) -> Vec<Arc<Module>> {
         self.0.into_iter().flatten().collect()
@@ -940,7 +945,60 @@ pub const WIN32_MODULES: &[(&str, &str)] = &[
     ("MSVCR110", "W32CRT"),
     ("MSVCR120", "W32CRT"),
     ("UCRTBASE", "W32CRT"),
+    ("ADVAPI32", "W32ADV"),
+    // System DLLs rs2 has no DLL for yet: every import of them is one of
+    // W32STUB's polite stubs (docs/WIN32.md, "Polite stubs"). The list is
+    // tools/scripts/gen_w32_stubs.py's, less the DLLs above.
+    ("OLE32", STUB_DLL),
+    ("OLEAUT32", STUB_DLL),
+    ("OLEDLG", STUB_DLL),
+    ("SHELL32", STUB_DLL),
+    ("SHLWAPI", STUB_DLL),
+    ("COMCTL32", STUB_DLL),
+    ("VERSION", STUB_DLL),
+    ("WINMM", STUB_DLL),
+    ("MSACM32", STUB_DLL),
+    ("WSOCK32", STUB_DLL),
+    ("WS2_32", STUB_DLL),
+    ("MPR", STUB_DLL),
+    ("WINSPOOL", STUB_DLL),
+    ("IMM32", STUB_DLL),
+    ("URLMON", STUB_DLL),
+    ("WININET", STUB_DLL),
+    ("UXTHEME", STUB_DLL),
+    ("RPCRT4", STUB_DLL),
+    ("NETAPI32", STUB_DLL),
+    ("PSAPI", STUB_DLL),
+    ("USERENV", STUB_DLL),
+    ("CRYPT32", STUB_DLL),
+    ("WINTRUST", STUB_DLL),
+    ("SECUR32", STUB_DLL),
+    ("SETUPAPI", STUB_DLL),
+    ("IPHLPAPI", STUB_DLL),
+    ("DBGHELP", STUB_DLL),
+    ("LZ32", STUB_DLL),
+    ("MSVFW32", STUB_DLL),
+    ("AVIFIL32", STUB_DLL),
+    ("HLINK", STUB_DLL),
+    ("ODBC32", STUB_DLL),
+    ("MAPI32", STUB_DLL),
+    ("OPENGL32", STUB_DLL),
+    ("GLU32", STUB_DLL),
+    ("DDRAW", STUB_DLL),
+    ("DSOUND", STUB_DLL),
+    ("DINPUT", STUB_DLL),
 ];
+
+/// W32STUB, the Win32 layer's polite stubs: "DLL.Function" for every
+/// function of the system DLLs, which pops its arguments and fails.
+pub const STUB_DLL: &str = "W32STUB";
+
+/// Whether `name` is a Windows system DLL (one rs2's Win32 layer stands
+/// in for), whose missing functions are W32STUB's stubs.
+pub fn win32_system(name: &str) -> bool {
+    let m = module_name(name);
+    m.starts_with("API-MS-WIN-CRT-") || WIN32_MODULES.iter().any(|(n, _)| *n == m)
+}
 
 /// The module an import of `name` by a Win32 module loads: an rs2 Win32
 /// DLL for the system DLLs (the UCRT's API sets, `api-ms-win-crt-*`, are
