@@ -658,9 +658,13 @@ name). Then the IDE comes up: its main window (menu bar, toolbars,
 component palette), the Object TreeView, the Object Inspector, the form
 designer and the code editor; components can be picked from the palette
 and dropped on a form, and dialogs such as Tools > Environment Options
-open (its Palette page lists components in a list view). Menu items can
-be chosen with the keyboard; a mouse click on an item of the IDE's menus
-(action bar popups) does not choose it yet. The design-time packages that use sockets
+open (its Palette page lists components in a list view). The menus work
+with the mouse and the keyboard: a plain pop-up window (WS_POPUP without
+a caption or frame) is NOACTIVATE in PM, so a click does not activate it
+by itself; W32USER sends WM_MOUSEACTIVATE first and activates it only
+for MA_ACTIVATE(ANDEAT). Delphi's action bar popups answer
+MA_NOACTIVATE; activated, they would hand the activation back to the
+main window, which then came up over them. The design-time packages that use sockets
 (dclnet70, dclsoap70, dclindy70...) fail to load: WSAStartup is a stub.
 What it needed besides COMCTL32: VERSION (it wants COMCTL32 4.71), DLL
 entry points for LoadLibrary (packages kept the program's HInstance

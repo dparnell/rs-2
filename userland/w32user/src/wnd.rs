@@ -288,6 +288,9 @@ struct User {
     /// Depth of built-in procedures running (freeing waits).
     native_depth: u32,
     pm_registered: bool,
+    /// The window of a button press that said MA_NOACTIVATE (its
+    /// DefWindowProc of the press then does not activate it).
+    no_activate: Option<u16>,
 }
 
 static USER: Global<User> = Global::new(User {
@@ -298,6 +301,7 @@ static USER: Global<User> = Global::new(User {
     next_atom: 0xc000,
     inflight: Vec::new(),
     last: None,
+    no_activate: None,
     chars: Vec::new(),
     timers: Vec::new(),
     next_timer: 0x7000,
@@ -1044,6 +1048,12 @@ pub fn create(c: &Create) -> u16 {
     if !child && parent != 0 {
         let of = wnd(top_level(parent)).map_or(0, |w| w.frame);
         unsafe { WinSetOwner(frame, of) };
+    }
+    // A plain pop-up is not activated by PM when clicked: get_message
+    // asks it first (WM_MOUSEACTIVATE), as Windows does, and Delphi's
+    // menus say no (else the window they drop from comes up over them).
+    if !child && !framed && style & WS_POPUP != 0 {
+        unsafe { crate::pm::WinSetWindowBits(frame, crate::pm::QWL_STYLE, crate::pm::NOACTIVATE, crate::pm::NOACTIVATE) };
     }
     let bars = if framed { style } else { nc };
     if bars & WS_VSCROLL != 0 {
@@ -2390,6 +2400,24 @@ pub fn get_message(h: u16, lo: u32, hi: u32, peek: Option<u32>) -> Option<Msg> {
             send(hwnd, W_SETCURSOR, hwnd as u32, (msg as u32) << 16 | 1);
         }
         if matches!(msg, W_LBUTTONDOWN | W_RBUTTONDOWN | W_MBUTTONDOWN) && peek.is_none_or(|fl| fl & 1 != 0) {
+            // WM_MOUSEACTIVATE (the top-level window, HTCLIENT and the
+            // message) when the click is in a window not active: a window
+            // that answers MA_NOACTIVATE(ANDEAT) is not activated
+            // (Delphi's menus), "and eat" drops the click.
+            let top = top_level(hwnd);
+            let active = hwnd_of(unsafe { WinQueryActiveWindow(HWND_DESKTOP) });
+            if top != active && top != 0 {
+                let r = send(hwnd, W_MOUSEACTIVATE, top as u32, (msg as u32) << 16 | 1);
+                u().no_activate = (r == 3 || r == 4).then_some(hwnd);
+                if r < 3 {
+                    if let Some(f) = wnd(top).map(|w| w.frame) {
+                        unsafe { WinSetActiveWindow(HWND_DESKTOP, f) };
+                    }
+                }
+                if r == 2 || r == 4 {
+                    continue;
+                }
+            }
             parent_notify_click(hwnd, msg, lp);
         }
         // WH_KEYBOARD hooks may take a key (virtual key, key data).
@@ -2689,7 +2717,16 @@ pub fn def_window_proc(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
             }
             return 0;
         }
-        W_MOUSEACTIVATE => return 1,
+        // A child asks its parent first; else MA_ACTIVATE.
+        W_MOUSEACTIVATE => {
+            if let Some(p) = wnd(h).filter(|w| w.style & WS_CHILD != 0 && w.parent != 0).map(|w| w.parent) {
+                let r = send(p, W_MOUSEACTIVATE, wp, lp);
+                if r != 0 {
+                    return r;
+                }
+            }
+            return 1;
+        }
         W_QUERYENDSESSION => return 1,
         W_SETTEXT => {
             let t = far_str(lp).unwrap_or(b"").to_vec();
@@ -2765,6 +2802,12 @@ pub fn def_window_proc(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
         }
         W_GETFONT | W_GETDLGCODE | W_NOTIFYFORMAT => return 0,
         W_WINDOWPOSCHANGING | W_WINDOWPOSCHANGED | W_GETMINMAXINFO | W_ACTIVATEAPP => return 0,
+        // A press whose window said MA_NOACTIVATE: PM's default would
+        // activate the window.
+        W_LBUTTONDOWN | W_RBUTTONDOWN | W_MBUTTONDOWN if u().no_activate == Some(h) => {
+            u().no_activate = None;
+            return 0;
+        }
         _ => {}
     }
     match inflight {
