@@ -1,0 +1,15 @@
+[package]
+name = "w32sock-dll"
+description = "W32SOCK.DLL: Winsock (WSOCK32 and WS2_32) of rs2's Win32 layer, over rs2's TCP/IP sockets (docs/WIN32.md)"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+autolib = false
+
+[[bin]]
+name = "w32sock"
+path = "src/lib.rs"
+
+[dependencies]
+os2 = { path = "../os2" }
+tcpipcore = { path = "../tcpipcore" }

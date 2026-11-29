@@ -562,6 +562,7 @@ pub(crate) fn win32_module(name: &[u8]) -> Option<&'static [u8]> {
         b"ADVAPI32" => Some(b"W32ADV"),
         b"OLE32" | b"OLEAUT32" => Some(b"W32OLE"),
         b"COMCTL32" => Some(b"W32CCTL"),
+        b"WSOCK32" | b"WS2_32" => Some(b"W32SOCK"),
         b"NTDLL" => Some(b"W32NTDLL"),
         b"USER32" | b"GDI32" | b"MSIMG32" | b"COMDLG32" => Some(b"W32USER"),
         b"MSVCRT" | b"MSVCR70" | b"MSVCR71" | b"MSVCR80" | b"MSVCR90" | b"MSVCR100" | b"MSVCR110" | b"MSVCR120" | b"UCRTBASE" => Some(b"W32CRT"),
@@ -643,12 +644,10 @@ fn stub_named(dll: &[u8], name: *const u8) -> u32 {
     p as u32
 }
 
-/// Whether `hmte` is W32CCTL (COMCTL32): GetProcAddress gives its
-/// missing functions' stubs, as the loader binds its imports to them.
-/// Delphi's CommCtrl calls FlatSB_* found so without a check.
-fn is_comctl(hmte: u32) -> bool {
+/// Whether `hmte` is the named module of rs2's.
+fn is_module(hmte: u32, name: &[u8]) -> bool {
     let mut h = 0;
-    (unsafe { os2::DosQueryModuleHandle(b"W32CCTL\0".as_ptr(), &mut h) }) == 0 && h == hmte
+    (unsafe { os2::DosQueryModuleHandle(name.as_ptr(), &mut h) }) == 0 && h == hmte
 }
 
 fn is_stub_handle(h: u32) -> bool {
@@ -855,8 +854,16 @@ pub unsafe extern "stdcall" fn GetProcAddress(h: u32, name: *const u8) -> u32 {
         unsafe { os2::DosQueryProcAddr(hmte, 0, name, &mut pfn) }
     };
     if rc != 0 || pfn == 0 {
-        if is_comctl(hmte) {
+        // W32CCTL (COMCTL32) and W32SOCK (WSOCK32, WS2_32) give their
+        // missing functions' stubs, as the loader binds their imports to
+        // them: Delphi's CommCtrl calls FlatSB_* found so without a check,
+        // and Indy loads all of Winsock's functions it knows of.
+        if is_module(hmte, b"W32CCTL\0") {
             return stub_named(b"COMCTL32", name);
+        }
+        if is_module(hmte, b"W32SOCK\0") {
+            let p = stub_named(b"WS2_32", name);
+            return if p != 0 { p } else { stub_named(b"WSOCK32", name) };
         }
         return fail(err::PROC_NOT_FOUND, 0);
     }

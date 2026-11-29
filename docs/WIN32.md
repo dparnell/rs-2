@@ -538,7 +538,7 @@ Explorer-style hook flags, CHOOSEFONT, PRINTDLG, ...), on the core.
 | SHELL32 | W32SHELL | ShellExecute(Ex) (rs2's associations, WPS's), SHGetFolderPath and SHGetSpecialFolderLocation (rs2's folders), SHBrowseForFolder, drag and drop of files (DragQueryFile, from PM's DM_DROP), Shell_NotifyIcon refused or a tray of rs2's own | WPS and PMSHAPI |
 | SHLWAPI | W32SHLW | the path and string helpers | |
 | WINMM | W32MM | waveOut, midiOut, PlaySound, the mixer calls, MCI, timeGetTime and the multimedia timers, joystick refused | rs2's MMPM (docs/MMPM.md), as WIN16's MMSYSTEM will be |
-| WSOCK32, WS2_32 | W32SOCK | Berkeley sockets with Windows' names and errors, WSAStartup, WSAAsyncSelect (PM messages), WSAEventSelect, getaddrinfo | rs2's TCP/IP sockets (docs/NETWORK.md) |
+| WSOCK32, WS2_32 | W32SOCK | Berkeley sockets with Windows' names and errors, WSAStartup, WSAAsyncSelect (window messages), WSAEventSelect, getaddrinfo (done, see "Winsock") | rs2's TCP/IP sockets (docs/NETWORK.md) |
 | OLE32, OLEAUT32 | W32OLE | CoInitialize, CoCreateInstance for in-process servers from the registry, the IMalloc allocator, BSTRs and VARIANTs, structured storage; out-of-process COM later | |
 | VERSION | W32VER | GetFileVersionInfo, VerQueryValue | WIN16's VER code |
 | WINSPOOL | W32SPOOL | printers and jobs | rs2's spooler, as WIN16's printing (docs/PRINTING.md) |
@@ -558,10 +558,50 @@ import.
 | OLE32, OLEAUT32 (W32OLE) | BSTRs, VARIANTs (VariantClear, VariantCopy(Ind), VariantChangeType(Ex) between the empty, numeric, currency, date, boolean, string and object types), SAFEARRAYs, CoTaskMem and IMalloc, GUIDs and their strings, CoCreateGuid. CoInitialize succeeds and CoCreateInstance says REGDB_E_CLASSNOTREG: no class is registered yet. The error info calls say there is none. The rest are stubs |
 | Polite stubs (W32STUB) | done, see below |
 | VERSION (in W32KERN, version.rs) | done: GetFileVersionInfo(Size) A/W and VerQueryValue A/W. A PE file's RT_VERSION resource, read from the file; the Windows DLLs rs2 stands in for get one made up (5.1.2600, COMCTL32 5.81). VerQueryValueA puts ANSI copies of strings after the resource, as Windows' does |
-| COMCTL32 (W32CCTL) | begun, see "COMCTL32" below |
+| COMCTL32 (W32CCTL) | most controls, see "COMCTL32" below |
+| WSOCK32, WS2_32 (W32SOCK) | done, see "Winsock" below |
 
 `ADV32.EXE` (`adv32.c`, MinGW) checks them: `adv32 done: 0 failure(s) in
-90 checks`.
+249 checks`.
+
+### Winsock
+
+W32SOCK.DLL is WSOCK32 and WS2_32 (the loader's names, and
+GetModuleHandle's), over rs2's TCP/IP: it links `tcpipcore`, the crate
+behind TCPIP32 and SO32DLL, and the sockets are the kernel's
+(docs/NETWORK.md). Winsock is BSD sockets with Windows' names, so most
+of it goes straight through; what differs:
+
+- Errors are 10000 plus the BSD errno in both (WSAEWOULDBLOCK is 10035
+  as SOCBASEERR + EWOULDBLOCK); WSAGetLastError and GetLastError both
+  give them.
+- sockaddr has a 16-bit family, as TCP/IP 4.0's (tcpipcore's V40 ABI);
+  fd_set is {u_int fd_count; SOCKET fd_array[]}, made into OS/2's
+  select() lists; select with no sockets is WSAEINVAL, not a sleep.
+- ioctlsocket's FIONBIO and FIONREAD share their low 16 bits with BSD's,
+  which is all tcpipcore looks at.
+- hostent, servent and protoent have shorts where BSD has ints: the
+  answers are packed again into a buffer of the calling thread's (or
+  the program's for WSAAsyncGetXByY, which are answered at once and the
+  message posted). getaddrinfo, freeaddrinfo and getnameinfo are IPv4's.
+- SO_LINGER is two shorts (SO_DONTLINGER its opposite); options of
+  Windows' own that change nothing here succeed.
+- WSAAsyncSelect and WSAEventSelect are watched by a thread of the
+  DLL's with select: FD_ACCEPT, FD_READ and FD_CLOSE (readable with
+  nothing to read), FD_CONNECT (with SO_ERROR) then FD_WRITE; each is
+  sent once and again only after the call that re-enables it (accept,
+  recv, a send that would block), as Windows does. A socket accepted
+  from a watched one is watched the same way.
+- Winsock 2: WSASocket, WSASend/WSARecv(From/To) with WSABUFs (an
+  OVERLAPPED is completed at once and its event set), the WSA events
+  (manual-reset events; WSAWaitForMultipleEvents is
+  WaitForMultipleObjectsEx), WSAIoctl's FIONBIO/FIONREAD/SIOCATMARK,
+  WSAAddressToString/WSAStringToAddress. No AcceptEx or other extension
+  functions, no IPv6.
+- Programs import Winsock 1.1's calls by ordinal: W32SOCK keeps
+  WSOCK32's and WS2_32's numbers for them (exports.extra). What it lacks
+  is W32STUB's stubs, for GetProcAddress too (Indy loads every function
+  it knows of).
 
 ### COMCTL32
 
@@ -608,7 +648,7 @@ A stub pops the arguments as the function would and sets
 ERROR_CALL_NOT_IMPLEMENTED. It returns the failure value of the return
 type: E_NOTIMPL for an HRESULT, the error itself for the registry's
 LSTATUS, MMSYSERR_NOTSUPPORTED for a multimedia result, SOCKET_ERROR
-(WSASYSNOTREADY for WSAStartup) for Winsock, ERROR_NO_NETWORK for MPR's
+(WSASYSNOTREADY for WSAStartup) for Winsock (W32SOCK's missing calls), ERROR_NO_NETWORK for MPR's
 WNet calls, and 0 (FALSE, NULL) otherwise. The first call of each stub
 is logged (`w32stub: OLE32.CoRegisterClassObject (not implemented)`).
 
@@ -673,7 +713,8 @@ by itself; W32USER sends WM_MOUSEACTIVATE first and activates it only
 for MA_ACTIVATE(ANDEAT). Delphi's action bar popups answer
 MA_NOACTIVATE; activated, they would hand the activation back to the
 main window, which then came up over them. The design-time packages that use sockets
-(dclnet70, dclsoap70, dclindy70...) fail to load: WSAStartup is a stub.
+(dclnet70, dclsoap70, dclindy70...) load (Winsock); the shell controls'
+(dclshlctrls70) does not: SHGetDesktopFolder is a stub.
 What it needed besides COMCTL32: VERSION (it wants COMCTL32 4.71), DLL
 entry points for LoadLibrary (packages kept the program's HInstance
 without them), built-in controls drawing into the DC WM_PAINT brings in

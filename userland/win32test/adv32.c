@@ -1,12 +1,13 @@
 /* ADV32: tests of rs2's ADVAPI32 (W32ADV.DLL) and of the polite stubs
  * (W32STUB.DLL) for functions and DLLs rs2 lacks, and of OLE32 and
- * OLEAUT32's basics (W32OLE.DLL), and of some of COMCTL32's controls
- * (W32CCTL.DLL) (docs/WIN32.md). Each
+ * OLEAUT32's basics (W32OLE.DLL), of some of COMCTL32's controls
+ * (W32CCTL.DLL) and of Winsock (W32SOCK.DLL) (docs/WIN32.md). Each
  * failed check prints a line (also to the debugger output, rs2's kernel
  * log), then "adv32 done: N failure(s) in M checks"; the exit code is N.
  * Built with MinGW-w64 (build.sh).
  */
 #include <winsock2.h>
+#include <ws2tcpip.h>
 #include <windows.h>
 #include <sddl.h>
 #include <commctrl.h>
@@ -302,7 +303,6 @@ WINBASEAPI BOOL WINAPI GetNumaHighestNodeNumber(PULONG);
 static void stubs(void)
 {
     GUID g = {0};
-    WSADATA wsa;
     ULONG node = 7;
     DWORD dummy;
     HMODULE h;
@@ -337,16 +337,13 @@ static void stubs(void)
             && strcmp(s, "5.81.4704.1100") == 0);
         free(vb);
     }
-    /* A DLL rs2 has none of: WS2_32. */
-    r = WSAStartup(MAKEWORD(2, 2), &wsa);
-    checkv("WSAStartup: WSASYSNOTREADY", r == WSASYSNOTREADY, r);
     /* A system DLL rs2 has only stubs for is loaded as on Windows (VCL's
      * CommCtrl finds COMCTL32 with GetModuleHandle), its functions are
      * the stubs; a DLL nobody has is not; in a DLL rs2 implements, a
      * missing function is NULL (programs probe for optional calls). */
-    h = LoadLibraryA("WS2_32.DLL");
-    check("LoadLibraryA(WS2_32)", h != NULL && GetModuleHandleA("ws2_32.dll") == h);
-    check("GetProcAddress of a stub", GetProcAddress(h, "WSAStartup") != NULL && GetProcAddress(h, "NoSuchFunction") == NULL);
+    h = LoadLibraryA("WINMM.DLL");
+    check("LoadLibraryA(WINMM)", h != NULL && GetModuleHandleA("winmm.dll") == h);
+    check("GetProcAddress of a stub", GetProcAddress(h, "PlaySoundA") != NULL && GetProcAddress(h, "NoSuchFunction") == NULL);
     check("LoadLibraryA(NOSUCH) fails", LoadLibraryA("NOSUCH.DLL") == NULL && GetLastError() == ERROR_MOD_NOT_FOUND);
     check("GetProcAddress of a missing function", GetProcAddress(GetModuleHandleA("KERNEL32"), "GetNumaHighestNodeNumber") == NULL);
     check("LoadLibraryA(ADVAPI32)", LoadLibraryA("ADVAPI32.DLL") != NULL);
@@ -361,7 +358,9 @@ static void stubs(void)
 static UINT last_notify, notifies, heights, shows, tips_created;
 static int veto;
 static WPARAM last_vscroll, last_hscroll;
-static UINT hscrolls, commands;
+static UINT hscrolls, commands, asyncs;
+static WPARAM async_w;
+static LPARAM async_l;
 static WPARAM last_command;
 
 static LRESULT CALLBACK parent_proc(HWND h, UINT m, WPARAM w, LPARAM l)
@@ -388,6 +387,12 @@ static LRESULT CALLBACK parent_proc(HWND h, UINT m, WPARAM w, LPARAM l)
         last_vscroll = w;
         return 0;
     }
+    if (m == WM_USER + 1) {
+        async_w = w;
+        async_l = l;
+        asyncs++;
+        return 0;
+    }
     if (m == WM_COMMAND) {
         last_command = w;
         commands++;
@@ -411,6 +416,188 @@ static void text_is(const char *what, HWND h, const char *want)
         snprintf(m, sizeof m, "adv32:   (got \"%s\", wanted \"%s\")", b, want);
         say(m);
     }
+}
+
+/* Run the message loop until `*n` passes `want` (or two seconds). */
+static void pump_until(volatile UINT *n, UINT want)
+{
+    DWORD t0 = GetTickCount();
+    MSG msg;
+    while (*n < want && GetTickCount() - t0 < 2000) {
+        while (PeekMessageA(&msg, NULL, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&msg);
+            DispatchMessageA(&msg);
+        }
+        Sleep(10);
+    }
+}
+
+/* A listening socket on 127.0.0.1 (a port of the system's); its port. */
+static SOCKET listener(u_short *port)
+{
+    struct sockaddr_in a;
+    int len = sizeof a;
+    SOCKET s = socket(AF_INET, SOCK_STREAM, 0);
+    memset(&a, 0, sizeof a);
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = inet_addr("127.0.0.1");
+    if (s == INVALID_SOCKET || bind(s, (struct sockaddr *)&a, sizeof a) != 0 || listen(s, 5) != 0 || getsockname(s, (struct sockaddr *)&a, &len) != 0)
+        return INVALID_SOCKET;
+    *port = a.sin_port;
+    return s;
+}
+
+static SOCKET connect_to(u_short port)
+{
+    struct sockaddr_in a;
+    SOCKET c = socket(AF_INET, SOCK_STREAM, 0);
+    memset(&a, 0, sizeof a);
+    a.sin_family = AF_INET;
+    a.sin_port = port;
+    a.sin_addr.s_addr = inet_addr("127.0.0.1");
+    if (connect(c, (struct sockaddr *)&a, sizeof a) != 0) {
+        closesocket(c);
+        return INVALID_SOCKET;
+    }
+    return c;
+}
+
+/* Winsock (W32SOCK.DLL, over rs2's TCP/IP): the database, a TCP
+ * connection and UDP over the loopback, select, non-blocking sockets,
+ * WSAAsyncSelect and WSAEventSelect. */
+static void winsock(HWND wnd)
+{
+    WSADATA wsa;
+    struct hostent *he;
+    struct servent *se;
+    struct protoent *pe;
+    struct addrinfo hints, *ai = NULL;
+    struct sockaddr_in a, from;
+    char host[128], buf[64];
+    SOCKET ls, c, s, u;
+    u_short port;
+    u_long on = 1;
+    fd_set rd;
+    struct timeval tv = { 1, 0 };
+    int r, len;
+    WSAEVENT ev;
+    WSANETWORKEVENTS ne;
+
+    r = WSAStartup(MAKEWORD(1, 1), &wsa);
+    check("WSAStartup(1.1)", r == 0 && wsa.wVersion == MAKEWORD(1, 1) && wsa.wHighVersion == MAKEWORD(2, 2) && wsa.iMaxSockets > 0);
+    r = WSAStartup(MAKEWORD(2, 2), &wsa);
+    check("WSAStartup(2.2)", r == 0 && wsa.wVersion == MAKEWORD(2, 2) && strstr(wsa.szDescription, "Winsock") != NULL);
+    check("WSAStartup(3.0): 2.2", WSAStartup(MAKEWORD(3, 0), &wsa) == 0 && wsa.wVersion == MAKEWORD(2, 2));
+    WSACleanup();
+    check("WSAStartup(0.9) fails", WSAStartup(MAKEWORD(0, 9), &wsa) == WSAVERNOTSUPPORTED);
+
+    /* The database. */
+    check("gethostname", gethostname(host, sizeof host) == 0 && host[0] != 0);
+    he = gethostbyname("localhost");
+    check("gethostbyname(localhost): 127.0.0.1", he && he->h_addrtype == AF_INET && he->h_length == 4 && he->h_addr_list[0] && ((struct in_addr *)he->h_addr_list[0])->s_addr == inet_addr("127.0.0.1"));
+    check("inet_addr", inet_addr("10.1.2.3") == htonl(0x0a010203) && inet_addr("nonsense") == INADDR_NONE);
+    a.sin_addr.s_addr = htonl(0xc0a80105);
+    check("inet_ntoa", strcmp(inet_ntoa(a.sin_addr), "192.168.1.5") == 0);
+    se = getservbyname("ftp", "tcp");
+    check("getservbyname(ftp): 21", se && se->s_port == htons(21) && strcmp(se->s_proto, "tcp") == 0);
+    se = getservbyport(htons(23), "tcp");
+    check("getservbyport(23): telnet", se && strcmp(se->s_name, "telnet") == 0);
+    pe = getprotobyname("udp");
+    check("getprotobyname(udp): 17", pe && pe->p_proto == 17);
+    check("htons/ntohl", htons(0x1234) == 0x3412 && ntohl(0x12345678) == 0x78563412);
+    memset(&hints, 0, sizeof hints);
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_STREAM;
+    r = getaddrinfo("127.0.0.1", "80", &hints, &ai);
+    check("getaddrinfo", r == 0 && ai && ai->ai_family == AF_INET && ai->ai_socktype == SOCK_STREAM
+          && ((struct sockaddr_in *)ai->ai_addr)->sin_port == htons(80) && ai->ai_next == NULL);
+    if (ai)
+        freeaddrinfo(ai);
+
+    /* TCP over the loopback. */
+    ls = listener(&port);
+    check("socket, bind, listen, getsockname", ls != INVALID_SOCKET && port != 0);
+    c = connect_to(port);
+    check("connect", c != INVALID_SOCKET);
+    len = sizeof from;
+    s = accept(ls, (struct sockaddr *)&from, &len);
+    check("accept", s != INVALID_SOCKET && from.sin_family == AF_INET && from.sin_addr.s_addr == inet_addr("127.0.0.1"));
+    check("send", send(c, "hello", 5, 0) == 5);
+    FD_ZERO(&rd);
+    FD_SET(s, &rd);
+    FD_SET(ls, &rd);
+    r = select(0, &rd, NULL, NULL, &tv);
+    check("select: the data's socket", r == 1 && FD_ISSET(s, &rd) && !FD_ISSET(ls, &rd));
+    memset(buf, 0, sizeof buf);
+    check("recv", recv(s, buf, sizeof buf, 0) == 5 && memcmp(buf, "hello", 5) == 0);
+    check("ioctlsocket(FIONBIO)", ioctlsocket(s, FIONBIO, &on) == 0);
+    r = recv(s, buf, sizeof buf, 0);
+    checkv("non-blocking recv: WSAEWOULDBLOCK", r == SOCKET_ERROR && WSAGetLastError() == WSAEWOULDBLOCK, WSAGetLastError());
+    check("GetLastError is WSAGetLastError", GetLastError() == WSAEWOULDBLOCK);
+    send(c, "abc", 3, 0);
+    FD_ZERO(&rd);
+    FD_SET(s, &rd);
+    select(0, &rd, NULL, NULL, &tv);
+    on = 0;
+    check("ioctlsocket(FIONREAD)", ioctlsocket(s, FIONREAD, &on) == 0 && on == 3);
+    recv(s, buf, sizeof buf, 0);
+    closesocket(c);
+    FD_ZERO(&rd);
+    FD_SET(s, &rd);
+    check("select: readable when the peer closes", select(0, &rd, NULL, NULL, &tv) == 1);
+    r = recv(s, buf, sizeof buf, 0);
+    checkv("recv after the peer closed: 0", r == 0, r);
+    closesocket(s);
+
+    /* UDP. */
+    u = socket(AF_INET, SOCK_DGRAM, 0);
+    memset(&a, 0, sizeof a);
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = inet_addr("127.0.0.1");
+    len = sizeof a;
+    check("UDP bind", u != INVALID_SOCKET && bind(u, (struct sockaddr *)&a, sizeof a) == 0 && getsockname(u, (struct sockaddr *)&a, &len) == 0);
+    check("sendto", sendto(u, "dgram", 5, 0, (struct sockaddr *)&a, sizeof a) == 5);
+    len = sizeof from;
+    memset(buf, 0, sizeof buf);
+    check("recvfrom", recvfrom(u, buf, sizeof buf, 0, (struct sockaddr *)&from, &len) == 5 && memcmp(buf, "dgram", 5) == 0 && from.sin_port == a.sin_port);
+    closesocket(u);
+
+    /* WSAAsyncSelect: FD_ACCEPT, then FD_READ and FD_CLOSE on the socket
+     * accepted (it has the listener's WSAAsyncSelect). */
+    asyncs = 0;
+    check("WSAAsyncSelect", WSAAsyncSelect(ls, wnd, WM_USER + 1, FD_ACCEPT | FD_READ | FD_CLOSE) == 0);
+    c = connect_to(port);
+    pump_until(&asyncs, 1);
+    check("FD_ACCEPT", asyncs >= 1 && async_w == ls && WSAGETSELECTEVENT(async_l) == FD_ACCEPT && WSAGETSELECTERROR(async_l) == 0);
+    s = accept(ls, NULL, NULL);
+    asyncs = 0;
+    send(c, "x", 1, 0);
+    pump_until(&asyncs, 1);
+    check("FD_READ", asyncs >= 1 && async_w == s && WSAGETSELECTEVENT(async_l) == FD_READ);
+    recv(s, buf, sizeof buf, 0);
+    asyncs = 0;
+    closesocket(c);
+    pump_until(&asyncs, 1);
+    check("FD_CLOSE", asyncs >= 1 && async_w == s && WSAGETSELECTEVENT(async_l) == FD_CLOSE);
+    closesocket(s);
+    closesocket(ls);
+
+    /* WSAEventSelect. */
+    ls = listener(&port);
+    ev = WSACreateEvent();
+    check("WSAEventSelect", ev != WSA_INVALID_EVENT && WSAEventSelect(ls, ev, FD_ACCEPT) == 0);
+    c = connect_to(port);
+    r = WSAWaitForMultipleEvents(1, &ev, FALSE, 2000, FALSE);
+    check("WSAWaitForMultipleEvents", r == WSA_WAIT_EVENT_0);
+    memset(&ne, 0, sizeof ne);
+    check("WSAEnumNetworkEvents: FD_ACCEPT", WSAEnumNetworkEvents(ls, ev, &ne) == 0 && (ne.lNetworkEvents & FD_ACCEPT) && ne.iErrorCode[FD_ACCEPT_BIT] == 0);
+    check("and the event reset", WSAWaitForMultipleEvents(1, &ev, FALSE, 0, FALSE) == WSA_WAIT_TIMEOUT);
+    WSACloseEvent(ev);
+    closesocket(c);
+    closesocket(ls);
+
+    check("WSACleanup", WSACleanup() == 0 && WSACleanup() == 0);
+    check("WSACleanup, once too often", WSACleanup() == SOCKET_ERROR && WSAGetLastError() == WSANOTINITIALISED);
 }
 
 /* COMCTL32's up-down control, rebar, progress bar, trackbar, tooltips,
@@ -802,6 +989,7 @@ static void controls(void)
     text_is("DTM_SETRANGE keeps it in range", dtp, "2027-01-31");
     check("DTM_SETSYSTEMTIME(GDT_NONE)", SendMessageA(dtp, DTM_SETSYSTEMTIME, GDT_NONE, 0) && SendMessageA(dtp, DTM_GETSYSTEMTIME, 0, (LPARAM)&s2) == GDT_NONE);
     check("no month calendar unless dropped down", SendMessageA(dtp, DTM_GETMONTHCAL, 0, 0) == 0);
+    winsock(parent);
     DestroyWindow(parent);
 }
 
