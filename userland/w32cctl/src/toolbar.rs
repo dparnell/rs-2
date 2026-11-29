@@ -239,7 +239,10 @@ fn layout(h: u32) {
     // A size set with TB_SETBUTTONSIZE is never less than that (the
     // bitmap and its borders, and text below it): Windows grows it, and
     // VCL's TToolBar sets 1 x 1 and reads the size back.
-    let natural = (t.bmp.0 + 7, t.bmp.1 + 7 + if any_text && !list { text_h + 2 } else { 0 });
+    // Without text below: the bitmap and the padding (7 x 6), at least
+    // 22 high (16 x 15 and 16 x 16 bitmaps make 23 x 22 buttons, 24 x 24
+    // ones 31 x 30, as Windows').
+    let natural = (t.bmp.0 + t.padding.0, if any_text && !list { t.bmp.1 + 7 + text_h + 2 } else { (t.bmp.1 + t.padding.1).max(22) });
     let (bw0, bh0) = if t.btn_set { (t.set_btn.0.max(natural.0), t.set_btn.1.max(natural.1)) } else { natural };
     let bh = if any_text && list { bh0.max(text_h + 7) } else { bh0 };
     let wrapable = s & TBSTYLE_WRAPABLE != 0;
@@ -380,6 +383,41 @@ fn nm_toolbar(h: u32, code: i32, i: usize) -> u32 {
         v.extend_from_slice(&(x as u32).to_le_bytes());
     }
     notify_to(h, target(h, t), code, &v)
+}
+
+// ---- COMCTL32's standard images (HINST_COMMCTRL) ----
+
+const HINST_COMMCTRL: u32 = u32::MAX;
+
+/// Add a standard set (IDB_STD_*, IDB_VIEW_*, IDB_HIST_*) to the
+/// toolbar's image list (the program's, else its own), its bitmaps
+/// becoming that size, as Windows does: the index of its first image,
+/// and the list's count after.
+fn add_standard(h: u32, id: u32) -> (u32, u32) {
+    let Some((bm, mask, s, _n)) = crate::stdimages::load(id) else { return (u32::MAX, 0) };
+    let Some(t) = st(h) else { return (u32::MAX, 0) };
+    t.bmp = (s, s);
+    let list = if t.images[0] != 0 {
+        t.images[0]
+    } else {
+        if t.own_iml != 0 && crate::imagelist::ImageList_GetImageCount(t.own_iml) == 0 {
+            crate::imagelist::ImageList_SetIconSize(t.own_iml, s, s);
+        }
+        if t.own_iml == 0 {
+            t.own_iml = crate::imagelist::ImageList_Create(s, s, 0x19, 16, 16);
+        }
+        t.own_iml
+    };
+    let before = crate::imagelist::ImageList_GetImageCount(list) as u32;
+    crate::imagelist::ImageList_Add(list, bm, mask);
+    unsafe {
+        DeleteObject(bm);
+        DeleteObject(mask);
+    }
+    let after = crate::imagelist::ImageList_GetImageCount(list) as u32;
+    layout(h);
+    invalidate(h);
+    (before, after)
 }
 
 // ---- Tooltips (TBSTYLE_TOOLTIPS) ----
@@ -1047,6 +1085,9 @@ pub extern "stdcall" fn Rs2CctlToolbarProc(h: u32, m: u32, w: u32, l: u32) -> u3
                 return u32::MAX;
             }
             let (hinst, id) = (rd32(l, 0), rd32(l, 4));
+            if hinst == HINST_COMMCTRL {
+                return add_standard(h, id).0;
+            }
             if t.own_iml == 0 {
                 t.own_iml = crate::imagelist::ImageList_Create(t.bmp.0, t.bmp.1, 0x19, 4, 4);
             }
@@ -1054,9 +1095,9 @@ pub extern "stdcall" fn Rs2CctlToolbarProc(h: u32, m: u32, w: u32, l: u32) -> u3
             if hinst == 0 {
                 crate::imagelist::ImageList_AddMasked(t.own_iml, id, 0x00c0_c0c0);
             } else {
-                // A bitmap resource of a module (HINST_COMMCTRL's
-                // standard bitmaps are not here): w images, blank.
-                let bm = unsafe { LoadImageW(if hinst == u32::MAX { 0 } else { hinst }, id as *const u16, 0, 0, 0, 0) };
+                // A bitmap resource of a module (w images, blank if it
+                // has none).
+                let bm = unsafe { LoadImageW(hinst, id as *const u16, 0, 0, 0, 0) };
                 if bm != 0 {
                     crate::imagelist::ImageList_AddMasked(t.own_iml, bm, 0x00c0_c0c0);
                     unsafe { DeleteObject(bm) };
@@ -1068,7 +1109,14 @@ pub extern "stdcall" fn Rs2CctlToolbarProc(h: u32, m: u32, w: u32, l: u32) -> u3
             invalidate(h);
             before
         }
-        TB_REPLACEBITMAP | TB_LOADIMAGES => 0,
+        // TB_LOADIMAGES: a standard set; the image list's count.
+        TB_LOADIMAGES => {
+            if l != HINST_COMMCTRL {
+                return 0;
+            }
+            add_standard(h, w).1
+        }
+        TB_REPLACEBITMAP => 0,
         TB_ADDSTRINGA | TB_ADDSTRINGW => add_strings(t, w, l, m == TB_ADDSTRINGW),
         TB_GETSTRINGA | TB_GETSTRINGW => {
             let k = hi(w) as usize;

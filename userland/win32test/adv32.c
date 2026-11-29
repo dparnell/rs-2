@@ -685,8 +685,31 @@ static void controls(void)
     ti.lpszText = tbuf;
     SendMessageA(tt, TTM_GETTEXTA, 0, (LPARAM)&ti);
     checkv("a button's tip from the parent", strcmp(tbuf, "callback 202") == 0, (long)tbuf[0]);
+    /* COMCTL32's standard images: TB_LOADIMAGES gives the list's count,
+     * TB_ADDBITMAP the first one's index; 16 x 16 images make 23 x 22
+     * buttons, 24 x 24 ones 31 x 30. */
+    v = SendMessageA(tbar, TB_LOADIMAGES, IDB_STD_SMALL_COLOR, (LPARAM)HINST_COMMCTRL);
+    checkv("TB_LOADIMAGES(IDB_STD_SMALL_COLOR): 15", v == 15, (long)v);
+    {
+        TBADDBITMAP ab = { HINST_COMMCTRL, IDB_VIEW_SMALL_COLOR };
+        v = SendMessageA(tbar, TB_ADDBITMAP, 0, (LPARAM)&ab);
+        checkv("TB_ADDBITMAP(IDB_VIEW_SMALL_COLOR): from 15", v == 15, (long)v);
+    }
+    v = SendMessageA(tbar, TB_LOADIMAGES, IDB_HIST_SMALL_COLOR, (LPARAM)HINST_COMMCTRL);
+    checkv("TB_LOADIMAGES(IDB_HIST_SMALL_COLOR): 33 in all", v == 33, (long)v);
+    v = SendMessageA(tbar, TB_GETBUTTONSIZE, 0, 0);
+    checkv("16 x 16 images: 23 x 22 buttons", v == MAKELONG(23, 22), (long)v);
+    v = SendMessageA(tbar, TB_LOADIMAGES, 99, (LPARAM)HINST_COMMCTRL);
+    check("TB_LOADIMAGES: no such set", v == 0);
     DestroyWindow(tbar);
     check("the toolbar's tooltip goes with it", !IsWindow(tt));
+    tbar = CreateWindowExA(0, TOOLBARCLASSNAMEA, "", WS_CHILD | WS_VISIBLE, 0, 0, 0, 0, parent, (HMENU)12, wc.hInstance, NULL);
+    SendMessageA(tbar, TB_BUTTONSTRUCTSIZE, sizeof(TBBUTTON), 0);
+    v = SendMessageA(tbar, TB_LOADIMAGES, IDB_STD_LARGE_COLOR, (LPARAM)HINST_COMMCTRL);
+    check("TB_LOADIMAGES(IDB_STD_LARGE_COLOR)", v == 15);
+    v = SendMessageA(tbar, TB_GETBUTTONSIZE, 0, 0);
+    checkv("24 x 24 images: 31 x 30 buttons", v == MAKELONG(31, 30), (long)v);
+    DestroyWindow(tbar);
     DestroyWindow(parent);
 }
 

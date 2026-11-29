@@ -27,6 +27,7 @@ mod pager;
 mod progress;
 mod rebar;
 mod status;
+mod stdimages;
 mod tab;
 mod toolbar;
 mod tooltip;
