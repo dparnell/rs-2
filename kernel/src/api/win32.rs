@@ -19,6 +19,7 @@
 //! | 432 | `Rs2W32Unhandled(PEXCEPTION_RECORD, PCONTEXT)`: nobody handled it: the default action (the process ends, POPUPLOG) |
 //! | 433 | `Rs2W32Modules(PULONG pBuf, ULONG cMax)`: the PE modules the process uses, dependencies first, as (image base, module handle) pairs, at most `cMax`; returns how many there are |
 //! | 434 | `Rs2W32AllocAt(ULONG addr, ULONG cb, ULONG fl)`: private memory at `addr` (64 KB aligned; PAG_ flags), as VirtualAlloc with an address reserves it |
+//! | 435 | `Rs2W32DebugRaise(PEXCEPTION_RECORD)`: a debugger's first chance at a software exception (RaiseException, OutputDebugString), as Windows gives it one: 1 if the debugger handled it (the caller goes on after the raise), 0 if not or there is no debugger |
 
 use alloc::sync::Arc;
 use alloc::vec::Vec;
@@ -282,6 +283,12 @@ pub fn unhandled(c: &mut Ctx) -> u32 {
     default_action(c.f, &p, &t, os2_code(code));
     c.no_return = true;
     0
+}
+
+/// Rs2W32DebugRaise(pRecord)
+pub fn debug_raise(c: &mut Ctx) -> u32 {
+    let (p, t) = (c.process.clone(), c.thread.clone());
+    super::debug::software_exception(c.f, &p, &t, c.arg(0)) as u32
 }
 
 /// The PE modules a process uses, dependencies first.

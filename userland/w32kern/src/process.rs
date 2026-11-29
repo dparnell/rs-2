@@ -346,7 +346,7 @@ pub struct ProcessInformation {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CreateProcessA(app: *const u8, cmdline: *const u8, _psa: u32, _tsa: u32, _inherit: i32, _flags: u32, env: *const u8, cwd: *const u8, si: *const u32, pi: *mut ProcessInformation) -> i32 {
+pub unsafe extern "stdcall" fn CreateProcessA(app: *const u8, cmdline: *const u8, _psa: u32, _tsa: u32, _inherit: i32, flags: u32, env: *const u8, cwd: *const u8, si: *const u32, pi: *mut ProcessInformation) -> i32 {
     let cl = unsafe { cstr(cmdline) }.to_vec();
     let (prog, rest) = split_cmdline(&cl);
     let (path, rest) = if !app.is_null() {
@@ -401,7 +401,11 @@ pub unsafe extern "stdcall" fn CreateProcessA(app: *const u8, cmdline: *const u8
     let p = z(&path);
     let mut fail_name = [0u8; 260];
     let mut res = os2::ResultCodes { code_terminate: 0, code_result: 0 };
-    let rc = unsafe { os2::DosExecPgm(fail_name.as_mut_ptr(), 260, os2::EXEC_ASYNCRESULT, args.as_ptr(), env_b.as_ptr(), &mut res, p.as_ptr()) };
+    // DEBUG_PROCESS, DEBUG_ONLY_THIS_PROCESS: traced (EXEC_TRACE), for
+    // DosDebug (debug.rs).
+    let debug = flags & 3 != 0;
+    let mode = if debug { 3 } else { os2::EXEC_ASYNCRESULT };
+    let rc = unsafe { os2::DosExecPgm(fail_name.as_mut_ptr(), 260, mode, args.as_ptr(), env_b.as_ptr(), &mut res, p.as_ptr()) };
     if let Some(d) = old_dir {
         unsafe { crate::file::SetCurrentDirectoryA(z(&d).as_ptr()) };
     }
@@ -419,10 +423,11 @@ pub unsafe extern "stdcall" fn CreateProcessA(app: *const u8, cmdline: *const u8
     }
     let pid = res.code_terminate;
     let obj = Waitable::new(Kind::Process { pid, done: false, code: STILL_ACTIVE });
+    let thread = if debug { crate::debug::start(pid, obj.clone()) } else { 0 };
     if !pi.is_null() {
         unsafe {
             (*pi).process = handles::add(Obj::Wait(obj.clone()));
-            (*pi).thread = handles::add(Obj::Wait(obj));
+            (*pi).thread = if debug { thread } else { handles::add(Obj::Wait(obj)) };
             (*pi).pid = pid;
             (*pi).tid = 1;
         }
@@ -499,6 +504,10 @@ pub extern "stdcall" fn TerminateProcess(h: u32, code: u32) -> i32 {
     let pid = o.read(|k| if let Kind::Process { pid, .. } = k { *pid } else { 0 });
     if pid == 0 {
         return fail(err::INVALID_HANDLE, FALSE);
+    }
+    // A debuggee ends through DosDebug.
+    if crate::debug::terminate(pid) {
+        return TRUE;
     }
     let rc = unsafe { os2::DosKillProcess(1, pid) };
     if rc != 0 { fail(win_error(rc), FALSE) } else { TRUE }
@@ -812,13 +821,81 @@ pub unsafe extern "stdcall" fn LoadLibraryW(name: *const u16) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn LoadLibraryExA(name: *const u8, _file: u32, _flags: u32) -> u32 {
-    load_library(unsafe { cstr(name) })
+pub unsafe extern "stdcall" fn LoadLibraryExA(name: *const u8, _file: u32, flags: u32) -> u32 {
+    load_library_ex(unsafe { cstr(name) }, flags)
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn LoadLibraryExW(name: *const u16, _file: u32, _flags: u32) -> u32 {
-    load_library(&from_wide(unsafe { wstr(name) }))
+pub unsafe extern "stdcall" fn LoadLibraryExW(name: *const u16, _file: u32, flags: u32) -> u32 {
+    load_library_ex(&from_wide(unsafe { wstr(name) }), flags)
+}
+
+/// Modules loaded as data files: (image base, size).
+static DATAFILES: Global<Vec<(u32, u32)>> = Global::new(Vec::new());
+
+/// LOAD_LIBRARY_AS_DATAFILE (and _EXCLUSIVE, AS_IMAGE_RESOURCE), or
+/// DONT_RESOLVE_DLL_REFERENCES for a program: the file laid out as its
+/// image (headers and sections where they go), nothing run, its
+/// resources there to find. A module loaded already is that module.
+fn load_library_ex(name: &[u8], flags: u32) -> u32 {
+    if flags & 0x63 == 0 {
+        return load_library(name);
+    }
+    let loaded = unsafe { GetModuleHandleA(z(name).as_ptr()) };
+    if loaded != 0 {
+        return loaded;
+    }
+    let path = if name.iter().any(|&c| c == b'\\' || c == b'/' || c == b':') {
+        Some(name.to_vec())
+    } else {
+        find_program(name)
+    };
+    let Some(path) = path else { return fail(err::MOD_NOT_FOUND, 0) };
+    let p = z(&path);
+    // GENERIC_READ, share read and write, OPEN_EXISTING.
+    let h = unsafe { crate::file::CreateFileA(p.as_ptr(), 0x8000_0000, 3, core::ptr::null(), 3, 0, 0) };
+    if h == handles::INVALID_HANDLE_VALUE {
+        return fail(err::MOD_NOT_FOUND, 0);
+    }
+    let n = unsafe { crate::file::GetFileSize(h, core::ptr::null_mut()) };
+    let mut data = alloc::vec![0u8; n as usize];
+    let mut got = 0u32;
+    unsafe { crate::file::ReadFile(h, data.as_mut_ptr(), n, &mut got, 0) };
+    crate::handles::CloseHandle(h);
+    data.truncate(got as usize);
+    let rd16 = |o: usize| data.get(o..o + 2).map_or(0, |b| u16::from_le_bytes([b[0], b[1]]) as usize);
+    let rd32 = |o: usize| data.get(o..o + 4).map_or(0, |b| u32::from_le_bytes(b.try_into().unwrap()) as usize);
+    let pe = rd32(0x3c);
+    if rd16(0) != 0x5a4d || rd32(pe) != 0x4550 {
+        // ERROR_BAD_EXE_FORMAT
+        return fail(193, 0);
+    }
+    let dll = rd16(pe + 22) & 0x2000 != 0;
+    if flags & 0x62 == 0 && dll {
+        // DONT_RESOLVE_DLL_REFERENCES for a DLL: loaded as usual.
+        return load_library(name);
+    }
+    let opt = pe + 24;
+    let (image, headers) = (rd32(opt + 56), rd32(opt + 60));
+    let mut base: *mut u8 = core::ptr::null_mut();
+    if image == 0 || unsafe { os2::DosAllocMem(&mut base, image as u32, os2::PAG_READ | os2::PAG_WRITE | os2::PAG_COMMIT) } != 0 {
+        return fail(err::NOT_ENOUGH_MEMORY, 0);
+    }
+    let copy = |dst: usize, src: usize, len: usize| {
+        let len = len.min(data.len().saturating_sub(src)).min(image.saturating_sub(dst));
+        if len > 0 {
+            unsafe { core::ptr::copy_nonoverlapping(data.as_ptr().add(src), base.add(dst), len) };
+        }
+    };
+    copy(0, 0, headers.min(data.len()));
+    let sections = opt + rd16(pe + 20);
+    for i in 0..rd16(pe + 6) {
+        let s = sections + i * 40;
+        let (vsize, va, raw, at) = (rd32(s + 8), rd32(s + 12), rd32(s + 16), rd32(s + 20));
+        copy(va, at, raw.min(if vsize != 0 { vsize } else { raw }));
+    }
+    DATAFILES.with(|d| d.push((base as u32, image as u32)));
+    base as u32
 }
 
 /// FreeLibrary: modules stay loaded (their DLL_PROCESS_DETACH comes at
@@ -826,6 +903,10 @@ pub unsafe extern "stdcall" fn LoadLibraryExW(name: *const u16, _file: u32, _fla
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn FreeLibrary(h: u32) -> i32 {
     if is_stub_handle(h) {
+        return TRUE;
+    }
+    if DATAFILES.with(|d| d.iter().position(|x| x.0 == h).map(|i| d.remove(i))).is_some() {
+        unsafe { os2::DosFreeMem(h as *mut u8) };
         return TRUE;
     }
     if hmte_of(h) == 0 {

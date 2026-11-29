@@ -165,12 +165,17 @@ pub extern "stdcall" fn IsDebuggerPresent() -> i32 {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn OutputDebugStringA(s: *const u8) {
-    crate::trace(unsafe { cstr(s) });
+    // A debugger's OUTPUT_DEBUG_STRING_EVENT, else the kernel's log.
+    let t = unsafe { cstr(s) };
+    if !crate::debug::output_string(s, t.len() as u32) {
+        crate::trace(t);
+    }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn OutputDebugStringW(s: *const u16) {
-    crate::trace(&crate::text::from_wide(unsafe { wstr(s) }));
+    let a = crate::z(&crate::text::from_wide(unsafe { wstr(s) }));
+    unsafe { OutputDebugStringA(a.as_ptr()) };
 }
 
 #[unsafe(no_mangle)]
@@ -325,16 +330,15 @@ pub extern "stdcall" fn SetProcessAffinityMask(_h: u32, _m: u32) -> i32 {
     TRUE
 }
 
-/// Another thread's registers: not available (rs2 has no call for it
-/// yet).
+/// A thread's registers: a debuggee's (debug.rs); not our own threads'.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetThreadContext(_h: u32, _ctx: u32) -> i32 {
-    fail(err::CALL_NOT_IMPLEMENTED, FALSE)
+pub unsafe extern "stdcall" fn GetThreadContext(h: u32, ctx: *mut u8) -> i32 {
+    unsafe { crate::debug::get_context(h, ctx) }.unwrap_or_else(|| fail(err::CALL_NOT_IMPLEMENTED, FALSE))
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SetThreadContext(_h: u32, _ctx: u32) -> i32 {
-    fail(err::CALL_NOT_IMPLEMENTED, FALSE)
+pub unsafe extern "stdcall" fn SetThreadContext(h: u32, ctx: *const u8) -> i32 {
+    unsafe { crate::debug::set_context(h, ctx) }.unwrap_or_else(|| fail(err::CALL_NOT_IMPLEMENTED, FALSE))
 }
 
 /// MulDiv: a * b / c rounded half away from zero, -1 on overflow or for

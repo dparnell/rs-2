@@ -120,6 +120,11 @@ fn file(h: Hive) -> u32 {
             match h {
                 Hive::System => {
                     create(h, b"HKLM", b"SOFTWARE\\Classes");
+                    // Windows always has these: COM servers' registration
+                    // opens them rather than making them.
+                    create(h, b"HKLM", b"SOFTWARE\\Classes\\CLSID");
+                    create(h, b"HKLM", b"SOFTWARE\\Classes\\Interface");
+                    create(h, b"HKLM", b"SOFTWARE\\Classes\\TypeLib");
                     create(h, b"HKLM", b"CONFIG\\0001");
                     create(h, b"HKLM", b"System\\CurrentControlSet\\Control");
                     create_mapping(h, b"HKLM", b"SOFTWARE\\MICROSOFT\\WINDOWS\\CURRENTVERSION\\FONTS", fonts);

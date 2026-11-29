@@ -750,12 +750,18 @@ unsafe extern "C" {
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn ResumeThread(h: u32) -> u32 {
+    if let Some(prev) = crate::debug::suspend(h, false) {
+        return prev;
+    }
     let Some((t, _)) = thread_tid(h) else { return fail(err::INVALID_HANDLE, 0xffff_ffff) };
     if unsafe { DosResumeThread(t) } == 0 { 1 } else { 0 }
 }
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn SuspendThread(h: u32) -> u32 {
+    if let Some(prev) = crate::debug::suspend(h, true) {
+        return prev;
+    }
     let Some((t, _)) = thread_tid(h) else { return fail(err::INVALID_HANDLE, 0xffff_ffff) };
     if unsafe { DosSuspendThread(t) } == 0 { 0 } else { fail(err::INVALID_HANDLE, 0xffff_ffff) }
 }

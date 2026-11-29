@@ -48,6 +48,8 @@ unsafe extern "C" {
     fn Rs2W32Unhandled(rec: *const ExceptionRecord, ctx: *const Context) -> u32;
     #[link_name = "RS2API.433"]
     fn Rs2W32Modules(buf: *mut u32, max: u32) -> u32;
+    #[link_name = "RS2API.435"]
+    fn Rs2W32DebugRaise(rec: *const ExceptionRecord) -> u32;
 }
 
 // ---- Windows structures ----
@@ -655,6 +657,11 @@ extern "C" fn rs2_w32_raise(rec: *mut ExceptionRecord, ctx: *mut Context, code: 
             for i in 0..r.nparams as usize {
                 r.info[i] = params.add(i).read();
             }
+        }
+        // A debugger has the first chance (it handled it: the caller goes
+        // on after the raise).
+        if Rs2W32DebugRaise(rec) != 0 {
+            Rs2W32Continue(ctx);
         }
         dispatch(rec, ctx)
     }

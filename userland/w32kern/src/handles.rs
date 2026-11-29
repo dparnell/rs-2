@@ -20,6 +20,8 @@ pub enum Obj {
     Find { hdir: u32 },
     /// Events, mutexes, semaphores, threads, processes.
     Wait(Arc<Waitable>),
+    /// A file mapping (mapping.rs).
+    Mapping(Arc<crate::mapping::Mapping>),
 }
 
 static TABLE: Global<Vec<Option<Obj>>> = Global::new(Vec::new());
@@ -97,7 +99,7 @@ pub extern "stdcall" fn CloseHandle(h: u32) -> i32 {
             unsafe { os2::DosFindClose(hdir) };
             TRUE
         }
-        Some(Obj::Wait(_)) => TRUE,
+        Some(Obj::Wait(_)) | Some(Obj::Mapping(_)) => TRUE,
         None => fail(err::INVALID_HANDLE, FALSE),
     }
 }

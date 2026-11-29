@@ -534,6 +534,20 @@ pub fn exception(f: &mut TrapFrame, p: &Arc<Process>, t: &Arc<Thread>, code: u32
     stop(t, p, f, ev) != xcpt::CONTINUE_SEARCH
 }
 
+/// A software exception of a Win32 process (Rs2W32DebugRaise): its
+/// record, in Windows' layout (code, flags, nested record, address, the
+/// parameters), is the notification's Buffer; there is no context record
+/// (Len 0), the thread's registers are those of the call. True: the
+/// debugger handled it (XCPT_CONTINUE_EXECUTION).
+pub fn software_exception(f: &mut TrapFrame, p: &Arc<Process>, t: &Arc<Thread>, record: u32) -> bool {
+    if !connected(p) {
+        return false;
+    }
+    let mut b = [0u8; 4];
+    let addr = if p.space.lock().read_bytes(record.wrapping_add(12), &mut b) { u32::from_le_bytes(b) } else { 0 };
+    stop(t, p, f, Event::exception(t.tid, FIRST_CHANCE, addr, record, 0)) == xcpt::CONTINUE_EXECUTION
+}
+
 /// A thread of the process ended (others go on).
 pub fn thread_ended(p: &Process, tid: u32) {
     if !p.debugged.load(Ordering::Relaxed) {

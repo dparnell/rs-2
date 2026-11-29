@@ -1,0 +1,229 @@
+//! File mappings: CreateFileMapping, MapViewOfFile and friends.
+//!
+//! A mapping of the paging file (INVALID_HANDLE_VALUE) is OS/2 shared
+//! memory, named `\SHAREMEM\W32\name` when it has a name, so that every
+//! view of it, in any process, is the same memory. A mapping of a file is
+//! read into a view (OS/2 has no mapped files): a view with FILE_MAP_WRITE
+//! is written back to the file by FlushViewOfFile and UnmapViewOfFile;
+//! views do not see each other's changes before that.
+
+use alloc::sync::Arc;
+use alloc::vec::Vec;
+
+use crate::handles::{self, Obj, INVALID_HANDLE_VALUE};
+use crate::{err, fail, Global, FALSE, TRUE};
+
+pub struct Mapping {
+    /// The file (our own duplicate of its handle), or None for memory.
+    hf: Option<u32>,
+    size: u32,
+    /// The shared memory of a paging file mapping.
+    shared: u32,
+}
+
+impl Drop for Mapping {
+    fn drop(&mut self) {
+        if let Some(hf) = self.hf {
+            unsafe { os2::DosClose(hf) };
+        }
+        if self.shared != 0 {
+            unsafe { os2::DosFreeMem(self.shared as *mut u8) };
+        }
+    }
+}
+
+struct View {
+    addr: u32,
+    map: Arc<Mapping>,
+    offset: u32,
+    len: u32,
+    write: bool,
+}
+
+static VIEWS: Global<Vec<View>> = Global::new(Vec::new());
+
+const FILE_MAP_COPY: u32 = 1;
+const FILE_MAP_WRITE: u32 = 2;
+const ERROR_ALREADY_EXISTS: u32 = 183;
+const OBJ_GETTABLE: u32 = 0x100;
+const OBJ_GIVEABLE: u32 = 0x200;
+
+fn shared_name(name: &[u8]) -> Vec<u8> {
+    let mut n = b"\\SHAREMEM\\W32\\".to_vec();
+    for &c in name {
+        n.push(match c {
+            b'\\' | b'/' | b':' | b'*' | b'?' | b'"' | b'<' | b'>' | b'|' | b' ' => b'_',
+            c => c.to_ascii_uppercase(),
+        });
+    }
+    n.push(0);
+    n
+}
+
+fn file_size(hf: u32) -> u32 {
+    let mut b = [0u8; 24];
+    if unsafe { os2::DosQueryFileInfo(hf, 1, b.as_mut_ptr(), 24) } != 0 {
+        return 0;
+    }
+    u32::from_le_bytes(b[12..16].try_into().unwrap())
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn CreateFileMappingA(h: u32, _sa: u32, prot: u32, size_hi: u32, size_lo: u32, name: *const u8) -> u32 {
+    let _ = prot;
+    if size_hi != 0 {
+        return fail(err::NOT_ENOUGH_MEMORY, 0);
+    }
+    crate::set_error(0);
+    if h == INVALID_HANDLE_VALUE || h == 0 {
+        if size_lo == 0 {
+            return fail(err::INVALID_PARAMETER, 0);
+        }
+        let mut p: *mut u8 = core::ptr::null_mut();
+        let flags = os2::PAG_READ | os2::PAG_WRITE | os2::PAG_COMMIT;
+        if name.is_null() {
+            if unsafe { os2::DosAllocSharedMem(&mut p, core::ptr::null(), size_lo, flags | OBJ_GETTABLE | OBJ_GIVEABLE) } != 0 {
+                return fail(err::NOT_ENOUGH_MEMORY, 0);
+            }
+        } else {
+            let n = shared_name(unsafe { crate::cstr(name) });
+            if unsafe { os2::DosGetNamedSharedMem(&mut p, n.as_ptr(), os2::PAG_READ | os2::PAG_WRITE) } == 0 {
+                let m = Mapping { hf: None, size: size_lo, shared: p as u32 };
+                let r = handles::add(Obj::Mapping(Arc::new(m)));
+                crate::set_error(ERROR_ALREADY_EXISTS);
+                return r;
+            }
+            if unsafe { os2::DosAllocSharedMem(&mut p, n.as_ptr(), size_lo, flags) } != 0 {
+                return fail(err::NOT_ENOUGH_MEMORY, 0);
+            }
+        }
+        return handles::add(Obj::Mapping(Arc::new(Mapping { hf: None, size: size_lo, shared: p as u32 })));
+    }
+    let Some(hf) = handles::file(h) else { return fail(err::INVALID_HANDLE, 0) };
+    let mut dup = 0xffff_ffffu32;
+    if unsafe { os2::DosDupHandle(hf, &mut dup) } != 0 {
+        return fail(err::INVALID_HANDLE, 0);
+    }
+    let size = if size_lo != 0 { size_lo } else { file_size(dup) };
+    if size == 0 {
+        unsafe { os2::DosClose(dup) };
+        // ERROR_FILE_INVALID: an empty file cannot be mapped.
+        return fail(1006, 0);
+    }
+    handles::add(Obj::Mapping(Arc::new(Mapping { hf: Some(dup), size, shared: 0 })))
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn CreateFileMappingW(h: u32, sa: u32, prot: u32, size_hi: u32, size_lo: u32, name: *const u16) -> u32 {
+    let n = (!name.is_null()).then(|| crate::z(&crate::text::from_wide(unsafe { crate::wstr(name) })));
+    unsafe { CreateFileMappingA(h, sa, prot, size_hi, size_lo, n.as_ref().map_or(core::ptr::null(), |v| v.as_ptr())) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn OpenFileMappingA(_access: u32, _inherit: i32, name: *const u8) -> u32 {
+    if name.is_null() {
+        return fail(err::INVALID_PARAMETER, 0);
+    }
+    let n = shared_name(unsafe { crate::cstr(name) });
+    let mut p: *mut u8 = core::ptr::null_mut();
+    if unsafe { os2::DosGetNamedSharedMem(&mut p, n.as_ptr(), os2::PAG_READ | os2::PAG_WRITE) } != 0 {
+        return fail(err::FILE_NOT_FOUND, 0);
+    }
+    // Its size: as far as the object goes.
+    let mut size = 0xffff_ffffu32;
+    let mut fl = 0u32;
+    unsafe { os2::DosQueryMem(p, &mut size, &mut fl) };
+    handles::add(Obj::Mapping(Arc::new(Mapping { hf: None, size, shared: p as u32 })))
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn OpenFileMappingW(access: u32, inherit: i32, name: *const u16) -> u32 {
+    if name.is_null() {
+        return fail(err::INVALID_PARAMETER, 0);
+    }
+    let n = crate::z(&crate::text::from_wide(unsafe { crate::wstr(name) }));
+    unsafe { OpenFileMappingA(access, inherit, n.as_ptr()) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn MapViewOfFileEx(h: u32, access: u32, off_hi: u32, off_lo: u32, n: u32, _addr: u32) -> u32 {
+    let Some(Obj::Mapping(m)) = handles::get(h) else { return fail(err::INVALID_HANDLE, 0) };
+    if off_hi != 0 || off_lo >= m.size {
+        return fail(err::INVALID_PARAMETER, 0);
+    }
+    let len = if n == 0 { m.size - off_lo } else { n.min(m.size - off_lo) };
+    let write = access & FILE_MAP_WRITE != 0 && access & FILE_MAP_COPY == 0;
+    let addr = match m.hf {
+        None => m.shared + off_lo,
+        Some(hf) => {
+            let mut p: *mut u8 = core::ptr::null_mut();
+            let size = len.next_multiple_of(0x1000);
+            if unsafe { os2::DosAllocMem(&mut p, size, os2::PAG_READ | os2::PAG_WRITE | os2::PAG_EXECUTE | os2::PAG_COMMIT) } != 0 {
+                return fail(err::NOT_ENOUGH_MEMORY, 0);
+            }
+            let mut cur = 0u32;
+            let mut got = 0u32;
+            unsafe {
+                os2::DosSetFilePtr(hf, 0, 1, &mut cur);
+                let mut x = 0;
+                os2::DosSetFilePtr(hf, off_lo as i32, 0, &mut x);
+                os2::DosRead(hf, p, len, &mut got);
+                os2::DosSetFilePtr(hf, cur as i32, 0, &mut x);
+            }
+            p as u32
+        }
+    };
+    VIEWS.with(|v| v.push(View { addr, map: m.clone(), offset: off_lo, len, write }));
+    addr
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn MapViewOfFile(h: u32, access: u32, off_hi: u32, off_lo: u32, n: u32) -> u32 {
+    unsafe { MapViewOfFileEx(h, access, off_hi, off_lo, n, 0) }
+}
+
+/// Write a file view's bytes [from, from + n) back.
+fn write_back(v: &View, from: u32, n: u32) {
+    let Some(hf) = v.map.hf else { return };
+    if !v.write {
+        return;
+    }
+    let start = from.max(v.addr);
+    let end = from.saturating_add(n).min(v.addr + v.len);
+    if end <= start {
+        return;
+    }
+    let mut cur = 0u32;
+    let mut x = 0u32;
+    let mut done = 0u32;
+    unsafe {
+        os2::DosSetFilePtr(hf, 0, 1, &mut cur);
+        os2::DosSetFilePtr(hf, (v.offset + start - v.addr) as i32, 0, &mut x);
+        os2::DosWrite(hf, start as *const u8, end - start, &mut done);
+        os2::DosSetFilePtr(hf, cur as i32, 0, &mut x);
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn FlushViewOfFile(addr: u32, n: u32) -> i32 {
+    let found = VIEWS.with(|vs| {
+        let v = vs.iter().find(|v| addr >= v.addr && addr < v.addr + v.len.max(1))?;
+        write_back(v, addr, if n == 0 { v.len } else { n });
+        Some(())
+    });
+    if found.is_some() { TRUE } else { fail(err::INVALID_ADDRESS, FALSE) }
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn UnmapViewOfFile(addr: u32) -> i32 {
+    let v = VIEWS.with(|vs| {
+        let i = vs.iter().position(|v| addr >= v.addr && addr < v.addr + v.len.max(1))?;
+        Some(vs.remove(i))
+    });
+    let Some(v) = v else { return fail(err::INVALID_ADDRESS, FALSE) };
+    if v.map.hf.is_some() {
+        write_back(&v, v.addr, v.len);
+        unsafe { os2::DosFreeMem(v.addr as *mut u8) };
+    }
+    TRUE
+}
