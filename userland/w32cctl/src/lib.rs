@@ -20,9 +20,13 @@ extern crate os2;
 
 mod classes;
 mod ctl;
+mod date;
+mod datetime;
 mod header;
+mod hotkey;
 mod imagelist;
 mod listview;
+mod monthcal;
 mod pager;
 mod progress;
 mod rebar;

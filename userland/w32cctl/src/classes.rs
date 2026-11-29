@@ -28,6 +28,9 @@ unsafe extern "C" {
     fn __w32t_Rs2CctlProgressProc();
     fn __w32t_Rs2CctlTrackbarProc();
     fn __w32t_Rs2CctlTooltipProc();
+    fn __w32t_Rs2CctlHotKeyProc();
+    fn __w32t_Rs2CctlMonthCalProc();
+    fn __w32t_Rs2CctlDateTimeProc();
 }
 
 /// (class, background colour + 1, window bytes, procedure).
@@ -45,6 +48,9 @@ fn classes() -> [(&'static str, u32, i32, u32); 19] {
     let progress = __w32t_Rs2CctlProgressProc as usize as u32;
     let trackbar = __w32t_Rs2CctlTrackbarProc as usize as u32;
     let tooltip = __w32t_Rs2CctlTooltipProc as usize as u32;
+    let hotkey = __w32t_Rs2CctlHotKeyProc as usize as u32;
+    let monthcal = __w32t_Rs2CctlMonthCalProc as usize as u32;
+    let datetime = __w32t_Rs2CctlDateTimeProc as usize as u32;
     [
         ("SysTreeView32", COLOR_WINDOW + 1, 4, tree),
         ("SysListView32", COLOR_WINDOW + 1, 4, listview),
@@ -57,10 +63,10 @@ fn classes() -> [(&'static str, u32, i32, u32); 19] {
         ("msctls_progress32", COLOR_BTNFACE + 1, 4, progress),
         ("msctls_trackbar32", COLOR_BTNFACE + 1, 4, trackbar),
         ("msctls_updown32", COLOR_BTNFACE + 1, 4, updown),
-        ("msctls_hotkey32", COLOR_WINDOW + 1, 4, plain),
+        ("msctls_hotkey32", COLOR_WINDOW + 1, 4, hotkey),
         ("SysAnimate32", COLOR_BTNFACE + 1, 4, plain),
-        ("SysDateTimePick32", COLOR_WINDOW + 1, 4, plain),
-        ("SysMonthCal32", COLOR_WINDOW + 1, 4, plain),
+        ("SysDateTimePick32", COLOR_WINDOW + 1, 4, datetime),
+        ("SysMonthCal32", COLOR_WINDOW + 1, 4, monthcal),
         ("ComboBoxEx32", COLOR_WINDOW + 1, 4, plain),
         ("SysPager", COLOR_BTNFACE + 1, 4, pager),
         ("SysIPAddress32", COLOR_WINDOW + 1, 4, plain),

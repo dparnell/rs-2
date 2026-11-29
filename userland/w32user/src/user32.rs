@@ -1740,13 +1740,15 @@ pub extern "stdcall" fn DrawFrameControl(hdc: u32, r: u32, ty: u32, st: u32) -> 
             }
             3 => {
                 crate::scroll::raised(h, rc, pushed);
+                // DFCS_SCROLLUP, DOWN, LEFT, RIGHT, COMBOBOX (down);
+                // DFCS_INACTIVE grey.
                 let dir = match st & 0xff {
                     0 => b'u',
-                    1 => b'd',
+                    1 | 5 => b'd',
                     2 => b'l',
                     _ => b'r',
                 };
-                crate::scroll::triangle(h, rc, dir, 0);
+                crate::scroll::triangle(h, rc, dir, if st & 0x100 != 0 { gdi::sys_color(gdi::COLOR_GRAYTEXT) } else { 0 });
             }
             1 => {
                 crate::scroll::raised(h, rc, pushed);

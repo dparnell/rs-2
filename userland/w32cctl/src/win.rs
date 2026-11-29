@@ -166,6 +166,20 @@ unsafe extern "stdcall" {
     pub fn WindowFromPoint(x: i32, y: i32) -> u32;
     #[link_name = "W32USER.LoadStringW"]
     pub fn LoadStringW(hinst: u32, id: u32, buf: *mut u16, n: i32) -> i32;
+    #[link_name = "W32USER.MapVirtualKeyW"]
+    pub fn MapVirtualKeyW(code: u32, ty: u32) -> u32;
+    #[link_name = "W32USER.GetKeyNameTextW"]
+    pub fn GetKeyNameTextW(lp: u32, buf: *mut u16, n: i32) -> i32;
+    #[link_name = "W32USER.CreateCaret"]
+    pub fn CreateCaret(h: u32, bm: u32, cx: i32, cy: i32) -> i32;
+    #[link_name = "W32USER.ShowCaret"]
+    pub fn ShowCaret(h: u32) -> i32;
+    #[link_name = "W32USER.DestroyCaret"]
+    pub fn DestroyCaret() -> i32;
+    #[link_name = "W32USER.SetCaretPos"]
+    pub fn SetCaretPos(x: i32, y: i32) -> i32;
+    #[link_name = "W32KERN.GetLocalTime"]
+    pub fn GetLocalTime(st: *mut u16);
     #[link_name = "W32USER.GetWindow"]
     pub fn GetWindow(h: u32, cmd: u32) -> u32;
     #[link_name = "W32USER.SetWindowTextW"]

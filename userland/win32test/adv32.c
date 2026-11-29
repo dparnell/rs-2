@@ -361,7 +361,8 @@ static void stubs(void)
 static UINT last_notify, notifies, heights, shows, tips_created;
 static int veto;
 static WPARAM last_vscroll, last_hscroll;
-static UINT hscrolls;
+static UINT hscrolls, commands;
+static WPARAM last_command;
 
 static LRESULT CALLBACK parent_proc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
@@ -387,6 +388,11 @@ static LRESULT CALLBACK parent_proc(HWND h, UINT m, WPARAM w, LPARAM l)
         last_vscroll = w;
         return 0;
     }
+    if (m == WM_COMMAND) {
+        last_command = w;
+        commands++;
+        return 0;
+    }
     if (m == WM_HSCROLL) {
         last_hscroll = w;
         hscrolls++;
@@ -407,14 +413,17 @@ static void text_is(const char *what, HWND h, const char *want)
     }
 }
 
-/* COMCTL32's up-down control, rebar, progress bar, trackbar and
- * tooltips (W32CCTL). */
+/* COMCTL32's up-down control, rebar, progress bar, trackbar, tooltips,
+ * hot key, month calendar and date/time picker (W32CCTL). */
 static void controls(void)
 {
-    INITCOMMONCONTROLSEX icc = { sizeof icc, ICC_UPDOWN_CLASS | ICC_COOL_CLASSES | ICC_PROGRESS_CLASS | ICC_BAR_CLASSES | ICC_TAB_CLASSES };
+    INITCOMMONCONTROLSEX icc = { sizeof icc, ICC_UPDOWN_CLASS | ICC_COOL_CLASSES | ICC_PROGRESS_CLASS | ICC_BAR_CLASSES | ICC_TAB_CLASSES | ICC_HOTKEY_CLASS | ICC_DATE_CLASSES };
     WNDCLASSA wc = { 0 };
     HWND parent, edit, ud, rb, btn, ed2, pb, tb, lb, tt, tbar;
     TOOLINFOA ti;
+    HWND hk, mc, dtp;
+    SYSTEMTIME s1, s2, rng[2];
+    MCHITTESTINFO mh;
     TTHITTESTINFOA hti;
     char tbuf[80];
     PBRANGE pr;
@@ -710,6 +719,89 @@ static void controls(void)
     v = SendMessageA(tbar, TB_GETBUTTONSIZE, 0, 0);
     checkv("24 x 24 images: 31 x 30 buttons", v == MAKELONG(31, 30), (long)v);
     DestroyWindow(tbar);
+
+    /* The hot key control. */
+    hk = CreateWindowExA(0, HOTKEY_CLASSA, "", WS_CHILD | WS_VISIBLE, 0, 200, 120, 20, parent, (HMENU)13, wc.hInstance, NULL);
+    check("hot key created", hk != NULL);
+    SendMessageA(hk, HKM_SETHOTKEY, MAKEWORD('A', HOTKEYF_CONTROL | HOTKEYF_ALT), 0);
+    check("HKM_SETHOTKEY/GETHOTKEY", SendMessageA(hk, HKM_GETHOTKEY, 0, 0) == MAKEWORD('A', HOTKEYF_CONTROL | HOTKEYF_ALT));
+    /* A key with no modifiers, which the rules forbid: Ctrl instead. */
+    SendMessageA(hk, HKM_SETRULES, HKCOMB_NONE, MAKELPARAM(HOTKEYF_CONTROL, 0));
+    commands = 0;
+    SendMessageA(hk, WM_KEYDOWN, 'B', 0);
+    v = SendMessageA(hk, HKM_GETHOTKEY, 0, 0);
+    checkv("HKM_SETRULES: Ctrl for no modifiers", v == MAKEWORD('B', HOTKEYF_CONTROL), (long)v);
+    check("EN_CHANGE to the parent", commands == 1 && HIWORD(last_command) == EN_CHANGE && LOWORD(last_command) == 13);
+    SendMessageA(hk, WM_KEYDOWN, VK_BACK, 0);
+    check("Backspace clears it", SendMessageA(hk, HKM_GETHOTKEY, 0, 0) == 0);
+
+    /* The month calendar. */
+    mc = CreateWindowExA(0, MONTHCAL_CLASSA, "", WS_CHILD | WS_VISIBLE, 0, 0, 0, 0, parent, (HMENU)14, wc.hInstance, NULL);
+    check("month calendar created", mc != NULL);
+    SendMessageA(mc, MCM_GETMINREQRECT, 0, (LPARAM)&r);
+    check("MCM_GETMINREQRECT", r.right > 100 && r.bottom > 100);
+    SetWindowPos(mc, NULL, 0, 0, r.right, r.bottom, SWP_NOMOVE | SWP_NOZORDER);
+    memset(&s1, 0, sizeof s1);
+    s1.wYear = 2026;
+    s1.wMonth = 11;
+    s1.wDay = 29;
+    check("MCM_SETCURSEL", SendMessageA(mc, MCM_SETCURSEL, 0, (LPARAM)&s1));
+    memset(&s2, 0, sizeof s2);
+    SendMessageA(mc, MCM_GETCURSEL, 0, (LPARAM)&s2);
+    check("MCM_GETCURSEL (and the day of the week)", s2.wYear == 2026 && s2.wMonth == 11 && s2.wDay == 29 && s2.wDayOfWeek == 0);
+    v = SendMessageA(mc, MCM_GETMONTHRANGE, GMR_VISIBLE, (LPARAM)rng);
+    check("MCM_GETMONTHRANGE: November", v == 1 && rng[0].wMonth == 11 && rng[0].wDay == 1 && rng[1].wDay == 30);
+    check("MCM_GETMONTHRANGE(GMR_DAYSTATE): three months", SendMessageA(mc, MCM_GETMONTHRANGE, GMR_DAYSTATE, (LPARAM)rng) == 3);
+    notifies = 0;
+    SendMessageA(mc, WM_KEYDOWN, VK_RIGHT, 0);
+    SendMessageA(mc, MCM_GETCURSEL, 0, (LPARAM)&s2);
+    check("Right: the next day, MCN_SELCHANGE", s2.wMonth == 11 && s2.wDay == 30 && notifies == 1 && last_notify == MCN_SELCHANGE);
+    SendMessageA(mc, WM_KEYDOWN, VK_RIGHT, 0);
+    SendMessageA(mc, MCM_GETCURSEL, 0, (LPARAM)&s2);
+    check("into December", s2.wMonth == 12 && s2.wDay == 1);
+    memset(&mh, 0, sizeof mh);
+    mh.cbSize = sizeof mh;
+    mh.pt.x = 6;
+    mh.pt.y = 6;
+    check("MCM_HITTEST: the arrow before", SendMessageA(mc, MCM_HITTEST, 0, (LPARAM)&mh) == MCHT_TITLEBTNPREV && mh.uHit == MCHT_TITLEBTNPREV);
+    v = SendMessageA(mc, MCM_SETFIRSTDAYOFWEEK, 0, 0);
+    check("MCM_SETFIRSTDAYOFWEEK: Sunday (6) before", LOWORD(v) == 6);
+    check("MCM_GETFIRSTDAYOFWEEK: Monday, set", SendMessageA(mc, MCM_GETFIRSTDAYOFWEEK, 0, 0) == MAKELONG(0, 1));
+    rng[0] = s1;
+    rng[1] = s1;
+    rng[1].wDay = 30;
+    SendMessageA(mc, MCM_SETRANGE, GDTR_MIN | GDTR_MAX, (LPARAM)rng);
+    s2 = s1;
+    s2.wMonth = 12;
+    check("MCM_SETCURSEL out of range fails", !SendMessageA(mc, MCM_SETCURSEL, 0, (LPARAM)&s2));
+    check("MCM_GETRANGE", SendMessageA(mc, MCM_GETRANGE, 0, (LPARAM)rng) == (GDTR_MIN | GDTR_MAX));
+
+    /* The date/time picker. */
+    dtp = CreateWindowExA(0, DATETIMEPICK_CLASSA, "", WS_CHILD | WS_VISIBLE | DTS_SHORTDATEFORMAT | DTS_SHOWNONE, 0, 230, 160, 22, parent, (HMENU)15, wc.hInstance, NULL);
+    check("date/time picker created", dtp != NULL);
+    check("DTM_SETSYSTEMTIME", SendMessageA(dtp, DTM_SETSYSTEMTIME, GDT_VALID, (LPARAM)&s1));
+    memset(&s2, 0, sizeof s2);
+    check("DTM_GETSYSTEMTIME", SendMessageA(dtp, DTM_GETSYSTEMTIME, 0, (LPARAM)&s2) == GDT_VALID && s2.wYear == 2026 && s2.wMonth == 11 && s2.wDay == 29);
+    text_is("its text: the short date", dtp, "11/29/2026");
+    SendMessageA(dtp, DTM_SETFORMATA, 0, (LPARAM)"yyyy'-'MM'-'dd");
+    text_is("DTM_SETFORMAT", dtp, "2026-11-29");
+    notifies = 0;
+    SendMessageA(dtp, WM_KEYDOWN, VK_UP, 0);
+    text_is("Up: the year (the first field) on", dtp, "2027-11-29");
+    check("DTN_DATETIMECHANGE", notifies == 1 && last_notify == DTN_DATETIMECHANGE);
+    SendMessageA(dtp, WM_KEYDOWN, VK_RIGHT, 0);
+    SendMessageA(dtp, WM_CHAR, '0', 0);
+    SendMessageA(dtp, WM_CHAR, '2', 0);
+    text_is("digits typed into the month", dtp, "2027-02-28");
+    rng[0] = s1;
+    rng[1] = s1;
+    rng[1].wYear = 2027;
+    rng[1].wMonth = 1;
+    rng[1].wDay = 31;
+    SendMessageA(dtp, DTM_SETRANGE, GDTR_MIN | GDTR_MAX, (LPARAM)rng);
+    text_is("DTM_SETRANGE keeps it in range", dtp, "2027-01-31");
+    check("DTM_SETSYSTEMTIME(GDT_NONE)", SendMessageA(dtp, DTM_SETSYSTEMTIME, GDT_NONE, 0) && SendMessageA(dtp, DTM_GETSYSTEMTIME, 0, (LPARAM)&s2) == GDT_NONE);
+    check("no month calendar unless dropped down", SendMessageA(dtp, DTM_GETMONTHCAL, 0, 0) == 0);
     DestroyWindow(parent);
 }
 

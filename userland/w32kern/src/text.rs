@@ -507,6 +507,9 @@ pub extern "stdcall" fn IsValidLocale(_lcid: u32, _flags: u32) -> i32 {
     TRUE
 }
 
+const DAYS: [&str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+
 fn locale_info(ty: u32) -> Option<Vec<u8>> {
     let s: &[u8] = match ty & 0xffff {
         0x01 => b"0409",                // LOCALE_ILANGUAGE
@@ -532,6 +535,15 @@ fn locale_info(ty: u32) -> Option<Vec<u8>> {
         0x23 => b"0",                   // LOCALE_ITIME
         0x28 => b"AM",                  // LOCALE_S1159
         0x29 => b"PM",                  // LOCALE_S2359
+        // LOCALE_SDAYNAME1..7 (Monday first), LOCALE_SABBREVDAYNAME1..7,
+        // LOCALE_SMONTHNAME1..12, LOCALE_SABBREVMONTHNAME1..12.
+        0x2a..=0x30 => return Some(DAYS[(ty - 0x2a) as usize].as_bytes().to_vec()),
+        0x31..=0x37 => return Some(DAYS[(ty - 0x31) as usize].as_bytes()[..3].to_vec()),
+        0x38..=0x43 => return Some(MONTHS[(ty - 0x38) as usize].as_bytes().to_vec()),
+        0x44..=0x4f => return Some(MONTHS[(ty - 0x44) as usize].as_bytes()[..3].to_vec()),
+        0x1003 => b"h:mm:ss tt",        // LOCALE_STIMEFORMAT
+        0x1009 => b"0",                 // LOCALE_IFIRSTWEEKOFYEAR
+        0x100c => b"6",                 // LOCALE_IFIRSTDAYOFWEEK (Sunday)
         0x59 => b"en",                  // LOCALE_SISO639LANGNAME
         0x5a => b"US",                  // LOCALE_SISO3166CTRYNAME
         _ => return None,
