@@ -228,12 +228,15 @@ by area:
 | file.rs | CreateFile (dispositions, share modes, CONIN$/CONOUT$; handles not inherited unless asked), Read/WriteFile, SetFilePointer, sizes, times, attributes, Find*File, Delete/Move/CopyFile, directories, GetFullPathName, temporary files, drives, free space | DosOpen, DosQueryPathInfo, DosFindFirst... |
 | mem.rs | VirtualAlloc/Free/Query/Protect, IsBad*Ptr; heaps; GlobalAlloc and LocalAlloc (handles are pointers) | DosAllocMem, DosSetMem, DosQueryMem; a reservation at a given address through `Rs2W32AllocAt` (RS2API 434) |
 | sync.rs | threads, waits, events, mutexes, semaphores (named ones shared within the process), critical sections, TLS slots, Interlocked | waitable objects under one lock; a waiting thread waits on its own OS/2 event semaphore, which whoever changes an object posts |
-| process.rs | the command line (OS/2's as Windows' one string), the environment (a copy, given to children), CreateProcess (search order, STARTF_USESTDHANDLES, a current directory), exit codes, modules | DosExecPgm, DosWaitChild (children are looked at every 20 ms while waited for), DosLoadModule, DosQueryProcAddr |
+| process.rs | the command line (OS/2's as Windows' one string), the environment (a copy, given to children), CreateProcess (search order, STARTF_USESTDHANDLES, a current directory, DEBUG_PROCESS), exit codes, modules; LoadLibraryEx(LOAD_LIBRARY_AS_DATAFILE) lays the file out as its image (headers and sections at their places) for its resources, running nothing | DosExecPgm, DosWaitChild (children are looked at every 20 ms while waited for), DosLoadModule, DosQueryProcAddr |
+| debug.rs | the debug API: WaitForDebugEvent, ContinueDebugEvent, Read/WriteProcessMemory, Get/SetThreadContext, Suspend/ResumeThread of a debuggee's threads, VirtualQueryEx, GetThreadSelectorEntry (see "Debugging") | DosDebug, `Rs2W32DebugRaise` (RS2API 435) |
+| mapping.rs | CreateFileMapping, OpenFileMapping, MapViewOfFile(Ex), FlushViewOfFile, UnmapViewOfFile: a paging file mapping is OS/2 shared memory (`\SHAREMEM\W32\name` when named), the same memory in every view and process; a file's is read into each view, and a view with FILE_MAP_WRITE is written back by FlushViewOfFile and UnmapViewOfFile | DosAllocSharedMem, DosGetNamedSharedMem |
+| profile.rs | INI files: Get/WritePrivateProfileString, -Int, -Section, -SectionNames, and WIN.INI's (GetProfileString...); a name without a directory is in the Windows directory | the file read (and written back whole) at each call |
 | text.rs | code pages (ANSI and OEM are the process's OS/2 page, 437 or 850, so its bytes need no translation; UTF-16 through that page's table; UTF-8), lstr*, CompareString, LCMapString, GetStringType, GetLocaleInfo (US English) | |
 | time.rs | system and local time, FILETIME conversions, time zone, tick count, performance counter | DosGetDateTime, DosTmrQueryTime |
 | console.rs | the console | VIO and KBD (16-bit, through os2::vio::call16) |
 | atom.rs | atoms: local ones in a PM atom table of the process, global ones in PM's system atom table (shared with WIN16's) | WinAddAtom... |
-| misc.rs | versions (XP), system information, the Windows directory (`\WIN32` on the boot drive), errors, FormatMessage, OutputDebugString (to the kernel's log), MulDiv | |
+| misc.rs | versions (XP), system information, the Windows directory (`\WIN32` on the boot drive), errors, FormatMessage, OutputDebugString (a debugger's OUTPUT_DEBUG_STRING_EVENT, else the kernel's log), MulDiv | |
 
 Module handles are image bases for PE modules and OS/2 module handles
 for rs2's DLLs (GetModuleHandle("KERNEL32") is W32KERN's handle, which
@@ -336,6 +339,10 @@ told otherwise); `cargo xtask build` puts them on drive C: as
   OLEAUT32, and the polite stubs. See "Stage 3 as built".
 - `REGIMP.EXE FILE.REG` (`regimp.c`): not a test; merges a REGEDIT4
   file into the registry, as `regedit /s` does (see "Delphi 7").
+- `REGSVR32.EXE [/s] [/u] FILE.DLL` (`regsvr32.c`): registers a COM
+  server (its DllRegisterServer), as Windows' regsvr32 does.
+- `REGQ.EXE HKCR\KEY` (`regq.c`): prints a key, its values and subkeys,
+  as `reg query KEY /s` does.
 
 A load that fails names the import in the kernel's log
 (`loader:` lines); `apitrace=W32TEST` on the kernel command line traces
@@ -555,7 +562,7 @@ import.
 | ADVAPI32 (W32ADV): the registry, A and W | done: stdcall wrappers over REGISTRY.DLL's calls (those are cdecl: IBM's REGISTRY is `_System`), and RegGetValue, RegConnectRegistry (the local machine only), RegOpenCurrentUser, RegDeleteKeyEx, RegNotifyChangeKeyValue (accepted, never signalled) |
 | ADVAPI32: security | done: one user (USERNAME, else USER, else "User"; S-1-5-21-1-1-1-1000), an administrator; OpenProcessToken, GetTokenInformation (user, groups, owner, elevation...), SIDs, privileges (all held), security descriptors and ACLs accepted and not enforced; OpenThreadToken says ERROR_NO_TOKEN |
 | ADVAPI32: event log, crypto | done: ReportEvent to the kernel log; CryptAcquireContext, CryptGenRandom (RANDOM$), MD5 and SHA-1 hashes, RtlGenRandom (SystemFunction036). The service manager and the rest are stubs |
-| OLE32, OLEAUT32 (W32OLE) | BSTRs, VARIANTs (VariantClear, VariantCopy(Ind), VariantChangeType(Ex) between the empty, numeric, currency, date, boolean, string and object types), SAFEARRAYs, CoTaskMem and IMalloc, GUIDs and their strings, CoCreateGuid. CoInitialize succeeds and CoCreateInstance says REGDB_E_CLASSNOTREG: no class is registered yet. The error info calls say there is none. The rest are stubs |
+| OLE32, OLEAUT32 (W32OLE) | BSTRs, VARIANTs (VariantClear, VariantCopy(Ind), VariantChangeType(Ex) between the empty, numeric, currency, date, boolean, string and object types), SAFEARRAYs, CoTaskMem and IMalloc, GUIDs and their strings, CoCreateGuid. CoInitialize succeeds; CoGetClassObject and CoCreateInstance activate in-process servers: the DLL that HKCR\CLSID\{clsid}\InprocServer32 names is loaded and its DllGetClassObject called (CLSIDFromProgID and CLSIDFromString look ProgIDs up in HKCR); other classes are REGDB_E_CLASSNOTREG. The registry has HKCR's CLSID, Interface and TypeLib keys from the start, as Windows has (servers' registration opens them rather than making them). The error info calls say there is none. The rest are stubs |
 | Polite stubs (W32STUB) | done, see below |
 | VERSION (in W32KERN, version.rs) | done: GetFileVersionInfo(Size) A/W and VerQueryValue A/W. A PE file's RT_VERSION resource, read from the file; the Windows DLLs rs2 stands in for get one made up (5.1.2600, COMCTL32 5.81). VerQueryValueA puts ANSI copies of strings after the resource, as Windows' does |
 | COMCTL32 (W32CCTL) | most controls, see "COMCTL32" below |
@@ -638,8 +645,16 @@ W32SHELL.DLL is SHELL32:
   deletes and renames, folders and wildcards too, without confirmations
   or a recycle bin. CommandLineToArgvW follows Windows' rules. Drag and
   drop from other programs (none comes), the notification area and
-  change notifications accept what they are given. SHBrowseForFolder is
-  still a stub.
+  change notifications accept what they are given.
+- SHBrowseForFolder is a modal window (browse.rs) with the caller's
+  title, a status line (BIF_STATUSTEXT), OK and Cancel and a tree of
+  folders, My Computer's drives and their folders read as they are
+  opened (files too with BIF_BROWSEINCLUDEFILES), from the caller's
+  root; the callback gets BFFM_INITIALIZED and BFFM_SELCHANGED and may
+  send BFFM_SETSELECTION (a path or a list), BFFM_ENABLEOK and
+  BFFM_SETSTATUSTEXT. OK returns the folder's list (and its name and
+  icon in the BROWSEINFO). No edit box (BIF_EDITBOX) or "Make New
+  Folder" button.
 
 ### COMCTL32
 
@@ -671,7 +686,7 @@ with its TToolButtons, drew nothing otherwise).
 | Month calendar (SysMonthCal32) | done: one month (whatever the size) under a title with arrows (held: repeating), the days of the week, week numbers (MCS_WEEKNUMBERS), today ringed and "Today:" below, trailing days greyed, a range (MCM_SETRANGE), multiple selection (MCS_MULTISELECT, MCM_SETMAXSELCOUNT, Shift), bold days (MCS_DAYSTATE: MCN_GETDAYSTATE with a three-month array of its own, VCL fills it), colours, the first day of the week, keys, MCN_SELCHANGE and MCN_SELECT, MCM_HITTEST. The month name and year in the title do not open menus |
 | Date/time picker (SysDateTimePick32) | done: the locale's short, long or time format (DTS_*FORMAT) or DTM_SETFORMAT's, each part a field chosen by a click or Left/Right and changed by Up/Down, Home/End or typed digits, a drop-down month calendar (DTN_DROPDOWN, DTN_CLOSEUP, DTM_GETMONTHCAL; it holds the capture, answers WM_MOUSEACTIVATE with MA_NOACTIVATE and a click outside closes it), DTS_UPDOWN's up-down, DTS_SHOWNONE's check box (GDT_NONE with an empty SYSTEMTIME, as VCL wants), a range, DTN_DATETIMECHANGE, WM_GETTEXT. No DTN_FORMAT callback fields (X) or DTN_USERSTRING |
 | ComboBoxEx (ComboBoxEx32) | done: a window holding an owner-drawn combo box (the type its style gives, CBS_HASSTRINGS so typing and the edit work) that keeps the items' text; images, selected images, indents and lParams here (text and images may be asked for, CBEN_GETDISPINFO), drawn when the combo box asks (the selection field too); CB_* passed on, the combo box's notifications passed up as the ComboBoxEx's. VCL's TShellComboBox uses it |
-| Animation | not yet: the class exists, paints its background and answers 0 |
+| Animation (SysAnimate32) | done: silent AVI clips from an "AVI" resource or a file (ACM_OPEN), uncompressed (8, 16, 24, 32 bits a pel) or RLE8, played on a timer (ACM_PLAY: a range of frames, a number of times or for ever; ACM_STOP, ACM_ISPLAYING), ACS_CENTER (else the control takes the frame's size), ACS_TRANSPARENT (the first pel's colour shows the parent's WM_CTLCOLORSTATIC background), ACS_AUTOPLAY, ACN_START and ACN_STOP. Windows' common clips (the copy and find animations in SHELL32's resources) are not there |
 
 The functions W32CCTL lacks are W32STUB's stubs, for GetProcAddress too
 (Delphi's CommCtrl calls FlatSB_* found so without a check).
@@ -704,6 +719,63 @@ COMCTL32's flat scroll bar calls that way, and calls them without
 checking. For the DLLs rs2 implements, GetProcAddress of a missing
 function stays NULL: programs probe for optional calls that way.
 Imports by ordinal get no stub.
+
+### Debugging
+
+Windows' debug API is W32KERN's debug.rs over OS/2's DosDebug.
+CreateProcess with DEBUG_PROCESS or DEBUG_ONLY_THIS_PROCESS starts the
+program traced (DosExecPgm EXEC_TRACE) and a session thread in the
+debugger that connects to it (DBG_C_Connect) and lets it run one
+notification at a time (DBG_C_Go, DBG_C_Continue). Each notification
+becomes a debug event on a queue that WaitForDebugEvent takes from (with
+its time out); the session waits for ContinueDebugEvent before the
+debuggee goes on, as Windows keeps a debuggee stopped from an event to
+its continue.
+
+| DosDebug | Windows |
+|----------|---------|
+| the program's DBG_N_ModuleLoad | CREATE_PROCESS_DEBUG_EVENT (a handle to the file, the process and thread 1, the image base, the TEB, the entry point, lpImageName) |
+| DBG_N_ModuleLoad / ModuleFree of a PE DLL | LOAD_DLL_DEBUG_EVENT (before its DllMain) / UNLOAD_DLL_DEBUG_EVENT; rs2's own DLLs (W32KERN...) are not reported |
+| DBG_N_ThreadCreate / ThreadTerm | CREATE_THREAD_DEBUG_EVENT / EXIT_THREAD_DEBUG_EVENT |
+| DBG_N_ProcTerm | EXIT_PROCESS_DEBUG_EVENT (the process handle is signalled) |
+| DBG_N_Exception | EXCEPTION_DEBUG_EVENT, OS/2's codes as NT's (first chance for the pre-first and first chances, else last), or OUTPUT_DEBUG_STRING_EVENT |
+| DBG_N_Watchpoint | EXCEPTION_SINGLE_STEP |
+
+- Windows' **loader breakpoint** (the first EXCEPTION_BREAKPOINT, in
+  NTDLL once the DLLs a program imports are loaded) is an `int3; ret` in
+  W32KERN that thread 1 starts on, its own first instruction pushed to
+  return to: it stops after the static DLLs are reported (each is, before
+  the thread's first instruction) and before any code of the program;
+  no byte of the program changes (a debugger sets its own breakpoint at
+  the entry point).
+- A **breakpoint** is reported as Windows does on i386: the exception's
+  address is the INT 3's, the thread's EIP is after it (DosDebug backs it
+  up to the INT 3). The continue status is the exception's verdict:
+  DBG_EXCEPTION_NOT_HANDLED passes it on to the program's handlers
+  (XCPT_CONTINUE_SEARCH; for a breakpoint or single step its first
+  chance report that follows goes on unreported), DBG_CONTINUE resumes
+  (XCPT_CONTINUE_EXECUTION).
+- **Software exceptions** (RaiseException, and OutputDebugString's
+  DBG_PRINTEXCEPTION_C) give the debugger its first chance through
+  `Rs2W32DebugRaise(record)` (RS2API 435), which W32NTDLL calls before it
+  dispatches: the kernel posts a first chance DBG_N_Exception with the
+  Win32 record as its Buffer (Len 0) and returns the verdict.
+- Memory and registers go through DosDebug, whether the debuggee runs
+  or not: Read/WriteProcessMemory (DBG_C_ReadMemBuf/WriteMemBuf, which
+  write whatever the protection; a read that fails goes page by page
+  for ERROR_PARTIAL_COPY), Get/SetThreadContext (control, integer,
+  segment and floating point registers; the debug registers read as 0),
+  Suspend/ResumeThread (DBG_C_Freeze/Resume), VirtualQueryEx (a module's
+  object, else a page that reads or not), GetThreadSelectorEntry.
+- TerminateProcess on a debuggee is DBG_C_Term; the debugger then gets
+  its EXIT_PROCESS_DEBUG_EVENT.
+- Not yet: DebugActiveProcess (OS/2 debugs only what it started
+  traced), hardware breakpoints through the debug registers in a
+  CONTEXT, DebugBreakProcess.
+
+ADV32 debugs a copy of itself (`ADV32 child`): the events, the loader
+breakpoint and DebugBreak's, EIP after the INT 3, OutputDebugString,
+ReadProcessMemory and the exit code.
 
 ### Delphi 7
 
@@ -760,6 +832,17 @@ is an owner-drawn variable list box (measured as each item goes in) moved
 to the desktop with SetParent (it still reports to the window it was made
 in, does not take the focus when told it has it, and a click on it
 activates nothing, as on Windows).
+Run (F9) compiles the project and runs it under the integrated debugger:
+the debugger kernel, `BORDBK70.DLL` (from the CD's `Install\Common\
+Borland Shared\Debugger`, put in `Bin`), is a COM server that GO.CMD
+registers with `REGSVR32.EXE` (the IDE creates it with CreateComObject),
+D7.REG sets the JIT debugger (AeDebug) as the installer does, and the
+program runs under W32KERN's debug API ("Debugging"): the IDE says
+[Running], and when the program ends it is back in design mode. The IDE
+reads the program's resources with LoadLibraryEx(LOAD_LIBRARY_AS_DATAFILE).
+Open: the IDE says "Cannot open file" with the project's directory when
+the program starts and ends (it shows an empty file name in the editor
+on a process state change; the cause is not found yet).
 What it needed besides COMCTL32: VERSION (it wants COMCTL32 4.71), DLL
 entry points for LoadLibrary (packages kept the program's HInstance
 without them), built-in controls drawing into the DC WM_PAINT brings in

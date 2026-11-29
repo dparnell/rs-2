@@ -2,7 +2,8 @@
  * (W32STUB.DLL) for functions and DLLs rs2 lacks, and of OLE32 and
  * OLEAUT32's basics (W32OLE.DLL), of some of COMCTL32's controls
  * (W32CCTL.DLL), of Winsock (W32SOCK.DLL) and of SHELL32's namespace
- * and calls (W32SHELL.DLL) (docs/WIN32.md). Each
+ * and calls (W32SHELL.DLL), and of KERNEL32's INI files, file mappings
+ * and debug API (docs/WIN32.md). Each
  * failed check prints a line (also to the debugger output, rs2's kernel
  * log), then "adv32 done: N failure(s) in M checks"; the exit code is N.
  * Built with MinGW-w64 (build.sh).
@@ -611,6 +612,43 @@ static void winsock(HWND wnd)
 
 /* COMCTL32's up-down control, rebar, progress bar, trackbar, tooltips,
  * hot key, month calendar and date/time picker (W32CCTL). */
+/* A tiny AVI: 4x2 pels, 8 bits a pel (two colours), two frames. */
+static void put32(unsigned char **p, DWORD v) { memcpy(*p, &v, 4); *p += 4; }
+static void put4(unsigned char **p, const char *s) { memcpy(*p, s, 4); *p += 4; }
+static int write_avi(const char *path)
+{
+    unsigned char b[512], *p = b, *riff, *hdrl, *strl, *movi;
+    DWORD n;
+    HANDLE f;
+    int i, k;
+    put4(&p, "RIFF"); riff = p; put32(&p, 0); put4(&p, "AVI ");
+    put4(&p, "LIST"); hdrl = p; put32(&p, 0); put4(&p, "hdrl");
+    put4(&p, "avih"); put32(&p, 56);
+    put32(&p, 50000); for (i = 0; i < 3; i++) put32(&p, 0); put32(&p, 2); put32(&p, 0); put32(&p, 1); put32(&p, 0);
+    put32(&p, 4); put32(&p, 2); for (i = 0; i < 4; i++) put32(&p, 0);
+    put4(&p, "LIST"); strl = p; put32(&p, 0); put4(&p, "strl");
+    put4(&p, "strf"); put32(&p, 40 + 8);
+    put32(&p, 40); put32(&p, 4); put32(&p, 2); put32(&p, 1 | 8 << 16); put32(&p, 0); put32(&p, 8);
+    put32(&p, 0); put32(&p, 0); put32(&p, 2); put32(&p, 0);
+    put32(&p, 0x000000ff); put32(&p, 0x0000ff00);
+    n = (DWORD)(p - strl - 4); memcpy(strl, &n, 4);
+    n = (DWORD)(p - hdrl - 4); memcpy(hdrl, &n, 4);
+    put4(&p, "LIST"); movi = p; put32(&p, 0); put4(&p, "movi");
+    for (k = 0; k < 2; k++) {
+        put4(&p, "00db"); put32(&p, 8);
+        for (i = 0; i < 8; i++)
+            *p++ = (unsigned char)((i + k) & 1);
+    }
+    n = (DWORD)(p - movi - 4); memcpy(movi, &n, 4);
+    n = (DWORD)(p - riff - 4); memcpy(riff, &n, 4);
+    f = CreateFileA(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+    if (f == INVALID_HANDLE_VALUE)
+        return 0;
+    WriteFile(f, b, (DWORD)(p - b), &n, NULL);
+    CloseHandle(f);
+    return 1;
+}
+
 static void controls(void)
 {
     INITCOMMONCONTROLSEX icc = { sizeof icc, ICC_UPDOWN_CLASS | ICC_COOL_CLASSES | ICC_PROGRESS_CLASS | ICC_BAR_CLASSES | ICC_TAB_CLASSES | ICC_HOTKEY_CLASS | ICC_DATE_CLASSES };
@@ -1059,6 +1097,32 @@ static void controls(void)
     DestroyWindow(cbx);
     ImageList_Destroy(il);
     winsock(parent);
+    /* The animation control: a clip from a file, its size, play and stop. */
+    {
+        HWND an;
+        MSG msg;
+        DWORD t0;
+        check("an AVI file written", write_avi("C:\\ADV32.AVI"));
+        an = CreateWindowExA(0, ANIMATE_CLASSA, "", WS_CHILD | WS_VISIBLE, 300, 200, 50, 50, parent, (HMENU)77, wc.hInstance, NULL);
+        check("animation control created", an != NULL);
+        check("ACM_OPEN of a file", SendMessageA(an, ACM_OPENA, 0, (LPARAM) "C:\\ADV32.AVI"));
+        GetClientRect(an, &r);
+        checkv("ACM_OPEN: the control takes the frame's size", r.right == 4 && r.bottom == 2, r.right * 100 + r.bottom);
+        commands = 0;
+        check("ACM_PLAY", SendMessageA(an, ACM_PLAY, (WPARAM)2, MAKELONG(0, 0xffff)) && SendMessageA(an, ACM_ISPLAYING, 0, 0));
+        checkv("ACN_START", commands == 1 && last_command == MAKEWPARAM(77, ACN_START), (long)last_command);
+        t0 = GetTickCount();
+        while (SendMessageA(an, ACM_ISPLAYING, 0, 0) && GetTickCount() - t0 < 3000) {
+            if (PeekMessageA(&msg, NULL, 0, 0, PM_REMOVE))
+                DispatchMessageA(&msg);
+            else
+                Sleep(10);
+        }
+        checkv("ACM_PLAY twice round: it stops, ACN_STOP", !SendMessageA(an, ACM_ISPLAYING, 0, 0) && last_command == MAKEWPARAM(77, ACN_STOP), (long)last_command);
+        check("ACM_OPEN of nothing there", !SendMessageA(an, ACM_OPENA, 0, (LPARAM) "C:\\NOSUCH.AVI"));
+        DestroyWindow(an);
+        DeleteFileA("C:\\ADV32.AVI");
+    }
     DestroyWindow(parent);
 }
 
@@ -1084,6 +1148,39 @@ static HRESULT strret(STRRET *r, LPCITEMIDLIST pidl, char *buf, int n)
 /* SHELL32 (W32SHELL.DLL): special folders, the namespace (IShellFolder,
  * IShellFolder2, IEnumIDList), SHGetFileInfo, SHFileOperation,
  * CommandLineToArgvW. */
+static int browse_inits, browse_changes;
+
+static int CALLBACK browse_cb(HWND h, UINT m, LPARAM lp, LPARAM data)
+{
+    (void)lp;
+    if (m == BFFM_INITIALIZED) {
+        browse_inits++;
+        SendMessageA(h, BFFM_SETSELECTIONA, TRUE, (LPARAM)(const char *)data);
+        PostMessageA(h, WM_COMMAND, IDOK, 0);
+    } else if (m == BFFM_SELCHANGED) {
+        browse_changes++;
+    }
+    return 0;
+}
+
+static void browse(void)
+{
+    BROWSEINFOA bi;
+    char name[MAX_PATH], path[MAX_PATH];
+    LPITEMIDLIST p;
+    memset(&bi, 0, sizeof bi);
+    bi.pszDisplayName = name;
+    bi.lpszTitle = "Pick a folder";
+    bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_STATUSTEXT;
+    bi.lpfn = browse_cb;
+    bi.lParam = (LPARAM) "C:\\RS2";
+    p = SHBrowseForFolderA(&bi);
+    check("SHBrowseForFolder: BFFM_INITIALIZED, BFFM_SETSELECTION, OK", p != NULL && browse_inits == 1 && browse_changes >= 1);
+    check("SHBrowseForFolder: the folder chosen", p && SHGetPathFromIDListA(p, path) && lstrcmpiA(path, "C:\\RS2") == 0 && lstrcmpiA(name, "RS2") == 0);
+    if (p)
+        CoTaskMemFree(p);
+}
+
 static void shell(void)
 {
     char path[MAX_PATH], buf[MAX_PATH];
@@ -1186,12 +1283,182 @@ static void shell(void)
     argv = CommandLineToArgvW(L"prog.exe one \"two three\" fo\\\"ur", &argc);
     check("CommandLineToArgvW", argv && argc == 4 && lstrcmpW(argv[1], L"one") == 0 && lstrcmpW(argv[2], L"two three") == 0 && lstrcmpW(argv[3], L"fo\"ur") == 0);
     LocalFree(argv);
+    browse();
     check("ShellExecute of a document: SE_ERR_NOASSOC", (INT_PTR)ShellExecuteA(NULL, "open", "C:\\CONFIG.SYS", NULL, NULL, SW_SHOW) == SE_ERR_NOASSOC);
 }
 
-int main(void)
+/* KERNEL32: INI files, file mappings, a program loaded as a data file. */
+static void kernel_more(void)
+{
+    char b[256];
+    DWORD n;
+    HANDLE f, m, m2;
+    char *v1, *v2;
+    HMODULE h;
+    const char *ini = "C:\\ADV32.INI";
+
+    DeleteFileA(ini);
+    check("WritePrivateProfileString", WritePrivateProfileStringA("Sec", "Key", "Value", ini));
+    check("WritePrivateProfileString, another key", WritePrivateProfileStringA("Sec", "Num", "42", ini));
+    check("WritePrivateProfileString, another section", WritePrivateProfileStringA("Two", "A", "\"quoted\"", ini));
+    n = GetPrivateProfileStringA("sec", "KEY", "x", b, sizeof b, ini);
+    checkv("GetPrivateProfileString (no case)", n == 5 && strcmp(b, "Value") == 0, n);
+    n = GetPrivateProfileStringA("Sec", "None", "  def  ", b, sizeof b, ini);
+    check("GetPrivateProfileString, the default (trimmed)", n == 3 && strcmp(b, "def") == 0);
+    n = GetPrivateProfileStringA("Two", "A", "", b, sizeof b, ini);
+    check("GetPrivateProfileString, quotes go", strcmp(b, "quoted") == 0);
+    n = GetPrivateProfileStringA("Sec", "Key", "", b, 4, ini);
+    checkv("GetPrivateProfileString, truncated", n == 3 && strcmp(b, "Val") == 0, n);
+    check("GetPrivateProfileInt", GetPrivateProfileIntA("Sec", "Num", 0, ini) == 42 && GetPrivateProfileIntA("Sec", "None", 7, ini) == 7);
+    n = GetPrivateProfileStringA("Sec", NULL, "", b, sizeof b, ini);
+    check("GetPrivateProfileString, the keys", n == 8 && memcmp(b, "Key\0Num\0", 9) == 0);
+    n = GetPrivateProfileSectionNamesA(b, sizeof b, ini);
+    check("GetPrivateProfileSectionNames", n == 8 && memcmp(b, "Sec\0Two\0", 9) == 0);
+    n = GetPrivateProfileSectionA("Sec", b, sizeof b, ini);
+    check("GetPrivateProfileSection", memcmp(b, "Key=Value\0Num=42\0", 18) == 0);
+    WritePrivateProfileStringA("Sec", "Key", NULL, ini);
+    n = GetPrivateProfileStringA("Sec", "Key", "gone", b, sizeof b, ini);
+    check("WritePrivateProfileString, a key deleted", strcmp(b, "gone") == 0 && GetPrivateProfileIntA("Sec", "Num", 0, ini) == 42);
+    WritePrivateProfileStringA("Two", NULL, NULL, ini);
+    n = GetPrivateProfileSectionNamesA(b, sizeof b, ini);
+    check("WritePrivateProfileString, a section deleted", n == 4 && memcmp(b, "Sec\0", 5) == 0);
+    DeleteFileA(ini);
+
+    m = CreateFileMappingA(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, 8192, "ADV32MAP");
+    check("CreateFileMapping of the paging file", m != NULL && GetLastError() == 0);
+    v1 = m ? MapViewOfFile(m, FILE_MAP_ALL_ACCESS, 0, 0, 0) : NULL;
+    v2 = m ? MapViewOfFile(m, FILE_MAP_ALL_ACCESS, 0, 4096, 0) : NULL;
+    if (v1 && v2) {
+        strcpy(v1 + 4096, "shared");
+        check("MapViewOfFile: two views, the same memory", strcmp(v2, "shared") == 0);
+    } else {
+        check("MapViewOfFile", 0);
+    }
+    m2 = OpenFileMappingA(FILE_MAP_READ, FALSE, "ADV32MAP");
+    v2 = m2 ? MapViewOfFile(m2, FILE_MAP_READ, 0, 0, 0) : NULL;
+    check("OpenFileMapping by name", v2 && strcmp(v2 + 4096, "shared") == 0);
+    m2 = CreateFileMappingA(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, 8192, "ADV32MAP");
+    check("CreateFileMapping of one there: ERROR_ALREADY_EXISTS", m2 != NULL && GetLastError() == ERROR_ALREADY_EXISTS);
+    if (v1)
+        check("UnmapViewOfFile", UnmapViewOfFile(v1));
+    CloseHandle(m2);
+    CloseHandle(m);
+
+    f = CreateFileA("C:\\ADV32MAP.TXT", GENERIC_READ | GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+    WriteFile(f, "hello, mapping", 14, &n, NULL);
+    m = CreateFileMappingA(f, NULL, PAGE_READWRITE, 0, 0, NULL);
+    v1 = m ? MapViewOfFile(m, FILE_MAP_WRITE, 0, 0, 0) : NULL;
+    check("MapViewOfFile of a file", v1 && memcmp(v1, "hello, mapping", 14) == 0);
+    if (v1) {
+        v1[0] = 'H';
+        UnmapViewOfFile(v1);
+    }
+    CloseHandle(m);
+    SetFilePointer(f, 0, NULL, FILE_BEGIN);
+    memset(b, 0, sizeof b);
+    ReadFile(f, b, 14, &n, NULL);
+    check("UnmapViewOfFile writes a view back", memcmp(b, "Hello, mapping", 14) == 0);
+    CloseHandle(f);
+    DeleteFileA("C:\\ADV32MAP.TXT");
+
+    h = LoadLibraryExA("C:\\RS2\\GUI32.EXE", NULL, LOAD_LIBRARY_AS_DATAFILE);
+    check("LoadLibraryEx of a program as a data file", h != NULL);
+    if (h) {
+        check("FindResource in a data file", FindResourceA(h, MAKEINTRESOURCEA(1), (LPCSTR)RT_MENU) != NULL);
+        n = LoadStringA(h, 200, b, sizeof b);
+        check("LoadString from a data file", n == 16 && strcmp(b, "Hello, resources") == 0);
+        check("FreeLibrary of a data file", FreeLibrary(h));
+    }
+}
+
+/* The debug API: ADV32 debugs a copy of itself ("ADV32 child"), which
+ * says something with OutputDebugString, breaks with DebugBreak and ends
+ * with code 7. */
+static int child(void)
+{
+    OutputDebugStringA("child here");
+    DebugBreak();
+    return 7;
+}
+
+static void debugging(void)
+{
+    char self[MAX_PATH], cmd[MAX_PATH + 16], text[32];
+    STARTUPINFOA si;
+    PROCESS_INFORMATION pi;
+    DEBUG_EVENT ev;
+    CONTEXT ctx;
+    HANDLE thread = NULL, process = NULL;
+    int created = 0, breaks = 0, said = 0, exited = 0, code = -1, eip_ok = 0, mem_ok = 0, n = 0;
+    SIZE_T got;
+    char mz[2];
+
+    GetModuleFileNameA(NULL, self, sizeof self);
+    snprintf(cmd, sizeof cmd, "\"%s\" child", self);
+    memset(&si, 0, sizeof si);
+    si.cb = sizeof si;
+    if (!CreateProcessA(NULL, cmd, NULL, NULL, FALSE, DEBUG_ONLY_THIS_PROCESS, NULL, NULL, &si, &pi)) {
+        check("CreateProcess(DEBUG_ONLY_THIS_PROCESS)", 0);
+        return;
+    }
+    while (n++ < 200 && WaitForDebugEvent(&ev, 20000)) {
+        DWORD status = DBG_CONTINUE;
+        switch (ev.dwDebugEventCode) {
+        case CREATE_PROCESS_DEBUG_EVENT:
+            created++;
+            process = ev.u.CreateProcessInfo.hProcess;
+            thread = ev.u.CreateProcessInfo.hThread;
+            mem_ok = ReadProcessMemory(process, ev.u.CreateProcessInfo.lpBaseOfImage, mz, 2, &got) && got == 2 && mz[0] == 'M' && mz[1] == 'Z';
+            if (ev.u.CreateProcessInfo.hFile)
+                CloseHandle(ev.u.CreateProcessInfo.hFile);
+            break;
+        case LOAD_DLL_DEBUG_EVENT:
+            if (ev.u.LoadDll.hFile)
+                CloseHandle(ev.u.LoadDll.hFile);
+            break;
+        case EXCEPTION_DEBUG_EVENT:
+            if (ev.u.Exception.ExceptionRecord.ExceptionCode == EXCEPTION_BREAKPOINT) {
+                breaks++;
+                if (breaks == 2) {
+                    ctx.ContextFlags = CONTEXT_CONTROL;
+                    eip_ok = GetThreadContext(thread, &ctx)
+                             && ctx.Eip == (DWORD)(UINT_PTR)ev.u.Exception.ExceptionRecord.ExceptionAddress + 1;
+                }
+            } else {
+                status = DBG_EXCEPTION_NOT_HANDLED;
+            }
+            break;
+        case OUTPUT_DEBUG_STRING_EVENT:
+            memset(text, 0, sizeof text);
+            if (ReadProcessMemory(process, ev.u.DebugString.lpDebugStringData, text, ev.u.DebugString.nDebugStringLength < 31 ? ev.u.DebugString.nDebugStringLength : 31, &got)
+                && strcmp(text, "child here") == 0)
+                said++;
+            break;
+        case EXIT_PROCESS_DEBUG_EVENT:
+            exited++;
+            code = ev.u.ExitProcess.dwExitCode;
+            break;
+        }
+        ContinueDebugEvent(ev.dwProcessId, ev.dwThreadId, status);
+        if (exited)
+            break;
+    }
+    check("CREATE_PROCESS_DEBUG_EVENT, once", created == 1);
+    check("ReadProcessMemory: the program's MZ", mem_ok);
+    checkv("EXCEPTION_BREAKPOINT: the loader's, then DebugBreak's", breaks == 2, breaks);
+    check("GetThreadContext at a breakpoint: EIP after the INT 3", eip_ok);
+    check("OUTPUT_DEBUG_STRING_EVENT", said == 1);
+    checkv("EXIT_PROCESS_DEBUG_EVENT with the code", exited == 1 && code == 7, code);
+    checkv("WaitForSingleObject on the process after it", WaitForSingleObject(pi.hProcess, 5000) == WAIT_OBJECT_0, 0);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+}
+
+int main(int argc, char **argv)
 {
     char b[80];
+    if (argc > 1 && strcmp(argv[1], "child") == 0)
+        return child();
     registry();
     security();
     crypto();
@@ -1199,6 +1466,8 @@ int main(void)
     stubs();
     controls();
     shell();
+    kernel_more();
+    debugging();
     snprintf(b, sizeof b, "adv32 done: %d failure(s) in %d checks", failures, checks);
     say(b);
     return failures;

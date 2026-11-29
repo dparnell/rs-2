@@ -32,6 +32,7 @@ unsafe extern "C" {
     fn __w32t_Rs2CctlMonthCalProc();
     fn __w32t_Rs2CctlDateTimeProc();
     fn __w32t_Rs2CctlComboExProc();
+    fn __w32t_Rs2CctlAnimateProc();
 }
 
 /// (class, background colour + 1, window bytes, procedure).
@@ -53,6 +54,7 @@ fn classes() -> [(&'static str, u32, i32, u32); 19] {
     let monthcal = __w32t_Rs2CctlMonthCalProc as usize as u32;
     let datetime = __w32t_Rs2CctlDateTimeProc as usize as u32;
     let comboex = __w32t_Rs2CctlComboExProc as usize as u32;
+    let animate = __w32t_Rs2CctlAnimateProc as usize as u32;
     [
         ("SysTreeView32", COLOR_WINDOW + 1, 4, tree),
         ("SysListView32", COLOR_WINDOW + 1, 4, listview),
@@ -66,7 +68,7 @@ fn classes() -> [(&'static str, u32, i32, u32); 19] {
         ("msctls_trackbar32", COLOR_BTNFACE + 1, 4, trackbar),
         ("msctls_updown32", COLOR_BTNFACE + 1, 4, updown),
         ("msctls_hotkey32", COLOR_WINDOW + 1, 4, hotkey),
-        ("SysAnimate32", COLOR_BTNFACE + 1, 4, plain),
+        ("SysAnimate32", COLOR_BTNFACE + 1, 4, animate),
         ("SysDateTimePick32", COLOR_WINDOW + 1, 4, datetime),
         ("SysMonthCal32", COLOR_WINDOW + 1, 4, monthcal),
         ("ComboBoxEx32", COLOR_WINDOW + 1, 4, comboex),

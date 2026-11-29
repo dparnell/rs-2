@@ -353,6 +353,13 @@ fn ensure_visible(h: u16) -> bool {
     } else if cx >= r[2] {
         e.xoff += cx - r[2] + 1 + w / 3;
     }
+    if !m {
+        // A single line shows as much of the text as fits: no space past
+        // its end while some of it is scrolled off (and none scrolled off
+        // when it all fits), as Windows' edit does.
+        let tw = e.width(0, e.text.len());
+        e.xoff = e.xoff.min((tw - w + 1).max(0));
+    }
     e.xoff = e.xoff.max(0);
     let scrolled_v = e.top != old_top;
     let scrolled_h = e.xoff != old_x;
@@ -795,6 +802,9 @@ pub fn proc_(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
         }
         W_SIZE => {
             reflow(h);
+            // The caret (and a single line's text) as the new size shows it.
+            ensure_visible(h);
+            update_bars(h);
             refresh(h);
             0
         }

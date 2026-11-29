@@ -18,6 +18,7 @@
 extern crate alloc;
 extern crate os2;
 
+mod animate;
 mod classes;
 mod comboex;
 mod ctl;
