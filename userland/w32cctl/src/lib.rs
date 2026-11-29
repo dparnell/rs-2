@@ -24,10 +24,12 @@ mod header;
 mod imagelist;
 mod listview;
 mod pager;
+mod rebar;
 mod status;
 mod tab;
 mod toolbar;
 mod tree;
+mod updown;
 mod thunks;
 mod win;
 

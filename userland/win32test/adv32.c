@@ -1,6 +1,7 @@
 /* ADV32: tests of rs2's ADVAPI32 (W32ADV.DLL) and of the polite stubs
  * (W32STUB.DLL) for functions and DLLs rs2 lacks, and of OLE32 and
- * OLEAUT32's basics (W32OLE.DLL) (docs/WIN32.md). Each
+ * OLEAUT32's basics (W32OLE.DLL), and of some of COMCTL32's controls
+ * (W32CCTL.DLL) (docs/WIN32.md). Each
  * failed check prints a line (also to the debugger output, rs2's kernel
  * log), then "adv32 done: N failure(s) in M checks"; the exit code is N.
  * Built with MinGW-w64 (build.sh).
@@ -8,6 +9,7 @@
 #include <winsock2.h>
 #include <windows.h>
 #include <sddl.h>
+#include <commctrl.h>
 #include <ole2.h>
 #include <oleauto.h>
 #include <stdio.h>
@@ -355,6 +357,175 @@ static void stubs(void)
     check("GetProcAddress(COMCTL32) of a stub", GetProcAddress(h, "FlatSB_GetScrollPos") != NULL);
 }
 
+/* What the controls tell their parent. */
+static UINT last_notify, notifies, heights;
+static int veto;
+static WPARAM last_vscroll;
+
+static LRESULT CALLBACK parent_proc(HWND h, UINT m, WPARAM w, LPARAM l)
+{
+    if (m == WM_NOTIFY) {
+        NMHDR *n = (NMHDR *)l;
+        last_notify = n->code;
+        notifies++;
+        if (n->code == RBN_HEIGHTCHANGE)
+            heights++;
+        if (n->code == UDN_DELTAPOS && veto)
+            return 1;
+        return 0;
+    }
+    if (m == WM_VSCROLL) {
+        last_vscroll = w;
+        return 0;
+    }
+    return DefWindowProcA(h, m, w, l);
+}
+
+static void text_is(const char *what, HWND h, const char *want)
+{
+    char b[64];
+    GetWindowTextA(h, b, sizeof b);
+    check(what, strcmp(b, want) == 0);
+    if (strcmp(b, want) != 0) {
+        char m[160];
+        snprintf(m, sizeof m, "adv32:   (got \"%s\", wanted \"%s\")", b, want);
+        say(m);
+    }
+}
+
+/* COMCTL32's up-down control and rebar (W32CCTL). */
+static void controls(void)
+{
+    INITCOMMONCONTROLSEX icc = { sizeof icc, ICC_UPDOWN_CLASS | ICC_COOL_CLASSES };
+    WNDCLASSA wc = { 0 };
+    HWND parent, edit, ud, rb, btn, ed2;
+    RECT r, r0, r1;
+    BOOL err = TRUE;
+    REBARBANDINFOA bi;
+    RBHITTESTINFO ht;
+    char text[16];
+    LRESULT v;
+
+    check("InitCommonControlsEx", InitCommonControlsEx(&icc));
+    wc.lpfnWndProc = parent_proc;
+    wc.hInstance = GetModuleHandleA(NULL);
+    wc.lpszClassName = "Adv32Parent";
+    RegisterClassA(&wc);
+    parent = CreateWindowA("Adv32Parent", "adv32", WS_OVERLAPPEDWINDOW, 0, 0, 500, 300, NULL, NULL, wc.hInstance, NULL);
+    check("parent window", parent != NULL);
+
+    /* The up-down control: it takes the window before it as its buddy
+     * (UDS_AUTOBUDDY) and the right end of it (UDS_ALIGNRIGHT). */
+    edit = CreateWindowA("EDIT", "", WS_CHILD | WS_VISIBLE, 10, 10, 80, 20, parent, (HMENU)1, wc.hInstance, NULL);
+    ud = CreateWindowExA(0, UPDOWN_CLASSA, "", WS_CHILD | WS_VISIBLE | UDS_SETBUDDYINT | UDS_ALIGNRIGHT | UDS_ARROWKEYS | UDS_AUTOBUDDY,
+                         0, 0, 16, 20, parent, (HMENU)2, wc.hInstance, NULL);
+    check("up-down created", ud != NULL);
+    check("UDS_AUTOBUDDY: the edit", (HWND)SendMessageA(ud, UDM_GETBUDDY, 0, 0) == edit);
+    v = SendMessageA(ud, UDM_GETRANGE, 0, 0);
+    checkv("UDM_GETRANGE: 100 to 0 at first", v == MAKELONG(0, 100), (long)v);
+    GetWindowRect(edit, &r);
+    checkv("UDS_ALIGNRIGHT: the buddy gives up the width", r.right - r.left == 64, r.right - r.left);
+    GetWindowRect(ud, &r0);
+    check("UDS_ALIGNRIGHT: the control at its right", r0.left == r.right && r0.bottom - r0.top == 20);
+    SendMessageA(ud, UDM_SETRANGE32, 0, 2000);
+    v = SendMessageA(ud, UDM_SETPOS32, 0, 1234);
+    checkv("UDM_SETPOS32: the old position", v == 0, (long)v);
+    text_is("UDS_SETBUDDYINT: the buddy shows 1,234", edit, "1,234");
+    SetWindowTextA(edit, "77");
+    v = SendMessageA(ud, UDM_GETPOS32, 0, (LPARAM)&err);
+    check("UDM_GETPOS32 reads the buddy", v == 77 && !err);
+    SetWindowTextA(edit, "abc");
+    v = SendMessageA(ud, UDM_GETPOS, 0, 0);
+    check("UDM_GETPOS: not a number", HIWORD(v) != 0 && LOWORD(v) == 77);
+    SetWindowTextA(edit, "77");
+    notifies = 0;
+    SendMessageA(edit, WM_KEYDOWN, VK_UP, 0);
+    SendMessageA(edit, WM_KEYUP, VK_UP, 0);
+    text_is("UDS_ARROWKEYS: Up in the buddy steps", edit, "78");
+    check("UDN_DELTAPOS sent", notifies > 0 && last_notify == UDN_DELTAPOS);
+    check("WM_VSCROLL SB_ENDSCROLL after", LOWORD(last_vscroll) == SB_ENDSCROLL && (short)HIWORD(last_vscroll) == 78);
+    veto = 1;
+    SendMessageA(edit, WM_KEYDOWN, VK_UP, 0);
+    veto = 0;
+    text_is("UDN_DELTAPOS can refuse", edit, "78");
+    v = SendMessageA(ud, UDM_SETBASE, 16, 0);
+    checkv("UDM_SETBASE: the old base", v == 10, (long)v);
+    text_is("base 16", edit, "0x004E");
+    SendMessageA(ud, UDM_SETBASE, 10, 0);
+    SendMessageA(ud, UDM_SETPOS32, 0, 2000);
+    SendMessageA(edit, WM_KEYDOWN, VK_UP, 0);
+    check("no UDS_WRAP: stops at the end", SendMessageA(ud, UDM_GETPOS32, 0, 0) == 2000);
+    SendMessageA(ud, UDM_SETPOS32, 0, 5000);
+    check("UDM_SETPOS32 clamps", SendMessageA(ud, UDM_GETPOS32, 0, 0) == 2000);
+    DestroyWindow(ud);
+    SetWindowTextA(edit, "after");
+    text_is("the buddy's own procedure back", edit, "after");
+
+    /* The rebar: two bands in a row, then two rows. */
+    btn = CreateWindowA("BUTTON", "b", WS_CHILD | WS_VISIBLE, 0, 0, 10, 10, parent, (HMENU)3, wc.hInstance, NULL);
+    ed2 = CreateWindowA("EDIT", "", WS_CHILD | WS_VISIBLE, 0, 0, 10, 10, parent, (HMENU)4, wc.hInstance, NULL);
+    rb = CreateWindowExA(0, REBARCLASSNAMEA, "", WS_CHILD | WS_VISIBLE | RBS_BANDBORDERS | CCS_NODIVIDER, 0, 0, 300, 0, parent, (HMENU)5, wc.hInstance, NULL);
+    check("rebar created", rb != NULL);
+    memset(&bi, 0, sizeof bi);
+    bi.cbSize = sizeof bi;
+    bi.fMask = RBBIM_STYLE | RBBIM_TEXT | RBBIM_CHILD | RBBIM_CHILDSIZE | RBBIM_SIZE | RBBIM_ID;
+    bi.fStyle = 0;
+    bi.lpText = "One";
+    bi.hwndChild = btn;
+    bi.cxMinChild = 50;
+    bi.cyMinChild = 24;
+    bi.cx = 150;
+    bi.wID = 6;
+    check("RB_INSERTBAND", SendMessageA(rb, RB_INSERTBANDA, (WPARAM)-1, (LPARAM)&bi));
+    bi.lpText = "Two";
+    bi.hwndChild = ed2;
+    bi.cyMinChild = 20;
+    bi.cx = 100;
+    bi.wID = 7;
+    heights = 0;
+    SendMessageA(rb, RB_INSERTBANDA, (WPARAM)-1, (LPARAM)&bi);
+    check("RB_GETBANDCOUNT", SendMessageA(rb, RB_GETBANDCOUNT, 0, 0) == 2);
+    checkv("RB_GETROWCOUNT: one row", SendMessageA(rb, RB_GETROWCOUNT, 0, 0) == 1, (long)SendMessageA(rb, RB_GETROWCOUNT, 0, 0));
+    v = SendMessageA(rb, RB_GETBARHEIGHT, 0, 0);
+    checkv("RB_GETBARHEIGHT: the tallest child", v == 24, (long)v);
+    GetClientRect(rb, &r);
+    GetClientRect(parent, &r1);
+    check("the rebar spans its parent's top, as tall as its row", r.right == r1.right && r.bottom == 24);
+    check("a band's child is the rebar's", GetParent(btn) == rb);
+    SendMessageA(rb, RB_GETRECT, 0, (LPARAM)&r0);
+    SendMessageA(rb, RB_GETRECT, 1, (LPARAM)&r1);
+    check("RB_GETRECT: side by side, the last to the end", r0.left == 0 && r1.left > r0.right && r1.right == r.right);
+    GetWindowRect(btn, &r);
+    MapWindowPoints(NULL, rb, (POINT *)&r, 2);
+    check("the child after the band's header, its height", r.left > r0.left && r.right <= r0.right && r.bottom - r.top == 24);
+    memset(&ht, 0, sizeof ht);
+    ht.pt.x = r.left + 2;
+    ht.pt.y = 5;
+    v = SendMessageA(rb, RB_HITTEST, 0, (LPARAM)&ht);
+    check("RB_HITTEST: band 0's client", v == 0 && ht.iBand == 0 && ht.flags == RBHT_CLIENT);
+    check("RB_IDTOINDEX", SendMessageA(rb, RB_IDTOINDEX, 7, 0) == 1);
+    memset(&bi, 0, sizeof bi);
+    bi.cbSize = sizeof bi;
+    bi.fMask = RBBIM_TEXT | RBBIM_ID;
+    bi.lpText = text;
+    bi.cch = sizeof text;
+    check("RB_GETBANDINFO", SendMessageA(rb, RB_GETBANDINFOA, 0, (LPARAM)&bi) && strcmp(text, "One") == 0 && bi.wID == 6);
+    bi.fMask = RBBIM_STYLE;
+    bi.fStyle = RBBS_BREAK;
+    heights = 0;
+    SendMessageA(rb, RB_SETBANDINFOA, 1, (LPARAM)&bi);
+    check("RBBS_BREAK: two rows", SendMessageA(rb, RB_GETROWCOUNT, 0, 0) == 2);
+    v = SendMessageA(rb, RB_GETBARHEIGHT, 0, 0);
+    /* Without RBS_VARHEIGHT every row is as tall as the tallest band. */
+    checkv("two rows' height (and a band border)", v == 24 + 2 + 24, (long)v);
+    check("RBN_HEIGHTCHANGE", heights == 1);
+    SendMessageA(rb, RB_SHOWBAND, 1, FALSE);
+    check("RB_SHOWBAND(FALSE): one row again", SendMessageA(rb, RB_GETROWCOUNT, 0, 0) == 1 && !IsWindowVisible(ed2));
+    check("RB_DELETEBAND", SendMessageA(rb, RB_DELETEBAND, 0, 0) && SendMessageA(rb, RB_GETBANDCOUNT, 0, 0) == 1);
+    check("a deleted band's child goes back to its parent", GetParent(btn) == parent);
+    DestroyWindow(parent);
+}
+
 int main(void)
 {
     char b[80];
@@ -363,6 +534,7 @@ int main(void)
     crypto();
     ole();
     stubs();
+    controls();
     snprintf(b, sizeof b, "adv32 done: %d failure(s) in %d checks", failures, checks);
     say(b);
     return failures;

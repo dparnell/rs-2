@@ -166,8 +166,9 @@ struct Bar {
     struct_size: u32,
     bmp: (i32, i32),
     btn: (i32, i32),
-    /// TB_SETBUTTONSIZE was used.
+    /// TB_SETBUTTONSIZE was used, with this size.
     btn_set: bool,
+    set_btn: (i32, i32),
     width_range: (i32, i32),
     images: [u32; 3],
     /// TB_ADDBITMAP's image list (made here).
@@ -227,14 +228,12 @@ fn layout(h: u32) {
     let any_text = t.buttons.iter().any(|b| shows_text(h, t, b));
     // The standard button: the bitmap and its borders, with text below
     // (or beside, TBSTYLE_LIST).
-    let (bw0, bh0) = if t.btn_set {
-        t.btn
-    } else {
-        let w = t.bmp.0 + 7;
-        let hh = t.bmp.1 + 7 + if any_text && !list { text_h + 2 } else { 0 };
-        (w, hh)
-    };
-    let bh = if !t.btn_set && any_text && list { bh0.max(text_h + 7) } else { bh0 };
+    // A size set with TB_SETBUTTONSIZE is never less than that (the
+    // bitmap and its borders, and text below it): Windows grows it, and
+    // VCL's TToolBar sets 1 x 1 and reads the size back.
+    let natural = (t.bmp.0 + 7, t.bmp.1 + 7 + if any_text && !list { text_h + 2 } else { 0 });
+    let (bw0, bh0) = if t.btn_set { (t.set_btn.0.max(natural.0), t.set_btn.1.max(natural.1)) } else { natural };
+    let bh = if any_text && list { bh0.max(text_h + 7) } else { bh0 };
     let wrapable = s & TBSTYLE_WRAPABLE != 0;
     let mut x = t.indent;
     let mut y = 0;
@@ -696,6 +695,7 @@ pub extern "stdcall" fn Rs2CctlToolbarProc(h: u32, m: u32, w: u32, l: u32) -> u3
                 bmp: (16, 15),
                 btn: (23, 22),
                 btn_set: false,
+                set_btn: (0, 0),
                 width_range: (0, 0),
                 images: [0; 3],
                 own_iml: 0,
@@ -886,7 +886,7 @@ pub extern "stdcall" fn Rs2CctlToolbarProc(h: u32, m: u32, w: u32, l: u32) -> u3
         }
         TB_SETBUTTONSIZE => {
             if lo(l) > 0 && hi(l) > 0 {
-                t.btn = (lo(l), hi(l));
+                t.set_btn = (lo(l), hi(l));
                 t.btn_set = true;
             }
             layout(h);

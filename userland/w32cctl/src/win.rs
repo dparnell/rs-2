@@ -148,6 +148,34 @@ unsafe extern "stdcall" {
     pub fn CreateIconIndirect(ii: *const [u32; 5]) -> u32;
     #[link_name = "W32USER.LoadImageW"]
     pub fn LoadImageW(hinst: u32, name: *const u16, ty: u32, cx: i32, cy: i32, fl: u32) -> u32;
+    #[link_name = "W32USER.SetPropW"]
+    pub fn SetPropW(h: u32, n: *const u16, v: u32) -> i32;
+    #[link_name = "W32USER.GetPropW"]
+    pub fn GetPropW(h: u32, n: *const u16) -> u32;
+    #[link_name = "W32USER.RemovePropW"]
+    pub fn RemovePropW(h: u32, n: *const u16) -> u32;
+    #[link_name = "W32USER.BitBlt"]
+    pub fn BitBlt(hdc: u32, x: i32, y: i32, w: i32, h: i32, src: u32, sx: i32, sy: i32, rop: u32) -> i32;
+    #[link_name = "W32USER.SetParent"]
+    pub fn SetParent(h: u32, p: u32) -> u32;
+    #[link_name = "W32USER.LoadCursorW"]
+    pub fn LoadCursorW(hinst: u32, n: u32) -> u32;
+    #[link_name = "W32USER.SetCursor"]
+    pub fn SetCursor(c: u32) -> u32;
+    #[link_name = "W32USER.GetWindow"]
+    pub fn GetWindow(h: u32, cmd: u32) -> u32;
+    #[link_name = "W32USER.SetWindowTextW"]
+    pub fn SetWindowTextW(h: u32, s: *const u16) -> i32;
+    #[link_name = "W32USER.GetWindowTextW"]
+    pub fn GetWindowTextW(h: u32, s: *mut u16, n: i32) -> i32;
+    #[link_name = "W32USER.CallWindowProcW"]
+    pub fn CallWindowProcW(p: u32, h: u32, m: u32, w: u32, l: u32) -> u32;
+    #[link_name = "W32USER.IsWindow"]
+    pub fn IsWindow(h: u32) -> i32;
+    #[link_name = "W32KERN.GetTickCount"]
+    pub fn GetTickCount() -> u32;
+    #[link_name = "W32KERN.GetLocaleInfoW"]
+    pub fn GetLocaleInfoW(lcid: u32, ty: u32, buf: *mut u16, n: i32) -> i32;
     #[link_name = "W32USER.LoadImageA"]
     pub fn LoadImageA(hinst: u32, name: *const u8, ty: u32, cx: i32, cy: i32, fl: u32) -> u32;
 }

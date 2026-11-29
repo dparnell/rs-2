@@ -2901,8 +2901,14 @@ pub fn window_value(h: u16, i: i32, set: Option<u32>, n: usize, wide: bool) -> u
             let old = w.proc_;
             if let Some(v) = set {
                 note_proc(old, w.unicode);
+                // A procedure known already keeps its own form (putting
+                // back an ANSI procedure with SetWindowLongW, as a
+                // subclass undone does, leaves the window ANSI; Windows'
+                // handles for procedures do the same).
+                let form = proc_form(v).unwrap_or(wide && !is_native(v));
+                let Some(w) = wnd(h) else { return old };
                 w.proc_ = v;
-                w.unicode = wide && !is_native(v);
+                w.unicode = form;
             }
             return old;
         }
