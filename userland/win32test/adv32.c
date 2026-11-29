@@ -358,7 +358,7 @@ static void stubs(void)
 }
 
 /* What the controls tell their parent. */
-static UINT last_notify, notifies, heights;
+static UINT last_notify, notifies, heights, shows, tips_created;
 static int veto;
 static WPARAM last_vscroll, last_hscroll;
 static UINT hscrolls;
@@ -371,8 +371,16 @@ static LRESULT CALLBACK parent_proc(HWND h, UINT m, WPARAM w, LPARAM l)
         notifies++;
         if (n->code == RBN_HEIGHTCHANGE)
             heights++;
+        if (n->code == NM_TOOLTIPSCREATED)
+            tips_created++;
         if (n->code == UDN_DELTAPOS && veto)
             return 1;
+        if (n->code == TTN_GETDISPINFOA) {
+            NMTTDISPINFOA *d = (NMTTDISPINFOA *)l;
+            snprintf(d->szText, sizeof d->szText, "callback %u", (unsigned)n->idFrom);
+        }
+        if (n->code == TTN_SHOW)
+            shows++;
         return 0;
     }
     if (m == WM_VSCROLL) {
@@ -399,13 +407,16 @@ static void text_is(const char *what, HWND h, const char *want)
     }
 }
 
-/* COMCTL32's up-down control, rebar, progress bar and trackbar
- * (W32CCTL). */
+/* COMCTL32's up-down control, rebar, progress bar, trackbar and
+ * tooltips (W32CCTL). */
 static void controls(void)
 {
-    INITCOMMONCONTROLSEX icc = { sizeof icc, ICC_UPDOWN_CLASS | ICC_COOL_CLASSES | ICC_PROGRESS_CLASS | ICC_BAR_CLASSES };
+    INITCOMMONCONTROLSEX icc = { sizeof icc, ICC_UPDOWN_CLASS | ICC_COOL_CLASSES | ICC_PROGRESS_CLASS | ICC_BAR_CLASSES | ICC_TAB_CLASSES };
     WNDCLASSA wc = { 0 };
-    HWND parent, edit, ud, rb, btn, ed2, pb, tb, lb;
+    HWND parent, edit, ud, rb, btn, ed2, pb, tb, lb, tt, tbar;
+    TOOLINFOA ti;
+    TTHITTESTINFOA hti;
+    char tbuf[80];
     PBRANGE pr;
     DWORD *pt;
     RECT r, r0, r1;
@@ -585,6 +596,97 @@ static void controls(void)
     GetWindowRect(lb, &r0);
     GetWindowRect(tb, &r1);
     check("TBM_SETBUDDY: placed at its left", r0.right == r1.left && (HWND)SendMessageA(tb, TBM_GETBUDDY, TRUE, 0) == lb);
+
+    /* Tooltips: tools with text and with a callback, a tracking tip. */
+    check("DefWindowProc: WM_NOTIFYFORMAT NF_QUERY, NFR_ANSI", DefWindowProcA(parent, WM_NOTIFYFORMAT, (WPARAM)parent, NF_QUERY) == NFR_ANSI);
+    tt = CreateWindowExA(WS_EX_TOPMOST, TOOLTIPS_CLASSA, NULL, WS_POPUP | TTS_ALWAYSTIP, 0, 0, 0, 0, parent, NULL, wc.hInstance, NULL);
+    check("tooltip created", tt != NULL);
+    memset(&ti, 0, sizeof ti);
+    ti.cbSize = sizeof ti;
+    ti.uFlags = TTF_IDISHWND;
+    ti.hwnd = parent;
+    ti.uId = (UINT_PTR)edit;
+    ti.lpszText = "edit tip";
+    check("TTM_ADDTOOL (text)", SendMessageA(tt, TTM_ADDTOOLA, 0, (LPARAM)&ti));
+    ti.uFlags = TTF_TRACK | TTF_ABSOLUTE;
+    ti.uId = 42;
+    SetRect(&ti.rect, 0, 100, 50, 150);
+    ti.lpszText = LPSTR_TEXTCALLBACK;
+    check("TTM_ADDTOOL (callback)", SendMessageA(tt, TTM_ADDTOOLA, 0, (LPARAM)&ti));
+    check("TTM_GETTOOLCOUNT", SendMessageA(tt, TTM_GETTOOLCOUNT, 0, 0) == 2);
+    memset(&ti, 0, sizeof ti);
+    ti.cbSize = sizeof ti;
+    ti.hwnd = parent;
+    ti.uId = (UINT_PTR)edit;
+    ti.lpszText = tbuf;
+    tbuf[0] = 0;
+    check("TTM_GETTOOLINFO copies the text", SendMessageA(tt, TTM_GETTOOLINFOA, 0, (LPARAM)&ti) && strcmp(tbuf, "edit tip") == 0 && (ti.uFlags & TTF_IDISHWND));
+    ti.uId = 42;
+    ti.lpszText = tbuf;
+    SendMessageA(tt, TTM_GETTEXTA, 0, (LPARAM)&ti);
+    checkv("TTM_GETTEXT asks the callback", strcmp(tbuf, "callback 42") == 0, (long)tbuf[0]);
+    ti.lpszText = "new text";
+    ti.uId = (UINT_PTR)edit;
+    SendMessageA(tt, TTM_UPDATETIPTEXTA, 0, (LPARAM)&ti);
+    ti.lpszText = tbuf;
+    SendMessageA(tt, TTM_GETTEXTA, 0, (LPARAM)&ti);
+    check("TTM_UPDATETIPTEXT", strcmp(tbuf, "new text") == 0);
+    memset(&hti, 0, sizeof hti);
+    hti.hwnd = parent;
+    hti.pt.x = 10;
+    hti.pt.y = 120;
+    hti.ti.cbSize = sizeof hti.ti;
+    check("TTM_HITTEST", SendMessageA(tt, TTM_HITTESTA, 0, (LPARAM)&hti) && hti.ti.uId == 42);
+    hti.hwnd = parent;
+    hti.pt.y = 300;
+    check("TTM_HITTEST: nothing there", !SendMessageA(tt, TTM_HITTESTA, 0, (LPARAM)&hti));
+    hti.hwnd = edit;
+    check("TTM_HITTEST: a window that is a tool", SendMessageA(tt, TTM_HITTESTA, 0, (LPARAM)&hti) && hti.ti.uId == (UINT_PTR)edit);
+    SendMessageA(tt, TTM_SETDELAYTIME, TTDT_INITIAL, 250);
+    check("TTM_SETDELAYTIME/GETDELAYTIME", SendMessageA(tt, TTM_GETDELAYTIME, TTDT_INITIAL, 0) == 250 && SendMessageA(tt, TTM_GETDELAYTIME, TTDT_AUTOPOP, 0) == 5000);
+    check("TTM_SETMAXTIPWIDTH: -1 before", SendMessageA(tt, TTM_SETMAXTIPWIDTH, 0, 200) == -1);
+    SendMessageA(tt, TTM_SETMAXTIPWIDTH, 0, -1);
+    ti.uId = 42;
+    v = SendMessageA(tt, TTM_GETBUBBLESIZE, 0, (LPARAM)&ti);
+    check("TTM_GETBUBBLESIZE", LOWORD(v) > 30 && HIWORD(v) > 10);
+    shows = 0;
+    SendMessageA(tt, TTM_TRACKPOSITION, 0, MAKELONG(123, 77));
+    SendMessageA(tt, TTM_TRACKACTIVATE, TRUE, (LPARAM)&ti);
+    GetWindowRect(tt, &r);
+    check("TTM_TRACKACTIVATE shows it there", IsWindowVisible(tt) && r.left == 123 && r.top == 77 && r.right - r.left == LOWORD(v));
+    check("TTN_SHOW", shows == 1);
+    check("TTM_GETCURRENTTOOL", SendMessageA(tt, TTM_GETCURRENTTOOLA, 0, 0));
+    SendMessageA(tt, TTM_TRACKPOSITION, 0, MAKELONG(140, 90));
+    GetWindowRect(tt, &r);
+    check("TTM_TRACKPOSITION moves it", r.left == 140 && r.top == 90);
+    SendMessageA(tt, TTM_TRACKACTIVATE, FALSE, (LPARAM)&ti);
+    check("TTM_TRACKACTIVATE(FALSE) hides it", !IsWindowVisible(tt));
+    SendMessageA(tt, TTM_DELTOOLA, 0, (LPARAM)&ti);
+    check("TTM_DELTOOL", SendMessageA(tt, TTM_GETTOOLCOUNT, 0, 0) == 1);
+    /* A toolbar's own tooltips. */
+    tips_created = 0;
+    tbar = CreateWindowExA(0, TOOLBARCLASSNAMEA, "", WS_CHILD | WS_VISIBLE | TBSTYLE_TOOLTIPS, 0, 0, 0, 0, parent, (HMENU)11, wc.hInstance, NULL);
+    {
+        TBBUTTON bb[3] = {
+            { 0, 201, TBSTATE_ENABLED, BTNS_BUTTON, { 0 }, 0, 0 },
+            { 0, 0, 0, BTNS_SEP, { 0 }, 0, 0 },
+            { 1, 202, TBSTATE_ENABLED, BTNS_BUTTON, { 0 }, 0, 0 },
+        };
+        SendMessageA(tbar, TB_BUTTONSTRUCTSIZE, sizeof(TBBUTTON), 0);
+        SendMessageA(tbar, TB_ADDBUTTONSA, 3, (LPARAM)bb);
+    }
+    tt = (HWND)SendMessageA(tbar, TB_GETTOOLTIPS, 0, 0);
+    check("TBSTYLE_TOOLTIPS: a tooltip, NM_TOOLTIPSCREATED", tt != NULL && tips_created == 1);
+    checkv("a tool for each button", SendMessageA(tt, TTM_GETTOOLCOUNT, 0, 0) == 2, (long)SendMessageA(tt, TTM_GETTOOLCOUNT, 0, 0));
+    memset(&ti, 0, sizeof ti);
+    ti.cbSize = sizeof ti;
+    ti.hwnd = tbar;
+    ti.uId = 202;
+    ti.lpszText = tbuf;
+    SendMessageA(tt, TTM_GETTEXTA, 0, (LPARAM)&ti);
+    checkv("a button's tip from the parent", strcmp(tbuf, "callback 202") == 0, (long)tbuf[0]);
+    DestroyWindow(tbar);
+    check("the toolbar's tooltip goes with it", !IsWindow(tt));
     DestroyWindow(parent);
 }
 

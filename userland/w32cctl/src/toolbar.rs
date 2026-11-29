@@ -5,8 +5,10 @@
 //! rows that wrap (TBSTYLE_WRAPABLE, TBSTATE_WRAP), flat buttons with
 //! hot tracking (TBSTYLE_FLAT), the text beside the image (TBSTYLE_LIST)
 //! and NM_CUSTOMDRAW. A click is WM_COMMAND (the button's command,
-//! BN_CLICKED) to the parent or the window TB_SETPARENT named. No
-//! tooltips (Delphi shows its own hints) and no customization dialog.
+//! BN_CLICKED) to the parent or the window TB_SETPARENT named. With
+//! TBSTYLE_TOOLTIPS it makes a tooltip control with a tool for each
+//! button; a tip's text is TBN_GETINFOTIP's, else the parent's answer to
+//! TTN_GETDISPINFO, else the button's text. No customization dialog.
 
 use alloc::vec::Vec;
 
@@ -117,6 +119,7 @@ const BTNS_AUTOSIZE: u8 = 0x10;
 const BTNS_SHOWTEXT: u8 = 0x40;
 const BTNS_WHOLEDROPDOWN: u8 = 0x80;
 
+const TBSTYLE_TOOLTIPS: u32 = 0x100;
 const TBSTYLE_WRAPABLE: u32 = 0x200;
 const TBSTYLE_FLAT: u32 = 0x800;
 const TBSTYLE_LIST: u32 = 0x1000;
@@ -188,6 +191,11 @@ struct Bar {
     unicode_notify: bool,
     dt_flags: u32,
     tracking: bool,
+    /// The tooltip control (and whether it is the toolbar's own), and
+    /// the commands it has tools for.
+    tips: u32,
+    own_tips: bool,
+    tip_ids: Vec<u32>,
 }
 
 fn st(h: u32) -> Option<&'static mut Bar> {
@@ -289,6 +297,7 @@ fn layout(h: u32) {
     }
     t.btn = (bw0, bh);
     t.rows = rows;
+    sync_tips(h);
 }
 
 fn total_size(t: &Bar) -> (i32, i32) {
@@ -371,6 +380,80 @@ fn nm_toolbar(h: u32, code: i32, i: usize) -> u32 {
         v.extend_from_slice(&(x as u32).to_le_bytes());
     }
     notify_to(h, target(h, t), code, &v)
+}
+
+// ---- Tooltips (TBSTYLE_TOOLTIPS) ----
+
+const TTM_ADDTOOLW: u32 = 0x432;
+const TTM_DELTOOLW: u32 = 0x433;
+const TTM_RELAYEVENT: u32 = 0x407;
+const TTN_GETDISPINFOA: i32 = -520;
+const TTN_GETDISPINFOW: i32 = -530;
+const TBN_GETINFOTIPA: i32 = -718;
+const TBN_GETINFOTIPW: i32 = -719;
+const NM_TOOLTIPSCREATED: i32 = -19;
+
+/// A TOOLINFOW for a button's tool (its text asked for when it shows).
+fn tool_info(h: u32, id: u32, r: &Rect) -> [u32; 11] {
+    [44, 0, h, id, r.l as u32, r.t as u32, r.r as u32, r.b as u32, 0, u32::MAX, 0]
+}
+
+/// The tooltip's tools: one for each button (not separators), where it
+/// is now.
+fn sync_tips(h: u32) {
+    let Some(t) = st(h) else { return };
+    if t.tips == 0 {
+        return;
+    }
+    let tips = t.tips;
+    let now: Vec<(u32, Rect)> = t.buttons.iter().filter(|b| b.style & BTNS_SEP == 0 && b.state & TBSTATE_HIDDEN == 0).map(|b| (b.cmd as u32, b.rect)).collect();
+    let gone: Vec<u32> = t.tip_ids.iter().copied().filter(|id| !now.iter().any(|n| n.0 == *id)).collect();
+    t.tip_ids = now.iter().map(|n| n.0).collect();
+    for (id, r) in now {
+        let ti = tool_info(h, id, &r);
+        unsafe { SendMessageW(tips, TTM_ADDTOOLW, 0, ti.as_ptr() as u32) };
+    }
+    for id in gone {
+        let ti = tool_info(h, id, &Rect::default());
+        unsafe { SendMessageW(tips, TTM_DELTOOLW, 0, ti.as_ptr() as u32) };
+    }
+}
+
+/// TTN_GETDISPINFO from the tooltip (NMTTDISPINFO: lpszText, szText[80],
+/// hinst, uFlags, lParam): TBN_GETINFOTIP first, then the parent, then
+/// the button's own text.
+fn tip_text(h: u32, l: u32) -> u32 {
+    let Some(t) = st(h) else { return 0 };
+    let code = rd32(l, 8) as i32;
+    let wide = code == TTN_GETDISPINFOW;
+    let cmd = rd32(l, 4) as i32;
+    let to = target(h, t);
+    let sz = l + 16;
+    let Some(i) = index_of(t, cmd as u32) else { return 0 };
+    let (data, own) = (t.buttons[i].data, btn_text(t, &t.buttons[i]));
+    let empty = |p: u32| if wide { (unsafe { (p as *const u16).read_unaligned() }) == 0 } else { (unsafe { *(p as *const u8) }) == 0 };
+    // NMTBGETINFOTIP: pszText, cchTextMax, iItem, lParam.
+    if wide {
+        unsafe { (sz as *mut u16).write_unaligned(0) };
+    } else {
+        unsafe { *(sz as *mut u8) = 0 };
+    }
+    let mut e = Vec::new();
+    for v in [sz, 80, cmd as u32, data] {
+        e.extend_from_slice(&v.to_le_bytes());
+    }
+    notify_to(h, to, if wide { TBN_GETINFOTIPW } else { TBN_GETINFOTIPA }, &e);
+    if !empty(sz) {
+        wr32(l, 12, sz);
+        return 0;
+    }
+    let r = if to != 0 { unsafe { SendMessageW(to, WM_NOTIFY, rd32(l, 4), l) } } else { 0 };
+    let p = rd32(l, 12);
+    if p == 0 || (p == sz && empty(sz)) {
+        put_text(&own, sz, 80, wide);
+        wr32(l, 12, sz);
+    }
+    r
 }
 
 /// WM_NOTIFY to a window (the toolbar's target).
@@ -713,6 +796,9 @@ pub extern "stdcall" fn Rs2CctlToolbarProc(h: u32, m: u32, w: u32, l: u32) -> u3
                 unicode_notify: false,
                 dt_flags: 0,
                 tracking: false,
+                tips: 0,
+                own_tips: false,
+                tip_ids: Vec::new(),
             });
             return unsafe { DefWindowProcW(h, m, w, l) };
         }
@@ -720,6 +806,9 @@ pub extern "stdcall" fn Rs2CctlToolbarProc(h: u32, m: u32, w: u32, l: u32) -> u3
             if let Some(t) = st(h) {
                 if t.own_iml != 0 {
                     crate::imagelist::ImageList_Destroy(t.own_iml);
+                }
+                if t.own_tips && t.tips != 0 {
+                    unsafe { DestroyWindow(t.tips) };
                 }
             }
             drop_state::<Bar>(h);
@@ -731,11 +820,31 @@ pub extern "stdcall" fn Rs2CctlToolbarProc(h: u32, m: u32, w: u32, l: u32) -> u3
             if let Some(t) = st(h) {
                 t.unicode_notify = f == 2;
             }
+            if style(h) & TBSTYLE_TOOLTIPS != 0 {
+                let class = wz("tooltips_class32");
+                let tips = unsafe { CreateWindowExW(0, class.as_ptr(), core::ptr::null(), 0x8000_0001, 0, 0, 0, 0, h, 0, 0, 0) }; // WS_POPUP | TTS_ALWAYSTIP
+                if let Some(t) = st(h) {
+                    t.tips = tips;
+                    t.own_tips = tips != 0;
+                }
+                if tips != 0 {
+                    let to = st(h).map_or(0, |t| target(h, t));
+                    notify_to(h, to, NM_TOOLTIPSCREATED, &tips.to_le_bytes());
+                }
+            }
             return 0;
         }
         _ => {}
     }
     let Some(t) = st(h) else { return unsafe { DefWindowProcW(h, m, w, l) } };
+    if t.tips != 0 && (WM_MOUSEMOVE..=0x209).contains(&m) {
+        // MSG: hwnd, message, wParam, lParam, time, pt.
+        let mut p = [0i32; 2];
+        unsafe { GetCursorPos(&mut p) };
+        let msg = [h, m, w, l, 0, p[0] as u32, p[1] as u32];
+        unsafe { SendMessageW(t.tips, TTM_RELAYEVENT, 0, msg.as_ptr() as u32) };
+    }
+    let Some(t) = st(h) else { return 0 };
     match m {
         WM_PAINT | WM_PRINTCLIENT => {
             paint_message(m, w);
@@ -743,6 +852,15 @@ pub extern "stdcall" fn Rs2CctlToolbarProc(h: u32, m: u32, w: u32, l: u32) -> u3
             0
         }
         WM_ERASEBKGND => 1,
+        // From the tooltip: its text, and the rest on to the parent.
+        WM_NOTIFY if l != 0 && rd32(l, 0) == t.tips && t.tips != 0 => {
+            let code = rd32(l, 8) as i32;
+            if code == TTN_GETDISPINFOA || code == TTN_GETDISPINFOW {
+                return tip_text(h, l);
+            }
+            let to = target(h, t);
+            if to == 0 { 0 } else { unsafe { SendMessageW(to, WM_NOTIFY, w, l) } }
+        }
         WM_SIZE => {
             if style(h) & TBSTYLE_WRAPABLE != 0 {
                 layout(h);
@@ -1126,7 +1244,17 @@ pub extern "stdcall" fn Rs2CctlToolbarProc(h: u32, m: u32, w: u32, l: u32) -> u3
         TB_GETBUTTONINFOA | TB_GETBUTTONINFOW => button_info(h, t, w, l, false, m == TB_GETBUTTONINFOW),
         TB_SETBUTTONINFOA | TB_SETBUTTONINFOW => (button_info(h, t, w, l, true, m == TB_SETBUTTONINFOW) != u32::MAX) as u32,
         TB_SETPARENT => core::mem::replace(&mut t.notify_to, w),
-        TB_GETTOOLTIPS | TB_SETTOOLTIPS => 0,
+        TB_GETTOOLTIPS => t.tips,
+        TB_SETTOOLTIPS => {
+            if t.own_tips && t.tips != 0 && t.tips != w {
+                unsafe { DestroyWindow(t.tips) };
+            }
+            t.tips = w;
+            t.own_tips = false;
+            t.tip_ids.clear();
+            sync_tips(h);
+            0
+        }
         TB_SETSTYLE => {
             unsafe { SetWindowLongW(h, GWL_STYLE, l) };
             layout(h);

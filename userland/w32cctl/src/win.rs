@@ -162,6 +162,10 @@ unsafe extern "stdcall" {
     pub fn LoadCursorW(hinst: u32, n: u32) -> u32;
     #[link_name = "W32USER.SetCursor"]
     pub fn SetCursor(c: u32) -> u32;
+    #[link_name = "W32USER.WindowFromPoint"]
+    pub fn WindowFromPoint(x: i32, y: i32) -> u32;
+    #[link_name = "W32USER.LoadStringW"]
+    pub fn LoadStringW(hinst: u32, id: u32, buf: *mut u16, n: i32) -> i32;
     #[link_name = "W32USER.GetWindow"]
     pub fn GetWindow(h: u32, cmd: u32) -> u32;
     #[link_name = "W32USER.SetWindowTextW"]

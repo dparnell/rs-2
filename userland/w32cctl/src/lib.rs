@@ -29,6 +29,7 @@ mod rebar;
 mod status;
 mod tab;
 mod toolbar;
+mod tooltip;
 mod trackbar;
 mod tree;
 mod updown;

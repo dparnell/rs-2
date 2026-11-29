@@ -2800,6 +2800,9 @@ pub fn def_window_proc(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
             }
             return 0;
         }
+        // NF_QUERY (3): the window's own form, NFR_UNICODE (2) or
+        // NFR_ANSI (1), as Windows' DefWindowProc answers.
+        W_NOTIFYFORMAT if lp == 3 => return if wnd(h).is_some_and(|w| w.unicode) { 2 } else { 1 },
         W_GETFONT | W_GETDLGCODE | W_NOTIFYFORMAT => return 0,
         W_WINDOWPOSCHANGING | W_WINDOWPOSCHANGED | W_GETMINMAXINFO | W_ACTIVATEAPP => return 0,
         // A press whose window said MA_NOACTIVATE: PM's default would

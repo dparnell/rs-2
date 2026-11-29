@@ -27,6 +27,7 @@ unsafe extern "C" {
     fn __w32t_Rs2CctlUpDownProc();
     fn __w32t_Rs2CctlProgressProc();
     fn __w32t_Rs2CctlTrackbarProc();
+    fn __w32t_Rs2CctlTooltipProc();
 }
 
 /// (class, background colour + 1, window bytes, procedure).
@@ -43,6 +44,7 @@ fn classes() -> [(&'static str, u32, i32, u32); 19] {
     let updown = __w32t_Rs2CctlUpDownProc as usize as u32;
     let progress = __w32t_Rs2CctlProgressProc as usize as u32;
     let trackbar = __w32t_Rs2CctlTrackbarProc as usize as u32;
+    let tooltip = __w32t_Rs2CctlTooltipProc as usize as u32;
     [
         ("SysTreeView32", COLOR_WINDOW + 1, 4, tree),
         ("SysListView32", COLOR_WINDOW + 1, 4, listview),
@@ -51,7 +53,7 @@ fn classes() -> [(&'static str, u32, i32, u32); 19] {
         ("ToolbarWindow32", COLOR_BTNFACE + 1, 4, toolbar),
         ("ReBarWindow32", COLOR_BTNFACE + 1, 4, rebar),
         ("SysTabControl32", COLOR_BTNFACE + 1, 4, tab),
-        ("tooltips_class32", COLOR_WINDOW + 1, 4, plain),
+        ("tooltips_class32", COLOR_WINDOW + 1, 4, tooltip),
         ("msctls_progress32", COLOR_BTNFACE + 1, 4, progress),
         ("msctls_trackbar32", COLOR_BTNFACE + 1, 4, trackbar),
         ("msctls_updown32", COLOR_BTNFACE + 1, 4, updown),
