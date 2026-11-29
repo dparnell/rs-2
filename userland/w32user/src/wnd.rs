@@ -2481,7 +2481,11 @@ pub fn get_message(h: u16, lo: u32, hi: u32, peek: Option<u32>) -> Option<Msg> {
             // (Delphi's menus), "and eat" drops the click.
             let top = top_level(hwnd);
             let active = hwnd_of(unsafe { WinQueryActiveWindow(HWND_DESKTOP) });
-            if top != active && top != 0 {
+            // A child window moved to the desktop (Delphi's popup lists:
+            // SetParent(NULL)) is not a window that can be active: a click
+            // on it activates nothing, as on Windows.
+            let child_of_desktop = wnd(top).is_some_and(|w| w.style & WS_CHILD != 0);
+            if top != active && top != 0 && !child_of_desktop {
                 let r = send(hwnd, W_MOUSEACTIVATE, top as u32, (msg as u32) << 16 | 1);
                 u().no_activate = (r == 3 || r == 4).then_some(hwnd);
                 if r < 3 {

@@ -755,7 +755,11 @@ main window, which then came up over them. The design-time packages that use soc
 (dclnet70, dclsoap70, dclindy70...) load (Winsock) and so does the shell
 controls' (dclshlctrls70, SHELL32): the IDE starts without an error.
 `work/d7/TEST/shtest.dpr` shows ShellCtrls' tree and list views browsing
-the drives.
+the drives. The Object Inspector's drop-down editors work: its popup list
+is an owner-drawn variable list box (measured as each item goes in) moved
+to the desktop with SetParent (it still reports to the window it was made
+in, does not take the focus when told it has it, and a click on it
+activates nothing, as on Windows).
 What it needed besides COMCTL32: VERSION (it wants COMCTL32 4.71), DLL
 entry points for LoadLibrary (packages kept the program's HInstance
 without them), built-in controls drawing into the DC WM_PAINT brings in

@@ -12,7 +12,7 @@
 
 use alloc::vec::Vec;
 
-use crate::ctl::{ctl_color, draw_item, CTLCOLOR_EDIT, CTLCOLOR_LISTBOX};
+use crate::ctl::{ctl_color, CTLCOLOR_EDIT, CTLCOLOR_LISTBOX};
 use crate::dialog::*;
 use crate::gdi;
 use crate::wnd::*;
@@ -92,6 +92,17 @@ pub struct ListBox {
     combo: u16,
     /// LB_SETHORIZONTALEXTENT's width.
     hext: i32,
+    /// The window it reports to: its parent when it was made, as
+    /// Windows' keeps it (Delphi's popup lists are then moved to the
+    /// desktop with SetParent and still draw through their form).
+    owner: u16,
+}
+
+/// The window a list box tells (WM_DRAWITEM, notifications), and its ID.
+fn owner_of(h: u16) -> (u16, u32) {
+    let (parent, id) = wnd(h).map_or((0, 0), |w| (w.parent, w.id));
+    let o = lb(h).map_or(0, |l| l.owner);
+    (if o != 0 && wnd(o).is_some() { o } else { parent }, id)
 }
 
 fn lb(h: u16) -> Option<&'static mut ListBox> {
@@ -123,7 +134,8 @@ fn notify_lb(h: u16, code: u16) {
         if combo != 0 {
             combo_list_notify(combo, code);
         } else {
-            notify(h, code);
+            let (owner, id) = owner_of(h);
+            send(owner, W_COMMAND, (code as u32) << 16 | id & 0xffff, h as u32);
         }
     }
 }
@@ -172,10 +184,13 @@ fn measure(h: u16) {
     gdi::release_dc(hdc);
     let st = style(h);
     let mut ih = lh;
-    if st & (LBS_OWNERDRAWFIXED | LBS_OWNERDRAWVARIABLE) != 0 {
+    // LBS_OWNERDRAWFIXED: measured once, here; LBS_OWNERDRAWVARIABLE: each
+    // item as it is inserted (Delphi's Object Inspector reads the item
+    // its WM_MEASUREITEM names).
+    if st & LBS_OWNERDRAWFIXED != 0 && st & LBS_OWNERDRAWVARIABLE == 0 {
         // WM_MEASUREITEM: CtlType, CtlID, itemID, itemWidth, itemHeight,
         // itemData.
-        let (parent, id) = wnd(h).map_or((0, 0), |w| (w.parent, w.id));
+        let (parent, id) = owner_of(h);
         let (cx, _) = client_size(h);
         let mut mi: [u32; 6] = [2, id, 0, cx as u32, lh as u32, 0];
         send(parent, W_MEASUREITEM, id, mi.as_mut_ptr() as u32);
@@ -226,6 +241,20 @@ fn insert(h: u16, at: i32, text: Vec<u8>, data: u32) -> i32 {
     }
     if l.caret >= i && l.caret >= 0 && l.items.len() > 1 {
         l.caret += 1;
+    }
+    let first = l.items.len() == 1;
+    if style(h) & LBS_OWNERDRAWVARIABLE != 0 {
+        // WM_MEASUREITEM for this item. The rows here are one height: the
+        // tallest measured.
+        let (parent, id) = owner_of(h);
+        let (cx, _) = client_size(h);
+        let lh = lb(h).map_or(16, |l| l.item_h);
+        let mut mi: [u32; 6] = [2, id, i as u32, cx as u32, lh as u32, data];
+        send(parent, W_MEASUREITEM, id, mi.as_mut_ptr() as u32);
+        if let Some(l) = lb(h) {
+            let mh = (mi[4] as i32).max(1);
+            l.item_h = if first { mh } else { l.item_h.max(mh) };
+        }
     }
     update_bar(h);
     invalidate(h, None);
@@ -326,7 +355,9 @@ fn paint(h: u16) {
         let (text, data) = (it.text.clone(), it.data);
         if owner {
             let state = if sel { 1 } else { 0 } | if focus && i == caret { 0x10 } else { 0 };
-            draw_item(h, 2, i as u32, 1, state, hdc, r, data);
+            let (owner, id) = owner_of(h);
+            let di: [u32; 12] = [2, id, i as u32, 1, state as u32, h as u32, hdc as u32, r[0] as u32, r[1] as u32, r[2] as u32, r[3] as u32, data];
+            send(owner, W_DRAWITEM, id, di.as_ptr() as u32);
         } else {
             if sel {
                 gdi::fill(hdc, r, gdi::sys_color(gdi::COLOR_HIGHLIGHT));
@@ -435,7 +466,7 @@ pub fn proc_(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
         W_CREATE => {
             let combo = wnd(h).filter(|w| is_combo(w.parent)).map_or(0, |w| w.parent);
             if let Some(w) = wnd(h) {
-                w.data = Some(alloc::boxed::Box::new(ListBox { items: Vec::new(), cur: -1, caret: 0, anchor: 0, top: 0, font: 0, item_h: 16, focus: false, captured: false, tabs: Vec::new(), combo, hext: 0 }));
+                w.data = Some(alloc::boxed::Box::new(ListBox { items: Vec::new(), cur: -1, caret: 0, anchor: 0, top: 0, font: 0, item_h: 16, focus: false, captured: false, tabs: Vec::new(), combo, hext: 0, owner: wnd(h).map_or(0, |w| w.parent) }));
             }
             measure(h);
             integral_height(h);
@@ -486,8 +517,11 @@ pub fn proc_(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
             0
         }
         W_LBUTTONDOWN => {
+            // A list box that believes it has the focus (told WM_SETFOCUS,
+            // as Delphi's popup lists are, so that their editor keeps the
+            // real focus) does not take it, as Windows'.
             let combo = lb(h).map_or(0, |l| l.combo);
-            if combo == 0 && focus() != h {
+            if combo == 0 && focus() != h && !lb(h).is_some_and(|l| l.focus) {
                 set_focus(h);
             }
             let i = item_at(h, (lp >> 16) as i16 as i32);
