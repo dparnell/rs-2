@@ -739,7 +739,8 @@ its continue.
 | DBG_N_ThreadCreate / ThreadTerm | CREATE_THREAD_DEBUG_EVENT / EXIT_THREAD_DEBUG_EVENT |
 | DBG_N_ProcTerm | EXIT_PROCESS_DEBUG_EVENT (the process handle is signalled) |
 | DBG_N_Exception | EXCEPTION_DEBUG_EVENT, OS/2's codes as NT's (first chance for the pre-first and first chances, else last), or OUTPUT_DEBUG_STRING_EVENT |
-| DBG_N_Watchpoint | EXCEPTION_SINGLE_STEP |
+| DBG_N_Watchpoint | EXCEPTION_SINGLE_STEP, its register's bit in the thread's DR6 |
+| DBG_N_AsyncStop (DBG_C_Stop, for DebugBreakProcess) | EXCEPTION_BREAKPOINT |
 
 - Windows' **loader breakpoint** (the first EXCEPTION_BREAKPOINT, in
   NTDLL once the DLLs a program imports are loaded) is an `int3; ret` in
@@ -764,18 +765,45 @@ its continue.
   or not: Read/WriteProcessMemory (DBG_C_ReadMemBuf/WriteMemBuf, which
   write whatever the protection; a read that fails goes page by page
   for ERROR_PARTIAL_COPY), Get/SetThreadContext (control, integer,
-  segment and floating point registers; the debug registers read as 0),
-  Suspend/ResumeThread (DBG_C_Freeze/Resume), VirtualQueryEx (a module's
+  segment, floating point and debug registers), Suspend/ResumeThread (DBG_C_Freeze/Resume), VirtualQueryEx (a module's
   object, else a page that reads or not), GetThreadSelectorEntry.
 - TerminateProcess on a debuggee is DBG_C_Term; the debugger then gets
-  its EXIT_PROCESS_DEBUG_EVENT.
-- Not yet: DebugActiveProcess (OS/2 debugs only what it started
-  traced), hardware breakpoints through the debug registers in a
-  CONTEXT, DebugBreakProcess.
+  its EXIT_PROCESS_DEBUG_EVENT with TerminateProcess's code.
+- **Hardware breakpoints**: Windows' debug registers are per thread and
+  stay set, DosDebug's watchpoints (DBG_C_SetWatch) are per process and
+  one-shot. SetThreadContext(CONTEXT_DEBUG_REGISTERS) keeps each
+  thread's DR0-DR3, DR6 and DR7; a register enabled in any thread's DR7
+  is a watchpoint (execute, write or read/write; 1, 2 or 4 bytes; I/O
+  breakpoints are not there). One that fires is EXCEPTION_SINGLE_STEP
+  with its bit in DR6 (BS for a trace step), and is set again before
+  the debuggee goes on; an instruction breakpoint's thread resumes with
+  RF so it does not fire again on the instruction it is on (the
+  kernel's DBG_C_WriteReg keeps RF).
+- **DebugBreakProcess** stops the debuggee (DBG_C_Stop) and reports an
+  EXCEPTION_BREAKPOINT on one of its threads at the loader breakpoint's
+  INT 3, its registers unchanged (Windows runs a new thread on
+  DbgBreakPoint).
+- **Pausing a running program** (Delphi's Program Pause): the debugger
+  suspends its threads, takes its code's access away with
+  VirtualProtectEx(PAGE_NOACCESS), resumes them and posts a message to
+  each thread's windows, and the thread that runs into its code stops
+  with an access violation. VirtualProtectEx on a debuggee is rs2's
+  DosDebug command 64 (RS2_PROTECT): a page without access is the kernel's
+  PageState::NoAccess (any touch of the program's is an access violation;
+  the debugger still reads and writes it), and PAGE_NOACCESS's opposite
+  gives it back. A debuggee's windows are not the debugger's here, nor
+  are thread IDs unique (Delphi's EnumThreadWindows found its own), so
+  W32KERN posts a WM_NULL to a debuggee thread's window itself when it
+  resumes it while its pages are taken away.
+- Not yet: DebugActiveProcess (OS/2 debugs only what it started traced).
 
 ADV32 debugs a copy of itself (`ADV32 child`): the events, the loader
 breakpoint and DebugBreak's, EIP after the INT 3, OutputDebugString,
-ReadProcessMemory and the exit code.
+ReadProcessMemory and the exit code; and another (`ADV32 hwchild`): a
+data and an instruction breakpoint set at the loader breakpoint (each
+hit, DR6), its code made PAGE_NOACCESS while it sleeps (an access
+violation there, then its access back), DebugBreakProcess and
+TerminateProcess's exit code.
 
 ### Delphi 7
 
@@ -841,8 +869,8 @@ program runs under W32KERN's debug API ("Debugging"): the IDE says
 [Running], and when the program ends it is back in design mode. The IDE
 reads the program's resources with LoadLibraryEx(LOAD_LIBRARY_AS_DATAFILE).
 Breakpoints (set before or while it runs) stop it with the execution
-point in the editor, F8 steps, F9 goes on and Program Reset (Ctrl+F2)
-ends it. On a process state change the IDE shows the execution point's
+point in the editor, F8 steps, F9 goes on, Program Pause stops it (the
+CPU view at the instruction) and Program Reset (Ctrl+F2) ends it. On a process state change the IDE shows the execution point's
 file with ShowInEditor, an empty name when there is none:
 GetFullPathName("") fails with ERROR_INVALID_NAME as on Windows (it gave
 the current directory, which the IDE then could not open).

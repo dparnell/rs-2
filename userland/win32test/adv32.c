@@ -1456,11 +1456,155 @@ static void debugging(void)
     CloseHandle(pi.hProcess);
 }
 
+/* Hardware breakpoints and DebugBreakProcess: "ADV32 hwchild" writes
+ * `watched` three times and calls hw_target twice (a data and an
+ * instruction breakpoint, set at the loader breakpoint), then sleeps
+ * until the debugger breaks in and ends it. */
+static volatile LONG watched;
+static volatile LONG hw_calls;
+
+__attribute__((noinline)) static void hw_target(void)
+{
+    hw_calls++;
+}
+
+static int hwchild(void)
+{
+    int i;
+    for (i = 0; i < 3; i++)
+        watched = i + 1;
+    hw_target();
+    hw_target();
+    for (;;)
+        Sleep(20);
+}
+
+static void hw_breakpoints(void)
+{
+    char self[MAX_PATH], cmd[MAX_PATH + 16];
+    STARTUPINFOA si;
+    PROCESS_INFORMATION pi;
+    DEBUG_EVENT ev;
+    CONTEXT ctx;
+    HANDLE thread = NULL, process = NULL;
+    int breaks = 0, writes = 0, execs = 0, set_ok = 0, eip_ok = 1, broke = 0, exited = 0, code = -1, n = 0, asked = 0;
+    int stage = 0, av = 0, prot_ok = 0;
+    DWORD old = 0, page = (DWORD)(UINT_PTR)&hwchild & ~0xfffu;
+
+    GetModuleFileNameA(NULL, self, sizeof self);
+    snprintf(cmd, sizeof cmd, "\"%s\" hwchild", self);
+    memset(&si, 0, sizeof si);
+    si.cb = sizeof si;
+    if (!CreateProcessA(NULL, cmd, NULL, NULL, FALSE, DEBUG_ONLY_THIS_PROCESS, NULL, NULL, &si, &pi)) {
+        check("CreateProcess(hwchild)", 0);
+        return;
+    }
+    while (n++ < 300) {
+        DWORD status = DBG_CONTINUE;
+        if (!WaitForDebugEvent(&ev, broke ? 10000 : 1000)) {
+            /* Sleeping after its hits: take its code's access away
+             * (Delphi's Pause), then break in. */
+            if (writes != 3 || execs != 2 || stage > 1)
+                break;
+            if (stage == 0) {
+                stage = 1;
+                prot_ok = VirtualProtectEx(process, (LPVOID)(UINT_PTR)page, 0x1000, PAGE_NOACCESS, &old) && old != PAGE_NOACCESS;
+                continue;
+            }
+            stage = 2;
+            asked = 1;
+            check("DebugBreakProcess", DebugBreakProcess(process));
+            continue;
+        }
+        switch (ev.dwDebugEventCode) {
+        case CREATE_PROCESS_DEBUG_EVENT:
+            process = ev.u.CreateProcessInfo.hProcess;
+            thread = ev.u.CreateProcessInfo.hThread;
+            if (ev.u.CreateProcessInfo.hFile)
+                CloseHandle(ev.u.CreateProcessInfo.hFile);
+            break;
+        case LOAD_DLL_DEBUG_EVENT:
+            if (ev.u.LoadDll.hFile)
+                CloseHandle(ev.u.LoadDll.hFile);
+            break;
+        case EXCEPTION_DEBUG_EVENT:
+            switch (ev.u.Exception.ExceptionRecord.ExceptionCode) {
+            case EXCEPTION_BREAKPOINT:
+                if (++breaks == 1) {
+                    /* The loader's: DR0 a 4-byte write watch on
+                     * `watched` (the same address in the child), DR1 an
+                     * instruction breakpoint on hw_target. */
+                    memset(&ctx, 0, sizeof ctx);
+                    ctx.ContextFlags = CONTEXT_DEBUG_REGISTERS;
+                    ctx.Dr0 = (DWORD)(UINT_PTR)&watched;
+                    ctx.Dr1 = (DWORD)(UINT_PTR)&hw_target;
+                    ctx.Dr7 = 0x1 | 0x4 | (0x1 << 16) | (0x3 << 18);
+                    set_ok = SetThreadContext(thread, &ctx);
+                    memset(&ctx, 0, sizeof ctx);
+                    ctx.ContextFlags = CONTEXT_DEBUG_REGISTERS;
+                    set_ok = set_ok && GetThreadContext(thread, &ctx) && ctx.Dr0 == (DWORD)(UINT_PTR)&watched && (ctx.Dr7 & 0xf) == 5;
+                } else if (asked) {
+                    broke++;
+                    TerminateProcess(process, 9);
+                }
+                break;
+            case EXCEPTION_SINGLE_STEP:
+                memset(&ctx, 0, sizeof ctx);
+                ctx.ContextFlags = CONTEXT_DEBUG_REGISTERS | CONTEXT_CONTROL;
+                if (GetThreadContext(thread, &ctx)) {
+                    if (ctx.Dr6 & 1)
+                        writes++;
+                    if (ctx.Dr6 & 2) {
+                        execs++;
+                        eip_ok = eip_ok && ctx.Eip == (DWORD)(UINT_PTR)&hw_target;
+                    }
+                    /* The debugger clears DR6, as on Windows. */
+                    ctx.ContextFlags = CONTEXT_DEBUG_REGISTERS;
+                    ctx.Dr6 = 0;
+                    SetThreadContext(thread, &ctx);
+                }
+                break;
+            case EXCEPTION_ACCESS_VIOLATION:
+                if (stage == 1 && !av && ((DWORD)(UINT_PTR)ev.u.Exception.ExceptionRecord.ExceptionAddress & ~0xfffu) == page) {
+                    /* Its access back: it goes on at the instruction. */
+                    DWORD was;
+                    av = VirtualProtectEx(process, (LPVOID)(UINT_PTR)page, 0x1000, old, &was) && was == PAGE_NOACCESS;
+                    break;
+                }
+                status = DBG_EXCEPTION_NOT_HANDLED;
+                break;
+            default:
+                status = DBG_EXCEPTION_NOT_HANDLED;
+            }
+            break;
+        case EXIT_PROCESS_DEBUG_EVENT:
+            exited++;
+            code = ev.u.ExitProcess.dwExitCode;
+            break;
+        }
+        ContinueDebugEvent(ev.dwProcessId, ev.dwThreadId, status);
+        if (exited)
+            break;
+    }
+    check("SetThreadContext(CONTEXT_DEBUG_REGISTERS), read back", set_ok);
+    checkv("a data breakpoint: each write (DR6 B0)", writes == 3, writes);
+    checkv("an instruction breakpoint: each call (DR6 B1)", execs == 2, execs);
+    check("an instruction breakpoint stops before it (EIP)", eip_ok);
+    check("VirtualProtectEx(PAGE_NOACCESS) on a debuggee's code", prot_ok);
+    check("its next instruction there: an access violation, then back", av);
+    checkv("DebugBreakProcess: EXCEPTION_BREAKPOINT", broke == 1, broke);
+    checkv("then TerminateProcess ends it", exited == 1 && code == 9, code);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+}
+
 int main(int argc, char **argv)
 {
     char b[80];
     if (argc > 1 && strcmp(argv[1], "child") == 0)
         return child();
+    if (argc > 1 && strcmp(argv[1], "hwchild") == 0)
+        return hwchild();
     registry();
     security();
     crypto();
@@ -1470,6 +1614,7 @@ int main(int argc, char **argv)
     shell();
     kernel_more();
     debugging();
+    hw_breakpoints();
     snprintf(b, sizeof b, "adv32 done: %d failure(s) in %d checks", failures, checks);
     say(b);
     return failures;

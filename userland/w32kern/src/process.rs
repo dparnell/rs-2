@@ -506,7 +506,7 @@ pub extern "stdcall" fn TerminateProcess(h: u32, code: u32) -> i32 {
         return fail(err::INVALID_HANDLE, FALSE);
     }
     // A debuggee ends through DosDebug.
-    if crate::debug::terminate(pid) {
+    if crate::debug::terminate(pid, code) {
         return TRUE;
     }
     let rc = unsafe { os2::DosKillProcess(1, pid) };

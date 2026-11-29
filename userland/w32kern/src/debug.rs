@@ -49,16 +49,22 @@ const DBG_C_READ_REG: i32 = 3;
 const DBG_C_WRITE_REG: i32 = 6;
 const DBG_C_GO: i32 = 7;
 const DBG_C_TERM: i32 = 8;
+const DBG_C_STOP: i32 = 10;
 const DBG_C_FREEZE: i32 = 11;
 const DBG_C_RESUME: i32 = 12;
 const DBG_C_NUM_TO_ADDR: i32 = 13;
 const DBG_C_READ_CO_REGS: i32 = 14;
 const DBG_C_WRITE_CO_REGS: i32 = 15;
 const DBG_C_CONNECT: i32 = 21;
+const DBG_C_SET_WATCH: i32 = 24;
+const DBG_C_CLEAR_WATCH: i32 = 25;
 const DBG_C_READ_MEM_BUF: i32 = 22;
 const DBG_C_WRITE_MEM_BUF: i32 = 23;
 const DBG_C_CONTINUE: i32 = 27;
 const DBG_C_ADDR_TO_OBJECT: i32 = 28;
+/// rs2's own: take a debuggee's access to pages away or give it back.
+const DBG_C_RS2_PROTECT: i32 = 64;
+const PAGE_NOACCESS: u32 = 0x01;
 
 const DBG_N_SUCCESS: i32 = 0;
 const DBG_N_ERROR: i32 = -1;
@@ -66,6 +72,7 @@ const DBG_N_PROC_TERM: i32 = -6;
 const DBG_N_EXCEPTION: i32 = -7;
 const DBG_N_MODULE_LOAD: i32 = -8;
 const DBG_N_THREAD_TERM: i32 = -10;
+const DBG_N_ASYNC_STOP: i32 = -11;
 const DBG_N_WATCHPOINT: i32 = -14;
 const DBG_N_THREAD_CREATE: i32 = -15;
 const DBG_N_MODULE_FREE: i32 = -16;
@@ -119,6 +126,42 @@ struct Session {
     status: u32,
     /// The process has ended (EXIT_PROCESS_DEBUG_EVENT queued).
     ended: bool,
+    /// Each thread's debug registers as the debugger set them.
+    dregs: Vec<ThreadDr>,
+    /// The watchpoints that stand for them, by debug register.
+    watches: [Option<Watch>; 4],
+    /// DebugBreakProcess asked for a break-in not yet reported.
+    break_in: bool,
+    /// The thread of the last event.
+    last_tid: u32,
+    /// Debug registers whose watchpoint fired at the last stop.
+    fired: u8,
+    /// TerminateProcess ended it with this code.
+    killed: Option<u32>,
+    /// The debugger took the program's access to pages away since the
+    /// last event (VirtualProtectEx, PAGE_NOACCESS): it is stopping it.
+    pausing: bool,
+}
+
+/// A thread's DR0-DR3, DR6 and DR7 (SetThreadContext's
+/// CONTEXT_DEBUG_REGISTERS; DR6 as the last stop left it).
+#[derive(Clone, Copy, Default)]
+struct ThreadDr {
+    tid: u32,
+    dr: [u32; 4],
+    dr6: u32,
+    dr7: u32,
+}
+
+/// A DosDebug watchpoint for one debug register: address, length, R/W
+/// bits (0 execute, 1 write, 3 read/write), and its handle (None: it
+/// fired, and is set again before the debuggee goes on).
+#[derive(Clone, Copy, PartialEq)]
+struct Watch {
+    addr: u32,
+    len: u32,
+    rw: u32,
+    handle: Option<u32>,
 }
 
 /// A thread of a debuggee (a handle's object is one of these).
@@ -297,6 +340,13 @@ pub fn start(pid: u32, process: Arc<Waitable>) -> u32 {
             delivered: false,
             status: DBG_CONTINUE,
             ended: false,
+            dregs: Vec::new(),
+            watches: [None; 4],
+            break_in: false,
+            last_tid: 1,
+            fired: 0,
+            killed: None,
+            pausing: false,
         })
     });
     let h = thread_handle(pid, 1);
@@ -311,6 +361,8 @@ fn deliver(pid: u32, ev: DebugEvent) -> u32 {
     let sem = session(pid, |s| {
         s.queue.push_back(ev);
         s.delivered = true;
+        s.last_tid = ev[2].max(1);
+        s.pausing = false;
         s.cont
     });
     let Some(sem) = sem else { return DBG_CONTINUE };
@@ -487,6 +539,12 @@ extern "C" fn rs2_w32_debug_session(pid: u32) {
     // chance report that follows is passed on too, unreported.
     let mut passed: Option<(u32, u32)> = None;
     loop {
+        if next.0 == DBG_C_GO && session(pid, |s| core::mem::take(&mut s.break_in)) == Some(true) {
+            // A break-in asked for while the debuggee was stopped.
+            let tid = session(pid, |s| s.last_tid).unwrap_or(1);
+            break_in(pid, tid);
+            continue;
+        }
         let mut u = udb(pid, 0, next.0);
         u.value = next.1;
         let n = dos_debug(&mut u);
@@ -547,9 +605,21 @@ extern "C" fn rs2_w32_debug_session(pid: u32) {
             }
             DBG_N_EXCEPTION | DBG_N_WATCHPOINT => {
                 let (ev, output) = if n == DBG_N_WATCHPOINT {
+                    // A hardware breakpoint: the watchpoint is gone (they
+                    // are one-shot); DR6 says which register fired.
+                    let i = session(pid, |s| {
+                        let i = s.watches.iter().position(|w| w.is_some_and(|w| w.handle == Some(u.index)))?;
+                        if let Some(w) = s.watches[i].as_mut() {
+                            w.handle = None;
+                        }
+                        s.fired |= 1 << i;
+                        Some(i)
+                    })
+                    .flatten();
+                    set_dr6(pid, tid, DR6_INIT | i.map_or(0, |i| 1 << i));
                     let mut rec = [0u32; 21];
                     rec[0] = STATUS_SINGLE_STEP;
-                    rec[3] = u.eip;
+                    rec[3] = if u.addr != 0 { u.addr } else { u.eip };
                     rec[20] = 1;
                     (event(EXCEPTION_DEBUG_EVENT, pid, tid, &rec), false)
                 } else {
@@ -569,12 +639,26 @@ extern "C" fn rs2_w32_debug_session(pid: u32) {
                     // breakpoint's goes on with its RET).
                     set_eip(pid, tid, addr.wrapping_add(1));
                 }
+                if pre && code == STATUS_SINGLE_STEP {
+                    // A trace step (TF): DR6's BS.
+                    set_dr6(pid, tid, DR6_INIT | DR6_BS);
+                }
                 let st = deliver(pid, ev);
+                // Watchpoints that fired are set again; one on the
+                // instruction the thread resumes at does not fire at
+                // once (RF), as on Windows.
+                rearm(pid, tid);
                 let handled = output || st != DBG_EXCEPTION_NOT_HANDLED;
                 if !handled && pre {
                     passed = Some((tid, code));
                 }
                 next = (DBG_C_CONTINUE, if handled { XCPT_CONTINUE_EXECUTION } else { XCPT_CONTINUE_SEARCH });
+            }
+            DBG_N_ASYNC_STOP => {
+                // DebugBreakProcess stopped it.
+                if session(pid, |s| core::mem::take(&mut s.break_in)) == Some(true) {
+                    break_in(pid, tid.max(1));
+                }
             }
             DBG_N_ERROR => {
                 // The debuggee is gone (or never was).
@@ -591,6 +675,8 @@ extern "C" fn rs2_w32_debug_session(pid: u32) {
 /// once it is continued.
 fn end_session(pid: u32, code: u32, gone: bool) {
     let _ = gone;
+    // TerminateProcess's code, if it ended so.
+    let code = session(pid, |s| s.killed).flatten().unwrap_or(code);
     thread_ended(pid, 0, code);
     session(pid, |s| {
         s.process.update(|k| {
@@ -608,6 +694,125 @@ fn end_session(pid: u32, code: u32, gone: bool) {
     if let Some(sem) = sem {
         unsafe { os2::DosCloseEventSem(sem) };
     }
+}
+
+// ---- Hardware breakpoints ----
+//
+// Windows' debug registers are per thread and stay set; DosDebug's
+// watchpoints are per process and one-shot. A register enabled in any
+// thread's DR7 is a watchpoint for the process (a debugger sets the same
+// on all threads); one that fires is reported as EXCEPTION_SINGLE_STEP
+// with its bit in the thread's DR6 and set again before the debuggee
+// goes on.
+
+/// DR6's bits that read as 1, and BS (a single step).
+const DR6_INIT: u32 = 0xffff_0ff0;
+const DR6_BS: u32 = 0x4000;
+/// DosDebug's watchpoint scope (local) and types.
+const WATCH_LOCAL: u32 = 2;
+const WATCH_EXECUTE: u32 = 0x1_0000;
+const WATCH_WRITE: u32 = 0x2_0000;
+const WATCH_READ_WRITE: u32 = 0x3_0000;
+const EFLAGS_RF: u32 = 0x1_0000;
+
+fn thread_dr(pid: u32, tid: u32) -> ThreadDr {
+    session(pid, |s| s.dregs.iter().find(|d| d.tid == tid).copied())
+        .flatten()
+        .unwrap_or(ThreadDr { tid, ..Default::default() })
+}
+
+fn set_dr6(pid: u32, tid: u32, dr6: u32) {
+    session(pid, |s| match s.dregs.iter_mut().find(|d| d.tid == tid) {
+        Some(d) => d.dr6 = dr6,
+        None => s.dregs.push(ThreadDr { tid, dr6, ..Default::default() }),
+    });
+}
+
+/// The watchpoint the threads' DR0-DR3 and DR7 ask for in register `i`.
+fn wanted(dregs: &[ThreadDr], i: usize) -> Option<Watch> {
+    let d = dregs.iter().rev().find(|d| d.dr7 & (3 << (2 * i)) != 0)?;
+    let rw = d.dr7 >> (16 + 4 * i) & 3;
+    let len = match d.dr7 >> (18 + 4 * i) & 3 {
+        0 => 1,
+        1 => 2,
+        _ => 4,
+    };
+    let len = if rw == 0 { 1 } else { len };
+    // I/O breakpoints (R/W 10) are not there.
+    (rw != 2).then_some(Watch { addr: d.dr[i] & !(len - 1), len, rw, handle: None })
+}
+
+fn clear_watch(pid: u32, handle: u32) {
+    let mut u = udb(pid, 0, DBG_C_CLEAR_WATCH);
+    u.index = handle;
+    dos_debug(&mut u);
+}
+
+fn set_watch(pid: u32, w: &Watch) -> Option<u32> {
+    let mut u = udb(pid, 0, DBG_C_SET_WATCH);
+    u.addr = w.addr;
+    u.len = w.len;
+    u.value = WATCH_LOCAL
+        | match w.rw {
+            0 => WATCH_EXECUTE,
+            1 => WATCH_WRITE,
+            _ => WATCH_READ_WRITE,
+        };
+    (dos_debug(&mut u) == DBG_N_SUCCESS).then_some(u.index)
+}
+
+/// Make the process's watchpoints what the threads' debug registers ask
+/// for (set, changed or cleared; those that fired set again).
+fn sync_watches(pid: u32) {
+    let Some((dregs, have)) = session(pid, |s| (s.dregs.clone(), s.watches)) else { return };
+    let mut now = have;
+    // Clear what changed first: the registers are shared with OS/2's
+    // numbering, which hands out the first free one.
+    for i in 0..4 {
+        let want = wanted(&dregs, i);
+        let same = match (have[i], want) {
+            (Some(h), Some(w)) => h.addr == w.addr && h.len == w.len && h.rw == w.rw,
+            (None, None) => true,
+            _ => false,
+        };
+        if !same {
+            if let Some(h) = have[i].and_then(|h| h.handle) {
+                clear_watch(pid, h);
+            }
+            now[i] = None;
+        }
+    }
+    for i in 0..4 {
+        let Some(w) = wanted(&dregs, i) else { continue };
+        if now[i].is_none_or(|h| h.handle.is_none()) {
+            now[i] = Some(Watch { handle: set_watch(pid, &w), ..w });
+        }
+    }
+    session(pid, |s| s.watches = now);
+}
+
+/// After a stop: set the watchpoints that fired again; if one of them
+/// is an instruction breakpoint, the thread resumes with RF (it does not
+/// fire on the instruction it is on).
+fn rearm(pid: u32, tid: u32) {
+    sync_watches(pid);
+    let exec = session(pid, |s| {
+        let fired = core::mem::take(&mut s.fired);
+        (0..4).any(|i| fired & (1 << i) != 0 && s.watches[i].is_some_and(|w| w.rw == 0 && w.handle.is_some()))
+    })
+    .unwrap_or(false);
+    if !exec {
+        return;
+    }
+    let mut u = udb(pid, tid, DBG_C_READ_REG);
+    if dos_debug(&mut u) != DBG_N_SUCCESS {
+        return;
+    }
+    u.eflags |= EFLAGS_RF;
+    u.cmd = DBG_C_WRITE_REG;
+    u.pid = pid;
+    u.tid = tid;
+    dos_debug(&mut u);
 }
 
 // ---- The debugger's calls ----
@@ -675,14 +880,45 @@ pub extern "stdcall" fn DebugSetProcessKillOnExit(_kill: i32) -> i32 {
     TRUE
 }
 
+/// Break into a debuggee: an EXCEPTION_BREAKPOINT soon after. Windows
+/// starts a thread in it on DbgBreakPoint; here the debuggee is stopped
+/// (DBG_C_Stop) and one of its threads reports the breakpoint at the
+/// loader breakpoint's INT 3, its registers unchanged.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DebugBreakProcess(_h: u32) -> i32 {
-    fail(err::NOT_SUPPORTED, FALSE)
+pub extern "stdcall" fn DebugBreakProcess(h: u32) -> i32 {
+    let pid = match process_of(h) {
+        Some(0) | None => return fail(err::INVALID_HANDLE, FALSE),
+        Some(p) => p,
+    };
+    let stopped = session(pid, |s| {
+        s.break_in = true;
+        s.delivered
+    });
+    match stopped {
+        None => fail(err::ACCESS_DENIED, FALSE),
+        Some(true) => TRUE,
+        Some(false) => {
+            let mut u = udb(pid, 0, DBG_C_STOP);
+            dos_debug(&mut u);
+            TRUE
+        }
+    }
+}
+
+/// Report DebugBreakProcess's breakpoint on thread `tid`.
+fn break_in(pid: u32, tid: u32) {
+    let mut rec = [0u32; 21];
+    rec[0] = STATUS_BREAKPOINT;
+    rec[3] = loader_bp();
+    rec[4] = 1;
+    rec[20] = 1;
+    deliver(pid, event(EXCEPTION_DEBUG_EVENT, pid, tid, &rec));
+    rearm(pid, tid);
 }
 
 /// End a debuggee (TerminateProcess on one): DBG_C_Term.
-pub fn terminate(pid: u32) -> bool {
-    if session(pid, |_| ()).is_none() {
+pub fn terminate(pid: u32, code: u32) -> bool {
+    if session(pid, |s| s.killed = Some(code)).is_none() {
         return false;
     }
     let mut u = udb(pid, 0, DBG_C_TERM);
@@ -802,17 +1038,41 @@ pub unsafe extern "stdcall" fn VirtualQueryEx(h: u32, addr: u32, info: *mut crat
     core::mem::size_of::<crate::mem::MemoryBasicInformation>() as u32
 }
 
-/// VirtualProtectEx: a debugger's writes ignore the protection, so
-/// another process's pages need no change.
+/// VirtualProtectEx on a debuggee: PAGE_NOACCESS takes the program's
+/// access to the pages away (its next touch is an access violation; Delphi
+/// stops a running program so), anything else gives it back (rs2's
+/// DosDebug RS2_PROTECT). A debugger's own reads and writes ignore the
+/// protection, so other changes are not needed.
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn VirtualProtectEx(h: u32, addr: u32, size: u32, prot: u32, old: *mut u32) -> i32 {
     let Some(pid) = process_of(h) else { return fail(err::INVALID_HANDLE, FALSE) };
     if pid == 0 {
         return unsafe { crate::mem::VirtualProtect(addr, size, prot, old) };
     }
-    if !old.is_null() {
-        unsafe { *old = 0x40 };
+    if old.is_null() {
+        return fail(err::INVALID_PARAMETER, FALSE);
     }
+    if prot & 0xff == PAGE_NOACCESS {
+        session(pid, |s| s.pausing = true);
+    }
+    let mut u = udb(pid, 0, DBG_C_RS2_PROTECT);
+    u.addr = addr;
+    u.len = size;
+    u.value = (prot & 0xff != PAGE_NOACCESS) as u32;
+    if dos_debug(&mut u) != DBG_N_SUCCESS {
+        return fail(err::INVALID_ADDRESS, FALSE);
+    }
+    // DosQueryMem's flags: PAG_READ 1, PAG_WRITE 2, PAG_EXECUTE 4.
+    let f = u.value;
+    unsafe {
+        *old = match (f & 2 != 0, f & 4 != 0, f & 1 != 0) {
+            (true, true, _) => 0x40,
+            (true, false, _) => 0x04,
+            (false, true, _) => 0x20,
+            (false, false, true) => 0x02,
+            _ => PAGE_NOACCESS,
+        }
+    };
     TRUE
 }
 
@@ -822,6 +1082,8 @@ pub unsafe extern "stdcall" fn VirtualProtectEx(h: u32, addr: u32, size: u32, pr
 mod cx {
     pub const FLAGS: usize = 0x00;
     pub const DR0: usize = 0x04;
+    pub const DR6: usize = 0x14;
+    pub const DR7: usize = 0x18;
     pub const FLOAT: usize = 0x1c;
     pub const GS: usize = 0x8c;
     pub const FS: usize = 0x90;
@@ -886,9 +1148,12 @@ pub unsafe fn get_context(h: u32, ctx: *mut u8) -> Option<i32> {
             put(ctx, cx::DS, u.segs[1].sel as u32);
         }
         if flags & cx::DEBUG_REGISTERS == cx::DEBUG_REGISTERS {
-            for i in 0..6 {
-                put(ctx, cx::DR0 + i * 4, 0);
+            let d = thread_dr(pid, tid);
+            for i in 0..4 {
+                put(ctx, cx::DR0 + i * 4, d.dr[i]);
             }
+            put(ctx, cx::DR6, d.dr6);
+            put(ctx, cx::DR7, d.dr7);
         }
         if flags & cx::FLOATING_POINT == cx::FLOATING_POINT {
             let mut f = [0u8; 108];
@@ -928,6 +1193,19 @@ pub unsafe fn set_context(h: u32, ctx: *const u8) -> Option<i32> {
             u.ecx = get(ctx, cx::ECX);
             u.eax = get(ctx, cx::EAX);
         }
+        if flags & cx::DEBUG_REGISTERS == cx::DEBUG_REGISTERS {
+            let mut d = ThreadDr { tid, ..Default::default() };
+            for i in 0..4 {
+                d.dr[i] = get(ctx, cx::DR0 + i * 4);
+            }
+            d.dr6 = get(ctx, cx::DR6);
+            d.dr7 = get(ctx, cx::DR7);
+            session(pid, |s| match s.dregs.iter_mut().find(|x| x.tid == tid) {
+                Some(x) => *x = d,
+                None => s.dregs.push(d),
+            });
+            sync_watches(pid);
+        }
         if flags & cx::FLOATING_POINT == cx::FLOATING_POINT {
             let mut c = udb(pid, tid, DBG_C_WRITE_CO_REGS);
             c.value = DBG_CO_387;
@@ -963,8 +1241,58 @@ pub fn suspend(h: u32, suspend: bool) -> Option<u32> {
     if (suspend && prev == 0) || (!suspend && prev == 1 && now == 0) {
         let mut u = udb(pid, tid, if suspend { DBG_C_FREEZE } else { DBG_C_RESUME });
         dos_debug(&mut u);
+        if !suspend && session(pid, |s| s.pausing) == Some(true) {
+            wake(pid, tid);
+        }
     }
     Some(prev)
+}
+
+unsafe extern "C" {
+    #[link_name = "PMWIN.702"]
+    fn WinBeginEnumWindows(h: u32) -> u32;
+    #[link_name = "PMWIN.756"]
+    fn WinGetNextWindow(henum: u32) -> u32;
+    #[link_name = "PMWIN.737"]
+    fn WinEndEnumWindows(henum: u32) -> u32;
+    #[link_name = "PMWIN.838"]
+    fn WinQueryWindowProcess(h: u32, pid: *mut u32, tid: *mut u32) -> u32;
+    #[link_name = "PMWIN.899"]
+    fn WinWindowFromID(h: u32, id: u32) -> u32;
+    #[link_name = "PMWIN.919"]
+    fn WinPostMsg(h: u32, m: u32, a: u32, b: u32) -> u32;
+}
+
+/// A debugger stopping a running program (Delphi's Pause) takes its
+/// code's access away and resumes its threads, then posts a message to
+/// each thread's windows (EnumThreadWindows) so one waiting in GetMessage
+/// runs into its code. A debuggee's windows are not the debugger's
+/// here, nor are its thread IDs unique: the thread gets a WM_NULL from
+/// W32KERN when it is resumed (W32USER's posted messages, on the client
+/// of one of its top-level windows).
+fn wake(pid: u32, tid: u32) {
+    const HWND_DESKTOP: u32 = 1;
+    const FID_CLIENT: u32 = 0x8008;
+    const POSTED_NULL: u32 = 0x0001_0000;
+    let e = unsafe { WinBeginEnumWindows(HWND_DESKTOP) };
+    if e == 0 {
+        return;
+    }
+    loop {
+        let w = unsafe { WinGetNextWindow(e) };
+        if w == 0 {
+            break;
+        }
+        let (mut p, mut t) = (0u32, 0u32);
+        if unsafe { WinQueryWindowProcess(w, &mut p, &mut t) } == 0 || p != pid || t != tid {
+            continue;
+        }
+        let client = unsafe { WinWindowFromID(w, FID_CLIENT) };
+        if unsafe { WinPostMsg(if client != 0 { client } else { w }, POSTED_NULL, 0, 0) } != 0 {
+            break;
+        }
+    }
+    unsafe { WinEndEnumWindows(e) };
 }
 
 /// GetThreadSelectorEntry: the descriptor of one of the thread's

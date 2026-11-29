@@ -203,6 +203,7 @@ impl AddressSpace {
         match st {
             PageState::Committed => flags |= pag::COMMIT,
             PageState::Guard => flags |= pag::COMMIT | pag::GUARD,
+            PageState::NoAccess => flags = pag::COMMIT,
             PageState::Reserved => {}
         }
         if addr == r.base {
@@ -232,6 +233,7 @@ impl AddressSpace {
                 }
                 return Fault::Guard;
             }
+            PageState::NoAccess => return Fault::Protection,
             PageState::Committed => {}
         }
         if (write && r.flags & pag::WRITE == 0) || r.flags & (pag::READ | pag::WRITE | pag::EXECUTE) == 0 {

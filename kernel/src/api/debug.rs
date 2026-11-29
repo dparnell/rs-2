@@ -79,6 +79,12 @@ mod cmd {
     pub const ADDR_TO_OBJECT: i32 = 28;
     pub const LIN_TO_SEL: i32 = 30;
     pub const SEL_TO_LIN: i32 = 31;
+    /// rs2's own: Value 0 takes the program's access to the pages at
+    /// Addr, Len away (an access violation when it touches them), 1 gives
+    /// it back; Value returns the first page's flags before (DosQueryMem's,
+    /// only PAG_COMMIT for a page without access). W32KERN's
+    /// VirtualProtectEx for a debuggee.
+    pub const RS2_PROTECT: i32 = 64;
 }
 
 /// Notifications (DBG_N_*).
@@ -953,8 +959,9 @@ fn write_regs(p: &Process, t: &Thread, u: &Udb) -> Result<(), u32> {
     f.rsi = u.get(udb::ESI) as u64;
     f.rdi = u.get(udb::EDI) as u64;
     f.rip = u.get(udb::EIP) as u64;
-    // The arithmetic flags, TF and DF; interrupts stay enabled.
-    f.rflags = (f.rflags & !0xdd5) | (u.get(udb::EFLAGS) as u64 & 0xdd5) | 0x202;
+    // The arithmetic flags, TF, DF and RF (an instruction breakpoint
+    // the thread is on does not fire again); interrupts stay enabled.
+    f.rflags = (f.rflags & !0x1_0dd5) | (u.get(udb::EFLAGS) as u64 & 0x1_0dd5) | 0x202;
     f.cs = u.sel(udb::CS) as u64;
     f.ds = u.sel(udb::DS) as u64;
     f.es = u.sel(udb::ES) as u64;
@@ -1364,6 +1371,19 @@ fn command(c: &mut Ctx, u: &mut Udb, cmd: i32) {
         cmd::SET_WATCH => {
             let Some(p) = live(u) else { return };
             set_watch(&p, u);
+        }
+        cmd::RS2_PROTECT => {
+            let Some(p) = live(u) else { return };
+            let (addr, len, value) = (u.get(udb::ADDR), u.get(udb::LEN), u.get(udb::VALUE));
+            let mut space = p.space.lock();
+            let Some((_, old)) = space.query(addr & !0xfff, 0x1000) else {
+                u.error(err::INVALID_ADDRESS);
+                return;
+            };
+            match space.set_no_access(addr, len, value == 0) {
+                Ok(()) => u.set(udb::VALUE, old),
+                Err(_) => u.error(err::INVALID_ADDRESS),
+            }
         }
         cmd::CLEAR_WATCH => {
             let Some(p) = live(u) else { return };

@@ -147,6 +147,10 @@ pub enum PageState {
     Committed,
     /// Committed, but the first touch raises a guard page exception.
     Guard,
+    /// Committed, but every touch of the program's is an access
+    /// violation (a debugger's VirtualProtectEx(PAGE_NOACCESS)); the
+    /// kernel and the debugger still read and write it.
+    NoAccess,
 }
 
 /// Memory shared between processes (shared memory, DLL shared objects).
@@ -825,6 +829,43 @@ impl AddressSpace {
         Ok(())
     }
 
+    /// Take the program's access to committed pages away (`on`), or give
+    /// it back (a debugger's VirtualProtectEx, PAGE_NOACCESS and back).
+    /// A page already mapped keeps its frame, without the user's access.
+    pub fn set_no_access(&mut self, addr: u32, size: u32, on: bool) -> Result<(), VmError> {
+        let root = self.root;
+        let mut changed = false;
+        let mut va = addr & !(PAGE - 1);
+        let end = addr.checked_add(size.max(1)).ok_or(VmError::InvalidAddress)?;
+        while va < end {
+            let r = self.region_mut(va).ok_or(VmError::InvalidAddress)?;
+            let i = ((va - r.base) / PAGE) as usize;
+            match (r.page_state(i), on) {
+                (PageState::Committed, true) => r.set_page_state(i, PageState::NoAccess),
+                (PageState::NoAccess, false) => r.set_page_state(i, PageState::Committed),
+                (PageState::Reserved, _) => return Err(VmError::InvalidAddress),
+                _ => {}
+            }
+            if let Some(e) = paging::entry(root, va as u64) {
+                if e & PRESENT != 0 {
+                    let want = if on { e & !USER } else { e | USER };
+                    if want != e {
+                        paging::set_entry(root, va as u64, want);
+                        changed |= on;
+                    }
+                }
+            }
+            va = match va.checked_add(PAGE) {
+                Some(v) => v,
+                None => break,
+            };
+        }
+        if changed {
+            self.shootdown();
+        }
+        Ok(())
+    }
+
     /// Flush the TLBs of the other CPUs that have this space loaded.
     pub(crate) fn shootdown(&self) {
         // The page-table stores before must be visible before the mask is
@@ -857,6 +898,7 @@ impl AddressSpace {
                 }
                 return Fault::Guard;
             }
+            PageState::NoAccess => return Fault::Protection,
             PageState::Committed => {}
         }
         if write && r.flags & pag::WRITE == 0 {
@@ -1092,6 +1134,7 @@ impl AddressSpace {
         match st {
             PageState::Committed => flags |= pag::COMMIT,
             PageState::Guard => flags |= pag::COMMIT | pag::GUARD,
+            PageState::NoAccess => flags = pag::COMMIT,
             PageState::Reserved => {}
         }
         if matches!(r.backing, Backing::Shared(_)) {
