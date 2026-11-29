@@ -17,6 +17,7 @@
 #include <ole2.h>
 #include <shlobj.h>
 #include <shellapi.h>
+#include <tlhelp32.h>
 #include <oleauto.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1598,6 +1599,167 @@ static void hw_breakpoints(void)
     CloseHandle(pi.hProcess);
 }
 
+/* DebugActiveProcess: "ADV32 attachchild" counts in a loop, with a
+ * second thread asleep, until it is ended. */
+static volatile LONG counter;
+
+static DWORD WINAPI sleeper(LPVOID p)
+{
+    (void)p;
+    for (;;)
+        Sleep(1000);
+}
+
+static int attachchild(void)
+{
+    /* Ends when the debugger's file is there (named events are not
+     * shared between processes here). */
+    CreateThread(NULL, 0, sleeper, NULL, 0, NULL);
+    for (;;) {
+        counter++;
+        if (GetFileAttributesA("ADV32GO.TMP") != INVALID_FILE_ATTRIBUTES)
+            return 5;
+        Sleep(5);
+    }
+}
+
+static LONG child_counter(HANDLE process)
+{
+    LONG v = -1;
+    SIZE_T got;
+    ReadProcessMemory(process, (LPCVOID)&counter, &v, sizeof v, &got);
+    return v;
+}
+
+/* Toolhelp32: the processes (the child with its two threads), its
+ * threads, and our own modules (the program first). */
+static void toolhelp(DWORD child)
+{
+    HANDLE s = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS | TH32CS_SNAPTHREAD, 0);
+    PROCESSENTRY32 pe;
+    THREADENTRY32 te;
+    MODULEENTRY32 me;
+    int found = 0, me_found = 0, threads = 0, mods = 0, first_ok = 0;
+    DWORD self = GetCurrentProcessId();
+
+    check("CreateToolhelp32Snapshot", s != INVALID_HANDLE_VALUE);
+    pe.dwSize = sizeof pe;
+    for (BOOL ok = Process32First(s, &pe); ok; ok = Process32Next(s, &pe)) {
+        if (pe.th32ProcessID == child)
+            found = pe.cntThreads == 2 && pe.th32ParentProcessID == self && lstrcmpiA(pe.szExeFile, "ADV32.EXE") == 0;
+        if (pe.th32ProcessID == self)
+            me_found = 1;
+    }
+    check("Process32First/Next: the child, its threads, parent and name", found);
+    check("Process32First/Next: ourselves", me_found);
+    checkv("Process32Next at the end: ERROR_NO_MORE_FILES", GetLastError() == ERROR_NO_MORE_FILES, (long)GetLastError());
+    te.dwSize = sizeof te;
+    for (BOOL ok = Thread32First(s, &te); ok; ok = Thread32Next(s, &te))
+        threads += te.th32OwnerProcessID == child;
+    checkv("Thread32First/Next: the child's two", threads == 2, threads);
+    CloseHandle(s);
+    s = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, 0);
+    me.dwSize = sizeof me;
+    for (BOOL ok = Module32First(s, &me); ok; ok = Module32Next(s, &me)) {
+        if (mods++ == 0)
+            first_ok = lstrcmpiA(me.szModule, "ADV32.EXE") == 0 && me.hModule == GetModuleHandleA(NULL) && me.modBaseSize > 0;
+    }
+    check("Module32First: the program, its base and size", first_ok);
+    checkv("Module32Next: the DLLs it uses", mods > 3, mods);
+    CloseHandle(s);
+    {
+        /* PSAPI, loaded as Delphi does. */
+        typedef BOOL(WINAPI * EP)(DWORD *, DWORD, DWORD *);
+        typedef DWORD(WINAPI * BN)(HANDLE, HMODULE, LPSTR, DWORD);
+        HMODULE ps = LoadLibraryA("psapi.dll");
+        EP enum_processes = ps ? (EP)(void *)GetProcAddress(ps, "EnumProcesses") : NULL;
+        BN base_name = ps ? (BN)(void *)GetProcAddress(ps, "GetModuleBaseNameA") : NULL;
+        DWORD pids[256], got = 0, i;
+        int seen = 0;
+        char name[64] = "";
+        HANDLE h;
+        check("PSAPI: LoadLibrary, EnumProcesses, GetModuleBaseNameA", enum_processes && base_name);
+        if (enum_processes && enum_processes(pids, sizeof pids, &got))
+            for (i = 0; i < got / 4; i++)
+                seen += pids[i] == child || pids[i] == self;
+        checkv("EnumProcesses: ourselves and the child", seen == 2, seen);
+        h = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, FALSE, child);
+        if (base_name)
+            base_name(h, NULL, name, sizeof name);
+        check("GetModuleBaseNameA of the child's program", lstrcmpiA(name, "ADV32.EXE") == 0);
+        CloseHandle(h);
+    }
+}
+
+static void attaching(void)
+{
+    char self[MAX_PATH], cmd[MAX_PATH + 16];
+    STARTUPINFOA si;
+    PROCESS_INFORMATION pi;
+    DEBUG_EVENT ev;
+    int created = 0, threads = 0, broke = 0, n = 0, stopped = 0;
+    HANDLE process = NULL;
+    LONG a, b;
+    DWORD code = 0;
+    HANDLE go;
+
+    GetModuleFileNameA(NULL, self, sizeof self);
+    DeleteFileA("ADV32GO.TMP");
+    snprintf(cmd, sizeof cmd, "\"%s\" attachchild", self);
+    memset(&si, 0, sizeof si);
+    si.cb = sizeof si;
+    if (!CreateProcessA(NULL, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
+        check("CreateProcess(attachchild)", 0);
+        return;
+    }
+    Sleep(500);
+    toolhelp(pi.dwProcessId);
+    check("DebugActiveProcess of a running program", DebugActiveProcess(pi.dwProcessId));
+    check("DebugActiveProcess of it again fails", !DebugActiveProcess(pi.dwProcessId));
+    while (!broke && n++ < 50 && WaitForDebugEvent(&ev, 5000)) {
+        switch (ev.dwDebugEventCode) {
+        case CREATE_PROCESS_DEBUG_EVENT:
+            created++;
+            process = ev.u.CreateProcessInfo.hProcess;
+            if (ev.u.CreateProcessInfo.hFile)
+                CloseHandle(ev.u.CreateProcessInfo.hFile);
+            break;
+        case CREATE_THREAD_DEBUG_EVENT:
+            threads++;
+            break;
+        case LOAD_DLL_DEBUG_EVENT:
+            if (ev.u.LoadDll.hFile)
+                CloseHandle(ev.u.LoadDll.hFile);
+            break;
+        case EXCEPTION_DEBUG_EVENT:
+            if (ev.u.Exception.ExceptionRecord.ExceptionCode == EXCEPTION_BREAKPOINT && created) {
+                broke++;
+                /* Stopped: the counter stands still. */
+                a = child_counter(process);
+                Sleep(200);
+                b = child_counter(process);
+                stopped = a > 0 && a == b;
+            }
+            break;
+        }
+        if (!broke)
+            ContinueDebugEvent(ev.dwProcessId, ev.dwThreadId, DBG_CONTINUE);
+    }
+    check("attach: CREATE_PROCESS_DEBUG_EVENT first", created == 1);
+    checkv("attach: CREATE_THREAD_DEBUG_EVENT for its other thread", threads == 1, threads);
+    check("attach: then EXCEPTION_BREAKPOINT", broke == 1);
+    check("attach: it is stopped meanwhile", stopped);
+    check("DebugActiveProcessStop with the event pending", DebugActiveProcessStop(pi.dwProcessId));
+    check("WaitForDebugEvent: nothing more", !WaitForDebugEvent(&ev, 300));
+    go = CreateFileA("ADV32GO.TMP", GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+    CloseHandle(go);
+    checkv("after it, it runs on (and ends when told)", WaitForSingleObject(pi.hProcess, 5000) == WAIT_OBJECT_0
+           && GetExitCodeProcess(pi.hProcess, &code) && code == 5, (long)code);
+    DeleteFileA("ADV32GO.TMP");
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+}
+
 int main(int argc, char **argv)
 {
     char b[80];
@@ -1605,6 +1767,8 @@ int main(int argc, char **argv)
         return child();
     if (argc > 1 && strcmp(argv[1], "hwchild") == 0)
         return hwchild();
+    if (argc > 1 && strcmp(argv[1], "attachchild") == 0)
+        return attachchild();
     registry();
     security();
     crypto();
@@ -1615,6 +1779,7 @@ int main(int argc, char **argv)
     kernel_more();
     debugging();
     hw_breakpoints();
+    attaching();
     snprintf(b, sizeof b, "adv32 done: %d failure(s) in %d checks", failures, checks);
     say(b);
     return failures;

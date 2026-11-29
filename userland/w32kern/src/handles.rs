@@ -22,6 +22,8 @@ pub enum Obj {
     Wait(Arc<Waitable>),
     /// A file mapping (mapping.rs).
     Mapping(Arc<crate::mapping::Mapping>),
+    /// A Toolhelp32 snapshot (toolhelp.rs).
+    Snapshot(Arc<crate::toolhelp::Snapshot>),
 }
 
 static TABLE: Global<Vec<Option<Obj>>> = Global::new(Vec::new());
@@ -99,7 +101,7 @@ pub extern "stdcall" fn CloseHandle(h: u32) -> i32 {
             unsafe { os2::DosFindClose(hdir) };
             TRUE
         }
-        Some(Obj::Wait(_)) | Some(Obj::Mapping(_)) => TRUE,
+        Some(Obj::Wait(_)) | Some(Obj::Mapping(_)) | Some(Obj::Snapshot(_)) => TRUE,
         None => fail(err::INVALID_HANDLE, FALSE),
     }
 }

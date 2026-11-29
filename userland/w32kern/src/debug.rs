@@ -64,6 +64,9 @@ const DBG_C_CONTINUE: i32 = 27;
 const DBG_C_ADDR_TO_OBJECT: i32 = 28;
 /// rs2's own: take a debuggee's access to pages away or give it back.
 const DBG_C_RS2_PROTECT: i32 = 64;
+/// rs2's own: debug a process that runs, and stop debugging it.
+const DBG_C_RS2_ATTACH: i32 = 65;
+const DBG_C_RS2_DETACH: i32 = 66;
 const PAGE_NOACCESS: u32 = 0x01;
 
 const DBG_N_SUCCESS: i32 = 0;
@@ -141,6 +144,12 @@ struct Session {
     /// The debugger took the program's access to pages away since the
     /// last event (VirtualProtectEx, PAGE_NOACCESS): it is stopping it.
     pausing: bool,
+    /// DebugActiveProcess: the first notification (attaching gave it),
+    /// and the attach breakpoint not yet reported.
+    attached: Option<os2::UDb>,
+    attach_break: bool,
+    /// DebugActiveProcessStop: the session ends without an event.
+    detached: bool,
 }
 
 /// A thread's DR0-DR3, DR6 and DR7 (SetThreadContext's
@@ -312,7 +321,7 @@ pub fn remote_thread(h: u32) -> Option<(u32, u32)> {
 }
 
 /// The process behind a handle: Some(0) for ourselves.
-fn process_of(h: u32) -> Option<u32> {
+pub fn process_of(h: u32) -> Option<u32> {
     if h == CURRENT_PROCESS {
         return Some(0);
     }
@@ -326,6 +335,12 @@ fn process_of(h: u32) -> Option<u32> {
 /// Start debugging a process just started traced: its session thread
 /// connects to it. Returns the handle of its thread 1.
 pub fn start(pid: u32, process: Arc<Waitable>) -> u32 {
+    open_session(pid, process, None);
+    thread_handle(pid, 1)
+}
+
+/// The session's state, and its thread.
+fn open_session(pid: u32, process: Arc<Waitable>, attached: Option<os2::UDb>) {
     let mut sem = 0u32;
     unsafe { os2::DosCreateEventSem(core::ptr::null(), &mut sem, 0, 0) };
     SESSIONS.with(|s| {
@@ -347,13 +362,14 @@ pub fn start(pid: u32, process: Arc<Waitable>) -> u32 {
             fired: 0,
             killed: None,
             pausing: false,
+            attach_break: attached.is_some(),
+            attached,
+            detached: false,
         })
     });
-    let h = thread_handle(pid, 1);
     let mut t = 0u32;
     let entry: os2::ThreadFn = unsafe { core::mem::transmute(rs2_w32_debug_session as *const ()) };
     unsafe { os2::DosCreateThread(&mut t, entry, pid, 2, 0x1_0000) };
-    h
 }
 
 /// Queue an event and wait for its ContinueDebugEvent: the status.
@@ -526,11 +542,16 @@ fn exception_event(pid: u32, u: &os2::UDb) -> (DebugEvent, bool) {
 /// The session's thread: connect, then one notification at a time.
 #[unsafe(no_mangle)]
 extern "C" fn rs2_w32_debug_session(pid: u32) {
-    let mut u = udb(pid, 0, DBG_C_CONNECT);
-    u.value = DBG_L_386;
-    if dos_debug(&mut u) != DBG_N_SUCCESS {
-        end_session(pid, 0, true);
-        return;
+    // Attached: the first notification is there already.
+    let mut pending = session(pid, |s| s.attached.take()).flatten();
+    let attached = pending.is_some();
+    if !attached {
+        let mut u = udb(pid, 0, DBG_C_CONNECT);
+        u.value = DBG_L_386;
+        if dos_debug(&mut u) != DBG_N_SUCCESS {
+            end_session(pid, 0, true);
+            return;
+        }
     }
     let mut first = true;
     // The next command: Go, or Continue with an exception's verdict.
@@ -539,16 +560,30 @@ extern "C" fn rs2_w32_debug_session(pid: u32) {
     // chance report that follows is passed on too, unreported.
     let mut passed: Option<(u32, u32)> = None;
     loop {
+        if session(pid, |s| s.detached) != Some(false) {
+            // DebugActiveProcessStop (or the session is gone).
+            close_session(pid);
+            return;
+        }
         if next.0 == DBG_C_GO && session(pid, |s| core::mem::take(&mut s.break_in)) == Some(true) {
             // A break-in asked for while the debuggee was stopped.
             let tid = session(pid, |s| s.last_tid).unwrap_or(1);
             break_in(pid, tid);
             continue;
         }
-        let mut u = udb(pid, 0, next.0);
-        u.value = next.1;
-        let n = dos_debug(&mut u);
+        let (n, u) = match pending.take() {
+            Some(u) => (u.cmd, u),
+            None => {
+                let mut u = udb(pid, 0, next.0);
+                u.value = next.1;
+                (dos_debug(&mut u), u)
+            }
+        };
         next = (DBG_C_GO, 0);
+        if session(pid, |s| s.detached) != Some(false) {
+            close_session(pid);
+            return;
+        }
         let tid = u.tid;
         match n {
             DBG_N_MODULE_LOAD => {
@@ -570,8 +605,11 @@ extern "C" fn rs2_w32_debug_session(pid: u32) {
                     // Windows' loader breakpoint: thread 1 starts on it,
                     // in a system DLL (no byte of the program changes),
                     // and stops there after the DLLs it imports are
-                    // reported (each before its first instruction).
-                    enter_loader_bp(pid, tid.max(1), u.eip, loader_bp());
+                    // reported (each before its first instruction). One
+                    // attached to runs on where it is.
+                    if !attached {
+                        enter_loader_bp(pid, tid.max(1), u.eip, loader_bp());
+                    }
                     deliver(pid, event(CREATE_PROCESS_DEBUG_EVENT, pid, tid.max(1), &[file, process, thread, base, 0, 0, teb, entry, name, 0]));
                 } else if let Some((base, _)) = pe {
                     session(pid, |s| s.modules.push((hmte, base)));
@@ -655,8 +693,9 @@ extern "C" fn rs2_w32_debug_session(pid: u32) {
                 next = (DBG_C_CONTINUE, if handled { XCPT_CONTINUE_EXECUTION } else { XCPT_CONTINUE_SEARCH });
             }
             DBG_N_ASYNC_STOP => {
-                // DebugBreakProcess stopped it.
-                if session(pid, |s| core::mem::take(&mut s.break_in)) == Some(true) {
+                // DebugBreakProcess stopped it, or the attach is reported
+                // (Windows' break-in after the attach's events).
+                if session(pid, |s| core::mem::take(&mut s.break_in) | core::mem::take(&mut s.attach_break)) == Some(true) {
                     break_in(pid, tid.max(1));
                 }
             }
@@ -863,16 +902,63 @@ pub extern "stdcall" fn ContinueDebugEvent(pid: u32, _tid: u32, status: u32) -> 
     }
 }
 
-/// Attaching to a running process: OS/2 debugs only what it started
-/// traced.
+/// Debug a process that runs: rs2's DosDebug RS2_ATTACH stops it and
+/// reports what Windows does on an attach: CREATE_PROCESS_DEBUG_EVENT, a
+/// LOAD_DLL_DEBUG_EVENT per PE DLL and CREATE_THREAD_DEBUG_EVENT per other
+/// thread, then an EXCEPTION_BREAKPOINT (Windows' break-in thread; here
+/// on one of its threads at the loader breakpoint's address).
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DebugActiveProcess(_pid: u32) -> i32 {
-    fail(err::NOT_SUPPORTED, FALSE)
+pub extern "stdcall" fn DebugActiveProcess(pid: u32) -> i32 {
+    if pid == 0 || pid == crate::process::GetCurrentProcessId() {
+        return fail(err::INVALID_PARAMETER, FALSE);
+    }
+    if session(pid, |_| ()).is_some() {
+        return fail(err::ACCESS_DENIED, FALSE);
+    }
+    let mut u = udb(pid, 0, DBG_C_RS2_ATTACH);
+    if dos_debug(&mut u) == DBG_N_ERROR {
+        return fail(if u.value == 0 { err::INVALID_PARAMETER } else { u.value }, FALSE);
+    }
+    let process = Waitable::new(Kind::Process { pid, done: false, code: STILL_ACTIVE });
+    open_session(pid, process, Some(u));
+    TRUE
 }
 
+/// Stop debugging a process attached to (or started): it runs on, its
+/// session ends without an EXIT_PROCESS_DEBUG_EVENT.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DebugActiveProcessStop(_pid: u32) -> i32 {
-    fail(err::NOT_SUPPORTED, FALSE)
+pub extern "stdcall" fn DebugActiveProcessStop(pid: u32) -> i32 {
+    let sem = session(pid, |s| {
+        s.detached = true;
+        s.queue.clear();
+        s.delivered = false;
+        s.status = DBG_CONTINUE;
+        s.cont
+    });
+    let Some(sem) = sem else { return fail(err::INVALID_PARAMETER, FALSE) };
+    // The watchpoints go with the debugger.
+    for i in 0..4 {
+        if let Some(h) = session(pid, |s| s.watches[i].take()).flatten().and_then(|w| w.handle) {
+            clear_watch(pid, h);
+        }
+    }
+    let mut u = udb(pid, 0, DBG_C_RS2_DETACH);
+    dos_debug(&mut u);
+    unsafe { os2::DosPostEventSem(sem) };
+    TRUE
+}
+
+/// A session that was detached ends: its state and its threads' handles
+/// (which no longer name a debuggee's threads).
+fn close_session(pid: u32) {
+    REMOTES.with(|rs| rs.retain(|r| r.pid != pid));
+    let sem = SESSIONS.with(|s| {
+        let i = s.iter().position(|x| x.pid == pid)?;
+        Some(s.remove(i).cont)
+    });
+    if let Some(sem) = sem {
+        unsafe { os2::DosCloseEventSem(sem) };
+    }
 }
 
 #[unsafe(no_mangle)]

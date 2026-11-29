@@ -567,7 +567,7 @@ pub(crate) fn win32_module(name: &[u8]) -> Option<&'static [u8]> {
         return Some(b"W32CRT");
     }
     match &b[..] {
-        b"KERNEL32" | b"VERSION" => Some(b"W32KERN"),
+        b"KERNEL32" | b"VERSION" | b"PSAPI" => Some(b"W32KERN"),
         b"ADVAPI32" => Some(b"W32ADV"),
         b"OLE32" | b"OLEAUT32" => Some(b"W32OLE"),
         b"COMCTL32" => Some(b"W32CCTL"),
@@ -945,6 +945,10 @@ pub unsafe extern "stdcall" fn GetProcAddress(h: u32, name: *const u8) -> u32 {
         }
         if is_module(hmte, b"W32SHELL\0") {
             return stub_named(b"SHELL32", name);
+        }
+        // PSAPI is W32KERN too: its functions not there are stubs.
+        if is_module(hmte, b"W32KERN\0") {
+            return stub_named(b"PSAPI", name);
         }
         if is_module(hmte, b"W32SOCK\0") {
             let p = stub_named(b"WS2_32", name);

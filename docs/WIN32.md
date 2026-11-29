@@ -229,7 +229,8 @@ by area:
 | mem.rs | VirtualAlloc/Free/Query/Protect, IsBad*Ptr; heaps; GlobalAlloc and LocalAlloc (handles are pointers) | DosAllocMem, DosSetMem, DosQueryMem; a reservation at a given address through `Rs2W32AllocAt` (RS2API 434) |
 | sync.rs | threads, waits, events, mutexes, semaphores (named ones shared within the process), critical sections, TLS slots, Interlocked | waitable objects under one lock; a waiting thread waits on its own OS/2 event semaphore, which whoever changes an object posts |
 | process.rs | the command line (OS/2's as Windows' one string), the environment (a copy, given to children), CreateProcess (search order, STARTF_USESTDHANDLES, a current directory, DEBUG_PROCESS), exit codes, modules; LoadLibraryEx(LOAD_LIBRARY_AS_DATAFILE) lays the file out as its image (headers and sections at their places) for its resources, running nothing | DosExecPgm, DosWaitChild (children are looked at every 20 ms while waited for), DosLoadModule, DosQueryProcAddr |
-| debug.rs | the debug API: WaitForDebugEvent, ContinueDebugEvent, Read/WriteProcessMemory, Get/SetThreadContext, Suspend/ResumeThread of a debuggee's threads, VirtualQueryEx, GetThreadSelectorEntry (see "Debugging") | DosDebug, `Rs2W32DebugRaise` (RS2API 435) |
+| debug.rs | the debug API: WaitForDebugEvent, ContinueDebugEvent, DebugActiveProcess(Stop), DebugBreakProcess, Read/WriteProcessMemory, Get/SetThreadContext (debug registers too), Suspend/ResumeThread of a debuggee's threads, VirtualQueryEx, VirtualProtectEx, GetThreadSelectorEntry (see "Debugging") | DosDebug (and rs2's commands 64-66), `Rs2W32DebugRaise` (RS2API 435) |
+| toolhelp.rs | Toolhelp32 snapshots; PSAPI (PSAPI.DLL is W32KERN) | DosQuerySysState |
 | mapping.rs | CreateFileMapping, OpenFileMapping, MapViewOfFile(Ex), FlushViewOfFile, UnmapViewOfFile: a paging file mapping is OS/2 shared memory (`\SHAREMEM\W32\name` when named), the same memory in every view and process; a file's is read into each view, and a view with FILE_MAP_WRITE is written back by FlushViewOfFile and UnmapViewOfFile | DosAllocSharedMem, DosGetNamedSharedMem |
 | profile.rs | INI files: Get/WritePrivateProfileString, -Int, -Section, -SectionNames, and WIN.INI's (GetProfileString...); a name without a directory is in the Windows directory | the file read (and written back whole) at each call |
 | text.rs | code pages (ANSI and OEM are the process's OS/2 page, 437 or 850, so its bytes need no translation; UTF-16 through that page's table; UTF-8), lstr*, CompareString, LCMapString, GetStringType, GetLocaleInfo (US English) | |
@@ -795,7 +796,26 @@ its continue.
   are thread IDs unique (Delphi's EnumThreadWindows found its own), so
   W32KERN posts a WM_NULL to a debuggee thread's window itself when it
   resumes it while its pages are taken away.
-- Not yet: DebugActiveProcess (OS/2 debugs only what it started traced).
+- **DebugActiveProcess** attaches to a process that runs: rs2's DosDebug
+  command 65 (RS2_ATTACH) makes it a debuggee as DBG_C_Connect does one
+  started traced; its threads stop as they enter the kernel, and the
+  notifications Windows gives on an attach are queued (the program's and
+  each DLL's DBG_N_ModuleLoad, a DBG_N_ThreadCreate per other thread, then
+  DBG_N_AsyncStop): CREATE_PROCESS_DEBUG_EVENT (no loader breakpoint: it
+  runs on where it is), LOAD_DLL_DEBUG_EVENTs, CREATE_THREAD_DEBUG_EVENTs
+  and an EXCEPTION_BREAKPOINT. DebugActiveProcessStop (command 66,
+  RS2_DETACH; any event pending is continued) lets it run on without
+  its debugger. As on Windows XP a debuggee ends with its debugger.
+- **Toolhelp32** (CreateToolhelp32Snapshot, Process32/Thread32/Module32
+  First/Next, A and W, Toolhelp32ReadProcessMemory) and **PSAPI**
+  (PSAPI.DLL is W32KERN: EnumProcesses, EnumProcessModules,
+  GetModuleBaseName, GetModuleFileNameEx, GetModuleInformation,
+  GetProcessImageFileName, and KERNEL32's K32 names; the rest are
+  W32STUB's) list the processes, threads and modules from
+  DosQuerySysState (toolhelp.rs). Thread IDs are OS/2's, numbered per
+  process; a module's handle is its base.
+- Not across processes: named kernel objects (events, mutexes) and
+  ReadProcessMemory of a process that is not a debuggee.
 
 ADV32 debugs a copy of itself (`ADV32 child`): the events, the loader
 breakpoint and DebugBreak's, EIP after the INT 3, OutputDebugString,
@@ -803,7 +823,10 @@ ReadProcessMemory and the exit code; and another (`ADV32 hwchild`): a
 data and an instruction breakpoint set at the loader breakpoint (each
 hit, DR6), its code made PAGE_NOACCESS while it sleeps (an access
 violation there, then its access back), DebugBreakProcess and
-TerminateProcess's exit code.
+TerminateProcess's exit code; and `ADV32 attachchild`, attached to
+while it runs: Toolhelp32 and PSAPI find it and its threads, the attach's
+events and breakpoint with it stopped, DebugActiveProcessStop and it runs
+on.
 
 ### Delphi 7
 
@@ -870,7 +893,10 @@ program runs under W32KERN's debug API ("Debugging"): the IDE says
 reads the program's resources with LoadLibraryEx(LOAD_LIBRARY_AS_DATAFILE).
 Breakpoints (set before or while it runs) stop it with the execution
 point in the editor, F8 steps, F9 goes on, Program Pause stops it (the
-CPU view at the instruction) and Program Reset (Ctrl+F2) ends it. On a process state change the IDE shows the execution point's
+CPU view at the instruction) and Program Reset (Ctrl+F2) ends it. Run >
+Attach to Process lists the processes (PSAPI) and attaches to one that
+runs (DebugActiveProcess): Pause stops it in its code, F9 goes on, Program
+Reset ends it. On a process state change the IDE shows the execution point's
 file with ShowInEditor, an empty name when there is none:
 GetFullPathName("") fails with ERROR_INVALID_NAME as on Windows (it gave
 the current directory, which the IDE then could not open).

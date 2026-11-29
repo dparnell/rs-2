@@ -953,6 +953,7 @@ pub const WIN32_MODULES: &[(&str, &str)] = &[
     ("WS2_32", "W32SOCK"),
     ("SHELL32", "W32SHELL"),
     ("VERSION", "W32KERN"),
+    ("PSAPI", "W32KERN"),
     // System DLLs rs2 has no DLL for yet: every import of them is one of
     // W32STUB's polite stubs (docs/WIN32.md, "Polite stubs"). The list is
     // tools/scripts/gen_w32_stubs.py's, less the DLLs above.
@@ -970,7 +971,6 @@ pub const WIN32_MODULES: &[(&str, &str)] = &[
     ("UXTHEME", STUB_DLL),
     ("RPCRT4", STUB_DLL),
     ("NETAPI32", STUB_DLL),
-    ("PSAPI", STUB_DLL),
     ("USERENV", STUB_DLL),
     ("CRYPT32", STUB_DLL),
     ("WINTRUST", STUB_DLL),

@@ -85,6 +85,14 @@ mod cmd {
     /// only PAG_COMMIT for a page without access). W32KERN's
     /// VirtualProtectEx for a debuggee.
     pub const RS2_PROTECT: i32 = 64;
+    /// rs2's own: debug a process that runs (Windows' DebugActiveProcess)
+    /// as DBG_C_Connect does one started traced. It stops; its program,
+    /// DLLs and other threads are reported (DBG_N_ModuleLoad,
+    /// DBG_N_ThreadCreate) and then DBG_N_AsyncStop, one per DBG_C_Go.
+    pub const RS2_ATTACH: i32 = 65;
+    /// rs2's own: stop debugging it and let it run on
+    /// (DebugActiveProcessStop).
+    pub const RS2_DETACH: i32 = 66;
 }
 
 /// Notifications (DBG_N_*).
@@ -336,6 +344,67 @@ fn quiesce(p: &Process) {
         }
         sched::sleep_ms(1);
     }
+}
+
+/// RS2_ATTACH: make a running process a debuggee of `me`'s, stopped,
+/// with what a debugger would have been told so far queued.
+fn attach(u: &mut Udb, me: u32, pid: u32) {
+    if u.get(udb::TID) != 0 || pid == me {
+        u.error(err::INVALID_DATA);
+        return;
+    }
+    let Some(p) = process::by_pid(pid).filter(|p| p.exit_info().is_none()) else {
+        u.error(err::INVALID_PROCID);
+        return;
+    };
+    let tids: Vec<u32> = p.threads.lock().iter().map(|t| t.tid).collect();
+    let Some(&first) = tids.iter().min() else {
+        u.error(err::INVALID_PROCID);
+        return;
+    };
+    let mods = modules_of(&p);
+    {
+        let mut all = DEBUGGEES.lock();
+        // A debugger reattaching drops what it had of an ended session.
+        all.retain(|d| !(d.pid == pid && d.ended));
+        if p.debugged.load(Ordering::Relaxed) || all.iter().any(|d| d.pid == pid) {
+            u.error(err::INVALID_PROCID);
+            return;
+        }
+        let mut events = VecDeque::new();
+        for m in &mods {
+            events.push_back(Event::module(first, note::MODULE_LOAD, m.hmte));
+        }
+        for &t in tids.iter().filter(|&&t| t != first) {
+            events.push_back(Event::new(t, note::THREAD_CREATE));
+        }
+        events.push_back(Event::new(first, note::ASYNC_STOP));
+        all.push(Debuggee {
+            pid,
+            tracer: me,
+            debugger: me,
+            since: crate::irq::ticks(),
+            running: false,
+            step: 0,
+            events,
+            verdicts: Vec::new(),
+            frozen: Vec::new(),
+            parked: Vec::new(),
+            peek: Vec::new(),
+            fpu_pending: Vec::new(),
+            announced: tids.clone(),
+            modules: mods.iter().map(|m| m.hmte).collect(),
+            last_tid: first,
+            term: false,
+            ended: false,
+            watches: [None; 4],
+        });
+    }
+    p.debugged.store(true, Ordering::Relaxed);
+    // Its threads in user code enter the kernel and stay there.
+    quiesce(&p);
+    let e = next_event(pid).unwrap_or(Event::new(first, note::SUCCESS));
+    deliver(Some(&p), u, pid, e);
 }
 
 // ---- The debuggee's side ----
@@ -1198,6 +1267,10 @@ fn command(c: &mut Ctx, u: &mut Udb, cmd: i32) {
         }
         return;
     }
+    if cmd == cmd::RS2_ATTACH {
+        attach(u, me, pid);
+        return;
+    }
     // Every other command needs a debuggee of the caller's.
     if with(pid, |d| d.debugger == me) != Some(true) {
         u.error(err::INVALID_PROCID);
@@ -1371,6 +1444,17 @@ fn command(c: &mut Ctx, u: &mut Udb, cmd: i32) {
         cmd::SET_WATCH => {
             let Some(p) = live(u) else { return };
             set_watch(&p, u);
+        }
+        cmd::RS2_DETACH => {
+            DEBUGGEES.lock().retain(|d| d.pid != pid);
+            if let Some(p) = &p {
+                p.dr7.store(0, Ordering::SeqCst);
+                for t in p.threads.lock().iter() {
+                    t.watch_hits.store(0, Ordering::SeqCst);
+                }
+                p.debugged.store(false, Ordering::Relaxed);
+            }
+            WAIT.wake_all();
         }
         cmd::RS2_PROTECT => {
             let Some(p) = live(u) else { return };
