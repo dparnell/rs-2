@@ -1541,6 +1541,47 @@ pub fn move_window(h: u16, x: i32, y: i32, cx: i32, cy: i32, fl: u32) -> bool {
 /// SWP_NOMOVE 2, SWP_NOZORDER 4, SWP_NOACTIVATE 0x10, SWP_FRAMECHANGED
 /// 0x20, SWP_SHOWWINDOW 0x40, SWP_HIDEWINDOW 0x80.
 pub fn set_window_pos(h: u16, after: u32, x: i32, y: i32, cx: i32, cy: i32, fl: u32) -> bool {
+    // WM_WINDOWPOSCHANGING: the program may change the position, the
+    // size or the flags (VCL applies its size constraints and OnCanResize
+    // there); WM_WINDOWPOSCHANGED afterwards.
+    let Some((x, y, cx, cy, fl)) = pos_changing(h, after, x, y, cx, cy, fl) else { return wnd(h).is_some() };
+    let ok = set_window_pos_(h, after, x, y, cx, cy, fl);
+    pos_changed(h, after, fl);
+    ok
+}
+
+/// WINDOWPOS: hwnd, hwndInsertAfter, x, y, cx, cy, flags.
+fn windowpos(h: u16, after: u32, x: i32, y: i32, cx: i32, cy: i32, fl: u32) -> [u32; 7] {
+    [h as u32, after, x as u32, y as u32, cx as u32, cy as u32, fl]
+}
+
+/// Send WM_WINDOWPOSCHANGING for a move/size (the fields SWP_NOMOVE or
+/// SWP_NOSIZE leave are the window's own): what the program left, or None
+/// if nothing is left to do.
+pub fn pos_changing(h: u16, after: u32, x: i32, y: i32, cx: i32, cy: i32, fl: u32) -> Option<(i32, i32, i32, i32, u32)> {
+    if wnd(h).is_none() {
+        return None;
+    }
+    let r = window_rect(h);
+    let (x, y) = if fl & 2 != 0 { (r[0], r[1]) } else { (x, y) };
+    let (cx, cy) = if fl & 1 != 0 { (r[2] - r[0], r[3] - r[1]) } else { (cx, cy) };
+    let mut wp = windowpos(h, after, x, y, cx, cy, fl);
+    send(h, W_WINDOWPOSCHANGING, 0, wp.as_mut_ptr() as u32);
+    let (x, y, cx, cy, fl) = (wp[2] as i32, wp[3] as i32, wp[4] as i32, wp[5] as i32, wp[6]);
+    Some((x, y, cx, cy, fl))
+}
+
+/// Send WM_WINDOWPOSCHANGED with where the window is now.
+pub fn pos_changed(h: u16, after: u32, fl: u32) {
+    if wnd(h).is_none() {
+        return;
+    }
+    let r = window_rect(h);
+    let mut wp = windowpos(h, after, r[0], r[1], r[2] - r[0], r[3] - r[1], fl);
+    send(h, W_WINDOWPOSCHANGED, 0, wp.as_mut_ptr() as u32);
+}
+
+fn set_window_pos_(h: u16, after: u32, x: i32, y: i32, cx: i32, cy: i32, fl: u32) -> bool {
     let mut f = 0;
     if fl & 1 == 0 {
         f |= SWP_SIZE;

@@ -557,9 +557,34 @@ import.
 | ADVAPI32: event log, crypto | done: ReportEvent to the kernel log; CryptAcquireContext, CryptGenRandom (RANDOM$), MD5 and SHA-1 hashes, RtlGenRandom (SystemFunction036). The service manager and the rest are stubs |
 | OLE32, OLEAUT32 (W32OLE) | BSTRs, VARIANTs (VariantClear, VariantCopy(Ind), VariantChangeType(Ex) between the empty, numeric, currency, date, boolean, string and object types), SAFEARRAYs, CoTaskMem and IMalloc, GUIDs and their strings, CoCreateGuid. CoInitialize succeeds and CoCreateInstance says REGDB_E_CLASSNOTREG: no class is registered yet. The error info calls say there is none. The rest are stubs |
 | Polite stubs (W32STUB) | done, see below |
+| VERSION (in W32KERN, version.rs) | done: GetFileVersionInfo(Size) A/W and VerQueryValue A/W. A PE file's RT_VERSION resource, read from the file; the Windows DLLs rs2 stands in for get one made up (5.1.2600, COMCTL32 5.81). VerQueryValueA puts ANSI copies of strings after the resource, as Windows' does |
+| COMCTL32 (W32CCTL) | begun, see "COMCTL32" below |
 
 `ADV32.EXE` (`adv32.c`, MinGW) checks them: `adv32 done: 0 failure(s) in
-84 checks`.
+90 checks`.
+
+### COMCTL32
+
+W32CCTL.DLL is COMCTL32, written as Windows' is: a client of USER32 and
+GDI32 (W32USER), its controls ordinary window classes registered when
+it loads (CS_GLOBALCLASS). Each control keeps its state in a Box its
+window's first extra bytes point to; notifications go to the parent as
+WM_NOTIFY (A or W codes by WM_NOTIFYFORMAT); WM_PAINT with a DC in
+wParam paints there (VCL's PaintHandler calls BeginPaint itself and
+then the control's procedure: a control with child controls, a toolbar
+with its TToolButtons, drew nothing otherwise).
+
+| Part | State |
+|------|-------|
+| Image lists | done: pels and masks kept here, drawn with StretchDIBits (mask SRCAND, image SRCPAINT), blending, overlays, icons in and out, ImageList_Read/Write (ILHEAD and bitmap files, as VCL streams them in DFMs). Dragging is accepted and shows nothing |
+| Tab control (SysTabControl32) | done: tabs and buttons, multiline, scroll arrows for a long row, images, owner draw, TCM_ADJUSTRECT |
+| Tree view (SysTreeView32) | done: items, expand/collapse, selection, lines and buttons, scrolling, sorting, callbacks, custom draw. No label editing or drag images |
+| Status bar (msctls_statusbar32) | done: parts, simple mode, owner draw, size grip |
+| Toolbar (ToolbarWindow32) | done: buttons, separators, check and group buttons, drop-downs, wrapping, flat hot tracking, list style, image lists (normal, hot, disabled), TB_ADDBITMAP/TB_ADDSTRING, custom draw. No tooltips or customization |
+| Header, list view, rebar, up-down, trackbar, progress, hot key, date/time, month calendar, animation, ComboBoxEx, tooltips | not yet: the classes exist, paint their background and answer 0 |
+
+The functions W32CCTL lacks are W32STUB's stubs, for GetProcAddress too
+(Delphi's CommCtrl calls FlatSB_* found so without a check).
 
 ### Polite stubs
 
@@ -623,7 +648,19 @@ hand on an HPFS disk at `E:\D7`:
 
 The IDE loads its packages and starts D7REG.EXE, Borland's registration
 wizard, which asks for the product's serial number and authorization
-key; the IDE itself is untested past that. The wizard is a CLX (Qt)
+key and writes the licence to `%USERPROFILE%\.borland`: GO.CMD sets
+USERPROFILE to a folder on the HPFS disk (rs2 sets none, and the
+fallback, C:\WIN32, is on a FAT disk where `.borland` is not a valid
+name). Then the IDE comes up: its main window (menu bar, toolbars,
+component palette), the Object TreeView, the Object Inspector, the form
+designer and the code editor. The design-time packages that use sockets
+(dclnet70, dclsoap70, dclindy70...) fail to load: WSAStartup is a stub.
+What it needed besides COMCTL32: VERSION (it wants COMCTL32 4.71), DLL
+entry points for LoadLibrary (packages kept the program's HInstance
+without them), DrawText(DT_CALCRECT) in an empty rectangle (MessageDlg's
+buttons), WM_WINDOWPOSCHANGING and WM_WINDOWPOSCHANGED (VCL applies size
+constraints there: the main window came out 0 pels high), stubs for
+OLEPRO32 and IMAGEHLP. The wizard is a CLX (Qt)
 program, and needed two things of W32USER: SetWindowRgn (Qt shapes its
 transparent labels to their text with window regions: PM's window tree
 now has Windows-style regions, `Rs2WinSetWindowRgn`) and a real MaskBlt.

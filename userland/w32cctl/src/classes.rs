@@ -19,6 +19,7 @@ unsafe extern "C" {
     fn __w32t_Rs2CctlTabProc();
     fn __w32t_Rs2CctlTreeProc();
     fn __w32t_Rs2CctlStatusProc();
+    fn __w32t_Rs2CctlToolbarProc();
 }
 
 /// (class, background colour + 1, window bytes, procedure).
@@ -27,12 +28,13 @@ fn classes() -> [(&'static str, u32, i32, u32); 16] {
     let tab = __w32t_Rs2CctlTabProc as usize as u32;
     let tree = __w32t_Rs2CctlTreeProc as usize as u32;
     let status = __w32t_Rs2CctlStatusProc as usize as u32;
+    let toolbar = __w32t_Rs2CctlToolbarProc as usize as u32;
     [
         ("SysTreeView32", COLOR_WINDOW + 1, 4, tree),
         ("SysListView32", COLOR_WINDOW + 1, 4, plain),
         ("SysHeader32", COLOR_BTNFACE + 1, 4, plain),
         ("msctls_statusbar32", COLOR_BTNFACE + 1, 4, status),
-        ("ToolbarWindow32", COLOR_BTNFACE + 1, 4, plain),
+        ("ToolbarWindow32", COLOR_BTNFACE + 1, 4, toolbar),
         ("ReBarWindow32", COLOR_BTNFACE + 1, 4, plain),
         ("SysTabControl32", COLOR_BTNFACE + 1, 4, tab),
         ("tooltips_class32", COLOR_WINDOW + 1, 4, plain),

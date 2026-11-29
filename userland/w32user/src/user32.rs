@@ -408,7 +408,8 @@ pub extern "stdcall" fn UpdateWindow(h: u32) -> i32 {
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn MoveWindow(h: u32, x: i32, y: i32, cx: i32, cy: i32, _rp: i32) -> i32 {
-    wnd::move_window(hw(h), x, y, cx, cy, SWP_MOVE | SWP_SIZE) as i32
+    // As SetWindowPos with SWP_NOZORDER | SWP_NOACTIVATE.
+    wnd::set_window_pos(hw(h), 0, x, y, cx, cy, 0x14) as i32
 }
 
 #[unsafe(no_mangle)]

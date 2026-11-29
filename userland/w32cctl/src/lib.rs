@@ -23,6 +23,7 @@ mod ctl;
 mod imagelist;
 mod status;
 mod tab;
+mod toolbar;
 mod tree;
 mod thunks;
 mod win;

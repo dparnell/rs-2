@@ -282,8 +282,20 @@ pub fn font_or_default(f: u32) -> u32 {
     if f != 0 { f } else { unsafe { GetStockObject(17) } }
 }
 
-/// Paint with BeginPaint/EndPaint: `f` gets the DC (font selected).
+/// The DC WM_PAINT (or WM_PRINTCLIENT) was given in wParam, if any.
+pub static PAINT_DC: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+/// Paint: `f` gets the DC (font selected). WM_PAINT with a DC in wParam
+/// (as VCL's PaintHandler sends it, having called BeginPaint itself)
+/// draws there; otherwise BeginPaint/EndPaint.
 pub fn paint(h: u32, font: u32, f: impl FnOnce(u32)) {
+    let given = PAINT_DC.swap(0, core::sync::atomic::Ordering::Relaxed);
+    if given != 0 {
+        let old = unsafe { SelectObject(given, font_or_default(font)) };
+        f(given);
+        unsafe { SelectObject(given, old) };
+        return;
+    }
     let mut ps = [0u32; 16];
     let hdc = unsafe { BeginPaint(h, &mut ps) };
     if hdc != 0 {
@@ -292,6 +304,24 @@ pub fn paint(h: u32, font: u32, f: impl FnOnce(u32)) {
         unsafe { SelectObject(hdc, old) };
     }
     unsafe { EndPaint(h, &ps) };
+}
+
+pub const WM_PRINTCLIENT: u32 = 0x318;
+
+/// Note WM_PAINT's or WM_PRINTCLIENT's DC for `paint`; true if the
+/// message is one of them.
+pub fn paint_message(m: u32, w: u32) -> bool {
+    match m {
+        WM_PAINT => {
+            PAINT_DC.store(w, core::sync::atomic::Ordering::Relaxed);
+            true
+        }
+        WM_PRINTCLIENT => {
+            PAINT_DC.store(w, core::sync::atomic::Ordering::Relaxed);
+            true
+        }
+        _ => false,
+    }
 }
 
 pub fn fill(hdc: u32, r: &Rect, color: i32) {

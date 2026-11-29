@@ -441,7 +441,8 @@ pub extern "stdcall" fn Rs2CctlTabProc(h: u32, m: u32, w: u32, l: u32) -> u32 {
     }
     let Some(t) = st(h) else { return unsafe { DefWindowProcW(h, m, w, l) } };
     match m {
-        WM_PAINT => {
+        WM_PAINT | WM_PRINTCLIENT => {
+            paint_message(m, w);
             on_paint(h);
             0
         }
