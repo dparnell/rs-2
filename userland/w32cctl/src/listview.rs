@@ -205,6 +205,10 @@ struct Lv {
     spacing: (i32, i32),
     /// The caret item of a shift-click range.
     anchor: i32,
+    /// relayout is running (WM_SIZE from showing a bar comes back).
+    in_layout: bool,
+    /// The scroll bars shown (vertical, horizontal).
+    bars: (bool, bool),
 }
 
 fn st(h: u32) -> Option<&'static mut Lv> {
@@ -402,9 +406,29 @@ unsafe extern "stdcall" {
     fn ShowScrollBar(h: u32, bar: i32, show: i32) -> i32;
 }
 
-/// The scroll bars and the header's place, after any change.
+/// The scroll bars and the header's place, after any change. Showing or
+/// hiding a bar resizes the client (WM_SIZE comes back here): that is not
+/// re-entered, and the bars are settled in a few rounds instead.
 fn relayout(h: u32) {
     let Some(t) = st(h) else { return };
+    if t.in_layout {
+        return;
+    }
+    t.in_layout = true;
+    for _ in 0..3 {
+        if !relayout_once(h) {
+            break;
+        }
+    }
+    if let Some(t) = st(h) {
+        t.in_layout = false;
+    }
+    invalidate(h);
+}
+
+/// One round of `relayout`: whether a bar was shown or hidden.
+fn relayout_once(h: u32) -> bool {
+    let Some(t) = st(h) else { return false };
     let c = client(h);
     let (cw, ch) = content_size(h, t);
     let hh = header_height(h, t);
@@ -419,12 +443,21 @@ fn relayout(h: u32) {
     let s = style(h);
     let need_v = ch - hh > page_h && view(h) != LVS_LIST;
     let need_h = cw > c.w();
+    let mut changed = false;
     if s & 0x2000 == 0 {
         // Not LVS_NOSCROLL.
-        unsafe {
-            ShowScrollBar(h, 1, need_v as i32);
-            ShowScrollBar(h, 0, need_h as i32);
+        let (had_v, had_h) = (s & WS_VSCROLL != 0, s & WS_HSCROLL != 0);
+        if had_v != need_v || t.bars.0 != need_v {
+            unsafe { ShowScrollBar(h, 1, need_v as i32) };
+            changed |= t.bars.0 != need_v;
+            t.bars.0 = need_v;
         }
+        if had_h != need_h || t.bars.1 != need_h {
+            unsafe { ShowScrollBar(h, 0, need_h as i32) };
+            changed |= t.bars.1 != need_h;
+            t.bars.1 = need_h;
+        }
+        let Some(t) = st(h) else { return false };
         if need_v || style(h) & WS_VSCROLL != 0 {
             let si = [28u32, 0x17, 0, (ch - hh).max(0) as u32, page_h as u32, t.sy as u32, 0];
             unsafe { SetScrollInfo(h, 1, si.as_ptr(), 1) };
@@ -441,7 +474,7 @@ fn relayout(h: u32) {
             SetWindowPos(t.header, 0, -t.sx, 0, (cw + t.sx).max(c.w() + t.sx), hh, 0x14 | if show { 0x40 } else { 0x80 });
         }
     }
-    invalidate(h);
+    changed
 }
 
 fn notify_lv(h: u32, code: i32, i: i32, sub: i32, new: u32, old: u32, changed: u32, param: u32) -> u32 {
@@ -1325,6 +1358,8 @@ pub extern "stdcall" fn Rs2CctlListViewProc(h: u32, m: u32, w: u32, l: u32) -> u
                 hot: -1,
                 spacing: (0, 0),
                 anchor: -1,
+                in_layout: false,
+                bars: (false, false),
             });
             return unsafe { DefWindowProcW(h, m, w, l) };
         }

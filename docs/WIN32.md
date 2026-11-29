@@ -657,7 +657,10 @@ fallback, C:\WIN32, is on a FAT disk where `.borland` is not a valid
 name). Then the IDE comes up: its main window (menu bar, toolbars,
 component palette), the Object TreeView, the Object Inspector, the form
 designer and the code editor; components can be picked from the palette
-and dropped on a form. The design-time packages that use sockets
+and dropped on a form, and dialogs such as Tools > Environment Options
+open (its Palette page lists components in a list view). Menu items can
+be chosen with the keyboard; a mouse click on an item of the IDE's menus
+(action bar popups) does not choose it yet. The design-time packages that use sockets
 (dclnet70, dclsoap70, dclindy70...) fail to load: WSAStartup is a stub.
 What it needed besides COMCTL32: VERSION (it wants COMCTL32 4.71), DLL
 entry points for LoadLibrary (packages kept the program's HInstance
@@ -666,7 +669,10 @@ wParam (VCL's PaintHandler calls BeginPaint itself for a control with
 child controls: the Object Inspector's edit box showed no text),
 DrawText(DT_CALCRECT) in an empty rectangle (MessageDlg's
 buttons), WM_WINDOWPOSCHANGING and WM_WINDOWPOSCHANGED (VCL applies size
-constraints there: the main window came out 0 pels high), stubs for
+constraints there: the main window came out 0 pels high), no exit unwind
+through a Win32 thread's SEH chain when it ends (the kernel called
+Delphi's handlers with an OS/2 termination exception, and one resumed
+the thread after its DosExit), stubs for
 OLEPRO32 and IMAGEHLP. The wizard is a CLX (Qt)
 program, and needed two things of W32USER: SetWindowRgn (Qt shapes its
 transparent labels to their text with window regions: PM's window tree

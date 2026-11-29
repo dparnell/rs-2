@@ -295,6 +295,16 @@ fn nm_treeview(h: u32, code: [i32; 2], action: u32, old: Option<usize>, new: Opt
 }
 
 fn update_scroll(h: u32) {
+    // SetScrollInfo may show or hide the bar: WM_SIZE comes back here.
+    static BUSY: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+    if BUSY.swap(h, core::sync::atomic::Ordering::Relaxed) == h {
+        return;
+    }
+    update_scroll_(h);
+    BUSY.store(0, core::sync::atomic::Ordering::Relaxed);
+}
+
+fn update_scroll_(h: u32) {
     let Some(t) = st(h) else { return };
     let n = t.rows().len();
     let per = (client(h).h() / row_height(h, t)).max(1) as usize;

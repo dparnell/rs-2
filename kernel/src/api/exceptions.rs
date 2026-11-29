@@ -520,6 +520,14 @@ pub fn exit_unwind(f: &mut TrapFrame, p: &Arc<Process>, t: &Arc<Thread>) -> bool
         _ => {}
     }
     t.exit_unwind.store(2, Ordering::Relaxed);
+    // A Win32 thread's chain (fs:[0]) holds Windows SEH frames, which
+    // Windows does not call when a thread or the process ends: and their
+    // answers mean other things here (OS/2's XCPT_CONTINUE_SEARCH is 0,
+    // Win32's ExceptionContinueExecution), so a Delphi handler resumed the
+    // thread after its DosExit.
+    if p.w32_dispatch.load(Ordering::Relaxed) != 0 {
+        return false;
+    }
     let tib = t.tib();
     if tib == 0 || p.exitlist_tid.load(Ordering::Relaxed) == t.tid {
         return false;
