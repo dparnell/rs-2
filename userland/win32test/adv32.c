@@ -360,7 +360,8 @@ static void stubs(void)
 /* What the controls tell their parent. */
 static UINT last_notify, notifies, heights;
 static int veto;
-static WPARAM last_vscroll;
+static WPARAM last_vscroll, last_hscroll;
+static UINT hscrolls;
 
 static LRESULT CALLBACK parent_proc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
@@ -378,6 +379,11 @@ static LRESULT CALLBACK parent_proc(HWND h, UINT m, WPARAM w, LPARAM l)
         last_vscroll = w;
         return 0;
     }
+    if (m == WM_HSCROLL) {
+        last_hscroll = w;
+        hscrolls++;
+        return 0;
+    }
     return DefWindowProcA(h, m, w, l);
 }
 
@@ -393,12 +399,15 @@ static void text_is(const char *what, HWND h, const char *want)
     }
 }
 
-/* COMCTL32's up-down control and rebar (W32CCTL). */
+/* COMCTL32's up-down control, rebar, progress bar and trackbar
+ * (W32CCTL). */
 static void controls(void)
 {
-    INITCOMMONCONTROLSEX icc = { sizeof icc, ICC_UPDOWN_CLASS | ICC_COOL_CLASSES };
+    INITCOMMONCONTROLSEX icc = { sizeof icc, ICC_UPDOWN_CLASS | ICC_COOL_CLASSES | ICC_PROGRESS_CLASS | ICC_BAR_CLASSES };
     WNDCLASSA wc = { 0 };
-    HWND parent, edit, ud, rb, btn, ed2;
+    HWND parent, edit, ud, rb, btn, ed2, pb, tb, lb;
+    PBRANGE pr;
+    DWORD *pt;
     RECT r, r0, r1;
     BOOL err = TRUE;
     REBARBANDINFOA bi;
@@ -523,6 +532,59 @@ static void controls(void)
     check("RB_SHOWBAND(FALSE): one row again", SendMessageA(rb, RB_GETROWCOUNT, 0, 0) == 1 && !IsWindowVisible(ed2));
     check("RB_DELETEBAND", SendMessageA(rb, RB_DELETEBAND, 0, 0) && SendMessageA(rb, RB_GETBANDCOUNT, 0, 0) == 1);
     check("a deleted band's child goes back to its parent", GetParent(btn) == parent);
+
+    /* The progress bar. */
+    pb = CreateWindowExA(0, PROGRESS_CLASSA, "", WS_CHILD | WS_VISIBLE, 10, 100, 200, 16, parent, (HMENU)8, wc.hInstance, NULL);
+    check("progress bar created", pb != NULL);
+    v = SendMessageA(pb, PBM_SETRANGE32, 10, 60);
+    checkv("PBM_SETRANGE32: the old range 0-100", v == MAKELONG(0, 100), (long)v);
+    check("PBM_GETRANGE", SendMessageA(pb, PBM_GETRANGE, TRUE, (LPARAM)&pr) == 10 && pr.iLow == 10 && pr.iHigh == 60);
+    check("the position kept in the range", SendMessageA(pb, PBM_GETPOS, 0, 0) == 10);
+    check("PBM_SETPOS: the old position", SendMessageA(pb, PBM_SETPOS, 30, 0) == 10 && SendMessageA(pb, PBM_GETPOS, 0, 0) == 30);
+    check("PBM_DELTAPOS", SendMessageA(pb, PBM_DELTAPOS, 5, 0) == 30 && SendMessageA(pb, PBM_GETPOS, 0, 0) == 35);
+    check("PBM_SETSTEP: the old step 10", SendMessageA(pb, PBM_SETSTEP, 20, 0) == 10);
+    SendMessageA(pb, PBM_STEPIT, 0, 0);
+    check("PBM_STEPIT", SendMessageA(pb, PBM_GETPOS, 0, 0) == 55);
+    SendMessageA(pb, PBM_STEPIT, 0, 0);
+    v = SendMessageA(pb, PBM_GETPOS, 0, 0);
+    checkv("PBM_STEPIT past the end starts again", v == 25, (long)v);
+    SendMessageA(pb, PBM_SETPOS, 1000, 0);
+    check("PBM_SETPOS clamps", SendMessageA(pb, PBM_GETPOS, 0, 0) == 60);
+    check("PBM_SETBARCOLOR: CLR_DEFAULT before", SendMessageA(pb, PBM_SETBARCOLOR, 0, RGB(255, 0, 0)) == CLR_DEFAULT);
+
+    /* The trackbar, with a buddy to its left. */
+    tb = CreateWindowExA(0, TRACKBAR_CLASSA, "", WS_CHILD | WS_VISIBLE | TBS_AUTOTICKS, 100, 130, 200, 40, parent, (HMENU)9, wc.hInstance, NULL);
+    check("trackbar created", tb != NULL);
+    check("trackbar: 0 to 100 at first", SendMessageA(tb, TBM_GETRANGEMIN, 0, 0) == 0 && SendMessageA(tb, TBM_GETRANGEMAX, 0, 0) == 100);
+    check("trackbar: line 1, page 20", SendMessageA(tb, TBM_GETLINESIZE, 0, 0) == 1 && SendMessageA(tb, TBM_GETPAGESIZE, 0, 0) == 20);
+    SendMessageA(tb, TBM_SETRANGE, TRUE, MAKELONG(0, 10));
+    SendMessageA(tb, TBM_SETTICFREQ, 2, 0);
+    v = SendMessageA(tb, TBM_GETNUMTICS, 0, 0);
+    checkv("TBS_AUTOTICKS: every second, and the ends", v == 6, (long)v);
+    pt = (DWORD *)SendMessageA(tb, TBM_GETPTICS, 0, 0);
+    check("TBM_GETPTICS", pt && pt[0] == 2 && pt[3] == 8);
+    check("TBM_GETTIC", SendMessageA(tb, TBM_GETTIC, 1, 0) == 4);
+    SendMessageA(tb, TBM_SETPOS, TRUE, 50);
+    check("TBM_SETPOS clamps", SendMessageA(tb, TBM_GETPOS, 0, 0) == 10);
+    SendMessageA(tb, TBM_SETPOS, TRUE, 0);
+    SendMessageA(tb, TBM_GETTHUMBRECT, 0, (LPARAM)&r0);
+    SendMessageA(tb, TBM_SETPOS, TRUE, 10);
+    SendMessageA(tb, TBM_GETTHUMBRECT, 0, (LPARAM)&r1);
+    GetClientRect(tb, &r);
+    check("the thumb at the ends of the channel", r0.left >= 0 && r1.right <= r.right && r1.left > r0.left + 100);
+    SendMessageA(tb, TBM_SETPOS, TRUE, 5);
+    hscrolls = 0;
+    SendMessageA(tb, WM_KEYDOWN, VK_RIGHT, 0);
+    check("Right: TB_LINEDOWN", SendMessageA(tb, TBM_GETPOS, 0, 0) == 6 && hscrolls == 1 && LOWORD(last_hscroll) == TB_LINEDOWN);
+    SendMessageA(tb, WM_KEYUP, VK_RIGHT, 0);
+    check("then TB_ENDTRACK", hscrolls == 2 && LOWORD(last_hscroll) == TB_ENDTRACK);
+    SendMessageA(tb, WM_KEYDOWN, VK_HOME, 0);
+    check("Home: TB_TOP", SendMessageA(tb, TBM_GETPOS, 0, 0) == 0 && LOWORD(last_hscroll) == TB_TOP);
+    lb = CreateWindowA("STATIC", "lo", WS_CHILD | WS_VISIBLE, 0, 0, 30, 16, parent, (HMENU)10, wc.hInstance, NULL);
+    check("TBM_SETBUDDY: none before", SendMessageA(tb, TBM_SETBUDDY, TRUE, (LPARAM)lb) == 0);
+    GetWindowRect(lb, &r0);
+    GetWindowRect(tb, &r1);
+    check("TBM_SETBUDDY: placed at its left", r0.right == r1.left && (HWND)SendMessageA(tb, TBM_GETBUDDY, TRUE, 0) == lb);
     DestroyWindow(parent);
 }
 
