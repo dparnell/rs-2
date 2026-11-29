@@ -180,6 +180,8 @@ unsafe extern "stdcall" {
     pub fn SetCaretPos(x: i32, y: i32) -> i32;
     #[link_name = "W32KERN.GetLocalTime"]
     pub fn GetLocalTime(st: *mut u16);
+    #[link_name = "W32USER.ShowScrollBar"]
+    pub fn ShowScrollBar(h: u32, bar: i32, show: i32) -> i32;
     #[link_name = "W32USER.GetWindow"]
     pub fn GetWindow(h: u32, cmd: u32) -> u32;
     #[link_name = "W32USER.SetWindowTextW"]

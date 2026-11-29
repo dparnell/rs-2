@@ -1031,7 +1031,12 @@ fn combo_list_notify(h: u16, code: u16) {
     match code {
         LBN_SELCHANGE => {
             sync_text(h);
-            notify(h, CBN_SELCHANGE);
+            // While the list is dropped, the change is told when it
+            // closes (CBN_SELENDOK, CBN_CLOSEUP, then CBN_SELCHANGE, as
+            // Windows: VCL's TShellComboBox acts only when not dropped).
+            if !cb(h).is_some_and(|c| c.dropped) {
+                notify(h, CBN_SELCHANGE);
+            }
         }
         LBN_DBLCLK => notify(h, CBN_DBLCLK),
         _ => {}
@@ -1085,6 +1090,7 @@ fn combo_close(h: u16, ok: bool) {
     let (list, before) = (c.list, c.before);
     unsafe { crate::pm::WinSetCapture(crate::pm::HWND_DESKTOP, 0) };
     show_window(list, 0);
+    let changed = ok && cur_sel(h) != before;
     if ok {
         notify(h, CBN_SELENDOK);
     } else {
@@ -1095,7 +1101,25 @@ fn combo_close(h: u16, ok: bool) {
         notify(h, CBN_SELENDCANCEL);
     }
     notify(h, CBN_CLOSEUP);
+    if changed {
+        notify(h, CBN_SELCHANGE);
+    }
     invalidate(h, None);
+}
+
+/// A list's WM_DRAWITEM, WM_MEASUREITEM, WM_DELETEITEM or WM_COMPAREITEM
+/// to the combo box's parent as the combo box's.
+fn owner_message(h: u16, m: u16, lp: u32) -> u32 {
+    let Some((parent, id)) = wnd(h).map(|w| (w.parent, w.id)) else { return 0 };
+    crate::wr32(lp, 0, 3); // ODT_COMBOBOX
+    crate::wr32(lp, 4, id);
+    match m {
+        W_DRAWITEM => crate::wr32(lp, 20, h as u32),
+        W_DELETEITEM => crate::wr32(lp, 12, h as u32),
+        W_COMPAREITEM => crate::wr32(lp, 8, h as u32),
+        _ => {}
+    }
+    send(parent, m, id, lp)
 }
 
 fn paint_combo(h: u16) {
@@ -1121,6 +1145,19 @@ fn paint_combo(h: u16) {
         gdi::frame(hdc, r, gdi::sys_color(gdi::COLOR_WINDOWFRAME));
         let list = list_of(h);
         let i = cur_sel(h);
+        if style(h) & 0x30 != 0 {
+            // Owner-drawn: the parent draws the selection field
+            // (ODS_COMBOBOXEDIT; selected and focused when it has the
+            // focus).
+            let inner = [3, 3, cx - bw - 3, fh - 3];
+            let data = if i >= 0 { lb(list).and_then(|l| l.items.get(i as usize)).map_or(0, |it| it.data) } else { 0 };
+            let state = 0x1000 | if focus && !dropped { 0x11 } else { 0 } | if style(h) & WS_DISABLED != 0 { 0x4 } else { 0 };
+            crate::ctl::draw_item(h, 3, if i >= 0 { i as u32 } else { u32::MAX }, 1, state, hdc, inner, data);
+            gdi::select_font(hdc, font);
+            paint_combo_button(h, hdc, cx, fh, bw);
+            gdi::release_dc(hdc);
+            return;
+        }
         let t = if i >= 0 { lb(list).and_then(|l| l.items.get(i as usize)).map(|it| it.text.clone()).unwrap_or_default() } else { Vec::new() };
         let lh = gdi::line_height(hdc);
         let inner = [3, 3, cx - bw - 3, fh - 3];
@@ -1136,13 +1173,18 @@ fn paint_combo(h: u16) {
             gdi::focus_rect(hdc, inner);
         }
     }
-    // The button with its arrow.
+    paint_combo_button(h, hdc, cx, fh, bw);
+    gdi::release_dc(hdc);
+}
+
+/// The drop-down button with its arrow.
+fn paint_combo_button(h: u16, hdc: u16, cx: i32, fh: i32, bw: i32) {
+    let dropped = cb(h).is_some_and(|c| c.dropped);
     let br = [cx - bw, 0, cx, fh];
     gdi::frame(hdc, br, 0);
     crate::scroll::raised(hdc, [br[0] + 1, br[1] + 1, br[2] - 1, br[3] - 1], dropped);
     let enabled = wnd(h).is_some_and(|w| w.style & WS_DISABLED == 0);
     crate::scroll::triangle(hdc, [br[0] + 1, br[1] + 1, br[2] - 1, br[3] - 1], b'd', if enabled { 0 } else { 0x808080 });
-    gdi::release_dc(hdc);
 }
 
 /// A point of the combo box's client area in its list's.
@@ -1467,8 +1509,22 @@ pub fn combo_proc(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
             crate::write_rect(lp, [sx, r[1], sx + (r[2] - r[0]), r[3] + lh]);
             1
         }
+        // wParam -1: the selection field's height (as Windows: the item
+        // and the field's borders).
+        CB_SETITEMHEIGHT if wp == 0xffff_ffff => {
+            if let Some(c) = cb(h) {
+                c.field_h = (lp as i32).max(1) + 6;
+            }
+            combo_size(h);
+            invalidate(h, None);
+            0
+        }
+        CB_GETITEMHEIGHT if wp == 0xffff_ffff => cb(h).map_or(0, |c| (c.field_h - 6).max(0) as u32),
         CB_SETITEMHEIGHT => send(list_of(h), LB_SETITEMHEIGHT, 0, lp),
         CB_GETITEMHEIGHT => send(list_of(h), LB_GETITEMHEIGHT, 0, 0),
+        // The list's owner-draw messages go to the combo box's parent,
+        // as the combo box's own (ODT_COMBOBOX, its ID and window).
+        W_DRAWITEM | W_MEASUREITEM | W_DELETEITEM | W_COMPAREITEM if lp != 0 => owner_message(h, m, lp),
         CB_SETEXTENDEDUI => {
             if let Some(c) = cb(h) {
                 c.ext_ui = wp != 0;

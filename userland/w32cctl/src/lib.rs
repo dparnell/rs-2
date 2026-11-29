@@ -19,6 +19,7 @@ extern crate alloc;
 extern crate os2;
 
 mod classes;
+mod comboex;
 mod ctl;
 mod date;
 mod datetime;

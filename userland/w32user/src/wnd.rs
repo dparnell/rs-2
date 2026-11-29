@@ -591,6 +591,70 @@ pub fn call_conv(p: u32, proc_wide: bool, h: u16, m: u16, wp: u32, lp: u32, args
             // (A procedure may change lpCreateParams' fields: none kept.)
             r
         }
+        // A string in lParam: list and combo boxes' items to add, insert,
+        // find or select, CB_DIR/LB_DIR's pattern, EM_REPLACESEL's text
+        // (not an owner-drawn box's item data).
+        0x143 | 0x145 | 0x14a | 0x14c | 0x14d | 0x158 | 0x180 | 0x181 | 0x18c | 0x18d | 0x18f | 0x196 | 0x1a2 | 0x00c2 if lp != 0 && holds_strings(h, m) => {
+            if args_wide {
+                let s = z(&crate::narrow(unsafe { crate::wstr(lp as *const u16) }));
+                raw_call(p, h, m, wp, s.as_ptr() as u32)
+            } else {
+                let s = crate::zw(&crate::to_wide(unsafe { crate::cstr(lp as *const u8) }));
+                raw_call(p, h, m, wp, s.as_ptr() as u32)
+            }
+        }
+        // An item's text into lParam's buffer (no size given: the item's
+        // length is asked first): CB_GETLBTEXT, LB_GETTEXT.
+        0x148 | 0x189 if lp != 0 && holds_strings(h, m) => {
+            let len_msg = if m == 0x148 { 0x149 } else { 0x18a };
+            let n = raw_call(p, h, len_msg, wp, 0);
+            if n as i32 <= 0 {
+                return raw_call(p, h, m, wp, lp);
+            }
+            let n = n as usize;
+            if args_wide {
+                let mut b = alloc::vec![0u8; n + 2];
+                let r = raw_call(p, h, m, wp, b.as_mut_ptr() as u32);
+                if r as i32 <= 0 {
+                    return r;
+                }
+                let k = b.iter().position(|&c| c == 0).unwrap_or(n);
+                let w = crate::to_wide(&b[..k]);
+                crate::copy_out_w(&w, lp as *mut u16, w.len() as i32 + 1) as u32
+            } else {
+                let mut b = alloc::vec![0u16; n + 2];
+                let r = raw_call(p, h, m, wp, b.as_mut_ptr() as u32);
+                if r as i32 <= 0 {
+                    return r;
+                }
+                let k = b.iter().position(|&c| c == 0).unwrap_or(n);
+                let a = crate::narrow(&b[..k]);
+                crate::copy_out(&a, lp as *mut u8, a.len() as i32 + 1) as u32
+            }
+        }
+        // EM_GETLINE: the buffer's first WORD is its size.
+        0x00c4 if lp != 0 => {
+            let n = unsafe { (lp as *const u16).read_unaligned() }.max(1) as usize;
+            if args_wide {
+                let mut b = alloc::vec![0u8; n * 2 + 2];
+                b[0..2].copy_from_slice(&((n * 2) as u16).to_le_bytes());
+                let r = raw_call(p, h, m, wp, b.as_mut_ptr() as u32) as usize;
+                let w = crate::to_wide(&b[..r.min(b.len())]);
+                let k = w.len().min(n);
+                for (i, c) in w[..k].iter().enumerate() {
+                    unsafe { (lp as *mut u16).add(i).write_unaligned(*c) };
+                }
+                k as u32
+            } else {
+                let mut b = alloc::vec![0u16; n + 1];
+                b[0] = n as u16;
+                let r = raw_call(p, h, m, wp, b.as_mut_ptr() as u32) as usize;
+                let a = crate::narrow(&b[..r.min(b.len())]);
+                let k = a.len().min(n);
+                unsafe { core::ptr::copy_nonoverlapping(a.as_ptr(), lp as *mut u8, k) };
+                k as u32
+            }
+        }
         W_CHAR | W_SYSCHAR | W_DEADCHAR => {
             let c = if args_wide {
                 let a = crate::narrow(&[wp as u16]);
@@ -601,6 +665,17 @@ pub fn call_conv(p: u32, proc_wide: bool, h: u16, m: u16, wp: u32, lp: u32, args
             raw_call(p, h, m, c, lp)
         }
         _ => raw_call(p, h, m, wp, lp),
+    }
+}
+
+/// Whether a list or combo box message's lParam is a string: not for an
+/// owner-drawn box without LBS_HASSTRINGS/CBS_HASSTRINGS (item data).
+fn holds_strings(h: u16, m: u16) -> bool {
+    let s = wnd(h).map_or(0, |w| w.style);
+    match m {
+        0x140..=0x165 => s & 0x30 == 0 || s & 0x200 != 0,
+        0x180..=0x1b0 => s & 0x30 == 0 || s & 0x40 != 0,
+        _ => true,
     }
 }
 

@@ -31,6 +31,7 @@ unsafe extern "C" {
     fn __w32t_Rs2CctlHotKeyProc();
     fn __w32t_Rs2CctlMonthCalProc();
     fn __w32t_Rs2CctlDateTimeProc();
+    fn __w32t_Rs2CctlComboExProc();
 }
 
 /// (class, background colour + 1, window bytes, procedure).
@@ -51,6 +52,7 @@ fn classes() -> [(&'static str, u32, i32, u32); 19] {
     let hotkey = __w32t_Rs2CctlHotKeyProc as usize as u32;
     let monthcal = __w32t_Rs2CctlMonthCalProc as usize as u32;
     let datetime = __w32t_Rs2CctlDateTimeProc as usize as u32;
+    let comboex = __w32t_Rs2CctlComboExProc as usize as u32;
     [
         ("SysTreeView32", COLOR_WINDOW + 1, 4, tree),
         ("SysListView32", COLOR_WINDOW + 1, 4, listview),
@@ -67,7 +69,7 @@ fn classes() -> [(&'static str, u32, i32, u32); 19] {
         ("SysAnimate32", COLOR_BTNFACE + 1, 4, plain),
         ("SysDateTimePick32", COLOR_WINDOW + 1, 4, datetime),
         ("SysMonthCal32", COLOR_WINDOW + 1, 4, monthcal),
-        ("ComboBoxEx32", COLOR_WINDOW + 1, 4, plain),
+        ("ComboBoxEx32", COLOR_WINDOW + 1, 4, comboex),
         ("SysPager", COLOR_BTNFACE + 1, 4, pager),
         ("SysIPAddress32", COLOR_WINDOW + 1, 4, plain),
         ("NativeFontCtl", COLOR_BTNFACE + 1, 4, plain),

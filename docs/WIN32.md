@@ -563,7 +563,7 @@ import.
 | SHELL32 (W32SHELL) | the namespace, file information, ShellExecute and the rest, see "SHELL32" below |
 
 `ADV32.EXE` (`adv32.c`, MinGW) checks them: `adv32 done: 0 failure(s) in
-268 checks`.
+280 checks`.
 
 ### Winsock
 
@@ -670,7 +670,8 @@ with its TToolButtons, drew nothing otherwise).
 | Hot key (msctls_hotkey32) | done: the combination typed shown ("Ctrl + Alt + A"), the modifiers alone while held, Backspace/Delete/Space clearing it, HKM_SETRULES' forbidden combinations replaced by its modifiers, EN_CHANGE |
 | Month calendar (SysMonthCal32) | done: one month (whatever the size) under a title with arrows (held: repeating), the days of the week, week numbers (MCS_WEEKNUMBERS), today ringed and "Today:" below, trailing days greyed, a range (MCM_SETRANGE), multiple selection (MCS_MULTISELECT, MCM_SETMAXSELCOUNT, Shift), bold days (MCS_DAYSTATE: MCN_GETDAYSTATE with a three-month array of its own, VCL fills it), colours, the first day of the week, keys, MCN_SELCHANGE and MCN_SELECT, MCM_HITTEST. The month name and year in the title do not open menus |
 | Date/time picker (SysDateTimePick32) | done: the locale's short, long or time format (DTS_*FORMAT) or DTM_SETFORMAT's, each part a field chosen by a click or Left/Right and changed by Up/Down, Home/End or typed digits, a drop-down month calendar (DTN_DROPDOWN, DTN_CLOSEUP, DTM_GETMONTHCAL; it holds the capture, answers WM_MOUSEACTIVATE with MA_NOACTIVATE and a click outside closes it), DTS_UPDOWN's up-down, DTS_SHOWNONE's check box (GDT_NONE with an empty SYSTEMTIME, as VCL wants), a range, DTN_DATETIMECHANGE, WM_GETTEXT. No DTN_FORMAT callback fields (X) or DTN_USERSTRING |
-| Animation, ComboBoxEx | not yet: the classes exist, paint their background and answer 0 |
+| ComboBoxEx (ComboBoxEx32) | done: a window holding an owner-drawn combo box (the type its style gives, CBS_HASSTRINGS so typing and the edit work) that keeps the items' text; images, selected images, indents and lParams here (text and images may be asked for, CBEN_GETDISPINFO), drawn when the combo box asks (the selection field too); CB_* passed on, the combo box's notifications passed up as the ComboBoxEx's. VCL's TShellComboBox uses it |
+| Animation | not yet: the class exists, paints its background and answers 0 |
 
 The functions W32CCTL lacks are W32STUB's stubs, for GetProcAddress too
 (Delphi's CommCtrl calls FlatSB_* found so without a check).

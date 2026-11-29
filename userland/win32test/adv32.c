@@ -362,7 +362,7 @@ static void stubs(void)
 static UINT last_notify, notifies, heights, shows, tips_created;
 static int veto;
 static WPARAM last_vscroll, last_hscroll;
-static UINT hscrolls, commands, asyncs;
+static UINT hscrolls, commands, asyncs, combo_measures;
 static WPARAM async_w;
 static LPARAM async_l;
 static WPARAM last_command;
@@ -390,6 +390,11 @@ static LRESULT CALLBACK parent_proc(HWND h, UINT m, WPARAM w, LPARAM l)
     if (m == WM_VSCROLL) {
         last_vscroll = w;
         return 0;
+    }
+    if (m == WM_MEASUREITEM && ((MEASUREITEMSTRUCT *)l)->CtlType == ODT_COMBOBOX) {
+        combo_measures++;
+        ((MEASUREITEMSTRUCT *)l)->itemHeight = 20;
+        return TRUE;
     }
     if (m == WM_USER + 1) {
         async_w = w;
@@ -612,7 +617,11 @@ static void controls(void)
     WNDCLASSA wc = { 0 };
     HWND parent, edit, ud, rb, btn, ed2, pb, tb, lb, tt, tbar;
     TOOLINFOA ti;
-    HWND hk, mc, dtp;
+    HWND hk, mc, dtp, cb, cbx, lbx;
+    COMBOBOXEXITEMA cbi;
+    HIMAGELIST il;
+    WCHAR wb[64];
+    char buf[64];
     SYSTEMTIME s1, s2, rng[2];
     MCHITTESTINFO mh;
     TTHITTESTINFOA hti;
@@ -993,6 +1002,62 @@ static void controls(void)
     text_is("DTM_SETRANGE keeps it in range", dtp, "2027-01-31");
     check("DTM_SETSYSTEMTIME(GDT_NONE)", SendMessageA(dtp, DTM_SETSYSTEMTIME, GDT_NONE, 0) && SendMessageA(dtp, DTM_GETSYSTEMTIME, 0, (LPARAM)&s2) == GDT_NONE);
     check("no month calendar unless dropped down", SendMessageA(dtp, DTM_GETMONTHCAL, 0, 0) == 0);
+
+    /* List and combo boxes take W strings and give A ones (and back). */
+    cb = CreateWindowA("COMBOBOX", "", WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST, 0, 260, 120, 100, parent, (HMENU)16, wc.hInstance, NULL);
+    SendMessageW(cb, CB_ADDSTRING, 0, (LPARAM)L"wide item");
+    memset(buf, 0, sizeof buf);
+    SendMessageA(cb, CB_GETLBTEXT, 0, (LPARAM)buf);
+    check("CB_ADDSTRING W, CB_GETLBTEXT A", strcmp(buf, "wide item") == 0);
+    memset(wb, 0, sizeof wb);
+    SendMessageW(cb, CB_GETLBTEXT, 0, (LPARAM)wb);
+    check("CB_GETLBTEXT W", lstrcmpW(wb, L"wide item") == 0);
+    check("CB_FINDSTRINGEXACT W", SendMessageW(cb, CB_FINDSTRINGEXACT, (WPARAM)-1, (LPARAM)L"wide item") == 0);
+    lbx = CreateWindowA("LISTBOX", "", WS_CHILD | WS_VISIBLE, 130, 260, 120, 100, parent, (HMENU)17, wc.hInstance, NULL);
+    SendMessageW(lbx, LB_ADDSTRING, 0, (LPARAM)L"in a list");
+    memset(buf, 0, sizeof buf);
+    SendMessageA(lbx, LB_GETTEXT, 0, (LPARAM)buf);
+    check("LB_ADDSTRING W, LB_GETTEXT A", strcmp(buf, "in a list") == 0);
+    DestroyWindow(cb);
+    DestroyWindow(lbx);
+    /* An owner-drawn combo box's parent measures its items
+     * (ODT_COMBOBOX), and sets the field's height. */
+    combo_measures = 0;
+    cb = CreateWindowA("COMBOBOX", "", WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED, 0, 260, 120, 100, parent, (HMENU)18, wc.hInstance, NULL);
+    check("owner-drawn combo box: WM_MEASUREITEM to its parent", combo_measures > 0 && SendMessageA(cb, CB_GETITEMHEIGHT, 0, 0) == 20);
+    SendMessageA(cb, CB_SETITEMHEIGHT, (WPARAM)-1, 24);
+    check("CB_SETITEMHEIGHT(-1): the field", SendMessageA(cb, CB_GETITEMHEIGHT, (WPARAM)-1, 0) == 24);
+    DestroyWindow(cb);
+
+    /* ComboBoxEx: items with images, indents and lParams. */
+    cbx = CreateWindowExA(0, WC_COMBOBOXEXA, "", WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST, 0, 260, 200, 150, parent, (HMENU)19, wc.hInstance, NULL);
+    check("ComboBoxEx created, its combo box", cbx != NULL && SendMessageA(cbx, CBEM_GETCOMBOCONTROL, 0, 0) != 0);
+    il = ImageList_Create(16, 16, ILC_COLOR24 | ILC_MASK, 4, 4);
+    SendMessageA(cbx, CBEM_SETIMAGELIST, 0, (LPARAM)il);
+    memset(&cbi, 0, sizeof cbi);
+    cbi.mask = CBEIF_TEXT | CBEIF_IMAGE | CBEIF_SELECTEDIMAGE | CBEIF_INDENT | CBEIF_LPARAM;
+    cbi.iItem = -1;
+    cbi.pszText = "First";
+    cbi.iImage = 1;
+    cbi.iSelectedImage = 2;
+    cbi.iIndent = 0;
+    cbi.lParam = 111;
+    check("CBEM_INSERTITEM", SendMessageA(cbx, CBEM_INSERTITEMA, 0, (LPARAM)&cbi) == 0);
+    cbi.pszText = "Second";
+    cbi.iIndent = 2;
+    cbi.lParam = 222;
+    check("CBEM_INSERTITEM at the end", SendMessageA(cbx, CBEM_INSERTITEMA, 0, (LPARAM)&cbi) == 1 && SendMessageA(cbx, CB_GETCOUNT, 0, 0) == 2);
+    memset(&cbi, 0, sizeof cbi);
+    cbi.mask = CBEIF_TEXT | CBEIF_IMAGE | CBEIF_INDENT | CBEIF_LPARAM;
+    cbi.iItem = 1;
+    cbi.pszText = buf;
+    cbi.cchTextMax = sizeof buf;
+    check("CBEM_GETITEM", SendMessageA(cbx, CBEM_GETITEMA, 0, (LPARAM)&cbi) && strcmp(buf, "Second") == 0 && cbi.iImage == 1 && cbi.iIndent == 2 && cbi.lParam == 222);
+    SendMessageA(cbx, CB_SETCURSEL, 1, 0);
+    check("CB_GETCURSEL through", SendMessageA(cbx, CB_GETCURSEL, 0, 0) == 1);
+    check("CBEM_DELETEITEM", SendMessageA(cbx, CBEM_DELETEITEM, 0, 0) == 1 && SendMessageA(cbx, CB_GETCOUNT, 0, 0) == 1);
+    DestroyWindow(cbx);
+    ImageList_Destroy(il);
     winsock(parent);
     DestroyWindow(parent);
 }
