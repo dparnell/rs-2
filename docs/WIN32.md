@@ -659,7 +659,10 @@ and dropped on a form. The design-time packages that use sockets
 (dclnet70, dclsoap70, dclindy70...) fail to load: WSAStartup is a stub.
 What it needed besides COMCTL32: VERSION (it wants COMCTL32 4.71), DLL
 entry points for LoadLibrary (packages kept the program's HInstance
-without them), DrawText(DT_CALCRECT) in an empty rectangle (MessageDlg's
+without them), built-in controls drawing into the DC WM_PAINT brings in
+wParam (VCL's PaintHandler calls BeginPaint itself for a control with
+child controls: the Object Inspector's edit box showed no text),
+DrawText(DT_CALCRECT) in an empty rectangle (MessageDlg's
 buttons), WM_WINDOWPOSCHANGING and WM_WINDOWPOSCHANGED (VCL applies size
 constraints there: the main window came out 0 pels high), stubs for
 OLEPRO32 and IMAGEHLP. The wizard is a CLX (Qt)
