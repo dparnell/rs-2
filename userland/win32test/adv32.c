@@ -1361,6 +1361,8 @@ static void kernel_more(void)
     CloseHandle(f);
     DeleteFileA("C:\\ADV32MAP.TXT");
 
+    SetLastError(0);
+    check("GetFullPathName of an empty name: ERROR_INVALID_NAME", GetFullPathNameA("", sizeof b, b, NULL) == 0 && GetLastError() == ERROR_INVALID_NAME);
     h = LoadLibraryExA("C:\\RS2\\GUI32.EXE", NULL, LOAD_LIBRARY_AS_DATAFILE);
     check("LoadLibraryEx of a program as a data file", h != NULL);
     if (h) {

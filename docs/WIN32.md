@@ -840,9 +840,12 @@ D7.REG sets the JIT debugger (AeDebug) as the installer does, and the
 program runs under W32KERN's debug API ("Debugging"): the IDE says
 [Running], and when the program ends it is back in design mode. The IDE
 reads the program's resources with LoadLibraryEx(LOAD_LIBRARY_AS_DATAFILE).
-Open: the IDE says "Cannot open file" with the project's directory when
-the program starts and ends (it shows an empty file name in the editor
-on a process state change; the cause is not found yet).
+Breakpoints (set before or while it runs) stop it with the execution
+point in the editor, F8 steps, F9 goes on and Program Reset (Ctrl+F2)
+ends it. On a process state change the IDE shows the execution point's
+file with ShowInEditor, an empty name when there is none:
+GetFullPathName("") fails with ERROR_INVALID_NAME as on Windows (it gave
+the current directory, which the IDE then could not open).
 What it needed besides COMCTL32: VERSION (it wants COMCTL32 4.71), DLL
 entry points for LoadLibrary (packages kept the program's HInstance
 without them), built-in controls drawing into the DC WM_PAINT brings in

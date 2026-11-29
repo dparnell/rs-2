@@ -651,6 +651,10 @@ pub fn full_path(p: &[u8]) -> Vec<u8> {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn GetFullPathNameA(name: *const u8, size: u32, buf: *mut u8, file_part: *mut *mut u8) -> u32 {
+    // An empty name is no path (Delphi's ExpandFileName('') is then '').
+    if unsafe { cstr(name) }.is_empty() {
+        return fail(err::INVALID_NAME, 0);
+    }
     let f = full_path(unsafe { cstr(name) });
     let r = unsafe { put_str(&f, buf, size) };
     if !file_part.is_null() && (r as usize) == f.len() {
@@ -662,6 +666,9 @@ pub unsafe extern "stdcall" fn GetFullPathNameA(name: *const u8, size: u32, buf:
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn GetFullPathNameW(name: *const u16, size: u32, buf: *mut u16, file_part: *mut *mut u16) -> u32 {
+    if unsafe { wstr(name) }.is_empty() {
+        return fail(err::INVALID_NAME, 0);
+    }
     let f = to_wide(&full_path(&from_wide(unsafe { wstr(name) })));
     let r = unsafe { put_wstr(&f, buf, size) };
     if !file_part.is_null() && (r as usize) == f.len() {
