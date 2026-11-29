@@ -581,6 +581,7 @@ with its TToolButtons, drew nothing otherwise).
 | Tree view (SysTreeView32) | done: items, expand/collapse, selection, lines and buttons, scrolling, sorting, callbacks, custom draw. No label editing or drag images |
 | Status bar (msctls_statusbar32) | done: parts, simple mode, owner draw, size grip |
 | Toolbar (ToolbarWindow32) | done: buttons, separators, check and group buttons, drop-downs, wrapping, flat hot tracking, list style, image lists (normal, hot, disabled), TB_ADDBITMAP/TB_ADDSTRING, custom draw. No tooltips or customization |
+| Pager (SysPager) | done: one child sized by PGN_CALCSIZE, arrow buttons at the ends (PGN_SCROLL), the child clipped between them with a window region (Windows puts the buttons in the non-client area). Delphi's component palette is a toolbar in a pager |
 | Header, list view, rebar, up-down, trackbar, progress, hot key, date/time, month calendar, animation, ComboBoxEx, tooltips | not yet: the classes exist, paint their background and answer 0 |
 
 The functions W32CCTL lacks are W32STUB's stubs, for GetProcAddress too
@@ -653,7 +654,8 @@ USERPROFILE to a folder on the HPFS disk (rs2 sets none, and the
 fallback, C:\WIN32, is on a FAT disk where `.borland` is not a valid
 name). Then the IDE comes up: its main window (menu bar, toolbars,
 component palette), the Object TreeView, the Object Inspector, the form
-designer and the code editor. The design-time packages that use sockets
+designer and the code editor; components can be picked from the palette
+and dropped on a form. The design-time packages that use sockets
 (dclnet70, dclsoap70, dclindy70...) fail to load: WSAStartup is a stub.
 What it needed besides COMCTL32: VERSION (it wants COMCTL32 4.71), DLL
 entry points for LoadLibrary (packages kept the program's HInstance

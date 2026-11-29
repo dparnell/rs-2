@@ -21,6 +21,7 @@ extern crate os2;
 mod classes;
 mod ctl;
 mod imagelist;
+mod pager;
 mod status;
 mod tab;
 mod toolbar;

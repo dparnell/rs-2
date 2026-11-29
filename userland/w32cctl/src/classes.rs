@@ -20,15 +20,17 @@ unsafe extern "C" {
     fn __w32t_Rs2CctlTreeProc();
     fn __w32t_Rs2CctlStatusProc();
     fn __w32t_Rs2CctlToolbarProc();
+    fn __w32t_Rs2CctlPagerProc();
 }
 
 /// (class, background colour + 1, window bytes, procedure).
-fn classes() -> [(&'static str, u32, i32, u32); 16] {
+fn classes() -> [(&'static str, u32, i32, u32); 19] {
     let plain = __w32t_Rs2CctlPlainProc as usize as u32;
     let tab = __w32t_Rs2CctlTabProc as usize as u32;
     let tree = __w32t_Rs2CctlTreeProc as usize as u32;
     let status = __w32t_Rs2CctlStatusProc as usize as u32;
     let toolbar = __w32t_Rs2CctlToolbarProc as usize as u32;
+    let pager = __w32t_Rs2CctlPagerProc as usize as u32;
     [
         ("SysTreeView32", COLOR_WINDOW + 1, 4, tree),
         ("SysListView32", COLOR_WINDOW + 1, 4, plain),
@@ -46,6 +48,9 @@ fn classes() -> [(&'static str, u32, i32, u32); 16] {
         ("SysDateTimePick32", COLOR_WINDOW + 1, 4, plain),
         ("SysMonthCal32", COLOR_WINDOW + 1, 4, plain),
         ("ComboBoxEx32", COLOR_WINDOW + 1, 4, plain),
+        ("SysPager", COLOR_BTNFACE + 1, 4, pager),
+        ("SysIPAddress32", COLOR_WINDOW + 1, 4, plain),
+        ("NativeFontCtl", COLOR_BTNFACE + 1, 4, plain),
     ]
 }
 
