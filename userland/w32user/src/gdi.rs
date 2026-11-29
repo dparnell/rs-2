@@ -649,7 +649,16 @@ pub fn palette_colors(hdc: u16) -> Vec<u32> {
     }
 }
 
+/// A DC a built-in control paints on that belongs to its caller
+/// (`wnd::begin_paint_rs`): release_dc does not release it.
+pub static BORROWED_DC: crate::Global<u16> = crate::Global::new(0);
+
 pub fn release_dc(hdc: u16) -> bool {
+    if hdc != 0 && *BORROWED_DC.get() == hdc {
+        *BORROWED_DC.get() = 0;
+        unclip(hdc);
+        return true;
+    }
     let g = g();
     let Some(i) = g.dcs.iter().position(|d| d.hdc == hdc) else { return false };
     let d = g.dcs.remove(i);

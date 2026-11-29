@@ -2813,9 +2813,28 @@ pub fn begin_paint(h: u16, ps: u32) -> u16 {
     hdc
 }
 
+/// The DC a built-in control's WM_PAINT brought in wParam (see
+/// `note_paint`), for `begin_paint_rs`.
+pub static PAINT_DC: Global<u16> = Global::new(0);
+
+/// A built-in control's message: note the DC WM_PAINT may bring.
+pub fn note_paint(m: u16, wp: u32) {
+    if m == W_PAINT {
+        *PAINT_DC.get() = if wp != 0 && wp <= 0xffff { wp as u16 } else { 0 };
+    }
+}
+
 /// BeginPaint for the built-in controls: the DC (erased by the control
 /// itself).
 pub fn begin_paint_rs(h: u16) -> u16 {
+    // WM_PAINT brought a DC (VCL's PaintHandler calls BeginPaint itself,
+    // for a control with child controls, and has the control draw there):
+    // draw on it; release_dc leaves it to its owner.
+    let given = core::mem::take(PAINT_DC.get());
+    if given != 0 && gdi::dc(given).is_some() {
+        *gdi::BORROWED_DC.get() = given;
+        return given;
+    }
     let Some(c) = wnd(h).map(|w| w.client) else { return 0 };
     let mut rc = RectL::default();
     let hps = unsafe { WinBeginPaint(c, 0, &mut rc) };

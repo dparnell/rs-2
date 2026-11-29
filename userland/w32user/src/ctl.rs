@@ -240,6 +240,7 @@ pub fn mnemonic_hit(dlg_h: u16, c: u16) {
 }
 
 pub fn button(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
+    crate::wnd::note_paint(m, wp);
     let k = kind(h);
     match m {
         W_CREATE => {
@@ -582,6 +583,7 @@ fn see_through(h: u16) {
 }
 
 pub fn static_(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
+    crate::wnd::note_paint(m, wp);
     match m {
         W_CREATE => {
             if let Some(w) = wnd(h) {

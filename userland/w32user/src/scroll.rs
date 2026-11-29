@@ -460,6 +460,7 @@ extern "C" fn sb_proc(pmh: u32, msg: u32, mp1: u32, mp2: u32) -> u32 {
 
 /// The SCROLLBAR control's window procedure.
 pub fn control_proc(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
+    crate::wnd::note_paint(m, wp);
     use crate::wnd::*;
     match m {
         W_CREATE => {

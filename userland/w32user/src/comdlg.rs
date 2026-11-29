@@ -1292,6 +1292,7 @@ fn dlu_rect(h: u16, r: [i32; 4]) -> [i32; 4] {
 }
 
 fn color_msg(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
+    crate::wnd::note_paint(m, wp);
     match m {
         W_DRAWITEM => {
             // DRAWITEMSTRUCT: CtlType, CtlID, itemID, itemAction,

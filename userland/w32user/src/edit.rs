@@ -753,6 +753,7 @@ fn scroll(h: u16, vert: bool, code: u16, pos: i32) {
 }
 
 pub fn proc_(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
+    crate::wnd::note_paint(m, wp);
     match m {
         W_CREATE => {
             let Some(w) = wnd(h) else { return 0 };

@@ -430,6 +430,7 @@ fn key(h: u16, vk: u16) {
 }
 
 pub fn proc_(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
+    crate::wnd::note_paint(m, wp);
     match m {
         W_CREATE => {
             let combo = wnd(h).filter(|w| is_combo(w.parent)).map_or(0, |w| w.parent);
@@ -1235,6 +1236,7 @@ fn combo_mouse(h: u16, m: u16, wp: u32, lp: u32) {
 }
 
 pub fn combo_proc(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
+    crate::wnd::note_paint(m, wp);
     match m {
         W_CREATE => {
             // CREATESTRUCT's cy: the height with the list.
