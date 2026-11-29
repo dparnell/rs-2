@@ -921,7 +921,19 @@ pub extern "stdcall" fn ExtFloodFill(h: u32, x: i32, y: i32, c: u32, t: u32) -> 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn SaveDC(h: u32) -> i32 {
     let Some(d) = dc(h16(h)) else { return 0 };
-    d.saved.push((d.s, d.clipped));
+    // A copy of the clip region, for RestoreDC to put back.
+    let mut copy = 0;
+    if d.clipped {
+        let cur = unsafe { GpiQueryClipRegion(d.hps) };
+        if cur != 0 {
+            copy = unsafe { GpiCreateRegion(d.hps, 0, core::ptr::null()) };
+            if copy != 0 && unsafe { GpiCombineRegion(d.hps, copy, cur, 0, 2) } == 0 {
+                unsafe { GpiDestroyRegion(d.hps, copy) };
+                copy = 0;
+            }
+        }
+    }
+    d.saved.push((d.s, d.clipped, copy));
     d.saved.len() as i32
 }
 
@@ -933,13 +945,26 @@ pub extern "stdcall" fn RestoreDC(h: u32, lvl: i32) -> i32 {
     if keep < 0 || keep >= n {
         return 0;
     }
-    let (s, clipped) = d.saved[keep as usize];
+    let (s, clipped, copy) = d.saved[keep as usize];
+    // The copies of the states dropped above this one go.
+    for &(_, _, c) in &d.saved[keep as usize + 1..] {
+        if c != 0 {
+            unsafe { GpiDestroyRegion(d.hps, c) };
+        }
+    }
     d.saved.truncate(keep as usize);
     d.s = s;
-    if d.clipped && !clipped {
-        let mut old = 0;
+    let mut old = 0;
+    if copy != 0 {
+        // The clip region it had (the copy becomes the PS's).
+        unsafe { GpiSetClipRegion(d.hps, copy, &mut old) };
+        d.clipped = true;
+    } else if d.clipped && !clipped {
         unsafe { GpiSetClipRegion(d.hps, 0, &mut old) };
         d.clipped = false;
+    }
+    if old != 0 {
+        unsafe { GpiDestroyRegion(d.hps, old) };
     }
     1
 }

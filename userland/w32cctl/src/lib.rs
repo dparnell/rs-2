@@ -20,7 +20,9 @@ extern crate os2;
 
 mod classes;
 mod ctl;
+mod header;
 mod imagelist;
+mod listview;
 mod pager;
 mod status;
 mod tab;

@@ -146,6 +146,22 @@ pub fn show(h: u16, which: u16, on: bool) {
         user::show_window(h, if on { 5 } else { 0 });
         return;
     }
+    if bar(h, which).is_none() {
+        // ShowScrollBar adds a bar to a window made without it, as on
+        // Windows (the common controls' list view does so), when the
+        // window has a frame to hold it (a border: WS_EX_CLIENTEDGE...).
+        let Some(w) = wnd(h).filter(|w| w.frame != w.client && !w.framed) else { return };
+        if !on {
+            return;
+        }
+        let bit = if which == SB_VERT { 0x0020_0000 } else { 0x0010_0000 };
+        w.style |= bit;
+        w.nc |= bit;
+        create_bar(h, which == SB_VERT);
+        if let Some(b) = bar(h, which) {
+            b.shown = false;
+        }
+    }
     let Some(b) = bar(h, which) else { return };
     if b.shown == on {
         return;

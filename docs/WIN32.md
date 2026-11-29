@@ -582,7 +582,9 @@ with its TToolButtons, drew nothing otherwise).
 | Status bar (msctls_statusbar32) | done: parts, simple mode, owner draw, size grip |
 | Toolbar (ToolbarWindow32) | done: buttons, separators, check and group buttons, drop-downs, wrapping, flat hot tracking, list style, image lists (normal, hot, disabled), TB_ADDBITMAP/TB_ADDSTRING, custom draw. No tooltips or customization |
 | Pager (SysPager) | done: one child sized by PGN_CALCSIZE, arrow buttons at the ends (PGN_SCROLL), the child clipped between them with a window region (Windows puts the buttons in the non-client area). Delphi's component palette is a toolbar in a pager |
-| Header, list view, rebar, up-down, trackbar, progress, hot key, date/time, month calendar, animation, ComboBoxEx, tooltips | not yet: the classes exist, paint their background and answer 0 |
+| Header (SysHeader32) | done: text, images and bitmaps, alignment, sort arrows, clicks, dragged and double-clicked dividers, order, HDM_LAYOUT, owner and custom draw. No item drag and drop or filter bar |
+| List view (SysListView32) | done: icon, small icon, list and report views, sub-items, text and images given or by LVN_GETDISPINFO (VCL's TListView), single and multiple selection, check boxes, full-row select, grid lines, columns in a header, scrolling (ShowScrollBar), sorting, finding, owner data, item and sub-item custom draw. No label editing, drag images, work areas or background images |
+| Rebar, up-down, trackbar, progress, hot key, date/time, month calendar, animation, ComboBoxEx, tooltips | not yet: the classes exist, paint their background and answer 0 |
 
 The functions W32CCTL lacks are W32STUB's stubs, for GetProcAddress too
 (Delphi's CommCtrl calls FlatSB_* found so without a check).

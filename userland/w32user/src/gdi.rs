@@ -113,7 +113,9 @@ pub struct Dc {
     pub def_bm: u32,
     /// The font made current in the PS (0: none yet).
     pub applied: u16,
-    pub saved: Vec<(State, bool)>,
+    /// SaveDC's states: the attributes, whether it was clipped and a copy
+    /// of its clip region then (0: none).
+    pub saved: Vec<(State, bool, u32)>,
     pub clipped: bool,
 }
 

@@ -519,7 +519,21 @@ pub extern "C" fn GpiSetClipRegion(hps: u32, h: u32, old: *mut u32) -> i32 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn GpiQueryClipRegion(hps: u32) -> u32 {
-    entry(st(), hps).map_or(0, |e| e.gpi.clip_hrgn)
+    // The handle of the clip region as it is now: as IBM's, clipping to a
+    // rectangle (GpiIntersectClipRectangle...) makes one when there was
+    // none, and the handle follows those changes (W32USER's SaveDC copies
+    // it to put back).
+    let Some(e) = entry(st(), hps) else { return 0 };
+    let Some(cur) = e.ps.clip_region.clone() else { return e.gpi.clip_hrgn };
+    if let Some(g) = region(e.gpi.clip_hrgn) {
+        *g = cur;
+        return e.gpi.clip_hrgn;
+    }
+    let h = add(&mut objects().regions, cur, HRGN_BASE);
+    if let Some(e) = entry(st(), hps) {
+        e.gpi.clip_hrgn = h;
+    }
+    h
 }
 
 #[unsafe(no_mangle)]

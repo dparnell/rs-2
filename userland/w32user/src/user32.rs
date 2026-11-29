@@ -1727,7 +1727,8 @@ pub extern "stdcall" fn DrawFrameControl(hdc: u32, r: u32, ty: u32, st: u32) -> 
         let pushed = st & 0x0200 != 0;
         let checked = st & 0x0400 != 0;
         match ty {
-            4 if st & 0xff == 0 || st & 0x10 != 0 => crate::scroll::raised(h, rc, pushed),
+            // DFCS_BUTTONPUSH (0x10); DFCS_BUTTONCHECK is 0.
+            4 if st & 0x10 != 0 => crate::scroll::raised(h, rc, pushed),
             4 => {
                 gdi::fill(h, rc, 0xffffff);
                 gdi::frame(h, rc, 0);

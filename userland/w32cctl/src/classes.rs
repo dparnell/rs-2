@@ -21,6 +21,8 @@ unsafe extern "C" {
     fn __w32t_Rs2CctlStatusProc();
     fn __w32t_Rs2CctlToolbarProc();
     fn __w32t_Rs2CctlPagerProc();
+    fn __w32t_Rs2CctlHeaderProc();
+    fn __w32t_Rs2CctlListViewProc();
 }
 
 /// (class, background colour + 1, window bytes, procedure).
@@ -31,10 +33,12 @@ fn classes() -> [(&'static str, u32, i32, u32); 19] {
     let status = __w32t_Rs2CctlStatusProc as usize as u32;
     let toolbar = __w32t_Rs2CctlToolbarProc as usize as u32;
     let pager = __w32t_Rs2CctlPagerProc as usize as u32;
+    let header = __w32t_Rs2CctlHeaderProc as usize as u32;
+    let listview = __w32t_Rs2CctlListViewProc as usize as u32;
     [
         ("SysTreeView32", COLOR_WINDOW + 1, 4, tree),
-        ("SysListView32", COLOR_WINDOW + 1, 4, plain),
-        ("SysHeader32", COLOR_BTNFACE + 1, 4, plain),
+        ("SysListView32", COLOR_WINDOW + 1, 4, listview),
+        ("SysHeader32", COLOR_BTNFACE + 1, 4, header),
         ("msctls_statusbar32", COLOR_BTNFACE + 1, 4, status),
         ("ToolbarWindow32", COLOR_BTNFACE + 1, 4, toolbar),
         ("ReBarWindow32", COLOR_BTNFACE + 1, 4, plain),
