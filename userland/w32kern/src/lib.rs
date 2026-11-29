@@ -44,6 +44,7 @@ mod misc;
 mod process;
 mod profile;
 mod res;
+mod shared;
 mod sync;
 mod text;
 mod time;

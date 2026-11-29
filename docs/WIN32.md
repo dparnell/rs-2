@@ -227,7 +227,8 @@ by area:
 | handles.rs | the handle table (HANDLE = (index + 1) × 4: files, searches, waitable objects); the standard handles start as OS/2's 0, 1, 2 | |
 | file.rs | CreateFile (dispositions, share modes, CONIN$/CONOUT$; handles not inherited unless asked), Read/WriteFile, SetFilePointer, sizes, times, attributes, Find*File, Delete/Move/CopyFile, directories, GetFullPathName, temporary files, drives, free space | DosOpen, DosQueryPathInfo, DosFindFirst... |
 | mem.rs | VirtualAlloc/Free/Query/Protect, IsBad*Ptr; heaps; GlobalAlloc and LocalAlloc (handles are pointers) | DosAllocMem, DosSetMem, DosQueryMem; a reservation at a given address through `Rs2W32AllocAt` (RS2API 434) |
-| sync.rs | threads, waits, events, mutexes, semaphores (named ones shared within the process), critical sections, TLS slots, Interlocked | waitable objects under one lock; a waiting thread waits on its own OS/2 event semaphore, which whoever changes an object posts |
+| sync.rs | threads, waits, events, mutexes, semaphores, critical sections, TLS slots, Interlocked | waitable objects under one lock; a waiting thread waits on its own OS/2 event semaphore, which whoever changes an object posts (and on a MuxWait with the named objects' semaphores) |
+| shared.rs | named events, mutexes and semaphores, shared between processes (see "Named objects") | a table in `\SHAREMEM\W32\SYNC` under the named mutex `\SEM32\W32\SYNC`; an event semaphore `\SEM32\W32\SYNC<slot>` per object |
 | process.rs | the command line (OS/2's as Windows' one string), the environment (a copy, given to children), CreateProcess (search order, STARTF_USESTDHANDLES, a current directory, DEBUG_PROCESS), exit codes, modules; LoadLibraryEx(LOAD_LIBRARY_AS_DATAFILE) lays the file out as its image (headers and sections at their places) for its resources, running nothing | DosExecPgm, DosWaitChild (children are looked at every 20 ms while waited for), DosLoadModule, DosQueryProcAddr |
 | debug.rs | the debug API: WaitForDebugEvent, ContinueDebugEvent, DebugActiveProcess(Stop), DebugBreakProcess, Read/WriteProcessMemory, Get/SetThreadContext (debug registers too), Suspend/ResumeThread of a debuggee's threads, VirtualQueryEx, VirtualProtectEx, GetThreadSelectorEntry (see "Debugging") | DosDebug (and rs2's commands 64-66), `Rs2W32DebugRaise` (RS2API 435) |
 | toolhelp.rs | Toolhelp32 snapshots; PSAPI (PSAPI.DLL is W32KERN) | DosQuerySysState |
@@ -721,6 +722,26 @@ checking. For the DLLs rs2 implements, GetProcAddress of a missing
 function stays NULL: programs probe for optional calls that way.
 Imports by ordinal get no stub.
 
+### Named objects
+
+A named event, mutex or semaphore (Create/Open, A and W) is the same
+object in every process that names it (shared.rs). Its state is a slot of
+a table in named shared memory (`\SHAREMEM\W32\SYNC`, 256 slots) under a
+named OS/2 mutex (`\SEM32\W32\SYNC`); a mutex's owner is a process and a
+thread. Each slot has a named OS/2 event semaphore that whoever changes
+the object posts. A wait checks the objects' state under the mutex
+(sync.rs), and if it cannot be satisfied resets the semaphores of the
+named objects it waits for while still holding it (so no change is lost)
+and waits on a MuxWait of them and its thread's own semaphore. Creating a
+name that is there opens it (ERROR_ALREADY_EXISTS); a name another kind
+of object has is ERROR_INVALID_HANDLE; Open of a name nobody has is
+ERROR_FILE_NOT_FOUND. "Global\" and "Local\" name the one namespace.
+A slot counts each process's handles and is free when the last one is
+closed; a process that ended without closing them is found when a name
+is looked up. A mutex whose owner ended is abandoned: the next wait for
+it gets WAIT_ABANDONED (a wait looks at the owner every 250 ms).
+Unnamed objects stay in the process. ADV32's `synchild` checks it.
+
 ### Debugging
 
 Windows' debug API is W32KERN's debug.rs over OS/2's DosDebug.
@@ -814,8 +835,8 @@ its continue.
   W32STUB's) list the processes, threads and modules from
   DosQuerySysState (toolhelp.rs). Thread IDs are OS/2's, numbered per
   process; a module's handle is its base.
-- Not across processes: named kernel objects (events, mutexes) and
-  ReadProcessMemory of a process that is not a debuggee.
+- Not across processes: ReadProcessMemory of a process that is not a
+  debuggee.
 
 ADV32 debugs a copy of itself (`ADV32 child`): the events, the loader
 breakpoint and DebugBreak's, EIP after the INT 3, OutputDebugString,

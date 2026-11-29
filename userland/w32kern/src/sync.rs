@@ -6,6 +6,10 @@
 //! waiter lists (reset under the lock, so no wakeup is lost) and waits on
 //! it; whoever changes an object posts its waiters. A process is not told
 //! when a child ends, so waits on processes look every 20 ms.
+//!
+//! Named events, mutexes and semaphores are shared between processes
+//! (shared.rs): their state is in shared memory, and a wait that includes
+//! one waits on a MuxWait of the thread's semaphore and theirs.
 
 use alloc::boxed::Box;
 use alloc::sync::Arc;
@@ -29,6 +33,8 @@ pub enum Kind {
     Semaphore { count: i32, max: i32 },
     Thread { tid: u32, done: bool, code: u32 },
     Process { pid: u32, done: bool, code: u32 },
+    /// A named event, mutex or semaphore (shared.rs).
+    Shared(crate::shared::Shared),
 }
 
 pub struct Waitable {
@@ -74,7 +80,35 @@ fn ready(k: &Kind, tid: u32) -> bool {
         Kind::Mutex { owner, .. } => *owner == 0 || *owner == tid,
         Kind::Semaphore { count, .. } => *count > 0,
         Kind::Thread { done, .. } | Kind::Process { done, .. } => *done,
+        Kind::Shared(_) => false,
     }
+}
+
+/// Can a wait by (`pid`, `tid`) on a shared object be satisfied now?
+/// (Under the table's mutex.)
+fn shared_ready(e: &crate::shared::Entry, pid: u32, tid: u32) -> bool {
+    match e.kind {
+        crate::shared::EVENT | crate::shared::SEMAPHORE => e.state > 0,
+        crate::shared::MUTEX => e.owner_pid == 0 || (e.owner_pid == pid && e.owner_tid == tid),
+        _ => false,
+    }
+}
+
+/// Take what a satisfied wait takes from a shared object: true if it was
+/// a mutex abandoned by its owner.
+fn shared_consume(e: &mut crate::shared::Entry, pid: u32, tid: u32) -> bool {
+    match e.kind {
+        crate::shared::EVENT if e.manual == 0 => e.state = 0,
+        crate::shared::SEMAPHORE => e.state -= 1,
+        crate::shared::MUTEX => {
+            e.owner_pid = pid;
+            e.owner_tid = tid;
+            e.count += 1;
+            return core::mem::take(&mut e.abandoned) != 0;
+        }
+        _ => {}
+    }
+    false
 }
 
 /// Take what a satisfied wait takes. (Under the lock.)
@@ -145,28 +179,78 @@ pub fn wait(objs: &[Arc<Waitable>], all: bool, timeout: u32) -> u32 {
     let me = tid();
     let start = now_ms();
     let has_process = objs.iter().any(|o| o.read(|k| matches!(k, Kind::Process { .. })));
+    let has_shared = objs.iter().any(|o| o.read(|k| matches!(k, Kind::Shared(_))));
+    let me_pid = crate::shared::pid();
     loop {
         if has_process {
             poll_processes(objs);
         }
         let ev;
+        // The shared objects' semaphores to wait on too, and whether a
+        // mutex another process owns is among them (its owner may end).
+        let mut sems: Vec<u32> = Vec::new();
+        let mut foreign_owner = false;
         {
             let _g = SYNC.lock();
-            let states: Vec<bool> = objs.iter().map(|o| ready(unsafe { &*o.kind.get() }, me)).collect();
-            if all {
-                if states.iter().all(|&r| r) {
-                    for o in objs {
-                        consume(unsafe { &mut *o.kind.get() }, me);
-                    }
-                    return WAIT_OBJECT_0;
+            let mut check = |mut t: Option<&mut [crate::shared::Entry]>| -> Option<u32> {
+                let shared = |o: &Arc<Waitable>| match unsafe { &*o.kind.get() } {
+                    Kind::Shared(s) => Some(s.slot),
+                    _ => None,
+                };
+                let mut states: Vec<bool> = Vec::new();
+                for o in objs {
+                    states.push(match (shared(o), t.as_deref_mut()) {
+                        (Some(i), Some(t)) => {
+                            let e = &mut t[i];
+                            // A mutex whose owner ended is abandoned.
+                            if e.kind == crate::shared::MUTEX && e.owner_pid != 0 && e.owner_pid != me_pid && !crate::shared::alive(e.owner_pid) {
+                                crate::shared::abandon(e);
+                            }
+                            shared_ready(e, me_pid, me)
+                        }
+                        _ => ready(unsafe { &*o.kind.get() }, me),
+                    });
                 }
-            } else if let Some(i) = states.iter().position(|&r| r) {
-                consume(unsafe { &mut *objs[i].kind.get() }, me);
-                return WAIT_OBJECT_0 + i as u32;
-            }
-            let elapsed = now_ms().wrapping_sub(start);
-            if timeout != INFINITE && elapsed >= timeout {
-                return WAIT_TIMEOUT;
+                let take = |o: &Arc<Waitable>, t: &mut Option<&mut [crate::shared::Entry]>| match (shared(o), t.as_deref_mut()) {
+                    (Some(i), Some(t)) => shared_consume(&mut t[i], me_pid, me),
+                    _ => {
+                        consume(unsafe { &mut *o.kind.get() }, me);
+                        false
+                    }
+                };
+                if all {
+                    if states.iter().all(|&r| r) {
+                        let mut abandoned = false;
+                        for o in objs {
+                            abandoned |= take(o, &mut t);
+                        }
+                        return Some(if abandoned { WAIT_ABANDONED_0 } else { WAIT_OBJECT_0 });
+                    }
+                } else if let Some(i) = states.iter().position(|&r| r) {
+                    let abandoned = take(&objs[i], &mut t);
+                    return Some(if abandoned { WAIT_ABANDONED_0 } else { WAIT_OBJECT_0 } + i as u32);
+                }
+                let elapsed = now_ms().wrapping_sub(start);
+                if timeout != INFINITE && elapsed >= timeout {
+                    return Some(WAIT_TIMEOUT);
+                }
+                // To wait: the shared objects' semaphores, reset while
+                // their state cannot change.
+                for o in objs {
+                    if let (Some(i), Kind::Shared(s)) = (shared(o), unsafe { &*o.kind.get() }) {
+                        let mut n = 0;
+                        unsafe { os2::DosResetEventSem(s.sem, &mut n) };
+                        sems.push(s.sem);
+                        if let Some(t) = t.as_deref() {
+                            foreign_owner |= t[i].kind == crate::shared::MUTEX && t[i].owner_pid != 0 && t[i].owner_pid != me_pid;
+                        }
+                    }
+                }
+                None
+            };
+            let r = if has_shared { crate::shared::locked(|t| check(Some(t))).flatten() } else { check(None) };
+            if let Some(r) = r {
+                return r;
             }
             ev = thread_event();
             let mut n = 0;
@@ -176,8 +260,12 @@ pub fn wait(objs: &[Arc<Waitable>], all: bool, timeout: u32) -> u32 {
             }
         }
         let left = if timeout == INFINITE { INFINITE } else { timeout - now_ms().wrapping_sub(start).min(timeout) };
-        let ms = if has_process { left.min(20) } else { left };
-        unsafe { os2::DosWaitEventSem(ev, ms) };
+        let ms = if has_process { left.min(20) } else if foreign_owner { left.min(250) } else { left };
+        if sems.is_empty() {
+            unsafe { os2::DosWaitEventSem(ev, ms) };
+        } else {
+            wait_any(ev, &sems, ms);
+        }
         let _g = SYNC.lock();
         for o in objs {
             let w = unsafe { &mut *o.waiters.get() };
@@ -186,6 +274,31 @@ pub fn wait(objs: &[Arc<Waitable>], all: bool, timeout: u32) -> u32 {
             }
         }
     }
+}
+
+unsafe extern "C" {
+    #[link_name = "DOSCALLS.339"]
+    fn DosCloseMuxWaitSem(hmux: u32) -> u32;
+}
+
+/// Wait until any of the thread's semaphore `ev` and the shared objects'
+/// `sems` is posted, or `ms` pass.
+fn wait_any(ev: u32, sems: &[u32], ms: u32) {
+    let mut recs: Vec<os2::SemRecord> = alloc::vec![os2::SemRecord { hsem: ev, user: 0 }];
+    for &s in sems {
+        if !recs.iter().any(|r| r.hsem == s) {
+            recs.push(os2::SemRecord { hsem: s, user: 0 });
+        }
+    }
+    let mut mux = 0u32;
+    // DCMW_WAIT_ANY
+    if unsafe { os2::DosCreateMuxWaitSem(core::ptr::null(), &mut mux, recs.len() as u32, recs.as_ptr(), 2) } != 0 {
+        unsafe { os2::DosSleep(ms.min(10)) };
+        return;
+    }
+    let mut user = 0u32;
+    unsafe { os2::DosWaitMuxWaitSem(mux, ms, &mut user) };
+    unsafe { DosCloseMuxWaitSem(mux) };
 }
 
 fn objects(hs: &[u32]) -> Option<Vec<Arc<Waitable>>> {
@@ -243,32 +356,30 @@ pub extern "stdcall" fn SwitchToThread() -> i32 {
 
 // ---- Events, mutexes, semaphores ----
 
-/// Named objects: (name, object), so that a second Create of a name opens
-/// the first (in this process).
-static NAMED: Global<Vec<(Vec<u8>, Arc<Waitable>)>> = Global::new(Vec::new());
-
-fn named(name: *const u8, make: impl FnOnce() -> Arc<Waitable>) -> u32 {
-    if name.is_null() {
+/// A named object (shared between processes, shared.rs) or a new
+/// unnamed one.
+fn named(name: *const u8, kind: u32, init: impl FnOnce(&mut crate::shared::Entry), make: impl FnOnce() -> Arc<Waitable>) -> u32 {
+    if name.is_null() || unsafe { *name } == 0 {
         crate::set_error(0);
         return handles::add(Obj::Wait(make()));
     }
-    let n = unsafe { crate::cstr(name) }.to_ascii_uppercase();
-    let found = NAMED.with(|v| v.iter().find(|(x, _)| *x == n).map(|(_, o)| o.clone()));
-    if let Some(o) = found {
-        crate::set_error(err::ALREADY_EXISTS);
-        return handles::add(Obj::Wait(o));
-    }
-    let o = make();
-    NAMED.with(|v| v.push((n, o.clone())));
-    crate::set_error(0);
-    handles::add(Obj::Wait(o))
+    crate::shared::create(unsafe { crate::cstr(name) }, kind, init)
 }
 
-fn open_named(name: *const u8) -> u32 {
-    let n = unsafe { crate::cstr(name) }.to_ascii_uppercase();
-    match NAMED.with(|v| v.iter().find(|(x, _)| *x == n).map(|(_, o)| o.clone())) {
-        Some(o) => handles::add(Obj::Wait(o)),
-        None => fail(err::FILE_NOT_FOUND, 0),
+fn open_named(name: *const u8, kind: u32) -> u32 {
+    if name.is_null() {
+        return fail(err::INVALID_PARAMETER, 0);
+    }
+    crate::shared::open_existing(unsafe { crate::cstr(name) }, kind)
+}
+
+/// The shared object behind a handle, if it is one of `kind`.
+fn with_shared<R>(h: u32, kind: u32, f: impl FnOnce(&crate::shared::Shared) -> R) -> Option<Option<R>> {
+    let o = handles::waitable(h)?;
+    let _g = SYNC.lock();
+    match unsafe { &*o.kind.get() } {
+        Kind::Shared(s) => Some(crate::shared::locked(|t| t[s.slot].kind == kind).unwrap_or(false).then(|| f(s))),
+        _ => None,
     }
 }
 
@@ -285,7 +396,15 @@ fn name_ptr(v: &[u8]) -> *const u8 {
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn CreateEventA(_sa: u32, manual: i32, initial: i32, name: *const u8) -> u32 {
-    named(name, || Waitable::new(Kind::Event { manual: manual != 0, signaled: initial != 0 }))
+    named(
+        name,
+        crate::shared::EVENT,
+        |e| {
+            e.manual = (manual != 0) as u32;
+            e.state = (initial != 0) as i32;
+        },
+        || Waitable::new(Kind::Event { manual: manual != 0, signaled: initial != 0 }),
+    )
 }
 
 #[unsafe(no_mangle)]
@@ -296,10 +415,28 @@ pub extern "stdcall" fn CreateEventW(sa: u32, manual: i32, initial: i32, name: *
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn OpenEventA(_access: u32, _inherit: i32, name: *const u8) -> u32 {
-    open_named(name)
+    open_named(name, crate::shared::EVENT)
 }
 
-fn event_op(h: u32, f: impl FnOnce(&mut bool, bool)) -> i32 {
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn OpenEventW(access: u32, inherit: i32, name: *const u16) -> u32 {
+    let n = wide_name(name);
+    OpenEventA(access, inherit, name_ptr(&n))
+}
+
+fn event_op(h: u32, f: fn(&mut bool, bool)) -> i32 {
+    // A named event: its state is shared.
+    match with_shared(h, crate::shared::EVENT, |s| {
+        crate::shared::update(s, |e| {
+            let mut sig = e.state != 0;
+            f(&mut sig, e.manual != 0);
+            e.state = sig as i32;
+        })
+    }) {
+        Some(Some(())) => return TRUE,
+        Some(None) => return fail(err::INVALID_HANDLE, FALSE),
+        None => {}
+    }
     let Some(o) = handles::waitable(h) else { return fail(err::INVALID_HANDLE, FALSE) };
     let ok = o.update(|k| match k {
         Kind::Event { signaled, manual } => {
@@ -334,7 +471,20 @@ pub extern "stdcall" fn PulseEvent(h: u32) -> i32 {
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn CreateMutexA(_sa: u32, owned: i32, name: *const u8) -> u32 {
     let me = tid();
-    named(name, || Waitable::new(Kind::Mutex { owner: if owned != 0 { me } else { 0 }, count: (owned != 0) as u32 }))
+    let pid = crate::shared::pid();
+    let h = named(
+        name,
+        crate::shared::MUTEX,
+        |e| {
+            if owned != 0 {
+                e.owner_pid = pid;
+                e.owner_tid = me;
+                e.count = 1;
+            }
+        },
+        || Waitable::new(Kind::Mutex { owner: if owned != 0 { me } else { 0 }, count: (owned != 0) as u32 }),
+    );
+    h
 }
 
 #[unsafe(no_mangle)]
@@ -345,13 +495,38 @@ pub extern "stdcall" fn CreateMutexW(sa: u32, owned: i32, name: *const u16) -> u
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn OpenMutexA(_access: u32, _inherit: i32, name: *const u8) -> u32 {
-    open_named(name)
+    open_named(name, crate::shared::MUTEX)
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn OpenMutexW(access: u32, inherit: i32, name: *const u16) -> u32 {
+    let n = wide_name(name);
+    OpenMutexA(access, inherit, name_ptr(&n))
 }
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn ReleaseMutex(h: u32) -> i32 {
-    let Some(o) = handles::waitable(h) else { return fail(err::INVALID_HANDLE, FALSE) };
     let me = tid();
+    let pid = crate::shared::pid();
+    match with_shared(h, crate::shared::MUTEX, |s| {
+        crate::shared::update(s, |e| {
+            if e.owner_pid != pid || e.owner_tid != me || e.count == 0 {
+                return false;
+            }
+            e.count -= 1;
+            if e.count == 0 {
+                e.owner_pid = 0;
+                e.owner_tid = 0;
+            }
+            true
+        })
+    }) {
+        Some(Some(true)) => return TRUE,
+        Some(Some(false)) => return fail(err::NOT_OWNER, FALSE),
+        Some(None) => return fail(err::INVALID_HANDLE, FALSE),
+        None => {}
+    }
+    let Some(o) = handles::waitable(h) else { return fail(err::INVALID_HANDLE, FALSE) };
     let ok = o.update(|k| match k {
         Kind::Mutex { owner, count } if *owner == me && *count > 0 => {
             *count -= 1;
@@ -370,7 +545,15 @@ pub extern "stdcall" fn CreateSemaphoreA(_sa: u32, initial: i32, max: i32, name:
     if max <= 0 || initial < 0 || initial > max {
         return fail(err::INVALID_PARAMETER, 0);
     }
-    named(name, || Waitable::new(Kind::Semaphore { count: initial, max }))
+    named(
+        name,
+        crate::shared::SEMAPHORE,
+        |e| {
+            e.state = initial;
+            e.max = max;
+        },
+        || Waitable::new(Kind::Semaphore { count: initial, max }),
+    )
 }
 
 #[unsafe(no_mangle)]
@@ -381,20 +564,41 @@ pub extern "stdcall" fn CreateSemaphoreW(sa: u32, initial: i32, max: i32, name: 
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn OpenSemaphoreA(_access: u32, _inherit: i32, name: *const u8) -> u32 {
-    open_named(name)
+    open_named(name, crate::shared::SEMAPHORE)
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn OpenSemaphoreW(access: u32, inherit: i32, name: *const u16) -> u32 {
+    let n = wide_name(name);
+    OpenSemaphoreA(access, inherit, name_ptr(&n))
 }
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn ReleaseSemaphore(h: u32, n: i32, prev: *mut i32) -> i32 {
-    let Some(o) = handles::waitable(h) else { return fail(err::INVALID_HANDLE, FALSE) };
-    let r = o.update(|k| match k {
+    let shared = with_shared(h, crate::shared::SEMAPHORE, |s| {
+        crate::shared::update(s, |e| {
+            (n > 0 && e.state + n <= e.max).then(|| {
+                let p = e.state;
+                e.state += n;
+                p
+            })
+        })
+    });
+    let r = match shared {
+        Some(Some(r)) => r,
+        Some(None) => return fail(err::INVALID_HANDLE, FALSE),
+        None => {
+            let Some(o) = handles::waitable(h) else { return fail(err::INVALID_HANDLE, FALSE) };
+            o.update(|k| match k {
         Kind::Semaphore { count, max } if n > 0 && *count + n <= *max => {
             let p = *count;
             *count += n;
             Some(p)
         }
         _ => None,
-    });
+    })
+        }
+    };
     match r {
         Some(p) => {
             if !prev.is_null() {

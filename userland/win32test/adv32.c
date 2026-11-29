@@ -1760,6 +1760,81 @@ static void attaching(void)
     CloseHandle(pi.hProcess);
 }
 
+/* Named objects between processes: "ADV32 synchild" opens the
+ * parent's event, mutex and semaphore, waits for the event, takes the
+ * mutex once the parent releases it, posts the semaphore twice and "done",
+ * and ends holding the mutex (abandoned). */
+static int synchild(void)
+{
+    HANDLE go = CreateEventA(NULL, FALSE, FALSE, "ADV32 GO");
+    HANDLE mtx, sem, done;
+    if (GetLastError() != ERROR_ALREADY_EXISTS)
+        return 10;
+    mtx = OpenMutexA(SYNCHRONIZE, FALSE, "ADV32 MTX");
+    sem = OpenSemaphoreA(SEMAPHORE_MODIFY_STATE, FALSE, "Global\\ADV32 SEM");
+    done = OpenEventA(EVENT_MODIFY_STATE, FALSE, "ADV32 DONE");
+    if (!mtx || !sem || !done)
+        return 11;
+    if (WaitForSingleObject(go, 10000) != WAIT_OBJECT_0)
+        return 12;
+    if (WaitForSingleObject(mtx, 10000) != WAIT_OBJECT_0)
+        return 13;
+    ReleaseSemaphore(sem, 2, NULL);
+    SetEvent(done);
+    return 7;
+}
+
+static void named_objects(void)
+{
+    char self[MAX_PATH], cmd[MAX_PATH + 16];
+    STARTUPINFOA si;
+    PROCESS_INFORMATION pi;
+    HANDLE mtx, go, sem, done, h;
+    DWORD code = 0, r;
+
+    mtx = CreateMutexA(NULL, TRUE, "ADV32 MTX");
+    go = CreateEventA(NULL, FALSE, FALSE, "ADV32 GO");
+    sem = CreateSemaphoreA(NULL, 0, 10, "ADV32 SEM");
+    done = CreateEventA(NULL, TRUE, FALSE, "ADV32 DONE");
+    check("named: created (not there before)", mtx && go && sem && done && GetLastError() == 0);
+    h = CreateMutexA(NULL, FALSE, "ADV32 GO");
+    checkv("named: a mutex with an event's name: ERROR_INVALID_HANDLE", !h && GetLastError() == ERROR_INVALID_HANDLE, (long)GetLastError());
+    h = OpenEventA(EVENT_ALL_ACCESS, FALSE, "ADV32 NOBODY");
+    checkv("named: OpenEvent of a name nobody has: ERROR_FILE_NOT_FOUND", !h && GetLastError() == ERROR_FILE_NOT_FOUND, (long)GetLastError());
+    GetModuleFileNameA(NULL, self, sizeof self);
+    snprintf(cmd, sizeof cmd, "\"%s\" synchild", self);
+    memset(&si, 0, sizeof si);
+    si.cb = sizeof si;
+    if (!CreateProcessA(NULL, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
+        check("CreateProcess(synchild)", 0);
+        return;
+    }
+    checkv("named: the child waits for the event", WaitForSingleObject(pi.hProcess, 500) == WAIT_TIMEOUT, 0);
+    SetEvent(go);
+    checkv("named: then for the mutex we own", WaitForSingleObject(done, 500) == WAIT_TIMEOUT, 0);
+    ReleaseMutex(mtx);
+    r = WaitForSingleObject(done, 10000);
+    checkv("named: it got the mutex, set our \"done\" event", r == WAIT_OBJECT_0, (long)r);
+    r = WaitForMultipleObjects(1, &sem, FALSE, 2000);
+    checkv("named: its ReleaseSemaphore(2): one", r == WAIT_OBJECT_0, (long)r);
+    checkv("named: two", WaitForSingleObject(sem, 2000) == WAIT_OBJECT_0, 0);
+    checkv("named: no third", WaitForSingleObject(sem, 100) == WAIT_TIMEOUT, 0);
+    WaitForSingleObject(pi.hProcess, 10000);
+    GetExitCodeProcess(pi.hProcess, &code);
+    checkv("named: the child's checks", code == 7, (long)code);
+    r = WaitForSingleObject(mtx, 5000);
+    checkv("named: the mutex it ended with: WAIT_ABANDONED", r == WAIT_ABANDONED, (long)r);
+    check("named: then ours to release", ReleaseMutex(mtx));
+    CloseHandle(mtx);
+    CloseHandle(go);
+    CloseHandle(sem);
+    CloseHandle(done);
+    h = OpenEventA(EVENT_ALL_ACCESS, FALSE, "ADV32 DONE");
+    checkv("named: gone with its last handle", !h && GetLastError() == ERROR_FILE_NOT_FOUND, (long)GetLastError());
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+}
+
 int main(int argc, char **argv)
 {
     char b[80];
@@ -1769,6 +1844,8 @@ int main(int argc, char **argv)
         return hwchild();
     if (argc > 1 && strcmp(argv[1], "attachchild") == 0)
         return attachchild();
+    if (argc > 1 && strcmp(argv[1], "synchild") == 0)
+        return synchild();
     registry();
     security();
     crypto();
@@ -1780,6 +1857,7 @@ int main(int argc, char **argv)
     debugging();
     hw_breakpoints();
     attaching();
+    named_objects();
     snprintf(b, sizeof b, "adv32 done: %d failure(s) in %d checks", failures, checks);
     say(b);
     return failures;
