@@ -951,6 +951,7 @@ pub const WIN32_MODULES: &[(&str, &str)] = &[
     ("COMCTL32", "W32CCTL"),
     ("WSOCK32", "W32SOCK"),
     ("WS2_32", "W32SOCK"),
+    ("SHELL32", "W32SHELL"),
     ("VERSION", "W32KERN"),
     // System DLLs rs2 has no DLL for yet: every import of them is one of
     // W32STUB's polite stubs (docs/WIN32.md, "Polite stubs"). The list is
@@ -958,7 +959,6 @@ pub const WIN32_MODULES: &[(&str, &str)] = &[
     ("OLEDLG", STUB_DLL),
     ("OLEPRO32", STUB_DLL),
     ("IMAGEHLP", STUB_DLL),
-    ("SHELL32", STUB_DLL),
     ("SHLWAPI", STUB_DLL),
     ("WINMM", STUB_DLL),
     ("MSACM32", STUB_DLL),

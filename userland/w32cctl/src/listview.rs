@@ -744,9 +744,18 @@ fn set_item(h: u32, p: u32, wide: bool) -> u32 {
     if i >= t.items.len() {
         return 0;
     }
+    let state = (mask & LVIF_STATE != 0 && sub == 0).then(|| (rd32(p, 12), rd32(p, 16)));
+    // Owner data: the program keeps the text, images and parameters; only
+    // states are the control's (VCL sets each item's text as it answers
+    // LVN_GETDISPINFO: storing it and repainting would never end).
+    if owner_data(h) {
+        if let Some((s, m)) = state {
+            set_item_state(h, i, s, m);
+        }
+        return 1;
+    }
     let mut it = t.items[i].clone();
     read_item(p, wide, &mut it, sub);
-    let state = (mask & LVIF_STATE != 0 && sub == 0).then(|| (rd32(p, 12), rd32(p, 16)));
     let (old_state, param) = (t.items[i].state, it.param);
     it.state = old_state;
     t.items[i] = it;
@@ -1565,6 +1574,9 @@ pub extern "stdcall" fn Rs2CctlListViewProc(h: u32, m: u32, w: u32, l: u32) -> u
             if l == 0 || w as usize >= t.items.len() {
                 return 0;
             }
+            if owner_data(h) {
+                return 1;
+            }
             let sub = rd32(l, 8) as usize;
             let mut it = t.items[w as usize].clone();
             let p = [LVIF_TEXT, w, sub as u32, 0, 0, rd32(l, 20), 0, 0, 0, 0];
@@ -1898,3 +1910,4 @@ pub extern "stdcall" fn Rs2CctlListViewProc(h: u32, m: u32, w: u32, l: u32) -> u
         _ => unsafe { DefWindowProcW(h, m, w, l) },
     }
 }
+

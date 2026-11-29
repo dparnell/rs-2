@@ -1,17 +1,21 @@
 /* ADV32: tests of rs2's ADVAPI32 (W32ADV.DLL) and of the polite stubs
  * (W32STUB.DLL) for functions and DLLs rs2 lacks, and of OLE32 and
  * OLEAUT32's basics (W32OLE.DLL), of some of COMCTL32's controls
- * (W32CCTL.DLL) and of Winsock (W32SOCK.DLL) (docs/WIN32.md). Each
+ * (W32CCTL.DLL), of Winsock (W32SOCK.DLL) and of SHELL32's namespace
+ * and calls (W32SHELL.DLL) (docs/WIN32.md). Each
  * failed check prints a line (also to the debugger output, rs2's kernel
  * log), then "adv32 done: N failure(s) in M checks"; the exit code is N.
  * Built with MinGW-w64 (build.sh).
  */
+#define COBJMACROS
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
 #include <sddl.h>
 #include <commctrl.h>
 #include <ole2.h>
+#include <shlobj.h>
+#include <shellapi.h>
 #include <oleauto.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -993,6 +997,133 @@ static void controls(void)
     DestroyWindow(parent);
 }
 
+/* A STRRET's text (SHLWAPI's StrRetToBuf, which rs2 has only a stub
+ * of). */
+static HRESULT strret(STRRET *r, LPCITEMIDLIST pidl, char *buf, int n)
+{
+    switch (r->uType) {
+    case STRRET_CSTR:
+        lstrcpynA(buf, r->cStr, n);
+        return S_OK;
+    case STRRET_OFFSET:
+        lstrcpynA(buf, (const char *)pidl + r->uOffset, n);
+        return S_OK;
+    case STRRET_WSTR:
+        WideCharToMultiByte(CP_ACP, 0, r->pOleStr, -1, buf, n, NULL, NULL);
+        CoTaskMemFree(r->pOleStr);
+        return S_OK;
+    }
+    return E_FAIL;
+}
+
+/* SHELL32 (W32SHELL.DLL): special folders, the namespace (IShellFolder,
+ * IShellFolder2, IEnumIDList), SHGetFileInfo, SHFileOperation,
+ * CommandLineToArgvW. */
+static void shell(void)
+{
+    char path[MAX_PATH], buf[MAX_PATH];
+    LPITEMIDLIST pidl = NULL, child = NULL;
+    IShellFolder *desk = NULL, *sf = NULL;
+    IShellFolder2 *sf2 = NULL;
+    IEnumIDList *en = NULL;
+    IMalloc *mal = NULL;
+    STRRET sr;
+    SHELLDETAILS sd;
+    SHFILEINFOA fi;
+    SHFILEOPSTRUCTA op;
+    ULONG got, attrs, eaten;
+    WCHAR wpath[MAX_PATH], **argv;
+    int argc, found = 0;
+    DWORD_PTR r;
+    HANDLE f;
+    char from[MAX_PATH + 2], to[MAX_PATH + 2];
+
+    check("SHGetMalloc", SHGetMalloc(&mal) == S_OK && mal != NULL);
+    GetWindowsDirectoryA(buf, sizeof buf);
+    check("SHGetSpecialFolderPath(CSIDL_WINDOWS)", SHGetSpecialFolderPathA(NULL, path, CSIDL_WINDOWS, FALSE) && lstrcmpiA(path, buf) == 0);
+    check("SHGetFolderPath(CSIDL_SYSTEM)", SHGetFolderPathA(NULL, CSIDL_SYSTEM, NULL, 0, path) == S_OK && (GetFileAttributesA(path) & FILE_ATTRIBUTE_DIRECTORY));
+    /* The user's folders are under USERPROFILE ("My Documents" needs a
+     * file system with long names: not this VM's FAT boot disk). */
+    if (SHGetSpecialFolderPathA(NULL, path, CSIDL_PERSONAL, TRUE))
+        check("SHGetSpecialFolderPath(CSIDL_PERSONAL)", strstr(path, "My Documents") != NULL && (GetFileAttributesA(path) & FILE_ATTRIBUTE_DIRECTORY));
+    check("SHGetSpecialFolderLocation(CSIDL_DESKTOP): the empty list", SHGetSpecialFolderLocation(NULL, CSIDL_DESKTOP, &pidl) == S_OK && pidl && pidl->mkid.cb == 0);
+    CoTaskMemFree(pidl);
+    check("SHGetSpecialFolderLocation(CSIDL_DRIVES)", SHGetSpecialFolderLocation(NULL, CSIDL_DRIVES, &pidl) == S_OK && pidl && pidl->mkid.cb != 0);
+    check("SHGetPathFromIDList(My Computer) fails", !SHGetPathFromIDListA(pidl, buf));
+    CoTaskMemFree(pidl);
+
+    check("SHGetDesktopFolder", SHGetDesktopFolder(&desk) == S_OK && desk != NULL);
+    MultiByteToWideChar(CP_ACP, 0, "C:\\RS2", -1, wpath, MAX_PATH);
+    attrs = SFGAO_FOLDER | SFGAO_FILESYSTEM;
+    check("ParseDisplayName(C:\\RS2)", IShellFolder_ParseDisplayName(desk, NULL, NULL, wpath, &eaten, &pidl, &attrs) == S_OK && pidl
+          && (attrs & SFGAO_FOLDER) && (attrs & SFGAO_FILESYSTEM));
+    check("SHGetPathFromIDList", SHGetPathFromIDListA(pidl, buf) && lstrcmpiA(buf, "C:\\RS2") == 0);
+    memset(&sr, 0, sizeof sr);
+    check("GetDisplayNameOf(SHGDN_FORPARSING)", IShellFolder_GetDisplayNameOf(desk, pidl, SHGDN_FORPARSING, &sr) == S_OK && strret(&sr, pidl, buf, sizeof buf) == S_OK
+          && lstrcmpiA(buf, "C:\\RS2") == 0);
+    check("BindToObject(IShellFolder)", IShellFolder_BindToObject(desk, pidl, NULL, &IID_IShellFolder, (void **)&sf) == S_OK && sf != NULL);
+    check("EnumObjects", sf && IShellFolder_EnumObjects(sf, NULL, SHCONTF_FOLDERS | SHCONTF_NONFOLDERS, &en) == S_OK && en != NULL);
+    while (en && IEnumIDList_Next(en, 1, &child, &got) == S_OK && got == 1) {
+        memset(&sr, 0, sizeof sr);
+        IShellFolder_GetDisplayNameOf(sf, child, SHGDN_INFOLDER, &sr);
+        strret(&sr, child, buf, sizeof buf);
+        if (lstrcmpiA(buf, "ADV32.EXE") == 0) {
+            attrs = 0xffffffff;
+            found = IShellFolder_GetAttributesOf(sf, 1, (LPCITEMIDLIST *)&child, &attrs) == S_OK && !(attrs & SFGAO_FOLDER) && (attrs & SFGAO_FILESYSTEM);
+            if (IShellFolder_QueryInterface(sf, &IID_IShellFolder2, (void **)&sf2) == S_OK) {
+                memset(&sd, 0, sizeof sd);
+                found = found && IShellFolder2_GetDetailsOf(sf2, child, 2, &sd) == S_OK && strret(&sd.str, child, buf, sizeof buf) == S_OK
+                        && strcmp(buf, "Application") == 0;
+                memset(&sd, 0, sizeof sd);
+                found = found && IShellFolder2_GetDetailsOf(sf2, NULL, 1, &sd) == S_OK && strret(&sd.str, NULL, buf, sizeof buf) == S_OK
+                        && strcmp(buf, "Size") == 0 && sd.fmt == LVCFMT_RIGHT;
+                IShellFolder2_Release(sf2);
+            }
+        }
+        CoTaskMemFree(child);
+    }
+    check("the folder's items: ADV32.EXE, its attributes and details", found);
+    if (en)
+        IEnumIDList_Release(en);
+    if (sf)
+        IShellFolder_Release(sf);
+
+    memset(&fi, 0, sizeof fi);
+    r = SHGetFileInfoA((LPCSTR)pidl, 0, &fi, sizeof fi, SHGFI_PIDL | SHGFI_SYSICONINDEX | SHGFI_SMALLICON | SHGFI_DISPLAYNAME | SHGFI_TYPENAME);
+    check("SHGetFileInfo(PIDL): the system image list, the name, the type", r != 0 && ImageList_GetImageCount((HIMAGELIST)r) > 5
+          && strcmp(fi.szDisplayName, "RS2") == 0 && strcmp(fi.szTypeName, "File Folder") == 0);
+    memset(&fi, 0, sizeof fi);
+    check("SHGetFileInfo(USEFILEATTRIBUTES)", SHGetFileInfoA("x.txt", FILE_ATTRIBUTE_NORMAL, &fi, sizeof fi, SHGFI_USEFILEATTRIBUTES | SHGFI_TYPENAME) && strcmp(fi.szTypeName, "Text Document") == 0);
+    CoTaskMemFree(pidl);
+    IShellFolder_Release(desk);
+
+    /* SHFileOperation: copy, then delete. */
+    GetTempPathA(sizeof path, path);
+    f = CreateFileA("C:\\shtest1.txt", GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+    CloseHandle(f);
+    memset(from, 0, sizeof from);
+    memset(to, 0, sizeof to);
+    strcpy(from, "C:\\shtest1.txt");
+    strcpy(to, "C:\\shtest2.txt");
+    memset(&op, 0, sizeof op);
+    op.wFunc = FO_COPY;
+    op.pFrom = from;
+    op.pTo = to;
+    op.fFlags = FOF_SILENT | FOF_NOCONFIRMATION;
+    check("SHFileOperation(FO_COPY)", SHFileOperationA(&op) == 0 && GetFileAttributesA("C:\\shtest2.txt") != INVALID_FILE_ATTRIBUTES);
+    strcpy(from, "C:\\shtest?.txt");
+    from[strlen(from) + 1] = 0;
+    op.wFunc = FO_DELETE;
+    op.pTo = NULL;
+    check("SHFileOperation(FO_DELETE), a wildcard", SHFileOperationA(&op) == 0 && GetFileAttributesA("C:\\shtest1.txt") == INVALID_FILE_ATTRIBUTES
+          && GetFileAttributesA("C:\\shtest2.txt") == INVALID_FILE_ATTRIBUTES);
+
+    argv = CommandLineToArgvW(L"prog.exe one \"two three\" fo\\\"ur", &argc);
+    check("CommandLineToArgvW", argv && argc == 4 && lstrcmpW(argv[1], L"one") == 0 && lstrcmpW(argv[2], L"two three") == 0 && lstrcmpW(argv[3], L"fo\"ur") == 0);
+    LocalFree(argv);
+    check("ShellExecute of a document: SE_ERR_NOASSOC", (INT_PTR)ShellExecuteA(NULL, "open", "C:\\CONFIG.SYS", NULL, NULL, SW_SHOW) == SE_ERR_NOASSOC);
+}
+
 int main(void)
 {
     char b[80];
@@ -1002,6 +1133,7 @@ int main(void)
     ole();
     stubs();
     controls();
+    shell();
     snprintf(b, sizeof b, "adv32 done: %d failure(s) in %d checks", failures, checks);
     say(b);
     return failures;

@@ -1,0 +1,17 @@
+; SHELL32's ordinals for the ITEMIDLIST calls (programs import some of
+; them by number); the rest are numbered from 501.
+ILFindLastID @16
+ILRemoveLastID @17
+ILClone @18
+ILCloneFirst @19
+ILIsEqual @21
+ILIsParent @23
+ILFindChild @24
+ILCombine @25
+ILGetSize @152
+ILGetNext @153
+ILAppendID @154
+ILFree @155
+ILCreateFromPathA @189
+ILCreateFromPathW @190
+SHGetMalloc @500

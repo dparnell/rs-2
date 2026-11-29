@@ -1,0 +1,500 @@
+//! ShellExecute(Ex) (programs: there are no file associations here, so a
+//! document or a URL is SE_ERR_NOASSOC), SHFileOperation (copy, move,
+//! delete and rename, folders too, wildcards; no confirmations and no
+//! recycle bin), CommandLineToArgvW, and the calls that have nothing to
+//! do here: drag and drop from other programs (none comes), the
+//! notification area, change notifications.
+
+use alloc::vec::Vec;
+
+use crate::pidl::*;
+use crate::*;
+
+const SE_ERR_FNF: u32 = 2;
+const SE_ERR_NOASSOC: u32 = 31;
+const SEE_MASK_IDLIST: u32 = 0x4;
+const SEE_MASK_NOCLOSEPROCESS: u32 = 0x40;
+
+unsafe extern "stdcall" {
+    #[link_name = "W32KERN.LocalAlloc"]
+    fn LocalAlloc(flags: u32, n: u32) -> *mut u8;
+}
+
+fn is_program(path: &[u8]) -> bool {
+    let l: Vec<u8> = path.iter().map(|c| c.to_ascii_lowercase()).collect();
+    l.ends_with(b".exe") || l.ends_with(b".com") || l.ends_with(b".bat") || l.ends_with(b".cmd")
+}
+
+/// Run a program: its process (and thread) handles, or an SE_ERR_*.
+fn run(file: &[u8], params: &[u8], dir: &[u8], show: u32) -> Result<(u32, u32), u32> {
+    let mut file = file.to_vec();
+    if !exists(&file) && !is_program(&file) {
+        let mut e = file.clone();
+        e.extend_from_slice(b".exe");
+        if exists(&e) {
+            file = e;
+        }
+    }
+    if !exists(&file) && file.iter().any(|&c| c == b'\\' || c == b':') {
+        return Err(SE_ERR_FNF);
+    }
+    if !is_program(&file) {
+        return Err(SE_ERR_NOASSOC);
+    }
+    let mut cmd = Vec::new();
+    cmd.push(b'"');
+    cmd.extend_from_slice(&file);
+    cmd.push(b'"');
+    if !params.is_empty() {
+        cmd.push(b' ');
+        cmd.extend_from_slice(params);
+    }
+    cmd.push(0);
+    // STARTUPINFOA: cb, ..., dwFlags (STARTF_USESHOWWINDOW), wShowWindow.
+    let mut si = [0u8; 68];
+    si[0..4].copy_from_slice(&68u32.to_le_bytes());
+    si[44..48].copy_from_slice(&1u32.to_le_bytes());
+    si[48..50].copy_from_slice(&(show as u16).to_le_bytes());
+    let mut pi = [0u32; 4];
+    let d = z(dir);
+    let ok = unsafe { CreateProcessA(core::ptr::null(), cmd.as_mut_ptr(), 0, 0, 0, 0, 0, if dir.is_empty() { core::ptr::null() } else { d.as_ptr() }, si.as_ptr(), pi.as_mut_ptr()) };
+    if ok == 0 {
+        let e = unsafe { GetLastError() };
+        return Err(if e < 32 && e != 0 { e } else { SE_ERR_FNF });
+    }
+    Ok((pi[0], pi[1]))
+}
+
+fn execute(file: &[u8], params: &[u8], dir: &[u8], show: u32) -> Result<u32, u32> {
+    let (p, t) = run(file, params, dir, show)?;
+    unsafe { CloseHandle(t) };
+    Ok(p)
+}
+
+/// ShellExecuteA(hwnd, verb, file, parameters, directory, show): above
+/// 32 when it ran.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn ShellExecuteA(_h: u32, _verb: *const u8, file: *const u8, params: *const u8, dir: *const u8, show: u32) -> u32 {
+    match execute(unsafe { cstr(file) }, unsafe { cstr(params) }, unsafe { cstr(dir) }, show) {
+        Ok(p) => {
+            unsafe { CloseHandle(p) };
+            42
+        }
+        Err(e) => e,
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn ShellExecuteW(_h: u32, _verb: *const u16, file: *const u16, params: *const u16, dir: *const u16, show: u32) -> u32 {
+    match execute(&narrow(&wstr(file)), &narrow(&wstr(params)), &narrow(&wstr(dir)), show) {
+        Ok(p) => {
+            unsafe { CloseHandle(p) };
+            42
+        }
+        Err(e) => e,
+    }
+}
+
+/// SHELLEXECUTEINFO: cbSize, fMask, hwnd, lpVerb, lpFile,
+/// lpParameters, lpDirectory, nShow, hInstApp (out), lpIDList, ...,
+/// hProcess (out, at 56).
+unsafe fn execute_ex(p: u32, wide: bool) -> i32 {
+    if p == 0 {
+        unsafe { SetLastError(87) };
+        return 0;
+    }
+    let s = |off: u32| -> Vec<u8> {
+        let q = rd32(p, off);
+        if wide { narrow(&wstr(q as *const u16)) } else { unsafe { cstr(q as *const u8) }.to_vec() }
+    };
+    let mask = rd32(p, 4);
+    let mut file = s(16);
+    if file.is_empty() && mask & SEE_MASK_IDLIST != 0 {
+        file = items_path(&unsafe { decode(rd32(p, 36) as *const u8) }).unwrap_or_default();
+    }
+    match execute(&file, &s(20), &s(24), rd32(p, 28)) {
+        Ok(h) => {
+            wr32(p, 32, 42);
+            if mask & SEE_MASK_NOCLOSEPROCESS != 0 {
+                wr32(p, 56, h);
+            } else {
+                unsafe { CloseHandle(h) };
+                wr32(p, 56, 0);
+            }
+            1
+        }
+        Err(e) => {
+            wr32(p, 32, e);
+            unsafe { SetLastError(if e == SE_ERR_NOASSOC { 1155 } else { e }) }; // ERROR_NO_ASSOCIATION
+            0
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn ShellExecuteExA(p: u32) -> i32 {
+    unsafe { execute_ex(p, false) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn ShellExecuteExW(p: u32) -> i32 {
+    unsafe { execute_ex(p, true) }
+}
+
+/// FindExecutable: a program is its own; nothing else has one.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn FindExecutableA(file: *const u8, _dir: *const u8, out: *mut u8) -> u32 {
+    let f = unsafe { cstr(file) };
+    if is_program(f) && exists(f) {
+        put_a(f, out, 260);
+        return 42;
+    }
+    put_a(b"", out, 1);
+    if exists(f) { SE_ERR_NOASSOC } else { SE_ERR_FNF }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn FindExecutableW(file: *const u16, _dir: *const u16, out: *mut u16) -> u32 {
+    let f = narrow(&wstr(file));
+    if is_program(&f) && exists(&f) {
+        put_w(&f, out, 260);
+        return 42;
+    }
+    put_w(b"", out, 1);
+    if exists(&f) { SE_ERR_NOASSOC } else { SE_ERR_FNF }
+}
+
+// ---- SHFileOperation ----
+
+/// A double-NUL-terminated list of paths.
+fn path_list(p: u32, wide: bool) -> Vec<Vec<u8>> {
+    let mut v = Vec::new();
+    if p == 0 {
+        return v;
+    }
+    let mut at = p;
+    loop {
+        let s = if wide { narrow(&wstr(at as *const u16)) } else { unsafe { cstr(at as *const u8) }.to_vec() };
+        if s.is_empty() {
+            return v;
+        }
+        at += (s.len() as u32 + 1) * if wide { 2 } else { 1 };
+        v.push(s);
+        if v.len() > 4096 {
+            return v;
+        }
+    }
+}
+
+/// Wildcards expanded (the directory's matches).
+fn expand(p: &[u8]) -> Vec<Vec<u8>> {
+    if !p.iter().any(|&c| c == b'*' || c == b'?') {
+        return alloc::vec![p.to_vec()];
+    }
+    let dir = match p.iter().rposition(|&c| c == b'\\') {
+        Some(i) => p[..i].to_vec(),
+        None => Vec::new(),
+    };
+    let mut v = Vec::new();
+    let mut d = [0u8; 320];
+    let h = unsafe { FindFirstFileA(z(p).as_ptr(), d.as_mut_ptr()) };
+    if h == u32::MAX {
+        return v;
+    }
+    loop {
+        let n = find_name(&d);
+        if n != b"." && n != b".." {
+            v.push(if dir.is_empty() { n } else { join(&dir, &n) });
+        }
+        if unsafe { FindNextFileA(h, d.as_mut_ptr()) } == 0 {
+            break;
+        }
+    }
+    unsafe { FindClose(h) };
+    v
+}
+
+fn is_dir(p: &[u8]) -> bool {
+    let a = unsafe { GetFileAttributesA(z(p).as_ptr()) };
+    a != u32::MAX && a & FILE_ATTRIBUTE_DIRECTORY != 0
+}
+
+fn base(p: &[u8]) -> &[u8] {
+    p.rsplit(|&c| c == b'\\').next().unwrap_or(p)
+}
+
+fn copy_tree(from: &[u8], to: &[u8]) -> bool {
+    if !is_dir(from) {
+        return unsafe { CopyFileA(z(from).as_ptr(), z(to).as_ptr(), 0) } != 0;
+    }
+    unsafe { CreateDirectoryA(z(to).as_ptr(), 0) };
+    let mut ok = true;
+    for f in expand(&join(from, b"*")) {
+        ok &= copy_tree(&f, &join(to, base(&f)));
+    }
+    ok
+}
+
+fn delete_tree(p: &[u8]) -> bool {
+    if !is_dir(p) {
+        return unsafe { DeleteFileA(z(p).as_ptr()) } != 0;
+    }
+    let mut ok = true;
+    for f in expand(&join(p, b"*")) {
+        ok &= delete_tree(&f);
+    }
+    ok && unsafe { RemoveDirectoryA(z(p).as_ptr()) } != 0
+}
+
+/// SHFILEOPSTRUCT (packed): hwnd, wFunc, pFrom, pTo, fFlags (WORD),
+/// fAnyOperationsAborted (at 18).
+unsafe fn file_op(p: u32, wide: bool) -> i32 {
+    if p == 0 {
+        return 87;
+    }
+    let func = rd32(p, 4);
+    let from: Vec<Vec<u8>> = path_list(rd32(p, 8), wide).iter().flat_map(|f| expand(f)).collect();
+    let to = path_list(rd32(p, 12), wide);
+    let multi = unsafe { ((p + 16) as *const u16).read_unaligned() } & 0x1 != 0; // FOF_MULTIDESTFILES
+    wr32(p, 18, 0);
+    if from.is_empty() {
+        return 2;
+    }
+    let mut ok = true;
+    for (i, f) in from.iter().enumerate() {
+        let dest = |i: usize| -> Vec<u8> {
+            let t = if multi { to.get(i).cloned().unwrap_or_default() } else { to.first().cloned().unwrap_or_default() };
+            // Into a folder: the same name there.
+            if is_dir(&t) && !multi { join(&t, base(f)) } else { t }
+        };
+        ok &= match func {
+            1 => {
+                let d = dest(i);
+                (unsafe { MoveFileA(z(f).as_ptr(), z(&d).as_ptr()) }) != 0 || (copy_tree(f, &d) && delete_tree(f))
+            }
+            2 => {
+                // Several files to a folder not there yet: it is made.
+                if from.len() > 1 && !multi && !to.is_empty() && !exists(&to[0]) {
+                    make_dirs(&to[0]);
+                }
+                copy_tree(f, &dest(i))
+            }
+            3 => delete_tree(f),
+            4 => {
+                let d = to.get(i).cloned().unwrap_or_default();
+                (unsafe { MoveFileA(z(f).as_ptr(), z(&d).as_ptr()) }) != 0
+            }
+            _ => return 87,
+        };
+    }
+    if ok { 0 } else { 0x7c } // DE_INVALIDFILES
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn SHFileOperationA(p: u32) -> i32 {
+    unsafe { file_op(p, false) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn SHFileOperationW(p: u32) -> i32 {
+    unsafe { file_op(p, true) }
+}
+
+// ---- CommandLineToArgvW ----
+
+/// CommandLineToArgvW(cmdline, argc): Windows' rules (2n backslashes and
+/// a quote: n backslashes and a quote's meaning; 2n+1: n and a quote);
+/// one LocalAlloc block the caller LocalFrees.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn CommandLineToArgvW(cmd: *const u16, argc: *mut i32) -> u32 {
+    let s = wstr(cmd);
+    let mut args: Vec<Vec<u16>> = Vec::new();
+    let mut i = 0;
+    let q = b'"' as u16;
+    let bs = b'\\' as u16;
+    let sp = |c: u16| c == b' ' as u16 || c == b'\t' as u16;
+    // The program name: up to the next quote, or a space.
+    if !s.is_empty() {
+        let mut a = Vec::new();
+        if s[0] == q {
+            i = 1;
+            while i < s.len() && s[i] != q {
+                a.push(s[i]);
+                i += 1;
+            }
+            i += 1;
+        } else {
+            while i < s.len() && !sp(s[i]) {
+                a.push(s[i]);
+                i += 1;
+            }
+        }
+        args.push(a);
+    }
+    loop {
+        while i < s.len() && sp(s[i]) {
+            i += 1;
+        }
+        if i >= s.len() {
+            break;
+        }
+        let mut a = Vec::new();
+        let mut quoted = false;
+        while i < s.len() && (quoted || !sp(s[i])) {
+            if s[i] == bs {
+                let mut n = 0;
+                while i < s.len() && s[i] == bs {
+                    n += 1;
+                    i += 1;
+                }
+                if i < s.len() && s[i] == q {
+                    a.extend(core::iter::repeat_n(bs, n / 2));
+                    if n % 2 == 1 {
+                        a.push(q);
+                        i += 1;
+                    }
+                } else {
+                    a.extend(core::iter::repeat_n(bs, n));
+                }
+                continue;
+            }
+            if s[i] == q {
+                if quoted && i + 1 < s.len() && s[i + 1] == q {
+                    a.push(q);
+                    i += 2;
+                    continue;
+                }
+                quoted = !quoted;
+                i += 1;
+                continue;
+            }
+            a.push(s[i]);
+            i += 1;
+        }
+        args.push(a);
+    }
+    if args.is_empty() {
+        args.push(Vec::new());
+    }
+    let ptrs = 4 * (args.len() + 1);
+    let size = ptrs + args.iter().map(|a| 2 * (a.len() + 1)).sum::<usize>();
+    let block = unsafe { LocalAlloc(0x40, size as u32) }; // LPTR
+    if block.is_null() {
+        return 0;
+    }
+    let base = block as u32;
+    let mut at = base + ptrs as u32;
+    for (k, a) in args.iter().enumerate() {
+        wr32(base, 4 * k as u32, at);
+        for (j, c) in a.iter().enumerate() {
+            unsafe { ((at + 2 * j as u32) as *mut u16).write_unaligned(*c) };
+        }
+        unsafe { ((at + 2 * a.len() as u32) as *mut u16).write_unaligned(0) };
+        at += 2 * (a.len() as u32 + 1);
+    }
+    wr32(base, 4 * args.len() as u32, 0);
+    if !argc.is_null() {
+        unsafe { *argc = args.len() as i32 };
+    }
+    base
+}
+
+// ---- Nothing to do here ----
+
+/// Files dropped from other programs: none come here.
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn DragAcceptFiles(_h: u32, _accept: i32) {}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn DragQueryFileA(_drop: u32, _i: u32, buf: *mut u8, n: u32) -> u32 {
+    put_a(b"", buf, n as usize);
+    0
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn DragQueryFileW(_drop: u32, _i: u32, buf: *mut u16, n: u32) -> u32 {
+    put_w(b"", buf, n as usize);
+    0
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn DragQueryPoint(_drop: u32, p: *mut i32) -> i32 {
+    if !p.is_null() {
+        unsafe {
+            *p = 0;
+            *p.add(1) = 0;
+        }
+    }
+    0
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn DragFinish(_drop: u32) {}
+
+/// The notification area: there is none; the icon is accepted.
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn Shell_NotifyIconA(_msg: u32, _data: u32) -> i32 {
+    1
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn Shell_NotifyIconW(_msg: u32, _data: u32) -> i32 {
+    1
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn SHChangeNotify(_event: u32, _flags: u32, _a: u32, _b: u32) {}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn SHAddToRecentDocs(_flags: u32, _p: u32) {}
+
+/// ExtractIcon: no icon (the count is 0).
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn ExtractIconA(_hinst: u32, _file: *const u8, _i: u32) -> u32 {
+    0
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn ExtractIconW(_hinst: u32, _file: *const u16, _i: u32) -> u32 {
+    0
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn ExtractIconExA(_file: *const u8, _i: i32, large: *mut u32, small: *mut u32, _n: u32) -> u32 {
+    unsafe {
+        if !large.is_null() {
+            *large = 0;
+        }
+        if !small.is_null() {
+            *small = 0;
+        }
+    }
+    0
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn ExtractIconExW(file: *const u16, i: i32, large: *mut u32, small: *mut u32, n: u32) -> u32 {
+    ExtractIconExA(file as *const u8, i, large, small, n)
+}
+
+/// ShellAbout: a message box naming the program.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn ShellAboutA(h: u32, app: *const u8, other: *const u8, _icon: u32) -> i32 {
+    let a = unsafe { cstr(app) };
+    let title = a.split(|&c| c == b'#').next().unwrap_or(a);
+    let mut text = b"rs2 (OS/2 in Rust), running Windows programs.".to_vec();
+    let o = unsafe { cstr(other) };
+    if !o.is_empty() {
+        text.extend_from_slice(b"\n\n");
+        text.extend_from_slice(o);
+    }
+    unsafe { MessageBoxA(h, z(&text).as_ptr(), z(title).as_ptr(), 0x40) };
+    1
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn ShellAboutW(h: u32, app: *const u16, other: *const u16, icon: u32) -> i32 {
+    let a = z(&narrow(&wstr(app)));
+    let o = z(&narrow(&wstr(other)));
+    unsafe { ShellAboutA(h, a.as_ptr(), o.as_ptr(), icon) }
+}

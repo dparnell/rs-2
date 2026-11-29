@@ -560,9 +560,10 @@ import.
 | VERSION (in W32KERN, version.rs) | done: GetFileVersionInfo(Size) A/W and VerQueryValue A/W. A PE file's RT_VERSION resource, read from the file; the Windows DLLs rs2 stands in for get one made up (5.1.2600, COMCTL32 5.81). VerQueryValueA puts ANSI copies of strings after the resource, as Windows' does |
 | COMCTL32 (W32CCTL) | most controls, see "COMCTL32" below |
 | WSOCK32, WS2_32 (W32SOCK) | done, see "Winsock" below |
+| SHELL32 (W32SHELL) | the namespace, file information, ShellExecute and the rest, see "SHELL32" below |
 
 `ADV32.EXE` (`adv32.c`, MinGW) checks them: `adv32 done: 0 failure(s) in
-249 checks`.
+268 checks`.
 
 ### Winsock
 
@@ -602,6 +603,43 @@ of it goes straight through; what differs:
   WSOCK32's and WS2_32's numbers for them (exports.extra). What it lacks
   is W32STUB's stubs, for GetProcAddress too (Indy loads every function
   it knows of).
+
+### SHELL32
+
+W32SHELL.DLL is SHELL32:
+
+- Item ID lists are rs2's own: a SHITEMID is {cb, kind, payload}, the
+  kinds My Computer, a drive (its letter) and a file or folder (its
+  attributes, size, last write time and name, so that listing and
+  sorting need no more calls). The desktop is the empty list; its items
+  are My Computer and what is in the desktop directory; a path's list is
+  My Computer, the drive, then each name. The IL* calls keep SHELL32's
+  ordinals.
+- The special folders (CSIDL_*): the user's under USERPROFILE ("My
+  Documents", "Application Data", "Start Menu"...), made when asked for
+  (they always exist on Windows; a FAT disk cannot hold their names), the
+  common ones in "All Users" beside it, Windows' and the system
+  directory; the network, printers, Control Panel and the recycle bin
+  are not there (E_FAIL).
+- One object type is IShellFolder and IShellFolder2 for the desktop, My
+  Computer and file system folders, its methods exported (for W32's
+  stack-aligning thunks) and its vtable those thunks; IEnumIDList lists
+  their items. Names come back as STRRET_CSTR; GetDetailsOf gives Name,
+  Size, Type and Date Modified (My Computer: Name, Type, Total Size, Free
+  Space), as Explorer shows them. There are no context menus, drop
+  targets or views (GetUIObjectOf and CreateViewObject say
+  E_NOINTERFACE). Delphi's ShellCtrls asks for IShellFolder2 by casting
+  IShellFolder (on Windows 5 and later), so one vtable is both.
+- SHGetFileInfo: names, types, attributes, and the system image lists
+  (16 and 32 pels, COMCTL32 image lists of rs2's own icons: a document,
+  folders, disks, a CD, the computer, the desktop, a program).
+- ShellExecute(Ex) runs programs; there are no file associations, so a
+  document or a URL is SE_ERR_NOASSOC. SHFileOperation copies, moves,
+  deletes and renames, folders and wildcards too, without confirmations
+  or a recycle bin. CommandLineToArgvW follows Windows' rules. Drag and
+  drop from other programs (none comes), the notification area and
+  change notifications accept what they are given. SHBrowseForFolder is
+  still a stub.
 
 ### COMCTL32
 
@@ -713,8 +751,10 @@ by itself; W32USER sends WM_MOUSEACTIVATE first and activates it only
 for MA_ACTIVATE(ANDEAT). Delphi's action bar popups answer
 MA_NOACTIVATE; activated, they would hand the activation back to the
 main window, which then came up over them. The design-time packages that use sockets
-(dclnet70, dclsoap70, dclindy70...) load (Winsock); the shell controls'
-(dclshlctrls70) does not: SHGetDesktopFolder is a stub.
+(dclnet70, dclsoap70, dclindy70...) load (Winsock) and so does the shell
+controls' (dclshlctrls70, SHELL32): the IDE starts without an error.
+`work/d7/TEST/shtest.dpr` shows ShellCtrls' tree and list views browsing
+the drives.
 What it needed besides COMCTL32: VERSION (it wants COMCTL32 4.71), DLL
 entry points for LoadLibrary (packages kept the program's HInstance
 without them), built-in controls drawing into the DC WM_PAINT brings in

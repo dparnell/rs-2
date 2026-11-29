@@ -1,0 +1,594 @@
+//! Item ID lists. Each SHITEMID is {cb, kind, payload}:
+//!
+//! - My Computer: kind 1;
+//! - a drive: kind 2, its letter;
+//! - a file or folder: kind 3, flags (1: a folder), its attributes, size
+//!   and last write time (FILETIME), its name and a NUL;
+//!
+//! and a list ends with a cb of 0. The desktop is the empty list; its
+//! items are My Computer and what is in the desktop directory. A path's
+//! list is My Computer, the drive, then each name.
+
+use alloc::vec::Vec;
+
+use crate::*;
+
+pub const KIND_COMPUTER: u8 = 1;
+pub const KIND_DRIVE: u8 = 2;
+pub const KIND_FS: u8 = 3;
+
+pub const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
+
+#[derive(Clone, Debug)]
+pub enum Item {
+    Computer,
+    Drive(u8),
+    Fs { dir: bool, attrs: u32, size: u64, time: u64, name: Vec<u8> },
+}
+
+impl Item {
+    pub fn encode(&self, out: &mut Vec<u8>) {
+        let mut b = Vec::new();
+        match self {
+            Item::Computer => b.push(KIND_COMPUTER),
+            Item::Drive(d) => {
+                b.push(KIND_DRIVE);
+                b.push(*d);
+            }
+            Item::Fs { dir, attrs, size, time, name } => {
+                b.push(KIND_FS);
+                b.push(*dir as u8);
+                b.extend_from_slice(&attrs.to_le_bytes());
+                b.extend_from_slice(&size.to_le_bytes());
+                b.extend_from_slice(&time.to_le_bytes());
+                b.extend_from_slice(name);
+                b.push(0);
+            }
+        }
+        out.extend_from_slice(&((b.len() + 2) as u16).to_le_bytes());
+        out.extend_from_slice(&b);
+    }
+
+    fn decode(b: &[u8]) -> Option<Item> {
+        match *b.first()? {
+            KIND_COMPUTER => Some(Item::Computer),
+            KIND_DRIVE => Some(Item::Drive(*b.get(1)?)),
+            KIND_FS if b.len() >= 22 => {
+                let name = &b[22..];
+                let n = name.iter().position(|&c| c == 0).unwrap_or(name.len());
+                Some(Item::Fs {
+                    dir: b[1] & 1 != 0,
+                    attrs: u32::from_le_bytes(b[2..6].try_into().ok()?),
+                    size: u64::from_le_bytes(b[6..14].try_into().ok()?),
+                    time: u64::from_le_bytes(b[14..22].try_into().ok()?),
+                    name: name[..n].to_vec(),
+                })
+            }
+            _ => None,
+        }
+    }
+
+    pub fn is_folder(&self) -> bool {
+        match self {
+            Item::Fs { dir, .. } => *dir,
+            _ => true,
+        }
+    }
+
+    /// The name compared and sorted by (upper case).
+    pub fn key(&self) -> Vec<u8> {
+        match self {
+            Item::Computer => b"\x01".to_vec(),
+            Item::Drive(d) => alloc::vec![2, d.to_ascii_uppercase()],
+            Item::Fs { name, .. } => name.iter().map(|c| c.to_ascii_uppercase()).collect(),
+        }
+    }
+}
+
+/// The raw SHITEMIDs of a list (each with its cb).
+pub unsafe fn raw_items<'a>(p: *const u8) -> Vec<&'a [u8]> {
+    let mut v = Vec::new();
+    if p.is_null() {
+        return v;
+    }
+    let mut at = p;
+    for _ in 0..256 {
+        let cb = unsafe { (at as *const u16).read_unaligned() } as usize;
+        if cb < 2 {
+            break;
+        }
+        v.push(unsafe { core::slice::from_raw_parts(at, cb) });
+        at = unsafe { at.add(cb) };
+    }
+    v
+}
+
+pub unsafe fn decode(p: *const u8) -> Vec<Item> {
+    unsafe { raw_items(p) }.iter().filter_map(|r| Item::decode(&r[2..])).collect()
+}
+
+pub fn encode(items: &[Item]) -> Vec<u8> {
+    let mut v = Vec::new();
+    for it in items {
+        it.encode(&mut v);
+    }
+    v.extend_from_slice(&[0, 0]);
+    v
+}
+
+/// A list's size with its terminator.
+pub unsafe fn size(p: *const u8) -> usize {
+    unsafe { raw_items(p) }.iter().map(|r| r.len()).sum::<usize>() + 2
+}
+
+pub unsafe fn bytes<'a>(p: *const u8) -> &'a [u8] {
+    if p.is_null() {
+        return &[0, 0];
+    }
+    unsafe { core::slice::from_raw_parts(p, size(p)) }
+}
+
+/// A list in the task allocator's memory.
+pub fn alloc_list(items: &[Item]) -> *mut u8 {
+    task_alloc(&encode(items))
+}
+
+// ---- Paths ----
+
+fn env(name: &[u8]) -> Option<Vec<u8>> {
+    let mut b = [0u8; 300];
+    let n = unsafe { GetEnvironmentVariableA(z(name).as_ptr(), b.as_mut_ptr(), 300) } as usize;
+    (n > 0 && n < 300).then(|| b[..n].to_vec())
+}
+
+pub fn join(a: &[u8], b: &[u8]) -> Vec<u8> {
+    let mut v = a.to_vec();
+    if !v.ends_with(b"\\") {
+        v.push(b'\\');
+    }
+    v.extend_from_slice(b);
+    v
+}
+
+/// The user's profile (USERPROFILE), where the user's folders are.
+pub fn profile() -> Vec<u8> {
+    env(b"USERPROFILE").unwrap_or_else(|| b"C:\\WIN32".to_vec())
+}
+
+fn windows_dir() -> Vec<u8> {
+    let mut b = [0u8; 260];
+    let n = unsafe { GetWindowsDirectoryA(b.as_mut_ptr(), 260) } as usize;
+    if n > 0 && n < 260 { b[..n].to_vec() } else { b"C:\\WIN32".to_vec() }
+}
+
+fn system_dir() -> Vec<u8> {
+    let mut b = [0u8; 260];
+    let n = unsafe { GetSystemDirectoryA(b.as_mut_ptr(), 260) } as usize;
+    if n > 0 && n < 260 { b[..n].to_vec() } else { join(&windows_dir(), b"SYSTEM32") }
+}
+
+unsafe extern "stdcall" {
+    #[link_name = "W32KERN.GetWindowsDirectoryA"]
+    fn GetWindowsDirectoryA(buf: *mut u8, n: u32) -> u32;
+    #[link_name = "W32KERN.GetSystemDirectoryA"]
+    fn GetSystemDirectoryA(buf: *mut u8, n: u32) -> u32;
+}
+
+/// The "All Users" profile: beside the user's.
+fn all_users() -> Vec<u8> {
+    let p = profile();
+    let parent = match p.iter().rposition(|&c| c == b'\\') {
+        Some(i) if i > 2 => p[..i].to_vec(),
+        _ => p[..p.len().min(3)].to_vec(),
+    };
+    join(&parent, b"All Users")
+}
+
+/// A special folder's path (CSIDL_*), if it is in the file system.
+pub fn special_path(csidl: u32) -> Option<Vec<u8>> {
+    let p = profile();
+    let start = join(&p, b"Start Menu");
+    let common_start = join(&all_users(), b"Start Menu");
+    Some(match csidl & 0xff {
+        0x00 | 0x10 => join(&p, b"Desktop"),                          // DESKTOP, DESKTOPDIRECTORY
+        0x02 => join(&start, b"Programs"),                            // PROGRAMS
+        0x05 => join(&p, b"My Documents"),                            // PERSONAL
+        0x06 => join(&p, b"Favorites"),                               // FAVORITES
+        0x07 => join(&join(&start, b"Programs"), b"Startup"),         // STARTUP
+        0x08 => join(&p, b"Recent"),                                  // RECENT
+        0x09 => join(&p, b"SendTo"),                                  // SENDTO
+        0x0b => start,                                                // STARTMENU
+        0x0d => join(&join(&p, b"My Documents"), b"My Music"),        // MYMUSIC
+        0x0e => join(&join(&p, b"My Documents"), b"My Videos"),       // MYVIDEO
+        0x13 => join(&p, b"NetHood"),                                 // NETHOOD
+        0x14 => join(&windows_dir(), b"Fonts"),                       // FONTS
+        0x15 => join(&p, b"Templates"),                               // TEMPLATES
+        0x16 => common_start,                                         // COMMON_STARTMENU
+        0x17 => join(&common_start, b"Programs"),                     // COMMON_PROGRAMS
+        0x18 => join(&join(&common_start, b"Programs"), b"Startup"),  // COMMON_STARTUP
+        0x19 => join(&all_users(), b"Desktop"),                       // COMMON_DESKTOPDIRECTORY
+        0x1a => join(&p, b"Application Data"),                        // APPDATA
+        0x1b => join(&p, b"PrintHood"),                               // PRINTHOOD
+        0x1c => join(&join(&p, b"Local Settings"), b"Application Data"), // LOCAL_APPDATA
+        0x1f => join(&all_users(), b"Favorites"),                     // COMMON_FAVORITES
+        0x20 => join(&join(&p, b"Local Settings"), b"Temporary Internet Files"), // INTERNET_CACHE
+        0x21 => join(&p, b"Cookies"),                                 // COOKIES
+        0x22 => join(&join(&p, b"Local Settings"), b"History"),       // HISTORY
+        0x23 => join(&all_users(), b"Application Data"),              // COMMON_APPDATA
+        0x24 => windows_dir(),                                        // WINDOWS
+        0x25 | 0x29 => system_dir(),                                  // SYSTEM, SYSTEMX86
+        0x26 | 0x2a => b"C:\\Program Files".to_vec(),                 // PROGRAM_FILES(X86)
+        0x27 => join(&join(&p, b"My Documents"), b"My Pictures"),     // MYPICTURES
+        0x28 => p,                                                    // PROFILE
+        0x2b | 0x2c => b"C:\\Program Files\\Common Files".to_vec(),   // PROGRAM_FILES_COMMON(X86)
+        0x2d => join(&all_users(), b"Templates"),                     // COMMON_TEMPLATES
+        0x2e => join(&all_users(), b"Documents"),                     // COMMON_DOCUMENTS
+        0x2f => join(&all_users(), b"Start Menu\\Programs\\Administrative Tools"), // COMMON_ADMINTOOLS
+        0x30 => join(&start, b"Programs\\Administrative Tools"),      // ADMINTOOLS
+        0x35 => join(&all_users(), b"Documents\\My Music"),           // COMMON_MUSIC
+        0x36 => join(&all_users(), b"Documents\\My Pictures"),        // COMMON_PICTURES
+        0x37 => join(&all_users(), b"Documents\\My Videos"),          // COMMON_VIDEO
+        0x3b => join(&p, b"Local Settings\\Application Data\\Microsoft\\CD Burning"), // CDBURN_AREA
+        _ => return None,
+    })
+}
+
+/// Make a directory and those above it.
+pub fn make_dirs(path: &[u8]) {
+    for (i, &c) in path.iter().enumerate() {
+        if c == b'\\' && i > 2 {
+            unsafe { CreateDirectoryA(z(&path[..i]).as_ptr(), 0) };
+        }
+    }
+    unsafe { CreateDirectoryA(z(path).as_ptr(), 0) };
+}
+
+pub fn exists(path: &[u8]) -> bool {
+    (unsafe { GetFileAttributesA(z(path).as_ptr()) }) != u32::MAX
+}
+
+/// The items of a special folder (CSIDL_FLAG_CREATE 0x8000: made if it
+/// is not there; the user's own folders are always made, as they always
+/// exist on Windows).
+pub fn special_items(csidl: u32) -> Option<Vec<Item>> {
+    match csidl & 0xff {
+        0x00 => return Some(Vec::new()),
+        0x11 => return Some(alloc::vec![Item::Computer]),
+        _ => {}
+    }
+    let path = special_path(csidl)?;
+    if !exists(&path) {
+        make_dirs(&path);
+    }
+    path_items(&path)
+}
+
+/// FindFirstFile's data for one path: (attributes, size, last write).
+pub fn stat(path: &[u8]) -> Option<(u32, u64, u64)> {
+    let mut d = [0u8; 320];
+    let h = unsafe { FindFirstFileA(z(path).as_ptr(), d.as_mut_ptr()) };
+    if h == u32::MAX {
+        // A drive's root has no entry of its own.
+        let a = unsafe { GetFileAttributesA(z(path).as_ptr()) };
+        return (a != u32::MAX).then_some((a, 0, 0));
+    }
+    unsafe { FindClose(h) };
+    Some(find_data(&d))
+}
+
+pub fn find_data(d: &[u8]) -> (u32, u64, u64) {
+    let attrs = u32::from_le_bytes(d[0..4].try_into().unwrap());
+    let time = u64::from_le_bytes(d[20..28].try_into().unwrap());
+    let size = (u32::from_le_bytes(d[28..32].try_into().unwrap()) as u64) << 32 | u32::from_le_bytes(d[32..36].try_into().unwrap()) as u64;
+    (attrs, size, time)
+}
+
+pub fn find_name(d: &[u8]) -> Vec<u8> {
+    let n = &d[44..44 + 260];
+    n[..n.iter().position(|&c| c == 0).unwrap_or(260)].to_vec()
+}
+
+/// A path's items: My Computer, the drive, each name (none for a path
+/// that is not there).
+pub fn path_items(path: &[u8]) -> Option<Vec<Item>> {
+    let mut p: Vec<u8> = path.iter().map(|&c| if c == b'/' { b'\\' } else { c }).collect();
+    while p.len() > 3 && p.ends_with(b"\\") {
+        p.pop();
+    }
+    if p.len() < 2 || p[1] != b':' || !p[0].is_ascii_alphabetic() {
+        return None;
+    }
+    let mut items = alloc::vec![Item::Computer, Item::Drive(p[0].to_ascii_uppercase())];
+    let mut sofar = p[..2].to_vec();
+    sofar.push(b'\\');
+    for part in p[2..].split(|&c| c == b'\\').filter(|s| !s.is_empty() && *s != b".") {
+        sofar = join(&sofar, part);
+        let (attrs, size, time) = stat(&sofar)?;
+        // The name as the file system has it.
+        let mut d = [0u8; 320];
+        let h = unsafe { FindFirstFileA(z(&sofar).as_ptr(), d.as_mut_ptr()) };
+        let name = if h != u32::MAX {
+            unsafe { FindClose(h) };
+            find_name(&d)
+        } else {
+            part.to_vec()
+        };
+        items.push(Item::Fs { dir: attrs & FILE_ATTRIBUTE_DIRECTORY != 0, attrs, size, time, name });
+    }
+    Some(items)
+}
+
+/// The path of a list of items (None: not in the file system).
+pub fn items_path(items: &[Item]) -> Option<Vec<u8>> {
+    let mut path: Vec<u8>;
+    let rest: &[Item];
+    match items.first() {
+        // On the desktop: the desktop directory.
+        Some(Item::Fs { .. }) => {
+            path = special_path(0x10)?;
+            rest = items;
+        }
+        Some(Item::Computer) => match items.get(1) {
+            Some(Item::Drive(d)) => {
+                path = alloc::vec![*d, b':', b'\\'];
+                rest = &items[2..];
+            }
+            _ => return None,
+        },
+        _ => return None,
+    }
+    for it in rest {
+        match it {
+            Item::Fs { name, .. } => path = join(&path, name),
+            _ => return None,
+        }
+    }
+    Some(path)
+}
+
+// ---- The calls ----
+
+/// SHGetSpecialFolderLocation(hwnd, csidl, ppidl).
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn SHGetSpecialFolderLocation(_h: u32, csidl: u32, out: *mut *mut u8) -> u32 {
+    if out.is_null() {
+        return E_INVALIDARG;
+    }
+    match special_items(csidl) {
+        Some(items) => {
+            unsafe { *out = alloc_list(&items) };
+            S_OK
+        }
+        None => {
+            unsafe { *out = core::ptr::null_mut() };
+            E_FAIL
+        }
+    }
+}
+
+/// SHGetFolderLocation(hwnd, csidl, token, reserved, ppidl).
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn SHGetFolderLocation(h: u32, csidl: u32, _token: u32, _r: u32, out: *mut *mut u8) -> u32 {
+    unsafe { SHGetSpecialFolderLocation(h, csidl, out) }
+}
+
+fn special_for(csidl: u32, create: bool) -> Option<Vec<u8>> {
+    let p = special_path(csidl)?;
+    if create || csidl & 0x8000 != 0 || matches!(csidl & 0xff, 0x00 | 0x05 | 0x10 | 0x1a | 0x1c | 0x28) {
+        if !exists(&p) {
+            make_dirs(&p);
+        }
+    }
+    exists(&p).then_some(p)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn SHGetSpecialFolderPathA(_h: u32, buf: *mut u8, csidl: u32, create: i32) -> i32 {
+    match special_for(csidl, create != 0) {
+        Some(p) => put_a(&p, buf, 260) as i32,
+        None => 0,
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn SHGetSpecialFolderPathW(_h: u32, buf: *mut u16, csidl: u32, create: i32) -> i32 {
+    match special_for(csidl, create != 0) {
+        Some(p) => put_w(&p, buf, 260) as i32,
+        None => 0,
+    }
+}
+
+/// SHGetFolderPath(hwnd, csidl (| CSIDL_FLAG_CREATE), token, flags, path).
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn SHGetFolderPathA(_h: u32, csidl: u32, _token: u32, _flags: u32, buf: *mut u8) -> u32 {
+    match special_for(csidl, false) {
+        Some(p) => {
+            put_a(&p, buf, 260);
+            S_OK
+        }
+        None => E_FILE_NOT_FOUND,
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn SHGetFolderPathW(_h: u32, csidl: u32, _token: u32, _flags: u32, buf: *mut u16) -> u32 {
+    match special_for(csidl, false) {
+        Some(p) => {
+            put_w(&p, buf, 260);
+            S_OK
+        }
+        None => E_FILE_NOT_FOUND,
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn SHGetPathFromIDListA(p: *const u8, buf: *mut u8) -> i32 {
+    match items_path(&unsafe { decode(p) }) {
+        Some(path) => put_a(&path, buf, 260) as i32,
+        None => {
+            put_a(b"", buf, 1);
+            0
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn SHGetPathFromIDListW(p: *const u8, buf: *mut u16) -> i32 {
+    match items_path(&unsafe { decode(p) }) {
+        Some(path) => put_w(&path, buf, 260) as i32,
+        None => {
+            put_w(b"", buf, 1);
+            0
+        }
+    }
+}
+
+// ---- The IL* calls ----
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn ILGetSize(p: *const u8) -> u32 {
+    if p.is_null() { 0 } else { (unsafe { size(p) }) as u32 }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn ILGetNext(p: *const u8) -> *const u8 {
+    if p.is_null() {
+        return p;
+    }
+    let cb = unsafe { (p as *const u16).read_unaligned() } as usize;
+    if cb == 0 {
+        return core::ptr::null();
+    }
+    let n = unsafe { p.add(cb) };
+    if unsafe { (n as *const u16).read_unaligned() } == 0 { core::ptr::null() } else { n }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn ILFindLastID(p: *const u8) -> *const u8 {
+    let items = unsafe { raw_items(p) };
+    match items.last() {
+        Some(last) => last.as_ptr(),
+        None => p,
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn ILRemoveLastID(p: *mut u8) -> i32 {
+    let items = unsafe { raw_items(p) };
+    match items.last() {
+        Some(last) => {
+            unsafe { (last.as_ptr() as *mut u16).write_unaligned(0) };
+            1
+        }
+        None => 0,
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn ILClone(p: *const u8) -> *mut u8 {
+    if p.is_null() {
+        return core::ptr::null_mut();
+    }
+    task_alloc(unsafe { bytes(p) })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn ILCloneFirst(p: *const u8) -> *mut u8 {
+    let items = unsafe { raw_items(p) };
+    let mut v = items.first().map_or(Vec::new(), |f| f.to_vec());
+    v.extend_from_slice(&[0, 0]);
+    task_alloc(&v)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn ILCombine(a: *const u8, b: *const u8) -> *mut u8 {
+    if a.is_null() && b.is_null() {
+        return core::ptr::null_mut();
+    }
+    let mut v = Vec::new();
+    for r in unsafe { raw_items(a) }.iter().chain(unsafe { raw_items(b) }.iter()) {
+        v.extend_from_slice(r);
+    }
+    v.extend_from_slice(&[0, 0]);
+    task_alloc(&v)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn ILAppendID(p: *const u8, id: *const u8, append: i32) -> *mut u8 {
+    let one: Vec<u8> = if id.is_null() { Vec::new() } else { unsafe { raw_items(id) }.first().map_or(Vec::new(), |r| r.to_vec()) };
+    let mut v = Vec::new();
+    if append == 0 {
+        v.extend_from_slice(&one);
+    }
+    for r in unsafe { raw_items(p) } {
+        v.extend_from_slice(r);
+    }
+    if append != 0 {
+        v.extend_from_slice(&one);
+    }
+    v.extend_from_slice(&[0, 0]);
+    if !p.is_null() {
+        unsafe { CoTaskMemFree(p as *mut u8) };
+    }
+    task_alloc(&v)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn ILFree(p: *mut u8) {
+    if !p.is_null() {
+        unsafe { CoTaskMemFree(p) };
+    }
+}
+
+fn keys(items: &[Item]) -> Vec<Vec<u8>> {
+    items.iter().map(|i| i.key()).collect()
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn ILIsEqual(a: *const u8, b: *const u8) -> i32 {
+    (keys(&unsafe { decode(a) }) == keys(&unsafe { decode(b) })) as i32
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn ILIsParent(parent: *const u8, child: *const u8, immediate: i32) -> i32 {
+    let (p, c) = (keys(&unsafe { decode(parent) }), keys(&unsafe { decode(child) }));
+    if c.len() <= p.len() || c[..p.len()] != p[..] {
+        return 0;
+    }
+    (immediate == 0 || c.len() == p.len() + 1) as i32
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn ILFindChild(parent: *const u8, child: *const u8) -> *const u8 {
+    if unsafe { ILIsParent(parent, child, 0) } == 0 {
+        return core::ptr::null();
+    }
+    let n = unsafe { raw_items(parent) }.len();
+    match unsafe { raw_items(child) }.get(n) {
+        Some(r) => r.as_ptr(),
+        None => core::ptr::null(),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn ILCreateFromPathA(path: *const u8) -> *mut u8 {
+    match path_items(unsafe { cstr(path) }) {
+        Some(items) => alloc_list(&items),
+        None => core::ptr::null_mut(),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn ILCreateFromPathW(path: *const u16) -> *mut u8 {
+    match path_items(&narrow(&wstr(path))) {
+        Some(items) => alloc_list(&items),
+        None => core::ptr::null_mut(),
+    }
+}
+
+/// SHSimpleIDListFromPath: ILCreateFromPath (the path need not exist on
+/// Windows; here it must).
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn SHSimpleIDListFromPath(path: *const u16) -> *mut u8 {
+    unsafe { ILCreateFromPathW(path) }
+}

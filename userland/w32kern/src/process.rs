@@ -563,6 +563,7 @@ pub(crate) fn win32_module(name: &[u8]) -> Option<&'static [u8]> {
         b"OLE32" | b"OLEAUT32" => Some(b"W32OLE"),
         b"COMCTL32" => Some(b"W32CCTL"),
         b"WSOCK32" | b"WS2_32" => Some(b"W32SOCK"),
+        b"SHELL32" => Some(b"W32SHELL"),
         b"NTDLL" => Some(b"W32NTDLL"),
         b"USER32" | b"GDI32" | b"MSIMG32" | b"COMDLG32" => Some(b"W32USER"),
         b"MSVCRT" | b"MSVCR70" | b"MSVCR71" | b"MSVCR80" | b"MSVCR90" | b"MSVCR100" | b"MSVCR110" | b"MSVCR120" | b"UCRTBASE" => Some(b"W32CRT"),
@@ -860,6 +861,9 @@ pub unsafe extern "stdcall" fn GetProcAddress(h: u32, name: *const u8) -> u32 {
         // and Indy loads all of Winsock's functions it knows of.
         if is_module(hmte, b"W32CCTL\0") {
             return stub_named(b"COMCTL32", name);
+        }
+        if is_module(hmte, b"W32SHELL\0") {
+            return stub_named(b"SHELL32", name);
         }
         if is_module(hmte, b"W32SOCK\0") {
             let p = stub_named(b"WS2_32", name);
