@@ -5,11 +5,11 @@ set -e
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
 dir=${RUSTC_DIR:-$root/work/rustc}
-src=$dir/rustc-1.100.0-src/src/llvm-project
+src=$dir/rustc-1.100.1-src/src/llvm-project
 common="-G Ninja -S $src/llvm -DCMAKE_BUILD_TYPE=Release -DLLVM_TARGETS_TO_BUILD=X86
     -DLLVM_INCLUDE_TESTS=OFF -DLLVM_INCLUDE_BENCHMARKS=OFF -DLLVM_INCLUDE_EXAMPLES=OFF -DLLVM_INCLUDE_DOCS=OFF
     -DLLVM_ENABLE_ZLIB=OFF -DLLVM_ENABLE_ZSTD=OFF -DLLVM_ENABLE_LIBXML2=OFF -DLLVM_APPEND_VC_REV=OFF
-    -DLLVM_FORCE_VC_REVISION=rust-1.100.0 -DLLVM_FORCE_VC_REPOSITORY=rust"
+    -DLLVM_FORCE_VC_REVISION=rust-1.100.1 -DLLVM_FORCE_VC_REPOSITORY=rust"
 [ -f "$dir/llvm-host/build.ninja" ] || cmake $common -B "$dir/llvm-host"
 ninja -C "$dir/llvm-host" llvm-min-tblgen llvm-tblgen llvm-config
 "$root/userland64/c/cc64.sh" --libcxx

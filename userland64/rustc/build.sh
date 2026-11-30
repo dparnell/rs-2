@@ -14,8 +14,8 @@ root=$(cd "$here/../.." && pwd)
 std=$root/userland-std
 export RUSTC_DIR=${RUSTC_DIR:-$root/work/rustc}
 dir=$RUSTC_DIR
-ver=1.100.0
-tarsha=90dab90b8084eb57c35ae2b1d0b70c8e5138ace6023b22c60a5a400f586f63b2
+ver=1.100.1
+tarsha=0478d9d8c0e462dfc51bc277c77dab80de8f93d83a39ad8f258bf92e6678a5ad
 src=$dir/rustc-$ver-src
 t=x86_64-unknown-linux-gnu
 v=$(rustc -V)
@@ -25,12 +25,12 @@ mkdir -p "$dir"
 if command -v sha256sum > /dev/null; then sha=sha256sum; else sha="shasum -a 256"; fi
 patch=$($sha < "$here/rs2.patch")
 if [ "$(cat "$src/.rs2-patched" 2> /dev/null)" != "$patch" ]; then
-    tar=$dir/rustc-src.tar.xz
+    tar=$dir/rustc-$ver-src.tar.xz
     [ -f "$tar" ] || curl -fL -o "$tar" "https://static.rust-lang.org/dist/rustc-$ver-src.tar.xz"
     sum=$($sha < "$tar")
     [ "${sum%% *}" = $tarsha ] || { echo "build.sh: $tar does not have SHA-256 $tarsha" >&2; exit 1; }
     rm -rf "$src"
-    (cd "$dir" && tar xf rustc-src.tar.xz)
+    (cd "$dir" && tar xf rustc-$ver-src.tar.xz)
     (cd "$src" && patch -p1 < "$here/rs2.patch" && echo "$patch" > .rs2-patched)
 fi
 # rustc-main depends on it as ../../../rs2libc.

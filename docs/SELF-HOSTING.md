@@ -100,7 +100,7 @@ programs of rs2's own as well.
    and links as cc64.sh does) and to lld `--rs2-imports` (an undefined
    symbol that is not `MODULE.name` is an error). See "The C and C++
    toolchain" below.
-4. `rustc`: done (1.100.0, with its own LLVM 23). See "rustc" below.
+4. `rustc`: done (1.100.1, with its own LLVM 23). See "rustc" below.
 5. `cargo`: done, offline. See "cargo" below.
 6. The boot loader and the kernel built on rs2: done. See "rs2 on rs2"
    below.

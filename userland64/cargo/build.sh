@@ -9,7 +9,7 @@ root=$(cd "$here/../.." && pwd)
 std=$root/userland-std
 export RUSTC_DIR=${RUSTC_DIR:-$root/work/rustc}
 dir=$RUSTC_DIR
-src=$dir/rustc-1.100.0-src
+src=$dir/rustc-1.100.1-src
 t=x86_64-unknown-linux-gnu
 [ -f "$src/.rs2-patched" ] || { echo "build.sh: no $src: run userland64/rustc/build.sh first" >&2; exit 1; }
 if command -v sha256sum > /dev/null; then sha=sha256sum; else sha="shasum -a 256"; fi
@@ -34,7 +34,7 @@ EOF
     (cd "$c" && patch -p1 < "$here/rs2.patch" && echo "$patch" > .rs2-patched)
 fi
 mkdir -p "$c/.cargo"
-printf '[source.crates-io]\nreplace-with = "v"\n[source.v]\ndirectory = "../rustc-1.100.0-src/vendor"\n' > "$c/.cargo/config.toml"
+printf '[source.crates-io]\nreplace-with = "v"\n[source.v]\ndirectory = "../rustc-1.100.1-src/vendor"\n' > "$c/.cargo/config.toml"
 ln -sfn "$std/rs2libc" "$dir/rs2libc"
 export CC_x86_64_unknown_linux_gnu="$std/cc64.sh" AR_x86_64_unknown_linux_gnu="$std/ar.sh" CARGO_TARGET_DIR="$dir/cargo-build"
 export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER="$std/linker64.sh"

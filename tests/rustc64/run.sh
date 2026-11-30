@@ -17,7 +17,7 @@ mkdir -p "$t/src" "$t/host"
 userland64/rustc/sdk.sh "$t/sdk" > /dev/null
 userland64/c/cc64.sh -o "$t/CMP64.EXE" tests/lld64/cmp.c
 cp "$here"/*.rs "$t/src/"
-cp -R "$rdir"/rustc-1.100.0-src/vendor/regex-syntax-0.8.11/src "$t/src/resyn"
+cp -R "$rdir"/rustc-1.100.1-src/vendor/regex-syntax-0.8.11/src "$t/src/resyn"
 cmd=$t/src/build.cmd
 printf '@echo off\r\nE:\r\ncd \\src\r\nset PATH=E:\\sdk\\bin;%%PATH%%\r\nset BEGINLIBPATH=E:\\sdk\\bin;E:\\src\r\nset TMPDIR=E:\\tmp\r\n' > "$cmd"
 say() { printf '%s\r\n' "$1" >> "$cmd"; }

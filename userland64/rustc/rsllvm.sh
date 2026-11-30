@@ -8,7 +8,7 @@ set -e
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
 dir=${RUSTC_DIR:-$root/work/rustc}
-src=$dir/rustc-1.100.0-src
+src=$dir/rustc-1.100.1-src
 exports=$1
 out=$2
 cc=$root/userland64/c/cc64.sh
