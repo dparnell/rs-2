@@ -394,22 +394,48 @@ pub unsafe extern "C" fn madvise(_addr: *mut c_void, _len: size_t, _advice: c_in
 // ---- The dynamic linker that is not there ----
 
 /// dlopen loads a DLL (DosLoadModule); dlsym finds what it exports. There
-/// is no global scope to search.
+/// is no global scope to search. A Unix library name that is not found,
+/// `libNAME.so` or `libNAME.so.N` (crates such as ash ask for
+/// "libvulkan.so.1"), is tried again as the DLL NAME: VULKAN.DLL.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dlopen(name: *const c_char, _flags: c_int) -> *mut c_void {
     if name.is_null() {
         return null_mut();
     }
+    let n = unsafe { cstr(name) };
+    let p = crate::file::os2_path(n);
+    if let Some(h) = load_module(&p) {
+        return h;
+    }
+    match unix_library_stem(n) {
+        Some(stem) => load_module(&stem).unwrap_or(null_mut()),
+        None => null_mut(),
+    }
+}
+
+fn load_module(name: &[u8]) -> Option<*mut c_void> {
     let mut fail_name = [0u8; 260];
     let mut path = [0u8; 264];
-    let p = crate::file::os2_path(unsafe { cstr(name) });
-    if p.len() > path.len() {
-        return null_mut();
+    if name.len() >= path.len() {
+        return None;
     }
-    path[..p.len()].copy_from_slice(&p);
+    path[..name.len()].copy_from_slice(name);
     let mut h = 0;
     let rc = unsafe { DosLoadModule(fail_name.as_mut_ptr(), 260, path.as_ptr(), &mut h) };
-    if rc == 0 { h as usize as *mut c_void } else { null_mut() }
+    (rc == 0).then_some(h as usize as *mut c_void)
+}
+
+/// "libvulkan.so.1" (or a path ending in it) -> "VULKAN".
+fn unix_library_stem(name: &[u8]) -> Option<Vec<u8>> {
+    let base = name.rsplit(|&c| c == b'/').next()?;
+    let rest = base.strip_prefix(b"lib")?;
+    let end = rest.windows(3).position(|w| w == b".so")?;
+    let after = &rest[end + 3..];
+    if !(after.is_empty() || (after[0] == b'.' && after[1..].iter().all(|c| c.is_ascii_digit() || *c == b'.'))) {
+        return None;
+    }
+    let stem = &rest[..end];
+    (!stem.is_empty() && stem.len() <= 8).then(|| stem.to_ascii_uppercase())
 }
 
 #[unsafe(no_mangle)]

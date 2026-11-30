@@ -1424,6 +1424,10 @@ const STD_PROGRAMS64: &[(&str, &str)] = &[
     ("stdtrlib", "RS2\\DLL64\\STDTRLIB.DLL"),
 ];
 
+/// WGPUTEST (WebGPU on VULKAN.DLL), built when userland64/mesa/build.sh has
+/// built VULKAN.DLL.
+const WGPU_PROGRAM64: (&str, &str) = ("wgputest", "RS2\\WGPUTEST.EXE");
+
 /// The one among them that shares a Rust DLL's std (userland-std/dyn64.sh
 /// builds it and the DLL, stdtrlib).
 const DYN_PROGRAM64: &str = "stdtrust";
@@ -1437,6 +1441,11 @@ fn build_userland_std64() -> Option<image::FileList> {
     let dynamic = |pkg: &str| pkg == DYN_PROGRAM64 || pkg == "stdtrlib";
     for (pkg, _) in STD_PROGRAMS64.iter().filter(|p| !dynamic(p.0)) {
         cmd.args(["-p", pkg]);
+    }
+    // WebGPU through wgpu (docs/GPU.md), when there is a VULKAN.DLL for it.
+    let wgpu = root().join("target/mesa64/VULKAN.DLL").exists();
+    if wgpu {
+        cmd.args(["-p", WGPU_PROGRAM64.0]);
     }
     if !cmd.status().ok()?.success() {
         return None;
@@ -1460,7 +1469,7 @@ fn build_userland_std64() -> Option<image::FileList> {
     let out_dir = root().join("work/userland/64");
     std::fs::create_dir_all(&out_dir).ok()?;
     let mut files = Vec::new();
-    for (bin, dest) in STD_PROGRAMS64 {
+    for (bin, dest) in STD_PROGRAMS64.iter().chain(wgpu.then_some(&WGPU_PROGRAM64)) {
         let out = out_dir.join(dest.rsplit('\\').next().unwrap());
         let file = if dest.ends_with(".DLL") { format!("lib{bin}.so") } else { bin.to_string() };
         let target = dir.join(if dynamic(bin) { "target/dyn64" } else { "target" });

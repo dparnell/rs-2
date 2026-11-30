@@ -980,10 +980,10 @@ index ce294bb..093dc1e 100644
  
 diff --git a/src/gallium/targets/lavapipe/vk_rs2_trampolines_gen.py b/src/gallium/targets/lavapipe/vk_rs2_trampolines_gen.py
 new file mode 100644
-index 0000000..7d09135
+index 0000000..2c2ac6d
 --- /dev/null
 +++ b/src/gallium/targets/lavapipe/vk_rs2_trampolines_gen.py
-@@ -0,0 +1,105 @@
+@@ -0,0 +1,131 @@
 +# Copyright 2026 rs2 authors
 +# SPDX-License-Identifier: MIT
 +import argparse
@@ -997,7 +997,8 @@ index 0000000..7d09135
 +GUARDS = {None, 'VK_USE_PLATFORM_RS2'}
 +
 +SPECIAL = {'GetInstanceProcAddr', 'GetDeviceProcAddr', 'CreateInstance',
-+           'DestroyInstance'}
++           'DestroyInstance', 'EnumerateInstanceLayerProperties',
++           'EnumerateDeviceLayerProperties'}
 +
 +HEAD = '''#ifndef VK_USE_PLATFORM_RS2
 +#define VK_USE_PLATFORM_RS2
@@ -1012,6 +1013,12 @@ index 0000000..7d09135
 +
 +static VkInstance rs2_instance;
 +
++PUBLIC VKAPI_ATTR VkResult VKAPI_CALL
++vkEnumerateInstanceLayerProperties(uint32_t *pPropertyCount, VkLayerProperties *pProperties);
++PUBLIC VKAPI_ATTR VkResult VKAPI_CALL
++vkEnumerateDeviceLayerProperties(VkPhysicalDevice physicalDevice, uint32_t *pPropertyCount,
++                                 VkLayerProperties *pProperties);
++
 +static PFN_vkVoidFunction
 +rs2_gpa(const char *name)
 +{
@@ -1024,6 +1031,10 @@ index 0000000..7d09135
 +PUBLIC VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL
 +vkGetInstanceProcAddr(VkInstance instance, const char *name)
 +{
++   if (!strcmp(name, "vkEnumerateInstanceLayerProperties"))
++      return (PFN_vkVoidFunction)vkEnumerateInstanceLayerProperties;
++   if (!strcmp(name, "vkEnumerateDeviceLayerProperties"))
++      return (PFN_vkVoidFunction)vkEnumerateDeviceLayerProperties;
 +   return vk_icdGetInstanceProcAddr(instance, name);
 +}
 +
@@ -1045,6 +1056,21 @@ index 0000000..7d09135
 +   if (r == VK_SUCCESS)
 +      rs2_instance = *pInstance;
 +   return r;
++}
++
++PUBLIC VKAPI_ATTR VkResult VKAPI_CALL
++vkEnumerateInstanceLayerProperties(uint32_t *pPropertyCount, VkLayerProperties *pProperties)
++{
++   *pPropertyCount = 0;
++   return VK_SUCCESS;
++}
++
++PUBLIC VKAPI_ATTR VkResult VKAPI_CALL
++vkEnumerateDeviceLayerProperties(VkPhysicalDevice physicalDevice, uint32_t *pPropertyCount,
++                                 VkLayerProperties *pProperties)
++{
++   *pPropertyCount = 0;
++   return VK_SUCCESS;
 +}
 +
 +PUBLIC VKAPI_ATTR void VKAPI_CALL

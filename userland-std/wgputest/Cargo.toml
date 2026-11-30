@@ -1,0 +1,12 @@
+[package]
+name = "wgputest"
+description = "WGPUTEST: WebGPU through wgpu on rs2 (Vulkan backend on VULKAN.DLL, docs/GPU.md)"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+rs2libc = { path = "../rs2libc" }
+wgpu = { version = "30", default-features = false, features = ["vulkan", "wgsl", "std"] }
+pollster = "0.4"
+log = "0.4"
