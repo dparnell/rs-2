@@ -910,8 +910,7 @@ fn owner_draw_cells(h: u32, area: Rect, cells: Vec<OwnerCell>) {
     if cells.is_empty() {
         return;
     }
-    const LCOL_RESET: u32 = 1;
-    const LCOLF_RGB: i32 = 2;
+    use gpi::color::{LCOLF_RGB, LCOL_RESET};
     let (owner, id) = (ctl::owner(h), ctl::id(h));
     let hps = win::WinGetPS(h);
     let clip = crate::gpiapi::RectL::from(area);

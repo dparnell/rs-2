@@ -112,6 +112,8 @@ unsafe extern "C" {
     fn WinReleasePS(hps: u32) -> u32;
     #[link_name = "PMGPI.592"]
     fn GpiCreateLogColorTable(hps: u32, opts: u32, fmt: i32, start: i32, n: i32, t: *const i32) -> u32;
+    #[link_name = "PMGPI.593"]
+    fn GpiQueryLogColorTable(hps: u32, opts: u32, start: i32, n: i32, out: *mut i32) -> i32;
     #[link_name = "PMGPI.476"]
     fn GpiQueryPel(hps: u32, p: *const i32) -> i32;
     #[link_name = "PMWP.209"]
@@ -205,6 +207,7 @@ static EMPHASIS: AtomicU32 = AtomicU32::new(0);
 static EXPANDS: AtomicU32 = AtomicU32::new(0);
 /// The FIELDINFO of the last details view cell the owner was asked to draw.
 static OWNER_FIELD: AtomicU32 = AtomicU32::new(0);
+static OWNER_RGB: AtomicU32 = AtomicU32::new(0);
 static MOVES: AtomicU32 = AtomicU32::new(0);
 
 fn check(name: &str, ok: bool) {
@@ -272,12 +275,16 @@ extern "C" fn client_proc(h: u32, m: u32, a: u32, b: u32) -> u32 {
             0
         }
         // WM_DRAWITEM from the container's details view: OWNERITEM's
-        // idItem (0) and hItem's CNRDRAWITEMINFO (pRecord, pFieldInfo).
-        // The owner drew it.
+        // idItem (0) and hItem's CNRDRAWITEMINFO (pRecord, pFieldInfo),
+        // hps in RGB mode (QLCT_RGB). The owner drew it.
         0x0036 if b != 0 => {
             let (id, info) = (rd(b, 40), rd(b, 44));
             if id == 0 && info != 0 && rd(info, 0) != 0 {
                 OWNER_FIELD.store(rd(info, 4), Ordering::Relaxed);
+                let mut t = [0i32; 1];
+                if unsafe { GpiQueryLogColorTable(rd(b, 4), 0, 0, 1, t.as_mut_ptr()) } == -2 {
+                    OWNER_RGB.store(1, Ordering::Relaxed);
+                }
             }
             1
         }
@@ -759,6 +766,7 @@ fn container(hab: u32, client: u32) -> u32 {
     send(cnr, CM_QUERYCNRINFO, q.as_mut_ptr() as u32, 92);
     check("detail view: cFields 2", q[21] == 2 && q[5] & CV_DETAIL != 0);
     check("detail view: a CFA_OWNER column's cells go to the owner (WM_DRAWITEM, CNRDRAWITEMINFO)", OWNER_FIELD.load(Ordering::Relaxed) == f2);
+    check("detail view: the owner's hps is in RGB mode (LCOLF_RGB)", OWNER_RGB.load(Ordering::Relaxed) == 1);
     // A tree: a child record under the first one.
     let child = send(cnr, CM_ALLOCRECORD, 4, 1);
     wr(child, R_PSZTREE, b"Child\0".as_ptr() as u32);
