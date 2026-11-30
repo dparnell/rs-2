@@ -111,6 +111,9 @@ WIN16's USER and GDI core (plan: docs/WIN32.md).
   those blocks flat), multiple images per file, compound files (RIFF CF)
 - self-hosting: rs2 builds its own ISO; left: rustdoc, downloads (git,
   curl), a shell; see [SELF-HOSTING.md](SELF-HOSTING.md)
+- 3D graphics: OpenGL (PGL, WGL, EGL), Vulkan and WebGPU (wgpu) on Mesa,
+  first rendered by the CPU, then virtio-gpu 3D, then native GPUs; see
+  [GPU.md](GPU.md)
 - other architectures (AArch64 on QEMU `virt` and the Raspberry Pi 4,
   then RISC-V): an architecture layer in the kernel, a native kernel,
   OS/2 programs on an x86 runner built from x86emu, native system DLLs

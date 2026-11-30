@@ -1,0 +1,214 @@
+# Hardware-accelerated 3D: OpenGL, Vulkan and WebGPU
+
+Status: plan, nothing implemented. This records what rs2 needs for 3D
+graphics, which pieces come from existing projects, and the order to
+build them in.
+
+## Where rs2 is today
+
+Both display drivers are 2D only:
+
+- virtio-gpu (`kernel/src/drivers/virtio/gpu.rs`) makes one 2D resource
+  backed by guest RAM and copies the damaged rectangles to the host with
+  TRANSFER_TO_HOST_2D and RESOURCE_FLUSH on the timer tick.
+- VMware SVGA II (`kernel/src/drivers/svga.rs`) sends UPDATE commands
+  through its FIFO.
+
+PM draws everything with the CPU into a back buffer in RAM
+(`kernel/src/display.rs`), which is copied to the framebuffer when PMWIN
+lets go of its lock. There is no OpenGL, no DIVE of rs2's own and no
+DirectX (README, Win32 status).
+
+## The layers
+
+```
+ OS/2 programs        Win32 programs       64-bit programs, WebRS2
+ PGL + OPENGL.DLL     OPENGL32 + WGL       EGL, Vulkan, WEBGPU.DLL (wgpu)
+          \                 |                  /
+           ----- Mesa: GL and Vulkan drivers, WSI for PM windows -----
+                            |
+           GPU services in the kernel: buffers, submission, fences
+                            |
+      virtio-gpu 3D (QEMU)       |     native GPUs (Intel Gen9 first)
+```
+
+### 1. GPU services in the kernel
+
+A small counterpart to Linux's DRM, as a set of RS2API calls (or a
+`\DEV\GPU$` device with DosDevIOCtl), shaped after what Mesa's back ends
+("winsys") call:
+
+- create, free and map buffer objects (into the calling process, 64-bit
+  arena included; [API64.md](API64.md))
+- create a GPU context and submit a command stream to it
+- fences: a sequence number per context, signalled from the device's
+  interrupt (MSI-X, as the virtio queues already use), waited on with a
+  timeout; exported as an event semaphore so PM programs can wait on
+  them in their message loops
+- present: hand a finished buffer to whoever shows it (see "Getting frames
+  into PM windows")
+- resources freed when the process ends, like the display mapping is
+  today
+
+The driver-specific part sits under this: virtio-gpu 3D first, native
+GPUs later.
+
+### 2. Mesa
+
+Writing GL and Vulkan drivers ourselves is not realistic; Mesa has them
+all. It is C and C++ and needs pthreads, `mmap`, futexes, `dlopen`-like
+loading and a few POSIX file calls, which the 64-bit C library and libc++
+already provide ([LIBC64.md](LIBC64.md), [CXX64.md](CXX64.md)). It ships
+as 64-bit DLLs built with cc64. Pieces used:
+
+| Mesa driver | Gives | Runs on |
+|---|---|---|
+| llvmpipe | OpenGL 4.5, GLES 3.2 | the CPU (needs LLVM) |
+| softpipe | OpenGL 3.3 | the CPU, no LLVM |
+| lavapipe | Vulkan 1.3 | the CPU (needs LLVM) |
+| virgl | OpenGL 4.x | virtio-gpu 3D (virglrenderer on the host) |
+| venus | Vulkan 1.3 | virtio-gpu 3D (host Vulkan) |
+| iris / anv | OpenGL 4.6 / Vulkan 1.3 | Intel Gen8 and later |
+| radeonsi / radv | OpenGL / Vulkan | AMD GCN and later |
+
+New in Mesa for rs2: a winsys per driver over the kernel services above,
+and a window-system layer for PM windows (an EGL platform and a Vulkan
+WSI surface extension, `VK_RS2_pm_surface`, beside Mesa's X11, Wayland and
+headless ones).
+
+LLVM is needed for llvmpipe and lavapipe. It is the same LLVM
+[SELF-HOSTING.md](SELF-HOSTING.md) cross-builds for clang and rustc.
+
+### 3. The APIs programs call
+
+- **OS/2.** Warp 4 shipped OpenGL 1.1 with PGL, the PM binding
+  (`pglChooseConfig`, `pglCreateContext`, `pglMakeCurrent`,
+  `pglSwapBuffers` and friends). rs2 provides `OPENGL.DLL`, `GLU` and the
+  PGL entry points with IBM's ordinals, like every other system DLL. These
+  programs are 32-bit, and Mesa is 64-bit: either a 32-bit build of Mesa
+  (softpipe and virgl need no LLVM; the 512 MB address space limits
+  textures) or 32-to-64 thunks, the opposite direction to the ones 64-bit
+  PMWIN uses. The thunk route keeps one Mesa; decide when the first OS/2
+  GL program is tested.
+- **Win32.** `OPENGL32.DLL` with WGL (`wglCreateContext`,
+  `wglMakeCurrent`, `SwapBuffers`, `ChoosePixelFormat`, `wglGetProcAddress`
+  for extensions) for Delphi programs and games
+  ([WIN32.md](WIN32.md)). Same 32/64 question as for OS/2.
+- **64-bit programs.** EGL, OpenGL and Vulkan directly, with C headers in
+  `userland64/include` and Rust bindings.
+- **WebGPU.** wgpu, the Rust implementation used by Firefox, on its
+  Vulkan back end (lavapipe, venus, anv) or its GLES back end (Mesa GL).
+  wgpu-native gives the standard `webgpu.h` C API, shipped as
+  `WEBGPU.DLL`; Rust programs use the `wgpu` crate with std
+  ([STD64.md](STD64.md)). New: a `raw-window-handle` kind for PM windows
+  (HWND), mapped to `VK_RS2_pm_surface`. WebRS2 can offer `navigator.gpu`
+  through Boa later; it needs WebRS2 as a 64-bit program
+  ([BROWSER.md](BROWSER.md)).
+
+### 4. Getting frames into PM windows
+
+PM composes everything in its back buffer in RAM, so the first version
+copies: on swap, the rendered image is read back and drawn into the
+window's area of the back buffer, clipped by the window's visible region
+like any other drawing, and reported as damage. This works with
+overlapping windows, pop-up menus over a GL view and window moves from
+the start. It costs one readback per frame (on virtio-gpu a
+TRANSFER_FROM_HOST_3D; on native GPUs a copy from a linear buffer).
+
+Later, without the copy:
+
+- a GL window that is fully visible scans out or overlays directly
+  (virtio-gpu: SET_SCANOUT on a blob resource for full-screen; native
+  GPUs: overlay planes)
+- PM's composition moves onto the GPU, the back buffer becoming a texture
+
+IBM's DIVE is the OS/2 precedent for programs drawing straight to the
+screen; an rs2 DIVE.DLL would use the same path.
+
+## Phases
+
+### Phase 1: everything above the kernel, rendered by the CPU
+
+Mesa with llvmpipe and lavapipe (softpipe until LLVM builds), the EGL
+platform and Vulkan WSI for PM, PGL/OPENGL.DLL, OPENGL32/WGL, wgpu and
+WEBGPU.DLL, the copy-on-swap path in PM. No kernel work: the drivers
+render into ordinary memory.
+
+Done when: a 64-bit PM program draws a spinning cube with OpenGL, one
+with Vulkan, and one with wgpu, in overlapping windows; a wgpu compute
+shader returns the right result; an OS/2 or Win32 GL sample runs.
+
+This gives working OpenGL and WebGPU on every machine and stays as the
+fallback when there is no GPU driver.
+
+### Phase 2: virtio-gpu 3D
+
+Kernel (`gpu.rs`):
+
+- negotiate VIRTIO_GPU_F_VIRGL, F_CONTEXT_INIT, F_RESOURCE_BLOB,
+  F_RESOURCE_UUID; find the host-visible shared memory region (a PCI
+  capability, `VIRTIO_PCI_CAP_SHARED_MEMORY_CFG`)
+- CTX_CREATE (with a context type: virgl or venus), CTX_DESTROY,
+  CTX_ATTACH_RESOURCE, SUBMIT_3D
+- RESOURCE_CREATE_3D, TRANSFER_TO_HOST_3D, TRANSFER_FROM_HOST_3D
+- RESOURCE_CREATE_BLOB, RESOURCE_MAP_BLOB / UNMAP_BLOB (mapped into
+  processes from the shared memory region)
+- fenced commands (VIRTIO_GPU_FLAG_FENCE, per-context rings with
+  F_CONTEXT_INIT) completing on the control queue's interrupt
+- the 2D path keeps working for the screens and PM
+
+Mesa: the virgl and venus drivers with a winsys over the kernel calls.
+They can be brought up before the kernel half: Mesa's "vtest" back ends
+talk to virglrenderer's `virgl_test_server` over a socket, which rs2
+already has (Winsock / BSD sockets to the host through QEMU's network).
+
+Host. Homebrew's QEMU is built without virglrenderer. On macOS:
+
+- OpenGL (virgl): QEMU with virglrenderer over ANGLE on Metal, as UTM
+  builds it, with `-device virtio-vga-gl` and a GL-capable display
+- Vulkan (venus): virglrenderer with venus over MoltenVK, `-device
+  virtio-gpu-gl,blob=on,hostmem=...,venus=on`
+- `xtask run --virtio-gpu-3d` takes the QEMU binary from an environment
+  variable when it is not the default one
+
+On a Linux host the distribution's QEMU works: `-device virtio-vga-gl
+-display sdl,gl=on` (add `blob=on,venus=on` for Vulkan).
+
+VMware SVGA3D (Mesa's `svga` driver over a vmwgfx-like interface) would
+serve VMware users, but VMware Fusion on Apple Silicon does not run x86
+guests, so it waits.
+
+Done when: phase 1's demos run accelerated in QEMU, and glxgears-class
+frame rates are well above llvmpipe's.
+
+### Phase 3: native GPUs
+
+Each family needs memory management (GTT and per-process page tables),
+command submission, firmware loading, power management and modesetting.
+Linux's i915 alone is several hundred thousand lines. Two routes:
+
+- **a compatibility layer**: compile Linux's DRM driver against a
+  `linux/*.h` shim over rs2's kernel (PCI, interrupts, DMA, workqueues,
+  locks, `kmalloc`), as FreeBSD's drm-kmod (linuxkpi) and Haiku do. The
+  driver stays Linux's (GPL-2.0; it would be a separate module, kept apart
+  from rs2's own code). This is the realistic one.
+- **our own driver** in Rust for one generation, following i915's
+  structure. Far more work; only worth it for a single target.
+
+First target: Intel Gen9 (Skylake HD 520), the Surface Pro 4's GPU
+([SURFACE-PRO-4.md](SURFACE-PRO-4.md)). Gen9 submits work through
+execlists without GuC firmware, and Mesa's iris and anv support it.
+AMD (amdgpu) next; NVIDIA through nouveau/NVK only if wanted.
+
+Modesetting comes with it: the native driver also replaces the firmware
+framebuffer (GOP) for the screens and PM, with mode switching and
+multiple monitors.
+
+## Open questions
+
+- 32-bit OS/2 and Win32 GL programs: 32-bit Mesa or 32-to-64 thunks
+- the kernel interface's shape: RS2API calls or a `GPU$` device
+- whether PM itself moves to GPU composition, and when
+- licensing for phase 3's Linux driver code
+- DirectX for Win32 programs: WineD3D or DXVK on top of the GL and Vulkan
+  here (not planned yet)
