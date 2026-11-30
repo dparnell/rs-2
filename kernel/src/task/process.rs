@@ -62,6 +62,14 @@ pub fn info64_base() -> u32 {
 }
 
 pub const TIB64_0: u32 = 0x100;
+
+/// Thread `tid`'s 64-bit TIB: exception chain (empty: -1), stack base,
+/// stack limit, TIB2 (the 32-bit TIB's), version, ordinal.
+fn write_tib64(sp: &mut AddressSpace, tid: u32, stack_bottom: u32, stack_top: u32, tib2: u32, ordinal: u32) {
+    let at = info64_base() + TIB64_0 + tid * info::TIB_STRIDE;
+    write_u64s(sp, at, &[u64::MAX, stack_bottom as u64, stack_top as u64, tib2 as u64]);
+    write_u32s(sp, at + 32, &[20, ordinal]);
+}
 pub const INFO64_SIZE: u32 = 0x2_0000;
 
 fn write_u64s(space: &mut AddressSpace, at: u32, v: &[u64]) {
@@ -172,6 +180,9 @@ pub struct Process {
     pub w32: AtomicU32,
     /// W32NTDLL's exception dispatcher (Rs2W32Init), 0 until set.
     pub w32_dispatch: AtomicU32,
+    /// A 32-bit program that loaded 64-bit DLLs (Rs2LoadModule64): it has
+    /// the 64-bit PIB and TIBs too.
+    pub host64: AtomicBool,
 }
 
 /// The Win32 area of a Win32 process: the PEB, then a TEB per thread.
@@ -507,6 +518,7 @@ pub fn exec(p: ExecParams<'_>) -> Result<Arc<Process>, u32> {
         dr7: AtomicU32::new(0),
         w32: AtomicU32::new(w32),
         w32_dispatch: AtomicU32::new(0),
+        host64: AtomicBool::new(false),
     });
     let stack_bottom = if is64 { stack_flat - STACK64 } else if is_w32 { w32_stack.1 } else { stack_flat.saturating_sub(start.stack.flat.min(0x10000).max(0x1000)) };
     let t = proc.new_thread(frame, stack_bottom, stack_flat)?;
@@ -637,12 +649,8 @@ impl Process {
                 write_u32s(&mut sp, tib, &[0xffff_ffff, stack_bottom, stack_top, tib2, 20, t.id]);
             }
             write_u32s(&mut sp, tib2, &[tid, t.priority(), 20, 0]);
-            if self.is64() {
-                // TIB: exception chain (empty: -1), stack base, stack limit,
-                // TIB2 (the 32-bit TIB's), version, ordinal.
-                let at = info64_base() + TIB64_0 + tid * info::TIB_STRIDE;
-                write_u64s(&mut sp, at, &[u64::MAX, stack_bottom as u64, stack_top as u64, tib2 as u64]);
-                write_u32s(&mut sp, at + 32, &[20, t.id]);
+            if self.is64() || self.host64.load(Ordering::Acquire) {
+                write_tib64(&mut sp, tid, stack_bottom, stack_top, tib2, t.id);
             }
         }
         Ok(t)
@@ -662,6 +670,39 @@ impl Process {
             t.request_exit();
         }
         others
+    }
+
+    /// Make this 32-bit program able to host 64-bit DLLs: the 64-bit
+    /// process information area (PIB, a TIB per thread), as a 64-bit
+    /// program has it.
+    pub fn host64(&self) -> Result<(), u32> {
+        if self.is64() || self.host64.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        {
+            let mut sp = self.space.lock();
+            if self.host64.load(Ordering::Acquire) {
+                return Ok(());
+            }
+            let mut ty = [0u8; 4];
+            sp.read_bytes(self.info + info::PIB + 24, &mut ty);
+            let i64 = sp
+                .alloc_instance(info64_base(), INFO64_SIZE, pag::READ | pag::WRITE | pag::COMMIT, SegKind::Data)
+                .map_err(|e| e.code())?;
+            write_u32s(&mut sp, i64, &[self.pid, self.ppid, self.exe.hmte as u32, 0]);
+            write_u64s(&mut sp, i64 + 16, &[self.cmdline as u64, self.env as u64]);
+            write_u32s(&mut sp, i64 + 32, &[0, u32::from_le_bytes(ty)]);
+            // (Threads made from now on get theirs in create_thread.)
+            self.host64.store(true, Ordering::Release);
+        }
+        let ts: Vec<Arc<Thread>> = self.threads.lock().clone();
+        let mut sp = self.space.lock();
+        for t in ts.iter().filter(|t| t.state() != super::thread::State::Dead) {
+            let tib2 = self.info + info::TIB0 + t.tid * info::TIB_STRIDE + info::TIB2;
+            let (lo, hi) = (t.stack_base.load(Ordering::Relaxed), t.stack_top.load(Ordering::Relaxed));
+            write_tib64(&mut sp, t.tid, lo, hi, tib2, t.id);
+        }
+        Ok(())
     }
 
     /// A 64-bit program (docs/API64.md).

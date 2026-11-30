@@ -8,6 +8,29 @@ char **_rs2_argv;
 int _rs2_environ_owned;
 #define environ_owned _rs2_environ_owned
 
+/* Without environ (a DLL in a program that is not a LIBC64 one): the
+ * process's environment as environ, before it is changed. */
+static void adopt(void) {
+    if (environ)
+        return;
+    PTIB tib;
+    PPIB pib;
+    DosGetInfoBlocks(&tib, &pib);
+    const char *b = pib ? (const char *)pib->pib_pchenv : 0;
+    size_t count = 0;
+    for (const char *p = b; p && *p; p += strlen(p) + 1)
+        count++;
+    char **e = malloc(sizeof(char *) * (count + 1));
+    if (!e)
+        return;
+    count = 0;
+    for (const char *p = b; p && *p; p += strlen(p) + 1)
+        e[count++] = (char *)p;
+    e[count] = 0;
+    environ = e;
+    environ_owned = 1;
+}
+
 static size_t name_len(const char *s) {
     const char *e = strchr(s, '=');
     return e ? (size_t)(e - s) : strlen(s);
@@ -35,6 +58,7 @@ char *getenv(const char *name) {
 static _rs2_lock_t env_lock;
 
 static int set(char *entry) {
+    adopt();
     size_t n = name_len(entry);
     char **e = find(entry, n);
     if (e) {
@@ -74,6 +98,7 @@ int setenv(const char *name, const char *value, int replace) {
         return -1;
     }
     _rs2_lock(&env_lock);
+    adopt();
     if (!replace && find(name, strlen(name))) {
         _rs2_unlock(&env_lock);
         return 0;
@@ -94,6 +119,7 @@ int setenv(const char *name, const char *value, int replace) {
 
 int unsetenv(const char *name) {
     _rs2_lock(&env_lock);
+    adopt();
     char **e = find(name, strlen(name));
     if (e)
         for (; *e; e++)
@@ -104,6 +130,9 @@ int unsetenv(const char *name) {
 
 /* An environment block for DosExecPgm, from environ. */
 char *_rs2_env_block(void) {
+    _rs2_lock(&env_lock);
+    adopt();
+    _rs2_unlock(&env_lock);
     size_t len = 1;
     if (environ)
         for (char **e = environ; *e; e++)

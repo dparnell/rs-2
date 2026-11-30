@@ -898,6 +898,8 @@ const USER_PROGRAMS: &[(&str, &str)] =
         ("tnls16", "OS2\\DLL\\TNLS16.DLL"),
         ("pmdrag", "OS2\\DLL\\PMDRAG.DLL"),
         ("pmmerge", "OS2\\DLL\\PMMERGE.DLL"),
+        // OS/2's OpenGL (docs/GPU.md, "PGL"): stubs into OGL64.DLL.
+        ("opengl", "OS2\\DLL\\OPENGL.DLL"),
         ("registry", "OS2\\DLL\\REGISTRY.DLL"),
         ("pmwinx", "OS2\\DLL\\PMWINX.DLL"),
         // The Win32 layer (docs/WIN32.md).
@@ -1343,6 +1345,14 @@ fn build_userland64() -> Option<image::FileList> {
             return None;
         }
         files.push((out, "RS2\\VKDEMO64.EXE".to_string()));
+    }
+    // OS/2's OpenGL in long mode (userland64/opengl/build.sh): OGL64.DLL,
+    // which OPENGL.DLL loads into 32-bit programs.
+    let opengl = root().join("target/opengl64/OGL64.DLL");
+    if opengl.exists() {
+        let dll = out_dir.join("OGL64.DLL");
+        std::fs::copy(&opengl, &dll).ok()?;
+        files.push((dll, "RS2\\DLL64\\OGL64.DLL".to_string()));
     }
     // WebGPU for C (userland64/webgpu/build.sh: wgpu-native) and WGPUC64.
     let webgpu = root().join("target/webgpu64");

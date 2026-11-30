@@ -336,6 +336,61 @@ fn dos_load_module64(c: &mut Ctx) -> u32 {
     0
 }
 
+/// RS2API 700, Rs2LoadModule64(pszFail, cbFail, pszName, phmod): load
+/// a 64-bit DLL into a 32-bit program (as DosLoadModule), which calls its
+/// procedures through thunks of its own (OPENGL.DLL on OGL64.DLL, docs/GPU.md).
+/// The program gets the 64-bit PIB and TIBs that 64-bit code reads.
+pub fn rs2_load_module64(c: &mut Ctx) -> u32 {
+    if c.is64 {
+        return err::INVALID_FUNCTION;
+    }
+    let (fail, cbfail, pname, phmod) = (c.ptr(0), c.arg(1), c.ptr(2), c.ptr(3));
+    let Some(name) = c.read_str(pname, 260) else { return err::INVALID_ADDRESS };
+    if let Err(e) = c.process.host64() {
+        return e;
+    }
+    let loading = crate::loader::lock();
+    let used = super::module::in_use_handles(&c.process);
+    let m = match crate::loader::load_global64(&name) {
+        Ok(m) if m.format == crate::loader::Format::Elf64 => m,
+        Ok(_) => return crate::loader::err::BAD_EXE_FORMAT,
+        Err(e) => {
+            if fail != 0 && cbfail > 0 {
+                let n = (cbfail as usize - 1).min(name.len());
+                c.write_str(fail, &name[..n]);
+            }
+            return e;
+        }
+    };
+    if let Err(e) = crate::loader::attach_again(&m, &used, &mut c.space()) {
+        if fail != 0 && cbfail > 0 {
+            let n = (cbfail as usize - 1).min(m.name.len());
+            c.write_str(fail, &m.name[..n]);
+        }
+        return e;
+    }
+    {
+        let mut l = c.process.loaded.lock();
+        match l.iter_mut().find(|(x, _)| alloc::sync::Arc::ptr_eq(x, &m)) {
+            Some(e) => e.1 += 1,
+            None => l.push((m.clone(), 1)),
+        }
+    }
+    drop(loading);
+    let calls = super::module::init_order(core::slice::from_ref(&m), &c.process);
+    if calls.is_empty() {
+        if !c.write_u32(phmod, m.hmte as u32) {
+            return err::INVALID_ADDRESS;
+        }
+        return 0;
+    }
+    c.complete_return(0);
+    let (p, t) = (c.process.clone(), c.thread.clone());
+    super::module::start(&p, &t, c.f, calls, false, Some((phmod, false, m.hmte)));
+    c.no_return = true;
+    0
+}
+
 /// After a successful call: widen pointers returned through arguments.
 pub fn after(c: &Ctx, module: u8, ordinal: u16) {
     if module != 0 {
@@ -426,10 +481,12 @@ fn dos_alloc_mem64(c: &mut Ctx) -> u32 {
     {
         return err::INVALID_PARAMETER;
     }
-    let r = if flags & pag::OBJ_ANY != 0 {
+    // (64-bit DLLs in a 32-bit program allocate below 4 GB: the program
+    // gets pointers from them.)
+    let r = if flags & pag::OBJ_ANY != 0 && c.process.is64() {
         c.space().alloc64(cb as u64, flags & !pag::OBJ_ANY)
     } else {
-        c.space().alloc(cb, flags, SegKind::Data, None).map(|b| b as u64)
+        c.space().alloc(cb, flags & !pag::OBJ_ANY, SegKind::Data, None).map(|b| b as u64)
     };
     if c.trace {
         crate::trace!("    DosAllocMem64 {cb:#x} flags {flags:#x}: {r:x?}");

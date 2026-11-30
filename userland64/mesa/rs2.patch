@@ -209,10 +209,10 @@ index 6db8c42..0891c71 100644
  
 diff --git a/src/egl/drivers/rs2/egl_rs2.c b/src/egl/drivers/rs2/egl_rs2.c
 new file mode 100644
-index 0000000..359a944
+index 0000000..0624a3f
 --- /dev/null
 +++ b/src/egl/drivers/rs2/egl_rs2.c
-@@ -0,0 +1,439 @@
+@@ -0,0 +1,442 @@
 +/*
 + * Copyright 2014-2023 Haiku, Inc.; 2026 rs2 authors
 + * SPDX-License-Identifier: MIT
@@ -394,10 +394,12 @@ index 0000000..359a944
 +   if (*back != NULL) {
 +      screen->flush_frontbuffer(screen, st->pipe, *back, 0, 0,
 +                                buffer->winsysContext, 1, NULL);
-+      struct pipe_resource *t = *front;
-+      *front = *back;
-+      *back = t;
-+      p_atomic_inc(&buffer->base.stamp);
++      if (surf->SwapBehavior != EGL_BUFFER_PRESERVED) {
++         struct pipe_resource *t = *front;
++         *front = *back;
++         *back = t;
++         p_atomic_inc(&buffer->base.stamp);
++      }
 +   }
 +
 +   update_size(buffer);
@@ -441,7 +443,8 @@ index 0000000..359a944
 +   conf->base.MaxPbufferWidth = _EGL_MAX_PBUFFER_WIDTH;
 +   conf->base.MaxPbufferHeight = _EGL_MAX_PBUFFER_HEIGHT;
 +   conf->base.MaxPbufferPixels = 0;
-+   conf->base.SurfaceType = EGL_WINDOW_BIT | EGL_PBUFFER_BIT;
++   conf->base.SurfaceType =
++      EGL_WINDOW_BIT | EGL_PBUFFER_BIT | EGL_SWAP_BEHAVIOR_PRESERVED_BIT;
 +
 +   if (!_eglValidateConfig(&conf->base, EGL_FALSE)) {
 +      _eglLog(_EGL_DEBUG, "rs2: failed to validate config");
@@ -667,6 +670,35 @@ index 0000000..232a5fb
 +#define MAPI_TMP_DEFINES
 +#define MAPI_TMP_PUBLIC_ENTRIES_NO_HIDDEN
 +#include "rs2_glapi_mapi_tmp.h"
+diff --git a/src/egl/main/eglcontext.c b/src/egl/main/eglcontext.c
+index cbe0177..6d92678 100644
+--- a/src/egl/main/eglcontext.c
++++ b/src/egl/main/eglcontext.c
+@@ -32,6 +32,7 @@
+ #include <stdlib.h>
+ #include <string.h>
+ #include "util/macros.h"
++#include "util/detect_os.h"
+ #include "eglconfig.h"
+ #include "eglcurrent.h"
+ #include "egldisplay.h"
+@@ -873,8 +874,15 @@ _eglCheckMakeCurrent(_EGLContext *ctx, _EGLSurface *draw, _EGLSurface *read)
+     * "at most one context may be bound to a particular surface at a given
+     * time"
+     */
+-   if (ctx->Binding && ctx->Binding != t)
++   if (ctx->Binding && ctx->Binding != t) {
++#if DETECT_OS_RS2
++      if (getenv("RS2_EGL_MIGRATE_CONTEXTS")) {
++         ctx->Binding->CurrentContext = NULL;
++         ctx->Binding = NULL;
++      } else
++#endif
+       return _eglError(EGL_BAD_ACCESS, "eglMakeCurrent");
++   }
+    if (draw && draw->CurrentContext && draw->CurrentContext != ctx) {
+       if (draw->CurrentContext->Binding != t)
+          return _eglError(EGL_BAD_ACCESS, "eglMakeCurrent");
 diff --git a/src/egl/main/egldisplay.c b/src/egl/main/egldisplay.c
 index ef653aa..e3f11ce 100644
 --- a/src/egl/main/egldisplay.c

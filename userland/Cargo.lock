@@ -404,6 +404,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "opengl-dll"
+version = "0.1.0"
+dependencies = [
+ "os2",
+]
+
+[[package]]
 name = "orexx-dll"
 version = "0.1.0"
 dependencies = [
