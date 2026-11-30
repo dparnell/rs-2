@@ -32,13 +32,34 @@ const FADF_VARIANT: u16 = 0x800;
 const DISP_E_BADINDEX: u32 = 0x8002_000b;
 const DISP_E_ARRAYISLOCKED: u32 = 0x8002_000d;
 const DISP_E_BADVARTYPE: u32 = 0x8002_0008;
+const E_UNEXPECTED: u32 = 0x8000_ffff;
+/// FADF_AUTO, FADF_STATIC, FADF_EMBEDDED, FADF_FIXEDSIZE: not a copy's.
+const FADF_PLACED: u16 = 0x1 | 0x2 | 0x4 | 0x10;
 
 unsafe fn bounds<'a>(a: *mut SafeArray) -> &'a mut [Bound] {
     unsafe { core::slice::from_raw_parts_mut((a as *mut u8).add(16) as *mut Bound, (*a).dims as usize) }
 }
 
+/// The element type: the one kept before the descriptor
+/// (FADF_HAVEVARTYPE), else what the features say (a descriptor from
+/// SafeArrayAllocDescriptor, as MIDAS makes its data packets), else
+/// plain bytes (VT_EMPTY).
 unsafe fn vt(a: *const SafeArray) -> u16 {
-    unsafe { *((a as *const u8).sub(4) as *const u32) as u16 }
+    let f = unsafe { (*a).features };
+    if f & FADF_HAVEVARTYPE != 0 {
+        return unsafe { *((a as *const u8).sub(4) as *const u32) as u16 };
+    }
+    if f & FADF_BSTR != 0 {
+        VT_BSTR
+    } else if f & FADF_UNKNOWN != 0 {
+        VT_UNKNOWN
+    } else if f & FADF_DISPATCH != 0 {
+        VT_DISPATCH
+    } else if f & FADF_VARIANT != 0 {
+        VT_VARIANT
+    } else {
+        0
+    }
 }
 
 unsafe fn count(a: *mut SafeArray) -> u32 {
@@ -258,8 +279,11 @@ pub unsafe extern "stdcall" fn SafeArrayLock(a: *mut SafeArray) -> u32 {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn SafeArrayUnlock(a: *mut SafeArray) -> u32 {
-    if a.is_null() || unsafe { (*a).locks } == 0 {
+    if a.is_null() {
         return E_INVALIDARG;
+    }
+    if unsafe { (*a).locks } == 0 {
+        return E_UNEXPECTED;
     }
     unsafe { (*a).locks -= 1 };
     S_OK
@@ -393,6 +417,9 @@ pub unsafe extern "stdcall" fn SafeArrayRedim(a: *mut SafeArray, new: *const Bou
     S_OK
 }
 
+/// Copy: a descriptor like the array's (its element size, features
+/// and element type, whatever made it) with data of its own, each
+/// element made its own (strings copied, references added).
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn SafeArrayCopy(a: *mut SafeArray, out: *mut *mut SafeArray) -> u32 {
     if out.is_null() {
@@ -403,21 +430,38 @@ pub unsafe extern "stdcall" fn SafeArrayCopy(a: *mut SafeArray, out: *mut *mut S
         return S_OK;
     }
     unsafe {
-        let mut given: alloc::vec::Vec<Bound> = bounds(a).to_vec();
-        given.reverse();
-        let c = create(vt(a), &given);
-        if c.is_null() {
+        let dims = (*a).dims as u32;
+        let size = 4 + 16 + 8 * dims;
+        let p = alloc_zeroed(size);
+        if p.is_null() {
             return E_OUTOFMEMORY;
+        }
+        core::ptr::copy_nonoverlapping((a as *const u8).add(16), p.add(4 + 16), 8 * dims as usize);
+        let c = p.add(4) as *mut SafeArray;
+        (*c).dims = dims as u16;
+        (*c).features = (*a).features & !FADF_PLACED;
+        (*c).elem = (*a).elem;
+        if (*a).features & FADF_HAVEVARTYPE != 0 {
+            (p as *mut u32).write(vt(a) as u32);
         }
         let n = count(a);
         let e = (*a).elem;
-        core::ptr::copy_nonoverlapping((*a).data, (*c).data, (n * e) as usize);
-        let t = vt(a);
-        for i in 0..n {
-            let r = variant::own_value(t, (*c).data.add((i * e) as usize));
-            if r != S_OK {
-                SafeArrayDestroy(c);
-                return r;
+        (*c).data = alloc_zeroed(n.saturating_mul(e));
+        if (*c).data.is_null() {
+            free(p);
+            return E_OUTOFMEMORY;
+        }
+        if !(*a).data.is_null() {
+            core::ptr::copy_nonoverlapping((*a).data, (*c).data, (n * e) as usize);
+            let t = vt(a);
+            for i in 0..n {
+                let r = variant::own_value(t, (*c).data.add((i * e) as usize));
+                if r != S_OK {
+                    // What is not yet its own must not be freed with it.
+                    core::ptr::write_bytes((*c).data.add((i * e) as usize), 0, ((n - i) * e) as usize);
+                    SafeArrayDestroy(c);
+                    return r;
+                }
             }
         }
         *out = c;

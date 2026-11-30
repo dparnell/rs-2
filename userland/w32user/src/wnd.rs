@@ -1588,6 +1588,34 @@ fn sibling_below(h: u16, sx: i32, sy: i32) -> Option<u16> {
     None
 }
 
+/// The window under a transparent top-level window at a screen point:
+/// the deepest one there in the next top-level window below it (VCL's
+/// hint windows answer HTTRANSPARENT, and a click on the Object
+/// Inspector's value hint is the Inspector's).
+fn top_level_below(h: u16, sx: i32, sy: i32) -> Option<u16> {
+    let f = wnd(h).filter(|w| w.style & WS_CHILD == 0).map(|w| w.frame)?;
+    let py = screen_size().1 - 1 - sy;
+    let mut p = unsafe { WinQueryWindow(f, 0) }; // QW_NEXT: the next lower
+    for _ in 0..256 {
+        if p == 0 {
+            return None;
+        }
+        if unsafe { WinIsWindowVisible(p) } != 0 {
+            let mut r = RectL::default();
+            unsafe { WinQueryWindowRect(p, &mut r) };
+            let mut pt = PointL { x: sx, y: py };
+            unsafe { WinMapWindowPoints(HWND_DESKTOP, p, &mut pt, 1) };
+            if pt.x >= r.l && pt.x < r.r && pt.y >= r.b && pt.y < r.t {
+                let at = unsafe { WinWindowFromPoint(p, &pt, 1) };
+                let w = hwnd_above(if at != 0 { at } else { p });
+                return (w != 0 && wnd(w).is_some_and(|w| w.style & WS_DISABLED == 0)).then_some(w);
+            }
+        }
+        p = unsafe { WinQueryWindow(p, 0) };
+    }
+    None
+}
+
 fn hit_target(h: u16, lp: u32) -> (u16, u32) {
     let (sx, sy) = to_screen(h, lp as i16 as i32, (lp >> 16) as i16 as i32);
     let mut t = enabled_ancestor(h).unwrap_or(h);
@@ -1599,7 +1627,7 @@ fn hit_target(h: u16, lp: u32) -> (u16, u32) {
         // HTTRANSPARENT: the window under it there, a sibling lower in
         // the Z order (BWCC's group panels lie over the controls they
         // hold: Resource Workshop's list boxes), else its parent.
-        if let Some(b) = sibling_below(t, sx, sy) {
+        if let Some(b) = sibling_below(t, sx, sy).or_else(|| top_level_below(t, sx, sy)) {
             t = b;
             continue;
         }
@@ -2579,7 +2607,25 @@ pub fn get_message(h: u16, lo: u32, hi: u32, peek: Option<u32>) -> Option<Msg> {
             continue;
         };
         if (0x200..=0x20d).contains(&msg) {
-            (hwnd, lp) = hit_target(hwnd, lp);
+            // The window with the capture has the mouse, whatever PM
+            // addressed the message to when it was queued: a release
+            // queued before the press's SetCapture (Delphi's designer
+            // takes the capture for its form when a component icon is
+            // pressed; without the release it kept it, and the next click,
+            // anywhere, selected the form).
+            // (Messages a program posts go where it posted them.)
+            let input = q.msg & 0xffff_0000 != POSTED;
+            let cap = if input { by_client(unsafe { WinQueryCapture(HWND_DESKTOP) }).map_or(0, |w| w.hwnd) } else { 0 };
+            if cap != 0 {
+                if cap != hwnd && msg != W_MOUSEWHEEL {
+                    let (sx, sy) = to_screen(hwnd, lp as i16 as i32, (lp >> 16) as i16 as i32);
+                    let (x, y) = to_client(cap, sx, sy);
+                    lp = (y as u16 as u32) << 16 | x as u16 as u32;
+                }
+                hwnd = cap;
+            } else {
+                (hwnd, lp) = hit_target(hwnd, lp);
+            }
         }
         if msg == W_MOUSEMOVE || (0x201..=0x209).contains(&msg) {
             send(hwnd, W_SETCURSOR, hwnd as u32, (msg as u32) << 16 | 1);

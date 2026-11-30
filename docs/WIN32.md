@@ -1000,6 +1000,22 @@ The database components work (test projects in `work/d7/TEST`):
   creating it suspended and resuming it). InterBase 6.5 from the Delphi
   CD runs too (IBSERVER, its tools), but its server needs a server
   licence certificate the CD's `ib_license.dat` does not have.
+- dbExpress on the same Firebird (`dbxtest.dpr`): a TSQLConnection
+  through the InterBase driver (`dbexpint.dll` on `gds32.dll`), a
+  TSQLQuery, and TSQLDataSet, TDataSetProvider and TClientDataSet in a
+  grid, with an edit applied back to the database and put back. The
+  driver and connection files are the CD's `Borland Shared\DBExpress`
+  `.win` files installed as `dbxdrivers.ini` and `dbxconnections.ini`
+  in `E:\D7\Shared\DBExpress`. The setup writes their registry key
+  under HKEY_LOCAL_MACHINE, and the IDE copies it to HKEY_CURRENT_USER
+  (where dbExpress reads it) on its first run, as on Windows. It needed
+  SafeArrayCopy to copy an array from its descriptor (element size and
+  features) rather than its element type: MIDAS makes its data packets
+  with SafeArrayAllocDescriptor, which gives none. (The failure showed
+  as "Format '%s' invalid": Delphi 7's message for a SafeArray error
+  formats the HRESULT with %s.) The driver's index query for primary
+  keys fails on Firebird 1.5 (SQLCODE -508, on Windows too), so a
+  provider needs `upWhereAll` or key fields marked pfInKey.
 
 At design time the IDE shows live data too: a form with an active
 ClientDataSet (and a DBImage of its pictures) and an active BDE TTable
@@ -1014,9 +1030,26 @@ TVIS_SELECTED (the caret stays put), which the tree view used to
 ignore, so after a rubber-band selection a click in the tree no longer
 reached the Object Inspector.
 
+dbExpress works at design time too (`E:\DX\dxdb.dpr`): a connected
+TSQLConnection feeds a ClientDataSet's grid in the designer, the
+Connection Editor lists the connections and its Test Connection
+succeeds, and the CommandText Editor lists the server's tables and
+fields. On the way: a mouse message from PM's queue goes to the window
+with the capture, whatever PM addressed it to. The designer takes the
+capture for its form when a component's icon is pressed, and the
+release, already queued for the icon, never reached it, so the next
+click anywhere (the Object Inspector) selected the form. And a click on
+a top-level window that answers HTTRANSPARENT (VCL's hint windows: the
+Inspector's hint over a long value) goes to the window beneath it.
+
 The designer's context menu (an ActionBand pop-up) draws its frame in
 its own non-client area, which needed WM_NCCALCSIZE and WM_NCPAINT
 (Stage 2, "A program's own non-client area").
+
+Open at design time: after the selection leaves a control, a line of
+its sizing handles' frame can stay drawn; when the IDE is started on a
+project by FB.CMD the Standard page of the palette shows its buttons
+twice, scrolled.
 
 Speed button glyphs (the DBNavigator's among them) come from VCL's
 glyph cache, which builds each image's mask by drawing it with

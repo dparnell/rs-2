@@ -308,6 +308,17 @@ static void ole(void)
         sa->rgsabound[0].cElements = 8;
         sa->rgsabound[0].lLbound = 0;
         check("SafeArrayAllocData", SafeArrayAllocData(sa) == S_OK && sa->pvData != NULL);
+        /* Copied as it is, with no element type (Delphi's VarCopy of a
+         * MIDAS data packet, as a dbExpress provider applies updates). */
+        {
+            SAFEARRAY *c = NULL;
+            ((int *)sa->pvData)[7] = 1234;
+            check("SafeArrayCopy of a descriptor without an element type", SafeArrayCopy(sa, &c) == S_OK && c
+                && c->cbElements == 4 && c->rgsabound[0].cElements == 8 && c->pvData != sa->pvData && ((int *)c->pvData)[7] == 1234);
+            if (c)
+                SafeArrayDestroy(c);
+            check("SafeArrayUnlock of an array not locked: E_UNEXPECTED", SafeArrayUnlock(sa) == E_UNEXPECTED);
+        }
         check("SafeArrayDestroyData", SafeArrayDestroyData(sa) == S_OK && sa->pvData == NULL);
         check("SafeArrayDestroyDescriptor", SafeArrayDestroyDescriptor(sa) == S_OK);
     }
