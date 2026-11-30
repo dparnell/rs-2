@@ -233,8 +233,11 @@ screen; an rs2 DIVE.DLL would use the same path.
   (os2tk45/samples/opengl, 71 programs, with IBM's LIBAUX, LIBTK and
   GLUT DLLs as local test files) all start and draw, except those
   that want color index visuals (ANTIINDX, ANTIPIDX, FOGINDEX and a few
-  more) and GLUT's TEST7, whose timer callback gets the wrong value
-  (open: IBM GLUT's timers on rs2's PM, not OpenGL):
+  more). GLUT's TEST7 stops at "FAIL: time1 expected 1" as it would on
+  OS/2: IBM's GLUT.DLL calls timer callbacks with the value in EAX only
+  (`mov eax,[t+0xc]; call [t+8]`, _Optlink) while glut.h declares them
+  APIENTRY and TEST7 reads its argument from the stack, where it finds
+  GLUT's event flags:
 
   ```text
   userland64/opengl/build.sh
@@ -268,8 +271,7 @@ Open in phase 1:
 - WebRS2's `navigator.gpu` on WEBGPU.DLL or wgpu (WebRS2 is 32-bit
   today; WebGPU needs the 64-bit build).
 - OPENGL32/WGL for Win32 (the PGL route: thunks into a 64-bit DLL);
-  PGL's fonts (`pglUseFont`), color index visuals; IBM GLUT's TEST7
-  timer failure
+  PGL's fonts (`pglUseFont`), color index visuals
 - memory: EGL.DLL and VULKAN.DLL each carry their own LLVM (~50 MB of
   read-only pages each, shared by the processes that use them). Sharing one
   Gallium/LLVM DLL between them would save ~45 MB when both are loaded;
