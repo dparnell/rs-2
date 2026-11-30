@@ -1,0 +1,55 @@
+#!/bin/sh
+# Meson's C and C++ compiler for Mesa on rs2 (build.sh): compiles with clang
+# and cc64's flags, links with cc64.
+#
+#   rs2cc c|cpp ARGS...
+#
+# Links turn GNU-style options into cc64's: -shared makes a DLL (exporting
+# what Mesa's archives mark PUBLIC), -l/-L/-pthread and the like are
+# dropped (everything is in LIBC64.DLL), objects and archives pass through.
+here=$(cd "$(dirname "$0")" && pwd)
+cc64=$here/../c/cc64.sh
+lang=$1
+shift
+case " $* " in
+*" -c "* | *" -E "* | *" --version "* | *" -dumpversion "* | *" -v "* | *" -print-"*)
+    if [ "$lang" = cpp ]; then flags=$("$cc64" --flags CXX); else flags=$("$cc64" --flags C); fi
+    res=$(${CLANG:-clang} -print-resource-dir)
+    # shellcheck disable=SC2086
+    exec ${CLANG:-clang} $flags -idirafter "$res/include" "$@"
+    ;;
+esac
+case " $* " in
+*" -Wl,--version "* | *" -Wl,-v "*)
+    lld=$(ls -d "$(rustc --print sysroot)"/lib/rustlib/*/bin/rust-lld | head -1)
+    exec "$lld" -flavor gnu --version
+    ;;
+esac
+set -- "$@" --rs2cc-end
+dll=
+while [ "$1" != --rs2cc-end ]; do
+    a=$1
+    shift
+    case $a in
+    -shared) dll=1 ;;
+    -o) set -- "$@" -o "$1"; shift ;;
+    *.o | *.a | *.DLL | *.dll | *.c | *.cpp | *.cc | *.cxx | *.S | *.s) set -- "$@" "$a" ;;
+    -D* | -U* | -I* | -O* | -std=* | -f*) set -- "$@" "$a" ;;
+    -isystem | -idirafter | -include) set -- "$@" "$a" "$1"; shift ;;
+    -Wl,--start-group | -Wl,--end-group | -Wl,--as-needed | -Wl,--no-as-needed | -Wl,--no-undefined | \
+    -Wl,--gc-sections | -Wl,-O1 | -Wl,--whole-archive | -Wl,--no-whole-archive | -Wl,-soname,* | \
+    -Wl,--version-script,* | -Wl,--version-script=* | -Wl,-rpath,* | -Wl,-z,* | -Wl,--build-id* | \
+    -Wl,--allow-shlib-undefined | -Wl,-Bsymbolic*) ;;
+    # Mesa's version scripts would hide the GL entry points EGL.DLL exports.
+    -Wl,--version-script | -Wl,-soname) shift ;;
+    -Wl,*) set -- "$@" "$a" ;;
+    # The C library is all of these; any other library is not there.
+    -lc | -lm | -lpthread | -ldl | -lrt | -latomic) ;;
+    -l*) echo "rs2cc: no library ${a#-l}" >&2; exit 1 ;;
+    *) ;;
+    esac
+done
+shift
+[ "$lang" = cpp ] && set -- --cxx "$@"
+[ -n "$dll" ] && set -- --dll --export-libs "$@"
+exec "$cc64" "$@"

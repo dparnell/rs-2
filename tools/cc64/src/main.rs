@@ -9,6 +9,10 @@
 //! cc64 --flags C|CXX     (print clang's flags: userland64/cmake)
 //! ```
 //!
+//! When linking, `-Wl,A,B` passes A and B to the linker, and --export-libs
+//! exports what archives define too (by default only the objects' symbols
+//! are; Mesa's DLLs are built from archives).
+//!
 //! userland64/c/cc64.sh runs it on Unix hosts, xtask on any (rs2 too: it
 //! needs no shell). Only std, so that rustc alone can build it.
 //!
@@ -558,6 +562,7 @@ fn build() -> i32 {
     let (mut flags, mut out, mut rc) = (None, None, None);
     let (mut pm, mut dll, mut compile_only, mut libc_only, mut libcxx_only, mut is_static, mut cxx) = (false, false, false, false, false, false, false);
     let (mut cflags, mut inputs): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
+    let (mut ldflags, mut export_libs) = (Vec::<String>::new(), false);
     while let Some(a) = args.next() {
         let mut value = || Some(args.next().unwrap_or_else(|| usage()));
         match a.as_str() {
@@ -571,6 +576,8 @@ fn build() -> i32 {
             "--libcxx" => libcxx_only = true,
             "--cxx" => cxx = true,
             "--static" => is_static = true,
+            "--export-libs" => export_libs = true,
+            f if f.starts_with("-Wl,") => ldflags.extend(f[4..].split(',').map(String::from)),
             f if is_cxx(f) => {
                 cxx = true;
                 inputs.push(a);
@@ -690,7 +697,11 @@ fn build() -> i32 {
         libs.insert(0, l);
     }
     // What is linked in from an archive is not exported.
-    let mut a: Vec<String> = ["--exclude-libs=ALL", "--as-needed"].map(String::from).to_vec();
+    let mut a: Vec<String> = vec!["--as-needed".into()];
+    if !export_libs {
+        a.push("--exclude-libs=ALL".into());
+    }
+    a.extend(ldflags);
     if dll {
         a.push(format!("-soname={}", soname(&out)));
         // A DLL's: _DLL_InitTerm runs its constructors.

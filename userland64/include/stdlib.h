@@ -14,6 +14,7 @@ void *malloc(size_t);
 void *calloc(size_t, size_t);
 void *realloc(void *, size_t);
 void *reallocarray(void *, size_t, size_t);
+#include <alloca.h>
 void free(void *);
 void *aligned_alloc(size_t, size_t);
 int posix_memalign(void **, size_t, size_t);
@@ -73,5 +74,6 @@ char *_fullpath(char *, const char *, size_t);
 char *realpath(const char *__restrict, char *__restrict);
 char *mktemp(char *);
 int mkstemp(char *);
+int mkstemps(char *, int);
 _RS2_END
 #endif

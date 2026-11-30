@@ -20,6 +20,7 @@
 #define F_MYBUF 128
 #define F_STATIC 256
 #define F_BUFSET 512
+#define F_MEM 1024
 
 enum { M_NONE, M_READ, M_WRITE };
 
@@ -38,6 +39,11 @@ struct _rs2_file {
     int pid;
     char *tmpname;
     unsigned char one;
+    /* open_memstream: the growing buffer and where the caller sees it. */
+    char **mem_bufp;
+    size_t *mem_sizep;
+    char *mem;
+    size_t mem_len, mem_cap;
 };
 
 static struct _rs2_file f_err = {2, F_WRITE | F_TEXT | F_STATIC | F_NBF | F_BUFSET};
@@ -85,6 +91,24 @@ static int flush_w(FILE *f) {
         return 0;
     size_t n = f->wpos - f->buf;
     f->wpos = f->buf;
+    if (f->flags & F_MEM) {
+        if (f->mem_len + n + 1 > f->mem_cap) {
+            size_t cap = f->mem_cap * 2 > f->mem_len + n + 1 ? f->mem_cap * 2 : f->mem_len + n + 1;
+            char *m = realloc(f->mem, cap);
+            if (!m) {
+                f->flags |= F_ERR;
+                return EOF;
+            }
+            f->mem = m;
+            f->mem_cap = cap;
+        }
+        memcpy(f->mem + f->mem_len, f->buf, n);
+        f->mem_len += n;
+        f->mem[f->mem_len] = 0;
+        *f->mem_bufp = f->mem;
+        *f->mem_sizep = f->mem_len;
+        return 0;
+    }
     if (n && _rs2_rawwrite(f->fd, f->buf, n) != (long)n) {
         f->flags |= F_ERR;
         return EOF;
@@ -532,6 +556,32 @@ FILE *fdopen(int fd, const char *mode) {
     return make(fd, ff);
 }
 
+/* A write-only binary stream into memory: after fflush or fclose, *bufp
+ * is the text so far (NUL terminated, from malloc: the caller frees it)
+ * and *sizep its length. */
+FILE *open_memstream(char **bufp, size_t *sizep) {
+    if (!bufp || !sizep) {
+        errno = EINVAL;
+        return 0;
+    }
+    char *m = malloc(64);
+    if (!m)
+        return 0;
+    m[0] = 0;
+    FILE *f = make(-1, F_WRITE | F_MEM);
+    if (!f) {
+        free(m);
+        return 0;
+    }
+    f->mem = m;
+    f->mem_cap = 64;
+    f->mem_bufp = bufp;
+    f->mem_sizep = sizep;
+    *bufp = m;
+    *sizep = 0;
+    return f;
+}
+
 static int release(FILE *f) {
     int r = 0;
     if (f->mode == M_WRITE && flush_w(f))
@@ -542,7 +592,9 @@ static int release(FILE *f) {
     f->flags &= ~F_MYBUF;
     f->mode = M_NONE;
     f->nub = 0;
-    if (close(f->fd))
+    if (f->flags & F_MEM)
+        f->flags &= ~F_MEM;   /* the caller frees the buffer */
+    else if (close(f->fd))
         r = EOF;
     if (f->tmpname) {
         unlink(f->tmpname);
@@ -748,6 +800,36 @@ int mkstemp(char *t) {
     return -1;
 }
 
+/* mkstemps: mkstemp with `suffix` characters after the XXXXXX. */
+int mkstemps(char *t, int suffix) {
+    size_t n = strlen(t);
+    if (suffix < 0 || (size_t)suffix > n) {
+        errno = EINVAL;
+        return -1;
+    }
+    char *end = t + n - suffix;
+    char saved[256];
+    if ((size_t)suffix >= sizeof saved) {
+        errno = EINVAL;
+        return -1;
+    }
+    memcpy(saved, end, suffix + 1);
+    for (int i = 0; i < 1000; i++) {
+        *end = 0;
+        if (end - t >= 6)
+            memcpy(end - 6, "XXXXXX", 6);
+        if (!*mktemp(t)) {
+            memcpy(end, saved, suffix + 1);
+            return -1;
+        }
+        memcpy(end, saved, suffix + 1);
+        int fd = open(t, O_RDWR | O_CREAT | O_EXCL | O_BINARY, 0600);
+        if (fd >= 0 || errno != EEXIST)
+            return fd;
+    }
+    return -1;
+}
+
 /* popen: the command runs under the shell with one end of a pipe as its
  * standard input or output. */
 FILE *popen(const char *cmd, const char *mode) {
@@ -818,4 +900,36 @@ int pclose(FILE *f) {
     if (cwait(&st, pid, 0) < 0)
         return -1;
     return st;
+}
+
+/* <syslog.h>: to standard error, with the openlog identity. */
+static const char *log_ident;
+static int log_mask = 0xff;
+void openlog(const char *ident, int opt, int facility) {
+    (void)opt;
+    (void)facility;
+    log_ident = ident;
+}
+void closelog(void) { log_ident = 0; }
+int setlogmask(int m) {
+    int old = log_mask;
+    if (m)
+        log_mask = m;
+    return old;
+}
+void vsyslog(int pri, const char *fmt, va_list ap) {
+    if (!(log_mask & (1 << (pri & 7))))
+        return;
+    flockfile(stderr);
+    if (log_ident)
+        fprintf(stderr, "%s: ", log_ident);
+    vfprintf(stderr, fmt, ap);
+    fputc('\n', stderr);
+    funlockfile(stderr);
+}
+void syslog(int pri, const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    vsyslog(pri, fmt, ap);
+    va_end(ap);
 }

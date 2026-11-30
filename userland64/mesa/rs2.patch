@@ -1,0 +1,1094 @@
+diff --git a/include/EGL/eglplatform.h b/include/EGL/eglplatform.h
+index 6786afd..2554113 100644
+--- a/include/EGL/eglplatform.h
++++ b/include/EGL/eglplatform.h
+@@ -131,6 +131,13 @@ typedef int   EGLNativeDisplayType;
+ typedef void *EGLNativePixmapType;
+ typedef void *EGLNativeWindowType;
+ 
++#elif defined(__RS2__)
++
++/* rs2 (OS/2 Presentation Manager): windows are HWNDs, pixmaps HBITMAPs. */
++typedef void              *EGLNativeDisplayType;
++typedef khronos_uintptr_t  EGLNativePixmapType;
++typedef khronos_uintptr_t  EGLNativeWindowType;
++
+ #elif defined(__HAIKU__)
+ 
+ #include <kernel/image.h>
+diff --git a/meson.build b/meson.build
+index 59d30c8..4253046 100644
+--- a/meson.build
++++ b/meson.build
+@@ -484,6 +484,8 @@ if _platforms.contains('auto')
+     _platforms = ['x11']
+   elif host_machine.system() == 'haiku'
+     _platforms = ['haiku']
++  elif host_machine.system() == 'rs2'
++    _platforms = ['rs2']
+   elif host_machine.system() == 'windows'
+     _platforms = ['windows']
+   elif host_machine.system() == 'darwin'
+@@ -498,6 +500,7 @@ with_platform_android = _platforms.contains('android')
+ with_platform_x11 = _platforms.contains('x11')
+ with_platform_wayland = _platforms.contains('wayland')
+ with_platform_haiku = _platforms.contains('haiku')
++with_platform_rs2 = _platforms.contains('rs2')
+ with_platform_windows = _platforms.contains('windows')
+ with_platform_macos = _platforms.contains('macos')
+ 
+@@ -530,7 +533,7 @@ if with_glx == 'auto'
+     with_glx = 'disabled'
+   elif with_dri
+     with_glx = 'dri'
+-  elif with_platform_haiku
++  elif with_platform_haiku or with_platform_rs2
+     with_glx = 'disabled'
+   elif host_machine.system() == 'windows'
+     with_glx = 'disabled'
+@@ -568,7 +571,7 @@ with_xlib_lease = get_option('xlib-lease') \
+   .allowed()
+ 
+ with_egl = get_option('egl') \
+-  .require(with_platform_windows or with_platform_haiku or with_dri or with_platform_android, error_message : 'EGL requires DRI, Haiku, Windows or Android') \
++  .require(with_platform_windows or with_platform_haiku or with_platform_rs2 or with_dri or with_platform_android, error_message : 'EGL requires DRI, Haiku, rs2, Windows or Android') \
+   .disable_auto_if(with_platform_haiku) \
+   .allowed()
+ 
+@@ -583,7 +586,7 @@ if with_egl
+   endif
+ 
+   # All the other platforms can be detected and cannot reach the native platform code
+-  _undetectable_platforms = ['x11', 'haiku', 'android', 'surfaceless']
++  _undetectable_platforms = ['x11', 'haiku', 'android', 'surfaceless', 'rs2']
+ 
+   # Don't enforce the native platform if none of the undetectable platforms are enabled
+   _undetectable_platforms_enabled = []
+diff --git a/meson.options b/meson.options
+index beb2837..6294c2b 100644
+--- a/meson.options
++++ b/meson.options
+@@ -12,7 +12,7 @@ option(
+   type : 'array',
+   value : ['auto'],
+   choices : [
+-    'auto', 'x11', 'wayland', 'haiku', 'android', 'windows', 'macos',
++    'auto', 'x11', 'wayland', 'haiku', 'android', 'windows', 'macos', 'rs2',
+   ],
+   description : 'window systems to support. If this is set to `auto`, all ' +
+                 'platforms applicable will be enabled.'
+@@ -23,7 +23,7 @@ option(
+   type : 'combo',
+   value : 'auto',
+   choices : [
+-    'auto', 'x11', 'haiku', 'android', 'surfaceless',
++    'auto', 'x11', 'haiku', 'android', 'surfaceless', 'rs2',
+   ],
+   description : 'the window system EGL assumes for EGL_DEFAULT_DISPLAY',
+ )
+diff --git a/src/egl/drivers/rs2/egl_rs2.c b/src/egl/drivers/rs2/egl_rs2.c
+new file mode 100644
+index 0000000..42bb4b3
+--- /dev/null
++++ b/src/egl/drivers/rs2/egl_rs2.c
+@@ -0,0 +1,449 @@
++/*
++ * Copyright 2014-2023 Haiku, Inc.; 2026 rs2 authors
++ * SPDX-License-Identifier: MIT
++ *
++ * EGL for rs2's Presentation Manager: a C version of Haiku's driver
++ * (drivers/haiku) on the same "hgl" Gallium frontend. Window surfaces are
++ * PM windows (EGLNativeWindowType is the HWND); rendering is done by a
++ * software Gallium driver (softpipe or llvmpipe) into memory, and
++ * eglSwapBuffers copies the frame into the window (winsys/sw/rs2).
++ */
++
++#include <errno.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++
++#include "eglconfig.h"
++#include "eglcontext.h"
++#include "eglcurrent.h"
++#include "egldevice.h"
++#include "egldisplay.h"
++#include "egldriver.h"
++#include "eglimage.h"
++#include "egllog.h"
++#include "eglsurface.h"
++#include "egltypedefs.h"
++
++#include "pipe/p_context.h"
++#include "pipe/p_defines.h"
++#include "state_tracker/st_context.h"
++#include "main/glthread.h"
++#include "util/u_atomic.h"
++
++#include "rs2/rs2_sw_winsys.h"
++#include "hgl_context.h"
++
++#include "target-helpers/inline_sw_helper.h"
++
++_EGL_DRIVER_STANDARD_TYPECASTS(rs2_egl)
++
++struct rs2_egl_display {
++   int ref_count;
++   struct hgl_display *disp;
++};
++
++struct rs2_egl_config {
++   _EGLConfig base;
++};
++
++struct rs2_egl_context {
++   _EGLContext base;
++   struct hgl_context *ctx;
++};
++
++struct rs2_egl_surface {
++   _EGLSurface base;
++   struct hgl_buffer *fb;
++   struct pipe_fence_handle *throttle_fence;
++};
++
++static void
++update_size(struct hgl_buffer *buffer)
++{
++   unsigned w, h;
++   if (!buffer->winsysContext)
++      return;
++   rs2_pm_window_size((uintptr_t)buffer->winsysContext, &w, &h);
++   if (w == 0 || h == 0)
++      w = h = 1;
++   if (buffer->newWidth != w || buffer->newHeight != h) {
++      buffer->newWidth = w;
++      buffer->newHeight = h;
++      p_atomic_inc(&buffer->base.stamp);
++   }
++}
++
++static struct rs2_egl_surface *
++rs2_new_surface(_EGLDisplay *disp, EGLint type, _EGLConfig *conf,
++                void *native_window, const EGLint *attrib_list)
++{
++   struct rs2_egl_display *dpy = rs2_egl_display(disp);
++   struct rs2_egl_surface *surf = calloc(1, sizeof(*surf));
++   if (!surf) {
++      _eglError(EGL_BAD_ALLOC, "eglCreateSurface");
++      return NULL;
++   }
++   if (!_eglInitSurface(&surf->base, disp, type, conf, attrib_list,
++                        native_window)) {
++      free(surf);
++      return NULL;
++   }
++   struct st_visual visual;
++   hgl_get_st_visual(&visual, HGL_DOUBLE | HGL_DEPTH | HGL_STENCIL);
++   surf->fb = hgl_create_st_framebuffer(dpy->disp, &visual, native_window);
++   if (!surf->fb) {
++      free(surf);
++      _eglError(EGL_BAD_ALLOC, "eglCreateSurface");
++      return NULL;
++   }
++   return surf;
++}
++
++/* eglCreateWindowSurface: native_window is a PM window handle. */
++static _EGLSurface *
++rs2_create_window_surface(_EGLDisplay *disp, _EGLConfig *conf,
++                          void *native_window, const EGLint *attrib_list)
++{
++   if (!native_window) {
++      _eglError(EGL_BAD_NATIVE_WINDOW, "eglCreateWindowSurface");
++      return NULL;
++   }
++   struct rs2_egl_surface *surf =
++      rs2_new_surface(disp, EGL_WINDOW_BIT, conf, native_window, attrib_list);
++   if (!surf)
++      return NULL;
++   update_size(surf->fb);
++   surf->base.Width = surf->fb->newWidth;
++   surf->base.Height = surf->fb->newHeight;
++   return &surf->base;
++}
++
++static _EGLSurface *
++rs2_create_pixmap_surface(_EGLDisplay *disp, _EGLConfig *conf,
++                          void *native_pixmap, const EGLint *attrib_list)
++{
++   _eglError(EGL_BAD_MATCH, "eglCreatePixmapSurface");
++   return NULL;
++}
++
++static _EGLSurface *
++rs2_create_pbuffer_surface(_EGLDisplay *disp, _EGLConfig *conf,
++                           const EGLint *attrib_list)
++{
++   struct rs2_egl_surface *surf =
++      rs2_new_surface(disp, EGL_PBUFFER_BIT, conf, NULL, attrib_list);
++   if (!surf)
++      return NULL;
++   surf->fb->newWidth = surf->base.Width;
++   surf->fb->newHeight = surf->base.Height;
++   p_atomic_inc(&surf->fb->base.stamp);
++   return &surf->base;
++}
++
++static EGLBoolean
++rs2_destroy_surface(_EGLDisplay *disp, _EGLSurface *surf)
++{
++   struct rs2_egl_display *dpy = rs2_egl_display(disp);
++   if (_eglPutSurface(surf)) {
++      struct rs2_egl_surface *s = rs2_egl_surface(surf);
++      struct pipe_screen *screen = dpy->disp->fscreen->screen;
++      screen->fence_reference(screen, &s->throttle_fence, NULL);
++      hgl_destroy_st_framebuffer(s->fb);
++      free(surf);
++   }
++   return EGL_TRUE;
++}
++
++static EGLBoolean
++rs2_swap_buffers(_EGLDisplay *disp, _EGLSurface *surf)
++{
++   struct rs2_egl_display *dpy = rs2_egl_display(disp);
++   struct rs2_egl_surface *s = rs2_egl_surface(surf);
++   struct rs2_egl_context *ctx = rs2_egl_context(surf->CurrentContext);
++   if (ctx == NULL)
++      return EGL_FALSE;
++
++   struct st_context *st = ctx->ctx->st;
++   struct pipe_screen *screen = dpy->disp->fscreen->screen;
++   struct hgl_buffer *buffer = s->fb;
++   struct pipe_resource **front = &buffer->textures[ST_ATTACHMENT_FRONT_LEFT];
++   struct pipe_resource **back = &buffer->textures[ST_ATTACHMENT_BACK_LEFT];
++
++   if (*back != NULL)
++      st->pipe->flush_resource(st->pipe, *back);
++
++   _mesa_glthread_finish(st->ctx);
++
++   struct pipe_fence_handle *new_fence = NULL;
++   st_context_flush(st, ST_FLUSH_FRONT, &new_fence, NULL, NULL);
++   if (s->throttle_fence) {
++      screen->fence_finish(screen, NULL, s->throttle_fence, OS_TIMEOUT_INFINITE);
++      screen->fence_reference(screen, &s->throttle_fence, NULL);
++   }
++   s->throttle_fence = new_fence;
++
++   if (*back != NULL) {
++      screen->flush_frontbuffer(screen, st->pipe, *back, 0, 0,
++                                buffer->winsysContext, 1, NULL);
++      struct pipe_resource *t = *front;
++      *front = *back;
++      *back = t;
++      p_atomic_inc(&buffer->base.stamp);
++   }
++
++   update_size(buffer);
++   surf->Width = buffer->newWidth;
++   surf->Height = buffer->newHeight;
++
++   st_context_invalidate_state(st, ST_INVALIDATE_FB_STATE);
++   return EGL_TRUE;
++}
++
++static EGLBoolean
++rs2_add_config(_EGLDisplay *disp, EGLint id, EGLint alpha, EGLint depth,
++               EGLint stencil)
++{
++   struct rs2_egl_config *conf = calloc(1, sizeof(*conf));
++   if (!conf)
++      return _eglError(EGL_BAD_ALLOC, "rs2_add_config");
++
++   _eglInitConfig(&conf->base, disp, id);
++   conf->base.RedSize = 8;
++   conf->base.GreenSize = 8;
++   conf->base.BlueSize = 8;
++   conf->base.AlphaSize = alpha;
++   conf->base.ColorBufferType = EGL_RGB_BUFFER;
++   conf->base.BufferSize = 24 + alpha;
++   conf->base.ConfigCaveat = EGL_NONE;
++   conf->base.BindToTextureRGB = EGL_FALSE;
++   conf->base.BindToTextureRGBA = EGL_FALSE;
++   conf->base.DepthSize = depth;
++   conf->base.StencilSize = stencil;
++   conf->base.TransparentType = EGL_NONE;
++   conf->base.NativeRenderable = EGL_TRUE;
++   conf->base.NativeVisualID = 0;
++   conf->base.NativeVisualType = EGL_NONE;
++   conf->base.RenderableType = EGL_OPENGL_BIT | EGL_OPENGL_ES_BIT |
++                               EGL_OPENGL_ES2_BIT | EGL_OPENGL_ES3_BIT_KHR;
++   conf->base.Conformant = conf->base.RenderableType;
++   conf->base.SampleBuffers = 0;
++   conf->base.Samples = 0;
++   conf->base.Level = 0;
++   conf->base.MaxPbufferWidth = _EGL_MAX_PBUFFER_WIDTH;
++   conf->base.MaxPbufferHeight = _EGL_MAX_PBUFFER_HEIGHT;
++   conf->base.MaxPbufferPixels = 0;
++   conf->base.SurfaceType = EGL_WINDOW_BIT | EGL_PBUFFER_BIT;
++
++   if (!_eglValidateConfig(&conf->base, EGL_FALSE)) {
++      _eglLog(_EGL_DEBUG, "rs2: failed to validate config");
++      free(conf);
++      return EGL_FALSE;
++   }
++   _eglLinkConfig(&conf->base);
++   return EGL_TRUE;
++}
++
++static void
++rs2_display_destroy(_EGLDisplay *disp)
++{
++   if (!disp)
++      return;
++   struct rs2_egl_display *dpy = rs2_egl_display(disp);
++   if (!dpy)
++      return;
++   assert(dpy->ref_count > 0);
++   if (!p_atomic_dec_zero(&dpy->ref_count))
++      return;
++   struct pipe_screen *screen = dpy->disp->fscreen->screen;
++   hgl_destroy_display(dpy->disp);
++   dpy->disp = NULL;
++   screen->destroy(screen);
++   free(dpy);
++   disp->DriverData = NULL;
++}
++
++static EGLBoolean
++rs2_initialize_impl(_EGLDisplay *disp)
++{
++   struct rs2_egl_display *dpy = calloc(1, sizeof(*dpy));
++   if (!dpy)
++      return _eglError(EGL_BAD_ALLOC, "eglInitialize");
++
++   struct sw_winsys *winsys = rs2_create_sw_winsys();
++   struct pipe_screen *screen = winsys ? sw_screen_create(winsys) : NULL;
++   if (!screen) {
++      if (winsys)
++         winsys->destroy(winsys);
++      free(dpy);
++      return _eglError(EGL_NOT_INITIALIZED, "eglInitialize");
++   }
++   dpy->ref_count = 1;
++   dpy->disp = hgl_create_display(screen);
++   disp->DriverData = dpy;
++
++   disp->ClientAPIs = 0;
++   if (_eglIsApiValid(EGL_OPENGL_API))
++      disp->ClientAPIs |= EGL_OPENGL_BIT;
++   if (_eglIsApiValid(EGL_OPENGL_ES_API))
++      disp->ClientAPIs |=
++         EGL_OPENGL_ES_BIT | EGL_OPENGL_ES2_BIT | EGL_OPENGL_ES3_BIT_KHR;
++
++   disp->Extensions.KHR_no_config_context = EGL_TRUE;
++   disp->Extensions.KHR_surfaceless_context = EGL_TRUE;
++   disp->Extensions.MESA_query_driver = EGL_TRUE;
++   disp->Extensions.IMG_context_priority = screen->caps.context_priority_mask;
++   disp->Extensions.NV_context_priority_realtime =
++      disp->Extensions.IMG_context_priority &
++      (1 << __EGL_CONTEXT_PRIORITY_REALTIME_BIT);
++   disp->Extensions.EXT_pixel_format_float = EGL_TRUE;
++   if (screen->is_format_supported(screen, PIPE_FORMAT_B8G8R8A8_SRGB,
++                                   PIPE_TEXTURE_2D, 0, 0,
++                                   PIPE_BIND_RENDER_TARGET))
++      disp->Extensions.KHR_gl_colorspace = EGL_TRUE;
++   disp->Extensions.KHR_create_context = EGL_TRUE;
++   disp->Extensions.KHR_reusable_sync = EGL_TRUE;
++
++   /* The framebuffers always have depth and stencil (hgl visual); the
++    * configs say so. */
++   rs2_add_config(disp, 1, 8, 24, 8);
++   rs2_add_config(disp, 2, 0, 24, 8);
++   if (!_eglGetArraySize(disp->Configs)) {
++      rs2_display_destroy(disp);
++      return _eglError(EGL_NOT_INITIALIZED, "eglInitialize");
++   }
++   return EGL_TRUE;
++}
++
++static EGLBoolean
++rs2_initialize(_EGLDisplay *disp)
++{
++   struct rs2_egl_display *dpy = rs2_egl_display(disp);
++   if (dpy) {
++      dpy->ref_count++;
++      return EGL_TRUE;
++   }
++   switch (disp->Platform) {
++   case _EGL_PLATFORM_SURFACELESS:
++   case _EGL_PLATFORM_RS2:
++   case _EGL_PLATFORM_DEVICE:
++      return rs2_initialize_impl(disp);
++   default:
++      return _eglError(EGL_NOT_INITIALIZED, "eglInitialize");
++   }
++}
++
++static EGLBoolean
++rs2_terminate(_EGLDisplay *disp)
++{
++   rs2_display_destroy(disp);
++   return EGL_TRUE;
++}
++
++static _EGLContext *
++rs2_create_context(_EGLDisplay *disp, _EGLConfig *conf,
++                   _EGLContext *share_list, const EGLint *attrib_list)
++{
++   struct rs2_egl_display *dpy = rs2_egl_display(disp);
++   struct st_visual visual;
++   hgl_get_st_visual(&visual, HGL_DOUBLE | HGL_DEPTH | HGL_STENCIL);
++
++   struct rs2_egl_context *context = calloc(1, sizeof(*context));
++   if (!context) {
++      _eglError(EGL_BAD_ALLOC, "eglCreateContext");
++      return NULL;
++   }
++   if (!_eglInitContext(&context->base, disp, conf, share_list, attrib_list))
++      goto cleanup;
++
++   /* The API and version asked for (EGL_KHR_create_context). */
++   _EGLContext *b = &context->base;
++   int profile = API_OPENGL_COMPAT;
++   unsigned flags = 0;
++   if (b->ClientAPI == EGL_OPENGL_ES_API) {
++      profile = b->ClientMajorVersion >= 2 ? API_OPENGLES2 : API_OPENGLES;
++   } else if ((b->Profile & EGL_CONTEXT_OPENGL_CORE_PROFILE_BIT_KHR) &&
++              (b->ClientMajorVersion > 3 ||
++               (b->ClientMajorVersion == 3 && b->ClientMinorVersion >= 2))) {
++      profile = API_OPENGL_CORE;
++   }
++   if (b->Flags & EGL_CONTEXT_OPENGL_DEBUG_BIT_KHR)
++      flags |= ST_CONTEXT_FLAG_DEBUG;
++   if (b->Flags & EGL_CONTEXT_OPENGL_FORWARD_COMPATIBLE_BIT_KHR)
++      flags |= ST_CONTEXT_FLAG_FORWARD_COMPATIBLE;
++
++   context->ctx = hgl_create_context_attribs(
++      dpy->disp, &visual,
++      share_list == NULL ? NULL : rs2_egl_context(share_list)->ctx->st,
++      profile, b->ClientMajorVersion, b->ClientMinorVersion, flags);
++   if (context->ctx == NULL) {
++      _eglError(EGL_BAD_MATCH, "eglCreateContext");
++      goto cleanup;
++   }
++   return &context->base;
++
++cleanup:
++   free(context);
++   return NULL;
++}
++
++static EGLBoolean
++rs2_destroy_context(_EGLDisplay *disp, _EGLContext *ctx)
++{
++   if (_eglPutContext(ctx)) {
++      hgl_destroy_context(rs2_egl_context(ctx)->ctx);
++      free(ctx);
++   }
++   return EGL_TRUE;
++}
++
++static EGLBoolean
++rs2_make_current(_EGLDisplay *disp, _EGLSurface *dsurf, _EGLSurface *rsurf,
++                 _EGLContext *ctx)
++{
++   struct rs2_egl_context *c = rs2_egl_context(ctx);
++   struct rs2_egl_surface *ds = rs2_egl_surface(dsurf);
++   struct rs2_egl_surface *rs = rs2_egl_surface(rsurf);
++   _EGLContext *old_ctx;
++   _EGLSurface *old_dsurf, *old_rsurf;
++
++   if (!_eglBindContext(ctx, dsurf, rsurf, &old_ctx, &old_dsurf, &old_rsurf))
++      return EGL_FALSE;
++
++   if (old_ctx == ctx && old_dsurf == dsurf && old_rsurf == rsurf) {
++      _eglPutSurface(old_dsurf);
++      _eglPutSurface(old_rsurf);
++      _eglPutContext(old_ctx);
++      return EGL_TRUE;
++   }
++
++   if (ctx == NULL) {
++      st_api_make_current(NULL, NULL, NULL);
++   } else {
++      if (ds != NULL && dsurf != old_dsurf)
++         update_size(ds->fb);
++      st_api_make_current(c->ctx->st, ds == NULL ? NULL : &ds->fb->base,
++                          rs == NULL ? NULL : &rs->fb->base);
++   }
++
++   if (old_dsurf != NULL)
++      rs2_destroy_surface(disp, old_dsurf);
++   if (old_rsurf != NULL)
++      rs2_destroy_surface(disp, old_rsurf);
++   if (old_ctx != NULL)
++      rs2_destroy_context(disp, old_ctx);
++   return EGL_TRUE;
++}
++
++const _EGLDriver _eglDriver = {
++   .Initialize = rs2_initialize,
++   .Terminate = rs2_terminate,
++   .CreateContext = rs2_create_context,
++   .DestroyContext = rs2_destroy_context,
++   .MakeCurrent = rs2_make_current,
++   .CreateWindowSurface = rs2_create_window_surface,
++   .CreatePixmapSurface = rs2_create_pixmap_surface,
++   .CreatePbufferSurface = rs2_create_pbuffer_surface,
++   .DestroySurface = rs2_destroy_surface,
++   .SwapBuffers = rs2_swap_buffers,
++};
+diff --git a/src/egl/drivers/rs2/rs2_gl_public.c b/src/egl/drivers/rs2/rs2_gl_public.c
+new file mode 100644
+index 0000000..3ebabdf
+--- /dev/null
++++ b/src/egl/drivers/rs2/rs2_gl_public.c
+@@ -0,0 +1,13 @@
++/*
++ * Copyright 2026 rs2 authors
++ * SPDX-License-Identifier: MIT
++ *
++ * rs2 has no libGL or libGLESv2: EGL.DLL exports every GL and GLES entry
++ * point itself (C versions, calling through the current dispatch table),
++ * as libgles2_public.c does for libGLESv2.
++ */
++#include "glapi/glapi_priv.h"
++
++#define MAPI_TMP_DEFINES
++#define MAPI_TMP_PUBLIC_ENTRIES_NO_HIDDEN
++#include "rs2_glapi_mapi_tmp.h"
+diff --git a/src/egl/main/egldisplay.c b/src/egl/main/egldisplay.c
+index ef653aa..e3f11ce 100644
+--- a/src/egl/main/egldisplay.c
++++ b/src/egl/main/egldisplay.c
+@@ -84,6 +84,7 @@ static const struct {
+    {_EGL_PLATFORM_SURFACELESS, "surfaceless"},
+    {_EGL_PLATFORM_DEVICE, "device"},
+    {_EGL_PLATFORM_WINDOWS, "windows"},
++   {_EGL_PLATFORM_RS2, "rs2"},
+ };
+ 
+ /**
+diff --git a/src/egl/main/egldisplay.h b/src/egl/main/egldisplay.h
+index 6178140..af43d63 100644
+--- a/src/egl/main/egldisplay.h
++++ b/src/egl/main/egldisplay.h
+@@ -55,6 +55,7 @@ enum _egl_platform_type {
+    _EGL_PLATFORM_SURFACELESS,
+    _EGL_PLATFORM_DEVICE,
+    _EGL_PLATFORM_WINDOWS,
++   _EGL_PLATFORM_RS2,
+ 
+    _EGL_NUM_PLATFORMS,
+    _EGL_INVALID_PLATFORM = -1
+diff --git a/src/egl/meson.build b/src/egl/meson.build
+index b055360..62ac5aa 100644
+--- a/src/egl/meson.build
++++ b/src/egl/meson.build
+@@ -135,6 +135,27 @@ elif with_platform_haiku
+ 
+   link_for_egl += [libmesa, libgallium, libswhgl, libsthgl, libglapi]
+   deps_for_egl += [cpp.find_library('be'), driver_swrast]
++elif with_platform_rs2
++  c_args_for_egl += [
++    '-D_EGL_BUILT_IN_DRIVER_RS2',
++  ]
++  files_egl += files('drivers/rs2/egl_rs2.c', 'drivers/rs2/rs2_gl_public.c')
++  files_egl += custom_target(
++    'rs2_glapi_mapi_tmp.h',
++    input : ['../mesa/glapi/new/gen_gldispatch_mapi.py', '../mesa/glapi/glapi/registry/gl.xml'],
++    output : 'rs2_glapi_mapi_tmp.h',
++    command : [prog_python, '@INPUT0@', 'rs2', '@INPUT1@'],
++    depend_files : glapi_xml_py_deps,
++    capture : true,
++  )
++  incs_for_egl += [inc_src]
++
++  incs_for_egl += [inc_gallium, inc_gallium_aux, inc_gallium_drivers, inc_gallium_winsys, inc_gallium_winsys_sw]
++  incs_for_egl += [inc_mesa]
++  incs_for_egl += [include_directories('../gallium/frontends/hgl')]
++
++  link_for_egl += [libmesa, libgallium, libswrs2, libsthgl, libglapi]
++  deps_for_egl += [driver_swrast]
+ elif with_platform_windows
+   c_args_for_egl += [
+     '-DEGLAPI=', '-DPUBLIC='
+@@ -190,6 +211,18 @@ if egl_native_platform != ''
+   c_args_for_egl += '-D_EGL_NATIVE_PLATFORM=_EGL_PLATFORM_@0@'.format(egl_native_platform.to_upper())
+ endif
+ 
++# always use lib on Windows, but avoid warnings elsewhere
++egl_name_prefix = []
++egl_lib_kwargs = {'version' : egl_lib_version, 'soversion' : egl_lib_soversion}
++if with_platform_rs2
++  egl_lib_kwargs = {}
++endif
++if host_machine.system() == 'windows'
++  egl_name_prefix = 'lib'
++elif with_platform_rs2
++  egl_name_prefix = ''
++endif
++
+ libegl = shared_library(
+   egl_lib_name,
+   files_egl,
+@@ -204,9 +237,10 @@ libegl = shared_library(
+   link_depends : [link_deps_for_egl],
+   dependencies : [deps_for_egl, dep_dl, dep_libdrm, dep_clock, dep_thread, idep_mesautil],
+   install : true,
+-  version : egl_lib_version,
+-  soversion : egl_lib_soversion,
+-  name_prefix : host_machine.system() == 'windows' ? 'lib' : [],  # always use lib, but avoid warnings on !windows
++  kwargs : egl_lib_kwargs,
++  # rs2: EGL.DLL, in C:\RS2\DLL64
++  name_prefix : egl_name_prefix,
++  name_suffix : with_platform_rs2 ? 'DLL' : [],
+   vs_module_defs : egl_def
+ )
+ 
+diff --git a/src/gallium/frontends/hgl/hgl.c b/src/gallium/frontends/hgl/hgl.c
+index e9af7b6..31547d6 100644
+--- a/src/gallium/frontends/hgl/hgl.c
++++ b/src/gallium/frontends/hgl/hgl.c
+@@ -249,6 +249,14 @@ hgl_destroy_st_framebuffer(struct hgl_buffer *buffer)
+ 
+ struct hgl_context*
+ hgl_create_context(struct hgl_display *display, struct st_visual* visual, struct st_context* shared)
++{
++	return hgl_create_context_attribs(display, visual, shared, API_OPENGL_COMPAT, 1, 0, 0);
++}
++
++
++struct hgl_context*
++hgl_create_context_attribs(struct hgl_display *display, struct st_visual* visual,
++	struct st_context* shared, int profile, int major, int minor, unsigned flags)
+ {
+ 	struct hgl_context* context = CALLOC_STRUCT(hgl_context);
+ 	assert(context);
+@@ -257,10 +265,11 @@ hgl_create_context(struct hgl_display *display, struct st_visual* visual, struct
+ 	struct st_context_attribs attribs;
+ 	memset(&attribs, 0, sizeof(attribs));
+ 	attribs.options.force_glsl_extensions_warn = false;
+-	attribs.profile = API_OPENGL_COMPAT;
++	attribs.profile = profile;
+ 	attribs.visual = *visual;
+-	attribs.major = 1;
+-	attribs.minor = 0;
++	attribs.major = major;
++	attribs.minor = minor;
++	attribs.flags = flags;
+ 
+ 	enum st_context_error result;
+ 	context->st = st_api_create_context(display->fscreen, &attribs, &result, shared);
+diff --git a/src/gallium/frontends/hgl/hgl_context.h b/src/gallium/frontends/hgl/hgl_context.h
+index 711e63e..61aa13d 100644
+--- a/src/gallium/frontends/hgl/hgl_context.h
++++ b/src/gallium/frontends/hgl/hgl_context.h
+@@ -15,6 +15,12 @@
+ 
+ #include "frontend/api.h"
+ 
++#ifdef __RS2__
++#include <stdint.h>
++typedef int64_t int64;
++typedef unsigned long ulong;
++#endif
++
+ // visual options
+ #define HGL_RGB			0
+ #define HGL_INDEX		1
+@@ -79,6 +85,9 @@ struct hgl_buffer* hgl_create_st_framebuffer(struct hgl_display *display, struct
+ void hgl_destroy_st_framebuffer(struct hgl_buffer *buffer);
+ 
+ struct hgl_context* hgl_create_context(struct hgl_display *display, struct st_visual* visual, struct st_context* shared);
++// profile is an enum gl_api (API_OPENGL_COMPAT...), flags ST_CONTEXT_FLAG_*
++struct hgl_context* hgl_create_context_attribs(struct hgl_display *display, struct st_visual* visual,
++	struct st_context* shared, int profile, int major, int minor, unsigned flags);
+ void hgl_destroy_context(struct hgl_context* context);
+ 
+ // hgl visual
+diff --git a/src/gallium/meson.build b/src/gallium/meson.build
+index 25e9511..2565293 100644
+--- a/src/gallium/meson.build
++++ b/src/gallium/meson.build
+@@ -48,6 +48,9 @@ subdir('winsys/sw/wrapper')
+ if with_platform_haiku
+   subdir('winsys/sw/hgl')
+ endif
++if with_platform_rs2
++  subdir('winsys/sw/rs2')
++endif
+ if with_gallium_softpipe
+   subdir('drivers/softpipe')
+ else
+@@ -227,7 +230,7 @@ if with_dri
+   subdir('frontends/dri')
+   subdir('targets/dri')
+ endif
+-if with_platform_haiku
++if with_platform_haiku or with_platform_rs2
+   subdir('frontends/hgl')
+ endif
+ if with_platform_windows
+diff --git a/src/gallium/winsys/sw/rs2/meson.build b/src/gallium/winsys/sw/rs2/meson.build
+new file mode 100644
+index 0000000..9c87e86
+--- /dev/null
++++ b/src/gallium/winsys/sw/rs2/meson.build
+@@ -0,0 +1,11 @@
++# Copyright 2026 rs2 authors
++# SPDX-License-Identifier: MIT
++
++libswrs2 = static_library(
++  'swrs2',
++  files('rs2_sw_winsys.c', 'rs2_pm.c'),
++  gnu_symbol_visibility : 'hidden',
++  include_directories : [inc_gallium, inc_include, inc_src, inc_gallium_aux],
++  dependencies: idep_mesautil,
++  build_by_default : false,
++)
+diff --git a/src/gallium/winsys/sw/rs2/rs2_pm.c b/src/gallium/winsys/sw/rs2/rs2_pm.c
+new file mode 100644
+index 0000000..a8218a8
+--- /dev/null
++++ b/src/gallium/winsys/sw/rs2/rs2_pm.c
+@@ -0,0 +1,70 @@
++/*
++ * Copyright 2026 rs2 authors
++ * SPDX-License-Identifier: MIT
++ *
++ * The PM half of the rs2 software winsys.
++ */
++#include <os2.h>
++#include <stdlib.h>
++#include <string.h>
++
++#include "rs2_sw_winsys.h"
++
++void
++rs2_pm_window_size(uintptr_t hwnd, unsigned *width, unsigned *height)
++{
++   RECTL r;
++   if (!hwnd || !WinQueryWindowRect((HWND)hwnd, &r)) {
++      *width = *height = 0;
++      return;
++   }
++   *width = r.xRight > r.xLeft ? (unsigned)(r.xRight - r.xLeft) : 0;
++   *height = r.yTop > r.yBottom ? (unsigned)(r.yTop - r.yBottom) : 0;
++}
++
++/* The rendered image (B8G8R8X8, top row first) into the window's lower
++ * left corner. PM bitmaps are bottom row first, 24 bits per pel here, each
++ * row padded to 4 bytes. */
++void
++rs2_pm_present(uintptr_t hwnd, const void *bgrx, unsigned width,
++               unsigned height, unsigned stride)
++{
++   static unsigned char *bits;
++   static size_t bits_size;
++   size_t row = ((size_t)width * 3 + 3) & ~(size_t)3;
++   size_t need = row * height;
++
++   if (!hwnd || !width || !height)
++      return;
++   if (need > bits_size) {
++      free(bits);
++      bits = malloc(need);
++      bits_size = bits ? need : 0;
++      if (!bits)
++         return;
++   }
++   for (unsigned y = 0; y < height; y++) {
++      const unsigned char *s = (const unsigned char *)bgrx + (size_t)(height - 1 - y) * stride;
++      unsigned char *d = bits + (size_t)y * row;
++      for (unsigned x = 0; x < width; x++, s += 4, d += 3) {
++         d[0] = s[0];
++         d[1] = s[1];
++         d[2] = s[2];
++      }
++   }
++
++   BITMAPINFO2 bmi;
++   memset(&bmi, 0, sizeof bmi);
++   bmi.cbFix = 16;
++   bmi.cx = width;
++   bmi.cy = height;
++   bmi.cPlanes = 1;
++   bmi.cBitCount = 24;
++   /* Target corners are inclusive, source corners exclusive. */
++   POINTL pts[4] = {{0, 0}, {(LONG)width - 1, (LONG)height - 1}, {0, 0}, {(LONG)width, (LONG)height}};
++   HPS hps = WinGetPS((HWND)hwnd);
++   if (!hps)
++      return;
++   GpiDrawBits(hps, bits, &bmi, 4, pts, ROP_SRCCOPY, BBO_IGNORE);
++   WinReleasePS(hps);
++}
+diff --git a/src/gallium/winsys/sw/rs2/rs2_sw_winsys.c b/src/gallium/winsys/sw/rs2/rs2_sw_winsys.c
+new file mode 100644
+index 0000000..24a077c
+--- /dev/null
++++ b/src/gallium/winsys/sw/rs2/rs2_sw_winsys.c
+@@ -0,0 +1,140 @@
++/*
++ * Copyright 2026 rs2 authors
++ * SPDX-License-Identifier: MIT
++ *
++ * Software winsys for rs2's Presentation Manager, after Haiku's
++ * (winsys/sw/hgl): display targets are plain memory; displaying one copies
++ * it into the PM window it belongs to (the context's private data is the
++ * window's HWND).
++ */
++#include <stdlib.h>
++
++#include "pipe/p_defines.h"
++#include "util/format/u_format.h"
++#include "util/format/u_formats.h"
++#include "util/u_math.h"
++#include "util/u_memory.h"
++#include "frontend/sw_winsys.h"
++
++#include "rs2_sw_winsys.h"
++
++struct rs2_displaytarget {
++   enum pipe_format format;
++   unsigned width;
++   unsigned height;
++   unsigned stride;
++   void *data;
++};
++
++static struct rs2_displaytarget *
++rs2_dt(struct sw_displaytarget *dt)
++{
++   return (struct rs2_displaytarget *)dt;
++}
++
++static void
++rs2_winsys_destroy(struct sw_winsys *ws)
++{
++   FREE(ws);
++}
++
++static bool
++rs2_is_displaytarget_format_supported(struct sw_winsys *ws, unsigned usage,
++                                      enum pipe_format format)
++{
++   switch (format) {
++   case PIPE_FORMAT_B8G8R8X8_UNORM:
++   case PIPE_FORMAT_B8G8R8A8_UNORM:
++      return true;
++   default:
++      return !(usage & PIPE_BIND_DISPLAY_TARGET);
++   }
++}
++
++static struct sw_displaytarget *
++rs2_displaytarget_create(struct sw_winsys *ws, unsigned usage,
++                         enum pipe_format format, unsigned width,
++                         unsigned height, unsigned alignment,
++                         const void *front_private, unsigned *stride)
++{
++   struct rs2_displaytarget *dt = CALLOC_STRUCT(rs2_displaytarget);
++   if (!dt)
++      return NULL;
++   dt->format = format;
++   dt->width = width;
++   dt->height = height;
++   dt->stride = align(util_format_get_stride(format, width), alignment);
++   size_t size = (size_t)dt->stride * util_format_get_nblocksy(format, height);
++   dt->data = align_malloc(size ? size : 1, alignment);
++   if (!dt->data) {
++      FREE(dt);
++      return NULL;
++   }
++   *stride = dt->stride;
++   return (struct sw_displaytarget *)dt;
++}
++
++static void
++rs2_displaytarget_destroy(struct sw_winsys *ws, struct sw_displaytarget *d)
++{
++   struct rs2_displaytarget *dt = rs2_dt(d);
++   if (!dt)
++      return;
++   align_free(dt->data);
++   FREE(dt);
++}
++
++static struct sw_displaytarget *
++rs2_displaytarget_from_handle(struct sw_winsys *ws,
++                              const struct pipe_resource *templat,
++                              struct winsys_handle *whandle, unsigned *stride)
++{
++   return NULL;
++}
++
++static bool
++rs2_displaytarget_get_handle(struct sw_winsys *ws, struct sw_displaytarget *d,
++                             struct winsys_handle *whandle)
++{
++   return false;
++}
++
++static void *
++rs2_displaytarget_map(struct sw_winsys *ws, struct sw_displaytarget *d,
++                      unsigned flags)
++{
++   return rs2_dt(d)->data;
++}
++
++static void
++rs2_displaytarget_unmap(struct sw_winsys *ws, struct sw_displaytarget *d)
++{
++}
++
++static void
++rs2_displaytarget_display(struct sw_winsys *ws, struct sw_displaytarget *d,
++                          void *context_private, unsigned nboxes,
++                          struct pipe_box *box)
++{
++   struct rs2_displaytarget *dt = rs2_dt(d);
++   rs2_pm_present((uintptr_t)context_private, dt->data, dt->width, dt->height,
++                  dt->stride);
++}
++
++struct sw_winsys *
++rs2_create_sw_winsys(void)
++{
++   struct sw_winsys *ws = CALLOC_STRUCT(sw_winsys);
++   if (!ws)
++      return NULL;
++   ws->destroy = rs2_winsys_destroy;
++   ws->is_displaytarget_format_supported = rs2_is_displaytarget_format_supported;
++   ws->displaytarget_create = rs2_displaytarget_create;
++   ws->displaytarget_from_handle = rs2_displaytarget_from_handle;
++   ws->displaytarget_get_handle = rs2_displaytarget_get_handle;
++   ws->displaytarget_map = rs2_displaytarget_map;
++   ws->displaytarget_unmap = rs2_displaytarget_unmap;
++   ws->displaytarget_display = rs2_displaytarget_display;
++   ws->displaytarget_destroy = rs2_displaytarget_destroy;
++   return ws;
++}
+diff --git a/src/gallium/winsys/sw/rs2/rs2_sw_winsys.h b/src/gallium/winsys/sw/rs2/rs2_sw_winsys.h
+new file mode 100644
+index 0000000..ce759d2
+--- /dev/null
++++ b/src/gallium/winsys/sw/rs2/rs2_sw_winsys.h
+@@ -0,0 +1,31 @@
++/*
++ * Copyright 2026 rs2 authors
++ * SPDX-License-Identifier: MIT
++ *
++ * Software winsys for rs2's Presentation Manager: display targets are
++ * memory buffers, shown in a PM window (an HWND) with GpiDrawBits.
++ */
++#ifndef RS2_SW_WINSYS_H
++#define RS2_SW_WINSYS_H
++
++#include <stdint.h>
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++struct sw_winsys;
++
++struct sw_winsys *rs2_create_sw_winsys(void);
++
++/* rs2_pm.c: the PM side, kept apart from Mesa's headers (os2.h defines
++ * BOOL, TRUE and the like). */
++void rs2_pm_window_size(uintptr_t hwnd, unsigned *width, unsigned *height);
++void rs2_pm_present(uintptr_t hwnd, const void *bgrx, unsigned width,
++                    unsigned height, unsigned stride);
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif
+diff --git a/src/mesa/glapi/new/genCommon.py b/src/mesa/glapi/new/genCommon.py
+index 14a63be..8cdbb2e 100644
+--- a/src/mesa/glapi/new/genCommon.py
++++ b/src/mesa/glapi/new/genCommon.py
+@@ -45,6 +45,16 @@ _LIBRARY_FEATURE_NAMES = {
+         "GL_VERSION_3_2", "GL_VERSION_3_3", "GL_VERSION_4_0", "GL_VERSION_4_1",
+         "GL_VERSION_4_2", "GL_VERSION_4_3", "GL_VERSION_4_4", "GL_VERSION_4_5",
+     )),
++    # rs2's EGL.DLL: desktop GL and GLES 2 and 3 (extensions through
++    # eglGetProcAddress).
++    "rs2" : frozenset(( "GL_VERSION_1_0", "GL_VERSION_1_1",
++        "GL_VERSION_1_2", "GL_VERSION_1_3", "GL_VERSION_1_4", "GL_VERSION_1_5",
++        "GL_VERSION_2_0", "GL_VERSION_2_1", "GL_VERSION_3_0", "GL_VERSION_3_1",
++        "GL_VERSION_3_2", "GL_VERSION_3_3", "GL_VERSION_4_0", "GL_VERSION_4_1",
++        "GL_VERSION_4_2", "GL_VERSION_4_3", "GL_VERSION_4_4", "GL_VERSION_4_5",
++        "GL_VERSION_4_6", "GL_ES_VERSION_2_0", "GL_ES_VERSION_3_0",
++        "GL_ES_VERSION_3_1", "GL_ES_VERSION_3_2",
++    )),
+     "glesv1" : frozenset(("GL_VERSION_ES_CM_1_0", "GL_OES_point_size_array")),
+     "glesv2" : frozenset(("GL_ES_VERSION_2_0", "GL_ES_VERSION_3_0",
+             "GL_ES_VERSION_3_1", "GL_ES_VERSION_3_2",
+diff --git a/src/meson.build b/src/meson.build
+index c4dece9..0980645 100644
+--- a/src/meson.build
++++ b/src/meson.build
+@@ -131,7 +131,8 @@ if with_gallium_or_lvp
+   subdir('gallium')
+ endif
+ # These require libgallium (shared_glapi_lib)
+-if with_gallium and (with_glx != 'disabled' or with_egl)
++# rs2: EGL.DLL exports the GL and GLES entry points itself.
++if with_gallium and (with_glx != 'disabled' or with_egl) and not with_platform_rs2
+   if with_gles1 and not with_glvnd
+     subdir('mesa/glapi/es1api')
+   endif
+diff --git a/src/util/detect_os.h b/src/util/detect_os.h
+index 7403724..369c66d 100644
+--- a/src/util/detect_os.h
++++ b/src/util/detect_os.h
+@@ -86,6 +86,11 @@
+ #define DETECT_OS_POSIX 1
+ #endif
+ 
++#if defined(__RS2__)
++#define DETECT_OS_RS2 1
++#define DETECT_OS_POSIX 1
++#endif
++
+ #if defined(__managarm__)
+ #define DETECT_OS_MANAGARM 1
+ #define DETECT_OS_POSIX 1
+@@ -143,6 +148,9 @@
+ #ifndef DETECT_OS_WINDOWS
+ #define DETECT_OS_WINDOWS 0
+ #endif
++#ifndef DETECT_OS_RS2
++#define DETECT_OS_RS2 0
++#endif
+ #ifndef DETECT_OS_MANAGARM
+ #define DETECT_OS_MANAGARM 0
+ #endif
+diff --git a/src/util/os_misc.c b/src/util/os_misc.c
+index ea73839..6710701 100644
+--- a/src/util/os_misc.c
++++ b/src/util/os_misc.c
+@@ -74,6 +74,8 @@
+ #    include <mach/vm_param.h>
+ #    include <mach/vm_statistics.h>
+ #   endif
++#elif DETECT_OS_RS2
++#  include <unistd.h>
+ #elif DETECT_OS_HAIKU
+ #  include <kernel/OS.h>
+ #elif DETECT_OS_WINDOWS
+@@ -415,6 +417,8 @@ os_get_total_physical_memory(uint64_t *size)
+ #elif DETECT_OS_FUCHSIA
+    *size = zx_system_get_physmem();
+    return true;
++#elif DETECT_OS_RS2
++   return false;
+ #else
+ #error unexpected platform in os_misc.c
+    return false;

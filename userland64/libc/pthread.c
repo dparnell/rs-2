@@ -397,6 +397,83 @@ int pthread_cond_init(pthread_cond_t *c, const pthread_condattr_t *a) {
 }
 int pthread_cond_destroy(pthread_cond_t *c) { (void)c; return 0; }
 
+/* Milliseconds from now until an absolute CLOCK_REALTIME time (at least 1
+ * while it is in the future, 0 once it has passed). */
+static long ms_until(const struct timespec *until) {
+    struct timespec now;
+    clock_gettime(CLOCK_REALTIME, &now);
+    long s = until->tv_sec - now.tv_sec;
+    if (s > 1000000)
+        return 1000000000L;
+    long ms = s * 1000 + (until->tv_nsec - now.tv_nsec + 999999) / 1000000;
+    return ms > 0 ? ms : 0;
+}
+
+int pthread_mutex_timedlock(pthread_mutex_t *__restrict m, const struct timespec *__restrict until) {
+    int r = pthread_mutex_trylock(m);
+    if (r != EBUSY)
+        return r;
+    if (m->type == PTHREAD_MUTEX_ERRORCHECK && m->owner == _rs2_self())
+        return EDEADLK;
+    if (m->type == PTHREAD_MUTEX_RECURSIVE && m->owner == _rs2_self())
+        return pthread_mutex_trylock(m);
+    if (until->tv_nsec < 0 || until->tv_nsec >= 1000000000)
+        return EINVAL;
+    while (__atomic_exchange_n(&m->state, 2, __ATOMIC_ACQUIRE)) {
+        long ms = ms_until(until);
+        if (!ms)
+            return ETIMEDOUT;
+        __rs2_wait(&m->state, 2, 4, ms);
+    }
+    if (m->type) {
+        __atomic_store_n(&m->owner, _rs2_self(), __ATOMIC_RELAXED);
+        m->count = 1;
+    }
+    return 0;
+}
+
+/* Barriers: a mutex and a condition; `phase` tells waiters of one round
+ * from the next. */
+int pthread_barrier_init(pthread_barrier_t *__restrict b, const pthread_barrierattr_t *__restrict a, unsigned count) {
+    (void)a;
+    if (!count)
+        return EINVAL;
+    pthread_mutex_init(&b->m, 0);
+    pthread_cond_init(&b->c, 0);
+    b->count = count;
+    b->waiting = 0;
+    b->phase = 0;
+    return 0;
+}
+
+int pthread_barrier_destroy(pthread_barrier_t *b) {
+    pthread_cond_destroy(&b->c);
+    return pthread_mutex_destroy(&b->m);
+}
+
+int pthread_barrier_wait(pthread_barrier_t *b) {
+    pthread_mutex_lock(&b->m);
+    unsigned phase = b->phase;
+    if (++b->waiting == b->count) {
+        b->waiting = 0;
+        b->phase++;
+        pthread_cond_broadcast(&b->c);
+        pthread_mutex_unlock(&b->m);
+        return PTHREAD_BARRIER_SERIAL_THREAD;
+    }
+    while (phase == b->phase)
+        pthread_cond_wait(&b->c, &b->m);
+    pthread_mutex_unlock(&b->m);
+    return 0;
+}
+
+/* rs2 keeps no CPU time per thread: the clock is the monotonic one. */
+int pthread_getcpuclockid(pthread_t t, clockid_t *c) {
+    (void)t;
+    *c = CLOCK_MONOTONIC;
+    return 0;
+}
+
 static int cond_wait(pthread_cond_t *c, pthread_mutex_t *m, long ms) {
     int seq = __atomic_load_n(&c->seq, __ATOMIC_SEQ_CST);
     int count = m->count;
@@ -545,9 +622,17 @@ long sysconf(int name) {
     ULONG v = 0;
     switch (name) {
     case _SC_PAGESIZE: return 4096;
+    case _SC_NPROCESSORS_CONF:
     case _SC_NPROCESSORS_ONLN:
         DosQuerySysInfo(QSV_NUMPROCESSORS, QSV_NUMPROCESSORS, &v, sizeof v);
         return v ? v : 1;
+    /* OS/2 reports memory in bytes, as a ULONG (at most 4 GB). */
+    case _SC_PHYS_PAGES:
+        DosQuerySysInfo(QSV_TOTPHYSMEM, QSV_TOTPHYSMEM, &v, sizeof v);
+        return v / 4096;
+    case _SC_AVPHYS_PAGES:
+        DosQuerySysInfo(QSV_TOTAVAILMEM, QSV_TOTAVAILMEM, &v, sizeof v);
+        return v / 4096;
     }
     errno = EINVAL;
     return -1;

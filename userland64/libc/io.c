@@ -278,6 +278,16 @@ int fsync(int fd) {
     return rc ? _rs2_oserr(rc) : 0;
 }
 
+/* All of the process's files (DosResetBuffer with handle 0xFFFF). */
+void sync(void) { DosResetBuffer((HFILE)0xFFFF); }
+
+/* flock (<sys/file.h>): whole-file locks with DosSetFileLocks. */
+int flock(int fd, int op) {
+    struct flock l = {0, 0, 0, 0, 0};
+    l.l_type = (op & 8) ? F_UNLCK : (op & 1) ? F_RDLCK : F_WRLCK;
+    return fcntl(fd, (op & 4) ? F_SETLK : F_SETLKW, &l);
+}
+
 int setmode(int fd, int mode) {
     int old = _rs2_fdflag(fd) & _RS2_FD_TEXT ? O_TEXT : O_BINARY;
     int f = _rs2_fdflag(fd) & ~_RS2_FD_TEXT;
@@ -324,6 +334,29 @@ int pipe(int fds[2]) {
 int fcntl(int fd, int cmd, ...) {
     ULONG st;
     switch (cmd) {
+    case F_DUPFD:
+    case F_DUPFD_CLOEXEC: {
+        /* The lowest free handle from the argument on. */
+        va_list ap;
+        va_start(ap, cmd);
+        int lo = va_arg(ap, int);
+        va_end(ap);
+        if (lo < 0)
+            return _rs2_oserr(ERROR_INVALID_HANDLE);
+        if (DosQueryFHState((HFILE)fd, &st))
+            return _rs2_oserr(ERROR_INVALID_HANDLE);
+        for (int h = lo; h < 32768; h++) {
+            ULONG t;
+            if (DosQueryFHState((HFILE)h, &t) == 0)
+                continue;
+            int r = dup2(fd, h);
+            if (r >= 0 && cmd == F_DUPFD_CLOEXEC)
+                fcntl(r, F_SETFD, FD_CLOEXEC);
+            return r;
+        }
+        errno = EMFILE;
+        return -1;
+    }
     case F_GETFD:
         if (DosQueryFHState((HFILE)fd, &st))
             return _rs2_oserr(ERROR_INVALID_HANDLE);
