@@ -1,0 +1,14 @@
+[package]
+name = "w32gl-dll"
+description = "W32GL.DLL: OPENGL32 and GLU32 of rs2's Win32 layer (GL, GLU, WGL), stubs into OGL64.DLL"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+autolib = false
+
+[[bin]]
+name = "w32gl"
+path = "src/lib.rs"
+
+[dependencies]
+os2 = { path = "../os2" }

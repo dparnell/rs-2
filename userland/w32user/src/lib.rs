@@ -58,6 +58,7 @@ mod kern;
 mod listbox;
 mod mdi;
 mod menu;
+mod opengl;
 mod pm;
 mod print;
 mod private;

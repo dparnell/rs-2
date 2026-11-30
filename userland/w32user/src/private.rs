@@ -26,6 +26,16 @@ pub extern "stdcall" fn Rs2W32PmWindow(h: u32, frame: u32) -> u32 {
     wnd(hw(h)).map_or(0, |w| if frame != 0 { w.frame } else { w.client })
 }
 
+/// Rs2W32DcWindow(hdc): the PM window a DC draws in, 0 for none (a
+/// memory DC). OGL64's WGL finds a window's OpenGL surface by it.
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn Rs2W32DcWindow(hdc: u32) -> u32 {
+    if hdc > 0xffff {
+        return 0;
+    }
+    crate::gdi::dc(hdc as u16).map_or(0, |d| d.pmwnd)
+}
+
 /// Rs2W32HwndOfPm(pm, above): the window of a PM window (its client or
 /// frame); with `above`, of the nearest PM window up its parents that is
 /// one.

@@ -956,6 +956,9 @@ pub const WIN32_MODULES: &[(&str, &str)] = &[
     ("SHELL32", "W32SHELL"),
     ("VERSION", "W32KERN"),
     ("PSAPI", "W32KERN"),
+    // OpenGL (docs/GPU.md, "OPENGL32").
+    ("OPENGL32", "W32GL"),
+    ("GLU32", "W32GL"),
     // System DLLs rs2 has no DLL for yet: every import of them is one of
     // W32STUB's polite stubs (docs/WIN32.md, "Polite stubs"). The list is
     // tools/scripts/gen_w32_stubs.py's, less the DLLs above.
@@ -986,8 +989,6 @@ pub const WIN32_MODULES: &[(&str, &str)] = &[
     ("HLINK", STUB_DLL),
     ("ODBC32", STUB_DLL),
     ("MAPI32", STUB_DLL),
-    ("OPENGL32", STUB_DLL),
-    ("GLU32", STUB_DLL),
     ("DDRAW", STUB_DLL),
     ("DSOUND", STUB_DLL),
     ("DINPUT", STUB_DLL),

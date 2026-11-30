@@ -22,25 +22,6 @@
 #include <pthread.h>
 #include <stdlib.h>
 
-/* VISUALCONFIG as 32-bit programs see it (all fields 4 bytes). */
-struct visualconfig {
-    uint32_t vid;
-    uint32_t rgba;
-    int32_t redSize, greenSize, blueSize, alphaSize;
-    uint32_t redMask, greenMask, blueMask;
-    int32_t accumRedSize, accumGreenSize, accumBlueSize, accumAlphaSize;
-    uint32_t doubleBuffer;
-    uint32_t stereo;
-    int32_t bufferSize;
-    int32_t depthSize;
-    int32_t stencilSize;
-    int32_t auxBuffers;
-    int32_t level;
-    uint32_t reserved;
-    uint32_t next;
-};
-_Static_assert(sizeof(struct visualconfig) == 88, "VISUALCONFIG");
-
 enum {
     PGL_USE_GL = 1, PGL_BUFFER_SIZE, PGL_LEVEL, PGL_RGBA, PGL_DOUBLEBUFFER, PGL_STEREO, PGL_AUX_BUFFERS,
     PGL_RED_SIZE, PGL_GREEN_SIZE, PGL_BLUE_SIZE, PGL_ALPHA_SIZE, PGL_DEPTH_SIZE, PGL_STENCIL_SIZE,
@@ -164,6 +145,19 @@ static int init(void)
         block->list[i] = ogl_ptr32(&visuals[i], "VISUALCONFIG");
     dpy = d;
     return 1;
+}
+
+int ogl_visuals(EGLDisplay *d, struct visualconfig **v, EGLConfig **cfg)
+{
+    pthread_mutex_lock(&lock);
+    int ok = init();
+    pthread_mutex_unlock(&lock);
+    if (!ok)
+        return 0;
+    *d = dpy;
+    *v = visuals;
+    *cfg = configs;
+    return nvisuals;
 }
 
 static struct visualconfig *visual(uint32_t p)
@@ -394,8 +388,12 @@ void ogl_pglSwapBuffers(uint32_t hab, uint32_t hwnd)
 static void show_single(void)
 {
     struct context *c = current();
-    TRACE("flush: %s", c ? (c->single ? "shown" : "double-buffered") : "no context");
-    if (c && c->single && c->hwnd)
+    if (!c) {
+        ogl_wgl_show_single();
+        return;
+    }
+    TRACE("flush: %s", c->single ? "shown" : "double-buffered");
+    if (c->single && c->hwnd)
         eglSwapBuffers(dpy, proc_surf);
 }
 

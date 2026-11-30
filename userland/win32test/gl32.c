@@ -1,0 +1,454 @@
+/* GL32: checks of rs2's OPENGL32, GLU32 and GDI32's pixel formats
+ * (W32GL.DLL on OGL64.DLL; docs/GPU.md, "OPENGL32") from a Windows GUI
+ * program built with MinGW-w64. Each check's result goes to the debugger
+ * output (OutputDebugString: rs2's kernel log), then
+ * "gl32 done: N failure(s) in M checks"; the exit code is N.
+ * "GL32 WAIT" then keeps a spinning triangle on the screen.
+ *
+ *     i686-w64-mingw32-gcc -O1 -mwindows -o GL32.EXE gl32.c -lopengl32 -lglu32
+ */
+#include <windows.h>
+#include <GL/gl.h>
+#include <GL/glu.h>
+#include <GL/glext.h>
+#include <GL/wglext.h>
+#include <stdio.h>
+#include <string.h>
+
+static int failures, checks;
+static HWND main_wnd;
+
+static void out(const char *s)
+{
+    OutputDebugStringA(s);
+}
+
+static void check(const char *what, int ok)
+{
+    char b[300];
+    checks++;
+    if (!ok)
+        failures++;
+    snprintf(b, sizeof b, "gl32 %s: %s", ok ? "ok" : "FAILED", what);
+    out(b);
+}
+
+static void checkv(const char *what, int ok, long v)
+{
+    char b[300];
+    snprintf(b, sizeof b, "%s (%ld)", what, v);
+    check(b, ok);
+}
+
+static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM wp, LPARAM lp)
+{
+    if (m == WM_DESTROY && h == main_wnd) {
+        PostQuitMessage(0);
+        return 0;
+    }
+    if (m == WM_ERASEBKGND)
+        return 1;
+    return DefWindowProcA(h, m, wp, lp);
+}
+
+static HWND make_window(const char *title, int x)
+{
+    HWND w = CreateWindowA("GL32", title, WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN | WS_CLIPSIBLINGS, x, 40, 280, 300,
+                           NULL, NULL, GetModuleHandleA(NULL), NULL);
+    ShowWindow(w, SW_SHOW);
+    UpdateWindow(w);
+    return w;
+}
+
+/* The pixel at (x, y) as 0xRRGGBB. */
+static unsigned pixel(int x, int y)
+{
+    unsigned char p[4] = {0};
+    glReadPixels(x, y, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, p);
+    return p[0] << 16 | p[1] << 8 | p[2];
+}
+
+static void triangle(float r, float g, float b)
+{
+    glColor3f(r, g, b);
+    glBegin(GL_TRIANGLES);
+    glVertex2f(-1, -1);
+    glVertex2f(3, -1);
+    glVertex2f(-1, 3);
+    glEnd();
+}
+
+/* ---- GLU's tessellator (CALLBACK: stdcall) ---- */
+
+static int tess_begin, tess_vertices, tess_end;
+
+static void CALLBACK tbegin(GLenum mode)
+{
+    (void)mode;
+    tess_begin++;
+}
+
+static void CALLBACK tvertex(void *data)
+{
+    (void)data;
+    tess_vertices++;
+}
+
+static void CALLBACK tend(void)
+{
+    tess_end++;
+}
+
+/* ---- GL_KHR_debug's callback ---- */
+
+static int debug_calls;
+static GLuint debug_id;
+static const void *debug_user;
+
+static void APIENTRY debug_cb(GLenum source, GLenum type, GLuint id, GLenum severity, GLsizei length,
+                              const GLchar *message, const void *user)
+{
+    (void)source, (void)type, (void)severity, (void)length, (void)message;
+    debug_calls++;
+    debug_id = id;
+    debug_user = user;
+}
+
+/* ---- Another thread, its own context ---- */
+
+static HDC thread_dc;
+static HGLRC thread_ctx;
+static int thread_ok;
+
+static DWORD WINAPI thread_main(void *arg)
+{
+    (void)arg;
+    thread_ok = wglGetCurrentContext() == NULL;
+    thread_ok &= wglMakeCurrent(thread_dc, thread_ctx) != 0;
+    thread_ok &= wglGetCurrentContext() == thread_ctx;
+    glClearColor(1, 1, 0, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    thread_ok &= pixel(10, 10) == 0xffff00;
+    wglMakeCurrent(NULL, NULL);
+    return 0;
+}
+
+static const char *vs_src =
+    "#version 120\n"
+    "attribute vec2 pos;\n"
+    "void main() { gl_Position = vec4(pos, 0.0, 1.0); }\n";
+static const char *fs_src =
+    "#version 120\n"
+    "uniform vec4 colour;\n"
+    "void main() { gl_FragColor = colour; }\n";
+
+int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
+{
+    (void)prev, (void)show;
+    char b[300];
+    WNDCLASSA wc = {CS_OWNDC, proc, 0, 0, inst, NULL, LoadCursor(NULL, IDC_ARROW), NULL, NULL, "GL32"};
+    RegisterClassA(&wc);
+    HWND w = main_wnd = make_window("GL32 (double-buffered)", 40);
+    HDC dc = GetDC(w);
+    check("a window and its DC", w && dc);
+
+    /* Pixel formats. */
+    int n = DescribePixelFormat(dc, 1, 0, NULL);
+    checkv("DescribePixelFormat: how many", n > 0, n);
+    PIXELFORMATDESCRIPTOR pfd = {sizeof pfd, 1, PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER,
+                                 PFD_TYPE_RGBA, 32};
+    pfd.cDepthBits = 24;
+    pfd.iLayerType = PFD_MAIN_PLANE;
+    int fmt = ChoosePixelFormat(dc, &pfd);
+    checkv("ChoosePixelFormat", fmt > 0 && fmt <= n, fmt);
+    PIXELFORMATDESCRIPTOR got;
+    memset(&got, 0, sizeof got);
+    int r = DescribePixelFormat(dc, fmt, sizeof got, &got);
+    checkv("DescribePixelFormat: double-buffered with depth", r == n && (got.dwFlags & PFD_DOUBLEBUFFER) &&
+                                                               (got.dwFlags & PFD_SUPPORT_OPENGL) && got.cDepthBits >= 16 &&
+                                                               got.cRedBits == 8,
+           got.dwFlags);
+    check("GetPixelFormat before SetPixelFormat", GetPixelFormat(dc) == 0);
+    check("SetPixelFormat", SetPixelFormat(dc, fmt, &pfd));
+    check("GetPixelFormat", GetPixelFormat(dc) == fmt);
+
+    /* A context. */
+    HGLRC ctx = wglCreateContext(dc);
+    check("wglCreateContext", ctx != NULL);
+    check("wglGetCurrentContext: none yet", wglGetCurrentContext() == NULL);
+    check("wglMakeCurrent", wglMakeCurrent(dc, ctx));
+    check("wglGetCurrentContext", wglGetCurrentContext() == ctx);
+    check("wglGetCurrentDC", wglGetCurrentDC() == dc);
+    const char *ver = (const char *)glGetString(GL_VERSION);
+    const char *ren = (const char *)glGetString(GL_RENDERER);
+    snprintf(b, sizeof b, "glGetString: %s / %s", ver ? ver : "-", ren ? ren : "-");
+    check(b, ver && ren && ver[0] >= '1' && ver[0] <= '9');
+
+    /* GL 1.1 drawing, read back. */
+    glViewport(0, 0, 256, 256);
+    glClearColor(0, 0, 1, 1);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    checkv("glClear: blue", pixel(20, 20) == 0x0000ff, pixel(20, 20));
+    triangle(1, 0, 0);
+    checkv("glBegin/glVertex: red", pixel(20, 20) == 0xff0000, pixel(20, 20));
+    check("glGetError", glGetError() == GL_NO_ERROR);
+    glEnable(GL_DEPTH_TEST);
+    glClear(GL_DEPTH_BUFFER_BIT);
+    glColor3f(0, 1, 0);
+    glBegin(GL_QUADS);
+    glVertex3f(-1, -1, -0.5f), glVertex3f(1, -1, -0.5f), glVertex3f(1, 1, -0.5f), glVertex3f(-1, 1, -0.5f);
+    glEnd();
+    glColor3f(1, 1, 1);
+    glBegin(GL_QUADS);
+    glVertex3f(-1, -1, 0.5f), glVertex3f(1, -1, 0.5f), glVertex3f(1, 1, 0.5f), glVertex3f(-1, 1, 0.5f);
+    glEnd();
+    checkv("the depth buffer keeps the nearer green", pixel(128, 128) == 0x00ff00, pixel(128, 128));
+    glDisable(GL_DEPTH_TEST);
+    /* glClearDepth: a double on the stack. */
+    glClearDepth(0.25);
+    GLdouble cd = 0;
+    glGetDoublev(GL_DEPTH_CLEAR_VALUE, &cd);
+    check("glClearDepth/glGetDoublev (doubles)", cd > 0.24 && cd < 0.26);
+    GLfloat va[] = {0, 0, 1, 0, 0, 1};
+    glVertexPointer(2, GL_FLOAT, 0, va);
+    void *vp = NULL;
+    glGetPointerv(GL_VERTEX_ARRAY_POINTER, &vp);
+    check("glGetPointerv (a pointer back)", vp == va);
+    GLuint tex = 0;
+    glGenTextures(1, &tex);
+    glBindTexture(GL_TEXTURE_2D, tex);
+    check("glGenTextures/glIsTexture", tex && glIsTexture(tex));
+
+    /* Extensions through wglGetProcAddress. */
+    PFNWGLGETEXTENSIONSSTRINGARBPROC getext = (void *)wglGetProcAddress("wglGetExtensionsStringARB");
+    const char *wext = getext ? getext(dc) : NULL;
+    check("wglGetExtensionsStringARB", wext && strstr(wext, "WGL_ARB_create_context"));
+    check("wglGetProcAddress: unknown names", wglGetProcAddress("glNoSuchFunctionRS2") == NULL);
+    PFNGLGENBUFFERSPROC genbuffers = (void *)wglGetProcAddress("glGenBuffers");
+    PFNGLBINDBUFFERPROC bindbuffer = (void *)wglGetProcAddress("glBindBuffer");
+    PFNGLBUFFERDATAPROC bufferdata = (void *)wglGetProcAddress("glBufferData");
+    PFNGLGETBUFFERSUBDATAPROC getsub = (void *)wglGetProcAddress("glGetBufferSubData");
+    PFNGLMAPBUFFERPROC mapbuffer = (void *)wglGetProcAddress("glMapBuffer");
+    PFNGLUNMAPBUFFERPROC unmapbuffer = (void *)wglGetProcAddress("glUnmapBuffer");
+    check("wglGetProcAddress: buffer objects", genbuffers && bindbuffer && bufferdata && getsub && mapbuffer && unmapbuffer);
+    if (genbuffers && bindbuffer && bufferdata && getsub && mapbuffer && unmapbuffer) {
+        GLuint buf = 0;
+        genbuffers(1, &buf);
+        bindbuffer(GL_ARRAY_BUFFER, buf);
+        static const int data[4] = {11, 22, 33, 44};
+        bufferdata(GL_ARRAY_BUFFER, sizeof data, data, GL_STATIC_DRAW);
+        int back[4] = {0};
+        getsub(GL_ARRAY_BUFFER, 4, 8, back);
+        check("glBufferData/glGetBufferSubData (GLintptr, GLsizeiptr)", back[0] == 22 && back[1] == 33);
+        int *m = mapbuffer(GL_ARRAY_BUFFER, GL_READ_WRITE);
+        check("glMapBuffer (a pointer from GL)", m && m[3] == 44);
+        if (m)
+            m[0] = 99;
+        check("glUnmapBuffer", unmapbuffer(GL_ARRAY_BUFFER));
+        getsub(GL_ARRAY_BUFFER, 0, 4, back);
+        check("glMapBuffer: written through", back[0] == 99);
+        bindbuffer(GL_ARRAY_BUFFER, 0);
+    }
+
+    /* Shaders: glShaderSource takes an array of pointers. */
+    PFNGLCREATESHADERPROC createshader = (void *)wglGetProcAddress("glCreateShader");
+    PFNGLSHADERSOURCEPROC shadersource = (void *)wglGetProcAddress("glShaderSource");
+    PFNGLCOMPILESHADERPROC compileshader = (void *)wglGetProcAddress("glCompileShader");
+    PFNGLGETSHADERIVPROC getshaderiv = (void *)wglGetProcAddress("glGetShaderiv");
+    PFNGLCREATEPROGRAMPROC createprogram = (void *)wglGetProcAddress("glCreateProgram");
+    PFNGLATTACHSHADERPROC attachshader = (void *)wglGetProcAddress("glAttachShader");
+    PFNGLLINKPROGRAMPROC linkprogram = (void *)wglGetProcAddress("glLinkProgram");
+    PFNGLGETPROGRAMIVPROC getprogramiv = (void *)wglGetProcAddress("glGetProgramiv");
+    PFNGLUSEPROGRAMPROC useprogram = (void *)wglGetProcAddress("glUseProgram");
+    PFNGLGETUNIFORMLOCATIONPROC getuniform = (void *)wglGetProcAddress("glGetUniformLocation");
+    PFNGLUNIFORM4FPROC uniform4f = (void *)wglGetProcAddress("glUniform4f");
+    PFNGLBINDATTRIBLOCATIONPROC bindattrib = (void *)wglGetProcAddress("glBindAttribLocation");
+    PFNGLVERTEXATTRIBPOINTERPROC attribptr = (void *)wglGetProcAddress("glVertexAttribPointer");
+    PFNGLENABLEVERTEXATTRIBARRAYPROC enableattrib = (void *)wglGetProcAddress("glEnableVertexAttribArray");
+    if (createshader && shadersource && compileshader && getshaderiv && createprogram && attachshader && linkprogram &&
+        getprogramiv && useprogram && getuniform && uniform4f && bindattrib && attribptr && enableattrib) {
+        GLuint vs = createshader(GL_VERTEX_SHADER), fs = createshader(GL_FRAGMENT_SHADER);
+        /* The vertex shader in two pieces, with lengths. */
+        const char *parts[2] = {vs_src, vs_src + 13};
+        GLint lens[2] = {13, -1};
+        shadersource(vs, 2, parts, lens);
+        shadersource(fs, 1, &fs_src, NULL);
+        compileshader(vs);
+        compileshader(fs);
+        GLint okv = 0, okf = 0, okl = 0;
+        getshaderiv(vs, GL_COMPILE_STATUS, &okv);
+        getshaderiv(fs, GL_COMPILE_STATUS, &okf);
+        check("glShaderSource/glCompileShader", okv && okf);
+        GLuint prog = createprogram();
+        attachshader(prog, vs);
+        attachshader(prog, fs);
+        bindattrib(prog, 0, "pos");
+        linkprogram(prog);
+        getprogramiv(prog, GL_LINK_STATUS, &okl);
+        check("glLinkProgram", okl);
+        useprogram(prog);
+        uniform4f(getuniform(prog, "colour"), 1, 0, 1, 1);
+        static const float quad[] = {-1, -1, 1, -1, 1, 1, -1, 1};
+        attribptr(0, 2, GL_FLOAT, GL_FALSE, 0, quad);
+        enableattrib(0);
+        glDrawArrays(GL_TRIANGLE_FAN, 0, 4);
+        checkv("a GLSL program draws magenta", pixel(128, 128) == 0xff00ff, pixel(128, 128));
+        useprogram(0);
+    } else
+        check("wglGetProcAddress: shader calls", 0);
+
+    /* GLU. */
+    const GLubyte *es = gluErrorString(GL_INVALID_ENUM);
+    check("gluErrorString", es && strlen((const char *)es) > 3);
+    glMatrixMode(GL_PROJECTION);
+    glLoadIdentity();
+    gluPerspective(60.0, 1.0, 0.5, 10.0);
+    GLdouble proj[16];
+    glGetDoublev(GL_PROJECTION_MATRIX, proj);
+    check("gluPerspective (doubles)", proj[0] > 1.7 && proj[0] < 1.74 && proj[11] == -1.0);
+    glLoadIdentity();
+    GLUtesselator *t = gluNewTess();
+    gluTessCallback(t, GLU_TESS_BEGIN, (void (CALLBACK *)(void))tbegin);
+    gluTessCallback(t, GLU_TESS_VERTEX, (void (CALLBACK *)(void))tvertex);
+    gluTessCallback(t, GLU_TESS_END, (void (CALLBACK *)(void))tend);
+    GLdouble v[5][3] = {{0, 0, 0}, {2, 0, 0}, {2, 2, 0}, {1, 1, 0}, {0, 2, 0}};
+    gluTessBeginPolygon(t, NULL);
+    gluTessBeginContour(t);
+    for (int i = 0; i < 5; i++)
+        gluTessVertex(t, v[i], v[i]);
+    gluTessEndContour(t);
+    gluTessEndPolygon(t);
+    gluDeleteTess(t);
+    snprintf(b, sizeof b, "gluTess: stdcall callbacks (%d begin, %d vertices, %d end)", tess_begin, tess_vertices, tess_end);
+    check(b, tess_begin > 0 && tess_vertices >= 5 && tess_end == tess_begin);
+    GLUquadric *q = gluNewQuadric();
+    gluSphere(q, 0.5, 16, 8);
+    gluDeleteQuadric(q);
+    check("gluSphere", glGetError() == GL_NO_ERROR);
+
+    /* SwapBuffers shows the back buffer. */
+    glClearColor(0, 0.5f, 0, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    check("SwapBuffers", SwapBuffers(dc));
+
+    /* wglShareLists: a texture of one context is the other's. */
+    HGLRC shared = wglCreateContext(dc);
+    check("wglShareLists", shared && wglShareLists(ctx, shared));
+    check("wglMakeCurrent: the sharing context", wglMakeCurrent(dc, shared));
+    check("a shared texture", glIsTexture(tex));
+    wglMakeCurrent(dc, ctx);
+
+    /* Another thread with its own context while this one keeps its own. */
+    thread_dc = dc;
+    thread_ctx = wglCreateContext(dc);
+    HANDLE th = CreateThread(NULL, 0, thread_main, NULL, 0, NULL);
+    WaitForSingleObject(th, 20000);
+    check("another thread's context", thread_ok);
+    check("this thread's context stays", wglGetCurrentContext() == ctx);
+    wglDeleteContext(thread_ctx);
+
+    /* WGL_ARB_pixel_format and WGL_ARB_create_context. */
+    PFNWGLCHOOSEPIXELFORMATARBPROC choosearb = (void *)wglGetProcAddress("wglChoosePixelFormatARB");
+    PFNWGLGETPIXELFORMATATTRIBIVARBPROC attrib = (void *)wglGetProcAddress("wglGetPixelFormatAttribivARB");
+    PFNWGLCREATECONTEXTATTRIBSARBPROC createarb = (void *)wglGetProcAddress("wglCreateContextAttribsARB");
+    check("wglGetProcAddress: WGL extensions", choosearb && attrib && createarb);
+    if (choosearb && attrib && createarb) {
+        const int want[] = {WGL_DRAW_TO_WINDOW_ARB, 1, WGL_SUPPORT_OPENGL_ARB, 1, WGL_DOUBLE_BUFFER_ARB, 1,
+                            WGL_PIXEL_TYPE_ARB, WGL_TYPE_RGBA_ARB, WGL_COLOR_BITS_ARB, 24, WGL_DEPTH_BITS_ARB, 24,
+                            WGL_STENCIL_BITS_ARB, 8, 0};
+        int formats[8];
+        UINT nf = 0;
+        BOOL ok = choosearb(dc, want, NULL, 8, formats, &nf);
+        checkv("wglChoosePixelFormatARB", ok && nf > 0, nf);
+        int names[3] = {WGL_DEPTH_BITS_ARB, WGL_STENCIL_BITS_ARB, WGL_DOUBLE_BUFFER_ARB}, vals[3] = {0};
+        ok = nf && attrib(dc, formats[0], 0, 3, names, vals);
+        check("wglGetPixelFormatAttribivARB", ok && vals[0] >= 24 && vals[1] >= 8 && vals[2] == 1);
+        const int attrs[] = {WGL_CONTEXT_MAJOR_VERSION_ARB, 3, WGL_CONTEXT_MINOR_VERSION_ARB, 3,
+                             WGL_CONTEXT_PROFILE_MASK_ARB, WGL_CONTEXT_CORE_PROFILE_BIT_ARB,
+                             WGL_CONTEXT_FLAGS_ARB, WGL_CONTEXT_DEBUG_BIT_ARB, 0};
+        HGLRC core = createarb(dc, NULL, attrs);
+        check("wglCreateContextAttribsARB: 3.3 core", core && wglMakeCurrent(dc, core));
+        GLint major = 0, profile = 0;
+        glGetIntegerv(GL_MAJOR_VERSION, &major);
+        glGetIntegerv(GL_CONTEXT_PROFILE_MASK, &profile);
+        snprintf(b, sizeof b, "a core context: %s", (const char *)glGetString(GL_VERSION));
+        check(b, major >= 3 && (profile & GL_CONTEXT_CORE_PROFILE_BIT));
+        PFNGLDEBUGMESSAGECALLBACKPROC debugcb = (void *)wglGetProcAddress("glDebugMessageCallback");
+        PFNGLDEBUGMESSAGEINSERTPROC debuginsert = (void *)wglGetProcAddress("glDebugMessageInsert");
+        if (debugcb && debuginsert) {
+            glEnable(GL_DEBUG_OUTPUT);
+            glEnable(GL_DEBUG_OUTPUT_SYNCHRONOUS);
+            debugcb(debug_cb, (void *)0x1234);
+            debuginsert(GL_DEBUG_SOURCE_APPLICATION, GL_DEBUG_TYPE_MARKER, 4321, GL_DEBUG_SEVERITY_NOTIFICATION, -1,
+                        "rs2");
+            check("glDebugMessageCallback: the program's callback",
+                  debug_calls == 1 && debug_id == 4321 && debug_user == (void *)0x1234);
+        } else
+            check("wglGetProcAddress: KHR_debug", 0);
+        wglMakeCurrent(dc, ctx);
+        check("wglDeleteContext: the core context", wglDeleteContext(core));
+    }
+
+    /* A single-buffered window: drawing shows when flushed. */
+    HWND w2 = make_window("GL32 (single-buffered)", 340);
+    HDC dc2 = GetDC(w2);
+    PIXELFORMATDESCRIPTOR spfd = {sizeof spfd, 1, PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL | PFD_SUPPORT_GDI,
+                                  PFD_TYPE_RGBA, 24};
+    int sfmt = ChoosePixelFormat(dc2, &spfd);
+    PIXELFORMATDESCRIPTOR sgot;
+    DescribePixelFormat(dc2, sfmt, sizeof sgot, &sgot);
+    check("ChoosePixelFormat: single-buffered", sfmt > 0 && !(sgot.dwFlags & PFD_DOUBLEBUFFER));
+    SetPixelFormat(dc2, sfmt, &spfd);
+    HGLRC ctx2 = wglCreateContext(dc2);
+    check("wglMakeCurrent: the single-buffered window", ctx2 && wglMakeCurrent(dc2, ctx2));
+    glViewport(0, 0, 256, 256);
+    glClearColor(1, 0.5f, 0, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    triangle(0, 0, 0.5f);
+    glFlush();
+    checkv("single-buffered drawing", pixel(20, 20) == 0x000080, pixel(20, 20));
+    check("wglMakeCurrent(NULL, NULL)", wglMakeCurrent(NULL, NULL) && wglGetCurrentContext() == NULL);
+    check("wglDeleteContext", wglDeleteContext(ctx2));
+
+    snprintf(b, sizeof b, "gl32 done: %d failure(s) in %d checks", failures, checks);
+    out(b);
+
+    if (cmd && strstr(cmd, "WAIT")) {
+        DestroyWindow(w2);
+        wglMakeCurrent(dc, ctx);
+        glMatrixMode(GL_PROJECTION);
+        glLoadIdentity();
+        glMatrixMode(GL_MODELVIEW);
+        float angle = 0;
+        MSG msg;
+
+        for (;;) {
+            while (PeekMessageA(&msg, NULL, 0, 0, PM_REMOVE)) {
+                if (msg.message == WM_QUIT)
+                    goto quit;
+                TranslateMessage(&msg);
+                DispatchMessageA(&msg);
+            }
+            RECT rc;
+            GetClientRect(w, &rc);
+            glViewport(0, 0, rc.right, rc.bottom);
+            glClearColor(0.1f, 0.1f, 0.2f, 1);
+            glClear(GL_COLOR_BUFFER_BIT);
+            glLoadIdentity();
+            glRotatef(angle, 0, 0, 1);
+            glBegin(GL_TRIANGLES);
+            glColor3f(1, 0, 0), glVertex2f(0, 0.8f);
+            glColor3f(0, 1, 0), glVertex2f(-0.7f, -0.6f);
+            glColor3f(0, 0, 1), glVertex2f(0.7f, -0.6f);
+            glEnd();
+            SwapBuffers(dc);
+            angle += 2;
+            Sleep(20);
+        }
+    }
+quit:
+    wglMakeCurrent(NULL, NULL);
+    wglDeleteContext(ctx);
+    wglDeleteContext(shared);
+    return failures;
+}

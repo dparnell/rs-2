@@ -10,6 +10,10 @@
  * GL again), calls ogl_dispatch(ordinal, arguments) and returns with a
  * 32-bit RETF to compatibility mode, the result in EAX.
  *
+ * W32GL.DLL's stubs (stdcall) call a function that calls far through a
+ * pointer to ogl_entry_w32: as ogl_entry32, with one more return address
+ * before the arguments. Results are 64-bit, in EDX:EAX.
+ *
  * ogl_call32 goes the other way, for GLU's callbacks into the program: as
  * the 64-bit PMWIN's rs2_call32, on the current stack (below 4 GB). */
 
@@ -33,7 +37,19 @@ __asm__(
     "    mov rbp, rsp\n"
     "    mov ebx, eax\n"
     "    lea r12, [rbp + 40 + 12]\n"
-    "    and rsp, -16\n"
+    "    jmp 5f\n"
+    ".globl ogl_entry_w32\n"
+    "ogl_entry_w32:\n"
+    "    mov esp, esp\n"
+    "    push rbx\n"
+    "    push rbp\n"
+    "    push rsi\n"
+    "    push rdi\n"
+    "    push r12\n"
+    "    mov rbp, rsp\n"
+    "    mov ebx, eax\n"
+    "    lea r12, [rbp + 40 + 16]\n"
+    "5:  and rsp, -16\n"
     "    mov rdi, rbp\n"
     "    call ogl_stack\n"
     "    test rax, rax\n"
@@ -44,6 +60,8 @@ __asm__(
     "    mov rsi, r12\n"
     "    cld\n"
     "    call ogl_dispatch\n"
+    "    mov rdx, rax\n"
+    "    shr rdx, 32\n"
     "    mov rsp, rbp\n"
     "    pop r12\n"
     "    pop rdi\n"
@@ -99,14 +117,16 @@ __asm__(
     "    ret\n"
     ".att_syntax prefix\n");
 
-extern uint32_t (*const ogl_entries[370])(const uint32_t *);
+extern uint64_t (*const ogl_entries[])(const uint32_t *);
+extern const unsigned ogl_nentries;
 
-uint32_t ogl_dispatch(uint32_t ordinal, const uint32_t *args)
+uint64_t ogl_dispatch(uint32_t ordinal, const uint32_t *args)
 {
-    if (ordinal >= 370 || !ogl_entries[ordinal])
+    if (ordinal >= ogl_nentries || !ogl_entries[ordinal])
         return 0;
-    /* GL and GLU (not PGL): the process's context on this thread. */
-    if (ordinal >= 20)
+    /* GL and GLU (not PGL or WGL): the process's PGL context on this
+     * thread. */
+    if (ordinal >= 20 && (ordinal < 370 || ordinal >= 1000))
         ogl_bind();
     return ogl_entries[ordinal](args);
 }
@@ -142,8 +162,10 @@ int ogl_tracing;
 __attribute__((constructor)) static void trace_init(void)
 {
     ogl_tracing = getenv("OPENGL_TRACE") != 0;
-    /* Contexts move between threads (pgl.c). */
+    /* Contexts move between threads (pgl.c); a window has a surface for
+     * each thread drawing in it (wgl.c). */
     setenv("RS2_EGL_MIGRATE_CONTEXTS", "1", 1);
+    setenv("RS2_EGL_SHARED_WINDOWS", "1", 1);
 }
 
 void ogl_log(const char *fmt, ...)
@@ -167,4 +189,31 @@ uint32_t ogl_ptr32(const void *p, const char *what)
         return 0;
     }
     return (uint32_t)v;
+}
+
+void *ogl_proc(const char *name)
+{
+    return (void *)eglGetProcAddress(name);
+}
+
+void **ogl_ptrs(uint32_t p, uint32_t n)
+{
+    if (!p)
+        return 0;
+    void **t = malloc((n ? n : 1) * sizeof *t);
+    const uint32_t *s = P(p);
+    for (uint32_t i = 0; t && i < n; i++)
+        t[i] = P(s[i]);
+    return t;
+}
+
+intptr_t *ogl_iptrs(uint32_t p, uint32_t n)
+{
+    if (!p)
+        return 0;
+    intptr_t *t = malloc((n ? n : 1) * sizeof *t);
+    const int32_t *s = P(p);
+    for (uint32_t i = 0; t && i < n; i++)
+        t[i] = s[i];
+    return t;
 }

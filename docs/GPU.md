@@ -92,7 +92,8 @@ LLVM is needed for llvmpipe and lavapipe. It is the same LLVM
 - **Win32.** `OPENGL32.DLL` with WGL (`wglCreateContext`,
   `wglMakeCurrent`, `SwapBuffers`, `ChoosePixelFormat`, `wglGetProcAddress`
   for extensions) for Delphi programs and games
-  ([WIN32.md](WIN32.md)). Same 32/64 question as for OS/2.
+  ([WIN32.md](WIN32.md)). As for OS/2, a 32-bit DLL (W32GL) calls
+  the 64-bit Mesa in the same process ("OPENGL32" under phase 1).
 - **64-bit programs.** EGL, OpenGL and Vulkan directly, with C headers in
   `userland64/include` and Rust bindings.
 - **WebGPU.** wgpu, the Rust implementation used by Firefox, on its
@@ -244,6 +245,69 @@ screen; an rs2 DIVE.DLL would use the same path.
   cargo xtask run --headless --timeout 150 --init "RS2\PGLTEST.EXE /SELFTEST"
   ```
 
+- **OPENGL32: OpenGL for Win32 programs.** The loader gives `OPENGL32`
+  and `GLU32` imports **W32GL.DLL** (`C:\OS2\DLL`, userland/w32gl), and
+  W32KERN's LoadLibrary does the same. Its entry points are stubs into
+  OGL64.DLL as OPENGL.DLL's are, stdcall: each puts its OGL64 entry
+  number in EAX and calls a function that calls `ogl_entry_w32` far
+  (as `ogl_entry32`, one return address further from the arguments);
+  the stub then pops its arguments (`ret n`), and results come in
+  EDX:EAX (GLuint64). gen_opengl.py writes them all:
+  - GL: every command of desktop GL's versions and extensions in gl.xml
+    (3000; OGL64 entries from 1000), GL 1.1's exported as on Windows,
+    the rest found through `wglGetProcAddress` (which gives W32GL's
+    export when Mesa has the command). Beyond OPENGL.DLL's conversions:
+    `GLint64`s are two dwords, `GLintptr`/`GLsizeiptr` are sign-extended,
+    arrays of pointers (`glShaderSource`, `glMultiDrawElements`) and of
+    `GLintptr`s are widened, pointers GL stores (`glGetPointerv`,
+    `glGetBufferPointerv`) narrowed, and `glDebugMessageCallback` calls
+    the program's (stdcall) callback. 24 commands are left out (NV vdpau,
+    a few that return floats or take pointer lists whose length GL works
+    out).
+  - GLU: OPENGL.DLL's and GLU 1.2/1.3's (the tessellator's polygons,
+    `gluCheckExtension`, ...; OGL64 entries 430-444). CALLBACK functions
+    are stdcall, which `ogl_call32` calls as it calls `_System` ones.
+  - WGL, on EGL (wgl.c, entries 370-402): pixel formats are PGL's
+    visuals (12: RGBA, single- and double-buffered, with depth and
+    stencil, depth alone or neither), and GDI32's `ChoosePixelFormat`,
+    `DescribePixelFormat`, `GetPixelFormat`, `SetPixelFormat` and
+    `SwapBuffers` (W32USER opengl.rs) hand them to W32GL's `wgl*` as
+    Windows' GDI32 does to OPENGL32. A window's format is kept by its
+    PM window, which W32USER's `Rs2W32DcWindow` gives for a DC (OGL64
+    calls it in compatibility mode). The current context is the
+    thread's, as on Windows. EGL makes a surface current on one thread
+    only and gives a window one surface; Windows lets threads draw in
+    one window with their own contexts, so wgl.c makes a surface for
+    each thread drawing in a window at once (rs2's EGL allows a second
+    surface on a window when `RS2_EGL_SHARED_WINDOWS` is set; OGL64
+    sets it), and a surface no thread has is taken by the next.
+    WGL_ARB_create_context (+ profiles), WGL_ARB_pixel_format,
+    WGL_ARB_extensions_string, WGL_EXT_swap_control and
+    WGL_ARB_make_current_read are there; `wglShareLists` works for a
+    context not yet made current (EGL shares when a context is made, so
+    it is made again). Single-buffered windows show at glFlush, as PGL's.
+  Not there: `wglUseFontBitmaps`/`wglUseFontOutlines` (FALSE),
+  `wglCopyContext`, layer planes, color index formats, drawing into
+  memory DCs (`PFD_DRAW_TO_BITMAP`), pbuffers. **GL32.EXE**
+  (userland/win32test/gl32.c, MinGW) checks pixel formats, contexts, GL
+  1.1 and GLSL drawing read back, buffer mapping, GLU's tessellator, a
+  core debug context with its callback, sharing, another thread's
+  context and a single-buffered window (52 checks); `GL32 WAIT` then
+  spins a triangle:
+
+  ```text
+  userland64/opengl/build.sh
+  cargo xtask run --headless --timeout 180 --init "RS2\GL32.EXE"
+  ```
+
+- Fixed on the way: rs2's EGL present drew llvmpipe's whole display
+  target, whose size is rounded up to 64-pixel tiles, from the bottom:
+  a window whose height is not a multiple of 64 showed its picture
+  moved up, with black below (now cut to the window's size; presents
+  from several threads take turns with the conversion buffer). The ELF64
+  loader added a negative relocation delta with overflow checks (a
+  64-bit DLL placed below its link address in a Win32 program).
+
 - LIBC64 gained what Mesa and LLVM use (barriers, timed locks, memory
   streams, mkstemps, F_DUPFD, flock, syslog, `_SC_PHYS_PAGES`;
   `dlopen(NULL)`/`RTLD_DEFAULT` search the program and its DLLs; shm_open
@@ -270,8 +334,8 @@ Open in phase 1:
 
 - WebRS2's `navigator.gpu` on WEBGPU.DLL or wgpu (WebRS2 is 32-bit
   today; WebGPU needs the 64-bit build).
-- OPENGL32/WGL for Win32 (the PGL route: thunks into a 64-bit DLL);
-  PGL's fonts (`pglUseFont`), color index visuals
+- fonts: PGL's `pglUseFont` and WGL's `wglUseFontBitmaps` (GDI glyphs
+  into display lists); color index visuals
 - memory: EGL.DLL and VULKAN.DLL each carry their own LLVM (~50 MB of
   read-only pages each, shared by the processes that use them). Sharing one
   Gallium/LLVM DLL between them would save ~45 MB when both are loaded;

@@ -56,8 +56,20 @@ GLU_OBJECTS = ("GLUquadric", "GLUtesselator", "GLUnurbs", "GLUtriangulatorObj", 
 GL_SPECIAL = {"glFlush", "glFinish"}
 
 
+# GL types that are not dwords on both sides.
+QWORD = ("GLint64", "GLuint64", "GLint64EXT", "GLuint64EXT")
+INTPTR = ("GLintptr", "GLsizeiptr", "GLintptrARB", "GLsizeiptrARB")
+HANDLES = ("GLsync", "GLeglImageOES", "GLeglClientBufferEXT")
+# Types no entry point here takes or returns (commands with them are left out).
+UNSUPPORTED = ("GLvdpauSurfaceNV", "GLVULKANPROCNV", "GLDEBUGPROCAMD")
+# Callbacks into the program: written by hand (wgl.c).
+CALLBACKS = {"glDebugMessageCallback", "glDebugMessageCallbackARB"}
+
+
 def kind(t):
-    """How a C type travels in dwords: i (one), f (float), d (two: double), p (pointer)."""
+    """How a C type travels: i (a dword), f (float), d (double: two
+    dwords), q (64-bit integer: two dwords), s (pointer-sized integer:
+    a dword, sign-extended), p (pointer), v (void)."""
     t = t.strip()
     if "*" in t or "[" in t:
         return "p"
@@ -66,6 +78,12 @@ def kind(t):
         return "d"
     if base in ("GLfloat", "GLclampf"):
         return "f"
+    if base in QWORD:
+        return "q"
+    if base in INTPTR:
+        return "s"
+    if base in HANDLES:
+        return "p"
     if base == "void":
         return "v"
     return "i"
@@ -83,8 +101,11 @@ def ordinals():
 
 
 def gl_signatures():
+    """{name: (return type, [(type, name, len)])} of every GL command, and
+    the names desktop GL has (its versions and extensions)."""
+    root = ET.parse(GL_XML).getroot()
     sigs = {}
-    for cmd in ET.parse(GL_XML).getroot().iter("command"):
+    for cmd in root.iter("command"):
         proto = cmd.find("proto")
         if proto is None:
             continue
@@ -95,9 +116,21 @@ def gl_signatures():
             pname = p.find("name").text
             ptype = "".join(p.itertext())
             ptype = ptype[: ptype.rfind(pname)].strip()
-            params.append((ptype, pname))
+            params.append((ptype, pname, p.get("len")))
         sigs[name] = (ret, params)
-    return sigs
+    desktop = set()
+    for f in root.iter("feature"):
+        if f.get("api") == "gl":
+            for c in f.iter("command"):
+                desktop.add(c.get("name"))
+    for e in root.iter("extension"):
+        if "gl" not in e.get("supported", "").split("|"):
+            continue
+        for req in e.iter("require"):
+            if req.get("api") in (None, "gl"):
+                for c in req.iter("command"):
+                    desktop.add(c.get("name"))
+    return sigs, desktop
 
 
 def glu_signatures():
@@ -114,67 +147,180 @@ def glu_signatures():
                     ptype, pname, arr = m.group(1).strip(), m.group(2), m.group(3)
                     if arr:
                         ptype += " *"
-                    params.append((ptype, pname))
+                    params.append((ptype, pname, None))
             sigs[name] = (ret.strip(), params)
     return sigs
 
 
-def wrapper(o, name, ret, params, call):
-    """The C wrapper of entry `o`: arguments from the dword array `a`."""
-    args = []
+def count_expr(ln, offsets):
+    """The C expression for a `len` attribute: a number, a parameter or
+    COMPSIZE(parameter); None if it is anything else."""
+    if ln is None:
+        return None
+    m = re.fullmatch(r"COMPSIZE\((\w+)\)", ln)
+    if m:
+        ln = m.group(1)
+    if ln.isdigit():
+        return ln
+    if ln in offsets:
+        return f"a[{offsets[ln]}]"
+    return None
+
+
+def wrapper(o, name, ret, params, call, proc=False):
+    """The C wrapper of entry `o` (arguments from the dword array `a`) and
+    how many dwords it takes; None if a type here cannot travel. With
+    `proc`, the function is found through eglGetProcAddress."""
+    if any(u in t for t, _, _ in params for u in UNSUPPORTED) or any(u in ret for u in UNSUPPORTED):
+        return None
+    offsets = {}
     at = 0
+    for ptype, pname, _ in params:
+        offsets[pname] = at
+        at += 2 if kind(ptype) in ("d", "q") else 1
+    args = []
+    pre = []
+    post = []
     obj = None
-    for ptype, _ in params:
+    for ptype, pname, ln in params:
         k = kind(ptype)
-        if k == "d":
+        at = offsets[pname]
+        flat = ptype.replace(" ", "")
+        pointee = flat.replace("const", "").rstrip("*")
+        if flat.count("*") >= 2:
+            if flat.startswith("const"):
+                # An array of pointers: each widened.
+                n = count_expr(ln, offsets)
+                if n is None:
+                    return None
+                pre.append(f"void **t{at} = ogl_ptrs(a[{at}], {n});")
+                post.append(f"free(t{at});")
+                args.append(f"({ptype})t{at}")
+            elif ln == "1":
+                # A pointer the call stores: narrowed for the caller.
+                pre.append(f"void *t{at} = 0;")
+                post.append(f"if (a[{at}]) *(uint32_t *)P(a[{at}]) = R(t{at});")
+                args.append(f"({ptype})&t{at}")
+            else:
+                return None
+        elif k == "p" and pointee in INTPTR:
+            n = count_expr(ln, offsets)
+            if n is None or not flat.startswith("const"):
+                return None
+            pre.append(f"intptr_t *t{at} = ogl_iptrs(a[{at}], {n});")
+            post.append(f"free(t{at});")
+            args.append(f"({ptype})t{at}")
+        elif k == "d":
             args.append(f"D(a + {at})")
-            at += 2
+        elif k == "q":
+            args.append(f"Q(a + {at})")
         elif k == "f":
             args.append(f"F(a + {at})")
-            at += 1
+        elif k == "s":
+            args.append(f"({ptype})(int32_t)a[{at}]")
         elif k == "p":
             args.append(f"({ptype})P(a[{at}])")
             if at == 0 and any(x in ptype for x in GLU_OBJECTS):
                 obj = args[-1]
-            at += 1
         else:
             args.append(f"({ptype})a[{at}]")
-            at += 1
+    words = sum(2 if kind(t) in ("d", "q") else 1 for t, _, _ in params)
     rk = kind(ret)
     if rk in ("f", "d"):
-        sys.exit(f"{name}: returns {ret}")
+        return None
     body = ""
+    if proc:
+        body += (f"static __typeof__({name}) *f; "
+                 f"if (!f && !(f = (__typeof__({name}) *)ogl_proc(\"{name}\"))) return 0; ")
+        call = "f"
     if obj:
         body += f"ogl_glu_object({obj}); "
+    body += " ".join(pre) + (" " if pre else "")
     c = f"{call}({', '.join(args)})"
     if rk == "v":
-        body += f"{c}; return 0;"
-    elif rk == "p":
-        body += f"return R({c});"
+        body += f"{c}; "
+        result = "0"
     else:
-        body += f"return (uint32_t){c};"
-    return f"static uint32_t e{o}(const uint32_t *a) {{ (void)a; {body} }} /* {name} */\n", at
+        cast = {"p": "uint32_t", "q": "uint64_t"}.get(rk, "uint32_t")
+        if rk == "p":
+            body += f"uint32_t r = R({c}); "
+        else:
+            body += f"{cast} r = ({cast}){c}; "
+        result = "r"
+    body += " ".join(post) + (" " if post else "")
+    body += f"return {result};"
+    return f"static uint64_t e{o}(const uint32_t *a) {{ (void)a; {body} }} /* {name} */\n", words
+
+
+# WGL, for Win32 programs (W32GL.DLL): (return, argument count), all
+# dwords; handled in userland64/opengl/wgl.c. The ordinals follow GLU's.
+WGL = [
+    ("wglChoosePixelFormat", "i", 2),
+    ("wglDescribePixelFormat", "i", 4),
+    ("wglGetPixelFormat", "i", 1),
+    ("wglSetPixelFormat", "i", 3),
+    ("wglSwapBuffers", "i", 1),
+    ("wglCreateContext", "i", 1),
+    ("wglDeleteContext", "i", 1),
+    ("wglMakeCurrent", "i", 2),
+    ("wglGetCurrentContext", "i", 0),
+    ("wglGetCurrentDC", "i", 0),
+    ("wglShareLists", "i", 2),
+    ("wglCopyContext", "i", 3),
+    ("wglCreateLayerContext", "i", 2),
+    ("wglDescribeLayerPlane", "i", 5),
+    ("wglSetLayerPaletteEntries", "i", 5),
+    ("wglGetLayerPaletteEntries", "i", 5),
+    ("wglRealizeLayerPalette", "i", 3),
+    ("wglSwapLayerBuffers", "i", 2),
+    ("wglUseFontBitmapsA", "i", 4),
+    ("wglUseFontBitmapsW", "i", 4),
+    ("wglUseFontOutlinesA", "i", 8),
+    ("wglUseFontOutlinesW", "i", 8),
+    ("wglSwapMultipleBuffers", "i", 2),
+    ("wglGetExtensionsStringARB", "i", 1),
+    ("wglGetExtensionsStringEXT", "i", 0),
+    ("wglCreateContextAttribsARB", "i", 3),
+    ("wglChoosePixelFormatARB", "i", 6),
+    ("wglGetPixelFormatAttribivARB", "i", 6),
+    ("wglGetPixelFormatAttribfvARB", "i", 6),
+    ("wglSwapIntervalEXT", "i", 1),
+    ("wglGetSwapIntervalEXT", "i", 0),
+    ("wglMakeContextCurrentARB", "i", 3),
+    ("wglGetCurrentReadDCARB", "i", 0),
+]
+WGL_FIRST = 370
+# W32GL's own calls into OGL64 (not exported): its start (W32USER's
+# Rs2W32DcWindow) and whether wglGetProcAddress has a name.
+INTERNAL = [("ogl_w32_init", 420, 1), ("ogl_w32_has", 421, 1)]
+assert WGL_FIRST + len(WGL) <= 420
+# GLU's functions IBM's OPENGL.DLL has not (GLU 1.2 and 1.3: the
+# tessellator's polygons, gluCheckExtension, ...): from here.
+GLU_EXTRA_FIRST = 430
+# GL's other commands (later versions, extensions): from here.
+EXT_FIRST = 1000
 
 
 def main():
     ords = ordinals()
-    gl = gl_signatures()
+    gl, desktop = gl_signatures()
     glu = glu_signatures()
     c = []
     c.append("/* Generated by tools/scripts/gen_opengl.py: OGL64.DLL's dispatcher. Entry n\n"
-             " * is OPENGL.DLL's ordinal n; its arguments are the 32-bit caller's\n"
-             " * dwords (_System). */\n\n")
-    c.append('#include "ogl64.h"\n\n')
+             " * is OPENGL.DLL's ordinal n (1-369) or W32GL.DLL's (WGL from 370, GL's\n"
+             " * other commands from 1000); its arguments are the 32-bit caller's\n"
+             " * dwords (_System or stdcall). */\n\n")
+    c.append("#define GL_GLEXT_PROTOTYPES\n#include \"ogl64.h\"\n\n#include <stdlib.h>\n\n")
     table = []
-    words = []
+    words = {}
     for o, name in ords:
         if name in PGL:
             r, n = PGL[name]
-            params = [("uint32_t", f"a{i}") for i in range(n)]
+            params = [("uint32_t", f"a{i}", None) for i in range(n)]
             w, at = wrapper(o, name, "void" if r == "v" else "uint32_t", params, "ogl_" + name)
         elif name.startswith("glu"):
             if name in GLU_SPECIAL:
-                w = f"static uint32_t e{o}(const uint32_t *a) {{ ogl_{name}(P(a[0]), a[1], a[2]); return 0; }} /* {name} */\n"
+                w = f"static uint64_t e{o}(const uint32_t *a) {{ ogl_{name}(P(a[0]), a[1], a[2]); return 0; }} /* {name} */\n"
                 at = 3
             else:
                 ret, params = glu[name]
@@ -184,11 +330,57 @@ def main():
             w, at = wrapper(o, name, ret, params, ("ogl_" + name) if name in GL_SPECIAL else name)
         c.append(w)
         table.append(f"    [{o}] = e{o},\n")
-        words.append(at)
-    n = max(o for o, _ in ords) + 1
-    c.append(f"\nuint32_t (*const ogl_entries[{n}])(const uint32_t *) = {{\n")
+        words[name] = (o, at)
+    w32 = [(o, name) for o, name in ords if not name.startswith("pgl")]
+    for i, (name, r, n) in enumerate(WGL):
+        o = WGL_FIRST + i
+        params = [("uint32_t", f"a{i}", None) for i in range(n)]
+        w, at = wrapper(o, name, "uint32_t", params, "ogl_" + name)
+        c.append(w)
+        table.append(f"    [{o}] = e{o},\n")
+        words[name] = (o, at)
+        w32.append((o, name))
+    have = {name for _, name in ords}
+    o = GLU_EXTRA_FIRST
+    for name in sorted(glu):
+        if name in have:
+            continue
+        ret, params = glu[name]
+        w = wrapper(o, name, ret, params, name)
+        if w is None:
+            continue
+        c.append(w[0])
+        table.append(f"    [{o}] = e{o},\n")
+        words[name] = (o, w[1])
+        w32.append((o, name))
+        o += 1
+    assert o < EXT_FIRST
+    for name, o, n in INTERNAL:
+        params = [("uint32_t", f"a{i}", None) for i in range(n)]
+        w, at = wrapper(o, name, "uint32_t", params, name)
+        c.append(w)
+        table.append(f"    [{o}] = e{o},\n")
+    o = EXT_FIRST
+    skipped = []
+    for name in sorted(desktop - have):
+        ret, params = gl[name]
+        if name in CALLBACKS:
+            w = (f"static uint64_t e{o}(const uint32_t *a) {{ ogl_{name}(a[0], a[1]); return 0; }} /* {name} */\n", 2)
+        else:
+            w = wrapper(o, name, ret, params, name, proc=True)
+        if w is None:
+            skipped.append(name)
+            continue
+        c.append(w[0])
+        table.append(f"    [{o}] = e{o},\n")
+        words[name] = (o, w[1])
+        w32.append((o, name))
+        o += 1
+    n = o
+    c.append(f"\nuint64_t (*const ogl_entries[{n}])(const uint32_t *) = {{\n")
     c.extend(table)
     c.append("};\n")
+    c.append(f"const unsigned ogl_nentries = {n};\n")
     with open(os.path.join(ROOT, "userland64/opengl/dispatch.c"), "w") as f:
         f.write("".join(c))
 
@@ -203,7 +395,24 @@ def main():
         for o, name in ords:
             f.write(f"    {name} = {o},\n")
         f.write("}\n")
-    print(f"gen_opengl: {len(ords)} entry points")
+
+    with open(os.path.join(ROOT, "userland/w32gl/exports.def"), "w") as f:
+        f.write("; Generated by tools/scripts/gen_opengl.py\n")
+        f.write("wglGetProcAddress @1\n")
+        for o, name in w32:
+            f.write(f"{name} @{o}\n")
+    with open(os.path.join(ROOT, "userland/w32gl/src/exports.rs"), "w") as f:
+        f.write("//! Generated by tools/scripts/gen_opengl.py: W32GL.DLL's entry points\n"
+                "//! (name = OGL64 entry / bytes of arguments), each a stdcall stub into\n"
+                "//! OGL64.DLL (lib.rs).\n\n"
+                "stubs! {\n")
+        for o, name in w32:
+            f.write(f"    {name} = {o} / {words[name][1] * 4},\n")
+        for name, o, n in INTERNAL:
+            f.write(f"    {name} = {o} / {n * 4},\n")
+        f.write("}\n")
+    print(f"gen_opengl: {len(ords)} OPENGL.DLL entry points, {len(w32) + 1} W32GL.DLL's; "
+          f"{len(skipped)} GL commands left out")
 
 
 main()

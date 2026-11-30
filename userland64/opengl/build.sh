@@ -43,7 +43,7 @@ for s in $srcs; do
     fi
     objs="$objs $o"
 done
-for s in ogl64.c dispatch.c pgl.c glucb.c; do
+for s in ogl64.c dispatch.c pgl.c wgl.c glucb.c; do
     o=$obj/$s.o
     cc64 -c -O2 -Wall -I "$mesa/include" -I "$glu/include" "$here/$s" -o "$o"
     objs="$objs $o"

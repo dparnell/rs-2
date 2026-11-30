@@ -1,3 +1,9 @@
 ; cdecl with variable arguments (src/lib.rs global_asm).
 wsprintfA @1
 wsprintfW @2
+; GDI32's OpenGL calls (src/opengl.rs, made by a macro).
+ChoosePixelFormat stdcall 8
+DescribePixelFormat stdcall 16
+GetPixelFormat stdcall 4
+SetPixelFormat stdcall 12
+SwapBuffers stdcall 4
