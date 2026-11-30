@@ -85,13 +85,10 @@ LLVM is needed for llvmpipe and lavapipe. It is the same LLVM
 
 - **OS/2.** Warp 4 shipped OpenGL 1.1 with PGL, the PM binding
   (`pglChooseConfig`, `pglCreateContext`, `pglMakeCurrent`,
-  `pglSwapBuffers` and friends). rs2 provides `OPENGL.DLL`, `GLU` and the
-  PGL entry points with IBM's ordinals, like every other system DLL. These
-  programs are 32-bit, and Mesa is 64-bit: either a 32-bit build of Mesa
-  (softpipe and virgl need no LLVM; the 512 MB address space limits
-  textures) or 32-to-64 thunks, the opposite direction to the ones 64-bit
-  PMWIN uses. The thunk route keeps one Mesa; decide when the first OS/2
-  GL program is tested.
+  `pglSwapBuffers` and friends). rs2 provides `OPENGL.DLL` with GL, GLU
+  and PGL at IBM's ordinals. These programs are 32-bit and Mesa is
+  64-bit: OPENGL.DLL thunks into OGL64.DLL in long mode, in the same
+  process (see "PGL" under phase 1), so there is one Mesa.
 - **Win32.** `OPENGL32.DLL` with WGL (`wglCreateContext`,
   `wglMakeCurrent`, `SwapBuffers`, `ChoosePixelFormat`, `wglGetProcAddress`
   for extensions) for Delphi programs and games
@@ -197,6 +194,53 @@ screen; an rs2 DIVE.DLL would use the same path.
 
   (`WGPUTEST /V` prints everything wgpu logs.)
 
+- **PGL: OS/2's OpenGL for 32-bit programs.** `OPENGL.DLL`
+  (`C:\OS2\DLL`, userland/opengl) has OS/2 Warp 4's 369 entry points at
+  IBM's ordinals (userland/opengl/ordinals.txt): PGL 1-19, GL 1.1 20-325,
+  GLU 326-369. Each is a stub that puts the ordinal in EAX for a far
+  call through a pointer to `ogl_entry32` in **OGL64.DLL**
+  (`C:\RS2\DLL64`, userland64/opengl), which the first call loads into
+  the program with `Rs2LoadModule64` (RS2API 700). ogl_entry32 runs in
+  long mode on the program's stack, moves to a 64-bit stack of the
+  thread's own (8 MB, growing; Mesa and LLVM need more than 32-bit
+  programs' stacks have), reads the `_System` arguments and calls:
+  - GL: Mesa's entry points in EGL.DLL. The 369 argument conversions are
+    generated (tools/scripts/gen_opengl.py, from Mesa's gl.xml and
+    glu.h): doubles are two dwords, pointers are zero-extended (64-bit
+    code in a 32-bit program gets memory below 4 GB, so what GL returns
+    fits too).
+  - GLU: Mesa's GLU 9.0.3, built into OGL64 (build.sh fetches it).
+    Callbacks (tessellator, quadric and NURBS errors) are the program's
+    32-bit functions: GLU gets 64-bit trampolines that call them in
+    compatibility mode, and they may call GL again.
+  - PGL, on EGL (pgl.c). Visuals are EGL's configs, single- and
+    double-buffered, saying they have depth and stencil, depth alone or
+    neither (IBM's LIBTK looks for exactly what it asked for). A
+    single-buffered window keeps its buffer between presents
+    (`EGL_SWAP_BEHAVIOR` = preserved, added to rs2's EGL driver) and is
+    shown at glFlush and glFinish. The current context is the process's,
+    as IBM's LIBTK expects (it makes it current on one thread and draws
+    on another): each GL call makes it current on the calling thread
+    first, taking it from the thread that had it (EGL.DLL allows that
+    when `RS2_EGL_MIGRATE_CONTEXTS` is set; OGL64 sets it).
+  Not there: color index visuals (Mesa has none; `pglChooseConfig` fails
+  for them), stereo, overlays, auxiliary buffers; accumulation buffers
+  are accepted but not there (Gallium has none), so glAccum does
+  nothing; `pglUseFont`, `pglUsePMBitmapFont`, `pglGrabFrontBitmap` and
+  `pglCopyContext` return FALSE. **PGLTEST.EXE** (userland/pgltest)
+  checks PGL, GL, GLU and their callbacks, another thread drawing, and
+  single-buffered windows (32 checks). IBM's OS/2 Toolkit samples
+  (os2tk45/samples/opengl, 71 programs, with IBM's LIBAUX, LIBTK and
+  GLUT DLLs as local test files) all start and draw, except those
+  that want color index visuals (ANTIINDX, ANTIPIDX, FOGINDEX and a few
+  more) and GLUT's TEST7, whose timer callback gets the wrong value
+  (open: IBM GLUT's timers on rs2's PM, not OpenGL):
+
+  ```text
+  userland64/opengl/build.sh
+  cargo xtask run --headless --timeout 150 --init "RS2\PGLTEST.EXE /SELFTEST"
+  ```
+
 - LIBC64 gained what Mesa and LLVM use (barriers, timed locks, memory
   streams, mkstemps, F_DUPFD, flock, syslog, `_SC_PHYS_PAGES`;
   `dlopen(NULL)`/`RTLD_DEFAULT` search the program and its DLLs; shm_open
@@ -223,7 +267,9 @@ Open in phase 1:
 
 - WebRS2's `navigator.gpu` on WEBGPU.DLL or wgpu (WebRS2 is 32-bit
   today; WebGPU needs the 64-bit build).
-- PGL/OPENGL.DLL for OS/2 programs, OPENGL32/WGL for Win32
+- OPENGL32/WGL for Win32 (the PGL route: thunks into a 64-bit DLL);
+  PGL's fonts (`pglUseFont`), color index visuals; IBM GLUT's TEST7
+  timer failure
 - memory: EGL.DLL and VULKAN.DLL each carry their own LLVM (~50 MB of
   read-only pages each, shared by the processes that use them). Sharing one
   Gallium/LLVM DLL between them would save ~45 MB when both are loaded;
