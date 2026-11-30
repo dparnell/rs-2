@@ -914,6 +914,12 @@ static void test_mesa_needs(void) {
     char *a = alloca(100);
     memset(a, 1, 100);
     check("alloca from <stdlib.h>", a[99] == 1);
+    void *self = dlopen(0, RTLD_NOW);
+    /* (The program's own strlen is its import stub, not LIBC64's.) */
+    size_t (*slen)(const char *) = self ? (size_t (*)(const char *))dlsym(self, "strlen") : 0;
+    check("dlopen(NULL), dlsym finds the C library", slen && slen("four") == 4);
+    double (*sq)(double) = (double (*)(double))dlsym(RTLD_DEFAULT, "sqrt");
+    check("dlsym(RTLD_DEFAULT) finds the C library", sq && sq(16.0) == 4.0);
     syslog(LOG_DEBUG, "clibtest: syslog to stderr");
     sync();
 }

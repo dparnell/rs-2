@@ -7,7 +7,8 @@ _RS2_BEGIN
 #define RTLD_GLOBAL 0x100
 #define RTLD_LOCAL 0
 #define RTLD_DEFAULT ((void *)0)
-/* DosLoadModule and DosQueryProcAddr; nothing is found without a handle. */
+/* DosLoadModule and DosQueryProcAddr. dlopen(NULL) and RTLD_DEFAULT search
+ * the program, the DLLs dlopen loaded, LIBC64 and LIBCXX64. */
 void *dlopen(const char *, int);
 void *dlsym(void *__restrict, const char *__restrict);
 int dlclose(void *);

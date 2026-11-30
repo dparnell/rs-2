@@ -35,5 +35,9 @@ int msync(void *, size_t, int);
 int mprotect(void *, size_t, int);
 int madvise(void *, size_t, int);
 int posix_madvise(void *, size_t, int);
+/* POSIX shared memory objects are not supported: shm_open and shm_unlink
+ * fail with ENOSYS (LLVM's ORC refers to them; MCJIT does not use them). */
+int shm_open(const char *, int, mode_t);
+int shm_unlink(const char *);
 _RS2_END
 #endif

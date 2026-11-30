@@ -1,14 +1,13 @@
 diff --git a/include/EGL/eglplatform.h b/include/EGL/eglplatform.h
-index 6786afd..2554113 100644
+index 6786afd..d0c024b 100644
 --- a/include/EGL/eglplatform.h
 +++ b/include/EGL/eglplatform.h
-@@ -131,6 +131,13 @@ typedef int   EGLNativeDisplayType;
+@@ -131,6 +131,12 @@ typedef int   EGLNativeDisplayType;
  typedef void *EGLNativePixmapType;
  typedef void *EGLNativeWindowType;
  
 +#elif defined(__RS2__)
 +
-+/* rs2 (OS/2 Presentation Manager): windows are HWNDs, pixmaps HBITMAPs. */
 +typedef void              *EGLNativeDisplayType;
 +typedef khronos_uintptr_t  EGLNativePixmapType;
 +typedef khronos_uintptr_t  EGLNativeWindowType;
@@ -16,8 +15,21 @@ index 6786afd..2554113 100644
  #elif defined(__HAIKU__)
  
  #include <kernel/image.h>
+diff --git a/include/drm-uapi/drm.h b/include/drm-uapi/drm.h
+index ceb0f9e..b796049 100644
+--- a/include/drm-uapi/drm.h
++++ b/include/drm-uapi/drm.h
+@@ -45,7 +45,7 @@ typedef unsigned int drm_handle_t;
+ 
+ #include <stdint.h>
+ #include <sys/types.h>
+-#if defined(__GNU__)
++#if defined(__GNU__) || defined(__RS2__)
+ #include <sys/ioctl.h>
+ #else
+ #include <sys/ioccom.h>
 diff --git a/meson.build b/meson.build
-index 59d30c8..4253046 100644
+index 59d30c8..d931091 100644
 --- a/meson.build
 +++ b/meson.build
 @@ -484,6 +484,8 @@ if _platforms.contains('auto')
@@ -64,6 +76,15 @@ index 59d30c8..4253046 100644
  
    # Don't enforce the native platform if none of the undetectable platforms are enabled
    _undetectable_platforms_enabled = []
+@@ -1932,7 +1935,7 @@ endif
+ # it's not linux and wont
+ dep_m = cc.find_library('m', required : false)
+ 
+-if host_machine.system() == 'windows'
++if host_machine.system() == 'windows' or with_platform_rs2
+   dep_regex = meson.get_compiler('c').find_library('regex', required : false)
+   if not dep_regex.found()
+     dep_regex = declare_dependency(compile_args : ['-DNO_REGEX'])
 diff --git a/meson.options b/meson.options
 index beb2837..6294c2b 100644
 --- a/meson.options
@@ -87,35 +108,27 @@ index beb2837..6294c2b 100644
    description : 'the window system EGL assumes for EGL_DEFAULT_DISPLAY',
  )
 diff --git a/src/c11/impl/threads_posix.c b/src/c11/impl/threads_posix.c
-index 6db8c42..ac63ca6 100644
+index 6db8c42..0891c71 100644
 --- a/src/c11/impl/threads_posix.c
 +++ b/src/c11/impl/threads_posix.c
-@@ -137,7 +137,9 @@ mtx_destroy(mtx_t *mtx)
+@@ -137,7 +137,7 @@ mtx_destroy(mtx_t *mtx)
   * Thus the linker will be happy and things don't clash when building
   * with -O1 or greater.
   */
 -#if defined(HAVE_FUNC_ATTRIBUTE_WEAK) && !defined(__CYGWIN__)
-+/* rs2: a weak reference does not pull the function's stub out of the C
-+ * library's import archive, and the call would go to 0. */
 +#if defined(HAVE_FUNC_ATTRIBUTE_WEAK) && !defined(__CYGWIN__) && !defined(__RS2__)
  __attribute__((weak))
  int pthread_mutexattr_init(pthread_mutexattr_t *attr);
  
 diff --git a/src/egl/drivers/rs2/egl_rs2.c b/src/egl/drivers/rs2/egl_rs2.c
 new file mode 100644
-index 0000000..42bb4b3
+index 0000000..359a944
 --- /dev/null
 +++ b/src/egl/drivers/rs2/egl_rs2.c
-@@ -0,0 +1,449 @@
+@@ -0,0 +1,439 @@
 +/*
 + * Copyright 2014-2023 Haiku, Inc.; 2026 rs2 authors
 + * SPDX-License-Identifier: MIT
-+ *
-+ * EGL for rs2's Presentation Manager: a C version of Haiku's driver
-+ * (drivers/haiku) on the same "hgl" Gallium frontend. Window surfaces are
-+ * PM windows (EGLNativeWindowType is the HWND); rendering is done by a
-+ * software Gallium driver (softpipe or llvmpipe) into memory, and
-+ * eglSwapBuffers copies the frame into the window (winsys/sw/rs2).
 + */
 +
 +#include <errno.h>
@@ -209,7 +222,6 @@ index 0000000..42bb4b3
 +   return surf;
 +}
 +
-+/* eglCreateWindowSurface: native_window is a PM window handle. */
 +static _EGLSurface *
 +rs2_create_window_surface(_EGLDisplay *disp, _EGLConfig *conf,
 +                          void *native_window, const EGLint *attrib_list)
@@ -413,8 +425,6 @@ index 0000000..42bb4b3
 +   disp->Extensions.KHR_create_context = EGL_TRUE;
 +   disp->Extensions.KHR_reusable_sync = EGL_TRUE;
 +
-+   /* The framebuffers always have depth and stencil (hgl visual); the
-+    * configs say so. */
 +   rs2_add_config(disp, 1, 8, 24, 8);
 +   rs2_add_config(disp, 2, 0, 24, 8);
 +   if (!_eglGetArraySize(disp->Configs)) {
@@ -465,7 +475,6 @@ index 0000000..42bb4b3
 +   if (!_eglInitContext(&context->base, disp, conf, share_list, attrib_list))
 +      goto cleanup;
 +
-+   /* The API and version asked for (EGL_KHR_create_context). */
 +   _EGLContext *b = &context->base;
 +   int profile = API_OPENGL_COMPAT;
 +   unsigned flags = 0;
@@ -558,17 +567,13 @@ index 0000000..42bb4b3
 +};
 diff --git a/src/egl/drivers/rs2/rs2_gl_public.c b/src/egl/drivers/rs2/rs2_gl_public.c
 new file mode 100644
-index 0000000..3ebabdf
+index 0000000..232a5fb
 --- /dev/null
 +++ b/src/egl/drivers/rs2/rs2_gl_public.c
-@@ -0,0 +1,13 @@
+@@ -0,0 +1,9 @@
 +/*
 + * Copyright 2026 rs2 authors
 + * SPDX-License-Identifier: MIT
-+ *
-+ * rs2 has no libGL or libGLESv2: EGL.DLL exports every GL and GLES entry
-+ * point itself (C versions, calling through the current dispatch table),
-+ * as libgles2_public.c does for libGLESv2.
 + */
 +#include "glapi/glapi_priv.h"
 +
@@ -600,7 +605,7 @@ index 6178140..af43d63 100644
     _EGL_NUM_PLATFORMS,
     _EGL_INVALID_PLATFORM = -1
 diff --git a/src/egl/meson.build b/src/egl/meson.build
-index b055360..62ac5aa 100644
+index b055360..d1ba8f5 100644
 --- a/src/egl/meson.build
 +++ b/src/egl/meson.build
 @@ -135,6 +135,27 @@ elif with_platform_haiku
@@ -631,11 +636,10 @@ index b055360..62ac5aa 100644
  elif with_platform_windows
    c_args_for_egl += [
      '-DEGLAPI=', '-DPUBLIC='
-@@ -190,6 +211,18 @@ if egl_native_platform != ''
+@@ -190,6 +211,17 @@ if egl_native_platform != ''
    c_args_for_egl += '-D_EGL_NATIVE_PLATFORM=_EGL_PLATFORM_@0@'.format(egl_native_platform.to_upper())
  endif
  
-+# always use lib on Windows, but avoid warnings elsewhere
 +egl_name_prefix = []
 +egl_lib_kwargs = {'version' : egl_lib_version, 'soversion' : egl_lib_soversion}
 +if with_platform_rs2
@@ -650,7 +654,7 @@ index b055360..62ac5aa 100644
  libegl = shared_library(
    egl_lib_name,
    files_egl,
-@@ -204,9 +237,10 @@ libegl = shared_library(
+@@ -204,9 +236,9 @@ libegl = shared_library(
    link_depends : [link_deps_for_egl],
    dependencies : [deps_for_egl, dep_dl, dep_libdrm, dep_clock, dep_thread, idep_mesautil],
    install : true,
@@ -658,17 +662,29 @@ index b055360..62ac5aa 100644
 -  soversion : egl_lib_soversion,
 -  name_prefix : host_machine.system() == 'windows' ? 'lib' : [],  # always use lib, but avoid warnings on !windows
 +  kwargs : egl_lib_kwargs,
-+  # rs2: EGL.DLL, in C:\RS2\DLL64
 +  name_prefix : egl_name_prefix,
 +  name_suffix : with_platform_rs2 ? 'DLL' : [],
    vs_module_defs : egl_def
  )
  
+diff --git a/src/gallium/auxiliary/gallivm/lp_bld_misc.cpp b/src/gallium/auxiliary/gallivm/lp_bld_misc.cpp
+index 64a890f..85fbe57 100644
+--- a/src/gallium/auxiliary/gallivm/lp_bld_misc.cpp
++++ b/src/gallium/auxiliary/gallivm/lp_bld_misc.cpp
+@@ -632,7 +632,7 @@ lp_build_create_jit_compiler_for_module(LLVMExecutionEngineRef *OutJIT,
+ 
+    JIT = builder.create();
+ 
+-   if (cache_out) {
++   if (cache_out && JIT) {
+       LPObjectCache *objcache = new LPObjectCache(cache_out);
+       JIT->setObjectCache(objcache);
+       cache_out->jit_obj_cache = (void *)objcache;
 diff --git a/src/gallium/drivers/softpipe/sp_context.c b/src/gallium/drivers/softpipe/sp_context.c
-index f4e0b9f..504b49d 100644
+index f4e0b9f..d29957a 100644
 --- a/src/gallium/drivers/softpipe/sp_context.c
 +++ b/src/gallium/drivers/softpipe/sp_context.c
-@@ -240,14 +240,10 @@ softpipe_create_context(struct pipe_screen *screen,
+@@ -240,14 +240,6 @@ softpipe_create_context(struct pipe_screen *screen,
        softpipe->cbuf_cache[i] = sp_create_tile_cache( &softpipe->pipe );
     softpipe->zsbuf_cache = sp_create_tile_cache( &softpipe->pipe );
  
@@ -680,10 +696,6 @@ index f4e0b9f..504b49d 100644
 -            goto fail;
 -      }
 -   }
-+   /* Texture caches (256 KB each) are made when a sampler view is first
-+    * bound to the slot (softpipe_set_sampler_views): one for every slot of
-+    * every stage would be about 200 MB per context.
-+    */
  
     softpipe->fs_machine = tgsi_exec_machine_create(MESA_SHADER_FRAGMENT);
  
@@ -718,7 +730,7 @@ index 028d39a..139f157 100644
  
  
 diff --git a/src/gallium/drivers/softpipe/sp_tex_tile_cache.c b/src/gallium/drivers/softpipe/sp_tex_tile_cache.c
-index 4bc8e3e..8a277b9 100644
+index 4bc8e3e..bcc22fd 100644
 --- a/src/gallium/drivers/softpipe/sp_tex_tile_cache.c
 +++ b/src/gallium/drivers/softpipe/sp_tex_tile_cache.c
 @@ -167,6 +167,8 @@ sp_flush_tex_tile_cache(struct softpipe_tex_tile_cache *tc)
@@ -726,7 +738,7 @@ index 4bc8e3e..8a277b9 100644
     int pos;
  
 +   if (!tc)
-+      return;   /* not made yet: nothing was bound to the slot */
++      return;
     if (tc->texture) {
        /* caching a texture, mark all entries as empty */
        for (pos = 0; pos < ARRAY_SIZE(tc->entries); pos++) {
@@ -765,7 +777,7 @@ index e9af7b6..31547d6 100644
  	enum st_context_error result;
  	context->st = st_api_create_context(display->fscreen, &attribs, &result, shared);
 diff --git a/src/gallium/frontends/hgl/hgl_context.h b/src/gallium/frontends/hgl/hgl_context.h
-index 711e63e..61aa13d 100644
+index 711e63e..d52d6b7 100644
 --- a/src/gallium/frontends/hgl/hgl_context.h
 +++ b/src/gallium/frontends/hgl/hgl_context.h
 @@ -15,6 +15,12 @@
@@ -781,11 +793,10 @@ index 711e63e..61aa13d 100644
  // visual options
  #define HGL_RGB			0
  #define HGL_INDEX		1
-@@ -79,6 +85,9 @@ struct hgl_buffer* hgl_create_st_framebuffer(struct hgl_display *display, struct
+@@ -79,6 +85,8 @@ struct hgl_buffer* hgl_create_st_framebuffer(struct hgl_display *display, struct
  void hgl_destroy_st_framebuffer(struct hgl_buffer *buffer);
  
  struct hgl_context* hgl_create_context(struct hgl_display *display, struct st_visual* visual, struct st_context* shared);
-+// profile is an enum gl_api (API_OPENGL_COMPAT...), flags ST_CONTEXT_FLAG_*
 +struct hgl_context* hgl_create_context_attribs(struct hgl_display *display, struct st_visual* visual,
 +	struct st_context* shared, int profile, int major, int minor, unsigned flags);
  void hgl_destroy_context(struct hgl_context* context);
@@ -814,6 +825,156 @@ index 25e9511..2565293 100644
    subdir('frontends/hgl')
  endif
  if with_platform_windows
+diff --git a/src/gallium/targets/lavapipe/meson.build b/src/gallium/targets/lavapipe/meson.build
+index ce294bb..093dc1e 100644
+--- a/src/gallium/targets/lavapipe/meson.build
++++ b/src/gallium/targets/lavapipe/meson.build
+@@ -1,8 +1,25 @@
+ 
+ 
++lvp_target_files = [ 'lavapipe_target.c' ]
++lvp_lib_name = 'vulkan_lvp'
++lvp_name_prefix = host_machine.system() == 'windows' ? '' : []
++lvp_name_suffix = []
++if with_platform_rs2
++  lvp_target_files += custom_target(
++    'vk_rs2_trampolines',
++    input : ['vk_rs2_trampolines_gen.py', vk_api_xml],
++    output : 'vk_rs2_trampolines.c',
++    command : [prog_python, '@INPUT0@', '--xml', '@INPUT1@', '--out', '@OUTPUT@'],
++    depend_files : vk_entrypoints_gen_depend_files,
++  )
++  lvp_lib_name = 'VULKAN'
++  lvp_name_prefix = ''
++  lvp_name_suffix = 'DLL'
++endif
++
+ libvulkan_lvp = shared_library(
+-  'vulkan_lvp',
+-  [ 'lavapipe_target.c' ],
++  lvp_lib_name,
++  lvp_target_files,
+   vs_module_defs : vulkan_api_def,
+   include_directories : [ inc_src, inc_util, inc_include, inc_gallium, inc_gallium_aux, inc_gallium_winsys, inc_gallium_drivers ],
+   link_whole : [ liblavapipe_st ],
+@@ -15,7 +32,8 @@ libvulkan_lvp = shared_library(
+   # We have to forcibly ignore undefined symbols, which unfortunately applies to all symbols.
+   override_options : ['b_lundef=@0@'.format(host_machine.system() == 'darwin' ? 'false' : get_option('b_lundef').to_string())],
+   dependencies : [driver_llvmpipe, idep_mesautil],
+-  name_prefix : host_machine.system() == 'windows' ? '' : [],
++  name_prefix : lvp_name_prefix,
++  name_suffix : lvp_name_suffix,
+   install : true,
+ )
+ 
+diff --git a/src/gallium/targets/lavapipe/vk_rs2_trampolines_gen.py b/src/gallium/targets/lavapipe/vk_rs2_trampolines_gen.py
+new file mode 100644
+index 0000000..fab2044
+--- /dev/null
++++ b/src/gallium/targets/lavapipe/vk_rs2_trampolines_gen.py
+@@ -0,0 +1,102 @@
++# Copyright 2026 rs2 authors
++# SPDX-License-Identifier: MIT
++import argparse
++import os
++import sys
++
++sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
++                                '../../../vulkan/util'))
++from vk_entrypoints import get_entrypoints_from_xml  # noqa: E402
++
++GUARDS = {None, 'VK_USE_PLATFORM_RS2'}
++
++SPECIAL = {'GetInstanceProcAddr', 'GetDeviceProcAddr', 'CreateInstance',
++           'DestroyInstance'}
++
++HEAD = '''#include <stddef.h>
++#include <string.h>
++#include "util/macros.h"
++#include <vulkan/vulkan.h>
++
++VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL
++vk_icdGetInstanceProcAddr(VkInstance instance, const char *name);
++
++static VkInstance rs2_instance;
++
++static PFN_vkVoidFunction
++rs2_gpa(const char *name)
++{
++   PFN_vkVoidFunction f = vk_icdGetInstanceProcAddr(NULL, name);
++   if (!f && rs2_instance)
++      f = vk_icdGetInstanceProcAddr(rs2_instance, name);
++   return f;
++}
++
++PUBLIC VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL
++vkGetInstanceProcAddr(VkInstance instance, const char *name)
++{
++   return vk_icdGetInstanceProcAddr(instance, name);
++}
++
++PUBLIC VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL
++vkGetDeviceProcAddr(VkDevice device, const char *name)
++{
++   static PFN_vkGetDeviceProcAddr p;
++   if (!p)
++      p = (PFN_vkGetDeviceProcAddr)rs2_gpa("vkGetDeviceProcAddr");
++   return p ? p(device, name) : NULL;
++}
++
++PUBLIC VKAPI_ATTR VkResult VKAPI_CALL
++vkCreateInstance(const VkInstanceCreateInfo *pCreateInfo,
++                 const VkAllocationCallbacks *pAllocator, VkInstance *pInstance)
++{
++   PFN_vkCreateInstance p = (PFN_vkCreateInstance)rs2_gpa("vkCreateInstance");
++   VkResult r = p(pCreateInfo, pAllocator, pInstance);
++   if (r == VK_SUCCESS)
++      rs2_instance = *pInstance;
++   return r;
++}
++
++PUBLIC VKAPI_ATTR void VKAPI_CALL
++vkDestroyInstance(VkInstance instance, const VkAllocationCallbacks *pAllocator)
++{
++   PFN_vkDestroyInstance p = (PFN_vkDestroyInstance)rs2_gpa("vkDestroyInstance");
++   if (instance == rs2_instance)
++      rs2_instance = VK_NULL_HANDLE;
++   if (p)
++      p(instance, pAllocator);
++}
++'''
++
++
++def main():
++    parser = argparse.ArgumentParser()
++    parser.add_argument('--xml', required=True, action='append', dest='xml_files')
++    parser.add_argument('--out', required=True)
++    args = parser.parse_args()
++
++    entrypoints = get_entrypoints_from_xml(args.xml_files, beta=False)
++    out = [HEAD]
++    for e in entrypoints:
++        if e.guard not in GUARDS or e.name in SPECIAL:
++            continue
++        ret = e.return_type
++        name = 'vk' + e.name
++        call = '' if ret == 'void' else 'return '
++        out.append(f'''
++PUBLIC VKAPI_ATTR {ret} VKAPI_CALL
++{name}({e.decl_params()})
++{{
++   static PFN_{name} p;
++   if (!p)
++      p = (PFN_{name})rs2_gpa("{name}");
++   {call}p({e.call_params()});
++}}
++''')
++    with open(args.out, 'w') as f:
++        f.write(''.join(out))
++
++
++if __name__ == '__main__':
++    main()
 diff --git a/src/gallium/winsys/sw/rs2/meson.build b/src/gallium/winsys/sw/rs2/meson.build
 new file mode 100644
 index 0000000..9c87e86
@@ -833,15 +994,13 @@ index 0000000..9c87e86
 +)
 diff --git a/src/gallium/winsys/sw/rs2/rs2_pm.c b/src/gallium/winsys/sw/rs2/rs2_pm.c
 new file mode 100644
-index 0000000..a8218a8
+index 0000000..ef3b107
 --- /dev/null
 +++ b/src/gallium/winsys/sw/rs2/rs2_pm.c
-@@ -0,0 +1,70 @@
+@@ -0,0 +1,65 @@
 +/*
 + * Copyright 2026 rs2 authors
 + * SPDX-License-Identifier: MIT
-+ *
-+ * The PM half of the rs2 software winsys.
 + */
 +#include <os2.h>
 +#include <stdlib.h>
@@ -861,9 +1020,6 @@ index 0000000..a8218a8
 +   *height = r.yTop > r.yBottom ? (unsigned)(r.yTop - r.yBottom) : 0;
 +}
 +
-+/* The rendered image (B8G8R8X8, top row first) into the window's lower
-+ * left corner. PM bitmaps are bottom row first, 24 bits per pel here, each
-+ * row padded to 4 bytes. */
 +void
 +rs2_pm_present(uintptr_t hwnd, const void *bgrx, unsigned width,
 +               unsigned height, unsigned stride)
@@ -899,7 +1055,7 @@ index 0000000..a8218a8
 +   bmi.cy = height;
 +   bmi.cPlanes = 1;
 +   bmi.cBitCount = 24;
-+   /* Target corners are inclusive, source corners exclusive. */
++
 +   POINTL pts[4] = {{0, 0}, {(LONG)width - 1, (LONG)height - 1}, {0, 0}, {(LONG)width, (LONG)height}};
 +   HPS hps = WinGetPS((HWND)hwnd);
 +   if (!hps)
@@ -909,18 +1065,13 @@ index 0000000..a8218a8
 +}
 diff --git a/src/gallium/winsys/sw/rs2/rs2_sw_winsys.c b/src/gallium/winsys/sw/rs2/rs2_sw_winsys.c
 new file mode 100644
-index 0000000..24a077c
+index 0000000..7957a6a
 --- /dev/null
 +++ b/src/gallium/winsys/sw/rs2/rs2_sw_winsys.c
-@@ -0,0 +1,140 @@
+@@ -0,0 +1,135 @@
 +/*
 + * Copyright 2026 rs2 authors
 + * SPDX-License-Identifier: MIT
-+ *
-+ * Software winsys for rs2's Presentation Manager, after Haiku's
-+ * (winsys/sw/hgl): display targets are plain memory; displaying one copies
-+ * it into the PM window it belongs to (the context's private data is the
-+ * window's HWND).
 + */
 +#include <stdlib.h>
 +
@@ -1055,16 +1206,13 @@ index 0000000..24a077c
 +}
 diff --git a/src/gallium/winsys/sw/rs2/rs2_sw_winsys.h b/src/gallium/winsys/sw/rs2/rs2_sw_winsys.h
 new file mode 100644
-index 0000000..ce759d2
+index 0000000..b3ecc2a
 --- /dev/null
 +++ b/src/gallium/winsys/sw/rs2/rs2_sw_winsys.h
-@@ -0,0 +1,31 @@
+@@ -0,0 +1,26 @@
 +/*
 + * Copyright 2026 rs2 authors
 + * SPDX-License-Identifier: MIT
-+ *
-+ * Software winsys for rs2's Presentation Manager: display targets are
-+ * memory buffers, shown in a PM window (an HWND) with GpiDrawBits.
 + */
 +#ifndef RS2_SW_WINSYS_H
 +#define RS2_SW_WINSYS_H
@@ -1079,8 +1227,6 @@ index 0000000..ce759d2
 +
 +struct sw_winsys *rs2_create_sw_winsys(void);
 +
-+/* rs2_pm.c: the PM side, kept apart from Mesa's headers (os2.h defines
-+ * BOOL, TRUE and the like). */
 +void rs2_pm_window_size(uintptr_t hwnd, unsigned *width, unsigned *height);
 +void rs2_pm_present(uintptr_t hwnd, const void *bgrx, unsigned width,
 +                    unsigned height, unsigned stride);
@@ -1091,15 +1237,13 @@ index 0000000..ce759d2
 +
 +#endif
 diff --git a/src/mesa/glapi/new/genCommon.py b/src/mesa/glapi/new/genCommon.py
-index 14a63be..8cdbb2e 100644
+index 14a63be..b5128be 100644
 --- a/src/mesa/glapi/new/genCommon.py
 +++ b/src/mesa/glapi/new/genCommon.py
-@@ -45,6 +45,16 @@ _LIBRARY_FEATURE_NAMES = {
+@@ -45,6 +45,14 @@ _LIBRARY_FEATURE_NAMES = {
          "GL_VERSION_3_2", "GL_VERSION_3_3", "GL_VERSION_4_0", "GL_VERSION_4_1",
          "GL_VERSION_4_2", "GL_VERSION_4_3", "GL_VERSION_4_4", "GL_VERSION_4_5",
      )),
-+    # rs2's EGL.DLL: desktop GL and GLES 2 and 3 (extensions through
-+    # eglGetProcAddress).
 +    "rs2" : frozenset(( "GL_VERSION_1_0", "GL_VERSION_1_1",
 +        "GL_VERSION_1_2", "GL_VERSION_1_3", "GL_VERSION_1_4", "GL_VERSION_1_5",
 +        "GL_VERSION_2_0", "GL_VERSION_2_1", "GL_VERSION_3_0", "GL_VERSION_3_1",
@@ -1112,15 +1256,14 @@ index 14a63be..8cdbb2e 100644
      "glesv2" : frozenset(("GL_ES_VERSION_2_0", "GL_ES_VERSION_3_0",
              "GL_ES_VERSION_3_1", "GL_ES_VERSION_3_2",
 diff --git a/src/meson.build b/src/meson.build
-index c4dece9..0980645 100644
+index c4dece9..b4418e1 100644
 --- a/src/meson.build
 +++ b/src/meson.build
-@@ -131,7 +131,8 @@ if with_gallium_or_lvp
+@@ -131,7 +131,7 @@ if with_gallium_or_lvp
    subdir('gallium')
  endif
  # These require libgallium (shared_glapi_lib)
 -if with_gallium and (with_glx != 'disabled' or with_egl)
-+# rs2: EGL.DLL exports the GL and GLES entry points itself.
 +if with_gallium and (with_glx != 'disabled' or with_egl) and not with_platform_rs2
    if with_gles1 and not with_glvnd
      subdir('mesa/glapi/es1api')

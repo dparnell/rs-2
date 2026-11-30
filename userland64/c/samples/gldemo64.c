@@ -113,7 +113,7 @@ static void mat_mul(float *r, const float *a, const float *b) {
 
 static int gl_init(HWND client) {
     if (selftest)
-        printf("free memory: %lu MB\n", free_mb());
+        printf("free memory: %lu MB; eglGetDisplay at %p\n", free_mb(), (void *)eglGetDisplay);
     dpy = eglGetDisplay(EGL_DEFAULT_DISPLAY);
     check("eglGetDisplay", dpy != EGL_NO_DISPLAY);
     EGLint major = 0, minor = 0;

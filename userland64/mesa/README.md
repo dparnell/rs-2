@@ -1,7 +1,9 @@
 # Mesa for rs2
 
-See docs/GPU.md. OpenGL and OpenGL ES through EGL, rendered by Mesa's
-Gallium drivers, in one 64-bit DLL: `C:\RS2\DLL64\EGL.DLL`.
+See docs/GPU.md. OpenGL and OpenGL ES through EGL (`C:\RS2\DLL64\EGL.DLL`)
+and Vulkan (`C:\RS2\DLL64\VULKAN.DLL`, lavapipe), rendered by llvmpipe
+(shaders compiled to x86-64 by LLVM's MCJIT; softpipe is in EGL.DLL too,
+`GALLIUM_DRIVER=softpipe`).
 
 - `build.sh`: fetches Mesa (https://archive.mesa3d.org, release 26.3.1,
   SHA-256 in the script) into `work/mesa`, applies `rs2.patch`,
@@ -22,6 +24,16 @@ Gallium drivers, in one 64-bit DLL: `C:\RS2\DLL64\EGL.DLL`.
     GLES 3.2 entry points itself (rs2 has no libGL or libGLESv2);
     extensions through eglGetProcAddress
   - small fixes: system memory (`os_misc.c`)
+
+LLVM: build.sh has userland64/llvm/build.sh build the libraries it needs
+into `work/mesa/llvm` (MESA_LLVM_DIR) and hands them to Meson as the `llvm`
+subproject Mesa falls back to without llvm-config. Host tools besides
+bison: `glslangValidator` (`brew install glslang`).
+
+Mesa's AGENTS.md asks AI agents not to write code comments in Mesa and to
+label AI-written commits; rs2.patch has no comments beyond licence headers
+(this README and docs/GPU.md explain it), and commits that change it carry
+`Generated-by: LLM`. Nothing here is offered to Mesa upstream.
 
 Working on Mesa: edit the tree in `work/mesa/mesa-26.3.1` (a git
 repository: its first commit is the release), run `build.sh` to build,

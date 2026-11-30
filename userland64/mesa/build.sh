@@ -1,8 +1,10 @@
 #!/bin/sh
-# Mesa for rs2 (docs/GPU.md): OpenGL and OpenGL ES through EGL, as a 64-bit
-# DLL (EGL.DLL), cross-built with cc64 (rs2cc is Meson's compiler).
+# Mesa for rs2 (docs/GPU.md): OpenGL and OpenGL ES through EGL (EGL.DLL) and
+# Vulkan (VULKAN.DLL, lavapipe), 64-bit DLLs cross-built with cc64 (rs2cc is
+# Meson's compiler), rendering with llvmpipe (LLVM: userland64/llvm).
 #
-#   build.sh            build; results in target/mesa64 (EGL.DLL, include/)
+#   build.sh            build; results in target/mesa64 (EGL.DLL, VULKAN.DLL,
+#                       include/)
 #   build.sh --save     write the changes made in $MESA_DIR's source tree
 #                       back to rs2.patch (the tree is a git repository
 #                       whose first commit is the release as unpacked)
@@ -81,15 +83,48 @@ cpu = 'x86_64'
 endian = 'little'
 EOF
 
+# LLVM for llvmpipe and lavapipe: the libraries userland64/llvm/build.sh
+# builds (LLVM_DIR=$dir/llvm, the targets below), given to Meson as the
+# "llvm" subproject Mesa falls back to when there is no llvm-config.
+llvm=${MESA_LLVM_DIR:-$dir/llvm}
+llvm_targets="LLVMExecutionEngine LLVMMCJIT LLVMRuntimeDyld LLVMOrcJIT LLVMX86CodeGen LLVMX86AsmParser
+    LLVMX86Disassembler LLVMX86Desc LLVMX86Info LLVMPasses LLVMipo LLVMBitWriter LLVMBitReader
+    LLVMMCDisassembler LLVMCoroutines LLVMLinker LLVMIRPrinter"
+if [ ! -f "$llvm/rs2/lib/libLLVMMCJIT.a" ]; then
+    # shellcheck disable=SC2086
+    LLVM_DIR=$llvm "$root/userland64/llvm/build.sh" $llvm_targets
+fi
+llvm_src=$(ls -d "$llvm"/llvm-project-*.src | head -1)
+mkdir -p "$src/subprojects/llvm"
+grep -qx /subprojects/llvm/ "$src/.git/info/exclude" 2> /dev/null || echo /subprojects/llvm/ >> "$src/.git/info/exclude"
+{
+    echo "project('llvm', ['cpp'], version : '$(basename "$llvm_src" | sed 's/llvm-project-//; s/.src//')')"
+    echo "dep_llvm = declare_dependency("
+    echo "  include_directories : include_directories('$llvm_src/llvm/include', '$llvm/rs2/include', is_system : true),"
+    echo "  link_args : ["
+    for a in "$llvm"/rs2/lib/libLLVM*.a; do echo "    '$a',"; done
+    echo "  ],"
+    echo "  version : meson.project_version(),"
+    echo ")"
+    echo "has_rtti = false"
+} > "$src/subprojects/llvm/meson.build"
+
 # The C and C++ libraries first (Meson's checks link against them).
 "$root/userland64/c/cc64.sh" --libcxx
 build=$dir/build
+options="-Dbuildtype=release -Dplatforms=rs2 -Degl-native-platform=rs2 -Degl=enabled -Dglx=disabled
+    -Dgbm=disabled -Dgles1=disabled -Dgles2=enabled -Dgallium-drivers=llvmpipe,softpipe -Dvulkan-drivers=swrast
+    -Dllvm=enabled -Dshared-llvm=disabled -Dcpp_rtti=false -Dzstd=disabled -Dzlib=disabled -Dexpat=disabled
+    -Dvalgrind=disabled -Dlibunwind=disabled -Dxmlconfig=disabled -Dshader-cache=disabled -Dvideo-codecs=
+    -Dbuild-tests=false"
+# A new set of options is a new build directory.
+if [ "$(cat "$build/.rs2-options" 2> /dev/null)" != "$options" ]; then
+    rm -rf "$build"
+fi
 if [ ! -f "$build/build.ninja" ]; then
-    meson setup "$build" "$src" --cross-file "$dir/cross.ini" -Dbuildtype=release \
-        -Dplatforms=rs2 -Degl-native-platform=rs2 -Degl=enabled -Dglx=disabled -Dgbm=disabled \
-        -Dgles1=disabled -Dgles2=enabled -Dgallium-drivers=softpipe -Dvulkan-drivers= -Dllvm=disabled \
-        -Dzstd=disabled -Dzlib=disabled -Dexpat=disabled -Dvalgrind=disabled -Dlibunwind=disabled \
-        -Dxmlconfig=disabled -Dshader-cache=disabled -Dvideo-codecs= -Dbuild-tests=false
+    # shellcheck disable=SC2086
+    meson setup "$build" "$src" --cross-file "$dir/cross.ini" $options
+    echo "$options" > "$build/.rs2-options"
 fi
 ninja -C "$build"
 
@@ -97,10 +132,11 @@ out=$root/target/mesa64
 strip=$(ls "$sysroot"/lib/rustlib/*/bin/llvm-objcopy | head -1)
 mkdir -p "$out"
 "$strip" --strip-all "$build/src/egl/EGL.DLL" "$out/EGL.DLL"
+"$strip" --strip-all "$build/src/gallium/targets/lavapipe/VULKAN.DLL" "$out/VULKAN.DLL"
 # Headers for programs: cc64 -I target/mesa64/include.
 rm -rf "$out/include"
 mkdir -p "$out/include"
-for d in EGL KHR GLES2 GLES3; do
+for d in EGL KHR GLES2 GLES3 vulkan vk_video; do
     cp -R "$src/include/$d" "$out/include/"
 done
 mkdir -p "$out/include/GL"

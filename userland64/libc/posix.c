@@ -276,21 +276,73 @@ int ioctl(int fd, unsigned long req, ...) {
     return none(ENOTTY);
 }
 
+/* dlopen(NULL) is the program as a whole: dlsym with that handle, or with
+ * RTLD_DEFAULT, looks in the program's module, then in the DLLs dlopen
+ * loaded (most recent first), then in LIBC64 and LIBCXX64. (LLVM's JIT
+ * finds the C library's functions that way.) */
+#define DL_SELF ((void *)1)
+#define DL_MAX 64
+static HMODULE dl_loaded[DL_MAX];
+static int dl_count;
+static volatile int dl_lock;
+
 void *dlopen(const char *name, int flags) {
     (void)flags;
+    if (!name)
+        return DL_SELF;
     char fail[260];
     HMODULE h;
-    if (!name || DosLoadModule((PSZ)fail, sizeof fail, LOW(name), &h))
+    if (DosLoadModule((PSZ)fail, sizeof fail, LOW(name), &h))
         return 0;
+    _rs2_spin_lock(&dl_lock);
+    int known = 0;
+    for (int i = 0; i < dl_count; i++)
+        known |= dl_loaded[i] == h;
+    if (!known && dl_count < DL_MAX)
+        dl_loaded[dl_count++] = h;
+    _rs2_spin_unlock(&dl_lock);
     return (void *)(unsigned long)h;
 }
-void *dlsym(void *__restrict h, const char *__restrict name) {
+
+static void *dl_find(HMODULE h, const char *name) {
     PVOID p = 0;
-    if (!h || DosQueryProcAddr((HMODULE)(unsigned long)h, 0, LOW(name), &p))
-        return 0;
+    return h && !DosQueryProcAddr(h, 0, LOW(name), &p) ? p : 0;
+}
+
+void *dlsym(void *__restrict h, const char *__restrict name) {
+    if (h && h != DL_SELF)
+        return dl_find((HMODULE)(unsigned long)h, name);
+    PTIB tib;
+    PPIB pib;
+    void *p = 0;
+    if (!DosGetInfoBlocks(&tib, &pib))
+        p = dl_find(pib->pib_hmte, name);
+    _rs2_spin_lock(&dl_lock);
+    for (int i = dl_count - 1; i >= 0 && !p; i--)
+        p = dl_find(dl_loaded[i], name);
+    _rs2_spin_unlock(&dl_lock);
+    static const char *const libs[] = {"LIBC64", "LIBCXX64"};
+    for (int i = 0; i < 2 && !p; i++) {
+        HMODULE m = 0;
+        if (!DosQueryModuleHandle(libs[i], &m))
+            p = dl_find(m, name);
+    }
     return p;
 }
-int dlclose(void *h) { return DosFreeModule((HMODULE)(unsigned long)h) != 0; }
+
+int dlclose(void *h) {
+    if (!h || h == DL_SELF)
+        return 0;
+    HMODULE m = (HMODULE)(unsigned long)h;
+    _rs2_spin_lock(&dl_lock);
+    for (int i = 0; i < dl_count; i++)
+        if (dl_loaded[i] == m) {
+            dl_loaded[i] = dl_loaded[--dl_count];
+            break;
+        }
+    _rs2_spin_unlock(&dl_lock);
+    return DosFreeModule(m) != 0;
+}
 char *dlerror(void) { return "not found"; }
 
 int statvfs(const char *__restrict path, struct statvfs *__restrict s) {

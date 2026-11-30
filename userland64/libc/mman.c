@@ -113,3 +113,17 @@ int mprotect(void *addr, size_t len, int prot) {
 }
 int madvise(void *a, size_t n, int v) { (void)a; (void)n; (void)v; return 0; }
 int posix_madvise(void *a, size_t n, int v) { (void)a; (void)n; (void)v; return 0; }
+
+int shm_open(const char *name, int flags, mode_t mode) {
+    (void)name;
+    (void)flags;
+    (void)mode;
+    errno = ENOSYS;
+    return -1;
+}
+
+int shm_unlink(const char *name) {
+    (void)name;
+    errno = ENOSYS;
+    return -1;
+}
