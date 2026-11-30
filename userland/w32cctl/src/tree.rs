@@ -1140,11 +1140,11 @@ pub extern "stdcall" fn Rs2CctlTreeProc(h: u32, m: u32, w: u32, l: u32) -> u32 {
                 return 0;
             }
             let Some(i) = t.slot(rd32(l, 4)) else { return 0 };
-            let sel_before = t.item(i).state & TVIS_SELECTED;
             let mut it = t.item(i).clone();
+            // TVIS_SELECTED is set or cleared as asked, without moving the
+            // caret (t.sel) or notifying: VCL's multi-select tree views
+            // (Delphi's Object TreeView) mark their extra nodes this way.
             read_item(l, m == TVM_SETITEMW, &mut it);
-            // Selection is the control's own business.
-            it.state = (it.state & !TVIS_SELECTED) | sel_before;
             *t.item_mut(i) = it;
             update_scroll(h);
             invalidate(h);

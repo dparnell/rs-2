@@ -1254,6 +1254,39 @@ static void controls(void)
     check("CBEM_DELETEITEM", SendMessageA(cbx, CBEM_DELETEITEM, 0, 0) == 1 && SendMessageA(cbx, CB_GETCOUNT, 0, 0) == 1);
     DestroyWindow(cbx);
     ImageList_Destroy(il);
+    /* Tree view: TVM_SETITEM sets TVIS_SELECTED on items besides the
+     * caret, as VCL's multi-select tree views (Delphi's Object
+     * TreeView) do, and the caret stays put. */
+    {
+        HWND tv = CreateWindowExA(0, WC_TREEVIEWA, "", WS_CHILD | WS_VISIBLE | TVS_SHOWSELALWAYS, 0, 300, 200, 100, parent, (HMENU)20, wc.hInstance, NULL);
+        TVINSERTSTRUCTA tis;
+        TVITEMA tvi;
+        HTREEITEM a, b;
+        memset(&tis, 0, sizeof tis);
+        tis.hParent = TVI_ROOT;
+        tis.hInsertAfter = TVI_LAST;
+        tis.item.mask = TVIF_TEXT;
+        tis.item.pszText = "A";
+        a = (HTREEITEM)SendMessageA(tv, TVM_INSERTITEMA, 0, (LPARAM)&tis);
+        tis.item.pszText = "B";
+        b = (HTREEITEM)SendMessageA(tv, TVM_INSERTITEMA, 0, (LPARAM)&tis);
+        check("tree view: two items", tv != NULL && a != NULL && b != NULL);
+        SendMessageA(tv, TVM_SELECTITEM, TVGN_CARET, (LPARAM)a);
+        memset(&tvi, 0, sizeof tvi);
+        tvi.mask = TVIF_STATE;
+        tvi.hItem = b;
+        tvi.state = TVIS_SELECTED;
+        tvi.stateMask = TVIS_SELECTED;
+        SendMessageA(tv, TVM_SETITEMA, 0, (LPARAM)&tvi);
+        check("TVM_SETITEM TVIS_SELECTED: both selected, the caret stays",
+              SendMessageA(tv, TVM_GETITEMSTATE, (WPARAM)b, TVIS_SELECTED) == TVIS_SELECTED
+                  && SendMessageA(tv, TVM_GETITEMSTATE, (WPARAM)a, TVIS_SELECTED) == TVIS_SELECTED
+                  && (HTREEITEM)SendMessageA(tv, TVM_GETNEXTITEM, TVGN_CARET, 0) == a);
+        tvi.state = 0;
+        SendMessageA(tv, TVM_SETITEMA, 0, (LPARAM)&tvi);
+        check("TVM_SETITEM clears TVIS_SELECTED", SendMessageA(tv, TVM_GETITEMSTATE, (WPARAM)b, TVIS_SELECTED) == 0);
+        DestroyWindow(tv);
+    }
     winsock(parent);
     /* The animation control: a clip from a file, its size, play and stop. */
     {

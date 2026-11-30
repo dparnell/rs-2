@@ -994,11 +994,15 @@ opens with the rows in its grids; the Fields Editor adds all fields
 (and their declarations); Active toggles from the Object Inspector; a
 ClientDataSet dropped from the palette takes a FileName typed in the
 Object Inspector and opens; Save All writes the form with the data.
-The Object TreeView lists the BDE session, alias and tables.
+The Object TreeView lists the BDE session, alias and tables, and
+follows the designer's selection both ways, multi-selections included:
+VCL's multi-select tree views mark the extra nodes with TVM_SETITEM's
+TVIS_SELECTED (the caret stays put), which the tree view used to
+ignore, so after a rubber-band selection a click in the tree no longer
+reached the Object Inspector.
 
 Open at design time: the ActionBand pop-ups (the designer's context
-menu) leave their image gutter unpainted, and clicking the Object
-Inspector while another window is active selects the form.
+menu) leave their image gutter unpainted.
 
 Speed button glyphs (the DBNavigator's among them) come from VCL's
 glyph cache, which builds each image's mask by drawing it with
