@@ -90,6 +90,7 @@ written (DosOpenL, DosSetFilePtrL, DosSetFileSizeL). `char` is signed.
 | `assert.h`, `ctype.h`, `errno.h`, `float.h`, `inttypes.h`, `iso646.h`, `limits.h`, `locale.h`, `math.h`, `setjmp.h`, `signal.h`, `stdalign.h`, `stdarg.h`, `stdbool.h`, `stddef.h`, `stdint.h`, `stdio.h`, `stdlib.h`, `stdnoreturn.h`, `string.h`, `time.h`, `fenv.h`, `wchar.h`, `wctype.h`, `uchar.h` | C11 (no threads.h, complex.h yet) |
 | `strings.h`, `unistd.h`, `fcntl.h`, `sys/types.h`, `sys/stat.h`, `sys/time.h`, `sys/statvfs.h`, `sys/random.h`, `dirent.h`, `alloca.h`, `pthread.h`, `sched.h` | the POSIX subset that portable programs use most |
 | `sys/mman.h`, `sys/resource.h`, `sys/wait.h`, `sys/ioctl.h`, `sys/utsname.h`, `sys/statvfs.h`, `spawn.h`, `dlfcn.h`, `pwd.h`, `sysexits.h`, `endian.h` | more of POSIX, what LLVM uses (below) |
+| `sys/file.h` (`flock`), `syslog.h` (to standard error), `open_memstream`, `mkstemps`, `fcntl(F_DUPFD)`, `sysconf(_SC_PHYS_PAGES)` | what Mesa uses ([GPU.md](GPU.md)) |
 | `io.h`, `direct.h`, `process.h`, `malloc.h` | what OS/2 and DOS C compilers provide: `setmode`, `filelength`, drives, `_beginthread`, `spawnv`/`spawnvp`, `cwait` |
 
 ## How it maps onto OS/2
@@ -204,8 +205,8 @@ written (DosOpenL, DosSetFilePtrL, DosSetFileSizeL). `char` is signed.
 
 ## Threads, thread_local
 
-`pthread.h` (threads, mutexes, condition variables, read-write locks,
-once, keys) is built on a futex, `__rs2_wait`/`__rs2_wake`
+`pthread.h` (threads, mutexes with timed locking, condition variables,
+read-write locks, barriers, once, keys) is built on a futex, `__rs2_wait`/`__rs2_wake`
 (userland64/libc/pthread.c). `thread_local` variables work (emulated TLS)
 and are freed, with their destructors run, when a thread ends by
 `_endthread` or `pthread_exit` or returns. C++ is in

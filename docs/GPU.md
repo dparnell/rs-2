@@ -1,8 +1,9 @@
 # Hardware-accelerated 3D: OpenGL, Vulkan and WebGPU
 
-Status: plan, nothing implemented. This records what rs2 needs for 3D
-graphics, which pieces come from existing projects, and the order to
-build them in.
+Status: phase 1 under way. OpenGL and OpenGL ES run in PM windows through
+EGL on Mesa's softpipe (see "Phase 1 so far"); the rest is plan. This
+records what rs2 needs for 3D graphics, which pieces come from existing
+projects, and the order to build them in.
 
 ## Where rs2 is today
 
@@ -128,6 +129,47 @@ screen; an rs2 DIVE.DLL would use the same path.
 ## Phases
 
 ### Phase 1: everything above the kernel, rendered by the CPU
+
+#### Phase 1 so far
+
+- **EGL.DLL** (`C:\RS2\DLL64`): Mesa 26.3.1 cross-built for rs2
+  (userland64/mesa: `build.sh`, `rs2.patch`, README) with softpipe. One
+  DLL holds EGL 1.4 and the GL 4.6 / GLES 3.2 entry points (extensions
+  through eglGetProcAddress). Contexts: OpenGL ES 2, 3.0 and 3.1, desktop
+  OpenGL 3.3 compatibility (and core when asked for).
+- The **rs2 EGL platform** (`-Dplatforms=rs2`): an EGL driver after
+  Haiku's, on the same "hgl" Gallium frontend; `EGLNativeWindowType` is
+  the HWND. Window surfaces follow the window's size; pbuffers work.
+- **Getting frames into PM windows**: the software winsys copies the
+  finished frame into the window with GpiDrawBits on eglSwapBuffers (the
+  first version of "copy on swap" above; PM clips it like any drawing).
+- **GLDEMO64.EXE** (userland64/c/samples/gldemo64.c): a spinning, lit
+  cube with GLES 2 shaders, frames per second in the title bar; about 15
+  under QEMU's x86 emulation on Apple Silicon. `GLDEMO64 /SELFTEST`
+  checks EGL, both kinds of context, read-back pixels and the cube:
+
+  ```text
+  userland64/mesa/build.sh
+  cargo xtask run --headless --timeout 240 --init "RS2\GLDEMO64.EXE /SELFTEST"
+  ```
+
+- LIBC64 gained what Mesa uses (barriers, timed locks, memory streams,
+  mkstemps, F_DUPFD, flock, syslog, `_SC_PHYS_PAGES`; CLIBTEST checks
+  them); cc64 passes `-Wl,` options and exports archive symbols
+  (`--export-libs`).
+- Fixed in Mesa for rs2: Mesa's weak `pthread_mutexattr_*` declarations
+  (a weak reference does not pull a stub out of LIBC64's import archive:
+  the call went to 0), and softpipe's texture tile caches are made when a
+  texture is first bound instead of 768 × 256 KB per context.
+
+Open in phase 1: llvmpipe and lavapipe (LLVM for rs2 is built:
+userland64/llvm), Vulkan WSI and wgpu/WEBGPU.DLL, PGL/OPENGL.DLL for OS/2
+programs, OPENGL32/WGL for Win32, a faster present path than GpiDrawBits
+(it converts to 24 bits per pel and goes through PM's general bitmap
+code), and the kernel: touching committed memory when RAM runs out ends
+in an access violation instead of DosAllocMem failing.
+
+#### The plan
 
 Mesa with llvmpipe and lavapipe (softpipe until LLVM builds), the EGL
 platform and Vulkan WSI for PM, PGL/OPENGL.DLL, OPENGL32/WGL, wgpu and

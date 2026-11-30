@@ -86,6 +86,21 @@ index beb2837..6294c2b 100644
    ],
    description : 'the window system EGL assumes for EGL_DEFAULT_DISPLAY',
  )
+diff --git a/src/c11/impl/threads_posix.c b/src/c11/impl/threads_posix.c
+index 6db8c42..ac63ca6 100644
+--- a/src/c11/impl/threads_posix.c
++++ b/src/c11/impl/threads_posix.c
+@@ -137,7 +137,9 @@ mtx_destroy(mtx_t *mtx)
+  * Thus the linker will be happy and things don't clash when building
+  * with -O1 or greater.
+  */
+-#if defined(HAVE_FUNC_ATTRIBUTE_WEAK) && !defined(__CYGWIN__)
++/* rs2: a weak reference does not pull the function's stub out of the C
++ * library's import archive, and the call would go to 0. */
++#if defined(HAVE_FUNC_ATTRIBUTE_WEAK) && !defined(__CYGWIN__) && !defined(__RS2__)
+ __attribute__((weak))
+ int pthread_mutexattr_init(pthread_mutexattr_t *attr);
+ 
 diff --git a/src/egl/drivers/rs2/egl_rs2.c b/src/egl/drivers/rs2/egl_rs2.c
 new file mode 100644
 index 0000000..42bb4b3
@@ -649,6 +664,72 @@ index b055360..62ac5aa 100644
    vs_module_defs : egl_def
  )
  
+diff --git a/src/gallium/drivers/softpipe/sp_context.c b/src/gallium/drivers/softpipe/sp_context.c
+index f4e0b9f..504b49d 100644
+--- a/src/gallium/drivers/softpipe/sp_context.c
++++ b/src/gallium/drivers/softpipe/sp_context.c
+@@ -240,14 +240,10 @@ softpipe_create_context(struct pipe_screen *screen,
+       softpipe->cbuf_cache[i] = sp_create_tile_cache( &softpipe->pipe );
+    softpipe->zsbuf_cache = sp_create_tile_cache( &softpipe->pipe );
+ 
+-   /* Allocate texture caches */
+-   for (sh = 0; sh < ARRAY_SIZE(softpipe->tex_cache); sh++) {
+-      for (i = 0; i < ARRAY_SIZE(softpipe->tex_cache[0]); i++) {
+-         softpipe->tex_cache[sh][i] = sp_create_tex_tile_cache(&softpipe->pipe);
+-         if (!softpipe->tex_cache[sh][i])
+-            goto fail;
+-      }
+-   }
++   /* Texture caches (256 KB each) are made when a sampler view is first
++    * bound to the slot (softpipe_set_sampler_views): one for every slot of
++    * every stage would be about 200 MB per context.
++    */
+ 
+    softpipe->fs_machine = tgsi_exec_machine_create(MESA_SHADER_FRAGMENT);
+ 
+diff --git a/src/gallium/drivers/softpipe/sp_state_sampler.c b/src/gallium/drivers/softpipe/sp_state_sampler.c
+index 028d39a..139f157 100644
+--- a/src/gallium/drivers/softpipe/sp_state_sampler.c
++++ b/src/gallium/drivers/softpipe/sp_state_sampler.c
+@@ -119,8 +119,11 @@ softpipe_set_sampler_views(struct pipe_context *pipe,
+       struct pipe_sampler_view **pview = &softpipe->sampler_views[shader][start + i];
+ 
+       pipe_sampler_view_reference(pview, views[i]);
+-      sp_tex_tile_cache_set_sampler_view(softpipe->tex_cache[shader][start + i],
+-                                         views[i]);
++      if (views[i] && !softpipe->tex_cache[shader][start + i])
++         softpipe->tex_cache[shader][start + i] = sp_create_tex_tile_cache(pipe);
++      if (softpipe->tex_cache[shader][start + i])
++         sp_tex_tile_cache_set_sampler_view(softpipe->tex_cache[shader][start + i],
++                                            views[i]);
+       /*
+        * We don't really have variants, however some bits are different per shader,
+        * so just copy?
+@@ -139,8 +142,9 @@ softpipe_set_sampler_views(struct pipe_context *pipe,
+    for (; i < num + unbind_num_trailing_slots; i++) {
+       struct pipe_sampler_view **pview = &softpipe->sampler_views[shader][start + i];
+       pipe_sampler_view_reference(pview, NULL);
+-      sp_tex_tile_cache_set_sampler_view(softpipe->tex_cache[shader][start + i],
+-                                         NULL);
++      if (softpipe->tex_cache[shader][start + i])
++         sp_tex_tile_cache_set_sampler_view(softpipe->tex_cache[shader][start + i],
++                                            NULL);
+    }
+ 
+ 
+diff --git a/src/gallium/drivers/softpipe/sp_tex_tile_cache.c b/src/gallium/drivers/softpipe/sp_tex_tile_cache.c
+index 4bc8e3e..8a277b9 100644
+--- a/src/gallium/drivers/softpipe/sp_tex_tile_cache.c
++++ b/src/gallium/drivers/softpipe/sp_tex_tile_cache.c
+@@ -167,6 +167,8 @@ sp_flush_tex_tile_cache(struct softpipe_tex_tile_cache *tc)
+ {
+    int pos;
+ 
++   if (!tc)
++      return;   /* not made yet: nothing was bound to the slot */
+    if (tc->texture) {
+       /* caching a texture, mark all entries as empty */
+       for (pos = 0; pos < ARRAY_SIZE(tc->entries); pos++) {
 diff --git a/src/gallium/frontends/hgl/hgl.c b/src/gallium/frontends/hgl/hgl.c
 index e9af7b6..31547d6 100644
 --- a/src/gallium/frontends/hgl/hgl.c

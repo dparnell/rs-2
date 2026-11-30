@@ -610,7 +610,7 @@ fn build(o: &Opts) -> Option<PathBuf> {
             cargo_build("rs2-kernel", "x86_64-unknown-none", o.release)?,
         ),
     };
-    let esp = root().join("work/esp");
+    let esp = run_dir().join("esp");
     let _ = std::fs::remove_dir_all(&esp);
     copy(&boot.join("rs2-boot.efi"), &esp.join("EFI/BOOT/BOOTX64.EFI"));
     copy(&kernel.join("rs2-kernel"), &esp.join("RS2/KERNEL"));
@@ -1312,6 +1312,23 @@ fn build_userland64() -> Option<image::FileList> {
         }
         files.push((out, dest.to_string()));
     }
+    // Mesa (docs/GPU.md), when userland64/mesa/build.sh has built it: EGL.DLL
+    // and GLDEMO64, an OpenGL ES program that uses it.
+    let mesa = root().join("target/mesa64");
+    if mesa.join("EGL.DLL").exists() {
+        let dll = out_dir.join("EGL.DLL");
+        std::fs::copy(mesa.join("EGL.DLL"), &dll).ok()?;
+        files.push((dll.clone(), "RS2\\DLL64\\EGL.DLL".to_string()));
+        let out = out_dir.join("GLDEMO64.EXE");
+        let mut cmd = cc64();
+        cmd.arg("-o").arg(&out).arg("--pm").arg("-I").arg(mesa.join("include"));
+        cmd.arg(dir.join("c/samples/gldemo64.c")).arg(&dll);
+        if !cmd.status().ok()?.success() {
+            eprintln!("cc64 failed for GLDEMO64.EXE");
+            return None;
+        }
+        files.push((out, "RS2\\GLDEMO64.EXE".to_string()));
+    }
     Some(files)
 }
 
@@ -1715,6 +1732,21 @@ fn strip(file: &Path) {
 /// Linux QEMU packages, QEMU's source tree `pc-bios/`) or the
 /// distributions' OVMF packages (Debian/Ubuntu `ovmf`, Fedora and Arch
 /// `edk2-ovmf`). Only non-Secure-Boot builds are picked.
+/// Where a run keeps its ESP, serial log, monitor sockets, screenshots
+/// and UEFI variables: `work/`, or `RS2_RUN_DIR` (so that two runs from
+/// one checkout, say two sessions testing at once, keep apart).
+fn run_dir() -> PathBuf {
+    match std::env::var_os("RS2_RUN_DIR") {
+        Some(d) if !d.is_empty() => {
+            let d = PathBuf::from(d);
+            let d = if d.is_absolute() { d } else { root().join(d) };
+            let _ = std::fs::create_dir_all(&d);
+            d
+        }
+        _ => root().join("work"),
+    }
+}
+
 fn ovmf() -> (PathBuf, PathBuf) {
     const PAIRS: [(&str, &str); 4] = [
         ("edk2-x86_64-code.fd", "edk2-i386-vars.fd"),
@@ -1751,7 +1783,7 @@ fn ovmf() -> (PathBuf, PathBuf) {
     };
     // A fresh variable store every run, so stale boot entries from other
     // configurations never get in the way.
-    let vars = root().join("work/ovmf-vars.fd");
+    let vars = run_dir().join("ovmf-vars.fd");
     copy(&vars_src, &vars);
     (code, vars)
 }
@@ -1942,7 +1974,7 @@ fn sound_devices(o: &Opts, c: &mut Command) {
 
 fn run(o: &Opts) -> bool {
     let (code, vars) = ovmf();
-    let work = root().join("work");
+    let work = run_dir();
     let serial = work.join("serial.log");
     let sock = socket_path(&work, "qemu-monitor.sock");
     let _ = std::fs::remove_file(&sock);

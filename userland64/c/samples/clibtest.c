@@ -28,6 +28,9 @@
 #include <sys/resource.h>
 #include <spawn.h>
 #include <dlfcn.h>
+#include <pthread.h>
+#include <syslog.h>
+#include <sys/file.h>
 #include <os2.h>
 
 static int failures, checks;
@@ -844,6 +847,77 @@ static void test_high(const char *self) {
     check("malloc 1 TB fails", !tera && errno == ENOMEM);
 }
 
+/* What Mesa (docs/GPU.md) needed: barriers, timed locks, memory streams,
+ * mkstemps, F_DUPFD, flock, syslog, _SC_PHYS_PAGES, alloca. */
+static pthread_barrier_t barrier;
+static int barrier_serial, barrier_after;
+
+static void *barrier_thread(void *arg) {
+    (void)arg;
+    if (pthread_barrier_wait(&barrier) == PTHREAD_BARRIER_SERIAL_THREAD)
+        __atomic_add_fetch(&barrier_serial, 1, __ATOMIC_SEQ_CST);
+    __atomic_add_fetch(&barrier_after, 1, __ATOMIC_SEQ_CST);
+    return 0;
+}
+
+static void test_mesa_needs(void) {
+    pthread_t t[3];
+    check("pthread_barrier_init", pthread_barrier_init(&barrier, 0, 4) == 0);
+    for (int i = 0; i < 3; i++)
+        pthread_create(&t[i], 0, barrier_thread, 0);
+    barrier_thread(0);
+    for (int i = 0; i < 3; i++)
+        pthread_join(t[i], 0);
+    check("pthread_barrier_wait: one serial thread", barrier_serial == 1 && barrier_after == 4);
+    pthread_barrier_destroy(&barrier);
+
+    pthread_mutex_t m = PTHREAD_MUTEX_INITIALIZER;
+    struct timespec until;
+    clock_gettime(CLOCK_REALTIME, &until);
+    until.tv_nsec += 50000000;
+    if (until.tv_nsec >= 1000000000) {
+        until.tv_sec++;
+        until.tv_nsec -= 1000000000;
+    }
+    check("pthread_mutex_timedlock (free)", pthread_mutex_timedlock(&m, &until) == 0);
+    check("pthread_mutex_timedlock (held) times out", pthread_mutex_timedlock(&m, &until) == ETIMEDOUT);
+    pthread_mutex_unlock(&m);
+
+    char *buf = 0;
+    size_t len = 0;
+    FILE *f = open_memstream(&buf, &len);
+    check("open_memstream", f != 0);
+    if (f) {
+        fprintf(f, "hello %d\n", 42);
+        fflush(f);
+        check("open_memstream: fflush", len == 9 && !strcmp(buf, "hello 42\n"));
+        for (int i = 0; i < 1000; i++)
+            fputs("0123456789", f);
+        fclose(f);
+        check("open_memstream: grows, fclose", len == 10009 && buf[len] == 0 && !memcmp(buf + 9999, "0123456789", 10));
+        free(buf);
+    }
+
+    char name[] = "MSXXXXXX.TMP";
+    int fd = mkstemps(name, 4);
+    check("mkstemps keeps the suffix", fd >= 0 && !strcmp(name + 8, ".TMP") && strcmp(name, "MSXXXXXX.TMP"));
+    if (fd >= 0) {
+        int d = fcntl(fd, F_DUPFD, 20);
+        check("fcntl F_DUPFD", d >= 20);
+        check("flock", flock(fd, LOCK_EX) == 0 && flock(fd, LOCK_UN) == 0);
+        if (d >= 0)
+            close(d);
+        close(fd);
+        unlink(name);
+    }
+    check("sysconf _SC_PHYS_PAGES", sysconf(_SC_PHYS_PAGES) > 1000);
+    char *a = alloca(100);
+    memset(a, 1, 100);
+    check("alloca from <stdlib.h>", a[99] == 1);
+    syslog(LOG_DEBUG, "clibtest: syslog to stderr");
+    sync();
+}
+
 int main(int argc, char **argv) {
     if (argc > 1 && !strncmp(argv[1], "child", 5))
         return child(argc, argv);
@@ -867,6 +941,7 @@ int main(int argc, char **argv) {
     test_dll_ctors(argv[0]);
     test_cxx_dll();
     test_high(argv[0]);
+    test_mesa_needs();
     printf("clibtest: %d checks, %d failures\n", checks, failures);
     return failures;
 }
