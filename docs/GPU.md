@@ -1,8 +1,8 @@
 # Hardware-accelerated 3D: OpenGL, Vulkan and WebGPU
 
-Status: phase 1 under way. OpenGL, OpenGL ES (EGL) and Vulkan run in PM
-windows on Mesa's llvmpipe and lavapipe (see "Phase 1 so far"); the rest
-is plan. This
+Status: phase 1 under way. OpenGL, OpenGL ES (EGL), Vulkan and WebGPU
+(wgpu, for Rust programs) run in PM windows on Mesa's llvmpipe and
+lavapipe (see "Phase 1 so far"); the rest is plan. This
 records what rs2 needs for 3D graphics, which pieces come from existing
 projects, and the order to build them in.
 
@@ -151,6 +151,15 @@ screen; an rs2 DIVE.DLL would use the same path.
   backend (after the headless one): swapchains of CPU images, B8G8R8A8
   formats, FIFO and mailbox, the window's size as the current extent;
   vkQueuePresentKHR draws the image into the window.
+- **WebGPU** through **wgpu** 30 for Rust programs (64-bit std programs,
+  [STD64.md](STD64.md)): wgpu's Vulkan backend on VULKAN.DLL, unchanged
+  except for window surfaces. ash asks for `libvulkan.so.1`; rs2libc's
+  dlopen retries such Unix names as the DLL (`VULKAN`). VULKAN.DLL answers
+  the layer queries a loader would (no layers). Window surfaces:
+  userland-std/vendor has raw-window-handle with an OS/2 PM handle
+  (`RawWindowHandle::Os2Pm { hwnd }`) and wgpu-hal making surfaces on it
+  with VK_RS2_pm_surface; `Instance::create_surface_unsafe` with those
+  handles gives a normal `wgpu::Surface`.
 - The **rs2 EGL platform** (`-Dplatforms=rs2`): an EGL driver after
   Haiku's, on the same "hgl" Gallium frontend; `EGLNativeWindowType` is
   the HWND. Window surfaces follow the window's size; pbuffers work.
@@ -161,16 +170,22 @@ screen; an rs2 DIVE.DLL would use the same path.
   cube with GLES 2 shaders. **VKDEMO64.EXE**
   (userland64/c/samples/vkdemo64): a spinning triangle with a Vulkan
   graphics pipeline (SPIR-V from GLSL, compiled on the host with
-  glslangValidator). Frames per second in the title bars: about 15 and 31
-  under QEMU's x86 emulation on Apple Silicon. Their selftests check EGL
-  and both kinds of GL context, or the Vulkan instance, surface, device,
-  swapchain and pipeline, and read rendered pixels back:
+  glslangValidator). **WGPUTEST.EXE** (userland-std/wgputest): wgpu, a
+  WGSL compute shader and an offscreen render read back, then a spinning
+  triangle in a PM window. Frames per second in the title bars: about 15,
+  31 and 31 under QEMU's x86 emulation on Apple Silicon. Their selftests
+  check EGL and both kinds of GL context, the Vulkan instance, surface,
+  device, swapchain and pipeline, or wgpu's adapter, device, compute,
+  rendering and surface, and read rendered pixels back:
 
   ```text
   userland64/mesa/build.sh
   cargo xtask run --headless --timeout 240 --mem 1G --init "RS2\GLDEMO64.EXE /SELFTEST"
   cargo xtask run --headless --timeout 240 --mem 1G --init "RS2\VKDEMO64.EXE /SELFTEST"
+  cargo xtask run --headless --timeout 300 --mem 1G --init "RS2\WGPUTEST.EXE /SELFTEST"
   ```
+
+  (`WGPUTEST /V` prints everything wgpu logs.)
 
 - LIBC64 gained what Mesa and LLVM use (barriers, timed locks, memory
   streams, mkstemps, F_DUPFD, flock, syslog, `_SC_PHYS_PAGES`;
@@ -187,9 +202,13 @@ screen; an rs2 DIVE.DLL would use the same path.
 
 Open in phase 1:
 
-- wgpu and WEBGPU.DLL on VULKAN.DLL (wgpu-hal needs a surface for
-  VK_RS2_pm_surface), PGL/OPENGL.DLL for OS/2 programs, OPENGL32/WGL for
-  Win32
+- WEBGPU.DLL (`webgpu.h` for C and C++ programs, and WebRS2's
+  `navigator.gpu` later): wgpu-native as a Rust cdylib. Its latest release
+  (v29.0.1.1) and trunk are on wgpu 29, rs2's patches on wgpu-hal 30:
+  port wgpu-native to 30, or patch a wgpu-hal 29 too; `webgpu.h` needs a
+  PM window surface source (a chained struct in wgpu-native's range).
+  Its build runs bindgen (libclang on the host).
+- PGL/OPENGL.DLL for OS/2 programs, OPENGL32/WGL for Win32
 - memory: EGL.DLL and VULKAN.DLL each hold their own LLVM (~50 MB each);
   with 512 MB of RAM only 37 MB is left when GLDEMO64 starts (it was
   300 MB with softpipe alone), so llvmpipe wants 1 GB for now. Find where
