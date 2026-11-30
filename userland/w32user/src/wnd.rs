@@ -2890,6 +2890,11 @@ pub fn def_window_proc(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
             u().no_activate = None;
             return 0;
         }
+        // A child window's mouse buttons: nothing, as Windows' DefWindowProc
+        // does. PM's default passes them on to the parent, which then saw
+        // the press too (a VCL panel's speed button: the form took the
+        // capture, and the button never had its release: TDBNavigator).
+        0x201..=0x209 if wnd(h).is_some_and(|w| w.style & WS_CHILD != 0) => return 0,
         _ => {}
     }
     match inflight {

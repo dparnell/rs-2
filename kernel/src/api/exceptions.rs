@@ -140,7 +140,7 @@ fn translate(f: &TrapFrame) -> (u32, Vec<u32>) {
         5 => (ARRAY_BOUNDS_EXCEEDED, Vec::new()),
         6 => (ILLEGAL_INSTRUCTION, Vec::new()),
         14 => {
-            let addr = crate::arch::read_cr2() as u32;
+            let addr = crate::task::fault_addr() as u32;
             let rw = if f.error & 2 != 0 { 2 } else { 1 };
             (ACCESS_VIOLATION, alloc::vec![rw, addr])
         }

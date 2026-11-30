@@ -123,10 +123,10 @@ pub fn user_exception(f: &mut TrapFrame) {
         // Thread-local memory: page tables this CPU's copies lack, or the
         // first touch on a CPU still on the process's own tables.
         let addr = crate::arch::read_cr2();
+        t.fault_addr.store(addr, core::sync::atomic::Ordering::Relaxed);
         if crate::mm::tlm::sync_fault(addr) || crate::mm::tlm::activate_fault(addr) {
             return;
         }
-        let addr = crate::arch::read_cr2();
         let write = f.error & 2 != 0;
         // The 64-bit arena (vm64.rs): demand paging, and the stack's
         // default growth for a guard page (64-bit code has no exception
@@ -211,6 +211,11 @@ pub fn guard_default(p: &Arc<crate::task::process::Process>, addr: u32, write: b
         let _ = sp.set_mem(page - vm::PAGE, vm::PAGE, vm::pag::COMMIT | vm::pag::GUARD);
     }
     sp.fault_in(addr, write) == Fault::Resolved
+}
+
+/// The address of the current thread's last user-mode page fault.
+pub fn fault_addr() -> u64 {
+    sched::current_opt().map_or_else(crate::arch::read_cr2, |t| t.fault_addr.load(core::sync::atomic::Ordering::Relaxed))
 }
 
 /// Resolve a page fault taken by the kernel while touching user memory.

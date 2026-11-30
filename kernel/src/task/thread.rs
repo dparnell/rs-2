@@ -118,6 +118,10 @@ pub struct Thread {
     pub kill_pending: AtomicBool,
     /// That exception is being dispatched.
     pub kill_raised: AtomicBool,
+    /// The address of the thread's last user-mode page fault (CR2 when it
+    /// was taken: CR2 is the CPU's, and a debugger stop or another fault
+    /// before the exception is dispatched changes it).
+    pub fault_addr: AtomicU64,
 }
 
 unsafe impl Send for Thread {}
@@ -178,6 +182,7 @@ impl Thread {
             sync_exit: AtomicBool::new(false),
             kill_pending: AtomicBool::new(false),
             kill_raised: AtomicBool::new(false),
+            fault_addr: AtomicU64::new(0),
         }
     }
 

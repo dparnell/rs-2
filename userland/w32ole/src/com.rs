@@ -475,3 +475,15 @@ pub unsafe extern "stdcall" fn CreateErrorInfo(out: *mut u32) -> u32 {
     }
     E_NOTIMPL
 }
+
+/// RegisterTypeLib: a server registering its type library (REGSVR32
+/// MIDAS.DLL...). Type libraries are not kept here: it succeeds.
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn RegisterTypeLib(_lib: u32, _path: u32, _help: u32) -> u32 {
+    crate::S_OK
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn UnRegisterTypeLib(_guid: u32, _major: u32, _minor: u32, _lcid: u32, _kind: u32) -> u32 {
+    crate::S_OK
+}

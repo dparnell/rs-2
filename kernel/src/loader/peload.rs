@@ -180,6 +180,17 @@ pub fn load(
                 pe::ImportBy::Ordinal(o) => imports.target(mi as u16 + 1, ImportBy::Ordinal(*o as u32)),
                 pe::ImportBy::Name { name, .. } => imports.target(mi as u16 + 1, ImportBy::Name(&s(name))),
             };
+            // OLEAUT32 imported by number (MIDAS.DLL does): one W32OLE
+            // lacks is its name's stub.
+            if let (Err(_), pe::ImportBy::Ordinal(o)) = (&t, by) {
+                let dll = s(imp.dll);
+                if let Some(name) = oleaut32_name(&dll, *o as u32) {
+                    t = stub(&mut imports, &dll, name);
+                    if t.is_ok() {
+                        crate::trace!("loader: {path}: import {dll}.#{o} ({name}) is a stub");
+                    }
+                }
+            }
             // A function a system DLL lacks: W32STUB's polite stub.
             if let (Err(_), pe::ImportBy::Name { name, .. }) = (&t, by) {
                 let dll = s(imp.dll);
@@ -261,6 +272,46 @@ pub fn load(
 
 /// W32STUB's stub for function `name` of system DLL `dll`, loading
 /// W32STUB if it is not among the imports yet.
+/// OLEAUT32's functions by ordinal (those programs import by number).
+fn oleaut32_name(dll: &str, o: u32) -> Option<&'static str> {
+    let base = dll.rsplit(['\\', '/']).next().unwrap_or(dll);
+    let base = base.split('.').next().unwrap_or(base);
+    if !base.eq_ignore_ascii_case("OLEAUT32") {
+        return None;
+    }
+    const LOW: [&str; 39] = [
+        "SysAllocString", "SysReAllocString", "SysAllocStringLen", "SysReAllocStringLen", "SysFreeString", "SysStringLen",
+        "VariantInit", "VariantClear", "VariantCopy", "VariantCopyInd", "VariantChangeType", "VariantTimeToDosDateTime",
+        "DosDateTimeToVariantTime", "SafeArrayCreate", "SafeArrayDestroy", "SafeArrayGetDim", "SafeArrayGetElemsize",
+        "SafeArrayGetUBound", "SafeArrayGetLBound", "SafeArrayLock", "SafeArrayUnlock", "SafeArrayAccessData",
+        "SafeArrayUnaccessData", "SafeArrayGetElement", "SafeArrayPutElement", "SafeArrayCopy", "DispGetParam",
+        "DispGetIDsOfNames", "DispInvoke", "CreateDispTypeInfo", "CreateStdDispatch", "RegisterActiveObject",
+        "RevokeActiveObject", "GetActiveObject", "SafeArrayAllocDescriptor", "SafeArrayAllocData",
+        "SafeArrayDestroyDescriptor", "SafeArrayDestroyData", "SafeArrayRedim",
+    ];
+    Some(match o {
+        2..=40 => LOW[o as usize - 2],
+        147 => "VariantChangeTypeEx",
+        148 => "SafeArrayPtrOfIndex",
+        149 => "SysStringByteLen",
+        150 => "SysAllocStringByteLen",
+        160 => "CreateTypeLib",
+        161 => "LoadTypeLib",
+        162 => "LoadRegTypeLib",
+        163 => "RegisterTypeLib",
+        164 => "QueryPathOfRegTypeLib",
+        165 => "LHashValOfNameSys",
+        166 => "LHashValOfNameSysA",
+        183 => "LoadTypeLibEx",
+        186 => "UnRegisterTypeLib",
+        200 => "GetErrorInfo",
+        201 => "SetErrorInfo",
+        202 => "CreateErrorInfo",
+        411 => "SafeArrayCreateVector",
+        _ => return None,
+    })
+}
+
 fn stub(imports: &mut Imports, dll: &str, name: &str) -> Result<Target, u32> {
     let i = match imports.index(super::STUB_DLL) {
         Some(i) => i,

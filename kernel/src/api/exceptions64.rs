@@ -104,7 +104,7 @@ fn translate(f: &TrapFrame) -> (u32, Vec<u64>) {
         3 => (BREAKPOINT, Vec::new()),
         4 => (INTEGER_OVERFLOW, Vec::new()),
         6 => (ILLEGAL_INSTRUCTION, Vec::new()),
-        14 => (ACCESS_VIOLATION, alloc::vec![if f.error & 2 != 0 { 2 } else { 1 }, crate::arch::read_cr2()]),
+        14 => (ACCESS_VIOLATION, alloc::vec![if f.error & 2 != 0 { 2 } else { 1 }, crate::task::fault_addr()]),
         13 | 11 | 12 | 10 => (ACCESS_VIOLATION, alloc::vec![0, END]),
         16 | 19 => (FLOAT_INVALID_OPERATION, Vec::new()),
         17 => (DATATYPE_MISALIGNMENT, Vec::new()),

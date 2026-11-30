@@ -766,7 +766,12 @@ pub fn load_library(name: &[u8]) -> u32 {
         }
         return h;
     }
-    if let Some(h) = stub_dll(name) {
+    // Stubs stand in for what a program imports; a program that loads one
+    // of these itself checks whether the system has it, and goes on to use
+    // it when it does (the BDE and ODBC32: its stubs' failures leave the
+    // BDE with garbage handles). rs2 has none of them.
+    let optional = base_name(name).eq_ignore_ascii_case(b"ODBC32");
+    if let Some(h) = stub_dll(name).filter(|_| !optional) {
         return h;
     }
     let base = name.rsplit(|&c| c == b'\\' || c == b'/').next().unwrap_or(name);

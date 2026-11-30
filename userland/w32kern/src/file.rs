@@ -888,3 +888,75 @@ pub unsafe extern "stdcall" fn SearchPathA(path: *const u8, file: *const u8, ext
     }
     fail(err::FILE_NOT_FOUND, 0)
 }
+
+// ---- Byte-range locks ----
+
+unsafe extern "C" {
+    #[link_name = "DOSCALLS.986"]
+    fn DosSetFileLocksL(hf: u32, unlock: *const FileLockL, lock: *const FileLockL, timeout: u32, flags: u32) -> u32;
+}
+
+/// FILELOCKL: offset and length (64-bit).
+#[repr(C)]
+struct FileLockL {
+    offset: i64,
+    range: i64,
+}
+
+fn range(lo: u32, hi: u32, len_lo: u32, len_hi: u32) -> FileLockL {
+    FileLockL { offset: ((hi as u64) << 32 | lo as u64) as i64, range: ((len_hi as u64) << 32 | len_lo as u64) as i64 }
+}
+
+/// Lock (or unlock) a range: exclusive or shared, waiting (`ms`) or not.
+fn set_lock(h: u32, r: FileLockL, unlock: bool, shared: bool, ms: u32) -> i32 {
+    let Some(hf) = handles::file(h) else { return fail(err::INVALID_HANDLE, FALSE) };
+    if r.range == 0 {
+        return fail(err::INVALID_PARAMETER, FALSE);
+    }
+    let rc = unsafe {
+        if unlock {
+            DosSetFileLocksL(hf, &r, core::ptr::null(), 0, 0)
+        } else {
+            DosSetFileLocksL(hf, core::ptr::null(), &r, ms, shared as u32)
+        }
+    };
+    match rc {
+        0 => TRUE,
+        // ERROR_LOCK_VIOLATION (33), ERROR_NOT_LOCKED (158): Windows' too.
+        33 | 158 => fail(rc, FALSE),
+        _ => fail(win_error(rc), FALSE),
+    }
+}
+
+/// LockFile: an exclusive lock on a range, failing at once when another
+/// handle holds part of it (ERROR_LOCK_VIOLATION). Paradox tables lock so.
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn LockFile(h: u32, lo: u32, hi: u32, len_lo: u32, len_hi: u32) -> i32 {
+    set_lock(h, range(lo, hi, len_lo, len_hi), false, false, 0)
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn UnlockFile(h: u32, lo: u32, hi: u32, len_lo: u32, len_hi: u32) -> i32 {
+    set_lock(h, range(lo, hi, len_lo, len_hi), true, false, 0)
+}
+
+/// LockFileEx: LOCKFILE_EXCLUSIVE_LOCK (2) or shared, LOCKFILE_FAIL_
+/// IMMEDIATELY (1) or waiting; the range's offset in the OVERLAPPED.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn LockFileEx(h: u32, flags: u32, _res: u32, len_lo: u32, len_hi: u32, ov: *const u32) -> i32 {
+    if ov.is_null() {
+        return fail(err::INVALID_PARAMETER, FALSE);
+    }
+    let (lo, hi) = unsafe { (*ov.add(2), *ov.add(3)) };
+    let ms = if flags & 1 != 0 { 0 } else { 0xffff_ffff };
+    set_lock(h, range(lo, hi, len_lo, len_hi), false, flags & 2 == 0, ms)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn UnlockFileEx(h: u32, _res: u32, len_lo: u32, len_hi: u32, ov: *const u32) -> i32 {
+    if ov.is_null() {
+        return fail(err::INVALID_PARAMETER, FALSE);
+    }
+    let (lo, hi) = unsafe { (*ov.add(2), *ov.add(3)) };
+    set_lock(h, range(lo, hi, len_lo, len_hi), true, false, 0)
+}

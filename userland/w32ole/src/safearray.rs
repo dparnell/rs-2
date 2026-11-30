@@ -128,6 +128,75 @@ pub unsafe extern "stdcall" fn SafeArrayDestroy(a: *mut SafeArray) -> u32 {
     S_OK
 }
 
+/// SafeArrayAllocDescriptor: a descriptor of `dims` dimensions, its
+/// element size, features and bounds for the caller to fill in.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn SafeArrayAllocDescriptor(dims: u32, out: *mut *mut SafeArray) -> u32 {
+    if out.is_null() || dims == 0 || dims > 64 {
+        return E_INVALIDARG;
+    }
+    // No element type before it (VT_EMPTY): its elements own nothing.
+    let p = alloc_zeroed(4 + 16 + 8 * dims);
+    if p.is_null() {
+        return E_OUTOFMEMORY;
+    }
+    unsafe {
+        let a = p.add(4) as *mut SafeArray;
+        (*a).dims = dims as u16;
+        *out = a;
+    }
+    S_OK
+}
+
+/// SafeArrayAllocData: the data for a descriptor's bounds and element
+/// size.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn SafeArrayAllocData(a: *mut SafeArray) -> u32 {
+    if a.is_null() {
+        return E_INVALIDARG;
+    }
+    unsafe {
+        let n = count(a).saturating_mul((*a).elem);
+        (*a).data = alloc_zeroed(n.max(1));
+        if (*a).data.is_null() {
+            return E_OUTOFMEMORY;
+        }
+    }
+    S_OK
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn SafeArrayDestroyDescriptor(a: *mut SafeArray) -> u32 {
+    if a.is_null() {
+        return S_OK;
+    }
+    unsafe {
+        if (*a).locks != 0 {
+            return DISP_E_ARRAYISLOCKED;
+        }
+        free((a as *mut u8).sub(4));
+    }
+    S_OK
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn SafeArrayDestroyData(a: *mut SafeArray) -> u32 {
+    if a.is_null() {
+        return E_INVALIDARG;
+    }
+    unsafe {
+        if (*a).locks != 0 {
+            return DISP_E_ARRAYISLOCKED;
+        }
+        if !(*a).data.is_null() {
+            clear_elements(a, 0, count(a));
+            free((*a).data);
+            (*a).data = core::ptr::null_mut();
+        }
+    }
+    S_OK
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn SafeArrayGetDim(a: *mut SafeArray) -> u32 {
     if a.is_null() { 0 } else { unsafe { (*a).dims as u32 } }
