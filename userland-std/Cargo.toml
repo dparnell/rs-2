@@ -18,3 +18,10 @@ license = "MIT OR Apache-2.0"
 [profile.release]
 opt-level = "s"
 debug = false
+
+# rs2's changes to crates.io crates (vendor/README.md): OS/2 PM window
+# handles in raw-window-handle, PM window surfaces (VK_RS2_pm_surface) in
+# wgpu-hal's Vulkan backend.
+[patch.crates-io]
+raw-window-handle = { path = "vendor/raw-window-handle" }
+wgpu-hal = { path = "vendor/wgpu-hal" }

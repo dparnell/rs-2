@@ -1,6 +1,6 @@
 [package]
 name = "wgputest"
-description = "WGPUTEST: WebGPU through wgpu on rs2 (Vulkan backend on VULKAN.DLL, docs/GPU.md)"
+description = "WGPUTEST: WebGPU through wgpu on rs2, in a PM window (Vulkan backend on VULKAN.DLL, docs/GPU.md)"
 edition.workspace = true
 version.workspace = true
 license.workspace = true
@@ -10,3 +10,5 @@ rs2libc = { path = "../rs2libc" }
 wgpu = { version = "30", default-features = false, features = ["vulkan", "wgsl", "std"] }
 pollster = "0.4"
 log = "0.4"
+raw-window-handle = "0.6"
+os2 = { path = "../../userland64/os2", default-features = false }
