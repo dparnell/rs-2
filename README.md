@@ -253,14 +253,16 @@ OLE 2. IBM's Win-OS/2 also runs, from the user's own OS/2 CD
 | OLE32, OLEAUT32 | W32OLE | COM with in-process servers (REGSVR32), IMalloc, BSTRs, VARIANTs, SAFEARRAYs |
 | SHELL32 | W32SHELL | the shell namespace (IShellFolder), SHGetFileInfo and system image lists, SHBrowseForFolder, SHFileOperation, ShellExecute |
 | WSOCK32, WS2_32 | W32SOCK | Winsock 1.1 and 2 on rs2's TCP/IP (async select, events) |
-| MSVCRT, MSVCR70-120, UCRTBASE | W32CRT | the C runtimes (MinGW-w64 C and C++ programs) |
+| MSVCRT, MSVCR70-120, UCRTBASE, MSVCP60 | W32CRT | the C runtimes (MinGW-w64 C and C++ programs; Visual C++'s SEH and C++ exceptions) |
 | other system DLLs | W32STUB | polite stubs, so programs that import them load |
 
 The Delphi 7 IDE (Client/Server, from its CD) runs: designing forms, the
 Object Inspector, the component palette, compiling, its integrated
 debugger (breakpoints, stepping, data breakpoints, Program Pause, Attach
 to Process, Evaluate/Modify with function calls, watches, the CPU view)
-and its help (F1, Help Topics) on rs2's WinHelp. Not yet: DirectX, OpenGL, multimedia (WINMM), printing from
+and its help (F1, Help Topics) on rs2's WinHelp, and its database
+components: ClientDataSet (MIDAS), the BDE (Paradox tables, SQL
+queries) and InterBase Express on a Firebird 1.5 server running on rs2. Not yet: DirectX, OpenGL, multimedia (WINMM), printing from
 Win32 programs, the rest of the long tail. The test programs W32TEST,
 GUI32, ADV32, MTEST and W16TEST check it on every change.
 

@@ -422,8 +422,12 @@ fn main() -> ExitCode {
         let text = std::fs::read_to_string(f).expect("exports file");
         let mut next_ord = 1u16;
         for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with(';')) {
-            let (n, ord) = match line.split_once('@') {
-                Some((n, o)) => (n.trim().to_string(), o.trim().parse::<u16>().unwrap()),
+            // " @ordinal" at the end (names may hold '@': C++'s, stdcall's).
+            let ordinal = line
+                .rsplit_once(char::is_whitespace)
+                .and_then(|(n, o)| Some((n, o.strip_prefix('@')?.parse::<u16>().ok()?)));
+            let (n, ord) = match ordinal {
+                Some((n, o)) => (n.trim().to_string(), o),
                 None => (line.to_string(), next_ord),
             };
             next_ord = ord + 1;

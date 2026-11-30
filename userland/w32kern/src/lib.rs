@@ -161,6 +161,7 @@ pub mod err {
     pub const NOT_SUPPORTED: u32 = 50;
     pub const FILE_EXISTS: u32 = 80;
     pub const INVALID_PARAMETER: u32 = 87;
+    pub const GEN_FAILURE: u32 = 31;
     pub const CALL_NOT_IMPLEMENTED: u32 = 120;
     pub const INSUFFICIENT_BUFFER: u32 = 122;
     pub const INVALID_NAME: u32 = 123;

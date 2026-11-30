@@ -300,6 +300,24 @@ static void ole(void)
     check("SafeArrayRedim", SafeArrayRedim(sa, bd) == S_OK && SafeArrayGetUBound(sa, 1, &hi) == S_OK && hi == 4
         && !wcscmp(((BSTR *)sa->pvData)[1], L"kept") && ((BSTR *)sa->pvData)[4] == NULL);
     check("SafeArrayDestroy of BSTRs", SafeArrayDestroy(sa) == S_OK);
+    /* A descriptor and its data made separately (MIDAS.DLL does). */
+    sa = NULL;
+    check("SafeArrayAllocDescriptor", SafeArrayAllocDescriptor(1, &sa) == S_OK && sa && sa->cDims == 1);
+    if (sa) {
+        sa->cbElements = 4;
+        sa->rgsabound[0].cElements = 8;
+        sa->rgsabound[0].lLbound = 0;
+        check("SafeArrayAllocData", SafeArrayAllocData(sa) == S_OK && sa->pvData != NULL);
+        check("SafeArrayDestroyData", SafeArrayDestroyData(sa) == S_OK && sa->pvData == NULL);
+        check("SafeArrayDestroyDescriptor", SafeArrayDestroyDescriptor(sa) == S_OK);
+    }
+    /* OLEAUT32 by ordinal, Windows' numbers (MIDAS.DLL imports so). */
+    {
+        HMODULE oa = GetModuleHandleA("OLEAUT32.DLL");
+        check("OLEAUT32 #2 is SysAllocString, #37 SafeArrayAllocData", oa
+            && GetProcAddress(oa, (LPCSTR)2) == GetProcAddress(oa, "SysAllocString")
+            && GetProcAddress(oa, (LPCSTR)37) == GetProcAddress(oa, "SafeArrayAllocData"));
+    }
     CoUninitialize();
 }
 
@@ -358,6 +376,145 @@ static void stubs(void)
     h = LoadLibraryA("COMCTL32.DLL");
     check("LoadLibraryA(COMCTL32)", h != NULL && GetProcAddress(h, "ImageList_Create") != NULL);
     check("GetProcAddress(COMCTL32) of a stub", GetProcAddress(h, "FlatSB_GetScrollPos") != NULL);
+    /* A program that loads ODBC32 itself checks for ODBC (the BDE): rs2
+     * has none, so it is not there, its stubs are for imports only. */
+    check("LoadLibraryA(ODBC32) fails", LoadLibraryA("ODBC32.DLL") == NULL && GetLastError() == ERROR_MOD_NOT_FOUND);
+}
+
+/* Byte-range locks (LockFile, LockFileEx): another handle's lock keeps
+ * this one from reading or locking the range. */
+static void file_locks(void)
+{
+    char tmp[MAX_PATH], path[MAX_PATH], b[16] = "0123456789abcdef";
+    DWORD n;
+    HANDLE a, c;
+    OVERLAPPED ov;
+
+    GetTempPathA(sizeof tmp, tmp);
+    snprintf(path, sizeof path, "%sADV32LCK.TMP", tmp);
+    a = CreateFileA(path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, CREATE_ALWAYS, 0, NULL);
+    c = CreateFileA(path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    check("file locks: two handles", a != INVALID_HANDLE_VALUE && c != INVALID_HANDLE_VALUE);
+    WriteFile(a, b, 16, &n, NULL);
+    check("LockFile", LockFile(a, 4, 0, 4, 0));
+    SetFilePointer(c, 0, NULL, FILE_BEGIN);
+    check("ReadFile across another handle's lock fails", !ReadFile(c, b, 16, &n, NULL) && GetLastError() == ERROR_LOCK_VIOLATION);
+    check("LockFile of a locked range fails", !LockFile(c, 6, 0, 1, 0) && GetLastError() == ERROR_LOCK_VIOLATION);
+    check("LockFile of another range", LockFile(c, 8, 0, 2, 0) && UnlockFile(c, 8, 0, 2, 0));
+    check("UnlockFile", UnlockFile(a, 4, 0, 4, 0));
+    SetFilePointer(c, 0, NULL, FILE_BEGIN);
+    check("ReadFile after the unlock", ReadFile(c, b, 16, &n, NULL) && n == 16);
+    memset(&ov, 0, sizeof ov);
+    ov.Offset = 2;
+    check("LockFileEx shared", LockFileEx(a, 0, 0, 2, 0, &ov));
+    check("LockFileEx shared, a second", LockFileEx(c, LOCKFILE_FAIL_IMMEDIATELY, 0, 2, 0, &ov));
+    check("LockFileEx exclusive over shared fails", !LockFileEx(c, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &ov));
+    check("UnlockFileEx", UnlockFileEx(a, 0, 2, 0, &ov) && UnlockFileEx(c, 0, 2, 0, &ov));
+    CloseHandle(a);
+    CloseHandle(c);
+    DeleteFileA(path);
+}
+
+/* Visual C++'s __try/__except/__finally (_except_handler3 in MSVCRT): a
+ * function laid out as the compiler does it. msvc_seh() faults in a
+ * __finally block's __try inside an __except block's __try; the filter
+ * takes the access violation, the __finally runs, the __except block
+ * returns 1. */
+void *eh3;
+int seh_finally_ran;
+int msvc_seh(void);
+__asm__(
+    ".intel_syntax noprefix\n"
+    "_msvc_seh:\n"
+    "push ebp\n"
+    "mov ebp, esp\n"
+    "push -1\n"
+    "push offset _seh_scope\n"
+    "push dword ptr [_eh3]\n"
+    "push dword ptr fs:[0]\n"
+    "mov fs:[0], esp\n"
+    "sub esp, 8\n"
+    "push ebx\n"
+    "push esi\n"
+    "push edi\n"
+    "mov [ebp-0x18], esp\n"
+    "mov dword ptr [ebp-4], 0\n"
+    "mov dword ptr [ebp-4], 1\n"
+    "xor eax, eax\n"
+    "mov eax, [eax]\n"
+    "mov eax, 2\n"
+    "jmp 2f\n"
+    "_seh_filter:\n"
+    "mov eax, [ebp-0x14]\n"
+    "mov eax, [eax]\n"
+    "mov eax, [eax]\n"
+    "cmp eax, 0xC0000005\n"
+    "sete al\n"
+    "movzx eax, al\n"
+    "ret\n"
+    "_seh_finally:\n"
+    "inc dword ptr [_seh_finally_ran]\n"
+    "ret\n"
+    "_seh_except:\n"
+    "mov esp, [ebp-0x18]\n"
+    "mov dword ptr [ebp-4], -1\n"
+    "mov eax, 1\n"
+    "2:\n"
+    "mov ecx, [ebp-0x10]\n"
+    "mov fs:[0], ecx\n"
+    "pop edi\n"
+    "pop esi\n"
+    "pop ebx\n"
+    "mov esp, ebp\n"
+    "pop ebp\n"
+    "ret\n"
+    ".section .rdata,\"dr\"\n"
+    "_seh_scope:\n"
+    ".long -1, _seh_filter, _seh_except\n"
+    ".long 0, 0, _seh_finally\n"
+    ".text\n"
+    ".att_syntax\n");
+
+/* A thread created suspended runs only when resumed. */
+static volatile LONG susp_ran;
+static DWORD WINAPI susp_thread(void *p)
+{
+    (void)p;
+    InterlockedIncrement(&susp_ran);
+    return 7;
+}
+
+static void suspended_thread(void)
+{
+    DWORD tid, code = 0;
+    HANDLE h = CreateThread(NULL, 0, susp_thread, NULL, CREATE_SUSPENDED, &tid);
+    check("CreateThread(CREATE_SUSPENDED)", h != NULL);
+    Sleep(300);
+    check("a suspended thread does not run", susp_ran == 0);
+    ResumeThread(h);
+    check("it runs when resumed", WaitForSingleObject(h, 5000) == WAIT_OBJECT_0 && susp_ran == 1
+        && GetExitCodeThread(h, &code) && code == 7);
+    CloseHandle(h);
+}
+
+static void msvcrt_more(void)
+{
+    HMODULE crt = LoadLibraryA("MSVCRT.DLL");
+    double (*ftol_in)(void);
+    char t[32] = "AB_XXXXXX";
+    char *(*mktemp_)(char *);
+    eh3 = crt ? (void *)GetProcAddress(crt, "_except_handler3") : NULL;
+    check("MSVCRT _except_handler3", eh3 != NULL);
+    if (eh3) {
+        int r = msvc_seh();
+        checkv("__except block after an access violation", r == 1, r);
+        check("__finally ran on the way", seh_finally_ran == 1);
+    }
+    check("MSVCRT _ftol, _adjust_fdiv, _sys_errlist", crt && GetProcAddress(crt, "_ftol") && GetProcAddress(crt, "_adjust_fdiv")
+        && GetProcAddress(crt, "_sys_errlist") && GetProcAddress(crt, "_sys_nerr"));
+    mktemp_ = crt ? (void *)GetProcAddress(crt, "_mktemp") : NULL;
+    check("_mktemp", mktemp_ && mktemp_(t) == t && t[3] == 'a' && strchr(t, 'X') == NULL);
+    (void)ftol_in;
 }
 
 /* What the controls tell their parent. */
@@ -1935,6 +2092,9 @@ int main(int argc, char **argv)
     hw_breakpoints();
     attaching();
     named_objects();
+    file_locks();
+    msvcrt_more();
+    suspended_thread();
     snprintf(b, sizeof b, "adv32 done: %d failure(s) in %d checks", failures, checks);
     say(b);
     return failures;

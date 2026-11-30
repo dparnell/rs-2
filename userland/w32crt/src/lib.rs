@@ -30,6 +30,8 @@ extern crate os2;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, Ordering};
 
+mod cxx;
+mod cxxeh;
 mod fmt;
 mod fs;
 mod io;
@@ -37,6 +39,7 @@ mod k;
 mod math;
 mod mem;
 mod misc;
+mod seh;
 mod start;
 mod stdio;
 mod string;

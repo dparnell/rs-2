@@ -575,7 +575,7 @@ pub(crate) fn win32_module(name: &[u8]) -> Option<&'static [u8]> {
         b"SHELL32" => Some(b"W32SHELL"),
         b"NTDLL" => Some(b"W32NTDLL"),
         b"USER32" | b"GDI32" | b"MSIMG32" | b"COMDLG32" => Some(b"W32USER"),
-        b"MSVCRT" | b"MSVCR70" | b"MSVCR71" | b"MSVCR80" | b"MSVCR90" | b"MSVCR100" | b"MSVCR110" | b"MSVCR120" | b"UCRTBASE" => Some(b"W32CRT"),
+        b"MSVCRT" | b"MSVCP60" | b"MSVCR70" | b"MSVCR71" | b"MSVCR80" | b"MSVCR90" | b"MSVCR100" | b"MSVCR110" | b"MSVCR120" | b"UCRTBASE" => Some(b"W32CRT"),
         _ => None,
     }
 }

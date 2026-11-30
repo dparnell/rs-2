@@ -124,16 +124,18 @@ pub unsafe extern "stdcall" fn CreateFileW(name: *const u16, access: u32, share:
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn ReadFile(h: u32, buf: *mut u8, n: u32, read: *mut u32, _ov: u32) -> i32 {
+pub unsafe extern "stdcall" fn ReadFile(h: u32, buf: *mut u8, n: u32, read: *mut u32, ov: u32) -> i32 {
     let Some(hf) = handles::file(h) else { return fail(err::INVALID_HANDLE, FALSE) };
     if hf == 0 && crate::console::is_console(hf) {
         return unsafe { crate::console::read_line(buf, n, read) };
     }
+    unsafe { at_offset(hf, ov) };
     let mut got = 0u32;
     let rc = unsafe { os2::DosRead(hf, buf, n, &mut got) };
     if !read.is_null() {
         unsafe { *read = got };
     }
+    unsafe { overlapped_done(ov, rc, got) };
     // A broken pipe is the end of the data (ERROR_BROKEN_PIPE 109).
     if rc == 109 {
         return fail(109, FALSE);
@@ -142,14 +144,70 @@ pub unsafe extern "stdcall" fn ReadFile(h: u32, buf: *mut u8, n: u32, read: *mut
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn WriteFile(h: u32, buf: *const u8, n: u32, written: *mut u32, _ov: u32) -> i32 {
+pub unsafe extern "stdcall" fn WriteFile(h: u32, buf: *const u8, n: u32, written: *mut u32, ov: u32) -> i32 {
     let Some(hf) = handles::file(h) else { return fail(err::INVALID_HANDLE, FALSE) };
+    unsafe { at_offset(hf, ov) };
     let mut done = 0u32;
     let rc = if n == 0 { 0 } else { unsafe { crate::console::write(hf, buf, n, &mut done) } };
     if !written.is_null() {
         unsafe { *written = done };
     }
+    unsafe { overlapped_done(ov, rc, done) };
     if rc != 0 { fail(win_error(rc), FALSE) } else { TRUE }
+}
+
+unsafe extern "C" {
+    #[link_name = "DOSCALLS.988"]
+    fn DosSetFilePtrL(hf: u32, off: i64, method: u32, actual: *mut i64) -> u32;
+}
+
+/// ReadFile and WriteFile with an OVERLAPPED (Offset +8, OffsetHigh +12):
+/// the transfer is at its offset (positioned I/O; rs2's file handles are
+/// synchronous, so it is done when the call returns). Not for pipes and
+/// devices, which have no position.
+unsafe fn at_offset(hf: u32, ov: u32) {
+    if ov == 0 {
+        return;
+    }
+    let p = ov as *const u32;
+    let off = unsafe { (p.add(3).read() as i64) << 32 | p.add(2).read() as i64 };
+    let mut new = 0i64;
+    let _ = unsafe { DosSetFilePtrL(hf, off, 0, &mut new) };
+}
+
+/// The OVERLAPPED's result (Internal: the status, InternalHigh: the bytes)
+/// and its event (+16) signalled, as for an I/O that completed at once.
+unsafe fn overlapped_done(ov: u32, rc: u32, n: u32) {
+    if ov == 0 {
+        return;
+    }
+    let p = ov as *mut u32;
+    unsafe {
+        p.write(if rc == 0 { 0 } else { 0xC000_0001 });
+        p.add(1).write(n);
+        let ev = p.add(4).read();
+        if ev != 0 {
+            crate::sync::SetEvent(ev);
+        }
+    }
+}
+
+/// GetOverlappedResult(h, ov, pcb, wait): the transfer (always done).
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn GetOverlappedResult(_h: u32, ov: u32, n: *mut u32, _wait: i32) -> i32 {
+    if ov == 0 {
+        return fail(err::INVALID_PARAMETER, FALSE);
+    }
+    let p = ov as *const u32;
+    unsafe {
+        if !n.is_null() {
+            *n = p.add(1).read();
+        }
+        if p.read() != 0 {
+            return fail(err::GEN_FAILURE, FALSE);
+        }
+    }
+    TRUE
 }
 
 #[unsafe(no_mangle)]

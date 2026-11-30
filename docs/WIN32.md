@@ -302,9 +302,15 @@ pass the address of the rest to the v-form.
 | math.rs | <math.h> on the x87 unit (core has only `abs`), the FPU control calls |
 | time.rs | time, localtime and gmtime (32- and 64-bit), mktime, strftime, clock |
 | misc.rs | setjmp/longjmp (longjmp runs the `__finally` blocks it leaves through RtlUnwind), `_beginthread(ex)`, system and `_spawn*`/`_exec*` (CreateProcess), the environment, conio |
+| seh.rs | Visual C++'s `__try`/`__except`/`__finally` (`_except_handler3`: the scope table, filters and `__finally` blocks run with the function's EBP, `__except` blocks jumped to), `_XcptFilter`, `_seh_longjmp_unwind`, `_ftol`, `_adjust_fdiv`, `_sys_errlist`, `_mktemp` |
+| cxxeh.rs | Visual C++'s C++ exceptions: `_CxxThrowException` (SEH 0xE06D7363) and `__CxxFrameHandler` (the FuncInfo's unwind map and try blocks; the catch object copied, by reference or by its copy constructor; `throw;`), `exception`'s and `type_info`'s members |
+| cxx.rs | the little of MSVCP60 (Visual C++ 6's C++ library, mapped to W32CRT) programs import for `new`: `std::bad_alloc`, `std::_Xlen`, `std::_Xran` |
 
 `abort` writes its callers' return addresses to the kernel's log
 (`w32crt: abort, callers ...`): look them up in the program's map.
+
+C++ names hold `@`, which ELF reads as a symbol version: `exports.extra`
+exports them as `NAME=symbol` of plain symbols.
 
 MinGW-w64's i686 GCC uses SJLJ exceptions and links winpthreads, which
 needs the program's own TLS callbacks to run before its entry point and
@@ -957,6 +963,34 @@ Help"), and Help > Delphi Help the Help Topics window. On a process state change
 file with ShowInEditor, an empty name when there is none:
 GetFullPathName("") fails with ERROR_INVALID_NAME as on Windows (it gave
 the current directory, which the IDE then could not open).
+The database components work (test projects in `work/d7/TEST`):
+
+- TClientDataSet (MIDAS.DLL) on the CD's `Data\*.cds`, in a DBGrid with
+  a DBNavigator, DBImage and DBMemo (`cdstest.dpr`). MIDAS imports
+  OLEAUT32 by ordinal: W32OLE pins Windows' ordinals (`exports.extra`),
+  and an OLEAUT32 import by an ordinal it lacks binds to the named stub.
+- The BDE (the CD's BDE files in `E:\BDE`, its registry keys in
+  BDE.REG): a TTable on the Paradox `biolife.db` (with its pictures) and
+  a TQuery's SQL on `customer.db` (`bdetest.dpr`). For it: LockFile/
+  LockFileEx (over DosSetFileLocksL), and LoadLibrary("ODBC32") fails as
+  on a Windows without ODBC (the BDE probes it; given the stubs it went on
+  to drive ODBC and corrupted its registers).
+- InterBase Express (IBX) on Firebird 1.5.6 (the Win32 zip kit unpacked
+  at `E:\FB`, `fbclient.dll` copied to `gds32.dll`, `fbserver -a`
+  started by FB.CMD): a TIBDatabase over TCP to `localhost`, a
+  TIBQuery's rows of EMPLOYEE.FDB in a DBGrid (`ibxtest.dpr`); Firebird's
+  ISQL runs scripts too. Firebird is Visual C++ 6 code: it needed W32CRT's
+  SEH and C++ exception support (above), positioned ReadFile/WriteFile
+  (an OVERLAPPED's offset), and threads created suspended to stay
+  suspended until resumed (the kernel let a new thread of a process
+  nobody debugs run at once; Firebird registers a thread between
+  creating it suspended and resuming it). InterBase 6.5 from the Delphi
+  CD runs too (IBSERVER, its tools), but its server needs a server
+  licence certificate the CD's `ib_license.dat` does not have.
+
+Open: the DBNavigator's glyphs draw in their disabled look whether the
+buttons are enabled or not (they work).
+
 What it needed besides COMCTL32: VERSION (it wants COMCTL32 4.71), DLL
 entry points for LoadLibrary (packages kept the program's HInstance
 without them), built-in controls drawing into the DC WM_PAINT brings in

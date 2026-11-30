@@ -542,12 +542,17 @@ pub fn hold(t: &Arc<Thread>, p: &Arc<Process>, f: &mut TrapFrame) {
 }
 
 /// The first return to user mode of a new thread (sched.rs
-/// thread_trampoline): in a debuggee it goes through the checks of
-/// every other return, so it can be held before its first instruction.
+/// thread_trampoline): in a debuggee, or for a thread created suspended
+/// (or while another holds the critical section), it goes through the
+/// checks of every other return, so it is held before its first
+/// instruction (Firebird registers a thread between creating it
+/// suspended and resuming it).
 #[unsafe(no_mangle)]
 pub extern "C" fn first_user_return(f: &mut TrapFrame) {
-    let debugged = sched::current().process().is_some_and(|p| p.debugged.load(Ordering::Relaxed));
-    if !debugged {
+    let t = sched::current();
+    let Some(p) = t.process() else { return };
+    let held = t.suspend.load(Ordering::Relaxed) > 0 || p.critsec.lock().0 != 0;
+    if !p.debugged.load(Ordering::Relaxed) && !held {
         return;
     }
     if crate::task::before_user_return(f) {

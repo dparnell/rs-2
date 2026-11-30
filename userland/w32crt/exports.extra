@@ -27,12 +27,29 @@ _pwctype
 _timezone
 _daylight
 _dstbias
+_adjust_fdiv
+_sys_errlist
+_sys_nerr
 _tzname
 ; In assembly (src/misc.rs).
 _setjmp3
 _setjmp
 setjmp
 longjmp
+_ftol
+; In assembly (src/cxxeh.rs): Visual C++'s C++ exceptions, MSVCRT's.
+__CxxFrameHandler=rs2_cxx_frame_handler_entry
+??1type_info@@UAE@XZ=rs2_cxx_type_info_del
+??1exception@@UAE@XZ=rs2_cxx_exception_del
+??0exception@@QAE@XZ=rs2_cxx_exception_new
+??0exception@@QAE@ABV0@@Z=rs2_cxx_exception_copy
+?terminate@@YAXXZ=rs2_cxx_terminate
+; In assembly (src/cxx.rs): MSVCP60's.
+??0bad_alloc@std@@QAE@PBD@Z=rs2_msvcp_bad_alloc_new
+??0bad_alloc@std@@QAE@ABV01@@Z=rs2_msvcp_bad_alloc_copy
+??1bad_alloc@std@@UAE@XZ=rs2_msvcp_bad_alloc_del
+?_Xlen@std@@YAXXZ=rs2_msvcp_xlen
+?_Xran@std@@YAXXZ=rs2_msvcp_xran
 ; The os2 crate's.
 memcpy
 memmove
