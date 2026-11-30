@@ -988,6 +988,18 @@ The database components work (test projects in `work/d7/TEST`):
   CD runs too (IBSERVER, its tools), but its server needs a server
   licence certificate the CD's `ib_license.dat` does not have.
 
+At design time the IDE shows live data too: a form with an active
+ClientDataSet (and a DBImage of its pictures) and an active BDE TTable
+opens with the rows in its grids; the Fields Editor adds all fields
+(and their declarations); Active toggles from the Object Inspector; a
+ClientDataSet dropped from the palette takes a FileName typed in the
+Object Inspector and opens; Save All writes the form with the data.
+The Object TreeView lists the BDE session, alias and tables.
+
+Open at design time: the ActionBand pop-ups (the designer's context
+menu) leave their image gutter unpainted, and clicking the Object
+Inspector while another window is active selects the form.
+
 Speed button glyphs (the DBNavigator's among them) come from VCL's
 glyph cache, which builds each image's mask by drawing it with
 ILD_MASK onto a monochrome bitmap: StretchDIBits and SetDIBitsToDevice
