@@ -308,7 +308,7 @@ pub fn load(path: &str, data: Arc<[u8]>, dll: bool, specific: bool, mut space: O
         let size = (s.memsz as u32).next_multiple_of(PAGE);
         let src = &d[s.offset as usize..(s.offset + s.filesz) as usize];
         if dll && s.flags & PF_W == 0 {
-            let sm = SharedMem::new((s.vaddr + delta) as u32, size, seg_prot(s), None);
+            let sm = SharedMem::new(s.vaddr.wrapping_add(delta) as u32, size, seg_prot(s), None);
             for p in 0..(size / PAGE) as usize {
                 let fr = sm.frame(p).ok_or(err::NOT_ENOUGH_MEMORY)?;
                 let from = (p * PAGE as usize).min(src.len());
@@ -550,7 +550,7 @@ pub fn load(path: &str, data: Arc<[u8]>, dll: bool, specific: bool, mut space: O
     // Place the segments.
     let mut objects = Vec::with_capacity(segs.len());
     for (s, store) in segs.iter().zip(img.stores) {
-        let obase = (s.vaddr + delta) as u32;
+        let obase = s.vaddr.wrapping_add(delta) as u32;
         let size = (s.memsz as u32).next_multiple_of(PAGE);
         let mut obj = Object {
             base: obase,

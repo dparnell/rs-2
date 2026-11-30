@@ -670,6 +670,23 @@ index 0000000..232a5fb
 +#define MAPI_TMP_DEFINES
 +#define MAPI_TMP_PUBLIC_ENTRIES_NO_HIDDEN
 +#include "rs2_glapi_mapi_tmp.h"
+diff --git a/src/egl/main/eglapi.c b/src/egl/main/eglapi.c
+index a6c6f95..ce9cfc1 100644
+--- a/src/egl/main/eglapi.c
++++ b/src/egl/main/eglapi.c
+@@ -1065,7 +1065,12 @@ _eglCreateWindowSurfaceCommon(_EGLDisplay *disp, EGLConfig config,
+    if ((conf->SurfaceType & EGL_WINDOW_BIT) == 0)
+       RETURN_EGL_ERROR(disp, EGL_BAD_MATCH, EGL_NO_SURFACE);
+ 
++#if DETECT_OS_RS2
++   if (!getenv("RS2_EGL_SHARED_WINDOWS") &&
++       _eglNativeSurfaceAlreadyUsed(disp, native_window))
++#else
+    if (_eglNativeSurfaceAlreadyUsed(disp, native_window))
++#endif
+       RETURN_EGL_ERROR(disp, EGL_BAD_ALLOC, EGL_NO_SURFACE);
+ 
+    egl_relax (disp) {
 diff --git a/src/egl/main/eglcontext.c b/src/egl/main/eglcontext.c
 index cbe0177..6d92678 100644
 --- a/src/egl/main/eglcontext.c
@@ -1166,10 +1183,10 @@ index 0000000..9c87e86
 +)
 diff --git a/src/gallium/winsys/sw/rs2/rs2_pm.c b/src/gallium/winsys/sw/rs2/rs2_pm.c
 new file mode 100644
-index 0000000..ef3b107
+index 0000000..77887ab
 --- /dev/null
 +++ b/src/gallium/winsys/sw/rs2/rs2_pm.c
-@@ -0,0 +1,65 @@
+@@ -0,0 +1,78 @@
 +/*
 + * Copyright 2026 rs2 authors
 + * SPDX-License-Identifier: MIT
@@ -1179,6 +1196,7 @@ index 0000000..ef3b107
 +#include <string.h>
 +
 +#include "rs2_sw_winsys.h"
++#include "util/simple_mtx.h"
 +
 +void
 +rs2_pm_window_size(uintptr_t hwnd, unsigned *width, unsigned *height)
@@ -1198,17 +1216,28 @@ index 0000000..ef3b107
 +{
 +   static unsigned char *bits;
 +   static size_t bits_size;
++   static simple_mtx_t lock = SIMPLE_MTX_INITIALIZER;
++   unsigned ww, wh;
++
++   rs2_pm_window_size(hwnd, &ww, &wh);
++   if (ww && ww < width)
++      width = ww;
++   if (wh && wh < height)
++      height = wh;
 +   size_t row = ((size_t)width * 3 + 3) & ~(size_t)3;
 +   size_t need = row * height;
 +
 +   if (!hwnd || !width || !height)
 +      return;
++   simple_mtx_lock(&lock);
 +   if (need > bits_size) {
 +      free(bits);
 +      bits = malloc(need);
 +      bits_size = bits ? need : 0;
-+      if (!bits)
++      if (!bits) {
++         simple_mtx_unlock(&lock);
 +         return;
++      }
 +   }
 +   for (unsigned y = 0; y < height; y++) {
 +      const unsigned char *s = (const unsigned char *)bgrx + (size_t)(height - 1 - y) * stride;
@@ -1230,10 +1259,11 @@ index 0000000..ef3b107
 +
 +   POINTL pts[4] = {{0, 0}, {(LONG)width - 1, (LONG)height - 1}, {0, 0}, {(LONG)width, (LONG)height}};
 +   HPS hps = WinGetPS((HWND)hwnd);
-+   if (!hps)
-+      return;
-+   GpiDrawBits(hps, bits, &bmi, 4, pts, ROP_SRCCOPY, BBO_IGNORE);
-+   WinReleasePS(hps);
++   if (hps) {
++      GpiDrawBits(hps, bits, &bmi, 4, pts, ROP_SRCCOPY, BBO_IGNORE);
++      WinReleasePS(hps);
++   }
++   simple_mtx_unlock(&lock);
 +}
 diff --git a/src/gallium/winsys/sw/rs2/rs2_sw_winsys.c b/src/gallium/winsys/sw/rs2/rs2_sw_winsys.c
 new file mode 100644
