@@ -920,7 +920,18 @@ point in the editor, F8 steps, F9 goes on, Program Pause stops it (the
 CPU view at the instruction) and Program Reset (Ctrl+F2) ends it. Run >
 Attach to Process lists the processes (PSAPI) and attaches to one that
 runs (DebugActiveProcess): Pause stops it in its code, F9 goes on, Program
-Reset ends it. On a process state change the IDE shows the execution point's
+Reset ends it. A data breakpoint (Run > Add Breakpoint > Data
+Breakpoint, on a variable) stops the program after each write to it,
+in the debug registers ("Hardware breakpoints"), and Program Reset with
+one set returns to design mode. For it: SetThreadContext writes a
+thread's registers back only when CONTEXT_CONTROL or CONTEXT_INTEGER
+are given (Delphi sets the debug registers of a thread that runs, which
+got its registers of a moment before back and went astray), and a
+debuggee's thread that ended answers Get/SetThreadContext with its
+registers as last seen (Delphi clears its data breakpoints from the
+last thread's context at EXIT_PROCESS_DEBUG_EVENT, which Windows
+reports while that thread is there; BORDBK70 stopped with Internal
+Error BKP-323). On a process state change the IDE shows the execution point's
 file with ShowInEditor, an empty name when there is none:
 GetFullPathName("") fails with ERROR_INVALID_NAME as on Windows (it gave
 the current directory, which the IDE then could not open).

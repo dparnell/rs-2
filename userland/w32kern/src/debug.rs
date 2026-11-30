@@ -179,6 +179,11 @@ struct Remote {
     pid: u32,
     tid: u32,
     suspended: u32,
+    /// Its registers when last seen: a thread that ended still answers
+    /// GetThreadContext with them (Windows reports EXIT_PROCESS from the
+    /// last thread while it is there; Delphi clears its data breakpoints
+    /// from that thread's context then).
+    last: Option<os2::UDb>,
 }
 
 static SESSIONS: Global<Vec<Session>> = Global::new(Vec::new());
@@ -293,7 +298,7 @@ fn thread_handle(pid: u32, tid: u32) -> u32 {
             return r.obj.clone();
         }
         let o = Waitable::new(Kind::Thread { tid, done: false, code: STILL_ACTIVE });
-        rs.push(Remote { obj: o.clone(), pid, tid, suspended: 0 });
+        rs.push(Remote { obj: o.clone(), pid, tid, suspended: 0, last: None });
         o
     });
     handles::add(Obj::Wait(obj))
@@ -312,6 +317,24 @@ fn thread_ended(pid: u32, tid: u32, code: u32) {
         // Objects nobody holds any more go.
         rs.retain(|r| Arc::strong_count(&r.obj) > 1 || r.obj.read(|k| !matches!(k, Kind::Thread { done: true, .. })));
     });
+}
+
+/// Keep a thread's registers (`u` from DBG_C_ReadReg or a notification).
+fn remember(pid: u32, tid: u32, u: &os2::UDb) {
+    REMOTES.with(|rs| {
+        for r in rs.iter_mut().filter(|r| r.pid == pid && r.tid == tid) {
+            r.last = Some(*u);
+        }
+    });
+}
+
+/// The registers last seen of a thread that ended.
+fn last_seen(h: u32) -> Option<os2::UDb> {
+    let o = handles::waitable(h)?;
+    if !o.read(|k| matches!(k, Kind::Thread { done: true, .. })) {
+        return None;
+    }
+    REMOTES.with(|rs| rs.iter().find(|r| Arc::ptr_eq(&r.obj, &o)).map(|r| r.last.unwrap_or_default()))
 }
 
 /// The debuggee thread behind a handle: (pid, tid).
@@ -583,6 +606,10 @@ extern "C" fn rs2_w32_debug_session(pid: u32) {
         if session(pid, |s| s.detached) != Some(false) {
             close_session(pid);
             return;
+        }
+        // A notification has its thread's registers.
+        if n != DBG_N_PROC_TERM && n != DBG_N_ERROR && u.tid != 0 {
+            remember(pid, u.tid, &u);
         }
         let tid = u.tid;
         match n {
@@ -1203,9 +1230,19 @@ unsafe fn get(ctx: *const u8, o: usize) -> u32 {
 pub unsafe fn get_context(h: u32, ctx: *mut u8) -> Option<i32> {
     let (pid, tid) = remote_thread(h)?;
     let mut u = udb(pid, tid, DBG_C_READ_REG);
-    if dos_debug(&mut u) != DBG_N_SUCCESS {
-        return Some(fail(err::INVALID_HANDLE, FALSE));
-    }
+    let ended = if dos_debug(&mut u) == DBG_N_SUCCESS {
+        remember(pid, tid, &u);
+        false
+    } else {
+        // A thread that ended: its registers as last seen.
+        match last_seen(h) {
+            Some(l) => {
+                u = l;
+                true
+            }
+            None => return Some(fail(err::INVALID_HANDLE, FALSE)),
+        }
+    };
     let flags = unsafe { get(ctx, cx::FLAGS) };
     unsafe {
         if flags & cx::CONTROL == cx::CONTROL {
@@ -1238,7 +1275,7 @@ pub unsafe fn get_context(h: u32, ctx: *mut u8) -> Option<i32> {
             put(ctx, cx::DR6, d.dr6);
             put(ctx, cx::DR7, d.dr7);
         }
-        if flags & cx::FLOATING_POINT == cx::FLOATING_POINT {
+        if flags & cx::FLOATING_POINT == cx::FLOATING_POINT && !ended {
             let mut f = [0u8; 108];
             let mut c = udb(pid, tid, DBG_C_READ_CO_REGS);
             c.value = DBG_CO_387;
@@ -1258,7 +1295,8 @@ pub unsafe fn set_context(h: u32, ctx: *const u8) -> Option<i32> {
     let (pid, tid) = remote_thread(h)?;
     let mut u = udb(pid, tid, DBG_C_READ_REG);
     if dos_debug(&mut u) != DBG_N_SUCCESS {
-        return Some(fail(err::INVALID_HANDLE, FALSE));
+        // A thread that ended takes it and keeps nothing.
+        return Some(if last_seen(h).is_some() { TRUE } else { fail(err::INVALID_HANDLE, FALSE) });
     }
     let flags = unsafe { get(ctx, cx::FLAGS) };
     unsafe {
@@ -1296,6 +1334,12 @@ pub unsafe fn set_context(h: u32, ctx: *const u8) -> Option<i32> {
             c.len = 108;
             dos_debug(&mut c);
         }
+    }
+    // The registers are written back only when some were given: a
+    // debugger sets the debug registers (Delphi's data breakpoints) of a
+    // thread that runs, which must not get the registers read above back.
+    if flags & (cx::CONTROL | cx::INTEGER) & 0xff == 0 {
+        return Some(TRUE);
     }
     u.pid = pid;
     u.tid = tid;

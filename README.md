@@ -40,6 +40,10 @@ programs unmodified, natively, on 64-bit PCs.
   command interpreter, base utilities, installer.
 - 64-bit native programs, Presentation Manager ones included, in C, C++
   and Rust; see [docs/API64.md](docs/API64.md).
+- Windows programs without Windows: 16-bit Windows 3.x programs (NE) and
+  32-bit Windows programs (PE) run natively as OS/2 processes on rs2's
+  own Windows DLLs, written in Rust; Delphi 1.0 and the Delphi 7 IDE run,
+  compile and debug. See [Windows programs](#windows-programs).
 - Self-hosting: clang, lld, rustc and cargo run on rs2, and rs2 builds
   its own live ISO there, which boots; see
   [Building rs2 on rs2](#building-rs2-on-rs2).
@@ -212,6 +216,46 @@ or `INSTALL /DISK:1 /UPDATE /YES` (also `/NEW:FAT32`, `/NORESTART`)
 install without asking. Development builds (`cargo xtask run` without `--iso`) take extra
 files for drive C: from `work/modules.txt`, which is how original OS/2
 programs are tested.
+
+## Windows programs
+
+rs2 runs Windows programs the way Wine does on Unix: as ordinary OS/2
+processes whose Windows DLLs are rs2's own, on top of its Presentation
+Manager, with no Microsoft or IBM files. Both kinds share one window
+manager (W32USER), so Windows 3.x and Win32 windows behave alike.
+
+**Win16 (Windows 3.x NE programs)**, [docs/WIN16.md](docs/WIN16.md):
+KERNEL, USER, GDI and COMMDLG as WIN16.DLL; windows, painting, menus,
+dialogs and controls, MDI, bitmaps and DIBs, fonts, resources, Windows
+DLLs and profiles, the common dialogs, printing on rs2's spooler, DDE
+and DDEML, the clipboard shared with PM programs, TOOLHELP (debuggers
+work), STRESS, DPMI's selector calls. Real programs: Delphi 1.0 (the IDE
+and its debugger) and the Delphi RAD Pack, Borland's OWL samples, Open
+Watcom's Windows tools (the editor, image, resource and dialog
+editors), Calmira, PFE, Multipad, GNU Chess. Not yet: MMSYSTEM and
+OLE 2. IBM's Win-OS/2 also runs, from the user's own OS/2 CD
+([docs/WINOS2.md](docs/WINOS2.md)).
+
+**Win32 (PE programs)**, [docs/WIN32.md](docs/WIN32.md):
+
+| Windows DLL | rs2 | State |
+|-------------|-----|-------|
+| KERNEL32, NTDLL, VERSION, PSAPI | W32KERN, W32NTDLL | files, memory, processes and threads, synchronisation (named objects shared between processes), structured exceptions, TLS, the console, file mappings, INI files, Toolhelp32, the debug API (breakpoints, single steps, hardware breakpoints, attaching, pausing) |
+| USER32, GDI32, MSIMG32, COMDLG32 | W32USER | windows, messages, painting, menus, dialogs and the standard controls, the common dialogs |
+| COMCTL32 | W32CCTL | list and tree views, toolbars, rebars, tabs, status bars, up-downs, trackbars, progress bars, tooltips, hot keys, date/time and month calendars, image lists, the animation control |
+| ADVAPI32 | W32ADV | the registry (on rs2's REGISTRY.DLL), security calls, crypto |
+| OLE32, OLEAUT32 | W32OLE | COM with in-process servers (REGSVR32), IMalloc, BSTRs, VARIANTs, SAFEARRAYs |
+| SHELL32 | W32SHELL | the shell namespace (IShellFolder), SHGetFileInfo and system image lists, SHBrowseForFolder, SHFileOperation, ShellExecute |
+| WSOCK32, WS2_32 | W32SOCK | Winsock 1.1 and 2 on rs2's TCP/IP (async select, events) |
+| MSVCRT, MSVCR70-120, UCRTBASE | W32CRT | the C runtimes (MinGW-w64 C and C++ programs) |
+| other system DLLs | W32STUB | polite stubs, so programs that import them load |
+
+The Delphi 7 IDE (Client/Server, from its CD) runs: designing forms, the
+Object Inspector, the component palette, compiling, and its integrated
+debugger (breakpoints, stepping, data breakpoints, Program Pause, Attach
+to Process). Not yet: DirectX, OpenGL, multimedia (WINMM), printing from
+Win32 programs, the rest of the long tail. The test programs W32TEST,
+GUI32, ADV32, MTEST and W16TEST check it on every change.
 
 ## Using the desktop
 

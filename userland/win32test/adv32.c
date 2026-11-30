@@ -1392,7 +1392,7 @@ static void debugging(void)
     DEBUG_EVENT ev;
     CONTEXT ctx;
     HANDLE thread = NULL, process = NULL;
-    int created = 0, breaks = 0, said = 0, exited = 0, code = -1, eip_ok = 0, mem_ok = 0, n = 0;
+    int created = 0, breaks = 0, said = 0, exited = 0, code = -1, eip_ok = 0, mem_ok = 0, n = 0, exit_ctx = 0;
     SIZE_T got;
     char mz[2];
 
@@ -1440,12 +1440,20 @@ static void debugging(void)
         case EXIT_PROCESS_DEBUG_EVENT:
             exited++;
             code = ev.u.ExitProcess.dwExitCode;
+            /* Its thread is there for the debugger still (Delphi clears
+             * its data breakpoints so). */
+            ctx.ContextFlags = CONTEXT_FULL | CONTEXT_DEBUG_REGISTERS;
+            exit_ctx = GetThreadContext(thread, &ctx) && ctx.Eip != 0;
+            ctx.ContextFlags = CONTEXT_DEBUG_REGISTERS;
+            ctx.Dr7 = 0;
+            exit_ctx = exit_ctx && SetThreadContext(thread, &ctx);
             break;
         }
         ContinueDebugEvent(ev.dwProcessId, ev.dwThreadId, status);
         if (exited)
             break;
     }
+    check("at EXIT_PROCESS_DEBUG_EVENT: Get/SetThreadContext of its thread", exit_ctx);
     check("CREATE_PROCESS_DEBUG_EVENT, once", created == 1);
     check("ReadProcessMemory: the program's MZ", mem_ok);
     checkv("EXCEPTION_BREAKPOINT: the loader's, then DebugBreak's", breaks == 2, breaks);
