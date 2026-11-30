@@ -1422,7 +1422,10 @@ pub extern "stdcall" fn GetDCEx(h: u32, _r: u32, _fl: u32) -> u32 {
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn GetWindowDC(h: u32) -> u32 {
-    GetDC(h)
+    if h == 0 || h == DESKTOP || wnd(hw(h)).is_none() {
+        return GetDC(h);
+    }
+    wnd::get_window_dc(hw(h)) as u32
 }
 
 #[unsafe(no_mangle)]

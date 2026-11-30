@@ -771,6 +771,72 @@ static void user_checks(void)
     check("IsWindow after DestroyWindow", !IsWindow(child));
 }
 
+/* ---- A program's own non-client area (WM_NCCALCSIZE, WM_NCPAINT),
+ * as VCL's BorderWidth, bevels and tool window edges are ---- */
+
+static int nc_inset = 3, nc_paints;
+static COLORREF nc_seen;
+
+static LRESULT CALLBACK nc_proc(HWND h, UINT m, WPARAM wp, LPARAM lp)
+{
+    if (m == WM_NCCALCSIZE) {
+        LRESULT r = DefWindowProcA(h, m, wp, lp);
+        InflateRect((RECT *)lp, -nc_inset, -nc_inset);
+        return r;
+    }
+    if (m == WM_NCPAINT) {
+        HDC dc = GetWindowDC(h);
+        RECT r;
+        HBRUSH b = CreateSolidBrush(RGB(255, 0, 0));
+        GetWindowRect(h, &r);
+        OffsetRect(&r, -r.left, -r.top);
+        FillRect(dc, &r, b);
+        nc_seen = GetPixel(dc, 1, 1);
+        DeleteObject(b);
+        ReleaseDC(h, dc);
+        nc_paints++;
+        return 0;
+    }
+    return DefWindowProcA(h, m, wp, lp);
+}
+
+static void nc_checks(void)
+{
+    WNDCLASSA wc;
+    HWND h, b;
+    RECT r, w;
+    POINT p = { 0, 0 };
+    memset(&wc, 0, sizeof wc);
+    wc.lpfnWndProc = nc_proc;
+    wc.hInstance = inst;
+    wc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
+    wc.lpszClassName = "Gui32Nc";
+    RegisterClassA(&wc);
+    h = CreateWindowExA(0, "Gui32Nc", "", WS_CHILD | WS_VISIBLE, 10, 10, 100, 60, main_wnd, NULL, inst, NULL);
+    GetClientRect(h, &r);
+    checkv("WM_NCCALCSIZE: the client area is what the program left", r.right == 94 && r.bottom == 54, r.right * 1000 + r.bottom);
+    GetWindowRect(h, &w);
+    ClientToScreen(h, &p);
+    checkv("WM_NCCALCSIZE: the client is inset", p.x - w.left == 3 && p.y - w.top == 3, (p.x - w.left) * 100 + p.y - w.top);
+    UpdateWindow(h);
+    pump(200);
+    check("WM_NCPAINT, painted with GetWindowDC", nc_paints > 0 && nc_seen == RGB(255, 0, 0));
+    nc_inset = 5;
+    SetWindowPos(h, 0, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
+    GetClientRect(h, &r);
+    checkv("SWP_FRAMECHANGED: WM_NCCALCSIZE again", r.right == 90 && r.bottom == 50, r.right * 1000 + r.bottom);
+    MoveWindow(h, 10, 10, 120, 80, TRUE);
+    GetClientRect(h, &r);
+    checkv("resized: the inset stays", r.right == 110 && r.bottom == 70, r.right * 1000 + r.bottom);
+    DestroyWindow(h);
+    /* DefWindowProc's WM_NCCALCSIZE takes off a border. */
+    b = CreateWindowExA(0, "Gui32Nc", "", WS_CHILD | WS_BORDER, 10, 10, 100, 60, main_wnd, NULL, inst, NULL);
+    r.left = 0, r.top = 0, r.right = 100, r.bottom = 60;
+    DefWindowProcA(b, WM_NCCALCSIZE, FALSE, (LPARAM)&r);
+    checkv("DefWindowProc WM_NCCALCSIZE: WS_BORDER", r.left == 1 && r.top == 1 && r.right == 99 && r.bottom == 59, r.left * 1000 + r.right);
+    DestroyWindow(b);
+}
+
 /* ---- Printing ---- */
 
 static int abort_calls;
@@ -988,6 +1054,7 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE prev, LPSTR cmd, int show)
     UpdateWindow(main_wnd);
     check("IsWindowVisible", IsWindowVisible(main_wnd));
     user_checks();
+    nc_checks();
     gdi_checks();
     dialog_checks();
     comdlg_checks();

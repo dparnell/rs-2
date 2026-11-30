@@ -460,6 +460,19 @@ WH_GETMESSAGE in GetMessage, WH_MSGFILTER in the dialog loop);
 **printing** is WIN16's on rs2's spooler, with PrintDlg's hDevMode and
 hDevNames in global memory. GUI32 checks all three.
 
+**A program's own non-client area**: a plain window (not a PM frame)
+hears WM_NCCALCSIZE after WM_NCCREATE and on SWP_FRAMECHANGED.
+DefWindowProc takes off the standard parts (border, caption, scroll
+bars), and what the program takes off beyond them is kept as the
+window's extra insets. A window that has some gets a `Win32Frame` if it
+had none, its client is laid out inside them, and the frame sends
+WM_NCPAINT after painting its own border. GetWindowDC of a plain window
+is a DC on its `Win32Frame`, in window coordinates, with the client
+clipped out. VCL uses this for BorderWidth, BevelKind and the edges of
+toolbars and action bars (the frame of Delphi's pop-up menus). A PM
+frame's WM_NCCALCSIZE is not asked yet, so a TForm's BorderWidth is
+still ignored. GUI32 checks it.
+
 **Not yet**: paths, world transforms and metafiles; PageSetupDlg; the
 other kinds of hook (WH_CBT, WH_MOUSE...); WM_MOUSELEAVE, WM_MOUSEWHEEL; a
 window's region; fonts are WIN16's mapping of faces onto rs2's (no
@@ -1001,8 +1014,9 @@ TVIS_SELECTED (the caret stays put), which the tree view used to
 ignore, so after a rubber-band selection a click in the tree no longer
 reached the Object Inspector.
 
-Open at design time: the ActionBand pop-ups (the designer's context
-menu) leave their image gutter unpainted.
+The designer's context menu (an ActionBand pop-up) draws its frame in
+its own non-client area, which needed WM_NCCALCSIZE and WM_NCPAINT
+(Stage 2, "A program's own non-client area").
 
 Speed button glyphs (the DBNavigator's among them) come from VCL's
 glyph cache, which builds each image's mask by drawing it with

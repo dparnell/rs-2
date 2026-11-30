@@ -245,6 +245,11 @@ pub struct Wnd {
     pub destroying: bool,
     /// SetWindowRgn's region (window coordinates), for GetWindowRgn.
     pub rgn: Option<crate::region::Rects>,
+    /// What the program's WM_NCCALCSIZE takes off the client area beyond
+    /// the standard non-client parts (left, top, right, bottom): VCL's
+    /// BorderWidth, bevels and tool window edges. The window then has a
+    /// `Win32Frame` that sends WM_NCPAINT.
+    pub ncx: Option<[i32; 4]>,
 }
 
 /// A PM message being handled as a Windows message.
@@ -1119,6 +1124,7 @@ pub fn create(c: &Create) -> u16 {
         icons: (0, 0),
         destroying: false,
         rgn: None,
+        ncx: None,
     }));
     if !child && parent != 0 {
         let of = wnd(top_level(parent)).map_or(0, |w| w.frame);
@@ -1187,7 +1193,10 @@ pub fn create(c: &Create) -> u16 {
     if let Some(w) = wnd(hwnd) {
         w.created = true;
     }
-    let ok = deliver(hwnd, W_NCCREATE, 0, csp, wide_args) != 0 && deliver(hwnd, W_CREATE, 0, csp, wide_args) as i32 != -1;
+    let ok = deliver(hwnd, W_NCCREATE, 0, csp, wide_args) != 0 && {
+        nc_calc_size(hwnd);
+        wnd(hwnd).is_some()
+    } && deliver(hwnd, W_CREATE, 0, csp, wide_args) as i32 != -1;
     if !ok || wnd(hwnd).is_none() {
         destroy_window(hwnd);
         return 0;
@@ -1209,6 +1218,92 @@ pub fn create(c: &Create) -> u16 {
     hwnd
 }
 
+/// The standard non-client insets (left, top, right, bottom) of a
+/// window: its border, caption and scroll bars.
+pub fn std_insets(h: u16) -> [i32; 4] {
+    let Some(w) = wnd(h) else { return [0; 4] };
+    let q = |v| unsafe { WinQuerySysValue(HWND_DESKTOP, v) };
+    if w.framed {
+        let (l, t, r, b) = frame_insets(w.style, w.exstyle, w.menu != 0);
+        return [l, t, r, b];
+    }
+    let bd = plain_border(w.nc);
+    let vs = w.vsb.as_ref().is_some_and(|b| b.shown);
+    let hs = w.hsb.as_ref().is_some_and(|b| b.shown);
+    let ov = (bd > 0) as i32;
+    [bd, bd + caption_height(w.nc), bd + if vs { q(SV_CXVSCROLL) - ov } else { 0 }, bd + if hs { q(SV_CYHSCROLL) - ov } else { 0 }]
+}
+
+/// WM_NCCALCSIZE (at creation and on SWP_FRAMECHANGED) of a plain
+/// window: what the program takes off beyond the standard parts becomes
+/// `ncx`, and a window without a `Win32Frame` gets one.
+pub fn nc_calc_size(h: u16) {
+    let Some(framed) = wnd(h).map(|w| w.framed) else { return };
+    if framed {
+        return;
+    }
+    let wr = window_rect(h);
+    let mut rc = wr;
+    send(h, W_NCCALCSIZE, 0, rc.as_mut_ptr() as u32);
+    let std = std_insets(h);
+    let got = [rc[0] - wr[0], rc[1] - wr[1], wr[2] - rc[2], wr[3] - rc[3]];
+    let ex = [0, 1, 2, 3].map(|i| (got[i] - std[i]).max(0));
+    let ncx = if ex == [0; 4] { None } else { Some(ex) };
+    let Some(w) = wnd(h) else { return };
+    if w.ncx == ncx && w.ncx.is_none() {
+        return;
+    }
+    if crate::tracing() && w.ncx != ncx {
+        trace(format_args!("W32 NCCALCSIZE {h:#x}: {ex:?} beyond the standard {std:?}"));
+    }
+    w.ncx = ncx;
+    if ncx.is_some() && w.frame == w.client {
+        give_frame(h);
+    }
+    layout_frame(h);
+    if let Some(f) = wnd(h).map(|w| w.frame) {
+        unsafe { WinInvalidateRect(f, core::ptr::null(), 0) };
+    }
+}
+
+/// Put a plain window without a non-client area into a `Win32Frame` of
+/// its own, in its place.
+fn give_frame(h: u16) {
+    let Some(w) = wnd(h) else { return };
+    let (pm, child, popup, visible, id, parent) = (w.client, w.style & WS_CHILD != 0, w.style & WS_POPUP != 0, w.style & WS_VISIBLE != 0, w.id, w.parent);
+    let pm_parent = unsafe { WinQueryWindow(pm, QW_PARENT) };
+    let mut swp = Swp::default();
+    unsafe { WinQueryWindowPos(pm, &mut swp) };
+    let siblings = if !child || w.style & W_CLIPSIBLINGS != 0 { WS_CLIPSIBLINGS } else { 0 };
+    let vis = if visible { crate::pm::WS_VISIBLE } else { 0 };
+    let f = unsafe { WinCreateWindow(pm_parent, b"Win32Frame\0".as_ptr(), b"\0".as_ptr(), crate::pm::WS_CLIPCHILDREN | siblings | vis, swp.x, swp.y, swp.cx, swp.cy, pm_parent, pm, id, core::ptr::null(), core::ptr::null()) };
+    if f == 0 {
+        return;
+    }
+    w.frame = f;
+    unsafe {
+        WinSetParent(pm, f, 0);
+        WinSetWindowPos(pm, HWND_TOP, 0, 0, swp.cx, swp.cy, SWP_MOVE | SWP_SIZE | SWP_SHOW);
+    }
+    if !child {
+        if parent != 0 {
+            let of = wnd(top_level(parent)).map_or(0, |w| w.frame);
+            unsafe { WinSetOwner(f, of) };
+        }
+        if popup {
+            unsafe { crate::pm::WinSetWindowBits(f, crate::pm::QWL_STYLE, crate::pm::NOACTIVATE, crate::pm::NOACTIVATE) };
+        }
+    }
+}
+
+/// GetWindowDC: a DC on the whole of a plain window (its `Win32Frame`,
+/// the client clipped out); a PM frame's client otherwise.
+pub fn get_window_dc(h: u16) -> u16 {
+    let Some(pm) = wnd(h).map(|w| if w.framed { w.client } else { w.frame }) else { return get_dc(h) };
+    let hps = unsafe { WinGetPS(pm) };
+    gdi::new_dc(hps, pm, client_height(pm), gdi::DcKind::Window)
+}
+
 /// Position the client and the scroll bars of a plain window with a
 /// non-client area in its `Win32Frame`.
 pub fn layout_frame(h: u16) {
@@ -1225,6 +1320,7 @@ pub fn layout_frame(h: u16) {
     let q = |v| unsafe { WinQuerySysValue(HWND_DESKTOP, v) };
     let (l, t, rr, b) = (bd, bd + caption_height(nc), bd, bd);
     let (sw, sh) = (q(SV_CXVSCROLL), q(SV_CYHSCROLL));
+    let ex = w.ncx.unwrap_or([0; 4]);
     let mut inner = RectL { l: r.l + l, b: r.b + b, r: r.r - rr, t: r.t - t };
     let ov = (l > 0) as i32;
     if let Some(v) = vs {
@@ -1236,6 +1332,8 @@ pub fn layout_frame(h: u16) {
         unsafe { WinSetWindowPos(hb, HWND_TOP, inner.l - ov, inner.b - ov, inner.r - inner.l + ov * 2 - ov * vs.is_some() as i32, sh, SWP_MOVE | SWP_SIZE | SWP_SHOW) };
         inner.b += sh - ov;
     }
+    // The program's own non-client parts, inside the scroll bars.
+    inner = RectL { l: inner.l + ex[0], b: inner.b + ex[3], r: inner.r - ex[2], t: inner.t - ex[1] };
     unsafe { WinSetWindowPos(c, HWND_TOP, inner.l, inner.b, (inner.r - inner.l).max(0), (inner.t - inner.b).max(0), SWP_MOVE | SWP_SIZE) };
 }
 
@@ -1384,7 +1482,16 @@ extern "C" fn frame_proc(pmh: u32, msg: u32, mp1: u32, mp2: u32) -> u32 {
                     let sq = RectL { l: r.r - l - q(SV_CXVSCROLL) + ov, b: r.b + l, r: r.r - l, t: r.b + l + q(SV_CYHSCROLL) - ov };
                     WinFillRect(hps, &sq, face);
                 }
+                let custom = wnd(h).is_some_and(|w| w.ncx.is_some());
+                if custom {
+                    // What the program's WM_NCPAINT leaves.
+                    let b = l;
+                    WinFillRect(hps, &RectL { l: r.l + b, b: r.b + b, r: r.r - b, t: r.t - b - caption_height(nc) }, face);
+                }
                 WinEndPaint(hps);
+                if custom && wnd(h).is_some_and(|w| w.created) {
+                    send(h, W_NCPAINT, 1, 0);
+                }
             }
             0
         }
@@ -1678,6 +1785,9 @@ fn set_window_pos_(h: u16, after: u32, x: i32, y: i32, cx: i32, cy: i32, fl: u32
         f |= SWP_ACTIVATE;
     }
     let ok = if f & (SWP_SIZE | SWP_MOVE) != 0 { move_window(h, x, y, cx, cy, f & (SWP_SIZE | SWP_MOVE)) } else { wnd(h).is_some() };
+    if fl & 0x20 != 0 {
+        nc_calc_size(h);
+    }
     if fl & 0x40 != 0 {
         show_window(h, if fl & 0x10 != 0 { 8 } else { 5 });
     }
@@ -2743,7 +2853,17 @@ pub fn def_window_proc(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
             }
             return 1;
         }
-        W_NCCALCSIZE | W_NCPAINT => return 0,
+        W_NCCALCSIZE => {
+            // The client rectangle: the window's less the standard
+            // non-client parts.
+            if lp != 0 {
+                let i = std_insets(h);
+                let r = read_rect(lp).unwrap_or_default();
+                write_rect(lp, [r[0] + i[0], r[1] + i[1], (r[2] - i[2]).max(r[0] + i[0]), (r[3] - i[3]).max(r[1] + i[1])]);
+            }
+            return 0;
+        }
+        W_NCPAINT => return 0,
         W_NCACTIVATE => return 1,
         W_CLOSE => {
             destroy_window(h);
