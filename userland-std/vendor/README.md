@@ -13,5 +13,7 @@ directories), with rs2's changes marked `rs2`: `grep -rn rs2 vendor`.
   docs/GPU.md) when the driver has it and makes surfaces on `Os2Pm`
   window handles with vkCreatePMSurfaceRS2 (src/vulkan/instance.rs).
 
-When wgpu is updated, copy the new wgpu-hal from the cargo registry and
-apply the marked changes again.
+`wgpu-hal-rs2.py WGPU_HAL_DIR` makes the wgpu-hal change in any copy (it
+handles wgpu-hal 29 and 30): userland64/webgpu/build.sh uses it for the
+wgpu-hal of WEBGPU.DLL's wgpu-native. When wgpu is updated, copy the new
+wgpu-hal from the cargo registry and run it there.
