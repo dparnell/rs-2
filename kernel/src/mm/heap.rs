@@ -1,5 +1,8 @@
 //! Kernel heap: an address-ordered free list with coalescing over a region
-//! that grows on demand.
+//! that grows on demand. Blocks of [`BIG`] bytes and more (a module's file
+//! and image while it loads) get pages of their own instead, which go back
+//! to the frame allocator when the block is freed: the region itself never
+//! shrinks.
 
 use core::alloc::{GlobalAlloc, Layout};
 use core::ptr;
@@ -27,6 +30,118 @@ unsafe impl Send for Heap {}
 static HEAP: SpinLock<Heap> = SpinLock::new(Heap { head: ptr::null_mut(), top: HEAP_BASE });
 
 const MIN: usize = core::mem::size_of::<Free>();
+
+/// Blocks at least this big are mapped on their own (page aligned).
+const BIG: usize = 1 << 20;
+const BIG_BASE: u64 = HEAP_BASE + HEAP_MAX;
+const BIG_MAX: u64 = 64 << 30;
+/// Free address ranges of the big-block region, (start, size) by address.
+const BIG_HOLES: usize = 64;
+
+struct Big {
+    top: u64,
+    holes: [(u64, u64); BIG_HOLES],
+    n: usize,
+}
+
+static BIG_AREA: SpinLock<Big> = SpinLock::new(Big { top: BIG_BASE, holes: [(0, 0); BIG_HOLES], n: 0 });
+
+impl Big {
+    fn take(&mut self, size: u64) -> Option<u64> {
+        if let Some(i) = self.holes[..self.n].iter().position(|h| h.1 >= size) {
+            let at = self.holes[i].0;
+            self.holes[i].0 += size;
+            self.holes[i].1 -= size;
+            if self.holes[i].1 == 0 {
+                self.holes.copy_within(i + 1..self.n, i);
+                self.n -= 1;
+            }
+            return Some(at);
+        }
+        if self.top + size > BIG_BASE + BIG_MAX {
+            return None;
+        }
+        self.top += size;
+        Some(self.top - size)
+    }
+
+    fn give(&mut self, at: u64, size: u64) {
+        if at + size == self.top {
+            self.top = at;
+            // (A hole that now ends at the top goes back too.)
+            if self.n > 0 && self.holes[self.n - 1].0 + self.holes[self.n - 1].1 == self.top {
+                self.n -= 1;
+                self.top = self.holes[self.n].0;
+            }
+            return;
+        }
+        let i = self.holes[..self.n].iter().position(|h| h.0 > at).unwrap_or(self.n);
+        let joins_prev = i > 0 && self.holes[i - 1].0 + self.holes[i - 1].1 == at;
+        let joins_next = i < self.n && at + size == self.holes[i].0;
+        match (joins_prev, joins_next) {
+            (true, true) => {
+                self.holes[i - 1].1 += size + self.holes[i].1;
+                self.holes.copy_within(i + 1..self.n, i);
+                self.n -= 1;
+            }
+            (true, false) => self.holes[i - 1].1 += size,
+            (false, true) => {
+                self.holes[i].0 = at;
+                self.holes[i].1 += size;
+            }
+            // With no slot left the addresses are lost, not the memory.
+            (false, false) if self.n < BIG_HOLES => {
+                self.holes.copy_within(i..self.n, i + 1);
+                self.holes[i] = (at, size);
+                self.n += 1;
+            }
+            (false, false) => {}
+        }
+    }
+}
+
+/// Unmap `pages` pages at `va` and free their frames, once no CPU can
+/// still reach them through its TLB. The entries first lose only their
+/// present bit (keeping the frame's address); the mappings are not
+/// global, so the shootdown's CR3 reload drops them from other CPUs.
+fn free_big(va: u64, pages: u64) {
+    let root = paging::kernel_root();
+    for i in 0..pages {
+        let at = va + i * 4096;
+        if let Some(e) = paging::entry(root, at).filter(|e| e & paging::PRESENT != 0) {
+            paging::set_entry(root, at, e & !paging::PRESENT);
+            crate::arch::invlpg(at);
+        }
+    }
+    crate::smp::tlb_shootdown(u64::MAX);
+    for i in 0..pages {
+        let at = va + i * 4096;
+        if let Some(e) = paging::entry(root, at).filter(|&e| e != 0) {
+            paging::set_entry(root, at, 0);
+            phys::free(e & paging::ADDR_MASK);
+        }
+    }
+}
+
+fn alloc_big(size: usize) -> *mut u8 {
+    let size = size.next_multiple_of(4096) as u64;
+    let Some(va) = BIG_AREA.lock().take(size) else { return ptr::null_mut() };
+    let root = paging::kernel_root();
+    for i in 0..size / 4096 {
+        let ok = phys::alloc().is_some_and(|f| {
+            paging::map(root, va + i * 4096, f, WRITABLE | NO_EXEC) || {
+                phys::free(f);
+                false
+            }
+        });
+        if !ok {
+            free_big(va, i);
+            BIG_AREA.lock().give(va, size);
+            return ptr::null_mut();
+        }
+    }
+    va as *mut u8
+}
 
 impl Heap {
     /// Insert a free block, keeping address order and merging neighbours.
@@ -136,7 +251,11 @@ pub struct KernelAllocator;
 
 unsafe impl GlobalAlloc for KernelAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        let p = unsafe { HEAP.lock().alloc(layout) };
+        let p = if layout.size() >= BIG && layout.align() <= 4096 {
+            alloc_big(layout.size())
+        } else {
+            unsafe { HEAP.lock().alloc(layout) }
+        };
         if !p.is_null() {
             USED.fetch_add(layout.size().max(MIN).next_multiple_of(MIN), core::sync::atomic::Ordering::Relaxed);
         }
@@ -146,6 +265,12 @@ unsafe impl GlobalAlloc for KernelAllocator {
     unsafe fn dealloc(&self, p: *mut u8, layout: Layout) {
         let size = layout.size().max(MIN).next_multiple_of(MIN);
         USED.fetch_sub(size, core::sync::atomic::Ordering::Relaxed);
+        if layout.size() >= BIG && layout.align() <= 4096 {
+            let pages = layout.size().div_ceil(4096) as u64;
+            free_big(p as u64, pages);
+            BIG_AREA.lock().give(p as u64, pages * 4096);
+            return;
+        }
         // Blocks that absorbed a tiny tail are freed without it; the few
         // bytes are recovered when neighbours coalesce.
         unsafe { HEAP.lock().insert(p as usize, size) };

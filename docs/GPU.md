@@ -188,11 +188,11 @@ screen; an rs2 DIVE.DLL would use the same path.
 
   ```text
   userland64/mesa/build.sh
-  cargo xtask run --headless --timeout 240 --mem 1G --init "RS2\GLDEMO64.EXE /SELFTEST"
-  cargo xtask run --headless --timeout 240 --mem 1G --init "RS2\VKDEMO64.EXE /SELFTEST"
-  cargo xtask run --headless --timeout 300 --mem 1G --init "RS2\WGPUTEST.EXE /SELFTEST"
+  cargo xtask run --headless --timeout 240 --init "RS2\GLDEMO64.EXE /SELFTEST"
+  cargo xtask run --headless --timeout 240 --init "RS2\VKDEMO64.EXE /SELFTEST"
+  cargo xtask run --headless --timeout 300 --init "RS2\WGPUTEST.EXE /SELFTEST"
   userland64/webgpu/build.sh
-  cargo xtask run --headless --timeout 300 --mem 1G --init "RS2\WGPUC64.EXE /SELFTEST"
+  cargo xtask run --headless --timeout 300 --init "RS2\WGPUC64.EXE /SELFTEST"
   ```
 
   (`WGPUTEST /V` prints everything wgpu logs.)
@@ -210,16 +210,24 @@ screen; an rs2 DIVE.DLL would use the same path.
   caches are made when a texture is first bound instead of 768 × 256 KB
   per context; a NULL check after MCJIT creation.
 
+- Memory (kernel): a 64-bit DLL's read-only segment is built straight in
+  its shared pages, its tables are read from the file, and the file is
+  not kept once loaded (resources are read from the loaded pages); files
+  are read into one buffer, not copied after; and kernel heap blocks of
+  1 MB or more get pages of their own that go back when freed (the heap
+  region never shrinks, so a load's transient copies of a 54 MB DLL used
+  to stay allocated for good). With 512 MB, 225 MB is free when GLDEMO64
+  starts (37 MB before), and all four demos pass at the default 512 MB.
+
 Open in phase 1:
 
 - WebRS2's `navigator.gpu` on WEBGPU.DLL or wgpu (WebRS2 is 32-bit
   today; WebGPU needs the 64-bit build).
 - PGL/OPENGL.DLL for OS/2 programs, OPENGL32/WGL for Win32
-- memory: EGL.DLL and VULKAN.DLL each hold their own LLVM (~50 MB each);
-  with 512 MB of RAM only 37 MB is left when GLDEMO64 starts (it was
-  300 MB with softpipe alone), so llvmpipe wants 1 GB for now. Find where
-  the rest goes (the loader keeping the file image?), and share one
-  Gallium/LLVM DLL between them.
+- memory: EGL.DLL and VULKAN.DLL each carry their own LLVM (~50 MB of
+  read-only pages each, shared by the processes that use them). Sharing one
+  Gallium/LLVM DLL between them would save ~45 MB when both are loaded;
+  loading the read-only pages from the file on first touch would save more.
 - llvmpipe sees 128-bit vectors only: no AVX (rs2 probably does not set
   CR4.OSXSAVE/XCR0), so it uses SSE.
 - a faster present path than GpiDrawBits (it converts to 24 bits per pel

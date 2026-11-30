@@ -754,10 +754,13 @@ fn load_file(path: &str) -> Result<Arc<[u8]>, u32> {
     let empty: [String; 26] = Default::default();
     let p = path::canonical(path, 2, &empty)?;
     let f = fs_of(&p)?.open(&p.rel())?;
-    let mut v = alloc::vec![0u8; f.size() as usize];
-    let n = f.read(0, &mut v)?;
-    v.truncate(n);
-    Ok(Arc::from(v))
+    // Read straight into the Arc (a module is tens of MB: no second copy).
+    let mut a: Arc<[u8]> = unsafe { Arc::<[u8]>::new_zeroed_slice(f.size() as usize).assume_init() };
+    let n = f.read(0, Arc::get_mut(&mut a).unwrap())?;
+    if n < a.len() {
+        return Ok(Arc::from(&a[..n]));
+    }
+    Ok(a)
 }
 
 /// Create or replace a whole file given a fully qualified path.

@@ -11,6 +11,9 @@ const ERROR_NOT_FOUND: u32 = 87;
 
 /// (linear address, size) of a resource.
 pub fn find(m: &Module, ty: u16, name: u16) -> Option<(u32, u32)> {
+    if m.format == Format::Elf64 {
+        return crate::loader::elf_resource(m, ty, name);
+    }
     let image = m.image.as_ref()?;
     match m.format {
         Format::Lx => {

@@ -95,28 +95,56 @@ struct Sym {
     ty: u8,
 }
 
-/// The loaded image of all segments, addressed by link-time virtual
-/// address (`lo` is the lowest segment's).
-struct Image {
-    lo: u64,
-    bytes: Vec<u8>,
+/// Where a segment's contents are built: a buffer (a program's segments,
+/// a DLL's writable ones) or, for a DLL's read-only segment, the shared
+/// frames themselves (no copy of tens of MB in the kernel heap).
+enum Store {
+    Buf(Vec<u8>),
+    Shared(Arc<SharedMem>),
 }
 
-impl Image {
+/// The segments being loaded. Their tables (dynamic section, symbols,
+/// relocations) are read from the file; relocations are written here.
+struct Image<'a> {
+    file: &'a [u8],
+    segs: &'a [Seg],
+    stores: Vec<Store>,
+}
+
+impl Image<'_> {
+    /// `len` bytes at `vaddr` as the file has them.
     fn slice(&self, vaddr: u64, len: usize) -> Option<&[u8]> {
-        let o = vaddr.checked_sub(self.lo)? as usize;
-        self.bytes.get(o..o.checked_add(len)?)
+        let s = self.segs.iter().find(|s| vaddr >= s.vaddr && vaddr + len as u64 <= s.vaddr + s.filesz)?;
+        let o = (s.offset + vaddr - s.vaddr) as usize;
+        self.file.get(o..o.checked_add(len)?)
     }
     fn put_u64(&mut self, vaddr: u64, v: u64) -> bool {
-        let Some(o) = vaddr.checked_sub(self.lo).map(|o| o as usize) else { return false };
-        match self.bytes.get_mut(o..o + 8) {
-            Some(d) => {
-                d.copy_from_slice(&v.to_le_bytes());
-                true
+        let Some(i) = self.segs.iter().position(|s| vaddr >= s.vaddr && vaddr + 8 <= s.vaddr + s.memsz) else { return false };
+        let o = (vaddr - self.segs[i].vaddr) as usize;
+        match &mut self.stores[i] {
+            Store::Buf(b) => b[o..o + 8].copy_from_slice(&v.to_le_bytes()),
+            Store::Shared(sm) => {
+                let frames = sm.frames.lock();
+                for (k, byte) in v.to_le_bytes().into_iter().enumerate() {
+                    let at = o + k;
+                    let p = crate::mm::phys::phys_to_virt(frames[at / PAGE as usize]);
+                    unsafe { *p.add(at % PAGE as usize) = byte };
+                }
             }
-            None => false,
         }
+        true
     }
+}
+
+fn seg_prot(s: &Seg) -> u32 {
+    let mut prot = pag::READ;
+    if s.flags & PF_W != 0 {
+        prot |= pag::WRITE;
+    }
+    if s.flags & PF_X != 0 {
+        prot |= pag::EXECUTE;
+    }
+    prot
 }
 
 /// The loadable segments (by address) and the dynamic section's address.
@@ -151,20 +179,39 @@ fn segments(d: &[u8]) -> (Vec<Seg>, Option<u64>) {
 /// "RS2RES" and two NULs, a u32 count, a u32 0, then per resource a u16
 /// type, a u16 id, a u32 offset from the table, a u32 size and a u32 0.
 pub fn resource(m: &Module, ty: u16, id: u16) -> Option<(u32, u32)> {
-    let d = &m.image.as_ref()?[..];
     let ord = *m.names.get("RS2_RESOURCES")?;
     let Some(Export::At(t)) = m.exports.get(ord as usize - 1) else { return None };
-    let (segs, _) = segments(d);
-    let delta = (m.objects.first()?.base as u64).wrapping_sub(segs.first()?.vaddr);
-    let vaddr = (t.flat as u64).wrapping_sub(delta);
-    let seg = segs.iter().find(|s| (s.vaddr..s.vaddr + s.filesz).contains(&vaddr))?;
-    let table = d.get((seg.offset + vaddr - seg.vaddr) as usize..)?;
-    if table.get(..8)? != b"RS2RES\0\0" {
+    let read = |at: u32, len: usize| -> Option<Vec<u8>> {
+        // A program's file, by link address.
+        if let Some(d) = m.image.as_deref() {
+            let (segs, _) = segments(d);
+            let delta = (m.objects.first()?.base as u64).wrapping_sub(segs.first()?.vaddr);
+            let vaddr = (at as u64).wrapping_sub(delta);
+            let seg = segs.iter().find(|s| vaddr >= s.vaddr && vaddr + len as u64 <= s.vaddr + s.filesz)?;
+            let o = (seg.offset + vaddr - seg.vaddr) as usize;
+            return d.get(o..o + len).map(|b| b.to_vec());
+        }
+        // A DLL's loaded segments.
+        let obj = m.objects.iter().find(|o| at >= o.base && (at - o.base) as usize + len <= o.size as usize)?;
+        let o = (at - obj.base) as usize;
+        if let Some(p) = &obj.pristine {
+            return Some(p[o..o + len].to_vec());
+        }
+        let frames = obj.shared.as_ref()?.frames.lock();
+        (o..o + len)
+            .map(|i| {
+                let f = *frames.get(i / PAGE as usize).filter(|&&f| f != 0)?;
+                Some(unsafe { *crate::mm::phys::phys_to_virt(f).add(i % PAGE as usize) })
+            })
+            .collect()
+    };
+    if read(t.flat, 8)? != b"RS2RES\0\0" {
         return None;
     }
-    let count = u32le(table, 8) as usize;
+    let count = u32le(&read(t.flat + 8, 4)?, 0) as usize;
+    let table = read(t.flat, 16 + count.min(4096) * 16)?;
     (0..count.min(4096)).map(|i| 16 + i * 16).find_map(|e| {
-        (u16le(table, e) == ty && u16le(table, e + 2) == id).then(|| (t.flat + u32le(table, e + 4), u32le(table, e + 8)))
+        (u16le(&table, e) == ty && u16le(&table, e + 2) == id).then(|| (t.flat + u32le(&table, e + 4), u32le(&table, e + 8)))
     })
 }
 
@@ -220,12 +267,10 @@ pub fn load(path: &str, data: Arc<[u8]>, dll: bool, specific: bool, mut space: O
     }
     let span = (hi - lo) as u32;
 
-    // The image, as linked.
-    let mut img = Image { lo, bytes: vec![0u8; (span as usize).next_multiple_of(PAGE as usize)] };
     for s in &segs {
-        let at = (s.vaddr - lo) as usize;
-        let src = d.get(s.offset as usize..(s.offset + s.filesz) as usize).ok_or(err::BAD_EXE_FORMAT)?;
-        img.bytes[at..at + src.len()].copy_from_slice(src);
+        if s.filesz > s.memsz || d.get(s.offset as usize..(s.offset + s.filesz) as usize).is_none() {
+            return Err(err::BAD_EXE_FORMAT);
+        }
     }
 
     // Choose the base: the link address when it is free, else anywhere
@@ -255,6 +300,30 @@ pub fn load(path: &str, data: Arc<[u8]>, dll: bool, specific: bool, mut space: O
     if crate::api::tracing() {
         crate::trace!("    {path}: 64-bit image at {base:x} ({span:x} bytes)");
     }
+
+    // The segments, as linked: a DLL's read-only ones straight into the
+    // frames all processes share.
+    let mut stores = Vec::with_capacity(segs.len());
+    for s in &segs {
+        let size = (s.memsz as u32).next_multiple_of(PAGE);
+        let src = &d[s.offset as usize..(s.offset + s.filesz) as usize];
+        if dll && s.flags & PF_W == 0 {
+            let sm = SharedMem::new((s.vaddr + delta) as u32, size, seg_prot(s), None);
+            for p in 0..(size / PAGE) as usize {
+                let fr = sm.frame(p).ok_or(err::NOT_ENOUGH_MEMORY)?;
+                let from = (p * PAGE as usize).min(src.len());
+                let part = &src[from..(from + PAGE as usize).min(src.len())];
+                unsafe { core::ptr::copy_nonoverlapping(part.as_ptr(), crate::mm::phys::phys_to_virt(fr), part.len()) };
+                sm.pages.lock()[p] = PageState::Committed;
+            }
+            stores.push(Store::Shared(sm));
+        } else {
+            let mut b = vec![0u8; size as usize];
+            b[..src.len()].copy_from_slice(src);
+            stores.push(Store::Buf(b));
+        }
+    }
+    let mut img = Image { file: d, segs: &segs, stores };
 
     // The dynamic section.
     let mut tags: BTreeMap<u64, u64> = BTreeMap::new();
@@ -480,24 +549,13 @@ pub fn load(path: &str, data: Arc<[u8]>, dll: bool, specific: bool, mut space: O
 
     // Place the segments.
     let mut objects = Vec::with_capacity(segs.len());
-    for s in &segs {
-        let mut prot = pag::READ;
-        if s.flags & PF_W != 0 {
-            prot |= pag::WRITE;
-        }
-        if s.flags & PF_X != 0 {
-            prot |= pag::EXECUTE;
-        }
+    for (s, store) in segs.iter().zip(img.stores) {
         let obase = (s.vaddr + delta) as u32;
         let size = (s.memsz as u32).next_multiple_of(PAGE);
-        let at = (s.vaddr - lo) as usize;
-        let mut bytes = vec![0u8; size as usize];
-        let n = (img.bytes.len() - at).min(size as usize);
-        bytes[..n].copy_from_slice(&img.bytes[at..at + n]);
         let mut obj = Object {
             base: obase,
             size,
-            prot,
+            prot: seg_prot(s),
             seg: SegKind::Data,
             is16: false,
             code: s.flags & PF_X != 0,
@@ -505,24 +563,15 @@ pub fn load(path: &str, data: Arc<[u8]>, dll: bool, specific: bool, mut space: O
             shared: None,
             pristine: None,
         };
-        if dll {
-            if s.flags & PF_W == 0 {
-                let sm = SharedMem::new(obase, size, prot, None);
-                for p in 0..(size / PAGE) as usize {
-                    let fr = sm.frame(p).ok_or(err::NOT_ENOUGH_MEMORY)?;
-                    let src = &bytes[p * PAGE as usize..(p + 1) * PAGE as usize];
-                    unsafe { core::ptr::copy_nonoverlapping(src.as_ptr(), crate::mm::phys::phys_to_virt(fr), PAGE as usize) };
-                    sm.pages.lock()[p] = PageState::Committed;
+        match store {
+            Store::Shared(sm) => obj.shared = Some(sm),
+            Store::Buf(bytes) if dll => obj.pristine = Some(bytes),
+            Store::Buf(bytes) => {
+                let sp = space.as_deref_mut().unwrap();
+                sp.alloc(size, obj.prot | pag::COMMIT, SegKind::Data, Some(obase)).map_err(|_| err::NOT_ENOUGH_MEMORY)?;
+                if !sp.poke_bytes(obase, &bytes) {
+                    return Err(err::NOT_ENOUGH_MEMORY);
                 }
-                obj.shared = Some(sm);
-            } else {
-                obj.pristine = Some(bytes);
-            }
-        } else {
-            let sp = space.as_deref_mut().unwrap();
-            sp.alloc(size, prot | pag::COMMIT, SegKind::Data, Some(obase)).map_err(|_| err::NOT_ENOUGH_MEMORY)?;
-            if !sp.poke_bytes(obase, &bytes) {
-                return Err(err::NOT_ENOUGH_MEMORY);
             }
         }
         objects.push(obj);
@@ -552,6 +601,7 @@ pub fn load(path: &str, data: Arc<[u8]>, dll: bool, specific: bool, mut space: O
         per_process_term: init_term.is_some(),
         global_init_done: core::sync::atomic::AtomicBool::new(true),
         tls: Tls64 { module: tls_module, size: tls_size, align: tls_align, symbols: tls_symbols, thread_start },
-        image: Some(data.clone()),
+        // (A DLL's resources are read from its shared pages.)
+        image: (!dll).then(|| data.clone()),
     }))
 }
