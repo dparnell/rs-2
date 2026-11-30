@@ -1046,10 +1046,14 @@ The designer's context menu (an ActionBand pop-up) draws its frame in
 its own non-client area, which needed WM_NCCALCSIZE and WM_NCPAINT
 (Stage 2, "A program's own non-client area").
 
+With no form open (a project that is only a .dpr) the palette shows
+the CLX components as well as the VCL ones, as Delphi 7 does: the
+Standard page has each button twice (VCL's, then CLX's) and there is a
+Common Controls page (CLX's Win32 page). Its tooltips ("Edit
+(StdCtrls)") show while the IDE is the active application.
+
 Open at design time: after the selection leaves a control, a line of
-its sizing handles' frame can stay drawn; when the IDE is started on a
-project by FB.CMD the Standard page of the palette shows its buttons
-twice, scrolled.
+its sizing handles' frame can stay drawn.
 
 Speed button glyphs (the DBNavigator's among them) come from VCL's
 glyph cache, which builds each image's mask by drawing it with
