@@ -1344,6 +1344,22 @@ fn build_userland64() -> Option<image::FileList> {
         }
         files.push((out, "RS2\\VKDEMO64.EXE".to_string()));
     }
+    // WebGPU for C (userland64/webgpu/build.sh: wgpu-native) and WGPUC64.
+    let webgpu = root().join("target/webgpu64");
+    if webgpu.join("WEBGPU.DLL").exists() {
+        let dll = out_dir.join("WEBGPU.DLL");
+        std::fs::copy(webgpu.join("WEBGPU.DLL"), &dll).ok()?;
+        files.push((dll.clone(), "RS2\\DLL64\\WEBGPU.DLL".to_string()));
+        let out = out_dir.join("WGPUC64.EXE");
+        let mut cmd = cc64();
+        cmd.arg("-o").arg(&out).arg("--pm").arg("-I").arg(webgpu.join("include"));
+        cmd.arg(dir.join("c/samples/wgpuc64.c")).arg(&dll);
+        if !cmd.status().ok()?.success() {
+            eprintln!("cc64 failed for WGPUC64.EXE");
+            return None;
+        }
+        files.push((out, "RS2\\WGPUC64.EXE".to_string()));
+    }
     Some(files)
 }
 

@@ -1,0 +1,220 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 3e218bb..d6afba4 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -195,6 +195,17 @@ dependencies = [
+  "libloading",
+ ]
+ 
++[[package]]
++name = "dlmalloc"
++version = "0.2.14"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "ad5208a115eaba24916f7456929832e310a81518c641f93fee4f89aa93aa3675"
++dependencies = [
++ "cfg-if",
++ "libc",
++ "windows-sys",
++]
++
+ [[package]]
+ name = "document-features"
+ version = "0.2.12"
+@@ -258,6 +269,12 @@ dependencies = [
+  "slab",
+ ]
+ 
++[[package]]
++name = "gimli"
++version = "0.34.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "1033caf0b349c518623b5396bfb2cf0bddf44f0306d543a250e5743297aafd10"
++
+ [[package]]
+ name = "gl_generator"
+ version = "0.14.0"
+@@ -770,8 +787,6 @@ checksum = "ca45419789ae5a7899559e9512e58ca889e41f04f1f2445e9f4b290ceccd1d08"
+ [[package]]
+ name = "raw-window-handle"
+ version = "0.6.2"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "20675572f6f24e9e76ef639bc5552774ed45f1c30e2951e1e99c59888861c539"
+ 
+ [[package]]
+ name = "raw-window-metal"
+@@ -829,6 +844,16 @@ version = "1.1.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "19b30a45b0cd0bcca8037f3d0dc3421eaf95327a17cad11964fb8179b4fc4832"
+ 
++[[package]]
++name = "rs2libc"
++version = "0.1.0"
++dependencies = [
++ "dlmalloc",
++ "libc",
++ "libm",
++ "unwinding",
++]
++
+ [[package]]
+ name = "rustc-hash"
+ version = "1.1.0"
+@@ -971,6 +996,15 @@ version = "0.2.6"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "ebc1c04c71510c7f702b52b7c350734c9ff1295c464a03335b00bb84fc54f853"
+ 
++[[package]]
++name = "unwinding"
++version = "0.2.11"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "1e0dce4e27cc4259aa7b80bd2fbf724c383ff46d054a165ba453fce1ead3f6ba"
++dependencies = [
++ "gimli",
++]
++
+ [[package]]
+ name = "version_check"
+ version = "0.9.5"
+@@ -1108,8 +1142,6 @@ dependencies = [
+ [[package]]
+ name = "wgpu-hal"
+ version = "29.0.3"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "31f8e1a9e7a8512f276f7c62e018c7fa8d60954303fed2e5750114332049193f"
+ dependencies = [
+  "android_system_properties",
+  "arrayvec",
+@@ -1178,6 +1210,7 @@ dependencies = [
+  "parking_lot",
+  "paste",
+  "raw-window-handle",
++ "rs2libc",
+  "serde",
+  "smallvec",
+  "thiserror",
+@@ -1302,6 +1335,15 @@ dependencies = [
+  "windows-link",
+ ]
+ 
++[[package]]
++name = "windows-sys"
++version = "0.61.2"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "ae137229bcbd6cdf0f7b80a31df61766145077ddf49416a728b02cb3921ff3fc"
++dependencies = [
++ "windows-link",
++]
++
+ [[package]]
+ name = "windows-threading"
+ version = "0.2.1"
+diff --git a/Cargo.toml b/Cargo.toml
+index dde9a8c..cf5c2ae 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -39,10 +39,11 @@ package = "naga"
+ version = "29.0.1"
+ 
+ [lib]
+-crate-type = ["cdylib", "staticlib"]
++name = "webgpu"
++crate-type = ["cdylib"]
+ 
+ [features]
+-default = ["wgsl", "spirv", "glsl", "dx12", "metal", "vulkan", "gles"]
++default = ["wgsl", "spirv", "glsl", "vulkan"]
+ 
+ ## Enables the DX12 backend on Windows.
+ dx12 = ["wgc/dx12"]
+@@ -123,6 +124,7 @@ version = "1"
+ optional = true
+ 
+ [dependencies]
++rs2libc = { path = "../../../userland-std/rs2libc" }
+ raw-window-handle = "0.6.0"
+ paste = "1"
+ log = "0.4"
+@@ -133,3 +135,7 @@ bitflags = "2"
+ 
+ [build-dependencies]
+ bindgen = "0.72"
++
++[patch.crates-io]
++wgpu-hal = { path = "../wgpu-hal" }
++raw-window-handle = { path = "../../../userland-std/vendor/raw-window-handle" }
+diff --git a/ffi/wgpu.h b/ffi/wgpu.h
+index 4f7d4e0..8bd06f2 100644
+--- a/ffi/wgpu.h
++++ b/ffi/wgpu.h
+@@ -39,6 +39,8 @@ typedef enum WGPUNativeSType
+     WGPUSType_PrimitiveStateExtras = 0x0003000A,
+     /** Identifies @ref WGPUSamplerDescriptorExtras. */
+     WGPUSType_SamplerDescriptorExtras = 0x0003000B,
++    /** rs2: identifies @ref WGPUSurfaceSourceOS2PMWindowRS2. */
++    WGPUSType_SurfaceSourceOS2PMWindowRS2 = 0x00030100,
+     WGPUNativeSType_Force32 = 0x7FFFFFFF
+ } WGPUNativeSType;
+ 
+@@ -1355,6 +1357,17 @@ typedef struct WGPUSurfaceConfigurationExtras
+ /**
+  * Chained in @ref WGPUSurfaceDescriptor to make a @ref WGPUSurface wrapping a WinUI [`SwapChainPanel`](https://learn.microsoft.com/en-us/windows/windows-app-sdk/api/winrt/microsoft.ui.xaml.controls.swapchainpanel).
+  */
++/**
++ * rs2: chained in @ref WGPUSurfaceDescriptor to make a @ref WGPUSurface on
++ * an OS/2 Presentation Manager window (Vulkan's VK_RS2_pm_surface).
++ */
++typedef struct WGPUSurfaceSourceOS2PMWindowRS2
++{
++    WGPUChainedStruct chain;
++    /** The window's HWND (usually a frame window's client). */
++    uint32_t hwnd;
++} WGPUSurfaceSourceOS2PMWindowRS2;
++
+ typedef struct WGPUSurfaceSourceSwapChainPanel
+ {
+     WGPUChainedStruct chain;
+diff --git a/src/conv.rs b/src/conv.rs
+index f7e51f9..1daa469 100644
+--- a/src/conv.rs
++++ b/src/conv.rs
+@@ -1869,7 +1869,18 @@ pub unsafe fn map_surface(
+     _metal: Option<&native::WGPUSurfaceSourceMetalLayer>,
+     android: Option<&native::WGPUSurfaceSourceAndroidNativeWindow>,
+     _swap_chain_panel: Option<&native::WGPUSurfaceSourceSwapChainPanel>,
++    pm: Option<&native::WGPUSurfaceSourceOS2PMWindowRS2>,
+ ) -> CreateSurfaceParams {
++    // rs2: OS/2 PM windows
++    if let Some(pm) = pm {
++        if let Some(hwnd) = NonZeroU32::new(pm.hwnd) {
++            return CreateSurfaceParams::Raw((
++                raw_window_handle::Os2PmDisplayHandle::new().into(),
++                raw_window_handle::Os2PmWindowHandle::new(hwnd).into(),
++            ));
++        }
++    }
++
+     if let Some(win) = win {
+         let display_handle = raw_window_handle::WindowsDisplayHandle::new();
+         let mut window_handle =
+diff --git a/src/lib.rs b/src/lib.rs
+index ba92673..b96a9aa 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1,5 +1,7 @@
+ #![allow(clippy::missing_safety_doc)]
+ 
++use rs2libc as _;
++
+ use conv::{
+     from_u64_bits, map_adapter_type, map_backend_type, map_bind_group_entry,
+     map_bind_group_layout_entry, map_device_descriptor, map_instance_backend_flags,
+@@ -2798,7 +2800,8 @@ pub unsafe extern "C" fn wgpuInstanceCreateSurface(
+             WGPUSType_SurfaceSourceWaylandSurface => native::WGPUSurfaceSourceWaylandSurface,
+             WGPUSType_SurfaceSourceMetalLayer => native::WGPUSurfaceSourceMetalLayer,
+             WGPUSType_SurfaceSourceAndroidNativeWindow => native::WGPUSurfaceSourceAndroidNativeWindow,
+-            WGPUSType_SurfaceSourceSwapChainPanel => native::WGPUSurfaceSourceSwapChainPanel)
++            WGPUSType_SurfaceSourceSwapChainPanel => native::WGPUSurfaceSourceSwapChainPanel,
++            WGPUSType_SurfaceSourceOS2PMWindowRS2 => native::WGPUSurfaceSourceOS2PMWindowRS2)
+     );
+ 
+     let surface_id = match create_surface_params {
