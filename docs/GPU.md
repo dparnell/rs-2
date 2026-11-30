@@ -239,7 +239,7 @@ screen; an rs2 DIVE.DLL would use the same path.
   clipboard), and `pglReleaseFrontBitmap` ends that PS, not the bitmap.
   **PGLTEST.EXE** (userland/pgltest) checks PGL, GL, GLU and their
   callbacks, another thread drawing, single-buffered windows, fonts and
-  the front bitmap (38 checks). IBM's OS/2 Toolkit samples
+  the front bitmap (37 checks). IBM's OS/2 Toolkit samples
   (os2tk45/samples/opengl, 71 programs, with IBM's LIBAUX, LIBTK and
   GLUT DLLs as local test files) all start and draw, except those
   that want color index visuals (ANTIINDX, ANTIPIDX, FOGINDEX and a few
