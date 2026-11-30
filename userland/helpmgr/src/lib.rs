@@ -505,6 +505,8 @@ const HELP_KEY: u32 = 0x0101;
 const HELP_COMMAND: u32 = 0x0102;
 const HELP_PARTIALKEY: u32 = 0x0105;
 const HELP_MULTIKEY: u32 = 0x0201;
+/// rs2's own (WINHELP.EXE's ALink): an A keyword's topic.
+const RS2_HELP_AKEY: u32 = 0x7001;
 
 fn win_help(hab: u32, h: u32, file: &[u8], cmd: u32, num: u32, text: &[u8], owner: u32) -> Result<u32, u32> {
     let new = h == 0 || instance(h).is_none();
@@ -541,6 +543,10 @@ fn win_help(hab: u32, h: u32, file: &[u8], cmd: u32, num: u32, text: &[u8], owne
         // Search dialog).
         HELP_KEY | HELP_MULTIKEY => match wh.keyword(text) {
             Some([one]) => Act::Show(*one),
+            _ => Act::Index,
+        },
+        RS2_HELP_AKEY => match wh.akeyword(text) {
+            Some(r) if !r.is_empty() => Act::Show(r[0]),
             _ => Act::Index,
         },
         HELP_PARTIALKEY => match if text.is_empty() { &[][..] } else { wh.keywords_with_prefix(text) } {

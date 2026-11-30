@@ -905,6 +905,31 @@ keyword, context string, title and file number). Windows programs get F1
 as a key (PM's F1 accelerator, which makes it WM_HELP, is declined for
 WIN16's windows).
 
+Win32 programs' WinHelpA and WinHelpW (W32USER's `winhelp.rs`) hand
+WINHELP.EXE the same requests, with Win32's: HELP_FINDER, the Help
+Topics window, and HELP_CONTEXTMENU / HELP_WM_HELP (a control's popup by
+its ID). WinHelp 4 files (Windows 95 on) need more than WinHelp 3's:
+
+- **Help Topics** (HELP_FINDER): WINHELP.EXE's own window (`topics.rs`),
+  the help file's contents file (`.CNT`) and the files it includes
+  (`:Include`: more `.CNT`, `.TOC`, Borland's `.OHC`, ...) as a list of
+  books (`+`, `-`) and topics: Enter or a double click opens a book or
+  shows a topic (JumpId in the topic's own file: `title=context@file`, or
+  the `:Base` file).
+- **Keywords across files**: KLink and ALink search the help file and
+  those its contents file names with `:Link`, for K keywords
+  (`|KWBTREE`) or A keywords (`|AWBTREE`, which the converter now keeps
+  too); WINHELP.EXE reads only each file's keyword tree, once. The first
+  file with the keyword shows it (an A keyword through HELPMGR's own
+  command 7001h). IfThenElse/IE, IfThen/IF (with ALink's and KLink's
+  TEST type as the condition) and JumpKeyword/JK are carried out there
+  too: Delphi 7's F1 is `IE(AL("word",4), "AL(\"word\",3)",
+  "JK(\"d7.hlp\",\"word\")")`.
+
+Not done: Help Topics' Index and Find tabs (the help window's own
+Index serves), the Topics Found list for a keyword in several topics
+(the first shows).
+
 ### What stage 3 leaves
 
 Multiple selection in the Open dialog (OFN_ALLOWMULTISELECT), the

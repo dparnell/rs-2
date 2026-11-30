@@ -217,6 +217,12 @@ install without asking. Development builds (`cargo xtask run` without `--iso`) t
 files for drive C: from `work/modules.txt`, which is how original OS/2
 programs are tested.
 
+`cargo xtask run` keeps the ESP, the serial log (`serial.log`), the
+QEMU monitor and QMP sockets, screenshots and the UEFI variables in
+`work/`; with `RS2_RUN_DIR=work/somewhere` (or an absolute path) it keeps
+them there instead, so that two runs from one checkout do not get in each
+other's way.
+
 ## Windows programs
 
 rs2 runs Windows programs the way Wine does on Unix: as ordinary OS/2
@@ -251,9 +257,10 @@ OLE 2. IBM's Win-OS/2 also runs, from the user's own OS/2 CD
 | other system DLLs | W32STUB | polite stubs, so programs that import them load |
 
 The Delphi 7 IDE (Client/Server, from its CD) runs: designing forms, the
-Object Inspector, the component palette, compiling, and its integrated
+Object Inspector, the component palette, compiling, its integrated
 debugger (breakpoints, stepping, data breakpoints, Program Pause, Attach
-to Process). Not yet: DirectX, OpenGL, multimedia (WINMM), printing from
+to Process, Evaluate/Modify with function calls, watches, the CPU view)
+and its help (F1, Help Topics) on rs2's WinHelp. Not yet: DirectX, OpenGL, multimedia (WINMM), printing from
 Win32 programs, the rest of the long tail. The test programs W32TEST,
 GUI32, ADV32, MTEST and W16TEST check it on every change.
 

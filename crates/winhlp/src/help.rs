@@ -247,8 +247,18 @@ impl<'a> Help<'a> {
 
     /// `|KWBTREE` and `|KWDATA`: keywords and their topic offsets.
     pub fn keywords(&self) -> Vec<(Vec<u8>, Vec<u32>)> {
+        self.keyword_index(b"|KWBTREE", b"|KWDATA")
+    }
+
+    /// `|AWBTREE` and `|AWDATA`: A keywords (ALink's, WinHelp 4) and
+    /// their topic offsets.
+    pub fn akeywords(&self) -> Vec<(Vec<u8>, Vec<u32>)> {
+        self.keyword_index(b"|AWBTREE", b"|AWDATA")
+    }
+
+    fn keyword_index(&self, tree: &[u8], data: &[u8]) -> Vec<(Vec<u8>, Vec<u32>)> {
         let mut v = Vec::new();
-        let (Some(t), Some(data)) = (self.hfs.file(b"|KWBTREE").and_then(|d| BTree::new(d).ok()), self.hfs.file(b"|KWDATA")) else {
+        let (Some(t), Some(data)) = (self.hfs.file(tree).and_then(|d| BTree::new(d).ok()), self.hfs.file(data)) else {
             return v;
         };
         t.for_each(|e| {

@@ -190,6 +190,8 @@ pub struct Converted {
     /// K keywords (code page 1252) and their panels, sorted ignoring
     /// case.
     pub keywords: Vec<(Vec<u8>, Vec<u16>)>,
+    /// A keywords (ALink's) and their panels, sorted ignoring case.
+    pub akeywords: Vec<(Vec<u8>, Vec<u16>)>,
     /// Limits that were hit and what was left out.
     pub warnings: Vec<String>,
     /// The IPF source, when [`Options::keep_source`].
@@ -219,6 +221,13 @@ impl Converted {
         let key = k.to_ascii_uppercase();
         let i = self.keywords.binary_search_by(|e| e.0.to_ascii_uppercase().cmp(&key)).ok()?;
         Some(&self.keywords[i].1)
+    }
+
+    /// The panels of an A keyword (ALink), ignoring case.
+    pub fn akeyword(&self, k: &[u8]) -> Option<&[u16]> {
+        let key = k.to_ascii_uppercase();
+        let i = self.akeywords.binary_search_by(|e| e.0.to_ascii_uppercase().cmp(&key)).ok()?;
+        Some(&self.akeywords[i].1)
     }
 
     /// The keywords starting with `prefix`, ignoring case

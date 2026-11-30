@@ -24,6 +24,8 @@
 
 extern crate alloc;
 
+mod topics;
+
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 
@@ -84,6 +86,11 @@ const WM_RS2_DO: u32 = 0x1158;
 const MAGIC: u32 = u32::from_le_bytes(*b"RWH1");
 const HELP_QUIT: u32 = 0x0002;
 const HELP_CONTENTS: u32 = 0x0003;
+/// The Help Topics window (WinHelp 4): the contents file's tree.
+const HELP_FINDER: u32 = 0x000b;
+const HELP_KEY: u32 = 0x0101;
+/// HELPMGR's own: an A keyword's topic (ALink).
+const RS2_HELP_AKEY: u32 = 0x7001;
 const HELP_COMMAND: u32 = 0x0102;
 const HELP_PARTIALKEY: u32 = 0x0105;
 /// Borland's MULTIHLP: find a keyword in the help file's .HDX index.
@@ -291,6 +298,25 @@ fn carry_out(r: &[u8]) -> bool {
     if cmd == 0x1005 || cmd == 0x1006 {
         return true;
     }
+    // WinHelp 4's macros that search keywords across files (Delphi 7's
+    // F1: IfThenElse(ALink(k, TEST), "ALink(k, ...)", "JumpKeyword(f,
+    // k)")), carried out here; the others go to the help manager.
+    if cmd == HELP_COMMAND {
+        if let Some(req) = macro_request(r, file, text, 0) {
+            return match req {
+                Some(req) => carry_out(&req),
+                None => true,
+            };
+        }
+    }
+    // Help Topics: the contents file's tree, else the file's contents.
+    if cmd == HELP_FINDER {
+        let f = if file.is_empty() { st().file.clone() } else { file.to_vec() };
+        if topics::show(st().hab, &f) {
+            return true;
+        }
+        return carry_out(&request(r, HELP_CONTENTS, &f, b""));
+    }
     let s = st();
     if cmd == HELP_QUIT {
         s.users.retain(|&u| u != owner);
@@ -321,6 +347,226 @@ fn carry_out(r: &[u8]) -> bool {
     }
     s.inst = inst;
     true
+}
+
+/// Help Topics' choice: macro `m` (a JumpId) in help file `file`.
+pub(crate) fn show_topic(file: &[u8], m: &[u8]) {
+    let mut r = Vec::new();
+    r.extend_from_slice(&MAGIC.to_le_bytes());
+    r.extend_from_slice(&[0; 16]);
+    carry_out(&request(&r, HELP_COMMAND, file, m));
+}
+
+/// A request like `r` with another command, file and string.
+fn request(r: &[u8], cmd: u32, file: &[u8], text: &[u8]) -> Vec<u8> {
+    let mut req = Vec::new();
+    req.extend_from_slice(&r[..4]);
+    req.extend_from_slice(&(cmd as u16).to_le_bytes());
+    req.extend_from_slice(&r[6..16]);
+    req.extend_from_slice(&(file.len() as u16).to_le_bytes());
+    req.extend_from_slice(&(text.len() as u16).to_le_bytes());
+    req.extend_from_slice(file);
+    req.push(0);
+    req.extend_from_slice(text);
+    req.push(0);
+    req
+}
+
+/// A macro call: its name (upper case) and its arguments, unquoted
+/// (`"..."` with `\"` and `\\`, or `` `...' ``).
+fn parse_macro(m: &[u8]) -> Option<(Vec<u8>, Vec<Vec<u8>>)> {
+    let m = m.trim_ascii();
+    let open = m.iter().position(|&c| c == b'(')?;
+    let name = m[..open].trim_ascii().to_ascii_uppercase();
+    let close = m.iter().rposition(|&c| c == b')')?;
+    let inner = &m[open + 1..close];
+    let mut args = Vec::new();
+    let mut cur = Vec::new();
+    let mut depth = 0;
+    let mut i = 0;
+    let mut quoted = false;
+    while i < inner.len() {
+        let c = inner[i];
+        match c {
+            b'"' if depth == 0 => {
+                quoted = true;
+                i += 1;
+                while i < inner.len() && inner[i] != b'"' {
+                    if inner[i] == b'\\' && i + 1 < inner.len() && (inner[i + 1] == b'"' || inner[i + 1] == b'\\') {
+                        i += 1;
+                    }
+                    cur.push(inner[i]);
+                    i += 1;
+                }
+            }
+            b'`' if depth == 0 => {
+                quoted = true;
+                i += 1;
+                while i < inner.len() && inner[i] != b'\'' {
+                    cur.push(inner[i]);
+                    i += 1;
+                }
+            }
+            b'(' => {
+                depth += 1;
+                cur.push(c);
+            }
+            b')' => {
+                depth -= 1;
+                cur.push(c);
+            }
+            b',' if depth == 0 => {
+                args.push(if quoted { core::mem::take(&mut cur) } else { core::mem::take(&mut cur).trim_ascii().to_vec() });
+                quoted = false;
+            }
+            _ => cur.push(c),
+        }
+        i += 1;
+    }
+    if !cur.is_empty() || !args.is_empty() || quoted {
+        args.push(if quoted { cur } else { cur.trim_ascii().to_vec() });
+    }
+    Some((name, args))
+}
+
+/// ALink's and KLink's TEST type: only whether a topic has the keyword.
+const LINK_TEST: u32 = 4;
+
+/// What macro `m` (for help file `file`) asks for: Some(Some(request))
+/// to carry out, Some(None) for nothing, None for a macro the help manager
+/// carries out itself.
+fn macro_request(r: &[u8], file: &[u8], m: &[u8], depth: u32) -> Option<Option<Vec<u8>>> {
+    let (name, args) = parse_macro(m)?;
+    let arg = |i: usize| args.get(i).cloned().unwrap_or_default();
+    match &name[..] {
+        b"IE" | b"IFTHENELSE" | b"IF" | b"IFTHEN" if depth < 4 => {
+            let yes = macro_test(file, &arg(0));
+            let then = if yes { arg(1) } else { arg(2) };
+            if then.is_empty() {
+                return Some(None);
+            }
+            match macro_request(r, file, &then, depth + 1) {
+                Some(x) => Some(x),
+                None => Some(Some(request(r, HELP_COMMAND, file, &then))),
+            }
+        }
+        b"AL" | b"ALINK" | b"KL" | b"KLINK" => {
+            let a = name[0] == b'A';
+            let kws = keyword_list(&arg(0));
+            Some(Some(match klink(file, &kws, a) {
+                Some((f, k)) => request(r, if a { RS2_HELP_AKEY } else { HELP_KEY }, &f, &k),
+                None => request(r, HELP_PARTIALKEY, file, kws.first().map_or(&[][..], |k| &k[..])),
+            }))
+        }
+        b"JK" | b"JUMPKEYWORD" => {
+            let f = arg(0);
+            let f = if f.is_empty() { file.to_vec() } else { beside(file, &f) };
+            Some(Some(request(r, HELP_KEY, &f, &arg(1))))
+        }
+        _ => None,
+    }
+}
+
+/// Whether test macro `m` is true: ALink/KLink with TEST (a keyword is
+/// there); anything else is false.
+fn macro_test(file: &[u8], m: &[u8]) -> bool {
+    let Some((name, args)) = parse_macro(m) else { return false };
+    match &name[..] {
+        b"AL" | b"ALINK" | b"KL" | b"KLINK" => {
+            let ty = args.get(1).and_then(|t| core::str::from_utf8(t).ok()).and_then(|t| t.trim().parse::<u32>().ok()).unwrap_or(0);
+            ty & LINK_TEST != 0 && klink(file, &keyword_list(args.first().map_or(&[][..], |a| &a[..])), name[0] == b'A').is_some()
+        }
+        b"NOT" => !macro_test(file, args.first().map_or(&[][..], |a| &a[..])),
+        _ => false,
+    }
+}
+
+fn keyword_list(a: &[u8]) -> Vec<Vec<u8>> {
+    a.split(|&c| c == b';').map(|k| k.trim_ascii().to_vec()).filter(|k| !k.is_empty()).collect()
+}
+
+/// A help file named in a macro: as given with a drive or root, else in
+/// `file`'s directory.
+fn beside(file: &[u8], name: &[u8]) -> Vec<u8> {
+    if name.get(1) == Some(&b':') || name.first() == Some(&b'\\') {
+        return name.to_vec();
+    }
+    let dir = &file[..file.iter().rposition(|&c| c == b'\\').map_or(0, |i| i + 1)];
+    [dir, name].concat()
+}
+
+/// The help files a KLink searches: `file`, then those its contents file
+/// (`.CNT`, its `:Include`s too) names with `:Link`.
+fn linked_files(file: &[u8]) -> Vec<Vec<u8>> {
+    let dir = &file[..file.iter().rposition(|&c| c == b'\\').map_or(0, |i| i + 1)];
+    let mut out = alloc::vec![file.to_vec()];
+    let Some(dot) = file.iter().rposition(|&c| c == b'.') else { return out };
+    let mut todo = alloc::vec![[&file[..dot], b".CNT"].concat()];
+    let mut seen: Vec<Vec<u8>> = Vec::new();
+    while let Some(cnt) = todo.pop() {
+        if seen.iter().any(|s| s.eq_ignore_ascii_case(&cnt)) || seen.len() > 32 {
+            continue;
+        }
+        seen.push(cnt.clone());
+        let Some(d) = read_file(&cnt) else { continue };
+        for line in d.split(|&c| c == b'\n') {
+            let line = line.trim_ascii();
+            let arg = |n: usize| line[n..].trim_ascii().to_vec();
+            if line.len() > 6 && line[..6].eq_ignore_ascii_case(b":Link ") {
+                let f = [dir, &arg(6)].concat();
+                if !out.iter().any(|o| o.eq_ignore_ascii_case(&f)) {
+                    out.push(f);
+                }
+            } else if line.len() > 9 && line[..9].eq_ignore_ascii_case(b":Include ") {
+                todo.insert(0, [dir, &arg(9)].concat());
+            }
+        }
+    }
+    out
+}
+
+/// The keywords (upper case) of help files read so far.
+/// Help files' K and A keywords (upper case), read once: (file, K, A).
+/// (Only the work thread, which carries requests out, touches it.)
+static mut KEYWORDS: Vec<(Vec<u8>, Vec<Vec<u8>>, Vec<Vec<u8>>)> = Vec::new();
+
+/// Whether help file `f` has keyword `kw` (an A keyword: `a`).
+fn has_keyword(f: &[u8], kw: &[u8], a: bool) -> bool {
+    let kw = kw.to_ascii_uppercase();
+    let k = unsafe { &mut *core::ptr::addr_of_mut!(KEYWORDS) };
+    if !k.iter().any(|(p, _, _)| p.eq_ignore_ascii_case(f)) {
+        let (mut kl, mut al) = (Vec::new(), Vec::new());
+        if let Some(d) = read_file(f) {
+            if let Ok(hfs) = winhlp::hfs::Hfs::new(&d) {
+                for (tree, list) in [(&b"|KWBTREE"[..], &mut kl), (&b"|AWBTREE"[..], &mut al)] {
+                    if let Some(t) = hfs.file(tree).and_then(|b| winhlp::hfs::BTree::new(b).ok()) {
+                        t.for_each(|e| {
+                            let (key, o) = winhlp::hfs::cstr(e, 0);
+                            list.push(key.to_ascii_uppercase());
+                            Some(o + 6)
+                        });
+                    }
+                    list.sort();
+                }
+            }
+        }
+        k.push((f.to_vec(), kl, al));
+    }
+    k.iter().find(|(p, _, _)| p.eq_ignore_ascii_case(f)).is_some_and(|(_, kl, al)| if a { al } else { kl }.binary_search(&kw).is_ok())
+}
+
+/// The first of `file` and its linked files with one of `kws` (A
+/// keywords: `a`).
+fn klink(file: &[u8], kws: &[Vec<u8>], a: bool) -> Option<(Vec<u8>, Vec<u8>)> {
+    let files = linked_files(file);
+    for kw in kws {
+        for f in &files {
+            if has_keyword(f, kw, a) {
+                return Some((f.clone(), kw.clone()));
+            }
+        }
+    }
+    None
 }
 
 /// A file read whole.

@@ -15,12 +15,13 @@ fn main() {
     match winhlp::convert_with(&data, &opts) {
         Ok(c) => {
             println!(
-                "{input}: {:?} {} bytes of IPF, {} contexts, {} map numbers, {} keywords, contents res {}, in {:?}",
+                "{input}: {:?} {} bytes of IPF, {} contexts, {} map numbers, {} keywords, {} A keywords, contents res {}, in {:?}",
                 String::from_utf8_lossy(&c.title),
                 c.ipf.len(),
                 c.contexts.len(),
                 c.map.len(),
                 c.keywords.len(),
+                c.akeywords.len(),
                 c.contents_res,
                 t.elapsed()
             );

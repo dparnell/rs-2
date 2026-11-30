@@ -949,7 +949,11 @@ Error BKP-323). The debugger's views work: Local Variables, Call Stack,
 Threads, Modules (the program, ntdll.dll, kernel32.dll), Event Log, FPU,
 CPU, Watches, and Evaluate/Modify, function calls included
 (`Square(5)`, `IntToStr(Square(7))`, as watches too) and changing a
-variable (test project `work/d7/TEST/dbgviews.dpr`). On a process state change the IDE shows the execution point's
+variable (test project `work/d7/TEST/dbgviews.dpr`). Help works (the
+CD's `Help` folder in `D7\Help`): F1 on a word in the editor shows its
+topic in whichever of the help files has it (WinHelp 4's ALink/KLink
+across the files the contents file links, docs/WIN16.md "Windows
+Help"), and Help > Delphi Help the Help Topics window. On a process state change the IDE shows the execution point's
 file with ShowInEditor, an empty name when there is none:
 GetFullPathName("") fails with ERROR_INVALID_NAME as on Windows (it gave
 the current directory, which the IDE then could not open).

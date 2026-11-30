@@ -1005,7 +1005,24 @@ fn convert_once(data: &[u8], opts: &Options<'_>) -> Result<Converted, Error> {
     };
 
     keywords.sort_by(|a, b| a.0.to_ascii_uppercase().cmp(&b.0.to_ascii_uppercase()));
+    // A keywords: only looked up (ALink), not in the index.
+    let mut akeywords: Vec<(Vec<u8>, Vec<u16>)> = h
+        .akeywords()
+        .into_iter()
+        .filter_map(|(k, offs)| {
+            let mut res: Vec<u16> = Vec::new();
+            for o in offs {
+                if let Some(t) = h.topic_at(o).filter(|&t| t < count) {
+                    if !res.contains(&(t as u16 + 1)) {
+                        res.push(t as u16 + 1);
+                    }
+                }
+            }
+            (!res.is_empty()).then_some((k, res))
+        })
+        .collect();
+    akeywords.sort_by(|a, b| a.0.to_ascii_uppercase().cmp(&b.0.to_ascii_uppercase()));
     let contexts = contexts.iter().filter(|c| c.1 < count).map(|&(hv, t)| (hv, t as u16 + 1)).collect();
     let map = map.iter().filter(|c| c.1 < count).map(|&(id, t)| (id, t as u16 + 1)).collect();
-    Ok(Converted { ipf, title: h.title.clone(), contents_res: contents as u16 + 1, contexts, map, keywords, warnings, source: kept })
+    Ok(Converted { ipf, title: h.title.clone(), contents_res: contents as u16 + 1, contexts, map, keywords, akeywords, warnings, source: kept })
 }

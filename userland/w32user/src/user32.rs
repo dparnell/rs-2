@@ -3608,13 +3608,13 @@ pub extern "stdcall" fn SetWindowContextHelpId(_h: u32, _i: u32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn WinHelpA(_h: u32, _f: u32, _c: u32, _d: u32) -> i32 {
-    0
+pub extern "stdcall" fn WinHelpA(h: u32, f: u32, c: u32, d: u32) -> i32 {
+    crate::winhelp::win_help(h, f, c, d, false)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn WinHelpW(_h: u32, _f: u32, _c: u32, _d: u32) -> i32 {
-    0
+pub extern "stdcall" fn WinHelpW(h: u32, f: u32, c: u32, d: u32) -> i32 {
+    crate::winhelp::win_help(h, f, c, d, true)
 }
 
 #[unsafe(no_mangle)]

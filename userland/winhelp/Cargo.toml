@@ -11,3 +11,4 @@ path = "src/main.rs"
 
 [dependencies]
 os2 = { path = "../os2" }
+winhlp = { path = "../../crates/winhlp" }
