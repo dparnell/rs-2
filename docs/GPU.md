@@ -1,7 +1,8 @@
 # Hardware-accelerated 3D: OpenGL, Vulkan and WebGPU
 
-Status: phase 1 under way. OpenGL and OpenGL ES run in PM windows through
-EGL on Mesa's softpipe (see "Phase 1 so far"); the rest is plan. This
+Status: phase 1 under way. OpenGL, OpenGL ES (EGL) and Vulkan run in PM
+windows on Mesa's llvmpipe and lavapipe (see "Phase 1 so far"); the rest
+is plan. This
 records what rs2 needs for 3D graphics, which pieces come from existing
 projects, and the order to build them in.
 
@@ -133,41 +134,73 @@ screen; an rs2 DIVE.DLL would use the same path.
 #### Phase 1 so far
 
 - **EGL.DLL** (`C:\RS2\DLL64`): Mesa 26.3.1 cross-built for rs2
-  (userland64/mesa: `build.sh`, `rs2.patch`, README) with softpipe. One
-  DLL holds EGL 1.4 and the GL 4.6 / GLES 3.2 entry points (extensions
-  through eglGetProcAddress). Contexts: OpenGL ES 2, 3.0 and 3.1, desktop
-  OpenGL 3.3 compatibility (and core when asked for).
+  (userland64/mesa: `build.sh`, `rs2.patch`, README), rendering with
+  **llvmpipe**: LLVM 21's MCJIT compiles shaders to x86-64 inside rs2
+  (softpipe is there too: `GALLIUM_DRIVER=softpipe`). One DLL holds EGL
+  1.4 and the GL 4.6 / GLES 3.2 entry points (extensions through
+  eglGetProcAddress). Contexts: OpenGL ES 2 to 3.1, desktop OpenGL 4.6
+  compatibility (and core when asked for).
+- **VULKAN.DLL**: lavapipe, **Vulkan 1.4** on llvmpipe. There is no
+  loader: the DLL exports every `vk*` command itself (trampolines
+  generated from vk.xml that look each one up once through lavapipe's
+  vkGetInstanceProcAddr). Programs link against it.
+- **VK_RS2_pm_surface**, a Vulkan instance extension of rs2's own (number
+  999 in Mesa's copy of vk.xml, `<vulkan/vulkan_rs2.h>`, platform macro
+  `VK_USE_PLATFORM_RS2`): `vkCreatePMSurfaceRS2` makes a surface from a PM
+  window (`VkPMSurfaceCreateInfoRS2.hwnd`). Mesa's WSI gets an rs2
+  backend (after the headless one): swapchains of CPU images, B8G8R8A8
+  formats, FIFO and mailbox, the window's size as the current extent;
+  vkQueuePresentKHR draws the image into the window.
 - The **rs2 EGL platform** (`-Dplatforms=rs2`): an EGL driver after
   Haiku's, on the same "hgl" Gallium frontend; `EGLNativeWindowType` is
   the HWND. Window surfaces follow the window's size; pbuffers work.
-- **Getting frames into PM windows**: the software winsys copies the
-  finished frame into the window with GpiDrawBits on eglSwapBuffers (the
-  first version of "copy on swap" above; PM clips it like any drawing).
+- **Getting frames into PM windows**: GL's software winsys and the Vulkan
+  WSI copy the finished frame into the window with GpiDrawBits (the first
+  version of "copy on swap" above; PM clips it like any drawing).
 - **GLDEMO64.EXE** (userland64/c/samples/gldemo64.c): a spinning, lit
-  cube with GLES 2 shaders, frames per second in the title bar; about 15
-  under QEMU's x86 emulation on Apple Silicon. `GLDEMO64 /SELFTEST`
-  checks EGL, both kinds of context, read-back pixels and the cube:
+  cube with GLES 2 shaders. **VKDEMO64.EXE**
+  (userland64/c/samples/vkdemo64): a spinning triangle with a Vulkan
+  graphics pipeline (SPIR-V from GLSL, compiled on the host with
+  glslangValidator). Frames per second in the title bars: about 15 and 31
+  under QEMU's x86 emulation on Apple Silicon. Their selftests check EGL
+  and both kinds of GL context, or the Vulkan instance, surface, device,
+  swapchain and pipeline, and read rendered pixels back:
 
   ```text
   userland64/mesa/build.sh
-  cargo xtask run --headless --timeout 240 --init "RS2\GLDEMO64.EXE /SELFTEST"
+  cargo xtask run --headless --timeout 240 --mem 1G --init "RS2\GLDEMO64.EXE /SELFTEST"
+  cargo xtask run --headless --timeout 240 --mem 1G --init "RS2\VKDEMO64.EXE /SELFTEST"
   ```
 
-- LIBC64 gained what Mesa uses (barriers, timed locks, memory streams,
-  mkstemps, F_DUPFD, flock, syslog, `_SC_PHYS_PAGES`; CLIBTEST checks
-  them); cc64 passes `-Wl,` options and exports archive symbols
-  (`--export-libs`).
-- Fixed in Mesa for rs2: Mesa's weak `pthread_mutexattr_*` declarations
-  (a weak reference does not pull a stub out of LIBC64's import archive:
-  the call went to 0), and softpipe's texture tile caches are made when a
-  texture is first bound instead of 768 × 256 KB per context.
+- LIBC64 gained what Mesa and LLVM use (barriers, timed locks, memory
+  streams, mkstemps, F_DUPFD, flock, syslog, `_SC_PHYS_PAGES`;
+  `dlopen(NULL)`/`RTLD_DEFAULT` search the program and its DLLs; shm_open
+  fails with ENOSYS; CLIBTEST checks them); cc64 passes `-Wl,` options
+  and exports archive symbols (`--export-libs`); rs2cc keeps Meson's
+  whole-archive links whole.
+- Fixed for rs2: weak references do not pull members out of archives, so
+  Mesa's weak `pthread_mutexattr_*` declarations called 0, and Vulkan's
+  common entry points (only weakly referenced from dispatch tables) were
+  missing until whole archives were linked whole; softpipe's texture tile
+  caches are made when a texture is first bound instead of 768 × 256 KB
+  per context; a NULL check after MCJIT creation.
 
-Open in phase 1: llvmpipe and lavapipe (LLVM for rs2 is built:
-userland64/llvm), Vulkan WSI and wgpu/WEBGPU.DLL, PGL/OPENGL.DLL for OS/2
-programs, OPENGL32/WGL for Win32, a faster present path than GpiDrawBits
-(it converts to 24 bits per pel and goes through PM's general bitmap
-code), and the kernel: touching committed memory when RAM runs out ends
-in an access violation instead of DosAllocMem failing.
+Open in phase 1:
+
+- wgpu and WEBGPU.DLL on VULKAN.DLL (wgpu-hal needs a surface for
+  VK_RS2_pm_surface), PGL/OPENGL.DLL for OS/2 programs, OPENGL32/WGL for
+  Win32
+- memory: EGL.DLL and VULKAN.DLL each hold their own LLVM (~50 MB each);
+  with 512 MB of RAM only 37 MB is left when GLDEMO64 starts (it was
+  300 MB with softpipe alone), so llvmpipe wants 1 GB for now. Find where
+  the rest goes (the loader keeping the file image?), and share one
+  Gallium/LLVM DLL between them.
+- llvmpipe sees 128-bit vectors only: no AVX (rs2 probably does not set
+  CR4.OSXSAVE/XCR0), so it uses SSE.
+- a faster present path than GpiDrawBits (it converts to 24 bits per pel
+  and goes through PM's general bitmap code)
+- the kernel: touching committed memory when RAM runs out ends in an
+  access violation instead of DosAllocMem failing.
 
 #### The plan
 

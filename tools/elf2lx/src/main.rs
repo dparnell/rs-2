@@ -216,7 +216,7 @@ fn main() -> ExitCode {
         }
         i += 1;
     }
-    let elf = parse(std::fs::read(&args[0]).expect("read input"));
+    let elf = parse(std::fs::read(&args[0]).unwrap_or_else(|e| panic!("read {}: {e}", args[0])));
 
     // Objects: gather allocated sections into code, data and shared data
     // (sections named .shared*, one copy for all processes of a DLL).

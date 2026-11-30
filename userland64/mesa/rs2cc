@@ -27,17 +27,23 @@ case " $* " in
 esac
 set -- "$@" --rs2cc-end
 dll=
+whole=
 while [ "$1" != --rs2cc-end ]; do
     a=$1
     shift
     case $a in
     -shared) dll=1 ;;
     -o) set -- "$@" -o "$1"; shift ;;
-    *.o | *.a | *.DLL | *.dll | *.c | *.cpp | *.cc | *.cxx | *.S | *.s) set -- "$@" "$a" ;;
+    # Archives Meson links whole (link_whole) are loaded whole by lld; the
+    # options go to cc64 with them, since cc64 puts linker options first.
+    -Wl,--whole-archive) whole=1 ;;
+    -Wl,--no-whole-archive) whole= ;;
+    *.a) if [ -n "$whole" ]; then set -- "$@" "-Wl,--whole-archive,$a,--no-whole-archive"; else set -- "$@" "$a"; fi ;;
+    *.o | *.DLL | *.dll | *.c | *.cpp | *.cc | *.cxx | *.S | *.s) set -- "$@" "$a" ;;
     -D* | -U* | -I* | -O* | -std=* | -f*) set -- "$@" "$a" ;;
     -isystem | -idirafter | -include) set -- "$@" "$a" "$1"; shift ;;
     -Wl,--start-group | -Wl,--end-group | -Wl,--as-needed | -Wl,--no-as-needed | -Wl,--no-undefined | \
-    -Wl,--gc-sections | -Wl,-O1 | -Wl,--whole-archive | -Wl,--no-whole-archive | -Wl,-soname,* | \
+    -Wl,--gc-sections | -Wl,-O1 | -Wl,-soname,* | \
     -Wl,--version-script,* | -Wl,--version-script=* | -Wl,-rpath,* | -Wl,-z,* | -Wl,--build-id* | \
     -Wl,--allow-shlib-undefined | -Wl,-Bsymbolic*) ;;
     # Mesa's version scripts would hide the GL entry points EGL.DLL exports.

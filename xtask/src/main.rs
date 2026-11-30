@@ -1313,7 +1313,7 @@ fn build_userland64() -> Option<image::FileList> {
         files.push((out, dest.to_string()));
     }
     // Mesa (docs/GPU.md), when userland64/mesa/build.sh has built it: EGL.DLL
-    // and GLDEMO64, an OpenGL ES program that uses it.
+    // and GLDEMO64, an OpenGL ES program that uses it; VULKAN.DLL below.
     let mesa = root().join("target/mesa64");
     if mesa.join("EGL.DLL").exists() {
         let dll = out_dir.join("EGL.DLL");
@@ -1328,6 +1328,21 @@ fn build_userland64() -> Option<image::FileList> {
             return None;
         }
         files.push((out, "RS2\\GLDEMO64.EXE".to_string()));
+    }
+    // Vulkan (lavapipe) and VKDEMO64, a program that draws with it.
+    if mesa.join("VULKAN.DLL").exists() {
+        let dll = out_dir.join("VULKAN.DLL");
+        std::fs::copy(mesa.join("VULKAN.DLL"), &dll).ok()?;
+        files.push((dll.clone(), "RS2\\DLL64\\VULKAN.DLL".to_string()));
+        let out = out_dir.join("VKDEMO64.EXE");
+        let mut cmd = cc64();
+        cmd.arg("-o").arg(&out).arg("--pm").arg("-I").arg(mesa.join("include"));
+        cmd.arg(dir.join("c/samples/vkdemo64/vkdemo64.c")).arg(&dll);
+        if !cmd.status().ok()?.success() {
+            eprintln!("cc64 failed for VKDEMO64.EXE");
+            return None;
+        }
+        files.push((out, "RS2\\VKDEMO64.EXE".to_string()));
     }
     Some(files)
 }
