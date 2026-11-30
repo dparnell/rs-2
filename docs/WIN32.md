@@ -783,12 +783,16 @@ its continue.
   `Rs2W32DebugRaise(record)` (RS2API 435), which W32NTDLL calls before it
   dispatches: the kernel posts a first chance DBG_N_Exception with the
   Win32 record as its Buffer (Len 0) and returns the verdict.
-- Memory and registers go through DosDebug, whether the debuggee runs
-  or not: Read/WriteProcessMemory (DBG_C_ReadMemBuf/WriteMemBuf, which
-  write whatever the protection; a read that fails goes page by page
-  for ERROR_PARTIAL_COPY), Get/SetThreadContext (control, integer,
-  segment, floating point and debug registers), Suspend/ResumeThread (DBG_C_Freeze/Resume), VirtualQueryEx (a module's
-  object, else a page that reads or not), GetThreadSelectorEntry.
+- **Another process's memory**, debugged or not: Read/WriteProcessMemory
+  are `Rs2W32ProcessMemory` (RS2API 436), which reads what the pages let
+  be read and writes as a debugger does, whatever their protection, a
+  page at a time up to the first that is not there (ERROR_PARTIAL_COPY
+  with what was done); VirtualQueryEx is VirtualQuery's answer from
+  `Rs2W32QueryMemEx` (RS2API 437, DosQueryMem in that process).
+- Registers go through DosDebug, whether the debuggee runs or not:
+  Get/SetThreadContext (control, integer, segment, floating point and
+  debug registers), Suspend/ResumeThread (DBG_C_Freeze/Resume),
+  GetThreadSelectorEntry.
 - TerminateProcess on a debuggee is DBG_C_Term; the debugger then gets
   its EXIT_PROCESS_DEBUG_EVENT with TerminateProcess's code.
 - **Hardware breakpoints**: Windows' debug registers are per thread and
@@ -835,8 +839,6 @@ its continue.
   W32STUB's) list the processes, threads and modules from
   DosQuerySysState (toolhelp.rs). Thread IDs are OS/2's, numbered per
   process; a module's handle is its base.
-- Not across processes: ReadProcessMemory of a process that is not a
-  debuggee.
 
 ADV32 debugs a copy of itself (`ADV32 child`): the events, the loader
 breakpoint and DebugBreak's, EIP after the INT 3, OutputDebugString,
@@ -847,7 +849,8 @@ violation there, then its access back), DebugBreakProcess and
 TerminateProcess's exit code; and `ADV32 attachchild`, attached to
 while it runs: Toolhelp32 and PSAPI find it and its threads, the attach's
 events and breakpoint with it stopped, DebugActiveProcessStop and it runs
-on.
+on; before that, its memory read, written and queried while it runs
+undebugged.
 
 ### Delphi 7
 

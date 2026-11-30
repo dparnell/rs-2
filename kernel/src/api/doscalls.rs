@@ -294,6 +294,8 @@ pub fn handler(module: u8, ordinal: u16) -> Option<Handler> {
         (8, 433) => super::win32::query_modules,
         (8, 434) => super::win32::alloc_at,
         (8, 435) => super::win32::debug_raise,
+        (8, 436) => super::win32::process_memory,
+        (8, 437) => super::win32::query_mem_ex,
         (8, 407) => super::vdm::request,
         (8, 100) => super::sysctl::rs2_query_counters,
         (8, 200) => super::sockets::query_iface,

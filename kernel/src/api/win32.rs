@@ -20,6 +20,8 @@
 //! | 433 | `Rs2W32Modules(PULONG pBuf, ULONG cMax)`: the PE modules the process uses, dependencies first, as (image base, module handle) pairs, at most `cMax`; returns how many there are |
 //! | 434 | `Rs2W32AllocAt(ULONG addr, ULONG cb, ULONG fl)`: private memory at `addr` (64 KB aligned; PAG_ flags), as VirtualAlloc with an address reserves it |
 //! | 435 | `Rs2W32DebugRaise(PEXCEPTION_RECORD)`: a debugger's first chance at a software exception (RaiseException, OutputDebugString), as Windows gives it one: 1 if the debugger handled it (the caller goes on after the raise), 0 if not or there is no debugger |
+//! | 436 | `Rs2W32ProcessMemory(ULONG pid, ULONG addr, PVOID pBuf, ULONG cb, ULONG fWrite, PULONG pcbDone)`: read (or write, `fWrite` 1) another process's memory, as Read/WriteProcessMemory: what its pages allow it to read (or to be written as a debugger writes, whatever their protection), up to the first page that is not there; 0, ERROR_PARTIAL_COPY (299) or ERROR_INVALID_PROCID |
+//! | 437 | `Rs2W32QueryMemEx(ULONG pid, ULONG addr, PULONG pcb, PULONG pFlag)`: DosQueryMem on another process's memory (VirtualQueryEx) |
 
 use alloc::sync::Arc;
 use alloc::vec::Vec;
@@ -356,5 +358,64 @@ pub fn stack_grew(p: &Process, t: &Thread, page: u32) {
         if page < limit && page + 0x1000_0000 > limit {
             s.poke_bytes(tib + teb::STACK_LIMIT, &page.to_le_bytes());
         }
+    }
+}
+
+/// Rs2W32ProcessMemory(pid, addr, pBuf, cb, fWrite, pcbDone): another
+/// process's memory, a page at a time through a kernel buffer (its space
+/// and the caller's are never locked together).
+pub fn process_memory(c: &mut Ctx) -> u32 {
+    let (pid, addr, buf, cb, write, pdone) = (c.arg(0), c.arg(1), c.arg(2), c.arg(3), c.arg(4) != 0, c.arg(5));
+    let Some(p) = crate::task::process::by_pid(pid).filter(|p| p.exit_info().is_none()) else {
+        return super::err::INVALID_PROCID;
+    };
+    let mut done = 0u32;
+    let mut page = [0u8; vm::PAGE as usize];
+    let mut ok = true;
+    while done < cb {
+        let at = addr.wrapping_add(done);
+        let n = (vm::PAGE - (at & (vm::PAGE - 1))).min(cb - done) as usize;
+        let chunk = &mut page[..n];
+        if write {
+            if !c.read(buf + done, chunk) {
+                return super::err::INVALID_ADDRESS;
+            }
+            if !p.space.lock().debug_write(at, chunk) {
+                ok = false;
+                break;
+            }
+        } else {
+            if !p.space.lock().read_bytes(at, chunk) {
+                ok = false;
+                break;
+            }
+            if !c.write(buf + done, chunk) {
+                return super::err::INVALID_ADDRESS;
+            }
+        }
+        done += n as u32;
+    }
+    if pdone != 0 {
+        c.write_u32(pdone, done);
+    }
+    if ok { 0 } else { 299 }
+}
+
+/// Rs2W32QueryMemEx(pid, addr, pcb, pFlag): DosQueryMem in another
+/// process.
+pub fn query_mem_ex(c: &mut Ctx) -> u32 {
+    let (pid, addr, pcb, pflag) = (c.arg(0), c.arg(1), c.arg(2), c.arg(3));
+    let Some(p) = crate::task::process::by_pid(pid).filter(|p| p.exit_info().is_none()) else {
+        return super::err::INVALID_PROCID;
+    };
+    let Some(want) = c.read_u32(pcb) else { return super::err::INVALID_PARAMETER };
+    let res = p.space.lock().query(addr, want);
+    match res {
+        Some((size, flags)) => {
+            c.write_u32(pcb, size);
+            c.write_u32(pflag, flags);
+            0
+        }
+        None => super::err::INVALID_ADDRESS,
     }
 }

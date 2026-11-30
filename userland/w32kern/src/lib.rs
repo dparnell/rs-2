@@ -155,6 +155,7 @@ pub mod err {
     pub const INVALID_HANDLE: u32 = 6;
     pub const NOT_ENOUGH_MEMORY: u32 = 8;
     pub const INVALID_DATA: u32 = 13;
+    pub const NOACCESS: u32 = 998;
     pub const OUTOFMEMORY: u32 = 14;
     pub const NO_MORE_FILES: u32 = 18;
     pub const NOT_SUPPORTED: u32 = 50;

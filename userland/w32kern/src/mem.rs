@@ -67,6 +67,10 @@ fn query(a: u32) -> Option<(u32, u32)> {
 
 /// The base of the allocation `a` is in: down page by page to PAG_BASE.
 fn allocation_base(a: u32) -> Option<u32> {
+    allocation_base_in(a, &query)
+}
+
+fn allocation_base_in(a: u32, query: &dyn Fn(u32) -> Option<(u32, u32)>) -> Option<u32> {
     let mut p = a & !0xfff;
     for _ in 0..0x10_0000 {
         let (_, f) = query(p)?;
@@ -186,9 +190,18 @@ pub unsafe extern "stdcall" fn VirtualQuery(addr: u32, info: *mut MemoryBasicInf
     if (len as usize) < core::mem::size_of::<MemoryBasicInformation>() {
         return fail(err::INSUFFICIENT_BUFFER, 0);
     }
-    let page = addr & !0xfff;
-    let Some((size, flags)) = query(page) else { return fail(err::INVALID_PARAMETER, 0) };
     let m = unsafe { &mut *info };
+    if !describe(addr, m, &query, &|base| unsafe { crate::pe::optional(base) }.is_some()) {
+        return fail(err::INVALID_PARAMETER, 0);
+    }
+    core::mem::size_of::<MemoryBasicInformation>() as u32
+}
+
+/// MEMORY_BASIC_INFORMATION for `addr` from `query` (DosQueryMem, of this
+/// process or another); `image` tells a PE image's base.
+pub fn describe(addr: u32, m: &mut MemoryBasicInformation, query: &dyn Fn(u32) -> Option<(u32, u32)>, image: &dyn Fn(u32) -> bool) -> bool {
+    let page = addr & !0xfff;
+    let Some((size, flags)) = query(page) else { return false };
     m.base = page;
     m.region_size = size;
     if flags & PAG_FREE != 0 {
@@ -198,7 +211,7 @@ pub unsafe extern "stdcall" fn VirtualQuery(addr: u32, info: *mut MemoryBasicInf
         m.protect = PAGE_NOACCESS;
         m.ty = 0;
     } else {
-        let base = allocation_base(page).unwrap_or(page);
+        let base = allocation_base_in(page, query).unwrap_or(page);
         m.allocation_base = base;
         m.allocation_protect = query(base).map_or(PAGE_READWRITE, |(_, f)| win_prot(f));
         m.state = if flags & PAG_COMMIT != 0 { MEM_COMMIT } else { MEM_RESERVE };
@@ -206,9 +219,9 @@ pub unsafe extern "stdcall" fn VirtualQuery(addr: u32, info: *mut MemoryBasicInf
         // An image: the loader's region with PE headers (read only if
         // its first page is there).
         let readable = query(base).is_some_and(|(_, f)| f & PAG_COMMIT != 0 && f & PAG_READ != 0);
-        m.ty = if readable && unsafe { crate::pe::optional(base) }.is_some() { MEM_IMAGE } else { MEM_PRIVATE };
+        m.ty = if readable && image(base) { MEM_IMAGE } else { MEM_PRIVATE };
     }
-    core::mem::size_of::<MemoryBasicInformation>() as u32
+    true
 }
 
 #[unsafe(no_mangle)]

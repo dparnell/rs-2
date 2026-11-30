@@ -1701,6 +1701,7 @@ static void attaching(void)
     HANDLE process = NULL;
     LONG a, b;
     DWORD code = 0;
+    BOOL r;
     HANDLE go;
 
     GetModuleFileNameA(NULL, self, sizeof self);
@@ -1713,6 +1714,27 @@ static void attaching(void)
         return;
     }
     Sleep(500);
+    {
+        /* Another process's memory, not debugged. */
+        LONG v = 1000000, c1, c2;
+        SIZE_T got = 1;
+        MEMORY_BASIC_INFORMATION mb;
+        char z[4];
+        c1 = child_counter(pi.hProcess);
+        Sleep(200);
+        c2 = child_counter(pi.hProcess);
+        checkv("ReadProcessMemory of a process that runs", c1 > 0 && c2 > c1, c2 - c1);
+        check("WriteProcessMemory to it", WriteProcessMemory(pi.hProcess, (LPVOID)&counter, &v, sizeof v, &got) && got == sizeof v);
+        c1 = child_counter(pi.hProcess);
+        checkv("and it counts on from there", c1 >= 1000000, c1);
+        got = 1;
+        r = ReadProcessMemory(pi.hProcess, NULL, z, sizeof z, &got);
+        checkv("ReadProcessMemory where nothing is: fails, nothing read", !r && got == 0 && GetLastError() == ERROR_PARTIAL_COPY, (long)GetLastError());
+        r = VirtualQueryEx(pi.hProcess, (LPCVOID)&counter, &mb, sizeof mb) == sizeof mb;
+        check("VirtualQueryEx: its data, committed, writable, in its image", r && mb.State == MEM_COMMIT
+              && ((mb.Protect & 0xff) == PAGE_READWRITE || (mb.Protect & 0xff) == PAGE_EXECUTE_READWRITE)
+              && mb.Type == MEM_IMAGE && mb.AllocationBase == (PVOID)GetModuleHandleA(NULL));
+    }
     toolhelp(pi.dwProcessId);
     check("DebugActiveProcess of a running program", DebugActiveProcess(pi.dwProcessId));
     check("DebugActiveProcess of it again fails", !DebugActiveProcess(pi.dwProcessId));
@@ -1751,6 +1773,10 @@ static void attaching(void)
     check("attach: it is stopped meanwhile", stopped);
     check("DebugActiveProcessStop with the event pending", DebugActiveProcessStop(pi.dwProcessId));
     check("WaitForDebugEvent: nothing more", !WaitForDebugEvent(&ev, 300));
+    a = child_counter(pi.hProcess);
+    Sleep(300);
+    b = child_counter(pi.hProcess);
+    checkv("after it, it runs on", b > a, b - a);
     go = CreateFileA("ADV32GO.TMP", GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
     CloseHandle(go);
     checkv("after it, it runs on (and ends when told)", WaitForSingleObject(pi.hProcess, 5000) == WAIT_OBJECT_0
