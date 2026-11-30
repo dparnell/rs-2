@@ -42,6 +42,44 @@ macro_rules! stubs {
 }
 
 mod exports;
+mod font;
+
+/// A _System export of a function here: the stack realigned to 16 bytes
+/// for Rust and `n` arguments copied (the caller pops them).
+macro_rules! own {
+    ($name:ident => $f:path, $n:literal) => {
+        #[unsafe(naked)]
+        #[unsafe(no_mangle)]
+        pub extern "C" fn $name() {
+            core::arch::naked_asm!(
+                "push ebp",
+                "mov ebp, esp",
+                "push esi",
+                "push edi",
+                "and esp, -16",
+                "sub esp, 32",
+                "lea esi, [ebp + 8]",
+                "mov edi, esp",
+                "mov ecx, {n}",
+                "cld",
+                "rep movsd",
+                "call {f}",
+                "lea esp, [ebp - 8]",
+                "pop edi",
+                "pop esi",
+                "pop ebp",
+                "ret",
+                n = const $n,
+                f = sym $f,
+            );
+        }
+    };
+}
+
+own!(pglUseFont => font::use_font, 7);
+own!(pglUsePMBitmapFont => font::use_pm_bitmap_font, 5);
+own!(pglGrabFrontBitmap => font::grab_front_bitmap, 3);
+own!(pglReleaseFrontBitmap => font::release_front_bitmap, 1);
 
 /// All entry points: EAX the ordinal, [ESP] the program's return address,
 /// then its arguments. OGL64 is loaded on the first call (on a 16-byte

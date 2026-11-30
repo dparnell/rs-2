@@ -227,10 +227,19 @@ screen; an rs2 DIVE.DLL would use the same path.
   Not there: color index visuals (Mesa has none; `pglChooseConfig` fails
   for them), stereo, overlays, auxiliary buffers; accumulation buffers
   are accepted but not there (Gallium has none), so glAccum does
-  nothing; `pglUseFont`, `pglUsePMBitmapFont`, `pglGrabFrontBitmap` and
-  `pglCopyContext` return FALSE. **PGLTEST.EXE** (userland/pgltest)
-  checks PGL, GL, GLU and their callbacks, another thread drawing, and
-  single-buffered windows (32 checks). IBM's OS/2 Toolkit samples
+  nothing; `pglCopyContext` returns FALSE. OPENGL.DLL does four PGL
+  calls itself, with GPI (userland/opengl/src/font.rs): `pglUseFont`
+  makes the FATTRS's font in a memory PS, draws each glyph white on
+  black into a 24-bit bitmap and makes its lit pixels a `glBitmap`
+  display list (the glyph's width wide, the font's height high, the
+  baseline at the raster position, advancing by the width), keeping the
+  font under its id for `pglUsePMBitmapFont` (0 or an unknown id: the
+  default font); `pglGrabFrontBitmap` reads the current window's front
+  buffer into a bitmap in a memory PS (IBM's LIBTK puts it on the
+  clipboard), and `pglReleaseFrontBitmap` ends that PS, not the bitmap.
+  **PGLTEST.EXE** (userland/pgltest) checks PGL, GL, GLU and their
+  callbacks, another thread drawing, single-buffered windows, fonts and
+  the front bitmap (38 checks). IBM's OS/2 Toolkit samples
   (os2tk45/samples/opengl, 71 programs, with IBM's LIBAUX, LIBTK and
   GLUT DLLs as local test files) all start and draw, except those
   that want color index visuals (ANTIINDX, ANTIPIDX, FOGINDEX and a few
@@ -286,14 +295,16 @@ screen; an rs2 DIVE.DLL would use the same path.
     WGL_ARB_make_current_read are there; `wglShareLists` works for a
     context not yet made current (EGL shares when a context is made, so
     it is made again). Single-buffered windows show at glFlush, as PGL's.
-  Not there: `wglUseFontBitmaps`/`wglUseFontOutlines` (FALSE),
-  `wglCopyContext`, layer planes, color index formats, drawing into
+  `wglUseFontBitmapsA/W` is W32GL's own (userland/w32gl/src/font.rs),
+  as pglUseFont with GDI: each glyph of the DC's font drawn by
+  W32USER's TextOut into a 24-bit memory bitmap, read with GetDIBits.
+  Not there: `wglUseFontOutlines` (FALSE), `wglCopyContext`, layer planes, color index formats, drawing into
   memory DCs (`PFD_DRAW_TO_BITMAP`), pbuffers. **GL32.EXE**
   (userland/win32test/gl32.c, MinGW) checks pixel formats, contexts, GL
   1.1 and GLSL drawing read back, buffer mapping, GLU's tessellator, a
   core debug context with its callback, sharing, another thread's
-  context and a single-buffered window (52 checks); `GL32 WAIT` then
-  spins a triangle:
+  context, a single-buffered window and font display lists (57
+  checks); `GL32 WAIT` then spins a triangle under a caption:
 
   ```text
   userland64/opengl/build.sh
@@ -334,8 +345,8 @@ Open in phase 1:
 
 - WebRS2's `navigator.gpu` on WEBGPU.DLL or wgpu (WebRS2 is 32-bit
   today; WebGPU needs the 64-bit build).
-- fonts: PGL's `pglUseFont` and WGL's `wglUseFontBitmaps` (GDI glyphs
-  into display lists); color index visuals
+- `wglUseFontOutlines` (needs glyph outlines: W32USER's GetGlyphOutline
+  is a stub); color index visuals
 - memory: EGL.DLL and VULKAN.DLL each carry their own LLVM (~50 MB of
   read-only pages each, shared by the processes that use them). Sharing one
   Gallium/LLVM DLL between them would save ~45 MB when both are loaded;

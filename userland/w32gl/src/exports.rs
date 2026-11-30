@@ -371,8 +371,6 @@ stubs! {
     wglGetLayerPaletteEntries = 385 / 20,
     wglRealizeLayerPalette = 386 / 12,
     wglSwapLayerBuffers = 387 / 8,
-    wglUseFontBitmapsA = 388 / 16,
-    wglUseFontBitmapsW = 389 / 16,
     wglUseFontOutlinesA = 390 / 32,
     wglUseFontOutlinesW = 391 / 32,
     wglSwapMultipleBuffers = 392 / 8,

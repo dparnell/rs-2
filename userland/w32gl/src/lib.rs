@@ -8,7 +8,8 @@
 //! `common`, which calls OGL64's `ogl_entry_w32` far (CS 0x6B); that reads
 //! the arguments from this stack, past both return addresses. The stub
 //! then returns as stdcall, popping them; results come in EDX:EAX.
-//! wglGetProcAddress is the one function here.
+//! wglGetProcAddress and wglUseFontBitmaps (font.rs) are the functions
+//! here.
 
 #![no_std]
 #![no_main]
@@ -48,6 +49,7 @@ macro_rules! stubs {
 }
 
 mod exports;
+mod font;
 
 /// All entry points: EAX the entry, [ESP] the stub's return address,
 /// then the program's, then its arguments. OGL64 is loaded on the first
@@ -145,6 +147,44 @@ pub extern "C" fn wglGetProcAddress() {
         f = sym get_proc,
     );
 }
+
+/// A stdcall export of a function here: the stack realigned to 16 bytes
+/// for Rust, `n` arguments copied, then `extra` (a constant) after them.
+macro_rules! own {
+    ($name:ident => $f:path, $n:literal, $extra:literal) => {
+        #[unsafe(naked)]
+        #[unsafe(no_mangle)]
+        pub extern "C" fn $name() {
+            core::arch::naked_asm!(
+                "push ebp",
+                "mov ebp, esp",
+                "push esi",
+                "push edi",
+                "and esp, -16",
+                "sub esp, 32",
+                "lea esi, [ebp + 8]",
+                "mov edi, esp",
+                "mov ecx, {n}",
+                "cld",
+                "rep movsd",
+                "mov dword ptr [edi], {x}",
+                "call {f}",
+                "lea esp, [ebp - 8]",
+                "pop edi",
+                "pop esi",
+                "pop ebp",
+                "ret {b}",
+                n = const $n,
+                x = const $extra,
+                b = const $n * 4,
+                f = sym $f,
+            );
+        }
+    };
+}
+
+own!(wglUseFontBitmapsA => font::use_font_bitmaps, 4, 0);
+own!(wglUseFontBitmapsW => font::use_font_bitmaps, 4, 1);
 
 extern "C" fn get_proc(name: *const u8) -> usize {
     if name.is_null() || (name as usize) < 0x10000 {

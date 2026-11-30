@@ -460,35 +460,6 @@ void ogl_pglQueryVersion(uint32_t hab, uint32_t major, uint32_t minor)
         *(int32_t *)P(minor) = 1;
 }
 
-uint32_t ogl_pglUseFont(uint32_t hab, uint32_t hps, uint32_t fattrs, uint32_t lcid, uint32_t first, uint32_t count,
-                        uint32_t base)
-{
-    (void)hab;
-    (void)hps;
-    (void)fattrs;
-    (void)lcid;
-    ogl_log("pglUseFont(%u..%u -> %u): not supported yet", first, first + count, base);
-    return 0;
-}
 
-uint32_t ogl_pglUsePMBitmapFont(uint32_t hab, uint32_t lcid, uint32_t first, uint32_t count, uint32_t base)
-{
-    (void)hab;
-    (void)lcid;
-    ogl_log("pglUsePMBitmapFont(%u..%u -> %u): not supported yet", first, first + count, base);
-    return 0;
-}
 
-uint32_t ogl_pglGrabFrontBitmap(uint32_t hab, uint32_t phps, uint32_t phbm)
-{
-    (void)hab;
-    (void)phps;
-    (void)phbm;
-    return 0;
-}
 
-uint32_t ogl_pglReleaseFrontBitmap(uint32_t hab)
-{
-    (void)hab;
-    return 0;
-}

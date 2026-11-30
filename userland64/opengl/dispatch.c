@@ -16,7 +16,6 @@ static uint64_t e5(const uint32_t *a) { (void)a; uint32_t r = (uint32_t)ogl_pglD
 static uint64_t e6(const uint32_t *a) { (void)a; uint32_t r = (uint32_t)ogl_pglCopyContext((uint32_t)a[0], (uint32_t)a[1], (uint32_t)a[2], (uint32_t)a[3]); return r; } /* pglCopyContext */
 static uint64_t e7(const uint32_t *a) { (void)a; uint32_t r = (uint32_t)ogl_pglIsIndirect((uint32_t)a[0], (uint32_t)a[1]); return r; } /* pglIsIndirect */
 static uint64_t e8(const uint32_t *a) { (void)a; uint32_t r = (uint32_t)ogl_pglSelectColorIndexPalette((uint32_t)a[0], (uint32_t)a[1], (uint32_t)a[2]); return r; } /* pglSelectColorIndexPalette */
-static uint64_t e9(const uint32_t *a) { (void)a; uint32_t r = (uint32_t)ogl_pglUseFont((uint32_t)a[0], (uint32_t)a[1], (uint32_t)a[2], (uint32_t)a[3], (uint32_t)a[4], (uint32_t)a[5], (uint32_t)a[6]); return r; } /* pglUseFont */
 static uint64_t e10(const uint32_t *a) { (void)a; uint32_t r = (uint32_t)ogl_pglGetCurrentContext((uint32_t)a[0]); return r; } /* pglGetCurrentContext */
 static uint64_t e11(const uint32_t *a) { (void)a; uint32_t r = (uint32_t)ogl_pglGetCurrentWindow((uint32_t)a[0]); return r; } /* pglGetCurrentWindow */
 static uint64_t e12(const uint32_t *a) { (void)a; uint32_t r = (uint32_t)ogl_pglWaitGL((uint32_t)a[0]); return r; } /* pglWaitGL */
@@ -24,9 +23,6 @@ static uint64_t e13(const uint32_t *a) { (void)a; ogl_pglWaitPM((uint32_t)a[0]);
 static uint64_t e14(const uint32_t *a) { (void)a; ogl_pglSwapBuffers((uint32_t)a[0], (uint32_t)a[1]); return 0; } /* pglSwapBuffers */
 static uint64_t e15(const uint32_t *a) { (void)a; uint32_t r = (uint32_t)ogl_pglQueryCapability((uint32_t)a[0]); return r; } /* pglQueryCapability */
 static uint64_t e16(const uint32_t *a) { (void)a; ogl_pglQueryVersion((uint32_t)a[0], (uint32_t)a[1], (uint32_t)a[2]); return 0; } /* pglQueryVersion */
-static uint64_t e17(const uint32_t *a) { (void)a; uint32_t r = (uint32_t)ogl_pglUsePMBitmapFont((uint32_t)a[0], (uint32_t)a[1], (uint32_t)a[2], (uint32_t)a[3], (uint32_t)a[4]); return r; } /* pglUsePMBitmapFont */
-static uint64_t e18(const uint32_t *a) { (void)a; uint32_t r = (uint32_t)ogl_pglGrabFrontBitmap((uint32_t)a[0], (uint32_t)a[1], (uint32_t)a[2]); return r; } /* pglGrabFrontBitmap */
-static uint64_t e19(const uint32_t *a) { (void)a; uint32_t r = (uint32_t)ogl_pglReleaseFrontBitmap((uint32_t)a[0]); return r; } /* pglReleaseFrontBitmap */
 static uint64_t e20(const uint32_t *a) { (void)a; glAccum((GLenum)a[0], F(a + 1)); return 0; } /* glAccum */
 static uint64_t e21(const uint32_t *a) { (void)a; glAlphaFunc((GLenum)a[0], F(a + 1)); return 0; } /* glAlphaFunc */
 static uint64_t e22(const uint32_t *a) { (void)a; glBegin((GLenum)a[0]); return 0; } /* glBegin */
@@ -395,8 +391,6 @@ static uint64_t e384(const uint32_t *a) { (void)a; uint32_t r = (uint32_t)ogl_wg
 static uint64_t e385(const uint32_t *a) { (void)a; uint32_t r = (uint32_t)ogl_wglGetLayerPaletteEntries((uint32_t)a[0], (uint32_t)a[1], (uint32_t)a[2], (uint32_t)a[3], (uint32_t)a[4]); return r; } /* wglGetLayerPaletteEntries */
 static uint64_t e386(const uint32_t *a) { (void)a; uint32_t r = (uint32_t)ogl_wglRealizeLayerPalette((uint32_t)a[0], (uint32_t)a[1], (uint32_t)a[2]); return r; } /* wglRealizeLayerPalette */
 static uint64_t e387(const uint32_t *a) { (void)a; uint32_t r = (uint32_t)ogl_wglSwapLayerBuffers((uint32_t)a[0], (uint32_t)a[1]); return r; } /* wglSwapLayerBuffers */
-static uint64_t e388(const uint32_t *a) { (void)a; uint32_t r = (uint32_t)ogl_wglUseFontBitmapsA((uint32_t)a[0], (uint32_t)a[1], (uint32_t)a[2], (uint32_t)a[3]); return r; } /* wglUseFontBitmapsA */
-static uint64_t e389(const uint32_t *a) { (void)a; uint32_t r = (uint32_t)ogl_wglUseFontBitmapsW((uint32_t)a[0], (uint32_t)a[1], (uint32_t)a[2], (uint32_t)a[3]); return r; } /* wglUseFontBitmapsW */
 static uint64_t e390(const uint32_t *a) { (void)a; uint32_t r = (uint32_t)ogl_wglUseFontOutlinesA((uint32_t)a[0], (uint32_t)a[1], (uint32_t)a[2], (uint32_t)a[3], (uint32_t)a[4], (uint32_t)a[5], (uint32_t)a[6], (uint32_t)a[7]); return r; } /* wglUseFontOutlinesA */
 static uint64_t e391(const uint32_t *a) { (void)a; uint32_t r = (uint32_t)ogl_wglUseFontOutlinesW((uint32_t)a[0], (uint32_t)a[1], (uint32_t)a[2], (uint32_t)a[3], (uint32_t)a[4], (uint32_t)a[5], (uint32_t)a[6], (uint32_t)a[7]); return r; } /* wglUseFontOutlinesW */
 static uint64_t e392(const uint32_t *a) { (void)a; uint32_t r = (uint32_t)ogl_wglSwapMultipleBuffers((uint32_t)a[0], (uint32_t)a[1]); return r; } /* wglSwapMultipleBuffers */
@@ -3084,7 +3078,6 @@ uint64_t (*const ogl_entries[3647])(const uint32_t *) = {
     [6] = e6,
     [7] = e7,
     [8] = e8,
-    [9] = e9,
     [10] = e10,
     [11] = e11,
     [12] = e12,
@@ -3092,9 +3085,6 @@ uint64_t (*const ogl_entries[3647])(const uint32_t *) = {
     [14] = e14,
     [15] = e15,
     [16] = e16,
-    [17] = e17,
-    [18] = e18,
-    [19] = e19,
     [20] = e20,
     [21] = e21,
     [22] = e22,
@@ -3463,8 +3453,6 @@ uint64_t (*const ogl_entries[3647])(const uint32_t *) = {
     [385] = e385,
     [386] = e386,
     [387] = e387,
-    [388] = e388,
-    [389] = e389,
     [390] = e390,
     [391] = e391,
     [392] = e392,

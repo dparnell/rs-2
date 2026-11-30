@@ -102,6 +102,35 @@ unsafe extern "C" {
     #[link_name = "OPENGL.16"]
     fn pglQueryVersion(hab: u32, major: *mut i32, minor: *mut i32);
 
+    #[link_name = "OPENGL.9"]
+    fn pglUseFont(hab: u32, hps: u32, fattrs: *const u8, lcid: i32, first: i32, count: i32, base: i32) -> u32;
+    #[link_name = "OPENGL.17"]
+    fn pglUsePMBitmapFont(hab: u32, id: i32, first: i32, count: i32, base: i32) -> u32;
+    #[link_name = "OPENGL.18"]
+    fn pglGrabFrontBitmap(hab: u32, phps: *mut u32, phbm: *mut u32) -> u32;
+    #[link_name = "OPENGL.19"]
+    fn pglReleaseFrontBitmap(hab: u32) -> u32;
+    #[link_name = "OPENGL.26"]
+    fn glCallLists(n: i32, ty: u32, lists: *const u8);
+    #[link_name = "OPENGL.70"]
+    fn glDeleteLists(list: u32, n: i32);
+    #[link_name = "OPENGL.103"]
+    fn glGenLists(n: i32) -> u32;
+    #[link_name = "OPENGL.108"]
+    fn glGetFloatv(name: u32, out: *mut f32);
+    #[link_name = "OPENGL.144"]
+    fn glIsList(list: u32) -> u8;
+    #[link_name = "OPENGL.155"]
+    fn glListBase(base: u32);
+    #[link_name = "OPENGL.208"]
+    fn glRasterPos2f(x: f32, y: f32);
+    #[link_name = "PMGPI.476"]
+    fn GpiQueryPel(hps: u32, p: *const [i32; 2]) -> i32;
+    #[link_name = "PMGPI.573"]
+    fn GpiQueryBitmapParameters(h: u32, p: *mut u16) -> u32;
+    #[link_name = "PMGPI.371"]
+    fn GpiDeleteBitmap(h: u32) -> u32;
+
     #[link_name = "OPENGL.22"]
     fn glBegin(mode: u32);
     #[link_name = "OPENGL.25"]
@@ -177,6 +206,7 @@ const GL_RGBA: u32 = 0x1908;
 const GL_UNSIGNED_BYTE: u32 = 0x1401;
 const GL_COMPILE: u32 = 0x1300;
 const GL_VERSION: u32 = 0x1F02;
+const GL_CURRENT_RASTER_POSITION: u32 = 0x0B07;
 const GL_RENDERER: u32 = 0x1F01;
 const GLU_BEGIN: u32 = 100100;
 const GLU_VERTEX: u32 = 100101;
@@ -383,8 +413,52 @@ fn tests(hab: u32) {
         check("another thread draws with the current context", p != 0 && near(p & 0xffffff, 0x00ff00));
         check("and the context comes back to thread 1", near(pixel(SIZE / 2, SIZE / 2), 0x00ff00));
 
+        // pglUseFont: a PM font's glyphs as display lists.
+        let mut fat = [0u8; 56];
+        fat[0] = 56;
+        fat[8..12].copy_from_slice(b"Helv");
+        let base = glGenLists(96);
+        check("pglUseFont", base != 0 && pglUseFont(hab, 0, fat.as_ptr(), 5, 32, 96, base as i32) != 0);
+        check("pglUseFont: a list for each glyph", glIsList(base) != 0 && glIsList(base + 95) != 0);
+        glClearColor(0.0, 0.0, 0.0, 1.0);
+        glClear(GL_COLOR_BUFFER_BIT);
+        glColor3f(1.0, 1.0, 1.0);
+        let (mut p0, mut p1) = ([0f32; 4], [0f32; 4]);
+        glRasterPos2f(-0.95, -0.3);
+        glGetFloatv(GL_CURRENT_RASTER_POSITION, p0.as_mut_ptr());
+        glListBase(base - 32);
+        glCallLists(3, GL_UNSIGNED_BYTE, b"WMg".as_ptr());
+        glGetFloatv(GL_CURRENT_RASTER_POSITION, p1.as_mut_ptr());
+        glFinish();
+        let mut img = [0u8; (SIZE * SIZE * 4) as usize];
+        glReadPixels(0, 0, SIZE, SIZE, GL_RGBA, GL_UNSIGNED_BYTE, img.as_mut_ptr());
+        let lit = img.chunks(4).filter(|p| p[0] > 128).count();
+        check("pglUseFont: the text is drawn and the raster position moves on", p1[0] - p0[0] > 15.0 && lit > 20 && lit < 2000);
+        let base2 = glGenLists(1);
+        check("pglUsePMBitmapFont: the same font by its id", pglUsePMBitmapFont(hab, 5, 65, 1, base2 as i32) != 0 && glIsList(base2) != 0);
+        glDeleteLists(base2, 1);
+
+        // pglGrabFrontBitmap: what the window shows, as a bitmap.
+        glClearColor(1.0, 0.0, 0.0, 1.0);
+        glClear(GL_COLOR_BUFFER_BIT);
         pglSwapBuffers(hab, client);
         check("pglSwapBuffers", glGetError() == 0);
+        let (mut hps, mut hbm) = (0u32, 0u32);
+        let grabbed = pglGrabFrontBitmap(hab, &mut hps, &mut hbm) != 0;
+        // BITMAPINFOHEADER: cbFix (12), then cx and cy as words.
+        let mut bp = [0u16; 6];
+        bp[0] = 12;
+        let ok = grabbed && hps != 0 && hbm != 0 && GpiQueryBitmapParameters(hbm, bp.as_mut_ptr()) != 0;
+        check("pglGrabFrontBitmap: the window's size", ok && bp[2] == SIZE as u16 && bp[3] == SIZE as u16);
+        let pel = if ok { GpiQueryPel(hps, &[10, 10]) } else { -1 };
+        if !near(pel as u32, 0xff0000) {
+            println!("pglGrabFrontBitmap: pel {pel:#x}");
+        }
+        check("pglGrabFrontBitmap: what it shows", near(pel as u32, 0xff0000));
+        check("pglReleaseFrontBitmap", pglReleaseFrontBitmap(hab) != 0);
+        if hbm != 0 {
+            GpiDeleteBitmap(hbm);
+        }
 
         // A single-buffered window: drawing is shown at glFlush.
         let (frame1, client1) = window(hab, b"PGL single\0", 200);

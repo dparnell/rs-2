@@ -565,17 +565,7 @@ uint32_t ogl_wglRealizeLayerPalette(uint32_t hdc, uint32_t layer, uint32_t reali
     return 0;
 }
 
-uint32_t ogl_wglUseFontBitmapsA(uint32_t hdc, uint32_t first, uint32_t count, uint32_t base)
-{
-    (void)hdc;
-    ogl_log("wglUseFontBitmaps(%u..%u -> %u): not supported yet", first, first + count, base);
-    return 0;
-}
 
-uint32_t ogl_wglUseFontBitmapsW(uint32_t hdc, uint32_t first, uint32_t count, uint32_t base)
-{
-    return ogl_wglUseFontBitmapsA(hdc, first, count, base);
-}
 
 uint32_t ogl_wglUseFontOutlinesA(uint32_t hdc, uint32_t first, uint32_t count, uint32_t base, uint32_t dev,
                                  uint32_t extr, uint32_t format, uint32_t gmf)

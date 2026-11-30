@@ -297,6 +297,10 @@ assert WGL_FIRST + len(WGL) <= 420
 # GLU's functions IBM's OPENGL.DLL has not (GLU 1.2 and 1.3: the
 # tessellator's polygons, gluCheckExtension, ...): from here.
 GLU_EXTRA_FIRST = 430
+# PGL calls OPENGL.DLL does itself (Rust, with GPI: font.rs).
+PGL_OWN = {"pglUseFont", "pglUsePMBitmapFont", "pglGrabFrontBitmap", "pglReleaseFrontBitmap"}
+# WGL calls W32GL does itself (Rust, not stubs into OGL64).
+W32_OWN = {"wglUseFontBitmapsA", "wglUseFontBitmapsW"}
 # GL's other commands (later versions, extensions): from here.
 EXT_FIRST = 1000
 
@@ -314,6 +318,9 @@ def main():
     table = []
     words = {}
     for o, name in ords:
+        if name in PGL_OWN:
+            words[name] = (o, PGL[name][1])
+            continue
         if name in PGL:
             r, n = PGL[name]
             params = [("uint32_t", f"a{i}", None) for i in range(n)]
@@ -334,6 +341,10 @@ def main():
     w32 = [(o, name) for o, name in ords if not name.startswith("pgl")]
     for i, (name, r, n) in enumerate(WGL):
         o = WGL_FIRST + i
+        if name in W32_OWN:
+            words[name] = (o, n)
+            w32.append((o, name))
+            continue
         params = [("uint32_t", f"a{i}", None) for i in range(n)]
         w, at = wrapper(o, name, "uint32_t", params, "ogl_" + name)
         c.append(w)
@@ -393,7 +404,8 @@ def main():
                 "//! (name = ordinal), each a stub into OGL64.DLL (lib.rs).\n\n"
                 "stubs! {\n")
         for o, name in ords:
-            f.write(f"    {name} = {o},\n")
+            if name not in PGL_OWN:
+                f.write(f"    {name} = {o},\n")
         f.write("}\n")
 
     with open(os.path.join(ROOT, "userland/w32gl/exports.def"), "w") as f:
@@ -407,7 +419,8 @@ def main():
                 "//! OGL64.DLL (lib.rs).\n\n"
                 "stubs! {\n")
         for o, name in w32:
-            f.write(f"    {name} = {o} / {words[name][1] * 4},\n")
+            if name not in W32_OWN:
+                f.write(f"    {name} = {o} / {words[name][1] * 4},\n")
         for name, o, n in INTERNAL:
             f.write(f"    {name} = {o} / {n * 4},\n")
         f.write("}\n")

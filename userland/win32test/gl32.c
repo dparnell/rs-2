@@ -219,6 +219,35 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
     glBindTexture(GL_TEXTURE_2D, tex);
     check("glGenTextures/glIsTexture", tex && glIsTexture(tex));
 
+    /* wglUseFontBitmaps: a display list per glyph of the DC's font. */
+    HFONT font = CreateFontA(-20, 0, 0, 0, FW_BOLD, 0, 0, 0, ANSI_CHARSET, 0, 0, 0, 0, "Helvetica");
+    HGDIOBJ oldfont = SelectObject(dc, font);
+    GLuint fbase = glGenLists(96);
+    check("wglUseFontBitmapsA", fbase && wglUseFontBitmapsA(dc, 32, 96, fbase));
+    check("wglUseFontBitmaps: a list for each glyph", glIsList(fbase) && glIsList(fbase + 95));
+    glClearColor(0, 0, 0, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glColor3f(1, 1, 1);
+    glRasterPos2f(-0.9f, 0);
+    GLfloat rp0[4], rp1[4];
+    glGetFloatv(GL_CURRENT_RASTER_POSITION, rp0);
+    glListBase(fbase - 32);
+    glCallLists(5, GL_UNSIGNED_BYTE, "WMHgy");
+    glGetFloatv(GL_CURRENT_RASTER_POSITION, rp1);
+    checkv("glCallLists: the raster position moves on", rp1[0] - rp0[0] > 30, (long)(rp1[0] - rp0[0]));
+    {
+        static unsigned char img[256 * 40 * 4];
+        glReadPixels(0, 108, 256, 40, GL_RGBA, GL_UNSIGNED_BYTE, img);
+        int lit = 0;
+        for (int i = 0; i < 256 * 40; i++)
+            lit += img[4 * i] > 128;
+        checkv("the glyphs are drawn", lit > 60 && lit < 256 * 40 / 2, lit);
+    }
+    GLuint wbase = glGenLists(1);
+    check("wglUseFontBitmapsW", wglUseFontBitmapsW(dc, 0x41, 1, wbase) && glIsList(wbase));
+    glDeleteLists(wbase, 1);
+    SelectObject(dc, oldfont);
+
     /* Extensions through wglGetProcAddress. */
     PFNWGLGETEXTENSIONSSTRINGARBPROC getext = (void *)wglGetProcAddress("wglGetExtensionsStringARB");
     const char *wext = getext ? getext(dc) : NULL;
@@ -441,6 +470,11 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
             glColor3f(0, 1, 0), glVertex2f(-0.7f, -0.6f);
             glColor3f(0, 0, 1), glVertex2f(0.7f, -0.6f);
             glEnd();
+            glLoadIdentity();
+            glColor3f(1, 1, 0.6f);
+            glRasterPos2f(-0.9f, -0.9f);
+            glListBase(fbase - 32);
+            glCallLists(14, GL_UNSIGNED_BYTE, "OpenGL on rs2!");
             SwapBuffers(dc);
             angle += 2;
             Sleep(20);

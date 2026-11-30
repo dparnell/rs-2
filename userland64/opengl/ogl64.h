@@ -53,7 +53,6 @@ uint32_t ogl_pglDestroyContext(uint32_t hab, uint32_t hgc);
 uint32_t ogl_pglCopyContext(uint32_t hab, uint32_t src, uint32_t dst, uint32_t mask);
 uint32_t ogl_pglIsIndirect(uint32_t hab, uint32_t hgc);
 uint32_t ogl_pglSelectColorIndexPalette(uint32_t hab, uint32_t hpal, uint32_t hgc);
-uint32_t ogl_pglUseFont(uint32_t hab, uint32_t hps, uint32_t fattrs, uint32_t lcid, uint32_t first, uint32_t count, uint32_t base);
 uint32_t ogl_pglGetCurrentContext(uint32_t hab);
 uint32_t ogl_pglGetCurrentWindow(uint32_t hab);
 uint32_t ogl_pglWaitGL(uint32_t hab);
@@ -61,9 +60,6 @@ void ogl_pglWaitPM(uint32_t hab);
 void ogl_pglSwapBuffers(uint32_t hab, uint32_t hwnd);
 uint32_t ogl_pglQueryCapability(uint32_t hab);
 void ogl_pglQueryVersion(uint32_t hab, uint32_t major, uint32_t minor);
-uint32_t ogl_pglUsePMBitmapFont(uint32_t hab, uint32_t lcid, uint32_t first, uint32_t count, uint32_t base);
-uint32_t ogl_pglGrabFrontBitmap(uint32_t hab, uint32_t phps, uint32_t phbm);
-uint32_t ogl_pglReleaseFrontBitmap(uint32_t hab);
 /* PGL's visuals, shared with WGL's pixel formats (pgl.c). */
 /* VISUALCONFIG as 32-bit programs see it (all fields 4 bytes). */
 struct visualconfig {
@@ -104,8 +100,6 @@ uint32_t ogl_wglSetLayerPaletteEntries(uint32_t a0, uint32_t a1, uint32_t a2, ui
 uint32_t ogl_wglGetLayerPaletteEntries(uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4);
 uint32_t ogl_wglRealizeLayerPalette(uint32_t a0, uint32_t a1, uint32_t a2);
 uint32_t ogl_wglSwapLayerBuffers(uint32_t a0, uint32_t a1);
-uint32_t ogl_wglUseFontBitmapsA(uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3);
-uint32_t ogl_wglUseFontBitmapsW(uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3);
 uint32_t ogl_wglUseFontOutlinesA(uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4, uint32_t a5, uint32_t a6, uint32_t a7);
 uint32_t ogl_wglUseFontOutlinesW(uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4, uint32_t a5, uint32_t a6, uint32_t a7);
 uint32_t ogl_wglSwapMultipleBuffers(uint32_t a0, uint32_t a1);
