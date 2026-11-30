@@ -763,6 +763,7 @@ const USER_PROGRAMS: &[(&str, &str)] =
         ("stress", "RS2\\STRESS.EXE"),
         ("nettest", "RS2\\NETTEST.EXE"),
         ("gpitest", "RS2\\GPITEST.EXE"),
+        ("pgltest", "RS2\\PGLTEST.EXE"),
         ("ctltest", "RS2\\CTLTEST.EXE"),
         ("nbtest", "RS2\\NBTEST.EXE"),
         ("shelltest", "RS2\\SHELLTST.EXE"),

@@ -223,16 +223,20 @@ uint32_t ogl_pglChooseConfig(uint32_t hab, uint32_t attribs)
                 level ? "overlay " : "", aux > 0 ? "aux buffers" : "");
         return 0;
     }
-    /* The first that has what was asked for, preferring no alpha
-     * channel when none was. */
+    /* Of those that have what was asked for, the one with least of what
+     * was not asked for (alpha, depth, stencil). */
     struct visualconfig *best = 0;
+    int best_extra = 0;
     for (int i = 0; i < nvisuals; i++) {
         struct visualconfig *v = &visuals[i];
         if ((int)v->doubleBuffer != dbl || v->redSize < r || v->greenSize < g || v->blueSize < b || v->alphaSize < a ||
             v->depthSize < depth || v->stencilSize < stencil || v->bufferSize < size)
             continue;
-        if (!best || (a == 0 && best->alphaSize > 0 && v->alphaSize == 0))
+        int extra = (a ? 0 : v->alphaSize) + (depth ? 0 : v->depthSize) + (stencil ? 0 : v->stencilSize);
+        if (!best || extra < best_extra) {
             best = v;
+            best_extra = extra;
+        }
     }
     TRACE("pglChooseConfig: rgba %d double %d depth %d stencil %d alpha %d: visual %u", rgba, dbl, depth, stencil, a,
           best ? best->vid : 0);

@@ -1,0 +1,443 @@
+//! PGLTEST.EXE: OS/2's OpenGL (OPENGL.DLL, docs/GPU.md "PGL") from a
+//! 32-bit PM program, importing by IBM's ordinals as OS/2 programs do:
+//! PGL's visuals, contexts and windows; GL drawing read back; display
+//! lists; GLU's projection, quadrics and tessellator (whose callbacks
+//! call GL again); the current context used from another thread;
+//! single- and double-buffered windows. Each check prints PASS or FAIL.
+//! `PGLTEST /SELFTEST` exits with the number of failures; otherwise the
+//! window stays until it is closed.
+
+#![no_std]
+#![no_main]
+#![allow(non_snake_case)]
+
+use core::ptr::null_mut;
+use core::sync::atomic::{AtomicU32, Ordering};
+
+use os2::*;
+
+os2::entry!(main);
+
+#[repr(C)]
+#[derive(Default)]
+struct QMsg {
+    hwnd: u32,
+    msg: u32,
+    mp1: u32,
+    mp2: u32,
+    time: u32,
+    x: i32,
+    y: i32,
+    reserved: u32,
+}
+
+/// PGL's VISUALCONFIG.
+#[repr(C)]
+struct VisualConfig {
+    vid: u32,
+    rgba: u32,
+    red: i32,
+    green: i32,
+    blue: i32,
+    alpha: i32,
+    masks: [u32; 3],
+    accum: [i32; 4],
+    double_buffer: u32,
+    stereo: u32,
+    buffer_size: i32,
+    depth: i32,
+    stencil: i32,
+    aux: i32,
+    level: i32,
+    reserved: u32,
+    next: *const VisualConfig,
+}
+
+type WndProc = extern "C" fn(u32, u32, u32, u32) -> u32;
+
+unsafe extern "C" {
+    #[link_name = "PMWIN.763"]
+    fn WinInitialize(fl: u32) -> u32;
+    #[link_name = "PMWIN.716"]
+    fn WinCreateMsgQueue(hab: u32, n: i32) -> u32;
+    #[link_name = "PMWIN.726"]
+    fn WinDestroyMsgQueue(hmq: u32) -> u32;
+    #[link_name = "PMWIN.888"]
+    fn WinTerminate(hab: u32) -> u32;
+    #[link_name = "PMWIN.926"]
+    fn WinRegisterClass(hab: u32, name: *const u8, proc_: WndProc, style: u32, words: u32) -> u32;
+    #[link_name = "PMWIN.908"]
+    fn WinCreateStdWindow(parent: u32, style: u32, fcf: *mut u32, class: *const u8, title: *const u8, cstyle: u32, hmod: u32, id: u32, client: *mut u32) -> u32;
+    #[link_name = "PMWIN.875"]
+    fn WinSetWindowPos(h: u32, behind: u32, x: i32, y: i32, cx: i32, cy: i32, fl: u32) -> u32;
+    #[link_name = "PMWIN.915"]
+    fn WinGetMsg(hab: u32, q: *mut QMsg, h: u32, a: u32, b: u32) -> u32;
+    #[link_name = "PMWIN.912"]
+    fn WinDispatchMsg(hab: u32, q: *const QMsg) -> u32;
+    #[link_name = "PMWIN.911"]
+    fn WinDefWindowProc(h: u32, m: u32, a: u32, b: u32) -> u32;
+    #[link_name = "PMWIN.728"]
+    fn WinDestroyWindow(h: u32) -> u32;
+
+    #[link_name = "OPENGL.1"]
+    fn pglCreateContext(hab: u32, vc: *const VisualConfig, share: u32, direct: u32) -> u32;
+    #[link_name = "OPENGL.2"]
+    fn pglMakeCurrent(hab: u32, hgc: u32, hwnd: u32) -> u32;
+    #[link_name = "OPENGL.3"]
+    fn pglChooseConfig(hab: u32, attribs: *const i32) -> *const VisualConfig;
+    #[link_name = "OPENGL.4"]
+    fn pglQueryConfigs(hab: u32) -> *const *const VisualConfig;
+    #[link_name = "OPENGL.5"]
+    fn pglDestroyContext(hab: u32, hgc: u32) -> u32;
+    #[link_name = "OPENGL.7"]
+    fn pglIsIndirect(hab: u32, hgc: u32) -> i32;
+    #[link_name = "OPENGL.10"]
+    fn pglGetCurrentContext(hab: u32) -> u32;
+    #[link_name = "OPENGL.11"]
+    fn pglGetCurrentWindow(hab: u32) -> u32;
+    #[link_name = "OPENGL.14"]
+    fn pglSwapBuffers(hab: u32, hwnd: u32);
+    #[link_name = "OPENGL.15"]
+    fn pglQueryCapability(hab: u32) -> i32;
+    #[link_name = "OPENGL.16"]
+    fn pglQueryVersion(hab: u32, major: *mut i32, minor: *mut i32);
+
+    #[link_name = "OPENGL.22"]
+    fn glBegin(mode: u32);
+    #[link_name = "OPENGL.25"]
+    fn glCallList(list: u32);
+    #[link_name = "OPENGL.27"]
+    fn glClear(mask: u32);
+    #[link_name = "OPENGL.29"]
+    fn glClearColor(r: f32, g: f32, b: f32, a: f32);
+    #[link_name = "OPENGL.38"]
+    fn glColor3f(r: f32, g: f32, b: f32);
+    #[link_name = "OPENGL.80"]
+    fn glEnd();
+    #[link_name = "OPENGL.81"]
+    fn glEndList();
+    #[link_name = "OPENGL.95"]
+    fn glFinish();
+    #[link_name = "OPENGL.96"]
+    fn glFlush();
+    #[link_name = "OPENGL.107"]
+    fn glGetError() -> u32;
+    #[link_name = "OPENGL.121"]
+    fn glGetString(name: u32) -> *const u8;
+    #[link_name = "OPENGL.156"]
+    fn glLoadIdentity();
+    #[link_name = "OPENGL.173"]
+    fn glMatrixMode(mode: u32);
+    #[link_name = "OPENGL.176"]
+    fn glNewList(list: u32, mode: u32);
+    #[link_name = "OPENGL.187"]
+    fn glOrtho(l: f64, r: f64, b: f64, t: f64, n: f64, f: f64);
+    #[link_name = "OPENGL.231"]
+    fn glReadPixels(x: i32, y: i32, w: i32, h: i32, format: u32, ty: u32, pixels: *mut u8);
+    #[link_name = "OPENGL.303"]
+    fn glVertex2f(x: f32, y: f32);
+    #[link_name = "OPENGL.310"]
+    fn glVertex3dv(v: *const f64);
+    #[link_name = "OPENGL.325"]
+    fn glViewport(x: i32, y: i32, w: i32, h: i32);
+
+    #[link_name = "OPENGL.326"]
+    fn gluErrorString(e: u32) -> *const u8;
+    #[link_name = "OPENGL.331"]
+    fn gluProject(x: f64, y: f64, z: f64, model: *const f64, proj: *const f64, view: *const i32, wx: *mut f64, wy: *mut f64, wz: *mut f64) -> i32;
+    #[link_name = "OPENGL.336"]
+    fn gluNewQuadric() -> u32;
+    #[link_name = "OPENGL.337"]
+    fn gluDeleteQuadric(q: u32);
+    #[link_name = "OPENGL.343"]
+    fn gluDisk(q: u32, inner: f64, outer: f64, slices: i32, loops: i32);
+    #[link_name = "OPENGL.347"]
+    fn gluNewTess() -> u32;
+    #[link_name = "OPENGL.348"]
+    fn gluTessCallback(t: u32, which: u32, f: usize);
+    #[link_name = "OPENGL.349"]
+    fn gluDeleteTess(t: u32);
+    #[link_name = "OPENGL.350"]
+    fn gluBeginPolygon(t: u32);
+    #[link_name = "OPENGL.351"]
+    fn gluEndPolygon(t: u32);
+    #[link_name = "OPENGL.353"]
+    fn gluTessVertex(t: u32, v: *const f64, data: *const f64);
+}
+
+const PGL_RGBA: i32 = 4;
+const PGL_DOUBLEBUFFER: i32 = 5;
+const PGL_DEPTH_SIZE: i32 = 12;
+const GL_COLOR_BUFFER_BIT: u32 = 0x4000;
+const GL_TRIANGLES: u32 = 4;
+const GL_QUADS: u32 = 7;
+const GL_PROJECTION: u32 = 0x1701;
+const GL_MODELVIEW: u32 = 0x1700;
+const GL_RGBA: u32 = 0x1908;
+const GL_UNSIGNED_BYTE: u32 = 0x1401;
+const GL_COMPILE: u32 = 0x1300;
+const GL_VERSION: u32 = 0x1F02;
+const GL_RENDERER: u32 = 0x1F01;
+const GLU_BEGIN: u32 = 100100;
+const GLU_VERTEX: u32 = 100101;
+const GLU_END: u32 = 100102;
+const GLU_INVALID_ENUM: u32 = 100900;
+
+/// The windows' client size.
+const SIZE: i32 = 64;
+
+static FAILS: AtomicU32 = AtomicU32::new(0);
+
+fn check(name: &str, ok: bool) {
+    if ok {
+        println!("PASS {name}");
+    } else {
+        FAILS.fetch_add(1, Ordering::Relaxed);
+        println!("FAIL {name}");
+    }
+}
+
+extern "C" fn client_proc(h: u32, m: u32, a: u32, b: u32) -> u32 {
+    unsafe { WinDefWindowProc(h, m, a, b) }
+}
+
+/// A shown window of SIZE x SIZE pels: (frame, client).
+fn window(hab: u32, title: &[u8], x: i32) -> (u32, u32) {
+    let _ = hab;
+    unsafe {
+        let mut fcf = 1 | 2; // FCF_TITLEBAR | FCF_SYSMENU
+        let mut client = 0;
+        let frame = WinCreateStdWindow(1, 0, &mut fcf, c"PglTest".as_ptr().cast(), title.as_ptr(), 0, 0, 1, &mut client);
+        // SWP_SIZE | SWP_MOVE | SWP_SHOW; the frame a little larger.
+        WinSetWindowPos(frame, 0, x, 300, SIZE + 8, SIZE + 30, 0x1 | 0x2 | 0x8);
+        WinSetWindowPos(client, 0, 4, 4, SIZE, SIZE, 0x1 | 0x2);
+        (frame, client)
+    }
+}
+
+/// The pixel at (x, y) as 0xRRGGBB.
+fn pixel(x: i32, y: i32) -> u32 {
+    let mut p = [0u8; 4];
+    unsafe { glReadPixels(x, y, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, p.as_mut_ptr()) };
+    (p[0] as u32) << 16 | (p[1] as u32) << 8 | p[2] as u32
+}
+
+fn near(c: u32, want: u32) -> bool {
+    (0..3).all(|i| ((c >> (i * 8)) & 0xff).abs_diff((want >> (i * 8)) & 0xff) <= 8)
+}
+
+unsafe fn cstr(p: *const u8) -> &'static str {
+    if p.is_null() {
+        return "";
+    }
+    let mut n = 0;
+    while unsafe { *p.add(n) } != 0 {
+        n += 1;
+    }
+    core::str::from_utf8(unsafe { core::slice::from_raw_parts(p, n) }).unwrap_or("")
+}
+
+/// A unit square's view: x and y from -1 to 1.
+fn square_view() {
+    unsafe {
+        glViewport(0, 0, SIZE, SIZE);
+        glMatrixMode(GL_PROJECTION);
+        glLoadIdentity();
+        glOrtho(-1.0, 1.0, -1.0, 1.0, -1.0, 1.0);
+        glMatrixMode(GL_MODELVIEW);
+        glLoadIdentity();
+    }
+}
+
+static VERTICES: AtomicU32 = AtomicU32::new(0);
+
+/// GLU_VERTEX: count, then glVertex3dv (OPENGL.DLL again, from inside
+/// gluEndPolygon).
+extern "C" fn tess_vertex(v: *const f64) {
+    VERTICES.fetch_add(1, Ordering::Relaxed);
+    unsafe { glVertex3dv(v) };
+}
+
+static THREAD_PIXEL: AtomicU32 = AtomicU32::new(0);
+
+/// Another thread draws with the context made current on thread 1.
+extern "C" fn other_thread(_: u32) {
+    unsafe {
+        glClearColor(0.0, 1.0, 0.0, 1.0);
+        glClear(GL_COLOR_BUFFER_BIT);
+        glFinish();
+    }
+    THREAD_PIXEL.store(pixel(SIZE / 2, SIZE / 2) | 0x100_0000, Ordering::Release);
+}
+
+fn tests(hab: u32) {
+    unsafe {
+        check("pglQueryCapability says OpenGL is there", pglQueryCapability(hab) != 0);
+        let (mut major, mut minor) = (0, 0);
+        pglQueryVersion(hab, &mut major, &mut minor);
+        check("pglQueryVersion is 1.0 or later", major >= 1);
+
+        let list = pglQueryConfigs(hab);
+        let mut n = 0;
+        let mut all_rgba = true;
+        while !list.is_null() && !(*list.add(n)).is_null() {
+            all_rgba &= (**list.add(n)).rgba != 0;
+            n += 1;
+        }
+        check("pglQueryConfigs lists RGBA visuals", n > 0 && all_rgba);
+
+        let index = [0i32];
+        check("pglChooseConfig: no color index visual", pglChooseConfig(hab, index.as_ptr()).is_null());
+        let want = [PGL_RGBA, PGL_DOUBLEBUFFER, PGL_DEPTH_SIZE, 16, 0];
+        let vc = pglChooseConfig(hab, want.as_ptr());
+        check("pglChooseConfig: double-buffered RGBA with depth", !vc.is_null() && (*vc).double_buffer != 0 && (*vc).depth >= 16);
+        let single = [PGL_RGBA, 0];
+        let vc1 = pglChooseConfig(hab, single.as_ptr());
+        check("pglChooseConfig: single-buffered RGBA without depth", !vc1.is_null() && (*vc1).double_buffer == 0 && (*vc1).depth == 0);
+        if vc.is_null() || vc1.is_null() {
+            return;
+        }
+
+        let (frame, client) = window(hab, b"PGL double\0", 100);
+        let hgc = pglCreateContext(hab, vc, 0, 1);
+        check("pglCreateContext", hgc != 0);
+        check("pglMakeCurrent", pglMakeCurrent(hab, hgc, client) != 0);
+        check("pglGetCurrentContext, pglGetCurrentWindow", pglGetCurrentContext(hab) == hgc && pglGetCurrentWindow(hab) == client);
+        check("pglIsIndirect: direct", pglIsIndirect(hab, hgc) == 0);
+        let version = cstr(glGetString(GL_VERSION));
+        println!("GL_VERSION {version}, GL_RENDERER {}", cstr(glGetString(GL_RENDERER)));
+        check("glGetString(GL_VERSION)", version.as_bytes().first().is_some_and(|c| c.is_ascii_digit()));
+
+        square_view();
+        glClearColor(0.0, 0.0, 1.0, 1.0);
+        glClear(GL_COLOR_BUFFER_BIT);
+        glColor3f(1.0, 0.0, 0.0);
+        glBegin(GL_TRIANGLES);
+        glVertex2f(-0.8, -0.8);
+        glVertex2f(0.8, -0.8);
+        glVertex2f(0.0, 0.8);
+        glEnd();
+        glFinish();
+        check("glBegin/glEnd: a red triangle", near(pixel(SIZE / 2, SIZE / 2), 0xff0000));
+        check("glClear: the background is blue", near(pixel(1, SIZE - 2), 0x0000ff));
+        check("glGetError: no error", glGetError() == 0);
+
+        glNewList(1, GL_COMPILE);
+        glColor3f(0.0, 1.0, 0.0);
+        glBegin(GL_QUADS);
+        glVertex2f(-0.5, -0.5);
+        glVertex2f(0.5, -0.5);
+        glVertex2f(0.5, 0.5);
+        glVertex2f(-0.5, 0.5);
+        glEnd();
+        glEndList();
+        glClear(GL_COLOR_BUFFER_BIT);
+        glCallList(1);
+        glFinish();
+        check("glNewList/glCallList: a green square", near(pixel(SIZE / 2, SIZE / 2), 0x00ff00) && near(pixel(2, 2), 0x0000ff));
+
+        // GLU: projection, a quadric, the tessellator.
+        let ident = [1.0f64, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
+        let view = [0i32, 0, SIZE, SIZE];
+        let (mut wx, mut wy, mut wz) = (0.0f64, 0.0f64, 0.0f64);
+        let ok = gluProject(0.5, -0.5, 0.0, ident.as_ptr(), ident.as_ptr(), view.as_ptr(), &mut wx, &mut wy, &mut wz);
+        check("gluProject", ok != 0 && wx == 48.0 && wy == 16.0 && wz == 0.5);
+        check("gluErrorString", !cstr(gluErrorString(GLU_INVALID_ENUM)).is_empty());
+
+        let q = gluNewQuadric();
+        glClear(GL_COLOR_BUFFER_BIT);
+        glColor3f(1.0, 1.0, 1.0);
+        gluDisk(q, 0.0, 0.6, 24, 1);
+        glFinish();
+        check("gluNewQuadric/gluDisk: a white disc", q != 0 && near(pixel(SIZE / 2, SIZE / 2), 0xffffff) && near(pixel(2, 2), 0x0000ff));
+        gluDeleteQuadric(q);
+
+        // A concave polygon (an arrow pointing up): GLU calls back into
+        // this program, which calls GL.
+        let t = gluNewTess();
+        gluTessCallback(t, GLU_BEGIN, glBegin as *const () as usize);
+        gluTessCallback(t, GLU_VERTEX, tess_vertex as *const () as usize);
+        gluTessCallback(t, GLU_END, glEnd as *const () as usize);
+        let pts: [[f64; 3]; 7] =
+            [[-0.2, -0.9, 0.0], [0.2, -0.9, 0.0], [0.2, 0.1, 0.0], [0.7, 0.1, 0.0], [0.0, 0.9, 0.0], [-0.7, 0.1, 0.0], [-0.2, 0.1, 0.0]];
+        glClear(GL_COLOR_BUFFER_BIT);
+        glColor3f(1.0, 1.0, 0.0);
+        gluBeginPolygon(t);
+        for p in &pts {
+            gluTessVertex(t, p.as_ptr(), p.as_ptr());
+        }
+        gluEndPolygon(t);
+        glFinish();
+        gluDeleteTess(t);
+        let s = SIZE / 2;
+        // The shaft, the head, and beside the shaft (outside).
+        let inside = near(pixel(s, s / 4), 0xffff00) && near(pixel(s, s + s / 2), 0xffff00);
+        check("gluTessCallback: GLU calls the program, which calls GL", VERTICES.load(Ordering::Relaxed) >= 9 && inside);
+        check("gluTessellator: a concave polygon", near(pixel(s / 4, s / 4), 0x0000ff));
+
+        // Another thread uses the current context (PGL's is the process's).
+        let mut tid = 0;
+        DosCreateThread(&mut tid, other_thread, 0, 0, 0x10000);
+        DosWaitThread(&mut tid, 0);
+        let p = THREAD_PIXEL.load(Ordering::Acquire);
+        check("another thread draws with the current context", p != 0 && near(p & 0xffffff, 0x00ff00));
+        check("and the context comes back to thread 1", near(pixel(SIZE / 2, SIZE / 2), 0x00ff00));
+
+        pglSwapBuffers(hab, client);
+        check("pglSwapBuffers", glGetError() == 0);
+
+        // A single-buffered window: drawing is shown at glFlush.
+        let (frame1, client1) = window(hab, b"PGL single\0", 200);
+        let hgc1 = pglCreateContext(hab, vc1, 0, 1);
+        check("pglMakeCurrent: another window, single-buffered", hgc1 != 0 && pglMakeCurrent(hab, hgc1, client1) != 0);
+        square_view();
+        glClearColor(1.0, 0.0, 1.0, 1.0);
+        glClear(GL_COLOR_BUFFER_BIT);
+        glFlush();
+        check("single-buffered: what was drawn stays after glFlush", near(pixel(SIZE / 2, SIZE / 2), 0xff00ff));
+        glColor3f(0.0, 1.0, 1.0);
+        glBegin(GL_TRIANGLES);
+        glVertex2f(-0.8, -0.8);
+        glVertex2f(0.8, -0.8);
+        glVertex2f(0.0, 0.8);
+        glEnd();
+        glFlush();
+        check("single-buffered: drawing adds to it", near(pixel(SIZE / 2, SIZE / 2), 0x00ffff) && near(pixel(1, SIZE - 2), 0xff00ff));
+
+        check("pglMakeCurrent back to the first window", pglMakeCurrent(hab, hgc, client) != 0 && pglGetCurrentWindow(hab) == client);
+        check("pglDestroyContext", pglDestroyContext(hab, hgc1) != 0);
+        check("pglMakeCurrent(0) releases the context", pglMakeCurrent(hab, 0, 0) != 0 && pglGetCurrentContext(hab) == 0);
+        check("pglDestroyContext", pglDestroyContext(hab, hgc) != 0);
+        WinDestroyWindow(frame1);
+        let _ = frame;
+        FRAME.store(frame, Ordering::Relaxed);
+    }
+}
+
+static FRAME: AtomicU32 = AtomicU32::new(0);
+
+fn main(s: &Startup) -> u32 {
+    let selftest = s.args().split(|&b| b == b' ').any(|w| w.eq_ignore_ascii_case(b"/SELFTEST"));
+    let hab = unsafe { WinInitialize(0) };
+    let hmq = unsafe { WinCreateMsgQueue(hab, 0) };
+    unsafe { WinRegisterClass(hab, c"PglTest".as_ptr().cast(), client_proc, 0, 0) };
+    tests(hab);
+    let f = FAILS.load(Ordering::Relaxed);
+    println!("pgltest done: {f} failure(s)");
+    unsafe {
+        if !selftest {
+            let mut q = QMsg::default();
+            while WinGetMsg(hab, &mut q, 0, 0, 0) != 0 {
+                WinDispatchMsg(hab, &q);
+            }
+        }
+        let frame = FRAME.load(Ordering::Relaxed);
+        if frame != 0 {
+            WinDestroyWindow(frame);
+        }
+        WinDestroyMsgQueue(hmq);
+        WinTerminate(hab);
+    }
+    let _ = null_mut::<u8>();
+    f
+}

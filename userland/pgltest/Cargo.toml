@@ -1,0 +1,9 @@
+[package]
+name = "pgltest"
+description = "Exercises OS/2's OpenGL (OPENGL.DLL): PGL, GL and GLU from a 32-bit PM program (PASS/FAIL)"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+os2 = { path = "../os2" }
