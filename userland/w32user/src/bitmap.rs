@@ -514,7 +514,7 @@ pub fn blt(dst: u16, x: i32, y: i32, w: i32, h: i32, src: u16, sx: i32, sy: i32,
             let mut image = [0u8; 12];
             image[4..8].copy_from_slice(&gdi::rgb(gdi::bk_color(src)).to_le_bytes());
             unsafe { GpiSetAttrs(sps, PRIM_IMAGE, 2, 0, image.as_ptr()) };
-            rop3 = (0..8).fold(0, |r, i| r | ((rop3 >> (i ^ 2)) & 1) << i);
+            rop3 = invert_src(rop3);
         }
         (sps, if (sw, sh) == (w, h) { 3 } else { 4 })
     } else {
@@ -526,6 +526,57 @@ pub fn blt(dst: u16, x: i32, y: i32, w: i32, h: i32, src: u16, sx: i32, sy: i32,
         gdi::end_pattern(d);
     }
     ok
+}
+
+/// A ternary ROP with its source inverted.
+pub fn invert_src(rop3: u8) -> u8 {
+    (0..8).fold(0, |r, i| r | ((rop3 >> (i ^ 2)) & 1) << i)
+}
+
+/// A colour DIB (a 40-byte header and its colours, bottom-up bits) for a
+/// monochrome target. Windows takes each pel to the nearer of black and
+/// white (white: 1); PM gives 0 where a pel has the target's image
+/// background colour and 1 elsewhere. So the pels become black or white
+/// here (24 bits), the target's image background is set to white and the
+/// caller draws with the source inverted in its ROP (`invert_src`). None
+/// when the target is not monochrome or the DIB is 1 bit or compressed.
+pub fn dib_for_mono(hdc: u16, hdr: &[u8], data: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
+    if !is_mono(hdc) || hdr.len() < 40 {
+        return None;
+    }
+    let p = hdr.as_ptr();
+    let (w, h, bpp, comp) = (l32(p, 4) as usize, (l32(p, 8) as i32).unsigned_abs() as usize, w16(p, 14) as usize, l32(p, 16));
+    if bpp <= 1 || comp != 0 || !matches!(bpp, 4 | 8 | 24) {
+        return None;
+    }
+    let table = &hdr[40..];
+    let stride = (w * bpp).div_ceil(32) * 4;
+    let ostride = (w * 3).div_ceil(4) * 4;
+    let mut out = alloc::vec![0u8; ostride * h];
+    for y in 0..h.min(data.len() / stride.max(1)) {
+        let r = &data[y * stride..(y + 1) * stride];
+        for x in 0..w {
+            let (b, g, rr) = match bpp {
+                24 => (r[3 * x], r[3 * x + 1], r[3 * x + 2]),
+                _ => {
+                    let i = if bpp == 8 { r[x] as usize } else { ((r[x / 2] >> if x % 2 == 0 { 4 } else { 0 }) & 15) as usize };
+                    table.get(i * 4..i * 4 + 3).map_or((0, 0, 0), |c| (c[0], c[1], c[2]))
+                }
+            };
+            if b as u32 + g as u32 + rr as u32 > 382 {
+                out[y * ostride + 3 * x..y * ostride + 3 * x + 3].fill(0xff);
+            }
+        }
+    }
+    let mut nh = hdr[..40].to_vec();
+    nh[14..16].copy_from_slice(&24u16.to_le_bytes());
+    nh[32..40].fill(0);
+    if let Some(d) = gdi::dc(hdc) {
+        let mut image = [0u8; 12];
+        image[4..8].copy_from_slice(&gdi::rgb(0x00ff_ffff).to_le_bytes());
+        unsafe { GpiSetAttrs(d.hps, PRIM_IMAGE, 2, 0, image.as_ptr()) };
+    }
+    Some((nh, out))
 }
 
 /// Draw a DIB on a DC (SetDIBitsToDevice, StretchDIBits).

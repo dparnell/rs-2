@@ -2263,13 +2263,18 @@ pub extern "stdcall" fn SetDIBitsToDevice(h: u32, x: i32, y: i32, w: u32, hh: u3
         let (dh, hps) = (d.height, d.hps);
         let (x, y) = gdi::to_dev(d, x, y);
         bitmap::blit_colors(hdc);
+        let mono = bitmap::dib_for_mono(hdc, &hdr, &data);
+        let (hdr, data, rop) = match &mono {
+            Some((h, d)) => (h, d, bitmap::invert_src(0xcc)),
+            None => (&hdr, &data, 0xcc),
+        };
         let pts = [
             PointL { x, y: dh - y - hh },
             PointL { x: x + w - 1, y: dh - y - 1 },
             PointL { x: sx, y: sy_bu },
             PointL { x: sx + w, y: sy_bu + hh },
         ];
-        unsafe { GpiDrawBits(hps, data.as_ptr(), hdr.as_ptr(), 4, pts.as_ptr(), 0xcc, 2) };
+        unsafe { GpiDrawBits(hps, data.as_ptr(), hdr.as_ptr(), 4, pts.as_ptr(), rop as i32, 2) };
         scans
     })
 }
@@ -2290,6 +2295,11 @@ pub extern "stdcall" fn StretchDIBits(h: u32, x: i32, y: i32, w: i32, hh: i32, s
         let r = gdi::dev_rect(d, [x, y, x + w, y + hh]);
         let (dx, dy, dw, dhh) = (r[0], r[1], r[2] - r[0], r[3] - r[1]);
         bitmap::blit_colors(hdc);
+        let mono = bitmap::dib_for_mono(hdc, &hdr, &data);
+        let (hdr, data, rop3) = match &mono {
+            Some((h, d)) => (h, d, bitmap::invert_src((rop >> 16) as u8)),
+            None => (&hdr, &data, (rop >> 16) as u8),
+        };
         let flip_x = (w < 0) != (sw < 0);
         let flip_y = (hh < 0) != (sh < 0);
         let (sx0, sw) = if sw < 0 { (sx + sw, -sw) } else { (sx, sw) };
@@ -2312,7 +2322,7 @@ pub extern "stdcall" fn StretchDIBits(h: u32, x: i32, y: i32, w: i32, hh: i32, s
             pts[0].y = b;
             pts[1].y = a;
         }
-        unsafe { GpiDrawBits(hps, data.as_ptr(), hdr.as_ptr(), 4, pts.as_ptr(), ((rop >> 16) & 0xff) as i32, 2) };
+        unsafe { GpiDrawBits(hps, data.as_ptr(), hdr.as_ptr(), 4, pts.as_ptr(), rop3 as i32, 2) };
         sh
     })
 }

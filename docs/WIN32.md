@@ -988,8 +988,13 @@ The database components work (test projects in `work/d7/TEST`):
   CD runs too (IBSERVER, its tools), but its server needs a server
   licence certificate the CD's `ib_license.dat` does not have.
 
-Open: the DBNavigator's glyphs draw in their disabled look whether the
-buttons are enabled or not (they work).
+Speed button glyphs (the DBNavigator's among them) come from VCL's
+glyph cache, which builds each image's mask by drawing it with
+ILD_MASK onto a monochrome bitmap: StretchDIBits and SetDIBitsToDevice
+take a colour DIB to the nearer of black and white there, white being
+1. PM maps a pel of the target's background colour to 0, so the pels
+are made black or white and the source is inverted in the ROP, as
+BitBlt does (without it every glyph drew in its disabled look).
 
 What it needed besides COMCTL32: VERSION (it wants COMCTL32 4.71), DLL
 entry points for LoadLibrary (packages kept the program's HInstance

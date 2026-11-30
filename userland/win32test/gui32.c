@@ -565,6 +565,30 @@ static void gdi_checks(void)
         DeleteObject(blue);
     }
 
+    /* A colour DIB on a monochrome bitmap: each pel the nearer of black
+       and white (white is 1), as the VCL's glyph cache makes its masks. */
+    {
+        HDC md = CreateCompatibleDC(screen);
+        HBITMAP mk = CreateBitmap(4, 1, 1, 1, NULL);
+        HGDIOBJ o = SelectObject(md, mk);
+        DWORD pels[4] = {0x00ffffff, 0x00000000, 0x00c0c0c0, 0x00404040};
+        BITMAPINFO bi;
+        COLORREF w, k, l, d;
+        memset(&bi, 0, sizeof bi);
+        bi.bmiHeader.biSize = sizeof bi.bmiHeader;
+        bi.bmiHeader.biWidth = 4;
+        bi.bmiHeader.biHeight = 1;
+        bi.bmiHeader.biPlanes = 1;
+        bi.bmiHeader.biBitCount = 32;
+        StretchDIBits(md, 0, 0, 4, 1, 0, 0, 4, 1, pels, &bi, DIB_RGB_COLORS, SRCCOPY);
+        w = GetPixel(md, 0, 0); k = GetPixel(md, 1, 0); l = GetPixel(md, 2, 0); d = GetPixel(md, 3, 0);
+        checkv("StretchDIBits to a monochrome bitmap: white, light grey 1; black, dark grey 0",
+               w == RGB(255, 255, 255) && k == 0 && l == RGB(255, 255, 255) && d == 0, (long)(w & 1) | (long)(k & 1) << 1 | (long)(l & 1) << 2 | (long)(d & 1) << 3);
+        SelectObject(md, o);
+        DeleteDC(md);
+        DeleteObject(mk);
+    }
+
     /* Text. */
     SelectObject(mem, GetStockObject(SYSTEM_FONT));
     check("GetTextExtentPoint32A", GetTextExtentPoint32A(mem, "Hello", 5, &sz) && sz.cx > 0 && sz.cy > 0);
