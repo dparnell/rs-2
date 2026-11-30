@@ -831,6 +831,19 @@ its continue.
   and an EXCEPTION_BREAKPOINT. DebugActiveProcessStop (command 66,
   RS2_DETACH; any event pending is continued) lets it run on without
   its debugger. As on Windows XP a debuggee ends with its debugger.
+- **NTDLL and KERNEL32 for debuggers**: rs2's are W32NTDLL and W32KERN,
+  LX DLLs, which no Windows debugger can read. Before the loader
+  breakpoint (or the attach breakpoint) a session reports them as
+  `ntdll.dll` and `kernel32.dll` (LOAD_DLL_DEBUG_EVENT), as Wine shows
+  its built-in DLLs: a PE image of each, headers and an export table of
+  the rs2 DLL's names at their addresses, built once in a buffer of
+  W32KERN's data (at the same address in every process) and written
+  into the debuggee there, and to a file (`%TEMP%\RS2DBG\NTDLL.DLL`,
+  `KERNEL32.DLL`) whose handle the event carries. Delphi's evaluator
+  needs both: it has the debuggee call KERNEL32's VirtualAlloc for the
+  page its function calls run on, and its call stub calls NTDLL's
+  RtlUnwind; a module reported without a file handle it takes for the
+  program's own.
 - **Toolhelp32** (CreateToolhelp32Snapshot, Process32/Thread32/Module32
   First/Next, A and W, Toolhelp32ReadProcessMemory) and **PSAPI**
   (PSAPI.DLL is W32KERN: EnumProcesses, EnumProcessModules,
@@ -846,7 +859,8 @@ ReadProcessMemory and the exit code; and another (`ADV32 hwchild`): a
 data and an instruction breakpoint set at the loader breakpoint (each
 hit, DR6), its code made PAGE_NOACCESS while it sleeps (an access
 violation there, then its access back), DebugBreakProcess and
-TerminateProcess's exit code; and `ADV32 attachchild`, attached to
+TerminateProcess's exit code; the KERNEL32 a debugger sees (its exports
+read from the debuggee, VirtualAlloc where ours is); and `ADV32 attachchild`, attached to
 while it runs: Toolhelp32 and PSAPI find it and its threads, the attach's
 events and breakpoint with it stopped, DebugActiveProcessStop and it runs
 on; before that, its memory read, written and queried while it runs
@@ -931,7 +945,11 @@ debuggee's thread that ended answers Get/SetThreadContext with its
 registers as last seen (Delphi clears its data breakpoints from the
 last thread's context at EXIT_PROCESS_DEBUG_EVENT, which Windows
 reports while that thread is there; BORDBK70 stopped with Internal
-Error BKP-323). On a process state change the IDE shows the execution point's
+Error BKP-323). The debugger's views work: Local Variables, Call Stack,
+Threads, Modules (the program, ntdll.dll, kernel32.dll), Event Log, FPU,
+CPU, Watches, and Evaluate/Modify, function calls included
+(`Square(5)`, `IntToStr(Square(7))`, as watches too) and changing a
+variable (test project `work/d7/TEST/dbgviews.dpr`). On a process state change the IDE shows the execution point's
 file with ShowInEditor, an empty name when there is none:
 GetFullPathName("") fails with ERROR_INVALID_NAME as on Windows (it gave
 the current directory, which the IDE then could not open).

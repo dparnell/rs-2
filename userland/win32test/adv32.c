@@ -1374,6 +1374,37 @@ static void kernel_more(void)
     }
 }
 
+/* KERNEL32's image in a debuggee, as a debugger reads it: the address
+ * of an export found through its export table. */
+static DWORD remote_export(HANDLE process, DWORD base, const char *want)
+{
+    IMAGE_DOS_HEADER dos;
+    IMAGE_NT_HEADERS32 nt;
+    IMAGE_EXPORT_DIRECTORY dir;
+    SIZE_T got;
+    DWORD i, rva, fn;
+    WORD ord;
+    char name[64];
+    if (!ReadProcessMemory(process, (LPCVOID)(UINT_PTR)base, &dos, sizeof dos, &got) || dos.e_magic != IMAGE_DOS_SIGNATURE
+        || !ReadProcessMemory(process, (LPCVOID)(UINT_PTR)(base + dos.e_lfanew), &nt, sizeof nt, &got) || nt.Signature != IMAGE_NT_SIGNATURE)
+        return 0;
+    rva = nt.OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT].VirtualAddress;
+    if (!rva || !ReadProcessMemory(process, (LPCVOID)(UINT_PTR)(base + rva), &dir, sizeof dir, &got))
+        return 0;
+    for (i = 0; i < dir.NumberOfNames; i++) {
+        memset(name, 0, sizeof name);
+        if (!ReadProcessMemory(process, (LPCVOID)(UINT_PTR)(base + dir.AddressOfNames + 4 * i), &rva, 4, &got)
+            || !ReadProcessMemory(process, (LPCVOID)(UINT_PTR)(base + rva), name, sizeof name - 1, &got))
+            return 0;
+        if (strcmp(name, want) == 0) {
+            ReadProcessMemory(process, (LPCVOID)(UINT_PTR)(base + dir.AddressOfNameOrdinals + 2 * i), &ord, 2, &got);
+            ReadProcessMemory(process, (LPCVOID)(UINT_PTR)(base + dir.AddressOfFunctions + 4 * ord), &fn, 4, &got);
+            return base + fn;
+        }
+    }
+    return 0;
+}
+
 /* The debug API: ADV32 debugs a copy of itself ("ADV32 child"), which
  * says something with OutputDebugString, breaks with DebugBreak and ends
  * with code 7. */
@@ -1392,7 +1423,7 @@ static void debugging(void)
     DEBUG_EVENT ev;
     CONTEXT ctx;
     HANDLE thread = NULL, process = NULL;
-    int created = 0, breaks = 0, said = 0, exited = 0, code = -1, eip_ok = 0, mem_ok = 0, n = 0, exit_ctx = 0;
+    int created = 0, breaks = 0, said = 0, exited = 0, code = -1, eip_ok = 0, mem_ok = 0, n = 0, exit_ctx = 0, k32 = 0;
     SIZE_T got;
     char mz[2];
 
@@ -1418,6 +1449,17 @@ static void debugging(void)
         case LOAD_DLL_DEBUG_EVENT:
             if (ev.u.LoadDll.hFile)
                 CloseHandle(ev.u.LoadDll.hFile);
+            {
+                /* KERNEL32, with its exports where ours are. */
+                DWORD at = 0;
+                char path[MAX_PATH] = "";
+                SIZE_T got;
+                if (ev.u.LoadDll.lpImageName && ReadProcessMemory(process, ev.u.LoadDll.lpImageName, &at, 4, &got) && at)
+                    ReadProcessMemory(process, (LPCVOID)(UINT_PTR)at, path, sizeof path - 1, &got);
+                if (strstr(path, "KERNEL32.DLL") && !breaks)
+                    k32 = remote_export(process, (DWORD)(UINT_PTR)ev.u.LoadDll.lpBaseOfDll, "VirtualAlloc")
+                          == (DWORD)(UINT_PTR)GetProcAddress(GetModuleHandleA("kernel32"), "VirtualAlloc");
+            }
             break;
         case EXCEPTION_DEBUG_EVENT:
             if (ev.u.Exception.ExceptionRecord.ExceptionCode == EXCEPTION_BREAKPOINT) {
@@ -1454,6 +1496,7 @@ static void debugging(void)
             break;
     }
     check("at EXIT_PROCESS_DEBUG_EVENT: Get/SetThreadContext of its thread", exit_ctx);
+    check("LOAD_DLL_DEBUG_EVENT for KERNEL32 before the loader breakpoint, its exports readable", k32);
     check("CREATE_PROCESS_DEBUG_EVENT, once", created == 1);
     check("ReadProcessMemory: the program's MZ", mem_ok);
     checkv("EXCEPTION_BREAKPOINT: the loader's, then DebugBreak's", breaks == 2, breaks);

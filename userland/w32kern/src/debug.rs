@@ -150,6 +150,8 @@ struct Session {
     attach_break: bool,
     /// DebugActiveProcessStop: the session ends without an event.
     detached: bool,
+    /// KERNEL32's image was reported (report_kernel32).
+    kernel32: bool,
 }
 
 /// A thread's DR0-DR3, DR6 and DR7 (SetThreadContext's
@@ -271,15 +273,204 @@ fn module_name(hmte: u32) -> Vec<u8> {
 /// stack pointer, a pointer to the module's path, as Windows points at
 /// the TEB's ArbitraryUserPointer; 0 if it cannot be written.
 fn image_name(pid: u32, esp: u32, hmte: u32) -> u32 {
-    let name = module_name(hmte);
+    image_name_of(pid, esp, &module_name(hmte))
+}
+
+fn image_name_of(pid: u32, esp: u32, name: &[u8]) -> u32 {
     if name.is_empty() || esp < 0x2000 {
         return 0;
     }
     let at = (esp - 0x1000) & !3;
     let mut b = (at + 4).to_le_bytes().to_vec();
-    b.extend_from_slice(&name);
+    b.extend_from_slice(name);
     b.push(0);
     if poke(pid, at, &b) { at } else { 0 }
+}
+
+// ---- KERNEL32 for debuggers ----
+//
+// rs2's KERNEL32 is W32KERN, an LX DLL: a debugger finds no PE image of
+// it among the debuggee's modules. Debuggers look there for KERNEL32's
+// exports (Delphi's evaluator has the debuggee call its VirtualAlloc for
+// the memory its function calls use), so a session reports a PE image of
+// KERNEL32 and NTDLL too (as Wine shows its built-in DLLs): headers and
+// an export table of W32KERN's (W32NTDLL's) names at their addresses, in
+// a buffer of W32KERN's data (at the same address in every process) that
+// the debugger writes into the debuggee and into a file.
+
+const SHADOW_SIZE: usize = 0x8000;
+#[repr(C, align(4096))]
+struct Shadow(core::cell::UnsafeCell<[u8; SHADOW_SIZE]>);
+unsafe impl Sync for Shadow {}
+static KERNEL32_SHADOW: Shadow = Shadow(core::cell::UnsafeCell::new([0; SHADOW_SIZE]));
+static NTDLL_SHADOW: Shadow = Shadow(core::cell::UnsafeCell::new([0; SHADOW_SIZE]));
+/// Their lengths once built here (0: not yet).
+static SHADOW_LEN: Global<[usize; 2]> = Global::new([0; 2]);
+
+/// A system DLL debuggers look for, and the rs2 DLL that is it.
+struct SystemDll {
+    buf: &'static Shadow,
+    /// rs2's DLL, and its .def (the names it exports).
+    module: &'static [u8],
+    def: &'static str,
+    /// The PE name in its export directory, and its file's name.
+    name: &'static [u8],
+    file: &'static [u8],
+}
+
+/// KERNEL32 (Delphi's evaluator has the debuggee call its VirtualAlloc)
+/// and NTDLL (its RtlUnwind, which the evaluator's call stub calls on NT).
+const SYSTEM_DLLS: [SystemDll; 2] = [
+    SystemDll { buf: &NTDLL_SHADOW, module: b"W32NTDLL\0", def: include_str!("../../w32ntdll/exports.def"), name: b"ntdll.dll\0", file: b"NTDLL.DLL" },
+    SystemDll { buf: &KERNEL32_SHADOW, module: b"W32KERN\0", def: include_str!("../exports.def"), name: b"KERNEL32.dll\0", file: b"KERNEL32.DLL" },
+];
+
+/// The image of system DLL `k` (built in this process the first time):
+/// its address and bytes.
+fn shadow_image(k: usize) -> Option<(u32, &'static [u8])> {
+    let d = &SYSTEM_DLLS[k];
+    let base = d.buf.0.get() as u32;
+    let buf = unsafe { &mut *d.buf.0.get() };
+    let len = SHADOW_LEN.with(|l| l[k]);
+    if len != 0 {
+        return Some((base, &buf[..len]));
+    }
+    let mut hm = 0u32;
+    if unsafe { os2::DosQueryModuleHandle(d.module.as_ptr(), &mut hm) } != 0 {
+        return None;
+    }
+    // The names it exports (its .def), sorted as PE wants them.
+    let mut exports: Vec<(&[u8], u32)> = Vec::new();
+    for line in d.def.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with(';') {
+            continue;
+        }
+        let name = line.split(['=', ' ']).next().unwrap_or("").as_bytes();
+        let z = crate::z(name);
+        let mut p = 0usize;
+        if !name.is_empty() && unsafe { os2::DosQueryProcAddr(hm, 0, z.as_ptr(), &mut p) } == 0 && p != 0 {
+            exports.push((name, p as u32));
+        }
+    }
+    exports.sort_by(|a, b| a.0.cmp(b.0));
+    exports.dedup_by(|a, b| a.0 == b.0);
+    let n = exports.len() as u32;
+    let put32 = |b: &mut [u8], o: usize, v: u32| b[o..o + 4].copy_from_slice(&v.to_le_bytes());
+    let put16 = |b: &mut [u8], o: usize, v: u16| b[o..o + 2].copy_from_slice(&v.to_le_bytes());
+    // DOS and PE headers, one section over the rest.
+    buf[0] = b'M';
+    buf[1] = b'Z';
+    put32(buf, 0x3c, 0x40);
+    buf[0x40..0x44].copy_from_slice(b"PE\0\0");
+    put16(buf, 0x44, 0x14c);
+    put16(buf, 0x46, 1);
+    put16(buf, 0x54, 0xe0);
+    put16(buf, 0x56, 0x2102);
+    let opt = 0x58;
+    put16(buf, opt, 0x10b);
+    put32(buf, opt + 28, base);
+    put32(buf, opt + 32, 0x200);
+    put32(buf, opt + 36, 0x200);
+    put16(buf, opt + 40, 4);
+    put16(buf, opt + 48, 4);
+    put32(buf, opt + 56, SHADOW_SIZE as u32);
+    put32(buf, opt + 60, 0x400);
+    put16(buf, opt + 68, 3);
+    put32(buf, opt + 92, 16);
+    let sect = opt + 0xe0;
+    buf[sect..sect + 6].copy_from_slice(b".edata");
+    put32(buf, sect + 8, SHADOW_SIZE as u32 - 0x400);
+    put32(buf, sect + 12, 0x400);
+    put32(buf, sect + 16, SHADOW_SIZE as u32 - 0x400);
+    put32(buf, sect + 20, 0x400);
+    put32(buf, sect + 36, 0x4000_0040);
+    // The export directory, the DLL's name right after it, its tables,
+    // the names.
+    let dir = 0x400usize;
+    let name_at = dir + 40;
+    buf[name_at..name_at + d.name.len()].copy_from_slice(d.name);
+    put32(buf, dir + 12, name_at as u32);
+    let funcs = (name_at + d.name.len() + 3) & !3;
+    let names = funcs + 4 * n as usize;
+    let ords = names + 4 * n as usize;
+    let mut at = ords + 2 * n as usize;
+    put32(buf, dir + 16, 1);
+    put32(buf, dir + 20, n);
+    put32(buf, dir + 24, n);
+    put32(buf, dir + 28, funcs as u32);
+    put32(buf, dir + 32, names as u32);
+    put32(buf, dir + 36, ords as u32);
+    for (i, (name, addr)) in exports.iter().enumerate() {
+        if at + name.len() + 1 > SHADOW_SIZE {
+            return None;
+        }
+        put32(buf, funcs + 4 * i, addr.wrapping_sub(base));
+        put32(buf, names + 4 * i, at as u32);
+        put16(buf, ords + 2 * i, i as u16);
+        buf[at..at + name.len()].copy_from_slice(name);
+        buf[at + name.len()] = 0;
+        at += name.len() + 1;
+    }
+    put32(buf, opt + 96, dir as u32);
+    put32(buf, opt + 100, (at - dir) as u32);
+    SHADOW_LEN.with(|l| l[k] = at);
+    Some((base, &buf[..at]))
+}
+
+/// The image as a file too (`%TEMP%\RS2DBG\<name>`): Delphi's debugger
+/// takes a module without a file handle for the program's own.
+fn shadow_file(image: &[u8], file: &[u8]) -> Option<Vec<u8>> {
+    let mut t = [0u8; 260];
+    let n = unsafe { crate::file::GetTempPathA(260, t.as_mut_ptr()) } as usize;
+    let mut dir = t[..n.min(260)].to_vec();
+    if dir.is_empty() {
+        dir.extend_from_slice(b"C:\\");
+    }
+    if !dir.ends_with(b"\\") {
+        dir.push(b'\\');
+    }
+    dir.extend_from_slice(b"RS2DBG");
+    crate::file::CreateDirectoryA(crate::z(&dir).as_ptr(), 0);
+    let mut path = dir;
+    path.push(b'\\');
+    path.extend_from_slice(file);
+    let z = crate::z(&path);
+    // GENERIC_WRITE, FILE_SHARE_READ, CREATE_ALWAYS.
+    let h = unsafe { crate::file::CreateFileA(z.as_ptr(), 0x4000_0000, 1, core::ptr::null(), 2, 0, 0) };
+    if h == handles::INVALID_HANDLE_VALUE {
+        return None;
+    }
+    let mut w = 0u32;
+    let ok = unsafe { crate::file::WriteFile(h, image.as_ptr(), image.len() as u32, &mut w, 0) } != 0 && w as usize == image.len();
+    handles::CloseHandle(h);
+    ok.then_some(path)
+}
+
+/// Report NTDLL and KERNEL32 to the debugger (once a session), as
+/// Windows reports them first: each image written into the debuggee and
+/// to a file, then LOAD_DLL_DEBUG_EVENT.
+fn report_kernel32(pid: u32, tid: u32) {
+    if session(pid, |s| core::mem::replace(&mut s.kernel32, true)) != Some(false) {
+        return;
+    }
+    for k in 0..SYSTEM_DLLS.len() {
+        let Some((base, image)) = shadow_image(k) else { continue };
+        let mut done = 0u32;
+        if unsafe { Rs2W32ProcessMemory(pid, base, image.as_ptr() as u32, image.len() as u32, 1, &mut done) } != 0 {
+            continue;
+        }
+        let Some(path) = shadow_file(image, SYSTEM_DLLS[k].file) else { continue };
+        let z = crate::z(&path);
+        // GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, OPEN_EXISTING.
+        let file = unsafe { crate::file::CreateFileA(z.as_ptr(), 0x8000_0000, 3, core::ptr::null(), 3, 0, 0) };
+        let file = if file == handles::INVALID_HANDLE_VALUE { 0 } else { file };
+        let mut u = udb(pid, tid, DBG_C_READ_REG);
+        let esp = if dos_debug(&mut u) == DBG_N_SUCCESS { u.esp } else { 0 };
+        // Each name in its own place below the stack.
+        let name = image_name_of(pid, esp.saturating_sub(0x200 * k as u32), &path);
+        deliver(pid, event(LOAD_DLL_DEBUG_EVENT, pid, tid, &[file, base, 0, 0, name, 0]));
+    }
 }
 
 /// A read handle to a module's file (the debugger closes it), or 0.
@@ -388,6 +579,7 @@ fn open_session(pid: u32, process: Arc<Waitable>, attached: Option<os2::UDb>) {
             attach_break: attached.is_some(),
             attached,
             detached: false,
+            kernel32: false,
         })
     });
     let mut t = 0u32;
@@ -703,6 +895,11 @@ extern "C" fn rs2_w32_debug_session(pid: u32) {
                     // As on Windows: EIP after the INT 3 (the loader
                     // breakpoint's goes on with its RET).
                     set_eip(pid, tid, addr.wrapping_add(1));
+                    // KERNEL32 is reported before the loader breakpoint
+                    // (the static DLLs are there by then).
+                    if addr == loader_bp() {
+                        report_kernel32(pid, tid);
+                    }
                 }
                 if pre && code == STATUS_SINGLE_STEP {
                     // A trace step (TF): DR6's BS.
@@ -722,6 +919,9 @@ extern "C" fn rs2_w32_debug_session(pid: u32) {
             DBG_N_ASYNC_STOP => {
                 // DebugBreakProcess stopped it, or the attach is reported
                 // (Windows' break-in after the attach's events).
+                if attached {
+                    report_kernel32(pid, tid.max(1));
+                }
                 if session(pid, |s| core::mem::take(&mut s.break_in) | core::mem::take(&mut s.attach_break)) == Some(true) {
                     break_in(pid, tid.max(1));
                 }
