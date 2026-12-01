@@ -428,11 +428,13 @@ pub fn dispatch_key(sc: u8, ext: bool, before: u16, after: u16, ev: Option<KeyIn
     if sid == crate::session::pm_session() && sid != 0 {
         match &ev {
             Some(k) => crate::display::key(k, false),
-            // Alt going up reaches PM too: it ends Alt+Tab switching
-            // (PMWIN's access.rs), which takes it.
-            None if release && (!is_shift_key(code, ext) || code == 0x38) => {
+            // Releases reach PM too (Alt's ends Alt+Tab switching, in
+            // PMWIN's access.rs), and so do the shift and lock keys going
+            // down: PM reports them as VK_SHIFT, VK_CTRL, VK_ALT...
+            // (Windows programs hear WM_KEYDOWN VK_CONTROL).
+            None if release || is_shift_key(code, ext) || (!ext && matches!(code, 0x3a | 0x45 | 0x46)) => {
                 let k = KeyInfo { ch: 0, scan: code, status: if ext { 0x02 } else { 0 }, shift: after, time: crate::irq::uptime_ms() as u32 };
-                crate::display::key(&k, true);
+                crate::display::key(&k, release);
             }
             None => {}
         }

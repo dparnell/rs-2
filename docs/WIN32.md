@@ -1070,6 +1070,12 @@ environment, which logs every RaiseException (a Delphi exception with
 its class and message) on the serial log, and `apitrace`, whose
 DosQueryProcAddr lines now give the address found.
 
+A key pressed alone, Shift, Ctrl, Alt or a lock key, reaches programs
+as on Windows (WM_KEYDOWN VK_CONTROL...; PM's WM_CHAR with VK_CTRL...):
+the kernel passed PM only their releases, and PM had no virtual keys for
+them. The editor's key bindings need it: Ctrl+Space (Code Insight)
+did nothing before.
+
 F1 in the editor works: the IDE asks WinHelp for
 `IE(AL("ShowMessage",4),...,"JK(\"E:\D7\Help\d7.hlp\",\"ShowMessage\")")`
 and WINHELP shows the ShowMessage topic of the Component Reference

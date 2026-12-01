@@ -455,7 +455,8 @@ fn key_now(ev: &Input) {
     note_shift(s, shift);
     let k = &mut s.phys[scan as usize];
     *k = if up { *k & 0x01 } else { 0x81 };
-    if vkey != 0 {
+    // (The shift and lock keys' states are note_shift's.)
+    if vkey != 0 && !matches!(vkey, 0x09..=0x0b | 0x0e | 0x1c | 0x1d) {
         set_key(s, vkey as usize, !up);
     }
     // PrtSc prints a window (prtscr.rs) when SV_PRINTSCREEN is on; the
@@ -522,6 +523,14 @@ fn virtual_key(scan: u32, ch: u32) -> u32 {
         (0x37, 0 | 0xe0) => 0x19, // VK_PRINTSCRN
         (0x57, _) => 0x2a, // VK_F11
         (0x58, _) => 0x2b, // VK_F12
+        // The shift and lock keys report themselves too (Windows programs
+        // hear WM_KEYDOWN VK_CONTROL when Ctrl goes down alone).
+        (0x2a | 0x36, _) => 0x09, // VK_SHIFT
+        (0x1d, _) => 0x0a,        // VK_CTRL
+        (0x38, _) => 0x0b,        // VK_ALT
+        (0x3a, _) => 0x0e,        // VK_CAPSLOCK
+        (0x45, _) => 0x1d,        // VK_NUMLOCK
+        (0x46, _) => 0x1c,        // VK_SCRLLOCK
         _ => 0,
     }
 }
