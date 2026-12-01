@@ -247,6 +247,77 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
     check("wglUseFontBitmapsW", wglUseFontBitmapsW(dc, 0x41, 1, wbase) && glIsList(wbase));
     glDeleteLists(wbase, 1);
 
+    /* GetGlyphOutline (GDI): the H of the 20-pel bold Helvetica. */
+    {
+        static const MAT2 ident = {{0, 1}, {0, 0}, {0, 0}, {0, 1}};
+        static const MAT2 turn = {{0, 0}, {0, 1}, {0, -1}, {0, 0}};
+        GLYPHMETRICS g = {0}, gt = {0};
+        DWORD r = GetGlyphOutlineA(dc, 'H', GGO_METRICS, &g, 0, NULL, &ident);
+        checkv("GetGlyphOutline: metrics",
+               r != GDI_ERROR && g.gmBlackBoxX >= 10 && g.gmBlackBoxX <= 16 && g.gmBlackBoxY >= 13 &&
+                   g.gmBlackBoxY <= 15 && g.gmptGlyphOrigin.y == (int)g.gmBlackBoxY && g.gmCellIncX >= 13 &&
+                   g.gmCellIncX <= 16 && g.gmCellIncY == 0,
+               (long)(g.gmBlackBoxX << 16 | g.gmBlackBoxY << 8 | g.gmCellIncX));
+        check("GetGlyphOutline: no MAT2 is an error", GetGlyphOutlineA(dc, 'H', GGO_METRICS, &g, 0, NULL, NULL) == GDI_ERROR);
+        GetGlyphOutlineA(dc, 'H', GGO_METRICS, &gt, 0, NULL, &turn);
+        checkv("GetGlyphOutline: a MAT2 turns the glyph", gt.gmCellIncX == 0 && gt.gmCellIncY == g.gmCellIncX &&
+                   gt.gmBlackBoxX == g.gmBlackBoxY && gt.gmBlackBoxY == g.gmBlackBoxX,
+               (long)(gt.gmCellIncY << 8 | gt.gmBlackBoxX));
+
+        static unsigned char gb[8192];
+        DWORD n = GetGlyphOutlineA(dc, 'H', GGO_BITMAP, &g, 0, NULL, &ident);
+        DWORD stride = (g.gmBlackBoxX + 31) / 32 * 4;
+        r = n == stride * g.gmBlackBoxY ? GetGlyphOutlineA(dc, 'H', GGO_BITMAP, &g, sizeof gb, gb, &ident) : GDI_ERROR;
+        /* The H's left stem, half way down; its middle between the stems
+         * above the crossbar. */
+        int y = g.gmBlackBoxY / 2, yt = g.gmBlackBoxY / 6;
+        int stem = gb[y * stride] & 0x80, gap = gb[yt * stride + g.gmBlackBoxX / 2 / 8] & (0x80 >> (g.gmBlackBoxX / 2 % 8));
+        checkv("GetGlyphOutline: GGO_BITMAP", r == n && stem && !gap, (long)n);
+        check("GetGlyphOutline: a small buffer is an error",
+              GetGlyphOutlineA(dc, 'H', GGO_BITMAP, &g, n - 1, gb, &ident) == GDI_ERROR);
+        n = GetGlyphOutlineA(dc, 'H', GGO_GRAY8_BITMAP, &g, sizeof gb, gb, &ident);
+        DWORD gstride = (g.gmBlackBoxX + 3) & ~3u, maxv = 0;
+        for (DWORD i = 0; i < n; i++)
+            maxv = gb[i] > maxv ? gb[i] : maxv;
+        checkv("GetGlyphOutline: GGO_GRAY8_BITMAP", n == gstride * g.gmBlackBoxY && maxv == 64, (long)maxv);
+
+        /* The outlines: one closed contour of lines for the H; quadratic
+         * splines in an O, cubic in GGO_BEZIER. */
+        n = GetGlyphOutlineW(dc, L'H', GGO_NATIVE, &g, sizeof gb, gb, &ident);
+        TTPOLYGONHEADER *ph = (TTPOLYGONHEADER *)gb;
+        int lines_only = 1, curves = 0;
+        for (BYTE *c = gb + sizeof *ph; n != GDI_ERROR && c < gb + ph->cb;) {
+            TTPOLYCURVE *pc = (TTPOLYCURVE *)c;
+            lines_only &= pc->wType == TT_PRIM_LINE;
+            curves++;
+            c += 4 + 8 * pc->cpfx;
+        }
+        checkv("GetGlyphOutline: GGO_NATIVE", n != GDI_ERROR && ph->dwType == TT_POLYGON_TYPE && ph->cb == n &&
+                   lines_only && curves >= 1 && ph->pfxStart.x.value >= 0 && ph->pfxStart.x.value <= 16,
+               (long)n);
+        int types[4] = {0};
+        for (int bez = 0; bez < 2; bez++) {
+            n = GetGlyphOutlineA(dc, 'O', bez ? GGO_BEZIER : GGO_NATIVE, &g, sizeof gb, gb, &ident);
+            int contours = 0;
+            for (BYTE *h = gb; n != GDI_ERROR && h < gb + n; h += ((TTPOLYGONHEADER *)h)->cb) {
+                contours++;
+                for (BYTE *c = h + sizeof *ph; c < h + ((TTPOLYGONHEADER *)h)->cb;) {
+                    TTPOLYCURVE *pc = (TTPOLYCURVE *)c;
+                    types[pc->wType & 3] |= 1 << bez;
+                    c += 4 + 8 * pc->cpfx;
+                }
+                if (((TTPOLYGONHEADER *)h)->cb < sizeof *ph)
+                    break;
+            }
+            types[0] += contours << (4 * (bez + 1));
+        }
+        /* The O: two contours each way; splines, then only Béziers. */
+        checkv("GetGlyphOutline: GGO_NATIVE and GGO_BEZIER curves",
+               (types[0] >> 4 & 15) == 2 && (types[0] >> 8 & 15) == 2 && (types[TT_PRIM_QSPLINE] & 1) &&
+                   !(types[TT_PRIM_QSPLINE] & 2) && (types[TT_PRIM_CSPLINE] & 2),
+               (long)types[0]);
+    }
+
     /* wglUseFontOutlines: each glyph as geometry, the em 1.0 high. */
     GLYPHMETRICSFLOAT gm[2] = {0};
     GLuint obase = glGenLists(2);

@@ -476,7 +476,10 @@ still ignored. GUI32 checks it.
 **Not yet**: paths, world transforms and metafiles; PageSetupDlg; the
 other kinds of hook (WH_CBT, WH_MOUSE...); WM_MOUSELEAVE, WM_MOUSEWHEEL; a
 window's region; fonts are WIN16's mapping of faces onto rs2's (no
-TrueType files).
+TrueType files). GetGlyphOutline (glyph.rs) gives metrics, 1-bit and grey
+bitmaps, and GGO_NATIVE / GGO_BEZIER outlines through the MAT2, from the
+outline file PM draws the face with (IBM's Type 1 in PSFONTS, else
+Liberation); unhinted, and not by glyph index (GGO_GLYPH_INDEX).
 
 ### The plan
 

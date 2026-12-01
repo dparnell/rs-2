@@ -1,7 +1,6 @@
 //! wglUseFontOutlinesA/W: display lists of a DC's font's glyphs as
-//! geometry, as Windows' OPENGL32 makes them. The glyphs are the outlines
-//! of the TrueType file rs2 draws the DC's face with (PSFONTS\LIB*.TTF,
-//! read with gpi's reader; W32USER's GetGlyphOutline is a stub), scaled
+//! geometry, as Windows' OPENGL32 makes them. Each glyph's outline comes
+//! from W32USER's GetGlyphOutline (GGO_NATIVE) in the DC's font, scaled
 //! so the em is 1.0. Curves are flattened to within `deviation` (in those
 //! units). WGL_FONT_POLYGONS: the glyph's face tessellated by GLU at z 0
 //! (normal +z); with `extrusion`, its back at z -extrusion (normal -z) and
@@ -15,7 +14,7 @@ use alloc::vec::Vec;
 use core::sync::atomic::{AtomicPtr, Ordering};
 
 use gpi::math::sqrt;
-use gpi::ttf::{Op, Ttf};
+use gpi::ttf::Op;
 
 use crate::exports;
 
@@ -57,25 +56,6 @@ const GLU_TESS_WINDING_RULE: u32 = 100140;
 const GLU_TESS_WINDING_NONZERO: f64 = 100131.0;
 const WGL_FONT_POLYGONS: u32 = 1;
 
-/// The Liberation files: sans, serif, mono; each regular, bold, italic,
-/// bold italic.
-const FILES: [&[u8]; 12] = [
-    b"LIBSANS.TTF\0",
-    b"LIBSANSB.TTF\0",
-    b"LIBSANSI.TTF\0",
-    b"LIBSANBI.TTF\0",
-    b"LIBSERIF.TTF\0",
-    b"LIBSERFB.TTF\0",
-    b"LIBSERFI.TTF\0",
-    b"LIBSRFBI.TTF\0",
-    b"LIBMONO.TTF\0",
-    b"LIBMONOB.TTF\0",
-    b"LIBMONOI.TTF\0",
-    b"LIBMONBI.TTF\0",
-];
-
-static FONTS: [AtomicPtr<Ttf>; 12] = [const { AtomicPtr::new(core::ptr::null_mut()) }; 12];
-
 /// W32USER's `name` (stdcall), 0 if not there.
 fn user(name: &[u8]) -> usize {
     let mut m = 0u32;
@@ -90,51 +70,79 @@ fn user(name: &[u8]) -> usize {
     p
 }
 
-fn read_file(path: &[u8]) -> Option<Vec<u8>> {
-    let (mut hf, mut action) = (0u32, 0u32);
-    // OPEN_ACTION_OPEN_IF_EXISTS; read only, deny none.
-    if unsafe { os2::DosOpen(path.as_ptr(), &mut hf, &mut action, 0, 0, 1, 0x40, core::ptr::null_mut()) } != 0 {
+const GGO_NATIVE: u32 = 2;
+const TT_PRIM_LINE: u16 = 1;
+const TT_PRIM_QSPLINE: u16 = 2;
+
+/// A glyph's outline (em units) and advance from GetGlyphOutline
+/// (`f`, A or W) in the DC's font, an em `em` pels high: TTPOLYGONHEADERs
+/// and their TTPOLYCURVEs, POINTFX 16.16 pels.
+fn native(f: usize, hdc: u32, ch: u32, em: f64) -> Option<(Vec<Op>, f64)> {
+    // Through a MAT2 that makes the em about 1024 pels, so the advance
+    // (whole pels) is precise.
+    let k = (1024.0 / em).clamp(1.0, 30000.0);
+    let kf = (k * 65536.0) as u32;
+    let mat: [u32; 4] = [kf, 0, 0, kf];
+    let em = em * kf as f64 / 65536.0;
+    let mut gm = [0u32; 5];
+    let get = |cb: u32, buf: *mut u8, gm: *mut u32| {
+        call!(f, (u32, u32, u32, *mut u32, u32, *mut u8, *const u32) -> u32, hdc, ch, GGO_NATIVE, gm, cb, buf, mat.as_ptr())
+    };
+    let n = get(0, core::ptr::null_mut(), gm.as_mut_ptr());
+    if n == u32::MAX {
         return None;
     }
-    let mut data = Vec::new();
-    let mut buf = [0u8; 4096];
-    loop {
-        let mut got = 0u32;
-        if unsafe { os2::DosRead(hf, buf.as_mut_ptr(), buf.len() as u32, &mut got) } != 0 || got == 0 {
+    let mut b = alloc::vec![0u8; n as usize];
+    if n > 0 && get(n, b.as_mut_ptr(), gm.as_mut_ptr()) == u32::MAX {
+        return None;
+    }
+    let adv = (gm[4] as u16 as i16) as f64 / em;
+    let u16at = |o: usize| u16::from_le_bytes([b[o], b[o + 1]]);
+    let fx = |o: usize| i32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]) as f64 / 65536.0 / em;
+    let pt = |o: usize| (fx(o), fx(o + 4));
+    let mut ops = Vec::new();
+    let mut pos = 0usize;
+    while pos + 16 <= b.len() {
+        let cb = u32::from_le_bytes([b[pos], b[pos + 1], b[pos + 2], b[pos + 3]]) as usize;
+        let end = (pos + cb).min(b.len());
+        if cb < 16 {
             break;
         }
-        data.extend_from_slice(&buf[..got as usize]);
+        ops.push(Op::M(pt(pos + 8)));
+        let mut p = pos + 16;
+        while p + 4 <= end {
+            let (kind, k) = (u16at(p), u16at(p + 2) as usize);
+            let pts: Vec<(f64, f64)> = (0..k).filter(|i| p + 4 + 8 * i + 8 <= end).map(|i| pt(p + 4 + 8 * i)).collect();
+            match kind {
+                TT_PRIM_LINE => ops.extend(pts.iter().map(|&q| Op::L(q))),
+                // Off-curve points, the last on the curve; between two
+                // off-curve ones, the on-curve point is their middle.
+                TT_PRIM_QSPLINE => {
+                    for i in 0..pts.len().saturating_sub(1) {
+                        let e = if i + 2 == pts.len() {
+                            pts[i + 1]
+                        } else {
+                            ((pts[i].0 + pts[i + 1].0) / 2.0, (pts[i].1 + pts[i + 1].1) / 2.0)
+                        };
+                        ops.push(Op::Q(pts[i], e));
+                    }
+                }
+                _ => {
+                    for c in pts.chunks_exact(3) {
+                        ops.push(Op::C(c[0], c[1], c[2]));
+                    }
+                }
+            }
+            p += 4 + 8 * k;
+        }
+        pos += cb;
     }
-    unsafe { os2::DosClose(hf) };
-    Some(data)
+    Some((ops, adv))
 }
 
-/// FILES[i], read and parsed once.
-fn font(i: usize) -> Option<&'static Ttf> {
-    let p = FONTS[i].load(Ordering::Acquire);
-    if !p.is_null() {
-        return Some(unsafe { &*p });
-    }
-    let mut v = [0u32; 1];
-    // QSV_BOOT_DRIVE
-    unsafe { os2::DosQuerySysInfo(5, 5, v.as_mut_ptr(), 4) };
-    let drive = if (1..=26).contains(&v[0]) { b'A' + v[0] as u8 - 1 } else { b'C' };
-    let mut path = alloc::vec![drive, b':', b'\\'];
-    path.extend_from_slice(b"PSFONTS\\");
-    path.extend_from_slice(FILES[i]);
-    let data: &'static [u8] = Box::leak(read_file(&path)?.into_boxed_slice());
-    let t = Box::into_raw(Box::new(Ttf::parse(data)?));
-    match FONTS[i].compare_exchange(core::ptr::null_mut(), t, Ordering::AcqRel, Ordering::Acquire) {
-        Ok(_) => Some(unsafe { &*t }),
-        Err(other) => Some(unsafe { &*other }),
-    }
-}
-
-/// A glyph's contours (em units), curves flattened to within `dev`;
-/// each without its closing point, and without repeated points.
-fn contours(t: &Ttf, ch: char, dev: f64) -> (Vec<Vec<(f64, f64)>>, f64) {
-    let g = t.glyph_index(ch);
-    let s = 1.0 / t.units.max(1) as f64;
+/// A glyph's contours, curves flattened to within `dev`; each without
+/// its closing point, and without repeated points.
+fn contours(ops: &[Op], dev: f64) -> Vec<Vec<(f64, f64)>> {
     let mut out: Vec<Vec<(f64, f64)>> = Vec::new();
     let mut at = (0.0, 0.0);
     let push = |out: &mut Vec<Vec<(f64, f64)>>, p: (f64, f64)| {
@@ -145,19 +153,18 @@ fn contours(t: &Ttf, ch: char, dev: f64) -> (Vec<Vec<(f64, f64)>>, f64) {
         }
     };
     let steps = |m: f64| -> usize { (sqrt(m / dev) as usize + 1).clamp(1, 64) };
-    for op in t.outline(g) {
+    for &op in ops {
         match op {
             Op::M(p) => {
                 out.push(Vec::new());
-                at = (p.0 * s, p.1 * s);
+                at = p;
                 push(&mut out, at);
             }
             Op::L(p) => {
-                at = (p.0 * s, p.1 * s);
+                at = p;
                 push(&mut out, at);
             }
             Op::Q(c, p) => {
-                let (c, p) = ((c.0 * s, c.1 * s), (p.0 * s, p.1 * s));
                 // The chord's error at step h: |p0 - 2c + p| h² / 4.
                 let a = (at.0 - 2.0 * c.0 + p.0, at.1 - 2.0 * c.1 + p.1);
                 let n = steps(sqrt(a.0 * a.0 + a.1 * a.1) / 4.0);
@@ -170,7 +177,6 @@ fn contours(t: &Ttf, ch: char, dev: f64) -> (Vec<Vec<(f64, f64)>>, f64) {
                 at = p;
             }
             Op::C(c1, c2, p) => {
-                let (c1, c2, p) = ((c1.0 * s, c1.1 * s), (c2.0 * s, c2.1 * s), (p.0 * s, p.1 * s));
                 let d1 = (at.0 - 2.0 * c1.0 + c2.0, at.1 - 2.0 * c1.1 + c2.1);
                 let d2 = (c1.0 - 2.0 * c2.0 + p.0, c1.1 - 2.0 * c2.1 + p.1);
                 let m = sqrt((d1.0 * d1.0 + d1.1 * d1.1).max(d2.0 * d2.0 + d2.1 * d2.1));
@@ -194,7 +200,7 @@ fn contours(t: &Ttf, ch: char, dev: f64) -> (Vec<Vec<(f64, f64)>>, f64) {
         }
     }
     out.retain(|c| c.len() >= 3);
-    (out, t.advance(g) as f64 * s)
+    out
 }
 
 /// The vertices GLU_TESS_COMBINE made for the polygon being tessellated.
@@ -267,26 +273,17 @@ fn loops(cs: &[Vec<(f64, f64)>], z: f32) {
 
 #[allow(clippy::too_many_arguments)]
 pub extern "C" fn use_font_outlines(hdc: u32, first: u32, count: u32, base: u32, dev: f32, ext: f32, format: u32, gmf: *mut f32, wide: u32) -> u32 {
-    // The DC's font: its family (TEXTMETRIC's tmPitchAndFamily), weight
-    // and slant pick the file.
+    // The em: TEXTMETRIC's height less its internal leading.
     let metrics = user(b"GetTextMetricsA\0");
-    if metrics == 0 || hdc == 0 {
+    let glyph = user(if wide != 0 { b"GetGlyphOutlineW\0" } else { b"GetGlyphOutlineA\0" });
+    if metrics == 0 || glyph == 0 || hdc == 0 {
         return 0;
     }
-    let mut tm = [0u8; 64];
-    if call!(metrics, (u32, *mut u8) -> i32, hdc, tm.as_mut_ptr()) == 0 {
+    let mut tm = [0i32; 16];
+    if call!(metrics, (u32, *mut i32) -> i32, hdc, tm.as_mut_ptr()) == 0 {
         return 0;
     }
-    let weight = i32::from_le_bytes([tm[28], tm[29], tm[30], tm[31]]);
-    let (italic, family) = (tm[48] != 0, tm[51] & 0xf0);
-    let kind = match family {
-        0x10 => 1,
-        0x30 => 2,
-        _ => 0,
-    };
-    let Some(t) = font(kind * 4 + (weight >= 600) as usize + 2 * italic as usize).or_else(|| font(0)) else {
-        return 0;
-    };
+    let em = (tm[0] - tm[3]).max(1) as f64;
     let dev = if dev > 0.0 { dev as f64 } else { 0.005 };
     let ext = ext.max(0.0);
     let polygons = format == WGL_FONT_POLYGONS;
@@ -304,9 +301,13 @@ pub extern "C" fn use_font_outlines(hdc: u32, first: u32, count: u32, base: u32,
     }
     for i in 0..count {
         let c = first + i;
-        // The A form's characters are the font's code points (bytes).
-        let ch = char::from_u32(if wide != 0 { c & 0xffff } else { c & 0xff }).unwrap_or(' ');
-        let (cs, adv) = contours(t, ch, dev);
+        let Some((ops, adv)) = native(glyph, hdc, if wide != 0 { c & 0xffff } else { c & 0xff }, em) else {
+            if polygons {
+                gl!(gluDeleteTess, (u32), tess);
+            }
+            return 0;
+        };
+        let cs = contours(&ops, dev);
         gl!(glNewList, (u32, u32), base + i, GL_COMPILE);
         if polygons {
             face(tess, &cs, 0.0, true);

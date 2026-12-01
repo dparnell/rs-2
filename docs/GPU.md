@@ -325,11 +325,11 @@ screen; an rs2 DIVE.DLL would use the same path.
   `wglUseFontBitmapsA/W` is W32GL's own (userland/w32gl/src/font.rs),
   as pglUseFont with GDI: each glyph of the DC's font drawn by
   W32USER's TextOut into a 24-bit memory bitmap, read with GetDIBits.
-  `wglUseFontOutlinesA/W` is W32GL's too (outline.rs): the glyphs come
-  from the TrueType file rs2 draws the DC's face with (PSFONTS\LIB*.TTF,
-  sans, serif or mono by TEXTMETRIC's family, with its weight and
-  slant; read with the gpi crate's reader, since W32USER's
-  GetGlyphOutline is a stub), scaled so the em is 1.0, curves flattened
+  `wglUseFontOutlinesA/W` is W32GL's too (outline.rs): each glyph's
+  outline comes from W32USER's GetGlyphOutline (GGO_NATIVE, through a
+  MAT2 that makes the em about 1024 pels so the whole-pel advance is
+  precise), scaled so the em is 1.0 (TEXTMETRIC's height less its
+  internal leading), curves flattened
   to within `deviation`. WGL_FONT_POLYGONS lists hold the face
   tessellated by GLU (non-zero winding) at z 0 with normal +z and, with
   `extrusion`, the back at z -extrusion and the sides with their outward
@@ -352,7 +352,7 @@ screen; an rs2 DIVE.DLL would use the same path.
   core debug context with its callback, sharing, another thread's
   context, a single-buffered window, bitmap and outline font display
   lists and a color index window in the default palette and a logical
-  one (71 checks); `GL32 WAIT` then spins a triangle under a caption:
+  one (79 checks, with GDI's GetGlyphOutline); `GL32 WAIT` then spins a triangle under a caption:
 
   ```text
   userland64/opengl/build.sh

@@ -1594,17 +1594,6 @@ pub extern "stdcall" fn GetFontData(_h: u32, _t: u32, _o: u32, _b: u32, _n: u32)
     0xffff_ffff
 }
 
-/// GetGlyphOutline: GDI_ERROR.
-#[unsafe(no_mangle)]
-pub extern "stdcall" fn GetGlyphOutlineA(_h: u32, _c: u32, _f: u32, _m: u32, _n: u32, _b: u32, _t: u32) -> u32 {
-    0xffff_ffff
-}
-
-#[unsafe(no_mangle)]
-pub extern "stdcall" fn GetGlyphOutlineW(_h: u32, _c: u32, _f: u32, _m: u32, _n: u32, _b: u32, _t: u32) -> u32 {
-    0xffff_ffff
-}
-
 /// The font faces for EnumFontFamilies(Ex) and EnumFonts: the callback
 /// gets (ENUMLOGFONT(EX), NEW)TEXTMETRIC(EX), FontType, lParam) for each
 /// face (or the one named), until it returns 0.

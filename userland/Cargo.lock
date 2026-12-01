@@ -1110,6 +1110,7 @@ dependencies = [
 name = "w32user-dll"
 version = "0.1.0"
 dependencies = [
+ "gpi",
  "os2",
 ]
 

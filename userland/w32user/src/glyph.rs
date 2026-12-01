@@ -1,0 +1,357 @@
+//! GetGlyphOutlineA/W: a glyph of the DC's font as metrics, a bitmap
+//! (1 bit, or 5, 17 or 65 levels of grey) or its outline (TrueType's
+//! quadratic splines, or cubic Béziers), through the program's MAT2.
+//!
+//! The outlines are those of the file PM draws the DC's face with (as
+//! PMWIN's fonts.rs picks it: IBM's Type 1 font in PSFONTS where
+//! installed, else rs2's Liberation TrueType font), read with gpi's
+//! readers. The em is the LOGFONT's, as `apply_font` gives it to PM (a
+//! LOGFONT width stretches x); the system font's is PM's lEmHeight. The raster faces (System,
+//! Fixedsys, Terminal) are drawn by PM with outline faces too, so they
+//! answer as Helvetica and Courier. No hinting: outlines are as designed,
+//! scaled.
+
+use alloc::boxed::Box;
+use alloc::vec::Vec;
+
+use gpi::font::Outlines;
+use gpi::math::{ceil, floor};
+use gpi::ttf::{Coverage, Op, Ttf};
+use gpi::type1::Type1;
+
+use crate::gdi::{self, dc, obj, Obj};
+use crate::pm::GpiQueryFontMetrics;
+
+const GDI_ERROR: u32 = 0xffff_ffff;
+const GGO_METRICS: u32 = 0;
+const GGO_BITMAP: u32 = 1;
+const GGO_NATIVE: u32 = 2;
+const GGO_BEZIER: u32 = 3;
+const GGO_GRAY2_BITMAP: u32 = 4;
+const GGO_GRAY8_BITMAP: u32 = 6;
+const GGO_GLYPH_INDEX: u32 = 0x80;
+const TT_POLYGON_TYPE: u32 = 24;
+const TT_PRIM_LINE: u16 = 1;
+const TT_PRIM_QSPLINE: u16 = 2;
+const TT_PRIM_CSPLINE: u16 = 3;
+
+/// The faces (sans, serif, mono) by style (regular, bold, italic, bold
+/// italic): IBM's file, then rs2's.
+const FILES: [[(&[u8], &[u8]); 4]; 3] = [
+    [(b"HELV.PFB", b"LIBSANS.TTF"), (b"HELVB.PFB", b"LIBSANSB.TTF"), (b"HELVI.PFB", b"LIBSANSI.TTF"), (b"HELVBI.PFB", b"LIBSANBI.TTF")],
+    [(b"TNR.PFB", b"LIBSERIF.TTF"), (b"TNRB.PFB", b"LIBSERFB.TTF"), (b"TNRI.PFB", b"LIBSERFI.TTF"), (b"TNRBI.PFB", b"LIBSRFBI.TTF")],
+    [(b"COUR.PFB", b"LIBMONO.TTF"), (b"COURB.PFB", b"LIBMONOB.TTF"), (b"COURI.PFB", b"LIBMONOI.TTF"), (b"COURBI.PFB", b"LIBMONBI.TTF")],
+];
+
+/// The faces read so far (each once; None: neither file is there).
+static FONTS: crate::Global<[[Option<Option<&'static dyn Outlines>>; 4]; 3]> = crate::Global::new([[None; 4]; 3]);
+
+fn read_file(name: &[u8]) -> Option<Vec<u8>> {
+    let mut v = [0u32; 1];
+    // QSV_BOOT_DRIVE
+    unsafe { os2::DosQuerySysInfo(5, 5, v.as_mut_ptr(), 4) };
+    let drive = if (1..=26).contains(&v[0]) { b'A' + v[0] as u8 - 1 } else { b'C' };
+    let mut path = alloc::vec![drive, b':', b'\\'];
+    path.extend_from_slice(b"PSFONTS\\");
+    path.extend_from_slice(name);
+    path.push(0);
+    let (mut f, mut action) = (0u32, 0u32);
+    if unsafe { os2::DosOpen(path.as_ptr(), &mut f, &mut action, 0, 0, 0x0001, 0x0040, core::ptr::null_mut()) } != 0 {
+        return None;
+    }
+    let mut data = Vec::new();
+    let mut buf = [0u8; 4096];
+    loop {
+        let mut n = 0;
+        if unsafe { os2::DosRead(f, buf.as_mut_ptr(), buf.len() as u32, &mut n) } != 0 || n == 0 {
+            break;
+        }
+        data.extend_from_slice(&buf[..n as usize]);
+    }
+    unsafe { os2::DosClose(f) };
+    Some(data)
+}
+
+fn face(family: usize, style: usize) -> Option<&'static dyn Outlines> {
+    let slot = &mut FONTS.get()[family][style];
+    if let Some(f) = *slot {
+        return f;
+    }
+    let (pfb, ttf) = FILES[family][style];
+    let f: Option<&'static dyn Outlines> = if let Some(t) = read_file(pfb).and_then(|d| Type1::parse(&d)) {
+        Some(Box::leak(Box::new(t)))
+    } else if let Some(d) = read_file(ttf) {
+        let d: &'static [u8] = Box::leak(d.into_boxed_slice());
+        Ttf::parse(d).map(|t| &*Box::leak(Box::new(t)) as &'static dyn Outlines)
+    } else {
+        None
+    };
+    *slot = Some(f);
+    f
+}
+
+/// MAT2's FIXED (fraction, then integer part).
+fn fixed(v: u32) -> f64 {
+    (v as i32) as f64 / 65536.0
+}
+
+fn to_fixed(v: f64) -> u32 {
+    (floor(v * 65536.0 + 0.5) as i64) as i32 as u32
+}
+
+fn glyph_outline(h: u32, ch: u32, format: u32, gm: u32, cb: u32, buf: u32, mat: u32, wide: bool) -> u32 {
+    let hdc = (h & 0xffff) as u16;
+    if gm == 0 || mat == 0 || format & GGO_GLYPH_INDEX != 0 {
+        return GDI_ERROR;
+    }
+    let format = format & 0x7f;
+    if format > GGO_GRAY8_BITMAP {
+        return GDI_ERROR;
+    }
+    let Some(d) = dc(hdc) else { return GDI_ERROR };
+    let f = match obj(d.s.font) {
+        Some(Obj::Font(f)) => f,
+        _ => gdi::sys_font(),
+    };
+    // The em: the LOGFONT's (a cell height is about 1.2 em, as
+    // apply_font gives PM); for the system font, PM's.
+    let hpx = if f.height < 0 { -f.height } else if f.height > 0 { f.height * 5 / 6 } else { 0 };
+    let em = if hpx > 0 {
+        hpx as f64
+    } else {
+        gdi::apply_font(d);
+        let mut fm = [0u8; 256];
+        unsafe { GpiQueryFontMetrics(d.hps, 208, fm.as_mut_ptr()) };
+        i32::from_le_bytes([fm[68], fm[69], fm[70], fm[71]]).max(1) as f64
+    };
+    // The x em: a LOGFONT width is an average character width, PM's
+    // character box twice it (apply_font).
+    let xr = if f.width > 0 && hpx > 0 { (f.width * 2) as f64 / hpx as f64 } else { 1.0 };
+    let family = match f.face {
+        3 => 1,
+        1 | 4 => 2,
+        _ => 0,
+    };
+    let style = (f.weight >= 600) as usize + 2 * f.italic as usize;
+    let Some(font) = face(family, style).or_else(|| face(family, 0)) else { return GDI_ERROR };
+
+    // The character: the A form's in code page 1252.
+    let ch = if wide || ch < 0x80 {
+        ch & 0xffff
+    } else if ch < 0x100 {
+        crate::cptab::CP1252[(ch - 0x80) as usize] as u32
+    } else {
+        ch & 0xffff
+    };
+    let ch = char::from_u32(ch).unwrap_or(' ');
+    let (outline, adv) = font.outline(ch);
+    // The exact scale (scale_for nudges small sizes' x-height to whole
+    // pels; not above 40).
+    let s = font.scale_for(em * 1000.0) / 1000.0;
+    let m = [0, 4, 8, 12].map(|o| fixed(crate::rd32(mat, o)));
+    // Font units to device pels (y up): scaled, then MAT2.
+    let tx = |p: (f64, f64)| -> (f64, f64) {
+        let (x, y) = (p.0 * s * xr, p.1 * s);
+        (x * m[0] + y * m[2], x * m[1] + y * m[3])
+    };
+    let ops: Vec<Op> = outline
+        .iter()
+        .map(|o| match *o {
+            Op::M(p) => Op::M(tx(p)),
+            Op::L(p) => Op::L(tx(p)),
+            Op::Q(a, b) => Op::Q(tx(a), tx(b)),
+            Op::C(a, b, c) => Op::C(tx(a), tx(b), tx(c)),
+        })
+        .collect();
+
+    // GLYPHMETRICS: the black box (whole pels round the outline), its
+    // top-left corner from the origin, and the advance.
+    let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+    for o in &ops {
+        let pts: &[(f64, f64)] = match o {
+            Op::M(p) | Op::L(p) => core::slice::from_ref(p),
+            Op::Q(a, b) => &[*a, *b][..],
+            Op::C(a, b, c) => &[*a, *b, *c][..],
+        };
+        for &(x, y) in pts {
+            (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+        }
+    }
+    let empty = x0 > x1;
+    let (left, top, bw, bh) = if empty {
+        (0, 0, 1, 1)
+    } else {
+        let (l, t) = (floor(x0) as i32, ceil(y1) as i32);
+        (l, t, (ceil(x1) as i32 - l).max(1), (t - floor(y0) as i32).max(1))
+    };
+    let a = adv * s * xr;
+    let (incx, incy) = (floor(a * m[0] + 0.5) as i16, floor(a * m[1] + 0.5) as i16);
+    crate::wr32(gm, 0, bw as u32);
+    crate::wr32(gm, 4, bh as u32);
+    crate::wr32(gm, 8, left as u32);
+    crate::wr32(gm, 12, top as u32);
+    crate::wr32(gm, 16, incx as u16 as u32 | (incy as u16 as u32) << 16);
+    if format == GGO_METRICS {
+        return 1;
+    }
+
+    let out: Vec<u8> = match format {
+        GGO_NATIVE | GGO_BEZIER => curves(&ops, format == GGO_BEZIER),
+        _ if empty => Vec::new(),
+        _ => bitmap(&ops, format, left, top, bw, bh),
+    };
+    if cb == 0 || buf == 0 {
+        return out.len() as u32;
+    }
+    if (cb as usize) < out.len() {
+        return GDI_ERROR;
+    }
+    unsafe { core::ptr::copy_nonoverlapping(out.as_ptr(), buf as *mut u8, out.len()) };
+    out.len() as u32
+}
+
+/// The glyph drawn into its black box: GGO_BITMAP one bit a pel (set at
+/// half coverage or more), the grey formats a byte a pel of 0..=4, 16 or
+/// 64; rows from the top, each a whole number of dwords.
+fn bitmap(ops: &[Op], format: u32, left: i32, top: i32, w: i32, h: i32) -> Vec<u8> {
+    let (w, h) = (w as usize, h as usize);
+    let mut c = Coverage::new(w + 1, h);
+    let pel = |p: (f64, f64)| (p.0 - left as f64, top as f64 - p.1);
+    let (mut at, mut start) = ((0.0, 0.0), (0.0, 0.0));
+    for o in ops {
+        match *o {
+            Op::M(p) => {
+                if at != start {
+                    c.line(pel(at), pel(start));
+                }
+                (at, start) = (p, p);
+            }
+            Op::L(p) => {
+                c.line(pel(at), pel(p));
+                at = p;
+            }
+            Op::Q(a, b) => {
+                c.quad(pel(at), pel(a), pel(b));
+                at = b;
+            }
+            Op::C(a, b, d) => {
+                c.cubic(pel(at), pel(a), pel(b), pel(d));
+                at = d;
+            }
+        }
+    }
+    if at != start {
+        c.line(pel(at), pel(start));
+    }
+    let cov = c.finish();
+    let at = |x: usize, y: usize| cov[y * (w + 1) + x] as u32;
+    if format == GGO_BITMAP {
+        let stride = w.div_ceil(32) * 4;
+        let mut out = alloc::vec![0u8; stride * h];
+        for y in 0..h {
+            for x in 0..w {
+                if at(x, y) >= 128 {
+                    out[y * stride + x / 8] |= 0x80 >> (x % 8);
+                }
+            }
+        }
+        out
+    } else {
+        let levels = [4u32, 16, 64][(format - GGO_GRAY2_BITMAP) as usize];
+        let stride = w.next_multiple_of(4);
+        let mut out = alloc::vec![0u8; stride * h];
+        for y in 0..h {
+            for x in 0..w {
+                out[y * stride + x] = ((at(x, y) * levels + 127) / 255) as u8;
+            }
+        }
+        out
+    }
+}
+
+/// The outline as TTPOLYGONHEADERs, each followed by its TTPOLYCURVEs
+/// (POINTFX: 16.16 pels, y up): lines, and quadratic splines (GGO_NATIVE)
+/// or cubic Béziers (GGO_BEZIER, the quadratics raised). A Type 1 font's
+/// cubics are cubic in both.
+fn curves(ops: &[Op], bezier: bool) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut header = usize::MAX;
+    let mut cur: Option<(u16, usize)> = None;
+    let mut at = (0.0, 0.0);
+    let pt = |out: &mut Vec<u8>, p: (f64, f64)| {
+        out.extend_from_slice(&to_fixed(p.0).to_le_bytes());
+        out.extend_from_slice(&to_fixed(p.1).to_le_bytes());
+    };
+    let close = |out: &mut Vec<u8>, header: usize| {
+        if header != usize::MAX {
+            let cb = (out.len() - header) as u32;
+            out[header..header + 4].copy_from_slice(&cb.to_le_bytes());
+        }
+    };
+    // A TTPOLYCURVE of `kind` (a run of lines is one), its count kept.
+    let begin = |out: &mut Vec<u8>, cur: &mut Option<(u16, usize)>, kind: u16, n: u16| {
+        match cur {
+            Some((k, o)) if *k == kind && kind == TT_PRIM_LINE => {
+                let c = u16::from_le_bytes([out[*o + 2], out[*o + 3]]) + n;
+                out[*o + 2..*o + 4].copy_from_slice(&c.to_le_bytes());
+            }
+            _ => {
+                *cur = Some((kind, out.len()));
+                out.extend_from_slice(&kind.to_le_bytes());
+                out.extend_from_slice(&n.to_le_bytes());
+            }
+        }
+    };
+    for o in ops {
+        match *o {
+            Op::M(p) => {
+                close(&mut out, header);
+                header = out.len();
+                out.extend_from_slice(&0u32.to_le_bytes());
+                out.extend_from_slice(&TT_POLYGON_TYPE.to_le_bytes());
+                pt(&mut out, p);
+                cur = None;
+                at = p;
+            }
+            Op::L(p) => {
+                begin(&mut out, &mut cur, TT_PRIM_LINE, 1);
+                pt(&mut out, p);
+                at = p;
+            }
+            Op::Q(a, b) if !bezier => {
+                begin(&mut out, &mut cur, TT_PRIM_QSPLINE, 2);
+                pt(&mut out, a);
+                pt(&mut out, b);
+                at = b;
+            }
+            Op::Q(a, b) => {
+                let c1 = (at.0 + 2.0 / 3.0 * (a.0 - at.0), at.1 + 2.0 / 3.0 * (a.1 - at.1));
+                let c2 = (b.0 + 2.0 / 3.0 * (a.0 - b.0), b.1 + 2.0 / 3.0 * (a.1 - b.1));
+                begin(&mut out, &mut cur, TT_PRIM_CSPLINE, 3);
+                pt(&mut out, c1);
+                pt(&mut out, c2);
+                pt(&mut out, b);
+                at = b;
+            }
+            Op::C(a, b, c) => {
+                begin(&mut out, &mut cur, TT_PRIM_CSPLINE, 3);
+                pt(&mut out, a);
+                pt(&mut out, b);
+                pt(&mut out, c);
+                at = c;
+            }
+        }
+    }
+    close(&mut out, header);
+    out
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn GetGlyphOutlineA(h: u32, c: u32, f: u32, gm: u32, cb: u32, buf: u32, mat: u32) -> u32 {
+    glyph_outline(h, c, f, gm, cb, buf, mat, false)
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn GetGlyphOutlineW(h: u32, c: u32, f: u32, gm: u32, cb: u32, buf: u32, mat: u32) -> u32 {
+    glyph_outline(h, c, f, gm, cb, buf, mat, true)
+}
