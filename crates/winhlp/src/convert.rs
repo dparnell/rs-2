@@ -209,9 +209,9 @@ fn parse_num(s: &[u8]) -> Option<u32> {
     }
 }
 
-struct Ctx<'h, 'a> {
-    h: &'h Help<'a>,
-    opts: &'h Options<'h>,
+/// What is worked out once for a help file: lookups to topics (their
+/// index in `Help::list`), the fonts.
+struct Tables {
     /// Context hashes to topics, sorted.
     contexts: Vec<(u32, usize)>,
     map: Vec<(u32, usize)>,
@@ -219,6 +219,33 @@ struct Ctx<'h, 'a> {
     fonts: Vec<FontMap>,
     /// The topics that are emitted (with their res = index + 1).
     count: usize,
+}
+
+impl Tables {
+    fn new(h: &Help<'_>, warnings: &mut Vec<String>) -> Result<Self, Error> {
+        let n = h.list.len();
+        if n == 0 {
+            return Err(Error::Invalid("no topics"));
+        }
+        // The compiler takes at most 32767 panels.
+        let count = n.min(0x7fff);
+        if count < n {
+            warnings.push(format!("{} topics past the 32767th left out", n - count));
+        }
+        let mut contexts: Vec<(u32, usize)> = h.contexts().into_iter().filter_map(|(hv, o)| Some((hv, h.topic_at(o)?))).collect();
+        contexts.sort_unstable();
+        let mut map: Vec<(u32, usize)> = h.map().into_iter().filter_map(|(id, o)| Some((id, h.topic_at(o)?))).collect();
+        map.sort_unstable();
+        let contents = h.contents.and_then(|c| h.topic_at(c)).filter(|&c| c < count).unwrap_or(0);
+        let fonts: Vec<FontMap> = h.fonts.iter().map(map_font).collect();
+        Ok(Tables { contexts, map, contents, fonts, count })
+    }
+}
+
+struct Ctx<'h, 'a> {
+    h: &'h Help<'a>,
+    opts: &'h Options<'h>,
+    t: &'h Tables,
 }
 
 impl Ctx<'_, '_> {
@@ -237,13 +264,13 @@ impl Ctx<'_, '_> {
     }
 
     fn by_hash(&self, h: u32) -> Option<usize> {
-        let i = self.contexts.binary_search_by_key(&h, |c| c.0).ok()?;
-        Some(self.contexts[i].1)
+        let i = self.t.contexts.binary_search_by_key(&h, |c| c.0).ok()?;
+        Some(self.t.contexts[i].1)
     }
 
     fn by_map(&self, n: u32) -> Option<usize> {
-        let i = self.map.binary_search_by_key(&n, |c| c.0).ok()?;
-        Some(self.map[i].1)
+        let i = self.t.map.binary_search_by_key(&n, |c| c.0).ok()?;
+        Some(self.t.map[i].1)
     }
 
     fn target(&self, hot: &Hot<'_>) -> Option<Target> {
@@ -265,7 +292,7 @@ impl Ctx<'_, '_> {
             Hot::Macro(m) => return self.macro_target(m),
         };
         match t {
-            Target::Jump(i) | Target::Popup(i) if i >= self.count => None,
+            Target::Jump(i) | Target::Popup(i) if i >= self.t.count => None,
             _ => Some(t),
         }
     }
@@ -283,12 +310,12 @@ impl Ctx<'_, '_> {
                 b"popupcontext" | b"pc" if self.own(a(0)) => parse_num(a(1)).and_then(|n| self.by_map(n)).map(Target::Popup),
                 b"jumphash" | b"jh" if self.own(a(0)) => parse_num(a(1)).and_then(|n| self.by_hash(n)).map(Target::Jump),
                 b"popuphash" | b"ph" if self.own(a(0)) => parse_num(a(1)).and_then(|n| self.by_hash(n)).map(Target::Popup),
-                b"jumpcontents" if self.own(a(0)) => Some(Target::Jump(self.contents)),
-                b"contents" => Some(Target::Jump(self.contents)),
+                b"jumpcontents" if self.own(a(0)) => Some(Target::Jump(self.t.contents)),
+                b"contents" => Some(Target::Jump(self.t.contents)),
                 _ => None,
             };
             if let Some(t) = t {
-                if matches!(t, Target::Jump(i) | Target::Popup(i) if i < self.count) {
+                if matches!(t, Target::Jump(i) | Target::Popup(i) if i < self.t.count) {
                     return Some(t);
                 }
             }
@@ -309,7 +336,7 @@ impl Ctx<'_, '_> {
                 return true;
             }
             if matches!(l.kind, TL_DISPLAY | TL_TABLE | TL_DISPLAY30) {
-                f(l.kind, t.data1(l), &l.data2);
+                f(l.kind, &l.data1, &l.data2);
             }
             true
         });
@@ -677,7 +704,7 @@ impl<'c, 'h, 'a> Writer<'c, 'h, 'a> {
             }
             Ev::Text(s) => self.text(s),
             Ev::Font(n) => {
-                self.font = self.c.fonts.get(n as usize).copied().or(self.font);
+                self.font = self.c.t.fonts.get(n as usize).copied().or(self.font);
             }
             Ev::Break => {
                 self.end_link_if_table();
@@ -816,15 +843,14 @@ fn chars(units: i32) -> u8 {
 }
 
 fn load_pic(hfs: &Hfs<'_>, p: &Pics, name: &[u8]) -> Option<Picture> {
-    let data: &[u8] = if let Some(n) = name.strip_prefix(b"E") {
+    if let Some(n) = name.strip_prefix(b"E") {
         let i: usize = core::str::from_utf8(n).ok()?.parse().ok()?;
-        p.embedded.get(i)?.as_slice()
+        pict::decode(p.embedded.get(i)?)
     } else {
         let mut pipe = b"|".to_vec();
         pipe.extend_from_slice(name);
-        hfs.file(name).or_else(|| hfs.file(&pipe))?
-    };
-    pict::decode(data)
+        pict::decode(&hfs.file(name).or_else(|| hfs.file(&pipe))?)
+    }
 }
 
 /// Text for a heading or index line: code page 437, no line ends.
@@ -841,100 +867,158 @@ fn line_text(s: &[u8], max: usize) -> Vec<u8> {
     t[..t.len().min(max)].to_vec()
 }
 
+/// What goes in the table of contents and the index.
+struct Plan {
+    /// The panels in TOC order: topic and heading level (0: hidden).
+    order: Vec<(usize, u8)>,
+    /// K keywords and their panels (`res`), in file order.
+    keywords: Vec<(Vec<u8>, Vec<u16>)>,
+    /// Each topic's keywords (index into `keywords`).
+    kw_topics: Vec<Vec<usize>>,
+}
+
+impl Plan {
+    fn new(ctx: &Ctx<'_, '_>, warnings: &mut Vec<String>) -> Self {
+        let (h, count, contents) = (ctx.h, ctx.t.count, ctx.t.contents);
+        // Keywords: per topic for the index, and the lookup table.
+        let mut kw_topics: Vec<Vec<usize>> = vec![Vec::new(); count];
+        let mut keywords: Vec<(Vec<u8>, Vec<u16>)> = Vec::new();
+        let mut index_entries = 0usize;
+        for (k, offs) in h.keywords() {
+            let res = panels(h, count, offs);
+            if res.is_empty() {
+                continue;
+            }
+            let ki = keywords.len();
+            for &r in &res {
+                if index_entries < 0xffff {
+                    kw_topics[r as usize - 1].push(ki);
+                    index_entries += 1;
+                }
+            }
+            keywords.push((k, res));
+        }
+        if index_entries >= 0xffff {
+            warnings.push(String::from("index entries past the 65535th left out"));
+        }
+
+        // The contents tree: the contents topic, the topics it jumps to
+        // and theirs, while that stays small.
+        let max = ctx.opts.max_contents;
+        let mut tree: Vec<(usize, u8)> = vec![(contents, 1)];
+        let mut placed: BTreeSet<usize> = BTreeSet::new();
+        placed.insert(contents);
+        let level2: Vec<usize> = ctx.jumps(contents).into_iter().filter(|t| placed.insert(*t)).collect();
+        let mut level3: Vec<Vec<usize>> = Vec::new();
+        let mut total = 1 + level2.len();
+        for &t in &level2 {
+            let kids: Vec<usize> = if total < max { ctx.jumps(t).into_iter().filter(|k| !placed.contains(k)).collect() } else { Vec::new() };
+            let kids: Vec<usize> = if total + kids.len() <= max { kids } else { Vec::new() };
+            for &k in &kids {
+                placed.insert(k);
+            }
+            total += kids.len();
+            level3.push(kids);
+        }
+        for (i, &t) in level2.iter().enumerate() {
+            tree.push((t, 2));
+            for &k in &level3[i] {
+                tree.push((k, 3));
+            }
+        }
+        let order = tree.iter().copied().chain((0..count).filter(|i| !placed.contains(i)).map(|i| (i, 0))).collect();
+        Plan { order, keywords, kw_topics }
+    }
+}
+
+/// The panels (`res`) of topic offsets, each once.
+fn panels(h: &Help<'_>, count: usize, offs: Vec<u32>) -> Vec<u16> {
+    let mut res: Vec<u16> = Vec::new();
+    for o in offs {
+        if let Some(t) = h.topic_at(o).filter(|&t| t < count) {
+            if !res.contains(&(t as u16 + 1)) {
+                res.push(t as u16 + 1);
+            }
+        }
+    }
+    res
+}
+
+/// Topic `i`'s IPF text.
+fn write_topic<'c, 'h, 'a>(ctx: &'c Ctx<'h, 'a>, pics: &'c RefCell<Pics>, i: usize, warnings: &mut Vec<String>) -> Writer<'c, 'h, 'a> {
+    let mut w = Writer::new(ctx, pics);
+    ctx.records(i, &mut |kind, d1, d2| {
+        let _ = decode(kind, d1, d2, &mut |e| w.event(e));
+    });
+    w.end_link();
+    if w.truncated {
+        warnings.push(format!("topic {} cut at {} KB of IPF source", i + 1, TOPIC_MAX / 1024));
+    }
+    w
+}
+
+/// Topic `i`'s heading line: its title, else its first words (`plain`),
+/// else the file's.
+fn heading(src: &mut Vec<u8>, h: &Help<'_>, i: usize, level: u8, plain: &[u8], title: &[u8]) {
+    let mut t = line_text(&h.list[i].title, 120);
+    if t.is_empty() {
+        t = line_text(plain, 60);
+    }
+    if t.is_empty() {
+        t = title.to_vec();
+    }
+    let hide = if level == 0 { " hide" } else { "" };
+    src.extend_from_slice(format!(":h{} res={}{hide}.", level.max(1), i + 1).as_bytes());
+    src.extend_from_slice(&t);
+    src.push(b'\n');
+}
+
+fn new_pics() -> RefCell<Pics> {
+    RefCell::new(Pics { embedded: Vec::new(), decoded: BTreeMap::new() })
+}
+
 /// Convert; when the IPF dictionary overflows (more than 65535
 /// different words), again with long words cut into pieces.
 pub fn convert(data: &[u8], opts: &Options<'_>) -> Result<Converted, Error> {
-    let mut r = convert_once(data, opts);
+    let h = Help::parse(data)?;
+    let mut warnings = Vec::new();
+    let t = Tables::new(&h, &mut warnings)?;
+    let ctx = Ctx { h: &h, opts, t: &t };
+    let plan = Plan::new(&ctx, &mut warnings);
+    let ipf = retry(opts, &mut warnings, |o, w| {
+        let ctx = Ctx { h: &h, opts: o, t: &t };
+        compile_all(&ctx, &plan, w, true)
+    });
+    finish(&h, &t, plan, ipf, warnings)
+}
+
+/// Compile with `f`; when the IPF dictionary overflows, again with words
+/// cut after 8, 4, then 2 letters.
+fn retry(opts: &Options<'_>, warnings: &mut Vec<String>, mut f: impl FnMut(&Options<'_>, &mut Vec<String>) -> Result<(Vec<u8>, Vec<u8>), Error>) -> Result<(Vec<u8>, Vec<u8>), Error> {
+    let mut w = Vec::new();
+    let mut r = f(opts, &mut w);
     for split in [8, 4, 2] {
         match &r {
             Err(Error::Compile { msg, .. }) if msg.starts_with("too many words") && (opts.split_words == 0 || opts.split_words > split) => {
                 let o = Options { split_words: split, ..opts.clone() };
-                r = convert_once(data, &o).map(|mut c| {
-                    c.warnings.push(format!("more than 65535 different words: words cut after {split} letters"));
-                    c
-                });
+                w.clear();
+                r = f(&o, &mut w);
+                w.push(format!("more than 65535 different words: words cut after {split} letters"));
             }
             _ => break,
         }
     }
+    warnings.extend(w);
     r
 }
 
-fn convert_once(data: &[u8], opts: &Options<'_>) -> Result<Converted, Error> {
-    let mut h = Help::parse(data)?;
-    let mut warnings: Vec<String> = Vec::new();
-    let n = h.list.len();
-    if n == 0 {
-        return Err(Error::Invalid("no topics"));
-    }
-    // The compiler takes at most 32767 panels.
-    let count = n.min(0x7fff);
-    if count < n {
-        warnings.push(format!("{} topics past the 32767th left out", n - count));
-    }
-    let mut contexts: Vec<(u32, usize)> = h.contexts().into_iter().filter_map(|(hv, o)| Some((hv, h.topic_at(o)?))).collect();
-    contexts.sort_unstable();
-    let mut map: Vec<(u32, usize)> = h.map().into_iter().filter_map(|(id, o)| Some((id, h.topic_at(o)?))).collect();
-    map.sort_unstable();
-    let contents = h.contents.and_then(|c| h.topic_at(c)).filter(|&c| c < count).unwrap_or(0);
-    let fonts: Vec<FontMap> = h.fonts.iter().map(map_font).collect();
-    let ctx = Ctx { h: &h, opts, contexts, map, contents, fonts, count };
-
-    // Keywords: per topic for the index, and the lookup table.
-    let mut kw_topics: Vec<Vec<usize>> = vec![Vec::new(); count];
-    let mut keywords: Vec<(Vec<u8>, Vec<u16>)> = Vec::new();
-    let mut index_entries = 0usize;
-    for (k, offs) in h.keywords() {
-        let mut res: Vec<u16> = Vec::new();
-        for o in offs {
-            if let Some(t) = h.topic_at(o).filter(|&t| t < count) {
-                if !res.contains(&(t as u16 + 1)) {
-                    res.push(t as u16 + 1);
-                }
-            }
-        }
-        if res.is_empty() {
-            continue;
-        }
-        let ki = keywords.len();
-        for &r in &res {
-            if index_entries < 0xffff {
-                kw_topics[r as usize - 1].push(ki);
-                index_entries += 1;
-            }
-        }
-        keywords.push((k, res));
-    }
-    if index_entries >= 0xffff {
-        warnings.push(String::from("index entries past the 65535th left out"));
-    }
-
-    // The contents tree: the contents topic, the topics it jumps to and
-    // theirs, while that stays small.
-    let mut tree: Vec<(usize, u8)> = vec![(contents, 1)];
-    let mut placed: BTreeSet<usize> = BTreeSet::new();
-    placed.insert(contents);
-    let level2: Vec<usize> = ctx.jumps(contents).into_iter().filter(|t| placed.insert(*t)).collect();
-    let mut level3: Vec<Vec<usize>> = Vec::new();
-    let mut total = 1 + level2.len();
-    for &t in &level2 {
-        let kids: Vec<usize> = if total < opts.max_contents { ctx.jumps(t).into_iter().filter(|k| !placed.contains(k)).collect() } else { Vec::new() };
-        let kids: Vec<usize> = if total + kids.len() <= opts.max_contents { kids } else { Vec::new() };
-        for &k in &kids {
-            placed.insert(k);
-        }
-        total += kids.len();
-        level3.push(kids);
-    }
-    for (i, &t) in level2.iter().enumerate() {
-        tree.push((t, 2));
-        for &k in &level3[i] {
-            tree.push((k, 3));
-        }
-    }
-
-    // The source, compiled a topic at a time.
-    let pics = RefCell::new(Pics { embedded: Vec::new(), decoded: BTreeMap::new() });
+/// The IPF help library of every panel (`text`: with the topics' text;
+/// else only their headings and index entries) and its source when
+/// `Options::keep_source`.
+fn compile_all(ctx: &Ctx<'_, '_>, plan: &Plan, warnings: &mut Vec<String>, text: bool) -> Result<(Vec<u8>, Vec<u8>), Error> {
+    let h = ctx.h;
+    let opts = ctx.opts;
+    let pics = new_pics();
     let hfs = &h.hfs;
     let load = |name: &[u8]| -> Option<Vec<u8>> {
         let p = pics.borrow();
@@ -951,40 +1035,24 @@ fn convert_once(data: &[u8], opts: &Options<'_>) -> Result<Converted, Error> {
         src.clear();
         r
     };
-    let failed = |e: ipf::compile::CompileError, kept: Vec<u8>| Error::Compile { line: e.line, msg: e.msg, source: kept };
     src.extend_from_slice(b":userdoc.\n:title.");
     let title = line_text(&h.title, 47);
     src.extend_from_slice(&title);
     src.push(b'\n');
-    let order = tree.iter().copied().chain((0..count).filter(|i| !placed.contains(i)).map(|i| (i, 0)));
     let mut result = Ok(());
-    for (i, level) in order {
-        let mut w = Writer::new(&ctx, &pics);
-        ctx.records(i, &mut |kind, d1, d2| {
-            let _ = decode(kind, d1, d2, &mut |e| w.event(e));
-        });
-        w.end_link();
-        if w.truncated {
-            warnings.push(format!("topic {} cut at {} KB of IPF source", i + 1, TOPIC_MAX / 1024));
-        }
-        let mut t = line_text(&h.list[i].title, 120);
-        if t.is_empty() {
-            t = line_text(&w.plain, 60);
-        }
-        if t.is_empty() {
-            t = title.clone();
-        }
-        let hide = if level == 0 { " hide" } else { "" };
-        src.extend_from_slice(format!(":h{} res={}{hide}.", level.max(1), i + 1).as_bytes());
-        src.extend_from_slice(&t);
-        src.push(b'\n');
-        for &k in &kw_topics[i] {
+    for &(i, level) in &plan.order {
+        // Without the text, an untitled topic's still gives its heading.
+        let w = (text || h.list[i].title.is_empty()).then(|| write_topic(ctx, &pics, i, warnings));
+        heading(&mut src, h, i, level, w.as_ref().map_or(&[][..], |w| &w.plain), &title);
+        for &k in &plan.kw_topics[i] {
             src.extend_from_slice(b":i1.");
-            src.extend_from_slice(&line_text(&keywords[k].0, 120));
+            src.extend_from_slice(&line_text(&plan.keywords[k].0, 120));
             src.push(b'\n');
         }
         src.extend_from_slice(b":p.");
-        src.extend_from_slice(&w.out);
+        if let Some(w) = w.filter(|_| text) {
+            src.extend_from_slice(&w.out);
+        }
         src.push(b'\n');
         result = feed(&mut src);
         if result.is_err() {
@@ -995,34 +1063,94 @@ fn convert_once(data: &[u8], opts: &Options<'_>) -> Result<Converted, Error> {
         src.extend_from_slice(b":euserdoc.\n");
         result = feed(&mut src);
     }
-    let Ctx { contexts, map, .. } = ctx;
-    // The topics' text is not needed any more (the pictures are in the
-    // file's data).
-    h.topics.buf = Vec::new();
-    let ipf = match result.and_then(|_| comp.finish()) {
-        Ok(f) => f,
-        Err(e) => return Err(failed(e, kept)),
-    };
+    match result.and_then(|_| comp.finish()) {
+        Ok(f) => Ok((f, kept)),
+        Err(e) => Err(Error::Compile { line: e.line, msg: e.msg, source: kept }),
+    }
+}
 
+/// The converted file's lookups.
+fn finish(h: &Help<'_>, t: &Tables, plan: Plan, ipf: Result<(Vec<u8>, Vec<u8>), Error>, warnings: Vec<String>) -> Result<Converted, Error> {
+    let (ipf, source) = ipf?;
+    let count = t.count;
+    let mut keywords = plan.keywords;
     keywords.sort_by(|a, b| a.0.to_ascii_uppercase().cmp(&b.0.to_ascii_uppercase()));
     // A keywords: only looked up (ALink), not in the index.
     let mut akeywords: Vec<(Vec<u8>, Vec<u16>)> = h
         .akeywords()
         .into_iter()
         .filter_map(|(k, offs)| {
-            let mut res: Vec<u16> = Vec::new();
-            for o in offs {
-                if let Some(t) = h.topic_at(o).filter(|&t| t < count) {
-                    if !res.contains(&(t as u16 + 1)) {
-                        res.push(t as u16 + 1);
-                    }
-                }
-            }
+            let res = panels(h, count, offs);
             (!res.is_empty()).then_some((k, res))
         })
         .collect();
     akeywords.sort_by(|a, b| a.0.to_ascii_uppercase().cmp(&b.0.to_ascii_uppercase()));
-    let contexts = contexts.iter().filter(|c| c.1 < count).map(|&(hv, t)| (hv, t as u16 + 1)).collect();
-    let map = map.iter().filter(|c| c.1 < count).map(|&(id, t)| (id, t as u16 + 1)).collect();
-    Ok(Converted { ipf, title: h.title.clone(), contents_res: contents as u16 + 1, contexts, map, keywords, akeywords, warnings, source: kept })
+    let contexts = t.contexts.iter().filter(|c| c.1 < count).map(|&(hv, t)| (hv, t as u16 + 1)).collect();
+    let map = t.map.iter().filter(|c| c.1 < count).map(|&(id, t)| (id, t as u16 + 1)).collect();
+    Ok(Converted { ipf, title: h.title.clone(), contents_res: t.contents as u16 + 1, contexts, map, keywords, akeywords, warnings, source })
+}
+
+/// A help file converted a topic at a time: see [`crate::open`].
+pub struct Lazy<'a> {
+    h: Help<'a>,
+    t: Tables,
+    name: Option<Vec<u8>>,
+    split_words: usize,
+    /// The table of contents number of each topic's panel (res - 1) in
+    /// the outline.
+    toc: Vec<u16>,
+    title: Vec<u8>,
+}
+
+/// The outline of a help file (every panel with its heading and index
+/// entries, no text) and its lookups, and the help file to convert its
+/// topics from.
+pub fn open<'a>(src: crate::hfs::Src<'a>, opts: &Options<'_>) -> Result<(Converted, Lazy<'a>), Error> {
+    let h = Help::open(src)?;
+    let mut warnings = Vec::new();
+    let t = Tables::new(&h, &mut warnings)?;
+    let ctx = Ctx { h: &h, opts, t: &t };
+    let plan = Plan::new(&ctx, &mut warnings);
+    let mut split_words = opts.split_words;
+    let ipf = retry(opts, &mut warnings, |o, w| {
+        split_words = o.split_words;
+        let ctx = Ctx { h: &h, opts: o, t: &t };
+        compile_all(&ctx, &plan, w, false)
+    });
+    let mut toc = vec![0u16; t.count];
+    for (n, &(i, _)) in plan.order.iter().enumerate() {
+        toc[i] = n as u16;
+    }
+    let c = finish(&h, &t, plan, ipf, warnings)?;
+    let title = line_text(&h.title, 47);
+    Ok((c, Lazy { h, t, name: opts.name.map(|n| n.to_vec()), split_words, toc, title }))
+}
+
+impl Lazy<'_> {
+    /// Panel `res`'s IPF help library: that panel alone, its links
+    /// numbered as the outline's panels.
+    pub fn topic(&self, res: u16) -> Result<Vec<u8>, Error> {
+        let i = (res as usize).checked_sub(1).filter(|&i| i < self.t.count).ok_or(Error::Invalid("no such panel"))?;
+        let opts = Options { name: self.name.as_deref(), split_words: self.split_words, ..Default::default() };
+        let ctx = Ctx { h: &self.h, opts: &opts, t: &self.t };
+        let pics = new_pics();
+        let w = write_topic(&ctx, &pics, i, &mut Vec::new());
+        let mut src = b":userdoc.\n:title.".to_vec();
+        src.extend_from_slice(&self.title);
+        src.push(b'\n');
+        heading(&mut src, &self.h, i, 1, &w.plain, &self.title);
+        src.extend_from_slice(b":p.");
+        src.extend_from_slice(&w.out);
+        src.extend_from_slice(b"\n:euserdoc.\n");
+        drop(w);
+        let hfs = &self.h.hfs;
+        let load = |name: &[u8]| -> Option<Vec<u8>> {
+            let p = pics.borrow();
+            load_pic(hfs, &p, name).map(|p| p.bmp)
+        };
+        let toc = |r: u16| -> Option<u16> { self.toc.get((r as usize).checked_sub(1)?).copied() };
+        let mut comp = ipf::compile::Compiler::new(true, &load);
+        comp.number_links(&toc);
+        comp.feed(&src).and_then(|_| comp.finish()).map_err(|e| Error::Compile { line: e.line, msg: e.msg, source: Vec::new() })
+    }
 }

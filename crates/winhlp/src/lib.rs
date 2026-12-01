@@ -250,3 +250,17 @@ pub fn convert(hlp: &[u8]) -> Result<Converted, Error> {
 pub fn convert_with(hlp: &[u8], opts: &Options<'_>) -> Result<Converted, Error> {
     convert::convert(hlp, opts)
 }
+
+pub use convert::Lazy;
+pub use hfs::{ReadAt, Src};
+
+/// Open a WinHelp file to convert a topic at a time: its lookups and
+/// outline, an IPF help library with every panel's heading and index
+/// entries but no text ([`Converted::ipf`]), and the [`Lazy`] that makes
+/// a panel's text ([`Lazy::topic`]). Only the internal files needed are
+/// read from `src` (with [`Src::File`], as needed), and a topic's
+/// records when it is converted, so that a large help file needs little
+/// more memory than its outline. [`Options::keep_source`] is ignored.
+pub fn open<'a>(src: Src<'a>, opts: &Options<'_>) -> Result<(Converted, Lazy<'a>), Error> {
+    convert::open(src, opts)
+}

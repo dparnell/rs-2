@@ -146,6 +146,34 @@ fn every_file_converts() {
     }
 }
 
+/// Converted a topic at a time (`open`): the outline has the whole
+/// conversion's panels, index and lookups, and each topic's panel shows
+/// as the whole conversion's, its links to the same panels.
+#[test]
+fn lazy_matches_whole() {
+    for rel in FILES {
+        let Some(d) = media(rel) else { continue };
+        let c = convert(&d).unwrap();
+        let doc = Doc::parse(&c.ipf).unwrap();
+        let (o, lazy) = open(Src::Mem(&d), &Options::default()).unwrap();
+        let outline = Doc::parse(&o.ipf).unwrap();
+        assert_eq!(outline.header.toc_count, doc.header.toc_count, "{rel}");
+        for t in 0..doc.header.toc_count {
+            let (a, b) = (doc.toc(t).unwrap(), outline.toc(t).unwrap());
+            assert_eq!((a.level(), a.hidden(), a.title), (b.level(), b.hidden(), b.title), "{rel}");
+            assert_eq!(doc.res_of_panel(t), outline.res_of_panel(t), "{rel}");
+        }
+        assert_eq!(doc.index().len(), outline.index().len(), "{rel}");
+        assert_eq!((&c.contexts, &c.map, &c.keywords, &c.akeywords, c.contents_res), (&o.contexts, &o.map, &o.keywords, &o.akeywords, o.contents_res), "{rel}");
+        for t in 0..doc.header.toc_count {
+            let res = doc.res_of_panel(t).unwrap();
+            let one = lazy.topic(res).unwrap_or_else(|e| panic!("{rel} {res}: {e:?}"));
+            let one = Doc::parse(&one).unwrap();
+            assert_eq!(render(&one, res), render(&doc, res), "{rel} {res}");
+        }
+    }
+}
+
 /// The topic offsets worked out walking `|TOPIC` are those `|TTLBTREE`
 /// has, with the same titles.
 #[test]
@@ -303,6 +331,7 @@ fn metafile_drawn() {
     let Some(d) = media(&[BIN, "HELPEX.HLP"].concat()) else { return };
     let h = help::Help::parse(&d).unwrap();
     let f = h.hfs.file(b"|bm2").unwrap();
+    let f = &f[..];
     let o = hfs::u32_at(f, 4).unwrap() as usize;
     let (mode, cx, cy, m) = pict::metafile(&f[o..]).unwrap();
     assert_eq!((mode, cx, cy), (8, 11853, 3933));

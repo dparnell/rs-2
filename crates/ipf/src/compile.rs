@@ -144,6 +144,9 @@ enum List {
 struct Parser<'l> {
     /// Reads an `:artwork.` file by its name.
     load: &'l dyn Fn(&[u8]) -> Option<Vec<u8>>,
+    /// The TOC numbers `res=` links go to, when they are another file's
+    /// (see `Compiler::number_links`).
+    res_toc: Option<&'l dyn Fn(u16) -> Option<u16>>,
     /// The image records (from the header's image offset) and the
     /// offset each artwork file's record has.
     images: Vec<u8>,
@@ -978,6 +981,14 @@ impl<'l> Compiler<'l> {
         Ok(())
     }
 
+    /// Number the `res=` links (and link areas) with `toc` (the panel's
+    /// TOC number in another file whose panels these are, as WinHelp
+    /// files converted a topic at a time are) instead of this file's own
+    /// panels.
+    pub fn number_links(&mut self, toc: &'l dyn Fn(u16) -> Option<u16>) {
+        self.ps.res_toc = Some(toc);
+    }
+
     /// The number of the last line fed (1-based).
     pub fn line(&self) -> usize {
         self.ps.line
@@ -997,6 +1008,7 @@ impl<'l> Parser<'l> {
     fn new(load: &'l dyn Fn(&[u8]) -> Option<Vec<u8>>) -> Self {
         Parser {
             load,
+            res_toc: None,
             images: Vec::new(),
             art: Vec::new(),
             line: 0,
@@ -1035,9 +1047,13 @@ fn build(mut ps: Parser<'_>, help: bool) -> Result<Vec<u8>, CompileError> {
             by_id.entry(id.clone()).or_insert(i);
         }
     }
+    let res_toc = ps.res_toc;
     let find = |r: &Ref, line: usize| -> Result<u16, CompileError> {
         let i = match r {
-            Ref::Res(n) => by_res.get(n).copied(),
+            Ref::Res(n) => match res_toc {
+                Some(f) => f(*n).map(usize::from),
+                None => by_res.get(n).copied(),
+            },
             Ref::Id(id) => by_id.get(id).copied(),
         };
         match i {

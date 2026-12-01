@@ -3,6 +3,8 @@
 //! and picture records (see the crate documentation).
 
 use crate::Error;
+use alloc::borrow::Cow;
+use alloc::vec;
 use alloc::vec::Vec;
 
 pub fn u16_at(d: &[u8], o: usize) -> Option<u16> {
@@ -170,11 +172,55 @@ pub fn rle(src: &[u8], out: &mut Vec<u8>, limit: usize) {
     }
 }
 
+/// A help file read as needed: [`Src::File`]'s bytes come from
+/// somewhere else (an open file), a piece at a time.
+pub trait ReadAt {
+    /// The file's size.
+    fn size(&self) -> usize;
+    /// Fill `buf` from offset `off`; false when not all of it is there.
+    fn read_at(&self, off: usize, buf: &mut [u8]) -> bool;
+}
+
+/// Where a help file's bytes are: all in memory, or read as needed.
+#[derive(Clone, Copy)]
+pub enum Src<'a> {
+    Mem(&'a [u8]),
+    File(&'a dyn ReadAt),
+}
+
+impl<'a> Src<'a> {
+    pub fn size(&self) -> usize {
+        match self {
+            Src::Mem(d) => d.len(),
+            Src::File(f) => f.size(),
+        }
+    }
+
+    /// `n` bytes at `off` (fewer at the end of the file).
+    pub fn get(&self, off: usize, n: usize) -> Option<Cow<'a, [u8]>> {
+        let e = off.checked_add(n)?.min(self.size());
+        if off > e {
+            return None;
+        }
+        match *self {
+            Src::Mem(d) => d.get(off..e).map(Cow::Borrowed),
+            Src::File(f) => {
+                let mut v = vec![0u8; e - off];
+                f.read_at(off, &mut v).then_some(Cow::Owned(v))
+            }
+        }
+    }
+
+    pub fn u32(&self, off: usize) -> Option<u32> {
+        u32_at(&self.get(off, 4)?, 0)
+    }
+}
+
 /// The help file: its internal files by name.
 pub struct Hfs<'a> {
-    pub data: &'a [u8],
+    pub src: Src<'a>,
     /// (name, offset of the file header), in directory order.
-    pub files: Vec<(&'a [u8], usize)>,
+    pub files: Vec<(Vec<u8>, usize)>,
 }
 
 /// A B+tree's header fields and its pages.
@@ -238,35 +284,50 @@ impl<'a> BTree<'a> {
 
 impl<'a> Hfs<'a> {
     pub fn new(data: &'a [u8]) -> Result<Self, Error> {
-        if u32_at(data, 0) != Some(crate::MAGIC) {
+        Self::open(Src::Mem(data))
+    }
+
+    /// The help file in `src`: its directory read.
+    pub fn open(src: Src<'a>) -> Result<Self, Error> {
+        if src.u32(0) != Some(crate::MAGIC) {
             return Err(Error::BadMagic);
         }
-        let dir = u32_at(data, 4).ok_or(Error::Truncated)? as usize;
-        let mut h = Hfs { data, files: Vec::new() };
-        let d = h.file_at(dir).ok_or(Error::Truncated)?;
-        let tree = BTree::new(d)?;
+        let dir = src.u32(4).ok_or(Error::Truncated)? as usize;
+        let mut h = Hfs { src, files: Vec::new() };
+        let (s, n) = h.range_at(dir).ok_or(Error::Truncated)?;
+        let d = src.get(s, n).ok_or(Error::Truncated)?;
+        let tree = BTree::new(&d)?;
         let mut files = Vec::new();
         tree.for_each(|e| {
             let (name, o) = cstr(e, 0);
             let off = u32_at(e, o)? as usize;
-            files.push((name, off));
+            files.push((name.to_vec(), off));
             Some(o + 4)
         });
         h.files = files;
         Ok(h)
     }
 
-    /// The internal file whose header is at `o`.
-    fn file_at(&self, o: usize) -> Option<&'a [u8]> {
-        let used = u32_at(self.data, o + 4)? as usize;
+    /// Where the data of the internal file whose header is at `o` is
+    /// (offset, size).
+    fn range_at(&self, o: usize) -> Option<(usize, usize)> {
+        let used = self.src.u32(o.checked_add(4)?)? as usize;
         let s = o + 9;
-        let e = s.checked_add(used)?.min(self.data.len());
-        self.data.get(s..e)
+        let e = s.checked_add(used)?.min(self.src.size());
+        (s <= e).then_some((s, e - s))
     }
 
-    /// The internal file `name` (as the directory has it, `|SYSTEM`).
-    pub fn file(&self, name: &[u8]) -> Option<&'a [u8]> {
-        let &(_, o) = self.files.iter().find(|(n, _)| *n == name)?;
-        self.file_at(o)
+    /// Where internal file `name`'s data is in the help file (offset,
+    /// size).
+    pub fn range(&self, name: &[u8]) -> Option<(usize, usize)> {
+        let (_, o) = self.files.iter().find(|(n, _)| n == name)?;
+        self.range_at(*o)
+    }
+
+    /// The internal file `name` (as the directory has it, `|SYSTEM`):
+    /// in place in memory, else read.
+    pub fn file(&self, name: &[u8]) -> Option<Cow<'a, [u8]>> {
+        let (s, n) = self.range(name)?;
+        self.src.get(s, n)
     }
 }

@@ -1,7 +1,7 @@
 //! The internal files of a help file read into one structure: `|SYSTEM`,
 //! `|FONT`, the topics and the lookup trees.
 
-use crate::hfs::{cstr, u16_at, u32_at, BTree, Cur, Hfs};
+use crate::hfs::{cstr, u16_at, u32_at, BTree, Cur, Hfs, Src};
 use crate::topic::{self, Phrases, TopicFile, TL_TOPICHDR};
 use crate::Error;
 use alloc::vec::Vec;
@@ -60,7 +60,7 @@ pub struct Help<'a> {
     pub macros: Vec<Vec<u8>>,
     pub fonts: Vec<Font>,
     pub phrases: Option<Phrases>,
-    pub topics: TopicFile,
+    pub topics: TopicFile<'a>,
     /// Topics in file order.
     pub list: Vec<Topic>,
     /// 3.0: `|TOMAP`, TOPICPOS by topic number.
@@ -68,9 +68,18 @@ pub struct Help<'a> {
 }
 
 impl<'a> Help<'a> {
+    /// A help file in memory.
     pub fn parse(data: &'a [u8]) -> Result<Self, Error> {
-        let hfs = Hfs::new(data)?;
+        Self::open(Src::Mem(data))
+    }
+
+    /// A help file in memory or read as needed: its directory, `|SYSTEM`,
+    /// `|FONT`, the phrases and the topic list (the topics' text is read
+    /// again when it is wanted).
+    pub fn open(src: Src<'a>) -> Result<Self, Error> {
+        let hfs = Hfs::open(src)?;
         let sys = hfs.file(b"|SYSTEM").ok_or(Error::Invalid("no |SYSTEM"))?;
+        let sys = &sys[..];
         if u16_at(sys, 0) != Some(0x036c) {
             return Err(Error::Invalid("|SYSTEM magic"));
         }
@@ -94,7 +103,7 @@ impl<'a> Help<'a> {
             macros: Vec::new(),
             fonts: Vec::new(),
             phrases: None,
-            topics: TopicFile::new(&[], v30, false),
+            topics: TopicFile::new(src, 0, 0, v30, false),
             list: Vec::new(),
             tomap: Vec::new(),
         };
@@ -103,33 +112,31 @@ impl<'a> Help<'a> {
         } else {
             h.system_records(&sys[12.min(sys.len())..]);
         }
-        h.fonts = fonts(h.hfs.file(b"|FONT").unwrap_or(&[]));
+        h.fonts = fonts(&h.hfs.file(b"|FONT").unwrap_or_default());
         h.phrases = if let Some(p) = h.hfs.file(b"|Phrases") {
-            Phrases::old(p, v30, compressed)
+            Phrases::old(&p, v30, compressed)
         } else if let (Some(i), Some(m)) = (h.hfs.file(b"|PhrIndex"), h.hfs.file(b"|PhrImage")) {
-            Phrases::hall(i, m)
+            Phrases::hall(&i, &m)
         } else {
             None
         };
-        let t = h.hfs.file(b"|TOPIC").ok_or(Error::Invalid("no |TOPIC"))?;
-        h.topics = TopicFile::new(t, v30, compressed);
+        let (ts, tn) = h.hfs.range(b"|TOPIC").ok_or(Error::Invalid("no |TOPIC"))?;
+        h.topics = TopicFile::new(src, ts, tn, v30, compressed);
         if v30 {
             if let Some(m) = h.hfs.file(b"|TOMAP") {
                 h.tomap = m.chunks_exact(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
             }
         }
+        // The topics; their titles: the header's LinkData2 up to its
+        // first NUL (macros follow), phrase-expanded.
         let mut list = Vec::new();
-        h.topics.links(None, |l| {
+        h.topics.links(h.phrases.as_ref(), |l| {
             if l.kind == TL_TOPICHDR {
-                let d1 = h.topics.data1(l);
-                let num = topic::header(d1, v30).num;
-                list.push(Topic { offset: l.offset, title: Vec::new(), num, at: l.at });
+                let num = topic::header(&l.data1, v30).num;
+                list.push(Topic { offset: l.offset, title: cstr(&l.data2, 0).0.to_vec(), num, at: l.at });
             }
             true
         });
-        // Titles: the header's LinkData2 up to its first NUL (macros
-        // follow), phrase-expanded.
-        h.titles(&mut list);
         if v30 {
             // Topic numbers from |TOMAP.
             for (n, &p) in h.tomap.iter().enumerate().skip(1) {
@@ -143,20 +150,6 @@ impl<'a> Help<'a> {
         }
         h.list = list;
         Ok(h)
-    }
-
-    fn titles(&self, list: &mut [Topic]) {
-        // Walk again with phrases, only taking the headers' text.
-        let mut i = 0;
-        self.topics.links(self.phrases.as_ref(), |l| {
-            if l.kind == TL_TOPICHDR {
-                if let Some(t) = list.get_mut(i) {
-                    t.title = cstr(&l.data2, 0).0.to_vec();
-                }
-                i += 1;
-            }
-            true
-        });
     }
 
     /// `|SYSTEM` records (3.1): u16 type, u16 size, data.
@@ -222,7 +215,7 @@ impl<'a> Help<'a> {
     /// `|CONTEXT`: (hash, topic offset), sorted by hash.
     pub fn contexts(&self) -> Vec<(u32, u32)> {
         let mut v = Vec::new();
-        if let Some(t) = self.hfs.file(b"|CONTEXT").and_then(|d| BTree::new(d).ok()) {
+        if let Some(t) = self.hfs.file(b"|CONTEXT").as_deref().and_then(|d| BTree::new(d).ok()) {
             t.for_each(|e| {
                 v.push((u32_at(e, 0)?, u32_at(e, 4)?));
                 Some(8)
@@ -236,6 +229,7 @@ impl<'a> Help<'a> {
     pub fn map(&self) -> Vec<(u32, u32)> {
         let mut v = Vec::new();
         if let Some(d) = self.hfs.file(b"|CTXOMAP") {
+            let d = &d[..];
             let n = u16_at(d, 0).unwrap_or(0) as usize;
             for i in 0..n {
                 let (Some(id), Some(off)) = (u32_at(d, 2 + 8 * i), u32_at(d, 6 + 8 * i)) else { break };
@@ -258,9 +252,11 @@ impl<'a> Help<'a> {
 
     fn keyword_index(&self, tree: &[u8], data: &[u8]) -> Vec<(Vec<u8>, Vec<u32>)> {
         let mut v = Vec::new();
-        let (Some(t), Some(data)) = (self.hfs.file(tree).and_then(|d| BTree::new(d).ok()), self.hfs.file(data)) else {
+        let (Some(t), Some(data)) = (self.hfs.file(tree), self.hfs.file(data)) else {
             return v;
         };
+        let Ok(t) = BTree::new(&t) else { return v };
+        let data = &data[..];
         t.for_each(|e| {
             let (k, o) = cstr(e, 0);
             let n = u16_at(e, o)? as usize;
@@ -275,7 +271,7 @@ impl<'a> Help<'a> {
     /// `|TTLBTREE`: (topic offset, title).
     pub fn ttl(&self) -> Vec<(u32, Vec<u8>)> {
         let mut v = Vec::new();
-        if let Some(t) = self.hfs.file(b"|TTLBTREE").and_then(|d| BTree::new(d).ok()) {
+        if let Some(t) = self.hfs.file(b"|TTLBTREE").as_deref().and_then(|d| BTree::new(d).ok()) {
             t.for_each(|e| {
                 let off = u32_at(e, 0)?;
                 let (s, o) = cstr(e, 4);
