@@ -193,7 +193,8 @@ fn arg_str(p: u32, wide: bool) -> Vec<u8> {
 /// WinHelp: TRUE when the request was given to WINHELP.EXE.
 pub fn win_help(h: u32, file: u32, cmd: u32, data: u32, wide: bool) -> i32 {
     let file = arg_str(file, wide);
-    if crate::tracing() {
+    // On the serial log always: what a program asked of Windows Help.
+    {
         let t = if data >> 16 != 0 && cmd >= 0x100 { arg_str(data, wide) } else { Vec::new() };
         crate::pm::trace(format_args!("W32 WinHelp {} cmd {cmd:#x} data {data:#x} {}", alloc::string::String::from_utf8_lossy(&file), alloc::string::String::from_utf8_lossy(&t)));
     }

@@ -148,6 +148,11 @@ pub fn user_exception(f: &mut TrapFrame) {
             let r = p.space.lock().fault_in(addr as u32, write);
             match r {
                 Fault::Resolved => return,
+                // Committed memory with no frame left for it: the program
+                // sees an access violation, so say why.
+                Fault::NoMemory => {
+                    crate::trace!("out of memory: no free page for {addr:#x}, committed memory of process {} ({:x} free pages)", p.pid, crate::mm::phys::free_count());
+                }
                 Fault::Guard if f.cs as u16 == crate::arch::gdt::USER_CS64 => {
                     // 64-bit code: the stack grows without asking its
                     // exception handlers first (docs/API64.md).
