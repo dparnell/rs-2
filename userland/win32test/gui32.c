@@ -835,6 +835,67 @@ static void nc_checks(void)
     DefWindowProcA(b, WM_NCCALCSIZE, FALSE, (LPARAM)&r);
     checkv("DefWindowProc WM_NCCALCSIZE: WS_BORDER", r.left == 1 && r.top == 1 && r.right == 99 && r.bottom == 59, r.left * 1000 + r.right);
     DestroyWindow(b);
+    /* A rectangle's outline ends left of and above its right and bottom
+     * coordinates: drawn round a child on its parent (clipped out), none
+     * of it shows beside the child (Delphi's designer draws one round a
+     * control it selects). */
+    {
+        HWND p = CreateWindowExA(0, "Gui32Nc", "", WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN, 0, 0, 300, 60, main_wnd, NULL, inst, NULL);
+        HWND k = CreateWindowExA(0, "STATIC", "", WS_CHILD | WS_VISIBLE | SS_WHITERECT, 9, 9, 250, 27, p, NULL, inst, NULL);
+        HDC dc;
+        HBRUSH grey = CreateSolidBrush(RGB(128, 128, 128));
+        RECT all = { 0, 0, 300, 60 };
+        COLORREF right, below, edge;
+        UpdateWindow(p);
+        pump(100);
+        dc = GetDC(p);
+        FillRect(dc, &all, grey);
+        SelectObject(dc, GetStockObject(BLACK_PEN));
+        SelectObject(dc, GetStockObject(NULL_BRUSH));
+        Rectangle(dc, 10, 10, 259, 36);
+        right = GetPixel(dc, 259, 20);
+        below = GetPixel(dc, 100, 36);
+        edge = GetPixel(dc, 258, 20);
+        ReleaseDC(p, dc);
+        checkv("Rectangle's right edge is r - 1 (clipped by the child)", right == RGB(128, 128, 128) && edge == RGB(255, 255, 255), (long)right);
+        checkv("Rectangle's bottom edge is b - 1", below == RGB(128, 128, 128), (long)below);
+        DeleteObject(grey);
+        DestroyWindow(k);
+        DestroyWindow(p);
+    }
+    /* SetROP2 applies to the pen: an R2_XORPEN outline drawn twice is
+     * gone (Delphi's designer), R2_NOT inverts. */
+    {
+        HDC screen = GetDC(NULL), mem = CreateCompatibleDC(screen);
+        HBITMAP bm = CreateCompatibleBitmap(screen, 32, 32), old;
+        HBRUSH silver = CreateSolidBrush(RGB(192, 192, 192));
+        HPEN grey = CreatePen(PS_SOLID, 1, RGB(128, 128, 128));
+        RECT all = { 0, 0, 32, 32 };
+        COLORREF once, twice, inv;
+        old = SelectObject(mem, bm);
+        FillRect(mem, &all, silver);
+        SelectObject(mem, grey);
+        SelectObject(mem, GetStockObject(NULL_BRUSH));
+        SetROP2(mem, R2_XORPEN);
+        Rectangle(mem, 2, 2, 20, 20);
+        once = GetPixel(mem, 2, 10);
+        Rectangle(mem, 2, 2, 20, 20);
+        twice = GetPixel(mem, 2, 10);
+        SetROP2(mem, R2_NOT);
+        MoveToEx(mem, 0, 25, NULL);
+        LineTo(mem, 10, 25);
+        inv = GetPixel(mem, 5, 25);
+        SetROP2(mem, R2_COPYPEN);
+        checkv("R2_XORPEN Rectangle: pen XOR screen", once == RGB(64, 64, 64), (long)once);
+        checkv("R2_XORPEN Rectangle twice: gone", twice == RGB(192, 192, 192), (long)twice);
+        checkv("R2_NOT LineTo inverts", inv == RGB(63, 63, 63), (long)inv);
+        SelectObject(mem, old);
+        DeleteObject(bm);
+        DeleteObject(grey);
+        DeleteObject(silver);
+        DeleteDC(mem);
+        ReleaseDC(NULL, screen);
+    }
 }
 
 /* ---- Printing ---- */

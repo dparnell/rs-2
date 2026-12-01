@@ -92,6 +92,11 @@ pub fn drawing<R>(hdc: u16, src: u16, f: impl FnOnce() -> R) -> R {
         }
     }
     let r = f();
+    // A ROP2 other than R2_COPYPEN applies to this call's lines only (the
+    // PS's line mix goes back to overpaint for what draws on it next).
+    if let Some(d) = dc(hdc).filter(|d| d.s.rop2 != 13) {
+        gdi::reset_line_mix(d);
+    }
     if let Some(b) = ds {
         download(b);
     }
@@ -701,7 +706,6 @@ pub extern "stdcall" fn LineTo(h: u32, x: i32, y: i32) -> i32 {
         let (x0, y0) = d.s.pos;
         d.s.pos = (x, y);
         let Some((color, width)) = gdi::pen_color(d) else { return 1 };
-        let color = if d.s.rop2 == 6 || d.s.rop2 == 7 { 0xffffff ^ color } else { color };
         let from = gdi::pm_pt(d, x0, y0);
         let to = gdi::pm_pt(d, x, y);
         unsafe {

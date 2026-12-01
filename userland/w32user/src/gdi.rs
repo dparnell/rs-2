@@ -1244,10 +1244,45 @@ pub fn pen_color(d: &Dc) -> Option<(u32, i32)> {
                 _ => 7,
             };
             unsafe { GpiSetLineType(d.hps, lt) };
+            set_line_mix(d);
             Some((color, width.max(1) as i32))
         }
         _ => None,
     }
+}
+
+/// The DC's ROP2 (SetROP2) as the line mix: PM's FM_* codes combine
+/// pen and screen as Windows' R2_* do. (Delphi's form designer draws a
+/// selected control's outline with R2_XORPEN twice: drawn and erased.)
+fn set_line_mix(d: &Dc) {
+    let fm: u16 = match d.s.rop2 {
+        1 => 9,   // R2_BLACK: FM_ZERO
+        2 => 10,  // R2_NOTMERGEPEN: FM_NOTMERGESRC
+        3 => 7,   // R2_MASKNOTPEN: FM_SUBTRACT
+        4 => 14,  // R2_NOTCOPYPEN: FM_NOTCOPYSRC
+        5 => 8,   // R2_MASKPENNOT: FM_MASKSRCNOT
+        6 => 12,  // R2_NOT: FM_INVERT
+        7 => 4,   // R2_XORPEN: FM_XOR
+        8 => 16,  // R2_NOTMASKPEN: FM_NOTMASKSRC
+        9 => 6,   // R2_MASKPEN: FM_AND
+        10 => 11, // R2_NOTXORPEN: FM_NOTXORSRC
+        11 => 5,  // R2_NOP: FM_LEAVEALONE
+        12 => 15, // R2_MERGENOTPEN: FM_MERGENOTSRC
+        14 => 13, // R2_MERGEPENNOT: FM_MERGESRCNOT
+        15 => 1,  // R2_MERGEPEN: FM_OR
+        16 => 17, // R2_WHITE: FM_ONE
+        _ => 2,   // R2_COPYPEN: FM_OVERPAINT
+    };
+    // LINEBUNDLE: lColor, lBackColor, usMixMode...; LBB_MIX_ATTR.
+    let mut b = [0u8; 32];
+    b[8..10].copy_from_slice(&fm.to_le_bytes());
+    unsafe { GpiSetAttrs(d.hps, 1, 4, 0, b.as_ptr()) };
+}
+
+pub fn reset_line_mix(d: &Dc) {
+    let mut b = [0u8; 32];
+    b[8..10].copy_from_slice(&2u16.to_le_bytes());
+    unsafe { GpiSetAttrs(d.hps, 1, 4, 0, b.as_ptr()) };
 }
 
 /// An ellipse in the rectangle: the brush inside, the pen around.

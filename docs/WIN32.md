@@ -1052,8 +1052,12 @@ Standard page has each button twice (VCL's, then CLX's) and there is a
 Common Controls page (CLX's Win32 page). Its tooltips ("Edit
 (StdCtrls)") show while the IDE is the active application.
 
-Open at design time: after the selection leaves a control, a line of
-its sizing handles' frame can stay drawn.
+Selecting a control draws its outline on the form with an R2_XORPEN
+pen, twice (drawn, then erased). SetROP2 now applies to everything the
+pen draws (Rectangle, LineTo, polylines, ellipses...) as PM's line mix
+(FM_XOR and the rest), for that call only. Before, only LineTo looked at
+it and drew in the inverted colour, so the outline stayed: a grey line
+beside the control after it was deselected. GUI32 checks it.
 
 Speed button glyphs (the DBNavigator's among them) come from VCL's
 glyph cache, which builds each image's mask by drawing it with
