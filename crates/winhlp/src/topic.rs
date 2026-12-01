@@ -2,9 +2,11 @@
 //! TOPICLINK records walked in order, phrase decompression of their
 //! text, and the decoding of displayable text records into [`Ev`]ents.
 
-use crate::hfs::{lz77, u16_at, u32_at, Cur};
+use crate::hfs::{lz77, u16_at, u32_at, Cur, Src};
+use alloc::rc::Rc;
 use alloc::vec;
 use alloc::vec::Vec;
+use core::cell::RefCell;
 
 /// Record types.
 pub const TL_TOPICHDR: u8 = 0x02;
@@ -156,74 +158,120 @@ pub struct Link {
     /// Position in the stream.
     pub at: usize,
     pub kind: u8,
-    /// Its LinkData1 and LinkData2 (expanded) as ranges.
-    pub data1: (usize, usize),
+    /// Its LinkData1 and LinkData2 (expanded).
+    pub data1: Vec<u8>,
     pub data2: Vec<u8>,
     /// TOPICOFFSET of the record's start (3.1), or its TOPICPOS (3.0).
     pub offset: u32,
 }
 
-/// The decompressed topic stream.
-pub struct TopicFile {
-    pub buf: Vec<u8>,
-    /// Stream offset of each block's data.
-    starts: Vec<usize>,
+/// Decompressed blocks kept for the next reads.
+const CACHED_BLOCKS: usize = 4;
+
+/// The topic stream, its blocks read and decompressed as they are
+/// needed (a few kept). A position in the stream is the block number
+/// times the bytes a TOPICPOS counts per block plus the offset in the
+/// block's data, so that a TOPICPOS is its position + 12; records run
+/// on from the end of a block's data into the next block's.
+pub struct TopicFile<'a> {
+    src: Src<'a>,
+    /// Where `|TOPIC`'s data is in the help file, and its size.
+    start: usize,
+    len: usize,
+    /// Size of a block in the file.
+    block: usize,
     /// Bytes a TOPICPOS counts per block.
     dsize: usize,
     v30: bool,
+    compressed: bool,
     /// The first record's position.
     first: usize,
+    /// Recently used blocks' data, the latest last.
+    cache: RefCell<Vec<(usize, Rc<Vec<u8>>)>>,
 }
 
-impl TopicFile {
+impl<'a> TopicFile<'a> {
     /// Blocks of `block` bytes (2 KB for 3.0, 4 KB for 3.1), each a 12
     /// byte header (TOPICPOS of the last record, of the first record
     /// starting in it, of the last topic header) and data, LZ77
-    /// compressed to at most 16 KB when `compressed`.
-    pub fn new(t: &[u8], v30: bool, compressed: bool) -> Self {
+    /// compressed to at most 16 KB when `compressed`. `|TOPIC` is the
+    /// `len` bytes at `start` of `src`.
+    pub fn new(src: Src<'a>, start: usize, len: usize, v30: bool, compressed: bool) -> Self {
         let block = if v30 { 2048 } else { 4096 };
         let dsize = if v30 { block } else { 0x4000 };
-        let mut buf = Vec::with_capacity(if compressed { t.len() * 2 } else { t.len() });
-        let mut starts = Vec::new();
-        let mut first = 0;
-        let mut o = 0;
-        while o + 12 <= t.len() {
-            let e = (o + block).min(t.len());
-            starts.push(buf.len());
-            if o == 0 {
-                first = u32_at(t, 4).unwrap_or(12) as usize;
-            }
-            if compressed {
-                lz77(&t[o + 12..e], &mut buf, dsize - 12);
-            } else {
-                buf.extend_from_slice(&t[o + 12..e]);
-            }
-            o += block;
-        }
-        let mut f = TopicFile { buf, starts, dsize, v30, first: 0 };
-        f.first = f.pos(first as u32).unwrap_or(0);
+        let mut f = TopicFile { src, start, len, block, dsize, v30, compressed, first: 0, cache: RefCell::new(Vec::new()) };
+        let first = if len >= 12 { src.u32(start + 4).unwrap_or(12) } else { 12 };
+        f.first = f.pos(first).unwrap_or(0);
         f
     }
 
-    /// Stream offset of a TOPICPOS (3.1: block * block's decompressed
-    /// size + offset in it, counting its header).
+    fn blocks(&self) -> usize {
+        if self.len < 12 { 0 } else { (self.len - 12) / self.block + 1 }
+    }
+
+    /// Block `b`'s data, decompressed.
+    fn data(&self, b: usize) -> Option<Rc<Vec<u8>>> {
+        let mut cache = self.cache.borrow_mut();
+        if let Some(i) = cache.iter().position(|c| c.0 == b) {
+            let c = cache.remove(i);
+            let d = c.1.clone();
+            cache.push(c);
+            return Some(d);
+        }
+        if b >= self.blocks() {
+            return None;
+        }
+        let o = b * self.block;
+        let n = self.block.min(self.len - o);
+        let raw = self.src.get(self.start + o, n)?;
+        let raw = raw.get(12..)?;
+        let d = if self.compressed {
+            let mut d = Vec::with_capacity(self.dsize - 12);
+            lz77(raw, &mut d, self.dsize - 12);
+            d
+        } else {
+            raw.to_vec()
+        };
+        let d = Rc::new(d);
+        if cache.len() >= CACHED_BLOCKS {
+            cache.remove(0);
+        }
+        cache.push((b, d.clone()));
+        Some(d)
+    }
+
+    /// `n` bytes of the stream from position `at` (on into the next
+    /// blocks); None past its end.
+    fn read(&self, at: usize, n: usize, out: &mut Vec<u8>) -> Option<()> {
+        out.clear();
+        let (mut b, mut o) = (at / self.dsize, at % self.dsize);
+        while out.len() < n {
+            let d = self.data(b)?;
+            if o < d.len() {
+                let take = (n - out.len()).min(d.len() - o);
+                out.extend_from_slice(&d[o..o + take]);
+            } else if o > d.len() {
+                return None;
+            }
+            b += 1;
+            o = 0;
+        }
+        Some(())
+    }
+
+    /// Stream position of a TOPICPOS (block * bytes it counts per block
+    /// + offset in the block, counting its header).
     pub fn pos(&self, tp: u32) -> Option<usize> {
         let (b, o) = (tp as usize / self.dsize, tp as usize % self.dsize);
-        let s = *self.starts.get(b)?;
-        Some(s + o.checked_sub(12)?)
-    }
-
-    /// The TOPICPOS of a stream offset.
-    pub fn topicpos(&self, at: usize) -> u32 {
-        let b = self.block_of(at);
-        (b * self.dsize + at - self.starts[b] + 12) as u32
-    }
-
-    fn block_of(&self, at: usize) -> usize {
-        match self.starts.binary_search(&at) {
-            Ok(i) => i,
-            Err(i) => i.saturating_sub(1),
+        if b >= self.blocks() {
+            return None;
         }
+        Some(b * self.dsize + o.checked_sub(12)?)
+    }
+
+    /// The TOPICPOS of a stream position.
+    pub fn topicpos(&self, at: usize) -> u32 {
+        (at + 12) as u32
     }
 
     /// Walk the records in order. 3.1's next field is a TOPICPOS, 3.0's
@@ -235,28 +283,35 @@ impl TopicFile {
         self.links_from(self.first, phrases, f)
     }
 
-    /// Walk the records from stream offset `at` (a record's start; the
-    /// TOPICOFFSETs are only right from the first record).
+    /// Walk the records from stream position `at` (a record's start; the
+    /// TOPICOFFSETs are only right from the first record and from a
+    /// block's first record).
     pub fn links_from(&self, mut at: usize, phrases: Option<&Phrases>, mut f: impl FnMut(&Link) -> bool) {
         let mut count = 0u32;
         let mut block = usize::MAX;
         let mut guard = 0usize;
-        while at + 21 <= self.buf.len() {
-            let b = &self.buf;
-            let size = u32_at(b, at).unwrap_or(0) as usize;
-            let len2 = u32_at(b, at + 4).unwrap_or(0) as usize;
-            let next = u32_at(b, at + 12).unwrap_or(0);
-            let len1 = u32_at(b, at + 16).unwrap_or(0) as usize;
-            let kind = b[at + 20];
-            if size < 21 || len1 < 21 || len1 > size || at + size > b.len() {
-                break;
+        let mut b = Vec::new();
+        loop {
+            if self.read(at, 21, &mut b).is_none() {
+                return;
             }
-            let bl = self.block_of(at);
+            let size = u32_at(&b, 0).unwrap_or(0) as usize;
+            let len2 = u32_at(&b, 4).unwrap_or(0) as usize;
+            let next = u32_at(&b, 12).unwrap_or(0);
+            let len1 = u32_at(&b, 16).unwrap_or(0) as usize;
+            let kind = b[20];
+            if size < 21 || len1 < 21 || len1 > size || size > 0x100_0000 {
+                return;
+            }
+            if self.read(at, size, &mut b).is_none() {
+                return;
+            }
+            let bl = at / self.dsize;
             if bl != block {
                 block = bl;
                 count = 0;
             }
-            let raw2 = &b[at + len1..at + size];
+            let raw2 = &b[len1..size];
             let mut data2 = Vec::new();
             match phrases {
                 Some(p) if len2 > raw2.len() => {
@@ -266,10 +321,10 @@ impl TopicFile {
                 _ => data2.extend_from_slice(raw2),
             }
             let offset = if self.v30 { self.topicpos(at) } else { (block as u32) << 15 | count };
-            let link = Link { at, kind, data1: (at + 21, at + len1), data2, offset };
+            let link = Link { at, kind, data1: b[21..len1].to_vec(), data2, offset };
             if kind == TL_DISPLAY || kind == TL_TABLE {
                 // The text length LinkData1 gives (pictures count one).
-                let mut c = Cur::new(&b[at + 21..at + len1]);
+                let mut c = Cur::new(&link.data1);
                 c.clong();
                 count += c.cword().unwrap_or(0) as u32;
             }
@@ -292,8 +347,8 @@ impl TopicFile {
         }
     }
 
-    pub fn data1(&self, l: &Link) -> &[u8] {
-        &self.buf[l.data1.0..l.data1.1]
+    pub fn data1<'l>(&self, l: &'l Link) -> &'l [u8] {
+        &l.data1
     }
 }
 

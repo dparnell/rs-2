@@ -869,7 +869,7 @@ ChangeClipboardChain removes it).
 
 Windows programs' help files (WinHelp's `.HLP`, Windows 3.0 and 3.1)
 show in the help manager's window, which reads them by converting them
-into IPF help libraries as it opens them (`crates/winhlp`): every topic
+into IPF help libraries (`crates/winhlp`): every topic
 becomes a panel (`res` = its number + 1), the contents topic and the
 topics it leads to the table of contents, K keywords the index; fonts,
 bold/italic/underline, colours, indents, tab stops, tables, jumps
@@ -880,6 +880,22 @@ metafiles drawn into bitmaps) are kept. Not done: other macros
 secondary windows, the non-scrolling region's own look, A-keywords,
 WinHelp 4 files. `VIEW FILE.HLP` shows one; the crate's `hlp2ipf` and
 `render` examples convert one on the host.
+
+The help manager converts a topic at a time (`winhlp::open`): opening a
+file reads only its directory, `|SYSTEM`, `|FONT`, the phrases, the
+lookup trees and, once, the topic headers, and makes an outline, an IPF
+library with every panel's heading and index entries but no text; the
+file stays open, and when a panel is shown its topic's records are read
+(`|TOPIC` blocks decompressed as needed) and compiled into a library of
+that panel alone, its links numbered as the outline's panels (ipf's
+`Compiler::number_links`). The last eight are kept, and a window keeps
+its own while it shows it. Delphi 7's D7REF.HLP (18 MB) opens into a
+1 MB outline with a peak of about 13 MB on the host (converting all of
+it took 100 MB besides the file); in the VM, WINHELP shows Delphi 7's
+F1 topic from it allocating 24 MB in all. The help manager's Search finds words
+of the titles only in a Windows help file (WinHelp 3 has no full-text
+search either; its Search is the index). `hlp2ipf` with `HLP_LAZY=word`
+in the environment measures this way.
 
 ![A Windows help file in VIEW: a See Also popup](images/rs2-winhelp-view-popup.png)
 

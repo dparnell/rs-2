@@ -63,6 +63,8 @@ struct View {
     mode: Mode,
     history: Vec<(Mode, i32)>,
     page: Option<Page<'static>>,
+    /// The document of the page's panel (pages borrow it).
+    text: Option<crate::library::PanelDoc>,
     /// Width the page was laid out for.
     page_width: i32,
     top: i32,
@@ -215,6 +217,7 @@ fn make(inst: &mut Instance, footnote: bool, parent: u32, style: u16) -> &'stati
         mode: Mode::Contents,
         history: Vec::new(),
         page: None,
+        text: None,
         page_width: 0,
         top: 0,
         left: 0,
@@ -491,8 +494,9 @@ fn relayout(v: &mut View) {
     let inst = v.inst();
     let Some(lib) = inst.libs.get(p.lib) else { return };
     let w = window_rect(v.panel).r.max(64);
-    let doc = lib.doc();
-    let Ok(entry) = doc.toc(p.toc) else { return };
+    let Some(text) = lib.panel(p.toc) else { return };
+    let doc: &'static ipf::Doc<'static> = unsafe { &*(text.doc() as *const ipf::Doc<'static>) };
+    let Ok(entry) = doc.toc(text.toc) else { return };
     let mut cells: Vec<Vec<Item<'static>>> = entry.cells.iter().filter_map(|&c| doc.cell(c).ok()).map(|c| decode(doc, &c)).collect();
     // The page (and the window's text) is laid out again before the
     // dynamic data it borrows is replaced.
@@ -524,6 +528,11 @@ fn relayout(v: &mut View) {
     drop(g);
     unsafe { WinReleasePS(hps) };
     v.page = Some(page);
+    // Bitmaps are kept by their offset in the document.
+    if !v.text.as_ref().is_some_and(|t| t.same_doc(&text)) {
+        v.bitmaps.clear();
+    }
+    v.text = Some(text);
     v.page_width = w;
     clamp(v);
     set_scroll(v);
@@ -1092,8 +1101,8 @@ fn print(v: &mut View) {
         crate::print::WHAT_THIS => sections.extend(section),
         crate::print::WHAT_ALL => {
             for t in 0..count {
-                if let Ok(e) = doc.toc(t) {
-                    sections.push((e.title.clone(), ipf::text::plain(doc, t)));
+                if let (Ok(e), Some(p)) = (doc.toc(t), l.panel(t)) {
+                    sections.push((e.title.clone(), ipf::text::plain(p.doc(), p.toc)));
                 }
             }
         }
@@ -1154,8 +1163,8 @@ fn panel_proc_(h: u32, msg: u32, mp1: u32, mp2: u32) -> u32 {
             let hps = unsafe { WinBeginPaint(h, 0, core::ptr::null_mut()) };
             let r = window_rect(h);
             unsafe { WinFillRect(hps, &r, SYSCLR_HELPBACKGROUND) };
-            if let (Some(page), Mode::Panel(p)) = (&v.page, &v.mode) {
-                let lib = &v.inst().libs[p.lib];
+            if let (Some(page), Some(text), Mode::Panel(p)) = (&v.page, &v.text, &v.mode) {
+                let doc = text.doc();
                 let mut d = Draw {
                     hps,
                     g: Gpi::new(hps, v.fonts.clone()),
@@ -1164,8 +1173,8 @@ fn panel_proc_(h: u32, msg: u32, mp1: u32, mp2: u32) -> u32 {
                     w: r.r,
                     h: r.t,
                     sel: v.sel,
-                    data: lib.doc().data(),
-                    image_start: lib.doc().header.image_start,
+                    data: doc.data(),
+                    image_start: doc.header.image_start,
                     lib: p.lib,
                     bitmaps: &mut v.bitmaps,
                     metafiles: &mut v.metafiles,

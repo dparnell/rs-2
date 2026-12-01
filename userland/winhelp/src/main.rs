@@ -6,7 +6,7 @@
 //! (`userland/win16/src/winhelp.rs`) writes a [`Request`] into the block
 //! and sends the window `WM_RS2_WINHELP`. The help file shows in the help
 //! manager's window, which reads Windows `.HLP` files by converting them
-//! to IPF (`crates/winhlp`); HELPMGR's `Rs2WinHelp` carries the command
+//! to IPF a topic at a time (`crates/winhlp`); HELPMGR's `Rs2WinHelp` carries the command
 //! out. As Windows' WinHelp, it shows one file at a time: a request for
 //! another file replaces it. It ends when its help window is closed, or
 //! when every program that asked for help has said HELP_QUIT.
@@ -102,7 +102,7 @@ const MUTEX: &[u8] = b"\\SEM32\\RS2\\WINHELP\0";
 struct State {
     /// The main thread's queue, and the help thread's (its anchor block,
     /// queue and object window), which opens the files and owns the help
-    /// window: converting a large file takes a while, and the programs
+    /// window: opening a large file takes a while, and the programs
     /// asking for help must not wait for it.
     hmq: u32,
     hab: u32,
@@ -536,10 +536,11 @@ fn has_keyword(f: &[u8], kw: &[u8], a: bool) -> bool {
     let k = unsafe { &mut *core::ptr::addr_of_mut!(KEYWORDS) };
     if !k.iter().any(|(p, _, _)| p.eq_ignore_ascii_case(f)) {
         let (mut kl, mut al) = (Vec::new(), Vec::new());
-        if let Some(d) = read_file(f) {
-            if let Ok(hfs) = winhlp::hfs::Hfs::new(&d) {
+        if let Some(file) = HelpFile::open(f) {
+            // Only the keyword trees are read.
+            if let Ok(hfs) = winhlp::hfs::Hfs::open(winhlp::Src::File(&file)) {
                 for (tree, list) in [(&b"|KWBTREE"[..], &mut kl), (&b"|AWBTREE"[..], &mut al)] {
-                    if let Some(t) = hfs.file(tree).and_then(|b| winhlp::hfs::BTree::new(b).ok()) {
+                    if let Some(t) = hfs.file(tree).as_deref().and_then(|b| winhlp::hfs::BTree::new(b).ok()) {
                         t.for_each(|e| {
                             let (key, o) = winhlp::hfs::cstr(e, 0);
                             list.push(key.to_ascii_uppercase());
@@ -567,6 +568,43 @@ fn klink(file: &[u8], kws: &[Vec<u8>], a: bool) -> Option<(Vec<u8>, Vec<u8>)> {
         }
     }
     None
+}
+
+/// A help file open to be read as needed.
+struct HelpFile {
+    hf: u32,
+    size: usize,
+}
+
+impl HelpFile {
+    fn open(path: &[u8]) -> Option<HelpFile> {
+        let mut z = path.to_vec();
+        z.push(0);
+        let (mut hf, mut action) = (0u32, 0u32);
+        // OPEN_ACTION_OPEN_IF_EXISTS; read-only, deny write.
+        if unsafe { os2::DosOpen(z.as_ptr(), &mut hf, &mut action, 0, 0, 0x0001, 0x0020, core::ptr::null_mut()) } != 0 {
+            return None;
+        }
+        let mut size = 0u32;
+        unsafe { os2::DosSetFilePtr(hf, 0, 2, &mut size) };
+        Some(HelpFile { hf, size: size as usize })
+    }
+}
+
+impl winhlp::ReadAt for HelpFile {
+    fn size(&self) -> usize {
+        self.size
+    }
+    fn read_at(&self, off: usize, buf: &mut [u8]) -> bool {
+        let mut got = 0u32;
+        unsafe { os2::DosSetFilePtr(self.hf, off as i32, 0, &mut got) == 0 && got as usize == off && os2::DosRead(self.hf, buf.as_mut_ptr(), buf.len() as u32, &mut got) == 0 && got as usize == buf.len() }
+    }
+}
+
+impl Drop for HelpFile {
+    fn drop(&mut self) {
+        unsafe { os2::DosClose(self.hf) };
+    }
 }
 
 /// A file read whole.
