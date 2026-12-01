@@ -558,11 +558,40 @@ QEMU's `screendump` does not see the GL console (it is black), so
 pictures have to be checked from inside the guest. `VREND_DEBUG=err` in
 QEMU's environment makes virglrenderer report context errors on stderr.
 
+**Frame rates.** `GLDEMO64 /BENCH` draws without the timer (swap
+interval 0) in an 800x600 window (792x570 inside). It times three scenes for
+4 seconds each: "cube" (the demo's frame), "cubes" (400 cubes, one draw call
+each) and "fill" (16 layers over the whole window). For each it prints the
+frame rate and the time spent in `eglSwapBuffers`:
+
+```text
+cargo xtask run --headless --timeout 150 --virtio-gpu-gl --init "RS2\GLDEMO64.EXE /BENCH"
+cargo xtask run --headless --timeout 200 --init "RS2\GLDEMO64.EXE /BENCH"
+```
+
+On UTM's QEMU (x86 guest emulated by TCG) on an Apple M4 Pro, 2 December 2026:
+
+| scene | virgl fps | virgl swap ms | llvmpipe fps | llvmpipe swap ms |
+|---|---|---|---|---|
+| cube  | 13.2 | 75 | 8.6 | 95  |
+| cubes | 13.0 | 74 | 2.9 | 322 |
+| fill  | 13.5 | 74 | 1.1 | 848 |
+
+virgl's rate does not depend on the scene: the host GPU's work is free,
+and the frame is the swap. Timing the swap's parts (temporary prints)
+showed the transfer from the host and its WAIT under 1 ms, the BGRX to
+24-bit conversion in `rs2_pm_present` about 2 ms, and **GpiDrawBits about
+70 ms** for 792x570. PMWIN's GpiDrawBits (`userland/pmwin/src/gpiobj.rs`)
+takes its general path for every frame: a `Bitmap`, `set_bits`, `sample`
+into a `Vec<Option<u32>>`, `mirror`, `blit_to` with the ROP. That is a lot
+of work per pixel on an emulated CPU. llvmpipe pays the same 70 ms on top
+of rendering on that CPU. So the next gain for both is presenting: a fast
+path in GpiDrawBits for 1:1 SRCCOPY of 24/32-bit rows, or EGL writing into
+the window's part of the PM back buffer directly. After that, the
+copy-free paths below.
+
 Open:
 
-- frame rates: GLDEMO64 draws on a 15 ms timer, so it does not show the
-  difference yet. A benchmark (no timer, `eglSwapInterval(0)`) is needed,
-  and so is a look at the cost of each swap's readback.
 - presenting copies host → BO → 24-bit DIB → PM back buffer. SET_SCANOUT
   of the 3D resource, or one blit into the PM back buffer, would cut that.
 - desktop GL 3.x+ needs a host with more than GLSL 1.30: a desktop-GL

@@ -5,7 +5,13 @@
  * /SELFTEST checks EGL and GL (configs, contexts, a cleared colour read
  * back, the cube's pixels, a desktop OpenGL context too), closes after a
  * few frames and prints PASS/FAIL lines and "gldemo64 selftest done: N
- * failure(s)". */
+ * failure(s)".
+ *
+ * /BENCH measures frame rates without the timer (swap interval 0) in an
+ * 800x600 window: "cube" (the demo's frame), "cubes" (400 cubes, one
+ * draw call each: per-call cost) and "fill" (16 layers covering the window:
+ * fill rate), 4 seconds each, and prints a "bench" line per scene and
+ * "gldemo64 bench done". */
 
 #include <os2.h>
 #include <math.h>
@@ -17,7 +23,7 @@
 
 #define ID_MAIN 1
 
-static int selftest, failures, frames, closing;
+static int selftest, bench, failures, frames, closing;
 static HWND frame_hwnd;
 static EGLDisplay dpy = EGL_NO_DISPLAY;
 static EGLSurface surf = EGL_NO_SURFACE;
@@ -176,7 +182,7 @@ static int gl_init(HWND client) {
 }
 
 static void draw(HWND client) {
-    if (ctx == EGL_NO_CONTEXT || closing)
+    if (ctx == EGL_NO_CONTEXT || closing || bench)
         return;
     RECTL r;
     WinQueryWindowRect(client, &r);
@@ -268,6 +274,100 @@ static void check_desktop_gl(void) {
     eglBindAPI(EGL_OPENGL_ES_API);
 }
 
+/* /BENCH: frames as fast as they go. Vertices come from a buffer object,
+ * as a real program's would. */
+static void projection(float *proj, int w, int h) {
+    float aspect = (float)w / h, f = 1.0f / tanf(0.5f * 0.9f), zn = 0.5f, zf = 40.0f;
+    float p[16] = {f / aspect, 0, 0, 0, 0, f, 0, 0, 0, 0, (zf + zn) / (zn - zf), -1, 0, 0, 2 * zf * zn / (zn - zf), 0};
+    memcpy(proj, p, sizeof p);
+}
+
+static void spin(float *model, float t, float x, float y, float z) {
+    float a = t * 0.9f + x, b = t * 0.6f + y;
+    float ca = cosf(a), sa = sinf(a), cb = cosf(b), sb = sinf(b);
+    float ry[16] = {ca, 0, -sa, 0, 0, 1, 0, 0, sa, 0, ca, 0, 0, 0, 0, 1};
+    float rx[16] = {1, 0, 0, 0, 0, cb, sb, 0, 0, -sb, cb, 0, 0, 0, 0, 1};
+    float tr[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x, y, z, 1};
+    mat_mul(model, rx, ry);
+    mat_mul(model, tr, model);
+}
+
+static void bench_frame(int scene, int w, int h, float t) {
+    float proj[16], model[16], mvp[16];
+    projection(proj, w, h);
+    glViewport(0, 0, w, h);
+    glClearColor(0.05f, 0.08f, 0.2f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    if (scene == 0) {
+        spin(model, t, 0, 0, -2.6f);
+        mat_mul(mvp, proj, model);
+        glUniformMatrix4fv(u_mvp, 1, GL_FALSE, mvp);
+        glUniformMatrix4fv(u_model, 1, GL_FALSE, model);
+        glDrawArrays(GL_TRIANGLES, 0, 36);
+    } else if (scene == 1) {
+        for (int i = 0; i < 400; i++) {
+            float x = (i % 20 - 9.5f) * 0.9f, y = (i / 20 - 9.5f) * 0.7f;
+            spin(model, t, x, y, -16.0f);
+            mat_mul(mvp, proj, model);
+            glUniformMatrix4fv(u_mvp, 1, GL_FALSE, mvp);
+            glUniformMatrix4fv(u_model, 1, GL_FALSE, model);
+            glDrawArrays(GL_TRIANGLES, 0, 36);
+        }
+    } else {
+        glDisable(GL_DEPTH_TEST);
+        for (int i = 0; i < 16; i++) {
+            spin(model, t, 0, 0, -0.9f);
+            float big[16] = {4, 0, 0, 0, 0, 4, 0, 0, 0, 0, 4, 0, 0, 0, -0.9f, 1};
+            mat_mul(mvp, proj, big);
+            glUniformMatrix4fv(u_mvp, 1, GL_FALSE, mvp);
+            glUniformMatrix4fv(u_model, 1, GL_FALSE, model);
+            glDrawArrays(GL_TRIANGLES, 0, 36);
+        }
+        glEnable(GL_DEPTH_TEST);
+    }
+}
+
+static void run_bench(HAB hab, HWND client) {
+    static const char *names[] = {"cube", "cubes", "fill"};
+    const char *ren = (const char *)glGetString(GL_RENDERER);
+    eglSwapInterval(dpy, 0);
+    GLuint vbo;
+    glGenBuffers(1, &vbo);
+    glBindBuffer(GL_ARRAY_BUFFER, vbo);
+    glBufferData(GL_ARRAY_BUFFER, sizeof cube, cube, GL_STATIC_DRAW);
+    glUseProgram(prog);
+    glVertexAttribPointer(a_pos, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(GLfloat), (void *)0);
+    glVertexAttribPointer(a_normal, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(GLfloat), (void *)(3 * sizeof(GLfloat)));
+    glEnableVertexAttribArray(a_pos);
+    glEnableVertexAttribArray(a_normal);
+    RECTL r;
+    WinQueryWindowRect(client, &r);
+    int w = r.xRight > 1 ? r.xRight : 1, h = r.yTop > 1 ? r.yTop : 1;
+    printf("gldemo64 bench: %s, %dx%d\n", ren ? ren : "?", w, h);
+    for (int scene = 0; scene < 3; scene++) {
+        ULONG start = ms(), swap_ms = 0, now;
+        unsigned n = 0;
+        do {
+            QMSG q;
+            while (WinPeekMsg(hab, &q, NULLHANDLE, 0, 0, PM_REMOVE))
+                WinDispatchMsg(hab, &q);
+            bench_frame(scene, w, h, (ms() - start) / 1000.0f);
+            ULONG s0 = ms();
+            eglSwapBuffers(dpy, surf);
+            now = ms();
+            swap_ms += now - s0;
+            n++;
+        } while (now - start < 4000);
+        ULONG took = now - start;
+        printf("bench %-5s: %u frames in %lu ms = %lu.%lu fps, swap %lu.%lu ms a frame\n", names[scene], n,
+               (unsigned long)took, (unsigned long)(n * 1000 / took), (unsigned long)(n * 10000 / took % 10),
+               (unsigned long)(swap_ms / n), (unsigned long)(swap_ms * 10 / n % 10));
+    }
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    glDeleteBuffers(1, &vbo);
+    printf("gldemo64 bench done\n");
+}
+
 /* eglSwapBuffers shows the picture in the window the right way up: the
  * bottom left quarter red, the rest blue, read back from the window. */
 static void check_present(HWND client) {
@@ -322,6 +422,7 @@ int main(int argc, char **argv) {
     for (int i = 1; i < argc; i++) {
         const char *a = argv[i];
         selftest |= a[0] == '/' && (a[1] == 's' || a[1] == 'S');
+        bench |= a[0] == '/' && (a[1] == 'b' || a[1] == 'B');
     }
     HAB hab = WinInitialize(0);
     HMQ hmq = WinCreateMsgQueue(hab, 0);
@@ -331,9 +432,16 @@ int main(int argc, char **argv) {
     HWND client = NULLHANDLE;
     frame_hwnd = WinCreateStdWindow(HWND_DESKTOP, 0, &fl, "GLDemo64", "OpenGL ES on rs2", 0, NULLHANDLE, ID_MAIN, &client);
     check("WinCreateStdWindow", frame_hwnd && client);
-    WinSetWindowPos(frame_hwnd, HWND_TOP, 60, 60, 420, 360, SWP_SIZE | SWP_MOVE | SWP_SHOW | SWP_ACTIVATE);
+    if (bench)
+        WinSetWindowPos(frame_hwnd, HWND_TOP, 20, 20, 800, 600, SWP_SIZE | SWP_MOVE | SWP_SHOW | SWP_ACTIVATE);
+    else
+        WinSetWindowPos(frame_hwnd, HWND_TOP, 60, 60, 420, 360, SWP_SIZE | SWP_MOVE | SWP_SHOW | SWP_ACTIVATE);
     t0 = fps_t = ms();
-    if (gl_init(client))
+    if (bench) {
+        if (gl_init(client))
+            run_bench(hab, client);
+        WinPostMsg(client, WM_CLOSE, MPVOID, MPVOID);
+    } else if (gl_init(client))
         WinStartTimer(hab, client, 1, 15);
     else if (selftest)
         WinPostMsg(client, WM_CLOSE, MPVOID, MPVOID);
