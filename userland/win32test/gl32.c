@@ -694,27 +694,35 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
         const int attrs[] = {WGL_CONTEXT_MAJOR_VERSION_ARB, 3, WGL_CONTEXT_MINOR_VERSION_ARB, 3,
                              WGL_CONTEXT_PROFILE_MASK_ARB, WGL_CONTEXT_CORE_PROFILE_BIT_ARB,
                              WGL_CONTEXT_FLAGS_ARB, WGL_CONTEXT_DEBUG_BIT_ARB, 0};
+        /* virgl on a host with GLSL 1.30 (ANGLE on macOS) has desktop GL
+         * 2.1 only: no core context there. */
+        const char *ren = (const char *)glGetString(GL_RENDERER);
+        int virgl = ren && strncmp(ren, "virgl", 5) == 0;
         HGLRC core = createarb(dc, NULL, attrs);
-        check("wglCreateContextAttribsARB: 3.3 core", core && wglMakeCurrent(dc, core));
-        GLint major = 0, profile = 0;
-        glGetIntegerv(GL_MAJOR_VERSION, &major);
-        glGetIntegerv(GL_CONTEXT_PROFILE_MASK, &profile);
-        snprintf(b, sizeof b, "a core context: %s", (const char *)glGetString(GL_VERSION));
-        check(b, major >= 3 && (profile & GL_CONTEXT_CORE_PROFILE_BIT));
-        PFNGLDEBUGMESSAGECALLBACKPROC debugcb = (void *)wglGetProcAddress("glDebugMessageCallback");
-        PFNGLDEBUGMESSAGEINSERTPROC debuginsert = (void *)wglGetProcAddress("glDebugMessageInsert");
-        if (debugcb && debuginsert) {
-            glEnable(GL_DEBUG_OUTPUT);
-            glEnable(GL_DEBUG_OUTPUT_SYNCHRONOUS);
-            debugcb(debug_cb, (void *)0x1234);
-            debuginsert(GL_DEBUG_SOURCE_APPLICATION, GL_DEBUG_TYPE_MARKER, 4321, GL_DEBUG_SEVERITY_NOTIFICATION, -1,
-                        "rs2");
-            check("glDebugMessageCallback: the program's callback",
-                  debug_calls == 1 && debug_id == 4321 && debug_user == (void *)0x1234);
-        } else
-            check("wglGetProcAddress: KHR_debug", 0);
-        wglMakeCurrent(dc, ctx);
-        check("wglDeleteContext: the core context", wglDeleteContext(core));
+        if (!core && virgl) {
+            check("wglCreateContextAttribsARB: no 3.3 core on virgl (GL 2.1 host)", 1);
+        } else {
+            check("wglCreateContextAttribsARB: 3.3 core", core && wglMakeCurrent(dc, core));
+            GLint major = 0, profile = 0;
+            glGetIntegerv(GL_MAJOR_VERSION, &major);
+            glGetIntegerv(GL_CONTEXT_PROFILE_MASK, &profile);
+            snprintf(b, sizeof b, "a core context: %s", (const char *)glGetString(GL_VERSION));
+            check(b, major >= 3 && (profile & GL_CONTEXT_CORE_PROFILE_BIT));
+            PFNGLDEBUGMESSAGECALLBACKPROC debugcb = (void *)wglGetProcAddress("glDebugMessageCallback");
+            PFNGLDEBUGMESSAGEINSERTPROC debuginsert = (void *)wglGetProcAddress("glDebugMessageInsert");
+            if (debugcb && debuginsert) {
+                glEnable(GL_DEBUG_OUTPUT);
+                glEnable(GL_DEBUG_OUTPUT_SYNCHRONOUS);
+                debugcb(debug_cb, (void *)0x1234);
+                debuginsert(GL_DEBUG_SOURCE_APPLICATION, GL_DEBUG_TYPE_MARKER, 4321, GL_DEBUG_SEVERITY_NOTIFICATION, -1,
+                            "rs2");
+                check("glDebugMessageCallback: the program's callback",
+                      debug_calls == 1 && debug_id == 4321 && debug_user == (void *)0x1234);
+            } else
+                check("wglGetProcAddress: KHR_debug", 0);
+            wglMakeCurrent(dc, ctx);
+            check("wglDeleteContext: the core context", wglDeleteContext(core));
+        }
     }
 
     /* A single-buffered window: drawing shows when flushed. */

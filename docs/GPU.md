@@ -532,16 +532,26 @@ driver when the virtio-gpu has 3D, and with llvmpipe otherwise
 - Build: `-Dgallium-drivers=llvmpipe,softpipe,virgl`; virgl's libsync use
   and the `virpipe` vtest path in `inline_sw_helper.h` are left out on rs2.
 
-GLDEMO64's selftest passes on both drivers:
+OGL64.DLL (PGL and OPENGL.DLL for 32-bit OS/2 programs) and W32GL.DLL
+(OPENGL32 for Win32 programs, through OGL64) are built on EGL.DLL, so they
+get virgl too. The selftests pass on both drivers (with
+`--virtio-gpu-gl`, which uses UTM's QEMU, for virgl; without it for
+llvmpipe):
 
 ```text
 cargo xtask run --headless --timeout 150 --virtio-gpu-gl --init "RS2\GLDEMO64.EXE /SELFTEST"
-cargo xtask run --headless --timeout 240 --init "RS2\GLDEMO64.EXE /SELFTEST"
+cargo xtask run --headless --timeout 150 --virtio-gpu-gl --init "RS2\PGLTEST.EXE /SELFTEST"
+cargo xtask run --headless --timeout 180 --virtio-gpu-gl --init "RS2\GL32.EXE"
 ```
+
+GLDEMO64: all checks; PGLTEST: 0 failures (GL 2.1 on virgl, 4.6 on
+llvmpipe); GL32: 101 checks on virgl, 104 on llvmpipe. The 3.3 core
+context and its 2 checks are skipped when virgl refuses it.
 
 On virgl, GL_RENDERER is "virgl (ANGLE (Apple, ANGLE Metal Renderer: Apple
 M4 Pro, ...))", OpenGL ES 3.0, and desktop OpenGL 2.1: the host's virgl
-caps say GLSL 1.30, so the selftest accepts 2 on virgl. A new check reads
+caps say GLSL 1.30, so GLDEMO64 accepts 2 on virgl and GL32 gets no
+3.3 core context there. A new check reads
 the window back with GpiQueryPel after a swap (red bottom-left quarter,
 blue elsewhere), so presentation is checked the right way up on both.
 QEMU's `screendump` does not see the GL console (it is black), so
@@ -555,9 +565,6 @@ Open:
   and so is a look at the cost of each swap's readback.
 - presenting copies host → BO → 24-bit DIB → PM back buffer. SET_SCANOUT
   of the 3D resource, or one blit into the PM back buffer, would cut that.
-- OGL64.DLL (OS/2 OpenGL for 32-bit programs, PGLTEST) and OPENGL32 (GL32)
-  are separate Mesa builds and still use llvmpipe; they could take the
-  same winsys.
 - desktop GL 3.x+ needs a host with more than GLSL 1.30: a desktop-GL
   virglrenderer, or ANGLE with a newer GLES.
 - WAIT that sleeps on the queue's interrupt; blob resources for uploads;
