@@ -954,6 +954,9 @@ pub const WIN32_MODULES: &[(&str, &str)] = &[
     ("WSOCK32", "W32SOCK"),
     ("WS2_32", "W32SOCK"),
     ("SHELL32", "W32SHELL"),
+    // The rich edit control, 1.0 and 2.0 (userland/w32rich).
+    ("RICHED32", "W32RICH"),
+    ("RICHED20", "W32RICH"),
     ("VERSION", "W32KERN"),
     ("PSAPI", "W32KERN"),
     // The printers (userland/w32user/src/spool.rs).
