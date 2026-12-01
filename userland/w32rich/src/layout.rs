@@ -418,6 +418,12 @@ pub fn draw(doc: &Doc, fonts: &mut Fonts, hdc: u32, lines: &[Line], ox: i32, oy:
                     TextOutW(hdc, x0, base - fa - rise, doc.text[k..e].as_ptr(), (e - k) as i32);
                     SelectObject(hdc, old);
                 }
+                if cf.effects & CFE_STRIKEOUT != 0 {
+                    // (rs2's GDI fonts have no strike-out: a line through.)
+                    let t = (fa / 14).max(1);
+                    let y = base - rise - fa * 3 / 10;
+                    fill(hdc, &Rect::new(x0, y, x1, y + t), col);
+                }
             }
             k = e;
         }

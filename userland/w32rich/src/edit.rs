@@ -250,6 +250,8 @@ pub struct Rich {
     // What has changed, for the notifications sent once a message is done.
     sel_was: (usize, usize),
     changed: bool,
+    /// EM_REPLACESEL with wParam FALSE: no undo step.
+    no_undo: bool,
 }
 
 /// The process's last copy: the plain text put on the clipboard and the
@@ -396,13 +398,20 @@ impl Rich {
 
     /// Note an undo step (typing continues the last one).
     fn checkpoint(&mut self, typing: bool) {
+        if self.no_undo {
+            return;
+        }
         if typing && self.typing && !self.undo.is_empty() {
             return;
         }
         self.typing = typing;
         let s = self.snap();
         self.undo.push(s);
-        if self.undo.len() > self.undo_limit.max(1) {
+        // Each step is a copy of the text and its formats: a long text
+        // keeps fewer (about 8 MB of them at most).
+        let per = 6 * self.len() + 64;
+        let most = (8 << 20) / per;
+        while self.undo.len() > self.undo_limit.min(most).max(1) {
             self.undo.remove(0);
         }
         self.redo.clear();
@@ -1816,6 +1825,7 @@ fn new_state(h: u32, v1: bool) -> Rich {
         plain_mode: false,
         sel_was: (0, 0),
         changed: false,
+        no_undo: false,
     }
 }
 
@@ -2211,13 +2221,11 @@ fn handle(h: u32, m: u32, w: u32, l: u32, wide: bool) -> u32 {
             }
             if let Some(t) = st(h) {
                 t.typing = false;
+                t.no_undo = w == 0;
             }
             replace_sel_text(h, &s, false, true);
-            if w == 0 {
-                // Not undoable.
-                if let Some(t) = st(h) {
-                    t.undo.pop();
-                }
+            if let Some(t) = st(h) {
+                t.no_undo = false;
             }
             0
         }
