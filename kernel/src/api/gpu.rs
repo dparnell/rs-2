@@ -379,6 +379,7 @@ fn resource_create(c: &mut Ctx, h: u32, arg: u64) -> R {
         gpu::resource_unref(res);
         return Err(err::INVALID_PARAMETER);
     }
+    let fence0 = gpu::last_fence();
     let handle = {
         let mut s = STATE.lock();
         let Some(cl) = s.clients.get_mut(&h) else {
@@ -388,7 +389,9 @@ fn resource_create(c: &mut Ctx, h: u32, arg: u64) -> R {
         };
         let hb = cl.next_bo;
         cl.next_bo += 1;
-        cl.bos.insert(hb, Bo { res, size: size as u32, mem, mapped: false, fence: 0 });
+        // Busy until the work queued before it is done, as on Linux,
+        // where the creation is fenced (Mesa's virgl fences are new BOs).
+        cl.bos.insert(hb, Bo { res, size: size as u32, mem, mapped: false, fence: fence0 });
         hb
     };
     let ok = c.uwrite_u32(arg + 40, handle) && c.uwrite_u32(arg + 44, res);

@@ -881,6 +881,11 @@ pub fn submit_3d(ctx: u32, cmds: &[u8]) -> Option<u64> {
     g.as_mut()?.fenced(CMD_SUBMIT_3D, ctx, &[cmds.len() as u32, 0], cmds)
 }
 
+/// The last fence number handed out (0 when none yet).
+pub fn last_fence() -> u64 {
+    GPU.lock().as_ref().map_or(0, |g| g.next_fence - 1)
+}
+
 /// Whether fence `f` has signalled (0 always has).
 pub fn fence_done(f: u64) -> bool {
     FENCE_DONE.load(Ordering::Acquire) >= f
