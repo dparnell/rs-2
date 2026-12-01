@@ -9,7 +9,7 @@
 //!                  [--vmware] [--pvscsi IMG] [--pvscsi-cd ISO] [--scsi-hba MODEL]
 //!                  [--virtio-disk IMG]... [--virtio-scsi IMG]... [--virtio-cd ISO]...
 //!                  [--virtio-input|--virtio-kbd|--virtio-mouse|--virtio-tablet]
-//!                  [--virtio-rng] [--virtio-console PATH] [--agent] [--virtio-gpu|--virtio-gpu-pci]
+//!                  [--virtio-rng] [--virtio-console PATH] [--agent] [--virtio-gpu|--virtio-gpu-pci|--virtio-gpu-gl]
 //!                  [--virtio-legacy] [--boot-virtio]
 //!                  [--net [MODEL]] [--virtio-net] [--net-model MODEL] [--hostfwd RULE]... [--guestfwd RULE]... [--tftp DIR]
 //!                  [--sound [hda|ac97|es1370]] [--sound-wav FILE] [--sound-in FILE|tone:HZ]
@@ -65,7 +65,13 @@
 //! `--virtio-gpu` replaces the standard VGA with `virtio-vga` (the
 //! firmware draws on its VGA side until the kernel's virtio-gpu driver
 //! takes over), `--virtio-gpu-pci` with `virtio-gpu-pci` (no firmware
-//! framebuffer: the screen starts with the driver). `--virtio-legacy` makes the block, SCSI, entropy
+//! framebuffer: the screen starts with the driver), `--virtio-gpu-gl` with
+//! `virtio-gpu-gl-pci` (3D through virglrenderer on the host, with a spice
+//! server on work/qemu-spice.sock as its GL display; this needs a QEMU
+//! built with virglrenderer: on macOS UTM's, through
+//! tools/qemu-utm/qemu-utm.sh, which is used when `RS2_QEMU` is not set
+//! and UTM.app is there). `RS2_QEMU` names the QEMU binary for any run.
+//! `--virtio-legacy` makes the block, SCSI, entropy
 //! and console devices legacy-only (virtio 0.9.5). `--boot-virtio` boots
 //! from the first virtio disk (no ESP directory).
 //!
@@ -375,6 +381,7 @@ fn parse(args: &[String]) -> Opts {
             "--agent" => o.agent = true,
             "--virtio-gpu" => o.virtio_gpu = Some("virtio-vga"),
             "--virtio-gpu-pci" => o.virtio_gpu = Some("virtio-gpu-pci"),
+            "--virtio-gpu-gl" => o.virtio_gpu = Some("virtio-gpu-gl-pci"),
             "--boot-virtio" => o.boot_virtio = true,
             "--net" => {
                 // An optional model: `--net vmxnet3`.
@@ -1261,6 +1268,8 @@ const C_PROGRAMS64: &[(&[&str], &[&str], &str)] = &[
     (&["c/samples/cxxtdll.cpp"], &["--dll"], "RS2\\DLL64\\CXXTDLL.DLL"),
     (&["c/samples/clibtdll.c"], &["--dll"], "RS2\\DLL64\\CLIBTDLL.DLL"),
     (&["c/samples/clibtdll.c"], &["--dll", "-DMARK=\"CLIBTDL2.FIN\""], "RS2\\DLL64\\CLIBTDL2.DLL"),
+    // The kernel's virtio-gpu 3D interface (docs/GPU.md, phase 2).
+    (&["c/samples/virgl64.c"], &[], "RS2\\VIRGL64.EXE"),
 ];
 
 /// Build the userland64 workspace (x86-64 ELF shared objects).
@@ -1910,6 +1919,11 @@ fn virtio_devices(o: &Opts, c: &mut Command) {
     }
     if let Some(model) = o.virtio_gpu {
         c.args(["-vga", "none", "-device", model]);
+        if model == "virtio-gpu-gl-pci" {
+            let spice = socket_path(&run_dir(), "qemu-spice.sock");
+            let _ = std::fs::remove_file(&spice);
+            c.arg("-spice").arg(format!("unix=on,addr={},disable-ticketing=on,gl=on", spice.display()));
+        }
     }
     if o.virtio_rng {
         c.arg("-device").arg(format!("virtio-rng-pci{legacy}"));
@@ -2027,6 +2041,19 @@ fn sound_devices(o: &Opts, c: &mut Command) {
     }
 }
 
+/// The QEMU to run: `RS2_QEMU`, else for `--virtio-gpu-gl` on macOS
+/// UTM's (tools/qemu-utm), else qemu-system-x86_64 from the PATH.
+fn qemu_binary(o: &Opts) -> PathBuf {
+    if let Some(q) = std::env::var_os("RS2_QEMU").filter(|q| !q.is_empty()) {
+        let q = PathBuf::from(q);
+        return if q.components().count() > 1 && !q.is_absolute() { root().join(q) } else { q };
+    }
+    if o.virtio_gpu == Some("virtio-gpu-gl-pci") && cfg!(target_os = "macos") && Path::new("/Applications/UTM.app").exists() {
+        return root().join("tools/qemu-utm/qemu-utm.sh");
+    }
+    PathBuf::from("qemu-system-x86_64")
+}
+
 fn run(o: &Opts) -> bool {
     let (code, vars) = ovmf();
     let work = run_dir();
@@ -2036,7 +2063,7 @@ fn run(o: &Opts) -> bool {
     // QMP, for input events HMP cannot send (absolute pointer positions).
     let qmp_sock = socket_path(&work, "qemu-qmp.sock");
     let _ = std::fs::remove_file(&qmp_sock);
-    let mut c = Command::new("qemu-system-x86_64");
+    let mut c = Command::new(qemu_binary(o));
     let machine = if o.bare { "q35,i8042=off,hpet=off" } else { "q35" };
     c.args(["-machine", machine, "-cpu", "max", "-m", &o.mem, "-no-reboot", "-smp", &o.smp.to_string()])
         .arg("-drive")
