@@ -173,6 +173,10 @@ pub fn user_exception(f: &mut TrapFrame) {
                         }
                         return;
                     }
+                    // A Win32 stack at its last pages: STACK_OVERFLOW.
+                    if crate::api::win32::stack_overflow(f, &p, &t, addr as u32, write) {
+                        return;
+                    }
                     let ok = guard_default(&p, addr as u32, write);
                     if ok {
                         crate::api::win32::stack_grew(&p, &t, addr as u32);

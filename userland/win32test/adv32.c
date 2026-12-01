@@ -2480,6 +2480,66 @@ static void key_state_flatsb(void)
     DestroyWindow(parent);
 }
 
+/* Stack overflow: "ADV32 overchild" recurses until its stack is gone; its
+   unhandled exception filter must see STACK_OVERFLOW (with stack left to
+   run on) and ends the process with a code saying so. "ADV32 overchild2"
+   has no filter: it must end, not hang. */
+static volatile int depth_sink;
+
+static int recurse(int n)
+{
+    volatile char buf[512];
+    buf[0] = (char)n;
+    depth_sink = n;
+    return recurse(n + 1) + buf[0];
+}
+
+static LONG WINAPI over_filter(EXCEPTION_POINTERS *ep)
+{
+    char b[64];
+    DWORD c = ep->ExceptionRecord->ExceptionCode;
+    snprintf(b, sizeof b, "overchild: %08lx after %d calls", (unsigned long)c, depth_sink);
+    OutputDebugStringA(b);
+    ExitProcess(c == EXCEPTION_STACK_OVERFLOW ? 0x5a : 0x5b);
+    return EXCEPTION_EXECUTE_HANDLER;
+}
+
+static int overchild(int filter)
+{
+    if (filter)
+        SetUnhandledExceptionFilter(over_filter);
+    return recurse(0);
+}
+
+static void stack_overflow(void)
+{
+    char self[MAX_PATH], cmd[MAX_PATH + 20];
+    STARTUPINFOA si;
+    PROCESS_INFORMATION pi;
+    DWORD code = 0, r;
+    int i;
+    GetModuleFileNameA(NULL, self, sizeof self);
+    for (i = 0; i < 2; i++) {
+        snprintf(cmd, sizeof cmd, "\"%s\" %s", self, i ? "overchild2" : "overchild");
+        memset(&si, 0, sizeof si);
+        si.cb = sizeof si;
+        if (!CreateProcessA(NULL, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
+            check("CreateProcess(overchild)", 0);
+            return;
+        }
+        r = WaitForSingleObject(pi.hProcess, 20000);
+        GetExitCodeProcess(pi.hProcess, &code);
+        if (i == 0)
+            checkv("stack overflow: the filter sees STACK_OVERFLOW", r == WAIT_OBJECT_0 && code == 0x5a, (long)code);
+        else
+            checkv("stack overflow without a handler: the process ends", r == WAIT_OBJECT_0 && code != 0, (long)code);
+        if (r != WAIT_OBJECT_0)
+            TerminateProcess(pi.hProcess, 1);
+        CloseHandle(pi.hProcess);
+        CloseHandle(pi.hThread);
+    }
+}
+
 int main(int argc, char **argv)
 {
     char b[80];
@@ -2491,6 +2551,10 @@ int main(int argc, char **argv)
         return attachchild();
     if (argc > 1 && strcmp(argv[1], "synchild") == 0)
         return synchild();
+    if (argc > 1 && strcmp(argv[1], "overchild") == 0)
+        return overchild(1);
+    if (argc > 1 && strcmp(argv[1], "overchild2") == 0)
+        return overchild(0);
     registry();
     security();
     crypto();
@@ -2508,6 +2572,7 @@ int main(int argc, char **argv)
     file_locks();
     msvcrt_more();
     suspended_thread();
+    stack_overflow();
     snprintf(b, sizeof b, "adv32 done: %d failure(s) in %d checks", failures, checks);
     say(b);
     return failures;

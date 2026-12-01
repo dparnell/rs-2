@@ -151,11 +151,63 @@ fn get(b: &[u8], o: u32) -> u32 {
 /// there is none (the process has not set it up yet, or the thread is not
 /// in flat 32-bit code).
 pub fn deliver(f: &mut TrapFrame, p: &Arc<Process>, t: &Arc<Thread>) -> bool {
+    let (code, info) = translate(f);
+    deliver_code(f, p, t, code, info)
+}
+
+/// Pages a Win32 stack keeps for its STACK_OVERFLOW handlers: when the
+/// guard page reaches them they are committed and the thread gets
+/// STACK_OVERFLOW instead of more stack, as on Windows (Delphi makes it
+/// EStackOverflow). The lowest page of the reservation stays reserved,
+/// so overflowing again is an access violation with no stack to handle
+/// it: the process ends.
+const STACK_RESERVE_PAGES: u32 = 4;
+
+/// A guard page fault at `addr` in a Win32 process: true if it was at the
+/// end of the thread's stack and STACK_OVERFLOW was raised.
+pub fn stack_overflow(f: &mut TrapFrame, p: &Arc<Process>, t: &Arc<Thread>, addr: u32, write: bool) -> bool {
+    if !is_w32(p) || f.cs as u16 != USER_CS || f.ss as u16 != USER_DS {
+        return false;
+    }
+    let page = addr & !(vm::PAGE - 1);
+    {
+        let mut s = p.space.lock();
+        let Some(base) = s.region(page).map(|r| r.base) else { return false };
+        // Only a stack: the faulting thread's own.
+        let esp = f.rsp as u32;
+        if s.region(esp).map(|r| r.base) != Some(base) && s.region(esp.wrapping_add(16)).map(|r| r.base) != Some(base) {
+            return false;
+        }
+        if page >= base + STACK_RESERVE_PAGES * vm::PAGE {
+            return false;
+        }
+        let low = base + vm::PAGE;
+        if page > low {
+            let _ = s.set_mem(low, page - low, vm::pag::COMMIT | vm::pag::READ | vm::pag::WRITE);
+        }
+        if s.fault_in(addr, write) != vm::Fault::Resolved {
+            return false;
+        }
+        let tib = t.tib();
+        s.poke_bytes(tib + teb::STACK_LIMIT, &low.min(page).to_le_bytes());
+    }
+    if super::tracing() {
+        crate::trace!("    win32 stack overflow at {addr:x}, eip {:x}", f.rip);
+    }
+    let rw = if write { 1 } else { 0 };
+    if deliver_code(f, p, t, status::STACK_OVERFLOW, alloc::vec![rw, addr]) {
+        return true;
+    }
+    default_action(f, p, t, xcpt::ACCESS_VIOLATION);
+    true
+}
+
+/// Hand an exception with this NT code to W32NTDLL's dispatcher.
+fn deliver_code(f: &mut TrapFrame, p: &Arc<Process>, t: &Arc<Thread>, code: u32, info: Vec<u32>) -> bool {
     let dispatcher = p.w32_dispatch.load(Ordering::Relaxed);
     if dispatcher == 0 || f.cs as u16 != USER_CS || f.ss as u16 != USER_DS {
         return false;
     }
-    let (code, info) = translate(f);
     let mut cf = *f;
     let mut address = f.rip as u32;
     if f.vector == 3 {

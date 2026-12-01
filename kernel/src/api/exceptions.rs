@@ -635,6 +635,14 @@ pub fn default_action(f: &mut TrapFrame, p: &Arc<Process>, t: &Arc<Thread>, code
     );
     crate::println!("DS={:04x} ES={:04x} FS={:04x} GS={:04x}", f.ds, f.es, f.fs, f.gs);
     dump_stack(f, p);
+    if let Some(info) = p.exit_info() {
+        // A fault in an exit list or DLL termination routine of a process
+        // already ending: the rest are skipped and it ends now (going on
+        // would only fault again).
+        p.exitlist_tid.store(0, core::sync::atomic::Ordering::Relaxed);
+        p.finish_exit(info);
+        return;
+    }
     p.exit(2, 0xffff);
 }
 

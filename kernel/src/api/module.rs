@@ -345,7 +345,11 @@ pub fn start(p: &Process, t: &Thread, f: &mut TrapFrame, calls: Vec<InitCall>, a
     }
     // At process start the stack is empty; inside DosLoadModule the
     // routines run below the caller's live frames.
-    let stack_top = if at_start {
+    // DLL termination at process exit (no `result_handle`, not at start,
+    // from `start_term`) never returns to the frames on the stack, which
+    // may be what ended the process (a stack overflow): from its top.
+    let ending = !at_start && result_handle.is_none() && p.exit_info().is_some();
+    let stack_top = if at_start || ending {
         t.stack_top.load(Ordering::Relaxed)
     } else {
         let sp = p.space.lock();
