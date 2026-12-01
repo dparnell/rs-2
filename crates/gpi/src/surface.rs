@@ -174,6 +174,27 @@ impl Surface {
         }
     }
 
+    /// Write 24-bit pels (blue, green, red bytes; rows from the bottom,
+    /// `stride` bytes apart) to `r`, clipped to the surface: the pel at
+    /// (x, y) is the source's (x - `origin.0`, y - `origin.1`), which
+    /// must not lie left of or below the source.
+    pub fn write_bgr24(&mut self, r: Rect, src: &[u8], stride: usize, origin: (i32, i32)) {
+        let r = r.intersect(&self.bounds());
+        if r.is_empty() || r.left < origin.0 || r.bottom < origin.1 {
+            return;
+        }
+        self.note(r);
+        let w = r.width() as usize;
+        for y in r.bottom..r.top {
+            let at = (y - origin.1) as usize * stride + (r.left - origin.0) as usize * 3;
+            let Some(row) = src.get(at..at + w * 3) else { return };
+            let d = unsafe { core::slice::from_raw_parts_mut(self.pixels.add(self.index(r.left, y)), w) };
+            for (p, c) in d.iter_mut().zip(row.chunks_exact(3)) {
+                *p = self.encode(c[0] as u32 | (c[1] as u32) << 8 | (c[2] as u32) << 16);
+            }
+        }
+    }
+
     /// Apply `f` to every pixel of `r` (clipped), for raster operations.
     pub fn map(&mut self, r: Rect, mut f: impl FnMut(i32, i32, Rgb) -> Rgb) {
         let r = r.intersect(&self.bounds());
@@ -233,5 +254,23 @@ mod tests {
         assert_eq!(px, [11, 12, 21, 22, 31, 32]);
         s.write_raw(Rect::new(3, 0, 5, 3), &px);
         assert_eq!([at(&s, 3, 0), at(&s, 4, 0), at(&s, 3, 2), at(&s, 4, 2)], [11, 12, 31, 32]);
+    }
+
+    #[test]
+    fn bgr24_rows() {
+        // A 3x2 image (rows padded to 12 bytes, bottom row first) at
+        // (2, 1), clipped to x < 4.
+        let mut buf = Vec::new();
+        let mut s = numbered(&mut buf);
+        let mut img = Vec::new();
+        for j in 0..2u8 {
+            for i in 0..3u8 {
+                img.extend_from_slice(&[i, j, 0xab]);
+            }
+            img.extend_from_slice(&[0; 3]);
+        }
+        s.write_bgr24(Rect::new(2, 1, 4, 3), &img, 12, (2, 1));
+        assert_eq!([at(&s, 2, 1), at(&s, 3, 1), at(&s, 2, 2), at(&s, 3, 2)], [0xab0000, 0xab0001, 0xab0100, 0xab0101]);
+        assert_eq!([at(&s, 4, 1), at(&s, 1, 1), at(&s, 2, 3)], [14, 11, 32]);
     }
 }

@@ -1608,14 +1608,31 @@ pub extern "C" fn GpiDrawBits(dst: u32, bits: *const u8, bmi: *const u8, n: i32,
         return GPI_ERROR;
     }
     let Some(t) = world_target(dst, pts[0], pts[1]) else { return GPI_ERROR };
-    let mut b = Bitmap::new(i.width, i.height, 1, 24);
     let data = unsafe { core::slice::from_raw_parts(bits, data_len(bmi, &i, i.height)) };
-    bitmap::set_bits(&mut b, &i, 0, i.height, data);
     let sr = match pts.len() {
         n if n >= 4 => norm(pts[2], pts[3]),
         3 => Rect::new(pts[2].x, pts[2].y, pts[2].x + t.width(), pts[2].y + t.height()),
         _ => Rect::new(0, 0, i.width, i.height),
     };
+    // A 24-bit image copied 1:1 (as EGL.DLL presents frames): straight
+    // into the target, without the bitmap, samples and ROP of the general
+    // path.
+    if rop == 0xcc
+        && i.bitcount == 24
+        && i.planes <= 1
+        && i.compression == 0
+        && sr == Rect::new(0, 0, i.width, i.height)
+        && (t.width(), t.height()) == (i.width, i.height)
+        && (pts.len() < 4 || src_flip(pts[2], pts[3]) == (false, false))
+        && world_flip(dst, pts[0], pts[1]) == (false, false)
+        && !target_is_mono(dst)
+        && !entry(st(), dst).is_some_and(|e| e.gpi.seg.meta_dc != 0)
+        && draw(dst, |e, s| e.ps.copy_bgr24(s, t, data, i.stride())) == Some(true)
+    {
+        return GPI_OK;
+    }
+    let mut b = Bitmap::new(i.width, i.height, 1, 24);
+    bitmap::set_bits(&mut b, &i, 0, i.height, data);
     let surf = b.surface();
     let dims = samples(dst, t, sr);
     let mut v = bitmap::sample(&surf, sr, dims.0, dims.1);

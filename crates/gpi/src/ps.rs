@@ -1985,6 +1985,28 @@ impl Ps {
         }
     }
 
+    /// What [`Ps::blit`] does for SRCCOPY of a 24-bit image (blue, green,
+    /// red bytes; rows from the bottom, `stride` bytes apart) to a device
+    /// rectangle `t` of its size, without the per-pel work. False, and
+    /// nothing done, when the PS draws vectors.
+    pub fn copy_bgr24(&mut self, s: &mut Surface, t: Rect, src: &[u8], stride: usize) -> bool {
+        if self.is_vector() {
+            return false;
+        }
+        self.note_bounds(t);
+        if !self.display || t.is_empty() {
+            return true;
+        }
+        let dt = t.offset(self.origin.x, self.origin.y);
+        for c in &self.clip {
+            let r = dt.intersect(c).intersect(&s.bounds());
+            if !r.is_empty() {
+                s.write_bgr24(r, src, stride, (dt.left, dt.bottom));
+            }
+        }
+        true
+    }
+
     /// GpiErase: clear the whole device rectangle `r` to the reset colour.
     pub fn erase(&mut self, s: &mut Surface, r: Rect) {
         let c = if self.colors.is_rgb() { 0xffffff } else { self.colors.rgb(CLR_BACKGROUND) };
