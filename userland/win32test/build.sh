@@ -44,8 +44,8 @@ if command -v i686-w64-mingw32-gcc >/dev/null 2>&1; then
     (cd "$dir" && i686-w64-mingw32-windres gui32.rc -o obj/gui32res.o)
     i686-w64-mingw32-gcc -O1 -mwindows -o "$dir/bin/GUI32.EXE" "$dir/gui32.c" "$dir/obj/gui32res.o" -lcomdlg32 -lwinspool
     # ADV32: ADVAPI32, OLE32 and OLEAUT32, the polite stubs (VERSION,
-    # WS2_32) and some of COMCTL32's controls.
-    i686-w64-mingw32-gcc -O1 -o "$dir/bin/ADV32.EXE" "$dir/adv32.c" -ladvapi32 -lole32 -loleaut32 -luuid -lversion -lws2_32 -lcomctl32 -lshell32
+    # WS2_32), some of COMCTL32's controls and the rich edit control.
+    i686-w64-mingw32-gcc -O1 -o "$dir/bin/ADV32.EXE" "$dir/adv32.c" -ladvapi32 -lole32 -loleaut32 -luuid -lversion -lws2_32 -lcomctl32 -lshell32 -lgdi32
     # TIP32: tooltips to look at (a button, a rectangle, a toolbar's).
     i686-w64-mingw32-gcc -O1 -mwindows -o "$dir/bin/TIP32.EXE" "$dir/tip32.c" -lcomctl32
     # GL32: OPENGL32, GLU32 and GDI32's pixel formats (W32GL, OGL64).

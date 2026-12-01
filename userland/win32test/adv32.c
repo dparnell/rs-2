@@ -14,6 +14,7 @@
 #include <windows.h>
 #include <sddl.h>
 #include <commctrl.h>
+#include <richedit.h>
 #include <ole2.h>
 #include <shlobj.h>
 #include <shellapi.h>
@@ -2113,6 +2114,330 @@ static void named_objects(void)
     CloseHandle(pi.hProcess);
 }
 
+/* The rich edit control (W32RICH.DLL as RICHED32 and RICHED20). */
+static int re_changes, re_selchanges;
+static LRESULT CALLBACK re_parent_proc(HWND h, UINT m, WPARAM w, LPARAM l)
+{
+    if (m == WM_COMMAND && HIWORD(w) == EN_CHANGE)
+        re_changes++;
+    if (m == WM_NOTIFY && ((NMHDR *)l)->code == EN_SELCHANGE)
+        re_selchanges++;
+    return DefWindowProcA(h, m, w, l);
+}
+
+struct re_buf {
+    char *p;
+    LONG n, max, pos;
+};
+
+static DWORD CALLBACK re_in(DWORD_PTR cookie, LPBYTE b, LONG cb, LONG *pcb)
+{
+    struct re_buf *r = (struct re_buf *)cookie;
+    LONG k = r->n - r->pos;
+    if (k > cb)
+        k = cb;
+    if (k > 7)
+        k = 7; /* small reads, as a stream may give */
+    memcpy(b, r->p + r->pos, k);
+    r->pos += k;
+    *pcb = k;
+    return 0;
+}
+
+static DWORD CALLBACK re_out(DWORD_PTR cookie, LPBYTE b, LONG cb, LONG *pcb)
+{
+    struct re_buf *r = (struct re_buf *)cookie;
+    LONG k = cb;
+    if (r->n + k > r->max - 1)
+        k = r->max - 1 - r->n;
+    memcpy(r->p + r->n, b, k);
+    r->n += k;
+    r->p[r->n] = 0;
+    *pcb = k;
+    return 0;
+}
+
+static LONG re_stream_in(HWND re, const char *s, WPARAM how)
+{
+    struct re_buf r = { (char *)s, (LONG)strlen(s), 0, 0 };
+    EDITSTREAM es = { (DWORD_PTR)&r, 0, re_in };
+    LONG n = (LONG)SendMessageA(re, EM_STREAMIN, how, (LPARAM)&es);
+    return es.dwError ? -1 : n;
+}
+
+static char re_rtf[8192];
+static LONG re_stream_out(HWND re, WPARAM how)
+{
+    struct re_buf r = { re_rtf, 0, sizeof re_rtf, 0 };
+    EDITSTREAM es = { (DWORD_PTR)&r, 0, re_out };
+    re_rtf[0] = 0;
+    SendMessageA(re, EM_STREAMOUT, how, (LPARAM)&es);
+    return es.dwError ? -1 : r.n;
+}
+
+static void richedit(void)
+{
+    WNDCLASSA wc = { 0 };
+    HWND parent, re, re2;
+    HMODULE m32, m20;
+    CHARFORMATA cf;
+    CHARFORMAT2A cf2;
+    PARAFORMAT pf;
+    CHARRANGE cr;
+    FINDTEXTA ft;
+    FINDTEXTEXA fx;
+    TEXTRANGEA tr;
+    FORMATRANGE fr;
+    char buf[256];
+    WCHAR wbuf[64];
+    LONG n, last;
+    HDC dc;
+    static const char *doc = "{\\rtf1\\ansi{\\fonttbl{\\f0 Arial;}{\\f1\\froman Times New Roman;}}{\\colortbl;\\red200\\green0\\blue0;}"
+                             "\\f0\\fs24 Plain, \\b bold\\b0 , \\i italic\\i0 , \\cf1 red\\cf0 .\\par\\qc\\f1\\fs32 Second paragraph.\\par}";
+
+    m32 = LoadLibraryA("RICHED32.DLL");
+    check("LoadLibrary RICHED32.DLL", m32 != NULL);
+    m20 = LoadLibraryA("RICHED20.DLL");
+    check("LoadLibrary RICHED20.DLL", m20 != NULL);
+    wc.lpfnWndProc = re_parent_proc;
+    wc.hInstance = GetModuleHandleA(NULL);
+    wc.lpszClassName = "Adv32ReParent";
+    RegisterClassA(&wc);
+    parent = CreateWindowA("Adv32ReParent", "adv32 rich edit", WS_OVERLAPPEDWINDOW, 0, 0, 500, 300, NULL, NULL, wc.hInstance, NULL);
+    re = CreateWindowExA(WS_EX_CLIENTEDGE, "RICHEDIT", "", WS_CHILD | WS_VISIBLE | ES_MULTILINE | WS_VSCROLL, 5, 5, 400, 200, parent, (HMENU)7, wc.hInstance, NULL);
+    check("RICHEDIT created", re != NULL);
+    if (!re)
+        return;
+    SendMessageA(re, EM_SETEVENTMASK, 0, ENM_CHANGE | ENM_SELCHANGE);
+
+    /* Plain text: RichEdit 1.0 counts a paragraph break as CR LF. */
+    SetWindowTextA(re, "one\r\ntwo\r\nthree");
+    checkv("WM_GETTEXTLENGTH counts CR LF", GetWindowTextLengthA(re) == 15, GetWindowTextLengthA(re));
+    checkv("EM_GETLINECOUNT", SendMessageA(re, EM_GETLINECOUNT, 0, 0) == 3, (long)SendMessageA(re, EM_GETLINECOUNT, 0, 0));
+    checkv("EM_LINEINDEX 2", SendMessageA(re, EM_LINEINDEX, 2, 0) == 10, (long)SendMessageA(re, EM_LINEINDEX, 2, 0));
+    checkv("EM_LINELENGTH", SendMessageA(re, EM_LINELENGTH, 5, 0) == 3, (long)SendMessageA(re, EM_LINELENGTH, 5, 0));
+    *(WORD *)buf = sizeof buf;
+    n = (LONG)SendMessageA(re, EM_GETLINE, 1, (LPARAM)buf);
+    check("EM_GETLINE gives the line and its CR LF", n == 5 && !memcmp(buf, "two\r\n", 5));
+    checkv("EM_EXLINEFROMCHAR", SendMessageA(re, EM_EXLINEFROMCHAR, 0, 11) == 2, (long)SendMessageA(re, EM_EXLINEFROMCHAR, 0, 11));
+    cr.cpMin = 5;
+    cr.cpMax = 8;
+    re_selchanges = 0;
+    SendMessageA(re, EM_EXSETSEL, 0, (LPARAM)&cr);
+    check("EN_SELCHANGE", re_selchanges > 0);
+    n = (LONG)SendMessageA(re, EM_GETSELTEXT, 0, (LPARAM)buf);
+    check("EM_GETSELTEXT", n == 3 && !strcmp(buf, "two"));
+    re_changes = 0;
+    SendMessageA(re, EM_REPLACESEL, TRUE, (LPARAM)"2\r\nand a half");
+    check("EN_CHANGE", re_changes > 0);
+    GetWindowTextA(re, buf, sizeof buf);
+    check("EM_REPLACESEL", !strcmp(buf, "one\r\n2\r\nand a half\r\nthree"));
+    SendMessageA(re, EM_EXGETSEL, 0, (LPARAM)&cr);
+    checkv("the caret after the text put in", cr.cpMin == 18 && cr.cpMax == 18, cr.cpMin);
+    check("EM_CANUNDO", SendMessageA(re, EM_CANUNDO, 0, 0));
+    SendMessageA(re, EM_UNDO, 0, 0);
+    GetWindowTextA(re, buf, sizeof buf);
+    check("EM_UNDO", !strcmp(buf, "one\r\ntwo\r\nthree"));
+    tr.chrg.cpMin = 3;
+    tr.chrg.cpMax = 10;
+    tr.lpstrText = buf;
+    n = (LONG)SendMessageA(re, EM_GETTEXTRANGE, 0, (LPARAM)&tr);
+    check("EM_GETTEXTRANGE", n == 7 && !strcmp(buf, "\r\ntwo\r\n"));
+
+    /* EM_FINDTEXT: RichEdit 1.0 searches forward whatever FR_DOWN says. */
+    SetWindowTextA(re, "The cat sat on the mat.\r\nA category of cats.");
+    ft.chrg.cpMin = 0;
+    ft.chrg.cpMax = -1;
+    ft.lpstrText = "cat";
+    checkv("EM_FINDTEXT", SendMessageA(re, EM_FINDTEXT, 0, (LPARAM)&ft) == 4, (long)SendMessageA(re, EM_FINDTEXT, 0, (LPARAM)&ft));
+    ft.chrg.cpMin = 5;
+    n = (LONG)SendMessageA(re, EM_FINDTEXT, 0, (LPARAM)&ft);
+    checkv("EM_FINDTEXT from 5 (past CR LF)", n == 27, n);
+    ft.lpstrText = "CATS";
+    n = (LONG)SendMessageA(re, EM_FINDTEXT, FR_MATCHCASE, (LPARAM)&ft);
+    checkv("EM_FINDTEXT FR_MATCHCASE", n == -1, n);
+    n = (LONG)SendMessageA(re, EM_FINDTEXT, 0, (LPARAM)&ft);
+    checkv("EM_FINDTEXT without case", n == 39, n);
+    fx.chrg.cpMin = 0;
+    fx.chrg.cpMax = -1;
+    fx.lpstrText = "cat";
+    n = (LONG)SendMessageA(re, EM_FINDTEXTEX, FR_WHOLEWORD, (LPARAM)&fx);
+    check("EM_FINDTEXTEX FR_WHOLEWORD", n == 4 && fx.chrgText.cpMin == 4 && fx.chrgText.cpMax == 7);
+    fx.chrg.cpMin = 5;
+    n = (LONG)SendMessageA(re, EM_FINDTEXTEX, FR_WHOLEWORD, (LPARAM)&fx);
+    checkv("EM_FINDTEXTEX FR_WHOLEWORD: no 'category'", n == -1, n);
+
+    /* RTF in: text and formats. */
+    re_changes = 0;
+    n = re_stream_in(re, doc, SF_RTF);
+    checkv("EM_STREAMIN SF_RTF", n > 0, n);
+    GetWindowTextA(re, buf, sizeof buf);
+    check("the RTF's text", !strcmp(buf, "Plain, bold, italic, red.\r\nSecond paragraph."));
+    checkv("2 lines", SendMessageA(re, EM_GETLINECOUNT, 0, 0) == 2, (long)SendMessageA(re, EM_GETLINECOUNT, 0, 0));
+    cr.cpMin = 7;
+    cr.cpMax = 11;
+    SendMessageA(re, EM_EXSETSEL, 0, (LPARAM)&cr);
+    memset(&cf, 0, sizeof cf);
+    cf.cbSize = sizeof cf;
+    SendMessageA(re, EM_GETCHARFORMAT, SCF_SELECTION, (LPARAM)&cf);
+    check("'bold' is bold, Arial, 12 points", (cf.dwMask & CFM_BOLD) && (cf.dwEffects & CFE_BOLD) && !(cf.dwEffects & CFE_ITALIC) && cf.yHeight == 240 && !strcmp(cf.szFaceName, "Arial"));
+    cr.cpMin = 21;
+    cr.cpMax = 24;
+    SendMessageA(re, EM_EXSETSEL, 0, (LPARAM)&cr);
+    memset(&cf, 0, sizeof cf);
+    cf.cbSize = sizeof cf;
+    SendMessageA(re, EM_GETCHARFORMAT, SCF_SELECTION, (LPARAM)&cf);
+    check("'red' is red", (cf.dwMask & CFM_COLOR) && !(cf.dwEffects & CFE_AUTOCOLOR) && cf.crTextColor == RGB(200, 0, 0));
+    cr.cpMin = 0;
+    cr.cpMax = 11;
+    SendMessageA(re, EM_EXSETSEL, 0, (LPARAM)&cr);
+    memset(&cf, 0, sizeof cf);
+    cf.cbSize = sizeof cf;
+    SendMessageA(re, EM_GETCHARFORMAT, SCF_SELECTION, (LPARAM)&cf);
+    check("a mixed selection: CFM_BOLD clear, CFM_FACE set", !(cf.dwMask & CFM_BOLD) && (cf.dwMask & CFM_FACE) && (cf.dwMask & CFM_SIZE));
+    cr.cpMin = 30;
+    cr.cpMax = 30;
+    SendMessageA(re, EM_EXSETSEL, 0, (LPARAM)&cr);
+    memset(&pf, 0, sizeof pf);
+    pf.cbSize = sizeof pf;
+    SendMessageA(re, EM_GETPARAFORMAT, 0, (LPARAM)&pf);
+    check("the second paragraph is centred", (pf.dwMask & PFM_ALIGNMENT) && pf.wAlignment == PFA_CENTER);
+    memset(&cf2, 0, sizeof cf2);
+    cf2.cbSize = sizeof cf2;
+    SendMessageA(re, EM_GETCHARFORMAT, SCF_SELECTION, (LPARAM)&cf2);
+    check("CHARFORMAT2: Times New Roman, 16 points", cf2.yHeight == 320 && !strcmp(cf2.szFaceName, "Times New Roman"));
+
+    /* Formats set: the selection, then the paragraph. */
+    cr.cpMin = 0;
+    cr.cpMax = 5;
+    SendMessageA(re, EM_EXSETSEL, 0, (LPARAM)&cr);
+    memset(&cf, 0, sizeof cf);
+    cf.cbSize = sizeof cf;
+    cf.dwMask = CFM_ITALIC | CFM_UNDERLINE | CFM_COLOR;
+    cf.dwEffects = CFE_ITALIC | CFE_UNDERLINE;
+    cf.crTextColor = RGB(0, 0, 255);
+    check("EM_SETCHARFORMAT SCF_SELECTION", SendMessageA(re, EM_SETCHARFORMAT, SCF_SELECTION, (LPARAM)&cf));
+    memset(&cf, 0, sizeof cf);
+    cf.cbSize = sizeof cf;
+    SendMessageA(re, EM_GETCHARFORMAT, SCF_SELECTION, (LPARAM)&cf);
+    check("its format read back", (cf.dwEffects & (CFE_ITALIC | CFE_UNDERLINE)) == (CFE_ITALIC | CFE_UNDERLINE) && cf.crTextColor == RGB(0, 0, 255));
+    memset(&pf, 0, sizeof pf);
+    pf.cbSize = sizeof pf;
+    pf.dwMask = PFM_ALIGNMENT | PFM_NUMBERING | PFM_STARTINDENT | PFM_OFFSET;
+    pf.wAlignment = PFA_RIGHT;
+    pf.wNumbering = PFN_BULLET;
+    pf.dxStartIndent = 360;
+    pf.dxOffset = 360;
+    check("EM_SETPARAFORMAT", SendMessageA(re, EM_SETPARAFORMAT, 0, (LPARAM)&pf));
+
+    /* RTF out, and in again: the same text and formats. */
+    n = re_stream_out(re, SF_RTF);
+    check("EM_STREAMOUT SF_RTF", n > 0 && !strncmp(re_rtf, "{\\rtf1", 6));
+    check("the RTF has the formats", strstr(re_rtf, "\\b ") && strstr(re_rtf, "\\i ") && strstr(re_rtf, "\\red200\\green0\\blue0") && strstr(re_rtf, "\\qc") && strstr(re_rtf, "\\qr")
+                                     && strstr(re_rtf, "\\pnlvlblt") && strstr(re_rtf, "Times New Roman"));
+    re2 = CreateWindowExA(0, "RichEdit20A", "", WS_CHILD | WS_VISIBLE | ES_MULTILINE, 5, 210, 400, 60, parent, (HMENU)8, wc.hInstance, NULL);
+    check("RichEdit20A created", re2 != NULL);
+    n = re_stream_in(re2, re_rtf, SF_RTF);
+    checkv("the RTF read back", n > 0, n);
+    GetWindowTextA(re2, buf, sizeof buf);
+    check("its text, CR LF from WM_GETTEXT", !strcmp(buf, "Plain, bold, italic, red.\r\nSecond paragraph."));
+    checkv("RichEdit 2.0 counts a paragraph break as CR", SendMessageA(re2, EM_LINEINDEX, 1, 0) == 26, (long)SendMessageA(re2, EM_LINEINDEX, 1, 0));
+    cr.cpMin = 0;
+    cr.cpMax = 3;
+    SendMessageA(re2, EM_EXSETSEL, 0, (LPARAM)&cr);
+    memset(&cf, 0, sizeof cf);
+    cf.cbSize = sizeof cf;
+    SendMessageA(re2, EM_GETCHARFORMAT, SCF_SELECTION, (LPARAM)&cf);
+    check("round trip: italic, underlined, blue", (cf.dwEffects & (CFE_ITALIC | CFE_UNDERLINE)) == (CFE_ITALIC | CFE_UNDERLINE) && cf.crTextColor == RGB(0, 0, 255));
+    memset(&pf, 0, sizeof pf);
+    pf.cbSize = sizeof pf;
+    SendMessageA(re2, EM_GETPARAFORMAT, 0, (LPARAM)&pf);
+    check("round trip: right-aligned bullet", pf.wAlignment == PFA_RIGHT && pf.wNumbering == PFN_BULLET && pf.dxStartIndent == 360 && pf.dxOffset == 360);
+    cr.cpMin = 7;
+    cr.cpMax = 9;
+    SendMessageA(re2, EM_EXSETSEL, 0, (LPARAM)&cr);
+    memset(&cf, 0, sizeof cf);
+    cf.cbSize = sizeof cf;
+    SendMessageA(re2, EM_GETCHARFORMAT, SCF_SELECTION, (LPARAM)&cf);
+    check("round trip: bold", (cf.dwEffects & CFE_BOLD) && cf.yHeight == 240);
+    re_stream_out(re2, SF_RTF);
+    {
+        static char first[8192];
+        strcpy(first, re_rtf);
+        re_stream_in(re2, first, SF_RTF);
+        re_stream_out(re2, SF_RTF);
+        check("RTF out, in and out again: the same", !strcmp(first, re_rtf));
+    }
+
+    /* SF_TEXT out, and in at the selection. */
+    n = re_stream_out(re, SF_TEXT);
+    check("EM_STREAMOUT SF_TEXT", n == 44 && !strcmp(re_rtf, "Plain, bold, italic, red.\r\nSecond paragraph."));
+    cr.cpMin = 0;
+    cr.cpMax = 0;
+    SendMessageA(re, EM_EXSETSEL, 0, (LPARAM)&cr);
+    re_stream_in(re, "Hello ", SF_TEXT | SFF_SELECTION);
+    GetWindowTextA(re, buf, sizeof buf);
+    check("EM_STREAMIN SF_TEXT | SFF_SELECTION", !strncmp(buf, "Hello Plain", 11));
+    n = re_stream_in(re, "not RTF at all", SF_RTF);
+    GetWindowTextA(re, buf, sizeof buf);
+    check("SF_RTF of plain text", !strcmp(buf, "not RTF at all"));
+
+    /* Unicode through a RichEdit20W, and EM_GETTEXTEX. */
+    DestroyWindow(re2);
+    re2 = CreateWindowExW(0, L"RichEdit20W", L"", WS_CHILD | WS_VISIBLE | ES_MULTILINE, 5, 210, 400, 60, parent, (HMENU)8, wc.hInstance, NULL);
+    check("RichEdit20W created", re2 != NULL);
+    SetWindowTextW(re2, L"\x3b1\x3b2\x3b3 = abc");
+    GetWindowTextW(re2, wbuf, 64);
+    check("RichEdit20W keeps Unicode", !wcscmp(wbuf, L"\x3b1\x3b2\x3b3 = abc"));
+    n = re_stream_out(re2, SF_RTF);
+    check("RTF out: \\u for Greek", strstr(re_rtf, "\\u945?") != NULL);
+
+    /* EM_FORMATRANGE on a memory DC: measures, then draws, page by page. */
+    SetWindowTextA(re, "Page one text that goes on for a while.\r\nAnd a second paragraph.");
+    dc = GetDC(NULL);
+    memset(&fr, 0, sizeof fr);
+    fr.hdc = fr.hdcTarget = CreateCompatibleDC(dc);
+    SelectObject(fr.hdc, CreateCompatibleBitmap(dc, 800, 800));
+    fr.rc.right = fr.rcPage.right = 1440 * 4;
+    fr.rc.bottom = fr.rcPage.bottom = 1440 * 4;
+    fr.chrg.cpMin = 0;
+    fr.chrg.cpMax = -1;
+    last = (LONG)SendMessageA(re, EM_FORMATRANGE, FALSE, (LPARAM)&fr);
+    checkv("EM_FORMATRANGE measures it all", last == GetWindowTextLengthA(re), last);
+    last = (LONG)SendMessageA(re, EM_FORMATRANGE, TRUE, (LPARAM)&fr);
+    checkv("EM_FORMATRANGE draws it", last == GetWindowTextLengthA(re), last);
+    fr.rc.bottom = 300; /* one line a page */
+    fr.chrg.cpMin = 0;
+    last = (LONG)SendMessageA(re, EM_FORMATRANGE, TRUE, (LPARAM)&fr);
+    checkv("EM_FORMATRANGE: a short page ends early", last > 0 && last < GetWindowTextLengthA(re), last);
+    SendMessageA(re, EM_FORMATRANGE, FALSE, 0);
+    DeleteDC(fr.hdc);
+    ReleaseDC(NULL, dc);
+
+    /* Keys: typing, Backspace, Ctrl+A, the clipboard. */
+    SetFocus(re);
+    SetWindowTextA(re, "");
+    SendMessageA(re, WM_CHAR, 'H', 0);
+    SendMessageA(re, WM_CHAR, 'i', 0);
+    SendMessageA(re, WM_CHAR, 'x', 0);
+    SendMessageA(re, WM_CHAR, VK_BACK, 0);
+    SendMessageA(re, WM_CHAR, VK_RETURN, 0);
+    SendMessageA(re, WM_CHAR, '!', 0);
+    GetWindowTextA(re, buf, sizeof buf);
+    check("typing", !strcmp(buf, "Hi\r\n!"));
+    SendMessageA(re, EM_SETSEL, 0, -1);
+    SendMessageA(re, WM_COPY, 0, 0);
+    SendMessageA(re, EM_SETSEL, -1, 0);
+    SendMessageA(re, WM_PASTE, 0, 0);
+    GetWindowTextA(re, buf, sizeof buf);
+    check("copy and paste", !strcmp(buf, "Hi\r\n!Hi\r\n!"));
+    SendMessageA(re, EM_SETREADONLY, TRUE, 0);
+    SendMessageA(re, WM_CHAR, 'z', 0);
+    GetWindowTextA(re, buf, sizeof buf);
+    check("EM_SETREADONLY: no typing", !strcmp(buf, "Hi\r\n!Hi\r\n!"));
+    DestroyWindow(parent);
+}
+
 int main(int argc, char **argv)
 {
     char b[80];
@@ -2130,6 +2455,7 @@ int main(int argc, char **argv)
     ole();
     stubs();
     controls();
+    richedit();
     shell();
     kernel_more();
     debugging();

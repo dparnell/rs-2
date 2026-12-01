@@ -573,6 +573,7 @@ pub(crate) fn win32_module(name: &[u8]) -> Option<&'static [u8]> {
         b"COMCTL32" => Some(b"W32CCTL"),
         b"WSOCK32" | b"WS2_32" => Some(b"W32SOCK"),
         b"SHELL32" => Some(b"W32SHELL"),
+        b"RICHED32" | b"RICHED20" => Some(b"W32RICH"),
         b"OPENGL32" | b"GLU32" => Some(b"W32GL"),
         b"NTDLL" => Some(b"W32NTDLL"),
         b"USER32" | b"GDI32" | b"MSIMG32" | b"COMDLG32" => Some(b"W32USER"),

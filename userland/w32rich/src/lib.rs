@@ -1,0 +1,104 @@
+//! W32RICH.DLL: RICHED32 and RICHED20 of rs2's Win32 layer (docs/WIN32.md,
+//! "Rich edit"). The kernel maps both DLL names here. Written as
+//! Windows' is, as a client of USER32 and GDI32 (W32USER):
+//!
+//! - doc.rs: the text with its character and paragraph formats;
+//! - layout.rs: fonts, lines (word wrap, indents, alignment, bullets)
+//!   and drawing, for the screen and for EM_FORMATRANGE's printer DC;
+//! - rtf.rs: the RTF reader and writer (EM_STREAMIN, EM_STREAMOUT);
+//! - edit.rs: the window procedure, its messages, keys, mouse, the
+//!   clipboard and undo.
+//!
+//! The classes: RICHEDIT (RichEdit 1.0, ANSI: a paragraph break is
+//! CR LF, two character positions, as Delphi's TRichEdit expects),
+//! RichEdit20A and RichEdit20W (2.0: a paragraph break is CR alone).
+
+#![no_std]
+#![no_main]
+#![allow(non_snake_case)]
+#![allow(clippy::missing_safety_doc)]
+
+extern crate alloc;
+extern crate os2;
+
+mod doc;
+mod edit;
+mod layout;
+mod rtf;
+mod thunks;
+mod win;
+
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+
+use win::*;
+
+pub static HMOD: AtomicU32 = AtomicU32::new(0);
+static DONE: AtomicBool = AtomicBool::new(false);
+
+const CS_DBLCLKS: u32 = 0x8;
+const CS_GLOBALCLASS: u32 = 0x4000;
+
+unsafe extern "C" {
+    fn __w32t_Rs2RichProc10();
+    fn __w32t_Rs2RichProcA();
+    fn __w32t_Rs2RichProcW();
+}
+
+fn register() {
+    if DONE.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    let hinst = HMOD.load(Ordering::Relaxed);
+    let cursor = unsafe { LoadCursorW(0, 32513) }; // IDC_IBEAM
+    let procs = [__w32t_Rs2RichProc10 as *const () as usize as u32, __w32t_Rs2RichProcA as *const () as usize as u32, __w32t_Rs2RichProcW as *const () as usize as u32];
+    for ((name, wide), proc_) in [("RICHEDIT", false), ("RichEdit20A", false), ("RichEdit20W", true)].into_iter().zip(procs) {
+        let mut wc = WndClass {
+            style: CS_GLOBALCLASS | CS_DBLCLKS,
+            proc_,
+            cls_extra: 0,
+            wnd_extra: 4,
+            hinst,
+            icon: 0,
+            cursor,
+            background: 0,
+            menu: 0,
+            name: 0,
+        };
+        if wide {
+            let n: alloc::vec::Vec<u16> = name.encode_utf16().chain(core::iter::once(0)).collect();
+            wc.name = n.as_ptr() as u32;
+            unsafe { RegisterClassW(&wc) };
+        } else {
+            let n: alloc::vec::Vec<u8> = name.bytes().chain(core::iter::once(0)).collect();
+            wc.name = n.as_ptr() as u32;
+            unsafe { RegisterClassA(&wc) };
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+#[unsafe(link_section = ".text.start")]
+pub extern "C" fn _start(hmod: u32, flag: u32) -> u32 {
+    // Windows' RICHED32/RICHED20 register their classes when they load.
+    if flag == 0 {
+        HMOD.store(hmod, Ordering::Relaxed);
+        register();
+    }
+    1
+}
+
+/// CreateTextServices: windowless rich edit is not here.
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn CreateTextServices(_outer: u32, _host: u32, pp: *mut u32) -> u32 {
+    if !pp.is_null() {
+        unsafe { *pp = 0 };
+    }
+    0x8000_4001 // E_NOTIMPL
+}
+
+/// REExtendedRegisterClass: the classes are registered already.
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn REExtendedRegisterClass() -> i32 {
+    register();
+    1
+}

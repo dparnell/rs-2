@@ -914,6 +914,8 @@ const USER_PROGRAMS: &[(&str, &str)] =
         ("w32cctl", "OS2\\DLL\\W32CCTL.DLL"),
         ("w32sock", "OS2\\DLL\\W32SOCK.DLL"),
         ("w32shell", "OS2\\DLL\\W32SHELL.DLL"),
+        // RICHED32 and RICHED20: the rich edit control.
+        ("w32rich", "OS2\\DLL\\W32RICH.DLL"),
         // OPENGL32 and GLU32 (docs/GPU.md, "OPENGL32"): stubs into OGL64.DLL.
         ("w32gl", "OS2\\DLL\\W32GL.DLL"),
         ("pmbidi", "OS2\\DLL\\PMBIDI.DLL"),

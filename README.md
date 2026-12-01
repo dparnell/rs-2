@@ -249,6 +249,7 @@ OLE 2. IBM's Win-OS/2 also runs, from the user's own OS/2 CD
 | KERNEL32, NTDLL, VERSION, PSAPI | W32KERN, W32NTDLL | files, memory, processes and threads, synchronisation (named objects shared between processes), structured exceptions, TLS, the console, file mappings, INI files, Toolhelp32, the debug API (breakpoints, single steps, hardware breakpoints, attaching, pausing) |
 | USER32, GDI32, MSIMG32, COMDLG32 | W32USER | windows, messages, painting, menus, dialogs and the standard controls, the common dialogs |
 | COMCTL32 | W32CCTL | list and tree views, toolbars, rebars, tabs, status bars, up-downs, trackbars, progress bars, tooltips, hot keys, date/time and month calendars, image lists, the animation control |
+| RICHED32, RICHED20 | W32RICH | the rich edit control (TRichEdit): formatted text, RTF in and out, printing |
 | ADVAPI32 | W32ADV | the registry (on rs2's REGISTRY.DLL), security calls, crypto |
 | OLE32, OLEAUT32 | W32OLE | COM with in-process servers (REGSVR32), IMalloc, BSTRs, VARIANTs, SAFEARRAYs |
 | SHELL32 | W32SHELL | the shell namespace (IShellFolder), SHGetFileInfo and system image lists, SHBrowseForFolder, SHFileOperation, ShellExecute |

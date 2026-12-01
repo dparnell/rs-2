@@ -573,6 +573,7 @@ Explorer-style hook flags, CHOOSEFONT, PRINTDLG, ...), on the core.
 | OLE32, OLEAUT32 | W32OLE | CoInitialize, CoCreateInstance for in-process servers from the registry, the IMalloc allocator, BSTRs and VARIANTs, structured storage; out-of-process COM later | |
 | VERSION | W32VER | GetFileVersionInfo, VerQueryValue | WIN16's VER code |
 | WINSPOOL | W32USER (spool.rs) | printers and jobs | rs2's spooler, as WIN16's printing (docs/PRINTING.md) |
+| RICHED32, RICHED20 | W32RICH | the rich edit control (done, see "Rich edit") | |
 | IMM32, MSIMG32, others | | stubs as programs need them | |
 
 Programs that only check for a DLL or a function get a stub that fails
@@ -592,10 +593,11 @@ import.
 | COMCTL32 (W32CCTL) | most controls, see "COMCTL32" below |
 | WSOCK32, WS2_32 (W32SOCK) | done, see "Winsock" below |
 | SHELL32 (W32SHELL) | the namespace, file information, ShellExecute and the rest, see "SHELL32" below |
+| RICHED32, RICHED20 (W32RICH) | the rich edit control, 1.0 and 2.0, see "Rich edit" below |
 | WINSPOOL (in W32USER, spool.rs) | the printers as programs find them: EnumPrinters (levels 1, 2, 4, 5; PRINTER_ENUM_DEFAULT), OpenPrinter, ClosePrinter, GetPrinter, GetDefaultPrinter, DocumentProperties (the size, the defaults, DM_IN_BUFFER's changes, DM_IN_PROMPT's job properties dialog), DeviceCapabilities (rs2's PostScript driver's forms, bins, resolution), A and W. A printer is a spooler queue, as for printer DCs (print.rs). StartDocPrinter, WritePrinter and the rest are stubs. Delphi's TPrinter finds the printers and prints (BeginDoc, its Canvas, EndDoc: the job is PostScript in C:\SPOOL\OUTPUT). GUI32 checks them |
 
 `ADV32.EXE` (`adv32.c`, MinGW) checks them: `adv32 done: 0 failure(s) in
-280 checks`.
+457 checks`.
 
 ### Winsock
 
@@ -715,6 +717,79 @@ with its TToolButtons, drew nothing otherwise).
 
 The functions W32CCTL lacks are W32STUB's stubs, for GetProcAddress too
 (Delphi's CommCtrl calls FlatSB_* found so without a check).
+
+### Rich edit
+
+W32RICH.DLL is RICHED32 and RICHED20 (the loader's names, and
+LoadLibrary's and GetModuleHandle's: W32KERN maps them too), written as
+COMCTL32 is: a client of USER32 and GDI32 whose classes are registered
+when it loads. `userland/w32rich`:
+
+- `doc.rs`: the text (UTF-16; a paragraph ends in CR), a character
+  format for each character and a paragraph format for each paragraph
+  mark (the last paragraph's apart), formats kept once each in tables;
+- `layout.rs`: each format's font made for a device (the screen, or
+  EM_FORMATRANGE's DC) with its characters' widths kept, so laying out
+  is arithmetic; lines broken at spaces (word wrap) or marks, indents,
+  alignment (left, right, centre; justified is left), tabs (the
+  paragraph's, else every half inch), bullets, space before and after,
+  line spacing; drawing (selection, colours, back colours, super- and
+  subscript, hidden text);
+- `rtf.rs`: the RTF reader (RichEdit's, WordPad's and Word's: fonts,
+  colours, `\b \i \ul \strike \fs \cf \highlight \super \sub \up
+  \dn \protect \v`, `\pard \q* \li \ri \fi \sb \sa \sl \tx`, `\pn`
+  bullets and Word's `\ls` lists as bullets, `\u` and `\'hh`; pictures,
+  objects, styles, headers, fields' instructions skipped; a table's
+  cells are tabs, its rows paragraphs) and writer (RichEdit 2.0's form,
+  a `\par` after the last paragraph as it writes one: reading it back
+  takes that mark as the last paragraph's, so text round-trips
+  unchanged);
+- `edit.rs`: the window procedure.
+
+| Class | Paragraph break | Text |
+|-------|-----------------|------|
+| RICHEDIT (RichEdit 1.0) | CR LF: two character positions in every message | ANSI |
+| RichEdit20A | CR: one position (WM_GETTEXT gives CR LF) | ANSI |
+| RichEdit20W | CR, as 20A | Unicode |
+
+Delphi's TRichEdit uses RICHED32 (1.0): its `Lines` counts on CR LF
+being two positions (Lines.Insert checks SelStart after EM_REPLACESEL).
+Inside, a mark is one character and positions in and out are converted.
+
+| Messages | State |
+|----------|-------|
+| Text | WM_SETTEXT (RTF too), WM_GETTEXT(LENGTH), EM_REPLACESEL (undoable or not), EM_GETSELTEXT, EM_GETTEXTRANGE, EM_GETTEXTEX, EM_GETTEXTLENGTHEX, EM_SETTEXTEX (ST_SELECTION, RTF) |
+| Selection, lines | EM_(EX)GETSEL, EM_(EX)SETSEL, EM_SELECTIONTYPE, EM_GETLINECOUNT (display lines, wrapped), EM_LINEINDEX, EM_LINELENGTH, EM_GETLINE (with its CR LF, as VCL wants), EM_(EX)LINEFROMCHAR, EM_POSFROMCHAR, EM_CHARFROMPOS, EM_FINDWORDBREAK, EM_HIDESELECTION |
+| Formats | EM_GET/SETCHARFORMAT (CHARFORMAT and CHARFORMAT2, A and W by cbSize; SCF_SELECTION, SCF_WORD, SCF_ALL, SCF_DEFAULT; at an empty selection the format typing uses next; a selection's mixed properties cleared from dwMask), EM_GET/SETPARAFORMAT (PARAFORMAT and PARAFORMAT2), EM_SETBKGNDCOLOR, WM_SETFONT |
+| Streams | EM_STREAMIN and EM_STREAMOUT: SF_TEXT (ANSI or SF_UNICODE), SF_RTF, SFF_SELECTION; the EDITSTREAM callback called until it gives no more (or takes less); SF_RTF of text that is not RTF reads it as text |
+| Finding | EM_FINDTEXT(EX)(W): FR_MATCHCASE, FR_WHOLEWORD; 1.0 searches forward always, 2.0 backward without FR_DOWN |
+| Printing | EM_FORMATRANGE (measure or draw a page, in twips, on the DC's resolution; returns the first character not on the page and the bottom reached), EM_SETTARGETDEVICE (0 wraps at the window, 1 not at all, else at that width) |
+| Notifications | EM_SETEVENTMASK: EN_CHANGE, EN_UPDATE, EN_SELCHANGE (SELCHANGE), EN_PROTECTED (CFE_PROTECTED text; a nonzero answer refuses the change), EN_REQUESTRESIZE (on EM_REQUESTRESIZE), EN_MSGFILTER, EN_VSCROLL/HSCROLL, EN_MAXTEXT; EN_SETFOCUS/KILLFOCUS always |
+| Editing | keys (arrows, Ctrl for words, Home/End, Ctrl+Home/End, PgUp/PgDn, Shift extends, Backspace, Delete, Ctrl+Backspace/Delete, Enter, Tab, Ctrl+A/C/X/V/Z/Y, Shift+Del, Ctrl/Shift+Ins); the mouse (click, Shift+click, drag with scrolling past the edge, double click and drag by words, the wheel); undo and redo (EM_UNDO, EM_REDO, typing grouped, EM_SETUNDOLIMIT); EM_SETREADONLY, EM_SETOPTIONS (ECO_READONLY); EM_(EX)LIMITTEXT (32767 at first, as Windows': typing and EM_REPLACESEL stop there) |
+| Scrolling | vertical and horizontal scroll bars (hidden when not needed unless ES_DISABLENOSCROLL), WM_VSCROLL/HSCROLL, EM_SCROLL, EM_LINESCROLL, EM_SCROLLCARET, EM_GET/SETSCROLLPOS, EM_GETFIRSTVISIBLELINE; no wrap with ES_AUTOHSCROLL (TRichEdit's WordWrap := False) |
+
+The clipboard: a copy puts the text there (rs2's clipboard holds text)
+and keeps its RTF in the process; a paste of that same text inserts the
+RTF, so formats survive a copy and paste within a program. Not done:
+OLE objects and pictures (EM_GETOLEINTERFACE gives none,
+EM_SETOLECALLBACK is refused), numbered lists (drawn as bullets),
+justified text, tables, zoom, URL detection, IME, the windowless text
+services (CreateTextServices fails). rs2's GDI fonts have no strike-out:
+W32RICH draws the line itself.
+
+ADV32 checks it: 1.0's and 2.0's positions, lines, the selection,
+EM_REPLACESEL and undo, EM_FINDTEXT(EX), RTF in (formats of a
+selection, a mixed selection's mask, paragraph alignment), formats set
+and read back, RTF out and in again unchanged (another control),
+SF_TEXT in and out, Unicode through RichEdit20W (`\u` in RTF out),
+EM_FORMATRANGE whole and page by page, typing, copy and paste, read-only.
+
+In Delphi 7, `work/d7/TEST/kitchen.dpr` shows its RTF (bold, italic, a
+red word) in a TRichEdit. A test of TRichEdit itself (RTF in through
+Lines.LoadFromStream, SelAttributes and Paragraph read and set,
+FindText, Lines.SaveToFile and LoadFromFile giving the same RTF again,
+Lines.Add/Insert/Delete, PlainText, TRichEdit.Print: a page of
+PostScript in C:\SPOOL\OUTPUT) passes.
 
 ### Polite stubs
 
