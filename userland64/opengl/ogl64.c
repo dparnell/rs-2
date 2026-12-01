@@ -126,8 +126,12 @@ uint64_t ogl_dispatch(uint32_t ordinal, const uint32_t *args)
         return 0;
     /* GL and GLU (not PGL or WGL): the process's PGL context on this
      * thread. */
-    if (ordinal >= 20 && (ordinal < 370 || ordinal >= 1000))
+    if (ordinal >= 20 && (ordinal < 370 || ordinal >= 1000)) {
         ogl_bind();
+        uint64_t r;
+        if (ogl_ci_count && ogl_ci_call(ordinal, args, &r))
+            return r;
+    }
     return ogl_entries[ordinal](args);
 }
 

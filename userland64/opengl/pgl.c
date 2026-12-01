@@ -13,8 +13,8 @@
  * every GL and GLU call first makes it current on the calling thread if
  * it is not (ogl_bind), taking it from the thread that had it (EGL.DLL
  * allows that when RS2_EGL_MIGRATE_CONTEXTS is set, as OGL64 does). Each window gets one EGL surface, made on its first
- * pglMakeCurrent. Color index visuals, stereo, overlays and auxiliary
- * buffers are not offered; accumulation buffers are accepted but not
+ * pglMakeCurrent. Color index visuals are RGB ones whose red is the
+ * index (ci.c). Stereo, overlays and auxiliary buffers are not offered; accumulation buffers are accepted but not
  * there (Mesa's Gallium drivers have none). */
 
 #include "ogl64.h"
@@ -28,7 +28,7 @@ enum {
     PGL_ACCUM_RED_SIZE, PGL_ACCUM_GREEN_SIZE, PGL_ACCUM_BLUE_SIZE, PGL_ACCUM_ALPHA_SIZE, PGL_SINGLEBUFFER
 };
 
-#define MAX_VISUALS 32
+#define MAX_VISUALS 64
 #define MAX_CONTEXTS 64
 #define MAX_SURFACES 64
 
@@ -139,6 +139,21 @@ static int init(void)
             }
         }
     }
+    /* Color index visuals (ci.c): the first config's, 8 bits of index. */
+    int nrgba = nvisuals;
+    for (int i = 0; i < nrgba && nvisuals < MAX_VISUALS; i++) {
+        if (configs[i] != configs[0])
+            continue;
+        struct visualconfig *v = &visuals[nvisuals];
+        *v = visuals[i];
+        v->vid = nvisuals + 1;
+        v->rgba = 0;
+        v->redSize = v->greenSize = v->blueSize = v->alphaSize = 0;
+        v->redMask = v->greenMask = v->blueMask = 0;
+        v->bufferSize = 8;
+        configs[nvisuals] = configs[i];
+        nvisuals++;
+    }
     for (int i = 0; i + 1 < nvisuals; i++)
         visuals[i].next = ogl_ptr32(&visuals[i + 1], "VISUALCONFIG");
     for (int i = 0; i < nvisuals; i++)
@@ -212,9 +227,9 @@ uint32_t ogl_pglChooseConfig(uint32_t hab, uint32_t attribs)
             return 0;
         }
     }
-    if (!rgba || stereo || level || aux > 0) {
-        ogl_log("pglChooseConfig: no such visual (%s%s%s%s)", rgba ? "" : "color index ", stereo ? "stereo " : "",
-                level ? "overlay " : "", aux > 0 ? "aux buffers" : "");
+    if (stereo || level || aux > 0) {
+        ogl_log("pglChooseConfig: no such visual (%s%s%s)", stereo ? "stereo " : "", level ? "overlay " : "",
+                aux > 0 ? "aux buffers" : "");
         return 0;
     }
     /* Of those that have what was asked for, the one with least of what
@@ -223,7 +238,7 @@ uint32_t ogl_pglChooseConfig(uint32_t hab, uint32_t attribs)
     int best_extra = 0;
     for (int i = 0; i < nvisuals; i++) {
         struct visualconfig *v = &visuals[i];
-        if ((int)v->doubleBuffer != dbl || v->redSize < r || v->greenSize < g || v->blueSize < b || v->alphaSize < a ||
+        if ((int)v->rgba != rgba || (int)v->doubleBuffer != dbl || v->redSize < r || v->greenSize < g || v->blueSize < b || v->alphaSize < a ||
             v->depthSize < depth || v->stencilSize < stencil || v->bufferSize < size)
             continue;
         int extra = (a ? 0 : v->alphaSize) + (depth ? 0 : v->depthSize) + (stencil ? 0 : v->stencilSize);
@@ -261,6 +276,8 @@ uint32_t ogl_pglCreateContext(uint32_t hab, uint32_t vc, uint32_t share, uint32_
             break;
         }
         contexts[i] = (struct context){c, cfg, !v->doubleBuffer, 0};
+        if (!v->rgba)
+            ogl_ci_add(c);
         h = i + 1;
         break;
     }
@@ -346,6 +363,7 @@ uint32_t ogl_pglDestroyContext(uint32_t hab, uint32_t hgc)
             proc_ctx = 0;
             proc_surf = EGL_NO_SURFACE;
         }
+        ogl_ci_remove(c->ctx);
         eglDestroyContext(dpy, c->ctx);
         c->ctx = 0;
     }
@@ -379,6 +397,7 @@ void ogl_pglSwapBuffers(uint32_t hab, uint32_t hwnd)
     TRACE("pglSwapBuffers(%#x)", hwnd);
     if (c && c->hwnd == hwnd) {
         ogl_bind();
+        ogl_ci_present(hwnd);
         eglSwapBuffers(dpy, proc_surf);
     } else
         ogl_log("pglSwapBuffers(%#x): not the current window", hwnd);
@@ -393,8 +412,10 @@ static void show_single(void)
         return;
     }
     TRACE("flush: %s", c->single ? "shown" : "double-buffered");
-    if (c->single && c->hwnd)
+    if (c->single && c->hwnd) {
+        ogl_ci_present(c->hwnd);
         eglSwapBuffers(dpy, proc_surf);
+    }
 }
 
 void ogl_glFlush(void)
@@ -423,12 +444,18 @@ uint32_t ogl_pglCopyContext(uint32_t hab, uint32_t src, uint32_t dst, uint32_t m
     return 0;
 }
 
+/* A color index context's colors are hpal's (ci.c). */
 uint32_t ogl_pglSelectColorIndexPalette(uint32_t hab, uint32_t hpal, uint32_t hgc)
 {
     (void)hab;
-    (void)hpal;
-    (void)hgc;
-    return 0;
+    pthread_mutex_lock(&lock);
+    struct context *c = context(hgc);
+    int ok = c && ogl_ci_is(c->ctx);
+    if (ok)
+        ogl_ci_select_palette(c->ctx, hpal);
+    pthread_mutex_unlock(&lock);
+    TRACE("pglSelectColorIndexPalette(%#x, %u): %d", hpal, hgc, ok);
+    return ok;
 }
 
 uint32_t ogl_pglWaitGL(uint32_t hab)

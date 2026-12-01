@@ -81,6 +81,14 @@ struct visualconfig {
 _Static_assert(sizeof(struct visualconfig) == 88, "VISUALCONFIG");
 
 int ogl_visuals(EGLDisplay *dpy, struct visualconfig **v, EGLConfig **cfg);
+/* Color index contexts (ci.c). */
+extern volatile int ogl_ci_count;
+int ogl_ci_add(EGLContext ctx);
+void ogl_ci_remove(EGLContext ctx);
+int ogl_ci_is(EGLContext ctx);
+void ogl_ci_select_palette(EGLContext ctx, uint32_t hpal);
+void ogl_ci_present(uint32_t hwnd);
+int ogl_ci_call(uint32_t ordinal, const uint32_t *args, uint64_t *r);
 /* WGL (wgl.c). */
 uint32_t ogl_wglChoosePixelFormat(uint32_t a0, uint32_t a1);
 uint32_t ogl_wglDescribePixelFormat(uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3);

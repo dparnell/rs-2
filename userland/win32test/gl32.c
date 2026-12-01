@@ -439,6 +439,44 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
     check("wglMakeCurrent(NULL, NULL)", wglMakeCurrent(NULL, NULL) && wglGetCurrentContext() == NULL);
     check("wglDeleteContext", wglDeleteContext(ctx2));
 
+    /* A color index window: index 5 on 3 shown in the default palette's
+     * colors (magenta on yellow). */
+    HWND w3 = make_window("GL32 (color index)", 380);
+    HDC dc3 = GetDC(w3);
+    PIXELFORMATDESCRIPTOR ipfd = {sizeof ipfd, 1, PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER,
+                                  PFD_TYPE_COLORINDEX, 8};
+    int ifmt = ChoosePixelFormat(dc3, &ipfd);
+    PIXELFORMATDESCRIPTOR igot = {0};
+    DescribePixelFormat(dc3, ifmt, sizeof igot, &igot);
+    checkv("ChoosePixelFormat: color index", ifmt > 0 && igot.iPixelType == PFD_TYPE_COLORINDEX && igot.cColorBits == 8,
+           ifmt);
+    SetPixelFormat(dc3, ifmt, &ipfd);
+    HGLRC ctx3 = wglCreateContext(dc3);
+    check("wglMakeCurrent: the color index window", ctx3 && wglMakeCurrent(dc3, ctx3));
+    GLint index_mode = 0;
+    glGetIntegerv(GL_INDEX_MODE, &index_mode);
+    glViewport(0, 0, 256, 256);
+    glClearIndex(3);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glIndexi(5);
+    glBegin(GL_TRIANGLES);
+    glVertex2f(-0.8f, -0.8f);
+    glVertex2f(0.8f, -0.8f);
+    glVertex2f(0, 0.8f);
+    glEnd();
+    unsigned char in = 0, out_ = 0;
+    glReadPixels(128, 100, 1, 1, GL_COLOR_INDEX, GL_UNSIGNED_BYTE, &in);
+    glReadPixels(2, 250, 1, 1, GL_COLOR_INDEX, GL_UNSIGNED_BYTE, &out_);
+    checkv("color index drawing", index_mode == 1 && in == 5 && out_ == 3, in << 8 | out_);
+    check("SwapBuffers: color index", SwapBuffers(dc3));
+    COLORREF shown = GetPixel(dc3, 128, 256 - 100), bg = GetPixel(dc3, 2, 256 - 250);
+    checkv("color index: the window shows the palette's colors", shown == RGB(255, 0, 255) && bg == RGB(255, 255, 0),
+           (long)shown);
+    wglMakeCurrent(NULL, NULL);
+    check("wglDeleteContext: color index", wglDeleteContext(ctx3));
+    ReleaseDC(w3, dc3);
+    DestroyWindow(w3);
+
     snprintf(b, sizeof b, "gl32 done: %d failure(s) in %d checks", failures, checks);
     out(b);
 

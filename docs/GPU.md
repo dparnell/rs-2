@@ -224,8 +224,34 @@ screen; an rs2 DIVE.DLL would use the same path.
     on another): each GL call makes it current on the calling thread
     first, taking it from the thread that had it (EGL.DLL allows that
     when `RS2_EGL_MIGRATE_CONTEXTS` is set; OGL64 sets it).
-  Not there: color index visuals (Mesa has none; `pglChooseConfig` fails
-  for them), stereo, overlays, auxiliary buffers; accumulation buffers
+  Color index visuals (8 bits of index, single- and double-buffered,
+  after the RGBA ones) are OGL64's own, since Mesa draws only RGBA
+  (userland64/opengl/ci.c). A color index context is an RGB one whose
+  red channel holds the index, and its window has a palette in EGL.DLL
+  (`eglRs2SetWindowPaletteRS2`, added to rs2's present), which maps red
+  to the palette's color when the window is shown. The calls that differ
+  in index mode go to ci.c first, in OGL64's dispatcher, and only while
+  a color index context exists:
+  - glIndex* set the color to (i/255, 0, 0); glColor* do nothing.
+  - glClearIndex is the clear color, and glIndexMask masks red.
+  - Antialiased primitives write index | 15, blended by their coverage
+    over what is there, so the low 4 bits ramp up from the first entry.
+  - GL_COLOR_INDEXES lighting is emission a, diffuse d − a and
+    specular s − a.
+  - A fragment program limits the lit index to s and does index fog:
+    index + (1 − f) × fog index. Mesa gives it the signed eye z as the
+    fog coordinate.
+  - GL_INDEX_LOGIC_OP is the color logic op on red.
+  - Color index pixels go through an I_TO_R map of i/255.
+  - glReadPixels(GL_COLOR_INDEX) reads red.
+  - glGet* answers index mode's state.
+
+  The palette comes from `pglSelectColorIndexPalette`: IBM's LIBTK
+  selects a GPI palette and changes it with GpiSetPaletteEntries, so it
+  is read again at each present. Without a selected palette, a default
+  one is used: black, red, green, yellow, blue, magenta, cyan, white,
+  then a grey ramp.
+  Not there: stereo, overlays, auxiliary buffers; accumulation buffers
   are accepted but not there (Gallium has none), so glAccum does
   nothing; `pglCopyContext` returns FALSE. OPENGL.DLL does four PGL
   calls itself, with GPI (userland/opengl/src/font.rs): `pglUseFont`
@@ -239,11 +265,12 @@ screen; an rs2 DIVE.DLL would use the same path.
   clipboard), and `pglReleaseFrontBitmap` ends that PS, not the bitmap.
   **PGLTEST.EXE** (userland/pgltest) checks PGL, GL, GLU and their
   callbacks, another thread drawing, single-buffered windows, fonts and
-  the front bitmap (37 checks). IBM's OS/2 Toolkit samples
-  (os2tk45/samples/opengl, 71 programs, with IBM's LIBAUX, LIBTK and
-  GLUT DLLs as local test files) all start and draw, except those
-  that want color index visuals (ANTIINDX, ANTIPIDX, FOGINDEX and a few
-  more). GLUT's TEST7 stops at "FAIL: time1 expected 1" as it would on
+  the front bitmap, and a color index window: its palette, fog and
+  lighting ramps, and what it shows (46 checks). IBM's OS/2 Toolkit
+  samples (os2tk45/samples/opengl, 71 programs, with IBM's LIBAUX, LIBTK
+  and GLUT DLLs as local test files) all start and draw, including the
+  four in color index mode (ANTIINDX, ANTIPIDX, FOGINDEX, MAPLIGHT).
+  GLUT's TEST7 stops at "FAIL: time1 expected 1" as it would on
   OS/2: IBM's GLUT.DLL calls timer callbacks with the value in EAX only
   (`mov eax,[t+0xc]; call [t+8]`, _Optlink) while glut.h declares them
   APIENTRY and TEST7 reads its argument from the stack, where it finds
@@ -298,13 +325,17 @@ screen; an rs2 DIVE.DLL would use the same path.
   `wglUseFontBitmapsA/W` is W32GL's own (userland/w32gl/src/font.rs),
   as pglUseFont with GDI: each glyph of the DC's font drawn by
   W32USER's TextOut into a 24-bit memory bitmap, read with GetDIBits.
-  Not there: `wglUseFontOutlines` (FALSE), `wglCopyContext`, layer planes, color index formats, drawing into
+  Color index pixel formats (`PFD_TYPE_COLORINDEX`,
+  `WGL_TYPE_COLORINDEX_ARB`) are PGL's color index visuals, with the
+  default palette. A DC's logical palette is not used: Windows takes the
+  colors from the DC's palette.
+  Not there: `wglUseFontOutlines` (FALSE), `wglCopyContext`, layer planes, drawing into
   memory DCs (`PFD_DRAW_TO_BITMAP`), pbuffers. **GL32.EXE**
   (userland/win32test/gl32.c, MinGW) checks pixel formats, contexts, GL
   1.1 and GLSL drawing read back, buffer mapping, GLU's tessellator, a
   core debug context with its callback, sharing, another thread's
-  context, a single-buffered window and font display lists (57
-  checks); `GL32 WAIT` then spins a triangle under a caption:
+  context, a single-buffered window, font display lists and a color
+  index window (63 checks); `GL32 WAIT` then spins a triangle under a caption:
 
   ```text
   userland64/opengl/build.sh
@@ -346,7 +377,7 @@ Open in phase 1:
 - WebRS2's `navigator.gpu` on WEBGPU.DLL or wgpu (WebRS2 is 32-bit
   today; WebGPU needs the 64-bit build).
 - `wglUseFontOutlines` (needs glyph outlines: W32USER's GetGlyphOutline
-  is a stub); color index visuals
+  is a stub); WGL color index windows with the DC's logical palette
 - memory: EGL.DLL and VULKAN.DLL each carry their own LLVM (~50 MB of
   read-only pages each, shared by the processes that use them). Sharing one
   Gallium/LLVM DLL between them would save ~45 MB when both are loaded;

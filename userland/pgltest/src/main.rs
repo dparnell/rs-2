@@ -3,7 +3,8 @@
 //! PGL's visuals, contexts and windows; GL drawing read back; display
 //! lists; GLU's projection, quadrics and tessellator (whose callbacks
 //! call GL again); the current context used from another thread;
-//! single- and double-buffered windows. Each check prints PASS or FAIL.
+//! single- and double-buffered windows; color index visuals. Each check
+//! prints PASS or FAIL.
 //! `PGLTEST /SELFTEST` exits with the number of failures; otherwise the
 //! window stays until it is closed.
 
@@ -91,6 +92,8 @@ unsafe extern "C" {
     fn pglDestroyContext(hab: u32, hgc: u32) -> u32;
     #[link_name = "OPENGL.7"]
     fn pglIsIndirect(hab: u32, hgc: u32) -> i32;
+    #[link_name = "OPENGL.8"]
+    fn pglSelectColorIndexPalette(hab: u32, hpal: u32, hgc: u32) -> i32;
     #[link_name = "OPENGL.10"]
     fn pglGetCurrentContext(hab: u32) -> u32;
     #[link_name = "OPENGL.11"]
@@ -124,6 +127,34 @@ unsafe extern "C" {
     fn glListBase(base: u32);
     #[link_name = "OPENGL.208"]
     fn glRasterPos2f(x: f32, y: f32);
+    #[link_name = "OPENGL.31"]
+    fn glClearIndex(c: f32);
+    #[link_name = "OPENGL.74"]
+    fn glDisable(cap: u32);
+    #[link_name = "OPENGL.79"]
+    fn glEnable(cap: u32);
+    #[link_name = "OPENGL.97"]
+    fn glFogf(name: u32, v: f32);
+    #[link_name = "OPENGL.99"]
+    fn glFogi(name: u32, v: i32);
+    #[link_name = "OPENGL.109"]
+    fn glGetIntegerv(name: u32, out: *mut i32);
+    #[link_name = "OPENGL.138"]
+    fn glIndexi(c: i32);
+    #[link_name = "OPENGL.170"]
+    fn glMaterialfv(face: u32, name: u32, v: *const f32);
+    #[link_name = "OPENGL.311"]
+    fn glVertex3f(x: f32, y: f32, z: f32);
+    #[link_name = "PMGPI.594"]
+    fn GpiCreatePalette(hab: u32, opts: u32, format: u32, n: u32, table: *const u32) -> u32;
+    #[link_name = "PMGPI.577"]
+    fn GpiDeletePalette(hpal: u32) -> u32;
+    #[link_name = "PMGPI.592"]
+    fn GpiCreateLogColorTable(hps: u32, opts: u32, format: i32, start: i32, n: i32, table: *const i32) -> u32;
+    #[link_name = "PMWIN.757"]
+    fn WinGetPS(h: u32) -> u32;
+    #[link_name = "PMWIN.848"]
+    fn WinReleasePS(hps: u32) -> u32;
     #[link_name = "PMGPI.476"]
     fn GpiQueryPel(hps: u32, p: *const [i32; 2]) -> i32;
     #[link_name = "PMGPI.573"]
@@ -212,6 +243,20 @@ const GLU_BEGIN: u32 = 100100;
 const GLU_VERTEX: u32 = 100101;
 const GLU_END: u32 = 100102;
 const GLU_INVALID_ENUM: u32 = 100900;
+const GL_INDEX_MODE: u32 = 0x0C30;
+const GL_INDEX_BITS: u32 = 0x0D51;
+const GL_CURRENT_INDEX: u32 = 0x0B01;
+const GL_COLOR_INDEX: u32 = 0x1900;
+const GL_FOG: u32 = 0x0B60;
+const GL_FOG_INDEX: u32 = 0x0B61;
+const GL_FOG_START: u32 = 0x0B63;
+const GL_FOG_END: u32 = 0x0B64;
+const GL_FOG_MODE: u32 = 0x0B65;
+const GL_LINEAR: i32 = 0x2601;
+const GL_LIGHTING: u32 = 0x0B50;
+const GL_LIGHT0: u32 = 0x4000;
+const GL_FRONT: u32 = 0x0404;
+const GL_COLOR_INDEXES: u32 = 0x1603;
 
 /// The windows' client size.
 const SIZE: i32 = 64;
@@ -309,15 +354,17 @@ fn tests(hab: u32) {
 
         let list = pglQueryConfigs(hab);
         let mut n = 0;
-        let mut all_rgba = true;
+        let (mut rgba, mut ci) = (0, 0);
         while !list.is_null() && !(*list.add(n)).is_null() {
-            all_rgba &= (**list.add(n)).rgba != 0;
+            if (**list.add(n)).rgba != 0 { rgba += 1 } else { ci += 1 }
             n += 1;
         }
-        check("pglQueryConfigs lists RGBA visuals", n > 0 && all_rgba);
+        check("pglQueryConfigs lists RGBA and color index visuals", rgba > 0 && ci > 0);
 
         let index = [0i32];
-        check("pglChooseConfig: no color index visual", pglChooseConfig(hab, index.as_ptr()).is_null());
+        let vci = pglChooseConfig(hab, index.as_ptr());
+        check("pglChooseConfig: a single-buffered color index visual",
+              !vci.is_null() && (*vci).rgba == 0 && (*vci).buffer_size == 8 && (*vci).double_buffer == 0);
         let want = [PGL_RGBA, PGL_DOUBLEBUFFER, PGL_DEPTH_SIZE, 16, 0];
         let vc = pglChooseConfig(hab, want.as_ptr());
         check("pglChooseConfig: double-buffered RGBA with depth", !vc.is_null() && (*vc).double_buffer != 0 && (*vc).depth >= 16);
@@ -483,8 +530,106 @@ fn tests(hab: u32) {
         check("pglMakeCurrent(0) releases the context", pglMakeCurrent(hab, 0, 0) != 0 && pglGetCurrentContext(hab) == 0);
         check("pglDestroyContext", pglDestroyContext(hab, hgc) != 0);
         WinDestroyWindow(frame1);
+        if !vci.is_null() {
+            color_index(hab, vci);
+        }
         let _ = frame;
         FRAME.store(frame, Ordering::Relaxed);
+    }
+}
+
+/// The index at (x, y) of a color index window.
+fn index_at(x: i32, y: i32) -> u8 {
+    let mut p = [0u8; 4];
+    unsafe { glReadPixels(x, y, 1, 1, GL_COLOR_INDEX, GL_UNSIGNED_BYTE, p.as_mut_ptr()) };
+    p[0]
+}
+
+/// A color index window: its palette, glIndex and glClearIndex, fog and
+/// lighting by index ramps, and what the window shows.
+fn color_index(hab: u32, vci: *const VisualConfig) {
+    unsafe {
+        let (frame, client) = window(hab, b"PGL index\0", 300);
+        let hgc = pglCreateContext(hab, vci, 0, 1);
+        check("color index: pglCreateContext, pglMakeCurrent", hgc != 0 && pglMakeCurrent(hab, hgc, client) != 0);
+        let mut pal = [0u32; 256];
+        pal[3] = 0x0000ff;
+        pal[5] = 0xff0000;
+        for (i, p) in pal.iter_mut().enumerate().skip(16).take(16) {
+            *p = ((i as u32 - 16) * 16) * 0x010101;
+        }
+        // LCOLF_CONSECRGB
+        let hpal = GpiCreatePalette(hab, 0, 2, 256, pal.as_ptr());
+        check("pglSelectColorIndexPalette", hpal != 0 && pglSelectColorIndexPalette(hab, hpal, hgc) != 0);
+        let (mut mode, mut bits) = (0, 0);
+        glGetIntegerv(GL_INDEX_MODE, &mut mode);
+        glGetIntegerv(GL_INDEX_BITS, &mut bits);
+        check("glGetIntegerv: GL_INDEX_MODE, 8 GL_INDEX_BITS", mode == 1 && bits == 8);
+
+        square_view();
+        glClearIndex(3.0);
+        glClear(GL_COLOR_BUFFER_BIT);
+        glIndexi(5);
+        glBegin(GL_TRIANGLES);
+        glVertex2f(-0.8, -0.8);
+        glVertex2f(0.8, -0.8);
+        glVertex2f(0.0, 0.8);
+        glEnd();
+        glFlush();
+        let mut cur = 0;
+        glGetIntegerv(GL_CURRENT_INDEX, &mut cur);
+        check("glIndexi, glClearIndex: index 5 on 3", index_at(SIZE / 2, SIZE / 2) == 5 && index_at(1, SIZE - 2) == 3 && cur == 5);
+        let hps = WinGetPS(client);
+        GpiCreateLogColorTable(hps, 0, 3, 0, 0, core::ptr::null());
+        let (a, b) = (GpiQueryPel(hps, &[SIZE / 2, SIZE / 2]), GpiQueryPel(hps, &[1, SIZE - 2]));
+        WinReleasePS(hps);
+        if !near(a as u32, 0xff0000) || !near(b as u32, 0x0000ff) {
+            println!("color index window: {a:#x} {b:#x}");
+        }
+        check("color index: the window shows the palette's colors", near(a as u32, 0xff0000) && near(b as u32, 0x0000ff));
+
+        // Linear fog, half way: 5 + (1 - 0.5) * 20.
+        glEnable(GL_FOG);
+        glFogi(GL_FOG_MODE, GL_LINEAR);
+        glFogf(GL_FOG_START, 0.0);
+        glFogf(GL_FOG_END, 2.0);
+        glFogi(GL_FOG_INDEX, 20);
+        glBegin(GL_QUADS);
+        glVertex3f(-0.5, -0.5, 1.0);
+        glVertex3f(0.5, -0.5, 1.0);
+        glVertex3f(0.5, 0.5, 1.0);
+        glVertex3f(-0.5, 0.5, 1.0);
+        glEnd();
+        glDisable(GL_FOG);
+        let f = index_at(SIZE / 2, SIZE / 2);
+        if f.abs_diff(15) > 1 {
+            println!("fog: index {f}");
+        }
+        check("glFog: GL_FOG_INDEX moves the index along its ramp", f.abs_diff(15) <= 1);
+
+        // Lit head-on: ambient 16 + diffuse (24 - 16) + specular (31 - 16),
+        // no more than the specular index.
+        let cix = [16.0f32, 24.0, 31.0];
+        glMaterialfv(GL_FRONT, GL_COLOR_INDEXES, cix.as_ptr());
+        glEnable(GL_LIGHTING);
+        glEnable(GL_LIGHT0);
+        glBegin(GL_QUADS);
+        glVertex2f(-0.5, -0.5);
+        glVertex2f(0.5, -0.5);
+        glVertex2f(0.5, 0.5);
+        glVertex2f(-0.5, 0.5);
+        glEnd();
+        glDisable(GL_LIGHTING);
+        let l = index_at(SIZE / 2, SIZE / 2);
+        if l != 31 {
+            println!("lighting: index {l}");
+        }
+        check("lighting: GL_COLOR_INDEXES, up to the specular index", l == 31);
+        check("color index: glGetError", glGetError() == 0);
+
+        check("color index: pglDestroyContext", pglMakeCurrent(hab, 0, 0) != 0 && pglDestroyContext(hab, hgc) != 0);
+        GpiDeletePalette(hpal);
+        WinDestroyWindow(frame);
     }
 }
 

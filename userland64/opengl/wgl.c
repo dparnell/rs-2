@@ -34,6 +34,7 @@
 #define PFD_DOUBLEBUFFER_DONTCARE 0x40000000u
 #define PFD_STEREO_DONTCARE 0x80000000u
 #define PFD_TYPE_RGBA 0
+#define PFD_TYPE_COLORINDEX 1
 
 struct pfd {
     uint16_t nSize, nVersion;
@@ -239,8 +240,8 @@ static void describe(int f, struct pfd *p)
     p->nVersion = 1;
     p->dwFlags = PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL |
                  (v->doubleBuffer ? PFD_DOUBLEBUFFER | PFD_SWAP_EXCHANGE : PFD_SUPPORT_GDI);
-    p->iPixelType = PFD_TYPE_RGBA;
-    p->cColorBits = v->redSize + v->greenSize + v->blueSize + v->alphaSize;
+    p->iPixelType = v->rgba ? PFD_TYPE_RGBA : PFD_TYPE_COLORINDEX;
+    p->cColorBits = v->rgba ? v->redSize + v->greenSize + v->blueSize + v->alphaSize : v->bufferSize;
     p->cRedBits = v->redSize;
     p->cRedShift = v->greenSize + v->blueSize;
     p->cGreenBits = v->greenSize;
@@ -283,6 +284,8 @@ uint32_t ogl_wglChoosePixelFormat(uint32_t hdc, uint32_t ppfd)
         for (int f = 1; f <= nformats; f++) {
             const struct visualconfig *v = &visuals[f - 1];
             if (!any_dbl && (int)v->doubleBuffer != (pass ? !dbl : dbl))
+                continue;
+            if ((want->iPixelType == PFD_TYPE_COLORINDEX) != !v->rgba)
                 continue;
             if (v->depthSize < (want->cDepthBits ? 1 : 0) || v->stencilSize < want->cStencilBits ||
                 v->alphaSize < want->cAlphaBits)
@@ -343,6 +346,8 @@ static uint32_t create(uint32_t hdc, uint32_t share, const EGLint *attribs)
             break;
         }
         contexts[i] = (struct wcontext){c, f, 0, {EGL_NONE}};
+        if (!visuals[f - 1].rgba)
+            ogl_ci_add(c);
         for (int k = 0; attribs && k < 15 && attribs[k] != EGL_NONE; k++) {
             contexts[i].attribs[k] = attribs[k];
             contexts[i].attribs[k + 1] = EGL_NONE;
@@ -413,6 +418,7 @@ uint32_t ogl_wglDeleteContext(uint32_t h)
             for (int i = 0; i < MAX_WSURFACES; i++)
                 if (wsurfaces[i].owner && wsurfaces[i].owner->hglrc == h)
                     ogl_log("wglDeleteContext(%#x): current on another thread", h);
+        ogl_ci_remove(c->ctx);
         eglDestroyContext(dpy, c->ctx);
         c->ctx = 0;
     }
@@ -484,8 +490,10 @@ uint32_t ogl_wglSwapBuffers(uint32_t hdc)
 {
     struct current *me = cur();
     uint32_t hwnd = hwnd_of(hdc);
-    if (me->hglrc && me->hwnd == hwnd)
+    if (me->hglrc && me->hwnd == hwnd) {
+        ogl_ci_present(hwnd);
         return eglSwapBuffers(dpy, me->surf);
+    }
     ogl_log("SwapBuffers(%#x): not the thread's current window", hdc);
     return 0;
 }
@@ -509,8 +517,10 @@ uint32_t ogl_wglSwapMultipleBuffers(uint32_t n, uint32_t list)
 void ogl_wgl_show_single(void)
 {
     struct current *me = cur();
-    if (me->hglrc && me->single)
+    if (me->hglrc && me->single) {
+        ogl_ci_present(me->hwnd);
         eglSwapBuffers(dpy, me->surf);
+    }
 }
 
 uint32_t ogl_wglShareLists(uint32_t a, uint32_t b)
@@ -524,6 +534,10 @@ uint32_t ogl_wglShareLists(uint32_t a, uint32_t b)
         eglBindAPI(EGL_OPENGL_API);
         EGLContext c = eglCreateContext(dpy, configs[d->format - 1], s->ctx, d->attribs[0] == EGL_NONE ? 0 : d->attribs);
         if (c != EGL_NO_CONTEXT) {
+            if (ogl_ci_is(d->ctx)) {
+                ogl_ci_remove(d->ctx);
+                ogl_ci_add(c);
+            }
             eglDestroyContext(dpy, d->ctx);
             d->ctx = c;
             ok = 1;
@@ -621,8 +635,8 @@ static int attribute(int f, int32_t name, int32_t *value)
     case WGL_DOUBLE_BUFFER_ARB: x = v->doubleBuffer; break;
     case WGL_ACCELERATION_ARB: x = WGL_FULL_ACCELERATION_ARB; break;
     case WGL_SWAP_METHOD_ARB: x = v->doubleBuffer ? WGL_SWAP_EXCHANGE_ARB : WGL_SWAP_UNDEFINED_ARB; break;
-    case WGL_PIXEL_TYPE_ARB: x = WGL_TYPE_RGBA_ARB; break;
-    case WGL_COLOR_BITS_ARB: x = v->redSize + v->greenSize + v->blueSize + v->alphaSize; break;
+    case WGL_PIXEL_TYPE_ARB: x = v->rgba ? WGL_TYPE_RGBA_ARB : WGL_TYPE_COLORINDEX_ARB; break;
+    case WGL_COLOR_BITS_ARB: x = v->rgba ? v->redSize + v->greenSize + v->blueSize + v->alphaSize : v->bufferSize; break;
     case WGL_RED_BITS_ARB: x = v->redSize; break;
     case WGL_RED_SHIFT_ARB: x = v->greenSize + v->blueSize; break;
     case WGL_GREEN_BITS_ARB: x = v->greenSize; break;
@@ -695,8 +709,12 @@ uint32_t ogl_wglChoosePixelFormatARB(uint32_t hdc, uint32_t iattr, uint32_t fatt
     const int32_t *ia = P(iattr);
     const float *fa = P(fattr);
     int order[64], score[64], n = 0;
+    /* No WGL_PIXEL_TYPE_ARB: RGBA. */
+    int typed = 0;
+    for (int i = 0; ia && ia[i] && i < 64; i += 2)
+        typed |= ia[i] == WGL_PIXEL_TYPE_ARB;
     for (int f = 1; f <= nformats && n < 64; f++) {
-        int ok = 1, extra = 0;
+        int ok = typed || visuals[f - 1].rgba, extra = 0;
         int want_alpha = 0, want_depth = 0, want_stencil = 0;
         for (int pass = 0; pass < 2 && ok; pass++) {
             for (int i = 0; ok && i < 64; i += 2) {
