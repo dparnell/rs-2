@@ -492,7 +492,8 @@ draws with, and C so that the three add up to GetCharWidth's advance
 (the raster faces: B the width); GetCharABCWidthsFloat the same
 unrounded. GetGlyphIndices gives the face's glyph indices (TrueType's,
 or a Type 1 font's glyphs in name order from 1) and GetCharABCWidthsI
-takes them.
+takes them, as do GetCharWidthI and GetTextExtentPointI (a glyph of
+one of code page 1252's characters advancing as GetCharWidth says).
 
 ### The plan
 

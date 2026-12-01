@@ -393,6 +393,17 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
                    ai[1].abcB == abc['V'].abcB && GetCharABCWidthsI(dc, gi[1], 1, NULL, &a1) &&
                    a1.abcA == ai[1].abcA && a1.abcC == ai[1].abcC,
                ai[0].abcB);
+        INT wi[2], w1 = 0;
+        SIZE si, sa;
+        int wok = GetCharWidthI(dc, 0, 2, gi, wi) && GetCharWidthI(dc, gi[0], 1, NULL, &w1);
+        checkv("GetCharWidthI: as GetCharWidth",
+               wok && wi[0] == cw['H'] && wi[1] == cw['V'] && w1 == cw['H'] &&
+                   ai[0].abcA + (int)ai[0].abcB + ai[0].abcC == cw['H'],
+               wi[0]);
+        checkv("GetTextExtentPointI: as GetTextExtentPoint32",
+               GetTextExtentPointI(dc, gi, 2, &si) && GetTextExtentPoint32A(dc, "HV", 2, &sa) && si.cx == sa.cx &&
+                   si.cy == sa.cy,
+               si.cx);
         HFONT sys = SelectObject(dc, GetStockObject(SYSTEM_FONT));
         check("GetOutlineTextMetrics: none for a raster font", GetOutlineTextMetricsA(dc, 0, NULL) == 0);
         check("GetKerningPairs: none for a raster font", GetKerningPairsA(dc, 0, NULL) == 0);

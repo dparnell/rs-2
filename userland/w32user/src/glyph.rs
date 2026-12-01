@@ -1,8 +1,9 @@
 //! GetGlyphOutlineA/W: a glyph of the DC's font as metrics, a bitmap
 //! (1 bit, or 5, 17 or 65 levels of grey) or its outline (TrueType's
 //! quadratic splines, or cubic Béziers), through the program's MAT2;
-//! GetOutlineTextMetricsA/W, GetKerningPairsA/W, the ABC widths and
-//! GetGlyphIndicesA/W from the same file.
+//! GetOutlineTextMetricsA/W, GetKerningPairsA/W, the ABC widths,
+//! GetGlyphIndicesA/W and the glyph index (`I`) widths from the same
+//! file.
 //!
 //! The outlines are those of the file PM draws the DC's face with (as
 //! PMWIN's fonts.rs picks it: IBM's Type 1 font in PSFONTS where
@@ -637,24 +638,88 @@ pub fn char_abc_float(hdc: u16, c: u32, wide: bool) -> Option<(f32, f32, f32)> {
     Some((a as f32, b as f32, (adv * s - a - b) as f32))
 }
 
-/// GetCharABCWidthsI(hdc, first, n, indices, ABC *): by glyph index, the
-/// `n` from `first` or those listed; TrueType faces only, as on Windows.
+/// Glyph advances in pels as text is laid out: PM's (GetCharWidth's) for
+/// a glyph of one of the first 256 characters, else the outline's
+/// rounded.
+struct Advances {
+    s: f64,
+    font: &'static dyn Outlines,
+    /// (glyph, character) for code page 1252's characters, by glyph.
+    chars: Vec<(u16, u8)>,
+    widths: [u8; 256],
+}
+
+impl Advances {
+    fn new(hdc: u16) -> Option<Advances> {
+        let (s, font) = tt_face(hdc)?;
+        let mut chars: Vec<(u16, u8)> = (0x20..=0xffu32).map(|c| (font.glyph(to_char(c, false)), c as u8)).filter(|&(g, _)| g != 0).collect();
+        chars.sort_by_key(|&(g, _)| g);
+        Some(Advances { s, font, chars, widths: gdi::char_widths(hdc) })
+    }
+
+    fn of(&self, g: u16, adv: f64) -> i32 {
+        match self.chars.binary_search_by_key(&g, |&(x, _)| x) {
+            Ok(i) => self.widths[self.chars[i].1 as usize] as i32,
+            Err(_) => floor(adv * self.s + 0.5) as i32,
+        }
+    }
+
+    fn width(&self, g: u16) -> i32 {
+        self.of(g, self.font.glyph_outline(g).1)
+    }
+}
+
+/// The glyph indices an `I` function takes: `n` from `first`, or those
+/// listed.
+fn glyph_at(first: u32, gi: u32, i: u32) -> u16 {
+    if gi != 0 { unsafe { *(gi as *const u16).add(i as usize) } } else { (first + i) as u16 }
+}
+
+/// GetCharABCWidthsI(hdc, first, n, indices, ABC *): by glyph index;
+/// TrueType faces only, as on Windows.
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn GetCharABCWidthsI(h: u32, first: u32, n: u32, gi: u32, p: u32) -> i32 {
-    let hdc = (h & 0xffff) as u16;
-    let Some((s, font)) = tt_face(hdc) else { return 0 };
+    let Some(adv) = Advances::new((h & 0xffff) as u16) else { return 0 };
     if p == 0 {
         return 0;
     }
     for i in 0..n {
-        let g = if gi != 0 { unsafe { *(gi as *const u16).add(i as usize) } } else { (first + i) as u16 };
-        let (outline, adv) = font.glyph_outline(g);
-        let (a, b) = ab(&outline, s);
+        let g = glyph_at(first, gi, i);
+        let (outline, units) = adv.font.glyph_outline(g);
+        let (a, b) = ab(&outline, adv.s);
         let o = p + 12 * i;
         crate::wr32(o, 0, a as u32);
         crate::wr32(o, 4, b as u32);
-        crate::wr32(o, 8, (floor(adv * s + 0.5) as i32 - a - b) as u32);
+        crate::wr32(o, 8, (adv.of(g, units) - a - b) as u32);
     }
+    1
+}
+
+/// GetCharWidthI(hdc, first, n, indices, INT *): glyphs' advances.
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn GetCharWidthI(h: u32, first: u32, n: u32, gi: u32, p: u32) -> i32 {
+    let Some(adv) = Advances::new((h & 0xffff) as u16) else { return 0 };
+    if p == 0 {
+        return 0;
+    }
+    for i in 0..n {
+        crate::wr32(p, 4 * i, adv.width(glyph_at(first, gi, i)) as u32);
+    }
+    1
+}
+
+/// GetTextExtentPointI(hdc, indices, n, SIZE *): a run of glyphs' width
+/// and the line's height.
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn GetTextExtentPointI(h: u32, gi: u32, n: i32, p: u32) -> i32 {
+    let hdc = (h & 0xffff) as u16;
+    let Some(adv) = Advances::new(hdc) else { return 0 };
+    if p == 0 || (gi == 0 && n > 0) {
+        return 0;
+    }
+    let w: i32 = (0..n.max(0) as u32).map(|i| adv.width(glyph_at(0, gi, i))).sum();
+    crate::wr32(p, 0, w as u32);
+    crate::wr32(p, 4, gdi::line_height(hdc) as u32);
     1
 }
 
