@@ -528,6 +528,10 @@ pub fn caps(hdc: u16, i: u16) -> Option<u32> {
         44 => 424,                         // ASPECTXY
         88 | 90 => 300,                    // LOGPIXELSX, LOGPIXELSY
         104..=108 => 0,
+        110 => w as u32,                   // PHYSICALWIDTH: the page is printable to its edges
+        111 => h as u32,                   // PHYSICALHEIGHT
+        112 | 113 => 0,                    // PHYSICALOFFSETX, PHYSICALOFFSETY
+        114 | 115 => 0,                    // SCALINGFACTORX, SCALINGFACTORY
         _ => 0,
     })
 }

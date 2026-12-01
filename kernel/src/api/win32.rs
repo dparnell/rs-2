@@ -115,7 +115,10 @@ fn translate(f: &TrapFrame) -> (u32, Vec<u32>) {
             let rw = if f.error & 0x10 != 0 { 8 } else if f.error & 2 != 0 { 1 } else { 0 };
             (ACCESS_VIOLATION, alloc::vec![rw, addr])
         }
-        16 | 19 => (FLOAT_INVALID_OPERATION, Vec::new()),
+        16 | 19 => {
+            let k = super::exceptions::fpu_fault(f.vector);
+            ([FLOAT_INVALID_OPERATION, FLOAT_STACK_CHECK, FLOAT_DENORMAL_OPERAND, FLOAT_DIVIDE_BY_ZERO, FLOAT_OVERFLOW, FLOAT_UNDERFLOW, FLOAT_INEXACT_RESULT][k], Vec::new())
+        }
         17 => (DATATYPE_MISALIGNMENT, Vec::new()),
         _ => (ACCESS_VIOLATION, alloc::vec![0, 0xffff_ffff]),
     }

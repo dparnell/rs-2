@@ -363,12 +363,16 @@ fn curves(ops: &[Op], bezier: bool) -> Vec<u8> {
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn GetGlyphOutlineA(h: u32, c: u32, f: u32, gm: u32, cb: u32, buf: u32, mat: u32) -> u32 {
-    glyph_outline(h, c, f, gm, cb, buf, mat, false)
+    crate::fpu_quiet("GetGlyphOutlineA", || {
+        glyph_outline(h, c, f, gm, cb, buf, mat, false)
+    })
 }
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn GetGlyphOutlineW(h: u32, c: u32, f: u32, gm: u32, cb: u32, buf: u32, mat: u32) -> u32 {
-    glyph_outline(h, c, f, gm, cb, buf, mat, true)
+    crate::fpu_quiet("GetGlyphOutlineW", || {
+        glyph_outline(h, c, f, gm, cb, buf, mat, true)
+    })
 }
 
 /// OUTLINETEXTMETRIC (A: 212 bytes, W: 216) for the DC's TrueType face
@@ -488,12 +492,16 @@ fn outline_text_metrics(h: u32, cb: u32, p: u32, wide: bool) -> u32 {
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn GetOutlineTextMetricsA(h: u32, cb: u32, p: u32) -> u32 {
-    outline_text_metrics(h, cb, p, false)
+    crate::fpu_quiet("GetOutlineTextMetricsA", || {
+        outline_text_metrics(h, cb, p, false)
+    })
 }
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn GetOutlineTextMetricsW(h: u32, cb: u32, p: u32) -> u32 {
-    outline_text_metrics(h, cb, p, true)
+    crate::fpu_quiet("GetOutlineTextMetricsW", || {
+        outline_text_metrics(h, cb, p, true)
+    })
 }
 
 /// A PFM file's pair kerning (PFMEXTENSION's dfPairKernTable: a count,
@@ -567,12 +575,16 @@ fn kerning_pairs(h: u32, n: u32, p: u32, wide: bool) -> u32 {
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn GetKerningPairsA(h: u32, n: u32, p: u32) -> u32 {
-    kerning_pairs(h, n, p, false)
+    crate::fpu_quiet("GetKerningPairsA", || {
+        kerning_pairs(h, n, p, false)
+    })
 }
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn GetKerningPairsW(h: u32, n: u32, p: u32) -> u32 {
-    kerning_pairs(h, n, p, true)
+    crate::fpu_quiet("GetKerningPairsW", || {
+        kerning_pairs(h, n, p, true)
+    })
 }
 
 /// A character code as the A form (code page 1252) or W form takes it.
@@ -628,19 +640,23 @@ fn tt_face(hdc: u16) -> Option<(f64, &'static dyn Outlines)> {
 /// of the advance, which is PM's (GetCharWidth's) for the first 256
 /// characters.
 pub fn char_abc(hdc: u16, c: u32, wide: bool) -> Option<(i32, i32, i32)> {
-    let (s, font) = tt_face(hdc)?;
-    let (outline, adv) = font.outline(to_char(c, wide));
-    let (a, b) = ab(&outline, s);
-    let advance = if c < 0x100 { gdi::char_widths(hdc)[c as usize] as i32 } else { floor(adv * s + 0.5) as i32 };
-    Some((a, b, advance - a - b))
+    crate::fpu_quiet("char_abc", || {
+        let (s, font) = tt_face(hdc)?;
+        let (outline, adv) = font.outline(to_char(c, wide));
+        let (a, b) = ab(&outline, s);
+        let advance = if c < 0x100 { gdi::char_widths(hdc)[c as usize] as i32 } else { floor(adv * s + 0.5) as i32 };
+        Some((a, b, advance - a - b))
+    })
 }
 
 /// The same unrounded (GetCharABCWidthsFloat): an empty glyph's B 0.
 pub fn char_abc_float(hdc: u16, c: u32, wide: bool) -> Option<(f32, f32, f32)> {
-    let (s, font) = tt_face(hdc)?;
-    let (outline, adv) = font.outline(to_char(c, wide));
-    let (a, b) = x_extent(&outline, s).map_or((0.0, 0.0), |(x0, x1)| (x0, x1 - x0));
-    Some((a as f32, b as f32, (adv * s - a - b) as f32))
+    crate::fpu_quiet("char_abc_float", || {
+        let (s, font) = tt_face(hdc)?;
+        let (outline, adv) = font.outline(to_char(c, wide));
+        let (a, b) = x_extent(&outline, s).map_or((0.0, 0.0), |(x0, x1)| (x0, x1 - x0));
+        Some((a as f32, b as f32, (adv * s - a - b) as f32))
+    })
 }
 
 /// Glyph advances in pels as text is laid out: PM's (GetCharWidth's) for
@@ -684,48 +700,54 @@ fn glyph_at(first: u32, gi: u32, i: u32) -> u16 {
 /// TrueType faces only, as on Windows.
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn GetCharABCWidthsI(h: u32, first: u32, n: u32, gi: u32, p: u32) -> i32 {
-    let Some(adv) = Advances::new((h & 0xffff) as u16) else { return 0 };
-    if p == 0 {
-        return 0;
-    }
-    for i in 0..n {
-        let g = glyph_at(first, gi, i);
-        let (outline, units) = adv.font.glyph_outline(g);
-        let (a, b) = ab(&outline, adv.s);
-        let o = p + 12 * i;
-        crate::wr32(o, 0, a as u32);
-        crate::wr32(o, 4, b as u32);
-        crate::wr32(o, 8, (adv.of(g, units) - a - b) as u32);
-    }
-    1
+    crate::fpu_quiet("GetCharABCWidthsI", || {
+        let Some(adv) = Advances::new((h & 0xffff) as u16) else { return 0 };
+        if p == 0 {
+            return 0;
+        }
+        for i in 0..n {
+            let g = glyph_at(first, gi, i);
+            let (outline, units) = adv.font.glyph_outline(g);
+            let (a, b) = ab(&outline, adv.s);
+            let o = p + 12 * i;
+            crate::wr32(o, 0, a as u32);
+            crate::wr32(o, 4, b as u32);
+            crate::wr32(o, 8, (adv.of(g, units) - a - b) as u32);
+        }
+        1
+    })
 }
 
 /// GetCharWidthI(hdc, first, n, indices, INT *): glyphs' advances.
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn GetCharWidthI(h: u32, first: u32, n: u32, gi: u32, p: u32) -> i32 {
-    let Some(adv) = Advances::new((h & 0xffff) as u16) else { return 0 };
-    if p == 0 {
-        return 0;
-    }
-    for i in 0..n {
-        crate::wr32(p, 4 * i, adv.width(glyph_at(first, gi, i)) as u32);
-    }
-    1
+    crate::fpu_quiet("GetCharWidthI", || {
+        let Some(adv) = Advances::new((h & 0xffff) as u16) else { return 0 };
+        if p == 0 {
+            return 0;
+        }
+        for i in 0..n {
+            crate::wr32(p, 4 * i, adv.width(glyph_at(first, gi, i)) as u32);
+        }
+        1
+    })
 }
 
 /// GetTextExtentPointI(hdc, indices, n, SIZE *): a run of glyphs' width
 /// and the line's height.
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn GetTextExtentPointI(h: u32, gi: u32, n: i32, p: u32) -> i32 {
-    let hdc = (h & 0xffff) as u16;
-    let Some(adv) = Advances::new(hdc) else { return 0 };
-    if p == 0 || (gi == 0 && n > 0) {
-        return 0;
-    }
-    let w: i32 = (0..n.max(0) as u32).map(|i| adv.width(glyph_at(0, gi, i))).sum();
-    crate::wr32(p, 0, w as u32);
-    crate::wr32(p, 4, gdi::line_height(hdc) as u32);
-    1
+    crate::fpu_quiet("GetTextExtentPointI", || {
+        let hdc = (h & 0xffff) as u16;
+        let Some(adv) = Advances::new(hdc) else { return 0 };
+        if p == 0 || (gi == 0 && n > 0) {
+            return 0;
+        }
+        let w: i32 = (0..n.max(0) as u32).map(|i| adv.width(glyph_at(0, gi, i))).sum();
+        crate::wr32(p, 0, w as u32);
+        crate::wr32(p, 4, gdi::line_height(hdc) as u32);
+        1
+    })
 }
 
 /// GetGlyphIndices(hdc, text, n, indices, flags): each character's glyph
@@ -748,12 +770,16 @@ fn glyph_indices(h: u32, t: u32, n: i32, out: u32, fl: u32, wide: bool) -> u32 {
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn GetGlyphIndicesA(h: u32, t: u32, n: i32, out: u32, fl: u32) -> u32 {
-    glyph_indices(h, t, n, out, fl, false)
+    crate::fpu_quiet("GetGlyphIndicesA", || {
+        glyph_indices(h, t, n, out, fl, false)
+    })
 }
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn GetGlyphIndicesW(h: u32, t: u32, n: i32, out: u32, fl: u32) -> u32 {
-    glyph_indices(h, t, n, out, fl, true)
+    crate::fpu_quiet("GetGlyphIndicesW", || {
+        glyph_indices(h, t, n, out, fl, true)
+    })
 }
 
 /// GetCharacterPlacement(hdc, text, n, max, GCP_RESULTS *, flags): text
@@ -841,10 +867,14 @@ fn character_placement(h: u32, t: u32, n: i32, max: i32, r: u32, flags: u32, wid
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn GetCharacterPlacementA(h: u32, t: u32, n: i32, max: i32, r: u32, flags: u32) -> u32 {
-    character_placement(h, t, n, max, r, flags, false)
+    crate::fpu_quiet("GetCharacterPlacementA", || {
+        character_placement(h, t, n, max, r, flags, false)
+    })
 }
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn GetCharacterPlacementW(h: u32, t: u32, n: i32, max: i32, r: u32, flags: u32) -> u32 {
-    character_placement(h, t, n, max, r, flags, true)
+    crate::fpu_quiet("GetCharacterPlacementW", || {
+        character_placement(h, t, n, max, r, flags, true)
+    })
 }

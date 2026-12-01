@@ -1590,6 +1590,7 @@ fn draw_text(hdc: u32, s: u32, n: i32, r: u32, fmt: u32, wide: bool) -> i32 {
 fn draw_text_(hdc: u32, s: u32, n: i32, r: u32, fmt: u32, wide: bool) -> i32 {
     let Some(rect) = read_rect(r) else { return 0 };
     let text = crate::gdi32::text_arg(s, n, wide);
+    crate::emf::draw_text(hdc as u16, &text, rect, (fmt & 0xffff) as u16);
     // DT_END_ELLIPSIS, DT_PATH_ELLIPSIS, DT_MODIFYSTRING and the others
     // above the 3.1 flags draw as plain text.
     let (h, out) = gdi::draw_text_bytes(hdc as u16, &text, rect, (fmt & 0xffff) as u16);
@@ -1621,6 +1622,7 @@ pub extern "stdcall" fn DrawTextExW(hdc: u32, s: u32, n: i32, r: u32, fmt: u32, 
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn FillRect(hdc: u32, r: u32, br: u32) -> i32 {
+    if let Some(rc) = read_rect(r) { crate::emf::fill_rect(hdc as u16, rc, br as u16); }
     let hdc_ = hdc as u16;
     crate::gdi32::drawing(hdc_, hdc_, || {
         if let Some(r) = read_rect(r) {
@@ -1632,6 +1634,7 @@ pub extern "stdcall" fn FillRect(hdc: u32, r: u32, br: u32) -> i32 {
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn FrameRect(hdc: u32, r: u32, br: u32) -> i32 {
+    if let Some(rc) = read_rect(r) { crate::emf::frame_rect(hdc as u16, rc, br as u16); }
     let hdc_ = hdc as u16;
     crate::gdi32::drawing(hdc_, hdc_, || {
         if let Some([l, t, rr, b]) = read_rect(r) {
@@ -1645,6 +1648,7 @@ pub extern "stdcall" fn FrameRect(hdc: u32, r: u32, br: u32) -> i32 {
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn InvertRect(hdc: u32, r: u32) -> i32 {
+    if let Some(rc) = read_rect(r) { crate::emf::pat_blt(hdc as u16, rc[0], rc[1], rc[2] - rc[0], rc[3] - rc[1], 0x0055_0009); }
     let hdc_ = hdc as u16;
     crate::gdi32::drawing(hdc_, hdc_, || {
         if let Some(r) = read_rect(r) {

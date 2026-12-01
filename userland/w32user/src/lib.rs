@@ -50,6 +50,7 @@ mod dialog;
 mod dirlist;
 mod draw;
 mod edit;
+mod emf;
 mod gdi;
 mod gdi32;
 mod glyph;
@@ -255,6 +256,22 @@ pub fn copy_out_w(t: &[u16], buf: *mut u16, max: i32) -> usize {
 /// The pointer of a flat address (WIN16's 16:16 addresses are flat here).
 pub fn flat(p: u32) -> *mut u8 {
     p as *mut u8
+}
+
+/// Run `f` with the x87's exceptions masked, the caller's FPU state
+/// (control word, status flags) back as it was afterwards. Floating point
+/// code here (the font metrics) runs under the program's control word:
+/// Delphi unmasks invalid operations, and a NaN converted by `fistp` would
+/// leave one pending that the program's next FWAIT reports (Windows' GDI
+/// runs in the kernel, with its own FPU state).
+pub fn fpu_quiet<R>(what: &str, f: impl FnOnce() -> R) -> R {
+    let mut env = [0u8; 28];
+    // FNSTENV stores the environment and masks every exception.
+    unsafe { core::arch::asm!("fnstenv [{}]", in(reg) env.as_mut_ptr(), options(nostack)) };
+    let r = f();
+    let _ = what;
+    unsafe { core::arch::asm!("fldenv [{}]", in(reg) env.as_ptr(), options(nostack)) };
+    r
 }
 
 // ---- RECT and POINT ----

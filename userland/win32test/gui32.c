@@ -1159,6 +1159,78 @@ static void mdi_checks(void)
 
 /* ---- WinMain ---- */
 
+/* Enhanced metafiles: record on a metafile DC, play it into a bitmap. */
+static int emf_has(HENHMETAFILE h, DWORD type)
+{
+    static BYTE b[65536];
+    UINT n = GetEnhMetaFileBits(h, sizeof b, b), o = ((ENHMETAHEADER *)b)->nSize;
+    while (o + 8 <= n) {
+        EMR *r = (EMR *)(b + o);
+        if (r->iType == type)
+            return 1;
+        if (r->nSize < 8)
+            break;
+        o += r->nSize;
+    }
+    return 0;
+}
+
+static void emf_checks(void)
+{
+    HDC mf = CreateEnhMetaFileA(NULL, NULL, NULL, "GUI32\0emf\0\0");
+    HDC mem;
+    HBITMAP bm, old;
+    HBRUSH blue = CreateSolidBrush(RGB(0, 0, 255)), red = CreateSolidBrush(RGB(255, 0, 0));
+    HENHMETAFILE h, h2;
+    ENHMETAHEADER hdr;
+    RECT r = {0, 0, 40, 40}, tr = {0, 0, 40, 12};
+    BYTE bits[8192];
+    UINT n;
+    check("CreateEnhMetaFileA: a metafile DC", mf && GetObjectType(mf) == OBJ_ENHMETADC);
+    check("a metafile DC's caps are its reference device's", GetDeviceCaps(mf, LOGPIXELSX) == GetDeviceCaps(GetDC(NULL), LOGPIXELSX));
+    FillRect(mf, &r, blue);
+    SelectObject(mf, red);
+    SelectObject(mf, GetStockObject(NULL_PEN));
+    Rectangle(mf, 10, 10, 30, 30);
+    SetBkMode(mf, TRANSPARENT);
+    DrawTextA(mf, "Hi", -1, &tr, DT_LEFT | DT_SINGLELINE);
+    h = CloseEnhMetaFile(mf);
+    check("CloseEnhMetaFile", h && GetObjectType(h) == OBJ_ENHMETAFILE);
+    memset(&hdr, 0, sizeof hdr);
+    check("GetEnhMetaFileHeader: signature, records, bounds", GetEnhMetaFileHeader(h, sizeof hdr, &hdr) && hdr.dSignature == ENHMETA_SIGNATURE && hdr.nRecords >= 6
+        && hdr.rclBounds.left == 0 && hdr.rclBounds.top == 0 && hdr.rclBounds.right >= 39 && hdr.rclBounds.bottom >= 39);
+    check("its records: FillRect's blit, the rectangle, DrawText's text", emf_has(h, EMR_BITBLT) && emf_has(h, EMR_RECTANGLE) && emf_has(h, EMR_EXTTEXTOUTW));
+    n = GetEnhMetaFileBits(h, 0, NULL);
+    check("GetEnhMetaFileBits: its size, then the bytes", n == hdr.nBytes && n <= sizeof bits && GetEnhMetaFileBits(h, sizeof bits, bits) == n);
+    h2 = SetEnhMetaFileBits(n, bits);
+    check("SetEnhMetaFileBits: the same metafile back", h2 && GetEnhMetaFileBits(h2, 0, NULL) == n);
+    check("SetEnhMetaFileBits of no metafile", !SetEnhMetaFileBits(8, (BYTE *)"notanemf"));
+    mem = CreateCompatibleDC(NULL);
+    bm = CreateCompatibleBitmap(GetDC(NULL), 80, 80);
+    old = SelectObject(mem, bm);
+    PatBlt(mem, 0, 0, 80, 80, WHITENESS);
+    check("PlayEnhMetaFile", PlayEnhMetaFile(mem, h2, &r));
+    checkv("played: the fill", GetPixel(mem, 5, 35) == RGB(0, 0, 255), (long)GetPixel(mem, 5, 35));
+    checkv("played: the rectangle", GetPixel(mem, 20, 20) == RGB(255, 0, 0), (long)GetPixel(mem, 20, 20));
+    checkv("played: outside the frame untouched", GetPixel(mem, 60, 60) == RGB(255, 255, 255), (long)GetPixel(mem, 60, 60));
+    {
+        RECT big = {0, 0, 80, 80};
+        PlayEnhMetaFile(mem, h, &big);
+        checkv("played twice the size: the rectangle scaled", GetPixel(mem, 40, 40) == RGB(255, 0, 0) && GetPixel(mem, 15, 15) == RGB(0, 0, 255), (long)GetPixel(mem, 15, 15));
+    }
+    {
+        HENHMETAFILE c = CopyEnhMetaFileA(h, NULL);
+        check("CopyEnhMetaFileA in memory", c && GetEnhMetaFileBits(c, 0, NULL) == n);
+        DeleteEnhMetaFile(c);
+    }
+    check("DeleteEnhMetaFile", DeleteEnhMetaFile(h) && DeleteEnhMetaFile(h2) && !DeleteEnhMetaFile(h));
+    SelectObject(mem, old);
+    DeleteObject(bm);
+    DeleteDC(mem);
+    DeleteObject(blue);
+    DeleteObject(red);
+}
+
 int WINAPI WinMain(HINSTANCE hi, HINSTANCE prev, LPSTR cmd, int show)
 {
     WNDCLASSEXA wc;
@@ -1198,6 +1270,7 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE prev, LPSTR cmd, int show)
     mdi_checks();
     hook_checks();
     print_checks();
+    emf_checks();
     InvalidateRect(main_wnd, NULL, TRUE);
     pump(1500);
     /* GUI32 WAIT: the window stays until it is closed. */

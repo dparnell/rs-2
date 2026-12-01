@@ -343,6 +343,7 @@ pub extern "stdcall" fn GdiGetBatchLimit() -> u32 {
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn SetBkColor(h: u32, c: u32) -> u32 {
+    crate::emf::set_bk_color(h16(h), c);
     if dc(h16(h)).is_none() {
         return 0xffff_ffff;
     }
@@ -351,6 +352,7 @@ pub extern "stdcall" fn SetBkColor(h: u32, c: u32) -> u32 {
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn SetTextColor(h: u32, c: u32) -> u32 {
+    crate::emf::set_text_color(h16(h), c);
     if dc(h16(h)).is_none() {
         return 0xffff_ffff;
     }
@@ -369,6 +371,7 @@ pub extern "stdcall" fn GetTextColor(h: u32) -> u32 {
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn SetBkMode(h: u32, m: u32) -> u32 {
+    crate::emf::set_bk_mode(h16(h), m as i32);
     if m != OPAQUE as u32 && m != TRANSPARENT as u32 {
         return 0;
     }
@@ -382,6 +385,7 @@ pub extern "stdcall" fn GetBkMode(h: u32) -> u32 {
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn SetROP2(h: u32, r: u32) -> u32 {
+    crate::emf::set_rop2(h16(h), r as i32);
     dc(h16(h)).map_or(0, |d| core::mem::replace(&mut d.s.rop2, r as u16) as u32)
 }
 
@@ -392,6 +396,7 @@ pub extern "stdcall" fn GetROP2(h: u32) -> u32 {
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn SetTextAlign(h: u32, a: u32) -> u32 {
+    crate::emf::set_text_align(h16(h), a);
     dc(h16(h)).map_or(0xffff_ffff, |d| core::mem::replace(&mut d.s.align, a as u16) as u32)
 }
 
@@ -402,6 +407,7 @@ pub extern "stdcall" fn GetTextAlign(h: u32) -> u32 {
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn SetStretchBltMode(h: u32, m: u32) -> u32 {
+    crate::emf::set_stretch_mode(h16(h), m as i32);
     gdi::set_stretch_mode(h16(h), m as u16) as u32
 }
 
@@ -412,6 +418,7 @@ pub extern "stdcall" fn GetStretchBltMode(h: u32) -> u32 {
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn SetPolyFillMode(h: u32, m: u32) -> u32 {
+    crate::emf::set_poly_fill_mode(h16(h), m as i32);
     gdi::set_poly_fill_mode(h16(h), m as u16) as u32
 }
 
@@ -514,6 +521,7 @@ pub extern "stdcall" fn SetMiterLimit(_h: u32, _l: f32, _old: u32) -> i32 {
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn SetMapMode(h: u32, m: i32) -> i32 {
+    crate::emf::set_map_mode(h16(h), m);
     let Some(d) = dc(h16(h)) else { return 0 };
     if !(1..=8).contains(&m) {
         return 0;
@@ -539,6 +547,7 @@ pub extern "stdcall" fn GetMapMode(h: u32) -> i32 {
 /// Set one of the window/viewport origins/extents (0 window origin, 1
 /// window extent, 2 viewport origin, 3 viewport extent).
 fn set_mapping(h: u32, which: u32, x: i32, y: i32, old: u32) -> i32 {
+    crate::emf::simple(h16(h), [10, 9, 12, 11][(which as usize).min(3)], &[x, y]);
     let Some(d) = dc(h16(h)) else { return 0 };
     let fixed_ext = which % 2 == 1 && d.s.map != gdi::MM_ISOTROPIC && d.s.map != gdi::MM_ANISOTROPIC;
     let slot = match which {
@@ -685,6 +694,7 @@ pub extern "stdcall" fn GetDCOrgEx(h: u32, p: u32) -> i32 {
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn MoveToEx(h: u32, x: i32, y: i32, old: u32) -> i32 {
+    crate::emf::move_to(h16(h), x, y);
     let Some(d) = dc(h16(h)) else { return 0 };
     let o = core::mem::replace(&mut d.s.pos, (x, y));
     write_point(old, o);
@@ -700,6 +710,7 @@ pub extern "stdcall" fn GetCurrentPositionEx(h: u32, p: u32) -> i32 {
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn LineTo(h: u32, x: i32, y: i32) -> i32 {
+    crate::emf::line_to(h16(h), x, y);
     let hdc = h16(h);
     drawing(hdc, hdc, || {
         let Some(d) = dc(hdc) else { return 0 };
@@ -720,18 +731,21 @@ pub extern "stdcall" fn LineTo(h: u32, x: i32, y: i32) -> i32 {
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn Rectangle(h: u32, l: i32, t: i32, r: i32, b: i32) -> i32 {
+    crate::emf::rect(h16(h), crate::emf::RECTANGLE, l, t, r, b);
     let hdc = h16(h);
     drawing(hdc, hdc, || gdi::rectangle(hdc, l, t, r, b) as i32)
 }
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn RoundRect(h: u32, l: i32, t: i32, r: i32, b: i32, w: i32, hh: i32) -> i32 {
+    crate::emf::round_rect(h16(h), l, t, r, b, w, hh);
     let hdc = h16(h);
     drawing(hdc, hdc, || gdi::round_rect(hdc, l, t, r, b, w, hh) as i32)
 }
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn Ellipse(h: u32, l: i32, t: i32, r: i32, b: i32) -> i32 {
+    crate::emf::rect(h16(h), crate::emf::ELLIPSE, l, t, r, b);
     let hdc = h16(h);
     drawing(hdc, hdc, || {
         let Some(d) = dc(hdc) else { return 0 };
@@ -751,6 +765,7 @@ fn read_pts(p: u32, n: i32) -> Vec<(i32, i32)> {
 pub extern "stdcall" fn Polygon(h: u32, p: u32, n: i32) -> i32 {
     let hdc = h16(h);
     let pts = read_pts(p, n);
+    crate::emf::poly(hdc, crate::emf::POLYGON, &pts);
     if pts.len() < 2 {
         return 0;
     }
@@ -761,6 +776,7 @@ pub extern "stdcall" fn Polygon(h: u32, p: u32, n: i32) -> i32 {
 pub extern "stdcall" fn Polyline(h: u32, p: u32, n: i32) -> i32 {
     let hdc = h16(h);
     let pts = read_pts(p, n);
+    crate::emf::poly(hdc, crate::emf::POLYLINE, &pts);
     if pts.len() < 2 {
         return 0;
     }
@@ -772,6 +788,7 @@ pub extern "stdcall" fn Polyline(h: u32, p: u32, n: i32) -> i32 {
 pub extern "stdcall" fn PolylineTo(h: u32, p: u32, n: u32) -> i32 {
     let hdc = h16(h);
     let mut pts = read_pts(p, n as i32);
+    crate::emf::poly(hdc, crate::emf::POLYLINETO, &pts);
     let Some(d) = dc(hdc) else { return 0 };
     pts.insert(0, d.s.pos);
     if let Some(&l) = pts.last() {
@@ -798,6 +815,7 @@ fn poly_counts(p: u32, c: u32, n: i32) -> Vec<Vec<(i32, i32)>> {
 pub extern "stdcall" fn PolyPolygon(h: u32, p: u32, c: u32, n: i32) -> i32 {
     let hdc = h16(h);
     let polys = poly_counts(p, c, n);
+    crate::emf::poly_poly(hdc, crate::emf::POLYPOLYGON, &polys);
     drawing(hdc, hdc, || gdi::poly_poly(hdc, &polys) as i32)
 }
 
@@ -805,6 +823,7 @@ pub extern "stdcall" fn PolyPolygon(h: u32, p: u32, c: u32, n: i32) -> i32 {
 pub extern "stdcall" fn PolyPolyline(h: u32, p: u32, c: u32, n: u32) -> i32 {
     let hdc = h16(h);
     let polys = poly_counts(p, c, n as i32);
+    crate::emf::poly_poly(hdc, crate::emf::POLYPOLYLINE, &polys);
     drawing(hdc, hdc, || {
         for pl in &polys {
             gdi::poly(hdc, pl, false, false);
@@ -817,6 +836,7 @@ pub extern "stdcall" fn PolyPolyline(h: u32, p: u32, c: u32, n: u32) -> i32 {
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn PolyBezier(h: u32, p: u32, n: u32) -> i32 {
     let pts = read_pts(p, n as i32);
+    crate::emf::poly(h16(h), crate::emf::POLYBEZIER, &pts);
     if pts.len() < 4 {
         return 0;
     }
@@ -851,21 +871,25 @@ fn arc_like(h: u32, kind: u8, l: i32, t: i32, r: i32, b: i32, x1: i32, y1: i32, 
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn Arc(h: u32, l: i32, t: i32, r: i32, b: i32, x1: i32, y1: i32, x2: i32, y2: i32) -> i32 {
+    crate::emf::arc(h16(h), crate::emf::ARC, [l, t, r, b, x1, y1, x2, y2]);
     arc_like(h, 0, l, t, r, b, x1, y1, x2, y2)
 }
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn Pie(h: u32, l: i32, t: i32, r: i32, b: i32, x1: i32, y1: i32, x2: i32, y2: i32) -> i32 {
+    crate::emf::arc(h16(h), crate::emf::PIE, [l, t, r, b, x1, y1, x2, y2]);
     arc_like(h, 1, l, t, r, b, x1, y1, x2, y2)
 }
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn Chord(h: u32, l: i32, t: i32, r: i32, b: i32, x1: i32, y1: i32, x2: i32, y2: i32) -> i32 {
+    crate::emf::arc(h16(h), crate::emf::CHORD, [l, t, r, b, x1, y1, x2, y2]);
     arc_like(h, 2, l, t, r, b, x1, y1, x2, y2)
 }
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn PatBlt(h: u32, x: i32, y: i32, w: i32, hh: i32, rop: u32) -> i32 {
+    crate::emf::pat_blt(h16(h), x, y, w, hh, rop);
     let hdc = h16(h);
     let r = [x.min(x + w), y.min(y + hh), x.max(x + w), y.max(y + hh)];
     drawing(hdc, hdc, || {
@@ -885,6 +909,7 @@ pub extern "stdcall" fn PatBlt(h: u32, x: i32, y: i32, w: i32, hh: i32, rop: u32
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn SetPixel(h: u32, x: i32, y: i32, c: u32) -> u32 {
+    crate::emf::set_pixel(h16(h), x, y, c);
     let hdc = h16(h);
     if dc(hdc).is_none() {
         return 0xffff_ffff;
@@ -896,6 +921,7 @@ pub extern "stdcall" fn SetPixel(h: u32, x: i32, y: i32, c: u32) -> u32 {
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn SetPixelV(h: u32, x: i32, y: i32, c: u32) -> i32 {
+    crate::emf::set_pixel(h16(h), x, y, c);
     (SetPixel(h, x, y, c) != 0xffff_ffff) as i32
 }
 
@@ -924,6 +950,7 @@ pub extern "stdcall" fn ExtFloodFill(h: u32, x: i32, y: i32, c: u32, t: u32) -> 
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn SaveDC(h: u32) -> i32 {
+    crate::emf::save_dc(h16(h));
     let Some(d) = dc(h16(h)) else { return 0 };
     // A copy of the clip region, for RestoreDC to put back.
     let mut copy = 0;
@@ -943,6 +970,7 @@ pub extern "stdcall" fn SaveDC(h: u32) -> i32 {
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn RestoreDC(h: u32, lvl: i32) -> i32 {
+    crate::emf::restore_dc(h16(h), lvl);
     let Some(d) = dc(h16(h)) else { return 0 };
     let n = d.saved.len() as i32;
     let keep = if lvl < 0 { n + lvl } else { lvl - 1 };
@@ -1004,6 +1032,7 @@ fn gui_font() -> u16 {
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn SelectObject(h: u32, o: u32) -> u32 {
+    crate::emf::select(h16(h), h16(o));
     let (hdc, o) = (h16(h), h16(o));
     let Some(d) = dc(hdc) else { return 0 };
     match obj(o) {
@@ -1027,6 +1056,7 @@ pub extern "stdcall" fn SelectObject(h: u32, o: u32) -> u32 {
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn DeleteObject(o: u32) -> i32 {
+    crate::emf::deleted(h16(o));
     let o = h16(o);
     if o == 0 {
         return 0;
@@ -1043,6 +1073,8 @@ pub extern "stdcall" fn DeleteObject(o: u32) -> i32 {
 /// 6, OBJ_BITMAP 7, OBJ_REGION 8, OBJ_MEMDC 10.
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn GetObjectType(h: u32) -> u32 {
+    if crate::emf::is_metafile(h) { return crate::emf::OBJ_ENHMETAFILE; }
+    if crate::emf::is_metafile_dc(h16(h)) { return crate::emf::OBJ_ENHMETADC; }
     let h = h16(h);
     if let Some(d) = dc(h) {
         return if d.kind == DcKind::Memory { 10 } else { 3 };
@@ -1198,7 +1230,7 @@ fn face_name(f: &Font) -> &'static [u8] {
 }
 
 /// A LOGFONT (A: 60 bytes, W: 92) of a font.
-fn logfont(f: &Font, wide: bool) -> Vec<u8> {
+pub fn logfont(f: &Font, wide: bool) -> Vec<u8> {
     let wf = &FACES[(f.wface as usize).min(FACES.len() - 1)];
     let h = if f.height == 0 { 16 } else { f.height };
     let mut b = Vec::with_capacity(92);
@@ -1321,6 +1353,7 @@ pub extern "stdcall" fn TextOutW(h: u32, x: i32, y: i32, s: u32, n: i32) -> i32 
 }
 
 fn text_out(h: u32, x: i32, y: i32, t: &[u8]) -> i32 {
+    crate::emf::text(h16(h), x, y, 0, None, t);
     let hdc = h16(h);
     if dc(hdc).is_none() {
         return 0;
@@ -1332,6 +1365,7 @@ fn text_out(h: u32, x: i32, y: i32, t: &[u8]) -> i32 {
 /// ExtTextOut(hdc, x, y, options, rect, text, n, dx): ETO_OPAQUE 2,
 /// ETO_CLIPPED 4.
 fn ext_text_out(h: u32, x: i32, y: i32, opts: u32, r: u32, t: &[u8]) -> i32 {
+    crate::emf::text(h16(h), x, y, opts, crate::read_rect(r), t);
     let hdc = h16(h);
     if dc(hdc).is_none() {
         return 0;
@@ -1774,6 +1808,7 @@ pub extern "stdcall" fn AddFontMemResourceEx(_p: u32, _n: u32, _r: u32, count: u
 /// palette), 96 dots per inch.
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn GetDeviceCaps(h: u32, i: i32) -> i32 {
+    if let Some(v) = crate::emf::caps(h16(h), i) { return v; }
     if let Some(v) = crate::print::caps(h16(h), i as u16) {
         return v as i32;
     }
@@ -1879,6 +1914,7 @@ pub extern "stdcall" fn DeleteDC(h: u32) -> i32 {
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn IntersectClipRect(h: u32, l: i32, t: i32, r: i32, b: i32) -> i32 {
+    crate::emf::intersect_clip(h16(h), [l, t, r, b]);
     let Some(d) = dc(h16(h)) else { return 0 };
     let rc = gdi::pm_rect(d, [l, t, r, b]);
     d.clipped = true;
@@ -1887,6 +1923,7 @@ pub extern "stdcall" fn IntersectClipRect(h: u32, l: i32, t: i32, r: i32, b: i32
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn ExcludeClipRect(h: u32, l: i32, t: i32, r: i32, b: i32) -> i32 {
+    crate::emf::exclude_clip(h16(h), [l, t, r, b]);
     let Some(d) = dc(h16(h)) else { return 0 };
     let rc = gdi::pm_rect(d, [l, t, r, b]);
     d.clipped = true;
@@ -1895,6 +1932,7 @@ pub extern "stdcall" fn ExcludeClipRect(h: u32, l: i32, t: i32, r: i32, b: i32) 
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn SelectClipRgn(h: u32, r: u32) -> i32 {
+    crate::emf::select_clip_rgn(h16(h), &if r == 0 { Vec::new() } else { region::rects(h16(r)).unwrap_or_default() }, 5);
     region::select_clip(h16(h), h16(r)) as i32
 }
 
@@ -2263,6 +2301,9 @@ pub extern "stdcall" fn SetDIBitsToDevice(h: u32, x: i32, y: i32, w: u32, hh: u3
     let (scans, start) = (scans as i32, start as i32);
     let sy_bu = dib_h.abs() - sy - hh - start;
     let (hdr, data) = normalize_dib(hdc, bmi, bits, usage as u16, scans);
+    if start == 0 && scans >= dib_h.abs() {
+        crate::emf::dib(hdc, x, y, w, hh, [sx, dib_h.abs() - sy - hh, w, hh], &hdr, &data, 0x00cc_0020);
+    }
     drawing(hdc, hdc, || {
         let Some(d) = dc(hdc) else { return 0 };
         let (dh, hps) = (d.height, d.hps);
@@ -2293,6 +2334,7 @@ pub extern "stdcall" fn StretchDIBits(h: u32, x: i32, y: i32, w: i32, hh: i32, s
     let hdc = h16(h);
     let (_, dib_h, _, _) = dib_fields(bmi);
     let (hdr, data) = normalize_dib(hdc, bmi, bits, usage as u16, dib_h.abs());
+    crate::emf::dib(hdc, x, y, w, hh, [sx, sy, sw, sh], &hdr, &data, rop);
     drawing(hdc, hdc, || {
         let Some(d) = dc(hdc) else { return 0 };
         let (dh, hps) = (d.height, d.hps);
@@ -2335,13 +2377,19 @@ pub extern "stdcall" fn StretchDIBits(h: u32, x: i32, y: i32, w: i32, hh: i32, s
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn BitBlt(h: u32, x: i32, y: i32, w: i32, hh: i32, src: u32, sx: i32, sy: i32, rop: u32) -> i32 {
     let (dst, src) = (h16(h), h16(src));
-    drawing(dst, src, || bitmap::blt(dst, x, y, w, hh, src, sx, sy, w, hh, rop) as i32)
+    drawing(dst, src, || {
+        crate::emf::blt(dst, x, y, w, hh, src, sx, sy, w, hh, rop);
+        bitmap::blt(dst, x, y, w, hh, src, sx, sy, w, hh, rop) as i32
+    })
 }
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn StretchBlt(h: u32, x: i32, y: i32, w: i32, hh: i32, src: u32, sx: i32, sy: i32, sw: i32, sh: i32, rop: u32) -> i32 {
     let (dst, src) = (h16(h), h16(src));
-    drawing(dst, src, || bitmap::blt(dst, x, y, w, hh, src, sx, sy, sw, sh, rop) as i32)
+    drawing(dst, src, || {
+        crate::emf::blt(dst, x, y, w, hh, src, sx, sy, sw, sh, rop);
+        bitmap::blt(dst, x, y, w, hh, src, sx, sy, sw, sh, rop) as i32
+    })
 }
 
 /// MaskBlt: the foreground ROP (the low 24 bits of `rop`) where the
@@ -2712,11 +2760,13 @@ pub extern "stdcall" fn GetDIBColorTable(h: u32, start: u32, n: u32, p: u32) -> 
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn BeginPath(_h: u32) -> i32 {
+    crate::emf::path(h16(_h), crate::emf::BEGIN_PATH);
     1
 }
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn EndPath(_h: u32) -> i32 {
+    crate::emf::path(h16(_h), crate::emf::END_PATH);
     1
 }
 
@@ -2727,26 +2777,31 @@ pub extern "stdcall" fn AbortPath(_h: u32) -> i32 {
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn StrokePath(_h: u32) -> i32 {
+    crate::emf::path(h16(_h), crate::emf::STROKE_PATH);
     1
 }
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn FillPath(_h: u32) -> i32 {
+    crate::emf::path(h16(_h), crate::emf::FILL_PATH);
     1
 }
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn StrokeAndFillPath(_h: u32) -> i32 {
+    crate::emf::path(h16(_h), crate::emf::STROKE_AND_FILL_PATH);
     1
 }
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn SelectClipPath(_h: u32, _m: i32) -> i32 {
+    crate::emf::select_clip_path(h16(_h), _m);
     1
 }
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn CloseFigure(_h: u32) -> i32 {
+    crate::emf::path(h16(_h), crate::emf::CLOSE_FIGURE);
     1
 }
 
@@ -2851,56 +2906,6 @@ pub extern "stdcall" fn Rs2W32QueryAbort(h: u32) -> i32 {
 }
 
 // ---- Enhanced metafiles: none (stage 3) ----
-
-#[unsafe(no_mangle)]
-pub extern "stdcall" fn DeleteEnhMetaFile(_h: u32) -> i32 {
-    1
-}
-
-#[unsafe(no_mangle)]
-pub extern "stdcall" fn CreateEnhMetaFileA(_h: u32, _f: u32, _r: u32, _d: u32) -> u32 {
-    0
-}
-
-#[unsafe(no_mangle)]
-pub extern "stdcall" fn CreateEnhMetaFileW(_h: u32, _f: u32, _r: u32, _d: u32) -> u32 {
-    0
-}
-
-#[unsafe(no_mangle)]
-pub extern "stdcall" fn CloseEnhMetaFile(_h: u32) -> u32 {
-    0
-}
-
-#[unsafe(no_mangle)]
-pub extern "stdcall" fn PlayEnhMetaFile(_h: u32, _m: u32, _r: u32) -> i32 {
-    0
-}
-
-#[unsafe(no_mangle)]
-pub extern "stdcall" fn GetEnhMetaFileA(_f: u32) -> u32 {
-    0
-}
-
-#[unsafe(no_mangle)]
-pub extern "stdcall" fn GetEnhMetaFileW(_f: u32) -> u32 {
-    0
-}
-
-#[unsafe(no_mangle)]
-pub extern "stdcall" fn GetEnhMetaFileHeader(_h: u32, _n: u32, _p: u32) -> u32 {
-    0
-}
-
-#[unsafe(no_mangle)]
-pub extern "stdcall" fn SetEnhMetaFileBits(_n: u32, _p: u32) -> u32 {
-    0
-}
-
-#[unsafe(no_mangle)]
-pub extern "stdcall" fn GetEnhMetaFileBits(_h: u32, _n: u32, _p: u32) -> u32 {
-    0
-}
 
 // MSIMG32's names.
 

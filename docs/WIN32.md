@@ -205,6 +205,16 @@ EXCEPTION_EXECUTE_HANDLER, so a Delphi program shows "Exception X in
 module Y" and ends. A handler that continues a noncontinuable exception
 is logged (`w32: handler ... continued noncontinuable exception`).
 
+A floating point exception (#MF, #XM) gets the code of the exception
+that happened (FLOAT_DIVIDE_BY_ZERO, FLOAT_OVERFLOW, FLOAT_STACK_CHECK...,
+from the x87 status flags its control word does not mask, or MXCSR's),
+for OS/2 and Win32 programs alike (`exceptions::fpu_fault`). W32USER's
+font metrics code, which computes in floating point under the program's
+control word, runs in `fpu_quiet` (exceptions masked, the caller's x87
+state back afterwards), as Windows' GDI never leaves the program a
+pending exception. With W32EXC=1, W32NTDLL logs CPU exceptions as well
+as raises.
+
 RaiseException is W32NTDLL's `Rs2W32Raise`, which captures the caller's
 registers (as after its return) and runs the same dispatcher.
 **RtlUnwind** calls the handlers of the frames above its target with
@@ -491,7 +501,26 @@ toolbars and action bars (the frame of Delphi's pop-up menus). A PM
 frame's WM_NCCALCSIZE is not asked yet, so a TForm's BorderWidth is
 still ignored. GUI32 checks it.
 
-**Not yet**: paths, world transforms and metafiles; PageSetupDlg; the
+**Enhanced metafiles** (emf.rs): CreateEnhMetaFile's DC is a memory DC
+that draws as usual and also records what it is asked as Windows' EMR
+records (state changes, selected pens, brushes and fonts as object
+records, lines, shapes, polygons, text as EMR_EXTTEXTOUTW with the
+advances, blits and DIBs as EMR_STRETCHDIBITS with the source's pels,
+clipping, paths). FillRect, FrameRect, InvertRect and DrawText record
+too (DrawText's lines are laid out on the DC, then recorded as text).
+GetDeviceCaps of it answers for the reference device. CloseEnhMetaFile
+makes a real EMF (header with bounds, frame, device size and
+description; EOF), GetEnhMetaFileBits / SetEnhMetaFileBits / CopyEnhMetaFile
+/ GetEnhMetaFile / GetEnhMetaFileHeader / GetEnhMetaFileDescription
+work on its bytes (a file name writes or reads one). PlayEnhMetaFile
+fits the frame to the rectangle and plays the records through the
+target's own calls, keeping the metafile's mapping mode apart; it takes
+EMFs from elsewhere too (the 16-bit point records, EXTCREATEPEN, DIB
+pattern brushes, SETDIBITSTODEVICE). Delphi's TMetafile and
+TMetafileCanvas use them; GUI32 records, saves, loads and plays one.
+Windows metafiles (WMF: SetWinMetaFileBits) are not converted yet.
+
+**Not yet**: world transforms; PageSetupDlg; the
 other kinds of hook (WH_CBT, WH_MOUSE...); WM_MOUSELEAVE, WM_MOUSEWHEEL; a
 window's region; fonts are WIN16's mapping of faces onto rs2's (no
 TrueType files). GetGlyphOutline (glyph.rs) gives metrics, 1-bit and grey
@@ -587,7 +616,7 @@ small commits with W16TEST and the real programs in docs/WIN16.md
   go), world transforms on NT (SetWorldTransform, GPI's model transform),
   paths (BeginPath ... StrokeAndFillPath, GPI's paths), DIB sections
   (CreateDIBSection: a bitmap whose bits the program writes directly),
-  extended pens (ExtCreatePen), enhanced metafiles in stage 3.
+  extended pens (ExtCreatePen), enhanced metafiles (done, emf.rs).
 
 ### COMDLG32
 

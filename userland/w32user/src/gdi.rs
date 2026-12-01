@@ -1105,6 +1105,11 @@ pub const DT_EXPANDTABS: u16 = 0x40;
 pub const DT_CALCRECT: u16 = 0x400;
 pub const DT_NOPREFIX: u16 = 0x800;
 
+/// While set, `draw_text_bytes` draws nothing and collects its lines
+/// instead: each line's PM rectangle, its text (PM's `~` mnemonic marks
+/// in it) and WinDrawText's flags (emf.rs records them so).
+pub static TEXT_CAPTURE: Global<Option<Vec<(RectL, Vec<u8>, u32)>>> = Global::new(None);
+
 /// DrawText on bytes: the height and (DT_CALCRECT) the rectangle.
 pub fn draw_text_bytes(hdc: u16, text: &[u8], rect: [i32; 4], fmt: u16) -> (i32, [i32; 4]) {
     let Some(d) = dc(hdc) else { return (0, rect) };
@@ -1158,7 +1163,9 @@ pub fn draw_text_bytes(hdc: u16, text: &[u8], rect: [i32; 4], fmt: u16) -> (i32,
             } else {
                 pr.t - asc
             };
-            if fmt & DT_CALCRECT == 0 {
+            if fmt & DT_CALCRECT == 0 && let Some(c) = TEXT_CAPTURE.get().as_mut() {
+                c.push((RectL { l: x, b: base - desc, r: x + w, t: base + asc }, line.to_vec(), 0));
+            } else if fmt & DT_CALCRECT == 0 {
                 if opaque {
                     unsafe { WinFillRect(hps, &RectL { l: x, b: base - desc, r: x + w, t: base + asc }, bg) };
                 }
@@ -1203,7 +1210,10 @@ pub fn draw_text_bytes(hdc: u16, text: &[u8], rect: [i32; 4], fmt: u16) -> (i32,
                 ext.r = ext.l;
             }
             widest = widest.max(ext.r - ext.l);
-            if fmt & DT_CALCRECT == 0 && !rest.is_empty() {
+            if fmt & DT_CALCRECT == 0 && !rest.is_empty() && let Some(c) = TEXT_CAPTURE.get().as_mut() {
+                let n = (used.max(1) as usize).min(rest.len());
+                c.push((lr, rest[..n].to_vec(), fl));
+            } else if fmt & DT_CALCRECT == 0 && !rest.is_empty() {
                 if opaque {
                     unsafe { WinFillRect(hps, &ext, bg) };
                 }

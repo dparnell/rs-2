@@ -146,7 +146,10 @@ fn translate(f: &TrapFrame) -> (u32, Vec<u32>) {
         }
         // General protection: privileged instruction or segment violation.
         13 | 11 | 12 | 10 => (ACCESS_VIOLATION, alloc::vec![0, 0xffff_ffff]),
-        16 | 19 => (FLOAT_INVALID_OPERATION, Vec::new()),
+        16 | 19 => {
+            let k = fpu_fault(f.vector);
+            ([FLOAT_INVALID_OPERATION, FLOAT_STACK_CHECK, FLOAT_DENORMAL_OPERAND, FLOAT_DIVIDE_BY_ZERO, FLOAT_OVERFLOW, FLOAT_UNDERFLOW, FLOAT_INEXACT_RESULT][k], Vec::new())
+        }
         17 => (DATATYPE_MISALIGNMENT, Vec::new()),
         _ => (ACCESS_VIOLATION, alloc::vec![0, 0]),
     }
@@ -214,6 +217,41 @@ fn flat_stack(sp: &vm::AddressSpace, f: &TrapFrame) -> Option<u32> {
         Some(vm::desc_base(ss).wrapping_add(f.rsp as u32 & 0xffff))
     } else {
         None
+    }
+}
+
+/// Which floating point exception a #MF (vector 16, x87) or #XM (19,
+/// SSE) is: 0 invalid operation, 1 stack check, 2 denormal, 3 divide by
+/// zero, 4 overflow, 5 underflow, 6 inexact. The faulting thread's FPU
+/// state is still the CPU's (the kernel switches it eagerly and never
+/// uses the FPU itself): its status flags that its control word does not
+/// mask, the first of them in that order.
+pub fn fpu_fault(vector: u64) -> usize {
+    let (flags, masks) = if vector == 19 {
+        let mut csr: u32 = 0;
+        unsafe { core::arch::asm!("stmxcsr [{}]", in(reg) &mut csr, options(nostack)) };
+        (csr & 0x3f, (csr >> 7) & 0x3f)
+    } else {
+        let (mut sw, mut cw): (u16, u16) = (0, 0);
+        unsafe {
+            core::arch::asm!("fnstsw [{}]", in(reg) &mut sw, options(nostack));
+            core::arch::asm!("fnstcw [{}]", in(reg) &mut cw, options(nostack));
+        }
+        // The stack fault flag: an invalid operation of the stack.
+        if sw & 0x41 == 0x41 && cw & 1 == 0 {
+            return 1;
+        }
+        ((sw & 0x3f) as u32, (cw & 0x3f) as u32)
+    };
+    let live = flags & !masks;
+    match live {
+        v if v & 0x01 != 0 => 0,
+        v if v & 0x02 != 0 => 2,
+        v if v & 0x04 != 0 => 3,
+        v if v & 0x08 != 0 => 4,
+        v if v & 0x10 != 0 => 5,
+        v if v & 0x20 != 0 => 6,
+        _ => 0,
     }
 }
 

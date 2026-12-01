@@ -705,6 +705,8 @@ fn frame_ok(frame: u32) -> bool {
 
 #[unsafe(no_mangle)]
 extern "C" fn rs2_w32_dispatch(rec: *mut ExceptionRecord, ctx: *mut Context) -> ! {
+    // A CPU exception: logged as a raise is (W32EXC).
+    unsafe { log_raise((*rec).code, (*rec).address, &(*rec).info, (*rec).nparams) };
     unsafe { dispatch(rec, ctx) }
 }
 
