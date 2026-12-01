@@ -1276,10 +1276,10 @@ index 0000000..9c87e86
 +)
 diff --git a/src/gallium/winsys/sw/rs2/rs2_pm.c b/src/gallium/winsys/sw/rs2/rs2_pm.c
 new file mode 100644
-index 0000000..3452d80
+index 0000000..ea2c7cc
 --- /dev/null
 +++ b/src/gallium/winsys/sw/rs2/rs2_pm.c
-@@ -0,0 +1,135 @@
+@@ -0,0 +1,150 @@
 +/*
 + * Copyright 2026 rs2 authors
 + * SPDX-License-Identifier: MIT
@@ -1359,16 +1359,6 @@ index 0000000..3452d80
 +
 +   if (!hwnd || !width || !height)
 +      return;
-+   simple_mtx_lock(&lock);
-+   if (need > bits_size) {
-+      free(bits);
-+      bits = malloc(need);
-+      bits_size = bits ? need : 0;
-+      if (!bits) {
-+         simple_mtx_unlock(&lock);
-+         return;
-+      }
-+   }
 +   uint32_t entries[256];
 +   bool indexed = false;
 +   simple_mtx_lock(&palette_lock);
@@ -1380,6 +1370,35 @@ index 0000000..3452d80
 +      }
 +   }
 +   simple_mtx_unlock(&palette_lock);
++
++   BITMAPINFO2 bmi;
++   memset(&bmi, 0, sizeof bmi);
++   bmi.cbFix = 16;
++   bmi.cPlanes = 1;
++
++   if (!indexed && stride % 4 == 0) {
++      bmi.cx = stride / 4;
++      bmi.cy = height;
++      bmi.cBitCount = 32;
++      POINTL pts[4] = {{0, 0}, {(LONG)width - 1, (LONG)height - 1}, {0, (LONG)height}, {(LONG)width, 0}};
++      HPS hps = WinGetPS((HWND)hwnd);
++      if (hps) {
++         GpiDrawBits(hps, (PVOID)bgrx, &bmi, 4, pts, ROP_SRCCOPY, BBO_IGNORE);
++         WinReleasePS(hps);
++      }
++      return;
++   }
++
++   simple_mtx_lock(&lock);
++   if (need > bits_size) {
++      free(bits);
++      bits = malloc(need);
++      bits_size = bits ? need : 0;
++      if (!bits) {
++         simple_mtx_unlock(&lock);
++         return;
++      }
++   }
 +   for (unsigned y = 0; y < height; y++) {
 +      const unsigned char *s = (const unsigned char *)bgrx + (size_t)(height - 1 - y) * stride;
 +      unsigned char *d = bits + (size_t)y * row;
@@ -1399,12 +1418,8 @@ index 0000000..3452d80
 +      }
 +   }
 +
-+   BITMAPINFO2 bmi;
-+   memset(&bmi, 0, sizeof bmi);
-+   bmi.cbFix = 16;
 +   bmi.cx = width;
 +   bmi.cy = height;
-+   bmi.cPlanes = 1;
 +   bmi.cBitCount = 24;
 +
 +   POINTL pts[4] = {{0, 0}, {(LONG)width - 1, (LONG)height - 1}, {0, 0}, {(LONG)width, (LONG)height}};

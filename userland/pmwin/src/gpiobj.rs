@@ -1614,20 +1614,24 @@ pub extern "C" fn GpiDrawBits(dst: u32, bits: *const u8, bmi: *const u8, n: i32,
         3 => Rect::new(pts[2].x, pts[2].y, pts[2].x + t.width(), pts[2].y + t.height()),
         _ => Rect::new(0, 0, i.width, i.height),
     };
-    // A 24-bit image copied 1:1 (as EGL.DLL presents frames): straight
-    // into the target, without the bitmap, samples and ROP of the general
-    // path.
+    // A 24- or 32-bit image copied 1:1 (as EGL.DLL presents frames):
+    // straight into the target, without the bitmap, samples and ROP of
+    // the general path. Upside down is fine; mirrored left to right is not.
+    let (tx, ty) = world_flip(dst, pts[0], pts[1]);
+    let (sx, sy) = if pts.len() >= 4 { src_flip(pts[2], pts[3]) } else { (false, false) };
     if rop == 0xcc
-        && i.bitcount == 24
+        && (i.bitcount == 24 || i.bitcount == 32)
         && i.planes <= 1
         && i.compression == 0
-        && sr == Rect::new(0, 0, i.width, i.height)
-        && (t.width(), t.height()) == (i.width, i.height)
-        && (pts.len() < 4 || src_flip(pts[2], pts[3]) == (false, false))
-        && world_flip(dst, pts[0], pts[1]) == (false, false)
+        && sr.left >= 0
+        && sr.bottom >= 0
+        && sr.right <= i.width
+        && sr.top <= i.height
+        && (t.width(), t.height()) == (sr.width(), sr.height())
+        && tx == sx
         && !target_is_mono(dst)
         && !entry(st(), dst).is_some_and(|e| e.gpi.seg.meta_dc != 0)
-        && draw(dst, |e, s| e.ps.copy_bgr24(s, t, data, i.stride())) == Some(true)
+        && draw(dst, |e, s| e.ps.copy_bgr(s, t, data, i.stride(), i.bitcount as usize / 8, sr, ty != sy)) == Some(true)
     {
         return GPI_OK;
     }
@@ -1636,8 +1640,6 @@ pub extern "C" fn GpiDrawBits(dst: u32, bits: *const u8, bmi: *const u8, n: i32,
     let surf = b.surface();
     let dims = samples(dst, t, sr);
     let mut v = bitmap::sample(&surf, sr, dims.0, dims.1);
-    let (tx, ty) = world_flip(dst, pts[0], pts[1]);
-    let (sx, sy) = if pts.len() >= 4 { src_flip(pts[2], pts[3]) } else { (false, false) };
     mirror(&mut v, dims.0, dims.1, tx != sx, ty != sy);
     blit_to(dst, t, Some((v, false, 0xffffff)), rop, dims)
 }

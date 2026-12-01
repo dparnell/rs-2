@@ -1985,11 +1985,13 @@ impl Ps {
         }
     }
 
-    /// What [`Ps::blit`] does for SRCCOPY of a 24-bit image (blue, green,
-    /// red bytes; rows from the bottom, `stride` bytes apart) to a device
-    /// rectangle `t` of its size, without the per-pel work. False, and
-    /// nothing done, when the PS draws vectors.
-    pub fn copy_bgr24(&mut self, s: &mut Surface, t: Rect, src: &[u8], stride: usize) -> bool {
+    /// What [`Ps::blit`] does for SRCCOPY of the part `sr` of a 24- or
+    /// 32-bit image (`bpp` 3 or 4 bytes a pel: blue, green, red; rows from
+    /// the bottom, `stride` bytes apart) to a device rectangle `t` of the
+    /// same size, upside down when `flip`, without the per-pel work. False,
+    /// and nothing done, when the PS draws vectors.
+    #[allow(clippy::too_many_arguments)]
+    pub fn copy_bgr(&mut self, s: &mut Surface, t: Rect, src: &[u8], stride: usize, bpp: usize, sr: Rect, flip: bool) -> bool {
         if self.is_vector() {
             return false;
         }
@@ -1998,10 +2000,11 @@ impl Ps {
             return true;
         }
         let dt = t.offset(self.origin.x, self.origin.y);
+        let at = (dt.left - sr.left, if flip { dt.bottom + sr.top - 1 } else { dt.bottom - sr.bottom });
         for c in &self.clip {
             let r = dt.intersect(c).intersect(&s.bounds());
             if !r.is_empty() {
-                s.write_bgr24(r, src, stride, (dt.left, dt.bottom));
+                s.write_bgr(r, src, stride, bpp, at, flip);
             }
         }
         true

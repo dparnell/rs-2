@@ -570,39 +570,61 @@ cargo xtask run --headless --timeout 200 --init "RS2\GLDEMO64.EXE /BENCH"
 ```
 
 On UTM's QEMU (x86 guest emulated by TCG) on an Apple M4 Pro, 2 December
-2026, frames per second (and ms per swap):
+2026, frames per second (and ms per swap), 792x570:
 
-| scene | virgl, before | virgl | llvmpipe, before | llvmpipe |
-|---|---|---|---|---|
-| cube  | 13.2 (75) | 84.2 (11.6) | 8.6 (95)  | 27.6 (30)  |
-| cubes | 13.0 (74) | 70.5 (11.8) | 2.9 (322) | 3.4 (277)  |
-| fill  | 13.5 (74) | 85.0 (11.5) | 1.1 (848) | 1.1 (830)  |
+| scene | virgl: first | 24-bit fast path | 32-bit path | llvmpipe: first | 24-bit | 32-bit |
+|---|---|---|---|---|---|---|
+| cube  | 13.2 (75) | 84.2 (11.6) | **237.2 (4.1)** | 8.6 (95)  | 27.6 (30)  | **43.0 (19.3)** |
+| cubes | 13.0 (74) | 70.5 (11.8) | **153.1 (4.7)** | 2.9 (322) | 3.4 (277)  | **3.8 (243)** |
+| fill  | 13.5 (74) | 85.0 (11.5) | **235.7 (4.2)** | 1.1 (848) | 1.1 (830)  | **1.2 (764)** |
 
-"Before" is the first measurement. Timing the swap's parts (temporary
-prints) then showed that, of each 75 ms swap, the transfer from the host
-and its WAIT took under 1 ms and the BGRX to 24-bit conversion in
-`rs2_pm_present` about 2 ms. **GpiDrawBits took about 70 ms**: PMWIN
-(`userland/pmwin/src/gpiobj.rs`) ran its general path for every frame (a
-`Bitmap`, `set_bits`, `sample` into a `Vec<Option<u32>>`, `mirror`, then
-`Ps::blit`'s ROP closure for each pel). GpiDrawBits now has a fast path.
-When a 24-bit uncompressed image is copied 1:1 with ROP_SRCCOPY to a
-raster PS (no flips, no mono target, no metafile recording), it writes the
-rows straight into the surface, clipped (`Ps::copy_bgr24`,
-`Surface::write_bgr24` in `crates/gpi`). Every other case takes the
-general path as before. GPITEST (118 checks, both GpiDrawBits checks among
-them), GLDEMO64, PGLTEST and the `gpi` crate's tests pass.
+**First measurement.** Timing the swap's parts (temporary prints) showed
+where each 75 ms swap went:
+- the transfer from the host and its WAIT: under 1 ms;
+- the BGRX to 24-bit conversion in `rs2_pm_present`: about 2 ms;
+- **GpiDrawBits: about 70 ms**. PMWIN (`userland/pmwin/src/gpiobj.rs`) ran
+  its general path for every frame: a `Bitmap`, `set_bits`, `sample` into
+  a `Vec<Option<u32>>`, `mirror`, then `Ps::blit`'s ROP closure per pel.
 
-virgl's rate still hardly depends on the scene. What is left of a frame is
-the conversion to 24 bits, the copy into the PM back buffer and the display
-update. llvmpipe gains the same per swap, which is what moves its
-one-cube scene; its other scenes are rendering on the emulated CPU.
+**Fast path.** GpiDrawBits now writes rows straight into the surface,
+clipped (`Ps::copy_bgr`, `Surface::write_bgr` in `crates/gpi`), when all
+of these hold:
+- the image is uncompressed, 24- or 32-bit;
+- it is copied 1:1 with ROP_SRCCOPY, from any part of the image;
+- it may be upside down (source or world Y flip), but not mirrored left
+  to right;
+- the target is a raster PS: no mono target, no metafile recording.
+
+Every other case takes the general path as before.
+
+**32-bit path.** `rs2_pm_present` gives windows without a palette their
+BGRX rows as they are: a 32-bit DIB `stride / 4` pels wide, its source
+rectangle given top to bottom. So nothing is converted and no buffer is
+needed. Palette windows (PGL colour index) still convert to 24 bits.
+
+**The copy loop.** The first 32-bit version was slower than the 24-bit
+one: GpiDrawBits took 17 ms, and virgl ran at 48 fps. The cost was
+`Surface::encode` per pel, which checks for a palette and red-low order
+each time. On the emulated CPU that dominated. `write_bgr` now decides
+once per call. In true colour (BGRX), a 32-bit pel is one load and a
+mask, and a 24-bit pel is three bytes. GpiDrawBits then takes about 1 ms
+either way. The 32-bit path wins (225 against 164 fps in one A/B pair of
+runs) because the conversion and its buffer are gone.
+
+GPITEST (118 checks, both GpiDrawBits checks among them), GLDEMO64 and
+PGLTEST on both drivers, and the `gpi` crate's tests (with one for 24-bit,
+32-bit and upside-down rows) pass.
+
+virgl now runs at about 4 ms a swap: the transfer from the host, the copy
+into the PM back buffer and the display update. llvmpipe's scenes beyond
+one cube are rendering on the emulated CPU.
 
 Open:
 
-- presenting still copies host → BO → 24-bit DIB → PM back buffer. A
-  32-bit path (BGRX straight into the surface), SET_SCANOUT of the 3D
-  resource for full-screen programs, or rendering into the window's part of
-  the PM back buffer would cut the rest.
+- presenting still copies host → BO → PM back buffer → screen. Two things
+  would cut the rest: SET_SCANOUT of the 3D resource for full-screen
+  programs, and a transfer straight into the window's part of the PM back
+  buffer.
 - desktop GL 3.x+ needs a host with more than GLSL 1.30: a desktop-GL
   virglrenderer, or ANGLE with a newer GLES.
 - WAIT that sleeps on the queue's interrupt; blob resources for uploads;

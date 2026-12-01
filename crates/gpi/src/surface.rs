@@ -174,23 +174,41 @@ impl Surface {
         }
     }
 
-    /// Write 24-bit pels (blue, green, red bytes; rows from the bottom,
-    /// `stride` bytes apart) to `r`, clipped to the surface: the pel at
-    /// (x, y) is the source's (x - `origin.0`, y - `origin.1`), which
-    /// must not lie left of or below the source.
-    pub fn write_bgr24(&mut self, r: Rect, src: &[u8], stride: usize, origin: (i32, i32)) {
+    /// Write 24- or 32-bit pels (`bpp` 3 or 4 bytes: blue, green, red,
+    /// and an unused byte; rows from the bottom, `stride` bytes apart) to
+    /// `r`, clipped to the surface. The pel at (x, y) is the source's
+    /// column x - `at.0` and row y - `at.1`, or row `at.1` - y when `flip`;
+    /// pels outside the source are left alone.
+    pub fn write_bgr(&mut self, r: Rect, src: &[u8], stride: usize, bpp: usize, at: (i32, i32), flip: bool) {
         let r = r.intersect(&self.bounds());
-        if r.is_empty() || r.left < origin.0 || r.bottom < origin.1 {
+        if r.is_empty() || r.left < at.0 || !(bpp == 3 || bpp == 4) {
             return;
         }
         self.note(r);
         let w = r.width() as usize;
+        let col = (r.left - at.0) as usize * bpp;
+        // True colour in BGRX order: the pels as they are.
+        let plain = self.palette.is_null() && !self.red_low;
         for y in r.bottom..r.top {
-            let at = (y - origin.1) as usize * stride + (r.left - origin.0) as usize * 3;
-            let Some(row) = src.get(at..at + w * 3) else { return };
+            let j = if flip { at.1 - y } else { y - at.1 };
+            if j < 0 {
+                continue;
+            }
+            let start = j as usize * stride + col;
+            let Some(row) = src.get(start..start + w * bpp) else { continue };
             let d = unsafe { core::slice::from_raw_parts_mut(self.pixels.add(self.index(r.left, y)), w) };
-            for (p, c) in d.iter_mut().zip(row.chunks_exact(3)) {
-                *p = self.encode(c[0] as u32 | (c[1] as u32) << 8 | (c[2] as u32) << 16);
+            if !plain {
+                for (p, c) in d.iter_mut().zip(row.chunks_exact(bpp)) {
+                    *p = self.encode(c[0] as u32 | (c[1] as u32) << 8 | (c[2] as u32) << 16);
+                }
+            } else if bpp == 4 {
+                for (p, c) in d.iter_mut().zip(row.chunks_exact(4)) {
+                    *p = u32::from_le_bytes([c[0], c[1], c[2], c[3]]) & 0xff_ffff;
+                }
+            } else {
+                for (p, c) in d.iter_mut().zip(row.chunks_exact(3)) {
+                    *p = c[0] as u32 | (c[1] as u32) << 8 | (c[2] as u32) << 16;
+                }
             }
         }
     }
@@ -215,6 +233,7 @@ impl Surface {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::vec;
     use alloc::vec::Vec;
 
     /// A 6x5 surface whose pixel at (x, y) is 10 * y + x.
@@ -257,20 +276,25 @@ mod tests {
     }
 
     #[test]
-    fn bgr24_rows() {
-        // A 3x2 image (rows padded to 12 bytes, bottom row first) at
-        // (2, 1), clipped to x < 4.
-        let mut buf = Vec::new();
-        let mut s = numbered(&mut buf);
-        let mut img = Vec::new();
-        for j in 0..2u8 {
-            for i in 0..3u8 {
-                img.extend_from_slice(&[i, j, 0xab]);
+    fn bgr_rows() {
+        // A 3x2 image (bottom row first) at (2, 1), clipped to x < 4: 24-bit
+        // rows padded to 12 bytes, then 32-bit rows, then upside down.
+        for (bpp, flip) in [(3, false), (4, false), (4, true)] {
+            let mut buf = Vec::new();
+            let mut s = numbered(&mut buf);
+            let stride = (3 * bpp + 3) & !3;
+            let mut img = vec![0u8; stride * 2];
+            for j in 0..2 {
+                for i in 0..3 {
+                    let row = if flip { 1 - j } else { j };
+                    img[row * stride + i * bpp..][..3].copy_from_slice(&[i as u8, j as u8, 0xab]);
+                }
             }
-            img.extend_from_slice(&[0; 3]);
+            let origin = if flip { (2, 2) } else { (2, 1) };
+            s.write_bgr(Rect::new(2, 1, 4, 3), &img, stride, bpp, origin, flip);
+            let got = [at(&s, 2, 1), at(&s, 3, 1), at(&s, 2, 2), at(&s, 3, 2)];
+            assert_eq!(got, [0xab0000, 0xab0001, 0xab0100, 0xab0101], "bpp {bpp} flip {flip}");
+            assert_eq!([at(&s, 4, 1), at(&s, 1, 1), at(&s, 2, 3)], [14, 11, 32]);
         }
-        s.write_bgr24(Rect::new(2, 1, 4, 3), &img, 12, (2, 1));
-        assert_eq!([at(&s, 2, 1), at(&s, 3, 1), at(&s, 2, 2), at(&s, 3, 2)], [0xab0000, 0xab0001, 0xab0100, 0xab0101]);
-        assert_eq!([at(&s, 4, 1), at(&s, 1, 1), at(&s, 2, 3)], [14, 11, 32]);
     }
 }
