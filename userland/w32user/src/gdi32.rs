@@ -1526,8 +1526,9 @@ pub extern "stdcall" fn GetCharWidth32W(h: u32, f: u32, l: u32, p: u32) -> i32 {
     char_width(h, f, l, p)
 }
 
-/// GetCharABCWidths: A and C 0, B the width.
-fn abc(h: u32, first: u32, last: u32, p: u32) -> i32 {
+/// GetCharABCWidths: from the face's outlines (glyph.rs); the raster
+/// faces, which Windows refuses, A and C 0 and B the width.
+fn abc(h: u32, first: u32, last: u32, p: u32, wide: bool) -> i32 {
     let hdc = h16(h);
     if p == 0 || dc(hdc).is_none() || last < first {
         return 0;
@@ -1535,21 +1536,23 @@ fn abc(h: u32, first: u32, last: u32, p: u32) -> i32 {
     let w = gdi::char_widths(hdc);
     for (i, c) in (first..=last).enumerate() {
         let o = p + 12 * i as u32;
-        crate::wr32(o, 0, 0);
-        crate::wr32(o, 4, if c < 256 { w[c as usize] as u32 } else { gdi::ave_width(hdc) as u32 });
-        crate::wr32(o, 8, 0);
+        let (a, b, cc) = crate::glyph::char_abc(hdc, c, wide)
+            .unwrap_or((0, if c < 256 { w[c as usize] as i32 } else { gdi::ave_width(hdc) }, 0));
+        crate::wr32(o, 0, a as u32);
+        crate::wr32(o, 4, b as u32);
+        crate::wr32(o, 8, cc as u32);
     }
     1
 }
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn GetCharABCWidthsA(h: u32, f: u32, l: u32, p: u32) -> i32 {
-    abc(h, f, l, p)
+    abc(h, f, l, p, false)
 }
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn GetCharABCWidthsW(h: u32, f: u32, l: u32, p: u32) -> i32 {
-    abc(h, f, l, p)
+    abc(h, f, l, p, true)
 }
 
 #[unsafe(no_mangle)]

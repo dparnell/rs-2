@@ -1,7 +1,8 @@
 //! GetGlyphOutlineA/W: a glyph of the DC's font as metrics, a bitmap
 //! (1 bit, or 5, 17 or 65 levels of grey) or its outline (TrueType's
 //! quadratic splines, or cubic Béziers), through the program's MAT2;
-//! GetOutlineTextMetricsA/W and GetKerningPairsA/W from the same file.
+//! GetOutlineTextMetricsA/W, GetKerningPairsA/W and the ABC widths from
+//! the same file.
 //!
 //! The outlines are those of the file PM draws the DC's face with (as
 //! PMWIN's fonts.rs picks it: IBM's Type 1 font in PSFONTS where
@@ -573,4 +574,39 @@ pub extern "stdcall" fn GetKerningPairsA(h: u32, n: u32, p: u32) -> u32 {
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn GetKerningPairsW(h: u32, n: u32, p: u32) -> u32 {
     kerning_pairs(h, n, p, true)
+}
+
+/// A character's ABC widths in the DC's TrueType face (None for the
+/// raster faces): A the left side bearing, B the black box's width
+/// (whole pels round the outline at the scale PM draws with; an empty
+/// glyph's 1, as GetGlyphOutline's), C the rest of the advance, which is
+/// PM's (GetCharWidth's) for the first 256 characters.
+pub fn char_abc(hdc: u16, c: u32, wide: bool) -> Option<(i32, i32, i32)> {
+    let (f, em, xr, font, _) = dc_face(hdc)?;
+    if !gdi::FACES[(f.wface as usize).min(gdi::FACES.len() - 1)].tt {
+        return None;
+    }
+    let u = if wide || c < 0x80 {
+        c & 0xffff
+    } else if c < 0x100 {
+        crate::cptab::CP1252[(c - 0x80) as usize] as u32
+    } else {
+        c & 0xffff
+    };
+    let (outline, adv) = font.outline(char::from_u32(u).unwrap_or(' '));
+    let s = font.scale_for(em) * xr;
+    let (mut x0, mut x1) = (f64::MAX, f64::MIN);
+    for o in &outline {
+        let pts: &[(f64, f64)] = match o {
+            Op::M(p) | Op::L(p) => core::slice::from_ref(p),
+            Op::Q(a, b) => &[*a, *b][..],
+            Op::C(a, b, c) => &[*a, *b, *c][..],
+        };
+        for &(x, _) in pts {
+            (x0, x1) = (x0.min(x * s), x1.max(x * s));
+        }
+    }
+    let (a, b) = if x0 > x1 { (0, 1) } else { (floor(x0) as i32, (ceil(x1) as i32 - floor(x0) as i32).max(1)) };
+    let advance = if c < 0x100 { gdi::char_widths(hdc)[c as usize] as i32 } else { floor(adv * s + 0.5) as i32 };
+    Some((a, b, advance - a - b))
 }

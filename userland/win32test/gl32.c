@@ -363,11 +363,27 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
         check("GetKerningPairs: as many as asked", GetKerningPairsA(dc, 3, kp) == 3);
         DWORD nw = GetKerningPairsW(dc, 0, NULL);
         checkv("GetKerningPairsW", nw >= nk && GetKerningPairsW(dc, 4096, kp) == (nw < 4096 ? nw : 4096), (long)nw);
+        /* GetCharABCWidths: from the outlines, adding up to GetCharWidth. */
+        static ABC abc[256];
+        static INT cw[256];
+        int sums = GetCharABCWidthsA(dc, 32, 255, abc + 32) && GetCharWidth32A(dc, 32, 255, cw + 32);
+        for (int i = 32; i < 256; i++)
+            sums &= abc[i].abcA + (int)abc[i].abcB + abc[i].abcC == cw[i];
+        ABC hw;
+        GetCharABCWidthsW(dc, L'H', L'H', &hw);
+        checkv("GetCharABCWidths: A + B + C is the advance", sums, abc['H'].abcB);
+        checkv("GetCharABCWidths: the H's bearings and black box",
+               abc['H'].abcA >= 1 && abc['H'].abcB >= 9 && abc['H'].abcB <= 13 && abc['H'].abcC >= 0 &&
+                   abc[' '].abcB == 1 && hw.abcA == abc['H'].abcA && hw.abcB == abc['H'].abcB,
+               abc['H'].abcA);
         HFONT sys = SelectObject(dc, GetStockObject(SYSTEM_FONT));
         check("GetOutlineTextMetrics: none for a raster font", GetOutlineTextMetricsA(dc, 0, NULL) == 0);
         check("GetKerningPairs: none for a raster font", GetKerningPairsA(dc, 0, NULL) == 0);
         HFONT ti = CreateFontA(-40, 0, 0, 0, FW_NORMAL, 1, 0, 0, ANSI_CHARSET, 0, 0, 0, 0, "Times New Roman");
         SelectObject(dc, ti);
+        ABC fa;
+        check("GetCharABCWidths: an italic f overhangs",
+              GetCharABCWidthsA(dc, 'f', 'f', &fa) && (fa.abcA < 0 || fa.abcC < 0) && fa.abcB > 0);
         r = GetOutlineTextMetricsA(dc, sizeof ob, om);
         checkv("GetOutlineTextMetrics: an italic face slants",
                r && om->otmItalicAngle < 0 && om->otmsCharSlopeRun > 0 && (om->otmfsSelection & 1) &&
