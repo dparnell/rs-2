@@ -461,6 +461,66 @@ impl Ttf {
         g
     }
 
+    /// The kerning pairs of the kern table's horizontal format 0
+    /// subtables (as Windows reads them; GPOS is not read), as characters
+    /// of the Basic Multilingual Plane (each character a glyph is mapped
+    /// from), and the adjustment in font units.
+    pub fn kerning(&self) -> Vec<(char, char, i32)> {
+        let d = self.data;
+        let Some(k) = self.table(b"kern") else { return Vec::new() };
+        let mut pairs: Vec<(u16, u16, i16)> = Vec::new();
+        if u16_at(d, k) == Some(0) {
+            let n = u16_at(d, k + 2).unwrap_or(0);
+            let mut o = k + 4;
+            for _ in 0..n {
+                let (Some(len), Some(cov)) = (u16_at(d, o + 2), u16_at(d, o + 4)) else { break };
+                // Horizontal, not minimum or cross-stream; format 0.
+                if cov & 0xff07 == 1 {
+                    let np = u16_at(d, o + 6).unwrap_or(0) as usize;
+                    for i in 0..np {
+                        let at = o + 14 + 6 * i;
+                        let (Some(a), Some(b), Some(v)) = (u16_at(d, at), u16_at(d, at + 2), i16_at(d, at + 4)) else { break };
+                        pairs.push((a, b, v));
+                    }
+                }
+                o += len.max(6) as usize;
+            }
+        }
+        if pairs.is_empty() {
+            return Vec::new();
+        }
+        // The characters of each glyph that is kerned.
+        let mut kerned = alloc::vec![false; self.glyphs as usize + 1];
+        for &(a, b, _) in &pairs {
+            for g in [a, b] {
+                if let Some(k) = kerned.get_mut(g as usize) {
+                    *k = true;
+                }
+            }
+        }
+        let mut chars: Vec<(u16, char)> = (0x20u32..=0xffff)
+            .filter_map(char::from_u32)
+            .filter_map(|c| {
+                let g = self.glyph_index(c);
+                (g != 0 && kerned.get(g as usize) == Some(&true)).then_some((g, c))
+            })
+            .collect();
+        chars.sort_by_key(|&(g, _)| g);
+        let of = |g: u16| {
+            let i = chars.partition_point(|&(x, _)| x < g);
+            chars[i..].iter().take_while(move |&&(x, _)| x == g).map(|&(_, c)| c)
+        };
+        let mut out = Vec::new();
+        for &(a, b, v) in &pairs {
+            for ca in of(a) {
+                for cb in of(b) {
+                    out.push((ca, cb, v as i32));
+                }
+            }
+        }
+        out
+    }
+
     /// A name record, from the Windows (UTF-16, ASCII kept) or Mac
     /// (Roman) platform.
     fn name(&self, table: usize, id: u16) -> Option<Vec<u8>> {
@@ -751,6 +811,10 @@ mod tests {
         assert_eq!(g.fs_selection & 0x40, 0x40);
         assert!(g.bbox.0 < 0 && g.bbox.3 > 1854 && g.cap_height > 1400);
         assert_eq!(g.slope, (1, 0));
+        // Kerning: A then V closes up.
+        let k = t.kerning();
+        assert!(k.len() > 500, "{}", k.len());
+        assert!(k.iter().any(|&(a, b, v)| a == 'A' && b == 'V' && v < 0));
     }
 }
 

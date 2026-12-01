@@ -1568,15 +1568,6 @@ pub extern "stdcall" fn GetTextCharsetInfo(h: u32, p: u32, _f: u32) -> i32 {
     GetTextCharset(h)
 }
 
-#[unsafe(no_mangle)]
-pub extern "stdcall" fn GetKerningPairsA(_h: u32, _n: u32, _p: u32) -> u32 {
-    0
-}
-
-#[unsafe(no_mangle)]
-pub extern "stdcall" fn GetKerningPairsW(_h: u32, _n: u32, _p: u32) -> u32 {
-    0
-}
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn GetFontData(_h: u32, _t: u32, _o: u32, _b: u32, _n: u32) -> u32 {

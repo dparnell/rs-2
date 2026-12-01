@@ -1,6 +1,7 @@
 //! GetGlyphOutlineA/W: a glyph of the DC's font as metrics, a bitmap
 //! (1 bit, or 5, 17 or 65 levels of grey) or its outline (TrueType's
-//! quadratic splines, or cubic Béziers), through the program's MAT2.
+//! quadratic splines, or cubic Béziers), through the program's MAT2;
+//! GetOutlineTextMetricsA/W and GetKerningPairsA/W from the same file.
 //!
 //! The outlines are those of the file PM draws the DC's face with (as
 //! PMWIN's fonts.rs picks it: IBM's Type 1 font in PSFONTS where
@@ -46,6 +47,10 @@ const FILES: [[(&[u8], &[u8]); 4]; 3] = [
 /// The faces read so far (each once; None: neither file is there).
 static FONTS: crate::Global<[[Option<Option<&'static dyn Outlines>>; 4]; 3]> = crate::Global::new([[None; 4]; 3]);
 
+/// Each face's kerning pairs (Unicode, font units) and its units per em,
+/// read once.
+static KERNING: crate::Global<[[Option<&'static (Vec<(char, char, i32)>, f64)>; 4]; 3]> = crate::Global::new([[None; 4]; 3]);
+
 fn read_file(name: &[u8]) -> Option<Vec<u8>> {
     let mut v = [0u32; 1];
     // QSV_BOOT_DRIVE
@@ -79,6 +84,13 @@ fn face(family: usize, style: usize) -> Option<&'static dyn Outlines> {
     }
     let (pfb, ttf) = FILES[family][style];
     let f: Option<&'static dyn Outlines> = if let Some(t) = read_file(pfb).and_then(|d| Type1::parse(&d)) {
+        // The Type 1 font's kerning: its PFM's (PSFONTS\PFM, as IBM
+        // installs them).
+        let mut name = b"PFM\\".to_vec();
+        name.extend_from_slice(&pfb[..pfb.len() - 3]);
+        name.extend_from_slice(b"PFM");
+        let k = read_file(&name).map(|d| pfm_kerning(&d)).unwrap_or((Vec::new(), 1000.0));
+        KERNING.get()[family][style] = Some(Box::leak(Box::new(k)));
         Some(Box::leak(Box::new(t)))
     } else if let Some(d) = read_file(ttf) {
         let d: &'static [u8] = Box::leak(d.into_boxed_slice());
@@ -101,7 +113,7 @@ fn to_fixed(v: f64) -> u32 {
 
 /// The DC's font, its em in pels, the x stretch, and the outlines PM
 /// draws it with.
-fn dc_face(hdc: u16) -> Option<(gdi::Font, f64, f64, &'static dyn Outlines)> {
+fn dc_face(hdc: u16) -> Option<(gdi::Font, f64, f64, &'static dyn Outlines, (usize, usize))> {
     let d = dc(hdc)?;
     let f = match obj(d.s.font) {
         Some(Obj::Font(f)) => f,
@@ -127,8 +139,9 @@ fn dc_face(hdc: u16) -> Option<(gdi::Font, f64, f64, &'static dyn Outlines)> {
         _ => 0,
     };
     let style = (f.weight >= 600) as usize + 2 * f.italic as usize;
-    let font = face(family, style).or_else(|| face(family, 0))?;
-    Some((f, em, xr, font))
+    let style = if face(family, style).is_some() { style } else { 0 };
+    let font = face(family, style)?;
+    Some((f, em, xr, font, (family, style)))
 }
 
 fn glyph_outline(h: u32, ch: u32, format: u32, gm: u32, cb: u32, buf: u32, mat: u32, wide: bool) -> u32 {
@@ -140,7 +153,7 @@ fn glyph_outline(h: u32, ch: u32, format: u32, gm: u32, cb: u32, buf: u32, mat: 
     if format > GGO_GRAY8_BITMAP {
         return GDI_ERROR;
     }
-    let Some((_, em, xr, font)) = dc_face(hdc) else { return GDI_ERROR };
+    let Some((_, em, xr, font, _)) = dc_face(hdc) else { return GDI_ERROR };
 
     // The character: the A form's in code page 1252.
     let ch = if wide || ch < 0x80 {
@@ -372,7 +385,7 @@ pub extern "stdcall" fn GetGlyphOutlineW(h: u32, c: u32, f: u32, gm: u32, cb: u3
 /// buffer too small for all of it gets as much as fits.
 fn outline_text_metrics(h: u32, cb: u32, p: u32, wide: bool) -> u32 {
     let hdc = (h & 0xffff) as u16;
-    let Some((f, em, xr, font)) = dc_face(hdc) else { return 0 };
+    let Some((f, em, xr, font, _)) = dc_face(hdc) else { return 0 };
     let wf = &gdi::FACES[(f.wface as usize).min(gdi::FACES.len() - 1)];
     if !wf.tt {
         return 0;
@@ -486,4 +499,78 @@ pub extern "stdcall" fn GetOutlineTextMetricsA(h: u32, cb: u32, p: u32) -> u32 {
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn GetOutlineTextMetricsW(h: u32, cb: u32, p: u32) -> u32 {
     outline_text_metrics(h, cb, p, true)
+}
+
+/// A PFM file's pair kerning (PFMEXTENSION's dfPairKernTable: a count,
+/// then KERNPAIRs of two code page 1252 characters and an adjustment in
+/// EXTTEXTMETRIC's etmMasterUnits).
+fn pfm_kerning(d: &[u8]) -> (Vec<(char, char, i32)>, f64) {
+    let u16at = |o: usize| d.get(o..o + 2).map(|b| u16::from_le_bytes([b[0], b[1]]));
+    let u32at = |o: usize| d.get(o..o + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
+    let ch = |b: u8| if b < 0x80 { b as char } else { char::from_u32(crate::cptab::CP1252[(b - 0x80) as usize] as u32).unwrap_or('?') };
+    let units = u32at(119).and_then(|e| u16at(e + 12)).filter(|&u| u > 0).unwrap_or(1000) as f64;
+    let mut out = Vec::new();
+    if let Some(k) = u32at(131).filter(|&k| k != 0) {
+        let n = u16at(k).unwrap_or(0) as usize;
+        for i in 0..n {
+            let o = k + 2 + 4 * i;
+            let (Some(a), Some(b), Some(v)) = (d.get(o), d.get(o + 1), u16at(o + 2)) else { break };
+            out.push((ch(*a), ch(*b), v as i16 as i32));
+        }
+    }
+    (out, units)
+}
+
+/// GetKerningPairs(hdc, n, KERNINGPAIR *): the DC's TrueType face's
+/// pairs (TrueType's kern table, or a Type 1 font's PFM) in logical
+/// units at its size: as many as `n` (all of them counted with no
+/// buffer); A form pairs as code page 1252 characters, those it lacks
+/// left out.
+fn kerning_pairs(h: u32, n: u32, p: u32, wide: bool) -> u32 {
+    let hdc = (h & 0xffff) as u16;
+    let Some((f, em, xr, font, (family, style))) = dc_face(hdc) else { return 0 };
+    if !gdi::FACES[(f.wface as usize).min(gdi::FACES.len() - 1)].tt {
+        return 0;
+    }
+    let slot = &mut KERNING.get()[family][style];
+    let k: &'static (Vec<(char, char, i32)>, f64) = match *slot {
+        Some(k) => k,
+        None => {
+            let k = Box::leak(Box::new((font.kerning(), font.design().units)));
+            *slot = Some(k);
+            k
+        }
+    };
+    let s = em * xr / k.1;
+    let code = |c: char| -> Option<u16> {
+        let c = c as u32;
+        if wide || c < 0x80 {
+            return u16::try_from(c).ok();
+        }
+        crate::cptab::CP1252.iter().position(|&u| u as u32 == c).map(|i| 0x80 + i as u16)
+    };
+    let mut count = 0u32;
+    for &(a, b, v) in &k.0 {
+        let (Some(a), Some(b)) = (code(a), code(b)) else { continue };
+        if p != 0 {
+            if count >= n {
+                break;
+            }
+            let o = p + 8 * count;
+            crate::wr32(o, 0, a as u32 | (b as u32) << 16);
+            crate::wr32(o, 4, floor(v as f64 * s + 0.5) as i32 as u32);
+        }
+        count += 1;
+    }
+    count
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn GetKerningPairsA(h: u32, n: u32, p: u32) -> u32 {
+    kerning_pairs(h, n, p, false)
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn GetKerningPairsW(h: u32, n: u32, p: u32) -> u32 {
+    kerning_pairs(h, n, p, true)
 }

@@ -484,7 +484,9 @@ GetOutlineTextMetrics gives the TrueType faces' (Arial, Courier New,
 Times New Roman) OUTLINETEXTMETRIC from the same file's design metrics
 (head, hhea, OS/2 and post, or a Type 1 font's FontInfo; gpi's
 `Outlines::design`), named as the Windows face; 0 for the raster faces,
-as on Windows.
+as on Windows. GetKerningPairs gives the same faces' pairs at their size:
+TrueType's kern table (format 0, as Windows; GPOS is not read), or a
+Type 1 font's PSFONTS\PFM\*.PFM.
 
 ### The plan
 

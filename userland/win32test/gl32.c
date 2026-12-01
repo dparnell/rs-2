@@ -351,8 +351,21 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
         r = GetOutlineTextMetricsW(dc, sizeof ob, ow);
         check("GetOutlineTextMetricsW",
               r > sizeof *ow && ow->otmSize == r && !lstrcmpW((WCHAR *)(ob + (UINT_PTR)ow->otmpFamilyName), L"Arial"));
+        /* GetKerningPairs: the same face's pairs at 20 pels. */
+        static KERNINGPAIR kp[4096];
+        DWORD nk = GetKerningPairsA(dc, 0, NULL);
+        DWORD got = nk && nk <= 4096 ? GetKerningPairsA(dc, nk, kp) : 0;
+        int av = 99;
+        for (DWORD i = 0; i < got; i++)
+            if (kp[i].wFirst == 'A' && kp[i].wSecond == 'V')
+                av = kp[i].iKernAmount;
+        checkv("GetKerningPairsA: A then V closes up", nk > 100 && got == nk && av < 0 && av > -5, av);
+        check("GetKerningPairs: as many as asked", GetKerningPairsA(dc, 3, kp) == 3);
+        DWORD nw = GetKerningPairsW(dc, 0, NULL);
+        checkv("GetKerningPairsW", nw >= nk && GetKerningPairsW(dc, 4096, kp) == (nw < 4096 ? nw : 4096), (long)nw);
         HFONT sys = SelectObject(dc, GetStockObject(SYSTEM_FONT));
         check("GetOutlineTextMetrics: none for a raster font", GetOutlineTextMetricsA(dc, 0, NULL) == 0);
+        check("GetKerningPairs: none for a raster font", GetKerningPairsA(dc, 0, NULL) == 0);
         HFONT ti = CreateFontA(-40, 0, 0, 0, FW_NORMAL, 1, 0, 0, ANSI_CHARSET, 0, 0, 0, 0, "Times New Roman");
         SelectObject(dc, ti);
         r = GetOutlineTextMetricsA(dc, sizeof ob, om);

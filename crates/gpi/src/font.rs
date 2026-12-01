@@ -47,6 +47,11 @@ pub trait Outlines: Sync {
     /// The face's design metrics, for programs that lay text out
     /// themselves (Windows' OUTLINETEXTMETRIC).
     fn design(&self) -> Design;
+    /// Kerning pairs (first, second, adjustment in font units); a Type 1
+    /// font's are in its metrics files, not here.
+    fn kerning(&self) -> Vec<(char, char, i32)> {
+        Vec::new()
+    }
 }
 
 /// An outline face's design metrics in font units (y up; descenders and
@@ -101,6 +106,9 @@ impl Outlines for crate::ttf::Ttf {
     }
     fn design(&self) -> Design {
         crate::ttf::Ttf::design(self)
+    }
+    fn kerning(&self) -> Vec<(char, char, i32)> {
+        crate::ttf::Ttf::kerning(self)
     }
 }
 
