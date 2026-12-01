@@ -325,6 +325,17 @@ screen; an rs2 DIVE.DLL would use the same path.
   `wglUseFontBitmapsA/W` is W32GL's own (userland/w32gl/src/font.rs),
   as pglUseFont with GDI: each glyph of the DC's font drawn by
   W32USER's TextOut into a 24-bit memory bitmap, read with GetDIBits.
+  `wglUseFontOutlinesA/W` is W32GL's too (outline.rs): the glyphs come
+  from the TrueType file rs2 draws the DC's face with (PSFONTS\LIB*.TTF,
+  sans, serif or mono by TEXTMETRIC's family, with its weight and
+  slant; read with the gpi crate's reader, since W32USER's
+  GetGlyphOutline is a stub), scaled so the em is 1.0, curves flattened
+  to within `deviation`. WGL_FONT_POLYGONS lists hold the face
+  tessellated by GLU (non-zero winding) at z 0 with normal +z and, with
+  `extrusion`, the back at z -extrusion and the sides with their outward
+  normals; WGL_FONT_LINES lists hold each contour as a line loop. Each
+  list ends with a glTranslatef by the advance, and GLYPHMETRICSFLOAT
+  gets the box, origin and advance.
   Color index pixel formats (`PFD_TYPE_COLORINDEX`,
   `WGL_TYPE_COLORINDEX_ARB`) are PGL's color index visuals. Their colors
   come from the logical palette selected into the DC given to
@@ -334,13 +345,14 @@ screen; an rs2 DIVE.DLL would use the same path.
   palette: black, red, green, yellow, blue, magenta, cyan, white, then a
   grey ramp. W32GL gives OGL64 W32USER's `GetCurrentObject` and
   `GetPaletteEntries` for this.
-  Not there: `wglUseFontOutlines` (FALSE), `wglCopyContext`, layer planes, drawing into
+  Not there: `wglCopyContext`, layer planes, drawing into
   memory DCs (`PFD_DRAW_TO_BITMAP`), pbuffers. **GL32.EXE**
   (userland/win32test/gl32.c, MinGW) checks pixel formats, contexts, GL
   1.1 and GLSL drawing read back, buffer mapping, GLU's tessellator, a
   core debug context with its callback, sharing, another thread's
-  context, a single-buffered window, font display lists and a color
-  index window in the default palette and a logical one (64 checks); `GL32 WAIT` then spins a triangle under a caption:
+  context, a single-buffered window, bitmap and outline font display
+  lists and a color index window in the default palette and a logical
+  one (71 checks); `GL32 WAIT` then spins a triangle under a caption:
 
   ```text
   userland64/opengl/build.sh
@@ -381,8 +393,6 @@ Open in phase 1:
 
 - WebRS2's `navigator.gpu` on WEBGPU.DLL or wgpu (WebRS2 is 32-bit
   today; WebGPU needs the 64-bit build).
-- `wglUseFontOutlines` (needs glyph outlines: W32USER's GetGlyphOutline
-  is a stub)
 - memory: EGL.DLL and VULKAN.DLL each carry their own LLVM (~50 MB of
   read-only pages each, shared by the processes that use them). Sharing one
   Gallium/LLVM DLL between them would save ~45 MB when both are loaded;

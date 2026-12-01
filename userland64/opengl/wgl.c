@@ -607,22 +607,6 @@ uint32_t ogl_wglRealizeLayerPalette(uint32_t hdc, uint32_t layer, uint32_t reali
     return 0;
 }
 
-
-
-uint32_t ogl_wglUseFontOutlinesA(uint32_t hdc, uint32_t first, uint32_t count, uint32_t base, uint32_t dev,
-                                 uint32_t extr, uint32_t format, uint32_t gmf)
-{
-    (void)hdc, (void)dev, (void)extr, (void)format, (void)gmf;
-    ogl_log("wglUseFontOutlines(%u..%u -> %u): not supported", first, first + count, base);
-    return 0;
-}
-
-uint32_t ogl_wglUseFontOutlinesW(uint32_t hdc, uint32_t first, uint32_t count, uint32_t base, uint32_t dev,
-                                 uint32_t extr, uint32_t format, uint32_t gmf)
-{
-    return ogl_wglUseFontOutlinesA(hdc, first, count, base, dev, extr, format, gmf);
-}
-
 uint32_t ogl_wglGetExtensionsStringARB(uint32_t hdc)
 {
     (void)hdc;

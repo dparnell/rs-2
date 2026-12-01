@@ -1059,6 +1059,7 @@ dependencies = [
 name = "w32gl-dll"
 version = "0.1.0"
 dependencies = [
+ "gpi",
  "os2",
 ]
 

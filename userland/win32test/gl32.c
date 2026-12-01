@@ -246,6 +246,101 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
     GLuint wbase = glGenLists(1);
     check("wglUseFontBitmapsW", wglUseFontBitmapsW(dc, 0x41, 1, wbase) && glIsList(wbase));
     glDeleteLists(wbase, 1);
+
+    /* wglUseFontOutlines: each glyph as geometry, the em 1.0 high. */
+    GLYPHMETRICSFLOAT gm[2] = {0};
+    GLuint obase = glGenLists(2);
+    check("wglUseFontOutlinesA: polygons, extruded",
+          wglUseFontOutlinesA(dc, 'H', 2, obase, 0.01f, 0.2f, WGL_FONT_POLYGONS, gm) && glIsList(obase + 1));
+    checkv("wglUseFontOutlines: the glyphs' metrics",
+           gm[0].gmfBlackBoxX > 0.5f && gm[0].gmfBlackBoxX < 0.8f && gm[0].gmfBlackBoxY > 0.6f &&
+               gm[0].gmfBlackBoxY < 0.8f && gm[0].gmfptGlyphOrigin.y == gm[0].gmfBlackBoxY &&
+               gm[0].gmfCellIncX > gm[0].gmfBlackBoxX && gm[1].gmfCellIncX > 0.2f &&
+               gm[1].gmfCellIncX < gm[0].gmfCellIncX,
+           (long)(gm[0].gmfCellIncX * 1000));
+    glClear(GL_COLOR_BUFFER_BIT);
+    glMatrixMode(GL_PROJECTION);
+    glPushMatrix();
+    glLoadIdentity();
+    glOrtho(-0.1, 0.9, -0.1, 0.9, -2, 2);
+    glMatrixMode(GL_MODELVIEW);
+    glPushMatrix();
+    glLoadIdentity();
+    glCallList(obase);
+    GLfloat mv[16];
+    glGetFloatv(GL_MODELVIEW_MATRIX, mv);
+    glPopMatrix();
+    glMatrixMode(GL_PROJECTION);
+    glPopMatrix();
+    glMatrixMode(GL_MODELVIEW);
+    checkv("wglUseFontOutlines: a list moves on by the advance", mv[12] == gm[0].gmfCellIncX, (long)(mv[12] * 1000));
+    {
+        static unsigned char img[256 * 256 * 4];
+        glReadPixels(0, 0, 256, 256, GL_RGBA, GL_UNSIGNED_BYTE, img);
+        int lit = 0;
+        for (int i = 0; i < 256 * 256; i++)
+            lit += img[4 * i] > 128;
+        /* The H's crossbar: the middle of the glyph's box. */
+        int cx = (int)((gm[0].gmfptGlyphOrigin.x + gm[0].gmfBlackBoxX / 2 + 0.1f) * 256);
+        int cy = (int)((gm[0].gmfBlackBoxY / 2 + 0.1f) * 256);
+        int mid = img[4 * (cy * 256 + cx)];
+        checkv("wglUseFontOutlines: the H is drawn", lit > 256 * 256 / 10 && lit < 256 * 256 / 2 && mid > 128, lit);
+    }
+    /* Edge on (turned 90 degrees about y): only the extruded sides show. */
+    glClear(GL_COLOR_BUFFER_BIT);
+    glMatrixMode(GL_PROJECTION);
+    glPushMatrix();
+    glLoadIdentity();
+    glOrtho(-0.5, 0.5, -0.1, 0.9, -2, 2);
+    glMatrixMode(GL_MODELVIEW);
+    glPushMatrix();
+    glLoadIdentity();
+    glRotatef(90, 0, 1, 0);
+    glCallList(obase);
+    glPopMatrix();
+    glMatrixMode(GL_PROJECTION);
+    glPopMatrix();
+    glMatrixMode(GL_MODELVIEW);
+    {
+        static unsigned char img[256 * 256 * 4];
+        glReadPixels(0, 0, 256, 256, GL_RGBA, GL_UNSIGNED_BYTE, img);
+        int lit = 0;
+        for (int i = 0; i < 256 * 256; i++)
+            lit += img[4 * i] > 128;
+        /* About 0.2 wide and 0.69 high: 51 by 177 pixels. */
+        checkv("wglUseFontOutlines: the extruded sides", lit > 6000 && lit < 12000, lit);
+    }
+    /* An O: its counter (the hole) stays empty. */
+    GLYPHMETRICSFLOAT go = {0};
+    GLuint olist = glGenLists(1);
+    wglUseFontOutlinesA(dc, 'O', 1, olist, 0.01f, 0, WGL_FONT_POLYGONS, &go);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glMatrixMode(GL_PROJECTION);
+    glPushMatrix();
+    glLoadIdentity();
+    glOrtho(-0.1, 0.9, -0.1, 0.9, -2, 2);
+    glMatrixMode(GL_MODELVIEW);
+    glPushMatrix();
+    glLoadIdentity();
+    glCallList(olist);
+    glPopMatrix();
+    glMatrixMode(GL_PROJECTION);
+    glPopMatrix();
+    glMatrixMode(GL_MODELVIEW);
+    {
+        unsigned char in_[4], ring[4];
+        float y = (go.gmfptGlyphOrigin.y - go.gmfBlackBoxY / 2 + 0.1f) * 256;
+        float x = (go.gmfptGlyphOrigin.x + go.gmfBlackBoxX / 2 + 0.1f) * 256;
+        float xl = (go.gmfptGlyphOrigin.x + 0.03f + 0.1f) * 256;
+        glReadPixels((int)x, (int)y, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, in_);
+        glReadPixels((int)xl, (int)y, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, ring);
+        checkv("wglUseFontOutlines: an O's hole", in_[0] < 128 && ring[0] > 128, in_[0] << 8 | ring[0]);
+    }
+    glDeleteLists(olist, 1);
+    GLuint lbase = glGenLists(1);
+    check("wglUseFontOutlinesW: lines", wglUseFontOutlinesW(dc, 'O', 1, lbase, 0, 0, WGL_FONT_LINES, NULL) && glIsList(lbase));
+    glDeleteLists(lbase, 1);
+    glDeleteLists(obase, 2);
     SelectObject(dc, oldfont);
 
     /* Extensions through wglGetProcAddress. */

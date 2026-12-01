@@ -300,7 +300,7 @@ GLU_EXTRA_FIRST = 430
 # PGL calls OPENGL.DLL does itself (Rust, with GPI: font.rs).
 PGL_OWN = {"pglUseFont", "pglUsePMBitmapFont", "pglGrabFrontBitmap", "pglReleaseFrontBitmap"}
 # WGL calls W32GL does itself (Rust, not stubs into OGL64).
-W32_OWN = {"wglUseFontBitmapsA", "wglUseFontBitmapsW"}
+W32_OWN = {"wglUseFontBitmapsA", "wglUseFontBitmapsW", "wglUseFontOutlinesA", "wglUseFontOutlinesW"}
 # GL's other commands (later versions, extensions): from here.
 EXT_FIRST = 1000
 

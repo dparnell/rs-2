@@ -8,13 +8,14 @@
 //! `common`, which calls OGL64's `ogl_entry_w32` far (CS 0x6B); that reads
 //! the arguments from this stack, past both return addresses. The stub
 //! then returns as stdcall, popping them; results come in EDX:EAX.
-//! wglGetProcAddress and wglUseFontBitmaps (font.rs) are the functions
-//! here.
+//! wglGetProcAddress, wglUseFontBitmaps (font.rs) and wglUseFontOutlines
+//! (outline.rs) are the functions here.
 
 #![no_std]
 #![no_main]
 #![allow(non_snake_case)]
 
+extern crate alloc;
 extern crate os2;
 
 use core::sync::atomic::{AtomicU32, Ordering};
@@ -54,6 +55,7 @@ macro_rules! stubs {
 
 mod exports;
 mod font;
+mod outline;
 
 /// All entry points: EAX the entry, [ESP] the stub's return address,
 /// then the program's, then its arguments. OGL64 is loaded on the first
@@ -170,7 +172,7 @@ macro_rules! own {
                 "push esi",
                 "push edi",
                 "and esp, -16",
-                "sub esp, 32",
+                "sub esp, {s}",
                 "lea esi, [ebp + 8]",
                 "mov edi, esp",
                 "mov ecx, {n}",
@@ -186,6 +188,7 @@ macro_rules! own {
                 n = const $n,
                 x = const $extra,
                 b = const $n * 4,
+                s = const ($n * 4 + 4 + 15) / 16 * 16,
                 f = sym $f,
             );
         }
@@ -194,6 +197,8 @@ macro_rules! own {
 
 own!(wglUseFontBitmapsA => font::use_font_bitmaps, 4, 0);
 own!(wglUseFontBitmapsW => font::use_font_bitmaps, 4, 1);
+own!(wglUseFontOutlinesA => outline::use_font_outlines, 8, 0);
+own!(wglUseFontOutlinesW => outline::use_font_outlines, 8, 1);
 
 extern "C" fn get_proc(name: *const u8) -> usize {
     if name.is_null() || (name as usize) < 0x10000 {
