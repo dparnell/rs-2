@@ -330,6 +330,15 @@ impl crate::font::Outlines for Type1 {
     fn design(&self) -> crate::font::Design {
         self.info.clone()
     }
+    fn glyph(&self, ch: char) -> u16 {
+        glyph_name(ch).and_then(|n| self.glyphs.binary_search_by(|g| g.0.as_slice().cmp(n)).ok()).map_or(0, |i| i as u16 + 1)
+    }
+    fn glyph_outline(&self, g: u16) -> (Outline, f64) {
+        match (g as usize).checked_sub(1).and_then(|i| self.glyphs.get(i)) {
+            Some((name, _)) => self.outline_of(name),
+            None => (Vec::new(), 0.0),
+        }
+    }
 }
 
 /// A charstring being run.

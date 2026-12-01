@@ -1545,6 +1545,35 @@ fn abc(h: u32, first: u32, last: u32, p: u32, wide: bool) -> i32 {
     1
 }
 
+/// GetCharABCWidthsFloat: unrounded, from the outlines (glyph.rs); the
+/// raster faces A and C 0, B the width.
+fn abc_float(h: u32, first: u32, last: u32, p: u32, wide: bool) -> i32 {
+    let hdc = h16(h);
+    if p == 0 || dc(hdc).is_none() || last < first {
+        return 0;
+    }
+    let w = gdi::char_widths(hdc);
+    for (i, c) in (first..=last).enumerate() {
+        let o = p + 12 * i as u32;
+        let (a, b, cc) = crate::glyph::char_abc_float(hdc, c, wide)
+            .unwrap_or((0.0, if c < 256 { w[c as usize] as f32 } else { gdi::ave_width(hdc) as f32 }, 0.0));
+        crate::wr32(o, 0, a.to_bits());
+        crate::wr32(o, 4, b.to_bits());
+        crate::wr32(o, 8, cc.to_bits());
+    }
+    1
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn GetCharABCWidthsFloatA(h: u32, f: u32, l: u32, p: u32) -> i32 {
+    abc_float(h, f, l, p, false)
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn GetCharABCWidthsFloatW(h: u32, f: u32, l: u32, p: u32) -> i32 {
+    abc_float(h, f, l, p, true)
+}
+
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn GetCharABCWidthsA(h: u32, f: u32, l: u32, p: u32) -> i32 {
     abc(h, f, l, p, false)

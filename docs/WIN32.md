@@ -489,7 +489,10 @@ TrueType's kern table (format 0, as Windows; GPOS is not read), or a
 Type 1 font's PSFONTS\PFM\*.PFM.
 GetCharABCWidths takes A and B from the same outlines at the scale PM
 draws with, and C so that the three add up to GetCharWidth's advance
-(the raster faces: B the width).
+(the raster faces: B the width); GetCharABCWidthsFloat the same
+unrounded. GetGlyphIndices gives the face's glyph indices (TrueType's,
+or a Type 1 font's glyphs in name order from 1) and GetCharABCWidthsI
+takes them.
 
 ### The plan
 

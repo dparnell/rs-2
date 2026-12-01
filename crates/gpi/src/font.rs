@@ -52,6 +52,11 @@ pub trait Outlines: Sync {
     fn kerning(&self) -> Vec<(char, char, i32)> {
         Vec::new()
     }
+    /// A character's glyph index (0: the font lacks it): TrueType's, or
+    /// a Type 1 font's glyph in name order, from 1.
+    fn glyph(&self, ch: char) -> u16;
+    /// A glyph's outline and advance (font units) by index.
+    fn glyph_outline(&self, g: u16) -> (crate::ttf::Outline, f64);
 }
 
 /// An outline face's design metrics in font units (y up; descenders and
@@ -109,6 +114,15 @@ impl Outlines for crate::ttf::Ttf {
     }
     fn kerning(&self) -> Vec<(char, char, i32)> {
         crate::ttf::Ttf::kerning(self)
+    }
+    fn glyph(&self, ch: char) -> u16 {
+        self.glyph_index(ch)
+    }
+    fn glyph_outline(&self, g: u16) -> (crate::ttf::Outline, f64) {
+        if g >= self.glyphs {
+            return (Vec::new(), 0.0);
+        }
+        (crate::ttf::Ttf::outline(self, g), self.advance(g) as f64)
     }
 }
 

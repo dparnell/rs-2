@@ -376,9 +376,27 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
                abc['H'].abcA >= 1 && abc['H'].abcB >= 9 && abc['H'].abcB <= 13 && abc['H'].abcC >= 0 &&
                    abc[' '].abcB == 1 && hw.abcA == abc['H'].abcA && hw.abcB == abc['H'].abcB,
                abc['H'].abcA);
+        ABCFLOAT hf, sp;
+        int fl = GetCharABCWidthsFloatA(dc, 'H', 'H', &hf) && GetCharABCWidthsFloatW(dc, L' ', L' ', &sp);
+        float hsum = hf.abcfA + hf.abcfB + hf.abcfC;
+        checkv("GetCharABCWidthsFloat: unrounded",
+               fl && hf.abcfA > abc['H'].abcA - 0.01f && hf.abcfA < abc['H'].abcA + 1 && hf.abcfB > abc['H'].abcB - 2 &&
+                   hf.abcfB <= abc['H'].abcB && hsum > cw['H'] - 1 && hsum < cw['H'] + 1 && sp.abcfB == 0 &&
+                   sp.abcfC > 3,
+               (long)(hf.abcfB * 100));
+        WORD gi[3];
+        DWORD ng = GetGlyphIndicesW(dc, L"HV\x4e00", 3, gi, GGI_MARK_NONEXISTING_GLYPHS);
+        checkv("GetGlyphIndices", ng == 3 && gi[0] && gi[1] && gi[0] != gi[1] && gi[2] == 0xffff, gi[0]);
+        ABC ai[2], a1;
+        checkv("GetCharABCWidthsI: by glyph index",
+               GetCharABCWidthsI(dc, 0, 2, gi, ai) && ai[0].abcA == abc['H'].abcA && ai[0].abcB == abc['H'].abcB &&
+                   ai[1].abcB == abc['V'].abcB && GetCharABCWidthsI(dc, gi[1], 1, NULL, &a1) &&
+                   a1.abcA == ai[1].abcA && a1.abcC == ai[1].abcC,
+               ai[0].abcB);
         HFONT sys = SelectObject(dc, GetStockObject(SYSTEM_FONT));
         check("GetOutlineTextMetrics: none for a raster font", GetOutlineTextMetricsA(dc, 0, NULL) == 0);
         check("GetKerningPairs: none for a raster font", GetKerningPairsA(dc, 0, NULL) == 0);
+        check("GetCharABCWidthsI: none for a raster font", !GetCharABCWidthsI(dc, 0, 1, NULL, ai));
         HFONT ti = CreateFontA(-40, 0, 0, 0, FW_NORMAL, 1, 0, 0, ANSI_CHARSET, 0, 0, 0, 0, "Times New Roman");
         SelectObject(dc, ti);
         ABC fa;

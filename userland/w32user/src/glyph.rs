@@ -1,8 +1,8 @@
 //! GetGlyphOutlineA/W: a glyph of the DC's font as metrics, a bitmap
 //! (1 bit, or 5, 17 or 65 levels of grey) or its outline (TrueType's
 //! quadratic splines, or cubic Béziers), through the program's MAT2;
-//! GetOutlineTextMetricsA/W, GetKerningPairsA/W and the ABC widths from
-//! the same file.
+//! GetOutlineTextMetricsA/W, GetKerningPairsA/W, the ABC widths and
+//! GetGlyphIndicesA/W from the same file.
 //!
 //! The outlines are those of the file PM draws the DC's face with (as
 //! PMWIN's fonts.rs picks it: IBM's Type 1 font in PSFONTS where
@@ -157,14 +157,7 @@ fn glyph_outline(h: u32, ch: u32, format: u32, gm: u32, cb: u32, buf: u32, mat: 
     let Some((_, em, xr, font, _)) = dc_face(hdc) else { return GDI_ERROR };
 
     // The character: the A form's in code page 1252.
-    let ch = if wide || ch < 0x80 {
-        ch & 0xffff
-    } else if ch < 0x100 {
-        crate::cptab::CP1252[(ch - 0x80) as usize] as u32
-    } else {
-        ch & 0xffff
-    };
-    let ch = char::from_u32(ch).unwrap_or(' ');
+    let ch = to_char(ch, wide);
     let (outline, adv) = font.outline(ch);
     // The exact scale (scale_for nudges small sizes' x-height to whole
     // pels; not above 40).
@@ -576,16 +569,8 @@ pub extern "stdcall" fn GetKerningPairsW(h: u32, n: u32, p: u32) -> u32 {
     kerning_pairs(h, n, p, true)
 }
 
-/// A character's ABC widths in the DC's TrueType face (None for the
-/// raster faces): A the left side bearing, B the black box's width
-/// (whole pels round the outline at the scale PM draws with; an empty
-/// glyph's 1, as GetGlyphOutline's), C the rest of the advance, which is
-/// PM's (GetCharWidth's) for the first 256 characters.
-pub fn char_abc(hdc: u16, c: u32, wide: bool) -> Option<(i32, i32, i32)> {
-    let (f, em, xr, font, _) = dc_face(hdc)?;
-    if !gdi::FACES[(f.wface as usize).min(gdi::FACES.len() - 1)].tt {
-        return None;
-    }
+/// A character code as the A form (code page 1252) or W form takes it.
+fn to_char(c: u32, wide: bool) -> char {
     let u = if wide || c < 0x80 {
         c & 0xffff
     } else if c < 0x100 {
@@ -593,10 +578,13 @@ pub fn char_abc(hdc: u16, c: u32, wide: bool) -> Option<(i32, i32, i32)> {
     } else {
         c & 0xffff
     };
-    let (outline, adv) = font.outline(char::from_u32(u).unwrap_or(' '));
-    let s = font.scale_for(em) * xr;
+    char::from_u32(u).unwrap_or(' ')
+}
+
+/// An outline's left and right edges scaled by `s` (None: empty).
+fn x_extent(outline: &[Op], s: f64) -> Option<(f64, f64)> {
     let (mut x0, mut x1) = (f64::MAX, f64::MIN);
-    for o in &outline {
+    for o in outline {
         let pts: &[(f64, f64)] = match o {
             Op::M(p) | Op::L(p) => core::slice::from_ref(p),
             Op::Q(a, b) => &[*a, *b][..],
@@ -606,7 +594,94 @@ pub fn char_abc(hdc: u16, c: u32, wide: bool) -> Option<(i32, i32, i32)> {
             (x0, x1) = (x0.min(x * s), x1.max(x * s));
         }
     }
-    let (a, b) = if x0 > x1 { (0, 1) } else { (floor(x0) as i32, (ceil(x1) as i32 - floor(x0) as i32).max(1)) };
+    (x0 <= x1).then_some((x0, x1))
+}
+
+/// Whole-pel A and B round an outline (an empty one's B 1, as
+/// GetGlyphOutline's black box).
+fn ab(outline: &[Op], s: f64) -> (i32, i32) {
+    match x_extent(outline, s) {
+        Some((x0, x1)) => (floor(x0) as i32, (ceil(x1) as i32 - floor(x0) as i32).max(1)),
+        None => (0, 1),
+    }
+}
+
+/// The DC's TrueType face, its pels per font unit as PM draws it (the
+/// x stretch in), and the font (None for the raster faces).
+fn tt_face(hdc: u16) -> Option<(f64, &'static dyn Outlines)> {
+    let (f, em, xr, font, _) = dc_face(hdc)?;
+    if !gdi::FACES[(f.wface as usize).min(gdi::FACES.len() - 1)].tt {
+        return None;
+    }
+    Some((font.scale_for(em) * xr, font))
+}
+
+/// A character's ABC widths in the DC's TrueType face (None for the
+/// raster faces): A the left side bearing, B the black box's width
+/// (whole pels round the outline at the scale PM draws with), C the rest
+/// of the advance, which is PM's (GetCharWidth's) for the first 256
+/// characters.
+pub fn char_abc(hdc: u16, c: u32, wide: bool) -> Option<(i32, i32, i32)> {
+    let (s, font) = tt_face(hdc)?;
+    let (outline, adv) = font.outline(to_char(c, wide));
+    let (a, b) = ab(&outline, s);
     let advance = if c < 0x100 { gdi::char_widths(hdc)[c as usize] as i32 } else { floor(adv * s + 0.5) as i32 };
     Some((a, b, advance - a - b))
+}
+
+/// The same unrounded (GetCharABCWidthsFloat): an empty glyph's B 0.
+pub fn char_abc_float(hdc: u16, c: u32, wide: bool) -> Option<(f32, f32, f32)> {
+    let (s, font) = tt_face(hdc)?;
+    let (outline, adv) = font.outline(to_char(c, wide));
+    let (a, b) = x_extent(&outline, s).map_or((0.0, 0.0), |(x0, x1)| (x0, x1 - x0));
+    Some((a as f32, b as f32, (adv * s - a - b) as f32))
+}
+
+/// GetCharABCWidthsI(hdc, first, n, indices, ABC *): by glyph index, the
+/// `n` from `first` or those listed; TrueType faces only, as on Windows.
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn GetCharABCWidthsI(h: u32, first: u32, n: u32, gi: u32, p: u32) -> i32 {
+    let hdc = (h & 0xffff) as u16;
+    let Some((s, font)) = tt_face(hdc) else { return 0 };
+    if p == 0 {
+        return 0;
+    }
+    for i in 0..n {
+        let g = if gi != 0 { unsafe { *(gi as *const u16).add(i as usize) } } else { (first + i) as u16 };
+        let (outline, adv) = font.glyph_outline(g);
+        let (a, b) = ab(&outline, s);
+        let o = p + 12 * i;
+        crate::wr32(o, 0, a as u32);
+        crate::wr32(o, 4, b as u32);
+        crate::wr32(o, 8, (floor(adv * s + 0.5) as i32 - a - b) as u32);
+    }
+    1
+}
+
+/// GetGlyphIndices(hdc, text, n, indices, flags): each character's glyph
+/// in the DC's face (TrueType's, or a Type 1 font's in name order from
+/// 1); one it lacks is 0, or 0xffff with GGI_MARK_NONEXISTING_GLYPHS.
+fn glyph_indices(h: u32, t: u32, n: i32, out: u32, fl: u32, wide: bool) -> u32 {
+    let hdc = (h & 0xffff) as u16;
+    let Some((_, _, _, font, _)) = dc_face(hdc) else { return GDI_ERROR };
+    if t == 0 || out == 0 || n < 0 {
+        return GDI_ERROR;
+    }
+    for i in 0..n as usize {
+        let c = unsafe { if wide { *(t as *const u16).add(i) as u32 } else { *(t as *const u8).add(i) as u32 } };
+        let g = font.glyph(to_char(c, wide));
+        let g = if g == 0 && fl & 1 != 0 { 0xffff } else { g };
+        unsafe { *(out as *mut u16).add(i) = g };
+    }
+    n as u32
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn GetGlyphIndicesA(h: u32, t: u32, n: i32, out: u32, fl: u32) -> u32 {
+    glyph_indices(h, t, n, out, fl, false)
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn GetGlyphIndicesW(h: u32, t: u32, n: i32, out: u32, fl: u32) -> u32 {
+    glyph_indices(h, t, n, out, fl, true)
 }
