@@ -716,6 +716,36 @@ impl Process {
         self.threads.lock().first().cloned()
     }
 
+    /// The value of environment variable `name` (its name in any case).
+    pub fn env_var(&self, name: &str) -> Option<String> {
+        let mut sp = self.space.lock();
+        let mut a = self.env;
+        let mut buf = [0u8; 256];
+        for _ in 0..1024 {
+            // One string, read a piece at a time.
+            let mut s = Vec::new();
+            loop {
+                if !sp.read_bytes(a + s.len() as u32, &mut buf[..1]) {
+                    return None;
+                }
+                if buf[0] == 0 || s.len() >= 4096 {
+                    break;
+                }
+                s.push(buf[0]);
+            }
+            if s.is_empty() {
+                return None;
+            }
+            a += s.len() as u32 + 1;
+            if let Some(eq) = s.iter().position(|&b| b == b'=') {
+                if s[..eq].eq_ignore_ascii_case(name.as_bytes()) {
+                    return Some(String::from_utf8_lossy(&s[eq + 1..]).into_owned());
+                }
+            }
+        }
+        None
+    }
+
     /// Under a debugger or not; a Win32 process's PEB says so too
     /// (BeingDebugged, which IsDebuggerPresent reads).
     pub fn set_debugged(&self, on: bool) {

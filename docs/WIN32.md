@@ -106,7 +106,10 @@ KB. Section protections are not applied yet.
 (`kernel/src/loader/mod.rs`) maps the system DLLs to rs2's: `KERNEL32` →
 `W32KERN`, `NTDLL` → `W32NTDLL`, `USER32` → `W32USER`. These are LX DLLs
 that export Windows' names. Any other DLL is looked for in the program's
-directory, then along the LIBPATH. An import that does not resolve is
+directory, then along the LIBPATH, then along the caller's PATH (the
+program's own for LoadLibrary, the parent's at exec), as Windows looks
+along the PATH: Delphi's CLX programs find QTINTF70.DLL in Delphi's Bin
+so. An import that does not resolve is
 logged (`loader: X.EXE: import KERNEL32.DLL.Foo not found (in
 W32KERN)`) and the load fails with ERROR_PROC_NOT_FOUND, as on Windows.
 Exports (by name and by ordinal, forwarders included) are the module's
@@ -152,7 +155,14 @@ The stack fields are Windows' (rs2's own DLLs do not read them, except
 HELPMGR, which a Win32 program does not use). When the stack grows
 through its guard page the kernel moves StackLimit down
 (`api/win32.rs`, `stack_grew`): compilers' stack probes compare with it.
-Thread 1's stack is the header's reserve with its commit committed at
+When the guard page reaches the last four pages of the reservation they
+are committed and the thread gets **STACK_OVERFLOW** (`stack_overflow`),
+as on Windows, with room for its handlers (Delphi makes it
+EStackOverflow; ADV32's "overchild" checks it). The lowest page stays
+reserved: overflowing again is an access violation with no stack left,
+and the process ends. A process ended by an exception runs its DLL
+termination routines from the stack's top, and a fault in one ends it
+at once. Thread 1's stack is the header's reserve with its commit committed at
 the top and a guard page under it; CreateThread's threads get a
 committed stack of at least 1 MB.
 
@@ -182,10 +192,18 @@ context through `Rs2W32Continue` (431, NtContinue); ExceptionContinueSearch
 (1) goes on. With no handler left the unhandled exception filter runs
 (SetUnhandledExceptionFilter); EXCEPTION_EXECUTE_HANDLER ends the process
 with the exception code, EXCEPTION_CONTINUE_EXECUTION resumes, and
-EXCEPTION_CONTINUE_SEARCH (also W32KERN's UnhandledExceptionFilter
-without a filter) goes to `Rs2W32Unhandled` (432): the kernel's default
+EXCEPTION_CONTINUE_SEARCH goes to `Rs2W32Unhandled` (432): the kernel's default
 action, the trap screen and POPUPLOG as for an OS/2 program, with the
 OS/2 code.
+
+W32KERN's **UnhandledExceptionFilter**, which a program's own outermost
+handler calls (Delphi's System unit does), asks the program's filter
+first; without one that decides it returns, as Windows,
+EXCEPTION_CONTINUE_SEARCH under a debugger (the PEB's BeingDebugged,
+which the kernel keeps and IsDebuggerPresent reads) and otherwise
+EXCEPTION_EXECUTE_HANDLER, so a Delphi program shows "Exception X in
+module Y" and ends. A handler that continues a noncontinuable exception
+is logged (`w32: handler ... continued noncontinuable exception`).
 
 RaiseException is W32NTDLL's `Rs2W32Raise`, which captures the caller's
 registers (as after its return) and runs the same dispatcher.
@@ -611,7 +629,7 @@ import.
 | WSOCK32, WS2_32 (W32SOCK) | done, see "Winsock" below |
 | SHELL32 (W32SHELL) | the namespace, file information, ShellExecute and the rest, see "SHELL32" below |
 | RICHED32, RICHED20 (W32RICH) | the rich edit control, 1.0 and 2.0, see "Rich edit" below |
-| WINSPOOL (in W32USER, spool.rs) | the printers as programs find them: EnumPrinters (levels 1, 2, 4, 5; PRINTER_ENUM_DEFAULT), OpenPrinter, ClosePrinter, GetPrinter, GetDefaultPrinter, DocumentProperties (the size, the defaults, DM_IN_BUFFER's changes, DM_IN_PROMPT's job properties dialog), DeviceCapabilities (rs2's PostScript driver's forms, bins, resolution), A and W. A printer is a spooler queue, as for printer DCs (print.rs). StartDocPrinter, WritePrinter and the rest are stubs. Delphi's TPrinter finds the printers and prints (BeginDoc, its Canvas, EndDoc: the job is PostScript in C:\SPOOL\OUTPUT). GUI32 checks them |
+| WINSPOOL (in W32USER, spool.rs) | the printers as programs find them: EnumPrinters (levels 1, 2, 4, 5; PRINTER_ENUM_DEFAULT), OpenPrinter, ClosePrinter, GetPrinter, GetPrinterDriver (DRIVER_INFO_1 to 6: PSCRIPT, as NT's PSCRIPT5; QuickReport reads it), GetDefaultPrinter, DocumentProperties (the size, the defaults, DM_IN_BUFFER's changes, DM_IN_PROMPT's job properties dialog), DeviceCapabilities (rs2's PostScript driver's forms, bins, resolution), A and W. A printer is a spooler queue, as for printer DCs (print.rs). StartDocPrinter, WritePrinter and the rest are stubs. Delphi's TPrinter finds the printers and prints (BeginDoc, its Canvas, EndDoc: the job is PostScript in C:\SPOOL\OUTPUT). GUI32 checks them |
 
 `ADV32.EXE` (`adv32.c`, MinGW) checks them: `adv32 done: 0 failure(s) in
 468 checks`.

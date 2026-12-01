@@ -749,6 +749,19 @@ pub fn read_file(path: &str) -> Option<Arc<[u8]>> {
     load_file(path).ok()
 }
 
+/// Whether a file exists, given a fully qualified path (not read).
+pub fn exists(path: &str) -> bool {
+    let empty: [String; 26] = Default::default();
+    path::canonical(path, 2, &empty).is_ok_and(|p| stat(&p).is_ok())
+}
+
+/// Whether `NAME.DLL` (or `name` with its extension) is along the LIBPATH
+/// (not read).
+pub fn on_libpath(name: &str) -> bool {
+    let file = if name.contains('.') { name.to_string() } else { alloc::format!("{name}.DLL") };
+    search_dirs().iter().any(|d| exists(&alloc::format!("{}\\{}", d.trim_end_matches('\\'), file)))
+}
+
 /// [`read_file`], saying why it failed.
 fn load_file(path: &str) -> Result<Arc<[u8]>, u32> {
     let empty: [String; 26] = Default::default();
