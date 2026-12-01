@@ -569,7 +569,7 @@ Explorer-style hook flags, CHOOSEFONT, PRINTDLG, ...), on the core.
 | WSOCK32, WS2_32 | W32SOCK | Berkeley sockets with Windows' names and errors, WSAStartup, WSAAsyncSelect (window messages), WSAEventSelect, getaddrinfo (done, see "Winsock") | rs2's TCP/IP sockets (docs/NETWORK.md) |
 | OLE32, OLEAUT32 | W32OLE | CoInitialize, CoCreateInstance for in-process servers from the registry, the IMalloc allocator, BSTRs and VARIANTs, structured storage; out-of-process COM later | |
 | VERSION | W32VER | GetFileVersionInfo, VerQueryValue | WIN16's VER code |
-| WINSPOOL | W32SPOOL | printers and jobs | rs2's spooler, as WIN16's printing (docs/PRINTING.md) |
+| WINSPOOL | W32USER (spool.rs) | printers and jobs | rs2's spooler, as WIN16's printing (docs/PRINTING.md) |
 | IMM32, MSIMG32, others | | stubs as programs need them | |
 
 Programs that only check for a DLL or a function get a stub that fails
@@ -589,6 +589,7 @@ import.
 | COMCTL32 (W32CCTL) | most controls, see "COMCTL32" below |
 | WSOCK32, WS2_32 (W32SOCK) | done, see "Winsock" below |
 | SHELL32 (W32SHELL) | the namespace, file information, ShellExecute and the rest, see "SHELL32" below |
+| WINSPOOL (in W32USER, spool.rs) | the printers as programs find them: EnumPrinters (levels 1, 2, 4, 5; PRINTER_ENUM_DEFAULT), OpenPrinter, ClosePrinter, GetPrinter, GetDefaultPrinter, DocumentProperties (the size, the defaults, DM_IN_BUFFER's changes, DM_IN_PROMPT's job properties dialog), DeviceCapabilities (rs2's PostScript driver's forms, bins, resolution), A and W. A printer is a spooler queue, as for printer DCs (print.rs). StartDocPrinter, WritePrinter and the rest are stubs. Delphi's TPrinter finds the printers and prints (BeginDoc, its Canvas, EndDoc: the job is PostScript in C:\SPOOL\OUTPUT). GUI32 checks them |
 
 `ADV32.EXE` (`adv32.c`, MinGW) checks them: `adv32 done: 0 failure(s) in
 280 checks`.

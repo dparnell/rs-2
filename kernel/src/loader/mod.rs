@@ -956,6 +956,8 @@ pub const WIN32_MODULES: &[(&str, &str)] = &[
     ("SHELL32", "W32SHELL"),
     ("VERSION", "W32KERN"),
     ("PSAPI", "W32KERN"),
+    // The printers (userland/w32user/src/spool.rs).
+    ("WINSPOOL", "W32USER"),
     // OpenGL (docs/GPU.md, "OPENGL32").
     ("OPENGL32", "W32GL"),
     ("GLU32", "W32GL"),
@@ -969,7 +971,6 @@ pub const WIN32_MODULES: &[(&str, &str)] = &[
     ("WINMM", STUB_DLL),
     ("MSACM32", STUB_DLL),
     ("MPR", STUB_DLL),
-    ("WINSPOOL", STUB_DLL),
     ("IMM32", STUB_DLL),
     ("URLMON", STUB_DLL),
     ("WININET", STUB_DLL),

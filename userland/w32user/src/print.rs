@@ -211,10 +211,6 @@ fn drivdata_with(p: &Printer, dm: Option<u32>) -> Vec<u8> {
     d
 }
 
-/// DMPAPER_* of the driver's forms (Letter, A4, Legal, A3, A5,
-/// Executive).
-const PAPERS: [u16; 6] = [1, 9, 5, 8, 11, 7];
-
 /// Print Setup's Options: the driver's job properties dialog on the
 /// printer's properties with this orientation (1, 2) and paper
 /// (DMPAPER_*): the new ones, None when cancelled.
@@ -235,7 +231,7 @@ pub fn job_properties(p: &Printer, orient: u16, paper: u16) -> Option<(u16, u16)
         return None;
     }
     let rd = |o: usize| u32::from_le_bytes(dd[o..o + 4].try_into().unwrap());
-    Some((if rd(48) != 0 { 2 } else { 1 }, PAPERS.get(rd(44) as usize).copied().unwrap_or(1)))
+    Some((if rd(48) != 0 { 2 } else { 1 }, PAPERS.get(rd(44) as usize).map_or(1, |x| x.1)))
 }
 
 /// A printer DC's state.
@@ -574,4 +570,49 @@ pub fn profile(app: &[u8], key: Option<&[u8]>) -> Option<Vec<u8>> {
         }
         _ => None,
     }
+}
+
+/// The paper sizes (DMPAPER_*) in rs2's PostScript driver's forms order,
+/// with their size in tenths of a millimetre.
+pub const PAPERS: [(&[u8], u16, (i32, i32)); 6] = [
+    (b"Letter 8 1/2 x 11 in", 1, (2159, 2794)),
+    (b"A4 210 x 297 mm", 9, (2100, 2970)),
+    (b"Legal 8 1/2 x 14 in", 5, (2159, 3556)),
+    (b"A3 297 x 420 mm", 8, (2970, 4200)),
+    (b"A5 148 x 210 mm", 11, (1480, 2100)),
+    (b"Executive 7 1/4 x 10 1/2 in", 7, (1841, 2667)),
+];
+
+/// A printer's orientation (1 portrait, 2 landscape) and paper (DMPAPER_*)
+/// from its queue's job properties.
+pub fn defaults(p: &Printer) -> (u16, u16) {
+    let (form, landscape) = props(p);
+    (if landscape { 2 } else { 1 }, PAPERS.get(form as usize).map_or(1, |x| x.1))
+}
+
+/// A DEVMODEA (156 bytes) or DEVMODEW (220) for a device: orientation,
+/// paper and copies set (DM_ORIENTATION | DM_PAPERSIZE | DM_COPIES).
+pub fn devmode(dev: &[u8], orient: u16, paper: u16, copies: u16, wide: bool) -> Vec<u8> {
+    let (size, name_len) = if wide { (220u32, 64usize) } else { (156u32, 32usize) };
+    let mut b = vec![0u8; size as usize];
+    let n = dev.len().min(31);
+    if wide {
+        for (i, c) in crate::to_wide(&dev[..n]).iter().enumerate() {
+            b[2 * i..2 * i + 2].copy_from_slice(&c.to_le_bytes());
+        }
+    } else {
+        b[..n].copy_from_slice(&dev[..n]);
+    }
+    let f = &mut b[name_len - 32..];
+    f[32..34].copy_from_slice(&0x0401u16.to_le_bytes());
+    f[34..36].copy_from_slice(&0x0100u16.to_le_bytes());
+    f[36..38].copy_from_slice(&(size as u16).to_le_bytes());
+    f[40..44].copy_from_slice(&0x0000_0103u32.to_le_bytes());
+    f[44..46].copy_from_slice(&orient.to_le_bytes());
+    f[46..48].copy_from_slice(&paper.to_le_bytes());
+    f[52..54].copy_from_slice(&100u16.to_le_bytes());
+    f[54..56].copy_from_slice(&copies.max(1).to_le_bytes());
+    f[58..60].copy_from_slice(&300u16.to_le_bytes());
+    f[60..62].copy_from_slice(&2u16.to_le_bytes());
+    b
 }

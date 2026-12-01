@@ -42,7 +42,7 @@ if command -v i686-w64-mingw32-gcc >/dev/null 2>&1; then
     i686-w64-mingw32-g++ -O1 -static -o "$dir/bin/MCPP.EXE" "$dir/mcpp.cpp"
     # GUI32: a GUI program (USER32, GDI32) with resources.
     (cd "$dir" && i686-w64-mingw32-windres gui32.rc -o obj/gui32res.o)
-    i686-w64-mingw32-gcc -O1 -mwindows -o "$dir/bin/GUI32.EXE" "$dir/gui32.c" "$dir/obj/gui32res.o" -lcomdlg32
+    i686-w64-mingw32-gcc -O1 -mwindows -o "$dir/bin/GUI32.EXE" "$dir/gui32.c" "$dir/obj/gui32res.o" -lcomdlg32 -lwinspool
     # ADV32: ADVAPI32, OLE32 and OLEAUT32, the polite stubs (VERSION,
     # WS2_32) and some of COMCTL32's controls.
     i686-w64-mingw32-gcc -O1 -o "$dir/bin/ADV32.EXE" "$dir/adv32.c" -ladvapi32 -lole32 -loleaut32 -luuid -lversion -lws2_32 -lcomctl32 -lshell32

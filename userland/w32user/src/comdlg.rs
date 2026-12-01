@@ -1899,7 +1899,7 @@ const PD_DISABLEPRINTTOFILE: u32 = 0x80000;
 const PD_HIDEPRINTTOFILE: u32 = 0x100000;
 
 /// The paper sizes (DMPAPER_*) in rs2's PostScript driver's forms order.
-const PAPERS: [(&[u8], u16); 6] = [(b"Letter 8 1/2 x 11 in", 1), (b"A4 210 x 297 mm", 9), (b"Legal 8 1/2 x 14 in", 5), (b"A3 297 x 420 mm", 8), (b"A5 148 x 210 mm", 11), (b"Executive 7 1/4 x 10 1/2 in", 7)];
+use crate::print::PAPERS;
 
 fn print_template() -> Vec<u8> {
     let mut t = Tpl::new(DLG, 36, 52, 225, 130, b"Print");
@@ -1993,9 +1993,7 @@ fn print_dlg(st: u32, wide: bool) -> bool {
         }
         crate::kern::global_unlock(hdm);
     } else {
-        let props = crate::print::props(&p.printers[p.sel]);
-        p.orient = if props.1 { 2 } else { 1 };
-        p.paper = PAPERS.get(props.0 as usize).map_or(1, |x| x.1);
+        (p.orient, p.paper) = crate::print::defaults(&p.printers[p.sel]);
     }
     if fl & PD_RETURNDEFAULT != 0 {
         if hdn != 0 || hdm != 0 {
@@ -2038,7 +2036,7 @@ fn print_result(st: u32, p: &Print, fl: u32, wide: bool) -> bool {
     let out = crate::print::port_name(pr);
     // DEVMODE: the name (32 characters), then the fields (dmSize 156,
     // 220 for DEVMODEW).
-    let (size, name_len) = if wide { (220u32, 64usize) } else { (156u32, 32usize) };
+    let size = if wide { 220u32 } else { 156u32 };
     let mut hdm = rd32(st, PD_HDEVMODE);
     if hdm != 0 && crate::kern::global_size(hdm) < size {
         hdm = crate::kern::global_realloc(hdm, size, 0x0042);
@@ -2048,27 +2046,7 @@ fn print_result(st: u32, p: &Print, fl: u32, wide: bool) -> bool {
     }
     let dm = crate::kern::global_lock(hdm);
     if dm != 0 {
-        let mut b = vec![0u8; size as usize];
-        let n = dev.len().min(31);
-        if wide {
-            for (i, c) in crate::to_wide(&dev[..n]).iter().enumerate() {
-                b[2 * i..2 * i + 2].copy_from_slice(&c.to_le_bytes());
-            }
-        } else {
-            b[..n].copy_from_slice(&dev[..n]);
-        }
-        let f = &mut b[name_len - 32..];
-        f[32..34].copy_from_slice(&0x0401u16.to_le_bytes());
-        f[34..36].copy_from_slice(&0x0100u16.to_le_bytes());
-        f[36..38].copy_from_slice(&(size as u16).to_le_bytes());
-        // DM_ORIENTATION | DM_PAPERSIZE | DM_COPIES
-        f[40..44].copy_from_slice(&0x0000_0103u32.to_le_bytes());
-        f[44..46].copy_from_slice(&p.orient.to_le_bytes());
-        f[46..48].copy_from_slice(&p.paper.to_le_bytes());
-        f[52..54].copy_from_slice(&100u16.to_le_bytes());
-        f[54..56].copy_from_slice(&p.copies.to_le_bytes());
-        f[58..60].copy_from_slice(&300u16.to_le_bytes());
-        f[60..62].copy_from_slice(&2u16.to_le_bytes());
+        let b = crate::print::devmode(&dev, p.orient, p.paper, p.copies, wide);
         unsafe { core::ptr::copy_nonoverlapping(b.as_ptr(), dm as *mut u8, b.len()) };
         crate::kern::global_unlock(hdm);
         wr32(st, PD_HDEVMODE, hdm);
@@ -2164,7 +2142,7 @@ fn print_init(h: u16) {
         check(h, if sel == dflt { RAD3 } else { RAD4 }, true);
         check(h, if orient == 2 { RAD2 } else { RAD1 }, true);
         let papers = get_item(h, CMB2);
-        for (name, _) in PAPERS {
+        for (name, _, _) in PAPERS {
             send_str(papers, CB_ADDSTRING, 0, name);
         }
         send(papers, CB_SETCURSEL, PAPERS.iter().position(|x| x.1 == paper).unwrap_or(0) as u32, 0);

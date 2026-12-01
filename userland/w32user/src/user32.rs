@@ -3773,3 +3773,70 @@ pub extern "stdcall" fn RegisterRawInputDevices(_p: u32, _n: u32, _s: u32) -> i3
 pub extern "stdcall" fn GetSystemMenuDummy() -> u32 {
     0
 }
+
+// ---- WINSPOOL (spool.rs) ----
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn EnumPrintersA(flags: u32, _name: u32, level: u32, buf: u32, cb: u32, needed: u32, returned: u32) -> i32 {
+    crate::spool::enum_printers(flags, level, buf, cb, needed, returned, false)
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn EnumPrintersW(flags: u32, _name: u32, level: u32, buf: u32, cb: u32, needed: u32, returned: u32) -> i32 {
+    crate::spool::enum_printers(flags, level, buf, cb, needed, returned, true)
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn OpenPrinterA(name: u32, out: u32, _defaults: u32) -> i32 {
+    crate::spool::open_printer(name, out, false)
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn OpenPrinterW(name: u32, out: u32, _defaults: u32) -> i32 {
+    crate::spool::open_printer(name, out, true)
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn ClosePrinter(h: u32) -> i32 {
+    crate::spool::close_printer(h)
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn GetPrinterA(h: u32, level: u32, buf: u32, cb: u32, needed: u32) -> i32 {
+    crate::spool::get_printer(h, level, buf, cb, needed, false)
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn GetPrinterW(h: u32, level: u32, buf: u32, cb: u32, needed: u32) -> i32 {
+    crate::spool::get_printer(h, level, buf, cb, needed, true)
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn GetDefaultPrinterA(buf: u32, size: u32) -> i32 {
+    crate::spool::get_default_printer(buf, size, false)
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn GetDefaultPrinterW(buf: u32, size: u32) -> i32 {
+    crate::spool::get_default_printer(buf, size, true)
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn DocumentPropertiesA(_hwnd: u32, h: u32, dev: u32, out: u32, inp: u32, mode: u32) -> i32 {
+    crate::spool::document_properties(h, dev, out, inp, mode, false)
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn DocumentPropertiesW(_hwnd: u32, h: u32, dev: u32, out: u32, inp: u32, mode: u32) -> i32 {
+    crate::spool::document_properties(h, dev, out, inp, mode, true)
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn DeviceCapabilitiesA(dev: u32, _port: u32, cap: u32, out: u32, _dm: u32) -> i32 {
+    crate::spool::device_capabilities(dev, cap as u16, out, false)
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn DeviceCapabilitiesW(dev: u32, _port: u32, cap: u32, out: u32, _dm: u32) -> i32 {
+    crate::spool::device_capabilities(dev, cap as u16, out, true)
+}

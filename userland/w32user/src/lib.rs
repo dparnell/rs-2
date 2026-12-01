@@ -65,6 +65,7 @@ mod private;
 mod region;
 mod res;
 mod scroll;
+mod spool;
 mod text;
 mod thunks;
 mod user32;

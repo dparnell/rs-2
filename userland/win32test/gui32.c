@@ -7,6 +7,7 @@
  *     i686-w64-mingw32-gcc -O1 -mwindows -o GUI32.EXE gui32.c gui32res.o
  */
 #include <windows.h>
+#include <winspool.h>
 #include <commdlg.h>
 #include <dlgs.h>
 #include <stdio.h>
@@ -991,6 +992,28 @@ static void print_checks(void)
     check("DeleteDC (a printer)", DeleteDC(pd.hDC));
     GlobalFree(pd.hDevMode);
     GlobalFree(pd.hDevNames);
+    /* WINSPOOL: the printers, as Delphi's TPrinter finds them. */
+    {
+        DWORD need = 0, n = 0, sz = sizeof b;
+        BYTE buf[2048];
+        HANDLE hp = NULL;
+        PRINTER_INFO_4A *p4 = (PRINTER_INFO_4A *)buf;
+        PRINTER_INFO_2A *p2 = (PRINTER_INFO_2A *)buf;
+        LONG dmsize;
+        DEVMODEA *dm;
+        check("EnumPrintersA asks for room", !EnumPrintersA(PRINTER_ENUM_LOCAL, NULL, 4, NULL, 0, &need, &n) && GetLastError() == ERROR_INSUFFICIENT_BUFFER && need > sizeof(PRINTER_INFO_4A));
+        check("EnumPrintersA level 4", EnumPrintersA(PRINTER_ENUM_LOCAL, NULL, 4, buf, sizeof buf, &need, &n) && n >= 1 && p4->pPrinterName && p4->pPrinterName[0]);
+        check("EnumPrintersA level 5 (default): its port", EnumPrintersA(PRINTER_ENUM_DEFAULT, NULL, 5, buf, sizeof buf, &need, &n) && n == 1 && strchr(((PRINTER_INFO_5A *)buf)->pPortName, ':') != NULL);
+        check("GetDefaultPrinterA", GetDefaultPrinterA(b, &sz) && sz == strlen(b) + 1);
+        check("OpenPrinterA the default", OpenPrinterA(b, &hp, NULL) && hp != NULL);
+        check("GetPrinterA level 2: the driver and a DEVMODE", GetPrinterA(hp, 2, buf, sizeof buf, &need) && strcmp(p2->pDriverName, "PSCRIPT") == 0 && p2->pDevMode && p2->pDevMode->dmSize == sizeof(DEVMODEA));
+        dmsize = DocumentPropertiesA(NULL, hp, b, NULL, NULL, 0);
+        dm = (DEVMODEA *)buf;
+        check("DocumentPropertiesA: the size, then the defaults", dmsize == sizeof(DEVMODEA) && DocumentPropertiesA(NULL, hp, b, dm, NULL, DM_OUT_BUFFER) == IDOK && (dm->dmFields & DM_PAPERSIZE));
+        check("DeviceCapabilitiesA(DC_PAPERS)", DeviceCapabilitiesA(b, NULL, DC_PAPERS, NULL, NULL) == 6);
+        check("ClosePrinter", ClosePrinter(hp));
+        check("OpenPrinterA of no printer", !OpenPrinterA("No such printer", &hp, NULL));
+    }
 }
 
 /* ---- Hooks ---- */
