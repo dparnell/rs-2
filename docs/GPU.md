@@ -8,11 +8,13 @@ projects, and the order to build them in.
 
 ## Where rs2 is today
 
-Both display drivers are 2D only:
+Both display drivers show 2D only:
 
 - virtio-gpu (`kernel/src/drivers/virtio/gpu.rs`) makes one 2D resource
   backed by guest RAM and copies the damaged rectangles to the host with
   TRANSFER_TO_HOST_2D and RESOURCE_FLUSH on the timer tick.
+  It also has virgl 3D for programs (contexts, 3D resources, fenced
+  submissions; "Phase 2 so far"), which nothing but VIRGL64 uses yet.
 - VMware SVGA II (`kernel/src/drivers/svga.rs`) sends UPDATE commands
   through its FIFO.
 
