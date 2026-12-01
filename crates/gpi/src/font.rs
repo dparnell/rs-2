@@ -44,6 +44,45 @@ pub trait Outlines: Sync {
     /// A character's outline (font units, y up) and advance in units,
     /// for devices that draw outlines themselves (PostScript).
     fn outline(&self, ch: char) -> (crate::ttf::Outline, f64);
+    /// The face's design metrics, for programs that lay text out
+    /// themselves (Windows' OUTLINETEXTMETRIC).
+    fn design(&self) -> Design;
+}
+
+/// An outline face's design metrics in font units (y up; descenders and
+/// the underline's position negative), from TrueType's head, hhea, OS/2
+/// and post tables, or a Type 1 font's FontInfo and glyphs.
+#[derive(Clone, Debug, Default)]
+pub struct Design {
+    pub units: f64,
+    /// Typographic ascender, descender and line gap.
+    pub ascender: i32,
+    pub descender: i32,
+    pub line_gap: i32,
+    /// hhea's (the Mac's) ascender, descender and line gap.
+    pub hhea: (i32, i32, i32),
+    pub x_height: i32,
+    pub cap_height: i32,
+    /// The bounding box of all glyphs (x min, y min, x max, y max).
+    pub bbox: (i32, i32, i32, i32),
+    /// The caret's slope (rise, run) and the italic angle in degrees
+    /// (negative leaning right).
+    pub slope: (i32, i32),
+    pub italic_angle: f64,
+    pub underline: (i32, i32),
+    /// The strikeout's thickness and position.
+    pub strikeout: (i32, i32),
+    /// Subscript and superscript sizes and offsets (x, y).
+    pub sub_size: (i32, i32),
+    pub sub_offset: (i32, i32),
+    pub sup_size: (i32, i32),
+    pub sup_offset: (i32, i32),
+    pub panose: [u8; 10],
+    pub fs_type: u16,
+    pub fs_selection: u16,
+    pub min_ppem: u16,
+    pub fixed: bool,
+    pub full_name: Vec<u8>,
 }
 
 impl Outlines for crate::ttf::Ttf {
@@ -59,6 +98,9 @@ impl Outlines for crate::ttf::Ttf {
     fn outline(&self, ch: char) -> (crate::ttf::Outline, f64) {
         let g = self.glyph_index(ch);
         (crate::ttf::Ttf::outline(self, g), self.advance(g) as f64)
+    }
+    fn design(&self) -> Design {
+        crate::ttf::Ttf::design(self)
     }
 }
 

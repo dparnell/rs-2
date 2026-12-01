@@ -409,6 +409,58 @@ impl Ttf {
         Some(t)
     }
 
+    fn table(&self, tag: &[u8; 4]) -> Option<usize> {
+        let d = self.data;
+        let n = u16_at(d, 4)? as usize;
+        (0..n).map(|i| 12 + 16 * i).find(|&o| d.get(o..o + 4) == Some(&tag[..])).and_then(|o| u32_at(d, o + 8)).map(|v| v as usize)
+    }
+
+    /// The design metrics (head, hhea, OS/2 and post; what a table lacks
+    /// is estimated from the em).
+    pub fn design(&self) -> crate::font::Design {
+        let d = self.data;
+        let u = self.units as i32;
+        let i = |o: usize| i16_at(d, o).unwrap_or(0) as i32;
+        let mut g = crate::font::Design { units: u as f64, x_height: self.x_height, cap_height: self.cap_height, full_name: self.full_name.clone(), ..Default::default() };
+        if let Some(h) = self.table(b"head") {
+            g.bbox = (i(h + 36), i(h + 38), i(h + 40), i(h + 42));
+            g.min_ppem = u16_at(d, h + 46).unwrap_or(0);
+        }
+        if let Some(h) = self.table(b"hhea") {
+            g.hhea = (i(h + 4), i(h + 6), i(h + 8));
+            g.slope = (i(h + 18), i(h + 20));
+        }
+        (g.ascender, g.descender, g.line_gap) = g.hhea;
+        g.sub_size = (u * 13 / 20, u * 13 / 20);
+        g.sub_offset = (0, u / 7);
+        g.sup_size = g.sub_size;
+        g.sup_offset = (0, u * 12 / 25);
+        g.strikeout = (u / 20, u * 13 / 50);
+        if let Some(o) = self.table(b"OS/2") {
+            g.fs_type = u16_at(d, o + 8).unwrap_or(0);
+            g.sub_size = (i(o + 10), i(o + 12));
+            g.sub_offset = (i(o + 14), i(o + 16));
+            g.sup_size = (i(o + 18), i(o + 20));
+            g.sup_offset = (i(o + 22), i(o + 24));
+            g.strikeout = (i(o + 26), i(o + 28));
+            if let Some(p) = d.get(o + 32..o + 42) {
+                g.panose.copy_from_slice(p);
+            }
+            g.fs_selection = u16_at(d, o + 62).unwrap_or(0);
+            (g.ascender, g.descender, g.line_gap) = (i(o + 68), i(o + 70), i(o + 72));
+        }
+        g.underline = (-u / 10, u / 20);
+        if let Some(p) = self.table(b"post") {
+            g.italic_angle = u32_at(d, p + 4).unwrap_or(0) as i32 as f64 / 65536.0;
+            g.underline = (i(p + 8), i(p + 10));
+            g.fixed = u32_at(d, p + 12).unwrap_or(0) != 0;
+        }
+        if g.slope == (0, 0) {
+            g.slope = (1, 0);
+        }
+        g
+    }
+
     /// A name record, from the Windows (UTF-16, ASCII kept) or Mac
     /// (Roman) platform.
     fn name(&self, table: usize, id: u16) -> Option<Vec<u8>> {
@@ -690,6 +742,15 @@ mod tests {
         // Composite (Aacute) renders too.
         let r = t.render('Á', s, 0.0);
         assert!(r.cov.iter().any(|&c| c > 200));
+        // Design metrics (Liberation Sans matches Arial's).
+        let g = t.design();
+        assert_eq!((g.ascender, g.descender, g.line_gap), (1491, -431, 307));
+        assert_eq!(g.hhea, (1854, -434, 67));
+        assert_eq!(g.underline, (-67, 150));
+        assert_eq!(g.panose[0], 2);
+        assert_eq!(g.fs_selection & 0x40, 0x40);
+        assert!(g.bbox.0 < 0 && g.bbox.3 > 1854 && g.cap_height > 1400);
+        assert_eq!(g.slope, (1, 0));
     }
 }
 

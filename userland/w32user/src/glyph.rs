@@ -99,16 +99,10 @@ fn to_fixed(v: f64) -> u32 {
     (floor(v * 65536.0 + 0.5) as i64) as i32 as u32
 }
 
-fn glyph_outline(h: u32, ch: u32, format: u32, gm: u32, cb: u32, buf: u32, mat: u32, wide: bool) -> u32 {
-    let hdc = (h & 0xffff) as u16;
-    if gm == 0 || mat == 0 || format & GGO_GLYPH_INDEX != 0 {
-        return GDI_ERROR;
-    }
-    let format = format & 0x7f;
-    if format > GGO_GRAY8_BITMAP {
-        return GDI_ERROR;
-    }
-    let Some(d) = dc(hdc) else { return GDI_ERROR };
+/// The DC's font, its em in pels, the x stretch, and the outlines PM
+/// draws it with.
+fn dc_face(hdc: u16) -> Option<(gdi::Font, f64, f64, &'static dyn Outlines)> {
+    let d = dc(hdc)?;
     let f = match obj(d.s.font) {
         Some(Obj::Font(f)) => f,
         _ => gdi::sys_font(),
@@ -133,7 +127,20 @@ fn glyph_outline(h: u32, ch: u32, format: u32, gm: u32, cb: u32, buf: u32, mat: 
         _ => 0,
     };
     let style = (f.weight >= 600) as usize + 2 * f.italic as usize;
-    let Some(font) = face(family, style).or_else(|| face(family, 0)) else { return GDI_ERROR };
+    let font = face(family, style).or_else(|| face(family, 0))?;
+    Some((f, em, xr, font))
+}
+
+fn glyph_outline(h: u32, ch: u32, format: u32, gm: u32, cb: u32, buf: u32, mat: u32, wide: bool) -> u32 {
+    let hdc = (h & 0xffff) as u16;
+    if gm == 0 || mat == 0 || format & GGO_GLYPH_INDEX != 0 {
+        return GDI_ERROR;
+    }
+    let format = format & 0x7f;
+    if format > GGO_GRAY8_BITMAP {
+        return GDI_ERROR;
+    }
+    let Some((_, em, xr, font)) = dc_face(hdc) else { return GDI_ERROR };
 
     // The character: the A form's in code page 1252.
     let ch = if wide || ch < 0x80 {
@@ -354,4 +361,129 @@ pub extern "stdcall" fn GetGlyphOutlineA(h: u32, c: u32, f: u32, gm: u32, cb: u3
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn GetGlyphOutlineW(h: u32, c: u32, f: u32, gm: u32, cb: u32, buf: u32, mat: u32) -> u32 {
     glyph_outline(h, c, f, gm, cb, buf, mat, true)
+}
+
+/// OUTLINETEXTMETRIC (A: 212 bytes, W: 216) for the DC's TrueType face
+/// (Arial, Courier New, Times New Roman; 0 for the raster faces, as on
+/// Windows): its TEXTMETRIC, then the design metrics of the file PM
+/// draws it with in pels at its em, then the names, which are offsets
+/// from the start to strings after it: the family (the Windows face),
+/// the face ("Arial Bold"), the style and the file's full name. A
+/// buffer too small for all of it gets as much as fits.
+fn outline_text_metrics(h: u32, cb: u32, p: u32, wide: bool) -> u32 {
+    let hdc = (h & 0xffff) as u16;
+    let Some((f, em, xr, font)) = dc_face(hdc) else { return 0 };
+    let wf = &gdi::FACES[(f.wface as usize).min(gdi::FACES.len() - 1)];
+    if !wf.tt {
+        return 0;
+    }
+    let g = font.design();
+    let mut tm = [0u8; 60];
+    let ok = if wide { crate::gdi32::GetTextMetricsW(h, tm.as_mut_ptr() as u32) } else { crate::gdi32::GetTextMetricsA(h, tm.as_mut_ptr() as u32) };
+    if ok == 0 {
+        return 0;
+    }
+    let sy = em / g.units;
+    let sx = sy * xr;
+    let y = |v: i32| floor(v as f64 * sy + 0.5) as i32;
+    let x = |v: i32| floor(v as f64 * sx + 0.5) as i32;
+
+    let mut b: Vec<u8> = Vec::with_capacity(320);
+    b.extend_from_slice(&0u32.to_le_bytes());
+    b.extend_from_slice(&tm[..if wide { 60 } else { 56 }]);
+    // otmFiller, otmPanoseNumber, then to a dword.
+    b.push(0);
+    b.extend_from_slice(&g.panose);
+    b.resize(b.len().next_multiple_of(4), 0);
+    let italic_angle = floor(g.italic_angle * 10.0 + 0.5) as i32;
+    let bold = f.weight >= 600;
+    // fsSelection as the LOGFONT asks: italic 1, underscore 2, bold
+    // 0x20, regular 0x40 (strikeout 0x10 is not kept).
+    let sel = (g.fs_selection & !0x63) | f.italic as u16 | (f.underline as u16) << 1 | (bold as u16) << 5 | ((!bold && !f.italic) as u16) << 6;
+    let (hasc, hdesc, hgap) = g.hhea;
+    for v in [
+        sel as i32,
+        g.fs_type as i32,
+        g.slope.0,
+        g.slope.1,
+        italic_angle,
+        g.units as i32,
+        y(g.ascender),
+        y(g.descender),
+        y(g.line_gap),
+        y(g.cap_height),
+        y(g.x_height),
+        // otmrcFontBox: left, top, right, bottom.
+        x(g.bbox.0),
+        y(g.bbox.3),
+        x(g.bbox.2),
+        y(g.bbox.1),
+        y(hasc),
+        y(hdesc),
+        y(hgap),
+        g.min_ppem as i32,
+        x(g.sub_size.0),
+        y(g.sub_size.1),
+        x(g.sub_offset.0),
+        y(g.sub_offset.1),
+        x(g.sup_size.0),
+        y(g.sup_size.1),
+        x(g.sup_offset.0),
+        y(g.sup_offset.1),
+        y(g.strikeout.0).max(1),
+        y(g.strikeout.1),
+        y(g.underline.1).max(1),
+        y(g.underline.0),
+    ] {
+        b.extend_from_slice(&v.to_le_bytes());
+    }
+    let names_at = b.len();
+    b.resize(names_at + 16, 0);
+    let fixed = b.len();
+    debug_assert_eq!(fixed, if wide { 216 } else { 212 });
+
+    let family: &[u8] = wf.name;
+    let style: &[u8] = match (bold, f.italic) {
+        (false, false) => b"Regular",
+        (true, false) => b"Bold",
+        (false, true) => b"Italic",
+        (true, true) => b"Bold Italic",
+    };
+    let mut face = family.to_vec();
+    if bold || f.italic {
+        face.push(b' ');
+        face.extend_from_slice(style);
+    }
+    let full: &[u8] = if g.full_name.is_empty() { &face } else { &g.full_name };
+    for (i, s) in [family, &face, style, full].into_iter().enumerate() {
+        let at = b.len() as u32;
+        b[names_at + 4 * i..names_at + 4 * i + 4].copy_from_slice(&at.to_le_bytes());
+        if wide {
+            for &c in s {
+                b.extend_from_slice(&(c as u16).to_le_bytes());
+            }
+            b.extend_from_slice(&[0, 0]);
+        } else {
+            b.extend_from_slice(s);
+            b.push(0);
+        }
+    }
+    let size = b.len() as u32;
+    b[0..4].copy_from_slice(&size.to_le_bytes());
+    if p == 0 {
+        return size;
+    }
+    let n = size.min(cb);
+    unsafe { core::ptr::copy_nonoverlapping(b.as_ptr(), p as *mut u8, n as usize) };
+    n
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn GetOutlineTextMetricsA(h: u32, cb: u32, p: u32) -> u32 {
+    outline_text_metrics(h, cb, p, false)
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn GetOutlineTextMetricsW(h: u32, cb: u32, p: u32) -> u32 {
+    outline_text_metrics(h, cb, p, true)
 }

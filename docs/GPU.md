@@ -352,7 +352,7 @@ screen; an rs2 DIVE.DLL would use the same path.
   core debug context with its callback, sharing, another thread's
   context, a single-buffered window, bitmap and outline font display
   lists and a color index window in the default palette and a logical
-  one (79 checks, with GDI's GetGlyphOutline); `GL32 WAIT` then spins a triangle under a caption:
+  one (87 checks, with GDI's GetGlyphOutline and GetOutlineTextMetrics); `GL32 WAIT` then spins a triangle under a caption:
 
   ```text
   userland64/opengl/build.sh

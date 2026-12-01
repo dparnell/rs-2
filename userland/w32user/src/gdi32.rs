@@ -1568,17 +1568,6 @@ pub extern "stdcall" fn GetTextCharsetInfo(h: u32, p: u32, _f: u32) -> i32 {
     GetTextCharset(h)
 }
 
-/// GetOutlineTextMetrics: not available (no TrueType here).
-#[unsafe(no_mangle)]
-pub extern "stdcall" fn GetOutlineTextMetricsA(_h: u32, _n: u32, _p: u32) -> u32 {
-    0
-}
-
-#[unsafe(no_mangle)]
-pub extern "stdcall" fn GetOutlineTextMetricsW(_h: u32, _n: u32, _p: u32) -> u32 {
-    0
-}
-
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn GetKerningPairsA(_h: u32, _n: u32, _p: u32) -> u32 {
     0

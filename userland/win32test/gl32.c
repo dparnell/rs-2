@@ -318,6 +318,52 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
                (long)types[0]);
     }
 
+    /* GetOutlineTextMetrics (GDI): the same font's design metrics. */
+    {
+        static BYTE ob[1024];
+        OUTLINETEXTMETRICA *om = (OUTLINETEXTMETRICA *)ob;
+        TEXTMETRICA tm;
+        GetTextMetricsA(dc, &tm);
+        UINT need = GetOutlineTextMetricsA(dc, 0, NULL);
+        UINT r = need > sizeof *om && need <= sizeof ob ? GetOutlineTextMetricsA(dc, sizeof ob, om) : 0;
+        checkv("GetOutlineTextMetricsA: the size, then the metrics", r == need && om->otmSize == need, (long)need);
+        checkv("GetOutlineTextMetrics: its TEXTMETRIC is GetTextMetrics'",
+               om->otmTextMetrics.tmHeight == tm.tmHeight && om->otmTextMetrics.tmAscent == tm.tmAscent &&
+                   om->otmTextMetrics.tmWeight == tm.tmWeight,
+               om->otmTextMetrics.tmHeight);
+        checkv("GetOutlineTextMetrics: the design metrics at 20 pels",
+               (om->otmEMSquare == 2048 || om->otmEMSquare == 1000) && om->otmAscent >= 14 && om->otmAscent <= 18 &&
+                   om->otmDescent <= -3 && om->otmDescent >= -6 && om->otmsCapEmHeight >= 13 &&
+                   om->otmsCapEmHeight <= 15 && om->otmsXHeight >= 9 && om->otmsXHeight <= 12 &&
+                   om->otmrcFontBox.top > om->otmAscent && om->otmrcFontBox.bottom < om->otmDescent &&
+                   om->otmsUnderscoreSize >= 1 && om->otmsUnderscorePosition <= 0 && om->otmItalicAngle == 0 &&
+                   om->otmsCharSlopeRun == 0 && (om->otmfsSelection & 0x20) && om->otmPanoseNumber.bFamilyType == 2,
+               om->otmsCapEmHeight);
+        const char *fam = (const char *)ob + (UINT_PTR)om->otmpFamilyName;
+        const char *face = (const char *)ob + (UINT_PTR)om->otmpFaceName;
+        const char *style = (const char *)ob + (UINT_PTR)om->otmpStyleName;
+        check("GetOutlineTextMetrics: the names",
+              (UINT_PTR)om->otmpFullName < need && !strcmp(fam, "Arial") && !strcmp(face, "Arial Bold") &&
+                  !strcmp(style, "Bold"));
+        check("GetOutlineTextMetrics: a short buffer gets what fits",
+              GetOutlineTextMetricsA(dc, sizeof *om, om) == sizeof *om);
+        OUTLINETEXTMETRICW *ow = (OUTLINETEXTMETRICW *)ob;
+        r = GetOutlineTextMetricsW(dc, sizeof ob, ow);
+        check("GetOutlineTextMetricsW",
+              r > sizeof *ow && ow->otmSize == r && !lstrcmpW((WCHAR *)(ob + (UINT_PTR)ow->otmpFamilyName), L"Arial"));
+        HFONT sys = SelectObject(dc, GetStockObject(SYSTEM_FONT));
+        check("GetOutlineTextMetrics: none for a raster font", GetOutlineTextMetricsA(dc, 0, NULL) == 0);
+        HFONT ti = CreateFontA(-40, 0, 0, 0, FW_NORMAL, 1, 0, 0, ANSI_CHARSET, 0, 0, 0, 0, "Times New Roman");
+        SelectObject(dc, ti);
+        r = GetOutlineTextMetricsA(dc, sizeof ob, om);
+        checkv("GetOutlineTextMetrics: an italic face slants",
+               r && om->otmItalicAngle < 0 && om->otmsCharSlopeRun > 0 && (om->otmfsSelection & 1) &&
+                   !strcmp((char *)ob + (UINT_PTR)om->otmpFaceName, "Times New Roman Italic"),
+               om->otmItalicAngle);
+        SelectObject(dc, sys);
+        DeleteObject(ti);
+    }
+
     /* wglUseFontOutlines: each glyph as geometry, the em 1.0 high. */
     GLYPHMETRICSFLOAT gm[2] = {0};
     GLuint obase = glGenLists(2);

@@ -480,6 +480,11 @@ TrueType files). GetGlyphOutline (glyph.rs) gives metrics, 1-bit and grey
 bitmaps, and GGO_NATIVE / GGO_BEZIER outlines through the MAT2, from the
 outline file PM draws the face with (IBM's Type 1 in PSFONTS, else
 Liberation); unhinted, and not by glyph index (GGO_GLYPH_INDEX).
+GetOutlineTextMetrics gives the TrueType faces' (Arial, Courier New,
+Times New Roman) OUTLINETEXTMETRIC from the same file's design metrics
+(head, hhea, OS/2 and post, or a Type 1 font's FontInfo; gpi's
+`Outlines::design`), named as the Windows face; 0 for the raster faces,
+as on Windows.
 
 ### The plan
 

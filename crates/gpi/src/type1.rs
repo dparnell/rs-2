@@ -21,6 +21,7 @@ pub struct Type1 {
     pub x_height: i32,
     pub avg_width: i32,
     pub name: Vec<u8>,
+    info: crate::font::Design,
 }
 
 fn decrypt(data: &[u8], mut r: u16, skip: usize) -> Vec<u8> {
@@ -168,7 +169,7 @@ impl Type1 {
             glyphs.push((name, decrypt(d, 4330, len_iv)));
         }
         glyphs.sort_by(|a, b| a.0.cmp(&b.0));
-        let mut t = Type1 { glyphs, subrs, units, ascender: 0, descender: 0, x_height: 0, avg_width: 0, name };
+        let mut t = Type1 { glyphs, subrs, units, ascender: 0, descender: 0, x_height: 0, avg_width: 0, name, info: Default::default() };
         // Metrics from the glyphs themselves.
         let top = |t: &Type1, s: &[u8], hi: bool| -> i32 {
             let mut best: Option<f64> = None;
@@ -191,7 +192,83 @@ impl Type1 {
         t.descender = (-top(&t, b"gjpqy", false)).max((0.2 * units) as i32);
         t.x_height = top(&t, b"xvwz", true);
         t.avg_width = t.outline_of(b"x").1 as i32;
+        t.info = t.design_of(&text, top(&t, b"H", true));
         Some(t)
+    }
+
+    /// The design metrics: FontInfo's (FontBBox, ItalicAngle, the
+    /// underline, isFixedPitch, FullName, Weight), the rest from the
+    /// glyphs or as TrueType fonts usually have them.
+    fn design_of(&self, text: &[u8], cap: i32) -> crate::font::Design {
+        let nums = |key: &[u8], n: usize| -> Vec<f64> {
+            let Some(i) = find(text, key) else { return Vec::new() };
+            let mut l = Lex { b: text, p: i + key.len() };
+            let mut v = Vec::new();
+            while v.len() < n {
+                let Some(t) = l.token() else { break };
+                if matches!(t, b"[" | b"{") {
+                    continue;
+                }
+                match core::str::from_utf8(t).ok().and_then(|s| s.parse::<f64>().ok()) {
+                    Some(x) => v.push(x),
+                    None => break,
+                }
+            }
+            v
+        };
+        let string = |key: &[u8]| -> Vec<u8> {
+            let Some(i) = find(text, key) else { return Vec::new() };
+            let s = &text[i..];
+            match (find(s, b"("), find(s, b")")) {
+                (Some(a), Some(e)) if a < e && !s[..a].contains(&b'\n') => s[a + 1..e].to_vec(),
+                _ => Vec::new(),
+            }
+        };
+        let u = self.units;
+        let ui = u as i32;
+        let r = |x: f64| floor(x + 0.5) as i32;
+        let b = nums(b"/FontBBox", 4);
+        let bbox = if b.len() == 4 { (r(b[0]), r(b[1]), r(b[2]), r(b[3])) } else { (0, -self.descender, ui, self.ascender) };
+        let italic_angle = nums(b"/ItalicAngle", 1).first().copied().unwrap_or(0.0);
+        let ul = nums(b"/UnderlinePosition", 1).first().map(|&v| r(v)).unwrap_or(-ui / 10);
+        let ut = nums(b"/UnderlineThickness", 1).first().map(|&v| r(v)).unwrap_or(ui / 20);
+        let fixed = find(text, b"/isFixedPitch true").is_some();
+        let weight = string(b"/Weight");
+        let bold = find(&weight, b"Bold").is_some() || find(&weight, b"Black").is_some() || find(&weight, b"Heavy").is_some();
+        let italic = italic_angle != 0.0;
+        // Panose: Latin text, the weight (book or bold), monospaced or
+        // not, the rest any.
+        let mut panose = [2, 0, if bold { 8 } else { 5 }, if fixed { 9 } else { 0 }, 0, 0, 0, 0, 0, 0];
+        if italic {
+            panose[7] = 9;
+        }
+        let rise = 100;
+        let (sin, cos) = crate::math::sin_cos(italic_angle * core::f64::consts::PI / 180.0);
+        let run = r(-100.0 * sin / cos);
+        crate::font::Design {
+            units: u,
+            ascender: self.ascender,
+            descender: -self.descender,
+            line_gap: (u * 0.09) as i32,
+            hhea: (bbox.3, bbox.1, 0),
+            x_height: self.x_height,
+            cap_height: cap,
+            bbox,
+            slope: (rise, run),
+            italic_angle,
+            underline: (ul, ut),
+            strikeout: (ut, r(self.x_height as f64 * 0.5 + ut as f64 * 0.5)),
+            sub_size: (ui * 13 / 20, ui * 13 / 20),
+            sub_offset: (0, ui / 7),
+            sup_size: (ui * 13 / 20, ui * 13 / 20),
+            sup_offset: (0, ui * 12 / 25),
+            panose,
+            fs_type: 0,
+            fs_selection: if bold || italic { (italic as u16) | (bold as u16) << 5 } else { 0x40 },
+            min_ppem: 9,
+            fixed,
+            full_name: string(b"/FullName"),
+        }
     }
 
     fn charstring(&self, name: &[u8]) -> Option<&[u8]> {
@@ -249,6 +326,9 @@ impl crate::font::Outlines for Type1 {
             Some(n) if self.charstring(n).is_some() => self.outline_of(n),
             _ => self.outline_of(b"space"),
         }
+    }
+    fn design(&self) -> crate::font::Design {
+        self.info.clone()
     }
 }
 
@@ -552,6 +632,25 @@ fn glyph_name(ch: char) -> Option<&'static [u8]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// IBM's Helvetica Italic, where unpacked from the install disks
+    /// (not shipped).
+    #[test]
+    fn design_metrics() {
+        extern crate std;
+        let p = concat!(env!("CARGO_MANIFEST_DIR"), "/../../work/unpacked/disk_22/PSFONTS/HELVI.PFB");
+        let Ok(data) = std::fs::read(p) else { return };
+        let t = Type1::parse(&data).expect("parses");
+        let g = crate::font::Outlines::design(&t);
+        std::println!("{g:?}");
+        assert_eq!(g.units, 1000.0);
+        assert!(g.italic_angle < -5.0 && g.slope.1 > 0);
+        assert!(g.underline.0 < 0 && g.underline.1 > 0);
+        assert!(g.bbox.3 > 700 && g.bbox.1 < -150);
+        assert!(g.cap_height > 650 && g.cap_height < 760);
+        assert_eq!(g.fs_selection, 1);
+        assert!(!g.full_name.is_empty());
+    }
 
     #[test]
     fn eexec_round_trip() {
