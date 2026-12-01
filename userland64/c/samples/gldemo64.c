@@ -154,6 +154,8 @@ static int gl_init(HWND client) {
     glClear(GL_COLOR_BUFFER_BIT);
     unsigned char px[4] = {0};
     glReadPixels(1, 1, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+    if (selftest)
+        printf("cleared pixel: %d %d %d %d\n", px[0], px[1], px[2], px[3]);
     check("glClear, glReadPixels", px[0] == 0 && px[1] == 255 && px[2] == 0);
 
     GLuint vs = shader(GL_VERTEX_SHADER, vs_src), fs = shader(GL_FRAGMENT_SHADER, fs_src);
@@ -211,6 +213,7 @@ static void draw(HWND client) {
         unsigned char mid[4] = {0}, corner[4] = {0};
         glReadPixels(w / 2, h / 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, mid);
         glReadPixels(1, 1, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, corner);
+        printf("middle %d %d %d, corner %d %d %d\n", mid[0], mid[1], mid[2], corner[0], corner[1], corner[2]);
         check("glDrawArrays draws the cube", mid[0] + mid[1] + mid[2] > 60 && !(mid[0] == 13 && mid[1] == 20 && mid[2] == 51));
         check("the background is around it", corner[0] < 30 && corner[1] < 40 && corner[2] > 30 && corner[2] < 80);
         check("no GL error", glGetError() == GL_NO_ERROR);
@@ -247,7 +250,10 @@ static void check_desktop_gl(void) {
     if (ok) {
         const char *ver = (const char *)glGetString(GL_VERSION);
         printf("desktop GL_VERSION: %s\nfree memory with a GL context too: %lu MB\n", ver ? ver : "?", free_mb());
-        check("desktop GL version is 3 or later", ver && ver[0] >= '3' && ver[0] <= '9');
+        /* virgl gives 2.1 when the host has GLSL 1.30 (ANGLE on macOS). */
+        const char *ren = (const char *)glGetString(GL_RENDERER);
+        char least = ren && strncmp(ren, "virgl", 5) == 0 ? '2' : '3';
+        check("desktop GL version is 3 or later (2 on virgl)", ver && ver[0] >= least && ver[0] <= '9');
         glClearColor(1.0f, 0.0f, 0.0f, 1.0f);
         glClear(GL_COLOR_BUFFER_BIT);
         unsigned char px[4] = {0};
@@ -260,6 +266,30 @@ static void check_desktop_gl(void) {
     if (pb != EGL_NO_SURFACE)
         eglDestroySurface(dpy, pb);
     eglBindAPI(EGL_OPENGL_ES_API);
+}
+
+/* eglSwapBuffers shows the picture in the window the right way up: the
+ * bottom left quarter red, the rest blue, read back from the window. */
+static void check_present(HWND client) {
+    RECTL r;
+    WinQueryWindowRect(client, &r);
+    int w = r.xRight, h = r.yTop;
+    glViewport(0, 0, w, h);
+    glClearColor(0.0f, 0.0f, 1.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glEnable(GL_SCISSOR_TEST);
+    glScissor(0, 0, w / 2, h / 2);
+    glClearColor(1.0f, 0.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glDisable(GL_SCISSOR_TEST);
+    eglSwapBuffers(dpy, surf);
+    HPS hps = WinGetPS(client);
+    GpiCreateLogColorTable(hps, 0, LCOLF_RGB, 0, 0, NULL);
+    POINTL low = {w / 4, h / 4}, high = {w * 3 / 4, h * 3 / 4};
+    LONG a = GpiQueryPel(hps, &low), b = GpiQueryPel(hps, &high);
+    WinReleasePS(hps);
+    printf("window pels: bottom left %06lx, top right %06lx\n", (unsigned long)a, (unsigned long)b);
+    check("the swapped picture is in the window the right way up", a == 0xff0000 && b == 0x0000ff);
 }
 
 static MRESULT EXPENTRY client_proc(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2) {
@@ -275,6 +305,7 @@ static MRESULT EXPENTRY client_proc(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2
         if (selftest && frames >= 10 && !closing) {
             ULONG took = ms() - t0;
             printf("%d frames in %lu ms\n", frames, (unsigned long)took);
+            check_present(hwnd);
             check_desktop_gl();
             eglMakeCurrent(dpy, surf, surf, ctx);
             closing = 1;

@@ -209,10 +209,10 @@ index 6db8c42..0891c71 100644
  
 diff --git a/src/egl/drivers/rs2/egl_rs2.c b/src/egl/drivers/rs2/egl_rs2.c
 new file mode 100644
-index 0000000..0624a3f
+index 0000000..c4e9cb5
 --- /dev/null
 +++ b/src/egl/drivers/rs2/egl_rs2.c
-@@ -0,0 +1,442 @@
+@@ -0,0 +1,474 @@
 +/*
 + * Copyright 2014-2023 Haiku, Inc.; 2026 rs2 authors
 + * SPDX-License-Identifier: MIT
@@ -244,6 +244,11 @@ index 0000000..0624a3f
 +#include "hgl_context.h"
 +
 +#include "target-helpers/inline_sw_helper.h"
++#include "util/u_debug.h"
++
++#ifdef GALLIUM_VIRGL
++#include "virgl/rs2/virgl_rs2_public.h"
++#endif
 +
 +_EGL_DRIVER_STANDARD_TYPECASTS(rs2_egl)
 +
@@ -266,6 +271,26 @@ index 0000000..0624a3f
 +   struct hgl_buffer *fb;
 +   struct pipe_fence_handle *throttle_fence;
 +};
++
++static void
++rs2_get_st_visual(struct pipe_screen *screen, struct st_visual *visual)
++{
++   static const enum pipe_format depth_formats[] = {
++      PIPE_FORMAT_Z24_UNORM_S8_UINT, PIPE_FORMAT_S8_UINT_Z24_UNORM,
++      PIPE_FORMAT_Z32_FLOAT_S8X24_UINT, PIPE_FORMAT_Z24X8_UNORM,
++      PIPE_FORMAT_X8Z24_UNORM, PIPE_FORMAT_Z16_UNORM,
++   };
++   hgl_get_st_visual(visual, HGL_DOUBLE | HGL_DEPTH | HGL_STENCIL);
++   for (unsigned i = 0; i < ARRAY_SIZE(depth_formats); i++) {
++      if (screen->is_format_supported(screen, depth_formats[i],
++                                      PIPE_TEXTURE_2D, 0, 0,
++                                      PIPE_BIND_DEPTH_STENCIL)) {
++         visual->depth_stencil_format = depth_formats[i];
++         return;
++      }
++   }
++   visual->depth_stencil_format = PIPE_FORMAT_NONE;
++}
 +
 +static void
 +update_size(struct hgl_buffer *buffer)
@@ -299,7 +324,7 @@ index 0000000..0624a3f
 +      return NULL;
 +   }
 +   struct st_visual visual;
-+   hgl_get_st_visual(&visual, HGL_DOUBLE | HGL_DEPTH | HGL_STENCIL);
++   rs2_get_st_visual(dpy->disp->fscreen->screen, &visual);
 +   surf->fb = hgl_create_st_framebuffer(dpy->disp, &visual, native_window);
 +   if (!surf->fb) {
 +      free(surf);
@@ -481,13 +506,20 @@ index 0000000..0624a3f
 +   if (!dpy)
 +      return _eglError(EGL_BAD_ALLOC, "eglInitialize");
 +
-+   struct sw_winsys *winsys = rs2_create_sw_winsys();
-+   struct pipe_screen *screen = winsys ? sw_screen_create(winsys) : NULL;
++   struct pipe_screen *screen = NULL;
++#ifdef GALLIUM_VIRGL
++   if (!debug_get_bool_option("LIBGL_ALWAYS_SOFTWARE", false))
++      screen = virgl_rs2_screen_create();
++#endif
 +   if (!screen) {
-+      if (winsys)
-+         winsys->destroy(winsys);
-+      free(dpy);
-+      return _eglError(EGL_NOT_INITIALIZED, "eglInitialize");
++      struct sw_winsys *winsys = rs2_create_sw_winsys();
++      screen = winsys ? sw_screen_create(winsys) : NULL;
++      if (!screen) {
++         if (winsys)
++            winsys->destroy(winsys);
++         free(dpy);
++         return _eglError(EGL_NOT_INITIALIZED, "eglInitialize");
++      }
 +   }
 +   dpy->ref_count = 1;
 +   dpy->disp = hgl_create_display(screen);
@@ -555,7 +587,7 @@ index 0000000..0624a3f
 +{
 +   struct rs2_egl_display *dpy = rs2_egl_display(disp);
 +   struct st_visual visual;
-+   hgl_get_st_visual(&visual, HGL_DOUBLE | HGL_DEPTH | HGL_STENCIL);
++   rs2_get_st_visual(dpy->disp->fscreen->screen, &visual);
 +
 +   struct rs2_egl_context *context = calloc(1, sizeof(*context));
 +   if (!context) {
@@ -741,7 +773,7 @@ index 6178140..af43d63 100644
     _EGL_NUM_PLATFORMS,
     _EGL_INVALID_PLATFORM = -1
 diff --git a/src/egl/meson.build b/src/egl/meson.build
-index b055360..d1ba8f5 100644
+index b055360..f0924ba 100644
 --- a/src/egl/meson.build
 +++ b/src/egl/meson.build
 @@ -135,6 +135,27 @@ elif with_platform_haiku
@@ -767,8 +799,8 @@ index b055360..d1ba8f5 100644
 +  incs_for_egl += [inc_mesa]
 +  incs_for_egl += [include_directories('../gallium/frontends/hgl')]
 +
-+  link_for_egl += [libmesa, libgallium, libswrs2, libsthgl, libglapi]
-+  deps_for_egl += [driver_swrast]
++  link_for_egl += [libmesa, libgallium, libswrs2, libsthgl, libglapi, libgalliumvl_stub]
++  deps_for_egl += [driver_swrast, driver_virgl]
  elif with_platform_windows
    c_args_for_egl += [
      '-DEGLAPI=', '-DPUBLIC='
@@ -816,6 +848,28 @@ index 64a890f..85fbe57 100644
        LPObjectCache *objcache = new LPObjectCache(cache_out);
        JIT->setObjectCache(objcache);
        cache_out->jit_obj_cache = (void *)objcache;
+diff --git a/src/gallium/auxiliary/target-helpers/inline_sw_helper.h b/src/gallium/auxiliary/target-helpers/inline_sw_helper.h
+index ddb67b3..609a7dc 100644
+--- a/src/gallium/auxiliary/target-helpers/inline_sw_helper.h
++++ b/src/gallium/auxiliary/target-helpers/inline_sw_helper.h
+@@ -20,7 +20,7 @@
+ #include "llvmpipe/lp_public.h"
+ #endif
+ 
+-#ifdef GALLIUM_VIRGL
++#if defined(GALLIUM_VIRGL) && !defined(__RS2__)
+ #include "virgl/virgl_public.h"
+ #include "virgl/vtest/virgl_vtest_public.h"
+ #endif
+@@ -39,7 +39,7 @@ sw_screen_create_named(struct sw_winsys *winsys, const char *driver)
+       screen = llvmpipe_create_screen(winsys);
+ #endif
+ 
+-#if defined(GALLIUM_VIRGL)
++#if defined(GALLIUM_VIRGL) && !defined(__RS2__)
+    if (screen == NULL && strcmp(driver, "virpipe") == 0) {
+       struct virgl_winsys *vws;
+       vws = virgl_vtest_winsys_wrap(winsys);
 diff --git a/src/gallium/drivers/softpipe/sp_context.c b/src/gallium/drivers/softpipe/sp_context.c
 index f4e0b9f..d29957a 100644
 --- a/src/gallium/drivers/softpipe/sp_context.c
@@ -878,6 +932,34 @@ index 4bc8e3e..bcc22fd 100644
     if (tc->texture) {
        /* caching a texture, mark all entries as empty */
        for (pos = 0; pos < ARRAY_SIZE(tc->entries); pos++) {
+diff --git a/src/gallium/drivers/virgl/meson.build b/src/gallium/drivers/virgl/meson.build
+index 7ddcc90..e4d90b9 100644
+--- a/src/gallium/drivers/virgl/meson.build
++++ b/src/gallium/drivers/virgl/meson.build
+@@ -25,7 +25,9 @@ libvirgl = static_library(
+ )
+ 
+ virgl_deps = [libvirgl]
+-if not with_platform_windows
++if with_platform_rs2
++  virgl_deps += libvirglrs2
++elif not with_platform_windows
+   virgl_deps += libvirgldrm
+   virgl_deps += libvirglvtest
+ endif
+diff --git a/src/gallium/drivers/virgl/virgl_context.c b/src/gallium/drivers/virgl/virgl_context.c
+index ef501e8..b31dbd3 100644
+--- a/src/gallium/drivers/virgl/virgl_context.c
++++ b/src/gallium/drivers/virgl/virgl_context.c
+@@ -22,7 +22,7 @@
+  */
+ 
+ #include <string.h>
+-#ifndef _WIN32
++#if !defined(_WIN32) && !defined(__RS2__)
+ #include <libsync.h>
+ #endif
+ 
 diff --git a/src/gallium/frontends/hgl/hgl.c b/src/gallium/frontends/hgl/hgl.c
 index e9af7b6..31547d6 100644
 --- a/src/gallium/frontends/hgl/hgl.c
@@ -963,7 +1045,7 @@ index d40223f..ee3f589 100644
     .EXT_headless_surface                     = true,
  #endif
 diff --git a/src/gallium/meson.build b/src/gallium/meson.build
-index 25e9511..2565293 100644
+index 25e9511..b120c8a 100644
 --- a/src/gallium/meson.build
 +++ b/src/gallium/meson.build
 @@ -48,6 +48,9 @@ subdir('winsys/sw/wrapper')
@@ -976,7 +1058,18 @@ index 25e9511..2565293 100644
  if with_gallium_softpipe
    subdir('drivers/softpipe')
  else
-@@ -227,7 +230,7 @@ if with_dri
+@@ -170,7 +173,9 @@ else
+ endif
+ if with_gallium_virgl
+   subdir('winsys/virgl/common')
+-  if not with_platform_windows
++  if with_platform_rs2
++    subdir('winsys/virgl/rs2')
++  elif not with_platform_windows
+     subdir('winsys/virgl/drm')
+     subdir('winsys/virgl/vtest')
+   endif
+@@ -227,7 +232,7 @@ if with_dri
    subdir('frontends/dri')
    subdir('targets/dri')
  endif
@@ -1496,6 +1589,738 @@ index 0000000..17fbc7c
 +#endif
 +
 +#endif
+diff --git a/src/gallium/winsys/virgl/rs2/meson.build b/src/gallium/winsys/virgl/rs2/meson.build
+new file mode 100644
+index 0000000..6847b28
+--- /dev/null
++++ b/src/gallium/winsys/virgl/rs2/meson.build
+@@ -0,0 +1,10 @@
++# Copyright 2026 rs2 authors
++# SPDX-License-Identifier: MIT
++
++libvirglrs2 = static_library(
++  'virglrs2',
++  'virgl_rs2_winsys.c',
++  include_directories : [inc_include, inc_src, inc_gallium, inc_gallium_aux, inc_gallium_drivers, inc_gallium_winsys_sw, inc_virtio],
++  dependencies : [dep_libvirglcommon, idep_mesautil, idep_xmlconfig, idep_nir_headers],
++  gnu_symbol_visibility : 'hidden',
++)
+diff --git a/src/gallium/winsys/virgl/rs2/virgl_rs2_public.h b/src/gallium/winsys/virgl/rs2/virgl_rs2_public.h
+new file mode 100644
+index 0000000..d646a59
+--- /dev/null
++++ b/src/gallium/winsys/virgl/rs2/virgl_rs2_public.h
+@@ -0,0 +1,12 @@
++/*
++ * Copyright 2026 rs2 authors
++ * SPDX-License-Identifier: MIT
++ */
++#ifndef VIRGL_RS2_PUBLIC_H
++#define VIRGL_RS2_PUBLIC_H
++
++struct pipe_screen;
++
++struct pipe_screen *virgl_rs2_screen_create(void);
++
++#endif
+diff --git a/src/gallium/winsys/virgl/rs2/virgl_rs2_winsys.c b/src/gallium/winsys/virgl/rs2/virgl_rs2_winsys.c
+new file mode 100644
+index 0000000..1302e4a
+--- /dev/null
++++ b/src/gallium/winsys/virgl/rs2/virgl_rs2_winsys.c
+@@ -0,0 +1,692 @@
++/*
++ * Copyright 2014, 2015 Red Hat; 2026 rs2 authors
++ * SPDX-License-Identifier: MIT
++ */
++
++#include <os2.h>
++#include <string.h>
++
++#include "util/format/u_format.h"
++#include "util/os_time.h"
++#include "util/u_atomic.h"
++#include "util/u_inlines.h"
++#include "util/u_memory.h"
++#include "util/driconf.h"
++#include "util/xmlconfig.h"
++#include "virgl/virgl_public.h"
++#include "virgl/virgl_screen.h"
++#include "virgl/virgl_winsys.h"
++#include "virtio-gpu/virgl_protocol.h"
++#include "drm-uapi/virtgpu_drm.h"
++
++#include "virgl_resource_cache.h"
++#include "virgl_rs2_public.h"
++#include "rs2/rs2_sw_winsys.h"
++
++ULONG APIENTRY Rs2GpuOpen(ULONG *phgpu) __asm__("RS2API.710");
++ULONG APIENTRY Rs2GpuClose(ULONG hgpu) __asm__("RS2API.711");
++ULONG APIENTRY Rs2GpuIoctl(ULONG hgpu, ULONG request, void *arg) __asm__("RS2API.712");
++
++#define RS2_VIRTGPU_GEM_CLOSE 0x80
++#define RS2_ERROR_BUSY 170
++
++struct virgl_hw_res {
++   struct pipe_reference reference;
++   enum pipe_texture_target target;
++   uint32_t res_handle;
++   uint32_t bo_handle;
++   int num_cs_references;
++   uint32_t size;
++   void *ptr;
++   struct virgl_resource_cache_entry cache_entry;
++   uint32_t bind;
++   uint32_t format;
++   uint32_t width;
++   uint32_t height;
++   int maybe_busy;
++};
++
++struct virgl_rs2_winsys {
++   struct virgl_winsys base;
++   ULONG gpu;
++   struct virgl_resource_cache cache;
++   mtx_t mutex;
++};
++
++struct virgl_rs2_fence {
++   struct pipe_reference reference;
++   struct virgl_hw_res *hw_res;
++};
++
++struct virgl_rs2_cmd_buf {
++   struct virgl_cmd_buf base;
++   uint32_t *buf;
++   unsigned nres;
++   unsigned cres;
++   struct virgl_hw_res **res_bo;
++   struct virgl_winsys *ws;
++   uint32_t *res_hlist;
++};
++
++#define cache_entry_container_res(ptr) \
++   (struct virgl_hw_res *)((char *)ptr - offsetof(struct virgl_hw_res, cache_entry))
++
++static inline struct virgl_rs2_winsys *
++virgl_rs2_winsys(struct virgl_winsys *vws)
++{
++   return (struct virgl_rs2_winsys *)vws;
++}
++
++static inline struct virgl_rs2_cmd_buf *
++virgl_rs2_cmd_buf(struct virgl_cmd_buf *cbuf)
++{
++   return (struct virgl_rs2_cmd_buf *)cbuf;
++}
++
++static int
++rs2_ioctl(struct virgl_rs2_winsys *ws, ULONG request, void *arg)
++{
++   ULONG rc = Rs2GpuIoctl(ws->gpu, request, arg);
++   return rc ? -(int)rc : 0;
++}
++
++static inline bool
++can_cache_resource(uint32_t bind)
++{
++   return bind == VIRGL_BIND_CONSTANT_BUFFER ||
++          bind == VIRGL_BIND_INDEX_BUFFER ||
++          bind == VIRGL_BIND_VERTEX_BUFFER ||
++          bind == VIRGL_BIND_CUSTOM ||
++          bind == VIRGL_BIND_STAGING ||
++          bind == VIRGL_BIND_DEPTH_STENCIL ||
++          bind == VIRGL_BIND_RENDER_TARGET ||
++          bind == 0;
++}
++
++static void
++virgl_hw_res_destroy(struct virgl_rs2_winsys *ws, struct virgl_hw_res *res)
++{
++   struct {
++      uint32_t handle, pad;
++   } close_arg = { res->bo_handle, 0 };
++   rs2_ioctl(ws, RS2_VIRTGPU_GEM_CLOSE, &close_arg);
++   FREE(res);
++}
++
++static bool
++virgl_rs2_resource_is_busy(struct virgl_winsys *vws, struct virgl_hw_res *res)
++{
++   struct drm_virtgpu_3d_wait waitcmd = { 0 };
++
++   if (!p_atomic_read(&res->maybe_busy))
++      return false;
++   waitcmd.handle = res->bo_handle;
++   waitcmd.flags = VIRTGPU_WAIT_NOWAIT;
++   if (rs2_ioctl(virgl_rs2_winsys(vws), DRM_VIRTGPU_WAIT, &waitcmd) == -RS2_ERROR_BUSY)
++      return true;
++   p_atomic_set(&res->maybe_busy, false);
++   return false;
++}
++
++static void
++virgl_rs2_resource_wait(struct virgl_winsys *vws, struct virgl_hw_res *res)
++{
++   struct drm_virtgpu_3d_wait waitcmd = { 0 };
++
++   if (!p_atomic_read(&res->maybe_busy))
++      return;
++   waitcmd.handle = res->bo_handle;
++   if (rs2_ioctl(virgl_rs2_winsys(vws), DRM_VIRTGPU_WAIT, &waitcmd))
++      _debug_printf("virgl: wait for resource %u failed\n", res->res_handle);
++   p_atomic_set(&res->maybe_busy, false);
++}
++
++static void
++virgl_rs2_resource_reference(struct virgl_winsys *vws,
++                             struct virgl_hw_res **dres,
++                             struct virgl_hw_res *sres)
++{
++   struct virgl_rs2_winsys *ws = virgl_rs2_winsys(vws);
++   struct virgl_hw_res *old = *dres;
++
++   if (pipe_reference(&(*dres)->reference, &sres->reference)) {
++      if (!can_cache_resource(old->bind)) {
++         virgl_hw_res_destroy(ws, old);
++      } else {
++         mtx_lock(&ws->mutex);
++         virgl_resource_cache_add(&ws->cache, &old->cache_entry);
++         mtx_unlock(&ws->mutex);
++      }
++   }
++   *dres = sres;
++}
++
++static struct virgl_hw_res *
++virgl_rs2_resource_create(struct virgl_winsys *vws,
++                          enum pipe_texture_target target, uint32_t format,
++                          uint32_t bind, uint32_t width, uint32_t height,
++                          uint32_t depth, uint32_t array_size,
++                          uint32_t last_level, uint32_t nr_samples,
++                          uint32_t size, bool for_fencing)
++{
++   struct virgl_rs2_winsys *ws = virgl_rs2_winsys(vws);
++   struct drm_virtgpu_resource_create createcmd = { 0 };
++   struct virgl_resource_params params = { .size = size,
++                                           .bind = bind,
++                                           .format = format,
++                                           .flags = 0,
++                                           .nr_samples = nr_samples,
++                                           .width = width,
++                                           .height = height,
++                                           .depth = depth,
++                                           .array_size = array_size,
++                                           .last_level = last_level,
++                                           .target = target };
++   struct virgl_hw_res *res = CALLOC_STRUCT(virgl_hw_res);
++   if (!res)
++      return NULL;
++
++   createcmd.target = target;
++   createcmd.format = pipe_to_virgl_format(format);
++   createcmd.bind = bind;
++   createcmd.width = width;
++   createcmd.height = height;
++   createcmd.depth = depth;
++   createcmd.array_size = array_size;
++   createcmd.last_level = last_level;
++   createcmd.nr_samples = nr_samples;
++   createcmd.stride = width * util_format_get_blocksize(format);
++   if (target == PIPE_TEXTURE_2D && nr_samples <= 1 &&
++       (bind & (VIRGL_BIND_DISPLAY_TARGET | VIRGL_BIND_SCANOUT)))
++      size = MAX2(size, util_format_get_stride(format, width) *
++                           util_format_get_nblocksy(format, height));
++   createcmd.size = size;
++   if (rs2_ioctl(ws, DRM_VIRTGPU_RESOURCE_CREATE, &createcmd)) {
++      FREE(res);
++      return NULL;
++   }
++
++   res->bind = bind;
++   res->format = format;
++   res->width = width;
++   res->height = height;
++   res->res_handle = createcmd.res_handle;
++   res->bo_handle = createcmd.bo_handle;
++   res->size = size;
++   res->target = target;
++   pipe_reference_init(&res->reference, 1);
++   p_atomic_set(&res->num_cs_references, 0);
++   p_atomic_set(&res->maybe_busy, for_fencing);
++   virgl_resource_cache_entry_init(&res->cache_entry, params);
++   return res;
++}
++
++static struct virgl_hw_res *
++virgl_rs2_resource_cache_create(struct virgl_winsys *vws,
++                                enum pipe_texture_target target,
++                                const void *map_front_private,
++                                uint32_t format, uint32_t bind,
++                                uint32_t width, uint32_t height,
++                                uint32_t depth, uint32_t array_size,
++                                uint32_t last_level, uint32_t nr_samples,
++                                uint32_t flags, uint32_t size)
++{
++   struct virgl_rs2_winsys *ws = virgl_rs2_winsys(vws);
++   struct virgl_resource_params params = { .size = size,
++                                           .bind = bind,
++                                           .format = format,
++                                           .flags = flags,
++                                           .nr_samples = nr_samples,
++                                           .width = width,
++                                           .height = height,
++                                           .depth = depth,
++                                           .array_size = array_size,
++                                           .last_level = last_level,
++                                           .target = target };
++
++   if (can_cache_resource(bind)) {
++      mtx_lock(&ws->mutex);
++      struct virgl_resource_cache_entry *entry =
++         virgl_resource_cache_remove_compatible(&ws->cache, params);
++      mtx_unlock(&ws->mutex);
++      if (entry) {
++         struct virgl_hw_res *res = cache_entry_container_res(entry);
++         pipe_reference_init(&res->reference, 1);
++         return res;
++      }
++   }
++
++   return virgl_rs2_resource_create(vws, target, format, bind, width, height,
++                                    depth, array_size, last_level, nr_samples,
++                                    size,
++                                    target == PIPE_BUFFER &&
++                                       (bind & VIRGL_BIND_CUSTOM));
++}
++
++static uint32_t
++virgl_rs2_resource_get_storage_size(struct virgl_winsys *vws,
++                                    struct virgl_hw_res *res)
++{
++   return res->size;
++}
++
++static struct virgl_hw_res *
++virgl_rs2_resource_create_from_handle(struct virgl_winsys *vws,
++                                      struct winsys_handle *whandle,
++                                      struct pipe_resource *templ,
++                                      uint32_t *plane, uint32_t *stride,
++                                      uint32_t *plane_offset,
++                                      uint64_t *modifier, uint32_t *blob_mem)
++{
++   return NULL;
++}
++
++static bool
++virgl_rs2_resource_get_handle(struct virgl_winsys *vws,
++                              struct virgl_hw_res *res, uint32_t stride,
++                              struct winsys_handle *whandle)
++{
++   return false;
++}
++
++static void *
++virgl_rs2_resource_map(struct virgl_winsys *vws, struct virgl_hw_res *res)
++{
++   struct drm_virtgpu_map mmap_arg = { 0 };
++
++   if (res->ptr)
++      return res->ptr;
++   mmap_arg.handle = res->bo_handle;
++   if (rs2_ioctl(virgl_rs2_winsys(vws), DRM_VIRTGPU_MAP, &mmap_arg))
++      return NULL;
++   res->ptr = (void *)(uintptr_t)mmap_arg.offset;
++   return res->ptr;
++}
++
++static int
++virgl_rs2_transfer(struct virgl_winsys *vws, struct virgl_hw_res *res,
++                   const struct pipe_box *box, uint32_t buf_offset,
++                   uint32_t level, ULONG request)
++{
++   struct drm_virtgpu_3d_transfer_to_host cmd = { 0 };
++
++   p_atomic_set(&res->maybe_busy, true);
++   cmd.bo_handle = res->bo_handle;
++   cmd.box.x = box->x;
++   cmd.box.y = box->y;
++   cmd.box.z = box->z;
++   cmd.box.w = box->width;
++   cmd.box.h = box->height;
++   cmd.box.d = box->depth;
++   cmd.offset = buf_offset;
++   cmd.level = level;
++   return rs2_ioctl(virgl_rs2_winsys(vws), request, &cmd);
++}
++
++static int
++virgl_rs2_transfer_put(struct virgl_winsys *vws, struct virgl_hw_res *res,
++                       const struct pipe_box *box, uint32_t stride,
++                       uint32_t layer_stride, uint32_t buf_offset,
++                       uint32_t level)
++{
++   return virgl_rs2_transfer(vws, res, box, buf_offset, level,
++                             DRM_VIRTGPU_TRANSFER_TO_HOST);
++}
++
++static int
++virgl_rs2_transfer_get(struct virgl_winsys *vws, struct virgl_hw_res *res,
++                       const struct pipe_box *box, uint32_t stride,
++                       uint32_t layer_stride, uint32_t buf_offset,
++                       uint32_t level)
++{
++   return virgl_rs2_transfer(vws, res, box, buf_offset, level,
++                             DRM_VIRTGPU_TRANSFER_FROM_HOST);
++}
++
++static struct virgl_cmd_buf *
++virgl_rs2_cmd_buf_create(struct virgl_winsys *vws, uint32_t size)
++{
++   struct virgl_rs2_cmd_buf *cbuf = CALLOC_STRUCT(virgl_rs2_cmd_buf);
++   if (!cbuf)
++      return NULL;
++   cbuf->ws = vws;
++   cbuf->nres = 512;
++   cbuf->res_bo = CALLOC(cbuf->nres, sizeof(struct virgl_hw_res *));
++   cbuf->res_hlist = MALLOC(cbuf->nres * sizeof(uint32_t));
++   cbuf->buf = CALLOC(size, sizeof(uint32_t));
++   if (!cbuf->res_bo || !cbuf->res_hlist || !cbuf->buf) {
++      FREE(cbuf->res_bo);
++      FREE(cbuf->res_hlist);
++      FREE(cbuf->buf);
++      FREE(cbuf);
++      return NULL;
++   }
++   cbuf->base.buf = cbuf->buf;
++   return &cbuf->base;
++}
++
++static void
++virgl_rs2_clear_res_list(struct virgl_rs2_cmd_buf *cbuf, bool busy)
++{
++   for (unsigned i = 0; i < cbuf->cres; i++) {
++      if (busy)
++         p_atomic_set(&cbuf->res_bo[i]->maybe_busy, true);
++      p_atomic_dec(&cbuf->res_bo[i]->num_cs_references);
++      virgl_rs2_resource_reference(cbuf->ws, &cbuf->res_bo[i], NULL);
++   }
++   cbuf->cres = 0;
++}
++
++static void
++virgl_rs2_cmd_buf_destroy(struct virgl_cmd_buf *_cbuf)
++{
++   struct virgl_rs2_cmd_buf *cbuf = virgl_rs2_cmd_buf(_cbuf);
++
++   virgl_rs2_clear_res_list(cbuf, false);
++   FREE(cbuf->res_hlist);
++   FREE(cbuf->res_bo);
++   FREE(cbuf->buf);
++   FREE(cbuf);
++}
++
++static void
++virgl_rs2_add_res(struct virgl_rs2_cmd_buf *cbuf, struct virgl_hw_res *res)
++{
++   for (unsigned i = 0; i < cbuf->cres; i++) {
++      if (cbuf->res_bo[i] == res)
++         return;
++   }
++
++   if (cbuf->cres >= cbuf->nres) {
++      unsigned new_nres = cbuf->nres + 256;
++      void *new_bo = REALLOC(cbuf->res_bo,
++                             cbuf->nres * sizeof(struct virgl_hw_res *),
++                             new_nres * sizeof(struct virgl_hw_res *));
++      if (!new_bo)
++         return;
++      cbuf->res_bo = new_bo;
++      void *new_hlist = REALLOC(cbuf->res_hlist, cbuf->nres * sizeof(uint32_t),
++                                new_nres * sizeof(uint32_t));
++      if (!new_hlist)
++         return;
++      cbuf->res_hlist = new_hlist;
++      cbuf->nres = new_nres;
++   }
++
++   cbuf->res_bo[cbuf->cres] = NULL;
++   virgl_rs2_resource_reference(cbuf->ws, &cbuf->res_bo[cbuf->cres], res);
++   cbuf->res_hlist[cbuf->cres] = res->bo_handle;
++   p_atomic_inc(&res->num_cs_references);
++   cbuf->cres++;
++}
++
++static void
++virgl_rs2_emit_res(struct virgl_winsys *vws, struct virgl_cmd_buf *_cbuf,
++                   struct virgl_hw_res *res, bool write_buf)
++{
++   struct virgl_rs2_cmd_buf *cbuf = virgl_rs2_cmd_buf(_cbuf);
++
++   if (write_buf)
++      cbuf->base.buf[cbuf->base.cdw++] = res->res_handle;
++   virgl_rs2_add_res(cbuf, res);
++}
++
++static bool
++virgl_rs2_res_is_ref(struct virgl_winsys *vws, struct virgl_cmd_buf *cbuf,
++                     struct virgl_hw_res *res)
++{
++   return p_atomic_read(&res->num_cs_references) != 0;
++}
++
++static struct pipe_fence_handle *
++virgl_rs2_fence_create(struct virgl_winsys *vws)
++{
++   struct virgl_rs2_fence *fence = CALLOC_STRUCT(virgl_rs2_fence);
++   if (!fence)
++      return NULL;
++   fence->hw_res = virgl_rs2_resource_create(vws, PIPE_BUFFER,
++                                             PIPE_FORMAT_R8_UNORM,
++                                             VIRGL_BIND_CUSTOM, 8, 1, 1, 0, 0,
++                                             0, 8, true);
++   if (!fence->hw_res) {
++      FREE(fence);
++      return NULL;
++   }
++   pipe_reference_init(&fence->reference, 1);
++   return (struct pipe_fence_handle *)fence;
++}
++
++static int
++virgl_rs2_submit_cmd(struct virgl_winsys *vws, struct virgl_cmd_buf *_cbuf,
++                     struct pipe_fence_handle **fence)
++{
++   struct virgl_rs2_cmd_buf *cbuf = virgl_rs2_cmd_buf(_cbuf);
++   struct drm_virtgpu_execbuffer eb = { 0 };
++   int ret;
++
++   if (cbuf->base.cdw == 0)
++      return 0;
++
++   eb.command = (uintptr_t)cbuf->buf;
++   eb.size = cbuf->base.cdw * 4;
++   eb.num_bo_handles = cbuf->cres;
++   eb.bo_handles = (uintptr_t)cbuf->res_hlist;
++   eb.fence_fd = -1;
++   ret = rs2_ioctl(virgl_rs2_winsys(vws), DRM_VIRTGPU_EXECBUFFER, &eb);
++   if (ret)
++      _debug_printf("virgl: EXECBUFFER failed (%d)\n", -ret);
++   cbuf->base.cdw = 0;
++
++   if (fence != NULL && ret == 0)
++      *fence = virgl_rs2_fence_create(vws);
++
++   virgl_rs2_clear_res_list(cbuf, true);
++   return ret;
++}
++
++static int
++virgl_rs2_get_caps(struct virgl_winsys *vws, struct virgl_drm_caps *caps)
++{
++   struct virgl_rs2_winsys *ws = virgl_rs2_winsys(vws);
++   struct drm_virtgpu_get_caps args = { 0 };
++
++   virgl_ws_fill_new_caps_defaults(caps);
++   args.cap_set_id = 2;
++   args.size = sizeof(union virgl_caps);
++   args.addr = (uintptr_t)&caps->caps;
++   if (rs2_ioctl(ws, DRM_VIRTGPU_GET_CAPS, &args) == 0)
++      return 0;
++   args.cap_set_id = 1;
++   args.size = sizeof(struct virgl_caps_v1);
++   return rs2_ioctl(ws, DRM_VIRTGPU_GET_CAPS, &args);
++}
++
++static struct pipe_fence_handle *
++virgl_rs2_cs_create_fence(struct virgl_winsys *vws, int fd)
++{
++   return NULL;
++}
++
++static bool
++virgl_rs2_fence_wait(struct virgl_winsys *vws, struct pipe_fence_handle *_fence,
++                     uint64_t timeout)
++{
++   struct virgl_rs2_fence *fence = (struct virgl_rs2_fence *)_fence;
++
++   if (timeout == 0)
++      return !virgl_rs2_resource_is_busy(vws, fence->hw_res);
++
++   if (timeout != OS_TIMEOUT_INFINITE) {
++      int64_t start_time = os_time_get();
++      timeout /= 1000;
++      while (virgl_rs2_resource_is_busy(vws, fence->hw_res)) {
++         if (os_time_get() - start_time >= (int64_t)timeout)
++            return false;
++         os_time_sleep(10);
++      }
++      return true;
++   }
++   virgl_rs2_resource_wait(vws, fence->hw_res);
++   return true;
++}
++
++static void
++virgl_rs2_fence_reference(struct virgl_winsys *vws,
++                          struct pipe_fence_handle **dst,
++                          struct pipe_fence_handle *src)
++{
++   struct virgl_rs2_fence *dfence = (struct virgl_rs2_fence *)*dst;
++   struct virgl_rs2_fence *sfence = (struct virgl_rs2_fence *)src;
++
++   if (pipe_reference(&dfence->reference, &sfence->reference)) {
++      virgl_rs2_resource_reference(vws, &dfence->hw_res, NULL);
++      FREE(dfence);
++   }
++   *dst = src;
++}
++
++static void
++virgl_rs2_fence_server_sync(struct virgl_winsys *vws,
++                            struct virgl_cmd_buf *cbuf,
++                            struct pipe_fence_handle *fence)
++{
++}
++
++static int
++virgl_rs2_fence_get_fd(struct virgl_winsys *vws,
++                       struct pipe_fence_handle *fence)
++{
++   return -1;
++}
++
++static int
++virgl_rs2_get_fd(struct virgl_winsys *vws)
++{
++   return -1;
++}
++
++static void
++virgl_rs2_flush_frontbuffer(struct virgl_winsys *vws,
++                            struct virgl_cmd_buf *cbuf,
++                            struct virgl_hw_res *res, unsigned level,
++                            unsigned layer, void *winsys_drawable_handle,
++                            struct pipe_box *sub_box)
++{
++   struct pipe_box box;
++
++   if (!winsys_drawable_handle || res->target != PIPE_TEXTURE_2D)
++      return;
++   u_box_2d_zslice(0, 0, layer, res->width, res->height, &box);
++   if (virgl_rs2_transfer(vws, res, &box, 0, level,
++                          DRM_VIRTGPU_TRANSFER_FROM_HOST))
++      return;
++   virgl_rs2_resource_wait(vws, res);
++   void *ptr = virgl_rs2_resource_map(vws, res);
++   if (!ptr)
++      return;
++   rs2_pm_present((uintptr_t)winsys_drawable_handle, ptr, res->width,
++                  res->height, util_format_get_stride(res->format, res->width));
++}
++
++static bool
++virgl_rs2_cache_entry_is_busy(struct virgl_resource_cache_entry *entry,
++                              void *user_data)
++{
++   struct virgl_rs2_winsys *ws = user_data;
++   return virgl_rs2_resource_is_busy(&ws->base, cache_entry_container_res(entry));
++}
++
++static void
++virgl_rs2_cache_entry_release(struct virgl_resource_cache_entry *entry,
++                              void *user_data)
++{
++   virgl_hw_res_destroy(user_data, cache_entry_container_res(entry));
++}
++
++static void
++virgl_rs2_winsys_destroy(struct virgl_winsys *vws)
++{
++   struct virgl_rs2_winsys *ws = virgl_rs2_winsys(vws);
++
++   virgl_resource_cache_flush(&ws->cache);
++   mtx_destroy(&ws->mutex);
++   Rs2GpuClose(ws->gpu);
++   FREE(ws);
++}
++
++static struct virgl_winsys *
++virgl_rs2_winsys_create(ULONG gpu)
++{
++   struct virgl_rs2_winsys *ws = CALLOC_STRUCT(virgl_rs2_winsys);
++   if (!ws)
++      return NULL;
++
++   ws->gpu = gpu;
++   virgl_resource_cache_init(&ws->cache, 1000000, virgl_rs2_cache_entry_is_busy,
++                             virgl_rs2_cache_entry_release, ws);
++   (void)mtx_init(&ws->mutex, mtx_plain);
++
++   ws->base.destroy = virgl_rs2_winsys_destroy;
++   ws->base.get_fd = virgl_rs2_get_fd;
++   ws->base.transfer_put = virgl_rs2_transfer_put;
++   ws->base.transfer_get = virgl_rs2_transfer_get;
++   ws->base.resource_create = virgl_rs2_resource_cache_create;
++   ws->base.resource_reference = virgl_rs2_resource_reference;
++   ws->base.resource_map = virgl_rs2_resource_map;
++   ws->base.resource_wait = virgl_rs2_resource_wait;
++   ws->base.resource_is_busy = virgl_rs2_resource_is_busy;
++   ws->base.resource_create_from_handle = virgl_rs2_resource_create_from_handle;
++   ws->base.resource_get_handle = virgl_rs2_resource_get_handle;
++   ws->base.resource_get_storage_size = virgl_rs2_resource_get_storage_size;
++   ws->base.cmd_buf_create = virgl_rs2_cmd_buf_create;
++   ws->base.cmd_buf_destroy = virgl_rs2_cmd_buf_destroy;
++   ws->base.emit_res = virgl_rs2_emit_res;
++   ws->base.submit_cmd = virgl_rs2_submit_cmd;
++   ws->base.res_is_referenced = virgl_rs2_res_is_ref;
++   ws->base.get_caps = virgl_rs2_get_caps;
++   ws->base.cs_create_fence = virgl_rs2_cs_create_fence;
++   ws->base.fence_wait = virgl_rs2_fence_wait;
++   ws->base.fence_reference = virgl_rs2_fence_reference;
++   ws->base.fence_server_sync = virgl_rs2_fence_server_sync;
++   ws->base.fence_get_fd = virgl_rs2_fence_get_fd;
++   ws->base.flush_frontbuffer = virgl_rs2_flush_frontbuffer;
++   ws->base.supports_fences = 0;
++   ws->base.supports_encoded_transfers = 1;
++   ws->base.supports_coherent = 0;
++   return &ws->base;
++}
++
++static const driOptionDescription virgl_rs2_driconf[] = {
++#include "virgl/virgl_driinfo.h.in"
++};
++
++struct pipe_screen *
++virgl_rs2_screen_create(void)
++{
++   ULONG gpu = 0;
++   uint64_t features = 0;
++   struct drm_virtgpu_getparam gp = { VIRTGPU_PARAM_3D_FEATURES,
++                                      (uintptr_t)&features };
++
++   if (Rs2GpuOpen(&gpu))
++      return NULL;
++   if (Rs2GpuIoctl(gpu, DRM_VIRTGPU_GETPARAM, &gp) || !features) {
++      Rs2GpuClose(gpu);
++      return NULL;
++   }
++   struct virgl_winsys *vws = virgl_rs2_winsys_create(gpu);
++   if (!vws) {
++      Rs2GpuClose(gpu);
++      return NULL;
++   }
++   driOptionCache info, cache;
++   driParseOptionInfo(&info, virgl_rs2_driconf, ARRAY_SIZE(virgl_rs2_driconf));
++   struct pipe_screen_config config = { .options = &cache,
++                                        .options_info = &info };
++   struct pipe_screen *screen = virgl_create_screen(vws, &config);
++   driDestroyOptionCache(&cache);
++   driDestroyOptionInfo(&info);
++   if (!screen)
++      vws->destroy(vws);
++   return screen;
++}
 diff --git a/src/mesa/glapi/new/genCommon.py b/src/mesa/glapi/new/genCommon.py
 index 14a63be..b5128be 100644
 --- a/src/mesa/glapi/new/genCommon.py

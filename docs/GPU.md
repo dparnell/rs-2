@@ -1,6 +1,6 @@
 # Hardware-accelerated 3D: OpenGL, Vulkan and WebGPU
 
-Status: phase 1 under way; phase 2 (virtio-gpu 3D) has its kernel half. OpenGL, OpenGL ES (EGL), Vulkan and WebGPU
+Status: phase 1 under way; phase 2 (virtio-gpu 3D): the kernel half, and EGL.DLL draws on virgl. OpenGL, OpenGL ES (EGL), Vulkan and WebGPU
 (wgpu for Rust programs, WEBGPU.DLL's webgpu.h for C) run in PM windows on Mesa's llvmpipe and
 lavapipe (see "Phase 1 so far"); the rest is plan. This
 records what rs2 needs for 3D graphics, which pieces come from existing
@@ -14,7 +14,7 @@ Both display drivers show 2D only:
   backed by guest RAM and copies the damaged rectangles to the host with
   TRANSFER_TO_HOST_2D and RESOURCE_FLUSH on the timer tick.
   It also has virgl 3D for programs (contexts, 3D resources, fenced
-  submissions; "Phase 2 so far"), which nothing but VIRGL64 uses yet.
+  submissions; "Phase 2 so far"), which EGL.DLL's virgl driver uses.
 - VMware SVGA II (`kernel/src/drivers/svga.rs`) sends UPDATE commands
   through its FIFO.
 
@@ -495,41 +495,78 @@ Open in the kernel:
   explicit fences), sharing BOs between processes (GEM_FLINK/OPEN, PRIME)
 - SET_SCANOUT of a 3D resource for full-screen programs
 
-#### Mesa on it: the plan
+#### Mesa on it
 
-Mesa's virgl driver (`src/gallium/drivers/virgl`) talks to a `virgl_winsys`.
-Mesa has two: `winsys/virgl/drm` (Linux, `drmIoctl` on a DRM file) and
-`winsys/virgl/vtest` (a socket to `virgl_test_server`). rs2's is a third,
-`src/gallium/winsys/virgl/rs2`, made of both:
+EGL.DLL (OpenGL ES and desktop OpenGL through EGL) draws with Mesa's virgl
+driver when the virtio-gpu has 3D, and with llvmpipe otherwise
+(`LIBGL_ALWAYS_SOFTWARE=1` forces llvmpipe). In rs2.patch:
 
-1. **Commands and buffers from the DRM winsys.** `virgl_drm_winsys.c`
-   uses exactly the requests above (GETPARAM, GET_CAPS, CONTEXT_INIT,
-   RESOURCE_CREATE, RESOURCE_INFO, MAP, EXECBUFFER, TRANSFER_TO/FROM_HOST,
-   WAIT, GEM_CLOSE), so the rs2 copy replaces `drmIoctl(fd, DRM_IOCTL_X,
-   arg)` with `Rs2GpuIoctl(h, X, arg)`, `mmap` of the MAP offset with the
-   offset itself, and drops what rs2 does not have yet: blob resources,
-   GEM_FLINK/OPEN and PRIME (sharing with other processes), fence fds
-   (`drmGetVersion`'s minor 0 already makes Mesa use none). The
-   resource cache (`winsys/virgl/common`) stays.
-2. **Presenting from the vtest winsys.** `virgl_vtest_flush_frontbuffer`
-   reads a window's back buffer with a transfer from the host into its
-   BO, waits, and hands the pixels to a software winsys's
-   `displaytarget_display`. rs2's does the same with the EGL driver's
-   existing software winsys (`winsys/sw/rs2`, GpiDrawBits into the PM
-   window, clipped by PM). Display targets are BOs with
-   `VIRGL_BIND_DISPLAY_TARGET` (vtest reads them back unflipped; whether
-   the PM copy has to flip rows is to be seen on the first frame).
-3. **Choosing the driver.** `rs2_initialize_impl` in the rs2 EGL driver
-   (`src/egl/drivers/rs2/egl_rs2.c`) makes its `pipe_screen` with
-   `virgl_create_screen` on the rs2 winsys when `Rs2GpuOpen` succeeds,
-   else llvmpipe as now; `GALLIUM_DRIVER=llvmpipe` (or softpipe) forces
-   software. The hgl frontend is unchanged. Meson: `-Dgallium-drivers=
-   llvmpipe,softpipe,virgl`, the rs2 winsys built when virgl is.
-4. **Then:** GLDEMO64, PGLTEST and GL32 on virgl; frame rates against
-   llvmpipe; WAIT that sleeps on the queue's interrupt; blob resources
-   for uploads; venus (Vulkan) once blob and the shared memory region are
-   in, with `-device virtio-gpu-gl-pci,blob=on,hostmem=...,venus=on`
-   and MoltenVK on the host.
+- **`src/gallium/winsys/virgl/rs2`**, a third `virgl_winsys` next to
+  Mesa's `drm` (Linux) and `vtest` (socket) ones. It is the DRM winsys cut
+  down to what rs2 has: the same requests through `Rs2GpuIoctl` instead of
+  `drmIoctl`, MAP's address used as is instead of an `mmap` offset, no blob
+  resources, no sharing (GEM_FLINK/OPEN, PRIME: `resource_create_from_handle`
+  and `resource_get_handle` fail), no fence fds. Fences are Mesa's
+  "legacy" ones: an 8-byte BO made after each submission, busy until the
+  work before it is done. For that the kernel gives a new BO the last fence
+  handed out (RESOURCE_CREATE is fenced on Linux, so a new BO is busy
+  there too). The resource cache (`winsys/virgl/common`) is shared.
+- **Presenting** (`flush_frontbuffer`, called by `eglSwapBuffers`): a
+  TRANSFER_FROM_HOST_3D of the back buffer into its BO, WAIT, then the
+  pixels go to the PM window through the software winsys's
+  `rs2_pm_present` (GpiDrawBits), the same path as llvmpipe. The rows come
+  back top-down, so nothing is flipped. virgl gives textures that it can
+  read back with copy transfers a 1-byte BO (`use_staging`); the rs2
+  winsys gives display targets (`VIRGL_BIND_DISPLAY_TARGET`/`SCANOUT`) a
+  full-size BO so they can be read back.
+- **Choosing the driver**: `rs2_initialize_impl` (`egl_rs2.c`) calls
+  `virgl_rs2_screen_create`, which opens the GPU, checks
+  `VIRTGPU_PARAM_3D_FEATURES` and makes the screen with virgl's driconf
+  defaults (BGRA emulation on GLES hosts such as ANGLE). If that fails,
+  llvmpipe as before.
+- **Depth formats**: the hgl frontend's visual asked for Z24_UNORM_S8_UINT
+  without checking; virgl on ANGLE does not have it (the host's context
+  then rejects the depth surface and drops everything after). The rs2 EGL
+  driver now picks the first depth/stencil format the screen supports
+  (on ANGLE: S8_UINT_Z24_UNORM).
+- Build: `-Dgallium-drivers=llvmpipe,softpipe,virgl`; virgl's libsync use
+  and the `virpipe` vtest path in `inline_sw_helper.h` are left out on rs2.
+
+GLDEMO64's selftest passes on both drivers:
+
+```text
+cargo xtask run --headless --timeout 150 --virtio-gpu-gl --init "RS2\GLDEMO64.EXE /SELFTEST"
+cargo xtask run --headless --timeout 240 --init "RS2\GLDEMO64.EXE /SELFTEST"
+```
+
+On virgl, GL_RENDERER is "virgl (ANGLE (Apple, ANGLE Metal Renderer: Apple
+M4 Pro, ...))", OpenGL ES 3.0, and desktop OpenGL 2.1: the host's virgl
+caps say GLSL 1.30, so the selftest accepts 2 on virgl. A new check reads
+the window back with GpiQueryPel after a swap (red bottom-left quarter,
+blue elsewhere), so presentation is checked the right way up on both.
+QEMU's `screendump` does not see the GL console (it is black), so
+pictures have to be checked from inside the guest. `VREND_DEBUG=err` in
+QEMU's environment makes virglrenderer report context errors on stderr.
+
+Open:
+
+- frame rates: GLDEMO64 draws on a 15 ms timer, so it does not show the
+  difference yet. A benchmark (no timer, `eglSwapInterval(0)`) is needed,
+  and so is a look at the cost of each swap's readback.
+- presenting copies host → BO → 24-bit DIB → PM back buffer. SET_SCANOUT
+  of the 3D resource, or one blit into the PM back buffer, would cut that.
+- OGL64.DLL (OS/2 OpenGL for 32-bit programs, PGLTEST) and OPENGL32 (GL32)
+  are separate Mesa builds and still use llvmpipe; they could take the
+  same winsys.
+- desktop GL 3.x+ needs a host with more than GLSL 1.30: a desktop-GL
+  virglrenderer, or ANGLE with a newer GLES.
+- WAIT that sleeps on the queue's interrupt; blob resources for uploads;
+  venus (Vulkan) once blob and the shared memory region are in, with
+  `-device virtio-gpu-gl-pci,blob=on,hostmem=...,venus=on` and MoltenVK
+  on the host.
+- resources are whole pages in the shared arena: Mesa's many small
+  buffers (each legacy fence is one) cost a page and a 64 KB-aligned
+  address each.
 
 Before the kernel half was there, the same driver could have been brought
 up on the vtest winsys over rs2's sockets to a `virgl_test_server` on the
