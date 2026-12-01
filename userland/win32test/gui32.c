@@ -863,6 +863,23 @@ static void nc_checks(void)
         DestroyWindow(k);
         DestroyWindow(p);
     }
+    /* Win32's EM_SETSEL does not scroll the caret into view (Delphi's
+     * Object Inspector selects all of a long value: its start shows);
+     * EM_SCROLLCARET does. */
+    {
+        HWND e = CreateWindowExA(0, "EDIT", "A value much too long for the box it is in", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 0, 0, 60, 20, main_wnd, NULL, inst, NULL);
+        LRESULT before, after, scrolled;
+        SetFocus(e);
+        before = SendMessageA(e, EM_POSFROMCHAR, 0, 0);
+        SendMessageA(e, EM_SETSEL, 0, -1);
+        after = SendMessageA(e, EM_POSFROMCHAR, 0, 0);
+        SendMessageA(e, EM_SCROLLCARET, 0, 0);
+        scrolled = SendMessageA(e, EM_POSFROMCHAR, 0, 0);
+        checkv("EM_SETSEL(0, -1) leaves the start in view", (short)LOWORD(after) == (short)LOWORD(before), (long)(short)LOWORD(after));
+        checkv("EM_SCROLLCARET scrolls to the caret", (short)LOWORD(scrolled) < (short)LOWORD(before), (long)(short)LOWORD(scrolled));
+        SetFocus(main_wnd);
+        DestroyWindow(e);
+    }
     /* SetROP2 applies to the pen: an R2_XORPEN outline drawn twice is
      * gone (Delphi's designer), R2_NOT inverts. */
     {

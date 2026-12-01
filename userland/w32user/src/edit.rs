@@ -982,12 +982,24 @@ pub fn proc_(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
         EM_SETSEL => {
             let (a, b) = (wp as i32, lp as i32);
             let n = ed(h).map_or(0, |e| e.text.len());
-            if a == -1 {
+            // It does not scroll the caret into view (EM_SCROLLCARET
+            // does): Delphi's Object Inspector selects all of a value
+            // that is wider than its box, which shows its start.
+            let (lo, c) = if a == -1 {
                 let c = ed(h).map_or(0, |e| e.caret);
-                set_sel(h, c, c);
+                (c, c)
             } else {
                 let b = if b < 0 || b as usize > n { n } else { b as usize };
-                set_sel(h, (a.max(0) as usize).min(n), b);
+                ((a.max(0) as usize).min(n), b)
+            };
+            if let Some(e) = ed(h) {
+                let (lo, c) = (e.fix(lo), e.fix(c));
+                if (e.anchor, e.caret) != (lo, c) {
+                    e.anchor = lo;
+                    e.caret = c;
+                    invalidate(h, None);
+                    place_caret(h);
+                }
             }
             1
         }

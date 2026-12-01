@@ -451,8 +451,16 @@ fn ctl_to32(h: u16, m: u32, wp: u16, lp: u32, f: &mut dyn FnMut(u32, u32, u32) -
             f(m, &mut a as *mut u32 as u32, &mut b as *mut u32 as u32);
             (a & 0xffff) | b << 16
         }
-        // EM_SETSEL(_, MAKELONG(start, end)), -1 ends.
-        EM_SETSEL => f(m, sx(lp as u16), sx((lp >> 16) as u16)),
+        // EM_SETSEL(fNoScroll, MAKELONG(start, end)), -1 ends: Windows
+        // 3.1 scrolls the caret into view unless told not to, Win32's
+        // EM_SETSEL never does (EM_SCROLLCARET).
+        EM_SETSEL => {
+            let r = f(m, sx(lp as u16), sx((lp >> 16) as u16));
+            if wp == 0 {
+                f(0x00b7, 0, 0);
+            }
+            r
+        }
         EM_GETRECT if !p.is_null() => {
             let mut r = [0i32; 4];
             let res = f(m, w, r.as_mut_ptr() as u32);

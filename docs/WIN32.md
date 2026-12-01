@@ -1052,6 +1052,19 @@ Standard page has each button twice (VCL's, then CLX's) and there is a
 Common Controls page (CLX's Win32 page). Its tooltips ("Edit
 (StdCtrls)") show while the IDE is the active application.
 
+The Object Inspector's values show from their start: Win32's EM_SETSEL
+does not scroll the caret into view (EM_SCROLLCARET does), and the
+Inspector's in-place editor selects all of a value wider than its box.
+Windows 3.1's EM_SETSEL did scroll, unless its wParam said not to, so
+the 16-bit message is translated to EM_SETSEL and EM_SCROLLCARET. GUI32
+checks it.
+
+An ActionBand pop-up (TPopupActionBar, the IDE's context menus) works in
+a program of one's own too, given an action bar style unit
+(XPStyleActnCtrls or StdStyleActnCtrls) in its uses clause, as the IDE
+adds when one drops the component (without one, creating the pop-up
+fails, and freeing it then raises "does not allow hiding").
+
 Selecting a control draws its outline on the form with an R2_XORPEN
 pen, twice (drawn, then erased). SetROP2 now applies to everything the
 pen draws (Rectangle, LineTo, polylines, ellipses...) as PM's line mix
