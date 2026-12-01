@@ -50,6 +50,57 @@ unsafe extern "C" {
     fn Rs2W32Modules(buf: *mut u32, max: u32) -> u32;
     #[link_name = "RS2API.435"]
     fn Rs2W32DebugRaise(rec: *const ExceptionRecord) -> u32;
+    #[link_name = "RS2API.4"]
+    fn Rs2DebugTrace(psz: *const u8) -> u32;
+    #[link_name = "DOSCALLS.227"]
+    fn DosScanEnv(name: *const u8, value: *mut *const u8) -> u32;
+}
+
+/// W32EXC=1 in the environment: every RaiseException on the serial log,
+/// a Delphi exception (0x0EEDFADE) with its class and message (programs
+/// that swallow exceptions, such as the Delphi IDE's Code Insight).
+unsafe fn log_raise(code: u32, eip: u32, info: &[u32; 15], n: u32) {
+    static mut ON: u8 = 2;
+    unsafe {
+        if ON == 2 {
+            let mut v: *const u8 = core::ptr::null();
+            ON = (DosScanEnv(b"W32EXC\0".as_ptr(), &mut v) == 0 && !v.is_null() && *v != b'0') as u8;
+        }
+        if ON != 1 {
+            return;
+        }
+        let mut b: alloc::vec::Vec<u8> = alloc::vec::Vec::new();
+        let hex = |b: &mut alloc::vec::Vec<u8>, v: u32| {
+            for i in (0..8).rev() {
+                b.push(b"0123456789ABCDEF"[((v >> (i * 4)) & 15) as usize]);
+            }
+        };
+        b.extend_from_slice(b"w32: raise ");
+        hex(&mut b, code);
+        b.extend_from_slice(b" at ");
+        hex(&mut b, eip);
+        // Delphi: info[0] the address, info[1] the object (its VMT's class
+        // name at -44, its message an AnsiString at +4).
+        if code == 0x0eed_fade && n >= 2 && info[1] > 0x10000 {
+            let obj = info[1] as *const u32;
+            let vmt = obj.read();
+            if vmt > 0x10000 {
+                let name = ((vmt as usize - 44) as *const u32).read() as *const u8;
+                if !name.is_null() {
+                    b.push(b' ');
+                    b.extend_from_slice(core::slice::from_raw_parts(name.add(1), name.read() as usize));
+                }
+                let msg = obj.add(1).read() as *const u8;
+                if !msg.is_null() {
+                    let len = ((msg as usize - 4) as *const u32).read().min(200) as usize;
+                    b.extend_from_slice(b": ");
+                    b.extend_from_slice(core::slice::from_raw_parts(msg, len));
+                }
+            }
+        }
+        b.push(0);
+        Rs2DebugTrace(b.as_ptr());
+    }
 }
 
 // ---- Windows structures ----
@@ -658,6 +709,7 @@ extern "C" fn rs2_w32_raise(rec: *mut ExceptionRecord, ctx: *mut Context, code: 
                 r.info[i] = params.add(i).read();
             }
         }
+        log_raise(code, r.address, &r.info, r.nparams);
         // A debugger has the first chance (it handled it: the caller goes
         // on after the raise).
         if Rs2W32DebugRaise(rec) != 0 {

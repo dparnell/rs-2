@@ -1059,6 +1059,17 @@ Windows 3.1's EM_SETSEL did scroll, unless its wParam said not to, so
 the 16-bit message is translated to EM_SETSEL and EM_SCROLLCARET. GUI32
 checks it.
 
+Code Insight works: typing `Main.` in the editor lists the form's
+fields and methods (filtered as one types, inserted with Enter), and an
+open bracket after a routine shows its parameters. Its list is an
+owner-drawn list box with LBS_NODATA that is told its item count with
+LB_SETCOUNT, which the list box did not know (so the count stayed 0 and
+the IDE never showed the list); the editor's key bindings also turn keys
+into characters with ToAscii (was a stub). Found with `W32EXC=1` in the
+environment, which logs every RaiseException (a Delphi exception with
+its class and message) on the serial log, and `apitrace`, whose
+DosQueryProcAddr lines now give the address found.
+
 An ActionBand pop-up (TPopupActionBar, the IDE's context menus) works in
 a program of one's own too, given an action bar style unit
 (XPStyleActnCtrls or StdStyleActnCtrls) in its uses clause, as the IDE

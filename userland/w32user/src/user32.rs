@@ -2109,6 +2109,107 @@ pub extern "stdcall" fn MapVirtualKeyExW(code: u32, ty: u32, _l: u32) -> u32 {
     MapVirtualKeyA(code, ty)
 }
 
+/// The US keyboard's punctuation keys: (virtual key, plain, shifted).
+const OEM_KEYS: [(u8, u8, u8); 11] = [
+    (0xba, b';', b':'),
+    (0xbb, b'=', b'+'),
+    (0xbc, b',', b'<'),
+    (0xbd, b'-', b'_'),
+    (0xbe, b'.', b'>'),
+    (0xbf, b'/', b'?'),
+    (0xc0, b'`', b'~'),
+    (0xdb, b'[', b'{'),
+    (0xdc, b'\\', b'|'),
+    (0xdd, b']', b'}'),
+    (0xde, b'\'', b'"'),
+];
+const SHIFTED_DIGITS: &[u8; 10] = b")!@#$%^&*(";
+
+/// The character a virtual key types on a US keyboard, with Shift, Caps
+/// Lock and Ctrl as given (Ctrl with a letter: its control character).
+fn vk_char(vk: u32, shift: bool, caps: bool, ctrl: bool) -> Option<u8> {
+    let vk = vk as u8;
+    let c = match vk {
+        b'A'..=b'Z' => {
+            if ctrl {
+                return Some(vk - b'A' + 1);
+            }
+            if shift != caps { vk } else { vk + 32 }
+        }
+        b'0'..=b'9' => if shift { SHIFTED_DIGITS[(vk - b'0') as usize] } else { vk },
+        0x60..=0x69 => b'0' + vk - 0x60,
+        0x6a => b'*',
+        0x6b => b'+',
+        0x6d => b'-',
+        0x6e => b'.',
+        0x6f => b'/',
+        0x20 => b' ',
+        0x0d => b'\r',
+        0x08 => 8,
+        0x09 => b'\t',
+        0x1b => 27,
+        _ => {
+            let &(_, plain, shifted) = OEM_KEYS.iter().find(|k| k.0 == vk)?;
+            match (ctrl, plain) {
+                (true, b'[') => 27,
+                (true, b'\\') => 28,
+                (true, b']') => 29,
+                (true, _) => return None,
+                _ => if shift { shifted } else { plain },
+            }
+        }
+    };
+    Some(c)
+}
+
+/// ToAscii(virtual key, scan code, key state[256], out WORD, flags): the
+/// character the key makes in that state (1), or none (0). Delphi's
+/// editor key bindings (Code Insight's Ctrl+Space) turn keys into
+/// characters with it.
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn ToAscii(vk: u32, scan: u32, state: u32, out: u32, _fl: u32) -> i32 {
+    if scan & 0x8000 != 0 || out == 0 {
+        return 0; // a release
+    }
+    let down = |k: usize| state != 0 && unsafe { *((state as usize + k) as *const u8) } & 0x80 != 0;
+    let caps = state != 0 && unsafe { *((state as usize + 0x14) as *const u8) } & 1 != 0;
+    let (shift, ctrl, alt) = (down(0x10), down(0x11), down(0x12));
+    if alt && !ctrl {
+        return 0;
+    }
+    match vk_char(vk, shift, caps, ctrl && !alt) {
+        Some(c) => {
+            unsafe { *(out as *mut u16) = c as u16 };
+            1
+        }
+        None => 0,
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn ToAsciiEx(vk: u32, scan: u32, state: u32, out: u32, fl: u32, _hkl: u32) -> i32 {
+    ToAscii(vk, scan, state, out, fl)
+}
+
+/// ToUnicode: as ToAscii, into a buffer of WCHARs.
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn ToUnicode(vk: u32, scan: u32, state: u32, out: u32, n: i32, fl: u32) -> i32 {
+    if n < 1 {
+        return 0;
+    }
+    let mut w = 0u16;
+    let r = ToAscii(vk, scan, state, &mut w as *mut u16 as u32, fl);
+    if r == 1 && out != 0 {
+        unsafe { *(out as *mut u16) = w };
+    }
+    r
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn ToUnicodeEx(vk: u32, scan: u32, state: u32, out: u32, n: i32, fl: u32, _hkl: u32) -> i32 {
+    ToUnicode(vk, scan, state, out, n, fl)
+}
+
 /// VkKeyScan: the virtual key of a character, shift (1) in the high
 /// byte.
 #[unsafe(no_mangle)]
@@ -2122,7 +2223,15 @@ pub extern "stdcall" fn VkKeyScanA(c: u32) -> i16 {
         b'\t' => 0x09,
         8 => 0x08,
         27 => 0x1b,
-        _ => -1,
+        _ => {
+            if let Some(i) = SHIFTED_DIGITS.iter().position(|&d| d == c) {
+                return 0x100 | (b'0' + i as u8) as i16;
+            }
+            match OEM_KEYS.iter().find(|k| k.1 == c || k.2 == c) {
+                Some(&(vk, plain, _)) => if c == plain { vk as i16 } else { 0x100 | vk as i16 },
+                None => -1,
+            }
+        }
     }
 }
 

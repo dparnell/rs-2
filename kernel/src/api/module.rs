@@ -557,6 +557,9 @@ pub fn dos_query_proc_addr(c: &mut Ctx) -> u32 {
         // 16-bit entry points are returned as 16:16 pointers.
         Ok(t) => {
             let v = if t.is16 && m.format != loader::Format::Virtual { (t.sel as u32) << 16 | t.off as u32 } else { t.flat };
+            if super::tracing() {
+                crate::trace!("    at {v:#x}");
+            }
             c.write_u32(ppfn, v);
             0
         }

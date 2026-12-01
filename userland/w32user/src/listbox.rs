@@ -23,6 +23,7 @@ const LBS_MULTIPLESEL: u32 = 0x0008;
 const LBS_OWNERDRAWFIXED: u32 = 0x0010;
 const LBS_OWNERDRAWVARIABLE: u32 = 0x0020;
 const LBS_HASSTRINGS: u32 = 0x0040;
+const LBS_NODATA: u32 = 0x2000;
 const LBS_USETABSTOPS: u32 = 0x0080;
 const LBS_NOINTEGRALHEIGHT: u32 = 0x0100;
 const LBS_WANTKEYBOARDINPUT: u32 = 0x0400;
@@ -60,6 +61,7 @@ const LB_GETCARETINDEX: u16 = 0x0180 + 31;
 const LB_SETITEMHEIGHT: u16 = 0x0180 + 32;
 const LB_GETITEMHEIGHT: u16 = 0x0180 + 33;
 const LB_FINDSTRINGEXACT: u16 = 0x0180 + 34;
+const LB_SETCOUNT: u16 = 0x01a7;
 
 const LBN_SELCHANGE: u16 = 1;
 const LBN_DBLCLK: u16 = 2;
@@ -713,6 +715,30 @@ pub fn proc_(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
         }
         LB_GETTEXTLEN => lb(h).and_then(|l| l.items.get(wp as usize)).map_or(LB_ERR, |it| if has_strings(h) { it.text.len() as u32 } else { 4 }),
         LB_GETCOUNT => lb(h).map_or(0, |l| l.items.len() as u32),
+        // LB_SETCOUNT(n): a no-data list box (LBS_NODATA, owner-drawn)
+        // has n items, nothing stored for them (Delphi's Code Insight
+        // list).
+        LB_SETCOUNT => {
+            if style(h) & LBS_NODATA == 0 {
+                return LB_ERR;
+            }
+            let Some(l) = lb(h) else { return LB_ERR };
+            let n = wp as usize;
+            l.items.truncate(n);
+            while l.items.len() < n {
+                l.items.push(Item { text: Vec::new(), data: 0, sel: false });
+            }
+            let last = n as i32 - 1;
+            if l.cur > last {
+                l.cur = -1;
+            }
+            l.caret = l.caret.min(last.max(0));
+            l.anchor = l.anchor.min(last.max(0));
+            l.top = l.top.min(last.max(0));
+            update_bar(h);
+            invalidate(h, None);
+            0
+        }
         LB_SELECTSTRING => {
             let s = crate::far_str(lp).unwrap_or(b"").to_vec();
             let i = find(h, wp as i32, &s, false);

@@ -880,6 +880,36 @@ static void nc_checks(void)
         SetFocus(main_wnd);
         DestroyWindow(e);
     }
+    /* Keys to characters (Delphi's editor key bindings): ToAscii with a
+     * key state; VkKeyScan of punctuation. */
+    {
+        BYTE ks[256];
+        WORD w = 0;
+        int n;
+        memset(ks, 0, sizeof ks);
+        n = ToAscii('A', 0x1e, ks, &w, 0);
+        checkv("ToAscii('A')", n == 1 && w == 'a', (long)w);
+        ks[VK_SHIFT] = 0x80;
+        n = ToAscii(0xba, 0x27, ks, &w, 0);
+        checkv("ToAscii(VK_OEM_1, Shift) is ':'", n == 1 && w == ':', (long)w);
+        ks[VK_SHIFT] = 0;
+        ks[VK_CONTROL] = 0x80;
+        n = ToAscii('C', 0x2e, ks, &w, 0);
+        checkv("ToAscii(Ctrl+C) is 3", n == 1 && w == 3, (long)w);
+        n = ToAscii(VK_F1, 0x3b, ks, &w, 0);
+        check("ToAscii(F1): no character", n == 0);
+        checkv("VkKeyScanA(':') is Shift+VK_OEM_1", VkKeyScanA(':') == 0x1ba, (long)VkKeyScanA(':'));
+    }
+    /* LB_SETCOUNT: a no-data list box has as many items as it is told
+     * (Delphi's Code Insight list); other list boxes refuse. */
+    {
+        HWND nd = CreateWindowExA(0, "LISTBOX", "", WS_CHILD | LBS_NODATA | LBS_OWNERDRAWFIXED, 0, 0, 100, 100, main_wnd, NULL, inst, NULL);
+        HWND pl = CreateWindowExA(0, "LISTBOX", "", WS_CHILD, 0, 0, 100, 100, main_wnd, NULL, inst, NULL);
+        check("LB_SETCOUNT of a no-data list box", SendMessageA(nd, LB_SETCOUNT, 464, 0) == 0 && SendMessageA(nd, LB_GETCOUNT, 0, 0) == 464);
+        check("LB_SETCOUNT of another is LB_ERR", SendMessageA(pl, LB_SETCOUNT, 5, 0) == LB_ERR && SendMessageA(pl, LB_GETCOUNT, 0, 0) == 0);
+        DestroyWindow(nd);
+        DestroyWindow(pl);
+    }
     /* SetROP2 applies to the pen: an R2_XORPEN outline drawn twice is
      * gone (Delphi's designer), R2_NOT inverts. */
     {
