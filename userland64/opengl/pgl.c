@@ -397,7 +397,7 @@ void ogl_pglSwapBuffers(uint32_t hab, uint32_t hwnd)
     TRACE("pglSwapBuffers(%#x)", hwnd);
     if (c && c->hwnd == hwnd) {
         ogl_bind();
-        ogl_ci_present(hwnd);
+        ogl_ci_present(hwnd, 0, 0);
         eglSwapBuffers(dpy, proc_surf);
     } else
         ogl_log("pglSwapBuffers(%#x): not the current window", hwnd);
@@ -413,7 +413,7 @@ static void show_single(void)
     }
     TRACE("flush: %s", c->single ? "shown" : "double-buffered");
     if (c->single && c->hwnd) {
-        ogl_ci_present(c->hwnd);
+        ogl_ci_present(c->hwnd, 0, 0);
         eglSwapBuffers(dpy, proc_surf);
     }
 }

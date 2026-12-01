@@ -131,8 +131,9 @@ void ogl_ci_select_palette(EGLContext ctx, uint32_t hpal)
         c->hpal = hpal;
 }
 
-/* Before the current context shows window hwnd: its palette, or none. */
-void ogl_ci_present(uint32_t hwnd)
+/* Before the current context shows window hwnd: its palette, or none.
+ * WGL gives the DC's colours, `n` of them, over the default ones. */
+void ogl_ci_present(uint32_t hwnd, const uint32_t *pal, int n)
 {
     if (!hwnd)
         return;
@@ -150,6 +151,11 @@ void ogl_ci_present(uint32_t hwnd)
         for (LONG i = 0; i < n && i < 256; i++)
             c->pal[i] = buf[i] & 0xffffff;
         pthread_mutex_unlock(&buf_lock);
+    }
+    if (pal) {
+        default_palette(c->pal);
+        for (int i = 0; i < n; i++)
+            c->pal[i] = pal[i];
     }
     c->hwnd = hwnd;
     eglRs2SetWindowPaletteRS2(hwnd, c->pal);

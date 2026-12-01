@@ -81,7 +81,7 @@ static struct visualconfig *visuals;
 static EGLConfig *configs;
 static int nformats;
 /* W32USER's Rs2W32DcWindow (32-bit, stdcall): a DC's PM window. */
-static uint32_t dcwindow;
+static uint32_t dcwindow, current_object, palette_entries, stock_palette;
 
 static struct wcontext {
     EGLContext ctx;
@@ -143,9 +143,18 @@ static struct current *cur(void)
     return c;
 }
 
-uint32_t ogl_w32_init(uint32_t fn)
+/* W32GL's table of W32USER's functions: Rs2W32DcWindow,
+ * GetCurrentObject, GetPaletteEntries, GetStockObject. */
+uint32_t ogl_w32_init(uint32_t table)
 {
-    dcwindow = fn;
+    const uint32_t *t = P(table);
+    if (t) {
+        dcwindow = t[0];
+        current_object = t[1];
+        palette_entries = t[2];
+        uint32_t a = 15; /* DEFAULT_PALETTE */
+        stock_palette = t[3] ? ogl_call32(t[3], &a, 1) : 0;
+    }
     return 1;
 }
 
@@ -160,6 +169,25 @@ static int init(void)
 static uint32_t hwnd_of(uint32_t hdc)
 {
     return hdc && dcwindow ? ogl_call32(dcwindow, &hdc, 1) : 0;
+}
+
+/* Before showing window hwnd through DC hdc: a color index context's
+ * colours are the logical palette selected into the DC (PALETTEENTRY:
+ * red, green, blue, flags), the default ones past its end; with the
+ * stock palette, the default ones. */
+static void present(uint32_t hdc, uint32_t hwnd)
+{
+    uint32_t pal[256], n = 0;
+    if (ogl_ci_is(eglGetCurrentContext()) && current_object && palette_entries) {
+        uint32_t a[4] = {hdc, 5 /* OBJ_PAL */};
+        uint32_t hpal = ogl_call32(current_object, a, 2);
+        uint32_t b[4] = {hpal, 0, 256, ogl_ptr32(pal, "a palette")};
+        if (hpal && (hpal & 0xffff) != (stock_palette & 0xffff) && b[3])
+            n = ogl_call32(palette_entries, b, 4);
+        for (uint32_t i = 0; i < n && i < 256; i++)
+            pal[i] = (pal[i] & 0xff) << 16 | (pal[i] & 0xff00) | (pal[i] >> 16 & 0xff);
+    }
+    ogl_ci_present(hwnd, pal, n > 256 ? 256 : n);
 }
 
 static struct window *window(uint32_t hwnd, int make)
@@ -491,7 +519,7 @@ uint32_t ogl_wglSwapBuffers(uint32_t hdc)
     struct current *me = cur();
     uint32_t hwnd = hwnd_of(hdc);
     if (me->hglrc && me->hwnd == hwnd) {
-        ogl_ci_present(hwnd);
+        present(hdc, hwnd);
         return eglSwapBuffers(dpy, me->surf);
     }
     ogl_log("SwapBuffers(%#x): not the thread's current window", hdc);
@@ -518,7 +546,7 @@ void ogl_wgl_show_single(void)
 {
     struct current *me = cur();
     if (me->hglrc && me->single) {
-        ogl_ci_present(me->hwnd);
+        present(me->hdc, me->hwnd);
         eglSwapBuffers(dpy, me->surf);
     }
 }

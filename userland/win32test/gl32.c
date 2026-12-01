@@ -472,6 +472,28 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
     COLORREF shown = GetPixel(dc3, 128, 256 - 100), bg = GetPixel(dc3, 2, 256 - 250);
     checkv("color index: the window shows the palette's colors", shown == RGB(255, 0, 255) && bg == RGB(255, 255, 0),
            (long)shown);
+    /* With a logical palette selected into the DC: its colors. */
+    struct {
+        WORD version, n;
+        PALETTEENTRY e[8];
+    } lp = {0x300, 8};
+    lp.e[3] = (PALETTEENTRY){0, 128, 255, 0};
+    lp.e[5] = (PALETTEENTRY){200, 100, 0, 0};
+    HPALETTE hpal = CreatePalette((LOGPALETTE *)&lp);
+    HPALETTE old_pal = SelectPalette(dc3, hpal, FALSE);
+    RealizePalette(dc3);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glBegin(GL_TRIANGLES);
+    glVertex2f(-0.8f, -0.8f);
+    glVertex2f(0.8f, -0.8f);
+    glVertex2f(0, 0.8f);
+    glEnd();
+    SwapBuffers(dc3);
+    shown = GetPixel(dc3, 128, 256 - 100), bg = GetPixel(dc3, 2, 256 - 250);
+    checkv("color index: the window shows the DC's palette", shown == RGB(200, 100, 0) && bg == RGB(0, 128, 255),
+           (long)shown);
+    SelectPalette(dc3, old_pal, FALSE);
+    DeleteObject(hpal);
     wglMakeCurrent(NULL, NULL);
     check("wglDeleteContext: color index", wglDeleteContext(ctx3));
     ReleaseDC(w3, dc3);

@@ -87,7 +87,7 @@ int ogl_ci_add(EGLContext ctx);
 void ogl_ci_remove(EGLContext ctx);
 int ogl_ci_is(EGLContext ctx);
 void ogl_ci_select_palette(EGLContext ctx, uint32_t hpal);
-void ogl_ci_present(uint32_t hwnd);
+void ogl_ci_present(uint32_t hwnd, const uint32_t *pal, int n);
 int ogl_ci_call(uint32_t ordinal, const uint32_t *args, uint64_t *r);
 /* WGL (wgl.c). */
 uint32_t ogl_wglChoosePixelFormat(uint32_t a0, uint32_t a1);

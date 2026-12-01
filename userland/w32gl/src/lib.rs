@@ -30,6 +30,10 @@ unsafe extern "C" {
 #[unsafe(no_mangle)]
 static mut W32GL_ENTRY: [u32; 2] = [0, 0];
 
+/// W32USER's Rs2W32DcWindow, GetCurrentObject, GetPaletteEntries and
+/// GetStockObject, for OGL64's WGL (ogl_w32_init).
+static mut W32USER_FNS: [u32; 4] = [0; 4];
+
 /// 0: OGL64 not loaded yet, 1: being loaded, 2: loaded, 3: failed.
 static STATE: AtomicU32 = AtomicU32::new(0);
 /// This DLL's module handle (wglGetProcAddress looks in its exports).
@@ -114,16 +118,21 @@ extern "C" fn load() {
         core::sync::atomic::compiler_fence(Ordering::SeqCst);
         core::ptr::write_volatile(&raw mut (*p)[1], 0x6b);
     }
-    // OGL64 finds a DC's window through W32USER.
+    // OGL64 finds a DC's window and palette through W32USER.
     let mut user = 0u32;
-    let mut dcwindow = 0usize;
     unsafe {
+        let t = &raw mut W32USER_FNS;
         if os2::DosLoadModule(fail.as_mut_ptr(), fail.len() as u32, c"W32USER".as_ptr().cast(), &mut user) == 0 {
-            os2::DosQueryProcAddr(user, 0, c"Rs2W32DcWindow".as_ptr().cast(), &mut dcwindow);
+            let names = [c"Rs2W32DcWindow", c"GetCurrentObject", c"GetPaletteEntries", c"GetStockObject"];
+            for (i, n) in names.iter().enumerate() {
+                let mut f = 0usize;
+                os2::DosQueryProcAddr(user, 0, n.as_ptr().cast(), &mut f);
+                (*t)[i] = f as u32;
+            }
         }
         let init: extern "C" fn() = exports::ogl_w32_init;
         let init: extern "stdcall" fn(u32) -> u32 = core::mem::transmute(init);
-        init(dcwindow as u32);
+        init(t as u32);
     }
     STATE.store(2, Ordering::Release);
 }
