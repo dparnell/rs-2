@@ -2046,7 +2046,11 @@ pub extern "stdcall" fn GetKeyboardState(p: *mut u8) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SetKeyboardState(_p: u32) -> i32 {
+pub extern "stdcall" fn SetKeyboardState(p: *const [u8; 256]) -> i32 {
+    if p.is_null() {
+        return 0;
+    }
+    wnd::set_key_states(unsafe { &*p });
     1
 }
 

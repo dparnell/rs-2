@@ -594,7 +594,7 @@ import.
 | WINSPOOL (in W32USER, spool.rs) | the printers as programs find them: EnumPrinters (levels 1, 2, 4, 5; PRINTER_ENUM_DEFAULT), OpenPrinter, ClosePrinter, GetPrinter, GetDefaultPrinter, DocumentProperties (the size, the defaults, DM_IN_BUFFER's changes, DM_IN_PROMPT's job properties dialog), DeviceCapabilities (rs2's PostScript driver's forms, bins, resolution), A and W. A printer is a spooler queue, as for printer DCs (print.rs). StartDocPrinter, WritePrinter and the rest are stubs. Delphi's TPrinter finds the printers and prints (BeginDoc, its Canvas, EndDoc: the job is PostScript in C:\SPOOL\OUTPUT). GUI32 checks them |
 
 `ADV32.EXE` (`adv32.c`, MinGW) checks them: `adv32 done: 0 failure(s) in
-457 checks`.
+468 checks`.
 
 ### Winsock
 
@@ -712,8 +712,10 @@ with its TToolButtons, drew nothing otherwise).
 | ComboBoxEx (ComboBoxEx32) | done: a window holding an owner-drawn combo box (the type its style gives, CBS_HASSTRINGS so typing and the edit work) that keeps the items' text; images, selected images, indents and lParams here (text and images may be asked for, CBEN_GETDISPINFO), drawn when the combo box asks (the selection field too); CB_* passed on, the combo box's notifications passed up as the ComboBoxEx's. VCL's TShellComboBox uses it |
 | Animation (SysAnimate32) | done: silent AVI clips from an "AVI" resource or a file (ACM_OPEN), uncompressed (8, 16, 24, 32 bits a pel) or RLE8, played on a timer (ACM_PLAY: a range of frames, a number of times or for ever; ACM_STOP, ACM_ISPLAYING), ACS_CENTER (else the control takes the frame's size), ACS_TRANSPARENT (the first pel's colour shows the parent's WM_CTLCOLORSTATIC background), ACS_AUTOPLAY, ACN_START and ACN_STOP. Windows' common clips (the copy and find animations in SHELL32's resources) are not there |
 
-The functions W32CCTL lacks are W32STUB's stubs, for GetProcAddress too
-(Delphi's CommCtrl calls FlatSB_* found so without a check).
+The flat scroll bars (InitializeFlatSB, FlatSB_*) are the window's own
+scroll bars, as Windows' are on a window not made flat: VCL's forms and
+scrolling controls set their scroll bars through them. The functions
+W32CCTL lacks are W32STUB's stubs, for GetProcAddress too.
 
 ### Rich edit
 
@@ -787,6 +789,16 @@ Lines.LoadFromStream, SelAttributes and Paragraph read and set,
 FindText, Lines.SaveToFile and LoadFromFile giving the same RTF again,
 Lines.Add/Insert/Delete, PlainText, TRichEdit.Print: a page of
 PostScript in C:\SPOOL\OUTPUT) passes.
+
+TMaskEdit works too: its text formatted by the mask, typing (characters
+the mask refuses are dropped), the cursor kept on the next blank. It
+puts its cursor by SetKeyboardState with Shift down and sending itself
+VK_LEFT: SetKeyboardState writes PM's key state table
+(WinSetKeyboardStateTable), which GetKeyState reads; when it was a stub,
+the mask edit saw a plain Left, moved its cursor again and ran out of
+stack. (A mask that keeps its literals, `;1;`, wants them in Text:
+`'(555) 123-4567'`, not `'5551234567'`, which leaves the mask blank on
+Windows too.)
 
 ### Polite stubs
 

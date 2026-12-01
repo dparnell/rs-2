@@ -2348,22 +2348,42 @@ fn scan_letter(scan: u8) -> u8 {
     0
 }
 
-/// GetKeyState: bit 15 down, bit 0 toggled.
-pub fn key_state(vk: u16) -> u16 {
-    let pm = match vk {
+/// PM's virtual key for a Windows one (None: PM keeps no state for it).
+fn pm_vk(vk: u16) -> Option<u16> {
+    Some(match vk {
         0x90 => 0x1d,
         0x91 => 0x1c,
         0x70..=0x7b => 0x20 + (vk - 0x70),
         0xa0 | 0xa1 => 0x09,
         0xa2 | 0xa3 => 0x0a,
         0xa4 | 0xa5 => 0x0b,
-        _ => match VKEYS.iter().find(|v| v.1 == vk) {
-            Some(&(p, _)) => p,
-            None => return 0,
-        },
-    };
+        _ => VKEYS.iter().find(|v| v.1 == vk)?.0,
+    })
+}
+
+/// GetKeyState: bit 15 down, bit 0 toggled.
+pub fn key_state(vk: u16) -> u16 {
+    let Some(pm) = pm_vk(vk) else { return 0 };
     let s = unsafe { WinGetKeyState(HWND_DESKTOP, pm as i32) };
     (if s & 0x8000 != 0 { 0x8000 } else { 0 }) | (s & 1) as u16
+}
+
+/// SetKeyboardState: the 256 Windows key states (0x80 down, 0x01
+/// toggled) into PM's table, which GetKeyState reads and input updates.
+/// Delphi's TMaskEdit sends itself VK_LEFT with Shift set down this way.
+pub fn set_key_states(t: &[u8; 256]) {
+    let mut pm = [0u8; 256];
+    unsafe { WinSetKeyboardStateTable(HWND_DESKTOP, pm.as_mut_ptr(), 0) };
+    for vk in 0..256u16 {
+        // The left and right keys share PM's: the generic key's state.
+        if (0xa0..=0xa5).contains(&vk) {
+            continue;
+        }
+        if let Some(p) = pm_vk(vk) {
+            pm[p as usize] = t[vk as usize] & 0x81;
+        }
+    }
+    unsafe { WinSetKeyboardStateTable(HWND_DESKTOP, pm.as_mut_ptr(), 1) };
 }
 
 /// MessageBeep(0).
