@@ -39,9 +39,21 @@
 //! resource) and the timer tick moves it to where the pointer is
 //! ([`move_cursor`]), so it follows the mouse whatever the applications
 //! do.
+//!
+//! 3D (virgl): when the device offers VIRTIO_GPU_F_VIRGL (QEMU's
+//! `virtio-gpu-gl-pci` with virglrenderer on the host) the driver takes it
+//! and VIRTIO_GPU_F_CONTEXT_INIT, reads the capability sets, and gives
+//! [`crate::api::gpu`] contexts, 3D resources backed by guest pages,
+//! transfers and command submission. Transfers and SUBMIT_3D are fenced
+//! (VIRTIO_GPU_FLAG_FENCE): they go on the control queue without waiting,
+//! and the device returns them once the host's GPU has done the work, so
+//! a returned fenced command is a signalled fence. Fence numbers rise on
+//! one timeline for all contexts (the host retires them in order), so
+//! [`fence_done`] compares with the highest one returned.
 
+use alloc::vec;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use bootinfo::Framebuffer;
 
@@ -57,6 +69,25 @@ const CMD_SET_SCANOUT: u32 = 0x0103;
 const CMD_RESOURCE_FLUSH: u32 = 0x0104;
 const CMD_TRANSFER_TO_HOST_2D: u32 = 0x0105;
 const CMD_RESOURCE_ATTACH_BACKING: u32 = 0x0106;
+const CMD_GET_CAPSET_INFO: u32 = 0x0108;
+const CMD_GET_CAPSET: u32 = 0x0109;
+const CMD_CTX_CREATE: u32 = 0x0200;
+const CMD_CTX_DESTROY: u32 = 0x0201;
+const CMD_CTX_ATTACH_RESOURCE: u32 = 0x0202;
+const CMD_CTX_DETACH_RESOURCE: u32 = 0x0203;
+const CMD_RESOURCE_CREATE_3D: u32 = 0x0204;
+const CMD_TRANSFER_TO_HOST_3D: u32 = 0x0205;
+const CMD_TRANSFER_FROM_HOST_3D: u32 = 0x0206;
+const CMD_SUBMIT_3D: u32 = 0x0207;
+const RESP_OK_CAPSET_INFO: u32 = 0x1102;
+const RESP_OK_CAPSET: u32 = 0x1103;
+/// Feature bits: 3D (virgl) and context types (CTX_CREATE's context_init).
+const F_VIRGL: u64 = 1 << 0;
+const F_CONTEXT_INIT: u64 = 1 << 4;
+/// ctrl_hdr.flags: the command carries a fence.
+const FLAG_FENCE: u32 = 1;
+/// Configuration: num_capsets.
+const CFG_NUM_CAPSETS: usize = 12;
 const CMD_UPDATE_CURSOR: u32 = 0x0300;
 const CMD_MOVE_CURSOR: u32 = 0x0301;
 /// VIRTIO_GPU_FORMAT_B8G8R8A8_UNORM (a cursor's pixels: 0xAARRGGBB).
@@ -114,6 +145,49 @@ const MODES: [(u32, u32); 10] = [
     (1920, 1200),
 ];
 
+/// A command on the control queue that nobody waits for: a tick's
+/// transfer or flush, or a fenced 3D command (its buffers go when it
+/// returns).
+enum Inflight {
+    Tick,
+    Fenced { fence: u64, cmd: u32, mem: Dma, resp: usize },
+}
+
+/// A capability set the host offers (GET_CAPSET_INFO).
+#[derive(Clone, Copy, Debug)]
+pub struct Capset {
+    pub id: u32,
+    pub max_version: u32,
+    pub max_size: u32,
+}
+
+/// RESOURCE_CREATE_3D's parameters (Gallium's: `pipe_texture_target`,
+/// virgl format, bind flags, ...).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Create3d {
+    pub target: u32,
+    pub format: u32,
+    pub bind: u32,
+    pub width: u32,
+    pub height: u32,
+    pub depth: u32,
+    pub array_size: u32,
+    pub last_level: u32,
+    pub nr_samples: u32,
+    pub flags: u32,
+}
+
+/// A TRANSFER_TO/FROM_HOST_3D: the box (x, y, z, w, h, d) of mip `level`
+/// and where it is in the backing (`offset`, row and layer strides).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Transfer3d {
+    pub boxx: [u32; 6],
+    pub offset: u64,
+    pub level: u32,
+    pub stride: u32,
+    pub layer_stride: u32,
+}
+
 struct Gpu {
     dev: Device,
     q: Virtqueue,
@@ -141,7 +215,18 @@ struct Gpu {
     cursor_backing: Option<Dma>,
     cursor_sent: Option<(u32, u32, bool)>,
     cursor_busy: bool,
+    /// Commands on the control queue by descriptor head (see [`Inflight`]).
+    inflight: Vec<Option<Inflight>>,
+    /// 3D: VIRTIO_GPU_F_VIRGL and F_CONTEXT_INIT were negotiated; the
+    /// capability sets; the next fence number.
+    virgl: bool,
+    context_init: bool,
+    capsets: Vec<Capset>,
+    next_fence: u64,
 }
+
+/// The highest fence number the device has returned.
+static FENCE_DONE: AtomicU64 = AtomicU64::new(0);
 
 static GPU: SpinLock<Option<Gpu>> = SpinLock::new(None);
 /// The driver shows a framebuffer ([`tick`] has flushing to do).
@@ -170,40 +255,99 @@ impl Gpu {
     fn reap(&mut self, head: Option<u16>) -> bool {
         let mut found = false;
         while let Some(u) = self.q.pop() {
-            if Some(u.head) == head {
-                found = true;
-            } else {
-                self.pending = self.pending.saturating_sub(1);
+            match self.inflight.get_mut(u.head as usize).and_then(|s| s.take()) {
+                Some(Inflight::Tick) => self.pending = self.pending.saturating_sub(1),
+                Some(Inflight::Fenced { fence, cmd, mem, resp }) => {
+                    let r = unsafe { (mem.ptr(resp) as *const u32).read_volatile() };
+                    if r != RESP_OK_NODATA {
+                        crate::println!("virtio-gpu: fenced command {cmd:#x} failed ({r:#x})");
+                    }
+                    FENCE_DONE.fetch_max(fence, Ordering::AcqRel);
+                }
+                None => found |= Some(u.head) == head,
             }
         }
         found
     }
 
-    /// Run a command and wait for the device: the response type (0 if the
-    /// device did not answer). The response is at SYNC_RESP.
-    fn call(&mut self, cmd: u32, body: &[u32], resp_len: usize) -> u32 {
-        let len = self.request(SYNC_REQ, cmd, body);
-        self.put(SYNC_RESP, &[0]);
-        let bufs = [Buf::out(self.mem.addr(SYNC_REQ), len), Buf::into(self.mem.addr(SYNC_RESP), resp_len)];
-        // Make room if tick commands fill the queue.
+    /// Wait until the queue has room for `n` descriptors (tick and fenced
+    /// commands may fill it); false if it never does.
+    fn room(&mut self, n: usize) -> bool {
+        let pace = self.dev.status_reg();
         for _ in 0..SYNC_POLLS {
-            if self.q.free_count() >= 2 || self.pending == 0 {
-                break;
+            if self.q.free_count() >= n {
+                return true;
             }
             self.reap(None);
-            self.dev.status_reg().read8();
+            pace.read8();
         }
-        let Some(head) = self.q.add(&bufs) else { return 0 };
+        false
+    }
+
+    /// Put a chain on the queue and wait for the device to return it.
+    fn call_bufs(&mut self, cmd: u32, bufs: &[Buf]) -> bool {
+        if !self.room(bufs.len()) {
+            crate::println!("virtio-gpu: no room on the queue for command {cmd:#x}");
+            return false;
+        }
+        let Some(head) = self.q.add(bufs) else { return false };
         self.q.kick();
         let pace = self.dev.status_reg();
         for _ in 0..SYNC_POLLS {
             if self.reap(Some(head)) {
-                return self.get(SYNC_RESP);
+                return true;
             }
             pace.read8();
         }
         crate::println!("virtio-gpu: command {cmd:#x} timed out");
-        0
+        false
+    }
+
+    /// Run a command and wait for the device: the response type (0 if the
+    /// device did not answer). The response is at SYNC_RESP.
+    fn call(&mut self, cmd: u32, body: &[u32], resp_len: usize) -> u32 {
+        self.call_ctx(cmd, 0, body, resp_len)
+    }
+
+    /// [`Gpu::call`] for a command of 3D context `ctx`.
+    fn call_ctx(&mut self, cmd: u32, ctx: u32, body: &[u32], resp_len: usize) -> u32 {
+        let len = self.request(SYNC_REQ, cmd, body);
+        self.put(SYNC_REQ + 16, &[ctx]);
+        self.put(SYNC_RESP, &[0]);
+        let bufs = [Buf::out(self.mem.addr(SYNC_REQ), len), Buf::into(self.mem.addr(SYNC_RESP), resp_len)];
+        if self.call_bufs(cmd, &bufs) { self.get(SYNC_RESP) } else { 0 }
+    }
+
+    fn ok_ctx(&mut self, cmd: u32, ctx: u32, body: &[u32]) -> bool {
+        let r = self.call_ctx(cmd, ctx, body, HDR);
+        if r != RESP_OK_NODATA {
+            crate::println!("virtio-gpu: command {cmd:#x} (context {ctx}) failed ({r:#x})");
+        }
+        r == RESP_OK_NODATA
+    }
+
+    /// Queue a fenced command of context `ctx` (header, `body`, then
+    /// `data`) without waiting: its fence number.
+    fn fenced(&mut self, cmd: u32, ctx: u32, body: &[u32], data: &[u8]) -> Option<u64> {
+        let len = HDR + body.len() * 4 + data.len();
+        let resp = len.next_multiple_of(64);
+        let mem = Dma::new(resp + HDR)?;
+        let fence = self.next_fence;
+        let words = [cmd, FLAG_FENCE, fence as u32, (fence >> 32) as u32, ctx, 0];
+        for (i, w) in words.iter().chain(body.iter()).enumerate() {
+            unsafe { (mem.ptr(i * 4) as *mut u32).write_volatile(*w) };
+        }
+        mem.write(HDR + body.len() * 4, data);
+        if !self.room(2) {
+            crate::println!("virtio-gpu: no room on the queue for command {cmd:#x}");
+            return None;
+        }
+        let bufs = [Buf::out(mem.addr(0), len), Buf::into(mem.addr(resp), HDR)];
+        let head = self.q.add(&bufs)?;
+        self.next_fence += 1;
+        self.inflight[head as usize] = Some(Inflight::Fenced { fence, cmd, mem, resp });
+        self.q.kick();
+        Some(fence)
     }
 
     fn ok(&mut self, cmd: u32, body: &[u32]) -> bool {
@@ -292,11 +436,11 @@ impl Gpu {
             put(fs, &[CMD_RESOURCE_FLUSH, 0, 0, 0, 0, 0, rect[0], rect[1], rect[2], rect[3], id, 0]);
             let x = [Buf::out(t.addr(xs), HDR + 32), Buf::into(t.addr(xs + RESP_AT), HDR)];
             let f = [Buf::out(t.addr(fs), HDR + 24), Buf::into(t.addr(fs + RESP_AT), HDR)];
-            if self.q.add(&x).is_none() {
-                break;
-            }
+            let Some(hx) = self.q.add(&x) else { break };
+            self.inflight[hx as usize] = Some(Inflight::Tick);
             self.pending += 1;
-            if self.q.add(&f).is_some() {
+            if let Some(hf) = self.q.add(&f) {
+                self.inflight[hf as usize] = Some(Inflight::Tick);
                 self.pending += 1;
             }
             crate::display::count_update(rect[2], rect[3]);
@@ -347,9 +491,10 @@ impl Gpu {
 }
 
 pub fn attach(mut dev: Device) {
-    if dev.negotiate(0).is_none() {
+    if dev.negotiate(F_VIRGL | F_CONTEXT_INIT).is_none() {
         return;
     }
+    let (virgl, context_init) = (dev.has(F_VIRGL), dev.has(F_CONTEXT_INIT));
     let (Some(q), Some(mem), Some(tick_mem)) = (dev.queue(0, QUEUE_SIZE), Dma::new(4096), Dma::new(4096)) else {
         crate::println!("virtio-gpu {}: cannot set up the control queue", dev.name());
         dev.fail();
@@ -378,7 +523,24 @@ pub fn attach(mut dev: Device) {
         cursor_backing: None,
         cursor_sent: None,
         cursor_busy: false,
+        inflight: (0..QUEUE_SIZE).map(|_| None).collect(),
+        virgl,
+        context_init,
+        capsets: Vec::new(),
+        next_fence: 1,
     };
+    if virgl {
+        let n = g.dev.cfg32(CFG_NUM_CAPSETS);
+        for i in 0..n.min(16) {
+            if g.call(CMD_GET_CAPSET_INFO, &[i, 0], HDR + 16) == RESP_OK_CAPSET_INFO {
+                let at = SYNC_RESP + HDR;
+                let c = Capset { id: g.get(at), max_version: g.get(at + 4), max_size: g.get(at + 8) };
+                crate::println!("virtio-gpu: capset {} version {} ({} bytes)", c.id, c.max_version, c.max_size);
+                g.capsets.push(c);
+            }
+        }
+        crate::println!("virtio-gpu: 3D (virgl){}", if context_init { ", context types" } else { "" });
+    }
     let displays = g.display_info();
     g.preferred = displays.first().copied().unwrap_or((1024, 768));
     crate::println!(
@@ -590,4 +752,159 @@ pub fn move_cursor(x: u32, y: u32, visible: bool) {
     if gpu.cursor_cmd(CMD_MOVE_CURSOR, x, y, id, (0, 0)) {
         gpu.cursor_sent = Some((x, y, visible));
     }
+}
+
+// ---- 3D (virgl): used by crate::api::gpu ----
+
+/// Whether the device does 3D (VIRTIO_GPU_F_VIRGL), and whether contexts
+/// take a capability set (F_CONTEXT_INIT).
+pub fn virgl() -> (bool, bool) {
+    GPU.lock().as_ref().map_or((false, false), |g| (g.virgl, g.context_init))
+}
+
+/// The capability sets the host offers.
+pub fn capsets() -> Vec<Capset> {
+    GPU.lock().as_ref().map_or(Vec::new(), |g| g.capsets.clone())
+}
+
+/// GET_CAPSET: capability set `id` at `version` (at most its max_size).
+pub fn get_capset(id: u32, version: u32) -> Option<Vec<u8>> {
+    let mut g = GPU.lock();
+    let gpu = g.as_mut()?;
+    let size = gpu.capsets.iter().find(|c| c.id == id)?.max_size as usize;
+    let mem = Dma::new(64 + HDR + size)?;
+    for (i, w) in [CMD_GET_CAPSET, 0, 0, 0, 0, 0, id, version].iter().enumerate() {
+        unsafe { (mem.ptr(i * 4) as *mut u32).write_volatile(*w) };
+    }
+    let bufs = [Buf::out(mem.addr(0), HDR + 8), Buf::into(mem.addr(64), HDR + size)];
+    if !gpu.call_bufs(CMD_GET_CAPSET, &bufs) {
+        return None;
+    }
+    let r = unsafe { (mem.ptr(64) as *const u32).read_volatile() };
+    if r != RESP_OK_CAPSET {
+        crate::println!("virtio-gpu: GET_CAPSET {id} v{version} failed ({r:#x})");
+        return None;
+    }
+    Some(mem.bytes(64 + HDR, size).to_vec())
+}
+
+/// A new resource id (shared with the 2D resources).
+pub fn new_resource_id() -> u32 {
+    let mut g = GPU.lock();
+    let Some(gpu) = g.as_mut() else { return 0 };
+    let id = gpu.next_id;
+    gpu.next_id += 1;
+    id
+}
+
+/// CTX_CREATE: context `ctx` of capability set `capset` (0: the
+/// host's default, virgl), named `name` for the host's logs.
+pub fn ctx_create(ctx: u32, capset: u32, name: &[u8]) -> bool {
+    let mut g = GPU.lock();
+    let Some(gpu) = g.as_mut() else { return false };
+    let name = &name[..name.len().min(64)];
+    let mut body = [0u32; 2 + 16];
+    body[0] = name.len() as u32;
+    body[1] = if gpu.context_init { capset & 0xff } else { 0 };
+    for (i, b) in name.iter().enumerate() {
+        body[2 + i / 4] |= (*b as u32) << (8 * (i % 4));
+    }
+    gpu.ok_ctx(CMD_CTX_CREATE, ctx, &body)
+}
+
+pub fn ctx_destroy(ctx: u32) -> bool {
+    let mut g = GPU.lock();
+    g.as_mut().is_some_and(|gpu| gpu.ok_ctx(CMD_CTX_DESTROY, ctx, &[]))
+}
+
+/// CTX_ATTACH_RESOURCE or CTX_DETACH_RESOURCE.
+pub fn ctx_resource(ctx: u32, res: u32, attach: bool) -> bool {
+    let cmd = if attach { CMD_CTX_ATTACH_RESOURCE } else { CMD_CTX_DETACH_RESOURCE };
+    let mut g = GPU.lock();
+    g.as_mut().is_some_and(|gpu| gpu.ok_ctx(cmd, ctx, &[res, 0]))
+}
+
+/// RESOURCE_CREATE_3D `res`, then RESOURCE_ATTACH_BACKING with `pages`
+/// (physical page addresses; runs of adjacent ones become one entry).
+pub fn resource_create_3d(res: u32, c: &Create3d, pages: &[u64]) -> bool {
+    let mut runs: Vec<(u64, u32)> = Vec::new();
+    for &p in pages {
+        match runs.last_mut() {
+            Some((a, n)) if *a + *n as u64 == p && *n < 1 << 30 => *n += 4096,
+            _ => runs.push((p, 4096)),
+        }
+    }
+    let Some(mem) = Dma::new(64 + HDR + 8 + runs.len() * 16) else { return false };
+    let mut g = GPU.lock();
+    let Some(gpu) = g.as_mut() else { return false };
+    let body = [res, c.target, c.format, c.bind, c.width, c.height, c.depth, c.array_size, c.last_level, c.nr_samples, c.flags, 0];
+    if !gpu.ok(CMD_RESOURCE_CREATE_3D, &body) {
+        return false;
+    }
+    let mut words = vec![CMD_RESOURCE_ATTACH_BACKING, 0, 0, 0, 0, 0, res, runs.len() as u32];
+    for &(a, n) in &runs {
+        words.extend_from_slice(&[a as u32, (a >> 32) as u32, n, 0]);
+    }
+    for (i, w) in words.iter().enumerate() {
+        unsafe { (mem.ptr(64 + i * 4) as *mut u32).write_volatile(*w) };
+    }
+    let bufs = [Buf::out(mem.addr(64), words.len() * 4), Buf::into(mem.addr(0), HDR)];
+    let r = if gpu.call_bufs(CMD_RESOURCE_ATTACH_BACKING, &bufs) { unsafe { (mem.ptr(0) as *const u32).read_volatile() } } else { 0 };
+    if r != RESP_OK_NODATA {
+        crate::println!("virtio-gpu: backing of resource {res} not attached ({r:#x})");
+        gpu.ok(CMD_RESOURCE_UNREF, &[res, 0]);
+        return false;
+    }
+    true
+}
+
+/// RESOURCE_UNREF (the host lets go of the backing too).
+pub fn resource_unref(res: u32) -> bool {
+    let mut g = GPU.lock();
+    g.as_mut().is_some_and(|gpu| gpu.ok(CMD_RESOURCE_UNREF, &[res, 0]))
+}
+
+/// TRANSFER_TO_HOST_3D (`to_host`) or TRANSFER_FROM_HOST_3D of resource
+/// `res` in context `ctx`, fenced: its fence number.
+pub fn transfer_3d(ctx: u32, res: u32, to_host: bool, t: &Transfer3d) -> Option<u64> {
+    let cmd = if to_host { CMD_TRANSFER_TO_HOST_3D } else { CMD_TRANSFER_FROM_HOST_3D };
+    let b = t.boxx;
+    let body = [b[0], b[1], b[2], b[3], b[4], b[5], t.offset as u32, (t.offset >> 32) as u32, res, t.level, t.stride, t.layer_stride];
+    let mut g = GPU.lock();
+    g.as_mut()?.fenced(cmd, ctx, &body, &[])
+}
+
+/// SUBMIT_3D of a command stream (`cmds`, whole dwords) to context `ctx`,
+/// fenced: its fence number.
+pub fn submit_3d(ctx: u32, cmds: &[u8]) -> Option<u64> {
+    let mut g = GPU.lock();
+    g.as_mut()?.fenced(CMD_SUBMIT_3D, ctx, &[cmds.len() as u32, 0], cmds)
+}
+
+/// Whether fence `f` has signalled (0 always has).
+pub fn fence_done(f: u64) -> bool {
+    FENCE_DONE.load(Ordering::Acquire) >= f
+}
+
+/// Wait up to `ms` for fence `f`, collecting what the device returns
+/// (the control queue is polled; the wait yields the CPU).
+pub fn wait_fence(f: u64, ms: u64) -> bool {
+    if fence_done(f) {
+        return true;
+    }
+    let Some(pace) = GPU.lock().as_ref().map(|g| g.dev.status_reg()) else { return false };
+    super::wait(
+        ms,
+        || {
+            pace.read8();
+        },
+        || {
+            if let Some(mut g) = GPU.try_lock() {
+                if let Some(gpu) = g.as_mut() {
+                    gpu.reap(None);
+                }
+            }
+            fence_done(f)
+        },
+    )
 }

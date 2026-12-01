@@ -20,6 +20,7 @@ pub mod exceptions64;
 pub mod file;
 pub mod filelock;
 pub mod fsctl;
+pub mod gpu;
 pub mod ioctl;
 pub mod cdioctl;
 pub mod oemdev;

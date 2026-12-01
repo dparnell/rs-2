@@ -75,6 +75,9 @@ const RS2API_PTR_ARGS: &[(u16, u16)] = &[
     (216, 0b100),      // Rs2SockGetName(s, peer, addr)
     (217, 0b1011),     // Rs2NetResolve(name, addrs, max, count)
     (421, 0),          // Rs2Win16Selector(op, sel, value): no pointers but op 11's
+    (710, 0),          // Rs2GpuOpen(phgpu) (api/gpu.rs: any address)
+    (711, 0),          // Rs2GpuClose(hgpu)
+    (712, 0),          // Rs2GpuIoctl(hgpu, request, arg)
 ];
 
 /// Entries that return a pointer through argument `n`: the 32-bit
