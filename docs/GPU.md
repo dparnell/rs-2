@@ -1,6 +1,6 @@
 # Hardware-accelerated 3D: OpenGL, Vulkan and WebGPU
 
-Status: phase 1 under way. OpenGL, OpenGL ES (EGL), Vulkan and WebGPU
+Status: phase 1 under way; phase 2 (virtio-gpu 3D) has its kernel half. OpenGL, OpenGL ES (EGL), Vulkan and WebGPU
 (wgpu for Rust programs, WEBGPU.DLL's webgpu.h for C) run in PM windows on Mesa's llvmpipe and
 lavapipe (see "Phase 1 so far"); the rest is plan. This
 records what rs2 needs for 3D graphics, which pieces come from existing
@@ -420,36 +420,118 @@ fallback when there is no GPU driver.
 
 ### Phase 2: virtio-gpu 3D
 
-Kernel (`gpu.rs`):
+#### Phase 2 so far
 
-- negotiate VIRTIO_GPU_F_VIRGL, F_CONTEXT_INIT, F_RESOURCE_BLOB,
-  F_RESOURCE_UUID; find the host-visible shared memory region (a PCI
-  capability, `VIRTIO_PCI_CAP_SHARED_MEMORY_CFG`)
-- CTX_CREATE (with a context type: virgl or venus), CTX_DESTROY,
-  CTX_ATTACH_RESOURCE, SUBMIT_3D
-- RESOURCE_CREATE_3D, TRANSFER_TO_HOST_3D, TRANSFER_FROM_HOST_3D
-- RESOURCE_CREATE_BLOB, RESOURCE_MAP_BLOB / UNMAP_BLOB (mapped into
-  processes from the shared memory region)
-- fenced commands (VIRTIO_GPU_FLAG_FENCE, per-context rings with
-  F_CONTEXT_INIT) completing on the control queue's interrupt
-- the 2D path keeps working for the screens and PM
+- **Host.** Homebrew's QEMU (11.1) has no virglrenderer, no
+  `virtio-gpu-gl-pci` and no GL-capable display. UTM.app ships QEMU
+  (10.0.2) as a framework built with virglrenderer on ANGLE (Metal):
+  `tools/qemu-utm/qemu-utm.sh` builds a small launcher that loads it and
+  calls its `qemu_init`/`qemu_main_loop`, with UTM's firmware directory
+  and `ANGLE_DEFAULT_PLATFORM=metal`. The GL display that works headless
+  is a spice server, `-display none -spice unix=on,addr=SOCK,gl=on`
+  (`egl-headless` finds no desktop-GL config in ANGLE). `cargo xtask run
+  --virtio-gpu-gl` adds `virtio-gpu-gl-pci` and that spice server
+  (work/qemu-spice.sock) and uses UTM's QEMU on macOS; `RS2_QEMU` names
+  another binary (on Linux the distribution's QEMU with `-display
+  sdl,gl=on` would do). UTM's device has `venus=off`, `blob=off` by default.
+- **Kernel driver** (`kernel/src/drivers/virtio/gpu.rs`): takes
+  VIRTIO_GPU_F_VIRGL and F_CONTEXT_INIT when offered, reads the capability
+  sets (GET_CAPSET_INFO at attach, GET_CAPSET on demand), and has
+  CTX_CREATE (with a capability set when context types are there),
+  CTX_DESTROY, CTX_ATTACH/DETACH_RESOURCE, RESOURCE_CREATE_3D with
+  ATTACH_BACKING (a scatter list of guest pages, adjacent pages merged),
+  RESOURCE_UNREF, TRANSFER_TO/FROM_HOST_3D and SUBMIT_3D. Transfers and
+  submissions are fenced (VIRTIO_GPU_FLAG_FENCE) and queued without
+  waiting; the device returns a fenced command when the host GPU has
+  finished it, and the driver records the highest fence returned (one
+  timeline: the host retires fences in order). The control queue keeps a
+  table of what is in flight by descriptor head (tick flushes, fenced
+  commands and their buffers), so the 2D path (damage flushes, mode
+  changes, the cursor) runs beside 3D unchanged. Waiting for a fence polls
+  the queue and yields the CPU.
+- **The interface** (`kernel/src/api/gpu.rs`, RS2API 710-712):
+  `Rs2GpuOpen(&hgpu)`, `Rs2GpuClose(hgpu)` and `Rs2GpuIoctl(hgpu,
+  request, arg)`, callable from 64-bit and 32-bit code. A handle is what
+  an open DRM file is on Linux: one host context (made on first use, or
+  by CONTEXT_INIT with a capability set) and its buffer objects. The
+  requests are Linux's DRM_VIRTGPU_* numbers with Linux's structures
+  (`virtgpu_drm.h`), so Mesa's winsys code calls them as it calls
+  `drmIoctl`: GETPARAM, GET_CAPS, CONTEXT_INIT, RESOURCE_CREATE (a 3D
+  resource and its backing pages, attached to the context), RESOURCE_INFO,
+  MAP (maps the BO into the caller; `offset` is the address), EXECBUFFER
+  (SUBMIT_3D; the BOs listed are busy until its fence), TRANSFER_TO_HOST,
+  TRANSFER_FROM_HOST, WAIT (NOWAIT gives ERROR_BUSY), and rs2's GEM_CLOSE
+  (0x80). Everything a process has goes when it ends.
+- **VIRGL64.EXE** (userland64/c/samples/virgl64.c) checks it without
+  Mesa: GETPARAM, the VIRGL2 capability set (GLSL level, renderer
+  string), a 64x64 B8G8R8A8 render target, a virgl command stream that
+  makes a surface, sets the framebuffer and clears it, a fenced readback,
+  WAIT, and the pixels through the mapping:
 
-Mesa: the virgl and venus drivers with a winsys over the kernel calls.
-They can be brought up before the kernel half: Mesa's "vtest" back ends
-talk to virglrenderer's `virgl_test_server` over a socket, which rs2
-already has (Winsock / BSD sockets to the host through QEMU's network).
+  ```text
+  cargo xtask run --headless --timeout 150 --virtio-gpu-gl --init "RS2\VIRGL64.EXE"
+  ```
 
-Host. Homebrew's QEMU is built without virglrenderer. On macOS:
+  On UTM's QEMU on an Apple M4 Pro all 15 checks pass: the host offers
+  capability sets 1 (VIRGL, version 1, 308 bytes) and 2 (VIRGL2, version 2,
+  1376 bytes), GLSL level 130, 2D textures up to 16384, renderer "ANGLE
+  (Apple, ANGLE Metal Renderer: Apple M4 Pro, ...)"; the clear comes back
+  as 0xff4080bf in every pixel. That QEMU does not offer F_CONTEXT_INIT.
 
-- OpenGL (virgl): QEMU with virglrenderer over ANGLE on Metal, as UTM
-  builds it, with `-device virtio-vga-gl` and a GL-capable display
-- Vulkan (venus): virglrenderer with venus over MoltenVK, `-device
-  virtio-gpu-gl,blob=on,hostmem=...,venus=on`
-- `xtask run --virtio-gpu-3d` takes the QEMU binary from an environment
-  variable when it is not the default one
+Open in the kernel:
 
-On a Linux host the distribution's QEMU works: `-device virtio-vga-gl
--display sdl,gl=on` (add `blob=on,venus=on` for Vulkan).
+- the control queue's interrupt (MSI-X) for fences instead of polling,
+  and a fence wait that sleeps; fences as event semaphores for PM programs
+- BOs are mapped through shared-memory objects in the shared arena (a
+  64 KB-aligned address each, taken when the BO is made); 64-bit programs
+  should get them in their own 64-bit arena
+- blob resources: F_RESOURCE_BLOB, the host-visible shared memory region
+  (`VIRTIO_PCI_CAP_SHARED_MEMORY_CFG`), RESOURCE_CREATE_BLOB, MAP_BLOB /
+  UNMAP_BLOB; needed for venus (Vulkan) and for zero-copy uploads
+- rings (F_CONTEXT_INIT's per-context fence rings) and fence file
+  descriptors (EXECBUFFER's FENCE_FD flags are refused, so Mesa sees no
+  explicit fences), sharing BOs between processes (GEM_FLINK/OPEN, PRIME)
+- SET_SCANOUT of a 3D resource for full-screen programs
+
+#### Mesa on it: the plan
+
+Mesa's virgl driver (`src/gallium/drivers/virgl`) talks to a `virgl_winsys`.
+Mesa has two: `winsys/virgl/drm` (Linux, `drmIoctl` on a DRM file) and
+`winsys/virgl/vtest` (a socket to `virgl_test_server`). rs2's is a third,
+`src/gallium/winsys/virgl/rs2`, made of both:
+
+1. **Commands and buffers from the DRM winsys.** `virgl_drm_winsys.c`
+   uses exactly the requests above (GETPARAM, GET_CAPS, CONTEXT_INIT,
+   RESOURCE_CREATE, RESOURCE_INFO, MAP, EXECBUFFER, TRANSFER_TO/FROM_HOST,
+   WAIT, GEM_CLOSE), so the rs2 copy replaces `drmIoctl(fd, DRM_IOCTL_X,
+   arg)` with `Rs2GpuIoctl(h, X, arg)`, `mmap` of the MAP offset with the
+   offset itself, and drops what rs2 does not have yet: blob resources,
+   GEM_FLINK/OPEN and PRIME (sharing with other processes), fence fds
+   (`drmGetVersion`'s minor 0 already makes Mesa use none). The
+   resource cache (`winsys/virgl/common`) stays.
+2. **Presenting from the vtest winsys.** `virgl_vtest_flush_frontbuffer`
+   reads a window's back buffer with a transfer from the host into its
+   BO, waits, and hands the pixels to a software winsys's
+   `displaytarget_display`. rs2's does the same with the EGL driver's
+   existing software winsys (`winsys/sw/rs2`, GpiDrawBits into the PM
+   window, clipped by PM). Display targets are BOs with
+   `VIRGL_BIND_DISPLAY_TARGET` (vtest reads them back unflipped; whether
+   the PM copy has to flip rows is to be seen on the first frame).
+3. **Choosing the driver.** `rs2_initialize_impl` in the rs2 EGL driver
+   (`src/egl/drivers/rs2/egl_rs2.c`) makes its `pipe_screen` with
+   `virgl_create_screen` on the rs2 winsys when `Rs2GpuOpen` succeeds,
+   else llvmpipe as now; `GALLIUM_DRIVER=llvmpipe` (or softpipe) forces
+   software. The hgl frontend is unchanged. Meson: `-Dgallium-drivers=
+   llvmpipe,softpipe,virgl`, the rs2 winsys built when virgl is.
+4. **Then:** GLDEMO64, PGLTEST and GL32 on virgl; frame rates against
+   llvmpipe; WAIT that sleeps on the queue's interrupt; blob resources
+   for uploads; venus (Vulkan) once blob and the shared memory region are
+   in, with `-device virtio-gpu-gl-pci,blob=on,hostmem=...,venus=on`
+   and MoltenVK on the host.
+
+Before the kernel half was there, the same driver could have been brought
+up on the vtest winsys over rs2's sockets to a `virgl_test_server` on the
+host; with the kernel interface in, that is no longer needed.
 
 VMware SVGA3D (Mesa's `svga` driver over a vmwgfx-like interface) would
 serve VMware users, but VMware Fusion on Apple Silicon does not run x86
