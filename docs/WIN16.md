@@ -891,7 +891,8 @@ that panel alone, its links numbered as the outline's panels (ipf's
 `Compiler::number_links`). The last eight are kept, and a window keeps
 its own while it shows it. Delphi 7's D7REF.HLP (18 MB) opens into a
 1 MB outline with a peak of about 13 MB on the host (converting all of
-it took 100 MB besides the file). The help manager's Search finds words
+it took 100 MB besides the file); in the VM, WINHELP shows Delphi 7's
+F1 topic from it allocating 24 MB in all. The help manager's Search finds words
 of the titles only in a Windows help file (WinHelp 3 has no full-text
 search either; its Search is the index). `hlp2ipf` with `HLP_LAZY=word`
 in the environment measures this way.

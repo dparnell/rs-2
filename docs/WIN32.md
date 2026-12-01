@@ -1073,12 +1073,16 @@ DosQueryProcAddr lines now give the address found.
 F1 in the editor works: the IDE asks WinHelp for
 `IE(AL("ShowMessage",4),...,"JK(\"E:\D7\Help\d7.hlp\",\"ShowMessage\")")`
 and WINHELP shows the ShowMessage topic of the Component Reference
-(D7REF.HLP). It needs memory: WINHELP converts the whole 18 MB help file
-to IPF, which with the IDE (and Firebird) running does not fit in a
-512 MB machine; with 1 GB it does. When committed memory finds no free
-page the kernel now says so on the serial log ("out of memory: ...")
-before the program's access violation. W32USER logs every WinHelp
-request.
+(D7REF.HLP), in the default 512 MB machine. The help manager converts a
+Windows help file a topic at a time (docs/WIN16.md "Windows Help"):
+WINHELP opens the 18 MB D7REF.HLP reading only its lookup trees and
+topic headers and allocates 24 MB in all (apitrace=WINHELP: 34
+DosAllocMem calls, the largest 4.2 MB) where converting the whole file
+to IPF took three 17 MB copies of it and a 16 MB topic stream besides
+the conversion, which did not fit next to the IDE below 1 GB. When
+committed memory finds no free page the kernel says so on the serial
+log ("out of memory: ...") before the program's access violation.
+W32USER logs every WinHelp request.
 
 An ActionBand pop-up (TPopupActionBar, the IDE's context menus) works in
 a program of one's own too, given an action bar style unit
