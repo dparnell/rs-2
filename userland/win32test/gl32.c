@@ -404,6 +404,35 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
                GetTextExtentPointI(dc, gi, 2, &si) && GetTextExtentPoint32A(dc, "HV", 2, &sa) && si.cx == sa.cx &&
                    si.cy == sa.cy,
                si.cx);
+        /* GetCharacterPlacement: left to right, kerned when asked. */
+        {
+            char os[8] = {0};
+            UINT ord[4];
+            int dx[4], cp[4];
+            WORD gl[4];
+            GCP_RESULTSA gr = {sizeof gr, os, ord, dx, cp, NULL, (LPWSTR)gl, 4, 0};
+            SIZE ext;
+            GetTextExtentPoint32A(dc, "AVAH", 4, &ext);
+            DWORD e0 = GetCharacterPlacementA(dc, "AVAH", 4, 0, NULL, 0);
+            DWORD e1 = GetCharacterPlacementA(dc, "AVAH", 4, 0, &gr, GCP_USEKERNING);
+            checkv("GetCharacterPlacement: the extent", e0 == MAKELONG(ext.cx, ext.cy), (long)LOWORD(e0));
+            checkv("GetCharacterPlacement: kerned advances, carets, glyphs",
+                   e1 && gr.nGlyphs == 4 && gr.nMaxFit == 4 && !strcmp(os, "AVAH") && ord[2] == 2 &&
+                       dx[0] == cw['A'] + av && dx[3] == cw['H'] && cp[0] == 0 && cp[1] == dx[0] &&
+                       cp[3] == dx[0] + dx[1] + dx[2] && gl[3] == gi[0] && gl[1] == gi[1] &&
+                       LOWORD(e1) == dx[0] + dx[1] + dx[2] + dx[3],
+                   dx[0]);
+            GCP_RESULTSA g2 = {sizeof g2, NULL, NULL, dx, NULL, NULL, NULL, 4, 0};
+            DWORD e2 = GetCharacterPlacementA(dc, "AVAH", 4, cw['A'] + cw['V'], &g2, GCP_MAXEXTENT);
+            checkv("GetCharacterPlacement: GCP_MAXEXTENT",
+                   g2.nMaxFit == 2 && g2.nGlyphs == 2 && LOWORD(e2) == cw['A'] + cw['V'], g2.nMaxFit);
+            WCHAR ow[4];
+            GCP_RESULTSW gw = {sizeof gw, ow, NULL, NULL, NULL, NULL, gl, 2, 0};
+            checkv("GetCharacterPlacementW",
+                   GetCharacterPlacementW(dc, L"HV", 2, 0, &gw, 0) && gw.nGlyphs == 2 && ow[1] == L'V' &&
+                       gl[0] == gi[0] && gl[1] == gi[1],
+                   gl[0]);
+        }
         HFONT sys = SelectObject(dc, GetStockObject(SYSTEM_FONT));
         check("GetOutlineTextMetrics: none for a raster font", GetOutlineTextMetricsA(dc, 0, NULL) == 0);
         check("GetKerningPairs: none for a raster font", GetKerningPairsA(dc, 0, NULL) == 0);

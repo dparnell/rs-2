@@ -2,8 +2,8 @@
 //! (1 bit, or 5, 17 or 65 levels of grey) or its outline (TrueType's
 //! quadratic splines, or cubic Béziers), through the program's MAT2;
 //! GetOutlineTextMetricsA/W, GetKerningPairsA/W, the ABC widths,
-//! GetGlyphIndicesA/W and the glyph index (`I`) widths from the same
-//! file.
+//! GetGlyphIndicesA/W, the glyph index (`I`) widths and
+//! GetCharacterPlacementA/W from the same file.
 //!
 //! The outlines are those of the file PM draws the DC's face with (as
 //! PMWIN's fonts.rs picks it: IBM's Type 1 font in PSFONTS where
@@ -516,16 +516,12 @@ fn pfm_kerning(d: &[u8]) -> (Vec<(char, char, i32)>, f64) {
     (out, units)
 }
 
-/// GetKerningPairs(hdc, n, KERNINGPAIR *): the DC's TrueType face's
-/// pairs (TrueType's kern table, or a Type 1 font's PFM) in logical
-/// units at its size: as many as `n` (all of them counted with no
-/// buffer); A form pairs as code page 1252 characters, those it lacks
-/// left out.
-fn kerning_pairs(h: u32, n: u32, p: u32, wide: bool) -> u32 {
-    let hdc = (h & 0xffff) as u16;
-    let Some((f, em, xr, font, (family, style))) = dc_face(hdc) else { return 0 };
+/// The DC's TrueType face's kerning pairs (Unicode, font units; read
+/// once) and pels per unit.
+fn kerning(hdc: u16) -> Option<(&'static [(char, char, i32)], f64)> {
+    let (f, em, xr, font, (family, style)) = dc_face(hdc)?;
     if !gdi::FACES[(f.wface as usize).min(gdi::FACES.len() - 1)].tt {
-        return 0;
+        return None;
     }
     let slot = &mut KERNING.get()[family][style];
     let k: &'static (Vec<(char, char, i32)>, f64) = match *slot {
@@ -536,7 +532,16 @@ fn kerning_pairs(h: u32, n: u32, p: u32, wide: bool) -> u32 {
             k
         }
     };
-    let s = em * xr / k.1;
+    Some((&k.0, em * xr / k.1))
+}
+
+/// GetKerningPairs(hdc, n, KERNINGPAIR *): the DC's TrueType face's
+/// pairs (TrueType's kern table, or a Type 1 font's PFM) in logical
+/// units at its size: as many as `n` (all of them counted with no
+/// buffer); A form pairs as code page 1252 characters, those it lacks
+/// left out.
+fn kerning_pairs(h: u32, n: u32, p: u32, wide: bool) -> u32 {
+    let Some((k, s)) = kerning((h & 0xffff) as u16) else { return 0 };
     let code = |c: char| -> Option<u16> {
         let c = c as u32;
         if wide || c < 0x80 {
@@ -545,7 +550,7 @@ fn kerning_pairs(h: u32, n: u32, p: u32, wide: bool) -> u32 {
         crate::cptab::CP1252.iter().position(|&u| u as u32 == c).map(|i| 0x80 + i as u16)
     };
     let mut count = 0u32;
-    for &(a, b, v) in &k.0 {
+    for &(a, b, v) in k {
         let (Some(a), Some(b)) = (code(a), code(b)) else { continue };
         if p != 0 {
             if count >= n {
@@ -749,4 +754,97 @@ pub extern "stdcall" fn GetGlyphIndicesA(h: u32, t: u32, n: i32, out: u32, fl: u
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn GetGlyphIndicesW(h: u32, t: u32, n: i32, out: u32, fl: u32) -> u32 {
     glyph_indices(h, t, n, out, fl, true)
+}
+
+/// GetCharacterPlacement(hdc, text, n, max, GCP_RESULTS *, flags): text
+/// laid out left to right as TextOut draws it (no reordering, ligatures
+/// or shaping: each character one glyph). Fills what the GCP_RESULTS
+/// asks for, up to its nGlyphs: the string, the order (each in place),
+/// the advances (kerned with GCP_USEKERNING), the caret positions, the
+/// classes (all GCPCLASS_LATIN) and the glyph indices; with
+/// GCP_MAXEXTENT only the characters that fit in `max`, nMaxFit their
+/// count. Returns the extent (width, then height in the high word) of
+/// what was laid out.
+fn character_placement(h: u32, t: u32, n: i32, max: i32, r: u32, flags: u32, wide: bool) -> u32 {
+    const GCP_USEKERNING: u32 = 0x0008;
+    const GCP_MAXEXTENT: u32 = 0x0010_0000;
+    const GCPCLASS_LATIN: u8 = 1;
+    let hdc = (h & 0xffff) as u16;
+    if dc(hdc).is_none() || n < 0 || (t == 0 && n > 0) {
+        return 0;
+    }
+    let chars: Vec<u32> = (0..n as usize).map(|i| unsafe { if wide { *(t as *const u16).add(i) as u32 } else { *(t as *const u8).add(i) as u32 } }).collect();
+    // Each character's advance: PM's for the first 256, else the outline's.
+    let widths = gdi::char_widths(hdc);
+    let tt = tt_face(hdc);
+    let mut dx: Vec<i32> = chars
+        .iter()
+        .map(|&c| match (c, tt) {
+            (0..=0xff, _) => widths[c as usize] as i32,
+            (_, Some((s, font))) => floor(font.outline(to_char(c, wide)).1 * s + 0.5) as i32,
+            _ => gdi::ave_width(hdc),
+        })
+        .collect();
+    if flags & GCP_USEKERNING != 0
+        && let Some((k, s)) = kerning(hdc)
+    {
+        for i in 0..dx.len().saturating_sub(1) {
+            let (a, b) = (to_char(chars[i], wide), to_char(chars[i + 1], wide));
+            if let Some(&(_, _, v)) = k.iter().find(|&&(x, y, _)| x == a && y == b) {
+                dx[i] += floor(v as f64 * s + 0.5) as i32;
+            }
+        }
+    }
+    let mut fit = dx.len();
+    if flags & GCP_MAXEXTENT != 0 {
+        let mut x = 0;
+        fit = dx.iter().take_while(|&&w| {
+            x += w;
+            x <= max
+        }).count();
+    }
+    let mut set = fit;
+    if r != 0 {
+        let rd = |o: u32| crate::rd32(r, o);
+        set = set.min(rd(28) as usize);
+        let out = rd(4);
+        for i in 0..set {
+            unsafe {
+                if out != 0 {
+                    if wide { *(out as *mut u16).add(i) = chars[i] as u16 } else { *(out as *mut u8).add(i) = chars[i] as u8 }
+                }
+            }
+            if rd(8) != 0 {
+                crate::wr32(rd(8), 4 * i as u32, i as u32);
+            }
+            if rd(12) != 0 {
+                crate::wr32(rd(12), 4 * i as u32, dx[i] as u32);
+            }
+            if rd(16) != 0 {
+                let pos: i32 = dx[..i].iter().sum();
+                crate::wr32(rd(16), 4 * i as u32, pos as u32);
+            }
+            if rd(20) != 0 {
+                unsafe { *(rd(20) as *mut u8).add(i) = GCPCLASS_LATIN };
+            }
+            if rd(24) != 0 {
+                let g = tt.map_or(chars[i] as u16, |(_, font)| font.glyph(to_char(chars[i], wide)));
+                unsafe { *(rd(24) as *mut u16).add(i) = g };
+            }
+        }
+        crate::wr32(r, 28, set as u32);
+        crate::wr32(r, 32, fit as u32);
+    }
+    let w: i32 = dx[..set].iter().sum();
+    (w as u32 & 0xffff) | (gdi::line_height(hdc) as u32) << 16
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn GetCharacterPlacementA(h: u32, t: u32, n: i32, max: i32, r: u32, flags: u32) -> u32 {
+    character_placement(h, t, n, max, r, flags, false)
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn GetCharacterPlacementW(h: u32, t: u32, n: i32, max: i32, r: u32, flags: u32) -> u32 {
+    character_placement(h, t, n, max, r, flags, true)
 }
