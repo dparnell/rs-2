@@ -400,7 +400,7 @@ fn attach(u: &mut Udb, me: u32, pid: u32) {
             watches: [None; 4],
         });
     }
-    p.debugged.store(true, Ordering::Relaxed);
+    p.set_debugged(true);
     // Its threads in user code enter the kernel and stay there.
     quiesce(&p);
     let e = next_event(pid).unwrap_or(Event::new(first, note::SUCCESS));
@@ -1457,7 +1457,7 @@ fn command(c: &mut Ctx, u: &mut Udb, cmd: i32) {
                 for t in p.threads.lock().iter() {
                     t.watch_hits.store(0, Ordering::SeqCst);
                 }
-                p.debugged.store(false, Ordering::Relaxed);
+                p.set_debugged(false);
             }
             WAIT.wake_all();
         }

@@ -336,6 +336,8 @@ pub fn exec(p: ExecParams<'_>) -> Result<Arc<Process>, u32> {
         write_u32s(&mut space, w32 + peb::NUMBER_OF_PROCESSORS, &[cpus]);
         // Windows XP (5.1, build 2600, VER_PLATFORM_WIN32_NT).
         write_u32s(&mut space, w32 + peb::OS_MAJOR, &[5, 1, 2600, 2]);
+        // BeingDebugged (a byte at 2): a program started under a debugger.
+        write_u32s(&mut space, w32, &[(p.traced as u32) << 16]);
         if let Some((reserve, commit)) = exe.image.as_deref().and_then(loader::peload::stack_sizes) {
             w32_stack = (reserve, commit);
         }
@@ -712,6 +714,16 @@ impl Process {
 
     pub fn main_thread(&self) -> Option<Arc<Thread>> {
         self.threads.lock().first().cloned()
+    }
+
+    /// Under a debugger or not; a Win32 process's PEB says so too
+    /// (BeingDebugged, which IsDebuggerPresent reads).
+    pub fn set_debugged(&self, on: bool) {
+        self.debugged.store(on, Ordering::Relaxed);
+        let w32 = self.w32.load(Ordering::Relaxed);
+        if w32 != 0 {
+            let _ = self.space.lock().poke_bytes(w32 + peb::BEING_DEBUGGED, &[on as u8]);
+        }
     }
 
     pub fn is_16bit(&self) -> bool {

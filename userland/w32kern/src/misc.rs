@@ -160,7 +160,9 @@ pub unsafe extern "stdcall" fn GetComputerNameW(buf: *mut u16, size: *mut u32) -
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn IsDebuggerPresent() -> i32 {
-    FALSE
+    // The PEB's BeingDebugged, which the kernel keeps.
+    let peb = crate::teb_get(crate::TEB_PEB);
+    unsafe { ((peb + 2) as *const u8).read_volatile() as i32 }
 }
 
 #[unsafe(no_mangle)]
@@ -201,16 +203,22 @@ pub extern "stdcall" fn SetUnhandledExceptionFilter(f: u32) -> u32 {
 }
 
 /// UnhandledExceptionFilter(EXCEPTION_POINTERS): the program's filter if
-/// it set one; else EXCEPTION_CONTINUE_SEARCH, so that the exception
-/// reaches the kernel's default action (the process ends with POPUPLOG's
-/// report).
+/// it set one and it decides; else, as Windows, EXCEPTION_CONTINUE_SEARCH
+/// under a debugger (it gets the last chance) and otherwise
+/// EXCEPTION_EXECUTE_HANDLER: the caller's handler ends the program (a
+/// Delphi program's outermost handler shows the exception and ends with
+/// runtime error 217).
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn UnhandledExceptionFilter(ep: u32) -> i32 {
+    const EXECUTE_HANDLER: i32 = 1;
     let f = unsafe { crate::Rs2W32QueryUnhandledFilter() };
     if f != 0 && f != UnhandledExceptionFilter as *const () as u32 {
-        return crate::call(f, ep, 0, 0, 0) as i32;
+        let r = crate::call(f, ep, 0, 0, 0) as i32;
+        if r != 0 {
+            return r;
+        }
     }
-    0
+    if IsDebuggerPresent() != 0 { 0 } else { EXECUTE_HANDLER }
 }
 
 #[unsafe(no_mangle)]

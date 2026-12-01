@@ -103,6 +103,25 @@ unsafe fn log_raise(code: u32, eip: u32, info: &[u32; 15], n: u32) {
     }
 }
 
+/// To the kernel log: the handler that continued a noncontinuable
+/// exception (the process ends with STATUS_NONCONTINUABLE_EXCEPTION).
+unsafe fn log_bad_handler(handler: u32, frame: u32, code: u32) {
+    let mut b: alloc::vec::Vec<u8> = alloc::vec::Vec::new();
+    let hex = |b: &mut alloc::vec::Vec<u8>, v: u32| {
+        for i in (0..8).rev() {
+            b.push(b"0123456789ABCDEF"[((v >> (i * 4)) & 15) as usize]);
+        }
+    };
+    b.extend_from_slice(b"w32: handler ");
+    hex(&mut b, handler);
+    b.extend_from_slice(b" (frame ");
+    hex(&mut b, frame);
+    b.extend_from_slice(b") continued noncontinuable exception ");
+    hex(&mut b, code);
+    b.push(0);
+    unsafe { Rs2DebugTrace(b.as_ptr()) };
+}
+
 // ---- Windows structures ----
 
 pub const EXCEPTION_NONCONTINUABLE: u32 = 0x01;
@@ -746,6 +765,7 @@ unsafe fn dispatch(rec: *mut ExceptionRecord, ctx: *mut Context) -> ! {
             match r {
                 DISPOSITION_CONTINUE_EXECUTION => {
                     if (*rec).flags & EXCEPTION_NONCONTINUABLE != 0 {
+                        log_bad_handler(handler, frame, (*rec).code);
                         raise_nested(rec, STATUS_NONCONTINUABLE_EXCEPTION);
                     }
                     Rs2W32Continue(ctx);

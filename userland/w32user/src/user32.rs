@@ -3816,6 +3816,18 @@ pub extern "stdcall" fn GetPrinterW(h: u32, level: u32, buf: u32, cb: u32, neede
 }
 
 #[unsafe(no_mangle)]
+pub extern "stdcall" fn GetPrinterDriverA(h: u32, env: u32, level: u32, buf: u32, cb: u32, needed: u32) -> i32 {
+    let _ = env;
+    crate::spool::get_printer_driver(h, level, buf, cb, needed, false)
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn GetPrinterDriverW(h: u32, env: u32, level: u32, buf: u32, cb: u32, needed: u32) -> i32 {
+    let _ = env;
+    crate::spool::get_printer_driver(h, level, buf, cb, needed, true)
+}
+
+#[unsafe(no_mangle)]
 pub extern "stdcall" fn GetDefaultPrinterA(buf: u32, size: u32) -> i32 {
     crate::spool::get_default_printer(buf, size, false)
 }

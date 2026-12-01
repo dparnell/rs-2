@@ -1007,6 +1007,12 @@ static void print_checks(void)
         check("GetDefaultPrinterA", GetDefaultPrinterA(b, &sz) && sz == strlen(b) + 1);
         check("OpenPrinterA the default", OpenPrinterA(b, &hp, NULL) && hp != NULL);
         check("GetPrinterA level 2: the driver and a DEVMODE", GetPrinterA(hp, 2, buf, sizeof buf, &need) && strcmp(p2->pDriverName, "PSCRIPT") == 0 && p2->pDevMode && p2->pDevMode->dmSize == sizeof(DEVMODEA));
+        check("GetPrinterDriverA asks for room", !GetPrinterDriverA(hp, NULL, 3, NULL, 0, &need) && GetLastError() == ERROR_INSUFFICIENT_BUFFER && need > sizeof(DRIVER_INFO_3A));
+        {
+            DRIVER_INFO_3A *d3 = (DRIVER_INFO_3A *)buf;
+            check("GetPrinterDriverA level 3", GetPrinterDriverA(hp, NULL, 3, buf, sizeof buf, &need) && d3->cVersion == 3 && strcmp(d3->pName, "PSCRIPT") == 0
+                && strstr(d3->pDriverPath, "PSCRIPT5.DLL") && d3->pDependentFiles && d3->pDependentFiles[0] && strcmp(d3->pDefaultDataType, "RAW") == 0);
+        }
         dmsize = DocumentPropertiesA(NULL, hp, b, NULL, NULL, 0);
         dm = (DEVMODEA *)buf;
         check("DocumentPropertiesA: the size, then the defaults", dmsize == sizeof(DEVMODEA) && DocumentPropertiesA(NULL, hp, b, dm, NULL, DM_OUT_BUFFER) == IDOK && (dm->dmFields & DM_PAPERSIZE));

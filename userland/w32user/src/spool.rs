@@ -210,6 +210,71 @@ pub fn get_printer(h: u32, level: u32, buf: u32, cb: u32, needed: u32, wide: boo
     deliver(&pk, buf, cb, needed)
 }
 
+/// GetPrinterDriver: a DRIVER_INFO_`level` (1 to 6) describing rs2's one
+/// driver, the PostScript one, as Windows NT's PSCRIPT5 would be.
+pub fn get_printer_driver(h: u32, level: u32, buf: u32, cb: u32, needed: u32, wide: bool) -> i32 {
+    if by_handle(h).is_none() {
+        return crate::fail(ERROR_INVALID_HANDLE, 0);
+    }
+    const DIR: &[u8] = b"C:\\WINDOWS\\SYSTEM32\\SPOOL\\DRIVERS\\W32X86\\3\\";
+    let path = |f: &[u8]| {
+        let mut v = DIR.to_vec();
+        v.extend_from_slice(f);
+        v
+    };
+    let mut pk = Packer::new(wide);
+    // Fields: cVersion, pName, pEnvironment, pDriverPath, pDataFile,
+    // pConfigFile, then (3+) pHelpFile, pDependentFiles, pMonitorName,
+    // pDefaultDataType, then (4+) pszzPreviousNames, then (6) the date,
+    // version and manufacturer fields.
+    let fields = match level {
+        1 => 1,
+        2 => 6,
+        3 => 10,
+        4 => 11,
+        5 => 9,
+        6 => 18,
+        _ => return crate::fail(ERROR_INVALID_LEVEL, 0),
+    };
+    if level == 1 {
+        pk.recs.push(alloc::vec![0]);
+        pk.string(0, 0, DRIVER);
+        return deliver(&pk, buf, cb, needed);
+    }
+    let mut rec = alloc::vec![0u32; fields];
+    rec[0] = 3;
+    pk.recs.push(rec);
+    pk.string(0, 1, DRIVER);
+    pk.string(0, 2, b"Windows NT x86");
+    pk.string(0, 3, &path(b"PSCRIPT5.DLL"));
+    pk.string(0, 4, &path(b"PSCRIPT.PPD"));
+    pk.string(0, 5, &path(b"PS5UI.DLL"));
+    if level == 5 {
+        // DRIVER_INFO_5: dwDriverAttributes, dwConfigVersion, dwDriverVersion.
+        return deliver(&pk, buf, cb, needed);
+    }
+    if level >= 3 {
+        pk.string(0, 6, &path(b"PSCRIPT.HLP"));
+        // pDependentFiles: a list ending with an empty string.
+        let dep = path(b"PSCRIPT.NTF");
+        if wide {
+            let mut w: Vec<u8> = crate::to_wide(&dep).iter().flat_map(|c| c.to_le_bytes()).collect();
+            w.extend_from_slice(&[0, 0, 0, 0]);
+            pk.bytes(0, 7, w);
+        } else {
+            let mut v = dep;
+            v.extend_from_slice(&[0, 0]);
+            pk.bytes(0, 7, v);
+        }
+        pk.string(0, 9, b"RAW");
+    }
+    if level == 6 {
+        pk.string(0, 15, b"rs2");
+        pk.string(0, 17, b"rs2");
+    }
+    deliver(&pk, buf, cb, needed)
+}
+
 pub fn get_default_printer(buf: u32, size: u32, wide: bool) -> i32 {
     let list = print::printers();
     let Some(p) = list.iter().find(|p| p.default) else { return crate::fail(ERROR_FILE_NOT_FOUND, 0) };
