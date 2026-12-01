@@ -1077,6 +1077,15 @@ the kernel passed PM only their releases, and PM had no virtual keys for
 them. The editor's key bindings need it: Ctrl+Space (Code Insight)
 did nothing before.
 
+Delphi's tools beside the IDE: the Image Editor (imagedit.exe) makes
+bitmaps (16 and 256 colours) and draws with its tools; a new 256-colour
+bitmap starts grey (A0A0A4), from the editor's own palette, whose last
+entry that is, and its pixels of 0xFF (not checked against Windows).
+SQL Explorer (dbexplor.exe) makes a BDE alias (writing IDAPI32.CFG),
+lists its tables, shows a table's data and runs SQL. The CD's
+IDAPI32.CFG has no aliases (Delphi's installer adds DBDEMOS and the
+rest).
+
 F1 in the editor works: the IDE asks WinHelp for
 `IE(AL("ShowMessage",4),...,"JK(\"E:\D7\Help\d7.hlp\",\"ShowMessage\")")`
 and WINHELP shows the ShowMessage topic of the Component Reference
