@@ -311,6 +311,8 @@ unsafe extern "C" {
     pub fn WinQueryClipbrdFmtInfo(hab: u32, fmt: u32, info: *mut u32) -> u32;
     #[link_name = "PMWIN.752"]
     pub fn WinGetKeyState(desk: u32, vk: i32) -> i32;
+    #[link_name = "PMWIN.921"]
+    pub fn WinSetKeyboardStateTable(desk: u32, table: *mut u8, set: u32) -> u32;
     #[link_name = "PMWIN.831"]
     pub fn WinQueryUpdateRect(h: u32, r: *mut RectL) -> u32;
     #[link_name = "PMWIN.900"]

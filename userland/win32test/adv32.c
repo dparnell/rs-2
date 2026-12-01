@@ -2438,6 +2438,48 @@ static void richedit(void)
     DestroyWindow(parent);
 }
 
+/* SetKeyboardState is what GetKeyState reads (Delphi's TMaskEdit sends
+   itself VK_LEFT with Shift set down so to select one character), and
+   COMCTL32's flat scroll bars are the window's own (VCL's forms use
+   them). */
+static void key_state_flatsb(void)
+{
+    BYTE saved[256], keys[256];
+    HWND parent, ed;
+    DWORD a = 0, b = 0;
+    int lo = -1, hi = -1;
+    WNDCLASSA wc = { 0 };
+    say("keyboard state and flat scroll bars");
+    check("GetKeyboardState", GetKeyboardState(saved));
+    memset(keys, 0, sizeof keys);
+    keys[VK_SHIFT] = 0x80;
+    check("SetKeyboardState", SetKeyboardState(keys));
+    check("GetKeyState(VK_SHIFT) down after SetKeyboardState", GetKeyState(VK_SHIFT) < 0);
+    check("GetKeyState(VK_CONTROL) up", GetKeyState(VK_CONTROL) >= 0);
+    wc.lpfnWndProc = DefWindowProcA;
+    wc.hInstance = GetModuleHandleA(NULL);
+    wc.lpszClassName = "KeyStateParent";
+    RegisterClassA(&wc);
+    parent = CreateWindowA("KeyStateParent", "keys", WS_OVERLAPPEDWINDOW | WS_VSCROLL, 0, 0, 300, 200, NULL, NULL, wc.hInstance, NULL);
+    ed = CreateWindowA("EDIT", "abcd", WS_CHILD | WS_VISIBLE, 0, 0, 200, 24, parent, NULL, wc.hInstance, NULL);
+    SendMessageA(ed, EM_SETSEL, 2, 2);
+    SendMessageA(ed, WM_KEYDOWN, VK_LEFT, 1);
+    SendMessageA(ed, WM_KEYUP, VK_LEFT, 1);
+    SendMessageA(ed, EM_GETSEL, (WPARAM)&a, (LPARAM)&b);
+    checkv("Shift+Left by SetKeyboardState selects 1..2", a == 1 && b == 2, a * 100 + b);
+    SetKeyboardState(saved);
+    check("GetKeyState(VK_SHIFT) up again", GetKeyState(VK_SHIFT) >= 0);
+    check("InitializeFlatSB", InitializeFlatSB(parent));
+    FlatSB_SetScrollRange(parent, SB_VERT, 0, 100, TRUE);
+    FlatSB_SetScrollPos(parent, SB_VERT, 40, TRUE);
+    check("FlatSB_GetScrollPos", FlatSB_GetScrollPos(parent, SB_VERT) == 40);
+    check("FlatSB_ is the window's scroll bar", GetScrollPos(parent, SB_VERT) == 40);
+    FlatSB_GetScrollRange(parent, SB_VERT, &lo, &hi);
+    check("FlatSB_GetScrollRange", lo == 0 && hi == 100);
+    check("FlatSB_SetScrollProp", FlatSB_SetScrollProp(parent, WSB_PROP_VSTYLE, FSB_REGULAR_MODE, TRUE));
+    DestroyWindow(parent);
+}
+
 int main(int argc, char **argv)
 {
     char b[80];
@@ -2456,6 +2498,7 @@ int main(int argc, char **argv)
     stubs();
     controls();
     richedit();
+    key_state_flatsb();
     shell();
     kernel_more();
     debugging();
