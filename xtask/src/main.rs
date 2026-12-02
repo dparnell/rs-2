@@ -140,6 +140,8 @@ struct Opts {
     monitor_at: Option<u64>,
     /// Boot from this ISO (as a CD) instead of the ESP directory.
     iso: Option<PathBuf>,
+    /// `run`: a BIOS (SeaBIOS) instead of UEFI firmware.
+    bios: bool,
     /// Attach this raw disk image as an extra hard disk.
     hdd: Option<PathBuf>,
     /// Attach this raw disk image as an NVMe drive.
@@ -238,6 +240,7 @@ fn parse(args: &[String]) -> Opts {
         monitor: None,
         monitor_at: None,
         iso: None,
+        bios: false,
         hdd: None,
         nvme: None,
         floppy: Vec::new(),
@@ -392,6 +395,7 @@ fn parse(args: &[String]) -> Opts {
                 o.virtio_gpu_props = ",blob=on,hostmem=256M";
             }
             "--boot-virtio" => o.boot_virtio = true,
+            "--bios" => o.bios = true,
             "--net" => {
                 // An optional model: `--net vmxnet3`.
                 match args.get(i + 1).and_then(|m| nic_model(m)) {
@@ -626,6 +630,16 @@ fn build(o: &Opts) -> Option<PathBuf> {
             cargo_build("rs2-kernel", "x86_64-unknown-none", o.release)?,
         ),
     };
+    // The BIOS loader (boot-bios: a flat image), beside the ESP tree:
+    // the live disc and the installer take it from there.
+    let bios = match &o.prebuilt {
+        Some(d) => Some(d.join("rs2-bootbios")).filter(|p| p.exists()),
+        None => Some(cargo_build("rs2-bootbios", "x86_64-unknown-none", o.release)?.join("rs2-bootbios")),
+    };
+    let _ = std::fs::remove_file(bios_image());
+    if let Some(b) = &bios {
+        copy(b, &bios_image());
+    }
     let esp = run_dir().join("esp");
     let _ = std::fs::remove_dir_all(&esp);
     copy(&boot.join("rs2-boot.efi"), &esp.join("EFI/BOOT/BOOTX64.EFI"));
@@ -688,6 +702,12 @@ fn build(o: &Opts) -> Option<PathBuf> {
     Some(esp)
 }
 
+/// Where `build` leaves the BIOS loader image (none from a --prebuilt
+/// directory without one).
+fn bios_image() -> PathBuf {
+    run_dir().join("biosboot.bin")
+}
+
 /// The files of the boot volume (C.IMG, and an installed system's drive
 /// for `disk --system`): rs2's user programs, the interface repositories,
 /// the files work/modules.txt (development) or dist/manifest.txt (`--dist`)
@@ -730,6 +750,9 @@ fn boot_volume(o: &Opts, esp: &Path) -> Option<Option<image::FileList>> {
     // Boot files for the installer.
     files.push((esp.join("EFI/BOOT/BOOTX64.EFI"), "RS2\\BOOT\\BOOTX64.EFI".to_string()));
     files.push((esp.join("RS2/KERNEL"), "RS2\\BOOT\\KERNEL".to_string()));
+    if bios_image().exists() {
+        files.push((bios_image(), "RS2\\BOOT\\BIOSBOOT.BIN".to_string()));
+    }
     Some(Some(files))
 }
 
@@ -2070,7 +2093,6 @@ fn qemu_binary(o: &Opts) -> PathBuf {
 }
 
 fn run(o: &Opts) -> bool {
-    let (code, vars) = ovmf();
     let work = run_dir();
     let serial = work.join("serial.log");
     let sock = socket_path(&work, "qemu-monitor.sock");
@@ -2080,12 +2102,16 @@ fn run(o: &Opts) -> bool {
     let _ = std::fs::remove_file(&qmp_sock);
     let mut c = Command::new(qemu_binary(o));
     let machine = if o.bare { "q35,i8042=off,hpet=off" } else { "q35" };
-    c.args(["-machine", machine, "-cpu", "max", "-m", &o.mem, "-no-reboot", "-smp", &o.smp.to_string()])
-        .arg("-drive")
-        .arg(format!("if=pflash,format=raw,readonly=on,file={}", code.display()))
-        .arg("-drive")
-        .arg(format!("if=pflash,format=raw,file={}", vars.display()))
-        .args(match &o.iso {
+    c.args(["-machine", machine, "-cpu", "max", "-m", &o.mem, "-no-reboot", "-smp", &o.smp.to_string()]);
+    // --bios: QEMU's own BIOS (SeaBIOS) instead of OVMF.
+    if !o.bios {
+        let (code, vars) = ovmf();
+        c.arg("-drive")
+            .arg(format!("if=pflash,format=raw,readonly=on,file={}", code.display()))
+            .arg("-drive")
+            .arg(format!("if=pflash,format=raw,file={}", vars.display()));
+    }
+    c.args(match &o.iso {
             Some(iso) => vec!["-cdrom".to_string(), iso.display().to_string()],
             None if o.boot_hdd || o.boot_virtio => vec![],
             // A bootable virtio CD would come first in the firmware's boot
@@ -2449,7 +2475,7 @@ fn iso(o: &Opts, esp: &Path) -> bool {
         }
     });
     let readme = b"rs2 - an OS/2 Warp 4.52 compatible operating system written in Rust.\r\n\
-Boot this disc (or a USB stick it was written to) on a UEFI machine.\r\n"
+Boot this disc (or a USB stick it was written to) on a UEFI or BIOS machine.\r\n"
         .to_vec();
     let mut extra = vec![("README.TXT".to_string(), readme)];
     for (src, dest) in &far {
@@ -2459,6 +2485,7 @@ Boot this disc (or a USB stick it was written to) on a UEFI machine.\r\n"
     // MODULES.LOC at a fixed size, so that the boot volume can be built,
     // measured, and built again with the offsets in it at the same size.
     let loc_path = out.with_extension("loc.tmp");
+    let bios = std::fs::read(bios_image()).ok();
     let loc_text = |offsets: &[u64]| {
         let mut t = String::new();
         for (i, (name, data)) in extra.iter().enumerate().skip(1) {
@@ -2479,7 +2506,9 @@ Boot this disc (or a USB stick it was written to) on a UEFI machine.\r\n"
     };
     let mut img = build(&loc_text(&vec![0; extra.len()]));
     if !far.is_empty() {
-        let mut lba = 23 + img.len().div_ceil(2048) as u64;
+        // iso::write puts BIOSBOOT.BIN between the boot volume and these.
+        let bios_sectors = bios.as_deref().map_or(0, |b| iso::bios_loader(b).len().div_ceil(2048)) as u64;
+        let mut lba = 23 + img.len().div_ceil(2048) as u64 + bios_sectors;
         let mut offsets = Vec::new();
         for (_, data) in &extra {
             offsets.push(lba * 2048);
@@ -2490,7 +2519,7 @@ Boot this disc (or a USB stick it was written to) on a UEFI machine.\r\n"
         img = again;
         let _ = std::fs::remove_file(&loc_path);
     }
-    iso::write(&out, "RS2_LIVE", &img, &extra);
+    iso::write(&out, "RS2_LIVE", &img, &extra, bios.as_deref());
     println!(
         "wrote {} ({} MB; boot volume {} MB{})",
         out.display(),

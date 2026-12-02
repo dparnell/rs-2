@@ -25,9 +25,16 @@
 //! 19     boot catalog
 //! 20/21  path tables (little/big endian)
 //! 22     root directory
-//! 23..   files (the ESP image first)
+//! 23..   files (the ESP image first, then BIOSBOOT.BIN)
 //! last 17  backup GPT (entries, then the header in the last 512 bytes)
 //! ```
+//!
+//! With a BIOS loader (boot-bios, a flat image: MBR code in its first 440
+//! bytes, the loader from byte 2048), the disc also boots on a BIOS: the
+//! El Torito default entry is the loader (BIOSBOOT.BIN, its first 2048
+//! bytes, which load the rest), the EFI entry moves to a section of its
+//! own (as Linux distributions' hybrid discs do), and the MBR gets the
+//! boot code, which loads the loader on a stick.
 
 use std::path::Path;
 
@@ -213,14 +220,36 @@ pub fn write_data(out: &Path, label: &str, files: &[(String, Vec<u8>)]) {
     std::fs::write(out, img).expect("write iso");
 }
 
+/// The part of the BIOS loader image that goes on the disc as a file
+/// (from byte 2048; before it is the MBR code).
+pub fn bios_loader(bios: &[u8]) -> &[u8] {
+    &bios[2048..]
+}
+
+/// Byte 8 of the loader: its first 512-byte sector on the disk.
+pub const BIOS_SELF_LBA: usize = 8;
+/// Byte 432 of the MBR code: the loader's first 512-byte sector.
+pub const BIOS_MBR_LBA: usize = 432;
+
 /// Write the ISO. `esp` is the FAT image used for UEFI boot; `files` are
-/// extra (name, contents) pairs placed in the root directory.
-pub fn write(out: &Path, label: &str, esp: &[u8], files: &[(String, Vec<u8>)]) {
+/// extra (name, contents) pairs placed in the root directory; `bios` the
+/// BIOS loader image, which (as BIOSBOOT.BIN) comes before them.
+pub fn write(out: &Path, label: &str, esp: &[u8], files: &[(String, Vec<u8>)], bios: Option<&[u8]>) {
     let esp_lba = 23u32;
     let esp_sectors = esp.len().div_ceil(SECTOR) as u32;
     let mut next = esp_lba + esp_sectors;
     let mut placed: Vec<(Vec<u8>, u32, &[u8])> = Vec::new();
     placed.push((b"EFIBOOT.IMG;1".to_vec(), esp_lba, esp));
+    let bios_lba = next;
+    let mut loader = Vec::new();
+    if let Some(b) = bios {
+        loader = bios_loader(b).to_vec();
+        loader[BIOS_SELF_LBA..BIOS_SELF_LBA + 8].copy_from_slice(&(bios_lba as u64 * 4).to_le_bytes());
+        next += loader.len().div_ceil(SECTOR) as u32;
+    }
+    if bios.is_some() {
+        placed.push((b"BIOSBOOT.BIN;1".to_vec(), bios_lba, &loader));
+    }
     for (name, data) in files {
         placed.push((format!("{};1", name.to_ascii_uppercase()).into_bytes(), next, data));
         next += data.len().div_ceil(SECTOR).max(1) as u32;
@@ -232,6 +261,10 @@ pub fn write(out: &Path, label: &str, esp: &[u8], files: &[(String, Vec<u8>)]) {
     let root = root_dir(placed.iter().map(|(n, l, d)| (&n[..], *l, d.len() as u32)));
 
     let mut img = vec![0u8; total as usize * SECTOR];
+    if let Some(b) = bios {
+        img[..440].copy_from_slice(&b[..440]);
+        img[BIOS_MBR_LBA..BIOS_MBR_LBA + 8].copy_from_slice(&(bios_lba as u64 * 4).to_le_bytes());
+    }
 
     // MBR: entry 1 protects the GPT (firmware that reads the GPT wants an
     // 0xEE entry starting at LBA 1), entry 2 is the EFI system partition
@@ -273,10 +306,12 @@ pub fn write(out: &Path, label: &str, esp: &[u8], files: &[(String, Vec<u8>)]) {
 
     img[18 * SECTOR..19 * SECTOR].copy_from_slice(&terminator());
 
-    // Boot catalog: validation entry + default entry (UEFI, no emulation).
+    // Boot catalog: validation entry + default entry (UEFI, no emulation),
+    // or with a BIOS loader: the default entry boots that, and a section
+    // (header 0x91: the last one, platform EFI, one entry) the ESP image.
     let mut cat = vec![0u8; SECTOR];
     cat[0] = 1;
-    cat[1] = 0xef; // platform: EFI
+    cat[1] = if bios.is_some() { 0 } else { 0xef }; // platform: x86 BIOS / EFI
     cat[4..28].copy_from_slice(&pad("RS2", 24));
     cat[30] = 0x55;
     cat[31] = 0xaa;
@@ -285,11 +320,24 @@ pub fn write(out: &Path, label: &str, esp: &[u8], files: &[(String, Vec<u8>)]) {
         sum = sum.wrapping_add(u16::from_le_bytes([cat[i], cat[i + 1]]));
     }
     cat[28..30].copy_from_slice(&(0u16.wrapping_sub(sum)).to_le_bytes());
-    cat[32] = 0x88; // bootable
-    cat[33] = 0; // no emulation
     let vsectors = count512.min(0xffff) as u16;
-    cat[38..40].copy_from_slice(&vsectors.to_le_bytes());
-    cat[40..44].copy_from_slice(&esp_lba.to_le_bytes());
+    let entry = |e: &mut [u8], count: u16, lba: u32| {
+        e[0] = 0x88; // bootable
+        e[1] = 0; // no emulation
+        e[6..8].copy_from_slice(&count.to_le_bytes());
+        e[8..12].copy_from_slice(&lba.to_le_bytes());
+    };
+    if bios.is_some() {
+        // The loader's first 2048 bytes (4 virtual sectors); it reads the rest.
+        entry(&mut cat[32..64], 4, bios_lba);
+        cat[64] = 0x91;
+        cat[65] = 0xef;
+        cat[66..68].copy_from_slice(&1u16.to_le_bytes());
+        cat[68..96].copy_from_slice(&pad("UEFI", 28));
+        entry(&mut cat[96..128], vsectors, esp_lba);
+    } else {
+        entry(&mut cat[32..64], vsectors, esp_lba);
+    }
     img[19 * SECTOR..20 * SECTOR].copy_from_slice(&cat);
 
     path_tables(&mut img);

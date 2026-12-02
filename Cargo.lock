@@ -190,6 +190,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "rs2-bootbios"
+version = "0.1.0"
+dependencies = [
+ "bootinfo",
+]
+
+[[package]]
 name = "rs2-kernel"
 version = "0.1.0"
 dependencies = [
