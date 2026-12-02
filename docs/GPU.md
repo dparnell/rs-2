@@ -891,7 +891,7 @@ working: so the screen-target table alone made the screen go dark, and
 the guest-backed state can stay set while PM draws on the legacy
 framebuffer.
 
-**Program interface (build 1793, not yet run on VMware).**
+**Program interface (build 1793; SVGA64 passes on Workstation Pro, 0 failures).**
 `kernel/src/drivers/svga3d.rs` now keeps the DX path up for programs and
 `kernel/src/api/svga.rs` exposes it as RS2API 713-715 (Rs2SvgaOpen,
 Rs2SvgaClose, Rs2SvgaIoctl), with vmwgfx's request numbers and
@@ -913,6 +913,11 @@ structures, so that Mesa's `winsys/svga/drm` can sit on it:
   DX contexts get fixed size COTables (vmwgfx grows them);
 - not yet: checking the ids in a command stream against the caller's
   objects, command-buffer interrupts, sharing surfaces between processes.
+
+On Workstation the clear reads back 0xff407fbf, the upload/copy/readback
+matches, and the buffer the device refuses (a readback of a surface that
+does not exist: status 3, COMMAND_ERROR) is logged and the next buffer
+runs after the context restart.
 
 `RS2\SVGA64.EXE` checks it without Mesa (two render targets on mapped
 buffers: a clear read back, an upload, a GPU copy and a readback, fences,
