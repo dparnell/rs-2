@@ -881,6 +881,7 @@ impl Process {
         crate::net::socket::process_ended(self.pid);
         crate::audio::process_ended(self.pid);
         crate::api::gpu::process_ended(self.pid);
+        crate::api::svga::process_ended(self.pid);
         crate::api::debug::process_ended(self);
         // The program's module (and the file image it keeps).
         loader::unregister_exe(&self.exe);

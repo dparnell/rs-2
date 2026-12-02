@@ -21,6 +21,7 @@ pub mod file;
 pub mod filelock;
 pub mod fsctl;
 pub mod gpu;
+pub mod svga;
 pub mod ioctl;
 pub mod cdioctl;
 pub mod oemdev;

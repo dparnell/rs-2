@@ -74,10 +74,14 @@ const RS2API_PTR_ARGS: &[(u16, u16)] = &[
     (215, 0b1_1000),   // Rs2SockGetOpt(s, level, opt, val, cb)
     (216, 0b100),      // Rs2SockGetName(s, peer, addr)
     (217, 0b1011),     // Rs2NetResolve(name, addrs, max, count)
+    (4, 0b1),          // Rs2DebugTrace(psz): a line on the serial port
     (421, 0),          // Rs2Win16Selector(op, sel, value): no pointers but op 11's
     (710, 0),          // Rs2GpuOpen(phgpu) (api/gpu.rs: any address)
     (711, 0),          // Rs2GpuClose(hgpu)
     (712, 0),          // Rs2GpuIoctl(hgpu, request, arg)
+    (713, 0),          // Rs2SvgaOpen(phsvga) (api/svga.rs: any address)
+    (714, 0),          // Rs2SvgaClose(hsvga)
+    (715, 0),          // Rs2SvgaIoctl(hsvga, request, arg)
 ];
 
 /// Entries that return a pointer through argument `n`: the 32-bit

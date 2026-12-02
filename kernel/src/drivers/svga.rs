@@ -415,6 +415,23 @@ fn log_3d(s: &Svga) {
     crate::println!("svga3d: {n} non-zero device capabilities of {DEVCAP_MAX}");
 }
 
+/// Read register `reg` under the driver's lock (svga3d: the index and
+/// value ports must not interleave with the 2D driver's use of them).
+pub fn reg_read(reg: u32) -> Option<u32> {
+    SVGA.lock().as_ref().map(|s| s.read(reg))
+}
+
+/// Write registers in order under the driver's lock (svga3d's command
+/// buffer submission: COMMAND_HIGH, then COMMAND_LOW).
+pub fn reg_write(regs: &[(u32, u32)]) -> bool {
+    let g = SVGA.lock();
+    let Some(s) = g.as_ref() else { return false };
+    for &(r, v) in regs {
+        s.write(r, v);
+    }
+    true
+}
+
 /// Whether the driver can change modes.
 pub fn present() -> bool {
     SVGA.lock().is_some()
@@ -486,7 +503,7 @@ pub fn take_over() {
     // (once; docs/GPU.md, "VMware SVGA3D").
     let state = SVGA.lock().as_ref().filter(|s| s.enabled).map(|s| (s.io, s.caps));
     if let Some((io, caps)) = state {
-        super::svga3d::selftest(io, caps);
+        super::svga3d::init(io, caps);
     }
 }
 

@@ -2,30 +2,57 @@
 //! command buffers, DX contexts) that Linux's vmwgfx drives and Mesa's svga
 //! driver needs (docs/GPU.md, "VMware SVGA3D").
 //!
-//! This first stage brings the path up and checks it once, when the
-//! driver takes the adapter over for PM ([`selftest`]): command buffers
-//! (`SVGA_REG_COMMAND_LOW/HIGH`, context 0 started through the device
-//! context), the object tables (OTables: MOBs, surfaces, contexts,
-//! shaders, screen targets, DX contexts), memory objects (MOBs: guest
-//! pages through 64-bit page tables), a DX context bound to its MOB with
-//! a render-target-view table (COTable), a guest-backed 64x64 B8G8R8A8
-//! surface, a render-target view on it cleared to (0.25, 0.5, 0.75, 1),
-//! and a readback into the surface's MOB, whose pixels must then be
-//! 0xff4080bf. It logs "svga3d selftest: PASS/FAIL ..." lines; a command
-//! buffer the device rejects logs its status and the command at fault.
+//! [`init`] runs once, when the 2D driver takes the adapter over for PM:
+//! it reads what the device offers ([`info`]), starts command-buffer
+//! context 0 through the device context and sets the object tables
+//! (OTables: MOBs, surfaces, contexts, shaders, DX contexts; no
+//! screen-target table, so the display stays on the legacy framebuffer the
+//! 2D driver uses). Then it checks the path once ("svga3d selftest:" lines
+//! in the log).
 //!
-//! Command buffers are polled here (SVGA_CB_FLAG_NO_IRQ); interrupts,
-//! a program interface (like virtio-gpu's RS2API 710-712) and Mesa's svga
-//! winsys come next.
+//! For programs (api/svga.rs, RS2API 713-715) it keeps:
+//! - command buffers on context 0, numbered (the number is the fence):
+//!   one in flight at a time, polled ([`submit`], [`wait`], [`done`]); a
+//!   buffer the device refuses is logged with the command at fault and
+//!   the context restarted;
+//! - memory objects ([`Mob`]): pages through 64-bit page tables of one or
+//!   two levels;
+//! - guest-backed surfaces bound to a MOB ([`surface_create`]);
+//! - DX contexts bound to their MOB, with a fixed size context object
+//!   table (COTable) of each type ([`DxContext`]).
+//!
+//! Ids are the device's: a MOB's id is the handle of its buffer in the
+//! program interface, so the commands Mesa writes need no translation.
 
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
+use crate::api::err;
 use crate::arch::{inl, outl};
 use crate::drivers::virtio::queue::Dma;
+use crate::sync::SpinLock;
 
 const REG_COMMAND_LOW: u32 = 48;
 const REG_COMMAND_HIGH: u32 = 49;
+const REG_SUGGESTED_GBOBJECT_MEM_SIZE_KB: u32 = 51;
+const REG_DEV_CAP: u32 = 52;
+const REG_MOB_MAX_SIZE: u32 = 57;
+const REG_CAP2: u32 = 59;
+const REG_GBOBJECT_MEM_SIZE_KB: u32 = 76;
+
+const CAP_COMMAND_BUFFERS: u32 = 0x0100_0000;
+const CAP_GBOBJECTS: u32 = 0x0800_0000;
+const CAP_DX: u32 = 0x1000_0000;
+const CAP_CAP2_REGISTER: u32 = 0x8000_0000;
+const CAP2_GB_MEMSIZE_2: u32 = 0x0000_0008;
+const CAP2_CB_MAX_SIZE_4MB: u32 = 0x0000_0200;
+const CAP2_DX3: u32 = 0x0000_0400;
+
+/// SVGA3D_DEVCAP_*: how many, and the ones that decide the shader models.
+pub const DEVCAP_MAX: u32 = 262;
+const DEVCAP_DXCONTEXT: usize = 95;
+const DEVCAP_SM41: usize = 244;
+const DEVCAP_SM5: usize = 258;
 
 const CB_CONTEXT_0: u32 = 0;
 const CB_CONTEXT_DEVICE: u32 = 0x3f;
@@ -35,14 +62,17 @@ const CB_STATUS_COMPLETED: u32 = 1;
 const DC_CMD_START_STOP_CONTEXT: u32 = 1;
 const CB_HEADER: usize = 64;
 
+pub const INVALID_ID: u32 = u32::MAX;
+/// The first SVGA3D command id; lower ones are the FIFO's 2D commands.
+pub const CMD_BASE: u32 = 1040;
+/// One past the last SVGA3D command id (SVGA_3D_CMD_MAX).
+pub const CMD_MAX: u32 = 1303;
 const CMD_DESTROY_GB_MOB: u32 = 1094;
-const CMD_DEFINE_GB_SURFACE: u32 = 1097;
 const CMD_DESTROY_GB_SURFACE: u32 = 1098;
 const CMD_BIND_GB_SURFACE: u32 = 1099;
 const CMD_READBACK_GB_SURFACE: u32 = 1104;
-const CMD_SET_OTABLE_BASE: u32 = 1091;
 const CMD_SET_OTABLE_BASE64: u32 = 1115;
-const MOBFMT_INVALID: u32 = u32::MAX;
+const CMD_DEFINE_GB_SURFACE_V2: u32 = 1134;
 const CMD_DEFINE_GB_MOB64: u32 = 1135;
 const CMD_DX_DEFINE_CONTEXT: u32 = 1143;
 const CMD_DX_DESTROY_CONTEXT: u32 = 1144;
@@ -50,169 +80,568 @@ const CMD_DX_BIND_CONTEXT: u32 = 1145;
 const CMD_DX_CLEAR_RENDERTARGET_VIEW: u32 = 1176;
 const CMD_DX_DEFINE_RENDERTARGET_VIEW: u32 = 1187;
 const CMD_DX_SET_COTABLE: u32 = 1207;
+const CMD_DEFINE_GB_SURFACE_V3: u32 = 1239;
+const CMD_DEFINE_GB_SURFACE_V4: u32 = 1267;
 
 /// MOB page-table formats (64-bit page numbers).
 const MOBFMT_PT64_0: u32 = 4;
 const MOBFMT_PT64_1: u32 = 5;
+const MOBFMT_PT64_2: u32 = 6;
 
-/// Object tables: type, entries, entry size. Not the screen-target table:
-/// the display stays on the legacy framebuffer rs2's 2D driver uses.
-const OTABLES: [(u32, usize, usize); 5] = [
-    (0, 1024, 16), // MOB
-    (1, 1024, 64), // surface
-    (2, 256, 8),   // context
-    (3, 1024, 16), // shader
-    (5, 256, 8),   // DX context
+/// Object tables: (type, entries, entry size). Not the screen-target table
+/// (type 4): with it set, VMware stopped showing the legacy framebuffer.
+const OT_MOB: usize = 0;
+const OT_SURFACE: usize = 1;
+const OT_DXCONTEXT: usize = 4;
+const OTABLES: [(u32, u32, usize); 5] = [
+    (0, 16384, 16), // MOB
+    (1, 16384, 64), // surface
+    (2, 256, 8),    // context
+    (3, 4096, 16),  // shader
+    (5, 256, 8),    // DX context
 ];
 
-const SURFACE_B8G8R8A8_UNORM: u32 = 141;
-const SURFACE_HINT_RENDERTARGET: u32 = 1 << 6;
-const SURFACE_BIND_RENDER_TARGET: u32 = 1 << 24;
-const RESOURCE_TEXTURE2D: u32 = 3;
-const COTABLE_RTVIEW: u32 = 0;
+/// A DX context's object tables: (type, entries, entry size). Fixed sizes
+/// for now (vmwgfx grows them on demand); the UA view table only with SM5.
+const COTABLES: [(u32, u32, usize); 12] = [
+    (0, 1024, 32),  // render-target views
+    (1, 512, 32),   // depth-stencil views
+    (2, 4096, 32),  // shader-resource views
+    (3, 256, 1024), // element layouts
+    (4, 256, 128),  // blend states
+    (5, 256, 16),   // depth-stencil states
+    (6, 256, 32),   // rasterizer states
+    (7, 1024, 64),  // samplers
+    (8, 64, 2048),  // stream outputs
+    (9, 512, 16),   // queries
+    (10, 4096, 32), // shaders
+    (11, 512, 64),  // UA views
+];
 /// SVGADXContextMobFormat.
 const DX_CONTEXT_MOB_SIZE: usize = 8192;
 
 const PAGE: usize = 4096;
-const WAIT_MS: u64 = 2000;
+/// How long a command buffer may take before it counts as lost.
+const LOST_MS: u64 = 5000;
 
-static DONE: AtomicBool = AtomicBool::new(false);
-/// Each command buffer's id (vmwgfx numbers them from 0 too).
-static NEXT_ID: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+/// What the device offers (the program interface's GET_PARAM and
+/// GET_3D_CAP).
+#[derive(Clone)]
+pub struct Info {
+    pub caps: u32,
+    pub cap2: u32,
+    pub devcaps: Vec<u32>,
+    /// Guest-backed object memory and the largest MOB, in bytes.
+    pub gb_memory: u64,
+    pub mob_max: u32,
+    pub dx: bool,
+    pub sm41: bool,
+    pub sm5: bool,
+    pub gl43: bool,
+    /// The largest command buffer.
+    pub cb_max: usize,
+}
 
-fn reg_write(io: u16, reg: u32, v: u32) {
-    unsafe {
-        outl(io, reg);
-        outl(io + 1, v);
+/// A pool of ids below `max`.
+struct Ids {
+    next: u32,
+    max: u32,
+    free: Vec<u32>,
+}
+
+impl Ids {
+    const fn new(first: u32, max: u32) -> Ids {
+        Ids { next: first, max, free: Vec::new() }
+    }
+
+    fn alloc(&mut self) -> Option<u32> {
+        if let Some(id) = self.free.pop() {
+            return Some(id);
+        }
+        if self.next >= self.max {
+            return None;
+        }
+        self.next += 1;
+        Some(self.next - 1)
+    }
+
+    fn release(&mut self, id: u32) {
+        if id < self.max && !self.free.contains(&id) {
+            self.free.push(id);
+        }
     }
 }
 
-fn reg_read(io: u16, reg: u32) -> u32 {
+/// The command buffer the device has: its number and memory.
+struct Flight {
+    seqno: u32,
+    mem: Dma,
+    cap: usize,
+}
+
+struct Dev {
+    info: Info,
+    mobs: Ids,
+    surfaces: Ids,
+    contexts: Ids,
+    flight: Option<Flight>,
+    /// Memory of a finished buffer, for the next one.
+    spare: Option<(Dma, usize)>,
+    next_seqno: u32,
+    done_seqno: u32,
+    /// The last buffer the device refused: (number, status, command id).
+    last_error: Option<(u32, u32, u32)>,
+    /// When the buffer in flight went.
+    started: u64,
+}
+
+static DEV: SpinLock<Option<Dev>> = SpinLock::new(None);
+static INIT: AtomicBool = AtomicBool::new(false);
+/// Each command buffer's id (vmwgfx numbers them from 0 too).
+static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+
+/// Read a register directly: only in [`init`], before PM shares the port.
+fn reg_read_early(io: u16, reg: u32) -> u32 {
     unsafe {
         outl(io, reg);
         inl(io + 1)
     }
 }
 
+/// Fill in the command buffer header at the start of `mem` for `len`
+/// bytes of commands after it.
+fn header(mem: &Dma, len: usize, dx: Option<u32>) {
+    let flags = CB_FLAG_NO_IRQ | if dx.is_some() { CB_FLAG_DX_CONTEXT } else { 0 };
+    let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+    let pa = mem.addr(CB_HEADER);
+    let words: [u32; 16] = [
+        0,                 // status
+        0,                 // errorOffset
+        id as u32,         // id (low)
+        (id >> 32) as u32, // id (high)
+        flags,             // flags
+        len as u32,        // length
+        pa as u32,         // ptr.pa (low)
+        (pa >> 32) as u32, // ptr.pa (high)
+        0,                 // offset
+        dx.unwrap_or(0),   // dxContext (0 unless DX_CONTEXT, as vmwgfx)
+        0, 0, 0, 0, 0, 0,  // mustBeZero
+    ];
+    for (i, w) in words.iter().enumerate() {
+        unsafe { (mem.ptr(i * 4) as *mut u32).write_volatile(*w) };
+    }
+}
+
+/// A buffer's status and error offset.
+fn status_of(mem: &Dma) -> (u32, u32) {
+    unsafe { ((mem.ptr(0) as *const u32).read_volatile(), (mem.ptr(4) as *const u32).read_volatile()) }
+}
+
+/// Hand the buffer at `mem` to the device on `context`.
+fn kick(mem: &Dma, context: u32) -> bool {
+    let at = mem.addr(0);
+    super::svga::reg_write(&[(REG_COMMAND_HIGH, (at >> 32) as u32), (REG_COMMAND_LOW, at as u32 | context)])
+}
+
+/// A device-context command (start or stop a context), waited for.
+fn device_command(words: &[u32]) -> bool {
+    let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+    let Some(mem) = Dma::new(CB_HEADER + bytes.len()) else { return false };
+    mem.write(CB_HEADER, &bytes);
+    header(&mem, bytes.len(), None);
+    if !kick(&mem, CB_CONTEXT_DEVICE) {
+        return false;
+    }
+    let start = crate::irq::uptime_ms();
+    loop {
+        let (s, _) = status_of(&mem);
+        if s != 0 {
+            return s == CB_STATUS_COMPLETED;
+        }
+        if crate::irq::uptime_ms().saturating_sub(start) > 2000 {
+            return false;
+        }
+        core::hint::spin_loop();
+    }
+}
+
+fn start_context_0() -> bool {
+    device_command(&[DC_CMD_START_STOP_CONTEXT, 1, CB_CONTEXT_0])
+}
+
+/// Whether fence `seqno` is at or before `done` (numbers wrap).
+fn seq_done(done: u32, seqno: u32) -> bool {
+    (done.wrapping_sub(seqno) as i32) >= 0
+}
+
+impl Dev {
+    /// Retire the buffer in flight if the device has finished it.
+    fn poll(&mut self) {
+        let Some(f) = &self.flight else { return };
+        let (status, off) = status_of(&f.mem);
+        if status == 0 {
+            if crate::irq::uptime_ms().saturating_sub(self.started) < LOST_MS {
+                return;
+            }
+            crate::println!("svga3d: command buffer {} lost (no answer in {LOST_MS} ms)", f.seqno);
+            self.last_error = Some((f.seqno, 0, 0));
+        } else if status != CB_STATUS_COMPLETED {
+            let len = unsafe { (f.mem.ptr(20) as *const u32).read_volatile() } as usize;
+            let id = if (off as usize) + 4 <= len {
+                unsafe { (f.mem.ptr(CB_HEADER + off as usize) as *const u32).read_volatile() }
+            } else {
+                0
+            };
+            crate::println!("svga3d: command buffer {} refused: status {status}, at byte {off} (command {id})", f.seqno);
+            self.last_error = Some((f.seqno, status, id));
+        }
+        let f = self.flight.take().unwrap();
+        self.done_seqno = f.seqno;
+        if status != CB_STATUS_COMPLETED && !start_context_0() {
+            crate::println!("svga3d: command buffer context 0 did not restart");
+        }
+        if self.spare.as_ref().is_none_or(|s| s.1 < f.cap) {
+            self.spare = Some((f.mem, f.cap));
+        }
+    }
+}
+
+/// What the device offers (None: no 3D).
+pub fn info() -> Option<Info> {
+    DEV.lock().as_ref().map(|d| d.info.clone())
+}
+
+/// The last fence the device has finished.
+pub fn done_seqno() -> u32 {
+    let mut g = DEV.lock();
+    let Some(d) = g.as_mut() else { return 0 };
+    d.poll();
+    d.done_seqno
+}
+
+/// The last fence handed out.
+pub fn last_seqno() -> u32 {
+    DEV.lock().as_ref().map_or(0, |d| d.next_seqno.wrapping_sub(1))
+}
+
+/// Whether fence `seqno` is done.
+pub fn done(seqno: u32) -> bool {
+    seq_done(done_seqno(), seqno)
+}
+
+/// Poll a little, then let other threads run.
+fn pause(polls: &mut u32) {
+    *polls += 1;
+    if *polls < 200 {
+        core::hint::spin_loop();
+    } else {
+        crate::task::sched::yield_now();
+    }
+}
+
+/// Wait up to `ms` for fence `seqno`.
+pub fn wait(seqno: u32, ms: u64) -> bool {
+    let start = crate::irq::uptime_ms();
+    let mut polls = 0;
+    loop {
+        if done(seqno) {
+            return true;
+        }
+        if crate::irq::uptime_ms().saturating_sub(start) >= ms {
+            return false;
+        }
+        pause(&mut polls);
+    }
+}
+
+/// Submit `cmds` (SVGA3D commands) as one command buffer on context 0, for
+/// DX context `dx` if given: its fence. Waits while another is in flight.
+pub fn submit(cmds: &[u8], dx: Option<u32>) -> Result<u32, u32> {
+    let start = crate::irq::uptime_ms();
+    let mut polls = 0;
+    loop {
+        {
+            let mut g = DEV.lock();
+            let d = g.as_mut().ok_or(err::NOT_SUPPORTED)?;
+            if cmds.len() > d.info.cb_max {
+                return Err(err::INVALID_PARAMETER);
+            }
+            d.poll();
+            if d.flight.is_none() {
+                let need = CB_HEADER + cmds.len();
+                let (mem, cap) = match d.spare.take() {
+                    Some((m, cap)) if cap >= need => (m, cap),
+                    other => {
+                        d.spare = other;
+                        let cap = need.next_multiple_of(64 * 1024);
+                        (Dma::new(cap).ok_or(err::NOT_ENOUGH_MEMORY)?, cap)
+                    }
+                };
+                mem.write(CB_HEADER, cmds);
+                header(&mem, cmds.len(), dx);
+                let seqno = d.next_seqno;
+                d.next_seqno = d.next_seqno.wrapping_add(1);
+                d.started = crate::irq::uptime_ms();
+                if !kick(&mem, CB_CONTEXT_0) {
+                    return Err(err::NOT_SUPPORTED);
+                }
+                d.flight = Some(Flight { seqno, mem, cap });
+                return Ok(seqno);
+            }
+        }
+        if crate::irq::uptime_ms().saturating_sub(start) > LOST_MS * 2 {
+            return Err(err::TIMEOUT);
+        }
+        pause(&mut polls);
+    }
+}
+
+/// Submit and wait: whether the device did all of it.
+pub fn run(cmds: &Cmds, dx: Option<u32>) -> bool {
+    let Ok(seqno) = submit(&cmds.bytes(), dx) else { return false };
+    if !wait(seqno, LOST_MS * 2) {
+        return false;
+    }
+    DEV.lock().as_ref().is_some_and(|d| d.last_error.is_none_or(|e| e.0 != seqno))
+}
+
 /// A command stream: SVGA3D commands (id, size in bytes, body).
 #[derive(Default)]
-struct Cmds(Vec<u32>);
+pub struct Cmds(Vec<u32>);
 
 impl Cmds {
-    fn cmd(&mut self, id: u32, body: &[u32]) -> &mut Self {
+    pub fn cmd(&mut self, id: u32, body: &[u32]) -> &mut Self {
         self.0.push(id);
         self.0.push((body.len() * 4) as u32);
         self.0.extend_from_slice(body);
         self
     }
 
-    fn bytes(&self) -> Vec<u8> {
+    pub fn bytes(&self) -> Vec<u8> {
         self.0.iter().flat_map(|w| w.to_le_bytes()).collect()
     }
 }
 
-/// A memory object: contiguous guest pages and the page table that
-/// describes them to the device.
-struct Mob {
-    id: u32,
-    mem: Dma,
-    size: usize,
-    /// The page table (None: one page, PT64_0 points at it).
-    _pt: Option<Dma>,
-    depth: u32,
-    base_ppn: u64,
+fn alloc_id(which: usize) -> Option<u32> {
+    let mut g = DEV.lock();
+    let d = g.as_mut()?;
+    match which {
+        OT_MOB => d.mobs.alloc(),
+        OT_SURFACE => d.surfaces.alloc(),
+        _ => d.contexts.alloc(),
+    }
 }
 
-/// Pages for an object of `size` bytes, with a 64-bit page table when it
-/// has more than one page (at most 512: one table page).
-fn backing(size: usize) -> Option<(Dma, Option<Dma>, u32, u64)> {
-    let mem = Dma::new(size.max(1))?;
-    let pages = size.div_ceil(PAGE).max(1);
-    if pages == 1 {
-        let ppn = mem.addr(0) >> 12;
-        return Some((mem, None, MOBFMT_PT64_0, ppn));
+fn release_id(which: usize, id: u32) {
+    if let Some(d) = DEV.lock().as_mut() {
+        match which {
+            OT_MOB => d.mobs.release(id),
+            OT_SURFACE => d.surfaces.release(id),
+            _ => d.contexts.release(id),
+        }
     }
-    if pages > 512 {
-        return None;
+}
+
+/// The page tables that describe `frames` (physical page addresses) to
+/// the device: (format, base page number, the table pages).
+fn page_tables(frames: &[u64]) -> Option<(u32, u64, Vec<Dma>)> {
+    let table = |chunk: &[u64]| -> Option<Dma> {
+        let pt = Dma::new(PAGE)?;
+        for (i, f) in chunk.iter().enumerate() {
+            unsafe { (pt.ptr(i * 8) as *mut u64).write_volatile(f >> 12) };
+        }
+        Some(pt)
+    };
+    match frames.len() {
+        0 => None,
+        1 => Some((MOBFMT_PT64_0, frames[0] >> 12, Vec::new())),
+        n if n <= 512 => {
+            let pt = table(frames)?;
+            let base = pt.addr(0) >> 12;
+            Some((MOBFMT_PT64_1, base, alloc::vec![pt]))
+        }
+        n if n <= 512 * 512 => {
+            let mut pages = Vec::new();
+            for chunk in frames.chunks(512) {
+                pages.push(table(chunk)?);
+            }
+            let dir: Vec<u64> = pages.iter().map(|p| p.addr(0)).collect();
+            let dir = table(&dir)?;
+            let base = dir.addr(0) >> 12;
+            pages.push(dir);
+            Some((MOBFMT_PT64_2, base, pages))
+        }
+        _ => None,
     }
-    let pt = Dma::new(PAGE)?;
-    for i in 0..pages {
-        let ppn = mem.addr(i * PAGE) >> 12;
-        unsafe { (pt.ptr(i * 8) as *mut u64).write_volatile(ppn) };
-    }
-    let base = pt.addr(0) >> 12;
-    Some((mem, Some(pt), MOBFMT_PT64_1, base))
+}
+
+/// A memory object: guest pages (whoever owns them) and the page tables
+/// that describe them. Dropping it does not destroy it: [`Mob::destroy`].
+pub struct Mob {
+    pub id: u32,
+    _tables: Vec<Dma>,
 }
 
 impl Mob {
-    fn new(id: u32, size: usize) -> Option<Mob> {
-        let (mem, pt, depth, base_ppn) = backing(size)?;
-        Some(Mob { id, mem, size, _pt: pt, depth, base_ppn })
+    /// Define a MOB over `frames` (`size` bytes of them).
+    pub fn define(frames: &[u64], size: u32) -> Option<Mob> {
+        let (depth, base, tables) = page_tables(frames)?;
+        let id = alloc_id(OT_MOB)?;
+        let mut c = Cmds::default();
+        c.cmd(CMD_DEFINE_GB_MOB64, &[id, depth, base as u32, (base >> 32) as u32, size]);
+        if !run(&c, None) {
+            release_id(OT_MOB, id);
+            return None;
+        }
+        Some(Mob { id, _tables: tables })
     }
 
-    /// DEFINE_GB_MOB64.
-    fn define(&self, c: &mut Cmds) {
-        c.cmd(CMD_DEFINE_GB_MOB64, &[self.id, self.depth, self.base_ppn as u32, (self.base_ppn >> 32) as u32, self.size as u32]);
+    /// Destroy it on the device (after everything before it): its pages
+    /// may be freed when this returns.
+    pub fn destroy(self) {
+        let mut c = Cmds::default();
+        c.cmd(CMD_DESTROY_GB_MOB, &[self.id]);
+        if run(&c, None) {
+            release_id(OT_MOB, self.id);
+        } else {
+            crate::println!("svga3d: MOB {} not destroyed; its id stays used", self.id);
+        }
     }
 }
 
-/// Submit `cmds` as one command buffer on `context` (for a DX context's
-/// commands: `dx` is its id) and wait for it. Err((status, offset of the
-/// command at fault)).
-fn submit(io: u16, context: u32, dx: Option<u32>, cmds: &[u8]) -> Result<(), (u32, u32)> {
-    let mem = Dma::new(CB_HEADER + cmds.len()).ok_or((0, 0))?;
-    mem.write(CB_HEADER, cmds);
-    let flags = CB_FLAG_NO_IRQ | if dx.is_some() { CB_FLAG_DX_CONTEXT } else { 0 };
-    let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-    let pa = mem.addr(CB_HEADER);
-    let words: [u32; 16] = [
-        0,                         // status
-        0,                         // errorOffset
-        id as u32,                 // id (low)
-        (id >> 32) as u32,         // id (high)
-        flags,                     // flags
-        cmds.len() as u32,         // length
-        pa as u32,                 // ptr.pa (low)
-        (pa >> 32) as u32,         // ptr.pa (high)
-        0,                         // offset
-        dx.unwrap_or(0),           // dxContext (0 unless DX_CONTEXT, as vmwgfx)
-        0, 0, 0, 0, 0, 0,          // mustBeZero
-    ];
-    for (i, w) in words.iter().enumerate() {
-        unsafe { (mem.ptr(i * 4) as *mut u32).write_volatile(*w) };
+/// A MOB over kernel memory.
+struct KernelMob {
+    mem: Dma,
+    mob: Mob,
+}
+
+impl KernelMob {
+    fn new(size: usize) -> Option<KernelMob> {
+        let pages = size.div_ceil(PAGE).max(1);
+        let mem = Dma::new(pages * PAGE)?;
+        let frames: Vec<u64> = (0..pages).map(|i| mem.addr(i * PAGE)).collect();
+        let mob = Mob::define(&frames, size as u32)?;
+        Some(KernelMob { mem, mob })
     }
-    let header = mem.addr(0);
-    reg_write(io, REG_COMMAND_HIGH, (header >> 32) as u32);
-    reg_write(io, REG_COMMAND_LOW, header as u32 | context);
-    let status = || unsafe { (mem.ptr(0) as *const u32).read_volatile() };
-    let start = crate::irq::uptime_ms();
-    while status() == 0 {
-        if crate::irq::uptime_ms().saturating_sub(start) > WAIT_MS {
-            return Err((0, 0));
-        }
-        core::hint::spin_loop();
+
+    fn destroy(self) {
+        self.mob.destroy();
+        drop(self.mem);
     }
-    let s = status();
-    if s == CB_STATUS_COMPLETED {
-        Ok(())
+}
+
+/// A guest-backed surface's description (DRM_VMW_GB_SURFACE_CREATE_EXT).
+pub struct SurfaceDesc {
+    pub flags: u64,
+    pub format: u32,
+    pub mip_levels: u32,
+    pub multisample_count: u32,
+    pub multisample_pattern: u32,
+    pub quality_level: u32,
+    pub autogen_filter: u32,
+    pub size: [u32; 3],
+    pub array_size: u32,
+    pub buffer_byte_stride: u32,
+}
+
+/// Define a guest-backed surface (the newest form the device takes) and
+/// bind it to MOB `mob`: its id.
+pub fn surface_create(s: &SurfaceDesc, mob: u32) -> Result<u32, u32> {
+    let info = info().ok_or(err::NOT_SUPPORTED)?;
+    let sid = alloc_id(OT_SURFACE).ok_or(err::NOT_ENOUGH_MEMORY)?;
+    let [w, h, d] = s.size;
+    let (lo, hi) = (s.flags as u32, (s.flags >> 32) as u32);
+    let mut c = Cmds::default();
+    if info.sm5 {
+        c.cmd(
+            CMD_DEFINE_GB_SURFACE_V4,
+            &[sid, lo, hi, s.format, s.mip_levels, s.multisample_count, s.multisample_pattern, s.quality_level, s.autogen_filter, w, h, d, s.array_size, s.buffer_byte_stride],
+        );
+    } else if info.sm41 {
+        c.cmd(
+            CMD_DEFINE_GB_SURFACE_V3,
+            &[sid, lo, hi, s.format, s.mip_levels, s.multisample_count, s.multisample_pattern, s.quality_level, s.autogen_filter, w, h, d, s.array_size],
+        );
     } else {
-        Err((s, unsafe { (mem.ptr(4) as *const u32).read_volatile() }))
+        c.cmd(CMD_DEFINE_GB_SURFACE_V2, &[sid, lo, s.format, s.mip_levels, s.multisample_count, s.autogen_filter, w, h, d, s.array_size]);
+    }
+    c.cmd(CMD_BIND_GB_SURFACE, &[sid, mob]);
+    if !run(&c, None) {
+        surface_destroy(sid);
+        return Err(err::INVALID_PARAMETER);
+    }
+    Ok(sid)
+}
+
+/// Unbind surface `sid` from its MOB (before the MOB goes).
+pub fn surface_unbind(sid: u32) -> bool {
+    let mut c = Cmds::default();
+    c.cmd(CMD_BIND_GB_SURFACE, &[sid, INVALID_ID]);
+    run(&c, None)
+}
+
+/// Destroy surface `sid`.
+pub fn surface_destroy(sid: u32) {
+    let mut c = Cmds::default();
+    c.cmd(CMD_DESTROY_GB_SURFACE, &[sid]);
+    if run(&c, None) {
+        release_id(OT_SURFACE, sid);
     }
 }
 
-/// [`submit`], logging a failure: the status and the command at fault.
-fn run(io: u16, what: &str, dx: Option<u32>, c: &Cmds) -> bool {
-    let bytes = c.bytes();
-    match submit(io, CB_CONTEXT_0, dx, &bytes) {
-        Ok(()) => true,
-        Err((0, _)) => {
-            crate::println!("svga3d selftest: FAIL: {what}: no answer from the device");
-            false
+/// A DX context: its id, its state's MOB and its object tables.
+pub struct DxContext {
+    pub id: u32,
+    state: KernelMob,
+    tables: Vec<KernelMob>,
+}
+
+impl DxContext {
+    pub fn create() -> Option<DxContext> {
+        let info = info()?;
+        if !info.dx {
+            return None;
         }
-        Err((status, off)) => {
-            let id = bytes.get(off as usize..off as usize + 4).map_or(0, |b| u32::from_le_bytes(b.try_into().unwrap()));
-            crate::println!("svga3d selftest: FAIL: {what}: command buffer status {status}, at byte {off} (command {id})");
-            false
+        let id = alloc_id(OT_DXCONTEXT)?;
+        let Some(state) = KernelMob::new(DX_CONTEXT_MOB_SIZE) else {
+            release_id(OT_DXCONTEXT, id);
+            return None;
+        };
+        let n = if info.sm5 { COTABLES.len() } else { COTABLES.len() - 1 };
+        let mut tables = Vec::new();
+        for &(_, entries, size) in &COTABLES[..n] {
+            match KernelMob::new(entries as usize * size) {
+                Some(m) => tables.push(m),
+                None => {
+                    tables.into_iter().for_each(KernelMob::destroy);
+                    state.destroy();
+                    release_id(OT_DXCONTEXT, id);
+                    return None;
+                }
+            }
+        }
+        let mut c = Cmds::default();
+        c.cmd(CMD_DX_DEFINE_CONTEXT, &[id]).cmd(CMD_DX_BIND_CONTEXT, &[id, state.mob.id, 0]);
+        for (i, t) in tables.iter().enumerate() {
+            c.cmd(CMD_DX_SET_COTABLE, &[id, t.mob.id, COTABLES[i].0, 0]);
+        }
+        let ctx = DxContext { id, state, tables };
+        if !run(&c, None) {
+            ctx.destroy();
+            return None;
+        }
+        Some(ctx)
+    }
+
+    /// Destroy it on the device, then its MOBs.
+    pub fn destroy(self) {
+        let mut c = Cmds::default();
+        c.cmd(CMD_DX_DESTROY_CONTEXT, &[self.id]);
+        let ok = run(&c, None);
+        self.tables.into_iter().for_each(KernelMob::destroy);
+        self.state.destroy();
+        if ok {
+            release_id(OT_DXCONTEXT, self.id);
         }
     }
 }
@@ -222,136 +651,152 @@ fn check(ok: bool, what: &str) -> bool {
     ok
 }
 
-/// Bring the DX path up and check it once (see the module documentation).
-/// `io` is the adapter's register port; it must be enabled, with its FIFO
-/// configured.
-pub fn selftest(io: u16, caps: u32) {
-    const CAP_COMMAND_BUFFERS: u32 = 0x0100_0000;
-    const CAP_GBOBJECTS: u32 = 0x0800_0000;
-    const CAP_DX: u32 = 0x1000_0000;
+/// Bring the DX path up (see the module documentation). `io` is the
+/// adapter's register port; it must be enabled, with its FIFO configured.
+pub fn init(io: u16, caps: u32) {
     let need = CAP_COMMAND_BUFFERS | CAP_GBOBJECTS | CAP_DX;
-    if caps & need != need || DONE.swap(true, Ordering::AcqRel) {
+    if caps & need != need || INIT.swap(true, Ordering::AcqRel) {
         return;
     }
-    crate::println!("svga3d selftest: start");
+    let cap2 = if caps & CAP_CAP2_REGISTER != 0 { reg_read_early(io, REG_CAP2) } else { 0 };
+    let devcaps: Vec<u32> = (0..DEVCAP_MAX)
+        .map(|i| unsafe {
+            outl(io, REG_DEV_CAP);
+            outl(io + 1, i);
+            inl(io + 1)
+        })
+        .collect();
+    let gb_kb = if cap2 & CAP2_GB_MEMSIZE_2 != 0 {
+        reg_read_early(io, REG_GBOBJECT_MEM_SIZE_KB)
+    } else {
+        reg_read_early(io, REG_SUGGESTED_GBOBJECT_MEM_SIZE_KB)
+    };
+    let dx = devcaps[DEVCAP_DXCONTEXT] != 0;
+    let sm41 = dx && devcaps[DEVCAP_SM41] != 0;
+    let sm5 = sm41 && devcaps[DEVCAP_SM5] != 0;
+    let info = Info {
+        caps,
+        cap2,
+        gb_memory: gb_kb as u64 * 1024,
+        mob_max: reg_read_early(io, REG_MOB_MAX_SIZE),
+        dx,
+        sm41,
+        sm5,
+        gl43: sm5 && cap2 & CAP2_DX3 != 0,
+        cb_max: if cap2 & CAP2_CB_MAX_SIZE_4MB != 0 { 4 << 20 } else { 512 << 10 },
+        devcaps,
+    };
+    crate::println!(
+        "svga3d: DX {}, SM4.1 {}, SM5 {}, GL 4.3 {}; command buffers up to {} KB",
+        info.dx,
+        info.sm41,
+        info.sm5,
+        info.gl43,
+        info.cb_max >> 10
+    );
 
-    // Context 0 of the command buffers, through the device context.
-    let dc: Vec<u8> = [DC_CMD_START_STOP_CONTEXT, 1, CB_CONTEXT_0].iter().flat_map(|w| w.to_le_bytes()).collect();
-    if !check(submit(io, CB_CONTEXT_DEVICE, None, &dc).is_ok(), "command buffer context 0 started") {
+    if !check(start_context_0(), "command buffer context 0 started") {
         return;
     }
-
-    // The object tables. They stay set: the device keeps using them.
-    let mut tables = Vec::new();
+    // The object tables, set for good.
     let mut c = Cmds::default();
+    let mut tables = Vec::new();
     for &(ty, n, size) in &OTABLES {
-        let Some((mem, pt, depth, base)) = backing(n * size) else {
+        let bytes = n as usize * size;
+        let Some(mem) = Dma::new(bytes) else {
             check(false, "memory for the object tables");
             return;
         };
-        c.cmd(CMD_SET_OTABLE_BASE64, &[ty, base as u32, (base >> 32) as u32, (n * size) as u32, 0, depth]);
+        let frames: Vec<u64> = (0..bytes.div_ceil(PAGE)).map(|i| mem.addr(i * PAGE)).collect();
+        let Some((depth, base, pt)) = page_tables(&frames) else {
+            check(false, "page tables for the object tables");
+            return;
+        };
+        c.cmd(CMD_SET_OTABLE_BASE64, &[ty, base as u32, (base >> 32) as u32, bytes as u32, 0, depth]);
         tables.push((mem, pt));
     }
-    if !check(run(io, "SET_OTABLE_BASE64", None, &c), "object tables set") {
-        teardown(io);
+    *DEV.lock() = Some(Dev {
+        info,
+        mobs: Ids::new(1, OTABLES[OT_MOB].1),
+        surfaces: Ids::new(1, OTABLES[OT_SURFACE].1),
+        contexts: Ids::new(0, OTABLES[OT_DXCONTEXT].1),
+        flight: None,
+        spare: None,
+        next_seqno: 1,
+        done_seqno: 0,
+        last_error: None,
+        started: 0,
+    });
+    if !check(run(&c, None), "object tables set") {
+        *DEV.lock() = None;
         return;
     }
-    test(io);
-    // Experiment (docs/GPU.md, "VMware SVGA3D"): the tables, without a
-    // screen-target table, stay set and context 0 running, as 3D programs
-    // will need them. Does the legacy framebuffer keep showing?
     core::mem::forget(tables);
-    crate::println!("svga3d selftest: done; object tables (no screen-target table) and context 0 left on");
+    selftest();
 }
 
-#[allow(dead_code)]
-/// Leave the device as the 2D driver had it: the object tables taken down
-/// (SET_OTABLE_BASE with an invalid depth, as vmwgfx does) and command
-/// buffer context 0 stopped. With them left set, VMware showed a black
-/// screen and a pointer that did not move once PM started.
-fn teardown(io: u16) {
-    let mut c = Cmds::default();
-    for &(ty, _, _) in &OTABLES {
-        c.cmd(CMD_SET_OTABLE_BASE, &[ty, 0, 0, 0, MOBFMT_INVALID]);
-    }
-    check(run(io, "SET_OTABLE_BASE (take down)", None, &c), "object tables taken down");
-    let dc: Vec<u8> = [DC_CMD_START_STOP_CONTEXT, 0, CB_CONTEXT_0].iter().flat_map(|w| w.to_le_bytes()).collect();
-    check(submit(io, CB_CONTEXT_DEVICE, None, &dc).is_ok(), "command buffer context 0 stopped");
-}
-
-/// The test proper, with the object tables set.
-fn test(io: u16) {
-
-    // MOBs: the DX context's state, its render-target-view table, the
-    // surface's pixels.
+/// Check the path once, through what programs use: a DX context with its
+/// object tables, a 64x64 render target bound to a MOB, a view on it
+/// cleared to (0.25, 0.5, 0.75, 1) and read back into the MOB, whose pixels
+/// must then be 0xff4080bf; then everything destroyed again.
+fn selftest() {
     const DIM: usize = 64;
-    let (Some(ctx_mob), Some(rtv_mob), Some(surf_mob)) =
-        (Mob::new(1, DX_CONTEXT_MOB_SIZE), Mob::new(2, PAGE), Mob::new(3, DIM * DIM * 4))
-    else {
-        check(false, "memory for the MOBs");
+    const SURFACE_B8G8R8A8_UNORM: u32 = 141;
+    const SURFACE_HINT_RENDERTARGET: u64 = 1 << 6;
+    const SURFACE_BIND_RENDER_TARGET: u64 = 1 << 24;
+    const RESOURCE_TEXTURE2D: u32 = 3;
+    let Some(ctx) = DxContext::create() else {
+        check(false, "a DX context with its object tables");
         return;
     };
-    let mut c = Cmds::default();
-    ctx_mob.define(&mut c);
-    rtv_mob.define(&mut c);
-    surf_mob.define(&mut c);
-    if !check(run(io, "DEFINE_GB_MOB64", None, &c), "three MOBs defined") {
+    check(true, "a DX context with its object tables");
+    let Some(pixels) = KernelMob::new(DIM * DIM * 4) else {
+        check(false, "a MOB for the render target");
+        ctx.destroy();
         return;
-    }
-
-    // A DX context with its render-target-view table, and the surface.
-    let (cid, sid, rtv) = (1u32, 1u32, 0u32);
-    let mut c = Cmds::default();
-    c.cmd(CMD_DX_DEFINE_CONTEXT, &[cid])
-        .cmd(CMD_DX_BIND_CONTEXT, &[cid, ctx_mob.id, 0])
-        .cmd(CMD_DX_SET_COTABLE, &[cid, rtv_mob.id, COTABLE_RTVIEW, 0])
-        .cmd(
-            CMD_DEFINE_GB_SURFACE,
-            &[sid, SURFACE_HINT_RENDERTARGET | SURFACE_BIND_RENDER_TARGET, SURFACE_B8G8R8A8_UNORM, 1, 0, 0, DIM as u32, DIM as u32, 1],
-        )
-        .cmd(CMD_BIND_GB_SURFACE, &[sid, surf_mob.id]);
-    if !check(run(io, "DX context and surface", None, &c), "DX context, its view table, a 64x64 render target") {
-        return;
-    }
+    };
     for p in 0..DIM * DIM {
-        unsafe { (surf_mob.mem.ptr(p * 4) as *mut u32).write_volatile(0x1234_5678) };
+        unsafe { (pixels.mem.ptr(p * 4) as *mut u32).write_volatile(0x1234_5678) };
     }
-
-    // In the DX context: a view on the surface, cleared.
+    let desc = SurfaceDesc {
+        flags: SURFACE_HINT_RENDERTARGET | SURFACE_BIND_RENDER_TARGET,
+        format: SURFACE_B8G8R8A8_UNORM,
+        mip_levels: 1,
+        multisample_count: 0,
+        multisample_pattern: 0,
+        quality_level: 0,
+        autogen_filter: 0,
+        size: [DIM as u32, DIM as u32, 1],
+        array_size: 1,
+        buffer_byte_stride: 0,
+    };
+    let Ok(sid) = surface_create(&desc, pixels.mob.id) else {
+        check(false, "a 64x64 render target bound to its MOB");
+        pixels.destroy();
+        ctx.destroy();
+        return;
+    };
+    check(true, "a 64x64 render target bound to its MOB");
     let f = |v: f32| v.to_bits();
     let mut c = Cmds::default();
-    c.cmd(CMD_DX_DEFINE_RENDERTARGET_VIEW, &[rtv, sid, SURFACE_B8G8R8A8_UNORM, RESOURCE_TEXTURE2D, 0, 0, 1])
-        .cmd(CMD_DX_CLEAR_RENDERTARGET_VIEW, &[rtv, f(0.25), f(0.5), f(0.75), f(1.0)]);
-    if !check(run(io, "DX view and clear", Some(cid), &c), "render-target view defined and cleared") {
-        return;
+    c.cmd(CMD_DX_DEFINE_RENDERTARGET_VIEW, &[0, sid, SURFACE_B8G8R8A8_UNORM, RESOURCE_TEXTURE2D, 0, 0, 1])
+        .cmd(CMD_DX_CLEAR_RENDERTARGET_VIEW, &[0, f(0.25), f(0.5), f(0.75), f(1.0)])
+        .cmd(CMD_READBACK_GB_SURFACE, &[sid]);
+    if check(run(&c, Some(ctx.id)), "view defined, cleared and read back in one fenced buffer") {
+        let want = 0xff40_80bfu32;
+        let mut bad = 0;
+        for p in 0..DIM * DIM {
+            let v = unsafe { (pixels.mem.ptr(p * 4) as *const u32).read_volatile() };
+            let close = (0..4).all(|i| ((v >> (8 * i)) & 0xff).abs_diff((want >> (8 * i)) & 0xff) <= 1);
+            bad += (!close) as u32;
+        }
+        let first = unsafe { (pixels.mem.ptr(0) as *const u32).read_volatile() };
+        crate::println!("svga3d selftest: pixel 0 = {first:#010x}, {bad} of {} wrong (want {want:#010x})", DIM * DIM);
+        check(bad == 0, "the cleared pixels in guest memory");
     }
-
-    // Back to guest memory, then the pixels.
-    let mut c = Cmds::default();
-    c.cmd(CMD_READBACK_GB_SURFACE, &[sid]);
-    if !check(run(io, "READBACK_GB_SURFACE", None, &c), "surface read back into its MOB") {
-        return;
-    }
-    let want = 0xff40_80bfu32;
-    let mut bad = 0;
-    for p in 0..DIM * DIM {
-        let v = unsafe { (surf_mob.mem.ptr(p * 4) as *const u32).read_volatile() };
-        let close = (0..4).all(|i| {
-            let (a, b) = ((v >> (8 * i)) & 0xff, (want >> (8 * i)) & 0xff);
-            a.abs_diff(b) <= 1
-        });
-        bad += (!close) as u32;
-    }
-    let first = unsafe { (surf_mob.mem.ptr(0) as *const u32).read_volatile() };
-    crate::println!("svga3d selftest: pixel 0 = {first:#010x}, {bad} of {} wrong (want {want:#010x})", DIM * DIM);
-    check(bad == 0, "the cleared pixels in guest memory");
-
-    // Clean up (the object tables stay).
-    let mut c = Cmds::default();
-    c.cmd(CMD_DESTROY_GB_SURFACE, &[sid])
-        .cmd(CMD_DX_DESTROY_CONTEXT, &[cid])
-        .cmd(CMD_DESTROY_GB_MOB, &[surf_mob.id])
-        .cmd(CMD_DESTROY_GB_MOB, &[rtv_mob.id])
-        .cmd(CMD_DESTROY_GB_MOB, &[ctx_mob.id]);
-    check(run(io, "clean up", None, &c), "surface, context and MOBs destroyed");
+    check(surface_unbind(sid), "surface unbound");
+    surface_destroy(sid);
+    pixels.destroy();
+    ctx.destroy();
+    crate::println!("svga3d selftest: done (fence {}); object tables and context 0 stay on for programs", done_seqno());
 }
