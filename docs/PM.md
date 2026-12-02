@@ -1094,7 +1094,10 @@ The GPI covers:
   names (the family, the family with " Bold" and " Italic" as it is
   styled, its full name), offered to every process, as Windows'
   AddFontResource does (W32USER's is built on it), until
-  `GpiUnloadFonts`. A logical font of the face "System VIO" is the VIO
+  `GpiUnloadFonts`; a Windows .FON's raster fonts (FNT, gpi's
+  `Font::from_fnt`, their glyphs placed by code page 850) load as image
+  fonts. rs2's `Rs2GpiLoadFontData(data, cb, key)` (PMWIN 9038) loads
+  either from memory, unloaded by `GpiUnloadFonts(key)`. A logical font of the face "System VIO" is the VIO
   font at the asked cell (lMaxBaselineExt x lAveCharWidth: IBM's image
   font of that cell where installed, the built-in 8x16 cells, else the
   monospaced face at that height; HyperACCESS Lite's terminal).

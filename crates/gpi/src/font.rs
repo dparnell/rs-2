@@ -321,6 +321,102 @@ impl Font {
         Some((font, Os2FontInfo { family, face, fields }))
     }
 
+    /// A Windows raster font resource (FNT version 2 or 3, as a .FON
+    /// holds them), its glyphs placed by code page 850 as PM draws text:
+    /// an ANSI (code page 1252) font's characters where 850 has them,
+    /// another character set's as they are. With what it says as OS/2's
+    /// FOCAMETRICS would.
+    pub fn from_fnt(b: &[u8]) -> Option<(Font, Os2FontInfo)> {
+        let u8_at = |o: usize| b.get(o).copied();
+        let u16_at = |o: usize| b.get(o..o + 2).map(|x| u16::from_le_bytes([x[0], x[1]]));
+        let u32_at = |o: usize| b.get(o..o + 4).map(|x| u32::from_le_bytes([x[0], x[1], x[2], x[3]]));
+        let version = u16_at(0)?;
+        // dfType: bit 0 a vector font.
+        if !(version == 0x200 || version == 0x300) || u16_at(66)? & 1 != 0 {
+            return None;
+        }
+        let (points, vres, hres, ascent) = (u16_at(68)? as i32, u16_at(70)? as i32, u16_at(72)? as i32, u16_at(74)? as i32);
+        let (internal, external) = (u16_at(76)? as i32, u16_at(78)? as i32);
+        let (italic, underline, strikeout, weight, charset) = (u8_at(80)? != 0, u8_at(81)? != 0, u8_at(82)? != 0, u16_at(83)? as i32, u8_at(85)?);
+        let (pix_width, height) = (u16_at(86)? as i32, u16_at(88)? as i32);
+        let pitch_family = u8_at(90)?;
+        let (avg, max) = (u16_at(91)? as i32, u16_at(93)? as i32);
+        let (first, last, default, brk) = (u8_at(95)?, u8_at(96)?, u8_at(97)?, u8_at(98)?);
+        let face_at = u32_at(105)? as usize;
+        if !(1..=256).contains(&height) || last < first {
+            return None;
+        }
+        let rest = b.get(face_at..)?;
+        let face = rest[..rest.iter().position(|&c| c == 0).unwrap_or(rest.len()).min(31)].to_vec();
+        // The character table: (width, offset) from 118 (version 2,
+        // 16-bit offsets) or 148 (version 3, 32-bit).
+        let (table, entry) = if version == 0x200 { (118, 4) } else { (148, 6) };
+        let glyph = |c: u8| -> Option<Glyph> {
+            if c < first || c > last {
+                return None;
+            }
+            let o = table + entry * (c - first) as usize;
+            let w = u16_at(o)? as i32;
+            let off = if version == 0x200 { u16_at(o + 2)? as usize } else { u32_at(o + 2)? as usize };
+            let stride = ((w + 7) / 8) as usize;
+            let mut rows = alloc::vec![0u8; stride * height as usize];
+            for col in 0..stride {
+                for r in 0..height as usize {
+                    rows[r * stride + col] = *b.get(off + col * height as usize + r).unwrap_or(&0);
+                }
+            }
+            Some(Glyph { width: w, rows })
+        };
+        let dflt = glyph(first.saturating_add(default)).or_else(|| glyph(b'?')).unwrap_or(Glyph { width: avg.max(1), rows: alloc::vec![0; ((avg.max(1) + 7) / 8 * height) as usize] });
+        let ansi = charset == 0;
+        let glyphs: Vec<Glyph> = (0..=255u8)
+            .map(|p| {
+                let c = if ansi && p >= 0x80 {
+                    let u = cp850(p);
+                    (0x80..=0xffu8).find(|&c| crate::fontfile::cp1252(c) == u)
+                } else {
+                    Some(p)
+                };
+                c.and_then(glyph).unwrap_or_else(|| dflt.clone())
+            })
+            .collect();
+        let name: &'static str = alloc::boxed::Box::leak(alloc::string::String::from_utf8_lossy(&face).into_owned().into_boxed_str());
+        let descender = (height - ascent).max(0);
+        let font = Font { name, width: avg.max(1), height, descender, glyphs: [[0; 16]; 256], loaded: Some(glyphs), rendered: None, source: None, em: (height - internal).max(1) };
+        // FOCAMETRICS from usRegistryId: code page 850, the heights and
+        // widths, the weight and width class, the resolution, the
+        // characters (all of 850's), the point size, fixed pitch
+        // (FM_TYPE_FIXED) and the selection flags.
+        let mut f = alloc::vec![0i16; 46];
+        f[1] = 850;
+        f[2] = (height - internal) as i16;
+        f[3] = ((height - internal) / 2) as i16;
+        f[4] = ascent as i16;
+        f[5] = descender as i16;
+        f[6] = (ascent - internal) as i16;
+        f[7] = descender as i16;
+        f[8] = internal as i16;
+        f[9] = external as i16;
+        f[10] = avg as i16;
+        f[11] = max.max(avg) as i16;
+        f[12] = max.max(avg) as i16;
+        f[13] = height as i16;
+        f[17] = (weight / 100).clamp(1, 9) as i16;
+        f[18] = 5;
+        f[19] = hres as i16;
+        f[20] = vres as i16;
+        f[21] = 0;
+        f[22] = 255;
+        f[23] = b'?' as i16;
+        f[24] = brk.saturating_add(first) as i16;
+        f[25] = (points * 10) as i16;
+        f[26] = f[25];
+        f[27] = f[25];
+        f[28] = (pix_width != 0 || pitch_family & 1 == 0) as i16;
+        f[30] = italic as i16 | (underline as i16) << 1 | (strikeout as i16) << 4 | ((weight >= 600) as i16) << 5;
+        Some((font, Os2FontInfo { family: face.clone(), face, fields: f }))
+    }
+
     /// An outline font at `px` pels to the em: the characters of code
     /// page 850 rendered by `render` (character, scale) at the scale
     /// `scale`; `ascender` and `descender` (positive) in pels give the

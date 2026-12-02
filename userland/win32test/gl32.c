@@ -80,6 +80,57 @@ static void triangle(float r, float g, float b)
 
 /* ---- GLU's tessellator (CALLBACK: stdcall) ---- */
 
+/* A .FON of one raster font, "RS2 Test": 6 x 10 cells (ascent 8), the
+   characters 32 to 126, each a solid 6 x 10 block but the space. */
+static int make_fon(BYTE *b)
+{
+    enum { FNT = 256, NCH = 126 - 32 + 2, FACE = FNT + 118 + 4 * NCH, BITS = FNT + 512 + 0x80 };
+    int size = BITS + NCH * 10 - FNT;
+    memset(b, 0, BITS + NCH * 10 + 16);
+    b[0] = 'M', b[1] = 'Z', b[0x3c] = 64;
+    BYTE *ne = b + 64;
+    ne[0] = 'N', ne[1] = 'E';
+    ne[0x24] = 64; /* the resource table at 128 */
+    ne[0x2c] = 160; /* the non-resident names */
+    ne[0x36] = 2; /* Windows */
+    WORD *rt = (WORD *)(b + 128);
+    rt[0] = 4; /* alignment shift */
+    rt[1] = 0x8008, rt[2] = 1;
+    rt[5] = FNT >> 4, rt[6] = (size + 15) >> 4, rt[7] = 0x30, rt[8] = 0x8001;
+    const char *desc = "FONTRES 100,96,96 : RS2 Test 7";
+    b[160] = (BYTE)strlen(desc);
+    memcpy(b + 161, desc, strlen(desc));
+    BYTE *f = b + FNT;
+#define W16(o, v) (f[o] = (BYTE)(v), f[(o) + 1] = (BYTE)((v) >> 8))
+#define W32(o, v) (W16(o, (v) & 0xffff), W16((o) + 2, (unsigned)(v) >> 16))
+    W16(0, 0x200);
+    W32(2, size);
+    W16(68, 7);
+    W16(70, 96);
+    W16(72, 96);
+    W16(74, 8);
+    W16(83, 400);
+    W16(86, 6);
+    W16(88, 10);
+    f[90] = 0x30;
+    W16(91, 6);
+    W16(93, 6);
+    f[95] = 32, f[96] = 126, f[97] = '?' - 32;
+    W16(99, 1);
+    W32(105, FACE - FNT);
+    W32(113, BITS - FNT);
+    for (int i = 0; i < NCH; i++) {
+        W16(118 + 4 * i, 6);
+        W16(120 + 4 * i, BITS - FNT + 10 * i);
+        for (int r = 0; r < 10; r++)
+            b[BITS + 10 * i + r] = i == 0 ? 0 : 0xfc;
+    }
+    memcpy(b + FACE, "RS2 Test", 9);
+#undef W16
+#undef W32
+    return BITS + NCH * 10;
+}
+
 /* EnumFontFamilies: counts the faces. */
 static int CALLBACK count_faces(const LOGFONTA *lf, const TEXTMETRICA *tm, DWORD type, LPARAM lp)
 {
@@ -521,6 +572,89 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
             DeleteObject(lsb);
             DeleteObject(ari);
             DeleteObject(gone);
+        }
+        /* .FON fonts: from memory (AddFontMemResourceEx) and from a file. */
+        {
+            static BYTE fon[2048];
+            int fsize = make_fon(fon);
+            DWORD nf = 0;
+            HANDLE mh = AddFontMemResourceEx(fon, fsize, NULL, &nf);
+            HDC mdc = CreateCompatibleDC(dc);
+            HBITMAP mbm = CreateCompatibleBitmap(dc, 64, 16);
+            HBITMAP obm = SelectObject(mdc, mbm);
+            HFONT tf = CreateFontA(10, 0, 0, 0, FW_NORMAL, 0, 0, 0, ANSI_CHARSET, 0, 0, 0, 0, "RS2 Test");
+            HFONT otf = SelectObject(mdc, tf);
+            char face[32] = "";
+            GetTextFaceA(mdc, sizeof face, face);
+            SIZE fe;
+            GetTextExtentPoint32A(mdc, "MMMM", 4, &fe);
+            TEXTMETRICA ftm;
+            GetTextMetricsA(mdc, &ftm);
+            RECT all = {0, 0, 64, 16};
+            FillRect(mdc, &all, GetStockObject(WHITE_BRUSH));
+            SetTextColor(mdc, RGB(0, 0, 0));
+            SetBkMode(mdc, TRANSPARENT);
+            TextOutA(mdc, 0, 0, "M M", 3);
+            int ink = GetPixel(mdc, 3, 5) == RGB(0, 0, 0) && GetPixel(mdc, 9, 5) == RGB(255, 255, 255) &&
+                      GetPixel(mdc, 15, 5) == RGB(0, 0, 0) && GetPixel(mdc, 3, 12) == RGB(255, 255, 255);
+            int mlisted = 0;
+            EnumFontFamiliesA(mdc, "RS2 Test", (FONTENUMPROCA)count_faces, (LPARAM)&mlisted);
+            SelectObject(mdc, otf);
+            checkv("AddFontMemResourceEx: a .FON's raster font draws",
+                   mh && nf == 1 && !strcmp(face, "RS2 Test") && fe.cx == 24 && fe.cy == 10 && ftm.tmHeight == 10 &&
+                       ftm.tmAscent == 8 && !(ftm.tmPitchAndFamily & TMPF_TRUETYPE) && ink && mlisted == 0,
+                   (long)fe.cx);
+            int mr1 = RemoveFontMemResourceEx(mh), mr2 = RemoveFontMemResourceEx(mh);
+            HFONT after = CreateFontA(10, 0, 0, 0, FW_NORMAL, 0, 0, 0, ANSI_CHARSET, 0, 0, 0, 0, "RS2 Test");
+            SelectObject(mdc, after);
+            GetTextFaceA(mdc, sizeof face, face);
+            check("RemoveFontMemResourceEx", mr1 && !mr2 && strcmp(face, "RS2 Test") != 0);
+            /* The same bytes as a file. */
+            char tmp[MAX_PATH], fname[MAX_PATH];
+            GetTempPathA(sizeof tmp, tmp);
+            snprintf(fname, sizeof fname, "%sRS2TEST.FON", tmp);
+            HANDLE fh = CreateFileA(fname, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+            DWORD wr = 0;
+            WriteFile(fh, fon, fsize, &wr, NULL);
+            CloseHandle(fh);
+            int fa = AddFontResourceA(fname);
+            int flisted = 0;
+            EnumFontFamiliesA(mdc, "RS2 Test", (FONTENUMPROCA)count_faces, (LPARAM)&flisted);
+            HFONT ft = CreateFontA(-8, 0, 0, 0, FW_NORMAL, 0, 0, 0, ANSI_CHARSET, 0, 0, 0, 0, "RS2 Test");
+            SelectObject(mdc, ft);
+            GetTextFaceA(mdc, sizeof face, face);
+            GetTextExtentPoint32A(mdc, "MM", 2, &fe);
+            int fr = RemoveFontResourceA(fname);
+            checkv("AddFontResource: a .FON file", wr == (DWORD)fsize && fa == 1 && flisted == 1 && !strcmp(face, "RS2 Test") &&
+                                                       fe.cx == 12 && fr,
+                   (long)flisted);
+            DeleteFileA(fname);
+            SelectObject(mdc, otf);
+            SelectObject(mdc, obm);
+            DeleteObject(mbm);
+            DeleteDC(mdc);
+            DeleteObject(tf);
+            DeleteObject(after);
+            DeleteObject(ft);
+            /* A TrueType file's bytes: the selected face's (bold Arial,
+               Liberation Sans Bold) as another family. */
+            DWORD tsz = GetFontData(dc, 0, 0, NULL, 0);
+            BYTE *ttf = tsz != GDI_ERROR ? HeapAlloc(GetProcessHeap(), 0, tsz) : NULL;
+            SIZE ae, le;
+            GetTextExtentPoint32A(dc, "Hello, wide world", 17, &ae);
+            DWORD tn = 0;
+            HANDLE th = ttf && GetFontData(dc, 0, 0, ttf, tsz) == tsz ? AddFontMemResourceEx(ttf, tsz, NULL, &tn) : NULL;
+            HFONT lb = CreateFontA(-20, 0, 0, 0, FW_BOLD, 0, 0, 0, ANSI_CHARSET, 0, 0, 0, 0, "Liberation Sans");
+            HFONT olb = SelectObject(dc, lb);
+            GetTextFaceA(dc, sizeof face, face);
+            GetTextExtentPoint32A(dc, "Hello, wide world", 17, &le);
+            SelectObject(dc, olb);
+            DeleteObject(lb);
+            checkv("AddFontMemResourceEx: TrueType bytes", th && tn == 1 && !strcmp(face, "Liberation Sans") && le.cx == ae.cx &&
+                                                             RemoveFontMemResourceEx(th),
+                   (long)le.cx);
+            if (ttf)
+                HeapFree(GetProcessHeap(), 0, ttf);
         }
         /* GetCharacterPlacement: left to right, kerned when asked. */
         {

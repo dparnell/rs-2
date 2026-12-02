@@ -1769,58 +1769,129 @@ fn file_arg(p: u32, wide: bool) -> Vec<u8> {
     }
 }
 
-/// AddFontResource(Ex): a TrueType file's faces (one; a bare name is
-/// also looked for in PSFONTS) become Windows faces of its family name,
-/// drawn by PM from the file (GpiLoadFonts); each style's file of a
-/// family adds to the one face, which EnumFonts lists unless
-/// FR_NOT_ENUM. A family named as one of the built-in faces stays the
-/// built-in one. Returns how many fonts were added: 0 for a file PM
-/// cannot draw (a .FON, a collection, CFF outlines).
+/// A font file PM has loaded (under `src.key`) becomes Windows faces:
+/// each family of its fonts one face (a TrueType file's one, a .FON's
+/// raster fonts with their cell heights as the face's sizes), a style's
+/// file added to a face of that name. EnumFonts lists it if `listed`. A
+/// family named as one of the built-in faces stays the built-in one.
+/// Returns the number of fonts.
+fn add_faces(src: gdi::FontSrc, file: &gpi::fontfile::FontFile, listed: bool) -> i32 {
+    let added = gdi::added();
+    let mut touched = Vec::new();
+    for face in &file.faces {
+        let family = crate::narrow(&face.family);
+        let style = (face.weight >= 600) as usize + 2 * face.italic as usize;
+        let k = match added.iter().position(|a| a.face.name.eq_ignore_ascii_case(&family)) {
+            Some(k) => k,
+            None => {
+                let wf = gdi::WFace { name: alloc::boxed::Box::leak(family.into_boxed_slice()), pm: 5, family: face.pitch_family, tt: file.truetype, charset: face.charset, sizes: &[] };
+                added.push(gdi::Added { face: alloc::boxed::Box::leak(alloc::boxed::Box::new(wf)), files: Default::default(), listed: false });
+                added.len() - 1
+            }
+        };
+        let a = &mut added[k];
+        if !file.truetype && face.height > 0 && !a.face.sizes.contains(&face.height) {
+            let mut sizes = a.face.sizes.to_vec();
+            sizes.push(face.height);
+            sizes.sort_unstable();
+            let wf = gdi::WFace { name: a.face.name, pm: 5, family: a.face.family, tt: false, charset: a.face.charset, sizes: alloc::boxed::Box::leak(sizes.into_boxed_slice()) };
+            a.face = alloc::boxed::Box::leak(alloc::boxed::Box::new(wf));
+        }
+        if a.files[style].as_ref().is_none_or(|f| f.key != src.key) {
+            a.files[style] = Some(gdi::FontSrc { key: src.key.clone(), data: src.data });
+            if !touched.contains(&k) {
+                touched.push(k);
+            }
+        }
+        a.listed |= listed;
+    }
+    for k in touched {
+        crate::glyph::forget_added(k);
+    }
+    file.faces.len() as i32
+}
+
+/// AddFontResource(Ex): a TrueType file or a .FON (a bare name is also
+/// looked for in PSFONTS), drawn by PM from the file (GpiLoadFonts),
+/// as Windows faces (add_faces); EnumFonts lists them unless
+/// FR_NOT_ENUM. Returns how many fonts were added: 0 for a file PM
+/// cannot draw (a collection, CFF outlines).
 fn add_font_resource(name: &[u8], fl: u32) -> i32 {
     const FR_NOT_ENUM: u32 = 0x20;
     let Some((data, path)) = font_file(name) else { return 0 };
     let Some(file) = gpi::fontfile::parse(&data) else { return 0 };
-    let [face] = &file.faces[..] else { return 0 };
-    if !file.truetype || unsafe { crate::pm::GpiLoadFonts(crate::hab(), crate::z(&path).as_ptr()) } == 0 {
+    if file.truetype && file.faces.len() != 1 || unsafe { crate::pm::GpiLoadFonts(crate::hab(), crate::z(&path).as_ptr()) } == 0 {
         return 0;
     }
-    let family = crate::narrow(&face.family);
-    let style = (face.weight >= 600) as usize + 2 * face.italic as usize;
-    let added = gdi::added();
-    let k = match added.iter().position(|a| a.face.name.eq_ignore_ascii_case(&family)) {
-        Some(k) => k,
-        None => {
-            let wf = gdi::WFace { name: alloc::boxed::Box::leak(family.into_boxed_slice()), pm: 5, family: face.pitch_family, tt: true, charset: face.charset, sizes: &[] };
-            added.push(gdi::Added { face: alloc::boxed::Box::leak(alloc::boxed::Box::new(wf)), files: Default::default(), listed: false });
-            added.len() - 1
-        }
-    };
-    let a = &mut added[k];
-    if a.files[style].as_deref() != Some(&path[..]) {
-        a.files[style] = Some(path);
-        crate::glyph::forget_added(k);
-    }
-    a.listed |= fl & FR_NOT_ENUM == 0;
-    1
+    add_faces(gdi::FontSrc { key: path, data: None }, &file, fl & FR_NOT_ENUM == 0)
 }
 
-/// RemoveFontResource(Ex): the file's face goes (fonts made from it
-/// keep drawing); FALSE if it was not added.
-fn remove_font_resource(name: &[u8]) -> i32 {
-    let Some((_, path)) = font_file(name) else { return 0 };
+/// Take a loaded file's faces away (fonts made from them keep drawing):
+/// FALSE if none were added from it.
+fn remove_faces(key: &[u8]) -> i32 {
     let mut any = false;
     for a in gdi::added().iter_mut() {
         for f in a.files.iter_mut() {
-            if f.as_deref().is_some_and(|f| f.eq_ignore_ascii_case(&path)) {
+            if f.as_ref().is_some_and(|f| f.key.eq_ignore_ascii_case(key)) {
                 *f = None;
                 any = true;
             }
         }
     }
     if any {
-        unsafe { crate::pm::GpiUnloadFonts(crate::hab(), crate::z(&path).as_ptr()) };
+        unsafe { crate::pm::GpiUnloadFonts(crate::hab(), crate::z(key).as_ptr()) };
     }
     any as i32
+}
+
+/// RemoveFontResource(Ex): the file's faces go.
+fn remove_font_resource(name: &[u8]) -> i32 {
+    match font_file(name) {
+        Some((_, path)) => remove_faces(&path),
+        None => 0,
+    }
+}
+
+/// AddFontMemResourceEx's fonts so far (its handles count them).
+static MEM_FONTS: crate::Global<u32> = crate::Global::new(0);
+
+fn mem_key(h: u32) -> Vec<u8> {
+    alloc::format!("*MEMFONT{h}").into_bytes()
+}
+
+/// AddFontMemResourceEx(data, n, NULL, &count): a font file's bytes (a
+/// TrueType file or a .FON) as AddFontResource adds a file, for this
+/// process and not listed by EnumFonts; the fonts' count in `count`.
+/// Returns a handle for RemoveFontMemResourceEx, 0 for bytes PM cannot
+/// draw.
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn AddFontMemResourceEx(p: u32, n: u32, r: u32, count: u32) -> u32 {
+    if count != 0 {
+        crate::wr32(count, 0, 0);
+    }
+    if p == 0 || n == 0 || r != 0 || count == 0 {
+        return crate::fail(87, 0);
+    }
+    let data: &'static [u8] = alloc::boxed::Box::leak(unsafe { core::slice::from_raw_parts(p as *const u8, n as usize) }.to_vec().into_boxed_slice());
+    let Some(file) = gpi::fontfile::parse(data) else { return 0 };
+    let h = *MEM_FONTS.get() + 1;
+    let key = mem_key(h);
+    if file.truetype && file.faces.len() != 1 || unsafe { crate::pm::Rs2GpiLoadFontData(data.as_ptr(), n, crate::z(&key).as_ptr()) } == 0 {
+        return 0;
+    }
+    *MEM_FONTS.get() = h;
+    let fonts = add_faces(gdi::FontSrc { key, data: Some(data) }, &file, false);
+    crate::wr32(count, 0, fonts as u32);
+    h
+}
+
+/// RemoveFontMemResourceEx(handle): AddFontMemResourceEx's fonts go.
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn RemoveFontMemResourceEx(h: u32) -> i32 {
+    if h == 0 || h > *MEM_FONTS.get() {
+        return 0;
+    }
+    remove_faces(&mem_key(h))
 }
 
 #[unsafe(no_mangle)]
@@ -1863,13 +1934,6 @@ pub extern "stdcall" fn RemoveFontResourceExW(f: u32, _fl: u32, _r: u32) -> i32 
     remove_font_resource(&file_arg(f, true))
 }
 
-#[unsafe(no_mangle)]
-pub extern "stdcall" fn AddFontMemResourceEx(_p: u32, _n: u32, _r: u32, count: u32) -> u32 {
-    if count != 0 {
-        crate::wr32(count, 0, 0);
-    }
-    0
-}
 
 /// A font file named as Windows names one (a bare name also looked for
 /// in PSFONTS): its bytes and OS/2 path.

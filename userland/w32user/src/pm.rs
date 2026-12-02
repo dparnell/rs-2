@@ -255,6 +255,9 @@ unsafe extern "C" {
     pub fn GpiLoadFonts(hab: u32, file: *const u8) -> u32;
     #[link_name = "PMGPI.555"]
     pub fn GpiUnloadFonts(hab: u32, file: *const u8) -> u32;
+    /// rs2's own: GpiLoadFonts of a font file's bytes (PMWIN 9038).
+    #[link_name = "PMWIN.9038"]
+    pub fn Rs2GpiLoadFontData(data: *const u8, cb: u32, key: *const u8) -> u32;
     #[link_name = "PMGPI.510"]
     pub fn GpiSetCharBox(hps: u32, p: *const i32) -> u32;
     #[link_name = "PMGPI.396"]

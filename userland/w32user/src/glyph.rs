@@ -108,10 +108,14 @@ pub fn forget_added(k: usize) {
     *slots(&TT_FILES, 3 + k) = [None; 4];
 }
 
-/// The TrueType file of an added face's style (AddFontResource's).
+/// The file of an added face's style (AddFontResource's, or
+/// AddFontMemResourceEx's bytes).
 fn added_file(family: usize, style: usize) -> Option<Vec<u8>> {
-    let a = gdi::added().get(family - 3)?;
-    crate::emf::read_path(a.files[style].as_deref()?)
+    let src = gdi::added().get(family - 3)?.files[style].as_ref()?;
+    match src.data {
+        Some(d) => Some(d.to_vec()),
+        None => crate::emf::read_path(&src.key),
+    }
 }
 
 fn face(family: usize, style: usize) -> Option<&'static dyn Outlines> {

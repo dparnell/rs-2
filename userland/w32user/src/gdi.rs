@@ -177,12 +177,21 @@ pub const FACES: &[WFace] = &[
     WFace { name: b"Times New Roman", pm: 3, family: 0x12, tt: true, charset: 0, sizes: &[] },
 ];
 
-/// A face AddFontResource added: its family's TrueType files by style
-/// (regular, bold, italic, bold italic; OS/2 paths), which PM offers as
-/// faces by their names (GpiLoadFonts). Face FACES.len() + k.
+/// A font file added: the name PM loaded it under (its OS/2 path, or
+/// AddFontMemResourceEx's "*MEMFONTn"), and its bytes for one from
+/// memory.
+pub struct FontSrc {
+    pub key: Vec<u8>,
+    pub data: Option<&'static [u8]>,
+}
+
+/// A face AddFontResource added: its family's files by style (regular,
+/// bold, italic, bold italic), which PM offers by the face's name
+/// (GpiLoadFonts: a TrueType file's outline faces, a .FON's raster
+/// fonts). Face FACES.len() + k.
 pub struct Added {
     pub face: &'static WFace,
-    pub files: [Option<Vec<u8>>; 4],
+    pub files: [Option<FontSrc>; 4],
     /// Not FR_NOT_ENUM: EnumFonts lists it.
     pub listed: bool,
 }
@@ -217,12 +226,6 @@ pub fn face_count() -> usize {
 
 pub fn face_listed(i: usize) -> bool {
     i < FACES.len() || added().get(i - FACES.len()).is_some_and(|a| a.listed && offered(a))
-}
-
-/// An added face's file for a style (the nearest it has).
-pub fn added_file(i: u8, style: usize) -> Option<&'static [u8]> {
-    let a = added().get((i as usize).checked_sub(FACES.len())?)?;
-    [style, style & 1, style & 2, 0, 1, 2, 3].iter().find_map(|&s| a.files[s].as_deref())
 }
 
 /// Other names programs use for these faces: Windows 3.0's, PM's and
@@ -986,10 +989,18 @@ pub fn apply_font(d: &mut Dc) {
     };
     let n = face.len().min(31);
     fat[8..8 + n].copy_from_slice(&face[..n]);
-    let outline = f.face >= 2;
+    // An added face: a TrueType one's outlines, a .FON's raster fonts
+    // at the nearest cell height (lMaxBaselineExt).
+    let wf = wface_of(f.wface);
+    let outline = f.face >= 2 && (f.face != 5 || wf.tt);
+    if f.face == 5 && !wf.tt {
+        let want = if f.height > 0 { f.height } else if f.height < 0 { -f.height * 6 / 5 } else { wf.sizes.first().copied().unwrap_or(16) };
+        let cell = wf.sizes.iter().copied().min_by_key(|s| (s - want).abs()).unwrap_or(want);
+        fat[44..48].copy_from_slice(&cell.to_le_bytes());
+    }
     if outline {
         // FATTR_FONTUSE_OUTLINE
-        fat[54..56].copy_from_slice(&0x0010u16.to_le_bytes());
+        fat[54..56].copy_from_slice(&0x0004u16.to_le_bytes());
     } else if f.face == 1 {
         fat[44..48].copy_from_slice(&16i32.to_le_bytes());
     }

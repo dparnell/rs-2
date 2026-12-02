@@ -768,10 +768,42 @@ unsafe extern "C" {
     fn DosFreeModule(hmod: u32) -> u32;
 }
 
+/// Fonts that are not OS/2 resource DLLs, under `key` (upper case): a
+/// TrueType file's outline faces (fonts.rs) or a Windows .FON's raster
+/// fonts (as GpiLoadFonts loads image fonts). None for anything else.
+fn load_font_data(key: &[u8], data: Vec<u8>) -> Option<u32> {
+    if matches!(data.get(..4), Some([0, 1, 0, 0] | b"true")) {
+        return Some(crate::fonts::load_outline_file(key, data) as u32);
+    }
+    let fonts: Vec<_> = gpi::fontfile::fon_fonts(&data).into_iter().filter_map(gpi::font::Font::from_fnt).collect();
+    if fonts.is_empty() {
+        return None;
+    }
+    if !loaded().iter().flatten().any(|l| l.file == key) {
+        for (font, info) in fonts {
+            add_loaded(key, info, alloc::boxed::Box::leak(alloc::boxed::Box::new(font)));
+        }
+    }
+    Some(1)
+}
+
+/// Rs2GpiLoadFontData(data, cb, key): GpiLoadFonts of a font file's
+/// bytes (a TrueType file or a Windows .FON), unloaded with
+/// GpiUnloadFonts(key) (W32USER's AddFontMemResourceEx).
+#[unsafe(no_mangle)]
+pub extern "C" fn Rs2GpiLoadFontData(data: *const u8, cb: u32, key: *const u8) -> u32 {
+    if data.is_null() || key.is_null() {
+        return 0;
+    }
+    let key: Vec<u8> = (0..).map(|i| unsafe { *key.add(i) }).take_while(|&b| b != 0).map(|b: u8| b.to_ascii_uppercase()).collect();
+    let bytes = unsafe { core::slice::from_raw_parts(data, cb as usize) }.to_vec();
+    load_font_data(&key, bytes).unwrap_or(0)
+}
+
 /// GpiLoadFonts(hab, pszFilename): the image fonts of a font file (a
-/// resource DLL: RT_FONTDIR lists the RT_FONT resources) for this
-/// process, or a TrueType file's outline faces (fonts.rs). TRUE when the
-/// file has any.
+/// resource DLL: RT_FONTDIR lists the RT_FONT resources, or a Windows
+/// .FON) for this process, or a TrueType file's outline faces
+/// (fonts.rs). TRUE when the file has any.
 #[unsafe(no_mangle)]
 pub extern "C" fn GpiLoadFonts(_hab: u32, file: *const u8) -> u32 {
     if file.is_null() {
@@ -779,10 +811,8 @@ pub extern "C" fn GpiLoadFonts(_hab: u32, file: *const u8) -> u32 {
     }
     let name: Vec<u8> = (0..).map(|i| unsafe { *file.add(i) }).take_while(|&b| b != 0).collect();
     let key = name.to_ascii_uppercase();
-    if let Some(data) = crate::gpiseg::read_file(&name)
-        && matches!(data.get(..4), Some([0, 1, 0, 0] | b"true"))
-    {
-        return crate::fonts::load_outline_file(&key, data) as u32;
+    if let Some(r) = crate::gpiseg::read_file(&name).and_then(|d| load_font_data(&key, d)) {
+        return r;
     }
     if loaded().iter().flatten().any(|l| l.file == key) {
         return 1;

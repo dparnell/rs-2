@@ -152,36 +152,42 @@ fn name_string(d: &[u8], t: usize, id: u16) -> Option<Vec<u16>> {
     best.map(|(_, v)| v).filter(|v| !v.is_empty())
 }
 
-/// A .FON: an NE module's FONT resources (each a size of a face) and its
-/// description (the first non-resident name).
-fn fon(d: &[u8]) -> Option<FontFile> {
+/// A .FON's (a Windows NE module's) FONT resources, each a size of a
+/// face (FNT); empty for anything else.
+pub fn fon_fonts(d: &[u8]) -> Vec<&[u8]> {
     const RT_FONT: u16 = 0x8008;
-    let ne = le32(d, 0x3c)? as usize;
-    if d.get(ne..ne + 2)? != b"NE" {
-        return None;
+    let mut out = Vec::new();
+    let Some(ne) = le32(d, 0x3c).map(|v| v as usize) else { return out };
+    if !d.starts_with(b"MZ") || d.get(ne..ne + 2) != Some(b"NE") {
+        return out;
     }
-    let res = ne + le16(d, ne + 0x24)? as usize;
-    let shift = le16(d, res)? as u32;
-    let mut faces = Vec::new();
+    let Some(res) = le16(d, ne + 0x24).map(|v| ne + v as usize) else { return out };
+    let Some(shift) = le16(d, res).map(|v| v as u32) else { return out };
     let mut o = res + 2;
-    loop {
-        let ty = le16(d, o)?;
+    while let (Some(ty), Some(n)) = (le16(d, o), le16(d, o + 2)) {
         if ty == 0 {
             break;
         }
-        let n = le16(d, o + 2)? as usize;
-        for i in 0..n {
+        for i in 0..n as usize {
+            let e = o + 8 + 12 * i;
             if ty != RT_FONT {
                 continue;
             }
-            let e = o + 8 + 12 * i;
-            let at = (le16(d, e)? as usize) << shift;
-            if let Some(f) = fnt(d.get(at..)?) {
-                faces.push(f);
+            let (Some(at), Some(len)) = (le16(d, e), le16(d, e + 2)) else { break };
+            let (at, len) = ((at as usize) << shift, (len as usize) << shift);
+            if let Some(b) = d.get(at..(at + len).min(d.len())) {
+                out.push(b);
             }
         }
-        o += 8 + 12 * n;
+        o += 8 + 12 * n as usize;
     }
+    out
+}
+
+/// A .FON: its fonts and its description (the first non-resident name).
+fn fon(d: &[u8]) -> Option<FontFile> {
+    let ne = le32(d, 0x3c)? as usize;
+    let faces: Vec<Face> = fon_fonts(d).into_iter().filter_map(fnt).collect();
     if faces.is_empty() {
         return None;
     }
@@ -281,7 +287,28 @@ mod tests {
         assert_eq!(s(&f.faces[0].family), "MS Serif");
         assert_eq!(f.faces[0].pitch_family & 0xf, 2);
         assert!(f.faces.windows(2).all(|w| w[0].height <= w[1].height));
-        std::println!("{:?}", s(&f.description));
         assert!(s(&f.description).starts_with("MS Serif"));
+        // As PM draws them: placed by code page 850.
+        let fonts: std::vec::Vec<_> = fon_fonts(&d).into_iter().filter_map(crate::font::Font::from_fnt).collect();
+        assert_eq!(fonts.len(), f.faces.len());
+        let (font, info) = &fonts[0];
+        assert_eq!(font.height, f.faces[0].height);
+        assert_eq!(info.fields[13] as i32, font.height);
+        assert!(font.char_width(b'W') > font.char_width(b'i'));
+        // 850's é (0x82) is 1252's (0xe9): the same width as e's family.
+        assert!(font.char_width(0x82) > 0);
+        assert!((0..font.height).any(|r| (0..font.char_width(b'A')).any(|c| font.pixel(b'A', r, c))));
+    }
+}
+
+/// Code page 1252's character `b`.
+pub fn cp1252(b: u8) -> char {
+    const HIGH: [u16; 32] = [
+        0x20ac, 0xfffd, 0x201a, 0x0192, 0x201e, 0x2026, 0x2020, 0x2021, 0x02c6, 0x2030, 0x0160, 0x2039, 0x0152, 0xfffd, 0x017d, 0xfffd,
+        0xfffd, 0x2018, 0x2019, 0x201c, 0x201d, 0x2022, 0x2013, 0x2014, 0x02dc, 0x2122, 0x0161, 0x203a, 0x0153, 0xfffd, 0x017e, 0x0178,
+    ];
+    match b {
+        0x80..=0x9f => char::from_u32(HIGH[(b - 0x80) as usize] as u32).unwrap_or('?'),
+        _ => b as char,
     }
 }

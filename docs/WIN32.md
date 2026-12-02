@@ -547,12 +547,15 @@ GetFontResourceInfo(W) tells what a font file holds (gpi's `fontfile`:
 TrueType, OpenType, collections and .FON modules; a bare name is
 looked for in PSFONTS): the font count, description, LOGFONTs, whether
 it is TrueType and its path. AddFontResource(Ex) adds a TrueType file's
-family as a Windows face (each style's file to the one face): PM draws
-it from the file (`GpiLoadFonts`), the glyph functions read it, and
-EnumFonts lists it unless FR_NOT_ENUM; RemoveFontResource(Ex) takes it
-away. A family named as a built-in face stays the built-in one; .FON
-files, collections and CFF outlines are not added, and
-AddFontMemResourceEx is still a stub.
+family as a Windows face (each style's file to the one face), or a
+.FON's raster fonts (a face per family, its sizes the fonts' cell
+heights): PM draws them from the file (`GpiLoadFonts`, which takes
+Windows' FNT fonts too), the glyph functions read a TrueType face, and
+EnumFonts lists them unless FR_NOT_ENUM; RemoveFontResource(Ex) takes
+them away. AddFontMemResourceEx does the same with a file's bytes (PM's
+private `Rs2GpiLoadFontData`), for the process and not listed, until
+RemoveFontMemResourceEx. A family named as a built-in face stays the
+built-in one; collections and CFF outlines are not added.
 GetCharABCWidths takes A and B from the same outlines at the scale PM
 draws with, and C so that the three add up to GetCharWidth's advance
 (the raster faces: B the width); GetCharABCWidthsFloat the same
