@@ -817,9 +817,55 @@ Before the kernel half was there, the same driver could have been brought
 up on the vtest winsys over rs2's sockets to a `virgl_test_server` on the
 host; with the kernel interface in, that is no longer needed.
 
-VMware SVGA3D (Mesa's `svga` driver over a vmwgfx-like interface) would
-serve VMware users, but VMware Fusion on Apple Silicon does not run x86
-guests, so it waits.
+#### VMware SVGA3D
+
+VMware Fusion on Apple Silicon runs only Arm guests, but rs2 is tested on
+VMware Workstation Pro (an x86 Windows or Linux host) too. Since
+2026-12-02 the kernel logs at boot what the SVGA II device offers for 3D
+(`svga.rs`, `log_3d`: the capability bits by name, the guest-backed
+memory, every non-zero SVGA3D device capability). On Workstation Pro
+(VM hardware 20+, "Accelerate 3D graphics" on) it reports:
+
+- capabilities: 3D, GBOBJECTS, DX, COMMAND_BUFFERS, CMD_BUFFERS_2,
+  HP_CMD_QUEUE, GMR/GMR2, SCREEN_OBJECT_2, IRQMASK, CAP2_REGISTER;
+  CAP2: DX2, DX3, GROW_OTABLE, OTABLE_PTDEPTH_2, GB_MEMSIZE_2,
+  CB_MAX_SIZE_4MB, CURSOR_MOB, SCREENDMA_REG, MSHINT, INTRA_SURFACE_COPY,
+  LO_STAGING, VIDEO_BLT, ...
+- 2048 MB of guest-backed memory, objects up to 1024 MB, 128 MB VRAM,
+  screen targets up to 8192x8192;
+- device capabilities: DXCONTEXT, SM41, SM5, **GL43**; textures up to
+  32768x32768, 3D up to 16384, 8 render targets, 16x anisotropy, 2x/4x/8x
+  multisampling, logic ops, 16 vertex buffers, 15 constant buffers.
+
+That is the device Linux's vmwgfx drives on its DX path, and with it
+Mesa's `svga` driver offers OpenGL 4.3 (Mesa's docs: Workstation 17 /
+Fusion 13, hardware version 20, vmwgfx 2.20). QEMU's `vmware-svga` is 2D
+only, so this is tested on Workstation only (the serial port to a file
+gives the log).
+
+The plan, as for virgl:
+1. **Kernel** (a subset of Linux's vmwgfx, DX path only):
+   - command buffers (SVGA_REG_COMMAND_LOW/HIGH, the device context and
+     its header ring), with FIFO fences and the IRQ for completion;
+   - the object tables (OTables: MOB, surface, context, shader, DX
+     context), set up once;
+   - memory objects (MOBs): guest pages with page tables, for user BOs;
+   - guest-backed surfaces, DX contexts with their context object tables
+     (COTables, grown on demand), DX shaders;
+   - the command stream a program submits, checked and translated (its
+     ids are its own handles: surface, context and MOB ids become the
+     device's, as vmwgfx's execbuf validation does).
+
+   Exposed through RS2API like 710-712, shaped after vmwgfx's ioctls
+   (DRM_VMW_GET_PARAM, ALLOC_DMABUF, GB_SURFACE_CREATE/REF,
+   CREATE_EXTENDED_CONTEXT, EXECBUF, FENCE_WAIT, ...), which Mesa's
+   `winsys/svga/drm` uses.
+2. **Mesa:** `winsys/svga/rs2`, the drm winsys on that interface (about
+   6,400 lines today, much of it reusable); EGL.DLL chooses svga when the
+   device has 3D, as it chooses virgl on virtio-gpu.
+3. **Presenting:** as virgl's: a readback into the window (later the
+   direct copy into the back buffer, and screen targets for full-screen
+   frames).
 
 Done when: phase 1's demos run accelerated in QEMU, and glxgears-class
 frame rates are well above llvmpipe's.
