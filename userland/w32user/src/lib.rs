@@ -51,6 +51,7 @@ mod dirlist;
 mod draw;
 mod edit;
 mod emf;
+mod foreign;
 mod gdi;
 mod gdi32;
 mod glyph;

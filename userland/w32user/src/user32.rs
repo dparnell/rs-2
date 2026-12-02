@@ -624,7 +624,7 @@ pub extern "stdcall" fn GetLastActivePopup(h: u32) -> u32 {
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn IsWindow(h: u32) -> i32 {
-    wnd(hw(h)).is_some() as i32
+    (wnd(hw(h)).is_some() || crate::foreign::pm(h).is_some()) as i32
 }
 
 #[unsafe(no_mangle)]
@@ -692,10 +692,15 @@ pub extern "stdcall" fn LockWindowUpdate(_h: u32) -> i32 {
     1
 }
 
-fn find(class: u32, title: u32, parent: Option<u16>, after: u16, wide: bool) -> u32 {
-    let ci = if class != 0 { wnd::find_class(&ClassName::of(class, wide), 0) } else { None };
+fn find(class: u32, title: u32, parent: Option<u16>, after: u32, wide: bool) -> u32 {
+    let name = (class != 0).then(|| ClassName::of(class, wide));
+    let ci = name.as_ref().and_then(|n| wnd::find_class(n, 0));
     let t = if title != 0 { str_arg(title, wide) } else { None };
-    let r = wnd::find_window(ci, class != 0, t.as_deref(), parent, after) as u32;
+    // Ours first, then (top-level windows) other processes'.
+    let mut r = if crate::foreign::pm(after).is_some() { 0 } else { wnd::find_window(ci, class != 0, t.as_deref(), parent, hw(after)) as u32 };
+    if r == 0 && parent.is_none() {
+        r = crate::foreign::find(name.as_ref(), t.as_deref(), after);
+    }
     if r == 0 {
         crate::fail(2, 0)
     } else {
@@ -715,12 +720,12 @@ pub extern "stdcall" fn FindWindowW(c: u32, t: u32) -> u32 {
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn FindWindowExA(p: u32, after: u32, c: u32, t: u32) -> u32 {
-    find(c, t, (p != 0 && p != DESKTOP).then_some(hw(p)), hw(after), false)
+    find(c, t, (p != 0 && p != DESKTOP).then_some(hw(p)), after, false)
 }
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn FindWindowExW(p: u32, after: u32, c: u32, t: u32) -> u32 {
-    find(c, t, (p != 0 && p != DESKTOP).then_some(hw(p)), hw(after), true)
+    find(c, t, (p != 0 && p != DESKTOP).then_some(hw(p)), after, true)
 }
 
 fn enum_list(list: Vec<u16>, f: u32, lp: u32) -> i32 {
@@ -827,6 +832,13 @@ pub extern "stdcall" fn SetWindowWord(h: u32, i: i32, v: u32) -> u32 {
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn GetWindowThreadProcessId(h: u32, pid: u32) -> u32 {
+    if let Some(p) = crate::foreign::pm(h) {
+        let (t, pr) = crate::foreign::owner(p);
+        if pid != 0 {
+            wr32(pid, 0, pr);
+        }
+        return t;
+    }
     let Some(t) = wnd(hw(h)).map(|w| w.tid) else { return 0 };
     if pid != 0 {
         let p: u32;
@@ -1042,6 +1054,9 @@ fn send(h: u32, m: u32, wp: u32, lp: u32, wide: bool) -> u32 {
         }
         return 1;
     }
+    if let Some(p) = crate::foreign::pm(h) {
+        return crate::foreign::send(p, m, wp, lp, wide);
+    }
     if wnd(hw(h)).is_none() {
         return crate::fail(1400, 0);
     }
@@ -1050,7 +1065,7 @@ fn send(h: u32, m: u32, wp: u32, lp: u32, wide: bool) -> u32 {
 
 /// SendMessageTimeout: sent (and waited for), the result stored.
 fn send_timeout(h: u32, m: u32, wp: u32, lp: u32, res: u32, wide: bool) -> u32 {
-    if wnd(hw(h)).is_none() && h != 0xffff {
+    if wnd(hw(h)).is_none() && h != 0xffff && crate::foreign::pm(h).is_none() {
         return 0;
     }
     let r = send(h, m, wp, lp, wide);
@@ -1084,6 +1099,9 @@ pub extern "stdcall" fn SendNotifyMessageW(h: u32, m: u32, wp: u32, lp: u32) -> 
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn PostMessageA(h: u32, m: u32, wp: u32, lp: u32) -> i32 {
+    if let Some(p) = crate::foreign::pm(h) {
+        return crate::foreign::post(p, m, wp, lp) as i32;
+    }
     wnd::post(if h == 0xffff_ffff { 0xffff } else { hw(h) }, m as u16, wp, lp) as i32
 }
 

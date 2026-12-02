@@ -265,7 +265,11 @@ pub fn child_ended(pid: u32) -> Option<u32> {
         0 => Some(if res.code_terminate == 0 { res.code_result } else { 0xC000_0005 }),
         // ERROR_CHILD_NOT_COMPLETE
         129 => None,
-        // Collected already, or not ours: ended.
+        // Not our child (OpenProcess on another program, as Firebird's
+        // client watches its server so) or collected already: ended when
+        // it no longer runs. It ended at once before, so the client saw its
+        // server gone ("connection lost to database").
+        _ if crate::shared::alive(pid) => None,
         _ => Some(0),
     }
 }

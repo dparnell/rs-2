@@ -36,6 +36,7 @@ mod atom;
 mod console;
 mod cptab;
 mod debug;
+mod dup;
 mod file;
 mod handles;
 mod mapping;

@@ -939,6 +939,40 @@ is looked up. A mutex whose owner ended is abandoned: the next wait for
 it gets WAIT_ABANDONED (a wait looks at the owner every 250 ms).
 Unnamed objects stay in the process. ADV32's `synchild` checks it.
 
+### Other processes' windows and handles
+
+A Win32 HWND is a small number in its own process's table (W32USER), so
+another process's window is found through PM, whose windows are the
+system's (foreign.rs). FindWindow(Ex), when no window of this process
+matches, walks PM's top-level windows of other processes that are Win32
+windows (a `Win32Wnd` client, alone or a frame's FID_CLIENT) and asks
+each owner with a private PM message (XQUERY) whether its class and text
+are the ones wanted, given as atoms of PM's system atom table. A window
+found so is `0x40000000 | its PM client`, which no window of ours has.
+SendMessage (and the Timeout and Notify forms) to it is the cross-thread
+send (XSEND_A/W: the owner's thread runs the procedure and its result
+comes back), PostMessage the posted form (POSTED); IsWindow and
+GetWindowThreadProcessId answer for it. The parameters go as they are,
+so only messages without pointers mean the same there.
+
+OpenProcess on a process that is not our child was signalled at once
+(DosWaitChild said "not our child", taken as ended); it now ends when
+the process no longer runs (DosQuerySysState). DuplicateHandle into
+another process (a target process handle that is not this one) writes
+the handle to a table in named shared memory (`\SHAREMEM\W32\DUPS`,
+dup.rs): the process it is for, its value (from `0x400000` up, from a
+counter) and what it is. That process takes it into its table when it
+first uses the value. Process handles only; others are ERROR_NOT_SUPPORTED.
+
+Firebird's local protocol (a database named without a host) needs all
+of it: the client finds the server's window ("FB_Server", "Firebird
+Server"), sends it WM_USER+1 with its process ID and gets the shared
+memory area and slot to use; the server puts a handle to itself,
+duplicated into the client, in the slot, and the client waits on it to
+see the server end. Before, FindWindow did not find the window
+("unavailable database"), and then the handle was signalled at once
+("connection lost to database"). ADV32's `xwndchild` checks each part.
+
 ### Debugging
 
 Windows' debug API is W32KERN's debug.rs over OS/2's DosDebug.

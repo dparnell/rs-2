@@ -868,6 +868,11 @@ impl ClassName {
     }
 }
 
+/// A class's name (upper case).
+pub fn class_name(ci: usize) -> Option<Vec<u8>> {
+    u().classes.get(ci).map(|c| c.name.clone())
+}
+
 /// A class as Windows finds it for a module: the module's own classes,
 /// then the global ones (CS_GLOBALCLASS), then the system's.
 pub fn find_class(name: &ClassName, hinst: u32) -> Option<usize> {
@@ -2808,7 +2813,11 @@ extern "C" fn pm_wndproc(pmh: u32, msg: u32, mp1: u32, mp2: u32) -> u32 {
     let Some(h) = by_client(pmh).filter(|w| w.created).map(|w| w.hwnd) else {
         return unsafe { WinDefWindowProc(pmh, msg, mp1, mp2) };
     };
-    // A message another thread sent.
+    // Another process's FindWindow asking whether this is the window.
+    if msg & 0xffff_0000 == crate::foreign::XQUERY {
+        return crate::foreign::answer(h, mp1, mp2);
+    }
+    // A message another thread (or process) sent.
     if msg & 0xffff_0000 == XSEND_A || msg & 0xffff_0000 == XSEND_W {
         let Some((p, uni)) = wnd(h).map(|w| (w.proc_, w.unicode)) else { return 0 };
         return call_conv(p, uni, h, msg as u16, mp1, mp2, msg & 0xffff_0000 == XSEND_W);

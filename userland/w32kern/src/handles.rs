@@ -27,6 +27,8 @@ pub enum Obj {
 }
 
 static TABLE: Global<Vec<Option<Obj>>> = Global::new(Vec::new());
+/// Handles another process made for this one (dup.rs), by value.
+static GIVEN: Global<Vec<(u32, Obj)>> = Global::new(Vec::new());
 /// The standard handles (STD_INPUT, STD_OUTPUT, STD_ERROR).
 static STD: Global<[u32; 3]> = Global::new([0; 3]);
 
@@ -55,6 +57,9 @@ pub fn get(h: u32) -> Option<Obj> {
     if h == 0 || h % 4 != 0 {
         return None;
     }
+    if h >= crate::dup::BASE {
+        return given(h);
+    }
     TABLE.with(|t| t.get((h / 4 - 1) as usize).cloned().flatten())
 }
 
@@ -62,7 +67,22 @@ pub fn remove(h: u32) -> Option<Obj> {
     if h == 0 || h % 4 != 0 {
         return None;
     }
+    if h >= crate::dup::BASE {
+        given(h)?;
+        return GIVEN.with(|g| g.iter().position(|x| x.0 == h).map(|i| g.remove(i).1));
+    }
     TABLE.with(|t| t.get_mut((h / 4 - 1) as usize).and_then(|x| x.take()))
+}
+
+/// A handle another process made for this one: taken into GIVEN when
+/// first used.
+fn given(h: u32) -> Option<Obj> {
+    if let Some(o) = GIVEN.with(|g| g.iter().find(|x| x.0 == h).map(|x| x.1.clone())) {
+        return Some(o);
+    }
+    let o = crate::dup::take(h)?;
+    GIVEN.with(|g| g.push((h, o.clone())));
+    Some(o)
 }
 
 /// The OS/2 file handle behind a handle.
@@ -107,7 +127,27 @@ pub extern "stdcall" fn CloseHandle(h: u32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DuplicateHandle(_sp: u32, h: u32, _tp: u32, out: *mut u32, _access: u32, _inherit: i32, options: u32) -> i32 {
+pub extern "stdcall" fn DuplicateHandle(_sp: u32, h: u32, tp: u32, out: *mut u32, _access: u32, _inherit: i32, options: u32) -> i32 {
+    // For another process: its handle, by way of dup.rs.
+    let me = crate::shared::pid();
+    let target = match waitable(tp).and_then(|w| w.read(|k| if let crate::sync::Kind::Process { pid, .. } = k { Some(*pid) } else { None })) {
+        Some(p) if p != 0 && p != me => p,
+        _ => 0,
+    };
+    if target != 0 {
+        let o = match h {
+            CURRENT_PROCESS => Some(Obj::Wait(crate::process::current_process_object())),
+            _ => get(h),
+        };
+        let Some(v) = o.and_then(|o| crate::dup::give(&o, target)) else { return fail(err::NOT_SUPPORTED, FALSE) };
+        if !out.is_null() {
+            unsafe { *out = v };
+        }
+        if options & 1 != 0 {
+            CloseHandle(h);
+        }
+        return TRUE;
+    }
     let o = match h {
         CURRENT_PROCESS => Some(Obj::Wait(crate::process::current_process_object())),
         CURRENT_THREAD => crate::sync::current_thread_object().map(Obj::Wait),
