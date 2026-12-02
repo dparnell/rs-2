@@ -973,37 +973,69 @@ it. Rows need no flip (a frame's row 0 is its top, as the back buffer's).
 A covered window, another format or `RS2_SVGA_NO_DIRECT=1` takes the
 readback path (map, rs2_pm_present).
 
-Command buffers are polled so far (SVGA_CB_FLAG_NO_IRQ).
+**Where it stands (2026-12-02, build 1816).** The plan's four steps are
+done: the kernel's DX path and RS2API 713-715, Mesa's svga driver on
+them, the display left on the legacy framebuffer (only the screen-target
+table blanked it), and presenting by readback and by a GPU copy into
+PM's back buffer. On Workstation Pro, OpenGL ES 3.1 and desktop GL 4.3
+run on "SVGA3D" at about 600 fps for GLDEMO64's cube, against virgl's
+337 and llvmpipe's 38 on the Mac. That is fast enough for now.
 
-The plan, as for virgl:
-1. **Kernel** (a subset of Linux's vmwgfx, DX path only):
-   - command buffers (SVGA_REG_COMMAND_LOW/HIGH, the device context and
-     its header ring), with FIFO fences and the IRQ for completion;
-   - the object tables (OTables: MOB, surface, context, shader, DX
-     context), set up once;
-   - memory objects (MOBs): guest pages with page tables, for user BOs;
-   - guest-backed surfaces, DX contexts with their context object tables
-     (COTables, grown on demand), DX shaders;
-   - the command stream a program submits, checked and translated (its
-     ids are its own handles: surface, context and MOB ids become the
-     device's, as vmwgfx's execbuf validation does).
+**What is left**, roughly by value:
 
-   Exposed through RS2API like 710-712, shaped after vmwgfx's ioctls
-   (DRM_VMW_GET_PARAM, ALLOC_DMABUF, GB_SURFACE_CREATE/REF,
-   CREATE_EXTENDED_CONTEXT, EXECBUF, FENCE_WAIT, ...), which Mesa's
-   `winsys/svga/drm` uses.
-2. **Mesa:** `winsys/svga/rs2`, the drm winsys on that interface (about
-   6,400 lines today, much of it reusable); EGL.DLL chooses svga when the
-   device has 3D, as it chooses virgl on virtio-gpu.
-3. **Display:** find what made the legacy framebuffer go dark with the
-   guest-backed state set, and move PM's screen onto a screen target if
-   that is what it takes.
-4. **Presenting:** as virgl's: a readback into the window (later the
-   direct copy into the back buffer, and screen targets for full-screen
-   frames).
-
-Done when: phase 1's demos run accelerated in QEMU, and glxgears-class
-frame rates are well above llvmpipe's.
+1. **Try the other GL programs on VMware.** Only GLDEMO64 and SVGA64
+   have run there. Not yet: Hoop Flyer, PGLTEST (32-bit OS/2 GL through
+   PGL), GL32 (Win32 GL through W32GL), WGPUTEST/WGPUC64 (wgpu uses
+   Vulkan: lavapipe, as Mesa has no VMware Vulkan driver), `/FULL`
+   windows, a mode change while a GL program runs (SCREEN_SURFACE is made
+   again for the new stride and height), and a GL program killed in the
+   middle of a frame (process_ended frees its objects).
+2. **Command-buffer interrupts.** Waits poll (spin, then yield), which
+   keeps a CPU busy while the GPU works. The device has IRQMASK: set
+   SVGA_REG_IRQMASK for command-buffer completion, clear
+   SVGA_CB_FLAG_NO_IRQ, acknowledge at the IRQ status port (I/O base + 8)
+   and wake the waiters, as virtio-gpu's sleeping waits do. SVGA II has
+   no MSI, so this needs its legacy interrupt line; on Workstation the
+   kernel found no ACPI PCI routing tables ("0 table(s)"), so the line has
+   to come from the PCI interrupt-line register or _PRT.
+3. **Check the command streams.** EXECBUF only checks that the commands
+   are whole SVGA3D commands and that the DX context is the caller's. Ids
+   in them (surfaces, MOBs, queries, the DX context in DX_BIND_*) are the
+   device's and not checked, so one process could name another's
+   objects. As vmwgfx's execbuf validation does: a table of the commands
+   and where their ids sit, each id checked against the caller's objects,
+   unknown commands refused.
+4. **Growing context object tables.** Each DX context gets fixed COTables
+   (1024 render-target views, 4096 shader-resource views, 4096 shaders,
+   256 blend/rasterizer/depth states, 1024 samplers, ... about 0.8 MB a
+   context). A program that defines more gets a refused command buffer.
+   As vmwgfx: watch the DX_DEFINE_* ids, and when one is past the end,
+   read the table back (DX_READBACK_COTABLE), move it to a bigger MOB and
+   set it again (DX_SET_COTABLE with validSizeInBytes).
+5. **Full-screen frames without a copy.** virgl shows a full-screen
+   window's frame by scanning it out (SET_SCANOUT). VMware's equivalent is
+   a screen target over the frame's surface, but setting the
+   screen-target object table blanked the legacy framebuffer PM uses. It
+   needs PM's own screen moved onto a screen target (DEFINE_GB_SCREENTARGET
+   over a surface backed by PM's back buffer, UPDATE_GB_SCREENTARGET for
+   damage, as vmwgfx's screen-target display unit does); then a
+   full-screen GL window can be bound in its place.
+6. **Not waiting for each frame.** A swap waits for its frame (1.6 ms a
+   frame at 792x570), because the copy writes into PM's back buffer under
+   PMWIN's lock, which must be held until it lands. Letting the swap
+   return at once needs the frame kept on the GPU until the next swap or
+   paint (a per-window surface PM presents from), or PM composing windows
+   on the GPU.
+7. **Smaller gaps.**
+   - error recovery with other buffers queued behind a refused one
+     (preempt, restart, resubmit) has not run: SVGA64's refused buffer is
+     alone in the queue;
+   - sharing surfaces between processes (GB_SURFACE_REF) and fence file
+     descriptors are refused, as rs2 has no use for them yet;
+   - MOB pages are pinned guest memory with no eviction; buffers are
+     refused only when free memory runs short;
+   - legacy (non-DX) contexts are refused: older VM hardware without DX
+     stays on llvmpipe.
 
 ### Phase 3: native GPUs
 
