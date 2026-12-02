@@ -482,6 +482,12 @@ pub fn take_over() {
     if let Some(fb) = crate::screen::framebuffer() {
         set_mode(fb.width, fb.height);
     }
+    // The adapter is enabled with its FIFO now: bring 3D up and check it
+    // (once; docs/GPU.md, "VMware SVGA3D").
+    let state = SVGA.lock().as_ref().filter(|s| s.enabled).map(|s| (s.io, s.caps));
+    if let Some((io, caps)) = state {
+        super::svga3d::selftest(io, caps);
+    }
 }
 
 /// The memory PM maps (taking the adapter over first): VRAM from its

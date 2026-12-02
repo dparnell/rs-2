@@ -22,6 +22,7 @@ pub mod pvscsi;
 pub mod scsi;
 pub mod storage;
 pub mod svga;
+pub mod svga3d;
 pub mod usb;
 pub mod usbnet;
 pub mod vbox;
