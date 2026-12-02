@@ -284,6 +284,7 @@ pub fn probe(dev: &pci::Device) {
         s.max.1,
         s.caps
     );
+    log_3d(&s);
     *SVGA.lock() = Some(s);
     let want = bootinfo::video_mode(crate::boot_info().cmdline());
     let cur = crate::screen::framebuffer().map(|f| (f.width, f.height));
@@ -292,6 +293,126 @@ pub fn probe(dev: &pci::Device) {
             crate::println!("svga: cannot set {w}x{h}");
         }
     }
+}
+
+/// What the device offers for 3D (SVGA3D), logged at boot so that a run on
+/// VMware tells what rs2 could use (docs/GPU.md, "VMware SVGA3D"): the
+/// capability bits by name, the guest-backed object memory, and every
+/// non-zero 3D device capability (SVGA_REG_DEV_CAP; svga3d_devcaps.h
+/// names them).
+fn log_3d(s: &Svga) {
+    const REG_MAX_PRIMARY_MEM: u32 = 50;
+    const REG_SUGGESTED_GBOBJECT_MEM_SIZE_KB: u32 = 51;
+    const REG_DEV_CAP: u32 = 52;
+    const REG_SCREENTARGET_MAX_WIDTH: u32 = 55;
+    const REG_SCREENTARGET_MAX_HEIGHT: u32 = 56;
+    const REG_MOB_MAX_SIZE: u32 = 57;
+    const REG_CAP2: u32 = 59;
+    const REG_GBOBJECT_MEM_SIZE_KB: u32 = 76;
+    const REG_MEMORY_SIZE: u32 = 47;
+    const CAP_3D: u32 = 0x0000_4000;
+    const CAP_GBOBJECTS: u32 = 0x0800_0000;
+    const CAP_CAP2_REGISTER: u32 = 0x8000_0000;
+    const CAP2_GB_MEMSIZE_2: u32 = 0x0000_0008;
+    const DEVCAP_MAX: u32 = 262;
+    const CAPS: [(u32, &str); 16] = [
+        (0x0000_4000, "3D"),
+        (0x0004_0000, "IRQMASK"),
+        (0x0010_0000, "GMR"),
+        (0x0040_0000, "GMR2"),
+        (0x0080_0000, "SCREEN_OBJECT_2"),
+        (0x0100_0000, "COMMAND_BUFFERS"),
+        (0x0400_0000, "CMD_BUFFERS_2"),
+        (0x0800_0000, "GBOBJECTS"),
+        (0x1000_0000, "DX"),
+        (0x2000_0000, "HP_CMD_QUEUE"),
+        (0x4000_0000, "NO_BB_RESTRICTION"),
+        (0x8000_0000, "CAP2_REGISTER"),
+        (0x0001_0000, "MULTIMON"),
+        (0x0002_0000, "PITCHLOCK"),
+        (0x0008_0000, "DISPLAY_TOPOLOGY"),
+        (0x0000_8000, "EXTENDED_FIFO"),
+    ];
+    const CAPS2: [(u32, &str); 21] = [
+        (0x0000_0001, "GROW_OTABLE"),
+        (0x0000_0002, "INTRA_SURFACE_COPY"),
+        (0x0000_0004, "DX2"),
+        (0x0000_0008, "GB_MEMSIZE_2"),
+        (0x0000_0010, "SCREENDMA_REG"),
+        (0x0000_0020, "OTABLE_PTDEPTH_2"),
+        (0x0000_0040, "NON_MS_TO_MS_STRETCHBLT"),
+        (0x0000_0080, "CURSOR_MOB"),
+        (0x0000_0100, "MSHINT"),
+        (0x0000_0200, "CB_MAX_SIZE_4MB"),
+        (0x0000_0400, "DX3"),
+        (0x0000_0800, "FRAME_TYPE"),
+        (0x0000_1000, "COTABLE_COPY"),
+        (0x0000_2000, "TRACE_FULL_FB"),
+        (0x0000_4000, "EXTRA_REGS"),
+        (0x0000_8000, "LO_STAGING"),
+        (0x0001_0000, "VIDEO_BLT"),
+        (0x0002_0000, "MOBFMT_16K_PT64"),
+        (0x0004_0000, "MOB_FENCE_WITH_FLAGS"),
+        (0x0008_0000, "DIRTY_TRACKING_REG"),
+        (0x0010_0000, "CURSOR_MOB_ALPHA3D"),
+    ];
+    let names = |v: u32, table: &[(u32, &str)]| {
+        let mut out = alloc::string::String::new();
+        for &(bit, name) in table {
+            if v & bit != 0 {
+                if !out.is_empty() {
+                    out.push(' ');
+                }
+                out.push_str(name);
+            }
+        }
+        out
+    };
+    crate::println!("svga: capabilities {}", names(s.caps, &CAPS));
+    let cap2 = if s.caps & CAP_CAP2_REGISTER != 0 { s.read(REG_CAP2) } else { 0 };
+    if cap2 != 0 {
+        crate::println!("svga: capabilities 2 ({cap2:#x}) {}", names(cap2, &CAPS2));
+    }
+    if s.caps & CAP_3D == 0 {
+        crate::println!("svga: no 3D (turn on 3D acceleration in the VM's display settings)");
+        return;
+    }
+    if s.caps & CAP_GBOBJECTS == 0 {
+        crate::println!("svga: 3D without guest-backed objects (an old virtual hardware version): not usable by Mesa's svga driver");
+        return;
+    }
+    let gb_kb = if cap2 & CAP2_GB_MEMSIZE_2 != 0 { s.read(REG_GBOBJECT_MEM_SIZE_KB) } else { s.read(REG_SUGGESTED_GBOBJECT_MEM_SIZE_KB) };
+    crate::println!(
+        "svga: guest-backed memory {} MB, largest object {} MB, memory size {} MB, primary {} MB, screen targets up to {}x{}",
+        gb_kb / 1024,
+        s.read(REG_MOB_MAX_SIZE) >> 20,
+        s.read(REG_MEMORY_SIZE) >> 20,
+        s.read(REG_MAX_PRIMARY_MEM) >> 20,
+        s.read(REG_SCREENTARGET_MAX_WIDTH),
+        s.read(REG_SCREENTARGET_MAX_HEIGHT)
+    );
+    let mut line = alloc::string::String::new();
+    let mut n = 0;
+    for i in 0..DEVCAP_MAX {
+        s.write(REG_DEV_CAP, i);
+        let v = s.read(REG_DEV_CAP);
+        if v == 0 {
+            continue;
+        }
+        if !line.is_empty() {
+            line.push(' ');
+        }
+        let _ = core::fmt::Write::write_fmt(&mut line, format_args!("{i}={v:#x}"));
+        n += 1;
+        if line.len() > 100 {
+            crate::println!("svga3d devcaps: {line}");
+            line.clear();
+        }
+    }
+    if !line.is_empty() {
+        crate::println!("svga3d devcaps: {line}");
+    }
+    crate::println!("svga3d: {n} non-zero device capabilities of {DEVCAP_MAX}");
 }
 
 /// Whether the driver can change modes.
