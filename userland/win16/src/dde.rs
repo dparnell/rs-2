@@ -357,9 +357,15 @@ pub fn is_pm_dde(m: u32) -> bool {
 }
 
 /// One of PM's DDE messages (from a PM server) as Windows' message. A
-/// message (its time tells it from another with the same parameters) is
-/// translated once, as PeekMessage may look at it before GetMessage
-/// takes it: the DDESTRUCT is freed then.
+/// message is translated once, as PeekMessage may look at it before
+/// GetMessage takes it (and W32USER looks at a message more than once):
+/// the last translation is kept, keyed by the message's parameters and
+/// time. Its DDESTRUCT is freed only when another message replaces it:
+/// freed at once, its address came back for this task's next DDESTRUCT,
+/// a server that acknowledges in the DDESTRUCT it was given (PMXTEST's)
+/// posted that back in the same tick, and the second ACK had the first's
+/// key, so it was the first's translation again (W16TEST's
+/// WM_DDE_EXECUTE got the WM_DDE_POKE's ACK, not its commands back).
 pub fn from_pm(m: u32, mp1: u32, mp2: u32, time: u32) -> (u16, u16, u32) {
     static LAST: Global<Option<((u32, u32, u32, u32), (u16, u16, u32))>> = Global::new(None);
     let key = (m, mp1, mp2, time);
@@ -369,7 +375,11 @@ pub fn from_pm(m: u32, mp1: u32, mp2: u32, time: u32) -> (u16, u16, u32) {
         }
     }
     let r = translate_pm_dde(m, mp1, mp2);
-    *LAST.get() = Some((key, r));
+    if let Some(((_, _, old, _), _)) = LAST.get().replace((key, r)) {
+        if old != 0 && old != mp2 {
+            unsafe { os2::DosFreeMem(old as *mut u8) };
+        }
+    }
     r
 }
 
@@ -423,9 +433,7 @@ fn translate_pm_dde(m: u32, mp1: u32, mp2: u32) -> (u16, u16, u32) {
         }
         _ => (WM_DDE_TERMINATE, server, 0),
     };
-    if !p.is_null() {
-        unsafe { os2::DosFreeMem(p) };
-    }
+    // (The DDESTRUCT is freed by from_pm.)
     r
 }
 
