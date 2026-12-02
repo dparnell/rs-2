@@ -1567,6 +1567,13 @@ pub extern "stdcall" fn PackDDElParam(m: u32, lo: u32, hi: u32) -> u32 {
     DDE_BASE + i as u32
 }
 
+/// ImpersonateDdeClientWindow(client, server): rs2 has no security
+/// contexts; the server already runs as anyone would.
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn ImpersonateDdeClientWindow(client: u32, server: u32) -> i32 {
+    (client != 0 && server != 0) as i32
+}
+
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn UnpackDDElParam(m: u32, lp: u32, lo: u32, hi: u32) -> i32 {
     let (a, b) = if packed(m) {

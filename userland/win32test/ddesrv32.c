@@ -2,9 +2,12 @@
  * topic "Clock" (the names WIN16's DDESRV16 serves), items "Time" (the
  * time, advised every second), "Counter" (advised when it changes) and
  * "Text" (any text poked to it); execute "[inc]" adds one to the
- * counter, "[set n]" sets it, "[quit]" ends the server. Its window lists
- * what clients did. With DDECLI32 (another process) a test of rs2's DDE
- * between Win32 processes (docs/WIN32.md); DDECLI16 talks to it too. */
+ * counter, "[set n]" sets it, "[quit]" ends the server, "[block]" has
+ * the next request's callback answer CBR_BLOCK (enabled again half a
+ * second later). Its window lists what clients did. With DDECLI32
+ * (another process) a test of rs2's DDE between Win32 processes
+ * (docs/WIN32.md); DDECLI16 talks to it too.
+ */
 
 #include <windows.h>
 #include <ddeml.h>
@@ -15,6 +18,9 @@ static HWND hMain;
 static DWORD inst;
 static HSZ hszService, hszTopic, hszTime, hszCounter, hszText;
 static long counter;
+/* "[block]": the next request's callback answers CBR_BLOCK, and the
+ * callbacks are enabled again half a second later. */
+static int block_next;
 static char text[128] = "(nothing yet)";
 static char log_[12][80];
 static int nlog;
@@ -67,6 +73,12 @@ static HDDEDATA CALLBACK DdeCallback(UINT type, UINT fmt, HCONV conv, HSZ hsz1, 
     case XTYP_ADVREQ:
         if (fmt != CF_TEXT)
             return 0;
+        if (type == XTYP_REQUEST && block_next) {
+            block_next = 0;
+            note("request held (CBR_BLOCK)");
+            SetTimer(hMain, 2, 500, NULL);
+            return CBR_BLOCK;
+        }
         DdeQueryStringA(inst, hsz2, item, sizeof item, CP_WINANSI);
         if (type == XTYP_REQUEST) {
             wsprintfA(t, "request %s", item);
@@ -90,6 +102,8 @@ static HDDEDATA CALLBACK DdeCallback(UINT type, UINT fmt, HCONV conv, HSZ hsz1, 
         note(t);
         if (lstrcmpiA(cmd, "[inc]") == 0)
             counter++;
+        else if (lstrcmpiA(cmd, "[block]") == 0)
+            block_next = 1;
         else if (_strnicmp(cmd, "[set ", 5) == 0)
             counter = atol(cmd + 5);
         else if (lstrcmpiA(cmd, "[quit]") == 0)
@@ -118,6 +132,12 @@ static LRESULT CALLBACK SrvWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
     switch (msg) {
     case WM_TIMER:
+        if (wp == 2) {
+            KillTimer(hwnd, 2);
+            note("callbacks enabled");
+            DdeEnableCallback(inst, 0, EC_ENABLEALL);
+            return 0;
+        }
         DdePostAdvise(inst, hszTopic, hszTime);
         return 0;
     case WM_PAINT: {

@@ -23,6 +23,7 @@
 //! HDATA_APPOWNED stays until DdeFreeDataHandle, others are freed once
 //! given to DDEML (a callback's result, a poke's or execute's data).
 
+use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 
 use crate::dde::{self, WM_DDE_ACK, WM_DDE_ADVISE, WM_DDE_DATA, WM_DDE_EXECUTE, WM_DDE_INITIATE, WM_DDE_POKE, WM_DDE_REQUEST, WM_DDE_TERMINATE, WM_DDE_UNADVISE};
@@ -107,6 +108,9 @@ struct Inst {
     /// The window that answers WM_DDE_INITIATE and has the instance's
     /// client conversations with other processes.
     wnd: u16,
+    /// DdeEnableCallback(inst, 0, EC_DISABLE): its conversations (and
+    /// those it makes) hold their callbacks.
+    blocked: bool,
 }
 
 /// One side of a conversation.
@@ -126,6 +130,28 @@ struct Conv {
     ctx: [u8; CC],
     /// A conversation in WM_DDE_* messages (with another process).
     remote: Option<Remote>,
+    /// Callbacks held: 0 no, 1 yes (EC_DISABLE, a callback's CBR_BLOCK),
+    /// 2 for one more (EC_ENABLEONE).
+    blocked: u8,
+    /// What waits meanwhile.
+    queue: VecDeque<Held>,
+}
+
+/// Something a conversation's callback is to see once enabled.
+enum Held {
+    /// A WM_DDE_* message (message, lParam).
+    Msg(u32, u32),
+    /// A transaction of this process's client conversation `client` (the
+    /// server's side is held): item, format, type, data, its ID (0:
+    /// synchronous, its caller waiting).
+    Xact { client: u32, item: u32, fmt: u32, ty: u32, bytes: Vec<u8>, id: u32 },
+    /// An advise link's XTYP_ADVREQ (a server's): item, format, flags.
+    AdvReq(u32, u32, u32),
+    /// XTYP_ADVDATA (a client's): item, format, the data.
+    AdvData(u32, u32, Option<Vec<u8>>),
+    /// XTYP_XACT_COMPLETE (a client's): format, item, the data, ID,
+    /// status.
+    Complete(u32, u32, u32, u32, u32),
 }
 
 /// A conversation in messages: our window, the partner's, the client's
@@ -264,7 +290,7 @@ fn initialize(p: u32, f: u32, cmd: u32, wide: bool) -> u32 {
     let s = st();
     let id = s.next_inst;
     s.next_inst += 1;
-    s.insts.push(Inst { id, callback: f, flags: cmd, wide, services: Vec::new(), filter: true, last_error: 0, wnd: w });
+    s.insts.push(Inst { id, callback: f, flags: cmd, wide, services: Vec::new(), filter: true, last_error: 0, wnd: w, blocked: false });
     register_inst(id);
     wr(p, 0, id);
     DMLERR_NO_ERROR
@@ -604,8 +630,8 @@ fn pair(client: u32, server: u32, svc: u32, topic: u32, cc: u32, list: u32) -> u
         let n = (rd(cc, 0) as usize).clamp(4, CC);
         unsafe { core::ptr::copy_nonoverlapping(cc as *const u8, ctx.as_mut_ptr(), n) };
     }
-    let c = HCONV_BASE + slot(&mut st().convs, Conv { h: 0, inst: client, partner: 0, service: svc, topic, client: true, connected: true, user: 0, list, links: Vec::new(), ctx, remote: None }) as u32;
-    let s = HCONV_BASE + slot(&mut st().convs, Conv { h: 0, inst: server, partner: c, service: svc, topic, client: false, connected: true, user: 0, list: 0, links: Vec::new(), ctx, remote: None }) as u32;
+    let c = HCONV_BASE + slot(&mut st().convs, Conv { h: 0, inst: client, partner: 0, service: svc, topic, client: true, connected: true, user: 0, list, links: Vec::new(), ctx, remote: None, blocked: inst_blocked(client), queue: VecDeque::new() }) as u32;
+    let s = HCONV_BASE + slot(&mut st().convs, Conv { h: 0, inst: server, partner: c, service: svc, topic, client: false, connected: true, user: 0, list: 0, links: Vec::new(), ctx, remote: None, blocked: inst_blocked(server), queue: VecDeque::new() }) as u32;
     if let Some(x) = conv(c) {
         x.h = c;
         x.partner = s;
@@ -787,7 +813,7 @@ pub extern "stdcall" fn DdeReconnect(h: u32) -> u32 {
                 }
                 remote_transaction(h, item, fmt, ty, Vec::new(), 5000);
             } else {
-                transact(h, item, fmt, ty, Vec::new());
+                let _ = transact(h, item, fmt, ty, Vec::new());
             }
         }
     }
@@ -801,15 +827,35 @@ pub extern "stdcall" fn DdeReconnect(h: u32) -> u32 {
 /// CONVCONTEXT, the windows (a conversation in messages'). Its cb
 /// comes back.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DdeQueryConvInfo(h: u32, _x: u32, p: u32) -> u32 {
+pub extern "stdcall" fn DdeQueryConvInfo(h: u32, x: u32, p: u32) -> u32 {
     let Some(c) = conv(h) else { return 0 };
     if p == 0 {
         return 0;
     }
     let cb = rd(p, 0).min(96);
+    // An asynchronous transaction (not QID_SYNC): its item, format and
+    // type, and XST_ADVACKRCVD... as XST_CONNECTED; none such: 0.
+    let (mut item, mut fmt, mut ty) = (0, 0, 0);
+    if x != 0xffff_ffff {
+        let remote = c.remote.as_ref().and_then(|r| r.xacts.iter().find(|t| t.id == x && t.asynchronous && !t.abandoned)).map(|t| (t.item, t.fmt, t.ty));
+        let held = conv(c.partner).and_then(|s| {
+            s.queue.iter().find_map(|q| match q {
+                Held::Xact { client, item, fmt, ty, id, .. } if *client == h && *id == x => Some((*item, *fmt, *ty)),
+                _ => None,
+            })
+        });
+        match remote.or(held) {
+            Some(t) => (item, fmt, ty) = t,
+            None => {
+                set_error(c.inst, DMLERR_UNFOUND_QUEUE_ID);
+                return 0;
+            }
+        }
+    }
+    let Some(c) = conv(h) else { return 0 };
     let self_ = conv(c.partner).is_some_and(|q| q.inst == c.inst);
-    let status = (c.connected as u32) | if c.client { 0x10 } else { 0 } | if self_ { 0x100 } else { 0 };
-    let v = [cb, c.user, c.partner, c.service, c.service, c.topic, 0, 0, 0, status, if c.connected { 2 } else { 0 }, 0, c.list];
+    let status = (c.connected as u32) | if c.client { 0x10 } else { 0 } | if self_ { 0x100 } else { 0 } | if c.blocked == 1 { 8 } else { 0 };
+    let v = [cb, c.user, c.partner, c.service, c.service, c.topic, item, fmt, ty, status, if c.connected { 2 } else { 0 }, 0, c.list];
     let mut b = Vec::with_capacity(96);
     for x in v {
         b.extend_from_slice(&x.to_le_bytes());
@@ -838,20 +884,25 @@ pub extern "stdcall" fn DdeSetUserHandle(h: u32, _x: u32, u: u32) -> i32 {
 
 /// A client transaction on `h` (with the client's data for a poke or an
 /// execute): the result (a data handle of the client's, TRUE, or 0).
-fn transact(h: u32, item: u32, fmt: u32, ty: u32, bytes: Vec<u8>) -> u32 {
-    let Some(c) = conv(h) else { return 0 };
+/// A transaction between this process's instances: None if the server's
+/// callback blocked it (CBR_BLOCK).
+fn transact(h: u32, item: u32, fmt: u32, ty: u32, bytes: Vec<u8>) -> Option<u32> {
+    let Some(c) = conv(h) else { return Some(0) };
     let (client, partner, topic) = (c.inst, c.partner, c.topic);
     if !c.connected || !c.client {
         set_error(client, DMLERR_NO_CONV_ESTABLISHED);
-        return 0;
+        return Some(0);
     }
-    let Some(server) = conv(partner).map(|p| p.inst) else { return 0 };
+    let Some(server) = conv(partner).map(|p| p.inst) else { return Some(0) };
     let sflags = inst(server).map_or(0, |i| i.flags);
     let fail = |f: u32| sflags & f != 0;
     let r = match ty & !(XTYPF_NODATA | XTYPF_ACKREQ) {
         XTYP_REQUEST if !fail(CBF_FAIL_REQUESTS) => {
             let d = callback(server, XTYP_REQUEST, fmt, partner, topic, item, 0, 0, 0);
-            match (d != 0 && d != CBR_BLOCK).then(|| take_data(d)).flatten() {
+            if d == CBR_BLOCK {
+                return None;
+            }
+            match (d != 0).then(|| take_data(d)).flatten() {
                 Some((b, _, f)) => new_data(b, item, if f != 0 { f } else { fmt }, false),
                 None => 0,
             }
@@ -860,16 +911,26 @@ fn transact(h: u32, item: u32, fmt: u32, ty: u32, bytes: Vec<u8>) -> u32 {
             let d = new_data(bytes, item, fmt, false);
             let a = callback(server, XTYP_POKE, fmt, partner, topic, item, d, 0, 0);
             free_data(d);
+            if a == CBR_BLOCK {
+                return None;
+            }
             (a & DDE_FACK != 0) as u32
         }
         XTYP_EXECUTE if !fail(CBF_FAIL_EXECUTES) => {
             let d = new_data(bytes, 0, fmt, false);
             let a = callback(server, XTYP_EXECUTE, 0, partner, topic, 0, d, 0, 0);
             free_data(d);
+            if a == CBR_BLOCK {
+                return None;
+            }
             (a & DDE_FACK != 0) as u32
         }
         XTYP_ADVSTART if !fail(CBF_FAIL_ADVISES) => {
-            let ok = callback(server, XTYP_ADVSTART, fmt, partner, topic, item, 0, 0, 0) != 0;
+            let r = callback(server, XTYP_ADVSTART, fmt, partner, topic, item, 0, 0, 0);
+            if r == CBR_BLOCK {
+                return None;
+            }
+            let ok = r != 0;
             if ok && let Some(c) = conv(h) {
                 c.links.retain(|l| !(l.0 == item && l.1 == fmt));
                 c.links.push((item, fmt, ty));
@@ -891,7 +952,7 @@ fn transact(h: u32, item: u32, fmt: u32, ty: u32, bytes: Vec<u8>) -> u32 {
     if r == 0 {
         set_error(client, DMLERR_NOTPROCESSED);
     }
-    r
+    Some(r)
 }
 
 /// DdeClientTransaction(data, n, hconv, item, format, type, timeout,
@@ -911,9 +972,10 @@ pub extern "stdcall" fn DdeClientTransaction(p: *const u8, n: u32, h: u32, item:
     if conv(h).is_some_and(|c| c.remote.is_some()) {
         return client_transaction(h, item, fmt, ty, bytes, timeout, res);
     }
-    let r = transact(h, item, fmt, ty, bytes);
-    if timeout == 0xffff_ffff {
-        // TIMEOUT_ASYNC: the transaction's ID, then its completion.
+    let sh = conv(h).map_or(0, |c| c.partner);
+    if timeout == TIMEOUT_ASYNC {
+        // TIMEOUT_ASYNC: the transaction's ID, then its completion (once
+        // the server's callbacks take it).
         let id = {
             let s = st();
             let x = s.next_xact;
@@ -923,14 +985,46 @@ pub extern "stdcall" fn DdeClientTransaction(p: *const u8, n: u32, h: u32, item:
         if res != 0 {
             wr(res, 0, id);
         }
-        let (client, topic) = conv(h).map_or((0, 0), |c| (c.inst, c.topic));
-        callback(client, XTYP_XACT_COMPLETE, fmt, h, topic, item, if ty & XTYP_MASK == XTYP_REQUEST & XTYP_MASK { r } else { 0 }, id, if r != 0 { DDE_FACK } else { 0 });
+        let held = Held::Xact { client: h, item, fmt, ty, bytes, id };
+        if is_blocked(sh) {
+            hold(sh, held, false);
+        } else {
+            run_held(sh, held);
+        }
         return 1;
     }
-    if res != 0 {
-        wr(res, 0, if r != 0 { DDE_FACK } else { 0 });
+    // Synchronous: while the server's callbacks are held its caller waits
+    // (the thread's messages run: something may enable them).
+    let start = crate::kern::tick_count();
+    loop {
+        let left = timeout.saturating_sub(crate::kern::tick_count().wrapping_sub(start));
+        if is_blocked(sh) && !pump_until(|| !is_blocked(sh), left) {
+            let client = conv(h).map_or(0, |c| c.inst);
+            set_error(client, timeout_error(ty));
+            return 0;
+        }
+        if let Some(r) = transact(h, item, fmt, ty, bytes.clone()) {
+            if res != 0 {
+                wr(res, 0, if r != 0 { DDE_FACK } else { 0 });
+            }
+            return r;
+        }
+        // CBR_BLOCK: held until the server enables its callbacks.
+        if let Some(c) = conv(sh) {
+            c.blocked = 1;
+        }
     }
-    r
+}
+
+/// A transaction type's DMLERR_*ACKTIMEOUT.
+fn timeout_error(ty: u32) -> u32 {
+    match ty & !(XTYPF_NODATA | XTYPF_ACKREQ) {
+        XTYP_REQUEST => DMLERR_DATAACKTIMEOUT,
+        XTYP_POKE => DMLERR_POKEACKTIMEOUT,
+        XTYP_EXECUTE => DMLERR_EXECACKTIMEOUT,
+        XTYP_ADVSTART => DMLERR_ADVACKTIMEOUT,
+        _ => DMLERR_UNADVACKTIMEOUT,
+    }
 }
 
 /// DdePostAdvise(inst, topic, item): each advise link on them gets the
@@ -944,39 +1038,99 @@ pub extern "stdcall" fn DdePostAdvise(id: u32, topic: u32, item: u32) -> i32 {
     let servers: Vec<(u32, u32)> = st().convs.iter().flatten().filter(|c| c.inst == id && !c.client && c.connected && c.remote.is_none() && (topic == 0 || c.topic == topic)).map(|c| (c.h, c.partner)).collect();
     for (sh, ch) in servers {
         let Some(cl) = conv(ch) else { continue };
-        let (client, ctopic) = (cl.inst, cl.topic);
         let links: Vec<(u32, u32, u32)> = cl.links.iter().copied().filter(|l| item == 0 || l.0 == item).collect();
-        let count = links.len() as u32;
-        for (k, (it, fmt, fl)) in links.into_iter().enumerate() {
-            let left = count - 1 - k as u32;
-            let d = callback(id, XTYP_ADVREQ, fmt, sh, ctopic, it, 0, left, 0);
-            if d == 0 || d == CBR_BLOCK {
-                continue;
-            }
-            let payload = take_data(d);
-            let cd = if fl & XTYPF_NODATA != 0 { 0 } else { payload.map_or(0, |(b, _, _)| new_data(b, it, fmt, false)) };
-            callback(client, XTYP_ADVDATA, fmt, ch, ctopic, it, cd, 0, 0);
-            if cd != 0 {
-                free_data(cd);
-            }
+        for (it, fmt, fl) in links {
+            advise_one(sh, it, fmt, fl);
         }
     }
     1
 }
 
-#[unsafe(no_mangle)]
-pub extern "stdcall" fn DdeAbandonTransaction(id: u32, _h: u32, _x: u32) -> i32 {
-    inst(id).is_some() as i32
+/// One advise link's data: the server's XTYP_ADVREQ, then the client's
+/// XTYP_ADVDATA (this process's) or WM_DDE_DATA (another's); held while
+/// either's callbacks are.
+fn advise_one(sh: u32, it: u32, fmt: u32, fl: u32) {
+    let Some(c) = conv(sh) else { return };
+    if !c.connected {
+        return;
+    }
+    if is_blocked(sh) {
+        hold(sh, Held::AdvReq(it, fmt, fl), false);
+        return;
+    }
+    let (id, topic, ch, remote) = (c.inst, c.topic, c.partner, c.remote.is_some());
+    // (dwData1: the links still to come: one at a time here.)
+    let d = callback(id, XTYP_ADVREQ, fmt, sh, topic, it, 0, 0, 0);
+    if d == CBR_BLOCK {
+        hold(sh, Held::AdvReq(it, fmt, fl), true);
+        return;
+    }
+    if d == 0 {
+        return;
+    }
+    let Some((b, _, _)) = take_data(d) else { return };
+    if remote {
+        let ack = if fl & XTYPF_ACKREQ != 0 { dde::F_ACKREQ } else { 0 };
+        let g = if fl & XTYPF_NODATA != 0 { 0 } else { new_block(&head(dde::F_RELEASE | ack, fmt), &b) };
+        if !post(sh, WM_DDE_DATA, PackDDElParam(WM_DDE_DATA, g, atom_of(it) as u32)) && g != 0 {
+            crate::kern::global_free(g);
+        }
+        return;
+    }
+    let data = (fl & XTYPF_NODATA == 0).then_some(b);
+    let held = Held::AdvData(it, fmt, data);
+    if is_blocked(ch) {
+        hold(ch, held, false);
+    } else {
+        run_held(ch, held);
+    }
 }
 
-/// DdeEnableCallback: nothing is ever held back (EC_QUERYWAITING 2:
-/// none waiting).
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DdeEnableCallback(id: u32, _h: u32, cmd: u32) -> i32 {
+pub extern "stdcall" fn DdeAbandonTransaction(id: u32, h: u32, x: u32) -> i32 {
+    abandon(id, h, x)
+}
+
+/// DdeEnableCallback(inst, hconv, cmd): EC_ENABLEALL, EC_ENABLEONE,
+/// EC_DISABLE for a conversation or all of the instance's (and those it
+/// makes after, for EC_DISABLE); EC_QUERYWAITING: is anything held?
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn DdeEnableCallback(id: u32, h: u32, cmd: u32) -> i32 {
     if inst(id).is_none() {
         return 0;
     }
-    (cmd != 2) as i32
+    let targets: Vec<u32> = if h == 0 { st().convs.iter().flatten().filter(|c| c.inst == id).map(|c| c.h).collect() } else { conv(h).filter(|c| c.inst == id).map(|c| c.h).into_iter().collect() };
+    if h != 0 && targets.is_empty() {
+        set_error(id, DMLERR_INVALIDPARAMETER);
+        return 0;
+    }
+    if cmd == EC_QUERYWAITING {
+        return targets.iter().any(|&t| conv(t).is_some_and(|c| !c.queue.is_empty())) as i32;
+    }
+    let state = match cmd {
+        EC_ENABLEALL => 0,
+        EC_ENABLEONE => 2,
+        EC_DISABLE => 1,
+        _ => {
+            set_error(id, DMLERR_INVALIDPARAMETER);
+            return 0;
+        }
+    };
+    if h == 0
+        && let Some(i) = inst(id)
+    {
+        i.blocked = state == 1;
+    }
+    let w = inst(id).map_or(0, |i| i.wnd);
+    for t in targets {
+        let Some(c) = conv(t) else { continue };
+        c.blocked = state;
+        // The held ones run from the message loop, after this returns.
+        if state != 1 && !c.queue.is_empty() {
+            crate::user32::PostMessageA(w as u32, WM_DDEML_REPLAY, 0, t);
+        }
+    }
+    1
 }
 
 #[unsafe(no_mangle)]
@@ -1131,10 +1285,13 @@ pub fn wnd_proc(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
         }
         WM_DDE_TERMINATE..=WM_DDE_EXECUTE => {
             match conv_at(h, wp) {
-                Some(hc) if conv(hc).is_some_and(|c| c.client) => client_message(hc, m32, lp),
-                Some(hc) => server_message(hc, m32, lp),
+                Some(hc) => conv_message(hc, m32, lp),
                 None => stray(h, m32, wp, lp),
             }
+            0
+        }
+        WM_DDEML_REPLAY => {
+            replay(lp);
             0
         }
         m if m == crate::wnd::W_CLOSE as u32 => {
@@ -1198,7 +1355,7 @@ fn server_initiate(id: u32, _h: u16, client: u32, lp: u32) {
             continue;
         }
         let remote = Remote { wnd: w, partner: client, xacts: Vec::new(), ended: false };
-        let hc = HCONV_BASE + slot(&mut st().convs, Conv { h: 0, inst: id, partner: 0, service: s, topic: t, client: false, connected: true, user: 0, list: 0, links: Vec::new(), ctx: [0; CC], remote: Some(remote) }) as u32;
+        let hc = HCONV_BASE + slot(&mut st().convs, Conv { h: 0, inst: id, partner: 0, service: s, topic: t, client: false, connected: true, user: 0, list: 0, links: Vec::new(), ctx: [0; CC], remote: Some(remote), blocked: inst_blocked(id), queue: VecDeque::new() }) as u32;
         if let Some(c) = conv(hc) {
             c.h = hc;
         }
@@ -1224,24 +1381,30 @@ fn status_of(r: u32) -> u32 {
     if r == CBR_BLOCK { 0x4000 } else { r & 0xc0ff }
 }
 
-fn server_message(hc: u32, m: u32, lp: u32) {
-    let Some(c) = conv(hc) else { return };
+/// A client's message at a server conversation: false if the callback
+/// blocked it (CBR_BLOCK: the message is left as it came, to be held).
+fn server_message(hc: u32, m: u32, lp: u32) -> bool {
+    let Some(c) = conv(hc) else { return true };
     let (id, topic, connected) = (c.inst, c.topic, c.connected);
     let flags = inst(id).map_or(0, |i| i.flags);
     if m == WM_DDE_TERMINATE {
         ended(hc);
-        return;
+        return true;
     }
     if !connected {
         stray(c.remote.as_ref().map_or(0, |r| r.wnd), m, 0, lp);
-        return;
+        return true;
     }
     match m {
         WM_DDE_REQUEST => {
             let (fmt, a) = (lp & 0xffff, (lp >> 16) as u16);
             let item = hsz_of_atom(a);
             let d = if flags & CBF_FAIL_REQUESTS == 0 { callback(id, XTYP_REQUEST, fmt, hc, topic, item, 0, 0, 0) } else { 0 };
-            match (d != 0 && d != CBR_BLOCK).then(|| take_data(d)).flatten() {
+            if d == CBR_BLOCK {
+                free_hsz(item);
+                return false;
+            }
+            match (d != 0).then(|| take_data(d)).flatten() {
                 Some((b, _, f)) => {
                     let g = new_block(&head(dde::F_RELEASE | dde::F_RESPONSE, if f != 0 { f } else { fmt }), &b);
                     post(hc, WM_DDE_DATA, PackDDElParam(WM_DDE_DATA, g, a as u32));
@@ -1254,17 +1417,21 @@ fn server_message(hc: u32, m: u32, lp: u32) {
         }
         WM_DDE_POKE => {
             let (g, a) = crate::user2::unpack_dde(m, lp);
-            FreeDDElParam(m, lp);
             let (fl, fmt, b) = block_parts(g);
             let item = hsz_of_atom(a as u16);
             let st_ = if flags & CBF_FAIL_POKES == 0 {
                 let d = new_data(b, item, fmt, false);
                 let r = callback(id, XTYP_POKE, fmt, hc, topic, item, d, 0, 0);
                 free_data(d);
+                if r == CBR_BLOCK {
+                    free_hsz(item);
+                    return false;
+                }
                 status_of(r)
             } else {
                 0
             };
+            FreeDDElParam(m, lp);
             if st_ & DDE_FACK != 0 && fl & dde::F_RELEASE != 0 {
                 crate::kern::global_free(g);
             }
@@ -1280,6 +1447,9 @@ fn server_message(hc: u32, m: u32, lp: u32) {
                 let d = new_data(b, 0, 1, false);
                 let r = callback(id, XTYP_EXECUTE, 0, hc, topic, 0, d, 0, 0);
                 free_data(d);
+                if r == CBR_BLOCK {
+                    return false;
+                }
                 status_of(r)
             } else {
                 0
@@ -1289,13 +1459,15 @@ fn server_message(hc: u32, m: u32, lp: u32) {
         }
         WM_DDE_ADVISE => {
             let (g, a) = crate::user2::unpack_dde(m, lp);
-            FreeDDElParam(m, lp);
             let (fl, fmt, _) = block_parts(g);
             let item = hsz_of_atom(a as u16);
-            let ok = flags & CBF_FAIL_ADVISES == 0 && {
-                let r = callback(id, XTYP_ADVSTART, fmt, hc, topic, item, 0, 0, 0);
-                r != 0 && r != CBR_BLOCK
-            };
+            let r = if flags & CBF_FAIL_ADVISES == 0 { callback(id, XTYP_ADVSTART, fmt, hc, topic, item, 0, 0, 0) } else { 0 };
+            if r == CBR_BLOCK {
+                free_hsz(item);
+                return false;
+            }
+            FreeDDElParam(m, lp);
+            let ok = r != 0;
             if ok {
                 let xf = if fl & dde::F_DEFERUPD != 0 { XTYPF_NODATA } else { 0 } | if fl & dde::F_ACKREQ != 0 { XTYPF_ACKREQ } else { 0 };
                 if let Some(c) = conv(hc) {
@@ -1335,6 +1507,7 @@ fn server_message(hc: u32, m: u32, lp: u32) {
         }
         _ => {}
     }
+    true
 }
 
 /// DdePostAdvise's conversations with other processes: WM_DDE_DATA for
@@ -1346,17 +1519,9 @@ fn post_advise_remote(id: u32, topic: u32, item: u32) {
         let ctopic = c.topic;
         let links: Vec<(u32, u32, u32)> = c.links.iter().copied().filter(|l| item == 0 || l.0 == item).collect();
         let count = links.len() as u32;
-        for (k, (it, fmt, fl)) in links.into_iter().enumerate() {
-            let d = callback(id, XTYP_ADVREQ, fmt, hc, ctopic, it, 0, count - 1 - k as u32, 0);
-            if d == 0 || d == CBR_BLOCK {
-                continue;
-            }
-            let Some((b, _, _)) = take_data(d) else { continue };
-            let ack = if fl & XTYPF_ACKREQ != 0 { dde::F_ACKREQ } else { 0 };
-            let g = if fl & XTYPF_NODATA != 0 { 0 } else { new_block(&head(dde::F_RELEASE | ack, fmt), &b) };
-            if !post(hc, WM_DDE_DATA, PackDDElParam(WM_DDE_DATA, g, atom_of(it) as u32)) && g != 0 {
-                crate::kern::global_free(g);
-            }
+        let _ = (ctopic, count);
+        for (it, fmt, fl) in links {
+            advise_one(hc, it, fmt, fl);
         }
     }
 }
@@ -1393,7 +1558,7 @@ fn initiate_ack(h: u16, server: u32, lp: u32) {
         return;
     }
     let remote = Remote { wnd: h, partner: server, xacts: Vec::new(), ended: false };
-    let hc = HCONV_BASE + slot(&mut st().convs, Conv { h: 0, inst: id, partner: 0, service: svc, topic, client: true, connected: true, user: 0, list, links: Vec::new(), ctx: [0; CC], remote: Some(remote) }) as u32;
+    let hc = HCONV_BASE + slot(&mut st().convs, Conv { h: 0, inst: id, partner: 0, service: svc, topic, client: true, connected: true, user: 0, list, links: Vec::new(), ctx: [0; CC], remote: Some(remote), blocked: inst_blocked(id), queue: VecDeque::new() }) as u32;
     if let Some(c) = conv(hc) {
         c.h = hc;
     }
@@ -1572,9 +1737,12 @@ fn finish(hc: u32, result: u32, status: u32) {
     if t.abandoned || t.asynchronous {
         let t = r.xacts.remove(i);
         if t.asynchronous && !t.abandoned {
-            let (id, topic) = conv(hc).map_or((0, 0), |c| (c.inst, c.topic));
             let data = if base == XTYP_REQUEST { result } else { 0 };
-            callback(id, XTYP_XACT_COMPLETE, t.fmt, hc, topic, t.item, data, t.id, status);
+            run_held(hc, Held::Complete(t.fmt, t.item, data, t.id, status));
+            if result > 1 && data == 0 {
+                free_data(result);
+            }
+            return;
         }
         if result > 1 {
             free_data(result);
@@ -1592,21 +1760,22 @@ fn waiting(hc: u32) -> Option<(u32, u32)> {
     r.xacts.iter().find(|t| !t.done).map(|t| (t.ty & !(XTYPF_NODATA | XTYPF_ACKREQ), t.mem))
 }
 
-fn client_message(hc: u32, m: u32, lp: u32) {
-    let Some(c) = conv(hc) else { return };
+/// A server's message at a client conversation: false if the callback
+/// blocked it (CBR_BLOCK on advise data).
+fn client_message(hc: u32, m: u32, lp: u32) -> bool {
+    let Some(c) = conv(hc) else { return true };
     let (id, topic, connected) = (c.inst, c.topic, c.connected);
     if m == WM_DDE_TERMINATE {
         ended(hc);
-        return;
+        return true;
     }
     if !connected {
         stray(c.remote.as_ref().map_or(0, |r| r.wnd), m, 0, lp);
-        return;
+        return true;
     }
     match m {
         WM_DDE_DATA => {
             let (g, a) = crate::user2::unpack_dde(m, lp);
-            FreeDDElParam(m, lp);
             let a = a as u16;
             let (fl, mut fmt, b) = if g != 0 { block_parts(g) } else { (0, 0, Vec::new()) };
             let item = hsz_of_atom(a);
@@ -1615,6 +1784,8 @@ fn client_message(hc: u32, m: u32, lp: u32) {
             let mut status = DDE_FACK;
             if fl & dde::F_RESPONSE != 0 && waiting(hc).is_some_and(|w| w.0 == XTYP_REQUEST) {
                 finish(hc, new_data(b, item, fmt, false), DDE_FACK);
+            } else if fl & dde::F_RESPONSE != 0 {
+                // The answer to a request given up: taken, not wanted.
             } else {
                 // An advise loop's data (none for a XTYPF_NODATA link).
                 if g == 0 {
@@ -1626,8 +1797,13 @@ fn client_message(hc: u32, m: u32, lp: u32) {
                 if d != 0 {
                     free_data(d);
                 }
+                if r == CBR_BLOCK {
+                    free_hsz(item);
+                    return false;
+                }
                 status = status_of(r);
             }
+            FreeDDElParam(m, lp);
             // Ours to free (fRelease) unless we refuse it: then the server's.
             if g != 0 && fl & dde::F_RELEASE != 0 && (!ack_req || status & DDE_FACK != 0) {
                 crate::kern::global_free(g);
@@ -1646,7 +1822,7 @@ fn client_message(hc: u32, m: u32, lp: u32) {
                 if hi < 0x10000 {
                     delete_atom(hi as u16);
                 }
-                return;
+                return true;
             };
             match kind {
                 // The commands, back.
@@ -1664,6 +1840,7 @@ fn client_message(hc: u32, m: u32, lp: u32) {
         // Not for a client: let go.
         _ => stray(0, m, 0, lp),
     }
+    true
 }
 
 // ---- The end of a conversation ----
@@ -2164,4 +2341,205 @@ fn registered(h: u16, register: bool, p: *mut u8) {
     }
     delete_atom(a);
     delete_atom(s);
+}
+
+// ---- Callbacks held (DdeEnableCallback, CBR_BLOCK) ----
+//
+// A conversation whose callbacks are disabled (EC_DISABLE), or whose
+// callback answered CBR_BLOCK, holds what would call it: another
+// process's messages (its client's requests, pokes, executes, advises;
+// its server's advise data), this process's partner's transactions,
+// advise requests and data, XTYP_XACT_COMPLETE. EC_ENABLEALL runs them
+// in order from the message loop (EC_ENABLEONE one of them, then holds
+// again); a synchronous transaction waits for its server meanwhile.
+
+const WM_DDEML_REPLAY: u32 = 0x03ec;
+const EC_ENABLEALL: u32 = 0;
+const EC_ENABLEONE: u32 = 0x0080;
+const EC_DISABLE: u32 = 0x0008;
+const EC_QUERYWAITING: u32 = 2;
+const DMLERR_UNFOUND_QUEUE_ID: u32 = 0x4011;
+
+fn inst_blocked(id: u32) -> u8 {
+    inst(id).is_some_and(|i| i.blocked) as u8
+}
+
+/// Must what would call the conversation's callback wait?
+fn is_blocked(hc: u32) -> bool {
+    conv(hc).is_some_and(|c| c.blocked == 1 || !c.queue.is_empty())
+}
+
+/// Hold something (first: a callback blocked it, and the conversation).
+fn hold(hc: u32, h: Held, front: bool) {
+    let Some(c) = conv(hc) else { return };
+    if front {
+        c.queue.push_front(h);
+        c.blocked = 1;
+    } else {
+        c.queue.push_back(h);
+    }
+}
+
+/// Run it now, or hold it behind what is held.
+fn deliver_held(hc: u32, h: Held) {
+    if is_blocked(hc) {
+        hold(hc, h, false);
+    } else {
+        run_held(hc, h);
+    }
+}
+
+/// Does another process's message at this conversation call its
+/// callback (so that it waits while they are held)?
+fn holds(c: &Conv, m: u32, lp: u32) -> bool {
+    match (c.client, m) {
+        (_, WM_DDE_TERMINATE) | (false, WM_DDE_ACK) | (true, WM_DDE_ACK) => false,
+        // A client's: advise data (answers complete as Held::Complete).
+        (true, WM_DDE_DATA) => {
+            let (g, _) = crate::user2::unpack_dde(m, lp);
+            g == 0 || dde::block_flags(g) & dde::F_RESPONSE == 0
+        }
+        (true, _) => false,
+        (false, _) => true,
+    }
+}
+
+/// A WM_DDE_* message at one of our conversations.
+fn conv_message(hc: u32, m: u32, lp: u32) {
+    let Some(c) = conv(hc) else { return };
+    if holds(c, m, lp) {
+        deliver_held(hc, Held::Msg(m, lp));
+    } else {
+        run_message(hc, m, lp);
+    }
+}
+
+fn run_message(hc: u32, m: u32, lp: u32) -> bool {
+    if conv(hc).is_some_and(|c| c.client) { client_message(hc, m, lp) } else { server_message(hc, m, lp) }
+}
+
+/// Do what was held (its callback's CBR_BLOCK holds it again, first):
+/// false if blocked again.
+fn run_held(hc: u32, h: Held) -> bool {
+    let one = conv(hc).is_some_and(|c| c.blocked == 2);
+    let ok = match h {
+        Held::Msg(m, lp) => {
+            let ok = run_message(hc, m, lp);
+            if !ok {
+                hold(hc, Held::Msg(m, lp), true);
+            }
+            ok
+        }
+        Held::Xact { client, item, fmt, ty, bytes, id } => match transact(client, item, fmt, ty, bytes.clone()) {
+            None => {
+                hold(hc, Held::Xact { client, item, fmt, ty, bytes, id }, true);
+                false
+            }
+            Some(r) => {
+                let request = ty & !(XTYPF_NODATA | XTYPF_ACKREQ) == XTYP_REQUEST;
+                let status = if r != 0 { DDE_FACK } else { 0 };
+                deliver_held(client, Held::Complete(fmt, item, if request { r } else { 0 }, id, status));
+                true
+            }
+        },
+        Held::AdvReq(it, fmt, fl) => {
+            advise_one(hc, it, fmt, fl);
+            !is_blocked(hc) || conv(hc).is_some_and(|c| c.blocked != 1)
+        }
+        Held::AdvData(it, fmt, data) => {
+            let Some(c) = conv(hc) else { return true };
+            let (id, topic) = (c.inst, c.topic);
+            let d = data.as_ref().map_or(0, |b| new_data(b.clone(), it, fmt, false));
+            let r = callback(id, XTYP_ADVDATA, fmt, hc, topic, it, d, 0, 0);
+            if d != 0 {
+                free_data(d);
+            }
+            if r == CBR_BLOCK {
+                hold(hc, Held::AdvData(it, fmt, data), true);
+                false
+            } else {
+                true
+            }
+        }
+        Held::Complete(fmt, item, data, xid, status) => {
+            let Some(c) = conv(hc) else { return true };
+            let (id, topic) = (c.inst, c.topic);
+            callback(id, XTYP_XACT_COMPLETE, fmt, hc, topic, item, data, xid, status);
+            if data > 1 {
+                free_data(data);
+            }
+            true
+        }
+    };
+    if ok
+        && one
+        && let Some(c) = conv(hc)
+    {
+        c.blocked = 1;
+    }
+    ok
+}
+
+/// WM_DDEML_REPLAY: a conversation's held things, while its callbacks
+/// are enabled.
+fn replay(hc: u32) {
+    loop {
+        let Some(c) = conv(hc) else { return };
+        if c.blocked == 1 {
+            return;
+        }
+        let Some(h) = c.queue.pop_front() else { return };
+        if !run_held(hc, h) {
+            return;
+        }
+    }
+}
+
+/// DdeAbandonTransaction(inst, hconv, id): an asynchronous transaction
+/// (all of the conversation's for 0, every conversation's of the
+/// instance for no conversation) is forgotten: no XTYP_XACT_COMPLETE.
+fn abandon(id: u32, h: u32, x: u32) -> i32 {
+    if inst(id).is_none() {
+        return 0;
+    }
+    let clients: Vec<u32> = if h == 0 { st().convs.iter().flatten().filter(|c| c.inst == id && c.client).map(|c| c.h).collect() } else { alloc::vec![h] };
+    let mut found = false;
+    for hc in clients {
+        let Some(c) = conv(hc) else { continue };
+        let partner = c.partner;
+        if let Some(r) = c.remote.as_mut() {
+            for t in r.xacts.iter_mut().filter(|t| t.asynchronous && !t.abandoned && (x == 0 || t.id == x)) {
+                t.abandoned = true;
+                found = true;
+            }
+        }
+        // Held at our server, or its completion held at us.
+        let mine = |q: &Held| matches!(q, Held::Xact { client, id: i, .. } if *client == hc && (x == 0 || *i == x));
+        if let Some(s) = conv(partner).filter(|_| c_local(hc)) {
+            let n = s.queue.len();
+            s.queue.retain(|q| !mine(q));
+            found |= s.queue.len() != n;
+        }
+        if let Some(c) = conv(hc) {
+            let gone: Vec<u32> = c.queue.iter().filter_map(|q| match q {
+                Held::Complete(_, _, d, i, _) if x == 0 || *i == x => Some(*d),
+                _ => None,
+            }).collect();
+            c.queue.retain(|q| !matches!(q, Held::Complete(_, _, _, i, _) if x == 0 || *i == x));
+            found |= !gone.is_empty();
+            for d in gone.into_iter().filter(|&d| d > 1) {
+                free_data(d);
+            }
+        }
+    }
+    if !found && h != 0 && x != 0 {
+        set_error(id, DMLERR_UNFOUND_QUEUE_ID);
+        return 0;
+    }
+    1
+}
+
+/// Is a conversation between this process's instances?
+fn c_local(hc: u32) -> bool {
+    conv(hc).is_some_and(|c| c.remote.is_none())
 }

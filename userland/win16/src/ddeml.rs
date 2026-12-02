@@ -14,6 +14,7 @@
 //! XTYP_XACT_COMPLETE (TIMEOUT_ASYNC).
 
 use alloc::boxed::Box;
+use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 use thunk16::{flat, Pascal, PascalCall};
 
@@ -91,6 +92,15 @@ const MH_DELETE: u16 = 3;
 /// lParam the service's atom and the instance's name's).
 const WM_DDEML_MONITOR: u16 = 0x03ef;
 const WM_DDEML_REGISTER: u16 = 0x03ee;
+/// Run a conversation's held messages (lParam the conversation), posted
+/// to its window when its callbacks are enabled again.
+const WM_DDEML_REPLAY: u16 = 0x03ec;
+const CBR_BLOCK: u32 = 0xffff_ffff;
+const EC_ENABLEALL: u16 = 0;
+const EC_ENABLEONE: u16 = 0x0080;
+const EC_DISABLE: u16 = 0x0008;
+const EC_QUERYWAITING: u16 = 2;
+const DMLERR_UNFOUND_QUEUE_ID: u16 = 0x4011;
 
 const ST_CONNECTED: u16 = 1;
 const ST_ADVISE: u16 = 2;
@@ -151,6 +161,11 @@ struct Conv {
     result: (u32, u16),
     /// Data or a message to free on a positive or negative ack.
     pending_mem: u16,
+    /// Callbacks held: 0 no, 1 yes (EC_DISABLE, a callback's CBR_BLOCK),
+    /// 2 for one more (EC_ENABLEONE).
+    blocked: u8,
+    /// Messages held meanwhile: (message, lParam's words).
+    queue: VecDeque<(u16, u16, u16)>,
 }
 
 /// Boxed entries: the `&'static mut` that `inst`, `conv` and `data_of`
@@ -766,7 +781,7 @@ pub fn wnd_proc(h: u16, m: u16, wp: u16, lp: u32) -> u32 {
                 return 0;
             }
             let hc = 0x0c00_0000 | next();
-            d().convs.push(Box::new(Conv { h: hc, inst: id, wnd: h, partner: wp, client: true, service: lo, topic: hi, connected: true, user: 0, list, advises: Vec::new(), xact: None, wait: Wait::None, result: (0, 0), pending_mem: 0 }));
+            d().convs.push(Box::new(Conv { h: hc, inst: id, wnd: h, partner: wp, client: true, service: lo, topic: hi, connected: true, user: 0, list, advises: Vec::new(), xact: None, wait: Wait::None, result: (0, 0), pending_mem: 0, blocked: inst(id).is_some_and(|i| i.blocked) as u8, queue: VecDeque::new() }));
             if let Some(c) = conv(hc) {
                 monitor_conv(c, true);
             }
@@ -787,7 +802,11 @@ pub fn wnd_proc(h: u16, m: u16, wp: u16, lp: u32) -> u32 {
                 }
                 return 0;
             };
-            if conv(hc).is_some_and(|c| c.client) { client_msg(hc, m, lo, hi) } else { server_msg(hc, m, lo, hi) }
+            conv_message(hc, m, lo, hi);
+            0
+        }
+        WM_DDEML_REPLAY => {
+            replay(lp);
             0
         }
         _ => user::def_window_proc(h, m, wp, lp),
@@ -818,7 +837,7 @@ fn initiate(id: u32, client: u16, app: u16, topic: u16) {
             0 => 0x0c00_0000 | next(),
             pm => pm,
         };
-        d().convs.push(Box::new(Conv { h: hc, inst: id, wnd: w, partner: client, client: false, service: svc, topic, connected: true, user: 0, list: 0, advises: Vec::new(), xact: None, wait: Wait::None, result: (0, 0), pending_mem: 0 }));
+        d().convs.push(Box::new(Conv { h: hc, inst: id, wnd: w, partner: client, client: false, service: svc, topic, connected: true, user: 0, list: 0, advises: Vec::new(), xact: None, wait: Wait::None, result: (0, 0), pending_mem: 0, blocked: inst(id).is_some_and(|i| i.blocked) as u8, queue: VecDeque::new() }));
         // The ACK carries atoms of our own (the client deletes them).
         let (a, t) = (add_atom_ref(svc), add_atom_ref(topic));
         monitor_msg(false, client, WM_DDE_ACK, w, (t as u32) << 16 | a as u32);
@@ -856,14 +875,19 @@ fn ack(c: &Conv, status: u16, hi: u16) {
     post(c.partner, WM_DDE_ACK, c.wnd, (hi as u32) << 16 | status as u32);
 }
 
-fn server_msg(hc: u32, m: u16, lo: u16, hi: u16) {
-    let Some(c) = conv(hc) else { return };
+/// A client's message at a server conversation: false if the callback
+/// blocked it (CBR_BLOCK: the message is left as it came, to be held).
+fn server_msg(hc: u32, m: u16, lo: u16, hi: u16) -> bool {
+    let Some(c) = conv(hc) else { return true };
     let (id, topic) = (c.inst, c.topic as u32);
     match m {
         WM_DDE_REQUEST => {
             let (fmt, item) = (lo, hi);
             let r = callback(id, XTYP_REQUEST, fmt, hc, topic, item as u32, 0, 0, 0);
-            let Some(c) = conv(hc) else { return };
+            if r == CBR_BLOCK {
+                return false;
+            }
+            let Some(c) = conv(hc) else { return true };
             match r {
                 0 => ack(c, 0, item),
                 data => {
@@ -882,13 +906,17 @@ fn server_msg(hc: u32, m: u16, lo: u16, hi: u16) {
             let b = block(g);
             if b.len() < 4 {
                 ack(c, 0, item);
-                return;
+                return true;
             }
             let (flags, fmt) = (u16::from_le_bytes([b[0], b[1]]), u16::from_le_bytes([b[2], b[3]]));
             let data = new_data(&b[4..], fmt, item, false);
-            let r = callback(id, XTYP_POKE, fmt, hc, topic, item as u32, data, 0, 0) as u16;
+            let r = callback(id, XTYP_POKE, fmt, hc, topic, item as u32, data, 0, 0);
             free_data(data);
-            let Some(c) = conv(hc) else { return };
+            if r == CBR_BLOCK {
+                return false;
+            }
+            let r = r as u16;
+            let Some(c) = conv(hc) else { return true };
             let status = if r & DDE_FACK != 0 { DDE_FACK | (r & 0xff) } else { r & (DDE_FBUSY | 0xff) };
             ack(c, status, item);
             if status & DDE_FACK != 0 && flags & 0x2000 != 0 {
@@ -900,9 +928,13 @@ fn server_msg(hc: u32, m: u16, lo: u16, hi: u16) {
             let b = block(g);
             let n = b.iter().position(|&x| x == 0).unwrap_or(b.len());
             let data = new_data(&b[..n + (n < b.len()) as usize], 1, 0, false);
-            let r = callback(id, XTYP_EXECUTE, 0, hc, topic, 0, data, 0, 0) as u16;
+            let r = callback(id, XTYP_EXECUTE, 0, hc, topic, 0, data, 0, 0);
             free_data(data);
-            let Some(c) = conv(hc) else { return };
+            if r == CBR_BLOCK {
+                return false;
+            }
+            let r = r as u16;
+            let Some(c) = conv(hc) else { return true };
             let status = if r & DDE_FACK != 0 { DDE_FACK | (r & 0xff) } else { r & (DDE_FBUSY | 0xff) };
             ack(c, status, g);
         }
@@ -911,11 +943,15 @@ fn server_msg(hc: u32, m: u16, lo: u16, hi: u16) {
             let b = block(g);
             if b.len() < 4 {
                 ack(c, 0, item);
-                return;
+                return true;
             }
             let (flags, fmt) = (u16::from_le_bytes([b[0], b[1]]), u16::from_le_bytes([b[2], b[3]]));
-            let ok = callback(id, XTYP_ADVSTART, fmt, hc, topic, item as u32, 0, 0, 0) & 0xffff != 0;
-            let Some(c) = conv(hc) else { return };
+            let r = callback(id, XTYP_ADVSTART, fmt, hc, topic, item as u32, 0, 0, 0);
+            if r == CBR_BLOCK {
+                return false;
+            }
+            let ok = r & 0xffff != 0;
+            let Some(c) = conv(hc) else { return true };
             if ok {
                 c.advises.retain(|a| !(same_atom(a.item, item) && a.fmt == fmt));
                 c.advises.push(Advise { item: add_atom_ref(item), fmt, defer: flags & 0x4000 != 0, ack_req: flags & 0x8000 != 0 });
@@ -932,7 +968,7 @@ fn server_msg(hc: u32, m: u16, lo: u16, hi: u16) {
             for (it, f) in &advs {
                 callback(id, XTYP_ADVSTOP, *f, hc, topic, *it as u32, 0, 0, 0);
             }
-            let Some(c) = conv(hc) else { return };
+            let Some(c) = conv(hc) else { return true };
             for &(it, f) in &advs {
                 let nodata = c.advises.iter().any(|a| a.item == it && a.fmt == f && a.defer);
                 monitor_link(c, it, f, nodata, false);
@@ -942,6 +978,7 @@ fn server_msg(hc: u32, m: u16, lo: u16, hi: u16) {
         }
         _ => {}
     }
+    true
 }
 
 /// The partner ended the conversation (or we did, `theirs` false).
@@ -967,8 +1004,10 @@ fn terminated(hc: u32, theirs: bool) {
 
 // ---- Client side ----
 
-fn client_msg(hc: u32, m: u16, lo: u16, hi: u16) {
-    let Some(c) = conv(hc) else { return };
+/// A server's message at a client conversation: false if the callback
+/// blocked it (CBR_BLOCK on advise data).
+fn client_msg(hc: u32, m: u16, lo: u16, hi: u16) -> bool {
+    let Some(c) = conv(hc) else { return true };
     let id = c.inst;
     match m {
         WM_DDE_ACK => {
@@ -993,7 +1032,7 @@ fn client_msg(hc: u32, m: u16, lo: u16, hi: u16) {
             let (g, item) = (lo, hi);
             let b = block(g);
             if b.len() < 4 {
-                return;
+                return true;
             }
             let (flags, fmt) = (u16::from_le_bytes([b[0], b[1]]), u16::from_le_bytes([b[2], b[3]]));
             let release = flags & 0x2000 != 0;
@@ -1010,14 +1049,31 @@ fn client_msg(hc: u32, m: u16, lo: u16, hi: u16) {
                     global_free(g);
                 }
                 complete(hc);
-                return;
+                return true;
+            }
+            if flags & 0x1000 != 0 {
+                // The answer to a request given up (DdeAbandonTransaction,
+                // a timeout): taken, not wanted.
+                if ack_req {
+                    ack(c, DDE_FACK, item);
+                } else {
+                    delete_global_atom(item);
+                }
+                if release {
+                    global_free(g);
+                }
+                return true;
             }
             // An advise loop's data.
             let topic = c.topic as u32;
             let data = if b.len() > 4 || flags & 0x4000 == 0 { new_data(&b[4..], fmt, item, false) } else { 0 };
-            let r = callback(id, XTYP_ADVDATA, fmt, hc, topic, item as u32, data, 0, 0) as u16;
+            let r = callback(id, XTYP_ADVDATA, fmt, hc, topic, item as u32, data, 0, 0);
             free_data(data);
-            let Some(c) = conv(hc) else { return };
+            if r == CBR_BLOCK {
+                return false;
+            }
+            let r = r as u16;
+            let Some(c) = conv(hc) else { return true };
             if ack_req {
                 ack(c, if r & DDE_FACK != 0 { DDE_FACK } else { r & DDE_FBUSY }, item);
             }
@@ -1027,6 +1083,141 @@ fn client_msg(hc: u32, m: u16, lo: u16, hi: u16) {
         }
         _ => {}
     }
+    true
+}
+
+// ---- Callbacks held (DdeEnableCallback, CBR_BLOCK) ----
+
+/// Would a message at this conversation call its callback (and so wait
+/// while callbacks are held)? Not the answer a synchronous transaction
+/// waits for.
+fn holds(c: &Conv, m: u16, lo: u16) -> bool {
+    let sync = c.xact.is_some_and(|x| x.4);
+    match (c.client, m) {
+        (true, WM_DDE_ACK) => c.wait != Wait::None && !sync,
+        (true, WM_DDE_DATA) => {
+            let b = block(lo);
+            let response = b.len() >= 2 && u16::from_le_bytes([b[0], b[1]]) & 0x1000 != 0;
+            !(response && c.wait == Wait::Data && sync)
+        }
+        (false, WM_DDE_ACK) => false,
+        _ => true,
+    }
+}
+
+/// A conversation's DDE message: handled, or held while its callbacks
+/// are (and behind those held already).
+fn conv_message(hc: u32, m: u16, lo: u16, hi: u16) {
+    let Some(c) = conv(hc) else { return };
+    let calls = holds(c, m, lo);
+    if calls && (c.blocked == 1 || !c.queue.is_empty()) {
+        c.queue.push_back((m, lo, hi));
+        return;
+    }
+    let one = c.blocked == 2;
+    run_message(hc, m, lo, hi);
+    if one && calls && let Some(c) = conv(hc) {
+        c.blocked = 1;
+    }
+}
+
+/// Handle a message; a callback's CBR_BLOCK holds it again (first) and
+/// the conversation's callbacks: false.
+fn run_message(hc: u32, m: u16, lo: u16, hi: u16) -> bool {
+    let done = if conv(hc).is_some_and(|c| c.client) { client_msg(hc, m, lo, hi) } else { server_msg(hc, m, lo, hi) };
+    if !done && let Some(c) = conv(hc) {
+        c.queue.push_front((m, lo, hi));
+        c.blocked = 1;
+    }
+    done
+}
+
+/// WM_DDEML_REPLAY: the held messages, while callbacks are enabled (one
+/// for EC_ENABLEONE).
+fn replay(hc: u32) {
+    loop {
+        let Some(c) = conv(hc) else { return };
+        if c.blocked == 1 || !c.connected {
+            return;
+        }
+        let one = c.blocked == 2;
+        let Some((m, lo, hi)) = c.queue.pop_front() else { return };
+        if !run_message(hc, m, lo, hi) {
+            return;
+        }
+        if one {
+            if let Some(c) = conv(hc) {
+                c.blocked = 1;
+            }
+            return;
+        }
+    }
+}
+
+/// DdeEnableCallback(idInst, hConv, wCmd): EC_ENABLEALL, EC_ENABLEONE,
+/// EC_DISABLE for a conversation or all of the instance's (and those it
+/// makes after, for EC_DISABLE); EC_QUERYWAITING: are messages held?
+fn enable_callback(id: u32, hc: u32, cmd: u16) -> u32 {
+    if inst(id).is_none() {
+        return 0;
+    }
+    let targets: Vec<u32> = if hc == 0 { d().convs.iter().filter(|c| c.inst == id).map(|c| c.h).collect() } else { conv(hc).filter(|c| c.inst == id).map(|c| c.h).into_iter().collect() };
+    if hc != 0 && targets.is_empty() {
+        set_error(id, DMLERR_INVALIDPARAMETER);
+        return 0;
+    }
+    if cmd == EC_QUERYWAITING {
+        return targets.iter().any(|&h| conv(h).is_some_and(|c| !c.queue.is_empty())) as u32;
+    }
+    let state = match cmd {
+        EC_ENABLEALL => 0,
+        EC_ENABLEONE => 2,
+        EC_DISABLE => 1,
+        _ => {
+            set_error(id, DMLERR_INVALIDPARAMETER);
+            return 0;
+        }
+    };
+    if hc == 0
+        && let Some(i) = inst(id)
+    {
+        i.blocked = state == 1;
+    }
+    for h in targets {
+        let Some(c) = conv(h) else { continue };
+        c.blocked = state;
+        if state != 1 && !c.queue.is_empty() {
+            post(c.wnd, WM_DDEML_REPLAY, 0, h);
+        }
+    }
+    1
+}
+
+/// DdeAbandonTransaction(idInst, hConv, idTransaction): an asynchronous
+/// transaction (every one of the conversation's for 0, of the instance's
+/// for no conversation) is forgotten: no XTYP_XACT_COMPLETE.
+fn abandon(id: u32, hc: u32, xid: u32) -> u32 {
+    if inst(id).is_none() {
+        return 0;
+    }
+    let targets: Vec<u32> = if hc == 0 { d().convs.iter().filter(|c| c.inst == id && c.client).map(|c| c.h).collect() } else { alloc::vec![hc] };
+    let mut found = false;
+    for h in targets {
+        let Some(c) = conv(h) else { continue };
+        if let Some(x) = c.xact
+            && !x.4
+            && (xid == 0 || x.3 == xid)
+        {
+            c.xact = None;
+            c.wait = Wait::None;
+            found = true;
+        }
+    }
+    if !found && hc != 0 && xid != 0 {
+        set_error(id, DMLERR_UNFOUND_QUEUE_ID);
+        return 0;
+    }
+    1
 }
 
 /// A transaction is answered: an asynchronous one's callback.
@@ -1364,7 +1555,7 @@ pub fn call(ord: u32, a: &mut Pascal) -> u32 {
             if user::exists(c.partner) {
                 st |= ST_ISLOCAL;
             }
-            if inst(c.inst).is_some_and(|i| i.blocked) {
+            if c.blocked == 1 {
                 st |= ST_BLOCKED;
             }
             b[32..34].copy_from_slice(&st.to_le_bytes());
@@ -1393,12 +1584,8 @@ pub fn call(ord: u32, a: &mut Pascal) -> u32 {
         }
         // DdeAbandonTransaction(idInst, hConv, idTransaction)
         12 => {
-            let (_id, hc, _xid) = (a.l(), a.l(), a.l());
-            if let Some(c) = conv(hc) {
-                c.xact = None;
-                c.wait = Wait::None;
-            }
-            1
+            let (id, hc, xid) = (a.l(), a.l(), a.l());
+            abandon(id, hc, xid)
         }
         // DdePostAdvise(idInst, hszTopic, hszItem)
         13 => {
@@ -1517,17 +1704,8 @@ pub fn call(ord: u32, a: &mut Pascal) -> u32 {
         }
         // DdeEnableCallback(idInst, hConv, wCmd)
         26 => {
-            let (id, _hc, cmd) = (a.l(), a.l(), a.w());
-            if let Some(i) = inst(id) {
-                // EC_ENABLEALL 0, EC_DISABLE ST_BLOCKED, EC_QUERYWAITING 2
-                match cmd {
-                    0 => i.blocked = false,
-                    8 => i.blocked = true,
-                    2 => return 0,
-                    _ => {}
-                }
-            }
-            1
+            let (id, hc, cmd) = (a.l(), a.l(), a.w());
+            enable_callback(id, hc, cmd)
         }
         // DdeNameService(idInst, hsz1, hsz2, afCmd)
         27 => {

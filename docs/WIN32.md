@@ -386,6 +386,12 @@ told otherwise); `cargo xtask build` puts them on drive C: as
   the server process's XTYP_REGISTER (with its instance-specific name)
   and XTYP_UNREGISTER, and a monitor its MF_CONV, MF_LINKS,
   MF_CALLBACKS and MF_POSTMSGS (XTYP_MONITOR) across the processes.
+  Then held callbacks: with a DDEML server of its own process
+  (EC_DISABLE, EC_QUERYWAITING, EC_ENABLEONE, EC_ENABLEALL, a
+  synchronous request timing out, CBR_BLOCK, DdeAbandonTransaction,
+  DdeQueryConvInfo of a held transaction) and with the other process's
+  (its `[block]`: the next request's callback answers CBR_BLOCK; its
+  advise data held by the client).
   `DDECLI32 START` only starts DDESRV32 and
   returns once it answers: `--init 'CMD.EXE /C RS2\DDECLI32.EXE START &
   RS2\DDECLI16.EXE'` has WIN16's client talk to the Win32 server
@@ -718,8 +724,20 @@ the PM window ID 0xDDE1). The structure travels in WIN16's 16-bit form,
 string handles as atoms the monitor holds; a Win32 monitor gets Win32's
 MON*STRUCT (MONCBSTRUCT 120 bytes, MONMSGSTRUCT 72) with HSZs of its
 own and hTask the sender's process ID, and a Windows task's monitor
-sees Win32 programs' DDE. Not done: DdeEnableCallback's holding back,
-DdeAbandonTransaction.
+sees Win32 programs' DDE. Callbacks are held as Windows holds them:
+DdeEnableCallback(EC_DISABLE) of a conversation (or all of an
+instance's, and those it makes), or a callback's CBR_BLOCK, holds what
+would call that conversation's callback (another process's requests,
+pokes, executes, advises and advise data; this process's partner's
+transactions, XTYP_ADVREQ and XTYP_ADVDATA; XTYP_XACT_COMPLETE) until
+EC_ENABLEALL (all, in order, from the message loop: DDEML's message
+0x3EC) or EC_ENABLEONE (one); EC_QUERYWAITING says whether any wait,
+DdeQueryConvInfo shows ST_BLOCKED. A synchronous transaction to a held
+server of this process waits for it, running the thread's messages, up
+to its timeout. DdeAbandonTransaction forgets asynchronous transactions
+(no XTYP_XACT_COMPLETE; a late answer is let go); DdeQueryConvInfo with
+a transaction's ID gives its item, format and type.
+ImpersonateDdeClientWindow succeeds (rs2 has no security contexts).
 GetCharWidth(32)W measures a character as the W text functions draw
 it (narrowed through the process code page), so it agrees with
 GetTextExtentPoint32W; widths are kept to 65535 pels, not 255.

@@ -1144,6 +1144,10 @@ static DWORD srv, cli;
 static HSZ hszSvc, hszTopic, hszItem;
 static char srv_text[40] = "initial";
 static int advdata, srv_connects;
+/* Held callbacks: the server's next request answers CBR_BLOCK; the
+ * client's XTYP_XACT_COMPLETEs. */
+static int srv_block, cli_completes;
+static DWORD cli_done_id;
 static char adv_seen[40];
 
 HDDEDATA CALLBACK _export SrvCallback(UINT type, UINT fmt, HCONV conv, HSZ h1, HSZ h2, HDDEDATA data, DWORD d1, DWORD d2)
@@ -1153,6 +1157,11 @@ HDDEDATA CALLBACK _export SrvCallback(UINT type, UINT fmt, HCONV conv, HSZ h1, H
         srv_connects++;
         return (HDDEDATA)(DdeCmpStringHandles(h1, hszTopic) == 0);
     case XTYP_REQUEST:
+        if (srv_block) {
+            srv_block = 0;
+            return CBR_BLOCK;
+        }
+        /* fall through */
     case XTYP_ADVREQ:
         return DdeCreateDataHandle(srv, srv_text, lstrlen(srv_text) + 1, 0, h2, CF_TEXT, 0);
     case XTYP_POKE:
@@ -1253,6 +1262,11 @@ HDDEDATA CALLBACK _export CliCallback(UINT type, UINT fmt, HCONV conv, HSZ h1, H
         cli_regs++;
     if (type == XTYP_REGISTER && hszRs2 && DdeCmpStringHandles(h1, hszRs2) == 0)
         cli_rs2_regs++;
+    if (type == XTYP_XACT_COMPLETE) {
+        cli_completes++;
+        cli_done_id = d1;
+        return 0;
+    }
     if (type == XTYP_ADVDATA) {
         advdata++;
         DdeGetData(data, adv_seen, sizeof adv_seen, 0);
@@ -1294,6 +1308,61 @@ static void system_hook_tests(void)
     if (srv)
         PostMessage(srv, WM_CLOSE, 0, 0);
     pump_ms(500);
+}
+
+/* Held callbacks (DdeEnableCallback, CBR_BLOCK) and
+ * DdeAbandonTransaction, between this task's instances. */
+static void held_tests(void)
+{
+    HCONV c;
+    DWORD id1, res;
+    int n;
+
+    c = DdeConnect(cli, hszSvc, hszTopic, NULL);
+    check(c != 0, "held: DdeConnect");
+    if (!c)
+        return;
+    /* The client's callbacks held: the advise data waits. */
+    DdeClientTransaction(NULL, 0, c, hszItem, CF_TEXT, XTYP_ADVSTART, 5000, &res);
+    check(DdeEnableCallback(cli, c, EC_DISABLE), "DdeEnableCallback(client, conversation, EC_DISABLE)");
+    n = advdata;
+    DdeClientTransaction("held", 5, c, hszItem, CF_TEXT, XTYP_POKE, 5000, &res);
+    pump_ms(500);
+    check(advdata == n && DdeEnableCallback(cli, c, EC_QUERYWAITING), "the advise data held (EC_QUERYWAITING)");
+    DdeEnableCallback(cli, c, EC_ENABLEALL);
+    pump_ms(500);
+    check(advdata == n + 1 && lstrcmp(adv_seen, "held") == 0, "EC_ENABLEALL: the held XTYP_ADVDATA");
+    DdeClientTransaction(NULL, 0, c, hszItem, CF_TEXT, XTYP_ADVSTOP, 5000, &res);
+
+    /* The server's held: an asynchronous request waits. */
+    DdeEnableCallback(srv, 0, EC_DISABLE);
+    n = cli_completes;
+    DdeClientTransaction(NULL, 0, c, hszItem, CF_TEXT, XTYP_REQUEST, TIMEOUT_ASYNC, &id1);
+    pump_ms(300);
+    check(cli_completes == n && DdeEnableCallback(srv, 0, EC_QUERYWAITING), "a request the server holds (EC_DISABLE, EC_QUERYWAITING)");
+    DdeEnableCallback(srv, 0, EC_ENABLEALL);
+    pump_ms(500);
+    check(cli_completes == n + 1 && cli_done_id == id1, "EC_ENABLEALL: its XTYP_XACT_COMPLETE");
+
+    /* Abandoned while held: no completion. */
+    DdeEnableCallback(srv, 0, EC_DISABLE);
+    n = cli_completes;
+    DdeClientTransaction(NULL, 0, c, hszItem, CF_TEXT, XTYP_REQUEST, TIMEOUT_ASYNC, &id1);
+    check(DdeAbandonTransaction(cli, c, id1), "DdeAbandonTransaction");
+    DdeEnableCallback(srv, 0, EC_ENABLEALL);
+    pump_ms(500);
+    check(cli_completes == n, "no XTYP_XACT_COMPLETE for the abandoned request");
+
+    /* CBR_BLOCK: the server's callback holds the request itself. */
+    srv_block = 1;
+    n = cli_completes;
+    DdeClientTransaction(NULL, 0, c, hszItem, CF_TEXT, XTYP_REQUEST, TIMEOUT_ASYNC, &id1);
+    pump_ms(300);
+    check(cli_completes == n && DdeEnableCallback(srv, 0, EC_QUERYWAITING), "CBR_BLOCK: the server's callback holds the request");
+    DdeEnableCallback(srv, 0, EC_ENABLEALL);
+    pump_ms(500);
+    check(cli_completes == n + 1 && cli_done_id == id1, "EC_ENABLEALL: answered");
+    DdeDisconnect(c);
 }
 
 static void ddeml_tests(void)
@@ -1363,6 +1432,7 @@ static void ddeml_tests(void)
     check(mon_conv_up == 1 && mon_conv_down == 1, "monitor: MF_CONV (made, ended: both handles)");
     check(mon_link_up == 1 && mon_link_down == 1, "monitor: MF_LINKS (XTYP_ADVSTART, XTYP_ADVSTOP)");
     check(mon_err >= 1, "monitor: MF_ERRORS (DMLERR_NO_CONV_ESTABLISHED)");
+    held_tests();
     /* Another task's DDEML (DDESRV16): its XTYP_REGISTER reaches this
      * task's instances, its callbacks this task's monitor. */
     hszRs2 = DdeCreateStringHandle(cli, "RS2DDE", CP_WINANSI);

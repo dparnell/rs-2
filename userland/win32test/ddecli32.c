@@ -175,6 +175,7 @@ static void messages(const char *exe)
         DWORD pid = 0;
         GetWindowThreadProcessId(server, &pid);
         check(pid != GetCurrentProcessId() && IsWindow(server), "the server's window is another process's");
+        check(ImpersonateDdeClientWindow(hMain, server), "ImpersonateDdeClientWindow");
     }
 
     check(request("Time") && lstrlenA(data) == 8 && data[2] == ':' && data[5] == ':', "WM_DDE_REQUEST Time: WM_DDE_DATA with hh:mm:ss");
@@ -341,6 +342,145 @@ static HDDEDATA CALLBACK CliCallback(UINT type, UINT fmt, HCONV conv, HSZ hsz1, 
     return 0;
 }
 
+/* ---- Held callbacks: a server of this process ---- */
+
+static DWORD lsrv;
+static HSZ lsvc, ltopic;
+static int local_block, local_requests;
+
+static HDDEDATA CALLBACK LocalCallback(UINT type, UINT fmt, HCONV conv, HSZ hsz1, HSZ hsz2,
+                                       HDDEDATA hdata, ULONG_PTR d1, ULONG_PTR d2)
+{
+    switch (type) {
+    case XTYP_CONNECT:
+        return (HDDEDATA)(DdeCmpStringHandles(hsz1, ltopic) == 0);
+    case XTYP_REQUEST:
+        if (local_block) {
+            /* Held; enabled again by a timer (CliWndProc). */
+            local_block = 0;
+            SetTimer(hMain, 7, 300, NULL);
+            return CBR_BLOCK;
+        }
+        local_requests++;
+        return DdeCreateDataHandle(lsrv, (BYTE *)"local", 6, 0, hsz2, CF_TEXT, 0);
+    }
+    return 0;
+}
+
+/* The client's callbacks (DdeEnableCallback, CBR_BLOCK), an
+ * asynchronous transaction abandoned: with a server in this process,
+ * then with the other process's (cv; its counter at `count`). */
+static void held(HCONV cv, HSZ counter, int count)
+{
+    HSZ item;
+    HCONV lcv;
+    HDDEDATA d;
+    DWORD res, id1, id2, t0;
+    char got[64], want[16];
+    int n;
+
+    check(DdeInitializeA(&lsrv, LocalCallback, CBF_SKIP_REGISTRATIONS | CBF_SKIP_UNREGISTRATIONS, 0) == DMLERR_NO_ERROR,
+          "DdeInitialize: a server of this process (LOCAL|Test)");
+    lsvc = DdeCreateStringHandleA(lsrv, "LOCAL", CP_WINANSI);
+    ltopic = DdeCreateStringHandleA(lsrv, "Test", CP_WINANSI);
+    item = DdeCreateStringHandleA(inst, "Thing", CP_WINANSI);
+    DdeNameService(lsrv, lsvc, 0, DNS_REGISTER);
+    lcv = DdeConnect(inst, lsvc, ltopic, NULL);
+    check(lcv != 0, "DdeConnect LOCAL|Test");
+
+    /* Disabled: an asynchronous request waits; the server has it held. */
+    check(DdeEnableCallback(lsrv, 0, EC_DISABLE), "DdeEnableCallback(server, 0, EC_DISABLE)");
+    n = completed;
+    check(DdeClientTransaction(NULL, 0, lcv, item, CF_TEXT, XTYP_REQUEST, TIMEOUT_ASYNC, &id1) != 0, "XTYP_REQUEST TIMEOUT_ASYNC to it");
+    delay(300);
+    check(completed == n && local_requests == 0 && DdeEnableCallback(lsrv, 0, EC_QUERYWAITING), "held: no callback yet, EC_QUERYWAITING says so");
+    {
+        CONVINFO ci;
+        memset(&ci, 0, sizeof ci);
+        ci.cb = sizeof ci;
+        check(DdeQueryConvInfo(lcv, id1, &ci) && ci.wType == XTYP_REQUEST && ci.wFmt == CF_TEXT && DdeCmpStringHandles(ci.hszItem, item) == 0,
+              "DdeQueryConvInfo of the held transaction: its type, format, item");
+    }
+    /* A synchronous one times out meanwhile. */
+    check(!DdeClientTransaction(NULL, 0, lcv, item, CF_TEXT, XTYP_REQUEST, 300, &res) && DdeGetLastError(inst) == DMLERR_DATAACKTIMEOUT,
+          "a synchronous XTYP_REQUEST times out (DMLERR_DATAACKTIMEOUT)");
+    check(DdeEnableCallback(lsrv, 0, EC_ENABLEALL), "EC_ENABLEALL");
+    asynctext[0] = 0;
+    wait_for(&completed, n, 3000);
+    check(completed != n && async_done_id == id1 && lstrcmpA(asynctext, "local") == 0, "the held request runs: XTYP_XACT_COMPLETE with its data");
+
+    /* EC_ENABLEONE: one of two held requests. */
+    DdeEnableCallback(lsrv, 0, EC_DISABLE);
+    n = completed;
+    DdeClientTransaction(NULL, 0, lcv, item, CF_TEXT, XTYP_REQUEST, TIMEOUT_ASYNC, &id1);
+    DdeClientTransaction(NULL, 0, lcv, item, CF_TEXT, XTYP_REQUEST, TIMEOUT_ASYNC, &id2);
+    DdeEnableCallback(lsrv, 0, EC_ENABLEONE);
+    delay(400);
+    check(completed == n + 1 && async_done_id == id1, "EC_ENABLEONE: one of two held requests");
+    DdeEnableCallback(lsrv, 0, EC_ENABLEALL);
+    wait_for(&completed, n + 1, 3000);
+    check(completed == n + 2 && async_done_id == id2, "EC_ENABLEALL: the other");
+
+    /* DdeAbandonTransaction: a held one is forgotten. */
+    DdeEnableCallback(lsrv, 0, EC_DISABLE);
+    n = completed;
+    DdeClientTransaction(NULL, 0, lcv, item, CF_TEXT, XTYP_REQUEST, TIMEOUT_ASYNC, &id1);
+    check(DdeAbandonTransaction(inst, lcv, id1), "DdeAbandonTransaction of a held request");
+    DdeEnableCallback(lsrv, 0, EC_ENABLEALL);
+    delay(400);
+    check(completed == n, "no XTYP_XACT_COMPLETE for it");
+
+    /* CBR_BLOCK: the callback holds a synchronous request; a timer
+     * enables callbacks again and the request is answered. */
+    local_block = 1;
+    t0 = GetTickCount();
+    d = DdeClientTransaction(NULL, 0, lcv, item, CF_TEXT, XTYP_REQUEST, 3000, &res);
+    got[0] = 0;
+    if (d) {
+        DdeGetData(d, (BYTE *)got, sizeof got, 0);
+        DdeFreeDataHandle(d);
+    }
+    check(lstrcmpA(got, "local") == 0 && GetTickCount() - t0 >= 200, "CBR_BLOCK: the synchronous request answered once enabled");
+    DdeDisconnect(lcv);
+    DdeFreeStringHandle(inst, item);
+    DdeFreeStringHandle(lsrv, lsvc);
+    DdeFreeStringHandle(lsrv, ltopic);
+    DdeUninitialize(lsrv);
+
+    /* The other process's server: CBR_BLOCK there ("[block]"). */
+    sprintf(want, "%d", count);
+    check(DdeClientTransaction((BYTE *)"[block]", 8, cv, 0, 0, XTYP_EXECUTE, 5000, &res) != 0, "XTYP_EXECUTE [block]");
+    t0 = GetTickCount();
+    d = DdeClientTransaction(NULL, 0, cv, counter, CF_TEXT, XTYP_REQUEST, 5000, &res);
+    got[0] = 0;
+    if (d) {
+        DdeGetData(d, (BYTE *)got, sizeof got, 0);
+        DdeFreeDataHandle(d);
+    }
+    check(lstrcmpA(got, want) == 0 && GetTickCount() - t0 >= 300, "the server's CBR_BLOCK: the request answered once it enables callbacks");
+
+    /* Our callbacks disabled: its advise data waits. */
+    check(DdeClientTransaction(NULL, 0, cv, counter, CF_TEXT, XTYP_ADVSTART, 5000, &res) != 0, "XTYP_ADVSTART Counter");
+    check(DdeEnableCallback(inst, cv, EC_DISABLE), "DdeEnableCallback(client, conversation, EC_DISABLE)");
+    n = advdata;
+    DdeClientTransaction((BYTE *)"[inc]", 6, cv, 0, 0, XTYP_EXECUTE, 5000, &res);
+    delay(500);
+    check(advdata == n && DdeEnableCallback(inst, cv, EC_QUERYWAITING), "the server's advise data held (EC_QUERYWAITING)");
+    DdeEnableCallback(inst, cv, EC_ENABLEALL);
+    wait_for(&advdata, n, 3000);
+    sprintf(want, "%d", count + 1);
+    check(advdata != n && lstrcmpA(advtext, want) == 0, "EC_ENABLEALL: the held XTYP_ADVDATA");
+    DdeClientTransaction(NULL, 0, cv, counter, CF_TEXT, XTYP_ADVSTOP, 5000, &res);
+
+    /* An asynchronous request the server holds, abandoned. */
+    DdeClientTransaction((BYTE *)"[block]", 8, cv, 0, 0, XTYP_EXECUTE, 5000, &res);
+    n = completed;
+    DdeClientTransaction(NULL, 0, cv, counter, CF_TEXT, XTYP_REQUEST, TIMEOUT_ASYNC, &id1);
+    check(DdeAbandonTransaction(inst, cv, id1), "DdeAbandonTransaction of the server's held request");
+    delay(1000);
+    check(completed == n, "no XTYP_XACT_COMPLETE for it (its late answer let go)");
+}
+
 static void ddeml(void)
 {
     HSZ svc, topic, time_, text, counter, nope;
@@ -409,6 +549,8 @@ static void ddeml(void)
     DdeClientTransaction((BYTE *)"[inc]", 6, cv, 0, 0, XTYP_EXECUTE, 5000, &res);
     check(!wait_for(&advdata, n, 1000), "no XTYP_ADVDATA after XTYP_ADVSTOP");
 
+    held(cv, counter, 9);
+
     /* The server quits: its conversations end. */
     n = disconnected;
     check(DdeClientTransaction((BYTE *)"[quit]", 7, cv, 0, 0, XTYP_EXECUTE, 5000, &res) != 0, "XTYP_EXECUTE [quit]");
@@ -427,6 +569,12 @@ static void ddeml(void)
 static LRESULT CALLBACK CliWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
     switch (msg) {
+    case WM_TIMER:
+        if (wp == 7) {
+            KillTimer(hwnd, 7);
+            DdeEnableCallback(lsrv, 0, EC_ENABLEALL);
+        }
+        return 0;
     case WM_DDE_ACK: {
         UINT_PTR lo, hi;
         if (!server) {

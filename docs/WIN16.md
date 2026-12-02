@@ -830,7 +830,21 @@ of its own, so DDE between two of them crosses processes:
   (DdeCreateStringHandle, DdeQueryString, DdeCmpStringHandles), data
   handles global blocks (DdeCreateDataHandle, DdeAddData, DdeGetData,
   DdeAccessData); DdeConnectList, DdeQueryConvInfo, DdeSetUserHandle,
-  DdeEnableCallback, DdeGetLastError.
+  DdeGetLastError.
+- **Held callbacks.** DdeEnableCallback(EC_DISABLE) of a conversation
+  (or, with no conversation, all of the instance's and those it makes),
+  or a callback answering CBR_BLOCK, holds the conversation's messages
+  that would call its callback: a server's requests, pokes, executes
+  and advises, a client's advise data and asynchronous answers (not the
+  answer a synchronous transaction waits for). EC_ENABLEALL runs them in
+  order from the message loop (DDEML's message 0x3EC to the
+  conversation's window), EC_ENABLEONE one of them before holding again,
+  EC_QUERYWAITING says whether any are held; DdeQueryConvInfo shows
+  ST_BLOCKED. DdeAbandonTransaction forgets an asynchronous transaction
+  (all of a conversation's, or an instance's): no XTYP_XACT_COMPLETE,
+  and its late answer is taken and let go. W16TEST checks them between
+  its instances; DDESRV16's `[block]` has its next request's callback
+  answer CBR_BLOCK (DDECLI32 16 checks it from a Win32 client).
 - **Monitors and registrations across tasks.** Windows' DDEML is one DLL
   all tasks share, so a monitor (DdeInitialize with APPCLASS_MONITOR and
   MF_ flags: Open Watcom's DDE Spy) sees every task's DDE, and
