@@ -562,10 +562,12 @@ unsafe fn find_data_w(a: *const u8, w: *mut u8) {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn FindFirstFileA(spec: *const u8, fd: *mut u8) -> u32 {
-    let mut s = os2_path(unsafe { cstr(spec) });
-    // "DIR\" means everything in it, as "DIR\*".
-    if s.ends_with(b"\\") {
-        s.push(b'*');
+    let s = os2_path(unsafe { cstr(spec) });
+    // A name ending in a backslash ("C:\", "DIR\") finds nothing, as on
+    // Windows (Delphi's ComServ walks a path up until the root's search
+    // fails).
+    if s.ends_with(b"\\") || s.is_empty() {
+        return fail(err::FILE_NOT_FOUND, INVALID_HANDLE_VALUE);
     }
     let s = z(&s);
     let mut hdir = 0xffff_ffffu32; // HDIR_CREATE

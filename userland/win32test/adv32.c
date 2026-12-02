@@ -1525,6 +1525,13 @@ static void kernel_more(void)
     HMODULE h;
     const char *ini = "C:\\ADV32.INI";
 
+    {
+        WIN32_FIND_DATAA fd;
+        SetLastError(0);
+        check("FindFirstFileA of a root (\"C:\\\") finds nothing", FindFirstFileA("C:\\", &fd) == INVALID_HANDLE_VALUE
+            && GetLastError() == ERROR_FILE_NOT_FOUND);
+    }
+
     DeleteFileA(ini);
     check("WritePrivateProfileString", WritePrivateProfileStringA("Sec", "Key", "Value", ini));
     check("WritePrivateProfileString, another key", WritePrivateProfileStringA("Sec", "Num", "42", ini));
