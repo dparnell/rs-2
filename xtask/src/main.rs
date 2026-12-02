@@ -2425,6 +2425,23 @@ fn walk(dir: &Path, rel: &str, out: &mut image::FileList) {
 fn iso(o: &Opts, esp: &Path) -> bool {
     let mut files = Vec::new();
     walk(esp, "", &mut files);
+    // The boot files first, the system drive image last: firmware that
+    // boots the CD through El Torito may see only the start of the image
+    // (its entry counts at most 32 MB), and VMware skipped the CD once a
+    // 200 MB C.IMG came before \EFI\BOOT\BOOTX64.EFI and the kernel.
+    files.sort_by_key(|(_, dest)| {
+        let d = dest.replace('\\', "/").to_ascii_uppercase();
+        let d = d.trim_start_matches('/');
+        if d.starts_with("EFI/") {
+            0
+        } else if d.ends_with(".IMG") {
+            3
+        } else if d.starts_with("RS2/") && d.matches('/').count() == 1 {
+            1
+        } else {
+            2
+        }
+    });
     let img = image::build(&files, "RS2BOOT", 1, None);
     let out = o.output.clone().unwrap_or_else(|| root().join("work/rs2.iso"));
     let readme = b"rs2 - an OS/2 Warp 4.52 compatible operating system written in Rust.\r\n\
