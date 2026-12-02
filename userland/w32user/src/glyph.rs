@@ -1,9 +1,10 @@
 //! GetGlyphOutlineA/W: a glyph of the DC's font as metrics, a bitmap
 //! (1 bit, or 5, 17 or 65 levels of grey) or its outline (TrueType's
 //! quadratic splines, or cubic Béziers), through the program's MAT2;
-//! GetOutlineTextMetricsA/W, GetKerningPairsA/W, the ABC widths,
-//! GetGlyphIndicesA/W, the glyph index (`I`) widths and extents,
-//! GetCharacterPlacementA/W and GetFontUnicodeRanges from the same file.
+//! GetOutlineTextMetricsA/W, GetKerningPairsA/W, GetFontLanguageInfo,
+//! the ABC widths, GetGlyphIndicesA/W, the glyph index (`I`) widths and
+//! extents, GetCharacterPlacementA/W and GetFontUnicodeRanges from the
+//! same file.
 //!
 //! The outlines are those of the file PM draws the DC's face with (as
 //! PMWIN's fonts.rs picks it: IBM's Type 1 font in PSFONTS where
@@ -541,6 +542,26 @@ fn kerning(hdc: u16) -> Option<(&'static [(char, char, i32)], f64)> {
         }
     };
     Some((&k.0, em * xr / k.1))
+}
+
+/// GetFontLanguageInfo(hdc): what GetCharacterPlacement can do with the
+/// DC's font: GCP_USEKERNING for a TrueType face with kerning pairs, and
+/// nothing else (no reordering, shaping, ligatures, diacritics or
+/// kashidas); GCP_ERROR for a bad DC.
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn GetFontLanguageInfo(h: u32) -> u32 {
+    const GCP_USEKERNING: u32 = 0x0008;
+    const GCP_ERROR: u32 = 0x8000;
+    crate::fpu_quiet("GetFontLanguageInfo", || {
+        let hdc = (h & 0xffff) as u16;
+        if dc(hdc).is_none() {
+            return GCP_ERROR;
+        }
+        match kerning(hdc) {
+            Some((k, _)) if !k.is_empty() => GCP_USEKERNING,
+            _ => 0,
+        }
+    })
 }
 
 /// GetKerningPairs(hdc, n, KERNINGPAIR *): the DC's TrueType face's

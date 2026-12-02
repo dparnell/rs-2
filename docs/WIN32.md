@@ -534,6 +534,8 @@ Times New Roman) OUTLINETEXTMETRIC from the same file's design metrics
 as on Windows. GetKerningPairs gives the same faces' pairs at their size:
 TrueType's kern table (format 0, as Windows; GPOS is not read), or a
 Type 1 font's PSFONTS\PFM\*.PFM.
+GetFontLanguageInfo says GCP_USEKERNING for a face with pairs and
+nothing else (GetCharacterPlacement does no reordering or shaping).
 GetCharABCWidths takes A and B from the same outlines at the scale PM
 draws with, and C so that the three add up to GetCharWidth's advance
 (the raster faces: B the width); GetCharABCWidthsFloat the same

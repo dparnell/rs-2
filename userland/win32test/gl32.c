@@ -414,6 +414,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
                        dxi[3] == 2 * (cw['H'] + cw['V']) && se.cx == dxi[3] && se.cy == si.cy,
                    (long)fit);
         }
+        checkv("GetFontLanguageInfo: kerning", GetFontLanguageInfo(dc) == GCP_USEKERNING, (long)GetFontLanguageInfo(dc));
         /* GetCharacterPlacement: left to right, kerned when asked. */
         {
             char os[8] = {0};
@@ -466,6 +467,8 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
         check("GetOutlineTextMetrics: none for a raster font", GetOutlineTextMetricsA(dc, 0, NULL) == 0);
         check("GetKerningPairs: none for a raster font", GetKerningPairsA(dc, 0, NULL) == 0);
         check("GetCharABCWidthsI: none for a raster font", !GetCharABCWidthsI(dc, 0, 1, NULL, ai));
+        check("GetFontLanguageInfo: nothing for a raster font", GetFontLanguageInfo(dc) == 0);
+        check("GetFontLanguageInfo: GCP_ERROR for a bad DC", GetFontLanguageInfo((HDC)0x1234) == GCP_ERROR);
         DWORD rcb = GetFontUnicodeRanges(dc, &us.g);
         int reuro = 0, rhigh = 1;
         for (DWORD i = 0; rcb && i < us.g.cRanges; i++) {
