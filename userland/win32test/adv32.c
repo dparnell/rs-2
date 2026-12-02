@@ -2,8 +2,8 @@
  * (W32STUB.DLL) for functions and DLLs rs2 lacks, and of OLE32 and
  * OLEAUT32's basics (W32OLE.DLL), of some of COMCTL32's controls
  * (W32CCTL.DLL), of Winsock (W32SOCK.DLL) and of SHELL32's namespace
- * and calls (W32SHELL.DLL), and of KERNEL32's INI files, file mappings
- * and debug API (docs/WIN32.md). Each
+ * and calls (W32SHELL.DLL), of KERNEL32's INI files, file mappings
+ * and debug API, and of MSXML's DOM (W32XML.DLL) (docs/WIN32.md). Each
  * failed check prints a line (also to the debugger output, rs2's kernel
  * log), then "adv32 done: N failure(s) in M checks"; the exit code is N.
  * Built with MinGW-w64 (build.sh).
@@ -20,6 +20,7 @@
 #include <shellapi.h>
 #include <tlhelp32.h>
 #include <oleauto.h>
+#include <msxml2.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -2689,6 +2690,510 @@ static int xwndchild(const char *ppid, const char *phwnd)
 
 /* The service control manager: there, with no services (IntraWeb's
    stand-alone servers ask it at their start). */
+/* MSXML (W32XML.DLL as msxml3.dll): the DOM through COM, as Delphi's
+ * msxmldom uses it: create, load (text, a file, a stream), navigate,
+ * edit, select, save. */
+
+/* A memory IStream (as Delphi's TStreamAdapter is one). */
+typedef struct {
+    IStream s;
+    LONG refs;
+    char *buf;
+    ULONG len, cap, pos;
+} MemStream;
+
+static HRESULT STDMETHODCALLTYPE ms_qi(IStream *t, REFIID iid, void **out)
+{
+    if (IsEqualIID(iid, &IID_IUnknown) || IsEqualIID(iid, &IID_IStream) || IsEqualIID(iid, &IID_ISequentialStream)) {
+        *out = t;
+        ((MemStream *)t)->refs++;
+        return S_OK;
+    }
+    *out = NULL;
+    return E_NOINTERFACE;
+}
+static ULONG STDMETHODCALLTYPE ms_addref(IStream *t) { return ++((MemStream *)t)->refs; }
+static ULONG STDMETHODCALLTYPE ms_release(IStream *t) { return --((MemStream *)t)->refs; }
+static HRESULT STDMETHODCALLTYPE ms_read(IStream *t, void *pv, ULONG cb, ULONG *got)
+{
+    MemStream *m = (MemStream *)t;
+    ULONG n = m->len - m->pos < cb ? m->len - m->pos : cb;
+    memcpy(pv, m->buf + m->pos, n);
+    m->pos += n;
+    if (got)
+        *got = n;
+    return n < cb ? S_FALSE : S_OK;
+}
+static HRESULT STDMETHODCALLTYPE ms_write(IStream *t, const void *pv, ULONG cb, ULONG *put)
+{
+    MemStream *m = (MemStream *)t;
+    if (m->pos + cb > m->cap) {
+        m->cap = (m->pos + cb) * 2;
+        m->buf = realloc(m->buf, m->cap);
+    }
+    memcpy(m->buf + m->pos, pv, cb);
+    m->pos += cb;
+    if (m->pos > m->len)
+        m->len = m->pos;
+    if (put)
+        *put = cb;
+    return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE ms_ni(IStream *t) { (void)t; return E_NOTIMPL; }
+static IStreamVtbl ms_vtbl = {
+    ms_qi, ms_addref, ms_release, ms_read, ms_write,
+    (void *)ms_ni, (void *)ms_ni, (void *)ms_ni, (void *)ms_ni, (void *)ms_ni,
+    (void *)ms_ni, (void *)ms_ni, (void *)ms_ni, (void *)ms_ni,
+};
+
+/* A BSTR equal to an ASCII (or Latin-1) string? */
+static int bs_eq(BSTR b, const char *s)
+{
+    UINT i, n = b ? SysStringLen(b) : 0;
+    if (n != strlen(s))
+        return 0;
+    for (i = 0; i < n; i++)
+        if (b[i] != (WCHAR)(unsigned char)s[i])
+            return 0;
+    return 1;
+}
+
+static void bs_say(const char *what, BSTR b)
+{
+    char t[600];
+    int n = snprintf(t, sizeof t, "adv32:   %s = \"", what);
+    UINT i, len = b ? SysStringLen(b) : 0;
+    for (i = 0; i < len && n < (int)sizeof t - 8; i++)
+        t[n++] = b[i] == '\r' ? '|' : b[i] == '\n' ? '/' : b[i] < 128 ? (char)b[i] : '?';
+    t[n++] = '"';
+    t[n] = 0;
+    say(t);
+}
+
+static BSTR bs(const char *s)
+{
+    WCHAR w[512];
+    int n = MultiByteToWideChar(CP_ACP, 0, s, -1, w, 512);
+    return SysAllocStringLen(w, n - 1);
+}
+
+/* The node's xml, checked against an expected string. */
+static void check_xml(const char *what, IXMLDOMNode *n, const char *want)
+{
+    BSTR x = NULL;
+    HRESULT h = n ? IXMLDOMNode_get_xml(n, &x) : E_POINTER;
+    int ok = SUCCEEDED(h) && bs_eq(x, want);
+    checkv(what, ok, h);
+    if (!ok) {
+        bs_say("got", x);
+        bs_say("want", bs(want));
+    }
+    SysFreeString(x);
+}
+
+static void check_str(const char *what, HRESULT h, BSTR got, const char *want)
+{
+    int ok = SUCCEEDED(h) && bs_eq(got, want);
+    checkv(what, ok, h);
+    if (!ok)
+        bs_say("got", got);
+    SysFreeString(got);
+}
+
+static IUnknown *ident(void *p)
+{
+    IUnknown *u = NULL;
+    if (p) {
+        IUnknown_QueryInterface((IUnknown *)p, &IID_IUnknown, (void **)&u);
+        IUnknown_Release(u);
+    }
+    return u;
+}
+
+static const CLSID clsid_doc = {0x2933bf90, 0x7b36, 0x11d2, {0xb2, 0x0e, 0x00, 0xc0, 0x4f, 0x98, 0x3e, 0x60}};
+static const CLSID clsid_doc30 = {0xf5078f32, 0xc551, 0x11d3, {0x89, 0xb9, 0x00, 0x00, 0xf8, 0x1f, 0xe2, 0x21}};
+static const CLSID clsid_ftdoc = {0x2933bf91, 0x7b36, 0x11d2, {0xb2, 0x0e, 0x00, 0xc0, 0x4f, 0x98, 0x3e, 0x60}};
+static const IID iid_doc2 = {0x2933bf95, 0x7b36, 0x11d2, {0xb2, 0x0e, 0x00, 0xc0, 0x4f, 0x98, 0x3e, 0x60}};
+
+static void msxml(void)
+{
+    CLSID c;
+    IXMLDOMDocument *doc = NULL, *doc2 = NULL;
+    IXMLDOMDocument2 *d2 = NULL;
+    IXMLDOMElement *root = NULL, *e = NULL;
+    IXMLDOMNode *n = NULL, *n2 = NULL, *n3 = NULL;
+    IXMLDOMNodeList *list = NULL;
+    IXMLDOMNamedNodeMap *map = NULL;
+    IXMLDOMParseError *err = NULL;
+    IXMLDOMText *text = NULL;
+    IXMLDOMAttribute *attr = NULL;
+    IDispatch *disp = NULL;
+    VARIANT v, v2;
+    VARIANT_BOOL ok = 0;
+    BSTR b = NULL;
+    LONG len = 0, code = 0, line = 0;
+    DOMNodeType ty = 0;
+    HRESULT h;
+    MemStream ms;
+    static const char *src =
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n"
+        "<!-- people -->\n"
+        "<people count=\"2\">\n"
+        "  <person id=\"1\"><name>Ann</name><age>31</age></person>\n"
+        "  <person id=\"2\"><name>Bob &amp; Co</name><age>45</age></person>\n"
+        "</people>\n";
+
+    /* The classes are registered: by ProgID and CLSID. */
+    h = CLSIDFromProgID(L"Msxml2.DOMDocument.3.0", &c);
+    check("CLSIDFromProgID Msxml2.DOMDocument.3.0", h == S_OK && IsEqualCLSID(&c, &clsid_doc30));
+    h = CLSIDFromProgID(L"Microsoft.XMLDOM", &c);
+    check("CLSIDFromProgID Microsoft.XMLDOM", h == S_OK && IsEqualCLSID(&c, &clsid_doc));
+    h = CLSIDFromProgID(L"Msxml2.XMLHTTP", &c);
+    check("CLSIDFromProgID Msxml2.XMLHTTP", h == S_OK);
+    /* What msxmldom does: IDispatch first, then IXMLDOMDocument. */
+    h = CoCreateInstance(&clsid_doc30, NULL, CLSCTX_INPROC_SERVER | CLSCTX_LOCAL_SERVER, &IID_IDispatch, (void **)&disp);
+    checkv("CoCreateInstance DOMDocument30", h == S_OK && disp, h);
+    if (!disp)
+        return;
+    h = IDispatch_QueryInterface(disp, &IID_IXMLDOMDocument, (void **)&doc);
+    check("DOMDocument has IXMLDOMDocument", h == S_OK && doc);
+    IDispatch_Release(disp);
+    h = CoCreateInstance(&clsid_ftdoc, NULL, CLSCTX_INPROC_SERVER, &IID_IXMLDOMDocument, (void **)&doc2);
+    check("CoCreateInstance FreeThreadedDOMDocument", h == S_OK && doc2);
+    if (!doc || !doc2)
+        return;
+
+    /* loadXML and the xml property (the declaration loses its encoding,
+     * whitespace-only text goes, a CR LF after each top-level node). */
+    b = bs(src);
+    h = IXMLDOMDocument_loadXML(doc, b, &ok);
+    SysFreeString(b);
+    check("loadXML", h == S_OK && ok == VARIANT_TRUE);
+    check_xml("document xml", (IXMLDOMNode *)doc,
+        "<?xml version=\"1.0\"?>\r\n<!-- people -->\r\n<people count=\"2\"><person id=\"1\"><name>Ann</name><age>31</age></person>"
+        "<person id=\"2\"><name>Bob &amp; Co</name><age>45</age></person></people>\r\n");
+    h = IXMLDOMDocument_get_documentElement(doc, &root);
+    check("documentElement", h == S_OK && root);
+    if (!root)
+        return;
+    IXMLDOMElement_get_tagName(root, &b);
+    check_str("tagName", S_OK, b, "people");
+    IXMLDOMElement_get_nodeType(root, &ty);
+    check("nodeType element", ty == NODE_ELEMENT);
+    VariantInit(&v);
+    h = IXMLDOMElement_getAttribute(root, L"count", &v);
+    check("getAttribute", h == S_OK && V_VT(&v) == VT_BSTR && bs_eq(V_BSTR(&v), "2"));
+    VariantClear(&v);
+    h = IXMLDOMElement_getAttribute(root, L"none", &v);
+    check("getAttribute (none): VT_NULL", h == S_FALSE && V_VT(&v) == VT_NULL);
+    h = IXMLDOMElement_get_nodeValue(root, &v);
+    check("element nodeValue is null", V_VT(&v) == VT_NULL);
+
+    /* Navigating. */
+    h = IXMLDOMElement_get_childNodes(root, &list);
+    check("childNodes", h == S_OK && list);
+    IXMLDOMNodeList_get_length(list, &len);
+    checkv("childNodes length 2", len == 2, len);
+    h = IXMLDOMNodeList_get_item(list, 1, &n);
+    check("item(1)", h == S_OK && n);
+    h = IXMLDOMElement_get_lastChild(root, &n2);
+    check("lastChild is item(1)", h == S_OK && ident(n2) == ident(n));
+    IXMLDOMNode_Release(n2);
+    h = IXMLDOMNode_get_previousSibling(n, &n2);
+    check("previousSibling", h == S_OK && n2);
+    h = IXMLDOMNode_get_previousSibling(n2, &n3);
+    check("no previousSibling", h == S_FALSE && !n3);
+    IXMLDOMNode_get_text(n2, &b);
+    check_str("person 1 text", S_OK, b, "Ann31");
+    IXMLDOMNode_get_text(n, &b);
+    check_str("person 2 text (entity)", S_OK, b, "Bob & Co45");
+    h = IXMLDOMNode_get_parentNode(n, &n3);
+    check("parentNode", h == S_OK && ident(n3) == ident(root));
+    IXMLDOMNode_Release(n3);
+    h = IXMLDOMNode_get_ownerDocument(n, (IXMLDOMDocument **)&n3);
+    check("ownerDocument", h == S_OK && ident(n3) == ident(doc));
+    IXMLDOMNode_Release(n3);
+    h = IXMLDOMNode_get_attributes(n, &map);
+    check("attributes", h == S_OK && map);
+    IXMLDOMNamedNodeMap_get_length(map, &len);
+    check("attributes length", len == 1);
+    h = IXMLDOMNamedNodeMap_getNamedItem(map, L"id", &n3);
+    check("getNamedItem", h == S_OK && n3);
+    if (n3) {
+        IXMLDOMNode_get_nodeValue(n3, &v);
+        check("attribute nodeValue", V_VT(&v) == VT_BSTR && bs_eq(V_BSTR(&v), "2"));
+        VariantClear(&v);
+        IXMLDOMNode_get_nodeName(n3, &b);
+        check_str("attribute nodeName", S_OK, b, "id");
+        IXMLDOMNode_get_xml(n3, &b);
+        check_str("attribute xml", S_OK, b, "id=\"2\"");
+        IXMLDOMNode_Release(n3);
+    }
+    IXMLDOMNamedNodeMap_Release(map);
+    IXMLDOMNode_Release(n2);
+    IXMLDOMNode_Release(n);
+    n = n2 = n3 = NULL;
+
+    /* Editing: a new element with an attribute and text, appended
+     * (the same interface pointer comes back), inserted before, removed;
+     * the child list is live. */
+    h = IXMLDOMDocument_createElement(doc, L"person", &e);
+    check("createElement", h == S_OK && e);
+    V_VT(&v) = VT_BSTR;
+    V_BSTR(&v) = bs("3 <&>");
+    h = IXMLDOMElement_setAttribute(e, L"id", v);
+    check("setAttribute", h == S_OK);
+    VariantClear(&v);
+    h = IXMLDOMElement_put_text(e, L"Cy");
+    check("put_text", h == S_OK);
+    h = IXMLDOMElement_appendChild(root, (IXMLDOMNode *)e, &n);
+    check("appendChild returns its argument", h == S_OK && ident(n) == ident(e));
+    IXMLDOMNode_Release(n);
+    IXMLDOMNodeList_get_length(list, &len);
+    checkv("childNodes is live", len == 3, len);
+    check_xml("appended", (IXMLDOMNode *)e, "<person id=\"3 &lt;&amp;>\">Cy</person>");
+    h = IXMLDOMDocument_createComment(doc, L"first", (IXMLDOMComment **)&n2);
+    check("createComment", h == S_OK);
+    h = IXMLDOMNodeList_get_item(list, 0, &n3);
+    V_VT(&v) = VT_DISPATCH;
+    V_DISPATCH(&v) = (IDispatch *)n3;
+    h = IXMLDOMElement_insertBefore(root, n2, v, &n);
+    check("insertBefore", h == S_OK && ident(n) == ident(n2));
+    IXMLDOMNode_Release(n);
+    IXMLDOMNodeList_get_length(list, &len);
+    check("insertBefore: 4 children", len == 4);
+    h = IXMLDOMElement_removeChild(root, n3, &n);
+    check("removeChild", h == S_OK && ident(n) == ident(n3));
+    IXMLDOMNode_Release(n);
+    h = IXMLDOMElement_removeChild(root, n3, &n);
+    check("removeChild of a non-child fails", FAILED(h));
+    IXMLDOMNode_Release(n3);
+    h = IXMLDOMNodeList_get_item(list, 0, &n);
+    IXMLDOMNode_get_nodeType(n, &ty);
+    check("the comment is first", ty == NODE_COMMENT);
+    IXMLDOMNode_Release(n);
+    IXMLDOMNode_Release(n2);
+    check_xml("edited", (IXMLDOMNode *)root,
+        "<people count=\"2\"><!--first--><person id=\"2\"><name>Bob &amp; Co</name><age>45</age></person><person id=\"3 &lt;&amp;>\">Cy</person></people>");
+    IXMLDOMElement_removeAttribute(root, L"count");
+    h = IXMLDOMElement_getAttributeNode(root, L"count", &attr);
+    check("removeAttribute", h == S_FALSE && !attr);
+    h = IXMLDOMDocument_createAttribute(doc, L"total", &attr);
+    check("createAttribute", h == S_OK && attr);
+    V_VT(&v) = VT_I4;
+    V_I4(&v) = 42;
+    IXMLDOMAttribute_put_value(attr, v);
+    h = IXMLDOMElement_setAttributeNode(root, attr, &attr);
+    check("setAttributeNode", h == S_FALSE && !attr);
+    IXMLDOMElement_getAttribute(root, L"total", &v);
+    check("number attribute is text", V_VT(&v) == VT_BSTR && bs_eq(V_BSTR(&v), "42"));
+    VariantClear(&v);
+
+    /* Text: character data calls, splitText. */
+    h = IXMLDOMDocument_createTextNode(doc, L"Hello world", &text);
+    check("createTextNode", h == S_OK);
+    IXMLDOMElement_appendChild(e, (IXMLDOMNode *)text, NULL);
+    IXMLDOMText_get_length(text, &len);
+    check("text length", len == 11);
+    IXMLDOMText_substringData(text, 6, 5, &b);
+    check_str("substringData", S_OK, b, "world");
+    IXMLDOMText_insertData(text, 5, L",");
+    IXMLDOMText_replaceData(text, 7, 5, L"there");
+    IXMLDOMText_appendData(text, L"!");
+    IXMLDOMText_get_data(text, &b);
+    check_str("insert/replace/appendData", S_OK, b, "Hello, there!");
+    h = IXMLDOMText_splitText(text, 6, (IXMLDOMText **)&n);
+    check("splitText", h == S_OK && n);
+    IXMLDOMNode_Release(n);
+    check_xml("after splitText", (IXMLDOMNode *)e, "<person id=\"3 &lt;&amp;>\">CyHello, there!</person>");
+    h = IXMLDOMElement_get_childNodes(e, (IXMLDOMNodeList **)&n2);
+    IXMLDOMNodeList_get_length((IXMLDOMNodeList *)n2, &len);
+    check("splitText made a node", len == 3);
+    IXMLDOMNodeList_Release((IXMLDOMNodeList *)n2);
+    IXMLDOMElement_normalize(e);
+    IXMLDOMElement_get_childNodes(e, (IXMLDOMNodeList **)&n2);
+    IXMLDOMNodeList_get_length((IXMLDOMNodeList *)n2, &len);
+    check("normalize joins them", len == 1);
+    IXMLDOMNodeList_Release((IXMLDOMNodeList *)n2);
+    IXMLDOMText_Release(text);
+    n2 = NULL;
+
+    /* Selecting (XPath). */
+    h = IXMLDOMDocument_selectSingleNode(doc, L"/people/person[@id='2']/name", &n);
+    check("selectSingleNode", h == S_OK && n);
+    if (n) {
+        IXMLDOMNode_get_text(n, &b);
+        check_str("selected text", S_OK, b, "Bob & Co");
+        IXMLDOMNode_Release(n);
+    }
+    h = IXMLDOMDocument_selectNodes(doc, L"//person", (IXMLDOMNodeList **)&n2);
+    IXMLDOMNodeList_get_length((IXMLDOMNodeList *)n2, &len);
+    check("selectNodes //person", h == S_OK && len == 2);
+    IXMLDOMNodeList_Release((IXMLDOMNodeList *)n2);
+    h = IXMLDOMElement_selectNodes(root, L"person[age > 40]/name | person[last()]/@id", (IXMLDOMNodeList **)&n2);
+    IXMLDOMNodeList_get_length((IXMLDOMNodeList *)n2, &len);
+    checkv("selectNodes with predicates and a union", h == S_OK && len == 2, len);
+    IXMLDOMNodeList_Release((IXMLDOMNodeList *)n2);
+    h = IXMLDOMDocument_selectSingleNode(doc, L"/nothing", &n);
+    check("selectSingleNode (none)", h == S_FALSE && !n);
+    h = IXMLDOMDocument_getElementsByTagName(doc, L"name", (IXMLDOMNodeList **)&n2);
+    IXMLDOMNodeList_get_length((IXMLDOMNodeList *)n2, &len);
+    check("getElementsByTagName", h == S_OK && len == 1);
+    IXMLDOMNodeList_Release((IXMLDOMNodeList *)n2);
+
+    /* Namespaces: createNode, the declarations written, SelectionNamespaces. */
+    V_VT(&v) = VT_I4;
+    V_I4(&v) = NODE_ELEMENT;
+    h = IXMLDOMDocument_createNode(doc, v, L"s:Envelope", L"urn:soap", &n);
+    check("createNode with a namespace", h == S_OK && n);
+    check_xml("namespace declared", n, "<s:Envelope xmlns:s=\"urn:soap\"/>");
+    IXMLDOMNode_get_baseName(n, &b);
+    check_str("baseName", S_OK, b, "Envelope");
+    IXMLDOMNode_get_prefix(n, &b);
+    check_str("prefix", S_OK, b, "s");
+    IXMLDOMNode_get_namespaceURI(n, &b);
+    check_str("namespaceURI", S_OK, b, "urn:soap");
+    IXMLDOMNode_Release(n);
+    h = IXMLDOMDocument_QueryInterface(doc2, &iid_doc2, (void **)&d2);
+    check("IXMLDOMDocument2", h == S_OK && d2);
+    b = bs("<a:x xmlns:a=\"urn:a\"><a:y>1</a:y><y>2</y></a:x>");
+    IXMLDOMDocument2_loadXML(d2, b, &ok);
+    SysFreeString(b);
+    V_VT(&v) = VT_BSTR;
+    V_BSTR(&v) = bs("xmlns:q='urn:a'");
+    h = IXMLDOMDocument2_setProperty(d2, L"SelectionNamespaces", v);
+    VariantClear(&v);
+    check("setProperty SelectionNamespaces", h == S_OK);
+    h = IXMLDOMDocument2_selectSingleNode(d2, L"/q:x/q:y", &n);
+    if (n) {
+        IXMLDOMNode_get_text(n, &b);
+        check_str("prefixed select", h, b, "1");
+        IXMLDOMNode_get_namespaceURI(n, &b);
+        check_str("parsed namespaceURI", S_OK, b, "urn:a");
+        IXMLDOMNode_Release(n);
+    } else
+        check("prefixed select", 0);
+
+    /* Between documents: a node moved into another is copied. */
+    h = IXMLDOMDocument2_get_documentElement(d2, (IXMLDOMElement **)&n2);
+    h = IXMLDOMElement_appendChild(root, n2, &n);
+    check("appendChild from another document", h == S_OK && n);
+    if (n) {
+        IXMLDOMNode_get_ownerDocument(n, (IXMLDOMDocument **)&n3);
+        check("its owner is the new document", ident(n3) == ident(doc));
+        IXMLDOMNode_Release(n3);
+        check_xml("moved", n, "<a:x xmlns:a=\"urn:a\"><a:y>1</a:y><y>2</y></a:x>");
+        IXMLDOMNode_Release(n);
+    }
+    IXMLDOMNode_Release(n2);
+    IXMLDOMElement_get_lastChild(root, &n);
+    IXMLDOMElement_removeChild(root, n, NULL);
+    IXMLDOMNode_Release(n);
+
+    /* cloneNode, deep and not. */
+    h = IXMLDOMElement_cloneNode(root, VARIANT_TRUE, &n);
+    check("cloneNode deep", h == S_OK && n);
+    {
+        BSTR x1 = NULL, x2 = NULL;
+        IXMLDOMElement_get_xml(root, &x1);
+        IXMLDOMNode_get_xml(n, &x2);
+        check("deep clone's xml", x1 && x2 && wcscmp(x1, x2) == 0);
+        SysFreeString(x1);
+        SysFreeString(x2);
+    }
+    IXMLDOMNode_get_parentNode(n, &n2);
+    check("a clone has no parent", n2 == NULL);
+    IXMLDOMNode_Release(n);
+    IXMLDOMElement_cloneNode(root, VARIANT_FALSE, &n);
+    check_xml("shallow clone", n, "<people total=\"42\"/>");
+    IXMLDOMNode_Release(n);
+
+    /* Errors: a document that is not well-formed. */
+    b = bs("<a>\n  <b></c>\n</a>");
+    h = IXMLDOMDocument_loadXML(doc2, b, &ok);
+    SysFreeString(b);
+    check("loadXML of bad XML fails", ok == VARIANT_FALSE && h == S_FALSE);
+    h = IXMLDOMDocument_get_parseError(doc2, &err);
+    check("parseError", h == S_OK && err);
+    if (err) {
+        IXMLDOMParseError_get_errorCode(err, &code);
+        IXMLDOMParseError_get_line(err, &line);
+        IXMLDOMParseError_get_reason(err, &b);
+        checkv("parseError code", code == (LONG)0xC00CE56D, code);
+        checkv("parseError line", line == 2, line);
+        check("parseError reason", b && SysStringLen(b) > 10);
+        SysFreeString(b);
+        IXMLDOMParseError_Release(err);
+    }
+    h = IXMLDOMDocument_get_documentElement(doc2, (IXMLDOMElement **)&n);
+    check("a failed load leaves the document empty", h == S_FALSE && !n);
+
+    /* Saving to a file and loading it back; to and from a stream. */
+    DeleteFileA("ADV32XML.XML");
+    V_VT(&v) = VT_BSTR;
+    V_BSTR(&v) = bs("ADV32XML.XML");
+    h = IXMLDOMDocument_save(doc, v);
+    checkv("save to a file", h == S_OK, h);
+    h = IXMLDOMDocument_load(doc2, v, &ok);
+    check("load from a file", h == S_OK && ok == VARIANT_TRUE);
+    VariantClear(&v);
+    {
+        BSTR x1 = NULL, x2 = NULL;
+        IXMLDOMDocument_get_xml(doc, &x1);
+        IXMLDOMDocument_get_xml(doc2, &x2);
+        check("the file loads as it was", x1 && x2 && wcscmp(x1, x2) == 0);
+        if (!(x1 && x2 && wcscmp(x1, x2) == 0)) {
+            bs_say("saved", x1);
+            bs_say("loaded", x2);
+        }
+        SysFreeString(x1);
+        SysFreeString(x2);
+    }
+    {
+        HANDLE f = CreateFileA("ADV32XML.XML", GENERIC_READ, 0, NULL, OPEN_EXISTING, 0, NULL);
+        char head[40] = {0};
+        DWORD got = 0;
+        ReadFile(f, head, 39, &got, NULL);
+        CloseHandle(f);
+        check("the file has its encoding", strncmp(head, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>", 38) == 0);
+    }
+    DeleteFileA("ADV32XML.XML");
+    memset(&ms, 0, sizeof ms);
+    ms.s.lpVtbl = &ms_vtbl;
+    ms.refs = 1;
+    V_VT(&v) = VT_UNKNOWN;
+    V_UNKNOWN(&v) = (IUnknown *)&ms.s;
+    h = IXMLDOMDocument_save(doc, v);
+    check("save to an IStream", h == S_OK && ms.len > 100);
+    ms.pos = 0;
+    h = IXMLDOMDocument_load(doc2, v, &ok);
+    check("load from an IStream", h == S_OK && ok == VARIANT_TRUE);
+    check("the stream is released", ms.refs == 1);
+    free(ms.buf);
+    IXMLDOMDocument_get_documentElement(doc2, (IXMLDOMElement **)&n);
+    IXMLDOMNode_get_nodeName(n, &b);
+    check_str("stream's document element", S_OK, b, "people");
+    IXMLDOMNode_Release(n);
+
+    /* Whitespace kept when asked. */
+    IXMLDOMDocument_put_preserveWhiteSpace(doc2, VARIANT_TRUE);
+    b = bs("<a>\n <b/> </a>");
+    IXMLDOMDocument_loadXML(doc2, b, &ok);
+    SysFreeString(b);
+    check_xml("preserveWhiteSpace", (IXMLDOMNode *)doc2, "<a>\n <b/> </a>\r\n");
+    VariantInit(&v2);
+    (void)v2;
+
+    IXMLDOMDocument2_Release(d2);
+    if (attr)
+        IXMLDOMAttribute_Release(attr);
+    IXMLDOMElement_Release(e);
+    IXMLDOMNodeList_Release(list);
+    IXMLDOMElement_Release(root);
+    IXMLDOMDocument_Release(doc2);
+    IXMLDOMDocument_Release(doc);
+}
+
 static void services(void)
 {
     SC_HANDLE m = OpenSCManagerA(NULL, NULL, SC_MANAGER_CONNECT | SC_MANAGER_ENUMERATE_SERVICE);
@@ -2794,6 +3299,7 @@ int main(int argc, char **argv)
     module_scope();
     cross_process_windows();
     services();
+    msxml();
     snprintf(b, sizeof b, "adv32 done: %d failure(s) in %d checks", failures, checks);
     say(b);
     return failures;
