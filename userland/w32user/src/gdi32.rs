@@ -1635,11 +1635,6 @@ pub extern "stdcall" fn GetTextCharsetInfo(h: u32, p: u32, _f: u32) -> i32 {
 }
 
 
-#[unsafe(no_mangle)]
-pub extern "stdcall" fn GetFontData(_h: u32, _t: u32, _o: u32, _b: u32, _n: u32) -> u32 {
-    0xffff_ffff
-}
-
 /// The font faces for EnumFontFamilies(Ex) and EnumFonts: the callback
 /// gets (ENUMLOGFONT(EX), NEW)TEXTMETRIC(EX), FontType, lParam) for each
 /// face (or the one named), until it returns 0.

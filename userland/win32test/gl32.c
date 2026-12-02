@@ -415,6 +415,23 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
                    (long)fit);
         }
         checkv("GetFontLanguageInfo: kerning", GetFontLanguageInfo(dc) == GCP_USEKERNING, (long)GetFontLanguageInfo(dc));
+        /* GetFontData: the face's TrueType file. */
+        {
+#define TTAG(a, b, c, d) ((DWORD)(a) | (DWORD)(b) << 8 | (DWORD)(c) << 16 | (DWORD)(d) << 24)
+            BYTE fb[8], hb[8];
+            DWORD whole = GetFontData(dc, 0, 0, NULL, 0);
+            DWORD got = GetFontData(dc, 0, 0, fb, 4);
+            DWORD head = GetFontData(dc, TTAG('h', 'e', 'a', 'd'), 0, NULL, 0);
+            DWORD part = GetFontData(dc, TTAG('h', 'e', 'a', 'd'), 12, hb, 8);
+            checkv("GetFontData: the file and its head table",
+                   whole > 10000 && whole != GDI_ERROR && got == 4 && fb[0] == 0 && fb[1] == 1 && fb[2] == 0 &&
+                       fb[3] == 0 && head == 54 && part == 8 && hb[0] == 0x5f && hb[1] == 0x0f && hb[2] == 0x3c &&
+                       hb[3] == 0xf5 && (hb[6] << 8 | hb[7]) == 2048 &&
+                       GetFontData(dc, TTAG('h', 'e', 'a', 'd'), 50, hb, 8) == 4 &&
+                       GetFontData(dc, TTAG('h', 'e', 'a', 'd'), 60, hb, 8) == GDI_ERROR &&
+                       GetFontData(dc, TTAG('z', 'z', 'z', 'z'), 0, NULL, 0) == GDI_ERROR,
+                   (long)whole);
+        }
         /* GetCharacterPlacement: left to right, kerned when asked. */
         {
             char os[8] = {0};
@@ -468,6 +485,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
         check("GetKerningPairs: none for a raster font", GetKerningPairsA(dc, 0, NULL) == 0);
         check("GetCharABCWidthsI: none for a raster font", !GetCharABCWidthsI(dc, 0, 1, NULL, ai));
         check("GetFontLanguageInfo: nothing for a raster font", GetFontLanguageInfo(dc) == 0);
+        check("GetFontData: none for a raster font", GetFontData(dc, 0, 0, NULL, 0) == GDI_ERROR);
         check("GetFontLanguageInfo: GCP_ERROR for a bad DC", GetFontLanguageInfo((HDC)0x1234) == GCP_ERROR);
         DWORD rcb = GetFontUnicodeRanges(dc, &us.g);
         int reuro = 0, rhigh = 1;

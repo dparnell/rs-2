@@ -4,7 +4,7 @@
 //! GetOutlineTextMetricsA/W, GetKerningPairsA/W, GetFontLanguageInfo,
 //! the ABC widths, GetGlyphIndicesA/W, the glyph index (`I`) widths and
 //! extents, GetCharacterPlacementA/W and GetFontUnicodeRanges from the
-//! same file.
+//! same file; GetFontData from the face's TrueType file.
 //!
 //! The outlines are those of the file PM draws the DC's face with (as
 //! PMWIN's fonts.rs picks it: IBM's Type 1 font in PSFONTS where
@@ -994,5 +994,47 @@ pub extern "stdcall" fn GetFontUnicodeRanges(h: u32, p: u32) -> u32 {
             }
         }
         size
+    })
+}
+
+/// Each face's TrueType file, read once (None: not there).
+static TT_FILES: crate::Global<[[Option<Option<&'static [u8]>>; 4]; 3]> = crate::Global::new([[None; 4]; 3]);
+
+/// GetFontData(hdc, table, offset, buffer, n): bytes of the DC's
+/// TrueType face's file: from `offset` into the table tagged `table` (as
+/// a DWORD, 'name' 0x656d616e), or into the whole file for 0; as many as
+/// `n` copied (with no buffer, how many there are). The file is rs2's
+/// Liberation one for the face's family and style, also where PM draws
+/// it with IBM's Type 1 font (they are metric compatible). GDI_ERROR for
+/// a raster face, a table it lacks or an offset past the end.
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn GetFontData(h: u32, table: u32, offset: u32, p: u32, n: u32) -> u32 {
+    crate::fpu_quiet("GetFontData", || {
+        let Some((f, _, _, _, (family, style))) = dc_face((h & 0xffff) as u16) else { return GDI_ERROR };
+        if !gdi::FACES[(f.wface as usize).min(gdi::FACES.len() - 1)].tt {
+            return GDI_ERROR;
+        }
+        let slot = &mut TT_FILES.get()[family][style];
+        let file = *slot.get_or_insert_with(|| read_file(FILES[family][style].1).map(|d| &*Box::leak(d.into_boxed_slice())));
+        let Some(d) = file else { return GDI_ERROR };
+        let be = |o: usize, k: usize| d.get(o..o + k).map(|b| b.iter().fold(0usize, |v, &x| v << 8 | x as usize));
+        let data: &[u8] = if table == 0 {
+            d
+        } else {
+            let tag = table.to_le_bytes();
+            let found = (0..be(4, 2).unwrap_or(0)).map(|i| 12 + 16 * i).find(|&r| d.get(r..r + 4) == Some(&tag[..]));
+            let Some(r) = found else { return GDI_ERROR };
+            match (be(r + 8, 4), be(r + 12, 4)) {
+                (Some(o), Some(l)) if o + l <= d.len() => &d[o..o + l],
+                _ => return GDI_ERROR,
+            }
+        };
+        let Some(rest) = data.get(offset as usize..) else { return GDI_ERROR };
+        if p == 0 {
+            return rest.len() as u32;
+        }
+        let k = rest.len().min(n as usize);
+        unsafe { core::ptr::copy_nonoverlapping(rest.as_ptr(), p as *mut u8, k) };
+        k as u32
     })
 }

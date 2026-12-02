@@ -540,6 +540,9 @@ TrueType's kern table (format 0, as Windows; GPOS is not read), or a
 Type 1 font's PSFONTS\PFM\*.PFM.
 GetFontLanguageInfo says GCP_USEKERNING for a face with pairs and
 nothing else (GetCharacterPlacement does no reordering or shaping).
+GetFontData reads the face's TrueType file (a table, or all of it):
+rs2's Liberation file for the family and style, also where PM draws
+the face with IBM's Type 1 font, which it is metric compatible with.
 GetCharABCWidths takes A and B from the same outlines at the scale PM
 draws with, and C so that the three add up to GetCharWidth's advance
 (the raster faces: B the width); GetCharABCWidthsFloat the same
