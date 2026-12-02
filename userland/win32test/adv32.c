@@ -3398,6 +3398,94 @@ static void msxml_late(void)
     IDispatch_Release(d);
 }
 
+/* XSLT: transformNode and transformNodeToObject, XSLT 1.0 and IE 5's
+ * WD-xsl. */
+static IXMLDOMDocument *xml_doc(const char *text)
+{
+    IXMLDOMDocument *d = NULL;
+    VARIANT_BOOL ok = 0;
+    BSTR b;
+    if (CoCreateInstance(&clsid_doc30, NULL, CLSCTX_INPROC_SERVER, &IID_IXMLDOMDocument, (void **)&d) != S_OK)
+        return NULL;
+    b = bs(text);
+    IXMLDOMDocument_loadXML(d, b, &ok);
+    SysFreeString(b);
+    if (!ok) {
+        IXMLDOMDocument_Release(d);
+        return NULL;
+    }
+    return d;
+}
+
+static void msxml_xslt(void)
+{
+    IXMLDOMDocument *src, *xsl, *wd, *res = NULL, *bad;
+    IXMLDOMNode *n = NULL;
+    BSTR b = NULL;
+    HRESULT h;
+    VARIANT v;
+    MemStream ms;
+
+    src = xml_doc("<books><book id='2'><t>B</t><p>20</p></book><book id='1'><t>A &amp; Co</t><p>5</p></book></books>");
+    xsl = xml_doc("<xsl:stylesheet version='1.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform'>"
+                  "<xsl:output omit-xml-declaration='yes'/>"
+                  "<xsl:param name='sep' select='\";\"'/>"
+                  "<xsl:template match='/books'><list n='{count(book)}'>"
+                  "<xsl:apply-templates select='book'><xsl:sort select='@id' data-type='number'/></xsl:apply-templates>"
+                  "</list></xsl:template>"
+                  "<xsl:template match='book'><item total='{p * 2}'><xsl:value-of select='t'/></item></xsl:template>"
+                  "</xsl:stylesheet>");
+    wd = xml_doc("<xsl:stylesheet xmlns:xsl='http://www.w3.org/TR/WD-xsl'>"
+                 "<xsl:template match='/'><xsl:apply-templates/></xsl:template>"
+                 "<xsl:template match='books'><table><xsl:apply-templates select='book'/></table></xsl:template>"
+                 "<xsl:template match='book'><tr><xsl:for-each select='@*'><td><xsl:value-of/></td></xsl:for-each></tr></xsl:template>"
+                 "</xsl:stylesheet>");
+    check("xslt: documents", src && xsl && wd);
+    if (!src || !xsl || !wd)
+        return;
+    h = IXMLDOMDocument_transformNode(src, (IXMLDOMNode *)xsl, &b);
+    check_str("xslt: transformNode", h, b,
+        "<list n=\"2\"><item total=\"10\">A &amp; Co</item><item total=\"40\">B</item></list>");
+    h = IXMLDOMDocument_transformNode(src, (IXMLDOMNode *)wd, &b);
+    check_str("xslt: WD-xsl transformNode", h, b, "<table><tr><td>2</td></tr><tr><td>1</td></tr></table>");
+    /* From a node: the node is where it starts. */
+    IXMLDOMDocument_selectSingleNode(src, L"/books/book[2]", &n);
+    {
+        IXMLDOMDocument *x2 = xml_doc("<xsl:stylesheet version='1.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform'>"
+                                      "<xsl:output method='text'/><xsl:template match='book'>[<xsl:value-of select='@id'/>]</xsl:template></xsl:stylesheet>");
+        h = n && x2 ? IXMLDOMNode_transformNode(n, (IXMLDOMNode *)x2, &b) : E_FAIL;
+        check_str("xslt: transformNode of a node", h, b, "[1]");
+        if (x2)
+            IXMLDOMDocument_Release(x2);
+    }
+    if (n)
+        IXMLDOMNode_Release(n);
+    /* Into a document, and into a stream. */
+    CoCreateInstance(&clsid_doc30, NULL, CLSCTX_INPROC_SERVER, &IID_IXMLDOMDocument, (void **)&res);
+    V_VT(&v) = VT_DISPATCH;
+    V_DISPATCH(&v) = (IDispatch *)res;
+    h = IXMLDOMDocument_transformNodeToObject(src, (IXMLDOMNode *)xsl, v);
+    check("xslt: transformNodeToObject (a document)", h == S_OK);
+    check_xml("xslt: the result document", (IXMLDOMNode *)res, "<list n=\"2\"><item total=\"10\">A &amp; Co</item><item total=\"40\">B</item></list>\r\n");
+    memset(&ms, 0, sizeof ms);
+    ms.s.lpVtbl = &ms_vtbl;
+    ms.refs = 1;
+    V_VT(&v) = VT_UNKNOWN;
+    V_UNKNOWN(&v) = (IUnknown *)&ms.s;
+    h = IXMLDOMDocument_transformNodeToObject(src, (IXMLDOMNode *)wd, v);
+    check("xslt: transformNodeToObject (a stream)", h == S_OK && ms.len == strlen("<table><tr><td>2</td></tr><tr><td>1</td></tr></table>") && memcmp(ms.buf, "<table><tr><td>2</td></tr><tr><td>1</td></tr></table>", ms.len) == 0);
+    free(ms.buf);
+    /* A stylesheet that is not one. */
+    bad = xml_doc("<notxsl/>");
+    h = IXMLDOMDocument_transformNode(src, (IXMLDOMNode *)bad, &b);
+    check("xslt: not a stylesheet fails", FAILED(h));
+    IXMLDOMDocument_Release(bad);
+    IXMLDOMDocument_Release(res);
+    IXMLDOMDocument_Release(wd);
+    IXMLDOMDocument_Release(xsl);
+    IXMLDOMDocument_Release(src);
+}
+
 static void services(void)
 {
     SC_HANDLE m = OpenSCManagerA(NULL, NULL, SC_MANAGER_CONNECT | SC_MANAGER_ENUMERATE_SERVICE);
@@ -3510,6 +3598,7 @@ int main(int argc, char **argv)
     services();
     msxml();
     msxml_late();
+    msxml_xslt();
     snprintf(b, sizeof b, "adv32 done: %d failure(s) in %d checks", failures, checks);
     say(b);
     return failures;

@@ -30,6 +30,7 @@ enum Tok {
     Axis(String),
     Lit(String),
     Num(f64),
+    Var(String),
 }
 
 fn lex(s: &str) -> Result<Vec<Tok>, ()> {
@@ -54,6 +55,19 @@ fn lex(s: &str) -> Result<Vec<Tok>, ()> {
                 Tok::Dot2
             }
             '.' if !next.is_some_and(|n| n.is_ascii_digit()) => Tok::Dot,
+            '$' => {
+                let st = i + 1;
+                let mut k = st;
+                while k < c.len() && (c[k].is_alphanumeric() || matches!(c[k], '_' | '-' | '.' | ':')) {
+                    k += 1;
+                }
+                if k == st {
+                    return Err(());
+                }
+                i = k;
+                out.push(Tok::Var(c[st..k].iter().collect()));
+                continue;
+            }
             '@' => Tok::At,
             '(' => Tok::LParen,
             ')' => Tok::RParen,
@@ -80,7 +94,7 @@ fn lex(s: &str) -> Result<Vec<Tok>, ()> {
             '-' => Tok::Op("-"),
             '*' => {
                 // A multiplication after an operand, else a name test.
-                let operand = matches!(out.last(), Some(Tok::Name(_) | Tok::Lit(_) | Tok::Num(_) | Tok::RParen | Tok::RBrack | Tok::Dot | Tok::Dot2 | Tok::Star));
+                let operand = matches!(out.last(), Some(Tok::Name(_) | Tok::Lit(_) | Tok::Num(_) | Tok::Var(_) | Tok::RParen | Tok::RBrack | Tok::Dot | Tok::Dot2 | Tok::Star));
                 if operand { Tok::Op("*") } else { Tok::Star }
             }
             '"' | '\'' => {
@@ -132,7 +146,7 @@ fn lex(s: &str) -> Result<Vec<Tok>, ()> {
                     continue;
                 }
                 // and, or, div, mod after an operand are operators.
-                let operand = matches!(out.last(), Some(Tok::Name(_) | Tok::Lit(_) | Tok::Num(_) | Tok::RParen | Tok::RBrack | Tok::Dot | Tok::Dot2 | Tok::Star));
+                let operand = matches!(out.last(), Some(Tok::Name(_) | Tok::Lit(_) | Tok::Num(_) | Tok::Var(_) | Tok::RParen | Tok::RBrack | Tok::Dot | Tok::Dot2 | Tok::Star));
                 if operand && matches!(name.as_str(), "and" | "or" | "div" | "mod") {
                     out.push(Tok::Op(match name.as_str() {
                         "and" => "and",
@@ -154,7 +168,7 @@ fn lex(s: &str) -> Result<Vec<Tok>, ()> {
 }
 
 #[derive(Clone, Debug)]
-enum Test {
+pub enum Test {
     Name(String),
     Any,
     PrefixAny(String),
@@ -165,7 +179,7 @@ enum Test {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Axis {
+pub enum Axis {
     Child,
     Desc,
     DescSelf,
@@ -181,14 +195,14 @@ enum Axis {
 }
 
 #[derive(Clone, Debug)]
-struct Step {
+pub struct Step {
     axis: Axis,
     test: Test,
     preds: Vec<Expr>,
 }
 
 #[derive(Clone, Debug)]
-enum Expr {
+pub enum Expr {
     Root,
     Path(Box<Expr>, Vec<Step>),
     Filter(Box<Expr>, Vec<Expr>),
@@ -199,6 +213,7 @@ enum Expr {
     Num(f64),
     Call(String, Vec<Expr>),
     Ctx,
+    Var(String),
 }
 
 struct Parser {
@@ -283,7 +298,7 @@ impl Parser {
                 steps.extend(self.steps()?);
                 Ok(Expr::Path(Box::new(Expr::Root), steps))
             }
-            Some(Tok::Lit(_)) | Some(Tok::Num(_)) | Some(Tok::LParen) => self.filter(),
+            Some(Tok::Lit(_)) | Some(Tok::Num(_)) | Some(Tok::LParen) | Some(Tok::Var(_)) => self.filter(),
             Some(Tok::Name(n)) if self.t.get(self.i + 1) == Some(&Tok::LParen) && !matches!(n.as_str(), "node" | "text" | "comment" | "processing-instruction") => self.filter(),
             _ => {
                 let steps = self.steps()?;
@@ -295,6 +310,7 @@ impl Parser {
     fn filter(&mut self) -> PR<Expr> {
         let prim = match self.next() {
             Some(Tok::Lit(s)) => Expr::Lit(s),
+            Some(Tok::Var(v)) => Expr::Var(v),
             Some(Tok::Num(n)) => Expr::Num(n),
             Some(Tok::LParen) => {
                 let e = self.expr()?;
@@ -434,17 +450,28 @@ impl Parser {
 }
 
 #[derive(Clone, Debug)]
-enum Val {
+pub enum Val {
     Nodes(Vec<usize>),
     Str(String),
     Num(f64),
     Bool(bool),
+    /// A result tree fragment (XSLT): the environment's.
+    Rtf(usize),
+}
+
+/// What XSLT adds: variables, its functions, result tree fragments.
+pub trait Env {
+    fn var(&self, name: &str) -> Option<Val>;
+    /// None: not a function of the environment's.
+    fn func(&self, name: &str, args: &[Val], ctx: usize) -> Option<Result<Val, ()>>;
+    fn rtf_text(&self, id: usize) -> String;
 }
 
 struct Ev<'a> {
     d: &'a Doc,
     ns: &'a [(String, String)],
     root: usize,
+    env: Option<&'a dyn Env>,
 }
 
 fn fmt_num(n: f64) -> String {
@@ -484,6 +511,7 @@ impl Ev<'_> {
             Val::Str(s) => s.clone(),
             Val::Num(n) => fmt_num(*n),
             Val::Bool(b) => if *b { "true" } else { "false" }.into(),
+            Val::Rtf(i) => self.env.map(|e| e.rtf_text(*i)).unwrap_or_default(),
         }
     }
 
@@ -501,6 +529,7 @@ impl Ev<'_> {
             Val::Str(s) => !s.is_empty(),
             Val::Num(n) => *n != 0.0 && !n.is_nan(),
             Val::Bool(b) => *b,
+            Val::Rtf(_) => true,
         }
     }
 
@@ -643,6 +672,8 @@ impl Ev<'_> {
         };
         match (a, b) {
             (Val::Nodes(x), Val::Nodes(y)) => x.iter().any(|&p| y.iter().any(|&q| self.compare(op, &Val::Str(self.string_of(p)), &Val::Str(self.string_of(q))))),
+            (Val::Rtf(_), _) => self.compare(op, &Val::Str(self.to_str(a)), b),
+            (_, Val::Rtf(_)) => self.compare(op, a, &Val::Str(self.to_str(b))),
             (Val::Nodes(x), other) | (other, Val::Nodes(x)) => {
                 let swapped = matches!(a, Val::Nodes(_)).then_some(false).unwrap_or(true);
                 x.iter().any(|&p| {
@@ -679,6 +710,7 @@ impl Ev<'_> {
                 Val::Nodes(alloc::vec![r])
             }
             Expr::Ctx => Val::Nodes(alloc::vec![ctx]),
+            Expr::Var(name) => self.env.and_then(|e| e.var(name)).ok_or(())?,
             Expr::Path(base, steps) => {
                 let Val::Nodes(mut set) = self.eval(base, ctx, pos, size)? else { return Err(()) };
                 for st in steps {
@@ -739,6 +771,11 @@ impl Ev<'_> {
         let mut v = Vec::new();
         for a in args {
             v.push(self.eval(a, ctx, pos, size)?);
+        }
+        if let Some(e) = self.env {
+            if let Some(r) = e.func(f, &v, ctx) {
+                return r;
+            }
         }
         let s = |k: usize| -> String { v.get(k).map(|x| self.to_str(x)).unwrap_or_else(|| self.string_of(ctx)) };
         let first_node = |k: usize| -> Option<usize> {
@@ -834,7 +871,7 @@ pub fn select(d: &Doc, ctx: usize, expr: &str) -> Result<Vec<usize>, ()> {
     while d.nodes[root].parent != NONE {
         root = d.nodes[root].parent;
     }
-    let ev = Ev { d, ns: &d.sel_ns, root };
+    let ev = Ev { d, ns: &d.sel_ns, root, env: None };
     match ev.eval(&e, ctx, 1, 1)? {
         Val::Nodes(n) => Ok(n),
         _ => Err(()),
@@ -864,4 +901,46 @@ pub fn parse_ns_decls(s: &str) -> Vec<(String, String)> {
         rest = &after[1 + end + 1..];
     }
     out
+}
+
+/// An expression, parsed once (XSLT keeps them).
+pub fn compile(expr: &str) -> Result<Expr, ()> {
+    let toks = lex(expr)?;
+    let mut p = Parser { t: toks, i: 0 };
+    let e = p.expr()?;
+    if p.i != p.t.len() {
+        return Err(());
+    }
+    Ok(e)
+}
+
+/// Evaluates an expression at a node (with its position and size), its
+/// prefixes from `ns`, for XSLT.
+pub fn eval(d: &Doc, e: &Expr, ctx: usize, pos: usize, size: usize, ns: &[(String, String)], env: &dyn Env) -> Result<Val, ()> {
+    let mut root = ctx;
+    while d.nodes[root].parent != NONE {
+        root = d.nodes[root].parent;
+    }
+    let ev = Ev { d, ns, root, env: Some(env) };
+    ev.eval(e, ctx, pos, size)
+}
+
+pub fn to_string(d: &Doc, v: &Val, env: &dyn Env) -> String {
+    Ev { d, ns: &[], root: 0, env: Some(env) }.to_str(v)
+}
+
+pub fn to_number(d: &Doc, v: &Val, env: &dyn Env) -> f64 {
+    Ev { d, ns: &[], root: 0, env: Some(env) }.to_num(v)
+}
+
+pub fn to_boolean(d: &Doc, v: &Val, env: &dyn Env) -> bool {
+    Ev { d, ns: &[], root: 0, env: Some(env) }.to_bool(v)
+}
+
+pub fn str_to_number(s: &str) -> f64 {
+    str_num(s)
+}
+
+pub fn floor_of(x: f64) -> f64 {
+    floor(x)
 }
