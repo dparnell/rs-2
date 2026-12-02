@@ -99,7 +99,7 @@ unsafe extern "C" fn host_foreign(q: *const QMsg) -> u32 {
 }
 
 /// PM messages W32USER does not translate: other tasks' Windows messages
-/// (W16X), PM programs' DDE, the clipboard's (dde.rs, clip.rs).
+/// (W16X), PM programs' DDE (a PM client's WM_DDE_INITIATE too), the clipboard's (dde.rs, clip.rs).
 unsafe extern "C" fn host_translate(h: u32, q: *const QMsg, out: *mut u32) -> u32 {
     let q = unsafe { &*q };
     let m = q.msg;
@@ -107,6 +107,12 @@ unsafe extern "C" fn host_translate(h: u32, q: *const QMsg, out: *mut u32) -> u3
         crate::dde::incoming(m, q.mp1, q.mp2)
     } else if crate::dde::is_pm_dde(m) {
         crate::dde::from_pm(m, q.mp1, q.mp2, q.time)
+    } else if m == crate::dde::PM_DDE_INITIATE {
+        // (W32USER deletes the atoms and frees the DDEINIT.)
+        match crate::dde::initiate_from_pm(q.mp1, q.mp2) {
+            Some(r) => r,
+            None => return 0,
+        }
     } else if crate::clip::is_clip_message(m) {
         crate::clip::translate(m, q.mp1, q.mp2)
     } else {

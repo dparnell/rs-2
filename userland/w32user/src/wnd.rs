@@ -2512,8 +2512,11 @@ fn peek_range(hab: u32, filter: u32, lo: u32, hi: u32, remove: bool) -> Option<Q
         // (with the host's flag bits under the base)
         ranges.push((b | lo.min(0xffff), b | 0x001f_ffff));
     } else if has(0x3e0, 0x3e8) {
-        // Other processes' DDE messages, PM servers' (dde.rs).
+        // Other processes' DDE messages (dde.rs).
         ranges.push(crate::dde::range(lo));
+    }
+    if has(0x3e0, 0x3e8) {
+        // PM programs' DDE (ours, or the host's).
         ranges.extend(crate::dde::PM_RANGES);
     }
     if has(0x100, 0x109) {
@@ -2846,8 +2849,8 @@ extern "C" fn pm_wndproc(pmh: u32, msg: u32, mp1: u32, mp2: u32) -> u32 {
         return crate::foreign::answer(h, mp1, mp2);
     }
     // A PM program's DDE client looking for servers.
-    if crate::kern::host().is_none() && msg == 0x00a0 {
-        return crate::dde::pm_initiate(h, mp1, mp2);
+    if msg == 0x00a0 {
+        return crate::dde::pm_initiate(h, pmh, mp1, mp2);
     }
     // A DDE message another process sent (WM_DDE_INITIATE, its ACK).
     if crate::kern::host().is_none() && crate::dde::is_w16x(msg) {

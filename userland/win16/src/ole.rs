@@ -18,6 +18,7 @@ const IID_TAIL: [u8; 12] = [0, 0, 0, 0, 0xc0, 0, 0, 0, 0, 0, 0, 0x46];
 
 thunk16::entries16! {
     dispatch = dispatch;
+    labels = ".Lt16o_common", ".Lt16o_back", ".Lt16o_flat";
     m_queryinterface = 9001;
     m_addref = 9002;
     m_release = 9003;

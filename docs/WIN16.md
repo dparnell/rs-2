@@ -35,7 +35,7 @@ files are involved. This is the media-free alternative to Win-OS/2
 | DPMI (the selector calls), the BIOS data area, WIN87EM, VER, LZEXPAND, COM's task allocator | works (what real programs asked for) |
 | COMMDLG: Open, Save As, Color, Font, Print, Print Setup, Find, Replace as WIN16 dialogs, with programs' hooks and templates; CommDlgExtendedError, GetFileTitle | works (stage 3) |
 | Printing: printer DCs (CreateDC, CreateIC) on rs2's spooler and PostScript driver, Escape (STARTDOC, NEWFRAME, ENDDOC, ABORTDOC, NEXTBAND, GETPHYSPAGESIZE, PASSTHROUGH...), StartDoc...EndDoc, SetAbortProc, GetDeviceCaps, WIN.INI's printers | works (stage 3) |
-| DDE between Windows tasks (WM_DDE_*, GMEM_DDESHARE, global atoms), to PM programs' DDE servers, DDEML | works (stage 3) |
+| DDE between Windows tasks (WM_DDE_*, GMEM_DDESHARE, global atoms), with PM programs' DDE servers and clients, DDEML | works (stage 3) |
 | The clipboard: CF_TEXT, CF_BITMAP, CF_DIB, CF_METAFILEPICT, registered formats, delayed rendering, shared with PM programs | works (stage 3) |
 | TOOLHELP: the task, module and global heap databases, local heap walks, stack traces, MemoryRead/Write, NotifyRegister's task start and end across processes | works (stage 4, below) |
 | STRESS (Windows 3.1's stress library): global memory, USER and GDI heap space, file handles, disk space taken away | works ("STRESS and the heaps") |
@@ -800,7 +800,20 @@ of its own, so DDE between two of them crosses processes:
   to the Windows client as Windows' messages (DDESTRUCTs become
   GMEM_DDESHARE blocks and atoms), and the client's REQUEST, POKE,
   EXECUTE, ADVISE, UNADVISE, ACK and TERMINATE become DDESTRUCTs
-  (WinDdePostMsg). A PM client of a Windows server is not bridged yet.
+  (WinDdePostMsg).
+- **PM programs' DDE clients** reach Windows servers the other way
+  round: PM's WM_DDE_INITIATE (WinDdeInitiate sends it to every
+  top-level window; W32USER asks WIN16 for it, `initiate_from_pm`)
+  becomes Windows' WM_DDE_INITIATE with atoms of the names and a proxy
+  of the client (not one from a Windows task or a Win32 program: those
+  send Windows' own); the server's WM_DDE_ACK in answer becomes
+  WinDdeRespond; the client's REQUEST, POKE, EXECUTE, ADVISE, UNADVISE,
+  ACK and TERMINATE DDESTRUCTs become Windows' messages with
+  GMEM_DDESHARE blocks (a refused poke's or advise's freed for the
+  server, an execute's when its ACK names it), and the server's
+  WM_DDE_DATA, ACK and TERMINATE DDESTRUCTs (a released data block freed
+  once the client has it, or once it acknowledges it when asked to).
+  `RS2\PMXTEST.EXE DDEW16` checks it with DDESRV16.
 - **DDEML** is built on these messages, as Windows' DDEML.DLL is, so
   DDEML programs talk to programs that use the messages: an instance's
   hidden window answers WM_DDE_INITIATE for its services
@@ -1727,7 +1740,9 @@ on drive C: as `C:\RS2\*.EXE` when Open Watcom is installed.
   "RS2\DDECLI16.EXE"` starts the server (WinExec) and ends with
   `ddecli16 done: 0 failure(s)`. Win32 programs are peers of Windows
   tasks in DDE (docs/WIN32.md): DDECLI16 talks to the Win32 DDESRV32
-  as well, and the Win32 DDECLI32 to DDESRV16.
+  as well, and the Win32 DDECLI32 to DDESRV16; `RS2\PMXTEST.EXE
+  DDEW16` is a PM DDE client of DDESRV16 (`pmxtest done: 0
+  failure(s)`).
 - `MDI16.EXE`: a multiple document interface program (`mdi16.c`,
   `mdi16.rc`): text documents (an edit control each) and pictures (a
   clock face in MM_ISOTROPIC, a hatched region, a stretched memory

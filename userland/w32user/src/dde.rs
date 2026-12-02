@@ -671,24 +671,41 @@ pub fn is_pm_dde(m: u32) -> bool {
 /// The PM message range of those (PeekMessage with a range).
 pub const PM_RANGES: [(u32, u32); 1] = [(PM_DDE_REQUEST, PM_DDE_INITIATEACK)];
 
-/// PM's WM_DDE_INITIATE (sent) at our window `h`: Windows' (with atoms
-/// of the names, deleted when it returns) from a PM program's client.
-/// One from a Win32 program or a Windows task is theirs to send as
-/// Windows' (they do).
-pub fn pm_initiate(h: u16, mp1: u32, mp2: u32) -> u32 {
+/// PM's WM_DDE_INITIATE (sent) at our window `h` (PM window `pmh`):
+/// Windows' (with atoms of the names, deleted when it returns) from a PM
+/// program's client. One from a Win32 program or a Windows task is
+/// theirs to send as Windows' (they do). Under WIN16 the host makes it
+/// (its proxy of the client, its atoms).
+pub fn pm_initiate(h: u16, pmh: u32, mp1: u32, mp2: u32) -> u32 {
     let p = mp2 as *const u32;
-    let names = (!p.is_null()).then(|| unsafe { (crate::cstr(p.add(1).read_unaligned() as *const u8).to_vec(), crate::cstr(p.add(2).read_unaligned() as *const u8).to_vec()) });
+    let r = deliver_initiate(h, pmh, mp1, mp2);
     if !p.is_null() {
         unsafe { os2::DosFreeMem(p as *mut u8) };
     }
-    let Some((app, topic)) = names else { return 0 };
-    if mp1 == 0 || is_peer(mp1) || window_pid(mp1) == this_pid() {
+    r
+}
+
+fn deliver_initiate(h: u16, pmh: u32, mp1: u32, mp2: u32) -> u32 {
+    let p = mp2 as *const u32;
+    if p.is_null() {
         return 0;
     }
-    let (a, t) = (add_atom(&app), add_atom(&topic));
-    crate::wnd::deliver(h, WM_DDE_INITIATE as u16, crate::foreign::TAG | mp1, a as u32 | (t as u32) << 16, false);
-    delete_atom(a);
-    delete_atom(t);
+    let (m, wp, lp) = if crate::kern::host().is_some() {
+        let q = crate::pm::QMsg { hwnd: pmh, msg: PM_DDE_INITIATE, mp1, mp2, ..Default::default() };
+        match crate::kern::translate(h, &q) {
+            Some(r) => r,
+            None => return 0,
+        }
+    } else {
+        if mp1 == 0 || is_peer(mp1) || window_pid(mp1) == this_pid() {
+            return 0;
+        }
+        let (app, topic) = unsafe { (crate::cstr(p.add(1).read_unaligned() as *const u8).to_vec(), crate::cstr(p.add(2).read_unaligned() as *const u8).to_vec()) };
+        (WM_DDE_INITIATE as u16, crate::foreign::TAG | mp1, add_atom(&app) as u32 | (add_atom(&topic) as u32) << 16)
+    };
+    crate::wnd::deliver(h, m, wp, lp, false);
+    delete_atom(lp as u16);
+    delete_atom((lp >> 16) as u16);
     1
 }
 

@@ -10,7 +10,8 @@
 //! and the exit code N. `PMXTEST CHILD` is the second process the system
 //! hooks are checked in, `PMXTEST DDESERVER` the DDE server, `PMXTEST DDEMLSERVER` the
 //! DDEML server (`PMXTEST DDEML` makes the DDEML checks only, `PMXTEST DDEW32`
-//! those with a Win32 DDEML server, DDESRV32, `PMXTEST AVIO`
+//! those with a Win32 DDEML server, DDESRV32, `PMXTEST DDEW16` with a
+//! Windows 3.x one, DDESRV16, `PMXTEST AVIO`
 //! the AVIO ones, `PMXTEST PS` those of presentation spaces, ps.rs), `PMXTEST
 //! REG` makes the registry checks only; `PMXTEST RECORD` waits for three keys or clicks (typed by `xtask run --type`)
 //! and reports what the journal record hook saw.
@@ -308,7 +309,9 @@ fn main(s: &Startup) -> u32 {
     } else if args.starts_with(b"AVIO") {
         avio::avio_checks(hab, client);
     } else if args.starts_with(b"DDEW32") {
-        dde::w32_checks(hab, client);
+        dde::w32_checks(hab, client, false);
+    } else if args.starts_with(b"DDEW16") {
+        dde::w32_checks(hab, client, true);
     } else if args.starts_with(b"DDEML") {
         ddeml::ddeml_checks(hab, client);
     } else if args.starts_with(b"REG") {

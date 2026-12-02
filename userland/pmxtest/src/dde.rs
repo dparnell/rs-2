@@ -247,15 +247,20 @@ pub fn dde_checks(hab: u32, client: u32) {
     check("the DDE server ends", rc == 0 && res.code_result == 0);
 }
 
-/// `PMXTEST DDEW32`: this PM client with a Win32 DDEML server in another
-/// process (DDESRV32: RS2DDE|Clock), through W32USER's bridge of PM's
-/// DDE.
-pub fn w32_checks(hab: u32, client: u32) {
+/// `PMXTEST DDEW32` (`DDEW16`): this PM client with a Win32 (Windows 3.x)
+/// DDEML server in another process, DDESRV32 (DDESRV16): RS2DDE|Clock,
+/// through W32USER's (WIN16's) bridge of PM's DDE.
+pub fn w32_checks(hab: u32, client: u32, win16: bool) {
     let mut res = ResultCodes { code_terminate: 0, code_result: 0 };
     let mut fail = [0u8; 64];
-    let rc = unsafe { DosExecPgm(fail.as_mut_ptr(), fail.len() as u32, EXEC_ASYNCRESULT, b"DDESRV32\0\0".as_ptr(), null(), &mut res, b"C:\\RS2\\DDESRV32.EXE\0".as_ptr()) };
+    let (args, exe, what): (&[u8], &[u8], &str) = if win16 {
+        (b"DDESRV16\0\0", b"C:\\RS2\\DDESRV16.EXE\0", "DDESRV16 (a Windows 3.x DDEML server) started")
+    } else {
+        (b"DDESRV32\0\0", b"C:\\RS2\\DDESRV32.EXE\0", "DDESRV32 (a Win32 DDEML server) started")
+    };
+    let rc = unsafe { DosExecPgm(fail.as_mut_ptr(), fail.len() as u32, EXEC_ASYNCRESULT, args.as_ptr(), null(), &mut res, exe.as_ptr()) };
     let child = res.code_terminate;
-    check("DDESRV32 (a Win32 DDEML server) started", rc == 0);
+    check(what, rc == 0);
     let mut ack = None;
     for _ in 0..60 {
         unsafe { WinDdeInitiate(client, b"RS2DDE\0".as_ptr(), b"Clock\0".as_ptr(), null()) };
@@ -266,7 +271,7 @@ pub fn w32_checks(hab: u32, client: u32) {
         }
     }
     let server = ack.as_ref().map_or(0, |a| a.1);
-    check("WinDdeInitiate: the Win32 server answers (WinDdeRespond, RS2DDE|Clock)", ack.as_ref().is_some_and(|a| a.3.eq_ignore_ascii_case(b"RS2DDE") && a.4.eq_ignore_ascii_case(b"Clock")));
+    check("WinDdeInitiate: the server answers (WinDdeRespond, RS2DDE|Clock)", ack.as_ref().is_some_and(|a| a.3.eq_ignore_ascii_case(b"RS2DDE") && a.4.eq_ignore_ascii_case(b"Clock")));
     if server == 0 {
         return;
     }
@@ -311,5 +316,5 @@ pub fn w32_checks(hab: u32, client: u32) {
     unsafe { WinDdePostMsg(server, client, WM_DDE_TERMINATE, null_mut(), 0) };
     let mut pid = 0;
     let rc = unsafe { DosWaitChild(0, 0, &mut res, &mut pid, child) };
-    check("DDESRV32 ends", rc == 0);
+    check("the server ends", rc == 0);
 }

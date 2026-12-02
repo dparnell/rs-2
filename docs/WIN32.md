@@ -392,7 +392,9 @@ told otherwise); `cargo xtask build` puts them on drive C: as
   round, `RS2\PMXTEST.EXE DDEW32` (userland/pmxtest, a PM DDE client)
   starts DDESRV32 and talks to it in PM's DDESTRUCTs: a poke, requests,
   executes, an advise loop with its ACKs, a refused item and the
-  server's WM_DDE_TERMINATE as it quits (`pmxtest done: 0 failure(s)`).
+  server's WM_DDE_TERMINATE as it quits (`pmxtest done: 0 failure(s)`);
+  `PMXTEST DDEW16` makes the same checks with WIN16's DDESRV16
+  (docs/WIN16.md).
 - `GUI32.EXE`: stage 2's checks (`gui32.c`, `gui32.rc`): a MinGW GUI
   program (`-mwindows`) with a menu, accelerators, strings, an icon and
   a dialog in its resources. See "Stage 2 as built".

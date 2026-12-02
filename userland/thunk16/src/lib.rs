@@ -510,6 +510,11 @@ macro_rules! common16 {
 #[macro_export]
 macro_rules! entries16 {
     (dispatch = $dispatch:path; $($name:ident = $idx:literal;)*) => {
+        $crate::entries16!(dispatch = $dispatch; labels = ".Lt16_common", ".Lt16_back", ".Lt16_flat"; $($name = $idx;)*);
+    };
+    // A second list in the crate needs labels of its own (two lists'
+    // global_asm! may land in one codegen unit).
+    (dispatch = $dispatch:path; labels = $common:literal, $back:literal, $flat:literal; $($name:ident = $idx:literal;)*) => {
         core::arch::global_asm!(
             ".pushsection .text.thunk16,\"ax\"",
             ".p2align 12",
@@ -518,9 +523,9 @@ macro_rules! entries16 {
                 concat!(".globl ", stringify!($name)),
                 concat!(stringify!($name), ":"),
                 concat!("mov ax, ", stringify!($idx)),
-                "jmp .Lt16_common",
+                concat!("jmp ", $common),
             )*
-            $crate::common16!(".Lt16_common", ".Lt16_back", ".Lt16_flat", "6", "0xcb"),
+            $crate::common16!($common, $back, $flat, "6", "0xcb"),
             ".code32",
             ".popsection",
             enter = sym $crate::thunk16_enter,

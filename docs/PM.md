@@ -3739,7 +3739,8 @@ it gets.
   PMDDEML with a DDEML server in another process and with plain DDE on
   either side (`PMXTEST DDEMLSERVER`; `PMXTEST DDEML` runs only these),
   a PM DDE client with a Win32 DDEML server, DDESRV32 (`PMXTEST DDEW32`
-  only, docs/WIN32.md),
+  only, docs/WIN32.md), and with a Windows 3.x one, DDESRV16
+  (`PMXTEST DDEW16` only, docs/WIN16.md),
   the registry through PMWINX and REGISTRY's W calls, keys mapping a
   profile, the locale and the print queues (`PMXTEST REG`: the registry
   checks only), owner drawing (list box, menu, user
