@@ -131,6 +131,143 @@ static int make_fon(BYTE *b)
     return BITS + NCH * 10;
 }
 
+/* LineDDA and EnumObjects: count the calls. */
+static void CALLBACK count_dda(int x, int y, LPARAM lp)
+{
+    (void)x, (void)y;
+    ++*(int *)lp;
+}
+
+static int CALLBACK count_objs(LPVOID o, LPARAM lp)
+{
+    (void)o;
+    ++*(int *)lp;
+    return 1;
+}
+
+/* Paths and GDI's less common calls, on a 100 x 100 memory DC. */
+static void gdi_extra(HDC wdc)
+{
+    HDC m = CreateCompatibleDC(wdc);
+    HBITMAP bm = CreateCompatibleBitmap(wdc, 100, 100);
+    HBITMAP obm = SelectObject(m, bm);
+    RECT all = {0, 0, 100, 100};
+    FillRect(m, &all, GetStockObject(WHITE_BRUSH));
+    /* A path: a closed triangle and a rectangle. */
+    BeginPath(m);
+    MoveToEx(m, 10, 10, NULL);
+    LineTo(m, 50, 10);
+    LineTo(m, 50, 50);
+    CloseFigure(m);
+    Rectangle(m, 60, 60, 80, 80);
+    EndPath(m);
+    POINT pp[16];
+    BYTE pt[16];
+    int np = GetPath(m, NULL, NULL, 0);
+    int got = GetPath(m, pp, pt, 16);
+    int nothing = GetPixel(m, 50, 30) == RGB(255, 255, 255);
+    checkv("GetPath: figures, types, nothing drawn",
+           np == 7 && got == 7 && pt[0] == PT_MOVETO && pt[1] == PT_LINETO && pt[2] == (PT_LINETO | PT_CLOSEFIGURE) &&
+               pt[3] == PT_MOVETO && pt[6] == (PT_LINETO | PT_CLOSEFIGURE) && pp[1].x == 50 && pp[3].x == 60 && nothing,
+           np);
+    SelectObject(m, GetStockObject(BLACK_BRUSH));
+    SelectObject(m, GetStockObject(NULL_PEN));
+    FillPath(m);
+    check("FillPath", GetPixel(m, 45, 20) == RGB(0, 0, 0) && GetPixel(m, 70, 70) == RGB(0, 0, 0) &&
+                          GetPixel(m, 20, 45) == RGB(255, 255, 255) && GetPath(m, NULL, NULL, 0) == -1);
+    BeginPath(m);
+    Ellipse(m, 10, 60, 40, 90);
+    EndPath(m);
+    HRGN pr = PathToRegion(m);
+    RECT rb;
+    GetRgnBox(pr, &rb);
+    DeleteObject(pr);
+    checkv("PathToRegion", rb.left >= 9 && rb.left <= 11 && rb.right >= 39 && rb.right <= 41 && rb.top >= 59 && rb.bottom <= 91,
+           rb.right);
+    BeginPath(m);
+    MoveToEx(m, 0, 0, NULL);
+    POINT bz[3] = {{10, 0}, {20, 10}, {20, 20}};
+    PolyBezierTo(m, bz, 3);
+    POINT dp[3] = {{30, 30}, {40, 30}, {40, 40}};
+    BYTE dt[3] = {PT_MOVETO, PT_LINETO, PT_LINETO | PT_CLOSEFIGURE};
+    PolyDraw(m, dp, dt, 3);
+    EndPath(m);
+    int nb = GetPath(m, pp, pt, 16);
+    int bez = nb == 7 && pt[1] == PT_BEZIERTO && pt[3] == PT_BEZIERTO && pt[4] == PT_MOVETO && pt[6] == (PT_LINETO | PT_CLOSEFIGURE);
+    FlattenPath(m);
+    int nf = GetPath(m, pp, pt, 16), flat = nf > 4;
+    for (int i = 0; i < nf; i++)
+        flat &= (pt[i] & ~PT_CLOSEFIGURE) != PT_BEZIERTO;
+    AbortPath(m);
+    checkv("PolyBezierTo, PolyDraw, FlattenPath", bez && flat, nb);
+    /* The current position after AngleArc and ArcTo. */
+    POINT cp;
+    MoveToEx(m, 0, 0, NULL);
+    SelectObject(m, GetStockObject(BLACK_PEN));
+    AngleArc(m, 50, 50, 30, 0, 90);
+    GetCurrentPositionEx(m, &cp);
+    POINT cp2;
+    ArcTo(m, 10, 10, 90, 90, 90, 50, 50, 10);
+    GetCurrentPositionEx(m, &cp2);
+    checkv("AngleArc and ArcTo move the current position",
+           cp.x >= 49 && cp.x <= 51 && cp.y >= 19 && cp.y <= 21 && cp2.x >= 49 && cp2.x <= 51 && cp2.y >= 9 && cp2.y <= 11,
+           cp.y);
+    int ad = SetArcDirection(m, AD_CLOCKWISE), ad2 = GetArcDirection(m);
+    FLOAT ml = 0, oml = 0;
+    SetMiterLimit(m, 4.0f, &oml);
+    GetMiterLimit(m, &ml);
+    COLORREF opc = SetDCPenColor(m, RGB(1, 2, 3));
+    check("SetArcDirection, SetMiterLimit, SetDCPenColor kept",
+          ad == AD_COUNTERCLOCKWISE && ad2 == AD_CLOCKWISE && oml == 10.0f && ml == 4.0f && opc == RGB(0, 0, 0) &&
+              GetDCPenColor(m) == RGB(1, 2, 3) && GetDCBrushColor(m) == RGB(255, 255, 255));
+    int dda = 0, pens = 0, brushes = 0;
+    LineDDA(0, 0, 10, 5, count_dda, (LPARAM)&dda);
+    EnumObjects(m, OBJ_PEN, count_objs, (LPARAM)&pens);
+    EnumObjects(m, OBJ_BRUSH, count_objs, (LPARAM)&brushes);
+    XFORM sc = {2, 0, 0, 2, 0, 0}, tr = {1, 0, 0, 1, 5, 7}, out;
+    CombineTransform(&out, &sc, &tr);
+    CHARSETINFO ci;
+    int tci = TranslateCharsetInfo((DWORD *)(UINT_PTR)1251, &ci, TCI_SRCCODEPAGE) && ci.ciCharset == RUSSIAN_CHARSET;
+    RASTERIZER_STATUS rs;
+    GetRasterizerCaps(&rs, sizeof rs);
+    checkv("LineDDA, EnumObjects, CombineTransform, TranslateCharsetInfo, GetRasterizerCaps",
+           dda == 10 && pens == 16 && brushes == 22 && out.eM11 == 2 && out.eDx == 5 && out.eDy == 7 && tci &&
+               rs.wFlags == (TT_AVAILABLE | TT_ENABLED),
+           dda);
+    RECT br = {5, 6, 7, 8}, bo;
+    SetBoundsRect(m, &br, DCB_ENABLE | DCB_ACCUMULATE);
+    UINT bst = GetBoundsRect(m, &bo, 0);
+    LOGCOLORSPACEA lcs = {0};
+    lcs.lcsSignature = LCS_SIGNATURE, lcs.lcsVersion = 0x400, lcs.lcsSize = sizeof lcs, lcs.lcsCSType = LCS_sRGB;
+    HCOLORSPACE cs = CreateColorSpaceA(&lcs);
+    HCOLORSPACE ocs = SetColorSpace(m, cs);
+    LOGCOLORSPACEA back = {0};
+    int csok = cs && ocs && GetLogColorSpaceA(cs, &back, sizeof back) && back.lcsCSType == LCS_sRGB && SetColorSpace(m, ocs) == cs &&
+               DeleteColorSpace(cs);
+    static WORD ramp[768], ramp2[768];
+    int gam = GetDeviceGammaRamp(wdc, ramp) && ramp[255] == 0xffff && ramp[256] == 0;
+    check("GetBoundsRect, color spaces, the gamma ramp", bst == DCB_SET && bo.right == 7 && csok && gam &&
+                                                              SetDeviceGammaRamp(wdc, ramp) && GetDeviceGammaRamp(wdc, ramp2) &&
+                                                              !memcmp(ramp, ramp2, sizeof ramp));
+    /* PlgBlt: an upright parallelogram copies like BitBlt. */
+    HDC s2 = CreateCompatibleDC(wdc);
+    HBITMAP sbm = CreateCompatibleBitmap(wdc, 10, 10);
+    HBITMAP osb = SelectObject(s2, sbm);
+    RECT sr = {0, 0, 10, 10};
+    HBRUSH red = CreateSolidBrush(RGB(255, 0, 0));
+    FillRect(s2, &sr, red);
+    POINT para[3] = {{80, 0}, {90, 0}, {80, 10}};
+    int plg = PlgBlt(m, para, s2, 0, 0, 10, 10, NULL, 0, 0) && GetPixel(m, 85, 5) == RGB(255, 0, 0);
+    check("PlgBlt", plg);
+    SelectObject(s2, osb);
+    DeleteObject(sbm);
+    DeleteObject(red);
+    DeleteDC(s2);
+    SelectObject(m, obm);
+    DeleteObject(bm);
+    DeleteDC(m);
+}
+
 /* EnumFontFamilies: counts the faces. */
 static int CALLBACK count_faces(const LOGFONTA *lf, const TEXTMETRICA *tm, DWORD type, LPARAM lp)
 {
@@ -724,6 +861,15 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
                    us.g.cGlyphsSupported > 200 && usum == (int)us.g.cGlyphsSupported && usorted && uin && ueuro &&
                    !ucjk,
                (long)us.g.cGlyphsSupported);
+        {
+            FLOAT fw = 0;
+            INT iw = 0;
+            GetCharWidthFloatA(dc, 'H', 'H', &fw);
+            GetCharWidth32A(dc, 'H', 'H', &iw);
+            POLYTEXTA ptx = {0, 0, 2, "Hi", 0, {0, 0, 0, 0}, NULL};
+            checkv("GetCharWidthFloat, PolyTextOut", fw > iw - 1 && fw < iw + 1 && PolyTextOutA(dc, &ptx, 1), iw);
+        }
+        gdi_extra(dc);
         HFONT sys = SelectObject(dc, GetStockObject(SYSTEM_FONT));
         check("GetOutlineTextMetrics: none for a raster font", GetOutlineTextMetricsA(dc, 0, NULL) == 0);
         check("GetKerningPairs: none for a raster font", GetKerningPairsA(dc, 0, NULL) == 0);

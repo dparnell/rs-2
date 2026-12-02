@@ -302,6 +302,15 @@ pub fn exclude_clip(hdc: u16, r: [i32; 4]) {
     simple(hdc, EMR_EXCLUDECLIPRECT, &r);
 }
 /// BeginPath and the others without arguments.
+/// GdiComment: an EMR_GDICOMMENT (its size, then the data).
+pub fn comment(hdc: u16, data: &[u8]) {
+    let Some(r) = rec(hdc) else { return };
+    let mut b = Vec::with_capacity(4 + data.len());
+    put(&mut b, data.len() as u32);
+    b.extend_from_slice(data);
+    r.emit(70, &b);
+}
+
 pub fn path(hdc: u16, ty: u32) {
     simple(hdc, ty, &[]);
 }
@@ -714,7 +723,7 @@ pub fn read_path(name: &[u8]) -> Option<Vec<u8>> {
     Some(data)
 }
 
-fn write_path(name: &[u8], data: &[u8]) -> bool {
+pub fn write_path(name: &[u8], data: &[u8]) -> bool {
     let path = crate::z(name);
     let (mut f, mut action) = (0u32, 0u32);
     // Created or replaced; write-only, deny write.
@@ -1361,25 +1370,25 @@ impl Play {
                 }
             }
             EMR_BEGINPATH => {
-                gdi32::BeginPath(t);
+                crate::gdi2::BeginPath(t);
             }
             EMR_ENDPATH => {
-                gdi32::EndPath(t);
+                crate::gdi2::EndPath(t);
             }
             EMR_CLOSEFIGURE => {
-                gdi32::CloseFigure(t);
+                crate::gdi2::CloseFigure(t);
             }
             EMR_FILLPATH => {
-                gdi32::FillPath(t);
+                crate::gdi2::FillPath(t);
             }
             EMR_STROKEANDFILLPATH => {
-                gdi32::StrokeAndFillPath(t);
+                crate::gdi2::StrokeAndFillPath(t);
             }
             EMR_STROKEPATH => {
-                gdi32::StrokePath(t);
+                crate::gdi2::StrokePath(t);
             }
             EMR_SELECTCLIPPATH => {
-                gdi32::SelectClipPath(t, a(0));
+                crate::gdi2::SelectClipPath(t, a(0));
             }
             _ => {}
         }

@@ -507,15 +507,6 @@ pub extern "stdcall" fn SetICMMode(_h: u32, _m: i32) -> i32 {
     1
 }
 
-#[unsafe(no_mangle)]
-pub extern "stdcall" fn SetArcDirection(_h: u32, _d: i32) -> i32 {
-    1
-}
-
-#[unsafe(no_mangle)]
-pub extern "stdcall" fn SetMiterLimit(_h: u32, _l: f32, _old: u32) -> i32 {
-    1
-}
 
 // ---- Mapping ----
 
@@ -697,6 +688,7 @@ pub extern "stdcall" fn MoveToEx(h: u32, x: i32, y: i32, old: u32) -> i32 {
     crate::emf::move_to(h16(h), x, y);
     let Some(d) = dc(h16(h)) else { return 0 };
     let o = core::mem::replace(&mut d.s.pos, (x, y));
+    crate::path::move_to(h16(h), (x, y));
     write_point(old, o);
     1
 }
@@ -712,6 +704,9 @@ pub extern "stdcall" fn GetCurrentPositionEx(h: u32, p: u32) -> i32 {
 pub extern "stdcall" fn LineTo(h: u32, x: i32, y: i32) -> i32 {
     crate::emf::line_to(h16(h), x, y);
     let hdc = h16(h);
+    if crate::path::lines_to(hdc, &[(x, y)]) {
+        return 1;
+    }
     drawing(hdc, hdc, || {
         let Some(d) = dc(hdc) else { return 0 };
         let (x0, y0) = d.s.pos;
@@ -733,6 +728,9 @@ pub extern "stdcall" fn LineTo(h: u32, x: i32, y: i32) -> i32 {
 pub extern "stdcall" fn Rectangle(h: u32, l: i32, t: i32, r: i32, b: i32) -> i32 {
     crate::emf::rect(h16(h), crate::emf::RECTANGLE, l, t, r, b);
     let hdc = h16(h);
+    if crate::path::figure(hdc, &[(l, t), (l, b), (r, b), (r, t)], false, true) {
+        return 1;
+    }
     drawing(hdc, hdc, || gdi::rectangle(hdc, l, t, r, b) as i32)
 }
 
@@ -740,6 +738,16 @@ pub extern "stdcall" fn Rectangle(h: u32, l: i32, t: i32, r: i32, b: i32) -> i32
 pub extern "stdcall" fn RoundRect(h: u32, l: i32, t: i32, r: i32, b: i32, w: i32, hh: i32) -> i32 {
     crate::emf::round_rect(h16(h), l, t, r, b, w, hh);
     let hdc = h16(h);
+    if crate::path::recording(hdc) {
+        // The four corners' quarter ellipses, counter-clockwise from the
+        // right side's top.
+        let (w2, h2) = (w / 2, hh / 2);
+        let mut pts = crate::draw::arc_points(r - w, t, r, t + hh, r, t + h2, r - w2, t);
+        pts.extend(crate::draw::arc_points(l, t, l + w, t + hh, l + w2, t, l, t + h2));
+        pts.extend(crate::draw::arc_points(l, b - hh, l + w, b, l, b - h2, l + w2, b));
+        pts.extend(crate::draw::arc_points(r - w, b - hh, r, b, r - w2, b, r, b - h2));
+        return crate::path::figure(hdc, &pts, false, true) as i32;
+    }
     drawing(hdc, hdc, || gdi::round_rect(hdc, l, t, r, b, w, hh) as i32)
 }
 
@@ -747,6 +755,12 @@ pub extern "stdcall" fn RoundRect(h: u32, l: i32, t: i32, r: i32, b: i32, w: i32
 pub extern "stdcall" fn Ellipse(h: u32, l: i32, t: i32, r: i32, b: i32) -> i32 {
     crate::emf::rect(h16(h), crate::emf::ELLIPSE, l, t, r, b);
     let hdc = h16(h);
+    if crate::path::recording(hdc) {
+        let cy = (t + b) / 2;
+        let mut pts = crate::draw::arc_points(l, t, r, b, r, cy, r, cy);
+        pts.pop();
+        return crate::path::figure(hdc, &pts, false, true) as i32;
+    }
     drawing(hdc, hdc, || {
         let Some(d) = dc(hdc) else { return 0 };
         gdi::ellipse(d, l, t, r, b);
@@ -754,7 +768,7 @@ pub extern "stdcall" fn Ellipse(h: u32, l: i32, t: i32, r: i32, b: i32) -> i32 {
     })
 }
 
-fn read_pts(p: u32, n: i32) -> Vec<(i32, i32)> {
+pub fn read_pts(p: u32, n: i32) -> Vec<(i32, i32)> {
     if p == 0 || n <= 0 {
         return Vec::new();
     }
@@ -766,6 +780,9 @@ pub extern "stdcall" fn Polygon(h: u32, p: u32, n: i32) -> i32 {
     let hdc = h16(h);
     let pts = read_pts(p, n);
     crate::emf::poly(hdc, crate::emf::POLYGON, &pts);
+    if crate::path::figure(hdc, &pts, false, true) {
+        return 1;
+    }
     if pts.len() < 2 {
         return 0;
     }
@@ -777,6 +794,9 @@ pub extern "stdcall" fn Polyline(h: u32, p: u32, n: i32) -> i32 {
     let hdc = h16(h);
     let pts = read_pts(p, n);
     crate::emf::poly(hdc, crate::emf::POLYLINE, &pts);
+    if crate::path::figure(hdc, &pts, false, false) {
+        return 1;
+    }
     if pts.len() < 2 {
         return 0;
     }
@@ -789,6 +809,9 @@ pub extern "stdcall" fn PolylineTo(h: u32, p: u32, n: u32) -> i32 {
     let hdc = h16(h);
     let mut pts = read_pts(p, n as i32);
     crate::emf::poly(hdc, crate::emf::POLYLINETO, &pts);
+    if crate::path::lines_to(hdc, &pts) {
+        return 1;
+    }
     let Some(d) = dc(hdc) else { return 0 };
     pts.insert(0, d.s.pos);
     if let Some(&l) = pts.last() {
@@ -816,6 +839,12 @@ pub extern "stdcall" fn PolyPolygon(h: u32, p: u32, c: u32, n: i32) -> i32 {
     let hdc = h16(h);
     let polys = poly_counts(p, c, n);
     crate::emf::poly_poly(hdc, crate::emf::POLYPOLYGON, &polys);
+    if crate::path::recording(hdc) {
+        for p in &polys {
+            crate::path::figure(hdc, p, false, true);
+        }
+        return 1;
+    }
     drawing(hdc, hdc, || gdi::poly_poly(hdc, &polys) as i32)
 }
 
@@ -824,6 +853,12 @@ pub extern "stdcall" fn PolyPolyline(h: u32, p: u32, c: u32, n: u32) -> i32 {
     let hdc = h16(h);
     let polys = poly_counts(p, c, n as i32);
     crate::emf::poly_poly(hdc, crate::emf::POLYPOLYLINE, &polys);
+    if crate::path::recording(hdc) {
+        for p in &polys {
+            crate::path::figure(hdc, p, false, false);
+        }
+        return 1;
+    }
     drawing(hdc, hdc, || {
         for pl in &polys {
             gdi::poly(hdc, pl, false, false);
@@ -837,8 +872,11 @@ pub extern "stdcall" fn PolyPolyline(h: u32, p: u32, c: u32, n: u32) -> i32 {
 pub extern "stdcall" fn PolyBezier(h: u32, p: u32, n: u32) -> i32 {
     let pts = read_pts(p, n as i32);
     crate::emf::poly(h16(h), crate::emf::POLYBEZIER, &pts);
-    if pts.len() < 4 {
+    if pts.len() < 4 || pts.len() % 3 != 1 {
         return 0;
+    }
+    if crate::path::figure(h16(h), &pts, true, false) {
+        return 1;
     }
     let mut line = alloc::vec![pts[0]];
     let mut i = 0;
@@ -858,7 +896,13 @@ pub extern "stdcall" fn PolyBezier(h: u32, p: u32, n: u32) -> i32 {
 
 fn arc_like(h: u32, kind: u8, l: i32, t: i32, r: i32, b: i32, x1: i32, y1: i32, x2: i32, y2: i32) -> i32 {
     let hdc = h16(h);
-    let mut pts = crate::draw::arc_points(l, t, r, b, x1, y1, x2, y2);
+    let mut pts = crate::gdi2::arc_pts(hdc, l, t, r, b, x1, y1, x2, y2);
+    if crate::path::recording(hdc) {
+        if kind == 1 {
+            pts.insert(0, ((l + r) / 2, (t + b) / 2));
+        }
+        return crate::path::figure(hdc, &pts, false, kind != 0) as i32;
+    }
     drawing(hdc, hdc, || match kind {
         0 => gdi::poly(hdc, &pts, false, false) as i32,
         1 => {
@@ -1329,16 +1373,6 @@ pub extern "stdcall" fn UnrealizeObject(_o: u32) -> i32 {
     1
 }
 
-#[unsafe(no_mangle)]
-pub extern "stdcall" fn SetDCBrushColor(h: u32, c: u32) -> u32 {
-    let _ = h;
-    c
-}
-
-#[unsafe(no_mangle)]
-pub extern "stdcall" fn SetDCPenColor(_h: u32, c: u32) -> u32 {
-    c
-}
 
 // ---- Text ----
 
@@ -2979,69 +3013,7 @@ pub extern "stdcall" fn GetDIBColorTable(h: u32, start: u32, n: u32, p: u32) -> 
     done
 }
 
-// ---- Paths: not kept; the calls succeed and draw nothing ----
-
-#[unsafe(no_mangle)]
-pub extern "stdcall" fn BeginPath(_h: u32) -> i32 {
-    crate::emf::path(h16(_h), crate::emf::BEGIN_PATH);
-    1
-}
-
-#[unsafe(no_mangle)]
-pub extern "stdcall" fn EndPath(_h: u32) -> i32 {
-    crate::emf::path(h16(_h), crate::emf::END_PATH);
-    1
-}
-
-#[unsafe(no_mangle)]
-pub extern "stdcall" fn AbortPath(_h: u32) -> i32 {
-    1
-}
-
-#[unsafe(no_mangle)]
-pub extern "stdcall" fn StrokePath(_h: u32) -> i32 {
-    crate::emf::path(h16(_h), crate::emf::STROKE_PATH);
-    1
-}
-
-#[unsafe(no_mangle)]
-pub extern "stdcall" fn FillPath(_h: u32) -> i32 {
-    crate::emf::path(h16(_h), crate::emf::FILL_PATH);
-    1
-}
-
-#[unsafe(no_mangle)]
-pub extern "stdcall" fn StrokeAndFillPath(_h: u32) -> i32 {
-    crate::emf::path(h16(_h), crate::emf::STROKE_AND_FILL_PATH);
-    1
-}
-
-#[unsafe(no_mangle)]
-pub extern "stdcall" fn SelectClipPath(_h: u32, _m: i32) -> i32 {
-    crate::emf::select_clip_path(h16(_h), _m);
-    1
-}
-
-#[unsafe(no_mangle)]
-pub extern "stdcall" fn CloseFigure(_h: u32) -> i32 {
-    crate::emf::path(h16(_h), crate::emf::CLOSE_FIGURE);
-    1
-}
-
-#[unsafe(no_mangle)]
-pub extern "stdcall" fn FlattenPath(_h: u32) -> i32 {
-    1
-}
-
-#[unsafe(no_mangle)]
-pub extern "stdcall" fn WidenPath(_h: u32) -> i32 {
-    1
-}
-
-#[unsafe(no_mangle)]
-pub extern "stdcall" fn PathToRegion(_h: u32) -> u32 {
-    0
-}
+// ---- Paths: gdi2.rs and path.rs ----
 
 // ---- Printing (no printers yet) ----
 

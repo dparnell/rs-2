@@ -556,6 +556,25 @@ them away. AddFontMemResourceEx does the same with a file's bytes (PM's
 private `Rs2GpiLoadFontData`), for the process and not listed, until
 RemoveFontMemResourceEx. A family named as a built-in face stays the
 built-in one; collections and CFF outlines are not added.
+GDI paths are kept (path.rs): between BeginPath and EndPath the line
+and shape calls (MoveToEx, LineTo, the poly calls, PolyBezierTo,
+PolyDraw, ArcTo, AngleArc, Rectangle, RoundRect, Ellipse, Arc, Pie,
+Chord) add figures instead of drawing, arcs as lines along the curve
+and text not at all; GetPath gives them back, and StrokePath, FillPath,
+StrokeAndFillPath, PathToRegion, SelectClipPath, FlattenPath and
+WidenPath use them. gdi2.rs has the less common calls: the arc
+direction (which Arc, Pie, Chord and ArcTo follow), the miter limit,
+the bounds rectangle, SetRelAbs, the colour adjustment and the DC pen
+and brush colours are kept and reported back; LineDDA,
+CombineTransform, PlgBlt (an upright parallelogram is StretchBlt,
+another drawn pel by pel), PolyTextOut, TranslateCharsetInfo,
+EnumObjects (the 16 VGA colours' pens and brushes, the hatches),
+GetCharWidthFloat, GdiComment (into a metafile being recorded), meta
+and random regions (from the clip box), colour spaces (kept;
+LCS_sRGB stock), ICM (no profiles; every colour in gamut) and the
+gamma ramp (kept; the display is not changed).
+CreateScalableFontResource writes the .FOT as a copy of the TrueType
+file.
 GetCharWidth(32)W measures a character as the W text functions draw
 it (narrowed through the process code page), so it agrees with
 GetTextExtentPoint32W; widths are kept to 65535 pels, not 255.

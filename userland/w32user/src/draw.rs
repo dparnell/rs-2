@@ -30,7 +30,7 @@ pub fn arc_points(l: i32, t: i32, r: i32, b: i32, x1: i32, y1: i32, x2: i32, y2:
 
 const PI: f32 = core::f32::consts::PI;
 
-fn sin(x: f32) -> f32 {
+pub fn sin(x: f32) -> f32 {
     // Range-reduced Taylor series: plenty for pels.
     let mut x = x % (2.0 * PI);
     if x > PI {
@@ -46,11 +46,11 @@ fn sin(x: f32) -> f32 {
     sum
 }
 
-fn cos(x: f32) -> f32 {
+pub fn cos(x: f32) -> f32 {
     sin(x + PI / 2.0)
 }
 
-fn atan2(y: f32, x: f32) -> f32 {
+pub fn atan2(y: f32, x: f32) -> f32 {
     if x == 0.0 && y == 0.0 {
         return 0.0;
     }
@@ -74,7 +74,7 @@ fn atan2(y: f32, x: f32) -> f32 {
     }
 }
 
-fn sqrt(v: f32) -> f32 {
+pub fn sqrt(v: f32) -> f32 {
     let r: f32;
     unsafe { core::arch::asm!("sqrtss {0}, {1}", out(xmm_reg) r, in(xmm_reg) v, options(nostack, pure, nomem)) };
     r

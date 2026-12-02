@@ -714,6 +714,8 @@ pub fn palette_colors(hdc: u16) -> Vec<u32> {
 pub static BORROWED_DC: crate::Global<u16> = crate::Global::new(0);
 
 pub fn release_dc(hdc: u16) -> bool {
+    crate::path::forget(hdc);
+    crate::gdi2::forget(hdc);
     if hdc != 0 && *BORROWED_DC.get() == hdc {
         *BORROWED_DC.get() = 0;
         unclip(hdc);

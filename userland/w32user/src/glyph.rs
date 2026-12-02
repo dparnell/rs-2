@@ -1080,3 +1080,14 @@ pub extern "stdcall" fn GetFontData(h: u32, table: u32, offset: u32, p: u32, n: 
         k as u32
     })
 }
+
+/// GDI32's undecorated names (the A forms).
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn GetGlyphOutline(h: u32, c: u32, f: u32, gm: u32, cb: u32, buf: u32, mat: u32) -> u32 {
+    GetGlyphOutlineA(h, c, f, gm, cb, buf, mat)
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn GetKerningPairs(h: u32, n: u32, p: u32) -> u32 {
+    GetKerningPairsA(h, n, p)
+}
