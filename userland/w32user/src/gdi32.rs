@@ -12,7 +12,7 @@
 use alloc::vec::Vec;
 
 use crate::bitmap::{self, display_bits, new_bitmap};
-use crate::gdi::{self, dc, obj, Font, Obj, Pat, DcKind, FACES, OBJ_BASE, OPAQUE, TRANSPARENT};
+use crate::gdi::{self, dc, obj, Font, Obj, Pat, DcKind, OBJ_BASE, OPAQUE, TRANSPARENT};
 use crate::pm::*;
 use crate::region;
 use crate::{read_rect, wide_str, write_point, write_rect, Global};
@@ -1226,12 +1226,12 @@ pub extern "stdcall" fn CreateFontIndirectExA(p: u32) -> u32 {
 
 /// The face name of a font.
 fn face_name(f: &Font) -> &'static [u8] {
-    FACES[(f.wface as usize).min(FACES.len() - 1)].name
+    gdi::wface_of(f.wface).name
 }
 
 /// A LOGFONT (A: 60 bytes, W: 92) of a font.
 pub fn logfont(f: &Font, wide: bool) -> Vec<u8> {
-    let wf = &FACES[(f.wface as usize).min(FACES.len() - 1)];
+    let wf = gdi::wface_of(f.wface);
     let h = if f.height == 0 { 16 } else { f.height };
     let mut b = Vec::with_capacity(92);
     for v in [h, f.width, 0, 0, f.weight as i32] {
@@ -1621,7 +1621,7 @@ pub extern "stdcall" fn GetCharABCWidthsW(h: u32, f: u32, l: u32, p: u32) -> i32
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn GetTextCharset(h: u32) -> i32 {
     match dc(h16(h)).and_then(|d| obj(d.s.font)) {
-        Some(Obj::Font(f)) => FACES[(f.wface as usize).min(FACES.len() - 1)].charset as i32,
+        Some(Obj::Font(f)) => gdi::wface_of(f.wface).charset as i32,
         _ => 0,
     }
 }
@@ -1643,7 +1643,8 @@ fn enum_fonts(h: u32, name: &[u8], f: u32, lp: u32, wide: bool) -> i32 {
     // One font per face (no face named), or each size of a raster face
     // and each style of a TrueType one (WIN16's EnumFonts).
     let mut list: Vec<(usize, i32, u32, bool)> = Vec::new();
-    for (i, wf) in FACES.iter().enumerate() {
+    for i in (0..gdi::face_count()).filter(|&i| gdi::face_listed(i)) {
+        let wf = gdi::wface_of(i as u8);
         if name.is_empty() {
             let height = if wf.tt { -16 } else { wf.sizes.first().copied().unwrap_or(16) };
             list.push((i, height, if i == 0 { 700 } else { 400 }, false));
@@ -1661,7 +1662,7 @@ fn enum_fonts(h: u32, name: &[u8], f: u32, lp: u32, wide: bool) -> i32 {
     }
     let mut r = 1;
     for (i, height, weight, italic) in list {
-        let wf = &FACES[i];
+        let wf = gdi::wface_of(i as u8);
         let ft = gdi::face_font(i as u8, height, weight as u16, italic);
         // NEWTEXTMETRICEX: the font's metrics in a scratch DC.
         let mem = bitmap::create_memory_dc();
@@ -1759,34 +1760,107 @@ pub extern "stdcall" fn EnumFontFamiliesExW(h: u32, lf: u32, f: u32, lp: u32, _f
     enum_fonts(h, &name, f, lp, true)
 }
 
-#[unsafe(no_mangle)]
-pub extern "stdcall" fn AddFontResourceA(_f: u32) -> i32 {
-    0
+/// A file name argument (A or W form; a NULL is empty).
+fn file_arg(p: u32, wide: bool) -> Vec<u8> {
+    match (p, wide) {
+        (0, _) => Vec::new(),
+        (_, true) => crate::narrow(unsafe { crate::wstr(p as *const u16) }),
+        (_, false) => unsafe { crate::cstr(p as *const u8) }.to_vec(),
+    }
+}
+
+/// AddFontResource(Ex): a TrueType file's faces (one; a bare name is
+/// also looked for in PSFONTS) become Windows faces of its family name,
+/// drawn by PM from the file (GpiLoadFonts); each style's file of a
+/// family adds to the one face, which EnumFonts lists unless
+/// FR_NOT_ENUM. A family named as one of the built-in faces stays the
+/// built-in one. Returns how many fonts were added: 0 for a file PM
+/// cannot draw (a .FON, a collection, CFF outlines).
+fn add_font_resource(name: &[u8], fl: u32) -> i32 {
+    const FR_NOT_ENUM: u32 = 0x20;
+    let Some((data, path)) = font_file(name) else { return 0 };
+    let Some(file) = gpi::fontfile::parse(&data) else { return 0 };
+    let [face] = &file.faces[..] else { return 0 };
+    if !file.truetype || unsafe { crate::pm::GpiLoadFonts(crate::hab(), crate::z(&path).as_ptr()) } == 0 {
+        return 0;
+    }
+    let family = crate::narrow(&face.family);
+    let style = (face.weight >= 600) as usize + 2 * face.italic as usize;
+    let added = gdi::added();
+    let k = match added.iter().position(|a| a.face.name.eq_ignore_ascii_case(&family)) {
+        Some(k) => k,
+        None => {
+            let wf = gdi::WFace { name: alloc::boxed::Box::leak(family.into_boxed_slice()), pm: 5, family: face.pitch_family, tt: true, charset: face.charset, sizes: &[] };
+            added.push(gdi::Added { face: alloc::boxed::Box::leak(alloc::boxed::Box::new(wf)), files: Default::default(), listed: false });
+            added.len() - 1
+        }
+    };
+    let a = &mut added[k];
+    if a.files[style].as_deref() != Some(&path[..]) {
+        a.files[style] = Some(path);
+        crate::glyph::forget_added(k);
+    }
+    a.listed |= fl & FR_NOT_ENUM == 0;
+    1
+}
+
+/// RemoveFontResource(Ex): the file's face goes (fonts made from it
+/// keep drawing); FALSE if it was not added.
+fn remove_font_resource(name: &[u8]) -> i32 {
+    let Some((_, path)) = font_file(name) else { return 0 };
+    let mut any = false;
+    for a in gdi::added().iter_mut() {
+        for f in a.files.iter_mut() {
+            if f.as_deref().is_some_and(|f| f.eq_ignore_ascii_case(&path)) {
+                *f = None;
+                any = true;
+            }
+        }
+    }
+    if any {
+        unsafe { crate::pm::GpiUnloadFonts(crate::hab(), crate::z(&path).as_ptr()) };
+    }
+    any as i32
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn AddFontResourceW(_f: u32) -> i32 {
-    0
+pub extern "stdcall" fn AddFontResourceA(f: u32) -> i32 {
+    add_font_resource(&file_arg(f, false), 0)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn AddFontResourceExA(_f: u32, _fl: u32, _r: u32) -> i32 {
-    0
+pub extern "stdcall" fn AddFontResourceW(f: u32) -> i32 {
+    add_font_resource(&file_arg(f, true), 0)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn AddFontResourceExW(_f: u32, _fl: u32, _r: u32) -> i32 {
-    0
+pub extern "stdcall" fn AddFontResourceExA(f: u32, fl: u32, _r: u32) -> i32 {
+    add_font_resource(&file_arg(f, false), fl)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn RemoveFontResourceA(_f: u32) -> i32 {
-    0
+pub extern "stdcall" fn AddFontResourceExW(f: u32, fl: u32, _r: u32) -> i32 {
+    add_font_resource(&file_arg(f, true), fl)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn RemoveFontResourceW(_f: u32) -> i32 {
-    0
+pub extern "stdcall" fn RemoveFontResourceA(f: u32) -> i32 {
+    remove_font_resource(&file_arg(f, false))
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn RemoveFontResourceW(f: u32) -> i32 {
+    remove_font_resource(&file_arg(f, true))
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn RemoveFontResourceExA(f: u32, _fl: u32, _r: u32) -> i32 {
+    remove_font_resource(&file_arg(f, false))
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn RemoveFontResourceExW(f: u32, _fl: u32, _r: u32) -> i32 {
+    remove_font_resource(&file_arg(f, true))
 }
 
 #[unsafe(no_mangle)]
@@ -1795,6 +1869,17 @@ pub extern "stdcall" fn AddFontMemResourceEx(_p: u32, _n: u32, _r: u32, count: u
         crate::wr32(count, 0, 0);
     }
     0
+}
+
+/// A font file named as Windows names one (a bare name also looked for
+/// in PSFONTS): its bytes and OS/2 path.
+fn font_file(name: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
+    let path: Vec<u8> = name.iter().map(|&c| if c == b'/' { b'\\' } else { c }).collect();
+    let bare = !path.iter().any(|&c| c == b'\\' || c == b':');
+    crate::emf::read_path(&path).map(|d| (d, path.clone())).or_else(|| {
+        let ps = crate::glyph::psfonts_path(&path);
+        if bare { crate::emf::read_path(&ps).map(|d| (d, ps)) } else { None }
+    })
 }
 
 /// GetFontResourceInfo(W)(file, size, buffer, type): what a font file
@@ -1813,13 +1898,7 @@ fn font_resource_info(name: Vec<u8>, size: u32, p: u32, ty: u32, wide: bool) -> 
     if size == 0 || name.is_empty() {
         return fail(ERROR_INVALID_PARAMETER);
     }
-    let path: Vec<u8> = name.iter().map(|&c| if c == b'/' { b'\\' } else { c }).collect();
-    let bare = !path.iter().any(|&c| c == b'\\' || c == b':');
-    let found = crate::emf::read_path(&path).map(|d| (d, path.clone())).or_else(|| {
-        let ps = crate::glyph::psfonts_path(&path);
-        if bare { crate::emf::read_path(&ps).map(|d| (d, ps)) } else { None }
-    });
-    let Some((data, path)) = found else { return fail(ERROR_FILE_NOT_FOUND) };
+    let Some((data, path)) = font_file(&name) else { return fail(ERROR_FILE_NOT_FOUND) };
     let Some(file) = gpi::fontfile::parse(&data) else { return fail(ERROR_INVALID_PARAMETER) };
     let text = |w: &[u16]| -> Vec<u8> {
         let mut b = Vec::new();

@@ -80,6 +80,14 @@ static void triangle(float r, float g, float b)
 
 /* ---- GLU's tessellator (CALLBACK: stdcall) ---- */
 
+/* EnumFontFamilies: counts the faces. */
+static int CALLBACK count_faces(const LOGFONTA *lf, const TEXTMETRICA *tm, DWORD type, LPARAM lp)
+{
+    (void)lf, (void)tm, (void)type;
+    ++*(int *)lp;
+    return 1;
+}
+
 static int tess_begin, tess_vertices, tess_end;
 
 static void CALLBACK tbegin(GLenum mode)
@@ -465,6 +473,54 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
             BOOL missing = friw && !friw(L"NOSUCH.TTF", &n, &cnt, 0) && GetLastError() == ERROR_FILE_NOT_FOUND;
             checkv("GetFontResourceInfo: count, description, LOGFONT, TrueType, path", ok, (long)n);
             checkv("GetFontResourceInfo: sizes and errors", sized && small && missing, (long)z);
+        }
+        /* AddFontResource: a family from TrueType files. */
+        {
+            HFONT lsf = CreateFontA(-40, 0, 0, 0, FW_NORMAL, 0, 0, 0, ANSI_CHARSET, 0, 0, 0, 0, "Liberation Serif");
+            HFONT lsb = CreateFontA(-40, 0, 0, 0, FW_BOLD, 0, 0, 0, ANSI_CHARSET, 0, 0, 0, 0, "Liberation Serif");
+            HFONT ari = CreateFontA(-40, 0, 0, 0, FW_NORMAL, 0, 0, 0, ANSI_CHARSET, 0, 0, 0, 0, "Arial");
+            HFONT was = SelectObject(dc, lsf);
+            char tf[64] = "";
+            GetTextFaceA(dc, sizeof tf, tf);
+            check("AddFontResource: an unknown serif face is Times New Roman before", !strcmp(tf, "Times New Roman"));
+            int added = AddFontResourceA("LIBSERIF.TTF") + AddFontResourceExA("LIBSERFB.TTF", FR_PRIVATE, 0);
+            int none = AddFontResourceA("NOSUCH.TTF");
+            DeleteObject(lsf);
+            lsf = CreateFontA(-40, 0, 0, 0, FW_NORMAL, 0, 0, 0, ANSI_CHARSET, 0, 0, 0, 0, "Liberation Serif");
+            SelectObject(dc, lsf);
+            GetTextFaceA(dc, sizeof tf, tf);
+            SIZE ls, as;
+            GetTextExtentPoint32A(dc, "Hello, wide world", 17, &ls);
+            ABC lh;
+            int abcok = GetCharABCWidthsA(dc, 'H', 'H', &lh) && lh.abcB > 0;
+            static char om2[512];
+            OUTLINETEXTMETRICA *o2 = (OUTLINETEXTMETRICA *)om2;
+            int otm = GetOutlineTextMetricsA(dc, sizeof om2, o2) && !strcmp(om2 + (UINT_PTR)o2->otmpFullName, "Liberation Serif");
+            BYTE hb[2];
+            int data = GetFontData(dc, 0x64616568, 18, hb, 2) == 2 && (hb[0] << 8 | hb[1]) == 2048;
+            SelectObject(dc, lsb);
+            int botm = GetOutlineTextMetricsA(dc, sizeof om2, o2) && !strcmp(om2 + (UINT_PTR)o2->otmpFullName, "Liberation Serif Bold");
+            SelectObject(dc, ari);
+            GetTextExtentPoint32A(dc, "Hello, wide world", 17, &as);
+            int listed = 0;
+            EnumFontFamiliesA(dc, "Liberation Serif", (FONTENUMPROCA)count_faces, (LPARAM)&listed);
+            checkv("AddFontResource: the face draws, measures and enumerates",
+                   added == 2 && none == 0 && !strcmp(tf, "Liberation Serif") && ls.cx != as.cx && ls.cx > 0 && abcok &&
+                       otm && data && botm && listed == 4,
+                   (long)ls.cx);
+            int r1 = RemoveFontResourceA("LIBSERIF.TTF"), r2 = RemoveFontResourceA("LIBSERIF.TTF");
+            int r3 = RemoveFontResourceExA("LIBSERFB.TTF", FR_PRIVATE, 0);
+            HFONT gone = CreateFontA(-40, 0, 0, 0, FW_NORMAL, 0, 0, 0, ANSI_CHARSET, 0, 0, 0, 0, "Liberation Serif");
+            SelectObject(dc, gone);
+            GetTextFaceA(dc, sizeof tf, tf);
+            listed = 0;
+            EnumFontFamiliesA(dc, "Liberation Serif", (FONTENUMPROCA)count_faces, (LPARAM)&listed);
+            checkv("RemoveFontResource: the face goes", r1 && !r2 && r3 && !strcmp(tf, "Times New Roman") && listed == 0, (long)listed);
+            SelectObject(dc, was);
+            DeleteObject(lsf);
+            DeleteObject(lsb);
+            DeleteObject(ari);
+            DeleteObject(gone);
         }
         /* GetCharacterPlacement: left to right, kerned when asked. */
         {

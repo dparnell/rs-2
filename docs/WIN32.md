@@ -546,7 +546,13 @@ the face with IBM's Type 1 font, which it is metric compatible with.
 GetFontResourceInfo(W) tells what a font file holds (gpi's `fontfile`:
 TrueType, OpenType, collections and .FON modules; a bare name is
 looked for in PSFONTS): the font count, description, LOGFONTs, whether
-it is TrueType and its path. AddFontResource is still a stub.
+it is TrueType and its path. AddFontResource(Ex) adds a TrueType file's
+family as a Windows face (each style's file to the one face): PM draws
+it from the file (`GpiLoadFonts`), the glyph functions read it, and
+EnumFonts lists it unless FR_NOT_ENUM; RemoveFontResource(Ex) takes it
+away. A family named as a built-in face stays the built-in one; .FON
+files, collections and CFF outlines are not added, and
+AddFontMemResourceEx is still a stub.
 GetCharABCWidths takes A and B from the same outlines at the scale PM
 draws with, and C so that the three add up to GetCharWidth's advance
 (the raster faces: B the width); GetCharABCWidthsFloat the same

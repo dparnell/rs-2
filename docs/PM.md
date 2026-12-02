@@ -1090,7 +1090,11 @@ The GPI covers:
   OS/2's format) for the process; `GpiQueryFonts` offers them with
   `QF_PRIVATE`, `GpiCreateLogFont` picks one by lMatch or by face and
   size, and they draw with their own proportional glyphs (Klondike's
-  CARDSYM.FON). A logical font of the face "System VIO" is the VIO
+  CARDSYM.FON). A TrueType file instead adds outline faces by its
+  names (the family, the family with " Bold" and " Italic" as it is
+  styled, its full name), offered to every process, as Windows'
+  AddFontResource does (W32USER's is built on it), until
+  `GpiUnloadFonts`. A logical font of the face "System VIO" is the VIO
   font at the asked cell (lMaxBaselineExt x lAveCharWidth: IBM's image
   font of that cell where installed, the built-in 8x16 cells, else the
   monospaced face at that height; HyperACCESS Lite's terminal).

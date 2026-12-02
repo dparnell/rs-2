@@ -16,7 +16,11 @@
 //! - IBM's image fonts (DSPRES.DLL, HELV.FON, TIMES.FON, COURIER.FON,
 //!   COURIERI.FON, SYSMONO.FON) are offered to every process as if it
 //!   had loaded them with GpiLoadFonts, so an image face at a size they
-//!   have is IBM's bitmap.
+//!   have is IBM's bitmap;
+//! - a TrueType file a program loads with GpiLoadFonts (W32USER's
+//!   AddFontResource) adds outline faces by its names ("Family",
+//!   "Family Bold", its full name), offered to every process as
+//!   Windows' AddFontResource does, until GpiUnloadFonts.
 //!
 //! Without the files, everything is unscii (gpi's built-in font).
 
@@ -70,6 +74,9 @@ pub struct Fonts {
     public: Vec<(&'static [u8], Os2FontInfo, &'static Font)>,
     pub system: Option<&'static Font>,
     pub mono: Option<&'static Font>,
+    /// Faces from loaded TrueType files (face FACES.len() + k): (face
+    /// name, the file, upper case, its outlines, offered).
+    added: Vec<(&'static [u8], Vec<u8>, &'static dyn Outlines, bool)>,
 }
 
 fn boot_drive() -> u8 {
@@ -103,17 +110,59 @@ fn file(name: &'static [u8]) -> Option<&'static dyn Outlines> {
     Some(t)
 }
 
-/// The FACES index of a face name.
+/// The face index of a face name (FACES, then the loaded files').
 pub fn face_index(face: &[u8]) -> Option<usize> {
-    FACES.iter().position(|(n, _)| n.eq_ignore_ascii_case(face))
+    FACES.iter().position(|(n, _)| n.eq_ignore_ascii_case(face)).or_else(|| {
+        st().fonts.added.iter().position(|(n, _, _, on)| *on && n.eq_ignore_ascii_case(face)).map(|k| FACES.len() + k)
+    })
+}
+
+/// Offer a TrueType file's faces (`file` upper case): its family with
+/// " Bold" and " Italic" as it is styled, its full name, and the family
+/// itself if no face has that name. False if it is not one.
+pub fn load_outline_file(file: &[u8], data: Vec<u8>) -> bool {
+    let data: &'static [u8] = Box::leak(data.into_boxed_slice());
+    let Some(t) = Ttf::parse(data) else { return false };
+    let mut styled = t.family.clone();
+    if t.bold {
+        styled.extend_from_slice(b" Bold");
+    }
+    if t.italic {
+        styled.extend_from_slice(b" Italic");
+    }
+    let (family, full) = (t.family.clone(), t.full_name.clone());
+    let t: &'static dyn Outlines = Box::leak(Box::new(t));
+    for name in [styled, full, family] {
+        if name.is_empty() || face_index(&name).is_some() {
+            continue;
+        }
+        let added = &mut st().fonts.added;
+        if let Some(a) = added.iter_mut().find(|a| a.0.eq_ignore_ascii_case(&name) && a.1 == file) {
+            a.3 = true;
+        } else {
+            added.push((Box::leak(name.into_boxed_slice()), file.to_vec(), t, true));
+        }
+    }
+    true
+}
+
+/// Stop offering a loaded file's faces (fonts made from them keep
+/// drawing). False if none were offered.
+pub fn unload_outline_file(file: &[u8]) -> bool {
+    let mut any = false;
+    for a in st().fonts.added.iter_mut().filter(|a| a.1 == file && a.3) {
+        a.3 = false;
+        any = true;
+    }
+    any
 }
 
 /// The face's variant with the given style, if there is one
 /// ("Helvetica" bold: "Helvetica Bold").
 pub fn styled(i: usize, bold: bool, italic: bool) -> usize {
-    let has = |w: &[u8]| FACES[i].0.windows(w.len()).any(|x| x == w);
+    let has = |w: &[u8]| face_name(i).windows(w.len()).any(|x| x == w);
     let (bold, italic) = (bold || has(b"Bold"), italic || has(b"Italic"));
-    let base = FACES[i].0;
+    let base = face_name(i);
     let base = base.strip_suffix(b" Italic").unwrap_or(base);
     let base = base.strip_suffix(b" Bold").unwrap_or(base);
     // The image faces' styles come from their outline families.
@@ -136,7 +185,10 @@ pub fn styled(i: usize, bold: bool, italic: bool) -> usize {
 
 /// The name of face `i`.
 pub fn face_name(i: usize) -> &'static [u8] {
-    FACES.get(i).map_or(b"", |f| f.0)
+    match FACES.get(i) {
+        Some(f) => f.0,
+        None => st().fonts.added.get(i - FACES.len()).map_or(b"", |a| a.0),
+    }
 }
 
 /// The outlines of face `i` (FACES index).
@@ -144,8 +196,10 @@ pub fn source(i: usize) -> Option<&'static Source> {
     if let Some(&(_, s)) = st().fonts.sources.iter().find(|(k, _)| *k == i) {
         return Some(s);
     }
-    let (face, names) = *FACES.get(i)?;
-    let t = names.iter().find_map(|n| file(n))?;
+    let (face, t) = match FACES.get(i) {
+        Some(&(face, names)) => (face, names.iter().find_map(|n| file(n))?),
+        None => st().fonts.added.get(i - FACES.len()).map(|a| (a.0, a.2))?,
+    };
     let face_name: &'static str = core::str::from_utf8(face).unwrap_or("Helvetica");
     let s: &'static Source = Box::leak(Box::new(Source::new(face_name, t, 0.0)));
     st().fonts.sources.push((i, s));

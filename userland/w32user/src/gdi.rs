@@ -35,12 +35,14 @@ pub enum DcKind {
 }
 
 /// A font: the face (0 system, 1 monospaced, 2 sans, 3 serif, 4 the
-/// monospaced outline face), the cell height in pels (0: the face's own),
-/// weight, italic, underline.
+/// monospaced outline face, 5 one AddFontResource added, drawn by its
+/// name), the cell height in pels (0: the face's own), weight, italic,
+/// underline.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Font {
     pub face: u8,
-    /// The Windows face it is (an index in `FACES`).
+    /// The Windows face it is (`wface`: an index in `FACES`, then the
+    /// added faces).
     pub wface: u8,
     pub height: i32,
     pub width: i32,
@@ -175,6 +177,54 @@ pub const FACES: &[WFace] = &[
     WFace { name: b"Times New Roman", pm: 3, family: 0x12, tt: true, charset: 0, sizes: &[] },
 ];
 
+/// A face AddFontResource added: its family's TrueType files by style
+/// (regular, bold, italic, bold italic; OS/2 paths), which PM offers as
+/// faces by their names (GpiLoadFonts). Face FACES.len() + k.
+pub struct Added {
+    pub face: &'static WFace,
+    pub files: [Option<Vec<u8>>; 4],
+    /// Not FR_NOT_ENUM: EnumFonts lists it.
+    pub listed: bool,
+}
+
+static ADDED: Global<Vec<Added>> = Global::new(Vec::new());
+
+pub fn added() -> &'static mut Vec<Added> {
+    ADDED.get()
+}
+
+/// Whether an added face still has a file (RemoveFontResource took
+/// them all: it is gone).
+fn offered(a: &Added) -> bool {
+    a.files.iter().any(|f| f.is_some())
+}
+
+/// The Windows face `i` (FACES, then the added ones; Arial for one out
+/// of range).
+pub fn wface_of(i: u8) -> &'static WFace {
+    let i = i as usize;
+    match FACES.get(i) {
+        Some(f) => f,
+        None => added().get(i - FACES.len()).map_or(&FACES[6], |a| a.face),
+    }
+}
+
+/// How many Windows faces there are (with the added ones), and whether
+/// face `i` is offered to EnumFonts.
+pub fn face_count() -> usize {
+    FACES.len() + added().len()
+}
+
+pub fn face_listed(i: usize) -> bool {
+    i < FACES.len() || added().get(i - FACES.len()).is_some_and(|a| a.listed && offered(a))
+}
+
+/// An added face's file for a style (the nearest it has).
+pub fn added_file(i: u8, style: usize) -> Option<&'static [u8]> {
+    let a = added().get((i as usize).checked_sub(FACES.len())?)?;
+    [style, style & 1, style & 2, 0, 1, 2, 3].iter().find_map(|&s| a.files[s].as_deref())
+}
+
 /// Other names programs use for these faces: Windows 3.0's, PM's and
 /// the usual substitutes.
 const ALIASES: &[(&[u8], u8)] = &[
@@ -194,7 +244,12 @@ const ALIASES: &[(&[u8], u8)] = &[
 /// The face index of a Windows face name (or alias).
 pub fn find_face(name: &[u8]) -> Option<u8> {
     let n = trim_nul(name);
-    FACES.iter().position(|f| f.name.eq_ignore_ascii_case(n)).map(|i| i as u8).or_else(|| ALIASES.iter().find(|a| a.0.eq_ignore_ascii_case(n)).map(|a| a.1))
+    FACES
+        .iter()
+        .position(|f| f.name.eq_ignore_ascii_case(n))
+        .or_else(|| added().iter().position(|a| offered(a) && a.face.name.eq_ignore_ascii_case(n)).map(|k| FACES.len() + k))
+        .map(|i| i as u8)
+        .or_else(|| ALIASES.iter().find(|a| a.0.eq_ignore_ascii_case(n)).map(|a| a.1))
 }
 
 fn trim_nul(s: &[u8]) -> &[u8] {
@@ -204,7 +259,7 @@ fn trim_nul(s: &[u8]) -> &[u8] {
 /// A font of a face at a cell height (raster faces) or em height
 /// (TrueType, negative), with a weight and slant (EnumFonts).
 pub fn face_font(wface: u8, height: i32, weight: u16, italic: bool) -> Font {
-    let f = &FACES[wface as usize];
+    let f = wface_of(wface);
     // The system font is drawn as PM's at its own size.
     let height = if wface == 0 { 0 } else { height };
     Font { face: f.pm, wface, height, width: 0, weight, italic, underline: false }
@@ -926,9 +981,11 @@ pub fn apply_font(d: &mut Dc) {
         1 => b"System Monospaced",
         3 => b"Times New Roman",
         4 => b"Courier",
+        5 => wface_of(f.wface).name,
         _ => b"Helvetica",
     };
-    fat[8..8 + face.len()].copy_from_slice(face);
+    let n = face.len().min(31);
+    fat[8..8 + n].copy_from_slice(&face[..n]);
     let outline = f.face >= 2;
     if outline {
         // FATTR_FONTUSE_OUTLINE
@@ -1340,7 +1397,7 @@ pub fn font_of(height: i32, width: i32, weight: u16, italic: bool, underline: bo
     });
     // A named face is drawn with its own PM face (Fixedsys and Terminal
     // with the monospaced outline one, System at a size with Helvetica).
-    let pm = match FACES[wface as usize].pm {
+    let pm = match wface_of(wface).pm {
         0 if height != 0 => 2,
         1 => 4,
         p => p,
@@ -1368,7 +1425,7 @@ pub fn text_metrics(hdc: u16) -> [u8; 31] {
         Some(Obj::Font(f)) => f,
         _ => sys_font(),
     };
-    let wf = &FACES[(f.wface as usize).min(FACES.len() - 1)];
+    let wf = wface_of(f.wface);
     let fixed = wf.family & 3 == 1 || f.face == 1 || f.face == 4;
     // Fixed-pitch fonts' widest character is their width.
     let max = if fixed { ave } else { max };

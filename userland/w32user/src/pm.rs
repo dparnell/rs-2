@@ -251,6 +251,10 @@ unsafe extern "C" {
     pub fn GpiSetPatternSet(hps: u32, set: i32) -> u32;
     #[link_name = "PMGPI.368"]
     pub fn GpiCreateLogFont(hps: u32, name: *const u8, lcid: i32, fat: *const u8) -> i32;
+    #[link_name = "PMGPI.400"]
+    pub fn GpiLoadFonts(hab: u32, file: *const u8) -> u32;
+    #[link_name = "PMGPI.555"]
+    pub fn GpiUnloadFonts(hab: u32, file: *const u8) -> u32;
     #[link_name = "PMGPI.510"]
     pub fn GpiSetCharBox(hps: u32, p: *const i32) -> u32;
     #[link_name = "PMGPI.396"]

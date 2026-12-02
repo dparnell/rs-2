@@ -4,7 +4,8 @@
 //! GetOutlineTextMetricsA/W, GetKerningPairsA/W, GetFontLanguageInfo,
 //! the ABC widths, GetGlyphIndicesA/W, the glyph index (`I`) widths and
 //! extents, GetCharacterPlacementA/W and GetFontUnicodeRanges from the
-//! same file; GetFontData from the face's TrueType file.
+//! same file; GetFontData from the face's TrueType file. A face
+//! AddFontResource added is read from its own files.
 //!
 //! The outlines are those of the file PM draws the DC's face with (as
 //! PMWIN's fonts.rs picks it: IBM's Type 1 font in PSFONTS where
@@ -47,12 +48,24 @@ const FILES: [[(&[u8], &[u8]); 4]; 3] = [
     [(b"COUR.PFB", b"LIBMONO.TTF"), (b"COURB.PFB", b"LIBMONOB.TTF"), (b"COURI.PFB", b"LIBMONOI.TTF"), (b"COURBI.PFB", b"LIBMONBI.TTF")],
 ];
 
+/// A family's (sans, serif, mono, then 3 + k for added face k) cache by
+/// style, grown as families are asked for.
+type Slots<T> = crate::Global<Vec<[Option<T>; 4]>>;
+
+fn slots<T: Copy>(g: &'static Slots<T>, family: usize) -> &'static mut [Option<T>; 4] {
+    let v = g.get();
+    if v.len() <= family {
+        v.resize(family + 1, [None; 4]);
+    }
+    &mut v[family]
+}
+
 /// The faces read so far (each once; None: neither file is there).
-static FONTS: crate::Global<[[Option<Option<&'static dyn Outlines>>; 4]; 3]> = crate::Global::new([[None; 4]; 3]);
+static FONTS: Slots<Option<&'static dyn Outlines>> = crate::Global::new(Vec::new());
 
 /// Each face's kerning pairs (Unicode, font units) and its units per em,
 /// read once.
-static KERNING: crate::Global<[[Option<&'static (Vec<(char, char, i32)>, f64)>; 4]; 3]> = crate::Global::new([[None; 4]; 3]);
+static KERNING: Slots<&'static (Vec<(char, char, i32)>, f64)> = crate::Global::new(Vec::new());
 
 /// A file's path in the boot drive's PSFONTS (no NUL).
 pub fn psfonts_path(name: &[u8]) -> Vec<u8> {
@@ -86,9 +99,29 @@ fn read_file(name: &[u8]) -> Option<Vec<u8>> {
     Some(data)
 }
 
+/// Forget what was read of an added face (AddFontResource gave it other
+/// files).
+pub fn forget_added(k: usize) {
+    *slots(&FONTS, 3 + k) = [None; 4];
+    *slots(&KERNING, 3 + k) = [None; 4];
+    *slots(&RANGES, 3 + k) = [None; 4];
+    *slots(&TT_FILES, 3 + k) = [None; 4];
+}
+
+/// The TrueType file of an added face's style (AddFontResource's).
+fn added_file(family: usize, style: usize) -> Option<Vec<u8>> {
+    let a = gdi::added().get(family - 3)?;
+    crate::emf::read_path(a.files[style].as_deref()?)
+}
+
 fn face(family: usize, style: usize) -> Option<&'static dyn Outlines> {
-    let slot = &mut FONTS.get()[family][style];
+    let slot = &mut slots(&FONTS, family)[style];
     if let Some(f) = *slot {
+        return f;
+    }
+    if family >= 3 {
+        let f = added_file(family, style).and_then(|d| Ttf::parse(Box::leak(d.into_boxed_slice()))).map(|t| &*Box::leak(Box::new(t)) as &'static dyn Outlines);
+        *slot = Some(f);
         return f;
     }
     let (pfb, ttf) = FILES[family][style];
@@ -99,7 +132,7 @@ fn face(family: usize, style: usize) -> Option<&'static dyn Outlines> {
         name.extend_from_slice(&pfb[..pfb.len() - 3]);
         name.extend_from_slice(b"PFM");
         let k = read_file(&name).map(|d| pfm_kerning(&d)).unwrap_or((Vec::new(), 1000.0));
-        KERNING.get()[family][style] = Some(Box::leak(Box::new(k)));
+        slots(&KERNING, family)[style] = Some(Box::leak(Box::new(k)));
         Some(Box::leak(Box::new(t)))
     } else if let Some(d) = read_file(ttf) {
         let d: &'static [u8] = Box::leak(d.into_boxed_slice());
@@ -143,12 +176,14 @@ fn dc_face(hdc: u16) -> Option<(gdi::Font, f64, f64, &'static dyn Outlines, (usi
     // character box twice it (apply_font).
     let xr = if f.width > 0 && hpx > 0 { (f.width * 2) as f64 / hpx as f64 } else { 1.0 };
     let family = match f.face {
+        5 => 3 + f.wface as usize - gdi::FACES.len(),
         3 => 1,
         1 | 4 => 2,
         _ => 0,
     };
+    // The style asked for, else the nearest the family has.
     let style = (f.weight >= 600) as usize + 2 * f.italic as usize;
-    let style = if face(family, style).is_some() { style } else { 0 };
+    let style = [style, style & 1, style & 2, 0, 1, 2, 3].into_iter().find(|&s| face(family, s).is_some())?;
     let font = face(family, style)?;
     Some((f, em, xr, font, (family, style)))
 }
@@ -392,7 +427,7 @@ pub extern "stdcall" fn GetGlyphOutlineW(h: u32, c: u32, f: u32, gm: u32, cb: u3
 fn outline_text_metrics(h: u32, cb: u32, p: u32, wide: bool) -> u32 {
     let hdc = (h & 0xffff) as u16;
     let Some((f, em, xr, font, _)) = dc_face(hdc) else { return 0 };
-    let wf = &gdi::FACES[(f.wface as usize).min(gdi::FACES.len() - 1)];
+    let wf = &gdi::wface_of(f.wface);
     if !wf.tt {
         return 0;
     }
@@ -535,10 +570,10 @@ fn pfm_kerning(d: &[u8]) -> (Vec<(char, char, i32)>, f64) {
 /// once) and pels per unit.
 fn kerning(hdc: u16) -> Option<(&'static [(char, char, i32)], f64)> {
     let (f, em, xr, font, (family, style)) = dc_face(hdc)?;
-    if !gdi::FACES[(f.wface as usize).min(gdi::FACES.len() - 1)].tt {
+    if !gdi::wface_of(f.wface).tt {
         return None;
     }
-    let slot = &mut KERNING.get()[family][style];
+    let slot = &mut slots(&KERNING, family)[style];
     let k: &'static (Vec<(char, char, i32)>, f64) = match *slot {
         Some(k) => k,
         None => {
@@ -655,7 +690,7 @@ fn ab(outline: &[Op], s: f64) -> (i32, i32) {
 /// x stretch in), and the font (None for the raster faces).
 fn tt_face(hdc: u16) -> Option<(f64, &'static dyn Outlines)> {
     let (f, em, xr, font, _) = dc_face(hdc)?;
-    if !gdi::FACES[(f.wface as usize).min(gdi::FACES.len() - 1)].tt {
+    if !gdi::wface_of(f.wface).tt {
         return None;
     }
     Some((font.scale_for(em) * xr, font))
@@ -941,7 +976,7 @@ pub extern "stdcall" fn GetCharacterPlacementW(h: u32, t: u32, n: i32, max: i32,
 
 /// Each face's Unicode coverage as (first, count) runs and the number of
 /// characters, read once.
-static RANGES: crate::Global<[[Option<&'static (Vec<(u16, u16)>, u32)>; 4]; 3]> = crate::Global::new([[None; 4]; 3]);
+static RANGES: Slots<&'static (Vec<(u16, u16)>, u32)> = crate::Global::new(Vec::new());
 
 /// Characters as (first, count) runs, and how many.
 fn runs(chars: impl Iterator<Item = u16>) -> (Vec<(u16, u16)>, u32) {
@@ -968,10 +1003,10 @@ pub extern "stdcall" fn GetFontUnicodeRanges(h: u32, p: u32) -> u32 {
     const GS_8BIT_INDICES: u32 = 1;
     crate::fpu_quiet("GetFontUnicodeRanges", || {
         let Some((f, _, _, font, (family, style))) = dc_face((h & 0xffff) as u16) else { return 0 };
-        let tt = gdi::FACES[(f.wface as usize).min(gdi::FACES.len() - 1)].tt;
+        let tt = gdi::wface_of(f.wface).tt;
         let raster;
         let (v, n): (&[(u16, u16)], u32) = if tt {
-            let slot = &mut RANGES.get()[family][style];
+            let slot = &mut slots(&RANGES, family)[style];
             let r: &'static (Vec<(u16, u16)>, u32) = match *slot {
                 Some(r) => r,
                 None => {
@@ -1004,7 +1039,7 @@ pub extern "stdcall" fn GetFontUnicodeRanges(h: u32, p: u32) -> u32 {
 }
 
 /// Each face's TrueType file, read once (None: not there).
-static TT_FILES: crate::Global<[[Option<Option<&'static [u8]>>; 4]; 3]> = crate::Global::new([[None; 4]; 3]);
+static TT_FILES: Slots<Option<&'static [u8]>> = crate::Global::new(Vec::new());
 
 /// GetFontData(hdc, table, offset, buffer, n): bytes of the DC's
 /// TrueType face's file: from `offset` into the table tagged `table` (as
@@ -1017,11 +1052,14 @@ static TT_FILES: crate::Global<[[Option<Option<&'static [u8]>>; 4]; 3]> = crate:
 pub extern "stdcall" fn GetFontData(h: u32, table: u32, offset: u32, p: u32, n: u32) -> u32 {
     crate::fpu_quiet("GetFontData", || {
         let Some((f, _, _, _, (family, style))) = dc_face((h & 0xffff) as u16) else { return GDI_ERROR };
-        if !gdi::FACES[(f.wface as usize).min(gdi::FACES.len() - 1)].tt {
+        if !gdi::wface_of(f.wface).tt {
             return GDI_ERROR;
         }
-        let slot = &mut TT_FILES.get()[family][style];
-        let file = *slot.get_or_insert_with(|| read_file(FILES[family][style].1).map(|d| &*Box::leak(d.into_boxed_slice())));
+        let slot = &mut slots(&TT_FILES, family)[style];
+        let file = *slot.get_or_insert_with(|| {
+            let d = if family >= 3 { added_file(family, style) } else { read_file(FILES[family][style].1) };
+            d.map(|d| &*Box::leak(d.into_boxed_slice()))
+        });
         let Some(d) = file else { return GDI_ERROR };
         let be = |o: usize, k: usize| d.get(o..o + k).map(|b| b.iter().fold(0usize, |v, &x| v << 8 | x as usize));
         let data: &[u8] = if table == 0 {

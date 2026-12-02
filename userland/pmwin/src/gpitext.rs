@@ -770,7 +770,8 @@ unsafe extern "C" {
 
 /// GpiLoadFonts(hab, pszFilename): the image fonts of a font file (a
 /// resource DLL: RT_FONTDIR lists the RT_FONT resources) for this
-/// process. TRUE when the file has any.
+/// process, or a TrueType file's outline faces (fonts.rs). TRUE when the
+/// file has any.
 #[unsafe(no_mangle)]
 pub extern "C" fn GpiLoadFonts(_hab: u32, file: *const u8) -> u32 {
     if file.is_null() {
@@ -778,6 +779,11 @@ pub extern "C" fn GpiLoadFonts(_hab: u32, file: *const u8) -> u32 {
     }
     let name: Vec<u8> = (0..).map(|i| unsafe { *file.add(i) }).take_while(|&b| b != 0).collect();
     let key = name.to_ascii_uppercase();
+    if let Some(data) = crate::gpiseg::read_file(&name)
+        && matches!(data.get(..4), Some([0, 1, 0, 0] | b"true"))
+    {
+        return crate::fonts::load_outline_file(&key, data) as u32;
+    }
     if loaded().iter().flatten().any(|l| l.file == key) {
         return 1;
     }
@@ -838,7 +844,7 @@ pub extern "C" fn GpiUnloadFonts(_hab: u32, file: *const u8) -> u32 {
         return 0;
     }
     let key: Vec<u8> = (0..).map(|i| unsafe { *file.add(i) }).take_while(|&b| b != 0).map(|b: u8| b.to_ascii_uppercase()).collect();
-    let mut any = false;
+    let mut any = crate::fonts::unload_outline_file(&key);
     for l in loaded().iter_mut() {
         if l.as_ref().is_some_and(|l| l.file == key) {
             *l = None;
