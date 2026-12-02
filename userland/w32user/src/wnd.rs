@@ -1105,10 +1105,18 @@ pub fn create(c: &Create) -> u16 {
         return crate::fail(8, 0);
     }
     let s = u();
-    let mut hwnd = s.next_hwnd;
-    while s.wnds.iter().any(|w| w.hwnd == hwnd) {
-        hwnd = hwnd.wrapping_add(4).max(0x4004);
-    }
+    // An HWND no window in the system has (foreign.rs), else one this
+    // process does not use.
+    let hwnd = match crate::foreign::alloc_hwnd(client, s.next_hwnd) {
+        Some(h) => h,
+        None => {
+            let mut hwnd = s.next_hwnd;
+            while s.wnds.iter().any(|w| w.hwnd == hwnd) {
+                hwnd = hwnd.wrapping_add(4).max(0x4004);
+            }
+            hwnd
+        }
+    };
     s.next_hwnd = hwnd.wrapping_add(4).max(0x4004);
     s.wnds.push(Box::new(Wnd {
         hwnd,
@@ -1896,6 +1904,7 @@ pub fn destroy_window(h: u16) -> bool {
 fn forget(h: u16) {
     if let Some(i) = u().wnds.iter().position(|w| w.hwnd == h) {
         let w = u().wnds.remove(i);
+        crate::foreign::free_hwnd(h, w.client);
         u().timers.retain(|t| t.hwnd != h);
         u().gone.push(w);
     }
@@ -2846,6 +2855,10 @@ extern "C" fn pm_wndproc(pmh: u32, msg: u32, mp1: u32, mp2: u32) -> u32 {
         return deliver(h, m, wp, lp, false);
     }
     // A message another thread (or process) sent.
+    // WM_COPYDATA from another process (its data in shared memory).
+    if msg == crate::foreign::XCOPY {
+        return crate::foreign::receive_copydata(h, mp1, mp2);
+    }
     if msg & 0xffff_0000 == XSEND_A || msg & 0xffff_0000 == XSEND_W {
         let Some((p, uni)) = wnd(h).map(|w| (w.proc_, w.unicode)) else { return 0 };
         return call_conv(p, uni, h, msg as u16, mp1, mp2, msg & 0xffff_0000 == XSEND_W);

@@ -1084,19 +1084,30 @@ Unnamed objects stay in the process. ADV32's `synchild` checks it.
 
 ### Other processes' windows and handles
 
-A Win32 HWND is a small number in its own process's table (W32USER), so
-another process's window is found through PM, whose windows are the
-system's (foreign.rs). FindWindow(Ex), when no window of this process
+A Win32 HWND is a small number, and unique in the system: W32USER takes
+each window's from a table in named shared memory (`\SHAREMEM\W32\HWNDS`,
+foreign.rs) that maps it to the window's PM client (a slot whose PM
+window is gone is free again). So a handle passed to another process as
+a number is that window there too, as on Windows: SendMessage,
+PostMessage, IsWindow and GetWindowThreadProcessId find it in the table
+when it is not one of the process's own. Another process's window is
+also found through PM, whose windows are the system's. FindWindow(Ex), when no window of this process
 matches, walks PM's top-level windows of other processes that are Win32
 windows (a `Win32Wnd` client, alone or a frame's FID_CLIENT) and asks
 each owner with a private PM message (XQUERY) whether its class and text
 are the ones wanted, given as atoms of PM's system atom table. A window
-found so is `0x40000000 | its PM client`, which no window of ours has.
+found so is its HWND from the table (else `0x40000000 | its PM client`,
+which no window of ours has).
 SendMessage (and the Timeout and Notify forms) to it is the cross-thread
 send (XSEND_A/W: the owner's thread runs the procedure and its result
 comes back), PostMessage the posted form (POSTED); IsWindow and
 GetWindowThreadProcessId answer for it. The parameters go as they are,
-so only messages without pointers mean the same there.
+so only messages without pointers mean the same there, but for
+WM_COPYDATA: its COPYDATASTRUCT and data are copied into gettable shared
+memory, which the receiver takes before its procedure has them (XCOPY)
+and gives back after, as Windows copies them. (Firebird's local protocol
+delivers database events so: its server sends WM_COPYDATA to the event
+window whose HWND its client gave it.)
 
 OpenProcess on a process that is not our child was signalled at once
 (DosWaitChild said "not our child", taken as ended); it now ends when

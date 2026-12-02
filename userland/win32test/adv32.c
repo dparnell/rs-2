@@ -2611,6 +2611,7 @@ static void module_scope(void)
 static int xwnd_posted;
 static HANDLE xwnd_child;
 static int xwnd_child_running;
+static int xwnd_copied;
 
 static LRESULT CALLBACK xwnd_proc(HWND h, UINT m, WPARAM wp, LPARAM lp)
 {
@@ -2619,6 +2620,12 @@ static LRESULT CALLBACK xwnd_proc(HWND h, UINT m, WPARAM wp, LPARAM lp)
     if (m == WM_USER + 2) {
         xwnd_posted = (int)wp;
         return 0;
+    }
+    if (m == WM_COPYDATA) {
+        /* Another process's data, here. */
+        COPYDATASTRUCT *cd = (COPYDATASTRUCT *)lp;
+        xwnd_copied = cd->dwData == 0x1234 && cd->cbData == 6 && memcmp(cd->lpData, "hello", 6) == 0;
+        return 77;
     }
     if (m == WM_USER + 3) {
         /* The child's handle to itself, made for this process: the child
@@ -2630,7 +2637,7 @@ static LRESULT CALLBACK xwnd_proc(HWND h, UINT m, WPARAM wp, LPARAM lp)
     return DefWindowProcA(h, m, wp, lp);
 }
 
-static int xwndchild(const char *ppid)
+static int xwndchild(const char *ppid, const char *phwnd)
 {
     HWND h = FindWindowA("ADV32XWND", "ADV32 cross-process");
     DWORD pid = 0;
@@ -2662,9 +2669,22 @@ static int xwndchild(const char *ppid)
         if (p != NULL)
             CloseHandle(p);
     }
+    {
+        COPYDATASTRUCT cd;
+        HWND raw = (HWND)strtoul(phwnd, NULL, 16);
+        cd.dwData = 0x1234;
+        cd.cbData = 6;
+        cd.lpData = "hello";
+        if (h != NULL && SendMessageA(h, WM_COPYDATA, 0, (LPARAM)&cd) == 77)
+            bits |= 128;
+        /* The parent's HWND, a number passed on the command line, is its
+           window here too (Firebird's client gives its server its own). */
+        if (raw == h && IsWindow(raw) && SendMessageA(raw, WM_USER + 1, 1, 2) == 3)
+            bits |= 256;
+    }
     snprintf(m, sizeof m, "xwndchild: hwnd %p pid %lu bits %x", (void *)h, (unsigned long)pid, bits);
     OutputDebugStringA(m);
-    return 0x100 | bits;
+    return 0x1000 | bits;
 }
 
 /* The service control manager: there, with no services (IntraWeb's
@@ -2700,7 +2720,7 @@ static void cross_process_windows(void)
     h = CreateWindowA("ADV32XWND", "ADV32 cross-process", WS_OVERLAPPEDWINDOW, 0, 0, 100, 100, NULL, NULL, wc.hInstance, NULL);
     check("CreateWindow(ADV32XWND)", h != NULL);
     GetModuleFileNameA(NULL, self, sizeof self);
-    snprintf(cmd, sizeof cmd, "\"%s\" xwndchild %lu", self, (unsigned long)GetCurrentProcessId());
+    snprintf(cmd, sizeof cmd, "\"%s\" xwndchild %lu %lx", self, (unsigned long)GetCurrentProcessId(), (unsigned long)(ULONG_PTR)h);
     memset(&si, 0, sizeof si);
     si.cb = sizeof si;
     if (!CreateProcessA(NULL, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
@@ -2715,13 +2735,15 @@ static void cross_process_windows(void)
     while (PeekMessageA(&msg, NULL, 0, 0, PM_REMOVE))
         DispatchMessageA(&msg);
     GetExitCodeProcess(pi.hProcess, &code);
-    checkv("FindWindow: another process's window", (code & 0x101) == 0x101, (long)code);
-    checkv("SendMessage to another process's window: its result", (code & 0x102) == 0x102, (long)code);
-    checkv("PostMessage to another process's window", (code & 0x104) == 0x104 && xwnd_posted == 9, (long)code);
-    checkv("GetWindowThreadProcessId: the other process", (code & 0x108) == 0x108, (long)code);
-    checkv("FindWindow: no window of another title or class", (code & 0x110) == 0x110, (long)code);
-    checkv("OpenProcess: a running process that is not our child is not signalled", (code & 0x120) == 0x120, (long)code);
-    checkv("DuplicateHandle into another process: its handle to itself", (code & 0x140) == 0x140 && xwnd_child_running, (long)xwnd_child_running);
+    checkv("FindWindow: another process's window", (code & 0x1001) == 0x1001, (long)code);
+    checkv("SendMessage to another process's window: its result", (code & 0x1002) == 0x1002, (long)code);
+    checkv("PostMessage to another process's window", (code & 0x1004) == 0x1004 && xwnd_posted == 9, (long)code);
+    checkv("GetWindowThreadProcessId: the other process", (code & 0x1008) == 0x1008, (long)code);
+    checkv("FindWindow: no window of another title or class", (code & 0x1010) == 0x1010, (long)code);
+    checkv("OpenProcess: a running process that is not our child is not signalled", (code & 0x1020) == 0x1020, (long)code);
+    checkv("DuplicateHandle into another process: its handle to itself", (code & 0x1040) == 0x1040 && xwnd_child_running, (long)xwnd_child_running);
+    checkv("WM_COPYDATA from another process: its data, its result back", (code & 0x1080) == 0x1080 && xwnd_copied, (long)code);
+    checkv("An HWND passed to another process as a number", (code & 0x1100) == 0x1100, (long)code);
     check("DuplicateHandle into another process: signalled when it ended", xwnd_child != NULL && WaitForSingleObject(xwnd_child, 5000) == WAIT_OBJECT_0);
     if (xwnd_child != NULL)
         CloseHandle(xwnd_child);
@@ -2749,8 +2771,8 @@ int main(int argc, char **argv)
         return overchild(0);
     if (argc > 1 && strcmp(argv[1], "modchild") == 0)
         return modchild();
-    if (argc > 2 && strcmp(argv[1], "xwndchild") == 0)
-        return xwndchild(argv[2]);
+    if (argc > 3 && strcmp(argv[1], "xwndchild") == 0)
+        return xwndchild(argv[2], argv[3]);
     registry();
     security();
     crypto();
