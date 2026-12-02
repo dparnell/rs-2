@@ -88,11 +88,25 @@ const CMD_TRANSFER_FROM_HOST_3D: u32 = 0x0206;
 const CMD_SUBMIT_3D: u32 = 0x0207;
 const RESP_OK_CAPSET_INFO: u32 = 0x1102;
 const RESP_OK_CAPSET: u32 = 0x1103;
+const RESP_OK_MAP_INFO: u32 = 0x1106;
+const CMD_RESOURCE_CREATE_BLOB: u32 = 0x010c;
+const CMD_RESOURCE_MAP_BLOB: u32 = 0x0208;
+const CMD_RESOURCE_UNMAP_BLOB: u32 = 0x0209;
 /// Feature bits: 3D (virgl) and context types (CTX_CREATE's context_init).
 const F_VIRGL: u64 = 1 << 0;
+const F_RESOURCE_BLOB: u64 = 1 << 3;
 const F_CONTEXT_INIT: u64 = 1 << 4;
+/// The host-visible shared memory region (VIRTIO_GPU_SHM_ID_HOST_VISIBLE)
+/// that MAP_BLOB maps host resources into.
+const SHM_HOST_VISIBLE: u8 = 1;
+/// Where MAP_BLOB puts resources in it: a multiple of this (the host's
+/// pages may be 16 KB: Apple Silicon).
+const HOSTMEM_ALIGN: u64 = 64 * 1024;
 /// ctrl_hdr.flags: the command carries a fence.
 const FLAG_FENCE: u32 = 1;
+/// The header's ring_idx is valid (fences on that ring of the context:
+/// VIRTIO_GPU_FLAG_INFO_RING_IDX, with F_CONTEXT_INIT).
+const FLAG_INFO_RING_IDX: u32 = 2;
 /// Configuration: num_capsets.
 const CFG_NUM_CAPSETS: usize = 12;
 const CMD_UPDATE_CURSOR: u32 = 0x0300;
@@ -230,10 +244,20 @@ struct Gpu {
     context_init: bool,
     capsets: Vec<Capset>,
     next_fence: u64,
+    /// VIRTIO_GPU_F_RESOURCE_BLOB was negotiated; the host-visible
+    /// region (physical address, length) and its free ranges (offset,
+    /// length), kept sorted.
+    blob: bool,
+    hostmem: Option<(u64, u64)>,
+    hostmem_free: Vec<(u64, u64)>,
 }
 
 /// The highest fence number the device has returned.
 static FENCE_DONE: AtomicU64 = AtomicU64::new(0);
+/// Fences handed out and not yet returned. With rings (F_CONTEXT_INIT)
+/// they come back in any order: a fence is done when it and every older
+/// one are ([`fence_done`]).
+static OUTSTANDING: SpinLock<alloc::collections::BTreeSet<u64>> = SpinLock::new(alloc::collections::BTreeSet::new());
 
 static GPU: SpinLock<Option<Gpu>> = SpinLock::new(None);
 /// The driver shows a framebuffer ([`tick`] has flushing to do).
@@ -271,6 +295,7 @@ impl Gpu {
                     if r != RESP_OK_NODATA {
                         crate::println!("virtio-gpu: fenced command {cmd:#x} failed ({r:#x})");
                     }
+                    OUTSTANDING.lock().remove(&fence);
                     FENCE_DONE.fetch_max(fence, Ordering::AcqRel);
                 }
                 None => found |= Some(u.head) == head,
@@ -338,11 +363,21 @@ impl Gpu {
     /// Queue a fenced command of context `ctx` (header, `body`, then
     /// `data`) without waiting: its fence number.
     fn fenced(&mut self, cmd: u32, ctx: u32, body: &[u32], data: &[u8]) -> Option<u64> {
+        self.fenced_ring(cmd, ctx, None, body, data)
+    }
+
+    /// [`Gpu::fenced`] on ring `ring` of the context (its own timeline on
+    /// the host), when given.
+    fn fenced_ring(&mut self, cmd: u32, ctx: u32, ring: Option<u8>, body: &[u32], data: &[u8]) -> Option<u64> {
         let len = HDR + body.len() * 4 + data.len();
         let resp = len.next_multiple_of(64);
         let mem = Dma::new(resp + HDR)?;
         let fence = self.next_fence;
-        let words = [cmd, FLAG_FENCE, fence as u32, (fence >> 32) as u32, ctx, 0];
+        let (flags, ring_word) = match ring {
+            Some(r) if self.context_init => (FLAG_FENCE | FLAG_INFO_RING_IDX, r as u32),
+            _ => (FLAG_FENCE, 0),
+        };
+        let words = [cmd, flags, fence as u32, (fence >> 32) as u32, ctx, ring_word];
         for (i, w) in words.iter().chain(body.iter()).enumerate() {
             unsafe { (mem.ptr(i * 4) as *mut u32).write_volatile(*w) };
         }
@@ -354,6 +389,7 @@ impl Gpu {
         let bufs = [Buf::out(mem.addr(0), len), Buf::into(mem.addr(resp), HDR)];
         let head = self.q.add(&bufs)?;
         self.next_fence += 1;
+        OUTSTANDING.lock().insert(fence);
         self.inflight[head as usize] = Some(Inflight::Fenced { fence, cmd, mem, resp });
         self.q.kick();
         Some(fence)
@@ -509,10 +545,11 @@ impl Gpu {
 }
 
 pub fn attach(mut dev: Device) {
-    if dev.negotiate(F_VIRGL | F_CONTEXT_INIT).is_none() {
+    if dev.negotiate(F_VIRGL | F_RESOURCE_BLOB | F_CONTEXT_INIT).is_none() {
         return;
     }
-    let (virgl, context_init) = (dev.has(F_VIRGL), dev.has(F_CONTEXT_INIT));
+    let (virgl, context_init, blob) = (dev.has(F_VIRGL), dev.has(F_CONTEXT_INIT), dev.has(F_RESOURCE_BLOB));
+    let hostmem = if blob { dev.shared_memory(SHM_HOST_VISIBLE) } else { None };
     let (Some(q), Some(mem), Some(tick_mem)) = (dev.queue(0, QUEUE_SIZE), Dma::new(4096), Dma::new(4096)) else {
         crate::println!("virtio-gpu {}: cannot set up the control queue", dev.name());
         dev.fail();
@@ -546,6 +583,9 @@ pub fn attach(mut dev: Device) {
         context_init,
         capsets: Vec::new(),
         next_fence: 1,
+        blob,
+        hostmem,
+        hostmem_free: hostmem.map(|(_, n)| alloc::vec![(0, n)]).unwrap_or_default(),
     };
     if virgl {
         let n = g.dev.cfg32(CFG_NUM_CAPSETS);
@@ -558,6 +598,12 @@ pub fn attach(mut dev: Device) {
             }
         }
         crate::println!("virtio-gpu: 3D (virgl){}", if context_init { ", context types" } else { "" });
+    }
+    if blob {
+        match hostmem {
+            Some((p, n)) => crate::println!("virtio-gpu: blob resources, host-visible memory {} MB at {p:#x}", n >> 20),
+            None => crate::println!("virtio-gpu: blob resources (no host-visible memory)"),
+        }
     }
     let displays = g.display_info();
     g.preferred = displays.first().copied().unwrap_or((1024, 768));
@@ -885,6 +931,106 @@ pub fn resource_create_3d(res: u32, c: &Create3d, pages: &[u64]) -> bool {
     true
 }
 
+/// Blob resources (VIRTIO_GPU_F_RESOURCE_BLOB), and the size of the
+/// host-visible memory MAP_BLOB maps them into (0: none).
+pub fn blob() -> (bool, u64) {
+    GPU.lock().as_ref().map_or((false, 0), |g| (g.blob, g.hostmem.map_or(0, |h| h.1)))
+}
+
+/// RESOURCE_CREATE_BLOB: resource `res` of context `ctx` (0 for guest
+/// memory only), `size` bytes: in `blob_mem` (1 guest pages, 2 the
+/// host's memory, 3 both), with VIRTGPU_BLOB_FLAG_* `flags`, for the
+/// context's object `blob_id`. Guest memory comes from `pages` (4 KB
+/// frames, merged into runs).
+pub fn resource_create_blob(ctx: u32, res: u32, blob_mem: u32, flags: u32, blob_id: u64, size: u64, pages: &[u64]) -> bool {
+    let mut runs: Vec<(u64, u32)> = Vec::new();
+    for &p in pages {
+        match runs.last_mut() {
+            Some((a, n)) if *a + *n as u64 == p && *n < 1 << 30 => *n += 4096,
+            _ => runs.push((p, 4096)),
+        }
+    }
+    let Some(mem) = Dma::new(64 + HDR + 32 + runs.len() * 16) else { return false };
+    let mut words = vec![CMD_RESOURCE_CREATE_BLOB, 0, 0, 0, ctx, 0];
+    words.extend_from_slice(&[res, blob_mem, flags, runs.len() as u32, blob_id as u32, (blob_id >> 32) as u32, size as u32, (size >> 32) as u32]);
+    for &(a, n) in &runs {
+        words.extend_from_slice(&[a as u32, (a >> 32) as u32, n, 0]);
+    }
+    for (i, w) in words.iter().enumerate() {
+        unsafe { (mem.ptr(64 + i * 4) as *mut u32).write_volatile(*w) };
+    }
+    let mut g = GPU.lock();
+    let Some(gpu) = g.as_mut() else { return false };
+    if !gpu.blob {
+        return false;
+    }
+    let bufs = [Buf::out(mem.addr(64), words.len() * 4), Buf::into(mem.addr(0), HDR)];
+    let r = if gpu.call_bufs(CMD_RESOURCE_CREATE_BLOB, &bufs) { unsafe { (mem.ptr(0) as *const u32).read_volatile() } } else { 0 };
+    if r != RESP_OK_NODATA {
+        crate::println!("virtio-gpu: blob resource {res} not created ({r:#x})");
+        return false;
+    }
+    true
+}
+
+/// RESOURCE_MAP_BLOB: put host resource `res` (`size` bytes) into the
+/// host-visible memory. Returns its physical address there, its offset
+/// (for [`unmap_blob`]) and the host's map_info (VIRTIO_GPU_MAP_CACHE_*:
+/// 1 cached, 2 uncached, 3 write-combined).
+pub fn map_blob(ctx: u32, res: u32, size: u64) -> Option<(u64, u64, u32)> {
+    let mut g = GPU.lock();
+    let gpu = g.as_mut()?;
+    let (base, _) = gpu.hostmem?;
+    let need = size.max(1).next_multiple_of(HOSTMEM_ALIGN);
+    let i = gpu.hostmem_free.iter().position(|&(o, n)| {
+        let a = o.next_multiple_of(HOSTMEM_ALIGN);
+        a + need <= o + n
+    })?;
+    let (o, n) = gpu.hostmem_free[i];
+    let at = o.next_multiple_of(HOSTMEM_ALIGN);
+    let mut left = Vec::new();
+    if at > o {
+        left.push((o, at - o));
+    }
+    if at + need < o + n {
+        left.push((at + need, o + n - at - need));
+    }
+    gpu.hostmem_free.splice(i..i + 1, left);
+    let r = gpu.call_ctx(CMD_RESOURCE_MAP_BLOB, ctx, &[res, 0, at as u32, (at >> 32) as u32], HDR + 8);
+    if r != RESP_OK_MAP_INFO {
+        crate::println!("virtio-gpu: MAP_BLOB of resource {res} failed ({r:#x})");
+        free_hostmem(gpu, at, need);
+        return None;
+    }
+    let info = gpu.get(SYNC_RESP + HDR);
+    Some((base + at, at, info))
+}
+
+/// RESOURCE_UNMAP_BLOB of a resource [`map_blob`] put at `offset`
+/// (`size` bytes); the range is free again.
+pub fn unmap_blob(ctx: u32, res: u32, offset: u64, size: u64) -> bool {
+    let mut g = GPU.lock();
+    let Some(gpu) = g.as_mut() else { return false };
+    let ok = gpu.ok_ctx(CMD_RESOURCE_UNMAP_BLOB, ctx, &[res, 0]);
+    free_hostmem(gpu, offset, size.max(1).next_multiple_of(HOSTMEM_ALIGN));
+    ok
+}
+
+/// Give a range of host-visible memory back, joining its neighbours.
+fn free_hostmem(gpu: &mut Gpu, at: u64, n: u64) {
+    let f = &mut gpu.hostmem_free;
+    let i = f.iter().position(|&(o, _)| o > at).unwrap_or(f.len());
+    f.insert(i, (at, n));
+    if i + 1 < f.len() && f[i].0 + f[i].1 == f[i + 1].0 {
+        f[i].1 += f[i + 1].1;
+        f.remove(i + 1);
+    }
+    if i > 0 && f[i - 1].0 + f[i - 1].1 == f[i].0 {
+        f[i - 1].1 += f[i].1;
+        f.remove(i);
+    }
+}
+
 /// RESOURCE_UNREF (the host lets go of the backing too).
 pub fn resource_unref(res: u32) -> bool {
     let mut g = GPU.lock();
@@ -904,8 +1050,14 @@ pub fn transfer_3d(ctx: u32, res: u32, to_host: bool, t: &Transfer3d) -> Option<
 /// SUBMIT_3D of a command stream (`cmds`, whole dwords) to context `ctx`,
 /// fenced: its fence number.
 pub fn submit_3d(ctx: u32, cmds: &[u8]) -> Option<u64> {
+    submit_3d_ring(ctx, None, cmds)
+}
+
+/// [`submit_3d`] on ring `ring` of the context (F_CONTEXT_INIT; venus
+/// contexts have several).
+pub fn submit_3d_ring(ctx: u32, ring: Option<u8>, cmds: &[u8]) -> Option<u64> {
     let mut g = GPU.lock();
-    g.as_mut()?.fenced(CMD_SUBMIT_3D, ctx, &[cmds.len() as u32, 0], cmds)
+    g.as_mut()?.fenced_ring(CMD_SUBMIT_3D, ctx, ring, &[cmds.len() as u32, 0], cmds)
 }
 
 /// Show 3D resource `res` (the mode's size, `w` x `h`) on scanout 0 in
@@ -951,9 +1103,10 @@ pub fn last_fence() -> u64 {
     GPU.lock().as_ref().map_or(0, |g| g.next_fence - 1)
 }
 
-/// Whether fence `f` has signalled (0 always has).
+/// Whether fence `f` and every fence before it have signalled (0 always
+/// has).
 pub fn fence_done(f: u64) -> bool {
-    FENCE_DONE.load(Ordering::Acquire) >= f
+    f == 0 || (FENCE_DONE.load(Ordering::Acquire) >= f && OUTSTANDING.lock().first().is_none_or(|&o| o > f))
 }
 
 /// Wait up to `ms` for fence `f`, collecting what the device returns

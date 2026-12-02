@@ -9,7 +9,7 @@
 //!                  [--vmware] [--pvscsi IMG] [--pvscsi-cd ISO] [--scsi-hba MODEL]
 //!                  [--virtio-disk IMG]... [--virtio-scsi IMG]... [--virtio-cd ISO]...
 //!                  [--virtio-input|--virtio-kbd|--virtio-mouse|--virtio-tablet]
-//!                  [--virtio-rng] [--virtio-console PATH] [--agent] [--virtio-gpu|--virtio-gpu-pci|--virtio-gpu-gl]
+//!                  [--virtio-rng] [--virtio-console PATH] [--agent] [--virtio-gpu|--virtio-gpu-pci|--virtio-gpu-gl|--virtio-gpu-blob]
 //!                  [--virtio-legacy] [--boot-virtio]
 //!                  [--net [MODEL]] [--virtio-net] [--net-model MODEL] [--hostfwd RULE]... [--guestfwd RULE]... [--tftp DIR]
 //!                  [--sound [hda|ac97|es1370]] [--sound-wav FILE] [--sound-in FILE|tone:HZ]
@@ -70,7 +70,9 @@
 //! server on work/qemu-spice.sock as its GL display; this needs a QEMU
 //! built with virglrenderer: on macOS UTM's, through
 //! tools/qemu-utm/qemu-utm.sh, which is used when `RS2_QEMU` is not set
-//! and UTM.app is there). `RS2_QEMU` names the QEMU binary for any run.
+//! and UTM.app is there). `--virtio-gpu-blob` is `--virtio-gpu-gl` with
+//! blob resources and a 256 MB host-visible memory region (`blob=on,
+//! hostmem=256M`). `RS2_QEMU` names the QEMU binary for any run.
 //! `--virtio-legacy` makes the block, SCSI, entropy
 //! and console devices legacy-only (virtio 0.9.5). `--boot-virtio` boots
 //! from the first virtio disk (no ESP directory).
@@ -197,6 +199,8 @@ struct Opts {
     boot_virtio: bool,
     /// `run`: virtio-gpu display: "virtio-vga" or "virtio-gpu-pci".
     virtio_gpu: Option<&'static str>,
+    /// More properties for the virtio-gpu device (`--virtio-gpu-blob`).
+    virtio_gpu_props: &'static str,
     /// `run`: a NIC on QEMU user networking (device model), extra
     /// host forwarding rules.
     net: Option<String>,
@@ -269,6 +273,7 @@ fn parse(args: &[String]) -> Opts {
         virtio_legacy: false,
         boot_virtio: false,
         virtio_gpu: None,
+        virtio_gpu_props: "",
         net: None,
         hostfwd: vec![],
         guestfwd: vec![],
@@ -382,6 +387,10 @@ fn parse(args: &[String]) -> Opts {
             "--virtio-gpu" => o.virtio_gpu = Some("virtio-vga"),
             "--virtio-gpu-pci" => o.virtio_gpu = Some("virtio-gpu-pci"),
             "--virtio-gpu-gl" => o.virtio_gpu = Some("virtio-gpu-gl-pci"),
+            "--virtio-gpu-blob" => {
+                o.virtio_gpu = Some("virtio-gpu-gl-pci");
+                o.virtio_gpu_props = ",blob=on,hostmem=256M";
+            }
             "--boot-virtio" => o.boot_virtio = true,
             "--net" => {
                 // An optional model: `--net vmxnet3`.
@@ -1918,7 +1927,7 @@ fn virtio_devices(o: &Opts, c: &mut Command) {
         c.args(["-device", "virtio-keyboard-pci,id=vkbd"]);
     }
     if let Some(model) = o.virtio_gpu {
-        c.args(["-vga", "none", "-device", model]);
+        c.args(["-vga", "none", "-device"]).arg(format!("{model}{}", o.virtio_gpu_props));
         if model == "virtio-gpu-gl-pci" {
             let spice = socket_path(&run_dir(), "qemu-spice.sock");
             let _ = std::fs::remove_file(&spice);

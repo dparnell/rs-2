@@ -32,6 +32,7 @@ const CAP_COMMON: u8 = 1;
 const CAP_NOTIFY: u8 = 2;
 const CAP_ISR: u8 = 3;
 const CAP_DEVICE: u8 = 4;
+const CAP_SHARED_MEMORY: u8 = 8;
 
 // Common configuration (struct virtio_pci_common_cfg).
 const DEVICE_FEATURE_SELECT: usize = 0x00;
@@ -129,6 +130,32 @@ fn map_cap(d: &bus::Device, bar: u8, offset: u32, len: u32) -> Option<*mut u8> {
     Some(mmio::map(base + offset as u64, len as u64))
 }
 
+/// A shared memory region's window (VIRTIO_PCI_CAP_SHARED_MEMORY_CFG with
+/// id `id`): physical address and length. The capability is a
+/// virtio_pci_cap64: offset and length have high halves at +16 and +20.
+fn shared_memory_window(d: &bus::Device, id: u8) -> Option<(u64, u64)> {
+    if d.read(0x04) >> 16 & 0x10 == 0 {
+        return None;
+    }
+    let mut off = cfg8(d, 0x34) & !3;
+    let mut guard = 0;
+    while off >= 0x40 && guard < 48 {
+        guard += 1;
+        if cfg8(d, off) == 0x09 && cfg8(d, off + 3) == CAP_SHARED_MEMORY && cfg8(d, off + 5) == id && cfg8(d, off + 2) >= 24 {
+            let bar = cfg8(d, off + 4);
+            if bar > 5 || d.read(0x10 + bar * 4) & 1 != 0 {
+                return None;
+            }
+            let offset = cfg32(d, off + 8) as u64 | (cfg32(d, off + 16) as u64) << 32;
+            let len = cfg32(d, off + 12) as u64 | (cfg32(d, off + 20) as u64) << 32;
+            let base = d.bar(bar);
+            return (base != 0 && len != 0).then_some((base + offset, len));
+        }
+        off = cfg8(d, off + 1) & !3;
+    }
+    None
+}
+
 impl Device {
     /// Find the transport of a virtio function and enable it (memory and
     /// I/O decoding, bus mastering, INTx masked).
@@ -150,6 +177,13 @@ impl Device {
             return Some(Device { pci: *d, regs: Regs::Legacy { io: (bar0 & 0xfffc) as u16 }, features: 0, msix: None, next_entry: 1 });
         }
         None
+    }
+
+    /// The window of shared memory region `id` (virtio 1.2's shared
+    /// memory capability), if the device has one: physical address and
+    /// length. Not mapped: the caller maps what it uses.
+    pub fn shared_memory(&self, id: u8) -> Option<(u64, u64)> {
+        shared_memory_window(&self.pci, id)
     }
 
     pub fn name(&self) -> alloc::string::String {

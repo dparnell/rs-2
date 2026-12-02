@@ -3,7 +3,10 @@
  * the parameters and the virgl capability set, makes a 64x64 render
  * target, clears it on the host GPU with a virgl command stream
  * (SUBMIT_3D, fenced), reads it back (TRANSFER_FROM_HOST_3D), waits for
- * the fence and checks the pixels through a mapping of the buffer.
+ * the fence and checks the pixels through a mapping of the buffer. Then
+ * rs2's timeline sync objects (venus's syncs): an EXECBUFFER that signals
+ * one, CPU signals, queries, waits with a timeout, reset; and blob
+ * resources as far as the host offers them.
  *
  * Needs a virtio-gpu with 3D: cargo xtask run --virtio-gpu-gl
  * (docs/GPU.md, "Phase 2"). Prints PASS/FAIL lines and
@@ -25,7 +28,16 @@ ULONG APIENTRY Rs2GpuIoctl(ULONG hgpu, ULONG request, void *arg) __asm__("RS2API
 #define VIRTGPU_TRANSFER_FROM_HOST 0x06
 #define VIRTGPU_WAIT 0x08
 #define VIRTGPU_GET_CAPS 0x09
+#define VIRTGPU_RESOURCE_CREATE_BLOB 0x0a
 #define VIRTGPU_GEM_CLOSE 0x80
+#define RS2_SYNCOBJ_CREATE 0x90
+#define RS2_SYNCOBJ_DESTROY 0x91
+#define RS2_SYNCOBJ_SIGNAL 0x92
+#define RS2_SYNCOBJ_WAIT 0x93
+#define RS2_SYNCOBJ_QUERY 0x94
+#define RS2_SYNCOBJ_RESET 0x95
+#define ERROR_TIMEOUT 640
+#define ERROR_NOT_SUPPORTED 50
 
 struct drm_virtgpu_map {
     uint64_t offset;
@@ -38,6 +50,24 @@ struct drm_virtgpu_execbuffer {
     int32_t fence_fd;
     uint32_t ring_idx, syncobj_stride, num_in_syncobjs, num_out_syncobjs;
     uint64_t in_syncobjs, out_syncobjs;
+};
+struct drm_virtgpu_execbuffer_syncobj {
+    uint32_t handle, flags;
+    uint64_t point;
+};
+struct drm_virtgpu_resource_create_blob {
+    uint32_t blob_mem, blob_flags, bo_handle, res_handle;
+    uint64_t size;
+    uint32_t pad, cmd_size;
+    uint64_t cmd, blob_id;
+    uint32_t blob_hints, pad2;
+};
+struct rs2_syncobj_create {
+    uint32_t handle, flags;
+};
+struct rs2_syncobj_list {
+    uint64_t handles, points;
+    uint32_t count, flags, timeout_ms, first;
 };
 struct drm_virtgpu_getparam {
     uint64_t param, value;
@@ -205,6 +235,81 @@ int main(void) {
         }
         printf("virgl64: pixel 0 = %08x, %u of %u wrong (want %08x)\n", px[0], bad, DIM * DIM, want);
         check(bad == 0, "cleared pixels read back through the mapping");
+    }
+
+    /* Sync objects. */
+    struct rs2_syncobj_create sc = {0, 0};
+    rc = Rs2GpuIoctl(h, RS2_SYNCOBJ_CREATE, &sc);
+    check(rc == 0 && sc.handle != 0, "SYNCOBJ_CREATE");
+    uint32_t sh = sc.handle;
+    uint64_t pt = 0;
+    struct rs2_syncobj_list q = {(uint64_t)(uintptr_t)&sh, (uint64_t)(uintptr_t)&pt, 1, 0, 0, 0};
+    rc = Rs2GpuIoctl(h, RS2_SYNCOBJ_QUERY, &q);
+    check(rc == 0 && pt == 0, "SYNCOBJ_QUERY: a new one is at 0");
+    struct drm_virtgpu_execbuffer_syncobj out = {sh, 0, 5};
+    struct drm_virtgpu_execbuffer eb2 = {0};
+    eb2.size = n * 4;
+    eb2.command = (uint64_t)(uintptr_t)cmd;
+    eb2.syncobj_stride = sizeof out;
+    eb2.num_out_syncobjs = 1;
+    eb2.out_syncobjs = (uint64_t)(uintptr_t)&out;
+    rc = Rs2GpuIoctl(h, VIRTGPU_EXECBUFFER, &eb2);
+    check(rc == 0, "EXECBUFFER signalling a syncobj at point 5");
+    uint64_t want = 5;
+    struct rs2_syncobj_list wl = {(uint64_t)(uintptr_t)&sh, (uint64_t)(uintptr_t)&want, 1, 1, 5000, 0};
+    rc = Rs2GpuIoctl(h, RS2_SYNCOBJ_WAIT, &wl);
+    pt = 0;
+    Rs2GpuIoctl(h, RS2_SYNCOBJ_QUERY, &q);
+    printf("virgl64: syncobj wait rc=%lu, value %llu\n", (unsigned long)rc, (unsigned long long)pt);
+    check(rc == 0 && pt == 5, "SYNCOBJ_WAIT for the submission, then QUERY = 5");
+    uint64_t seven = 7;
+    struct rs2_syncobj_list sg = {(uint64_t)(uintptr_t)&sh, (uint64_t)(uintptr_t)&seven, 1, 0, 0, 0};
+    rc = Rs2GpuIoctl(h, RS2_SYNCOBJ_SIGNAL, &sg);
+    pt = 0;
+    Rs2GpuIoctl(h, RS2_SYNCOBJ_QUERY, &q);
+    check(rc == 0 && pt == 7, "SYNCOBJ_SIGNAL 7 from the CPU");
+    uint64_t nine = 9;
+    struct rs2_syncobj_list wt9 = {(uint64_t)(uintptr_t)&sh, (uint64_t)(uintptr_t)&nine, 1, 1, 50, 0};
+    DosQuerySysInfo(QSV_MS_COUNT, QSV_MS_COUNT, &t0, sizeof t0);
+    rc = Rs2GpuIoctl(h, RS2_SYNCOBJ_WAIT, &wt9);
+    DosQuerySysInfo(QSV_MS_COUNT, QSV_MS_COUNT, &t1, sizeof t1);
+    printf("virgl64: wait for 9: rc=%lu after %lu ms\n", (unsigned long)rc, (unsigned long)(t1 - t0));
+    check(rc == ERROR_TIMEOUT && t1 - t0 >= 40, "SYNCOBJ_WAIT for a point not reached times out");
+    struct rs2_syncobj_list rs = {(uint64_t)(uintptr_t)&sh, 0, 1, 0, 0, 0};
+    rc = Rs2GpuIoctl(h, RS2_SYNCOBJ_RESET, &rs);
+    pt = 1;
+    Rs2GpuIoctl(h, RS2_SYNCOBJ_QUERY, &q);
+    check(rc == 0 && pt == 0, "SYNCOBJ_RESET");
+    struct rs2_syncobj_create sd = {sh, 0};
+    rc = Rs2GpuIoctl(h, RS2_SYNCOBJ_DESTROY, &sd);
+    check(rc == 0 && Rs2GpuIoctl(h, RS2_SYNCOBJ_QUERY, &q) != 0, "SYNCOBJ_DESTROY");
+
+    /* Blob resources, if the host has them. */
+    int blob = -1, hostvis = -1;
+    gp.param = 3;
+    gp.value = (uint64_t)(uintptr_t)&blob;
+    Rs2GpuIoctl(h, VIRTGPU_GETPARAM, &gp);
+    gp.param = 4;
+    gp.value = (uint64_t)(uintptr_t)&hostvis;
+    Rs2GpuIoctl(h, VIRTGPU_GETPARAM, &gp);
+    printf("virgl64: RESOURCE_BLOB %d, HOST_VISIBLE %d\n", blob, hostvis);
+    struct drm_virtgpu_resource_create_blob cb = {0};
+    cb.blob_mem = 1;
+    cb.size = 65536;
+    rc = Rs2GpuIoctl(h, VIRTGPU_RESOURCE_CREATE_BLOB, &cb);
+    if (blob == 1) {
+        check(rc == 0 && cb.bo_handle, "RESOURCE_CREATE_BLOB (guest memory)");
+        struct drm_virtgpu_map bm = {0, cb.bo_handle, 0};
+        rc = Rs2GpuIoctl(h, VIRTGPU_MAP, &bm);
+        check(rc == 0 && bm.offset, "MAP of a guest blob");
+        if (bm.offset)
+            memset((void *)(uintptr_t)bm.offset, 0x5a, 65536);
+        struct {
+            uint32_t handle, pad;
+        } bc = {cb.bo_handle, 0};
+        check(Rs2GpuIoctl(h, VIRTGPU_GEM_CLOSE, &bc) == 0, "GEM_CLOSE of the blob");
+    } else {
+        check(blob == 0 && rc == ERROR_NOT_SUPPORTED, "no blob resources on this host: RESOURCE_CREATE_BLOB refused");
     }
 
     struct {
