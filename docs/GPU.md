@@ -924,7 +924,12 @@ buffers: a clear read back, an upload, a GPU copy and a readback, fences,
 SYNCCPU, a buffer the device refuses and one after it) and logs
 "svga64:" lines to the serial port; elsewhere it skips.
 
-**Mesa's svga driver on it (not yet run on VMware).** Mesa is built with
+**Mesa's svga driver on it (Workstation, build 1802: GLDEMO64 renders on
+"SVGA3D", OpenGL ES 3.1 and desktop GL 4.3 Compatibility; /BENCH 763 /
+557 / 723 fps for cube / cubes / fill, but every read was one step
+behind: the fence replies carried EXEC in `mask`, which Mesa's
+vmw_fence_finish counts as already signalled, so nothing waited; mask 0
+since build 1806).** Mesa is built with
 `-Dgallium-drivers=...,svga`; its vmwgfx winsys (`winsys/svga/drm`)
 runs almost unchanged on rs2:
 - `winsys/svga/rs2/xf86drm.h` turns `drmCommand*` into Rs2SvgaIoctl
