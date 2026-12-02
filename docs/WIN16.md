@@ -1725,7 +1725,9 @@ on drive C: as `C:\RS2\*.EXE` when Open Watcom is installed.
 - `DDESRV16.EXE`, `DDECLI16.EXE`: a DDEML server and a client in
   WM_DDE_* messages, two tasks (`ddesrv16.c`, `ddecli16.c`); `--init
   "RS2\DDECLI16.EXE"` starts the server (WinExec) and ends with
-  `ddecli16 done: 0 failure(s)`.
+  `ddecli16 done: 0 failure(s)`. Win32 programs are peers of Windows
+  tasks in DDE (docs/WIN32.md): DDECLI16 talks to the Win32 DDESRV32
+  as well, and the Win32 DDECLI32 to DDESRV16.
 - `MDI16.EXE`: a multiple document interface program (`mdi16.c`,
   `mdi16.rc`): text documents (an edit control each) and pictures (a
   clock face in MM_ISOTROPIC, a hatched region, a stretched memory

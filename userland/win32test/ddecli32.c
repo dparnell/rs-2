@@ -8,7 +8,8 @@
  * the server's XTYP_DISCONNECT as it quits ("[quit]"). Writes PASS/FAIL
  * lines and "ddecli32 done: N failure(s)" to standard output. It starts
  * the server (CreateProcess) when none answers. A test of rs2's DDE
- * between processes (docs/WIN32.md). */
+ * between processes (docs/WIN32.md). "DDECLI32 START" only starts
+ * DDESRV32 and returns once it answers, for DDECLI16 to talk to it. */
 
 #include <windows.h>
 #include <dde.h>
@@ -129,14 +130,11 @@ static void start_server(const char *exe)
 
 /* ---- In WM_DDE_* messages ---- */
 
-static void messages(const char *exe)
+/* A conversation with RS2DDE|Clock: the server started if none answers. */
+static void initiate(const char *exe)
 {
     ATOM app = GlobalAddAtomA("RS2DDE"), topic = GlobalAddAtomA("Clock");
-    int tries, n;
-    HGLOBAL h;
-
-    sprintf(line, "ddecli32: DDE messages with %s\n", exe);
-    out(line);
+    int tries;
     SendMessageA(HWND_BROADCAST, WM_DDE_INITIATE, (WPARAM)hMain, MAKELONG(app, topic));
     if (!server)
         start_server(exe);
@@ -146,6 +144,18 @@ static void messages(const char *exe)
             delay(250);
     }
     check(server != 0, "WM_DDE_INITIATE: the server answers with WM_DDE_ACK");
+    GlobalDeleteAtom(app);
+    GlobalDeleteAtom(topic);
+}
+
+static void messages(const char *exe)
+{
+    int n;
+    HGLOBAL h;
+
+    sprintf(line, "ddecli32: DDE messages with %s\n", exe);
+    out(line);
+    initiate(exe);
     if (!server)
         return;
     {
@@ -189,8 +199,6 @@ static void messages(const char *exe)
     wait_for(&terminated, FALSE, 5000);
     check(terminated, "WM_DDE_TERMINATE: the server's WM_DDE_TERMINATE");
     server = 0;
-    GlobalDeleteAtom(app);
-    GlobalDeleteAtom(topic);
 }
 
 /* ---- DDEML ---- */
@@ -399,6 +407,16 @@ int main(int argc, char **argv)
                           20, 20, 620, 400, NULL, NULL, hInst, NULL);
     ShowWindow(hMain, SW_SHOWNORMAL);
     UpdateWindow(hMain);
+    if (argc > 1 && _stricmp(argv[1], "start") == 0) {
+        /* The server, left running. */
+        initiate("DDESRV32.EXE");
+        if (server) {
+            post(WM_DDE_TERMINATE, 0);
+            wait_for(&terminated, FALSE, 5000);
+        }
+        DestroyWindow(hMain);
+        return server == 0;
+    }
     messages(exe);
     ddeml();
     sprintf(line, "ddecli32 done: %d failure(s)\n", failures);
