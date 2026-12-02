@@ -2540,6 +2540,48 @@ static void stack_overflow(void)
     }
 }
 
+/* GetModuleHandle is per process: with W32DLL loaded here, "ADV32
+   modchild" must not find it (OS/2's DosQueryModuleHandle finds a module
+   any process loaded; the BDE's IDAPI32 then used IDSQL32 uninitialised). */
+static int modchild(void)
+{
+    HMODULE a = GetModuleHandleA("W32DLL.DLL"), b = GetModuleHandleA("W32DLL");
+    char m[80];
+    snprintf(m, sizeof m, "modchild: %p %p", (void *)a, (void *)b);
+    OutputDebugStringA(m);
+    return a == NULL && b == NULL ? 0x33 : 0x34;
+}
+
+static void module_scope(void)
+{
+    char self[MAX_PATH], dll[MAX_PATH], cmd[MAX_PATH + 20], *slash;
+    STARTUPINFOA si;
+    PROCESS_INFORMATION pi;
+    DWORD code = 0, r;
+    HMODULE h;
+    GetModuleFileNameA(NULL, self, sizeof self);
+    lstrcpyA(dll, self);
+    slash = strrchr(dll, '\\');
+    lstrcpyA(slash ? slash + 1 : dll, "W32DLL.DLL");
+    h = LoadLibraryA(dll);
+    check("LoadLibrary(W32DLL)", h != NULL && GetModuleHandleA("W32DLL.DLL") == h);
+    snprintf(cmd, sizeof cmd, "\"%s\" modchild", self);
+    memset(&si, 0, sizeof si);
+    si.cb = sizeof si;
+    if (!CreateProcessA(NULL, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
+        check("CreateProcess(modchild)", 0);
+        return;
+    }
+    r = WaitForSingleObject(pi.hProcess, 20000);
+    GetExitCodeProcess(pi.hProcess, &code);
+    checkv("GetModuleHandle: another process's DLL is not loaded here", r == WAIT_OBJECT_0 && code == 0x33, (long)code);
+    if (r != WAIT_OBJECT_0)
+        TerminateProcess(pi.hProcess, 1);
+    CloseHandle(pi.hProcess);
+    CloseHandle(pi.hThread);
+    FreeLibrary(h);
+}
+
 int main(int argc, char **argv)
 {
     char b[80];
@@ -2555,6 +2597,8 @@ int main(int argc, char **argv)
         return overchild(1);
     if (argc > 1 && strcmp(argv[1], "overchild2") == 0)
         return overchild(0);
+    if (argc > 1 && strcmp(argv[1], "modchild") == 0)
+        return modchild();
     registry();
     security();
     crypto();
@@ -2573,6 +2617,7 @@ int main(int argc, char **argv)
     msvcrt_more();
     suspended_thread();
     stack_overflow();
+    module_scope();
     snprintf(b, sizeof b, "adv32 done: %d failure(s) in %d checks", failures, checks);
     say(b);
     return failures;

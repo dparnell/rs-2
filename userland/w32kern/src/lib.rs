@@ -88,6 +88,10 @@ unsafe extern "C" {
     pub fn Rs2W32Modules(buf: *mut u32, max: u32) -> u32;
     #[link_name = "RS2API.434"]
     pub fn Rs2W32AllocAt(addr: u32, size: u32, flags: u32) -> u32;
+    /// Op 11: the handle of the module named at `value` if this process
+    /// uses it, else 0.
+    #[link_name = "RS2API.421"]
+    pub fn Rs2Win16Selector(op: u32, sel: u32, value: u32) -> u32;
     #[link_name = "RS2API.4"]
     pub fn Rs2DebugTrace(psz: *const u8) -> u32;
 }

@@ -271,8 +271,12 @@ by area:
 Module handles are image bases for PE modules and OS/2 module handles
 for rs2's DLLs (GetModuleHandle("KERNEL32") is W32KERN's handle, which
 GetProcAddress takes); a system DLL rs2 has only stubs for gets a pseudo
-handle (see "Polite stubs"). Error codes are OS/2's, which are Windows' for
-most numbers.
+handle (see "Polite stubs"). GetModuleHandle finds only modules the
+calling process uses (RS2API 421 op 11), never through DosQueryModuleHandle:
+that finds a DLL any process loaded (the kernel keeps it cached) and loads
+it into the caller without its DllMain, which the BDE's IDAPI32 then
+called into uninitialised. Error codes are OS/2's, which are
+Windows' for most numbers.
 
 `userland/w32user` → `\OS2\DLL\W32USER.DLL`: USER32 and GDI32 (stage
 2: "Stage 2 as built"); for a console program, MessageBox writes to

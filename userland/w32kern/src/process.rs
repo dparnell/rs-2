@@ -706,10 +706,14 @@ pub unsafe extern "stdcall" fn GetModuleHandleA(name: *const u8) -> u32 {
             return base;
         }
     }
-    let mut h = 0;
-    let wz = z(&want);
-    if unsafe { os2::DosQueryModuleHandle(wz.as_ptr(), &mut h) } == 0 {
-        return unsafe { crate::Rs2W32BaseOfHmte(h) }.max(h);
+    // An OS/2 DLL this process uses, by its name. Not DosQueryModuleHandle:
+    // it finds a module any process loaded and loads it here, and a PE
+    // DLL loaded so runs no DllMain (the BDE's IDAPI32 asked for IDSQL32,
+    // which an earlier BDE program had used, and called into it
+    // uninitialised).
+    let h = unsafe { crate::Rs2Win16Selector(11, 0, z(&want).as_ptr() as u32) };
+    if h != 0 {
+        return h;
     }
     fail(err::MOD_NOT_FOUND, 0)
 }
