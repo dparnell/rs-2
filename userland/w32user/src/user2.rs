@@ -1026,57 +1026,187 @@ pub extern "stdcall" fn GetPointerDevices(n: u32, _p: u32) -> i32 {
     1
 }
 
-/// The pointer queries: no pointer ID is valid.
-macro_rules! no_pointer {
-    ($($name:ident($($a:ident),*);)*) => {
-        $(
-            #[unsafe(no_mangle)]
-            pub extern "stdcall" fn $name($($a: u32),*) -> i32 {
-                $(let _ = $a;)*
-                fail(87, 0)
-            }
-        )*
-    };
+/// The pointer queries: no pointer ID is valid (ERROR_INVALID_PARAMETER).
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn GetPointerType(_id: u32, _t: u32) -> i32 {
+    fail(87, 0)
 }
 
-no_pointer! {
-    GetPointerType(id, t);
-    GetPointerCursorId(id, c);
-    GetPointerInfo(id, p);
-    GetPointerInfoHistory(id, n, p);
-    GetPointerFrameInfo(id, n, p);
-    GetPointerFrameInfoHistory(id, e, n, p);
-    GetPointerPenInfo(id, p);
-    GetPointerPenInfoHistory(id, n, p);
-    GetPointerFramePenInfo(id, n, p);
-    GetPointerFramePenInfoHistory(id, e, n, p);
-    GetPointerTouchInfo(id, p);
-    GetPointerTouchInfoHistory(id, n, p);
-    GetPointerFrameTouchInfo(id, n, p);
-    GetPointerFrameTouchInfoHistory(id, e, n, p);
-    GetPointerInputTransform(id, n, p);
-    GetPointerDevice(d, p);
-    GetPointerDeviceProperties(d, n, p);
-    GetPointerDeviceRects(d, a, b);
-    GetPointerDeviceCursors(d, n, p);
-    GetRawPointerDeviceData(id, h, n, pr, v);
-    SkipPointerFrameMessages(id);
-    RegisterPointerInputTarget(h, t);
-    UnregisterPointerInputTarget(h, t);
-    RegisterPointerInputTargetEx(h, t, o);
-    UnregisterPointerInputTargetEx(h, t);
-    RegisterPointerDeviceNotifications(h, r);
-    InitializeTouchInjection(n, m);
-    InjectTouchInput(n, p);
-    InjectSyntheticPointerInput(d, p, n);
-    GetTouchInputInfo(h, n, p, s);
-    CloseTouchInputHandle(h);
-    GetGestureInfo(h, p);
-    CloseGestureInfoHandle(h);
-    GetGestureExtraArgs(h, n, p);
-    EvaluateProximityToRect(b, i, r);
-    EvaluateProximityToPolygon(n, c, i, r);
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn GetPointerCursorId(_id: u32, _c: u32) -> i32 {
+    fail(87, 0)
 }
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn GetPointerInfo(_id: u32, _p: u32) -> i32 {
+    fail(87, 0)
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn GetPointerInfoHistory(_id: u32, _n: u32, _p: u32) -> i32 {
+    fail(87, 0)
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn GetPointerFrameInfo(_id: u32, _n: u32, _p: u32) -> i32 {
+    fail(87, 0)
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn GetPointerFrameInfoHistory(_id: u32, _e: u32, _n: u32, _p: u32) -> i32 {
+    fail(87, 0)
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn GetPointerPenInfo(_id: u32, _p: u32) -> i32 {
+    fail(87, 0)
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn GetPointerPenInfoHistory(_id: u32, _n: u32, _p: u32) -> i32 {
+    fail(87, 0)
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn GetPointerFramePenInfo(_id: u32, _n: u32, _p: u32) -> i32 {
+    fail(87, 0)
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn GetPointerFramePenInfoHistory(_id: u32, _e: u32, _n: u32, _p: u32) -> i32 {
+    fail(87, 0)
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn GetPointerTouchInfo(_id: u32, _p: u32) -> i32 {
+    fail(87, 0)
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn GetPointerTouchInfoHistory(_id: u32, _n: u32, _p: u32) -> i32 {
+    fail(87, 0)
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn GetPointerFrameTouchInfo(_id: u32, _n: u32, _p: u32) -> i32 {
+    fail(87, 0)
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn GetPointerFrameTouchInfoHistory(_id: u32, _e: u32, _n: u32, _p: u32) -> i32 {
+    fail(87, 0)
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn GetPointerInputTransform(_id: u32, _n: u32, _p: u32) -> i32 {
+    fail(87, 0)
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn GetPointerDevice(_d: u32, _p: u32) -> i32 {
+    fail(87, 0)
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn GetPointerDeviceProperties(_d: u32, _n: u32, _p: u32) -> i32 {
+    fail(87, 0)
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn GetPointerDeviceRects(_d: u32, _a: u32, _b: u32) -> i32 {
+    fail(87, 0)
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn GetPointerDeviceCursors(_d: u32, _n: u32, _p: u32) -> i32 {
+    fail(87, 0)
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn GetRawPointerDeviceData(_id: u32, _h: u32, _n: u32, _pr: u32, _v: u32) -> i32 {
+    fail(87, 0)
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn SkipPointerFrameMessages(_id: u32) -> i32 {
+    fail(87, 0)
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn RegisterPointerInputTarget(_h: u32, _t: u32) -> i32 {
+    fail(87, 0)
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn UnregisterPointerInputTarget(_h: u32, _t: u32) -> i32 {
+    fail(87, 0)
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn RegisterPointerInputTargetEx(_h: u32, _t: u32, _o: u32) -> i32 {
+    fail(87, 0)
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn UnregisterPointerInputTargetEx(_h: u32, _t: u32) -> i32 {
+    fail(87, 0)
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn RegisterPointerDeviceNotifications(_h: u32, _r: u32) -> i32 {
+    fail(87, 0)
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn InitializeTouchInjection(_n: u32, _m: u32) -> i32 {
+    fail(87, 0)
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn InjectTouchInput(_n: u32, _p: u32) -> i32 {
+    fail(87, 0)
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn InjectSyntheticPointerInput(_d: u32, _p: u32, _n: u32) -> i32 {
+    fail(87, 0)
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn GetTouchInputInfo(_h: u32, _n: u32, _p: u32, _s: u32) -> i32 {
+    fail(87, 0)
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn CloseTouchInputHandle(_h: u32) -> i32 {
+    fail(87, 0)
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn GetGestureInfo(_h: u32, _p: u32) -> i32 {
+    fail(87, 0)
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn CloseGestureInfoHandle(_h: u32) -> i32 {
+    fail(87, 0)
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn GetGestureExtraArgs(_h: u32, _n: u32, _p: u32) -> i32 {
+    fail(87, 0)
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn EvaluateProximityToRect(_b: u32, _i: u32, _r: u32) -> i32 {
+    fail(87, 0)
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn EvaluateProximityToPolygon(_n: u32, _c: u32, _i: u32, _r: u32) -> i32 {
+    fail(87, 0)
+}
+
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn CreateSyntheticPointerDevice(_t: u32, _n: u32, _m: u32) -> u32 {
@@ -1959,18 +2089,36 @@ pub extern "stdcall" fn SendIMEMessageExW(_h: u32, _l: u32) -> u32 {
     0
 }
 
-macro_rules! no_ime {
-    ($($name:ident),*) => {
-        $(
-            #[unsafe(no_mangle)]
-            pub extern "stdcall" fn $name(_h: u32, _p: u32) -> i32 {
-                0
-            }
-        )*
-    };
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn IMPGetIMEA(_h: u32, _p: u32) -> i32 {
+    0
 }
 
-no_ime!(IMPGetIMEA, IMPGetIMEW, IMPQueryIMEA, IMPQueryIMEW, IMPSetIMEA, IMPSetIMEW);
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn IMPGetIMEW(_h: u32, _p: u32) -> i32 {
+    0
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn IMPQueryIMEA(_h: u32, _p: u32) -> i32 {
+    0
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn IMPQueryIMEW(_h: u32, _p: u32) -> i32 {
+    0
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn IMPSetIMEA(_h: u32, _p: u32) -> i32 {
+    0
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn IMPSetIMEW(_h: u32, _p: u32) -> i32 {
+    0
+}
+
 
 /// MB_GetString(i): the message box buttons' names (OK, Cancel, Abort,
 /// Retry, Ignore, Yes, No, Close, Help, Try Again, Continue).
