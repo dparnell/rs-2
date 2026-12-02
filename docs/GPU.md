@@ -572,11 +572,11 @@ cargo xtask run --headless --timeout 200 --init "RS2\GLDEMO64.EXE /BENCH"
 On UTM's QEMU (x86 guest emulated by TCG) on an Apple M4 Pro, 2 December
 2026, frames per second (and ms per swap), 792x570:
 
-| scene | virgl: first | 24-bit fast path | 32-bit path | llvmpipe: first | 24-bit | 32-bit |
-|---|---|---|---|---|---|---|
-| cube  | 13.2 (75) | 84.2 (11.6) | **237.2 (4.1)** | 8.6 (95)  | 27.6 (30)  | **43.0 (19.3)** |
-| cubes | 13.0 (74) | 70.5 (11.8) | **153.1 (4.7)** | 2.9 (322) | 3.4 (277)  | **3.8 (243)** |
-| fill  | 13.5 (74) | 85.0 (11.5) | **235.7 (4.2)** | 1.1 (848) | 1.1 (830)  | **1.2 (764)** |
+| scene | virgl: first | 24-bit fast path | 32-bit path | direct | llvmpipe: first | 24-bit | 32-bit |
+|---|---|---|---|---|---|---|---|
+| cube  | 13.2 (75) | 84.2 (11.6) | 237.2 (4.1) | **354.8 (2.8)** | 8.6 (95)  | 27.6 (30)  | **43.0 (19.3)** |
+| cubes | 13.0 (74) | 70.5 (11.8) | 153.1 (4.7) | **211.9 (3.1)** | 2.9 (322) | 3.4 (277)  | **3.8 (243)** |
+| fill  | 13.5 (74) | 85.0 (11.5) | 235.7 (4.2) | **345.9 (2.8)** | 1.1 (848) | 1.1 (830)  | **1.2 (764)** |
 
 **First measurement.** Timing the swap's parts (temporary prints) showed
 where each 75 ms swap went:
@@ -615,16 +615,56 @@ GPITEST (118 checks, both GpiDrawBits checks among them), GLDEMO64 and
 PGLTEST on both drivers, and the `gpi` crate's tests (with one for 24-bit,
 32-bit and upside-down rows) pass.
 
-virgl now runs at about 4 ms a swap: the transfer from the host, the copy
-into the PM back buffer and the display update. llvmpipe's scenes beyond
-one cube are rendering on the emulated CPU.
+**Direct to the back buffer (virgl).** At 237 fps a 4.1 ms swap was, by
+TSC timing:
+- Mesa's flush: ~0.85 ms;
+- TRANSFER_FROM_HOST into the BO, and its WAIT: ~1.1 ms;
+- `rs2_pm_present`: ~1.85 ms. GpiDrawBits copied the BO into the back
+  buffer, then WinReleasePS let PMWIN present.
+
+Now the host copies the frame straight into the window's part of PM's
+back buffer:
+- **Kernel** (`api/gpu.rs`, `display::back_buffer`): Rs2GpuIoctl request
+  0x81 SCREEN_BO is a BO whose backing is the back buffer (contiguous
+  frames). It is a virgl staging buffer resource (PIPE_BUFFER, R8_UNORM,
+  `VIRGL_BIND_STAGING`) as long as the back buffer. It cannot be mapped,
+  and GEM_CLOSE lets go of the host resource only. NOT_SUPPORTED when PM
+  draws straight on the screen.
+- **PMWIN** (`display.rs`): `Rs2WinDirectBegin(hwnd, pInfo)` (9036) says
+  where the window is (x, y from the top, size, bytes per row, byte
+  offset). It returns TRUE only when it can be done right:
+  - PM draws on the screen, not into its shadow buffer;
+  - true colour, blue in the low byte, no 256-colour palette;
+  - one visible rectangle that is the whole window, on the screen.
+
+  It then keeps the PM lock and hides the pointer until
+  `Rs2WinDirectEnd(hwnd, fDrew)` (9037). End adds the window's rectangle
+  to PM's damage, and PM's usual flush shows it. These two are the only
+  exports that hold the lock while the caller runs, for one GPU copy. The
+  64-bit thunks and `userland64/include/pmwin.h` have them.
+- **Mesa** (`winsys/virgl/rs2`, `flush_frontbuffer`): for B8G8R8A8/X8
+  back buffers of windows without a PGL palette, it gets the screen BO
+  once (SCREEN_BO, RESOURCE_INFO). Then Rs2WinDirectBegin, one EXECBUFFER
+  with VIRGL_CCMD_COPY_TRANSFER3D (READ_FROM_HOST, the window's offset and
+  the screen's row stride), WAIT on the screen BO, Rs2WinDirectEnd.
+  Whenever it cannot, the old path: the BO, then GpiDrawBits.
+
+That saves about 1.3 ms a swap: GpiDrawBits, WinGetPS and WinReleasePS,
+and the BO in between. GLDEMO64's selftest has a new check: a small
+window over a corner of the GL window. After a swap, that window still
+shows under it, and the frame shows beside it, on both drivers (virgl
+falls back while the window is covered).
+
+What is left of a virgl swap is Mesa's flush, the host's readback (ANGLE
+reading the render target) and PM's display update. llvmpipe's scenes
+beyond one cube are rendering on the emulated CPU.
 
 Open:
 
-- presenting still copies host → BO → PM back buffer → screen. Two things
-  would cut the rest: SET_SCANOUT of the 3D resource for full-screen
-  programs, and a transfer straight into the window's part of the PM back
-  buffer.
+- presenting still copies host → PM back buffer → screen.
+  SET_SCANOUT of the 3D resource would cut that for full-screen programs.
+  A covered window, or a palette or 256-colour screen, still takes the BO
+  and GpiDrawBits.
 - desktop GL 3.x+ needs a host with more than GLSL 1.30: a desktop-GL
   virglrenderer, or ANGLE with a newer GLES.
 - WAIT that sleeps on the queue's interrupt; blob resources for uploads;

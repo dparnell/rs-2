@@ -482,5 +482,8 @@ thunks! {
     WinDrawText [0xc, 0x0] (a0 a1 a2 a3 a4 a5 a6);
     WinSetDesktopWorkArea [0x2, 0x0] (a0 a1);
     WinQueryDesktopWorkArea [0x2, 0x0] (a0 a1);
+    Rs2WinSetWindowRgn [0x0, 0x0] (a0 a1);
+    Rs2WinDirectBegin [0x2, 0x0] (a0 a1);
+    Rs2WinDirectEnd [0x0, 0x0] (a0 a1);
 }
 

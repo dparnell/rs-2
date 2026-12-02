@@ -40,3 +40,5 @@ WinIsThreadActive 771
 WinSetDesktopWorkArea 1068
 WinQueryDesktopWorkArea 1069
 Rs2WinSetWindowRgn 9035
+Rs2WinDirectBegin 9036
+Rs2WinDirectEnd 9037

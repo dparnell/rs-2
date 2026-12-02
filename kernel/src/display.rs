@@ -492,6 +492,13 @@ pub fn query() -> Option<Info> {
     Some(Info { obj: m.obj.clone(), offset: offset as u32, width: fb.width, height: fb.height, stride: fb.stride, red_low: fb.format == 0 })
 }
 
+/// PM's back buffer, when PM draws into one: its first physical byte, its
+/// size and its memory object (for virtio-gpu 3D programs that have the
+/// host copy into it: api::gpu's SCREEN_BO).
+pub fn back_buffer() -> Option<(u64, u64, Arc<SharedMem>)> {
+    DISPLAY.get().filter(|m| m.back).map(|m| (m.phys, m.size, m.obj.clone()))
+}
+
 /// Whether PM has mapped the display.
 pub fn pm_mapped() -> bool {
     DISPLAY.get().is_some()

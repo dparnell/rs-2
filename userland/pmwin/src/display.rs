@@ -22,6 +22,8 @@
 //! off the screen back, tells the desktop window (WM_SIZE) and repaints
 //! everything.
 
+use core::sync::atomic::{AtomicU32, Ordering};
+
 use gpi::{Point, Surface};
 use pmwin::{ws, HWND_DESKTOP};
 
@@ -226,4 +228,76 @@ fn apply(info: DisplayInfo) {
         win.ghost = pmwin::Region::new();
     }
     crate::pointer::draw(st());
+}
+
+// ---- Direct access for the host GPU ----
+
+/// The window a thread of this process has direct access to
+/// (Rs2WinDirectBegin; 0: none), the thread, and the window's device
+/// rectangle. Only read and written under the PM lock, which the access
+/// holds throughout.
+static DIRECT_HWND: AtomicU32 = AtomicU32::new(0);
+static DIRECT_TID: AtomicU32 = AtomicU32::new(0);
+static DIRECT_RECT: [core::sync::atomic::AtomicI32; 4] = [const { core::sync::atomic::AtomicI32::new(0) }; 4];
+
+/// Rs2WinDirectBegin(hwnd, pInfo): let the caller write the window's
+/// pels into the screen's back buffer itself (EGL.DLL has the host GPU
+/// copy a frame there: the kernel's SCREEN_BO, docs/GPU.md), when it can
+/// be done right: PM draws on the screen (not into its shadow buffer), in
+/// true colour with blue in the low byte, and the whole window can be
+/// seen (one rectangle, nothing over it, nothing off the screen). Then
+/// TRUE, with pInfo = { x, y (rows from the top), cx, cy, the screen's
+/// bytes per row, the byte offset of the window's top-left pel }, and the
+/// PM lock held, the pointer hidden, until Rs2WinDirectEnd: unlike
+/// every other export these two keep the lock while the caller runs, so
+/// it must call Rs2WinDirectEnd soon (after the GPU's copy, a
+/// millisecond or two) and do nothing else in PM in between. FALSE (and
+/// nothing held) otherwise: the caller presents with GpiDrawBits.
+#[unsafe(no_mangle)]
+pub extern "C" fn Rs2WinDirectBegin(hwnd: u32, info: *mut u32) -> u32 {
+    let Some(s) = get() else { return 0 };
+    if info.is_null() || s.surface.pixels() as usize != s.screen || s.surface.red_low || !s.surface.palette().is_null() {
+        return 0;
+    }
+    if DIRECT_HWND.load(Ordering::Relaxed) != 0 || s.desk.get(hwnd).is_none() {
+        return 0;
+    }
+    let r = s.desk.screen_rect(hwnd);
+    let vis = s.desk.visible_region(hwnd, true);
+    if r.is_empty() || vis.rects.as_slice() != [r] || r.intersect(&s.surface.bounds()) != r {
+        return 0;
+    }
+    let stride = s.surface.stride as u32 * 4;
+    let top = (s.surface.height - r.top) as u32;
+    let v = [r.left as u32, top, r.width() as u32, r.height() as u32, stride, top * stride + r.left as u32 * 4];
+    unsafe { core::ptr::copy_nonoverlapping(v.as_ptr(), info, v.len()) };
+    // Held past this call's own leave, until Rs2WinDirectEnd.
+    crate::lock::enter_quiet();
+    crate::pointer::hide(s);
+    for (a, v) in DIRECT_RECT.iter().zip([r.left, r.bottom, r.right, r.top]) {
+        a.store(v, Ordering::Relaxed);
+    }
+    DIRECT_TID.store(crate::shared::tid(), Ordering::Relaxed);
+    DIRECT_HWND.store(hwnd, Ordering::Relaxed);
+    1
+}
+
+/// Rs2WinDirectEnd(hwnd, fDrew): the end of Rs2WinDirectBegin's access:
+/// the window's rectangle is shown (when fDrew), the pointer comes back
+/// and the lock goes.
+#[unsafe(no_mangle)]
+pub extern "C" fn Rs2WinDirectEnd(hwnd: u32, drew: u32) -> u32 {
+    if hwnd == 0 || DIRECT_HWND.load(Ordering::Relaxed) != hwnd || DIRECT_TID.load(Ordering::Relaxed) != crate::shared::tid() {
+        return 0;
+    }
+    DIRECT_HWND.store(0, Ordering::Relaxed);
+    let [l, b, rt, t] = DIRECT_RECT.each_ref().map(|a| a.load(Ordering::Relaxed));
+    let r = gpi::Rect::new(l, b, rt, t);
+    let s = st();
+    if drew != 0 {
+        s.damage.add(r);
+    }
+    crate::pointer::show(s);
+    crate::lock::leave_quiet();
+    1
 }

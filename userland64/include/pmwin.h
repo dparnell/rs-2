@@ -471,6 +471,13 @@ HPS APIENTRY WinBeginPaint(HWND hwnd, HPS hps, PRECTL prclPaint) __asm__("PMWIN.
 BOOL APIENTRY WinEndPaint(HPS hps) __asm__("PMWIN.WinEndPaint");
 HPS APIENTRY WinGetPS(HWND hwnd) __asm__("PMWIN.WinGetPS");
 BOOL APIENTRY WinReleasePS(HPS hps) __asm__("PMWIN.WinReleasePS");
+/* rs2: write a window's pels into the screen's back buffer directly (the
+ * host GPU copies frames there: docs/GPU.md). TRUE with pInfo = { x, y
+ * from the top, cx, cy, bytes per row, byte offset of the top-left pel }
+ * and the PM lock held until Rs2WinDirectEnd; FALSE when it cannot be done
+ * (draw with GpiDrawBits). */
+BOOL APIENTRY Rs2WinDirectBegin(HWND hwnd, PULONG pInfo) __asm__("PMWIN.Rs2WinDirectBegin");
+BOOL APIENTRY Rs2WinDirectEnd(HWND hwnd, BOOL fDrew) __asm__("PMWIN.Rs2WinDirectEnd");
 HPS APIENTRY WinGetScreenPS(HWND hwndDesktop) __asm__("PMWIN.WinGetScreenPS");
 BOOL APIENTRY WinInvalidateRect(HWND hwnd, PRECTL pwrc, BOOL fIncludeChildren) __asm__("PMWIN.WinInvalidateRect");
 BOOL APIENTRY WinValidateRect(HWND hwnd, PRECTL prcl, BOOL fIncludeChildren) __asm__("PMWIN.WinValidateRect");

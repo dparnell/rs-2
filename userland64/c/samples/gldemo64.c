@@ -390,6 +390,32 @@ static void check_present(HWND client) {
     WinReleasePS(hps);
     printf("window pels: bottom left %06lx, top right %06lx\n", (unsigned long)a, (unsigned long)b);
     check("the swapped picture is in the window the right way up", a == 0xff0000 && b == 0x0000ff);
+
+    /* A window over a corner: the swap must not draw over it (virgl's
+     * direct copy into the screen is only for windows nothing covers). */
+    POINTL org = {0, 0};
+    WinMapWindowPoints(client, HWND_DESKTOP, &org, 1);
+    ULONG fl = FCF_BORDER;
+    HWND over_client = NULLHANDLE;
+    HWND over = WinCreateStdWindow(HWND_DESKTOP, 0, &fl, NULL, "", 0, NULLHANDLE, 0, &over_client);
+    WinSetWindowPos(over, HWND_TOP, org.x + 4, org.y + 4, 40, 40, SWP_SIZE | SWP_MOVE | SWP_SHOW | SWP_ZORDER);
+    WinUpdateWindow(over);
+    hps = WinGetPS(client);
+    GpiCreateLogColorTable(hps, 0, LCOLF_RGB, 0, 0, NULL);
+    POINTL under = {20, 20};
+    LONG before = GpiQueryPel(hps, &under);
+    WinReleasePS(hps);
+    glClearColor(1.0f, 0.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    eglSwapBuffers(dpy, surf);
+    hps = WinGetPS(client);
+    GpiCreateLogColorTable(hps, 0, LCOLF_RGB, 0, 0, NULL);
+    LONG covered = GpiQueryPel(hps, &under), beside = GpiQueryPel(hps, &low);
+    WinReleasePS(hps);
+    WinDestroyWindow(over);
+    printf("window pels with a window over a corner: under it %06lx (was %06lx), beside it %06lx\n",
+           (unsigned long)covered, (unsigned long)before, (unsigned long)beside);
+    check("a swap leaves a window over the GL window alone", over && covered == before && covered != 0xff0000 && beside == 0xff0000);
 }
 
 static MRESULT EXPENTRY client_proc(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2) {

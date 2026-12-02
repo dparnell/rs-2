@@ -1276,10 +1276,10 @@ index 0000000..9c87e86
 +)
 diff --git a/src/gallium/winsys/sw/rs2/rs2_pm.c b/src/gallium/winsys/sw/rs2/rs2_pm.c
 new file mode 100644
-index 0000000..ea2c7cc
+index 0000000..37c78f5
 --- /dev/null
 +++ b/src/gallium/winsys/sw/rs2/rs2_pm.c
-@@ -0,0 +1,150 @@
+@@ -0,0 +1,161 @@
 +/*
 + * Copyright 2026 rs2 authors
 + * SPDX-License-Identifier: MIT
@@ -1326,6 +1326,17 @@ index 0000000..ea2c7cc
 +      }
 +   }
 +   simple_mtx_unlock(&palette_lock);
++}
++
++bool
++rs2_pm_has_palette(uintptr_t hwnd)
++{
++   bool found = false;
++   simple_mtx_lock(&palette_lock);
++   for (unsigned i = 0; i < ARRAY_SIZE(palettes); i++)
++      found |= hwnd && palettes[i].hwnd == hwnd;
++   simple_mtx_unlock(&palette_lock);
++   return found;
 +}
 +
 +void
@@ -1573,10 +1584,10 @@ index 0000000..7957a6a
 +}
 diff --git a/src/gallium/winsys/sw/rs2/rs2_sw_winsys.h b/src/gallium/winsys/sw/rs2/rs2_sw_winsys.h
 new file mode 100644
-index 0000000..17fbc7c
+index 0000000..9d05a6d
 --- /dev/null
 +++ b/src/gallium/winsys/sw/rs2/rs2_sw_winsys.h
-@@ -0,0 +1,27 @@
+@@ -0,0 +1,29 @@
 +/*
 + * Copyright 2026 rs2 authors
 + * SPDX-License-Identifier: MIT
@@ -1584,6 +1595,7 @@ index 0000000..17fbc7c
 +#ifndef RS2_SW_WINSYS_H
 +#define RS2_SW_WINSYS_H
 +
++#include <stdbool.h>
 +#include <stdint.h>
 +
 +#ifdef __cplusplus
@@ -1595,6 +1607,7 @@ index 0000000..17fbc7c
 +struct sw_winsys *rs2_create_sw_winsys(void);
 +
 +void rs2_pm_window_size(uintptr_t hwnd, unsigned *width, unsigned *height);
++bool rs2_pm_has_palette(uintptr_t hwnd);
 +void rs2_pm_present(uintptr_t hwnd, const void *bgrx, unsigned width,
 +                    unsigned height, unsigned stride);
 +void eglRs2SetWindowPaletteRS2(uintptr_t hwnd, const uint32_t *entries);
@@ -1640,10 +1653,10 @@ index 0000000..d646a59
 +#endif
 diff --git a/src/gallium/winsys/virgl/rs2/virgl_rs2_winsys.c b/src/gallium/winsys/virgl/rs2/virgl_rs2_winsys.c
 new file mode 100644
-index 0000000..1302e4a
+index 0000000..db70249
 --- /dev/null
 +++ b/src/gallium/winsys/virgl/rs2/virgl_rs2_winsys.c
-@@ -0,0 +1,692 @@
+@@ -0,0 +1,763 @@
 +/*
 + * Copyright 2014, 2015 Red Hat; 2026 rs2 authors
 + * SPDX-License-Identifier: MIT
@@ -1674,6 +1687,7 @@ index 0000000..1302e4a
 +ULONG APIENTRY Rs2GpuIoctl(ULONG hgpu, ULONG request, void *arg) __asm__("RS2API.712");
 +
 +#define RS2_VIRTGPU_GEM_CLOSE 0x80
++#define RS2_VIRTGPU_SCREEN_BO 0x81
 +#define RS2_ERROR_BUSY 170
 +
 +struct virgl_hw_res {
@@ -1695,6 +1709,10 @@ index 0000000..1302e4a
 +struct virgl_rs2_winsys {
 +   struct virgl_winsys base;
 +   ULONG gpu;
++   int screen_state;
++   uint32_t screen_bo;
++   uint32_t screen_res;
++   uint32_t screen_size;
 +   struct virgl_resource_cache cache;
 +   mtx_t mutex;
 +};
@@ -2211,6 +2229,69 @@ index 0000000..1302e4a
 +   return -1;
 +}
 +
++static bool
++virgl_rs2_screen_bo(struct virgl_rs2_winsys *ws)
++{
++   if (ws->screen_state == 0) {
++      struct {
++         uint32_t handle, size;
++      } sb = { 0, 0 };
++      struct drm_virtgpu_resource_info ri = { 0 };
++      ws->screen_state = -1;
++      if (Rs2GpuIoctl(ws->gpu, RS2_VIRTGPU_SCREEN_BO, &sb) == 0) {
++         ri.bo_handle = sb.handle;
++         if (Rs2GpuIoctl(ws->gpu, DRM_VIRTGPU_RESOURCE_INFO, &ri) == 0) {
++            ws->screen_bo = sb.handle;
++            ws->screen_res = ri.res_handle;
++            ws->screen_size = sb.size;
++            ws->screen_state = 1;
++         }
++      }
++   }
++   return ws->screen_state > 0;
++}
++
++static bool
++virgl_rs2_present_direct(struct virgl_rs2_winsys *ws, struct virgl_hw_res *res,
++                         unsigned level, unsigned layer, HWND hwnd)
++{
++   ULONG info[6];
++
++   if ((res->format != PIPE_FORMAT_B8G8R8A8_UNORM &&
++        res->format != PIPE_FORMAT_B8G8R8X8_UNORM) ||
++       rs2_pm_has_palette((uintptr_t)hwnd))
++      return false;
++   if (!virgl_rs2_screen_bo(ws) || !Rs2WinDirectBegin(hwnd, info))
++      return false;
++   uint32_t w = MIN2(info[2], res->width), h = MIN2(info[3], res->height);
++   uint32_t stride = info[4], offset = info[5];
++   bool ok = w && h &&
++             (uint64_t)offset + (uint64_t)(h - 1) * stride + w * 4 <= ws->screen_size;
++   if (ok) {
++      uint32_t cmd[1 + VIRGL_COPY_TRANSFER3D_SIZE] = {
++         VIRGL_CMD0(VIRGL_CCMD_COPY_TRANSFER3D, 0, VIRGL_COPY_TRANSFER3D_SIZE),
++         res->res_handle, level, PIPE_MAP_READ, stride, stride * h,
++         0, 0, layer, w, h, 1,
++         ws->screen_res, offset,
++         VIRGL_COPY_TRANSFER3D_FLAGS_SYNCHRONIZED |
++            VIRGL_COPY_TRANSFER3D_FLAGS_READ_FROM_HOST,
++      };
++      uint32_t bos[2] = { res->bo_handle, ws->screen_bo };
++      struct drm_virtgpu_execbuffer eb = { 0 };
++      struct drm_virtgpu_3d_wait wait = { 0 };
++      eb.command = (uintptr_t)cmd;
++      eb.size = sizeof(cmd);
++      eb.bo_handles = (uintptr_t)bos;
++      eb.num_bo_handles = 2;
++      eb.fence_fd = -1;
++      wait.handle = ws->screen_bo;
++      ok = rs2_ioctl(ws, DRM_VIRTGPU_EXECBUFFER, &eb) == 0 &&
++           rs2_ioctl(ws, DRM_VIRTGPU_WAIT, &wait) == 0;
++   }
++   Rs2WinDirectEnd(hwnd, ok);
++   return ok;
++}
++
 +static void
 +virgl_rs2_flush_frontbuffer(struct virgl_winsys *vws,
 +                            struct virgl_cmd_buf *cbuf,
@@ -2221,6 +2302,9 @@ index 0000000..1302e4a
 +   struct pipe_box box;
 +
 +   if (!winsys_drawable_handle || res->target != PIPE_TEXTURE_2D)
++      return;
++   if (virgl_rs2_present_direct(virgl_rs2_winsys(vws), res, level, layer,
++                                (HWND)(uintptr_t)winsys_drawable_handle))
 +      return;
 +   u_box_2d_zslice(0, 0, layer, res->width, res->height, &box);
 +   if (virgl_rs2_transfer(vws, res, &box, 0, level,

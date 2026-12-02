@@ -12,7 +12,7 @@
 //! file's), with its buffer objects (BOs: a 3D resource and the guest
 //! pages backing it) under handles of its own. Rs2GpuIoctl's requests are
 //! DRM_VIRTGPU_*'s numbers with Linux's structures (`virtgpu_drm.h`; 64-bit
-//! pointers in u64 fields, anywhere in the caller's memory), and one of
+//! pointers in u64 fields, anywhere in the caller's memory), and two of
 //! rs2's own:
 //!
 //! | Request | Structure | Does |
@@ -28,6 +28,7 @@
 //! | 0x09 GET_CAPS | drm_virtgpu_get_caps | copies the capability set to `addr` |
 //! | 0x0b CONTEXT_INIT | drm_virtgpu_context_init | the context's capability set (before first use) |
 //! | 0x80 GEM_CLOSE | { ULONG handle, pad } | frees the BO (DRM_IOCTL_GEM_CLOSE) |
+//! | 0x81 SCREEN_BO | { ULONG handle, size } out | a BO backed by PM's back buffer, for the host to copy frames into |
 //!
 //! Not yet: blob resources (CREATE_BLOB, host-visible memory), fence
 //! file descriptors in EXECBUFFER (the flags are refused), rings, and
@@ -61,6 +62,7 @@ const WAIT: u32 = 0x08;
 const GET_CAPS: u32 = 0x09;
 const CONTEXT_INIT: u32 = 0x0b;
 const GEM_CLOSE: u32 = 0x80;
+const SCREEN_BO: u32 = 0x81;
 
 const PARAM_3D_FEATURES: u64 = 1;
 const PARAM_CAPSET_QUERY_FIX: u64 = 2;
@@ -86,6 +88,8 @@ struct Bo {
     mapped: bool,
     /// The last fence that uses it (0: none).
     fence: u64,
+    /// PM's back buffer (SCREEN_BO): not mapped, its memory not ours.
+    screen: bool,
 }
 
 struct Client {
@@ -246,6 +250,7 @@ pub fn ioctl(c: &mut Ctx) -> u32 {
         TRANSFER_TO_HOST => transfer(c, h, arg, true),
         WAIT => wait(c, h, arg),
         GEM_CLOSE => gem_close(c, h, arg),
+        SCREEN_BO => screen_bo(c, h, arg),
         _ => Err(err::INVALID_FUNCTION),
     };
     r.err().unwrap_or(0)
@@ -391,7 +396,7 @@ fn resource_create(c: &mut Ctx, h: u32, arg: u64) -> R {
         cl.next_bo += 1;
         // Busy until the work queued before it is done, as on Linux,
         // where the creation is fenced (Mesa's virgl fences are new BOs).
-        cl.bos.insert(hb, Bo { res, size: size as u32, mem, mapped: false, fence: fence0 });
+        cl.bos.insert(hb, Bo { res, size: size as u32, mem, mapped: false, fence: fence0, screen: false });
         hb
     };
     let ok = c.uwrite_u32(arg + 40, handle) && c.uwrite_u32(arg + 44, res);
@@ -421,6 +426,9 @@ fn resource_info(c: &mut Ctx, h: u32, arg: u64) -> R {
 
 fn map(c: &mut Ctx, h: u32, arg: u64) -> R {
     let w = read_u32s::<4>(c, arg).ok_or(err::INVALID_PARAMETER)?;
+    if with_bo(h, w[2], |cl, b| cl.bos[&b].screen)? {
+        return Err(err::ACCESS_DENIED);
+    }
     let (mem, mapped) = with_bo(h, w[2], |cl, b| {
         let bo = cl.bos.get_mut(&b).unwrap();
         let was = bo.mapped;
@@ -505,4 +513,59 @@ fn gem_close(c: &mut Ctx, h: u32, arg: u64) -> R {
         let _ = c.space().free(bo.mem.base);
     }
     Ok(())
+}
+
+/// rs2's SCREEN_BO (0x81, `{u32 bo_handle, u32 size}` out): a BO whose
+/// backing is PM's back buffer, as a virgl buffer resource (PIPE_BUFFER,
+/// R8_UNORM, VIRGL_BIND_STAGING) its size in bytes long. A program copies
+/// a rendered frame into its window's part of the back buffer with a
+/// VIRGL_CCMD_COPY_TRANSFER3D from the host (READ_FROM_HOST) to this BO,
+/// holding PMWIN's lock (Rs2WinDirectBegin/End). It cannot be mapped;
+/// GEM_CLOSE lets go of the host resource only. NOT_SUPPORTED when PM
+/// draws straight on the screen (no back buffer).
+fn screen_bo(c: &mut Ctx, h: u32, arg: u64) -> R {
+    const PIPE_BUFFER: u32 = 0;
+    const VIRGL_FORMAT_R8_UNORM: u32 = 64;
+    const VIRGL_BIND_STAGING: u32 = 1 << 19;
+    let (phys, size, mem) = crate::display::back_buffer().ok_or(err::NOT_SUPPORTED)?;
+    if size > u32::MAX as u64 || phys % PAGE != 0 {
+        return Err(err::NOT_SUPPORTED);
+    }
+    let ctx = ensure_ctx(h)?;
+    let cr = Create3d {
+        target: PIPE_BUFFER,
+        format: VIRGL_FORMAT_R8_UNORM,
+        bind: VIRGL_BIND_STAGING,
+        width: size as u32,
+        height: 1,
+        depth: 1,
+        array_size: 1,
+        last_level: 0,
+        nr_samples: 0,
+        flags: 0,
+    };
+    let frames: Vec<u64> = (0..size / PAGE).map(|i| phys + i * PAGE).collect();
+    let res = gpu::new_resource_id();
+    if res == 0 || !gpu::resource_create_3d(res, &cr, &frames) {
+        return Err(err::INVALID_PARAMETER);
+    }
+    if !gpu::ctx_resource(ctx, res, true) {
+        gpu::resource_unref(res);
+        return Err(err::INVALID_PARAMETER);
+    }
+    let fence0 = gpu::last_fence();
+    let handle = {
+        let mut s = STATE.lock();
+        let Some(cl) = s.clients.get_mut(&h) else {
+            drop(s);
+            gpu::resource_unref(res);
+            return Err(err::INVALID_HANDLE);
+        };
+        let hb = cl.next_bo;
+        cl.next_bo += 1;
+        cl.bos.insert(hb, Bo { res, size: size as u32, mem, mapped: false, fence: fence0, screen: true });
+        hb
+    };
+    let ok = c.uwrite_u32(arg, handle) && c.uwrite_u32(arg + 4, size as u32);
+    if ok { Ok(()) } else { Err(err::INVALID_PARAMETER) }
 }
