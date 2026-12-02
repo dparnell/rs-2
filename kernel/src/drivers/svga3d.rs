@@ -75,6 +75,8 @@ const PAGE: usize = 4096;
 const WAIT_MS: u64 = 2000;
 
 static DONE: AtomicBool = AtomicBool::new(false);
+/// Each command buffer's id (vmwgfx numbers them from 0 too).
+static NEXT_ID: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
 fn reg_write(io: u16, reg: u32, v: u32) {
     unsafe {
@@ -159,18 +161,19 @@ fn submit(io: u16, context: u32, dx: Option<u32>, cmds: &[u8]) -> Result<(), (u3
     let mem = Dma::new(CB_HEADER + cmds.len()).ok_or((0, 0))?;
     mem.write(CB_HEADER, cmds);
     let flags = CB_FLAG_NO_IRQ | if dx.is_some() { CB_FLAG_DX_CONTEXT } else { 0 };
+    let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
     let pa = mem.addr(CB_HEADER);
     let words: [u32; 16] = [
         0,                         // status
         0,                         // errorOffset
-        0,                         // id (low)
-        0,                         // id (high)
+        id as u32,                 // id (low)
+        (id >> 32) as u32,         // id (high)
         flags,                     // flags
         cmds.len() as u32,         // length
         pa as u32,                 // ptr.pa (low)
         (pa >> 32) as u32,         // ptr.pa (high)
         0,                         // offset
-        dx.unwrap_or(u32::MAX),    // dxContext
+        dx.unwrap_or(0),           // dxContext (0 unless DX_CONTEXT, as vmwgfx)
         0, 0, 0, 0, 0, 0,          // mustBeZero
     ];
     for (i, w) in words.iter().enumerate() {
