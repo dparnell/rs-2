@@ -1376,6 +1376,16 @@ fn build_userland64() -> Option<image::FileList> {
             return None;
         }
         files.push((out, "RS2\\GLDEMO64.EXE".to_string()));
+        // Hoop Flyer, a small 3D game in the Games folder.
+        let out = out_dir.join("HOOPFLY.EXE");
+        let mut cmd = cc64();
+        cmd.arg("-o").arg(&out).arg("--pm").arg("-I").arg(mesa.join("include"));
+        cmd.arg(dir.join("c/samples/hoopfly.c")).arg(&dll);
+        if !cmd.status().ok()?.success() {
+            eprintln!("cc64 failed for HOOPFLY.EXE");
+            return None;
+        }
+        files.push((out, "OS2\\APPS\\HOOPFLY.EXE".to_string()));
     }
     // Vulkan (lavapipe) and VKDEMO64, a program that draws with it.
     if mesa.join("VULKAN.DLL").exists() {

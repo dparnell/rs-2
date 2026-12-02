@@ -24,7 +24,7 @@ use crate::{clsmgr, obj, wps};
 const APP_OBJECTS: &[u8] = b"PM_InstallObject";
 const APP_CLASSES: &[u8] = b"PM_InstallClass";
 /// `PM_Workplace` `Rs2Desktop`: the version of rs2's desktop made.
-const DESKTOP_VERSION: &[u8] = b"19";
+const DESKTOP_VERSION: &[u8] = b"20";
 
 pub fn boot_drive() -> u8 {
     let mut d = 3u32;
@@ -132,6 +132,8 @@ fn defaults() -> Vec<(Vec<u8>, Vec<u8>)> {
         (b"OS2\\GLOCALE.EXE", b"Locale", b"<WP_LOCALE>", b"<WP_CONFIG>", b""),
         (b"OS2\\APPS\\KLONDIKE.EXE", b"Klondike Solitaire", b"<WP_KLDK>", b"<WP_GAMES>", b"STARTUPDIR=?:\\OS2\\APPS;HELPPANEL=20295;"),
         (b"OS2\\APPS\\OS2CHESS.EXE", b"OS/2 Chess", b"<WP_CHESS>", b"<WP_GAMES>", b"STARTUPDIR=?:\\OS2\\APPS;HELPPANEL=20296;"),
+        // Version 20: Hoop Flyer, rs2's 3D game (OpenGL ES, docs/GPU.md).
+        (b"OS2\\APPS\\HOOPFLY.EXE", b"Hoop Flyer", b"<RS2_HOOPFLY>", b"<WP_GAMES>", b"STARTUPDIR=?:\\OS2\\APPS;"),
     ];
     let mut out: Vec<(Vec<u8>, Vec<u8>)> = v.drain(..).map(|(k, s)| (k.to_vec(), s.to_vec())).collect();
     for &(file, title, id, folder, extra) in programs {
@@ -317,7 +319,7 @@ pub fn run() {
     // version 13 the TCP/IP and Multimedia folders and the multimedia
     // classes; version 15 the Hardware Manager; version 16 4OS2's
     // prompts and book; version 17 WiFi; version 18 the WarpCenter;
-    // version 19 the BonusPak installer;
+    // version 19 the BonusPak installer; version 20 Hoop Flyer;
     // PRESERVEOLD leaves what an earlier version made.
     if prf_read(HINI_USER, b"PM_Workplace", b"Rs2Desktop").is_none_or(|v| v.strip_suffix(&[0]).unwrap_or(&v) != DESKTOP_VERSION) {
         // rs2's multimedia classes (mm.rs) in the class table, unless

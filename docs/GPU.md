@@ -172,6 +172,19 @@ screen; an rs2 DIVE.DLL would use the same path.
 - **Getting frames into PM windows**: GL's software winsys and the Vulkan
   WSI copy the finished frame into the window with GpiDrawBits (the first
   version of "copy on swap" above; PM clips it like any drawing).
+- **Hoop Flyer** (OS2\APPS\HOOPFLY.EXE, userland64/c/samples/hoopfly.c),
+  in the Games folder (desktop version 20): a small original 3D game with
+  GLES 2. Steer a dart down a corridor through hoops with the arrow keys or
+  the mouse; a missed hoop or a block hit costs one of three lives, and the
+  corridor speeds up with the score. The title bar shows the score; P
+  pauses, Space starts again. `/SELFTEST` flies on autopilot with a fixed
+  time step and checks the drawing and the rules (208 frames: 0.5 s on
+  virgl, 25 s on llvmpipe at 640x480 under QEMU's emulation):
+
+  ```text
+  cargo xtask run --headless --timeout 300 --init "OS2\APPS\HOOPFLY.EXE /SELFTEST"
+  ```
+
 - **GLDEMO64.EXE** (userland64/c/samples/gldemo64.c): a spinning, lit
   cube with GLES 2 shaders. **VKDEMO64.EXE**
   (userland64/c/samples/vkdemo64): a spinning triangle with a Vulkan
