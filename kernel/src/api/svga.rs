@@ -90,7 +90,10 @@ const PARAM_DEVICE_ID: u32 = 17;
 
 /// SVGA3D_HWVERSION_WS8_B1, which vmwgfx reports for guest-backed devices.
 const HWVERSION_WS8_B1: u64 = 0x2_0001;
-const FENCE_FLAG_EXEC: u32 = 1;
+/// drm_vmw_fence_rep's mask: the flags the fence cannot signal (Mesa's
+/// vmw_fence_finish treats those as signalled already, so EXEC must not be
+/// in it, or nothing waits).
+const FENCE_MASK: u32 = 0;
 const SYNCCPU_GRAB: u32 = 0;
 const SYNCCPU_DONTBLOCK: u32 = 4;
 
@@ -492,7 +495,7 @@ fn execbuf(c: &mut Ctx, h: u32, arg: u64) -> R {
     }
     if fence_rep != 0 {
         // drm_vmw_fence_rep: handle, mask, seqno, passed_seqno, fd, error.
-        write_u32s(c, fence_rep, &[seqno, FENCE_FLAG_EXEC, seqno, svga3d::done_seqno(), u32::MAX, 0])?;
+        write_u32s(c, fence_rep, &[seqno, FENCE_MASK, seqno, svga3d::done_seqno(), u32::MAX, 0])?;
     }
     Ok(())
 }
