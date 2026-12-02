@@ -10,6 +10,7 @@ pub mod hid;
 pub mod hidreport;
 pub mod hotplug;
 pub mod hub;
+pub mod igfx;
 pub mod ide;
 pub mod mpt;
 pub mod mwifiex;
@@ -230,6 +231,9 @@ pub fn init() {
         }
         if (d.vendor, d.device) == (0x15ad, 0x0405) {
             svga::probe(d);
+        }
+        if igfx::is_igfx(d) {
+            igfx::probe(d);
         }
         if vbox::is_vmmdev(d) {
             vbox::probe(d);
