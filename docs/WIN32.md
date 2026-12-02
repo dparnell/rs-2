@@ -486,9 +486,17 @@ their strings A or W as the call was, and the dialogs' templates built
 as 32-bit DLGTEMPLATEs in MS Sans Serif 8 with dlgs.h's control IDs, so
 a program's own template (the *_ENABLETEMPLATE flags) works with them.
 Hooks get every message first, in their call's form. Explorer-style
-dialogs (OFN_EXPLORER) look like the old ones here, and their hooks and
-templates (meant for a child dialog with CDN_ notifications) are not
-used. GUI32 drives each dialog through a hook that posts OK.
+dialogs (OFN_EXPLORER) look like the old ones here; their hook is, as on
+Windows, the dialog procedure of a child dialog (the program's template,
+kept hidden for now, or an empty one), which gets WM_INITDIALOG with the
+structure and WM_NOTIFY's CDN_INITDONE, CDN_SELCHANGE, CDN_FOLDERCHANGE
+and CDN_FILEOK (a nonzero DWL_MSGRESULT keeps the dialog open), and asks
+the dialog CDM_GETSPEC, CDM_GETFILEPATH, CDM_GETFOLDERPATH,
+CDM_SETCONTROLTEXT and CDM_HIDECONTROL. Delphi's CLX takes the chosen
+file's name on CDN_FILEOK (MyBaseExplorer's Open found no file before);
+VCL's hook centres the dialog. A relative initial directory (CLX's ".")
+is the current directory's. GUI32 drives each dialog through a hook
+that posts OK, and checks an Explorer hook's notifications.
 
 **WIN16's host.** W32USER serves Windows 3.x tasks too: WIN16 registers
 as its host (`kern.rs`), which calls 16-bit procedures (kept as

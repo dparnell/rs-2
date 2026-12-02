@@ -14,8 +14,14 @@
 //!
 //! The structures are read and written in the program's memory; their
 //! strings are A or W as the call was. Explorer-style dialogs
-//! (OFN_EXPLORER) are the old style here: their hooks and templates,
-//! which expect a child dialog and CDN_ notifications, are left out.
+//! (OFN_EXPLORER) look like the old style here, but their hook is, as on
+//! Windows, the dialog procedure of a child dialog (the program's
+//! template, kept hidden, or an empty one): it has WM_INITDIALOG with the
+//! structure, then WM_NOTIFY's CDN_INITDONE, CDN_SELCHANGE,
+//! CDN_FOLDERCHANGE and CDN_FILEOK (DWL_MSGRESULT nonzero keeps the
+//! dialog open), and sends the dialog CDM_GETSPEC, CDM_GETFILEPATH,
+//! CDM_GETFOLDERPATH, CDM_SETCONTROLTEXT and CDM_HIDECONTROL. (Delphi's
+//! CLX takes the file name it returns on CDN_FILEOK.)
 //! There are no printers: PrintDlg and PageSetupDlg fail with
 //! PDERR_NODEFAULTPRN.
 
@@ -406,6 +412,7 @@ pub fn dlg_proc(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
         let st = cd.st;
         STATES.get().insert(h, Box::new(cd));
         init(h);
+        explorer_child(h, st);
         if state(h).is_some_and(|s| s.hook != 0) {
             return call_hook(h, m, wp, st);
         }
@@ -413,6 +420,11 @@ pub fn dlg_proc(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
     }
     if state(h).is_none() {
         return 0;
+    }
+    if (CDM_GETSPEC..=CDM_SETDEFEXT).contains(&m) && file(h).is_some() {
+        let r = cdm(h, m, wp, lp);
+        crate::user32::SetWindowLongA(h as u32, 0, r);
+        return 1;
     }
     if call_hook(h, m, wp, lp) != 0 {
         return 1;
@@ -466,6 +478,12 @@ struct File {
     filters: Vec<Vec<u8>>,
     /// The current directory when the dialog started.
     start: Vec<u8>,
+    /// An Explorer-style dialog's hook, its child dialog's template and
+    /// module, and the child dialog.
+    xhook: u32,
+    xtemplate: Vec<u8>,
+    xhinst: u32,
+    child: u16,
 }
 
 // OPENFILENAME offsets.
@@ -535,8 +553,22 @@ fn get_file_name(st: u32, save: bool, wide: bool) -> bool {
     let hinst = rd32(st, OFN_HINSTANCE);
     let Some(t) = template(fl & OFN_ENABLETEMPLATE != 0 && !explorer, fl & OFN_ENABLETEMPLATEHANDLE != 0 && !explorer, hinst, rd32(st, OFN_TEMPLATENAME), wide, file_template(save)) else { return false };
     let hook = if fl & OFN_ENABLEHOOK != 0 && !explorer { rd32(st, OFN_HOOK) } else { 0 };
+    let xhook = if fl & OFN_ENABLEHOOK != 0 && explorer { rd32(st, OFN_HOOK) } else { 0 };
+    let xtemplate = if xhook == 0 {
+        Vec::new()
+    } else if fl & (OFN_ENABLETEMPLATE | OFN_ENABLETEMPLATEHANDLE) != 0 {
+        match template(fl & OFN_ENABLETEMPLATE != 0, fl & OFN_ENABLETEMPLATEHANDLE != 0, hinst, rd32(st, OFN_TEMPLATENAME), wide, Vec::new()) {
+            Some(t) => t,
+            None => return false,
+        }
+    } else {
+        // WS_CHILD | DS_CONTROL | DS_3DLOOK, no controls, no size.
+        let mut e = vec![0u8; 24];
+        e[0..4].copy_from_slice(&0x4000_0404u32.to_le_bytes());
+        e
+    };
     let start = cur_dir();
-    let cd = Cd { kind: Kind::File(File { save, start: start.clone(), ..Default::default() }), st, hook, wide };
+    let cd = Cd { kind: Kind::File(File { save, start: start.clone(), xhook, xtemplate, xhinst: hinst, ..Default::default() }), st, hook, wide };
     let r = run(&t, rd32(st, OFN_HWNDOWNER), hinst, cd);
     if fl & OFN_NOCHANGEDIR != 0 {
         set_dir(&start);
@@ -712,7 +744,12 @@ fn volume_label(drive: u32) -> Option<Vec<u8>> {
 
 /// Show directory `dir`: the current directory, the lists.
 fn change_dir(h: u16, dir: &[u8]) -> bool {
-    let mut d = dir.to_ascii_lowercase();
+    // A relative directory (CLX's dialogs start in ".") is the current
+    // directory's, as on Windows.
+    let mut d = crate::winhelp::full_path(dir).to_ascii_lowercase();
+    if d.len() < 3 || d[1] != b':' {
+        return false;
+    }
     if d.len() > 3 && d.ends_with(b"\\") {
         d.pop();
     }
@@ -721,7 +758,11 @@ fn change_dir(h: u16, dir: &[u8]) -> bool {
     }
     set_dir(&d);
     let Some(f) = file(h) else { return false };
+    let changed = f.dir != d;
     f.dir = d.clone();
+    if changed && f.child != 0 {
+        notify(h, CDN_FOLDERCHANGE);
+    }
     let pattern = f.pattern.clone();
     set_text(h, STC1, &d);
     // The directory list: the path's parts, then the subdirectories,
@@ -856,6 +897,9 @@ fn file_msg(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
             let t = file(h).and_then(|f| f.files.get(i as usize).cloned()).unwrap_or_default();
             if !t.is_empty() {
                 set_text(h, EDT1, &t);
+                if code == LBN_SELCHANGE {
+                    notify(h, CDN_SELCHANGE);
+                }
                 if code == LBN_DBLCLK {
                     file_ok(h);
                 }
@@ -1054,6 +1098,10 @@ fn file_ok(h: u16) {
     if ft != 0 {
         put_str(ft, rd32(st, OFN_MAXFILETITLE), &title, w);
     }
+    // An Explorer-style hook can refuse the name (CDN_FILEOK).
+    if file(h).is_some_and(|f| f.child != 0) && notify(h, CDN_FILEOK) != 0 {
+        return;
+    }
     // The hook can refuse the name (FILEOKSTRING).
     if state(h).is_some_and(|s| s.hook != 0) {
         let m = crate::user32::register_message(b"commdlg_FileNameOK") as u16;
@@ -1062,6 +1110,85 @@ fn file_ok(h: u16) {
         }
     }
     end(h, 1);
+}
+
+const W_NOTIFY: u16 = 0x004e;
+const CDN_INITDONE: u32 = (-601i32) as u32;
+const CDN_SELCHANGE: u32 = (-602i32) as u32;
+const CDN_FOLDERCHANGE: u32 = (-603i32) as u32;
+const CDN_FILEOK: u32 = (-606i32) as u32;
+const CDM_GETSPEC: u16 = 0x0464;
+const CDM_GETFILEPATH: u16 = 0x0465;
+const CDM_GETFOLDERPATH: u16 = 0x0466;
+const CDM_SETCONTROLTEXT: u16 = 0x0468;
+const CDM_HIDECONTROL: u16 = 0x0469;
+const CDM_SETDEFEXT: u16 = 0x046a;
+
+/// An Explorer-style dialog's child dialog, whose procedure is the
+/// program's hook (WM_INITDIALOG's lParam the structure), then
+/// CDN_INITDONE.
+fn explorer_child(h: u16, st: u32) {
+    let Some(wide) = state(h).map(|s| s.wide) else { return };
+    let Some(f) = file(h) else { return };
+    if f.xhook == 0 {
+        return;
+    }
+    let (hook, t, hinst) = (f.xhook, f.xtemplate.clone(), f.xhinst);
+    let c = crate::dialog::create_dialog(hinst, &t, h, hook, st, wide);
+    if c == 0 {
+        return;
+    }
+    // The program's own controls are not laid out with ours: hidden.
+    crate::wnd::show_window(c, 0);
+    if let Some(f) = file(h) {
+        f.child = c;
+    }
+    notify(h, CDN_INITDONE);
+}
+
+/// WM_NOTIFY to the child dialog (an OFNOTIFY: the NMHDR, the structure,
+/// no file): its DWL_MSGRESULT.
+fn notify(h: u16, code: u32) -> u32 {
+    let Some(st) = state(h).map(|s| s.st) else { return 0 };
+    let Some(c) = file(h).map(|f| f.child).filter(|&c| c != 0) else { return 0 };
+    let n = Box::new([h as u32, 0, code, st, 0]);
+    crate::user32::SetWindowLongA(c as u32, 0, 0);
+    send(c, W_NOTIFY, 0, n.as_ptr() as u32);
+    crate::user32::GetWindowLongA(c as u32, 0)
+}
+
+/// The CDM_ messages the child dialog sends: the length (with its NUL)
+/// of what is asked for, or whether it was done.
+fn cdm(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
+    let Some(w) = state(h).map(|s| s.wide) else { return 0 };
+    let Some(dir) = file(h).map(|f| f.dir.clone()) else { return 0 };
+    let typed = text(h, EDT1).trim_ascii().to_vec();
+    let s = match m {
+        CDM_GETSPEC => typed,
+        CDM_GETFOLDERPATH => dir,
+        CDM_GETFILEPATH => {
+            if typed.len() > 2 && (typed[1] == b':' || typed[0] == b'\\') {
+                typed
+            } else {
+                join(&dir, &typed)
+            }
+        }
+        CDM_SETCONTROLTEXT => {
+            let t = get_str(lp, w).unwrap_or_default();
+            set_text(h, wp as u16, &t);
+            return 1;
+        }
+        CDM_HIDECONTROL => {
+            crate::wnd::show_window(get_item(h, wp as u16), 0);
+            return 1;
+        }
+        _ => return 0,
+    };
+    let n = units(&s, w) as u32 + 1;
+    if lp != 0 && wp >= n {
+        put_str(lp, wp, &s, w);
+    }
+    n
 }
 
 /// "a\b\..\c" -> "a\c".

@@ -100,7 +100,7 @@ fn exists(p: &[u8]) -> bool {
 }
 
 /// `p` as a full path (FIL_QUERYFULLNAME).
-fn full_path(p: &[u8]) -> Vec<u8> {
+pub(crate) fn full_path(p: &[u8]) -> Vec<u8> {
     let z = crate::z(p);
     let mut buf = [0u8; 260];
     if unsafe { os2::DosQueryPathInfo(z.as_ptr(), 5, buf.as_mut_ptr(), buf.len() as u32) } == 0 {

@@ -303,6 +303,41 @@ static void dialog_checks(void)
 /* ---- The common dialogs: hooks press OK ---- */
 
 
+/* An Explorer-style hook: the procedure of a child dialog of the file
+   dialog, told of it with WM_NOTIFY's CDN_ codes (Delphi's CLX takes the
+   file name on CDN_FILEOK). The first CDN_FILEOK is refused. */
+static int xp_init, xp_initdone, xp_fileok, xp_child;
+static char xp_path[260];
+static OPENFILENAMEA *xp_ofn;
+
+static UINT_PTR CALLBACK xp_hook(HWND h, UINT m, WPARAM wp, LPARAM lp)
+{
+    HWND d = GetParent(h);
+    (void)wp;
+    if (m == WM_INITDIALOG) {
+        xp_init = (OPENFILENAMEA *)lp == xp_ofn;
+        xp_child = (GetWindowLongA(h, GWL_STYLE) & WS_CHILD) != 0 && d != NULL;
+        return TRUE;
+    }
+    if (m == WM_NOTIFY) {
+        OFNOTIFYA *n = (OFNOTIFYA *)lp;
+        if (n->hdr.code == CDN_INITDONE) {
+            xp_initdone++;
+            SetDlgItemTextA(d, edt1, "C:\\RS2\\GUI32.EXE");
+            PostMessageA(d, WM_COMMAND, IDOK, 0);
+        } else if (n->hdr.code == CDN_FILEOK) {
+            xp_fileok++;
+            SendMessageA(d, CDM_GETFILEPATH, sizeof xp_path, (LPARAM)xp_path);
+            if (xp_fileok == 1) {
+                PostMessageA(d, WM_COMMAND, IDOK, 0);
+                SetWindowLongA(h, DWL_MSGRESULT, 1);
+                return TRUE;
+            }
+        }
+    }
+    return 0;
+}
+
 static UINT_PTR CALLBACK file_hook(HWND h, UINT m, WPARAM wp, LPARAM lp)
 {
     (void)wp;
@@ -394,6 +429,23 @@ static void comdlg_checks(void)
     check("lpstrFile", lstrcmpiA(file, "c:\\rs2\\gui32.exe") == 0);
     check("lpstrFileTitle", lstrcmpiA(title, "gui32.exe") == 0);
     checkv("nFileOffset, nFileExtension", of.nFileOffset == 7 && of.nFileExtension == 13, of.nFileExtension);
+
+    memset(&of, 0, sizeof of);
+    file[0] = 0;
+    of.lStructSize = sizeof of;
+    of.hwndOwner = main_wnd;
+    of.lpstrFilter = "Programs\0*.exe\0";
+    of.lpstrFile = file;
+    of.nMaxFile = sizeof file;
+    of.lpstrInitialDir = "C:\\RS2";
+    of.Flags = OFN_FILEMUSTEXIST | OFN_EXPLORER | OFN_ENABLEHOOK;
+    of.lpfnHook = xp_hook;
+    xp_ofn = &of;
+    check("GetOpenFileNameA (Explorer hook)", GetOpenFileNameA(&of));
+    check("Explorer hook: WM_INITDIALOG with the structure, a child dialog", xp_init && xp_child);
+    checkv("Explorer hook: CDN_INITDONE, CDN_FILEOK twice (refused once)", xp_initdone == 1 && xp_fileok == 2, xp_fileok);
+    check("Explorer hook: CDM_GETFILEPATH", lstrcmpiA(xp_path, "c:\\rs2\\gui32.exe") == 0);
+    check("Explorer hook: lpstrFile", lstrcmpiA(file, "c:\\rs2\\gui32.exe") == 0);
 
     memset(&ofw, 0, sizeof ofw);
     ofw.lStructSize = sizeof ofw;
