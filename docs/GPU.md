@@ -1060,6 +1060,48 @@ Modesetting comes with it: the native driver also replaces the firmware
 framebuffer (GOP) for the screens and PM, with mode switching and
 multiple monitors.
 
+### Intel Gen9 (Surface Pro 4): plan and status
+
+Route: our own Rust driver for Gen9 only (Skylake, Kaby Lake, Coffee
+Lake), in the shape of the VMware path. The kernel implements the
+subset of i915's interface that Mesa's iris (GL 4.6/ES 3.2) and anv
+(Vulkan) use, and Mesa is built with an `xf86drm.h` shim as for svga. No
+emulator has an Intel GPU, so every step is tested on the Surface.
+
+Stages:
+
+1. **Probe and one command** (`kernel/src/drivers/igfx.rs`, done, not yet
+   run): log the GTT, stolen memory, the firmware's plane and power
+   state; take forcewake (render, GT, media); dump the render engine.
+   With `igfxtest` on the command line, build a Gen9 logical ring context
+   as i915's `__lrc_init_regs` does (restore inhibited, 48-bit
+   addressing with an empty PML4), map it at the top of the global GTT,
+   enable execlists and submit it through the ELSP. Its ring stores a
+   value into the status page; the log says PASS or FAIL and dumps the
+   context status buffer and error registers.
+2. **Engine bring-up**: interrupts (MSI, context-switch and user
+   interrupts), breadcrumbs (a seqno per request), hang detection and
+   engine reset; Gen9 workarounds (`intel_workarounds.c`: engine, GT and
+   context lists, the indirect context batch), MOCS, private PAT, the
+   render "golden" state (`gen9_renderstate.c`); copy engine (BCS).
+3. **Memory**: buffer objects in system memory (Skylake has an LLC, so
+   cached CPU maps are coherent), per-process 48-bit PPGTTs with softpin,
+   GTT space management.
+4. **Interface**: RS2API calls in the shape of i915's ioctls: GETPARAM,
+   QUERY (engines, topology), GEM_CREATE, MMAP_OFFSET, EXECBUFFER2 with
+   pinned addresses and fences, GEM_WAIT, CONTEXT_CREATE, syncobjs.
+5. **Mesa**: `iris` and `intel` (anv) in `userland64/mesa/build.sh`, the
+   shim, EGL and VULKAN.DLL picking them; wgpu's Vulkan backend then
+   runs as is.
+6. **Present**: copy finished frames into the firmware framebuffer
+   (the plane's surface already lives in the GTT) with the copy engine,
+   so the display engine stays the firmware's. Modesetting later.
+
+Test recipe: build the live stick with
+`cargo xtask iso --dist --release -o work/rs2-live.iso --cmdline 'bootlog bootdiag igfxtest'`,
+boot the Surface from it, and read the `igfx:` lines of `\RS2\BOOT.LOG`
+on the stick (or `LIVEBOOT.LOG`, see SURFACE-PRO-4.md).
+
 ## Open questions
 
 - 32-bit OS/2 and Win32 GL programs: 32-bit Mesa or 32-to-64 thunks
