@@ -703,14 +703,13 @@ fn tt_face(hdc: u16) -> Option<(f64, &'static dyn Outlines)> {
 /// A character's ABC widths in the DC's TrueType face (None for the
 /// raster faces): A the left side bearing, B the black box's width
 /// (whole pels round the outline at the scale PM draws with), C the rest
-/// of the advance, which is PM's (GetCharWidth's) for the first 256
-/// characters.
+/// of the advance (GetCharWidth's).
 pub fn char_abc(hdc: u16, c: u32, wide: bool) -> Option<(i32, i32, i32)> {
     crate::fpu_quiet("char_abc", || {
         let (s, font) = tt_face(hdc)?;
-        let (outline, adv) = font.outline(to_char(c, wide));
+        let (outline, _) = font.outline(to_char(c, wide));
         let (a, b) = ab(&outline, s);
-        let advance = if c < 0x100 { gdi::char_widths(hdc)[c as usize] as i32 } else { floor(adv * s + 0.5) as i32 };
+        let advance = gdi::char_width_of(hdc, c, wide);
         Some((a, b, advance - a - b))
     })
 }
@@ -733,7 +732,7 @@ struct Advances {
     font: &'static dyn Outlines,
     /// (glyph, character) for code page 1252's characters, by glyph.
     chars: Vec<(u16, u8)>,
-    widths: [u8; 256],
+    widths: [u16; 256],
 }
 
 impl Advances {
@@ -899,16 +898,11 @@ fn character_placement(h: u32, t: u32, n: i32, max: i32, r: u32, flags: u32, wid
         return 0;
     }
     let chars: Vec<u32> = (0..n as usize).map(|i| unsafe { if wide { *(t as *const u16).add(i) as u32 } else { *(t as *const u8).add(i) as u32 } }).collect();
-    // Each character's advance: PM's for the first 256, else the outline's.
-    let widths = gdi::char_widths(hdc);
+    // Each character's advance (gdi::char_width_of).
     let tt = tt_face(hdc);
     let mut dx: Vec<i32> = chars
         .iter()
-        .map(|&c| match (c, tt) {
-            (0..=0xff, _) => widths[c as usize] as i32,
-            (_, Some((s, font))) => floor(font.outline(to_char(c, wide)).1 * s + 0.5) as i32,
-            _ => gdi::ave_width(hdc),
-        })
+        .map(|&c| gdi::char_width_of(hdc, c, wide))
         .collect();
     if flags & GCP_USEKERNING != 0
         && let Some((k, s)) = kerning(hdc)

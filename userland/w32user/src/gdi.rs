@@ -130,7 +130,7 @@ struct Gdi {
     objs: Vec<Option<alloc::boxed::Box<Obj>>>,
     next_dc: u16,
     /// Character widths of each font (by handle).
-    widths: BTreeMap<u16, [u8; 256]>,
+    widths: BTreeMap<u16, [u16; 256]>,
     /// Brushes of the system colours (GetSysColor index -> HBRUSH).
     sys_brushes: [u16; 21],
 }
@@ -1040,8 +1040,8 @@ fn text_width_ps(hps: u32, s: &[u8]) -> i32 {
     pts[TXTBOX_CONCAT].x
 }
 
-/// The width of each character of the DC's font.
-pub fn char_widths(hdc: u16) -> [u8; 256] {
+/// The width of each character of the DC's font (code page 1252).
+pub fn char_widths(hdc: u16) -> [u16; 256] {
     let Some(d) = dc(hdc) else { return [8; 256] };
     // (Printers' widths are kept apart: font | 1.)
     let key = d.s.font | (d.kind == DcKind::Printer) as u16;
@@ -1049,13 +1049,28 @@ pub fn char_widths(hdc: u16) -> [u8; 256] {
         return *w;
     }
     apply_font(d);
-    let mut w = [0u8; 256];
+    let mut w = [0u16; 256];
     for (c, v) in w.iter_mut().enumerate() {
-        *v = text_width_ps(d.hps, &[c as u8]).clamp(0, 255) as u8;
+        *v = text_width_ps(d.hps, &[c as u8]).clamp(0, 0xffff) as u16;
     }
     w[0] = 0;
     g().widths.insert(key, w);
     w
+}
+
+/// A character's width in the DC's font as text is drawn: an A
+/// function's byte, or a W function's UTF-16 code as the W text
+/// functions narrow it (the process code page; '?' for one it lacks), so
+/// that it agrees with GetTextExtentPoint32W. An A code past 255: the
+/// average.
+pub fn char_width_of(hdc: u16, c: u32, wide: bool) -> i32 {
+    let w = char_widths(hdc);
+    match (wide, c) {
+        (false, 0..=0xff) => w[c as usize] as i32,
+        (true, 0..=0xffff) => w[crate::kern::wide_to_byte(c as u16) as usize] as i32,
+        (true, _) => w[b'?' as usize] as i32,
+        _ => ave_width(hdc),
+    }
 }
 
 /// The width of a string in the DC's font.

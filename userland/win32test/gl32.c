@@ -443,6 +443,26 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
                    hf.abcfB <= abc['H'].abcB && hsum > cw['H'] - 1 && hsum < cw['H'] + 1 && sp.abcfB == 0 &&
                    sp.abcfC > 3,
                (long)(hf.abcfB * 100));
+        /* GetCharWidth32W: by Unicode, as GetTextExtentPoint32W measures it;
+           widths past 255 pels. */
+        {
+            INT we = 0, wa = 0, wu = 0, big = 0;
+            ABC au;
+            int ok = GetCharWidth32W(dc, 0x20ac, 0x20ac, &we) && GetCharWidth32A(dc, 0x80, 0x80, &wa) &&
+                     GetCharWidth32W(dc, 0x101, 0x101, &wu) && GetCharABCWidthsW(dc, 0x101, 0x101, &au);
+            HFONT huge = CreateFontA(-330, 0, 0, 0, FW_NORMAL, 0, 0, 0, ANSI_CHARSET, 0, 0, 0, 0, "Arial");
+            HFONT oh = SelectObject(dc, huge);
+            SIZE hw;
+            ok = ok && GetCharWidth32A(dc, 'W', 'W', &big) && GetTextExtentPoint32A(dc, "W", 1, &hw);
+            SelectObject(dc, oh);
+            DeleteObject(huge);
+            SIZE se, su;
+            ok = ok && GetTextExtentPoint32W(dc, L"\x20ac", 1, &se) && GetTextExtentPoint32W(dc, L"\x101", 1, &su);
+            checkv("GetCharWidth32: Unicode as the W text functions draw it, widths past 255",
+                   ok && we == se.cx && we > 0 && wu == su.cx && wu == au.abcA + (int)au.abcB + au.abcC && big > 255 &&
+                       big == hw.cx,
+                   (long)big);
+        }
         WORD gi[3];
         DWORD ng = GetGlyphIndicesW(dc, L"HV\x4e00", 3, gi, GGI_MARK_NONEXISTING_GLYPHS);
         checkv("GetGlyphIndices", ng == 3 && gi[0] && gi[1] && gi[0] != gi[1] && gi[2] == 0xffff, gi[0]);

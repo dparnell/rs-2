@@ -1526,38 +1526,37 @@ pub extern "stdcall" fn GetTextFaceW(h: u32, cb: i32, buf: u32) -> i32 {
     text_face(h, cb, buf, true)
 }
 
-fn char_width(h: u32, first: u32, last: u32, p: u32) -> i32 {
+/// GetCharWidth(32)A/W: each character's advance (gdi::char_width_of:
+/// PM's for code page 1252's characters, the outline's for the rest).
+fn char_width(h: u32, first: u32, last: u32, p: u32, wide: bool) -> i32 {
     let hdc = h16(h);
     if p == 0 || dc(hdc).is_none() || last < first {
         return 0;
     }
-    let w = gdi::char_widths(hdc);
-    let ave = gdi::ave_width(hdc);
     for (i, c) in (first..=last).enumerate() {
-        let v = if c < 256 { w[c as usize] as i32 } else { ave };
-        crate::wr32(p, 4 * i as u32, v as u32);
+        crate::wr32(p, 4 * i as u32, gdi::char_width_of(hdc, c, wide) as u32);
     }
     1
 }
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn GetCharWidthA(h: u32, f: u32, l: u32, p: u32) -> i32 {
-    char_width(h, f, l, p)
+    char_width(h, f, l, p, false)
 }
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn GetCharWidthW(h: u32, f: u32, l: u32, p: u32) -> i32 {
-    char_width(h, f, l, p)
+    char_width(h, f, l, p, true)
 }
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn GetCharWidth32A(h: u32, f: u32, l: u32, p: u32) -> i32 {
-    char_width(h, f, l, p)
+    char_width(h, f, l, p, false)
 }
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn GetCharWidth32W(h: u32, f: u32, l: u32, p: u32) -> i32 {
-    char_width(h, f, l, p)
+    char_width(h, f, l, p, true)
 }
 
 /// GetCharABCWidths: from the face's outlines (glyph.rs); the raster

@@ -556,6 +556,9 @@ them away. AddFontMemResourceEx does the same with a file's bytes (PM's
 private `Rs2GpiLoadFontData`), for the process and not listed, until
 RemoveFontMemResourceEx. A family named as a built-in face stays the
 built-in one; collections and CFF outlines are not added.
+GetCharWidth(32)W measures a character as the W text functions draw
+it (narrowed through the process code page), so it agrees with
+GetTextExtentPoint32W; widths are kept to 65535 pels, not 255.
 GetCharABCWidths takes A and B from the same outlines at the scale PM
 draws with, and C so that the three add up to GetCharWidth's advance
 (the raster faces: B the width); GetCharABCWidthsFloat the same

@@ -66,7 +66,7 @@ pub struct Edit {
     anchor: usize,
     caret: usize,
     font: u16,
-    widths: [u8; 256],
+    widths: [u16; 256],
     lh: i32,
     avew: i32,
     /// Lines: (start, end); the end excludes the line break.
