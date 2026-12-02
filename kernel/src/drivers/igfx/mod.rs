@@ -1,0 +1,786 @@
+//! Intel integrated graphics, Gen9 (Skylake, Kaby Lake, Coffee Lake):
+//! the Surface Pro 4's HD 515/520/Iris 540. The native GPU driver
+//! (docs/GPU.md, "Intel Gen9"), stage 2: the render engine runs requests
+//! from a kernel context.
+//!
+//! The probe wakes the GPU (forcewake stays held), applies the Gen9 GT
+//! and engine workarounds, enables execlists and the engine's interrupts
+//! (MSI) and builds a logical ring context for the kernel. Each request
+//! is a cache invalidation, the caller's commands, a flush and a
+//! breadcrumb (a sequence number written to the status page) followed by
+//! a user interrupt. Requests go to the hardware one at a time: the next
+//! is submitted once the context status buffer says the engine went
+//! idle. A request that does not finish is treated as a hang: the render
+//! engine is reset, its workarounds reapplied and the context rebuilt
+//! past the guilty request.
+//!
+//! The display engine is not touched: the screen keeps the firmware's
+//! (GOP) framebuffer. With `igfxtest` on the kernel command line a kernel
+//! thread runs the self-test (selftest.rs) once interrupts are up.
+//!
+//! Layout and register numbers follow Linux's i915 (intel_lrc.c,
+//! intel_execlists_submission.c, gen8_engine_cs.c, intel_reset.c,
+//! intel_uncore.c, intel_ggtt.c, intel_workarounds.c).
+
+pub mod regs;
+mod selftest;
+pub mod wa;
+
+use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, AtomicU8, Ordering};
+
+use super::pci;
+use crate::drivers::virtio::queue::Dma;
+use crate::mm::mmio;
+use crate::msi::Event;
+use crate::sync::SpinLock;
+use regs::*;
+
+const PAGE: usize = 4096;
+const RING_PAGES: usize = 4;
+const RING_SIZE: u32 = (RING_PAGES * PAGE) as u32;
+/// Status page dword holding the last finished request's sequence number.
+const SEQNO_DW: usize = 0x80;
+/// How much of the global GTT (from the top) the driver uses.
+const GTT_WINDOW: u64 = 64 << 20;
+
+#[derive(Clone, Copy)]
+pub struct Mmio(*mut u8);
+
+unsafe impl Send for Mmio {}
+unsafe impl Sync for Mmio {}
+
+impl Mmio {
+    pub fn r(&self, reg: u32) -> u32 {
+        unsafe { (self.0.add(reg as usize) as *const u32).read_volatile() }
+    }
+    pub fn w(&self, reg: u32, v: u32) {
+        unsafe { (self.0.add(reg as usize) as *mut u32).write_volatile(v) }
+    }
+}
+
+/// Memory the GPU sees through the global GTT.
+pub struct Buffer {
+    pub mem: Dma,
+    pub gtt: u32,
+    pub pages: usize,
+}
+
+impl Buffer {
+    pub fn dw(&self, i: usize) -> u32 {
+        unsafe { (self.mem.ptr(i * 4) as *const u32).read_volatile() }
+    }
+    pub fn set(&self, i: usize, v: u32) {
+        unsafe { (self.mem.ptr(i * 4) as *mut u32).write_volatile(v) }
+    }
+    pub fn fill(&self, at: usize, v: &[u32]) {
+        for (k, x) in v.iter().enumerate() {
+            self.set(at + k, *x);
+        }
+        clflush(&self.mem, at * 4, v.len() * 4);
+    }
+    /// GTT address of dword `i`.
+    pub fn addr(&self, i: usize) -> u32 {
+        self.gtt + (i * 4) as u32
+    }
+}
+
+fn clflush(mem: &Dma, off: usize, len: usize) {
+    let start = off & !63;
+    for o in (start..off + len).step_by(64) {
+        unsafe { core::arch::x86_64::_mm_clflush(mem.ptr(o)) };
+    }
+    unsafe { core::arch::x86_64::_mm_mfence() };
+}
+
+/// Pages at the top of the global GTT, handed out in order and never
+/// returned (kernel objects only so far).
+struct Gtt {
+    gsm: *mut u64,
+    next: u64,
+    end: u64,
+}
+
+unsafe impl Send for Gtt {}
+
+impl Gtt {
+    fn alloc(&mut self, m: &Mmio, pages: usize) -> Option<Buffer> {
+        if self.next + pages as u64 > self.end {
+            crate::println!("igfx: GTT window full");
+            return None;
+        }
+        let mem = Dma::new(pages * PAGE)?;
+        let first = self.next;
+        self.next += pages as u64;
+        for i in 0..pages {
+            unsafe { self.gsm.add(first as usize + i).write_volatile(mem.addr(i * PAGE) | 1) };
+        }
+        m.w(GFX_FLSH_CNTL, 1);
+        let _ = m.r(GFX_FLSH_CNTL);
+        Some(Buffer { mem, gtt: (first * PAGE as u64) as u32, pages })
+    }
+}
+
+pub struct Gpu {
+    m: Mmio,
+    pub part: wa::Part,
+    gtt: Gtt,
+    hws: Buffer,
+    pub scratch: Buffer,
+    ctx: Buffer,
+    ring: Buffer,
+    pml4: Buffer,
+    wa_bb: Buffer,
+    wa_bb_bytes: u32,
+    /// Ring tail (bytes).
+    tail: u32,
+    /// The next submission restores nothing (a fresh context image).
+    fresh: bool,
+    /// Last sequence number emitted.
+    seqno: u32,
+    pub resets: u32,
+}
+
+static GPU: SpinLock<Option<Gpu>> = SpinLock::new(None);
+
+// Shared with the interrupt handler (no locks there).
+static REGS: AtomicPtr<u8> = AtomicPtr::new(core::ptr::null_mut());
+static HWS: AtomicPtr<u32> = AtomicPtr::new(core::ptr::null_mut());
+static EVENT: Event = Event::new();
+static VECTOR: AtomicU8 = AtomicU8::new(0);
+/// The engine has a context submitted that has not gone idle.
+static BUSY: AtomicBool = AtomicBool::new(false);
+/// Last context status buffer entry read, and a flag for whoever reads it.
+static CSB_READ: AtomicU32 = AtomicU32::new(CSB_ENTRIES - 1);
+static CSB_LOCK: AtomicBool = AtomicBool::new(false);
+pub static USER_IRQS: AtomicU64 = AtomicU64::new(0);
+pub static SWITCH_IRQS: AtomicU64 = AtomicU64::new(0);
+pub static ERROR_IRQS: AtomicU64 = AtomicU64::new(0);
+pub static IDLE_EVENTS: AtomicU64 = AtomicU64::new(0);
+/// A reset is under way: a request that hangs during it fails without
+/// another reset.
+static RESETTING: AtomicBool = AtomicBool::new(false);
+
+fn regs() -> Option<Mmio> {
+    let p = REGS.load(Ordering::Acquire);
+    (!p.is_null()).then_some(Mmio(p))
+}
+
+/// Skylake, Kaby Lake, Amber Lake, Coffee Lake and Comet Lake GT: the
+/// big-core Gen9 parts (not Broxton/Gemini Lake).
+fn is_gen9(device: u16) -> bool {
+    matches!(device >> 8, 0x19 | 0x59 | 0x87 | 0x3e | 0x9b) && device & 0xfff0 != 0x5a40 && device & 0xfff0 != 0x5a50
+}
+
+pub fn is_igfx(d: &pci::Device) -> bool {
+    d.vendor == 0x8086 && d.class == 3 && d.bus == 0
+}
+
+pub fn wait(mut f: impl FnMut() -> bool, ms: u64) -> bool {
+    let start = crate::irq::uptime_ms();
+    let mut spins = 0u64;
+    loop {
+        if f() {
+            return true;
+        }
+        spins += 1;
+        // Bounded by spins too, in case the timer is not running yet.
+        if crate::irq::uptime_ms().saturating_sub(start) > ms || spins > ms * 200_000 {
+            return false;
+        }
+        core::hint::spin_loop();
+    }
+}
+
+fn forcewake(m: &Mmio) -> bool {
+    let mut ok = true;
+    for (name, req, ack) in FW_DOMAINS {
+        if !wait(|| m.r(ack) & FORCEWAKE_KERNEL == 0, 50) {
+            crate::println!("igfx: forcewake {name}: ack {:#x} did not clear", m.r(ack));
+        }
+        m.w(req, masked_on(FORCEWAKE_KERNEL));
+    }
+    for (name, _, ack) in FW_DOMAINS {
+        if !wait(|| m.r(ack) & FORCEWAKE_KERNEL != 0, 50) {
+            crate::println!("igfx: forcewake {name}: no ack ({:#x})", m.r(ack));
+            ok = false;
+        }
+    }
+    ok
+}
+
+fn release_forcewake(m: &Mmio) {
+    for (_, req, _) in FW_DOMAINS {
+        m.w(req, masked_off(FORCEWAKE_KERNEL));
+    }
+}
+
+/// Slice and subslice layout from the fuses: (slice, subslice) to steer
+/// reads to, and the IZ hashing values.
+fn topology(m: &Mmio) -> (u32, u32, [u32; 3], u32, u32) {
+    let fuse2 = m.r(FUSE2);
+    let slices = (fuse2 >> 25) & 7;
+    let ss_dis = (fuse2 >> 20) & 0xf;
+    let ss_mask = !ss_dis & 0xf;
+    let slice = if slices == 0 { 0 } else { slices.trailing_zeros() };
+    let subslice = if ss_mask == 0 { 0 } else { ss_mask.trailing_zeros() };
+    let mut iz = [0u32; 3];
+    let mut eus = 0;
+    for s in 0..3 {
+        if slices & 1 << s == 0 {
+            continue;
+        }
+        let dis = m.r(EU_DISABLE0 + s * 4);
+        let mut seven = 0u32;
+        for ss in 0..4 {
+            if ss_mask & 1 << ss == 0 {
+                continue;
+            }
+            let n = 8 - ((dis >> (ss * 8)) & 0xff).count_ones();
+            eus += n;
+            if n == 7 {
+                seven |= 1 << ss;
+            }
+        }
+        if seven.count_ones() == 1 {
+            iz[s as usize] = 3 - seven.trailing_zeros();
+        }
+    }
+    (slice, subslice, iz, slices.count_ones() * ss_mask.count_ones(), eus)
+}
+
+pub fn probe(d: &pci::Device) {
+    let rev = (d.read(0x08) & 0xff) as u8;
+    let ssid = d.read(0x2c);
+    crate::println!(
+        "igfx: Intel graphics {:04x} rev {:#x} (subsystem {:04x}:{:04x}) at {}",
+        d.device,
+        rev,
+        ssid & 0xffff,
+        ssid >> 16,
+        d.bdf()
+    );
+    if !is_gen9(d.device) {
+        crate::println!("igfx: not a Gen9 GPU; left to the firmware framebuffer");
+        return;
+    }
+    if crate::boot_info().cmdline().split_whitespace().any(|w| w.eq_ignore_ascii_case("noigfx")) {
+        crate::println!("igfx: noigfx: left to the firmware framebuffer");
+        return;
+    }
+    d.enable();
+    let gmch = d.read16(GMCH_CTRL);
+    let ggms = (gmch >> 6) & 3;
+    let gsm_size: u64 = if ggms == 0 { 0 } else { (1u64 << ggms) << 20 };
+    let gms = (gmch >> 8) as u64;
+    let stolen = if gms < 0xf0 { gms * (32 << 20) } else { (gms - 0xf0 + 1) * (4 << 20) };
+    let bdsm = (d.read(BDSM) & 0xfff0_0000) as u64;
+    let (bar0, bar2) = (d.bar(0), d.bar(2));
+    let ggtt_size = gsm_size / 8 * PAGE as u64;
+    crate::println!(
+        "igfx: registers {:#x}, aperture {:#x}, GTT {} KB ({} MB of addresses), stolen {} MB at {:#x}",
+        bar0,
+        bar2,
+        gsm_size >> 10,
+        ggtt_size >> 20,
+        stolen >> 20,
+        bdsm
+    );
+    if bar0 == 0 || gsm_size == 0 || ggtt_size < 2 * GTT_WINDOW {
+        crate::println!("igfx: no register BAR or GTT");
+        return;
+    }
+    let m = Mmio(mmio::map(bar0, 2 << 20));
+    let fb = &crate::boot_info().framebuffer;
+    crate::println!(
+        "igfx: GOP framebuffer {:#x} ({}x{}); plane A: ctl {:#x} stride {:#x} size {:#x} surface {:#x}; pipe A {:#x}; power wells {:#x}",
+        fb.base,
+        fb.width,
+        fb.height,
+        m.r(PLANE_CTL_1_A),
+        m.r(PLANE_STRIDE_1_A),
+        m.r(PLANE_SIZE_1_A),
+        m.r(PLANE_SURF_1_A),
+        m.r(PIPESRC_A),
+        m.r(PWR_WELL_CTL2)
+    );
+    let gsm = mmio::map(bar0 + (8 << 20), gsm_size) as *mut u64;
+    // The firmware fills only the entries it uses (its framebuffer, in
+    // stolen memory); the rest of the GTT holds whatever the memory held.
+    let in_stolen = |p: u64| p & 1 != 0 && (p & 0x7f_ffff_f000) >= bdsm && (p & 0x7f_ffff_f000) < bdsm + stolen;
+    let first = (ggtt_size - GTT_WINDOW) / PAGE as u64;
+    let end = ggtt_size / PAGE as u64;
+    if (first..end).any(|i| in_stolen(unsafe { gsm.add(i as usize).read_volatile() })) {
+        crate::println!("igfx: the firmware uses the top of the GTT; leaving the GPU alone");
+        return;
+    }
+    if !forcewake(&m) {
+        crate::println!("igfx: the GPU did not wake; leaving it alone");
+        release_forcewake(&m);
+        return;
+    }
+    let cap = m.r(RP_STATE_CAP);
+    let (slice, subslice, iz_hash, subslices, eus) = topology(&m);
+    crate::println!(
+        "igfx: awake. {} subslices, {} EUs (fuse2 {:#x}); RP0 {} RP1 {} RPn {} MHz; RC control {:#x}; PAT {:#x}:{:#x}",
+        subslices,
+        eus,
+        m.r(FUSE2),
+        (cap & 0xff) * 50,
+        (cap >> 8 & 0xff) * 50,
+        (cap >> 16 & 0xff) * 50,
+        m.r(RC_CONTROL),
+        m.r(PRIVATE_PAT_HI),
+        m.r(PRIVATE_PAT_LO)
+    );
+    let part = wa::Part { device: d.device, rev, slice, subslice, iz_hash };
+    let mut gtt = Gtt { gsm, next: first, end };
+    let (Some(hws), Some(scratch), Some(ctx), Some(ring), Some(pml4), Some(wa_bb)) = (
+        gtt.alloc(&m, 1),
+        gtt.alloc(&m, 1),
+        gtt.alloc(&m, CTX_PAGES),
+        gtt.alloc(&m, RING_PAGES),
+        gtt.alloc(&m, 1),
+        gtt.alloc(&m, 1),
+    ) else {
+        crate::println!("igfx: no memory for the kernel context");
+        release_forcewake(&m);
+        return;
+    };
+    let bb = wa::indirect_ctx_batch(scratch.addr(0x40));
+    wa_bb.fill(0, &bb);
+    let mut g = Gpu {
+        m,
+        part,
+        gtt,
+        hws,
+        scratch,
+        ctx,
+        ring,
+        pml4,
+        wa_bb,
+        wa_bb_bytes: (bb.len() * 4) as u32,
+        tail: 0,
+        fresh: true,
+        seqno: 0,
+        resets: 0,
+    };
+    for w in wa::gt(&part) {
+        w.apply(&m);
+    }
+    g.start_engine();
+    g.init_context(0);
+    HWS.store(g.hws.mem.ptr(0) as *mut u32, Ordering::Release);
+    REGS.store(m.0, Ordering::Release);
+    setup_irq(d, &m);
+    *GPU.lock() = Some(g);
+    // The context workarounds, as the context's first request.
+    match run_ctx_wa(1000) {
+        Ok(()) => crate::println!("igfx: render engine ready (execlists, kernel context at GTT {:#x})", (first * PAGE as u64)),
+        Err(e) => crate::println!("igfx: the first request failed: {e}"),
+    }
+    if crate::boot_info().cmdline().split_whitespace().any(|w| w.eq_ignore_ascii_case("igfxtest")) {
+        crate::task::kthread::spawn("igfx-test", selftest::run);
+    }
+}
+
+fn setup_irq(d: &pci::Device, m: &Mmio) {
+    // Display, PCU and the other GT banks stay quiet: rs2 does not
+    // handle them, and a pending one would keep the interrupt asserted.
+    m.w(MASTER_IRQ, 0);
+    for r in DE_IER {
+        m.w(r, 0);
+        m.w(r - 4, !0); // IIR
+    }
+    m.w(SDEIER, 0);
+    for n in 1..4 {
+        m.w(gt_ier(n), 0);
+        m.w(gt_imr(n), !0);
+        m.w(gt_iir(n), !0);
+    }
+    m.w(gt_imr(0), !ENGINE_IRQS);
+    m.w(gt_ier(0), ENGINE_IRQS);
+    m.w(gt_iir(0), !0);
+    m.w(gt_iir(0), !0);
+    m.w(RCS + RING_IMR, !ENGINE_IRQS);
+    match crate::msi::setup(d, false, interrupt, 0) {
+        Some((v, kind)) => {
+            EVENT.arm();
+            VECTOR.store(v, Ordering::Relaxed);
+            crate::println!("igfx: {kind} vector {v:#x}");
+        }
+        None => crate::println!("igfx: no MSI; requests are polled"),
+    }
+    m.w(MASTER_IRQ, MASTER_IRQ_CONTROL);
+    let _ = m.r(MASTER_IRQ);
+}
+
+/// Handle anything pending: an interrupt raised before MSI was switched
+/// on sends no message until the master enable toggles.
+pub fn poll_interrupt() {
+    interrupt(0);
+}
+
+fn interrupt(_ctx: usize) {
+    let Some(m) = regs() else { return };
+    let master = m.r(MASTER_IRQ);
+    m.w(MASTER_IRQ, 0);
+    if master & MASTER_GT_RCS != 0 {
+        let iir = m.r(gt_iir(0));
+        if iir != 0 {
+            m.w(gt_iir(0), iir);
+            if iir & USER_INTERRUPT != 0 {
+                USER_IRQS.fetch_add(1, Ordering::Relaxed);
+            }
+            if iir & CS_MASTER_ERROR_INTERRUPT != 0 {
+                ERROR_IRQS.fetch_add(1, Ordering::Relaxed);
+            }
+            if iir & CONTEXT_SWITCH_INTERRUPT != 0 {
+                SWITCH_IRQS.fetch_add(1, Ordering::Relaxed);
+                process_csb(&m);
+            }
+        }
+    }
+    m.w(MASTER_IRQ, MASTER_IRQ_CONTROL);
+    EVENT.signal();
+}
+
+/// Read new context status buffer entries; an active-to-idle switch
+/// means the engine finished what was submitted.
+fn process_csb(m: &Mmio) {
+    if CSB_LOCK.swap(true, Ordering::Acquire) {
+        return;
+    }
+    let write = m.r(RCS + RING_CSB_PTR) & 7;
+    if write < CSB_ENTRIES {
+        let mut rd = CSB_READ.load(Ordering::Relaxed);
+        while rd != write {
+            rd = (rd + 1) % CSB_ENTRIES;
+            let status = m.r(RCS + RING_CSB + rd * 8);
+            if status & CSB_ACTIVE_IDLE != 0 {
+                IDLE_EVENTS.fetch_add(1, Ordering::Relaxed);
+                BUSY.store(false, Ordering::Release);
+            }
+        }
+        CSB_READ.store(rd, Ordering::Relaxed);
+        m.w(RCS + RING_CSB_PTR, masked_field(7 << 8, rd << 8));
+    }
+    CSB_LOCK.store(false, Ordering::Release);
+}
+
+pub fn last_seqno() -> u32 {
+    let p = HWS.load(Ordering::Acquire);
+    if p.is_null() {
+        return 0;
+    }
+    unsafe { p.add(SEQNO_DW).read_volatile() }
+}
+
+fn passed(seqno: u32) -> bool {
+    last_seqno().wrapping_sub(seqno) as i32 >= 0
+}
+
+impl Gpu {
+    /// Execlist mode, status page, interrupts and the context status
+    /// buffer pointers (i915's enable_execlists, reset_csb_pointers).
+    fn start_engine(&mut self) {
+        let m = &self.m;
+        for w in wa::engine() {
+            w.apply(m);
+        }
+        m.w(RCS + RING_HWSTAM, !0);
+        m.w(RCS + RING_MODE, masked_on(GFX_RUN_LIST_ENABLE));
+        m.w(RCS + RING_MI_MODE, masked_off(STOP_RING));
+        m.w(RCS + RING_HWS_PGA, self.hws.gtt);
+        let _ = m.r(RCS + RING_HWS_PGA);
+        m.w(RCS + RING_IMR, !ENGINE_IRQS);
+        let reset = CSB_ENTRIES - 1;
+        m.w(RCS + RING_CSB_PTR, 0xffff << 16 | reset << 8 | reset);
+        CSB_READ.store(reset, Ordering::Relaxed);
+        BUSY.store(false, Ordering::Release);
+    }
+
+    /// A fresh register state for the kernel context (i915's
+    /// __lrc_init_regs with restore inhibited), its ring empty at `at`.
+    fn init_context(&mut self, at: u32) {
+        let regs = |i: usize| self.ctx.dw(1024 + i);
+        let set = |i: usize, v: u32| self.ctx.set(1024 + i, v);
+        for i in 0..1024 {
+            set(i, 0);
+        }
+        let mut i = 0;
+        for g in &RCS_LAYOUT {
+            match g {
+                Group::Skip(n) => i += n,
+                Group::Lri(posted, list) => {
+                    set(i, mi_lri(list.len() as u32) | if *posted { MI_LRI_FORCE_POSTED } else { 0 });
+                    i += 1;
+                    for r in list.iter() {
+                        set(i, RCS + r);
+                        i += 2;
+                    }
+                }
+            }
+        }
+        set(i, MI_BATCH_BUFFER_END);
+        set(
+            CTX_CONTEXT_CONTROL,
+            masked_on(CTX_CTRL_INHIBIT_SYN_CTX_SWITCH)
+                | masked_off(CTX_CTRL_RESTORE_INHIBIT)
+                | CTX_CTRL_RESTORE_INHIBIT
+                | masked_off(CTX_CTRL_SAVE_INHIBIT | CTX_CTRL_RS_CTX_ENABLE),
+        );
+        let pml4 = self.pml4.mem.addr(0);
+        set(CTX_PDP0_UDW, (pml4 >> 32) as u32);
+        set(CTX_PDP0_LDW, pml4 as u32);
+        set(CTX_MI_MODE + 1, (regs(CTX_MI_MODE + 1) & !STOP_RING) | STOP_RING << 16);
+        set(CTX_INDIRECT_PTR, self.wa_bb.gtt | self.wa_bb_bytes / 64);
+        set(CTX_INDIRECT_OFFSET, INDIRECT_CTX_OFFSET_DEFAULT << 6);
+        set(CTX_RING_START, self.ring.gtt);
+        set(CTX_RING_HEAD, at);
+        set(CTX_RING_TAIL, at);
+        set(CTX_RING_CTL, (RING_SIZE - PAGE as u32) | 1);
+        clflush(&self.ctx.mem, 0, 2 * PAGE);
+        self.tail = at;
+        self.fresh = true;
+    }
+
+    fn ring_write(&mut self, dws: &[u32]) {
+        for d in dws {
+            let at = self.tail as usize / 4;
+            self.ring.set(at, *d);
+            unsafe { core::arch::x86_64::_mm_clflush(self.ring.mem.ptr(at * 4)) };
+            self.tail = (self.tail + 4) % RING_SIZE;
+        }
+        unsafe { core::arch::x86_64::_mm_mfence() };
+    }
+
+    /// Put a request in the ring and submit the context. The engine must
+    /// be idle.
+    fn submit_locked(&mut self, body: &[u32]) -> u32 {
+        self.seqno = self.seqno.wrapping_add(1);
+        let seqno = self.seqno;
+        // Invalidate (gen8_emit_flush_rcs; Gen9 wants a null PIPE_CONTROL
+        // before invalidating the VF cache).
+        self.ring_write(&pipe_control(0, 0));
+        self.ring_write(&pipe_control(
+            PC_CS_STALL
+                | PC_TLB_INVALIDATE
+                | PC_INSTRUCTION_CACHE_INVALIDATE
+                | PC_TEXTURE_CACHE_INVALIDATE
+                | PC_VF_CACHE_INVALIDATE
+                | PC_CONST_CACHE_INVALIDATE
+                | PC_STATE_CACHE_INVALIDATE
+                | PC_QW_WRITE
+                | PC_STORE_DATA_INDEX,
+            PPHWSP_SCRATCH_ADDR,
+        ));
+        self.ring_write(body);
+        if body.len() % 2 != 0 {
+            self.ring_write(&[MI_NOOP]);
+        }
+        // Flush, then the breadcrumb (gen8_emit_fini_breadcrumb_rcs).
+        self.ring_write(&pipe_control(
+            PC_CS_STALL | PC_TLB_INVALIDATE | PC_RENDER_TARGET_CACHE_FLUSH | PC_DEPTH_CACHE_FLUSH | PC_DC_FLUSH_ENABLE,
+            0,
+        ));
+        self.ring_write(&[
+            PIPE_CONTROL,
+            PC_FLUSH_ENABLE | PC_CS_STALL | PC_QW_WRITE | PC_GLOBAL_GTT,
+            self.hws.addr(SEQNO_DW),
+            0,
+            seqno,
+            0,
+        ]);
+        self.ring_write(&[MI_USER_INTERRUPT, MI_ARB_ON_OFF | MI_ARB_ENABLE, MI_ARB_CHECK, MI_NOOP]);
+        self.ctx.set(1024 + CTX_RING_TAIL, self.tail);
+        clflush(&self.ctx.mem, PAGE + CTX_RING_TAIL * 4, 4);
+        let mut desc = self.ctx.gtt | CTX_LEGACY_64B | CTX_VALID | CTX_PRIVILEGE;
+        if self.fresh {
+            desc |= CTX_FORCE_RESTORE;
+            self.fresh = false;
+        }
+        BUSY.store(true, Ordering::Release);
+        let m = &self.m;
+        // Port 1 (empty), then port 0; upper dword (context ID) first.
+        m.w(RCS + RING_ELSP, 0);
+        m.w(RCS + RING_ELSP, 0);
+        m.w(RCS + RING_ELSP, 1);
+        m.w(RCS + RING_ELSP, desc);
+        seqno
+    }
+
+    /// Reset the render engine (i915's gen8_engine_reset_prepare,
+    /// gen6_hw_domain_reset) and start again past everything submitted.
+    fn reset_engine(&mut self) -> bool {
+        let m = self.m;
+        dump(&m, "before reset");
+        let ctl = m.r(RCS + RING_RESET_CTL);
+        let (request, mask, ack) = if ctl & RESET_CTL_CAT_ERROR != 0 {
+            (RESET_CTL_CAT_ERROR, RESET_CTL_CAT_ERROR, 0)
+        } else {
+            (RESET_CTL_REQUEST_RESET, RESET_CTL_READY_TO_RESET, RESET_CTL_READY_TO_RESET)
+        };
+        m.w(RCS + RING_RESET_CTL, masked_on(request));
+        let ready = wait(|| m.r(RCS + RING_RESET_CTL) & mask == ack, 2);
+        if !ready {
+            crate::println!("igfx: reset request not acknowledged (reset ctl {:#x}); resetting anyway", m.r(RCS + RING_RESET_CTL));
+        }
+        let mut ok = true;
+        for _ in 0..2 {
+            m.w(GDRST, GRDOM_RENDER);
+            ok &= wait(|| m.r(GDRST) & GRDOM_RENDER == 0, 2000);
+        }
+        wait(|| false, 1);
+        m.w(RCS + RING_RESET_CTL, masked_off(RESET_CTL_REQUEST_RESET));
+        if !ok {
+            crate::println!("igfx: render reset did not complete (GDRST {:#x})", m.r(GDRST));
+            return false;
+        }
+        self.resets += 1;
+        self.start_engine();
+        // Everything submitted counts as finished (the hung request failed).
+        self.hws.set(SEQNO_DW, self.seqno);
+        let at = self.tail;
+        self.init_context(at);
+        dump(&m, "after reset");
+        true
+    }
+}
+
+pub fn dump(m: &Mmio, what: &str) {
+    let r = |o: u32| m.r(RCS + o);
+    crate::println!(
+        "igfx: {what}: head {:#x} tail {:#x} start {:#x} ctl {:#x} acthd {:#x} bbaddr {:#x} mi_mode {:#x} mode {:#x} ctx_ctl {:#x}",
+        r(RING_HEAD),
+        r(RING_TAIL),
+        r(RING_START),
+        r(RING_CTL),
+        r(RING_ACTHD),
+        r(RING_BBADDR),
+        r(RING_MI_MODE),
+        r(RING_MODE),
+        r(RING_CONTEXT_CONTROL)
+    );
+    crate::println!(
+        "igfx: {what}: execlist status {:#x}:{:#x} csb ptr {:#x} eir {:#x} esr {:#x} ipeir {:#x} ipehr {:#x} instdone {:#x} fault {:#x} reset ctl {:#x}",
+        r(RING_EXECLIST_STATUS + 4),
+        r(RING_EXECLIST_STATUS),
+        r(RING_CSB_PTR),
+        r(RING_EIR),
+        r(RING_ESR),
+        r(RING_IPEIR),
+        r(RING_IPEHR),
+        r(RING_INSTDONE),
+        m.r(FAULT_REG),
+        r(RING_RESET_CTL)
+    );
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Error {
+    NoGpu,
+    /// The engine did not go idle to take the request.
+    Stuck,
+    /// The request did not finish in time; the engine was reset.
+    Hang,
+}
+
+impl core::fmt::Display for Error {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+        f.write_str(match self {
+            Error::NoGpu => "no GPU",
+            Error::Stuck => "engine stuck busy",
+            Error::Hang => "GPU hang (engine reset)",
+        })
+    }
+}
+
+fn pace() {
+    if let Some(m) = regs() {
+        let _ = m.r(RCS + RING_HEAD);
+    }
+}
+
+/// Queue `body` on the render engine; returns its sequence number.
+pub fn submit(body: &[u32]) -> Result<u32, Error> {
+    let m = regs().ok_or(Error::NoGpu)?;
+    loop {
+        let idle = EVENT.wait(2000, pace, || {
+            process_csb(&m);
+            !BUSY.load(Ordering::Acquire)
+        });
+        if !idle {
+            return Err(Error::Stuck);
+        }
+        let mut g = GPU.lock();
+        let g = g.as_mut().ok_or(Error::NoGpu)?;
+        if BUSY.load(Ordering::Acquire) {
+            continue;
+        }
+        return Ok(g.submit_locked(body));
+    }
+}
+
+/// Wait for request `seqno`; after `ms` without it the engine is reset.
+pub fn wait_seqno(seqno: u32, ms: u64) -> Result<(), Error> {
+    let m = regs().ok_or(Error::NoGpu)?;
+    if EVENT.wait(ms, pace, || {
+        process_csb(&m);
+        passed(seqno)
+    }) {
+        return Ok(());
+    }
+    crate::println!("igfx: request {seqno} did not finish in {ms} ms (last done {})", last_seqno());
+    if RESETTING.load(Ordering::Acquire) {
+        return Err(Error::Hang);
+    }
+    reset()?;
+    Err(Error::Hang)
+}
+
+/// Reset the render engine and reload the context workarounds.
+pub fn reset() -> Result<(), Error> {
+    if RESETTING.swap(true, Ordering::AcqRel) {
+        return Err(Error::Stuck);
+    }
+    let ok = GPU.lock().as_mut().map(|g| g.reset_engine());
+    let r = match ok {
+        None => Err(Error::NoGpu),
+        Some(false) => Err(Error::Stuck),
+        Some(true) => run_ctx_wa(1000),
+    };
+    RESETTING.store(false, Ordering::Release);
+    r
+}
+
+/// Run `body` and wait for it.
+pub fn run(body: &[u32], ms: u64) -> Result<u32, Error> {
+    let s = submit(body)?;
+    wait_seqno(s, ms)?;
+    Ok(s)
+}
+
+fn run_ctx_wa(ms: u64) -> Result<(), Error> {
+    let part = GPU.lock().as_ref().ok_or(Error::NoGpu)?.part;
+    let s = submit(&wa::context_lri(&part))?;
+    wait_seqno(s, ms)
+}
+
+/// Run `f` with the driver state.
+pub fn with<R>(f: impl FnOnce(&mut Gpu) -> R) -> Option<R> {
+    GPU.lock().as_mut().map(f)
+}
+
+impl Gpu {
+    pub fn mmio(&self) -> Mmio {
+        self.m
+    }
+    pub fn alloc(&mut self, pages: usize) -> Option<Buffer> {
+        let m = self.m;
+        self.gtt.alloc(&m, pages)
+    }
+}
+
+pub fn msi_vector() -> u8 {
+    VECTOR.load(Ordering::Relaxed)
+}
