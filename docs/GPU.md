@@ -843,6 +843,25 @@ Fusion 13, hardware version 20, vmwgfx 2.20). QEMU's `vmware-svga` is 2D
 only, so this is tested on Workstation only (the serial port to a file
 gives the log).
 
+**Brought up (2026-12-02, build 1776).** `kernel/src/drivers/svga3d.rs`
+checks the DX path once, when the driver takes the adapter over for PM,
+and logs `svga3d selftest:` lines. On Workstation Pro all of it passed:
+- command-buffer context 0 started through the device context;
+- the six object tables set (SET_OTABLE_BASE64; one-page tables PT64_0,
+  bigger ones one level of 64-bit page-table entries, as vmwgfx);
+- three MOBs (DEFINE_GB_MOB64);
+- a DX context bound to its 8 KB MOB, with a render-target-view COTable;
+- a guest-backed 64x64 B8G8R8A8 surface bound to a MOB;
+- in the DX context, a render-target view defined and cleared to (0.25,
+  0.5, 0.75, 1);
+- READBACK_GB_SURFACE: every pixel 0xff407fbf (within 1 of 0xff4080bf);
+- everything destroyed again.
+
+One lesson: a command buffer that is not a DX context's must have
+dxContext 0 in its header (vmwgfx writes 0), else the device answers
+SVGA_CB_STATUS_CB_HEADER_ERROR. Command buffers are polled so far
+(SVGA_CB_FLAG_NO_IRQ).
+
 The plan, as for virgl:
 1. **Kernel** (a subset of Linux's vmwgfx, DX path only):
    - command buffers (SVGA_REG_COMMAND_LOW/HIGH, the device context and
