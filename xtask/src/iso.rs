@@ -8,10 +8,12 @@
 //! image, so firmware that took the El Torito view of a stick found a
 //! truncated FAT and did not boot it (a Surface Pro 4, 2026-11-15). On a
 //! CD (2048-byte sectors) the GPT is not where firmware looks for one, and
-//! El Torito is used: for an image past 32 MB its count is 1, which
-//! EDK2-based firmware takes as "to the end of the disc" (with 0xffff
-//! QEMU's OVMF and VMware saw only 32 MB once C.IMG grew past it,
-//! 2026-12-02). The boot files come first in the image (xtask's `iso`).
+//! El Torito is used. EDK2 takes the count in CD sectors (0xffff: 128 MB),
+//! and VMware's firmware read no further: once C.IMG made the image 225 MB
+//! it skipped the CD (2026-12-02). So xtask's `iso` keeps big modules
+//! (C.IMG) out of the image, as files of their own after it that the
+//! loader reads from the disc (`\RS2\MODULES.LOC`), and the image stays
+//! small enough for its count.
 //!
 //! Layout (2048-byte sectors):
 //! ```text
@@ -285,12 +287,7 @@ pub fn write(out: &Path, label: &str, esp: &[u8], files: &[(String, Vec<u8>)]) {
     cat[28..30].copy_from_slice(&(0u16.wrapping_sub(sum)).to_le_bytes());
     cat[32] = 0x88; // bootable
     cat[33] = 0; // no emulation
-    // An image larger than the 16-bit count can say: 1, which EDK2-based
-    // firmware (QEMU's OVMF, VMware's) reads as "to the end of the disc"
-    // (its ElTorito.c). 0xffff made it see 32 MB: past that the loader
-    // could not read C.IMG, and VMware skipped the CD once BOOTX64.EFI lay
-    // beyond it.
-    let vsectors = if count512 > 0xffff { 1 } else { count512 as u16 };
+    let vsectors = count512.min(0xffff) as u16;
     cat[38..40].copy_from_slice(&vsectors.to_le_bytes());
     cat[40..44].copy_from_slice(&esp_lba.to_le_bytes());
     img[19 * SECTOR..20 * SECTOR].copy_from_slice(&cat);

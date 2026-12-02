@@ -24,6 +24,8 @@ pub const FILE_INFO_GUID: Guid =
     Guid(0x09576e92, 0x6d3f, 0x11d2, [0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b]);
 pub const DEVICE_PATH_GUID: Guid =
     Guid(0x09576e91, 0x6d3f, 0x11d2, [0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b]);
+pub const BLOCK_IO_GUID: Guid =
+    Guid(0x964e_5b21, 0x6459, 0x11d2, [0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b]);
 pub const GOP_GUID: Guid =
     Guid(0x9042a9de, 0x23dc, 0x4a38, [0x96, 0xfb, 0x7a, 0xde, 0xd0, 0x80, 0x51, 0x6a]);
 pub const ACPI20_GUID: Guid =
@@ -109,7 +111,7 @@ pub struct BootServices {
     pub reserved: Unused,
     pub register_protocol_notify: Unused,
     pub locate_handle: Unused,
-    pub locate_device_path: Unused,
+    pub locate_device_path: extern "efiapi" fn(*const Guid, *mut *mut c_void, *mut Handle) -> Status,
     pub install_configuration_table: Unused,
     pub load_image: Unused,
     pub start_image: Unused,
@@ -228,4 +230,29 @@ pub struct GopModeInfo {
     pub pixel_format: u32,
     pub masks: [u32; 4],
     pub stride: u32,
+}
+
+/// `EFI_BLOCK_IO_PROTOCOL` (what the loader uses: reading).
+#[repr(C)]
+pub struct BlockIo {
+    pub revision: u64,
+    pub media: *const BlockIoMedia,
+    pub reset: usize,
+    pub read_blocks: extern "efiapi" fn(*mut BlockIo, u32, u64, usize, *mut u8) -> Status,
+    pub write_blocks: usize,
+    pub flush_blocks: usize,
+}
+
+/// `EFI_BLOCK_IO_MEDIA`.
+#[repr(C)]
+pub struct BlockIoMedia {
+    pub media_id: u32,
+    pub removable_media: u8,
+    pub media_present: u8,
+    pub logical_partition: u8,
+    pub read_only: u8,
+    pub write_caching: u8,
+    pub block_size: u32,
+    pub io_align: u32,
+    pub last_block: u64,
 }

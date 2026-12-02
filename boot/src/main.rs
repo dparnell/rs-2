@@ -4,6 +4,12 @@
 //! every file in `\RS2\MODULES`, sets up the kernel's page tables, exits boot
 //! services and jumps to the kernel entry point with a `BootInfo` pointer in
 //! `rdi`.
+//!
+//! Modules too big for the boot volume of a CD (the live ISO's C.IMG: an El
+//! Torito image is seen as at most 128 MB, or less, by some firmware) lie on
+//! the disc outside it: `\RS2\MODULES.LOC` lists them, a line "NAME OFFSET
+//! LENGTH" each (bytes from the start of the disc, decimal), and the loader
+//! reads them through the whole disc's Block I/O ([`load_far_modules`]).
 
 #![no_std]
 #![no_main]
@@ -531,6 +537,95 @@ fn boot_key(info: &mut BootInfo) {
     }
 }
 
+/// The Block I/O of the whole disc the boot volume `device` is on: its
+/// device path without the last media node (the El Torito image or the
+/// partition).
+fn disc_block_io(device: Handle) -> Option<*mut BlockIo> {
+    let mut dp: *mut c_void = ptr::null_mut();
+    if (bs().handle_protocol)(device, &DEVICE_PATH_GUID, &mut dp) != SUCCESS {
+        return None;
+    }
+    // Copy the nodes up to the last media node, then an end node.
+    let mut buf = [0u8; 512];
+    let mut n = 0;
+    let mut keep = 0;
+    let mut p = dp as *const u8;
+    unsafe {
+        loop {
+            let ty = *p;
+            let len = u16::from_le_bytes([*p.add(2), *p.add(3)]) as usize;
+            if ty == 0x7f || len < 4 || n + len + 4 > buf.len() {
+                break;
+            }
+            if ty == 4 {
+                keep = n;
+            }
+            core::ptr::copy_nonoverlapping(p, buf.as_mut_ptr().add(n), len);
+            n += len;
+            p = p.add(len);
+        }
+    }
+    if keep == 0 {
+        return None;
+    }
+    buf[keep..keep + 4].copy_from_slice(&[0x7f, 0xff, 4, 0]);
+    let mut path = buf.as_mut_ptr() as *mut c_void;
+    let mut handle: Handle = ptr::null_mut();
+    if (bs().locate_device_path)(&BLOCK_IO_GUID, &mut path, &mut handle) != SUCCESS {
+        return None;
+    }
+    let mut bio: *mut c_void = ptr::null_mut();
+    if (bs().handle_protocol)(handle, &BLOCK_IO_GUID, &mut bio) != SUCCESS {
+        return None;
+    }
+    let bio = bio as *mut BlockIo;
+    unsafe { ((*(*bio).media).logical_partition == 0).then_some(bio) }
+}
+
+/// Load the modules `\RS2\MODULES.LOC` lists from the disc itself (see the
+/// module documentation).
+fn load_far_modules(root: &Dir, device: Handle, info: &mut BootInfo) {
+    let Some(f) = root.open("\\RS2\\MODULES.LOC") else { return };
+    let (lbase, llen) = read_file(f);
+    let list = unsafe { core::slice::from_raw_parts(lbase as *const u8, llen as usize) };
+    let Some(bio) = disc_block_io(device) else {
+        panic!("MODULES.LOC: no Block I/O for the whole disc");
+    };
+    let media = unsafe { &*(*bio).media };
+    let bsize = media.block_size.max(1) as u64;
+    for line in list.split(|&b| b == b'\n') {
+        let mut words = line.split(|&b| b == b' ' || b == b'\r' || b == b'\t').filter(|w| !w.is_empty());
+        let (Some(name), Some(off), Some(len)) = (words.next(), words.next(), words.next()) else { continue };
+        let num = |w: &[u8]| w.iter().try_fold(0u64, |v, &d| d.is_ascii_digit().then(|| v * 10 + (d - b'0') as u64));
+        let (Some(off), Some(len)) = (num(off), num(len)) else { continue };
+        if off % bsize != 0 || len == 0 {
+            continue;
+        }
+        let blocks = len.div_ceil(bsize);
+        let base = alloc_pages(((blocks * bsize) as usize).div_ceil(4096));
+        let mut done = 0u64;
+        while done < blocks {
+            let n = (blocks - done).min((16 << 20) / bsize);
+            let s = unsafe {
+                ((*bio).read_blocks)(bio, media.media_id, off / bsize + done, (n * bsize) as usize, (base + done * bsize) as *mut u8)
+            };
+            check(s, "MODULES.LOC: ReadBlocks");
+            done += n;
+        }
+        let mut mname = [0u8; 32];
+        for (i, &b) in name.iter().take(31).enumerate() {
+            mname[i] = b;
+        }
+        let idx = info.module_count as usize;
+        if idx < info.modules.len() {
+            info.modules[idx] = Module { name: mname, base, len };
+            info.module_count += 1;
+            println!("  module {} {:#x} bytes (from the disc)", info.modules[idx].name(), len);
+        }
+    }
+    free_pages(lbase, (llen as usize).div_ceil(4096).max(1));
+}
+
 #[unsafe(no_mangle)]
 pub extern "efiapi" fn efi_main(image: Handle, system_table: *mut SystemTable) -> Status {
     unsafe { ST = system_table };
@@ -570,6 +665,7 @@ pub extern "efiapi" fn efi_main(image: Handle, system_table: *mut SystemTable) -
     }
     boot_key(info);
     load_modules(&root, info);
+    load_far_modules(&root, device, info);
     info.rsdp = find_rsdp();
     info.boot_device = boot_dev;
     println!("  boot device kind {} partition {} start {}", boot_dev.kind, boot_dev.partition, boot_dev.start);

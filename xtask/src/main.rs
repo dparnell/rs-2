@@ -2425,30 +2425,79 @@ fn walk(dir: &Path, rel: &str, out: &mut image::FileList) {
 fn iso(o: &Opts, esp: &Path) -> bool {
     let mut files = Vec::new();
     walk(esp, "", &mut files);
-    // The boot files first, the system drive image last: firmware that
-    // boots the CD through El Torito may see only the start of the image
-    // (its entry counts at most 32 MB), and VMware skipped the CD once a
-    // 200 MB C.IMG came before \EFI\BOOT\BOOTX64.EFI and the kernel.
+    let out = o.output.clone().unwrap_or_else(|| root().join("work/rs2.iso"));
+    // Big modules (C.IMG) go on the disc outside the boot volume, which
+    // firmware that boots the CD through El Torito may see only the start
+    // of (VMware skipped the CD once a 200 MB C.IMG was in it); the loader
+    // reads them through the disc's Block I/O, as \RS2\MODULES.LOC says.
+    const FAR: u64 = 16 << 20;
+    let is_far = |src: &Path, dest: &str| {
+        let d = dest.replace('\\', "/").to_ascii_uppercase();
+        d.trim_start_matches('/').starts_with("RS2/MODULES/") && std::fs::metadata(src).is_ok_and(|m| m.len() > FAR)
+    };
+    let (far, mut files): (Vec<_>, Vec<_>) = files.into_iter().partition(|(src, dest)| is_far(src, dest));
+    // The boot files first.
     files.sort_by_key(|(_, dest)| {
         let d = dest.replace('\\', "/").to_ascii_uppercase();
         let d = d.trim_start_matches('/');
         if d.starts_with("EFI/") {
             0
-        } else if d.ends_with(".IMG") {
-            3
         } else if d.starts_with("RS2/") && d.matches('/').count() == 1 {
             1
         } else {
             2
         }
     });
-    let img = image::build(&files, "RS2BOOT", 1, None);
-    let out = o.output.clone().unwrap_or_else(|| root().join("work/rs2.iso"));
     let readme = b"rs2 - an OS/2 Warp 4.52 compatible operating system written in Rust.\r\n\
 Boot this disc (or a USB stick it was written to) on a UEFI machine.\r\n"
         .to_vec();
-    iso::write(&out, "RS2_LIVE", &img, &[("README.TXT".to_string(), readme)]);
-    println!("wrote {} ({} MB)", out.display(), std::fs::metadata(&out).map(|m| m.len() >> 20).unwrap_or(0));
+    let mut extra = vec![("README.TXT".to_string(), readme)];
+    for (src, dest) in &far {
+        let name = dest.rsplit(['/', '\\']).next().unwrap_or(dest).to_ascii_uppercase();
+        extra.push((name, std::fs::read(src).expect("read a module")));
+    }
+    // MODULES.LOC at a fixed size, so that the boot volume can be built,
+    // measured, and built again with the offsets in it at the same size.
+    let loc_path = out.with_extension("loc.tmp");
+    let loc_text = |offsets: &[u64]| {
+        let mut t = String::new();
+        for (i, (name, data)) in extra.iter().enumerate().skip(1) {
+            t.push_str(&format!("{name} {} {}\r\n", offsets[i], data.len()));
+        }
+        let mut b = t.into_bytes();
+        assert!(b.len() <= 1024, "MODULES.LOC too long");
+        b.resize(1024, b' ');
+        b
+    };
+    let build = |loc: &[u8]| {
+        let mut list = files.clone();
+        if !far.is_empty() {
+            std::fs::write(&loc_path, loc).expect("write MODULES.LOC");
+            list.insert(0, (loc_path.clone(), "RS2/MODULES.LOC".to_string()));
+        }
+        image::build(&list, "RS2BOOT", 1, None)
+    };
+    let mut img = build(&loc_text(&vec![0; extra.len()]));
+    if !far.is_empty() {
+        let mut lba = 23 + img.len().div_ceil(2048) as u64;
+        let mut offsets = Vec::new();
+        for (_, data) in &extra {
+            offsets.push(lba * 2048);
+            lba += data.len().div_ceil(2048).max(1) as u64;
+        }
+        let again = build(&loc_text(&offsets));
+        assert_eq!(again.len(), img.len(), "the boot volume changed size");
+        img = again;
+        let _ = std::fs::remove_file(&loc_path);
+    }
+    iso::write(&out, "RS2_LIVE", &img, &extra);
+    println!(
+        "wrote {} ({} MB; boot volume {} MB{})",
+        out.display(),
+        std::fs::metadata(&out).map(|m| m.len() >> 20).unwrap_or(0),
+        img.len() >> 20,
+        if far.is_empty() { String::new() } else { format!(", {} module(s) beside it", far.len()) }
+    );
     let _ = Stdio::null();
     true
 }
