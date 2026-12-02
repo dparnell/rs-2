@@ -46,6 +46,7 @@ mod caret;
 mod comdlg;
 mod cptab;
 mod ctl;
+mod ddeml;
 mod dialog;
 mod dirlist;
 mod draw;
@@ -376,6 +377,11 @@ pub fn call4_2(f: u32, a: u32, b: u32) -> u32 {
 
 pub fn call4_3(f: u32, a: u32, b: u32, c: u32) -> u32 {
     unsafe { rs2_w32u_calln(f, 3, [a, b, c, 0, 0].as_ptr()) }
+}
+
+/// A stdcall callback with any number of arguments.
+pub fn call_n(f: u32, args: &[u32]) -> u32 {
+    unsafe { rs2_w32u_calln(f, args.len() as u32, args.as_ptr()) }
 }
 
 pub fn call4_5(f: u32, a: u32, b: u32, c: u32, d: u32, e: u32) -> u32 {

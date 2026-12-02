@@ -9,6 +9,7 @@
  */
 #include <windows.h>
 #include <dde.h>
+#include <ddeml.h>
 #include <GL/gl.h>
 #include <GL/glu.h>
 #include <GL/glext.h>
@@ -229,6 +230,88 @@ static void metafiles(HDC wdc)
     SelectObject(m, obm);
     DeleteObject(bm);
     DeleteDC(m);
+}
+
+/* DDEML: a server and a client instance in this process. */
+static DWORD dde_srv, dde_cli;
+static HSZ dde_topic, dde_item;
+static char dde_poked[16], dde_exec[16], dde_adv[16];
+static int dde_registers, dde_disconnects, dde_advises;
+
+static HDDEDATA CALLBACK srv_cb(UINT t, UINT fmt, HCONV c, HSZ a, HSZ b, HDDEDATA d, ULONG_PTR d1, ULONG_PTR d2)
+{
+    (void)fmt, (void)c, (void)b, (void)d1, (void)d2;
+    switch (t) {
+    case XTYP_CONNECT:
+        return (HDDEDATA)(UINT_PTR)(a == dde_topic);
+    case XTYP_REQUEST:
+        return DdeCreateDataHandle(dde_srv, (BYTE *)"hello", 6, 0, b, CF_TEXT, 0);
+    case XTYP_POKE:
+        DdeGetData(d, (BYTE *)dde_poked, sizeof dde_poked, 0);
+        return (HDDEDATA)DDE_FACK;
+    case XTYP_EXECUTE:
+        DdeGetData(d, (BYTE *)dde_exec, sizeof dde_exec, 0);
+        return (HDDEDATA)DDE_FACK;
+    case XTYP_ADVSTART:
+        return (HDDEDATA)TRUE;
+    case XTYP_ADVREQ:
+        return DdeCreateDataHandle(dde_srv, (BYTE *)"tick", 5, 0, b, CF_TEXT, 0);
+    case XTYP_DISCONNECT:
+        dde_disconnects++;
+        return 0;
+    }
+    return 0;
+}
+
+static HDDEDATA CALLBACK cli_cb(UINT t, UINT fmt, HCONV c, HSZ a, HSZ b, HDDEDATA d, ULONG_PTR d1, ULONG_PTR d2)
+{
+    (void)fmt, (void)c, (void)a, (void)b, (void)d1, (void)d2;
+    if (t == XTYP_REGISTER)
+        dde_registers++;
+    if (t == XTYP_ADVDATA) {
+        dde_advises++;
+        DdeGetData(d, (BYTE *)dde_adv, sizeof dde_adv, 0);
+        return (HDDEDATA)DDE_FACK;
+    }
+    return 0;
+}
+
+static void ddeml(void)
+{
+    int init = DdeInitializeA(&dde_srv, srv_cb, APPCLASS_STANDARD, 0) == DMLERR_NO_ERROR &&
+               DdeInitializeA(&dde_cli, cli_cb, APPCMD_CLIENTONLY, 0) == DMLERR_NO_ERROR;
+    HSZ svc = DdeCreateStringHandleA(dde_srv, "RS2SRV", CP_WINANSI);
+    dde_topic = DdeCreateStringHandleA(dde_srv, "Topic", CP_WINANSI);
+    dde_item = DdeCreateStringHandleA(dde_srv, "Item", CP_WINANSI);
+    HSZ svc2 = DdeCreateStringHandleA(dde_cli, "rs2srv", CP_WINANSI);
+    DdeNameService(dde_srv, svc, NULL, DNS_REGISTER);
+    HCONV cv = DdeConnect(dde_cli, svc2, dde_topic, NULL);
+    DWORD res = 0;
+    HDDEDATA rq = cv ? DdeClientTransaction(NULL, 0, cv, dde_item, CF_TEXT, XTYP_REQUEST, 1000, &res) : NULL;
+    char got[16] = "";
+    if (rq) {
+        DdeGetData(rq, (BYTE *)got, sizeof got, 0);
+        DdeFreeDataHandle(rq);
+    }
+    checkv("DDEML: DdeInitialize, DdeNameService, DdeConnect, a request",
+           init && svc == svc2 && dde_registers == 1 && cv && !strcmp(got, "hello"), dde_registers);
+    int poke = DdeClientTransaction((BYTE *)"abc", 4, cv, dde_item, CF_TEXT, XTYP_POKE, 1000, &res) && !strcmp(dde_poked, "abc");
+    int exe = DdeClientTransaction((BYTE *)"[run]", 6, cv, NULL, 0, XTYP_EXECUTE, 1000, &res) && !strcmp(dde_exec, "[run]");
+    int adv = DdeClientTransaction(NULL, 0, cv, dde_item, CF_TEXT, XTYP_ADVSTART, 1000, &res) &&
+              DdePostAdvise(dde_srv, dde_topic, dde_item) && dde_advises == 1 && !strcmp(dde_adv, "tick");
+    CONVINFO ci = {sizeof ci};
+    int info = DdeQueryConvInfo(cv, QID_SYNC, &ci) && (ci.wStatus & ST_CONNECTED) && (ci.wStatus & ST_CLIENT) && ci.hszTopic == dde_topic;
+    char name[16];
+    int q = DdeQueryStringA(dde_cli, dde_topic, name, sizeof name, CP_WINANSI) == 5 && !strcmp(name, "Topic");
+    checkv("DDEML: poke, execute, advise, DdeQueryConvInfo, DdeQueryString", poke && exe && adv && info && q, dde_advises);
+    int dis = DdeDisconnect(cv) && dde_disconnects == 1;
+    HSZ none = DdeCreateStringHandleA(dde_cli, "NOSUCH", CP_WINANSI);
+    int nc = !DdeConnect(dde_cli, none, dde_topic, NULL) && DdeGetLastError(dde_cli) == DMLERR_NO_CONV_ESTABLISHED;
+    DdeFreeStringHandle(dde_cli, none);
+    DdeFreeStringHandle(dde_cli, svc2);
+    DdeFreeStringHandle(dde_srv, svc);
+    checkv("DDEML: DdeDisconnect, no server, DdeUninitialize", dis && nc && DdeUninitialize(dde_cli) && DdeUninitialize(dde_srv),
+           dde_disconnects);
 }
 
 /* USER32's less common calls. */
@@ -1080,6 +1163,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
         gdi_extra(dc);
         metafiles(dc);
         user_extra(main_wnd);
+        ddeml();
         HFONT sys = SelectObject(dc, GetStockObject(SYSTEM_FONT));
         check("GetOutlineTextMetrics: none for a raster font", GetOutlineTextMetricsA(dc, 0, NULL) == 0);
         check("GetKerningPairs: none for a raster font", GetKerningPairsA(dc, 0, NULL) == 0);

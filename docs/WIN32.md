@@ -600,6 +600,16 @@ LR_LOADFROMFILE), QueryDisplayConfig and its kin (one display), and
 the undecorated aliases (IsDialogMessage, TranslateAccelerator,
 CallMsgFilter, BroadcastSystemMessage, RealGetWindowClass,
 GetWindowModuleFileName).
+DDEML (ddeml.rs) works between the DDEML instances of one process:
+DdeInitialize, DdeNameService (XTYP_REGISTER to the others),
+DdeConnect and DdeConnectList (XTYP_CONNECT, XTYP_WILDCONNECT,
+XTYP_CONNECT_CONFIRM), DdeClientTransaction's requests, pokes,
+executes and advise loops (DdePostAdvise: XTYP_ADVREQ, XTYP_ADVDATA),
+asynchronous ones completed at once with XTYP_XACT_COMPLETE, string
+and data handles, DdeQueryConvInfo, DdeDisconnect(List) and
+DdeReconnect. A client's transaction calls the server's callback
+directly; servers in other processes are not reached yet (WIN16's
+DDEML crosses processes over its own DDE transport).
 GetCharWidth(32)W measures a character as the W text functions draw
 it (narrowed through the process code page), so it agrees with
 GetTextExtentPoint32W; widths are kept to 65535 pels, not 255.
