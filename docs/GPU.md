@@ -885,6 +885,40 @@ Lessons:
   vmwgfx does with guest-backed objects (DEFINE_GB_SCREENTARGET over a
   surface, UPDATE_GB_SCREENTARGET for damage).
 
+Later the same day (build 1783) the tables (still no screen-target table)
+and context 0 were left on after the selftest, and the desktop kept
+working: so the screen-target table alone made the screen go dark, and
+the guest-backed state can stay set while PM draws on the legacy
+framebuffer.
+
+**Program interface (build 1793, not yet run on VMware).**
+`kernel/src/drivers/svga3d.rs` now keeps the DX path up for programs and
+`kernel/src/api/svga.rs` exposes it as RS2API 713-715 (Rs2SvgaOpen,
+Rs2SvgaClose, Rs2SvgaIoctl), with vmwgfx's request numbers and
+structures, so that Mesa's `winsys/svga/drm` can sit on it:
+- GET_PARAM, GET_3D_CAP (the device capabilities, guest-backed form),
+  ALLOC_DMABUF/UNREF_DMABUF (guest pages and a MOB over them; the handle
+  is the MOB id, which is what Mesa writes into commands), rs2's MAP
+  (0x80, in place of mmap), CREATE_EXTENDED_CONTEXT (DX only),
+  UNREF_CONTEXT, GB_SURFACE_CREATE(_EXT) (bound to a buffer the caller
+  gives: the rs2 side sizes it with Mesa's
+  `vmw_surf_get_serialized_size_extended`), UNREF_SURFACE, EXECBUF
+  (version 2), FENCE_WAIT/SIGNALED/UNREF, SYNCCPU;
+- command buffers are numbered and the number is the fence; one is in
+  flight at a time, polled; a refused one is logged ("svga3d: command
+  buffer N refused: status S, at byte B (command C)") and context 0
+  restarted;
+- MOBs take one or two levels of 64-bit page tables (up to 1 GB);
+  surfaces are defined with DEFINE_GB_SURFACE_V4 (SM5), V3 (SM4.1) or V2;
+  DX contexts get fixed size COTables (vmwgfx grows them);
+- not yet: checking the ids in a command stream against the caller's
+  objects, command-buffer interrupts, sharing surfaces between processes.
+
+`RS2\SVGA64.EXE` checks it without Mesa (two render targets on mapped
+buffers: a clear read back, an upload, a GPU copy and a readback, fences,
+SYNCCPU, a buffer the device refuses and one after it) and logs
+"svga64:" lines to the serial port; elsewhere it skips.
+
 Command buffers are polled so far (SVGA_CB_FLAG_NO_IRQ).
 
 The plan, as for virgl:
