@@ -2623,3 +2623,30 @@ pub extern "stdcall" fn GetFileTitleA(p: u32, buf: u32, cb: u32) -> i16 {
 pub extern "stdcall" fn GetFileTitleW(p: u32, buf: u32, cb: u32) -> i16 {
     file_title(&get_str(p, true).unwrap_or_default(), buf, cb, true)
 }
+
+/// COMDLG32's undocumented exports (Windows 95 and NT 4's dialogs use
+/// them among themselves): LoadAlterBitmap has no bitmaps to recolour;
+/// the subclass procedures pass messages on to DefWindowProc.
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn LoadAlterBitmap(_id: u32, _replace: u32, _instead: u32) -> u32 {
+    0
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn WantArrows(h: u32, m: u32, wp: u32, lp: u32) -> u32 {
+    if m == 0x0087 {
+        // WM_GETDLGCODE: DLGC_WANTARROWS.
+        return 1;
+    }
+    crate::user32::DefWindowProcA(h, m, wp, lp)
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn dwLBSubclass(h: u32, m: u32, wp: u32, lp: u32) -> u32 {
+    crate::user32::DefWindowProcA(h, m, wp, lp)
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn dwOKSubclass(h: u32, m: u32, wp: u32, lp: u32) -> u32 {
+    crate::user32::DefWindowProcA(h, m, wp, lp)
+}
