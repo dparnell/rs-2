@@ -54,7 +54,8 @@ static FONTS: crate::Global<[[Option<Option<&'static dyn Outlines>>; 4]; 3]> = c
 /// read once.
 static KERNING: crate::Global<[[Option<&'static (Vec<(char, char, i32)>, f64)>; 4]; 3]> = crate::Global::new([[None; 4]; 3]);
 
-fn read_file(name: &[u8]) -> Option<Vec<u8>> {
+/// A file's path in the boot drive's PSFONTS (no NUL).
+pub fn psfonts_path(name: &[u8]) -> Vec<u8> {
     let mut v = [0u32; 1];
     // QSV_BOOT_DRIVE
     unsafe { os2::DosQuerySysInfo(5, 5, v.as_mut_ptr(), 4) };
@@ -62,6 +63,11 @@ fn read_file(name: &[u8]) -> Option<Vec<u8>> {
     let mut path = alloc::vec![drive, b':', b'\\'];
     path.extend_from_slice(b"PSFONTS\\");
     path.extend_from_slice(name);
+    path
+}
+
+fn read_file(name: &[u8]) -> Option<Vec<u8>> {
+    let mut path = psfonts_path(name);
     path.push(0);
     let (mut f, mut action) = (0u32, 0u32);
     if unsafe { os2::DosOpen(path.as_ptr(), &mut f, &mut action, 0, 0, 0x0001, 0x0040, core::ptr::null_mut()) } != 0 {

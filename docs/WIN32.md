@@ -543,6 +543,10 @@ nothing else (GetCharacterPlacement does no reordering or shaping).
 GetFontData reads the face's TrueType file (a table, or all of it):
 rs2's Liberation file for the family and style, also where PM draws
 the face with IBM's Type 1 font, which it is metric compatible with.
+GetFontResourceInfo(W) tells what a font file holds (gpi's `fontfile`:
+TrueType, OpenType, collections and .FON modules; a bare name is
+looked for in PSFONTS): the font count, description, LOGFONTs, whether
+it is TrueType and its path. AddFontResource is still a stub.
 GetCharABCWidths takes A and B from the same outlines at the scale PM
 draws with, and C so that the three add up to GetCharWidth's advance
 (the raster faces: B the width); GetCharABCWidthsFloat the same

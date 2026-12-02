@@ -432,6 +432,40 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
                        GetFontData(dc, TTAG('z', 'z', 'z', 'z'), 0, NULL, 0) == GDI_ERROR,
                    (long)whole);
         }
+        /* GetFontResourceInfo: what a font file holds. */
+        {
+            typedef BOOL(WINAPI * FRIW)(LPCWSTR, LPDWORD, LPVOID, DWORD);
+            typedef BOOL(WINAPI * FRIA)(LPCSTR, LPDWORD, LPVOID, DWORD);
+            HMODULE g32 = GetModuleHandleA("GDI32.DLL");
+            FRIW friw = (FRIW)GetProcAddress(g32, "GetFontResourceInfoW");
+            FRIA fria = (FRIA)GetProcAddress(g32, "GetFontResourceInfo");
+            DWORD cnt = 0, istt = 0, n = 4;
+            WCHAR desc[64], path[260];
+            char desca[64];
+            LOGFONTW lfw;
+            int ok = friw && fria && friw(L"LIBSANSB.TTF", &n, &cnt, 0) && cnt == 1 && (n = 4, friw(L"LIBSANSB.TTF", &n, &istt, 3)) &&
+                     istt == 1;
+            n = sizeof desc;
+            ok = ok && friw(L"LIBSANSB.TTF", &n, desc, 1) && !wcscmp(desc, L"Liberation Sans Bold") && n == 42;
+            n = sizeof lfw;
+            ok = ok && friw(L"LIBSANSB.TTF", &n, &lfw, 2) && n == sizeof lfw && lfw.lfWeight == 700 && lfw.lfHeight == 0 &&
+                 !wcscmp(lfw.lfFaceName, L"Liberation Sans");
+            n = sizeof path;
+            ok = ok && friw(L"LIBSANSB.TTF", &n, path, 4) && wcslen(path) > 12 &&
+                 !_wcsicmp(path + wcslen(path) - 12, L"LIBSANSB.TTF");
+            n = sizeof desca;
+            ok = ok && fria("LIBSANSB.TTF", &n, desca, 1) && !strcmp(desca, "Liberation Sans Bold");
+            DWORD z = 0;
+            BOOL sized = friw && friw(L"LIBSANSB.TTF", &z, NULL, 1) && z == 42;
+            n = 8;
+            SetLastError(0);
+            BOOL small = friw && !friw(L"LIBSANSB.TTF", &n, desc, 1) && GetLastError() == ERROR_INSUFFICIENT_BUFFER && n == 42;
+            n = 4;
+            SetLastError(0);
+            BOOL missing = friw && !friw(L"NOSUCH.TTF", &n, &cnt, 0) && GetLastError() == ERROR_FILE_NOT_FOUND;
+            checkv("GetFontResourceInfo: count, description, LOGFONT, TrueType, path", ok, (long)n);
+            checkv("GetFontResourceInfo: sizes and errors", sized && small && missing, (long)z);
+        }
         /* GetCharacterPlacement: left to right, kerned when asked. */
         {
             char os[8] = {0};

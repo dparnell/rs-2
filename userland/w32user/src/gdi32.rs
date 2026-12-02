@@ -1797,6 +1797,92 @@ pub extern "stdcall" fn AddFontMemResourceEx(_p: u32, _n: u32, _r: u32, count: u
     0
 }
 
+/// GetFontResourceInfo(W)(file, size, buffer, type): what a font file
+/// (TrueType, OpenType, a collection or a .FON; a bare name also looked
+/// for in PSFONTS) holds, by type: 0 the number of fonts, 1 its
+/// description (full names joined with " & ", or a .FON's), 2 a LOGFONT
+/// of each font (height and width 0 for a scalable one), 3 whether it is
+/// TrueType, 4 a TrueType file's path, 5 whether it was removed (never).
+/// `size` gives the buffer's bytes and gets those needed (all that's
+/// done for 0 or no buffer); too few is ERROR_INSUFFICIENT_BUFFER.
+fn font_resource_info(name: Vec<u8>, size: u32, p: u32, ty: u32, wide: bool) -> i32 {
+    const ERROR_FILE_NOT_FOUND: u32 = 2;
+    const ERROR_INVALID_PARAMETER: u32 = 87;
+    const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
+    let fail = |e: u32| crate::fail(e, 0);
+    if size == 0 || name.is_empty() {
+        return fail(ERROR_INVALID_PARAMETER);
+    }
+    let path: Vec<u8> = name.iter().map(|&c| if c == b'/' { b'\\' } else { c }).collect();
+    let bare = !path.iter().any(|&c| c == b'\\' || c == b':');
+    let found = crate::emf::read_path(&path).map(|d| (d, path.clone())).or_else(|| {
+        let ps = crate::glyph::psfonts_path(&path);
+        if bare { crate::emf::read_path(&ps).map(|d| (d, ps)) } else { None }
+    });
+    let Some((data, path)) = found else { return fail(ERROR_FILE_NOT_FOUND) };
+    let Some(file) = gpi::fontfile::parse(&data) else { return fail(ERROR_INVALID_PARAMETER) };
+    let text = |w: &[u16]| -> Vec<u8> {
+        let mut b = Vec::new();
+        if wide {
+            for &c in w.iter().chain([0u16].iter()) {
+                b.extend_from_slice(&c.to_le_bytes());
+            }
+        } else {
+            b.extend(crate::narrow(w));
+            b.push(0);
+        }
+        b
+    };
+    let out: Vec<u8> = match ty {
+        0 => (file.faces.len() as u32).to_le_bytes().to_vec(),
+        1 => text(&file.description),
+        2 => {
+            let mut b = Vec::new();
+            for f in &file.faces {
+                for v in [f.height, f.width, 0, 0, f.weight] {
+                    b.extend_from_slice(&v.to_le_bytes());
+                }
+                // OUT_TT_PRECIS for a TrueType face.
+                let out_precis = if file.truetype { 4 } else { 0 };
+                b.extend_from_slice(&[f.italic as u8, f.underline as u8, f.strikeout as u8, f.charset, out_precis, 0, 0, f.pitch_family]);
+                let n = f.family.len().min(31);
+                let mut face = text(&f.family[..n]);
+                face.resize(if wide { 64 } else { 32 }, 0);
+                b.extend(face);
+            }
+            b
+        }
+        3 => (file.truetype as u32).to_le_bytes().to_vec(),
+        4 if file.truetype => text(&crate::to_wide(&path)),
+        5 => 0u32.to_le_bytes().to_vec(),
+        _ => return fail(ERROR_INVALID_PARAMETER),
+    };
+    let have = crate::rd32(size, 0) as usize;
+    crate::wr32(size, 0, out.len() as u32);
+    if have == 0 || p == 0 {
+        return 1;
+    }
+    if have < out.len() {
+        return fail(ERROR_INSUFFICIENT_BUFFER);
+    }
+    unsafe { core::ptr::copy_nonoverlapping(out.as_ptr(), p as *mut u8, out.len()) };
+    1
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn GetFontResourceInfoW(name: u32, size: u32, p: u32, ty: u32) -> i32 {
+    let n = if name == 0 { Vec::new() } else { crate::narrow(unsafe { crate::wstr(name as *const u16) }) };
+    font_resource_info(n, size, p, ty, true)
+}
+
+/// The A form (NT's GetFontResourceInfo): an ANSI name, strings and
+/// LOGFONTAs.
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn GetFontResourceInfo(name: u32, size: u32, p: u32, ty: u32) -> i32 {
+    let n = if name == 0 { Vec::new() } else { unsafe { crate::cstr(name as *const u8) }.to_vec() };
+    font_resource_info(n, size, p, ty, false)
+}
+
 // ---- The device ----
 
 /// GetDeviceCaps: PM's display (true colour, or 256 colours with a

@@ -15,6 +15,7 @@ pub mod color;
 pub mod damage;
 mod deflate;
 pub mod font;
+pub mod fontfile;
 pub mod goca;
 pub mod icon;
 pub mod math;

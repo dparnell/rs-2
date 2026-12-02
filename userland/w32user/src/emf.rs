@@ -695,7 +695,7 @@ fn valid(b: &[u8]) -> bool {
     b.len() >= 88 && rd(b, 0) == EMR_HEADER && rd(b, 40) == SIGNATURE && (rd(b, 48) as usize) <= b.len() && rd(b, 4) as usize >= 88
 }
 
-fn read_path(name: &[u8]) -> Option<Vec<u8>> {
+pub fn read_path(name: &[u8]) -> Option<Vec<u8>> {
     let path = crate::z(name);
     let (mut f, mut action) = (0u32, 0u32);
     if unsafe { os2::DosOpen(path.as_ptr(), &mut f, &mut action, 0, 0, 0x0001, 0x0040, core::ptr::null_mut()) } != 0 {
