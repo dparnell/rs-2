@@ -929,7 +929,10 @@ SYNCCPU, a buffer the device refuses and one after it) and logs
 557 / 723 fps for cube / cubes / fill, but every read was one step
 behind: the fence replies carried EXEC in `mask`, which Mesa's
 vmw_fence_finish counts as already signalled, so nothing waited; mask 0
-since build 1806).** Mesa is built with
+since build 1806). Build 1806: GLDEMO64 /SELFTEST 0 failures on
+Workstation (reads, the window present, a window over it, desktop GL
+4.3), /BENCH 574 / 422 / 544 fps (cube / cubes / fill; virgl on the Mac:
+337 / 195 / 312, llvmpipe there: 38 / 3.4 / 1.1).** Mesa is built with
 `-Dgallium-drivers=...,svga`; its vmwgfx winsys (`winsys/svga/drm`)
 runs almost unchanged on rs2:
 - `winsys/svga/rs2/xf86drm.h` turns `drmCommand*` into Rs2SvgaIoctl
