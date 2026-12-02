@@ -1166,7 +1166,10 @@ The database components work (test projects in `work/d7/TEST`):
   TIBQuery's rows of EMPLOYEE.FDB in a DBGrid (`ibxtest.dpr`); Firebird's
   ISQL runs scripts too. Firebird is Visual C++ 6 code: it needed W32CRT's
   SEH and C++ exception support (above), positioned ReadFile/WriteFile
-  (an OVERLAPPED's offset), and threads created suspended to stay
+  (an OVERLAPPED's offset; the seek and the transfer are done under one
+  lock, as the server's worker, cache-writer and garbage-collector threads
+  read and write pages on one handle at once, and lost pages to each
+  other as "Table unknown" and "BLOB not found"), and threads created suspended to stay
   suspended until resumed (the kernel let a new thread of a process
   nobody debugs run at once; Firebird registers a thread between
   creating it suspended and resuming it). InterBase 6.5 from the Delphi

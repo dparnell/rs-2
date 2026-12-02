@@ -129,9 +129,10 @@ pub unsafe extern "stdcall" fn ReadFile(h: u32, buf: *mut u8, n: u32, read: *mut
     if hf == 0 && crate::console::is_console(hf) {
         return unsafe { crate::console::read_line(buf, n, read) };
     }
-    unsafe { at_offset(hf, ov) };
+    let at = unsafe { at_offset(hf, ov) };
     let mut got = 0u32;
     let rc = unsafe { os2::DosRead(hf, buf, n, &mut got) };
+    drop(at);
     if !read.is_null() {
         unsafe { *read = got };
     }
@@ -146,9 +147,10 @@ pub unsafe extern "stdcall" fn ReadFile(h: u32, buf: *mut u8, n: u32, read: *mut
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn WriteFile(h: u32, buf: *const u8, n: u32, written: *mut u32, ov: u32) -> i32 {
     let Some(hf) = handles::file(h) else { return fail(err::INVALID_HANDLE, FALSE) };
-    unsafe { at_offset(hf, ov) };
+    let at = unsafe { at_offset(hf, ov) };
     let mut done = 0u32;
     let rc = if n == 0 { 0 } else { unsafe { crate::console::write(hf, buf, n, &mut done) } };
+    drop(at);
     if !written.is_null() {
         unsafe { *written = done };
     }
@@ -165,15 +167,26 @@ unsafe extern "C" {
 /// the transfer is at its offset (positioned I/O; rs2's file handles are
 /// synchronous, so it is done when the call returns). Not for pipes and
 /// devices, which have no position.
-unsafe fn at_offset(hf: u32, ov: u32) {
+///
+/// The seek and the transfer are two calls, so the returned guard holds
+/// POSITIONED until the transfer is done: without it two threads' positioned
+/// I/O on one handle interleave and one reads or writes at the other's
+/// offset (Firebird's server reads and writes database pages so from its
+/// worker, cache-writer and garbage-collector threads, and lost pages as
+/// "Table unknown" and "BLOB not found").
+unsafe fn at_offset(hf: u32, ov: u32) -> Option<crate::LockGuard<'static>> {
     if ov == 0 {
-        return;
+        return None;
     }
+    let g = POSITIONED.lock();
     let p = ov as *const u32;
     let off = unsafe { (p.add(3).read() as i64) << 32 | p.add(2).read() as i64 };
     let mut new = 0i64;
     let _ = unsafe { DosSetFilePtrL(hf, off, 0, &mut new) };
+    Some(g)
 }
+
+static POSITIONED: crate::Lock = crate::Lock::new();
 
 /// The OVERLAPPED's result (Internal: the status, InternalHigh: the bytes)
 /// and its event (+16) signalled, as for an I/O that completed at once.
