@@ -11,7 +11,7 @@ programs unmodified, natively, on 64-bit PCs.
 - The OS/2 kernel API (DOSCALLS: files, memory, processes, threads,
   semaphores, exceptions, timers, queues, shared memory, pipes, modules,
   resources, signals) plus VIO, KBD, MSG and NLS.
-- UEFI boot from CD, USB stick or hard disk; IDE, AHCI, NVMe, USB keyboard/mouse (xHCI),
+- UEFI or BIOS boot from CD, USB stick or hard disk; IDE, AHCI, NVMe, USB keyboard/mouse (xHCI),
   partitions (MBR/GPT), FAT, HPFS, JFS and ISO 9660.
 - Runs as a guest in VMware (and QEMU's VMware device models): VMware
   absolute pointer (no mouse capture), PVSCSI and LSI Logic (MPT Fusion)
@@ -136,7 +136,8 @@ takes a few minutes; later ones only rebuild what changed.
 
 The image is a hybrid: attach it to a virtual machine as a CD (see
 [Virtual machines](#virtual-machines) for settings), or write it to a
-USB stick for a real PC with UEFI firmware (Secure Boot off), e.g. on
+USB stick for a real PC with UEFI firmware (Secure Boot off) or a BIOS
+(or UEFI's legacy/CSM mode), e.g. on
 macOS `diskutil list` to find the stick, then `sudo dd if=rs2.iso
 of=/dev/rdiskN bs=4m`; on Linux `sudo dd if=rs2.iso of=/dev/sdX bs=4M
 status=progress`. `dd` overwrites the whole device: check its name.
@@ -173,7 +174,8 @@ and what is still missing, such as rustdoc and git.
 cargo xtask run --iso rs2.iso
 ```
 
-boots it in a QEMU window (UEFI, q35, 2 CPUs). With a blank disk to
+boots it in a QEMU window (UEFI, q35, 2 CPUs; `--bios` for QEMU's
+BIOS, SeaBIOS, instead). With a blank disk to
 install onto:
 
 ```bash
@@ -194,7 +196,9 @@ rs2 (PMINSTAL.EXE) to install onto a hard disk, or run `INSTALL` at a
 command prompt. The installer stays on the live media: an installed
 system gets no copy of it (an update removes an earlier one) and no
 "Install rs2" object. A new installation erases the disk and lays it
-out in one of two ways (GPT, booted by UEFI):
+out in one of two ways (GPT, booted by UEFI, or by a BIOS through the
+loader the installer puts into the protective MBR and the gap after the
+GPT):
 
 - one FAT32 partition holding everything (the boot loader, the kernel and
   the system, drive C:);
@@ -335,7 +339,8 @@ the Workplace Shell.
 
 ## Virtual machines
 
-rs2 boots in any VM with UEFI firmware and a GOP framebuffer. Storage:
+rs2 boots in any VM with UEFI firmware and a GOP framebuffer, or with a
+BIOS and VESA (VBE 2.0+) graphics (tested with QEMU's SeaBIOS). Storage:
 IDE (PIIX: disks and CD drives), SATA (AHCI), NVMe, VMware PVSCSI, LSI
 Logic Parallel (53c1030) and LSI Logic SAS (SAS1068), USB sticks. CD
 drives have their letter with or without a disc, so one inserted or
@@ -385,6 +390,7 @@ line, or NETWORK= in CONFIG.SYS, change that); `cargo xtask run --net` or
 |------|----------|
 | `kernel/` | the kernel |
 | `boot/` | UEFI loader |
+| `boot-bios/` | BIOS loader (MBR code, real-mode stage, the rest in Rust) |
 | `crates/` | shared libraries: executable formats, FAT, HPFS, JFS, installer unpacking, boot hand-off |
 | `userland/` | OS/2 programs in Rust (CMD, utilities, installer, tests) |
 | `tools/` | `elf2lx`, `lxdump`, Ghidra scripts, analysis scripts |

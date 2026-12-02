@@ -724,6 +724,46 @@ The install/live medium is a hybrid ISO 9660 + El Torito image whose EFI
 boot image is a FAT file system. It is built by `xtask` without external
 tools, so it can be written to a CD, a USB stick or attached to a VM.
 
+### BIOS boot
+
+On a machine without UEFI (or with UEFI in legacy/CSM mode) the BIOS
+loader (`boot-bios/`) does the UEFI loader's work and hands the kernel
+the same `BootInfo`; the kernel cannot tell the two apart (BootDevice
+kind 2 for a CD, kind 1 with the GPT or MBR partition otherwise).
+
+- `cargo build` makes it a flat image linked at 0x7C00 (`link.ld`,
+  `--oformat=binary`): bytes 0-439 are MBR code, the loader starts at
+  byte 2048 (0x8400). Its byte 8 holds its own first 512-byte sector on
+  the disk, the MBR's byte 432 the same: both set when it is placed.
+- The live ISO's El Torito default entry (platform x86) loads the
+  loader's first 2048 bytes (BIOSBOOT.BIN on the disc); the EFI image is
+  in a section of its own, as Linux distributions' hybrid discs do it.
+  Written to a stick, the disc's MBR code loads the same 2048 bytes.
+  An installed disk has the loader at sector 64, in the gap between the
+  GPT and the first partition (sector 2048), and the MBR code in the
+  protective MBR (the installer, `bios_boot`; 512-byte sectors only).
+- `stub.S`: those 2048 bytes load the rest through INT 13h extensions
+  (the sector size from EDD), check for long mode, enable A20, map the
+  first 4 GB with 2 MB pages at 0x58000 and enter long mode. `bios_call`
+  goes back to real mode for one interrupt (registers in `REGS`, below
+  64 KB with the rest of the real-mode code) and returns.
+- `main.rs` (long mode, interrupts off): the E820 map; pages for the
+  kernel come from it between 1 MB and 4 GB; the boot partition is the
+  first EFI system (then basic data, then MBR FAT) partition holding
+  `\RS2\KERNEL` (`fat.rs`, read-only, 8.3 names); the GPT is read in
+  512-byte units also on a CD, where the hybrid disc's GPT sits at byte
+  512. Modules from `\RS2\MODULES.LOC` are read from the disc by their
+  byte offsets, through a 64 KB bounce buffer at 0x60000. Graphics: a VBE
+  mode with a linear 32-bit framebuffer (`video=`, else 1024x768 in a VM
+  and the monitor's EDID size on real hardware, else 1024x768, else the
+  largest). The RSDP comes from the EBDA or E0000-FFFFF. The boot keys
+  (T, R, F1) as with UEFI, timed by the BIOS tick count. Output goes to
+  COM1 and the text screen until the mode switch.
+- Not done: `bootdiag`'s `\LOADER.LOG` (no FAT writes), long file names
+  in `\RS2\MODULES`, 4K-sector disks, and BIOSes that boot only a disk
+  whose MBR has an active partition (the protective entry is not marked
+  active: some UEFI firmware rejects a GPT whose protective entry is).
+
 ## Repository layout
 
 | Path | What |

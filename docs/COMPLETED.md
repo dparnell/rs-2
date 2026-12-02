@@ -793,6 +793,7 @@ file (docs/WIN32.md).
 - done: hybrid ISO/USB image (El Torito EFI + MBR ESP), live session
 - done: installer (GPT + EFI system partition, FAT32, copy, restart)
 - done: installer updates an existing installation in place (keeps CONFIG.SYS, INI files, MPTN\ETC; merges new CONFIG.SYS entries)
+- done: BIOS boot (`boot-bios/`): the live disc (El Torito BIOS entry), a stick written from it (MBR code) and installed disks (loader after the GPT) boot without UEFI, to the same kernel hand-off (tested with QEMU's SeaBIOS)
 ## LAN requester
 
 - done: first version (docs/LAN.md): SMB 2.0.2/2.1 and SMB1 client with
