@@ -258,11 +258,15 @@ pub fn probe(d: &pci::Device) {
     let gsm = mmio::map(bar0 + (8 << 20), gsm_size) as *mut u64;
     let pte = |i: u64| unsafe { gsm.add(i as usize).read_volatile() };
     let surf = (m.r(PLANE_SURF_1_A) & !0xfff) as u64;
+    // The firmware fills only the entries it uses (its framebuffer, in
+    // stolen memory); the rest of the GTT holds whatever the memory held.
+    let in_stolen = |p: u64| p & 1 != 0 && (p & 0x7f_ffff_f000) >= bdsm as u64 && (p & 0x7f_ffff_f000) < bdsm as u64 + stolen;
+    let fw_pages = (0..ggtt_size / PAGE as u64).take_while(|&i| in_stolen(pte(i))).count() as u64;
     crate::println!(
-        "igfx: GTT entry for the plane surface ({:#x}): {:#x}; entry 0: {:#x}",
+        "igfx: GTT entry for the plane surface ({:#x}): {:#x}; the firmware maps {} pages of stolen memory from 0",
         surf,
         pte(surf / PAGE as u64),
-        pte(0)
+        fw_pages
     );
     crate::println!(
         "igfx: before forcewake: RC control {:#x} state {:#x}, reset {:#x}",
@@ -289,7 +293,7 @@ pub fn probe(d: &pci::Device) {
     );
     dump_rcs(&m, "render engine at boot");
     let ok = if crate::boot_info().cmdline().split_whitespace().any(|w| w.eq_ignore_ascii_case("igfxtest")) {
-        execlist_test(&m, gsm, ggtt_size)
+        execlist_test(&m, gsm, ggtt_size, &in_stolen)
     } else {
         crate::println!("igfx: add igfxtest to the command line to run a command on the render engine");
         true
@@ -335,7 +339,7 @@ fn clflush(mem: &Dma, bytes: usize) {
 
 /// One command through an execlist: a context whose ring stores
 /// `MAGIC` into the engine's status page.
-fn execlist_test(m: &Mmio, gsm: *mut u64, ggtt_size: u64) -> bool {
+fn execlist_test(m: &Mmio, gsm: *mut u64, ggtt_size: u64, in_stolen: &dyn Fn(u64) -> bool) -> bool {
     const MAGIC: u32 = 0xc0ff_ee01;
     const RING_PAGE: usize = CTX_PAGES;
     const HWS_PAGE: usize = CTX_PAGES + 1;
@@ -350,7 +354,7 @@ fn execlist_test(m: &Mmio, gsm: *mut u64, ggtt_size: u64) -> bool {
     let base = (ggtt_size - (64 << 20)) & !0xffff;
     let first = base / PAGE as u64;
     let old: Vec<u64> = (0..PAGES as u64).map(|i| unsafe { gsm.add((first + i) as usize).read_volatile() }).collect();
-    if old.iter().any(|&p| p & 1 != 0) {
+    if old.iter().any(|&p| in_stolen(p)) {
         crate::println!("igfx: GTT entries at {:#x} already in use ({:#x}); not testing", base, old[0]);
         return false;
     }
