@@ -404,7 +404,9 @@ told otherwise); `cargo xtask build` puts them on drive C: as
   program (`-mwindows`) with a menu, accelerators, strings, an icon and
   a dialog in its resources. See "Stage 2 as built".
 - `ADV32.EXE`: stage 3's checks (`adv32.c`): ADVAPI32, OLE32 and
-  OLEAUT32, and the polite stubs. See "Stage 3 as built".
+  OLEAUT32 (with type libraries and out-of-process COM,
+  `com/adv32com.c`: `ADV32 comserver` is its local server), and the
+  polite stubs. See "Stage 3 as built" and "Out-of-process COM".
 - `REGIMP.EXE FILE.REG` (`regimp.c`): not a test; merges a REGEDIT4
   file into the registry, as `regedit /s` does (see "Delphi 7").
 - `REGSVR32.EXE [/s] [/u] FILE.DLL` (`regsvr32.c`): registers a COM
@@ -825,7 +827,7 @@ Explorer-style hook flags, CHOOSEFONT, PRINTDLG, ...), on the core.
 | SHLWAPI | W32SHLW | the path and string helpers | |
 | WINMM | W32MM | waveOut, midiOut, PlaySound, the mixer calls, MCI, timeGetTime and the multimedia timers, joystick refused | rs2's MMPM (docs/MMPM.md), as WIN16's MMSYSTEM will be |
 | WSOCK32, WS2_32 | W32SOCK | Berkeley sockets with Windows' names and errors, WSAStartup, WSAAsyncSelect (window messages), WSAEventSelect, getaddrinfo (done, see "Winsock") | rs2's TCP/IP sockets (docs/NETWORK.md) |
-| OLE32, OLEAUT32 | W32OLE | CoInitialize, CoCreateInstance for in-process servers from the registry, the IMalloc allocator, BSTRs and VARIANTs, structured storage; out-of-process COM later | |
+| OLE32, OLEAUT32 | W32OLE | CoInitialize, CoCreateInstance for in-process and local servers from the registry, the IMalloc allocator, BSTRs and VARIANTs, type libraries and IDispatch over them, out-of-process COM (done, see "Out-of-process COM") | |
 | VERSION | W32VER | GetFileVersionInfo, VerQueryValue | WIN16's VER code |
 | WINSPOOL | W32USER (spool.rs) | printers and jobs | rs2's spooler, as WIN16's printing (docs/PRINTING.md) |
 | RICHED32, RICHED20 | W32RICH | the rich edit control (done, see "Rich edit") | |
@@ -843,7 +845,7 @@ import.
 | ADVAPI32 (W32ADV): the registry, A and W | done: stdcall wrappers over REGISTRY.DLL's calls (those are cdecl: IBM's REGISTRY is `_System`), and RegGetValue, RegConnectRegistry (the local machine only), RegOpenCurrentUser, RegDeleteKeyEx, RegNotifyChangeKeyValue (accepted, never signalled) |
 | ADVAPI32: security | done: one user (USERNAME, else USER, else "User"; S-1-5-21-1-1-1-1000), an administrator; OpenProcessToken, GetTokenInformation (user, groups, owner, elevation...), SIDs, privileges (all held), security descriptors and ACLs accepted and not enforced; OpenThreadToken says ERROR_NO_TOKEN |
 | ADVAPI32: event log, crypto, services | done: ReportEvent to the kernel log; CryptAcquireContext, CryptGenRandom (RANDOM$), MD5 and SHA-1 hashes, RtlGenRandom (SystemFunction036); a service control manager with no services (OpenSCManager gives a handle, OpenService ERROR_SERVICE_DOES_NOT_EXIST, StartServiceCtrlDispatcher ERROR_FAILED_SERVICE_CONTROLLER_CONNECT, as for a program not started as a service: IntraWeb's stand-alone servers ask). The rest are stubs |
-| OLE32, OLEAUT32 (W32OLE) | BSTRs, VARIANTs (VariantClear, VariantCopy(Ind), VariantChangeType(Ex) between the empty, numeric, currency, date, boolean, string and object types), SAFEARRAYs, CoTaskMem and IMalloc, GUIDs and their strings, CoCreateGuid. CoInitialize succeeds; CoGetClassObject and CoCreateInstance activate in-process servers: the DLL that HKCR\CLSID\{clsid}\InprocServer32 names is loaded and its DllGetClassObject called (CLSIDFromProgID and CLSIDFromString look ProgIDs up in HKCR); other classes are REGDB_E_CLASSNOTREG. The registry has HKCR's CLSID, Interface and TypeLib keys from the start, as Windows has (servers' registration opens them rather than making them). The error info calls say there is none. The rest are stubs |
+| OLE32, OLEAUT32 (W32OLE) | BSTRs, VARIANTs (VariantClear, VariantCopy(Ind), VariantChangeType(Ex) between the empty, numeric, currency, date, boolean, string and object types), SAFEARRAYs, CoTaskMem and IMalloc, GUIDs and their strings, CoCreateGuid. CoInitialize succeeds; CoGetClassObject and CoCreateInstance activate in-process servers: the DLL that HKCR\CLSID\{clsid}\InprocServer32 names is loaded and its DllGetClassObject called (CLSIDFromProgID and CLSIDFromString look ProgIDs up in HKCR); local servers (other processes) and classes registered with CoRegisterClassObject too, see "Out-of-process COM" below. The registry has HKCR's CLSID, Interface and TypeLib keys from the start, as Windows has (servers' registration opens them rather than making them). Type libraries, ITypeInfo::Invoke and the Disp* helpers, error info objects, the running object table: see below. The rest (monikers, OLE's documents and drag and drop) are stubs |
 | Polite stubs (W32STUB) | done, see below |
 | VERSION (in W32KERN, version.rs) | done: GetFileVersionInfo(Size) A/W and VerQueryValue A/W. A PE file's RT_VERSION resource, read from the file; the Windows DLLs rs2 stands in for get one made up (5.1.2600, COMCTL32 5.81). VerQueryValueA puts ANSI copies of strings after the resource, as Windows' does |
 | COMCTL32 (W32CCTL) | most controls, see "COMCTL32" below |
@@ -1150,6 +1152,38 @@ program) checks TXMLDocument over msxmldom: build with AddChild,
 Attributes and ChildValues, SaveToFile and LoadXMLDocument, the
 encoding, editing, IDOMNodeSelect.selectNode, FormatXMLData,
 EDOMParseError, and an OleVariant DOM.
+
+### Out-of-process COM
+
+W32OLE runs local servers (EXEs that serve COM classes) and type
+library interfaces between processes, as Delphi's Automation servers
+and their clients need (D7's `Demos\ActiveX\OleAuto`: AutoDemo drives
+MemoEdit). Its parts:
+
+| Part | State |
+|------|-------|
+| Type libraries (typelib.rs, msft.rs, sltg.rs) | LoadTypeLib(Ex) of a .tlb file or an EXE's or DLL's TYPELIB resource (`FILE\n` for resource n), in both formats: MSFT (MIDL, widl, ICreateTypeLib2) and SLTG (ICreateTypeLib's: Delphi's type library editor writes these). Layouts as Wine documents them; SLTG help strings (compressed) come back empty. stdole2.tlb's first types (GUID, DISPPARAMS, EXCEPINFO, IUnknown, IDispatch, IEnumVARIANT) are built in, as rs2 has no stdole2.tlb. Libraries are loaded once per process and kept. RegisterTypeLib writes HKCR\TypeLib\{libid}\ver (lcid\win32, FLAGS, HELPDIR) and HKCR\Interface\{iid} (ProxyStubClsid32 the type library marshaler) for dual, oleautomation and dispinterfaces; LoadRegTypeLib, QueryPathOfRegTypeLib, UnRegisterTypeLib |
+| ITypeLib, ITypeInfo (typeinfo.rs) | the attributes, FUNCDESC/VARDESC/TYPEATTR, names, IDs of names, documentation, implemented types, ITypeLib2/ITypeInfo2's plain calls (custom data: none). A dual interface has its two views, as on Windows: TKIND_DISPATCH (GetTypeInfoOfGuid's: [retval] becomes the result, it inherits IDispatch) and TKIND_INTERFACE (GetRefTypeOfImplType(-1)). No ITypeComp |
+| Calling through types (invoke.rs) | ITypeInfo::Invoke: DISPPARAMS' arguments (by position, named, DISPID_PROPERTYPUT; optional ones, defaults) changed to the vtable function's parameter types and the function called; [retval] into the result; a failed HRESULT is DISP_E_EXCEPTION with EXCEPINFO from the thread's error info. DispCallFunc, DispInvoke, DispGetIDsOfNames, DispGetParam, CreateStdDispatch. CreateDispTypeInfo is refused |
+| Error info (errinfo.rs) | CreateErrorInfo's object, SetErrorInfo/GetErrorInfo per thread (Delphi's safecall exceptions travel this way) |
+| Classes and activation (rpc.rs) | CoRegisterClassObject/CoRevokeClassObject (REGCLS_SINGLEUSE, MULTIPLEUSE, SUSPENDED; CoResumeClassObjects, CoSuspendClassObjects, CoAddRefServerProcess, CoReleaseServerProcess). Local servers' classes are in a table in named shared memory (\SHAREMEM\W32\COMCLASS under \SEM32\W32\COMCLASS); CoGetClassObject/CoCreateInstance(Ex) with CLSCTX_LOCAL_SERVER finds the class there or starts HKCR\CLSID\{clsid}\LocalServer32's command with ` -Embedding` and waits (up to two minutes, answering messages sent to it) for it to register. RegisterActiveObject/GetActiveObject/RevokeActiveObject (the running object table, the same table). CoDisconnectObject, CoLockObjectExternal |
+| The channel (rpc.rs, wire.rs) | each thread with objects other processes use has a message-only window ("Rs2OleApartment"); a call is a SendMessage to the object's apartment window with its request in shared memory given to that process (DosGiveSharedMem), so it runs on the server's thread from its message loop, as in a single-threaded apartment, and the caller answers calls back to it while it waits; the reply comes back the same way. Releases are posted. Values travel as bytes: numbers, BSTRs, VARIANTs (by-reference ones with their values, copied back), SAFEARRAYs, interface pointers as object references (apartment, stub number, process, IID) |
+| Stubs and proxies (stub.rs, proxy.rs) | a stub keeps an object other processes refer to while they hold references (each reference sent carries one, given back on the proxy's last Release); a reference back to its own process is the object itself. A proxy manager per remote object (one identity: QueryInterface(IUnknown) is the same pointer), a proxy per interface, all on one vtable of 512 slot thunks. Shapes: IUnknown, IDispatch (GetTypeInfoCount, GetTypeInfo as the library and type, loaded on this side; GetIDsOfNames; Invoke), IClassFactory, ISupportErrorInfo (answered locally), and any interface a registered type library describes (HKCR\Interface\{iid}\TypeLib), its parameters by type ([in], [out], [in, out], [retval]; the base types, BSTR, VARIANT, SAFEARRAY, interface pointers, structures as bytes). A failed call's error info comes back with it. CoMarshalInterface and the rest of the marshaling API are stubs |
+
+Tests: ADV32's com/adv32com.c (its type libraries from com/adv32com.idl
+by widl: MSFT as resource 1, SLTG as resource 2; "ADV32 comserver" is
+its own local server) and D7's OleAuto demo: a FAT disk with
+memoedit.exe, autodemo.exe and a script running `memoedit /regserver`
+then `autodemo`; Create, Add Text, Tile, Cascade, Close and Exit all
+work, and MemoEdit ends with its last object. `SET W32OLE=1` traces
+W32OLE's activations and failed calls to the kernel log.
+
+Not done: cross-machine COM (CoCreateInstanceEx's server info is
+ignored), free-threaded apartments (calls to an object always run on
+the thread that made its apartment window), IStream-based marshaling
+(CoMarshalInterThreadInterfaceInStream), ITypeComp, and proxies for
+interfaces no type library describes (QueryInterface for them fails
+with E_NOINTERFACE).
 
 ### Polite stubs
 

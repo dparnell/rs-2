@@ -2,7 +2,7 @@
 //! (CoCreateInstance from HKCR\CLSID\{clsid}\InprocServer32), CoTaskMem
 //! and IMalloc, GUIDs and their strings, the error info calls.
 
-use crate::{alloc_zeroed, free, realloc, wstr, E_INVALIDARG, E_NOTIMPL, E_OUTOFMEMORY, E_POINTER, S_FALSE, S_OK};
+use crate::{alloc_zeroed, free, realloc, wstr, E_INVALIDARG, E_OUTOFMEMORY, E_POINTER, S_OK};
 
 const REGDB_E_CLASSNOTREG: u32 = 0x8004_0154;
 const CO_E_CLASSSTRING: u32 = 0x8004_01f3;
@@ -37,7 +37,6 @@ pub extern "stdcall" fn CoFreeUnusedLibraries() {}
 
 const HKEY_CLASSES_ROOT: u32 = 0x8000_0000;
 const KEY_READ: u32 = 0x2_0019;
-const CLSCTX_INPROC: u32 = 0x1 | 0x2; // INPROC_SERVER, INPROC_HANDLER
 const IID_ICLASSFACTORY: Guid =
     Guid { d1: 0x0000_0001, d2: 0, d3: 0, d4: [0xc0, 0, 0, 0, 0, 0, 0, 0x46] };
 
@@ -61,7 +60,7 @@ unsafe extern "stdcall" {
 }
 
 /// The default value (a string) of HKCR\`path`, NUL-terminated.
-fn class_value(path: &[u16]) -> Option<alloc::vec::Vec<u16>> {
+pub fn class_value(path: &[u16]) -> Option<alloc::vec::Vec<u16>> {
     let mut z = alloc::vec::Vec::from(path);
     z.push(0);
     let mut key = 0;
@@ -103,17 +102,18 @@ fn class_value(path: &[u16]) -> Option<alloc::vec::Vec<u16>> {
     Some(buf)
 }
 
-fn class_key(g: &Guid, tail: &str) -> alloc::vec::Vec<u16> {
+pub fn class_key(g: &Guid, tail: &str) -> alloc::vec::Vec<u16> {
     let mut p: alloc::vec::Vec<u16> = "CLSID\\".encode_utf16().collect();
     p.extend_from_slice(&guid_string(g));
     p.extend(tail.encode_utf16());
     p
 }
 
-/// CoGetClassObject: an in-process server's class factory, from the DLL
-/// that HKCR\CLSID\{clsid}\InprocServer32 names (LoadLibrary, then its
-/// DllGetClassObject). The DLL stays loaded. Local and remote servers
-/// (other processes) are not started: their classes are not registered.
+/// CoGetClassObject: a class object registered in this process
+/// (CoRegisterClassObject); an in-process server's, from the DLL that
+/// HKCR\CLSID\{clsid}\InprocServer32 names (LoadLibrary, then its
+/// DllGetClassObject; the DLL stays loaded); a local server's, another
+/// process's (rpc.rs: registered there, or its program started).
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn CoGetClassObject(clsid: *const Guid, ctx: u32, _info: u32, iid: *const Guid, out: *mut u32) -> u32 {
     if out.is_null() {
@@ -123,23 +123,44 @@ pub unsafe extern "stdcall" fn CoGetClassObject(clsid: *const Guid, ctx: u32, _i
     if clsid.is_null() || iid.is_null() {
         return E_INVALIDARG;
     }
-    if ctx & CLSCTX_INPROC == 0 {
-        return REGDB_E_CLASSNOTREG;
-    }
     let g = unsafe { &*clsid };
-    let Some(path) = class_value(&class_key(g, "\\InprocServer32")) else {
-        return REGDB_E_CLASSNOTREG;
-    };
-    let h = unsafe { LoadLibraryW(path.as_ptr()) };
-    if h == 0 {
-        return CO_E_DLLNOTFOUND;
+    if let Some(cf) = crate::rpc::local_class(g, ctx) {
+        return unsafe { crate::call_method(cf, 0, &[iid as u32, out as u32]) };
     }
-    let f = unsafe { GetProcAddress(h, c"DllGetClassObject".as_ptr() as *const u8) };
-    if f == 0 {
-        return CO_E_ERRORINDLL;
+    let mut r = REGDB_E_CLASSNOTREG;
+    if crate::rpc::wants_inproc(ctx) {
+        if let Some(path) = class_value(&class_key(g, "\\InprocServer32")) {
+            let h = unsafe { LoadLibraryW(path.as_ptr()) };
+            if h == 0 {
+                r = CO_E_DLLNOTFOUND;
+            } else {
+                let f = unsafe { GetProcAddress(h, c"DllGetClassObject".as_ptr() as *const u8) };
+                if f == 0 {
+                    r = CO_E_ERRORINDLL;
+                } else {
+                    let f: unsafe extern "stdcall" fn(*const Guid, *const Guid, *mut u32) -> u32 = unsafe { core::mem::transmute(f) };
+                    r = unsafe { f(clsid, iid, out) };
+                    if r == S_OK {
+                        return r;
+                    }
+                }
+            }
+        }
     }
-    let f: unsafe extern "stdcall" fn(*const Guid, *const Guid, *mut u32) -> u32 = unsafe { core::mem::transmute(f) };
-    unsafe { f(clsid, iid, out) }
+    if crate::rpc::wants_local(ctx) {
+        match crate::rpc::server_class(g, unsafe { &*iid }) {
+            Ok(p) => {
+                unsafe { *out = p };
+                return S_OK;
+            }
+            Err(e) if e != REGDB_E_CLASSNOTREG || r == REGDB_E_CLASSNOTREG => r = e,
+            Err(_) => {}
+        }
+    }
+    if crate::tracing() {
+        crate::trace(format_args!("CoGetClassObject {} ctx {ctx:#x}: {r:#x}", alloc::string::String::from_utf16_lossy(&guid_string(g))));
+    }
+    r
 }
 
 /// CoCreateInstance: the class factory's CreateInstance.
@@ -154,13 +175,69 @@ pub unsafe extern "stdcall" fn CoCreateInstance(clsid: *const Guid, outer: u32, 
     if r != S_OK {
         return r;
     }
-    let r = unsafe {
-        let vtbl = *(cf as *const *const u32);
-        let create: unsafe extern "stdcall" fn(u32, u32, *const Guid, *mut u32) -> u32 = core::mem::transmute(*vtbl.add(3));
-        create(cf, outer, iid, out)
-    };
+    let r = unsafe { crate::call_method(cf, 3, &[outer, iid as u32, out as u32]) };
     unsafe { crate::release(cf) };
     r
+}
+
+/// CoCreateInstanceEx: the object, then each MULTI_QI's interface.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn CoCreateInstanceEx(clsid: *const Guid, outer: u32, ctx: u32, _server: u32, n: u32, mqi: *mut u32) -> u32 {
+    if n == 0 || mqi.is_null() {
+        return E_INVALIDARG;
+    }
+    let mut unk = 0u32;
+    let r = unsafe { CoCreateInstance(clsid, outer, ctx, &IID_IUNKNOWN, &mut unk) };
+    let mut got = 0;
+    for i in 0..n as usize {
+        let q = unsafe { mqi.add(3 * i) };
+        unsafe {
+            *q.add(1) = 0;
+            if r != S_OK {
+                *q.add(2) = r;
+                continue;
+            }
+            let hr = crate::call_method(unk, 0, &[*q, q.add(1) as u32]);
+            *q.add(2) = hr;
+            got += (hr == S_OK) as u32;
+        }
+    }
+    if r != S_OK {
+        return r;
+    }
+    unsafe { crate::release(unk) };
+    if got == n { S_OK } else if got > 0 { 0x0004_0012 } else { 0x8000_4002 } // CO_S_NOTALLINTERFACES, E_NOINTERFACE
+}
+
+/// CoDisconnectObject: other processes' references to the object are
+/// dead.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn CoDisconnectObject(unk: u32, _res: u32) -> u32 {
+    if unk != 0 {
+        unsafe { crate::stub::disconnect(unk) };
+    }
+    S_OK
+}
+
+/// CoLockObjectExternal: a reference the object keeps while locked.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn CoLockObjectExternal(unk: u32, lock: i32, _last: i32) -> u32 {
+    if unk == 0 {
+        return E_INVALIDARG;
+    }
+    unsafe {
+        if lock != 0 {
+            crate::add_ref(unk);
+        } else {
+            crate::release(unk);
+        }
+    }
+    S_OK
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn CoIsHandlerConnected(_unk: u32) -> i32 {
+    1
 }
 
 // ---- Task memory ----
@@ -273,14 +350,63 @@ pub unsafe extern "stdcall" fn CoGetMalloc(_ctx: u32, out: *mut u32) -> u32 {
 #[repr(C)]
 #[derive(Clone, Copy, PartialEq)]
 pub struct Guid {
-    d1: u32,
-    d2: u16,
-    d3: u16,
-    d4: [u8; 8],
+    pub d1: u32,
+    pub d2: u16,
+    pub d3: u16,
+    pub d4: [u8; 8],
 }
 
+impl Guid {
+    pub const NULL: Guid = Guid { d1: 0, d2: 0, d3: 0, d4: [0; 8] };
+
+    /// An OLE GUID: {d1-0000-0000-C000-000000000046}.
+    pub const fn ole(d1: u32) -> Guid {
+        Guid { d1, d2: 0, d3: 0, d4: [0xc0, 0, 0, 0, 0, 0, 0, 0x46] }
+    }
+
+    pub fn from_bytes(b: &[u8]) -> Guid {
+        let mut d4 = [0u8; 8];
+        d4.copy_from_slice(&b[8..16]);
+        Guid {
+            d1: u32::from_le_bytes([b[0], b[1], b[2], b[3]]),
+            d2: u16::from_le_bytes([b[4], b[5]]),
+            d3: u16::from_le_bytes([b[6], b[7]]),
+            d4,
+        }
+    }
+
+    pub fn to_bytes(&self) -> [u8; 16] {
+        let mut b = [0u8; 16];
+        b[0..4].copy_from_slice(&self.d1.to_le_bytes());
+        b[4..6].copy_from_slice(&self.d2.to_le_bytes());
+        b[6..8].copy_from_slice(&self.d3.to_le_bytes());
+        b[8..16].copy_from_slice(&self.d4);
+        b
+    }
+}
+
+pub const IID_IUNKNOWN: Guid = Guid::ole(0);
+pub const IID_IDISPATCH: Guid = Guid::ole(0x0002_0400);
+pub const IID_ITYPEINFO: Guid = Guid::ole(0x0002_0401);
+pub const IID_ITYPELIB: Guid = Guid::ole(0x0002_0402);
+pub const IID_IENUMVARIANT: Guid = Guid::ole(0x0002_0404);
+pub const IID_ICREATEERRORINFO: Guid =
+    Guid { d1: 0x22f0_3340, d2: 0x547d, d3: 0x101b, d4: [0x8e, 0x65, 0x08, 0x00, 0x2b, 0x2b, 0xd1, 0x19] };
+pub const IID_ITYPEINFO2: Guid = Guid::ole(0x0002_0412);
+pub const IID_ITYPELIB2: Guid = Guid::ole(0x0002_0411);
+pub const IID_IERRORINFO: Guid =
+    Guid { d1: 0x1cf2_b120, d2: 0x547d, d3: 0x101b, d4: [0x8e, 0x65, 0x08, 0x00, 0x2b, 0x2b, 0xd1, 0x19] };
+pub const IID_ISUPPORTERRORINFO: Guid =
+    Guid { d1: 0xdf0b_3d60, d2: 0x548f, d3: 0x101b, d4: [0x8e, 0x65, 0x08, 0x00, 0x2b, 0x2b, 0xd1, 0x19] };
+pub const IID_ICLASSFACTORY_: Guid = Guid::ole(0x0000_0001);
+/// stdole2.tlb's library.
+pub const LIBID_STDOLE: Guid = Guid::ole(0x0002_0430);
+/// The type library marshaler (PSOAInterface), and PSDispatch.
+pub const CLSID_PSOAINTERFACE: Guid = Guid::ole(0x0002_0424);
+pub const CLSID_PSDISPATCH: Guid = Guid::ole(0x0002_0420);
+
 /// "{XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX}", 38 characters.
-fn guid_string(g: &Guid) -> [u16; 38] {
+pub fn guid_string(g: &Guid) -> [u16; 38] {
     let s = alloc::format!(
         "{{{:08X}-{:04X}-{:04X}-{:02X}{:02X}-{:02X}{:02X}{:02X}{:02X}{:02X}{:02X}}}",
         g.d1, g.d2, g.d3, g.d4[0], g.d4[1], g.d4[2], g.d4[3], g.d4[4], g.d4[5], g.d4[6], g.d4[7]
@@ -292,7 +418,7 @@ fn guid_string(g: &Guid) -> [u16; 38] {
     out
 }
 
-fn parse_guid(s: &[u16]) -> Option<Guid> {
+pub fn parse_guid(s: &[u16]) -> Option<Guid> {
     if s.len() != 38 || s[0] != b'{' as u16 || s[37] != b'}' as u16 {
         return None;
     }
@@ -450,40 +576,4 @@ pub unsafe extern "stdcall" fn CoCreateGuid(out: *mut Guid) -> u32 {
         };
     }
     S_OK
-}
-
-// ---- Error info (OLEAUT32) ----
-
-#[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn GetErrorInfo(_res: u32, out: *mut u32) -> u32 {
-    if out.is_null() {
-        return E_POINTER;
-    }
-    unsafe { *out = 0 };
-    S_FALSE
-}
-
-#[unsafe(no_mangle)]
-pub extern "stdcall" fn SetErrorInfo(_res: u32, _info: u32) -> u32 {
-    S_OK
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CreateErrorInfo(out: *mut u32) -> u32 {
-    if !out.is_null() {
-        unsafe { *out = 0 };
-    }
-    E_NOTIMPL
-}
-
-/// RegisterTypeLib: a server registering its type library (REGSVR32
-/// MIDAS.DLL...). Type libraries are not kept here: it succeeds.
-#[unsafe(no_mangle)]
-pub extern "stdcall" fn RegisterTypeLib(_lib: u32, _path: u32, _help: u32) -> u32 {
-    crate::S_OK
-}
-
-#[unsafe(no_mangle)]
-pub extern "stdcall" fn UnRegisterTypeLib(_guid: u32, _major: u32, _minor: u32, _lcid: u32, _kind: u32) -> u32 {
-    crate::S_OK
 }
