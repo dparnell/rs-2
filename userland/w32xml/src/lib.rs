@@ -21,6 +21,7 @@ extern crate os2;
 
 pub mod com;
 mod disp;
+mod disptab;
 mod docm;
 mod dom;
 mod enc;

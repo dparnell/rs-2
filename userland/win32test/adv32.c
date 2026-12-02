@@ -3194,6 +3194,199 @@ static void msxml(void)
     IXMLDOMDocument_Release(doc);
 }
 
+/* Late binding (IDispatch) of MSXML's objects, as an OleVariant does. */
+static HRESULT disp_call(IDispatch *d, const char *name, WORD flags, VARIANT *args, int nargs, VARIANT *res)
+{
+    WCHAR w[64];
+    LPOLESTR names[1] = {w};
+    DISPID id, put = DISPID_PROPERTYPUT;
+    DISPPARAMS dp = {args, NULL, (UINT)nargs, 0};
+    HRESULT h;
+    MultiByteToWideChar(CP_ACP, 0, name, -1, w, 64);
+    h = IDispatch_GetIDsOfNames(d, &IID_NULL, names, 1, 0, &id);
+    if (FAILED(h))
+        return h;
+    if (flags & DISPATCH_PROPERTYPUT) {
+        dp.rgdispidNamedArgs = &put;
+        dp.cNamedArgs = 1;
+    }
+    if (res)
+        VariantInit(res);
+    return IDispatch_Invoke(d, id, &IID_NULL, 0, flags, &dp, res, NULL, NULL);
+}
+
+static DWORD WINAPI http_server(LPVOID p)
+{
+    SOCKET l = (SOCKET)(UINT_PTR)p, c;
+    int k;
+    for (k = 0; k < 2; k++) {
+        char req[2048];
+        int n = 0, r;
+        const char *body = k == 0 ? "<r><v>42</v></r>" : "<?xml version=\"1.0\"?><loaded via=\"http\"/>";
+        char resp[512];
+        c = accept(l, NULL, NULL);
+        if (c == INVALID_SOCKET)
+            break;
+        while (n < (int)sizeof req - 1 && (r = recv(c, req + n, sizeof req - 1 - n, 0)) > 0) {
+            n += r;
+            req[n] = 0;
+            if (strstr(req, "\r\n\r\n") && (!strstr(req, "Content-Length: ") || strstr(req, "</p>")))
+                break;
+        }
+        snprintf(resp, sizeof resp, "HTTP/1.0 200 OK\r\nContent-Type: text/xml\r\nX-Test: %s\r\n\r\n%s",
+            strncmp(req, "POST /post HTTP/1.0", 19) == 0 && strstr(req, "<p>hi</p>") ? "posted" : "yes", body);
+        send(c, resp, strlen(resp), 0);
+        closesocket(c);
+    }
+    closesocket(l);
+    return 0;
+}
+
+static void msxml_late(void)
+{
+    CLSID c;
+    IDispatch *d = NULL, *e = NULL, *http = NULL;
+    VARIANT a[2], r;
+    HRESULT h;
+    u_short port;
+    SOCKET l;
+    WSADATA wsa;
+    HANDLE t;
+    char url[64];
+
+    CLSIDFromProgID(L"Msxml2.DOMDocument", &c);
+    h = CoCreateInstance(&c, NULL, CLSCTX_INPROC_SERVER, &IID_IDispatch, (void **)&d);
+    check("late: CoCreateInstance Msxml2.DOMDocument", h == S_OK && d);
+    if (!d)
+        return;
+    V_VT(&a[0]) = VT_BOOL;
+    V_BOOL(&a[0]) = VARIANT_FALSE;
+    h = disp_call(d, "async", DISPATCH_PROPERTYPUT, a, 1, NULL);
+    check("late: put async", h == S_OK);
+    h = disp_call(d, "async", DISPATCH_PROPERTYGET, NULL, 0, &r);
+    check("late: get async", h == S_OK && V_VT(&r) == VT_BOOL && V_BOOL(&r) == VARIANT_FALSE);
+    V_VT(&a[0]) = VT_BSTR;
+    V_BSTR(&a[0]) = bs("<a><b n='1'>x</b><b n='2'>y</b></a>");
+    h = disp_call(d, "loadXML", DISPATCH_METHOD, a, 1, &r);
+    VariantClear(&a[0]);
+    check("late: loadXML", h == S_OK && V_VT(&r) == VT_BOOL && V_BOOL(&r) == VARIANT_TRUE);
+    h = disp_call(d, "documentElement", DISPATCH_PROPERTYGET, NULL, 0, &r);
+    check("late: documentElement", h == S_OK && V_VT(&r) == VT_DISPATCH && V_DISPATCH(&r));
+    e = V_DISPATCH(&r);
+    if (e) {
+        h = disp_call(e, "nodeName", DISPATCH_PROPERTYGET, NULL, 0, &r);
+        check("late: nodeName", h == S_OK && V_VT(&r) == VT_BSTR && bs_eq(V_BSTR(&r), "a"));
+        VariantClear(&r);
+        V_VT(&a[0]) = VT_BSTR;
+        V_BSTR(&a[0]) = bs("b[@n=2]");
+        h = disp_call(e, "selectSingleNode", DISPATCH_METHOD, a, 1, &r);
+        VariantClear(&a[0]);
+        check("late: selectSingleNode", h == S_OK && V_VT(&r) == VT_DISPATCH);
+        if (V_VT(&r) == VT_DISPATCH) {
+            IDispatch *b = V_DISPATCH(&r);
+            h = disp_call(b, "text", DISPATCH_PROPERTYGET, NULL, 0, &r);
+            check("late: text", h == S_OK && V_VT(&r) == VT_BSTR && bs_eq(V_BSTR(&r), "y"));
+            VariantClear(&r);
+            /* setAttribute(name, value): arguments last first. */
+            V_VT(&a[1]) = VT_BSTR;
+            V_BSTR(&a[1]) = bs("k");
+            V_VT(&a[0]) = VT_I4;
+            V_I4(&a[0]) = 7;
+            h = disp_call(b, "setAttribute", DISPATCH_METHOD, a, 2, NULL);
+            VariantClear(&a[1]);
+            check("late: setAttribute", h == S_OK);
+            IDispatch_Release(b);
+        }
+        h = disp_call(e, "childNodes", DISPATCH_PROPERTYGET, NULL, 0, &r);
+        if (V_VT(&r) == VT_DISPATCH) {
+            IDispatch *list = V_DISPATCH(&r);
+            h = disp_call(list, "length", DISPATCH_PROPERTYGET, NULL, 0, &r);
+            check("late: childNodes.length", h == S_OK && V_VT(&r) == VT_I4 && V_I4(&r) == 2);
+            IDispatch_Release(list);
+        } else
+            check("late: childNodes", 0);
+        h = disp_call(e, "xml", DISPATCH_PROPERTYGET, NULL, 0, &r);
+        check("late: xml", h == S_OK && V_VT(&r) == VT_BSTR && bs_eq(V_BSTR(&r), "<a><b n=\"1\">x</b><b n=\"2\" k=\"7\">y</b></a>"));
+        VariantClear(&r);
+        h = disp_call(e, "noSuchThing", DISPATCH_METHOD, NULL, 0, &r);
+        check("late: unknown name", h == DISP_E_UNKNOWNNAME);
+        IDispatch_Release(e);
+    }
+
+    /* XMLHTTP against a server of our own on the loopback; load() of an
+     * http URL. */
+    WSAStartup(MAKEWORD(2, 2), &wsa);
+    l = listener(&port);
+    check("http: listener", l != INVALID_SOCKET);
+    t = CreateThread(NULL, 0, http_server, (LPVOID)(UINT_PTR)l, 0, NULL);
+    CLSIDFromProgID(L"Msxml2.XMLHTTP.3.0", &c);
+    h = CoCreateInstance(&c, NULL, CLSCTX_INPROC_SERVER, &IID_IDispatch, (void **)&http);
+    check("http: CoCreateInstance Msxml2.XMLHTTP.3.0", h == S_OK && http);
+    if (http) {
+        IXMLHttpRequest *x = NULL;
+        BSTR b = NULL;
+        LONG st = 0;
+        IDispatch *rx = NULL;
+        VARIANT vf, ve;
+        h = IDispatch_QueryInterface(http, &IID_IXMLHttpRequest, (void **)&x);
+        check("http: IXMLHttpRequest", h == S_OK && x);
+        snprintf(url, sizeof url, "http://127.0.0.1:%u/post", ntohs(port));
+        V_VT(&vf) = VT_BOOL;
+        V_BOOL(&vf) = VARIANT_FALSE;
+        VariantInit(&ve);
+        b = bs(url);
+        h = IXMLHttpRequest_open(x, L"POST", b, vf, ve, ve);
+        SysFreeString(b);
+        check("http: open", h == S_OK);
+        IXMLHttpRequest_setRequestHeader(x, L"Content-Type", L"text/xml");
+        V_VT(&ve) = VT_BSTR;
+        V_BSTR(&ve) = bs("<p>hi</p>");
+        h = IXMLHttpRequest_send(x, ve);
+        VariantClear(&ve);
+        checkv("http: send", h == S_OK, h);
+        IXMLHttpRequest_get_status(x, &st);
+        checkv("http: status 200", st == 200, st);
+        IXMLHttpRequest_get_readyState(x, &st);
+        check("http: readyState 4", st == 4);
+        b = NULL;
+        IXMLHttpRequest_getResponseHeader(x, L"X-Test", &b);
+        check_str("http: the server saw the POST", S_OK, b, "posted");
+        IXMLHttpRequest_get_responseText(x, &b);
+        check_str("http: responseText", S_OK, b, "<r><v>42</v></r>");
+        h = IXMLHttpRequest_get_responseXML(x, &rx);
+        check("http: responseXML", h == S_OK && rx);
+        if (rx) {
+            h = disp_call(rx, "selectSingleNode", DISPATCH_METHOD, (V_VT(&ve) = VT_BSTR, V_BSTR(&ve) = bs("/r/v"), &ve), 1, &r);
+            VariantClear(&ve);
+            if (V_VT(&r) == VT_DISPATCH) {
+                IDispatch *v = V_DISPATCH(&r);
+                disp_call(v, "text", DISPATCH_PROPERTYGET, NULL, 0, &r);
+                check("http: responseXML's value", V_VT(&r) == VT_BSTR && bs_eq(V_BSTR(&r), "42"));
+                VariantClear(&r);
+                IDispatch_Release(v);
+            } else
+                check("http: responseXML's value", 0);
+            IDispatch_Release(rx);
+        }
+        IXMLHttpRequest_Release(x);
+        IDispatch_Release(http);
+    }
+    snprintf(url, sizeof url, "http://127.0.0.1:%u/doc.xml", ntohs(port));
+    V_VT(&a[0]) = VT_BSTR;
+    V_BSTR(&a[0]) = bs(url);
+    h = disp_call(d, "load", DISPATCH_METHOD, a, 1, &r);
+    VariantClear(&a[0]);
+    check("http: load from a URL", h == S_OK && V_VT(&r) == VT_BOOL && V_BOOL(&r) == VARIANT_TRUE);
+    h = disp_call(d, "xml", DISPATCH_PROPERTYGET, NULL, 0, &r);
+    check("http: the loaded document", h == S_OK && V_VT(&r) == VT_BSTR && bs_eq(V_BSTR(&r), "<?xml version=\"1.0\"?>\r\n<loaded via=\"http\"/>\r\n"));
+    if (!(V_VT(&r) == VT_BSTR && bs_eq(V_BSTR(&r), "<?xml version=\"1.0\"?>\r\n<loaded via=\"http\"/>\r\n")))
+        bs_say("got", V_BSTR(&r));
+    VariantClear(&r);
+    WaitForSingleObject(t, 5000);
+    CloseHandle(t);
+    IDispatch_Release(d);
+}
+
 static void services(void)
 {
     SC_HANDLE m = OpenSCManagerA(NULL, NULL, SC_MANAGER_CONNECT | SC_MANAGER_ENUMERATE_SERVICE);
@@ -3300,6 +3493,7 @@ int main(int argc, char **argv)
     cross_process_windows();
     services();
     msxml();
+    msxml_late();
     snprintf(b, sizeof b, "adv32 done: %d failure(s) in %d checks", failures, checks);
     say(b);
     return failures;
