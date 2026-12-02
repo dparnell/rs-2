@@ -44,6 +44,11 @@ pub extern "C" fn _start(_hmod: u32, _flag: u32) -> u32 {
     1
 }
 
+/// xslt.rs's log (xsl:message, what it cannot do).
+pub fn xslt_log(s: &str) {
+    com::log(s);
+}
+
 // ---- The classes ----
 
 pub const CLASS_E_NOAGGREGATION: u32 = 0x8004_0110;

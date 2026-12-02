@@ -850,11 +850,11 @@ import.
 | WSOCK32, WS2_32 (W32SOCK) | done, see "Winsock" below |
 | SHELL32 (W32SHELL) | the namespace, file information, ShellExecute and the rest, see "SHELL32" below |
 | RICHED32, RICHED20 (W32RICH) | the rich edit control, 1.0 and 2.0, see "Rich edit" below |
-| MSXML 3 (W32XML) | the DOM, XPath, late binding, XMLHTTP, see "MSXML" below |
+| MSXML 3 (W32XML) | the DOM, XPath, XSLT, late binding, XMLHTTP, see "MSXML" below |
 | WINSPOOL (in W32USER, spool.rs) | the printers as programs find them: EnumPrinters (levels 1, 2, 4, 5; PRINTER_ENUM_DEFAULT), OpenPrinter, ClosePrinter, GetPrinter, GetPrinterDriver (DRIVER_INFO_1 to 6: PSCRIPT, as NT's PSCRIPT5; QuickReport reads it), GetDefaultPrinter, DocumentProperties (the size, the defaults, DM_IN_BUFFER's changes, DM_IN_PROMPT's job properties dialog), DeviceCapabilities (rs2's PostScript driver's forms, bins, resolution), A and W. A printer is a spooler queue, as for printer DCs (print.rs). StartDocPrinter, WritePrinter and EndDocPrinter send raw jobs (PM_Q_RAW) through the queue manager, or to DOC_INFO_1's file; EnumJobs, GetJob and SetJob see and change the queue's jobs, SetPrinter holds, releases and purges it; EnumForms and GetForm give the driver's forms by the spooler's names (AddForm adds the process's own); EnumPorts and EnumPrintProcessors are PMSPL's; printer data is kept for the process; the administration calls (ports, monitors, drivers, providers) are refused (spool2.rs) Delphi's TPrinter finds the printers and prints (BeginDoc, its Canvas, EndDoc: the job is PostScript in C:\SPOOL\OUTPUT). GUI32 checks them |
 
 `ADV32.EXE` (`adv32.c`, MinGW) checks them: `adv32 done: 0 failure(s) in
-607 checks`.
+615 checks`.
 
 ### Winsock
 
@@ -1124,12 +1124,30 @@ DOMDocument40, then 30, 26 and DOMDocument: 3.0 answers. `userland/w32xml`:
   msxml.pas has it, `tools/scripts/gen_w32xml_disp.py`): Invoke turns
   DISPPARAMS into the vtable method's arguments and calls it, so an
   OleVariant (`CreateOleObject('Msxml2.DOMDocument')`) works;
+- `xslt.rs`: transformNode and transformNodeToObject: XSLT 1.0 and IE
+  5's XSL (`http://www.w3.org/TR/WD-xsl`, which MSXML 3 runs too and
+  Delphi's WebSnap XSLProducer demos use: no built-in templates, the last
+  matching template wins, value-of and apply-templates without a select).
+  The result is built as a tree and written by xsl:output's method (xml,
+  html, text; html when the result is an `html` element), indented when
+  asked (html by default). transformNode's string has MSXML's
+  `encoding="UTF-16"` declaration; transformNodeToObject loads a document
+  or writes a stream in the output encoding. Templates (match, name, mode,
+  priority, default priorities), apply-templates and call-template with
+  parameters, for-each, sort, if, choose, global and local variables and
+  parameters (result tree fragments), value-of and text (with
+  disable-output-escaping), literal result elements with attribute value
+  templates and their namespaces, element, attribute, attribute sets,
+  comment, processing-instruction, copy, copy-of, number (level single,
+  formats 1, 01, a, A, i, I), message, keys, and current(), key(),
+  generate-id(), format-number(), system-property(), element-available()
+  and function-available(). Not done: import and include, document(),
+  msxsl:node-set, msxsl:script and xsl:eval;
 - `http.rs`: XMLHTTP over W32SOCK: HTTP/1.0, plain http, the request
   made at send (which returns with the answer, asynchronous or not);
   status, headers, responseText, responseXML, responseBody.
 
-Not done: XSLT (transformNode and transformNodeToObject say E_FAIL),
-schemas and DTD validation (validate gives the parse error), IXMLDOMSelection's
+Not done: schemas and DTD validation (validate gives the parse error), IXMLDOMSelection's
 expr/context/matches, the IXTLRuntime, error info (a failing call's
 EOleException says "Unspecified error"), https.
 
@@ -1139,7 +1157,9 @@ setAttribute, appendChild, insertBefore, removeChild, attribute nodes,
 character data, splitText, normalize), XPath (predicates, unions,
 namespaces), namespaces declared on output, moving a node between
 documents, cloneNode, parse errors, save and load through a file and an
-IStream, preserveWhiteSpace; late binding through IDispatch; XMLHTTP
+IStream, preserveWhiteSpace; XSLT 1.0 and WD-xsl through transformNode
+and transformNodeToObject (into a document and a stream); late binding
+through IDispatch; XMLHTTP
 POST against a server of its own on the loopback, and load() of an http
 URL.
 
@@ -1149,7 +1169,8 @@ the memo and saves it (Save Xml). `work/d7/TEST/xmlt.dpr` (a console
 program) checks TXMLDocument over msxmldom: build with AddChild,
 Attributes and ChildValues, SaveToFile and LoadXMLDocument, the
 encoding, editing, IDOMNodeSelect.selectNode, FormatXMLData,
-EDOMParseError, and an OleVariant DOM.
+EDOMParseError, TXMLNode.TransformNode with an XSLT 1.0 and an IE 5
+stylesheet, and an OleVariant DOM.
 
 ### Polite stubs
 

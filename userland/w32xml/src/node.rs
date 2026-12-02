@@ -346,36 +346,38 @@ unsafe extern "C" fn get_xml(this: This, out: *mut u32) -> u32 {
     put_bstr(out, &crate::ser::xml(d, n, false))
 }
 
+fn run_xslt(this: This, style: u32) -> Result<crate::xslt::Output, u32> {
+    let (d, n, _) = me(this);
+    let Some((sd, si)) = node_of(style) else { return Err(E_INVALIDARG) };
+    crate::xslt::run(d, n, unsafe { &*sd }, si).map_err(|e| {
+        log(&alloc::format!("w32xml: XSLT: {e}"));
+        E_FAIL
+    })
+}
+
 unsafe extern "C" fn transform_node(this: This, style: u32, out: *mut u32) -> u32 {
-    let (_, n, dp) = me(this);
-    let Some((sd, si)) = node_of(style) else { return E_INVALIDARG };
-    match crate::xslt::transform(dp, n, sd, si) {
-        Ok(s) => put_bstr(out, &s),
-        Err(e) => {
-            log(&alloc::format!("w32xml: transformNode: {e}"));
-            E_FAIL
-        }
+    match run_xslt(this, style) {
+        Ok(o) => put_bstr(out, &o.string()),
+        Err(e) => e,
     }
 }
 
+/// transformNodeToObject: into a document (loaded from the result) or a
+/// stream (the result's bytes in xsl:output's encoding).
 unsafe extern "C" fn transform_to_object(this: This, style: u32, outv: Variant) -> u32 {
-    let (_, n, dp) = me(this);
-    let Some((sd, si)) = node_of(style) else { return E_INVALIDARG };
-    let s = match crate::xslt::transform(dp, n, sd, si) {
-        Ok(s) => s,
-        Err(e) => {
-            log(&alloc::format!("w32xml: transformNodeToObject: {e}"));
-            return E_FAIL;
-        }
+    let o = match run_xslt(this, style) {
+        Ok(o) => o,
+        Err(e) => return e,
     };
     let target = outv.unk();
     if let Some((td, ti)) = node_of(target) {
         if unsafe { (*td).kind(ti) } == DOCUMENT {
-            return if crate::docm::load_text(td, &s, "") { S_OK } else { E_FAIL };
+            let text = alloc::format!("{}{}", o.declaration(&o.encoding), o.body);
+            return if crate::docm::load_text(td, &text, "") { S_OK } else { E_FAIL };
         }
+        return E_INVALIDARG;
     }
-    // A stream: the result's bytes, as UTF-16 (the result is a string).
-    if crate::docm::write_stream(target, &crate::enc::encode(&s, "UTF-8")) { S_OK } else { E_INVALIDARG }
+    if crate::docm::write_stream(target, &o.bytes()) { S_OK } else { E_INVALIDARG }
 }
 
 unsafe extern "C" fn select_nodes(this: This, q: u32, out: *mut u32) -> u32 {

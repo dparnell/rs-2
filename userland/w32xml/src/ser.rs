@@ -96,6 +96,8 @@ impl Ser<'_> {
                     self.node(c);
                 }
             }
+            // XSLT's disable-output-escaping text is named "raw".
+            TEXT if nd.name == "raw" => self.out.push_str(&nd.value),
             TEXT => escape_text(&nd.value, &mut self.out),
             CDATA => {
                 self.out.push_str("<![CDATA[");
