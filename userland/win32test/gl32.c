@@ -10,6 +10,7 @@
 #include <windows.h>
 #include <dde.h>
 #include <ddeml.h>
+#include <winspool.h>
 #include <GL/gl.h>
 #include <GL/glu.h>
 #include <GL/glext.h>
@@ -230,6 +231,66 @@ static void metafiles(HDC wdc)
     SelectObject(m, obm);
     DeleteObject(bm);
     DeleteDC(m);
+}
+
+/* WINSPOOL: forms, ports, processors, printer data, raw jobs. */
+static void spooler(void)
+{
+    char name[128];
+    DWORD n = sizeof name;
+    HANDLE h = NULL;
+    if (!GetDefaultPrinterA(name, &n) || !OpenPrinterA(name, &h, NULL)) {
+        check("WINSPOOL: a printer to try", 0);
+        return;
+    }
+    static BYTE buf[16384];
+    DWORD need = 0, ret = 0;
+    int papers = DeviceCapabilitiesA(name, NULL, DC_PAPERS, NULL, NULL);
+    int forms = EnumFormsA(h, 1, buf, sizeof buf, &need, &ret) && (int)ret == papers;
+    FORM_INFO_1A fi = {0, "RS2 Card", {100000, 150000}, {0, 0, 100000, 150000}};
+    int addf = AddFormA(h, 1, (BYTE *)&fi) && GetFormA(h, "RS2 Card", 1, buf, sizeof buf, &need) &&
+               ((FORM_INFO_1A *)buf)->Size.cx == 100000 && DeleteFormA(h, "RS2 Card");
+    int a4 = GetFormA(h, "A4", 1, buf, sizeof buf, &need) && ((FORM_INFO_1A *)buf)->Size.cx == 210000 &&
+             ((FORM_INFO_1A *)buf)->Size.cy == 297000;
+    DWORD nports = 0, nproc = 0, ndt = 0;
+    int ports = EnumPortsA(NULL, 2, buf, sizeof buf, &need, &nports) && nports >= 1;
+    int procs = EnumPrintProcessorsA(NULL, NULL, 1, buf, sizeof buf, &need, &nproc) && nproc >= 1;
+    int dts = EnumPrintProcessorDatatypesA(NULL, "PMPRINT", 1, buf, sizeof buf, &need, &ndt) && ndt == 1 &&
+              !strcmp(((DATATYPES_INFO_1A *)buf)->pName, "RAW");
+    checkv("WINSPOOL: EnumForms, GetForm, AddForm, EnumPorts, EnumPrintProcessors",
+           forms && addf && a4 && ports && procs && dts, (long)ret);
+    DWORD v = 1234, t = 0, got = 0;
+    int data = SetPrinterDataA(h, "RS2Value", REG_DWORD, (BYTE *)&v, 4) == 0 &&
+               GetPrinterDataA(h, "RS2Value", &t, (BYTE *)&got, 4, &need) == 0 && got == 1234 && t == REG_DWORD &&
+               SetPrinterDataExA(h, "RS2Key\\Sub", "X", REG_SZ, (BYTE *)"y", 2) == 0 &&
+               EnumPrinterKeyA(h, "RS2Key", (char *)buf, sizeof buf, &need) == 0 && !strcmp((char *)buf, "SUB") &&
+               DeletePrinterDataA(h, "RS2Value") == 0 && GetPrinterDataA(h, "RS2Value", &t, (BYTE *)&got, 4, &need) != 0;
+    char dir[260];
+    int dd = GetPrinterDriverDirectoryA(NULL, NULL, 1, (BYTE *)dir, sizeof dir, &need) && strstr(dir, "DRIVERS") != NULL;
+    checkv("WINSPOOL: printer data, GetPrinterDriverDirectory", data && dd, (long)got);
+    /* A raw job to the queue, and one to a file. */
+    DOC_INFO_1A di = {"GL32 raw job", NULL, "RAW"};
+    DWORD job = StartDocPrinterA(h, 1, (BYTE *)&di), w = 0;
+    const char *ps = "%!PS\nshowpage\n";
+    int raw = job && StartPagePrinter(h) && WritePrinter(h, (void *)ps, strlen(ps), &w) && w == strlen(ps) && EndPagePrinter(h) &&
+              EndDocPrinter(h) && !WritePrinter(h, (void *)ps, 1, &w);
+    char tmp[MAX_PATH], fname[MAX_PATH];
+    GetTempPathA(sizeof tmp, tmp);
+    snprintf(fname, sizeof fname, "%sRS2RAW.PRN", tmp);
+    DeleteFileA(fname);
+    DOC_INFO_1A df = {"GL32 file job", fname, "RAW"};
+    int tofile = StartDocPrinterA(h, 1, (BYTE *)&df) && WritePrinter(h, "abc", 3, &w) && EndDocPrinter(h);
+    HANDLE fh = CreateFileA(fname, GENERIC_READ, 0, NULL, OPEN_EXISTING, 0, NULL);
+    char back[8] = "";
+    DWORD rd = 0;
+    if (fh != INVALID_HANDLE_VALUE) {
+        ReadFile(fh, back, 3, &rd, NULL);
+        CloseHandle(fh);
+    }
+    DeleteFileA(fname);
+    checkv("WINSPOOL: StartDocPrinter, WritePrinter, EndDocPrinter (queue and file)", raw && tofile && rd == 3 && !memcmp(back, "abc", 3),
+           (long)job);
+    ClosePrinter(h);
 }
 
 /* DDEML: a server and a client instance in this process. */
@@ -1164,6 +1225,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
         metafiles(dc);
         user_extra(main_wnd);
         ddeml();
+        spooler();
         HFONT sys = SelectObject(dc, GetStockObject(SYSTEM_FONT));
         check("GetOutlineTextMetrics: none for a raster font", GetOutlineTextMetricsA(dc, 0, NULL) == 0);
         check("GetKerningPairs: none for a raster font", GetKerningPairsA(dc, 0, NULL) == 0);

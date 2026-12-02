@@ -49,7 +49,7 @@ if command -v i686-w64-mingw32-gcc >/dev/null 2>&1; then
     # TIP32: tooltips to look at (a button, a rectangle, a toolbar's).
     i686-w64-mingw32-gcc -O1 -mwindows -o "$dir/bin/TIP32.EXE" "$dir/tip32.c" -lcomctl32
     # GL32: OPENGL32, GLU32 and GDI32's pixel formats (W32GL, OGL64).
-    i686-w64-mingw32-gcc -O1 -mwindows -o "$dir/bin/GL32.EXE" "$dir/gl32.c" -lopengl32 -lglu32
+    i686-w64-mingw32-gcc -O1 -mwindows -o "$dir/bin/GL32.EXE" "$dir/gl32.c" -lopengl32 -lglu32 -lwinspool
     # REGIMP: merges a .reg file (regedit /s).
     i686-w64-mingw32-gcc -O1 -o "$dir/bin/REGIMP.EXE" "$dir/regimp.c" -ladvapi32
     # REGQ: prints a registry key ("reg query KEY /s").

@@ -80,6 +80,11 @@ pub struct Printer {
 }
 
 /// A PMSPL entry point (PMSPL is loaded when first needed).
+/// A PMSPL entry point (spool2.rs).
+pub fn spl_entry(ord: u32) -> usize {
+    spl(ord)
+}
+
 fn spl(ord: u32) -> usize {
     static MODULE: Global<u32> = Global::new(0);
     let m = MODULE.get();

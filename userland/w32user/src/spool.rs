@@ -4,7 +4,7 @@
 //! a printer's name is its device name (the queue's description), its
 //! port the queue ("QUEUE:"), its driver PSCRIPT. Drawing on a printer
 //! is a printer DC's (print.rs); the raw-data calls (StartDocPrinter,
-//! WritePrinter) are W32STUB's.
+//! WritePrinter) and the rest are spool2.rs's.
 
 use alloc::vec::Vec;
 
@@ -37,19 +37,19 @@ fn arg(p: u32, wide: bool) -> Option<Vec<u8>> {
 
 /// A structure array with its strings after it, as Windows packs them:
 /// each record's pointer fields point into the same buffer.
-struct Packer {
-    recs: Vec<Vec<u32>>,
+pub struct Packer {
+    pub recs: Vec<Vec<u32>>,
     /// (record, field, bytes): what a pointer field points to.
     data: Vec<(usize, usize, Vec<u8>)>,
     wide: bool,
 }
 
 impl Packer {
-    fn new(wide: bool) -> Self {
+    pub fn new(wide: bool) -> Self {
         Packer { recs: Vec::new(), data: Vec::new(), wide }
     }
 
-    fn string(&mut self, rec: usize, field: usize, s: &[u8]) {
+    pub fn string(&mut self, rec: usize, field: usize, s: &[u8]) {
         let b: Vec<u8> = if self.wide {
             let mut w: Vec<u8> = crate::to_wide(s).iter().flat_map(|c| c.to_le_bytes()).collect();
             w.extend_from_slice(&[0, 0]);
@@ -62,7 +62,7 @@ impl Packer {
         self.data.push((rec, field, b));
     }
 
-    fn bytes(&mut self, rec: usize, field: usize, b: Vec<u8>) {
+    pub fn bytes(&mut self, rec: usize, field: usize, b: Vec<u8>) {
         self.data.push((rec, field, b));
     }
 
@@ -178,6 +178,21 @@ pub fn enum_printers(flags: u32, level: u32, buf: u32, cb: u32, needed: u32, ret
 fn by_name(name: &[u8]) -> Option<usize> {
     let list = print::printers();
     print::find(&list, name, b"")
+}
+
+/// deliver as a bool (spool2.rs).
+pub fn deliver_pub(pk: &Packer, buf: u32, cb: u32, needed: u32) -> bool {
+    deliver(pk, buf, cb, needed) != 0
+}
+
+/// The printer an OpenPrinter handle is.
+pub fn printer_of(h: u32) -> Option<Printer> {
+    by_handle(h)
+}
+
+/// The OpenPrinter handle of printer `i`.
+pub fn handle_of(i: usize) -> u32 {
+    HANDLE_BASE + i as u32
 }
 
 fn by_handle(h: u32) -> Option<Printer> {

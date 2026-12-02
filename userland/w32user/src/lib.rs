@@ -72,6 +72,7 @@ mod region;
 mod res;
 mod scroll;
 mod spool;
+mod spool2;
 mod text;
 mod thunks;
 mod user2;
