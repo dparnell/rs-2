@@ -2,7 +2,7 @@
 //! (1 bit, or 5, 17 or 65 levels of grey) or its outline (TrueType's
 //! quadratic splines, or cubic Béziers), through the program's MAT2;
 //! GetOutlineTextMetricsA/W, GetKerningPairsA/W, the ABC widths,
-//! GetGlyphIndicesA/W, the glyph index (`I`) widths,
+//! GetGlyphIndicesA/W, the glyph index (`I`) widths and extents,
 //! GetCharacterPlacementA/W and GetFontUnicodeRanges from the same file.
 //!
 //! The outlines are those of the file PM draws the DC's face with (as
@@ -746,6 +746,39 @@ pub extern "stdcall" fn GetTextExtentPointI(h: u32, gi: u32, n: i32, p: u32) -> 
         let w: i32 = (0..n.max(0) as u32).map(|i| adv.width(glyph_at(0, gi, i))).sum();
         crate::wr32(p, 0, w as u32);
         crate::wr32(p, 4, gdi::line_height(hdc) as u32);
+        1
+    })
+}
+
+/// GetTextExtentExPointI(hdc, indices, n, max, fit, dx, SIZE *): as
+/// GetTextExtentExPoint by glyph index: each glyph's running extent in
+/// `dx`, how many fit in `max` in `fit`, the run's width and the line's
+/// height.
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn GetTextExtentExPointI(h: u32, gi: u32, n: i32, max: i32, fit: u32, dx: u32, p: u32) -> i32 {
+    crate::fpu_quiet("GetTextExtentExPointI", || {
+        let hdc = (h & 0xffff) as u16;
+        let Some(adv) = Advances::new(hdc) else { return 0 };
+        if gi == 0 && n > 0 {
+            return 0;
+        }
+        let (mut x, mut k) = (0, 0);
+        for i in 0..n.max(0) as u32 {
+            x += adv.width(glyph_at(0, gi, i));
+            if dx != 0 {
+                crate::wr32(dx, 4 * i, x as u32);
+            }
+            if x <= max {
+                k = i + 1;
+            }
+        }
+        if fit != 0 {
+            crate::wr32(fit, 0, k);
+        }
+        if p != 0 {
+            crate::wr32(p, 0, x as u32);
+            crate::wr32(p, 4, gdi::line_height(hdc) as u32);
+        }
         1
     })
 }

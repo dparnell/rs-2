@@ -404,6 +404,16 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
                GetTextExtentPointI(dc, gi, 2, &si) && GetTextExtentPoint32A(dc, "HV", 2, &sa) && si.cx == sa.cx &&
                    si.cy == sa.cy,
                si.cx);
+        {
+            WORD g4[4] = {gi[0], gi[1], gi[0], gi[1]};
+            int fit = -1, dxi[4];
+            SIZE se;
+            int eok = GetTextExtentExPointI(dc, g4, 4, cw['H'] + cw['V'] + 1, &fit, dxi, &se);
+            checkv("GetTextExtentExPointI: running extents and fit",
+                   eok && fit == 2 && dxi[0] == cw['H'] && dxi[1] == cw['H'] + cw['V'] &&
+                       dxi[3] == 2 * (cw['H'] + cw['V']) && se.cx == dxi[3] && se.cy == si.cy,
+                   (long)fit);
+        }
         /* GetCharacterPlacement: left to right, kerned when asked. */
         {
             char os[8] = {0};
