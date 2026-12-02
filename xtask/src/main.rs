@@ -1376,10 +1376,17 @@ fn build_userland64() -> Option<image::FileList> {
             return None;
         }
         files.push((out, "RS2\\GLDEMO64.EXE".to_string()));
-        // Hoop Flyer, a small 3D game in the Games folder.
+        // Hoop Flyer, a small 3D game in the Games folder; its icon
+        // (crates/pmwin appicons) as POINTER 1 and as HOOPFLY.ICO beside
+        // it for the program object (ICONFILE=).
+        let ico = out_dir.join("HOOPFLY.ICO");
+        std::fs::write(&ico, pmwin::appicons::icon_file("HOOPFLY")?).ok()?;
+        let rc = out_dir.join("hoopfly.rc");
+        std::fs::write(&rc, format!("ICON 1 \"{}\"\n", ico.display())).ok()?;
+        files.push((ico, "OS2\\APPS\\HOOPFLY.ICO".to_string()));
         let out = out_dir.join("HOOPFLY.EXE");
         let mut cmd = cc64();
-        cmd.arg("-o").arg(&out).arg("--pm").arg("-I").arg(mesa.join("include"));
+        cmd.arg("-o").arg(&out).arg("--pm").arg("--rc").arg(&rc).arg("-I").arg(mesa.join("include"));
         cmd.arg(dir.join("c/samples/hoopfly.c")).arg(&dll);
         if !cmd.status().ok()?.success() {
             eprintln!("cc64 failed for HOOPFLY.EXE");

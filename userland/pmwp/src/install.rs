@@ -133,7 +133,7 @@ fn defaults() -> Vec<(Vec<u8>, Vec<u8>)> {
         (b"OS2\\APPS\\KLONDIKE.EXE", b"Klondike Solitaire", b"<WP_KLDK>", b"<WP_GAMES>", b"STARTUPDIR=?:\\OS2\\APPS;HELPPANEL=20295;"),
         (b"OS2\\APPS\\OS2CHESS.EXE", b"OS/2 Chess", b"<WP_CHESS>", b"<WP_GAMES>", b"STARTUPDIR=?:\\OS2\\APPS;HELPPANEL=20296;"),
         // Version 20: Hoop Flyer, rs2's 3D game (OpenGL ES, docs/GPU.md).
-        (b"OS2\\APPS\\HOOPFLY.EXE", b"Hoop Flyer", b"<RS2_HOOPFLY>", b"<WP_GAMES>", b"STARTUPDIR=?:\\OS2\\APPS;"),
+        (b"OS2\\APPS\\HOOPFLY.EXE", b"Hoop Flyer", b"<RS2_HOOPFLY>", b"<WP_GAMES>", b"STARTUPDIR=?:\\OS2\\APPS;ICONFILE=?:\\OS2\\APPS\\HOOPFLY.ICO;"),
     ];
     let mut out: Vec<(Vec<u8>, Vec<u8>)> = v.drain(..).map(|(k, s)| (k.to_vec(), s.to_vec())).collect();
     for &(file, title, id, folder, extra) in programs {

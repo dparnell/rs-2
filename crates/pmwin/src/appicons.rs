@@ -282,6 +282,20 @@ fn draw(name: &str, size: i32) -> Option<Image> {
             }
             p.disc(cx, cy + 0.5, 3.0, BLUE, BLUE);
         }
+        // Hoop Flyer: a dart flying into a gold hoop down a dark corridor.
+        "HOOPFLY" => {
+            let night = rgb(0x18123a);
+            p.rect(2.0, 2.0, 30.0, 30.0, night);
+            let wall = rgb(0xb048a8);
+            for (a, b) in [((2.5, 2.5), (11.0, 11.0)), ((29.5, 2.5), (21.0, 11.0)), ((2.5, 29.5), (11.0, 21.0)), ((29.5, 29.5), (21.0, 21.0))] {
+                p.line(a, b, 1.3, wall);
+            }
+            p.frame(2.0, 2.0, 30.0, 30.0, DARK);
+            p.disc(16.0, 17.5, 9.5, GOLD, rgb(0x906010));
+            p.disc(16.0, 17.5, 6.0, night, rgb(0x906010));
+            p.polygon(&[(16.0, 19.0), (28.0, 4.0), (16.0, 8.5), (4.0, 4.0)], WHITE, DARK);
+            p.polygon(&[(16.0, 19.0), (16.0, 8.5), (4.0, 4.0)], rgb(0xc8c8e0), DARK);
+        }
         _ => return None,
     }
     Some(p.img)
@@ -290,7 +304,7 @@ fn draw(name: &str, size: i32) -> Option<Image> {
 /// The names of the programs with an icon here.
 pub const PROGRAMS: &[&str] = &[
     "CLIPOS2", "MPCPUMON", "PMCHKDSK", "PMFORMAT", "PICVIEW", "PMSEEK", "PKGMGR", "ICONEDIT", "GLOCALE", "KLONDIKE", "MAHJONGG", "OS2CHESS", "MPPM", "WEPM",
-    "CDPM", "MMVOLUME", "STPM", "TCPCFG2", "E", "VIEW", "APPINST", "PMINSTAL", "BONUSPAK", "DISPLAY", "WEB", "WEBTEXT", "WIFIPM",
+    "CDPM", "MMVOLUME", "STPM", "TCPCFG2", "E", "VIEW", "APPINST", "PMINSTAL", "BONUSPAK", "DISPLAY", "WEB", "WEBTEXT", "WIFIPM", "HOOPFLY",
 ];
 
 /// Program `name`'s icon as an OS/2 icon file (32 x 32 and 16 x 16).

@@ -693,7 +693,7 @@ int main(int argc, char **argv) {
     HMQ hmq = WinCreateMsgQueue(hab, 0);
     check("WinInitialize, WinCreateMsgQueue", hab && hmq);
     WinRegisterClass(hab, "HoopFlyer", client_proc, CS_SIZEREDRAW, 0);
-    ULONG fl = FCF_TITLEBAR | FCF_SYSMENU | FCF_SIZEBORDER | FCF_MINMAX | FCF_TASKLIST;
+    ULONG fl = FCF_TITLEBAR | FCF_SYSMENU | FCF_SIZEBORDER | FCF_MINMAX | FCF_TASKLIST | FCF_ICON;
     HWND client = NULLHANDLE;
     frame_hwnd = WinCreateStdWindow(HWND_DESKTOP, 0, &fl, "HoopFlyer", "Hoop Flyer", 0, NULLHANDLE, ID_MAIN, &client);
     check("WinCreateStdWindow", frame_hwnd && client);
