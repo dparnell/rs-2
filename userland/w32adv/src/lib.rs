@@ -11,9 +11,10 @@
 //! - crypto.rs: CryptAcquireContext, CryptGenRandom (RANDOM$),
 //!   MD5 and SHA-1 hashes; RtlGenRandom (SystemFunction036).
 //!
-//! The services calls and everything else are W32STUB's polite stubs
-//! (the kernel binds an import ADVAPI32 lacks to them): OpenSCManager
-//! fails, so programs see no service manager.
+//! - svc.rs: the service control manager, with no services.
+//!
+//! Everything else is W32STUB's polite stubs (the kernel binds an import
+//! ADVAPI32 lacks to them).
 //!
 //! Text is the process's code page, as in W32KERN; W calls convert with
 //! its MultiByteToWideChar.
@@ -30,6 +31,7 @@ mod crypto;
 mod eventlog;
 mod reg;
 mod security;
+mod svc;
 mod thunks;
 
 #[unsafe(no_mangle)]

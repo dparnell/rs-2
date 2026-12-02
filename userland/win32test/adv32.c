@@ -350,9 +350,13 @@ static void stubs(void)
     SetLastError(0);
     r = GetNumaHighestNodeNumber(&node);
     check("a missing KERNEL32 function fails", !r && GetLastError() == ERROR_CALL_NOT_IMPLEMENTED && node == 7);
-    /* A missing ADVAPI32 function: the service manager. */
-    check("OpenSCManagerA fails", OpenSCManagerA(NULL, NULL, SC_MANAGER_CONNECT) == NULL
-        && GetLastError() == ERROR_CALL_NOT_IMPLEMENTED);
+    /* A missing ADVAPI32 function: logging on as another user. */
+    {
+        HANDLE tok = NULL;
+        SetLastError(0);
+        check("LogonUserA fails", !LogonUserA("user", ".", "x", LOGON32_LOGON_INTERACTIVE, LOGON32_PROVIDER_DEFAULT, &tok)
+            && GetLastError() == ERROR_CALL_NOT_IMPLEMENTED);
+    }
     /* An OLE32 function W32OLE lacks: E_NOTIMPL. */
     hr = CoRegisterClassObject(&g, NULL, CLSCTX_INPROC_SERVER, REGCLS_MULTIPLEUSE, &dummy);
     checkv("CoRegisterClassObject: E_NOTIMPL", hr == E_NOTIMPL, hr);
@@ -663,6 +667,15 @@ static void winsock(HWND wnd)
     WSAEVENT ev;
     WSANETWORKEVENTS ne;
 
+    {
+        /* Indy's WSADATA is a packed 398-byte record: nothing past
+           iMaxUdpDg (394 bytes) is written. */
+        unsigned char raw[400];
+        memset(raw, 0xaa, sizeof raw);
+        WSAStartup(MAKEWORD(2, 2), (WSADATA *)raw);
+        check("WSAStartup writes no more than 394 bytes", raw[394] == 0xaa && raw[397] == 0xaa && raw[399] == 0xaa && raw[0] == 2);
+        WSACleanup();
+    }
     r = WSAStartup(MAKEWORD(1, 1), &wsa);
     check("WSAStartup(1.1)", r == 0 && wsa.wVersion == MAKEWORD(1, 1) && wsa.wHighVersion == MAKEWORD(2, 2) && wsa.iMaxSockets > 0);
     r = WSAStartup(MAKEWORD(2, 2), &wsa);
@@ -2654,6 +2667,21 @@ static int xwndchild(const char *ppid)
     return 0x100 | bits;
 }
 
+/* The service control manager: there, with no services (IntraWeb's
+   stand-alone servers ask it at their start). */
+static void services(void)
+{
+    SC_HANDLE m = OpenSCManagerA(NULL, NULL, SC_MANAGER_CONNECT | SC_MANAGER_ENUMERATE_SERVICE);
+    DWORD needed = 1, count = 1, resume = 1;
+    SERVICE_TABLE_ENTRYA table[1] = { { NULL, NULL } };
+    check("OpenSCManagerA", m != NULL);
+    SetLastError(0);
+    checkv("OpenServiceA: ERROR_SERVICE_DOES_NOT_EXIST", OpenServiceA(m, "NoSuchService", SERVICE_QUERY_STATUS) == NULL && GetLastError() == ERROR_SERVICE_DOES_NOT_EXIST, (long)GetLastError());
+    check("EnumServicesStatusA: no services", EnumServicesStatusA(m, SERVICE_WIN32, SERVICE_STATE_ALL, NULL, 0, &needed, &count, &resume) && count == 0);
+    checkv("StartServiceCtrlDispatcherA outside a service", !StartServiceCtrlDispatcherA(table) && GetLastError() == ERROR_FAILED_SERVICE_CONTROLLER_CONNECT, (long)GetLastError());
+    check("CloseServiceHandle", CloseServiceHandle(m));
+}
+
 static void cross_process_windows(void)
 {
     char self[MAX_PATH], cmd[MAX_PATH + 40];
@@ -2743,6 +2771,7 @@ int main(int argc, char **argv)
     stack_overflow();
     module_scope();
     cross_process_windows();
+    services();
     snprintf(b, sizeof b, "adv32 done: %d failure(s) in %d checks", failures, checks);
     say(b);
     return failures;

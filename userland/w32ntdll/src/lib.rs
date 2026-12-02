@@ -56,17 +56,21 @@ unsafe extern "C" {
     fn DosScanEnv(name: *const u8, value: *mut *const u8) -> u32;
 }
 
-/// W32EXC=1 in the environment: every RaiseException on the serial log,
+/// W32EXC=1 in the environment: every RaiseException on the serial log
+/// (W32EXC=2: a CPU exception's registers and data address too),
 /// a Delphi exception (0x0EEDFADE) with its class and message (programs
 /// that swallow exceptions, such as the Delphi IDE's Code Insight).
+/// Is W32EXC=2 (registers too) set? (After a log_raise.)
+static mut EXC_VERBOSE: u8 = 0;
+
 unsafe fn log_raise(code: u32, eip: u32, info: &[u32; 15], n: u32) {
     static mut ON: u8 = 2;
     unsafe {
         if ON == 2 {
             let mut v: *const u8 = core::ptr::null();
-            ON = (DosScanEnv(b"W32EXC\0".as_ptr(), &mut v) == 0 && !v.is_null() && *v != b'0') as u8;
+            ON = if DosScanEnv(b"W32EXC\0".as_ptr(), &mut v) == 0 && !v.is_null() && *v != b'0' { if *v == b'2' { 3 } else { 1 } } else { 0 };
         }
-        if ON != 1 {
+        if ON == 0 {
             return;
         }
         let mut b: alloc::vec::Vec<u8> = alloc::vec::Vec::new();
@@ -100,7 +104,22 @@ unsafe fn log_raise(code: u32, eip: u32, info: &[u32; 15], n: u32) {
         }
         b.push(0);
         Rs2DebugTrace(b.as_ptr());
+        EXC_VERBOSE = (ON == 3) as u8;
     }
+}
+
+/// W32EXC=2: a CPU exception's data address (an access violation's) and
+/// registers.
+unsafe fn log_regs(rec: &ExceptionRecord, c: &Context) {
+    if unsafe { EXC_VERBOSE } == 0 {
+        return;
+    }
+    let s = alloc::format!(
+        "w32:   addr {:08X} eax {:08X} ebx {:08X} ecx {:08X} edx {:08X} esi {:08X} edi {:08X} ebp {:08X} esp {:08X}\0",
+        if rec.nparams >= 2 { rec.info[1] } else { 0 },
+        c.eax, c.ebx, c.ecx, c.edx, c.esi, c.edi, c.ebp, c.esp
+    );
+    unsafe { Rs2DebugTrace(s.as_ptr()) };
 }
 
 /// To the kernel log: the handler that continued a noncontinuable
@@ -707,6 +726,7 @@ fn frame_ok(frame: u32) -> bool {
 extern "C" fn rs2_w32_dispatch(rec: *mut ExceptionRecord, ctx: *mut Context) -> ! {
     // A CPU exception: logged as a raise is (W32EXC).
     unsafe { log_raise((*rec).code, (*rec).address, &(*rec).info, (*rec).nparams) };
+    unsafe { log_regs(&*rec, &*ctx) };
     unsafe { dispatch(rec, ctx) }
 }
 

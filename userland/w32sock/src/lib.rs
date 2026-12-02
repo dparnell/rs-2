@@ -117,7 +117,12 @@ pub unsafe extern "stdcall" fn WSAStartup(ver: u32, data: *mut u8) -> i32 {
         return WSAEFAULT;
     }
     unsafe {
-        core::ptr::write_bytes(data, 0, 400);
+        // The fields up to iMaxUdpDg (394 bytes), not lpVendorInfo (at
+        // 396 in C's layout), which programs are to ignore: Indy's WSADATA
+        // is a packed record of 398 bytes on the stack, and writing 400
+        // zeroed half of the frame pointer saved above it (IntraWeb's
+        // stand-alone servers faulted at their start).
+        core::ptr::write_bytes(data, 0, 394);
         (data as *mut u16).write_unaligned(vm | vn << 8);
         (data.add(2) as *mut u16).write_unaligned(2 | 2 << 8);
         let desc = b"rs2 Winsock 2.2";

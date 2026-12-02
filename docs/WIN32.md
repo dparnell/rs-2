@@ -213,7 +213,8 @@ font metrics code, which computes in floating point under the program's
 control word, runs in `fpu_quiet` (exceptions masked, the caller's x87
 state back afterwards), as Windows' GDI never leaves the program a
 pending exception. With W32EXC=1, W32NTDLL logs CPU exceptions as well
-as raises.
+as raises. With W32EXC=2 a CPU exception's data address and registers follow
+(`w32:   addr ... eax ... ebp ... esp ...`).
 
 RaiseException is W32NTDLL's `Rs2W32Raise`, which captures the caller's
 registers (as after its return) and runs the same dispatcher.
@@ -802,7 +803,7 @@ import.
 |------|-------|
 | ADVAPI32 (W32ADV): the registry, A and W | done: stdcall wrappers over REGISTRY.DLL's calls (those are cdecl: IBM's REGISTRY is `_System`), and RegGetValue, RegConnectRegistry (the local machine only), RegOpenCurrentUser, RegDeleteKeyEx, RegNotifyChangeKeyValue (accepted, never signalled) |
 | ADVAPI32: security | done: one user (USERNAME, else USER, else "User"; S-1-5-21-1-1-1-1000), an administrator; OpenProcessToken, GetTokenInformation (user, groups, owner, elevation...), SIDs, privileges (all held), security descriptors and ACLs accepted and not enforced; OpenThreadToken says ERROR_NO_TOKEN |
-| ADVAPI32: event log, crypto | done: ReportEvent to the kernel log; CryptAcquireContext, CryptGenRandom (RANDOM$), MD5 and SHA-1 hashes, RtlGenRandom (SystemFunction036). The service manager and the rest are stubs |
+| ADVAPI32: event log, crypto, services | done: ReportEvent to the kernel log; CryptAcquireContext, CryptGenRandom (RANDOM$), MD5 and SHA-1 hashes, RtlGenRandom (SystemFunction036); a service control manager with no services (OpenSCManager gives a handle, OpenService ERROR_SERVICE_DOES_NOT_EXIST, StartServiceCtrlDispatcher ERROR_FAILED_SERVICE_CONTROLLER_CONNECT, as for a program not started as a service: IntraWeb's stand-alone servers ask). The rest are stubs |
 | OLE32, OLEAUT32 (W32OLE) | BSTRs, VARIANTs (VariantClear, VariantCopy(Ind), VariantChangeType(Ex) between the empty, numeric, currency, date, boolean, string and object types), SAFEARRAYs, CoTaskMem and IMalloc, GUIDs and their strings, CoCreateGuid. CoInitialize succeeds; CoGetClassObject and CoCreateInstance activate in-process servers: the DLL that HKCR\CLSID\{clsid}\InprocServer32 names is loaded and its DllGetClassObject called (CLSIDFromProgID and CLSIDFromString look ProgIDs up in HKCR); other classes are REGDB_E_CLASSNOTREG. The registry has HKCR's CLSID, Interface and TypeLib keys from the start, as Windows has (servers' registration opens them rather than making them). The error info calls say there is none. The rest are stubs |
 | Polite stubs (W32STUB) | done, see below |
 | VERSION (in W32KERN, version.rs) | done: GetFileVersionInfo(Size) A/W and VerQueryValue A/W. A PE file's RT_VERSION resource, read from the file; the Windows DLLs rs2 stands in for get one made up (5.1.2600, COMCTL32 5.81). VerQueryValueA puts ANSI copies of strings after the resource, as Windows' does |
