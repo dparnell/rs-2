@@ -539,14 +539,17 @@ pub fn invert_src(rop3: u8) -> u8 {
 /// background colour and 1 elsewhere. So the pels become black or white
 /// here (24 bits), the target's image background is set to white and the
 /// caller draws with the source inverted in its ROP (`invert_src`). None
-/// when the target is not monochrome or the DIB is 1 bit or compressed.
+/// when the target is not monochrome or the DIB is compressed. A 1-bit
+/// DIB too: PM takes its bits as they are, whatever its table (Qt, CLX,
+/// makes its masks with white first, and drew its glyphs with their
+/// transparent colour showing).
 pub fn dib_for_mono(hdc: u16, hdr: &[u8], data: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
     if !is_mono(hdc) || hdr.len() < 40 {
         return None;
     }
     let p = hdr.as_ptr();
     let (w, h, bpp, comp) = (l32(p, 4) as usize, (l32(p, 8) as i32).unsigned_abs() as usize, w16(p, 14) as usize, l32(p, 16));
-    if bpp <= 1 || comp != 0 || !matches!(bpp, 4 | 8 | 24) {
+    if comp != 0 || !matches!(bpp, 1 | 4 | 8 | 24) {
         return None;
     }
     let table = &hdr[40..];
@@ -559,7 +562,11 @@ pub fn dib_for_mono(hdc: u16, hdr: &[u8], data: &[u8]) -> Option<(Vec<u8>, Vec<u
             let (b, g, rr) = match bpp {
                 24 => (r[3 * x], r[3 * x + 1], r[3 * x + 2]),
                 _ => {
-                    let i = if bpp == 8 { r[x] as usize } else { ((r[x / 2] >> if x % 2 == 0 { 4 } else { 0 }) & 15) as usize };
+                    let i = match bpp {
+                        8 => r[x] as usize,
+                        4 => ((r[x / 2] >> if x % 2 == 0 { 4 } else { 0 }) & 15) as usize,
+                        _ => ((r[x / 8] >> (7 - x % 8)) & 1) as usize,
+                    };
                     table.get(i * 4..i * 4 + 3).map_or((0, 0, 0), |c| (c[0], c[1], c[2]))
                 }
             };

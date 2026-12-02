@@ -462,6 +462,73 @@ static void comdlg_checks(void)
     GlobalFree(pd.hDevNames);
 }
 
+/* A 1-bit DIB into a monochrome bitmap: Windows takes each pel's colour
+   from the DIB's table to the nearer of black (0) and white (1), so a
+   table in the other order (white first) gives the other bits. Qt (CLX)
+   makes its masks so; the glyphs of CLX buttons came out with their
+   transparent colour shown. */
+static void mono_dib_checks(HDC screen)
+{
+    struct { BITMAPINFOHEADER h; RGBQUAD c[2]; } bi;
+    BYTE bits[4] = { 0xF0, 0, 0, 0 };   /* pels 0-3 index 1, 4-7 index 0 */
+    HDC dc = CreateCompatibleDC(screen);
+    HBITMAP mb = CreateBitmap(8, 1, 1, 1, NULL), old, cb;
+    COLORREF a, b;
+    memset(&bi, 0, sizeof bi);
+    bi.h.biSize = sizeof bi.h;
+    bi.h.biWidth = 8;
+    bi.h.biHeight = 1;
+    bi.h.biPlanes = 1;
+    bi.h.biBitCount = 1;
+    bi.h.biCompression = BI_RGB;
+    bi.c[0].rgbRed = bi.c[0].rgbGreen = bi.c[0].rgbBlue = 255;   /* index 0 white */
+    SetDIBits(dc, mb, 0, 1, bits, (BITMAPINFO *)&bi, DIB_RGB_COLORS);
+    old = SelectObject(dc, mb);
+    a = GetPixel(dc, 0, 0);
+    b = GetPixel(dc, 7, 0);
+    checkv("SetDIBits 1-bit, white first, to monochrome: index 1 is black", a == 0, (long)a);
+    checkv("SetDIBits 1-bit, white first, to monochrome: index 0 is white", b == 0xFFFFFF, (long)b);
+    SelectObject(dc, old);
+    DeleteObject(mb);
+    /* Drawn into a DC with a monochrome bitmap, as Qt turns its images
+       into pixmaps (StretchDIBits when the DC has RC_STRETCHDIB). */
+    mb = CreateBitmap(8, 1, 1, 1, NULL);
+    old = SelectObject(dc, mb);
+    StretchDIBits(dc, 0, 0, 8, 1, 0, 0, 8, 1, bits, (BITMAPINFO *)&bi, DIB_RGB_COLORS, SRCCOPY);
+    a = GetPixel(dc, 0, 0);
+    b = GetPixel(dc, 7, 0);
+    checkv("StretchDIBits 1-bit, white first, to monochrome: index 1 is black", a == 0, (long)a);
+    checkv("StretchDIBits 1-bit, white first, to monochrome: index 0 is white", b == 0xFFFFFF, (long)b);
+    SetDIBitsToDevice(dc, 0, 0, 8, 1, 0, 0, 0, 1, bits, (BITMAPINFO *)&bi, DIB_RGB_COLORS);
+    a = GetPixel(dc, 0, 0);
+    b = GetPixel(dc, 7, 0);
+    check("SetDIBitsToDevice 1-bit, white first, to monochrome", a == 0 && b == 0xFFFFFF);
+    SelectObject(dc, old);
+    DeleteObject(mb);
+    /* CreateDIBitmap for a DC with a monochrome bitmap: monochrome. */
+    mb = CreateBitmap(8, 1, 1, 1, NULL);
+    old = SelectObject(dc, mb);
+    cb = CreateDIBitmap(dc, &bi.h, CBM_INIT, bits, (BITMAPINFO *)&bi, DIB_RGB_COLORS);
+    SelectObject(dc, old);
+    DeleteObject(mb);
+    old = SelectObject(dc, cb);
+    a = GetPixel(dc, 0, 0);
+    b = GetPixel(dc, 7, 0);
+    check("CreateDIBitmap 1-bit, white first, for a monochrome DC", a == 0 && b == 0xFFFFFF);
+    SelectObject(dc, old);
+    DeleteObject(cb);
+    /* The same DIB to a colour bitmap: the table's colours. */
+    cb = CreateCompatibleBitmap(screen, 8, 1);
+    SetDIBits(dc, cb, 0, 1, bits, (BITMAPINFO *)&bi, DIB_RGB_COLORS);
+    old = SelectObject(dc, cb);
+    a = GetPixel(dc, 0, 0);
+    b = GetPixel(dc, 7, 0);
+    check("SetDIBits 1-bit, white first, to colour: its colours", a == 0 && b == 0xFFFFFF);
+    SelectObject(dc, old);
+    DeleteObject(cb);
+    DeleteDC(dc);
+}
+
 static void gdi_checks(void)
 {
     HDC screen = GetDC(NULL), mem = CreateCompatibleDC(screen);
@@ -608,6 +675,7 @@ static void gdi_checks(void)
     DeleteObject(red);
     DeleteDC(mem);
     DeleteObject(bm);
+    mono_dib_checks(screen);
     ReleaseDC(NULL, screen);
 }
 

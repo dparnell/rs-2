@@ -1356,6 +1356,15 @@ now has Windows-style regions, `Rs2WinSetWindowRgn`) and a real MaskBlt.
 
 ## Out of scope
 
+- The CD's DbxExplorer demo (CLX: Qt's QTINTF70.DLL) lists the drivers
+  and IBConnection's tables, views and procedures and opens a table in
+  its grid. CLX buttons' glyphs (TSpeedButton, TDBNavigator) showed their
+  transparent colour (olive) with the glyph in the button's face colour:
+  Qt makes a monochrome mask by drawing a 1-bit image, white first in its
+  table, with StretchDIBits into a monochrome bitmap, and W32USER let PM
+  take the bits as they are. A 1-bit DIB into a monochrome target now
+  goes by its table's colours as SetDIBits already did (GUI32 checks
+  StretchDIBits, SetDIBitsToDevice and CreateDIBitmap so).
 - **Drivers and the native NT API beyond the few calls above**: kernel
   drivers (.SYS), VxDs, NTDLL's system calls, the Native API's object
   manager.
