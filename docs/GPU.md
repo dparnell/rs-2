@@ -857,10 +857,22 @@ and logs `svga3d selftest:` lines. On Workstation Pro all of it passed:
 - READBACK_GB_SURFACE: every pixel 0xff407fbf (within 1 of 0xff4080bf);
 - everything destroyed again.
 
-One lesson: a command buffer that is not a DX context's must have
-dxContext 0 in its header (vmwgfx writes 0), else the device answers
-SVGA_CB_STATUS_CB_HEADER_ERROR. Command buffers are polled so far
-(SVGA_CB_FLAG_NO_IRQ).
+Lessons:
+- a command buffer that is not a DX context's must have dxContext 0 in
+  its header (vmwgfx writes 0), else the device answers
+  SVGA_CB_STATUS_CB_HEADER_ERROR;
+- with the object tables (a screen-target table among them) left set and
+  command-buffer context 0 left running, VMware stopped showing the legacy
+  framebuffer rs2's 2D driver uses: PM came up to a black screen and a
+  pointer that did not move. The selftest now sets no screen-target table
+  and takes the tables down and stops context 0 after (build 1779: all
+  passes and the desktop works). Which of those was the trigger is not
+  known yet. For 3D while PM shows, the display has to coexist with the
+  guest-backed state, most likely by moving it onto screen targets as
+  vmwgfx does with guest-backed objects (DEFINE_GB_SCREENTARGET over a
+  surface, UPDATE_GB_SCREENTARGET for damage).
+
+Command buffers are polled so far (SVGA_CB_FLAG_NO_IRQ).
 
 The plan, as for virgl:
 1. **Kernel** (a subset of Linux's vmwgfx, DX path only):
@@ -882,7 +894,10 @@ The plan, as for virgl:
 2. **Mesa:** `winsys/svga/rs2`, the drm winsys on that interface (about
    6,400 lines today, much of it reusable); EGL.DLL chooses svga when the
    device has 3D, as it chooses virgl on virtio-gpu.
-3. **Presenting:** as virgl's: a readback into the window (later the
+3. **Display:** find what made the legacy framebuffer go dark with the
+   guest-backed state set, and move PM's screen onto a screen target if
+   that is what it takes.
+4. **Presenting:** as virgl's: a readback into the window (later the
    direct copy into the back buffer, and screen targets for full-screen
    frames).
 
