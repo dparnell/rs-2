@@ -125,6 +125,7 @@ fn file(h: Hive) -> u32 {
                     create(h, b"HKLM", b"SOFTWARE\\Classes\\CLSID");
                     create(h, b"HKLM", b"SOFTWARE\\Classes\\Interface");
                     create(h, b"HKLM", b"SOFTWARE\\Classes\\TypeLib");
+                    seed_msxml(h);
                     create(h, b"HKLM", b"CONFIG\\0001");
                     create(h, b"HKLM", b"System\\CurrentControlSet\\Control");
                     create_mapping(h, b"HKLM", b"SOFTWARE\\MICROSOFT\\WINDOWS\\CURRENTVERSION\\FONTS", fonts);
@@ -139,6 +140,52 @@ fn file(h: Hive) -> u32 {
         }
     }
     files[i]
+}
+
+/// MSXML 3's classes (W32XML.DLL is msxml3.dll, userland/w32xml):
+/// registered from the start, as Windows has them. (CLSID, name, ProgID,
+/// version-independent ProgID); W32XML's DllRegisterServer writes the same.
+const MSXML: [(&[u8], &[u8], &[u8], &[u8]); 9] = [
+    (b"{2933BF90-7B36-11D2-B20E-00C04F983E60}", b"XML DOM Document", b"Microsoft.XMLDOM", b"Microsoft.XMLDOM"),
+    (b"{2933BF91-7B36-11D2-B20E-00C04F983E60}", b"Free Threaded XML DOM Document", b"Microsoft.FreeThreadedXMLDOM", b"Microsoft.FreeThreadedXMLDOM"),
+    (b"{F5078F1B-C551-11D3-89B9-0000F81FE221}", b"XML DOM Document 2.6", b"Msxml2.DOMDocument.2.6", b"Msxml2.DOMDocument"),
+    (b"{F5078F1C-C551-11D3-89B9-0000F81FE221}", b"Free Threaded XML DOM Document 2.6", b"Msxml2.FreeThreadedDOMDocument.2.6", b"Msxml2.FreeThreadedDOMDocument"),
+    (b"{F5078F32-C551-11D3-89B9-0000F81FE221}", b"XML DOM Document 3.0", b"Msxml2.DOMDocument.3.0", b"Msxml2.DOMDocument"),
+    (b"{F5078F33-C551-11D3-89B9-0000F81FE221}", b"Free Threaded XML DOM Document 3.0", b"Msxml2.FreeThreadedDOMDocument.3.0", b"Msxml2.FreeThreadedDOMDocument"),
+    (b"{ED8C108E-4349-11D2-91A4-00C04F7969E8}", b"XML HTTP Request", b"Microsoft.XMLHTTP", b"Microsoft.XMLHTTP"),
+    (b"{F5078F1E-C551-11D3-89B9-0000F81FE221}", b"XML HTTP 2.6", b"Msxml2.XMLHTTP.2.6", b"Msxml2.XMLHTTP"),
+    (b"{F5078F35-C551-11D3-89B9-0000F81FE221}", b"XML HTTP 3.0", b"Msxml2.XMLHTTP.3.0", b"Msxml2.XMLHTTP"),
+];
+
+fn seed_msxml(h: Hive) {
+    let classes = |tail: &[&[u8]]| {
+        let mut p = b"SOFTWARE\\Classes".to_vec();
+        for t in tail {
+            p.push(b'\\');
+            p.extend_from_slice(t);
+        }
+        p
+    };
+    let last = classes(&[b"CLSID", MSXML[MSXML.len() - 1].0, b"InprocServer32"]);
+    if exists(&Key { hive: h, path: join(b"HKLM", &last) }) {
+        return;
+    }
+    let set = |sub: &[u8], name: &[u8], v: &[u8]| {
+        if create(h, b"HKLM", sub) {
+            put(file(h), &join(b"HKLM", sub), Some(&value_key(name)), Some(&encode(name, REG_SZ, &z(v))));
+        }
+    };
+    for (clsid, name, progid, indep) in MSXML {
+        set(&classes(&[b"CLSID", clsid]), b"", name);
+        set(&classes(&[b"CLSID", clsid, b"InprocServer32"]), b"", b"msxml3.dll");
+        set(&classes(&[b"CLSID", clsid, b"InprocServer32"]), b"ThreadingModel", b"Both");
+        set(&classes(&[b"CLSID", clsid, b"ProgID"]), b"", progid);
+        set(&classes(&[b"CLSID", clsid, b"VersionIndependentProgID"]), b"", indep);
+        for p in [progid, indep] {
+            set(&classes(&[p]), b"", name);
+            set(&classes(&[p, b"CLSID"]), b"", clsid);
+        }
+    }
 }
 
 fn upper(s: &[u8]) -> Vec<u8> {

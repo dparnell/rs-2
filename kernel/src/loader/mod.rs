@@ -957,6 +957,10 @@ pub const WIN32_MODULES: &[(&str, &str)] = &[
     // The rich edit control, 1.0 and 2.0 (userland/w32rich).
     ("RICHED32", "W32RICH"),
     ("RICHED20", "W32RICH"),
+    // MSXML: the XML DOM and XMLHTTP (userland/w32xml).
+    ("MSXML", "W32XML"),
+    ("MSXML2", "W32XML"),
+    ("MSXML3", "W32XML"),
     ("VERSION", "W32KERN"),
     ("PSAPI", "W32KERN"),
     // The printers (userland/w32user/src/spool.rs).

@@ -829,6 +829,7 @@ Explorer-style hook flags, CHOOSEFONT, PRINTDLG, ...), on the core.
 | VERSION | W32VER | GetFileVersionInfo, VerQueryValue | WIN16's VER code |
 | WINSPOOL | W32USER (spool.rs) | printers and jobs | rs2's spooler, as WIN16's printing (docs/PRINTING.md) |
 | RICHED32, RICHED20 | W32RICH | the rich edit control (done, see "Rich edit") | |
+| MSXML, MSXML2, MSXML3 | W32XML | the XML DOM and XMLHTTP as an in-process COM server (done, see "MSXML") | |
 | IMM32, MSIMG32, others | | stubs as programs need them | |
 
 Programs that only check for a DLL or a function get a stub that fails
@@ -849,10 +850,11 @@ import.
 | WSOCK32, WS2_32 (W32SOCK) | done, see "Winsock" below |
 | SHELL32 (W32SHELL) | the namespace, file information, ShellExecute and the rest, see "SHELL32" below |
 | RICHED32, RICHED20 (W32RICH) | the rich edit control, 1.0 and 2.0, see "Rich edit" below |
+| MSXML 3 (W32XML) | the DOM, XPath, late binding, XMLHTTP, see "MSXML" below |
 | WINSPOOL (in W32USER, spool.rs) | the printers as programs find them: EnumPrinters (levels 1, 2, 4, 5; PRINTER_ENUM_DEFAULT), OpenPrinter, ClosePrinter, GetPrinter, GetPrinterDriver (DRIVER_INFO_1 to 6: PSCRIPT, as NT's PSCRIPT5; QuickReport reads it), GetDefaultPrinter, DocumentProperties (the size, the defaults, DM_IN_BUFFER's changes, DM_IN_PROMPT's job properties dialog), DeviceCapabilities (rs2's PostScript driver's forms, bins, resolution), A and W. A printer is a spooler queue, as for printer DCs (print.rs). StartDocPrinter, WritePrinter and EndDocPrinter send raw jobs (PM_Q_RAW) through the queue manager, or to DOC_INFO_1's file; EnumJobs, GetJob and SetJob see and change the queue's jobs, SetPrinter holds, releases and purges it; EnumForms and GetForm give the driver's forms by the spooler's names (AddForm adds the process's own); EnumPorts and EnumPrintProcessors are PMSPL's; printer data is kept for the process; the administration calls (ports, monitors, drivers, providers) are refused (spool2.rs) Delphi's TPrinter finds the printers and prints (BeginDoc, its Canvas, EndDoc: the job is PostScript in C:\SPOOL\OUTPUT). GUI32 checks them |
 
 `ADV32.EXE` (`adv32.c`, MinGW) checks them: `adv32 done: 0 failure(s) in
-468 checks`.
+607 checks`.
 
 ### Winsock
 
@@ -1063,6 +1065,91 @@ the mask edit saw a plain Left, moved its cursor again and ran out of
 stack. (A mask that keeps its literals, `;1;`, wants them in Text:
 `'(555) 123-4567'`, not `'5551234567'`, which leaves the mask blank on
 Windows too.)
+
+### MSXML
+
+W32XML.DLL is MSXML 3 (msxml3.dll; the loader and LoadLibrary map
+MSXML, MSXML2 and MSXML3 to it), rs2's own: an in-process COM server,
+its classes registered from the start as Windows has them (REGISTRY.DLL
+makes the keys when it opens the system hive; DllRegisterServer writes
+the same): DOMDocument and FreeThreadedDOMDocument (Microsoft.XMLDOM,
+Microsoft.FreeThreadedXMLDOM, Msxml2.DOMDocument(.2.6/.3.0),
+Msxml2.FreeThreadedDOMDocument(.2.6/.3.0)) and XMLHTTP
+(Microsoft.XMLHTTP, Msxml2.XMLHTTP(.2.6/.3.0)), InprocServer32
+`msxml3.dll`. Delphi's msxmldom (TXMLDocument's default DOM) asks for
+DOMDocument40, then 30, 26 and DOMDocument: 3.0 answers. `userland/w32xml`:
+
+- `dom.rs`: a document is an arena of nodes (a node is its index), with
+  the document node 0; a node's COM object is made when asked for and
+  kept in the node, so a node has one interface pointer (msxmldom
+  compares them: appendChild gives back what it was given). The objects
+  hold the document: it goes when the last of them is released. A node
+  inserted from another document is copied into this one (and taken out
+  of where it was);
+- `parse.rs`: XML 1.0 with namespaces, as MSXML builds it: the xml
+  declaration a PI named `xml` (Delphi reads Encoding and Version from
+  its nodeValue), whitespace-only text dropped unless preserveWhiteSpace
+  or `xml:space="preserve"`, CR LF made LF, the internal subset's general
+  entities expanded; errors with MSXML's codes, reasons, line, position
+  and source text (IXMLDOMParseError);
+- `ser.rs`: the `xml` property and save: no indenting, `<a/>` for an
+  empty element, CR LF after each of the document's children; `xml`
+  drops the declaration's encoding (a string has none) and save keeps it
+  and writes in it (UTF-8, UTF-16, ISO-8859-1, Windows-1252, US-ASCII:
+  `enc.rs`); a namespace a node uses that nothing in scope declares is
+  declared on it (createNode with a namespace URI);
+- `xpath.rs`: selectNodes and selectSingleNode, XPath 1.0's location
+  paths (all axes but namespace), predicates, the core functions,
+  unions, comparisons and arithmetic. A prefix SelectionNamespaces
+  declares matches by namespace URI; other names compare as written (as
+  XSL patterns, MSXML 3's default, do);
+- `node.rs`, `docm.rs`, `lists.rs`: IXMLDOMNode and the interfaces made
+  from it (document 1 to 3, element, attribute, character data, text,
+  CDATA, comment, PI, document type, entity, notation), node lists (a
+  node's children live; selectNodes' and getElementsByTagName's fixed),
+  attribute maps (live), the parse error, the implementation and
+  IEnumVARIANT. load takes a file name or file: URL, an http: URL, an
+  IStream (Delphi's TStreamAdapter), bytes (VT_ARRAY | VT_UI1) or another
+  document; save a file name, an IStream or a document. Loading is
+  synchronous whatever `async` says (readyState is 4 at once;
+  onreadystatechange's IDispatch is called once);
+- `com.rs`: the objects' IUnknown, BSTRs and VARIANTs (W32OLE's). Each
+  vtable entry is a thunk made by `com_thunks!` (realign the stack, copy
+  the arguments, call the Rust function, return as stdcall), so the
+  methods need not be exports. A string argument is read up to its NUL,
+  not by its length prefix: programs pass `L"..."` where a BSTR goes,
+  which MSXML takes;
+- `disp.rs`, `disptab.rs`: IDispatch for every object, by MSXML's own
+  DISPIDs (tables generated from MSXML's type library as Delphi's
+  msxml.pas has it, `tools/scripts/gen_w32xml_disp.py`): Invoke turns
+  DISPPARAMS into the vtable method's arguments and calls it, so an
+  OleVariant (`CreateOleObject('Msxml2.DOMDocument')`) works;
+- `http.rs`: XMLHTTP over W32SOCK: HTTP/1.0, plain http, the request
+  made at send (which returns with the answer, asynchronous or not);
+  status, headers, responseText, responseXML, responseBody.
+
+Not done: XSLT (transformNode and transformNodeToObject say E_FAIL),
+schemas and DTD validation (validate gives the parse error), IXMLDOMSelection's
+expr/context/matches, the IXTLRuntime, error info (a failing call's
+EOleException says "Unspecified error"), https.
+
+ADV32 checks it: the classes by ProgID, loadXML and `xml`, navigating
+(node identity, live child lists, attributes), editing (createElement,
+setAttribute, appendChild, insertBefore, removeChild, attribute nodes,
+character data, splitText, normalize), XPath (predicates, unions,
+namespaces), namespaces declared on output, moving a node between
+documents, cloneNode, parse errors, save and load through a file and an
+IStream, preserveWhiteSpace; late binding through IDispatch; XMLHTTP
+POST against a server of its own on the loopback, and load() of an http
+URL.
+
+In Delphi 7, the CD's `Demos\Internet\XMLTransform` (`work/d7/DEMOS/XMLT`,
+`XT.CMD` after FB.CMD) publishes its MyBase data packet transformed into
+the memo and saves it (Save Xml). `work/d7/TEST/xmlt.dpr` (a console
+program) checks TXMLDocument over msxmldom: build with AddChild,
+Attributes and ChildValues, SaveToFile and LoadXMLDocument, the
+encoding, editing, IDOMNodeSelect.selectNode, FormatXMLData,
+EDOMParseError, and an OleVariant DOM.
 
 ### Polite stubs
 
