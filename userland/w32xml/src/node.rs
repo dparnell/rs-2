@@ -349,7 +349,13 @@ unsafe extern "C" fn get_xml(this: This, out: *mut u32) -> u32 {
 fn run_xslt(this: This, style: u32) -> Result<crate::xslt::Output, u32> {
     let (d, n, _) = me(this);
     let Some((sd, si)) = node_of(style) else { return Err(E_INVALIDARG) };
-    crate::xslt::run(d, n, unsafe { &*sd }, si).map_err(|e| {
+    // Modules (xsl:import, xsl:include): files, file: and http: URLs.
+    let load = |url: &str| -> Option<String> {
+        let lower = url.to_ascii_lowercase();
+        let bytes = if lower.starts_with("http://") { crate::http::fetch(url) } else { crate::docm::read_file(url) }?;
+        Some(crate::enc::decode(&bytes))
+    };
+    crate::xslt::run(d, n, unsafe { &*sd }, si, &load).map_err(|e| {
         log(&alloc::format!("w32xml: XSLT: {e}"));
         E_FAIL
     })
