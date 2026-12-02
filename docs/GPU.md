@@ -1070,8 +1070,8 @@ emulator has an Intel GPU, so every step is tested on the Surface.
 
 Stages:
 
-1. **Probe and one command** (`kernel/src/drivers/igfx.rs`, done, not yet
-   run): log the GTT, stolen memory, the firmware's plane and power
+1. **Probe and one command** (`kernel/src/drivers/igfx.rs`, works on the
+   Surface Pro 4, HD 520, build 1837, 2026-12-03): log the GTT, stolen memory, the firmware's plane and power
    state; take forcewake (render, GT, media); dump the render engine.
    With `igfxtest` on the command line, build a Gen9 logical ring context
    as i915's `__lrc_init_regs` does (restore inhibited, 48-bit
@@ -1079,6 +1079,16 @@ Stages:
    enable execlists and submit it through the ELSP. Its ring stores a
    value into the status page; the log says PASS or FAIL and dumps the
    context status buffer and error registers.
+
+   What the Surface showed: the firmware's plane is 2736x1824 linear
+   XRGB8888 at GTT offset 0, 8192 GTT pages mapping the 32 MB of stolen
+   memory (0x8d800000), seen by the CPU through the aperture at
+   0x90000000 (the GOP framebuffer). The rest of the GTT is not cleared:
+   random values with the present bit set, so the driver treats only
+   entries into stolen memory as taken. Forcewake acknowledges at once;
+   the engine is idle in legacy mode at boot. The command ran in under a
+   millisecond; the context status buffer read idle-to-active, then
+   complete + active-to-idle for context 1, with no errors or faults.
 2. **Engine bring-up**: interrupts (MSI, context-switch and user
    interrupts), breadcrumbs (a seqno per request), hang detection and
    engine reset; Gen9 workarounds (`intel_workarounds.c`: engine, GT and
