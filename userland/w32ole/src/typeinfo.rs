@@ -15,7 +15,7 @@ use alloc::vec::Vec;
 use crate::com::{Guid, IID_ITYPEINFO, IID_ITYPEINFO2, IID_ITYPELIB, IID_ITYPELIB2, IID_IUNKNOWN};
 use crate::typelib::*;
 use crate::variant::Variant;
-use crate::{alloc_zeroed, bstr, free, thunk, wstr, E_INVALIDARG, E_NOINTERFACE, E_NOTIMPL, E_OUTOFMEMORY, E_POINTER, S_FALSE, S_OK};
+use crate::{alloc_zeroed, bstr, free, thunk, wstr, E_INVALIDARG, E_NOINTERFACE, E_NOTIMPL, E_OUTOFMEMORY, E_POINTER, S_OK};
 
 pub const MEMBERID_NIL: i32 = -1;
 const DISP_E_UNKNOWNNAME: u32 = 0x8002_0006;
@@ -941,6 +941,3 @@ thunk!(__tl_isname, tl_isname, 4);
 thunk!(__tl_findname, tl_findname, 6);
 thunk!(__tl_stats, tl_stats, 3);
 thunk!(__tl_doc2, tl_doc2, 6);
-
-/// GetTypeInfo's answer for an object whose IDispatch has no type info.
-pub const NO_TYPEINFO: u32 = S_FALSE;

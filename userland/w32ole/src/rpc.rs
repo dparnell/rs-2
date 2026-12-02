@@ -131,7 +131,7 @@ pub fn apartment() -> Res<u32> {
     let hinst = unsafe { GetModuleHandleW(core::ptr::null()) };
     if !CLASS.with(|c| core::mem::replace(c, true)) {
         // WNDCLASSW
-        let wc: [u32; 10] = [0, __apt_wndproc as usize as u32, 0, 0, hinst, 0, 0, 0, 0, name.as_ptr() as u32];
+        let wc: [u32; 10] = [0, __apt_wndproc as unsafe extern "C" fn() as usize as u32, 0, 0, hinst, 0, 0, 0, 0, name.as_ptr() as u32];
         call(u.register_class, &[wc.as_ptr() as u32]);
     }
     let title: Vec<u16> = "OLEChannelWnd\0".encode_utf16().collect();
@@ -142,11 +142,6 @@ pub fn apartment() -> Res<u32> {
     }
     APTS.with(|a| a.push((tid, h)));
     Ok(h)
-}
-
-/// Is this window one of this process's apartments?
-fn is_mine(apt: u32) -> bool {
-    APTS.with(|a| a.iter().any(|e| e.1 == apt))
 }
 
 unsafe extern "stdcall" fn apt_wndproc(h: u32, msg: u32, wp: u32, lp: u32) -> u32 {
@@ -460,7 +455,7 @@ pub unsafe extern "stdcall" fn CoRegisterClassObject(clsid: *const Guid, unk: u3
     }
     let g = unsafe { *clsid };
     unsafe { crate::add_ref(unk) };
-    let mut c = 0;
+    let c;
     if ctx & CLSCTX_LOCAL_SERVER != 0 {
         let r = match unsafe { export(unk, &IID_IUNKNOWN) } {
             Ok(r) => r,

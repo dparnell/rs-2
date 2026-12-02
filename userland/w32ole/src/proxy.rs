@@ -158,7 +158,7 @@ static VTBL: Global<u32> = Global::new(0);
 fn vtbl() -> *const u32 {
     VTBL.with(|v| {
         if *v == 0 {
-            let base = rs2_proxy_slots as usize as u32;
+            let base = rs2_proxy_slots as unsafe extern "C" fn() as usize as u32;
             let t: Vec<u32> = (0..NSLOTS as u32).map(|k| base + 16 * k).collect();
             *v = Box::leak(t.into_boxed_slice()).as_ptr() as u32;
         }

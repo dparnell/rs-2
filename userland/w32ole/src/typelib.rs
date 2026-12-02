@@ -34,9 +34,7 @@ pub const TYPEFLAG_FDUAL: u16 = 0x40;
 pub const TYPEFLAG_FOLEAUTOMATION: u16 = 0x100;
 pub const TYPEFLAG_FDISPATCHABLE: u16 = 0x1000;
 
-pub const FUNC_VIRTUAL: u32 = 0;
 pub const FUNC_PUREVIRTUAL: u32 = 1;
-pub const FUNC_NONVIRTUAL: u32 = 2;
 pub const FUNC_STATIC: u32 = 3;
 pub const FUNC_DISPATCH: u32 = 4;
 
@@ -53,7 +51,6 @@ pub const PARAMFLAG_FOPT: u16 = 0x10;
 pub const PARAMFLAG_FHASDEFAULT: u16 = 0x20;
 
 pub const VAR_PERINSTANCE: u32 = 0;
-pub const VAR_STATIC: u32 = 1;
 pub const VAR_CONST: u32 = 2;
 pub const VAR_DISPATCH: u32 = 3;
 
@@ -198,6 +195,7 @@ pub struct Ref {
 }
 
 #[derive(Clone)]
+#[allow(dead_code)]
 pub struct Import {
     pub guid: Guid,
     pub major: u16,
@@ -380,8 +378,6 @@ unsafe extern "stdcall" {
     fn LockResource(g: u32) -> *const u8;
     #[link_name = "W32KERN.SizeofResource"]
     fn SizeofResource(h: u32, r: u32) -> u32;
-    #[link_name = "W32KERN.GetModuleFileNameW"]
-    fn GetModuleFileNameW(h: u32, buf: *mut u16, n: u32) -> u32;
 }
 
 fn z(s: &[u16]) -> Vec<u16> {
@@ -940,13 +936,6 @@ pub unsafe extern "stdcall" fn UnRegisterTypeLib(g: *const Guid, major: u32, min
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn UnRegisterTypeLibForUser(g: *const Guid, major: u32, minor: u32, lcid: u32, kind: u32) -> u32 {
     unsafe { UnRegisterTypeLib(g, major, minor, lcid, kind) }
-}
-
-/// The program's own file name (for servers).
-pub fn module_path(h: u32) -> Vec<u16> {
-    let mut buf = [0u16; 260];
-    let n = unsafe { GetModuleFileNameW(h, buf.as_mut_ptr(), 260) } as usize;
-    buf[..n.min(260)].to_vec()
 }
 
 /// LHashValOfNameSys: the hash ITypeLib::IsName and FindName take (they

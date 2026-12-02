@@ -30,9 +30,6 @@ impl W {
     pub fn u32(&mut self, v: u32) {
         self.0.extend_from_slice(&v.to_le_bytes());
     }
-    pub fn u64(&mut self, v: u64) {
-        self.0.extend_from_slice(&v.to_le_bytes());
-    }
     pub fn guid(&mut self, g: &Guid) {
         self.0.extend_from_slice(&g.to_bytes());
     }
@@ -87,9 +84,6 @@ impl<'a> Rd<'a> {
     pub fn u32(&mut self) -> Res<u32> {
         let s = self.take(4)?;
         Ok(u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
-    }
-    pub fn u64(&mut self) -> Res<u64> {
-        Ok(self.u32()? as u64 | (self.u32()? as u64) << 32)
     }
     pub fn guid(&mut self) -> Res<Guid> {
         Ok(Guid::from_bytes(self.take(16)?))

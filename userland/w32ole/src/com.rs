@@ -389,7 +389,6 @@ pub const IID_IUNKNOWN: Guid = Guid::ole(0);
 pub const IID_IDISPATCH: Guid = Guid::ole(0x0002_0400);
 pub const IID_ITYPEINFO: Guid = Guid::ole(0x0002_0401);
 pub const IID_ITYPELIB: Guid = Guid::ole(0x0002_0402);
-pub const IID_ITYPECOMP: Guid = Guid::ole(0x0002_0403);
 pub const IID_IENUMVARIANT: Guid = Guid::ole(0x0002_0404);
 pub const IID_ICREATEERRORINFO: Guid =
     Guid { d1: 0x22f0_3340, d2: 0x547d, d3: 0x101b, d4: [0x8e, 0x65, 0x08, 0x00, 0x2b, 0x2b, 0xd1, 0x19] };
@@ -399,11 +398,6 @@ pub const IID_IERRORINFO: Guid =
     Guid { d1: 0x1cf2_b120, d2: 0x547d, d3: 0x101b, d4: [0x8e, 0x65, 0x08, 0x00, 0x2b, 0x2b, 0xd1, 0x19] };
 pub const IID_ISUPPORTERRORINFO: Guid =
     Guid { d1: 0xdf0b_3d60, d2: 0x548f, d3: 0x101b, d4: [0x8e, 0x65, 0x08, 0x00, 0x2b, 0x2b, 0xd1, 0x19] };
-pub const IID_IMARSHAL: Guid = Guid::ole(0x0000_0003);
-pub const IID_ISTDMARSHALINFO: Guid = Guid::ole(0x0000_0018);
-pub const IID_IEXTERNALCONNECTION: Guid = Guid::ole(0x0000_0019);
-pub const IID_IMULTIQI: Guid = Guid::ole(0x0000_0020);
-pub const IID_IPROXYMANAGER: Guid = Guid::ole(0x0000_0008);
 pub const IID_ICLASSFACTORY_: Guid = Guid::ole(0x0000_0001);
 /// stdole2.tlb's library.
 pub const LIBID_STDOLE: Guid = Guid::ole(0x0002_0430);
