@@ -918,30 +918,30 @@ fn syncobj_signal(c: &mut Ctx, h: u32, arg: u64) -> R {
         let so = cl.syncobjs.get_mut(&sh).unwrap();
         so.value = so.value.max(p);
     }
+    drop(s);
+    gpu::wake_waiters();
     Ok(())
 }
 
 /// Wait up to `ms` (u64::MAX: forever) until the syncobjs reach their
-/// points (all of them, or any): Ok(true), Ok(false) on timeout. GPU work
-/// is waited for through its fences; values signalled from the CPU by
-/// another thread are looked at every millisecond.
+/// points (all of them, or any): Ok(true), Ok(false) on timeout. The
+/// thread sleeps until a fence signals or a syncobj is signalled from the
+/// CPU (the driver's control-queue interrupt; it polls without one).
 fn wait_syncobjs(h: u32, list: &[(u32, u64)], all: bool, ms: u64) -> Result<bool, u32> {
     let start = crate::irq::uptime_ms();
     loop {
-        let (done, next_fence) = {
+        let seen = gpu::wake_generation();
+        let done = {
             let mut s = STATE.lock();
             let cl = s.clients.get_mut(&h).ok_or(err::INVALID_HANDLE)?;
             let mut reached = 0;
-            let mut fence = None;
             for &(sh, p) in list {
                 let so = cl.syncobjs.get_mut(&sh).ok_or(err::INVALID_HANDLE)?;
                 if so.value() >= p {
                     reached += 1;
-                } else if let Some(&(f, _)) = so.pending.iter().filter(|&&(_, q)| q >= p).min() {
-                    fence = Some(fence.map_or(f, |g: u64| g.min(f)));
                 }
             }
-            (if all { reached == list.len() } else { reached > 0 }, fence)
+            if all { reached == list.len() } else { reached > 0 }
         };
         if done {
             return Ok(true);
@@ -950,12 +950,7 @@ fn wait_syncobjs(h: u32, list: &[(u32, u64)], all: bool, ms: u64) -> Result<bool
         if spent >= ms {
             return Ok(false);
         }
-        match next_fence {
-            Some(f) => {
-                gpu::wait_fence(f, (ms - spent).min(100));
-            }
-            None => crate::task::sched::sleep_ms(1),
-        }
+        gpu::wait_change(seen, ms - spent);
     }
 }
 

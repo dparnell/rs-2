@@ -252,8 +252,23 @@ struct Gpu {
     hostmem_free: Vec<(u64, u64)>,
 }
 
-/// The highest fence number the device has returned.
-static FENCE_DONE: AtomicU64 = AtomicU64::new(0);
+/// The highest fence that has signalled with every fence before it: what
+/// [`fence_done`] reads without a lock (waiters check it while their wait
+/// queue is locked).
+static DONE_PREFIX: AtomicU64 = AtomicU64::new(0);
+/// Bumped, and [`WAKE`] woken, whenever a fence signals (the control
+/// queue's interrupt, or whoever collects it) or something else a GPU
+/// waiter may wait for happens ([`wake_waiters`]: a syncobj signalled from
+/// the CPU).
+static WAKE_GEN: AtomicU64 = AtomicU64::new(0);
+static WAKE: crate::task::WaitQueue = crate::task::WaitQueue::new();
+/// The control queue's interrupt (None: no MSI-X, waits poll).
+static CTRL_EVENT: crate::sync::Once<&'static crate::msi::Event> = crate::sync::Once::new();
+/// Polls (a device register read each) [`wait_fence`] makes before it
+/// sleeps.
+const FENCE_SPIN_POLLS: u32 = 200;
+/// Longest a waiter sleeps before looking again (a lost interrupt).
+const WAKE_RECHECK_MS: u64 = 20;
 /// Fences handed out and not yet returned. With rings (F_CONTEXT_INIT)
 /// they come back in any order: a fence is done when it and every older
 /// one are ([`fence_done`]).
@@ -287,6 +302,7 @@ impl Gpu {
     /// Collect returned buffers; true once `head` (if any) came back.
     fn reap(&mut self, head: Option<u16>) -> bool {
         let mut found = false;
+        let mut fences = false;
         while let Some(u) = self.q.pop() {
             match self.inflight.get_mut(u.head as usize).and_then(|s| s.take()) {
                 Some(Inflight::Tick) => self.pending = self.pending.saturating_sub(1),
@@ -296,10 +312,15 @@ impl Gpu {
                         crate::println!("virtio-gpu: fenced command {cmd:#x} failed ({r:#x})");
                     }
                     OUTSTANDING.lock().remove(&fence);
-                    FENCE_DONE.fetch_max(fence, Ordering::AcqRel);
+                    fences = true;
                 }
                 None => found |= Some(u.head) == head,
             }
+        }
+        if fences {
+            let prefix = OUTSTANDING.lock().first().map_or(self.next_fence - 1, |&o| o - 1);
+            DONE_PREFIX.fetch_max(prefix, Ordering::AcqRel);
+            wake_waiters();
         }
         found
     }
@@ -550,7 +571,7 @@ pub fn attach(mut dev: Device) {
     }
     let (virgl, context_init, blob) = (dev.has(F_VIRGL), dev.has(F_CONTEXT_INIT), dev.has(F_RESOURCE_BLOB));
     let hostmem = if blob { dev.shared_memory(SHM_HOST_VISIBLE) } else { None };
-    let (Some(q), Some(mem), Some(tick_mem)) = (dev.queue(0, QUEUE_SIZE), Dma::new(4096), Dma::new(4096)) else {
+    let (Some(q), Some(mem), Some(tick_mem)) = (dev.queue_irq(0, QUEUE_SIZE), Dma::new(4096), Dma::new(4096)) else {
         crate::println!("virtio-gpu {}: cannot set up the control queue", dev.name());
         dev.fail();
         return;
@@ -615,6 +636,10 @@ pub fn attach(mut dev: Device) {
         g.preferred.1
     );
     let preferred = g.preferred;
+    if let Some(ev) = g.q.event() {
+        ev.set_hook(ctrl_interrupt);
+        CTRL_EVENT.set(ev);
+    }
     *GPU.lock() = Some(g);
     // video= if given, else what the firmware showed, else the display's
     // preferred size.
@@ -1106,28 +1131,90 @@ pub fn last_fence() -> u64 {
 /// Whether fence `f` and every fence before it have signalled (0 always
 /// has).
 pub fn fence_done(f: u64) -> bool {
-    f == 0 || (FENCE_DONE.load(Ordering::Acquire) >= f && OUTSTANDING.lock().first().is_none_or(|&o| o > f))
+    f == 0 || DONE_PREFIX.load(Ordering::Acquire) >= f
 }
 
-/// Wait up to `ms` for fence `f`, collecting what the device returns
-/// (the control queue is polled; the wait yields the CPU).
+/// The control queue's interrupt (in interrupt context): collect what the
+/// device returned, unless a thread has the driver (it collects then);
+/// the event then wakes its waiters.
+fn ctrl_interrupt() {
+    if let Some(mut g) = GPU.try_lock() {
+        if let Some(gpu) = g.as_mut() {
+            gpu.reap(None);
+        }
+    }
+}
+
+/// Wake threads sleeping in [`wait_change`] (a fence signalled, or a
+/// syncobj was signalled from the CPU).
+pub fn wake_waiters() {
+    WAKE_GEN.fetch_add(1, Ordering::AcqRel);
+    WAKE.wake_all();
+}
+
+/// What [`wait_change`] compares with: take it before looking at what to
+/// wait for.
+pub fn wake_generation() -> u64 {
+    WAKE_GEN.load(Ordering::Acquire)
+}
+
+/// Sleep until [`wake_waiters`] runs after `seen` was taken, or `ms`
+/// pass (at most [`WAKE_RECHECK_MS`]: then the caller looks again, and
+/// what the device returned is collected, in case an interrupt was lost).
+/// Without the control queue's interrupt, or where a thread may not sleep,
+/// it collects and yields instead. False if nothing changed.
+pub fn wait_change(seen: u64, ms: u64) -> bool {
+    let ms = ms.min(WAKE_RECHECK_MS);
+    let block = CTRL_EVENT.get().is_some_and(|e| e.can_block());
+    if block {
+        let deadline = crate::irq::ticks() + (ms * crate::irq::HZ / 1000).max(1);
+        if WAKE.wait_uninterruptible_until(deadline, || WAKE_GEN.load(Ordering::Acquire) != seen) {
+            return true;
+        }
+    } else {
+        crate::task::sched::yield_now();
+    }
+    if let Some(mut g) = GPU.try_lock() {
+        if let Some(gpu) = g.as_mut() {
+            if !block {
+                gpu.dev.status_reg().read8();
+            }
+            gpu.reap(None);
+        }
+    }
+    WAKE_GEN.load(Ordering::Acquire) != seen
+}
+
+/// Wait up to `ms` for fence `f` (and every fence before it). With the
+/// control queue's interrupt the thread sleeps until fences signal;
+/// otherwise it polls, yielding the CPU.
 pub fn wait_fence(f: u64, ms: u64) -> bool {
     if fence_done(f) {
         return true;
     }
-    let Some(pace) = GPU.lock().as_ref().map(|g| g.dev.status_reg()) else { return false };
-    super::wait(
-        ms,
-        || {
-            pace.read8();
-        },
-        || {
-            if let Some(mut g) = GPU.try_lock() {
-                if let Some(gpu) = g.as_mut() {
-                    gpu.reap(None);
-                }
+    // A frame's copy comes back within a millisecond or so: catching it
+    // by polling a little saves the sleep and the wake-up.
+    for _ in 0..FENCE_SPIN_POLLS {
+        if let Some(mut g) = GPU.try_lock() {
+            if let Some(gpu) = g.as_mut() {
+                gpu.dev.status_reg().read8();
+                gpu.reap(None);
             }
-            fence_done(f)
-        },
-    )
+        }
+        if fence_done(f) {
+            return true;
+        }
+    }
+    let start = crate::irq::uptime_ms();
+    loop {
+        let seen = wake_generation();
+        if fence_done(f) {
+            return true;
+        }
+        let spent = crate::irq::uptime_ms().saturating_sub(start);
+        if spent >= ms {
+            return fence_done(f);
+        }
+        wait_change(seen, ms - spent);
+    }
 }

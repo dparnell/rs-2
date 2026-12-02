@@ -445,12 +445,27 @@ fallback when there is no GPU driver.
   RESOURCE_UNREF, TRANSFER_TO/FROM_HOST_3D and SUBMIT_3D. Transfers and
   submissions are fenced (VIRTIO_GPU_FLAG_FENCE) and queued without
   waiting; the device returns a fenced command when the host GPU has
-  finished it, and the driver records the highest fence returned (one
-  timeline: the host retires fences in order). The control queue keeps a
-  table of what is in flight by descriptor head (tick flushes, fenced
-  commands and their buffers), so the 2D path (damage flushes, mode
-  changes, the cursor) runs beside 3D unchanged. Waiting for a fence polls
-  the queue and yields the CPU.
+  finished it. The driver keeps the fences still out and the highest
+  one returned with every older one: a fence counts as done when it and
+  all before it are, which holds with venus's rings too. The control queue
+  keeps a table of what is in flight by descriptor head (tick flushes,
+  fenced commands and their buffers), so the 2D path (damage flushes, mode
+  changes, the cursor) runs beside 3D unchanged.
+- **Waiting sleeps.** The control queue has its own MSI-X vector. Its
+  interrupt collects what came back, unless a thread is in the driver
+  (`try_lock`; that thread collects instead). Every fence collected, and
+  every syncobj signalled from the CPU, wakes the GPU waiters
+  (`gpu::wake_waiters`). WAIT, GEM_CLOSE's wait, SCANOUT's wait and
+  syncobj waits (SYNCOBJ_WAIT, an EXECBUFFER's in-syncobjs) sleep until
+  then, re-checking every 20 ms in case an interrupt is lost. A fence
+  wait polls the device 200 times first, because a frame's copy often
+  comes back that soon. Without MSI-X, or where a thread may not sleep,
+  the waits poll as before.
+
+  GLDEMO64 `/BENCH` on virgl, fps: windowed 355 polling, 320 sleeping at
+  once, **339** polling briefly then sleeping. Full-screen cube about 430
+  either way; the 400-cube scene 152 → **207** (the waits no longer take
+  the CPU from the emulated guest).
 - **The interface** (`kernel/src/api/gpu.rs`, RS2API 710-712):
   `Rs2GpuOpen(&hgpu)`, `Rs2GpuClose(hgpu)` and `Rs2GpuIoctl(hgpu,
   request, arg)`, callable from 64-bit and 32-bit code. A handle is what
@@ -482,8 +497,7 @@ fallback when there is no GPU driver.
 
 Open in the kernel:
 
-- the control queue's interrupt (MSI-X) for fences instead of polling,
-  and a fence wait that sleeps; fences as event semaphores for PM programs
+- fences as event semaphores for PM programs
 - BOs are mapped through shared-memory objects in the shared arena (a
   64 KB-aligned address each, taken when the BO is made); 64-bit programs
   should get them in their own 64-bit arena
@@ -794,8 +808,7 @@ Open:
   virglrenderer, or ANGLE with a newer GLES.
 - venus: run it on a host that has blobs and venus (above); then
   VKDEMO64 on it, and frame rates against lavapipe.
-- WAIT and syncobj waits that sleep on the queue's interrupt instead of
-  polling; virgl's coherent buffers through host blobs.
+- virgl's coherent buffers through host blobs.
 - resources are whole pages in the shared arena: Mesa's many small
   buffers (each legacy fence is one) cost a page and a 64 KB-aligned
   address each.
