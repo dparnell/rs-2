@@ -394,6 +394,40 @@ fn boot_files(esp: &mut Vol) -> Result<(), String> {
     Ok(())
 }
 
+/// Where the BIOS loader goes: the gap between the GPT (sectors 2-33) and
+/// the first partition (sector 2048).
+const BIOS_LBA: u64 = 64;
+
+/// Boot on a BIOS too (a machine without UEFI, or UEFI in legacy mode):
+/// the BIOS loader (`RS2\BOOT\BIOSBOOT.BIN`: MBR code in its first 440
+/// bytes, the loader from byte 2048) goes into the gap after the GPT, its
+/// MBR code into the protective MBR, whose partition table stays. A disk
+/// with other than 512-byte sectors, a layout without room, or a boot
+/// volume without the file is left as it is.
+fn bios_boot(d: &Disk) -> Result<(), String> {
+    let disk = Disk { offset: 0, count: d.sectors, ..*d };
+    if disk.sector_size != 512 {
+        return Ok(());
+    }
+    let Some(img) = read_file("C:\\RS2\\BOOT\\BIOSBOOT.BIN").filter(|i| i.len() > 2048) else { return Ok(()) };
+    let mut loader = img[2048..].to_vec();
+    loader.resize(loader.len().next_multiple_of(512), 0);
+    let first = read_gpt(&disk).iter().map(|p| p.2).min().unwrap_or(0);
+    if first < BIOS_LBA + (loader.len() / 512) as u64 {
+        return Ok(());
+    }
+    let Ok(mut mbr) = disk.read_at(0, 512) else { return Ok(()) };
+    if mbr[510..512] != [0x55, 0xaa] || mbr[446 + 4] != 0xee {
+        return Ok(());
+    }
+    loader[8..16].copy_from_slice(&BIOS_LBA.to_le_bytes());
+    mbr[..440].copy_from_slice(&img[..440]);
+    mbr[432..440].copy_from_slice(&BIOS_LBA.to_le_bytes());
+    let err = |e| alloc::format!("Writing the BIOS boot loader failed (error {e}).");
+    disk.write_at(BIOS_LBA, &loader).map_err(err)?;
+    disk.write_at(0, &mbr).map_err(err)
+}
+
 fn seed() -> u32 {
     let mut dt = DateTime::default();
     unsafe { DosGetDateTime(&mut dt) };
@@ -469,6 +503,7 @@ pub fn install_fresh(d: &Disk, fs: Fs, packages: bool, p: &mut dyn Progress) -> 
     }
     p.step("Writing the boot files");
     boot_files(&mut esp)?;
+    bios_boot(d)?;
     let diag = diag_words();
     if let Some(sp) = &sys_part {
         esp.put("RS2\\CMDLINE", alloc::format!("root={}{diag}\r\n", guid_text(&sp.guid)).as_bytes())?;
@@ -508,6 +543,7 @@ pub fn update(f: &Found, p: &mut dyn Progress) -> Result<(), String> {
     }
     p.step("Writing the boot files");
     boot_files(&mut esp)?;
+    bios_boot(&f.esp)?;
     if sys.is_some() {
         if let Some(v) = read_file("C:\\RS2\\VERSION") {
             esp.put("RS2\\VERSION", &v)?;
