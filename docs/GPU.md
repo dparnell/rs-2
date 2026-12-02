@@ -924,6 +924,25 @@ buffers: a clear read back, an upload, a GPU copy and a readback, fences,
 SYNCCPU, a buffer the device refuses and one after it) and logs
 "svga64:" lines to the serial port; elsewhere it skips.
 
+**Mesa's svga driver on it (not yet run on VMware).** Mesa is built with
+`-Dgallium-drivers=...,svga`; its vmwgfx winsys (`winsys/svga/drm`)
+runs almost unchanged on rs2:
+- `winsys/svga/rs2/xf86drm.h` turns `drmCommand*` into Rs2SvgaIoctl
+  (libdrm version 2.20, so SM4.1, SM5 and GL 4.3 are used), errors into
+  -errno; `libsync.h` stubs fence fds (never used);
+- `__RS2__` spots in the winsys: the handle is the "fd" (no fstat or
+  dup, Rs2SvgaClose for close), mapping through rs2's MAP request, and
+  a GB surface's backing buffer allocated by the winsys at the size
+  Mesa's `vmw_surf_get_serialized_size_extended` gives;
+- `svga_rs2_screen_create()` opens the device and gives the screen a
+  `flush_frontbuffer` that maps the back buffer for reading (svga reads
+  it back) and hands it to `rs2_pm_present`, as llvmpipe's frames go;
+- EGL.DLL tries svga first, then virgl, then llvmpipe
+  (`LIBGL_ALWAYS_SOFTWARE=1` skips both, `RS2_NO_SVGA=1` skips svga).
+
+On QEMU nothing changes (no SVGA3D: virgl or llvmpipe as before; all
+GL selftests and benchmarks unchanged).
+
 Command buffers are polled so far (SVGA_CB_FLAG_NO_IRQ).
 
 The plan, as for virgl:

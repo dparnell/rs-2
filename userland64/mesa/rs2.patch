@@ -209,10 +209,10 @@ index 6db8c42..0891c71 100644
  
 diff --git a/src/egl/drivers/rs2/egl_rs2.c b/src/egl/drivers/rs2/egl_rs2.c
 new file mode 100644
-index 0000000..c4e9cb5
+index 0000000..55f28ca
 --- /dev/null
 +++ b/src/egl/drivers/rs2/egl_rs2.c
-@@ -0,0 +1,474 @@
+@@ -0,0 +1,481 @@
 +/*
 + * Copyright 2014-2023 Haiku, Inc.; 2026 rs2 authors
 + * SPDX-License-Identifier: MIT
@@ -248,6 +248,9 @@ index 0000000..c4e9cb5
 +
 +#ifdef GALLIUM_VIRGL
 +#include "virgl/rs2/virgl_rs2_public.h"
++#endif
++#ifdef GALLIUM_VMWGFX
++#include "svga/rs2/svga_rs2_public.h"
 +#endif
 +
 +_EGL_DRIVER_STANDARD_TYPECASTS(rs2_egl)
@@ -507,8 +510,12 @@ index 0000000..c4e9cb5
 +      return _eglError(EGL_BAD_ALLOC, "eglInitialize");
 +
 +   struct pipe_screen *screen = NULL;
-+#ifdef GALLIUM_VIRGL
++#ifdef GALLIUM_VMWGFX
 +   if (!debug_get_bool_option("LIBGL_ALWAYS_SOFTWARE", false))
++      screen = svga_rs2_screen_create();
++#endif
++#ifdef GALLIUM_VIRGL
++   if (!screen && !debug_get_bool_option("LIBGL_ALWAYS_SOFTWARE", false))
 +      screen = virgl_rs2_screen_create();
 +#endif
 +   if (!screen) {
@@ -773,7 +780,7 @@ index 6178140..af43d63 100644
     _EGL_NUM_PLATFORMS,
     _EGL_INVALID_PLATFORM = -1
 diff --git a/src/egl/meson.build b/src/egl/meson.build
-index b055360..f0924ba 100644
+index b055360..f6f6f9e 100644
 --- a/src/egl/meson.build
 +++ b/src/egl/meson.build
 @@ -135,6 +135,27 @@ elif with_platform_haiku
@@ -800,7 +807,7 @@ index b055360..f0924ba 100644
 +  incs_for_egl += [include_directories('../gallium/frontends/hgl')]
 +
 +  link_for_egl += [libmesa, libgallium, libswrs2, libsthgl, libglapi, libgalliumvl_stub]
-+  deps_for_egl += [driver_swrast, driver_virgl]
++  deps_for_egl += [driver_swrast, driver_virgl, driver_svga]
  elif with_platform_windows
    c_args_for_egl += [
      '-DEGLAPI=', '-DPUBLIC='
@@ -1308,6 +1315,448 @@ index 0000000..01f0ca9
 +
 +if __name__ == '__main__':
 +    main()
+diff --git a/src/gallium/winsys/svga/drm/meson.build b/src/gallium/winsys/svga/drm/meson.build
+index 8170c40..cf2b3e1 100644
+--- a/src/gallium/winsys/svga/drm/meson.build
++++ b/src/gallium/winsys/svga/drm/meson.build
+@@ -17,14 +17,34 @@ files_svgadrm = files(
+   'vmw_query.c',
+ )
+ 
++inc_svgadrm = [
++  inc_src, inc_include, inc_gallium, inc_gallium_aux,
++  include_directories('../../../drivers/svga', '../../../drivers/svga/include'),
++]
++if with_platform_rs2
++  files_svgadrm = files(
++    'pb_buffer_simple_fenced.c',
++    'vmw_buffer.c',
++    'vmw_context.c',
++    'vmw_fence.c',
++    'vmw_msg.c',
++    'vmw_screen.c',
++    'vmw_screen_ioctl.c',
++    'vmw_screen_pools.c',
++    'vmw_screen_svga.c',
++    'vmw_surface.c',
++    'vmw_shader.c',
++    'vmw_query.c',
++    '../rs2/svga_rs2_winsys.c',
++  )
++  inc_svgadrm = [include_directories('../rs2', '../../../../../include/drm-uapi'), inc_gallium_winsys_sw] + inc_svgadrm
++endif
++
+ libsvgadrm = static_library(
+   'svgadrm',
+   files_svgadrm,
+   c_args : [c_msvc_compat_args],
+   gnu_symbol_visibility : 'hidden',
+-  include_directories : [
+-    inc_src, inc_include, inc_gallium, inc_gallium_aux,
+-    include_directories('../../../drivers/svga', '../../../drivers/svga/include'),
+-  ],
++  include_directories : inc_svgadrm,
+   dependencies : [dep_libdrm, idep_mesautil],
+ )
+diff --git a/src/gallium/winsys/svga/drm/vmw_screen.c b/src/gallium/winsys/svga/drm/vmw_screen.c
+index c42a694..32c9ce6 100644
+--- a/src/gallium/winsys/svga/drm/vmw_screen.c
++++ b/src/gallium/winsys/svga/drm/vmw_screen.c
+@@ -117,8 +117,13 @@ vmw_winsys_create( int fd )
+          return NULL;
+    }
+ 
++#ifdef __RS2__
++   memset(&stat_buf, 0, sizeof(stat_buf));
++   stat_buf.st_rdev = 0x100;
++#else
+    if (fstat(fd, &stat_buf))
+       return NULL;
++#endif
+ 
+    vws = util_hash_table_get(dev_hash, &stat_buf.st_rdev);
+    if (vws) {
+@@ -132,7 +137,11 @@ vmw_winsys_create( int fd )
+ 
+    vws->device = stat_buf.st_rdev;
+    vws->open_count = 1;
++#ifdef __RS2__
++   vws->ioctl.drm_fd = fd;
++#else
+    vws->ioctl.drm_fd = os_dupfd_cloexec(fd);
++#endif
+    vws->force_coherent = false;
+    if (!vmw_ioctl_init(vws))
+       goto out_no_ioctl;
+@@ -175,7 +184,11 @@ out_no_pools:
+ out_no_fence_ops:
+    vmw_ioctl_cleanup(vws);
+ out_no_ioctl:
++#ifdef __RS2__
++   rs2_vmw_close(vws->ioctl.drm_fd);
++#else
+    close(vws->ioctl.drm_fd);
++#endif
+    FREE(vws);
+ out_no_vws:
+    return NULL;
+@@ -194,7 +207,11 @@ vmw_winsys_destroy(struct vmw_winsys_screen *vws)
+ #ifdef VMX86_STATS
+       vmw_winsys_screen_deinit_mksstat(vws);
+ #endif
++#ifdef __RS2__
++      rs2_vmw_close(vws->ioctl.drm_fd);
++#else
+       close(vws->ioctl.drm_fd);
++#endif
+       mtx_destroy(&vws->cs_mutex);
+       cnd_destroy(&vws->cs_cond);
+       FREE(vws);
+diff --git a/src/gallium/winsys/svga/drm/vmw_screen_ioctl.c b/src/gallium/winsys/svga/drm/vmw_screen_ioctl.c
+index dbeac6e..d514cb6 100644
+--- a/src/gallium/winsys/svga/drm/vmw_screen_ioctl.c
++++ b/src/gallium/winsys/svga/drm/vmw_screen_ioctl.c
+@@ -27,6 +27,9 @@
+ #include "vmwgfx_drm.h"
+ #include "svga3d_devcaps.h"
+ #include "svga3d_reg.h"
++#ifdef __RS2__
++#include "vmw_surf_defs.h"
++#endif
+ 
+ #include "util/os_mman.h"
+ 
+@@ -200,6 +203,21 @@ vmw_ioctl_gb_surface_create(struct vmw_winsys_screen *vws,
+ 
+    memset(&s_arg, 0, sizeof(s_arg));
+ 
++#ifdef __RS2__
++   struct vmw_region *rs2_backup = NULL;
++   if (!buffer_handle) {
++      uint32_t bytes = vmw_surf_get_serialized_size_extended(
++         format, size, numMipLevels, numFaces,
++         sampleCount > 1 ? sampleCount : 1);
++      if (flags & SVGA3D_SURFACE_BIND_STREAM_OUTPUT)
++         bytes += sizeof(SVGA3dDXSOState);
++      rs2_backup = vmw_ioctl_region_create(vws, bytes);
++      if (!rs2_backup)
++         goto out_fail_create;
++      buffer_handle = rs2_backup->handle;
++   }
++#endif
++
+    if (vws->ioctl.have_drm_2_15) {
+       struct drm_vmw_gb_surface_create_ext_req *req = &s_arg.ext_arg.req;
+       rep = &s_arg.ext_arg.rep;
+@@ -294,9 +312,16 @@ vmw_ioctl_gb_surface_create(struct vmw_winsys_screen *vws,
+    }
+ 
+    vmw_printf("%s Surface id is %d\n", __func__, rep->handle);
++#ifdef __RS2__
++   FREE(rs2_backup);
++#endif
+    return rep->handle;
+ 
+ out_fail_create:
++#ifdef __RS2__
++   if (rs2_backup)
++      vmw_ioctl_region_destroy(rs2_backup);
++#endif
+    FREE(region);
+    return SVGA3D_INVALID_ID;
+ }
+@@ -628,7 +653,9 @@ vmw_ioctl_region_destroy(struct vmw_region *region)
+    vmw_printf("%s: handle = %u\n", __func__, region->handle);
+ 
+    if (region->data) {
++#ifndef __RS2__
+       os_munmap(region->data, region->size);
++#endif
+       region->data = NULL;
+    }
+ 
+@@ -654,8 +681,14 @@ vmw_ioctl_region_map(struct vmw_region *region)
+    vmw_printf("%s: handle = %u\n", __func__, region->handle);
+ 
+    if (region->data == NULL) {
++#ifdef __RS2__
++      map = rs2_vmw_map(region->drm_fd, region->handle);
++      if (!map)
++         map = MAP_FAILED;
++#else
+       map = os_mmap(NULL, region->size, PROT_READ | PROT_WRITE, MAP_SHARED,
+                  region->drm_fd, region->map_handle);
++#endif
+       if (map == MAP_FAILED) {
+          vmw_error("%s: Map failed.\n", __func__);
+          return NULL;
+@@ -679,7 +712,9 @@ vmw_ioctl_region_unmap(struct vmw_region *region)
+    vmw_printf("%s: handle = %u\n", __func__, region->handle);
+ 
+    --region->map_count;
++#ifndef __RS2__
+    os_munmap(region->data, region->size);
++#endif
+    region->data = NULL;
+ }
+ 
+diff --git a/src/gallium/winsys/svga/rs2/libsync.h b/src/gallium/winsys/svga/rs2/libsync.h
+new file mode 100644
+index 0000000..6698a58
+--- /dev/null
++++ b/src/gallium/winsys/svga/rs2/libsync.h
+@@ -0,0 +1,25 @@
++/*
++ * Copyright 2026 rs2 authors
++ * SPDX-License-Identifier: MIT
++ */
++#ifndef RS2_SVGA_LIBSYNC_H
++#define RS2_SVGA_LIBSYNC_H
++
++static inline int
++sync_wait(int fd, int timeout)
++{
++   (void)fd;
++   (void)timeout;
++   return -1;
++}
++
++static inline int
++sync_accumulate(const char *name, int *fd1, int fd2)
++{
++   (void)name;
++   (void)fd1;
++   (void)fd2;
++   return 0;
++}
++
++#endif
+diff --git a/src/gallium/winsys/svga/rs2/svga_rs2_public.h b/src/gallium/winsys/svga/rs2/svga_rs2_public.h
+new file mode 100644
+index 0000000..81b81d1
+--- /dev/null
++++ b/src/gallium/winsys/svga/rs2/svga_rs2_public.h
+@@ -0,0 +1,20 @@
++/*
++ * Copyright 2026 rs2 authors
++ * SPDX-License-Identifier: MIT
++ */
++#ifndef SVGA_RS2_PUBLIC_H
++#define SVGA_RS2_PUBLIC_H
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++struct pipe_screen;
++
++struct pipe_screen *svga_rs2_screen_create(void);
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif
+diff --git a/src/gallium/winsys/svga/rs2/svga_rs2_winsys.c b/src/gallium/winsys/svga/rs2/svga_rs2_winsys.c
+new file mode 100644
+index 0000000..c69117f
+--- /dev/null
++++ b/src/gallium/winsys/svga/rs2/svga_rs2_winsys.c
+@@ -0,0 +1,61 @@
++/*
++ * Copyright 2026 rs2 authors
++ * SPDX-License-Identifier: MIT
++ */
++#include "pipe/p_context.h"
++#include "pipe/p_screen.h"
++#include "pipe/p_state.h"
++#include "util/u_inlines.h"
++#include "util/u_debug.h"
++#include "svga_public.h"
++#include "svga_winsys.h"
++#include "vmw_screen.h"
++#include "xf86drm.h"
++#include "svga_rs2_public.h"
++#include "rs2/rs2_sw_winsys.h"
++
++static void
++svga_rs2_flush_frontbuffer(struct pipe_screen *screen,
++                           struct pipe_context *pipe,
++                           struct pipe_resource *res,
++                           unsigned level, unsigned layer,
++                           void *winsys_drawable_handle,
++                           unsigned nboxes, struct pipe_box *sub_box)
++{
++   struct pipe_transfer *transfer = NULL;
++   struct pipe_box box;
++
++   if (!winsys_drawable_handle || !pipe || res->target != PIPE_TEXTURE_2D)
++      return;
++   u_box_2d_zslice(0, 0, layer, res->width0, res->height0, &box);
++   void *ptr = pipe->texture_map(pipe, res, level, PIPE_MAP_READ, &box,
++                                 &transfer);
++   if (!ptr)
++      return;
++   rs2_pm_present((uintptr_t)winsys_drawable_handle, ptr, res->width0,
++                  res->height0, transfer->stride);
++   pipe->texture_unmap(pipe, transfer);
++}
++
++struct pipe_screen *
++svga_rs2_screen_create(void)
++{
++   unsigned int h = 0;
++
++   if (debug_get_bool_option("RS2_NO_SVGA", false))
++      return NULL;
++   if (Rs2SvgaOpen(&h))
++      return NULL;
++   struct vmw_winsys_screen *vws = vmw_winsys_create((int)h);
++   if (!vws) {
++      Rs2SvgaClose(h);
++      return NULL;
++   }
++   struct pipe_screen *screen = svga_screen_create(&vws->base);
++   if (!screen) {
++      vmw_winsys_destroy(vws);
++      return NULL;
++   }
++   screen->flush_frontbuffer = svga_rs2_flush_frontbuffer;
++   return screen;
++}
+diff --git a/src/gallium/winsys/svga/rs2/xf86drm.h b/src/gallium/winsys/svga/rs2/xf86drm.h
+new file mode 100644
+index 0000000..86ec49c
+--- /dev/null
++++ b/src/gallium/winsys/svga/rs2/xf86drm.h
+@@ -0,0 +1,127 @@
++/*
++ * Copyright 2026 rs2 authors
++ * SPDX-License-Identifier: MIT
++ */
++#ifndef RS2_SVGA_XF86DRM_H
++#define RS2_SVGA_XF86DRM_H
++
++#include <errno.h>
++#include <stdint.h>
++#include <stdlib.h>
++
++#ifndef ERESTART
++#define ERESTART 85
++#endif
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++unsigned int Rs2SvgaOpen(unsigned int *phsvga) __asm__("RS2API.713");
++unsigned int Rs2SvgaClose(unsigned int hsvga) __asm__("RS2API.714");
++unsigned int Rs2SvgaIoctl(unsigned int hsvga, unsigned int request, void *arg) __asm__("RS2API.715");
++
++#define RS2_VMW_MAP 0x80
++
++struct rs2_vmw_map {
++   uint64_t address;
++   uint32_t handle;
++   uint32_t pad;
++};
++
++typedef struct _drmVersion {
++   int version_major;
++   int version_minor;
++   int version_patchlevel;
++   int name_len;
++   char *name;
++   int date_len;
++   char *date;
++   int desc_len;
++   char *desc;
++} drmVersion, *drmVersionPtr;
++
++static inline int
++rs2_drm_errno(unsigned int rc)
++{
++   switch (rc) {
++   case 0: return 0;
++   case 8: return -ENOMEM;
++   case 50: return -ENOSYS;
++   case 170: return -EBUSY;
++   case 640: return -ETIMEDOUT;
++   default: return -EINVAL;
++   }
++}
++
++static inline drmVersionPtr
++drmGetVersion(int fd)
++{
++   drmVersionPtr v = (drmVersionPtr)calloc(1, sizeof(*v));
++   (void)fd;
++   if (v) {
++      v->version_major = 2;
++      v->version_minor = 20;
++   }
++   return v;
++}
++
++static inline void
++drmFreeVersion(drmVersionPtr v)
++{
++   free(v);
++}
++
++static inline int
++drmCommandWriteRead(int fd, unsigned long index, void *data, unsigned long size)
++{
++   (void)size;
++   return rs2_drm_errno(Rs2SvgaIoctl((unsigned int)fd, (unsigned int)index, data));
++}
++
++static inline int
++drmCommandWrite(int fd, unsigned long index, void *data, unsigned long size)
++{
++   return drmCommandWriteRead(fd, index, data, size);
++}
++
++static inline int
++drmCommandRead(int fd, unsigned long index, void *data, unsigned long size)
++{
++   return drmCommandWriteRead(fd, index, data, size);
++}
++
++static inline int
++drmPrimeFDToHandle(int fd, int prime_fd, uint32_t *handle)
++{
++   (void)fd;
++   (void)prime_fd;
++   (void)handle;
++   return -ENOSYS;
++}
++
++static inline void *
++rs2_vmw_map(int fd, uint32_t handle)
++{
++   struct rs2_vmw_map m = { 0, handle, 0 };
++   if (Rs2SvgaIoctl((unsigned int)fd, RS2_VMW_MAP, &m))
++      return NULL;
++   return (void *)(uintptr_t)m.address;
++}
++
++static inline void
++rs2_vmw_close(int fd)
++{
++   Rs2SvgaClose((unsigned int)fd);
++}
++
++#ifndef major
++#define major(d) (((unsigned long)(d) >> 8) & 0xff)
++#define minor(d) ((unsigned long)(d) & 0xff)
++#endif
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif
 diff --git a/src/gallium/winsys/sw/rs2/meson.build b/src/gallium/winsys/sw/rs2/meson.build
 new file mode 100644
 index 0000000..9c87e86
