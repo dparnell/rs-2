@@ -3,7 +3,8 @@
  * OLEAUT32's basics (W32OLE.DLL), of some of COMCTL32's controls
  * (W32CCTL.DLL), of Winsock (W32SOCK.DLL) and of SHELL32's namespace
  * and calls (W32SHELL.DLL), and of KERNEL32's INI files, file mappings
- * and debug API (docs/WIN32.md). Each
+ * and debug API, and type libraries and out-of-process COM
+ * (com/adv32com.c) (docs/WIN32.md). Each
  * failed check prints a line (also to the debugger output, rs2's kernel
  * log), then "adv32 done: N failure(s) in M checks"; the exit code is N.
  * Built with MinGW-w64 (build.sh).
@@ -357,9 +358,12 @@ static void stubs(void)
         check("LogonUserA fails", !LogonUserA("user", ".", "x", LOGON32_LOGON_INTERACTIVE, LOGON32_PROVIDER_DEFAULT, &tok)
             && GetLastError() == ERROR_CALL_NOT_IMPLEMENTED);
     }
-    /* An OLE32 function W32OLE lacks: E_NOTIMPL. */
-    hr = CoRegisterClassObject(&g, NULL, CLSCTX_INPROC_SERVER, REGCLS_MULTIPLEUSE, &dummy);
-    checkv("CoRegisterClassObject: E_NOTIMPL", hr == E_NOTIMPL, hr);
+    /* An OLE32 function W32OLE lacks (monikers): E_NOTIMPL. */
+    {
+        IBindCtx *bc = NULL;
+        hr = CreateBindCtx(0, &bc);
+        checkv("CreateBindCtx: E_NOTIMPL", hr == E_NOTIMPL, hr);
+    }
     /* VERSION: no version for a file that is not a PE file; COMCTL32
      * (W32CCTL) says 5.81, as programs that check for 4.71 want. */
     check("GetFileVersionInfoSizeA of an OS/2 DLL: 0", GetFileVersionInfoSizeA("C:\\OS2\\DLL\\W32KERN.DLL", &dummy) == 0);
@@ -2754,9 +2758,13 @@ static void cross_process_windows(void)
     DestroyWindow(h);
 }
 
+#include "com/adv32com.c"
+
 int main(int argc, char **argv)
 {
     char b[80];
+    if (argc > 1 && strcmp(argv[1], "comserver") == 0)
+        return comserver();
     if (argc > 1 && strcmp(argv[1], "child") == 0)
         return child();
     if (argc > 1 && strcmp(argv[1], "hwchild") == 0)
@@ -2777,6 +2785,7 @@ int main(int argc, char **argv)
     security();
     crypto();
     ole();
+    com_out_of_process();
     stubs();
     controls();
     richedit();

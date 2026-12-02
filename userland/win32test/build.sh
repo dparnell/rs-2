@@ -49,7 +49,14 @@ if command -v i686-w64-mingw32-gcc >/dev/null 2>&1; then
     i686-w64-mingw32-gcc -O1 -mwindows -o "$dir/bin/GUI32.EXE" "$dir/gui32.c" "$dir/obj/gui32res.o" -lcomdlg32 -lwinspool
     # ADV32: ADVAPI32, OLE32 and OLEAUT32, the polite stubs (VERSION,
     # WS2_32), some of COMCTL32's controls and the rich edit control.
-    i686-w64-mingw32-gcc -O1 -o "$dir/bin/ADV32.EXE" "$dir/adv32.c" -ladvapi32 -lole32 -loleaut32 -luuid -lversion -lws2_32 -lcomctl32 -lshell32 -lgdi32
+    # Its type libraries (com/adv32com.idl: MSFT, and SLTG for resource
+    # 2) by widl; stdole2.tlb only for widl's importlib.
+    (cd "$dir/com" && i686-w64-mingw32-widl -I. -t -o "$dir/obj/stdole2.tlb" stdole2.idl \
+        && i686-w64-mingw32-widl -I. -L"$dir/obj" -t -o "$dir/obj/adv32com.tlb" adv32com.idl \
+        && i686-w64-mingw32-widl -I. -DOLDTLB --oldtlb -t -o "$dir/obj/adv32old.tlb" adv32com.idl)
+    (cd "$dir/obj" && printf '1 TYPELIB "adv32com.tlb"\n2 TYPELIB "adv32old.tlb"\n' > adv32com.rc \
+        && i686-w64-mingw32-windres adv32com.rc -o adv32res.o)
+    i686-w64-mingw32-gcc -O1 -o "$dir/bin/ADV32.EXE" "$dir/adv32.c" "$dir/obj/adv32res.o" -ladvapi32 -lole32 -loleaut32 -luuid -lversion -lws2_32 -lcomctl32 -lshell32 -lgdi32
     # TIP32: tooltips to look at (a button, a rectangle, a toolbar's).
     i686-w64-mingw32-gcc -O1 -mwindows -o "$dir/bin/TIP32.EXE" "$dir/tip32.c" -lcomctl32
     # GL32: OPENGL32, GLU32 and GDI32's pixel formats (W32GL, OGL64).

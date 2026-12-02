@@ -1,0 +1,71 @@
+/* ADV32's local server (docs/WIN32.md, "Out-of-process COM"): a dual
+   interface the type library marshaler serves. widl makes the type
+   library (MSFT, and SLTG with --oldtlb), the C header and the GUIDs. */
+#ifndef OLDTLB
+import "ifaces.idl";
+#else
+import "prelude.idl";
+typedef struct GUID { unsigned long Data1; unsigned short Data2; unsigned short Data3; unsigned char Data4[8]; } GUID;
+#endif
+
+[
+    uuid(6b1f4d10-2c1e-4c4a-9d5e-3a0b7c2e8a01),
+    version(1.2),
+    helpstring("ADV32 test server")
+]
+library Adv32Com
+{
+#ifndef OLDTLB
+    importlib("stdole2.tlb");
+#else
+    /* widl's SLTG writer cannot refer to stdole2's: its own copies. */
+    [odl, uuid(00000000-0000-0000-C000-000000000046)]
+    interface IUnknown
+    {
+        HRESULT QueryInterface([in] GUID *riid, [out] void **ppvObject);
+        unsigned long AddRef();
+        unsigned long Release();
+    }
+
+    [odl, uuid(00020400-0000-0000-C000-000000000046)]
+    interface IDispatch : IUnknown
+    {
+        HRESULT GetTypeInfoCount([out] unsigned int *pctinfo);
+        HRESULT GetTypeInfo([in] unsigned int itinfo, [in] unsigned long lcid, [out] void **pptinfo);
+        HRESULT GetIDsOfNames([in] GUID *riid, [in] void *rgszNames, [in] unsigned int cNames, [in] unsigned long lcid, [out] long *rgdispid);
+        HRESULT Invoke([in] long dispidMember, [in] GUID *riid, [in] unsigned long lcid, [in] unsigned short wFlags, [in] void *pdispparams, [out] VARIANT *pvarResult, [out] void *pexcepinfo, [out] unsigned int *puArgErr);
+    }
+#endif
+
+    [
+        uuid(6b1f4d11-2c1e-4c4a-9d5e-3a0b7c2e8a01),
+        dual, oleautomation,
+        helpstring("A calculator")
+    ]
+    interface ICalc : IDispatch
+    {
+        [id(1)] HRESULT Add([in] long a, [in] long b, [out, retval] long *r);
+        [id(2)] HRESULT Concat([in] BSTR a, [in] BSTR b, [out, retval] BSTR *r);
+        [id(3)] HRESULT Echo([in] VARIANT v, [out, retval] VARIANT *r);
+        [id(4)] HRESULT NewChild([in] BSTR name, [out, retval] ICalc **r);
+        [id(5), propget] HRESULT Name([out, retval] BSTR *r);
+        [id(5), propput] HRESULT Name([in] BSTR v);
+        [id(6)] HRESULT Fail([in] BSTR msg);
+#ifndef OLDTLB
+        /* (widl's SLTG writer has no SAFEARRAY element types.) */
+        [id(7)] HRESULT Sum([in] SAFEARRAY(long) a, [out, retval] long *r);
+#endif
+        [id(8)] HRESULT Swap([in, out] long *a, [in, out] BSTR *b);
+        [id(9)] HRESULT Pid([out, retval] long *r);
+        [id(10)] HRESULT Call([in] IDispatch *cb, [in] long a, [out, retval] VARIANT *r);
+        [id(11)] HRESULT Scale([in] double x, [in, optional, defaultvalue(2)] long by, [out, retval] double *r);
+    }
+
+#ifndef OLDTLB
+    [uuid(6b1f4d12-2c1e-4c4a-9d5e-3a0b7c2e8a01)]
+    coclass Calc
+    {
+        [default] interface ICalc;
+    }
+#endif
+}

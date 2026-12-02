@@ -1,0 +1,6 @@
+/* The OLE base types the test libraries use (this MinGW has no IDL
+   headers); widl knows them by name. */
+typedef long HRESULT;
+typedef unsigned short *BSTR;
+typedef short VARIANT_BOOL;
+typedef struct tagVARIANT { unsigned short vt; unsigned short r1, r2, r3; double val; } VARIANT;

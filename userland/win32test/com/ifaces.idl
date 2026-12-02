@@ -1,0 +1,22 @@
+/* IUnknown and IDispatch as an interface definition (the library
+   refers to them in stdole2.tlb). */
+import "prelude.idl";
+
+typedef struct GUID { unsigned long Data1; unsigned short Data2; unsigned short Data3; unsigned char Data4[8]; } GUID;
+
+[object, uuid(00000000-0000-0000-C000-000000000046), local]
+interface IUnknown
+{
+    HRESULT QueryInterface([in] GUID *riid, [out] void **ppvObject);
+    unsigned long AddRef();
+    unsigned long Release();
+}
+
+[object, uuid(00020400-0000-0000-C000-000000000046), local]
+interface IDispatch : IUnknown
+{
+    HRESULT GetTypeInfoCount([out] unsigned int *pctinfo);
+    HRESULT GetTypeInfo([in] unsigned int itinfo, [in] unsigned long lcid, [out] void **pptinfo);
+    HRESULT GetIDsOfNames([in] GUID *riid, [in] void *rgszNames, [in] unsigned int cNames, [in] unsigned long lcid, [out] long *rgdispid);
+    HRESULT Invoke([in] long dispidMember, [in] GUID *riid, [in] unsigned long lcid, [in] unsigned short wFlags, [in] void *pdispparams, [out] VARIANT *pvarResult, [out] void *pexcepinfo, [out] unsigned int *puArgErr);
+}

@@ -478,11 +478,6 @@ pub fn load(path: &[u16]) -> Result<&'static TypeLib, u32> {
         return Err(TYPE_E_CANTLOADLIBRARY);
     };
     let lib = parse(&data)?;
-    if let Some(l) = LIBS.with(|l| l.iter().find(|l| l.guid == lib.guid && l.major == lib.major && l.minor == lib.minor).copied()) {
-        if !l.guid.eq(&Guid::NULL) {
-            return Ok(l);
-        }
-    }
     Ok(finish(lib, path))
 }
 
@@ -779,6 +774,18 @@ pub fn reg_path(g: &Guid, major: u16, minor: u16, lcid: u32) -> Option<Vec<u16>>
         k.extend(alloc::format!("\\{l}\\win32").encode_utf16());
         if let Some(p) = reg_get(&k, "") {
             return Some(p);
+        }
+    }
+    // Any language's (a library registered for its own).
+    for l in reg_subkeys(&vk) {
+        if l.iter().all(|&c| char::from_u32(c as u32).is_some_and(|c| c.is_ascii_hexdigit())) {
+            let mut k = vk.clone();
+            k.push(b'\\' as u16);
+            k.extend_from_slice(&l);
+            k.extend(w("\\win32"));
+            if let Some(p) = reg_get(&k, "") {
+                return Some(p);
+            }
         }
     }
     None
