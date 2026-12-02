@@ -863,7 +863,9 @@ of its own, so DDE between two of them crosses processes:
   returned offset in its own DS; with the data in the DGROUP that works,
   and far callers are not affected. (On Windows the near pointer would
   have read the wrong memory.) W16TEST checks a monitor of its own
-  instances and of DDESRV16's in another task.
+  instances and of DDESRV16's in another task. Win32 programs' DDEML
+  (W32USER) is in the same list and speaks the same messages, so
+  registrations and monitors reach across both (docs/WIN32.md).
 
 ### The clipboard
 

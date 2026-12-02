@@ -204,6 +204,9 @@ fn set_error(id: u32, e: u32) {
     if let Some(i) = inst(id) {
         i.last_error = e;
     }
+    if e != 0 {
+        monitor_error(e);
+    }
 }
 
 fn conv(h: u32) -> Option<&'static mut Conv> {
@@ -229,7 +232,13 @@ fn callback(i: u32, ty: u32, fmt: u32, hconv: u32, a: u32, b: u32, data: u32, d1
     if x.callback == 0 {
         return 0;
     }
-    crate::call_n(x.callback, &[ty, fmt, hconv, a, b, data, d1, d2])
+    let fl = x.flags;
+    let r = crate::call_n(x.callback, &[ty, fmt, hconv, a, b, data, d1, d2]);
+    // (Registrations are told once, by the instance that registers.)
+    if !is_monitor(fl) && ty != XTYP_REGISTER && ty != XTYP_UNREGISTER {
+        monitor_callback(ty, fmt, hconv, a, b, data, d1, d2, r);
+    }
+    r
 }
 
 // ---- Instances ----
@@ -245,6 +254,7 @@ fn initialize(p: u32, f: u32, cmd: u32, wide: bool) -> u32 {
         return match inst(id) {
             Some(i) => {
                 i.flags = cmd;
+                register_inst(id);
                 DMLERR_NO_ERROR
             }
             None => DMLERR_INVALIDPARAMETER,
@@ -255,6 +265,7 @@ fn initialize(p: u32, f: u32, cmd: u32, wide: bool) -> u32 {
     let id = s.next_inst;
     s.next_inst += 1;
     s.insts.push(Inst { id, callback: f, flags: cmd, wide, services: Vec::new(), filter: true, last_error: 0, wnd: w });
+    register_inst(id);
     wr(p, 0, id);
     DMLERR_NO_ERROR
 }
@@ -290,6 +301,7 @@ pub extern "stdcall" fn DdeUninitialize(id: u32) -> i32 {
         announce(id, XTYP_UNREGISTER, svc);
     }
     if let Some(w) = inst(id).map(|i| i.wnd).filter(|&w| w != 0) {
+        unregister_inst(w);
         crate::user32::DestroyWindow(w as u32);
     }
     st().insts.retain(|i| i.id != id);
@@ -334,7 +346,9 @@ pub extern "stdcall" fn DdeCreateStringHandleA(id: u32, s: u32, _cp: i32) -> u32
     if inst(id).is_none() || s == 0 {
         return 0;
     }
-    make_str(unsafe { crate::cstr(s as *const u8) }.to_vec())
+    let h = make_str(unsafe { crate::cstr(s as *const u8) }.to_vec());
+    monitor_hsz(MH_CREATE, h);
+    h
 }
 
 #[unsafe(no_mangle)]
@@ -342,11 +356,17 @@ pub extern "stdcall" fn DdeCreateStringHandleW(id: u32, s: u32, _cp: i32) -> u32
     if inst(id).is_none() || s == 0 {
         return 0;
     }
-    make_str(crate::narrow(unsafe { crate::wstr(s as *const u16) }))
+    let h = make_str(crate::narrow(unsafe { crate::wstr(s as *const u16) }));
+    monitor_hsz(MH_CREATE, h);
+    h
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DdeFreeStringHandle(_id: u32, h: u32) -> i32 {
+pub extern "stdcall" fn DdeFreeStringHandle(id: u32, h: u32) -> i32 {
+    // (DDEML's own handles go with id 0: not the program's.)
+    if id != 0 && str_of(h).is_some() {
+        monitor_hsz(MH_DELETE, h);
+    }
     let Some(s) = str_of(h) else { return 0 };
     s.refs -= 1;
     if s.refs == 0 {
@@ -356,10 +376,13 @@ pub extern "stdcall" fn DdeFreeStringHandle(_id: u32, h: u32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DdeKeepStringHandle(_id: u32, h: u32) -> i32 {
+pub extern "stdcall" fn DdeKeepStringHandle(id: u32, h: u32) -> i32 {
     match str_of(h) {
         Some(s) => {
             s.refs += 1;
+            if id != 0 {
+                monitor_hsz(MH_KEEP, h);
+            }
             1
         }
         None => 0,
@@ -497,13 +520,32 @@ pub extern "stdcall" fn DdeFreeDataHandle(h: u32) -> i32 {
 
 // ---- Services ----
 
-/// XTYP_REGISTER or XTYP_UNREGISTER to the other instances.
+/// XTYP_REGISTER or XTYP_UNREGISTER to the other instances, this
+/// process's and the others' (WM_DDEML_REGISTER: the receiver deletes the
+/// atoms); not monitors: they see it as a callback. hsz2 is the
+/// instance-specific name.
 fn announce(from: u32, ty: u32, svc: u32) {
+    let Some(w) = inst(from).map(|i| i.wnd) else { return };
+    let spec = instance_name(svc, w);
+    monitor_callback(ty, 0, 0, svc, spec, 0, 0, 0, 0);
     let skip = if ty == XTYP_REGISTER { CBF_SKIP_REGISTRATIONS } else { CBF_SKIP_UNREGISTRATIONS };
-    let others: Vec<u32> = st().insts.iter().filter(|i| i.id != from && i.flags & skip == 0).map(|i| i.id).collect();
+    let others: Vec<u32> = st().insts.iter().filter(|i| i.id != from && i.flags & skip == 0 && !is_monitor(i.flags)).map(|i| i.id).collect();
     for o in others {
-        callback(o, ty, 0, 0, svc, svc, 0, 0, 0);
+        callback(o, ty, 0, 0, svc, spec, 0, 0, 0);
     }
+    let me = crate::foreign::this_pid();
+    for (pm, fl) in instances() {
+        if dde::window_pid(pm) == me || is_monitor(fl) || fl & skip != 0 {
+            continue;
+        }
+        let (a, s) = (atom_of(svc), atom_of(spec));
+        let b = [a.to_le_bytes(), s.to_le_bytes()].concat();
+        if !give_post(pm, WM_DDEML_REGISTER, (ty == XTYP_REGISTER) as u32, &b) {
+            delete_atom(a);
+            delete_atom(s);
+        }
+    }
+    free_hsz(spec);
 }
 
 /// DdeNameService(inst, service, 0, DNS_REGISTER 1 / DNS_UNREGISTER 2
@@ -524,7 +566,7 @@ pub extern "stdcall" fn DdeNameService(id: u32, svc: u32, _r: u32, cmd: u32) -> 
     if cmd & 1 != 0 && svc != 0 {
         if !i.services.contains(&svc) {
             i.services.push(svc);
-            DdeKeepStringHandle(id, svc);
+            DdeKeepStringHandle(0, svc);
             announce(id, XTYP_REGISTER, svc);
         }
     }
@@ -535,7 +577,7 @@ pub extern "stdcall" fn DdeNameService(id: u32, svc: u32, _r: u32, cmd: u32) -> 
         }
         for s in gone {
             announce(id, XTYP_UNREGISTER, s);
-            DdeFreeStringHandle(id, s);
+            DdeFreeStringHandle(0, s);
         }
     }
     1
@@ -548,7 +590,7 @@ pub extern "stdcall" fn DdeNameService(id: u32, svc: u32, _r: u32, cmd: u32) -> 
 fn servers(client: u32, svc: u32) -> Vec<u32> {
     st().insts
         .iter()
-        .filter(|i| i.id != client && i.flags & APPCMD_CLIENTONLY == 0 && i.flags & CBF_FAIL_CONNECTIONS == 0)
+        .filter(|i| i.id != client && i.flags & APPCMD_CLIENTONLY == 0 && i.flags & CBF_FAIL_CONNECTIONS == 0 && !is_monitor(i.flags))
         .filter(|i| svc == 0 || i.services.contains(&svc) || (!i.filter && i.flags & APPCMD_FILTERINITS == 0))
         .map(|i| i.id)
         .collect()
@@ -576,6 +618,7 @@ fn pair(client: u32, server: u32, svc: u32, topic: u32, cc: u32, list: u32) -> u
             DdeKeepStringHandle(0, h);
         }
     }
+    monitor_conv(c, true);
     if inst(server).is_some_and(|i| i.flags & CBF_SKIP_CONNECT_CONFIRMS == 0) {
         callback(server, XTYP_CONNECT_CONFIRM, 0, s, topic, svc, 0, 0, (server == client) as u32);
     }
@@ -692,6 +735,9 @@ fn disconnect(h: u32, tell: bool) -> bool {
         terminate(h);
         return true;
     }
+    let client_side = if c.client { h } else { c.partner };
+    monitor_conv(client_side, false);
+    let Some(c) = conv(h) else { return false };
     c.connected = false;
     let partner = c.partner;
     if let Some(p) = conv(partner)
@@ -827,12 +873,15 @@ fn transact(h: u32, item: u32, fmt: u32, ty: u32, bytes: Vec<u8>) -> u32 {
             if ok && let Some(c) = conv(h) {
                 c.links.retain(|l| !(l.0 == item && l.1 == fmt));
                 c.links.push((item, fmt, ty));
+                monitor_link(h, item, fmt, ty & XTYPF_NODATA != 0, true);
             }
             ok as u32
         }
         XTYP_ADVSTOP => {
             if let Some(c) = conv(h) {
+                let nodata = c.links.iter().find(|l| l.0 == item && l.1 == fmt).is_some_and(|l| l.2 & XTYPF_NODATA != 0);
                 c.links.retain(|l| !(l.0 == item && l.1 == fmt));
+                monitor_link(h, item, fmt, nodata, false);
             }
             callback(server, XTYP_ADVSTOP, fmt, partner, topic, item, 0, 0, 0);
             1
@@ -964,7 +1013,9 @@ pub const CLASS: &[u8] = b"RS2DDEML";
 
 fn make_window() -> u16 {
     let c = crate::z(CLASS);
-    crate::user32::CreateWindowExA(0, c.as_ptr() as u32, 0, crate::wnd::WS_POPUP, 0, 0, 0, 0, 0, 0, 0, 0) as u16
+    let w = crate::user32::CreateWindowExA(0, c.as_ptr() as u32, 0, crate::wnd::WS_POPUP, 0, 0, 0, 0, 0, 0, 0, 0) as u16;
+    mark_window(w);
+    w
 }
 
 fn c_is_inst_window(w: u16) -> bool {
@@ -1060,6 +1111,14 @@ fn conv_at(w: u16, partner: u32) -> Option<u32> {
 pub fn wnd_proc(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
     let m32 = m as u32;
     match m32 {
+        WM_DDEML_MONITOR => {
+            monitor_event(h, wp, lp as *mut u8);
+            0
+        }
+        WM_DDEML_REGISTER => {
+            registered(h, wp != 0, lp as *mut u8);
+            0
+        }
         WM_DDE_INITIATE => {
             if let Some(id) = inst_of_window(h) {
                 server_initiate(id, h, wp, lp);
@@ -1120,7 +1179,7 @@ fn server_initiate(id: u32, _h: u16, client: u32, lp: u32) {
         return;
     }
     let Some(i) = inst(id) else { return };
-    if i.flags & (APPCMD_CLIENTONLY | CBF_FAIL_CONNECTIONS) != 0 {
+    if i.flags & (APPCMD_CLIENTONLY | CBF_FAIL_CONNECTIONS) != 0 || is_monitor(i.flags) {
         return;
     }
     let (svc, topic) = (hsz_of_atom(lp as u16), hsz_of_atom((lp >> 16) as u16));
@@ -1150,6 +1209,7 @@ fn server_initiate(id: u32, _h: u16, client: u32, lp: u32) {
         }
         let ack = (atom_of(s) as u32) | (atom_of(t) as u32) << 16;
         crate::user32::SendMessageA(client, WM_DDE_ACK, w as u32, ack);
+        monitor_conv(hc, true);
         if inst(id).is_some_and(|i| i.flags & CBF_SKIP_CONNECT_CONFIRMS == 0) {
             callback(id, XTYP_CONNECT_CONFIRM, 0, hc, t, s, 0, 0, 0);
         }
@@ -1245,6 +1305,7 @@ fn server_message(hc: u32, m: u32, lp: u32) {
                     }
                     c.links.push((item, fmt, xf));
                 }
+                monitor_link(hc, item, fmt, xf & XTYPF_NODATA != 0, true);
                 crate::kern::global_free(g);
             } else {
                 free_hsz(item);
@@ -1258,7 +1319,8 @@ fn server_message(hc: u32, m: u32, lp: u32) {
             if let Some(c) = conv(hc) {
                 c.links.retain(|l| !gone.contains(l));
             }
-            for (it, f, _) in gone {
+            for (it, f, xf) in gone {
+                monitor_link(hc, it, f, xf & XTYPF_NODATA != 0, false);
                 callback(id, XTYP_ADVSTOP, f, hc, topic, it, 0, 0, 0);
                 free_hsz(it);
             }
@@ -1335,6 +1397,7 @@ fn initiate_ack(h: u16, server: u32, lp: u32) {
     if let Some(c) = conv(hc) {
         c.h = hc;
     }
+    monitor_conv(hc, true);
     if let Some(c) = st().connecting.as_mut() {
         c.4.push(hc);
     }
@@ -1495,8 +1558,13 @@ fn finish(hc: u32, result: u32, status: u32) {
         if base == XTYP_ADVSTART && status & DDE_FACK != 0 {
             c.links.retain(|l| !(l.0 == item && l.1 == fmt));
             c.links.push((item, fmt, ty));
+            monitor_link(hc, item, fmt, ty & XTYPF_NODATA != 0, true);
         } else if base == XTYP_ADVSTOP {
-            c.links.retain(|l| !(l.0 == item && (fmt == 0 || l.1 == fmt)));
+            let gone: Vec<(u32, u32, u32)> = c.links.iter().copied().filter(|l| l.0 == item && (fmt == 0 || l.1 == fmt)).collect();
+            c.links.retain(|l| !gone.contains(l));
+            for (it, f, fl) in gone {
+                monitor_link(hc, it, f, fl & XTYPF_NODATA != 0, false);
+            }
         }
     }
     let Some(r) = conv(hc).and_then(|c| c.remote.as_mut()) else { return };
@@ -1604,6 +1672,10 @@ fn client_message(hc: u32, m: u32, lp: u32) {
 /// transactions fail.
 fn terminate(hc: u32) {
     let Some(c) = conv(hc) else { return };
+    if c.connected {
+        monitor_conv(hc, false);
+    }
+    let Some(c) = conv(hc) else { return };
     c.connected = false;
     let Some(r) = c.remote.as_mut() else { return };
     if !r.ended {
@@ -1619,6 +1691,10 @@ fn ended(hc: u32) {
     let Some(c) = conv(hc) else { return };
     let (id, was) = (c.inst, c.connected);
     let server = !c.client;
+    if was {
+        monitor_conv(hc, false);
+    }
+    let Some(c) = conv(hc) else { return };
     c.connected = false;
     let Some(r) = c.remote.as_mut() else { return };
     let w = r.wnd;
@@ -1639,4 +1715,453 @@ fn fail_all(hc: u32) {
     while waiting(hc).is_some() {
         finish(hc, 0, 0);
     }
+}
+
+// ---- Monitors, and registrations between processes ----
+//
+// As WIN16's DDEML does it (win16 ddeml.rs), so that Win32 programs' and
+// Windows tasks' DDEML instances see each other: a named shared memory
+// block lists every process's instances (their windows' PM windows and
+// afCmd); XTYP_REGISTER and XTYP_UNREGISTER go to the other processes'
+// instances as WM_DDEML_REGISTER (the service's atom and the
+// instance-specific name's), and an event a monitor (APPCLASS_MONITOR)
+// asked for goes to it as WM_DDEML_MONITOR: the MON*STRUCT in WIN16's
+// form (16-bit fields, string handles as atoms the monitor holds) and a
+// trailer (the sender's process; for a message the PM windows of hwndTo
+// and wParam) in a giveable block. A Win32 monitor makes it Win32's
+// MON*STRUCT, its strings HSZs of its own, for XTYP_MONITOR.
+
+const XTYP_MONITOR: u32 = 0x80f2;
+const APPCLASS_MASK: u32 = 0xf;
+const APPCLASS_MONITOR: u32 = 1;
+const MF_HSZ_INFO: u32 = 0x0100_0000;
+const MF_SENDMSGS: u32 = 0x0200_0000;
+const MF_POSTMSGS: u32 = 0x0400_0000;
+const MF_CALLBACKS: u32 = 0x0800_0000;
+const MF_ERRORS: u32 = 0x1000_0000;
+const MF_LINKS: u32 = 0x2000_0000;
+const MF_CONV: u32 = 0x4000_0000;
+const MH_CREATE: u16 = 1;
+const MH_KEEP: u16 = 2;
+const MH_DELETE: u16 = 3;
+const WM_DDEML_REGISTER: u32 = 0x03ee;
+const WM_DDEML_MONITOR: u32 = 0x03ef;
+/// The PM window ID of DDEML's windows (WIN16's too): a DDEML partner.
+const DDEML_ID: u16 = 0xdde1;
+
+const REG_NAME: &[u8] = b"\\SHAREMEM\\WIN16\\DDEML\0";
+const REG_SLOTS: usize = 64;
+
+unsafe extern "C" {
+    #[link_name = "DOSCALLS.303"]
+    fn DosGiveSharedMem(p: *const u8, pid: u32, flags: u32) -> u32;
+    #[link_name = "PMWIN.844"]
+    fn WinQueryWindowUShort(h: u32, i: i32) -> u32;
+}
+
+struct Registry {
+    slots: [[u32; 2]; REG_SLOTS],
+}
+
+fn registry() -> Option<&'static mut Registry> {
+    static P: crate::Global<usize> = crate::Global::new(0);
+    if *P.get() == 0 {
+        let mut p: *mut u8 = core::ptr::null_mut();
+        let rw = os2::PAG_READ | os2::PAG_WRITE;
+        let size = core::mem::size_of::<Registry>() as u32;
+        unsafe {
+            if os2::DosGetNamedSharedMem(&mut p, REG_NAME.as_ptr(), rw) != 0
+                && os2::DosAllocSharedMem(&mut p, REG_NAME.as_ptr(), size, rw | os2::PAG_COMMIT) != 0
+                && os2::DosGetNamedSharedMem(&mut p, REG_NAME.as_ptr(), rw) != 0
+            {
+                return None;
+            }
+        }
+        *P.get() = p as usize;
+    }
+    unsafe { (*P.get() as *mut Registry).as_mut() }
+}
+
+fn alive(pm: u32) -> bool {
+    pm != 0 && unsafe { crate::pm::WinIsWindow(crate::hab(), pm) } != 0
+}
+
+fn is_monitor(fl: u32) -> bool {
+    fl & APPCLASS_MASK == APPCLASS_MONITOR
+}
+
+/// A DDEML window's PM window marked as DDEML's (a plain popup: one PM
+/// window, whose ID counts for nothing else).
+fn mark_window(w: u16) {
+    if let Some(x) = crate::wnd::wnd(w)
+        && x.client != 0
+        && x.client == x.frame
+    {
+        unsafe { crate::pm::WinSetWindowUShort(x.client, crate::pm::QWS_ID, DDEML_ID) };
+    }
+}
+
+/// Is a PM window a DDEML window (ours, another process's, a Windows
+/// task's)?
+fn is_ddeml_window(pm: u32) -> bool {
+    pm != 0 && unsafe { WinQueryWindowUShort(pm, crate::pm::QWS_ID) } as u16 == DDEML_ID
+}
+
+/// Enter (or update) an instance in the list.
+fn register_inst(id: u32) {
+    let Some(i) = inst(id) else { return };
+    let (pm, fl) = (dde::pm_of(i.wnd as u32), i.flags);
+    let Some(r) = registry() else { return };
+    if pm == 0 {
+        return;
+    }
+    let slot = r.slots.iter().position(|s| s[0] == pm).or_else(|| r.slots.iter().position(|s| !alive(s[0])));
+    if let Some(k) = slot {
+        r.slots[k] = [pm, fl];
+    }
+}
+
+fn unregister_inst(w: u16) {
+    let pm = dde::pm_of(w as u32);
+    if let Some(r) = registry() {
+        for s in r.slots.iter_mut().filter(|s| s[0] == pm && pm != 0) {
+            *s = [0, 0];
+        }
+    }
+}
+
+/// Every process's instances' PM windows, with their afCmd.
+fn instances() -> Vec<(u32, u32)> {
+    let Some(r) = registry() else { return Vec::new() };
+    r.slots.iter().filter(|s| alive(s[0])).map(|s| (s[0], s[1])).collect()
+}
+
+/// Is any monitor watching for `mf`? (Cheap: most DDE has none.)
+fn monitoring(mf: u32) -> bool {
+    let Some(r) = registry() else { return false };
+    r.slots.iter().any(|s| s[0] != 0 && is_monitor(s[1]) && s[1] & mf != 0 && alive(s[0]))
+}
+
+/// Post one of DDEML's messages to an instance window of any process,
+/// with `bytes` in a giveable block (lParam) the receiver frees.
+fn give_post(pm: u32, m: u32, wp: u32, bytes: &[u8]) -> bool {
+    let mut p: *mut u8 = core::ptr::null_mut();
+    let fl = os2::PAG_READ | os2::PAG_WRITE | os2::PAG_COMMIT | os2::OBJ_GIVEABLE;
+    if unsafe { os2::DosAllocSharedMem(&mut p, core::ptr::null(), bytes.len().max(1) as u32, fl) } != 0 {
+        return false;
+    }
+    unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), p, bytes.len()) };
+    let (me, them) = (crate::foreign::this_pid(), dde::window_pid(pm));
+    if them != me && unsafe { DosGiveSharedMem(p, them, os2::PAG_READ | os2::PAG_WRITE) } != 0 {
+        unsafe { os2::DosFreeMem(p) };
+        return false;
+    }
+    let ok = unsafe { crate::pm::WinPostMsg(pm, dde::W16X | m, wp, p as u32) } != 0;
+    if them != me || !ok {
+        unsafe { os2::DosFreeMem(p) };
+    }
+    ok
+}
+
+/// A MON*STRUCT in WIN16's form being made.
+struct Mon {
+    b: Vec<u8>,
+    /// Atoms made for its string handles (let go once it is sent).
+    atoms: Vec<u16>,
+}
+
+impl Mon {
+    fn new(cb: u16) -> Mon {
+        Mon { b: cb.to_le_bytes().to_vec(), atoms: Vec::new() }
+    }
+    fn w(&mut self, x: u16) -> &mut Mon {
+        self.b.extend_from_slice(&x.to_le_bytes());
+        self
+    }
+    fn l(&mut self, x: u32) -> &mut Mon {
+        self.b.extend_from_slice(&x.to_le_bytes());
+        self
+    }
+    /// A string handle: its atom.
+    fn s(&mut self, h: u32) -> &mut Mon {
+        let a = atom_of(h);
+        if a != 0 {
+            self.atoms.push(a);
+        }
+        self.l(a as u32)
+    }
+}
+
+fn now() -> u32 {
+    unsafe { crate::pm::WinGetCurrentTime(crate::hab()) }
+}
+
+/// Where the string handles of each MON*STRUCT (WIN16's form) are.
+fn hsz_fields(mf: u32) -> &'static [usize] {
+    match mf {
+        MF_CALLBACKS => &[22, 26],
+        MF_CONV => &[10, 14],
+        MF_LINKS => &[12, 16, 20],
+        _ => &[],
+    }
+}
+
+fn add_atom_ref(a: u16) -> u16 {
+    let n = atom_name(a);
+    if n.is_empty() {
+        return 0;
+    }
+    let z = crate::z(&n);
+    unsafe { WinAddAtom(WinQuerySystemAtomTable(), z.as_ptr()) as u16 }
+}
+
+fn release(b: &[u8], fields: &[usize], held: u32) {
+    for (k, &at) in fields.iter().enumerate() {
+        if held & 1 << k != 0 && at + 2 <= b.len() {
+            delete_atom(u16::from_le_bytes([b[at], b[at + 1]]));
+        }
+    }
+}
+
+/// Report an event to the monitors that asked for `mf` (the structure
+/// is made only when one did); `pms`: a message's PM windows of hwndTo
+/// and wParam.
+fn monitor_with(mf: u32, pms: Option<(u32, u32)>, make: impl FnOnce() -> Mon) {
+    if crate::kern::host().is_some() || !monitoring(mf) {
+        return;
+    }
+    let mon = make();
+    let mut bytes = mon.b;
+    let cb = bytes.len();
+    bytes[0..2].copy_from_slice(&(cb as u16).to_le_bytes());
+    let (to, wp) = pms.unwrap_or((0, 0));
+    bytes.extend_from_slice(&crate::foreign::this_pid().to_le_bytes());
+    bytes.extend_from_slice(&to.to_le_bytes());
+    bytes.extend_from_slice(&wp.to_le_bytes());
+    let fields = hsz_fields(mf);
+    for (pm, fl) in instances() {
+        if !is_monitor(fl) || fl & mf == 0 {
+            continue;
+        }
+        // The monitor holds the strings until it has seen them.
+        let mut held = 0u32;
+        for (k, &at) in fields.iter().enumerate() {
+            let a = u16::from_le_bytes([bytes[at], bytes[at + 1]]);
+            if a >= 0xc000 && add_atom_ref(a) != 0 {
+                held |= 1 << k;
+            }
+        }
+        if !fields.is_empty() {
+            bytes[cb + 4..cb + 8].copy_from_slice(&held.to_le_bytes());
+        }
+        if !give_post(pm, WM_DDEML_MONITOR, mf >> 24, &bytes) {
+            release(&bytes, fields, held);
+        }
+    }
+    for a in mon.atoms {
+        delete_atom(a);
+    }
+}
+
+/// MF_HSZ_INFO: a string handle made, kept or freed.
+fn monitor_hsz(action: u16, h: u32) {
+    monitor_with(MF_HSZ_INFO, None, || {
+        let name = str_of(h).map(|s| s.name.clone()).unwrap_or_default();
+        // MONHSZSTRUCT: cb, fsAction, dwTime, hsz, hTask, wReserved, str.
+        let mut m = Mon::new(0);
+        m.w(action).l(now()).l(h).w(0).w(0);
+        m.b.extend_from_slice(&name);
+        m.b.push(0);
+        m
+    });
+}
+
+/// MF_SENDMSGS, MF_POSTMSGS: a DDE message sent or posted (user32.rs).
+pub fn monitor_msg(posted: bool, to: u32, m: u32, wp: u32, lp: u32) {
+    let m = m & 0xffff;
+    if !(WM_DDE_INITIATE..=WM_DDE_EXECUTE).contains(&m) {
+        return;
+    }
+    let broadcast = to == 0xffff || to == 0xffff_ffff;
+    let pms = (if broadcast { 0xffff } else { dde::pm_of(to) }, dde::pm_of(wp));
+    monitor_with(if posted { MF_POSTMSGS } else { MF_SENDMSGS }, Some(pms), || {
+        // A packed lParam as its two words.
+        let lp = if posted && matches!(m, WM_DDE_ACK | WM_DDE_DATA | WM_DDE_POKE | WM_DDE_ADVISE) {
+            let (lo, hi) = crate::user2::unpack_dde(m, lp);
+            lo & 0xffff | hi << 16
+        } else {
+            lp
+        };
+        // MONMSGSTRUCT: cb, hwndTo, dwTime, hTask, wMsg, wParam, lParam.
+        let mut b = Mon::new(0);
+        b.w(if broadcast { 0xffff } else { to as u16 }).l(now()).w(0).w(m as u16).w(wp as u16).l(lp);
+        b
+    });
+}
+
+/// MF_ERRORS.
+fn monitor_error(e: u32) {
+    monitor_with(MF_ERRORS, None, || {
+        // MONERRSTRUCT: cb, wLastError, dwTime, hTask.
+        let mut b = Mon::new(0);
+        b.w(e as u16).l(now()).w(0);
+        b
+    });
+}
+
+/// MF_CALLBACKS: an instance's callback ran.
+#[allow(clippy::too_many_arguments)]
+fn monitor_callback(ty: u32, fmt: u32, hconv: u32, hsz1: u32, hsz2: u32, data: u32, d1: u32, d2: u32, ret: u32) {
+    monitor_with(MF_CALLBACKS, None, || {
+        // MONCBSTRUCT: cb, wReserved, dwTime, hTask, dwRet, wType, wFmt,
+        // hConv, hsz1, hsz2, hData, dwData1, dwData2.
+        let mut b = Mon::new(0);
+        b.w(0).l(now()).w(0).l(ret).w(ty as u16).w(fmt as u16).l(hconv).s(hsz1).s(hsz2).l(data).l(d1).l(d2);
+        b
+    });
+}
+
+/// A conversation's (client, server) handles for the monitors: another
+/// process's side is its window's PM window (as WIN16's DDEML names a
+/// server conversation).
+fn handles(c: &Conv) -> (u32, u32) {
+    let other = match &c.remote {
+        Some(r) => dde::pm_of(r.partner),
+        None => c.partner,
+    };
+    let own = match &c.remote {
+        // (WIN16's client knows our server conversation by its window.)
+        Some(r) if !c.client => dde::pm_of(r.wnd as u32),
+        _ => c.h,
+    };
+    if c.client { (own, other) } else { (other, own) }
+}
+
+/// Does this side of a conversation tell the monitors about it? The
+/// client does; a server when its client is no DDEML client.
+fn reports(c: &Conv) -> bool {
+    c.client || c.remote.as_ref().is_some_and(|r| !is_ddeml_window(dde::pm_of(r.partner)))
+}
+
+/// MF_CONV: a conversation made or ended.
+fn monitor_conv(hc: u32, connect: bool) {
+    let Some(c) = conv(hc) else { return };
+    if !reports(c) {
+        return;
+    }
+    let (svc, topic, (client, server)) = (c.service, c.topic, handles(c));
+    monitor_with(MF_CONV, None, || {
+        // MONCONVSTRUCT: cb, fConnect, dwTime, hTask, hszSvc, hszTopic,
+        // hConvClient, hConvServer.
+        let mut b = Mon::new(0);
+        b.w(connect as u16).l(now()).w(0).s(svc).s(topic).l(client).l(server);
+        b
+    });
+}
+
+/// MF_LINKS: an advise loop started or stopped.
+fn monitor_link(hc: u32, item: u32, fmt: u32, nodata: bool, established: bool) {
+    let Some(c) = conv(hc) else { return };
+    if !reports(c) {
+        return;
+    }
+    let (svc, topic, server, (client_h, server_h)) = (c.service, c.topic, !c.client, handles(c));
+    monitor_with(MF_LINKS, None, || {
+        // MONLINKSTRUCT: cb, dwTime, hTask, fEstablished, fNoData, hszSvc,
+        // hszTopic, hszItem, wFmt, fServer, hConvServer, hConvClient.
+        let mut b = Mon::new(0);
+        b.l(now()).w(0).w(established as u16).w(nodata as u16).s(svc).s(topic).s(item).w(fmt as u16).w(server as u16).l(server_h).l(client_h);
+        b
+    });
+}
+
+/// A WM_DDEML_MONITOR at a monitor's window: Win32's MON*STRUCT for
+/// XTYP_MONITOR.
+fn monitor_event(h: u16, mf: u32, p: *mut u8) {
+    if p.is_null() {
+        return;
+    }
+    let cb = unsafe { (p as *const u16).read_unaligned() } as usize;
+    let b = unsafe { core::slice::from_raw_parts(p, cb.max(2)) }.to_vec();
+    let tail = |i: usize| unsafe { (p.add(cb + 4 * i) as *const u32).read_unaligned() };
+    let (from, to, wpm) = (tail(0), tail(1), tail(2));
+    unsafe { os2::DosFreeMem(p) };
+    let mf = mf << 24;
+    let fields = hsz_fields(mf);
+    let held = if fields.is_empty() { 0 } else { to };
+    let w = |at: usize| if at + 2 <= b.len() { u16::from_le_bytes([b[at], b[at + 1]]) as u32 } else { 0 };
+    let l = |at: usize| if at + 4 <= b.len() { u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]]) } else { 0 };
+    let mut made = Vec::new();
+    let mut hsz = |at: usize| {
+        let h = hsz_of_atom(w(at) as u16);
+        if h != 0 {
+            made.push(h);
+        }
+        h
+    };
+    let own = from == crate::foreign::this_pid();
+    let mut o: Vec<u32> = alloc::vec![0];
+    match mf {
+        MF_HSZ_INFO => {
+            o.extend([w(2), l(4), l(8), from]);
+        }
+        MF_SENDMSGS | MF_POSTMSGS => {
+            let hwnd = |v: u32, pm: u32| if v == 0xffff || own || pm == 0 { v } else if pm == 0xffff { 0xffff } else { dde::hwnd_for(pm) };
+            let lp = l(14);
+            // ..., DDEML_MSG_HOOK_DATA: uiLo, uiHi, cbData, Data[8].
+            o.extend([hwnd(w(2), to), l(4), from, w(10), hwnd(w(12), wpm), lp, lp & 0xffff, lp >> 16, 0]);
+            o.extend([0; 8]);
+        }
+        MF_CALLBACKS => {
+            // ..., CONVCONTEXT, cbData, Data[8].
+            o.extend([l(4), from, l(10), w(14), w(16), l(18), hsz(22), hsz(26), l(30), l(34), l(38)]);
+            o.extend([0; CC / 4 + 1 + 8]);
+        }
+        MF_CONV => o.extend([w(2), l(4), from, hsz(10), hsz(14), l(18), l(22)]),
+        MF_LINKS => o.extend([l(2), from, w(8), w(10), hsz(12), hsz(16), hsz(20), w(24), w(26), l(28), l(32)]),
+        MF_ERRORS => o.extend([w(2), l(4), from]),
+        _ => {}
+    }
+    let mut bytes: Vec<u8> = o.iter().flat_map(|v| v.to_le_bytes()).collect();
+    if mf == MF_HSZ_INFO {
+        bytes.extend_from_slice(unsafe { crate::cstr(b.as_ptr().add(16.min(b.len()))) });
+        bytes.push(0);
+    }
+    let n = bytes.len() as u32;
+    bytes[0..4].copy_from_slice(&n.to_le_bytes());
+    if let Some(id) = st().insts.iter().find(|i| i.wnd == h && is_monitor(i.flags)).map(|i| i.id) {
+        let d = new_data(bytes, 0, 0, false);
+        callback(id, XTYP_MONITOR, 0, 0, 0, 0, d, 0, mf);
+        free_data(d);
+    }
+    for h in made {
+        free_hsz(h);
+    }
+    release(&b, fields, held);
+}
+
+/// The instance-specific name of a service (XTYP_REGISTER's hsz2):
+/// "NAME(0xHHHHHHHH)" with the instance's window's PM window.
+fn instance_name(svc: u32, w: u16) -> u32 {
+    let mut n = str_of(svc).map(|s| s.name.clone()).unwrap_or_default();
+    n.extend_from_slice(alloc::format!("(0x{:08x})", dde::pm_of(w as u32)).as_bytes());
+    make_str(n)
+}
+
+/// A WM_DDEML_REGISTER at an instance's window.
+fn registered(h: u16, register: bool, p: *mut u8) {
+    if p.is_null() {
+        return;
+    }
+    let (a, s) = unsafe { ((p as *const u16).read_unaligned(), (p as *const u16).add(1).read_unaligned()) };
+    unsafe { os2::DosFreeMem(p) };
+    let skip = if register { CBF_SKIP_REGISTRATIONS } else { CBF_SKIP_UNREGISTRATIONS };
+    if let Some(id) = st().insts.iter().find(|i| i.wnd == h && !is_monitor(i.flags) && i.flags & skip == 0).map(|i| i.id) {
+        let (svc, spec) = (hsz_of_atom(a), hsz_of_atom(s));
+        callback(id, if register { XTYP_REGISTER } else { XTYP_UNREGISTER }, 0, 0, svc, spec, 0, 0, 0);
+        free_hsz(svc);
+        free_hsz(spec);
+    }
+    delete_atom(a);
+    delete_atom(s);
 }

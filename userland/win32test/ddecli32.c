@@ -11,7 +11,10 @@
  * between processes (docs/WIN32.md). "DDECLI32 START" only starts
  * DDESRV32 and returns once it answers, for DDECLI16 to talk to it.
  * Then (or alone: "DDECLI32 PM") a PM program's DDE server, PMXTEST
- * DDESERVER, in messages and with DDEML: PM's DDE bridged. */
+ * DDESERVER, in messages and with DDEML: PM's DDE bridged. Meanwhile a
+ * DDEML instance of this process sees the server's XTYP_REGISTER and
+ * XTYP_UNREGISTER, and a monitor (APPCLASS_MONITOR) the server process's
+ * callbacks, conversations and advise loops (XTYP_MONITOR). */
 
 #include <windows.h>
 #include <dde.h>
@@ -209,6 +212,105 @@ static void messages(const char *exe)
     wait_for(&terminated, FALSE, 5000);
     check(terminated, "WM_DDE_TERMINATE: the server's WM_DDE_TERMINATE");
     server = 0;
+}
+
+/* ---- Another process's registrations, a monitor ---- */
+
+static DWORD watch, mon;
+static int registered, unregistered, mon_exec, mon_conv, mon_link, mon_msgs;
+static char reg_svc[64], reg_spec[64];
+
+static HDDEDATA CALLBACK WatchCallback(UINT type, UINT fmt, HCONV conv, HSZ hsz1, HSZ hsz2,
+                                       HDDEDATA hdata, ULONG_PTR d1, ULONG_PTR d2)
+{
+    char n[64];
+    DdeQueryStringA(watch, hsz1, n, sizeof n, CP_WINANSI);
+    if (lstrcmpiA(n, "RS2DDE") != 0)
+        return 0;
+    if (type == XTYP_REGISTER) {
+        lstrcpyA(reg_svc, n);
+        DdeQueryStringA(watch, hsz2, reg_spec, sizeof reg_spec, CP_WINANSI);
+        registered++;
+    } else if (type == XTYP_UNREGISTER) {
+        unregistered++;
+    }
+    return 0;
+}
+
+static HDDEDATA CALLBACK MonCallback(UINT type, UINT fmt, HCONV conv, HSZ hsz1, HSZ hsz2,
+                                     HDDEDATA hdata, ULONG_PTR d1, ULONG_PTR d2)
+{
+    char n[64];
+    DWORD me = GetCurrentProcessId();
+    if (type != XTYP_MONITOR || !hdata)
+        return 0;
+    switch (d2) {
+    case MF_CALLBACKS: {
+        MONCBSTRUCT *m = (MONCBSTRUCT *)DdeAccessData(hdata, NULL);
+        /* (Windows' is 120 bytes; Open Watcom's enums in CONVCONTEXT's
+         * SECURITY_QUALITY_OF_SERVICE are bytes: its sizeof is less.) */
+        if (m && m->cb == 120 && (DWORD)(ULONG_PTR)m->hTask != me && m->wType == XTYP_EXECUTE)
+            mon_exec++;
+        DdeUnaccessData(hdata);
+        break;
+    }
+    case MF_CONV: {
+        MONCONVSTRUCT *m = (MONCONVSTRUCT *)DdeAccessData(hdata, NULL);
+        n[0] = 0;
+        if (m && m->cb == sizeof *m)
+            DdeQueryStringA(mon, m->hszSvc, n, sizeof n, CP_WINANSI);
+        if (m && (DWORD)(ULONG_PTR)m->hTask != me && m->fConnect && lstrcmpiA(n, "RS2DDE") == 0)
+            mon_conv++;
+        DdeUnaccessData(hdata);
+        break;
+    }
+    case MF_LINKS: {
+        MONLINKSTRUCT *m = (MONLINKSTRUCT *)DdeAccessData(hdata, NULL);
+        n[0] = 0;
+        if (m && m->cb == sizeof *m)
+            DdeQueryStringA(mon, m->hszItem, n, sizeof n, CP_WINANSI);
+        if (m && (DWORD)(ULONG_PTR)m->hTask != me && m->fEstablished && m->fServer && lstrcmpiA(n, "Counter") == 0)
+            mon_link++;
+        DdeUnaccessData(hdata);
+        break;
+    }
+    case MF_POSTMSGS: {
+        MONMSGSTRUCT *m = (MONMSGSTRUCT *)DdeAccessData(hdata, NULL);
+        /* The server's WM_DDE_DATA to our window. */
+        if (m && m->cb == sizeof *m && (DWORD)(ULONG_PTR)m->hTask != me && m->wMsg == WM_DDE_DATA && m->hwndTo == hMain)
+            mon_msgs++;
+        DdeUnaccessData(hdata);
+        break;
+    }
+    }
+    return 0;
+}
+
+/* Before the server starts: an instance for its registrations, a
+ * monitor for what it does. */
+static void watch_start(void)
+{
+    check(DdeInitializeA(&watch, WatchCallback, APPCMD_CLIENTONLY, 0) == DMLERR_NO_ERROR, "DdeInitialize: an instance to see registrations");
+    check(DdeInitializeA(&mon, MonCallback, APPCLASS_MONITOR | MF_CALLBACKS | MF_CONV | MF_LINKS | MF_POSTMSGS, 0) == DMLERR_NO_ERROR,
+          "DdeInitialize: APPCLASS_MONITOR");
+}
+
+static void watch_registered(void)
+{
+    wait_for(&registered, 0, 3000);
+    check(registered > 0, "XTYP_REGISTER RS2DDE from the server process");
+    check(_strnicmp(reg_spec, "RS2DDE(0x", 9) == 0, "XTYP_REGISTER's hsz2: the instance-specific name");
+}
+
+static void watch_end(void)
+{
+    wait_for(&unregistered, 0, 3000);
+    check(unregistered > 0, "XTYP_UNREGISTER RS2DDE as the server quits");
+    check(mon_conv > 0, "XTYP_MONITOR MF_CONV: the server process's conversation with RS2DDE");
+    check(mon_link > 0, "XTYP_MONITOR MF_LINKS: the server's advise loop on Counter");
+    check(mon_exec > 0, "XTYP_MONITOR MF_CALLBACKS: the server's XTYP_EXECUTE");
+    check(mon_msgs > 0, "XTYP_MONITOR MF_POSTMSGS: the server's WM_DDE_DATA to us");
+    check(DdeUninitialize(mon) && DdeUninitialize(watch), "DdeUninitialize of both");
 }
 
 /* ---- DDEML ---- */
@@ -500,8 +602,11 @@ int main(int argc, char **argv)
     if (argc > 1 && _stricmp(argv[1], "pm") == 0) {
         pm_server();
     } else {
+        watch_start();
         messages(exe);
+        watch_registered();
         ddeml();
+        watch_end();
         if (argc < 2)
             pm_server();
     }

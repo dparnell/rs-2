@@ -1058,6 +1058,10 @@ pub extern "stdcall" fn SendMessageW(h: u32, m: u32, wp: u32, lp: u32) -> u32 {
 }
 
 fn send(h: u32, m: u32, wp: u32, lp: u32, wide: bool) -> u32 {
+    // DDEML's monitors (MF_SENDMSGS; WIN16 tells its own).
+    if (0x3e0..=0x3e8).contains(&(m & 0xffff)) {
+        crate::ddeml::monitor_msg(false, h, m, wp, lp);
+    }
     if h == 0xffff || h == 0xffff_ffff {
         for t in wnd::top_levels() {
             wnd::deliver(t, m as u16, wp, lp, wide);
@@ -1113,6 +1117,9 @@ pub extern "stdcall" fn SendNotifyMessageW(h: u32, m: u32, wp: u32, lp: u32) -> 
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn PostMessageA(h: u32, m: u32, wp: u32, lp: u32) -> i32 {
+    if (0x3e0..=0x3e8).contains(&(m & 0xffff)) {
+        crate::ddeml::monitor_msg(true, h, m, wp, lp);
+    }
     if let Some(p) = crate::foreign::pm(h) {
         return crate::foreign::post(p, m, wp, lp) as i32;
     }

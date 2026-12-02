@@ -179,7 +179,7 @@ fn this_pid() -> u32 {
     crate::foreign::this_pid()
 }
 
-fn window_pid(pm: u32) -> u32 {
+pub fn window_pid(pm: u32) -> u32 {
     let (mut p, mut t) = (0, 0);
     unsafe { WinQueryWindowProcess(pm, &mut p, &mut t) };
     p
@@ -200,7 +200,7 @@ pub fn is_peer(pm: u32) -> bool {
 
 /// The PM window of an HWND given as wParam (ours, or another
 /// process's).
-fn pm_of(h: u32) -> u32 {
+pub fn pm_of(h: u32) -> u32 {
     if let Some(p) = crate::foreign::pm(h) {
         return p;
     }
@@ -209,7 +209,7 @@ fn pm_of(h: u32) -> u32 {
 
 /// The HWND for the PM window in mp1: our window's, else another
 /// process's (tagged).
-fn hwnd_for(pm: u32) -> u32 {
+pub fn hwnd_for(pm: u32) -> u32 {
     let h = crate::wnd::hwnd_of(pm);
     if h != 0 { h as u32 } else { crate::foreign::TAG | pm }
 }

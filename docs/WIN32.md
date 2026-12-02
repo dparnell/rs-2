@@ -382,7 +382,11 @@ told otherwise); `cargo xtask build` puts them on drive C: as
   then with DDEML (synchronous and TIMEOUT_ASYNC transactions, an
   advise loop, DdeQueryConvInfo, XTYP_DISCONNECT as the server quits)
   and ends with `ddecli32 done: 0 failure(s)`. `DDECLI32 16` does the
-  same with WIN16's DDESRV16. `DDECLI32 START` only starts DDESRV32 and
+  same with WIN16's DDESRV16. Meanwhile an instance of DDECLI32's sees
+  the server process's XTYP_REGISTER (with its instance-specific name)
+  and XTYP_UNREGISTER, and a monitor its MF_CONV, MF_LINKS,
+  MF_CALLBACKS and MF_POSTMSGS (XTYP_MONITOR) across the processes.
+  `DDECLI32 START` only starts DDESRV32 and
   returns once it answers: `--init 'CMD.EXE /C RS2\DDECLI32.EXE START &
   RS2\DDECLI16.EXE'` has WIN16's client talk to the Win32 server
   (`ddecli16 done: 0 failure(s)`). Last (alone: `DDECLI32 PM`) it
@@ -697,9 +701,23 @@ synchronous transaction runs the thread's messages until its answer
 comes or the timeout passes (DMLERR_*ACKTIMEOUT). So a Win32 DDEML
 client reaches Win32 DDEML or DDE-message servers in other processes,
 Windows tasks' (WIN16's DDEML) and PM programs' DDE servers, and all
-of them reach a Win32 DDEML server. Not done:
-XTYP_REGISTER/UNREGISTER and XTYP_MONITOR across processes,
-DdeEnableCallback's holding back, DdeAbandonTransaction.
+of them reach a Win32 DDEML server. Registrations and monitors reach
+other processes as WIN16's DDEML sends them between tasks
+(docs/WIN16.md): every instance is in a shared list
+(`\SHAREMEM\WIN16\DDEML`: its window's PM window and afCmd), so
+DdeNameService's XTYP_REGISTER and XTYP_UNREGISTER (hsz2 the
+instance-specific `NAME(0xHHHHHHHH)`) reach every process's instances
+(DDEML's message 0x3EE) and a monitor (APPCLASS_MONITOR with MF_ flags)
+gets every process's events (0x3EF): MF_HSZ_INFO, MF_SENDMSGS and
+MF_POSTMSGS (each WM_DDE_* message a Win32 program sends or posts),
+MF_CALLBACKS, MF_ERRORS, MF_CONV and MF_LINKS (told by the client, or
+by the server when its client is no DDEML client; DDEML's windows have
+the PM window ID 0xDDE1). The structure travels in WIN16's 16-bit form,
+string handles as atoms the monitor holds; a Win32 monitor gets Win32's
+MON*STRUCT (MONCBSTRUCT 120 bytes, MONMSGSTRUCT 72) with HSZs of its
+own and hTask the sender's process ID, and a Windows task's monitor
+sees Win32 programs' DDE. Not done: DdeEnableCallback's holding back,
+DdeAbandonTransaction.
 GetCharWidth(32)W measures a character as the W text functions draw
 it (narrowed through the process code page), so it agrees with
 GetTextExtentPoint32W; widths are kept to 65535 pels, not 255.
