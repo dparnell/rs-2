@@ -1236,3 +1236,40 @@ pub extern "stdcall" fn GetFontRealizationInfo(h: u32, p: u32) -> i32 {
     }
     1
 }
+
+/// The face names fonts were asked for (CreateFont's), by handle.
+static ALIASES: crate::Global<BTreeMap<u16, Vec<u8>>> = crate::Global::new(BTreeMap::new());
+
+pub fn set_alias(h: u16, face: &[u8]) {
+    let n = &face[..face.iter().position(|&c| c == 0).unwrap_or(face.len())];
+    let n = n.trim_ascii();
+    if n.is_empty() {
+        ALIASES.get().remove(&h);
+    } else {
+        ALIASES.get().insert(h, n.to_vec());
+    }
+}
+
+pub fn alias(h: u16) -> Option<Vec<u8>> {
+    ALIASES.get().get(&h).cloned()
+}
+
+pub fn forget_alias(h: u16) {
+    ALIASES.get().remove(&h);
+}
+
+/// GetTextFaceAliasW(hdc, n, buffer): the face name the DC's font was
+/// asked for when it is drawn with another face ("MS Shell Dlg" drawn as
+/// MS Sans Serif), else GetTextFace's.
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn GetTextFaceAliasW(h: u32, n: i32, p: u32) -> i32 {
+    crate::gdi32::text_face_as(h, n, p, true, true)
+}
+
+/// GetFontAssocStatus(hdc): no font association (the DBCS fonts Windows
+/// links to an ANSI one): 0.
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn GetFontAssocStatus(h: u32) -> u32 {
+    let _ = dc(h16(h));
+    0
+}

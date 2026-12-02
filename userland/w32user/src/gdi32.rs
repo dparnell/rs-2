@@ -1216,7 +1216,9 @@ pub extern "stdcall" fn ExtCreatePen(style: u32, width: u32, lb: u32, _n: u32, _
 /// CreateFont's arguments to a font.
 fn font(height: i32, width: i32, weight: i32, italic: u32, underline: u32, pitch: u32, face: &[u8]) -> u32 {
     let weight = if weight <= 0 { 400 } else { weight as u16 };
-    gdi::new_obj(Obj::Font(gdi::font_of(height, width, weight, italic & 0xff != 0, underline & 0xff != 0, pitch as u8, face))) as u32
+    let h = gdi::new_obj(Obj::Font(gdi::font_of(height, width, weight, italic & 0xff != 0, underline & 0xff != 0, pitch as u8, face)));
+    crate::gdi2::set_alias(h, face);
+    h as u32
 }
 
 #[unsafe(no_mangle)]
@@ -1541,11 +1543,21 @@ pub extern "stdcall" fn GetTextMetricsW(h: u32, p: u32) -> i32 {
     text_metrics(h, p, true)
 }
 
-fn text_face(h: u32, cb: i32, buf: u32, wide: bool) -> i32 {
-    let face: &[u8] = match dc(h16(h)).and_then(|d| obj(d.s.font)) {
+pub fn text_face(h: u32, cb: i32, buf: u32, wide: bool) -> i32 {
+    text_face_as(h, cb, buf, wide, false)
+}
+
+/// GetTextFace (or, `alias`, GetTextFaceAlias: the name the font was
+/// asked for where it is drawn with another face).
+pub fn text_face_as(h: u32, cb: i32, buf: u32, wide: bool, alias: bool) -> i32 {
+    let font = dc(h16(h)).map_or(0, |d| d.s.font);
+    let real: &[u8] = match obj(font) {
         Some(Obj::Font(f)) => face_name(&f),
         _ => b"System",
     };
+    let asked = if alias { crate::gdi2::alias(font) } else { None };
+    let asked = asked.filter(|a| !a.eq_ignore_ascii_case(real));
+    let face: &[u8] = asked.as_deref().unwrap_or(real);
     if buf == 0 {
         return face.len() as i32 + 1;
     }

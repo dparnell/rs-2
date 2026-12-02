@@ -595,7 +595,9 @@ another drawn pel by pel), PolyTextOut, TranslateCharsetInfo,
 EnumObjects (the 16 VGA colours' pens and brushes, the hatches),
 GetCharWidthFloat, GetCharWidthInfo (the most negative A and C widths
 and the narrowest advance), GetFontRealizationInfo (outline flag,
-instance, the simulated bold and italic), GdiComment (into a metafile
+instance, the simulated bold and italic), GetTextFaceAliasW (the face
+name a font was asked for when another face draws it),
+GetFontAssocStatus (no font association), GdiComment (into a metafile
 being recorded), meta
 and random regions (from the clip box), colour spaces (kept;
 LCS_sRGB stock), ICM (no profiles; every colour in gamut) and the

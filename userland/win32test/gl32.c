@@ -1234,6 +1234,30 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
                      ri[1] == 1 && ri[3] != 0 && ri[4] == 1 && (ri[5] >> 16) == 0 && fri(dc, r16) && r16[3] == ri[3] && !fri(dc, bad);
             checkv("GetCharWidthInfo, GetFontRealizationInfo", ok, wi[2]);
         }
+        {
+            HMODULE g = GetModuleHandleA("GDI32.DLL");
+            typedef int(WINAPI * TFA)(HDC, int, LPWSTR);
+            typedef ULONG(WINAPI * FAS)(HDC);
+            TFA tfa = (TFA)GetProcAddress(g, "GetTextFaceAliasW");
+            FAS fas = (FAS)GetProcAddress(g, "GetFontAssocStatus");
+            HFONT sd = CreateFontA(-12, 0, 0, 0, FW_NORMAL, 0, 0, 0, ANSI_CHARSET, 0, 0, 0, 0, "MS Shell Dlg");
+            HFONT osd = SelectObject(dc, sd);
+            WCHAR al[32] = L"", real[32] = L"", al2[32] = L"";
+            int k = tfa ? tfa(dc, 32, al) : 0;
+            GetTextFaceW(dc, 32, real);
+            HFONT ar = CreateFontA(-12, 0, 0, 0, FW_NORMAL, 0, 0, 0, ANSI_CHARSET, 0, 0, 0, 0, "Arial");
+            SelectObject(dc, ar);
+            if (tfa)
+                tfa(dc, 32, al2);
+            WCHAR now[32] = L"";
+            GetTextFaceW(dc, 32, now);
+            SelectObject(dc, osd);
+            DeleteObject(sd);
+            DeleteObject(ar);
+            checkv("GetTextFaceAliasW, GetFontAssocStatus",
+                   tfa && fas && k > 0 && !wcscmp(al, L"MS Shell Dlg") && wcscmp(real, L"MS Shell Dlg") && !wcscmp(al2, now) && fas(dc) == 0,
+                   k);
+        }
         gdi_extra(dc);
         metafiles(dc);
         user_extra(main_wnd);

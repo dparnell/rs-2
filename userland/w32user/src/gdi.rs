@@ -305,6 +305,7 @@ fn g() -> &'static mut Gdi {
 
 /// DeleteObject: not the stock objects, nor a bitmap a DC has selected.
 pub fn delete_object(o: u16) -> bool {
+    crate::gdi2::forget_alias(o);
     let Some(i) = o.checked_sub(OBJ_BASE).map(|i| i as usize / 2) else { return false };
     if i < STOCK || i >= g().objs.len() || g().sys_brushes.contains(&o) {
         return i < STOCK || g().sys_brushes.contains(&o);
