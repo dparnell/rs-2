@@ -50,7 +50,7 @@ echo "rs2 $commit, $(rustc -V)" > "$t/sdk/VERSION.TXT"
 
 # rs2's sources, with what the build would download.
 s=$t/source/src
-git archive HEAD Cargo.toml Cargo.lock README.md .cargo boot kernel crates tools xtask userland userland-std userland64 dist docs | tar xf - -C "$s"
+git archive HEAD Cargo.toml Cargo.lock README.md .cargo boot boot-bios kernel crates tools xtask userland userland-std userland64 dist docs | tar xf - -C "$s"
 echo "$commit" > "$s/.rs2-commit"
 (cd "$s" && cargo vendor -q --locked -s userland/Cargo.toml -s userland-std/Cargo.toml vendor > /dev/null)
 printf '\n[source.crates-io]\nreplace-with = "vendored"\n[source.vendored]\ndirectory = "vendor"\n' >> "$s/.cargo/config.toml"
