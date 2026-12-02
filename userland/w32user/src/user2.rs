@@ -1594,6 +1594,14 @@ pub extern "stdcall" fn UnpackDDElParam(m: u32, lp: u32, lo: u32, hi: u32) -> i3
     1
 }
 
+/// A DDE message's lParam as (low, high): unpacked if packed.
+pub fn unpack_dde(m: u32, lp: u32) -> (u32, u32) {
+    if packed(m) {
+        return lp.checked_sub(DDE_BASE).and_then(|i| DDE.get().get(i as usize).copied().flatten()).unwrap_or((lp & 0xffff, lp >> 16));
+    }
+    (lp & 0xffff, lp >> 16)
+}
+
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn FreeDDElParam(m: u32, lp: u32) -> i32 {
     if packed(m)

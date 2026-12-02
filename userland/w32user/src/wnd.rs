@@ -2485,6 +2485,9 @@ fn translate_pm(w_hwnd: u16, q: &QMsg) -> Option<(u16, u32, u32)> {
             (m, wp, lp)
         }
         m if m & 0xffff_0000 == POSTED => ((m & 0xffff) as u16, q.mp1, q.mp2),
+        // DDE from another process (a Win32 program's: the host has its
+        // own).
+        m if crate::kern::host().is_none() && crate::dde::is_w16x(m) => crate::dde::incoming(m, q.mp1, q.mp2, Some(q.time)),
         _ => return crate::kern::translate(w_hwnd, q),
     })
 }
@@ -2497,6 +2500,9 @@ fn peek_range(hab: u32, filter: u32, lo: u32, hi: u32, remove: bool) -> Option<Q
     if let Some(b) = crate::kern::posted_base() {
         // (with the host's flag bits under the base)
         ranges.push((b | lo.min(0xffff), b | 0x001f_ffff));
+    } else if has(0x3e0, 0x3e8) {
+        // Other processes' DDE messages (dde.rs).
+        ranges.push(crate::dde::range(lo));
     }
     if has(0x100, 0x109) {
         ranges.push((WM_CHAR, WM_CHAR));
@@ -2826,6 +2832,11 @@ extern "C" fn pm_wndproc(pmh: u32, msg: u32, mp1: u32, mp2: u32) -> u32 {
     // Another process's FindWindow asking whether this is the window.
     if msg & 0xffff_0000 == crate::foreign::XQUERY {
         return crate::foreign::answer(h, mp1, mp2);
+    }
+    // A DDE message another process sent (WM_DDE_INITIATE, its ACK).
+    if crate::kern::host().is_none() && crate::dde::is_w16x(msg) {
+        let (m, wp, lp) = crate::dde::incoming(msg, mp1, mp2, None);
+        return deliver(h, m, wp, lp, false);
     }
     // A message another thread (or process) sent.
     if msg & 0xffff_0000 == XSEND_A || msg & 0xffff_0000 == XSEND_W {

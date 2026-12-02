@@ -79,7 +79,7 @@ pub fn one_queue() -> bool {
 
 // ---- W32KERN, when there is one ----
 
-const NAMES: [&[u8]; 12] = [
+const NAMES: [&[u8]; 13] = [
     b"SetLastError\0",
     b"GetModuleHandleA\0",
     b"FindResourceW\0",
@@ -92,12 +92,20 @@ const NAMES: [&[u8]; 12] = [
     b"GlobalLock\0",
     b"GlobalReAlloc\0",
     b"GlobalUnlock\0",
+    b"GlobalFree\0",
 ];
 
 /// The addresses found: 0 not looked for yet, 1 absent.
-static PROCS: Global<[usize; 12]> = Global::new([0; 12]);
+static PROCS: Global<[usize; 13]> = Global::new([0; 13]);
 
 fn proc_(i: usize) -> Option<usize> {
+    // A Windows task has no W32KERN of its own: one a Win32 program has
+    // loaded is found all the same (DosQueryModuleHandle is the
+    // system's), and its calls want a Win32 thread (SetLastError faulted
+    // in DDESRV16 started by DDECLI32).
+    if host().is_some() {
+        return None;
+    }
     let t = PROCS.get();
     if t[i] == 0 {
         let mut hmod = 0;
@@ -191,6 +199,16 @@ pub fn global_realloc(g: u32, n: u32, flags: u32) -> u32 {
         return unsafe { (h.global)(3, g, n, flags) };
     }
     kern!(10, fn(u32, u32, u32) -> u32).map_or(0, |f| unsafe { f(g, n, flags) })
+}
+
+/// GlobalFree (W32KERN's: a Win32 program's blocks).
+pub fn global_free(g: u32) {
+    if g == 0 || host().is_some() {
+        return;
+    }
+    if let Some(f) = kern!(12, fn(u32) -> u32) {
+        unsafe { f(g) };
+    }
 }
 
 /// WaitForMultipleObjects; WAIT_TIMEOUT without W32KERN.

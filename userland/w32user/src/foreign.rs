@@ -6,7 +6,8 @@
 //! and gives it as `TAG | the PM client`, which no window of ours has.
 //! SendMessage, PostMessage, IsWindow and GetWindowThreadProcessId take it.
 //! Messages go as they are (wParam, lParam), so only messages whose
-//! parameters are not pointers mean the same in the other process.
+//! parameters are not pointers mean the same in the other process; DDE's
+//! are translated (dde.rs).
 //! Firebird's local protocol asks its server's window so for the shared
 //! memory to use; programs that run once look for their first copy so.
 
@@ -56,7 +57,7 @@ pub fn pm(h: u32) -> Option<u32> {
     (unsafe { WinIsWindow(crate::hab(), p) } != 0).then_some(p)
 }
 
-fn this_pid() -> u32 {
+pub fn this_pid() -> u32 {
     let p: u32;
     unsafe { core::arch::asm!("mov {0}, dword ptr fs:[0x20]", out(reg) p, options(nostack, readonly)) };
     p
@@ -154,10 +155,16 @@ pub fn answer(h: u16, class: u32, title: u32) -> u32 {
 
 /// SendMessage to another process's window: its thread runs the procedure.
 pub fn send(p: u32, m: u32, wp: u32, lp: u32, wide: bool) -> u32 {
+    if crate::dde::is_dde(m) {
+        return crate::dde::send(p, m, wp, lp);
+    }
     unsafe { WinSendMsg(p, if wide { XSEND_W } else { XSEND_A } | (m & 0xffff), wp, lp) }
 }
 
 pub fn post(p: u32, m: u32, wp: u32, lp: u32) -> bool {
+    if crate::dde::is_dde(m) {
+        return crate::dde::post(p, m, wp, lp);
+    }
     unsafe { WinPostMsg(p, POSTED | (m & 0xffff), wp, lp) != 0 }
 }
 

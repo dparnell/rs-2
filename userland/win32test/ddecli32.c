@@ -1,0 +1,411 @@
+/* DDECLI32: a Win32 DDE client for DDESRV32 (a DDEML server in another
+ * process; "DDECLI32 16" uses WIN16's DDESRV16 instead). First in the
+ * WM_DDE_* messages themselves (PackDDElParam's lParams, GMEM_DDESHARE
+ * blocks): it initiates a conversation with RS2DDE|Clock, requests,
+ * pokes, executes, starts and stops an advise loop, is refused an
+ * unknown item and terminates. Then with DDEML: DdeConnect, synchronous
+ * and asynchronous transactions, an advise loop, DdeQueryConvInfo and
+ * the server's XTYP_DISCONNECT as it quits ("[quit]"). Writes PASS/FAIL
+ * lines and "ddecli32 done: N failure(s)" to standard output. It starts
+ * the server (CreateProcess) when none answers. A test of rs2's DDE
+ * between processes (docs/WIN32.md). */
+
+#include <windows.h>
+#include <dde.h>
+#include <ddeml.h>
+#include <stdio.h>
+#include <string.h>
+
+static HWND hMain, server;
+static int failures, ndata, nack;
+static UINT_PTR ack_status, ack_hi;
+static char data[128], line[200];
+static BOOL terminated;
+static char shown[24][100];
+static int nshown;
+
+static void out(const char *s)
+{
+    fputs(s, stdout);
+    fflush(stdout);
+    if (nshown < 24)
+        lstrcpynA(shown[nshown++], s, 100);
+    if (hMain)
+        InvalidateRect(hMain, NULL, TRUE);
+}
+
+static void check(int ok, const char *what)
+{
+    sprintf(line, "%s %s\n", ok ? "PASS" : "FAIL", what);
+    out(line);
+    if (!ok)
+        failures++;
+}
+
+/* Run the message loop until *flag changes from `was` or ms pass. */
+static BOOL wait_for(int *flag, int was, DWORD ms)
+{
+    DWORD start = GetTickCount();
+    MSG msg;
+    while (*flag == was && GetTickCount() - start < ms) {
+        if (PeekMessageA(&msg, NULL, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&msg);
+            DispatchMessageA(&msg);
+        } else {
+            Sleep(10);
+        }
+    }
+    return *flag != was;
+}
+
+static void delay(DWORD ms)
+{
+    int never = 0;
+    wait_for(&never, 0, ms);
+}
+
+static void post(UINT msg, LPARAM lp)
+{
+    if (!PostMessageA(server, msg, (WPARAM)hMain, lp))
+        check(0, "PostMessage to the server");
+}
+
+/* WM_DDE_REQUEST: the data (TRUE) or a negative WM_DDE_ACK. */
+static BOOL request(const char *item)
+{
+    int n = ndata, a = nack;
+    DWORD start = GetTickCount();
+    post(WM_DDE_REQUEST, PackDDElParam(WM_DDE_REQUEST, CF_TEXT, GlobalAddAtomA(item)));
+    while (ndata == n && nack == a && GetTickCount() - start < 5000)
+        wait_for(&ndata, n, 50);
+    return ndata != n;
+}
+
+/* A DDESHARE block: flags, format, text (WM_DDE_POKE, WM_DDE_ADVISE). */
+static HGLOBAL block(WORD flags, const char *text)
+{
+    HGLOBAL h = GlobalAlloc(GMEM_MOVEABLE | GMEM_DDESHARE, 4 + (text ? lstrlenA(text) + 1 : 0));
+    WORD *p = (WORD *)GlobalLock(h);
+    p[0] = flags;
+    p[1] = CF_TEXT;
+    if (text)
+        lstrcpyA((LPSTR)(p + 2), text);
+    GlobalUnlock(h);
+    return h;
+}
+
+static BOOL wait_ack(void)
+{
+    int a = nack;
+    return wait_for(&nack, a, 5000);
+}
+
+static BOOL execute(const char *cmd)
+{
+    HGLOBAL h = GlobalAlloc(GMEM_MOVEABLE | GMEM_DDESHARE, lstrlenA(cmd) + 1);
+    int a = nack;
+    lstrcpyA((LPSTR)GlobalLock(h), cmd);
+    GlobalUnlock(h);
+    post(WM_DDE_EXECUTE, (LPARAM)h);
+    if (!wait_for(&nack, a, 5000))
+        return FALSE;
+    /* The server gives the commands back with the ACK: ours to free. */
+    if ((HGLOBAL)ack_hi != h)
+        check(0, "WM_DDE_ACK of an execute names its commands");
+    GlobalFree((HGLOBAL)ack_hi);
+    return (ack_status & 0x8000) != 0;
+}
+
+static void start_server(const char *exe)
+{
+    STARTUPINFOA si;
+    PROCESS_INFORMATION pi;
+    char cmd[64];
+    memset(&si, 0, sizeof si);
+    si.cb = sizeof si;
+    lstrcpyA(cmd, exe);
+    check(CreateProcessA(NULL, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi), "no server yet: CreateProcess of the server");
+}
+
+/* ---- In WM_DDE_* messages ---- */
+
+static void messages(const char *exe)
+{
+    ATOM app = GlobalAddAtomA("RS2DDE"), topic = GlobalAddAtomA("Clock");
+    int tries, n;
+    HGLOBAL h;
+
+    sprintf(line, "ddecli32: DDE messages with %s\n", exe);
+    out(line);
+    SendMessageA(HWND_BROADCAST, WM_DDE_INITIATE, (WPARAM)hMain, MAKELONG(app, topic));
+    if (!server)
+        start_server(exe);
+    for (tries = 0; tries < 40 && !server; tries++) {
+        SendMessageA(HWND_BROADCAST, WM_DDE_INITIATE, (WPARAM)hMain, MAKELONG(app, topic));
+        if (!server)
+            delay(250);
+    }
+    check(server != 0, "WM_DDE_INITIATE: the server answers with WM_DDE_ACK");
+    if (!server)
+        return;
+    {
+        DWORD pid = 0;
+        GetWindowThreadProcessId(server, &pid);
+        check(pid != GetCurrentProcessId() && IsWindow(server), "the server's window is another process's");
+    }
+
+    check(request("Time") && lstrlenA(data) == 8 && data[2] == ':' && data[5] == ':', "WM_DDE_REQUEST Time: WM_DDE_DATA with hh:mm:ss");
+    sprintf(line, "  Time is %s\n", data);
+    out(line);
+
+    /* fRelease: the server frees it. */
+    h = block(0x2000, "Hello from DDECLI32");
+    post(WM_DDE_POKE, PackDDElParam(WM_DDE_POKE, (UINT_PTR)h, GlobalAddAtomA("Text")));
+    check(wait_ack() && (ack_status & 0x8000), "WM_DDE_POKE Text: a positive WM_DDE_ACK");
+    check(request("Text") && lstrcmpA(data, "Hello from DDECLI32") == 0, "WM_DDE_REQUEST Text: the text poked");
+
+    check(execute("[set 41]") && execute("[inc]"), "WM_DDE_EXECUTE [set 41] and [inc]: positive ACKs");
+    check(request("Counter") && lstrcmpA(data, "42") == 0, "WM_DDE_REQUEST Counter: 42");
+
+    /* An advise loop with acknowledgements (fAckReq). */
+    h = block(0x8000, NULL);
+    post(WM_DDE_ADVISE, PackDDElParam(WM_DDE_ADVISE, (UINT_PTR)h, GlobalAddAtomA("Counter")));
+    check(wait_ack() && (ack_status & 0x8000), "WM_DDE_ADVISE Counter: a positive WM_DDE_ACK");
+    n = ndata;
+    execute("[inc]");
+    wait_for(&ndata, n, 5000);
+    check(ndata != n && lstrcmpA(data, "43") == 0, "the advise loop sends WM_DDE_DATA 43 after [inc]");
+
+    check(!request("Nope") && (ack_status & 0x8000) == 0, "WM_DDE_REQUEST of an unknown item: a negative WM_DDE_ACK");
+
+    post(WM_DDE_UNADVISE, PackDDElParam(WM_DDE_UNADVISE, CF_TEXT, GlobalAddAtomA("Counter")));
+    check(wait_ack() && (ack_status & 0x8000), "WM_DDE_UNADVISE Counter: a positive WM_DDE_ACK");
+    n = ndata;
+    execute("[inc]");
+    check(!wait_for(&ndata, n, 1000), "no WM_DDE_DATA after the advise loop stopped");
+
+    /* Our end of the conversation: the server answers. */
+    post(WM_DDE_TERMINATE, 0);
+    wait_for(&terminated, FALSE, 5000);
+    check(terminated, "WM_DDE_TERMINATE: the server's WM_DDE_TERMINATE");
+    server = 0;
+    GlobalDeleteAtom(app);
+    GlobalDeleteAtom(topic);
+}
+
+/* ---- DDEML ---- */
+
+static DWORD inst;
+static int advdata, completed, disconnected;
+static char advtext[64], asynctext[64];
+static DWORD async_id, async_done_id;
+
+static HDDEDATA CALLBACK CliCallback(UINT type, UINT fmt, HCONV conv, HSZ hsz1, HSZ hsz2,
+                                     HDDEDATA hdata, ULONG_PTR d1, ULONG_PTR d2)
+{
+    switch (type) {
+    case XTYP_ADVDATA:
+        DdeGetData(hdata, (BYTE *)advtext, sizeof advtext, 0);
+        advdata++;
+        return (HDDEDATA)DDE_FACK;
+    case XTYP_XACT_COMPLETE:
+        if (hdata)
+            DdeGetData(hdata, (BYTE *)asynctext, sizeof asynctext, 0);
+        async_done_id = (DWORD)d1;
+        completed++;
+        return 0;
+    case XTYP_DISCONNECT:
+        disconnected++;
+        return 0;
+    }
+    return 0;
+}
+
+static void ddeml(void)
+{
+    HSZ svc, topic, time_, text, counter, nope;
+    HCONV cv;
+    HDDEDATA d;
+    DWORD res = 0;
+    char got[64];
+    CONVINFO ci;
+    int n;
+
+    out("ddecli32: DDEML\n");
+    check(DdeInitializeA(&inst, CliCallback, APPCMD_CLIENTONLY, 0) == DMLERR_NO_ERROR, "DdeInitialize (client only)");
+    svc = DdeCreateStringHandleA(inst, "RS2DDE", CP_WINANSI);
+    topic = DdeCreateStringHandleA(inst, "Clock", CP_WINANSI);
+    time_ = DdeCreateStringHandleA(inst, "Time", CP_WINANSI);
+    text = DdeCreateStringHandleA(inst, "Text", CP_WINANSI);
+    counter = DdeCreateStringHandleA(inst, "Counter", CP_WINANSI);
+    nope = DdeCreateStringHandleA(inst, "Nope", CP_WINANSI);
+
+    cv = DdeConnect(inst, svc, topic, NULL);
+    check(cv != 0, "DdeConnect RS2DDE|Clock: the server in the other process");
+    if (!cv)
+        return;
+    memset(&ci, 0, sizeof ci);
+    ci.cb = sizeof ci;
+    check(DdeQueryConvInfo(cv, QID_SYNC, &ci) && (ci.wStatus & ST_CONNECTED) && (ci.wStatus & ST_CLIENT) &&
+          DdeCmpStringHandles(ci.hszTopic, topic) == 0 && ci.hwndPartner != 0,
+          "DdeQueryConvInfo: connected, a client, the topic, the server's window");
+
+    d = DdeClientTransaction(NULL, 0, cv, time_, CF_TEXT, XTYP_REQUEST, 5000, &res);
+    got[0] = 0;
+    if (d) {
+        DdeGetData(d, (BYTE *)got, sizeof got, 0);
+        DdeFreeDataHandle(d);
+    }
+    check(d && lstrlenA(got) == 8 && got[2] == ':', "XTYP_REQUEST Time: hh:mm:ss");
+
+    check(DdeClientTransaction((BYTE *)"Poked by DDEML", 15, cv, text, CF_TEXT, XTYP_POKE, 5000, &res) && (res & DDE_FACK),
+          "XTYP_POKE Text: DDE_FACK");
+    d = DdeClientTransaction(NULL, 0, cv, text, CF_TEXT, XTYP_REQUEST, 5000, &res);
+    got[0] = 0;
+    if (d) {
+        DdeGetData(d, (BYTE *)got, sizeof got, 0);
+        DdeFreeDataHandle(d);
+    }
+    check(lstrcmpA(got, "Poked by DDEML") == 0, "XTYP_REQUEST Text: the text poked");
+
+    check(DdeClientTransaction((BYTE *)"[set 7]", 8, cv, 0, 0, XTYP_EXECUTE, 5000, &res) != 0, "XTYP_EXECUTE [set 7]");
+    check(!DdeClientTransaction(NULL, 0, cv, nope, CF_TEXT, XTYP_REQUEST, 5000, &res), "XTYP_REQUEST of an unknown item fails");
+
+    check(DdeClientTransaction(NULL, 0, cv, counter, CF_TEXT, XTYP_ADVSTART | XTYPF_ACKREQ, 5000, &res) != 0, "XTYP_ADVSTART Counter");
+    n = advdata;
+    DdeClientTransaction((BYTE *)"[inc]", 6, cv, 0, 0, XTYP_EXECUTE, 5000, &res);
+    wait_for(&advdata, n, 5000);
+    check(advdata != n && lstrcmpA(advtext, "8") == 0, "XTYP_ADVDATA Counter 8 after [inc]");
+
+    /* An asynchronous request completes with XTYP_XACT_COMPLETE. */
+    n = completed;
+    check(DdeClientTransaction(NULL, 0, cv, counter, CF_TEXT, XTYP_REQUEST, TIMEOUT_ASYNC, &async_id) != 0 && async_id != 0,
+          "XTYP_REQUEST TIMEOUT_ASYNC: a transaction ID");
+    wait_for(&completed, n, 5000);
+    check(completed != n && async_done_id == async_id && lstrcmpA(asynctext, "8") == 0, "XTYP_XACT_COMPLETE with the data");
+
+    check(DdeClientTransaction(NULL, 0, cv, counter, CF_TEXT, XTYP_ADVSTOP, 5000, &res) != 0, "XTYP_ADVSTOP Counter");
+    n = advdata;
+    DdeClientTransaction((BYTE *)"[inc]", 6, cv, 0, 0, XTYP_EXECUTE, 5000, &res);
+    check(!wait_for(&advdata, n, 1000), "no XTYP_ADVDATA after XTYP_ADVSTOP");
+
+    /* The server quits: its conversations end. */
+    n = disconnected;
+    check(DdeClientTransaction((BYTE *)"[quit]", 7, cv, 0, 0, XTYP_EXECUTE, 5000, &res) != 0, "XTYP_EXECUTE [quit]");
+    wait_for(&disconnected, n, 5000);
+    check(disconnected != n, "XTYP_DISCONNECT as the server quits");
+
+    DdeFreeStringHandle(inst, svc);
+    DdeFreeStringHandle(inst, topic);
+    DdeFreeStringHandle(inst, time_);
+    DdeFreeStringHandle(inst, text);
+    DdeFreeStringHandle(inst, counter);
+    DdeFreeStringHandle(inst, nope);
+    check(DdeUninitialize(inst), "DdeUninitialize");
+}
+
+static LRESULT CALLBACK CliWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+{
+    switch (msg) {
+    case WM_DDE_ACK: {
+        UINT_PTR lo, hi;
+        if (!server) {
+            /* The answer to WM_DDE_INITIATE (sent, not packed). */
+            server = (HWND)wp;
+            GlobalDeleteAtom(LOWORD(lp));
+            GlobalDeleteAtom(HIWORD(lp));
+            return 0;
+        }
+        if ((HWND)wp != server) {
+            /* A second server: not wanted. */
+            if (!InSendMessage())
+                FreeDDElParam(msg, lp);
+            PostMessageA((HWND)wp, WM_DDE_TERMINATE, (WPARAM)hwnd, 0);
+            return 0;
+        }
+        UnpackDDElParam(msg, lp, &lo, &hi);
+        FreeDDElParam(msg, lp);
+        ack_status = lo;
+        ack_hi = hi;
+        if (hi && hi < 0x10000)
+            GlobalDeleteAtom((ATOM)hi);
+        nack++;
+        return 0;
+    }
+    case WM_DDE_DATA: {
+        UINT_PTR lo, hi;
+        HGLOBAL h;
+        WORD *p, flags;
+        UnpackDDElParam(msg, lp, &lo, &hi);
+        h = (HGLOBAL)lo;
+        p = (WORD *)GlobalLock(h);
+        flags = p ? p[0] : 0;
+        if (p)
+            lstrcpynA(data, (LPSTR)(p + 2), sizeof data);
+        GlobalUnlock(h);
+        /* fAckReq: acknowledge (with the item); fRelease: ours to free. */
+        if (flags & 0x8000)
+            PostMessageA((HWND)wp, WM_DDE_ACK, (WPARAM)hwnd, ReuseDDElParam(lp, WM_DDE_DATA, WM_DDE_ACK, 0x8000, hi));
+        else {
+            FreeDDElParam(msg, lp);
+            GlobalDeleteAtom((ATOM)hi);
+        }
+        if (flags & 0x2000)
+            GlobalFree(h);
+        ndata++;
+        return 0;
+    }
+    case WM_DDE_TERMINATE:
+        terminated = TRUE;
+        return 0;
+    case WM_PAINT: {
+        PAINTSTRUCT ps;
+        HDC dc = BeginPaint(hwnd, &ps);
+        TEXTMETRICA tm;
+        int i;
+        GetTextMetricsA(dc, &tm);
+        for (i = 0; i < nshown; i++) {
+            int n = lstrlenA(shown[i]);
+            while (n && (shown[i][n - 1] == '\n' || shown[i][n - 1] == '\r'))
+                n--;
+            TextOutA(dc, 8, 6 + i * tm.tmHeight, shown[i], n);
+        }
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+    case WM_DESTROY:
+        PostQuitMessage(0);
+        return 0;
+    }
+    return DefWindowProcA(hwnd, msg, wp, lp);
+}
+
+int main(int argc, char **argv)
+{
+    WNDCLASSA wc;
+    MSG msg;
+    HINSTANCE hInst = GetModuleHandleA(NULL);
+    const char *exe = argc > 1 && strcmp(argv[1], "16") == 0 ? "DDESRV16.EXE" : "DDESRV32.EXE";
+    int show = argc > 1 && strcmp(argv[argc - 1], "show") == 0;
+
+    memset(&wc, 0, sizeof wc);
+    wc.lpfnWndProc = CliWndProc;
+    wc.hInstance = hInst;
+    wc.hCursor = LoadCursorA(NULL, (LPCSTR)IDC_ARROW);
+    wc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
+    wc.lpszClassName = "DdeCli32";
+    RegisterClassA(&wc);
+    hMain = CreateWindowA("DdeCli32", "DDE Client (Win32)", WS_OVERLAPPEDWINDOW,
+                          20, 20, 620, 400, NULL, NULL, hInst, NULL);
+    ShowWindow(hMain, SW_SHOWNORMAL);
+    UpdateWindow(hMain);
+    messages(exe);
+    ddeml();
+    sprintf(line, "ddecli32 done: %d failure(s)\n", failures);
+    out(line);
+    delay(show ? 20000 : 2000);
+    DestroyWindow(hMain);
+    while (GetMessageA(&msg, NULL, 0, 0))
+        DispatchMessageA(&msg);
+    return failures;
+}

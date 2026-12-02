@@ -20,6 +20,9 @@
 //!   hOptions, WM_DDE_EXECUTE's hCommands) is the same selector in the
 //!   receiver once the block is given to it (`FLAG_GAVE_LO`/`_HI`); the
 //!   receiver adopts it as one of its global blocks.
+//! - **Win32 programs** (W32USER, `Win32Wnd` windows) take and send these
+//!   same messages (w32user `dde.rs`): a Windows task and a Win32 program
+//!   talk as two tasks do.
 //! - **PM programs' DDE**: a Windows task's WM_DDE_INITIATE also goes to
 //!   PM's DDE (WinDdeInitiate with the atoms' names). A PM server's
 //!   WM_DDE_INITIATEACK and its DDESTRUCT messages (WM_DDE_DATA, ACK,
@@ -243,11 +246,12 @@ pub fn post_foreign(h: u16, m: u16, wp: u16, lp: u32) -> Option<bool> {
     Some(unsafe { WinPostMsg(to, msg, mp1, mp2) } != 0)
 }
 
-/// Is a PM window a Windows task's (`Win16Wnd`)?
+/// Is a PM window a Windows task's (`Win16Wnd`), or a Win32 program's
+/// (`Win32Wnd`: W32USER's DDE speaks these messages too)?
 fn is_w16(h: u32) -> bool {
     let mut b = [0u8; 16];
     let n = unsafe { WinQueryClassName(h, 16, b.as_mut_ptr()) };
-    n > 0 && &b[..n as usize] == b"Win16Wnd"
+    n > 0 && matches!(&b[..n as usize], b"Win16Wnd" | b"Win32Wnd")
 }
 
 // ---- PM's DDE ----

@@ -24,11 +24,15 @@ for src in "$dir"/*.c; do
     case "$(basename "$src")" in mtest.c | gui32.c | adv32.c | regimp.c | regq.c | regsvr32.c | tip32.c | gl32.c) continue ;; esac
     name=$(basename "$src" .c | tr a-z A-Z)
     imp=
+    sys=nt
     case "$name" in
     W32DLL) continue ;;
     W32TEST) imp=w32dll.lib ;;
+    # The DDE pair: DDESRV32 a GUI program (WinMain), DDECLI32 a console
+    # one with a window; DDECLI32 starts DDESRV32 (docs/WIN32.md).
+    DDESRV32) sys=nt_win ;;
     esac
-    wcl386 -q -bt=nt -l=nt -fe="$name.EXE" "$src" $imp
+    wcl386 -q -bt=nt -l=$sys -fe="$name.EXE" "$src" $imp
     mv "$name.EXE" "$dir/bin/"
 done
 

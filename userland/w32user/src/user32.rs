@@ -30,6 +30,7 @@ unsafe extern "C" {
     fn __w32t_Rs2DefFrameNative();
     fn __w32t_DefMDIChildProcA();
     fn __w32t_DefMDIChildProcW();
+    fn __w32t_Rs2DdemlProc();
 }
 
 /// The address programs see of an exported procedure (its entry thunk).
@@ -63,6 +64,9 @@ pub fn register_builtin() {
         (b"#32770", 0x8002, __w32t_DefDlgProcA, crate::dialog::def_dlg_proc, wnd::CS_DBLCLKS | 0x0800, crate::dialog::DLGWINDOWEXTRA, 0),
     ];
     wnd::add_native(crate::comdlg::proc_addr(), crate::comdlg::dlg_proc);
+    // DDEML's windows (ddeml.rs).
+    wnd::add_native(thunk(__w32t_Rs2DdemlProc), crate::ddeml::wnd_proc);
+    wnd::register_system(crate::ddeml::CLASS, 0x8090, 0, thunk(__w32t_Rs2DdemlProc), 0, 32512, 0);
     wnd::add_native(thunk(__w32t_Rs2DefFrameNative), def_frame_native);
     for (name, atom, entry, f, style, extra, brush) in classes {
         wnd::add_native(thunk(entry), f);
@@ -100,6 +104,12 @@ pub extern "stdcall" fn Rs2ListBoxProc(h: u32, m: u32, wp: u32, lp: u32) -> u32 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn Rs2ComboBoxProc(h: u32, m: u32, wp: u32, lp: u32) -> u32 {
     crate::listbox::combo_proc(hw(h), m as u16, wp, lp)
+}
+
+/// The procedure of DDEML's windows (ddeml.rs).
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn Rs2DdemlProc(h: u32, m: u32, wp: u32, lp: u32) -> u32 {
+    crate::ddeml::wnd_proc(hw(h), m as u16, wp, lp)
 }
 
 /// The MDICLIENT class's procedure.
@@ -1051,6 +1061,10 @@ fn send(h: u32, m: u32, wp: u32, lp: u32, wide: bool) -> u32 {
     if h == 0xffff || h == 0xffff_ffff {
         for t in wnd::top_levels() {
             wnd::deliver(t, m as u16, wp, lp, wide);
+        }
+        // WM_DDE_INITIATE: the other processes' too (dde.rs).
+        if m & 0xffff == crate::dde::WM_DDE_INITIATE && crate::kern::host().is_none() {
+            crate::dde::broadcast(m, wp, lp);
         }
         return 1;
     }
