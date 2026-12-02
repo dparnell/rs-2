@@ -388,7 +388,11 @@ told otherwise); `cargo xtask build` puts them on drive C: as
   talks to a PM program's DDE server, `PMXTEST DDESERVER`
   (PMXTEST|System), in messages (a request, a poke, an execute with its
   commands back, the terminate) and with DDEML (DdeConnect, a request, a
-  poke, an execute, DdeDisconnect): 46 checks in all.
+  poke, an execute, DdeDisconnect): 46 checks in all. The other way
+  round, `RS2\PMXTEST.EXE DDEW32` (userland/pmxtest, a PM DDE client)
+  starts DDESRV32 and talks to it in PM's DDESTRUCTs: a poke, requests,
+  executes, an advise loop with its ACKs, a refused item and the
+  server's WM_DDE_TERMINATE as it quits (`pmxtest done: 0 failure(s)`).
 - `GUI32.EXE`: stage 2's checks (`gui32.c`, `gui32.rc`): a MinGW GUI
   program (`-mwindows`) with a menu, accelerators, strings, an icon and
   a dialog in its resources. See "Stage 2 as built".
@@ -657,8 +661,17 @@ messages with GlobalAlloc blocks (zeroed, a byte over: PM text need
 not end in a NUL), atoms and packed lParams; the client's REQUEST,
 POKE, EXECUTE, ADVISE, UNADVISE, ACK and TERMINATE become DDESTRUCTs
 (WinDdePostMsg), with its block freed when the server takes it and an
-execute's commands given back with the ACK. A PM client of a Win32
-server is not bridged.
+execute's commands given back with the ACK. PM programs' DDE clients
+reach Win32 servers the other way round: PM's WM_DDE_INITIATE
+(WinDdeInitiate sends it to every top-level window; a frame passes it to
+its client) becomes Windows' WM_DDE_INITIATE with atoms of the names
+(not one from a Win32 or Windows window: those send Windows' own), the
+server's WM_DDE_ACK in answer becomes WinDdeRespond, the client's
+DDESTRUCTs (REQUEST, POKE, EXECUTE, ADVISE, UNADVISE, ACK, TERMINATE)
+Windows' messages with GlobalAlloc blocks (a refused poke's or advise's
+freed for the server; an execute's let go with its ACK), and the
+server's DATA, ACK and TERMINATE DDESTRUCTs (a released DATA block
+freed once sent, or once acknowledged when an ACK is asked for).
 DDEML (ddeml.rs): DdeInitialize, DdeNameService (XTYP_REGISTER to this
 process's other instances), DdeConnect and DdeConnectList
 (XTYP_CONNECT, XTYP_WILDCONNECT, XTYP_CONNECT_CONFIRM),
@@ -676,8 +689,8 @@ process's own instances first, then broadcasts WM_DDE_INITIATE. A
 synchronous transaction runs the thread's messages until its answer
 comes or the timeout passes (DMLERR_*ACKTIMEOUT). So a Win32 DDEML
 client reaches Win32 DDEML or DDE-message servers in other processes,
-Windows tasks' (WIN16's DDEML) and PM programs' DDE servers, and the
-first two reach it. Not done:
+Windows tasks' (WIN16's DDEML) and PM programs' DDE servers, and all
+of them reach a Win32 DDEML server. Not done:
 XTYP_REGISTER/UNREGISTER and XTYP_MONITOR across processes,
 DdeEnableCallback's holding back, DdeAbandonTransaction.
 GetCharWidth(32)W measures a character as the W text functions draw

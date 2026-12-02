@@ -2836,6 +2836,10 @@ extern "C" fn pm_wndproc(pmh: u32, msg: u32, mp1: u32, mp2: u32) -> u32 {
     if msg & 0xffff_0000 == crate::foreign::XQUERY {
         return crate::foreign::answer(h, mp1, mp2);
     }
+    // A PM program's DDE client looking for servers.
+    if crate::kern::host().is_none() && msg == 0x00a0 {
+        return crate::dde::pm_initiate(h, mp1, mp2);
+    }
     // A DDE message another process sent (WM_DDE_INITIATE, its ACK).
     if crate::kern::host().is_none() && crate::dde::is_w16x(msg) {
         let (m, wp, lp) = crate::dde::incoming(msg, mp1, mp2, None);

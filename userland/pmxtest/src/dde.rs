@@ -15,6 +15,8 @@ use crate::{check, pump_for};
 const WM_DDE_INITIATE: u32 = 0xa0;
 const WM_DDE_REQUEST: u32 = 0xa1;
 const WM_DDE_ACK: u32 = 0xa2;
+const WM_DDE_ADVISE: u32 = 0xa4;
+const WM_DDE_UNADVISE: u32 = 0xa5;
 const WM_DDE_DATA: u32 = 0xa3;
 const WM_DDE_POKE: u32 = 0xa6;
 const WM_DDE_EXECUTE: u32 = 0xa7;
@@ -26,6 +28,7 @@ const WM_WINDOWPOSCHANGED: u32 = 0x0055;
 
 const DDE_FACK: u16 = 0x0001;
 const DDE_FRESPONSE: u16 = 0x0010;
+const DDE_FACKREQ: u16 = 0x0008;
 const DDEFMT_TEXT: u16 = 1;
 
 unsafe extern "C" {
@@ -242,4 +245,71 @@ pub fn dde_checks(hab: u32, client: u32) {
     let mut pid = 0;
     let rc = unsafe { DosWaitChild(0, 0, &mut res, &mut pid, child) };
     check("the DDE server ends", rc == 0 && res.code_result == 0);
+}
+
+/// `PMXTEST DDEW32`: this PM client with a Win32 DDEML server in another
+/// process (DDESRV32: RS2DDE|Clock), through W32USER's bridge of PM's
+/// DDE.
+pub fn w32_checks(hab: u32, client: u32) {
+    let mut res = ResultCodes { code_terminate: 0, code_result: 0 };
+    let mut fail = [0u8; 64];
+    let rc = unsafe { DosExecPgm(fail.as_mut_ptr(), fail.len() as u32, EXEC_ASYNCRESULT, b"DDESRV32\0\0".as_ptr(), null(), &mut res, b"C:\\RS2\\DDESRV32.EXE\0".as_ptr()) };
+    let child = res.code_terminate;
+    check("DDESRV32 (a Win32 DDEML server) started", rc == 0);
+    let mut ack = None;
+    for _ in 0..60 {
+        unsafe { WinDdeInitiate(client, b"RS2DDE\0".as_ptr(), b"Clock\0".as_ptr(), null()) };
+        pump_for(hab, 100);
+        if let Some(a) = got().iter().position(|g| g.0 == WM_DDE_INITIATEACK) {
+            ack = Some(got().remove(a));
+            break;
+        }
+    }
+    let server = ack.as_ref().map_or(0, |a| a.1);
+    check("WinDdeInitiate: the Win32 server answers (WinDdeRespond, RS2DDE|Clock)", ack.as_ref().is_some_and(|a| a.3.eq_ignore_ascii_case(b"RS2DDE") && a.4.eq_ignore_ascii_case(b"Clock")));
+    if server == 0 {
+        return;
+    }
+    // Further answers (other servers) are not wanted.
+    while let Some(i) = got().iter().position(|g| g.0 == WM_DDE_INITIATEACK) {
+        let other = got().remove(i).1;
+        unsafe { WinDdePostMsg(other, client, WM_DDE_TERMINATE, null_mut(), 0) };
+    }
+    let post = |wm: u32, item: &[u8], data: &[u8], status: u16| unsafe { WinDdePostMsg(server, client, wm, ddestruct(status, item, data), 0) };
+    let ack = |what: &str, item: &[u8], positive: bool| {
+        let a = wait_for(hab, WM_DDE_ACK);
+        check(what, a.is_some_and(|a| a.1 == server && (a.2 & DDE_FACK != 0) == positive && a.3 == item));
+    };
+    let request = |item: &[u8]| {
+        post(WM_DDE_REQUEST, item, b"", 0);
+        wait_for(hab, WM_DDE_DATA)
+    };
+    post(WM_DDE_POKE, b"Text", b"from a PM client\0", 0);
+    ack("WM_DDE_POKE Text: a positive WM_DDE_ACK", b"Text", true);
+    let d = request(b"Text");
+    check("WM_DDE_REQUEST Text: WM_DDE_DATA (fResponse) with the text poked", d.is_some_and(|d| d.1 == server && d.2 & DDE_FRESPONSE != 0 && d.3 == b"Text" && d.4.starts_with(b"from a PM client")));
+    post(WM_DDE_EXECUTE, b"", b"[set 5]\0", 0);
+    ack("WM_DDE_EXECUTE [set 5]: a positive WM_DDE_ACK", b"", true);
+    let d = request(b"Counter");
+    check("WM_DDE_REQUEST Counter: 5", d.is_some_and(|d| d.4.starts_with(b"5\0")));
+    post(WM_DDE_ADVISE, b"Counter", b"", DDE_FACKREQ);
+    ack("WM_DDE_ADVISE Counter: a positive WM_DDE_ACK", b"Counter", true);
+    post(WM_DDE_EXECUTE, b"", b"[inc]\0", 0);
+    let d = wait_for(hab, WM_DDE_DATA);
+    check("the advise loop: WM_DDE_DATA 6 after [inc], fAckReq", d.as_ref().is_some_and(|d| d.2 & DDE_FACKREQ != 0 && d.2 & DDE_FRESPONSE == 0 && d.3 == b"Counter" && d.4.starts_with(b"6\0")));
+    post(WM_DDE_ACK, b"Counter", b"", DDE_FACK);
+    ack("WM_DDE_EXECUTE [inc]: a positive WM_DDE_ACK", b"", true);
+    post(WM_DDE_UNADVISE, b"Counter", b"", 0);
+    ack("WM_DDE_UNADVISE Counter: a positive WM_DDE_ACK", b"Counter", true);
+    post(WM_DDE_REQUEST, b"Nope", b"", 0);
+    ack("WM_DDE_REQUEST of an unknown item: a negative WM_DDE_ACK", b"Nope", false);
+    // [quit]: the server ends its conversations as it goes.
+    post(WM_DDE_EXECUTE, b"", b"[quit]\0", 0);
+    ack("WM_DDE_EXECUTE [quit]: a positive WM_DDE_ACK", b"", true);
+    let t = wait_for(hab, WM_DDE_TERMINATE);
+    check("the server's WM_DDE_TERMINATE as it quits", t.is_some_and(|t| t.1 == server));
+    unsafe { WinDdePostMsg(server, client, WM_DDE_TERMINATE, null_mut(), 0) };
+    let mut pid = 0;
+    let rc = unsafe { DosWaitChild(0, 0, &mut res, &mut pid, child) };
+    check("DDESRV32 ends", rc == 0);
 }

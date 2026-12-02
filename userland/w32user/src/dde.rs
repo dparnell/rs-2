@@ -35,8 +35,16 @@
 //! names). A PM server's WM_DDE_INITIATEACK (sent) becomes the client's
 //! WM_DDE_ACK, its DDESTRUCTs (WM_DDE_DATA, ACK, TERMINATE) Windows'
 //! messages with GlobalAlloc blocks, atoms and packed lParams; the
-//! client's messages to it become DDESTRUCTs (WinDdePostMsg). (A PM
-//! client of a Win32 server is not bridged.)
+//! client's messages to it become DDESTRUCTs (WinDdePostMsg).
+//!
+//! **PM programs' DDE clients** reach Win32 servers the other way round:
+//! PM's WM_DDE_INITIATE (WinDdeInitiate sends it to every top-level
+//! window, a frame passes it to its client) becomes Windows'
+//! WM_DDE_INITIATE with atoms (one from a Win32 or Windows window is not
+//! taken: those speak the messages themselves); the server's WM_DDE_ACK
+//! in answer becomes WinDdeRespond; the client's DDESTRUCTs (REQUEST,
+//! POKE, EXECUTE, ADVISE, UNADVISE, ACK, TERMINATE) become Windows'
+//! messages, and the server's DATA, ACK and TERMINATE DDESTRUCTs.
 
 use alloc::vec::Vec;
 
@@ -68,9 +76,12 @@ unsafe extern "C" {
     fn WinDeleteAtom(t: u32, a: u32) -> u32;
     #[link_name = "PMWIN.802"]
     fn WinQueryAtomName(t: u32, a: u32, buf: *mut u8, cch: u32) -> u32;
+    #[link_name = "PMWIN.720"]
+    fn WinDdeRespond(client: u32, server: u32, app: *const u8, topic: *const u8, ctx: *const u32) -> u32;
 }
 
 // PM's DDE messages and DDESTRUCT status bits.
+const PM_DDE_INITIATE: u32 = 0xa0;
 const PM_DDE_REQUEST: u32 = 0xa1;
 const PM_DDE_ACK: u32 = 0xa2;
 const PM_DDE_DATA: u32 = 0xa3;
@@ -149,6 +160,10 @@ struct Pending {
     /// Messages to PM servers waiting for their ACK: (to, the block to
     /// free on a positive one, an execute's commands to give back).
     pm: Vec<(u32, u32, u32)>,
+    /// What a PM client gave a Win32 server: (from, the item's atom (0
+    /// for an execute), our block), freed when the server refuses it (an
+    /// execute's when it answers).
+    pm_in: Vec<(u32, u16, u32)>,
     /// Posted messages translated: (msg, mp1, mp2, time) and the result
     /// (PeekMessage looks at a message before GetMessage takes it).
     seen: Vec<((u32, u32, u32, u32), (u16, u32, u32))>,
@@ -283,6 +298,14 @@ fn set_block_flags(g: u32, f: u16) {
 /// client window): WM_DDE_INITIATE, the ACK that answers it.
 pub fn send(to: u32, m: u32, wp: u32, lp: u32) -> u32 {
     if !is_peer(to) {
+        if m & 0xffff == WM_DDE_ACK {
+            // A server's answer to a PM client's WM_DDE_INITIATE.
+            let (a, t) = (lp as u16, (lp >> 16) as u16);
+            let (app, topic) = (crate::z(&atom_name(a)), crate::z(&atom_name(t)));
+            delete_atom(a);
+            delete_atom(t);
+            return unsafe { WinDdeRespond(to, pm_of(wp), app.as_ptr(), topic.as_ptr(), core::ptr::null()) };
+        }
         return to_pm(to, m, wp, lp) as u32;
     }
     unsafe { WinSendMsg(to, W16X | FLAG_HWND | (m & 0xffff), pm_of(wp), lp) }
@@ -579,14 +602,57 @@ fn to_pm(to: u32, m: u32, wp: u32, lp: u32) -> bool {
             ok
         }
         WM_DDE_ACK => {
-            // The client acknowledges data.
+            // A client acknowledges data, a server a client's message.
             let (lo, a) = crate::user2::unpack_dde(m, lp);
             let lo = lo as u16;
             let st = if lo & 0x8000 != 0 { PM_FACK } else { 0 } | if lo & 0x4000 != 0 { PM_FBUSY } else { 0 } | (lo & 0xff) << 8;
-            let ok = post(PM_DDE_ACK, ddestruct(st, 0, &atom_name(a as u16), &[]));
+            let pin = &mut pending().pm_in;
+            // An execute's commands (ours): let go. A refused block: ours.
+            let (item, atom) = match pin.iter().position(|e| e.0 == to && e.1 == 0 && e.2 == a) {
+                Some(i) => {
+                    crate::kern::global_free(pin.remove(i).2);
+                    (Vec::new(), 0)
+                }
+                None => {
+                    if let Some(i) = pin.iter().position(|e| e.0 == to && e.1 == a as u16 && a != 0) {
+                        let (_, _, g) = pin.remove(i);
+                        if lo & 0x8000 == 0 {
+                            crate::kern::global_free(g);
+                        }
+                    }
+                    (atom_name(a as u16), a as u16)
+                }
+            };
+            let ok = post(PM_DDE_ACK, ddestruct(st, 0, &item, &[]));
             if ok {
+                delete_atom(atom);
+                crate::user2::FreeDDElParam(m, lp);
+            }
+            ok
+        }
+        WM_DDE_DATA => {
+            // A server's data (DDEDATA: flags, format, the data; none for
+            // a deferred advise).
+            let (g, a) = crate::user2::unpack_dde(m, lp);
+            let b = if g != 0 { block_bytes(g) } else { Vec::new() };
+            let (fl, fmt) = if b.len() >= 4 { (u16::from_le_bytes([b[0], b[1]]), u16::from_le_bytes([b[2], b[3]])) } else { (0, 0) };
+            let st = if fl & F_RESPONSE != 0 { PM_FRESPONSE } else { 0 } | if fl & F_ACKREQ != 0 { PM_FACKREQ } else { 0 } | if g == 0 { PM_FNODATA } else { 0 };
+            let data = if b.len() >= 4 { &b[4..] } else { &b[..0] };
+            // A released block goes once the client has it (with an ACK
+            // asked for, once it takes it).
+            let wait = g != 0 && fl & F_RELEASE != 0 && fl & F_ACKREQ != 0;
+            if wait {
+                pending().pm.push((to, g, 0));
+            }
+            let ok = post(PM_DDE_DATA, ddestruct(st, fmt, &atom_name(a as u16), data));
+            if ok {
+                if g != 0 && fl & F_RELEASE != 0 && !wait {
+                    crate::kern::global_free(g);
+                }
                 delete_atom(a as u16);
                 crate::user2::FreeDDElParam(m, lp);
+            } else if wait {
+                pending().pm.pop();
             }
             ok
         }
@@ -596,12 +662,54 @@ fn to_pm(to: u32, m: u32, wp: u32, lp: u32) -> bool {
 }
 
 /// Is `m` one of PM's DDE messages a Win32 client gets from a server?
+/// (Or a client's, for a server: REQUEST, ADVISE, UNADVISE, POKE,
+/// EXECUTE.)
 pub fn is_pm_dde(m: u32) -> bool {
-    matches!(m, PM_DDE_INITIATEACK | PM_DDE_DATA | PM_DDE_ACK | PM_DDE_TERMINATE)
+    (PM_DDE_REQUEST..=PM_DDE_INITIATEACK).contains(&m)
 }
 
-/// The PM message ranges of those (PeekMessage with a range).
-pub const PM_RANGES: [(u32, u32); 2] = [(PM_DDE_ACK, PM_DDE_DATA), (PM_DDE_TERMINATE, PM_DDE_INITIATEACK)];
+/// The PM message range of those (PeekMessage with a range).
+pub const PM_RANGES: [(u32, u32); 1] = [(PM_DDE_REQUEST, PM_DDE_INITIATEACK)];
+
+/// PM's WM_DDE_INITIATE (sent) at our window `h`: Windows' (with atoms
+/// of the names, deleted when it returns) from a PM program's client.
+/// One from a Win32 program or a Windows task is theirs to send as
+/// Windows' (they do).
+pub fn pm_initiate(h: u16, mp1: u32, mp2: u32) -> u32 {
+    let p = mp2 as *const u32;
+    let names = (!p.is_null()).then(|| unsafe { (crate::cstr(p.add(1).read_unaligned() as *const u8).to_vec(), crate::cstr(p.add(2).read_unaligned() as *const u8).to_vec()) });
+    if !p.is_null() {
+        unsafe { os2::DosFreeMem(p as *mut u8) };
+    }
+    let Some((app, topic)) = names else { return 0 };
+    if mp1 == 0 || is_peer(mp1) || window_pid(mp1) == this_pid() {
+        return 0;
+    }
+    let (a, t) = (add_atom(&app), add_atom(&topic));
+    crate::wnd::deliver(h, WM_DDE_INITIATE as u16, crate::foreign::TAG | mp1, a as u32 | (t as u32) << 16, false);
+    delete_atom(a);
+    delete_atom(t);
+    1
+}
+
+/// A PM client's DDESTRUCT block for a server: flags, format, data.
+fn server_block(flags: u16, fmt: u16, data: &[u8], nul: bool) -> u32 {
+    let g = crate::kern::global_alloc(GMEM_MOVEABLE_DDESHARE | 0x40, data.len() as u32 + 5);
+    let q = crate::kern::global_lock(g);
+    if q != 0 {
+        unsafe {
+            let mut o = q as *mut u8;
+            if !nul {
+                (o as *mut u16).write_unaligned(flags);
+                (o as *mut u16).add(1).write_unaligned(fmt);
+                o = o.add(4);
+            }
+            core::ptr::copy_nonoverlapping(data.as_ptr(), o, data.len());
+        }
+        crate::kern::global_unlock(g);
+    }
+    g
+}
 
 /// A PM server's DDE message as Windows' (message, wParam, lParam),
 /// translated once (PeekMessage may look at it before GetMessage takes
@@ -663,6 +771,30 @@ pub fn from_pm(m: u32, mp1: u32, mp2: u32, time: u32) -> (u16, u32, u32) {
                 hi = add_atom(&item) as u32;
             }
             (WM_DDE_ACK as u16, server, crate::user2::PackDDElParam(WM_DDE_ACK, w, hi))
+        }
+        PM_DDE_REQUEST | PM_DDE_UNADVISE => {
+            let (_, fmt, item, _) = dde_parts(p);
+            let m = if m == PM_DDE_REQUEST { WM_DDE_REQUEST } else { WM_DDE_UNADVISE };
+            (m as u16, server, fmt as u32 | (add_atom(&item) as u32) << 16)
+        }
+        PM_DDE_POKE | PM_DDE_ADVISE => {
+            let (st, fmt, item, data) = dde_parts(p);
+            let a = add_atom(&item);
+            let (wm, g) = if m == PM_DDE_POKE {
+                // fRelease: the server frees it (we do if it refuses it).
+                (WM_DDE_POKE, server_block(F_RELEASE, fmt, &data, false))
+            } else {
+                let fl = if st & PM_FNODATA != 0 { F_DEFERUPD } else { 0 } | if st & PM_FACKREQ != 0 { F_ACKREQ } else { 0 };
+                (WM_DDE_ADVISE, server_block(fl, fmt, &[], false))
+            };
+            pending().pm_in.push((mp1, a, g));
+            (wm as u16, server, crate::user2::PackDDElParam(wm, g, a as u32))
+        }
+        PM_DDE_EXECUTE => {
+            let (_, _, _, data) = dde_parts(p);
+            let g = server_block(0, 0, &data, true);
+            pending().pm_in.push((mp1, 0, g));
+            (WM_DDE_EXECUTE as u16, server, g)
         }
         _ => (WM_DDE_TERMINATE as u16, server, 0),
     };
