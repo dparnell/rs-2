@@ -1559,10 +1559,10 @@ index 0000000..81b81d1
 +#endif
 diff --git a/src/gallium/winsys/svga/rs2/svga_rs2_winsys.c b/src/gallium/winsys/svga/rs2/svga_rs2_winsys.c
 new file mode 100644
-index 0000000..dc92c8e
+index 0000000..c3af372
 --- /dev/null
 +++ b/src/gallium/winsys/svga/rs2/svga_rs2_winsys.c
-@@ -0,0 +1,166 @@
+@@ -0,0 +1,189 @@
 +/*
 + * Copyright 2026 rs2 authors
 + * SPDX-License-Identifier: MIT
@@ -1574,6 +1574,7 @@ index 0000000..dc92c8e
 +#include "util/simple_mtx.h"
 +#include "util/u_debug.h"
 +#include "util/u_math.h"
++#include "svga_cmd.h"
 +#include "svga_context.h"
 +#include "svga_public.h"
 +#include "svga_resource_texture.h"
@@ -1651,31 +1652,53 @@ index 0000000..dc92c8e
 +   ok = dst >= 0;
 +   if (ok) {
 +      uint32_t x = (offset % stride) / 4, y = offset / stride;
-+      svga_context_flush(svga, NULL);
-+      uint32_t cmd[] = {
-+         SVGA_3D_CMD_DX_PRED_COPY_REGION, 13 * 4,
-+         (uint32_t)dst, 0, src, 0, x, y, 0, w, h, 1, 0, 0, 0,
-+         SVGA_3D_CMD_READBACK_GB_IMAGE_PARTIAL, 10 * 4,
-+         (uint32_t)dst, 0, 0, x, y, 0, w, h, 1, 0,
-+      };
-+      struct drm_vmw_fence_rep rep;
-+      struct drm_vmw_execbuf_arg arg;
-+      memset(&rep, 0, sizeof(rep));
-+      memset(&arg, 0, sizeof(arg));
-+      arg.commands = (uintptr_t)cmd;
-+      arg.command_size = sizeof(cmd);
-+      arg.fence_rep = (uintptr_t)&rep;
-+      arg.version = 2;
-+      arg.context_handle = svga->swc->cid;
-+      arg.imported_fence_fd = -1;
-+      ok = drmCommandWrite(vws->ioctl.drm_fd, DRM_VMW_EXECBUF, &arg, sizeof(arg)) == 0;
-+      if (ok) {
-+         struct drm_vmw_fence_wait_arg wait;
-+         memset(&wait, 0, sizeof(wait));
-+         wait.handle = rep.handle;
-+         wait.timeout_us = 5000000;
-+         ok = drmCommandWriteRead(vws->ioctl.drm_fd, DRM_VMW_FENCE_WAIT, &wait, sizeof(wait)) == 0;
++      SVGA3dCmdDXPredCopyRegion *cp =
++         SVGA3D_FIFOReserve(svga->swc, SVGA_3D_CMD_DX_PRED_COPY_REGION,
++                            sizeof(*cp), 0);
++      if (!cp) {
++         svga_context_flush(svga, NULL);
++         cp = SVGA3D_FIFOReserve(svga->swc, SVGA_3D_CMD_DX_PRED_COPY_REGION,
++                                 sizeof(*cp), 0);
 +      }
++      ok = cp != NULL;
++      if (ok) {
++         cp->dstSid = (uint32_t)dst;
++         cp->dstSubResource = 0;
++         cp->srcSid = src;
++         cp->srcSubResource = 0;
++         cp->box.x = x;
++         cp->box.y = y;
++         cp->box.z = 0;
++         cp->box.w = w;
++         cp->box.h = h;
++         cp->box.d = 1;
++         cp->box.srcx = 0;
++         cp->box.srcy = 0;
++         cp->box.srcz = 0;
++         svga->swc->commit(svga->swc);
++         SVGA3dCmdReadbackGBImagePartial *rb =
++            SVGA3D_FIFOReserve(svga->swc, SVGA_3D_CMD_READBACK_GB_IMAGE_PARTIAL,
++                               sizeof(*rb), 0);
++         ok = rb != NULL;
++         if (ok) {
++            rb->image.sid = (uint32_t)dst;
++            rb->image.face = 0;
++            rb->image.mipmap = 0;
++            rb->box.x = x;
++            rb->box.y = y;
++            rb->box.z = 0;
++            rb->box.w = w;
++            rb->box.h = h;
++            rb->box.d = 1;
++            rb->invertBox = 0;
++            svga->swc->commit(svga->swc);
++         }
++      }
++      struct pipe_fence_handle *fence = NULL;
++      svga_context_flush(svga, &fence);
++      if (ok)
++         ok = fence && screen->fence_finish(screen, NULL, fence, OS_TIMEOUT_INFINITE);
++      screen->fence_reference(screen, &fence, NULL);
 +   }
 +   Rs2WinDirectEnd(hwnd, ok);
 +   return ok;

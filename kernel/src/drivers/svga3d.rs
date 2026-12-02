@@ -11,10 +11,11 @@
 //! in the log).
 //!
 //! For programs (api/svga.rs, RS2API 713-715) it keeps:
-//! - command buffers on context 0, numbered (the number is the fence):
-//!   one in flight at a time, polled ([`submit`], [`wait`], [`done`]); a
-//!   buffer the device refuses is logged with the command at fault and
-//!   the context restarted;
+//! - command buffers on context 0, numbered (the number is the fence): up
+//!   to [`MAX_IN_FLIGHT`] at once, retired in order, polled ([`submit`],
+//!   [`wait`], [`done`]); a buffer the device refuses is logged with the
+//!   command at fault, the ones after it preempted, the context restarted
+//!   and those resubmitted (as vmwgfx does);
 //! - memory objects ([`Mob`]): pages through 64-bit page tables of one or
 //!   two levels;
 //! - guest-backed surfaces bound to a MOB ([`surface_create`]);
@@ -24,6 +25,7 @@
 //! Ids are the device's: a MOB's id is the handle of its buffer in the
 //! program interface, so the commands Mesa writes need no translation.
 
+use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -60,6 +62,9 @@ const CB_FLAG_NO_IRQ: u32 = 1;
 const CB_FLAG_DX_CONTEXT: u32 = 2;
 const CB_STATUS_COMPLETED: u32 = 1;
 const DC_CMD_START_STOP_CONTEXT: u32 = 1;
+const DC_CMD_PREEMPT: u32 = 2;
+/// Command buffers the device may have at once.
+pub const MAX_IN_FLIGHT: usize = 8;
 const CB_HEADER: usize = 64;
 
 pub const INVALID_ID: u32 = u32::MAX;
@@ -172,7 +177,7 @@ impl Ids {
     }
 }
 
-/// The command buffer the device has: its number and memory.
+/// A command buffer the device has: its number and memory.
 struct Flight {
     seqno: u32,
     mem: Dma,
@@ -184,15 +189,16 @@ struct Dev {
     mobs: Ids,
     surfaces: Ids,
     contexts: Ids,
-    flight: Option<Flight>,
-    /// Memory of a finished buffer, for the next one.
-    spare: Option<(Dma, usize)>,
+    /// The buffers the device has, oldest first.
+    flight: VecDeque<Flight>,
+    /// Memory of finished buffers, for the next ones.
+    spare: Vec<(Dma, usize)>,
     next_seqno: u32,
     done_seqno: u32,
     /// The last buffer the device refused: (number, status, command id).
     last_error: Option<(u32, u32, u32)>,
-    /// When the buffer in flight went.
-    started: u64,
+    /// Since when the oldest buffer has been the oldest.
+    head_since: u64,
 }
 
 static DEV: SpinLock<Option<Dev>> = SpinLock::new(None);
@@ -275,33 +281,58 @@ fn seq_done(done: u32, seqno: u32) -> bool {
 }
 
 impl Dev {
-    /// Retire the buffer in flight if the device has finished it.
+    /// Retire the buffers the device has finished, oldest first. A refused
+    /// (or lost) one is logged; the ones after it are preempted, context 0
+    /// restarted and they are handed over again.
     fn poll(&mut self) {
-        let Some(f) = &self.flight else { return };
-        let (status, off) = status_of(&f.mem);
-        if status == 0 {
-            if crate::irq::uptime_ms().saturating_sub(self.started) < LOST_MS {
-                return;
+        while let Some(f) = self.flight.front() {
+            let (status, off) = status_of(&f.mem);
+            if status == CB_STATUS_COMPLETED {
+                self.retire();
+                continue;
             }
-            crate::println!("svga3d: command buffer {} lost (no answer in {LOST_MS} ms)", f.seqno);
-            self.last_error = Some((f.seqno, 0, 0));
-        } else if status != CB_STATUS_COMPLETED {
-            let len = unsafe { (f.mem.ptr(20) as *const u32).read_volatile() } as usize;
-            let id = if (off as usize) + 4 <= len {
-                unsafe { (f.mem.ptr(CB_HEADER + off as usize) as *const u32).read_volatile() }
+            if status == 0 {
+                if crate::irq::uptime_ms().saturating_sub(self.head_since) < LOST_MS {
+                    return;
+                }
+                crate::println!("svga3d: command buffer {} lost (no answer in {LOST_MS} ms)", f.seqno);
+                self.last_error = Some((f.seqno, 0, 0));
             } else {
-                0
-            };
-            crate::println!("svga3d: command buffer {} refused: status {status}, at byte {off} (command {id})", f.seqno);
-            self.last_error = Some((f.seqno, status, id));
+                let len = unsafe { (f.mem.ptr(20) as *const u32).read_volatile() } as usize;
+                let id = if (off as usize) + 4 <= len {
+                    unsafe { (f.mem.ptr(CB_HEADER + off as usize) as *const u32).read_volatile() }
+                } else {
+                    0
+                };
+                crate::println!("svga3d: command buffer {} refused: status {status}, at byte {off} (command {id})", f.seqno);
+                self.last_error = Some((f.seqno, status, id));
+            }
+            self.retire();
+            if !self.flight.is_empty() && !device_command(&[DC_CMD_PREEMPT, CB_CONTEXT_0, 0]) {
+                crate::println!("svga3d: preempting context 0 failed");
+            }
+            if !start_context_0() {
+                crate::println!("svga3d: command buffer context 0 did not restart");
+            }
+            for f in &self.flight {
+                if status_of(&f.mem).0 != CB_STATUS_COMPLETED {
+                    unsafe {
+                        (f.mem.ptr(0) as *mut u32).write_volatile(0);
+                        (f.mem.ptr(4) as *mut u32).write_volatile(0);
+                    }
+                    kick(&f.mem, CB_CONTEXT_0);
+                }
+            }
         }
-        let f = self.flight.take().unwrap();
+    }
+
+    /// Take the oldest buffer off: its fence is done.
+    fn retire(&mut self) {
+        let Some(f) = self.flight.pop_front() else { return };
         self.done_seqno = f.seqno;
-        if status != CB_STATUS_COMPLETED && !start_context_0() {
-            crate::println!("svga3d: command buffer context 0 did not restart");
-        }
-        if self.spare.as_ref().is_none_or(|s| s.1 < f.cap) {
-            self.spare = Some((f.mem, f.cap));
+        self.head_since = crate::irq::uptime_ms();
+        if self.spare.len() < MAX_IN_FLIGHT {
+            self.spare.push((f.mem, f.cap));
         }
     }
 }
@@ -355,7 +386,8 @@ pub fn wait(seqno: u32, ms: u64) -> bool {
 }
 
 /// Submit `cmds` (SVGA3D commands) as one command buffer on context 0, for
-/// DX context `dx` if given: its fence. Waits while another is in flight.
+/// DX context `dx` if given: its fence. Waits while the device has
+/// [`MAX_IN_FLIGHT`] buffers.
 pub fn submit(cmds: &[u8], dx: Option<u32>) -> Result<u32, u32> {
     let start = crate::irq::uptime_ms();
     let mut polls = 0;
@@ -367,12 +399,11 @@ pub fn submit(cmds: &[u8], dx: Option<u32>) -> Result<u32, u32> {
                 return Err(err::INVALID_PARAMETER);
             }
             d.poll();
-            if d.flight.is_none() {
+            if d.flight.len() < MAX_IN_FLIGHT {
                 let need = CB_HEADER + cmds.len();
-                let (mem, cap) = match d.spare.take() {
-                    Some((m, cap)) if cap >= need => (m, cap),
-                    other => {
-                        d.spare = other;
+                let (mem, cap) = match d.spare.iter().position(|s| s.1 >= need) {
+                    Some(i) => d.spare.swap_remove(i),
+                    None => {
                         let cap = need.next_multiple_of(64 * 1024);
                         (Dma::new(cap).ok_or(err::NOT_ENOUGH_MEMORY)?, cap)
                     }
@@ -381,11 +412,13 @@ pub fn submit(cmds: &[u8], dx: Option<u32>) -> Result<u32, u32> {
                 header(&mem, cmds.len(), dx);
                 let seqno = d.next_seqno;
                 d.next_seqno = d.next_seqno.wrapping_add(1);
-                d.started = crate::irq::uptime_ms();
+                if d.flight.is_empty() {
+                    d.head_since = crate::irq::uptime_ms();
+                }
                 if !kick(&mem, CB_CONTEXT_0) {
                     return Err(err::NOT_SUPPORTED);
                 }
-                d.flight = Some(Flight { seqno, mem, cap });
+                d.flight.push_back(Flight { seqno, mem, cap });
                 return Ok(seqno);
             }
         }
@@ -720,12 +753,12 @@ pub fn init(io: u16, caps: u32) {
         mobs: Ids::new(1, OTABLES[OT_MOB].1),
         surfaces: Ids::new(1, OTABLES[OT_SURFACE].1),
         contexts: Ids::new(0, OTABLES[OT_DXCONTEXT].1),
-        flight: None,
-        spare: None,
+        flight: VecDeque::new(),
+        spare: Vec::new(),
         next_seqno: 1,
         done_seqno: 0,
         last_error: None,
-        started: 0,
+        head_since: 0,
     });
     if !check(run(&c, None), "object tables set") {
         *DEV.lock() = None;

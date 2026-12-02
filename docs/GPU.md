@@ -904,8 +904,8 @@ structures, so that Mesa's `winsys/svga/drm` can sit on it:
   gives: the rs2 side sizes it with Mesa's
   `vmw_surf_get_serialized_size_extended`), UNREF_SURFACE, EXECBUF
   (version 2), FENCE_WAIT/SIGNALED/UNREF, SYNCCPU;
-- command buffers are numbered and the number is the fence; one is in
-  flight at a time, polled; a refused one is logged ("svga3d: command
+- command buffers are numbered and the number is the fence; up to 8 in
+  flight (one at a time until build 1815), polled; a refused one is logged ("svga3d: command
   buffer N refused: status S, at byte B (command C)") and context 0
   restarted;
 - MOBs take one or two levels of 64-bit page tables (up to 1 GB);
@@ -954,7 +954,12 @@ GL selftests and benchmarks unchanged).
 **Frames copied on the GPU (build 1812: GLDEMO64 /SELFTEST 0 failures on
 Workstation; /BENCH 535 / 415 / 503 fps, no faster than the readback
 path's 574 / 422 / 544 at 792x570: each frame still waits for its copy,
-one command buffer at a time).** As
+one command buffer at a time).** Build 1815 (not yet run on VMware):
+the kernel keeps up to 8 command buffers in flight (retired in order; a
+refused one preempts the rest, the context restarts and they go again,
+as vmwgfx does), and the copy and the partial readback go into the
+context's own command stream, so a swap is one command buffer and one
+fence wait. As
 virgl's direct copy: the kernel's SCREEN_SURFACE (0x81) gives a process a
 surface over PM's back buffer (a MOB over its pages, the frame's format,
 `stride / 4` pixels wide). `flush_frontbuffer` takes PMWIN's lock
