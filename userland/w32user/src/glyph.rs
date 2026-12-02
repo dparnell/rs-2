@@ -1091,3 +1091,9 @@ pub extern "stdcall" fn GetGlyphOutline(h: u32, c: u32, f: u32, gm: u32, cb: u32
 pub extern "stdcall" fn GetKerningPairs(h: u32, n: u32, p: u32) -> u32 {
     GetKerningPairsA(h, n, p)
 }
+
+/// The style (bold 1, italic 2) of the outline file the DC's face is
+/// drawn from (None for a face without outlines).
+pub fn real_style(hdc: u16) -> Option<u32> {
+    dc_face(hdc).map(|(_, _, _, _, (_, style))| style as u32)
+}

@@ -1176,3 +1176,63 @@ pub extern "stdcall" fn MirrorRgn(hwnd: u32, r: u32) -> i32 {
     let m: Vec<[i32; 4]> = rects.iter().map(|x| [w - x[2], x[1], w - x[0], x[3]]).collect();
     (crate::region::set(h16(r), m) != 0) as i32
 }
+
+/// GetCharWidthInfo(hdc, CHWIDTHINFO): the font's most negative A and C
+/// widths (0 if none overhang) and its narrowest advance, over code page
+/// 1252's characters (a raster face's A and C are 0).
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn GetCharWidthInfo(h: u32, p: u32) -> i32 {
+    let hdc = h16(h);
+    if dc(hdc).is_none() || p == 0 {
+        return 0;
+    }
+    let (mut neg_a, mut neg_c, mut min_d) = (0i32, 0i32, i32::MAX);
+    for c in 0x20..=0xffu32 {
+        let (a, _, cc) = crate::glyph::char_abc(hdc, c, false).unwrap_or((0, 0, 0));
+        neg_a = neg_a.min(a);
+        neg_c = neg_c.min(cc);
+        let d = gdi::char_width_of(hdc, c, false);
+        if d > 0 {
+            min_d = min_d.min(d);
+        }
+    }
+    crate::wr32(p, 0, neg_a as u32);
+    crate::wr32(p, 4, neg_c as u32);
+    crate::wr32(p, 8, if min_d == i32::MAX { 0 } else { min_d } as u32);
+    1
+}
+
+/// GetFontRealizationInfo(hdc, FONT_REALIZATION_INFO): its size (16, or
+/// 24 with the file count, face index and simulations), flags (1: an
+/// outline font), the cache number and instance (the font's handle),
+/// and for 24 one file, face 0, and the bold (1) and italic (2) PM
+/// simulates (a face without its own bold or italic file).
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn GetFontRealizationInfo(h: u32, p: u32) -> i32 {
+    let hdc = h16(h);
+    let Some(d) = dc(hdc) else { return 0 };
+    if p == 0 {
+        return 0;
+    }
+    let size = crate::rd32(p, 0);
+    if size != 16 && size != 24 {
+        return 0;
+    }
+    let font = d.s.font;
+    let f = match gdi::obj(font) {
+        Some(gdi::Obj::Font(f)) => f,
+        _ => gdi::sys_font(),
+    };
+    let outline = gdi::wface_of(f.wface).tt;
+    crate::wr32(p, 4, outline as u32);
+    crate::wr32(p, 8, 0);
+    crate::wr32(p, 12, font as u32);
+    if size == 24 {
+        crate::wr32(p, 16, 1);
+        let real = crate::glyph::real_style(hdc);
+        let want = (f.weight >= 600) as u32 | (f.italic as u32) << 1;
+        let sims = want & !real.unwrap_or(want);
+        crate::wr32(p, 20, sims << 16);
+    }
+    1
+}

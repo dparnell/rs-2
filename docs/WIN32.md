@@ -589,7 +589,10 @@ and brush colours are kept and reported back; LineDDA,
 CombineTransform, PlgBlt (an upright parallelogram is StretchBlt,
 another drawn pel by pel), PolyTextOut, TranslateCharsetInfo,
 EnumObjects (the 16 VGA colours' pens and brushes, the hatches),
-GetCharWidthFloat, GdiComment (into a metafile being recorded), meta
+GetCharWidthFloat, GetCharWidthInfo (the most negative A and C widths
+and the narrowest advance), GetFontRealizationInfo (outline flag,
+instance, the simulated bold and italic), GdiComment (into a metafile
+being recorded), meta
 and random regions (from the clip box), colour spaces (kept;
 LCS_sRGB stock), ICM (no profiles; every colour in gamut) and the
 gamma ramp (kept; the display is not changed).

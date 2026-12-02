@@ -1221,6 +1221,19 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
             POLYTEXTA ptx = {0, 0, 2, "Hi", 0, {0, 0, 0, 0}, NULL};
             checkv("GetCharWidthFloat, PolyTextOut", fw > iw - 1 && fw < iw + 1 && PolyTextOutA(dc, &ptx, 1), iw);
         }
+        {
+            /* Undocumented: CHWIDTHINFO and FONT_REALIZATION_INFO. */
+            HMODULE g = GetModuleHandleA("GDI32.DLL");
+            typedef BOOL(WINAPI * CWI)(HDC, LONG *);
+            typedef BOOL(WINAPI * FRI)(HDC, DWORD *);
+            CWI cwi = (CWI)GetProcAddress(g, "GetCharWidthInfo");
+            FRI fri = (FRI)GetProcAddress(g, "GetFontRealizationInfo");
+            LONG wi[3] = {1, 1, 0};
+            DWORD ri[6] = {24}, r16[4] = {16}, bad[6] = {20};
+            int ok = cwi && fri && cwi(dc, wi) && wi[0] <= 0 && wi[1] <= 0 && wi[2] > 0 && wi[2] <= cw['i'] && fri(dc, ri) &&
+                     ri[1] == 1 && ri[3] != 0 && ri[4] == 1 && (ri[5] >> 16) == 0 && fri(dc, r16) && r16[3] == ri[3] && !fri(dc, bad);
+            checkv("GetCharWidthInfo, GetFontRealizationInfo", ok, wi[2]);
+        }
         gdi_extra(dc);
         metafiles(dc);
         user_extra(main_wnd);
