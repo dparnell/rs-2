@@ -575,6 +575,15 @@ LCS_sRGB stock), ICM (no profiles; every colour in gamut) and the
 gamma ramp (kept; the display is not changed).
 CreateScalableFontResource writes the .FOT as a copy of the TrueType
 file.
+Windows metafiles (wmf.rs): PlayMetaFile, EnumMetaFile and
+PlayMetaFileRecord make the records' GDI calls on the DC; CreateMetaFile
+records into an enhanced metafile DC and CloseMetaFile converts what it
+recorded to WMF records, as GetWinMetaFileBits does (stock objects
+become objects of the metafile; Béziers become polylines; paths and
+clip regions are left out); SetWinMetaFileBits plays a WMF into an
+enhanced metafile; GetMetaFile skips a placeable header. EnumEnhMetaFile
+calls its procedure for each record with the handle table (the
+metafile first), and PlayEnhMetaFileRecord plays one in it.
 GetCharWidth(32)W measures a character as the W text functions draw
 it (narrowed through the process code page), so it agrees with
 GetTextExtentPoint32W; widths are kept to 65535 pels, not 255.

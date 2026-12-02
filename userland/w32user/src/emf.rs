@@ -694,6 +694,11 @@ fn bytes(h: u32) -> Option<&'static Vec<u8>> {
     FILES.get().get(i)?.as_ref()
 }
 
+/// An enhanced metafile's bytes (wmf.rs converts them).
+pub fn emf_bytes(h: u32) -> Option<&'static Vec<u8>> {
+    bytes(h)
+}
+
 pub fn is_metafile(h: u32) -> bool {
     bytes(h).is_some()
 }
@@ -1397,15 +1402,16 @@ impl Play {
 
 /// StretchDIBits counts a bottom-up DIB's source y from the bottom, as
 /// the EMF's BitBlt records count it from the top.
-fn dib_src_y(bmi: &[u8], ys: i32, sh: i32) -> i32 {
+pub fn dib_src_y(bmi: &[u8], ys: i32, sh: i32) -> i32 {
     let h = rdi(bmi, 8);
     if rd(bmi, 0) >= 40 && h > 0 { h - ys - sh } else { ys }
 }
 
-/// PlayEnhMetaFile(hdc, hemf, rect).
-fn play(hdc: u32, b: &[u8], r: [i32; 4]) -> i32 {
+/// A player of the metafile `b` onto `hdc`, its frame mapped onto the
+/// rectangle `r` (None: nothing to draw).
+fn new_play(hdc: u32, b: &[u8], r: [i32; 4]) -> Option<Play> {
     if !valid(b) {
-        return 0;
+        return None;
     }
     let frame = [rdi(b, 24), rdi(b, 28), rdi(b, 32), rdi(b, 36)];
     let dev = (rdi(b, 72).max(1) as f64, rdi(b, 76).max(1) as f64);
@@ -1419,11 +1425,11 @@ fn play(hdc: u32, b: &[u8], r: [i32; 4]) -> i32 {
         (fl, ft, fr, fb) = (rdi(b, 8) as f64, rdi(b, 12) as f64, rdi(b, 16) as f64 + 1.0, rdi(b, 20) as f64 + 1.0);
     }
     if fr - fl < 0.5 || fb - ft < 0.5 {
-        return 1;
+        return None;
     }
     let ax = (r[2] - r[0]) as f64 / (fr - fl);
     let ay = (r[3] - r[1]) as f64 / (fb - ft);
-    let mut p = Play {
+    Some(Play {
         target: hdc,
         ax,
         bx: r[0] as f64 - fl * ax,
@@ -1433,29 +1439,78 @@ fn play(hdc: u32, b: &[u8], r: [i32; 4]) -> i32 {
         stack: Vec::new(),
         ppmm,
         objs: Vec::new(),
-    };
+    })
+}
+
+/// A player with no scaling (a record played on its own).
+fn plain_play(hdc: u32) -> Play {
+    Play {
+        target: hdc,
+        ax: 1.0,
+        bx: 0.0,
+        ay: 1.0,
+        by: 0.0,
+        map: Map { mode: 1, worg: (0, 0), wext: (1, 1), vorg: (0, 0), vext: (1, 1) },
+        stack: Vec::new(),
+        ppmm: (96.0 / 25.4, 96.0 / 25.4),
+        objs: Vec::new(),
+    }
+}
+
+/// The DC set up as a metafile starts (as on a new DC); the level to
+/// restore.
+fn start_play(hdc: u32) -> i32 {
     let level = gdi32::SaveDC(hdc);
-    // The defaults a metafile starts from (as on a new DC).
     gdi32::SelectObject(hdc, gdi32::GetStockObject(0)); // WHITE_BRUSH
     gdi32::SelectObject(hdc, gdi32::GetStockObject(7)); // BLACK_PEN
     gdi32::SetTextAlign(hdc, 0);
     gdi32::SaveDC(hdc);
-    let mut o = rd(b, 4) as usize;
-    let end = (rd(b, 48) as usize).min(b.len());
-    while o + 8 <= end {
-        let (ty, size) = (rd(b, o), rd(b, o + 4) as usize);
-        if size < 8 || o + size > end || ty == EMR_EOF {
-            break;
-        }
-        p.record(ty, &b[o..o + size]);
-        o += size;
-    }
+    level
+}
+
+/// The DC back as it was, the objects the metafile made deleted (not
+/// slot 0: the metafile itself).
+fn end_play(hdc: u32, level: i32, objs: &[u32]) {
     gdi32::RestoreDC(hdc, level);
-    for h in p.objs {
+    for &h in objs.iter().skip(1) {
         if h != 0 {
             gdi32::DeleteObject(h);
         }
     }
+}
+
+/// The records of `b`: (type, bytes), the header and EOF too.
+fn records(b: &[u8]) -> Vec<(u32, core::ops::Range<usize>)> {
+    let mut out = Vec::new();
+    let mut o = 0;
+    let end = (rd(b, 48) as usize).min(b.len());
+    while o + 8 <= end {
+        let (ty, size) = (rd(b, o), rd(b, o + 4) as usize);
+        if size < 8 || o + size > end {
+            break;
+        }
+        out.push((ty, o..o + size));
+        o += size;
+        if ty == EMR_EOF {
+            break;
+        }
+    }
+    out
+}
+
+/// PlayEnhMetaFile(hdc, hemf, rect).
+fn play(hdc: u32, b: &[u8], r: [i32; 4]) -> i32 {
+    if !valid(b) {
+        return 0;
+    }
+    let Some(mut p) = new_play(hdc, b, r) else { return 1 };
+    let level = start_play(hdc);
+    for (ty, at) in records(b) {
+        if ty != EMR_HEADER && ty != EMR_EOF {
+            p.record(ty, &b[at]);
+        }
+    }
+    end_play(hdc, level, &p.objs);
     1
 }
 
@@ -1466,6 +1521,86 @@ pub extern "stdcall" fn PlayEnhMetaFile(hdc: u32, h: u32, r: u32) -> i32 {
     // A copy: what plays may make or delete metafiles.
     let b = b.clone();
     play(hdc, &b, r)
+}
+
+/// The players of EnumEnhMetaFile calls under way (innermost last).
+static PLAYS: Global<Vec<Play>> = Global::new(Vec::new());
+
+/// EnumEnhMetaFile(hdc, hemf, proc, data, rect): proc(hdc, HANDLETABLE,
+/// ENHMETARECORD, nHandles, data) for each record, header to EOF, until
+/// it returns 0; PlayEnhMetaFileRecord in it plays one onto hdc (the
+/// frame on `rect`). The table's first entry is the metafile.
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn EnumEnhMetaFile(hdc: u32, h: u32, f: u32, lp: u32, r: u32) -> i32 {
+    let Some(b) = bytes(h) else { return 0 };
+    if f == 0 {
+        return 0;
+    }
+    let b = b.clone();
+    let n = (rd16(&b, 56) as u16).max(1) as usize;
+    let play = if hdc != 0 { crate::read_rect(r).and_then(|r| new_play(hdc, &b, r)) } else { None };
+    let mut play = play.unwrap_or_else(|| plain_play(hdc));
+    play.objs = alloc::vec![0; n];
+    play.objs[0] = h;
+    let level = if hdc != 0 { start_play(hdc) } else { 0 };
+    PLAYS.get().push(play);
+    let mut ret = 1;
+    for (_, at) in records(&b) {
+        let Some(p) = PLAYS.get().last_mut() else { break };
+        if p.objs.len() < n {
+            p.objs.resize(n, 0);
+        }
+        let table = p.objs.as_ptr() as u32;
+        if crate::call4_5(f, hdc, table, b[at].as_ptr() as u32, n as u32, lp) == 0 {
+            ret = 0;
+            break;
+        }
+    }
+    let p = PLAYS.get().pop();
+    if hdc != 0 {
+        end_play(hdc, level, p.as_ref().map_or(&[][..], |p| &p.objs));
+    }
+    ret
+}
+
+/// PlayEnhMetaFileRecord(hdc, HANDLETABLE, record, nHandles): one record
+/// onto hdc, in the EnumEnhMetaFile under way there (else unscaled, its
+/// objects in the table).
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn PlayEnhMetaFileRecord(hdc: u32, ht: *mut u32, rec: *const u8, n: u32) -> i32 {
+    if rec.is_null() {
+        return 0;
+    }
+    let size = unsafe { (rec.add(4) as *const u32).read_unaligned() } as usize;
+    let ty = unsafe { (rec as *const u32).read_unaligned() };
+    if size < 8 {
+        return 0;
+    }
+    let data = unsafe { core::slice::from_raw_parts(rec, size) }.to_vec();
+    if ty == EMR_HEADER || ty == EMR_EOF {
+        return 1;
+    }
+    if let Some(p) = PLAYS.get().iter_mut().rev().find(|p| p.target == hdc) {
+        p.record(ty, &data);
+        return 1;
+    }
+    let mut p = plain_play(hdc);
+    if !ht.is_null() {
+        p.objs = (0..n as usize).map(|i| unsafe { *ht.add(i) }).collect();
+    }
+    p.record(ty, &data);
+    if !ht.is_null() {
+        for (i, &h) in p.objs.iter().take(n as usize).enumerate() {
+            unsafe { *ht.add(i) = h };
+        }
+    }
+    1
+}
+
+/// GetEnhMetaFilePixelFormat: the metafiles made here have none (0).
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn GetEnhMetaFilePixelFormat(h: u32, _cb: u32, _p: u32) -> u32 {
+    if bytes(h).is_some() { 0 } else { 0xffff_ffff }
 }
 
 /// GetDeviceCaps of a metafile DC: its reference device's size and

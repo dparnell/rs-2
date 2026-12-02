@@ -145,6 +145,91 @@ static int CALLBACK count_objs(LPVOID o, LPARAM lp)
     return 1;
 }
 
+/* EnumMetaFile/EnumEnhMetaFile: play each record, count them. */
+static int CALLBACK wmf_rec(HDC dc, HANDLETABLE *ht, METARECORD *r, int n, LPARAM lp)
+{
+    ++*(int *)lp;
+    return PlayMetaFileRecord(dc, ht, r, n);
+}
+
+static int CALLBACK emf_rec(HDC dc, HANDLETABLE *ht, const ENHMETARECORD *r, int n, LPARAM lp)
+{
+    ++*(int *)lp;
+    return PlayEnhMetaFileRecord(dc, ht, r, n);
+}
+
+/* Windows metafiles and enhanced metafile enumeration. */
+static void metafiles(HDC wdc)
+{
+    HDC m = CreateCompatibleDC(wdc);
+    HBITMAP bm = CreateCompatibleBitmap(wdc, 100, 100);
+    HBITMAP obm = SelectObject(m, bm);
+    RECT all = {0, 0, 100, 100};
+#define CLEAR() FillRect(m, &all, GetStockObject(WHITE_BRUSH))
+    HDC md = CreateMetaFileA(NULL);
+    int mdt = GetObjectType(md) == OBJ_METADC;
+    HBRUSH red = CreateSolidBrush(RGB(255, 0, 0));
+    HBRUSH ob = SelectObject(md, red);
+    SelectObject(md, GetStockObject(NULL_PEN));
+    Rectangle(md, 10, 10, 30, 30);
+    SelectObject(md, GetStockObject(BLACK_PEN));
+    MoveToEx(md, 40, 40, NULL);
+    LineTo(md, 60, 40);
+    SelectObject(md, ob);
+    HMETAFILE hmf = CloseMetaFile(md);
+    DeleteObject(red);
+    UINT wsz = GetMetaFileBitsEx(hmf, 0, NULL);
+    CLEAR();
+    int played = hmf && PlayMetaFile(m, hmf) && GetPixel(m, 20, 20) == RGB(255, 0, 0) && GetPixel(m, 50, 40) == RGB(0, 0, 0) &&
+                 GetPixel(m, 50, 50) == RGB(255, 255, 255);
+    checkv("CreateMetaFile, CloseMetaFile, PlayMetaFile", mdt && wsz > 18 && played && GetObjectType(hmf) == OBJ_METAFILE, (long)wsz);
+    int nrec = 0;
+    CLEAR();
+    int en = EnumMetaFile(m, hmf, wmf_rec, (LPARAM)&nrec) && GetPixel(m, 20, 20) == RGB(255, 0, 0);
+    char tmp[MAX_PATH], fname[MAX_PATH];
+    GetTempPathA(sizeof tmp, tmp);
+    snprintf(fname, sizeof fname, "%sRS2TEST.WMF", tmp);
+    DeleteFileA(fname);
+    HMETAFILE cp = CopyMetaFileA(hmf, fname);
+    HMETAFILE ld = GetMetaFileA(fname);
+    CLEAR();
+    int fl = cp && ld && GetMetaFileBitsEx(ld, 0, NULL) == wsz && PlayMetaFile(m, ld) && GetPixel(m, 20, 20) == RGB(255, 0, 0);
+    DeleteMetaFile(cp);
+    DeleteMetaFile(ld);
+    DeleteFileA(fname);
+    checkv("EnumMetaFile, PlayMetaFileRecord, CopyMetaFile, GetMetaFile", en && nrec >= 6 && fl, nrec);
+    /* To and from enhanced metafiles. */
+    BYTE *bits = HeapAlloc(GetProcessHeap(), 0, wsz);
+    GetMetaFileBitsEx(hmf, wsz, bits);
+    METAFILEPICT mfp = {MM_ANISOTROPIC, 2540, 2540, NULL};
+    HENHMETAFILE he = SetWinMetaFileBits(wsz, bits, NULL, &mfp);
+    HeapFree(GetProcessHeap(), 0, bits);
+    RECT er = {0, 0, 100, 100};
+    CLEAR();
+    int toemf = he && PlayEnhMetaFile(m, he, &er);
+    int px = GetPixel(m, 20, 20);
+    UINT back = he ? GetWinMetaFileBits(he, 0, NULL, MM_ANISOTROPIC, wdc) : 0;
+    BYTE *wb = back ? HeapAlloc(GetProcessHeap(), 0, back) : NULL;
+    HMETAFILE again = wb && GetWinMetaFileBits(he, back, wb, MM_ANISOTROPIC, wdc) == back ? SetMetaFileBitsEx(back, wb) : NULL;
+    CLEAR();
+    int round = again && PlayMetaFile(m, again) && GetPixel(m, 20, 20) == RGB(255, 0, 0);
+    checkv("SetWinMetaFileBits, GetWinMetaFileBits, SetMetaFileBitsEx", toemf && px == RGB(255, 0, 0) && round, (long)back);
+    int erec = 0;
+    CLEAR();
+    int ee = he && EnumEnhMetaFile(m, he, emf_rec, &erec, &er) && GetPixel(m, 20, 20) == RGB(255, 0, 0);
+    checkv("EnumEnhMetaFile, PlayEnhMetaFileRecord, GetEnhMetaFilePixelFormat",
+           ee && erec >= 4 && GetEnhMetaFilePixelFormat(he, 0, NULL) == 0, erec);
+    if (wb)
+        HeapFree(GetProcessHeap(), 0, wb);
+    DeleteMetaFile(again);
+    DeleteEnhMetaFile(he);
+    DeleteMetaFile(hmf);
+#undef CLEAR
+    SelectObject(m, obm);
+    DeleteObject(bm);
+    DeleteDC(m);
+}
+
 /* Paths and GDI's less common calls, on a 100 x 100 memory DC. */
 static void gdi_extra(HDC wdc)
 {
@@ -870,6 +955,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
             checkv("GetCharWidthFloat, PolyTextOut", fw > iw - 1 && fw < iw + 1 && PolyTextOutA(dc, &ptx, 1), iw);
         }
         gdi_extra(dc);
+        metafiles(dc);
         HFONT sys = SelectObject(dc, GetStockObject(SYSTEM_FONT));
         check("GetOutlineTextMetrics: none for a raster font", GetOutlineTextMetricsA(dc, 0, NULL) == 0);
         check("GetKerningPairs: none for a raster font", GetKerningPairsA(dc, 0, NULL) == 0);

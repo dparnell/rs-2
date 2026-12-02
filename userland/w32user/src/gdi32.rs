@@ -1118,6 +1118,8 @@ pub extern "stdcall" fn DeleteObject(o: u32) -> i32 {
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn GetObjectType(h: u32) -> u32 {
     if crate::emf::is_metafile(h) { return crate::emf::OBJ_ENHMETAFILE; }
+    if crate::wmf::is_metafile(h) { return 9; }
+    if crate::wmf::is_metafile_dc(h) { return 4; }
     if crate::emf::is_metafile_dc(h16(h)) { return crate::emf::OBJ_ENHMETADC; }
     let h = h16(h);
     if let Some(d) = dc(h) {

@@ -75,6 +75,7 @@ mod text;
 mod thunks;
 mod user32;
 mod winhelp;
+mod wmf;
 mod wnd;
 
 pub use pm::trace;
