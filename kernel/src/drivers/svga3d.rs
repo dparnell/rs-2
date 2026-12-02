@@ -40,7 +40,9 @@ const CMD_DEFINE_GB_SURFACE: u32 = 1097;
 const CMD_DESTROY_GB_SURFACE: u32 = 1098;
 const CMD_BIND_GB_SURFACE: u32 = 1099;
 const CMD_READBACK_GB_SURFACE: u32 = 1104;
+const CMD_SET_OTABLE_BASE: u32 = 1091;
 const CMD_SET_OTABLE_BASE64: u32 = 1115;
+const MOBFMT_INVALID: u32 = u32::MAX;
 const CMD_DEFINE_GB_MOB64: u32 = 1135;
 const CMD_DX_DEFINE_CONTEXT: u32 = 1143;
 const CMD_DX_DESTROY_CONTEXT: u32 = 1144;
@@ -53,13 +55,13 @@ const CMD_DX_SET_COTABLE: u32 = 1207;
 const MOBFMT_PT64_0: u32 = 4;
 const MOBFMT_PT64_1: u32 = 5;
 
-/// Object tables: type, entries, entry size.
-const OTABLES: [(u32, usize, usize); 6] = [
+/// Object tables: type, entries, entry size. Not the screen-target table:
+/// the display stays on the legacy framebuffer rs2's 2D driver uses.
+const OTABLES: [(u32, usize, usize); 5] = [
     (0, 1024, 16), // MOB
     (1, 1024, 64), // surface
     (2, 256, 8),   // context
     (3, 1024, 16), // shader
-    (4, 64, 64),   // screen target
     (5, 256, 8),   // DX context
 ];
 
@@ -251,9 +253,31 @@ pub fn selftest(io: u16, caps: u32) {
         tables.push((mem, pt));
     }
     if !check(run(io, "SET_OTABLE_BASE64", None, &c), "object tables set") {
+        teardown(io);
         return;
     }
-    core::mem::forget(tables);
+    test(io);
+    teardown(io);
+    drop(tables);
+    crate::println!("svga3d selftest: done");
+}
+
+/// Leave the device as the 2D driver had it: the object tables taken down
+/// (SET_OTABLE_BASE with an invalid depth, as vmwgfx does) and command
+/// buffer context 0 stopped. With them left set, VMware showed a black
+/// screen and a pointer that did not move once PM started.
+fn teardown(io: u16) {
+    let mut c = Cmds::default();
+    for &(ty, _, _) in &OTABLES {
+        c.cmd(CMD_SET_OTABLE_BASE, &[ty, 0, 0, 0, MOBFMT_INVALID]);
+    }
+    check(run(io, "SET_OTABLE_BASE (take down)", None, &c), "object tables taken down");
+    let dc: Vec<u8> = [DC_CMD_START_STOP_CONTEXT, 0, CB_CONTEXT_0].iter().flat_map(|w| w.to_le_bytes()).collect();
+    check(submit(io, CB_CONTEXT_DEVICE, None, &dc).is_ok(), "command buffer context 0 stopped");
+}
+
+/// The test proper, with the object tables set.
+fn test(io: u16) {
 
     // MOBs: the DX context's state, its render-target-view table, the
     // surface's pixels.
@@ -327,5 +351,4 @@ pub fn selftest(io: u16, caps: u32) {
         .cmd(CMD_DESTROY_GB_MOB, &[rtv_mob.id])
         .cmd(CMD_DESTROY_GB_MOB, &[ctx_mob.id]);
     check(run(io, "clean up", None, &c), "surface, context and MOBs destroyed");
-    crate::println!("svga3d selftest: done");
 }
