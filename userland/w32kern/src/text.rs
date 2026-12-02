@@ -507,10 +507,10 @@ pub extern "stdcall" fn IsValidLocale(_lcid: u32, _flags: u32) -> i32 {
     TRUE
 }
 
-const DAYS: [&str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
-const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+pub(crate) const DAYS: [&str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+pub(crate) const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 
-fn locale_info(ty: u32) -> Option<Vec<u8>> {
+pub(crate) fn locale_info(ty: u32) -> Option<Vec<u8>> {
     let s: &[u8] = match ty & 0xffff {
         0x01 => b"0409",                // LOCALE_ILANGUAGE
         0x02 => b"English (United States)",
@@ -531,6 +531,7 @@ fn locale_info(ty: u32) -> Option<Vec<u8>> {
         0x1e => b":",                   // LOCALE_STIME
         0x1f => b"M/d/yyyy",            // LOCALE_SSHORTDATE
         0x20 => b"dddd, MMMM dd, yyyy", // LOCALE_SLONGDATE
+        0x1006 => b"MMMM, yyyy",        // LOCALE_SYEARMONTH
         0x21 => b"0",                   // LOCALE_IDATE
         0x23 => b"0",                   // LOCALE_ITIME
         0x28 => b"AM",                  // LOCALE_S1159

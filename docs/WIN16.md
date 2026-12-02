@@ -633,6 +633,10 @@ Everything a Windows program sees is rs2's own:
   Serif, MS Serif and Courier, and the TrueType faces Arial, Courier New
   and Times New Roman, each drawn with one of rs2's PM faces; Windows
   3.0's and PM's names (Helv, Tms Rmn, Helvetica, Times...) are aliases.
+  The symbol faces Wingdings and Marlett (SYMBOL_CHARSET) are drawn with
+  the likenesses PM's fonts have among code page 850's graphic
+  characters: arrows, bullets, a box, a cross, check marks as `v`
+  (`gdi::symbol_glyph`).
   CreateFont remembers the face it matched, which GetTextFace gives back
   ("Helv" is "MS Sans Serif"; an unknown face is the TrueType face of its
   family). GetTextMetrics answers from PM's font metrics: the cell height,

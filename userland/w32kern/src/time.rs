@@ -19,7 +19,7 @@ pub struct SystemTime {
 }
 
 /// Days since 1601-01-01 of a date.
-fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+pub(crate) fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     let y = if m <= 2 { y - 1 } else { y };
     let era = if y >= 0 { y } else { y - 399 } / 400;
     let yoe = y - era * 400;
@@ -78,7 +78,7 @@ pub fn bias() -> i64 {
     if dt.timezone == -1 { 0 } else { dt.timezone as i64 }
 }
 
-fn local_now() -> SystemTime {
+pub(crate) fn local_now() -> SystemTime {
     let mut dt: os2::DateTime = unsafe { core::mem::zeroed() };
     unsafe { os2::DosGetDateTime(&mut dt) };
     SystemTime {

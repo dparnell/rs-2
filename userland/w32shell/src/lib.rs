@@ -8,7 +8,8 @@
 //! - info.rs: SHGetFileInfo and the system image lists (rs2's own icons);
 //! - browse.rs: SHBrowseForFolder;
 //! - exec.rs: ShellExecute(Ex), SHFileOperation, drag and drop (nothing
-//!   is dragged here), and the small calls.
+//!   is dragged here), and the small calls;
+//! - cpl.rs: Control_RunDLL, which opens a Control Panel applet (.cpl).
 //!
 //! Strings: paths are the code page's bytes (OS/2's), as the A calls take
 //! them; the W calls convert (code page 1252). What W32SHELL lacks is
@@ -23,6 +24,7 @@ extern crate alloc;
 extern crate os2;
 
 mod browse;
+mod cpl;
 mod exec;
 mod folder;
 mod info;

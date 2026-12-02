@@ -1,4 +1,5 @@
-//! ShellExecute(Ex) (programs: there are no file associations here, so a
+//! ShellExecute(Ex) (programs, and Control Panel applets through
+//! CONTROL.EXE: there are no other file associations here, so a
 //! document or a URL is SE_ERR_NOASSOC), SHFileOperation (copy, move,
 //! delete and rename, folders too, wildcards; no confirmations and no
 //! recycle bin), CommandLineToArgvW, and the calls that have nothing to
@@ -37,6 +38,19 @@ fn run(file: &[u8], params: &[u8], dir: &[u8], show: u32) -> Result<(u32, u32), 
     }
     if !exists(&file) && file.iter().any(|&c| c == b'\\' || c == b':') {
         return Err(SE_ERR_FNF);
+    }
+    // A Control Panel applet opens in CONTROL.EXE, as Windows' "cplfile"
+    // association has it.
+    if file.to_ascii_lowercase().ends_with(b".cpl") {
+        let mut p = Vec::new();
+        p.push(b'"');
+        p.extend_from_slice(&file);
+        p.push(b'"');
+        if !params.is_empty() {
+            p.push(b',');
+            p.extend_from_slice(params);
+        }
+        return run(b"CONTROL.EXE", &p, dir, show);
     }
     if !is_program(&file) {
         return Err(SE_ERR_NOASSOC);

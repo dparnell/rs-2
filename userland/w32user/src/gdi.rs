@@ -175,7 +175,70 @@ pub const FACES: &[WFace] = &[
     WFace { name: b"Arial", pm: 2, family: 0x22, tt: true, charset: 0, sizes: &[] },
     WFace { name: b"Courier New", pm: 4, family: 0x31, tt: true, charset: 0, sizes: &[] },
     WFace { name: b"Times New Roman", pm: 3, family: 0x12, tt: true, charset: 0, sizes: &[] },
+    // Symbol faces, drawn with the PM face's graphic characters (see
+    // `symbol_glyph`).
+    WFace { name: b"Wingdings", pm: 2, family: 0x02, tt: true, charset: 2, sizes: &[] },
+    WFace { name: b"Marlett", pm: 2, family: 0x02, tt: true, charset: 2, sizes: &[] },
 ];
+
+/// Wingdings' and Marlett's characters as code page 850's graphic ones
+/// that PM's fonts draw (its control positions hold arrows, bullets,
+/// card suits; GPI draws them for character strings): Delphi's rich edit
+/// demo's ruler marks its indents with Wingdings' arrows, programs draw
+/// caption buttons and drop-down arrows with Marlett's. A character with
+/// no likeness is drawn as a small box.
+fn symbol_glyph(face: &[u8], c: u8) -> u8 {
+    const BOX: u8 = 0xfe;
+    if c == b' ' {
+        return c;
+    }
+    if face == b"Marlett" {
+        return match c {
+            b'0' => b'_',            // minimise
+            b'1' | b'2' => 0x08,     // maximise, restore
+            b'3' => 0x11,            // left
+            b'4' | b'8' => 0x10,     // right (and the menu's sub-menu mark)
+            b'5' => 0x1e,            // up
+            b'6' | b'u' => 0x1f,     // down
+            b'h' | b'i' => 0x09,     // radio button
+            b'a' | b'b' => b'v',     // check mark
+            b'r' => 0x9e,            // close (x)
+            b'n' | b'l' | b'm' => 0x07,
+            _ => BOX,
+        };
+    }
+    match c {
+        0x6c | 0x9f | 0xa1 | 0x9e => 0x07, // bullets and circles
+        0x6e | 0xa7 | 0x6f | 0x71 | 0x72 => BOX,
+        0x75 | 0x76 | 0x77 | 0xa8 => 0x04, // diamonds
+        0x4a => 0x01,                      // smiling face
+        0x4c => 0x02,
+        0xab => b'*',
+        0xd7 | 0xdf | 0xe7 | 0xef => 0x1b, // left arrows
+        0xd8 | 0xe0 | 0xe8 | 0xf0 => 0x1a, // right
+        0xd9 | 0xe1 | 0xe9 | 0xf1 => 0x18, // up
+        0xda | 0xe2 | 0xea | 0xf2 => 0x19, // down
+        0xf3 | 0xf4 => 0x1d,               // left-right
+        0xf5 => 0x12,                      // up-down
+        0xfb | 0xfd => 0x9e,               // crosses
+        0xfc | 0xfe => b'v',               // check marks
+        0xe3..=0xe6 | 0xeb..=0xee => 0x1a,
+        0xae => 0x10,
+        _ => BOX,
+    }
+}
+
+/// Text in the DC's font as PM draws it: the process code page's bytes
+/// (code page 850's), a symbol face's characters as their likenesses.
+fn pm_text(d: &Dc, s: &[u8]) -> Vec<u8> {
+    if let Some(Obj::Font(f)) = obj(d.s.font) {
+        let w = wface_of(f.wface);
+        if w.charset == 2 {
+            return s.iter().map(|&c| symbol_glyph(w.name, c)).collect();
+        }
+    }
+    crate::kern::to_pm(s)
+}
 
 /// A font file added: the name PM loaded it under (its OS/2 path, or
 /// AddFontMemResourceEx's "*MEMFONTn"), and its bytes for one from
@@ -1038,12 +1101,12 @@ pub fn metrics(d: &mut Dc) -> (i32, i32, i32, i32) {
     (asc.max(1), desc.max(0), l(100).max(1), l(104).max(1))
 }
 
+/// The width of text already in PM's code page (`pm_text`).
 fn text_width_ps(hps: u32, s: &[u8]) -> i32 {
     if s.is_empty() {
         return 0;
     }
     let mut pts = [PointL::default(); 5];
-    let s = crate::kern::to_pm(s);
     unsafe { GpiQueryTextBox(hps, s.len() as i32, s.as_ptr(), TXTBOX_COUNT, pts.as_mut_ptr()) };
     pts[TXTBOX_CONCAT].x
 }
@@ -1059,7 +1122,7 @@ pub fn char_widths(hdc: u16) -> [u16; 256] {
     apply_font(d);
     let mut w = [0u16; 256];
     for (c, v) in w.iter_mut().enumerate() {
-        *v = text_width_ps(d.hps, &[c as u8]).clamp(0, 0xffff) as u16;
+        *v = text_width_ps(d.hps, &pm_text(d, &[c as u8])).clamp(0, 0xffff) as u16;
     }
     w[0] = 0;
     g().widths.insert(key, w);
@@ -1137,7 +1200,7 @@ pub fn text_at(hdc: u16, x: i32, y: i32, s: &[u8]) {
     set_text_attrs(d);
     let (x, y) = to_dev(d, x, y);
     let p = PointL { x, y: d.height - y - asc };
-    let s = crate::kern::to_pm(s);
+    let s = pm_text(d, s);
     unsafe { GpiCharStringAt(d.hps, &p, s.len() as i32, s.as_ptr()) };
 }
 
@@ -1239,7 +1302,7 @@ pub fn draw_text_bytes(hdc: u16, text: &[u8], rect: [i32; 4], fmt: u16) -> (i32,
         // DrawText draws them (WinASCII's table of a font: CR, LF, TAB...);
         // PM's WinDrawText ends its line at CR or LF.
         if fmt & DT_SINGLELINE != 0 && line.iter().any(|&c| c != 0 && c < 0x20) && !line.contains(&b'~') {
-            let w = text_width_ps(hps, line);
+            let w = text_width_ps(hps, &pm_text(d, line));
             let x = if fmt & DT_CENTER != 0 {
                 pr.l + (pr.r - pr.l - w) / 2
             } else if fmt & DT_RIGHT != 0 {
@@ -1263,7 +1326,7 @@ pub fn draw_text_bytes(hdc: u16, text: &[u8], rect: [i32; 4], fmt: u16) -> (i32,
                 unsafe {
                     GpiSetColor(hps, fg);
                     GpiSetBackMix(hps, BM_LEAVEALONE);
-                    let pm = crate::kern::to_pm(line);
+                    let pm = pm_text(d, line);
                     GpiCharStringAt(hps, &PointL { x, y: base }, pm.len() as i32, pm.as_ptr());
                 }
             }
@@ -1295,7 +1358,7 @@ pub fn draw_text_bytes(hdc: u16, text: &[u8], rect: [i32; 4], fmt: u16) -> (i32,
             }
             // The extent: for DT_CALCRECT and the opaque background.
             let mut ext = lr;
-            let pm = crate::kern::to_pm(rest);
+            let pm = pm_text(d, rest);
             let used = if rest.is_empty() { 0 } else { unsafe { WinDrawText(hps, pm.len() as i32, pm.as_ptr(), &mut ext, fg, bg, fl | 0x0002) } };
             if rest.is_empty() {
                 ext.r = ext.l;

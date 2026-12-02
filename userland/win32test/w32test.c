@@ -438,6 +438,66 @@ static void t_str(void)
 
 /* ---- TIME ---- */
 
+/* GetDateFormat, GetTimeFormat and the calendar (US English). */
+static int era_seen;
+
+static BOOL CALLBACK era_enum(LPSTR s)
+{
+    era_seen = lstrcmpA(s, "A.D.") == 0;
+    return TRUE;
+}
+
+typedef int (WINAPI *GetCalendarInfoA_t)(LCID, DWORD, DWORD, LPSTR, int, LPDWORD);
+
+static void t_datefmt(void)
+{
+    SYSTEMTIME d;
+    char b[64];
+    WCHAR w[64];
+    int n;
+
+    memset(&d, 0, sizeof d);
+    d.wYear = 2026; d.wMonth = 12; d.wDay = 3; d.wDayOfWeek = 0;
+    d.wHour = 7; d.wMinute = 5; d.wSecond = 9;
+    n = GetDateFormatA(0x409, DATE_SHORTDATE, &d, NULL, b, sizeof b);
+    check(n == 10 && strcmp(b, "12/3/2026") == 0, "GetDateFormatA short date");
+    GetDateFormatA(0x409, DATE_LONGDATE, &d, NULL, b, sizeof b);
+    check(strcmp(b, "Thursday, December 03, 2026") == 0, "GetDateFormatA long date (weekday from the date)");
+    GetDateFormatA(0x409, 0, &d, "ddd d MMM yy 'o''clock' gg", b, sizeof b);
+    check(strcmp(b, "Thu 3 Dec 26 o'clock A.D.") == 0, "GetDateFormatA picture, quotes, era");
+    check(GetDateFormatA(0x409, 0, &d, "yyyy", NULL, 0) == 5, "GetDateFormatA size needed");
+    check(GetDateFormatA(0x409, 0, &d, "yyyy", b, 3) == 0 && GetLastError() == ERROR_INSUFFICIENT_BUFFER, "GetDateFormatA small buffer");
+    check(GetDateFormatA(0x409, DATE_SHORTDATE, &d, "d", b, sizeof b) == 0 && GetLastError() == ERROR_INVALID_FLAGS, "GetDateFormatA flags with a picture");
+    d.wDay = 31; d.wMonth = 11;
+    check(GetDateFormatA(0x409, 0, &d, "d", b, sizeof b) == 0 && GetLastError() == ERROR_INVALID_PARAMETER, "GetDateFormatA 31 November");
+    d.wDay = 3; d.wMonth = 12;
+    check(GetDateFormatA(0x409, DATE_SHORTDATE, NULL, NULL, b, sizeof b) > 8, "GetDateFormatA today");
+    GetDateFormatW(0x409, 0, &d, L"MMMM d", w, 64);
+    check(lstrcmpW(w, L"December 3") == 0, "GetDateFormatW");
+    GetTimeFormatA(0x409, 0, &d, NULL, b, sizeof b);
+    check(strcmp(b, "7:05:09 AM") == 0, "GetTimeFormatA default");
+    d.wHour = 0;
+    GetTimeFormatA(0x409, 0, &d, "hh:mm tt", b, sizeof b);
+    check(strcmp(b, "12:05 AM") == 0, "GetTimeFormatA midnight is 12 AM");
+    d.wHour = 19;
+    GetTimeFormatA(0x409, TIME_NOSECONDS, &d, NULL, b, sizeof b);
+    check(strcmp(b, "7:05 PM") == 0, "GetTimeFormatA TIME_NOSECONDS");
+    GetTimeFormatA(0x409, TIME_FORCE24HOURFORMAT | TIME_NOTIMEMARKER, &d, NULL, b, sizeof b);
+    check(strcmp(b, "19:05:09") == 0, "GetTimeFormatA 24 hours, no marker");
+    GetTimeFormatW(0x409, 0, &d, L"H'h'mm t", w, 64);
+    check(lstrcmpW(w, L"19h05 P") == 0, "GetTimeFormatW");
+    d.wHour = 24;
+    check(GetTimeFormatA(0x409, 0, &d, NULL, b, sizeof b) == 0, "GetTimeFormatA hour 24");
+    check(SetThreadLocale(0x409), "SetThreadLocale US English");
+    {
+        /* (Not in Open Watcom's headers.) */
+        GetCalendarInfoA_t gci = (GetCalendarInfoA_t)GetProcAddress(GetModuleHandleA("KERNEL32.DLL"), "GetCalendarInfoA");
+        check(gci && gci(0x409, CAL_GREGORIAN, CAL_SCALNAME, b, sizeof b, NULL) > 0 && strcmp(b, "Gregorian Calendar") == 0, "GetCalendarInfoA");
+    }
+    era_seen = 0;
+    check(EnumCalendarInfoA(era_enum, 0x409, 0xffffffff, CAL_SERASTRING) && era_seen, "EnumCalendarInfoA era");
+}
+
 static void t_time(void)
 {
     SYSTEMTIME st, lt;
@@ -461,6 +521,7 @@ static void t_time(void)
     Sleep(20);
     QueryPerformanceCounter(&c1);
     check(c1.QuadPart > c0.QuadPart, "QueryPerformanceCounter goes on");
+    t_datefmt();
 }
 
 /* ---- CON ---- */

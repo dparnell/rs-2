@@ -12,6 +12,8 @@
 //! - process.rs: the command line, the environment, processes, modules;
 //! - text.rs: code pages and strings;
 //! - time.rs: times and clocks;
+//! - datefmt.rs: dates and times as text (GetDateFormat, GetTimeFormat)
+//!   and the calendar's information;
 //! - console.rs: the console on VIO and KBD;
 //! - res.rs: resources of PE modules;
 //! - atom.rs: atoms (PM's atom tables);
@@ -35,6 +37,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 mod atom;
 mod console;
 mod cptab;
+mod datefmt;
 mod debug;
 mod dup;
 mod file;
@@ -170,6 +173,7 @@ pub mod err {
     pub const CALL_NOT_IMPLEMENTED: u32 = 120;
     pub const INSUFFICIENT_BUFFER: u32 = 122;
     pub const INVALID_NAME: u32 = 123;
+    pub const INVALID_FLAGS: u32 = 1004;
     pub const MOD_NOT_FOUND: u32 = 126;
     pub const PROC_NOT_FOUND: u32 = 127;
     pub const NEGATIVE_SEEK: u32 = 131;

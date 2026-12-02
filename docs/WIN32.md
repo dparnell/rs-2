@@ -264,6 +264,7 @@ by area:
 | mapping.rs | CreateFileMapping, OpenFileMapping, MapViewOfFile(Ex), FlushViewOfFile, UnmapViewOfFile: a paging file mapping is OS/2 shared memory (`\SHAREMEM\W32\name` when named), the same memory in every view and process; a file's is read into each view, and a view with FILE_MAP_WRITE is written back by FlushViewOfFile and UnmapViewOfFile | DosAllocSharedMem, DosGetNamedSharedMem |
 | profile.rs | INI files: Get/WritePrivateProfileString, -Int, -Section, -SectionNames, and WIN.INI's (GetProfileString...); a name without a directory is in the Windows directory | the file read (and written back whole) at each call |
 | text.rs | code pages (ANSI and OEM are the process's OS/2 page, 437 or 850, so its bytes need no translation; UTF-16 through that page's table; UTF-8), lstr*, CompareString, LCMapString, GetStringType, GetLocaleInfo (US English) | |
+| datefmt.rs | GetDateFormat and GetTimeFormat (the locale's formats or a picture: `d M y g h H m s t`, quoted text; the weekday from the date; TIME_NO*/FORCE24HOURFORMAT), SetThreadLocale (US English only), the Gregorian calendar's GetCalendarInfo and EnumCalendarInfo(Ex) | |
 | time.rs | system and local time, FILETIME conversions, time zone, tick count, performance counter | DosGetDateTime, DosTmrQueryTime |
 | console.rs | the console | VIO and KBD (16-bit, through os2::vio::call16) |
 | atom.rs | atoms: local ones in a PM atom table of the process, global ones in PM's system atom table (shared with WIN16's) | WinAddAtom... |
@@ -406,6 +407,10 @@ told otherwise); `cargo xtask build` puts them on drive C: as
   server (its DllRegisterServer), as Windows' regsvr32 does.
 - `REGQ.EXE HKCR\KEY` (`regq.c`): prints a key, its values and subkeys,
   as `reg query KEY /s` does.
+- `RUNDLL32.EXE FILE.DLL,ENTRY [ARGS]` (`rundll32.c`): calls a DLL's
+  entry point (ENTRYW, ENTRYA, then ENTRY), as Windows' rundll32 does.
+- `CONTROL.EXE FILE.CPL[,@N][,EXTRA]` (`control.c`): opens a Control
+  Panel applet through SHELL32's Control_RunDLL.
 
 A load that fails names the import in the kernel's log
 (`loader:` lines); `apitrace=W32TEST` on the kernel command line traces
@@ -899,8 +904,14 @@ W32SHELL.DLL is SHELL32:
 - SHGetFileInfo: names, types, attributes, and the system image lists
   (16 and 32 pels, COMCTL32 image lists of rs2's own icons: a document,
   folders, disks, a CD, the computer, the desktop, a program).
-- ShellExecute(Ex) runs programs; there are no file associations, so a
-  document or a URL is SE_ERR_NOASSOC. SHFileOperation copies, moves,
+- ShellExecute(Ex) runs programs, and a Control Panel applet (.cpl) in
+  `CONTROL.EXE`; there are no other file associations, so a document or
+  a URL is SE_ERR_NOASSOC. Control_RunDLL (cpl.rs) opens an applet as
+  `FILE.CPL[,@N | ,NAME][,EXTRA]` says: the DLL's CPlApplet gets
+  CPL_INIT, CPL_GETCOUNT, CPL_INQUIRE (and CPL_NEWINQUIRE when picked by
+  name), CPL_STARTWPARMS with the extra text or CPL_DBLCLK, then
+  CPL_STOP and CPL_EXIT (Delphi 7's Cpl\Date demo opens so). There is
+  no Control Panel folder. SHFileOperation copies, moves,
   deletes and renames, folders and wildcards too, without confirmations
   or a recycle bin. CommandLineToArgvW follows Windows' rules. Drag and
   drop from other programs (none comes), the notification area and
