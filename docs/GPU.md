@@ -954,7 +954,9 @@ GL selftests and benchmarks unchanged).
 **Frames copied on the GPU (build 1812: GLDEMO64 /SELFTEST 0 failures on
 Workstation; /BENCH 535 / 415 / 503 fps, no faster than the readback
 path's 574 / 422 / 544 at 792x570: each frame still waits for its copy,
-one command buffer at a time).** Build 1815 (not yet run on VMware):
+one command buffer at a time).** Build 1816 (Workstation: GLDEMO64 and SVGA64 0 failures; /BENCH 596 /
+439 / 580 fps, swap 1.6 ms a frame: each swap still waits for its frame,
+so the device's turnaround for one command buffer is the limit):
 the kernel keeps up to 8 command buffers in flight (retired in order; a
 refused one preempts the rest, the context restarts and they go again,
 as vmwgfx does), and the copy and the partial readback go into the
