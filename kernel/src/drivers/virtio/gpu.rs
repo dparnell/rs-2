@@ -101,7 +101,7 @@ const F_CONTEXT_INIT: u64 = 1 << 4;
 const SHM_HOST_VISIBLE: u8 = 1;
 /// Where MAP_BLOB puts resources in it: a multiple of this (the host's
 /// pages may be 16 KB: Apple Silicon).
-const HOSTMEM_ALIGN: u64 = 64 * 1024;
+pub const HOSTMEM_ALIGN: u64 = 64 * 1024;
 /// ctrl_hdr.flags: the command carries a fence.
 const FLAG_FENCE: u32 = 1;
 /// The header's ring_idx is valid (fences on that ring of the context:

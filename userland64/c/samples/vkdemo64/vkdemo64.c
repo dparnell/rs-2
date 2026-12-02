@@ -17,6 +17,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <dlfcn.h>
 
 #define VK_USE_PLATFORM_RS2
 #include <vulkan/vulkan.h>
@@ -83,8 +84,40 @@ static VkShaderModule shader(const uint32_t *code, size_t size) {
     return m;
 }
 
+/* VNVK.DLL, venus (Vulkan on the host's GPU through virtio-gpu): VULKAN.DLL
+ * uses it when the host offers venus. It loads, and without venus its
+ * instance fails cleanly (the GPU lacks blobs, host-visible memory or the
+ * venus capability set). */
+static void check_venus_dll(void) {
+    void *m = dlopen("VNVK", RTLD_NOW);
+    PFN_vkGetInstanceProcAddr gipa = m ? (PFN_vkGetInstanceProcAddr)dlsym(m, "vk_icdGetInstanceProcAddr") : 0;
+    check("VNVK.DLL loads (venus)", gipa != 0);
+    if (!gipa)
+        return;
+    PFN_vkCreateInstance ci = (PFN_vkCreateInstance)gipa(0, "vkCreateInstance");
+    VkApplicationInfo app = {VK_STRUCTURE_TYPE_APPLICATION_INFO, 0, "vkdemo64", 1, "none", 0, VK_API_VERSION_1_3};
+    VkInstanceCreateInfo ici = {VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, 0, 0, &app, 0, 0, 0, 0};
+    VkInstance vi = 0;
+    VkResult r = ci ? ci(&ici, 0, &vi) : VK_ERROR_INITIALIZATION_FAILED;
+    uint32_t ndev = 0;
+    VkResult re = VK_ERROR_INITIALIZATION_FAILED;
+    if (r == VK_SUCCESS) {
+        PFN_vkEnumeratePhysicalDevices epd = (PFN_vkEnumeratePhysicalDevices)gipa(vi, "vkEnumeratePhysicalDevices");
+        re = epd ? epd(vi, &ndev, 0) : VK_ERROR_INITIALIZATION_FAILED;
+        PFN_vkDestroyInstance di = (PFN_vkDestroyInstance)gipa(vi, "vkDestroyInstance");
+        if (di)
+            di(vi, 0);
+    }
+    printf("venus: vkCreateInstance %d, vkEnumeratePhysicalDevices %d, %u device(s)\n", (int)r, (int)re, ndev);
+    check("venus without a venus host fails cleanly (no device)",
+          (r == VK_ERROR_INCOMPATIBLE_DRIVER || r == VK_ERROR_INITIALIZATION_FAILED) ||
+              (r == VK_SUCCESS && (re == VK_SUCCESS || re == VK_ERROR_INITIALIZATION_FAILED)));
+}
+
 /* Instance, PM surface, device and queue. */
 static int vk_init(void) {
+    if (selftest)
+        check_venus_dll();
     uint32_t n = 0;
     vkEnumerateInstanceExtensionProperties(0, &n, 0);
     VkExtensionProperties *ext = calloc(n ? n : 1, sizeof *ext);

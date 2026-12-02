@@ -736,6 +736,52 @@ finished, not the display.
 The 400-cube scene is bound by the draw calls (Mesa's flush and the host),
 not by presenting.
 
+**Venus: Vulkan on the host's GPU (written, not yet run).** Mesa's venus
+driver forwards Vulkan to the host's Vulkan through virtio-gpu (virglrenderer's
+venus context, MoltenVK on macOS). rs2 has the guest side:
+- **Kernel** (`drivers/virtio`, `api/gpu.rs`):
+  - VIRTIO_GPU_F_RESOURCE_BLOB and the host-visible shared memory region
+    (`VIRTIO_PCI_CAP_SHARED_MEMORY_CFG`, id 1).
+  - RESOURCE_CREATE_BLOB: guest memory, the host's memory, or both; a
+    command stream may come first, as venus creates host objects that way.
+  - MAP_BLOB/UNMAP_BLOB into that region at 64 KB-aligned offsets, which is
+    Mesa's `VIRTGPU_PARAM_BLOB_ALIGNMENT` for hosts with 16 KB pages, and
+    MAP of such a BO into the program.
+  - Fences on a context's rings (FLAG_INFO_RING_IDX). A fence counts as
+    done when it and every older one are.
+  - GETPARAM RESOURCE_BLOB, HOST_VISIBLE and BLOB_ALIGNMENT; EXECBUFFER
+    with RING_IDX and in/out syncobjs.
+  - Timeline syncobjs: Rs2GpuIoctl 0x90-0x95 (create, destroy, signal,
+    wait, query, reset), DRM's model.
+- **Mesa:** `src/virtio/vulkan/vn_renderer_rs2.c` is the virtgpu renderer
+  on Rs2GpuIoctl and those syncobjs. It has no dma-buf, sync files or
+  placed mappings (`EXT_map_memory_placed` and `EXT_physical_device_drm`
+  are off on rs2). It is built as **VNVK.DLL**.
+- **Choosing the driver:** VULKAN.DLL (lavapipe) uses VNVK.DLL when the
+  host offers venus: 3D, blobs, host-visible memory, context types and
+  capset 4 (VENUS). It loads it with `dlopen` and goes through its
+  `vk_icdGetInstanceProcAddr`. `RS2_VULKAN=lavapipe` or `venus` decides
+  instead. Otherwise everything stays on lavapipe.
+- **WSI:** rs2's WSI now always uses CPU images. Venus renders into an
+  optimal image, the host GPU copies it into a host-visible buffer (WSI's
+  buffer blit), and PM shows that. lavapipe is unchanged.
+
+What runs here: VIRGL64 checks the syncobjs on virgl (a submission
+signalling one, CPU signals, queries, a timed-out wait, reset) and that
+blob creation is refused without blobs. VKDEMO64's selftest loads
+VNVK.DLL, whose renderer finds no venus and gives no device, and still
+draws its triangle on lavapipe.
+
+What does not run here: no QEMU on this Mac offers blob resources. UTM's
+says "old virglrenderer, blob resources unsupported" (and the same for
+venus), and Homebrew's needs rutabaga or udmabuf. `xtask run
+--virtio-gpu-blob` adds `blob=on,hostmem=256M` for a QEMU that has them.
+The macOS venus hosts found (Homebrew taps on milesbuckton's QEMU fork and
+miles.buckton's virglrenderer, with MoltenVK) are built for arm64 guests;
+an x86_64 build of the same forks, with `venus=on,blob=on,hostmem=...`
+and F_CONTEXT_INIT, is what would test this. A Linux host with QEMU 9.2+
+and virglrenderer 1.x would do too.
+
 Open:
 
 - windows that are not full-screen still copy host → PM back buffer →
@@ -746,10 +792,10 @@ Open:
   resource composed with PM's picture on the host, would avoid that.
 - desktop GL 3.x+ needs a host with more than GLSL 1.30: a desktop-GL
   virglrenderer, or ANGLE with a newer GLES.
-- WAIT that sleeps on the queue's interrupt; blob resources for uploads;
-  venus (Vulkan) once blob and the shared memory region are in, with
-  `-device virtio-gpu-gl-pci,blob=on,hostmem=...,venus=on` and MoltenVK
-  on the host.
+- venus: run it on a host that has blobs and venus (above); then
+  VKDEMO64 on it, and frame rates against lavapipe.
+- WAIT and syncobj waits that sleep on the queue's interrupt instead of
+  polling; virgl's coherent buffers through host blobs.
 - resources are whole pages in the shared arena: Mesa's many small
   buffers (each legacy fence is one) cost a page and a 64 KB-aligned
   address each.

@@ -1122,10 +1122,10 @@ index ce294bb..093dc1e 100644
  
 diff --git a/src/gallium/targets/lavapipe/vk_rs2_trampolines_gen.py b/src/gallium/targets/lavapipe/vk_rs2_trampolines_gen.py
 new file mode 100644
-index 0000000..2c2ac6d
+index 0000000..01f0ca9
 --- /dev/null
 +++ b/src/gallium/targets/lavapipe/vk_rs2_trampolines_gen.py
-@@ -0,0 +1,131 @@
+@@ -0,0 +1,182 @@
 +# Copyright 2026 rs2 authors
 +# SPDX-License-Identifier: MIT
 +import argparse
@@ -1145,7 +1145,10 @@ index 0000000..2c2ac6d
 +HEAD = '''#ifndef VK_USE_PLATFORM_RS2
 +#define VK_USE_PLATFORM_RS2
 +#endif
++#include <dlfcn.h>
 +#include <stddef.h>
++#include <stdint.h>
++#include <stdlib.h>
 +#include <string.h>
 +#include "util/macros.h"
 +#include <vulkan/vulkan.h>
@@ -1153,7 +1156,55 @@ index 0000000..2c2ac6d
 +VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL
 +vk_icdGetInstanceProcAddr(VkInstance instance, const char *name);
 +
++unsigned long Rs2GpuOpen(unsigned long *phgpu) __asm__("RS2API.710");
++unsigned long Rs2GpuClose(unsigned long hgpu) __asm__("RS2API.711");
++unsigned long Rs2GpuIoctl(unsigned long hgpu, unsigned long request, void *arg) __asm__("RS2API.712");
++
 +static VkInstance rs2_instance;
++static PFN_vkGetInstanceProcAddr rs2_icd_gipa;
++
++static int
++rs2_venus_available(void)
++{
++   unsigned long h = 0;
++   if (Rs2GpuOpen(&h))
++      return 0;
++   static const uint64_t params[] = { 1, 3, 4, 6 };
++   int ok = 1;
++   for (unsigned i = 0; ok && i < ARRAY_SIZE(params); i++) {
++      uint64_t v = 0;
++      struct {
++         uint64_t param, value;
++      } gp = { params[i], (uintptr_t)&v };
++      ok = !Rs2GpuIoctl(h, 3, &gp) && v;
++   }
++   uint64_t ids = 0;
++   struct {
++      uint64_t param, value;
++   } gp = { 7, (uintptr_t)&ids };
++   ok = ok && !Rs2GpuIoctl(h, 3, &gp) && (ids & (1u << 4));
++   Rs2GpuClose(h);
++   return ok;
++}
++
++static PFN_vkGetInstanceProcAddr
++rs2_icd(void)
++{
++   if (rs2_icd_gipa)
++      return rs2_icd_gipa;
++   PFN_vkGetInstanceProcAddr p = vk_icdGetInstanceProcAddr;
++   const char *want = getenv("RS2_VULKAN");
++   int venus = want ? !strcmp(want, "venus") : rs2_venus_available();
++   if (venus) {
++      void *m = dlopen("VNVK", RTLD_NOW);
++      PFN_vkGetInstanceProcAddr q =
++         m ? (PFN_vkGetInstanceProcAddr)dlsym(m, "vk_icdGetInstanceProcAddr") : NULL;
++      if (q)
++         p = q;
++   }
++   rs2_icd_gipa = p;
++   return p;
++}
 +
 +PUBLIC VKAPI_ATTR VkResult VKAPI_CALL
 +vkEnumerateInstanceLayerProperties(uint32_t *pPropertyCount, VkLayerProperties *pProperties);
@@ -1164,9 +1215,9 @@ index 0000000..2c2ac6d
 +static PFN_vkVoidFunction
 +rs2_gpa(const char *name)
 +{
-+   PFN_vkVoidFunction f = vk_icdGetInstanceProcAddr(NULL, name);
++   PFN_vkVoidFunction f = rs2_icd()(NULL, name);
 +   if (!f && rs2_instance)
-+      f = vk_icdGetInstanceProcAddr(rs2_instance, name);
++      f = rs2_icd()(rs2_instance, name);
 +   return f;
 +}
 +
@@ -1177,7 +1228,7 @@ index 0000000..2c2ac6d
 +      return (PFN_vkVoidFunction)vkEnumerateInstanceLayerProperties;
 +   if (!strcmp(name, "vkEnumerateDeviceLayerProperties"))
 +      return (PFN_vkVoidFunction)vkEnumerateDeviceLayerProperties;
-+   return vk_icdGetInstanceProcAddr(instance, name);
++   return rs2_icd()(instance, name);
 +}
 +
 +PUBLIC VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL
@@ -2511,6 +2562,884 @@ index ea73839..6710701 100644
  #else
  #error unexpected platform in os_misc.c
     return false;
+diff --git a/src/virtio/vulkan/meson.build b/src/virtio/vulkan/meson.build
+index ff48d24..d271514 100644
+--- a/src/virtio/vulkan/meson.build
++++ b/src/virtio/vulkan/meson.build
+@@ -124,7 +124,9 @@ vn_link_args = [
+ 
+ vn_libs = []
+ 
+-if not with_platform_windows
++if with_platform_rs2
++  libvn_files += files('vn_renderer_rs2.c')
++elif not with_platform_windows
+   libvn_files += files('vn_renderer_vtest.c')
+ endif
+ 
+@@ -138,7 +140,7 @@ endif
+ 
+ if with_platform_wayland or with_platform_x11 or \
+    (system_has_kms_drm and not with_platform_android) or \
+-   with_platform_windows
++   with_platform_windows or with_platform_rs2
+   libvn_files += files('vn_wsi.c')
+   vn_c_args += '-DVN_USE_WSI_PLATFORM'
+ endif
+@@ -156,9 +158,17 @@ if with_platform_android
+   vn_deps += [dep_android, idep_u_gralloc]
+ endif
+ 
++vn_lib_name = 'vulkan_virtio'
++vn_lib_kwargs = {}
++if with_platform_rs2
++  vn_lib_name = 'VNVK'
++  vn_lib_kwargs = {'name_prefix' : '', 'name_suffix' : 'DLL'}
++endif
++
+ libvulkan_virtio = shared_library(
+-  'vulkan_virtio',
++  vn_lib_name,
+   [libvn_files, vn_entrypoints, vn_drirc, sha1_h],
++  kwargs : vn_lib_kwargs,
+   include_directories : vn_incs,
+   link_with : vn_libs,
+   dependencies : vn_deps,
+diff --git a/src/virtio/vulkan/vn_common.h b/src/virtio/vulkan/vn_common.h
+index 86235f6..3d2f81d 100644
+--- a/src/virtio/vulkan/vn_common.h
++++ b/src/virtio/vulkan/vn_common.h
+@@ -51,6 +51,22 @@
+ 
+ #if DETECT_OS_WINDOWS
+ #include <processthreadsapi.h>
++#elif DETECT_OS_RS2
++#include <pthread.h>
++
++#include "drm-uapi/drm_fourcc.h"
++
++static inline int
++sync_wait(int fd, int timeout)
++{
++   return -1;
++}
++
++static inline int
++sync_valid_fd(int fd)
++{
++   return 0;
++}
+ #else
+ #include <sys/syscall.h>
+ 
+@@ -648,6 +664,8 @@ vn_gettid(void)
+    return syscall(SYS_thr_self);
+ #elif DETECT_OS_WINDOWS
+    return GetCurrentThreadId();
++#elif DETECT_OS_RS2
++   return (pid_t)(uintptr_t)pthread_self();
+ #else
+    return syscall(SYS_gettid);
+ #endif
+diff --git a/src/virtio/vulkan/vn_physical_device.c b/src/virtio/vulkan/vn_physical_device.c
+index 1eb8ff7..6dc8a11 100644
+--- a/src/virtio/vulkan/vn_physical_device.c
++++ b/src/virtio/vulkan/vn_physical_device.c
+@@ -1219,7 +1219,7 @@ vn_physical_device_get_native_extensions(
+    exts->KHR_deferred_host_operations =
+       physical_dev->ray_tracing && renderer_exts->KHR_acceleration_structure;
+    exts->KHR_map_memory2 = true;
+-#if !DETECT_OS_WINDOWS
++#if !DETECT_OS_WINDOWS && !DETECT_OS_RS2
+    exts->EXT_map_memory_placed = true;
+    exts->EXT_physical_device_drm = true;
+ #endif
+diff --git a/src/virtio/vulkan/vn_renderer.h b/src/virtio/vulkan/vn_renderer.h
+index ea224ea..6a202ad 100644
+--- a/src/virtio/vulkan/vn_renderer.h
++++ b/src/virtio/vulkan/vn_renderer.h
+@@ -220,17 +220,26 @@ vn_renderer_create_virtgpu(struct vn_instance *instance,
+                            struct vn_renderer **renderer);
+ #endif
+ 
++#if DETECT_OS_RS2
++VkResult
++vn_renderer_create_rs2(struct vn_instance *instance,
++                       const VkAllocationCallbacks *alloc,
++                       struct vn_renderer **renderer);
++#else
+ VkResult
+ vn_renderer_create_vtest(struct vn_instance *instance,
+                          const VkAllocationCallbacks *alloc,
+                          struct vn_renderer **renderer);
++#endif
+ 
+ static inline VkResult
+ vn_renderer_create(struct vn_instance *instance,
+                    const VkAllocationCallbacks *alloc,
+                    struct vn_renderer **renderer)
+ {
+-#ifdef HAVE_LIBDRM
++#if DETECT_OS_RS2
++   return vn_renderer_create_rs2(instance, alloc, renderer);
++#elif defined(HAVE_LIBDRM)
+    VkResult result;
+    if (VN_DEBUG(VTEST)) {
+       result = vn_renderer_create_vtest(instance, alloc, renderer);
+diff --git a/src/virtio/vulkan/vn_renderer_rs2.c b/src/virtio/vulkan/vn_renderer_rs2.c
+new file mode 100644
+index 0000000..c667a9c
+--- /dev/null
++++ b/src/virtio/vulkan/vn_renderer_rs2.c
+@@ -0,0 +1,728 @@
++/*
++ * Copyright 2020 Google LLC; 2026 rs2 authors
++ * SPDX-License-Identifier: MIT
++ */
++
++#include <os2.h>
++
++#include "virtio/virtio-gpu/venus_hw.h"
++
++#include "drm-uapi/virtgpu_drm.h"
++#include "util/os_time.h"
++#include "util/sparse_array.h"
++
++#include "vn_renderer_internal.h"
++
++ULONG APIENTRY Rs2GpuOpen(ULONG *phgpu) __asm__("RS2API.710");
++ULONG APIENTRY Rs2GpuClose(ULONG hgpu) __asm__("RS2API.711");
++ULONG APIENTRY Rs2GpuIoctl(ULONG hgpu, ULONG request, void *arg) __asm__("RS2API.712");
++
++#define RS2_VIRTGPU_GEM_CLOSE 0x80
++#define RS2_SYNCOBJ_CREATE 0x90
++#define RS2_SYNCOBJ_DESTROY 0x91
++#define RS2_SYNCOBJ_SIGNAL 0x92
++#define RS2_SYNCOBJ_WAIT 0x93
++#define RS2_SYNCOBJ_QUERY 0x94
++#define RS2_SYNCOBJ_RESET 0x95
++#define RS2_SYNCOBJ_WAIT_ALL 1
++#define RS2_ERROR_TIMEOUT 640
++
++#ifndef VIRTGPU_PARAM_BLOB_ALIGNMENT
++#define VIRTGPU_PARAM_BLOB_ALIGNMENT 9
++#endif
++
++#define RS2GPU_PCI_VENDOR_ID 0x1af4
++#define RS2GPU_PCI_DEVICE_ID 0x1050
++
++struct rs2_syncobj_create {
++   uint32_t handle;
++   uint32_t flags;
++};
++
++struct rs2_syncobj_list {
++   uint64_t handles;
++   uint64_t points;
++   uint32_t count;
++   uint32_t flags;
++   uint32_t timeout_ms;
++   uint32_t first;
++};
++
++struct rs2gpu_shmem {
++   struct vn_renderer_shmem base;
++   uint32_t gem_handle;
++};
++
++struct rs2gpu_bo {
++   struct vn_renderer_bo base;
++   uint32_t gem_handle;
++   uint32_t blob_flags;
++};
++
++struct rs2gpu {
++   struct vn_renderer base;
++
++   struct vn_instance *instance;
++
++   ULONG handle;
++
++   uint32_t max_timeline_count;
++
++   struct {
++      uint32_t id;
++      uint32_t version;
++      struct virgl_renderer_capset_venus data;
++   } capset;
++
++   uint32_t shmem_blob_mem;
++   uint32_t bo_blob_mem;
++   uint32_t blob_alignment;
++
++   struct util_sparse_array shmem_array;
++   struct util_sparse_array bo_array;
++
++   mtx_t bo_mutex;
++
++   struct vn_renderer_shmem_cache shmem_cache;
++};
++
++static inline int
++rs2gpu_ioctl(struct rs2gpu *gpu, ULONG request, void *args)
++{
++   return Rs2GpuIoctl(gpu->handle, request, args) ? -1 : 0;
++}
++
++static uint64_t
++rs2gpu_getparam(struct rs2gpu *gpu, uint64_t param)
++{
++   uint64_t val = 0;
++   struct drm_virtgpu_getparam args = {
++      .param = param,
++      .value = (uintptr_t)&val,
++   };
++   return rs2gpu_ioctl(gpu, DRM_VIRTGPU_GETPARAM, &args) ? 0 : val;
++}
++
++static uint32_t
++rs2gpu_resource_create_blob(struct rs2gpu *gpu,
++                            struct vn_renderer_submit_batch *batch,
++                            uint32_t blob_mem,
++                            uint32_t blob_flags,
++                            size_t blob_size,
++                            uint64_t blob_id,
++                            uint32_t *res_id)
++{
++   struct drm_virtgpu_resource_create_blob args = {
++      .blob_mem = blob_mem,
++      .blob_flags = blob_flags,
++      .size = align64(blob_size, gpu->blob_alignment),
++      .cmd_size = batch ? batch->cs_size : 0,
++      .cmd = batch ? (uintptr_t)batch->cs_data : 0,
++      .blob_id = blob_id,
++   };
++
++   if (rs2gpu_ioctl(gpu, DRM_VIRTGPU_RESOURCE_CREATE_BLOB, &args)) {
++      vn_log(gpu->instance,
++             "RESOURCE_CREATE_BLOB failed: type=%u, flags=%u, size=%zu, "
++             "id=%" PRIu64,
++             blob_mem, blob_flags, blob_size, blob_id);
++      return 0;
++   }
++
++   *res_id = args.res_handle;
++   return args.bo_handle;
++}
++
++static void
++rs2gpu_gem_close(struct rs2gpu *gpu, uint32_t gem_handle)
++{
++   struct {
++      uint32_t handle, pad;
++   } args = { gem_handle, 0 };
++   rs2gpu_ioctl(gpu, RS2_VIRTGPU_GEM_CLOSE, &args);
++}
++
++static void *
++rs2gpu_map(struct rs2gpu *gpu, uint32_t gem_handle)
++{
++   struct drm_virtgpu_map args = {
++      .handle = gem_handle,
++   };
++   if (rs2gpu_ioctl(gpu, DRM_VIRTGPU_MAP, &args)) {
++      vn_log(gpu->instance, "MAP failed: handle=%u", gem_handle);
++      return NULL;
++   }
++   return (void *)(uintptr_t)args.offset;
++}
++
++static VkResult
++rs2gpu_sync_write(struct vn_renderer *renderer,
++                  struct vn_renderer_sync *sync,
++                  uint64_t val)
++{
++   struct rs2gpu *gpu = (struct rs2gpu *)renderer;
++   uint32_t handle = sync->syncobj_handle;
++   struct rs2_syncobj_list args = {
++      .handles = (uintptr_t)&handle,
++      .points = (uintptr_t)&val,
++      .count = 1,
++   };
++   return rs2gpu_ioctl(gpu, RS2_SYNCOBJ_SIGNAL, &args)
++             ? VK_ERROR_OUT_OF_DEVICE_MEMORY
++             : VK_SUCCESS;
++}
++
++static VkResult
++rs2gpu_sync_read(struct vn_renderer *renderer,
++                 struct vn_renderer_sync *sync,
++                 uint64_t *val)
++{
++   struct rs2gpu *gpu = (struct rs2gpu *)renderer;
++   uint32_t handle = sync->syncobj_handle;
++   struct rs2_syncobj_list args = {
++      .handles = (uintptr_t)&handle,
++      .points = (uintptr_t)val,
++      .count = 1,
++   };
++   return rs2gpu_ioctl(gpu, RS2_SYNCOBJ_QUERY, &args)
++             ? VK_ERROR_OUT_OF_DEVICE_MEMORY
++             : VK_SUCCESS;
++}
++
++static VkResult
++rs2gpu_sync_reset(struct vn_renderer *renderer,
++                  struct vn_renderer_sync *sync)
++{
++   struct rs2gpu *gpu = (struct rs2gpu *)renderer;
++   uint32_t handle = sync->syncobj_handle;
++   struct rs2_syncobj_list args = {
++      .handles = (uintptr_t)&handle,
++      .count = 1,
++   };
++   return rs2gpu_ioctl(gpu, RS2_SYNCOBJ_RESET, &args)
++             ? VK_ERROR_OUT_OF_DEVICE_MEMORY
++             : VK_SUCCESS;
++}
++
++static int
++rs2gpu_sync_export_syncobj(struct vn_renderer *renderer,
++                           struct vn_renderer_sync *sync,
++                           bool sync_file)
++{
++   return -1;
++}
++
++static void
++rs2gpu_sync_destroy(struct vn_renderer *renderer,
++                    struct vn_renderer_sync *sync)
++{
++   struct rs2gpu *gpu = (struct rs2gpu *)renderer;
++   struct rs2_syncobj_create args = {
++      .handle = sync->syncobj_handle,
++   };
++   rs2gpu_ioctl(gpu, RS2_SYNCOBJ_DESTROY, &args);
++   free(sync);
++}
++
++static VkResult
++rs2gpu_sync_create_from_syncobj(struct vn_renderer *renderer,
++                                int fd,
++                                bool sync_file,
++                                struct vn_renderer_sync **out_sync)
++{
++   return VK_ERROR_INVALID_EXTERNAL_HANDLE;
++}
++
++static VkResult
++rs2gpu_sync_create(struct vn_renderer *renderer,
++                   uint64_t initial_val,
++                   struct vn_renderer_sync **out_sync)
++{
++   struct rs2gpu *gpu = (struct rs2gpu *)renderer;
++
++   struct rs2_syncobj_create args = { 0 };
++   if (rs2gpu_ioctl(gpu, RS2_SYNCOBJ_CREATE, &args))
++      return VK_ERROR_OUT_OF_DEVICE_MEMORY;
++
++   struct vn_renderer_sync *sync = calloc(1, sizeof(*sync));
++   if (!sync) {
++      rs2gpu_ioctl(gpu, RS2_SYNCOBJ_DESTROY, &args);
++      return VK_ERROR_OUT_OF_HOST_MEMORY;
++   }
++   sync->syncobj_handle = args.handle;
++
++   if (initial_val && rs2gpu_sync_write(renderer, sync, initial_val)) {
++      rs2gpu_sync_destroy(renderer, sync);
++      return VK_ERROR_OUT_OF_DEVICE_MEMORY;
++   }
++
++   *out_sync = sync;
++   return VK_SUCCESS;
++}
++
++static void
++rs2gpu_bo_invalidate(struct vn_renderer *renderer,
++                     struct vn_renderer_bo *bo,
++                     VkDeviceSize offset,
++                     VkDeviceSize size)
++{
++}
++
++static void
++rs2gpu_bo_flush(struct vn_renderer *renderer,
++                struct vn_renderer_bo *bo,
++                VkDeviceSize offset,
++                VkDeviceSize size)
++{
++}
++
++static void *
++rs2gpu_bo_map(struct vn_renderer *renderer,
++              struct vn_renderer_bo *_bo,
++              void *placed_addr)
++{
++   struct rs2gpu *gpu = (struct rs2gpu *)renderer;
++   struct rs2gpu_bo *bo = (struct rs2gpu_bo *)_bo;
++   const bool mappable = bo->blob_flags & VIRTGPU_BLOB_FLAG_USE_MAPPABLE;
++
++   if (placed_addr)
++      return NULL;
++
++   if (!bo->base.mmap_ptr && mappable)
++      bo->base.mmap_ptr = rs2gpu_map(gpu, bo->gem_handle);
++
++   return bo->base.mmap_ptr;
++}
++
++static int
++rs2gpu_bo_export_dma_buf(struct vn_renderer *renderer,
++                         struct vn_renderer_bo *bo)
++{
++   return -1;
++}
++
++static int
++rs2gpu_bo_export_sync_file(struct vn_renderer *renderer,
++                           struct vn_renderer_bo *bo)
++{
++   return -1;
++}
++
++static bool
++rs2gpu_bo_destroy(struct vn_renderer *renderer, struct vn_renderer_bo *_bo)
++{
++   struct rs2gpu *gpu = (struct rs2gpu *)renderer;
++   struct rs2gpu_bo *bo = (struct rs2gpu_bo *)_bo;
++
++   mtx_lock(&gpu->bo_mutex);
++   if (vn_refcount_is_valid(&bo->base.refcount) || !bo->gem_handle) {
++      mtx_unlock(&gpu->bo_mutex);
++      return false;
++   }
++   const uint32_t gem_handle = bo->gem_handle;
++   bo->gem_handle = 0;
++   rs2gpu_gem_close(gpu, gem_handle);
++   mtx_unlock(&gpu->bo_mutex);
++
++   return true;
++}
++
++static VkResult
++rs2gpu_bo_create_from_dma_buf(struct vn_renderer *renderer,
++                              VkDeviceSize size,
++                              int fd,
++                              VkMemoryPropertyFlags flags,
++                              struct vn_renderer_bo **out_bo)
++{
++   return VK_ERROR_INVALID_EXTERNAL_HANDLE;
++}
++
++static VkResult
++rs2gpu_bo_create_from_device_memory(
++   struct vn_renderer *renderer,
++   struct vn_renderer_submit_batch *batch,
++   VkDeviceSize size,
++   vn_object_id mem_id,
++   VkMemoryPropertyFlags flags,
++   VkExternalMemoryHandleTypeFlags external_handles,
++   struct vn_renderer_bo **out_bo)
++{
++   struct rs2gpu *gpu = (struct rs2gpu *)renderer;
++
++   if (external_handles)
++      return VK_ERROR_INVALID_EXTERNAL_HANDLE;
++
++   const uint32_t blob_flags = (flags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)
++                                  ? VIRTGPU_BLOB_FLAG_USE_MAPPABLE
++                                  : 0;
++
++   uint32_t res_id;
++   uint32_t gem_handle = rs2gpu_resource_create_blob(
++      gpu, batch, gpu->bo_blob_mem, blob_flags, size, mem_id, &res_id);
++   if (!gem_handle)
++      return VK_ERROR_OUT_OF_DEVICE_MEMORY;
++
++   struct rs2gpu_bo *bo = util_sparse_array_get(&gpu->bo_array, gem_handle);
++   *bo = (struct rs2gpu_bo){
++      .base = {
++         .refcount = VN_REFCOUNT_INIT(1),
++         .res_id = res_id,
++         .mmap_size = size,
++      },
++      .gem_handle = gem_handle,
++      .blob_flags = blob_flags,
++   };
++
++   *out_bo = &bo->base;
++   return VK_SUCCESS;
++}
++
++static void
++rs2gpu_shmem_destroy_now(struct vn_renderer *renderer,
++                         struct vn_renderer_shmem *_shmem)
++{
++   struct rs2gpu *gpu = (struct rs2gpu *)renderer;
++   struct rs2gpu_shmem *shmem = (struct rs2gpu_shmem *)_shmem;
++
++   rs2gpu_gem_close(gpu, shmem->gem_handle);
++}
++
++static void
++rs2gpu_shmem_destroy(struct vn_renderer *renderer,
++                     struct vn_renderer_shmem *shmem)
++{
++   struct rs2gpu *gpu = (struct rs2gpu *)renderer;
++
++   if (vn_renderer_shmem_cache_add(&gpu->shmem_cache, shmem))
++      return;
++
++   rs2gpu_shmem_destroy_now(&gpu->base, shmem);
++}
++
++static struct vn_renderer_shmem *
++rs2gpu_shmem_create(struct vn_renderer *renderer, size_t size)
++{
++   struct rs2gpu *gpu = (struct rs2gpu *)renderer;
++
++   struct vn_renderer_shmem *cached_shmem =
++      vn_renderer_shmem_cache_get(&gpu->shmem_cache, size);
++   if (cached_shmem) {
++      cached_shmem->refcount = VN_REFCOUNT_INIT(1);
++      return cached_shmem;
++   }
++
++   uint32_t res_id;
++   uint32_t gem_handle = rs2gpu_resource_create_blob(
++      gpu, NULL, gpu->shmem_blob_mem, VIRTGPU_BLOB_FLAG_USE_MAPPABLE, size, 0,
++      &res_id);
++   if (!gem_handle)
++      return NULL;
++
++   void *ptr = rs2gpu_map(gpu, gem_handle);
++   if (!ptr) {
++      rs2gpu_gem_close(gpu, gem_handle);
++      return NULL;
++   }
++
++   struct rs2gpu_shmem *shmem =
++      util_sparse_array_get(&gpu->shmem_array, gem_handle);
++   *shmem = (struct rs2gpu_shmem){
++      .base = {
++         .refcount = VN_REFCOUNT_INIT(1),
++         .res_id = res_id,
++         .mmap_size = size,
++         .mmap_ptr = ptr,
++      },
++      .gem_handle = gem_handle,
++   };
++
++   return &shmem->base;
++}
++
++static VkResult
++rs2gpu_wait(struct vn_renderer *renderer, const struct vn_renderer_wait *wait)
++{
++   struct rs2gpu *gpu = (struct rs2gpu *)renderer;
++
++   STACK_ARRAY(uint32_t, handles, wait->sync_count);
++   for (uint32_t i = 0; i < wait->sync_count; i++)
++      handles[i] = wait->syncs[i]->syncobj_handle;
++
++   uint32_t timeout_ms = UINT32_MAX;
++   if (wait->timeout != OS_TIMEOUT_INFINITE) {
++      const uint64_t ms = DIV_ROUND_UP(wait->timeout, 1000000);
++      timeout_ms = ms >= UINT32_MAX ? UINT32_MAX - 1 : (uint32_t)ms;
++   }
++
++   struct rs2_syncobj_list args = {
++      .handles = (uintptr_t)handles,
++      .points = (uintptr_t)wait->sync_values,
++      .count = wait->sync_count,
++      .flags = wait->wait_any ? 0 : RS2_SYNCOBJ_WAIT_ALL,
++      .timeout_ms = timeout_ms,
++   };
++   ULONG rc = Rs2GpuIoctl(gpu->handle, RS2_SYNCOBJ_WAIT, &args);
++
++   STACK_ARRAY_FINISH(handles);
++
++   if (rc == RS2_ERROR_TIMEOUT)
++      return VK_TIMEOUT;
++   return rc ? VK_ERROR_DEVICE_LOST : VK_SUCCESS;
++}
++
++static VkResult
++rs2gpu_submit(struct vn_renderer *renderer,
++              const struct vn_renderer_submit_batch *batch)
++{
++   struct rs2gpu *gpu = (struct rs2gpu *)renderer;
++
++   STACK_ARRAY(struct drm_virtgpu_execbuffer_syncobj, out_syncobjs,
++               batch->sync_count);
++   for (uint32_t i = 0; i < batch->sync_count; i++) {
++      out_syncobjs[i] = (struct drm_virtgpu_execbuffer_syncobj){
++         .handle = batch->syncs[i]->syncobj_handle,
++         .point = batch->sync_values[i],
++      };
++   }
++
++   struct drm_virtgpu_execbuffer args = {
++      .flags = VIRTGPU_EXECBUF_RING_IDX,
++      .size = batch->cs_size,
++      .command = (uintptr_t)batch->cs_data,
++      .ring_idx = batch->ring_idx,
++      .syncobj_stride = sizeof(struct drm_virtgpu_execbuffer_syncobj),
++      .num_out_syncobjs = batch->sync_count,
++      .out_syncobjs = (uintptr_t)out_syncobjs,
++   };
++
++   int ret = rs2gpu_ioctl(gpu, DRM_VIRTGPU_EXECBUFFER, &args);
++
++   STACK_ARRAY_FINISH(out_syncobjs);
++
++   return ret ? VK_ERROR_DEVICE_LOST : VK_SUCCESS;
++}
++
++static void
++rs2gpu_init_renderer_info(struct rs2gpu *gpu)
++{
++   struct vn_renderer_info *info = &gpu->base.info;
++
++   info->drm.props = (VkPhysicalDeviceDrmPropertiesEXT){
++      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRM_PROPERTIES_EXT,
++   };
++
++   info->pci.vendor_id = RS2GPU_PCI_VENDOR_ID;
++   info->pci.device_id = RS2GPU_PCI_DEVICE_ID;
++
++   info->has_dma_buf_import = false;
++   info->has_external_sync = false;
++   info->has_timeline_sync = true;
++   info->has_implicit_fencing = false;
++
++   const struct virgl_renderer_capset_venus *capset = &gpu->capset.data;
++   info->wire_format_version = capset->wire_format_version;
++   info->vk_xml_version = capset->vk_xml_version;
++   info->vk_ext_command_serialization_spec_version =
++      capset->vk_ext_command_serialization_spec_version;
++   info->vk_mesa_venus_protocol_spec_version =
++      capset->vk_mesa_venus_protocol_spec_version;
++
++   STATIC_ASSERT(sizeof(info->vk_extension_mask) >=
++                 sizeof(capset->vk_extension_mask1));
++   memcpy(info->vk_extension_mask, capset->vk_extension_mask1,
++          sizeof(capset->vk_extension_mask1));
++
++   info->max_timeline_count = gpu->max_timeline_count;
++
++   if (gpu->bo_blob_mem == VIRTGPU_BLOB_MEM_HOST3D && capset->use_guest_vram)
++      info->has_guest_vram = true;
++}
++
++static void
++rs2gpu_destroy(struct vn_renderer *renderer,
++               const VkAllocationCallbacks *alloc)
++{
++   struct rs2gpu *gpu = (struct rs2gpu *)renderer;
++
++   vn_renderer_shmem_cache_fini(&gpu->shmem_cache);
++
++   if (gpu->handle)
++      Rs2GpuClose(gpu->handle);
++
++   mtx_destroy(&gpu->bo_mutex);
++
++   util_sparse_array_finish(&gpu->shmem_array);
++   util_sparse_array_finish(&gpu->bo_array);
++
++   vk_free(alloc, gpu);
++}
++
++static VkResult
++rs2gpu_init_params(struct rs2gpu *gpu)
++{
++   const uint64_t required_params[] = {
++      VIRTGPU_PARAM_3D_FEATURES,  VIRTGPU_PARAM_CAPSET_QUERY_FIX,
++      VIRTGPU_PARAM_RESOURCE_BLOB, VIRTGPU_PARAM_CONTEXT_INIT,
++      VIRTGPU_PARAM_HOST_VISIBLE,
++   };
++   for (uint32_t i = 0; i < ARRAY_SIZE(required_params); i++) {
++      if (!rs2gpu_getparam(gpu, required_params[i])) {
++         if (VN_DEBUG(INIT)) {
++            vn_log(gpu->instance, "required parameter %d is missing",
++                   (int)required_params[i]);
++         }
++         return VK_ERROR_INITIALIZATION_FAILED;
++      }
++   }
++
++   gpu->bo_blob_mem = VIRTGPU_BLOB_MEM_HOST3D;
++   gpu->shmem_blob_mem = VIRTGPU_BLOB_MEM_HOST3D;
++   gpu->blob_alignment = 1;
++   const uint64_t blob_alignment =
++      rs2gpu_getparam(gpu, VIRTGPU_PARAM_BLOB_ALIGNMENT);
++   if (util_is_power_of_two_nonzero64(blob_alignment) &&
++       blob_alignment <= UINT32_MAX)
++      gpu->blob_alignment = (uint32_t)blob_alignment;
++
++   gpu->max_timeline_count = 64;
++   return VK_SUCCESS;
++}
++
++static VkResult
++rs2gpu_init_capset(struct rs2gpu *gpu)
++{
++   gpu->capset.id = VIRTGPU_DRM_CAPSET_VENUS;
++   gpu->capset.version = 0;
++
++   struct drm_virtgpu_get_caps args = {
++      .cap_set_id = gpu->capset.id,
++      .cap_set_ver = gpu->capset.version,
++      .addr = (uintptr_t)&gpu->capset.data,
++      .size = sizeof(gpu->capset.data),
++   };
++   if (rs2gpu_ioctl(gpu, DRM_VIRTGPU_GET_CAPS, &args)) {
++      if (VN_DEBUG(INIT))
++         vn_log(gpu->instance, "no venus capset");
++      return VK_ERROR_INITIALIZATION_FAILED;
++   }
++
++   if (gpu->capset.data.wire_format_version == 0 ||
++       !gpu->capset.data.supports_blob_id_0 ||
++       !gpu->capset.data.allow_vk_wait_syncs ||
++       !gpu->capset.data.supports_multiple_timelines) {
++      if (VN_DEBUG(INIT))
++         vn_log(gpu->instance, "unsupported venus capset");
++      return VK_ERROR_INITIALIZATION_FAILED;
++   }
++
++   return VK_SUCCESS;
++}
++
++static VkResult
++rs2gpu_init_context(struct rs2gpu *gpu)
++{
++   struct drm_virtgpu_context_set_param params[3] = {
++      {
++         .param = VIRTGPU_CONTEXT_PARAM_CAPSET_ID,
++         .value = gpu->capset.id,
++      },
++      {
++         .param = VIRTGPU_CONTEXT_PARAM_NUM_RINGS,
++         .value = 64,
++      },
++      {
++         .param = VIRTGPU_CONTEXT_PARAM_POLL_RINGS_MASK,
++         .value = 0,
++      },
++   };
++   struct drm_virtgpu_context_init args = {
++      .num_params = ARRAY_SIZE(params),
++      .ctx_set_params = (uintptr_t)&params,
++   };
++   if (rs2gpu_ioctl(gpu, DRM_VIRTGPU_CONTEXT_INIT, &args)) {
++      if (VN_DEBUG(INIT))
++         vn_log(gpu->instance, "failed to initialize the context");
++      return VK_ERROR_INITIALIZATION_FAILED;
++   }
++   return VK_SUCCESS;
++}
++
++static VkResult
++rs2gpu_init(struct rs2gpu *gpu)
++{
++   util_sparse_array_init(&gpu->shmem_array, sizeof(struct rs2gpu_shmem),
++                          1024);
++   util_sparse_array_init(&gpu->bo_array, sizeof(struct rs2gpu_bo), 1024);
++   mtx_init(&gpu->bo_mutex, mtx_plain);
++
++   if (Rs2GpuOpen(&gpu->handle)) {
++      gpu->handle = 0;
++      return VK_ERROR_INITIALIZATION_FAILED;
++   }
++
++   VkResult result = rs2gpu_init_params(gpu);
++   if (result == VK_SUCCESS)
++      result = rs2gpu_init_capset(gpu);
++   if (result == VK_SUCCESS)
++      result = rs2gpu_init_context(gpu);
++   if (result != VK_SUCCESS)
++      return result;
++
++   vn_renderer_shmem_cache_init(&gpu->shmem_cache, &gpu->base,
++                                rs2gpu_shmem_destroy_now);
++
++   rs2gpu_init_renderer_info(gpu);
++
++   gpu->base.ops.destroy = rs2gpu_destroy;
++   gpu->base.ops.submit = rs2gpu_submit;
++   gpu->base.ops.wait = rs2gpu_wait;
++
++   gpu->base.shmem_ops.create = rs2gpu_shmem_create;
++   gpu->base.shmem_ops.destroy = rs2gpu_shmem_destroy;
++
++   gpu->base.bo_ops.create_from_device_memory =
++      rs2gpu_bo_create_from_device_memory;
++   gpu->base.bo_ops.create_from_dma_buf = rs2gpu_bo_create_from_dma_buf;
++   gpu->base.bo_ops.destroy = rs2gpu_bo_destroy;
++   gpu->base.bo_ops.export_dma_buf = rs2gpu_bo_export_dma_buf;
++   gpu->base.bo_ops.export_sync_file = rs2gpu_bo_export_sync_file;
++   gpu->base.bo_ops.map = rs2gpu_bo_map;
++   gpu->base.bo_ops.flush = rs2gpu_bo_flush;
++   gpu->base.bo_ops.invalidate = rs2gpu_bo_invalidate;
++
++   gpu->base.sync_ops.create = rs2gpu_sync_create;
++   gpu->base.sync_ops.create_from_syncobj = rs2gpu_sync_create_from_syncobj;
++   gpu->base.sync_ops.destroy = rs2gpu_sync_destroy;
++   gpu->base.sync_ops.export_syncobj = rs2gpu_sync_export_syncobj;
++   gpu->base.sync_ops.reset = rs2gpu_sync_reset;
++   gpu->base.sync_ops.read = rs2gpu_sync_read;
++   gpu->base.sync_ops.write = rs2gpu_sync_write;
++
++   return VK_SUCCESS;
++}
++
++VkResult
++vn_renderer_create_rs2(struct vn_instance *instance,
++                       const VkAllocationCallbacks *alloc,
++                       struct vn_renderer **renderer)
++{
++   struct rs2gpu *gpu = vk_zalloc(alloc, sizeof(*gpu), VN_DEFAULT_ALIGN,
++                                  VK_SYSTEM_ALLOCATION_SCOPE_INSTANCE);
++   if (!gpu)
++      return VK_ERROR_OUT_OF_HOST_MEMORY;
++
++   gpu->instance = instance;
++
++   VkResult result = rs2gpu_init(gpu);
++   if (result != VK_SUCCESS) {
++      rs2gpu_destroy(&gpu->base, alloc);
++      return result;
++   }
++
++   *renderer = &gpu->base;
++
++   if (VN_DEBUG(INIT))
++      vn_log(gpu->instance, "rs2 backend initialized");
++
++   return VK_SUCCESS;
++}
+diff --git a/src/virtio/vulkan/vn_ring.c b/src/virtio/vulkan/vn_ring.c
+index 8b4b9f0..34ff4ed 100644
+--- a/src/virtio/vulkan/vn_ring.c
++++ b/src/virtio/vulkan/vn_ring.c
+@@ -340,13 +340,13 @@ vn_ring_create(struct vn_instance *instance,
+     * VK_MESA_VENUS_PROTOCOL_SPEC_VERSION >= 2  */
+    int prio = 0;
+    bool ring_priority = false;
+-#if !DETECT_OS_WINDOWS
++#if !DETECT_OS_WINDOWS && !DETECT_OS_RS2
+    if (instance->renderer->info.vk_mesa_venus_protocol_spec_version >= 2) {
+       errno = 0;
+       prio = getpriority(PRIO_PROCESS, 0);
+       ring_priority = is_tls_ring && !(prio == -1 && errno);
+    }
+-#endif /* !DETECT_OS_WINDOWS */
++#endif
+    const struct VkRingPriorityInfoMESA priority_info = {
+       .sType = VK_STRUCTURE_TYPE_RING_PRIORITY_INFO_MESA,
+       .priority = prio,
 diff --git a/src/vulkan/meson.build b/src/vulkan/meson.build
 index a24d9d3..c6f7b30 100644
 --- a/src/vulkan/meson.build
@@ -2673,10 +3602,10 @@ index 3d2cd7d..6380acd 100644
                             VkPhysicalDevice physical_device);
 diff --git a/src/vulkan/wsi/wsi_common_rs2.c b/src/vulkan/wsi/wsi_common_rs2.c
 new file mode 100644
-index 0000000..eb4e871
+index 0000000..abce8e3
 --- /dev/null
 +++ b/src/vulkan/wsi/wsi_common_rs2.c
-@@ -0,0 +1,617 @@
+@@ -0,0 +1,574 @@
 +/*
 + * Copyright 2021 Red Hat, Inc.
 + * Copyright 2026 rs2 authors
@@ -3136,56 +4065,13 @@ index 0000000..eb4e871
 +   if (chain == NULL)
 +      return VK_ERROR_OUT_OF_HOST_MEMORY;
 +
-+   VkDrmFormatModifierPropertiesListEXT mod_list = {
-+      .sType = VK_STRUCTURE_TYPE_DRM_FORMAT_MODIFIER_PROPERTIES_LIST_EXT,
++   struct wsi_cpu_image_params cpu_params = {
++      .base.image_type = WSI_IMAGE_TYPE_CPU,
 +   };
-+   VkFormatProperties2 props = {
-+      .sType = VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_2,
-+      .pNext = &mod_list,
-+   };
-+   if (!wsi_device->sw && wsi_device->supports_modifiers) {
-+      wsi_device->GetPhysicalDeviceFormatProperties2(
-+         wsi_device->pdevice, pCreateInfo->imageFormat, &props);
-+      assert(mod_list.drmFormatModifierCount > 0);
-+   }
-+
-+   STACK_ARRAY(VkDrmFormatModifierPropertiesEXT, mod_props,
-+               mod_list.drmFormatModifierCount);
-+   STACK_ARRAY(uint64_t, mods, mod_list.drmFormatModifierCount);
-+
-+   if (mod_list.drmFormatModifierCount > 0) {
-+      mod_list.pDrmFormatModifierProperties = mod_props;
-+      wsi_device->GetPhysicalDeviceFormatProperties2(
-+         wsi_device->pdevice, pCreateInfo->imageFormat, &props);
-+
-+      for (uint32_t i = 0; i < mod_list.drmFormatModifierCount; i++)
-+         mods[i] = mod_props[i].drmFormatModifier;
-+   }
-+
-+   struct wsi_base_image_params *image_params = NULL;
-+   struct wsi_cpu_image_params cpu_params;
-+   struct wsi_drm_image_params drm_params;
-+   if (wsi_device->sw) {
-+      cpu_params = (struct wsi_cpu_image_params) {
-+         .base.image_type = WSI_IMAGE_TYPE_CPU,
-+      };
-+      image_params = &cpu_params.base;
-+   } else {
-+      drm_params = (struct wsi_drm_image_params) {
-+         .base.image_type = WSI_IMAGE_TYPE_DRM,
-+         .same_gpu = true,
-+         .num_modifier_lists = mod_list.drmFormatModifierCount > 0 ? 1 : 0,
-+         .num_modifiers = &mod_list.drmFormatModifierCount,
-+         .modifiers = (const uint64_t **)&mods,
-+      };
-+      image_params = &drm_params.base;
-+   }
++   struct wsi_base_image_params *image_params = &cpu_params.base;
 +
 +   result = wsi_swapchain_init(wsi_device, &chain->base, device,
 +                               pCreateInfo, image_params, pAllocator);
-+
-+   STACK_ARRAY_FINISH(mods);
-+   STACK_ARRAY_FINISH(mod_props);
 +
 +   if (result != VK_SUCCESS)
 +      goto fail_free_chain;

@@ -77,6 +77,8 @@ const SYNCOBJ_QUERY: u32 = 0x94;
 const SYNCOBJ_RESET: u32 = 0x95;
 const PARAM_RESOURCE_BLOB: u64 = 3;
 const PARAM_HOST_VISIBLE: u64 = 4;
+/// Blob sizes must be multiples of this (Mesa's VIRTGPU_PARAM_BLOB_ALIGNMENT).
+const PARAM_BLOB_ALIGNMENT: u64 = 9;
 const EXECBUF_RING_IDX: u32 = 4;
 const BLOB_MEM_GUEST: u32 = 1;
 const BLOB_MEM_HOST3D: u32 = 2;
@@ -346,8 +348,9 @@ fn getparam(c: &mut Ctx, arg: u64) -> R {
         PARAM_SUPPORTED_CAPSET_IDS => gpu::capsets().iter().filter(|s| s.id < 32).fold(0, |m, s| m | 1 << s.id),
         PARAM_RESOURCE_BLOB => gpu::blob().0 as u32,
         PARAM_HOST_VISIBLE => (gpu::blob().1 != 0) as u32,
+        PARAM_BLOB_ALIGNMENT if gpu::blob().1 != 0 => gpu::HOSTMEM_ALIGN as u32,
         // CROSS_DEVICE, debug names: not yet.
-        2..=8 => 0,
+        2..=9 => 0,
         _ => return Err(err::INVALID_PARAMETER),
     };
     if c.uwrite_u32(out, v) { Ok(()) } else { Err(err::INVALID_PARAMETER) }

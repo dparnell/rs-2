@@ -1,6 +1,7 @@
 #!/bin/sh
 # Mesa for rs2 (docs/GPU.md): OpenGL and OpenGL ES through EGL (EGL.DLL) and
-# Vulkan (VULKAN.DLL, lavapipe), 64-bit DLLs cross-built with cc64 (rs2cc is
+# Vulkan (VULKAN.DLL, lavapipe; VNVK.DLL, venus, which VULKAN.DLL loads when
+# the virtio-gpu host offers it), 64-bit DLLs cross-built with cc64 (rs2cc is
 # Meson's compiler), rendering with llvmpipe (LLVM: userland64/llvm).
 #
 #   build.sh            build; results in target/mesa64 (EGL.DLL, VULKAN.DLL,
@@ -113,7 +114,7 @@ grep -qx /subprojects/llvm/ "$src/.git/info/exclude" 2> /dev/null || echo /subpr
 "$root/userland64/c/cc64.sh" --libcxx
 build=$dir/build
 options="-Dbuildtype=release -Dplatforms=rs2 -Degl-native-platform=rs2 -Degl=enabled -Dglx=disabled
-    -Dgbm=disabled -Dgles1=disabled -Dgles2=enabled -Dgallium-drivers=llvmpipe,softpipe,virgl -Dvulkan-drivers=swrast
+    -Dgbm=disabled -Dgles1=disabled -Dgles2=enabled -Dgallium-drivers=llvmpipe,softpipe,virgl -Dvulkan-drivers=swrast,virtio
     -Dllvm=enabled -Dshared-llvm=disabled -Dcpp_rtti=false -Dzstd=disabled -Dzlib=disabled -Dexpat=disabled
     -Dvalgrind=disabled -Dlibunwind=disabled -Dxmlconfig=disabled -Dshader-cache=disabled -Dvideo-codecs=
     -Dbuild-tests=false"
@@ -133,6 +134,7 @@ strip=$(ls "$sysroot"/lib/rustlib/*/bin/llvm-objcopy | head -1)
 mkdir -p "$out"
 "$strip" --strip-all "$build/src/egl/EGL.DLL" "$out/EGL.DLL"
 "$strip" --strip-all "$build/src/gallium/targets/lavapipe/VULKAN.DLL" "$out/VULKAN.DLL"
+"$strip" --strip-all "$build/src/virtio/vulkan/VNVK.DLL" "$out/VNVK.DLL"
 # Headers for programs: cc64 -I target/mesa64/include.
 rm -rf "$out/include"
 mkdir -p "$out/include"

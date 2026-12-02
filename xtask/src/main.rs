@@ -1359,6 +1359,12 @@ fn build_userland64() -> Option<image::FileList> {
         let dll = out_dir.join("VULKAN.DLL");
         std::fs::copy(mesa.join("VULKAN.DLL"), &dll).ok()?;
         files.push((dll.clone(), "RS2\\DLL64\\VULKAN.DLL".to_string()));
+        // Venus (VULKAN.DLL loads it when the host offers venus).
+        if mesa.join("VNVK.DLL").exists() {
+            let vn = out_dir.join("VNVK.DLL");
+            std::fs::copy(mesa.join("VNVK.DLL"), &vn).ok()?;
+            files.push((vn, "RS2\\DLL64\\VNVK.DLL".to_string()));
+        }
         let out = out_dir.join("VKDEMO64.EXE");
         let mut cmd = cc64();
         cmd.arg("-o").arg(&out).arg("--pm").arg("-I").arg(mesa.join("include"));
