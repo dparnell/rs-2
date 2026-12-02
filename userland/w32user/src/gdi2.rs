@@ -1091,3 +1091,88 @@ pub extern "stdcall" fn SelectClipPath(h: u32, mode: i32) -> i32 {
     crate::gdi32::DeleteObject(rgn);
     (ok != 0) as i32
 }
+
+// ---- Undocumented calls programs and UXTHEME use ----
+
+/// GetCharABCWidthsFloatI(hdc, first, n, indices, ABCFLOAT[]): by glyph
+/// index, from GetCharABCWidthsI's whole pels.
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn GetCharABCWidthsFloatI(h: u32, first: u32, n: u32, gi: u32, p: *mut f32) -> i32 {
+    if p.is_null() {
+        return 0;
+    }
+    let mut abc = alloc::vec![0i32; 3 * n as usize];
+    if crate::glyph::GetCharABCWidthsI(h, first, n, gi, abc.as_mut_ptr() as u32) == 0 {
+        return 0;
+    }
+    for (i, v) in abc.iter().enumerate() {
+        unsafe { p.add(i).write_unaligned(*v as f32) };
+    }
+    1
+}
+
+/// GetTransform(hdc, which, XFORM): the world and page transforms are
+/// the identity here (no world transforms).
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn GetTransform(h: u32, _which: u32, x: *mut f32) -> i32 {
+    if dc(h16(h)).is_none() || x.is_null() {
+        return 0;
+    }
+    for (i, v) in [1.0f32, 0.0, 0.0, 1.0, 0.0, 0.0].iter().enumerate() {
+        unsafe { x.add(i).write_unaligned(*v) };
+    }
+    1
+}
+
+/// PolyPatBlt(hdc, rop, PATRECT[], n, mode): PatBlt of each rectangle
+/// (x, y, width, height, brush; a NULL brush is the DC's).
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn PolyPatBlt(h: u32, rop: u32, p: u32, n: u32, _mode: u32) -> i32 {
+    if dc(h16(h)).is_none() || p == 0 {
+        return 0;
+    }
+    for i in 0..n {
+        let o = p + 20 * i;
+        let br = crate::rd32(o, 16);
+        let old = if br != 0 { crate::gdi32::SelectObject(h, br) } else { 0 };
+        crate::gdi32::PatBlt(h, crate::rd32(o, 0) as i32, crate::rd32(o, 4) as i32, crate::rd32(o, 8) as i32, crate::rd32(o, 12) as i32, rop);
+        if old != 0 {
+            crate::gdi32::SelectObject(h, old);
+        }
+    }
+    1
+}
+
+/// GdiGetCharDimensions(hdc, TEXTMETRICW or NULL, &height): the average
+/// width of the alphabet (as USER sizes dialogs), the text height.
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn GdiGetCharDimensions(h: u32, tm: u32, height: u32) -> i32 {
+    let hdc = h16(h);
+    if dc(hdc).is_none() {
+        return 0;
+    }
+    let mut t = [0u8; 60];
+    crate::gdi32::GetTextMetricsW(h, t.as_mut_ptr() as u32);
+    if tm != 0 {
+        unsafe { core::ptr::copy_nonoverlapping(t.as_ptr(), tm as *mut u8, 60) };
+    }
+    if height != 0 {
+        crate::wr32(height, 0, u32::from_le_bytes([t[0], t[1], t[2], t[3]]));
+    }
+    let abc = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    (gdi::text_width(hdc, abc) + 26) / 52
+}
+
+/// MirrorRgn(hwnd, hrgn): the region flipped left to right across the
+/// window's width.
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn MirrorRgn(hwnd: u32, r: u32) -> i32 {
+    let mut wr = [0i32; 4];
+    if crate::user32::GetWindowRect(hwnd, wr.as_mut_ptr() as u32) == 0 {
+        return 0;
+    }
+    let w = wr[2] - wr[0];
+    let Some(rects) = crate::region::rects(h16(r)) else { return 0 };
+    let m: Vec<[i32; 4]> = rects.iter().map(|x| [w - x[2], x[1], w - x[0], x[3]]).collect();
+    (crate::region::set(h16(r), m) != 0) as i32
+}
