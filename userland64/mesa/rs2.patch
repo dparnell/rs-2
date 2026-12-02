@@ -1653,10 +1653,10 @@ index 0000000..d646a59
 +#endif
 diff --git a/src/gallium/winsys/virgl/rs2/virgl_rs2_winsys.c b/src/gallium/winsys/virgl/rs2/virgl_rs2_winsys.c
 new file mode 100644
-index 0000000..db70249
+index 0000000..7f41225
 --- /dev/null
 +++ b/src/gallium/winsys/virgl/rs2/virgl_rs2_winsys.c
-@@ -0,0 +1,763 @@
+@@ -0,0 +1,774 @@
 +/*
 + * Copyright 2014, 2015 Red Hat; 2026 rs2 authors
 + * SPDX-License-Identifier: MIT
@@ -1688,6 +1688,7 @@ index 0000000..db70249
 +
 +#define RS2_VIRTGPU_GEM_CLOSE 0x80
 +#define RS2_VIRTGPU_SCREEN_BO 0x81
++#define RS2_VIRTGPU_SCANOUT 0x82
 +#define RS2_ERROR_BUSY 170
 +
 +struct virgl_hw_res {
@@ -2255,7 +2256,7 @@ index 0000000..db70249
 +virgl_rs2_present_direct(struct virgl_rs2_winsys *ws, struct virgl_hw_res *res,
 +                         unsigned level, unsigned layer, HWND hwnd)
 +{
-+   ULONG info[6];
++   ULONG info[8];
 +
 +   if ((res->format != PIPE_FORMAT_B8G8R8A8_UNORM &&
 +        res->format != PIPE_FORMAT_B8G8R8X8_UNORM) ||
@@ -2263,6 +2264,16 @@ index 0000000..db70249
 +      return false;
 +   if (!virgl_rs2_screen_bo(ws) || !Rs2WinDirectBegin(hwnd, info))
 +      return false;
++   if (info[0] == 0 && info[1] == 0 && info[2] == info[6] && info[3] == info[7] &&
++       res->width == info[2] && res->height == info[3] && level == 0 && layer == 0) {
++      struct {
++         uint32_t handle, width, height, pad;
++      } so = { res->bo_handle, res->width, res->height, 0 };
++      if (rs2_ioctl(ws, RS2_VIRTGPU_SCANOUT, &so) == 0) {
++         Rs2WinDirectEnd(hwnd, false);
++         return true;
++      }
++   }
 +   uint32_t w = MIN2(info[2], res->width), h = MIN2(info[3], res->height);
 +   uint32_t stride = info[4], offset = info[5];
 +   bool ok = w && h &&

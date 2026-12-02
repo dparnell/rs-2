@@ -4,9 +4,11 @@
 # UTM.app's spice-client-glib. docs/GPU.md, "Phase 2".
 #
 #   tools/spice-shot/spice-shot.sh [SOCK] OUT.png [WAIT]
+#   tools/spice-shot/spice-shot.sh SOCK OUT.ppm WAIT COUNT INTERVAL
 #
 # SOCK defaults to $RS2_RUN_DIR/qemu-spice.sock (work/run). OUT may end in
-# .ppm (as written) or anything sips converts to (.png).
+# .ppm (as written) or anything sips converts to (.png). The second form
+# takes COUNT pictures INTERVAL seconds apart (OUT-1.ppm ...).
 set -e
 here=$(cd "$(dirname "$0")" && pwd)
 utm=${RS2_UTM_APP:-/Applications/UTM.app}
@@ -17,6 +19,9 @@ if [ ! -x "$bin" ] || [ "$here/spiceshot.c" -nt "$bin" ]; then
     clang -O2 -o "$bin" "$here/spiceshot.c" -F "$fw" -Wl,-rpath,"$fw" \
         -framework spice-client-glib-2.0.8 -framework glib-2.0.0 -framework gobject-2.0.0 \
         -framework IOSurface -framework CoreFoundation
+fi
+if [ $# -ge 4 ]; then
+    exec "$bin" "$@"
 fi
 case $# in
 1) sock=${RS2_RUN_DIR:-$here/../../work/run}/qemu-spice.sock; out=$1; wait=2 ;;

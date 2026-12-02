@@ -50,10 +50,17 @@
 //! a returned fenced command is a signalled fence. Fence numbers rise on
 //! one timeline for all contexts (the host retires them in order), so
 //! [`fence_done`] compares with the highest one returned.
+//!
+//! A full-screen 3D program's frames can be shown without copying them:
+//! [`scanout_3d`] puts its 3D resource on scanout 0 (SET_SCANOUT, then
+//! RESOURCE_FLUSH each frame) in place of the framebuffer. Anything else
+//! that wants the screen puts the framebuffer back ([`end_scanout_3d`]):
+//! PM drawing on it (`display::present`), other damage on the tick (a
+//! text session), a mode switch, the resource going away.
 
 use alloc::vec;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use bootinfo::Framebuffer;
 
@@ -231,6 +238,8 @@ static FENCE_DONE: AtomicU64 = AtomicU64::new(0);
 static GPU: SpinLock<Option<Gpu>> = SpinLock::new(None);
 /// The driver shows a framebuffer ([`tick`] has flushing to do).
 static ACTIVE: AtomicBool = AtomicBool::new(false);
+/// The 3D resource on scanout 0 in place of the framebuffer (0: none).
+static SCANOUT_3D: AtomicU32 = AtomicU32::new(0);
 
 impl Gpu {
     fn put(&self, off: usize, words: &[u32]) {
@@ -401,9 +410,18 @@ impl Gpu {
         self.resource = id;
         self.width = w;
         self.height = h;
+        SCANOUT_3D.store(0, Ordering::Relaxed);
         self.ok(CMD_TRANSFER_TO_HOST_2D, &[0, 0, w, h, 0, 0, id, 0]);
         self.ok(CMD_RESOURCE_FLUSH, &[0, 0, w, h, id, 0]);
         Ok(old)
+    }
+
+    /// Put the framebuffer back on scanout 0 after [`scanout_3d`].
+    fn unscan(&mut self) {
+        if SCANOUT_3D.swap(0, Ordering::Relaxed) != 0 && self.resource != 0 {
+            let (w, h, id) = (self.width, self.height, self.resource);
+            self.ok(CMD_SET_SCANOUT, &[0, 0, w, h, 0, id]);
+        }
     }
 
     /// Queue a transfer and a flush of each rectangle (left, top, right,
@@ -687,6 +705,15 @@ pub fn tick(ticks: u64) {
         return;
     }
     let d = crate::display::take_damage(gpu.width, gpu.height);
+    if d.n > 0 && SCANOUT_3D.load(Ordering::Relaxed) != 0 {
+        // Something else drew (a text session): the framebuffer again.
+        let (w, h) = (gpu.width, gpu.height);
+        gpu.unscan();
+        drop(g);
+        crate::display::requeue_damage(&[(0, 0, w, h)]);
+        crate::display::post_repaint();
+        return;
+    }
     let done = gpu.flush_rects(d.rects());
     if done < d.n {
         crate::display::requeue_damage(&d.rects()[done..]);
@@ -879,6 +906,44 @@ pub fn transfer_3d(ctx: u32, res: u32, to_host: bool, t: &Transfer3d) -> Option<
 pub fn submit_3d(ctx: u32, cmds: &[u8]) -> Option<u64> {
     let mut g = GPU.lock();
     g.as_mut()?.fenced(CMD_SUBMIT_3D, ctx, &[cmds.len() as u32, 0], cmds)
+}
+
+/// Show 3D resource `res` (the mode's size, `w` x `h`) on scanout 0 in
+/// place of the framebuffer, and flush it to the display: a full-screen
+/// program's frame without copying it. Call it again for each frame (the
+/// one shown may change); false if it cannot be shown.
+pub fn scanout_3d(res: u32, w: u32, h: u32) -> bool {
+    let mut g = GPU.lock();
+    let Some(gpu) = g.as_mut() else { return false };
+    if !gpu.virgl || res == 0 || w != gpu.width || h != gpu.height {
+        return false;
+    }
+    if SCANOUT_3D.load(Ordering::Relaxed) != res {
+        if !gpu.ok(CMD_SET_SCANOUT, &[0, 0, w, h, 0, res]) {
+            return false;
+        }
+        SCANOUT_3D.store(res, Ordering::Relaxed);
+    }
+    gpu.ok(CMD_RESOURCE_FLUSH, &[0, 0, w, h, res, 0])
+}
+
+/// The 3D resource [`scanout_3d`] shows (0: the framebuffer is shown).
+pub fn scanout_3d_resource() -> u32 {
+    SCANOUT_3D.load(Ordering::Relaxed)
+}
+
+/// Show the framebuffer again (if a 3D resource is on scanout 0); true
+/// if one was. The caller has PM repaint (`display::post_repaint`): the
+/// framebuffer is as it was before the 3D frames.
+pub fn end_scanout_3d() -> bool {
+    if SCANOUT_3D.load(Ordering::Relaxed) == 0 {
+        return false;
+    }
+    let mut g = GPU.lock();
+    let Some(gpu) = g.as_mut() else { return false };
+    let was = SCANOUT_3D.load(Ordering::Relaxed) != 0;
+    gpu.unscan();
+    was
 }
 
 /// The last fence number handed out (0 when none yet).

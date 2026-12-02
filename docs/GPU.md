@@ -554,9 +554,28 @@ caps say GLSL 1.30, so GLDEMO64 accepts 2 on virgl and GL32 gets no
 3.3 core context there. A new check reads
 the window back with GpiQueryPel after a swap (red bottom-left quarter,
 blue elsewhere), so presentation is checked the right way up on both.
-QEMU's `screendump` does not see the GL console (it is black), so
-pictures have to be checked from inside the guest. `VREND_DEBUG=err` in
-QEMU's environment makes virglrenderer report context errors on stderr.
+QEMU's `screendump` does not see the GL console (it is black), but
+**`tools/spice-shot`** does. It is a small SPICE client on UTM.app's own
+spice-client-glib. UTM's QEMU draws the GL scanout into a global IOSurface
+and passes the client its ID through a pipe. spice-shot reads that
+IOSurface and writes a PPM or PNG; `COUNT INTERVAL` takes several pictures
+in one connection:
+
+```text
+tools/spice-shot/spice-shot.sh work/run/qemu-spice.sock shot.png 3
+tools/spice-shot/spice-shot.sh SOCK shots.ppm 0 20 0.3
+```
+
+Two things to know about it:
+- QEMU hands the ID to the first client only until the scanout changes,
+  so on the 2D framebuffer a second connection gets nothing; take several
+  pictures in one connection instead.
+- UTM blits 3D scanouts with Metal without waiting, so spice-shot reads 30
+  ms after each draw (`SPICE_SHOT_DELAY_MS`). Reading at once caught
+  half-blitted frames.
+
+`VREND_DEBUG=err` in QEMU's environment makes virglrenderer report
+context errors on stderr.
 
 **Frame rates.** `GLDEMO64 /BENCH` draws without the timer (swap
 interval 0) in an 800x600 window (792x570 inside). It times three scenes for
@@ -659,12 +678,72 @@ What is left of a virgl swap is Mesa's flush, the host's readback (ANGLE
 reading the render target) and PM's display update. llvmpipe's scenes
 beyond one cube are rendering on the emulated CPU.
 
+**Full-screen frames on the display (SET_SCANOUT).** A window that is the
+whole screen needs no copy at all. The host shows the frame's 3D resource
+itself:
+- **Kernel:** Rs2GpuIoctl 0x82 SCANOUT (`{bo, width, height, pad}`) waits
+  for the work submitted before it, as Linux's page flips wait for fences.
+  It then calls the driver's `scanout_3d`: SET_SCANOUT of the resource (when
+  it changes, which is every frame with double buffering) and
+  RESOURCE_FLUSH. It is refused unless PM is on the screen and the size is
+  the mode's.
+- **Back to the framebuffer:** `end_scanout_3d` (SET_SCANOUT of the
+  framebuffer's resource) runs as soon as anything else wants the screen:
+  - PM presents damage (`display::present`: a menu or window over the
+    full-screen one, the window closing);
+  - the tick finds other damage (a text session);
+  - a mode switch;
+  - the shown BO is freed, or the program ends.
+
+  Each time PM is asked to repaint (`post_repaint`: the whole back buffer is
+  copied and windows get WM_PAINT), because the back buffer under a
+  full-screen window is stale.
+- **PMWIN:** Rs2WinDirectBegin's info has 8 ULONGs now; the last two are
+  the screen's size.
+- **Mesa:** when the window starts at (0, 0), is the screen's size and the
+  frame matches it, the winsys calls SCANOUT and Rs2WinDirectEnd(FALSE)
+  (nothing drawn by PM). Otherwise it copies into the back buffer as before.
+
+`GLDEMO64 /FULL` draws the cube on the whole screen without a frame. From
+20 to 35 seconds a small window sits over it, to see the display go back
+to PM's picture and return. spice-shot pictures show all three phases the
+right way up and in the right colours. The 3D resource is shown with
+`y0top 0`, which QEMU flips; the framebuffer with `y0top 1`. After a
+full-screen program ends, the text console shows (the tick put the
+framebuffer back).
+
+Tearing check: `GLDEMO64 /FLASH` clears the window red and blue on
+alternate frames, so a picture with both colours is torn. With spice-shot
+reading at once:
+
+| path | torn pictures |
+|---|---|
+| windowed (copy into the back buffer) | 0 of 21 |
+| full-screen scanout | 4 of 25 |
+| full-screen scanout, read 30 ms after the draw | 0 of 25 |
+
+So the tears were the capture reading the IOSurface before UTM's Metal blit
+finished, not the display.
+
+`/BENCH /FULL`, 1280x800, fps (ms a swap):
+
+| scene | copy into the back buffer | scanout |
+|---|---|---|
+| cube  | 244.0 (4.0) | **427.6 (2.3)** |
+| cubes | 152.0 (4.7) | 151.7 (4.0) |
+| fill  | 230.2 (4.3) | **416.2 (2.4)** |
+
+The 400-cube scene is bound by the draw calls (Mesa's flush and the host),
+not by presenting.
+
 Open:
 
-- presenting still copies host → PM back buffer → screen.
-  SET_SCANOUT of the 3D resource would cut that for full-screen programs.
-  A covered window, or a palette or 256-colour screen, still takes the BO
-  and GpiDrawBits.
+- windows that are not full-screen still copy host → PM back buffer →
+  screen. A covered window, or a palette or 256-colour screen, still takes
+  the BO and GpiDrawBits.
+- scanout is all or nothing: a menu over a full-screen game puts the
+  framebuffer back and repaints everything. Several scanouts, or a 3D
+  resource composed with PM's picture on the host, would avoid that.
 - desktop GL 3.x+ needs a host with more than GLSL 1.30: a desktop-GL
   virglrenderer, or ANGLE with a newer GLES.
 - WAIT that sleeps on the queue's interrupt; blob resources for uploads;

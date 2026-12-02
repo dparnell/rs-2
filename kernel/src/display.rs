@@ -566,7 +566,7 @@ pub fn modes() -> alloc::vec::Vec<(u32, u32)> {
 
 /// Whether what PM draws belongs on the screen now (the PM session in
 /// the foreground, no pop-up over it).
-fn pm_shown() -> bool {
+pub fn pm_shown() -> bool {
     let pm = crate::session::pm_session();
     pm != 0 && crate::session::foreground() == pm && !crate::session::popup_active()
 }
@@ -576,6 +576,11 @@ fn pm_shown() -> bool {
 /// shown; the display driver sends them to the display.
 pub fn present(rects: &[R]) {
     let Some(fb) = crate::screen::framebuffer() else { return };
+    // A full-screen 3D program's frames were on the display: PM drew over
+    // them (a menu, a window), so the framebuffer comes back, repainted.
+    if crate::drivers::virtio::gpu::end_scanout_3d() {
+        post_repaint();
+    }
     let m = DISPLAY.get().filter(|m| m.back);
     let shown = pm_shown();
     for &r in rects {

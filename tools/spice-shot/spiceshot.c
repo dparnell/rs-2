@@ -10,10 +10,14 @@
  * own spice-client-glib, looks the IOSurface up and, after WAIT seconds,
  * writes its pixels as a PPM (top row first, as the host shows them).
  *
- *   spice-shot SOCK OUT.ppm [WAIT]
+ *   spice-shot SOCK OUT.ppm [WAIT [COUNT [INTERVAL]]]
  *
- * prints "spice-shot: WxH fourcc F y0top N, D frame(s) drawn" and exits 0
- * once the picture is written (1: no GL scanout within WAIT + 10 s).
+ * prints "spice-shot: WxH fourcc F y0top N, D frame(s) drawn" for each
+ * picture and exits 0 once they are written (1: no GL scanout within
+ * WAIT + 10 s). With COUNT > 1 it takes COUNT pictures INTERVAL seconds
+ * apart (OUT-1.ppm, OUT-2.ppm ...) in one connection: UTM's QEMU passes
+ * the IOSurface's ID to the first client only, until the scanout changes.
+ * A picture is read 30 ms after its draw (SPICE_SHOT_DELAY_MS).
  *
  * UTM ships no SPICE or GLib headers: the few calls are declared here (GLib
  * 2.x, spice-gtk 0.4x's SpiceGlScanout). */
@@ -53,7 +57,8 @@ unsigned g_timeout_add(unsigned ms, gboolean (*f)(gpointer), gpointer data);
 
 static void *loop;
 static const char *out;
-static double wait_s, start;
+static double wait_s, start, interval_s;
+static int count = 1, taken;
 static IOSurfaceRef surface;
 static SpiceGlScanout info;
 static unsigned frames;
@@ -68,14 +73,22 @@ static double now(void) {
 static int save(void) {
     if (!surface)
         return 0;
+    char name[1024];
+    if (count > 1) {
+        const char *dot = strrchr(out, '.');
+        int stem = dot ? (int)(dot - out) : (int)strlen(out);
+        snprintf(name, sizeof name, "%.*s-%d%s", stem, out, taken + 1, dot ? dot : "");
+    } else {
+        snprintf(name, sizeof name, "%s", out);
+    }
     IOSurfaceLock(surface, kIOSurfaceLockReadOnly, NULL);
     const uint8_t *base = IOSurfaceGetBaseAddress(surface);
     size_t bpr = IOSurfaceGetBytesPerRow(surface), w = IOSurfaceGetWidth(surface), h = IOSurfaceGetHeight(surface);
     OSType fmt = IOSurfaceGetPixelFormat(surface);
-    FILE *f = fopen(out, "wb");
+    FILE *f = fopen(name, "wb");
     if (!f) {
         IOSurfaceUnlock(surface, kIOSurfaceLockReadOnly, NULL);
-        perror(out);
+        perror(name);
         return 0;
     }
     fprintf(f, "P6\n%zu %zu\n255\n", w, h);
@@ -97,8 +110,12 @@ static int save(void) {
     return 1;
 }
 
+static int due(void) {
+    return now() - start >= wait_s + taken * interval_s;
+}
+
 static void finish(void) {
-    if (!done && save()) {
+    if (!done && save() && ++taken >= count) {
         done = 1;
         g_main_loop_quit(loop);
     }
@@ -125,8 +142,17 @@ static void on_scanout(void *channel, void *pspec, gpointer data) {
 
 static void on_draw(void *channel, unsigned x, unsigned y, unsigned w, unsigned h, gpointer data) {
     frames++;
-    if (now() - start >= wait_s)
+    if (due()) {
+        /* Let the host's blit into the IOSurface finish before reading
+         * it: UTM's QEMU blits 3D scanouts with Metal without waiting,
+         * and reading at once caught half-blitted frames (4 of 25 torn
+         * pictures; none after 30 ms). The draw is not acknowledged yet,
+         * so no newer frame is blitted meanwhile. SPICE_SHOT_DELAY_MS
+         * changes the wait. */
+        const char *d = getenv("SPICE_SHOT_DELAY_MS");
+        usleep((d ? atoi(d) : 30) * 1000);
         finish();
+    }
     spice_display_channel_gl_draw_done(channel);
 }
 
@@ -142,9 +168,9 @@ static void on_channel(void *session, void *channel, gpointer data) {
 
 /* A screen that does not change sends no gl-draw: take what is there. */
 static gboolean on_timer(gpointer data) {
-    if (now() - start >= wait_s)
+    if (due())
         finish();
-    if (!done && now() - start >= wait_s + 10) {
+    if (!done && !taken && now() - start >= wait_s + 10) {
         fprintf(stderr, "spice-shot: no GL scanout from the display\n");
         exit(1);
     }
@@ -153,11 +179,15 @@ static gboolean on_timer(gpointer data) {
 
 int main(int argc, char **argv) {
     if (argc < 3) {
-        fprintf(stderr, "usage: spice-shot SOCK OUT.ppm [WAIT]\n");
+        fprintf(stderr, "usage: spice-shot SOCK OUT.ppm [WAIT [COUNT [INTERVAL]]]\n");
         return 2;
     }
     out = argv[2];
     wait_s = argc > 3 ? atof(argv[3]) : 2;
+    count = argc > 4 ? atoi(argv[4]) : 1;
+    interval_s = argc > 5 ? atof(argv[5]) : 1;
+    if (count < 1)
+        count = 1;
     start = now();
     void *session = spice_session_new();
     g_object_set(session, "unix-path", argv[1], "gl-scanout", 1, NULL);

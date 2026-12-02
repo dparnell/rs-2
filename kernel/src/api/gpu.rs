@@ -12,7 +12,7 @@
 //! file's), with its buffer objects (BOs: a 3D resource and the guest
 //! pages backing it) under handles of its own. Rs2GpuIoctl's requests are
 //! DRM_VIRTGPU_*'s numbers with Linux's structures (`virtgpu_drm.h`; 64-bit
-//! pointers in u64 fields, anywhere in the caller's memory), and two of
+//! pointers in u64 fields, anywhere in the caller's memory), and three of
 //! rs2's own:
 //!
 //! | Request | Structure | Does |
@@ -29,6 +29,7 @@
 //! | 0x0b CONTEXT_INIT | drm_virtgpu_context_init | the context's capability set (before first use) |
 //! | 0x80 GEM_CLOSE | { ULONG handle, pad } | frees the BO (DRM_IOCTL_GEM_CLOSE) |
 //! | 0x81 SCREEN_BO | { ULONG handle, size } out | a BO backed by PM's back buffer, for the host to copy frames into |
+//! | 0x82 SCANOUT | { ULONG handle, width, height, pad } | shows the BO's resource on the display in place of the framebuffer (a full-screen frame) |
 //!
 //! Not yet: blob resources (CREATE_BLOB, host-visible memory), fence
 //! file descriptors in EXECBUFFER (the flags are refused), rings, and
@@ -63,6 +64,7 @@ const GET_CAPS: u32 = 0x09;
 const CONTEXT_INIT: u32 = 0x0b;
 const GEM_CLOSE: u32 = 0x80;
 const SCREEN_BO: u32 = 0x81;
+const SCANOUT: u32 = 0x82;
 
 const PARAM_3D_FEATURES: u64 = 1;
 const PARAM_CAPSET_QUERY_FIX: u64 = 2;
@@ -156,6 +158,7 @@ fn release(cl: Option<Client>) {
     let last = cl.bos.values().map(|b| b.fence).max().unwrap_or(0);
     gpu::wait_fence(last, WAIT_MS);
     for bo in cl.bos.values() {
+        unscan(bo.res);
         gpu::resource_unref(bo.res);
     }
     if cl.ctx != 0 {
@@ -251,6 +254,7 @@ pub fn ioctl(c: &mut Ctx) -> u32 {
         WAIT => wait(c, h, arg),
         GEM_CLOSE => gem_close(c, h, arg),
         SCREEN_BO => screen_bo(c, h, arg),
+        SCANOUT => scanout(c, h, arg),
         _ => Err(err::INVALID_FUNCTION),
     };
     r.err().unwrap_or(0)
@@ -508,6 +512,7 @@ fn gem_close(c: &mut Ctx, h: u32, arg: u64) -> R {
         cl.bos.remove(&w[0]).ok_or(err::INVALID_HANDLE)?
     };
     gpu::wait_fence(bo.fence, WAIT_MS);
+    unscan(bo.res);
     gpu::resource_unref(bo.res);
     if bo.mapped {
         let _ = c.space().free(bo.mem.base);
@@ -568,4 +573,34 @@ fn screen_bo(c: &mut Ctx, h: u32, arg: u64) -> R {
     };
     let ok = c.uwrite_u32(arg, handle) && c.uwrite_u32(arg + 4, size as u32);
     if ok { Ok(()) } else { Err(err::INVALID_PARAMETER) }
+}
+
+/// A resource is going: if it is on the display ([`scanout`]), the
+/// framebuffer comes back and PM repaints.
+fn unscan(res: u32) {
+    if res != 0 && gpu::scanout_3d_resource() == res && gpu::end_scanout_3d() {
+        crate::display::post_repaint();
+    }
+}
+
+/// rs2's SCANOUT (0x82, `{u32 bo_handle, width, height, pad}`): show the
+/// BO's resource (a rendered frame, the display mode's size) on the
+/// display in place of the framebuffer, and flush it: a full-screen
+/// program presents without copying. The program calls it again for each
+/// frame. The framebuffer comes back by itself when anything else needs
+/// the screen (PM draws on it, a text session, a mode switch, the BO
+/// freed). NOT_SUPPORTED when it cannot be shown: not the mode's size, PM
+/// not on the screen, no 3D.
+fn scanout(c: &mut Ctx, h: u32, arg: u64) -> R {
+    let w = read_u32s::<3>(c, arg).ok_or(err::INVALID_PARAMETER)?;
+    let (res, screen) = with_bo(h, w[0], |cl, b| (cl.bos[&b].res, cl.bos[&b].screen))?;
+    if screen || !crate::display::pm_shown() || crate::display::back_buffer().is_none() {
+        return Err(err::NOT_SUPPORTED);
+    }
+    // The frame is finished first (as Linux's page flips wait for the
+    // buffer's fences): everything submitted before.
+    if !gpu::wait_fence(gpu::last_fence(), WAIT_MS) {
+        return Err(err::TIMEOUT);
+    }
+    if gpu::scanout_3d(res, w[1], w[2]) { Ok(()) } else { Err(err::NOT_SUPPORTED) }
 }

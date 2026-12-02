@@ -11,7 +11,16 @@
  * 800x600 window: "cube" (the demo's frame), "cubes" (400 cubes, one
  * draw call each: per-call cost) and "fill" (16 layers covering the window:
  * fill rate), 4 seconds each, and prints a "bench" line per scene and
- * "gldemo64 bench done". */
+ * "gldemo64 bench done".
+ *
+ * /FULL makes the window the whole screen, without a frame (with /BENCH
+ * too): on virgl the frames then go to the display without copies (the
+ * kernel's SCANOUT, docs/GPU.md). Without /BENCH a small window opens over
+ * the cube from 20 to 35 seconds after the start, to see the display go
+ * back to PM's picture and return.
+ *
+ * /FLASH clears the window red and blue on alternate frames instead of the
+ * cube: a picture of the display that has both is a torn frame. */
 
 #include <os2.h>
 #include <math.h>
@@ -23,7 +32,8 @@
 
 #define ID_MAIN 1
 
-static int selftest, bench, failures, frames, closing;
+static int selftest, bench, full, flash, failures, frames, closing;
+static HWND over_hwnd;
 static HWND frame_hwnd;
 static EGLDisplay dpy = EGL_NO_DISPLAY;
 static EGLSurface surf = EGL_NO_SURFACE;
@@ -188,6 +198,13 @@ static void draw(HWND client) {
     WinQueryWindowRect(client, &r);
     int w = r.xRight > 1 ? r.xRight : 1, h = r.yTop > 1 ? r.yTop : 1;
     glViewport(0, 0, w, h);
+    if (flash) {
+        glClearColor(frames & 1 ? 0.0f : 1.0f, 0.0f, frames & 1 ? 1.0f : 0.0f, 1.0f);
+        glClear(GL_COLOR_BUFFER_BIT);
+        eglSwapBuffers(dpy, surf);
+        frames++;
+        return;
+    }
     glClearColor(0.05f, 0.08f, 0.2f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
@@ -427,6 +444,18 @@ static MRESULT EXPENTRY client_proc(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2
         return 0;
     }
     case WM_TIMER:
+        if (full && !selftest) {
+            ULONG t = ms() - t0;
+            if (t >= 20000 && t < 35000 && !over_hwnd) {
+                ULONG ofl = FCF_TITLEBAR | FCF_BORDER;
+                HWND oc = NULLHANDLE;
+                over_hwnd = WinCreateStdWindow(HWND_DESKTOP, 0, &ofl, NULL, "Over the cube", 0, NULLHANDLE, 0, &oc);
+                WinSetWindowPos(over_hwnd, HWND_TOP, 200, 200, 300, 120, SWP_SIZE | SWP_MOVE | SWP_SHOW | SWP_ZORDER);
+            } else if (t >= 35000 && over_hwnd && over_hwnd != (HWND)1) {
+                WinDestroyWindow(over_hwnd);
+                over_hwnd = (HWND)1;
+            }
+        }
         draw(hwnd);
         if (selftest && frames >= 10 && !closing) {
             ULONG took = ms() - t0;
@@ -449,16 +478,24 @@ int main(int argc, char **argv) {
         const char *a = argv[i];
         selftest |= a[0] == '/' && (a[1] == 's' || a[1] == 'S');
         bench |= a[0] == '/' && (a[1] == 'b' || a[1] == 'B');
+        full |= a[0] == '/' && (a[1] == 'f' || a[1] == 'F') && (a[2] == 'u' || a[2] == 'U');
+        flash |= a[0] == '/' && (a[1] == 'f' || a[1] == 'F') && (a[2] == 'l' || a[2] == 'L');
     }
     HAB hab = WinInitialize(0);
     HMQ hmq = WinCreateMsgQueue(hab, 0);
     check("WinInitialize, WinCreateMsgQueue", hab && hmq);
     WinRegisterClass(hab, "GLDemo64", client_proc, CS_SIZEREDRAW, 0);
     ULONG fl = FCF_TITLEBAR | FCF_SYSMENU | FCF_SIZEBORDER | FCF_MINMAX | FCF_TASKLIST;
+    for (int i = 1; i < argc; i++)
+        if (argv[i][0] == '/' && (argv[i][1] == 'f' || argv[i][1] == 'F') && (argv[i][2] == 'u' || argv[i][2] == 'U'))
+            fl = FCF_TASKLIST;
     HWND client = NULLHANDLE;
     frame_hwnd = WinCreateStdWindow(HWND_DESKTOP, 0, &fl, "GLDemo64", "OpenGL ES on rs2", 0, NULLHANDLE, ID_MAIN, &client);
     check("WinCreateStdWindow", frame_hwnd && client);
-    if (bench)
+    if (full)
+        WinSetWindowPos(frame_hwnd, HWND_TOP, 0, 0, WinQuerySysValue(HWND_DESKTOP, SV_CXSCREEN),
+                        WinQuerySysValue(HWND_DESKTOP, SV_CYSCREEN), SWP_SIZE | SWP_MOVE | SWP_SHOW | SWP_ACTIVATE);
+    else if (bench)
         WinSetWindowPos(frame_hwnd, HWND_TOP, 20, 20, 800, 600, SWP_SIZE | SWP_MOVE | SWP_SHOW | SWP_ACTIVATE);
     else
         WinSetWindowPos(frame_hwnd, HWND_TOP, 60, 60, 420, 360, SWP_SIZE | SWP_MOVE | SWP_SHOW | SWP_ACTIVATE);

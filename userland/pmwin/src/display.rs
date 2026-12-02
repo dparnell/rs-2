@@ -247,7 +247,9 @@ static DIRECT_RECT: [core::sync::atomic::AtomicI32; 4] = [const { core::sync::at
 /// true colour with blue in the low byte, and the whole window can be
 /// seen (one rectangle, nothing over it, nothing off the screen). Then
 /// TRUE, with pInfo = { x, y (rows from the top), cx, cy, the screen's
-/// bytes per row, the byte offset of the window's top-left pel }, and the
+/// bytes per row, the byte offset of the window's top-left pel, the
+/// screen's width and height } (8 ULONGs: a window that is the whole
+/// screen can be shown by the GPU itself, the kernel's SCANOUT), and the
 /// PM lock held, the pointer hidden, until Rs2WinDirectEnd: unlike
 /// every other export these two keep the lock while the caller runs, so
 /// it must call Rs2WinDirectEnd soon (after the GPU's copy, a
@@ -269,7 +271,16 @@ pub extern "C" fn Rs2WinDirectBegin(hwnd: u32, info: *mut u32) -> u32 {
     }
     let stride = s.surface.stride as u32 * 4;
     let top = (s.surface.height - r.top) as u32;
-    let v = [r.left as u32, top, r.width() as u32, r.height() as u32, stride, top * stride + r.left as u32 * 4];
+    let v = [
+        r.left as u32,
+        top,
+        r.width() as u32,
+        r.height() as u32,
+        stride,
+        top * stride + r.left as u32 * 4,
+        s.surface.width as u32,
+        s.surface.height as u32,
+    ];
     unsafe { core::ptr::copy_nonoverlapping(v.as_ptr(), info, v.len()) };
     // Held past this call's own leave, until Rs2WinDirectEnd.
     crate::lock::enter_quiet();
