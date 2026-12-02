@@ -2488,6 +2488,8 @@ fn translate_pm(w_hwnd: u16, q: &QMsg) -> Option<(u16, u32, u32)> {
         // DDE from another process (a Win32 program's: the host has its
         // own).
         m if crate::kern::host().is_none() && crate::dde::is_w16x(m) => crate::dde::incoming(m, q.mp1, q.mp2, Some(q.time)),
+        // A PM program's DDE server.
+        m if crate::kern::host().is_none() && crate::dde::is_pm_dde(m) => crate::dde::from_pm(m, q.mp1, q.mp2, q.time),
         _ => return crate::kern::translate(w_hwnd, q),
     })
 }
@@ -2501,8 +2503,9 @@ fn peek_range(hab: u32, filter: u32, lo: u32, hi: u32, remove: bool) -> Option<Q
         // (with the host's flag bits under the base)
         ranges.push((b | lo.min(0xffff), b | 0x001f_ffff));
     } else if has(0x3e0, 0x3e8) {
-        // Other processes' DDE messages (dde.rs).
+        // Other processes' DDE messages, PM servers' (dde.rs).
         ranges.push(crate::dde::range(lo));
+        ranges.extend(crate::dde::PM_RANGES);
     }
     if has(0x100, 0x109) {
         ranges.push((WM_CHAR, WM_CHAR));

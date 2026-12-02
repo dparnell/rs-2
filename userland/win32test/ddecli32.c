@@ -9,7 +9,9 @@
  * lines and "ddecli32 done: N failure(s)" to standard output. It starts
  * the server (CreateProcess) when none answers. A test of rs2's DDE
  * between processes (docs/WIN32.md). "DDECLI32 START" only starts
- * DDESRV32 and returns once it answers, for DDECLI16 to talk to it. */
+ * DDESRV32 and returns once it answers, for DDECLI16 to talk to it.
+ * Then (or alone: "DDECLI32 PM") a PM program's DDE server, PMXTEST
+ * DDESERVER, in messages and with DDEML: PM's DDE bridged. */
 
 #include <windows.h>
 #include <dde.h>
@@ -130,11 +132,14 @@ static void start_server(const char *exe)
 
 /* ---- In WM_DDE_* messages ---- */
 
-/* A conversation with RS2DDE|Clock: the server started if none answers. */
-static void initiate(const char *exe)
+/* A conversation with app|topic: the server (command line `exe`)
+ * started if none answers. */
+static void initiate_with(const char *exe, const char *app_, const char *topic_)
 {
-    ATOM app = GlobalAddAtomA("RS2DDE"), topic = GlobalAddAtomA("Clock");
+    ATOM app = GlobalAddAtomA(app_), topic = GlobalAddAtomA(topic_);
     int tries;
+    server = 0;
+    terminated = FALSE;
     SendMessageA(HWND_BROADCAST, WM_DDE_INITIATE, (WPARAM)hMain, MAKELONG(app, topic));
     if (!server)
         start_server(exe);
@@ -146,6 +151,11 @@ static void initiate(const char *exe)
     check(server != 0, "WM_DDE_INITIATE: the server answers with WM_DDE_ACK");
     GlobalDeleteAtom(app);
     GlobalDeleteAtom(topic);
+}
+
+static void initiate(const char *exe)
+{
+    initiate_with(exe, "RS2DDE", "Clock");
 }
 
 static void messages(const char *exe)
@@ -388,6 +398,76 @@ static LRESULT CALLBACK CliWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     return DefWindowProcA(hwnd, msg, wp, lp);
 }
 
+/* ---- A PM program's DDE server (PMXTEST DDESERVER: PMXTEST|System) ---- */
+
+#define PMXTEST "C:\\RS2\\PMXTEST.EXE DDESERVER"
+
+static void pm_server(void)
+{
+    HGLOBAL h;
+    HSZ svc, topic, item;
+    HCONV cv;
+    HDDEDATA d;
+    DWORD res = 0;
+    char got[64];
+    int n;
+
+    out("ddecli32: a PM program's DDE server (PMXTEST DDESERVER)\n");
+    initiate_with(PMXTEST, "PMXTEST", "System");
+    check(server != 0, "WM_DDE_INITIATE reaches the PM server: WM_DDE_ACK (its WM_DDE_INITIATEACK)");
+    if (server) {
+        char what[160];
+        int got_data = request("Greeting");
+        sprintf(what, "WM_DDE_REQUEST to the PM server: WM_DDE_DATA (from its DDESTRUCT) (%d, %d acks, status %x, \"%s\")",
+                got_data, nack, (unsigned)ack_status, got_data ? data : "");
+        check(got_data && lstrcmpA(data, "hello from the server") == 0, what);
+        h = block(0x2000, "12345");
+        post(WM_DDE_POKE, PackDDElParam(WM_DDE_POKE, (UINT_PTR)h, GlobalAddAtomA("Value")));
+        check(wait_ack() && (ack_status & 0x8000) && (ack_status & 0xff) == 6, "WM_DDE_POKE to the PM server: a positive WM_DDE_ACK (its status byte)");
+        check(execute("[quit]"), "WM_DDE_EXECUTE to the PM server: a positive ACK with the commands back");
+        post(WM_DDE_TERMINATE, 0);
+        wait_for(&terminated, FALSE, 5000);
+        check(terminated, "WM_DDE_TERMINATE: the PM server terminates too");
+        server = 0;
+    }
+
+    /* DDEML: the server (started again) as a DDEML client sees it. */
+    out("ddecli32: DDEML with the PM server\n");
+    start_server(PMXTEST);
+    inst = 0;
+    check(DdeInitializeA(&inst, CliCallback, APPCMD_CLIENTONLY, 0) == DMLERR_NO_ERROR, "DdeInitialize");
+    svc = DdeCreateStringHandleA(inst, "PMXTEST", CP_WINANSI);
+    topic = DdeCreateStringHandleA(inst, "System", CP_WINANSI);
+    item = DdeCreateStringHandleA(inst, "Greeting", CP_WINANSI);
+    cv = 0;
+    for (n = 0; n < 40 && !cv; n++) {
+        cv = DdeConnect(inst, svc, topic, NULL);
+        if (!cv)
+            delay(250);
+    }
+    check(cv != 0, "DdeConnect PMXTEST|System: the PM server");
+    if (cv) {
+        d = DdeClientTransaction(NULL, 0, cv, item, CF_TEXT, XTYP_REQUEST, 5000, &res);
+        got[0] = 0;
+        if (d) {
+            DdeGetData(d, (BYTE *)got, sizeof got, 0);
+            DdeFreeDataHandle(d);
+        }
+        check(lstrcmpA(got, "hello from the server") == 0, "XTYP_REQUEST Greeting: the PM server's data");
+        DdeFreeStringHandle(inst, item);
+        item = DdeCreateStringHandleA(inst, "Value", CP_WINANSI);
+        check(DdeClientTransaction((BYTE *)"678", 4, cv, item, CF_TEXT, XTYP_POKE, 5000, &res) && (res & DDE_FACK),
+              "XTYP_POKE Value: DDE_FACK");
+        check(DdeClientTransaction((BYTE *)"[quit]", 7, cv, 0, 0, XTYP_EXECUTE, 5000, &res) && (res & DDE_FACK),
+              "XTYP_EXECUTE [quit]: DDE_FACK");
+        check(DdeDisconnect(cv), "DdeDisconnect (the PM server ends)");
+    }
+    DdeFreeStringHandle(inst, svc);
+    DdeFreeStringHandle(inst, topic);
+    DdeFreeStringHandle(inst, item);
+    check(DdeUninitialize(inst), "DdeUninitialize");
+}
+
 int main(int argc, char **argv)
 {
     WNDCLASSA wc;
@@ -417,8 +497,14 @@ int main(int argc, char **argv)
         DestroyWindow(hMain);
         return server == 0;
     }
-    messages(exe);
-    ddeml();
+    if (argc > 1 && _stricmp(argv[1], "pm") == 0) {
+        pm_server();
+    } else {
+        messages(exe);
+        ddeml();
+        if (argc < 2)
+            pm_server();
+    }
     sprintf(line, "ddecli32 done: %d failure(s)\n", failures);
     out(line);
     delay(show ? 20000 : 2000);
