@@ -93,7 +93,7 @@ extern "C" fn kernel_main(info: &'static BootInfo) -> ! {
     assert_eq!(info.magic, bootinfo::MAGIC, "bad boot info");
     unsafe { BOOT_INFO = info };
     screen::init(info.framebuffer);
-    println!("rs2 - OS/2 Warp compatible kernel, version {}", env!("CARGO_PKG_VERSION"));
+    println!("rs2 - OS/2 Warp compatible kernel, version {} ({})", env!("CARGO_PKG_VERSION"), env!("RS2_BUILD"));
     let fb = &info.framebuffer;
     println!("framebuffer {}x{} at {:#x}", fb.width, fb.height, fb.base);
     if !serial::present() {
