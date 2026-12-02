@@ -270,7 +270,16 @@ pub unsafe extern "stdcall" fn FormatMessageA(flags: u32, src: *const u8, id: u3
         }
         out
     } else {
-        alloc::format!("Error {id}.\r\n").into_bytes()
+        // FORMAT_MESSAGE_FROM_SYSTEM: Windows' text for the common codes.
+        let mut m = match system_message(id) {
+            Some(s) => alloc::format!("{s}\r\n").into_bytes(),
+            None => alloc::format!("Error {id}.\r\n").into_bytes(),
+        };
+        // FORMAT_MESSAGE_MAX_WIDTH_MASK: no line breaks.
+        if flags & 0xff == 0xff {
+            m.truncate(m.len() - 2);
+        }
+        m
     };
     if flags & ALLOCATE != 0 {
         let p = crate::mem::LocalAlloc(0x40, text.len() as u32 + 1) as *mut u8;
@@ -287,6 +296,50 @@ pub unsafe extern "stdcall" fn FormatMessageA(flags: u32, src: *const u8, id: u3
         return fail(err::INSUFFICIENT_BUFFER, 0);
     }
     unsafe { put_str(&text, buf, size) }
+}
+
+/// Windows' message for a system error code (FormatMessage).
+fn system_message(id: u32) -> Option<&'static str> {
+    Some(match id {
+        0 => "The operation completed successfully.",
+        1 => "Incorrect function.",
+        2 => "The system cannot find the file specified.",
+        3 => "The system cannot find the path specified.",
+        4 => "The system cannot open the file.",
+        5 => "Access is denied.",
+        6 => "The handle is invalid.",
+        8 => "Not enough storage is available to process this command.",
+        14 => "Not enough storage is available to complete this operation.",
+        15 => "The system cannot find the drive specified.",
+        18 => "There are no more files.",
+        19 => "The media is write protected.",
+        21 => "The device is not ready.",
+        32 => "The process cannot access the file because it is being used by another process.",
+        33 => "The process cannot access the file because another process has locked a portion of the file.",
+        38 => "Reached the end of the file.",
+        39 => "The disk is full.",
+        50 => "The request is not supported.",
+        53 => "The network path was not found.",
+        80 => "The file exists.",
+        87 => "The parameter is incorrect.",
+        109 => "The pipe has been ended.",
+        112 => "There is not enough space on the disk.",
+        122 => "The data area passed to a system call is too small.",
+        123 => "The filename, directory name, or volume label syntax is incorrect.",
+        126 => "The specified module could not be found.",
+        127 => "The specified procedure could not be found.",
+        145 => "The directory is not empty.",
+        183 => "Cannot create a file when that file already exists.",
+        206 => "The filename or extension is too long.",
+        258 => "The wait operation timed out.",
+        267 => "The directory name is invalid.",
+        1400 => "Invalid window handle.",
+        10048 => "Only one usage of each socket address (protocol/network address/port) is normally permitted.",
+        10054 => "An existing connection was forcibly closed by the remote host.",
+        10060 => "A connection attempt failed because the connected party did not properly respond after a period of time, or established connection failed because connected host has failed to respond.",
+        10061 => "No connection could be made because the target machine actively refused it.",
+        _ => return None,
+    })
 }
 
 /// The 8.3 name programs ask about, as given.

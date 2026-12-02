@@ -253,7 +253,16 @@ extern "C" fn rs2_cxx_frame_handler(rec: u32, rn: u32, _ctx: u32, _dc: u32, fi: 
                 ((rn + 8) as *mut u32).write((high + 1) as u32);
                 let saved = *current();
                 *current() = [obj, info];
+                // The catch block keeps its own stack pointer in the
+                // frame's (EBP-0x10, for try blocks inside it); the
+                // function goes on with its own, as Visual C++'s runtime
+                // keeps it (else the function's epilogue popped the
+                // registers it saved from the catch block's stack, and
+                // Firebird's server looped for ever after an error).
+                let esp_slot = (ebp - 0x10) as *mut u32;
+                let saved_esp = esp_slot.read();
                 let cont = rs2_crt_call_ebp(rd(handler + 12), ebp) as u32;
+                esp_slot.write(saved_esp);
                 *current() = saved;
                 if obj != 0 && info != 0 && rd(info + 4) != 0 {
                     rs2_crt_call_this(rd(info + 4), obj, 0, 0);

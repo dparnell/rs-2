@@ -266,7 +266,7 @@ by area:
 | time.rs | system and local time, FILETIME conversions, time zone, tick count, performance counter | DosGetDateTime, DosTmrQueryTime |
 | console.rs | the console | VIO and KBD (16-bit, through os2::vio::call16) |
 | atom.rs | atoms: local ones in a PM atom table of the process, global ones in PM's system atom table (shared with WIN16's) | WinAddAtom... |
-| misc.rs | versions (XP), system information, the Windows directory (`\WIN32` on the boot drive), errors, FormatMessage, OutputDebugString (a debugger's OUTPUT_DEBUG_STRING_EVENT, else the kernel's log), MulDiv | |
+| misc.rs | versions (XP), system information, the Windows directory (`\WIN32` on the boot drive), errors, FormatMessage (Windows' text for the common system error codes; MAX_WIDTH_MASK drops the line break), OutputDebugString (a debugger's OUTPUT_DEBUG_STRING_EVENT, else the kernel's log), MulDiv | |
 
 Module handles are image bases for PE modules and OS/2 module handles
 for rs2's DLLs (GetModuleHandle("KERNEL32") is W32KERN's handle, which
@@ -335,7 +335,7 @@ pass the address of the rest to the v-form.
 | time.rs | time, localtime and gmtime (32- and 64-bit), mktime, strftime, clock |
 | misc.rs | setjmp/longjmp (longjmp runs the `__finally` blocks it leaves through RtlUnwind), `_beginthread(ex)`, system and `_spawn*`/`_exec*` (CreateProcess), the environment, conio |
 | seh.rs | Visual C++'s `__try`/`__except`/`__finally` (`_except_handler3`: the scope table, filters and `__finally` blocks run with the function's EBP, `__except` blocks jumped to), `_XcptFilter`, `_seh_longjmp_unwind`, `_ftol`, `_adjust_fdiv`, `_sys_errlist`, `_mktemp` |
-| cxxeh.rs | Visual C++'s C++ exceptions: `_CxxThrowException` (SEH 0xE06D7363) and `__CxxFrameHandler` (the FuncInfo's unwind map and try blocks; the catch object copied, by reference or by its copy constructor; `throw;`), `exception`'s and `type_info`'s members |
+| cxxeh.rs | Visual C++'s C++ exceptions: `_CxxThrowException` (SEH 0xE06D7363) and `__CxxFrameHandler` (the FuncInfo's unwind map and try blocks; the catch object copied, by reference or by its copy constructor; `throw;`; the frame's stack pointer slot, EBP-0x10, kept across the catch block, which sets it for try blocks inside it), `exception`'s and `type_info`'s members |
 | cxx.rs | the little of MSVCP60 (Visual C++ 6's C++ library, mapped to W32CRT) programs import for `new`: `std::bad_alloc`, `std::_Xlen`, `std::_Xran` |
 
 `abort` writes its callers' return addresses to the kernel's log
@@ -1413,6 +1413,13 @@ now has Windows-style regions, `Rs2WinSetWindowRgn`) and a real MaskBlt.
 
 ## Out of scope
 
+- Firebird's server ran an attach that failed (a database file that is
+  not there, over TCP or the local protocol) again and again and never
+  answered. Its catch block saved its own stack pointer in the frame's
+  slot (EBP-0x10, for the try blocks inside it), and __CxxFrameHandler
+  went on in the function with it: the epilogue popped EBX, ESI and EDI
+  from the catch block's stack, and the caller looped. Visual C++'s
+  runtime keeps the slot across the catch block; cxxeh.rs does now.
 - The CD's DbxExplorer demo (CLX: Qt's QTINTF70.DLL) lists the drivers
   and IBConnection's tables, views and procedures and opens a table in
   its grid. CLX buttons' glyphs (TSpeedButton, TDBNavigator) showed their

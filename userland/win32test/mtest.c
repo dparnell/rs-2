@@ -97,6 +97,19 @@ int main(int argc, char **argv, char **envp)
     check(atof("1.5") == 1.5, "atof");
     check(fabs(sqrt(2.0) - 1.41421356) < 1e-6 && fabs(sin(0.0)) < 1e-12 && floor(2.7) == 2.0 && pow(2, 10) == 1024, "math");
     check(abs(-3) == 3 && labs(-4L) == 4, "abs");
+    /* Precision cuts a string (Firebird prints its counted strings so). */
+    sprintf(buf, "[%.*s][%.3s]", 4, "abcdefgh", "xyzzy");
+    check(strcmp(buf, "[abcd][xyz]") == 0, "sprintf %.*s %.3s");
+    {
+        char t[8];
+        memset(t, 'Q', sizeof t);
+        strncpy(t, "abcdefghij", 5);
+        check(memcmp(t, "abcdeQ", 6) == 0, "strncpy: no terminator when the source is longer");
+        strncpy(t, "ab", 5);
+        check(memcmp(t, "ab\0\0\0Q", 6) == 0, "strncpy: pads with zeros");
+        memset(t, 'Q', sizeof t);
+        check(_snprintf(t, 4, "%s", "abcdef") == -1 && memcmp(t, "abcdQ", 5) == 0, "_snprintf: -1 and no terminator when it does not fit");
+    }
     sprintf(buf, "%g %e", 0.5, 12345.678);
     check(strcmp(buf, "0.5 1.234568e+004") == 0 || strcmp(buf, "0.5 1.234568e+04") == 0, "sprintf %g %e");
     printf("  sprintf float: [%s]\n", buf);
