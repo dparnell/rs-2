@@ -2,8 +2,8 @@
 //! (1 bit, or 5, 17 or 65 levels of grey) or its outline (TrueType's
 //! quadratic splines, or cubic Béziers), through the program's MAT2;
 //! GetOutlineTextMetricsA/W, GetKerningPairsA/W, the ABC widths,
-//! GetGlyphIndicesA/W, the glyph index (`I`) widths and
-//! GetCharacterPlacementA/W from the same file.
+//! GetGlyphIndicesA/W, the glyph index (`I`) widths,
+//! GetCharacterPlacementA/W and GetFontUnicodeRanges from the same file.
 //!
 //! The outlines are those of the file PM draws the DC's face with (as
 //! PMWIN's fonts.rs picks it: IBM's Type 1 font in PSFONTS where
@@ -876,5 +876,69 @@ pub extern "stdcall" fn GetCharacterPlacementA(h: u32, t: u32, n: i32, max: i32,
 pub extern "stdcall" fn GetCharacterPlacementW(h: u32, t: u32, n: i32, max: i32, r: u32, flags: u32) -> u32 {
     crate::fpu_quiet("GetCharacterPlacementW", || {
         character_placement(h, t, n, max, r, flags, true)
+    })
+}
+
+/// Each face's Unicode coverage as (first, count) runs and the number of
+/// characters, read once.
+static RANGES: crate::Global<[[Option<&'static (Vec<(u16, u16)>, u32)>; 4]; 3]> = crate::Global::new([[None; 4]; 3]);
+
+/// Characters as (first, count) runs, and how many.
+fn runs(chars: impl Iterator<Item = u16>) -> (Vec<(u16, u16)>, u32) {
+    let mut v: Vec<(u16, u16)> = Vec::new();
+    let mut n = 0;
+    for c in chars {
+        n += 1;
+        match v.last_mut() {
+            Some((lo, k)) if *lo as u32 + *k as u32 == c as u32 => *k += 1,
+            _ => v.push((c, 1)),
+        }
+    }
+    (v, n)
+}
+
+/// GetFontUnicodeRanges(hdc, GLYPHSET *): the characters the DC's font
+/// has, as WCRANGE runs; returns the GLYPHSET's size (all that's done
+/// with no buffer), 0 for a bad DC. A TrueType face answers with its
+/// file's characters (the BMP's, as the A and W functions reach them); a
+/// raster face (System, Fixedsys, Terminal) with code page 1252's that
+/// its file has, flAccel GS_8BIT_INDICES.
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn GetFontUnicodeRanges(h: u32, p: u32) -> u32 {
+    const GS_8BIT_INDICES: u32 = 1;
+    crate::fpu_quiet("GetFontUnicodeRanges", || {
+        let Some((f, _, _, font, (family, style))) = dc_face((h & 0xffff) as u16) else { return 0 };
+        let tt = gdi::FACES[(f.wface as usize).min(gdi::FACES.len() - 1)].tt;
+        let raster;
+        let (v, n): (&[(u16, u16)], u32) = if tt {
+            let slot = &mut RANGES.get()[family][style];
+            let r: &'static (Vec<(u16, u16)>, u32) = match *slot {
+                Some(r) => r,
+                None => {
+                    let r = runs((0x20..=0xffffu32).filter_map(char::from_u32).filter(|&c| font.glyph(c) != 0).map(|c| c as u16));
+                    let r = Box::leak(Box::new(r));
+                    *slot = Some(r);
+                    r
+                }
+            };
+            (&r.0, r.1)
+        } else {
+            let mut cs: Vec<u16> = (0x20..=0xffu32).map(|c| to_char(c, false)).filter(|&c| c != '\u{fffd}' && font.glyph(c) != 0).map(|c| c as u16).collect();
+            cs.sort_unstable();
+            cs.dedup();
+            raster = runs(cs.into_iter());
+            (&raster.0, raster.1)
+        };
+        let size = 16 + 4 * v.len() as u32;
+        if p != 0 {
+            crate::wr32(p, 0, size);
+            crate::wr32(p, 4, if tt { 0 } else { GS_8BIT_INDICES });
+            crate::wr32(p, 8, n);
+            crate::wr32(p, 12, v.len() as u32);
+            for (i, &(lo, k)) in v.iter().enumerate() {
+                crate::wr32(p, 16 + 4 * i as u32, lo as u32 | (k as u32) << 16);
+            }
+        }
+        size
     })
 }

@@ -433,10 +433,40 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
                        gl[0] == gi[0] && gl[1] == gi[1],
                    gl[0]);
         }
+        /* GetFontUnicodeRanges: the face's characters as runs. */
+        static union { GLYPHSET g; BYTE b[16384]; } us;
+        DWORD ucb = GetFontUnicodeRanges(dc, NULL);
+        DWORD ucb2 = ucb <= sizeof us ? GetFontUnicodeRanges(dc, &us.g) : 0;
+        int uin = 0, ucjk = 0, ueuro = 0, usum = 0, usorted = 1;
+        for (DWORD i = 0; ucb2 && i < us.g.cRanges; i++) {
+            WCRANGE w = us.g.ranges[i];
+            uin |= w.wcLow <= 'A' && 'A' < w.wcLow + w.cGlyphs;
+            ueuro |= w.wcLow <= 0x20ac && 0x20ac < w.wcLow + w.cGlyphs;
+            ucjk |= w.wcLow <= 0x4e00 && 0x4e00 < w.wcLow + w.cGlyphs;
+            usum += w.cGlyphs;
+            if (i)
+                usorted &= us.g.ranges[i - 1].wcLow + us.g.ranges[i - 1].cGlyphs < w.wcLow;
+        }
+        checkv("GetFontUnicodeRanges",
+               ucb && ucb2 == ucb && us.g.cbThis == ucb && ucb == 16 + 4 * us.g.cRanges && us.g.flAccel == 0 &&
+                   us.g.cGlyphsSupported > 200 && usum == (int)us.g.cGlyphsSupported && usorted && uin && ueuro &&
+                   !ucjk,
+               (long)us.g.cGlyphsSupported);
         HFONT sys = SelectObject(dc, GetStockObject(SYSTEM_FONT));
         check("GetOutlineTextMetrics: none for a raster font", GetOutlineTextMetricsA(dc, 0, NULL) == 0);
         check("GetKerningPairs: none for a raster font", GetKerningPairsA(dc, 0, NULL) == 0);
         check("GetCharABCWidthsI: none for a raster font", !GetCharABCWidthsI(dc, 0, 1, NULL, ai));
+        DWORD rcb = GetFontUnicodeRanges(dc, &us.g);
+        int reuro = 0, rhigh = 1;
+        for (DWORD i = 0; rcb && i < us.g.cRanges; i++) {
+            WCRANGE w = us.g.ranges[i];
+            reuro |= w.wcLow <= 0x20ac && 0x20ac < w.wcLow + w.cGlyphs;
+            rhigh &= w.wcLow >= 0x20;
+        }
+        checkv("GetFontUnicodeRanges: a raster font's code page",
+               rcb == 16 + 4 * us.g.cRanges && us.g.flAccel == GS_8BIT_INDICES && us.g.cGlyphsSupported >= 190 &&
+                   us.g.cGlyphsSupported <= 224 && reuro && rhigh,
+               (long)us.g.cGlyphsSupported);
         HFONT ti = CreateFontA(-40, 0, 0, 0, FW_NORMAL, 1, 0, 0, ANSI_CHARSET, 0, 0, 0, 0, "Times New Roman");
         SelectObject(dc, ti);
         ABC fa;

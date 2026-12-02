@@ -544,6 +544,9 @@ one of code page 1252's characters advancing as GetCharWidth says).
 GetCharacterPlacement lays text out left to right as TextOut draws it,
 one glyph a character (no reordering or shaping): the advances (kerned
 with GCP_USEKERNING), carets, glyph indices and GCP_MAXEXTENT's fit.
+GetFontUnicodeRanges gives the characters the face's file has as
+WCRANGE runs (the BMP's); for the raster faces, code page 1252's that
+it has, with GS_8BIT_INDICES.
 
 ### The plan
 
