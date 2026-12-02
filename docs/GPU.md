@@ -1089,11 +1089,31 @@ Stages:
    the engine is idle in legacy mode at boot. The command ran in under a
    millisecond; the context status buffer read idle-to-active, then
    complete + active-to-idle for context 1, with no errors or faults.
-2. **Engine bring-up**: interrupts (MSI, context-switch and user
-   interrupts), breadcrumbs (a seqno per request), hang detection and
-   engine reset; Gen9 workarounds (`intel_workarounds.c`: engine, GT and
-   context lists, the indirect context batch), MOCS, private PAT, the
-   render "golden" state (`gen9_renderstate.c`); copy engine (BCS).
+2. **Engine bring-up** (`kernel/src/drivers/igfx/`, written, not yet
+   run on the Surface): forcewake is held while the driver runs; i915's
+   Gen9/Skylake GT and render engine workarounds are applied at start
+   and after each reset, the context workarounds are the kernel
+   context's first request, and the Gen9 indirect context batch (L3
+   flush, SLM clear, provoking vertex fixes) runs on each context
+   restore. Interrupts come by MSI (user interrupt, context switch, CS
+   error; display and PCU interrupts are switched off). Each request is
+   a cache invalidation, the commands, a flush and a PIPE_CONTROL
+   breadcrumb (sequence number into the status page) plus a user
+   interrupt. Requests go to the engine one at a time: the next once the
+   context status buffer reports active-to-idle. A request that does not
+   finish in time resets the render engine (RESET_CTL handshake, GDRST
+   render domain), reapplies the workarounds and rebuilds the context
+   past it. `igfxtest` runs a self-test once interrupts are up:
+   workarounds read back (MMIO and MI_STORE_REGISTER_MEM from the
+   context), 200 requests, a GGTT batch of 64 stores timed by the CS
+   timestamp, and a spinning batch caught and reset, then a request
+   after the reset. `noigfx` leaves the GPU alone.
+   Left for later: pipelining (both ELSP ports, lite restore with
+   WaIdleLiteRestore's tail padding), a watchdog for requests nobody
+   waits on, MOCS and private PAT tables (stage 3, with user memory),
+   the register whitelist (RING_FORCE_TO_NONPRIV) for user batches, the
+   copy engine, RC6 and frequency control (RPS); the render "golden"
+   state is not needed by iris, which programs its own.
 3. **Memory**: buffer objects in system memory (Skylake has an LLC, so
    cached CPU maps are coherent), per-process 48-bit PPGTTs with softpin,
    GTT space management.
