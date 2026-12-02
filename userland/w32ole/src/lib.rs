@@ -10,9 +10,22 @@
 //!   succeeds; CoCreateInstance then says the class is not registered, as
 //!   on a Windows without it), the error info calls.
 //!
-//! The rest of OLE32 and OLEAUT32 (type libraries, monikers, storage,
-//! OLE's drag and drop...) are W32STUB's polite stubs: the kernel binds
-//! an import W32OLE lacks to them.
+//! - typelib.rs, sltg.rs, msft.rs: type libraries (LoadTypeLib,
+//!   LoadRegTypeLib, RegisterTypeLib) read from MSFT and SLTG .tlb files
+//!   and TYPELIB resources, with stdole2's IUnknown and IDispatch built in;
+//! - typeinfo.rs: ITypeLib and ITypeInfo over them;
+//! - invoke.rs: ITypeInfo::Invoke, DispCallFunc, DispInvoke,
+//!   CreateStdDispatch, DispGetIDsOfNames, DispGetParam;
+//! - errinfo.rs: the error info objects (CreateErrorInfo, SetErrorInfo,
+//!   GetErrorInfo);
+//! - rpc.rs, wire.rs, proxy.rs, stub.rs: out-of-process COM: local
+//!   servers (CoRegisterClassObject, CoCreateInstance with
+//!   CLSCTX_LOCAL_SERVER), proxies and stubs for IUnknown, IDispatch,
+//!   IClassFactory and type library interfaces, the running object table.
+//!
+//! The rest of OLE32 and OLEAUT32 (monikers, OLE's drag and drop...) are
+//! W32STUB's polite stubs: the kernel binds an import W32OLE lacks to
+//! them.
 //!
 //! Memory is W32KERN's LocalAlloc (as LocalAlloc's handles are pointers,
 //! LocalFree frees a BSTR's block too).
@@ -27,9 +40,19 @@ extern crate os2;
 
 mod bstr;
 mod com;
+mod errinfo;
+mod invoke;
+mod msft;
+mod proxy;
+mod rpc;
 mod safearray;
+mod sltg;
+mod stub;
 mod thunks;
+mod typeinfo;
+mod typelib;
 mod variant;
+mod wire;
 
 #[unsafe(no_mangle)]
 #[unsafe(link_section = ".text.start")]
@@ -45,6 +68,14 @@ pub const E_INVALIDARG: u32 = 0x8007_0057;
 pub const E_POINTER: u32 = 0x8000_4003;
 
 unsafe extern "stdcall" {
+    #[link_name = "W32KERN.OutputDebugStringA"]
+    pub fn OutputDebugStringA(s: *const u8);
+    #[link_name = "W32KERN.GetCurrentThreadId"]
+    pub fn GetCurrentThreadId() -> u32;
+    #[link_name = "W32KERN.GetCurrentProcessId"]
+    pub fn GetCurrentProcessId() -> u32;
+    #[link_name = "W32KERN.Sleep"]
+    pub fn Sleep(ms: u32);
     #[link_name = "W32KERN.LocalAlloc"]
     pub fn LocalAlloc(flags: u32, n: u32) -> u32;
     #[link_name = "W32KERN.LocalReAlloc"]
@@ -107,4 +138,125 @@ pub unsafe fn wstr<'a>(s: *const u16) -> &'a [u16] {
         n += 1;
     }
     unsafe { core::slice::from_raw_parts(s, n) }
+}
+
+pub const E_FAIL: u32 = 0x8000_4005;
+pub const E_NOINTERFACE: u32 = 0x8000_4002;
+pub const E_UNEXPECTED: u32 = 0x8000_ffff;
+
+/// A line in the kernel's log (OutputDebugString), for tracing.
+pub fn trace(args: core::fmt::Arguments) {
+    let mut s = alloc::format!("w32ole: {args}");
+    s.push('\0');
+    unsafe { OutputDebugStringA(s.as_ptr()) };
+}
+
+/// Whether W32OLE traces its calls (SET W32OLE=1).
+pub fn tracing() -> bool {
+    static ON: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(2);
+    match ON.load(core::sync::atomic::Ordering::Relaxed) {
+        2 => {
+            let mut p: *const u8 = core::ptr::null();
+            let on = unsafe { os2::DosScanEnv(b"W32OLE\0".as_ptr(), &mut p) } == 0;
+            ON.store(on as u32, core::sync::atomic::Ordering::Relaxed);
+            on
+        }
+        v => v == 1,
+    }
+}
+
+/// A spin lock (yielding while taken). Not re-entrant: never call out to
+/// programs' code while holding one.
+pub struct Lock(core::sync::atomic::AtomicBool);
+
+impl Lock {
+    pub const fn new() -> Self {
+        Lock(core::sync::atomic::AtomicBool::new(false))
+    }
+}
+
+/// Process-wide data guarded by a [`Lock`].
+pub struct Global<T> {
+    lock: Lock,
+    v: core::cell::UnsafeCell<T>,
+}
+
+unsafe impl<T> Sync for Global<T> {}
+
+impl<T> Global<T> {
+    pub const fn new(v: T) -> Self {
+        Global { lock: Lock::new(), v: core::cell::UnsafeCell::new(v) }
+    }
+
+    pub fn with<R>(&self, f: impl FnOnce(&mut T) -> R) -> R {
+        use core::sync::atomic::Ordering;
+        while self.lock.0.compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed).is_err() {
+            unsafe { os2::DosSleep(0) };
+        }
+        let r = f(unsafe { &mut *self.v.get() });
+        self.lock.0.store(false, Ordering::Release);
+        r
+    }
+}
+
+/// An entry thunk for a COM method (or any function programs call): it
+/// realigns the stack to 16 bytes for Rust, copies the `$n` 4-byte
+/// arguments, calls `$target` and returns as stdcall. Programs get the
+/// thunk's address (`$label`) in vtables.
+#[macro_export]
+macro_rules! thunk {
+    ($label:ident, $target:path, $n:expr) => {
+        core::arch::global_asm!(
+            concat!(".globl ", stringify!($label)),
+            concat!(stringify!($label), ":"),
+            "push ebp",
+            "mov ebp, esp",
+            "push esi",
+            "push edi",
+            "sub esp, {sz}",
+            "and esp, -16",
+            "mov ecx, {n}",
+            "lea esi, [ebp+8]",
+            "mov edi, esp",
+            "cld",
+            "rep movsd",
+            "call {f}",
+            "lea esp, [ebp-8]",
+            "pop edi",
+            "pop esi",
+            "pop ebp",
+            "ret {r}",
+            f = sym $target,
+            n = const $n,
+            sz = const (($n * 4 + 15) & !15),
+            r = const ($n * 4),
+        );
+        unsafe extern "C" {
+            fn $label();
+        }
+    };
+}
+
+
+/// Call a COM method: slot `slot` of `obj`'s vtable, with `args` (each 4
+/// bytes; `obj` goes first). Returns EAX.
+pub unsafe fn call_method(obj: u32, slot: usize, args: &[u32]) -> u32 {
+    unsafe {
+        let vtbl = *(obj as *const *const u32);
+        let f = *vtbl.add(slot);
+        let mut all = alloc::vec::Vec::with_capacity(args.len() + 1);
+        all.push(obj);
+        all.extend_from_slice(args);
+        invoke::call_stdcall(f, &all).0
+    }
+}
+
+/// QueryInterface on `obj` (null on failure).
+pub unsafe fn query(obj: u32, iid: &com::Guid) -> u32 {
+    if obj == 0 {
+        return 0;
+    }
+    let mut out = 0u32;
+    let r = unsafe { call_method(obj, 0, &[iid as *const com::Guid as u32, &mut out as *mut u32 as u32]) };
+    if r == S_OK { out } else { 0 }
 }

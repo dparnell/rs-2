@@ -1,0 +1,969 @@
+//! Type libraries: the model both file formats are read into (msft.rs
+//! for MSFT files, made by MIDL, widl and ICreateTypeLib2; sltg.rs for
+//! the older SLTG files ICreateTypeLib makes, Delphi's among them),
+//! loading them from .tlb files and TYPELIB resources (LoadTypeLib), and
+//! their registration under HKCR\TypeLib and HKCR\Interface
+//! (RegisterTypeLib, LoadRegTypeLib). stdole2.tlb's types that other
+//! libraries refer to (IUnknown, IDispatch...) are built in, as rs2 has
+//! no stdole2.tlb file.
+//!
+//! Libraries are loaded once per process and kept (as Wine does): the
+//! ITypeLib and ITypeInfo objects over them (typeinfo.rs) are never
+//! freed.
+//!
+//! References between types are HREFTYPEs of rs2's own form: a type of
+//! the same library is its index times 4 (plus 2 for a dual interface's
+//! TKIND_INTERFACE view); a type of another library is 0x40000000 + 4 *
+//! its entry in `refs` + 1.
+
+use alloc::{boxed::Box, vec::Vec};
+
+use crate::com::{guid_string, parse_guid, Guid, LIBID_STDOLE};
+use crate::{wstr, Global, E_INVALIDARG, E_OUTOFMEMORY, S_OK};
+
+pub const TKIND_ENUM: u32 = 0;
+pub const TKIND_RECORD: u32 = 1;
+pub const TKIND_MODULE: u32 = 2;
+pub const TKIND_INTERFACE: u32 = 3;
+pub const TKIND_DISPATCH: u32 = 4;
+pub const TKIND_COCLASS: u32 = 5;
+pub const TKIND_ALIAS: u32 = 6;
+pub const TKIND_UNION: u32 = 7;
+
+pub const TYPEFLAG_FDUAL: u16 = 0x40;
+pub const TYPEFLAG_FOLEAUTOMATION: u16 = 0x100;
+pub const TYPEFLAG_FDISPATCHABLE: u16 = 0x1000;
+
+pub const FUNC_VIRTUAL: u32 = 0;
+pub const FUNC_PUREVIRTUAL: u32 = 1;
+pub const FUNC_NONVIRTUAL: u32 = 2;
+pub const FUNC_STATIC: u32 = 3;
+pub const FUNC_DISPATCH: u32 = 4;
+
+pub const INVOKE_FUNC: u32 = 1;
+pub const INVOKE_PROPERTYGET: u32 = 2;
+pub const INVOKE_PROPERTYPUT: u32 = 4;
+pub const INVOKE_PROPERTYPUTREF: u32 = 8;
+
+pub const PARAMFLAG_FIN: u16 = 0x1;
+pub const PARAMFLAG_FOUT: u16 = 0x2;
+pub const PARAMFLAG_FLCID: u16 = 0x4;
+pub const PARAMFLAG_FRETVAL: u16 = 0x8;
+pub const PARAMFLAG_FOPT: u16 = 0x10;
+pub const PARAMFLAG_FHASDEFAULT: u16 = 0x20;
+
+pub const VAR_PERINSTANCE: u32 = 0;
+pub const VAR_STATIC: u32 = 1;
+pub const VAR_CONST: u32 = 2;
+pub const VAR_DISPATCH: u32 = 3;
+
+pub const VT_VOID: u16 = 24;
+pub const VT_HRESULT: u16 = 25;
+pub const VT_PTR: u16 = 26;
+pub const VT_SAFEARRAY: u16 = 27;
+pub const VT_CARRAY: u16 = 28;
+pub const VT_USERDEFINED: u16 = 29;
+pub const VT_LPSTR: u16 = 30;
+pub const VT_LPWSTR: u16 = 31;
+
+pub const TYPE_E_ELEMENTNOTFOUND: u32 = 0x8002_802b;
+pub const TYPE_E_LIBNOTREGISTERED: u32 = 0x8002_801d;
+pub const TYPE_E_CANTLOADLIBRARY: u32 = 0x8002_9c4a;
+pub const TYPE_E_INVDATAREAD: u32 = 0x8002_8018;
+pub const TYPE_E_UNSUPFORMAT: u32 = 0x8002_8019;
+pub const TYPE_E_REGISTRYACCESS: u32 = 0x8002_801c;
+
+/// HREFTYPE: a dual interface's other view, from its TKIND_DISPATCH view
+/// (-2), from its TKIND_INTERFACE view (-1).
+pub const HREF_TWIN: u32 = 0xffff_fffe;
+pub const HREF_DISPATCH_VIEW: u32 = 0xffff_ffff;
+pub const HREF_EXTERNAL: u32 = 0x4000_0000;
+
+/// A type description.
+#[derive(Clone, PartialEq)]
+pub enum TDesc {
+    Vt(u16),
+    Ptr(Box<TDesc>),
+    SafeArray(Box<TDesc>),
+    CArray(Box<TDesc>, Vec<(u32, i32)>),
+    /// Another type (an HREFTYPE).
+    User(u32),
+}
+
+/// A constant: an enum's value, a parameter's default.
+#[derive(Clone)]
+pub enum Value {
+    Int(i32, u16),
+    Real(f64, u16),
+    Str(Vec<u16>),
+}
+
+#[derive(Clone)]
+pub struct Param {
+    pub name: Vec<u16>,
+    pub ty: TDesc,
+    pub flags: u16,
+    pub default: Option<Value>,
+}
+
+#[derive(Clone)]
+pub struct Func {
+    pub name: Vec<u16>,
+    pub memid: i32,
+    pub funckind: u32,
+    pub invkind: u32,
+    pub callconv: u32,
+    /// The vtable offset in bytes.
+    pub ovft: u16,
+    pub flags: u16,
+    pub ret: TDesc,
+    pub params: Vec<Param>,
+    pub nopt: i16,
+    pub doc: Vec<u16>,
+    pub helpctx: u32,
+}
+
+#[derive(Clone)]
+pub struct Var {
+    pub name: Vec<u16>,
+    pub memid: i32,
+    pub ty: TDesc,
+    pub flags: u16,
+    pub kind: u32,
+    pub value: Option<Value>,
+    pub oinst: u32,
+    pub doc: Vec<u16>,
+    pub helpctx: u32,
+}
+
+#[derive(Clone)]
+pub struct Info {
+    pub guid: Guid,
+    /// TKIND_*: a dual interface is TKIND_DISPATCH (its TKIND_INTERFACE
+    /// view is the "twin").
+    pub kind: u32,
+    pub flags: u16,
+    pub name: Vec<u16>,
+    pub doc: Vec<u16>,
+    pub helpctx: u32,
+    pub size: u32,
+    pub align: u16,
+    /// The vtable's size in bytes (with the inherited methods).
+    pub vft: u16,
+    pub major: u16,
+    pub minor: u16,
+    pub funcs: Vec<Func>,
+    pub vars: Vec<Var>,
+    /// Implemented (a coclass) or inherited (an interface) types:
+    /// (HREFTYPE, IMPLTYPEFLAGS).
+    pub impls: Vec<(u32, i32)>,
+    pub alias: Option<TDesc>,
+    pub dll: Vec<u16>,
+}
+
+impl Info {
+    pub fn new(kind: u32) -> Info {
+        Info {
+            guid: Guid::NULL,
+            kind,
+            flags: 0,
+            name: Vec::new(),
+            doc: Vec::new(),
+            helpctx: 0,
+            size: 0,
+            align: 4,
+            vft: 0,
+            major: 0,
+            minor: 0,
+            funcs: Vec::new(),
+            vars: Vec::new(),
+            impls: Vec::new(),
+            alias: None,
+            dll: Vec::new(),
+        }
+    }
+
+    pub fn dual(&self) -> bool {
+        self.kind == TKIND_DISPATCH && self.flags & TYPEFLAG_FDUAL != 0
+    }
+}
+
+/// A type in another library: the library (an entry of `imports`) and
+/// the type's index there, or its GUID.
+#[derive(Clone)]
+pub struct Ref {
+    pub import: usize,
+    pub index: u32,
+    pub guid: Option<Guid>,
+}
+
+#[derive(Clone)]
+pub struct Import {
+    pub guid: Guid,
+    pub major: u16,
+    pub minor: u16,
+    pub lcid: u32,
+}
+
+/// A loaded type library. Its first field is the ITypeLib vtable, so its
+/// address is the ITypeLib pointer.
+#[repr(C)]
+pub struct TypeLib {
+    pub vtbl: *const u32,
+    pub guid: Guid,
+    pub lcid: u32,
+    pub syskind: u32,
+    pub major: u16,
+    pub minor: u16,
+    pub flags: u16,
+    pub name: Vec<u16>,
+    pub doc: Vec<u16>,
+    pub helpfile: Vec<u16>,
+    pub helpctx: u32,
+    pub infos: Vec<Info>,
+    pub imports: Vec<Import>,
+    pub refs: Vec<Ref>,
+    /// The HREFTYPE of IDispatch (what a dispinterface inherits), or
+    /// u32::MAX.
+    pub dispatch: u32,
+    /// Where it was loaded from.
+    pub path: Vec<u16>,
+    /// Its ITypeInfo objects (index * 2 + twin -> object), made on first
+    /// use.
+    pub objs: Global<Vec<(u32, u32)>>,
+}
+
+unsafe impl Sync for TypeLib {}
+
+impl TypeLib {
+    pub fn new() -> TypeLib {
+        TypeLib {
+            vtbl: core::ptr::null(),
+            guid: Guid::NULL,
+            lcid: 0,
+            syskind: 1,
+            major: 0,
+            minor: 0,
+            flags: 0,
+            name: Vec::new(),
+            doc: Vec::new(),
+            helpfile: Vec::new(),
+            helpctx: 0,
+            infos: Vec::new(),
+            imports: Vec::new(),
+            refs: Vec::new(),
+            dispatch: u32::MAX,
+            path: Vec::new(),
+            objs: Global::new(Vec::new()),
+        }
+    }
+
+    pub fn find_guid(&self, g: &Guid) -> Option<usize> {
+        self.infos.iter().position(|i| i.guid == *g)
+    }
+
+    /// The type an HREFTYPE of this library names: (library, index,
+    /// twin view).
+    pub fn resolve(&'static self, href: u32) -> Option<(&'static TypeLib, usize, bool)> {
+        if href & 3 == 1 && href & HREF_EXTERNAL != 0 {
+            let r = self.refs.get(((href & !HREF_EXTERNAL) >> 2) as usize)?;
+            let imp = self.imports.get(r.import)?;
+            let lib = load_reg(&imp.guid, imp.major, imp.minor).ok()?;
+            let i = match r.guid {
+                Some(g) => lib.find_guid(&g)?,
+                None => r.index as usize,
+            };
+            return (i < lib.infos.len()).then_some((lib, i, false));
+        }
+        let i = (href >> 2) as usize;
+        (href & 1 == 0 && i < self.infos.len()).then_some((self, i, href & 2 != 0))
+    }
+
+    /// The methods of an interface's vtable, its inherited ones first:
+    /// (slot, the type that has it, the function).
+    pub fn vtable(&'static self, index: usize) -> Vec<(u16, &'static Func)> {
+        let mut out = Vec::new();
+        let mut seen = 0;
+        let mut cur = Some((self, index));
+        let mut chain = Vec::new();
+        while let Some((lib, i)) = cur {
+            chain.push((lib, i));
+            seen += 1;
+            if seen > 32 {
+                break;
+            }
+            let info = &lib.infos[i];
+            cur = info.impls.first().and_then(|&(h, _)| lib.resolve(h)).map(|(l, k, _)| (l, k));
+        }
+        for &(lib, i) in chain.iter().rev() {
+            for f in &lib.infos[i].funcs {
+                if f.funckind != FUNC_DISPATCH {
+                    let slot = f.ovft / 4;
+                    out.retain(|&(s, _)| s != slot);
+                    out.push((slot, f));
+                }
+            }
+        }
+        out.sort_by_key(|&(s, _)| s);
+        out
+    }
+}
+
+/// Strip typedefs: the description an alias stands for (recursively).
+pub fn unalias(lib: &'static TypeLib, t: &TDesc) -> (TDesc, Option<(&'static TypeLib, usize)>) {
+    let mut cur = t.clone();
+    let mut owner = None;
+    let mut lib = lib;
+    for _ in 0..16 {
+        let TDesc::User(h) = cur else { break };
+        let Some((l, i, _)) = lib.resolve(h) else { break };
+        let info = &l.infos[i];
+        if info.kind == TKIND_ALIAS {
+            if let Some(a) = &info.alias {
+                cur = a.clone();
+                lib = l;
+                continue;
+            }
+        }
+        owner = Some((l, i));
+        break;
+    }
+    (cur, owner)
+}
+
+// ---- Loading ----
+
+/// Libraries loaded in this process.
+static LIBS: Global<Vec<&'static TypeLib>> = Global::new(Vec::new());
+
+fn upper(s: &[u16]) -> Vec<u16> {
+    s.iter().map(|&c| if (b'a' as u16..=b'z' as u16).contains(&c) { c - 32 } else { c }).collect()
+}
+
+fn finish(mut lib: TypeLib, path: &[u16]) -> &'static TypeLib {
+    lib.vtbl = crate::typeinfo::typelib_vtbl();
+    lib.path = path.to_vec();
+    let lib: &'static TypeLib = Box::leak(Box::new(lib));
+    LIBS.with(|l| l.push(lib));
+    lib
+}
+
+/// Parse a library's bytes.
+pub fn parse(data: &[u8]) -> Result<TypeLib, u32> {
+    match data.get(0..4) {
+        Some(b"MSFT") => crate::msft::parse(data),
+        Some(b"SLTG") => crate::sltg::parse(data),
+        _ => Err(TYPE_E_UNSUPFORMAT),
+    }
+}
+
+unsafe extern "stdcall" {
+    #[link_name = "W32KERN.CreateFileW"]
+    fn CreateFileW(name: *const u16, access: u32, share: u32, sa: u32, disp: u32, flags: u32, tmpl: u32) -> u32;
+    #[link_name = "W32KERN.ReadFile"]
+    fn ReadFile(h: u32, buf: *mut u8, n: u32, got: *mut u32, ov: u32) -> i32;
+    #[link_name = "W32KERN.GetFileSize"]
+    fn GetFileSize(h: u32, hi: *mut u32) -> u32;
+    #[link_name = "W32KERN.CloseHandle"]
+    fn CloseHandle(h: u32) -> i32;
+    #[link_name = "W32KERN.GetModuleHandleW"]
+    fn GetModuleHandleW(name: *const u16) -> u32;
+    #[link_name = "W32KERN.LoadLibraryExW"]
+    fn LoadLibraryExW(name: *const u16, f: u32, flags: u32) -> u32;
+    #[link_name = "W32KERN.FreeLibrary"]
+    fn FreeLibrary(h: u32) -> i32;
+    #[link_name = "W32KERN.FindResourceW"]
+    fn FindResourceW(h: u32, name: u32, ty: *const u16) -> u32;
+    #[link_name = "W32KERN.LoadResource"]
+    fn LoadResource(h: u32, r: u32) -> u32;
+    #[link_name = "W32KERN.LockResource"]
+    fn LockResource(g: u32) -> *const u8;
+    #[link_name = "W32KERN.SizeofResource"]
+    fn SizeofResource(h: u32, r: u32) -> u32;
+    #[link_name = "W32KERN.GetModuleFileNameW"]
+    fn GetModuleFileNameW(h: u32, buf: *mut u16, n: u32) -> u32;
+}
+
+fn z(s: &[u16]) -> Vec<u16> {
+    let mut v = s.to_vec();
+    v.push(0);
+    v
+}
+
+fn read_file(path: &[u16]) -> Option<Vec<u8>> {
+    let p = z(path);
+    let h = unsafe { CreateFileW(p.as_ptr(), 0x8000_0000, 1, 0, 3, 0, 0) };
+    if h == u32::MAX {
+        return None;
+    }
+    let n = unsafe { GetFileSize(h, core::ptr::null_mut()) };
+    let mut v = alloc::vec![0u8; n as usize];
+    let mut got = 0;
+    let ok = unsafe { ReadFile(h, v.as_mut_ptr(), n, &mut got, 0) } != 0;
+    unsafe { CloseHandle(h) };
+    (ok && got == n).then_some(v)
+}
+
+/// A TYPELIB resource of an EXE or DLL.
+fn read_resource(path: &[u16], index: u32) -> Option<Vec<u8>> {
+    let p = z(path);
+    let mut h = unsafe { GetModuleHandleW(p.as_ptr()) };
+    let loaded = h == 0;
+    if loaded {
+        h = unsafe { LoadLibraryExW(p.as_ptr(), 0, 2) }; // LOAD_LIBRARY_AS_DATAFILE
+        if h == 0 {
+            return None;
+        }
+    }
+    let ty: Vec<u16> = "TYPELIB\0".encode_utf16().collect();
+    let r = unsafe { FindResourceW(h, index, ty.as_ptr()) };
+    let out = (r != 0).then(|| unsafe {
+        let g = LoadResource(h, r);
+        let n = SizeofResource(h, r) as usize;
+        let d = LockResource(g);
+        if d.is_null() { Vec::new() } else { core::slice::from_raw_parts(d, n).to_vec() }
+    });
+    if loaded {
+        unsafe { FreeLibrary(h) };
+    }
+    out.filter(|v| !v.is_empty())
+}
+
+fn is_name(path: &[u16], name: &str) -> bool {
+    let base = path.rsplit(|&c| c == b'\\' as u16 || c == b'/' as u16 || c == b':' as u16).next().unwrap_or(path);
+    upper(base) == upper(&name.encode_utf16().collect::<Vec<_>>())
+}
+
+/// LoadTypeLib's work: a library by its file name (a .tlb, or an EXE's or
+/// DLL's TYPELIB resource 1, or "FILE\n" for resource n).
+pub fn load(path: &[u16]) -> Result<&'static TypeLib, u32> {
+    if path.is_empty() {
+        return Err(E_INVALIDARG);
+    }
+    let key = upper(path);
+    if let Some(l) = LIBS.with(|l| l.iter().find(|l| upper(&l.path) == key).copied()) {
+        return Ok(l);
+    }
+    if is_name(path, "stdole2.tlb") || is_name(path, "stdole32.tlb") {
+        return Ok(stdole());
+    }
+    // "FILE\n": resource n.
+    let (file, index) = match path.iter().rposition(|&c| c == b'\\' as u16) {
+        Some(i)
+            if i + 1 < path.len()
+                && path[i + 1..].iter().all(|&c| (b'0' as u16..=b'9' as u16).contains(&c))
+                && read_file(&path[..i]).is_some() =>
+        {
+            let n = path[i + 1..].iter().fold(0u32, |n, &c| n * 10 + (c - b'0' as u16) as u32);
+            (&path[..i], Some(n))
+        }
+        _ => (path, None),
+    };
+    let data = match index {
+        Some(n) => read_resource(file, n),
+        None => match read_file(file) {
+            Some(d) if d.starts_with(b"MZ") => read_resource(file, 1),
+            Some(d) => Some(d),
+            None => {
+                // A module the process has loaded (by its name alone).
+                let p = z(file);
+                if unsafe { GetModuleHandleW(p.as_ptr()) } != 0 { read_resource(file, 1) } else { None }
+            }
+        },
+    };
+    let Some(data) = data else {
+        if crate::tracing() {
+            crate::trace(format_args!("LoadTypeLib {}: not found", alloc::string::String::from_utf16_lossy(path)));
+        }
+        return Err(TYPE_E_CANTLOADLIBRARY);
+    };
+    let lib = parse(&data)?;
+    if let Some(l) = LIBS.with(|l| l.iter().find(|l| l.guid == lib.guid && l.major == lib.major && l.minor == lib.minor).copied()) {
+        if !l.guid.eq(&Guid::NULL) {
+            return Ok(l);
+        }
+    }
+    Ok(finish(lib, path))
+}
+
+// ---- stdole2's types, built in ----
+
+static STDOLE: Global<u32> = Global::new(0);
+
+fn w(s: &str) -> Vec<u16> {
+    s.encode_utf16().collect()
+}
+
+fn param(name: &str, ty: TDesc, flags: u16) -> Param {
+    Param { name: w(name), ty, flags, default: None }
+}
+
+fn ptr(t: TDesc) -> TDesc {
+    TDesc::Ptr(Box::new(t))
+}
+
+fn func(name: &str, memid: i32, ovft: u16, ret: u16, params: Vec<Param>) -> Func {
+    Func {
+        name: w(name),
+        memid,
+        funckind: FUNC_PUREVIRTUAL,
+        invkind: INVOKE_FUNC,
+        callconv: 4,
+        ovft,
+        flags: 1, // FUNCFLAG_FRESTRICTED
+        ret: TDesc::Vt(ret),
+        params,
+        nopt: 0,
+        doc: Vec::new(),
+        helpctx: 0,
+    }
+}
+
+/// stdole2.tlb ({00020430-0000-0000-C000-000000000046} 2.0): its first
+/// six types, in its order (other libraries name them by index).
+pub fn stdole() -> &'static TypeLib {
+    let p = STDOLE.with(|s| *s);
+    if p != 0 {
+        return unsafe { &*(p as *const TypeLib) };
+    }
+    use crate::variant::{VT_I4, VT_UI2, VT_UI4, VT_VARIANT};
+    const VT_INT: u16 = 22;
+    const VT_UINT: u16 = 23;
+    const VT_I1: u16 = 16;
+    let mut lib = TypeLib::new();
+    lib.guid = LIBID_STDOLE;
+    lib.major = 2;
+    lib.name = w("stdole");
+    lib.doc = w("OLE Automation");
+    let rec = |name: &str, g: Guid, size: u32| {
+        let mut i = Info::new(TKIND_RECORD);
+        i.name = w(name);
+        i.guid = g;
+        i.size = size;
+        i
+    };
+    let guid_info = rec("GUID", Guid::NULL, 16);
+    let dp = rec("DISPPARAMS", Guid::NULL, 16);
+    let ei = rec("EXCEPINFO", Guid::NULL, 32);
+    let mut unk = Info::new(TKIND_INTERFACE);
+    unk.name = w("IUnknown");
+    unk.guid = crate::com::IID_IUNKNOWN;
+    unk.flags = 0x10 | 0x200; // FHIDDEN | FRESTRICTED
+    unk.vft = 12;
+    unk.funcs = alloc::vec![
+        func("QueryInterface", 0x6000_0000, 0, VT_HRESULT, alloc::vec![
+            param("riid", ptr(TDesc::User(0)), PARAMFLAG_FIN),
+            param("ppvObj", ptr(ptr(TDesc::Vt(VT_VOID))), PARAMFLAG_FOUT),
+        ]),
+        func("AddRef", 0x6000_0001, 4, VT_UI4, Vec::new()),
+        func("Release", 0x6000_0002, 8, VT_UI4, Vec::new()),
+    ];
+    let mut disp = Info::new(TKIND_INTERFACE);
+    disp.name = w("IDispatch");
+    disp.guid = crate::com::IID_IDISPATCH;
+    disp.flags = 0x200;
+    disp.vft = 28;
+    disp.impls = alloc::vec![(3 << 2, 0)];
+    disp.funcs = alloc::vec![
+        func("GetTypeInfoCount", 0x6001_0000, 12, VT_HRESULT, alloc::vec![param("pctinfo", ptr(TDesc::Vt(VT_UINT)), PARAMFLAG_FOUT)]),
+        func("GetTypeInfo", 0x6001_0001, 16, VT_HRESULT, alloc::vec![
+            param("itinfo", TDesc::Vt(VT_UINT), PARAMFLAG_FIN),
+            param("lcid", TDesc::Vt(VT_UI4), PARAMFLAG_FIN),
+            param("pptinfo", ptr(ptr(TDesc::Vt(VT_VOID))), PARAMFLAG_FOUT),
+        ]),
+        func("GetIDsOfNames", 0x6001_0002, 20, VT_HRESULT, alloc::vec![
+            param("riid", ptr(TDesc::User(0)), PARAMFLAG_FIN),
+            param("rgszNames", ptr(ptr(TDesc::Vt(VT_I1))), PARAMFLAG_FIN),
+            param("cNames", TDesc::Vt(VT_UINT), PARAMFLAG_FIN),
+            param("lcid", TDesc::Vt(VT_UI4), PARAMFLAG_FIN),
+            param("rgdispid", ptr(TDesc::Vt(VT_I4)), PARAMFLAG_FOUT),
+        ]),
+        func("Invoke", 0x6001_0003, 24, VT_HRESULT, alloc::vec![
+            param("dispidMember", TDesc::Vt(VT_I4), PARAMFLAG_FIN),
+            param("riid", ptr(TDesc::User(0)), PARAMFLAG_FIN),
+            param("lcid", TDesc::Vt(VT_UI4), PARAMFLAG_FIN),
+            param("wFlags", TDesc::Vt(VT_UI2), PARAMFLAG_FIN),
+            param("pdispparams", ptr(TDesc::User(1 << 2)), PARAMFLAG_FIN),
+            param("pvarResult", ptr(TDesc::Vt(VT_VARIANT)), PARAMFLAG_FOUT),
+            param("pexcepinfo", ptr(TDesc::User(2 << 2)), PARAMFLAG_FOUT),
+            param("puArgErr", ptr(TDesc::Vt(VT_UINT)), PARAMFLAG_FOUT),
+        ]),
+    ];
+    let mut en = Info::new(TKIND_INTERFACE);
+    en.name = w("IEnumVARIANT");
+    en.guid = crate::com::IID_IENUMVARIANT;
+    en.flags = 0x10;
+    en.vft = 28;
+    en.impls = alloc::vec![(3 << 2, 0)];
+    en.funcs = alloc::vec![
+        func("Next", 0x6001_0000, 12, VT_HRESULT, alloc::vec![
+            param("celt", TDesc::Vt(VT_UI4), PARAMFLAG_FIN),
+            param("rgvar", ptr(TDesc::Vt(VT_VARIANT)), PARAMFLAG_FIN),
+            param("pceltFetched", ptr(TDesc::Vt(VT_UI4)), PARAMFLAG_FOUT),
+        ]),
+        func("Skip", 0x6001_0001, 16, VT_HRESULT, alloc::vec![param("celt", TDesc::Vt(VT_UI4), PARAMFLAG_FIN)]),
+        func("Reset", 0x6001_0002, 20, VT_HRESULT, Vec::new()),
+        func("Clone", 0x6001_0003, 24, VT_HRESULT, alloc::vec![param("ppenum", ptr(ptr(TDesc::User(5 << 2))), PARAMFLAG_FOUT)]),
+    ];
+    let _ = VT_INT;
+    lib.infos = alloc::vec![guid_info, dp, ei, unk, disp, en];
+    lib.dispatch = 4 << 2;
+    let path = w("stdole2.tlb");
+    let l = finish(lib, &path);
+    STDOLE.with(|s| *s = l as *const TypeLib as u32);
+    l
+}
+
+// ---- The registry ----
+
+const HKEY_CLASSES_ROOT: u32 = 0x8000_0000;
+const KEY_READ: u32 = 0x2_0019;
+const KEY_ALL: u32 = 0xf_003f;
+
+unsafe extern "C" {
+    #[link_name = "REGISTRY.RegOpenKeyExW"]
+    fn RegOpenKeyExW(key: u32, sub: *const u16, opt: u32, sam: u32, out: *mut u32) -> u32;
+    #[link_name = "REGISTRY.RegCreateKeyExW"]
+    fn RegCreateKeyExW(key: u32, sub: *const u16, res: u32, class: *const u16, opt: u32, sam: u32, sa: u32, out: *mut u32, disp: *mut u32) -> u32;
+    #[link_name = "REGISTRY.RegSetValueExW"]
+    fn RegSetValueExW(key: u32, name: *const u16, res: u32, ty: u32, data: *const u8, n: u32) -> u32;
+    #[link_name = "REGISTRY.RegQueryValueExW"]
+    fn RegQueryValueExW(key: u32, name: *const u16, res: u32, ty: *mut u32, data: *mut u8, n: *mut u32) -> u32;
+    #[link_name = "REGISTRY.RegEnumKeyExW"]
+    fn RegEnumKeyExW(key: u32, i: u32, name: *mut u16, n: *mut u32, res: u32, class: *mut u16, cn: *mut u32, ft: u32) -> u32;
+    #[link_name = "REGISTRY.RegDeleteKeyW"]
+    fn RegDeleteKeyW(key: u32, sub: *const u16) -> u32;
+    #[link_name = "REGISTRY.RegCloseKey"]
+    fn RegCloseKey(key: u32) -> u32;
+}
+
+/// Set HKCR\`path`'s value `name` ("" the default) to the string `v`.
+pub fn reg_set(path: &str, name: &str, v: &[u16]) -> bool {
+    let p = z(&w(path));
+    let mut key = 0;
+    let mut disp = 0;
+    if unsafe { RegCreateKeyExW(HKEY_CLASSES_ROOT, p.as_ptr(), 0, core::ptr::null(), 0, KEY_ALL, 0, &mut key, &mut disp) } != 0 {
+        return false;
+    }
+    let n = z(&w(name));
+    let d = z(v);
+    let r = unsafe { RegSetValueExW(key, n.as_ptr(), 0, 1, d.as_ptr() as *const u8, (d.len() * 2) as u32) };
+    unsafe { RegCloseKey(key) };
+    r == 0
+}
+
+/// HKCR\`path`'s string value `name`.
+pub fn reg_get(path: &[u16], name: &str) -> Option<Vec<u16>> {
+    let p = z(path);
+    let mut key = 0;
+    if unsafe { RegOpenKeyExW(HKEY_CLASSES_ROOT, p.as_ptr(), 0, KEY_READ, &mut key) } != 0 {
+        return None;
+    }
+    let mut buf = alloc::vec![0u16; 520];
+    let mut n = (buf.len() * 2) as u32;
+    let mut ty = 0;
+    let nm = z(&w(name));
+    let r = unsafe { RegQueryValueExW(key, nm.as_ptr(), 0, &mut ty, buf.as_mut_ptr() as *mut u8, &mut n) };
+    unsafe { RegCloseKey(key) };
+    if r != 0 || !(ty == 1 || ty == 2) {
+        return None;
+    }
+    let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    buf.truncate(len);
+    Some(buf)
+}
+
+/// HKCR\`path`'s subkeys.
+fn reg_subkeys(path: &[u16]) -> Vec<Vec<u16>> {
+    let p = z(path);
+    let mut key = 0;
+    let mut out = Vec::new();
+    if unsafe { RegOpenKeyExW(HKEY_CLASSES_ROOT, p.as_ptr(), 0, KEY_READ, &mut key) } != 0 {
+        return out;
+    }
+    for i in 0.. {
+        let mut buf = [0u16; 260];
+        let mut n = 260;
+        if unsafe { RegEnumKeyExW(key, i, buf.as_mut_ptr(), &mut n, 0, core::ptr::null_mut(), core::ptr::null_mut(), 0) } != 0 {
+            break;
+        }
+        out.push(buf[..n as usize].to_vec());
+    }
+    unsafe { RegCloseKey(key) };
+    out
+}
+
+/// Delete HKCR\`path` and its subkeys.
+fn reg_delete_tree(path: &[u16]) {
+    for k in reg_subkeys(path) {
+        let mut sub = path.to_vec();
+        sub.push(b'\\' as u16);
+        sub.extend_from_slice(&k);
+        reg_delete_tree(&sub);
+    }
+    let p = z(path);
+    unsafe { RegDeleteKeyW(HKEY_CLASSES_ROOT, p.as_ptr()) };
+}
+
+fn gs(g: &Guid) -> alloc::string::String {
+    alloc::string::String::from_utf16_lossy(&guid_string(g))
+}
+
+fn hexver(major: u16, minor: u16) -> alloc::string::String {
+    alloc::format!("{major:x}.{minor:x}")
+}
+
+/// RegisterTypeLib's work: HKCR\TypeLib\{libid}\ver (its name, FLAGS,
+/// HELPDIR, lcid\win32 = the path) and HKCR\Interface\{iid} for its
+/// interfaces that the type library marshaler serves (dual,
+/// oleautomation, dispinterfaces).
+pub fn register(lib: &TypeLib, path: &[u16], helpdir: &[u16]) -> u32 {
+    let base = alloc::format!("TypeLib\\{}\\{}", gs(&lib.guid), hexver(lib.major, lib.minor));
+    let name = if lib.doc.is_empty() { &lib.name } else { &lib.doc };
+    let mut ok = reg_set(&base, "", name);
+    ok &= reg_set(&alloc::format!("{base}\\{:x}\\win32", lib.lcid), "", path);
+    ok &= reg_set(&alloc::format!("{base}\\FLAGS"), "", &w(&alloc::format!("{}", lib.flags & !8)));
+    ok &= reg_set(&alloc::format!("{base}\\HELPDIR"), "", helpdir);
+    if !ok {
+        return TYPE_E_REGISTRYACCESS;
+    }
+    for info in &lib.infos {
+        let marshaled = match info.kind {
+            TKIND_DISPATCH => true,
+            TKIND_INTERFACE => info.flags & (TYPEFLAG_FOLEAUTOMATION | TYPEFLAG_FDUAL) != 0,
+            _ => false,
+        };
+        if !marshaled {
+            continue;
+        }
+        let ik = alloc::format!("Interface\\{}", gs(&info.guid));
+        // A plain dispinterface goes through IDispatch's proxy.
+        let ps = if info.kind == TKIND_DISPATCH && !info.dual() { crate::com::CLSID_PSDISPATCH } else { crate::com::CLSID_PSOAINTERFACE };
+        reg_set(&ik, "", &info.name);
+        reg_set(&alloc::format!("{ik}\\ProxyStubClsid"), "", &guid_string(&ps));
+        reg_set(&alloc::format!("{ik}\\ProxyStubClsid32"), "", &guid_string(&ps));
+        reg_set(&alloc::format!("{ik}\\TypeLib"), "", &guid_string(&lib.guid));
+        reg_set(&alloc::format!("{ik}\\TypeLib"), "Version", &w(&hexver(lib.major, lib.minor)));
+    }
+    S_OK
+}
+
+fn parse_hex(s: &[u16]) -> Option<u32> {
+    if s.is_empty() || s.len() > 8 {
+        return None;
+    }
+    s.iter().try_fold(0u32, |n, &c| Some(n << 4 | char::from_u32(c as u32)?.to_digit(16)?))
+}
+
+/// QueryPathOfRegTypeLib's work: the registered file of a library (the
+/// version asked for, else the newest with its major version).
+pub fn reg_path(g: &Guid, major: u16, minor: u16, lcid: u32) -> Option<Vec<u16>> {
+    let lk = alloc::format!("TypeLib\\{}", gs(g));
+    let mut best: Option<(u16, Vec<u16>)> = None;
+    for v in reg_subkeys(&w(&lk)) {
+        let Some(dot) = v.iter().position(|&c| c == b'.' as u16) else { continue };
+        let (Some(ma), Some(mi)) = (parse_hex(&v[..dot]), parse_hex(&v[dot + 1..])) else { continue };
+        if ma as u16 != major || (mi as u16) < minor {
+            continue;
+        }
+        if best.as_ref().is_none_or(|b| (mi as u16) > b.0) {
+            best = Some((mi as u16, v));
+        }
+    }
+    let (_, ver) = best?;
+    let mut vk = w(&lk);
+    vk.push(b'\\' as u16);
+    vk.extend_from_slice(&ver);
+    for l in [alloc::format!("{lcid:x}"), alloc::format!("{:x}", lcid & 0x3ff), "0".into(), "9".into()] {
+        let mut k = vk.clone();
+        k.extend(alloc::format!("\\{l}\\win32").encode_utf16());
+        if let Some(p) = reg_get(&k, "") {
+            return Some(p);
+        }
+    }
+    None
+}
+
+/// LoadRegTypeLib's work.
+pub fn load_reg(g: &Guid, major: u16, minor: u16) -> Result<&'static TypeLib, u32> {
+    if *g == LIBID_STDOLE {
+        return Ok(stdole());
+    }
+    if let Some(l) = LIBS.with(|l| l.iter().find(|l| l.guid == *g && l.major == major && l.minor >= minor).copied()) {
+        return Ok(l);
+    }
+    let Some(path) = reg_path(g, major, minor, 0) else {
+        return Err(TYPE_E_LIBNOTREGISTERED);
+    };
+    load(&path)
+}
+
+/// The type library that describes an interface (HKCR\Interface\{iid}\
+/// TypeLib), and the interface's index there.
+pub fn interface_info(iid: &Guid) -> Option<(&'static TypeLib, usize)> {
+    if let Some(r) = LIBS.with(|l| l.iter().find_map(|l| l.find_guid(iid).map(|i| (*l, i)))) {
+        return Some(r);
+    }
+    let mut k = w("Interface\\");
+    k.extend_from_slice(&guid_string(iid));
+    k.extend(w("\\TypeLib"));
+    let lg = parse_guid(&reg_get(&k, "")?)?;
+    let ver = reg_get(&k, "Version").unwrap_or_else(|| w("1.0"));
+    let dot = ver.iter().position(|&c| c == b'.' as u16).unwrap_or(ver.len());
+    let major = parse_hex(&ver[..dot]).unwrap_or(1) as u16;
+    let minor = ver.get(dot + 1..).and_then(parse_hex).unwrap_or(0) as u16;
+    let lib = load_reg(&lg, major, 0).or_else(|_| load_reg(&lg, major, minor)).ok()?;
+    Some((lib, lib.find_guid(iid)?))
+}
+
+// ---- Exports ----
+
+/// A library pointer from ITypeLib (only W32OLE's own).
+pub unsafe fn from_itypelib(p: u32) -> Option<&'static TypeLib> {
+    if p == 0 {
+        return None;
+    }
+    let lib = p as *const TypeLib;
+    (unsafe { (*lib).vtbl } == crate::typeinfo::typelib_vtbl()).then(|| unsafe { &*lib })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn LoadTypeLib(path: *const u16, out: *mut u32) -> u32 {
+    unsafe { LoadTypeLibEx(path, 2, out) }
+}
+
+/// LoadTypeLibEx: REGKIND_DEFAULT (0) and REGKIND_REGISTER (1) register
+/// the library, REGKIND_NONE (2) does not.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn LoadTypeLibEx(path: *const u16, kind: u32, out: *mut u32) -> u32 {
+    if out.is_null() || path.is_null() {
+        return E_INVALIDARG;
+    }
+    unsafe { *out = 0 };
+    let p = unsafe { wstr(path) }.to_vec();
+    match load(&p) {
+        Ok(lib) => {
+            if kind != 2 && lib.guid != LIBID_STDOLE {
+                let dir_end = p.iter().rposition(|&c| c == b'\\' as u16).map_or(0, |i| i + 1);
+                register(lib, &p, &p[..dir_end]);
+            }
+            unsafe { *out = lib as *const TypeLib as u32 };
+            S_OK
+        }
+        Err(e) => e,
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn LoadRegTypeLib(g: *const Guid, major: u32, minor: u32, _lcid: u32, out: *mut u32) -> u32 {
+    if out.is_null() || g.is_null() {
+        return E_INVALIDARG;
+    }
+    unsafe { *out = 0 };
+    match load_reg(unsafe { &*g }, major as u16, minor as u16) {
+        Ok(lib) => {
+            unsafe { *out = lib as *const TypeLib as u32 };
+            S_OK
+        }
+        Err(e) => e,
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn QueryPathOfRegTypeLib(g: *const Guid, major: u32, minor: u32, lcid: u32, out: *mut *mut u16) -> u32 {
+    if out.is_null() || g.is_null() {
+        return E_INVALIDARG;
+    }
+    match reg_path(unsafe { &*g }, major as u16, minor as u16, lcid) {
+        Some(p) => {
+            let b = crate::bstr::from_slice(&p);
+            unsafe { *out = b };
+            if b.is_null() { E_OUTOFMEMORY } else { S_OK }
+        }
+        None => TYPE_E_LIBNOTREGISTERED,
+    }
+}
+
+/// RegisterTypeLib: a server registering its type library (REGSVR32,
+/// Delphi's "/regserver").
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn RegisterTypeLib(tl: u32, path: *const u16, help: *const u16) -> u32 {
+    let Some(lib) = (unsafe { from_itypelib(tl) }) else {
+        return S_OK;
+    };
+    if path.is_null() {
+        return E_INVALIDARG;
+    }
+    register(lib, unsafe { wstr(path) }, unsafe { wstr(help) })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn RegisterTypeLibForUser(tl: u32, path: *const u16, help: *const u16) -> u32 {
+    unsafe { RegisterTypeLib(tl, path, help) }
+}
+
+/// UnRegisterTypeLib: its version's key, and its interfaces' keys.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn UnRegisterTypeLib(g: *const Guid, major: u32, minor: u32, _lcid: u32, _kind: u32) -> u32 {
+    if g.is_null() {
+        return E_INVALIDARG;
+    }
+    let g = unsafe { &*g };
+    if let Ok(lib) = load_reg(g, major as u16, minor as u16) {
+        for info in &lib.infos {
+            if matches!(info.kind, TKIND_INTERFACE | TKIND_DISPATCH) {
+                let mut k = w("Interface\\");
+                k.extend_from_slice(&guid_string(&info.guid));
+                let mut tk = k.clone();
+                tk.extend(w("\\TypeLib"));
+                if reg_get(&tk, "").and_then(|s| parse_guid(&s)) == Some(*g) {
+                    reg_delete_tree(&k);
+                }
+            }
+        }
+    }
+    let lk = alloc::format!("TypeLib\\{}", gs(g));
+    reg_delete_tree(&w(&alloc::format!("{lk}\\{}", hexver(major as u16, minor as u16))));
+    if reg_subkeys(&w(&lk)).is_empty() {
+        reg_delete_tree(&w(&lk));
+    }
+    S_OK
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn UnRegisterTypeLibForUser(g: *const Guid, major: u32, minor: u32, lcid: u32, kind: u32) -> u32 {
+    unsafe { UnRegisterTypeLib(g, major, minor, lcid, kind) }
+}
+
+/// The program's own file name (for servers).
+pub fn module_path(h: u32) -> Vec<u16> {
+    let mut buf = [0u16; 260];
+    let n = unsafe { GetModuleFileNameW(h, buf.as_mut_ptr(), 260) } as usize;
+    buf[..n.min(260)].to_vec()
+}
+
+/// LHashValOfNameSys: the hash ITypeLib::IsName and FindName take (they
+/// do not use it here, but callers compute it).
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn LHashValOfNameSys(_sys: u32, lcid: u32, name: *const u16) -> u32 {
+    let mut h: u32 = 0x0deb_7f3a;
+    for &c in unsafe { wstr(name) } {
+        let c = if (b'a' as u16..=b'z' as u16).contains(&c) { c - 32 } else { c };
+        h = h.wrapping_mul(37).wrapping_add(c as u32);
+    }
+    (h % 65599) & 0xffff | (lcid & 0xff) << 16
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn LHashValOfNameSysA(sys: u32, lcid: u32, name: *const u8) -> u32 {
+    let mut v = Vec::new();
+    let mut p = name;
+    if !p.is_null() {
+        while unsafe { *p } != 0 {
+            v.push(unsafe { *p } as u16);
+            p = unsafe { p.add(1) };
+        }
+    }
+    v.push(0);
+    unsafe { LHashValOfNameSys(sys, lcid, v.as_ptr()) }
+}
