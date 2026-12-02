@@ -951,6 +951,18 @@ runs almost unchanged on rs2:
 On QEMU nothing changes (no SVGA3D: virgl or llvmpipe as before; all
 GL selftests and benchmarks unchanged).
 
+**Frames copied on the GPU (build 1810, not yet run on VMware).** As
+virgl's direct copy: the kernel's SCREEN_SURFACE (0x81) gives a process a
+surface over PM's back buffer (a MOB over its pages, the frame's format,
+`stride / 4` pixels wide). `flush_frontbuffer` takes PMWIN's lock
+(Rs2WinDirectBegin), flushes the context, and in one fenced command
+buffer for the context's DX context copies the frame into the window's
+rectangle (DX_PRED_COPY_REGION) and reads only that rectangle back into
+the back buffer (READBACK_GB_IMAGE_PARTIAL); Rs2WinDirectEnd then shows
+it. Rows need no flip (a frame's row 0 is its top, as the back buffer's).
+A covered window, another format or `RS2_SVGA_NO_DIRECT=1` takes the
+readback path (map, rs2_pm_present).
+
 Command buffers are polled so far (SVGA_CB_FLAG_NO_IRQ).
 
 The plan, as for virgl:

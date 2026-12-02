@@ -30,6 +30,7 @@
 //! | 26 CREATE_EXTENDED_CONTEXT | drm_vmw_extended_context_arg | a DX context (legacy contexts: ERROR_NOT_SUPPORTED) |
 //! | 27 GB_SURFACE_CREATE_EXT | drm_vmw_gb_surface_create_ext_arg | a guest-backed surface bound to `buffer_handle`, which the caller must give (size it with Mesa's vmw_surf_get_serialized_size_extended) |
 //! | 0x80 MAP | { u64 address out, ULONG handle, pad } | maps the buffer into the caller (Linux mmaps `map_handle`) |
+//! | 0x81 SCREEN_SURFACE | { ULONG format, stride, height, sid out } | a surface of `format` (32 bits a pixel) over PM's back buffer, `stride` bytes a row, `height` rows: a program copies a frame into its window's part of it and reads that part back (READBACK_GB_IMAGE_PARTIAL) holding PMWIN's lock (Rs2WinDirectBegin/End). One a handle, made again when the arguments change; ERROR_NOT_SUPPORTED when PM draws straight on the screen |
 //!
 //! The commands must be SVGA3D commands (ids 1040 and up) that fit the
 //! buffer; their ids are the device's and are not checked yet against
@@ -70,6 +71,7 @@ const SYNCCPU: u32 = 25;
 const CREATE_EXTENDED_CONTEXT: u32 = 26;
 const GB_SURFACE_CREATE_EXT: u32 = 27;
 const MAP: u32 = 0x80;
+const SCREEN_SURFACE: u32 = 0x81;
 
 const PARAM_3D: u32 = 2;
 const PARAM_HW_CAPS: u32 = 3;
@@ -104,8 +106,16 @@ struct Bo {
     mapped: bool,
 }
 
+/// A surface over PM's back buffer (SCREEN_SURFACE).
+struct Screen {
+    mob: Mob,
+    sid: u32,
+    key: (u32, u32, u32),
+}
+
 struct Client {
     pid: u32,
+    screen: Option<Screen>,
     bos: BTreeMap<u32, Bo>,
     /// Surfaces and the buffer each is bound to.
     surfaces: BTreeMap<u32, u32>,
@@ -132,7 +142,7 @@ pub fn open(c: &mut Ctx) -> u32 {
         let mut s = STATE.lock();
         let h = s.next_handle;
         s.next_handle += 1;
-        s.clients.insert(h, Client { pid: c.process.pid, bos: BTreeMap::new(), surfaces: BTreeMap::new(), contexts: BTreeMap::new(), last_seqno: 0 });
+        s.clients.insert(h, Client { pid: c.process.pid, screen: None, bos: BTreeMap::new(), surfaces: BTreeMap::new(), contexts: BTreeMap::new(), last_seqno: 0 });
         h
     };
     if !c.uwrite_u32(c.uptr(0), h) {
@@ -164,6 +174,10 @@ fn release(cl: Option<Client>, c: Option<&mut Ctx>) {
     svga3d::wait(cl.last_seqno, WAIT_MS);
     for (_, ctx) in cl.contexts {
         ctx.destroy();
+    }
+    if let Some(sc) = cl.screen {
+        svga3d::surface_destroy(sc.sid);
+        sc.mob.destroy();
     }
     for &sid in cl.surfaces.keys() {
         svga3d::surface_destroy(sid);
@@ -226,6 +240,7 @@ pub fn ioctl(c: &mut Ctx) -> u32 {
         ALLOC_DMABUF => alloc_dmabuf(c, h, arg),
         UNREF_DMABUF => unref_dmabuf(c, h, arg),
         MAP => map(c, h, arg),
+        SCREEN_SURFACE => screen_surface(c, h, arg),
         CREATE_CONTEXT => Err(err::NOT_SUPPORTED),
         CREATE_EXTENDED_CONTEXT => create_context(c, h, arg),
         UNREF_CONTEXT => unref_context(c, h, arg),
@@ -527,4 +542,69 @@ fn synccpu(c: &mut Ctx, h: u32, arg: u64) -> R {
         return Err(BUSY);
     }
     if svga3d::wait(last, WAIT_MS) { Ok(()) } else { Err(BUSY) }
+}
+
+fn screen_surface(c: &mut Ctx, h: u32, arg: u64) -> R {
+    const B8G8R8A8_UNORM: u32 = 141;
+    const B8G8R8X8_UNORM: u32 = 142;
+    const R8G8B8A8_UNORM: u32 = 29;
+    let w = read_u32s::<4>(c, arg).ok_or(err::INVALID_PARAMETER)?;
+    let key = (w[0], w[1], w[2]);
+    if !matches!(key.0, B8G8R8A8_UNORM | B8G8R8X8_UNORM | R8G8B8A8_UNORM) || key.1 == 0 || key.1 % 4 != 0 || key.2 == 0 {
+        return Err(err::INVALID_PARAMETER);
+    }
+    let (phys, size, _mem) = crate::display::back_buffer().ok_or(err::NOT_SUPPORTED)?;
+    let bytes = key.1 as u64 * key.2 as u64;
+    if bytes > size || phys % PAGE != 0 {
+        return Err(err::INVALID_PARAMETER);
+    }
+    let old = {
+        let mut s = STATE.lock();
+        let cl = s.clients.get_mut(&h).ok_or(err::INVALID_HANDLE)?;
+        if let Some(sc) = cl.screen.as_ref().filter(|sc| sc.key == key) {
+            let sid = sc.sid;
+            drop(s);
+            return write_u32s(c, arg + 12, &[sid]);
+        }
+        (cl.screen.take(), cl.last_seqno)
+    };
+    if let (Some(sc), last) = old {
+        svga3d::wait(last, WAIT_MS);
+        svga3d::surface_destroy(sc.sid);
+        sc.mob.destroy();
+    }
+    let frames: Vec<u64> = (0..bytes.div_ceil(PAGE)).map(|i| phys + i * PAGE).collect();
+    let mob = Mob::define(&frames, bytes as u32).ok_or(err::NOT_ENOUGH_MEMORY)?;
+    const SURFACE_HINT_RENDERTARGET: u64 = 1 << 6;
+    const SURFACE_BIND_RENDER_TARGET: u64 = 1 << 24;
+    let desc = SurfaceDesc {
+        flags: SURFACE_HINT_RENDERTARGET | SURFACE_BIND_RENDER_TARGET,
+        format: key.0,
+        mip_levels: 1,
+        multisample_count: 0,
+        multisample_pattern: 0,
+        quality_level: 0,
+        autogen_filter: 0,
+        size: [key.1 / 4, key.2, 1],
+        array_size: 1,
+        buffer_byte_stride: 0,
+    };
+    let sid = match svga3d::surface_create(&desc, mob.id) {
+        Ok(sid) => sid,
+        Err(e) => {
+            mob.destroy();
+            return Err(e);
+        }
+    };
+    {
+        let mut s = STATE.lock();
+        let Some(cl) = s.clients.get_mut(&h) else {
+            drop(s);
+            svga3d::surface_destroy(sid);
+            mob.destroy();
+            return Err(err::INVALID_HANDLE);
+        };
+        cl.screen = Some(Screen { mob, sid, key });
+    }
+    write_u32s(c, arg + 12, &[sid])
 }

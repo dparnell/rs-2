@@ -1559,10 +1559,10 @@ index 0000000..81b81d1
 +#endif
 diff --git a/src/gallium/winsys/svga/rs2/svga_rs2_winsys.c b/src/gallium/winsys/svga/rs2/svga_rs2_winsys.c
 new file mode 100644
-index 0000000..c69117f
+index 0000000..dc92c8e
 --- /dev/null
 +++ b/src/gallium/winsys/svga/rs2/svga_rs2_winsys.c
-@@ -0,0 +1,61 @@
+@@ -0,0 +1,166 @@
 +/*
 + * Copyright 2026 rs2 authors
 + * SPDX-License-Identifier: MIT
@@ -1571,13 +1571,115 @@ index 0000000..c69117f
 +#include "pipe/p_screen.h"
 +#include "pipe/p_state.h"
 +#include "util/u_inlines.h"
++#include "util/simple_mtx.h"
 +#include "util/u_debug.h"
++#include "util/u_math.h"
++#include "svga_context.h"
 +#include "svga_public.h"
++#include "svga_resource_texture.h"
++#include "svga_screen.h"
 +#include "svga_winsys.h"
++#include "svga3d_reg.h"
 +#include "vmw_screen.h"
++#include "vmw_surface.h"
++#include "vmwgfx_drm.h"
 +#include "xf86drm.h"
 +#include "svga_rs2_public.h"
 +#include "rs2/rs2_sw_winsys.h"
++
++unsigned int Rs2WinDirectBegin(unsigned int hwnd, unsigned int *info) __asm__("PMWIN.Rs2WinDirectBegin");
++unsigned int Rs2WinDirectEnd(unsigned int hwnd, unsigned int drew) __asm__("PMWIN.Rs2WinDirectEnd");
++
++#define RS2_VMW_SCREEN_SURFACE 0x81
++
++static int
++svga_rs2_screen_surface(struct vmw_winsys_screen *vws, uint32_t format,
++                        uint32_t stride, uint32_t height)
++{
++   static simple_mtx_t lock = SIMPLE_MTX_INITIALIZER;
++   static uint32_t key[3], sid;
++   static bool have;
++   int r = -1;
++
++   simple_mtx_lock(&lock);
++   if (have && key[0] == format && key[1] == stride && key[2] == height) {
++      r = (int)sid;
++   } else {
++      uint32_t arg[4] = { format, stride, height, 0 };
++      if (Rs2SvgaIoctl((unsigned int)vws->ioctl.drm_fd, RS2_VMW_SCREEN_SURFACE, arg) == 0) {
++         key[0] = format;
++         key[1] = stride;
++         key[2] = height;
++         sid = arg[3];
++         have = true;
++         r = (int)sid;
++      } else {
++         have = false;
++      }
++   }
++   simple_mtx_unlock(&lock);
++   return r;
++}
++
++static bool
++svga_rs2_present_direct(struct pipe_screen *screen, struct pipe_context *pipe,
++                        struct pipe_resource *res, unsigned level,
++                        unsigned layer, unsigned int hwnd)
++{
++   unsigned int info[8];
++
++   if (level || layer ||
++       (res->format != PIPE_FORMAT_B8G8R8A8_UNORM &&
++        res->format != PIPE_FORMAT_B8G8R8X8_UNORM) ||
++       res->nr_samples > 1 || rs2_pm_has_palette(hwnd) ||
++       debug_get_bool_option("RS2_SVGA_NO_DIRECT", false))
++      return false;
++   struct svga_context *svga = svga_context(pipe);
++   struct svga_texture *tex = svga_texture(res);
++   struct vmw_winsys_screen *vws = vmw_winsys_screen(svga_screen(screen)->sws);
++   if (!tex->handle || !svga_have_vgpu10(svga))
++      return false;
++   uint32_t src = vmw_svga_winsys_surface(tex->handle)->sid;
++   if (!Rs2WinDirectBegin(hwnd, info))
++      return false;
++   uint32_t w = MIN2(info[2], res->width0), h = MIN2(info[3], res->height0);
++   uint32_t stride = info[4], offset = info[5], rows = info[7];
++   bool ok = w && h && stride % 4 == 0 && rows &&
++             (uint64_t)offset + (uint64_t)(h - 1) * stride + w * 4 <=
++                (uint64_t)stride * rows;
++   int dst = ok ? svga_rs2_screen_surface(vws, tex->key.format, stride, rows) : -1;
++   ok = dst >= 0;
++   if (ok) {
++      uint32_t x = (offset % stride) / 4, y = offset / stride;
++      svga_context_flush(svga, NULL);
++      uint32_t cmd[] = {
++         SVGA_3D_CMD_DX_PRED_COPY_REGION, 13 * 4,
++         (uint32_t)dst, 0, src, 0, x, y, 0, w, h, 1, 0, 0, 0,
++         SVGA_3D_CMD_READBACK_GB_IMAGE_PARTIAL, 10 * 4,
++         (uint32_t)dst, 0, 0, x, y, 0, w, h, 1, 0,
++      };
++      struct drm_vmw_fence_rep rep;
++      struct drm_vmw_execbuf_arg arg;
++      memset(&rep, 0, sizeof(rep));
++      memset(&arg, 0, sizeof(arg));
++      arg.commands = (uintptr_t)cmd;
++      arg.command_size = sizeof(cmd);
++      arg.fence_rep = (uintptr_t)&rep;
++      arg.version = 2;
++      arg.context_handle = svga->swc->cid;
++      arg.imported_fence_fd = -1;
++      ok = drmCommandWrite(vws->ioctl.drm_fd, DRM_VMW_EXECBUF, &arg, sizeof(arg)) == 0;
++      if (ok) {
++         struct drm_vmw_fence_wait_arg wait;
++         memset(&wait, 0, sizeof(wait));
++         wait.handle = rep.handle;
++         wait.timeout_us = 5000000;
++         ok = drmCommandWriteRead(vws->ioctl.drm_fd, DRM_VMW_FENCE_WAIT, &wait, sizeof(wait)) == 0;
++      }
++   }
++   Rs2WinDirectEnd(hwnd, ok);
++   return ok;
++}
 +
 +static void
 +svga_rs2_flush_frontbuffer(struct pipe_screen *screen,
@@ -1591,6 +1693,9 @@ index 0000000..c69117f
 +   struct pipe_box box;
 +
 +   if (!winsys_drawable_handle || !pipe || res->target != PIPE_TEXTURE_2D)
++      return;
++   if (svga_rs2_present_direct(screen, pipe, res, level, layer,
++                               (unsigned int)(uintptr_t)winsys_drawable_handle))
 +      return;
 +   u_box_2d_zslice(0, 0, layer, res->width0, res->height0, &box);
 +   void *ptr = pipe->texture_map(pipe, res, level, PIPE_MAP_READ, &box,
