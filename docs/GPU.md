@@ -951,7 +951,10 @@ runs almost unchanged on rs2:
 On QEMU nothing changes (no SVGA3D: virgl or llvmpipe as before; all
 GL selftests and benchmarks unchanged).
 
-**Frames copied on the GPU (build 1810, not yet run on VMware).** As
+**Frames copied on the GPU (build 1812: GLDEMO64 /SELFTEST 0 failures on
+Workstation; /BENCH 535 / 415 / 503 fps, no faster than the readback
+path's 574 / 422 / 544 at 792x570: each frame still waits for its copy,
+one command buffer at a time).** As
 virgl's direct copy: the kernel's SCREEN_SURFACE (0x81) gives a process a
 surface over PM's back buffer (a MOB over its pages, the frame's format,
 `stride / 4` pixels wide). `flush_frontbuffer` takes PMWIN's lock
