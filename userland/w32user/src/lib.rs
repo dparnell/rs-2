@@ -73,6 +73,7 @@ mod scroll;
 mod spool;
 mod text;
 mod thunks;
+mod user2;
 mod user32;
 mod winhelp;
 mod wmf;

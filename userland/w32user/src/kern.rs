@@ -315,6 +315,12 @@ fn table() -> &'static [u16; 128] {
     if *c == 437 { &CP437 } else { &CP850 }
 }
 
+/// The process's OEM code page (437 or 850).
+pub fn oem_cp() -> u32 {
+    table();
+    *PROCESS_CP.get()
+}
+
 pub fn byte_to_wide(b: u8) -> u16 {
     if b < 0x80 { b as u16 } else { text_table()[(b - 0x80) as usize] }
 }

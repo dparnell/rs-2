@@ -584,6 +584,22 @@ clip regions are left out); SetWinMetaFileBits plays a WMF into an
 enhanced metafile; GetMetaFile skips a placeable header. EnumEnhMetaFile
 calls its procedure for each record with the handle table (the
 metafile first), and PlayEnhMetaFileRecord plays one in it.
+USER32's less common calls are in user2.rs: window arrangement
+(CascadeWindows, TileWindows, an MDI client's through its messages),
+DrawCaption, GetTitleBarInfo, GetMenuBarInfo, GetComboBoxInfo,
+PrintWindow (what the screen shows), GetCursorInfo, GetLastInputInfo
+(PM's idle time), the layered attributes and display affinity (kept),
+DPI (everything is at the system DPI; the awareness contexts are kept
+and reported, nothing is scaled), raw input (a mouse and a keyboard are
+listed and registrations kept; no WM_INPUT comes), pointer and touch
+input (no devices), the W character helpers, SendMessageCallback
+(the callback right after the send), DDE lParam packing, EnumProps(Ex),
+the one window station and desktop, CreateCursor and cursors and icons
+from .cur and .ico files (LoadCursorFromFile, LoadImage's
+LR_LOADFROMFILE), QueryDisplayConfig and its kin (one display), and
+the undecorated aliases (IsDialogMessage, TranslateAccelerator,
+CallMsgFilter, BroadcastSystemMessage, RealGetWindowClass,
+GetWindowModuleFileName).
 GetCharWidth(32)W measures a character as the W text functions draw
 it (narrowed through the process code page), so it agrees with
 GetTextExtentPoint32W; widths are kept to 65535 pels, not 255.

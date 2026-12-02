@@ -8,6 +8,7 @@
  *     i686-w64-mingw32-gcc -O1 -mwindows -o GL32.EXE gl32.c -lopengl32 -lglu32
  */
 #include <windows.h>
+#include <dde.h>
 #include <GL/gl.h>
 #include <GL/glu.h>
 #include <GL/glext.h>
@@ -228,6 +229,128 @@ static void metafiles(HDC wdc)
     SelectObject(m, obm);
     DeleteObject(bm);
     DeleteDC(m);
+}
+
+/* USER32's less common calls. */
+static int props_seen, props_sum, callbacks;
+
+static BOOL CALLBACK count_prop(HWND h, LPSTR name, HANDLE data, ULONG_PTR lp)
+{
+    (void)h, (void)name, (void)lp;
+    props_seen++;
+    props_sum += (int)(INT_PTR)data;
+    return TRUE;
+}
+
+static VOID CALLBACK sent_cb(HWND h, UINT m, ULONG_PTR data, LRESULT r)
+{
+    (void)h, (void)m, (void)r;
+    callbacks += (int)data;
+}
+
+static BOOL CALLBACK count_desk(LPSTR name, LPARAM lp)
+{
+    (void)name;
+    ++*(int *)lp;
+    return TRUE;
+}
+
+static void user_extra(HWND w)
+{
+    HMODULE u = GetModuleHandleA("USER32.DLL");
+    typedef UINT(WINAPI * UINTV)(void);
+    typedef UINT(WINAPI * UINTH)(HWND);
+    typedef INT_PTR(WINAPI * PV)(void);
+    typedef INT_PTR(WINAPI * PP)(INT_PTR);
+    typedef int(WINAPI * IP)(INT_PTR);
+    typedef BOOL(WINAPI * BPP)(INT_PTR, INT_PTR);
+    UINTV dpisys = (UINTV)GetProcAddress(u, "GetDpiForSystem");
+    UINTH dpiwnd = (UINTH)GetProcAddress(u, "GetDpiForWindow");
+    PV thctx = (PV)GetProcAddress(u, "GetThreadDpiAwarenessContext");
+    PP setctx = (PP)GetProcAddress(u, "SetThreadDpiAwarenessContext");
+    IP aware = (IP)GetProcAddress(u, "GetAwarenessFromDpiAwarenessContext");
+    BPP eq = (BPP)GetProcAddress(u, "AreDpiAwarenessContextsEqual");
+    HDC sdc = GetDC(NULL);
+    int lpx = GetDeviceCaps(sdc, LOGPIXELSX);
+    ReleaseDC(NULL, sdc);
+    INT_PTR ctx = thctx ? thctx() : 0;
+    INT_PTR old = setctx ? setctx(-4) : 0;
+    int dpi = dpisys && dpiwnd && thctx && setctx && aware && eq && dpisys() == (UINT)lpx && dpiwnd(w) == (UINT)lpx && ctx == -2 &&
+              old == -2 && aware(thctx()) == 2 && eq(-1, -1) && !eq(-1, -2) && setctx(-2) == -4;
+    checkv("DPI: the system DPI and awareness contexts", dpi, lpx);
+    SetPropA(w, "One", (HANDLE)1);
+    SetPropA(w, "Two", (HANDLE)2);
+    EnumPropsExA(w, count_prop, 0);
+    RemovePropA(w, "One");
+    RemovePropA(w, "Two");
+    int desks = 0;
+    EnumDesktopsA(GetProcessWindowStation(), count_desk, (LPARAM)&desks);
+    UINT nraw = 0;
+    GetRawInputDeviceList(NULL, &nraw, sizeof(RAWINPUTDEVICELIST));
+    RAWINPUTDEVICE rid = {1, 2, 0, w};
+    RAWINPUTDEVICE got[4];
+    UINT ng = 4;
+    int raw = RegisterRawInputDevices(&rid, 1, sizeof rid) && GetRegisteredRawInputDevices(got, &ng, sizeof rid) == 1 && got[0].usUsage == 2;
+    checkv("EnumPropsEx, EnumDesktops, OpenWindowStation, raw input devices",
+           props_seen >= 2 && props_sum >= 3 && desks == 1 && OpenWindowStationA("WinSta0", FALSE, 0) && nraw == 2 && raw, props_seen);
+    WCHAR lw[4] = {0xc4, 'B', 'C', 0};
+    CharLowerBuffW(lw, 3);
+    WCHAR oe[2];
+    char ob[2];
+    CharToOemW(L"\xe9", ob);
+    OemToCharW(ob, oe);
+    LPARAM pk = PackDDElParam(WM_DDE_ACK, 0x1234, 0xabcdef);
+    UINT_PTR lo = 0, hi = 0;
+    int dde = UnpackDDElParam(WM_DDE_ACK, pk, &lo, &hi) && lo == 0x1234 && hi == 0xabcdef && FreeDDElParam(WM_DDE_ACK, pk);
+    checkv("CharLowerBuffW, IsCharUpperW, CharToOemW, PackDDElParam",
+           lw[0] == 0xe4 && lw[1] == 'b' && IsCharUpperW(0xc4) && !IsCharUpperW(0xe4) && oe[0] == 0xe9 && dde, lw[0]);
+    callbacks = 0;
+    SendMessageCallbackA(w, WM_NULL, 0, 0, sent_cb, 5);
+    TITLEBARINFO tbi = {sizeof tbi};
+    CURSORINFO ci = {sizeof ci};
+    LASTINPUTINFO li = {sizeof li};
+    int info = GetTitleBarInfo(w, &tbi) && tbi.rcTitleBar.bottom - tbi.rcTitleBar.top == GetSystemMetrics(SM_CYCAPTION) &&
+               !(tbi.rgstate[5] & STATE_SYSTEM_INVISIBLE) && GetCursorInfo(&ci) && ci.flags == CURSOR_SHOWING &&
+               GetLastInputInfo(&li) && li.dwTime <= GetTickCount();
+    checkv("SendMessageCallback, GetTitleBarInfo, GetCursorInfo, GetLastInputInfo", callbacks == 5 && info, callbacks);
+    HWND lw2 = CreateWindowExA(WS_EX_LAYERED, "STATIC", "", WS_POPUP, 0, 0, 10, 10, NULL, NULL, NULL, NULL);
+    BYTE alpha = 0;
+    DWORD lfl = 0;
+    int lay = SetLayeredWindowAttributes(lw2, 0, 128, LWA_ALPHA) && GetLayeredWindowAttributes(lw2, NULL, &alpha, &lfl) &&
+              alpha == 128 && lfl == LWA_ALPHA;
+    DestroyWindow(lw2);
+    HWND k1 = CreateWindowA("STATIC", "", WS_CHILD | WS_VISIBLE, 0, 0, 10, 10, w, NULL, NULL, NULL);
+    HWND k2 = CreateWindowA("STATIC", "", WS_CHILD | WS_VISIBLE, 0, 0, 10, 10, w, NULL, NULL, NULL);
+    HWND kids[2] = {k1, k2};
+    RECT tr = {0, 0, 200, 100};
+    WORD nt = TileWindows(w, MDITILE_VERTICAL, &tr, 2, kids);
+    RECT r1, r2;
+    GetWindowRect(k1, &r1);
+    GetWindowRect(k2, &r2);
+    int tile = nt == 2 && r2.left - r1.left == 100 && r1.right - r1.left == 100;
+    DestroyWindow(k1);
+    DestroyWindow(k2);
+    BYTE andm[128], xorm[128];
+    memset(andm, 0xff, sizeof andm);
+    memset(xorm, 0, sizeof xorm);
+    HCURSOR cur = CreateCursor(NULL, 3, 4, 32, 32, andm, xorm);
+    ICONINFO ii;
+    int curok = cur && GetIconInfo(cur, &ii) && !ii.fIcon && ii.xHotspot == 3 && ii.yHotspot == 4;
+    DestroyCursor(cur);
+    checkv("Layered attributes, TileWindows, CreateCursor, GetGuiResources",
+           lay && tile && curok && GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS) > 0, (long)nt);
+    typedef LONG(WINAPI * GDCBS)(UINT32, UINT32 *, UINT32 *);
+    typedef LONG(WINAPI * QDC)(UINT32, UINT32 *, void *, UINT32 *, void *, void *);
+    GDCBS sizes = (GDCBS)GetProcAddress(u, "GetDisplayConfigBufferSizes");
+    QDC query = (QDC)GetProcAddress(u, "QueryDisplayConfig");
+    UINT32 np = 0, nm = 0;
+    static BYTE paths[72 * 2], modes[64 * 4];
+    int disp = sizes && query && sizes(2, &np, &nm) == 0 && np == 1 && nm == 2 && query(2, &np, paths, &nm, modes, NULL) == 0 &&
+               *(UINT32 *)(modes + 16) == (UINT32)GetSystemMetrics(SM_CXSCREEN);
+    HMENU m = CreateMenu();
+    ChangeMenuA(m, 0, "Item", 100, MF_APPEND | MF_STRING);
+    checkv("QueryDisplayConfig, ChangeMenu", disp && GetMenuItemCount(m) == 1, (long)nm);
+    DestroyMenu(m);
 }
 
 /* Paths and GDI's less common calls, on a 100 x 100 memory DC. */
@@ -956,6 +1079,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
         }
         gdi_extra(dc);
         metafiles(dc);
+        user_extra(main_wnd);
         HFONT sys = SelectObject(dc, GetStockObject(SYSTEM_FONT));
         check("GetOutlineTextMetrics: none for a raster font", GetOutlineTextMetricsA(dc, 0, NULL) == 0);
         check("GetKerningPairs: none for a raster font", GetKerningPairsA(dc, 0, NULL) == 0);

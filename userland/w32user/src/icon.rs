@@ -121,7 +121,7 @@ pub fn from_image(dib: &[u8], hot: (i32, i32), cursor: bool) -> u16 {
 
 /// The best image of an icon or cursor group (the one nearest 32 x 32
 /// with the most colours up to 256): its resource ID.
-fn pick(dir: &[u8], cursor: bool) -> Option<u16> {
+pub fn pick(dir: &[u8], cursor: bool) -> Option<u16> {
     let n = rd16(dir, 4) as usize;
     let mut best: Option<(i32, u16)> = None;
     for k in 0..n {
@@ -255,4 +255,41 @@ pub fn system_icon(hdc: u16, x: i32, y: i32, id: u32) {
         gdi::set_text_color(hdc, oc);
         gdi::set_bk_mode(hdc, old);
     }
+}
+
+/// An .ico or .cur file's best image (ICONDIR: reserved, type 1 or 2,
+/// count, then 16-byte entries: width, height, colours, reserved,
+/// planes or the hot spot's x, bits or its y, size, offset).
+pub fn from_file(d: &[u8]) -> u16 {
+    let (ty, n) = (rd16(d, 2), rd16(d, 4) as usize);
+    if rd16(d, 0) != 0 || !(1..=2).contains(&ty) || n == 0 {
+        return 0;
+    }
+    let cursor = ty == 2;
+    let mut best: Option<(i32, usize)> = None;
+    for k in 0..n {
+        let e = 6 + 16 * k;
+        let w = d.get(e).copied().unwrap_or(0) as i32;
+        let w = if w == 0 { 256 } else { w };
+        let bits = if cursor { 1 } else { rd16(d, e + 6) as i32 };
+        let score = -(w - 32).abs() * 100 + if bits <= 8 { bits } else { -bits };
+        if best.is_none_or(|b| score > b.0) {
+            best = Some((score, e));
+        }
+    }
+    let Some((_, e)) = best else { return 0 };
+    let (size, off) = (res::l32(d, e + 8) as usize, res::l32(d, e + 12) as usize);
+    let Some(img) = d.get(off..off + size) else { return 0 };
+    let hot = if cursor { (rd16(d, e + 4) as i32, rd16(d, e + 6) as i32) } else { (0, 0) };
+    from_image(img, hot, cursor)
+}
+
+/// CreateCursor(hinst, x, y, w, h, and, xor): monochrome planes.
+pub fn create_cursor(w: i32, h: i32, hot: (i32, i32), and: *const u8, xor: *const u8) -> u16 {
+    let c = create(w, h, 1, 1, and, xor);
+    if let Some(Some(ic)) = (c as u32 >= BASE as u32).then(|| ICONS.get().get_mut(((c - BASE) / 2) as usize)).flatten() {
+        ic.cursor = true;
+        ic.hot = hot;
+    }
+    c
 }

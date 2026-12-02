@@ -2758,6 +2758,10 @@ fn load_image(hi: u32, n: u32, ty: u32, fl: u32, wide: bool) -> u32 {
         let Some(path) = str_arg(n, wide) else { return 0 };
         return bmp_file(&path);
     }
+    if fl & 0x10 != 0 {
+        let Some(path) = str_arg(n, wide) else { return 0 };
+        return crate::emf::read_path(&path).map_or(0, |d| crate::icon::from_file(&d) as u32);
+    }
     match ty {
         0 => load_bitmap(hi, n, wide),
         1 => load_icon(hi, n, false, wide),
@@ -2878,8 +2882,14 @@ pub extern "stdcall" fn GetIconInfo(h: u32, p: u32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn LookupIconIdFromDirectoryEx(_p: u32, _f: i32, _cx: i32, _cy: i32, _fl: u32) -> i32 {
-    0
+pub extern "stdcall" fn LookupIconIdFromDirectoryEx(p: u32, f: i32, _cx: i32, _cy: i32, _fl: u32) -> i32 {
+    if p == 0 {
+        return 0;
+    }
+    // A group's directory: 6 bytes, then 14-byte entries.
+    let n = unsafe { (p as *const u16).add(2).read_unaligned() } as usize;
+    let d = unsafe { core::slice::from_raw_parts(p as *const u8, 6 + 14 * n) };
+    crate::icon::pick(d, f == 0).map_or(0, |id| id as i32)
 }
 
 #[unsafe(no_mangle)]
@@ -3417,8 +3427,8 @@ pub extern "stdcall" fn GetOpenClipboardWindow() -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SetClipboardViewer(_h: u32) -> u32 {
-    0
+pub extern "stdcall" fn SetClipboardViewer(h: u32) -> u32 {
+    core::mem::replace(crate::user2::VIEWER.get(), h)
 }
 
 #[unsafe(no_mangle)]
@@ -3766,7 +3776,8 @@ pub extern "stdcall" fn UnregisterHotKey(_h: u32, _i: i32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SetLayeredWindowAttributes(_h: u32, _k: u32, _a: u8, _f: u32) -> i32 {
+pub extern "stdcall" fn SetLayeredWindowAttributes(h: u32, k: u32, a: u8, f: u32) -> i32 {
+    crate::user2::set_layered(h, k, a, f);
     1
 }
 
@@ -3791,8 +3802,8 @@ pub extern "stdcall" fn UnregisterDeviceNotification(_h: u32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn RegisterRawInputDevices(_p: u32, _n: u32, _s: u32) -> i32 {
-    1
+pub extern "stdcall" fn RegisterRawInputDevices(p: u32, n: u32, s: u32) -> i32 {
+    crate::user2::register_raw(p, n, s)
 }
 
 #[unsafe(no_mangle)]

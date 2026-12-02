@@ -268,6 +268,11 @@ pub fn face_font(wface: u8, height: i32, weight: u16, italic: bool) -> Font {
     Font { face: f.pm, wface, height, width: 0, weight, italic, underline: false }
 }
 
+/// How many GDI objects there are (GetGuiResources).
+pub fn object_count() -> usize {
+    g().objs.iter().filter(|o| o.is_some()).count()
+}
+
 fn g() -> &'static mut Gdi {
     let g = GDI.get();
     if g.objs.is_empty() {

@@ -331,6 +331,16 @@ pub fn wnd(h: u16) -> Option<&'static mut Wnd> {
 }
 
 /// A window by a program's HWND.
+/// How many windows there are (GetGuiResources).
+pub fn window_count() -> usize {
+    u().wnds.len()
+}
+
+/// The windows' handles, for enumerations.
+pub fn all_windows() -> Vec<u16> {
+    u().wnds.iter().map(|w| w.hwnd).collect()
+}
+
 pub fn hw(h: u32) -> u16 {
     if h > 0xffff { 0 } else { h as u16 }
 }

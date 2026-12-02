@@ -55,6 +55,9 @@ unsafe extern "C" {
     /// rs2's own: a Windows window region (PMWIN 9035).
     #[link_name = "PMWIN.9035"]
     pub fn Rs2WinSetWindowRgn(h: u32, hrgn: u32) -> u32;
+    /// rs2's own: milliseconds since the last input (PMWIN 9031).
+    #[link_name = "PMWIN.9031"]
+    pub fn Rs2QueryIdleTime() -> u32;
     #[link_name = "PMWIN.929"]
     pub fn WinSubclassWindow(h: u32, proc_: WndProc) -> usize;
     #[link_name = "PMWIN.716"]
