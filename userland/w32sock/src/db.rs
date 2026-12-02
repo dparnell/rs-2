@@ -173,6 +173,10 @@ pub unsafe extern "stdcall" fn gethostbyname(name: *const u8) -> *mut u8 {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn gethostbyaddr(addr: *const u8, len: i32, ty: i32) -> *mut u8 {
+    // Winsock takes an IPv4 address's first 4 bytes of a longer length:
+    // Delphi's Sockets unit passes sizeof(TSockAddr), 16 (NetChat showed
+    // no name for 127.0.0.1).
+    let len = if ty == 2 && len > 4 { 4 } else { len };
     unsafe { host_result(netdb::gethostbyaddr(addr, len, ty)) }
 }
 

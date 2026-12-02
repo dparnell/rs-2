@@ -675,6 +675,14 @@ static void winsock(HWND wnd)
     check("gethostname", gethostname(host, sizeof host) == 0 && host[0] != 0);
     he = gethostbyname("localhost");
     check("gethostbyname(localhost): 127.0.0.1", he && he->h_addrtype == AF_INET && he->h_length == 4 && he->h_addr_list[0] && ((struct in_addr *)he->h_addr_list[0])->s_addr == inet_addr("127.0.0.1"));
+    {
+        /* Delphi's Sockets unit passes sizeof(sockaddr) as the length. */
+        struct sockaddr_in sa;
+        memset(&sa, 0, sizeof sa);
+        sa.sin_addr.s_addr = inet_addr("127.0.0.1");
+        he = gethostbyaddr((const char *)&sa.sin_addr, sizeof sa, AF_INET);
+        check("gethostbyaddr(127.0.0.1, a longer length): localhost", he != NULL && strcmp(he->h_name, "localhost") == 0);
+    }
     check("inet_addr", inet_addr("10.1.2.3") == htonl(0x0a010203) && inet_addr("nonsense") == INADDR_NONE);
     a.sin_addr.s_addr = htonl(0xc0a80105);
     check("inet_ntoa", strcmp(inet_ntoa(a.sin_addr), "192.168.1.5") == 0);
