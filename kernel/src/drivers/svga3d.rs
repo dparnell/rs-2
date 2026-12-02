@@ -257,11 +257,14 @@ pub fn selftest(io: u16, caps: u32) {
         return;
     }
     test(io);
-    teardown(io);
-    drop(tables);
-    crate::println!("svga3d selftest: done");
+    // Experiment (docs/GPU.md, "VMware SVGA3D"): the tables, without a
+    // screen-target table, stay set and context 0 running, as 3D programs
+    // will need them. Does the legacy framebuffer keep showing?
+    core::mem::forget(tables);
+    crate::println!("svga3d selftest: done; object tables (no screen-target table) and context 0 left on");
 }
 
+#[allow(dead_code)]
 /// Leave the device as the 2D driver had it: the object tables taken down
 /// (SET_OTABLE_BASE with an invalid depth, as vmwgfx does) and command
 /// buffer context 0 stopped. With them left set, VMware showed a black
