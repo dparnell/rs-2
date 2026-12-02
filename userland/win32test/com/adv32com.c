@@ -402,6 +402,14 @@ static void com_types(void)
     if (!twin)
         return;
     ITypeInfo_ReleaseTypeAttr(twin, ta);
+    base = NULL;
+    check("the interface view's base: IDispatch's interface", ITypeInfo_GetRefTypeOfImplType(twin, 0, &h) == S_OK
+        && ITypeInfo_GetRefTypeInfo(twin, h, &base) == S_OK && ITypeInfo_GetTypeAttr(base, &ta) == S_OK
+        && IsEqualGUID(&ta->guid, &IID_IDispatch) && ta->typekind == TKIND_INTERFACE);
+    if (base) {
+        ITypeInfo_ReleaseTypeAttr(base, ta);
+        ITypeInfo_Release(base);
+    }
     check("the interface view's FUNCDESC: [retval] a parameter", ITypeInfo_GetFuncDesc(twin, 0, &fd) == S_OK
         && fd->memid == 1 && fd->oVft == 28 && fd->cParams == 3 && fd->elemdescFunc.tdesc.vt == VT_HRESULT
         && fd->lprgelemdescParam[2].tdesc.vt == VT_PTR && fd->lprgelemdescParam[2].tdesc.lptdesc->vt == VT_I4
@@ -508,6 +516,13 @@ static void com_types(void)
     name = NULL;
     check("QueryPathOfRegTypeLib", QueryPathOfRegTypeLib(&LIBID_Adv32Com, 1, 0, 0, &name) == S_OK && name && !lstrcmpiW(name, self));
     SysFreeString(name);
+    name = NULL;
+    check("QueryPathOfRegTypeLib(stdole 2.0): STDOLE2.TLB, which loads", QueryPathOfRegTypeLib(&IID_StdOle, 2, 0, 0, &name) == S_OK
+        && name && wcsstr(name, L"STDOLE2.TLB") && LoadTypeLib(name, &tl2) == S_OK && ITypeLib_GetTypeInfoCount(tl2) >= 5);
+    SysFreeString(name);
+    if (tl2)
+        ITypeLib_Release(tl2);
+    tl2 = NULL;
     check("LoadRegTypeLib: the same library", LoadRegTypeLib(&LIBID_Adv32Com, 1, 2, 0, &tl2) == S_OK && tl2 == tl);
     if (tl2)
         ITypeLib_Release(tl2);

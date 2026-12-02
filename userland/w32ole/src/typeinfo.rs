@@ -18,6 +18,14 @@ use crate::variant::Variant;
 use crate::{alloc_zeroed, bstr, free, thunk, wstr, E_INVALIDARG, E_NOINTERFACE, E_NOTIMPL, E_OUTOFMEMORY, E_POINTER, S_OK};
 
 pub const MEMBERID_NIL: i32 = -1;
+
+/// TYPE_E_ELEMENTNOTFOUND, traced (SET W32OLE=1).
+fn nf(what: &str) -> u32 {
+    if crate::tracing() {
+        crate::trace(format_args!("{what}: element not found"));
+    }
+    TYPE_E_ELEMENTNOTFOUND
+}
 const DISP_E_UNKNOWNNAME: u32 = 0x8002_0006;
 const TYPE_E_BADMODULEKIND: u32 = 0x8002_80bd;
 
@@ -360,7 +368,7 @@ unsafe extern "stdcall" fn ti_funcdesc(this: &TInfo, i: u32, out: *mut u32) -> u
     if out.is_null() {
         return E_INVALIDARG;
     }
-    let Some(f) = this.info().funcs.get(i as usize) else { return TYPE_E_ELEMENTNOTFOUND };
+    let Some(f) = this.info().funcs.get(i as usize) else { return nf("GetFuncDesc") };
     let d = unsafe { funcdesc(this, f) };
     unsafe { *out = d };
     if d == 0 { E_OUTOFMEMORY } else { S_OK }
@@ -370,7 +378,7 @@ unsafe extern "stdcall" fn ti_vardesc(this: &TInfo, i: u32, out: *mut u32) -> u3
     if out.is_null() {
         return E_INVALIDARG;
     }
-    let Some(v) = this.info().vars.get(i as usize) else { return TYPE_E_ELEMENTNOTFOUND };
+    let Some(v) = this.info().vars.get(i as usize) else { return nf("GetVarDesc") };
     let d = unsafe { vardesc(v) };
     unsafe { *out = d };
     if d == 0 { E_OUTOFMEMORY } else { S_OK }
@@ -391,7 +399,10 @@ unsafe extern "stdcall" fn ti_names(this: &'static TInfo, memid: i32, names: *mu
     } else if let Some(v) = find_var(this, memid) {
         list.push(&v.name);
     } else {
-        return TYPE_E_ELEMENTNOTFOUND;
+        if crate::tracing() {
+            crate::trace(format_args!("GetNames {memid:#x}"));
+        }
+        return nf("GetNames");
     }
     for (k, s) in list.iter().take(max as usize).enumerate() {
         out_bstr(unsafe { names.add(k) }, s);
@@ -407,7 +418,7 @@ unsafe extern "stdcall" fn ti_ref_impl(this: &TInfo, i: u32, out: *mut u32) -> u
     let info = this.info();
     let h = if i == u32::MAX {
         if !info.dual() {
-            return TYPE_E_ELEMENTNOTFOUND;
+            return nf("GetRefTypeOfImplType(-1)");
         }
         HREF_TWIN
     } else if this.kind() == TKIND_DISPATCH && i == 0 {
@@ -417,7 +428,7 @@ unsafe extern "stdcall" fn ti_ref_impl(this: &TInfo, i: u32, out: *mut u32) -> u
             // The interface view's base is a dual interface's interface
             // view too.
             Some(&(h, _)) => h | if this.kind() == TKIND_INTERFACE && h != u32::MAX { 2 } else { 0 },
-            None => return TYPE_E_ELEMENTNOTFOUND,
+            None => return nf("GetRefTypeOfImplType"),
         }
     };
     unsafe { *out = h };
@@ -433,7 +444,7 @@ unsafe extern "stdcall" fn ti_impl_flags(this: &TInfo, i: u32, out: *mut i32) ->
     } else {
         match this.info().impls.get(i as usize) {
             Some(&(_, f)) => f,
-            None => return TYPE_E_ELEMENTNOTFOUND,
+            None => return nf("GetImplTypeFlags"),
         }
     };
     unsafe { *out = f };
@@ -498,7 +509,7 @@ unsafe extern "stdcall" fn ti_doc(this: &'static TInfo, memid: i32, name: *mut *
     } else if let Some(v) = find_var(this, memid) {
         (&v.name, &v.doc, v.helpctx)
     } else {
-        return TYPE_E_ELEMENTNOTFOUND;
+        return nf("GetDocumentation");
     };
     out_bstr(name, n);
     out_bstr(doc, d);
@@ -537,7 +548,12 @@ unsafe extern "stdcall" fn ti_ref_info(this: &TInfo, h: u32, out: *mut u32) -> u
         HREF_STDOLE_DISPATCH => object(stdole(), 4, false),
         _ => match this.lib.resolve(h) {
             Some((l, i, twin)) => object(l, i, twin),
-            None => return TYPE_E_ELEMENTNOTFOUND,
+            None => {
+                if crate::tracing() {
+                    crate::trace(format_args!("GetRefTypeInfo {h:#x} of {}", alloc::string::String::from_utf16_lossy(&info.name)));
+                }
+                return nf("GetRefTypeInfo");
+            }
         },
     };
     unsafe { *out = o };
@@ -787,7 +803,7 @@ unsafe extern "stdcall" fn tl_info(this: &'static TypeLib, i: u32, out: *mut u32
     }
     if i as usize >= this.infos.len() {
         unsafe { *out = 0 };
-        return TYPE_E_ELEMENTNOTFOUND;
+        return nf("ITypeLib::GetDocumentation");
     }
     unsafe { *out = object(this, i as usize, false) };
     S_OK
@@ -802,7 +818,7 @@ unsafe extern "stdcall" fn tl_info_type(this: &TypeLib, i: u32, out: *mut u32) -
             unsafe { *out = info.kind };
             S_OK
         }
-        None => TYPE_E_ELEMENTNOTFOUND,
+        None => nf("GetTypeInfoType"),
     }
 }
 
@@ -816,7 +832,7 @@ unsafe extern "stdcall" fn tl_info_guid(this: &'static TypeLib, g: *const Guid, 
             unsafe { *out = object(this, i, false) };
             S_OK
         }
-        None => TYPE_E_ELEMENTNOTFOUND,
+        None => nf("GetTypeInfoOfGuid"),
     }
 }
 
@@ -853,7 +869,7 @@ unsafe extern "stdcall" fn tl_doc(this: &'static TypeLib, i: i32, name: *mut *mu
         return S_OK;
     }
     if i < 0 || i as usize >= this.infos.len() {
-        return TYPE_E_ELEMENTNOTFOUND;
+        return nf("GetTypeInfo");
     }
     let t = unsafe { &*(object(this, i as usize, false) as *const TInfo) };
     unsafe { ti_doc(t, MEMBERID_NIL, name, doc, ctx, file) }

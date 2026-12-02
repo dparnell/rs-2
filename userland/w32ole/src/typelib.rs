@@ -263,7 +263,8 @@ impl TypeLib {
     /// The type an HREFTYPE of this library names: (library, index,
     /// twin view).
     pub fn resolve(&'static self, href: u32) -> Option<(&'static TypeLib, usize, bool)> {
-        if href & 3 == 1 && href & HREF_EXTERNAL != 0 {
+        // (Bit 1 asks for a dual interface's TKIND_INTERFACE view.)
+        if href & 1 == 1 && href & HREF_EXTERNAL != 0 && href != u32::MAX {
             let r = self.refs.get(((href & !HREF_EXTERNAL) >> 2) as usize)?;
             let imp = self.imports.get(r.import)?;
             let lib = load_reg(&imp.guid, imp.major, imp.minor).ok()?;
@@ -271,7 +272,7 @@ impl TypeLib {
                 Some(g) => lib.find_guid(&g)?,
                 None => r.index as usize,
             };
-            return (i < lib.infos.len()).then_some((lib, i, false));
+            return (i < lib.infos.len()).then_some((lib, i, href & 2 != 0));
         }
         let i = (href >> 2) as usize;
         (href & 1 == 0 && i < self.infos.len()).then_some((self, i, href & 2 != 0))
@@ -366,6 +367,8 @@ unsafe extern "stdcall" {
     fn CloseHandle(h: u32) -> i32;
     #[link_name = "W32KERN.GetModuleHandleW"]
     fn GetModuleHandleW(name: *const u16) -> u32;
+    #[link_name = "W32KERN.GetSystemDirectoryW"]
+    fn GetSystemDirectoryW(buf: *mut u16, n: u32) -> u32;
     #[link_name = "W32KERN.LoadLibraryExW"]
     fn LoadLibraryExW(name: *const u16, f: u32, flags: u32) -> u32;
     #[link_name = "W32KERN.FreeLibrary"]
@@ -749,6 +752,23 @@ fn parse_hex(s: &[u16]) -> Option<u32> {
 /// QueryPathOfRegTypeLib's work: the registered file of a library (the
 /// version asked for, else the newest with its major version).
 pub fn reg_path(g: &Guid, major: u16, minor: u16, lcid: u32) -> Option<Vec<u16>> {
+    let r = reg_path_of(g, major, minor, lcid);
+    if r.is_none() && *g == LIBID_STDOLE {
+        // stdole2.tlb (stdole32.tlb for 1.0), built in: in the system
+        // directory, where LoadTypeLib finds it.
+        let mut buf = [0u16; 260];
+        let n = unsafe { GetSystemDirectoryW(buf.as_mut_ptr(), 260) } as usize;
+        let mut p = buf[..n.min(260)].to_vec();
+        p.extend(w(if major == 1 { "\\STDOLE32.TLB" } else { "\\STDOLE2.TLB" }));
+        return Some(p);
+    }
+    if r.is_none() && crate::tracing() {
+        crate::trace(format_args!("type library {} {major}.{minor} not registered", gs(g)));
+    }
+    r
+}
+
+fn reg_path_of(g: &Guid, major: u16, minor: u16, lcid: u32) -> Option<Vec<u16>> {
     let lk = alloc::format!("TypeLib\\{}", gs(g));
     let mut best: Option<(u16, Vec<u16>)> = None;
     for v in reg_subkeys(&w(&lk)) {
