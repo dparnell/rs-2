@@ -46,4 +46,5 @@ aligned! {
     __a_WinDdeAccessData => crate::WinDdeAccessData, 2;
     __a_WinDdeFreeDataHandle => crate::WinDdeFreeDataHandle, 1;
     __a_WinDdeQueryModuleVersion => crate::WinDdeQueryModuleVersion, 1;
+    __a_Rs2DdeWinHooks => crate::win::Rs2DdeWinHooks, 1;
 }

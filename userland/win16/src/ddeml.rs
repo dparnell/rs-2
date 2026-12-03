@@ -266,7 +266,10 @@ fn pm_window(h: u16) -> u32 {
 }
 
 /// Enter (or update) an instance in the list.
+static HOOKED: Global<Vec<u32>> = Global::new(Vec::new());
+
 fn register_inst(i: &Inst) {
+    pm_hooks(i.id, is_monitor(i.flags) && i.flags & (MF_SENDMSGS | MF_POSTMSGS) != 0, HOOKED.get());
     let pm = pm_window(i.wnd);
     let Some(r) = registry() else { return };
     if pm == 0 {
@@ -439,8 +442,10 @@ fn monitor_event(h: u16, mf: u16, p: *mut u8) {
     // (Not a message: the strings held for us.)
     let (fields, held) = (hsz_fields((mf as u32) << 24), to);
     unsafe { os2::DosFreeMem(p) };
-    // The sender's handles as this task knows them.
-    if from != crate::dde::pid() {
+    // The sender's handles as this task knows them (a PM message's report
+    // has none: its PM windows name them).
+    let pm_msg = (mf as u32) << 24 & (MF_SENDMSGS | MF_POSTMSGS) != 0 && bytes.len() >= 4 && u16::from_le_bytes([bytes[2], bytes[3]]) == 0;
+    if from != crate::dde::pid() || pm_msg {
         let mut put = |at: usize, v: u16| {
             if at + 2 <= bytes.len() {
                 bytes[at..at + 2].copy_from_slice(&v.to_le_bytes());
@@ -1465,6 +1470,7 @@ pub fn call(ord: u32, a: &mut Pascal) -> u32 {
             }
             let ins = d().insts.remove(i);
             unregister_inst(&ins);
+            pm_hooks(ins.id, false, HOOKED.get());
             for s in ins.services {
                 delete_global_atom(s);
             }
@@ -1800,4 +1806,33 @@ fn post_advise(id: u32, topic: u16, item: u16) -> bool {
     }
     let _ = (XTYP_ERROR, DMLERR_DLL_NOT_INITIALIZED, ST_BLOCKED, QID_SYNC, XTYP_MASK, send as fn(u16, u16, u16, u32) -> u32);
     true
+}
+
+/// PMDDEML's system hooks for a monitor of ours that wants messages
+/// (MF_SENDMSGS, MF_POSTMSGS): PM programs' own DDE messages then reach
+/// it too (PMDDEML's Rs2DdeWinHooks, ordinal 200). `hooked`: the
+/// instances that have them set.
+fn pm_hooks(id: u32, want: bool, hooked: &mut Vec<u32>) {
+    if want == hooked.contains(&id) {
+        return;
+    }
+    static F: Global<usize> = Global::new(0);
+    if *F.get() == 0 {
+        let (mut m, mut f) = (0u32, 0usize);
+        let mut fail = [0u8; 16];
+        unsafe {
+            if os2::DosLoadModule(fail.as_mut_ptr(), fail.len() as u32, b"PMDDEML\0".as_ptr(), &mut m) != 0 || os2::DosQueryProcAddr(m, 200, core::ptr::null(), &mut f) != 0 {
+                return;
+            }
+        }
+        *F.get() = f;
+    }
+    let f: extern "C" fn(u32) -> u32 = unsafe { core::mem::transmute(*F.get()) };
+    if f(want as u32) != 0 || !want {
+        if want {
+            hooked.push(id);
+        } else {
+            hooked.retain(|&x| x != id);
+        }
+    }
 }

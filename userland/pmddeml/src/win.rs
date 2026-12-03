@@ -25,6 +25,7 @@ use core::ptr::null_mut;
 use crate::conv::dispatch;
 use crate::handles::*;
 use crate::mon::*;
+use crate::mon::{release_hooks, set_hooks};
 use crate::pm::*;
 
 /// The Windows messages' tag (WIN16's W16X).
@@ -414,4 +415,17 @@ impl W32 {
         self.0.extend_from_slice(&v.to_le_bytes());
         self
     }
+}
+
+// ---- PM's DDE messages for the Windows monitors ----
+
+/// Rs2DdeWinHooks(on): a Windows DDEML's monitor that wants messages
+/// (MF_SENDMSGS, MF_POSTMSGS) has PMDDEML's system hooks set for it (and
+/// released: `on` 0), as a monitor of ours sets them, so that every PM
+/// process reports the PM DDE messages it sends and takes (mon.rs) to it
+/// too: PM programs' plain DDE (WinDdeInitiate, WinDdePostMsg). An rs2
+/// export (ordinal 200), not IBM's.
+#[unsafe(no_mangle)]
+pub extern "C" fn Rs2DdeWinHooks(on: u32) -> u32 {
+    if on != 0 { set_hooks() as u32 } else { release_hooks(); 1 }
 }

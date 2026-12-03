@@ -218,7 +218,7 @@ static void messages(const char *exe)
 /* ---- Another process's registrations, a monitor ---- */
 
 static DWORD watch, mon;
-static int registered, unregistered, mon_exec, mon_conv, mon_link, mon_msgs;
+static int registered, unregistered, mon_exec, mon_conv, mon_link, mon_msgs, mon_pm_data;
 static char reg_svc[64], reg_spec[64];
 /* The service whose registrations are counted. */
 static const char *watch_name = "RS2DDE";
@@ -282,6 +282,10 @@ static HDDEDATA CALLBACK MonCallback(UINT type, UINT fmt, HCONV conv, HSZ hsz1, 
         /* The server's WM_DDE_DATA to our window. */
         if (m && m->cb == sizeof *m && (DWORD)(ULONG_PTR)m->hTask != me && m->wMsg == WM_DDE_DATA && m->hwndTo == hMain)
             mon_msgs++;
+        /* Any process's (a PM program's DDESTRUCT as PMDDEML's hooks see
+         * it taken off our queue). */
+        if (m && m->cb == sizeof *m && m->wMsg == WM_DDE_DATA && m->hwndTo == hMain)
+            mon_pm_data++;
         DdeUnaccessData(hdata);
         break;
     }
@@ -717,6 +721,9 @@ static void pm_server(void)
     int n;
 
     out("ddecli32: a PM program's DDE server (PMXTEST DDESERVER)\n");
+    /* A monitor: the PM server's own DDE messages reach it too. */
+    mon_pm_data = 0;
+    watch_start();
     initiate_with(PMXTEST, "PMXTEST", "System");
     check(server != 0, "WM_DDE_INITIATE reaches the PM server: WM_DDE_ACK (its WM_DDE_INITIATEACK)");
     if (server) {
@@ -734,6 +741,9 @@ static void pm_server(void)
         check(terminated, "WM_DDE_TERMINATE: the PM server terminates too");
         server = 0;
     }
+    delay(300);
+    check(mon_pm_data > 0, "XTYP_MONITOR MF_POSTMSGS: the PM server's own DDE message (its DDESTRUCT's WM_DDE_DATA to us)");
+    check(DdeUninitialize(mon) && DdeUninitialize(watch), "DdeUninitialize of the monitor");
 
     /* DDEML: the server (started again) as a DDEML client sees it. */
     out("ddecli32: DDEML with the PM server\n");

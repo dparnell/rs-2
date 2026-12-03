@@ -25,6 +25,7 @@ WinDdeGetData=__a_WinDdeGetData @114
 WinDdeAccessData=__a_WinDdeAccessData @101
 WinDdeFreeDataHandle=__a_WinDdeFreeDataHandle @112
 WinDdeQueryModuleVersion=__a_WinDdeQueryModuleVersion @127
+Rs2DdeWinHooks=__a_Rs2DdeWinHooks @200
 WINDDEABANDONTRANSACTION=__a_WinDdeAbandonTransaction @100
 WINDDEACCESSDATA=__a_WinDdeAccessData @101
 WINDDEADDDATA=__a_WinDdeAddData @102

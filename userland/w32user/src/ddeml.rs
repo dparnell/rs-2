@@ -328,6 +328,7 @@ pub extern "stdcall" fn DdeUninitialize(id: u32) -> i32 {
     }
     if let Some(w) = inst(id).map(|i| i.wnd).filter(|&w| w != 0) {
         unregister_inst(w);
+        pm_hooks(id, false, HOOKED.get());
         crate::user32::DestroyWindow(w as u32);
     }
     st().insts.retain(|i| i.id != id);
@@ -1985,9 +1986,14 @@ fn is_ddeml_window(pm: u32) -> bool {
 }
 
 /// Enter (or update) an instance in the list.
+static HOOKED: crate::Global<Vec<u32>> = crate::Global::new(Vec::new());
+
 fn register_inst(id: u32) {
     let Some(i) = inst(id) else { return };
     let (pm, fl) = (dde::pm_of(i.wnd as u32), i.flags);
+    if crate::kern::host().is_none() {
+        pm_hooks(id, is_monitor(fl) && fl & (MF_SENDMSGS | MF_POSTMSGS) != 0, HOOKED.get());
+    }
     let Some(r) = registry() else { return };
     if pm == 0 {
         return;
@@ -2283,7 +2289,8 @@ fn monitor_event(h: u16, mf: u32, p: *mut u8) {
             o.extend([w(2), l(4), l(8), from]);
         }
         MF_SENDMSGS | MF_POSTMSGS => {
-            let hwnd = |v: u32, pm: u32| if v == 0xffff || own || pm == 0 { v } else if pm == 0xffff { 0xffff } else { dde::hwnd_for(pm) };
+            // (A PM message's report has no HWND: its PM windows name them.)
+            let hwnd = |v: u32, pm: u32| if v == 0xffff || pm == 0 || (own && v != 0) { v } else if pm == 0xffff { 0xffff } else { dde::hwnd_for(pm) };
             let lp = l(14);
             // ..., DDEML_MSG_HOOK_DATA: uiLo, uiHi, cbData, Data[8].
             o.extend([hwnd(w(2), to), l(4), from, w(10), hwnd(w(12), wpm), lp, lp & 0xffff, lp >> 16, 0]);
@@ -2542,4 +2549,33 @@ fn abandon(id: u32, h: u32, x: u32) -> i32 {
 /// Is a conversation between this process's instances?
 fn c_local(hc: u32) -> bool {
     conv(hc).is_some_and(|c| c.remote.is_none())
+}
+
+/// PMDDEML's system hooks for a monitor of ours that wants messages
+/// (MF_SENDMSGS, MF_POSTMSGS): PM programs' own DDE messages then reach
+/// it too (PMDDEML's Rs2DdeWinHooks, ordinal 200). `hooked`: the
+/// instances that have them set.
+fn pm_hooks(id: u32, want: bool, hooked: &mut Vec<u32>) {
+    if want == hooked.contains(&id) {
+        return;
+    }
+    static F: crate::Global<usize> = crate::Global::new(0);
+    if *F.get() == 0 {
+        let (mut m, mut f) = (0u32, 0usize);
+        let mut fail = [0u8; 16];
+        unsafe {
+            if os2::DosLoadModule(fail.as_mut_ptr(), fail.len() as u32, b"PMDDEML\0".as_ptr(), &mut m) != 0 || os2::DosQueryProcAddr(m, 200, core::ptr::null(), &mut f) != 0 {
+                return;
+            }
+        }
+        *F.get() = f;
+    }
+    let f: extern "C" fn(u32) -> u32 = unsafe { core::mem::transmute(*F.get()) };
+    if f(want as u32) != 0 || !want {
+        if want {
+            hooked.push(id);
+        } else {
+            hooked.retain(|&x| x != id);
+        }
+    }
 }
