@@ -340,6 +340,7 @@ extern "C" fn wpAddMouseTimingPage(o: usize, nb: u32) -> u32 {
         radio(b"Lo~w", (62, 30, 50), ID_ACCEL + 1, false),
         radio(b"~Medium", (114, 30, 56), ID_ACCEL + 2, false),
         radio(b"~High", (172, 30, 50), ID_ACCEL + 3, false),
+        book::label(b"Changes take effect at once and are kept for the next restart.", (6, 12, 226)),
     ], b"~Timing\0")
 }
 
