@@ -114,6 +114,8 @@ pub const IID_FRAGMENT: Guid = guid(0x3EFA_A413, 0x272F, 0x11D2, [0x83, 0x6F, 0x
 pub const IID_PARSEERROR: Guid = guid(0x3EFA_A426, 0x272F, 0x11D2, [0x83, 0x6F, 0x00, 0x00, 0xF8, 0x7A, 0x77, 0x82]);
 pub const IID_SELECTION: Guid = guid(0xAA63_4FC7, 0x5888, 0x44A7, [0xA2, 0x57, 0x3A, 0x47, 0x15, 0x0D, 0x3A, 0x0E]);
 pub const IID_XMLHTTP: Guid = guid(0xED8C_108D, 0x4349, 0x11D2, [0x91, 0xA4, 0x00, 0xC0, 0x4F, 0x79, 0x69, 0xE8]);
+pub const IID_SUPPORTERRORINFO: Guid = guid(0xDF0B_3D60, 0x548F, 0x101B, [0x8E, 0x65, 0x08, 0x00, 0x2B, 0x2B, 0xD1, 0x19]);
+pub const IID_ERRORINFO: Guid = guid(0x1CF2_B120, 0x547D, 0x101B, [0x8E, 0x65, 0x08, 0x00, 0x2B, 0x2B, 0xD1, 0x19]);
 pub const IID_ENUMVARIANT: Guid = guid(0x0002_0404, 0, 0, [0xC0, 0, 0, 0, 0, 0, 0, 0x46]);
 
 pub fn guid_eq(p: *const Guid, g: &Guid) -> bool {
@@ -135,6 +137,12 @@ unsafe extern "stdcall" {
     pub fn VariantCopy(dst: *mut Variant, src: *const Variant) -> u32;
     #[link_name = "W32OLE.SafeArrayCreateVector"]
     pub fn SafeArrayCreateVector(vt: u16, lbound: i32, n: u32) -> u32;
+    #[link_name = "W32OLE.CreateErrorInfo"]
+    fn CreateErrorInfo(out: *mut u32) -> u32;
+    #[link_name = "W32OLE.SetErrorInfo"]
+    fn SetErrorInfo(res: u32, info: u32) -> u32;
+    #[link_name = "W32OLE.GetErrorInfo"]
+    fn GetErrorInfo(res: u32, out: *mut u32) -> u32;
     #[link_name = "W32KERN.OutputDebugStringA"]
     fn OutputDebugStringA(s: *const u8);
 }
@@ -355,6 +363,117 @@ pub fn release(obj: u32) {
     }
 }
 
+// ---- Error info ----
+
+/// Fails with `hr`: `msg` (MSXML's wording) is the thread's error info,
+/// which Delphi's safecall wrappers and IDispatch's EXCEPINFO report.
+pub fn err(hr: u32, msg: &str) -> u32 {
+    log(&alloc::format!("w32xml: {msg}"));
+    unsafe {
+        let mut cei = 0u32;
+        if CreateErrorInfo(&mut cei) != S_OK || cei == 0 {
+            return hr;
+        }
+        let set: unsafe extern "stdcall" fn(u32, u32) -> u32 = core::mem::transmute(vfn(cei, 4));
+        let src = bstr("msxml3.dll");
+        set(cei, src);
+        SysFreeString(src);
+        let set: unsafe extern "stdcall" fn(u32, u32) -> u32 = core::mem::transmute(vfn(cei, 5));
+        let mut text = String::from(msg);
+        text.push_str("\r\n");
+        let desc = bstr(&text);
+        set(cei, desc);
+        SysFreeString(desc);
+        let ei = query(cei, &IID_ERRORINFO);
+        SetErrorInfo(0, ei);
+        release(ei);
+        release(cei);
+    }
+    hr
+}
+
+/// Drops the thread's error info (a call starts without one).
+pub fn clear_err() {
+    unsafe { SetErrorInfo(0, 0) };
+}
+
+/// Takes the thread's error info: (source, description).
+pub fn take_err() -> Option<(String, String)> {
+    let mut ei = 0u32;
+    if unsafe { GetErrorInfo(0, &mut ei) } != S_OK || ei == 0 {
+        return None;
+    }
+    let get = |slot: usize| -> String {
+        let mut b = 0u32;
+        let f: unsafe extern "stdcall" fn(u32, *mut u32) -> u32 = unsafe { core::mem::transmute(vfn(ei, slot)) };
+        unsafe { f(ei, &mut b) };
+        let s = from_bstr(b);
+        unsafe { SysFreeString(b) };
+        s
+    };
+    let r = (get(4), get(5));
+    release(ei);
+    Some(r)
+}
+
+/// ISupportErrorInfo: a tear-off (every error comes with its info).
+#[repr(C)]
+struct Sei {
+    vtbl: *const Fp,
+    refs: u32,
+    outer: u32,
+}
+
+unsafe extern "C" fn sei_qi(this: *mut Sei, iid: *const Guid, out: *mut u32) -> u32 {
+    if !iid.is_null() && !out.is_null() && unsafe { *iid } == IID_SUPPORTERRORINFO {
+        unsafe {
+            (*this).refs += 1;
+            *out = this as u32;
+        }
+        return S_OK;
+    }
+    let outer = unsafe { (*this).outer };
+    let f: unsafe extern "stdcall" fn(u32, *const Guid, *mut u32) -> u32 = unsafe { core::mem::transmute(vfn(outer, 0)) };
+    unsafe { f(outer, iid, out) }
+}
+
+unsafe extern "C" fn sei_addref(this: *mut Sei) -> u32 {
+    unsafe {
+        (*this).refs += 1;
+        (*this).refs
+    }
+}
+
+unsafe extern "C" fn sei_release(this: *mut Sei) -> u32 {
+    unsafe {
+        (*this).refs -= 1;
+        let r = (*this).refs;
+        if r == 0 {
+            let b = Box::from_raw(this);
+            release(b.outer);
+        }
+        r
+    }
+}
+
+unsafe extern "C" fn sei_supports(_this: *mut Sei, _iid: *const Guid) -> u32 {
+    S_OK
+}
+
+com_thunks! {
+    __sei_qi => sei_qi, 12;
+    __sei_addref => sei_addref, 4;
+    __sei_release => sei_release, 4;
+    __sei_supports => sei_supports, 8;
+}
+
+static SEI_VTBL: Vtbl<4> = Vtbl([__sei_qi, __sei_addref, __sei_release, __sei_supports]);
+
+fn new_sei(outer: u32) -> u32 {
+    add_ref(outer);
+    Box::into_raw(Box::new(Sei { vtbl: SEI_VTBL.0.as_ptr(), refs: 1, outer })) as u32
+}
+
 // ---- Our objects ----
 
 pub const T_NODE: u32 = 1;
@@ -444,6 +563,10 @@ pub(crate) unsafe extern "C" fn unk_qi(this: *mut Hdr, iid: *const Guid, out: *m
     }
     let g = unsafe { *iid };
     let h = unsafe { &*this };
+    if g == IID_SUPPORTERRORINFO && h.tag != T_FACTORY && h.tag != T_ENUM {
+        unsafe { *out = new_sei(this as u32) };
+        return S_OK;
+    }
     let ok = g == IID_IUNKNOWN
         || match h.tag {
             T_NODE => {

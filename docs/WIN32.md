@@ -1226,10 +1226,26 @@ DOMDocument40, then 30, 26 and DOMDocument: 3.0 answers. `userland/w32xml`:
 - `http.rs`: XMLHTTP over W32SOCK: HTTP/1.0, plain http, the request
   made at send (which returns with the answer, asynchronous or not);
   status, headers, responseText, responseXML, responseBody.
+- Error info: a failing call sets the thread's error info (W32OLE's
+  CreateErrorInfo and SetErrorInfo; source "msxml3.dll", a description in
+  MSXML's words ending in CR LF), so Delphi's safecall wrappers raise an
+  EOleException with the message: names ("This name may not begin with
+  the '1' character:" and the name marked, prefix and local name checked
+  apart), the tree ("Only one top level element is allowed in an XML
+  document.", "Inserting a Node or its ancestor under itself is not
+  allowed.", "The parameter Node is not a child of this Node.", "Insert
+  position Node must be a Child of the Node to insert under.", "This
+  operation can not be performed with a Node of type ..."), character
+  data offsets, queries ("Invalid query or unknown method." and the
+  query), the XSLT processor's complaint, save, setProperty and
+  getProperty, XMLHTTP (called before open, no answer yet, no server).
+  Every object answers ISupportErrorInfo (a tear-off with the object's
+  identity), and IDispatch's Invoke gives the description in its
+  EXCEPINFO (the system's text for the HRESULT when there is none). Some
+  wordings are guesses where MSXML's own were not to hand.
 
 Not done: schemas and DTD validation (validate gives the parse error), IXMLDOMSelection's
-expr/context/matches, the IXTLRuntime, error info (a failing call's
-EOleException says "Unspecified error"), https.
+expr/context/matches, the IXTLRuntime, https.
 
 ADV32 checks it: the classes by ProgID, loadXML and `xml`, navigating
 (node identity, live child lists, attributes), editing (createElement,

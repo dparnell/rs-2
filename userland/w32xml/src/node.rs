@@ -21,7 +21,7 @@ fn me<'a>(this: This) -> (&'a mut Doc, usize, *mut Doc) {
 /// A node argument, made part of this document (copied from another
 /// document, out of where it was there).
 pub fn arg_node(p: u32, d: *mut Doc) -> Result<usize, u32> {
-    let Some((od, oi)) = node_of(p) else { return Err(E_INVALIDARG) };
+    let Some((od, oi)) = node_of(p) else { return Err(err(E_INVALIDARG, "The parameter is not a node of this implementation.")) };
     if od == d {
         return Ok(oi);
     }
@@ -42,6 +42,40 @@ unsafe extern "C" fn get_node_name(this: This, out: *mut u32) -> u32 {
     put_bstr(out, &d.node_name(n))
 }
 
+/// A node type as MSXML's messages name it.
+pub fn type_upper(k: u8) -> &'static str {
+    match k {
+        ELEMENT => "ELEMENT",
+        ATTRIBUTE => "ATTRIBUTE",
+        TEXT => "TEXT",
+        CDATA => "CDATA",
+        ENTITY_REF => "ENTITYREF",
+        ENTITY => "ENTITY",
+        PI => "PI",
+        COMMENT => "COMMENT",
+        DOCUMENT => "DOCUMENT",
+        DOCTYPE => "DOCTYPE",
+        FRAGMENT => "DOCFRAG",
+        _ => "NOTATION",
+    }
+}
+
+/// "This operation can not be performed with a Node of type ...".
+pub fn wrong_type(k: u8) -> u32 {
+    err(E_FAIL, &alloc::format!("This operation can not be performed with a Node of type {}.", type_upper(k)))
+}
+
+/// Why `child` cannot go under `n`.
+fn hierarchy_err(d: &Doc, n: usize, child: usize) -> u32 {
+    if d.is_ancestor_or_self(child, n) {
+        return err(E_FAIL, "Inserting a Node or its ancestor under itself is not allowed.");
+    }
+    if d.kind(n) == DOCUMENT && d.kind(child) == ELEMENT {
+        return err(E_FAIL, "Only one top level element is allowed in an XML document.");
+    }
+    wrong_type(d.kind(child))
+}
+
 fn has_value(k: u8) -> bool {
     matches!(k, ATTRIBUTE | TEXT | CDATA | COMMENT | PI)
 }
@@ -58,7 +92,7 @@ unsafe extern "C" fn get_node_value(this: This, out: *mut Variant) -> u32 {
 unsafe extern "C" fn put_node_value(this: This, v: Variant) -> u32 {
     let (d, n, _) = me(this);
     if !has_value(d.kind(n)) {
-        return E_FAIL;
+        return wrong_type(d.kind(n));
     }
     let Some(s) = v.to_string() else { return E_INVALIDARG };
     d.nodes[n].value = s;
@@ -115,7 +149,7 @@ unsafe extern "C" fn get_attributes(this: This, out: *mut u32) -> u32 {
 fn insert_child(d: &mut Doc, n: usize, child: usize, before: usize) -> u32 {
     if !d.can_hold(n, child) {
         // A second document element, text at the top, a loop.
-        return E_FAIL;
+        return hierarchy_err(d, n, child);
     }
     if child == before {
         return S_OK;
@@ -126,7 +160,7 @@ fn insert_child(d: &mut Doc, n: usize, child: usize, before: usize) -> u32 {
     } else {
         match d.nodes[n].children.iter().position(|&c| c == before) {
             Some(i) => Some(i),
-            None => return E_INVALIDARG,
+            None => return err(E_INVALIDARG, "Insert position Node must be a Child of the Node to insert under."),
         }
     };
     d.insert(n, child, at);
@@ -140,7 +174,7 @@ unsafe extern "C" fn insert_before(this: This, new: u32, refc: Variant, out: *mu
     } else {
         match node_of(refc.unk()) {
             Some((rd, ri)) if rd == dp && d.nodes[ri].parent == n && d.kind(ri) != ATTRIBUTE => ri,
-            _ => return E_INVALIDARG,
+            _ => return err(E_INVALIDARG, "Insert position Node must be a Child of the Node to insert under."),
         }
     };
     let c = match arg_node(new, dp) {
@@ -159,7 +193,7 @@ unsafe extern "C" fn replace_child(this: This, new: u32, old: u32, out: *mut u32
     let (d, n, dp) = me(this);
     let old_i = match node_of(old) {
         Some((od, oi)) if od == dp && d.nodes[oi].parent == n && d.kind(oi) != ATTRIBUTE => oi,
-        _ => return E_INVALIDARG,
+        _ => return err(E_INVALIDARG, "The parameter Node is not a child of this Node."),
     };
     let c = match arg_node(new, dp) {
         Ok(c) => c,
@@ -171,7 +205,7 @@ unsafe extern "C" fn replace_child(this: This, new: u32, old: u32, out: *mut u32
     // Room for it once the old one is gone.
     let de = d.document_element();
     if !(d.can_hold(n, c) || (d.kind(n) == DOCUMENT && d.kind(c) == ELEMENT && de == old_i && !d.is_ancestor_or_self(c, n))) {
-        return E_FAIL;
+        return hierarchy_err(d, n, c);
     }
     d.detach(c);
     let at = d.nodes[n].children.iter().position(|&x| x == old_i).unwrap_or(0);
@@ -190,7 +224,7 @@ unsafe extern "C" fn remove_child(this: This, child: u32, out: *mut u32) -> u32 
             }
             ret_node(out, dp, ci)
         }
-        _ => E_INVALIDARG,
+        _ => err(E_INVALIDARG, "The parameter Node is not a child of this Node."),
     }
 }
 
@@ -297,7 +331,7 @@ pub fn set_text(d: &mut Doc, n: usize, s: &str) -> u32 {
             }
             S_OK
         }
-        DOCUMENT => E_FAIL,
+        DOCUMENT => wrong_type(DOCUMENT),
         _ => {
             d.nodes[n].value = s.into();
             S_OK
@@ -348,7 +382,7 @@ unsafe extern "C" fn get_xml(this: This, out: *mut u32) -> u32 {
 
 fn run_xslt(this: This, style: u32) -> Result<crate::xslt::Output, u32> {
     let (d, n, _) = me(this);
-    let Some((sd, si)) = node_of(style) else { return Err(E_INVALIDARG) };
+    let Some((sd, si)) = node_of(style) else { return Err(err(E_INVALIDARG, "The stylesheet is not a node of this implementation.")) };
     // Modules (xsl:import, xsl:include): files, file: and http: URLs.
     let load = |url: &str| -> Option<String> {
         let lower = url.to_ascii_lowercase();
@@ -357,8 +391,9 @@ fn run_xslt(this: This, style: u32) -> Result<crate::xslt::Output, u32> {
     };
     let sty = if core::ptr::eq(sd, d as *const Doc) { None } else { Some(unsafe { &*sd }) };
     crate::xslt::run(d, n, sty, si, &load).map_err(|e| {
-        log(&alloc::format!("w32xml: XSLT: {e}"));
-        E_FAIL
+        let mut c = e.chars();
+        let msg: String = c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default();
+        err(E_FAIL, &msg)
     })
 }
 
@@ -380,11 +415,15 @@ unsafe extern "C" fn transform_to_object(this: This, style: u32, outv: Variant) 
     if let Some((td, ti)) = node_of(target) {
         if unsafe { (*td).kind(ti) } == DOCUMENT {
             let text = alloc::format!("{}{}", o.declaration(&o.encoding), o.body);
-            return if crate::docm::load_text(td, &text, "") { S_OK } else { E_FAIL };
+            return if crate::docm::load_text(td, &text, "") { S_OK } else { err(E_FAIL, "The result of the transformation is not well-formed XML.") };
         }
-        return E_INVALIDARG;
+        return err(E_INVALIDARG, "The output must be a DOM document or a stream.");
     }
-    if crate::docm::write_stream(target, &o.bytes()) { S_OK } else { E_INVALIDARG }
+    if crate::docm::write_stream(target, &o.bytes()) { S_OK } else { err(E_INVALIDARG, "The output must be a DOM document or a stream.") }
+}
+
+pub fn bad_query(expr: &str) -> u32 {
+    err(E_FAIL, &alloc::format!("Invalid query or unknown method.\r\n-->{expr}<--"))
 }
 
 unsafe extern "C" fn select_nodes(this: This, q: u32, out: *mut u32) -> u32 {
@@ -392,10 +431,7 @@ unsafe extern "C" fn select_nodes(this: This, q: u32, out: *mut u32) -> u32 {
     let expr = from_bstr(q);
     match crate::xpath::select(d, n, &expr) {
         Ok(v) => put_obj(out, lists::new_static(dp, v)),
-        Err(()) => {
-            log(&alloc::format!("w32xml: selectNodes: cannot evaluate {expr:?}"));
-            E_FAIL
-        }
+        Err(()) => bad_query(&expr),
     }
 }
 
@@ -404,10 +440,7 @@ unsafe extern "C" fn select_single(this: This, q: u32, out: *mut u32) -> u32 {
     let expr = from_bstr(q);
     match crate::xpath::select(d, n, &expr) {
         Ok(v) => ret_node(out, dp, v.first().copied().unwrap_or(NONE)),
-        Err(()) => {
-            log(&alloc::format!("w32xml: selectSingleNode: cannot evaluate {expr:?}"));
-            E_FAIL
-        }
+        Err(()) => bad_query(&expr),
     }
 }
 
@@ -438,8 +471,8 @@ unsafe extern "C" fn get_attribute(this: This, name: u32, out: *mut Variant) -> 
 unsafe extern "C" fn set_attribute(this: This, name: u32, v: Variant) -> u32 {
     let (d, n, _) = me(this);
     let name = from_bstr(name);
-    if name.is_empty() {
-        return E_INVALIDARG;
+    if let Some(e) = crate::docm::name_err(&name) {
+        return e;
     }
     let Some(s) = v.to_string() else { return E_INVALIDARG };
     d.set_attr(n, &name, &s);
@@ -473,7 +506,7 @@ pub fn set_attr_node(dp: *mut Doc, e: usize, attr: u32) -> Result<usize, u32> {
             return Ok(NONE);
         }
         // In use by another element.
-        return Err(E_FAIL);
+        return Err(err(E_FAIL, "The Attribute node cannot be inserted because it is already an attribute of another element."));
     }
     let a = arg_node(attr, dp)?;
     let d = unsafe { &mut *dp };
@@ -515,7 +548,7 @@ unsafe extern "C" fn remove_attribute_node(this: This, attr: u32, out: *mut u32)
             d.detach(ai);
             ret_node(out, dp, ai)
         }
-        _ => E_INVALIDARG,
+        _ => err(E_INVALIDARG, "The parameter Node is not a child of this Node."),
     }
 }
 
@@ -588,8 +621,8 @@ unsafe extern "C" fn char_length(this: This, out: *mut i32) -> u32 {
 unsafe extern "C" fn substring_data(this: This, off: i32, count: i32, out: *mut u32) -> u32 {
     let (d, n, _) = me(this);
     let u = units(d, n);
-    if off < 0 || count < 0 || off as usize > u.len() {
-        return E_INVALIDARG;
+    if let Some(e) = range_err(off, count, u.len()) {
+        return e;
     }
     let end = (off as usize).saturating_add(count as usize).min(u.len());
     put_bstr(out, &from_wide(&u[off as usize..end]))
@@ -602,10 +635,20 @@ unsafe extern "C" fn append_data(this: This, s: u32) -> u32 {
     S_OK
 }
 
+fn range_err(off: i32, count: i32, len: usize) -> Option<u32> {
+    if off < 0 || off as usize > len {
+        return Some(err(E_INVALIDARG, "The offset must be 0 or a positive number that is not greater than the number of characters in the data."));
+    }
+    if count < 0 {
+        return Some(err(E_INVALIDARG, "The count must be 0 or a positive number."));
+    }
+    None
+}
+
 fn splice(d: &mut Doc, n: usize, off: i32, count: i32, with: &str) -> u32 {
     let mut u = units(d, n);
-    if off < 0 || count < 0 || off as usize > u.len() {
-        return E_INVALIDARG;
+    if let Some(e) = range_err(off, count, u.len()) {
+        return e;
     }
     let end = (off as usize).saturating_add(count as usize).min(u.len());
     let w: Vec<u16> = with.encode_utf16().collect();
@@ -632,8 +675,8 @@ unsafe extern "C" fn replace_data(this: This, off: i32, count: i32, s: u32) -> u
 unsafe extern "C" fn split_text(this: This, off: i32, out: *mut u32) -> u32 {
     let (d, n, dp) = me(this);
     let u = units(d, n);
-    if off < 0 || off as usize > u.len() {
-        return E_INVALIDARG;
+    if let Some(e) = range_err(off, 0, u.len()) {
+        return e;
     }
     let tail = from_wide(&u[off as usize..]);
     d.nodes[n].value = from_wide(&u[..off as usize]);
