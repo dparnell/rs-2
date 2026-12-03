@@ -5,7 +5,8 @@
 //! calls the server instance's callback directly and gives the result
 //! back, as Windows' DDEML would after its WM_DDE_* exchange;
 //! asynchronous transactions (TIMEOUT_ASYNC) are done at once and
-//! completed with XTYP_XACT_COMPLETE before they return.
+//! completed with XTYP_XACT_COMPLETE before they return, unless the
+//! server's callbacks are held (below).
 //!
 //! With anyone else DDEML speaks the WM_DDE_* messages, which dde.rs
 //! carries to other processes: Win32 DDEML or DDE-message programs,
@@ -22,6 +23,13 @@
 //! Data handles (HDDEDATA) are blocks of this process; one made with
 //! HDATA_APPOWNED stays until DdeFreeDataHandle, others are freed once
 //! given to DDEML (a callback's result, a poke's or execute's data).
+//!
+//! Held callbacks (DdeEnableCallback, CBR_BLOCK) keep what would call a
+//! conversation's callback until it is enabled again; DdeAbandonTransaction
+//! forgets asynchronous transactions. Registrations and monitors reach
+//! every process's DDEML instances, WIN16's and PMDDEML's too, through a
+//! shared instance list and DDEML's own messages (the "Monitors" section
+//! below; docs/WIN32.md).
 
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;

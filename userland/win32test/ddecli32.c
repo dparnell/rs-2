@@ -14,7 +14,11 @@
  * DDESERVER, in messages and with DDEML: PM's DDE bridged. Meanwhile a
  * DDEML instance of this process sees the server's XTYP_REGISTER and
  * XTYP_UNREGISTER, and a monitor (APPCLASS_MONITOR) the server process's
- * callbacks, conversations and advise loops (XTYP_MONITOR). */
+ * callbacks, conversations, advise loops and messages (XTYP_MONITOR).
+ * Held callbacks (DdeEnableCallback, CBR_BLOCK, DdeAbandonTransaction)
+ * with a server of its own process and the other's ("[block]"). Last, a
+ * PM program's DDEML server, PMXTEST DDEMLSERVER: its registrations and
+ * callbacks reach this process's instance and monitor. */
 
 #include <windows.h>
 #include <dde.h>
