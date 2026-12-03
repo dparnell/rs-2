@@ -1370,6 +1370,22 @@ static void held_tests(void)
     DdeEnableCallback(srv, 0, EC_ENABLEALL);
     pump_ms(500);
     check(cli_completes == n + 1 && cli_done_id == id1, "EC_ENABLEALL: answered");
+
+    /* The server's advise requests held: EC_ENABLEONE lets one through. */
+    DdeClientTransaction(NULL, 0, c, hszItem, CF_TEXT, XTYP_ADVSTART, 5000, &res);
+    DdeEnableCallback(srv, 0, EC_DISABLE);
+    n = advdata;
+    DdePostAdvise(srv, hszTopic, hszItem);
+    DdePostAdvise(srv, hszTopic, hszItem);
+    pump_ms(300);
+    check(advdata == n && DdeEnableCallback(srv, 0, EC_QUERYWAITING), "two XTYP_ADVREQs held by the server");
+    DdeEnableCallback(srv, 0, EC_ENABLEONE);
+    pump_ms(500);
+    check(advdata == n + 1, "EC_ENABLEONE: one of them (XTYP_ADVDATA)");
+    DdeEnableCallback(srv, 0, EC_ENABLEALL);
+    pump_ms(500);
+    check(advdata == n + 2, "EC_ENABLEALL: the other");
+    DdeClientTransaction(NULL, 0, c, hszItem, CF_TEXT, XTYP_ADVSTOP, 5000, &res);
     DdeDisconnect(c);
 }
 

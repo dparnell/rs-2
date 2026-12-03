@@ -832,6 +832,8 @@ of its own, so DDE between two of them crosses processes:
   DdeAccessData); DdeConnectList, DdeQueryConvInfo, DdeSetUserHandle,
   DdeGetLastError.
 - **Held callbacks.** DdeEnableCallback(EC_DISABLE) of a conversation
+  (its server's XTYP_ADVREQs too: DdePostAdvise holds them in its
+  queue; dwData1 counts down those of the call still to come)
   (or, with no conversation, all of the instance's and those it makes),
   or a callback answering CBR_BLOCK, holds the conversation's messages
   that would call its callback: a server's requests, pokes, executes
@@ -1236,7 +1238,8 @@ What the installer needed (each has a W16TEST check):
   the first line, `HKEY_CLASSES_ROOT\key = value` lines; not Windows'
   binary file). `REGEDIT [/s] FILE.REG` started with WinExec merges the
   file when there is no REGEDIT.EXE.
-- **A Program Manager** (`progman.rs`): when nobody answers a
+- **A Program Manager** (`progman.rs`; Win32 programs have the same
+  in W32USER, docs/WIN32.md, sharing PROGMAN.INI and the objects): when nobody answers a
   WM_DDE_INITIATE for PROGMAN (no Windows shell such as Calmira runs, no
   PM program serves it), a window of the task does, for DDEML and plain
   DDE clients: `[CreateGroup(name)]` makes a folder on the Workplace

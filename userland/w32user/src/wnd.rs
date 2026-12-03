@@ -696,6 +696,10 @@ fn holds_strings(h: u16, m: u16) -> bool {
 
 /// Deliver a message to a window's procedure (A form unless `wide`).
 pub fn deliver(hwnd: u16, msg: u16, wp: u32, lp: u32, wide: bool) -> u32 {
+    if msg == 0x03e4 {
+        // (A WM_DDE_INITIATE broadcast was answered: progman.rs.)
+        crate::progman::note_ack();
+    }
     let Some((p, uni, t)) = wnd(hwnd).map(|w| (w.proc_, w.unicode, w.tid)) else { return 0 };
     if t != tid() {
         // Another thread's window: its thread takes the message.

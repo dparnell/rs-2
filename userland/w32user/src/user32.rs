@@ -31,6 +31,7 @@ unsafe extern "C" {
     fn __w32t_DefMDIChildProcA();
     fn __w32t_DefMDIChildProcW();
     fn __w32t_Rs2DdemlProc();
+    fn __w32t_Rs2ProgmanProc();
 }
 
 /// The address programs see of an exported procedure (its entry thunk).
@@ -67,6 +68,8 @@ pub fn register_builtin() {
     // DDEML's windows (ddeml.rs).
     wnd::add_native(thunk(__w32t_Rs2DdemlProc), crate::ddeml::wnd_proc);
     wnd::register_system(crate::ddeml::CLASS, 0x8090, 0, thunk(__w32t_Rs2DdemlProc), 0, 32512, 0);
+    wnd::add_native(thunk(__w32t_Rs2ProgmanProc), crate::progman::wnd_proc);
+    wnd::register_system(crate::progman::CLASS, 0x8091, 0, thunk(__w32t_Rs2ProgmanProc), 0, 32512, 0);
     wnd::add_native(thunk(__w32t_Rs2DefFrameNative), def_frame_native);
     for (name, atom, entry, f, style, extra, brush) in classes {
         wnd::add_native(thunk(entry), f);
@@ -110,6 +113,12 @@ pub extern "stdcall" fn Rs2ComboBoxProc(h: u32, m: u32, wp: u32, lp: u32) -> u32
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn Rs2DdemlProc(h: u32, m: u32, wp: u32, lp: u32) -> u32 {
     crate::ddeml::wnd_proc(hw(h), m as u16, wp, lp)
+}
+
+/// The procedure of the Program Manager stand-in's windows (progman.rs).
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn Rs2ProgmanProc(h: u32, m: u32, wp: u32, lp: u32) -> u32 {
+    crate::progman::wnd_proc(hw(h), m as u16, wp, lp)
 }
 
 /// The MDICLIENT class's procedure.
@@ -1063,12 +1072,17 @@ fn send(h: u32, m: u32, wp: u32, lp: u32, wide: bool) -> u32 {
         crate::ddeml::monitor_msg(false, h, m, wp, lp);
     }
     if h == 0xffff || h == 0xffff_ffff {
+        let acks = crate::progman::acks();
         for t in wnd::top_levels() {
             wnd::deliver(t, m as u16, wp, lp, wide);
         }
-        // WM_DDE_INITIATE: the other processes' too (dde.rs).
+        // WM_DDE_INITIATE: the other processes' too (dde.rs); nobody
+        // answered for Program Manager: its stand-in does.
         if m & 0xffff == crate::dde::WM_DDE_INITIATE && crate::kern::host().is_none() {
             crate::dde::broadcast(m, wp, lp);
+            if crate::progman::acks() == acks {
+                crate::progman::initiate(wp, lp);
+            }
         }
         return 1;
     }

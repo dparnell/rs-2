@@ -1043,14 +1043,18 @@ pub extern "stdcall" fn DdePostAdvise(id: u32, topic: u32, item: u32) -> i32 {
     if inst(id).is_none() {
         return 0;
     }
-    post_advise_remote(id, topic, item);
-    let servers: Vec<(u32, u32)> = st().convs.iter().flatten().filter(|c| c.inst == id && !c.client && c.connected && c.remote.is_none() && (topic == 0 || c.topic == topic)).map(|c| (c.h, c.partner)).collect();
-    for (sh, ch) in servers {
-        let Some(cl) = conv(ch) else { continue };
-        let links: Vec<(u32, u32, u32)> = cl.links.iter().copied().filter(|l| item == 0 || l.0 == item).collect();
-        for (it, fmt, fl) in links {
-            advise_one(sh, it, fmt, fl);
-        }
+    // Every link of the call (another process's conversations keep theirs
+    // on the server's side, this process's on the client's), so that
+    // each XTYP_ADVREQ's dwData1 counts those still to come.
+    let mut all: Vec<(u32, u32, u32, u32)> = Vec::new();
+    let servers: Vec<(u32, u32, bool)> = st().convs.iter().flatten().filter(|c| c.inst == id && !c.client && c.connected && (topic == 0 || c.topic == topic)).map(|c| (c.h, c.partner, c.remote.is_some())).collect();
+    for (sh, ch, remote) in servers {
+        let Some(holder) = conv(if remote { sh } else { ch }) else { continue };
+        all.extend(holder.links.iter().filter(|l| item == 0 || l.0 == item).map(|l| (sh, l.0, l.1, l.2)));
+    }
+    let n = all.len() as u32;
+    for (k, (sh, it, fmt, fl)) in all.into_iter().enumerate() {
+        advise_one(sh, it, fmt, fl, n - 1 - k as u32);
     }
     1
 }
@@ -1058,7 +1062,7 @@ pub extern "stdcall" fn DdePostAdvise(id: u32, topic: u32, item: u32) -> i32 {
 /// One advise link's data: the server's XTYP_ADVREQ, then the client's
 /// XTYP_ADVDATA (this process's) or WM_DDE_DATA (another's); held while
 /// either's callbacks are.
-fn advise_one(sh: u32, it: u32, fmt: u32, fl: u32) {
+fn advise_one(sh: u32, it: u32, fmt: u32, fl: u32, left: u32) {
     let Some(c) = conv(sh) else { return };
     if !c.connected {
         return;
@@ -1068,8 +1072,8 @@ fn advise_one(sh: u32, it: u32, fmt: u32, fl: u32) {
         return;
     }
     let (id, topic, ch, remote) = (c.inst, c.topic, c.partner, c.remote.is_some());
-    // (dwData1: the links still to come: one at a time here.)
-    let d = callback(id, XTYP_ADVREQ, fmt, sh, topic, it, 0, 0, 0);
+    // dwData1: the XTYP_ADVREQs of this DdePostAdvise still to come.
+    let d = callback(id, XTYP_ADVREQ, fmt, sh, topic, it, 0, left, 0);
     if d == CBR_BLOCK {
         hold(sh, Held::AdvReq(it, fmt, fl), true);
         return;
@@ -1517,22 +1521,6 @@ fn server_message(hc: u32, m: u32, lp: u32) -> bool {
         _ => {}
     }
     true
-}
-
-/// DdePostAdvise's conversations with other processes: WM_DDE_DATA for
-/// each of their links on the item.
-fn post_advise_remote(id: u32, topic: u32, item: u32) {
-    let convs: Vec<u32> = st().convs.iter().flatten().filter(|c| c.inst == id && !c.client && c.connected && c.remote.is_some() && (topic == 0 || c.topic == topic)).map(|c| c.h).collect();
-    for hc in convs {
-        let Some(c) = conv(hc) else { continue };
-        let ctopic = c.topic;
-        let links: Vec<(u32, u32, u32)> = c.links.iter().copied().filter(|l| item == 0 || l.0 == item).collect();
-        let count = links.len() as u32;
-        let _ = (ctopic, count);
-        for (it, fmt, fl) in links {
-            advise_one(hc, it, fmt, fl);
-        }
-    }
 }
 
 // ---- Client side ----
@@ -2492,7 +2480,8 @@ fn run_held(hc: u32, h: Held) -> bool {
             }
         },
         Held::AdvReq(it, fmt, fl) => {
-            advise_one(hc, it, fmt, fl);
+            // (Held, it comes after the call: none left.)
+            advise_one(hc, it, fmt, fl, 0);
             !is_blocked(hc) || conv(hc).is_some_and(|c| c.blocked != 1)
         }
         Held::AdvData(it, fmt, data) => {

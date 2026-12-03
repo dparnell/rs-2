@@ -47,6 +47,7 @@ mod comdlg;
 mod cptab;
 mod ctl;
 mod dde;
+mod progman;
 mod ddeml;
 mod dialog;
 mod dirlist;
