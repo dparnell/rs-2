@@ -556,7 +556,7 @@ pub fn watch_start() -> (u32, u32) {
     wmon().clear();
     let (mut w, mut m) = (0u32, 0u32);
     let a = unsafe { WinDdeInitialize(&mut w, watch_cb, APPCMD_CLIENTONLY, 0) };
-    let b = unsafe { WinDdeInitialize(&mut m, watch_mon_cb, APPCLASS_MONITOR | MF_CALLBACKS | MF_CONV | MF_LINKS, 0) };
+    let b = unsafe { WinDdeInitialize(&mut m, watch_mon_cb, APPCLASS_MONITOR | MF_CALLBACKS | MF_CONV | MF_LINKS | MF_POSTMSGS, 0) };
     check("PMDDEML: an instance and a monitor to watch the Windows server", a == 0 && b == 0);
     (w, m)
 }
@@ -574,5 +574,11 @@ pub fn watch_checks(hab: u32, w: u32, m: u32) {
     );
     check("PMDDEML monitor MF_CONV: the conversation with RS2DDE|Clock", wmon().iter().any(|(k, d, n)| *k == MF_CONV && u32_at(d, 4) == 1 && n.first().is_some_and(|s| s == b"RS2DDE") && n.get(1).is_some_and(|s| s == b"Clock")));
     check("PMDDEML monitor MF_LINKS: the server's advise loop on Counter", wmon().iter().any(|(k, d, n)| *k == MF_LINKS && u32_at(d, 32) == 1 && u16_at(d, 42) == 1 && n.get(2).is_some_and(|s| s == b"Counter")));
+    // MONMSGSTRUCT: wMsg at 16, the item's offset at 32: the PM client's
+    // poke as the server's process takes it (its DDESTRUCT still there).
+    check("PMDDEML monitor MF_POSTMSGS: the poke the Windows server takes, with its item", wmon().iter().any(|(k, d, _)| *k == MF_POSTMSGS && u32_at(d, 16) == 0xa6 && str_at(d, u16_at(d, 32) as usize) == b"Text"));
+    // A Windows program's WM_DDE_DATA (its process's report): PM's
+    // message, its item a string as IBM has it.
+    check("PMDDEML monitor MF_POSTMSGS: the Windows server's WM_DDE_DATA, its item from lParam's atom", wmon().iter().any(|(k, d, _)| *k == MF_POSTMSGS && u32_at(d, 16) == 0xa3 && u32_at(d, 12) >> 16 != me && matches!(str_at(d, u16_at(d, 32) as usize), b"Counter" | b"Text" | b"Time")));
     check("PMDDEML: both uninitialized", unsafe { WinDdeUninitialize(m) != 0 && WinDdeUninitialize(w) != 0 });
 }

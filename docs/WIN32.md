@@ -400,7 +400,9 @@ told otherwise); `cargo xtask build` puts them on drive C: as
   (PMXTEST|System), in messages (a request, a poke, an execute with its
   commands back, the terminate) and with DDEML (DdeConnect, a request, a
   poke, an execute, DdeDisconnect), then a PM program's DDEML server,
-  `PMXTEST DDEMLSERVER` (PMXDDEML|Test): its XTYP_REGISTER and
+  `PMXTEST DDEMLSERVER` (PMXDDEML|Test; before it, a monitor sees PMXTEST
+  DDESERVER's own DDESTRUCT come to DDECLI32 as MF_POSTMSGS
+  WM_DDE_DATA): its XTYP_REGISTER and
   XTYP_UNREGISTER reach DDECLI32's instance and its XTYP_EXECUTE
   callback DDECLI32's monitor. The other way
   round, `RS2\PMXTEST.EXE DDEW32` (userland/pmxtest, a PM DDE client)
@@ -734,7 +736,9 @@ string handles as atoms the monitor holds; a Win32 monitor gets Win32's
 MON*STRUCT (MONCBSTRUCT 120 bytes, MONMSGSTRUCT 72) with HSZs of its
 own and hTask the sender's process ID, and a Windows task's monitor
 sees Win32 programs' DDE; PM's PMDDEML is in the list too, so its
-registrations and monitor events and Windows' cross (docs/PM.md).
+registrations and monitor events and Windows' cross (docs/PM.md); a
+monitor that asks for MF_SENDMSGS or MF_POSTMSGS gets PM programs' own
+DDE messages too (PMDDEML's hooks, set for it).
 Callbacks are held as Windows holds them:
 DdeEnableCallback(EC_DISABLE) of a conversation (or all of an
 instance's, and those it makes), or a callback's CBR_BLOCK, holds what

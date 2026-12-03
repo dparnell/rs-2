@@ -92,8 +92,9 @@ fn hmod() -> u32 {
     h
 }
 
-/// A monitor instance starts: the hooks, one more monitor.
-pub fn start() -> bool {
+/// The system hooks (HK_INPUT, HK_SENDMSG) that report every process's
+/// DDE messages.
+pub fn set_hooks() -> bool {
     let m = hmod();
     unsafe {
         if WinSetHook(0, 0, HK_INPUT, post_hook as *const () as usize, m) == 0 {
@@ -104,6 +105,22 @@ pub fn start() -> bool {
             return false;
         }
     }
+    true
+}
+
+pub fn release_hooks() {
+    let m = hmod();
+    unsafe {
+        WinReleaseHook(0, 0, HK_INPUT, post_hook as *const () as usize, m);
+        WinReleaseHook(0, 0, HK_SENDMSG, send_hook as *const () as usize, m);
+    }
+}
+
+/// A monitor instance starts: the hooks, one more monitor.
+pub fn start() -> bool {
+    if !set_hooks() {
+        return false;
+    }
     let p = count_ptr(true);
     if !p.is_null() {
         unsafe { p.write_volatile(p.read_volatile() + 1) };
@@ -112,11 +129,7 @@ pub fn start() -> bool {
 }
 
 pub fn stop() {
-    let m = hmod();
-    unsafe {
-        WinReleaseHook(0, 0, HK_INPUT, post_hook as *const () as usize, m);
-        WinReleaseHook(0, 0, HK_SENDMSG, send_hook as *const () as usize, m);
-    }
+    release_hooks();
     let p = count_ptr(false);
     if !p.is_null() {
         unsafe { p.write_volatile(p.read_volatile().saturating_sub(1)) };
@@ -296,6 +309,16 @@ fn msg_struct(hwnd: u32, msg: u32, mp1: u32, mp2: u32, lo: u16, hi: u16, s1: &[u
     w
 }
 
+/// Is `n` bytes' memory at `p` there to read (committed, readable)?
+fn readable(p: *const u8, n: u32) -> bool {
+    if p.is_null() {
+        return false;
+    }
+    let (mut cb, mut fl) = (n, 0u32);
+    // PAG_READ 1, PAG_COMMIT 0x10, PAG_FREE 0x4000
+    unsafe { os2::DosQueryMem(p as *mut u8, &mut cb, &mut fl) == 0 && fl & 0x11 == 0x11 && fl & 0x4000 == 0 && cb >= n }
+}
+
 fn cstr(p: *const u8) -> Vec<u8> {
     if p.is_null() {
         return Vec::new();
@@ -316,7 +339,7 @@ static mut LAST_POST: u32 = 0;
 /// WM_DDE_INITIATEACK as they are sent (SMHSTRUCT: mp2, mp1, msg, hwnd,
 /// model), once each (a second monitor's hook sees the same message).
 extern "C" fn send_hook(_hab: u32, smh: *const u32, _inter: u32) -> u32 {
-    if smh.is_null() || !active() {
+    if smh.is_null() || !(active() || crate::win::monitoring(MF_SENDMSGS)) {
         return 0;
     }
     let m: [u32; 5] = unsafe { core::array::from_fn(|i| smh.add(i).read_unaligned()) };
@@ -347,7 +370,7 @@ extern "C" fn send_hook(_hab: u32, smh: *const u32, _inter: u32) -> u32 {
 /// HK_INPUT (IBM's DdePostMsgHookProc): DDE messages as they are taken
 /// off a queue (PM_REMOVE), once each.
 extern "C" fn post_hook(_hab: u32, q: *const QMsg, remove: u32) -> u32 {
-    if q.is_null() || remove & 1 == 0 || !active() {
+    if q.is_null() || remove & 1 == 0 || !(active() || crate::win::monitoring(MF_POSTMSGS)) {
         return 0;
     }
     let qm = unsafe { q.read_unaligned() };
@@ -361,6 +384,10 @@ extern "C" fn post_hook(_hab: u32, q: *const QMsg, remove: u32) -> u32 {
         LAST_POST = qm.time;
     }
     let p = qm.mp2 as *const u8;
+    // (The block may be gone already: a Windows program's W32USER takes a
+    // DDESTRUCT, as the message's translation, before it removes the
+    // message.)
+    let p = if readable(p, 12) { p } else { core::ptr::null() };
     let w = if p.is_null() || qm.msg == WM_DDE_INITIATE || qm.msg == WM_DDE_INITIATEACK {
         msg_struct(qm.hwnd, qm.msg, qm.mp1, qm.mp2, 0, 0, b"", b"", 0, [0; 32])
     } else {

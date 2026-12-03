@@ -1,18 +1,21 @@
 //! Intel integrated graphics, Gen9 (Skylake, Kaby Lake, Coffee Lake):
 //! the Surface Pro 4's HD 515/520/Iris 540. The native GPU driver
-//! (docs/GPU.md, "Intel Gen9"), stage 2: the render engine runs requests
-//! from a kernel context.
+//! (docs/GPU.md, "Intel Gen9"), stages 2 and 3: the render engine runs
+//! requests from the kernel's context and from contexts with their own
+//! address spaces (mem.rs: buffer objects and 48-bit PPGTTs).
 //!
 //! The probe wakes the GPU (forcewake stays held), applies the Gen9 GT
 //! and engine workarounds, enables execlists and the engine's interrupts
-//! (MSI) and builds a logical ring context for the kernel. Each request
+//! (MSI) and builds a logical ring context for the kernel. Other contexts
+//! each have an address space (`mem::Vm`); their batches run unprivileged
+//! from it. Each request
 //! is a cache invalidation, the caller's commands, a flush and a
 //! breadcrumb (a sequence number written to the status page) followed by
 //! a user interrupt. Requests go to the hardware one at a time: the next
 //! is submitted once the context status buffer says the engine went
 //! idle. A request that does not finish is treated as a hang: the render
-//! engine is reset, its workarounds reapplied and the context rebuilt
-//! past the guilty request.
+//! engine is reset, its workarounds reapplied and the guilty context
+//! rebuilt past the request; a program's context that hung is banned.
 //!
 //! The display engine is not touched: the screen keeps the firmware's
 //! (GOP) framebuffer. With `igfxtest` on the kernel command line a kernel
@@ -22,10 +25,14 @@
 //! intel_execlists_submission.c, gen8_engine_cs.c, intel_reset.c,
 //! intel_uncore.c, intel_ggtt.c, intel_workarounds.c).
 
+pub mod mem;
 pub mod regs;
 mod selftest;
 pub mod wa;
 
+use alloc::collections::BTreeMap;
+use alloc::sync::Arc;
+use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, AtomicU8, Ordering};
 
 use super::pci;
@@ -92,31 +99,149 @@ fn clflush(mem: &Dma, off: usize, len: usize) {
     unsafe { core::arch::x86_64::_mm_mfence() };
 }
 
-/// Pages at the top of the global GTT, handed out in order and never
-/// returned (kernel objects only so far).
+/// The driver's window at the top of the global GTT: page ranges handed
+/// out first fit and given back; free entries point at the scratch page.
 struct Gtt {
     gsm: *mut u64,
-    next: u64,
-    end: u64,
+    /// Free ranges (first page, pages), in order.
+    free: Vec<(u64, u64)>,
 }
 
 unsafe impl Send for Gtt {}
 
+fn flush_gtt(m: &Mmio) {
+    m.w(GFX_FLSH_CNTL, 1);
+    let _ = m.r(GFX_FLSH_CNTL);
+}
+
 impl Gtt {
     fn alloc(&mut self, m: &Mmio, pages: usize) -> Option<Buffer> {
-        if self.next + pages as u64 > self.end {
+        let n = pages as u64;
+        let Some(i) = self.free.iter().position(|&(_, len)| len >= n) else {
             crate::println!("igfx: GTT window full");
             return None;
-        }
+        };
         let mem = Dma::new(pages * PAGE)?;
-        let first = self.next;
-        self.next += pages as u64;
+        let first = self.free[i].0;
+        if self.free[i].1 == n {
+            self.free.remove(i);
+        } else {
+            self.free[i] = (first + n, self.free[i].1 - n);
+        }
         for i in 0..pages {
             unsafe { self.gsm.add(first as usize + i).write_volatile(mem.addr(i * PAGE) | 1) };
         }
-        m.w(GFX_FLSH_CNTL, 1);
-        let _ = m.r(GFX_FLSH_CNTL);
+        flush_gtt(m);
         Some(Buffer { mem, gtt: (first * PAGE as u64) as u32, pages })
+    }
+
+    /// Give `b` back. The GPU must be done with it.
+    fn release(&mut self, m: &Mmio, b: Buffer) {
+        let first = b.gtt as u64 / PAGE as u64;
+        let n = b.pages as u64;
+        let sp = mem::scratch_page() | 1;
+        for i in 0..n {
+            unsafe { self.gsm.add((first + i) as usize).write_volatile(sp) };
+        }
+        flush_gtt(m);
+        drop(b);
+        let at = self.free.partition_point(|&(s, _)| s < first);
+        self.free.insert(at, (first, n));
+        if at + 1 < self.free.len() && self.free[at].0 + self.free[at].1 == self.free[at + 1].0 {
+            self.free[at].1 += self.free[at + 1].1;
+            self.free.remove(at + 1);
+        }
+        if at > 0 && self.free[at - 1].0 + self.free[at - 1].1 == self.free[at].0 {
+            self.free[at - 1].1 += self.free[at].1;
+            self.free.remove(at);
+        }
+    }
+
+    fn free_pages(&self) -> u64 {
+        self.free.iter().map(|&(_, n)| n).sum()
+    }
+}
+
+/// The kernel's context: privileged batches through the global GTT.
+pub const KERNEL_CTX: u32 = 1;
+/// Context IDs go in the descriptor's upper dword (21 bits on Gen9).
+const MAX_CTX_ID: u32 = (1 << 20) - 1;
+
+/// A logical ring context: its register state image, its ring and the
+/// address space its batches run in.
+struct Ctx {
+    image: Buffer,
+    ring: Buffer,
+    vm: Arc<mem::Vm>,
+    /// Ring tail (bytes).
+    tail: u32,
+    /// The next submission restores nothing (a fresh image).
+    fresh: bool,
+    /// The context workarounds go in front of the next request.
+    needs_wa: bool,
+    /// It hung the engine and takes no more requests.
+    banned: bool,
+    /// Sequence number of its last request.
+    last: u32,
+}
+
+impl Ctx {
+    /// A fresh register state (i915's __lrc_init_regs with restore
+    /// inhibited), the ring empty at `at`. `indirect` is the indirect
+    /// context batch's GTT address and size in cache lines.
+    fn init_image(&mut self, indirect: u32, at: u32) {
+        let image = &self.image;
+        let regs = |i: usize| image.dw(1024 + i);
+        let set = |i: usize, v: u32| image.set(1024 + i, v);
+        for i in 0..1024 {
+            set(i, 0);
+        }
+        let mut i = 0;
+        for g in &RCS_LAYOUT {
+            match g {
+                Group::Skip(n) => i += n,
+                Group::Lri(posted, list) => {
+                    set(i, mi_lri(list.len() as u32) | if *posted { MI_LRI_FORCE_POSTED } else { 0 });
+                    i += 1;
+                    for r in list.iter() {
+                        set(i, RCS + r);
+                        i += 2;
+                    }
+                }
+            }
+        }
+        set(i, MI_BATCH_BUFFER_END);
+        set(
+            CTX_CONTEXT_CONTROL,
+            masked_on(CTX_CTRL_INHIBIT_SYN_CTX_SWITCH)
+                | masked_off(CTX_CTRL_RESTORE_INHIBIT)
+                | CTX_CTRL_RESTORE_INHIBIT
+                | masked_off(CTX_CTRL_SAVE_INHIBIT | CTX_CTRL_RS_CTX_ENABLE),
+        );
+        let pml4 = self.vm.pml4();
+        set(CTX_PDP0_UDW, (pml4 >> 32) as u32);
+        set(CTX_PDP0_LDW, pml4 as u32);
+        set(CTX_MI_MODE + 1, (regs(CTX_MI_MODE + 1) & !STOP_RING) | STOP_RING << 16);
+        set(CTX_INDIRECT_PTR, indirect);
+        set(CTX_INDIRECT_OFFSET, INDIRECT_CTX_OFFSET_DEFAULT << 6);
+        set(CTX_RING_START, self.ring.gtt);
+        set(CTX_RING_HEAD, at);
+        set(CTX_RING_TAIL, at);
+        set(CTX_RING_CTL, (RING_SIZE - PAGE as u32) | 1);
+        clflush(&self.image.mem, 0, 2 * PAGE);
+        self.tail = at;
+        self.fresh = true;
+        self.needs_wa = true;
+    }
+
+    fn ring_write(&mut self, dws: &[u32]) {
+        for d in dws {
+            let at = self.tail as usize / 4;
+            self.ring.set(at, *d);
+            unsafe { core::arch::x86_64::_mm_clflush(self.ring.mem.ptr(at * 4)) };
+            self.tail = (self.tail + 4) % RING_SIZE;
+        }
+        unsafe { core::arch::x86_64::_mm_mfence() };
     }
 }
 
@@ -126,15 +251,12 @@ pub struct Gpu {
     gtt: Gtt,
     hws: Buffer,
     pub scratch: Buffer,
-    ctx: Buffer,
-    ring: Buffer,
-    pml4: Buffer,
     wa_bb: Buffer,
     wa_bb_bytes: u32,
-    /// Ring tail (bytes).
-    tail: u32,
-    /// The next submission restores nothing (a fresh context image).
-    fresh: bool,
+    ctxs: BTreeMap<u32, Ctx>,
+    next_ctx: u32,
+    /// The context last submitted.
+    active: u32,
     /// Last sequence number emitted.
     seqno: u32,
     pub resets: u32,
@@ -345,15 +467,19 @@ pub fn probe(d: &pci::Device) {
         m.r(PRIVATE_PAT_LO)
     );
     let part = wa::Part { device: d.device, rev, slice, subslice, iz_hash };
-    let mut gtt = Gtt { gsm, next: first, end };
-    let (Some(hws), Some(scratch), Some(ctx), Some(ring), Some(pml4), Some(wa_bb)) = (
-        gtt.alloc(&m, 1),
-        gtt.alloc(&m, 1),
-        gtt.alloc(&m, CTX_PAGES),
-        gtt.alloc(&m, RING_PAGES),
-        gtt.alloc(&m, 1),
-        gtt.alloc(&m, 1),
-    ) else {
+    if !mem::init_scratch() {
+        crate::println!("igfx: no memory for the scratch page");
+        release_forcewake(&m);
+        return;
+    }
+    let sp = mem::scratch_page() | 1;
+    for i in first..end {
+        unsafe { gsm.add(i as usize).write_volatile(sp) };
+    }
+    flush_gtt(&m);
+    let mut gtt = Gtt { gsm, free: alloc::vec![(first, end - first)] };
+    let (Some(hws), Some(scratch), Some(wa_bb), Some(kvm)) = (gtt.alloc(&m, 1), gtt.alloc(&m, 1), gtt.alloc(&m, 1), mem::Vm::new())
+    else {
         crate::println!("igfx: no memory for the kernel context");
         release_forcewake(&m);
         return;
@@ -366,28 +492,31 @@ pub fn probe(d: &pci::Device) {
         gtt,
         hws,
         scratch,
-        ctx,
-        ring,
-        pml4,
         wa_bb,
         wa_bb_bytes: (bb.len() * 4) as u32,
-        tail: 0,
-        fresh: true,
+        ctxs: BTreeMap::new(),
+        next_ctx: KERNEL_CTX,
+        active: 0,
         seqno: 0,
         resets: 0,
     };
+    mem::program_pat(&m);
     for w in wa::gt(&part) {
         w.apply(&m);
     }
     g.start_engine();
-    g.init_context(0);
+    if g.new_ctx(kvm) != Some(KERNEL_CTX) {
+        crate::println!("igfx: no memory for the kernel context");
+        release_forcewake(&m);
+        return;
+    }
     HWS.store(g.hws.mem.ptr(0) as *mut u32, Ordering::Release);
     REGS.store(m.0, Ordering::Release);
     setup_irq(d, &m);
     *GPU.lock() = Some(g);
     // The context workarounds, as the context's first request.
     match run_ctx_wa(1000) {
-        Ok(()) => crate::println!("igfx: render engine ready (execlists, kernel context at GTT {:#x})", (first * PAGE as u64)),
+        Ok(()) => crate::println!("igfx: render engine ready (execlists; GTT window from {:#x})", (first * PAGE as u64)),
         Err(e) => crate::println!("igfx: the first request failed: {e}"),
     }
     if crate::boot_info().cmdline().split_whitespace().any(|w| w.eq_ignore_ascii_case("igfxtest")) {
@@ -499,6 +628,7 @@ impl Gpu {
         for w in wa::engine() {
             w.apply(m);
         }
+        mem::program_mocs(m);
         m.w(RCS + RING_HWSTAM, !0);
         m.w(RCS + RING_MODE, masked_on(GFX_RUN_LIST_ENABLE));
         m.w(RCS + RING_MI_MODE, masked_off(STOP_RING));
@@ -511,70 +641,49 @@ impl Gpu {
         BUSY.store(false, Ordering::Release);
     }
 
-    /// A fresh register state for the kernel context (i915's
-    /// __lrc_init_regs with restore inhibited), its ring empty at `at`.
-    fn init_context(&mut self, at: u32) {
-        let regs = |i: usize| self.ctx.dw(1024 + i);
-        let set = |i: usize, v: u32| self.ctx.set(1024 + i, v);
-        for i in 0..1024 {
-            set(i, 0);
-        }
-        let mut i = 0;
-        for g in &RCS_LAYOUT {
-            match g {
-                Group::Skip(n) => i += n,
-                Group::Lri(posted, list) => {
-                    set(i, mi_lri(list.len() as u32) | if *posted { MI_LRI_FORCE_POSTED } else { 0 });
-                    i += 1;
-                    for r in list.iter() {
-                        set(i, RCS + r);
-                        i += 2;
-                    }
-                }
-            }
-        }
-        set(i, MI_BATCH_BUFFER_END);
-        set(
-            CTX_CONTEXT_CONTROL,
-            masked_on(CTX_CTRL_INHIBIT_SYN_CTX_SWITCH)
-                | masked_off(CTX_CTRL_RESTORE_INHIBIT)
-                | CTX_CTRL_RESTORE_INHIBIT
-                | masked_off(CTX_CTRL_SAVE_INHIBIT | CTX_CTRL_RS_CTX_ENABLE),
-        );
-        let pml4 = self.pml4.mem.addr(0);
-        set(CTX_PDP0_UDW, (pml4 >> 32) as u32);
-        set(CTX_PDP0_LDW, pml4 as u32);
-        set(CTX_MI_MODE + 1, (regs(CTX_MI_MODE + 1) & !STOP_RING) | STOP_RING << 16);
-        set(CTX_INDIRECT_PTR, self.wa_bb.gtt | self.wa_bb_bytes / 64);
-        set(CTX_INDIRECT_OFFSET, INDIRECT_CTX_OFFSET_DEFAULT << 6);
-        set(CTX_RING_START, self.ring.gtt);
-        set(CTX_RING_HEAD, at);
-        set(CTX_RING_TAIL, at);
-        set(CTX_RING_CTL, (RING_SIZE - PAGE as u32) | 1);
-        clflush(&self.ctx.mem, 0, 2 * PAGE);
-        self.tail = at;
-        self.fresh = true;
+    fn indirect(&self) -> u32 {
+        self.wa_bb.gtt | self.wa_bb_bytes / 64
     }
 
-    fn ring_write(&mut self, dws: &[u32]) {
-        for d in dws {
-            let at = self.tail as usize / 4;
-            self.ring.set(at, *d);
-            unsafe { core::arch::x86_64::_mm_clflush(self.ring.mem.ptr(at * 4)) };
-            self.tail = (self.tail + 4) % RING_SIZE;
+    /// A new context with address space `vm`.
+    fn new_ctx(&mut self, vm: Arc<mem::Vm>) -> Option<u32> {
+        if self.ctxs.len() as u32 >= MAX_CTX_ID - 1 {
+            return None;
         }
-        unsafe { core::arch::x86_64::_mm_mfence() };
+        while self.ctxs.contains_key(&self.next_ctx) || self.next_ctx == 0 {
+            self.next_ctx = if self.next_ctx >= MAX_CTX_ID { KERNEL_CTX + 1 } else { self.next_ctx + 1 };
+        }
+        let m = self.m;
+        let image = self.gtt.alloc(&m, CTX_PAGES)?;
+        let Some(ring) = self.gtt.alloc(&m, RING_PAGES) else {
+            self.gtt.release(&m, image);
+            return None;
+        };
+        let mut c = Ctx { image, ring, vm, tail: 0, fresh: true, needs_wa: true, banned: false, last: self.seqno };
+        c.init_image(self.indirect(), 0);
+        let id = self.next_ctx;
+        self.ctxs.insert(id, c);
+        Some(id)
     }
 
-    /// Put a request in the ring and submit the context. The engine must
-    /// be idle.
-    fn submit_locked(&mut self, body: &[u32]) -> u32 {
-        self.seqno = self.seqno.wrapping_add(1);
-        let seqno = self.seqno;
+    /// Put a request in context `id`'s ring and submit the context. The
+    /// engine must be idle.
+    fn submit_locked(&mut self, id: u32, body: &[u32]) -> Result<u32, Error> {
+        if body.len() * 4 + 512 > RING_SIZE as usize {
+            return Err(Error::TooBig);
+        }
+        let part = self.part;
+        let breadcrumb = self.hws.addr(SEQNO_DW);
+        let seqno = self.seqno.wrapping_add(1);
+        let c = self.ctxs.get_mut(&id).ok_or(Error::NoContext)?;
+        if c.banned {
+            return Err(Error::Banned);
+        }
         // Invalidate (gen8_emit_flush_rcs; Gen9 wants a null PIPE_CONTROL
-        // before invalidating the VF cache).
-        self.ring_write(&pipe_control(0, 0));
-        self.ring_write(&pipe_control(
+        // before invalidating the VF cache). The TLB invalidation makes
+        // page table changes since the last request visible.
+        c.ring_write(&pipe_control(0, 0));
+        c.ring_write(&pipe_control(
             PC_CS_STALL
                 | PC_TLB_INVALIDATE
                 | PC_INSTRUCTION_CACHE_INVALIDATE
@@ -586,39 +695,39 @@ impl Gpu {
                 | PC_STORE_DATA_INDEX,
             PPHWSP_SCRATCH_ADDR,
         ));
-        self.ring_write(body);
+        if c.needs_wa {
+            c.ring_write(&wa::context_lri(&part));
+            c.needs_wa = false;
+        }
+        c.ring_write(body);
         if body.len() % 2 != 0 {
-            self.ring_write(&[MI_NOOP]);
+            c.ring_write(&[MI_NOOP]);
         }
         // Flush, then the breadcrumb (gen8_emit_fini_breadcrumb_rcs).
-        self.ring_write(&pipe_control(
+        c.ring_write(&pipe_control(
             PC_CS_STALL | PC_TLB_INVALIDATE | PC_RENDER_TARGET_CACHE_FLUSH | PC_DEPTH_CACHE_FLUSH | PC_DC_FLUSH_ENABLE,
             0,
         ));
-        self.ring_write(&[
-            PIPE_CONTROL,
-            PC_FLUSH_ENABLE | PC_CS_STALL | PC_QW_WRITE | PC_GLOBAL_GTT,
-            self.hws.addr(SEQNO_DW),
-            0,
-            seqno,
-            0,
-        ]);
-        self.ring_write(&[MI_USER_INTERRUPT, MI_ARB_ON_OFF | MI_ARB_ENABLE, MI_ARB_CHECK, MI_NOOP]);
-        self.ctx.set(1024 + CTX_RING_TAIL, self.tail);
-        clflush(&self.ctx.mem, PAGE + CTX_RING_TAIL * 4, 4);
-        let mut desc = self.ctx.gtt | CTX_LEGACY_64B | CTX_VALID | CTX_PRIVILEGE;
-        if self.fresh {
+        c.ring_write(&[PIPE_CONTROL, PC_FLUSH_ENABLE | PC_CS_STALL | PC_QW_WRITE | PC_GLOBAL_GTT, breadcrumb, 0, seqno, 0]);
+        c.ring_write(&[MI_USER_INTERRUPT, MI_ARB_ON_OFF | MI_ARB_ENABLE, MI_ARB_CHECK, MI_NOOP]);
+        c.image.set(1024 + CTX_RING_TAIL, c.tail);
+        clflush(&c.image.mem, PAGE + CTX_RING_TAIL * 4, 4);
+        let mut desc = c.image.gtt | CTX_LEGACY_64B | CTX_VALID | CTX_PRIVILEGE;
+        if c.fresh {
             desc |= CTX_FORCE_RESTORE;
-            self.fresh = false;
+            c.fresh = false;
         }
+        c.last = seqno;
+        self.seqno = seqno;
+        self.active = id;
         BUSY.store(true, Ordering::Release);
         let m = &self.m;
         // Port 1 (empty), then port 0; upper dword (context ID) first.
         m.w(RCS + RING_ELSP, 0);
         m.w(RCS + RING_ELSP, 0);
-        m.w(RCS + RING_ELSP, 1);
+        m.w(RCS + RING_ELSP, id);
         m.w(RCS + RING_ELSP, desc);
-        seqno
+        Ok(seqno)
     }
 
     /// Reset the render engine (i915's gen8_engine_reset_prepare,
@@ -652,8 +761,17 @@ impl Gpu {
         self.start_engine();
         // Everything submitted counts as finished (the hung request failed).
         self.hws.set(SEQNO_DW, self.seqno);
-        let at = self.tail;
-        self.init_context(at);
+        // The active context's state was not saved: start it again past
+        // the request. A program's context that hung takes no more.
+        let (active, indirect) = (self.active, self.indirect());
+        if let Some(c) = self.ctxs.get_mut(&active) {
+            let at = c.tail;
+            c.init_image(indirect, at);
+            if active != KERNEL_CTX {
+                c.banned = true;
+                crate::println!("igfx: context {active} hung the GPU; banned");
+            }
+        }
         dump(&m, "after reset");
         true
     }
@@ -695,6 +813,12 @@ pub enum Error {
     Stuck,
     /// The request did not finish in time; the engine was reset.
     Hang,
+    /// The context hung the GPU before and takes no more requests.
+    Banned,
+    NoContext,
+    NoMemory,
+    /// More commands than the ring takes in one request.
+    TooBig,
 }
 
 impl core::fmt::Display for Error {
@@ -703,6 +827,10 @@ impl core::fmt::Display for Error {
             Error::NoGpu => "no GPU",
             Error::Stuck => "engine stuck busy",
             Error::Hang => "GPU hang (engine reset)",
+            Error::Banned => "context banned after a GPU hang",
+            Error::NoContext => "no such GPU context",
+            Error::NoMemory => "out of memory",
+            Error::TooBig => "request too big",
         })
     }
 }
@@ -713,8 +841,14 @@ fn pace() {
     }
 }
 
-/// Queue `body` on the render engine; returns its sequence number.
+/// Queue `body` on the render engine in the kernel's context; returns its
+/// sequence number.
 pub fn submit(body: &[u32]) -> Result<u32, Error> {
+    submit_to(KERNEL_CTX, body)
+}
+
+/// Queue `body` in context `ctx`.
+pub fn submit_to(ctx: u32, body: &[u32]) -> Result<u32, Error> {
     let m = regs().ok_or(Error::NoGpu)?;
     loop {
         let idle = EVENT.wait(2000, pace, || {
@@ -729,7 +863,7 @@ pub fn submit(body: &[u32]) -> Result<u32, Error> {
         if BUSY.load(Ordering::Acquire) {
             continue;
         }
-        return Ok(g.submit_locked(body));
+        return g.submit_locked(ctx, body);
     }
 }
 
@@ -765,17 +899,64 @@ pub fn reset() -> Result<(), Error> {
     r
 }
 
-/// Run `body` and wait for it.
+/// Run `body` in the kernel's context and wait for it.
 pub fn run(body: &[u32], ms: u64) -> Result<u32, Error> {
-    let s = submit(body)?;
+    run_on(KERNEL_CTX, body, ms)
+}
+
+/// Run `body` in context `ctx` and wait for it.
+pub fn run_on(ctx: u32, body: &[u32], ms: u64) -> Result<u32, Error> {
+    let s = submit_to(ctx, body)?;
     wait_seqno(s, ms)?;
     Ok(s)
 }
 
+/// An empty request in the kernel's context: loads the context
+/// workarounds when its image is fresh.
 fn run_ctx_wa(ms: u64) -> Result<(), Error> {
-    let part = GPU.lock().as_ref().ok_or(Error::NoGpu)?.part;
-    let s = submit(&wa::context_lri(&part))?;
-    wait_seqno(s, ms)
+    run(&[], ms).map(|_| ())
+}
+
+/// The commands that run a batch buffer at `va` in the context's address
+/// space, unprivileged (gen8_emit_bb_start).
+pub fn bb_start(va: u64) -> [u32; 6] {
+    [MI_ARB_ON_OFF | MI_ARB_ENABLE, MI_BATCH_BUFFER_START | MI_BB_PPGTT, va as u32, (va >> 32) as u32, MI_ARB_ON_OFF, MI_NOOP]
+}
+
+/// Run the batch buffer at `va` in context `ctx` and wait for it.
+pub fn exec(ctx: u32, va: u64, ms: u64) -> Result<u32, Error> {
+    run_on(ctx, &bb_start(va), ms)
+}
+
+/// A context whose batches run in address space `vm`.
+pub fn context_create(vm: Arc<mem::Vm>) -> Result<u32, Error> {
+    GPU.lock().as_mut().ok_or(Error::NoGpu)?.new_ctx(vm).ok_or(Error::NoMemory)
+}
+
+/// Destroy context `ctx` once its last request is done and the engine
+/// has switched away from it.
+pub fn context_destroy(ctx: u32) -> Result<(), Error> {
+    if ctx == KERNEL_CTX {
+        return Err(Error::NoContext);
+    }
+    let m = regs().ok_or(Error::NoGpu)?;
+    let last = with(|g| g.ctxs.get(&ctx).map(|c| c.last)).flatten().ok_or(Error::NoContext)?;
+    let _ = wait_seqno(last, 1000);
+    EVENT.wait(1000, pace, || {
+        process_csb(&m);
+        !BUSY.load(Ordering::Acquire)
+    });
+    let mut g = GPU.lock();
+    let g = g.as_mut().ok_or(Error::NoGpu)?;
+    let c = g.ctxs.remove(&ctx).ok_or(Error::NoContext)?;
+    g.gtt.release(&m, c.image);
+    g.gtt.release(&m, c.ring);
+    Ok(())
+}
+
+/// Whether context `ctx` was banned for hanging the GPU.
+pub fn context_banned(ctx: u32) -> Option<bool> {
+    with(|g| g.ctxs.get(&ctx).map(|c| c.banned)).flatten()
 }
 
 /// Run `f` with the driver state.
@@ -790,6 +971,18 @@ impl Gpu {
     pub fn alloc(&mut self, pages: usize) -> Option<Buffer> {
         let m = self.m;
         self.gtt.alloc(&m, pages)
+    }
+    /// Give back a buffer from `alloc`; the GPU must be done with it.
+    pub fn release(&mut self, b: Buffer) {
+        let m = self.m;
+        self.gtt.release(&m, b)
+    }
+    /// Free pages in the driver's global GTT window.
+    pub fn gtt_free_pages(&self) -> u64 {
+        self.gtt.free_pages()
+    }
+    pub fn contexts(&self) -> usize {
+        self.ctxs.len()
     }
 }
 

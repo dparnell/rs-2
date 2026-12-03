@@ -266,7 +266,10 @@ fn pm_window(h: u16) -> u32 {
 }
 
 /// Enter (or update) an instance in the list.
+static HOOKED: Global<Vec<u32>> = Global::new(Vec::new());
+
 fn register_inst(i: &Inst) {
+    pm_hooks(i.id, is_monitor(i.flags) && i.flags & (MF_SENDMSGS | MF_POSTMSGS) != 0, HOOKED.get());
     let pm = pm_window(i.wnd);
     let Some(r) = registry() else { return };
     if pm == 0 {
@@ -342,14 +345,18 @@ fn monitor_with(mf: u32, make: impl FnOnce() -> Vec<u8>) {
     // shows them by its own handles (a task handle or window handle is
     // a selector or number of one process).
     let cb = u16::from_le_bytes([bytes[0], bytes[1]]) as usize;
-    if bytes.len() == cb + 8 {
+    let message = bytes.len() == cb + 8;
+    if message {
         bytes.splice(cb..cb, crate::dde::pid().to_le_bytes());
+        // Which of lParam's words are atoms the monitor holds.
+        bytes.extend_from_slice(&0u32.to_le_bytes());
     } else {
         bytes.extend_from_slice(&crate::dde::pid().to_le_bytes());
         bytes.extend_from_slice(&[0; 8]);
     }
     let fields = hsz_fields(mf);
     let atom = |b: &[u8], at: usize| u16::from_le_bytes([b[at], b[at + 1]]);
+    let lp_words = if message { lparam_atoms(mf, &bytes) } else { 0 };
     for (pm, fl) in instances() {
         if is_monitor(fl) && fl & mf != 0 {
             // The monitor holds the strings until it has seen them (they
@@ -365,11 +372,35 @@ fn monitor_with(mf: u32, make: impl FnOnce() -> Vec<u8>) {
             if !fields.is_empty() {
                 bytes[cb + 4..cb + 8].copy_from_slice(&held.to_le_bytes());
             }
+            let mut lp_held = 0u32;
+            for k in 0..2 {
+                if lp_words & 1 << k != 0 && add_atom_ref(atom(&bytes, 14 + 2 * k)) != 0 {
+                    lp_held |= 1 << k;
+                }
+            }
+            if message {
+                bytes[cb + 12..cb + 16].copy_from_slice(&lp_held.to_le_bytes());
+            }
             if !give_post(pm, WM_DDEML_MONITOR, (mf >> 24) as u16, &bytes) {
                 release(&bytes, fields, held);
+                release(&bytes, &[14, 16], lp_held);
             }
         }
     }
+}
+
+/// A MONMSGSTRUCT's lParam words that may be atoms (bit 0 the low word, 1
+/// the high): WM_DDE_INITIATE's application and topic (and those of the
+/// ACK sent in answer), an item; those that are.
+fn lparam_atoms(mf: u32, b: &[u8]) -> u32 {
+    let w = |at: usize| u16::from_le_bytes([b[at], b[at + 1]]);
+    let may = match w(10) {
+        WM_DDE_INITIATE => 3,
+        WM_DDE_ACK if mf == MF_SENDMSGS => 3,
+        WM_DDE_ACK | WM_DDE_REQUEST | WM_DDE_UNADVISE | WM_DDE_DATA | WM_DDE_POKE | WM_DDE_ADVISE => 2,
+        _ => 0,
+    };
+    (0..2).filter(|&k| may & 1 << k != 0 && w(14 + 2 * k) >= 0xc000 && !global_atom_name(w(14 + 2 * k)).is_empty()).fold(0, |m, k| m | 1 << k)
 }
 
 /// Where the string handles of each MON*STRUCT are.
@@ -435,12 +466,15 @@ fn monitor_event(h: u16, mf: u16, p: *mut u8) {
     let cb = unsafe { (p as *const u16).read_unaligned() } as usize;
     let mut bytes = unsafe { core::slice::from_raw_parts(p, cb.max(2)) }.to_vec();
     let tail = |i: usize| unsafe { (p.add(cb + 4 * i) as *const u32).read_unaligned() };
-    let (from, to, wp) = (tail(0), tail(1), tail(2));
+    let message = (mf as u32) << 24 & (MF_SENDMSGS | MF_POSTMSGS) != 0;
+    let (from, to, wp, lp_held) = (tail(0), tail(1), tail(2), if message { tail(3) } else { 0 });
     // (Not a message: the strings held for us.)
     let (fields, held) = (hsz_fields((mf as u32) << 24), to);
     unsafe { os2::DosFreeMem(p) };
-    // The sender's handles as this task knows them.
-    if from != crate::dde::pid() {
+    // The sender's handles as this task knows them (a PM message's report
+    // has none: its PM windows name them).
+    let pm_msg = (mf as u32) << 24 & (MF_SENDMSGS | MF_POSTMSGS) != 0 && bytes.len() >= 4 && u16::from_le_bytes([bytes[2], bytes[3]]) == 0;
+    if from != crate::dde::pid() || pm_msg {
         let mut put = |at: usize, v: u16| {
             if at + 2 <= bytes.len() {
                 bytes[at..at + 2].copy_from_slice(&v.to_le_bytes());
@@ -462,6 +496,7 @@ fn monitor_event(h: u16, mf: u16, p: *mut u8) {
         free_data(data);
     }
     release(&bytes, fields, held);
+    release(&bytes, &[14, 16], lp_held);
 }
 
 /// MF_HSZ_INFO: a string handle made, kept or freed.
@@ -1465,6 +1500,7 @@ pub fn call(ord: u32, a: &mut Pascal) -> u32 {
             }
             let ins = d().insts.remove(i);
             unregister_inst(&ins);
+            pm_hooks(ins.id, false, HOOKED.get());
             for s in ins.services {
                 delete_global_atom(s);
             }
@@ -1525,11 +1561,19 @@ pub fn call(ord: u32, a: &mut Pascal) -> u32 {
         }
         // DdeQueryConvInfo(hConv, idTransaction, pConvInfo)
         9 => {
-            let (hc, _xid, p) = (a.l(), a.l(), a.p());
+            let (hc, xid, p) = (a.l(), a.l(), a.p());
             let Some(c) = conv(hc) else { return 0 };
             if p.is_null() {
                 return 0;
             }
+            // An asynchronous transaction's (not QID_SYNC): the one under
+            // way, or none such.
+            if xid != QID_SYNC && !c.xact.is_some_and(|x| x.3 == xid && !x.4) {
+                let id = c.inst;
+                set_error(id, DMLERR_UNFOUND_QUEUE_ID);
+                return 0;
+            }
+            let Some(c) = conv(hc) else { return 0 };
             let cb = (unsafe { (p as *const u32).read_unaligned() } as usize).clamp(4, 58);
             let mut b = [0u8; 58];
             b[0..4].copy_from_slice(&(cb as u32).to_le_bytes());
@@ -1800,4 +1844,33 @@ fn post_advise(id: u32, topic: u16, item: u16) -> bool {
     }
     let _ = (XTYP_ERROR, DMLERR_DLL_NOT_INITIALIZED, ST_BLOCKED, QID_SYNC, XTYP_MASK, send as fn(u16, u16, u16, u32) -> u32);
     true
+}
+
+/// PMDDEML's system hooks for a monitor of ours that wants messages
+/// (MF_SENDMSGS, MF_POSTMSGS): PM programs' own DDE messages then reach
+/// it too (PMDDEML's Rs2DdeWinHooks, ordinal 200). `hooked`: the
+/// instances that have them set.
+fn pm_hooks(id: u32, want: bool, hooked: &mut Vec<u32>) {
+    if want == hooked.contains(&id) {
+        return;
+    }
+    static F: Global<usize> = Global::new(0);
+    if *F.get() == 0 {
+        let (mut m, mut f) = (0u32, 0usize);
+        let mut fail = [0u8; 16];
+        unsafe {
+            if os2::DosLoadModule(fail.as_mut_ptr(), fail.len() as u32, b"PMDDEML\0".as_ptr(), &mut m) != 0 || os2::DosQueryProcAddr(m, 200, core::ptr::null(), &mut f) != 0 {
+                return;
+            }
+        }
+        *F.get() = f;
+    }
+    let f: extern "C" fn(u32) -> u32 = unsafe { core::mem::transmute(*F.get()) };
+    if f(want as u32) != 0 || !want {
+        if want {
+            hooked.push(id);
+        } else {
+            hooked.retain(|&x| x != id);
+        }
+    }
 }

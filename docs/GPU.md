@@ -1089,8 +1089,8 @@ Stages:
    the engine is idle in legacy mode at boot. The command ran in under a
    millisecond; the context status buffer read idle-to-active, then
    complete + active-to-idle for context 1, with no errors or faults.
-2. **Engine bring-up** (`kernel/src/drivers/igfx/`, written, not yet
-   run on the Surface): forcewake is held while the driver runs; i915's
+2. **Engine bring-up** (`kernel/src/drivers/igfx/`, done; self-test
+   7/7 PASS on the Surface, build 1845): forcewake is held while the driver runs; i915's
    Gen9/Skylake GT and render engine workarounds are applied at start
    and after each reset, the context workarounds are the kernel
    context's first request, and the Gen9 indirect context batch (L3
@@ -1108,15 +1108,42 @@ Stages:
    context), 200 requests, a GGTT batch of 64 stores timed by the CS
    timestamp, and a spinning batch caught and reset, then a request
    after the reset. `noigfx` leaves the GPU alone.
+   On the Surface: all 10 GT/engine and 9 context workarounds held; 200
+   requests took 166 ms (200 user and 399 context switch interrupts by
+   MSI, 0 errors); the 64-store batch took 509 timestamp ticks (42 us);
+   the spinning batch was caught after 505 ms (IPEHR showed the
+   MI_BATCH_BUFFER_START it looped on), the reset left the engine idle
+   with no errors, and the next request and the engine workarounds were
+   fine. The firmware maps only GTT pages 0-0x2000 (its framebuffer);
+   the rest of the GTT is garbage, some of it with the present bit set
+   and by chance pointing into stolen memory, so the driver checks only
+   the firmware's run of entries from the plane surface.
    Left for later: pipelining (both ELSP ports, lite restore with
    WaIdleLiteRestore's tail padding), a watchdog for requests nobody
    waits on, MOCS and private PAT tables (stage 3, with user memory),
    the register whitelist (RING_FORCE_TO_NONPRIV) for user batches, the
    copy engine, RC6 and frequency control (RPS); the render "golden"
    state is not needed by iris, which programs its own.
-3. **Memory**: buffer objects in system memory (Skylake has an LLC, so
-   cached CPU maps are coherent), per-process 48-bit PPGTTs with softpin,
-   GTT space management.
+3. **Memory** (`kernel/src/drivers/igfx/mem.rs`, written; the page
+   table code passes `igfxmemtest` in QEMU, the GPU side not yet run on
+   the Surface): buffer objects are pages of system memory (Skylake's LLC
+   keeps cached CPU maps coherent with the GPU). Each address space is a
+   4-level, 48-bit PPGTT with buffers bound where the caller says
+   (softpin); unused entries at every level point at shared scratch
+   tables and a scratch page, so stray GPU accesses land there instead of
+   faulting. i915's private PAT and Skylake MOCS tables (uncached, PTE,
+   cached and the L3 eviction entry) are programmed, the MOCS again after
+   each engine reset. The driver's global GTT window hands ranges out
+   and takes them back. Contexts other than the kernel's each have an
+   address space; their batches run unprivileged from it
+   (MI_BATCH_BUFFER_START with the PPGTT bit), each new context's first
+   request loads the context workarounds, and a context that hangs the
+   GPU is banned while the others go on. `igfxtest` adds: PAT and MOCS
+   read back, a batch in a program's address space (and a stray write
+   landing in the scratch page), the same address in two address spaces,
+   a buffer across the 1 GB boundary, unbinding, a program's hanging
+   batch, and everything given back. `igfxmemtest` checks the page table
+   code on the CPU alone (any machine).
 4. **Interface**: RS2API calls in the shape of i915's ioctls: GETPARAM,
    QUERY (engines, topology), GEM_CREATE, MMAP_OFFSET, EXECBUFFER2 with
    pinned addresses and fences, GEM_WAIT, CONTEXT_CREATE, syncobjs.

@@ -218,7 +218,7 @@ static void messages(const char *exe)
 /* ---- Another process's registrations, a monitor ---- */
 
 static DWORD watch, mon;
-static int registered, unregistered, mon_exec, mon_conv, mon_link, mon_msgs;
+static int registered, unregistered, mon_exec, mon_conv, mon_link, mon_msgs, mon_pm_data, mon_item;
 static char reg_svc[64], reg_spec[64];
 /* The service whose registrations are counted. */
 static const char *watch_name = "RS2DDE";
@@ -282,6 +282,18 @@ static HDDEDATA CALLBACK MonCallback(UINT type, UINT fmt, HCONV conv, HSZ hsz1, 
         /* The server's WM_DDE_DATA to our window. */
         if (m && m->cb == sizeof *m && (DWORD)(ULONG_PTR)m->hTask != me && m->wMsg == WM_DDE_DATA && m->hwndTo == hMain)
             mon_msgs++;
+        /* Any process's (a PM program's DDESTRUCT as PMDDEML's hooks see
+         * it taken off our queue). */
+        if (m && m->cb == sizeof *m && m->wMsg == WM_DDE_DATA && m->hwndTo == hMain)
+            mon_pm_data++;
+        /* Its item: the atom in lParam's high word (held for us). */
+        if (m && m->cb == sizeof *m && m->wMsg == WM_DDE_DATA && m->hwndTo == hMain) {
+            char it[32];
+            it[0] = 0;
+            GlobalGetAtomNameA((ATOM)m->dmhd.uiHi, it, sizeof it);
+            if (lstrcmpiA(it, "Time") == 0 || lstrcmpiA(it, "Text") == 0 || lstrcmpiA(it, "Counter") == 0 || lstrcmpiA(it, "Greeting") == 0)
+                mon_item++;
+        }
         DdeUnaccessData(hdata);
         break;
     }
@@ -314,6 +326,7 @@ static void watch_end(void)
     check(mon_link > 0, "XTYP_MONITOR MF_LINKS: the server's advise loop on Counter");
     check(mon_exec > 0, "XTYP_MONITOR MF_CALLBACKS: the server's XTYP_EXECUTE");
     check(mon_msgs > 0, "XTYP_MONITOR MF_POSTMSGS: the server's WM_DDE_DATA to us");
+    check(mon_item > 0, "MF_POSTMSGS: its item, the atom in lParam's high word, still there for the monitor");
     check(DdeUninitialize(mon) && DdeUninitialize(watch), "DdeUninitialize of both");
 }
 
@@ -717,6 +730,9 @@ static void pm_server(void)
     int n;
 
     out("ddecli32: a PM program's DDE server (PMXTEST DDESERVER)\n");
+    /* A monitor: the PM server's own DDE messages reach it too. */
+    mon_pm_data = mon_item = 0;
+    watch_start();
     initiate_with(PMXTEST, "PMXTEST", "System");
     check(server != 0, "WM_DDE_INITIATE reaches the PM server: WM_DDE_ACK (its WM_DDE_INITIATEACK)");
     if (server) {
@@ -734,6 +750,10 @@ static void pm_server(void)
         check(terminated, "WM_DDE_TERMINATE: the PM server terminates too");
         server = 0;
     }
+    delay(300);
+    check(mon_pm_data > 0, "XTYP_MONITOR MF_POSTMSGS: the PM server's own DDE message (its DDESTRUCT's WM_DDE_DATA to us)");
+    check(mon_item > 0, "MF_POSTMSGS: the DDESTRUCT's item as an atom in lParam's high word");
+    check(DdeUninitialize(mon) && DdeUninitialize(watch), "DdeUninitialize of the monitor");
 
     /* DDEML: the server (started again) as a DDEML client sees it. */
     out("ddecli32: DDEML with the PM server\n");

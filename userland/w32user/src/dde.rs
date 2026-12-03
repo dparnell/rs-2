@@ -815,8 +815,16 @@ pub fn from_pm(m: u32, mp1: u32, mp2: u32, time: u32) -> (u16, u32, u32) {
         }
         _ => (WM_DDE_TERMINATE as u16, server, 0),
     };
+    // The block stays until the next one is translated: the message is
+    // still to be removed from the queue, and PMDDEML's input hook (a
+    // monitor's) reads it then. (Kept, its address is not the next
+    // block's either, whose key would be this one's in the same tick.)
+    static KEPT: Global<usize> = Global::new(0);
     if !p.is_null() {
-        unsafe { os2::DosFreeMem(p) };
+        let old = core::mem::replace(KEPT.get(), p as usize);
+        if old != 0 && old != p as usize {
+            unsafe { os2::DosFreeMem(old as *mut u8) };
+        }
     }
     if cache {
         let seen = &mut pending().seen;

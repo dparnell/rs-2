@@ -25,3 +25,4 @@ WinDdeReconnect 123
 WinDdeSetUserHandle 124
 WinDdeUninitialize 126
 WinDdeQueryModuleVersion 127
+Rs2DdeWinHooks 200

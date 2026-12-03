@@ -1710,7 +1710,18 @@ program's monitor events reach PMDDEML monitors as IBM's MON*STRUCTs
 high word, WM_DDE_* messages named as PM's), and PMDDEML's reports
 (string handles, callbacks, errors, conversations, links, and the
 messages its monitors' hooks see) reach the Windows monitors in WIN16's
-16-bit form. `PMXTEST DDEW32` and `DDEW16` check the first way with a
+16-bit form. A Windows monitor that asks for messages (MF_SENDMSGS,
+MF_POSTMSGS) has PMDDEML's system hooks set for it (`Rs2DdeWinHooks`,
+rs2's ordinal 200, which W32USER and WIN16 call), so PM programs' own
+DDE (WinDdeInitiate, WinDdePostMsg, no DDEML) reaches it too, with no PM
+monitor running: the message named as Windows', hwndTo and wParam
+mapped from the PM windows, lParam atoms (held for the monitor) of the
+DDEINIT's application and topic or the DDESTRUCT's item, with its
+format or an ACK's status. The other way, a Windows message's lParam
+atoms become the PM monitor's strings (IBM's MONMSGSTRUCT offsets). (W32USER and WIN16 translate a PM DDE
+message before it is removed from the queue; both keep its DDESTRUCT
+until they translate the next, so the input hook still reads its status,
+format and item. The hook reads a DDESTRUCT only while it is there.) `PMXTEST DDEW32` and `DDEW16` check the first way with a
 PMDDEML instance and monitor watching DDESRV32 and DDESRV16; DDECLI32
 (docs/WIN32.md) the other with `PMXTEST DDEMLSERVER`.
 
