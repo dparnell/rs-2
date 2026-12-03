@@ -29,6 +29,7 @@ mod exports;
 mod handles;
 mod mon;
 mod pm;
+mod win;
 
 use conv::*;
 use handles::*;
@@ -207,6 +208,7 @@ pub extern "C" fn WinDdeInitialize(pid: *mut u32, pfn: Option<Callback>, af: u32
             return DMLERR_INVALIDPARAMETER;
         };
         i.flags = (af & 0x7fff_f000) | (i.flags & 0x8000_0fff);
+        win::enter(cur, i.flags);
         set_error(0, 0);
         return 0;
     }
@@ -249,6 +251,7 @@ pub extern "C" fn WinDdeInitialize(pid: *mut u32, pfn: Option<Callback>, af: u32
         WinSetWindowPtr(agent, 0, Box::into_raw(i) as u32);
         pid.write_unaligned(agent);
     }
+    win::enter(agent, af | APPCMD_FILTERINITS);
     set_error(0, 0);
     0
 }
@@ -259,6 +262,7 @@ pub extern "C" fn WinDdeInitialize(pid: *mut u32, pfn: Option<Callback>, af: u32
 pub extern "C" fn WinDdeUninitialize(inst: u32) -> u32 {
     let Some(i) = valid_instance(inst) else { return 0 };
     let frame = i.frame;
+    win::leave(inst);
     if i.flags & APPCLASS_MONITOR != 0 {
         i.flags &= !APPCLASS_MONITOR;
         mon::stop();
@@ -278,6 +282,8 @@ pub extern "C" fn WinDdeUninitialize(inst: u32) -> u32 {
 /// Tell the other instances (every frame on the desktop) about a
 /// registered service: mp1 the instance, mp2 a system atom of the name.
 fn broadcast_name(inst: u32, msg: u32, hsz: u32) {
+    // The Windows DDEMLs' instances too (win.rs).
+    win::register(inst, hsz, msg == AM_REGISTER);
     let Some((mut s, _, _)) = string(hsz) else { return };
     s.push(0);
     let t = unsafe { WinQuerySystemAtomTable() };

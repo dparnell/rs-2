@@ -220,13 +220,15 @@ static void messages(const char *exe)
 static DWORD watch, mon;
 static int registered, unregistered, mon_exec, mon_conv, mon_link, mon_msgs;
 static char reg_svc[64], reg_spec[64];
+/* The service whose registrations are counted. */
+static const char *watch_name = "RS2DDE";
 
 static HDDEDATA CALLBACK WatchCallback(UINT type, UINT fmt, HCONV conv, HSZ hsz1, HSZ hsz2,
                                        HDDEDATA hdata, ULONG_PTR d1, ULONG_PTR d2)
 {
     char n[64];
     DdeQueryStringA(watch, hsz1, n, sizeof n, CP_WINANSI);
-    if (lstrcmpiA(n, "RS2DDE") != 0)
+    if (lstrcmpiA(n, watch_name) != 0)
         return 0;
     if (type == XTYP_REGISTER) {
         lstrcpyA(reg_svc, n);
@@ -291,6 +293,7 @@ static HDDEDATA CALLBACK MonCallback(UINT type, UINT fmt, HCONV conv, HSZ hsz1, 
  * monitor for what it does. */
 static void watch_start(void)
 {
+    watch = mon = 0;
     check(DdeInitializeA(&watch, WatchCallback, APPCMD_CLIENTONLY, 0) == DMLERR_NO_ERROR, "DdeInitialize: an instance to see registrations");
     check(DdeInitializeA(&mon, MonCallback, APPCLASS_MONITOR | MF_CALLBACKS | MF_CONV | MF_LINKS | MF_POSTMSGS, 0) == DMLERR_NO_ERROR,
           "DdeInitialize: APPCLASS_MONITOR");
@@ -652,6 +655,57 @@ static LRESULT CALLBACK CliWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 
 #define PMXTEST "C:\\RS2\\PMXTEST.EXE DDESERVER"
 
+/* A PM program's DDEML server (PMXTEST DDEMLSERVER: PMXDDEML|Test): its
+ * registration reaches our instance, its callbacks our monitor. */
+static void pm_ddeml_server(void)
+{
+    STARTUPINFOA si;
+    PROCESS_INFORMATION pi;
+    char cmd[64] = "C:\\RS2\\PMXTEST.EXE DDEMLSERVER";
+    HSZ svc, topic, item;
+    HCONV cv;
+    HDDEDATA d;
+    DWORD res;
+    char got[64];
+
+    out("ddecli32: a PM program's DDEML server (PMXTEST DDEMLSERVER)\n");
+    watch_name = "PMXDDEML";
+    registered = unregistered = mon_exec = 0;
+    watch_start();
+    memset(&si, 0, sizeof si);
+    si.cb = sizeof si;
+    check(CreateProcessA(NULL, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi), "CreateProcess PMXTEST DDEMLSERVER");
+    wait_for(&registered, 0, 10000);
+    check(registered > 0, "the PM server's XTYP_REGISTER PMXDDEML (PMDDEML to Windows DDEML)");
+    inst = 0;
+    check(DdeInitializeA(&inst, CliCallback, APPCMD_CLIENTONLY, 0) == DMLERR_NO_ERROR, "DdeInitialize (client only)");
+    svc = DdeCreateStringHandleA(inst, "PMXDDEML", CP_WINANSI);
+    topic = DdeCreateStringHandleA(inst, "Test", CP_WINANSI);
+    item = DdeCreateStringHandleA(inst, "Greeting", CP_WINANSI);
+    cv = DdeConnect(inst, svc, topic, NULL);
+    check(cv != 0, "DdeConnect PMXDDEML|Test: the PM DDEML server");
+    if (cv) {
+        d = DdeClientTransaction(NULL, 0, cv, item, CF_TEXT, XTYP_REQUEST, 5000, &res);
+        got[0] = 0;
+        if (d) {
+            DdeGetData(d, (BYTE *)got, sizeof got - 1, 0);
+            DdeFreeDataHandle(d);
+        }
+        check(_strnicmp(got, "hello from ddeml", 16) == 0, "XTYP_REQUEST Greeting: its data");
+        DdeClientTransaction((BYTE *)"[bye]", 6, cv, 0, 0, XTYP_EXECUTE, 5000, &res);
+        DdeDisconnect(cv);
+    }
+    wait_for(&unregistered, 0, 5000);
+    check(unregistered > 0, "the PM server's XTYP_UNREGISTER as it quits");
+    check(mon_exec > 0, "XTYP_MONITOR MF_CALLBACKS: the PM server's XTYP_EXECUTE (PMDDEML's report)");
+    check(DdeUninitialize(mon) && DdeUninitialize(watch), "DdeUninitialize of both");
+    DdeFreeStringHandle(inst, svc);
+    DdeFreeStringHandle(inst, topic);
+    DdeFreeStringHandle(inst, item);
+    DdeUninitialize(inst);
+    WaitForSingleObject(pi.hProcess, 5000);
+}
+
 static void pm_server(void)
 {
     HGLOBAL h;
@@ -749,14 +803,17 @@ int main(int argc, char **argv)
     }
     if (argc > 1 && _stricmp(argv[1], "pm") == 0) {
         pm_server();
+        pm_ddeml_server();
     } else {
         watch_start();
         messages(exe);
         watch_registered();
         ddeml();
         watch_end();
-        if (argc < 2)
+        if (argc < 2) {
             pm_server();
+            pm_ddeml_server();
+        }
     }
     sprintf(line, "ddecli32 done: %d failure(s)\n", failures);
     out(line);

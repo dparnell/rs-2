@@ -1365,6 +1365,43 @@ static void held_tests(void)
     DdeDisconnect(c);
 }
 
+/* A DDEML server in another process (`exe`, RS2DDE|Clock): its
+ * registration here and at the monitor, its callbacks at the monitor,
+ * its unregistration as it quits. */
+static void other_ddeml(const char *exe, const char *who)
+{
+    char what[120];
+    DWORD res;
+
+    cli_rs2_regs = mon_rs2_reg = mon_foreign_cb = mon_rs2_unreg = 0;
+    if (WinExec(exe, SW_SHOWMINNOACTIVE) > 32) {
+        HSZ clock = DdeCreateStringHandle(cli, "Clock", CP_WINANSI);
+        DWORD start = GetTickCount();
+        HCONV c2 = 0;
+        while (!cli_rs2_regs && GetTickCount() - start < 10000)
+            pump_ms(100);
+        wsprintf(what, "%s DdeNameService: XTYP_REGISTER here, and to the monitor", (LPSTR)who);
+        check(cli_rs2_regs == 1 && mon_rs2_reg == 1, what);
+        c2 = DdeConnect(cli, hszRs2, clock, NULL);
+        pump_ms(1000);
+        wsprintf(what, "monitor: %s callback (its XTYP_CONNECT)", (LPSTR)who);
+        check(c2 != 0 && mon_foreign_cb >= 1, what);
+        if (c2) {
+            DdeClientTransaction("[quit]", 7, c2, 0, 0, XTYP_EXECUTE, 5000, &res);
+            start = GetTickCount();
+            while (!mon_rs2_unreg && GetTickCount() - start < 5000)
+                pump_ms(100);
+            wsprintf(what, "monitor: XTYP_UNREGISTER when %s server ends", (LPSTR)who);
+            check(mon_rs2_unreg == 1, what);
+            DdeDisconnect(c2);
+        }
+        DdeFreeStringHandle(cli, clock);
+    } else {
+        wsprintf(what, "WinExec %s", (LPSTR)exe);
+        check(0, what);
+    }
+}
+
 static void ddeml_tests(void)
 {
     HCONV conv;
@@ -1433,30 +1470,12 @@ static void ddeml_tests(void)
     check(mon_link_up == 1 && mon_link_down == 1, "monitor: MF_LINKS (XTYP_ADVSTART, XTYP_ADVSTOP)");
     check(mon_err >= 1, "monitor: MF_ERRORS (DMLERR_NO_CONV_ESTABLISHED)");
     held_tests();
-    /* Another task's DDEML (DDESRV16): its XTYP_REGISTER reaches this
-     * task's instances, its callbacks this task's monitor. */
+    /* Another task's DDEML (DDESRV16), then a Win32 program's (DDESRV32):
+     * its XTYP_REGISTER reaches this task's instances, its callbacks this
+     * task's monitor. */
     hszRs2 = DdeCreateStringHandle(cli, "RS2DDE", CP_WINANSI);
-    if (WinExec("C:\\RS2\\DDESRV16.EXE", SW_SHOWMINNOACTIVE) > 32) {
-        HSZ clock = DdeCreateStringHandle(cli, "Clock", CP_WINANSI);
-        DWORD start = GetTickCount();
-        HCONV c2 = 0;
-        while (!cli_rs2_regs && GetTickCount() - start < 10000)
-            pump_ms(100);
-        check(cli_rs2_regs == 1 && mon_rs2_reg == 1, "another task's DdeNameService: XTYP_REGISTER here, and to the monitor");
-        c2 = DdeConnect(cli, hszRs2, clock, NULL);
-        pump_ms(1000);
-        check(c2 != 0 && mon_foreign_cb >= 1, "monitor: another task's callback (its XTYP_CONNECT, with that task's handle)");
-        if (c2) {
-            DdeClientTransaction("[quit]", 7, c2, 0, 0, XTYP_EXECUTE, 5000, &res);
-            start = GetTickCount();
-            while (!mon_rs2_unreg && GetTickCount() - start < 5000)
-                pump_ms(100);
-            check(mon_rs2_unreg == 1, "monitor: XTYP_UNREGISTER when the other task ends");
-            DdeDisconnect(c2);
-        }
-    } else {
-        check(0, "WinExec DDESRV16");
-    }
+    other_ddeml("C:\\RS2\\DDESRV16.EXE", "another task's");
+    other_ddeml("C:\\RS2\\DDESRV32.EXE", "a Win32 program's");
     check(DdeUninitialize(cli) && DdeUninitialize(srv) && DdeUninitialize(mon), "DdeUninitialize");
 }
 

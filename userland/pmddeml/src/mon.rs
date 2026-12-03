@@ -140,6 +140,11 @@ fn task() -> u32 {
 
 /// Report `data` (a MON*STRUCT) of kind `mf` to every monitor.
 fn broadcast(mf: u32, data: &[u8]) {
+    // The Windows DDEMLs' monitors (win.rs).
+    crate::win::forward(mf, data);
+    if !active() {
+        return;
+    }
     let mut p: *mut u8 = null_mut();
     // PAG_COMMIT | PAG_WRITE | PAG_READ | OBJ_GETTABLE
     if unsafe { os2::DosAllocSharedMem(&mut p, null(), data.len().max(4) as u32, 0x113) } != 0 {
@@ -184,8 +189,13 @@ fn data32(d: *const u8, cb: u32) -> [u8; 32] {
 
 /// MF_HSZ_INFO (IBM's MonBroadcastHszInfo): cb (0x17), fsAction, dwTime,
 /// hsz, hTask, a reserved ULONG, the string.
+/// Does any monitor (ours or a Windows DDEML's) want `mf`?
+fn wanted(mf: u32) -> bool {
+    active() || crate::win::monitoring(mf)
+}
+
 pub fn hsz(h: u32, action: u16) {
-    if !active() {
+    if !wanted(MF_HSZ_INFO) {
         return;
     }
     let Some((s, _, _)) = string(h) else { return };
@@ -197,7 +207,7 @@ pub fn hsz(h: u32, action: u16) {
 
 /// MF_ERRORS (MonBroadcastErrorInfo): cb (0x10), wLastError, dwTime, hTask.
 pub fn error(e: u32) {
-    if e == 0 || !active() {
+    if e == 0 || !wanted(MF_ERRORS) {
         return;
     }
     broadcast(MF_ERRORS, &W::new().u32(0x10).u32(e).u32(now()).u32(task()).0);
@@ -213,7 +223,7 @@ fn conv_sides(h: u32, c: &Conv) -> (u32, u32, u32, u32) {
 /// MF_CONV (MonBroadcastConvInfo): cb (0x20), fConnect, dwTime, hTask
 /// (the partner's), hszSvc, hszTopic, hConvClient, hConvServer.
 pub fn conv(h: u32, connect: bool) {
-    if !active() {
+    if !wanted(MF_CONV) {
         return;
     }
     let Some(c) = crate::conv::conv(h) else { return };
@@ -227,7 +237,7 @@ pub fn conv(h: u32, connect: bool) {
 /// hszTopic, hszItem, hConvClient, hConvServer, fEstablished, fNoData,
 /// wFmt, fServer.
 pub fn link(h: u32, item: u32, established: bool, nodata: bool, fmt: u16) {
-    if !active() {
+    if !wanted(MF_LINKS) {
         return;
     }
     let Some(c) = crate::conv::conv(h) else { return };
@@ -245,7 +255,7 @@ pub fn link(h: u32, item: u32, established: bool, nodata: bool, fmt: u16) {
 /// (for a transaction that returns data).
 #[allow(clippy::too_many_arguments)]
 pub fn callback(ret: u32, typ: u32, fmt: u32, hconv: u32, hsz1: u32, hsz2: u32, hdata: u32, ul1: u32, ul2: u32) {
-    if typ == XTYP_MONITOR || !active() {
+    if typ == XTYP_MONITOR || !wanted(MF_CALLBACKS) {
         return;
     }
     let cc = crate::conv::conv(hconv).map_or([0u32; 6], |c| c.cc);
