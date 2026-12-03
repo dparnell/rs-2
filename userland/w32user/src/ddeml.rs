@@ -2121,7 +2121,12 @@ fn monitor_with(mf: u32, pms: Option<(u32, u32)>, make: impl FnOnce() -> Mon) {
     bytes.extend_from_slice(&crate::foreign::this_pid().to_le_bytes());
     bytes.extend_from_slice(&to.to_le_bytes());
     bytes.extend_from_slice(&wp.to_le_bytes());
+    if pms.is_some() {
+        // A message: which of lParam's words are atoms the monitor holds.
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+    }
     let fields = hsz_fields(mf);
+    let lp_words = if pms.is_some() { lparam_atoms(mf, &bytes) } else { 0 };
     for (pm, fl) in instances() {
         if !is_monitor(fl) || fl & mf == 0 {
             continue;
@@ -2137,13 +2142,38 @@ fn monitor_with(mf: u32, pms: Option<(u32, u32)>, make: impl FnOnce() -> Mon) {
         if !fields.is_empty() {
             bytes[cb + 4..cb + 8].copy_from_slice(&held.to_le_bytes());
         }
+        let mut lp_held = 0u32;
+        for k in 0..2 {
+            let at = 14 + 2 * k;
+            if lp_words & 1 << k != 0 && add_atom_ref(u16::from_le_bytes([bytes[at], bytes[at + 1]])) != 0 {
+                lp_held |= 1 << k;
+            }
+        }
+        if pms.is_some() {
+            bytes[cb + 12..cb + 16].copy_from_slice(&lp_held.to_le_bytes());
+        }
         if !give_post(pm, WM_DDEML_MONITOR, mf >> 24, &bytes) {
             release(&bytes, fields, held);
+            release(&bytes, &[14, 16], lp_held);
         }
     }
     for a in mon.atoms {
         delete_atom(a);
     }
+}
+
+/// A MONMSGSTRUCT's (WIN16's form) lParam words that may be atoms (bit 0
+/// the low word, 1 the high): WM_DDE_INITIATE's application and topic
+/// (and those of the ACK sent in answer), an item; those that are.
+fn lparam_atoms(mf: u32, b: &[u8]) -> u32 {
+    let w = |at: usize| u16::from_le_bytes([b[at], b[at + 1]]);
+    let may = match w(10) as u32 {
+        WM_DDE_INITIATE => 3,
+        WM_DDE_ACK if mf == MF_SENDMSGS => 3,
+        WM_DDE_ACK | WM_DDE_REQUEST | WM_DDE_UNADVISE | WM_DDE_DATA | WM_DDE_POKE | WM_DDE_ADVISE => 2,
+        _ => 0,
+    };
+    (0..2).filter(|&k| may & 1 << k != 0 && w(14 + 2 * k) >= 0xc000 && !atom_name(w(14 + 2 * k)).is_empty()).fold(0, |m, k| m | 1 << k)
 }
 
 /// MF_HSZ_INFO: a string handle made, kept or freed.
@@ -2267,11 +2297,14 @@ fn monitor_event(h: u16, mf: u32, p: *mut u8) {
     let cb = unsafe { (p as *const u16).read_unaligned() } as usize;
     let b = unsafe { core::slice::from_raw_parts(p, cb.max(2)) }.to_vec();
     let tail = |i: usize| unsafe { (p.add(cb + 4 * i) as *const u32).read_unaligned() };
-    let (from, to, wpm) = (tail(0), tail(1), tail(2));
+    let msg = (mf << 24) & (MF_SENDMSGS | MF_POSTMSGS) != 0;
+    let (from, to, wpm, t3) = (tail(0), tail(1), tail(2), if msg { tail(3) } else { 0 });
     unsafe { os2::DosFreeMem(p) };
     let mf = mf << 24;
     let fields = hsz_fields(mf);
     let held = if fields.is_empty() { 0 } else { to };
+    // A message's lParam atoms held for us.
+    let lp_held = t3;
     let w = |at: usize| if at + 2 <= b.len() { u16::from_le_bytes([b[at], b[at + 1]]) as u32 } else { 0 };
     let l = |at: usize| if at + 4 <= b.len() { u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]]) } else { 0 };
     let mut made = Vec::new();
@@ -2322,6 +2355,7 @@ fn monitor_event(h: u16, mf: u32, p: *mut u8) {
         free_hsz(h);
     }
     release(&b, fields, held);
+    release(&b, &[14, 16], lp_held);
 }
 
 /// The instance-specific name of a service (XTYP_REGISTER's hsz2):

@@ -577,5 +577,8 @@ pub fn watch_checks(hab: u32, w: u32, m: u32) {
     // MONMSGSTRUCT: wMsg at 16, the item's offset at 32: the PM client's
     // poke as the server's process takes it (its DDESTRUCT still there).
     check("PMDDEML monitor MF_POSTMSGS: the poke the Windows server takes, with its item", wmon().iter().any(|(k, d, _)| *k == MF_POSTMSGS && u32_at(d, 16) == 0xa6 && str_at(d, u16_at(d, 32) as usize) == b"Text"));
+    // A Windows program's WM_DDE_DATA (its process's report): PM's
+    // message, its item a string as IBM has it.
+    check("PMDDEML monitor MF_POSTMSGS: the Windows server's WM_DDE_DATA, its item from lParam's atom", wmon().iter().any(|(k, d, _)| *k == MF_POSTMSGS && u32_at(d, 16) == 0xa3 && u32_at(d, 12) >> 16 != me && matches!(str_at(d, u16_at(d, 32) as usize), b"Counter" | b"Text" | b"Time")));
     check("PMDDEML: both uninitialized", unsafe { WinDdeUninitialize(m) != 0 && WinDdeUninitialize(w) != 0 });
 }

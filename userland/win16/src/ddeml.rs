@@ -345,14 +345,18 @@ fn monitor_with(mf: u32, make: impl FnOnce() -> Vec<u8>) {
     // shows them by its own handles (a task handle or window handle is
     // a selector or number of one process).
     let cb = u16::from_le_bytes([bytes[0], bytes[1]]) as usize;
-    if bytes.len() == cb + 8 {
+    let message = bytes.len() == cb + 8;
+    if message {
         bytes.splice(cb..cb, crate::dde::pid().to_le_bytes());
+        // Which of lParam's words are atoms the monitor holds.
+        bytes.extend_from_slice(&0u32.to_le_bytes());
     } else {
         bytes.extend_from_slice(&crate::dde::pid().to_le_bytes());
         bytes.extend_from_slice(&[0; 8]);
     }
     let fields = hsz_fields(mf);
     let atom = |b: &[u8], at: usize| u16::from_le_bytes([b[at], b[at + 1]]);
+    let lp_words = if message { lparam_atoms(mf, &bytes) } else { 0 };
     for (pm, fl) in instances() {
         if is_monitor(fl) && fl & mf != 0 {
             // The monitor holds the strings until it has seen them (they
@@ -368,11 +372,35 @@ fn monitor_with(mf: u32, make: impl FnOnce() -> Vec<u8>) {
             if !fields.is_empty() {
                 bytes[cb + 4..cb + 8].copy_from_slice(&held.to_le_bytes());
             }
+            let mut lp_held = 0u32;
+            for k in 0..2 {
+                if lp_words & 1 << k != 0 && add_atom_ref(atom(&bytes, 14 + 2 * k)) != 0 {
+                    lp_held |= 1 << k;
+                }
+            }
+            if message {
+                bytes[cb + 12..cb + 16].copy_from_slice(&lp_held.to_le_bytes());
+            }
             if !give_post(pm, WM_DDEML_MONITOR, (mf >> 24) as u16, &bytes) {
                 release(&bytes, fields, held);
+                release(&bytes, &[14, 16], lp_held);
             }
         }
     }
+}
+
+/// A MONMSGSTRUCT's lParam words that may be atoms (bit 0 the low word, 1
+/// the high): WM_DDE_INITIATE's application and topic (and those of the
+/// ACK sent in answer), an item; those that are.
+fn lparam_atoms(mf: u32, b: &[u8]) -> u32 {
+    let w = |at: usize| u16::from_le_bytes([b[at], b[at + 1]]);
+    let may = match w(10) {
+        WM_DDE_INITIATE => 3,
+        WM_DDE_ACK if mf == MF_SENDMSGS => 3,
+        WM_DDE_ACK | WM_DDE_REQUEST | WM_DDE_UNADVISE | WM_DDE_DATA | WM_DDE_POKE | WM_DDE_ADVISE => 2,
+        _ => 0,
+    };
+    (0..2).filter(|&k| may & 1 << k != 0 && w(14 + 2 * k) >= 0xc000 && !global_atom_name(w(14 + 2 * k)).is_empty()).fold(0, |m, k| m | 1 << k)
 }
 
 /// Where the string handles of each MON*STRUCT are.
@@ -438,7 +466,8 @@ fn monitor_event(h: u16, mf: u16, p: *mut u8) {
     let cb = unsafe { (p as *const u16).read_unaligned() } as usize;
     let mut bytes = unsafe { core::slice::from_raw_parts(p, cb.max(2)) }.to_vec();
     let tail = |i: usize| unsafe { (p.add(cb + 4 * i) as *const u32).read_unaligned() };
-    let (from, to, wp) = (tail(0), tail(1), tail(2));
+    let message = (mf as u32) << 24 & (MF_SENDMSGS | MF_POSTMSGS) != 0;
+    let (from, to, wp, lp_held) = (tail(0), tail(1), tail(2), if message { tail(3) } else { 0 });
     // (Not a message: the strings held for us.)
     let (fields, held) = (hsz_fields((mf as u32) << 24), to);
     unsafe { os2::DosFreeMem(p) };
@@ -467,6 +496,7 @@ fn monitor_event(h: u16, mf: u16, p: *mut u8) {
         free_data(data);
     }
     release(&bytes, fields, held);
+    release(&bytes, &[14, 16], lp_held);
 }
 
 /// MF_HSZ_INFO: a string handle made, kept or freed.

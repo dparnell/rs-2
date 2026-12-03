@@ -857,7 +857,11 @@ of its own, so DDE between two of them crosses processes:
   of each instance's window and its afCmd; a slot whose window is gone
   is free). A task with something to report makes the MON*STRUCT only
   when a monitor asked for it and posts it to each such monitor's
-  window in a giveable block (DDEML's own message 0x3EF); the monitor's
+  window in a giveable block (DDEML's own message 0x3EF; after the
+  structure the sender's process, the mask of string atoms the monitor
+  holds (a message: its hwndTo's PM window), wParam's PM window, and for
+  a message the mask of lParam's words that are atoms it holds:
+  WM_DDE_INITIATE's application and topic, an item); the monitor's
   task makes it a data handle and calls the callback with XTYP_MONITOR
   and the MF_ flag in dwData2. The same way, 0x3EE carries
   XTYP_REGISTER and XTYP_UNREGISTER (the service and the

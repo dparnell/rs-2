@@ -285,13 +285,41 @@ pub fn forward(mf: u32, ibm: &[u8]) {
             None,
         ),
         MF_SENDMSGS | MF_POSTMSGS => {
-            let msg = PM_TO_WIN.iter().find(|x| x.0 == l(16)).map_or(0, |x| x.1 as u32);
+            let pmsg = l(16);
+            let msg = PM_TO_WIN.iter().find(|x| x.0 == pmsg).map_or(0, |x| x.1 as u32);
             if msg == 0 {
                 return;
             }
-            (M(alloc::vec![0, 0]).w(0).l(l(8)).w(0).w(msg).w(0).l(0), Some((l(4), l(20))))
+            // lParam as Windows has it: atoms of the DDEINIT's application
+            // and topic, or of the DDESTRUCT's item (with its format, or
+            // an ACK's status).
+            let s1 = cstr_at(ibm, w(32) as usize);
+            let s2 = cstr_at(ibm, w(34) as usize);
+            let (lo, hi) = if pmsg == 0xa0 || pmsg == 0xa9 {
+                (add_atom(&s1), add_atom(&s2))
+            } else {
+                let st = w(28);
+                let lo = match pmsg {
+                    0xa1 | 0xa5 => w(30),
+                    0xa2 => (if st & 1 != 0 { 0x8000 } else { 0 }) | (if st & 2 != 0 { 0x4000 } else { 0 }) | (st >> 8) & 0xff,
+                    _ => 0,
+                };
+                (lo, add_atom(&s1))
+            };
+            for a in [lo, hi] {
+                if a >= 0xc000 && (pmsg == 0xa0 || pmsg == 0xa9 || a == hi) {
+                    atoms.push(a);
+                }
+            }
+            (M(alloc::vec![0, 0]).w(0).l(l(8)).w(0).w(msg).w(0).l(lo & 0xffff | hi << 16), Some((l(4), l(20))))
         }
         _ => return,
+    };
+    // Which of lParam's words are atoms (a message's).
+    let lp_words: u32 = match (pms.is_some(), l(16)) {
+        (false, _) => 0,
+        (true, 0xa0 | 0xa9) => 3,
+        (true, _) => 2,
     };
     let _ = task;
     let mut b = m.0;
@@ -301,6 +329,9 @@ pub fn forward(mf: u32, ibm: &[u8]) {
     b.extend_from_slice(&crate::my_pid().to_le_bytes());
     b.extend_from_slice(&to.to_le_bytes());
     b.extend_from_slice(&wp.to_le_bytes());
+    if pms.is_some() {
+        b.extend_from_slice(&0u32.to_le_bytes());
+    }
     let fields = hsz_fields(mf);
     for (pm, fl) in windows_instances() {
         if !is_monitor(fl) || fl & mf == 0 {
@@ -316,10 +347,25 @@ pub fn forward(mf: u32, ibm: &[u8]) {
         if !fields.is_empty() {
             b[cb + 4..cb + 8].copy_from_slice(&held.to_le_bytes());
         }
+        let mut lp_held = 0u32;
+        for k in 0..2 {
+            let a = rd16(&b, 14 + 2 * k);
+            if lp_words & 1 << k != 0 && a >= 0xc000 && add_atom(&atom_name(a)) != 0 {
+                lp_held |= 1 << k;
+            }
+        }
+        if pms.is_some() {
+            b[cb + 12..cb + 16].copy_from_slice(&lp_held.to_le_bytes());
+        }
         if !give_post(pm, WM_MONITOR, mf >> 24, &b) {
             for (k, &at) in fields.iter().enumerate() {
                 if held & 1 << k != 0 {
                     delete_atom(rd16(&b, at));
+                }
+            }
+            for k in 0..2 {
+                if lp_held & 1 << k != 0 {
+                    delete_atom(rd16(&b, 14 + 2 * k));
                 }
             }
         }
@@ -338,7 +384,8 @@ pub fn event(h: u32, mf: u32, p: *mut u8) -> u32 {
     let cb = unsafe { (p as *const u16).read_unaligned() } as usize;
     let b = unsafe { core::slice::from_raw_parts(p, cb.max(2)) }.to_vec();
     let tail = |i: usize| unsafe { (p.add(cb + 4 * i) as *const u32).read_unaligned() };
-    let (from, to, wpm) = (tail(0), tail(1), tail(2));
+    let message = (mf << 24) & (MF_SENDMSGS | MF_POSTMSGS) != 0;
+    let (from, to, wpm, lp_held) = (tail(0), tail(1), tail(2), if message { tail(3) } else { 0 });
     unsafe { os2::DosFreeMem(p) };
     let mf = mf << 24;
     let fields = hsz_fields(mf);
@@ -374,9 +421,32 @@ pub fn event(h: u32, mf: u32, p: *mut u8) -> u32 {
             o.0.resize(0x68, 0);
         }
         MF_SENDMSGS | MF_POSTMSGS => {
-            let msg = PM_TO_WIN.iter().find(|x| x.1 as u32 == w(10)).map_or(w(10), |x| x.0);
-            o = o.u32(0x48).u32(if to == 0xffff { 0 } else { to }).u32(l(4)).u32(task).u32(msg).u32(wpm).u32(l(14)).u16(0).u16(0).u16(0).u16(0).u32(0);
+            let wmsg = w(10);
+            let msg = PM_TO_WIN.iter().find(|x| x.1 as u32 == wmsg).map_or(wmsg, |x| x.0);
+            // lParam's atoms (held for us) as IBM's strings: a
+            // DDEINIT's application and topic, a DDESTRUCT's item; its
+            // format or an ACK's status.
+            let lp = l(14);
+            let name = |k: u32| if lp_held & 1 << k != 0 { atom_name(lp >> (16 * k) & 0xffff) } else { Vec::new() };
+            let init = wmsg == 0x3e0 || (wmsg == 0x3e4 && mf == MF_SENDMSGS);
+            let (s1, s2) = if init { (name(0), name(1)) } else { (name(1), Vec::new()) };
+            let (st, fmt) = match wmsg {
+                0x3e4 if !init => ((lp & 0x8000 != 0) as u32 | if lp & 0x4000 != 0 { 2 } else { 0 } | (lp & 0xff) << 8, 0),
+                0x3e6 | 0x3e3 => (0, lp & 0xffff),
+                _ => (0, 0),
+            };
+            let o1 = if s1.is_empty() && s2.is_empty() { 0 } else { 0x48 };
+            let o2 = if s2.is_empty() { 0 } else { 0x48 + s1.len() as u16 + 1 };
+            o = o.u32(0x48).u32(if to == 0xffff { 0 } else { to }).u32(l(4)).u32(task).u32(msg).u32(wpm).u32(lp).u16(st as u16).u16(fmt as u16).u16(o1).u16(o2).u32(0);
             o.0.resize(0x48, 0);
+            if o1 != 0 {
+                o.0.extend_from_slice(&s1);
+                o.0.push(0);
+            }
+            if o2 != 0 {
+                o.0.extend_from_slice(&s2);
+                o.0.push(0);
+            }
         }
         _ => {}
     }
@@ -398,7 +468,20 @@ pub fn event(h: u32, mf: u32, p: *mut u8) -> u32 {
             delete_atom(w(at));
         }
     }
+    for k in 0..2 {
+        if lp_held & 1 << k != 0 {
+            delete_atom(w(14 + 2 * k));
+        }
+    }
     0
+}
+
+/// The NUL-terminated string at `o` (0: none).
+fn cstr_at(b: &[u8], o: usize) -> Vec<u8> {
+    if o == 0 || o >= b.len() {
+        return Vec::new();
+    }
+    b[o..].iter().take_while(|&&c| c != 0).copied().collect()
 }
 
 struct W32(Vec<u8>);
