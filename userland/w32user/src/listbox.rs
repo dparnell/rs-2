@@ -359,7 +359,7 @@ fn paint(h: u16) {
             let state = if sel { 1 } else { 0 } | if focus && i == caret { 0x10 } else { 0 };
             let (owner, id) = owner_of(h);
             let di: [u32; 12] = [2, id, i as u32, 1, state as u32, h as u32, hdc as u32, r[0] as u32, r[1] as u32, r[2] as u32, r[3] as u32, data];
-            send(owner, W_DRAWITEM, id, di.as_ptr() as u32);
+            crate::region::with_clip(hdc, r, || send(owner, W_DRAWITEM, id, di.as_ptr() as u32));
         } else {
             if sel {
                 gdi::fill(hdc, r, gdi::sys_color(gdi::COLOR_HIGHLIGHT));

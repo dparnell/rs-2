@@ -2234,10 +2234,20 @@ pub extern "stdcall" fn GetClipBox(h: u32, r: u32) -> i32 {
     if (1..=3).contains(&kind) { kind } else { 2 }
 }
 
-/// GetClipRgn: 0, no clip region kept as a region.
+/// GetClipRgn(hdc, hrgn): 1 with the DC's clip region copied into
+/// `hrgn` (device units), 0 when the DC has none, -1 on error.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetClipRgn(_h: u32, _r: u32) -> i32 {
-    0
+pub extern "stdcall" fn GetClipRgn(h: u32, r: u32) -> i32 {
+    if dc(h16(h)).is_none() || region::region(h16(r)).is_none() {
+        return -1;
+    }
+    match region::clip_of(h16(h)) {
+        Some(rs) => {
+            region::set(h16(r), rs);
+            1
+        }
+        None => 0,
+    }
 }
 
 #[unsafe(no_mangle)]

@@ -466,7 +466,7 @@ the program's OS/2 calls, among them W32KERN's on its behalf.
 | USER32: classes, windows, messages (A and W), painting, timers, properties | done |
 | GDI32: DCs, objects, text, shapes, bitmaps, DIBs, DIB sections, regions, palettes, fonts | done (no paths or world transforms) |
 | Menus and accelerators (PE resources, MENUEX, MENUITEMINFO) | done |
-| Dialogs (DLGTEMPLATE, DLGTEMPLATEEX) and BUTTON, STATIC, EDIT, LISTBOX, COMBOBOX, SCROLLBAR | done |
+| Dialogs (DLGTEMPLATE, DLGTEMPLATEEX) and BUTTON, STATIC, EDIT, LISTBOX, COMBOBOX, SCROLLBAR | done. Owner-drawn items come with the DC clipped to the item and the clip put back after, as Windows does; GetClipRgn gives a DC's clip region back (VCL's TCheckListBox saves it, clips its check box and selects it back: without a clip to save, the rest of each item was clipped away, so D7's Install Packages list showed only check boxes) |
 | The clipboard (text), the caret, icons and cursors from resources | done |
 | MSIMG32 (AlphaBlend, TransparentBlt, GradientFill) | done, on the pels |
 | WIN16 as a facade over the 32-bit core | done (docs/WIN16.md, "One window manager") |

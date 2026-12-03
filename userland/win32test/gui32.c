@@ -749,6 +749,78 @@ static void setparent_checks(void)
     DestroyWindow(park);
 }
 
+/* An owner-drawn item comes with the DC clipped to it, and GetClipRgn
+ * gives that clip back: TCheckListBox saves it, clips its check box,
+ * then selects the saved region back before it draws the text. */
+static int clip_ret = -2, clip_items;
+static RECT clip_box, clip_item;
+static LRESULT CALLBACK clip_proc(HWND h, UINT m, WPARAM wp, LPARAM lp)
+{
+    if (m == WM_DRAWITEM) {
+        DRAWITEMSTRUCT *di = (DRAWITEMSTRUCT *)lp;
+        HRGN save = CreateRectRgn(0, 0, 0, 0), box;
+        HBRUSH red = CreateSolidBrush(RGB(255, 0, 0));
+        if (di->itemID == 0) {
+            clip_ret = GetClipRgn(di->hDC, save);
+            GetRgnBox(save, &clip_box);
+            clip_item = di->rcItem;
+        } else {
+            GetClipRgn(di->hDC, save);
+        }
+        box = CreateRectRgn(di->rcItem.left, di->rcItem.top, di->rcItem.left + 4, di->rcItem.top + 4);
+        SelectClipRgn(di->hDC, box);
+        DeleteObject(box);
+        SelectClipRgn(di->hDC, save);
+        DeleteObject(save);
+        FillRect(di->hDC, &di->rcItem, red);
+        DeleteObject(red);
+        clip_items++;
+        return TRUE;
+    }
+    return DefWindowProcA(h, m, wp, lp);
+}
+
+static void ownerdraw_clip_checks(void)
+{
+    WNDCLASSA wc = {0};
+    HWND host, lb;
+    HDC dc;
+    HRGN r = CreateRectRgn(0, 0, 0, 0);
+    RECT b;
+    COLORREF px;
+
+    dc = GetDC(main_wnd);
+    check("GetClipRgn: none at first", GetClipRgn(dc, r) == 0);
+    IntersectClipRect(dc, 10, 12, 50, 40);
+    check("GetClipRgn: 1 after IntersectClipRect", GetClipRgn(dc, r) == 1);
+    GetRgnBox(r, &b);
+    checkv("GetClipRgn: the clip rectangle", b.left == 10 && b.top == 12 && b.right == 50 && b.bottom == 40, b.left * 1000 + b.top);
+    SelectClipRgn(dc, NULL);
+    check("GetClipRgn: none after SelectClipRgn(NULL)", GetClipRgn(dc, r) == 0);
+    ReleaseDC(main_wnd, dc);
+    DeleteObject(r);
+
+    wc.lpfnWndProc = clip_proc;
+    wc.hInstance = GetModuleHandleA(NULL);
+    wc.lpszClassName = "Gui32ClipHost";
+    RegisterClassA(&wc);
+    host = CreateWindowA("Gui32ClipHost", "", WS_POPUP | WS_VISIBLE, 0, 0, 200, 120, NULL, NULL, wc.hInstance, NULL);
+    lb = CreateWindowA("LISTBOX", "", WS_CHILD | WS_VISIBLE | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOINTEGRALHEIGHT,
+        0, 0, 150, 100, host, (HMENU)7, wc.hInstance, NULL);
+    SendMessageA(lb, LB_ADDSTRING, 0, (LPARAM)"one");
+    SendMessageA(lb, LB_ADDSTRING, 0, (LPARAM)"two");
+    InvalidateRect(lb, NULL, TRUE);
+    UpdateWindow(lb);
+    check("owner-drawn list: items drawn", clip_items >= 2);
+    check("owner-drawn list: GetClipRgn finds a clip", clip_ret == 1);
+    checkv("owner-drawn list: the clip is the item", EqualRect(&clip_box, &clip_item), clip_box.right * 1000 + clip_box.bottom);
+    dc = GetDC(lb);
+    px = GetPixel(dc, clip_item.right - 3, clip_item.bottom - 2);
+    ReleaseDC(lb, dc);
+    checkv("owner-drawn list: drawing after the saved clip is put back shows", px == RGB(255, 0, 0), (long)px);
+    DestroyWindow(host);
+}
+
 static void user_checks(void)
 {
     char t[100];
@@ -764,6 +836,7 @@ static void user_checks(void)
     DWORD code = 0;
 
     setparent_checks();
+    ownerdraw_clip_checks();
     check("WM_CREATE", got_create == 1);
     check("CREATESTRUCT lpCreateParams", create_param == 0x5150);
     check("CREATESTRUCT lpszName", got_create_param);

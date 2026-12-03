@@ -226,6 +226,51 @@ pub fn select_clip(hdc: u16, h: u16) -> u32 {
     kind(&r)
 }
 
+/// The DC's clip region (device units) as GetClipRgn gives it: None
+/// when the DC has none.
+pub fn clip_of(hdc: u16) -> Option<Rects> {
+    let d = gdi::dc(hdc)?;
+    if !d.clipped {
+        return None;
+    }
+    let cur = unsafe { GpiQueryClipRegion(d.hps) };
+    if cur == 0 {
+        return None;
+    }
+    // RGNRECT: ircStart, crc, crcReturned, ulDirection (top-down).
+    let mut ctl = [1u32, 0, 0, 1];
+    unsafe { GpiQueryRegionRects(d.hps, cur, core::ptr::null(), ctl.as_mut_ptr(), core::ptr::null_mut()) };
+    let n = ctl[2] as usize;
+    let mut v = alloc::vec![RectL::default(); n];
+    ctl = [1, n as u32, 0, 1];
+    if n > 0 && unsafe { GpiQueryRegionRects(d.hps, cur, core::ptr::null(), ctl.as_mut_ptr(), v.as_mut_ptr()) } == 0 {
+        return None;
+    }
+    v.truncate(ctl[2] as usize);
+    Some(v.iter().map(|q| [q.l, d.height - q.t, q.r, d.height - q.b]).filter(|q| q[0] < q[2] && q[1] < q[3]).collect())
+}
+
+/// Call `f` with the DC clipped to `r` (logical units), then put the
+/// DC's own clip back: what Windows' controls do around WM_DRAWITEM.
+/// Programs lean on it: TCheckListBox saves the clip with GetClipRgn,
+/// clips its check box, and selects the saved region back.
+pub fn with_clip<T>(hdc: u16, r: [i32; 4], f: impl FnOnce() -> T) -> T {
+    let old = clip_of(hdc);
+    gdi::clip(hdc, r);
+    let v = f();
+    match old {
+        Some(rs) => {
+            let h = new(rs);
+            select_clip(hdc, h);
+            gdi::delete_object(h);
+        }
+        None => {
+            select_clip(hdc, 0);
+        }
+    }
+    v
+}
+
 /// POINTs (32-bit x and y).
 pub fn read_points(p: *const u8, n: usize) -> Vec<(i32, i32)> {
     (0..n)

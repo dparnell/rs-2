@@ -207,6 +207,8 @@ unsafe extern "C" {
     pub fn GpiDestroyRegion(hps: u32, h: u32) -> u32;
     #[link_name = "PMGPI.436"]
     pub fn GpiQueryClipRegion(hps: u32) -> u32;
+    #[link_name = "PMGPI.587"]
+    pub fn GpiQueryRegionRects(hps: u32, h: u32, bound: *const RectL, ctl: *mut u32, out: *mut RectL) -> u32;
     #[link_name = "PMGPI.362"]
     pub fn GpiCombineRegion(hps: u32, dest: u32, a: u32, b: u32, mode: i32) -> i32;
     #[link_name = "PMGPI.603"]

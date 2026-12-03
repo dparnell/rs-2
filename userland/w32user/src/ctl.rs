@@ -96,7 +96,7 @@ pub fn draw_icon(hdc: u16, x: i32, y: i32) {
 pub fn draw_item(h: u16, kind: u16, item: u32, action: u16, state: u16, hdc: u16, r: [i32; 4], data: u32) {
     let Some((parent, id)) = wnd(h).map(|w| (w.parent, w.id)) else { return };
     let di: [u32; 12] = [kind as u32, id, item, action as u32, state as u32, h as u32, hdc as u32, r[0] as u32, r[1] as u32, r[2] as u32, r[3] as u32, data];
-    send(parent, W_DRAWITEM, id, di.as_ptr() as u32);
+    crate::region::with_clip(hdc, r, || send(parent, W_DRAWITEM, id, di.as_ptr() as u32));
 }
 
 // ---- BUTTON ----
