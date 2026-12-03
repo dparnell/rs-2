@@ -182,19 +182,26 @@ pub fn scratch_page() -> u64 {
 }
 
 /// Pages of system memory for the GPU, freed when the last reference
-/// (a binding or an owner) goes.
+/// (a binding or an owner) goes; or pages something else owns (a program's
+/// shared-memory object), kept alive while the GPU can see them.
 pub struct Bo {
     pages: Vec<u64>,
+    owner: Option<Arc<dyn core::any::Any + Send + Sync>>,
 }
 
 impl Bo {
     pub fn new(bytes: usize) -> Option<Arc<Bo>> {
         let n = (bytes as u64).div_ceil(PAGE).max(1) as usize;
-        let mut bo = Bo { pages: Vec::with_capacity(n) };
+        let mut bo = Bo { pages: Vec::with_capacity(n), owner: None };
         for _ in 0..n {
             bo.pages.push(phys::alloc_user()?);
         }
         Some(Arc::new(bo))
+    }
+
+    /// `pages` belonging to `owner`, which this keeps.
+    pub fn wrap(pages: Vec<u64>, owner: Arc<dyn core::any::Any + Send + Sync>) -> Arc<Bo> {
+        Arc::new(Bo { pages, owner: Some(owner) })
     }
 
     pub fn pages(&self) -> usize {
@@ -230,6 +237,9 @@ impl Bo {
 
 impl Drop for Bo {
     fn drop(&mut self) {
+        if self.owner.is_some() {
+            return;
+        }
         for &p in &self.pages {
             phys::free(p);
         }
@@ -358,6 +368,18 @@ impl Vm {
             }
         }
         Some(b.bo)
+    }
+
+    /// The starts of the bindings that overlap `va`..`va + size`.
+    pub fn overlapping(&self, va: u64, size: u64) -> Vec<u64> {
+        let g = self.inner.lock();
+        let mut v: Vec<u64> = g.binds.range(va..va.saturating_add(size)).map(|(&a, _)| a).collect();
+        if let Some((&a, b)) = g.binds.range(..va).next_back() {
+            if a + b.bo.size() > va {
+                v.insert(0, a);
+            }
+        }
+        v
     }
 
     /// What is bound at `va` (the start of a binding).

@@ -1304,6 +1304,7 @@ const C_PROGRAMS64: &[(&[&str], &[&str], &str)] = &[
     (&["c/samples/clibtdll.c"], &["--dll", "-DMARK=\"CLIBTDL2.FIN\""], "RS2\\DLL64\\CLIBTDL2.DLL"),
     // The kernel's virtio-gpu 3D interface (docs/GPU.md, phase 2).
     (&["c/samples/virgl64.c"], &[], "RS2\\VIRGL64.EXE"),
+    (&["c/samples/i915t64.c"], &[], "RS2\\I915T64.EXE"),
     // The kernel's VMware SVGA3D interface (docs/GPU.md, "VMware SVGA3D").
     (&["c/samples/svga64.c"], &[], "RS2\\SVGA64.EXE"),
 ];

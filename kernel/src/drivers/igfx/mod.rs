@@ -248,6 +248,7 @@ impl Ctx {
 pub struct Gpu {
     m: Mmio,
     pub part: wa::Part,
+    pub info: Info,
     gtt: Gtt,
     hws: Buffer,
     pub scratch: Buffer,
@@ -281,6 +282,12 @@ pub static IDLE_EVENTS: AtomicU64 = AtomicU64::new(0);
 /// A reset is under way: a request that hangs during it fails without
 /// another reset.
 static RESETTING: AtomicBool = AtomicBool::new(false);
+/// The last request submitted and when (ms of uptime), for the hang
+/// watchdog in [`wait_for`] and [`submit_to`].
+static LAST_SUBMITTED: AtomicU32 = AtomicU32::new(0);
+static SUBMITTED_AT: AtomicU64 = AtomicU64::new(0);
+/// A request still running after this long is a hang.
+pub const HANG_MS: u64 = 2000;
 
 fn regs() -> Option<Mmio> {
     let p = REGS.load(Ordering::Acquire);
@@ -334,6 +341,42 @@ fn release_forcewake(m: &Mmio) {
     for (_, req, _) in FW_DOMAINS {
         m.w(req, masked_off(FORCEWAKE_KERNEL));
     }
+}
+
+/// What the GPU is, for programs (Mesa's device info).
+#[derive(Clone, Copy, Debug)]
+pub struct Info {
+    pub device: u16,
+    pub rev: u8,
+    pub slice_mask: u8,
+    /// Enabled subslices (the same in each slice on Gen9).
+    pub subslice_mask: u8,
+    /// Enabled EUs per slice and subslice.
+    pub eu_mask: [[u8; 4]; 3],
+    pub subslices: u32,
+    pub eus: u32,
+    /// Bytes of global GTT.
+    pub ggtt_size: u64,
+}
+
+/// Slices, subslices and EUs from the fuses.
+fn eu_masks(m: &Mmio) -> (u8, u8, [[u8; 4]; 3]) {
+    let fuse2 = m.r(FUSE2);
+    let slices = ((fuse2 >> 25) & 7) as u8;
+    let ss_mask = (!(fuse2 >> 20) & 0xf) as u8;
+    let mut eu = [[0u8; 4]; 3];
+    for s in 0..3 {
+        if slices & 1 << s == 0 {
+            continue;
+        }
+        let dis = m.r(EU_DISABLE0 + s as u32 * 4);
+        for ss in 0..4 {
+            if ss_mask & 1 << ss != 0 {
+                eu[s][ss] = !((dis >> (ss * 8)) & 0xff) as u8;
+            }
+        }
+    }
+    (slices, ss_mask, eu)
 }
 
 /// Slice and subslice layout from the fuses: (slice, subslice) to steer
@@ -486,9 +529,12 @@ pub fn probe(d: &pci::Device) {
     };
     let bb = wa::indirect_ctx_batch(scratch.addr(0x40));
     wa_bb.fill(0, &bb);
+    let (slice_mask, subslice_mask, eu_mask) = eu_masks(&m);
+    let info = Info { device: d.device, rev, slice_mask, subslice_mask, eu_mask, subslices, eus, ggtt_size };
     let mut g = Gpu {
         m,
         part,
+        info,
         gtt,
         hws,
         scratch,
@@ -721,6 +767,8 @@ impl Gpu {
         self.seqno = seqno;
         self.active = id;
         BUSY.store(true, Ordering::Release);
+        SUBMITTED_AT.store(crate::irq::uptime_ms(), Ordering::Relaxed);
+        LAST_SUBMITTED.store(seqno, Ordering::Release);
         let m = &self.m;
         // Port 1 (empty), then port 0; upper dword (context ID) first.
         m.w(RCS + RING_ELSP, 0);
@@ -850,13 +898,21 @@ pub fn submit(body: &[u32]) -> Result<u32, Error> {
 /// Queue `body` in context `ctx`.
 pub fn submit_to(ctx: u32, body: &[u32]) -> Result<u32, Error> {
     let m = regs().ok_or(Error::NoGpu)?;
+    let mut reset_once = false;
     loop {
-        let idle = EVENT.wait(2000, pace, || {
+        let idle = EVENT.wait(HANG_MS, pace, || {
             process_csb(&m);
             !BUSY.load(Ordering::Acquire)
         });
         if !idle {
-            return Err(Error::Stuck);
+            // The request in the way hung: reset, then try again.
+            if reset_once || RESETTING.load(Ordering::Acquire) {
+                return Err(Error::Stuck);
+            }
+            reset_once = true;
+            crate::println!("igfx: request {} still running after {HANG_MS} ms", LAST_SUBMITTED.load(Ordering::Relaxed));
+            let _ = reset();
+            continue;
         }
         let mut g = GPU.lock();
         let g = g.as_mut().ok_or(Error::NoGpu)?;
@@ -882,6 +938,72 @@ pub fn wait_seqno(seqno: u32, ms: u64) -> Result<(), Error> {
     }
     reset()?;
     Err(Error::Hang)
+}
+
+/// Whether request `seqno` is done.
+pub fn done(seqno: u32) -> bool {
+    if let Some(m) = regs() {
+        process_csb(&m);
+    }
+    passed(seqno)
+}
+
+/// Wait up to `ms` (u64::MAX: forever) for request `seqno`: Ok(true) when
+/// done, Ok(false) when the time ran out. A request running longer than
+/// HANG_MS meanwhile is a hang: the engine is reset (its context banned
+/// unless it is the kernel's) and everything submitted counts as done.
+pub fn wait_for(seqno: u32, ms: u64) -> Result<bool, Error> {
+    let m = regs().ok_or(Error::NoGpu)?;
+    let start = crate::irq::uptime_ms();
+    loop {
+        let spent = crate::irq::uptime_ms().saturating_sub(start);
+        let slice = ms.saturating_sub(spent).min(250);
+        if EVENT.wait(slice, pace, || {
+            process_csb(&m);
+            passed(seqno)
+        }) {
+            return Ok(true);
+        }
+        let now = crate::irq::uptime_ms();
+        let last = LAST_SUBMITTED.load(Ordering::Acquire);
+        if !passed(last) && now.saturating_sub(SUBMITTED_AT.load(Ordering::Relaxed)) > HANG_MS && !RESETTING.load(Ordering::Acquire) {
+            crate::println!("igfx: request {last} still running after {HANG_MS} ms (last done {})", last_seqno());
+            let _ = reset();
+            continue;
+        }
+        if now.saturating_sub(start) >= ms {
+            return Ok(passed(seqno));
+        }
+    }
+}
+
+/// The render engine's timestamp (TIMESTAMP_HZ), 64 bits (the upper half
+/// read around the lower one, as i915's REG_READ does).
+pub fn timestamp() -> Option<u64> {
+    let m = regs()?;
+    let r = RCS + RING_TIMESTAMP;
+    loop {
+        let hi = m.r(r + 4);
+        let lo = m.r(r);
+        if m.r(r + 4) == hi {
+            return Some((hi as u64) << 32 | lo as u64);
+        }
+    }
+}
+
+/// The last request submitted (to any context).
+pub fn last_seqno_submitted() -> u32 {
+    LAST_SUBMITTED.load(Ordering::Acquire)
+}
+
+/// What the GPU is, when the driver runs it.
+pub fn info() -> Option<Info> {
+    with(|g| g.info)
+}
+
+/// Resets so far.
+pub fn resets() -> u32 {
+    with(|g| g.resets).unwrap_or(0)
 }
 
 /// Reset the render engine and reload the context workarounds.
