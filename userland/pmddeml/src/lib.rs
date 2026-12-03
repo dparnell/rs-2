@@ -11,7 +11,8 @@
 //! and data handles a table (handles.rs). Errors are the PM error ids
 //! IBM's DdeSetErrorInfo sets (WinGetLastError); there is no
 //! WinDdeGetLastError. Monitors (APPCLASS_MONITOR, XTYP_MONITOR) are in
-//! mon.rs.
+//! mon.rs; registrations and monitor events shared with the Windows
+//! DDEMLs (WIN16's, W32USER's) in win.rs.
 
 #![no_std]
 #![no_main]

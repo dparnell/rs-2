@@ -11,7 +11,11 @@
 //! (`p_ddeml`). String handles (HSZ) are global atoms; data handles
 //! (HDDEDATA) are global blocks of this task. Transactions wait in a
 //! message loop of their own (synchronous) or complete later with
-//! XTYP_XACT_COMPLETE (TIMEOUT_ASYNC).
+//! XTYP_XACT_COMPLETE (TIMEOUT_ASYNC). Callbacks can be held
+//! (DdeEnableCallback, CBR_BLOCK) and asynchronous transactions
+//! abandoned. Monitors and registrations reach every task's instances,
+//! Win32 programs' (W32USER) and PMDDEML's, through a shared instance
+//! list (the "Monitors" section below; docs/WIN16.md).
 
 use alloc::boxed::Box;
 use alloc::collections::VecDeque;
