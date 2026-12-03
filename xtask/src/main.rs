@@ -1410,6 +1410,13 @@ fn build_userland64() -> Option<image::FileList> {
             std::fs::copy(mesa.join("VNVK.DLL"), &vn).ok()?;
             files.push((vn, "RS2\\DLL64\\VNVK.DLL".to_string()));
         }
+        // anv, the Intel driver (VULKAN.DLL loads it when the Intel GPU
+        // driver runs).
+        if mesa.join("ANVVK.DLL").exists() {
+            let anv = out_dir.join("ANVVK.DLL");
+            std::fs::copy(mesa.join("ANVVK.DLL"), &anv).ok()?;
+            files.push((anv, "RS2\\DLL64\\ANVVK.DLL".to_string()));
+        }
         let out = out_dir.join("VKDEMO64.EXE");
         let mut cmd = cc64();
         cmd.arg("-o").arg(&out).arg("--pm").arg("-I").arg(mesa.join("include"));
@@ -1419,6 +1426,20 @@ fn build_userland64() -> Option<image::FileList> {
             return None;
         }
         files.push((out, "RS2\\VKDEMO64.EXE".to_string()));
+        // GPUT64: OpenGL ES and Vulkan without a window (iris and anv on
+        // the Intel GPU).
+        let egl = out_dir.join("EGL.DLL");
+        if egl.exists() {
+            let out = out_dir.join("GPUT64.EXE");
+            let mut cmd = cc64();
+            cmd.arg("-o").arg(&out).arg("-I").arg(mesa.join("include"));
+            cmd.arg(dir.join("c/samples/gput64.c")).arg(&egl).arg(&dll);
+            if !cmd.status().ok()?.success() {
+                eprintln!("cc64 failed for GPUT64.EXE");
+                return None;
+            }
+            files.push((out, "RS2\\GPUT64.EXE".to_string()));
+        }
     }
     // OS/2's OpenGL in long mode (userland64/opengl/build.sh): OGL64.DLL,
     // which OPENGL.DLL loads into 32-bit programs.

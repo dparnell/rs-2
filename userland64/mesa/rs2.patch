@@ -116,7 +116,7 @@ index 0000000..25f0ebc
 +
 +#endif
 diff --git a/meson.build b/meson.build
-index 59d30c8..d931091 100644
+index 59d30c8..71107ef 100644
 --- a/meson.build
 +++ b/meson.build
 @@ -484,6 +484,8 @@ if _platforms.contains('auto')
@@ -163,7 +163,21 @@ index 59d30c8..d931091 100644
  
    # Don't enforce the native platform if none of the undetectable platforms are enabled
    _undetectable_platforms_enabled = []
-@@ -1932,7 +1935,7 @@ endif
+@@ -816,6 +819,13 @@ else
+   # dependencies (such as vk-runtime) linking to it
+   dep_libdrm = null_dep
+ endif
++with_rs2drm = with_platform_rs2 and (with_gallium_iris or with_intel_vk)
++if with_rs2drm
++  dep_libdrm = declare_dependency(
++    include_directories : include_directories('src/rs2drm'),
++    version : '2.4.125',
++  )
++endif
+ if dep_libdrm.found()
+   pre_args += '-DHAVE_LIBDRM'
+   if with_dri_platform == 'drm' and with_dri
+@@ -1932,7 +1942,7 @@ endif
  # it's not linux and wont
  dep_m = cc.find_library('m', required : false)
  
@@ -209,10 +223,10 @@ index 6db8c42..0891c71 100644
  
 diff --git a/src/egl/drivers/rs2/egl_rs2.c b/src/egl/drivers/rs2/egl_rs2.c
 new file mode 100644
-index 0000000..55f28ca
+index 0000000..73b8e6a
 --- /dev/null
 +++ b/src/egl/drivers/rs2/egl_rs2.c
-@@ -0,0 +1,481 @@
+@@ -0,0 +1,488 @@
 +/*
 + * Copyright 2014-2023 Haiku, Inc.; 2026 rs2 authors
 + * SPDX-License-Identifier: MIT
@@ -251,6 +265,9 @@ index 0000000..55f28ca
 +#endif
 +#ifdef GALLIUM_VMWGFX
 +#include "svga/rs2/svga_rs2_public.h"
++#endif
++#ifdef GALLIUM_IRIS
++#include "iris/rs2/iris_rs2_public.h"
 +#endif
 +
 +_EGL_DRIVER_STANDARD_TYPECASTS(rs2_egl)
@@ -510,8 +527,12 @@ index 0000000..55f28ca
 +      return _eglError(EGL_BAD_ALLOC, "eglInitialize");
 +
 +   struct pipe_screen *screen = NULL;
-+#ifdef GALLIUM_VMWGFX
++#ifdef GALLIUM_IRIS
 +   if (!debug_get_bool_option("LIBGL_ALWAYS_SOFTWARE", false))
++      screen = iris_rs2_screen_create();
++#endif
++#ifdef GALLIUM_VMWGFX
++   if (!screen && !debug_get_bool_option("LIBGL_ALWAYS_SOFTWARE", false))
 +      screen = svga_rs2_screen_create();
 +#endif
 +#ifdef GALLIUM_VIRGL
@@ -780,7 +801,7 @@ index 6178140..af43d63 100644
     _EGL_NUM_PLATFORMS,
     _EGL_INVALID_PLATFORM = -1
 diff --git a/src/egl/meson.build b/src/egl/meson.build
-index b055360..f6f6f9e 100644
+index b055360..c1c336a 100644
 --- a/src/egl/meson.build
 +++ b/src/egl/meson.build
 @@ -135,6 +135,27 @@ elif with_platform_haiku
@@ -807,7 +828,7 @@ index b055360..f6f6f9e 100644
 +  incs_for_egl += [include_directories('../gallium/frontends/hgl')]
 +
 +  link_for_egl += [libmesa, libgallium, libswrs2, libsthgl, libglapi, libgalliumvl_stub]
-+  deps_for_egl += [driver_swrast, driver_virgl, driver_svga]
++  deps_for_egl += [driver_swrast, driver_virgl, driver_svga, driver_iris]
  elif with_platform_windows
    c_args_for_egl += [
      '-DEGLAPI=', '-DPUBLIC='
@@ -877,6 +898,155 @@ index ddb67b3..609a7dc 100644
     if (screen == NULL && strcmp(driver, "virpipe") == 0) {
        struct virgl_winsys *vws;
        vws = virgl_vtest_winsys_wrap(winsys);
+diff --git a/src/gallium/drivers/iris/i915/iris_kmd_backend.c b/src/gallium/drivers/iris/i915/iris_kmd_backend.c
+index b593392..4bc9ce4 100644
+--- a/src/gallium/drivers/iris/i915/iris_kmd_backend.c
++++ b/src/gallium/drivers/iris/i915/iris_kmd_backend.c
+@@ -222,12 +222,16 @@ i915_gem_mmap_offset(struct iris_bufmgr *bufmgr, struct iris_bo *bo)
+    void *map;
+ 
+    /* And map it */
++#ifdef __RS2__
++   map = mmap_arg.offset ? (void *)(uintptr_t)mmap_arg.offset : MAP_FAILED;
++#else
+    if (iris_bufmgr_get_device_info(bufmgr)->is_virtio)
+       map = intel_virtio_bo_mmap(iris_bufmgr_get_fd(bufmgr),
+                                  bo->gem_handle, bo->size, NULL);
+    else
+       map = mmap(0, bo->size, PROT_READ | PROT_WRITE, MAP_SHARED,
+                  iris_bufmgr_get_fd(bufmgr), mmap_arg.offset);
++#endif
+    if (map == MAP_FAILED) {
+       DBG("%s:%d: Error mapping buffer %d (%s): %s .\n",
+           __FILE__, __LINE__, bo->gem_handle, bo->name, strerror(errno));
+diff --git a/src/gallium/drivers/iris/iris_bufmgr.c b/src/gallium/drivers/iris/iris_bufmgr.c
+index 7e738bb..b980983 100644
+--- a/src/gallium/drivers/iris/iris_bufmgr.c
++++ b/src/gallium/drivers/iris/iris_bufmgr.c
+@@ -644,7 +644,9 @@ bo_unmap(struct iris_bo *bo)
+    assert(iris_bo_is_real(bo));
+ 
+    VG_NOACCESS(bo->real.map, bo->size);
++#ifndef __RS2__
+    os_munmap(bo->real.map, bo->size);
++#endif
+    bo->real.map = NULL;
+ }
+ 
+@@ -1824,7 +1826,9 @@ iris_bo_map(struct util_debug_callback *dbg,
+ 
+          if (p_atomic_cmpxchg(&bo->real.map, NULL, map)) {
+             VG_NOACCESS(map, bo->size);
++#ifndef __RS2__
+             os_munmap(map, bo->size);
++#endif
+          }
+       }
+       assert(bo->real.map);
+@@ -1973,7 +1977,11 @@ iris_bufmgr_destroy(struct iris_bufmgr *bufmgr)
+ 
+    intel_virtio_unref_fd(bufmgr->fd);
+ 
++#ifdef __RS2__
++   rs2drmClose(bufmgr->fd);
++#else
+    close(bufmgr->fd);
++#endif
+ 
+    simple_mtx_unlock(&bufmgr->lock);
+ 
+@@ -2465,7 +2473,11 @@ iris_bufmgr_create(struct intel_device_info *devinfo, int fd, bool bo_reuse, str
+     * Don't do this! Ensure that each library/bufmgr has its own device
+     * fd so that its namespace does not clash with another.
+     */
++#ifdef __RS2__
++   bufmgr->fd = rs2drmDup(fd);
++#else
+    bufmgr->fd = os_dupfd_cloexec(fd);
++#endif
+    if (bufmgr->fd == -1)
+       goto error_dup;
+ 
+@@ -2642,7 +2654,11 @@ error_bucket_cache:
+    iris_bufmgr_destroy_global_vm(bufmgr);
+ error_init_vm:
+    intel_virtio_unref_fd(bufmgr->fd);
++#ifdef __RS2__
++   rs2drmClose(bufmgr->fd);
++#else
+    close(bufmgr->fd);
++#endif
+ error_dup:
+    free(bufmgr);
+    return NULL;
+@@ -2682,20 +2698,29 @@ struct iris_bufmgr *
+ iris_bufmgr_get_for_fd(int fd, bool bo_reuse, struct driOptionCache *options)
+ {
+    struct intel_device_info devinfo;
++#ifdef __RS2__
++   if (!rs2drmIsDevice(fd))
++      return NULL;
++#else
+    struct stat st;
+ 
+    if (fstat(fd, &st))
+       return NULL;
++#endif
+ 
+    struct iris_bufmgr *bufmgr = NULL;
+ 
+    simple_mtx_lock(&global_bufmgr_list_mutex);
+    list_for_each_entry(struct iris_bufmgr, iter_bufmgr, &global_bufmgr_list, link) {
++#ifdef __RS2__
++      if (true) {
++#else
+       struct stat iter_st;
+       if (fstat(iter_bufmgr->fd, &iter_st))
+          continue;
+ 
+       if (st.st_rdev == iter_st.st_rdev) {
++#endif
+          assert(iter_bufmgr->bo_reuse == bo_reuse);
+          bufmgr = iris_bufmgr_ref(iter_bufmgr);
+          goto unlock;
+diff --git a/src/gallium/drivers/iris/iris_screen.c b/src/gallium/drivers/iris/iris_screen.c
+index 534d1f2..0f88c36 100644
+--- a/src/gallium/drivers/iris/iris_screen.c
++++ b/src/gallium/drivers/iris/iris_screen.c
+@@ -34,6 +34,9 @@
+ #include "iris_pipe.h"
+ #include "iris_resource.h"
+ #include "iris_screen.h"
++#ifdef __RS2__
++#include "xf86drm.h"
++#endif
+ #include "compiler/glsl_types.h"
+ #include "intel/common/intel_debug_identifier.h"
+ #include "intel/common/intel_gem.h"
+@@ -549,7 +552,11 @@ iris_screen_destroy(struct iris_screen *screen)
+    iris_bufmgr_unref(screen->bufmgr);
+    disk_cache_destroy(screen->disk_cache);
+    intel_virtio_unref_fd(screen->winsys_fd);
++#ifdef __RS2__
++   rs2drmClose(screen->winsys_fd);
++#else
+    close(screen->winsys_fd);
++#endif
+    ralloc_free(screen);
+ }
+ 
+@@ -721,7 +728,11 @@ iris_screen_create(int fd, const struct pipe_screen_config *config)
+    }
+ 
+    screen->fd = iris_bufmgr_get_fd(screen->bufmgr);
++#ifdef __RS2__
++   screen->winsys_fd = rs2drmDup(fd);
++#else
+    screen->winsys_fd = os_dupfd_cloexec(fd);
++#endif
+ 
+    screen->id = iris_bufmgr_create_screen_id(screen->bufmgr);
+ 
 diff --git a/src/gallium/drivers/softpipe/sp_context.c b/src/gallium/drivers/softpipe/sp_context.c
 index f4e0b9f..d29957a 100644
 --- a/src/gallium/drivers/softpipe/sp_context.c
@@ -1129,10 +1299,10 @@ index ce294bb..093dc1e 100644
  
 diff --git a/src/gallium/targets/lavapipe/vk_rs2_trampolines_gen.py b/src/gallium/targets/lavapipe/vk_rs2_trampolines_gen.py
 new file mode 100644
-index 0000000..01f0ca9
+index 0000000..466e34e
 --- /dev/null
 +++ b/src/gallium/targets/lavapipe/vk_rs2_trampolines_gen.py
-@@ -0,0 +1,182 @@
+@@ -0,0 +1,203 @@
 +# Copyright 2026 rs2 authors
 +# SPDX-License-Identifier: MIT
 +import argparse
@@ -1194,6 +1364,17 @@ index 0000000..01f0ca9
 +   return ok;
 +}
 +
++static int
++rs2_intel_available(void)
++{
++   unsigned long h = 0;
++   if (Rs2GpuOpen(&h))
++      return 0;
++   int ok = h >= 0x40000000ul;
++   Rs2GpuClose(h);
++   return ok;
++}
++
 +static PFN_vkGetInstanceProcAddr
 +rs2_icd(void)
 +{
@@ -1201,9 +1382,19 @@ index 0000000..01f0ca9
 +      return rs2_icd_gipa;
 +   PFN_vkGetInstanceProcAddr p = vk_icdGetInstanceProcAddr;
 +   const char *want = getenv("RS2_VULKAN");
-+   int venus = want ? !strcmp(want, "venus") : rs2_venus_available();
-+   if (venus) {
-+      void *m = dlopen("VNVK", RTLD_NOW);
++   const char *dll = NULL;
++   if (want) {
++      if (!strcmp(want, "venus"))
++         dll = "VNVK";
++      else if (!strcmp(want, "intel") || !strcmp(want, "anv"))
++         dll = "ANVVK";
++   } else if (rs2_intel_available()) {
++      dll = "ANVVK";
++   } else if (rs2_venus_available()) {
++      dll = "VNVK";
++   }
++   if (dll) {
++      void *m = dlopen(dll, RTLD_NOW);
 +      PFN_vkGetInstanceProcAddr q =
 +         m ? (PFN_vkGetInstanceProcAddr)dlsym(m, "vk_icdGetInstanceProcAddr") : NULL;
 +      if (q)
@@ -1315,6 +1506,142 @@ index 0000000..01f0ca9
 +
 +if __name__ == '__main__':
 +    main()
+diff --git a/src/gallium/winsys/iris/drm/meson.build b/src/gallium/winsys/iris/drm/meson.build
+index 02de602..06459e0 100644
+--- a/src/gallium/winsys/iris/drm/meson.build
++++ b/src/gallium/winsys/iris/drm/meson.build
+@@ -1,14 +1,18 @@
+ # Copyright © 2017 Intel Corporation
+ # SPDX-License-Identifier: MIT
+ 
++files_iriswinsys = files('iris_drm_winsys.c')
++inc_iriswinsys = [inc_src, inc_include, inc_gallium, inc_gallium_aux, inc_gallium_drivers]
++if with_platform_rs2
++  files_iriswinsys += files('../rs2/iris_rs2_winsys.c')
++  inc_iriswinsys += [inc_gallium_winsys, inc_gallium_winsys_sw, include_directories('../rs2')]
++endif
++
+ libiriswinsys = static_library(
+   'iriswinsys',
+-  files('iris_drm_winsys.c'),
+-  include_directories : [
+-    inc_src, inc_include,
+-    inc_gallium, inc_gallium_aux, inc_gallium_drivers,
+-  ],
++  files_iriswinsys,
++  include_directories : inc_iriswinsys,
+   gnu_symbol_visibility : 'hidden',
+-  dependencies: [idep_intel_dev, idep_mesautil],
++  dependencies: [idep_intel_dev, idep_mesautil, idep_xmlconfig, dep_libdrm],
+   link_with : [libintel_dev],
+ )
+diff --git a/src/gallium/winsys/iris/rs2/iris_rs2_public.h b/src/gallium/winsys/iris/rs2/iris_rs2_public.h
+new file mode 100644
+index 0000000..75ed395
+--- /dev/null
++++ b/src/gallium/winsys/iris/rs2/iris_rs2_public.h
+@@ -0,0 +1,20 @@
++/*
++ * Copyright 2026 rs2 authors
++ * SPDX-License-Identifier: MIT
++ */
++#ifndef IRIS_RS2_PUBLIC_H
++#define IRIS_RS2_PUBLIC_H
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++struct pipe_screen;
++
++struct pipe_screen *iris_rs2_screen_create(void);
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif
+diff --git a/src/gallium/winsys/iris/rs2/iris_rs2_winsys.c b/src/gallium/winsys/iris/rs2/iris_rs2_winsys.c
+new file mode 100644
+index 0000000..2298fdb
+--- /dev/null
++++ b/src/gallium/winsys/iris/rs2/iris_rs2_winsys.c
+@@ -0,0 +1,75 @@
++/*
++ * Copyright 2026 rs2 authors
++ * SPDX-License-Identifier: MIT
++ */
++#include "pipe/p_context.h"
++#include "pipe/p_screen.h"
++#include "pipe/p_state.h"
++#include "util/u_debug.h"
++#include "util/u_inlines.h"
++#include "util/driconf.h"
++#include "util/xmlconfig.h"
++#include "xf86drm.h"
++#include "iris/drm/iris_drm_public.h"
++#include "rs2/rs2_sw_winsys.h"
++#include "iris_rs2_public.h"
++
++static const driOptionDescription iris_rs2_driconf[] = {
++#include "pipe-loader/driinfo_gallium.h"
++#include "iris/driinfo_iris.h"
++};
++
++static driOptionCache iris_rs2_option_info;
++static driOptionCache iris_rs2_option_cache;
++
++static void
++iris_rs2_flush_frontbuffer(struct pipe_screen *screen,
++                           struct pipe_context *pipe,
++                           struct pipe_resource *res,
++                           unsigned level, unsigned layer,
++                           void *winsys_drawable_handle,
++                           unsigned nboxes, struct pipe_box *sub_box)
++{
++   struct pipe_transfer *transfer = NULL;
++   struct pipe_box box;
++
++   if (!winsys_drawable_handle || !pipe || res->target != PIPE_TEXTURE_2D)
++      return;
++   u_box_2d_zslice(0, 0, layer, res->width0, res->height0, &box);
++   void *ptr = pipe->texture_map(pipe, res, level, PIPE_MAP_READ, &box,
++                                 &transfer);
++   if (!ptr)
++      return;
++   rs2_pm_present((uintptr_t)winsys_drawable_handle, ptr, res->width0,
++                  res->height0, transfer->stride);
++   pipe->texture_unmap(pipe, transfer);
++}
++
++struct pipe_screen *
++iris_rs2_screen_create(void)
++{
++   if (debug_get_bool_option("RS2_NO_IRIS", false))
++      return NULL;
++   int fd = rs2drmOpen(RS2_DRM_RENDER_NODE);
++   if (fd < 0)
++      return NULL;
++   if (!iris_rs2_option_info.info) {
++      driParseOptionInfo(&iris_rs2_option_info, iris_rs2_driconf,
++                         ARRAY_SIZE(iris_rs2_driconf));
++      driParseConfigFiles(&iris_rs2_option_cache, &iris_rs2_option_info,
++                          &(driConfigFileParseParams) {
++                             .driverName = "iris",
++                          });
++   }
++   struct pipe_screen_config config = {
++      .driver_name_is_inferred = false,
++      .options = &iris_rs2_option_cache,
++      .options_info = &iris_rs2_option_info,
++   };
++   struct pipe_screen *screen = iris_drm_screen_create(fd, &config);
++   rs2drmClose(fd);
++   if (!screen)
++      return NULL;
++   screen->flush_frontbuffer = iris_rs2_flush_frontbuffer;
++   return screen;
++}
 diff --git a/src/gallium/winsys/svga/drm/meson.build b/src/gallium/winsys/svga/drm/meson.build
 index 8170c40..cf2b3e1 100644
 --- a/src/gallium/winsys/svga/drm/meson.build
@@ -3059,6 +3386,278 @@ index 0000000..7f41225
 +      vws->destroy(vws);
 +   return screen;
 +}
+diff --git a/src/intel/common/intel_gem.h b/src/intel/common/intel_gem.h
+index 5a85ef1..cf5d28a 100644
+--- a/src/intel/common/intel_gem.h
++++ b/src/intel/common/intel_gem.h
+@@ -74,6 +74,9 @@ intel_48b_address(uint64_t v)
+ #ifdef HAVE_INTEL_VIRTIO
+ extern int intel_virtio_ioctl(int fd, unsigned long request, void *arg);
+ #endif
++#ifdef __RS2__
++int drmIoctl(int fd, unsigned long request, void *arg);
++#endif
+ 
+ /**
+  * Call ioctl, restarting if it is interrupted
+@@ -86,6 +89,8 @@ intel_ioctl(int fd, unsigned long request, void *arg)
+     do {
+ #ifdef HAVE_INTEL_VIRTIO
+       ret = intel_virtio_ioctl(fd, request, arg);
++#elif defined(__RS2__)
++      ret = drmIoctl(fd, request, arg);
+ #else
+       ret = ioctl(fd, request, arg);
+ #endif
+diff --git a/src/intel/vulkan/anv_allocator.c b/src/intel/vulkan/anv_allocator.c
+index 22186c4..d6152ba 100644
+--- a/src/intel/vulkan/anv_allocator.c
++++ b/src/intel/vulkan/anv_allocator.c
+@@ -132,9 +132,17 @@ anv_state_table_init(struct anv_state_table *table,
+     * with pages until we either map and fault on one of them or we use
+     * userptr and send a chunk of it off to the GPU.
+     */
++#ifdef __RS2__
++   table->fd = -1;
++   table->map = mmap(NULL, BLOCK_POOL_MEMFD_SIZE, PROT_READ | PROT_WRITE,
++                     MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
++   if (table->map == MAP_FAILED)
++      return vk_error(device, VK_ERROR_INITIALIZATION_FAILED);
++#else
+    table->fd = os_create_anonymous_file(BLOCK_POOL_MEMFD_SIZE, "state table");
+    if (table->fd == -1)
+       return vk_error(device, VK_ERROR_INITIALIZATION_FAILED);
++#endif
+ 
+    if (!u_vector_init(&table->cleanups, 8,
+                       sizeof(struct anv_state_table_cleanup))) {
+@@ -156,7 +164,11 @@ anv_state_table_init(struct anv_state_table *table,
+  fail_cleanups:
+    u_vector_finish(&table->cleanups);
+  fail_fd:
++#ifdef __RS2__
++   munmap(table->map, BLOCK_POOL_MEMFD_SIZE);
++#else
+    close(table->fd);
++#endif
+ 
+    return result;
+ }
+@@ -174,6 +186,11 @@ anv_state_table_expand_range(struct anv_state_table *table, uint32_t size)
+    if (size > BLOCK_POOL_MEMFD_SIZE)
+       return vk_error(table->device, VK_ERROR_OUT_OF_HOST_MEMORY);
+ 
++#ifdef __RS2__
++   table->size = size;
++   return VK_SUCCESS;
++#endif
++
+    cleanup = u_vector_add(&table->cleanups);
+    if (!cleanup)
+       return vk_error(table->device, VK_ERROR_OUT_OF_HOST_MEMORY);
+@@ -249,7 +266,11 @@ anv_state_table_finish(struct anv_state_table *table)
+ 
+    u_vector_finish(&table->cleanups);
+ 
++#ifdef __RS2__
++   munmap(table->map, BLOCK_POOL_MEMFD_SIZE);
++#else
+    close(table->fd);
++#endif
+ }
+ 
+ VkResult
+@@ -1893,6 +1914,12 @@ anv_device_unmap_bo(struct anv_device *device,
+       assert(((uintptr_t)map & (page_size - 1)) == 0);
+    }
+ 
++#ifdef __RS2__
++   if (replace)
++      return vk_errorf(device, VK_ERROR_MEMORY_MAP_FAILED,
++                       "Failed to map over original mapping");
++   return VK_SUCCESS;
++#endif
+    if (replace) {
+       map = mmap(map, map_size, PROT_NONE,
+                  MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+diff --git a/src/intel/vulkan/anv_api_version.h b/src/intel/vulkan/anv_api_version.h
+index 3a5313e..e6d06d0 100644
+--- a/src/intel/vulkan/anv_api_version.h
++++ b/src/intel/vulkan/anv_api_version.h
+@@ -7,7 +7,8 @@
+ #if defined(VK_USE_PLATFORM_WAYLAND_KHR) ||     \
+     defined(VK_USE_PLATFORM_XCB_KHR) || \
+     defined(VK_USE_PLATFORM_XLIB_KHR) || \
+-    defined(VK_USE_PLATFORM_DISPLAY_KHR)
++    defined(VK_USE_PLATFORM_DISPLAY_KHR) || \
++    defined(VK_USE_PLATFORM_RS2)
+ #define ANV_USE_WSI_PLATFORM
+ #endif
+ 
+diff --git a/src/intel/vulkan/anv_device.c b/src/intel/vulkan/anv_device.c
+index 61729cc..952c9f0 100644
+--- a/src/intel/vulkan/anv_device.c
++++ b/src/intel/vulkan/anv_device.c
+@@ -929,7 +929,11 @@ VkResult anv_CreateDevice(
+    device->kmd_backend = anv_kmd_backend_get(device->info->kmd_type);
+ 
+    /* XXX(chadv): Can we dup() physicalDevice->fd here? */
++#ifdef __RS2__
++   device->fd = rs2drmOpen(physical_device->path);
++#else
+    device->fd = open(physical_device->path, O_RDWR | O_CLOEXEC);
++#endif
+    if (device->fd == -1) {
+       result = vk_error(device, VK_ERROR_INITIALIZATION_FAILED);
+       goto fail_device;
+@@ -1471,7 +1475,11 @@ VkResult anv_CreateDevice(
+    anv_device_destroy_context_or_vm(device);
+  fail_fd:
+    intel_virtio_unref_fd(device->fd);
++#ifdef __RS2__
++   rs2drmClose(device->fd);
++#else
+    close(device->fd);
++#endif
+  fail_device:
+    vk_device_finish(&device->vk);
+  fail_alloc:
+@@ -1625,7 +1633,11 @@ void anv_DestroyDevice(
+       }
+    }
+ 
++#ifdef __RS2__
++   rs2drmClose(device->fd);
++#else
+    close(device->fd);
++#endif
+ 
+    vk_device_finish(&device->vk);
+    vk_free(&device->vk.alloc, device);
+diff --git a/src/intel/vulkan/anv_instance.c b/src/intel/vulkan/anv_instance.c
+index c623279..98728d8 100644
+--- a/src/intel/vulkan/anv_instance.c
++++ b/src/intel/vulkan/anv_instance.c
+@@ -63,6 +63,9 @@ static const struct vk_instance_extension_table instance_extensions = {
+ #ifdef VK_USE_PLATFORM_XLIB_KHR
+    .KHR_xlib_surface                         = true,
+ #endif
++#ifdef VK_USE_PLATFORM_RS2
++   .RS2_pm_surface                           = true,
++#endif
+ #ifdef VK_USE_PLATFORM_XLIB_XRANDR_EXT
+    .EXT_acquire_xlib_display                 = true,
+ #endif
+diff --git a/src/intel/vulkan/anv_physical_device.c b/src/intel/vulkan/anv_physical_device.c
+index b922288..eb81e3c 100644
+--- a/src/intel/vulkan/anv_physical_device.c
++++ b/src/intel/vulkan/anv_physical_device.c
+@@ -581,7 +581,11 @@ get_device_extensions(const struct anv_physical_device *device,
+       .EXT_legacy_vertex_attributes          = true,
+       .EXT_line_rasterization                = true,
+       .EXT_load_store_op_none                = true,
++#ifdef __RS2__
++      .EXT_map_memory_placed                 = false,
++#else
+       .EXT_map_memory_placed                 = device->info.has_mmap_offset,
++#endif
+       /* Enable the extension only if we have support on both the local &
+        * system memory
+        */
+@@ -3018,7 +3022,11 @@ anv_physical_device_try_create(struct vk_instance *vk_instance,
+    int master_fd = -1;
+    int ret;
+ 
++#ifdef __RS2__
++   fd = rs2drmOpen(path);
++#else
+    fd = open(path, O_RDWR | O_CLOEXEC);
++#endif
+    if (fd < 0) {
+       if (errno == ENOMEM) {
+          return vk_errorf(instance, VK_ERROR_OUT_OF_HOST_MEMORY,
+@@ -3357,7 +3365,11 @@ fail_alloc:
+    vk_free(&instance->vk.alloc, device);
+ fail_fd:
+    intel_virtio_unref_fd(fd);
++#ifdef __RS2__
++   rs2drmClose(fd);
++#else
+    close(fd);
++#endif
+    if (master_fd != -1)
+       close(master_fd);
+    return result;
+@@ -3378,7 +3390,11 @@ anv_physical_device_destroy(struct vk_physical_device *vk_device)
+    intel_perf_free(device->perf);
+    anv_physical_device_finish_drirc(device);
+    intel_virtio_unref_fd(device->local_fd);
++#ifdef __RS2__
++   rs2drmClose(device->local_fd);
++#else
+    close(device->local_fd);
++#endif
+    if (device->master_fd >= 0)
+       close(device->master_fd);
+    vk_physical_device_finish(&device->vk);
+diff --git a/src/intel/vulkan/i915/anv_device.c b/src/intel/vulkan/i915/anv_device.c
+index 75f2e33..31e3ad0 100644
+--- a/src/intel/vulkan/i915/anv_device.c
++++ b/src/intel/vulkan/i915/anv_device.c
+@@ -121,11 +121,13 @@ anv_i915_physical_device_get_parameters(struct anv_physical_device *device)
+       return result;
+    }
+ 
++#ifndef __RS2__
+    if (!i915_gem_supports_dma_buf_sync_file(fd)) {
+       result = vk_errorf(device, VK_ERROR_INCOMPATIBLE_DRIVER,
+                          "kernel missing dma-buf sync file import/export");
+       return result;
+    }
++#endif
+ 
+    /* Start with medium; sorted low to high */
+    const VkQueueGlobalPriority priorities[] = {
+diff --git a/src/intel/vulkan/i915/anv_kmd_backend.c b/src/intel/vulkan/i915/anv_kmd_backend.c
+index d7e4e38..3ab7296 100644
+--- a/src/intel/vulkan/i915/anv_kmd_backend.c
++++ b/src/intel/vulkan/i915/anv_kmd_backend.c
+@@ -170,6 +170,12 @@ i915_gem_mmap_offset(struct anv_device *device, struct anv_bo *bo,
+    if (intel_ioctl(device->fd, DRM_IOCTL_I915_GEM_MMAP_OFFSET, &gem_mmap))
+       return MAP_FAILED;
+ 
++#ifdef __RS2__
++   if (placed_addr != NULL || gem_mmap.offset == 0)
++      return MAP_FAILED;
++   return (void *)(uintptr_t)gem_mmap.offset + offset;
++#endif
++
+    if (placed_addr != NULL) {
+       const uint64_t placed_num = (uintptr_t)placed_addr;
+ 
+diff --git a/src/intel/vulkan/meson.build b/src/intel/vulkan/meson.build
+index 21725fd..2d2667c 100644
+--- a/src/intel/vulkan/meson.build
++++ b/src/intel/vulkan/meson.build
+@@ -305,9 +305,17 @@ libanv_common = static_library(
+   dependencies : anv_deps
+ )
+ 
++anv_lib_name = 'vulkan_intel'
++anv_lib_kwargs = {}
++if with_platform_rs2
++  anv_lib_name = 'ANVVK'
++  anv_lib_kwargs = {'name_prefix' : '', 'name_suffix' : 'DLL'}
++endif
++
+ libvulkan_intel = shared_library(
+-  'vulkan_intel',
++  anv_lib_name,
+   [files('anv_gem.c'), anv_entrypoints[0], bvh_spv],
++  kwargs : anv_lib_kwargs,
+   include_directories : [
+     inc_include, inc_src, inc_intel,
+   ],
 diff --git a/src/mesa/glapi/new/genCommon.py b/src/mesa/glapi/new/genCommon.py
 index 14a63be..b5128be 100644
 --- a/src/mesa/glapi/new/genCommon.py
@@ -3079,10 +3678,20 @@ index 14a63be..b5128be 100644
      "glesv2" : frozenset(("GL_ES_VERSION_2_0", "GL_ES_VERSION_3_0",
              "GL_ES_VERSION_3_1", "GL_ES_VERSION_3_2",
 diff --git a/src/meson.build b/src/meson.build
-index c4dece9..b4418e1 100644
+index c4dece9..752be8f 100644
 --- a/src/meson.build
 +++ b/src/meson.build
-@@ -131,7 +131,7 @@ if with_gallium_or_lvp
+@@ -6,6 +6,9 @@ mesa_python_path = [
+   join_paths(dir_source_root, 'src/vulkan/util/'),
+ ]
+ 
++if with_rs2drm
++  subdir('rs2drm')
++endif
+ subdir('gtest')
+ subdir('c11/impl')
+ subdir('android_stub')
+@@ -131,7 +134,7 @@ if with_gallium_or_lvp
    subdir('gallium')
  endif
  # These require libgallium (shared_glapi_lib)
@@ -3091,6 +3700,967 @@ index c4dece9..b4418e1 100644
    if with_gles1 and not with_glvnd
      subdir('mesa/glapi/es1api')
    endif
+diff --git a/src/rs2drm/meson.build b/src/rs2drm/meson.build
+new file mode 100644
+index 0000000..1f4034a
+--- /dev/null
++++ b/src/rs2drm/meson.build
+@@ -0,0 +1,15 @@
++# Copyright 2026 rs2 authors
++# SPDX-License-Identifier: MIT
++
++libdrm_rs2 = static_library(
++  'drm_rs2',
++  'xf86drm_rs2.c',
++  include_directories : [include_directories('.'), inc_include],
++  c_args : [c_msvc_compat_args],
++  gnu_symbol_visibility : 'hidden',
++)
++dep_libdrm = declare_dependency(
++  include_directories : include_directories('.'),
++  link_with : libdrm_rs2,
++  version : '2.4.125',
++)
+diff --git a/src/rs2drm/xf86drm.h b/src/rs2drm/xf86drm.h
+new file mode 100644
+index 0000000..da8f391
+--- /dev/null
++++ b/src/rs2drm/xf86drm.h
+@@ -0,0 +1,182 @@
++/*
++ * Copyright 2026 rs2 authors
++ * SPDX-License-Identifier: MIT
++ */
++#ifndef RS2_XF86DRM_H
++#define RS2_XF86DRM_H
++
++#include <stdint.h>
++#include <sys/types.h>
++#include <sys/ioctl.h>
++#include <sys/sysmacros.h>
++#include "drm-uapi/drm.h"
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++#define DRM_DIR_NAME "/dev/dri"
++#define DRM_PRIMARY_MINOR_NAME "card"
++#define DRM_CONTROL_MINOR_NAME "controlD"
++#define DRM_RENDER_MINOR_NAME "renderD"
++#define DRM_DEV_NAME "%s/" DRM_PRIMARY_MINOR_NAME "%d"
++#define DRM_RENDER_DEV_NAME "%s/" DRM_RENDER_MINOR_NAME "%d"
++#define DRM_MAX_MINOR 64
++
++#define DRM_NODE_PRIMARY 0
++#define DRM_NODE_CONTROL 1
++#define DRM_NODE_RENDER 2
++#define DRM_NODE_MAX 3
++
++#define DRM_BUS_PCI 0
++#define DRM_BUS_USB 1
++#define DRM_BUS_PLATFORM 2
++#define DRM_BUS_HOST1X 3
++
++#define DRM_DEVICE_GET_PCI_REVISION (1 << 0)
++
++#define RS2_DRM_RENDER_NODE DRM_DIR_NAME "/" DRM_RENDER_MINOR_NAME "128"
++
++typedef unsigned int drm_magic_t;
++
++typedef struct _drmVersion {
++   int version_major;
++   int version_minor;
++   int version_patchlevel;
++   int name_len;
++   char *name;
++   int date_len;
++   char *date;
++   int desc_len;
++   char *desc;
++} drmVersion, *drmVersionPtr;
++
++typedef struct _drmPciBusInfo {
++   uint16_t domain;
++   uint8_t bus;
++   uint8_t dev;
++   uint8_t func;
++} drmPciBusInfo, *drmPciBusInfoPtr;
++
++typedef struct _drmPciDeviceInfo {
++   uint16_t vendor_id;
++   uint16_t device_id;
++   uint16_t subvendor_id;
++   uint16_t subdevice_id;
++   uint8_t revision_id;
++} drmPciDeviceInfo, *drmPciDeviceInfoPtr;
++
++typedef struct _drmUsbBusInfo {
++   uint8_t bus;
++   uint8_t dev;
++} drmUsbBusInfo, *drmUsbBusInfoPtr;
++
++typedef struct _drmUsbDeviceInfo {
++   uint16_t vendor;
++   uint16_t product;
++} drmUsbDeviceInfo, *drmUsbDeviceInfoPtr;
++
++#define DRM_PLATFORM_DEVICE_NAME_LEN 512
++
++typedef struct _drmPlatformBusInfo {
++   char fullname[DRM_PLATFORM_DEVICE_NAME_LEN];
++} drmPlatformBusInfo, *drmPlatformBusInfoPtr;
++
++typedef struct _drmPlatformDeviceInfo {
++   char **compatible;
++} drmPlatformDeviceInfo, *drmPlatformDeviceInfoPtr;
++
++#define DRM_HOST1X_DEVICE_NAME_LEN 512
++
++typedef struct _drmHost1xBusInfo {
++   char fullname[DRM_HOST1X_DEVICE_NAME_LEN];
++} drmHost1xBusInfo, *drmHost1xBusInfoPtr;
++
++typedef struct _drmHost1xDeviceInfo {
++   char **compatible;
++} drmHost1xDeviceInfo, *drmHost1xDeviceInfoPtr;
++
++typedef struct _drmDevice {
++   char **nodes;
++   int available_nodes;
++   int bustype;
++   union {
++      drmPciBusInfoPtr pci;
++      drmUsbBusInfoPtr usb;
++      drmPlatformBusInfoPtr platform;
++      drmHost1xBusInfoPtr host1x;
++   } businfo;
++   union {
++      drmPciDeviceInfoPtr pci;
++      drmUsbDeviceInfoPtr usb;
++      drmPlatformDeviceInfoPtr platform;
++      drmHost1xDeviceInfoPtr host1x;
++   } deviceinfo;
++} drmDevice, *drmDevicePtr;
++
++int rs2drmOpen(const char *path);
++int rs2drmClose(int fd);
++int rs2drmDup(int fd);
++int rs2drmIsDevice(int fd);
++
++int drmIoctl(int fd, unsigned long request, void *arg);
++int drmCommandNone(int fd, unsigned long drmCommandIndex);
++int drmCommandRead(int fd, unsigned long drmCommandIndex, void *data, unsigned long size);
++int drmCommandWrite(int fd, unsigned long drmCommandIndex, void *data, unsigned long size);
++int drmCommandWriteRead(int fd, unsigned long drmCommandIndex, void *data, unsigned long size);
++
++drmVersionPtr drmGetVersion(int fd);
++void drmFreeVersion(drmVersionPtr v);
++int drmGetCap(int fd, uint64_t capability, uint64_t *value);
++int drmSetClientCap(int fd, uint64_t capability, uint64_t value);
++int drmGetMagic(int fd, drm_magic_t *magic);
++int drmAuthMagic(int fd, drm_magic_t magic);
++int drmIsMaster(int fd);
++
++int drmGetDevice(int fd, drmDevicePtr *device);
++int drmGetDevice2(int fd, uint32_t flags, drmDevicePtr *device);
++int drmGetDevices(drmDevicePtr devices[], int max_devices);
++int drmGetDevices2(uint32_t flags, drmDevicePtr devices[], int max_devices);
++int drmGetDeviceFromDevId(dev_t dev_id, uint32_t flags, drmDevicePtr *device);
++void drmFreeDevice(drmDevicePtr *device);
++void drmFreeDevices(drmDevicePtr devices[], int count);
++int drmDevicesEqual(drmDevicePtr a, drmDevicePtr b);
++int drmGetNodeTypeFromFd(int fd);
++char *drmGetDeviceNameFromFd2(int fd);
++char *drmGetRenderDeviceNameFromFd(int fd);
++char *drmGetPrimaryDeviceNameFromFd(int fd);
++
++int drmPrimeHandleToFD(int fd, uint32_t handle, uint32_t flags, int *prime_fd);
++int drmPrimeFDToHandle(int fd, int prime_fd, uint32_t *handle);
++
++int drmSyncobjCreate(int fd, uint32_t flags, uint32_t *handle);
++int drmSyncobjDestroy(int fd, uint32_t handle);
++int drmSyncobjHandleToFD(int fd, uint32_t handle, int *obj_fd);
++int drmSyncobjFDToHandle(int fd, int obj_fd, uint32_t *handle);
++int drmSyncobjImportSyncFile(int fd, uint32_t handle, int sync_file_fd);
++int drmSyncobjExportSyncFile(int fd, uint32_t handle, int *sync_file_fd);
++int drmSyncobjWait(int fd, uint32_t *handles, unsigned num_handles,
++                   int64_t timeout_nsec, unsigned flags,
++                   uint32_t *first_signaled);
++int drmSyncobjReset(int fd, const uint32_t *handles, uint32_t handle_count);
++int drmSyncobjSignal(int fd, const uint32_t *handles, uint32_t handle_count);
++int drmSyncobjTimelineSignal(int fd, const uint32_t *handles,
++                             uint64_t *points, uint32_t handle_count);
++int drmSyncobjTimelineWait(int fd, uint32_t *handles, uint64_t *points,
++                           unsigned num_handles, int64_t timeout_nsec,
++                           unsigned flags, uint32_t *first_signaled);
++int drmSyncobjQuery(int fd, uint32_t *handles, uint64_t *points,
++                    uint32_t handle_count);
++int drmSyncobjQuery2(int fd, uint32_t *handles, uint64_t *points,
++                     uint32_t handle_count, uint32_t flags);
++int drmSyncobjTransfer(int fd, uint32_t dst_handle, uint64_t dst_point,
++                       uint32_t src_handle, uint64_t src_point,
++                       uint32_t flags);
++int drmSyncobjEventfd(int fd, uint32_t handle, uint64_t point, int ev_fd,
++                      uint32_t flags);
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif
+diff --git a/src/rs2drm/xf86drm_rs2.c b/src/rs2drm/xf86drm_rs2.c
+new file mode 100644
+index 0000000..9c0bf49
+--- /dev/null
++++ b/src/rs2drm/xf86drm_rs2.c
+@@ -0,0 +1,746 @@
++/*
++ * Copyright 2026 rs2 authors
++ * SPDX-License-Identifier: MIT
++ */
++#include <errno.h>
++#include <stdlib.h>
++#include <string.h>
++#include <time.h>
++
++#include "xf86drm.h"
++#include "drm-uapi/i915_drm.h"
++
++unsigned int Rs2GpuOpen(unsigned int *phgpu) __asm__("RS2API.710");
++unsigned int Rs2GpuClose(unsigned int hgpu) __asm__("RS2API.711");
++unsigned int Rs2GpuIoctl(unsigned int hgpu, unsigned int request, void *arg) __asm__("RS2API.712");
++
++#define RS2_HANDLE_BASE 0x40000000u
++#define RS2_MIN(a, b) ((a) < (b) ? (a) : (b))
++#define RS2_GEM_CLOSE 0x80
++#define RS2_SYNCOBJ_CREATE 0x90
++#define RS2_SYNCOBJ_DESTROY 0x91
++#define RS2_SYNCOBJ_SIGNAL 0x92
++#define RS2_SYNCOBJ_WAIT 0x93
++#define RS2_SYNCOBJ_QUERY 0x94
++#define RS2_SYNCOBJ_RESET 0x95
++#define RS2_SYNCOBJ_MAX 256
++
++struct rs2_syncobj_list {
++   uint64_t handles;
++   uint64_t points;
++   uint32_t count;
++   uint32_t flags;
++   uint32_t timeout_ms;
++   uint32_t first;
++};
++
++static int
++rs2_errno(unsigned int rc)
++{
++   switch (rc) {
++   case 0: return 0;
++   case 5: return EACCES;
++   case 6: return ENOENT;
++   case 8: return ENOMEM;
++   case 12: return EIO;
++   case 50: return ENODEV;
++   case 87: return EINVAL;
++   case 170: return EBUSY;
++   case 640: return ETIME;
++   default: return EINVAL;
++   }
++}
++
++static int
++rs2_call(int fd, unsigned int request, void *arg)
++{
++   unsigned int rc = Rs2GpuIoctl((unsigned int)fd, request, arg);
++   if (rc) {
++      errno = rs2_errno(rc);
++      return -1;
++   }
++   return 0;
++}
++
++int
++rs2drmIsDevice(int fd)
++{
++   return (unsigned int)fd >= RS2_HANDLE_BASE;
++}
++
++int
++rs2drmOpen(const char *path)
++{
++   unsigned int h = 0;
++   if (!path || strcmp(path, RS2_DRM_RENDER_NODE) != 0) {
++      errno = ENOENT;
++      return -1;
++   }
++   if (Rs2GpuOpen(&h)) {
++      errno = ENODEV;
++      return -1;
++   }
++   if (h < RS2_HANDLE_BASE) {
++      Rs2GpuClose(h);
++      errno = ENODEV;
++      return -1;
++   }
++   return (int)h;
++}
++
++static struct {
++   int fd;
++   int refs;
++} rs2_dups[16];
++static volatile int rs2_dups_lock;
++
++static void
++rs2_lock(void)
++{
++   while (__atomic_exchange_n(&rs2_dups_lock, 1, __ATOMIC_ACQUIRE))
++      ;
++}
++
++static void
++rs2_unlock(void)
++{
++   __atomic_store_n(&rs2_dups_lock, 0, __ATOMIC_RELEASE);
++}
++
++int
++rs2drmDup(int fd)
++{
++   if (!rs2drmIsDevice(fd)) {
++      errno = EBADF;
++      return -1;
++   }
++   int r = -1, free_slot = -1;
++   rs2_lock();
++   for (int i = 0; i < 16; i++) {
++      if (rs2_dups[i].refs && rs2_dups[i].fd == fd) {
++         rs2_dups[i].refs++;
++         r = fd;
++         break;
++      }
++      if (!rs2_dups[i].refs && free_slot < 0)
++         free_slot = i;
++   }
++   if (r < 0 && free_slot >= 0) {
++      rs2_dups[free_slot].fd = fd;
++      rs2_dups[free_slot].refs = 2;
++      r = fd;
++   }
++   rs2_unlock();
++   if (r < 0)
++      errno = EMFILE;
++   return r;
++}
++
++int
++rs2drmClose(int fd)
++{
++   if (!rs2drmIsDevice(fd)) {
++      errno = EBADF;
++      return -1;
++   }
++   int last = 1;
++   rs2_lock();
++   for (int i = 0; i < 16; i++) {
++      if (rs2_dups[i].refs && rs2_dups[i].fd == fd) {
++         if (--rs2_dups[i].refs > 1)
++            last = 0;
++         else if (rs2_dups[i].refs == 1) {
++            rs2_dups[i].refs = 0;
++            last = 0;
++         }
++         break;
++      }
++   }
++   rs2_unlock();
++   if (!last)
++      return 0;
++   return Rs2GpuClose((unsigned int)fd) ? (errno = EBADF, -1) : 0;
++}
++
++static uint32_t
++rs2_timeout_ms(int64_t abs_nsec)
++{
++   struct timespec ts;
++   if (abs_nsec == INT64_MAX)
++      return UINT32_MAX;
++   clock_gettime(CLOCK_MONOTONIC, &ts);
++   int64_t now = (int64_t)ts.tv_sec * 1000000000ll + ts.tv_nsec;
++   if (abs_nsec <= now)
++      return 0;
++   int64_t ms = (abs_nsec - now + 999999) / 1000000;
++   return ms >= UINT32_MAX ? UINT32_MAX - 1 : (uint32_t)ms;
++}
++
++static int
++rs2_wait(int fd, uint64_t handles, uint64_t points, uint32_t count,
++         int64_t timeout_nsec, uint32_t flags, uint32_t *first)
++{
++   if (count == 0) {
++      errno = EINVAL;
++      return -1;
++   }
++   uint64_t fixed[RS2_SYNCOBJ_MAX];
++   if (points) {
++      if (count > RS2_SYNCOBJ_MAX) {
++         errno = EINVAL;
++         return -1;
++      }
++      const uint64_t *p = (const uint64_t *)(uintptr_t)points;
++      for (uint32_t i = 0; i < count; i++)
++         fixed[i] = p[i] ? p[i] : 1;
++      points = (uint64_t)(uintptr_t)fixed;
++   }
++   struct rs2_syncobj_list l = {
++      handles, points, count, flags & DRM_SYNCOBJ_WAIT_FLAGS_WAIT_ALL,
++      rs2_timeout_ms(timeout_nsec), 0,
++   };
++   int r = rs2_call(fd, RS2_SYNCOBJ_WAIT, &l);
++   if (r == 0 && first)
++      *first = l.first;
++   return r;
++}
++
++static int
++rs2_signal(int fd, uint64_t handles, uint64_t points, uint32_t count)
++{
++   if (count == 0)
++      return 0;
++   uint64_t fixed[RS2_SYNCOBJ_MAX];
++   if (count > RS2_SYNCOBJ_MAX) {
++      errno = EINVAL;
++      return -1;
++   }
++   const uint64_t *p = (const uint64_t *)(uintptr_t)points;
++   for (uint32_t i = 0; i < count; i++)
++      fixed[i] = p && p[i] ? p[i] : 1;
++   struct rs2_syncobj_list l = { handles, (uint64_t)(uintptr_t)fixed, count, 0, 0, 0 };
++   return rs2_call(fd, RS2_SYNCOBJ_SIGNAL, &l);
++}
++
++static int
++rs2_version(struct drm_version *v)
++{
++   static const char name[] = "i915", date[] = "20260101", desc[] = "rs2 Intel Gen9";
++   v->version_major = 1;
++   v->version_minor = 6;
++   v->version_patchlevel = 0;
++   if (v->name && v->name_len)
++      memcpy(v->name, name, RS2_MIN(v->name_len, sizeof(name) - 1));
++   if (v->date && v->date_len)
++      memcpy(v->date, date, RS2_MIN(v->date_len, sizeof(date) - 1));
++   if (v->desc && v->desc_len)
++      memcpy(v->desc, desc, RS2_MIN(v->desc_len, sizeof(desc) - 1));
++   v->name_len = sizeof(name) - 1;
++   v->date_len = sizeof(date) - 1;
++   v->desc_len = sizeof(desc) - 1;
++   return 0;
++}
++
++int
++drmIoctl(int fd, unsigned long request, void *arg)
++{
++   if (!rs2drmIsDevice(fd)) {
++      errno = EBADF;
++      return -1;
++   }
++   unsigned int nr = _IOC_NR(request);
++   if (_IOC_TYPE(request) != DRM_IOCTL_BASE) {
++      errno = ENOTTY;
++      return -1;
++   }
++   if (nr >= DRM_COMMAND_BASE && nr < DRM_COMMAND_END)
++      return rs2_call(fd, nr - DRM_COMMAND_BASE, arg);
++
++   switch (request) {
++   case DRM_IOCTL_VERSION:
++      return rs2_version(arg);
++   case DRM_IOCTL_GEM_CLOSE:
++      return rs2_call(fd, RS2_GEM_CLOSE, arg);
++   case DRM_IOCTL_GET_CAP: {
++      struct drm_get_cap *c = arg;
++      switch (c->capability) {
++      case DRM_CAP_SYNCOBJ:
++      case DRM_CAP_SYNCOBJ_TIMELINE:
++         c->value = 1;
++         return 0;
++      case DRM_CAP_PRIME:
++         c->value = 0;
++         return 0;
++      default:
++         errno = EINVAL;
++         return -1;
++      }
++   }
++   case DRM_IOCTL_SET_CLIENT_CAP:
++      return 0;
++   case DRM_IOCTL_SYNCOBJ_CREATE:
++      return rs2_call(fd, RS2_SYNCOBJ_CREATE, arg);
++   case DRM_IOCTL_SYNCOBJ_DESTROY:
++      return rs2_call(fd, RS2_SYNCOBJ_DESTROY, arg);
++   case DRM_IOCTL_SYNCOBJ_WAIT: {
++      struct drm_syncobj_wait *w = arg;
++      return rs2_wait(fd, w->handles, 0, w->count_handles, w->timeout_nsec,
++                      w->flags, &w->first_signaled);
++   }
++   case DRM_IOCTL_SYNCOBJ_TIMELINE_WAIT: {
++      struct drm_syncobj_timeline_wait *w = arg;
++      return rs2_wait(fd, w->handles, w->points, w->count_handles,
++                      w->timeout_nsec, w->flags, &w->first_signaled);
++   }
++   case DRM_IOCTL_SYNCOBJ_RESET: {
++      struct drm_syncobj_array *a = arg;
++      struct rs2_syncobj_list l = { a->handles, 0, a->count_handles, 0, 0, 0 };
++      return a->count_handles ? rs2_call(fd, RS2_SYNCOBJ_RESET, &l) : 0;
++   }
++   case DRM_IOCTL_SYNCOBJ_SIGNAL: {
++      struct drm_syncobj_array *a = arg;
++      return rs2_signal(fd, a->handles, 0, a->count_handles);
++   }
++   case DRM_IOCTL_SYNCOBJ_TIMELINE_SIGNAL: {
++      struct drm_syncobj_timeline_array *a = arg;
++      return rs2_signal(fd, a->handles, a->points, a->count_handles);
++   }
++   case DRM_IOCTL_SYNCOBJ_QUERY: {
++      struct drm_syncobj_timeline_array *a = arg;
++      struct rs2_syncobj_list l = { a->handles, a->points, a->count_handles, 0, 0, 0 };
++      return a->count_handles ? rs2_call(fd, RS2_SYNCOBJ_QUERY, &l) : 0;
++   }
++   case DRM_IOCTL_SYNCOBJ_TRANSFER: {
++      struct drm_syncobj_transfer *t = arg;
++      uint64_t sp = t->src_point ? t->src_point : 1;
++      if (rs2_wait(fd, (uint64_t)(uintptr_t)&t->src_handle,
++                   (uint64_t)(uintptr_t)&sp, 1, INT64_MAX, 0, NULL))
++         return -1;
++      if (t->dst_point == 0) {
++         struct rs2_syncobj_list l = { (uint64_t)(uintptr_t)&t->dst_handle, 0, 1, 0, 0, 0 };
++         if (rs2_call(fd, RS2_SYNCOBJ_RESET, &l))
++            return -1;
++      }
++      uint64_t dp = t->dst_point;
++      return rs2_signal(fd, (uint64_t)(uintptr_t)&t->dst_handle,
++                        (uint64_t)(uintptr_t)&dp, 1);
++   }
++   default:
++      errno = ENOSYS;
++      return -1;
++   }
++}
++
++int
++drmCommandNone(int fd, unsigned long index)
++{
++   return rs2_call(fd, (unsigned int)index, NULL) ? -errno : 0;
++}
++
++int
++drmCommandRead(int fd, unsigned long index, void *data, unsigned long size)
++{
++   (void)size;
++   return rs2_call(fd, (unsigned int)index, data) ? -errno : 0;
++}
++
++int
++drmCommandWrite(int fd, unsigned long index, void *data, unsigned long size)
++{
++   (void)size;
++   return rs2_call(fd, (unsigned int)index, data) ? -errno : 0;
++}
++
++int
++drmCommandWriteRead(int fd, unsigned long index, void *data, unsigned long size)
++{
++   (void)size;
++   return rs2_call(fd, (unsigned int)index, data) ? -errno : 0;
++}
++
++drmVersionPtr
++drmGetVersion(int fd)
++{
++   if (!rs2drmIsDevice(fd))
++      return NULL;
++   drmVersionPtr v = calloc(1, sizeof(*v) + 64);
++   if (!v)
++      return NULL;
++   struct drm_version dv;
++   memset(&dv, 0, sizeof(dv));
++   rs2_version(&dv);
++   char *s = (char *)(v + 1);
++   v->version_major = dv.version_major;
++   v->version_minor = dv.version_minor;
++   v->version_patchlevel = dv.version_patchlevel;
++   v->name = s;
++   v->name_len = (int)dv.name_len;
++   v->date = s + 8;
++   v->date_len = (int)dv.date_len;
++   v->desc = s + 24;
++   v->desc_len = (int)dv.desc_len;
++   dv.name = v->name;
++   dv.date = v->date;
++   dv.desc = v->desc;
++   rs2_version(&dv);
++   return v;
++}
++
++void
++drmFreeVersion(drmVersionPtr v)
++{
++   free(v);
++}
++
++int
++drmGetCap(int fd, uint64_t capability, uint64_t *value)
++{
++   struct drm_get_cap c = { capability, 0 };
++   int r = drmIoctl(fd, DRM_IOCTL_GET_CAP, &c);
++   if (r == 0)
++      *value = c.value;
++   return r ? -errno : 0;
++}
++
++int
++drmSetClientCap(int fd, uint64_t capability, uint64_t value)
++{
++   (void)fd;
++   (void)capability;
++   (void)value;
++   return 0;
++}
++
++int
++drmGetMagic(int fd, drm_magic_t *magic)
++{
++   (void)fd;
++   *magic = 0;
++   return -EINVAL;
++}
++
++int
++drmAuthMagic(int fd, drm_magic_t magic)
++{
++   (void)fd;
++   (void)magic;
++   return -EINVAL;
++}
++
++int
++drmIsMaster(int fd)
++{
++   (void)fd;
++   return 0;
++}
++
++struct rs2_device {
++   drmDevice dev;
++   char *nodes[DRM_NODE_MAX];
++   drmPciBusInfo bus;
++   drmPciDeviceInfo info;
++   char path[32];
++};
++
++static int
++rs2_getparam(int fd, int param, int *value)
++{
++   struct drm_i915_getparam gp = { param, value };
++   return rs2_call(fd, DRM_I915_GETPARAM, &gp);
++}
++
++static drmDevicePtr
++rs2_device_from_fd(int fd)
++{
++   int devid = 0, rev = 0;
++   if (rs2_getparam(fd, I915_PARAM_CHIPSET_ID, &devid))
++      return NULL;
++   rs2_getparam(fd, I915_PARAM_REVISION, &rev);
++   struct rs2_device *d = calloc(1, sizeof(*d));
++   if (!d)
++      return NULL;
++   strcpy(d->path, RS2_DRM_RENDER_NODE);
++   d->nodes[DRM_NODE_RENDER] = d->path;
++   d->dev.nodes = d->nodes;
++   d->dev.available_nodes = 1 << DRM_NODE_RENDER;
++   d->dev.bustype = DRM_BUS_PCI;
++   d->bus.domain = 0;
++   d->bus.bus = 0;
++   d->bus.dev = 2;
++   d->bus.func = 0;
++   d->info.vendor_id = 0x8086;
++   d->info.device_id = (uint16_t)devid;
++   d->info.revision_id = (uint8_t)rev;
++   d->dev.businfo.pci = &d->bus;
++   d->dev.deviceinfo.pci = &d->info;
++   return &d->dev;
++}
++
++int
++drmGetDevice2(int fd, uint32_t flags, drmDevicePtr *device)
++{
++   (void)flags;
++   if (!device)
++      return -EINVAL;
++   if (!rs2drmIsDevice(fd))
++      return -ENODEV;
++   *device = rs2_device_from_fd(fd);
++   return *device ? 0 : -ENODEV;
++}
++
++int
++drmGetDevice(int fd, drmDevicePtr *device)
++{
++   return drmGetDevice2(fd, DRM_DEVICE_GET_PCI_REVISION, device);
++}
++
++int
++drmGetDevices2(uint32_t flags, drmDevicePtr devices[], int max_devices)
++{
++   (void)flags;
++   int fd = rs2drmOpen(RS2_DRM_RENDER_NODE);
++   if (fd < 0)
++      return 0;
++   drmDevicePtr d = rs2_device_from_fd(fd);
++   rs2drmClose(fd);
++   if (!d)
++      return 0;
++   if (!devices || max_devices < 1) {
++      drmFreeDevice(&d);
++      return 1;
++   }
++   devices[0] = d;
++   return 1;
++}
++
++int
++drmGetDevices(drmDevicePtr devices[], int max_devices)
++{
++   return drmGetDevices2(0, devices, max_devices);
++}
++
++int
++drmGetDeviceFromDevId(dev_t dev_id, uint32_t flags, drmDevicePtr *device)
++{
++   (void)dev_id;
++   (void)flags;
++   (void)device;
++   return -ENODEV;
++}
++
++void
++drmFreeDevice(drmDevicePtr *device)
++{
++   if (device && *device) {
++      free(*device);
++      *device = NULL;
++   }
++}
++
++void
++drmFreeDevices(drmDevicePtr devices[], int count)
++{
++   if (!devices)
++      return;
++   for (int i = 0; i < count; i++)
++      drmFreeDevice(&devices[i]);
++}
++
++int
++drmDevicesEqual(drmDevicePtr a, drmDevicePtr b)
++{
++   if (!a || !b || a->bustype != b->bustype)
++      return 0;
++   return memcmp(a->businfo.pci, b->businfo.pci, sizeof(drmPciBusInfo)) == 0;
++}
++
++int
++drmGetNodeTypeFromFd(int fd)
++{
++   if (!rs2drmIsDevice(fd)) {
++      errno = EBADF;
++      return -1;
++   }
++   return DRM_NODE_RENDER;
++}
++
++char *
++drmGetDeviceNameFromFd2(int fd)
++{
++   return rs2drmIsDevice(fd) ? strdup(RS2_DRM_RENDER_NODE) : NULL;
++}
++
++char *
++drmGetRenderDeviceNameFromFd(int fd)
++{
++   return drmGetDeviceNameFromFd2(fd);
++}
++
++char *
++drmGetPrimaryDeviceNameFromFd(int fd)
++{
++   (void)fd;
++   return NULL;
++}
++
++int
++drmPrimeHandleToFD(int fd, uint32_t handle, uint32_t flags, int *prime_fd)
++{
++   (void)fd;
++   (void)handle;
++   (void)flags;
++   *prime_fd = -1;
++   errno = ENOSYS;
++   return -ENOSYS;
++}
++
++int
++drmPrimeFDToHandle(int fd, int prime_fd, uint32_t *handle)
++{
++   (void)fd;
++   (void)prime_fd;
++   (void)handle;
++   errno = ENOSYS;
++   return -ENOSYS;
++}
++
++int
++drmSyncobjCreate(int fd, uint32_t flags, uint32_t *handle)
++{
++   struct drm_syncobj_create c = { 0, flags };
++   if (drmIoctl(fd, DRM_IOCTL_SYNCOBJ_CREATE, &c))
++      return -errno;
++   *handle = c.handle;
++   return 0;
++}
++
++int
++drmSyncobjDestroy(int fd, uint32_t handle)
++{
++   struct drm_syncobj_destroy d = { handle, 0 };
++   return drmIoctl(fd, DRM_IOCTL_SYNCOBJ_DESTROY, &d) ? -errno : 0;
++}
++
++int
++drmSyncobjHandleToFD(int fd, uint32_t handle, int *obj_fd)
++{
++   (void)fd;
++   (void)handle;
++   *obj_fd = -1;
++   errno = ENOSYS;
++   return -ENOSYS;
++}
++
++int
++drmSyncobjFDToHandle(int fd, int obj_fd, uint32_t *handle)
++{
++   (void)fd;
++   (void)obj_fd;
++   (void)handle;
++   errno = ENOSYS;
++   return -ENOSYS;
++}
++
++int
++drmSyncobjImportSyncFile(int fd, uint32_t handle, int sync_file_fd)
++{
++   (void)fd;
++   (void)handle;
++   (void)sync_file_fd;
++   errno = ENOSYS;
++   return -ENOSYS;
++}
++
++int
++drmSyncobjExportSyncFile(int fd, uint32_t handle, int *sync_file_fd)
++{
++   (void)fd;
++   (void)handle;
++   *sync_file_fd = -1;
++   errno = ENOSYS;
++   return -ENOSYS;
++}
++
++int
++drmSyncobjWait(int fd, uint32_t *handles, unsigned num_handles,
++               int64_t timeout_nsec, unsigned flags, uint32_t *first_signaled)
++{
++   if (!rs2drmIsDevice(fd))
++      return -EBADF;
++   return rs2_wait(fd, (uint64_t)(uintptr_t)handles, 0, num_handles,
++                   timeout_nsec, flags, first_signaled) ? -errno : 0;
++}
++
++int
++drmSyncobjTimelineWait(int fd, uint32_t *handles, uint64_t *points,
++                       unsigned num_handles, int64_t timeout_nsec,
++                       unsigned flags, uint32_t *first_signaled)
++{
++   if (!rs2drmIsDevice(fd))
++      return -EBADF;
++   return rs2_wait(fd, (uint64_t)(uintptr_t)handles, (uint64_t)(uintptr_t)points,
++                   num_handles, timeout_nsec, flags, first_signaled) ? -errno : 0;
++}
++
++int
++drmSyncobjReset(int fd, const uint32_t *handles, uint32_t handle_count)
++{
++   struct drm_syncobj_array a = { (uint64_t)(uintptr_t)handles, handle_count, 0 };
++   return drmIoctl(fd, DRM_IOCTL_SYNCOBJ_RESET, &a) ? -errno : 0;
++}
++
++int
++drmSyncobjSignal(int fd, const uint32_t *handles, uint32_t handle_count)
++{
++   struct drm_syncobj_array a = { (uint64_t)(uintptr_t)handles, handle_count, 0 };
++   return drmIoctl(fd, DRM_IOCTL_SYNCOBJ_SIGNAL, &a) ? -errno : 0;
++}
++
++int
++drmSyncobjTimelineSignal(int fd, const uint32_t *handles, uint64_t *points,
++                         uint32_t handle_count)
++{
++   struct drm_syncobj_timeline_array a = {
++      (uint64_t)(uintptr_t)handles, (uint64_t)(uintptr_t)points, handle_count, 0,
++   };
++   return drmIoctl(fd, DRM_IOCTL_SYNCOBJ_TIMELINE_SIGNAL, &a) ? -errno : 0;
++}
++
++int
++drmSyncobjQuery(int fd, uint32_t *handles, uint64_t *points,
++                uint32_t handle_count)
++{
++   return drmSyncobjQuery2(fd, handles, points, handle_count, 0);
++}
++
++int
++drmSyncobjQuery2(int fd, uint32_t *handles, uint64_t *points,
++                 uint32_t handle_count, uint32_t flags)
++{
++   struct drm_syncobj_timeline_array a = {
++      (uint64_t)(uintptr_t)handles, (uint64_t)(uintptr_t)points, handle_count, flags,
++   };
++   return drmIoctl(fd, DRM_IOCTL_SYNCOBJ_QUERY, &a) ? -errno : 0;
++}
++
++int
++drmSyncobjTransfer(int fd, uint32_t dst_handle, uint64_t dst_point,
++                   uint32_t src_handle, uint64_t src_point, uint32_t flags)
++{
++   struct drm_syncobj_transfer t = {
++      src_handle, dst_handle, src_point, dst_point, flags, 0,
++   };
++   return drmIoctl(fd, DRM_IOCTL_SYNCOBJ_TRANSFER, &t) ? -errno : 0;
++}
++
++int
++drmSyncobjEventfd(int fd, uint32_t handle, uint64_t point, int ev_fd,
++                  uint32_t flags)
++{
++   (void)fd;
++   (void)handle;
++   (void)point;
++   (void)ev_fd;
++   (void)flags;
++   return -ENOSYS;
++}
 diff --git a/src/util/detect_os.h b/src/util/detect_os.h
 index 7403724..369c66d 100644
 --- a/src/util/detect_os.h
@@ -3116,6 +4686,111 @@ index 7403724..369c66d 100644
 +#endif
  #ifndef DETECT_OS_MANAGARM
  #define DETECT_OS_MANAGARM 0
+ #endif
+diff --git a/src/util/futex.c b/src/util/futex.c
+index df3e949..5c46ffe 100644
+--- a/src/util/futex.c
++++ b/src/util/futex.c
+@@ -156,3 +156,78 @@ int futex_wait(uint32_t *addr, int32_t value, const struct timespec *timeout)
+ #endif
+ 
+ #endif /* UTIL_FUTEX_SUPPORTED */
++
++#if !UTIL_FUTEX_SUPPORTED && defined(__RS2__)
++
++#include <errno.h>
++#include <pthread.h>
++#include <stdint.h>
++#include <time.h>
++
++#define RS2_FUTEX_BUCKETS 64
++
++static struct {
++   pthread_mutex_t lock;
++   pthread_cond_t cond;
++} rs2_futex[RS2_FUTEX_BUCKETS];
++static pthread_once_t rs2_futex_once = PTHREAD_ONCE_INIT;
++
++static void
++rs2_futex_init(void)
++{
++   for (unsigned i = 0; i < RS2_FUTEX_BUCKETS; i++) {
++      pthread_mutex_init(&rs2_futex[i].lock, NULL);
++      pthread_cond_init(&rs2_futex[i].cond, NULL);
++   }
++}
++
++static unsigned
++rs2_futex_bucket(uint32_t *addr)
++{
++   pthread_once(&rs2_futex_once, rs2_futex_init);
++   return (unsigned)(((uintptr_t)addr >> 2) * 2654435761u) % RS2_FUTEX_BUCKETS;
++}
++
++int
++futex_wake(uint32_t *addr, int32_t count)
++{
++   unsigned b = rs2_futex_bucket(addr);
++   (void)count;
++   pthread_mutex_lock(&rs2_futex[b].lock);
++   pthread_cond_broadcast(&rs2_futex[b].cond);
++   pthread_mutex_unlock(&rs2_futex[b].lock);
++   return 0;
++}
++
++int
++futex_wait(uint32_t *addr, int32_t value, const struct timespec *timeout)
++{
++   unsigned b = rs2_futex_bucket(addr);
++   int r = 0;
++   pthread_mutex_lock(&rs2_futex[b].lock);
++   if (__atomic_load_n(addr, __ATOMIC_SEQ_CST) != (uint32_t)value) {
++      r = -1;
++      errno = EAGAIN;
++   } else if (!timeout) {
++      pthread_cond_wait(&rs2_futex[b].cond, &rs2_futex[b].lock);
++   } else {
++      struct timespec now, mono, abs;
++      clock_gettime(CLOCK_MONOTONIC, &mono);
++      clock_gettime(CLOCK_REALTIME, &now);
++      int64_t left = (int64_t)(timeout->tv_sec - mono.tv_sec) * 1000000000ll +
++                     (timeout->tv_nsec - mono.tv_nsec);
++      if (left < 0)
++         left = 0;
++      int64_t ns = (int64_t)now.tv_nsec + left % 1000000000ll;
++      abs.tv_sec = now.tv_sec + (time_t)(left / 1000000000ll) + (time_t)(ns / 1000000000ll);
++      abs.tv_nsec = (long)(ns % 1000000000ll);
++      if (pthread_cond_timedwait(&rs2_futex[b].cond, &rs2_futex[b].lock, &abs) == ETIMEDOUT) {
++         r = -1;
++         errno = ETIMEDOUT;
++      }
++   }
++   pthread_mutex_unlock(&rs2_futex[b].lock);
++   return r;
++}
++
++#endif
+diff --git a/src/util/futex.h b/src/util/futex.h
+index b7ce088..b889a2d 100644
+--- a/src/util/futex.h
++++ b/src/util/futex.h
+@@ -40,7 +40,7 @@
+ #endif
+ #endif
+ 
+-#if UTIL_FUTEX_SUPPORTED
++#if UTIL_FUTEX_SUPPORTED || defined(__RS2__)
+ #include <stdint.h>
+ #include <c11/time.h>
+ #endif
+@@ -49,7 +49,7 @@
+ extern "C" {
+ #endif
+ 
+-#if UTIL_FUTEX_SUPPORTED
++#if UTIL_FUTEX_SUPPORTED || defined(__RS2__)
+ int futex_wake(uint32_t *addr, int32_t count);
+ int futex_wait(uint32_t *addr, int32_t value, const struct timespec *timeout);
  #endif
 diff --git a/src/util/os_misc.c b/src/util/os_misc.c
 index ea73839..6710701 100644
@@ -4103,6 +5778,50 @@ index ab31965..f30bad0 100644
      </extensions>
      <formats>
          <format name="VK_FORMAT_R4G4_UNORM_PACK8" class="8-bit" blockSize="1" texelsPerBlock="1" packed="8">
+diff --git a/src/vulkan/runtime/vk_image.c b/src/vulkan/runtime/vk_image.c
+index 474cd41..bcde1e6 100644
+--- a/src/vulkan/runtime/vk_image.c
++++ b/src/vulkan/runtime/vk_image.c
+@@ -23,7 +23,7 @@
+ 
+ #include "vk_image.h"
+ 
+-#if DETECT_OS_LINUX || DETECT_OS_BSD
++#if DETECT_OS_LINUX || DETECT_OS_BSD || DETECT_OS_RS2
+ #include <drm-uapi/drm_fourcc.h>
+ #endif
+ 
+@@ -111,7 +111,7 @@ vk_image_init(struct vk_device *device,
+       vk_find_struct_const(pCreateInfo->pNext, WSI_IMAGE_CREATE_INFO_MESA);
+    image->wsi_legacy_scanout = wsi_info && wsi_info->scanout;
+ 
+-#if DETECT_OS_LINUX || DETECT_OS_BSD
++#if DETECT_OS_LINUX || DETECT_OS_BSD || DETECT_OS_RS2
+    image->drm_format_mod = ((1ULL << 56) - 1) /* DRM_FORMAT_MOD_INVALID */;
+ #endif
+ 
+@@ -196,7 +196,7 @@ vk_image_destroy(struct vk_device *device,
+    vk_object_free(device, alloc, image);
+ }
+ 
+-#if DETECT_OS_LINUX || DETECT_OS_BSD
++#if DETECT_OS_LINUX || DETECT_OS_BSD || DETECT_OS_RS2
+ VKAPI_ATTR VkResult VKAPI_CALL
+ vk_common_GetImageDrmFormatModifierPropertiesEXT(UNUSED VkDevice device,
+                                                  VkImage _image,
+diff --git a/src/vulkan/runtime/vk_image.h b/src/vulkan/runtime/vk_image.h
+index 4518281..585f8a1 100644
+--- a/src/vulkan/runtime/vk_image.h
++++ b/src/vulkan/runtime/vk_image.h
+@@ -80,7 +80,7 @@ struct vk_image {
+    /* wsi_image_create_info::scanout */
+    bool wsi_legacy_scanout;
+ 
+-#if DETECT_OS_LINUX || DETECT_OS_BSD
++#if DETECT_OS_LINUX || DETECT_OS_BSD || DETECT_OS_RS2
+    /* VK_EXT_drm_format_modifier
+     *
+     * Initialized by vk_image_create/init() to DRM_FORMAT_MOD_INVALID.  It's
 diff --git a/src/vulkan/wsi/meson.build b/src/vulkan/wsi/meson.build
 index bc23ebe..55cc8ef 100644
 --- a/src/vulkan/wsi/meson.build

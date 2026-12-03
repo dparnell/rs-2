@@ -403,7 +403,9 @@ fn gem_create(c: &mut Ctx, h: u32, arg: u64, ext: bool) -> R {
             }
         }
     }
-    let Some(base) = vm::reserve_shared(size as u32, None) else {
+    // The high shared arena first: Mesa makes many small objects, and the
+    // low one is the 32-bit programs' (each object takes 64 KB of it).
+    let Some(base) = vm::reserve_shared_high(size as u32).or_else(|| vm::reserve_shared(size as u32, None)) else {
         frames.into_iter().for_each(crate::mm::phys::free);
         return Err(err::NOT_ENOUGH_MEMORY);
     };
@@ -1005,7 +1007,14 @@ fn execbuffer2(c: &mut Ctx, h: u32, arg: u64) -> R {
         }
         for f in fences.iter().filter(|f| f.1 & FENCE_SIGNAL != 0) {
             if let Some(so) = cl.syncobjs.get_mut(&f.0) {
-                so.pending.push((seqno, f.2.max(1)));
+                // A binary sync object (point 0) gets this request as its
+                // new payload, as Linux replaces a syncobj's fence; a
+                // timeline one gets another point.
+                if f.2 == 0 {
+                    *so = Syncobj { value: 0, pending: alloc::vec![(seqno, 1)] };
+                } else {
+                    so.pending.push((seqno, f.2));
+                }
             }
         }
         Ok(())

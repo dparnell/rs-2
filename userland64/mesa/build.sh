@@ -1,8 +1,10 @@
 #!/bin/sh
 # Mesa for rs2 (docs/GPU.md): OpenGL and OpenGL ES through EGL (EGL.DLL) and
 # Vulkan (VULKAN.DLL, lavapipe; VNVK.DLL, venus, which VULKAN.DLL loads when
-# the virtio-gpu host offers it), 64-bit DLLs cross-built with cc64 (rs2cc is
-# Meson's compiler), rendering with llvmpipe (LLVM: userland64/llvm).
+# the virtio-gpu host offers it; ANVVK.DLL, anv, which it loads on an Intel
+# GPU), 64-bit DLLs cross-built with cc64 (rs2cc is Meson's compiler),
+# rendering with llvmpipe (LLVM: userland64/llvm), or iris and anv on the
+# Intel Gen9 GPU (docs/GPU.md).
 #
 #   build.sh            build; results in target/mesa64 (EGL.DLL, VULKAN.DLL,
 #                       include/)
@@ -14,6 +16,11 @@
 # bison`, keg-only, is found by itself). Meson and Mako are installed into
 # a virtual environment in $MESA_DIR. Mesa's source comes from
 # archive.mesa3d.org into $MESA_DIR (work/mesa), where the build goes too.
+# iris and anv need Mesa's OpenCL kernels compiled on the build machine:
+# mesa_clc and vtn_bindgen2 are built natively into $MESA_DIR/host-build
+# from a host LLVM with clang, the SPIR-V/LLVM translator and libclc
+# (Homebrew: `brew install llvm spirv-llvm-translator libclc pkgconf`;
+# HOST_LLVM_DIR elsewhere).
 set -e
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
@@ -110,11 +117,31 @@ grep -qx /subprojects/llvm/ "$src/.git/info/exclude" 2> /dev/null || echo /subpr
     echo "has_rtti = false"
 } > "$src/subprojects/llvm/meson.build"
 
+# mesa_clc and vtn_bindgen2 for the build machine.
+host=$dir/host-build
+hostllvm=${HOST_LLVM_DIR:-$(brew --prefix llvm 2> /dev/null)}
+hostpc=
+for f in spirv-llvm-translator libclc; do
+    p=$(brew --prefix "$f" 2> /dev/null) && hostpc=$hostpc:$p/lib/pkgconfig:$p/share/pkgconfig
+done
+[ -x "$hostllvm/bin/llvm-config" ] || { echo "build.sh: needs a host LLVM with clang (brew install llvm spirv-llvm-translator libclc pkgconf)" >&2; exit 1; }
+if [ ! -f "$host/build.ninja" ]; then
+    PATH=$hostllvm/bin:$PATH PKG_CONFIG_PATH=${hostpc#:} meson setup "$host" "$src" -Dbuildtype=release -Dplatforms= \
+        -Dgallium-drivers= -Dvulkan-drivers= -Dglx=disabled -Degl=disabled -Dgbm=disabled -Dopengl=false \
+        -Dgles1=disabled -Dgles2=disabled -Dmesa-clc=enabled -Dinstall-mesa-clc=true -Dllvm=enabled \
+        -Dshared-llvm=enabled -Dzstd=disabled -Dxmlconfig=disabled -Dvalgrind=disabled -Dlibunwind=disabled \
+        -Dvideo-codecs= -Dbuild-tests=false
+fi
+PATH=$hostllvm/bin:$PATH ninja -C "$host" src/compiler/clc/mesa_clc src/compiler/spirv/vtn_bindgen2
+PATH=$host/src/compiler/clc:$host/src/compiler/spirv:$PATH
+export PATH
+
 # The C and C++ libraries first (Meson's checks link against them).
 "$root/userland64/c/cc64.sh" --libcxx
 build=$dir/build
 options="-Dbuildtype=release -Dplatforms=rs2 -Degl-native-platform=rs2 -Degl=enabled -Dglx=disabled
-    -Dgbm=disabled -Dgles1=disabled -Dgles2=enabled -Dgallium-drivers=llvmpipe,softpipe,virgl,svga -Dvulkan-drivers=swrast,virtio
+    -Dgbm=disabled -Dgles1=disabled -Dgles2=enabled -Dgallium-drivers=llvmpipe,softpipe,virgl,svga,iris
+    -Dvulkan-drivers=swrast,virtio,intel -Dmesa-clc=system -Dprecomp-compiler=system -Dintel-rt=disabled
     -Dllvm=enabled -Dshared-llvm=disabled -Dcpp_rtti=false -Dzstd=disabled -Dzlib=disabled -Dexpat=disabled
     -Dvalgrind=disabled -Dlibunwind=disabled -Dxmlconfig=disabled -Dshader-cache=disabled -Dvideo-codecs=
     -Dbuild-tests=false"
@@ -135,6 +162,7 @@ mkdir -p "$out"
 "$strip" --strip-all "$build/src/egl/EGL.DLL" "$out/EGL.DLL"
 "$strip" --strip-all "$build/src/gallium/targets/lavapipe/VULKAN.DLL" "$out/VULKAN.DLL"
 "$strip" --strip-all "$build/src/virtio/vulkan/VNVK.DLL" "$out/VNVK.DLL"
+"$strip" --strip-all "$build/src/intel/vulkan/ANVVK.DLL" "$out/ANVVK.DLL"
 # Headers for programs: cc64 -I target/mesa64/include.
 rm -rf "$out/include"
 mkdir -p "$out/include"

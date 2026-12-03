@@ -1183,9 +1183,23 @@ Stages:
    after about 2.2 s with its context refused while the default one went
    on. The first run (build 1863) failed three checks: the kernel read
    `i915_user_extension` as 24 bytes instead of 32.
-5. **Mesa**: `iris` and `intel` (anv) in `userland64/mesa/build.sh`, the
-   shim, EGL and VULKAN.DLL picking them; wgpu's Vulkan backend then
-   runs as is.
+5. **Mesa** (written; not yet run on the Surface): iris in EGL.DLL and
+   anv as ANVVK.DLL (`userland64/mesa/build.sh`, README there). Mesa's
+   libdrm calls go to `src/rs2drm`, a small libdrm over Rs2GpuIoctl (DRM
+   request numbers decoded, i915's passed on, sync objects to rs2's);
+   buffer maps are the kernel's MMAP_OFFSET mappings; EGL tries iris
+   first and VULKAN.DLL loads ANVVK.DLL when Rs2GpuOpen gives an Intel
+   handle. Frames reach windows through the CPU for now (iris maps the
+   frame; anv uses the common WSI's CPU images), which stage 6 replaces.
+   The kernel side: a binary sync object signalled by a batch gets that
+   batch as its new payload (as Linux replaces a syncobj's fence), and
+   buffers take their addresses in the high shared arena. The OpenCL
+   kernels iris and anv carry are compiled on the build machine by
+   `mesa_clc` and `vtn_bindgen2` (Homebrew's LLVM 23). GPUT64.EXE checks
+   both APIs without a window: on a pbuffer a clear, a triangle, a
+   texture and 1000 draws; in Vulkan a buffer fill, an image clear copied
+   out, 100 submissions and a timeline semaphore. wgpu's Vulkan backend
+   should then run as is.
 6. **Present**: copy finished frames into the firmware framebuffer
    (the plane's surface already lives in the GTT) with the copy engine,
    so the display engine stays the firmware's. Modesetting later.
@@ -1193,7 +1207,8 @@ Stages:
 Test recipe: build the live stick with
 `cargo xtask iso --dist --release -o work/rs2-live.iso --cmdline 'bootlog bootdiag igfxtest'`
 (add `conlog init=RS2\I915T64.EXE` to run the interface test in place
-of the desktop, its PASS/FAIL lines going into the log too),
+of the desktop, its PASS/FAIL lines going into the log too, or
+`conlog init=RS2\GPUT64.EXE` for Mesa's drivers),
 boot the Surface from it, and read the `igfx:` lines of `\RS2\BOOT.LOG`
 on the stick (or `LIVEBOOT.LOG`, see SURFACE-PRO-4.md).
 
