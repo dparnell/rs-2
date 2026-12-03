@@ -680,8 +680,19 @@ pub fn reg_get(path: &[u16], name: &str) -> Option<Vec<u16>> {
     Some(buf)
 }
 
+/// Whether HKCR\`path` exists.
+pub fn reg_exists(path: &[u16]) -> bool {
+    let p = z(path);
+    let mut key = 0;
+    if unsafe { RegOpenKeyExW(HKEY_CLASSES_ROOT, p.as_ptr(), 0, KEY_READ, &mut key) } != 0 {
+        return false;
+    }
+    unsafe { RegCloseKey(key) };
+    true
+}
+
 /// HKCR\`path`'s subkeys.
-fn reg_subkeys(path: &[u16]) -> Vec<Vec<u16>> {
+pub fn reg_subkeys(path: &[u16]) -> Vec<Vec<u16>> {
     let p = z(path);
     let mut key = 0;
     let mut out = Vec::new();

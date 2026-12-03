@@ -1015,9 +1015,213 @@ static void com_create(void)
     DeleteFileW(path);
 }
 
+/* OLE 2's helpers for ActiveX controls and their containers (AxCtrls,
+ * OleCtrls): HGLOBAL streams and lock bytes, advise holders, a class's
+ * verbs and user type, IsAccelerator, interfaces through a stream. */
+typedef struct {
+    IAdviseSinkVtbl *lpVtbl;
+    LONG refs;
+    int changes, saves, closes;
+    LONG last;
+} Sink;
+
+static HRESULT STDMETHODCALLTYPE sk_query(IAdviseSink *t, REFIID iid, void **o)
+{
+    if (IsEqualGUID(iid, &IID_IUnknown) || IsEqualGUID(iid, &IID_IAdviseSink)) {
+        *o = t;
+        t->lpVtbl->AddRef(t);
+        return S_OK;
+    }
+    *o = NULL;
+    return E_NOINTERFACE;
+}
+static ULONG STDMETHODCALLTYPE sk_add_ref(IAdviseSink *t) { return ++((Sink *)t)->refs; }
+static ULONG STDMETHODCALLTYPE sk_release(IAdviseSink *t) { return --((Sink *)t)->refs; }
+static void STDMETHODCALLTYPE sk_data(IAdviseSink *t, FORMATETC *f, STGMEDIUM *m)
+{
+    Sink *k = (Sink *)t;
+    k->changes++;
+    if (m->tymed == TYMED_HGLOBAL && m->hGlobal) {
+        LONG *p = GlobalLock(m->hGlobal);
+        k->last = *p;
+        GlobalUnlock(m->hGlobal);
+    }
+}
+static void STDMETHODCALLTYPE sk_view(IAdviseSink *t, DWORD a, LONG i) {}
+static void STDMETHODCALLTYPE sk_rename(IAdviseSink *t, IMoniker *m) {}
+static void STDMETHODCALLTYPE sk_save(IAdviseSink *t) { ((Sink *)t)->saves++; }
+static void STDMETHODCALLTYPE sk_close(IAdviseSink *t) { ((Sink *)t)->closes++; }
+static IAdviseSinkVtbl sink_vtbl = {sk_query, sk_add_ref, sk_release, sk_data, sk_view, sk_rename, sk_save, sk_close};
+
+/* A data object whose data is an HGLOBAL with a LONG that counts up. */
+static LONG data_value;
+static HRESULT STDMETHODCALLTYPE do_query(IDataObject *t, REFIID iid, void **o)
+{
+    *o = NULL;
+    return E_NOINTERFACE;
+}
+static ULONG STDMETHODCALLTYPE do_ref(IDataObject *t) { return 1; }
+static HRESULT STDMETHODCALLTYPE do_get(IDataObject *t, FORMATETC *f, STGMEDIUM *m)
+{
+    HGLOBAL h = GlobalAlloc(GMEM_MOVEABLE, 4);
+    LONG *p = GlobalLock(h);
+    *p = ++data_value;
+    GlobalUnlock(h);
+    m->tymed = TYMED_HGLOBAL;
+    m->hGlobal = h;
+    m->pUnkForRelease = NULL;
+    return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE do_notimpl(void) { return E_NOTIMPL; }
+static IDataObjectVtbl data_vtbl = {do_query, do_ref, do_ref, do_get, (void *)do_notimpl, (void *)do_notimpl, (void *)do_notimpl,
+    (void *)do_notimpl, (void *)do_notimpl, (void *)do_notimpl, (void *)do_notimpl, (void *)do_notimpl};
+
+static const GUID CLSID_Verbs = {0x6b1f4d30, 0x2c1e, 0x4c4a, {0x9d, 0x5e, 0x3a, 0x0b, 0x7c, 0x2e, 0x8a, 0x01}};
+
+static void com_ole2(void)
+{
+    IStream *s = NULL, *c = NULL;
+    ILockBytes *lb = NULL;
+    IOleAdviseHolder *oah = NULL;
+    IDataAdviseHolder *dah = NULL;
+    IEnumOLEVERB *ev = NULL;
+    Sink sink = {&sink_vtbl, 1};
+    IDataObject data = {&data_vtbl};
+    FORMATETC fmt = {CF_TEXT, NULL, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+    STGMEDIUM med;
+    LARGE_INTEGER zero = {{0}};
+    ULARGE_INTEGER pos, size;
+    STATSTG st;
+    OLEVERB verbs[3];
+    HGLOBAL h = 0;
+    HKEY k;
+    char buf[32];
+    ULONG got = 0;
+    DWORD conn = 0, conn2 = 0, status = 99;
+    LPOLESTR type = NULL;
+    ACCEL acc[2] = {{FVIRTKEY | FCONTROL, 'Q', 7}, {0, 'x', 8}};
+    HACCEL ha;
+    MSG msg = {0};
+    WORD cmd = 0;
+
+    check("CreateStreamOnHGlobal", CreateStreamOnHGlobal(NULL, TRUE, &s) == S_OK && s);
+    if (!s)
+        return;
+    check("IStream::Write, Seek, Read", IStream_Write(s, "hello world", 11, &got) == S_OK && got == 11
+        && IStream_Seek(s, zero, STREAM_SEEK_SET, &pos) == S_OK && pos.QuadPart == 0
+        && IStream_Read(s, buf, 32, &got) == S_OK && got == 11 && memcmp(buf, "hello world", 11) == 0);
+    check("IStream::Stat: its size", IStream_Stat(s, &st, STATFLAG_NONAME) == S_OK && st.type == STGTY_STREAM
+        && st.cbSize.QuadPart == 11);
+    size.QuadPart = 5;
+    check("IStream::SetSize, Clone (its own position)", IStream_SetSize(s, size) == S_OK && IStream_Clone(s, &c) == S_OK
+        && IStream_Seek(c, zero, STREAM_SEEK_SET, NULL) == S_OK && IStream_Read(c, buf, 32, &got) == S_OK && got == 5
+        && memcmp(buf, "hello", 5) == 0);
+    {
+        HRESULT hr = GetHGlobalFromStream(s, &h);
+        char *p = h ? GlobalLock(h) : NULL;
+        checkv("GetHGlobalFromStream", hr == S_OK && h, hr);
+        checkv("... its memory", p && GlobalSize(h) >= 5 && memcmp(p, "hello", 5) == 0, (long)GlobalSize(h));
+        if (p)
+            GlobalUnlock(h);
+    }
+    if (c)
+        IStream_Release(c);
+    IStream_Release(s);
+
+    check("CreateILockBytesOnHGlobal, WriteAt, ReadAt", CreateILockBytesOnHGlobal(NULL, TRUE, &lb) == S_OK && lb
+        && (pos.QuadPart = 4, ILockBytes_WriteAt(lb, pos, "abc", 3, &got) == S_OK) && got == 3
+        && (pos.QuadPart = 0, ILockBytes_ReadAt(lb, pos, buf, 32, &got) == S_OK) && got == 7 && memcmp(buf + 4, "abc", 3) == 0
+        && GetHGlobalFromILockBytes(lb, &h) == S_OK && h);
+    if (lb)
+        ILockBytes_Release(lb);
+
+    /* Advise holders. */
+    check("CreateOleAdviseHolder: Advise, SendOnSave, SendOnClose, Unadvise",
+        CreateOleAdviseHolder(&oah) == S_OK && oah && IOleAdviseHolder_Advise(oah, (IAdviseSink *)&sink, &conn) == S_OK && conn
+        && sink.refs == 2 && IOleAdviseHolder_SendOnSave(oah) == S_OK && IOleAdviseHolder_SendOnClose(oah) == S_OK
+        && sink.saves == 1 && sink.closes == 1 && IOleAdviseHolder_Unadvise(oah, conn) == S_OK && sink.refs == 1
+        && IOleAdviseHolder_Unadvise(oah, conn) == OLE_E_NOCONNECTION);
+    if (oah)
+        IOleAdviseHolder_Release(oah);
+    {
+        HRESULT hr = CreateDataAdviseHolder(&dah);
+        checkv("CreateDataAdviseHolder", hr == S_OK && dah, hr);
+        hr = dah ? IDataAdviseHolder_Advise(dah, &data, &fmt, ADVF_PRIMEFIRST, (IAdviseSink *)&sink, &conn) : E_FAIL;
+        checkv("IDataAdviseHolder::Advise", hr == S_OK, hr);
+        checkv("ADVF_PRIMEFIRST sends the data at once", sink.changes == 1 && sink.last == 1, sink.changes * 100 + sink.last);
+        hr = dah ? IDataAdviseHolder_Advise(dah, &data, &fmt, ADVF_NODATA, (IAdviseSink *)&sink, &conn2) : E_FAIL;
+        if (hr == S_OK)
+            hr = IDataAdviseHolder_SendOnDataChange(dah, &data, 0, 0);
+        checkv("SendOnDataChange: the data object's data to each sink", hr == S_OK && sink.changes == 3 && sink.last == 2,
+            sink.changes * 100 + sink.last);
+    }
+    if (dah) {
+        IDataAdviseHolder_Unadvise(dah, conn);
+        IDataAdviseHolder_Unadvise(dah, conn2);
+        IDataAdviseHolder_Release(dah);
+    }
+    check("the sinks are released", sink.refs == 1);
+    med.tymed = TYMED_HGLOBAL;
+    med.hGlobal = GlobalAlloc(GMEM_MOVEABLE, 16);
+    med.pUnkForRelease = NULL;
+    ReleaseStgMedium(&med);
+    check("ReleaseStgMedium", med.tymed == TYMED_NULL && med.hGlobal == NULL);
+
+    /* A class's verbs, user type and misc status. */
+    RegCreateKeyA(HKEY_CLASSES_ROOT, "CLSID\\{6B1F4D30-2C1E-4C4A-9D5E-3A0B7C2E8A01}", &k);
+    RegSetValueA(k, NULL, REG_SZ, "Verb Thing", 10);
+    RegSetValueA(k, "Verb\\0", REG_SZ, "&Edit,0,2", 9);
+    RegSetValueA(k, "Verb\\-1", REG_SZ, "Show,0,0", 8);
+    RegSetValueA(k, "Verb\\1", REG_SZ, "&Properties...,0,2", 18);
+    RegSetValueA(k, "AuxUserType\\2", REG_SZ, "Thing", 5);
+    RegSetValueA(k, "MiscStatus", REG_SZ, "131473", 6);
+    RegCloseKey(k);
+    check("OleRegEnumVerbs: by number", OleRegEnumVerbs(&CLSID_Verbs, &ev) == S_OK && ev
+        && IEnumOLEVERB_Next(ev, 3, verbs, &got) == S_OK && got == 3 && verbs[0].lVerb == -1 && verbs[1].lVerb == 0
+        && verbs[2].lVerb == 1 && wstr_is(verbs[2].lpszVerbName, L"&Properties...") && verbs[2].grfAttribs == 2
+        && IEnumOLEVERB_Next(ev, 1, verbs, &got) == S_FALSE && got == 0);
+    if (ev)
+        IEnumOLEVERB_Release(ev);
+    check("OleRegGetUserType: AuxUserType, else the class's name",
+        OleRegGetUserType(&CLSID_Verbs, USERCLASSTYPE_SHORT, &type) == S_OK && wstr_is(type, L"Thing")
+        && (CoTaskMemFree(type), OleRegGetUserType(&CLSID_Verbs, USERCLASSTYPE_FULL, &type) == S_OK) && wstr_is(type, L"Verb Thing"));
+    CoTaskMemFree(type);
+    check("OleRegGetMiscStatus", OleRegGetMiscStatus(&CLSID_Verbs, DVASPECT_CONTENT, &status) == S_OK && status == 131473);
+    check("OleRegEnumVerbs of a class not registered", OleRegEnumVerbs(&IID_IThing, &ev) == REGDB_E_CLASSNOTREG);
+    RegDeleteKeyA(HKEY_CLASSES_ROOT, "CLSID\\{6B1F4D30-2C1E-4C4A-9D5E-3A0B7C2E8A01}\\Verb\\0");
+    RegDeleteKeyA(HKEY_CLASSES_ROOT, "CLSID\\{6B1F4D30-2C1E-4C4A-9D5E-3A0B7C2E8A01}\\Verb\\-1");
+    RegDeleteKeyA(HKEY_CLASSES_ROOT, "CLSID\\{6B1F4D30-2C1E-4C4A-9D5E-3A0B7C2E8A01}\\Verb\\1");
+    RegDeleteKeyA(HKEY_CLASSES_ROOT, "CLSID\\{6B1F4D30-2C1E-4C4A-9D5E-3A0B7C2E8A01}\\Verb");
+    RegDeleteKeyA(HKEY_CLASSES_ROOT, "CLSID\\{6B1F4D30-2C1E-4C4A-9D5E-3A0B7C2E8A01}\\AuxUserType\\2");
+    RegDeleteKeyA(HKEY_CLASSES_ROOT, "CLSID\\{6B1F4D30-2C1E-4C4A-9D5E-3A0B7C2E8A01}\\AuxUserType");
+    RegDeleteKeyA(HKEY_CLASSES_ROOT, "CLSID\\{6B1F4D30-2C1E-4C4A-9D5E-3A0B7C2E8A01}\\MiscStatus");
+    RegDeleteKeyA(HKEY_CLASSES_ROOT, "CLSID\\{6B1F4D30-2C1E-4C4A-9D5E-3A0B7C2E8A01}");
+
+    /* IsAccelerator */
+    ha = CreateAcceleratorTableA(acc, 2);
+    msg.message = WM_CHAR;
+    msg.wParam = 'x';
+    check("IsAccelerator: a character", IsAccelerator(ha, 2, &msg, &cmd) && cmd == 8);
+    msg.message = WM_KEYDOWN;
+    msg.wParam = 'Q';
+    check("IsAccelerator: a key without its modifier", !IsAccelerator(ha, 2, &msg, &cmd));
+    DestroyAcceleratorTable(ha);
+
+    /* An interface through a stream. */
+    s = NULL;
+    c = NULL;
+    check("CoMarshalInterThreadInterfaceInStream, CoGetInterfaceAndReleaseStream",
+        CreateStreamOnHGlobal(NULL, TRUE, &c) == S_OK
+        && CoMarshalInterThreadInterfaceInStream(&IID_IStream, (IUnknown *)c, &s) == S_OK && s
+        && CoGetInterfaceAndReleaseStream(s, &IID_IStream, (void **)&s) == S_OK && s == c && IStream_Release(s) == 1);
+    if (c)
+        IStream_Release(c);
+}
+
 static void com_out_of_process(void)
 {
     com_types();
     com_create();
+    com_ole2();
     com_remote();
 }

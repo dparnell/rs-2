@@ -45,6 +45,7 @@ mod errinfo;
 mod invoke;
 mod msft;
 mod msftw;
+mod ole2;
 mod proxy;
 mod rpc;
 mod safearray;
