@@ -729,8 +729,295 @@ static void com_remote(void)
     check("the last Release", c->lpVtbl->Release(c) == 0);
 }
 
+/* ICreateTypeLib2: a library made the way Delphi's IDE makes its
+ * projects' (a dual interface, a dispinterface, a coclass, an enum, a
+ * structure, an alias), saved, loaded again, and its interface called. */
+static const GUID LIBID_Made = {0x6b1f4d20, 0x2c1e, 0x4c4a, {0x9d, 0x5e, 0x3a, 0x0b, 0x7c, 0x2e, 0x8a, 0x01}};
+static const GUID IID_IThing = {0x6b1f4d21, 0x2c1e, 0x4c4a, {0x9d, 0x5e, 0x3a, 0x0b, 0x7c, 0x2e, 0x8a, 0x01}};
+static const GUID DIID_IThingEvents = {0x6b1f4d22, 0x2c1e, 0x4c4a, {0x9d, 0x5e, 0x3a, 0x0b, 0x7c, 0x2e, 0x8a, 0x01}};
+static const GUID CLSID_Thing = {0x6b1f4d23, 0x2c1e, 0x4c4a, {0x9d, 0x5e, 0x3a, 0x0b, 0x7c, 0x2e, 0x8a, 0x01}};
+
+static HRESULT add_func(ICreateTypeInfo *ci, UINT index, FUNCKIND fk, INVOKEKIND inv, ELEMDESC *params, SHORT n, SHORT nopt,
+    LPOLESTR *names, UINT nnames)
+{
+    FUNCDESC fd;
+    HRESULT hr;
+
+    memset(&fd, 0, sizeof fd);
+    fd.memid = MEMBERID_NIL;
+    fd.funckind = fk;
+    fd.invkind = inv;
+    fd.callconv = CC_STDCALL;
+    fd.cParams = n;
+    fd.cParamsOpt = nopt;
+    fd.lprgelemdescParam = params;
+    fd.elemdescFunc.tdesc.vt = fk == FUNC_DISPATCH ? VT_VOID : VT_HRESULT;
+    hr = ICreateTypeInfo_AddFuncDesc(ci, index, &fd);
+    if (hr == S_OK)
+        hr = ICreateTypeInfo_SetFuncAndParamNames(ci, index, names, nnames);
+    return hr;
+}
+
+static void com_create(void)
+{
+    static const WCHAR path[] = L"C:\\ADV32NEW.TLB";
+    ICreateTypeLib2 *cl = NULL, *cl2 = NULL;
+    ICreateTypeInfo *iface = NULL, *disp = NULL, *co = NULL, *en = NULL, *rec = NULL, *al = NULL, *dup = NULL;
+    ITypeLib *std = NULL, *tl = NULL, *view = NULL;
+    ITypeInfo *idispatch = NULL, *iface_ti = NULL, *disp_ti = NULL, *ti = NULL, *twin = NULL, *t = NULL;
+    TYPEDESC long_t = {{0}, VT_I4}, bstr_t = {{0}, VT_BSTR}, dbl_t = {{0}, VT_R8};
+    TYPEDESC plong = {{0}, VT_PTR}, pbstr = {{0}, VT_PTR}, pdbl = {{0}, VT_PTR};
+    ELEMDESC add_p[3], concat_p[3], scale_p[3], count_p[1], ev_p[1];
+    PARAMDESCEX two;
+    VARDESC vd;
+    VARIANT v;
+    TLIBATTR *la;
+    TYPEATTR *ta;
+    FUNCDESC *fd;
+    VARDESC *vdp;
+    HREFTYPE h_disp, h_iface, h_events;
+    HRESULT hr;
+    BSTR names[4], name;
+    UINT got, k;
+    INT flags;
+    DISPID id;
+    LPOLESTR add_n[] = {L"Add", L"a", L"b", L"r"}, concat_n[] = {L"Concat", L"a", L"b", L"r"};
+    LPOLESTR scale_n[] = {L"Scale", L"x", L"by", L"r"}, count_n[] = {L"Count", L"r"}, ev_n[] = {L"Changed", L"what"};
+    LPOLESTR find = L"concat";
+    static const WCHAR *enum_names[] = {L"Red", L"Huge", L"Minus"};
+    static const LONG enum_vals[] = {0, 100000000, -1};
+    VARIANT args[2], res;
+    DISPPARAMS dp = {args, NULL, 2, 0};
+    EXCEPINFO ei;
+    ICalc *c;
+
+    plong.lptdesc = &long_t;
+    pbstr.lptdesc = &bstr_t;
+    pdbl.lptdesc = &dbl_t;
+    memset(add_p, 0, sizeof add_p);
+    add_p[0].tdesc = long_t;
+    add_p[1].tdesc = long_t;
+    add_p[2].tdesc = plong;
+    add_p[0].paramdesc.wParamFlags = add_p[1].paramdesc.wParamFlags = PARAMFLAG_FIN;
+    add_p[2].paramdesc.wParamFlags = PARAMFLAG_FOUT | PARAMFLAG_FRETVAL;
+    memcpy(concat_p, add_p, sizeof add_p);
+    concat_p[0].tdesc = concat_p[1].tdesc = bstr_t;
+    concat_p[2].tdesc = pbstr;
+    memcpy(scale_p, add_p, sizeof add_p);
+    scale_p[0].tdesc = dbl_t;
+    scale_p[2].tdesc = pdbl;
+    memset(&two, 0, sizeof two);
+    two.cBytes = sizeof two;
+    V_VT(&two.varDefaultValue) = VT_I4;
+    V_I4(&two.varDefaultValue) = 2;
+    scale_p[1].paramdesc.pparamdescex = &two;
+    scale_p[1].paramdesc.wParamFlags = PARAMFLAG_FIN | PARAMFLAG_FOPT | PARAMFLAG_FHASDEFAULT;
+    memset(count_p, 0, sizeof count_p);
+    count_p[0].tdesc = plong;
+    count_p[0].paramdesc.wParamFlags = PARAMFLAG_FOUT | PARAMFLAG_FRETVAL;
+    memset(ev_p, 0, sizeof ev_p);
+    ev_p[0].tdesc = bstr_t;
+    ev_p[0].paramdesc.wParamFlags = PARAMFLAG_FIN;
+
+    DeleteFileW(path);
+    hr = CreateTypeLib2(SYS_WIN32, path, &cl);
+    checkv("CreateTypeLib2", hr == S_OK && cl, hr);
+    if (hr != S_OK)
+        return;
+    ICreateTypeLib2_SetName(cl, L"Made");
+    ICreateTypeLib2_SetGuid(cl, &LIBID_Made);
+    ICreateTypeLib2_SetVersion(cl, 1, 3);
+    ICreateTypeLib2_SetDocString(cl, L"A library made by ADV32");
+    ICreateTypeLib2_SetLcid(cl, 0);
+    hr = LoadTypeLib(L"stdole2.tlb", &std);
+    if (hr == S_OK)
+        hr = ITypeLib_GetTypeInfoOfGuid(std, &IID_IDispatch, &idispatch);
+    check("stdole2's IDispatch to refer to", hr == S_OK && idispatch);
+
+    /* A dual interface: Add and Concat in ICalc's slots, a property, an
+     * optional argument's default. */
+    hr = ICreateTypeLib2_CreateTypeInfo(cl, L"IThing", TKIND_INTERFACE, &iface);
+    check("CreateTypeInfo(TKIND_INTERFACE)", hr == S_OK && iface);
+    hr = ICreateTypeLib2_CreateTypeInfo(cl, L"ithing", TKIND_RECORD, &dup);
+    checkv("CreateTypeInfo: a name taken", hr == TYPE_E_NAMECONFLICT, hr);
+    ICreateTypeInfo_SetGuid(iface, &IID_IThing);
+    check("SetTypeFlags(TYPEFLAG_FDUAL)", ICreateTypeInfo_SetTypeFlags(iface, TYPEFLAG_FDUAL | TYPEFLAG_FOLEAUTOMATION) == S_OK);
+    hr = ICreateTypeInfo_AddRefTypeInfo(iface, idispatch, &h_disp);
+    check("AddRefTypeInfo of another library's type", hr == S_OK);
+    check("AddImplType: its base", ICreateTypeInfo_AddImplType(iface, 0, h_disp) == S_OK);
+    hr = add_func(iface, 0, FUNC_PUREVIRTUAL, INVOKE_FUNC, add_p, 3, 0, add_n, 4);
+    if (hr == S_OK)
+        hr = add_func(iface, 1, FUNC_PUREVIRTUAL, INVOKE_FUNC, concat_p, 3, 0, concat_n, 4);
+    if (hr == S_OK)
+        hr = add_func(iface, 2, FUNC_PUREVIRTUAL, INVOKE_PROPERTYGET, count_p, 1, 0, count_n, 2);
+    if (hr == S_OK)
+        hr = add_func(iface, 3, FUNC_PUREVIRTUAL, INVOKE_FUNC, scale_p, 3, 1, scale_n, 4);
+    checkv("AddFuncDesc, SetFuncAndParamNames", hr == S_OK, hr);
+    ICreateTypeInfo_SetFuncDocString(iface, 0, L"Adds two numbers");
+    check("LayOut", ICreateTypeInfo_LayOut(iface) == S_OK);
+    hr = ICreateTypeInfo_QueryInterface(iface, &IID_ITypeInfo, (void **)&iface_ti);
+    check("ICreateTypeInfo is an ITypeInfo (a dual's interface view)", hr == S_OK && iface_ti
+        && ITypeInfo_GetTypeAttr(iface_ti, &ta) == S_OK && ta->typekind == TKIND_INTERFACE && ta->cFuncs == 4
+        && ta->cbSizeVft == 44 && (ITypeInfo_ReleaseTypeAttr(iface_ti, ta), 1));
+
+    /* A dispinterface, a coclass, an enum, a structure, an alias. */
+    hr = ICreateTypeLib2_CreateTypeInfo(cl, L"IThingEvents", TKIND_DISPATCH, &disp);
+    if (hr == S_OK) {
+        ICreateTypeInfo_SetGuid(disp, &DIID_IThingEvents);
+        ICreateTypeInfo_AddImplType(disp, 0, h_disp);
+        hr = add_func(disp, 0, FUNC_DISPATCH, INVOKE_FUNC, ev_p, 1, 0, ev_n, 2);
+    }
+    checkv("a dispinterface", hr == S_OK, hr);
+    hr = ICreateTypeLib2_CreateTypeInfo(cl, L"Thing", TKIND_COCLASS, &co);
+    if (hr == S_OK) {
+        ICreateTypeInfo_SetGuid(co, &CLSID_Thing);
+        ICreateTypeInfo_QueryInterface(disp, &IID_ITypeInfo, (void **)&disp_ti);
+        hr = ICreateTypeInfo_AddRefTypeInfo(co, iface_ti, &h_iface);
+        if (hr == S_OK)
+            hr = ICreateTypeInfo_AddRefTypeInfo(co, disp_ti, &h_events);
+        if (hr == S_OK)
+            hr = ICreateTypeInfo_AddImplType(co, 0, h_iface);
+        if (hr == S_OK)
+            hr = ICreateTypeInfo_AddImplType(co, 1, h_events);
+        if (hr == S_OK)
+            hr = ICreateTypeInfo_SetImplTypeFlags(co, 0, IMPLTYPEFLAG_FDEFAULT);
+        if (hr == S_OK)
+            hr = ICreateTypeInfo_SetImplTypeFlags(co, 1, IMPLTYPEFLAG_FDEFAULT | IMPLTYPEFLAG_FSOURCE);
+    }
+    checkv("a coclass: AddRefTypeInfo of the library's own types", hr == S_OK, hr);
+    hr = ICreateTypeLib2_CreateTypeInfo(cl, L"Colours", TKIND_ENUM, &en);
+    for (k = 0; hr == S_OK && k < 3; k++) {
+        memset(&vd, 0, sizeof vd);
+        vd.memid = MEMBERID_NIL;
+        vd.varkind = VAR_CONST;
+        vd.elemdescVar.tdesc.vt = VT_I4;
+        V_VT(&v) = VT_I4;
+        V_I4(&v) = enum_vals[k];
+        vd.lpvarValue = &v;
+        hr = ICreateTypeInfo_AddVarDesc(en, k, &vd);
+        if (hr == S_OK)
+            hr = ICreateTypeInfo_SetVarName(en, k, (LPOLESTR)enum_names[k]);
+    }
+    checkv("an enum", hr == S_OK, hr);
+    hr = ICreateTypeLib2_CreateTypeInfo(cl, L"Pt", TKIND_RECORD, &rec);
+    for (k = 0; hr == S_OK && k < 2; k++) {
+        memset(&vd, 0, sizeof vd);
+        vd.memid = MEMBERID_NIL;
+        vd.varkind = VAR_PERINSTANCE;
+        vd.elemdescVar.tdesc.vt = k ? VT_R8 : VT_I2;
+        hr = ICreateTypeInfo_AddVarDesc(rec, k, &vd);
+        if (hr == S_OK)
+            hr = ICreateTypeInfo_SetVarName(rec, k, k ? L"y" : L"x");
+    }
+    if (hr == S_OK)
+        hr = ICreateTypeInfo_SetAlignment(rec, 8);
+    checkv("a structure", hr == S_OK, hr);
+    hr = ICreateTypeLib2_CreateTypeInfo(cl, L"Handle", TKIND_ALIAS, &al);
+    if (hr == S_OK)
+        hr = ICreateTypeInfo_SetTypeDescAlias(al, &long_t);
+    checkv("an alias", hr == S_OK, hr);
+
+    hr = ICreateTypeLib2_QueryInterface(cl, &IID_ITypeLib, (void **)&view);
+    check("ICreateTypeLib2 is an ITypeLib, before it is saved", hr == S_OK && view && ITypeLib_GetTypeInfoCount(view) == 6);
+    hr = ICreateTypeLib2_SaveAllChanges(cl);
+    checkv("SaveAllChanges", hr == S_OK, hr);
+
+    /* Loaded again. */
+    hr = LoadTypeLib(path, &tl);
+    checkv("LoadTypeLib of the file written", hr == S_OK && tl, hr);
+    if (hr != S_OK)
+        return;
+    check("its attributes", ITypeLib_GetLibAttr(tl, &la) == S_OK && IsEqualGUID(&la->guid, &LIBID_Made)
+        && la->wMajorVerNum == 1 && la->wMinorVerNum == 3 && (ITypeLib_ReleaseTLibAttr(tl, la), 1));
+    check("its name and doc string", ITypeLib_GetDocumentation(tl, -1, &names[0], &names[1], NULL, NULL) == S_OK
+        && wstr_is(names[0], L"Made") && wstr_is(names[1], L"A library made by ADV32"));
+    check("its six types", ITypeLib_GetTypeInfoCount(tl) == 6);
+    hr = ITypeLib_GetTypeInfoOfGuid(tl, &IID_IThing, &ti);
+    check("the dual interface: TKIND_DISPATCH, TYPEFLAG_FDUAL", hr == S_OK && ITypeInfo_GetTypeAttr(ti, &ta) == S_OK
+        && ta->typekind == TKIND_DISPATCH && (ta->wTypeFlags & TYPEFLAG_FDUAL) && (ITypeInfo_ReleaseTypeAttr(ti, ta), 1));
+    hr = ti ? ITypeInfo_GetRefTypeOfImplType(ti, -1, &h_iface) : E_FAIL;
+    if (hr == S_OK)
+        hr = ITypeInfo_GetRefTypeInfo(ti, h_iface, &twin);
+    check("its interface view: four methods after IDispatch's", hr == S_OK && ITypeInfo_GetTypeAttr(twin, &ta) == S_OK
+        && ta->typekind == TKIND_INTERFACE && ta->cFuncs == 4 && ta->cbSizeVft == 44 && (ITypeInfo_ReleaseTypeAttr(twin, ta), 1));
+    check("vtable offsets", twin && ITypeInfo_GetFuncDesc(twin, 1, &fd) == S_OK && fd->oVft == 32 && fd->cParams == 3
+        && (ITypeInfo_ReleaseFuncDesc(twin, fd), 1));
+    check("the base: IDispatch", twin && ITypeInfo_GetRefTypeOfImplType(twin, 0, &h_disp) == S_OK
+        && ITypeInfo_GetRefTypeInfo(twin, h_disp, &t) == S_OK && ITypeInfo_GetDocumentation(t, MEMBERID_NIL, &name, NULL, NULL, NULL) == S_OK
+        && wstr_is(name, L"IDispatch"));
+    check("a default value written", twin && ITypeInfo_GetFuncDesc(twin, 3, &fd) == S_OK && fd->cParamsOpt == 1
+        && (fd->lprgelemdescParam[1].paramdesc.wParamFlags & PARAMFLAG_FHASDEFAULT)
+        && V_VT(&fd->lprgelemdescParam[1].paramdesc.pparamdescex->varDefaultValue) == VT_I4
+        && V_I4(&fd->lprgelemdescParam[1].paramdesc.pparamdescex->varDefaultValue) == 2 && (ITypeInfo_ReleaseFuncDesc(twin, fd), 1));
+    check("names and a doc string", ti && ITypeInfo_GetNames(ti, 0x60020000, names, 4, &got) == S_OK && got == 3
+        && wstr_is(names[0], L"Add") && wstr_is(names[2], L"b")
+        && ITypeInfo_GetDocumentation(ti, 0x60020000, NULL, &name, NULL, NULL) == S_OK && wstr_is(name, L"Adds two numbers"));
+    check("GetIDsOfNames", ti && ITypeInfo_GetIDsOfNames(ti, &find, 1, &id) == S_OK && id == 0x60020001);
+
+    /* Called through the type library written: ICalc's Add and Concat
+     * are in the same slots. */
+    c = calc_new(L"made");
+    V_VT(&args[1]) = VT_I4;
+    V_I4(&args[1]) = 40;
+    V_VT(&args[0]) = VT_I4;
+    V_I4(&args[0]) = 2;
+    VariantInit(&res);
+    hr = ti ? ITypeInfo_Invoke(ti, c, 0x60020000, DISPATCH_METHOD, &dp, &res, &ei, &got) : E_FAIL;
+    check("ITypeInfo::Invoke through it", hr == S_OK && V_VT(&res) == VT_I4 && V_I4(&res) == 42);
+    V_VT(&args[1]) = VT_BSTR;
+    V_BSTR(&args[1]) = SysAllocString(L"ab");
+    V_VT(&args[0]) = VT_BSTR;
+    V_BSTR(&args[0]) = SysAllocString(L"cd");
+    VariantInit(&res);
+    hr = ti ? ITypeInfo_Invoke(ti, c, 0x60020001, DISPATCH_METHOD, &dp, &res, &ei, &got) : E_FAIL;
+    check("... and a second method", hr == S_OK && V_VT(&res) == VT_BSTR && wstr_is(V_BSTR(&res), L"abcd"));
+    VariantClear(&args[0]);
+    VariantClear(&args[1]);
+    VariantClear(&res);
+    c->lpVtbl->Release(c);
+
+    hr = ITypeLib_GetTypeInfoOfGuid(tl, &DIID_IThingEvents, &t);
+    check("the dispinterface", hr == S_OK && ITypeInfo_GetTypeAttr(t, &ta) == S_OK && ta->typekind == TKIND_DISPATCH
+        && ta->cFuncs == 1 && !(ta->wTypeFlags & TYPEFLAG_FDUAL) && (ITypeInfo_ReleaseTypeAttr(t, ta), 1)
+        && ITypeInfo_GetFuncDesc(t, 0, &fd) == S_OK && fd->funckind == FUNC_DISPATCH && (ITypeInfo_ReleaseFuncDesc(t, fd), 1));
+    hr = ITypeLib_GetTypeInfoOfGuid(tl, &CLSID_Thing, &t);
+    check("the coclass: its interfaces and their flags", hr == S_OK && ITypeInfo_GetTypeAttr(t, &ta) == S_OK
+        && ta->typekind == TKIND_COCLASS && ta->cImplTypes == 2 && (ITypeInfo_ReleaseTypeAttr(t, ta), 1)
+        && ITypeInfo_GetImplTypeFlags(t, 1, &flags) == S_OK && flags == (IMPLTYPEFLAG_FDEFAULT | IMPLTYPEFLAG_FSOURCE)
+        && ITypeInfo_GetRefTypeOfImplType(t, 0, &h_iface) == S_OK && ITypeInfo_GetRefTypeInfo(t, h_iface, &twin) == S_OK
+        && ITypeInfo_GetDocumentation(twin, MEMBERID_NIL, &name, NULL, NULL, NULL) == S_OK && wstr_is(name, L"IThing"));
+    hr = ITypeLib_GetTypeInfo(tl, 3, &t);
+    got = 0;
+    for (k = 0; hr == S_OK && k < 3; k++)
+        if (ITypeInfo_GetVarDesc(t, k, &vdp) == S_OK) {
+            got += V_VT(vdp->lpvarValue) == VT_I4 && V_I4(vdp->lpvarValue) == enum_vals[k];
+            ITypeInfo_ReleaseVarDesc(t, vdp);
+        }
+    check("the enum's values (in the record, outside it, negative)", got == 3);
+    hr = ITypeLib_GetTypeInfo(tl, 4, &t);
+    check("the structure's layout", hr == S_OK && ITypeInfo_GetTypeAttr(t, &ta) == S_OK && ta->cbSizeInstance == 16
+        && (ITypeInfo_ReleaseTypeAttr(t, ta), 1) && ITypeInfo_GetVarDesc(t, 1, &vdp) == S_OK && vdp->oInst == 8
+        && (ITypeInfo_ReleaseVarDesc(t, vdp), 1));
+    hr = ITypeLib_GetTypeInfo(tl, 5, &t);
+    check("the alias", hr == S_OK && ITypeInfo_GetTypeAttr(t, &ta) == S_OK && ta->typekind == TKIND_ALIAS
+        && ta->tdescAlias.vt == VT_I4 && (ITypeInfo_ReleaseTypeAttr(t, ta), 1));
+
+    /* Written again: LoadTypeLib reads the new file. */
+    hr = CreateTypeLib2(SYS_WIN32, path, &cl2);
+    if (hr == S_OK) {
+        ICreateTypeLib2_SetName(cl2, L"Made");
+        ICreateTypeLib2_SetGuid(cl2, &LIBID_Made);
+        ICreateTypeLib2_SetVersion(cl2, 2, 0);
+        hr = ICreateTypeLib2_SaveAllChanges(cl2);
+    }
+    check("a library written again is read again", hr == S_OK && LoadTypeLib(path, &tl) == S_OK
+        && ITypeLib_GetLibAttr(tl, &la) == S_OK && la->wMajorVerNum == 2 && ITypeLib_GetTypeInfoCount(tl) == 0);
+    DeleteFileW(path);
+}
+
 static void com_out_of_process(void)
 {
     com_types();
+    com_create();
     com_remote();
 }

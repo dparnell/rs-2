@@ -302,8 +302,12 @@ unsafe extern "stdcall" fn ti_query(this: u32, iid: *const Guid, out: *mut u32) 
         return E_POINTER;
     }
     let g = unsafe { &*iid };
+    let t = unsafe { &*(this as *const TInfo) };
     if *g == IID_IUNKNOWN || *g == IID_ITYPEINFO || *g == IID_ITYPEINFO2 {
         unsafe { *out = this };
+        S_OK
+    } else if let Some(c) = crate::create::query_info(t.lib, t.index, g) {
+        unsafe { *out = c };
         S_OK
     } else {
         unsafe { *out = 0 };
@@ -786,6 +790,9 @@ unsafe extern "stdcall" fn tl_query(this: u32, iid: *const Guid, out: *mut u32) 
     let g = unsafe { &*iid };
     if *g == IID_IUNKNOWN || *g == IID_ITYPELIB || *g == IID_ITYPELIB2 {
         unsafe { *out = this };
+        S_OK
+    } else if let Some(c) = crate::create::query_lib(unsafe { &*(this as *const TypeLib) }, g) {
+        unsafe { *out = c };
         S_OK
     } else {
         unsafe { *out = 0 };

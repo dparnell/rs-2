@@ -40,9 +40,11 @@ extern crate os2;
 
 mod bstr;
 mod com;
+mod create;
 mod errinfo;
 mod invoke;
 mod msft;
+mod msftw;
 mod proxy;
 mod rpc;
 mod safearray;

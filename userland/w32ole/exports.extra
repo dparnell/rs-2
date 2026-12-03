@@ -44,11 +44,13 @@ RegisterActiveObject @33
 RevokeActiveObject @34
 GetActiveObject @35
 DispCallFunc @146
+CreateTypeLib @160
 LoadTypeLib @161
 LoadRegTypeLib @162
 QueryPathOfRegTypeLib @164
 LHashValOfNameSys @165
 LHashValOfNameSysA @166
+CreateTypeLib2 @180
 LoadTypeLibEx @183
 UnRegisterTypeLib @186
 GetErrorInfo @200

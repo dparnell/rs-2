@@ -227,8 +227,12 @@ pub struct TypeLib {
     /// Where it was loaded from.
     pub path: Vec<u16>,
     /// Its ITypeInfo objects (index * 2 + twin -> object), made on first
-    /// use.
+    /// use, and (0x80000000 + index) its ICreateTypeInfo objects.
     pub objs: Global<Vec<(u32, u32)>>,
+    /// A library being made: its ICreateTypeLib2 object (create.rs).
+    pub create: core::cell::Cell<u32>,
+    /// The files of `imports` (for a library being made).
+    pub import_paths: Vec<Vec<u16>>,
 }
 
 unsafe impl Sync for TypeLib {}
@@ -253,6 +257,8 @@ impl TypeLib {
             dispatch: u32::MAX,
             path: Vec::new(),
             objs: Global::new(Vec::new()),
+            create: core::cell::Cell::new(0),
+            import_paths: Vec::new(),
         }
     }
 
@@ -345,6 +351,13 @@ fn finish(mut lib: TypeLib, path: &[u16]) -> &'static TypeLib {
     let lib: &'static TypeLib = Box::leak(Box::new(lib));
     LIBS.with(|l| l.push(lib));
     lib
+}
+
+/// Forget a file's library (it has been written again): LoadTypeLib
+/// reads it afresh.
+pub fn forget(path: &[u16]) {
+    let key = upper(path);
+    LIBS.with(|l| l.retain(|x| upper(&x.path) != key));
 }
 
 /// Parse a library's bytes.
