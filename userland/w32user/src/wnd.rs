@@ -2485,6 +2485,11 @@ fn translate_pm(w_hwnd: u16, q: &QMsg) -> Option<(u16, u32, u32)> {
                 let c = if ctrl && !alt && (c as u8).is_ascii_alphabetic() { c & 0x1f } else { c };
                 let cs = &mut u().chars;
                 if !cs.iter().any(|x| x.0 == q.time && x.1 == w_hwnd && x.3 == lp) {
+                    // An earlier press of the key that never went through
+                    // TranslateMessage (an accelerator took it, say) has
+                    // no character any more: it must not become this
+                    // one's (Ctrl+A's ^A typed for a later "a").
+                    cs.retain(|x| !(x.1 == w_hwnd && x.2 == wp && x.3 == lp));
                     if cs.len() >= 32 {
                         cs.remove(0);
                     }
@@ -2769,7 +2774,10 @@ pub fn translate(m: &Msg) -> bool {
         return false;
     }
     let cs = &mut u().chars;
-    let Some(i) = cs.iter().position(|x| x.1 == h && x.2 == m.wp && x.3 == m.lp) else { return false };
+    // The key's own press (its time), else (a MSG a program made up)
+    // the latest of the key.
+    let same = |x: &(u32, u16, u32, u32, u16, u32)| x.1 == h && x.2 == m.wp && x.3 == m.lp;
+    let Some(i) = cs.iter().position(|x| same(x) && x.0 == m.time).or_else(|| cs.iter().rposition(same)) else { return false };
     let (_, _, _, _, cm, c) = cs.remove(i);
     let pm = wnd(h).map_or(0, |w| w.client);
     unsafe { WinPostMsg(pm, POSTED | cm as u32, c, m.lp) != 0 }

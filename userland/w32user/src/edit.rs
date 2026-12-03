@@ -602,7 +602,14 @@ fn char_in(h: u16, c: u16) {
     let ctrl = key_down(0x11);
     let m = multi(h);
     match c {
-        // Ctrl+C, Ctrl+X, Ctrl+V, Ctrl+Z
+        // Ctrl+A (select all, as edit controls do since Vista), Ctrl+C,
+        // Ctrl+X, Ctrl+V, Ctrl+Z
+        0x01 if ctrl => {
+            let Some(e) = ed(h) else { return };
+            e.anchor = 0;
+            e.caret = e.text.len();
+            refresh(h);
+        }
         0x03 if ctrl => copy(h),
         0x18 if ctrl => {
             copy(h);

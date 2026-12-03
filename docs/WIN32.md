@@ -416,6 +416,12 @@ told otherwise); `cargo xtask build` puts them on drive C: as
   OLEAUT32 (with type libraries and out-of-process COM,
   `com/adv32com.c`: `ADV32 comserver` is its local server), and the
   polite stubs. See "Stage 3 as built" and "Out-of-process COM".
+- `KEYLOG32.EXE` (`keylog32.c`): an edit control that logs the keyboard
+  messages it and its window get, with the edit's text and selection,
+  to the kernel log (accelerators Ctrl+F12 and Ctrl+B). Drive it with
+  QEMU's `send-key` to check that keys and shortcuts arrive: a key an
+  accelerator took must not leave its character for a later press of
+  the same key (Ctrl+B, then "b"), and Ctrl+A selects all.
 - `REGIMP.EXE FILE.REG` (`regimp.c`): not a test; merges a REGEDIT4
   file into the registry, as `regedit /s` does (see "Delphi 7").
 - `REGSVR32.EXE [/s] [/u] FILE.DLL` (`regsvr32.c`): registers a COM

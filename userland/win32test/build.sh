@@ -61,6 +61,8 @@ if command -v i686-w64-mingw32-gcc >/dev/null 2>&1; then
     i686-w64-mingw32-gcc -O1 -mwindows -o "$dir/bin/TIP32.EXE" "$dir/tip32.c" -lcomctl32
     # GL32: OPENGL32, GLU32 and GDI32's pixel formats (W32GL, OGL64).
     i686-w64-mingw32-gcc -O1 -mwindows -o "$dir/bin/GL32.EXE" "$dir/gl32.c" -lopengl32 -lglu32 -lwinspool
+    # KEYLOG32: logs the keyboard messages it gets (lost keys, shortcuts).
+    i686-w64-mingw32-gcc -O1 -mwindows -o "$dir/bin/KEYLOG32.EXE" "$dir/keylog32.c"
     # REGIMP: merges a .reg file (regedit /s).
     i686-w64-mingw32-gcc -O1 -o "$dir/bin/REGIMP.EXE" "$dir/regimp.c" -ladvapi32
     # REGQ: prints a registry key ("reg query KEY /s").
