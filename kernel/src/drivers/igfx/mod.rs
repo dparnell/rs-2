@@ -307,9 +307,21 @@ pub fn probe(d: &pci::Device) {
     // The firmware fills only the entries it uses (its framebuffer, in
     // stolen memory); the rest of the GTT holds whatever the memory held.
     let in_stolen = |p: u64| p & 1 != 0 && (p & 0x7f_ffff_f000) >= bdsm && (p & 0x7f_ffff_f000) < bdsm + stolen;
+    // What it uses is the run of entries from the plane surface on; any
+    // other entry that happens to look like a stolen page is garbage.
+    let pte = |i: u64| unsafe { gsm.add(i as usize).read_volatile() };
     let first = (ggtt_size - GTT_WINDOW) / PAGE as u64;
     let end = ggtt_size / PAGE as u64;
-    if (first..end).any(|i| in_stolen(unsafe { gsm.add(i as usize).read_volatile() })) {
+    let surf = (m.r(PLANE_SURF_1_A) & !0xfff) as u64 / PAGE as u64;
+    let fw_end = (surf..end).take_while(|&i| in_stolen(pte(i))).last().map_or(surf, |i| i + 1);
+    let stray = (first..end).filter(|&i| in_stolen(pte(i))).count();
+    crate::println!(
+        "igfx: the firmware maps GTT pages {:#x}-{:#x}; {} stray entries in the driver's window",
+        surf,
+        fw_end,
+        stray
+    );
+    if fw_end > first {
         crate::println!("igfx: the firmware uses the top of the GTT; leaving the GPU alone");
         return;
     }
