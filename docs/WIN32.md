@@ -70,7 +70,7 @@ calls.
 | Files, directories, searches, paths, drives | works |
 | VirtualAlloc/Free/Query/Protect, heaps, GlobalAlloc/LocalAlloc | works |
 | Threads, events, mutexes, semaphores, critical sections, waits on one or many, Interlocked | works |
-| CreateProcess, waiting for a child, its exit code; the environment and the command line | works |
+| CreateProcess, WinExec, waiting for a child, its exit code; the environment and the command line | works |
 | LoadLibrary, GetProcAddress, GetModuleHandle, GetModuleFileName | works (FreeLibrary does not unload) |
 | Code pages, the string calls, times and clocks, versions, system information | works |
 | The console: colours, the cursor, the screen buffer calls, key input | works (no mouse input, no Ctrl+C handlers yet) |
@@ -392,6 +392,24 @@ told otherwise); `cargo xtask build` puts them on drive C: as
   DdeQueryConvInfo of a held transaction) and with the other process's
   (its `[block]`: the next request's callback answers CBR_BLOCK; its
   advise data held by the client).
+  Delphi 7's VCL DDE components (DdeMan) are checked by hand with
+  `userland/win32test/delphi`: DDESRVD (TDdeServerConv, TDdeServerItem)
+  and DDECLID (TDdeClientConv, TDdeClientItem: OpenLink, which starts
+  the server itself, RequestData, PokeData, ExecuteMacro, an advise
+  link) against each other and against DDESRV32, DDESRV16 and PMXTEST
+  DDEMLSERVER. Build a FAT disk of the three files (`cargo xtask disk`
+  from a temporary work/disk.txt) and run `--hdd work/d7.img
+  --virtio-disk DISK --mem 1024M --init 'CMD.EXE /C F:\DT.CMD'` (a copy
+  of work/d7.img, Delphi 7 on E:): `ddedelphi done: 0 failure(s)`. Two
+  Delphi 7 quirks the programs step around: TDdeClientItem.Destroy
+  frees its Lines before its conversation's OnDetach clears them (free
+  the item's link first, `DdeItem := ''`, while the conversation is
+  open), and a DdeMan server that ends with a conversation still open
+  faults in its finalization: FreeAndNil(ddeMgr) clears ddeMgr before
+  TDdeMgr.Destroy frees the open conversations, whose
+  TDdeSrvrConv.Destroy reads ddeMgr.DdeInstId (a nil read, on Windows
+  as here; DDESRVD ends once its client has closed the conversation,
+  OnClose).
   `DDECLI32 START` only starts DDESRV32 and
   returns once it answers: `--init 'CMD.EXE /C RS2\DDECLI32.EXE START &
   RS2\DDECLI16.EXE'` has WIN16's client talk to the Win32 server
@@ -753,6 +771,18 @@ to its timeout. DdeAbandonTransaction forgets asynchronous transactions
 (no XTYP_XACT_COMPLETE; a late answer is let go); DdeQueryConvInfo with
 a transaction's ID gives its item, format and type.
 ImpersonateDdeClientWindow succeeds (rs2 has no security contexts).
+DdePostAdvise's XTYP_ADVREQs count down in dwData1 those of the call
+still to come, across its conversations, as Windows does.
+
+**Program Manager.** Setup programs make their groups and items through
+DDE with Program Manager (service and topic PROGMAN: `[CreateGroup]`,
+`[AddItem]`, `[DeleteGroup]`, a request for `Groups`). When nothing
+answers a Win32 program's WM_DDE_INITIATE for PROGMAN, W32USER's
+stand-in does (progman.rs, as WIN16's, docs/WIN16.md): a group becomes a
+Workplace Shell folder on the desktop, an item a program object in it,
+and the groups are listed in WIN16's C:\WINDOWS\PROGMAN.INI with WIN16's
+object IDs, so Win32 and Windows 3.x setup programs share them. DDECLI32
+checks it (a group made, listed and deleted).
 GetCharWidth(32)W measures a character as the W text functions draw
 it (narrowed through the process code page), so it agrees with
 GetTextExtentPoint32W; widths are kept to 65535 pels, not 255.

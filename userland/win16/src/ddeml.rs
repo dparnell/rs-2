@@ -1163,7 +1163,14 @@ fn conv_message(hc: u32, m: u16, lo: u16, hi: u16) {
 /// Handle a message; a callback's CBR_BLOCK holds it again (first) and
 /// the conversation's callbacks: false.
 fn run_message(hc: u32, m: u16, lo: u16, hi: u16) -> bool {
-    let done = if conv(hc).is_some_and(|c| c.client) { client_msg(hc, m, lo, hi) } else { server_msg(hc, m, lo, hi) };
+    let done = if m == HELD_ADVREQ {
+        // (Held, it comes after its DdePostAdvise: none left.)
+        advise_one(hc, lo, hi, 0)
+    } else if conv(hc).is_some_and(|c| c.client) {
+        client_msg(hc, m, lo, hi)
+    } else {
+        server_msg(hc, m, lo, hi)
+    };
     if !done && let Some(c) = conv(hc) {
         c.queue.push_front((m, lo, hi));
         c.blocked = 1;
@@ -1825,28 +1832,59 @@ fn end_links(c: &Conv) {
 
 /// DdePostAdvise: the data of each advise loop on the topic and item.
 fn post_advise(id: u32, topic: u16, item: u16) -> bool {
-    let convs: Vec<u32> = d().convs.iter().filter(|c| c.inst == id && !c.client && c.connected && (topic == 0 || same_atom(c.topic, topic))).map(|c| c.h).collect();
-    for hc in convs {
+    // Every link of the call, so that each XTYP_ADVREQ's dwData1 counts
+    // those still to come.
+    let mut all: Vec<(u32, u16, u16)> = Vec::new();
+    for c in d().convs.iter().filter(|c| c.inst == id && !c.client && c.connected && (topic == 0 || same_atom(c.topic, topic))) {
+        all.extend(c.advises.iter().filter(|a| item == 0 || same_atom(a.item, item)).map(|a| (c.h, a.item, a.fmt)));
+    }
+    let n = all.len();
+    for (k, (hc, it, fmt)) in all.into_iter().enumerate() {
         let Some(c) = conv(hc) else { continue };
-        let loops: Vec<(u16, u16, bool, bool)> = c.advises.iter().filter(|a| item == 0 || same_atom(a.item, item)).map(|a| (a.item, a.fmt, a.defer, a.ack_req)).collect();
-        let ctopic = c.topic;
-        let n = loops.len();
-        for (k, (it, fmt, defer, ack_req)) in loops.into_iter().enumerate() {
-            let data = callback(id, XTYP_ADVREQ, fmt, hc, ctopic as u32, it as u32, 0, (n - k - 1) as u32, 0);
-            if data == 0 {
-                continue;
+        // Held while the conversation's callbacks are.
+        if c.blocked == 1 || !c.queue.is_empty() {
+            c.queue.push_back((HELD_ADVREQ, it, fmt));
+            continue;
+        }
+        let one = c.blocked == 2;
+        if !advise_one(hc, it, fmt, (n - k - 1) as u32) {
+            if let Some(c) = conv(hc) {
+                c.queue.push_front((HELD_ADVREQ, it, fmt));
+                c.blocked = 1;
             }
-            let bytes = if defer { Vec::new() } else { data_bytes(data).unwrap_or_default() };
-            free_unowned(data);
-            let flags = 0x2000 | if ack_req { 0x8000 } else { 0 };
-            let g = dde_block(flags, fmt, &bytes);
-            let Some(c) = conv(hc) else { break };
-            if g == 0 || !post(c.partner, WM_DDE_DATA, c.wnd, (add_atom_ref(it) as u32) << 16 | g as u32) {
-                global_free(g);
-            }
+        } else if one && let Some(c) = conv(hc) {
+            c.blocked = 1;
         }
     }
     let _ = (XTYP_ERROR, DMLERR_DLL_NOT_INITIALIZED, ST_BLOCKED, QID_SYNC, XTYP_MASK, send as fn(u16, u16, u16, u32) -> u32);
+    true
+}
+
+/// An advise link's XTYP_ADVREQ held in a conversation's queue (item,
+/// format in the words).
+const HELD_ADVREQ: u16 = 0xffff;
+
+/// One advise link's data: XTYP_ADVREQ (dwData1 `left`), then WM_DDE_DATA
+/// to the client; false if the callback blocked it (CBR_BLOCK).
+fn advise_one(hc: u32, it: u16, fmt: u16, left: u32) -> bool {
+    let Some(c) = conv(hc) else { return true };
+    let Some((defer, ack_req)) = c.advises.iter().find(|a| a.item == it && a.fmt == fmt).map(|a| (a.defer, a.ack_req)) else { return true };
+    let (id, ctopic) = (c.inst, c.topic);
+    let data = callback(id, XTYP_ADVREQ, fmt, hc, ctopic as u32, it as u32, 0, left, 0);
+    if data == CBR_BLOCK {
+        return false;
+    }
+    if data == 0 {
+        return true;
+    }
+    let bytes = if defer { Vec::new() } else { data_bytes(data).unwrap_or_default() };
+    free_unowned(data);
+    let flags = 0x2000 | if ack_req { 0x8000 } else { 0 };
+    let g = dde_block(flags, fmt, &bytes);
+    let Some(c) = conv(hc) else { return true };
+    if g == 0 || !post(c.partner, WM_DDE_DATA, c.wnd, (add_atom_ref(it) as u32) << 16 | g as u32) {
+        global_free(g);
+    }
     true
 }
 

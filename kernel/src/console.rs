@@ -53,6 +53,22 @@ const NEW_TTY: Tty = Tty {
 };
 
 /// Write bytes as TTY output (VioWrtTTY semantics).
+/// `conlog` on the command line: program console text also goes into the
+/// kernel log (and so into BOOT.LOG with `bootlog`), for test programs run
+/// with `init=` on machines without a serial port.
+fn conlog() -> bool {
+    use core::sync::atomic::{AtomicU8, Ordering::Relaxed};
+    static ON: AtomicU8 = AtomicU8::new(2);
+    match ON.load(Relaxed) {
+        2 => {
+            let on = crate::boot_info().cmdline().split_whitespace().any(|w| w.eq_ignore_ascii_case("conlog"));
+            ON.store(on as u8, Relaxed);
+            on
+        }
+        v => v == 1,
+    }
+}
+
 pub fn write(bytes: &[u8]) {
     let sid = crate::session::io_session();
     crate::conkbd::wait_output(sid);
@@ -117,6 +133,9 @@ pub fn write(bytes: &[u8]) {
         s.set_cursor(Some((r, c)));
     });
     drop(ttys);
+    if conlog() {
+        crate::klog::write(&echo);
+    }
     for b in echo {
         crate::serial::write_byte(b);
     }

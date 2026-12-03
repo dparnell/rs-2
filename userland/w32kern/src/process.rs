@@ -349,6 +349,31 @@ pub struct ProcessInformation {
     pub tid: u32,
 }
 
+/// WinExec(command line, nCmdShow): the program started as CreateProcess
+/// starts it, shown as asked (STARTUPINFO's STARTF_USESHOWWINDOW); above
+/// 31 if it started, else an error (ERROR_FILE_NOT_FOUND, ...).
+/// (Windows' waits for the program's first GetMessage; rs2's returns at
+/// once, as WaitForInputIdle does.)
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn WinExec(cmdline: *const u8, show: u32) -> u32 {
+    if cmdline.is_null() {
+        return 2;
+    }
+    // STARTUPINFOA: cb, ..., dwFlags at 44, wShowWindow at 48.
+    let mut si = [0u32; 17];
+    si[0] = 68;
+    si[11] = 1;
+    si[12] = show & 0xffff;
+    let mut pi = ProcessInformation { process: 0, thread: 0, pid: 0, tid: 0 };
+    if unsafe { CreateProcessA(core::ptr::null(), cmdline, 0, 0, 0, 0, core::ptr::null(), core::ptr::null(), si.as_ptr(), &mut pi) } == 0 {
+        let e = crate::last_error();
+        return if (1..32).contains(&e) { e } else { 2 };
+    }
+    crate::handles::CloseHandle(pi.process);
+    crate::handles::CloseHandle(pi.thread);
+    33
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn CreateProcessA(app: *const u8, cmdline: *const u8, _psa: u32, _tsa: u32, _inherit: i32, flags: u32, env: *const u8, cwd: *const u8, si: *const u32, pi: *mut ProcessInformation) -> i32 {
     let cl = unsafe { cstr(cmdline) }.to_vec();

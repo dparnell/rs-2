@@ -501,6 +501,50 @@ static void held(HCONV cv, HSZ counter, int count)
     check(completed == n, "no XTYP_XACT_COMPLETE for it (its late answer let go)");
 }
 
+/* Program Manager: nothing serves PROGMAN, so W32USER's stand-in
+ * answers (setup programs make their groups this way). */
+static void progman(void)
+{
+    DWORD pinst = 0, res;
+    HSZ pm, groups;
+    HCONV pc;
+    HDDEDATA d;
+    char got[512];
+
+    out("ddecli32: Program Manager (PROGMAN)\n");
+    check(DdeInitializeA(&pinst, CliCallback, APPCMD_CLIENTONLY, 0) == DMLERR_NO_ERROR, "DdeInitialize (for PROGMAN)");
+    pm = DdeCreateStringHandleA(pinst, "PROGMAN", CP_WINANSI);
+    groups = DdeCreateStringHandleA(pinst, "Groups", CP_WINANSI);
+    pc = DdeConnect(pinst, pm, pm, NULL);
+    check(pc != 0, "DdeConnect PROGMAN|PROGMAN: the stand-in answers");
+    if (pc) {
+        static const char make[] = "[CreateGroup(\"RS2 DDE Test\")][AddItem(\"C:\\RS2\\DDESRV32.EXE\",\"DDE Server\")]";
+        static const char drop[] = "[DeleteGroup(\"RS2 DDE Test\")]";
+        check(DdeClientTransaction((BYTE *)make, sizeof make, pc, 0, 0, XTYP_EXECUTE, 5000, &res) && (res & DDE_FACK),
+              "XTYP_EXECUTE [CreateGroup][AddItem]: DDE_FACK");
+        d = DdeClientTransaction(NULL, 0, pc, groups, CF_TEXT, XTYP_REQUEST, 5000, &res);
+        got[0] = 0;
+        if (d) {
+            DdeGetData(d, (BYTE *)got, sizeof got - 1, 0);
+            DdeFreeDataHandle(d);
+        }
+        check(strstr(got, "RS2 DDE Test") != NULL, "XTYP_REQUEST Groups: lists the new group");
+        check(DdeClientTransaction((BYTE *)drop, sizeof drop, pc, 0, 0, XTYP_EXECUTE, 5000, &res) && (res & DDE_FACK),
+              "XTYP_EXECUTE [DeleteGroup]: DDE_FACK");
+        d = DdeClientTransaction(NULL, 0, pc, groups, CF_TEXT, XTYP_REQUEST, 5000, &res);
+        got[0] = 0;
+        if (d) {
+            DdeGetData(d, (BYTE *)got, sizeof got - 1, 0);
+            DdeFreeDataHandle(d);
+        }
+        check(strstr(got, "RS2 DDE Test") == NULL, "XTYP_REQUEST Groups: the group is gone");
+        check(DdeDisconnect(pc), "DdeDisconnect PROGMAN");
+    }
+    DdeFreeStringHandle(pinst, pm);
+    DdeFreeStringHandle(pinst, groups);
+    DdeUninitialize(pinst);
+}
+
 static void ddeml(void)
 {
     HSZ svc, topic, time_, text, counter, nope;
@@ -834,6 +878,7 @@ int main(int argc, char **argv)
         watch_registered();
         ddeml();
         watch_end();
+        progman();
         if (argc < 2) {
             pm_server();
             pm_ddeml_server();

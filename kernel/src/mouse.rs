@@ -4,6 +4,7 @@
 //! session and moves the text-mode pointer.
 
 use alloc::collections::{BTreeMap, VecDeque};
+use core::sync::atomic::{AtomicU32, Ordering};
 
 use crate::arch::idt::TrapFrame;
 use crate::arch::{inb, outb};
@@ -51,6 +52,17 @@ pub struct Session {
 }
 
 impl Session {
+    /// A session's mouse state; the PM session moves its pointer a pixel
+    /// a mickey (scale 8 mickeys per 8 pixels) where text sessions move
+    /// it a cell per 16 mickeys down and 8 across.
+    fn for_session(sid: u32) -> Self {
+        let mut m = Self::new();
+        if sid != 0 && sid == crate::session::pm_session() {
+            m.scale = (8, 8);
+        }
+        m
+    }
+
     const fn new() -> Self {
         Session {
             open: false,
@@ -77,15 +89,82 @@ struct State {
     ps2: bool,
     /// Absolute (vmmouse) data arrived during the PS/2 packet.
     abs_seen: bool,
+    /// Fractions (1/256 mickey) left over by acceleration and of pixels
+    /// left over by the PM tracking speed, per axis.
+    accel_rem: (i32, i32),
+    pm_rem: (i32, i32),
 }
 
-static STATE: SpinLock<State> = SpinLock::new(State { sessions: BTreeMap::new(), buttons: 0, packet: [0; 3], have: 0, ps2: false, abs_seen: false });
+static STATE: SpinLock<State> = SpinLock::new(State {
+    sessions: BTreeMap::new(),
+    buttons: 0,
+    packet: [0; 3],
+    have: 0,
+    ps2: false,
+    abs_seen: false,
+    accel_rem: (0, 0),
+    pm_rem: (0, 0),
+});
 static WAITERS: WaitQueue = WaitQueue::new();
 
 /// Run `f` on the mouse state of session `sid`.
 pub fn with<R>(sid: u32, f: impl FnOnce(&mut Session) -> R) -> R {
     let mut s = STATE.lock();
-    f(s.sessions.entry(sid).or_insert_with(Session::new))
+    f(s.sessions.entry(sid).or_insert_with(|| Session::for_session(sid)))
+}
+
+/// Pointer acceleration of relative devices (mice, touchpads): 0 off,
+/// 1 low, 2 medium, 3 high. Absolute pointers (tablets, hypervisor
+/// pointers) and DOS sessions, whose programs do their own, get none.
+static ACCEL: AtomicU32 = AtomicU32::new(2);
+pub const ACCEL_MAX: u32 = 3;
+
+pub fn acceleration() -> u32 {
+    ACCEL.load(Ordering::Relaxed)
+}
+
+pub fn set_acceleration(level: u32) {
+    ACCEL.store(level.min(ACCEL_MAX), Ordering::Relaxed);
+}
+
+/// Mickeys a packet moves before acceleration starts.
+const ACCEL_THRESHOLD: i32 = 2;
+
+/// The gain (1/256) for a packet that moved `speed` mickeys at `level`:
+/// 1 up to the threshold, then rising linearly with the speed (a half,
+/// one or two extra per 8 mickeys) to at most 2, 3 or 4 times.
+fn accel_gain(level: u32, speed: i32) -> i32 {
+    let (slope, max) = match level {
+        0 => return 256,
+        1 => (128, 512),
+        2 => (256, 768),
+        _ => (512, 1024),
+    };
+    (256 + (speed - ACCEL_THRESHOLD).max(0) * slope / 8).min(max)
+}
+
+/// Accelerate a packet's motion, carrying the fractions over to the next
+/// one so slow movements are not lost.
+fn accelerate(rem: &mut (i32, i32), dx: i32, dy: i32) -> (i32, i32) {
+    let level = acceleration();
+    if level == 0 || (dx == 0 && dy == 0) {
+        return (dx, dy);
+    }
+    // |v| about: the larger component plus half the smaller.
+    let (ax, ay) = (dx.abs(), dy.abs());
+    let speed = ax.max(ay) + ax.min(ay) / 2;
+    let gain = accel_gain(level, speed);
+    let scale = |r: &mut i32, d: i32| {
+        // A change of direction drops what was left over.
+        if (*r > 0 && d < 0) || (*r < 0 && d > 0) {
+            *r = 0;
+        }
+        let v = d * gain + *r;
+        let q = v / 256;
+        *r = v - q * 256;
+        q
+    };
+    (scale(&mut rem.0, dx), scale(&mut rem.1, dy))
 }
 
 /// Whether a PS/2 mouse answered (the resource manager's PS2M port).
@@ -109,7 +188,23 @@ pub fn motion(buttons: u8, dx: i32, dy: i32) {
     if !crate::session::popup_active() && crate::vdm::mouse(fg, buttons, dx, dy) {
         return;
     }
-    deliver(buttons, || crate::display::mouse(buttons, dx, dy), |m, rows, cols| {
+    let (dx, dy, pdx, pdy) = {
+        let mut s = STATE.lock();
+        let s = &mut *s;
+        let (dx, dy) = accelerate(&mut s.accel_rem, dx, dy);
+        // The PM pointer: pixels from mickeys by the PM session's scale
+        // factors (the Mouse object's tracking speed), 8 mickeys per 8
+        // pixels by default.
+        let pm = crate::session::pm_session();
+        let (rs, cs) = s.sessions.get(&pm).map(|m| m.scale).unwrap_or((8, 8));
+        let (rs, cs) = (rs.max(1) as i32, cs.max(1) as i32);
+        let vx = dx * 8 + s.pm_rem.0;
+        let vy = dy * 8 + s.pm_rem.1;
+        let (px, py) = (vx / cs, vy / rs);
+        s.pm_rem = (vx - px * cs, vy - py * rs);
+        (dx, dy, px, py)
+    };
+    deliver(buttons, || crate::display::mouse(buttons, pdx, pdy), |m, rows, cols| {
         m.acc.0 += dy;
         m.acc.1 += dx;
         let (rs, cs) = (m.scale.0.max(1) as i32, m.scale.1.max(1) as i32);
@@ -290,14 +385,14 @@ fn redraw(sid: u32, m: &mut Session) {
 
 pub fn show(sid: u32, on: bool) {
     let mut s = STATE.lock();
-    let m = s.sessions.entry(sid).or_insert_with(Session::new);
+    let m = s.sessions.entry(sid).or_insert_with(|| Session::for_session(sid));
     m.shown = on;
     redraw(sid, m);
 }
 
 pub fn set_pos(sid: u32, row: i32, col: i32) {
     let mut s = STATE.lock();
-    let m = s.sessions.entry(sid).or_insert_with(Session::new);
+    let m = s.sessions.entry(sid).or_insert_with(|| Session::for_session(sid));
     m.row = row;
     m.col = col;
     m.acc = (0, 0);

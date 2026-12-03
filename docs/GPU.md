@@ -1124,9 +1124,8 @@ Stages:
    the register whitelist (RING_FORCE_TO_NONPRIV) for user batches, the
    copy engine, RC6 and frequency control (RPS); the render "golden"
    state is not needed by iris, which programs its own.
-3. **Memory** (`kernel/src/drivers/igfx/mem.rs`, written; the page
-   table code passes `igfxmemtest` in QEMU, the GPU side not yet run on
-   the Surface): buffer objects are pages of system memory (Skylake's LLC
+3. **Memory** (`kernel/src/drivers/igfx/mem.rs`, done; `igfxtest`
+   16/16 and `igfxmemtest` 4/4 PASS on the Surface, build 1853): buffer objects are pages of system memory (Skylake's LLC
    keeps cached CPU maps coherent with the GPU). Each address space is a
    4-level, 48-bit PPGTT with buffers bound where the caller says
    (softpin); unused entries at every level point at shared scratch
@@ -1144,9 +1143,40 @@ Stages:
    a buffer across the 1 GB boundary, unbinding, a program's hanging
    batch, and everything given back. `igfxmemtest` checks the page table
    code on the CPU alone (any machine).
-4. **Interface**: RS2API calls in the shape of i915's ioctls: GETPARAM,
-   QUERY (engines, topology), GEM_CREATE, MMAP_OFFSET, EXECBUFFER2 with
-   pinned addresses and fences, GEM_WAIT, CONTEXT_CREATE, syncobjs.
+   On the Surface: the PAT and all 64 MOCS/L3 entries read back; a
+   program's batch wrote through its PPGTT and its stray write landed in
+   the scratch page; two address spaces kept the same address apart; 32
+   pages across the 1 GB boundary all written; nothing reached after
+   unbinding; the hanging program batch was reset and banned while
+   another context and the kernel's went on; no frames or GTT pages
+   leaked. The boot also had one stray GTT entry in the driver's window,
+   which the stage 2 check now ignores.
+4. **Interface** (`kernel/src/api/gpu_i915.rs`, written; not yet run
+   on the Surface): RS2API 710-712, the calls virgl's interface uses,
+   with Linux's DRM_I915_* request numbers and structures. Rs2GpuOpen
+   gives an i915 handle (from 0x40000000) when there is no virgl GPU and
+   the Intel driver runs; a handle is an open DRM file with its BOs,
+   address spaces (a default one and VM_CREATE's), contexts (context 0
+   on the default address space, made on first use) and sync objects.
+   GETPARAM (device, revision, topology counts and masks, timestamp
+   frequency, softpin, full PPGTT, fence arrays, timeline fences), QUERY
+   (topology, engines: render only), GEM_CREATE/_EXT, GEM_MMAP_OFFSET
+   (maps the BO into the caller, write-back; `offset` is the address),
+   GEM_BUSY, GEM_WAIT, SET_DOMAIN, SW_FINISH, SET/GET_TILING,
+   GET_APERTURE, MADVISE, EXECBUFFER2 (softpinned objects, or placed by
+   the kernel from 4 GB and written back; BATCH_FIRST; fence arrays and
+   timeline fences on rs2's sync objects, 0x90-0x95 as virgl's),
+   CONTEXT_CREATE with SETPARAM extensions, CONTEXT_DESTROY,
+   CONTEXT_GET/SETPARAM (VM, GTT size; an ENGINES map of render engines),
+   GET_RESET_STATS (a context that hung reports batch_active), REG_READ
+   (the render timestamp only), VM_CREATE/DESTROY, and GEM_CLOSE (0x80).
+   A request running more than 2 s is a hang: the engine is reset and its
+   context refused from then on (ERROR_INVALID_ACCESS). Not yet:
+   relocations (Mesa softpins on Gen9), userptr, sync file descriptors,
+   other engines, BOs shared between processes; requests run one at a
+   time, and BOs take room in the 32-bit shared arena (as virgl's do).
+   I915T64.EXE (`userland64/c/samples/i915t64.c`) checks it all without
+   Mesa.
 5. **Mesa**: `iris` and `intel` (anv) in `userland64/mesa/build.sh`, the
    shim, EGL and VULKAN.DLL picking them; wgpu's Vulkan backend then
    runs as is.
@@ -1155,7 +1185,9 @@ Stages:
    so the display engine stays the firmware's. Modesetting later.
 
 Test recipe: build the live stick with
-`cargo xtask iso --dist --release -o work/rs2-live.iso --cmdline 'bootlog bootdiag igfxtest'`,
+`cargo xtask iso --dist --release -o work/rs2-live.iso --cmdline 'bootlog bootdiag igfxtest'`
+(add `init=RS2\I915T64.EXE` to run the interface test in place of the
+desktop),
 boot the Surface from it, and read the `igfx:` lines of `\RS2\BOOT.LOG`
 on the stick (or `LIVEBOOT.LOG`, see SURFACE-PRO-4.md).
 

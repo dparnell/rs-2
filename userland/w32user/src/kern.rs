@@ -79,7 +79,7 @@ pub fn one_queue() -> bool {
 
 // ---- W32KERN, when there is one ----
 
-const NAMES: [&[u8]; 13] = [
+const NAMES: [&[u8]; 16] = [
     b"SetLastError\0",
     b"GetModuleHandleA\0",
     b"FindResourceW\0",
@@ -93,10 +93,13 @@ const NAMES: [&[u8]; 13] = [
     b"GlobalReAlloc\0",
     b"GlobalUnlock\0",
     b"GlobalFree\0",
+    b"GetPrivateProfileStringA\0",
+    b"WritePrivateProfileStringA\0",
+    b"SearchPathA\0",
 ];
 
 /// The addresses found: 0 not looked for yet, 1 absent.
-static PROCS: Global<[usize; 13]> = Global::new([0; 13]);
+static PROCS: Global<[usize; 16]> = Global::new([0; 16]);
 
 fn proc_(i: usize) -> Option<usize> {
     // A Windows task has no W32KERN of its own: one a Win32 program has
@@ -202,6 +205,30 @@ pub fn global_realloc(g: u32, n: u32, flags: u32) -> u32 {
 }
 
 /// GlobalFree (W32KERN's: a Win32 program's blocks).
+/// GetPrivateProfileStringA(section, key, "", buffer, size, file): the
+/// length (None without W32KERN).
+pub fn private_profile_string(sec: *const u8, key: *const u8, file: *const u8, buf: &mut [u8]) -> Option<usize> {
+    let f = kern!(13, fn(*const u8, *const u8, *const u8, *mut u8, u32, *const u8) -> u32)?;
+    Some(unsafe { f(sec, key, b"\0".as_ptr(), buf.as_mut_ptr(), buf.len() as u32, file) } as usize)
+}
+
+/// WritePrivateProfileStringA(section, key, value (null: delete), file).
+pub fn write_private_profile_string(sec: *const u8, key: *const u8, value: *const u8, file: *const u8) {
+    if let Some(f) = kern!(14, fn(*const u8, *const u8, *const u8, *const u8) -> i32) {
+        unsafe { f(sec, key, value, file) };
+    }
+}
+
+/// SearchPathA(NULL, name, ".EXE", ...): where Windows would find a
+/// program.
+pub fn search_path(name: &[u8]) -> Option<alloc::vec::Vec<u8>> {
+    let f = kern!(15, fn(*const u8, *const u8, *const u8, u32, *mut u8, *mut u32) -> u32)?;
+    let z = crate::z(name);
+    let mut b = [0u8; 260];
+    let n = unsafe { f(core::ptr::null(), z.as_ptr(), b".EXE\0".as_ptr(), 260, b.as_mut_ptr(), core::ptr::null_mut()) } as usize;
+    (n > 0 && n < 260).then(|| b[..n].to_vec())
+}
+
 pub fn global_free(g: u32) {
     if g == 0 || host().is_some() {
         return;
