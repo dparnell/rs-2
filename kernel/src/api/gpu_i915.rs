@@ -626,12 +626,13 @@ fn context_create(c: &mut Ctx, h: u32, arg: u64) -> R {
             if params.len() > 64 {
                 return Err(err::INVALID_PARAMETER);
             }
-            // i915_user_extension (24 bytes), then drm_i915_gem_context_param.
-            let e = read_u32s::<12>(c, next).ok_or(err::INVALID_PARAMETER)?;
+            // i915_user_extension (32 bytes: next, name, flags, rsvd[4]),
+            // then drm_i915_gem_context_param (ctx_id, size, param, value).
+            let e = read_u32s::<14>(c, next).ok_or(err::INVALID_PARAMETER)?;
             if e[2] != CTX_EXT_SETPARAM {
                 return Err(err::NOT_SUPPORTED);
             }
-            params.push((e[7], u64_at(&e, 8), u64_at(&e, 10)));
+            params.push((e[9], u64_at(&e, 10), u64_at(&e, 12)));
             next = u64_at(&e, 0);
         }
     }
@@ -877,12 +878,13 @@ fn read_fences(c: &Ctx, flags: u64, cliprects: u64, num: u32) -> Result<Vec<(u32
             if hops > 16 {
                 return Err(err::INVALID_PARAMETER);
             }
-            // i915_user_extension, then fence_count, handles_ptr, values_ptr.
-            let e = read_u32s::<12>(c, next).ok_or(err::INVALID_PARAMETER)?;
+            // i915_user_extension (32 bytes), then fence_count, handles_ptr,
+            // values_ptr.
+            let e = read_u32s::<14>(c, next).ok_or(err::INVALID_PARAMETER)?;
             if e[2] != EXT_TIMELINE_FENCES {
                 return Err(err::NOT_SUPPORTED);
             }
-            let (count, handles, values) = (u64_at(&e, 6), u64_at(&e, 8), u64_at(&e, 10));
+            let (count, handles, values) = (u64_at(&e, 8), u64_at(&e, 10), u64_at(&e, 12));
             if count > MAX_SYNCOBJS as u64 {
                 return Err(err::INVALID_PARAMETER);
             }
