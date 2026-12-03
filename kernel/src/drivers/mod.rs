@@ -171,6 +171,9 @@ pub fn init() {
     let mut optical: Vec<Arc<dyn BlockDev>> = Vec::new();
     // USB storage comes after the built-in drives.
     let (mut usb_disks, mut usb_optical) = (Vec::new(), Vec::new());
+    if crate::boot_info().cmdline().split_whitespace().any(|w| w.eq_ignore_ascii_case("igfxmemtest")) {
+        igfx::mem::cpu_test();
+    }
     for d in &devs {
         crate::bootdiag::note(format_args!("pci {:02x}:{:02x}.{} class {:02x}{:02x}{:02x} {:04x}:{:04x}", d.bus, d.dev, d.func, d.class, d.subclass, d.progif, d.vendor, d.device));
         // USB disks are shown under their USB device (xhci::probe).

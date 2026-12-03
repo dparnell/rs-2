@@ -26,6 +26,10 @@ pub const PRIVATE_PAT_LO: u32 = 0x40e0;
 pub const PRIVATE_PAT_HI: u32 = 0x40e4;
 pub const GFX_FLSH_CNTL: u32 = 0x10_1008;
 pub const PWR_WELL_CTL2: u32 = 0x4_5404;
+/// Render engine MOCS table (64 entries) and the L3 MOCS table (two
+/// 16-bit entries per register).
+pub const GFX_MOCS: u32 = 0xc800;
+pub const LNCFCMOCS: u32 = 0xb020;
 
 // Display, pipe A, plane 1.
 pub const PIPESRC_A: u32 = 0x6_001c;
@@ -114,6 +118,8 @@ pub const MI_LOAD_REGISTER_MEM: u32 = mi(0x29, 2) | MI_USE_GGTT;
 /// Without bit 8 (PPGTT) the batch is fetched through the global GTT and
 /// runs privileged.
 pub const MI_BATCH_BUFFER_START: u32 = mi(0x31, 1);
+/// Fetched through the context's PPGTT, and run unprivileged.
+pub const MI_BB_PPGTT: u32 = 1 << 8;
 pub const PIPE_CONTROL: u32 = 3 << 29 | 3 << 27 | 2 << 24 | (6 - 2);
 pub const PC_FLUSH_L3: u32 = 1 << 27;
 pub const PC_GLOBAL_GTT: u32 = 1 << 24;
