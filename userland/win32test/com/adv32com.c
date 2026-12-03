@@ -1295,6 +1295,15 @@ static void com_font(void)
     if (c)
         IFont_Release(c);
     check("the last Release", IFont_Release(f) == 0);
+    {
+        /* Delphi finds it with LoadLibrary and GetProcAddress. */
+        typedef HRESULT(WINAPI * CreateFont_t)(FONTDESC *, REFIID, void **);
+        HMODULE h = LoadLibraryA("olepro32.dll");
+        CreateFont_t cf = h ? (CreateFont_t)GetProcAddress(h, "OleCreateFontIndirect") : NULL;
+        f = NULL;
+        check("OLEPRO32.OleCreateFontIndirect by GetProcAddress", cf && cf(&fd, &IID_IFont, (void **)&f) == S_OK && f
+            && IFont_Release(f) == 0);
+    }
 }
 
 static void com_out_of_process(void)

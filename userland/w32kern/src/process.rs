@@ -573,7 +573,7 @@ pub(crate) fn win32_module(name: &[u8]) -> Option<&'static [u8]> {
     match &b[..] {
         b"KERNEL32" | b"VERSION" | b"PSAPI" => Some(b"W32KERN"),
         b"ADVAPI32" => Some(b"W32ADV"),
-        b"OLE32" | b"OLEAUT32" => Some(b"W32OLE"),
+        b"OLE32" | b"OLEAUT32" | b"OLEPRO32" => Some(b"W32OLE"),
         b"COMCTL32" => Some(b"W32CCTL"),
         b"WSOCK32" | b"WS2_32" => Some(b"W32SOCK"),
         b"SHELL32" => Some(b"W32SHELL"),
