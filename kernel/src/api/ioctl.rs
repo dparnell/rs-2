@@ -1100,7 +1100,15 @@ fn monitor_reg(c: &Ctx, dev: crate::monitor::Dev, r: &Req) -> u32 {
 }
 
 /// Category 7 (pointing device) on MOUSE$ and POINTER$, as IBM's
-/// MOUSE.SYS answers for the session of the caller.
+/// MOUSE.SYS answers for the session of the caller (the scale factors of
+/// the PM session are the PM pointer's tracking speed), plus two rs2
+/// extensions for the pointer acceleration of relative devices, which
+/// the Mouse object sets:
+///
+/// | function | parameters | data |
+/// |----------|------------|------|
+/// | 0x5F set acceleration   | USHORT level (0 off, 1 low, 2 medium, 3 high) | — |
+/// | 0x7C query acceleration | — | USHORT level |
 fn mouse(c: &Ctx, r: &Req) -> u32 {
     use crate::mouse;
     let sid = c.process.session.load(core::sync::atomic::Ordering::Relaxed);
@@ -1119,6 +1127,15 @@ fn mouse(c: &Ctx, r: &Req) -> u32 {
                 return bad;
             }
             mouse::with(sid, |m| m.scale = (a, b));
+            return 0;
+        }
+        // rs2: set the pointer acceleration.
+        0x5f => {
+            let Some(v) = pword(0) else { return bad };
+            if v as u32 > mouse::ACCEL_MAX {
+                return bad;
+            }
+            mouse::set_acceleration(v as u32);
             return 0;
         }
         // MOU_SETEVENTMASK
@@ -1197,6 +1214,8 @@ fn mouse(c: &Ctx, r: &Req) -> u32 {
         0x6a => return 0,
         // MOU_QUERYPOINTERID: the pointer ID and type, as words.
         0x6b => alloc::vec![0, 0, 0],
+        // rs2: query the pointer acceleration.
+        0x7c => alloc::vec![mouse::acceleration() as u16],
         _ => return err::INVALID_FUNCTION,
     };
     let b: alloc::vec::Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();

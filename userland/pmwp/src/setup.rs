@@ -1,8 +1,10 @@
 //! The System Setup folder's settings objects, as IBM's WPCONFIG.DLL
 //! classes:
 //!
-//! - WPMouse: the Timing page (the double-click time) and the Setup
-//!   page (right- or left-handed: SV_SWAPBUTTON);
+//! - WPMouse: the Timing page (the double-click time; the tracking
+//!   speed, which is the PM session's scale factors on MOUSE$ as IBM's
+//!   sets it; the pointer acceleration, through rs2's MOUSE$ extension)
+//!   and the Setup page (right- or left-handed: SV_SWAPBUTTON);
 //! - WPKeyboard: the Timing page (the key repeat rate and delay, through
 //!   KBD$'s KBD_SETTYPAMATICRATE, and the cursor blink rate);
 //! - WPSound: the Warning beep page (SV_ALARM);
@@ -16,8 +18,9 @@
 //!   it).
 //!
 //! What is set is kept where IBM's PM keeps it, in OS2.INI:
-//! `PM_ControlPanel` (DoubleClickSpeed, SwapMouseButton, CursorBlinkRate,
-//! KeyRepeatRate, KeyRepeatDelay, Beep) and `PM_Colors` ("R G B" by the
+//! `PM_ControlPanel` (DoubleClickSpeed, SwapMouseButton,
+//! MouseTrackingSpeed (the scale factor, as IBM's), MouseAcceleration
+//! (rs2's), CursorBlinkRate, KeyRepeatRate, KeyRepeatDelay, Beep) and `PM_Colors` ("R G B" by the
 //! colour's name); the shell applies them when it starts (`apply_saved`).
 
 use alloc::vec::Vec;
@@ -103,6 +106,54 @@ pub(crate) fn set_typematic(delay: i32, rate: i32) {
     }
 }
 
+/// MOUSE$, for a category 7 IOCtl with word parameters and/or data.
+fn mouse_ioctl(f: u32, params: &mut [u16], data: &mut [u16]) -> bool {
+    let (mut h, mut act) = (0u32, 0u32);
+    if unsafe { os2::DosOpen(b"\\DEV\\MOUSE$\0".as_ptr(), &mut h, &mut act, 0, 0, 1, 0x42, core::ptr::null_mut()) } != 0 {
+        return false;
+    }
+    let (mut cbp, mut cbd) = ((params.len() * 2) as u32, (data.len() * 2) as u32);
+    let ptr = |v: &mut [u16]| if v.is_empty() { core::ptr::null_mut() } else { v.as_mut_ptr() as *mut u8 };
+    let rc = unsafe {
+        os2::DosDevIOCtl(h, 7, f, ptr(params), cbp, &mut cbp, ptr(data), cbd, &mut cbd)
+    };
+    unsafe { os2::DosClose(h) };
+    rc == 0
+}
+
+/// Tracking speeds 1 (slowest) to 9 as scale factors (mickeys per 8
+/// pixels); 5, a pixel a mickey, is the default.
+const TRACKING: [u16; 9] = [32, 24, 16, 12, 8, 6, 4, 3, 2];
+const TRACKING_DEFAULT: i32 = 5;
+
+fn tracking_from_scale(scale: u16) -> i32 {
+    // The nearest speed to a scale another program set.
+    (1..=TRACKING.len() as i32).min_by_key(|&i| (TRACKING[i as usize - 1] as i32 - scale as i32).abs()).unwrap_or(TRACKING_DEFAULT)
+}
+
+/// The tracking speed (1-9) of the PM pointer: MOU_GETSCALEFACTORS.
+fn tracking_speed() -> i32 {
+    let mut sf = [0u16; 2];
+    if mouse_ioctl(0x66, &mut [], &mut sf) { tracking_from_scale(sf[1]) } else { TRACKING_DEFAULT }
+}
+
+/// MOU_SETSCALEFACTORS with the scale factor of `scale` both ways.
+fn set_tracking_scale(scale: u16) {
+    mouse_ioctl(0x53, &mut [scale, scale], &mut []);
+}
+
+/// The pointer acceleration (0 off - 3 high), rs2's MOUSE$ 0x7C.
+fn acceleration() -> i32 {
+    let mut v = [2u16];
+    mouse_ioctl(0x7c, &mut [], &mut v);
+    v[0] as i32
+}
+
+/// rs2's MOUSE$ 0x5F.
+fn set_acceleration(level: i32) {
+    mouse_ioctl(0x5f, &mut [level as u16], &mut []);
+}
+
 /// The colours a scheme sets: (PM_Colors name, SYSCLR_*).
 const COLORS: [(&[u8], i32); 16] = [
     (b"Background", -24),
@@ -166,6 +217,12 @@ pub fn apply_saved() {
         if let Some(v) = read_num(key) {
             unsafe { WinSetSysValue(HWND_DESKTOP, i, v) };
         }
+    }
+    if let Some(v) = read_num(b"MouseTrackingSpeed").filter(|v| (1..=64).contains(v)) {
+        set_tracking_scale(v as u16);
+    }
+    if let Some(v) = read_num(b"MouseAcceleration").filter(|v| (0..=3).contains(v)) {
+        set_acceleration(v);
     }
     if read_num(b"KeyRepeatRate").is_some() || read_num(b"KeyRepeatDelay").is_some() {
         let (d, r) = typematic();
@@ -232,18 +289,38 @@ pub(crate) fn add_page(o: usize, nb: u32, proc_: extern "C" fn(u32, u32, u32, u3
 const ID_DBLCLK: u16 = 600;
 const ID_RIGHT: u16 = 601;
 const ID_LEFT: u16 = 602;
+const ID_TRACKING: u16 = 603;
+/// The acceleration radio buttons: off, low, medium, high.
+const ID_ACCEL: u16 = 604;
 
 extern "C" fn mouse_timing_proc(h: u32, msg: u32, a: u32, b: u32) -> u32 {
     match msg {
         WM_INITDLG => {
             unsafe { WinSetWindowULong(h, QWL_USER, b) };
             spin_init(h, ID_DBLCLK, 100, 2000, sysval(SV_DBLCLKTIME));
+            spin_init(h, ID_TRACKING, 1, TRACKING.len() as i32, tracking_speed());
+            check(h, ID_ACCEL + acceleration().clamp(0, 3) as u16, true);
             0
         }
         WM_CONTROL if (a & 0xffff) as u16 == ID_DBLCLK && a >> 16 == SPBN_CHANGE => {
             if let Some(v) = spin_value(h, ID_DBLCLK).filter(|v| (100..=2000).contains(v)) {
                 set_sysval(SV_DBLCLKTIME, b"DoubleClickSpeed", v);
             }
+            0
+        }
+        WM_CONTROL if (a & 0xffff) as u16 == ID_TRACKING && a >> 16 == SPBN_CHANGE => {
+            if let Some(v) = spin_value(h, ID_TRACKING).filter(|v| (1..=TRACKING.len() as i32).contains(v)) {
+                let scale = TRACKING[v as usize - 1];
+                set_tracking_scale(scale);
+                write_num(b"MouseTrackingSpeed", scale as i32);
+            }
+            0
+        }
+        // BN_CLICKED on an acceleration button.
+        WM_CONTROL if a >> 16 == 1 && (ID_ACCEL..ID_ACCEL + 4).contains(&((a & 0xffff) as u16)) => {
+            let level = ((a & 0xffff) as u16 - ID_ACCEL) as i32;
+            set_acceleration(level);
+            write_num(b"MouseAcceleration", level);
             0
         }
         WM_COMMAND => 0,
@@ -256,6 +333,13 @@ extern "C" fn wpAddMouseTimingPage(o: usize, nb: u32) -> u32 {
         book::label(b"Double-click time (milliseconds):", (6, 104, 150)),
         spin((160, 102, 50), ID_DBLCLK),
         book::label(b"Two clicks this close together are a double-click.", (6, 84, 220)),
+        book::label(b"Tracking speed (1 slow - 9 fast):", (6, 64, 150)),
+        spin((160, 62, 50), ID_TRACKING),
+        book::label(b"Pointer acceleration (faster moves go further):", (6, 44, 220)),
+        radio(b"~Off", (10, 30, 50), ID_ACCEL, true),
+        radio(b"Lo~w", (62, 30, 50), ID_ACCEL + 1, false),
+        radio(b"~Medium", (114, 30, 56), ID_ACCEL + 2, false),
+        radio(b"~High", (172, 30, 50), ID_ACCEL + 3, false),
     ], b"~Timing\0")
 }
 
