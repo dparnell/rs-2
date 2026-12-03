@@ -1214,7 +1214,15 @@ DOMDocument40, then 30, 26 and DOMDocument: 3.0 answers. `userland/w32xml`:
   module's templates, variables and outputs lose to its importer's; an
   included one's are the includer's), and xsl:apply-imports runs the
   imported templates. A module that includes or imports itself is an
-  error. Not done: document(), msxsl:node-set, msxsl:script and xsl:eval;
+  error. document() loads XML files and URLs the same way (relative to
+  the stylesheet, or to the document of the node that names them;
+  document('') is the stylesheet), and msxsl:node-set turns a result
+  tree fragment into nodes: both become trees of their own in the source
+  document's node arena (each under a document node, so `/` and key()
+  stay within it), dropped again when the transform ends. An expression
+  that asks for one that is not there yet fails, the tree is added and
+  the expression goes again. A document that cannot be loaded is an
+  empty node set (MSXML fails). Not done: msxsl:script and xsl:eval;
 - `http.rs`: XMLHTTP over W32SOCK: HTTP/1.0, plain http, the request
   made at send (which returns with the answer, asynchronous or not);
   status, headers, responseText, responseXML, responseBody.
