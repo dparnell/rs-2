@@ -2783,8 +2783,8 @@ static void bs_say(const char *what, BSTR b)
 
 static BSTR bs(const char *s)
 {
-    WCHAR w[512];
-    int n = MultiByteToWideChar(CP_ACP, 0, s, -1, w, 512);
+    WCHAR w[2048];
+    int n = MultiByteToWideChar(CP_ACP, 0, s, -1, w, 2048);
     return SysAllocStringLen(w, n - 1);
 }
 
@@ -3487,30 +3487,60 @@ static void msxml_xslt(void)
                                  "<xsl:import href='BASE.XSL'/><xsl:include href='INC.XSL'/><xsl:output method='text'/>"
                                  "<xsl:template match='/'><xsl:apply-templates select='//book'/><xsl:call-template name='tail'/></xsl:template>"
                                  "<xsl:template match='book'>[<xsl:apply-imports/>]</xsl:template></xsl:stylesheet>"},
+            {"ADV32X\\PRICES.XML", "<prices><price id='1'>5</price><price id='2'>7</price></prices>"},
+            /* document(): a file beside the stylesheet (a key in it), and
+             * the stylesheet itself. */
+            {"ADV32X\\DOC.XSL", "<xsl:stylesheet version='1.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform' xmlns:my='urn:my'>"
+                                "<xsl:output method='text'/><my:rate cur='EUR'>2</my:rate>"
+                                "<xsl:key name='p' match='price' use='@id'/>"
+                                "<xsl:variable name='prices' select=\"document('PRICES.XML')\"/>"
+                                "<xsl:template match='/'><xsl:apply-templates select='//book'/><xsl:value-of select=\"document('')/*/my:rate/@cur\"/></xsl:template>"
+                                "<xsl:template match='book'><xsl:variable name='id' select='@id'/><xsl:value-of select='t'/>="
+                                "<xsl:for-each select='$prices'><xsl:value-of select=\"key('p', $id) * document('')/*/my:rate\"/></xsl:for-each>;</xsl:template>"
+                                "</xsl:stylesheet>"},
         };
+        static const char *const sheets[] = {"ADV32X\\MAIN.XSL", "ADV32X\\DOC.XSL"};
+        static const char *const names[] = {"xslt: xsl:import, xsl:include, apply-imports", "xslt: document()"};
+        static const char *const want[] = {"[(B)][(A & Co)].", "B=14;A & Co=10;EUR"};
         IXMLDOMDocument *m = NULL;
         VARIANT_BOOL ok2 = 0;
         int i;
         CreateDirectoryA("ADV32X", NULL);
-        for (i = 0; i < 3; i++) {
+        for (i = 0; i < 5; i++) {
             HANDLE f = CreateFileA(files[i][0], GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
             DWORD put = 0;
             WriteFile(f, files[i][1], strlen(files[i][1]), &put, NULL);
             CloseHandle(f);
         }
-        CoCreateInstance(&clsid_doc30, NULL, CLSCTX_INPROC_SERVER, &IID_IXMLDOMDocument, (void **)&m);
-        V_VT(&v) = VT_BSTR;
-        V_BSTR(&v) = bs("ADV32X\\MAIN.XSL");
-        IXMLDOMDocument_put_async(m, VARIANT_FALSE);
-        h = IXMLDOMDocument_load(m, v, &ok2);
-        VariantClear(&v);
-        check("xslt: load a stylesheet file", h == S_OK && ok2);
-        h = IXMLDOMDocument_transformNode(src, (IXMLDOMNode *)m, &b);
-        check_str("xslt: xsl:import, xsl:include, apply-imports", h, b, "[(B)][(A & Co)].");
-        IXMLDOMDocument_Release(m);
-        for (i = 0; i < 3; i++)
+        for (i = 0; i < 2; i++) {
+            CoCreateInstance(&clsid_doc30, NULL, CLSCTX_INPROC_SERVER, &IID_IXMLDOMDocument, (void **)&m);
+            V_VT(&v) = VT_BSTR;
+            V_BSTR(&v) = bs(sheets[i]);
+            IXMLDOMDocument_put_async(m, VARIANT_FALSE);
+            h = IXMLDOMDocument_load(m, v, &ok2);
+            VariantClear(&v);
+            check("xslt: load a stylesheet file", h == S_OK && ok2);
+            h = IXMLDOMDocument_transformNode(src, (IXMLDOMNode *)m, &b);
+            check_str(names[i], h, b, want[i]);
+            IXMLDOMDocument_Release(m);
+        }
+        for (i = 0; i < 5; i++)
             DeleteFileA(files[i][0]);
         RemoveDirectoryA("ADV32X");
+    }
+    /* msxsl:node-set: a result tree fragment as nodes (a root of its own). */
+    {
+        IXMLDOMDocument *ns = xml_doc("<xsl:stylesheet version='1.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform' xmlns:msxsl='urn:schemas-microsoft-com:xslt'>"
+                                      "<xsl:output method='text'/><xsl:variable name='v'><a>1</a><a>2</a><b>x</b></xsl:variable>"
+                                      "<xsl:template match='/'><xsl:value-of select='count(msxsl:node-set($v)/a)'/>,<xsl:value-of select='msxsl:node-set($v)/b'/>,"
+                                      "<xsl:for-each select='msxsl:node-set($v)/a'><xsl:value-of select='. * 10'/>;</xsl:for-each>"
+                                      "<xsl:apply-templates select='msxsl:node-set($v)/b'/>|<xsl:value-of select='count(msxsl:node-set(//book))'/>"
+                                      "|<xsl:value-of select=\"function-available('msxsl:node-set')\"/></xsl:template>"
+                                      "<xsl:template match='b'>B<xsl:value-of select='name(/*)'/></xsl:template></xsl:stylesheet>");
+        h = ns ? IXMLDOMDocument_transformNode(src, (IXMLDOMNode *)ns, &b) : E_FAIL;
+        check_str("xslt: msxsl:node-set", h, b, "2,x,10;20;Ba|2|true");
+        if (ns)
+            IXMLDOMDocument_Release(ns);
     }
     /* A stylesheet that is not one. */
     bad = xml_doc("<notxsl/>");

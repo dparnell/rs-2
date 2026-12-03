@@ -13,8 +13,9 @@
 //! copy, copy-of, number (level single), message, keys, and the
 //! functions current, key, generate-id, format-number, system-property,
 //! element-available and function-available; import and include (with
-//! import precedence and apply-imports). Not done: document(),
-//! msxsl:node-set, msxsl:script, xsl:eval.
+//! import precedence and apply-imports), document() and msxsl:node-set
+//! (trees added to the source's arena while it runs). Not done:
+//! msxsl:script, xsl:eval.
 
 use alloc::collections::BTreeMap;
 use alloc::format;
@@ -109,7 +110,21 @@ struct Key {
 }
 
 struct X<'a> {
-    src: &'a Doc,
+    /// The source document. Documents document() loads and the trees
+    /// msxsl:node-set makes are added to its arena (detached, each under
+    /// a document node of its own) and dropped after the run.
+    src: RefCell<&'a mut Doc>,
+    load: &'a dyn Fn(&str) -> Option<String>,
+    /// The stylesheet's URL: document()'s base.
+    base: String,
+    /// What has been added: "u:<url>", "r:<fragment>", "t:<text>" or
+    /// "s:" (the stylesheet) -> its document node (NONE: not loaded).
+    loaded: RefCell<BTreeMap<String, usize>>,
+    /// Asked for while an expression was being evaluated: added after it,
+    /// and the expression evaluated again.
+    pending: RefCell<Vec<String>>,
+    /// The URLs of the documents added.
+    urls: RefCell<Vec<(usize, String)>>,
     sty: &'a Doc,
     xsl: &'static str,
     wd: bool,
@@ -320,19 +335,27 @@ impl Env for X<'_> {
 
     fn func(&self, name: &str, args: &[Val], ctx: usize) -> Option<Result<Val, ()>> {
         let local = name.rsplit(':').next().unwrap_or(name);
-        let s = |k: usize| args.get(k).map(|v| xpath::to_string(self.src, v, self)).unwrap_or_default();
+        let s = |k: usize| args.get(k).map(|v| xpath::to_string(&self.d(), v, self)).unwrap_or_default();
         Some(Ok(match local {
             "current" if args.is_empty() => Val::Nodes(alloc::vec![self.current.get()]),
             "key" if args.len() == 2 => {
                 let name = s(0);
                 let wanted: Vec<String> = match &args[1] {
-                    Val::Nodes(ns) => ns.iter().map(|&n| self.src.text(n)).collect(),
-                    v => alloc::vec![xpath::to_string(self.src, v, self)],
+                    Val::Nodes(ns) => ns.iter().map(|&n| self.d().text(n)).collect(),
+                    v => alloc::vec![xpath::to_string(&self.d(), v, self)],
                 };
                 self.index_keys();
                 let idx = self.key_index.borrow();
-                let mut out: Vec<usize> = idx.as_ref().and_then(|m| m.get(&name)).map(|v| v.iter().filter(|(k, _)| wanted.contains(k)).map(|(_, n)| *n).collect()).unwrap_or_default();
-                self.src.sort_unique(&mut out);
+                let d = self.d();
+                let root = |mut n: usize| {
+                    while d.nodes[n].parent != NONE {
+                        n = d.nodes[n].parent;
+                    }
+                    n
+                };
+                let mine = root(ctx);
+                let mut out: Vec<usize> = idx.as_ref().and_then(|m| m.get(&name)).map(|v| v.iter().filter(|(k, n)| wanted.contains(k) && root(*n) == mine).map(|(_, n)| *n).collect()).unwrap_or_default();
+                d.sort_unique(&mut out);
                 Val::Nodes(out)
             }
             "generate-id" => {
@@ -343,7 +366,7 @@ impl Env for X<'_> {
                 };
                 Val::Str(n.map(|n| format!("IDA{n}")).unwrap_or_default())
             }
-            "format-number" if args.len() >= 2 => Val::Str(format_number(xpath::to_number(self.src, &args[0], self), &s(1))),
+            "format-number" if args.len() >= 2 => Val::Str(format_number(xpath::to_number(&self.d(), &args[0], self), &s(1))),
             "system-property" => Val::Str(match s(0).rsplit(':').next().unwrap_or("") {
                 "version" => "1".into(),
                 "vendor" => "Microsoft".into(),
@@ -351,8 +374,43 @@ impl Env for X<'_> {
                 _ => String::new(),
             }),
             "element-available" => Val::Bool(matches!(s(0).rsplit(':').next().unwrap_or(""), "apply-templates" | "call-template" | "choose" | "for-each" | "if" | "value-of" | "variable" | "element" | "attribute" | "copy" | "copy-of" | "text" | "number" | "comment" | "processing-instruction" | "message")),
-            "function-available" => Val::Bool(matches!(s(0).as_str(), "current" | "key" | "generate-id" | "format-number" | "system-property" | "count" | "sum" | "concat" | "contains" | "substring" | "translate" | "normalize-space" | "string-length" | "starts-with")),
-            "document" => Val::Nodes(Vec::new()),
+            "node-set" if args.len() == 1 => match &args[0] {
+                Val::Nodes(v) => Val::Nodes(v.clone()),
+                Val::Rtf(f) => return Some(self.extra(format!("r:{f}"))),
+                v => {
+                    let t = xpath::to_string(&self.d(), v, self);
+                    return Some(self.extra(format!("t:{t}")));
+                }
+            },
+            "document" if !args.is_empty() => {
+                // The base: the second argument's first node's document,
+                // else each node's own, else the stylesheet's.
+                let explicit = match args.get(1) {
+                    Some(Val::Nodes(v)) => Some(v.first().map(|&n| self.url_of(n)).unwrap_or_default()),
+                    Some(_) => return Some(Err(())),
+                    None => None,
+                };
+                let wanted: Vec<(String, String)> = match &args[0] {
+                    Val::Nodes(v) => v.iter().map(|&n| (self.d().text(n), explicit.clone().unwrap_or_else(|| self.url_of(n)))).collect(),
+                    v => alloc::vec![(xpath::to_string(&self.d(), v, self), explicit.unwrap_or_else(|| self.base.clone()))],
+                };
+                let mut out = Vec::new();
+                let mut missing = false;
+                for (href, base) in wanted {
+                    let href = href.split('#').next().unwrap_or("").trim();
+                    let key = if href.is_empty() { String::from("s:") } else { format!("u:{}", resolve(&base, href)) };
+                    match self.extra(key) {
+                        Ok(Val::Nodes(v)) => out.extend(v),
+                        _ => missing = true,
+                    }
+                }
+                if missing {
+                    return Some(Err(()));
+                }
+                self.d().sort_unique(&mut out);
+                Val::Nodes(out)
+            }
+            "function-available" => Val::Bool(matches!(s(0).rsplit(':').next().unwrap_or(""), "node-set" | "document" | "current" | "key" | "generate-id" | "format-number" | "system-property" | "count" | "sum" | "concat" | "contains" | "substring" | "translate" | "normalize-space" | "string-length" | "starts-with")),
             _ => return None,
         }))
     }
@@ -363,6 +421,104 @@ impl Env for X<'_> {
 }
 
 impl<'a> X<'a> {
+    fn d(&self) -> core::cell::Ref<'_, Doc> {
+        core::cell::Ref::map(self.src.borrow(), |d| &**d)
+    }
+
+    /// A document added to the source's arena, or asks for it.
+    fn extra(&self, key: String) -> Result<Val, ()> {
+        if let Some(&r) = self.loaded.borrow().get(&key) {
+            return Ok(Val::Nodes(if r == NONE { Vec::new() } else { alloc::vec![r] }));
+        }
+        self.pending.borrow_mut().push(key);
+        Err(())
+    }
+
+    /// The URL of the document a node is in.
+    fn url_of(&self, n: usize) -> String {
+        let d = self.d();
+        let mut r = n;
+        while d.nodes[r].parent != NONE {
+            r = d.nodes[r].parent;
+        }
+        if r == 0 {
+            return d.url.clone();
+        }
+        self.urls.borrow().iter().find(|(k, _)| *k == r).map(|(_, u)| u.clone()).unwrap_or_default()
+    }
+
+    /// Adds what evaluating asked for. False when the source is in use.
+    fn materialize(&self, keys: Vec<String>) -> bool {
+        let Ok(mut d) = self.src.try_borrow_mut() else { return false };
+        for key in keys {
+            if self.loaded.borrow().contains_key(&key) {
+                continue;
+            }
+            let (kind, arg) = key.split_at(2);
+            let mut url = String::new();
+            let tree: Option<Doc> = match kind {
+                "r:" => {
+                    let Ok(out) = self.out.try_borrow() else { return false };
+                    let f: usize = arg.parse().unwrap_or(0);
+                    let mut t = Doc::new();
+                    for c in out.nodes[f].children.clone() {
+                        let k = t.copy_from(&out, c, true);
+                        t.insert(0, k, None);
+                    }
+                    Some(t)
+                }
+                "t:" => {
+                    let mut t = Doc::new();
+                    let k = t.add(TEXT, "", arg);
+                    t.insert(0, k, None);
+                    Some(t)
+                }
+                "s:" => {
+                    url = self.base.clone();
+                    let mut t = Doc::new();
+                    let k = t.copy_from(self.sty, 0, true);
+                    t.insert(0, k, None);
+                    Some(t)
+                }
+                _ => {
+                    url = arg.into();
+                    (self.load)(arg).and_then(|text| {
+                        let mut t = Doc::new();
+                        crate::parse::parse(&mut t, &text, arg).ok().map(|_| t)
+                    })
+                }
+            };
+            let root = match tree {
+                Some(t) => {
+                    let r = d.add(DOCUMENT, "#document", "");
+                    let k = d.copy_from(&t, 0, true);
+                    d.insert(r, k, None);
+                    self.urls.borrow_mut().push((r, url));
+                    r
+                }
+                None => {
+                    crate::xslt_log(&format!("w32xml: XSLT: document({arg:?}) could not be loaded"));
+                    NONE
+                }
+            };
+            self.loaded.borrow_mut().insert(key, root);
+        }
+        // Keys index the documents added too.
+        *self.key_index.borrow_mut() = None;
+        true
+    }
+
+    /// Evaluates; what it asks to have loaded is loaded and it goes again.
+    fn xeval(&self, e: &Expr, ctx: usize, pos: usize, size: usize, ns: &[(String, String)]) -> Result<Val, ()> {
+        loop {
+            let r = xpath::eval(&self.d(), e, ctx, pos, size, ns, self);
+            let p = core::mem::take(&mut *self.pending.borrow_mut());
+            if p.is_empty() || !self.materialize(p) {
+                return r;
+            }
+        }
+    }
+
     fn is_xsl(&self, n: usize) -> bool {
         self.sty.kind(n) == ELEMENT && self.sty.nodes[n].ns == self.xsl
     }
@@ -406,7 +562,7 @@ impl<'a> X<'a> {
     fn eval_expr(&self, sn: usize, e: &Expr, ctx: usize, pos: usize, size: usize) -> R<Val> {
         self.current.set(ctx);
         let ns = self.ns_at(sn);
-        xpath::eval(self.src, e, ctx, pos, size, &ns, self).map_err(|_| String::from("an expression could not be evaluated"))
+        self.xeval(e, ctx, pos, size, &ns).map_err(|_| String::from("an expression could not be evaluated"))
     }
 
     fn eval(&self, sn: usize, s: &str, ctx: usize, pos: usize, size: usize) -> R<Val> {
@@ -415,11 +571,11 @@ impl<'a> X<'a> {
     }
 
     fn string(&self, v: &Val) -> String {
-        xpath::to_string(self.src, v, self)
+        xpath::to_string(&self.d(), v, self)
     }
 
     fn boolean(&self, v: &Val) -> bool {
-        xpath::to_boolean(self.src, v, self)
+        xpath::to_boolean(&self.d(), v, self)
     }
 
     /// An attribute value template: `{expr}` parts evaluated.
@@ -460,24 +616,26 @@ impl<'a> X<'a> {
     }
 
     fn matches(&self, n: usize, p: &Pat, ns: &[(String, String)]) -> bool {
-        let src = self.src;
-        let nd = &src.nodes[n];
-        match &p.last {
-            Last::Root => return nd.kind == DOCUMENT,
-            Last::Elem(name) if nd.kind != ELEMENT || nd.name != *name => return false,
-            Last::Attr(name) if nd.kind != ATTRIBUTE || nd.name != *name => return false,
-            Last::Text if nd.kind != TEXT && nd.kind != CDATA => return false,
-            _ => {}
+        {
+            let src = self.d();
+            let nd = &src.nodes[n];
+            match &p.last {
+                Last::Root => return nd.kind == DOCUMENT,
+                Last::Elem(name) if nd.kind != ELEMENT || nd.name != *name => return false,
+                Last::Attr(name) if nd.kind != ATTRIBUTE || nd.name != *name => return false,
+                Last::Text if nd.kind != TEXT && nd.kind != CDATA => return false,
+                _ => {}
+            }
         }
         let mut c = n;
         while c != NONE {
             self.current.set(c);
-            if let Ok(Val::Nodes(v)) = xpath::eval(src, &p.expr, c, 1, 1, ns, self) {
+            if let Ok(Val::Nodes(v)) = self.xeval(&p.expr, c, 1, 1, ns) {
                 if v.contains(&n) {
                     return true;
                 }
             }
-            c = src.nodes[c].parent;
+            c = self.d().nodes[c].parent;
         }
         false
     }
@@ -511,19 +669,20 @@ impl<'a> X<'a> {
         let mut m: BTreeMap<String, Vec<(String, usize)>> = BTreeMap::new();
         let mut all = Vec::new();
         let mut stack = alloc::vec![0usize];
+        stack.extend(self.urls.borrow().iter().map(|(r, _)| *r));
         while let Some(x) = stack.pop() {
             all.push(x);
-            stack.extend(self.src.nodes[x].attrs.iter().copied());
-            stack.extend(self.src.nodes[x].children.iter().rev().copied());
+            stack.extend(self.d().nodes[x].attrs.iter().copied());
+            stack.extend(self.d().nodes[x].children.iter().rev().copied());
         }
         for k in &self.keys {
             for &n in &all {
                 if k.pats.iter().any(|p| self.matches(n, p, &k.ns)) {
                     self.current.set(n);
-                    match xpath::eval(self.src, &k.use_, n, 1, 1, &k.ns, self) {
+                    match self.xeval(&k.use_, n, 1, 1, &k.ns) {
                         Ok(Val::Nodes(v)) => {
                             for u in v {
-                                m.entry(k.name.clone()).or_default().push((self.src.text(u), n));
+                                m.entry(k.name.clone()).or_default().push((self.d().text(u), n));
                             }
                         }
                         Ok(v) => m.entry(k.name.clone()).or_default().push((self.string(&v), n)),
@@ -583,7 +742,7 @@ impl<'a> X<'a> {
     }
 
     fn copy_node(&self, n: usize, parent: usize) {
-        let src = self.src;
+        let src = self.d();
         match src.kind(n) {
             DOCUMENT => {
                 for &c in &src.nodes[n].children {
@@ -597,7 +756,7 @@ impl<'a> X<'a> {
             DOCTYPE => {}
             _ => {
                 let mut out = self.out.borrow_mut();
-                let c = out.copy_from(src, n, true);
+                let c = out.copy_from(&src, n, true);
                 out.insert(parent, c, None);
             }
         }
@@ -698,13 +857,13 @@ impl<'a> X<'a> {
         match self.find_template(n, mode, below) {
             Some(t) => self.call(t, n, pos, size, params, outp)?,
             None if self.wd => {}
-            None => match self.src.kind(n) {
+            None => match self.d().kind(n) {
                 DOCUMENT | ELEMENT | FRAGMENT | ENTITY_REF => {
-                    let kids = self.src.nodes[n].children.clone();
+                    let kids = self.d().nodes[n].children.clone();
                     self.apply(&kids, mode, &[], outp)?;
                 }
                 TEXT | CDATA | ATTRIBUTE => {
-                    self.put(outp, TEXT, "", &self.src.nodes[n].value);
+                    self.put(outp, TEXT, "", &self.d().nodes[n].value);
                 }
                 _ => {}
             },
@@ -764,7 +923,7 @@ impl<'a> X<'a> {
                         Val::Nodes(v) => v,
                         _ => return Err(format!("apply-templates select={sel:?} is not a node set")),
                     },
-                    None => self.src.nodes[ctx].children.clone(),
+                    None => self.d().nodes[ctx].children.clone(),
                 };
                 let nodes = self.sorted(sn, nodes)?;
                 let params = self.params(sn, ctx, pos, size)?;
@@ -892,18 +1051,22 @@ impl<'a> X<'a> {
                 self.put(outp, ENTITY_REF, &name, "");
             }
             "copy" => {
-                let src = self.src;
-                match src.kind(ctx) {
+                let kind = self.d().kind(ctx);
+                match kind {
                     ELEMENT => {
-                        let e = self.put(outp, ELEMENT, &src.nodes[ctx].name, "");
-                        self.out.borrow_mut().nodes[e].ns = src.nodes[ctx].ns.clone();
-                        // Its namespace declarations go with it.
-                        for &a in &src.nodes[ctx].attrs {
-                            let an = &src.nodes[a].name;
-                            if an == "xmlns" || an.starts_with("xmlns:") {
-                                self.put_attr(e, an, XMLNS_URI, &src.nodes[a].value);
+                        let e = {
+                            let src = self.d();
+                            let e = self.put(outp, ELEMENT, &src.nodes[ctx].name, "");
+                            self.out.borrow_mut().nodes[e].ns = src.nodes[ctx].ns.clone();
+                            // Its namespace declarations go with it.
+                            for &a in &src.nodes[ctx].attrs {
+                                let an = &src.nodes[a].name;
+                                if an == "xmlns" || an.starts_with("xmlns:") {
+                                    self.put_attr(e, an, XMLNS_URI, &src.nodes[a].value);
+                                }
                             }
-                        }
+                            e
+                        };
                         if let Some(sets) = self.attr(sn, "use-attribute-sets") {
                             self.use_sets(&sets, ctx, pos, size, e)?;
                         }
@@ -938,10 +1101,10 @@ impl<'a> X<'a> {
                 let n = match self.attr(sn, "value") {
                     Some(v) => {
                         let v = self.eval(sn, &v, ctx, pos, size)?;
-                        xpath::floor_of(xpath::to_number(self.src, &v, self) + 0.5) as i64
+                        xpath::floor_of(xpath::to_number(&self.d(), &v, self) + 0.5) as i64
                     }
                     None => {
-                        let src = self.src;
+                        let src = self.d();
                         let count = self.attr(sn, "count");
                         let same = |c: usize| match &count {
                             Some(p) => src.kind(c) == ELEMENT && src.nodes[c].name == *p,
@@ -1262,7 +1425,30 @@ impl Gather<'_> {
 /// `n` in `src`; `load` gives the text of a module xsl:import or
 /// xsl:include names (a file name or URL, resolved against the
 /// stylesheet's URL).
-pub fn run(src: &Doc, n: usize, sty: &Doc, si: usize, load: &dyn Fn(&str) -> Option<String>) -> Result<Output, String> {
+/// `sty` None: the stylesheet is in `src` too.
+pub fn run(src: &mut Doc, n: usize, sty: Option<&Doc>, si: usize, load: &dyn Fn(&str) -> Option<String>) -> Result<Output, String> {
+    let len = src.nodes.len();
+    let r = match sty {
+        Some(sty) => run_in(src, n, sty, si, load),
+        None => {
+            // A copy of it, as the source grows while it runs.
+            let mut own = Doc::new();
+            own.url = src.url.clone();
+            let top = if src.kind(si) == DOCUMENT { src.document_element() } else { si };
+            if top != NONE {
+                let k = own.copy_from(src, top, true);
+                own.insert(0, k, None);
+            }
+            run_in(src, n, &own, 0, load)
+        }
+    };
+    // What document() and msxsl:node-set added goes.
+    src.nodes.truncate(len);
+    r
+}
+
+fn run_in<'a>(src: &'a mut Doc, n: usize, sty: &'a Doc, si: usize, load: &'a dyn Fn(&str) -> Option<String>) -> Result<Output, String> {
+    let base = sty.url.clone();
     let root = if sty.kind(si) == DOCUMENT { sty.document_element() } else { si };
     if root == NONE {
         return Err("the stylesheet is empty".into());
@@ -1308,8 +1494,20 @@ pub fn run(src: &Doc, n: usize, sty: &Doc, si: usize, load: &dyn Fn(&str) -> Opt
         }
         (sty, root)
     };
+    let top = {
+        let mut r = n;
+        while src.nodes[r].parent != NONE {
+            r = src.nodes[r].parent;
+        }
+        r
+    };
     let mut x = X {
-        src,
+        src: RefCell::new(src),
+        load,
+        base,
+        loaded: RefCell::new(BTreeMap::new()),
+        pending: RefCell::new(Vec::new()),
+        urls: RefCell::new(Vec::new()),
         sty,
         xsl,
         wd,
@@ -1386,13 +1584,6 @@ pub fn run(src: &Doc, n: usize, sty: &Doc, si: usize, load: &dyn Fn(&str) -> Opt
         x.tpls.push(Tpl { node: root, pats: x.pattern("/")?, name: None, mode: String::new(), order: 0, prec: 1, literal: true });
     }
     // The global variables, at the root.
-    let top = {
-        let mut r = n;
-        while src.nodes[r].parent != NONE {
-            r = src.nodes[r].parent;
-        }
-        r
-    };
     for g in globals {
         let name = x.attr(g, "name").unwrap_or_default();
         let v = x.value_of(g, top, 1, 1)?;
