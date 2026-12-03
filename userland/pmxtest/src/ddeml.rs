@@ -494,3 +494,85 @@ pub fn ddeml_checks(hab: u32, client: u32) {
     check("WinDdeUninitialize", unsafe { WinDdeUninitialize(inst) } == 1 && unsafe { WinDdeUninitialize(inst) } == 0);
     let _ = (XTYP_CONNECT_CONFIRM, XTYP_DISCONNECT);
 }
+
+// ---- A Windows program's DDEML seen from PMDDEML (PMXTEST DDEW32/DDEW16) ----
+
+const XTYP_UNREGISTER: u32 = 0x80d2;
+const APPCMD_CLIENTONLY: u32 = 0x10;
+
+/// What the watching instance and monitor saw: registrations (type,
+/// service); monitor records (kind, MON*STRUCT, the names of its string
+/// handles, read while they lived).
+static mut REGS: Vec<(u32, Vec<u8>)> = Vec::new();
+static mut WMON: Vec<(u32, Vec<u8>, Vec<Vec<u8>>)> = Vec::new();
+
+fn regs() -> &'static mut Vec<(u32, Vec<u8>)> {
+    unsafe { &mut *core::ptr::addr_of_mut!(REGS) }
+}
+
+fn wmon() -> &'static mut Vec<(u32, Vec<u8>, Vec<Vec<u8>>)> {
+    unsafe { &mut *core::ptr::addr_of_mut!(WMON) }
+}
+
+extern "C" fn watch_cb(_inst: u32, typ: u32, _fmt: u32, _hconv: u32, hsz1: u32, _hsz2: u32, _hdata: u32, _d1: u32, _d2: u32) -> u32 {
+    if typ == XTYP_REGISTER || typ == XTYP_UNREGISTER {
+        regs().push((typ, query(hsz1)));
+    }
+    0
+}
+
+extern "C" fn watch_mon_cb(_inst: u32, typ: u32, _fmt: u32, _hconv: u32, _hsz1: u32, _hsz2: u32, hdata: u32, _d1: u32, kind: u32) -> u32 {
+    if typ == XTYP_MONITOR {
+        let mut cb = 0u32;
+        let p = unsafe { WinDdeAccessData(hdata, &mut cb) };
+        if !p.is_null() {
+            let d = unsafe { core::slice::from_raw_parts(p, cb as usize) }.to_vec();
+            // MONCONVSTRUCT's hszSvc, hszTopic; MONLINKSTRUCT's hszSvc,
+            // hszTopic, hszItem.
+            let at: &[usize] = match kind {
+                MF_CONV => &[16, 20],
+                MF_LINKS => &[12, 16, 20],
+                _ => &[],
+            };
+            let names = at.iter().map(|&o| query(u32_at(&d, o))).collect();
+            wmon().push((kind, d, names));
+        }
+    }
+    0
+}
+
+fn pid() -> u32 {
+    let (mut t, mut p): (*mut Tib, *mut Pib) = (null_mut(), null_mut());
+    unsafe {
+        DosGetInfoBlocks(&mut t, &mut p);
+        (*p).pid
+    }
+}
+
+/// Before a Windows DDEML server starts: a PMDDEML instance for its
+/// registrations, a monitor for what it does.
+pub fn watch_start() -> (u32, u32) {
+    regs().clear();
+    wmon().clear();
+    let (mut w, mut m) = (0u32, 0u32);
+    let a = unsafe { WinDdeInitialize(&mut w, watch_cb, APPCMD_CLIENTONLY, 0) };
+    let b = unsafe { WinDdeInitialize(&mut m, watch_mon_cb, APPCLASS_MONITOR | MF_CALLBACKS | MF_CONV | MF_LINKS, 0) };
+    check("PMDDEML: an instance and a monitor to watch the Windows server", a == 0 && b == 0);
+    (w, m)
+}
+
+/// After it quits: its registration and what its DDEML did, here.
+pub fn watch_checks(hab: u32, w: u32, m: u32) {
+    pump_for(hab, 500);
+    let me = pid();
+    check("PMDDEML instance: the Windows server's XTYP_REGISTER RS2DDE", regs().iter().any(|r| r.0 == XTYP_REGISTER && r.1 == b"RS2DDE"));
+    check("PMDDEML instance: its XTYP_UNREGISTER as it quits", regs().iter().any(|r| r.0 == XTYP_UNREGISTER && r.1 == b"RS2DDE"));
+    // MONCBSTRUCT: hTask at 8 (the process in the high word), wType at 16.
+    check(
+        "PMDDEML monitor MF_CALLBACKS: the server's XTYP_EXECUTE (another process's)",
+        wmon().iter().any(|(k, d, _)| *k == MF_CALLBACKS && u16_at(d, 16) == 0x4050 && u32_at(d, 8) >> 16 != me && u32_at(d, 8) != 0),
+    );
+    check("PMDDEML monitor MF_CONV: the conversation with RS2DDE|Clock", wmon().iter().any(|(k, d, n)| *k == MF_CONV && u32_at(d, 4) == 1 && n.first().is_some_and(|s| s == b"RS2DDE") && n.get(1).is_some_and(|s| s == b"Clock")));
+    check("PMDDEML monitor MF_LINKS: the server's advise loop on Counter", wmon().iter().any(|(k, d, n)| *k == MF_LINKS && u32_at(d, 32) == 1 && u16_at(d, 42) == 1 && n.get(2).is_some_and(|s| s == b"Counter")));
+    check("PMDDEML: both uninitialized", unsafe { WinDdeUninitialize(m) != 0 && WinDdeUninitialize(w) != 0 });
+}

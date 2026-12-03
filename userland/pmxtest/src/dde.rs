@@ -258,6 +258,8 @@ pub fn w32_checks(hab: u32, client: u32, win16: bool) {
     } else {
         (b"DDESRV32\0\0", b"C:\\RS2\\DDESRV32.EXE\0", "DDESRV32 (a Win32 DDEML server) started")
     };
+    // PMDDEML watches the Windows DDEML too (registrations, a monitor).
+    let (watch, watch_mon) = crate::ddeml::watch_start();
     let rc = unsafe { DosExecPgm(fail.as_mut_ptr(), fail.len() as u32, EXEC_ASYNCRESULT, args.as_ptr(), null(), &mut res, exe.as_ptr()) };
     let child = res.code_terminate;
     check(what, rc == 0);
@@ -317,4 +319,5 @@ pub fn w32_checks(hab: u32, client: u32, win16: bool) {
     let mut pid = 0;
     let rc = unsafe { DosWaitChild(0, 0, &mut res, &mut pid, child) };
     check("the server ends", rc == 0);
+    crate::ddeml::watch_checks(hab, watch, watch_mon);
 }

@@ -375,6 +375,9 @@ pub extern "C" fn agent_proc(h: u32, msg: u32, mp1: u32, mp2: u32) -> u32 {
         WM_DDE_INITIATE => agent_initiate(h, mp1, mp2 as *mut u8),
         AM_REGISTER | AM_UNREGISTER => agent_register(h, msg, mp1, mp2),
         crate::mon::AM_MONITOR => crate::mon::agent_monitor(h, mp1, mp2 as *mut u8),
+        // The Windows DDEMLs' (win.rs).
+        crate::win::WM_REGISTER => crate::win::registered(h, mp1 != 0, mp2 as *mut u8),
+        crate::win::WM_MONITOR => crate::win::event(h, mp1, mp2 as *mut u8),
         _ => unsafe { WinDefWindowProc(h, msg, mp1, mp2) },
     }
 }

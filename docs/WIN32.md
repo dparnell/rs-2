@@ -399,7 +399,10 @@ told otherwise); `cargo xtask build` puts them on drive C: as
   talks to a PM program's DDE server, `PMXTEST DDESERVER`
   (PMXTEST|System), in messages (a request, a poke, an execute with its
   commands back, the terminate) and with DDEML (DdeConnect, a request, a
-  poke, an execute, DdeDisconnect): 46 checks in all. The other way
+  poke, an execute, DdeDisconnect), then a PM program's DDEML server,
+  `PMXTEST DDEMLSERVER` (PMXDDEML|Test): its XTYP_REGISTER and
+  XTYP_UNREGISTER reach DDECLI32's instance and its XTYP_EXECUTE
+  callback DDECLI32's monitor. The other way
   round, `RS2\PMXTEST.EXE DDEW32` (userland/pmxtest, a PM DDE client)
   starts DDESRV32 and talks to it in PM's DDESTRUCTs: a poke, requests,
   executes, an advise loop with its ACKs, a refused item and the
@@ -724,7 +727,9 @@ the PM window ID 0xDDE1). The structure travels in WIN16's 16-bit form,
 string handles as atoms the monitor holds; a Win32 monitor gets Win32's
 MON*STRUCT (MONCBSTRUCT 120 bytes, MONMSGSTRUCT 72) with HSZs of its
 own and hTask the sender's process ID, and a Windows task's monitor
-sees Win32 programs' DDE. Callbacks are held as Windows holds them:
+sees Win32 programs' DDE; PM's PMDDEML is in the list too, so its
+registrations and monitor events and Windows' cross (docs/PM.md).
+Callbacks are held as Windows holds them:
 DdeEnableCallback(EC_DISABLE) of a conversation (or all of an
 instance's, and those it makes), or a callback's CBR_BLOCK, holds what
 would call that conversation's callback (another process's requests,
@@ -874,7 +879,7 @@ import.
 | WINSPOOL (in W32USER, spool.rs) | the printers as programs find them: EnumPrinters (levels 1, 2, 4, 5; PRINTER_ENUM_DEFAULT), OpenPrinter, ClosePrinter, GetPrinter, GetPrinterDriver (DRIVER_INFO_1 to 6: PSCRIPT, as NT's PSCRIPT5; QuickReport reads it), GetDefaultPrinter, DocumentProperties (the size, the defaults, DM_IN_BUFFER's changes, DM_IN_PROMPT's job properties dialog), DeviceCapabilities (rs2's PostScript driver's forms, bins, resolution), A and W. A printer is a spooler queue, as for printer DCs (print.rs). StartDocPrinter, WritePrinter and EndDocPrinter send raw jobs (PM_Q_RAW) through the queue manager, or to DOC_INFO_1's file; EnumJobs, GetJob and SetJob see and change the queue's jobs, SetPrinter holds, releases and purges it; EnumForms and GetForm give the driver's forms by the spooler's names (AddForm adds the process's own); EnumPorts and EnumPrintProcessors are PMSPL's; printer data is kept for the process; the administration calls (ports, monitors, drivers, providers) are refused (spool2.rs) Delphi's TPrinter finds the printers and prints (BeginDoc, its Canvas, EndDoc: the job is PostScript in C:\SPOOL\OUTPUT). GUI32 checks them |
 
 `ADV32.EXE` (`adv32.c`, MinGW) checks them: `adv32 done: 0 failure(s) in
-615 checks`.
+682 checks`.
 
 ### Winsock
 
@@ -1161,8 +1166,15 @@ DOMDocument40, then 30, 26 and DOMDocument: 3.0 answers. `userland/w32xml`:
   comment, processing-instruction, copy, copy-of, number (level single,
   formats 1, 01, a, A, i, I), message, keys, and current(), key(),
   generate-id(), format-number(), system-property(), element-available()
-  and function-available(). Not done: import and include, document(),
-  msxsl:node-set, msxsl:script and xsl:eval;
+  and function-available(). xsl:import and xsl:include load their
+  modules (files, file: and http: URLs, relative to the stylesheet's own
+  URL: load it with load() for that, loadXML gives it none and the current
+  directory is used); their top-level elements are gathered into one
+  stylesheet, each module's with its import precedence (an imported
+  module's templates, variables and outputs lose to its importer's; an
+  included one's are the includer's), and xsl:apply-imports runs the
+  imported templates. A module that includes or imports itself is an
+  error. Not done: document(), msxsl:node-set, msxsl:script and xsl:eval;
 - `http.rs`: XMLHTTP over W32SOCK: HTTP/1.0, plain http, the request
   made at send (which returns with the answer, asynchronous or not);
   status, headers, responseText, responseXML, responseBody.
@@ -1178,7 +1190,8 @@ character data, splitText, normalize), XPath (predicates, unions,
 namespaces), namespaces declared on output, moving a node between
 documents, cloneNode, parse errors, save and load through a file and an
 IStream, preserveWhiteSpace; XSLT 1.0 and WD-xsl through transformNode
-and transformNodeToObject (into a document and a stream); late binding
+and transformNodeToObject (into a document and a stream), a stylesheet
+file importing and including others; late binding
 through IDispatch; XMLHTTP
 POST against a server of its own on the loopback, and load() of an http
 URL.

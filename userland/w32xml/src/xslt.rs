@@ -12,8 +12,9 @@
 //! element, attribute, attribute sets, comment, processing-instruction,
 //! copy, copy-of, number (level single), message, keys, and the
 //! functions current, key, generate-id, format-number, system-property,
-//! element-available and function-available. Not done: import and
-//! include, document(), msxsl:node-set, msxsl:script, xsl:eval.
+//! element-available and function-available; import and include (with
+//! import precedence and apply-imports). Not done: document(),
+//! msxsl:node-set, msxsl:script, xsl:eval.
 
 use alloc::collections::BTreeMap;
 use alloc::format;
@@ -93,6 +94,9 @@ struct Tpl {
     name: Option<String>,
     mode: String,
     order: usize,
+    /// Import precedence: an imported module's templates lose to its
+    /// importer's.
+    prec: u32,
     /// A literal result element as the stylesheet: it is the body.
     literal: bool,
 }
@@ -120,6 +124,8 @@ struct X<'a> {
     cache: RefCell<BTreeMap<String, Rc<Expr>>>,
     excluded: Vec<String>,
     depth: Cell<u32>,
+    /// The template being instantiated (for xsl:apply-imports).
+    cur: Cell<Option<usize>>,
     method: Option<Method>,
     indent: Option<bool>,
     omit_decl: bool,
@@ -476,24 +482,26 @@ impl<'a> X<'a> {
         false
     }
 
-    fn find_template(&self, n: usize, mode: &str) -> Option<usize> {
-        let mut best: Option<(f64, usize, usize)> = None;
+    /// The template for a node in a mode: the highest import precedence
+    /// (below `below`, for xsl:apply-imports), then priority, then the last.
+    fn find_template(&self, n: usize, mode: &str, below: Option<u32>) -> Option<usize> {
+        let mut best: Option<(u32, f64, usize, usize)> = None;
         for (k, t) in self.tpls.iter().enumerate() {
-            if t.mode != mode || t.pats.is_empty() {
+            if t.mode != mode || t.pats.is_empty() || below.is_some_and(|b| t.prec >= b) {
                 continue;
             }
             let ns = self.ns_at(t.node);
             for (p, prio) in &t.pats {
                 let prio = if self.wd { 0.0 } else { self.attr(t.node, "priority").and_then(|s| s.trim().parse().ok()).unwrap_or(*prio) };
-                if best.is_some_and(|(bp, bo, _)| (bp, bo) > (prio, t.order)) {
+                if best.is_some_and(|(bpr, bp, bo, _)| (bpr, bp, bo) > (t.prec, prio, t.order)) {
                     continue;
                 }
                 if self.matches(n, p, &ns) {
-                    best = Some((prio, t.order, k));
+                    best = Some((t.prec, prio, t.order, k));
                 }
             }
         }
-        best.map(|b| b.2)
+        best.map(|b| b.3)
     }
 
     fn index_keys(&self) {
@@ -680,20 +688,26 @@ impl<'a> X<'a> {
     fn apply(&self, nodes: &[usize], mode: &str, params: &[(String, Val)], outp: usize) -> R<()> {
         let size = nodes.len();
         for (k, &n) in nodes.iter().enumerate() {
-            match self.find_template(n, mode) {
-                Some(t) => self.call(t, n, k + 1, size, params, outp)?,
-                None if self.wd => {}
-                None => match self.src.kind(n) {
-                    DOCUMENT | ELEMENT | FRAGMENT | ENTITY_REF => {
-                        let kids = self.src.nodes[n].children.clone();
-                        self.apply(&kids, mode, &[], outp)?;
-                    }
-                    TEXT | CDATA | ATTRIBUTE => {
-                        self.put(outp, TEXT, "", &self.src.nodes[n].value);
-                    }
-                    _ => {}
-                },
-            }
+            self.apply_one(n, k + 1, size, mode, params, outp, None)?;
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn apply_one(&self, n: usize, pos: usize, size: usize, mode: &str, params: &[(String, Val)], outp: usize, below: Option<u32>) -> R<()> {
+        match self.find_template(n, mode, below) {
+            Some(t) => self.call(t, n, pos, size, params, outp)?,
+            None if self.wd => {}
+            None => match self.src.kind(n) {
+                DOCUMENT | ELEMENT | FRAGMENT | ENTITY_REF => {
+                    let kids = self.src.nodes[n].children.clone();
+                    self.apply(&kids, mode, &[], outp)?;
+                }
+                TEXT | CDATA | ATTRIBUTE => {
+                    self.put(outp, TEXT, "", &self.src.nodes[n].value);
+                }
+                _ => {}
+            },
         }
         Ok(())
     }
@@ -705,8 +719,10 @@ impl<'a> X<'a> {
         }
         self.depth.set(d + 1);
         let saved = core::mem::replace(&mut *self.locals.borrow_mut(), params.to_vec());
+        let saved_cur = self.cur.replace(Some(t));
         let tpl = &self.tpls[t];
         let r = if tpl.literal { self.instr(tpl.node, ctx, pos, size, outp, false) } else { self.seq(tpl.node, ctx, pos, size, outp) };
+        self.cur.set(saved_cur);
         *self.locals.borrow_mut() = saved;
         self.depth.set(d);
         r
@@ -754,6 +770,11 @@ impl<'a> X<'a> {
                 let params = self.params(sn, ctx, pos, size)?;
                 let mode = self.attr(sn, "mode").unwrap_or_default();
                 self.apply(&nodes, &mode, &params, outp)?;
+            }
+            "apply-imports" => {
+                let Some(t) = self.cur.get() else { return Err("xsl:apply-imports outside a template".into()) };
+                let (mode, prec) = (self.tpls[t].mode.clone(), self.tpls[t].prec);
+                self.apply_one(ctx, pos, size, &mode, &[], outp, Some(prec))?;
             }
             "call-template" => {
                 let name = self.attr(sn, "name").unwrap_or_default();
@@ -1111,7 +1132,137 @@ fn html(out: &Doc, n: usize, s: &mut String, raw_parent: bool) {
 
 /// Runs the stylesheet (`si` in `sty`: its document or its element) on
 /// `n` in `src`.
-pub fn run(src: &Doc, n: usize, sty: &Doc, si: usize) -> Result<Output, String> {
+/// Where a module's href leads, from the URL of the module naming it.
+fn resolve(base: &str, href: &str) -> String {
+    let b = href.as_bytes();
+    let absolute = href.contains("://") || href.starts_with('/') || href.starts_with('\\') || (b.len() > 1 && b[1] == b':');
+    if absolute || base.is_empty() {
+        return href.into();
+    }
+    match base.rfind(['/', '\\']) {
+        Some(i) => format!("{}{}", &base[..i + 1], href),
+        None => href.into(),
+    }
+}
+
+/// Loads a module (xsl:import, xsl:include): its text from `load`.
+fn load_module(url: &str, load: &dyn Fn(&str) -> Option<String>, stack: &[String]) -> R<Doc> {
+    if stack.iter().any(|s| s.eq_ignore_ascii_case(url)) || stack.len() > 32 {
+        return Err(format!("{url} includes or imports itself"));
+    }
+    let text = load(url).ok_or_else(|| format!("cannot load the stylesheet {url}"))?;
+    let mut d = Doc::new();
+    crate::parse::parse(&mut d, &text, url).map_err(|e| format!("{url}: {} (line {})", e.reason.trim_end(), e.line))?;
+    d.url = url.into();
+    let r = d.document_element();
+    if r == NONE || d.nodes[r].ns != XSL || !matches!(d.base_name(r).as_str(), "stylesheet" | "transform") {
+        return Err(format!("{url} is not an XSLT stylesheet"));
+    }
+    Ok(d)
+}
+
+/// The stylesheet with its modules: their top-level elements copied
+/// under one root in `sheet` (with the namespace declarations of the
+/// module's root), each with its import precedence. A module's imports
+/// (its includes' too) come first, at lower precedences.
+struct Gather<'l> {
+    load: &'l dyn Fn(&str) -> Option<String>,
+    prec: u32,
+    tops: Vec<(usize, u32)>,
+    excluded: Vec<String>,
+}
+
+impl Gather<'_> {
+    fn is(d: &Doc, c: usize, name: &str) -> bool {
+        d.kind(c) == ELEMENT && d.nodes[c].ns == XSL && d.base_name(c) == name
+    }
+
+    fn href(d: &Doc, c: usize) -> String {
+        let a = d.attr(c, "href");
+        if a == NONE { String::new() } else { d.nodes[a].value.clone() }
+    }
+
+    fn module(&mut self, sheet: &mut Doc, sroot: usize, from: &Doc, froot: usize, url: &str, stack: &mut Vec<String>) -> R<()> {
+        stack.push(url.into());
+        self.imports(sheet, sroot, from, froot, url, stack)?;
+        self.prec += 1;
+        let my = self.prec;
+        self.emit(sheet, sroot, from, froot, url, my, stack)?;
+        stack.pop();
+        Ok(())
+    }
+
+    fn imports(&mut self, sheet: &mut Doc, sroot: usize, from: &Doc, froot: usize, url: &str, stack: &mut Vec<String>) -> R<()> {
+        for &c in &from.nodes[froot].children {
+            if Self::is(from, c, "import") {
+                let u = resolve(url, &Self::href(from, c));
+                let d = load_module(&u, self.load, stack)?;
+                let r = d.document_element();
+                self.module(sheet, sroot, &d, r, &u, stack)?;
+            } else if Self::is(from, c, "include") {
+                let u = resolve(url, &Self::href(from, c));
+                let d = load_module(&u, self.load, stack)?;
+                let r = d.document_element();
+                stack.push(u.clone());
+                self.imports(sheet, sroot, &d, r, &u, stack)?;
+                stack.pop();
+            }
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit(&mut self, sheet: &mut Doc, sroot: usize, from: &Doc, froot: usize, url: &str, my: u32, stack: &mut Vec<String>) -> R<()> {
+        // exclude-result-prefixes of this module's root.
+        for name in ["exclude-result-prefixes", "extension-element-prefixes"] {
+            let a = from.attr(froot, name);
+            if a != NONE {
+                for p in from.nodes[a].value.split_whitespace() {
+                    if let Some(u) = from.lookup_ns(froot, if p == "#default" { "" } else { p }) {
+                        self.excluded.push(u);
+                    }
+                }
+            }
+        }
+        let decls: Vec<usize> = from.nodes[froot].attrs.iter().copied().filter(|&a| from.nodes[a].name.starts_with("xmlns")).collect();
+        for &c in &from.nodes[froot].children {
+            if Self::is(from, c, "import") {
+                continue;
+            }
+            if Self::is(from, c, "include") {
+                let u = resolve(url, &Self::href(from, c));
+                let d = load_module(&u, self.load, stack)?;
+                let r = d.document_element();
+                stack.push(u.clone());
+                self.emit(sheet, sroot, &d, r, &u, my, stack)?;
+                stack.pop();
+                continue;
+            }
+            if from.kind(c) != ELEMENT {
+                continue;
+            }
+            let k = sheet.copy_from(from, c, true);
+            for &a in &decls {
+                let name = &from.nodes[a].name;
+                if sheet.attr(k, name) == NONE {
+                    let na = sheet.add(ATTRIBUTE, name, &from.nodes[a].value);
+                    sheet.nodes[na].ns = XMLNS_URI.into();
+                    sheet.nodes[na].parent = k;
+                    sheet.nodes[k].attrs.push(na);
+                }
+            }
+            sheet.insert(sroot, k, None);
+            self.tops.push((k, my));
+        }
+        Ok(())
+    }
+}
+
+/// Runs the stylesheet (`si` in `sty`: its document or its element) on
+/// `n` in `src`; `load` gives the text of a module xsl:import or
+/// xsl:include names (a file name or URL, resolved against the
+/// stylesheet's URL).
+pub fn run(src: &Doc, n: usize, sty: &Doc, si: usize, load: &dyn Fn(&str) -> Option<String>) -> Result<Output, String> {
     let root = if sty.kind(si) == DOCUMENT { sty.document_element() } else { si };
     if root == NONE {
         return Err("the stylesheet is empty".into());
@@ -1142,6 +1293,21 @@ pub fn run(src: &Doc, n: usize, sty: &Doc, si: usize) -> Result<Output, String> 
             }
         }
     };
+    let is_sheet = sty.nodes[root].ns == xsl && matches!(sty.base_name(root).as_str(), "stylesheet" | "transform");
+    let mut sheet = Doc::new();
+    let mut g = Gather { load, prec: 0, tops: Vec::new(), excluded: Vec::new() };
+    let (sty, root) = if is_sheet && !wd {
+        let sroot = sheet.copy_from(sty, root, false);
+        sheet.insert(0, sroot, None);
+        let mut stack = Vec::new();
+        g.module(&mut sheet, sroot, sty, root, &sty.url.clone(), &mut stack)?;
+        (&sheet, sroot)
+    } else {
+        if is_sheet {
+            g.tops = sty.nodes[root].children.iter().map(|&c| (c, 1)).collect();
+        }
+        (sty, root)
+    };
     let mut x = X {
         src,
         sty,
@@ -1158,24 +1324,17 @@ pub fn run(src: &Doc, n: usize, sty: &Doc, si: usize) -> Result<Output, String> 
         cache: RefCell::new(BTreeMap::new()),
         excluded: Vec::new(),
         depth: Cell::new(0),
+        cur: Cell::new(None),
         method: None,
         indent: None,
         omit_decl: false,
         encoding: None,
         standalone: None,
     };
-    let is_sheet = sty.nodes[root].ns == xsl && matches!(sty.base_name(root).as_str(), "stylesheet" | "transform");
     let mut globals = Vec::new();
     if is_sheet {
-        if let Some(ex) = x.attr(root, "exclude-result-prefixes").or_else(|| x.attr(root, "extension-element-prefixes")) {
-            let ns = x.ns_at(root);
-            for p in ex.split_whitespace() {
-                if let Some((_, u)) = ns.iter().find(|(q, _)| q == p) {
-                    x.excluded.push(u.clone());
-                }
-            }
-        }
-        for (order, c) in sty.nodes[root].children.clone().into_iter().enumerate() {
+        x.excluded = g.excluded;
+        for (order, (c, prec)) in g.tops.into_iter().enumerate() {
             if !x.is_xsl(c) {
                 continue;
             }
@@ -1187,7 +1346,7 @@ pub fn run(src: &Doc, n: usize, sty: &Doc, si: usize) -> Result<Output, String> 
                     };
                     let name = x.attr(c, "name");
                     let mode = x.attr(c, "mode").unwrap_or_default();
-                    x.tpls.push(Tpl { node: c, pats, name, mode, order, literal: false });
+                    x.tpls.push(Tpl { node: c, pats, name, mode, order, prec, literal: false });
                 }
                 "variable" | "param" => globals.push(c),
                 "key" => {
@@ -1220,12 +1379,11 @@ pub fn run(src: &Doc, n: usize, sty: &Doc, si: usize) -> Result<Output, String> 
                         x.standalone = Some(s);
                     }
                 }
-                "import" | "include" => crate::xslt_log("w32xml: xsl:import and xsl:include are not supported"),
                 _ => {}
             }
         }
     } else {
-        x.tpls.push(Tpl { node: root, pats: x.pattern("/")?, name: None, mode: String::new(), order: 0, literal: true });
+        x.tpls.push(Tpl { node: root, pats: x.pattern("/")?, name: None, mode: String::new(), order: 0, prec: 1, literal: true });
     }
     // The global variables, at the root.
     let top = {

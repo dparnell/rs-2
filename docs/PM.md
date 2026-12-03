@@ -1698,6 +1698,22 @@ process's) XTYP_REQUEST callback and its data, the conversation, the
 advise link started and stopped and the refused request's error; after
 WinDdeUninitialize it hears no more.
 
+**The Windows DDEMLs** (WIN16's and W32USER's, docs/WIN16.md) list their
+instances in `\SHAREMEM\WIN16\DDEML` and tell each other registrations
+and monitor events in messages of their own. PMDDEML's instances join
+that list (`win.rs`; afCmd marked 0x80000000 as PMDDEML's), so:
+XTYP_REGISTER and XTYP_UNREGISTER cross both ways (a Windows program's
+reach PMDDEML instances, `WinDdeNameService` reaches the Windows
+instances with the instance-specific name `NAME(0xHHHHHHHH)`); a Windows
+program's monitor events reach PMDDEML monitors as IBM's MON*STRUCTs
+(string handles made for the callback, hTask the sending process in the
+high word, WM_DDE_* messages named as PM's), and PMDDEML's reports
+(string handles, callbacks, errors, conversations, links, and the
+messages its monitors' hooks see) reach the Windows monitors in WIN16's
+16-bit form. `PMXTEST DDEW32` and `DDEW16` check the first way with a
+PMDDEML instance and monitor watching DDESRV32 and DDESRV16; DDECLI32
+(docs/WIN32.md) the other with `PMXTEST DDEMLSERVER`.
+
 ## Owner drawing
 
 The controls ask their owner to draw as IBM's do (PMMERGE's

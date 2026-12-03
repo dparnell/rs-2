@@ -3475,6 +3475,43 @@ static void msxml_xslt(void)
     h = IXMLDOMDocument_transformNodeToObject(src, (IXMLDOMNode *)wd, v);
     check("xslt: transformNodeToObject (a stream)", h == S_OK && ms.len == strlen("<table><tr><td>2</td></tr><tr><td>1</td></tr></table>") && memcmp(ms.buf, "<table><tr><td>2</td></tr><tr><td>1</td></tr></table>", ms.len) == 0);
     free(ms.buf);
+    /* Modules: a stylesheet loaded from a file imports and includes
+     * others beside it (a directory of its own); apply-imports. */
+    {
+        static const char *files[][2] = {
+            {"ADV32X\\BASE.XSL", "<xsl:stylesheet version='1.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform'>"
+                                 "<xsl:template match='book'>(<xsl:value-of select='t'/>)</xsl:template></xsl:stylesheet>"},
+            {"ADV32X\\INC.XSL", "<xsl:stylesheet version='1.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform'>"
+                                "<xsl:template name='tail'>.</xsl:template></xsl:stylesheet>"},
+            {"ADV32X\\MAIN.XSL", "<xsl:stylesheet version='1.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform'>"
+                                 "<xsl:import href='BASE.XSL'/><xsl:include href='INC.XSL'/><xsl:output method='text'/>"
+                                 "<xsl:template match='/'><xsl:apply-templates select='//book'/><xsl:call-template name='tail'/></xsl:template>"
+                                 "<xsl:template match='book'>[<xsl:apply-imports/>]</xsl:template></xsl:stylesheet>"},
+        };
+        IXMLDOMDocument *m = NULL;
+        VARIANT_BOOL ok2 = 0;
+        int i;
+        CreateDirectoryA("ADV32X", NULL);
+        for (i = 0; i < 3; i++) {
+            HANDLE f = CreateFileA(files[i][0], GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+            DWORD put = 0;
+            WriteFile(f, files[i][1], strlen(files[i][1]), &put, NULL);
+            CloseHandle(f);
+        }
+        CoCreateInstance(&clsid_doc30, NULL, CLSCTX_INPROC_SERVER, &IID_IXMLDOMDocument, (void **)&m);
+        V_VT(&v) = VT_BSTR;
+        V_BSTR(&v) = bs("ADV32X\\MAIN.XSL");
+        IXMLDOMDocument_put_async(m, VARIANT_FALSE);
+        h = IXMLDOMDocument_load(m, v, &ok2);
+        VariantClear(&v);
+        check("xslt: load a stylesheet file", h == S_OK && ok2);
+        h = IXMLDOMDocument_transformNode(src, (IXMLDOMNode *)m, &b);
+        check_str("xslt: xsl:import, xsl:include, apply-imports", h, b, "[(B)][(A & Co)].");
+        IXMLDOMDocument_Release(m);
+        for (i = 0; i < 3; i++)
+            DeleteFileA(files[i][0]);
+        RemoveDirectoryA("ADV32X");
+    }
     /* A stylesheet that is not one. */
     bad = xml_doc("<notxsl/>");
     h = IXMLDOMDocument_transformNode(src, (IXMLDOMNode *)bad, &b);

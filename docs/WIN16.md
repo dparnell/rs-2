@@ -879,7 +879,10 @@ of its own, so DDE between two of them crosses processes:
   have read the wrong memory.) W16TEST checks a monitor of its own
   instances and of DDESRV16's in another task. Win32 programs' DDEML
   (W32USER) is in the same list and speaks the same messages, so
-  registrations and monitors reach across both (docs/WIN32.md).
+  registrations and monitors reach across both (docs/WIN32.md); PM's
+  PMDDEML joins the list too (docs/PM.md). W16TEST checks a Win32
+  program's (DDESRV32's) registrations and callbacks reaching its
+  instance and monitor, as it does DDESRV16's.
 
 ### The clipboard
 
