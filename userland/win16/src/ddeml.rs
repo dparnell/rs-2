@@ -1531,11 +1531,19 @@ pub fn call(ord: u32, a: &mut Pascal) -> u32 {
         }
         // DdeQueryConvInfo(hConv, idTransaction, pConvInfo)
         9 => {
-            let (hc, _xid, p) = (a.l(), a.l(), a.p());
+            let (hc, xid, p) = (a.l(), a.l(), a.p());
             let Some(c) = conv(hc) else { return 0 };
             if p.is_null() {
                 return 0;
             }
+            // An asynchronous transaction's (not QID_SYNC): the one under
+            // way, or none such.
+            if xid != QID_SYNC && !c.xact.is_some_and(|x| x.3 == xid && !x.4) {
+                let id = c.inst;
+                set_error(id, DMLERR_UNFOUND_QUEUE_ID);
+                return 0;
+            }
+            let Some(c) = conv(hc) else { return 0 };
             let cb = (unsafe { (p as *const u32).read_unaligned() } as usize).clamp(4, 58);
             let mut b = [0u8; 58];
             b[0..4].copy_from_slice(&(cb as u32).to_le_bytes());

@@ -1715,9 +1715,10 @@ MF_POSTMSGS) has PMDDEML's system hooks set for it (`Rs2DdeWinHooks`,
 rs2's ordinal 200, which W32USER and WIN16 call), so PM programs' own
 DDE (WinDdeInitiate, WinDdePostMsg, no DDEML) reaches it too, with no PM
 monitor running: the message named as Windows', hwndTo and wParam
-mapped from the PM windows. (The input hook reads a DDESTRUCT only if
-it is still there: W32USER takes it, translating the message, before
-the message is removed.) `PMXTEST DDEW32` and `DDEW16` check the first way with a
+mapped from the PM windows. (W32USER and WIN16 translate a PM DDE
+message before it is removed from the queue; both keep its DDESTRUCT
+until they translate the next, so the input hook still reads its status,
+format and item. The hook reads a DDESTRUCT only while it is there.) `PMXTEST DDEW32` and `DDEW16` check the first way with a
 PMDDEML instance and monitor watching DDESRV32 and DDESRV16; DDECLI32
 (docs/WIN32.md) the other with `PMXTEST DDEMLSERVER`.
 

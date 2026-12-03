@@ -840,7 +840,9 @@ of its own, so DDE between two of them crosses processes:
   order from the message loop (DDEML's message 0x3EC to the
   conversation's window), EC_ENABLEONE one of them before holding again,
   EC_QUERYWAITING says whether any are held; DdeQueryConvInfo shows
-  ST_BLOCKED. DdeAbandonTransaction forgets an asynchronous transaction
+  ST_BLOCKED, and with an asynchronous transaction's ID that
+  transaction's type, format and item (DMLERR_UNFOUND_QUEUE_ID for none
+  such). DdeAbandonTransaction forgets an asynchronous transaction
   (all of a conversation's, or an instance's): no XTYP_XACT_COMPLETE,
   and its late answer is taken and let go. W16TEST checks them between
   its instances; DDESRV16's `[block]` has its next request's callback

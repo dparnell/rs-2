@@ -1340,6 +1340,14 @@ static void held_tests(void)
     DdeClientTransaction(NULL, 0, c, hszItem, CF_TEXT, XTYP_REQUEST, TIMEOUT_ASYNC, &id1);
     pump_ms(300);
     check(cli_completes == n && DdeEnableCallback(srv, 0, EC_QUERYWAITING), "a request the server holds (EC_DISABLE, EC_QUERYWAITING)");
+    {
+        CONVINFO ci;
+        ci.cb = sizeof ci;
+        check(DdeQueryConvInfo(c, id1, &ci) && ci.wType == XTYP_REQUEST && ci.wFmt == CF_TEXT && ci.hszItem == hszItem,
+              "DdeQueryConvInfo of the held transaction: its type, format, item");
+        check(!DdeQueryConvInfo(c, id1 + 1000, &ci) && DdeGetLastError(cli) == DMLERR_UNFOUND_QUEUE_ID,
+              "DdeQueryConvInfo of no such transaction: DMLERR_UNFOUND_QUEUE_ID");
+    }
     DdeEnableCallback(srv, 0, EC_ENABLEALL);
     pump_ms(500);
     check(cli_completes == n + 1 && cli_done_id == id1, "EC_ENABLEALL: its XTYP_XACT_COMPLETE");
