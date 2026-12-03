@@ -594,8 +594,16 @@ pub extern "stdcall" fn SetParent(h: u32, p: u32) -> u32 {
     let (h, p) = (hw(h), hw(p));
     let Some((old, f, child)) = wnd(h).map(|w| (w.parent, w.frame, w.style & wnd::WS_CHILD != 0)) else { return 0 };
     let pm = if p == 0 { HWND_DESKTOP } else { wnd(p).map_or(HWND_DESKTOP, |w| w.client) };
+    // A child keeps its place from the top left of its parent's client
+    // area, the new one's (PM keeps the bottom left: a child moved out of
+    // a smaller parent, as ActiveX controls are out of the window they
+    // wait in, would end up below the new one).
+    let at = (child && p != 0).then(|| wnd::window_rect(h));
     if child || p != 0 {
         unsafe { WinSetParent(f, pm, 1) };
+    }
+    if crate::tracing() {
+        crate::trace(format_args!("W32 SetParent {h:#x}: {old:#x} -> {p:#x} at {at:?}"));
     }
     // A child of the desktop (a drop-down list: SetParent(NULL)) is not
     // activated by a click: the window it drops from keeps the focus.
@@ -605,6 +613,9 @@ pub extern "stdcall" fn SetParent(h: u32, p: u32) -> u32 {
     }
     if let Some(w) = wnd(h) {
         w.parent = p;
+    }
+    if let Some(r) = at {
+        wnd::move_window(h, r[0], r[1], r[2] - r[0], r[3] - r[1], crate::pm::SWP_MOVE);
     }
     old as u32
 }
@@ -3367,18 +3378,23 @@ pub extern "stdcall" fn SetClipboardData(f: u32, g: u32) -> u32 {
     if g == 0 {
         return 0;
     }
+    if !matches!(f, 1 | 7 | 13) {
+        return g;
+    }
+    // (A moveable block's handle is not its address.)
     let n = crate::kern::global_size(g) as usize;
-    let t = match f {
-        1 | 7 => {
-            let b = unsafe { core::slice::from_raw_parts(g as *const u8, n) };
-            b[..b.iter().position(|&c| c == 0).unwrap_or(n)].to_vec()
-        }
-        13 => {
-            let w = unsafe { core::slice::from_raw_parts(g as *const u16, n / 2) };
-            crate::narrow(&w[..w.iter().position(|&c| c == 0).unwrap_or(n / 2)])
-        }
-        _ => return g,
+    let p = crate::kern::global_lock(g);
+    if p == 0 {
+        return 0;
+    }
+    let t = if f == 13 {
+        let w = unsafe { core::slice::from_raw_parts(p as *const u16, n / 2) };
+        crate::narrow(&w[..w.iter().position(|&c| c == 0).unwrap_or(n / 2)])
+    } else {
+        let b = unsafe { core::slice::from_raw_parts(p as *const u8, n) };
+        b[..b.iter().position(|&c| c == 0).unwrap_or(n)].to_vec()
     };
+    crate::kern::global_unlock(g);
     crate::caret::set_clip_text(&t);
     g
 }

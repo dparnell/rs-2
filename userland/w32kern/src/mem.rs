@@ -493,49 +493,167 @@ pub extern "stdcall" fn HeapUnlock(_h: u32) -> i32 {
 }
 
 // GlobalAlloc / LocalAlloc: GMEM_ZEROINIT (0x40) = LMEM_ZEROINIT.
+//
+// A fixed block's handle is its address. A moveable one's
+// (GMEM_MOVEABLE) is the address of a 16-byte cell plus 4 (heap blocks
+// are 16-aligned, so it is never one): the cell holds the block's
+// address, which GlobalReAlloc may change while the handle stays, and
+// its lock count. A moveable block of 0 bytes has no memory (a
+// discarded one, as on Windows) until GlobalReAlloc gives it some.
+
+const GMEM_MOVEABLE: u32 = 0x02;
+const GMEM_MODIFY: u32 = 0x80;
+const MOVE_MAGIC: u32 = 0x4d48_3257; // "W2HM"
+
+/// The moveable blocks' handles.
+static MOVEABLE: Global<Vec<u32>> = Global::new(Vec::new());
+
+/// A moveable block's cell: [magic, address, locks, size].
+fn cell(h: u32) -> Option<*mut u32> {
+    if h & 0xf != 4 || !MOVEABLE.with(|m| m.contains(&h)) {
+        return None;
+    }
+    let c = (h - 4) as *mut u32;
+    (unsafe { c.read() } == MOVE_MAGIC).then_some(c)
+}
+
+fn zero_flag(flags: u32) -> u32 {
+    if flags & 0x40 != 0 { HEAP_ZERO_MEMORY } else { 0 }
+}
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn GlobalAlloc(flags: u32, n: u32) -> u32 {
-    HeapAlloc(GetProcessHeap(), if flags & 0x40 != 0 { HEAP_ZERO_MEMORY } else { 0 }, n.max(1))
+    if flags & GMEM_MOVEABLE == 0 {
+        return HeapAlloc(GetProcessHeap(), zero_flag(flags), n.max(1));
+    }
+    let data = if n == 0 { 0 } else { HeapAlloc(GetProcessHeap(), zero_flag(flags), n) };
+    if n != 0 && data == 0 {
+        return 0;
+    }
+    let c = unsafe { alloc::alloc::alloc_zeroed(Layout::from_size_align(16, 16).unwrap()) } as *mut u32;
+    if c.is_null() {
+        if data != 0 {
+            heap_free(data);
+        }
+        return fail(err::NOT_ENOUGH_MEMORY, 0);
+    }
+    unsafe {
+        c.write(MOVE_MAGIC);
+        c.add(1).write(data);
+    }
+    let h = c as u32 + 4;
+    MOVEABLE.with(|m| m.push(h));
+    h
 }
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn GlobalReAlloc(h: u32, n: u32, flags: u32) -> u32 {
     // GMEM_MODIFY: only the flags change.
-    if flags & 0x80 != 0 {
+    if flags & GMEM_MODIFY != 0 {
         return h;
     }
-    HeapReAlloc(GetProcessHeap(), if flags & 0x40 != 0 { HEAP_ZERO_MEMORY } else { 0 }, h, n.max(1))
+    if let Some(c) = cell(h) {
+        let data = unsafe { c.add(1).read() };
+        let nd = match (data, n) {
+            (0, 0) => 0,
+            (0, _) => HeapAlloc(GetProcessHeap(), zero_flag(flags), n),
+            (d, 0) => {
+                heap_free(d);
+                0
+            }
+            (d, _) => HeapReAlloc(GetProcessHeap(), zero_flag(flags), d, n),
+        };
+        if n != 0 && nd == 0 {
+            return 0;
+        }
+        unsafe { c.add(1).write(nd) };
+        return h;
+    }
+    HeapReAlloc(GetProcessHeap(), zero_flag(flags), h, n.max(1))
 }
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn GlobalFree(h: u32) -> u32 {
+    if let Some(c) = cell(h) {
+        let data = unsafe { c.add(1).read() };
+        if data != 0 {
+            heap_free(data);
+        }
+        MOVEABLE.with(|m| m.retain(|&x| x != h));
+        unsafe {
+            c.write(0);
+            alloc::alloc::dealloc(c as *mut u8, Layout::from_size_align(16, 16).unwrap());
+        }
+        return 0;
+    }
     if h == 0 || heap_free(h) { 0 } else { fail(err::INVALID_HANDLE, h) }
 }
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn GlobalLock(h: u32) -> u32 {
-    h
+    match cell(h) {
+        Some(c) => unsafe {
+            let data = c.add(1).read();
+            if data != 0 {
+                c.add(2).write(c.add(2).read() + 1);
+            }
+            data
+        },
+        None => h,
+    }
 }
 
+/// GlobalUnlock: TRUE while a moveable block stays locked, else FALSE
+/// (with no error, as Windows' when the count reaches 0).
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GlobalUnlock(_h: u32) -> i32 {
-    TRUE
+pub extern "stdcall" fn GlobalUnlock(h: u32) -> i32 {
+    match cell(h) {
+        Some(c) => unsafe {
+            let n = c.add(2).read();
+            if n == 0 {
+                return fail(err::NOT_LOCKED, FALSE);
+            }
+            c.add(2).write(n - 1);
+            crate::set_error(0);
+            if n > 1 { TRUE } else { FALSE }
+        },
+        None => TRUE,
+    }
 }
 
+/// GlobalHandle: the handle of a block's address (a moveable block's
+/// handle for its address).
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn GlobalHandle(p: u32) -> u32 {
+    if p != 0 {
+        let h = MOVEABLE.with(|m| m.iter().copied().find(|&h| unsafe { ((h - 4) as *const u32).add(1).read() } == p));
+        if let Some(h) = h {
+            return h;
+        }
+    }
     p
 }
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn GlobalSize(h: u32) -> u32 {
-    block(h).map_or(0, |(_, n)| n as u32)
+    let p = match cell(h) {
+        Some(c) => unsafe { c.add(1).read() },
+        None => h,
+    };
+    block(p).map_or(0, |(_, n)| n as u32)
 }
 
+/// GlobalFlags: a moveable block's lock count, GMEM_DISCARDED (0x4000)
+/// for one with no memory.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GlobalFlags(_h: u32) -> u32 {
-    0
+pub extern "stdcall" fn GlobalFlags(h: u32) -> u32 {
+    match cell(h) {
+        Some(c) => unsafe {
+            let locks = c.add(2).read().min(0xff);
+            locks | if c.add(1).read() == 0 { 0x4000 } else { 0 }
+        },
+        None => 0,
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -555,12 +673,12 @@ pub extern "stdcall" fn LocalFree(h: u32) -> u32 {
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn LocalLock(h: u32) -> u32 {
-    h
+    GlobalLock(h)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn LocalUnlock(_h: u32) -> i32 {
-    TRUE
+pub extern "stdcall" fn LocalUnlock(h: u32) -> i32 {
+    GlobalUnlock(h)
 }
 
 #[unsafe(no_mangle)]
@@ -570,7 +688,7 @@ pub extern "stdcall" fn LocalSize(h: u32) -> u32 {
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn LocalHandle(p: u32) -> u32 {
-    p
+    GlobalHandle(p)
 }
 
 /// MEMORYSTATUS.

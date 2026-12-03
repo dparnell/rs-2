@@ -162,6 +162,7 @@ pub mod err {
     pub const ACCESS_DENIED: u32 = 5;
     pub const INVALID_HANDLE: u32 = 6;
     pub const NOT_ENOUGH_MEMORY: u32 = 8;
+    pub const NOT_LOCKED: u32 = 158;
     pub const INVALID_DATA: u32 = 13;
     pub const NOACCESS: u32 = 998;
     pub const OUTOFMEMORY: u32 = 14;

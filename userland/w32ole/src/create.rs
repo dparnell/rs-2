@@ -165,7 +165,9 @@ unsafe extern "stdcall" fn cl_create_info(this: &CLib, name: *const u16, kind: u
         info.size = 4;
     }
     if kind == TKIND_DISPATCH {
+        // (Dispinterfaces are dispatchable, as Windows' type infos say.)
         info.vft = 28;
+        info.flags |= TYPEFLAG_FDISPATCHABLE;
     }
     lib.infos.push(info);
     unsafe { put(out, cinfo(this.lib, lib.infos.len() as u32 - 1)) }
@@ -359,6 +361,9 @@ extern "stdcall" fn ci_set_flags(this: &CInfo, flags: u32) -> u32 {
         // A dual interface: TKIND_DISPATCH, its functions the vtable's.
         flags |= TYPEFLAG_FOLEAUTOMATION | TYPEFLAG_FDISPATCHABLE;
         info.kind = TKIND_DISPATCH;
+    }
+    if info.kind == TKIND_DISPATCH {
+        flags |= TYPEFLAG_FDISPATCHABLE;
     }
     info.flags = flags;
     S_OK

@@ -978,7 +978,8 @@ static void com_create(void)
 
     hr = ITypeLib_GetTypeInfoOfGuid(tl, &DIID_IThingEvents, &t);
     check("the dispinterface", hr == S_OK && ITypeInfo_GetTypeAttr(t, &ta) == S_OK && ta->typekind == TKIND_DISPATCH
-        && ta->cFuncs == 1 && !(ta->wTypeFlags & TYPEFLAG_FDUAL) && (ITypeInfo_ReleaseTypeAttr(t, ta), 1)
+        && ta->cFuncs == 1 && !(ta->wTypeFlags & TYPEFLAG_FDUAL) && (ta->wTypeFlags & TYPEFLAG_FDISPATCHABLE)
+        && (ITypeInfo_ReleaseTypeAttr(t, ta), 1)
         && ITypeInfo_GetFuncDesc(t, 0, &fd) == S_OK && fd->funckind == FUNC_DISPATCH && (ITypeInfo_ReleaseFuncDesc(t, fd), 1));
     hr = ITypeLib_GetTypeInfoOfGuid(tl, &CLSID_Thing, &t);
     check("the coclass: its interfaces and their flags", hr == S_OK && ITypeInfo_GetTypeAttr(t, &ta) == S_OK
@@ -1128,6 +1129,19 @@ static void com_ole2(void)
         IStream_Release(c);
     IStream_Release(s);
 
+    {
+        /* Delphi's way: its own moveable HGLOBAL, read after the stream grew it. */
+        HGLOBAL mine = GlobalAlloc(GMEM_MOVEABLE, 0);
+        IStream *ms = NULL;
+        char *mp;
+        check("a stream on the caller's HGLOBAL grows it in place of the handle",
+            CreateStreamOnHGlobal(mine, FALSE, &ms) == S_OK && IStream_Write(ms, "0123456789", 10, &got) == S_OK
+            && GlobalSize(mine) >= 10 && (mp = GlobalLock(mine)) && memcmp(mp, "0123456789", 10) == 0);
+        GlobalUnlock(mine);
+        if (ms)
+            IStream_Release(ms);
+        GlobalFree(mine);
+    }
     check("CreateILockBytesOnHGlobal, WriteAt, ReadAt", CreateILockBytesOnHGlobal(NULL, TRUE, &lb) == S_OK && lb
         && (pos.QuadPart = 4, ILockBytes_WriteAt(lb, pos, "abc", 3, &got) == S_OK) && got == 3
         && (pos.QuadPart = 0, ILockBytes_ReadAt(lb, pos, buf, 32, &got) == S_OK) && got == 7 && memcmp(buf + 4, "abc", 3) == 0

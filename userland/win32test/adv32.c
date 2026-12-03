@@ -1518,8 +1518,30 @@ static void shell(void)
 }
 
 /* KERNEL32: INI files, file mappings, a program loaded as a data file. */
+/* GlobalAlloc's moveable blocks: the handle stays when the block moves. */
+static void moveable_memory(void)
+{
+    HGLOBAL h = GlobalAlloc(GMEM_MOVEABLE, 16), h0;
+    char *p = GlobalLock(h), *q;
+    check("GMEM_MOVEABLE: GlobalLock gives the block, not the handle", h && p && (void *)p != (void *)h && GlobalSize(h) == 16);
+    strcpy(p, "moveable");
+    SetLastError(5);
+    check("GlobalUnlock: FALSE, no error, at a lock count of 0", !GlobalUnlock(h) && GetLastError() == 0);
+    check("GlobalReAlloc keeps the handle; the data moves with it", GlobalReAlloc(h, 200000, GMEM_MOVEABLE) == h
+        && GlobalSize(h) == 200000 && (q = GlobalLock(h)) && strcmp(q, "moveable") == 0 && GlobalHandle(q) == h
+        && (GlobalFlags(h) & 0xff) == 1 && !GlobalUnlock(h));
+    check("GlobalFree of a moveable block", GlobalFree(h) == NULL);
+    h0 = GlobalAlloc(GMEM_MOVEABLE, 0);
+    check("a moveable block of 0 bytes: discarded until reallocated", h0 && GlobalSize(h0) == 0 && GlobalLock(h0) == NULL
+        && (GlobalFlags(h0) & GMEM_DISCARDED) && GlobalReAlloc(h0, 8, GMEM_MOVEABLE) == h0 && GlobalSize(h0) == 8
+        && GlobalLock(h0) != NULL && !GlobalUnlock(h0) && GlobalFree(h0) == NULL);
+    p = GlobalAlloc(GMEM_FIXED, 8);
+    check("GMEM_FIXED: the handle is the address", p && GlobalLock(p) == p && GlobalHandle(p) == p && GlobalFree(p) == NULL);
+}
+
 static void kernel_more(void)
 {
+    moveable_memory();
     char b[256];
     DWORD n;
     HANDLE f, m, m2;

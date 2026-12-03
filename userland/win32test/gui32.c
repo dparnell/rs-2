@@ -731,6 +731,24 @@ static void gdi_checks(void)
     ReleaseDC(NULL, screen);
 }
 
+/* SetParent keeps a child's place from its parent's top left (an
+ * ActiveX control moves out of a 0-pixel parking window into its form). */
+static void setparent_checks(void)
+{
+    HWND park = CreateWindowA("STATIC", "", WS_POPUP, 0, 0, 0, 0, NULL, NULL, NULL, NULL);
+    HWND b = CreateWindowA("BUTTON", "x", WS_CHILD | WS_VISIBLE, 30, 20, 40, 15, park, NULL, NULL, NULL);
+    RECT r;
+    POINT p = {0, 0};
+
+    check("SetParent: the old parent", SetParent(b, main_wnd) == park);
+    GetWindowRect(b, &r);
+    ClientToScreen(main_wnd, &p);
+    checkv("SetParent: the same place from the new parent's top left", r.left - p.x == 30 && r.top - p.y == 20
+        && r.right - r.left == 40 && r.bottom - r.top == 15, (r.top - p.y) * 1000 + (r.left - p.x));
+    DestroyWindow(b);
+    DestroyWindow(park);
+}
+
 static void user_checks(void)
 {
     char t[100];
@@ -745,6 +763,7 @@ static void user_checks(void)
     HANDLE th;
     DWORD code = 0;
 
+    setparent_checks();
     check("WM_CREATE", got_create == 1);
     check("CREATESTRUCT lpCreateParams", create_param == 0x5150);
     check("CREATESTRUCT lpszName", got_create_param);

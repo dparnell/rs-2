@@ -88,8 +88,9 @@ impl Mem {
         if n as u64 <= unsafe { GlobalSize(self.h) } as u64 {
             return true;
         }
-        let want = n.max(256).next_power_of_two();
-        let nh = unsafe { GlobalReAlloc(self.h, want, GMEM_MOVEABLE_ZERO) };
+        // Exactly: callers read the stream's size from the HGLOBAL's
+        // (GlobalSize), as Wine's keeps them equal.
+        let nh = unsafe { GlobalReAlloc(self.h, n, GMEM_MOVEABLE_ZERO) };
         if nh == 0 {
             return false;
         }
@@ -231,6 +232,9 @@ unsafe extern "stdcall" fn st_write(this: &mut HStream, buf: *const u8, n: u32, 
         return STG_E_INVALIDPOINTER;
     }
     let pos = this.pos;
+    if crate::tracing() {
+        crate::trace(format_args!("IStream(HGLOBAL)::Write {n} at {pos}"));
+    }
     if !this.mem().write(pos, buf, n) {
         return STG_E_MEDIUMFULL;
     }
@@ -299,6 +303,9 @@ extern "stdcall" fn st_lock(_this: u32, _a: u32, _b: u32, _c: u32, _d: u32, _t: 
 }
 
 unsafe extern "stdcall" fn st_stat(this: &mut HStream, p: *mut u8, _flag: u32) -> u32 {
+    if crate::tracing() {
+        crate::trace(format_args!("IStream(HGLOBAL)::Stat: {} bytes", this.mem().size));
+    }
     unsafe { stat(p, 2, this.mem().size) }
 }
 
@@ -345,6 +352,9 @@ pub unsafe extern "stdcall" fn CreateStreamOnHGlobal(h: u32, delete: i32, o: *mu
     if o.is_null() {
         return E_INVALIDARG;
     }
+    if crate::tracing() {
+        crate::trace(format_args!("CreateStreamOnHGlobal {h:#x} ({} bytes)", if h == 0 { 0 } else { unsafe { GlobalSize(h) } }));
+    }
     match new_mem(h, delete != 0) {
         Some(m) => unsafe { out(o, new_stream(m, 0)) },
         None => E_OUTOFMEMORY,
@@ -357,7 +367,11 @@ pub unsafe extern "stdcall" fn GetHGlobalFromStream(s: u32, o: *mut u32) -> u32 
     if s == 0 || unsafe { *(s as *const *const u32) } != STREAM_VTBL.ptr() {
         return E_INVALIDARG;
     }
-    unsafe { out(o, (*(*(s as *const HStream)).mem).h) }
+    let m = unsafe { &*(*(s as *const HStream)).mem };
+    if crate::tracing() {
+        crate::trace(format_args!("GetHGlobalFromStream: {} bytes, GlobalSize {}", m.size, unsafe { GlobalSize(m.h) }));
+    }
+    unsafe { out(o, m.h) }
 }
 
 // ---- ILockBytes on an HGLOBAL ----
