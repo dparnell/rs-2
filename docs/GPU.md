@@ -1089,8 +1089,8 @@ Stages:
    the engine is idle in legacy mode at boot. The command ran in under a
    millisecond; the context status buffer read idle-to-active, then
    complete + active-to-idle for context 1, with no errors or faults.
-2. **Engine bring-up** (`kernel/src/drivers/igfx/`, written, not yet
-   run on the Surface): forcewake is held while the driver runs; i915's
+2. **Engine bring-up** (`kernel/src/drivers/igfx/`, done; self-test
+   7/7 PASS on the Surface, build 1845): forcewake is held while the driver runs; i915's
    Gen9/Skylake GT and render engine workarounds are applied at start
    and after each reset, the context workarounds are the kernel
    context's first request, and the Gen9 indirect context batch (L3
@@ -1108,6 +1108,16 @@ Stages:
    context), 200 requests, a GGTT batch of 64 stores timed by the CS
    timestamp, and a spinning batch caught and reset, then a request
    after the reset. `noigfx` leaves the GPU alone.
+   On the Surface: all 10 GT/engine and 9 context workarounds held; 200
+   requests took 166 ms (200 user and 399 context switch interrupts by
+   MSI, 0 errors); the 64-store batch took 509 timestamp ticks (42 us);
+   the spinning batch was caught after 505 ms (IPEHR showed the
+   MI_BATCH_BUFFER_START it looped on), the reset left the engine idle
+   with no errors, and the next request and the engine workarounds were
+   fine. The firmware maps only GTT pages 0-0x2000 (its framebuffer);
+   the rest of the GTT is garbage, some of it with the present bit set
+   and by chance pointing into stolen memory, so the driver checks only
+   the firmware's run of entries from the plane surface.
    Left for later: pipelining (both ELSP ports, lite restore with
    WaIdleLiteRestore's tail padding), a watchdog for requests nobody
    waits on, MOCS and private PAT tables (stage 3, with user memory),
