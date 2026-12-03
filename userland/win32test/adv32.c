@@ -21,6 +21,7 @@
 #include <shellapi.h>
 #include <tlhelp32.h>
 #include <oleauto.h>
+#include <olectl.h>
 #include <msxml2.h>
 #include <stdio.h>
 #include <stdlib.h>

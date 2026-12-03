@@ -1218,10 +1218,90 @@ static void com_ole2(void)
         IStream_Release(c);
 }
 
+/* OleCreateFontIndirect: the standard font object. */
+typedef struct {
+    IPropertyNotifySinkVtbl *lpVtbl;
+    int changed;
+    DISPID last;
+} NotifySink;
+static HRESULT STDMETHODCALLTYPE ns_query(IPropertyNotifySink *t, REFIID iid, void **o)
+{
+    if (IsEqualGUID(iid, &IID_IUnknown) || IsEqualGUID(iid, &IID_IPropertyNotifySink)) {
+        *o = t;
+        return S_OK;
+    }
+    *o = NULL;
+    return E_NOINTERFACE;
+}
+static ULONG STDMETHODCALLTYPE ns_ref(IPropertyNotifySink *t) { return 1; }
+static HRESULT STDMETHODCALLTYPE ns_changed(IPropertyNotifySink *t, DISPID id)
+{
+    ((NotifySink *)t)->changed++;
+    ((NotifySink *)t)->last = id;
+    return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE ns_request(IPropertyNotifySink *t, DISPID id) { return S_OK; }
+static IPropertyNotifySinkVtbl notify_vtbl = {ns_query, ns_ref, ns_ref, ns_changed, ns_request};
+
+static void com_font(void)
+{
+    FONTDESC fd = {sizeof fd, L"Arial", {{0}}, FW_BOLD, ANSI_CHARSET, TRUE, FALSE, FALSE};
+    IFont *f = NULL, *c = NULL;
+    IFontDisp *d = NULL;
+    IConnectionPointContainer *cpc = NULL;
+    IConnectionPoint *cp = NULL;
+    NotifySink sink = {&notify_vtbl};
+    BSTR name = NULL;
+    CY cy;
+    BOOL b = 0;
+    SHORT w = 0;
+    HFONT hf = 0;
+    DWORD cookie = 0;
+    DISPID id = 0;
+    LPOLESTR nm = L"size";
+    VARIANT v;
+    DISPPARAMS none = {NULL, NULL, 0, 0};
+    HRESULT hr;
+
+    fd.cySize.int64 = 120000;
+    hr = OleCreateFontIndirect(&fd, &IID_IFont, (void **)&f);
+    checkv("OleCreateFontIndirect", hr == S_OK && f, hr);
+    if (!f)
+        return;
+    check("IFont: its name, size, weight, italic", IFont_get_Name(f, &name) == S_OK && wstr_is(name, L"Arial")
+        && IFont_get_Size(f, &cy) == S_OK && cy.int64 == 120000 && IFont_get_Bold(f, &b) == S_OK && b
+        && IFont_get_Weight(f, &w) == S_OK && w == FW_BOLD && IFont_get_Italic(f, &b) == S_OK && b);
+    SysFreeString(name);
+    check("IFont::get_hFont", IFont_get_hFont(f, &hf) == S_OK && hf);
+    check("a property change reaches IPropertyNotifySink",
+        IFont_QueryInterface(f, &IID_IConnectionPointContainer, (void **)&cpc) == S_OK
+        && IConnectionPointContainer_FindConnectionPoint(cpc, &IID_IPropertyNotifySink, &cp) == S_OK
+        && IConnectionPoint_Advise(cp, (IUnknown *)&sink, &cookie) == S_OK
+        && IFont_put_Italic(f, FALSE) == S_OK && sink.changed == 1 && sink.last == DISPID_FONT_ITALIC
+        && IConnectionPoint_Unadvise(cp, cookie) == S_OK && IFont_put_Italic(f, TRUE) == S_OK && sink.changed == 1);
+    if (cp)
+        IConnectionPoint_Release(cp);
+    if (cpc)
+        IConnectionPointContainer_Release(cpc);
+    VariantInit(&v);
+    check("IFontDisp: a property by name", IFont_QueryInterface(f, &IID_IFontDisp, (void **)&d) == S_OK
+        && IFontDisp_GetIDsOfNames(d, &IID_NULL, &nm, 1, 0, &id) == S_OK && id == DISPID_FONT_SIZE
+        && IFontDisp_Invoke(d, id, &IID_NULL, 0, DISPATCH_PROPERTYGET, &none, &v, NULL, NULL) == S_OK && V_VT(&v) == VT_CY
+        && V_CY(&v).int64 == 120000);
+    if (d)
+        IFontDisp_Release(d);
+    check("IFont::Clone, IsEqual", IFont_Clone(f, &c) == S_OK && c && IFont_IsEqual(f, c) == S_OK
+        && IFont_put_Bold(c, FALSE) == S_OK && IFont_IsEqual(f, c) == S_FALSE);
+    if (c)
+        IFont_Release(c);
+    check("the last Release", IFont_Release(f) == 0);
+}
+
 static void com_out_of_process(void)
 {
     com_types();
     com_create();
     com_ole2();
+    com_font();
     com_remote();
 }

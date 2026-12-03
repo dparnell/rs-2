@@ -45,6 +45,7 @@ RegisterActiveObject=__w32t_RegisterActiveObject @33
 RevokeActiveObject=__w32t_RevokeActiveObject @34
 GetActiveObject=__w32t_GetActiveObject @35
 DispCallFunc=__w32t_DispCallFunc @146
+OleCreateFontIndirect=__w32t_OleCreateFontIndirect @420
 CreateTypeLib=__w32t_CreateTypeLib @160
 LoadTypeLib=__w32t_LoadTypeLib @161
 LoadRegTypeLib=__w32t_LoadRegTypeLib @162

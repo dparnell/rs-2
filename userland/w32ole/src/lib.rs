@@ -42,6 +42,7 @@ mod bstr;
 mod com;
 mod create;
 mod errinfo;
+mod font;
 mod invoke;
 mod msft;
 mod msftw;

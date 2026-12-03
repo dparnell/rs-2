@@ -44,6 +44,7 @@ RegisterActiveObject @33
 RevokeActiveObject @34
 GetActiveObject @35
 DispCallFunc @146
+OleCreateFontIndirect @420
 CreateTypeLib @160
 LoadTypeLib @161
 LoadRegTypeLib @162

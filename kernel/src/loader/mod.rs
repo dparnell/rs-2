@@ -950,6 +950,8 @@ pub const WIN32_MODULES: &[(&str, &str)] = &[
     ("ADVAPI32", "W32ADV"),
     ("OLE32", "W32OLE"),
     ("OLEAUT32", "W32OLE"),
+    // OLEPRO32's functions (the font object...) are OLEAUT32's too.
+    ("OLEPRO32", "W32OLE"),
     ("COMCTL32", "W32CCTL"),
     ("WSOCK32", "W32SOCK"),
     ("WS2_32", "W32SOCK"),
@@ -972,7 +974,6 @@ pub const WIN32_MODULES: &[(&str, &str)] = &[
     // W32STUB's polite stubs (docs/WIN32.md, "Polite stubs"). The list is
     // tools/scripts/gen_w32_stubs.py's, less the DLLs above.
     ("OLEDLG", STUB_DLL),
-    ("OLEPRO32", STUB_DLL),
     ("IMAGEHLP", STUB_DLL),
     ("SHLWAPI", STUB_DLL),
     ("WINMM", STUB_DLL),
