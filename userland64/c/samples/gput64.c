@@ -154,13 +154,21 @@ static void gl_tests(void) {
     glUseProgram(p);
     glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, tri);
     ULONG t0 = ms();
-    for (int i = 0; i < 1000; i++) {
-        glClear(GL_COLOR_BUFFER_BIT);
-        glDrawArrays(GL_TRIANGLES, 0, 3);
+    int done = 0;
+    unsigned char cx[4];
+    for (int stage = 1; stage <= 1000; stage *= 10) {
+        for (; done < stage; done++) {
+            glClear(GL_COLOR_BUFFER_BIT);
+            glDrawArrays(GL_TRIANGLES, 0, 3);
+        }
+        glFinish();
+        pixel(32, 30, px);
+        pixel(2, 2, cx);
+        printf("gput64: after %d draw(s), %u ms: centre %d %d %d, corner %d %d %d\n", done, (unsigned)(ms() - t0), px[0], px[1],
+               px[2], cx[0], cx[1], cx[2]);
+        fflush(stdout);
     }
-    glFinish();
     ULONG took = ms() - t0;
-    pixel(32, 30, px);
     GLenum ge = glGetError();
     snprintf(what, sizeof what, "1000 clears and draws in %u ms: centre %d %d %d, GL error %#x", (unsigned)took, px[0], px[1],
              px[2], ge);
