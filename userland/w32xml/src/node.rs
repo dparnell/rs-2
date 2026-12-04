@@ -272,6 +272,9 @@ unsafe extern "C" fn clone_node(this: This, deep: i32, out: *mut u32) -> u32 {
         t.sel_ns_text = d.sel_ns_text.clone();
         t.sel_lang = d.sel_lang.clone();
         t.entities = d.entities.clone();
+        t.dtd = d.dtd.clone();
+        t.schemas = d.schemas;
+        add_ref(t.schemas);
         if deep {
             for k in d.nodes[0].children.clone() {
                 let c = t.copy_from(d, k, true);
@@ -348,12 +351,30 @@ unsafe extern "C" fn get_true(_this: This, out: *mut i16) -> u32 {
     put_bool(out, true)
 }
 
-unsafe extern "C" fn get_null_obj(_this: This, out: *mut u32) -> u32 {
-    put_obj(out, 0)
+/// An attribute its DTD or schema added is not `specified`.
+unsafe extern "C" fn get_specified(this: This, out: *mut i16) -> u32 {
+    let (d, n, _) = me(this);
+    put_bool(out, !(d.kind(n) == ATTRIBUTE && d.defaulted.contains(&n)))
+}
+
+/// Its XDR declaration (ElementType, AttributeType).
+unsafe extern "C" fn get_definition(this: This, out: *mut u32) -> u32 {
+    let (d, n, _) = me(this);
+    match crate::dt::definition(d, n) {
+        Some((sd, sn)) => put_obj(out, node_obj(sd, sn)),
+        None => put_obj(out, 0),
+    }
 }
 
 unsafe extern "C" fn get_typed_value(this: This, out: *mut Variant) -> u32 {
     let (d, n, _) = me(this);
+    if let Some(t) = crate::dt::data_type(d, n) {
+        let text = if d.kind(n) == ELEMENT { node_text(d, n) } else { d.text(n) };
+        return match crate::dt::typed(&t, &text) {
+            Ok(v) => put_var(out, v),
+            Err(m) => err(E_FAIL, &m),
+        };
+    }
     match d.kind(n) {
         ELEMENT => put_var(out, Variant::str(&node_text(d, n))),
         k if has_value(k) => put_var(out, Variant::str(&d.nodes[n].value)),
@@ -363,16 +384,33 @@ unsafe extern "C" fn get_typed_value(this: This, out: *mut Variant) -> u32 {
 
 unsafe extern "C" fn put_typed_value(this: This, v: Variant) -> u32 {
     let (d, n, _) = me(this);
-    let Some(s) = v.to_string() else { return E_INVALIDARG };
+    let s = match crate::dt::data_type(d, n) {
+        Some(t) => match crate::dt::text_of(&t, &v) {
+            Ok(s) => s,
+            Err(m) => return err(E_FAIL, &m),
+        },
+        None => match v.to_string() {
+            Some(s) => s,
+            None => return E_INVALIDARG,
+        },
+    };
     set_text(d, n, &s)
 }
 
-unsafe extern "C" fn get_data_type(_this: This, out: *mut Variant) -> u32 {
-    put_var(out, Variant::null())
+unsafe extern "C" fn get_data_type(this: This, out: *mut Variant) -> u32 {
+    let (d, n, _) = me(this);
+    match crate::dt::data_type(d, n) {
+        Some(t) => put_var(out, Variant::str(&t)),
+        None => put_var(out, Variant::null()),
+    }
 }
 
-unsafe extern "C" fn put_data_type(_this: This, _s: u32) -> u32 {
-    S_OK
+unsafe extern "C" fn put_data_type(this: This, s: u32) -> u32 {
+    let (d, n, _) = me(this);
+    match crate::dt::set_type(d, n, &from_bstr(s)) {
+        Ok(()) => S_OK,
+        Err(m) => err(E_FAIL, &m),
+    }
 }
 
 unsafe extern "C" fn get_xml(this: This, out: *mut u32) -> u32 {
@@ -733,7 +771,8 @@ com_thunks! {
     __n_get_text => get_text, 8;
     __n_put_text => put_text, 8;
     __n_true => get_true, 8;
-    __n_null_obj => get_null_obj, 8;
+    __n_specified => get_specified, 8;
+    __n_definition => get_definition, 8;
     __n_get_typed => get_typed_value, 8;
     __n_put_typed => put_typed_value, 20;
     __n_get_dtype => get_data_type, 8;
@@ -800,8 +839,8 @@ pub const COMMON: [Fp; 43] = [
     __n_type_string,
     __n_get_text,
     __n_put_text,
-    __n_true,
-    __n_null_obj,
+    __n_specified,
+    __n_definition,
     __n_get_typed,
     __n_put_typed,
     __n_get_dtype,
