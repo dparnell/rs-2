@@ -167,15 +167,18 @@ static void gl_tests(void) {
         pixel(2, 2, a);
         pixel(32, 30, b);
         printf("gput64: then a triangle: corner %d %d %d, centre %d %d %d\n", a[0], a[1], a[2], b[0], b[1], b[2]);
+        setenv("RS2DRM_TRACE", "2", 1);
         glClearColor(0.0f, 0.0f, 1.0f, 1.0f);
         glClear(GL_COLOR_BUFFER_BIT);
         glFinish();
+        fprintf(stderr, "gput64: --- blue clear finished; reading\n");
         pixel(2, 2, a);
         printf("gput64: blue clear and glFinish: corner %d %d %d\n", a[0], a[1], a[2]);
         glClearColor(1.0f, 1.0f, 0.0f, 1.0f);
         glClear(GL_COLOR_BUFFER_BIT);
         glFlush();
         pixel(2, 2, a);
+        setenv("RS2DRM_TRACE", "1", 1);
         printf("gput64: yellow clear and glFlush: corner %d %d %d\n", a[0], a[1], a[2]);
         glClearColor(0.25f, 0.5f, 0.75f, 1.0f);
         fflush(stdout);
@@ -482,7 +485,7 @@ int main(int argc, char **argv) {
     if (!only_vk)
         gl_tests();
     if (intel && !only_gl && !only_vk) {
-        static const char *const modes[] = {"nofc", "noccs"};
+        static const char *const modes[] = {"sync"};
         for (unsigned i = 0; i < sizeof modes / sizeof modes[0]; i++) {
             printf("gput64: the OpenGL ES tests again with INTEL_DEBUG=%s\n", modes[i]);
             fflush(stdout);
