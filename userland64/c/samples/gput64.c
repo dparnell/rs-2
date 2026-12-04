@@ -153,6 +153,30 @@ static void gl_tests(void) {
     /* Many draws. */
     glUseProgram(p);
     glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, tri);
+    {
+        unsigned char a[4], b[4];
+        glClearColor(0.0f, 1.0f, 0.0f, 1.0f);
+        glClear(GL_COLOR_BUFFER_BIT);
+        pixel(2, 2, a);
+        pixel(32, 30, b);
+        printf("gput64: green clear: corner %d %d %d, centre %d %d %d\n", a[0], a[1], a[2], b[0], b[1], b[2]);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+        pixel(2, 2, a);
+        pixel(32, 30, b);
+        printf("gput64: then a triangle: corner %d %d %d, centre %d %d %d\n", a[0], a[1], a[2], b[0], b[1], b[2]);
+        glClearColor(0.0f, 0.0f, 1.0f, 1.0f);
+        glClear(GL_COLOR_BUFFER_BIT);
+        glFinish();
+        pixel(2, 2, a);
+        printf("gput64: blue clear and glFinish: corner %d %d %d\n", a[0], a[1], a[2]);
+        glClearColor(1.0f, 1.0f, 0.0f, 1.0f);
+        glClear(GL_COLOR_BUFFER_BIT);
+        glFlush();
+        pixel(2, 2, a);
+        printf("gput64: yellow clear and glFlush: corner %d %d %d\n", a[0], a[1], a[2]);
+        glClearColor(0.25f, 0.5f, 0.75f, 1.0f);
+        fflush(stdout);
+    }
     ULONG t0 = ms();
     int done = 0;
     unsigned char cx[4];

@@ -417,6 +417,23 @@ pub fn report(f: &TrapFrame, p: &Process, t: &Thread, sys: &str, what: &str, cod
     crate::println!("RSI={:016x} RDI={:016x} RBP={:016x} R8 ={:016x}", f.rsi, f.rdi, f.rbp, f.r8);
     crate::println!("R9 ={:016x} R10={:016x} R11={:016x} R12={:016x}", f.r9, f.r10, f.r11, f.r12);
     crate::println!("R13={:016x} R14={:016x} R15={:016x}", f.r13, f.r14, f.r15);
+    if let Some((_, obj, off, name)) = u32::try_from(f.rip).ok().and_then(|a| super::xproc::module_at(p, a)) {
+        crate::println!("RIP is in {name}, object {obj}, offset {off:#x}");
+    }
+    let mut stack = [0u8; 8 * 128];
+    if p.space.lock().read_bytes64(f.rsp, &mut stack) {
+        let mut found = 0;
+        for (i, q) in stack.chunks_exact(8).enumerate() {
+            let v = u64::from_le_bytes(q.try_into().unwrap());
+            if let Some((_, 0, off, name)) = u32::try_from(v).ok().and_then(|a| super::xproc::module_at(p, a)) {
+                crate::println!("  [rsp+{:#x}] {v:#x}: {name} object 0 offset {off:#x}", i * 8);
+                found += 1;
+                if found == 12 {
+                    break;
+                }
+            }
+        }
+    }
     let msg = alloc::format!("\r\n{sys}: A program generated an {what}.\r\n{} at {:#x}\r\n", p.exe.name, f.rip);
     crate::console::write(msg.as_bytes());
 }
