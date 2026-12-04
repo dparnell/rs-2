@@ -3440,6 +3440,128 @@ static IXMLDOMDocument *xml_doc(const char *text)
     return d;
 }
 
+/* The thread's error info after a failed call: its description (and
+ * that the source is msxml3.dll). */
+static void check_err(const char *what, HRESULT h, const char *want)
+{
+    IErrorInfo *ei = NULL;
+    BSTR src = NULL, desc = NULL;
+    int ok;
+    if (SUCCEEDED(h) || GetErrorInfo(0, &ei) != S_OK || !ei) {
+        checkv(what, 0, h);
+        return;
+    }
+    IErrorInfo_GetSource(ei, &src);
+    IErrorInfo_GetDescription(ei, &desc);
+    IErrorInfo_Release(ei);
+    ok = bs_eq(src, "msxml3.dll") && bs_eq(desc, want);
+    checkv(what, ok, h);
+    if (!ok) {
+        bs_say("source", src);
+        bs_say("description", desc);
+    }
+    SysFreeString(src);
+    SysFreeString(desc);
+}
+
+static void msxml_errors(void)
+{
+    IXMLDOMDocument *d = xml_doc("<r><a/></r>");
+    IXMLDOMElement *e = NULL;
+    IXMLDOMNodeList *l = NULL;
+    IXMLDOMNode *got = NULL, *a = NULL;
+    ISupportErrorInfo *sei = NULL;
+    IUnknown *u1 = NULL, *u2 = NULL;
+    BSTR b = NULL;
+    HRESULT h;
+    check("errinfo: document", d != NULL);
+    if (!d)
+        return;
+    /* ISupportErrorInfo: a tear-off with the object's identity. */
+    h = IXMLDOMDocument_QueryInterface(d, &IID_ISupportErrorInfo, (void **)&sei);
+    check("errinfo: QueryInterface(ISupportErrorInfo)", h == S_OK && sei);
+    if (sei) {
+        check("errinfo: InterfaceSupportsErrorInfo", ISupportErrorInfo_InterfaceSupportsErrorInfo(sei, &IID_IXMLDOMDocument) == S_OK);
+        ISupportErrorInfo_QueryInterface(sei, &IID_IUnknown, (void **)&u1);
+        IXMLDOMDocument_QueryInterface(d, &IID_IUnknown, (void **)&u2);
+        check("errinfo: the tear-off's identity", u1 && u1 == u2);
+        if (u1)
+            IUnknown_Release(u1);
+        if (u2)
+            IUnknown_Release(u2);
+        ISupportErrorInfo_Release(sei);
+    }
+    /* A second document element. */
+    IXMLDOMDocument_createElement(d, L"b", &e);
+    h = e ? IXMLDOMDocument_appendChild(d, (IXMLDOMNode *)e, &got) : E_FAIL;
+    check_err("errinfo: a second document element", h, "Only one top level element is allowed in an XML document.\r\n");
+    if (got)
+        IXMLDOMNode_Release(got);
+    /* An element under itself. */
+    IXMLDOMDocument_selectSingleNode(d, L"/r", &a);
+    got = NULL;
+    h = a ? IXMLDOMNode_appendChild(a, a, &got) : E_FAIL;
+    check_err("errinfo: a node under itself", h, "Inserting a Node or its ancestor under itself is not allowed.\r\n");
+    if (got)
+        IXMLDOMNode_Release(got);
+    /* Removing what is not a child. */
+    got = NULL;
+    h = a && e ? IXMLDOMNode_removeChild(a, (IXMLDOMNode *)e, &got) : E_FAIL;
+    check_err("errinfo: removeChild of a non-child", h, "The parameter Node is not a child of this Node.\r\n");
+    if (a)
+        IXMLDOMNode_Release(a);
+    if (e)
+        IXMLDOMElement_Release(e);
+    /* Names. */
+    e = NULL;
+    h = IXMLDOMDocument_createElement(d, L"1abc", &e);
+    check_err("errinfo: a name's first character", h, "This name may not begin with the '1' character:\r\n\r\n-->1abc<--\r\n");
+    h = IXMLDOMDocument_createElement(d, L"p:9x", &e);
+    check_err("errinfo: a local name's first character", h, "This name may not begin with the '9' character:\r\n\r\np:-->9x<--\r\n");
+    h = IXMLDOMDocument_createElement(d, L"a b", &e);
+    check_err("errinfo: a character in a name", h, "This name may not contain the ' ' character:\r\n\r\na--> <--b\r\n");
+    /* A query that is not one. */
+    h = IXMLDOMDocument_selectNodes(d, L"//[", &l);
+    check_err("errinfo: selectNodes", h, "Invalid query or unknown method.\r\n-->//[<--\r\n");
+    /* The XSLT processor's complaint. */
+    {
+        IXMLDOMDocument *bad = xml_doc("<notxsl/>");
+        h = bad ? IXMLDOMDocument_transformNode(d, (IXMLDOMNode *)bad, &b) : S_OK;
+        check_err("errinfo: transformNode", h, "Not a stylesheet\r\n");
+        if (bad)
+            IXMLDOMDocument_Release(bad);
+    }
+    /* Late bound: the description in the EXCEPINFO. */
+    {
+        IDispatch *disp = NULL;
+        WCHAR w[] = L"createElement";
+        LPOLESTR names[1] = {w};
+        DISPID id = 0;
+        VARIANT arg, res;
+        DISPPARAMS dp = {&arg, NULL, 1, 0};
+        EXCEPINFO ex;
+        IXMLDOMDocument_QueryInterface(d, &IID_IDispatch, (void **)&disp);
+        if (disp)
+            IDispatch_GetIDsOfNames(disp, &IID_NULL, names, 1, 0, &id);
+        V_VT(&arg) = VT_BSTR;
+        V_BSTR(&arg) = SysAllocString(L"<x>");
+        VariantInit(&res);
+        memset(&ex, 0, sizeof ex);
+        h = disp ? IDispatch_Invoke(disp, id, &IID_NULL, 0, DISPATCH_METHOD, &dp, &res, &ex, NULL) : E_FAIL;
+        check("errinfo: Invoke fails with DISP_E_EXCEPTION", h == DISP_E_EXCEPTION && ex.scode == E_FAIL);
+        check("errinfo: EXCEPINFO's source and description",
+              bs_eq(ex.bstrSource, "msxml3.dll") && bs_eq(ex.bstrDescription, "This name may not begin with the '<' character:\r\n\r\n--><x><--\r\n"));
+        SysFreeString(ex.bstrSource);
+        SysFreeString(ex.bstrDescription);
+        SysFreeString(ex.bstrHelpFile);
+        VariantClear(&arg);
+        VariantClear(&res);
+        if (disp)
+            IDispatch_Release(disp);
+    }
+    IXMLDOMDocument_Release(d);
+}
+
 static void msxml_xslt(void)
 {
     IXMLDOMDocument *src, *xsl, *wd, *res = NULL, *bad;
@@ -3689,6 +3811,7 @@ int main(int argc, char **argv)
     msxml();
     msxml_late();
     msxml_xslt();
+    msxml_errors();
     snprintf(b, sizeof b, "adv32 done: %d failure(s) in %d checks", failures, checks);
     say(b);
     return failures;

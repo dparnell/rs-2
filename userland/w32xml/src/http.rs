@@ -160,6 +160,11 @@ fn me<'a>(this: This) -> &'a mut HttpObj {
 }
 
 const E_PENDING: u32 = 0x8000_000A;
+const E_UNEXPECTED: u32 = 0x8000_FFFF;
+
+fn pending() -> u32 {
+    err(E_PENDING, "The data necessary to complete this operation is not yet available.")
+}
 
 unsafe extern "C" fn open(this: This, method: u32, url: u32, _async: Variant, _user: Variant, _pw: Variant) -> u32 {
     let o = me(this);
@@ -174,7 +179,7 @@ unsafe extern "C" fn open(this: This, method: u32, url: u32, _async: Variant, _u
 unsafe extern "C" fn set_header(this: This, k: u32, v: u32) -> u32 {
     let o = me(this);
     if o.ready != 1 {
-        return E_FAIL;
+        return err(E_UNEXPECTED, "This method cannot be called until the open method has been called.");
     }
     o.headers.push((from_bstr(k), from_bstr(v)));
     S_OK
@@ -182,7 +187,7 @@ unsafe extern "C" fn set_header(this: This, k: u32, v: u32) -> u32 {
 
 unsafe extern "C" fn get_header(this: This, k: u32, out: *mut u32) -> u32 {
     let o = me(this);
-    let Some(r) = &o.resp else { return E_PENDING };
+    let Some(r) = &o.resp else { return pending() };
     let want = from_bstr(k);
     let v = r.headers.split("\r\n").find_map(|l| {
         let (n, v) = l.split_once(':')?;
@@ -194,14 +199,14 @@ unsafe extern "C" fn get_header(this: This, k: u32, out: *mut u32) -> u32 {
 unsafe extern "C" fn all_headers(this: This, out: *mut u32) -> u32 {
     match &me(this).resp {
         Some(r) => put_bstr(out, &r.headers),
-        None => E_PENDING,
+        None => pending(),
     }
 }
 
 unsafe extern "C" fn send_m(this: This, body: Variant) -> u32 {
     let o = me(this);
     if o.ready != 1 {
-        return E_FAIL;
+        return err(E_UNEXPECTED, "This method cannot be called until the open method has been called.");
     }
     let v = body.deref();
     let data: Vec<u8> = if v.vt == VT_ARRAY | VT_UI1 && v.lo != 0 {
@@ -232,8 +237,8 @@ unsafe extern "C" fn send_m(this: This, body: Variant) -> u32 {
     if ok {
         S_OK
     } else {
-        log(&alloc::format!("w32xml: XMLHTTP {} {}: no answer", o.method, o.url));
-        0x800C_0005 // INET_E_RESOURCE_NOT_FOUND
+        // INET_E_RESOURCE_NOT_FOUND
+        err(0x800C_0005, &alloc::format!("The system cannot locate the resource specified ({} {}).", o.method, o.url))
     }
 }
 
@@ -245,14 +250,14 @@ unsafe extern "C" fn abort(this: This) -> u32 {
 unsafe extern "C" fn status(this: This, out: *mut i32) -> u32 {
     match &me(this).resp {
         Some(r) => put_i32(out, r.status),
-        None => E_PENDING,
+        None => pending(),
     }
 }
 
 unsafe extern "C" fn status_text(this: This, out: *mut u32) -> u32 {
     match &me(this).resp {
         Some(r) => put_bstr(out, &r.status_text),
-        None => E_PENDING,
+        None => pending(),
     }
 }
 
@@ -270,12 +275,12 @@ unsafe extern "C" fn response_xml(this: This, out: *mut u32) -> u32 {
 unsafe extern "C" fn response_text(this: This, out: *mut u32) -> u32 {
     match &me(this).resp {
         Some(r) => put_bstr(out, &crate::enc::decode(&r.body)),
-        None => E_PENDING,
+        None => pending(),
     }
 }
 
 unsafe extern "C" fn response_body(this: This, out: *mut Variant) -> u32 {
-    let Some(r) = &me(this).resp else { return E_PENDING };
+    let Some(r) = &me(this).resp else { return pending() };
     let sa = unsafe { SafeArrayCreateVector(VT_UI1, 0, r.body.len() as u32) };
     if sa == 0 {
         return E_OUTOFMEMORY;
