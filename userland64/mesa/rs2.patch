@@ -3911,15 +3911,16 @@ index 0000000..da8f391
 +#endif
 diff --git a/src/rs2drm/xf86drm_rs2.c b/src/rs2drm/xf86drm_rs2.c
 new file mode 100644
-index 0000000..9c0bf49
+index 0000000..438054e
 --- /dev/null
 +++ b/src/rs2drm/xf86drm_rs2.c
-@@ -0,0 +1,746 @@
+@@ -0,0 +1,772 @@
 +/*
 + * Copyright 2026 rs2 authors
 + * SPDX-License-Identifier: MIT
 + */
 +#include <errno.h>
++#include <stdio.h>
 +#include <stdlib.h>
 +#include <string.h>
 +#include <time.h>
@@ -4158,8 +4159,8 @@ index 0000000..9c0bf49
 +   return 0;
 +}
 +
-+int
-+drmIoctl(int fd, unsigned long request, void *arg)
++static int
++rs2_ioctl(int fd, unsigned long request, void *arg)
 +{
 +   if (!rs2drmIsDevice(fd)) {
 +      errno = EBADF;
@@ -4246,6 +4247,31 @@ index 0000000..9c0bf49
 +      errno = ENOSYS;
 +      return -1;
 +   }
++}
++
++int
++drmIoctl(int fd, unsigned long request, void *arg)
++{
++   static int trace = -1;
++   if (trace < 0)
++      trace = getenv("RS2DRM_TRACE") != NULL;
++   int r = rs2_ioctl(fd, request, arg);
++   if (r && trace) {
++      int e = errno;
++      unsigned nr = _IOC_NR(request);
++      unsigned long extra = 0;
++      if (nr == DRM_COMMAND_BASE + DRM_I915_GETPARAM)
++         extra = (unsigned long)((drm_i915_getparam_t *)arg)->param;
++      else if (nr == DRM_COMMAND_BASE + DRM_I915_GEM_CONTEXT_SETPARAM ||
++               nr == DRM_COMMAND_BASE + DRM_I915_GEM_CONTEXT_GETPARAM)
++         extra = (unsigned long)((struct drm_i915_gem_context_param *)arg)->param;
++      else if (nr == DRM_COMMAND_BASE + DRM_I915_QUERY &&
++               ((struct drm_i915_query *)arg)->items_ptr)
++         extra = (unsigned long)((struct drm_i915_query_item *)(uintptr_t)((struct drm_i915_query *)arg)->items_ptr)->query_id;
++      fprintf(stderr, "rs2drm: ioctl %#lx (nr %#x, %#lx) failed: errno %d\n", request, nr, extra, e);
++      errno = e;
++   }
++   return r;
 +}
 +
 +int
