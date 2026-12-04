@@ -355,7 +355,8 @@ fn run_xslt(this: This, style: u32) -> Result<crate::xslt::Output, u32> {
         let bytes = if lower.starts_with("http://") { crate::http::fetch(url) } else { crate::docm::read_file(url) }?;
         Some(crate::enc::decode(&bytes))
     };
-    crate::xslt::run(d, n, unsafe { &*sd }, si, &load).map_err(|e| {
+    let sty = if core::ptr::eq(sd, d as *const Doc) { None } else { Some(unsafe { &*sd }) };
+    crate::xslt::run(d, n, sty, si, &load).map_err(|e| {
         log(&alloc::format!("w32xml: XSLT: {e}"));
         E_FAIL
     })

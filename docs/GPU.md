@@ -1151,8 +1151,8 @@ Stages:
    another context and the kernel's went on; no frames or GTT pages
    leaked. The boot also had one stray GTT entry in the driver's window,
    which the stage 2 check now ignores.
-4. **Interface** (`kernel/src/api/gpu_i915.rs`, written; not yet run
-   on the Surface): RS2API 710-712, the calls virgl's interface uses,
+4. **Interface** (`kernel/src/api/gpu_i915.rs`, done: I915T64 11/11 on
+   the Surface, build 1864): RS2API 710-712, the calls virgl's interface uses,
    with Linux's DRM_I915_* request numbers and structures. Rs2GpuOpen
    gives an i915 handle (from 0x40000000) when there is no virgl GPU and
    the Intel driver runs; a handle is an open DRM file with its BOs,
@@ -1176,18 +1176,39 @@ Stages:
    other engines, BOs shared between processes; requests run one at a
    time, and BOs take room in the 32-bit shared arena (as virgl's do).
    I915T64.EXE (`userland64/c/samples/i915t64.c`) checks it all without
-   Mesa.
-5. **Mesa**: `iris` and `intel` (anv) in `userland64/mesa/build.sh`, the
-   shim, EGL and VULKAN.DLL picking them; wgpu's Vulkan backend then
-   runs as is.
+   Mesa. On the Surface: 24 EUs in 3 subslices from both GETPARAM and
+   the topology query, a 12 MHz timestamp, softpinned and kernel-placed
+   batches, timeline fences, 200 waited-for batches in 162 ms, a second
+   context on its own address space kept apart, and a hanging batch reset
+   after about 2.2 s with its context refused while the default one went
+   on. The first run (build 1863) failed three checks: the kernel read
+   `i915_user_extension` as 24 bytes instead of 32.
+5. **Mesa** (written; not yet run on the Surface): iris in EGL.DLL and
+   anv as ANVVK.DLL (`userland64/mesa/build.sh`, README there). Mesa's
+   libdrm calls go to `src/rs2drm`, a small libdrm over Rs2GpuIoctl (DRM
+   request numbers decoded, i915's passed on, sync objects to rs2's);
+   buffer maps are the kernel's MMAP_OFFSET mappings; EGL tries iris
+   first and VULKAN.DLL loads ANVVK.DLL when Rs2GpuOpen gives an Intel
+   handle. Frames reach windows through the CPU for now (iris maps the
+   frame; anv uses the common WSI's CPU images), which stage 6 replaces.
+   The kernel side: a binary sync object signalled by a batch gets that
+   batch as its new payload (as Linux replaces a syncobj's fence), and
+   buffers take their addresses in the high shared arena. The OpenCL
+   kernels iris and anv carry are compiled on the build machine by
+   `mesa_clc` and `vtn_bindgen2` (Homebrew's LLVM 23). GPUT64.EXE checks
+   both APIs without a window: on a pbuffer a clear, a triangle, a
+   texture and 1000 draws; in Vulkan a buffer fill, an image clear copied
+   out, 100 submissions and a timeline semaphore. wgpu's Vulkan backend
+   should then run as is.
 6. **Present**: copy finished frames into the firmware framebuffer
    (the plane's surface already lives in the GTT) with the copy engine,
    so the display engine stays the firmware's. Modesetting later.
 
 Test recipe: build the live stick with
 `cargo xtask iso --dist --release -o work/rs2-live.iso --cmdline 'bootlog bootdiag igfxtest'`
-(add `init=RS2\I915T64.EXE` to run the interface test in place of the
-desktop),
+(add `conlog init=RS2\I915T64.EXE` to run the interface test in place
+of the desktop, its PASS/FAIL lines going into the log too, or
+`conlog init=RS2\GPUT64.EXE` for Mesa's drivers),
 boot the Surface from it, and read the `igfx:` lines of `\RS2\BOOT.LOG`
 on the stick (or `LIVEBOOT.LOG`, see SURFACE-PRO-4.md).
 

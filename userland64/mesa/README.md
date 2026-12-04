@@ -7,9 +7,11 @@ and Vulkan (`C:\RS2\DLL64\VULKAN.DLL`, lavapipe), rendered by llvmpipe
 
 - `build.sh`: fetches Mesa (https://archive.mesa3d.org, release 26.3.1,
   SHA-256 in the script) into `work/mesa`, applies `rs2.patch`,
-  cross-builds it with Meson, and leaves `EGL.DLL`, `VULKAN.DLL` and the
-  Khronos headers in `target/mesa64`. `cargo xtask build` puts them and
-  GLDEMO64.EXE and VKDEMO64.EXE on the boot volume when they are there.
+  cross-builds it with Meson, and leaves `EGL.DLL`, `VULKAN.DLL`,
+  `VNVK.DLL`, `ANVVK.DLL` and the Khronos headers in `target/mesa64`.
+  `cargo xtask build` puts them and GLDEMO64.EXE, VKDEMO64.EXE and
+  GPUT64.EXE (both APIs without a window) on the boot volume when they
+  are there.
 - `rs2cc`: Meson's C and C++ compiler: clang with cc64's flags for
   compiling, cc64 for linking (GNU-style options turned into cc64's).
 - `rs2.patch`: rs2's changes to Mesa (MIT licence, as Mesa's own files):
@@ -31,11 +33,40 @@ and Vulkan (`C:\RS2\DLL64\VULKAN.DLL`, lavapipe), rendered by llvmpipe
     windows; lavapipe offers it
   - small fixes: system memory (`os_misc.c`), drm.h's `<sys/ioctl.h>`,
     NO_REGEX, softpipe's lazy texture caches, weak pthread declarations
+  - the Intel Gen9 GPU (docs/GPU.md, stage 5): iris in EGL.DLL and anv as
+    ANVVK.DLL, on the kernel's i915-shaped interface (RS2API 710-712):
+    - `src/rs2drm`: the part of libdrm they use (`xf86drm.h`), built as
+      `dep_libdrm` when iris or anv is on: `drmIoctl` decodes Linux's DRM
+      request numbers, passes i915's to Rs2GpuIoctl and turns sync
+      object requests into rs2's (0x90-0x95; absolute timeouts made
+      relative, transfers waited for on the CPU); one PCI device,
+      `/dev/dri/renderD128`, when Rs2GpuOpen gives an Intel handle;
+      `rs2drmOpen`/`rs2drmDup`/`rs2drmClose` count references to a handle
+      (it cannot be dup'd like a file); PRIME and sync files fail
+    - `intel_ioctl` calls `drmIoctl`; buffer maps are the address
+      MMAP_OFFSET returns (the kernel maps each buffer once and unmaps it
+      on GEM_CLOSE), never munmap'd
+    - `src/gallium/winsys/iris/rs2`: the screen on its own handle, frames
+      shown by mapping them and drawing them in the window (as svga's
+      fallback); EGL tries iris first (`RS2_NO_IRIS=1` skips it)
+    - anv: its state table is one 1 GB mapping (pages are only taken when
+      touched) instead of a memfd mapped again as it grows; placed maps
+      (VK_EXT_map_memory_placed) are off; the dma-buf sync file check is
+      skipped; `VK_RS2_pm_surface` through the common WSI's CPU images;
+      VULKAN.DLL loads ANVVK.DLL when Rs2GpuOpen gives an Intel handle
+      (`RS2_VULKAN=intel`, `venus` or `lavapipe` to choose)
+    - `futex_wait`/`futex_wake` for rs2 (anv's pools use them): waiters
+      sleep on hashed condition variables; `vk_image.drm_format_mod` on
+      rs2
 
 LLVM: build.sh has userland64/llvm/build.sh build the libraries it needs
 into `work/mesa/llvm` (MESA_LLVM_DIR) and hands them to Meson as the `llvm`
 subproject Mesa falls back to without llvm-config. Host tools besides
-bison: `glslangValidator` (`brew install glslang`).
+bison: `glslangValidator` (`brew install glslang`), and for iris and anv's
+OpenCL kernels `mesa_clc` and `vtn_bindgen2`, which build.sh builds for the
+build machine into `work/mesa/host-build` from Homebrew's LLVM (`brew
+install llvm spirv-llvm-translator libclc pkgconf`; HOST_LLVM_DIR for
+another LLVM 23 with clang).
 
 Mesa's AGENTS.md asks AI agents not to write code comments in Mesa and to
 label AI-written commits; rs2.patch has no comments beyond licence headers

@@ -77,6 +77,9 @@ static const struct { int n; const char *s; } messages[] = {
     {EILSEQ, "Invalid character sequence"},
     {EOVERFLOW, "Value too large"},
     {ETIMEDOUT, "Timed out"},
+    {ETIME, "Timer expired"},
+    {ENOBUFS, "No buffer space available"},
+    {ECANCELED, "Operation canceled"},
     {ENOTSUP, "Not supported"},
 };
 

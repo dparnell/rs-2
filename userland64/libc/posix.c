@@ -10,6 +10,8 @@
 #include <sys/time.h>
 #include <sys/resource.h>
 #include <sys/ioctl.h>
+#include <poll.h>
+#include <time.h>
 #include <stdarg.h>
 #include <pwd.h>
 #include <sys/utsname.h>
@@ -274,6 +276,64 @@ int ioctl(int fd, unsigned long req, ...) {
         return 0;
     }
     return none(ENOTTY);
+}
+
+int poll(struct pollfd *fds, nfds_t n, int timeout) {
+    int ready = 0;
+    for (nfds_t i = 0; i < n; i++) {
+        struct stat st;
+        fds[i].revents = 0;
+        if (fds[i].fd < 0)
+            continue;
+        if (fstat(fds[i].fd, &st))
+            fds[i].revents = POLLNVAL;
+        else
+            fds[i].revents = fds[i].events & (POLLIN | POLLOUT | POLLRDNORM | POLLWRNORM);
+        if (fds[i].revents)
+            ready++;
+    }
+    if (ready)
+        return ready;
+    if (timeout < 0)
+        return none(EINVAL);
+    if (timeout)
+        DosSleep((ULONG)timeout);
+    return 0;
+}
+
+int ppoll(struct pollfd *fds, nfds_t n, const struct timespec *ts, const void *sigmask) {
+    (void)sigmask;
+    long long ms = -1;
+    if (ts) {
+        ms = (long long)ts->tv_sec * 1000 + (ts->tv_nsec + 999999) / 1000000;
+        if (ms > 0x7fffffff)
+            ms = 0x7fffffff;
+    }
+    return poll(fds, n, (int)ms);
+}
+
+int openat(int dirfd, const char *path, int flags, ...) {
+    va_list ap;
+    va_start(ap, flags);
+    int mode = flags & O_CREAT ? va_arg(ap, int) : 0;
+    va_end(ap);
+    int absolute = path && (path[0] == '/' || path[0] == '\\' || (path[0] && path[1] == ':'));
+    if (dirfd != AT_FDCWD && !absolute)
+        return none(ENOSYS);
+    return open(path, flags, mode);
+}
+
+int mkfifo(const char *path, mode_t mode) {
+    (void)path;
+    (void)mode;
+    return none(ENOSYS);
+}
+
+int mkfifoat(int dirfd, const char *path, mode_t mode) {
+    (void)dirfd;
+    (void)path;
+    (void)mode;
+    return none(ENOSYS);
 }
 
 /* dlopen(NULL) is the program as a whole: dlsym with that handle, or with

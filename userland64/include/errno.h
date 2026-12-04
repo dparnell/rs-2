@@ -43,6 +43,9 @@ _RS2_END
 #define ENOLCK 37
 #define ENOSYS 38
 #define ENOTEMPTY 39
+#define ETIME 62
+#define ENOBUFS 105
+#define ECANCELED 125
 #define EILSEQ 84
 #define EOVERFLOW 75
 #define ETIMEDOUT 110

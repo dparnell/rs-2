@@ -38,6 +38,9 @@ struct flock {
     pid_t l_pid;
 };
 int open(const char *, int, ...);
+/* openat: a directory descriptor other than AT_FDCWD is not supported
+ * for relative paths (ENOSYS). */
+int openat(int, const char *, int, ...);
 int creat(const char *, mode_t);
 int fcntl(int, int, ...);
 _RS2_END

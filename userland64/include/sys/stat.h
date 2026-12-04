@@ -58,6 +58,9 @@ int lstat(const char *__restrict, struct stat *__restrict);
 int chmod(const char *, mode_t);
 int fchmod(int, mode_t);
 int mkdir(const char *, mode_t);
+/* There are no FIFOs: mkfifo and mkfifoat fail with ENOSYS. */
+int mkfifo(const char *, mode_t);
+int mkfifoat(int, const char *, mode_t);
 mode_t umask(mode_t);
 #define UTIME_NOW ((1L << 30) - 1)
 #define UTIME_OMIT ((1L << 30) - 2)
