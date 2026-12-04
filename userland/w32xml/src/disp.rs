@@ -27,6 +27,17 @@ static DOC2: &[E] = &[
     E("getProperty", 205, b'M', 81, b"B", b"V"),
 ];
 
+/// IXMLDOMSchemaCollection.
+static SCHEMA_COLLECTION: &[E] = &[
+    E("add", 2, b'M', 7, b"BV", b""),
+    E("get", 3, b'M', 8, b"B", b"N"),
+    E("remove", 4, b'M', 9, b"B", b""),
+    E("length", 5, b'G', 10, b"", b"I"),
+    E("namespaceURI", 0, b'G', 11, b"I", b"B"),
+    E("addCollection", 6, b'M', 12, b"N", b""),
+    E("_newEnum", -4, b'G', 13, b"", b"N"),
+];
+
 fn tables(this: u32) -> [&'static [E]; 2] {
     let h = unsafe { &*(this as *const Hdr) };
     match h.tag {
@@ -51,6 +62,7 @@ fn tables(this: u32) -> [&'static [E]; 2] {
         T_ERR => [DOM_PARSE_ERROR, &[]],
         T_IMPL => [DOM_IMPLEMENTATION, &[]],
         T_HTTP => [HTTP_REQUEST, &[]],
+        T_SCOLL => [SCHEMA_COLLECTION, &[]],
         _ => [&[], &[]],
     }
 }

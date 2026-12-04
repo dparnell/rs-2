@@ -1296,7 +1296,7 @@ fn html(out: &Doc, n: usize, s: &mut String, raw_parent: bool) {
 /// Runs the stylesheet (`si` in `sty`: its document or its element) on
 /// `n` in `src`.
 /// Where a module's href leads, from the URL of the module naming it.
-fn resolve(base: &str, href: &str) -> String {
+pub fn resolve(base: &str, href: &str) -> String {
     let b = href.as_bytes();
     let absolute = href.contains("://") || href.starts_with('/') || href.starts_with('\\') || (b.len() > 1 && b[1] == b':');
     if absolute || base.is_empty() {

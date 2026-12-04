@@ -4,6 +4,7 @@
 //! and IEnumVARIANT for _newEnum.
 
 use alloc::boxed::Box;
+use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::com::*;
@@ -250,24 +251,34 @@ pub struct EnumObj {
     doc: *mut Doc,
     nodes: Vec<usize>,
     at: usize,
+    /// Strings instead of nodes (a schema collection's namespaces).
+    strs: Vec<String>,
 }
 
 fn new_enum(d: *mut Doc, nodes: Vec<usize>) -> u32 {
     doc_hold(d);
-    Box::into_raw(Box::new(EnumObj { h: Hdr { vtbl: ENUM_VTBL.0.as_ptr(), refs: 1, tag: T_ENUM }, doc: d, nodes, at: 0 })) as u32
+    Box::into_raw(Box::new(EnumObj { h: Hdr { vtbl: ENUM_VTBL.0.as_ptr(), refs: 1, tag: T_ENUM }, doc: d, nodes, at: 0, strs: Vec::new() })) as u32
+}
+
+/// An IEnumVARIANT of BSTRs.
+pub fn new_str_enum(strs: Vec<String>) -> u32 {
+    Box::into_raw(Box::new(EnumObj { h: Hdr { vtbl: ENUM_VTBL.0.as_ptr(), refs: 1, tag: T_ENUM }, doc: core::ptr::null_mut(), nodes: Vec::new(), at: 0, strs })) as u32
 }
 
 pub unsafe fn free_enum(p: *mut Hdr) {
     let o = unsafe { Box::from_raw(p as *mut EnumObj) };
-    doc_release(o.doc);
+    if !o.doc.is_null() {
+        doc_release(o.doc);
+    }
 }
 
 unsafe extern "C" fn enum_next(this: *mut EnumObj, n: u32, out: *mut Variant, fetched: *mut u32) -> u32 {
     let o = unsafe { &mut *this };
     let mut k = 0;
-    while k < n && o.at < o.nodes.len() {
-        let p = node_obj(o.doc, o.nodes[o.at]);
-        unsafe { *out.add(k as usize) = Variant { vt: VT_DISPATCH, lo: p, ..Default::default() } };
+    let len = if o.doc.is_null() { o.strs.len() } else { o.nodes.len() };
+    while k < n && o.at < len {
+        let v = if o.doc.is_null() { Variant::str(&o.strs[o.at]) } else { Variant { vt: VT_DISPATCH, lo: node_obj(o.doc, o.nodes[o.at]), ..Default::default() } };
+        unsafe { *out.add(k as usize) = v };
         o.at += 1;
         k += 1;
     }
@@ -279,8 +290,9 @@ unsafe extern "C" fn enum_next(this: *mut EnumObj, n: u32, out: *mut Variant, fe
 
 unsafe extern "C" fn enum_skip(this: *mut EnumObj, n: u32) -> u32 {
     let o = unsafe { &mut *this };
-    o.at = (o.at + n as usize).min(o.nodes.len());
-    if o.at < o.nodes.len() { S_OK } else { S_FALSE }
+    let len = if o.doc.is_null() { o.strs.len() } else { o.nodes.len() };
+    o.at = (o.at + n as usize).min(len);
+    if o.at < len { S_OK } else { S_FALSE }
 }
 
 unsafe extern "C" fn enum_reset(this: *mut EnumObj) -> u32 {
@@ -290,7 +302,7 @@ unsafe extern "C" fn enum_reset(this: *mut EnumObj) -> u32 {
 
 unsafe extern "C" fn enum_clone(this: *mut EnumObj, out: *mut u32) -> u32 {
     let o = unsafe { &*this };
-    let c = new_enum(o.doc, o.nodes.clone());
+    let c = if o.doc.is_null() { new_str_enum(o.strs.clone()) } else { new_enum(o.doc, o.nodes.clone()) };
     unsafe { (*(c as *mut EnumObj)).at = o.at };
     put_obj(out, c)
 }

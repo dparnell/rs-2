@@ -1139,8 +1139,9 @@ its classes registered from the start as Windows has them (REGISTRY.DLL
 makes the keys when it opens the system hive; DllRegisterServer writes
 the same): DOMDocument and FreeThreadedDOMDocument (Microsoft.XMLDOM,
 Microsoft.FreeThreadedXMLDOM, Msxml2.DOMDocument(.2.6/.3.0),
-Msxml2.FreeThreadedDOMDocument(.2.6/.3.0)) and XMLHTTP
-(Microsoft.XMLHTTP, Msxml2.XMLHTTP(.2.6/.3.0)), InprocServer32
+Msxml2.FreeThreadedDOMDocument(.2.6/.3.0)), XMLHTTP
+(Microsoft.XMLHTTP, Msxml2.XMLHTTP(.2.6/.3.0)) and XMLSchemaCache
+(Msxml2.XMLSchemaCache(.2.6/.3.0)), InprocServer32
 `msxml3.dll`. Delphi's msxmldom (TXMLDocument's default DOM) asks for
 DOMDocument40, then 30, 26 and DOMDocument: 3.0 answers. `userland/w32xml`:
 
@@ -1243,9 +1244,41 @@ DOMDocument40, then 30, 26 and DOMDocument: 3.0 answers. `userland/w32xml`:
   identity), and IDispatch's Invoke gives the description in its
   EXCEPINFO (the system's text for the HRESULT when there is none). Some
   wordings are guesses where MSXML's own were not to hand.
+- `schema.rs`, `dt.rs`, `scoll.rs`: validation as MSXML 3 has it, DTDs
+  and XDR schemas (XSD came with MSXML 4). The document type's DTD is
+  its internal subset, then its external one (read when resolveExternals,
+  relative to the document's URL): ELEMENT, ATTLIST and ENTITY
+  declarations, parameter entities, INCLUDE and IGNORE sections, and
+  external entities. Its default attributes are added as the document
+  is read (`specified` false) and typed attributes' values normalized;
+  nodeFromID finds an ID attribute's element. An XDR schema (Schema,
+  ElementType with content, order and model, AttributeType, element,
+  attribute, group, minOccurs/maxOccurs, dt:type and dt:values) is named
+  by an element's `x-schema:` namespace (a file or URL, or `#id`, a
+  Schema element in the document itself), or held for a namespace by an
+  XMLSchemaCache (IXMLDOMSchemaCollection: add from a URL or a
+  document, get, remove, length, namespaceURI, addCollection, the
+  enumerator) that the document's `schemas` property is set to;
+  `namespaces` lists the namespaces of the schemas it has. A content
+  model is a Glushkov automaton. validateOnParse (on by default, as in
+  MSXML: a DOCTYPE with no element declarations fails) checks the
+  document as it is read: undeclared elements, content against the
+  model ("Element content is invalid according to the DTD/Schema." with
+  what it expected, incomplete content, text where only elements go),
+  undeclared, required, #FIXED, enumerated and typed attributes, unique
+  IDs and IDREFs that lead somewhere, the root's name, XDR datatypes;
+  the error has MSXML's code, reason and the line and position where it
+  was seen. validate and validateNode check the document as it is now.
+  An external DTD that cannot be read fails the load when validating.
+  dataType is an element's dt:dt or its declaration's type (an
+  attribute's DTD type: id, idref, enumeration...); nodeTypedValue is a
+  VARIANT of it (i1 to ui8, r4, r8, fixed.14.4 as a currency, boolean,
+  dates and times as VT_DATE, bin.hex and bin.base64 as byte arrays) and
+  put_nodeTypedValue and put_dataType check the value; definition is an
+  XDR declaration's node in its schema.
 
-Not done: schemas and DTD validation (validate gives the parse error), IXMLDOMSelection's
-expr/context/matches, the IXTLRuntime, https.
+Not done: XSD schemas (MSXML 4's), IXMLDOMSelection's expr/context/matches,
+the IXTLRuntime, https.
 
 ADV32 checks it: the classes by ProgID, loadXML and `xml`, navigating
 (node identity, live child lists, attributes), editing (createElement,
@@ -1255,7 +1288,10 @@ namespaces), namespaces declared on output, moving a node between
 documents, cloneNode, parse errors, save and load through a file and an
 IStream, preserveWhiteSpace; XSLT 1.0 and WD-xsl through transformNode
 and transformNodeToObject (into a document and a stream), a stylesheet
-file importing and including others; late binding
+file importing and including others; validation (a DTD's content,
+attributes, defaults and IDs, an external DTD with parameter entities,
+XDR schemas by x-schema: and inline and in an XMLSchemaCache, validate,
+datatypes and typed values); late binding
 through IDispatch; XMLHTTP
 POST against a server of its own on the loopback, and load() of an http
 URL.
