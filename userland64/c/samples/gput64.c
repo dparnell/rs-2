@@ -161,8 +161,10 @@ static void gl_tests(void) {
     glFinish();
     ULONG took = ms() - t0;
     pixel(32, 30, px);
-    snprintf(what, sizeof what, "1000 clears and draws in %u ms", (unsigned)took);
-    check(what, px[0] == 255 && glGetError() == GL_NO_ERROR);
+    GLenum ge = glGetError();
+    snprintf(what, sizeof what, "1000 clears and draws in %u ms: centre %d %d %d, GL error %#x", (unsigned)took, px[0], px[1],
+             px[2], ge);
+    check(what, px[0] == 255 && ge == GL_NO_ERROR);
 
     eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
     eglDestroyContext(dpy, ctx);
@@ -255,7 +257,8 @@ static void vk_tests(void) {
         return;
     uint32_t count = 1;
     r = vkEnumeratePhysicalDevices(inst, &count, &phys);
-    check("vkEnumeratePhysicalDevices", (r == VK_SUCCESS || r == VK_INCOMPLETE) && count >= 1);
+    snprintf(what, sizeof what, "vkEnumeratePhysicalDevices (%d): %u device(s)", r, count);
+    check(what, (r == VK_SUCCESS || r == VK_INCOMPLETE) && count >= 1);
     if (count < 1)
         return;
     VkPhysicalDeviceProperties props;
@@ -432,6 +435,7 @@ done:
 }
 
 int main(int argc, char **argv) {
+    setenv("RS2DRM_TRACE", "1", 0);
     ULONG h = 0;
     if (!Rs2GpuOpen(&h)) {
         intel = h >= 0x40000000;
@@ -442,8 +446,11 @@ int main(int argc, char **argv) {
     int only_gl = argc > 1 && !strcmp(argv[1], "/GL"), only_vk = argc > 1 && !strcmp(argv[1], "/VK");
     if (!only_vk)
         gl_tests();
-    if (!only_gl)
+    if (!only_gl) {
+        if (intel && !getenv("INTEL_DEBUG"))
+            setenv("INTEL_DEBUG", "perf", 0);
         vk_tests();
+    }
     printf("gput64 selftest done: %d failure(s)\n", failures);
     return failures != 0;
 }
