@@ -531,10 +531,7 @@ fn paint_button(h: u16, hdc: u16) {
         gdi::fill(hdc, r, if check == 2 { gdi::sys_color(gdi::COLOR_BTNFACE) } else { face });
         gdi::frame(hdc, r, fg);
         if check == 1 {
-            for i in 2..bs - 2 {
-                gdi::fill(hdc, [bx + i, by + i, bx + i + 1, by + i + 1], fg);
-                gdi::fill(hdc, [bx + bs - 1 - i, by + i, bx + bs - i, by + i + 1], fg);
-            }
+            gdi::tick(hdc, r, fg);
         }
     }
     let tx = if left_text { 0 } else { bs + 5 };

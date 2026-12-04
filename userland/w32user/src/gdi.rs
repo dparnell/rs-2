@@ -975,6 +975,21 @@ pub fn invert(hdc: u16, r: [i32; 4]) {
     unsafe { GpiBitBlt(d.hps, 0, 2, pts.as_ptr(), 0x55, 0) };
 }
 
+/// A check mark in a check box `r` (its frame included): Windows' tick,
+/// 7 x 7 in a 13-pel box, each column 3 pels tall, scaled up for bigger
+/// boxes and centred.
+pub fn tick(hdc: u16, r: [i32; 4], c: u32) {
+    const TOP: [i32; 7] = [2, 3, 4, 3, 2, 1, 0];
+    let s = (r[2] - r[0]).min(r[3] - r[1]);
+    let u = ((s - 6) / 7).max(1);
+    let x0 = r[0] + (r[2] - r[0] - 7 * u) / 2;
+    let y0 = r[1] + (r[3] - r[1] - 7 * u) / 2;
+    for (i, t) in TOP.iter().enumerate() {
+        let x = x0 + i as i32 * u;
+        fill(hdc, [x, y0 + t * u, x + u, y0 + (t + 3) * u], c);
+    }
+}
+
 /// DrawFocusRect: a dotted outline, inverted (drawing it twice removes
 /// it).
 pub fn focus_rect(hdc: u16, r: [i32; 4]) {

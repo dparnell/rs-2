@@ -1804,9 +1804,7 @@ pub extern "stdcall" fn DrawFrameControl(hdc: u32, r: u32, ty: u32, st: u32) -> 
                 gdi::fill(h, rc, 0xffffff);
                 gdi::frame(h, rc, 0);
                 if checked {
-                    let [l, t, rr, b] = rc;
-                    gdi::line(h, l + 2, t + 2, rr - 2, b - 2, 0);
-                    gdi::line(h, rr - 3, t + 2, l + 1, b - 2, 0);
+                    gdi::tick(h, rc, 0);
                 }
             }
             3 => {

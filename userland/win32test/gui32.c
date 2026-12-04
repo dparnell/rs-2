@@ -853,6 +853,25 @@ static void system_icon_checks(void)
     ReleaseDC(NULL, screen);
 }
 
+/* A checked check box shows a tick, not an X: the tick's first column
+ * is low in the box, where an X's arm is high. */
+static void tick_checks(void)
+{
+    HWND b = CreateWindowA("BUTTON", "tick", WS_CHILD | WS_VISIBLE | BS_CHECKBOX, 0, 0, 100, 19, main_wnd, NULL, NULL, NULL);
+    HDC dc;
+    COLORREF high, low;
+
+    SendMessageA(b, BM_SETCHECK, BST_CHECKED, 0);
+    UpdateWindow(b);
+    dc = GetDC(b);
+    high = GetPixel(dc, 3, 3 + 3);
+    low = GetPixel(dc, 3, 3 + 6);
+    ReleaseDC(b, dc);
+    checkv("check box: a tick's first column is low", low == RGB(0, 0, 0), (long)low);
+    checkv("check box: no X arm at the top left", high != RGB(0, 0, 0), (long)high);
+    DestroyWindow(b);
+}
+
 static void user_checks(void)
 {
     char t[100];
@@ -870,6 +889,7 @@ static void user_checks(void)
     setparent_checks();
     ownerdraw_clip_checks();
     system_icon_checks();
+    tick_checks();
     check("WM_CREATE", got_create == 1);
     check("CREATESTRUCT lpCreateParams", create_param == 0x5150);
     check("CREATESTRUCT lpszName", got_create_param);
