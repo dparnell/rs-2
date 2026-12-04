@@ -2916,6 +2916,7 @@ fn copy_part(from: u16, to: u16, y: i32, w: i32, h: i32) {
 /// GetIconInfo: ICONINFO with copies of the mask and image.
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn GetIconInfo(h: u32, p: u32) -> i32 {
+    let h = if crate::icon::get(h).is_none() { crate::icon::system(h).map_or(h, |s| s as u32) } else { h };
     let Some(i) = crate::icon::get(h) else { return 0 };
     let (w, ih, hot, cursor, and, xor) = (i.w, i.h, i.hot, i.cursor, i.and, i.xor);
     let _ = (w, ih);

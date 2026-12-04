@@ -4,7 +4,8 @@
 //! and a colour XOR image (GDI bitmaps, bitmap.rs), drawn by DrawIcon as
 //! Windows draws them (the mask with SRCAND, the image with SRCINVERT).
 //! The system icons and cursors (IDI_*, IDC_*) keep their IDs as handles
-//! and are rs2's own art (ctl.rs draw_icon, PM's system pointers).
+//! and are rs2's own art: the cursors PM's system pointers, the icons
+//! made from PM's message box and program icons (`system`).
 
 use alloc::vec::Vec;
 
@@ -204,7 +205,7 @@ pub fn create(w: i32, h: i32, planes: u16, bpp: u16, and: *const u8, xor: *const
 
 /// DrawIcon(hdc, x, y, hicon)
 pub fn draw(hdc: u16, x: i32, y: i32, h: u32) -> bool {
-    let Some(i) = get(h) else {
+    let Some(i) = get(h).or_else(|| system(h).and_then(|s| get(s as u32))) else {
         system_icon(hdc, x, y, h);
         return true;
     };
@@ -237,24 +238,63 @@ pub fn system_pointer(c: u32) -> u32 {
     }
 }
 
-/// The built-in icons (IDI_*): rs2's own drawing, 32 x 32.
-pub fn system_icon(hdc: u16, x: i32, y: i32, id: u32) {
-    let (bg, mark): (u32, &[u8]) = match id {
-        32513 => (0x0000ff, b"X"), // IDI_HAND
-        32514 => (0xff0000, b"?"), // IDI_QUESTION
-        32515 => (0x00ffff, b"!"), // IDI_EXCLAMATION
-        32516 => (0xff0000, b"i"), // IDI_ASTERISK
-        _ => (0xc0c0c0, b""),      // IDI_APPLICATION, IDI_WINLOGO
-    };
-    gdi::fill(hdc, [x + 2, y + 2, x + 30, y + 30], bg);
-    gdi::frame(hdc, [x + 2, y + 2, x + 30, y + 30], 0);
-    if !mark.is_empty() {
-        let old = gdi::set_bk_mode(hdc, gdi::TRANSPARENT);
-        let oc = gdi::set_text_color(hdc, 0xffffff);
-        gdi::draw_text_bytes(hdc, mark, [x + 2, y + 2, x + 30, y + 30], gdi::DT_CENTER | gdi::DT_VCENTER | gdi::DT_SINGLELINE | gdi::DT_NOPREFIX);
-        gdi::set_text_color(hdc, oc);
-        gdi::set_bk_mode(hdc, old);
+/// The built-in icons (IDI_APPLICATION .. IDI_SHIELD) as icons: PM's
+/// own message box and program icons (crates/pmwin sysptr), made when
+/// first drawn. Their IDs stay their handles; IDC_* share the numbers, so
+/// only the icon calls (DrawIcon, DrawIconEx, GetIconInfo) look here.
+static SYSTEM: Global<[u16; 7]> = Global::new([0; 7]);
+
+pub fn system(h: u32) -> Option<u16> {
+    use pmwin::sysptr::*;
+    let k = h.checked_sub(32512).filter(|k| *k < 7)? as usize;
+    if SYSTEM.get()[k] != 0 {
+        return Some(SYSTEM.get()[k]);
     }
+    let sp = match h {
+        32513 => SPTR_ICONERROR,       // IDI_HAND
+        32514 => SPTR_ICONQUESTION,    // IDI_QUESTION
+        32515 => SPTR_ICONWARNING,     // IDI_EXCLAMATION
+        32516 => SPTR_ICONINFORMATION, // IDI_ASTERISK
+        _ => SPTR_APPICON,             // IDI_APPLICATION, IDI_WINLOGO, IDI_SHIELD
+    };
+    let img = pmwin::sysptr::system(sp)?.image;
+    let (w, ih) = (img.w, img.h);
+    // An icon image: a 32 bpp DIB (bottom-up), then its AND mask.
+    let and_stride = (w as usize).div_ceil(32) * 4;
+    let mut d = Vec::with_capacity(40 + (4 * w as usize + and_stride) * ih as usize);
+    d.extend_from_slice(&40u32.to_le_bytes());
+    d.extend_from_slice(&(w as u32).to_le_bytes());
+    d.extend_from_slice(&(2 * ih as u32).to_le_bytes());
+    d.extend_from_slice(&1u16.to_le_bytes());
+    d.extend_from_slice(&32u16.to_le_bytes());
+    d.extend_from_slice(&[0; 24]);
+    let mut mask = alloc::vec![0u8; and_stride * ih as usize];
+    for y in 0..ih {
+        for x in 0..w {
+            let p = img.at(x, y);
+            let (c, transparent) = match p {
+                gpi::icon::TRANSPARENT => (0, true),
+                gpi::icon::INVERT => (0xff_ffff, true),
+                _ => (p & 0xff_ffff, false),
+            };
+            d.extend_from_slice(&c.to_le_bytes());
+            if transparent {
+                mask[y as usize * and_stride + x as usize / 8] |= 0x80 >> (x % 8);
+            }
+        }
+    }
+    d.extend_from_slice(&mask);
+    let ic = from_image(&d, (w / 2, ih / 2), false);
+    if ic != 0 {
+        SYSTEM.get()[k] = ic;
+    }
+    (ic != 0).then_some(ic)
+}
+
+/// The built-in icons that could not be made: a plain frame.
+pub fn system_icon(hdc: u16, x: i32, y: i32, _id: u32) {
+    gdi::fill(hdc, [x + 2, y + 2, x + 30, y + 30], 0xc0c0c0);
+    gdi::frame(hdc, [x + 2, y + 2, x + 30, y + 30], 0);
 }
 
 /// An .ico or .cur file's best image (ICONDIR: reserved, type 1 or 2,

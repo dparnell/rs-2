@@ -821,6 +821,38 @@ static void ownerdraw_clip_checks(void)
     DestroyWindow(host);
 }
 
+/* The built-in icons are real icons: GetIconInfo knows them, and the
+ * warning is a yellow triangle with see-through corners (it was a
+ * yellow square with an invisible white "!"). */
+static void system_icon_checks(void)
+{
+    HICON w = LoadIconA(NULL, (LPCSTR)IDI_EXCLAMATION);
+    ICONINFO ii;
+    BITMAP bm = {0};
+    HDC screen = GetDC(NULL), mem = CreateCompatibleDC(screen);
+    HBITMAP b = CreateCompatibleBitmap(screen, 40, 40), old;
+    RECT r = {0, 0, 40, 40};
+    COLORREF corner, base;
+
+    check("LoadIcon(IDI_EXCLAMATION)", w != NULL);
+    check("GetIconInfo of a built-in icon", GetIconInfo(w, &ii));
+    GetObjectA(ii.hbmColor ? ii.hbmColor : ii.hbmMask, sizeof bm, &bm);
+    checkv("built-in icon: 32 x 32", bm.bmWidth == 32 && bm.bmHeight == 32, bm.bmWidth * 1000 + bm.bmHeight);
+    DeleteObject(ii.hbmMask);
+    DeleteObject(ii.hbmColor);
+    old = SelectObject(mem, b);
+    FillRect(mem, &r, GetStockObject(WHITE_BRUSH));
+    DrawIcon(mem, 4, 4, w);
+    corner = GetPixel(mem, 5, 5);
+    base = GetPixel(mem, 4 + 10, 4 + 26);
+    checkv("warning icon: its corner shows what is behind", corner == RGB(255, 255, 255), (long)corner);
+    checkv("warning icon: yellow near its base", GetRValue(base) > 200 && GetGValue(base) > 150 && GetBValue(base) < 100, (long)base);
+    SelectObject(mem, old);
+    DeleteObject(b);
+    DeleteDC(mem);
+    ReleaseDC(NULL, screen);
+}
+
 static void user_checks(void)
 {
     char t[100];
@@ -837,6 +869,7 @@ static void user_checks(void)
 
     setparent_checks();
     ownerdraw_clip_checks();
+    system_icon_checks();
     check("WM_CREATE", got_create == 1);
     check("CREATESTRUCT lpCreateParams", create_param == 0x5150);
     check("CREATESTRUCT lpszName", got_create_param);
