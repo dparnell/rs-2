@@ -17,6 +17,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <spawn.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 #include <EGL/egl.h>
 #include <GLES2/gl2.h>
@@ -153,14 +156,46 @@ static void gl_tests(void) {
     /* Many draws. */
     glUseProgram(p);
     glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, tri);
-    ULONG t0 = ms();
-    for (int i = 0; i < 1000; i++) {
+    {
+        unsigned char a[4], b[4];
+        glClearColor(0.0f, 1.0f, 0.0f, 1.0f);
         glClear(GL_COLOR_BUFFER_BIT);
+        pixel(2, 2, a);
+        pixel(32, 30, b);
+        printf("gput64: green clear: corner %d %d %d, centre %d %d %d\n", a[0], a[1], a[2], b[0], b[1], b[2]);
         glDrawArrays(GL_TRIANGLES, 0, 3);
+        pixel(2, 2, a);
+        pixel(32, 30, b);
+        printf("gput64: then a triangle: corner %d %d %d, centre %d %d %d\n", a[0], a[1], a[2], b[0], b[1], b[2]);
+        glClearColor(0.0f, 0.0f, 1.0f, 1.0f);
+        glClear(GL_COLOR_BUFFER_BIT);
+        glFinish();
+        pixel(2, 2, a);
+        printf("gput64: blue clear and glFinish: corner %d %d %d\n", a[0], a[1], a[2]);
+        glClearColor(1.0f, 1.0f, 0.0f, 1.0f);
+        glClear(GL_COLOR_BUFFER_BIT);
+        glFlush();
+        pixel(2, 2, a);
+        printf("gput64: yellow clear and glFlush: corner %d %d %d\n", a[0], a[1], a[2]);
+        glClearColor(0.25f, 0.5f, 0.75f, 1.0f);
+        fflush(stdout);
     }
-    glFinish();
+    ULONG t0 = ms();
+    int done = 0;
+    unsigned char cx[4];
+    for (int stage = 1; stage <= 1000; stage *= 10) {
+        for (; done < stage; done++) {
+            glClear(GL_COLOR_BUFFER_BIT);
+            glDrawArrays(GL_TRIANGLES, 0, 3);
+        }
+        glFinish();
+        pixel(32, 30, px);
+        pixel(2, 2, cx);
+        printf("gput64: after %d draw(s), %u ms: centre %d %d %d, corner %d %d %d\n", done, (unsigned)(ms() - t0), px[0], px[1],
+               px[2], cx[0], cx[1], cx[2]);
+        fflush(stdout);
+    }
     ULONG took = ms() - t0;
-    pixel(32, 30, px);
     GLenum ge = glGetError();
     snprintf(what, sizeof what, "1000 clears and draws in %u ms: centre %d %d %d, GL error %#x", (unsigned)took, px[0], px[1],
              px[2], ge);
@@ -446,11 +481,28 @@ int main(int argc, char **argv) {
     int only_gl = argc > 1 && !strcmp(argv[1], "/GL"), only_vk = argc > 1 && !strcmp(argv[1], "/VK");
     if (!only_vk)
         gl_tests();
+    if (intel && !only_gl && !only_vk) {
+        static const char *const modes[] = {"nofc", "noccs"};
+        for (unsigned i = 0; i < sizeof modes / sizeof modes[0]; i++) {
+            printf("gput64: the OpenGL ES tests again with INTEL_DEBUG=%s\n", modes[i]);
+            fflush(stdout);
+            setenv("INTEL_DEBUG", modes[i], 1);
+            char *args[] = {argv[0], "/GL", NULL};
+            pid_t pid;
+            int st = 0;
+            if (posix_spawn(&pid, argv[0], NULL, NULL, args, environ) == 0 && waitpid(pid, &st, 0) == pid)
+                printf("gput64: INTEL_DEBUG=%s: exit code %d\n", modes[i], WEXITSTATUS(st));
+            else
+                printf("gput64: INTEL_DEBUG=%s: could not run %s\n", modes[i], argv[0]);
+            fflush(stdout);
+        }
+        unsetenv("INTEL_DEBUG");
+    }
     if (!only_gl) {
         if (intel && !getenv("INTEL_DEBUG"))
             setenv("INTEL_DEBUG", "perf", 0);
         vk_tests();
     }
-    printf("gput64 selftest done: %d failure(s)\n", failures);
+    printf("gput64%s selftest done: %d failure(s)\n", only_gl ? " /GL" : only_vk ? " /VK" : "", failures);
     return failures != 0;
 }

@@ -3562,6 +3562,454 @@ static void msxml_errors(void)
     IXMLDOMDocument_Release(d);
 }
 
+/* Validation: DTDs (validateOnParse, defaults, IDs, an external DTD with
+ * parameter entities), XDR schemas (x-schema:, inline, XMLSchemaCache),
+ * validate and the XDR datatypes. */
+static const CLSID clsid_cache30 = {0xf5078f34, 0xc551, 0x11d3, {0x89, 0xb9, 0x00, 0x00, 0xf8, 0x1f, 0xe2, 0x21}};
+static const IID iid_scoll = {0x373984c8, 0xb845, 0x449b, {0x91, 0xe7, 0x45, 0xac, 0x83, 0x03, 0x6a, 0xde}};
+
+static void put_text_file(const char *path, const char *text)
+{
+    DWORD n = 0;
+    HANDLE f = CreateFileA(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+    if (f != INVALID_HANDLE_VALUE) {
+        WriteFile(f, text, (DWORD)strlen(text), &n, NULL);
+        CloseHandle(f);
+    }
+}
+
+static IXMLDOMDocument2 *new_doc2(void)
+{
+    IXMLDOMDocument2 *d = NULL;
+    CoCreateInstance(&clsid_doc30, NULL, CLSCTX_INPROC_SERVER, &iid_doc2, (void **)&d);
+    return d;
+}
+
+/* loadXML into `d`: its parseError's code and reason checked (code 0:
+ * it loads). */
+static void check_load(const char *what, IXMLDOMDocument2 *d, const char *text, LONG code, const char *reason)
+{
+    VARIANT_BOOL ok = 0;
+    IXMLDOMParseError *pe = NULL;
+    LONG got = -1;
+    BSTR r = NULL, b = bs(text);
+    IXMLDOMDocument2_loadXML(d, b, &ok);
+    SysFreeString(b);
+    IXMLDOMDocument2_get_parseError(d, &pe);
+    if (pe) {
+        IXMLDOMParseError_get_errorCode(pe, &got);
+        IXMLDOMParseError_get_reason(pe, &r);
+        IXMLDOMParseError_Release(pe);
+    }
+    if (code == 0) {
+        checkv(what, ok == VARIANT_TRUE && got == 0, got);
+        if (got)
+            bs_say("reason", r);
+        SysFreeString(r);
+    } else {
+        int good = ok == VARIANT_FALSE && got == code;
+        checkv(what, good, got);
+        if (!good)
+            bs_say("reason", r);
+        if (reason)
+            check_str(what, S_OK, r, reason);
+        else
+            SysFreeString(r);
+    }
+}
+
+/* validate: the error's code and reason. */
+static void check_validate(const char *what, IXMLDOMDocument2 *d, LONG code, const char *reason)
+{
+    IXMLDOMParseError *pe = NULL;
+    LONG got = -1;
+    BSTR r = NULL;
+    HRESULT h = IXMLDOMDocument2_validate(d, &pe);
+    if (pe) {
+        IXMLDOMParseError_get_errorCode(pe, &got);
+        IXMLDOMParseError_get_reason(pe, &r);
+        IXMLDOMParseError_Release(pe);
+    }
+    checkv(what, got == code && h == (code ? S_FALSE : S_OK), got);
+    if (got != code)
+        bs_say("reason", r);
+    if (reason)
+        check_str(what, S_OK, r, reason);
+    else
+        SysFreeString(r);
+}
+
+static IXMLDOMNode *sel(IXMLDOMDocument2 *d, const char *q)
+{
+    IXMLDOMNode *n = NULL;
+    BSTR b = bs(q);
+    IXMLDOMDocument2_selectSingleNode(d, b, &n);
+    SysFreeString(b);
+    return n;
+}
+
+static void check_typed(const char *what, IXMLDOMDocument2 *d, const char *q, VARTYPE vt, LONGLONG want)
+{
+    IXMLDOMNode *n = sel(d, q);
+    VARIANT v;
+    int ok;
+    VariantInit(&v);
+    if (n) {
+        IXMLDOMNode_get_nodeTypedValue(n, &v);
+        IXMLDOMNode_Release(n);
+    }
+    ok = V_VT(&v) == vt;
+    if (ok && vt == VT_I4)
+        ok = V_I4(&v) == want;
+    if (ok && vt == VT_CY)
+        ok = V_CY(&v).int64 == want;
+    if (ok && vt == VT_BOOL)
+        ok = V_BOOL(&v) == (VARIANT_BOOL)want;
+    if (ok && vt == VT_DATE)
+        ok = (LONGLONG)V_DATE(&v) == want;
+    checkv(what, ok, V_VT(&v));
+    VariantClear(&v);
+}
+
+static void msxml_valid(void)
+{
+    IXMLDOMDocument2 *d = new_doc2();
+    IXMLDOMSchemaCollection *sc = NULL;
+    IXMLDOMNode *n = NULL, *n2 = NULL;
+    IXMLDOMNamedNodeMap *map = NULL;
+    VARIANT v;
+    VARIANT_BOOL ok = 0;
+    BSTR b = NULL;
+    LONG len = 0;
+    HRESULT h;
+    CLSID c;
+    static const char *dtd =
+        "<!DOCTYPE lib [\n"
+        "<!ELEMENT lib (book+)>\n"
+        "<!ATTLIST lib ref IDREF #IMPLIED>\n"
+        "<!ELEMENT book (title, author*, note?)>\n"
+        "<!ATTLIST book id ID #REQUIRED lang (en|fr) \"en\" kind CDATA #FIXED \"paper\">\n"
+        "<!ELEMENT title (#PCDATA)>\n"
+        "<!ELEMENT author (#PCDATA)>\n"
+        "<!ELEMENT note (#PCDATA|b)*>\n"
+        "<!ELEMENT b (#PCDATA)>\n"
+        "]>\n";
+    char t[2048];
+    check("valid: a document", d != NULL);
+    if (!d)
+        return;
+    snprintf(t, sizeof t, "%s<lib ref=\"b2\"><book id=\"b1\"><title>A</title></book>"
+             "<book id=\"b2\" lang=\"fr\"><title>B</title><author>X</author><note>n <b>bold</b></note></book></lib>", dtd);
+    check_load("valid: a valid document loads", d, t, 0, NULL);
+    /* The DTD's defaults are there, not specified. */
+    n = sel(d, "//book[@id='b1']/@lang");
+    if (n) {
+        IXMLDOMNode_get_text(n, &b);
+        check_str("valid: a default attribute", S_OK, b, "en");
+        ok = VARIANT_TRUE;
+        IXMLDOMAttribute_get_specified((IXMLDOMAttribute *)n, &ok);
+        check("valid: a default attribute is not specified", ok == VARIANT_FALSE);
+        IXMLDOMNode_Release(n);
+    } else
+        check("valid: a default attribute", 0);
+    n = sel(d, "//book[@id='b2']/@kind");
+    check("valid: a #FIXED default", n != NULL);
+    if (n)
+        IXMLDOMNode_Release(n);
+    n = sel(d, "//book[@id='b2']/@lang");
+    ok = VARIANT_FALSE;
+    if (n) {
+        IXMLDOMAttribute_get_specified((IXMLDOMAttribute *)n, &ok);
+        IXMLDOMNode_Release(n);
+    }
+    check("valid: a given attribute is specified", ok == VARIANT_TRUE);
+    /* nodeFromID and an ID's dataType. */
+    n = NULL;
+    IXMLDOMDocument2_nodeFromID(d, L"b2", &n);
+    check("valid: nodeFromID", n != NULL);
+    if (n) {
+        IXMLDOMNode_selectSingleNode(n, L"@id", &n2);
+        VariantInit(&v);
+        if (n2) {
+            IXMLDOMNode_get_dataType(n2, &v);
+            IXMLDOMNode_Release(n2);
+        }
+        check("valid: an ID attribute's dataType", V_VT(&v) == VT_BSTR && bs_eq(V_BSTR(&v), "id"));
+        VariantClear(&v);
+        IXMLDOMNode_Release(n);
+    }
+    check_validate("valid: validate of a valid document", d, 0, NULL);
+
+    /* What it refuses. */
+    snprintf(t, sizeof t, "%s<lib>\n<book id=\"b1\">\n<author>X</author></book></lib>", dtd);
+    check_load("valid: content out of order", d, t, 0xC00CE014, "Element content is invalid according to the DTD/Schema.\r\nExpecting: title.\r\n");
+    {
+        IXMLDOMParseError *pe = NULL;
+        LONG line = 0;
+        IXMLDOMDocument2_get_parseError(d, &pe);
+        if (pe) {
+            IXMLDOMParseError_get_line(pe, &line);
+            IXMLDOMParseError_Release(pe);
+        }
+        check("valid: the error's line", line == 13);
+    }
+    snprintf(t, sizeof t, "%s<lib><book id=\"b1\"></book></lib>", dtd);
+    check_load("valid: content incomplete", d, t, 0xC00CE012, "Element content is incomplete according to the DTD/Schema.\r\nExpecting: title.\r\n");
+    snprintf(t, sizeof t, "%s<lib><book><title>A</title></book></lib>", dtd);
+    check_load("valid: a required attribute", d, t, 0xC00CE020, "Required attribute 'id' is missing.\r\n");
+    snprintf(t, sizeof t, "%s<lib><book id=\"b1\" lang=\"de\"><title>A</title></book></lib>", dtd);
+    check_load("valid: an enumerated value", d, t, 0xC00CE017, NULL);
+    snprintf(t, sizeof t, "%s<lib><book id=\"b1\" kind=\"cd\"><title>A</title></book></lib>", dtd);
+    check_load("valid: a #FIXED value", d, t, 0xC00CE016, NULL);
+    snprintf(t, sizeof t, "%s<lib><book id=\"b1\" x=\"1\"><title>A</title></book></lib>", dtd);
+    check_load("valid: an undeclared attribute", d, t, 0xC00CE015, "The attribute 'x' on this element is not defined in the DTD/Schema.\r\n");
+    snprintf(t, sizeof t, "%s<lib><book id=\"b1\"><title>A</title></book><book id=\"b1\"><title>B</title></book></lib>", dtd);
+    check_load("valid: a duplicate ID", d, t, 0xC00CE017, "The ID 'b1' is duplicated.\r\n");
+    snprintf(t, sizeof t, "%s<lib ref=\"zz\"><book id=\"b1\"><title>A</title></book></lib>", dtd);
+    check_load("valid: an IDREF to nothing", d, t, 0xC00CE00E, NULL);
+    snprintf(t, sizeof t, "%s<lib>text<book id=\"b1\"><title>A</title></book></lib>", dtd);
+    check_load("valid: text in element content", d, t, 0xC00CE018, NULL);
+    snprintf(t, sizeof t, "%s<book id=\"b1\"><title>A</title></book>", dtd);
+    check_load("valid: the root's name", d, t, 0xC00CE013, NULL);
+    check_load("valid: an undeclared element", d, "<!DOCTYPE r [<!ENTITY e \"v\">]><r>&e;</r>", 0xC00CE00D,
+               "The element 'r' is used but not declared in the DTD/Schema.\r\n");
+    /* validateOnParse off: it loads; validate finds it. */
+    IXMLDOMDocument2_put_validateOnParse(d, VARIANT_FALSE);
+    snprintf(t, sizeof t, "%s<lib><book id=\"b1\"><author>X</author></book></lib>", dtd);
+    check_load("valid: validateOnParse off", d, t, 0, NULL);
+    check_validate("valid: validate finds it", d, 0xC00CE014, "Element content is invalid according to the DTD/Schema.\r\nExpecting: title.\r\n");
+    check_load("valid: no DTD", d, "<a/>", 0, NULL);
+    check_validate("valid: validate without a DTD", d, 0xC00CE224, NULL);
+    IXMLDOMDocument2_put_validateOnParse(d, VARIANT_TRUE);
+
+    /* An external DTD with parameter entities and a general entity. */
+    put_text_file("C:\\ADV32.DTD", "<?xml version=\"1.0\"?>\n<!ENTITY % inline \"b|i\">\n<!ELEMENT p (#PCDATA|%inline;)*>\n"
+                                   "<!ELEMENT b (#PCDATA)><!ELEMENT i (#PCDATA)>\n<!ENTITY co \"Company\">\n"
+                                   "<![IGNORE[<!ELEMENT p EMPTY>]]>\n<![INCLUDE[<!ATTLIST p n NMTOKEN '7'>]]>\n");
+    put_text_file("C:\\ADV32P.XML", "<!DOCTYPE p SYSTEM \"ADV32.DTD\"><p>&co; <b>x</b></p>");
+    put_text_file("C:\\ADV32Q.XML", "<!DOCTYPE p SYSTEM \"ADV32.DTD\"><p><u/></p>");
+    put_text_file("C:\\ADV32R.XML", "<!DOCTYPE p SYSTEM \"NOSUCH.DTD\"><p/>");
+    VariantInit(&v);
+    V_VT(&v) = VT_BSTR;
+    V_BSTR(&v) = SysAllocString(L"C:\\ADV32P.XML");
+    h = IXMLDOMDocument2_load(d, v, &ok);
+    VariantClear(&v);
+    check("valid: an external DTD", h == S_OK && ok == VARIANT_TRUE);
+    b = NULL;
+    IXMLDOMDocument2_get_text(d, &b);
+    check_str("valid: its entity", S_OK, b, "Company x");
+    n = sel(d, "/p/@n");
+    check("valid: its INCLUDE section's default", n != NULL);
+    if (n)
+        IXMLDOMNode_Release(n);
+    V_VT(&v) = VT_BSTR;
+    V_BSTR(&v) = SysAllocString(L"C:\\ADV32Q.XML");
+    IXMLDOMDocument2_load(d, v, &ok);
+    check("valid: an external DTD refuses", ok == VARIANT_FALSE);
+    IXMLDOMDocument2_put_resolveExternals(d, VARIANT_FALSE);
+    IXMLDOMDocument2_load(d, v, &ok);
+    check("valid: resolveExternals off: not checked", ok == VARIANT_TRUE);
+    IXMLDOMDocument2_put_resolveExternals(d, VARIANT_TRUE);
+    VariantClear(&v);
+    V_VT(&v) = VT_BSTR;
+    V_BSTR(&v) = SysAllocString(L"C:\\ADV32R.XML");
+    IXMLDOMDocument2_load(d, v, &ok);
+    VariantClear(&v);
+    {
+        IXMLDOMParseError *pe = NULL;
+        LONG code = 0;
+        IXMLDOMDocument2_get_parseError(d, &pe);
+        if (pe) {
+            IXMLDOMParseError_get_errorCode(pe, &code);
+            IXMLDOMParseError_Release(pe);
+        }
+        checkv("valid: a DTD that is not there", ok == VARIANT_FALSE && code == (LONG)0x800C0006, code);
+    }
+
+    /* XDR: a schema named by an x-schema: namespace. */
+    put_text_file("C:\\ADV32S.XML",
+                  "<Schema xmlns=\"urn:schemas-microsoft-com:xml-data\" xmlns:dt=\"urn:schemas-microsoft-com:datatypes\">\n"
+                  " <AttributeType name=\"sku\" dt:type=\"id\" required=\"yes\"/>\n"
+                  " <ElementType name=\"price\" dt:type=\"fixed.14.4\"/>\n"
+                  " <ElementType name=\"qty\" dt:type=\"int\"/>\n"
+                  " <ElementType name=\"when\" dt:type=\"date\"/>\n"
+                  " <ElementType name=\"gift\" dt:type=\"boolean\"/>\n"
+                  " <ElementType name=\"item\" content=\"eltOnly\" model=\"closed\">\n"
+                  "  <attribute type=\"sku\"/>\n"
+                  "  <AttributeType name=\"color\" dt:type=\"enumeration\" dt:values=\"red green\" default=\"red\"/>\n"
+                  "  <attribute type=\"color\"/>\n"
+                  "  <element type=\"price\"/><element type=\"qty\" minOccurs=\"0\"/>\n"
+                  "  <group order=\"one\" minOccurs=\"0\"><element type=\"gift\"/></group>\n"
+                  " </ElementType>\n"
+                  " <ElementType name=\"order\" content=\"eltOnly\" model=\"closed\">\n"
+                  "  <element type=\"when\"/><element type=\"item\" maxOccurs=\"*\"/>\n"
+                  " </ElementType>\n"
+                  "</Schema>\n");
+    put_text_file("C:\\ADV32O.XML", "<order xmlns=\"x-schema:ADV32S.XML\"><when>2024-02-29</when>"
+                                    "<item sku=\"a1\"><price>12.50</price><qty>3</qty><gift>1</gift></item><item sku=\"a2\" color=\"green\"><price>1</price></item></order>");
+    V_VT(&v) = VT_BSTR;
+    V_BSTR(&v) = SysAllocString(L"C:\\ADV32O.XML");
+    h = IXMLDOMDocument2_load(d, v, &ok);
+    VariantClear(&v);
+    check("xdr: x-schema: loads", h == S_OK && ok == VARIANT_TRUE);
+    check_typed("xdr: an int", d, "//*[local-name()='qty']", VT_I4, 3);
+    check_typed("xdr: a fixed.14.4", d, "//*[local-name()='price']", VT_CY, 125000);
+    check_typed("xdr: a boolean", d, "//*[local-name()='gift']", VT_BOOL, VARIANT_TRUE);
+    check_typed("xdr: a date", d, "//*[local-name()='when']", VT_DATE, 45351);
+    n = sel(d, "//*[local-name()='item']/@color");
+    if (n) {
+        IXMLDOMNode_get_text(n, &b);
+        check_str("xdr: a default attribute", S_OK, b, "red");
+        IXMLDOMNode_Release(n);
+    } else
+        check("xdr: a default attribute", 0);
+    n = sel(d, "//*[local-name()='item']");
+    n2 = NULL;
+    if (n)
+        IXMLDOMNode_get_definition(n, &n2);
+    check("xdr: definition", n2 != NULL);
+    if (n2) {
+        IXMLDOMNode_get_attributes(n2, &map);
+        b = NULL;
+        if (map) {
+            IXMLDOMNode *a = NULL;
+            IXMLDOMNamedNodeMap_getNamedItem(map, L"name", &a);
+            if (a) {
+                IXMLDOMNode_get_text(a, &b);
+                IXMLDOMNode_Release(a);
+            }
+            IXMLDOMNamedNodeMap_Release(map);
+        }
+        check_str("xdr: definition is its ElementType", S_OK, b, "item");
+        IXMLDOMNode_Release(n2);
+    }
+    if (n)
+        IXMLDOMNode_Release(n);
+    check_validate("xdr: validate", d, 0, NULL);
+    /* What the schema refuses (the base URL: C:\\). */
+    {
+        static const char *bad[][3] = {
+            {"xdr: a datatype", "<order xmlns=\"x-schema:C:\\ADV32S.XML\"><when>2024-02-30</when></order>", "C00CE017"},
+            {"xdr: content", "<order xmlns=\"x-schema:C:\\ADV32S.XML\"><when>2024-01-01</when><item sku=\"a\"><qty>1</qty></item></order>", "C00CE014"},
+            {"xdr: incomplete", "<order xmlns=\"x-schema:C:\\ADV32S.XML\"></order>", "C00CE012"},
+            {"xdr: an enumeration", "<order xmlns=\"x-schema:C:\\ADV32S.XML\"><when>2024-01-01</when><item sku=\"a\" color=\"blue\"><price>1</price></item></order>", "C00CE017"},
+            {"xdr: closed model", "<order xmlns=\"x-schema:C:\\ADV32S.XML\"><when>2024-01-01</when><item sku=\"a\" x=\"1\"><price>1</price></item></order>", "C00CE015"},
+            {"xdr: required", "<order xmlns=\"x-schema:C:\\ADV32S.XML\"><when>2024-01-01</when><item><price>1</price></item></order>", "C00CE020"},
+            {"xdr: undeclared", "<order xmlns=\"x-schema:C:\\ADV32S.XML\"><nope/></order>", "C00CE014"},
+            {"xdr: no schema file", "<a xmlns=\"x-schema:C:\\NOSUCH.XML\"/>", "800C0006"},
+        };
+        int i;
+        for (i = 0; i < (int)(sizeof bad / sizeof bad[0]); i++)
+            check_load(bad[i][0], d, bad[i][1], (LONG)strtoul(bad[i][2], NULL, 16), NULL);
+    }
+    /* A schema in the document. */
+    check_load("xdr: an inline schema", d,
+               "<root><Schema id=\"s1\" xmlns=\"urn:schemas-microsoft-com:xml-data\"><ElementType name=\"v\" content=\"textOnly\"/></Schema>"
+               "<v xmlns=\"x-schema:#s1\">t</v></root>", 0, NULL);
+    check_load("xdr: an inline schema refuses", d,
+               "<root><Schema id=\"s1\" xmlns=\"urn:schemas-microsoft-com:xml-data\"><ElementType name=\"v\" content=\"textOnly\"/></Schema>"
+               "<v xmlns=\"x-schema:#s1\"><w/></v></root>", 0xC00CE014, NULL);
+
+    /* XMLSchemaCache: a namespace's schema, for `schemas`. */
+    h = CLSIDFromProgID(L"Msxml2.XMLSchemaCache.3.0", &c);
+    check("cache: CLSIDFromProgID", h == S_OK && IsEqualCLSID(&c, &clsid_cache30));
+    h = CoCreateInstance(&clsid_cache30, NULL, CLSCTX_INPROC_SERVER, &iid_scoll, (void **)&sc);
+    checkv("cache: CoCreateInstance", h == S_OK && sc, h);
+    if (sc) {
+        V_VT(&v) = VT_BSTR;
+        V_BSTR(&v) = SysAllocString(L"C:\\ADV32S.XML");
+        h = IXMLDOMSchemaCollection_add(sc, L"urn:shop", v);
+        VariantClear(&v);
+        checkv("cache: add", h == S_OK, h);
+        IXMLDOMSchemaCollection_get_length(sc, &len);
+        check("cache: length", len == 1);
+        b = NULL;
+        h = IXMLDOMSchemaCollection_get_namespaceURI(sc, 0, &b);
+        check_str("cache: namespaceURI", h, b, "urn:shop");
+        n = NULL;
+        IXMLDOMSchemaCollection_get(sc, L"urn:shop", &n);
+        check("cache: get", n != NULL);
+        if (n)
+            IXMLDOMNode_Release(n);
+        {
+            IXMLDOMDocument *notxdr = xml_doc("<x/>");
+            V_VT(&v) = VT_DISPATCH;
+            V_DISPATCH(&v) = (IDispatch *)notxdr;
+            h = notxdr ? IXMLDOMSchemaCollection_add(sc, L"urn:bad", v) : S_OK;
+            check_err("cache: add of a non-schema", h, "Incorrect definition for the root element in schema.\r\n");
+            if (notxdr)
+                IXMLDOMDocument_Release(notxdr);
+        }
+        V_VT(&v) = VT_DISPATCH;
+        V_DISPATCH(&v) = (IDispatch *)sc;
+        h = IXMLDOMDocument2_putref_schemas(d, v);
+        checkv("cache: putref_schemas", h == S_OK, h);
+        VariantInit(&v);
+        IXMLDOMDocument2_get_schemas(d, &v);
+        check("cache: get_schemas", V_VT(&v) == VT_DISPATCH && ident(V_DISPATCH(&v)) == ident(sc));
+        VariantClear(&v);
+        check_load("cache: a valid document", d,
+                   "<order xmlns=\"urn:shop\"><when>2024-01-01</when><item sku=\"a1\"><price>2</price></item></order>", 0, NULL);
+        /* Changed to be invalid: validate says so. */
+        n = sel(d, "//*[local-name()='price']");
+        if (n) {
+            IXMLDOMNode *p = NULL, *gone = NULL;
+            IXMLDOMNode_get_parentNode(n, &p);
+            if (p) {
+                IXMLDOMNode_removeChild(p, n, &gone);
+                if (gone)
+                    IXMLDOMNode_Release(gone);
+                IXMLDOMNode_Release(p);
+            }
+            IXMLDOMNode_Release(n);
+        }
+        check_validate("cache: validate after a change", d, 0xC00CE012, "Element content is incomplete according to the DTD/Schema.\r\nExpecting: price.\r\n");
+        check_load("cache: an invalid document", d,
+                   "<order xmlns=\"urn:shop\"><when>2024-01-01</when><item sku=\"a1\"><qty>2</qty></item></order>", 0xC00CE014,
+                   "Element content is invalid according to the DTD/Schema.\r\nExpecting: price.\r\n");
+        IXMLDOMSchemaCollection_remove(sc, L"urn:shop");
+        IXMLDOMSchemaCollection_get_length(sc, &len);
+        check("cache: remove", len == 0);
+        VariantInit(&v);
+        IXMLDOMDocument2_putref_schemas(d, v);
+        IXMLDOMSchemaCollection_Release(sc);
+    }
+
+    /* dataType on a plain element: dt:dt. */
+    check_load("dt: a document", d, "<n>5</n>", 0, NULL);
+    n = sel(d, "/n");
+    if (n) {
+        h = IXMLDOMNode_put_dataType(n, L"int");
+        checkv("dt: put_dataType", h == S_OK, h);
+        IXMLDOMNode_Release(n);
+    }
+    check_typed("dt: nodeTypedValue after put_dataType", d, "/n", VT_I4, 5);
+    n = sel(d, "/n");
+    check_xml("dt: dt:dt", n, "<n xmlns:dt=\"urn:schemas-microsoft-com:datatypes\" dt:dt=\"int\">5</n>");
+    if (n) {
+        V_VT(&v) = VT_I4;
+        V_I4(&v) = 42;
+        h = IXMLDOMNode_put_nodeTypedValue(n, v);
+        b = NULL;
+        IXMLDOMNode_get_text(n, &b);
+        check_str("dt: put_nodeTypedValue", h, b, "42");
+        IXMLDOMNode_Release(n);
+    }
+    check_load("dt: a text", d, "<n>abc</n>", 0, NULL);
+    n = sel(d, "/n");
+    h = n ? IXMLDOMNode_put_dataType(n, L"int") : S_OK;
+    check_err("dt: put_dataType of a bad value", h, "Error parsing 'abc' as int datatype.\r\n");
+    if (n)
+        IXMLDOMNode_Release(n);
+    IXMLDOMDocument2_Release(d);
+    DeleteFileA("C:\\ADV32.DTD");
+    DeleteFileA("C:\\ADV32P.XML");
+    DeleteFileA("C:\\ADV32Q.XML");
+    DeleteFileA("C:\\ADV32R.XML");
+    DeleteFileA("C:\\ADV32S.XML");
+    DeleteFileA("C:\\ADV32O.XML");
+}
+
 static void msxml_xslt(void)
 {
     IXMLDOMDocument *src, *xsl, *wd, *res = NULL, *bad;
@@ -3812,6 +4260,7 @@ int main(int argc, char **argv)
     msxml_late();
     msxml_xslt();
     msxml_errors();
+    msxml_valid();
     snprintf(b, sizeof b, "adv32 done: %d failure(s) in %d checks", failures, checks);
     say(b);
     return failures;

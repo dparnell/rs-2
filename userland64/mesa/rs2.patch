@@ -3549,7 +3549,7 @@ index c623279..98728d8 100644
     .EXT_acquire_xlib_display                 = true,
  #endif
 diff --git a/src/intel/vulkan/anv_physical_device.c b/src/intel/vulkan/anv_physical_device.c
-index b922288..eb81e3c 100644
+index b922288..640a0ff 100644
 --- a/src/intel/vulkan/anv_physical_device.c
 +++ b/src/intel/vulkan/anv_physical_device.c
 @@ -581,7 +581,11 @@ get_device_extensions(const struct anv_physical_device *device,
@@ -3564,7 +3564,24 @@ index b922288..eb81e3c 100644
        /* Enable the extension only if we have support on both the local &
         * system memory
         */
-@@ -3018,7 +3022,11 @@ anv_physical_device_try_create(struct vk_instance *vk_instance,
+@@ -2754,11 +2758,16 @@ anv_physical_device_init_uuids(struct anv_physical_device *device)
+ {
+    blake3_hasher build_id_ctx;
+    _mesa_blake3_init(&build_id_ctx);
++#ifdef __RS2__
++   static const char rs2_build_id[] = "anv " PACKAGE_VERSION MESA_GIT_SHA1;
++   _mesa_blake3_update(&build_id_ctx, rs2_build_id, sizeof(rs2_build_id));
++#else
+    if (!disk_cache_get_function_identifier(anv_physical_device_init_uuids,
+                                            &build_id_ctx)) {
+       return vk_errorf(device, VK_ERROR_INITIALIZATION_FAILED,
+                        "Failed to find build-id");
+    }
++#endif
+    _mesa_blake3_final(&build_id_ctx, device->driver_build_sha1);
+ 
+    /* Fills device->shader_binary_uuid, which the pipeline cache UUID and the
+@@ -3018,7 +3027,11 @@ anv_physical_device_try_create(struct vk_instance *vk_instance,
     int master_fd = -1;
     int ret;
  
@@ -3576,7 +3593,16 @@ index b922288..eb81e3c 100644
     if (fd < 0) {
        if (errno == ENOMEM) {
           return vk_errorf(instance, VK_ERROR_OUT_OF_HOST_MEMORY,
-@@ -3357,7 +3365,11 @@ fail_alloc:
+@@ -3299,7 +3312,7 @@ anv_physical_device_try_create(struct vk_instance *vk_instance,
+    /* Gather major/minor before WSI. */
+    struct stat st;
+ 
+-   if (stat(primary_path, &st) == 0) {
++   if (primary_path && stat(primary_path, &st) == 0) {
+       device->has_master = true;
+       device->master_major = major(st.st_rdev);
+       device->master_minor = minor(st.st_rdev);
+@@ -3357,7 +3370,11 @@ fail_alloc:
     vk_free(&instance->vk.alloc, device);
  fail_fd:
     intel_virtio_unref_fd(fd);
@@ -3588,7 +3614,7 @@ index b922288..eb81e3c 100644
     if (master_fd != -1)
        close(master_fd);
     return result;
-@@ -3378,7 +3390,11 @@ anv_physical_device_destroy(struct vk_physical_device *vk_device)
+@@ -3378,7 +3395,11 @@ anv_physical_device_destroy(struct vk_physical_device *vk_device)
     intel_perf_free(device->perf);
     anv_physical_device_finish_drirc(device);
     intel_virtio_unref_fd(device->local_fd);
@@ -3911,10 +3937,10 @@ index 0000000..da8f391
 +#endif
 diff --git a/src/rs2drm/xf86drm_rs2.c b/src/rs2drm/xf86drm_rs2.c
 new file mode 100644
-index 0000000..438054e
+index 0000000..9c3dabc
 --- /dev/null
 +++ b/src/rs2drm/xf86drm_rs2.c
-@@ -0,0 +1,772 @@
+@@ -0,0 +1,787 @@
 +/*
 + * Copyright 2026 rs2 authors
 + * SPDX-License-Identifier: MIT
@@ -4255,8 +4281,23 @@ index 0000000..438054e
 +   static int trace = -1;
 +   if (trace < 0)
 +      trace = getenv("RS2DRM_TRACE") != NULL;
++   if (!trace)
++      return rs2_ioctl(fd, request, arg);
++   static unsigned execs;
++   if (_IOC_NR(request) == DRM_COMMAND_BASE + DRM_I915_GEM_EXECBUFFER2_WR)
++      execs++;
++   struct timespec t0, t1;
++   clock_gettime(CLOCK_MONOTONIC, &t0);
 +   int r = rs2_ioctl(fd, request, arg);
-+   if (r && trace) {
++   clock_gettime(CLOCK_MONOTONIC, &t1);
++   long us = (t1.tv_sec - t0.tv_sec) * 1000000L + (t1.tv_nsec - t0.tv_nsec) / 1000;
++   if (us >= 5000) {
++      int e = errno;
++      fprintf(stderr, "rs2drm: ioctl %#lx (nr %#x) took %ld us (%u execbuffers so far)\n", request,
++              (unsigned)_IOC_NR(request), us, execs);
++      errno = e;
++   }
++   if (r && !(errno == ETIME && _IOC_NR(request) == _IOC_NR(DRM_IOCTL_SYNCOBJ_WAIT))) {
 +      int e = errno;
 +      unsigned nr = _IOC_NR(request);
 +      unsigned long extra = 0;

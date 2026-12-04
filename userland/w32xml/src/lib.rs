@@ -6,6 +6,8 @@
 //! - parse.rs, ser.rs, enc.rs: reading and writing XML text and bytes;
 //! - xpath.rs: selectNodes and selectSingleNode;
 //! - xslt.rs: transformNode;
+//! - schema.rs, dt.rs, scoll.rs: validation (DTDs, XDR schemas, their
+//!   datatypes) and XMLSchemaCache;
 //! - com.rs: the objects' plumbing (IUnknown, BSTRs, VARIANTs, thunks);
 //! - node.rs, docm.rs, lists.rs: the DOM's interfaces;
 //! - disp.rs: IDispatch (late binding: OleVariant, scripts);
@@ -24,11 +26,14 @@ mod disp;
 mod disptab;
 mod docm;
 mod dom;
+mod dt;
 mod enc;
 mod http;
 mod lists;
 mod node;
 mod parse;
+mod schema;
+mod scoll;
 mod ser;
 mod thunks;
 mod xpath;
@@ -62,28 +67,38 @@ const fn http_g(d1: u32) -> Guid {
     guid(d1, 0x4349, 0x11D2, [0x91, 0xA4, 0x00, 0xC0, 0x4F, 0x79, 0x69, 0xE8])
 }
 
-/// (CLSID, its name, ProgID, version-independent ProgID, is XMLHTTP).
-pub const CLASSES: [(Guid, &str, &str, &str, bool); 9] = [
-    (dom_iid(0x2933_BF90), "XML DOM Document", "Microsoft.XMLDOM", "Microsoft.XMLDOM", false),
-    (dom_iid(0x2933_BF91), "Free Threaded XML DOM Document", "Microsoft.FreeThreadedXMLDOM", "Microsoft.FreeThreadedXMLDOM", false),
-    (v3(0xF507_8F1B), "XML DOM Document 2.6", "Msxml2.DOMDocument.2.6", "Msxml2.DOMDocument", false),
-    (v3(0xF507_8F1C), "Free Threaded XML DOM Document 2.6", "Msxml2.FreeThreadedDOMDocument.2.6", "Msxml2.FreeThreadedDOMDocument", false),
-    (v3(0xF507_8F32), "XML DOM Document 3.0", "Msxml2.DOMDocument.3.0", "Msxml2.DOMDocument", false),
-    (v3(0xF507_8F33), "Free Threaded XML DOM Document 3.0", "Msxml2.FreeThreadedDOMDocument.3.0", "Msxml2.FreeThreadedDOMDocument", false),
-    (http_g(0xED8C_108E), "XML HTTP Request", "Microsoft.XMLHTTP", "Microsoft.XMLHTTP", true),
-    (v3(0xF507_8F1E), "XML HTTP 2.6", "Msxml2.XMLHTTP.2.6", "Msxml2.XMLHTTP", true),
-    (v3(0xF507_8F35), "XML HTTP 3.0", "Msxml2.XMLHTTP.3.0", "Msxml2.XMLHTTP", true),
+const DOC: u8 = 0;
+const HTTP: u8 = 1;
+const CACHE: u8 = 2;
+
+/// (CLSID, its name, ProgID, version-independent ProgID, what it makes).
+pub const CLASSES: [(Guid, &str, &str, &str, u8); 11] = [
+    (dom_iid(0x2933_BF90), "XML DOM Document", "Microsoft.XMLDOM", "Microsoft.XMLDOM", DOC),
+    (dom_iid(0x2933_BF91), "Free Threaded XML DOM Document", "Microsoft.FreeThreadedXMLDOM", "Microsoft.FreeThreadedXMLDOM", DOC),
+    (v3(0xF507_8F1B), "XML DOM Document 2.6", "Msxml2.DOMDocument.2.6", "Msxml2.DOMDocument", DOC),
+    (v3(0xF507_8F1C), "Free Threaded XML DOM Document 2.6", "Msxml2.FreeThreadedDOMDocument.2.6", "Msxml2.FreeThreadedDOMDocument", DOC),
+    (v3(0xF507_8F32), "XML DOM Document 3.0", "Msxml2.DOMDocument.3.0", "Msxml2.DOMDocument", DOC),
+    (v3(0xF507_8F33), "Free Threaded XML DOM Document 3.0", "Msxml2.FreeThreadedDOMDocument.3.0", "Msxml2.FreeThreadedDOMDocument", DOC),
+    (http_g(0xED8C_108E), "XML HTTP Request", "Microsoft.XMLHTTP", "Microsoft.XMLHTTP", HTTP),
+    (v3(0xF507_8F1E), "XML HTTP 2.6", "Msxml2.XMLHTTP.2.6", "Msxml2.XMLHTTP", HTTP),
+    (v3(0xF507_8F35), "XML HTTP 3.0", "Msxml2.XMLHTTP.3.0", "Msxml2.XMLHTTP", HTTP),
+    (v3(0xF507_8F1D), "XML Schema Cache 2.6", "Msxml2.XMLSchemaCache.2.6", "Msxml2.XMLSchemaCache", CACHE),
+    (v3(0xF507_8F34), "XML Schema Cache 3.0", "Msxml2.XMLSchemaCache.3.0", "Msxml2.XMLSchemaCache", CACHE),
 ];
+
+/// CLSID_XMLSchemaCache (msxml2.h's, unversioned): made, not registered.
+const CACHE_CLSID: Guid = guid(0x3739_84C9, 0xB845, 0x449B, [0x91, 0xE7, 0x45, 0xAC, 0x83, 0x03, 0x6A, 0xDE]);
 
 #[repr(C)]
 struct Factory {
     h: Hdr,
-    http: bool,
+    what: u8,
 }
 unsafe impl Sync for Factory {}
 
-static DOC_FACTORY: Factory = Factory { h: Hdr { vtbl: FACTORY_VTBL.0.as_ptr(), refs: 1, tag: T_FACTORY }, http: false };
-static HTTP_FACTORY: Factory = Factory { h: Hdr { vtbl: FACTORY_VTBL.0.as_ptr(), refs: 1, tag: T_FACTORY }, http: true };
+static DOC_FACTORY: Factory = Factory { h: Hdr { vtbl: FACTORY_VTBL.0.as_ptr(), refs: 1, tag: T_FACTORY }, what: DOC };
+static HTTP_FACTORY: Factory = Factory { h: Hdr { vtbl: FACTORY_VTBL.0.as_ptr(), refs: 1, tag: T_FACTORY }, what: HTTP };
+static CACHE_FACTORY: Factory = Factory { h: Hdr { vtbl: FACTORY_VTBL.0.as_ptr(), refs: 1, tag: T_FACTORY }, what: CACHE };
 
 /// A new DOMDocument (referenced once).
 pub fn new_document() -> u32 {
@@ -98,7 +113,11 @@ unsafe extern "C" fn create_instance(this: *const Factory, outer: u32, iid: *con
     if outer != 0 {
         return CLASS_E_NOAGGREGATION;
     }
-    let o = if unsafe { (*this).http } { http::new() } else { new_document() };
+    let o = match unsafe { (*this).what } {
+        HTTP => http::new(),
+        CACHE => scoll::new(Vec::new()),
+        _ => new_document(),
+    };
     let r = unsafe { unk_qi(o as *mut Hdr, iid, out) };
     release(o);
     r
@@ -127,10 +146,16 @@ pub unsafe extern "stdcall" fn DllGetClassObject(clsid: *const Guid, iid: *const
         return E_INVALIDARG;
     }
     let c = unsafe { *clsid };
-    let Some(&(_, _, _, _, http)) = CLASSES.iter().find(|e| e.0 == c) else {
-        return CLASS_E_CLASSNOTAVAILABLE;
+    let what = match CLASSES.iter().find(|e| e.0 == c) {
+        Some(e) => e.4,
+        None if c == CACHE_CLSID => CACHE,
+        None => return CLASS_E_CLASSNOTAVAILABLE,
     };
-    let f = if http { &HTTP_FACTORY } else { &DOC_FACTORY };
+    let f = match what {
+        HTTP => &HTTP_FACTORY,
+        CACHE => &CACHE_FACTORY,
+        _ => &DOC_FACTORY,
+    };
     unsafe { unk_qi(f as *const Factory as *mut Hdr, iid, out) }
 }
 

@@ -484,6 +484,7 @@ pub const T_IMPL: u32 = 5;
 pub const T_FACTORY: u32 = 6;
 pub const T_HTTP: u32 = 7;
 pub const T_ENUM: u32 = 8;
+pub const T_SCOLL: u32 = 9;
 
 /// Every object of ours starts so.
 #[repr(C)]
@@ -518,8 +519,10 @@ pub fn doc_release(d: *mut Doc) {
         (*d).refs -= 1;
         if (*d).refs == 0 {
             let cb = core::mem::replace(&mut (*d).onready, 0);
+            let sc = core::mem::replace(&mut (*d).schemas, 0);
             drop(Box::from_raw(d));
             release(cb);
+            release(sc);
         }
     }
 }
@@ -581,6 +584,7 @@ pub(crate) unsafe extern "C" fn unk_qi(this: *mut Hdr, iid: *const Guid, out: *m
             T_FACTORY => g == IID_ICLASSFACTORY,
             T_HTTP => g == IID_IDISPATCH || g == IID_XMLHTTP,
             T_ENUM => g == IID_ENUMVARIANT,
+            T_SCOLL => g == IID_IDISPATCH || g == crate::scoll::IID_SCHEMACOLL,
             _ => false,
         };
     if !ok {
@@ -628,6 +632,7 @@ pub(crate) unsafe extern "C" fn unk_release(this: *mut Hdr) -> u32 {
             T_IMPL => drop(Box::from_raw(this as *mut Hdr)),
             T_HTTP => crate::http::free(this),
             T_ENUM => crate::lists::free_enum(this),
+            T_SCOLL => crate::scoll::free(this),
             _ => {}
         }
     }

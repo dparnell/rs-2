@@ -160,10 +160,23 @@ fn fire_ready(d: &mut Doc) {
 pub fn load_text(dp: *mut Doc, text: &str, url: &str) -> bool {
     let d = unsafe { &mut *dp };
     d.url = url.into();
-    let ok = match crate::parse::parse(d, text, url) {
-        Ok(()) => {
-            d.err = ParseErr::default();
-            true
+    let ok = match crate::parse::parse_src(d, text, url) {
+        Ok(src) => {
+            // validateOnParse: its DTD and schemas.
+            let v = if d.validate { crate::schema::on_load(dp, &src.pos) } else { Ok(()) };
+            match v {
+                Ok(()) => {
+                    d.err = ParseErr::default();
+                    true
+                }
+                Err(e) => {
+                    let pe = src.err(e.code, &e.reason, e.at, url);
+                    log(&alloc::format!("w32xml: invalid {:08X} line {} pos {}: {}", pe.code, pe.line, pe.linepos, e.reason));
+                    d.clear();
+                    d.err = pe;
+                    false
+                }
+            }
         }
         Err(e) => {
             log(&alloc::format!("w32xml: parse error {:08X} line {} pos {}: {}", e.code, e.line, e.linepos, e.reason.trim_end()));
@@ -173,6 +186,13 @@ pub fn load_text(dp: *mut Doc, text: &str, url: &str) -> bool {
     };
     fire_ready(d);
     ok
+}
+
+/// The text at a URL or path (a DTD, an entity, a schema).
+pub fn fetch_text(url: &str) -> Option<String> {
+    let lower = url.to_ascii_lowercase();
+    let bytes = if lower.starts_with("http://") || lower.starts_with("https://") { crate::http::fetch(url) } else { read_file(url) }?;
+    Some(crate::enc::decode(&bytes))
 }
 
 fn load_fail(dp: *mut Doc, code: u32, reason: &str, url: &str) -> bool {
@@ -405,8 +425,9 @@ unsafe extern "C" fn create_node(this: This, ty: Variant, name: u32, ns: u32, ou
     ret_node(out, dp, n)
 }
 
-unsafe extern "C" fn node_from_id(_this: This, _id: u32, out: *mut u32) -> u32 {
-    put_obj(out, 0)
+unsafe extern "C" fn node_from_id(this: This, id: u32, out: *mut u32) -> u32 {
+    let (d, dp) = me(this);
+    ret_node(out, dp, crate::schema::find_id(d, &from_bstr(id)))
 }
 
 unsafe extern "C" fn load(this: This, src: Variant, out: *mut i16) -> u32 {
@@ -479,6 +500,7 @@ unsafe extern "C" fn save(this: This, dest: Variant) -> u32 {
                 t.insert(0, c, None);
             }
             t.entities = d.entities.clone();
+            t.dtd = d.dtd.clone();
             return S_OK;
         }
         return err(E_INVALIDARG, "The destination must be a file name, a DOM document or a stream.");
@@ -521,12 +543,58 @@ unsafe extern "C" fn put_ignored(_this: This, _v: Variant) -> u32 {
     S_OK
 }
 
-unsafe extern "C" fn get_schemas(_this: This, out: *mut Variant) -> u32 {
-    put_var(out, Variant::null())
+unsafe extern "C" fn get_schemas(this: This, out: *mut Variant) -> u32 {
+    let s = me(this).0.schemas;
+    if s == 0 {
+        return put_var(out, Variant::null());
+    }
+    add_ref(s);
+    put_var(out, Variant { vt: VT_DISPATCH, lo: s, ..Default::default() })
+}
+
+/// putref_schemas: an XMLSchemaCache (or nothing).
+unsafe extern "C" fn put_schemas(this: This, v: Variant) -> u32 {
+    let d = me(this).0;
+    let p = v.unk();
+    if p != 0 && !crate::scoll::is(p) {
+        return err(E_INVALIDARG, "The schemas property must be set to an XMLSchemaCache.");
+    }
+    add_ref(p);
+    let old = core::mem::replace(&mut d.schemas, p);
+    release(old);
+    S_OK
+}
+
+/// The namespaces of the schemas the document has.
+unsafe extern "C" fn get_namespaces(this: This, out: *mut u32) -> u32 {
+    let d = me(this).0;
+    let mut v = d.xschemas.clone();
+    for x in crate::scoll::items(d.schemas) {
+        if !v.iter().any(|(n, _)| *n == x.0) {
+            v.push(x);
+        }
+    }
+    put_obj(out, crate::scoll::new(v))
+}
+
+/// validate and validateNode: the error (code 0 when it is valid).
+fn check(dp: *mut Doc, n: usize, out: *mut u32) -> u32 {
+    if unsafe { (*dp).ready } != 4 {
+        return err(0x8000_000A, "The document has not finished loading.");
+    }
+    match crate::schema::check(dp, n) {
+        Ok(()) => put_obj(out, lists::new_err(&ParseErr::default())),
+        Err(e) => {
+            log(&alloc::format!("w32xml: validate {:08X}: {}", e.code, e.reason));
+            let pe = ParseErr { code: e.code, reason: alloc::format!("{}\r\n", e.reason), url: unsafe { (*dp).url.clone() }, ..Default::default() };
+            put_obj(out, lists::new_err(&pe));
+            S_FALSE
+        }
+    }
 }
 
 unsafe extern "C" fn validate(this: This, out: *mut u32) -> u32 {
-    put_obj(out, lists::new_err(&me(this).0.err))
+    check(me(this).1, 0, out)
 }
 
 unsafe extern "C" fn set_property(this: This, name: u32, v: Variant) -> u32 {
@@ -559,8 +627,12 @@ unsafe extern "C" fn get_property(this: This, name: u32, out: *mut Variant) -> u
     }
 }
 
-unsafe extern "C" fn validate_node(this: This, _node: u32, out: *mut u32) -> u32 {
-    unsafe { validate(this, out) }
+unsafe extern "C" fn validate_node(this: This, node: u32, out: *mut u32) -> u32 {
+    let (_, dp) = me(this);
+    match node_of(node) {
+        Some((nd, n)) if nd == dp => check(dp, n, out),
+        _ => err(E_INVALIDARG, "The node is not a node of this document."),
+    }
 }
 
 unsafe extern "C" fn import_node(this: This, node: u32, deep: i32, out: *mut u32) -> u32 {
@@ -604,6 +676,8 @@ com_thunks! {
     __dc_put_onready => put_onready, 20;
     __dc_put_ignored => put_ignored, 20;
     __dc_get_schemas => get_schemas, 8;
+    __dc_put_schemas => put_schemas, 20;
+    __dc_namespaces => get_namespaces, 8;
     __dc_validate => validate, 8;
     __dc_set_property => set_property, 24;
     __dc_get_property => get_property, 12;
@@ -647,9 +721,9 @@ const DOC: [Fp; 41] = [
     __dc_put_ignored,
     // IXMLDOMDocument2: namespaces, schemas, putref_schemas, validate,
     // setProperty, getProperty.
-    __x_ni8,
+    __dc_namespaces,
     __dc_get_schemas,
-    __dc_put_ignored,
+    __dc_put_schemas,
     __dc_validate,
     __dc_set_property,
     __dc_get_property,

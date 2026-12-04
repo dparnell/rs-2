@@ -2,8 +2,11 @@
 //! DOM sees them. Nothing here knows of COM: com.rs keeps a node's COM
 //! object in `Node::com` so that a node has one interface pointer.
 
+use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
+
+use crate::schema::Schema;
 
 pub const NONE: usize = usize::MAX;
 
@@ -74,6 +77,14 @@ pub struct Doc {
     pub sel_lang: String,
     /// The general entities the document type declares.
     pub entities: Vec<(String, String)>,
+    /// Its DTD (schema.rs).
+    pub dtd: Option<Rc<Schema>>,
+    /// The XDR schemas of its x-schema: namespaces.
+    pub xschemas: Vec<(String, Rc<Schema>)>,
+    /// `schemas`: an XMLSchemaCache (referenced), or 0.
+    pub schemas: u32,
+    /// Attributes its DTD or schema added (not `specified`).
+    pub defaulted: Vec<usize>,
 }
 
 impl Doc {
@@ -93,6 +104,10 @@ impl Doc {
             sel_ns_text: String::new(),
             sel_lang: String::from("XSLPattern"),
             entities: Vec::new(),
+            dtd: None,
+            xschemas: Vec::new(),
+            schemas: 0,
+            defaulted: Vec::new(),
         };
         d.add(DOCUMENT, "#document", "");
         d
@@ -125,6 +140,9 @@ impl Doc {
             self.nodes[k].parent = NONE;
         }
         self.entities.clear();
+        self.dtd = None;
+        self.xschemas.clear();
+        self.defaulted.clear();
         // Drop the arena's tail when nothing refers to it.
         if self.nodes.iter().skip(1).all(|n| n.com == 0) {
             self.nodes.truncate(1);

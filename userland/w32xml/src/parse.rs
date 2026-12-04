@@ -27,6 +27,47 @@ struct P<'a> {
     i: usize,
     doc: &'a mut Doc,
     preserve: bool,
+    /// (node, after its start tag, after its end tag), by node.
+    pos: Vec<(usize, u32, u32)>,
+}
+
+/// A parsed document's text and where its elements and text were in it,
+/// for validation's errors.
+pub struct Src {
+    s: Vec<char>,
+    pub pos: Vec<(usize, u32, u32)>,
+}
+
+impl Src {
+    /// An error at `at` in the text (nowhere: None).
+    pub fn err(&self, code: u32, reason: &str, at: Option<u32>, url: &str) -> ParseErr {
+        match at {
+            Some(p) => locate(&self.s, p as usize, code, reason, url),
+            None => ParseErr { code, reason: format!("{reason}\r\n"), url: url.into(), ..Default::default() },
+        }
+    }
+}
+
+fn locate(s: &[char], pos: usize, code: u32, reason: &str, url: &str) -> ParseErr {
+    let pos = pos.min(s.len());
+    let mut line = 1;
+    let mut start = 0;
+    for (k, &c) in s[..pos].iter().enumerate() {
+        if c == '\n' {
+            line += 1;
+            start = k + 1;
+        }
+    }
+    let end = s[start..].iter().position(|&c| c == '\n').map(|e| start + e).unwrap_or(s.len());
+    ParseErr {
+        code,
+        reason: format!("{reason}\r\n"),
+        line,
+        linepos: (pos - start + 1) as i32,
+        filepos: pos as i32,
+        src: s[start..end].iter().collect(),
+        url: url.into(),
+    }
 }
 
 pub struct Fail {
@@ -40,6 +81,11 @@ type R<T> = Result<T, Fail>;
 /// Parses `text` into the (cleared) document. On an error the document is
 /// left empty and the error describes where.
 pub fn parse(doc: &mut Doc, text: &str, url: &str) -> Result<(), ParseErr> {
+    parse_src(doc, text, url).map(|_| ())
+}
+
+/// parse, keeping the text and where its nodes were.
+pub fn parse_src(doc: &mut Doc, text: &str, url: &str) -> Result<Src, ParseErr> {
     doc.clear();
     // Line ends become LF.
     let mut s: Vec<char> = Vec::with_capacity(text.len());
@@ -55,42 +101,42 @@ pub fn parse(doc: &mut Doc, text: &str, url: &str) -> Result<(), ParseErr> {
         }
     }
     let preserve = doc.preserve_ws;
-    let mut p = P { s: &s, i: 0, doc, preserve };
+    let mut p = P { s: &s, i: 0, doc, preserve, pos: Vec::new() };
     if p.s.first() == Some(&'\u{feff}') {
         p.i = 1;
     }
     match p.document() {
-        Ok(()) => Ok(()),
+        Ok(()) => {
+            let mut pos = core::mem::take(&mut p.pos);
+            pos.sort_by_key(|x| x.0);
+            Ok(Src { s, pos })
+        }
         Err(f) => {
             p.doc.clear();
-            let pos = f.pos.min(s.len());
-            let mut line = 1;
-            let mut start = 0;
-            for (k, &c) in s[..pos].iter().enumerate() {
-                if c == '\n' {
-                    line += 1;
-                    start = k + 1;
-                }
-            }
-            let end = s[start..].iter().position(|&c| c == '\n').map(|e| start + e).unwrap_or(s.len());
-            Err(ParseErr {
-                code: f.code,
-                reason: format!("{}\r\n", f.reason),
-                line,
-                linepos: (pos - start + 1) as i32,
-                filepos: pos as i32,
-                src: s[start..end].iter().collect(),
-                url: url.into(),
-            })
+            Err(locate(&s, f.pos, f.code, &f.reason, url))
         }
     }
 }
 
-fn name_start(c: char) -> bool {
+pub fn name_start(c: char) -> bool {
     c.is_alphabetic() || c == '_' || c == ':' || (c as u32) >= 0xC0 && !matches!(c as u32, 0xD7 | 0xF7)
 }
 
-fn name_char(c: char) -> bool {
+/// The system literal of an external ID (`SYSTEM "s"`, `PUBLIC "p" "s"`).
+fn system_id(ext: &str) -> String {
+    let mut lits = Vec::new();
+    let mut rest = ext;
+    while let Some(k) = rest.find(['"', '\'']) {
+        let q = rest.as_bytes()[k] as char;
+        let tail = &rest[k + 1..];
+        let Some(e) = tail.find(q) else { break };
+        lits.push(String::from(&tail[..e]));
+        rest = &tail[e + 1..];
+    }
+    lits.pop().unwrap_or_default()
+}
+
+pub fn name_char(c: char) -> bool {
     name_start(c) || c.is_ascii_digit() || c == '-' || c == '.' || c == '\u{b7}' || c.is_numeric()
 }
 
@@ -261,6 +307,28 @@ impl P<'_> {
         }
         let d = self.doc.add(DOCTYPE, &name, &text);
         self.doc.insert(0, d, None);
+        // Its DTD: the internal subset and the external one.
+        let sys = system_id(ext);
+        let url = if sys.is_empty() { None } else { Some(crate::xslt::resolve(&self.doc.url, &sys)) };
+        let load = |u: &str| crate::docm::fetch_text(u);
+        let mut ents = core::mem::take(&mut self.doc.entities);
+        let r = crate::schema::dtd(&name, &subset, url.as_deref(), self.doc.resolve_ext, &load, &mut ents);
+        self.doc.entities = ents;
+        match r {
+            Ok(s) => {
+                if let Some(m) = &s.missing {
+                    if self.doc.validate {
+                        return self.fail(crate::schema::E_NOT_FOUND, format!("The system cannot locate the object specified.\r\nError processing resource '{m}'."));
+                    }
+                }
+                self.doc.dtd = Some(alloc::rc::Rc::new(s));
+            }
+            Err(m) => {
+                if self.doc.validate {
+                    return self.fail(E_SYNTAX, m);
+                }
+            }
+        }
         Ok(())
     }
 
@@ -405,7 +473,7 @@ impl P<'_> {
     /// explicit stack of open elements.
     fn element(&mut self, parent: usize) -> R<usize> {
         // (element, preserve whitespace)
-        let mut stack: Vec<(usize, bool)> = Vec::new();
+        let mut stack: Vec<(usize, bool, usize)> = Vec::new();
         let mut root = NONE;
         let mut parent = parent;
         let mut text = String::new();
@@ -413,10 +481,11 @@ impl P<'_> {
         loop {
             // A start tag.
             if self.peek() == Some('<') && self.s.get(self.i + 1).is_some_and(|&c| name_start(c)) {
-                if let Some(&(cur, pres)) = stack.last() {
+                if let Some(&(cur, pres, _)) = stack.last() {
                     if !text.is_empty() {
                         if !text_ws || pres {
                             let t = self.doc.add(TEXT, "", &text);
+                            self.pos.push((t, self.i as u32, self.i as u32));
                             self.doc.insert(cur, t, None);
                         }
                         text.clear();
@@ -475,6 +544,7 @@ impl P<'_> {
                     self.doc.nodes[a].parent = e;
                     self.doc.nodes[e].attrs.push(a);
                 }
+                self.defaults(e);
                 self.doc.insert(parent, e, None);
                 // Namespaces, now that its xmlns attributes are there.
                 self.resolve(e)?;
@@ -488,6 +558,7 @@ impl P<'_> {
                     root = e;
                 }
                 if self.eat("/>") {
+                    self.pos.push((e, self.i as u32, self.i as u32));
                     if stack.is_empty() {
                         return Ok(root);
                     }
@@ -496,14 +567,15 @@ impl P<'_> {
                 if !self.eat(">") {
                     return self.fail(E_SYNTAX, "Expecting '>'.");
                 }
-                stack.push((e, pres));
+                self.pos.push((e, self.i as u32, self.i as u32));
+                stack.push((e, pres, self.pos.len() - 1));
                 parent = e;
                 text.clear();
                 text_ws = true;
                 continue;
             }
             // Content of the open element.
-            let Some(&(cur, pres)) = stack.last() else { return Ok(root) };
+            let Some(&(cur, pres, pi)) = stack.last() else { return Ok(root) };
             match self.peek() {
                 None => {
                     let n = self.doc.nodes[cur].name.clone();
@@ -514,6 +586,7 @@ impl P<'_> {
                     if !text.is_empty() {
                         if !text_ws || pres {
                             let t = self.doc.add(TEXT, "", &text);
+                            self.pos.push((t, self.i as u32, self.i as u32));
                             self.doc.insert(cur, t, None);
                         }
                         text.clear();
@@ -530,9 +603,10 @@ impl P<'_> {
                             let open = open.clone();
                             return self.fail(E_TAG_MISMATCH, format!("End tag '{name}' does not match the start tag '{open}'."));
                         }
+                        self.pos[pi].2 = self.i as u32;
                         stack.pop();
                         match stack.last() {
-                            Some(&(p, _)) => parent = p,
+                            Some(&(p, _, _)) => parent = p,
                             None => return Ok(root),
                         }
                     } else if self.at("<!--") {
@@ -567,6 +641,27 @@ impl P<'_> {
                     text.push(c);
                     self.i += 1;
                 }
+            }
+        }
+    }
+
+    /// The DTD's default attributes an element lacks, and its typed
+    /// attributes' values normalized.
+    fn defaults(&mut self, e: usize) {
+        let Some(dtd) = self.doc.dtd.clone() else { return };
+        let Some(decl) = dtd.elems.iter().find(|x| x.key == self.doc.nodes[e].name) else { return };
+        for def in &decl.attrs {
+            let a = self.doc.attr(e, &def.name);
+            if a != NONE {
+                let v = core::mem::take(&mut self.doc.nodes[a].value);
+                self.doc.nodes[a].value = crate::schema::normalize(v, &def.ty);
+                continue;
+            }
+            if let crate::schema::Dflt::Value(v) | crate::schema::Dflt::Fixed(v) = &def.dflt {
+                let a = self.doc.add(ATTRIBUTE, &def.name, v);
+                self.doc.nodes[a].parent = e;
+                self.doc.nodes[e].attrs.push(a);
+                self.doc.defaulted.push(a);
             }
         }
     }
