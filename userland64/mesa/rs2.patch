@@ -3937,10 +3937,10 @@ index 0000000..da8f391
 +#endif
 diff --git a/src/rs2drm/xf86drm_rs2.c b/src/rs2drm/xf86drm_rs2.c
 new file mode 100644
-index 0000000..9c3dabc
+index 0000000..b482eda
 --- /dev/null
 +++ b/src/rs2drm/xf86drm_rs2.c
-@@ -0,0 +1,787 @@
+@@ -0,0 +1,837 @@
 +/*
 + * Copyright 2026 rs2 authors
 + * SPDX-License-Identifier: MIT
@@ -4275,6 +4275,53 @@ index 0000000..9c3dabc
 +   }
 +}
 +
++static void
++rs2_trace_detail(unsigned long request, void *arg, int r, long us)
++{
++   int e = errno;
++   unsigned nr = _IOC_NR(request);
++   if (nr == DRM_COMMAND_BASE + DRM_I915_GEM_EXECBUFFER2_WR) {
++      struct drm_i915_gem_execbuffer2 *x = arg;
++      struct drm_i915_gem_exec_object2 *o = (void *)(uintptr_t)x->buffers_ptr;
++      fprintf(stderr, "rs2drm: exec r=%d ctx %llu flags %#llx len %u objs %u:", r, (unsigned long long)x->rsvd1,
++              (unsigned long long)x->flags, x->batch_len, x->buffer_count);
++      for (unsigned i = 0; i < x->buffer_count; i++)
++         fprintf(stderr, " %u@%llx%s", o[i].handle, (unsigned long long)o[i].offset,
++                 o[i].flags & EXEC_OBJECT_WRITE ? "w" : "");
++      if (x->flags & I915_EXEC_FENCE_ARRAY) {
++         struct drm_i915_gem_exec_fence *f = (void *)(uintptr_t)x->cliprects_ptr;
++         fprintf(stderr, " fences");
++         for (unsigned i = 0; i < x->num_cliprects; i++)
++            fprintf(stderr, " %u:%u", f[i].handle, f[i].flags);
++      }
++      fprintf(stderr, "\n");
++   } else if (request == DRM_IOCTL_SYNCOBJ_WAIT) {
++      struct drm_syncobj_wait *w = arg;
++      const uint32_t *h = (const uint32_t *)(uintptr_t)w->handles;
++      fprintf(stderr, "rs2drm: wait r=%d errno %d %ld us flags %#x timeout %lld:", r, r ? e : 0, us, w->flags,
++              (long long)w->timeout_nsec);
++      for (unsigned i = 0; i < w->count_handles; i++)
++         fprintf(stderr, " %u", h[i]);
++      fprintf(stderr, "\n");
++   } else if (request == DRM_IOCTL_SYNCOBJ_CREATE) {
++      fprintf(stderr, "rs2drm: syncobj %u created flags %#x\n", ((struct drm_syncobj_create *)arg)->handle,
++              ((struct drm_syncobj_create *)arg)->flags);
++   } else if (request == DRM_IOCTL_SYNCOBJ_DESTROY) {
++      fprintf(stderr, "rs2drm: syncobj %u destroyed\n", ((struct drm_syncobj_destroy *)arg)->handle);
++   } else if (nr == DRM_COMMAND_BASE + DRM_I915_GEM_CREATE || nr == DRM_COMMAND_BASE + DRM_I915_GEM_CREATE_EXT) {
++      struct drm_i915_gem_create *c = arg;
++      fprintf(stderr, "rs2drm: bo %u created, %llu bytes\n", c->handle, (unsigned long long)c->size);
++   } else if (request == DRM_IOCTL_GEM_CLOSE) {
++      fprintf(stderr, "rs2drm: bo %u closed\n", ((struct drm_gem_close *)arg)->handle);
++   } else if (nr == DRM_COMMAND_BASE + DRM_I915_GEM_MMAP_GTT) {
++      struct drm_i915_gem_mmap_offset *m = arg;
++      fprintf(stderr, "rs2drm: bo %u mapped at %#llx\n", m->handle, (unsigned long long)m->offset);
++   } else {
++      fprintf(stderr, "rs2drm: ioctl %#lx r=%d\n", request, r);
++   }
++   errno = e;
++}
++
 +int
 +drmIoctl(int fd, unsigned long request, void *arg)
 +{
@@ -4291,6 +4338,9 @@ index 0000000..9c3dabc
 +   int r = rs2_ioctl(fd, request, arg);
 +   clock_gettime(CLOCK_MONOTONIC, &t1);
 +   long us = (t1.tv_sec - t0.tv_sec) * 1000000L + (t1.tv_nsec - t0.tv_nsec) / 1000;
++   const char *lv = getenv("RS2DRM_TRACE");
++   if (lv && lv[0] == '2')
++      rs2_trace_detail(request, arg, r, us);
 +   if (us >= 5000) {
 +      int e = errno;
 +      fprintf(stderr, "rs2drm: ioctl %#lx (nr %#x) took %ld us (%u execbuffers so far)\n", request,
