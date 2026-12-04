@@ -280,19 +280,50 @@ fn create(dp: *mut Doc, kind: u8, name: &str, value: &str, out: *mut u32) -> u32
     ret_node(out, dp, n)
 }
 
-fn valid_name(s: &str) -> bool {
-    let mut c = s.chars();
-    match c.next() {
-        Some(f) if f.is_alphabetic() || f == '_' || f == ':' => c.all(|x| x.is_alphanumeric() || matches!(x, '_' | ':' | '-' | '.')),
-        _ => false,
+/// What is wrong with a (qualified) name: (where, the character), the
+/// place `start` when it begins a part (the prefix or the local name).
+fn name_fault(s: &str) -> Option<(usize, char, bool)> {
+    let mut start = true;
+    let mut colon = false;
+    for (i, c) in s.char_indices() {
+        if start {
+            if !(c.is_alphabetic() || c == '_') {
+                return Some((i, c, true));
+            }
+            start = false;
+        } else if c == ':' && !colon {
+            colon = true;
+            start = true;
+        } else if !(c.is_alphanumeric() || matches!(c, '_' | '-' | '.')) {
+            return Some((i, c, false));
+        }
     }
+    if start && !s.is_empty() {
+        // Ends with its colon.
+        return Some((s.len() - 1, ':', false));
+    }
+    None
+}
+
+/// A name MSXML would not take: its error.
+pub fn name_err(s: &str) -> Option<u32> {
+    if s.is_empty() {
+        return Some(err(E_FAIL, "This name may not be empty."));
+    }
+    let (i, c, start) = name_fault(s)?;
+    let msg = if start {
+        alloc::format!("This name may not begin with the '{c}' character:\r\n\r\n{}-->{}<--", &s[..i], &s[i..])
+    } else {
+        alloc::format!("This name may not contain the '{c}' character:\r\n\r\n{}-->{c}<--{}", &s[..i], &s[i + c.len_utf8()..])
+    };
+    Some(err(E_FAIL, &msg))
 }
 
 unsafe extern "C" fn create_element(this: This, name: u32, out: *mut u32) -> u32 {
     let (_, dp) = me(this);
     let name = from_bstr(name);
-    if !valid_name(&name) {
-        return E_FAIL;
+    if let Some(e) = name_err(&name) {
+        return e;
     }
     create(dp, ELEMENT, &name, "", out)
 }
@@ -315,24 +346,24 @@ unsafe extern "C" fn create_cdata(this: This, s: u32, out: *mut u32) -> u32 {
 
 unsafe extern "C" fn create_pi(this: This, target: u32, data: u32, out: *mut u32) -> u32 {
     let target = from_bstr(target);
-    if !valid_name(&target) {
-        return E_FAIL;
+    if let Some(e) = name_err(&target) {
+        return e;
     }
     create(me(this).1, PI, &target, &from_bstr(data), out)
 }
 
 unsafe extern "C" fn create_attribute(this: This, name: u32, out: *mut u32) -> u32 {
     let name = from_bstr(name);
-    if !valid_name(&name) {
-        return E_FAIL;
+    if let Some(e) = name_err(&name) {
+        return e;
     }
     create(me(this).1, ATTRIBUTE, &name, "", out)
 }
 
 unsafe extern "C" fn create_entity_ref(this: This, name: u32, out: *mut u32) -> u32 {
     let name = from_bstr(name);
-    if !valid_name(&name) {
-        return E_FAIL;
+    if let Some(e) = name_err(&name) {
+        return e;
     }
     create(me(this).1, ENTITY_REF, &name, "", out)
 }
@@ -350,21 +381,21 @@ unsafe extern "C" fn create_node(this: This, ty: Variant, name: u32, ns: u32, ou
         None => match ty.to_string() {
             Some(s) => match (1u8..=12).find(|&k| crate::node::type_string(k).eq_ignore_ascii_case(&s)) {
                 Some(k) => k,
-                None => return E_INVALIDARG,
+                None => return err(E_INVALIDARG, "The node type is not valid for createNode."),
             },
-            None => return E_INVALIDARG,
+            None => return err(E_INVALIDARG, "The node type is not valid for createNode."),
         },
     };
     let name = from_bstr(name);
     let ns = from_bstr(ns);
     match kind {
         ELEMENT | ATTRIBUTE | PI | ENTITY_REF => {
-            if !valid_name(&name) {
-                return E_FAIL;
+            if let Some(e) = name_err(&name) {
+                return e;
             }
         }
         TEXT | CDATA | COMMENT | FRAGMENT => {}
-        _ => return E_INVALIDARG,
+        _ => return err(E_INVALIDARG, "The node type is not valid for createNode."),
     }
     let d = unsafe { &mut *dp };
     let n = d.add(kind, if matches!(kind, TEXT | CDATA | COMMENT | FRAGMENT) { "" } else { &name }, "");
@@ -425,13 +456,12 @@ unsafe extern "C" fn save(this: This, dest: Variant) -> u32 {
     if v.vt == VT_BSTR {
         let path = from_bstr(v.lo);
         if path.is_empty() {
-            return E_INVALIDARG;
+            return err(E_INVALIDARG, "The parameter is incorrect.");
         }
         if write_file(&path, &saved_bytes(d)) {
             return S_OK;
         }
-        log(&alloc::format!("w32xml: save {path:?} failed"));
-        return E_FAIL;
+        return err(0x8007_0005, &alloc::format!("Access is denied: the document could not be saved to {path}."));
     }
     let unk = v.unk();
     if unk == 0 {
@@ -451,9 +481,9 @@ unsafe extern "C" fn save(this: This, dest: Variant) -> u32 {
             t.entities = d.entities.clone();
             return S_OK;
         }
-        return E_INVALIDARG;
+        return err(E_INVALIDARG, "The destination must be a file name, a DOM document or a stream.");
     }
-    if write_stream(unk, &saved_bytes(d)) { S_OK } else { E_INVALIDARG }
+    if write_stream(unk, &saved_bytes(d)) { S_OK } else { err(E_INVALIDARG, "The destination must be a file name, a DOM document or a stream.") }
 }
 
 unsafe extern "C" fn get_validate(this: This, out: *mut i16) -> u32 {
@@ -506,7 +536,7 @@ unsafe extern "C" fn set_property(this: This, name: u32, v: Variant) -> u32 {
     match name.as_str() {
         "SelectionLanguage" => {
             if val != "XPath" && val != "XSLPattern" {
-                return E_FAIL;
+                return err(E_FAIL, "The value of the SelectionLanguage property must be XSLPattern or XPath.");
             }
             d.sel_lang = val;
         }
@@ -525,7 +555,7 @@ unsafe extern "C" fn get_property(this: This, name: u32, out: *mut Variant) -> u
     match from_bstr(name).as_str() {
         "SelectionLanguage" => put_var(out, Variant::str(&d.sel_lang)),
         "SelectionNamespaces" => put_var(out, Variant::str(&d.sel_ns_text)),
-        _ => E_INVALIDARG,
+        _ => err(E_INVALIDARG, "Property name is invalid."),
     }
 }
 

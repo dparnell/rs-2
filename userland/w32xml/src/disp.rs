@@ -4,6 +4,7 @@
 //! arguments, calls it through the object's vtable and makes its result a
 //! VARIANT.
 
+use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::com::*;
@@ -108,17 +109,30 @@ pub(crate) struct DispParams {
     n_named: u32,
 }
 
+/// The failed call's error info as an EXCEPINFO (the system's text for
+/// `hr` when it set none).
 fn fill_excep(excep: u32, hr: u32) {
+    let info = take_err();
     if excep == 0 {
         return;
     }
+    let (src, desc) = info.unwrap_or_else(|| {
+        let t = match hr {
+            E_INVALIDARG => "The parameter is incorrect.",
+            E_NOTIMPL => "Not implemented",
+            E_POINTER => "Invalid pointer",
+            DISP_E_TYPEMISMATCH => "Type mismatch.",
+            _ => "Unspecified error",
+        };
+        (String::from("msxml3.dll"), alloc::format!("{t}\r\n"))
+    });
     let p = excep as *mut u32;
     unsafe {
         for k in 0..8 {
             *p.add(k) = 0;
         }
-        *p.add(1) = bstr("msxml3.dll");
-        *p.add(2) = bstr("The operation failed.");
+        *p.add(1) = bstr(&src);
+        *p.add(2) = bstr(&desc);
         *p.add(7) = hr;
     }
 }
@@ -143,6 +157,7 @@ pub(crate) unsafe extern "C" fn invoke(this: u32, id: i32, _iid: u32, _lcid: u32
             .or_else(|| all().find(|e| e.2 != b'P'))
     };
     let Some(e) = e else { return DISP_E_MEMBERNOTFOUND };
+    clear_err();
     let empty = DispParams { args: core::ptr::null(), named: core::ptr::null(), n: 0, n_named: 0 };
     let dp = if params.is_null() { &empty } else { unsafe { &*params } };
     // The arguments in order (DISPPARAMS has them last first).
