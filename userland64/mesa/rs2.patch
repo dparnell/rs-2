@@ -3549,7 +3549,7 @@ index c623279..98728d8 100644
     .EXT_acquire_xlib_display                 = true,
  #endif
 diff --git a/src/intel/vulkan/anv_physical_device.c b/src/intel/vulkan/anv_physical_device.c
-index b922288..c18486d 100644
+index b922288..640a0ff 100644
 --- a/src/intel/vulkan/anv_physical_device.c
 +++ b/src/intel/vulkan/anv_physical_device.c
 @@ -581,7 +581,11 @@ get_device_extensions(const struct anv_physical_device *device,
@@ -3593,6 +3593,15 @@ index b922288..c18486d 100644
     if (fd < 0) {
        if (errno == ENOMEM) {
           return vk_errorf(instance, VK_ERROR_OUT_OF_HOST_MEMORY,
+@@ -3299,7 +3312,7 @@ anv_physical_device_try_create(struct vk_instance *vk_instance,
+    /* Gather major/minor before WSI. */
+    struct stat st;
+ 
+-   if (stat(primary_path, &st) == 0) {
++   if (primary_path && stat(primary_path, &st) == 0) {
+       device->has_master = true;
+       device->master_major = major(st.st_rdev);
+       device->master_minor = minor(st.st_rdev);
 @@ -3357,7 +3370,11 @@ fail_alloc:
     vk_free(&instance->vk.alloc, device);
  fail_fd:

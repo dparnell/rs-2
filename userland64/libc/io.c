@@ -574,6 +574,10 @@ static void fill_stat(struct stat *s, const FILESTATUS3 *st, int drive) {
 
 int stat(const char *path, struct stat *s) {
     FILESTATUS3 st;
+    if (!path || !s) {
+        errno = EFAULT;
+        return -1;
+    }
     int drive = path_drive(path);
     APIRET rc = DosQueryPathInfo(LOW(path), FIL_STANDARD, &st, sizeof st);
     if (rc) {

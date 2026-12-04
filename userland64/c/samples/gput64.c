@@ -17,6 +17,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <spawn.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 #include <EGL/egl.h>
 #include <GLES2/gl2.h>
@@ -478,11 +481,28 @@ int main(int argc, char **argv) {
     int only_gl = argc > 1 && !strcmp(argv[1], "/GL"), only_vk = argc > 1 && !strcmp(argv[1], "/VK");
     if (!only_vk)
         gl_tests();
+    if (intel && !only_gl && !only_vk) {
+        static const char *const modes[] = {"nofc", "noccs"};
+        for (unsigned i = 0; i < sizeof modes / sizeof modes[0]; i++) {
+            printf("gput64: the OpenGL ES tests again with INTEL_DEBUG=%s\n", modes[i]);
+            fflush(stdout);
+            setenv("INTEL_DEBUG", modes[i], 1);
+            char *args[] = {argv[0], "/GL", NULL};
+            pid_t pid;
+            int st = 0;
+            if (posix_spawn(&pid, argv[0], NULL, NULL, args, environ) == 0 && waitpid(pid, &st, 0) == pid)
+                printf("gput64: INTEL_DEBUG=%s: exit code %d\n", modes[i], WEXITSTATUS(st));
+            else
+                printf("gput64: INTEL_DEBUG=%s: could not run %s\n", modes[i], argv[0]);
+            fflush(stdout);
+        }
+        unsetenv("INTEL_DEBUG");
+    }
     if (!only_gl) {
         if (intel && !getenv("INTEL_DEBUG"))
             setenv("INTEL_DEBUG", "perf", 0);
         vk_tests();
     }
-    printf("gput64 selftest done: %d failure(s)\n", failures);
+    printf("gput64%s selftest done: %d failure(s)\n", only_gl ? " /GL" : only_vk ? " /VK" : "", failures);
     return failures != 0;
 }
