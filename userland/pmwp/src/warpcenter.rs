@@ -416,6 +416,8 @@ struct Bar {
     mail_mem: usize,
     /// The screen size the bar was laid out for.
     screen: (i32, i32),
+    /// Found somewhere else than its place (logged once).
+    stray: bool,
 }
 
 #[derive(Default)]
@@ -666,6 +668,7 @@ fn open_bar(o: usize) -> u32 {
         mail_at: 0,
         mail_mem: 0,
         screen: screen(),
+        stray: false,
     });
     let b = bars().len() - 1;
     // The monitor starts on one there is.
@@ -718,6 +721,9 @@ fn refresh(o: usize) {
         WinInvalidateRect(h, core::ptr::null(), 0);
     }
     set_work_area(o, true);
+    let s = window_pos(h);
+    bars()[b].stray = false;
+    trace(&alloc::format!("warpcenter: laid out for {}x{}: at {},{} {}x{} (flags {:#x})", bars()[b].screen.0, bars()[b].screen.1, s.x, s.y, s.cx, s.cy, wd(o).flags));
 }
 
 fn hit(b: usize, x: i32, y: i32) -> Option<Hit> {
@@ -1220,6 +1226,11 @@ fn tick(b: usize) {
     }
     // Auto-hide.
     let (shown_y, hidden_y) = place(o);
+    let sw = screen().0;
+    if (s.x != 0 || s.cx != sw || (s.y != shown_y && s.y != hidden_y)) && !bars()[b].stray {
+        bars()[b].stray = true;
+        trace(&alloc::format!("warpcenter: found at {},{} {}x{} on a {}x{} screen (place y {shown_y})", s.x, s.y, s.cx, s.cy, sw, screen().1));
+    }
     if wd(o).flags & F_AUTOHIDE != 0 {
         if bars()[b].hidden {
             let (sw, _) = screen();
