@@ -1269,16 +1269,24 @@ Stages:
    `wsi_device.rs2_screen_import`, i.e. anv, which imports it with
    SCREEN_BO and GEM_OPEN), binds a buffer to it, and copies the
    presented image with `vkCmdCopyImageToBuffer` (offset and row length
-   from Rs2WinDirectBegin) on the presenting queue. Other drivers, covered
-   windows and `RS2_VK_NO_DIRECT=1` keep the CPU path, which now waits
-   for the blit before reading the image.
+   from Rs2WinDirectBegin) on the presenting queue. Since build 1908
+   such a driver's swapchain images are tiled device-local images with no
+   WSI buffer blit: the direct copy is the only one, and a window the
+   direct present cannot reach (or `RS2_VK_NO_DIRECT=1`) gets a host copy
+   made then, into a host-visible buffer the WSI keeps, for PM to show.
+   `RS2_VK_CPU_IMAGES=1` brings back the host-visible images with their
+   per-frame blit; other drivers (lavapipe, venus) keep those.
    On the Surface (2736x1824): screen BO stride 10944, 1824 rows; the
    picture lands the right way up, a window over the GL or Vulkan window
    is left alone; 10 frames in 340 ms (GL) and 378 ms (Vulkan).
    VKDEMO64's selftest now checks the picture in the window and a window
-   over it, as GLDEMO64's does. Not yet: the WSI still runs its blit into
-   a CPU buffer each frame before the direct copy (a wasted GPU copy);
-   the display engine stays the firmware's (modesetting later).
+   over it, as GLDEMO64's does, then times 100 presents in a row and runs
+   itself again with `RS2_VK_CPU_IMAGES=1` and with `RS2_VK_NO_DIRECT=1`.
+   On the Surface (build 1908, 420x360 window) 100 presents take 113 ms
+   with device images, 139 ms through the host copy and 1705 ms with the
+   old images and blit (that run also stayed near RPn: its waits rarely
+   slept, so the governor saw little busy time). Not yet: the display
+   engine stays the firmware's (modesetting later).
 
 Test recipe: build the live stick with
 `cargo xtask iso --dist --release -o work/rs2-live.iso --cmdline 'bootlog bootdiag igfxtest'`
