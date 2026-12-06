@@ -168,6 +168,12 @@ pub struct Screen {
     x0: usize,
     y0: usize,
     cells: [[u16; MAX_COLS]; MAX_ROWS],
+    /// The cells as last drawn into the framebuffer (by this screen:
+    /// meaningful while it is visible and showing text).
+    shown: [[u16; MAX_COLS]; MAX_ROWS],
+    /// Drawing is put off until [`Screen::end_batch`] (TTY output: one
+    /// write that scrolls many times draws once).
+    batch: bool,
     glyphs: [[u8; CELL_H]; 256],
     /// Height of a character cell (the font in use).
     pub cell_h: usize,
@@ -276,6 +282,8 @@ impl Screen {
         let s = slot.as_mut_ptr();
         unsafe {
             core::ptr::addr_of_mut!((*s).cells).write_bytes(0, 1);
+            core::ptr::addr_of_mut!((*s).shown).write_bytes(0, 1);
+            core::ptr::addr_of_mut!((*s).batch).write(false);
             core::ptr::addr_of_mut!((*s).glyphs).write_bytes(0, 1);
             core::ptr::addr_of_mut!((*s).fb).write(fb);
             core::ptr::addr_of_mut!((*s).pixels).write((PHYS_MAP_BASE + fb.base) as *mut u32);
@@ -734,9 +742,26 @@ impl Screen {
     }
 
     fn draw(&mut self, row: usize, col: usize) {
-        if !self.visible || self.graphics || self.pixmap.is_some() {
+        if !self.visible || self.graphics || self.pixmap.is_some() || self.batch {
             return;
         }
+        let py = self.y0 + row * self.cell_h;
+        self.dirty_rows(py, py + self.cell_h);
+        self.draw_px(row, col);
+    }
+
+    /// Note framebuffer rows `top..end` of the text area as drawn.
+    fn dirty_rows(&self, top: usize, end: usize) {
+        if top < end {
+            let x1 = self.x0 + self.cols * CELL_W;
+            crate::display::damage(self.x0 as u32, top as u32, x1 as u32, end as u32);
+        }
+    }
+
+    /// Draw a cell's pixels (the caller notes the damage). Only writes to
+    /// the framebuffer: reading it back is very slow on real hardware
+    /// (uncached or write-combined memory).
+    fn draw_px(&mut self, row: usize, col: usize) {
         let cell = self.cells[row][col];
         let ch = (cell & 0xff) as usize;
         let attr = (cell >> 8) as usize;
@@ -754,8 +779,8 @@ impl Screen {
         let stride = self.fb.stride as usize;
         let px = self.x0 + col * CELL_W;
         let py = self.y0 + row * h;
+        self.shown[row][col] = cell;
         let glyph = &self.glyphs[ch];
-        mark_dirty(py as u32, (py + h) as u32);
         for y in 0..h {
             let mut bits = glyph[y];
             if let Some((a, b)) = cursor {
@@ -784,11 +809,15 @@ impl Screen {
     }
 
     pub fn redraw(&mut self) {
+        if !self.visible || self.graphics || self.pixmap.is_some() {
+            return;
+        }
         for r in 0..self.rows {
             for c in 0..self.cols {
-                self.draw(r, c);
+                self.draw_px(r, c);
             }
         }
+        self.dirty_rows(self.y0, self.y0 + self.rows * self.cell_h);
     }
 
     /// The cursor position, if the cursor is drawn.
@@ -855,36 +884,49 @@ impl Screen {
             }
         }
         self.sync_phys_rows(top, bottom);
+        if !self.batch {
+            self.draw_changed(top, bottom);
+        }
+    }
+
+    /// Draw the cells of rows `top..=bottom` that differ from what was
+    /// last drawn. Scrolling redraws this way rather than moving pixels in
+    /// the framebuffer: reading the framebuffer is very slow on real
+    /// hardware (uncached or write-combined; a scroll moved over 4 MB at
+    /// 2736x1824, which took tens of milliseconds). Blank space, mostly,
+    /// stays as it is.
+    fn draw_changed(&mut self, top: usize, bottom: usize) {
         if !self.visible || self.graphics || self.pixmap.is_some() {
             return;
         }
-        // Move the pixels of the surviving rows in one copy, then draw only
-        // the rows that came into view.
-        let stride = self.fb.stride as usize;
-        let row_px = self.cell_h * stride;
-        let keep = bottom + 1 - top - n;
-        if keep > 0 {
-            mark_dirty((self.y0 + top * self.cell_h) as u32, (self.y0 + (top + keep) * self.cell_h) as u32);
-            unsafe {
-                let dst = self.pixels.add((self.y0 + top * self.cell_h) * stride);
-                let src = dst.add(n * row_px);
-                core::ptr::copy(src, dst, keep * row_px);
-            }
-        }
-        let hide = self.cursor;
-        for r in top + keep..=bottom {
+        let (mut d0, mut d1) = (usize::MAX, 0);
+        for r in top..=bottom.min(self.rows - 1) {
             for c in 0..self.cols {
-                self.draw(r, c);
+                if self.cells[r][c] != self.shown[r][c] {
+                    self.draw_px(r, c);
+                    d0 = d0.min(r);
+                    d1 = d1.max(r + 1);
+                }
             }
         }
-        // The cursor may have been moved along with the pixels.
-        if let Some((r, c)) = hide {
-            if r >= top && r <= bottom && r >= n {
-                self.draw(r - n, c);
-            }
-            if r < self.rows && c < self.cols {
-                self.draw(r, c);
-            }
+        if d0 < d1 {
+            let h = self.cell_h;
+            self.dirty_rows(self.y0 + d0 * h, self.y0 + d1 * h);
+        }
+    }
+
+    /// Put drawing off: cells change, the framebuffer waits for
+    /// [`Screen::end_batch`] (under the same lock).
+    pub fn begin_batch(&mut self) {
+        self.batch = true;
+    }
+
+    /// Draw what changed since [`Screen::begin_batch`].
+    pub fn end_batch(&mut self) {
+        if self.batch {
+            self.batch = false;
+            let rows = self.rows;
+            self.draw_changed(0, rows - 1);
         }
     }
 
@@ -1180,4 +1222,29 @@ pub fn tick(ticks: u64) {
         s.clear_border();
         s.redraw();
     }
+}
+
+/// `conbench`: time reading and writing `bytes` of the framebuffer (the
+/// start of it; what is read is written back) with interrupts off.
+/// (bytes, read cycles, write cycles).
+pub fn bench_fb(bytes: usize) -> Option<(usize, u64, u64)> {
+    let fb = framebuffer()?;
+    let n = bytes.min(fb.size as usize) / 8;
+    let p = (PHYS_MAP_BASE + fb.base) as *mut u64;
+    let mut buf = alloc::vec![0u64; n];
+    let was = crate::arch::interrupts_enabled();
+    crate::arch::disable_interrupts();
+    let t0 = crate::arch::rdtsc();
+    for (i, v) in buf.iter_mut().enumerate() {
+        *v = unsafe { p.add(i).read_volatile() };
+    }
+    let t1 = crate::arch::rdtsc();
+    for (i, v) in buf.iter().enumerate() {
+        unsafe { p.add(i).write_volatile(*v) };
+    }
+    let t2 = crate::arch::rdtsc();
+    if was {
+        crate::arch::enable_interrupts();
+    }
+    Some((n * 8, t1 - t0, t2 - t1))
 }

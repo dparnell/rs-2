@@ -18,7 +18,9 @@ impl Write for Out {
         if unsafe { TO_SCREEN } {
             if let Some(mut g) = crate::screen::SCREEN.try_lock() {
                 if let Some(scr) = g.get(1) {
+                    scr.begin_batch();
                     scr.write_str(s);
+                    scr.end_batch();
                 }
             }
         }

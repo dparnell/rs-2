@@ -40,6 +40,9 @@ fn sample() -> (u64, u64, u64) {
 
 /// Start the benchmark thread if the command line asks for it.
 pub fn start(cmdline: &str) {
+    if cmdline.split_whitespace().any(|w| w.eq_ignore_ascii_case("conbench")) {
+        crate::task::kthread::spawn("conbench", con_run);
+    }
     if !cmdline.split_whitespace().any(|w| w.eq_ignore_ascii_case("diskbench")) {
         return;
     }
@@ -151,4 +154,64 @@ fn run() {
         crate::println!("bench: interrupts by vector: {}; waits slept {slept}, polled {polled}", crate::msi::summary());
         sleep_ms(30_000);
     }
+}
+
+/// `conbench`: how fast the text console is on this framebuffer: reading
+/// and writing framebuffer memory, and lines written to the visible text
+/// screen (each scrolls it).
+fn con_run() {
+    sleep_ms(3000);
+    let per_us = (crate::rtc::tsc_per_ms() / 1000).max(1);
+    if let Some(fb) = crate::screen::framebuffer() {
+        if let Some((n, rd, wr)) = crate::screen::bench_fb(4 << 20) {
+            let rd_us = (rd / per_us).max(1);
+            let wr_us = (wr / per_us).max(1);
+            crate::println!(
+                "conbench: framebuffer {}x{} stride {}: read {} KB in {} us ({} MB/s), write in {} us ({} MB/s)",
+                fb.width,
+                fb.height,
+                fb.stride,
+                n / 1024,
+                rd_us,
+                n as u64 / rd_us,
+                wr_us,
+                n as u64 / wr_us
+            );
+        }
+    }
+    let sid = crate::screen::visible();
+    let geo = crate::screen::with_session(sid, |s| (s.cols, s.rows, s.is_visible() && !s.graphics));
+    let Some((cols, rows, shown)) = geo else { return };
+    let lines = 200u64;
+    let (mut total, mut max) = (0u64, 0u64);
+    for i in 0..lines {
+        let line = alloc::format!("conbench {i:3}: the quick brown fox jumps over the lazy dog {}\n", i * 7919 % 1000);
+        let t0 = crate::arch::rdtsc();
+        crate::screen::with_session(sid, |s| s.write_str(&line));
+        let c = crate::arch::rdtsc() - t0;
+        total += c;
+        max = max.max(c);
+    }
+    // The same lines in one write (one DosWrite of many lines).
+    let mut text = alloc::string::String::new();
+    for i in 0..lines {
+        text += &alloc::format!("conbench {i:3}: one write of many lines, jumps over the lazy dog {}\n", i * 7919 % 1000);
+    }
+    let t0 = crate::arch::rdtsc();
+    crate::screen::with_session(sid, |s| {
+        s.begin_batch();
+        s.write_str(&text);
+        s.end_batch();
+    });
+    let one = crate::arch::rdtsc() - t0;
+    crate::println!(
+        "conbench: {lines} lines in one write: {} us",
+        one / per_us
+    );
+    crate::println!(
+        "conbench: {lines} lines on session {sid}'s {cols}x{rows} text screen ({}): {} us a line on average, slowest {} us",
+        if shown { "shown" } else { "hidden" },
+        total / lines / per_us,
+        max / per_us
+    );
 }

@@ -79,6 +79,8 @@ pub fn write(bytes: &[u8]) {
     let mut echo = alloc::vec::Vec::with_capacity(bytes.len());
     let mut reply: Option<alloc::string::String> = None;
     screen::with_session(sid, |s| {
+        // Draw once at the end, however often the text scrolls.
+        s.begin_batch();
         for &b in bytes {
             if t.in_esc {
                 if t.esc_len < t.esc.len() {
@@ -129,6 +131,7 @@ pub fn write(bytes: &[u8]) {
             }
         }
         s.scroll_if_needed();
+        s.end_batch();
         let (r, c) = (s.cur_row, s.cur_col.min(s.cols - 1));
         s.set_cursor(Some((r, c)));
     });

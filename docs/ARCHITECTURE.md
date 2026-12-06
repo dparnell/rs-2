@@ -136,7 +136,12 @@ with `nomsi` on the kernel command line or during boot, when drivers
 probe with interrupts still off. Idle CPUs halt and only look at the
 run queues when woken for a reason. `diskbench` on the kernel command
 line measures idle CPU time, the tick's own cost and disk throughput
-and latency.
+and latency; `conbench` measures the text console (framebuffer read and
+write speed, scrolled lines). The text screens never read the
+framebuffer (uncached or write-combined on real hardware, where a read
+costs far more than a write): scrolling redraws the cells that differ
+from what was last drawn, and one TTY write draws once at its end
+however often it scrolls.
 
 **Networking.** The TCP/IP stack is a host-tested `no_std` crate
 (`crates/tcpip`) that the kernel drives (`net`): NIC drivers implement a
