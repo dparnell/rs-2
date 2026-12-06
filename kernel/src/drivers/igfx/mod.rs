@@ -25,6 +25,7 @@
 //! intel_execlists_submission.c, gen8_engine_cs.c, intel_reset.c,
 //! intel_uncore.c, intel_ggtt.c, intel_workarounds.c).
 
+pub mod kms;
 pub mod mem;
 pub mod regs;
 mod selftest;
@@ -773,6 +774,15 @@ pub fn probe(d: &pci::Device) {
     }
     rc6_init(&m);
     fw_put();
+    if fb.base == bar2 + surf * PAGE as u64 {
+        let cursor = with(|g| g.alloc(64)).flatten();
+        kms::init(m, fb, (fw_end - surf) * PAGE as u64, cursor);
+        if kms::present() && crate::boot_info().cmdline().split_whitespace().any(|w| w.eq_ignore_ascii_case("igfxmodetest")) {
+            crate::task::kthread::spawn("igfx-modes", kms::mode_test);
+        }
+    } else {
+        crate::println!("igfx: display: the loader's framebuffer is not plane 1's surface; left to the firmware");
+    }
     if crate::boot_info().cmdline().split_whitespace().any(|w| w.eq_ignore_ascii_case("igfxtest")) {
         crate::task::kthread::spawn("igfx-test", selftest::run);
     }

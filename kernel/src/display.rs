@@ -439,8 +439,14 @@ pub fn display() -> Option<Info> {
         // The memory PM draws into: what the display driver offers
         // (virtio-gpu, VMware SVGA II, whose driver takes the adapter
         // over now: the framebuffer may move), else a back buffer.
-        use crate::drivers::{svga, virtio::gpu};
-        let area = if gpu::present() { gpu::pm_area() } else { svga::pm_area() };
+        use crate::drivers::{igfx::kms, svga, virtio::gpu};
+        let area = if gpu::present() {
+            gpu::pm_area()
+        } else if kms::present() {
+            kms::pm_area()
+        } else {
+            svga::pm_area()
+        };
         let fb = crate::screen::framebuffer()?;
         // At most a quarter of the free memory.
         let back_buffer = |n: u64| {
@@ -506,14 +512,14 @@ pub fn pm_mapped() -> bool {
 
 /// Change the screen resolution (`video=`, `VIDEO=` in CONFIG.SYS, the
 /// display settings dialog); needs a display driver (virtio-gpu, VMware
-/// SVGA II). Under PM the new framebuffer must fit in what PM mapped;
+/// SVGA II, Intel Gen9). Under PM the new framebuffer must fit in what PM mapped;
 /// PM is told (EV_MODE) and lays its desktop out again. (0, 0) is the
 /// display's preferred size (virtio-gpu).
 pub fn set_mode(width: u32, height: u32) -> bool {
     let _g = MODE.lock();
-    use crate::drivers::{svga, virtio::gpu};
+    use crate::drivers::{igfx::kms, svga, virtio::gpu};
     let (width, height) = match (width, height) {
-        (0, 0) if gpu::present() => match gpu::preferred() {
+        (0, 0) if gpu::present() || kms::present() => match if gpu::present() { gpu::preferred() } else { kms::preferred() } {
             Some(p) => p,
             None => return false,
         },
@@ -523,7 +529,15 @@ pub fn set_mode(width: u32, height: u32) -> bool {
     if (old.width, old.height) == (width, height) {
         return true;
     }
-    let set = |w, h| if gpu::present() { gpu::set_mode(w, h) } else { svga::set_mode(w, h) };
+    let set = |w, h| {
+        if gpu::present() {
+            gpu::set_mode(w, h)
+        } else if kms::present() {
+            kms::set_mode(w, h)
+        } else {
+            svga::set_mode(w, h)
+        }
+    };
     if !set(width, height) {
         return false;
     }
@@ -553,8 +567,14 @@ pub fn host_size_changed() {
 /// Resolutions [`set_mode`] can switch to (only those that fit in PM's
 /// mapping once PM runs).
 pub fn modes() -> alloc::vec::Vec<(u32, u32)> {
-    use crate::drivers::{svga, virtio::gpu};
-    let mut v = if gpu::present() { gpu::modes() } else { svga::modes() };
+    use crate::drivers::{igfx::kms, svga, virtio::gpu};
+    let mut v = if gpu::present() {
+        gpu::modes()
+    } else if kms::present() {
+        kms::modes()
+    } else {
+        svga::modes()
+    };
     if let Some(m) = DISPLAY.get() {
         if !m.driver {
             v.clear();
@@ -637,8 +657,14 @@ pub fn pointer() -> (i32, i32) {
 /// top left. False if there is no hardware cursor (PM draws the pointer
 /// itself then).
 pub fn define_cursor(w: u32, h: u32, hx: u32, hy: u32, pixels: &[u32]) -> bool {
-    use crate::drivers::{svga, virtio::gpu};
-    let ok = if gpu::present() { gpu::define_cursor(w, h, hx, hy, pixels) } else { svga::define_cursor(w, h, hx, hy, pixels) };
+    use crate::drivers::{igfx::kms, svga, virtio::gpu};
+    let ok = if gpu::present() {
+        gpu::define_cursor(w, h, hx, hy, pixels)
+    } else if kms::present() {
+        kms::define_cursor(w, h, hx, hy, pixels)
+    } else {
+        svga::define_cursor(w, h, hx, hy, pixels)
+    };
     if ok {
         CURSOR_DEFINED.store(true, Ordering::Relaxed);
         CURSOR.store(true, Ordering::Relaxed);
@@ -669,6 +695,7 @@ pub fn tick() {
     let y = (fb.height as i32 - 1 - PTR_Y.load(Ordering::Relaxed)).clamp(0, fb.height as i32 - 1) as u32;
     crate::drivers::virtio::gpu::move_cursor(x, y, visible);
     crate::drivers::svga::move_cursor(x, y, visible);
+    crate::drivers::igfx::kms::move_cursor(x, y, visible);
 }
 
 /// The PM session ended: no more hardware cursor until PM defines one.
