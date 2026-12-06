@@ -503,6 +503,14 @@ int main(int argc, char **argv) {
             setenv("INTEL_DEBUG", "perf", 0);
         vk_tests();
     }
+    if (intel && !only_gl && !only_vk) {
+        /* Idle for a while, then a handle opened and closed: the kernel
+         * logs the clock its governor settled on. */
+        DosSleep(500);
+        ULONG h2 = 0;
+        if (!Rs2GpuOpen(&h2))
+            Rs2GpuClose(h2);
+    }
     printf("gput64%s selftest done: %d failure(s)\n", only_gl ? " /GL" : only_vk ? " /VK" : "", failures);
     return failures != 0;
 }

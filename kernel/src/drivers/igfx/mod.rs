@@ -324,12 +324,16 @@ pub fn take_stats() -> alloc::string::String {
     let ww = ST_WAITS.swap(0, Ordering::Relaxed);
     let wl = ST_WAIT_LAT.swap(0, Ordering::Relaxed);
     let cagf_max = ST_CAGF_MAX.swap(0, Ordering::Relaxed);
+    let rps_ticks = ST_RPS_TICKS.swap(0, Ordering::Relaxed);
+    let rps_freq = ST_RPS_FREQ_TICKS.swap(0, Ordering::Relaxed);
+    let rps_changes = ST_RPS_CHANGES.swap(0, Ordering::Relaxed);
+    let rps_boosts = ST_RPS_BOOSTS.swap(0, Ordering::Relaxed);
     let (cagf, req, cap) = match regs() {
         Some(m) => (m.r(GEN6_RPSTAT1) >> 23, m.r(GEN6_RPNSWREQ) >> 23, m.r(GEN6_RP_STATE_CAP)),
         None => (0, 0, 0),
     };
     alloc::format!(
-        "{reqs} requests, on the GPU {} us avg {} us max; {sw} submits waited, idle to submit {} us avg; {ww} waits slept, idle to wake {} us avg; GPU clock {} MHz, at most {} MHz when a request ended (asked {} MHz, RP0 {} RP1 {} RPn {} MHz)",
+        "{reqs} requests, on the GPU {} us avg {} us max; {sw} submits waited, idle to submit {} us avg; {ww} waits slept, idle to wake {} us avg; GPU clock {} MHz, at most {} MHz when a request ended (asked {} MHz, {} MHz on average, {rps_changes} changes, {rps_boosts} boosts; RP0 {} RP1 {} RPn {} MHz)",
         tsc_us(busy) / reqs.max(1),
         tsc_us(busy_max),
         tsc_us(sl) / sw.max(1),
@@ -337,6 +341,7 @@ pub fn take_stats() -> alloc::string::String {
         cagf * 50 / 3,
         cagf_max * 50 / 3,
         req * 50 / 3,
+        rps_freq * 50 / 3 / rps_ticks.max(1),
         (cap & 0xff) * 50,
         (cap >> 8 & 0xff) * 50,
         (cap >> 16 & 0xff) * 50
@@ -747,7 +752,7 @@ impl Gpu {
         m.w(RCS + RING_CSB_PTR, 0xffff << 16 | reset << 8 | reset);
         CSB_READ.store(reset, Ordering::Relaxed);
         BUSY.store(false, Ordering::Release);
-        request_max_clock(m);
+        rps_init(m);
     }
 
     fn indirect(&self) -> u32 {
@@ -948,18 +953,95 @@ impl core::fmt::Display for Error {
     }
 }
 
-/// Ask the power controller for the highest GPU clock (RP0), as i915's
-/// gen6_set_rps does on Gen9 (frequencies in 50/3 MHz units in bits
-/// 31:23; the interrupt limits register bounds the request). There is no
-/// RPS yet: the firmware leaves the request at its lowest.
-fn request_max_clock(m: &Mmio) {
+// ---- Frequency (RPS) ----
+//
+// A software governor in place of i915's interrupt-driven RPS: every
+// RPS_WINDOW ticks the render engine's busy share decides the clock asked
+// of the power controller (RPNSWREQ, 50/3 MHz units in bits 31:23, bounded
+// by RP_INTERRUPT_LIMITS as gen6_set_rps does on Gen9), between RPn and
+// RP0. Busy most of the window: halfway up to RP0; mostly idle: down a
+// step. A thread that sleeps waiting for a request boosts the clock to
+// RP0 at once (i915's waitboost), so a client that waits on each frame
+// is not held to a low clock. There is no RC6: the driver holds
+// forcewake throughout.
+
+static RPS_MIN: AtomicU32 = AtomicU32::new(0);
+static RPS_MAX: AtomicU32 = AtomicU32::new(0);
+static RPS_CUR: AtomicU32 = AtomicU32::new(0);
+static RPS_TICKS: AtomicU32 = AtomicU32::new(0);
+static RPS_BUSY: AtomicU32 = AtomicU32::new(0);
+static ST_RPS_CHANGES: AtomicU64 = AtomicU64::new(0);
+static ST_RPS_BOOSTS: AtomicU64 = AtomicU64::new(0);
+static ST_RPS_FREQ_TICKS: AtomicU64 = AtomicU64::new(0);
+static ST_RPS_TICKS: AtomicU64 = AtomicU64::new(0);
+const RPS_WINDOW: u32 = 10;
+/// One step: 50 MHz.
+const RPS_STEP: u32 = 3;
+
+fn rps_init(m: &Mmio) {
     let cap = m.r(GEN6_RP_STATE_CAP);
-    let (rp0, rpn) = ((cap & 0xff) * 3, (cap >> 16 & 0xff) * 3);
-    if rp0 == 0 {
+    let (rp0, rp1, rpn) = ((cap & 0xff) * 3, (cap >> 8 & 0xff) * 3, (cap >> 16 & 0xff) * 3);
+    if rp0 == 0 || rpn == 0 || rpn > rp0 {
         return;
     }
+    RPS_MIN.store(rpn, Ordering::Relaxed);
+    RPS_MAX.store(rp0, Ordering::Relaxed);
+    RPS_CUR.store(0, Ordering::Relaxed);
     m.w(GEN6_RP_INTERRUPT_LIMITS, rp0 << 23 | rpn << 14);
-    m.w(GEN6_RPNSWREQ, rp0 << 23);
+    rps_set(m, rp1.clamp(rpn, rp0));
+}
+
+fn rps_set(m: &Mmio, f: u32) {
+    let (lo, hi) = (RPS_MIN.load(Ordering::Relaxed), RPS_MAX.load(Ordering::Relaxed));
+    if hi == 0 {
+        return;
+    }
+    let f = f.clamp(lo, hi);
+    if RPS_CUR.swap(f, Ordering::Relaxed) != f {
+        m.w(GEN6_RPNSWREQ, f << 23);
+        ST_RPS_CHANGES.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// A thread is about to sleep waiting for the GPU: the highest clock.
+fn rps_boost() {
+    let Some(m) = regs() else { return };
+    let hi = RPS_MAX.load(Ordering::Relaxed);
+    if hi != 0 && RPS_CUR.load(Ordering::Relaxed) != hi {
+        ST_RPS_BOOSTS.fetch_add(1, Ordering::Relaxed);
+        rps_set(&m, hi);
+        RPS_TICKS.store(0, Ordering::Relaxed);
+        RPS_BUSY.store(0, Ordering::Relaxed);
+    }
+}
+
+/// From the timer interrupt (the boot processor, every tick).
+pub fn tick() {
+    let hi = RPS_MAX.load(Ordering::Relaxed);
+    if hi == 0 {
+        return;
+    }
+    let Some(m) = regs() else { return };
+    let cur = RPS_CUR.load(Ordering::Relaxed);
+    ST_RPS_TICKS.fetch_add(1, Ordering::Relaxed);
+    ST_RPS_FREQ_TICKS.fetch_add(cur as u64, Ordering::Relaxed);
+    if BUSY.load(Ordering::Relaxed) {
+        RPS_BUSY.fetch_add(1, Ordering::Relaxed);
+    }
+    if RPS_TICKS.fetch_add(1, Ordering::Relaxed) + 1 < RPS_WINDOW {
+        return;
+    }
+    let busy = RPS_BUSY.swap(0, Ordering::Relaxed) * 100 / RPS_WINDOW;
+    RPS_TICKS.store(0, Ordering::Relaxed);
+    let lo = RPS_MIN.load(Ordering::Relaxed);
+    let next = if busy >= 60 {
+        cur + (hi - cur).div_ceil(2)
+    } else if busy < 30 {
+        cur.saturating_sub(RPS_STEP).max(lo)
+    } else {
+        cur
+    };
+    rps_set(&m, next);
 }
 
 fn pace() {
@@ -1040,6 +1122,9 @@ pub fn wait_for(seqno: u32, ms: u64) -> Result<bool, Error> {
     let m = regs().ok_or(Error::NoGpu)?;
     let start = crate::irq::uptime_ms();
     let slept = !passed(seqno);
+    if slept {
+        rps_boost();
+    }
     loop {
         let spent = crate::irq::uptime_ms().saturating_sub(start);
         let slice = ms.saturating_sub(spent).min(250);
