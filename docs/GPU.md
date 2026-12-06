@@ -1122,8 +1122,8 @@ Stages:
    WaIdleLiteRestore's tail padding), a watchdog for requests nobody
    waits on, MOCS and private PAT tables (stage 3, with user memory),
    the register whitelist (RING_FORCE_TO_NONPRIV) for user batches, the
-   copy engine, RC6 and frequency control (RPS; the driver only asks for
-   RP0, since build 1899); the render "golden"
+   copy engine, RC6 (frequency control: a software governor since build
+   1904, see stage 5); the render "golden"
    state is not needed by iris, which programs its own.
 3. **Memory** (`kernel/src/drivers/igfx/mem.rs`, done; `igfxtest`
    16/16 and `igfxmemtest` 4/4 PASS on the Surface, build 1853): buffer objects are pages of system memory (Skylake's LLC
@@ -1220,7 +1220,15 @@ Stages:
    controller for more. The engine start now requests RP0 (1000 MHz on
    the HD 520; it runs at 950) as i915's gen6_set_rps does, and the same
    loop takes 60 ms (148 ms with the readbacks; llvmpipe in QEMU: 60 ms).
-   There is no RPS yet: the clock stays high while the GPU idles.
+   Since build 1904 a software governor (`igfx` RPS, in place of i915's
+   interrupt-driven one) picks the clock: every 10 ms window in which the
+   render engine was busy 40% of the time or more goes to RP0, one under
+   15% steps down 50 MHz, and a thread that sleeps waiting for a request
+   boosts to RP0 at once (i915's waitboost). On the Surface the GL loop
+   takes 78 ms under the governor against 73 ms with the clock held at
+   RP0 (rs2's private request 0x83 RPS_PIN, which GPUT64 uses for that
+   comparison), and the clock settles at RPn (300 MHz) when idle. No RC6
+   yet: the driver holds forcewake throughout.
    Measuring it: each i915 client logs, when it goes, its calls and time
    per request number, the execbuffer breakdown (binding, in-fences,
    submitting) and the engine's timing and clock; `profile=NAME` on the
