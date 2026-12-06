@@ -959,8 +959,7 @@ impl core::fmt::Display for Error {
 // RPS_WINDOW ticks the render engine's busy share decides the clock asked
 // of the power controller (RPNSWREQ, 50/3 MHz units in bits 31:23, bounded
 // by RP_INTERRUPT_LIMITS as gen6_set_rps does on Gen9), between RPn and
-// RP0. Busy most of the window: halfway up to RP0; mostly idle: down a
-// step. A thread that sleeps waiting for a request boosts the clock to
+// RP0. Busy for 40% of the window or more: RP0; under 15%: down a step. A thread that sleeps waiting for a request boosts the clock to
 // RP0 at once (i915's waitboost), so a client that waits on each frame
 // is not held to a low clock. There is no RC6: the driver holds
 // forcewake throughout.
@@ -970,6 +969,7 @@ static RPS_MAX: AtomicU32 = AtomicU32::new(0);
 static RPS_CUR: AtomicU32 = AtomicU32::new(0);
 static RPS_TICKS: AtomicU32 = AtomicU32::new(0);
 static RPS_BUSY: AtomicU32 = AtomicU32::new(0);
+static RPS_PINNED: AtomicBool = AtomicBool::new(false);
 static ST_RPS_CHANGES: AtomicU64 = AtomicU64::new(0);
 static ST_RPS_BOOSTS: AtomicU64 = AtomicU64::new(0);
 static ST_RPS_FREQ_TICKS: AtomicU64 = AtomicU64::new(0);
@@ -1015,6 +1015,16 @@ fn rps_boost() {
     }
 }
 
+/// Hold the clock at RP0 (true) or hand it back to the governor.
+pub fn rps_pin(on: bool) {
+    RPS_PINNED.store(on, Ordering::Relaxed);
+    if on {
+        if let Some(m) = regs() {
+            rps_set(&m, RPS_MAX.load(Ordering::Relaxed));
+        }
+    }
+}
+
 /// From the timer interrupt (the boot processor, every tick).
 pub fn tick() {
     let hi = RPS_MAX.load(Ordering::Relaxed);
@@ -1025,6 +1035,9 @@ pub fn tick() {
     let cur = RPS_CUR.load(Ordering::Relaxed);
     ST_RPS_TICKS.fetch_add(1, Ordering::Relaxed);
     ST_RPS_FREQ_TICKS.fetch_add(cur as u64, Ordering::Relaxed);
+    if RPS_PINNED.load(Ordering::Relaxed) {
+        return;
+    }
     if BUSY.load(Ordering::Relaxed) {
         RPS_BUSY.fetch_add(1, Ordering::Relaxed);
     }
@@ -1034,9 +1047,9 @@ pub fn tick() {
     let busy = RPS_BUSY.swap(0, Ordering::Relaxed) * 100 / RPS_WINDOW;
     RPS_TICKS.store(0, Ordering::Relaxed);
     let lo = RPS_MIN.load(Ordering::Relaxed);
-    let next = if busy >= 60 {
-        cur + (hi - cur).div_ceil(2)
-    } else if busy < 30 {
+    let next = if busy >= 40 {
+        hi
+    } else if busy < 15 {
         cur.saturating_sub(RPS_STEP).max(lo)
     } else {
         cur

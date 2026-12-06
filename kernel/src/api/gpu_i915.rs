@@ -34,6 +34,7 @@
 //! | 0x3c GEM_CREATE_EXT | drm_i915_gem_create_ext | without extensions |
 //! | 0x81 SCREEN_BO | { ULONG stride, height, name out, 0; u64 size out } | a BO over PM's back buffer, `stride` bytes a row, `height` rows, for copying a frame into a window's part of it while holding PMWIN's lock (Rs2WinDirectBegin/End); `name` is for GEM_OPEN. One a handle, made again when the arguments change; ERROR_NOT_SUPPORTED when PM draws straight on the screen. Not mappable |
 //! | 0x82 GEM_OPEN | drm_gem_open | a new handle for SCREEN_BO's `name` |
+//! | 0x83 RPS_PIN | { ULONG mode } | 1 holds the GPU clock at RP0 until 0 or until the handle goes; 0 gives it back to the frequency governor |
 //!
 //! Not yet: relocations (Mesa softpins on Gen9), userptr, sync file
 //! descriptors, engines other than render, sharing BOs between processes.
@@ -43,7 +44,7 @@
 use alloc::collections::BTreeMap;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use super::{err, Ctx};
 use crate::drivers::igfx::{self, mem};
@@ -75,6 +76,7 @@ const QUERY: u32 = 0x39;
 const VM_CREATE: u32 = 0x3a;
 const VM_DESTROY: u32 = 0x3b;
 const SCREEN_BO: u32 = 0x81;
+const RPS_PIN: u32 = 0x83;
 const GEM_OPEN: u32 = 0x82;
 const GEM_CREATE_EXT: u32 = 0x3c;
 const GEM_CLOSE: u32 = 0x80;
@@ -138,6 +140,27 @@ static ST_PLACE: AtomicU64 = AtomicU64::new(0);
 static ST_PLACE_WAITS: AtomicU64 = AtomicU64::new(0);
 static ST_FENCES: AtomicU64 = AtomicU64::new(0);
 static ST_SUBMIT: AtomicU64 = AtomicU64::new(0);
+/// The handle that pinned the GPU clock at RP0 (RPS_PIN), or 0.
+static PINNED_BY: AtomicU32 = AtomicU32::new(0);
+
+/// RPS_PIN (u32 mode): 1 holds the GPU clock at RP0 until 0 or until this
+/// handle goes; for comparing the frequency governor with the top clock.
+fn rps_pin(c: &mut Ctx, h: u32, arg: u64) -> R {
+    let w = read_u32s::<1>(c, arg).ok_or(err::INVALID_PARAMETER)?;
+    if w[0] != 0 {
+        PINNED_BY.store(h, Ordering::Relaxed);
+        igfx::rps_pin(true);
+    } else {
+        unpin(h);
+    }
+    Ok(())
+}
+
+fn unpin(h: u32) {
+    if PINNED_BY.compare_exchange(h, 0, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
+        igfx::rps_pin(false);
+    }
+}
 
 fn tsc_us(t: u64) -> u64 {
     let per = crate::rtc::tsc_per_ms();
@@ -316,6 +339,7 @@ pub fn close(c: &mut Ctx) -> u32 {
             let _ = sp.free(bo.mem.base);
         }
     }
+    unpin(h);
     release(cl);
     0
 }
@@ -344,6 +368,7 @@ pub fn process_ended(pid: u32) {
         let cl = {
             let mut s = STATE.lock();
             let Some(&h) = s.clients.iter().find(|(_, c)| c.pid == pid).map(|(h, _)| h) else { return };
+            unpin(h);
             s.clients.remove(&h)
         };
         release(cl);
@@ -391,6 +416,7 @@ pub fn ioctl(c: &mut Ctx) -> u32 {
         GEM_MMAP_OFFSET => mmap_offset(c, h, arg),
         GEM_CLOSE => gem_close(c, h, arg),
         SCREEN_BO => screen_bo(c, h, arg),
+        RPS_PIN => rps_pin(c, h, arg),
         GEM_OPEN => gem_open(c, h, arg),
         GEM_BUSY => gem_busy(c, h, arg),
         GEM_WAIT => gem_wait(c, h, arg),

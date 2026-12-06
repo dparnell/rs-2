@@ -27,6 +27,7 @@
 
 ULONG APIENTRY Rs2GpuOpen(ULONG *phgpu) __asm__("RS2API.710");
 ULONG APIENTRY Rs2GpuClose(ULONG hgpu) __asm__("RS2API.711");
+ULONG APIENTRY Rs2GpuIoctl(ULONG hgpu, ULONG request, void *arg) __asm__("RS2API.712");
 
 static int failures, intel;
 
@@ -497,6 +498,20 @@ int main(int argc, char **argv) {
             fflush(stdout);
         }
         unsetenv("INTEL_DEBUG");
+        /* The same tests with the GPU clock held at its highest, to
+         * compare with the kernel's frequency governor above. */
+        ULONG hp = 0;
+        uint32_t pin = 1;
+        if (!Rs2GpuOpen(&hp) && !Rs2GpuIoctl(hp, 0x83, &pin)) {
+            printf("gput64: the OpenGL ES tests again with the GPU clock held at RP0\n");
+            fflush(stdout);
+            char *args[] = {argv[0], "/GL", NULL};
+            pid_t pid;
+            int st = 0;
+            if (posix_spawn(&pid, argv[0], NULL, NULL, args, environ) == 0 && waitpid(pid, &st, 0) == pid)
+                printf("gput64: clock held at RP0: exit code %d\n", WEXITSTATUS(st));
+            Rs2GpuClose(hp);
+        }
     }
     if (!only_gl) {
         if (intel && !getenv("INTEL_DEBUG"))
