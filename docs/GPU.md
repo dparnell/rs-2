@@ -1216,34 +1216,45 @@ Stages:
    the module and offset and list stack values pointing into modules.
    Open: 1000 clears and draws take about 1.2 s (llvmpipe in QEMU: 60 ms),
    with single execbuffers taking up to 100 ms.
-6. **Present** (iris done: GLDEMO64 /SELFTEST 0 failures on the
-   Surface, build 1894): frames are copied on the GPU into PM's back
-   buffer, as the SVGA path does, rather than into the firmware
-   framebuffer, so PM keeps owning the screen and its damage. The
-   kernel's SCREEN_BO (0x81) wraps the back buffer's pages (stride and
-   row count from the caller) as a GEM object with a name, and GEM_OPEN
-   (0x82) imports that name as a handle; a screen BO cannot be mapped
-   by the CPU (MMAP_OFFSET refuses it). In iris's flush_frontbuffer
-   (`src/gallium/winsys/iris/rs2/iris_rs2_winsys.c`),
-   Rs2WinDirectBegin gives the window's place in the back buffer when
-   the window is visible as one rectangle; iris imports the screen BO
-   once (`resource_from_handle`, linear, cached per screen), copies the
-   frame with `resource_copy_region`, waits for the fence, and
-   Rs2WinDirectEnd reports the damage. Covered windows, palettes,
-   multisampled frames, other formats and `RS2_IRIS_NO_DIRECT=1` take
-   the CPU path. On the Surface (2736x1824): screen BO stride 10944,
-   1824 rows; the picture lands the right way up, a window over the GL
-   window is left alone, 10 frames in 340 ms. Not yet: anv's WSI still
-   presents through CPU images (importing the screen BO needs userptr
-   or a name import in anv); the display engine stays the firmware's
-   (modesetting later).
+6. **Present** (done: GLDEMO64 /SELFTEST 0 failures on the Surface,
+   build 1894; VKDEMO64 /SELFTEST 0 failures, build 1896): frames are
+   copied on the GPU into PM's back buffer, as the SVGA path does, rather
+   than into the firmware framebuffer, so PM keeps owning the screen and
+   its damage. The kernel's SCREEN_BO (0x81) wraps the back buffer's
+   pages (stride and row count from the caller) as a GEM object with a
+   name, and GEM_OPEN (0x82) imports that name as a handle; a screen BO
+   cannot be mapped by the CPU (MMAP_OFFSET refuses it). Both drivers
+   call Rs2WinDirectBegin, which gives the window's place in the back
+   buffer when the window is visible as one rectangle, copy on the GPU,
+   wait for it, and Rs2WinDirectEnd reports the damage.
+   iris (`src/gallium/winsys/iris/rs2/iris_rs2_winsys.c`): in
+   flush_frontbuffer it imports the screen BO once (`resource_from_handle`,
+   linear, cached per screen) and copies with `resource_copy_region`.
+   Covered windows, palettes, multisampled frames, other formats and
+   `RS2_IRIS_NO_DIRECT=1` take the CPU path.
+   anv (`src/vulkan/wsi/wsi_common_rs2.c`): the WSI allocates memory with
+   a private `wsi_memory_rs2_screen_info` struct (only drivers that set
+   `wsi_device.rs2_screen_import`, i.e. anv, which imports it with
+   SCREEN_BO and GEM_OPEN), binds a buffer to it, and copies the
+   presented image with `vkCmdCopyImageToBuffer` (offset and row length
+   from Rs2WinDirectBegin) on the presenting queue. Other drivers, covered
+   windows and `RS2_VK_NO_DIRECT=1` keep the CPU path, which now waits
+   for the blit before reading the image.
+   On the Surface (2736x1824): screen BO stride 10944, 1824 rows; the
+   picture lands the right way up, a window over the GL or Vulkan window
+   is left alone; 10 frames in 340 ms (GL) and 378 ms (Vulkan).
+   VKDEMO64's selftest now checks the picture in the window and a window
+   over it, as GLDEMO64's does. Not yet: the WSI still runs its blit into
+   a CPU buffer each frame before the direct copy (a wasted GPU copy);
+   the display engine stays the firmware's (modesetting later).
 
 Test recipe: build the live stick with
 `cargo xtask iso --dist --release -o work/rs2-live.iso --cmdline 'bootlog bootdiag igfxtest'`
 (add `conlog init=RS2\I915T64.EXE` to run the interface test in place
 of the desktop, its PASS/FAIL lines going into the log too, or
 `conlog init=RS2\GPUT64.EXE` for Mesa's drivers, or
-`conlog init=RS2\GLDEMO64.EXE -- /SELFTEST` for a GL window),
+`conlog init=RS2\GLDEMO64.EXE -- /SELFTEST` for a GL window,
+`conlog init=RS2\VKDEMO64.EXE -- /SELFTEST` for a Vulkan one),
 boot the Surface from it, and read the `igfx:` lines of `\RS2\BOOT.LOG`
 on the stick (or `LIVEBOOT.LOG`, see SURFACE-PRO-4.md).
 
