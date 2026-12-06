@@ -195,7 +195,12 @@ missed), points the surface at it, sizes the desktop window, gives the
 pinned desktop window (the shell's) and windows that covered the old
 screen the new one, re-maximizes maximized frames, brings frames that
 ended up off the screen back, posts `WM_SIZE` to the desktop window and
-repaints everything; the pointer is kept on the screen. When the host
+`WM_SYSVALUECHANGED` (SV_CXSCREEN to SV_CYSCREEN) to every window, and
+repaints everything; the pointer is kept on the screen. The WarpCenter
+lays itself out across the new screen's top or bottom, the LaunchPad
+keeps its place (centred stays centred, otherwise its distance from
+the nearer edge). `modetest=S` on the kernel command line switches to
+the mode nearest 800 wide S seconds after PM starts and back 5 s later. When the host
 changes a virtio-gpu display (`VIRTIO_GPU_EVENT_DISPLAY`) the kernel
 queues `EV_HOSTSIZE` (7) and the server asks for the display's new
 preferred size.

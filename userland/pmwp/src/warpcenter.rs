@@ -414,6 +414,8 @@ struct Bar {
     mail_new: bool,
     mail_at: u32,
     mail_mem: usize,
+    /// The screen size the bar was laid out for.
+    screen: (i32, i32),
 }
 
 #[derive(Default)]
@@ -663,6 +665,7 @@ fn open_bar(o: usize) -> u32 {
         mail_new: false,
         mail_at: 0,
         mail_mem: 0,
+        screen: screen(),
     });
     let b = bars().len() - 1;
     // The monitor starts on one there is.
@@ -699,6 +702,7 @@ fn close_bar(o: usize) {
 /// now goes.
 fn refresh(o: usize) {
     let Some(b) = bar_of(o) else { return };
+    bars()[b].screen = screen();
     let (sw, _) = screen();
     bars()[b].items = layout(o, sw);
     let (y, _) = place(o);
@@ -1172,6 +1176,11 @@ extern "C" fn bubble_proc(h: u32, msg: u32, a: u32, b: u32) -> u32 {
 fn tick(b: usize) {
     let o = bars()[b].obj;
     let h = bars()[b].hwnd;
+    // The display mode changed: across the new screen's top or bottom.
+    if screen() != bars()[b].screen {
+        refresh(o);
+        return;
+    }
     // The timer counts while it runs (in every clock mode, as IBM's).
     if bars()[b].timer_on {
         let t = now();
@@ -1949,6 +1958,12 @@ extern "C" fn wc_proc(h: u32, msg: u32, a: u32, b: u32) -> u32 {
     match msg {
         WM_PAINT => {
             paint(h);
+            0
+        }
+        WM_SYSVALUECHANGED => {
+            if a <= SV_CYSCREEN as u32 && b >= SV_CXSCREEN as u32 && screen() != bars()[w].screen {
+                refresh(bars()[w].obj);
+            }
             0
         }
         WM_BUTTON1DOWN => {

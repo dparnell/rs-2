@@ -246,6 +246,8 @@ struct LpWin {
     hidden: Option<(i32, i32)>,
     /// How long the pointer has been off the bar (ms).
     idle: u32,
+    /// The screen size it was placed on.
+    screen: (i32, i32),
 }
 
 static mut WINS: Vec<LpWin> = Vec::new();
@@ -455,7 +457,7 @@ fn open_bar(o: usize) -> u32 {
     if frame == 0 {
         return 0;
     }
-    wins().push(LpWin { obj: o, frame, client, drawer: 0, items, pressed: None, menu_on: None, hidden: None, idle: 0 });
+    wins().push(LpWin { obj: o, frame, client, drawer: 0, items, pressed: None, menu_on: None, hidden: None, idle: 0, screen: screen() });
     if ld(o).flags & F_NOFLOAT == 0 {
         unsafe { WinStartTimer(hab(), client, TID_FLOAT, 1000) };
     }
@@ -511,6 +513,35 @@ fn autohide_tick(w: usize) {
     }
 }
 
+/// The display mode changed: the bar keeps its place relative to the
+/// screen (centred stays centred, otherwise as far from the nearer edge
+/// as before); drawers close.
+fn screen_changed(w: usize) {
+    let (o, frame, old) = (wins()[w].obj, wins()[w].frame, wins()[w].screen);
+    let (sw, sh) = screen();
+    if (sw, sh) == old || wins()[w].drawer != 0 {
+        return;
+    }
+    close_drawers(o);
+    let Some(w) = wins().iter().position(|x| x.frame == frame) else { return };
+    let s = window_pos(frame);
+    let (x, y) = wins()[w].hidden.take().unwrap_or((s.x, s.y));
+    let keep = |p: i32, size: i32, old: i32, new: i32| {
+        if (2 * p + size - old).abs() <= 4 {
+            (new - size) / 2
+        } else if p + size / 2 < old / 2 {
+            p
+        } else {
+            new - (old - p)
+        }
+        .clamp(0, (new - size).max(0))
+    };
+    let (nx, ny) = (keep(x, s.cx, old.0, sw), keep(y, s.cy, old.1, sh));
+    wins()[w].screen = (sw, sh);
+    wins()[w].idle = 0;
+    unsafe { WinSetWindowPos(frame, 0, nx, ny, 0, 0, SWP_MOVE) };
+}
+
 /// What stays on the screen of a hidden LaunchPad.
 const STRIP: i32 = 3;
 
@@ -558,7 +589,7 @@ fn toggle_drawer(o: usize, bar: usize, n: usize, at: RectL) {
     title.extend_from_slice(b" - drawer");
     let (frame, client) = new_frame(o, &title, w, h, x, y);
     if frame != 0 {
-        wins().push(LpWin { obj: o, frame, client, drawer: n, items, pressed: None, menu_on: None, hidden: None, idle: 0 });
+        wins().push(LpWin { obj: o, frame, client, drawer: n, items, pressed: None, menu_on: None, hidden: None, idle: 0, screen: screen() });
     }
 }
 
@@ -844,6 +875,12 @@ extern "C" fn lp_proc(h: u32, msg: u32, a: u32, b: u32) -> u32 {
                     set_closed(true);
                 }
                 _ => {}
+            }
+            0
+        }
+        WM_SYSVALUECHANGED => {
+            if a <= SV_CYSCREEN as u32 && b >= SV_CXSCREEN as u32 {
+                screen_changed(w);
             }
             0
         }

@@ -398,6 +398,7 @@ pub const WM_SYSCOMMAND: u32 = 0x0021;
 pub const WM_PAINT: u32 = 0x0023;
 pub const WM_TIMER: u32 = 0x0024;
 pub const WM_CLOSE: u32 = 0x0029;
+pub const WM_SYSVALUECHANGED: u32 = 0x002d;
 pub const WM_QUIT: u32 = 0x002a;
 pub const WM_CONTROL: u32 = 0x0030;
 pub const WM_INITDLG: u32 = 0x003b;

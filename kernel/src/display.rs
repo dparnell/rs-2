@@ -483,6 +483,9 @@ pub fn display() -> Option<Info> {
         }
         PTR_X.store(fb.width as i32 / 2, Ordering::Relaxed);
         PTR_Y.store(fb.height as i32 / 2, Ordering::Relaxed);
+        if crate::boot_info().cmdline().split_whitespace().any(|w| w.eq_ignore_ascii_case("modetest") || w.to_ascii_lowercase().starts_with("modetest=")) {
+            crate::task::kthread::spawn("modetest", mode_test);
+        }
     }
     query()
 }
@@ -703,4 +706,25 @@ pub fn reset_cursor() {
     CURSOR.store(false, Ordering::Relaxed);
     tick();
     CURSOR_DEFINED.store(false, Ordering::Relaxed);
+}
+
+/// `modetest=S` (default 20): S seconds after PM maps the screen, switch
+/// to the mode nearest 800 pixels wide for 5 seconds and back, as the Display settings would (PM
+/// lays its desktop out again each time).
+fn mode_test() {
+    let secs = crate::boot_info()
+        .cmdline()
+        .split_whitespace()
+        .find_map(|w| w.to_ascii_lowercase().strip_prefix("modetest=").and_then(|v| v.parse::<u64>().ok()))
+        .unwrap_or(20);
+    crate::task::sched::sleep_ms(secs * 1000);
+    let Some(old) = crate::screen::framebuffer() else { return };
+    let ms = modes();
+    crate::println!("display: mode test: modes {ms:?}");
+    let Some(&other) = ms.iter().filter(|&&m| m != (old.width, old.height)).min_by_key(|m| m.0.abs_diff(800)) else { return };
+    for (w, h) in [other, (old.width, old.height)] {
+        let ok = set_mode(w, h);
+        crate::println!("display: mode test: {w}x{h} {}", if ok { "set" } else { "refused" });
+        crate::task::sched::sleep_ms(5000);
+    }
 }

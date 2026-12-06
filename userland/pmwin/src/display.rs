@@ -222,6 +222,9 @@ fn apply(info: DisplayInfo) {
     }
     let pack = |a: i32, b: i32| (a as u32 & 0xffff) | (b as u32) << 16;
     crate::msg::post(HWND_DESKTOP, 0x0007, pack(ow, oh), pack(w, h));
+    // WM_SYSVALUECHANGED (SV_CXSCREEN to SV_CYSCREEN) to every window:
+    // bars along the screen's edges place themselves again.
+    crate::msg::WinBroadcastMsg(HWND_DESKTOP, 0x002d, 20, 21, 0x0004);
     let all = gpi::Rect::new(0, 0, w, h);
     st().desk.invalidate_screen(all);
     for win in st().desk.all_mut() {
