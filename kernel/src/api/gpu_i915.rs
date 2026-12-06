@@ -148,12 +148,17 @@ impl Space {
 }
 
 struct Context {
-    /// The driver's context.
+    /// The driver's context (engine map index 0, or the only one).
     hw: u32,
     /// Its address space (0: the default).
     vm: u32,
     /// Requests submitted, and the last.
     last: u32,
+    /// Entries in the engine map (0: none). Like i915, each entry past
+    /// the first has its own driver context on the same address space,
+    /// made on first use: Mesa keeps a batch's state in its context.
+    engines: u32,
+    extra: Vec<u32>,
 }
 
 #[derive(Default)]
@@ -270,6 +275,9 @@ fn release(cl: Option<Client>) {
     for c in cl.ctxs.values() {
         let _ = igfx::wait_for(c.last, WAIT_MS);
         let _ = igfx::context_destroy(c.hw);
+        for &x in &c.extra {
+            let _ = igfx::context_destroy(x);
+        }
     }
     if let Some(last) = cl.bos.values().map(|b| b.last).max_by(|a, b| (a.wrapping_sub(*b) as i32).cmp(&0)) {
         let _ = igfx::wait_for(last, WAIT_MS);
@@ -551,7 +559,7 @@ fn context(h: u32, id: u32) -> Result<(u32, u32), u32> {
     let vm = with(h, |cl| Ok(cl.spaces[&0].vm.clone()))?;
     let hw = igfx::context_create(vm).map_err(|_| err::NOT_ENOUGH_MEMORY)?;
     with(h, |cl| {
-        cl.ctxs.insert(0, Context { hw, vm: 0, last: igfx::last_seqno() });
+        cl.ctxs.insert(0, Context { hw, vm: 0, last: igfx::last_seqno(), engines: 0, extra: Vec::new() });
         Ok((hw, 0))
     })
 }
@@ -563,7 +571,7 @@ fn new_context(h: u32, vm: u32) -> Result<u32, u32> {
     with(h, |cl| {
         let id = cl.next_ctx;
         cl.next_ctx += 1;
-        cl.ctxs.insert(id, Context { hw, vm, last: igfx::last_seqno() });
+        cl.ctxs.insert(id, Context { hw, vm, last: igfx::last_seqno(), engines: 0, extra: Vec::new() });
         Ok(id)
     })
 }
@@ -581,13 +589,16 @@ fn set_ctx_param(h: u32, id: u32, param: u64, value: u64) -> R {
             })?;
             let _ = igfx::wait_for(last, WAIT_MS);
             let hw = igfx::context_create(space).map_err(|_| err::NOT_ENOUGH_MEMORY)?;
-            with(h, |cl| {
+            let extra = with(h, |cl| {
                 let c = cl.ctxs.get_mut(&id).ok_or(err::INVALID_HANDLE)?;
                 c.hw = hw;
                 c.vm = vm;
-                Ok(())
+                Ok(core::mem::take(&mut c.extra))
             })?;
             let _ = igfx::context_destroy(old);
+            for x in extra {
+                let _ = igfx::context_destroy(x);
+            }
             Ok(())
         }
         CTX_PARAM_BAN_PERIOD | CTX_PARAM_NO_ERROR_CAPTURE | CTX_PARAM_BANNABLE | CTX_PARAM_PRIORITY | CTX_PARAM_RECOVERABLE
@@ -597,10 +608,11 @@ fn set_ctx_param(h: u32, id: u32, param: u64, value: u64) -> R {
 }
 
 /// CONTEXT_SETPARAM's ENGINES: only a map of render engines (class 0,
-/// instance 0) is taken; every index is the render engine.
-fn check_engines(c: &Ctx, size: u32, ptr: u64) -> R {
+/// instance 0) is taken; every index is the render engine. The number
+/// of entries.
+fn check_engines(c: &Ctx, size: u32, ptr: u64) -> Result<u32, u32> {
     if size == 0 {
-        return Ok(());
+        return Ok(0);
     }
     if size < 8 || (size - 8) % 4 != 0 || size > 8 + 64 * 4 {
         return Err(err::INVALID_PARAMETER);
@@ -609,7 +621,67 @@ fn check_engines(c: &Ctx, size: u32, ptr: u64) -> R {
     if b[..8] != [0; 8] || b[8..].chunks(4).any(|e| e != [0, 0, 0, 0]) {
         return Err(err::NOT_SUPPORTED);
     }
+    Ok((size - 8) / 4)
+}
+
+/// Set context `id`'s engine map to `n` entries, dropping the driver
+/// contexts of the old one past the first.
+fn set_engines(h: u32, id: u32, n: u32) -> R {
+    let (extra, last) = with(h, |cl| {
+        let c = cl.ctxs.get_mut(&id).ok_or(err::INVALID_HANDLE)?;
+        c.engines = n;
+        Ok((core::mem::take(&mut c.extra), c.last))
+    })?;
+    if !extra.is_empty() {
+        let _ = igfx::wait_for(last, WAIT_MS);
+    }
+    for x in extra {
+        let _ = igfx::context_destroy(x);
+    }
     Ok(())
+}
+
+/// The driver context for engine map index `ring` of context `id`.
+fn engine_context(h: u32, id: u32, ring: u32) -> Result<(u32, u32), u32> {
+    let (hw, vm) = context(h, id)?;
+    let (engines, have) = with(h, |cl| {
+        let c = cl.ctxs.get(&id).ok_or(err::INVALID_HANDLE)?;
+        Ok((c.engines, c.extra.get(ring.wrapping_sub(1) as usize).copied()))
+    })?;
+    if engines == 0 {
+        return if ring as u64 <= EXEC_RENDER { Ok((hw, vm)) } else { Err(err::INVALID_PARAMETER) };
+    }
+    if ring >= engines {
+        return Err(err::INVALID_PARAMETER);
+    }
+    if ring == 0 {
+        return Ok((hw, vm));
+    }
+    if let Some(x) = have {
+        return Ok((x, vm));
+    }
+    let space = with(h, |cl| cl.spaces.get(&vm).map(|s| s.vm.clone()).ok_or(err::INVALID_HANDLE))?;
+    loop {
+        let n = with(h, |cl| Ok(cl.ctxs.get(&id).ok_or(err::INVALID_HANDLE)?.extra.len() as u32))?;
+        if n >= ring {
+            break;
+        }
+        let x = igfx::context_create(space.clone()).map_err(|_| err::NOT_ENOUGH_MEMORY)?;
+        let kept = with(h, |cl| {
+            let c = cl.ctxs.get_mut(&id).ok_or(err::INVALID_HANDLE)?;
+            if c.extra.len() as u32 == n {
+                c.extra.push(x);
+                Ok(true)
+            } else {
+                Ok(false)
+            }
+        })?;
+        if !kept {
+            let _ = igfx::context_destroy(x);
+        }
+    }
+    let x = with(h, |cl| Ok(cl.ctxs.get(&id).ok_or(err::INVALID_HANDLE)?.extra[ring as usize - 1]))?;
+    Ok((x, vm))
 }
 
 /// CONTEXT_CREATE (drm_i915_gem_context_create_ext): with
@@ -639,12 +711,16 @@ fn context_create(c: &mut Ctx, h: u32, arg: u64) -> R {
         }
     }
     let vm = params.iter().find(|p| p.1 == CTX_PARAM_VM).map_or(0, |p| p.2 as u32);
+    let mut engines = None;
     for &(size, param, value) in &params {
         if param == CTX_PARAM_ENGINES {
-            check_engines(c, size, value)?;
+            engines = Some(check_engines(c, size, value)?);
         }
     }
     let id = new_context(h, vm)?;
+    if let Some(n) = engines {
+        set_engines(h, id, n)?;
+    }
     for &(_, param, value) in &params {
         if param == CTX_PARAM_VM || param == CTX_PARAM_ENGINES {
             continue;
@@ -661,6 +737,9 @@ fn destroy_context(h: u32, id: u32) -> R {
     let ctx = with(h, |cl| cl.ctxs.remove(&id).ok_or(err::INVALID_HANDLE))?;
     let _ = igfx::wait_for(ctx.last, WAIT_MS);
     let _ = igfx::context_destroy(ctx.hw);
+    for x in ctx.extra {
+        let _ = igfx::context_destroy(x);
+    }
     Ok(())
 }
 
@@ -692,7 +771,8 @@ fn context_setparam(c: &mut Ctx, h: u32, arg: u64) -> R {
     context(h, w[0])?;
     let (param, value) = (u64_at(&w, 2), u64_at(&w, 4));
     if param == CTX_PARAM_ENGINES {
-        return check_engines(c, w[1], value);
+        let n = check_engines(c, w[1], value)?;
+        return set_engines(h, w[0], n);
     }
     set_ctx_param(h, w[0], param, value)
 }
@@ -702,7 +782,8 @@ fn context_setparam(c: &mut Ctx, h: u32, arg: u64) -> R {
 fn reset_stats(c: &mut Ctx, h: u32, arg: u64) -> R {
     let w = read_u32s::<2>(c, arg).ok_or(err::INVALID_PARAMETER)?;
     let (hw, _) = context(h, w[0])?;
-    let banned = igfx::context_banned(hw).unwrap_or(false);
+    let extra = with(h, |cl| Ok(cl.ctxs.get(&w[0]).map(|c| c.extra.clone()).unwrap_or_default()))?;
+    let banned = core::iter::once(hw).chain(extra).any(|x| igfx::context_banned(x).unwrap_or(false));
     put_u32(c, arg + 8, igfx::resets())?;
     put_u32(c, arg + 12, banned as u32)?;
     put_u32(c, arg + 16, 0)
@@ -926,12 +1007,9 @@ fn execbuffer2(c: &mut Ctx, h: u32, arg: u64) -> R {
     if flags & !EXEC_KNOWN != 0 || count == 0 || count > MAX_OBJECTS {
         return Err(err::INVALID_PARAMETER);
     }
-    if !matches!(flags & EXEC_RING_MASK, 0 | EXEC_RENDER) {
-        return Err(err::NOT_SUPPORTED);
-    }
     let fences = read_fences(c, flags, fences_ptr, num_fences)?;
     let raw = c.uread_vec(objs, count * 56).ok_or(err::INVALID_PARAMETER)?;
-    let (hw, vm) = context(h, ctx_id)?;
+    let (hw, vm) = engine_context(h, ctx_id, (flags & EXEC_RING_MASK) as u32)?;
     if igfx::context_banned(hw) == Some(true) {
         return Err(err::INVALID_ACCESS);
     }
