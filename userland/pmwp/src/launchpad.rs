@@ -248,6 +248,13 @@ struct LpWin {
     idle: u32,
     /// The screen size it was placed on.
     screen: (i32, i32),
+    /// Where the LaunchPad put it (shown): PM moves windows that would
+    /// be off a new screen before the LaunchPad hears of the change.
+    at: (i32, i32),
+    /// After a mode change: how it sits on the screen (each axis: 0
+    /// centred, 1 from the low edge, 2 from the high edge, with the
+    /// distance), kept until it is moved.
+    anchor: Option<[(u8, i32); 2]>,
 }
 
 static mut WINS: Vec<LpWin> = Vec::new();
@@ -457,7 +464,8 @@ fn open_bar(o: usize) -> u32 {
     if frame == 0 {
         return 0;
     }
-    wins().push(LpWin { obj: o, frame, client, drawer: 0, items, pressed: None, menu_on: None, hidden: None, idle: 0, screen: screen() });
+    let s = window_pos(frame);
+    wins().push(LpWin { obj: o, frame, client, drawer: 0, items, pressed: None, menu_on: None, hidden: None, idle: 0, screen: screen(), at: (s.x, s.y), anchor: None });
     if ld(o).flags & F_NOFLOAT == 0 {
         unsafe { WinStartTimer(hab(), client, TID_FLOAT, 1000) };
     }
@@ -525,20 +533,35 @@ fn screen_changed(w: usize) {
     close_drawers(o);
     let Some(w) = wins().iter().position(|x| x.frame == frame) else { return };
     let s = window_pos(frame);
-    let (x, y) = wins()[w].hidden.take().unwrap_or((s.x, s.y));
-    let keep = |p: i32, size: i32, old: i32, new: i32| {
-        if (2 * p + size - old).abs() <= 4 {
-            (new - size) / 2
-        } else if p + size / 2 < old / 2 {
-            p
+    wins()[w].hidden = None;
+    let (x, y) = wins()[w].at;
+    // How it sits on the old screen; as after the last change while it
+    // has not been moved since (a pad pushed against an edge of a small
+    // screen stays centred).
+    let anchor = |p: i32, size: i32, old: i32| -> (u8, i32) {
+        if (2 * p + size - old).abs() <= 8 || size >= old {
+            (0, 0)
+        } else if 2 * p + size < old {
+            (1, p)
         } else {
-            new - (old - p)
+            (2, old - (p + size))
+        }
+    };
+    let a = wins()[w].anchor.unwrap_or([anchor(x, s.cx, old.0), anchor(y, s.cy, old.1)]);
+    let put = |(k, d): (u8, i32), size: i32, new: i32| {
+        match k {
+            0 => (new - size) / 2,
+            1 => d,
+            _ => new - size - d,
         }
         .clamp(0, (new - size).max(0))
     };
-    let (nx, ny) = (keep(x, s.cx, old.0, sw), keep(y, s.cy, old.1, sh));
+    let (nx, ny) = (put(a[0], s.cx, sw), put(a[1], s.cy, sh));
     wins()[w].screen = (sw, sh);
+    wins()[w].at = (nx, ny);
+    wins()[w].anchor = Some(a);
     wins()[w].idle = 0;
+    trace(&alloc::format!("launchpad: {}x{} at {x},{y} on {}x{} -> {nx},{ny} on {sw}x{sh} ({a:?})", s.cx, s.cy, old.0, old.1));
     unsafe { WinSetWindowPos(frame, 0, nx, ny, 0, 0, SWP_MOVE) };
 }
 
@@ -589,7 +612,7 @@ fn toggle_drawer(o: usize, bar: usize, n: usize, at: RectL) {
     title.extend_from_slice(b" - drawer");
     let (frame, client) = new_frame(o, &title, w, h, x, y);
     if frame != 0 {
-        wins().push(LpWin { obj: o, frame, client, drawer: n, items, pressed: None, menu_on: None, hidden: None, idle: 0, screen: screen() });
+        wins().push(LpWin { obj: o, frame, client, drawer: n, items, pressed: None, menu_on: None, hidden: None, idle: 0, screen: screen(), at: (0, 0), anchor: None });
     }
 }
 
@@ -762,6 +785,8 @@ fn track(w: usize) {
     let mut ti: [i32; 19] = [1, 1, 1, 1, 8, 8, p[0].x, p[0].y, p[1].x, p[1].y, 0, 0, sw, sh, 1, 1, sw, sh, 0x000f];
     if unsafe { WinTrackRect(HWND_DESKTOP, 0, ti.as_mut_ptr()) } != 0 {
         unsafe { WinSetWindowPos(f, 0, ti[6], ti[7], 0, 0, SWP_MOVE) };
+        wins()[w].at = (ti[6], ti[7]);
+        wins()[w].anchor = None;
     }
 }
 
