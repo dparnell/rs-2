@@ -289,6 +289,52 @@ static SUBMITTED_AT: AtomicU64 = AtomicU64::new(0);
 /// A request still running after this long is a hang.
 pub const HANG_MS: u64 = 2000;
 
+/// Timing counters (time-stamp counts) for [`take_stats`]: requests,
+/// submit to idle, idle to the next submit when a submitter waited, and
+/// idle to the return of a [`wait_for`] that slept.
+static ST_REQS: AtomicU64 = AtomicU64::new(0);
+static ST_BUSY: AtomicU64 = AtomicU64::new(0);
+static ST_BUSY_MAX: AtomicU64 = AtomicU64::new(0);
+static ST_SUBMIT_WAITS: AtomicU64 = AtomicU64::new(0);
+static ST_SUBMIT_LAT: AtomicU64 = AtomicU64::new(0);
+static ST_WAITS: AtomicU64 = AtomicU64::new(0);
+static ST_WAIT_LAT: AtomicU64 = AtomicU64::new(0);
+static SUBMIT_TSC: AtomicU64 = AtomicU64::new(0);
+static IDLE_TSC: AtomicU64 = AtomicU64::new(0);
+
+fn tsc_us(t: u64) -> u64 {
+    let per = crate::rtc::tsc_per_ms();
+    if per == 0 { 0 } else { t * 1000 / per }
+}
+
+/// The request timing since the last call, and the GPU clock: current
+/// (CAGF), requested, and the RP0/RP1/RPn limits, in MHz.
+pub fn take_stats() -> alloc::string::String {
+    let reqs = ST_REQS.swap(0, Ordering::Relaxed);
+    let busy = ST_BUSY.swap(0, Ordering::Relaxed);
+    let busy_max = ST_BUSY_MAX.swap(0, Ordering::Relaxed);
+    let sw = ST_SUBMIT_WAITS.swap(0, Ordering::Relaxed);
+    let sl = ST_SUBMIT_LAT.swap(0, Ordering::Relaxed);
+    let ww = ST_WAITS.swap(0, Ordering::Relaxed);
+    let wl = ST_WAIT_LAT.swap(0, Ordering::Relaxed);
+    let (cagf, req, cap) = match regs() {
+        Some(m) => (m.r(0xa01c) >> 23, m.r(0xa008) >> 23, m.r(0x145998)),
+        None => (0, 0, 0),
+    };
+    alloc::format!(
+        "{reqs} requests, on the GPU {} us avg {} us max; {sw} submits waited, idle to submit {} us avg; {ww} waits slept, idle to wake {} us avg; GPU clock {} MHz (asked {} MHz, RP0 {} RP1 {} RPn {} MHz)",
+        tsc_us(busy) / reqs.max(1),
+        tsc_us(busy_max),
+        tsc_us(sl) / sw.max(1),
+        tsc_us(wl) / ww.max(1),
+        cagf * 50 / 3,
+        req * 50 / 3,
+        (cap & 0xff) * 50,
+        (cap >> 8 & 0xff) * 50,
+        (cap >> 16 & 0xff) * 50
+    )
+}
+
 fn regs() -> Option<Mmio> {
     let p = REGS.load(Ordering::Acquire);
     (!p.is_null()).then_some(Mmio(p))
@@ -645,6 +691,13 @@ fn process_csb(m: &Mmio) {
             let status = m.r(RCS + RING_CSB + rd * 8);
             if status & CSB_ACTIVE_IDLE != 0 {
                 IDLE_EVENTS.fetch_add(1, Ordering::Relaxed);
+                let now = crate::arch::rdtsc();
+                let took = now.wrapping_sub(SUBMIT_TSC.load(Ordering::Relaxed));
+                if took < 1 << 40 {
+                    ST_BUSY.fetch_add(took, Ordering::Relaxed);
+                    ST_BUSY_MAX.fetch_max(took, Ordering::Relaxed);
+                }
+                IDLE_TSC.store(now, Ordering::Relaxed);
                 BUSY.store(false, Ordering::Release);
             }
         }
@@ -766,6 +819,8 @@ impl Gpu {
         c.last = seqno;
         self.seqno = seqno;
         self.active = id;
+        ST_REQS.fetch_add(1, Ordering::Relaxed);
+        SUBMIT_TSC.store(crate::arch::rdtsc(), Ordering::Relaxed);
         BUSY.store(true, Ordering::Release);
         SUBMITTED_AT.store(crate::irq::uptime_ms(), Ordering::Relaxed);
         LAST_SUBMITTED.store(seqno, Ordering::Release);
@@ -899,6 +954,7 @@ pub fn submit(body: &[u32]) -> Result<u32, Error> {
 pub fn submit_to(ctx: u32, body: &[u32]) -> Result<u32, Error> {
     let m = regs().ok_or(Error::NoGpu)?;
     let mut reset_once = false;
+    let waited = BUSY.load(Ordering::Acquire);
     loop {
         let idle = EVENT.wait(HANG_MS, pace, || {
             process_csb(&m);
@@ -918,6 +974,10 @@ pub fn submit_to(ctx: u32, body: &[u32]) -> Result<u32, Error> {
         let g = g.as_mut().ok_or(Error::NoGpu)?;
         if BUSY.load(Ordering::Acquire) {
             continue;
+        }
+        if waited {
+            ST_SUBMIT_WAITS.fetch_add(1, Ordering::Relaxed);
+            ST_SUBMIT_LAT.fetch_add(crate::arch::rdtsc().wrapping_sub(IDLE_TSC.load(Ordering::Relaxed)), Ordering::Relaxed);
         }
         return g.submit_locked(ctx, body);
     }
@@ -955,6 +1015,7 @@ pub fn done(seqno: u32) -> bool {
 pub fn wait_for(seqno: u32, ms: u64) -> Result<bool, Error> {
     let m = regs().ok_or(Error::NoGpu)?;
     let start = crate::irq::uptime_ms();
+    let slept = !passed(seqno);
     loop {
         let spent = crate::irq::uptime_ms().saturating_sub(start);
         let slice = ms.saturating_sub(spent).min(250);
@@ -962,6 +1023,10 @@ pub fn wait_for(seqno: u32, ms: u64) -> Result<bool, Error> {
             process_csb(&m);
             passed(seqno)
         }) {
+            if slept {
+                ST_WAITS.fetch_add(1, Ordering::Relaxed);
+                ST_WAIT_LAT.fetch_add(crate::arch::rdtsc().wrapping_sub(IDLE_TSC.load(Ordering::Relaxed)), Ordering::Relaxed);
+            }
             return Ok(true);
         }
         let now = crate::irq::uptime_ms();

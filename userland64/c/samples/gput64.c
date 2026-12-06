@@ -482,7 +482,7 @@ int main(int argc, char **argv) {
     if (!only_vk)
         gl_tests();
     if (intel && !only_gl && !only_vk) {
-        static const char *const modes[] = {"sync"};
+        static const char *const modes[] = {"perf", "sync"};
         for (unsigned i = 0; i < sizeof modes / sizeof modes[0]; i++) {
             printf("gput64: the OpenGL ES tests again with INTEL_DEBUG=%s\n", modes[i]);
             fflush(stdout);

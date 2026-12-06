@@ -43,6 +43,7 @@
 use alloc::collections::BTreeMap;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicU64, Ordering};
 
 use super::{err, Ctx};
 use crate::drivers::igfx::{self, mem};
@@ -127,6 +128,46 @@ const PLACE_BASE: u64 = 1 << 32;
 const VA_MASK: u64 = (1 << mem::VA_BITS) - 1;
 /// How long GEM_CLOSE and teardown wait for the GPU.
 const WAIT_MS: u64 = 15_000;
+
+/// Per request number: calls and time-stamp counts spent, logged when a
+/// client goes (with the execbuffer breakdown and the engine's timing).
+static ST_CALLS: [AtomicU64; 256] = [const { AtomicU64::new(0) }; 256];
+static ST_TSC: [AtomicU64; 256] = [const { AtomicU64::new(0) }; 256];
+static ST_MAX: [AtomicU64; 256] = [const { AtomicU64::new(0) }; 256];
+static ST_PLACE: AtomicU64 = AtomicU64::new(0);
+static ST_PLACE_WAITS: AtomicU64 = AtomicU64::new(0);
+static ST_FENCES: AtomicU64 = AtomicU64::new(0);
+static ST_SUBMIT: AtomicU64 = AtomicU64::new(0);
+
+fn tsc_us(t: u64) -> u64 {
+    let per = crate::rtc::tsc_per_ms();
+    if per == 0 { 0 } else { t * 1000 / per }
+}
+
+fn log_stats(pid: u32) {
+    let mut rows: Vec<(u64, u64, u64, usize)> = (0..256)
+        .map(|i| (ST_TSC[i].swap(0, Ordering::Relaxed), ST_CALLS[i].swap(0, Ordering::Relaxed), ST_MAX[i].swap(0, Ordering::Relaxed), i))
+        .filter(|r| r.1 != 0)
+        .collect();
+    let place = ST_PLACE.swap(0, Ordering::Relaxed);
+    let place_waits = ST_PLACE_WAITS.swap(0, Ordering::Relaxed);
+    let fences = ST_FENCES.swap(0, Ordering::Relaxed);
+    let submit = ST_SUBMIT.swap(0, Ordering::Relaxed);
+    if rows.is_empty() {
+        return;
+    }
+    rows.sort_by(|a, b| b.0.cmp(&a.0));
+    crate::println!(
+        "i915: process {pid}: execbuffer binding {} us ({place_waits} waited for the GPU), in-fences {} us, submitting {} us",
+        tsc_us(place),
+        tsc_us(fences),
+        tsc_us(submit)
+    );
+    for r in rows.iter().take(10) {
+        crate::println!("i915:   request {:#04x}: {} calls, {} us, max {} us", r.3, r.1, tsc_us(r.0), tsc_us(r.2));
+    }
+    crate::println!("i915:   engine: {}", igfx::take_stats());
+}
 
 struct Bo {
     gpu: Arc<mem::Bo>,
@@ -283,6 +324,7 @@ pub fn close(c: &mut Ctx) -> u32 {
 /// done), then the address spaces and the pages.
 fn release(cl: Option<Client>) {
     let Some(cl) = cl else { return };
+    log_stats(cl.pid);
     for c in cl.ctxs.values() {
         let _ = igfx::wait_for(c.last, WAIT_MS);
         let _ = igfx::context_destroy(c.hw);
@@ -341,6 +383,7 @@ pub fn ioctl(c: &mut Ctx) -> u32 {
         Some(cl) if cl.pid == c.process.pid => {}
         _ => return err::INVALID_HANDLE,
     }
+    let t0 = crate::arch::rdtsc();
     let r = match req {
         GETPARAM => getparam(c, arg),
         GEM_CREATE => gem_create(c, h, arg, false),
@@ -374,6 +417,11 @@ pub fn ioctl(c: &mut Ctx) -> u32 {
         SYNCOBJ_RESET => syncobj_reset(c, h, arg),
         _ => Err(err::INVALID_FUNCTION),
     };
+    let took = crate::arch::rdtsc().wrapping_sub(t0);
+    let i = (req & 0xff) as usize;
+    ST_CALLS[i].fetch_add(1, Ordering::Relaxed);
+    ST_TSC[i].fetch_add(took, Ordering::Relaxed);
+    ST_MAX[i].fetch_max(took, Ordering::Relaxed);
     r.err().unwrap_or(0)
 }
 
@@ -982,6 +1030,7 @@ fn place(h: u32, vm: u32, handle: u32, va: u64) -> R {
     }
     // Moving or evicting waits for the GPU (it may still be using them).
     if was.is_some() || !others.is_empty() {
+        ST_PLACE_WAITS.fetch_add(1, Ordering::Relaxed);
         let _ = igfx::wait_for(igfx::last_seqno_submitted(), WAIT_MS);
     }
     if let Some(old) = was {
@@ -1096,6 +1145,7 @@ fn execbuffer2(c: &mut Ctx, h: u32, arg: u64) -> R {
         }
         list.push(Obj { handle: u32_(0), align: u64_(16).max(PAGE), offset: u64_(24), flags: u64_(32), pad: u64_(40) });
     }
+    let t_place = crate::arch::rdtsc();
     // Where each goes.
     let mut addrs = Vec::with_capacity(list.len());
     for o in &list {
@@ -1129,6 +1179,8 @@ fn execbuffer2(c: &mut Ctx, h: u32, arg: u64) -> R {
             put_u64(c, objs + i as u64 * 56 + 24, canonical(addrs[i]))?;
         }
     }
+    let t_fences = crate::arch::rdtsc();
+    ST_PLACE.fetch_add(t_fences.wrapping_sub(t_place), Ordering::Relaxed);
     // In-fences.
     let waits: Vec<(u32, u64)> = fences.iter().filter(|f| f.1 & FENCE_WAIT != 0).map(|f| (f.0, f.2.max(1))).collect();
     if !waits.is_empty() && !wait_syncobjs(h, &waits, true, WAIT_MS)? {
@@ -1136,11 +1188,14 @@ fn execbuffer2(c: &mut Ctx, h: u32, arg: u64) -> R {
     }
     let batch = if flags & EXEC_BATCH_FIRST != 0 { 0 } else { list.len() - 1 };
     let va = addrs[batch] + start as u64;
+    let t_submit = crate::arch::rdtsc();
+    ST_FENCES.fetch_add(t_submit.wrapping_sub(t_fences), Ordering::Relaxed);
     let seqno = igfx::submit_to(hw, &igfx::bb_start(va)).map_err(|e| match e {
         igfx::Error::Banned => err::INVALID_ACCESS,
         igfx::Error::NoMemory => err::NOT_ENOUGH_MEMORY,
         _ => err::NOT_SUPPORTED,
     })?;
+    ST_SUBMIT.fetch_add(crate::arch::rdtsc().wrapping_sub(t_submit), Ordering::Relaxed);
     with(h, |cl| {
         if let Some(cx) = cl.ctxs.get_mut(&ctx_id) {
             cx.last = seqno;
