@@ -37,6 +37,7 @@ mod loader;
 mod lockdep;
 mod pipe;
 mod power;
+mod prof;
 mod resmgr;
 mod pty;
 mod log;
@@ -146,6 +147,7 @@ extern "C" fn kernel_main(info: &'static BootInfo) -> ! {
     let cmdline = info.cmdline();
     println!("command line: {cmdline}");
     cpupower::init(cmdline);
+    prof::init();
     if cmdline.split_whitespace().any(|w| w == "apitrace") {
         api::TRACE.store(true, core::sync::atomic::Ordering::Relaxed);
     }

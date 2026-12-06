@@ -289,6 +289,11 @@ static SUBMITTED_AT: AtomicU64 = AtomicU64::new(0);
 /// A request still running after this long is a hang.
 pub const HANG_MS: u64 = 2000;
 
+const GEN6_RPNSWREQ: u32 = 0xa008;
+const GEN6_RP_INTERRUPT_LIMITS: u32 = 0xa014;
+const GEN6_RPSTAT1: u32 = 0xa01c;
+const GEN6_RP_STATE_CAP: u32 = 0x145998;
+
 /// Timing counters (time-stamp counts) for [`take_stats`]: requests,
 /// submit to idle, idle to the next submit when a submitter waited, and
 /// idle to the return of a [`wait_for`] that slept.
@@ -300,6 +305,7 @@ static ST_SUBMIT_LAT: AtomicU64 = AtomicU64::new(0);
 static ST_WAITS: AtomicU64 = AtomicU64::new(0);
 static ST_WAIT_LAT: AtomicU64 = AtomicU64::new(0);
 static SUBMIT_TSC: AtomicU64 = AtomicU64::new(0);
+static ST_CAGF_MAX: AtomicU64 = AtomicU64::new(0);
 static IDLE_TSC: AtomicU64 = AtomicU64::new(0);
 
 fn tsc_us(t: u64) -> u64 {
@@ -317,17 +323,19 @@ pub fn take_stats() -> alloc::string::String {
     let sl = ST_SUBMIT_LAT.swap(0, Ordering::Relaxed);
     let ww = ST_WAITS.swap(0, Ordering::Relaxed);
     let wl = ST_WAIT_LAT.swap(0, Ordering::Relaxed);
+    let cagf_max = ST_CAGF_MAX.swap(0, Ordering::Relaxed);
     let (cagf, req, cap) = match regs() {
-        Some(m) => (m.r(0xa01c) >> 23, m.r(0xa008) >> 23, m.r(0x145998)),
+        Some(m) => (m.r(GEN6_RPSTAT1) >> 23, m.r(GEN6_RPNSWREQ) >> 23, m.r(GEN6_RP_STATE_CAP)),
         None => (0, 0, 0),
     };
     alloc::format!(
-        "{reqs} requests, on the GPU {} us avg {} us max; {sw} submits waited, idle to submit {} us avg; {ww} waits slept, idle to wake {} us avg; GPU clock {} MHz (asked {} MHz, RP0 {} RP1 {} RPn {} MHz)",
+        "{reqs} requests, on the GPU {} us avg {} us max; {sw} submits waited, idle to submit {} us avg; {ww} waits slept, idle to wake {} us avg; GPU clock {} MHz, at most {} MHz when a request ended (asked {} MHz, RP0 {} RP1 {} RPn {} MHz)",
         tsc_us(busy) / reqs.max(1),
         tsc_us(busy_max),
         tsc_us(sl) / sw.max(1),
         tsc_us(wl) / ww.max(1),
         cagf * 50 / 3,
+        cagf_max * 50 / 3,
         req * 50 / 3,
         (cap & 0xff) * 50,
         (cap >> 8 & 0xff) * 50,
@@ -698,6 +706,7 @@ fn process_csb(m: &Mmio) {
                     ST_BUSY_MAX.fetch_max(took, Ordering::Relaxed);
                 }
                 IDLE_TSC.store(now, Ordering::Relaxed);
+                ST_CAGF_MAX.fetch_max((m.r(GEN6_RPSTAT1) >> 23) as u64, Ordering::Relaxed);
                 BUSY.store(false, Ordering::Release);
             }
         }
@@ -738,6 +747,7 @@ impl Gpu {
         m.w(RCS + RING_CSB_PTR, 0xffff << 16 | reset << 8 | reset);
         CSB_READ.store(reset, Ordering::Relaxed);
         BUSY.store(false, Ordering::Release);
+        request_max_clock(m);
     }
 
     fn indirect(&self) -> u32 {
@@ -936,6 +946,20 @@ impl core::fmt::Display for Error {
             Error::TooBig => "request too big",
         })
     }
+}
+
+/// Ask the power controller for the highest GPU clock (RP0), as i915's
+/// gen6_set_rps does on Gen9 (frequencies in 50/3 MHz units in bits
+/// 31:23; the interrupt limits register bounds the request). There is no
+/// RPS yet: the firmware leaves the request at its lowest.
+fn request_max_clock(m: &Mmio) {
+    let cap = m.r(GEN6_RP_STATE_CAP);
+    let (rp0, rpn) = ((cap & 0xff) * 3, (cap >> 16 & 0xff) * 3);
+    if rp0 == 0 {
+        return;
+    }
+    m.w(GEN6_RP_INTERRUPT_LIMITS, rp0 << 23 | rpn << 14);
+    m.w(GEN6_RPNSWREQ, rp0 << 23);
 }
 
 fn pace() {

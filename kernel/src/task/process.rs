@@ -871,6 +871,7 @@ impl Process {
 
     /// The last thread is gone: everything else the process had.
     fn finish(self: &Arc<Self>) {
+        crate::prof::process_ended(self);
         crate::api::sem::process_ended(self.pid);
         crate::api::timer::process_ended(self.pid);
         crate::api::queue::process_ended(self.pid);
