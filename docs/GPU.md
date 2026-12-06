@@ -1122,8 +1122,8 @@ Stages:
    WaIdleLiteRestore's tail padding), a watchdog for requests nobody
    waits on, MOCS and private PAT tables (stage 3, with user memory),
    the register whitelist (RING_FORCE_TO_NONPRIV) for user batches, the
-   copy engine, RC6 (frequency control: a software governor since build
-   1904, see stage 5); the render "golden"
+   copy engine (frequency control: a software governor since build
+   1904; RC6 since build 1905, see stage 5); the render "golden"
    state is not needed by iris, which programs its own.
 3. **Memory** (`kernel/src/drivers/igfx/mem.rs`, done; `igfxtest`
    16/16 and `igfxmemtest` 4/4 PASS on the Surface, build 1853): buffer objects are pages of system memory (Skylake's LLC
@@ -1227,8 +1227,18 @@ Stages:
    boosts to RP0 at once (i915's waitboost). On the Surface the GL loop
    takes 78 ms under the governor against 73 ms with the clock held at
    RP0 (rs2's private request 0x83 RPS_PIN, which GPUT64 uses for that
-   comparison), and the clock settles at RPn (300 MHz) when idle. No RC6
-   yet: the driver holds forcewake throughout.
+   comparison), and the clock settles at RPn (300 MHz) when idle.
+   RC6 since build 1905: forcewake is counted (a guard around register
+   access, and the engine's own reference from a submission until the
+   context status buffer reports idle) and let go two ticks after the
+   last reference. RC6 is programmed as i915's `gen9_rc6_enable` does and,
+   per Gen9's context-corruption workaround, entered by software when the
+   GT parks (RC_CONTROL RC6 enable, target state RC6) and turned off while
+   awake. On the Surface the GT is in RC6 for 536 of GPUT64's final
+   500 ms idle (residency counter, 1.28 us units, includes the time before
+   the sleep), and the GL loop is unchanged (75 ms; 63 ms pinned at RP0).
+   `igfxnorc6` on the command line leaves RC6 off. Each client's engine
+   line now ends with the RC6 time, wakes and parks.
    Measuring it: each i915 client logs, when it goes, its calls and time
    per request number, the execbuffer breakdown (binding, in-fences,
    submitting) and the engine's timing and clock; `profile=NAME` on the
