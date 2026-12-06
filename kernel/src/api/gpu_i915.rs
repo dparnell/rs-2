@@ -9,8 +9,8 @@
 //! and its sync objects.
 //!
 //! Requests are DRM_I915_*'s numbers with Linux's structures
-//! (`i915_drm.h`), plus rs2's GEM_CLOSE (0x80) and sync objects
-//! (0x90-0x95, as gpu.rs's):
+//! (`i915_drm.h`), plus rs2's GEM_CLOSE (0x80), SCREEN_BO (0x81),
+//! GEM_OPEN (0x82) and sync objects (0x90-0x95, as gpu.rs's):
 //!
 //! | Request | Structure | Does |
 //! |---|---|---|
@@ -32,6 +32,8 @@
 //! | 0x39 QUERY | drm_i915_query | topology and engines |
 //! | 0x3a VM_CREATE, 0x3b VM_DESTROY | drm_i915_gem_vm_control | |
 //! | 0x3c GEM_CREATE_EXT | drm_i915_gem_create_ext | without extensions |
+//! | 0x81 SCREEN_BO | { ULONG stride, height, name out, 0; u64 size out } | a BO over PM's back buffer, `stride` bytes a row, `height` rows, for copying a frame into a window's part of it while holding PMWIN's lock (Rs2WinDirectBegin/End); `name` is for GEM_OPEN. One a handle, made again when the arguments change; ERROR_NOT_SUPPORTED when PM draws straight on the screen. Not mappable |
+//! | 0x82 GEM_OPEN | drm_gem_open | a new handle for SCREEN_BO's `name` |
 //!
 //! Not yet: relocations (Mesa softpins on Gen9), userptr, sync file
 //! descriptors, engines other than render, sharing BOs between processes.
@@ -71,6 +73,8 @@ const CONTEXT_SETPARAM: u32 = 0x35;
 const QUERY: u32 = 0x39;
 const VM_CREATE: u32 = 0x3a;
 const VM_DESTROY: u32 = 0x3b;
+const SCREEN_BO: u32 = 0x81;
+const GEM_OPEN: u32 = 0x82;
 const GEM_CREATE_EXT: u32 = 0x3c;
 const GEM_CLOSE: u32 = 0x80;
 const SYNCOBJ_CREATE: u32 = 0x90;
@@ -128,6 +132,8 @@ struct Bo {
     gpu: Arc<mem::Bo>,
     mem: Arc<SharedMem>,
     mapped: bool,
+    /// Over PM's back buffer (SCREEN_BO): never mapped.
+    screen: bool,
     /// The last request that used it.
     last: u32,
     tiling: (u32, u32),
@@ -196,6 +202,9 @@ struct Client {
     next_ctx: u32,
     syncobjs: BTreeMap<u32, Syncobj>,
     next_syncobj: u32,
+    /// SCREEN_BO's object: (stride, height), its name, the pages.
+    screen: Option<((u32, u32), u32, Arc<mem::Bo>, Arc<SharedMem>)>,
+    next_name: u32,
 }
 
 struct State {
@@ -237,6 +246,8 @@ pub fn open(c: &mut Ctx) -> u32 {
                 next_ctx: 1,
                 syncobjs: BTreeMap::new(),
                 next_syncobj: 1,
+                screen: None,
+                next_name: 1,
             },
         );
         h
@@ -336,6 +347,8 @@ pub fn ioctl(c: &mut Ctx) -> u32 {
         GEM_CREATE_EXT => gem_create(c, h, arg, true),
         GEM_MMAP_OFFSET => mmap_offset(c, h, arg),
         GEM_CLOSE => gem_close(c, h, arg),
+        SCREEN_BO => screen_bo(c, h, arg),
+        GEM_OPEN => gem_open(c, h, arg),
         GEM_BUSY => gem_busy(c, h, arg),
         GEM_WAIT => gem_wait(c, h, arg),
         GEM_SET_DOMAIN | GEM_SW_FINISH => set_domain(c, h, arg),
@@ -432,7 +445,7 @@ fn gem_create(c: &mut Ctx, h: u32, arg: u64, ext: bool) -> R {
     let handle = with(h, |cl| {
         let hb = cl.next_bo;
         cl.next_bo += 1;
-        cl.bos.insert(hb, Bo { gpu, mem: shared, mapped: false, last: igfx::last_seqno(), tiling: (0, 0) });
+        cl.bos.insert(hb, Bo { gpu, mem: shared, mapped: false, screen: false, last: igfx::last_seqno(), tiling: (0, 0) });
         Ok(hb)
     })?;
     put_u64(c, arg, size)?;
@@ -449,6 +462,9 @@ fn mmap_offset(c: &mut Ctx, h: u32, arg: u64) -> R {
     }
     let (mem, was) = with(h, |cl| {
         let bo = cl.bos.get_mut(&w[0]).ok_or(err::INVALID_HANDLE)?;
+        if bo.screen {
+            return Err(err::ACCESS_DENIED);
+        }
         let was = bo.mapped;
         bo.mapped = true;
         Ok((bo.mem.clone(), was))
@@ -476,6 +492,57 @@ fn gem_close(c: &mut Ctx, h: u32, arg: u64) -> R {
         let _ = c.space().free(bo.mem.base);
     }
     Ok(())
+}
+
+/// SCREEN_BO: a BO over PM's back buffer (`stride` bytes a row, `height`
+/// rows), named for GEM_OPEN; the same one while the arguments stay.
+fn screen_bo(c: &mut Ctx, h: u32, arg: u64) -> R {
+    let w = read_u32s::<4>(c, arg).ok_or(err::INVALID_PARAMETER)?;
+    let key = (w[0], w[1]);
+    if key.0 == 0 || key.0 % 4 != 0 || key.1 == 0 {
+        return Err(err::INVALID_PARAMETER);
+    }
+    let (phys, size, obj) = crate::display::back_buffer().ok_or(err::NOT_SUPPORTED)?;
+    let bytes = key.0 as u64 * key.1 as u64;
+    if bytes > size || phys % PAGE != 0 {
+        return Err(err::INVALID_PARAMETER);
+    }
+    let (name, len) = with(h, |cl| {
+        if let Some((k, name, bo, _)) = cl.screen.as_ref() {
+            if *k == key {
+                return Ok((*name, bo.size()));
+            }
+        }
+        let pages: Vec<u64> = (0..bytes.div_ceil(PAGE)).map(|i| phys + i * PAGE).collect();
+        let bo = mem::Bo::wrap(pages, Arc::new(()));
+        let name = cl.next_name;
+        cl.next_name += 1;
+        let len = bo.size();
+        cl.screen = Some((key, name, bo, obj));
+        crate::println!("i915: screen BO {name}: stride {} rows {} ({len} bytes)", key.0, key.1);
+        Ok((name, len))
+    })?;
+    put_u32(c, arg + 8, name)?;
+    put_u64(c, arg + 16, len)
+}
+
+/// GEM_OPEN (drm_gem_open: name, handle out, size out): a new handle for
+/// SCREEN_BO's object.
+fn gem_open(c: &mut Ctx, h: u32, arg: u64) -> R {
+    let w = read_u32s::<1>(c, arg).ok_or(err::INVALID_PARAMETER)?;
+    let (handle, size) = with(h, |cl| {
+        let (gpu, mem) = match cl.screen.as_ref() {
+            Some((_, name, bo, obj)) if *name == w[0] => (bo.clone(), obj.clone()),
+            _ => return Err(err::INVALID_HANDLE),
+        };
+        let hb = cl.next_bo;
+        cl.next_bo += 1;
+        let size = gpu.size();
+        cl.bos.insert(hb, Bo { gpu, mem, mapped: false, screen: true, last: igfx::last_seqno(), tiling: (0, 0) });
+        Ok((hb, size))
+    })?;
+    put_u32(c, arg + 4, handle)?;
+    put_u64(c, arg + 8, size)
 }
 
 fn bo_last(h: u32, handle: u32) -> Result<u32, u32> {

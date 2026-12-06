@@ -1563,10 +1563,10 @@ index 0000000..75ed395
 +#endif
 diff --git a/src/gallium/winsys/iris/rs2/iris_rs2_winsys.c b/src/gallium/winsys/iris/rs2/iris_rs2_winsys.c
 new file mode 100644
-index 0000000..2298fdb
+index 0000000..7f57d41
 --- /dev/null
 +++ b/src/gallium/winsys/iris/rs2/iris_rs2_winsys.c
-@@ -0,0 +1,75 @@
+@@ -0,0 +1,179 @@
 +/*
 + * Copyright 2026 rs2 authors
 + * SPDX-License-Identifier: MIT
@@ -1578,6 +1578,10 @@ index 0000000..2298fdb
 +#include "util/u_inlines.h"
 +#include "util/driconf.h"
 +#include "util/xmlconfig.h"
++#include "util/simple_mtx.h"
++#include "util/box.h"
++#include "frontend/winsys_handle.h"
++#include "drm-uapi/drm_fourcc.h"
 +#include "xf86drm.h"
 +#include "iris/drm/iris_drm_public.h"
 +#include "rs2/rs2_sw_winsys.h"
@@ -1591,6 +1595,103 @@ index 0000000..2298fdb
 +static driOptionCache iris_rs2_option_info;
 +static driOptionCache iris_rs2_option_cache;
 +
++unsigned int Rs2WinDirectBegin(unsigned int hwnd, unsigned int *info) __asm__("PMWIN.Rs2WinDirectBegin");
++unsigned int Rs2WinDirectEnd(unsigned int hwnd, unsigned int drew) __asm__("PMWIN.Rs2WinDirectEnd");
++
++static simple_mtx_t iris_rs2_screen_lock = SIMPLE_MTX_INITIALIZER;
++static struct pipe_screen *iris_rs2_screen_owner;
++static struct pipe_resource *iris_rs2_screen_res;
++static uint32_t iris_rs2_screen_key[3];
++
++static struct pipe_resource *
++iris_rs2_screen_resource(struct pipe_screen *screen, enum pipe_format format,
++                         uint32_t stride, uint32_t rows)
++{
++   struct pipe_resource *r = NULL;
++   simple_mtx_lock(&iris_rs2_screen_lock);
++   if (iris_rs2_screen_res && iris_rs2_screen_owner == screen &&
++       iris_rs2_screen_key[0] == format && iris_rs2_screen_key[1] == stride &&
++       iris_rs2_screen_key[2] == rows) {
++      pipe_resource_reference(&r, iris_rs2_screen_res);
++      simple_mtx_unlock(&iris_rs2_screen_lock);
++      return r;
++   }
++   if (iris_rs2_screen_owner == screen)
++      pipe_resource_reference(&iris_rs2_screen_res, NULL);
++   uint32_t name = 0;
++   int fd = screen->get_screen_fd ? screen->get_screen_fd(screen) : -1;
++   if (fd >= 0 && rs2drmScreenBo(fd, stride, rows, &name) == 0) {
++      struct pipe_resource templ = {
++         .target = PIPE_TEXTURE_2D,
++         .format = format,
++         .width0 = stride / 4,
++         .height0 = rows,
++         .depth0 = 1,
++         .array_size = 1,
++         .bind = PIPE_BIND_RENDER_TARGET,
++      };
++      struct winsys_handle wh = {
++         .type = WINSYS_HANDLE_TYPE_SHARED,
++         .handle = name,
++         .stride = stride,
++         .offset = 0,
++         .modifier = DRM_FORMAT_MOD_INVALID,
++         .format = format,
++      };
++      r = screen->resource_from_handle(screen, &templ, &wh,
++                                       PIPE_HANDLE_USAGE_FRAMEBUFFER_WRITE);
++   }
++   if (r) {
++      if (iris_rs2_screen_owner != screen)
++         iris_rs2_screen_res = NULL;
++      pipe_resource_reference(&iris_rs2_screen_res, r);
++      iris_rs2_screen_owner = screen;
++      iris_rs2_screen_key[0] = format;
++      iris_rs2_screen_key[1] = stride;
++      iris_rs2_screen_key[2] = rows;
++   }
++   simple_mtx_unlock(&iris_rs2_screen_lock);
++   return r;
++}
++
++static bool
++iris_rs2_present_direct(struct pipe_screen *screen, struct pipe_context *pipe,
++                        struct pipe_resource *res, unsigned level,
++                        unsigned layer, unsigned int hwnd)
++{
++   unsigned int info[8];
++
++   if (level || layer ||
++       (res->format != PIPE_FORMAT_B8G8R8A8_UNORM &&
++        res->format != PIPE_FORMAT_B8G8R8X8_UNORM) ||
++       res->nr_samples > 1 || rs2_pm_has_palette(hwnd) ||
++       debug_get_bool_option("RS2_IRIS_NO_DIRECT", false))
++      return false;
++   if (!Rs2WinDirectBegin(hwnd, info))
++      return false;
++   uint32_t w = MIN2(info[2], res->width0), h = MIN2(info[3], res->height0);
++   uint32_t stride = info[4], offset = info[5], rows = info[7];
++   bool ok = w && h && stride % 4 == 0 && rows &&
++             (uint64_t)offset + (uint64_t)(h - 1) * stride + w * 4 <=
++                (uint64_t)stride * rows;
++   struct pipe_resource *dst =
++      ok ? iris_rs2_screen_resource(screen, res->format, stride, rows) : NULL;
++   ok = dst != NULL;
++   if (ok) {
++      struct pipe_box box;
++      u_box_2d(0, 0, w, h, &box);
++      pipe->resource_copy_region(pipe, dst, 0, (offset % stride) / 4,
++                                 offset / stride, 0, res, 0, &box);
++      struct pipe_fence_handle *fence = NULL;
++      pipe->flush(pipe, &fence, 0);
++      ok = fence && screen->fence_finish(screen, NULL, fence, OS_TIMEOUT_INFINITE);
++      screen->fence_reference(screen, &fence, NULL);
++      pipe_resource_reference(&dst, NULL);
++   }
++   Rs2WinDirectEnd(hwnd, ok);
++   return ok;
++}
++
 +static void
 +iris_rs2_flush_frontbuffer(struct pipe_screen *screen,
 +                           struct pipe_context *pipe,
@@ -1603,6 +1704,9 @@ index 0000000..2298fdb
 +   struct pipe_box box;
 +
 +   if (!winsys_drawable_handle || !pipe || res->target != PIPE_TEXTURE_2D)
++      return;
++   if (iris_rs2_present_direct(screen, pipe, res, level, layer,
++                               (unsigned int)(uintptr_t)winsys_drawable_handle))
 +      return;
 +   u_box_2d_zslice(0, 0, layer, res->width0, res->height0, &box);
 +   void *ptr = pipe->texture_map(pipe, res, level, PIPE_MAP_READ, &box,
@@ -3749,10 +3853,10 @@ index 0000000..1f4034a
 +)
 diff --git a/src/rs2drm/xf86drm.h b/src/rs2drm/xf86drm.h
 new file mode 100644
-index 0000000..da8f391
+index 0000000..510bc41
 --- /dev/null
 +++ b/src/rs2drm/xf86drm.h
-@@ -0,0 +1,182 @@
+@@ -0,0 +1,183 @@
 +/*
 + * Copyright 2026 rs2 authors
 + * SPDX-License-Identifier: MIT
@@ -3873,6 +3977,7 @@ index 0000000..da8f391
 +int rs2drmClose(int fd);
 +int rs2drmDup(int fd);
 +int rs2drmIsDevice(int fd);
++int rs2drmScreenBo(int fd, uint32_t stride, uint32_t height, uint32_t *name);
 +
 +int drmIoctl(int fd, unsigned long request, void *arg);
 +int drmCommandNone(int fd, unsigned long drmCommandIndex);
@@ -3937,10 +4042,10 @@ index 0000000..da8f391
 +#endif
 diff --git a/src/rs2drm/xf86drm_rs2.c b/src/rs2drm/xf86drm_rs2.c
 new file mode 100644
-index 0000000..b482eda
+index 0000000..d83f3c3
 --- /dev/null
 +++ b/src/rs2drm/xf86drm_rs2.c
-@@ -0,0 +1,837 @@
+@@ -0,0 +1,855 @@
 +/*
 + * Copyright 2026 rs2 authors
 + * SPDX-License-Identifier: MIT
@@ -3961,6 +4066,8 @@ index 0000000..b482eda
 +#define RS2_HANDLE_BASE 0x40000000u
 +#define RS2_MIN(a, b) ((a) < (b) ? (a) : (b))
 +#define RS2_GEM_CLOSE 0x80
++#define RS2_SCREEN_BO 0x81
++#define RS2_GEM_OPEN 0x82
 +#define RS2_SYNCOBJ_CREATE 0x90
 +#define RS2_SYNCOBJ_DESTROY 0x91
 +#define RS2_SYNCOBJ_SIGNAL 0x92
@@ -4078,6 +4185,20 @@ index 0000000..b482eda
 +   if (r < 0)
 +      errno = EMFILE;
 +   return r;
++}
++
++int
++rs2drmScreenBo(int fd, uint32_t stride, uint32_t height, uint32_t *name)
++{
++   if (!rs2drmIsDevice(fd)) {
++      errno = EBADF;
++      return -1;
++   }
++   uint32_t arg[6] = { stride, height, 0, 0, 0, 0 };
++   if (rs2_call(fd, RS2_SCREEN_BO, arg))
++      return -1;
++   *name = arg[2];
++   return 0;
 +}
 +
 +int
@@ -4205,6 +4326,8 @@ index 0000000..b482eda
 +      return rs2_version(arg);
 +   case DRM_IOCTL_GEM_CLOSE:
 +      return rs2_call(fd, RS2_GEM_CLOSE, arg);
++   case DRM_IOCTL_GEM_OPEN:
++      return rs2_call(fd, RS2_GEM_OPEN, arg);
 +   case DRM_IOCTL_GET_CAP: {
 +      struct drm_get_cap *c = arg;
 +      switch (c->capability) {
