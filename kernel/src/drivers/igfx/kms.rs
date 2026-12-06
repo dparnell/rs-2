@@ -29,6 +29,7 @@ use crate::sync::SpinLock;
 use bootinfo::Framebuffer;
 
 const TRANSCONF_A: u32 = 0x7_0008;
+const TRANSCONF_EDP: u32 = 0x7_f008;
 const PIPESRC_A: u32 = 0x6_001c;
 const HTOTAL_A: u32 = 0x6_0000;
 const VTOTAL_A: u32 = 0x6_000c;
@@ -155,13 +156,13 @@ pub fn init(m: Mmio, fb: &Framebuffer, fb_bytes: u64, cursor: Option<Buffer>) {
         return;
     }
     let ctl = m.r(PLANE_CTL_1_A);
-    let pipe_on = m.r(TRANSCONF_A) & 1 << 31 != 0;
-    if !pipe_on || ctl & PLANE_CTL_ENABLE == 0 || ctl & PLANE_CTL_TILED_MASK != 0 || ctl & PLANE_CTL_FORMAT_MASK != PLANE_CTL_FORMAT_XRGB_8888 {
-        crate::println!("igfx: display: pipe A {} plane ctl {ctl:#x}: not a linear XRGB plane; left to the firmware", if pipe_on { "on" } else { "off" });
-        return;
-    }
     let edp = m.r(TRANS_DDI_FUNC_CTL_EDP);
     let edp_a = edp & 1 << 31 != 0 && matches!(edp >> 12 & 7, 0 | 4);
+    let pipe_on = m.r(if edp_a { TRANSCONF_EDP } else { TRANSCONF_A }) & 1 << 31 != 0;
+    if !pipe_on || ctl & PLANE_CTL_ENABLE == 0 || ctl & PLANE_CTL_TILED_MASK != 0 || ctl & PLANE_CTL_FORMAT_MASK != PLANE_CTL_FORMAT_XRGB_8888 {
+        crate::println!("igfx: display: pipe A {} (eDP ddi {edp:#x}), plane ctl {ctl:#x}: not a linear XRGB plane on a running pipe; left to the firmware", if pipe_on { "on" } else { "off" });
+        return;
+    }
     let (ht, vt) = if edp_a { (m.r(HTOTAL_EDP), m.r(VTOTAL_EDP)) } else { (m.r(HTOTAL_A), m.r(VTOTAL_A)) };
     let panel = (active_size(ht), active_size(vt));
     let src = m.r(PIPESRC_A);
