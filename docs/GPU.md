@@ -1167,7 +1167,9 @@ Stages:
    the kernel from 4 GB and written back; BATCH_FIRST; fence arrays and
    timeline fences on rs2's sync objects, 0x90-0x95 as virgl's),
    CONTEXT_CREATE with SETPARAM extensions, CONTEXT_DESTROY,
-   CONTEXT_GET/SETPARAM (VM, GTT size; an ENGINES map of render engines),
+   CONTEXT_GET/SETPARAM (VM, GTT size; an ENGINES map of render engines,
+   each entry past the first with its own driver context on the same
+   address space, as i915 gives each entry its own logical context),
    GET_RESET_STATS (a context that hung reports batch_active), REG_READ
    (the render timestamp only), VM_CREATE/DESTROY, and GEM_CLOSE (0x80).
    A request running more than 2 s is a hang: the engine is reset and its
@@ -1183,7 +1185,7 @@ Stages:
    after about 2.2 s with its context refused while the default one went
    on. The first run (build 1863) failed three checks: the kernel read
    `i915_user_extension` as 24 bytes instead of 32.
-5. **Mesa** (written; not yet run on the Surface): iris in EGL.DLL and
+5. **Mesa** (done: GPUT64 0 failures on the Surface, build 1892): iris in EGL.DLL and
    anv as ANVVK.DLL (`userland64/mesa/build.sh`, README there). Mesa's
    libdrm calls go to `src/rs2drm`, a small libdrm over Rs2GpuIoctl (DRM
    request numbers decoded, i915's passed on, sync objects to rs2's);
@@ -1199,7 +1201,21 @@ Stages:
    both APIs without a window: on a pbuffer a clear, a triangle, a
    texture and 1000 draws; in Vulkan a buffer fill, an image clear copied
    out, 100 submissions and a timeline semaphore. wgpu's Vulkan backend
-   should then run as is.
+   should then run as is. On the Surface the renderer is "Mesa Intel(R)
+   HD Graphics 520 (SKL GT2)" (OpenGL ES 3.1) and the Vulkan device
+   "Intel(R) HD Graphics 520 (SKL GT2)" (Vulkan 1.4); 100 waited-for
+   Vulkan submissions take about 240 ms. Getting there (builds
+   1875-1892): anv found no ELF build-id note on rs2 (it now hashes the
+   Mesa version), stat()ed the missing DRM primary node (anv skips it;
+   the C library's stat returns EFAULT for a null path), and iris's
+   reads came back stale and some batches hung because its render and
+   compute batches, entries 0 and 1 of one context's engine map, shared
+   a driver context and so each other's GPU state. `RS2DRM_TRACE=1`
+   logs failing and slow (5 ms or more) i915 requests, `=2` every
+   execbuffer, wait, sync object and BO; 64-bit trap reports now name
+   the module and offset and list stack values pointing into modules.
+   Open: 1000 clears and draws take about 1.2 s (llvmpipe in QEMU: 60 ms),
+   with single execbuffers taking up to 100 ms.
 6. **Present**: copy finished frames into the firmware framebuffer
    (the plane's surface already lives in the GTT) with the copy engine,
    so the display engine stays the firmware's. Modesetting later.
