@@ -177,6 +177,7 @@ fn log_stats(pid: u32) {
     let fences = ST_FENCES.swap(0, Ordering::Relaxed);
     let submit = ST_SUBMIT.swap(0, Ordering::Relaxed);
     if rows.is_empty() {
+        crate::println!("i915: process {pid}: no requests; engine: {}", igfx::take_stats());
         return;
     }
     rows.sort_by(|a, b| b.0.cmp(&a.0));

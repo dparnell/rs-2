@@ -60,6 +60,7 @@ pub fn run() {
         crate::println!("igfx: no GPU");
         return;
     };
+    let _fw = super::FwGuard::new(&m);
     let scratch = |i: usize| super::with(|g| g.scratch.dw(i)).unwrap_or(0);
     let s_addr = |i: usize| scratch_gtt + (i * 4) as u32;
 

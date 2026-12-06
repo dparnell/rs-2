@@ -4,7 +4,7 @@
 //! requests from the kernel's context and from contexts with their own
 //! address spaces (mem.rs: buffer objects and 48-bit PPGTTs).
 //!
-//! The probe wakes the GPU (forcewake stays held), applies the Gen9 GT
+//! The probe wakes the GPU (counted forcewake, RC6 when idle), applies the Gen9 GT
 //! and engine workarounds, enables execlists and the engine's interrupts
 //! (MSI) and builds a logical ring context for the kernel. Other contexts
 //! each have an address space (`mem::Vm`); their batches run unprivileged
@@ -328,12 +328,20 @@ pub fn take_stats() -> alloc::string::String {
     let rps_freq = ST_RPS_FREQ_TICKS.swap(0, Ordering::Relaxed);
     let rps_changes = ST_RPS_CHANGES.swap(0, Ordering::Relaxed);
     let rps_boosts = ST_RPS_BOOSTS.swap(0, Ordering::Relaxed);
-    let (cagf, req, cap) = match regs() {
-        Some(m) => (m.r(GEN6_RPSTAT1) >> 23, m.r(GEN6_RPNSWREQ) >> 23, m.r(GEN6_RP_STATE_CAP)),
-        None => (0, 0, 0),
+    let (cagf, req, cap, rc6, core) = match regs() {
+        Some(m) => {
+            let rc6 = m.r(GEN6_GT_GFX_RC6);
+            let core = m.r(GEN6_GT_CORE_STATUS);
+            let _fw = FwGuard::new(&m);
+            (m.r(GEN6_RPSTAT1) >> 23, m.r(GEN6_RPNSWREQ) >> 23, m.r(GEN6_RP_STATE_CAP), rc6, core)
+        }
+        None => (0, 0, 0, 0, 0),
     };
+    let rc6_us = rc6.wrapping_sub(RC6_LAST.swap(rc6, Ordering::Relaxed)) as u64 * 128 / 100;
+    let wakes = ST_FW_WAKES.swap(0, Ordering::Relaxed);
+    let parks = ST_PARKS.swap(0, Ordering::Relaxed);
     alloc::format!(
-        "{reqs} requests, on the GPU {} us avg {} us max; {sw} submits waited, idle to submit {} us avg; {ww} waits slept, idle to wake {} us avg; GPU clock {} MHz, at most {} MHz when a request ended (asked {} MHz, {} MHz on average, {rps_changes} changes, {rps_boosts} boosts; RP0 {} RP1 {} RPn {} MHz)",
+        "{reqs} requests, on the GPU {} us avg {} us max; {sw} submits waited, idle to submit {} us avg; {ww} waits slept, idle to wake {} us avg; GPU clock {} MHz, at most {} MHz when a request ended (asked {} MHz, {} MHz on average, {rps_changes} changes, {rps_boosts} boosts; RP0 {} RP1 {} RPn {} MHz); RC6 {} ms ({}), {wakes} wakes, {parks} parks, GT state {} when asked",
         tsc_us(busy) / reqs.max(1),
         tsc_us(busy_max),
         tsc_us(sl) / sw.max(1),
@@ -344,7 +352,10 @@ pub fn take_stats() -> alloc::string::String {
         rps_freq * 50 / 3 / rps_ticks.max(1),
         (cap & 0xff) * 50,
         (cap >> 8 & 0xff) * 50,
-        (cap >> 16 & 0xff) * 50
+        (cap >> 16 & 0xff) * 50,
+        rc6_us / 1000,
+        if RC6_ON.load(Ordering::Relaxed) { "on" } else { "off" },
+        core & 7
     )
 }
 
@@ -400,6 +411,137 @@ fn release_forcewake(m: &Mmio) {
     for (_, req, _) in FW_DOMAINS {
         m.w(req, masked_off(FORCEWAKE_KERNEL));
     }
+}
+
+// ---- Forcewake and RC6 ----
+//
+// Forcewake is counted: a [`FwGuard`] holds it around register access,
+// and the engine holds a reference from a submission until the context
+// status buffer reports it idle. The hardware request is let go
+// FW_IDLE_TICKS after the last reference, so the GT can sleep. RC6 is
+// entered as i915 does on Gen9 (NEEDS_RC6_CTX_CORRUPTION_WA): never while
+// the GT is busy (RC_CONTROL 0), and by software when it parks
+// (intel_rc6_park: RC6 enabled without the hardware timers, target state
+// RC6); waking it takes it out again (intel_rc6_unpark). Registers that
+// need no forcewake: the interrupt banks (0x44000), the shadowed
+// RPNSWREQ, the 0x138000 and 0x145000 PCU/MCHBAR mirrors, and the GTT.
+
+struct Fw {
+    count: u32,
+    hw: bool,
+    idle_at: u64,
+}
+
+static FW: SpinLock<Fw> = SpinLock::new(Fw { count: 0, hw: false, idle_at: 0 });
+/// The engine's reference: taken at a submission, given back at idle.
+static BUSY_FW: AtomicBool = AtomicBool::new(false);
+static RC6_ON: AtomicBool = AtomicBool::new(false);
+static ST_FW_WAKES: AtomicU64 = AtomicU64::new(0);
+static ST_PARKS: AtomicU64 = AtomicU64::new(0);
+static RC6_LAST: AtomicU32 = AtomicU32::new(0);
+const FW_IDLE_TICKS: u64 = 2;
+
+const GEN6_RC_CONTROL: u32 = 0xa090;
+const GEN6_RC_STATE: u32 = 0xa094;
+const GEN6_RC6_WAKE_RATE_LIMIT: u32 = 0xa09c;
+const GEN6_RC_EVALUATION_INTERVAL: u32 = 0xa0a8;
+const GEN6_RC_IDLE_HYSTERSIS: u32 = 0xa0ac;
+const GEN6_RC_SLEEP: u32 = 0xa0b0;
+const GEN6_RC6_THRESHOLD: u32 = 0xa0b8;
+const GEN9_MEDIA_PG_IDLE_HYSTERESIS: u32 = 0xa0c4;
+const GEN9_RENDER_PG_IDLE_HYSTERESIS: u32 = 0xa0c8;
+const GEN9_PG_ENABLE: u32 = 0xa210;
+const GUC_MAX_IDLE_COUNT: u32 = 0xc3e4;
+const GEN6_GT_GFX_RC6: u32 = 0x13_8108;
+const GEN6_GT_CORE_STATUS: u32 = 0x13_8060;
+const RC_CTL_RC6_ENABLE: u32 = 1 << 18;
+const RC_SW_TARGET_RC6: u32 = 4 << 16;
+/// RCS, BCS, VCS, VECS.
+const ENGINE_BASES: [u32; 4] = [0x2000, 0x2_2000, 0x1_2000, 0x1_a000];
+
+fn fw_get(m: &Mmio) {
+    let mut f = FW.lock();
+    f.count += 1;
+    if !f.hw {
+        forcewake(m);
+        f.hw = true;
+        ST_FW_WAKES.fetch_add(1, Ordering::Relaxed);
+        if RC6_ON.load(Ordering::Relaxed) {
+            m.w(GEN6_RC_CONTROL, 0);
+        }
+    }
+}
+
+fn fw_put() {
+    let mut f = FW.lock();
+    f.count = f.count.saturating_sub(1);
+    if f.count == 0 {
+        f.idle_at = crate::irq::ticks();
+    }
+}
+
+/// Forcewake held while it lives.
+pub(super) struct FwGuard;
+
+impl FwGuard {
+    pub(super) fn new(m: &Mmio) -> FwGuard {
+        fw_get(m);
+        FwGuard
+    }
+}
+
+impl Drop for FwGuard {
+    fn drop(&mut self) {
+        fw_put();
+    }
+}
+
+/// The engine went idle: its reference goes.
+fn busy_fw_put() {
+    if BUSY_FW.swap(false, Ordering::AcqRel) {
+        fw_put();
+    }
+}
+
+/// From the tick: let the GT sleep once nothing has needed it for a while.
+fn fw_tick(m: &Mmio) {
+    let mut f = FW.lock();
+    if f.hw && f.count == 0 && crate::irq::ticks().saturating_sub(f.idle_at) >= FW_IDLE_TICKS {
+        if RC6_ON.load(Ordering::Relaxed) {
+            m.w(GEN6_RC_CONTROL, RC_CTL_RC6_ENABLE);
+            m.w(GEN6_RC_STATE, RC_SW_TARGET_RC6);
+            ST_PARKS.fetch_add(1, Ordering::Relaxed);
+        }
+        release_forcewake(m);
+        f.hw = false;
+    }
+}
+
+/// i915's intel_rc6_enable with gen9_rc6_enable (forcewake held): the
+/// thresholds, render and media power gating (WaRsDisableCoarsePowerGating
+/// is for GT3/GT4 only), and RC6 left to [`fw_tick`]'s parking.
+fn rc6_init(m: &Mmio) {
+    if crate::boot_info().cmdline().split_whitespace().any(|w| w.eq_ignore_ascii_case("igfxnorc6")) {
+        crate::println!("igfx: RC6 off (igfxnorc6)");
+        return;
+    }
+    m.w(GEN6_RC_STATE, 0);
+    m.w(GEN6_RC_CONTROL, 0);
+    m.w(GEN6_RC6_WAKE_RATE_LIMIT, 54 << 16);
+    m.w(GEN6_RC_EVALUATION_INTERVAL, 125_000);
+    m.w(GEN6_RC_IDLE_HYSTERSIS, 25);
+    for b in ENGINE_BASES {
+        m.w(b + 0x54, 10);
+    }
+    m.w(GUC_MAX_IDLE_COUNT, 0xa);
+    m.w(GEN6_RC_SLEEP, 0);
+    m.w(GEN9_MEDIA_PG_IDLE_HYSTERESIS, 250);
+    m.w(GEN9_RENDER_PG_IDLE_HYSTERESIS, 250);
+    m.w(GEN6_RC6_THRESHOLD, 37_500);
+    m.w(GEN9_PG_ENABLE, 3);
+    RC6_LAST.store(m.r(GEN6_GT_GFX_RC6), Ordering::Relaxed);
+    RC6_ON.store(true, Ordering::Release);
+    crate::println!("igfx: RC6 on (entered when the GT parks)");
 }
 
 /// What the GPU is, for programs (Mesa's device info).
@@ -554,6 +696,11 @@ pub fn probe(d: &pci::Device) {
         release_forcewake(&m);
         return;
     }
+    {
+        let mut f = FW.lock();
+        f.hw = true;
+        f.count = 1;
+    }
     let cap = m.r(RP_STATE_CAP);
     let (slice, subslice, iz_hash, subslices, eus) = topology(&m);
     crate::println!(
@@ -624,6 +771,8 @@ pub fn probe(d: &pci::Device) {
         Ok(()) => crate::println!("igfx: render engine ready (execlists; GTT window from {:#x})", (first * PAGE as u64)),
         Err(e) => crate::println!("igfx: the first request failed: {e}"),
     }
+    rc6_init(&m);
+    fw_put();
     if crate::boot_info().cmdline().split_whitespace().any(|w| w.eq_ignore_ascii_case("igfxtest")) {
         crate::task::kthread::spawn("igfx-test", selftest::run);
     }
@@ -696,6 +845,8 @@ fn process_csb(m: &Mmio) {
     if CSB_LOCK.swap(true, Ordering::Acquire) {
         return;
     }
+    let fw = FwGuard::new(m);
+    let mut idle = false;
     let write = m.r(RCS + RING_CSB_PTR) & 7;
     if write < CSB_ENTRIES {
         let mut rd = CSB_READ.load(Ordering::Relaxed);
@@ -713,10 +864,15 @@ fn process_csb(m: &Mmio) {
                 IDLE_TSC.store(now, Ordering::Relaxed);
                 ST_CAGF_MAX.fetch_max((m.r(GEN6_RPSTAT1) >> 23) as u64, Ordering::Relaxed);
                 BUSY.store(false, Ordering::Release);
+                idle = true;
             }
         }
         CSB_READ.store(rd, Ordering::Relaxed);
         m.w(RCS + RING_CSB_PTR, masked_field(7 << 8, rd << 8));
+    }
+    drop(fw);
+    if idle {
+        busy_fw_put();
     }
     CSB_LOCK.store(false, Ordering::Release);
 }
@@ -752,6 +908,7 @@ impl Gpu {
         m.w(RCS + RING_CSB_PTR, 0xffff << 16 | reset << 8 | reset);
         CSB_READ.store(reset, Ordering::Relaxed);
         BUSY.store(false, Ordering::Release);
+        busy_fw_put();
         rps_init(m);
     }
 
@@ -840,6 +997,9 @@ impl Gpu {
         SUBMITTED_AT.store(crate::irq::uptime_ms(), Ordering::Relaxed);
         LAST_SUBMITTED.store(seqno, Ordering::Release);
         let m = &self.m;
+        if !BUSY_FW.swap(true, Ordering::AcqRel) {
+            fw_get(m);
+        }
         // Port 1 (empty), then port 0; upper dword (context ID) first.
         m.w(RCS + RING_ELSP, 0);
         m.w(RCS + RING_ELSP, 0);
@@ -896,6 +1056,7 @@ impl Gpu {
 }
 
 pub fn dump(m: &Mmio, what: &str) {
+    let _fw = FwGuard::new(m);
     let r = |o: u32| m.r(RCS + o);
     crate::println!(
         "igfx: {what}: head {:#x} tail {:#x} start {:#x} ctl {:#x} acthd {:#x} bbaddr {:#x} mi_mode {:#x} mode {:#x} ctx_ctl {:#x}",
@@ -961,8 +1122,7 @@ impl core::fmt::Display for Error {
 // by RP_INTERRUPT_LIMITS as gen6_set_rps does on Gen9), between RPn and
 // RP0. Busy for 40% of the window or more: RP0; under 15%: down a step. A thread that sleeps waiting for a request boosts the clock to
 // RP0 at once (i915's waitboost), so a client that waits on each frame
-// is not held to a low clock. There is no RC6: the driver holds
-// forcewake throughout.
+// is not held to a low clock.
 
 static RPS_MIN: AtomicU32 = AtomicU32::new(0);
 static RPS_MAX: AtomicU32 = AtomicU32::new(0);
@@ -1032,6 +1192,7 @@ pub fn tick() {
         return;
     }
     let Some(m) = regs() else { return };
+    fw_tick(&m);
     let cur = RPS_CUR.load(Ordering::Relaxed);
     ST_RPS_TICKS.fetch_add(1, Ordering::Relaxed);
     ST_RPS_FREQ_TICKS.fetch_add(cur as u64, Ordering::Relaxed);
@@ -1059,7 +1220,7 @@ pub fn tick() {
 
 fn pace() {
     if let Some(m) = regs() {
-        let _ = m.r(RCS + RING_HEAD);
+        let _ = m.r(MASTER_IRQ);
     }
 }
 
@@ -1168,6 +1329,7 @@ pub fn wait_for(seqno: u32, ms: u64) -> Result<bool, Error> {
 /// read around the lower one, as i915's REG_READ does).
 pub fn timestamp() -> Option<u64> {
     let m = regs()?;
+    let _fw = FwGuard::new(&m);
     let r = RCS + RING_TIMESTAMP;
     loop {
         let hi = m.r(r + 4);
@@ -1198,6 +1360,7 @@ pub fn reset() -> Result<(), Error> {
     if RESETTING.swap(true, Ordering::AcqRel) {
         return Err(Error::Stuck);
     }
+    let _fw = regs().map(|m| FwGuard::new(&m));
     let ok = GPU.lock().as_mut().map(|g| g.reset_engine());
     let r = match ok {
         None => Err(Error::NoGpu),
