@@ -1122,7 +1122,8 @@ Stages:
    WaIdleLiteRestore's tail padding), a watchdog for requests nobody
    waits on, MOCS and private PAT tables (stage 3, with user memory),
    the register whitelist (RING_FORCE_TO_NONPRIV) for user batches, the
-   copy engine, RC6 and frequency control (RPS); the render "golden"
+   copy engine, RC6 and frequency control (RPS; the driver only asks for
+   RP0, since build 1899); the render "golden"
    state is not needed by iris, which programs its own.
 3. **Memory** (`kernel/src/drivers/igfx/mem.rs`, done; `igfxtest`
    16/16 and `igfxmemtest` 4/4 PASS on the Surface, build 1853): buffer objects are pages of system memory (Skylake's LLC
@@ -1214,8 +1215,21 @@ Stages:
    logs failing and slow (5 ms or more) i915 requests, `=2` every
    execbuffer, wait, sync object and BO; 64-bit trap reports now name
    the module and offset and list stack values pointing into modules.
-   Open: 1000 clears and draws take about 1.2 s (llvmpipe in QEMU: 60 ms),
-   with single execbuffers taking up to 100 ms.
+   1000 clears and draws took about 1.8 s until build 1899: the GPU ran
+   at 100 MHz, as the firmware left it, since nothing asked the power
+   controller for more. The engine start now requests RP0 (1000 MHz on
+   the HD 520; it runs at 950) as i915's gen6_set_rps does, and the same
+   loop takes 60 ms (148 ms with the readbacks; llvmpipe in QEMU: 60 ms).
+   There is no RPS yet: the clock stays high while the GPU idles.
+   Measuring it: each i915 client logs, when it goes, its calls and time
+   per request number, the execbuffer breakdown (binding, in-fences,
+   submitting) and the engine's timing and clock; `profile=NAME` on the
+   command line samples processes named NAME on every timer tick and logs
+   their addresses by module and offset at exit (an ELF DLL's address is
+   its first LOAD segment's plus the offset; time inside an API call
+   shows up as one sample at its return address, as calls run with
+   interrupts off). The `INTEL_DEBUG=perf` run of GPUT64 spent most of its
+   time in console writes of the perf messages, not in iris.
 6. **Present** (done: GLDEMO64 /SELFTEST 0 failures on the Surface,
    build 1894; VKDEMO64 /SELFTEST 0 failures, build 1896): frames are
    copied on the GPU into PM's back buffer, as the SVGA path does, rather
