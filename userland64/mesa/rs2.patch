@@ -6361,10 +6361,10 @@ index 3d2cd7d..5f53e99 100644
                             VkPhysicalDevice physical_device);
 diff --git a/src/vulkan/wsi/wsi_common_rs2.c b/src/vulkan/wsi/wsi_common_rs2.c
 new file mode 100644
-index 0000000..d7fe768
+index 0000000..af0f458
 --- /dev/null
 +++ b/src/vulkan/wsi/wsi_common_rs2.c
-@@ -0,0 +1,830 @@
+@@ -0,0 +1,950 @@
 +/*
 + * Copyright 2021 Red Hat, Inc.
 + * Copyright 2026 rs2 authors
@@ -6692,6 +6692,11 @@ index 0000000..d7fe768
 +   uint32_t hwnd;
 +   VkExtent2D extent;
 +   bool no_direct;
++   bool device_images;
++   VkBuffer host_buf;
++   VkDeviceMemory host_mem;
++   void *host_map;
++   uint32_t host_stride;
 +   uint32_t screen_stride;
 +   uint32_t screen_rows;
 +   VkBuffer screen_buf;
@@ -6792,6 +6797,13 @@ index 0000000..d7fe768
 +   VkDevice dev = chain->base.device;
 +
 +   wsi_rs2_free_screen(chain);
++   if (chain->host_buf)
++      wsi->DestroyBuffer(dev, chain->host_buf, &chain->base.alloc);
++   if (chain->host_mem)
++      wsi->FreeMemory(dev, chain->host_mem, &chain->base.alloc);
++   chain->host_buf = VK_NULL_HANDLE;
++   chain->host_mem = VK_NULL_HANDLE;
++   chain->host_map = NULL;
 +   if (chain->cmd_fence)
 +      wsi->DestroyFence(dev, chain->cmd_fence, &chain->base.alloc);
 +   if (chain->cmd_pool)
@@ -6858,9 +6870,10 @@ index 0000000..d7fe768
 +}
 +
 +static VkResult
-+wsi_rs2_copy_to_screen(struct wsi_rs2_swapchain *chain,
-+                       struct wsi_rs2_image *image, uint32_t w, uint32_t h,
-+                       uint32_t stride, uint32_t offset)
++wsi_rs2_copy_to_buffer(struct wsi_rs2_swapchain *chain,
++                       struct wsi_rs2_image *image, VkBuffer dst,
++                       uint32_t w, uint32_t h, uint32_t stride,
++                       uint32_t offset)
 +{
 +   const struct wsi_device *wsi = chain->base.wsi;
 +   VkDevice dev = chain->base.device;
@@ -6944,7 +6957,7 @@ index 0000000..d7fe768
 +   };
 +   wsi->CmdCopyImageToBuffer(chain->cmd, image->base.image,
 +                             VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-+                             chain->screen_buf, 1, &region);
++                             dst, 1, &region);
 +
 +   barrier.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
 +   barrier.dstAccessMask = 0;
@@ -6998,10 +7011,103 @@ index 0000000..d7fe768
 +      ok = false;
 +   }
 +   if (ok)
-+      ok = wsi_rs2_copy_to_screen(chain, image, w, h, stride, offset) ==
-+           VK_SUCCESS;
++      ok = wsi_rs2_copy_to_buffer(chain, image, chain->screen_buf, w, h,
++                                  stride, offset) == VK_SUCCESS;
 +   Rs2WinDirectEnd(chain->hwnd, ok);
 +   return ok;
++}
++
++static VkResult
++wsi_rs2_host_buffer(struct wsi_rs2_swapchain *chain)
++{
++   const struct wsi_device *wsi = chain->base.wsi;
++   VkDevice dev = chain->base.device;
++   VkResult result;
++
++   if (chain->host_map)
++      return VK_SUCCESS;
++   chain->host_stride = chain->extent.width * 4;
++   const VkBufferCreateInfo buffer_info = {
++      .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
++      .size = (VkDeviceSize)chain->host_stride * chain->extent.height,
++      .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT,
++      .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
++   };
++   result = wsi->CreateBuffer(dev, &buffer_info, &chain->base.alloc,
++                              &chain->host_buf);
++   if (result != VK_SUCCESS)
++      return result;
++
++   VkMemoryRequirements reqs;
++   wsi->GetBufferMemoryRequirements(dev, chain->host_buf, &reqs);
++   const VkMemoryAllocateInfo memory_info = {
++      .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
++      .allocationSize = reqs.size,
++      .memoryTypeIndex =
++         wsi_select_memory_type(wsi, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
++                                        VK_MEMORY_PROPERTY_HOST_COHERENT_BIT |
++                                        VK_MEMORY_PROPERTY_HOST_CACHED_BIT,
++                                0, reqs.memoryTypeBits),
++   };
++   result = wsi->AllocateMemory(dev, &memory_info, &chain->base.alloc,
++                                &chain->host_mem);
++   if (result == VK_SUCCESS)
++      result = wsi->BindBufferMemory(dev, chain->host_buf, chain->host_mem, 0);
++   if (result == VK_SUCCESS)
++      result = wsi->MapMemory(dev, chain->host_mem, 0, VK_WHOLE_SIZE, 0,
++                              &chain->host_map);
++   if (result != VK_SUCCESS)
++      chain->host_map = NULL;
++   return result;
++}
++
++static void
++wsi_rs2_present_host(struct wsi_rs2_swapchain *chain,
++                     struct wsi_rs2_image *image)
++{
++   if (!chain->device_images) {
++      wsi_rs2_pm_present(chain->hwnd, image->base.cpu_map,
++                         chain->extent.width, chain->extent.height,
++                         image->base.row_pitches[0]);
++      return;
++   }
++   if (!chain->base.rs2_queue || wsi_rs2_host_buffer(chain) != VK_SUCCESS)
++      return;
++   if (wsi_rs2_copy_to_buffer(chain, image, chain->host_buf,
++                              chain->extent.width, chain->extent.height,
++                              chain->host_stride, 0) != VK_SUCCESS)
++      return;
++   wsi_rs2_pm_present(chain->hwnd, chain->host_map, chain->extent.width,
++                      chain->extent.height, chain->host_stride);
++}
++
++static VkResult
++wsi_rs2_device_image_mem(const struct wsi_swapchain *chain,
++                         const struct wsi_image_info *info,
++                         struct wsi_image *image)
++{
++   const struct wsi_device *wsi = chain->wsi;
++
++   VkMemoryRequirements reqs;
++   wsi->GetImageMemoryRequirements(chain->device, image->image, &reqs);
++   const VkMemoryDedicatedAllocateInfo dedicated = {
++      .sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO,
++      .image = image->image,
++   };
++   const VkMemoryAllocateInfo memory_info = {
++      .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
++      .pNext = &dedicated,
++      .allocationSize = reqs.size,
++      .memoryTypeIndex =
++         wsi_select_device_memory_type(wsi, reqs.memoryTypeBits),
++   };
++   VkResult result = wsi->AllocateMemory(chain->device, &memory_info,
++                                         &chain->alloc, &image->memory);
++   if (result != VK_SUCCESS)
++      return result;
++   image->num_planes = 1;
++   image->sizes[0] = reqs.size;
++   return VK_SUCCESS;
 +}
 +
 +static VkResult
@@ -7021,9 +7127,7 @@ index 0000000..d7fe768
 +      wsi->WaitForFences(chain->base.device, 1,
 +                         &chain->base.fences[image_index], true, UINT64_MAX);
 +   if (!wsi_rs2_present_direct(chain, image))
-+      wsi_rs2_pm_present(chain->hwnd, image->base.cpu_map,
-+                         chain->extent.width, chain->extent.height,
-+                         image->base.row_pitches[0]);
++      wsi_rs2_present_host(chain, image);
 +   image->busy_on_host = false;
 +
 +   return VK_SUCCESS;
@@ -7102,6 +7206,22 @@ index 0000000..d7fe768
 +   chain->hwnd = ((VkIcdSurfaceRs2 *)icd_surface)->hwnd;
 +   chain->extent = pCreateInfo->imageExtent;
 +   chain->no_direct = debug_get_bool_option("RS2_VK_NO_DIRECT", false);
++   chain->device_images = !wsi_device->sw && wsi_device->rs2_screen_import &&
++                          !debug_get_bool_option("RS2_VK_CPU_IMAGES", false);
++
++   if (chain->device_images) {
++      wsi_destroy_image_info(&chain->base, &chain->base.image_info);
++      chain->base.blit.type = WSI_SWAPCHAIN_NO_BLIT;
++      result = wsi_configure_image(&chain->base, pCreateInfo, 0,
++                                   &chain->base.image_info);
++      if (result != VK_SUCCESS) {
++         wsi_swapchain_finish(&chain->base);
++         goto fail_free_chain;
++      }
++      chain->base.image_info.create.usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
++      chain->base.image_info.usage2.usage |= VK_IMAGE_USAGE_2_TRANSFER_SRC_BIT_KHR;
++      chain->base.image_info.create_mem = wsi_rs2_device_image_mem;
++   }
 +
 +   uint32_t image = 0;
 +   for (; image < chain->base.image_count; image++) {

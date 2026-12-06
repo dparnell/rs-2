@@ -6,7 +6,12 @@
  * /SELFTEST checks the instance, surface, device, swapchain and pipeline,
  * copies the first frame back to check its pixels (the triangle and the
  * clear colour), closes after a few frames and prints PASS/FAIL lines and
- * "vkdemo64 selftest done: N failure(s)".
+ * "vkdemo64 selftest done: N failure(s)". It then times 100 presents in
+ * a row and, unless RS2_VK_CPU_IMAGES or RS2_VK_NO_DIRECT is already set,
+ * runs itself again with each: the swapchain on host-visible images with
+ * a copy each frame (the WSI before the GPU present), and a GPU swapchain
+ * presented through a host copy (the path for windows the direct present
+ * cannot reach).
  *
  * Shaders: tri.vert and tri.frag, compiled with
  *   glslangValidator -V --vn tri_vert -o tri_vert.h tri.vert
@@ -18,6 +23,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <dlfcn.h>
+#include <spawn.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 #define VK_USE_PLATFORM_RS2
 #include <vulkan/vulkan.h>
@@ -483,6 +491,11 @@ static MRESULT EXPENTRY client_proc(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2
         if (selftest && frames >= 10 && !closing) {
             printf("%d frames in %lu ms\n", frames, (unsigned long)(ms() - t0));
             check_present();
+            ULONG b0 = ms();
+            for (int i = 0; i < 100; i++)
+                draw();
+            vkQueueWaitIdle(queue);
+            printf("100 presents in %lu ms\n", (unsigned long)(ms() - b0));
             closing = 1;
             WinPostMsg(hwnd, WM_CLOSE, MPVOID, MPVOID);
         }
@@ -538,5 +551,22 @@ int main(int argc, char **argv) {
     WinTerminate(hab);
     if (selftest)
         printf("vkdemo64 selftest done: %d failure(s)\n", failures);
+    if (selftest && !getenv("RS2_VK_CPU_IMAGES") && !getenv("RS2_VK_NO_DIRECT")) {
+        static const char *vars[] = {"RS2_VK_CPU_IMAGES", "RS2_VK_NO_DIRECT"};
+        for (int i = 0; i < 2; i++) {
+            printf("vkdemo64: again with %s=1\n", vars[i]);
+            setenv(vars[i], "1", 1);
+            char *args[] = {argv[0], "/SELFTEST", NULL};
+            pid_t pid;
+            int st = 0;
+            if (posix_spawn(&pid, argv[0], NULL, NULL, args, environ) == 0 && waitpid(pid, &st, 0) == pid)
+                printf("vkdemo64: %s=1: exit code %d\n", vars[i], WEXITSTATUS(st));
+            else
+                printf("vkdemo64: %s=1: could not run %s\n", vars[i], argv[0]);
+            unsetenv(vars[i]);
+            failures += WEXITSTATUS(st) != 0;
+        }
+        printf("vkdemo64 selftest with the other paths: %d failure(s)\n", failures);
+    }
     return failures != 0;
 }
