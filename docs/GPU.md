@@ -1285,8 +1285,25 @@ Stages:
    On the Surface (build 1908, 420x360 window) 100 presents take 113 ms
    with device images, 139 ms through the host copy and 1705 ms with the
    old images and blit (that run also stayed near RPn: its waits rarely
-   slept, so the governor saw little busy time). Not yet: the display
-   engine stays the firmware's (modesetting later).
+   slept, so the governor saw little busy time).
+7. Modesetting (`kernel/src/drivers/igfx/kms.rs`, build 1910): the
+   driver takes over pipe A and plane 1 the firmware left running (the
+   eDP transcoder, so the pipe's enable bit is TRANSCONF_EDP 0x7f008)
+   when the loader's framebuffer is plane 1's surface. The panel keeps its
+   native timings and the firmware's link; other modes go through the
+   pipe scaler (as i915 does for a fixed eDP panel), centred with the
+   source's aspect ratio, into the firmware's stolen framebuffer (19
+   modes up to 2736x1824 fit). A switch writes the plane and scaler
+   between vblanks, arms them with PLANE_SURF and checks the pipe's FIFO
+   underrun bit a few frames later. The hardware cursor (64, 128 or 256
+   square ARGB) takes 32 DDB blocks from the end of plane 1's share when
+   the firmware gave it none, with watermarks derived from plane 1's.
+   `display.rs` routes mode changes, `VIDEO=` and the pointer to it.
+   `igfxnokms` leaves the display to the firmware, `igfxnocursor` keeps
+   the software pointer, `igfxmodetest` cycles six modes 3 s after the
+   probe. On the Surface all six switched with 0 underruns. Not yet:
+   other outputs (DP over the dock), changing the panel's own timings,
+   page flipping.
 
 Test recipe: build the live stick with
 `cargo xtask iso --dist --release -o work/rs2-live.iso --cmdline 'bootlog bootdiag igfxtest'`
@@ -1294,7 +1311,8 @@ Test recipe: build the live stick with
 of the desktop, its PASS/FAIL lines going into the log too, or
 `conlog init=RS2\GPUT64.EXE` for Mesa's drivers, or
 `conlog init=RS2\GLDEMO64.EXE -- /SELFTEST` for a GL window,
-`conlog init=RS2\VKDEMO64.EXE -- /SELFTEST` for a Vulkan one),
+`conlog init=RS2\VKDEMO64.EXE -- /SELFTEST` for a Vulkan one,
+or `igfxmodetest` to cycle display modes),
 boot the Surface from it, and read the `igfx:` lines of `\RS2\BOOT.LOG`
 on the stick (or `LIVEBOOT.LOG`, see SURFACE-PRO-4.md).
 
