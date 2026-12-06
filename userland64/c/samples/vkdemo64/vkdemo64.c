@@ -27,7 +27,7 @@
 
 #define MAX_IMAGES 4
 
-static int selftest, failures, frames, closing;
+static int selftest, failures, frames, closing, still;
 static HWND frame_hwnd, client_hwnd;
 static ULONG t0, fps_t, fps_frames;
 
@@ -368,7 +368,7 @@ static void draw(void) {
     VkRect2D sc = {{0, 0}, extent};
     vkCmdSetViewport(cmd, 0, 1, &vp);
     vkCmdSetScissor(cmd, 0, 1, &sc);
-    float push[2] = {verify ? 0.0f : (ms() - t0) / 1000.0f, (float)extent.width / extent.height};
+    float push[2] = {verify || still ? 0.0f : (ms() - t0) / 1000.0f, (float)extent.width / extent.height};
     vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof push, push);
     vkCmdDraw(cmd, 3, 1, 0, 0);
     vkCmdEndRenderPass(cmd);
@@ -423,6 +423,53 @@ static void draw(void) {
     }
 }
 
+/* The presented picture as PM sees it: the triangle in the middle of the
+ * window, the clear colour in its top left corner, and a window over that
+ * corner left alone by later presents. */
+static int pel_is_clear(LONG p) {
+    int r = (p >> 16) & 255, g = (p >> 8) & 255, b = p & 255;
+    return r < 30 && g < 40 && b > 30 && b < 80;
+}
+
+static void check_present(void) {
+    still = 1;
+    draw();
+    vkQueueWaitIdle(queue);
+    RECTL r;
+    WinQueryWindowRect(client_hwnd, &r);
+    POINTL mid = {r.xRight / 2, r.yTop / 2}, corner = {1, r.yTop - 2};
+    HPS hps = WinGetPS(client_hwnd);
+    GpiCreateLogColorTable(hps, 0, LCOLF_RGB, 0, 0, NULL);
+    LONG m = GpiQueryPel(hps, &mid), c = GpiQueryPel(hps, &corner);
+    WinReleasePS(hps);
+    printf("window pels: middle %06lx, top left %06lx\n", (unsigned long)m, (unsigned long)c);
+    check("the presented triangle is in the window", ((m >> 16) & 255) + ((m >> 8) & 255) + (m & 255) > 200 && !pel_is_clear(m));
+    check("the clear colour is around it in the window", pel_is_clear(c));
+
+    POINTL org = {0, r.yTop};
+    WinMapWindowPoints(client_hwnd, HWND_DESKTOP, &org, 1);
+    ULONG fl = FCF_BORDER;
+    HWND over_client = NULLHANDLE;
+    HWND over = WinCreateStdWindow(HWND_DESKTOP, 0, &fl, NULL, "", 0, NULLHANDLE, 0, &over_client);
+    WinSetWindowPos(over, HWND_TOP, org.x + 4, org.y - 44, 40, 40, SWP_SIZE | SWP_MOVE | SWP_SHOW | SWP_ZORDER);
+    WinUpdateWindow(over);
+    POINTL under = {20, r.yTop - 20}, beside = {80, r.yTop - 4};
+    hps = WinGetPS(client_hwnd);
+    GpiCreateLogColorTable(hps, 0, LCOLF_RGB, 0, 0, NULL);
+    LONG before = GpiQueryPel(hps, &under);
+    WinReleasePS(hps);
+    draw();
+    vkQueueWaitIdle(queue);
+    hps = WinGetPS(client_hwnd);
+    GpiCreateLogColorTable(hps, 0, LCOLF_RGB, 0, 0, NULL);
+    LONG covered = GpiQueryPel(hps, &under), next = GpiQueryPel(hps, &beside);
+    WinReleasePS(hps);
+    WinDestroyWindow(over);
+    printf("window pels with a window over a corner: under it %06lx (was %06lx), beside it %06lx\n",
+           (unsigned long)covered, (unsigned long)before, (unsigned long)next);
+    check("a present leaves a window over the Vulkan window alone", over && covered == before && !pel_is_clear(covered) && pel_is_clear(next));
+}
+
 static MRESULT EXPENTRY client_proc(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2) {
     switch (msg) {
     case WM_PAINT: {
@@ -435,6 +482,7 @@ static MRESULT EXPENTRY client_proc(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2
         draw();
         if (selftest && frames >= 10 && !closing) {
             printf("%d frames in %lu ms\n", frames, (unsigned long)(ms() - t0));
+            check_present();
             closing = 1;
             WinPostMsg(hwnd, WM_CLOSE, MPVOID, MPVOID);
         }

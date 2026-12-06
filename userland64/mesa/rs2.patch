@@ -3514,10 +3514,20 @@ index 5a85ef1..cf5d28a 100644
        ret = ioctl(fd, request, arg);
  #endif
 diff --git a/src/intel/vulkan/anv_allocator.c b/src/intel/vulkan/anv_allocator.c
-index 22186c4..d6152ba 100644
+index 22186c4..b0dc340 100644
 --- a/src/intel/vulkan/anv_allocator.c
 +++ b/src/intel/vulkan/anv_allocator.c
-@@ -132,9 +132,17 @@ anv_state_table_init(struct anv_state_table *table,
+@@ -29,6 +29,9 @@
+ 
+ #include "anv_private.h"
+ #include "anv_slab_bo.h"
++#ifdef __RS2__
++#include "xf86drm.h"
++#endif
+ 
+ #include "common/intel_aux_map.h"
+ #include "util/anon_file.h"
+@@ -132,9 +135,17 @@ anv_state_table_init(struct anv_state_table *table,
      * with pages until we either map and fault on one of them or we use
      * userptr and send a chunk of it off to the GPU.
      */
@@ -3535,7 +3545,7 @@ index 22186c4..d6152ba 100644
  
     if (!u_vector_init(&table->cleanups, 8,
                        sizeof(struct anv_state_table_cleanup))) {
-@@ -156,7 +164,11 @@ anv_state_table_init(struct anv_state_table *table,
+@@ -156,7 +167,11 @@ anv_state_table_init(struct anv_state_table *table,
   fail_cleanups:
     u_vector_finish(&table->cleanups);
   fail_fd:
@@ -3547,7 +3557,7 @@ index 22186c4..d6152ba 100644
  
     return result;
  }
-@@ -174,6 +186,11 @@ anv_state_table_expand_range(struct anv_state_table *table, uint32_t size)
+@@ -174,6 +189,11 @@ anv_state_table_expand_range(struct anv_state_table *table, uint32_t size)
     if (size > BLOCK_POOL_MEMFD_SIZE)
        return vk_error(table->device, VK_ERROR_OUT_OF_HOST_MEMORY);
  
@@ -3559,7 +3569,7 @@ index 22186c4..d6152ba 100644
     cleanup = u_vector_add(&table->cleanups);
     if (!cleanup)
        return vk_error(table->device, VK_ERROR_OUT_OF_HOST_MEMORY);
-@@ -249,7 +266,11 @@ anv_state_table_finish(struct anv_state_table *table)
+@@ -249,7 +269,11 @@ anv_state_table_finish(struct anv_state_table *table)
  
     u_vector_finish(&table->cleanups);
  
@@ -3571,7 +3581,7 @@ index 22186c4..d6152ba 100644
  }
  
  VkResult
-@@ -1893,6 +1914,12 @@ anv_device_unmap_bo(struct anv_device *device,
+@@ -1893,6 +1917,12 @@ anv_device_unmap_bo(struct anv_device *device,
        assert(((uintptr_t)map & (page_size - 1)) == 0);
     }
  
@@ -3584,6 +3594,83 @@ index 22186c4..d6152ba 100644
     if (replace) {
        map = mmap(map, map_size, PROT_NONE,
                   MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+@@ -2100,6 +2130,76 @@ anv_device_import_bo(struct anv_device *device,
+    return VK_SUCCESS;
+ }
+ 
++#ifdef __RS2__
++VkResult
++anv_device_import_bo_rs2_screen(struct anv_device *device,
++                                uint32_t stride, uint32_t rows,
++                                enum anv_bo_alloc_flags alloc_flags,
++                                struct anv_bo **bo_out)
++{
++   uint32_t name = 0;
++   if (rs2drmScreenBo(device->fd, stride, rows, &name))
++      return vk_error(device, VK_ERROR_INVALID_EXTERNAL_HANDLE);
++
++   struct drm_gem_open open_arg = { .name = name };
++   if (intel_ioctl(device->fd, DRM_IOCTL_GEM_OPEN, &open_arg) ||
++       !open_arg.handle)
++      return vk_error(device, VK_ERROR_INVALID_EXTERNAL_HANDLE);
++
++   alloc_flags |= ANV_BO_ALLOC_EXTERNAL | ANV_BO_ALLOC_IMPORTED;
++
++   struct anv_bo_cache *cache = &device->bo_cache;
++   simple_mtx_lock(&cache->mutex);
++
++   struct anv_bo *bo = anv_device_lookup_bo(device, open_arg.handle);
++   struct anv_bo new_bo = {
++      .name = "rs2 screen",
++      .gem_handle = open_arg.handle,
++      .refcount = 1,
++      .offset = -1,
++      .alloc_flags = alloc_flags,
++      .size = open_arg.size,
++      .actual_size = open_arg.size,
++   };
++
++   uint32_t bo_flags;
++   VkResult result = anv_gem_import_bo_alloc_flags_to_bo_flags(device, bo,
++                                                               alloc_flags,
++                                                               &bo_flags);
++   if (result != VK_SUCCESS) {
++      device->kmd_backend->gem_close(device, &new_bo);
++      simple_mtx_unlock(&cache->mutex);
++      return result;
++   }
++
++   uint32_t alignment =
++      anv_bo_vma_calc_alignment_requirement(device, alloc_flags,
++                                            open_arg.size);
++   result = anv_bo_vma_alloc_or_close(device, &new_bo, alloc_flags, 0,
++                                      alignment);
++   if (result != VK_SUCCESS) {
++      simple_mtx_unlock(&cache->mutex);
++      return result;
++   }
++
++   result = device->kmd_backend->vm_bind_bo(device, &new_bo);
++   if (result != VK_SUCCESS) {
++      anv_bo_vma_free(device, &new_bo);
++      device->kmd_backend->gem_close(device, &new_bo);
++      simple_mtx_unlock(&cache->mutex);
++      return result;
++   }
++
++   *bo = new_bo;
++   bo->flags = bo_flags;
++   ANV_RMV(bo_allocate, device, bo);
++
++   simple_mtx_unlock(&cache->mutex);
++   *bo_out = bo;
++   return VK_SUCCESS;
++}
++#endif
++
+ VkResult
+ anv_device_export_bo(struct anv_device *device,
+                      struct anv_bo *bo, int *fd_out)
 diff --git a/src/intel/vulkan/anv_api_version.h b/src/intel/vulkan/anv_api_version.h
 index 3a5313e..e6d06d0 100644
 --- a/src/intel/vulkan/anv_api_version.h
@@ -3599,7 +3686,7 @@ index 3a5313e..e6d06d0 100644
  #endif
  
 diff --git a/src/intel/vulkan/anv_device.c b/src/intel/vulkan/anv_device.c
-index 61729cc..952c9f0 100644
+index 61729cc..5b3762d 100644
 --- a/src/intel/vulkan/anv_device.c
 +++ b/src/intel/vulkan/anv_device.c
 @@ -929,7 +929,11 @@ VkResult anv_CreateDevice(
@@ -3638,6 +3725,52 @@ index 61729cc..952c9f0 100644
  
     vk_device_finish(&device->vk);
     vk_free(&device->vk.alloc, device);
+@@ -1782,6 +1794,9 @@ VkResult anv_AllocateMemory(
+    const VkImportMemoryFdInfoKHR *fd_info = NULL;
+    const VkMemoryDedicatedAllocateInfo *dedicated_info = NULL;
+    const struct wsi_memory_allocate_info *wsi_info = NULL;
++#ifdef __RS2__
++   const struct wsi_memory_rs2_screen_info *rs2_screen = NULL;
++#endif
+    uint64_t client_address = 0;
+ 
+    vk_foreach_struct_const(sType, ext, pAllocateInfo->pNext) {
+@@ -1816,6 +1831,12 @@ VkResult anv_AllocateMemory(
+          wsi_info = ext;
+          break;
+ 
++#ifdef __RS2__
++      case VK_STRUCTURE_TYPE_WSI_MEMORY_RS2_SCREEN_MESA:
++         rs2_screen = ext;
++         break;
++#endif
++
+       default:
+          vk_debug_ignored_stype(sType);
+          break;
+@@ -1932,6 +1953,22 @@ VkResult anv_AllocateMemory(
+       goto success;
+    }
+ 
++#ifdef __RS2__
++   if (rs2_screen) {
++      result = anv_device_import_bo_rs2_screen(device, rs2_screen->stride,
++                                               rs2_screen->rows, alloc_flags,
++                                               &mem->bo);
++      if (result != VK_SUCCESS)
++         goto fail;
++      if (mem->bo->size < aligned_alloc_size) {
++         anv_device_release_bo(device, mem->bo);
++         result = vk_error(device, VK_ERROR_INVALID_EXTERNAL_HANDLE);
++         goto fail;
++      }
++      goto success;
++   }
++#endif
++
+    /* The Vulkan spec permits handleType to be 0, in which case the struct is
+     * ignored.
+     */
 diff --git a/src/intel/vulkan/anv_instance.c b/src/intel/vulkan/anv_instance.c
 index c623279..98728d8 100644
 --- a/src/intel/vulkan/anv_instance.c
@@ -3730,6 +3863,37 @@ index b922288..640a0ff 100644
     if (device->master_fd >= 0)
        close(device->master_fd);
     vk_physical_device_finish(&device->vk);
+diff --git a/src/intel/vulkan/anv_private.h b/src/intel/vulkan/anv_private.h
+index 1945ef1..0e9b1fd 100644
+--- a/src/intel/vulkan/anv_private.h
++++ b/src/intel/vulkan/anv_private.h
+@@ -3154,6 +3154,12 @@ VkResult anv_device_import_bo_from_host_ptr(struct anv_device *device,
+                                             enum anv_bo_alloc_flags alloc_flags,
+                                             uint64_t client_address,
+                                             struct anv_bo **bo_out);
++#ifdef __RS2__
++VkResult anv_device_import_bo_rs2_screen(struct anv_device *device,
++                                         uint32_t stride, uint32_t rows,
++                                         enum anv_bo_alloc_flags alloc_flags,
++                                         struct anv_bo **bo);
++#endif
+ VkResult anv_device_import_bo(struct anv_device *device, int fd,
+                               enum anv_bo_alloc_flags alloc_flags,
+                               uint64_t client_address,
+diff --git a/src/intel/vulkan/anv_wsi.c b/src/intel/vulkan/anv_wsi.c
+index 6caba7c..20fad54 100644
+--- a/src/intel/vulkan/anv_wsi.c
++++ b/src/intel/vulkan/anv_wsi.c
+@@ -58,6 +58,9 @@ anv_init_wsi(struct anv_physical_device *physical_device)
+ 
+    struct wsi_device *wsi_device = &physical_device->wsi_device;
+    wsi_device->supports_modifiers = true;
++#ifdef __RS2__
++   wsi_device->rs2_screen_import = true;
++#endif
+    /* Only allow protected content on display */
+    for (uint32_t i = 0; i < ARRAY_SIZE(wsi_device->supports_protected); i++) {
+       wsi_device->supports_protected[i] =
 diff --git a/src/intel/vulkan/i915/anv_device.c b/src/intel/vulkan/i915/anv_device.c
 index 75f2e33..31e3ad0 100644
 --- a/src/intel/vulkan/i915/anv_device.c
@@ -6062,6 +6226,32 @@ index 4518281..585f8a1 100644
     /* VK_EXT_drm_format_modifier
      *
      * Initialized by vk_image_create/init() to DRM_FORMAT_MOD_INVALID.  It's
+diff --git a/src/vulkan/util/vk_internal_exts.h b/src/vulkan/util/vk_internal_exts.h
+index fb16443..23e0084 100644
+--- a/src/vulkan/util/vk_internal_exts.h
++++ b/src/vulkan/util/vk_internal_exts.h
+@@ -89,6 +89,21 @@ struct wsi_surface_supported_counters {
+ #define VK_STRUCTURE_TYPE_WSI_SURFACE_SUPPORTED_COUNTERS_MESA_cast \
+    struct wsi_surface_supported_counters
+ 
++#ifdef __RS2__
++#define VK_STRUCTURE_TYPE_WSI_MEMORY_RS2_SCREEN_MESA \
++   (VkStructureType)1000001009
++
++struct wsi_memory_rs2_screen_info {
++    VkStructureType sType;
++    const void *pNext;
++    uint32_t stride;
++    uint32_t rows;
++};
++
++#define VK_STRUCTURE_TYPE_WSI_MEMORY_RS2_SCREEN_MESA_cast \
++   struct wsi_memory_rs2_screen_info
++#endif
++
+ /**
+  * Pseudo-extension struct that may be chained into VkRenderingAttachmentInfo
+  * to indicate an initial layout for the attachment.  This is only allowed if
 diff --git a/src/vulkan/wsi/meson.build b/src/vulkan/wsi/meson.build
 index bc23ebe..55cc8ef 100644
 --- a/src/vulkan/wsi/meson.build
@@ -6078,7 +6268,7 @@ index bc23ebe..55cc8ef 100644
    files_vulkan_wsi += files('wsi_common_metal.c', 'wsi_common_metal_layer.m')
  endif
 diff --git a/src/vulkan/wsi/wsi_common.c b/src/vulkan/wsi/wsi_common.c
-index f40f078..bd2cd51 100644
+index f40f078..fc9f9fa 100644
 --- a/src/vulkan/wsi/wsi_common.c
 +++ b/src/vulkan/wsi/wsi_common.c
 @@ -257,6 +257,12 @@ wsi_device_init(struct wsi_device *wsi,
@@ -6104,8 +6294,19 @@ index f40f078..bd2cd51 100644
  #if defined(VK_USE_PLATFORM_XCB_KHR)
     wsi_x11_finish_wsi(wsi, alloc);
  #endif
+@@ -2895,6 +2904,10 @@ wsi_common_queue_present(const struct wsi_device *wsi,
+       if (regions && regions->pRegions)
+          region = &regions->pRegions[i];
+ 
++#ifdef __RS2__
++      swapchain->rs2_queue = vk_queue_to_handle(queue);
++      swapchain->rs2_queue_family = queue->queue_family_index;
++#endif
+       results[i] = swapchain->queue_present(swapchain, image_index,
+                                             image_signal_infos[i].present_id,
+                                             region);
 diff --git a/src/vulkan/wsi/wsi_common.h b/src/vulkan/wsi/wsi_common.h
-index cfb921d..9b51dfd 100644
+index cfb921d..fd22f85 100644
 --- a/src/vulkan/wsi/wsi_common.h
 +++ b/src/vulkan/wsi/wsi_common.h
 @@ -52,7 +52,11 @@ struct vk_queue;
@@ -6120,11 +6321,33 @@ index cfb921d..9b51dfd 100644
  
  struct wsi_device {
     /* Allocator for the instance */
+@@ -165,6 +169,10 @@ struct wsi_device {
+ 
+    bool sw;
+ 
++#ifdef __RS2__
++   bool rs2_screen_import;
++#endif
++
+    /* Set to true if the implementation is ok with linear WSI images. */
+    bool wants_linear;
+ 
 diff --git a/src/vulkan/wsi/wsi_common_private.h b/src/vulkan/wsi/wsi_common_private.h
-index 3d2cd7d..6380acd 100644
+index 3d2cd7d..5f53e99 100644
 --- a/src/vulkan/wsi/wsi_common_private.h
 +++ b/src/vulkan/wsi/wsi_common_private.h
-@@ -555,6 +555,11 @@ VkResult wsi_win32_init_wsi(struct wsi_device *wsi_device,
+@@ -231,6 +231,10 @@ struct wsi_swapchain {
+    VkAllocationCallbacks alloc;
+    VkFence* fences;
+    VkPresentModeKHR present_mode;
++#ifdef __RS2__
++   VkQueue rs2_queue;
++   uint32_t rs2_queue_family;
++#endif
+    /**
+     * Timeline for presents completing according to VK_KHR_present_wait.  The
+     * present should complete as close as possible (before or after!) to the
+@@ -555,6 +559,11 @@ VkResult wsi_win32_init_wsi(struct wsi_device *wsi_device,
                           VkPhysicalDevice physical_device);
  void wsi_win32_finish_wsi(struct wsi_device *wsi_device,
                         const VkAllocationCallbacks *alloc);
@@ -6138,10 +6361,10 @@ index 3d2cd7d..6380acd 100644
                             VkPhysicalDevice physical_device);
 diff --git a/src/vulkan/wsi/wsi_common_rs2.c b/src/vulkan/wsi/wsi_common_rs2.c
 new file mode 100644
-index 0000000..abce8e3
+index 0000000..d7fe768
 --- /dev/null
 +++ b/src/vulkan/wsi/wsi_common_rs2.c
-@@ -0,0 +1,574 @@
+@@ -0,0 +1,830 @@
 +/*
 + * Copyright 2021 Red Hat, Inc.
 + * Copyright 2026 rs2 authors
@@ -6168,6 +6391,7 @@ index 0000000..abce8e3
 +
 +#include "util/macros.h"
 +#include "util/timespec.h"
++#include "util/u_debug.h"
 +#include "vk_util.h"
 +#include "vk_instance.h"
 +#include "vk_physical_device.h"
@@ -6179,6 +6403,9 @@ index 0000000..abce8e3
 +void wsi_rs2_pm_window_size(uint32_t hwnd, unsigned *width, unsigned *height);
 +void wsi_rs2_pm_present(uint32_t hwnd, const void *bgra, unsigned width,
 +                        unsigned height, unsigned stride);
++
++unsigned int Rs2WinDirectBegin(unsigned int hwnd, unsigned int *info) __asm__("PMWIN.Rs2WinDirectBegin");
++unsigned int Rs2WinDirectEnd(unsigned int hwnd, unsigned int drew) __asm__("PMWIN.Rs2WinDirectEnd");
 +
 +struct wsi_rs2 {
 +   struct wsi_interface base;
@@ -6464,6 +6691,15 @@ index 0000000..abce8e3
 +   struct wsi_swapchain base;
 +   uint32_t hwnd;
 +   VkExtent2D extent;
++   bool no_direct;
++   uint32_t screen_stride;
++   uint32_t screen_rows;
++   VkBuffer screen_buf;
++   VkDeviceMemory screen_mem;
++   VkCommandPool cmd_pool;
++   uint32_t cmd_family;
++   VkCommandBuffer cmd;
++   VkFence cmd_fence;
 +   struct wsi_rs2_image images[0];
 +};
 +VK_DEFINE_NONDISP_HANDLE_CASTS(wsi_rs2_swapchain, base.base, VkSwapchainKHR,
@@ -6534,6 +6770,240 @@ index 0000000..abce8e3
 +   }
 +}
 +
++static void
++wsi_rs2_free_screen(struct wsi_rs2_swapchain *chain)
++{
++   const struct wsi_device *wsi = chain->base.wsi;
++   VkDevice dev = chain->base.device;
++
++   if (chain->screen_buf)
++      wsi->DestroyBuffer(dev, chain->screen_buf, &chain->base.alloc);
++   if (chain->screen_mem)
++      wsi->FreeMemory(dev, chain->screen_mem, &chain->base.alloc);
++   chain->screen_buf = VK_NULL_HANDLE;
++   chain->screen_mem = VK_NULL_HANDLE;
++   chain->screen_stride = chain->screen_rows = 0;
++}
++
++static void
++wsi_rs2_free_direct(struct wsi_rs2_swapchain *chain)
++{
++   const struct wsi_device *wsi = chain->base.wsi;
++   VkDevice dev = chain->base.device;
++
++   wsi_rs2_free_screen(chain);
++   if (chain->cmd_fence)
++      wsi->DestroyFence(dev, chain->cmd_fence, &chain->base.alloc);
++   if (chain->cmd_pool)
++      wsi->DestroyCommandPool(dev, chain->cmd_pool, &chain->base.alloc);
++   chain->cmd_fence = VK_NULL_HANDLE;
++   chain->cmd_pool = VK_NULL_HANDLE;
++   chain->cmd = VK_NULL_HANDLE;
++}
++
++static VkResult
++wsi_rs2_screen_buffer(struct wsi_rs2_swapchain *chain, uint32_t stride,
++                      uint32_t rows)
++{
++   const struct wsi_device *wsi = chain->base.wsi;
++   VkDevice dev = chain->base.device;
++   VkResult result;
++
++   if (chain->screen_buf && chain->screen_stride == stride &&
++       chain->screen_rows == rows)
++      return VK_SUCCESS;
++   wsi_rs2_free_screen(chain);
++
++   const VkBufferCreateInfo buffer_info = {
++      .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
++      .size = (VkDeviceSize)stride * rows,
++      .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT,
++      .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
++   };
++   result = wsi->CreateBuffer(dev, &buffer_info, &chain->base.alloc,
++                              &chain->screen_buf);
++   if (result != VK_SUCCESS)
++      return result;
++
++   VkMemoryRequirements reqs;
++   wsi->GetBufferMemoryRequirements(dev, chain->screen_buf, &reqs);
++   if (!reqs.memoryTypeBits) {
++      wsi_rs2_free_screen(chain);
++      return VK_ERROR_FEATURE_NOT_PRESENT;
++   }
++
++   const struct wsi_memory_rs2_screen_info screen_info = {
++      .sType = VK_STRUCTURE_TYPE_WSI_MEMORY_RS2_SCREEN_MESA,
++      .stride = stride,
++      .rows = rows,
++   };
++   const VkMemoryAllocateInfo memory_info = {
++      .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
++      .pNext = &screen_info,
++      .allocationSize = reqs.size,
++      .memoryTypeIndex = __builtin_ffs(reqs.memoryTypeBits) - 1,
++   };
++   result = wsi->AllocateMemory(dev, &memory_info, &chain->base.alloc,
++                                &chain->screen_mem);
++   if (result == VK_SUCCESS)
++      result = wsi->BindBufferMemory(dev, chain->screen_buf,
++                                     chain->screen_mem, 0);
++   if (result != VK_SUCCESS) {
++      wsi_rs2_free_screen(chain);
++      return result;
++   }
++   chain->screen_stride = stride;
++   chain->screen_rows = rows;
++   return VK_SUCCESS;
++}
++
++static VkResult
++wsi_rs2_copy_to_screen(struct wsi_rs2_swapchain *chain,
++                       struct wsi_rs2_image *image, uint32_t w, uint32_t h,
++                       uint32_t stride, uint32_t offset)
++{
++   const struct wsi_device *wsi = chain->base.wsi;
++   VkDevice dev = chain->base.device;
++   VkResult result;
++
++   if (chain->cmd_pool && chain->cmd_family != chain->base.rs2_queue_family) {
++      wsi->DestroyCommandPool(dev, chain->cmd_pool, &chain->base.alloc);
++      chain->cmd_pool = VK_NULL_HANDLE;
++      chain->cmd = VK_NULL_HANDLE;
++   }
++   if (!chain->cmd_pool) {
++      const VkCommandPoolCreateInfo pool_info = {
++         .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
++         .flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT,
++         .queueFamilyIndex = chain->base.rs2_queue_family,
++      };
++      result = wsi->CreateCommandPool(dev, &pool_info, &chain->base.alloc,
++                                      &chain->cmd_pool);
++      if (result != VK_SUCCESS)
++         return result;
++      chain->cmd_family = chain->base.rs2_queue_family;
++   }
++   if (!chain->cmd_fence) {
++      const VkFenceCreateInfo fence_info = {
++         .sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO,
++      };
++      result = wsi->CreateFence(dev, &fence_info, &chain->base.alloc,
++                                &chain->cmd_fence);
++      if (result != VK_SUCCESS)
++         return result;
++   }
++   if (chain->cmd)
++      wsi->FreeCommandBuffers(dev, chain->cmd_pool, 1, &chain->cmd);
++   chain->cmd = VK_NULL_HANDLE;
++
++   const VkCommandBufferAllocateInfo cmd_info = {
++      .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
++      .commandPool = chain->cmd_pool,
++      .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
++      .commandBufferCount = 1,
++   };
++   result = wsi->AllocateCommandBuffers(dev, &cmd_info, &chain->cmd);
++   if (result != VK_SUCCESS)
++      return result;
++
++   const VkCommandBufferBeginInfo begin_info = {
++      .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
++      .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
++   };
++   wsi->BeginCommandBuffer(chain->cmd, &begin_info);
++
++   VkImageMemoryBarrier barrier = {
++      .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
++      .srcAccessMask = 0,
++      .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT,
++      .oldLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
++      .newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
++      .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
++      .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
++      .image = image->base.image,
++      .subresourceRange = {
++         .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
++         .levelCount = 1,
++         .layerCount = 1,
++      },
++   };
++   wsi->CmdPipelineBarrier(chain->cmd,
++                           VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
++                           VK_PIPELINE_STAGE_TRANSFER_BIT,
++                           0, 0, NULL, 0, NULL, 1, &barrier);
++
++   const VkBufferImageCopy region = {
++      .bufferOffset = offset,
++      .bufferRowLength = stride / 4,
++      .bufferImageHeight = 0,
++      .imageSubresource = {
++         .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
++         .layerCount = 1,
++      },
++      .imageExtent = { w, h, 1 },
++   };
++   wsi->CmdCopyImageToBuffer(chain->cmd, image->base.image,
++                             VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
++                             chain->screen_buf, 1, &region);
++
++   barrier.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
++   barrier.dstAccessMask = 0;
++   barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
++   barrier.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
++   wsi->CmdPipelineBarrier(chain->cmd,
++                           VK_PIPELINE_STAGE_TRANSFER_BIT,
++                           VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
++                           0, 0, NULL, 0, NULL, 1, &barrier);
++
++   result = wsi->EndCommandBuffer(chain->cmd);
++   if (result != VK_SUCCESS)
++      return result;
++
++   const VkCommandBufferSubmitInfo cmd_submit = {
++      .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO,
++      .commandBuffer = chain->cmd,
++   };
++   const VkSubmitInfo2 submit = {
++      .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2,
++      .commandBufferInfoCount = 1,
++      .pCommandBufferInfos = &cmd_submit,
++   };
++   wsi->ResetFences(dev, 1, &chain->cmd_fence);
++   result = wsi->QueueSubmit2(chain->base.rs2_queue, 1, &submit,
++                              chain->cmd_fence);
++   if (result != VK_SUCCESS)
++      return result;
++   return wsi->WaitForFences(dev, 1, &chain->cmd_fence, true, UINT64_MAX);
++}
++
++static bool
++wsi_rs2_present_direct(struct wsi_rs2_swapchain *chain,
++                       struct wsi_rs2_image *image)
++{
++   unsigned int info[8];
++
++   if (chain->no_direct || !chain->base.wsi->rs2_screen_import ||
++       !chain->base.rs2_queue)
++      return false;
++   if (!Rs2WinDirectBegin(chain->hwnd, info))
++      return false;
++   uint32_t w = MIN2(info[2], chain->extent.width);
++   uint32_t h = MIN2(info[3], chain->extent.height);
++   uint32_t stride = info[4], offset = info[5], rows = info[7];
++   bool ok = w && h && stride % 4 == 0 && offset % 4 == 0 && rows &&
++             (uint64_t)offset + (uint64_t)(h - 1) * stride + w * 4 <=
++                (uint64_t)stride * rows;
++   if (ok && wsi_rs2_screen_buffer(chain, stride, rows) != VK_SUCCESS) {
++      chain->no_direct = true;
++      ok = false;
++   }
++   if (ok)
++      ok = wsi_rs2_copy_to_screen(chain, image, w, h, stride, offset) ==
++           VK_SUCCESS;
++   Rs2WinDirectEnd(chain->hwnd, ok);
++   return ok;
++}
++
 +static VkResult
 +wsi_rs2_swapchain_queue_present(struct wsi_swapchain *wsi_chain,
 +                                     uint32_t image_index,
@@ -6546,8 +7016,14 @@ index 0000000..abce8e3
 +   assert(image_index < chain->base.image_count);
 +
 +   struct wsi_rs2_image *image = &chain->images[image_index];
-+   wsi_rs2_pm_present(chain->hwnd, image->base.cpu_map, chain->extent.width,
-+                      chain->extent.height, image->base.row_pitches[0]);
++   const struct wsi_device *wsi = chain->base.wsi;
++   if (!wsi->sw && chain->base.fences[image_index])
++      wsi->WaitForFences(chain->base.device, 1,
++                         &chain->base.fences[image_index], true, UINT64_MAX);
++   if (!wsi_rs2_present_direct(chain, image))
++      wsi_rs2_pm_present(chain->hwnd, image->base.cpu_map,
++                         chain->extent.width, chain->extent.height,
++                         image->base.row_pitches[0]);
 +   image->busy_on_host = false;
 +
 +   return VK_SUCCESS;
@@ -6568,6 +7044,8 @@ index 0000000..abce8e3
 +{
 +   struct wsi_rs2_swapchain *chain =
 +      (struct wsi_rs2_swapchain *)wsi_chain;
++
++   wsi_rs2_free_direct(chain);
 +
 +   for (uint32_t i = 0; i < chain->base.image_count; i++) {
 +      if (chain->images[i].base.image != VK_NULL_HANDLE)
@@ -6623,6 +7101,7 @@ index 0000000..abce8e3
 +   chain->base.image_count = num_images;
 +   chain->hwnd = ((VkIcdSurfaceRs2 *)icd_surface)->hwnd;
 +   chain->extent = pCreateInfo->imageExtent;
++   chain->no_direct = debug_get_bool_option("RS2_VK_NO_DIRECT", false);
 +
 +   uint32_t image = 0;
 +   for (; image < chain->base.image_count; image++) {
