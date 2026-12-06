@@ -50,6 +50,10 @@ const RING_SIZE: u32 = (RING_PAGES * PAGE) as u32;
 const SEQNO_DW: usize = 0x80;
 /// How much of the global GTT (from the top) the driver uses.
 const GTT_WINDOW: u64 = 64 << 20;
+/// The first page of the scanout region of the global GTT (1 GB).
+const SCAN_FIRST: u64 = (1 << 30) / PAGE as u64;
+/// Display surfaces start on 256 KB (Skylake's linear surfaces).
+const SCAN_ALIGN: u64 = (256 << 10) / PAGE as u64;
 
 #[derive(Clone, Copy)]
 pub struct Mmio(*mut u8);
@@ -146,6 +150,42 @@ impl Gtt {
         }
         flush_gtt(m);
         drop(b);
+        self.give_back(first, n);
+    }
+
+    /// Map the physical pages `pages` at a free range that starts on an
+    /// `align`-page boundary; its first page.
+    fn map(&mut self, m: &Mmio, pages: &[u64], align: u64) -> Option<u64> {
+        let n = pages.len() as u64;
+        let (i, start) = self.free.iter().enumerate().find_map(|(i, &(s, len))| {
+            let a = s.next_multiple_of(align);
+            (a + n <= s + len).then_some((i, a))
+        })?;
+        let (s, len) = self.free.remove(i);
+        if start + n < s + len {
+            self.free.insert(i, (start + n, s + len - start - n));
+        }
+        if start > s {
+            self.free.insert(i, (s, start - s));
+        }
+        for (k, &p) in pages.iter().enumerate() {
+            unsafe { self.gsm.add(start as usize + k).write_volatile(p | 1) };
+        }
+        flush_gtt(m);
+        Some(start)
+    }
+
+    /// Undo [`map`]: the entries point at the scratch page again.
+    fn unmap(&mut self, m: &Mmio, first: u64, n: u64) {
+        let sp = mem::scratch_page() | 1;
+        for i in 0..n {
+            unsafe { self.gsm.add((first + i) as usize).write_volatile(sp) };
+        }
+        flush_gtt(m);
+        self.give_back(first, n);
+    }
+
+    fn give_back(&mut self, first: u64, n: u64) {
         let at = self.free.partition_point(|&(s, _)| s < first);
         self.free.insert(at, (first, n));
         if at + 1 < self.free.len() && self.free[at].0 + self.free[at].1 == self.free[at + 1].0 {
@@ -251,6 +291,9 @@ pub struct Gpu {
     pub part: wa::Part,
     pub info: Info,
     gtt: Gtt,
+    /// Where buffer objects shown on the display are mapped (1 GB of the
+    /// global GTT from 1 GB on: the display engine reads through it).
+    scan: Gtt,
     hws: Buffer,
     pub scratch: Buffer,
     wa_bb: Buffer,
@@ -743,6 +786,7 @@ pub fn probe(d: &pci::Device) {
         part,
         info,
         gtt,
+        scan: Gtt { gsm, free: if first > 2 * SCAN_FIRST { alloc::vec![(SCAN_FIRST, (first - SCAN_FIRST).min(SCAN_FIRST))] } else { Vec::new() } },
         hws,
         scratch,
         wa_bb,
@@ -1458,6 +1502,17 @@ impl Gpu {
     pub fn release(&mut self, b: Buffer) {
         let m = self.m;
         self.gtt.release(&m, b)
+    }
+    /// Map pages for the display engine to read (a buffer object shown
+    /// on a plane); their global GTT address.
+    pub fn map_scanout(&mut self, pages: &[u64]) -> Option<u32> {
+        let m = self.m;
+        self.scan.map(&m, pages, SCAN_ALIGN).map(|p| (p * PAGE as u64) as u32)
+    }
+    /// Undo [`map_scanout`]; the display must no longer read them.
+    pub fn unmap_scanout(&mut self, gtt: u32, pages: usize) {
+        let m = self.m;
+        self.scan.unmap(&m, gtt as u64 / PAGE as u64, pages as u64)
     }
     /// Free pages in the driver's global GTT window.
     pub fn gtt_free_pages(&self) -> u64 {

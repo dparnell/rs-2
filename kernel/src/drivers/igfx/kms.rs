@@ -44,6 +44,7 @@ const PLANE_POS_1_A: u32 = 0x7_018c;
 const PLANE_SIZE_1_A: u32 = 0x7_0190;
 const PLANE_SURF_1_A: u32 = 0x7_019c;
 const PLANE_OFFSET_1_A: u32 = 0x7_01a4;
+const PLANE_SURFLIVE_1_A: u32 = 0x7_01ac;
 const PLANE_WM_1_A_0: u32 = 0x7_0240;
 const PLANE_BUF_CFG_1_A: u32 = 0x7_027c;
 const PLANE_CTL_ENABLE: u32 = 1 << 31;
@@ -128,6 +129,9 @@ struct Kms {
     format: u32,
     cursor: Option<Cursor>,
     underruns: u32,
+    /// A buffer object's frame armed on plane 1 in place of the
+    /// framebuffer (its global GTT address), by [`flip`].
+    flip: Option<u32>,
 }
 
 static KMS: SpinLock<Option<Kms>> = SpinLock::new(None);
@@ -201,6 +205,7 @@ pub fn init(m: Mmio, fb: &Framebuffer, fb_bytes: u64, cursor: Option<Buffer>) {
         format: fb.format,
         cursor: None,
         underruns: 0,
+        flip: None,
     };
     if let Some(buf) = cursor {
         if cmdline_has("igfxnocursor") {
@@ -430,6 +435,7 @@ pub fn set_mode(w: u32, h: u32) -> bool {
         }
         m.w(PLANE_SURF_1_A, k.surf);
         k.mode = (w, h);
+        k.flip = None;
     }
     wait_vblank(&m);
     KMS.lock().as_mut().map(|k| k.underrun());
@@ -497,4 +503,81 @@ pub fn mode_test() {
         crate::task::sched::sleep_ms(1500);
     }
     crate::println!("igfx: mode test done: {} FIFO underrun(s)", underruns());
+}
+
+static FLIPS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+/// Sleep until `done`, polling each millisecond, for at most `ms`.
+fn poll(mut done: impl FnMut() -> bool, ms: u64) -> bool {
+    let t0 = crate::irq::uptime_ms();
+    loop {
+        if done() {
+            return true;
+        }
+        if crate::irq::uptime_ms().saturating_sub(t0) >= ms {
+            return false;
+        }
+        crate::task::sched::sleep_ms(1);
+    }
+}
+
+/// Page flip: show a frame of `w` x `h` (the mode's size) that is
+/// linear XRGB, `stride` bytes a row, at global GTT address `gtt`, in
+/// place of the framebuffer. The plane takes it at the next vertical
+/// blank; a flip waits for the one before it to be on the screen first,
+/// so frames are shown whole, at most one a refresh. The caller holds
+/// PM's lock (nothing draws on the framebuffer meanwhile) and has the
+/// frame finished.
+pub fn flip(gtt: u32, stride: u32, w: u32, h: u32) -> bool {
+    let fits = |k: &Kms| k.mode == (w, h) && stride % 64 == 0 && stride >= w * 4 && gtt % (256 << 10) == 0;
+    let Some((m, prev)) = KMS.lock().as_ref().filter(|k| fits(k)).map(|k| (k.m, k.flip)) else { return false };
+    if let Some(p) = prev {
+        poll(|| m.r(PLANE_SURFLIVE_1_A) & !0xfff == p, 50);
+    }
+    let mut g = KMS.lock();
+    let Some(k) = g.as_mut().filter(|k| fits(k)) else { return false };
+    m.w(PLANE_STRIDE_1_A, stride / 64);
+    m.w(PLANE_SURF_1_A, gtt);
+    k.flip = Some(gtt);
+    FLIPS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    true
+}
+
+/// The framebuffer back on the plane after [`flip`] (at the next
+/// vertical blank); true if a frame was there. The caller has PM repaint.
+pub fn end_flip() -> bool {
+    KMS.lock().as_mut().is_some_and(Kms::unflip)
+}
+
+/// [`end_flip`] from the timer tick: nothing if the state is busy.
+pub fn try_end_flip() -> bool {
+    KMS.try_lock().is_some_and(|mut g| g.as_mut().is_some_and(Kms::unflip))
+}
+
+impl Kms {
+    fn unflip(&mut self) -> bool {
+        if self.flip.take().is_none() {
+            return false;
+        }
+        self.m.w(PLANE_STRIDE_1_A, Kms::stride(self.mode.0) / 64);
+        self.m.w(PLANE_SURF_1_A, self.surf);
+        true
+    }
+}
+
+/// Wait until plane 1 neither shows nor is about to show anything in
+/// the `bytes` from global GTT address `gtt` (a buffer object going);
+/// it is put back on the framebuffer if it was armed with it.
+pub fn release(gtt: u32, bytes: u64) {
+    let Some(m) = KMS.lock().as_ref().map(|k| k.m) else { return };
+    let inside = |a: u32| a >= gtt && (a as u64) < gtt as u64 + bytes;
+    if KMS.lock().as_ref().is_some_and(|k| k.flip.is_some_and(inside)) && end_flip() {
+        crate::display::post_repaint();
+    }
+    poll(|| !inside(m.r(PLANE_SURFLIVE_1_A) & !0xfff), 100);
+}
+
+/// Page flips so far.
+pub fn flips() -> u64 {
+    FLIPS.load(core::sync::atomic::Ordering::Relaxed)
 }

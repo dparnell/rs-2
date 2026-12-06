@@ -13,6 +13,14 @@
  * presented through a host copy (the path for windows the direct present
  * cannot reach).
  *
+ * /FULL makes the window the whole screen, without a frame: on the Intel
+ * GPU its frames are then page flipped onto the display (the kernel's
+ * SCANOUT 0x84, docs/GPU.md), at most one a refresh; the selftest also
+ * runs itself with RS2_VK_NO_FLIP (copied into PM's back buffer, which
+ * the kernel copies to the screen) to compare. PM's back buffer
+ * does not get them, so the selftest skips the checks of the presented
+ * picture.
+ *
  * Shaders: tri.vert and tri.frag, compiled with
  *   glslangValidator -V --vn tri_vert -o tri_vert.h tri.vert
  *   glslangValidator -V --vn tri_frag -o tri_frag.h tri.frag */
@@ -35,7 +43,7 @@
 
 #define MAX_IMAGES 4
 
-static int selftest, failures, frames, closing, still;
+static int selftest, full, failures, frames, closing, still;
 static HWND frame_hwnd, client_hwnd;
 static ULONG t0, fps_t, fps_frames;
 
@@ -490,7 +498,8 @@ static MRESULT EXPENTRY client_proc(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2
         draw();
         if (selftest && frames >= 10 && !closing) {
             printf("%d frames in %lu ms\n", frames, (unsigned long)(ms() - t0));
-            check_present();
+            if (!full)
+                check_present();
             ULONG b0 = ms();
             for (int i = 0; i < 100; i++)
                 draw();
@@ -508,15 +517,20 @@ static MRESULT EXPENTRY client_proc(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2
 
 int main(int argc, char **argv) {
     for (int i = 1; i < argc; i++)
-        selftest |= argv[i][0] == '/' && (argv[i][1] == 's' || argv[i][1] == 'S');
+        selftest |= argv[i][0] == '/' && (argv[i][1] == 's' || argv[i][1] == 'S'),
+        full |= argv[i][0] == '/' && (argv[i][1] == 'f' || argv[i][1] == 'F');
     HAB hab = WinInitialize(0);
     HMQ hmq = WinCreateMsgQueue(hab, 0);
     check("WinInitialize, WinCreateMsgQueue", hab && hmq);
     WinRegisterClass(hab, "VkDemo64", client_proc, CS_SIZEREDRAW, 0);
-    ULONG fl = FCF_TITLEBAR | FCF_SYSMENU | FCF_SIZEBORDER | FCF_MINMAX | FCF_TASKLIST;
+    ULONG fl = full ? FCF_TASKLIST : FCF_TITLEBAR | FCF_SYSMENU | FCF_SIZEBORDER | FCF_MINMAX | FCF_TASKLIST;
     frame_hwnd = WinCreateStdWindow(HWND_DESKTOP, 0, &fl, "VkDemo64", "Vulkan on rs2", 0, NULLHANDLE, 1, &client_hwnd);
     check("WinCreateStdWindow", frame_hwnd && client_hwnd);
-    WinSetWindowPos(frame_hwnd, HWND_TOP, 520, 60, 420, 360, SWP_SIZE | SWP_MOVE | SWP_SHOW | SWP_ACTIVATE);
+    if (full)
+        WinSetWindowPos(frame_hwnd, HWND_TOP, 0, 0, WinQuerySysValue(HWND_DESKTOP, SV_CXSCREEN),
+                        WinQuerySysValue(HWND_DESKTOP, SV_CYSCREEN), SWP_SIZE | SWP_MOVE | SWP_SHOW | SWP_ACTIVATE);
+    else
+        WinSetWindowPos(frame_hwnd, HWND_TOP, 520, 60, 420, 360, SWP_SIZE | SWP_MOVE | SWP_SHOW | SWP_ACTIVATE);
     t0 = fps_t = ms();
     int ok = vk_init() && make_swapchain() && make_sync();
     if (ok)
@@ -551,12 +565,12 @@ int main(int argc, char **argv) {
     WinTerminate(hab);
     if (selftest)
         printf("vkdemo64 selftest done: %d failure(s)\n", failures);
-    if (selftest && !getenv("RS2_VK_CPU_IMAGES") && !getenv("RS2_VK_NO_DIRECT")) {
-        static const char *vars[] = {"RS2_VK_CPU_IMAGES", "RS2_VK_NO_DIRECT"};
-        for (int i = 0; i < 2; i++) {
+    if (selftest && !getenv("RS2_VK_CPU_IMAGES") && !getenv("RS2_VK_NO_DIRECT") && !getenv("RS2_VK_NO_FLIP")) {
+        static const char *vars[] = {"RS2_VK_CPU_IMAGES", "RS2_VK_NO_DIRECT", "RS2_VK_NO_FLIP"};
+        for (int i = 0; i < 2 + full; i++) {
             printf("vkdemo64: again with %s=1\n", vars[i]);
             setenv(vars[i], "1", 1);
-            char *args[] = {argv[0], "/SELFTEST", NULL};
+            char *args[] = {argv[0], "/SELFTEST", full ? "/FULL" : NULL, NULL};
             pid_t pid;
             int st = 0;
             if (posix_spawn(&pid, argv[0], NULL, NULL, args, environ) == 0 && waitpid(pid, &st, 0) == pid)

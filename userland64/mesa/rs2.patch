@@ -1563,10 +1563,10 @@ index 0000000..75ed395
 +#endif
 diff --git a/src/gallium/winsys/iris/rs2/iris_rs2_winsys.c b/src/gallium/winsys/iris/rs2/iris_rs2_winsys.c
 new file mode 100644
-index 0000000..7f57d41
+index 0000000..7e29dbf
 --- /dev/null
 +++ b/src/gallium/winsys/iris/rs2/iris_rs2_winsys.c
-@@ -0,0 +1,179 @@
+@@ -0,0 +1,280 @@
 +/*
 + * Copyright 2026 rs2 authors
 + * SPDX-License-Identifier: MIT
@@ -1582,6 +1582,8 @@ index 0000000..7f57d41
 +#include "util/box.h"
 +#include "frontend/winsys_handle.h"
 +#include "drm-uapi/drm_fourcc.h"
++#include "drm-uapi/i915_drm.h"
++#include <string.h>
 +#include "xf86drm.h"
 +#include "iris/drm/iris_drm_public.h"
 +#include "rs2/rs2_sw_winsys.h"
@@ -1654,6 +1656,98 @@ index 0000000..7f57d41
 +   return r;
 +}
 +
++#define IRIS_RS2_FLIP_BUFFERS 3
++
++static struct pipe_screen *iris_rs2_flip_owner;
++static struct pipe_resource *iris_rs2_flip_res[IRIS_RS2_FLIP_BUFFERS];
++static uint32_t iris_rs2_flip_handle[IRIS_RS2_FLIP_BUFFERS];
++static uint32_t iris_rs2_flip_stride;
++static uint32_t iris_rs2_flip_key[3];
++static unsigned iris_rs2_flip_next;
++
++static void
++iris_rs2_flip_release(void)
++{
++   for (unsigned i = 0; i < IRIS_RS2_FLIP_BUFFERS; i++)
++      pipe_resource_reference(&iris_rs2_flip_res[i], NULL);
++   iris_rs2_flip_owner = NULL;
++}
++
++static bool
++iris_rs2_flip_buffers(struct pipe_screen *screen, int fd,
++                      enum pipe_format format, uint32_t w, uint32_t h)
++{
++   if (iris_rs2_flip_owner == screen && iris_rs2_flip_key[0] == format &&
++       iris_rs2_flip_key[1] == w && iris_rs2_flip_key[2] == h)
++      return true;
++   if (iris_rs2_flip_owner == screen)
++      iris_rs2_flip_release();
++   else
++      memset(iris_rs2_flip_res, 0, sizeof(iris_rs2_flip_res));
++   iris_rs2_flip_owner = NULL;
++   for (unsigned i = 0; i < IRIS_RS2_FLIP_BUFFERS; i++) {
++      struct pipe_resource templ = {
++         .target = PIPE_TEXTURE_2D,
++         .format = format,
++         .width0 = w,
++         .height0 = h,
++         .depth0 = 1,
++         .array_size = 1,
++         .bind = PIPE_BIND_RENDER_TARGET | PIPE_BIND_SCANOUT |
++                 PIPE_BIND_LINEAR | PIPE_BIND_SHARED,
++      };
++      struct winsys_handle wh = { .type = WINSYS_HANDLE_TYPE_KMS };
++      iris_rs2_flip_res[i] = screen->resource_create(screen, &templ);
++      bool ok = iris_rs2_flip_res[i] &&
++                screen->resource_get_handle(screen, NULL, iris_rs2_flip_res[i],
++                                            &wh, 0);
++      struct drm_i915_gem_caching caching = {
++         .handle = wh.handle,
++         .caching = I915_CACHING_NONE,
++      };
++      ok = ok && drmIoctl(fd, DRM_IOCTL_I915_GEM_SET_CACHING, &caching) == 0;
++      if (!ok || (i && wh.stride != iris_rs2_flip_stride)) {
++         for (unsigned j = 0; j <= i; j++)
++            pipe_resource_reference(&iris_rs2_flip_res[j], NULL);
++         return false;
++      }
++      iris_rs2_flip_handle[i] = wh.handle;
++      iris_rs2_flip_stride = wh.stride;
++   }
++   iris_rs2_flip_owner = screen;
++   iris_rs2_flip_key[0] = format;
++   iris_rs2_flip_key[1] = w;
++   iris_rs2_flip_key[2] = h;
++   iris_rs2_flip_next = 0;
++   return true;
++}
++
++static bool
++iris_rs2_present_flip(struct pipe_screen *screen, struct pipe_context *pipe,
++                      struct pipe_resource *res)
++{
++   int fd = screen->get_screen_fd ? screen->get_screen_fd(screen) : -1;
++   bool ok = false;
++   if (fd < 0 || debug_get_bool_option("RS2_IRIS_NO_FLIP", false))
++      return false;
++   simple_mtx_lock(&iris_rs2_screen_lock);
++   if (iris_rs2_flip_buffers(screen, fd, res->format, res->width0,
++                             res->height0)) {
++      unsigned i = iris_rs2_flip_next;
++      struct pipe_box box;
++      u_box_2d(0, 0, res->width0, res->height0, &box);
++      pipe->resource_copy_region(pipe, iris_rs2_flip_res[i], 0, 0, 0, 0,
++                                 res, 0, &box);
++      pipe->flush(pipe, NULL, 0);
++      ok = rs2drmScanout(fd, iris_rs2_flip_handle[i], res->width0,
++                         res->height0, iris_rs2_flip_stride) == 0;
++      if (ok)
++         iris_rs2_flip_next = (i + 1) % IRIS_RS2_FLIP_BUFFERS;
++   }
++   simple_mtx_unlock(&iris_rs2_screen_lock);
++   return ok;
++}
++
 +static bool
 +iris_rs2_present_direct(struct pipe_screen *screen, struct pipe_context *pipe,
 +                        struct pipe_resource *res, unsigned level,
@@ -1669,6 +1763,13 @@ index 0000000..7f57d41
 +      return false;
 +   if (!Rs2WinDirectBegin(hwnd, info))
 +      return false;
++   if (info[0] == 0 && info[1] == 0 && info[2] == info[6] &&
++       info[3] == info[7] && res->width0 == info[2] &&
++       res->height0 == info[3] &&
++       iris_rs2_present_flip(screen, pipe, res)) {
++      Rs2WinDirectEnd(hwnd, false);
++      return true;
++   }
 +   uint32_t w = MIN2(info[2], res->width0), h = MIN2(info[3], res->height0);
 +   uint32_t stride = info[4], offset = info[5], rows = info[7];
 +   bool ok = w && h && stride % 4 == 0 && rows &&
@@ -3686,10 +3787,20 @@ index 3a5313e..e6d06d0 100644
  #endif
  
 diff --git a/src/intel/vulkan/anv_device.c b/src/intel/vulkan/anv_device.c
-index 61729cc..5b3762d 100644
+index 61729cc..a622887 100644
 --- a/src/intel/vulkan/anv_device.c
 +++ b/src/intel/vulkan/anv_device.c
-@@ -929,7 +929,11 @@ VkResult anv_CreateDevice(
+@@ -47,6 +47,9 @@
+ #include "common/intel_debug_identifier.h"
+ 
+ #include "i915/anv_device.h"
++#ifdef __RS2__
++#include "drm-uapi/i915_drm.h"
++#endif
+ #include "xe/anv_device.h"
+ 
+ #include "genxml/gen70_pack.h"
+@@ -929,7 +932,11 @@ VkResult anv_CreateDevice(
     device->kmd_backend = anv_kmd_backend_get(device->info->kmd_type);
  
     /* XXX(chadv): Can we dup() physicalDevice->fd here? */
@@ -3701,7 +3812,7 @@ index 61729cc..5b3762d 100644
     if (device->fd == -1) {
        result = vk_error(device, VK_ERROR_INITIALIZATION_FAILED);
        goto fail_device;
-@@ -1471,7 +1475,11 @@ VkResult anv_CreateDevice(
+@@ -1471,7 +1478,11 @@ VkResult anv_CreateDevice(
     anv_device_destroy_context_or_vm(device);
   fail_fd:
     intel_virtio_unref_fd(device->fd);
@@ -3713,7 +3824,7 @@ index 61729cc..5b3762d 100644
   fail_device:
     vk_device_finish(&device->vk);
   fail_alloc:
-@@ -1625,7 +1633,11 @@ void anv_DestroyDevice(
+@@ -1625,7 +1636,11 @@ void anv_DestroyDevice(
        }
     }
  
@@ -3725,17 +3836,18 @@ index 61729cc..5b3762d 100644
  
     vk_device_finish(&device->vk);
     vk_free(&device->vk.alloc, device);
-@@ -1782,6 +1794,9 @@ VkResult anv_AllocateMemory(
+@@ -1782,6 +1797,10 @@ VkResult anv_AllocateMemory(
     const VkImportMemoryFdInfoKHR *fd_info = NULL;
     const VkMemoryDedicatedAllocateInfo *dedicated_info = NULL;
     const struct wsi_memory_allocate_info *wsi_info = NULL;
 +#ifdef __RS2__
 +   const struct wsi_memory_rs2_screen_info *rs2_screen = NULL;
++   const struct wsi_memory_rs2_scanout_info *rs2_scanout = NULL;
 +#endif
     uint64_t client_address = 0;
  
     vk_foreach_struct_const(sType, ext, pAllocateInfo->pNext) {
-@@ -1816,6 +1831,12 @@ VkResult anv_AllocateMemory(
+@@ -1816,6 +1835,16 @@ VkResult anv_AllocateMemory(
           wsi_info = ext;
           break;
  
@@ -3743,12 +3855,27 @@ index 61729cc..5b3762d 100644
 +      case VK_STRUCTURE_TYPE_WSI_MEMORY_RS2_SCREEN_MESA:
 +         rs2_screen = ext;
 +         break;
++
++      case VK_STRUCTURE_TYPE_WSI_MEMORY_RS2_SCANOUT_MESA:
++         rs2_scanout = ext;
++         break;
 +#endif
 +
        default:
           vk_debug_ignored_stype(sType);
           break;
-@@ -1932,6 +1953,22 @@ VkResult anv_AllocateMemory(
+@@ -1874,6 +1903,10 @@ VkResult anv_AllocateMemory(
+     */
+    if (wsi_info)
+       alloc_flags |= ANV_BO_ALLOC_SCANOUT;
++#ifdef __RS2__
++   if (rs2_scanout)
++      alloc_flags |= ANV_BO_ALLOC_SCANOUT | ANV_BO_ALLOC_EXTERNAL;
++#endif
+ 
+    struct anv_image *image = dedicated_info ?
+                              anv_image_from_handle(dedicated_info->image) :
+@@ -1932,6 +1965,22 @@ VkResult anv_AllocateMemory(
        goto success;
     }
  
@@ -3771,6 +3898,30 @@ index 61729cc..5b3762d 100644
     /* The Vulkan spec permits handleType to be 0, in which case the struct is
      * ignored.
      */
+@@ -2060,6 +2109,23 @@ VkResult anv_AllocateMemory(
+    if (result != VK_SUCCESS)
+       goto fail;
+ 
++#ifdef __RS2__
++   if (rs2_scanout) {
++      struct drm_i915_gem_caching caching = {
++         .handle = mem->bo->gem_handle,
++         .caching = I915_CACHING_NONE,
++      };
++      if (intel_ioctl(device->fd, DRM_IOCTL_I915_GEM_SET_CACHING, &caching)) {
++         anv_device_release_bo(device, mem->bo);
++         result = vk_error(device, VK_ERROR_OUT_OF_DEVICE_MEMORY);
++         goto fail;
++      }
++      *rs2_scanout->gem_handle = mem->bo->gem_handle;
++      *rs2_scanout->fd = device->fd;
++      *rs2_scanout->scanout = rs2drmScanout;
++   }
++#endif
++
+    if (image && image->vk.wsi_legacy_scanout) {
+       /* Some legacy (non-modifiers) consumers need the tiling to be set on
+        * the BO.  In this case, we have a dedicated allocation.
 diff --git a/src/intel/vulkan/anv_instance.c b/src/intel/vulkan/anv_instance.c
 index c623279..98728d8 100644
 --- a/src/intel/vulkan/anv_instance.c
@@ -4017,10 +4168,10 @@ index 0000000..1f4034a
 +)
 diff --git a/src/rs2drm/xf86drm.h b/src/rs2drm/xf86drm.h
 new file mode 100644
-index 0000000..510bc41
+index 0000000..d61c304
 --- /dev/null
 +++ b/src/rs2drm/xf86drm.h
-@@ -0,0 +1,183 @@
+@@ -0,0 +1,185 @@
 +/*
 + * Copyright 2026 rs2 authors
 + * SPDX-License-Identifier: MIT
@@ -4142,6 +4293,8 @@ index 0000000..510bc41
 +int rs2drmDup(int fd);
 +int rs2drmIsDevice(int fd);
 +int rs2drmScreenBo(int fd, uint32_t stride, uint32_t height, uint32_t *name);
++int rs2drmScanout(int fd, uint32_t handle, uint32_t width, uint32_t height,
++                  uint32_t stride);
 +
 +int drmIoctl(int fd, unsigned long request, void *arg);
 +int drmCommandNone(int fd, unsigned long drmCommandIndex);
@@ -4206,10 +4359,10 @@ index 0000000..510bc41
 +#endif
 diff --git a/src/rs2drm/xf86drm_rs2.c b/src/rs2drm/xf86drm_rs2.c
 new file mode 100644
-index 0000000..d83f3c3
+index 0000000..a9fe8d6
 --- /dev/null
 +++ b/src/rs2drm/xf86drm_rs2.c
-@@ -0,0 +1,855 @@
+@@ -0,0 +1,868 @@
 +/*
 + * Copyright 2026 rs2 authors
 + * SPDX-License-Identifier: MIT
@@ -4231,6 +4384,7 @@ index 0000000..d83f3c3
 +#define RS2_MIN(a, b) ((a) < (b) ? (a) : (b))
 +#define RS2_GEM_CLOSE 0x80
 +#define RS2_SCREEN_BO 0x81
++#define RS2_SCANOUT 0x84
 +#define RS2_GEM_OPEN 0x82
 +#define RS2_SYNCOBJ_CREATE 0x90
 +#define RS2_SYNCOBJ_DESTROY 0x91
@@ -4363,6 +4517,18 @@ index 0000000..d83f3c3
 +      return -1;
 +   *name = arg[2];
 +   return 0;
++}
++
++int
++rs2drmScanout(int fd, uint32_t handle, uint32_t width, uint32_t height,
++              uint32_t stride)
++{
++   if (!rs2drmIsDevice(fd)) {
++      errno = EBADF;
++      return -1;
++   }
++   uint32_t arg[4] = { handle, width, height, stride };
++   return rs2_call(fd, RS2_SCANOUT, arg);
 +}
 +
 +int
@@ -6227,10 +6393,10 @@ index 4518281..585f8a1 100644
      *
      * Initialized by vk_image_create/init() to DRM_FORMAT_MOD_INVALID.  It's
 diff --git a/src/vulkan/util/vk_internal_exts.h b/src/vulkan/util/vk_internal_exts.h
-index fb16443..23e0084 100644
+index fb16443..a0b3b4f 100644
 --- a/src/vulkan/util/vk_internal_exts.h
 +++ b/src/vulkan/util/vk_internal_exts.h
-@@ -89,6 +89,21 @@ struct wsi_surface_supported_counters {
+@@ -89,6 +89,36 @@ struct wsi_surface_supported_counters {
  #define VK_STRUCTURE_TYPE_WSI_SURFACE_SUPPORTED_COUNTERS_MESA_cast \
     struct wsi_surface_supported_counters
  
@@ -6247,6 +6413,21 @@ index fb16443..23e0084 100644
 +
 +#define VK_STRUCTURE_TYPE_WSI_MEMORY_RS2_SCREEN_MESA_cast \
 +   struct wsi_memory_rs2_screen_info
++
++#define VK_STRUCTURE_TYPE_WSI_MEMORY_RS2_SCANOUT_MESA \
++   (VkStructureType)1000001010
++
++struct wsi_memory_rs2_scanout_info {
++    VkStructureType sType;
++    const void *pNext;
++    uint32_t *gem_handle;
++    int *fd;
++    int (**scanout)(int fd, uint32_t handle, uint32_t width, uint32_t height,
++                    uint32_t stride);
++};
++
++#define VK_STRUCTURE_TYPE_WSI_MEMORY_RS2_SCANOUT_MESA_cast \
++   struct wsi_memory_rs2_scanout_info
 +#endif
 +
  /**
@@ -6361,10 +6542,10 @@ index 3d2cd7d..5f53e99 100644
                             VkPhysicalDevice physical_device);
 diff --git a/src/vulkan/wsi/wsi_common_rs2.c b/src/vulkan/wsi/wsi_common_rs2.c
 new file mode 100644
-index 0000000..af0f458
+index 0000000..603ea74
 --- /dev/null
 +++ b/src/vulkan/wsi/wsi_common_rs2.c
-@@ -0,0 +1,950 @@
+@@ -0,0 +1,1053 @@
 +/*
 + * Copyright 2021 Red Hat, Inc.
 + * Copyright 2026 rs2 authors
@@ -6701,6 +6882,15 @@ index 0000000..af0f458
 +   uint32_t screen_rows;
 +   VkBuffer screen_buf;
 +   VkDeviceMemory screen_mem;
++   VkBuffer flip_buf[3];
++   VkDeviceMemory flip_mem[3];
++   uint32_t flip_handle[3];
++   int flip_fd;
++   int (*flip_scanout)(int fd, uint32_t handle, uint32_t width,
++                       uint32_t height, uint32_t stride);
++   uint32_t flip_stride;
++   unsigned flip_next;
++   bool no_flip;
 +   VkCommandPool cmd_pool;
 +   uint32_t cmd_family;
 +   VkCommandBuffer cmd;
@@ -6791,12 +6981,87 @@ index 0000000..af0f458
 +}
 +
 +static void
++wsi_rs2_free_flip(struct wsi_rs2_swapchain *chain)
++{
++   const struct wsi_device *wsi = chain->base.wsi;
++   VkDevice dev = chain->base.device;
++
++   for (unsigned i = 0; i < ARRAY_SIZE(chain->flip_buf); i++) {
++      if (chain->flip_buf[i])
++         wsi->DestroyBuffer(dev, chain->flip_buf[i], &chain->base.alloc);
++      if (chain->flip_mem[i])
++         wsi->FreeMemory(dev, chain->flip_mem[i], &chain->base.alloc);
++      chain->flip_buf[i] = VK_NULL_HANDLE;
++      chain->flip_mem[i] = VK_NULL_HANDLE;
++   }
++   chain->flip_stride = 0;
++}
++
++static VkResult
++wsi_rs2_flip_buffers(struct wsi_rs2_swapchain *chain)
++{
++   const struct wsi_device *wsi = chain->base.wsi;
++   VkDevice dev = chain->base.device;
++   VkResult result = VK_SUCCESS;
++
++   if (chain->flip_stride)
++      return VK_SUCCESS;
++   uint32_t stride = (chain->extent.width * 4 + 63) & ~63u;
++   for (unsigned i = 0; i < ARRAY_SIZE(chain->flip_buf); i++) {
++      const VkBufferCreateInfo buffer_info = {
++         .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
++         .size = (VkDeviceSize)stride * chain->extent.height,
++         .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT,
++         .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
++      };
++      result = wsi->CreateBuffer(dev, &buffer_info, &chain->base.alloc,
++                                 &chain->flip_buf[i]);
++      if (result != VK_SUCCESS)
++         break;
++      VkMemoryRequirements reqs;
++      wsi->GetBufferMemoryRequirements(dev, chain->flip_buf[i], &reqs);
++      const struct wsi_memory_rs2_scanout_info scanout_info = {
++         .sType = VK_STRUCTURE_TYPE_WSI_MEMORY_RS2_SCANOUT_MESA,
++         .gem_handle = &chain->flip_handle[i],
++         .fd = &chain->flip_fd,
++         .scanout = &chain->flip_scanout,
++      };
++      const VkMemoryAllocateInfo memory_info = {
++         .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
++         .pNext = &scanout_info,
++         .allocationSize = reqs.size,
++         .memoryTypeIndex = __builtin_ffs(reqs.memoryTypeBits) - 1,
++      };
++      chain->flip_handle[i] = 0;
++      result = reqs.memoryTypeBits ?
++         wsi->AllocateMemory(dev, &memory_info, &chain->base.alloc,
++                             &chain->flip_mem[i]) :
++         VK_ERROR_FEATURE_NOT_PRESENT;
++      if (result == VK_SUCCESS && (!chain->flip_handle[i] || !chain->flip_scanout))
++         result = VK_ERROR_FEATURE_NOT_PRESENT;
++      if (result == VK_SUCCESS)
++         result = wsi->BindBufferMemory(dev, chain->flip_buf[i],
++                                        chain->flip_mem[i], 0);
++      if (result != VK_SUCCESS)
++         break;
++   }
++   if (result != VK_SUCCESS) {
++      wsi_rs2_free_flip(chain);
++      return result;
++   }
++   chain->flip_stride = stride;
++   chain->flip_next = 0;
++   return VK_SUCCESS;
++}
++
++static void
 +wsi_rs2_free_direct(struct wsi_rs2_swapchain *chain)
 +{
 +   const struct wsi_device *wsi = chain->base.wsi;
 +   VkDevice dev = chain->base.device;
 +
 +   wsi_rs2_free_screen(chain);
++   wsi_rs2_free_flip(chain);
 +   if (chain->host_buf)
 +      wsi->DestroyBuffer(dev, chain->host_buf, &chain->base.alloc);
 +   if (chain->host_mem)
@@ -7000,6 +7265,24 @@ index 0000000..af0f458
 +      return false;
 +   if (!Rs2WinDirectBegin(chain->hwnd, info))
 +      return false;
++   if (info[0] == 0 && info[1] == 0 && info[2] == info[6] &&
++       info[3] == info[7] && chain->extent.width == info[2] &&
++       chain->extent.height == info[3] && !chain->no_flip) {
++      if (wsi_rs2_flip_buffers(chain) != VK_SUCCESS) {
++         chain->no_flip = true;
++      } else {
++         unsigned i = chain->flip_next;
++         if (wsi_rs2_copy_to_buffer(chain, image, chain->flip_buf[i],
++                                    info[2], info[3], chain->flip_stride,
++                                    0) == VK_SUCCESS &&
++             chain->flip_scanout(chain->flip_fd, chain->flip_handle[i],
++                                 info[2], info[3], chain->flip_stride) == 0) {
++            chain->flip_next = (i + 1) % ARRAY_SIZE(chain->flip_buf);
++            Rs2WinDirectEnd(chain->hwnd, false);
++            return true;
++         }
++      }
++   }
 +   uint32_t w = MIN2(info[2], chain->extent.width);
 +   uint32_t h = MIN2(info[3], chain->extent.height);
 +   uint32_t stride = info[4], offset = info[5], rows = info[7];
@@ -7206,6 +7489,7 @@ index 0000000..af0f458
 +   chain->hwnd = ((VkIcdSurfaceRs2 *)icd_surface)->hwnd;
 +   chain->extent = pCreateInfo->imageExtent;
 +   chain->no_direct = debug_get_bool_option("RS2_VK_NO_DIRECT", false);
++   chain->no_flip = debug_get_bool_option("RS2_VK_NO_FLIP", false);
 +   chain->device_images = !wsi_device->sw && wsi_device->rs2_screen_import &&
 +                          !debug_get_bool_option("RS2_VK_CPU_IMAGES", false);
 +
