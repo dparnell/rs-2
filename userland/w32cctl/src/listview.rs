@@ -211,6 +211,55 @@ struct Lv {
     in_layout: bool,
     /// The scroll bars shown (vertical, horizontal).
     bars: (bool, bool),
+    /// The small icon and list views' cell width (`small_cell`), and the
+    /// font's height (font, height), measured once: every item's place
+    /// needs them, and measuring every item's text for each took a paint
+    /// of 100 items a second (`forget_sizes` when they may change).
+    cell_w: core::cell::Cell<Option<i32>>,
+    font_h: core::cell::Cell<Option<(u32, i32)>>,
+}
+
+/// Measure the cell width and the font again (items, their text, the
+/// font, the image lists or the extended style changed).
+fn forget_sizes(t: &Lv) {
+    t.cell_w.set(None);
+    t.font_h.set(None);
+}
+
+/// Messages after which `forget_sizes`.
+fn changes_sizes(m: u32) -> bool {
+    matches!(
+        m,
+        LVM_SETITEMA
+            | LVM_SETITEMW
+            | LVM_SETITEMTEXTA
+            | LVM_SETITEMTEXTW
+            | LVM_INSERTITEMA
+            | LVM_INSERTITEMW
+            | LVM_DELETEITEM
+            | LVM_DELETEALLITEMS
+            | LVM_SETITEMCOUNT
+            | LVM_SORTITEMS
+            | LVM_SORTITEMSEX
+            | LVM_SETIMAGELIST
+            | LVM_SETEXTENDEDLISTVIEWSTYLE
+            | LVM_REDRAWITEMS
+            | LVM_UPDATE
+            | WM_SETFONT
+            | 0x001a // WM_SETTINGCHANGE
+    )
+}
+
+/// The font's height, measured once.
+fn lv_font_height(h: u32, t: &Lv) -> i32 {
+    if let Some((f, fh)) = t.font_h.get() {
+        if f == t.font {
+            return fh;
+        }
+    }
+    let fh = font_height(h, t.font);
+    t.font_h.set(Some((t.font, fh)));
+    fh
 }
 
 fn st(h: u32) -> Option<&'static mut Lv> {
@@ -243,7 +292,7 @@ fn header_height(h: u32, t: &Lv) -> i32 {
 }
 
 fn row_height(h: u32, t: &Lv) -> i32 {
-    let fh = font_height(h, t.font);
+    let fh = lv_font_height(h, t);
     let (_, sy) = img_size(t.images[1]);
     let (_, sty) = img_size(t.images[2]);
     let check = if t.ext & LVS_EX_CHECKBOXES != 0 { 14 } else { 0 };
@@ -256,12 +305,22 @@ fn icon_cell(h: u32, t: &Lv) -> (i32, i32) {
         return t.spacing;
     }
     let (ix, iy) = img_size(t.images[0]);
-    let fh = font_height(h, t.font);
+    let fh = lv_font_height(h, t);
     ((ix + 43).max(75), iy.max(32) + 2 * fh + 12)
 }
 
-/// A small icon or list view's cell width: the widest item.
+/// A small icon or list view's cell width: the widest item (measured
+/// once, see `forget_sizes`).
 fn small_cell(h: u32, t: &Lv) -> i32 {
+    if let Some(w) = t.cell_w.get() {
+        return w;
+    }
+    let w = measure_cell(h, t);
+    t.cell_w.set(Some(w));
+    w
+}
+
+fn measure_cell(h: u32, t: &Lv) -> i32 {
     let fd = FontDc::new(h, t.font);
     let (sx, _) = img_size(t.images[1]);
     let mut w = 0;
@@ -686,6 +745,7 @@ fn insert(h: u32, p: u32, wide: bool) -> u32 {
     }
     let param = it.param;
     t.items.insert(i, it);
+    forget_sizes(t);
     if t.mark >= i as i32 {
         t.mark += 1;
     }
@@ -704,6 +764,7 @@ fn delete(h: u32, i: usize) -> bool {
     let Some(t) = st(h) else { return false };
     if i < t.items.len() {
         t.items.remove(i);
+        forget_sizes(t);
     }
     if t.mark > i as i32 {
         t.mark -= 1;
@@ -1309,6 +1370,7 @@ fn sort(h: u32, f: u32, lp: u32, by_index: bool) {
     });
     let Some(t) = st(h) else { return };
     t.items = idx.into_iter().map(|i| items[i].clone()).collect();
+    forget_sizes(t);
     invalidate(h);
 }
 
@@ -1347,6 +1409,19 @@ fn header_notify(h: u32, l: u32) -> Option<u32> {
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn Rs2CctlListViewProc(h: u32, m: u32, w: u32, l: u32) -> u32 {
+    // Before (a notification on the way may paint) and after the change.
+    let sizes = changes_sizes(m);
+    if sizes {
+        st(h).map(|t| forget_sizes(t));
+    }
+    let r = list_view_proc(h, m, w, l);
+    if sizes {
+        st(h).map(|t| forget_sizes(t));
+    }
+    r
+}
+
+fn list_view_proc(h: u32, m: u32, w: u32, l: u32) -> u32 {
     match m {
         WM_NCCREATE => {
             set_state(h, Lv {
@@ -1372,6 +1447,8 @@ pub extern "stdcall" fn Rs2CctlListViewProc(h: u32, m: u32, w: u32, l: u32) -> u
                 anchor: -1,
                 in_layout: false,
                 bars: (false, false),
+                cell_w: core::cell::Cell::new(None),
+                font_h: core::cell::Cell::new(None),
             });
             return unsafe { DefWindowProcW(h, m, w, l) };
         }

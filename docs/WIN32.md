@@ -466,6 +466,19 @@ told otherwise); `cargo xtask build` puts them on drive C: as
     unless `TVS_NOSCROLL`, as Windows' does: the program need not set
     `WS_VSCROLL`.
 
+  WHEEL32 also logs how long each control takes to paint. `WHEEL32
+  check` runs layout checks on the list mode's cells, which follow the
+  widest item and the font: a longer item or text widens them, the font
+  makes them taller, and they narrow again after a delete, the old text
+  or the old font (`wheel32 checks: 0 failed of 7`). The list view
+  measures the cell width and the font's height once and again after
+  any change to them (`forget_sizes`). Before, every item's place
+  measured every item's text with a new DC, so a list-mode paint of
+  100 items took 1.1 s under QEMU; now 50 ms (report view 30 ms).
+  `WHEEL32 quit=N` ends it after N seconds, for the profiler
+  (`profile=WHEEL32.EXE`, started from `CMD /K`: the report comes when
+  the process ends, which as init it does not get to).
+
   Tested: `cargo xtask run --init "RS2\WHEEL32.EXE"` with `{mouse_abs}`
   and `{wheel down}`, and the horizontal wheel through the PS/2 mouse
   (`-- -machine vmport=off`, `{mouse_move}` to the list view,

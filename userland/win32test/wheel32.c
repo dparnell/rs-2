@@ -1,6 +1,8 @@
 /* WHEEL32: the mouse wheel in Win32 programs. A multi-line EDIT, a
  * LISTBOX, a tree view and a list view (list mode, or report mode with
- * "WHEEL32 report") of 100 lines each; every WM_MOUSEWHEEL
+ * "WHEEL32 report") of 100 lines each ("quit=N" ends it after N
+ * seconds, for the profiler: profile=WHEEL32.EXE; "check" runs the list
+ * view's layout checks below and logs "wheel32 checks: N failed"); every WM_MOUSEWHEEL
  * (WM_MOUSEHWHEEL) one of them or the main window gets is logged
  * (OutputDebugString, so it reaches the kernel log) with where each has
  * scrolled to after it. Turn the wheel with xtask's {wheel down} over
@@ -12,6 +14,7 @@
 #include <commctrl.h>
 #include <stdio.h>
 #include <string.h>
+#include <stdlib.h>
 
 #ifndef WM_MOUSEWHEEL
 #define WM_MOUSEWHEEL 0x020a
@@ -73,6 +76,15 @@ static LRESULT CALLBACK sub_proc(HWND h, UINT m, WPARAM w, LPARAM l)
         return 0;
     if (m == WM_MOUSEWHEEL || m == WM_MOUSEHWHEEL)
         logwheel(subs[i].name, m, w, l);
+    if (m == WM_PAINT) {
+        /* How long the control takes to paint. */
+        DWORD t0 = GetTickCount();
+        char b[80];
+        r = CallWindowProcA(subs[i].old, h, m, w, l);
+        snprintf(b, sizeof b, "wheel32 %s paint %lu ms", subs[i].name, (unsigned long)(GetTickCount() - t0));
+        OutputDebugStringA(b);
+        return r;
+    }
     r = CallWindowProcA(subs[i].old, h, m, w, l);
     if (m == WM_MOUSEWHEEL || m == WM_MOUSEHWHEEL)
         logpos();
@@ -83,9 +95,85 @@ static LRESULT CALLBACK wnd(HWND h, UINT m, WPARAM w, LPARAM l)
 {
     if (m == WM_MOUSEWHEEL || m == WM_MOUSEHWHEEL)
         logwheel("main", m, w, l);
+    if (m == WM_TIMER && w == 1)
+        DestroyWindow(h);
     if (m == WM_DESTROY)
         PostQuitMessage(0);
     return DefWindowProcA(h, m, w, l);
+}
+
+/* An item's cell in the list view (LVIR_BOUNDS). */
+static RECT cell(int i)
+{
+    RECT r = {0};
+    r.left = LVIR_BOUNDS;
+    SendMessageA(lv, LVM_GETITEMRECT, i, (LPARAM)&r);
+    return r;
+}
+
+static int failed, checks;
+
+static void check(const char *what, int ok)
+{
+    char b[120];
+    checks++;
+    if (!ok)
+        failed++;
+    snprintf(b, sizeof b, "wheel32 %s: %s", ok ? "PASS" : "FAIL", what);
+    OutputDebugStringA(b);
+}
+
+static void set_text(int i, char *s)
+{
+    LVITEMA it = {0};
+    it.iSubItem = 0;
+    it.pszText = s;
+    SendMessageA(lv, LVM_SETITEMTEXTA, i, (LPARAM)&it);
+}
+
+/* The list mode's cells follow the widest item and the font: the list
+ * view measures them once and again after each change (W32CCTL's
+ * forget_sizes). */
+static void list_checks(void)
+{
+    LVITEMA it = {0};
+    HFONT big, old;
+    RECT r0 = cell(0), r;
+    int w0 = r0.right - r0.left, h0 = r0.bottom - r0.top;
+    char b[100];
+
+    set_text(5, "a much longer entry than the others");
+    r = cell(0);
+    check("a longer text widens the cells", r.right - r.left > w0);
+    set_text(5, "entry 5");
+    r = cell(0);
+    check("the text back narrows them again", r.right - r.left == w0);
+    it.mask = LVIF_TEXT;
+    it.iItem = 100;
+    it.pszText = "another much longer entry than the others";
+    SendMessageA(lv, LVM_INSERTITEMA, 0, (LPARAM)&it);
+    r = cell(0);
+    check("a longer item inserted widens the cells", r.right - r.left > w0);
+    SendMessageA(lv, LVM_DELETEITEM, 100, 0);
+    r = cell(0);
+    check("deleting it narrows them again", r.right - r.left == w0);
+    big = CreateFontA(-28, 0, 0, 0, FW_NORMAL, 0, 0, 0, ANSI_CHARSET, 0, 0, 0, 0, "Arial");
+    old = (HFONT)SendMessageA(lv, WM_GETFONT, 0, 0);
+    SendMessageA(lv, WM_SETFONT, (WPARAM)big, TRUE);
+    r = cell(0);
+    check("a bigger font makes taller and wider cells", r.bottom - r.top > h0 && r.right - r.left > w0);
+    SendMessageA(lv, WM_SETFONT, (WPARAM)old, TRUE);
+    r = cell(0);
+    check("the font back makes them as before", r.bottom - r.top == h0 && r.right - r.left == w0);
+    DeleteObject(big);
+    SendMessageA(lv, LVM_DELETEALLITEMS, 0, 0);
+    it.iItem = 0;
+    it.pszText = "x";
+    SendMessageA(lv, LVM_INSERTITEMA, 0, (LPARAM)&it);
+    r = cell(0);
+    check("after deleting all, a short item has a narrow cell", r.right - r.left < w0);
+    snprintf(b, sizeof b, "wheel32 checks: %d failed of %d", failed, checks);
+    OutputDebugStringA(b);
 }
 
 int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
@@ -165,6 +253,10 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
         GetSystemMetrics(SM_MOUSEWHEELPRESENT));
     OutputDebugStringA(b);
     logpos();
+    if (strstr(cmd, "check") && !report)
+        list_checks();
+    if (strstr(cmd, "quit="))
+        SetTimer(f, 1, atoi(strstr(cmd, "quit=") + 5) * 1000, NULL);
     while (GetMessageA(&msg, NULL, 0, 0) > 0) {
         TranslateMessage(&msg);
         DispatchMessageA(&msg);
