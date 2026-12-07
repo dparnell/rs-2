@@ -134,7 +134,17 @@ fn init(args: &str) -> bool {
     let t0 = time::uptime_ms();
 
     c.check("kernel DDK version matches", rs2_ddk::kernel_version() == (rs2_ddk::DDK_MAJOR, rs2_ddk::DDK_MINOR));
-    c.check("arguments are empty at boot", args.is_empty());
+    // Empty from the boot loader; CONFIG.SYS passes the words after the
+    // file name (DEVICE=DDKTEST.KMD /X).
+    if !args.is_empty() {
+        log!("ddktest: arguments \"{args}\"");
+    }
+    c.check("arguments have no NUL", !args.contains('\0'));
+    // DEVICE=DDKTEST.KMD /PANIC: test the kernel's backtrace through a
+    // module's frames (docs/MODULES.md, "Debugging").
+    if args.split_whitespace().any(|w| w.eq_ignore_ascii_case("/PANIC")) {
+        panic_now();
+    }
 
     // The heap, through the allocator that forwards to ddk_alloc.
     let v: Vec<u32> = (0..10_000).collect();
@@ -204,4 +214,9 @@ fn init(args: &str) -> bool {
         }
     }
     c.failed == 0
+}
+
+#[inline(never)]
+fn panic_now() -> ! {
+    panic!("ddktest: /PANIC asked for");
 }

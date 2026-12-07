@@ -2,8 +2,9 @@
 //!
 //! Read from the root of the boot drive at start-up, as OS/2 does. The
 //! statements that matter to the kernel today are applied; device driver
-//! statements (BASEDEV, DEVICE, IFS) are recorded because native drivers
-//! take their place.
+//! statements (BASEDEV, DEVICE, IFS) are recorded: those naming a loadable
+//! module (`.KMD`) load it (`kmod::load_config_modules`), IBM's drivers are
+//! ignored because native drivers take their place.
 
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -41,7 +42,8 @@ pub struct Config {
     pub video_colors: Option<u32>,
     /// VIRTUALADDRESSLIMIT=MB: the end of the high memory arenas.
     pub virtual_address_limit: Option<String>,
-    /// Driver statements we do not load (BASEDEV/DEVICE/IFS).
+    /// Driver statements (BASEDEV/DEVICE/IFS), as "KEY=VALUE": only the
+    /// ones naming a `.KMD` module are loaded.
     pub drivers: Vec<String>,
     /// DISKCACHE=, whose block cache is the one under every volume.
     pub diskcache: Option<String>,

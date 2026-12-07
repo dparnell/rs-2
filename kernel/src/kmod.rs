@@ -9,8 +9,14 @@
 //! of physical memory; only then are the pages mapped at the module's
 //! address in [`BASE`]'s region, each with its final permissions (text
 //! read-only and executable, everything else no-execute, written only
-//! where a writable segment lies). Pages are never remapped, so no other
-//! CPU can hold a stale translation. Then the module's `init` runs.
+//! where a writable segment lies and not in the RELRO part, which is
+//! final once relocated). Pages are never remapped, so no other CPU can
+//! hold a stale translation. Then the module's `init` runs.
+//!
+//! Modules come from two places: the boot loader's (`\RS2\MODULES` on the
+//! EFI system partition, [`load_boot_modules`], before any driver) and
+//! CONFIG.SYS's `BASEDEV=` and `DEVICE=` lines naming a `.KMD` file
+//! ([`load_config_modules`], once C: is there).
 //!
 //! Modules are not unloaded: interrupt handlers, threads and network
 //! adapters they registered keep pointing into them.
@@ -46,6 +52,9 @@ pub struct Loaded {
     pub info: &'static ModuleInfo,
     /// The PCI functions it drives (checked to lie in the image).
     pub pci_ids: &'static [PciMatch],
+    /// Its `init` failed: kept for backtraces (threads or handlers it
+    /// set up may still run), offered no devices.
+    pub failed: bool,
 }
 
 /// A module's PCI driver, as the registry offers functions to it.
@@ -60,7 +69,7 @@ pub fn pci_drivers() -> Vec<PciModule> {
     LOADED
         .lock()
         .iter()
-        .filter(|m| !m.pci_ids.is_empty())
+        .filter(|m| !m.pci_ids.is_empty() && !m.failed)
         .filter_map(|m| Some(PciModule { file: m.file.clone(), ids: m.pci_ids, probe: m.info.probe? }))
         .collect()
 }
@@ -71,6 +80,7 @@ pub static LOADED: SpinLock<Vec<Loaded>> = SpinLock::new(Vec::new());
 const ET_DYN: u16 = 3;
 const PT_LOAD: u32 = 1;
 const PT_DYNAMIC: u32 = 2;
+const PT_GNU_RELRO: u32 = 0x6474_e552;
 const PF_X: u32 = 1;
 const PF_W: u32 = 2;
 
@@ -240,6 +250,7 @@ pub fn load(file: &str, data: &[u8], args: &str) -> Result<String, String> {
     }
     let mut segs = Vec::new();
     let mut dynamic = None;
+    let mut relro = (0, 0);
     for i in 0..phnum {
         let o = phoff + i * phentsize;
         let (Some(ty), Some(flags), Some(offset), Some(vaddr), Some(filesz), Some(memsz)) =
@@ -255,6 +266,7 @@ pub fn load(file: &str, data: &[u8], args: &str) -> Result<String, String> {
                 segs.push(Seg { vaddr, offset, filesz, memsz, flags });
             }
             PT_DYNAMIC => dynamic = Some(vaddr),
+            PT_GNU_RELRO => relro = (vaddr, vaddr.saturating_add(memsz)),
             _ => {}
         }
     }
@@ -320,11 +332,19 @@ pub fn load(file: &str, data: &[u8], args: &str) -> Result<String, String> {
             img.free();
             return fail("segment outside the image");
         }
-        let first = (s.vaddr / PAGE) as usize;
-        let last = ((s.vaddr + s.memsz).div_ceil(PAGE) as usize).min(pages);
-        for p in first..last {
-            img.write[p] |= s.flags & PF_W != 0;
-            img.exec[p] |= s.flags & PF_X != 0;
+        let (start, end) = (s.vaddr, s.vaddr + s.memsz);
+        let pages_of = |a: u64, b: u64| ((a / PAGE) as usize).min(pages)..(b.div_ceil(PAGE) as usize).min(pages);
+        for x in &mut img.exec[pages_of(start, end)] {
+            *x |= s.flags & PF_X != 0;
+        }
+        // Writable where the segment lies outside RELRO (the GOT and
+        // `.data.rel.ro`, written only by the relocations below).
+        if s.flags & PF_W != 0 {
+            for (a, b) in [(start, end.min(relro.0)), (start.max(relro.1), end)] {
+                if a < b {
+                    img.write[pages_of(a, b)].fill(true);
+                }
+            }
         }
     }
 
@@ -439,14 +459,18 @@ pub fn load(file: &str, data: &[u8], args: &str) -> Result<String, String> {
     };
     crate::println!("kmod: {file}: {name}, DDK {major}.{minor}, at {base:#x}, {} KB, {} PCI matches", size / 1024, pci_ids.len());
 
+    // Listed before init runs, so a backtrace through init names it.
+    LOADED.lock().push(Loaded { file: String::from(file), name: name.clone(), base, size, info, pci_ids, failed: false });
     if let Some(init) = info.init {
         let r = unsafe { init(args.as_ptr(), args.len()) };
         if r != 0 {
             // Its memory stays: init may have left threads or handlers.
+            if let Some(m) = LOADED.lock().iter_mut().find(|m| m.base == base) {
+                m.failed = true;
+            }
             return fail(&alloc::format!("initialisation failed ({r})"));
         }
     }
-    LOADED.lock().push(Loaded { file: String::from(file), name: name.clone(), base, size, info, pci_ids });
     Ok(name)
 }
 
@@ -454,13 +478,17 @@ pub fn load(file: &str, data: &[u8], args: &str) -> Result<String, String> {
 /// `\RS2\MODULES`), unless the command line says `rs2nomod`.
 pub fn load_boot_modules() {
     let info = crate::boot_info();
-    if info.cmdline().split_whitespace().any(|w| w.eq_ignore_ascii_case("rs2nomod")) {
+    if skipped(None) {
         crate::println!("kmod: rs2nomod: modules not loaded");
         return;
     }
     for m in info.modules() {
         let file = m.name();
         if !file.to_ascii_uppercase().ends_with(".KMD") {
+            continue;
+        }
+        if skipped(Some(file)) {
+            crate::println!("kmod: {file}: not loaded (rs2nomod)");
             continue;
         }
         let data = unsafe { core::slice::from_raw_parts(phys::phys_to_virt(m.base), m.len as usize) };
@@ -470,9 +498,95 @@ pub fn load_boot_modules() {
     }
 }
 
-/// The module holding `addr`, and the offset in it (backtraces).
-#[allow(dead_code)] // backtraces (docs/MODULES.md, step 5)
-pub fn locate(addr: u64) -> Option<(String, u64)> {
-    let l = LOADED.try_lock()?;
-    l.iter().find(|m| (m.base..m.base + m.size).contains(&addr)).map(|m| (m.file.clone(), addr - m.base))
+/// Whether the command line keeps the module `file` from loading:
+/// `rs2nomod` keeps all of them (`file` None asks only that),
+/// `rs2nomod=A.KMD,B.KMD` the ones named.
+fn skipped(file: Option<&str>) -> bool {
+    crate::boot_info().cmdline().split_whitespace().any(|w| {
+        if w.eq_ignore_ascii_case("rs2nomod") {
+            return true;
+        }
+        match (file, w.get(..9)) {
+            (Some(f), Some(k)) if k.eq_ignore_ascii_case("rs2nomod=") => w[9..].split(',').any(|n| n.eq_ignore_ascii_case(f)),
+            _ => false,
+        }
+    })
+}
+
+/// The `.KMD` file a CONFIG.SYS `BASEDEV=`/`DEVICE=` statement names
+/// ("BASEDEV=PCNET.KMD" as `config::Config::drivers` keeps it), and the
+/// words after it.
+fn module_line(line: &str) -> Option<(&str, &str)> {
+    let (key, val) = line.split_once('=')?;
+    if !(key.trim().eq_ignore_ascii_case("BASEDEV") || key.trim().eq_ignore_ascii_case("DEVICE")) {
+        return None;
+    }
+    let val = val.trim();
+    let (path, args) = val.split_once(char::is_whitespace).map_or((val, ""), |(p, a)| (p, a.trim()));
+    path.to_ascii_uppercase().ends_with(".KMD").then_some((path, args))
+}
+
+/// Whether a CONFIG.SYS driver statement loads a module.
+pub fn is_module_line(line: &str) -> bool {
+    module_line(line).is_some()
+}
+
+/// Load the modules CONFIG.SYS names (`BASEDEV=PCNET.KMD`,
+/// `DEVICE=C:\DRIVERS\X.KMD /ARG`), then offer the PCI functions still
+/// without a driver to them. A name without a path is looked for in
+/// `C:\OS2\BOOT`; the words after it go to the module's `init`. A module
+/// already loaded under the same file name (from the boot loader) is not
+/// loaded twice. `lines` are the statements as `config::Config::drivers`
+/// keeps them ("BASEDEV=PCNET.KMD").
+pub fn load_config_modules(lines: &[String]) {
+    let mut new: Vec<String> = Vec::new();
+    for line in lines {
+        let Some((path, args)) = module_line(line) else { continue };
+        let file = path.rsplit(['\\', '/', ':']).next().unwrap_or(path).to_ascii_uppercase();
+        if skipped(None) || skipped(Some(&file)) {
+            crate::println!("kmod: {file}: not loaded (rs2nomod)");
+            continue;
+        }
+        if LOADED.lock().iter().any(|m| m.file.eq_ignore_ascii_case(&file)) {
+            crate::println!("kmod: {file}: already loaded");
+            continue;
+        }
+        let full = if path.contains(':') {
+            String::from(path)
+        } else if let Some(p) = path.strip_prefix('\\') {
+            alloc::format!("C:\\{p}")
+        } else if path.contains('\\') {
+            alloc::format!("C:\\{path}")
+        } else {
+            alloc::format!("C:\\OS2\\BOOT\\{path}")
+        };
+        let Some(data) = crate::fs::read_file(&full) else {
+            crate::println!("kmod: {file}: {full} not found");
+            continue;
+        };
+        match load(&file, &data, args) {
+            Ok(_) => new.push(file),
+            Err(e) => crate::println!("kmod: {e}"),
+        }
+    }
+    if !new.is_empty() {
+        crate::drivers::offer_to_modules(&new);
+    }
+}
+
+/// Call `f` with the file of the module holding `addr` and the offset in
+/// it (backtraces). Allocates nothing and does not wait for the lock: it
+/// runs on the panic path.
+pub fn locate(addr: u64, f: impl FnOnce(&str, u64)) -> bool {
+    if !(BASE..END).contains(&addr) {
+        return false;
+    }
+    let Some(l) = LOADED.try_lock() else { return false };
+    match l.iter().find(|m| (m.base..m.base + m.size).contains(&addr)) {
+        Some(m) => {
+            f(&m.file, addr - m.base);
+            true
+        }
+        None => false,
+    }
 }

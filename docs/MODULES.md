@@ -1,9 +1,11 @@
 # Loadable kernel modules (design)
 
-Status: steps 1-4 of the [plan](#plan) done: the DDK crate, the kernel's
-exports, the module loader, the PCI driver registry, and the first real
-driver as a module: the AMD PCnet Ethernet driver is `PCNET.KMD`
-(`modules/pcnet`), no longer part of the kernel. December 2026.
+Status: steps 1-5 of the [plan](#plan) done: the DDK crate, the kernel's
+exports, the module loader, the PCI driver registry, the first real
+driver as a module (the AMD PCnet Ethernet driver is `PCNET.KMD`,
+`modules/pcnet`, no longer part of the kernel), and loading from
+CONFIG.SYS's `BASEDEV=`/`DEVICE=` lines, module frames in backtraces and
+read-only RELRO. December 2026.
 
 Before this work every hardware driver was compiled into the kernel (`kernel/src/drivers/`,
 about 4.7 MB of code and read-only data in the release build together with the
@@ -144,8 +146,10 @@ map: segments copied, relocations applied. Only then is each page mapped,
 once, with its final permissions: executable only where a `PF_X` segment
 lies, writable only where a `PF_W` one does, everything global. Since no
 page is ever remapped, no other CPU can hold a stale translation and no TLB
-shootdown is needed. Not done yet: the RELRO part (`.data.rel.ro`, the GOT)
-stays writable, since it shares the writable segment.
+shootdown is needed. The RELRO part (`PT_GNU_RELRO`: the GOT and
+`.data.rel.ro`, written only by the relocations) is mapped read-only too;
+rust-lld ends it on a page boundary, so only the pages of `.data` and
+`.bss` stay writable (PCNET.KMD has none: all 32 KB are read-only).
 
 `ddk_virt_to_phys` works on any kernel address: the physical map by
 arithmetic, the heap and modules' own statics through the page tables.
@@ -227,20 +231,29 @@ handlers can be set up in `probe`; they fire once interrupts are on.
    `ddk::init` and before `drivers::init`, so they are there before any disk
    driver has run. `bootinfo` has room for 16 modules (`MAX_MODULES`),
    `C.IMG` included.
-2. **CONFIG.SYS** is read once C: is mounted. Each `BASEDEV=` or `DEVICE=`
+2. **CONFIG.SYS (done)** is read once C: is mounted (`boot::start`, before
+   the network starts). Each `BASEDEV=` or `DEVICE=`
    line naming a `.KMD` file loads it from the path given, or from
    `C:\OS2\BOOT` when the name has no path (where OS/2 keeps `BASEDEV`
    drivers). Arguments after the name are passed to `init` as a string, as
    OS/2 passes them to a driver. Lines naming IBM's drivers stay recorded and
-   ignored, as now.
-3. After CONFIG.SYS, matching runs again for the PCI functions still without
-   a driver, so a NIC or sound card module loaded from C: finds its device.
+   ignored, as now. A module already loaded under the same file name (by
+   the boot loader) is not loaded again (`kmod: PCNET.KMD: already
+   loaded`); a missing file is logged (`kmod: X.KMD: C:\OS2\BOOT\X.KMD not
+   found`). `kmod::load_config_modules`.
+3. **Second pass (done).** After CONFIG.SYS, the PCI functions still without
+   a driver are offered to the modules it loaded (`registry::offer_free`),
+   so a NIC or sound card module loaded from C: finds its device. The
+   built-in drivers are not asked again.
 
 A module that fails to load (bad magic, unsupported DDK version, a symbol not
 exported, `init` returning an error) is logged and skipped; boot continues.
 `rs2nomod` on the kernel command line (any case) skips all modules, as a
 way out of a module that crashes the system at boot (the Recovery Choices
-could offer it too). A refused module's address range is not reused.
+could offer it too); `rs2nomod=PCNET.KMD,X.KMD` skips only those, from
+either place. A refused module's address range is not reused. A module
+whose `init` fails stays listed (marked failed, offered no devices), since
+threads or handlers it set up may still run.
 
 The kernel log shows what happened:
 
@@ -253,11 +266,23 @@ ddktest: 16 checks passed, 0 failed (PCI 00:00.0 is 8086:29c0)
 
 ## Debugging
 
-- Each loaded module's file, name and address range are in `kmod::LOADED`;
-  `kmod::locate(addr)` gives the module and offset of an address (it takes
-  the lock with `try_lock`, for the panic path). Still to do: the backtrace
-  printer (`main.rs`, `backtrace`) using it, so a frame inside a module
-  prints as `PCNET.KMD+0x1a2c`, and the crash screen's QR report too.
+- Each loaded module's file, name and address range are in `kmod::LOADED`
+  (listed before its `init` runs); `kmod::locate(addr, f)` gives the
+  module and offset of an address without allocating and with `try_lock`,
+  for the panic path. The backtrace printer (`main.rs`, `backtrace`) uses
+  it, so a frame inside a module prints as `DDKTEST2.KMD+0x2d9d`, in the
+  log and so in the crash screen's QR report. `DEVICE=DDKTEST.KMD /PANIC`
+  makes DDKTEST panic in `init`, to see one:
+
+  ```text
+  KERNEL PANIC: panicked at kernel/src/ddk.rs:125:5:
+  module: panicked at src/lib.rs:221:5:
+  ddktest: /PANIC asked for
+  backtrace: 0xffffffff8039c3dc 0xffffffff8005c92c DDKTEST2.KMD+0x5ae2 DDKTEST2.KMD+0x711c DDKTEST2.KMD+0x2d9d DDKTEST2.KMD+0x31ec 0xffffffff800e3251 ...
+  ```
+
+  `llvm-nm -n target/modules/DDKTEST.KMD` turns the offsets into
+  `rust_begin_unwind`, `panic_fmt`, `panic_now` and the module's init.
 - The kernel log names each module as it loads: file, name, DDK version,
   base address, size.
 - `MODLIST` (a small text-mode program over a new `DosQuerySysInfo`-style
@@ -330,7 +355,15 @@ ddktest: 16 checks passed, 0 failed (PCI 00:00.0 is 8086:29c0)
    install (`install /disk:1 /new:jfs /yes`) booted from NVMe loads
    PCNET.KMD from its ESP and gets a DHCP lease.
 5. **CONFIG.SYS loading** from C:, the second matching pass, backtrace
-   symbols, read-only RELRO. About 1-2 days.
+   symbols, read-only RELRO. About 1-2 days. **Done** (December 2026).
+   Tested under QEMU with `--net pcnet --cmdline rs2nomod=PCNET.KMD` and
+   a CONFIG.SYS with `BASEDEV=PCNET2.KMD` (a copy in `C:\OS2\BOOT`),
+   `DEVICE=\RS2\TEST\DDKTEST2.KMD /hello world`, a missing module and
+   `BASEDEV=PCNET.KMD`: the boot copy is skipped, PCNET2.KMD loads from C:,
+   gets 00:02.0 in the second pass and a DHCP lease, DDKTEST2 gets its
+   arguments and passes its checks, the missing file and the skipped one
+   are logged. QEMU's `info mem` shows PCNET.KMD all read-only and only
+   DDKTEST's data page writable; `/PANIC` gives the backtrace above.
 6. **Sound and block classes.** The `audio::Output`/`Input` refactor to
    traits and the vtables, then ES137x (506 lines) as the second proof module.
    About 3 days.

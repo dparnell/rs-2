@@ -9,8 +9,9 @@
 //! next one. Virtio functions nobody took go to the virtio driver
 //! afterwards (it sets up all of them together).
 //!
-//! [`CLAIMS`] records who took what: the resource manager shows it, and a
-//! later pass (CONFIG.SYS modules) only offers what is still free.
+//! [`CLAIMS`] records who took what: the resource manager shows it, and
+//! the second pass, for modules CONFIG.SYS loads ([`offer_free`]), only
+//! offers what is still free.
 
 use alloc::string::String;
 use alloc::sync::Arc;
@@ -231,12 +232,44 @@ fn ddk_device(d: &pci::Device) -> rs2_ddk::PciDevice {
     }
 }
 
+/// The PCI functions `drivers::init` found, for the second pass.
+static FUNCTIONS: SpinLock<Vec<pci::Device>> = SpinLock::new(Vec::new());
+
 /// Offer `d` to the modules (`mods`, from [`crate::kmod::pci_drivers`]),
 /// then to the built-in drivers. Returns the driver that took it.
 pub fn offer(d: &pci::Device, mods: &[crate::kmod::PciModule], found: &mut Storage) -> Option<String> {
+    {
+        let mut f = FUNCTIONS.lock();
+        if !f.iter().any(|x| (x.bus, x.dev, x.func) == (d.bus, d.dev, d.func)) {
+            f.push(*d);
+        }
+    }
     if claim_of(d).is_some() {
         return None;
     }
+    if let Some(m) = offer_modules(d, mods) {
+        return Some(m);
+    }
+    for b in BUILTIN.iter().filter(|b| (b.matches)(d)) {
+        if (b.probe)(d, found) {
+            claim(d, b.name, false);
+            return Some(String::from(b.name));
+        }
+    }
+    None
+}
+
+/// The second pass: offer every PCI function still without a driver to
+/// the modules (after CONFIG.SYS loaded more). The built-in drivers had
+/// their turn.
+pub fn offer_free(mods: &[crate::kmod::PciModule]) {
+    let free: Vec<pci::Device> = FUNCTIONS.lock().iter().filter(|d| claim_of(d).is_none()).copied().collect();
+    for d in &free {
+        offer_modules(d, mods);
+    }
+}
+
+fn offer_modules(d: &pci::Device, mods: &[crate::kmod::PciModule]) -> Option<String> {
     let pd = ddk_device(d);
     for m in mods.iter().filter(|m| m.ids.iter().any(|id| id.matches(&pd))) {
         let r = unsafe { (m.probe)(&pd) };
@@ -246,12 +279,6 @@ pub fn offer(d: &pci::Device, mods: &[crate::kmod::PciModule], found: &mut Stora
             return Some(m.file.clone());
         }
         crate::println!("kmod: {} declined {}", m.file, d.bdf());
-    }
-    for b in BUILTIN.iter().filter(|b| (b.matches)(d)) {
-        if (b.probe)(d, found) {
-            claim(d, b.name, false);
-            return Some(String::from(b.name));
-        }
     }
     None
 }

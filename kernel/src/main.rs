@@ -261,6 +261,9 @@ pub mod boot {
         if let Some(lp) = &cfg.libpath {
             crate::fs::set_libpath(lp);
         }
+        // BASEDEV=/DEVICE= modules, before the network starts: a NIC
+        // module's adapter is there for it.
+        crate::kmod::load_config_modules(&cfg.drivers);
         start_network(cmdline, cfg.network.as_deref());
         crate::net::wlan::start();
         crate::bootdiag::stage("network");
@@ -296,8 +299,9 @@ pub mod boot {
         if !env.iter().any(|e| e.starts_with("OS2_SHELL=")) {
             env.push(alloc::format!("OS2_SHELL={shell_path}"));
         }
-        if !cfg.drivers.is_empty() {
-            crate::println!("config.sys: {} driver statements handled by native drivers", cfg.drivers.len());
+        let ibm = cfg.drivers.iter().filter(|l| !crate::kmod::is_module_line(l)).count();
+        if ibm != 0 {
+            crate::println!("config.sys: {ibm} driver statements handled by native drivers");
         }
         let mut background: Vec<(String, String)> = cfg.run.iter().map(|(p, a)| (find_program(p), a.clone())).collect();
         // The PM shell's SYS_DLLS LoadOneTime list: REXXINIT starts the
@@ -424,7 +428,10 @@ pub fn backtrace(mut rbp: u64) {
             break;
         }
         let ret = unsafe { *((rbp + 8) as *const u64) };
-        log::print_unlocked(format_args!(" {ret:#x}"));
+        // A frame in a loadable module: "PCNET.KMD+0x1a2c".
+        if !kmod::locate(ret, |file, off| log::print_unlocked(format_args!(" {file}+{off:#x}"))) {
+            log::print_unlocked(format_args!(" {ret:#x}"));
+        }
         rbp = unsafe { *(rbp as *const u64) };
     }
     log::print_unlocked(format_args!("\n"));

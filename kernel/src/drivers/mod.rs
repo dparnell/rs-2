@@ -162,6 +162,13 @@ fn holds_kernel(p: &part::Partition) -> bool {
 /// Find storage, scan partitions and assign drive letters: hard disk
 /// volumes first (primary partitions, then logical drives), then optical
 /// drives — the order OS/2 uses.
+/// After CONFIG.SYS loaded modules (the files `new`): offer them the PCI
+/// functions no driver took (docs/MODULES.md, "Loading").
+pub fn offer_to_modules(new: &[alloc::string::String]) {
+    let mods: Vec<_> = crate::kmod::pci_drivers().into_iter().filter(|m| new.contains(&m.file)).collect();
+    registry::offer_free(&mods);
+}
+
 pub fn init() {
     let devs = pci::enumerate();
     crate::println!("pci: {} functions", devs.len());
