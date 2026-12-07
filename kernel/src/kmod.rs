@@ -18,15 +18,22 @@
 //! CONFIG.SYS's `BASEDEV=` and `DEVICE=` lines naming a `.KMD` file
 //! ([`load_config_modules`], once C: is there).
 //!
-//! Modules are not unloaded: interrupt handlers, threads and network
-//! adapters they registered keep pointing into them.
+//! Unloading ([`unload`], for modules with an `exit` entry, DDK 1.2):
+//! every call the kernel makes into a module (its NIC, sound and disk
+//! tables, its interrupt handlers) goes through the module's [`Gate`].
+//! Unloading closes the gate and waits for calls under way, has the
+//! module stop its hardware and threads (`exit`), takes away its
+//! interrupt handlers, lets it free what is left (`cleanup`), and unmaps
+//! the image. Its address range is not reused.
 
 use alloc::string::String;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 
 use rs2_ddk::{ModuleInfo, PciMatch};
 
-use crate::mm::paging::{self, GLOBAL, NO_EXEC, WRITABLE};
+use crate::mm::paging::{self, NO_EXEC, WRITABLE};
 use crate::mm::phys;
 use crate::sync::SpinLock;
 
@@ -39,6 +46,100 @@ const MAX_IMAGE: u64 = 64 << 20;
 
 /// Where the next module goes (each followed by an unmapped guard page).
 static NEXT: SpinLock<u64> = SpinLock::new(BASE);
+
+/// The way into a module: the kernel's calls into it pass while it is
+/// open, counted, and unloading waits for them.
+pub struct Gate {
+    pub id: u32,
+    /// Calls into the module's tables (NIC, sound, disk).
+    open: AtomicBool,
+    /// Calls of its interrupt handlers (closed after `exit`).
+    irq_open: AtomicBool,
+    inflight: AtomicUsize,
+    /// Its kernel threads still running, and their handles.
+    threads: AtomicUsize,
+    pub thread_handles: SpinLock<Vec<Arc<crate::task::thread::Thread>>>,
+    /// INTx handlers to remove from their lines: (handler, context).
+    pub intx: SpinLock<Vec<(fn(usize), usize)>>,
+    /// Its disks (the kernel's handles on them).
+    pub disks: SpinLock<Vec<Arc<dyn crate::fs::block::BlockDev>>>,
+}
+
+/// A call into a module under way (see [`Gate::enter`]).
+pub struct Pass<'a>(&'a Gate);
+
+impl Drop for Pass<'_> {
+    fn drop(&mut self) {
+        self.0.inflight.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+static NEXT_ID: AtomicU32 = AtomicU32::new(1);
+
+impl Gate {
+    fn new() -> Arc<Gate> {
+        Arc::new(Gate {
+            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+            open: AtomicBool::new(true),
+            irq_open: AtomicBool::new(true),
+            inflight: AtomicUsize::new(0),
+            threads: AtomicUsize::new(0),
+            thread_handles: SpinLock::new(Vec::new()),
+            intx: SpinLock::new(Vec::new()),
+            disks: SpinLock::new(Vec::new()),
+        })
+    }
+
+    fn pass(&self, open: &AtomicBool) -> Option<Pass<'_>> {
+        self.inflight.fetch_add(1, Ordering::SeqCst);
+        if open.load(Ordering::SeqCst) {
+            Some(Pass(self))
+        } else {
+            self.inflight.fetch_sub(1, Ordering::SeqCst);
+            None
+        }
+    }
+
+    /// Enter the module (a table call); None once it is being unloaded.
+    pub fn enter(&self) -> Option<Pass<'_>> {
+        self.pass(&self.open)
+    }
+
+    /// Enter its interrupt handler.
+    pub fn enter_irq(&self) -> Option<Pass<'_>> {
+        self.pass(&self.irq_open)
+    }
+
+    /// A module thread starts or ends.
+    pub fn thread_started(&self) {
+        self.threads.fetch_add(1, Ordering::SeqCst);
+    }
+    pub fn thread_ended(&self) {
+        self.threads.fetch_sub(1, Ordering::SeqCst);
+    }
+
+    /// Wait (up to `ms`) until `done`.
+    fn wait(ms: u64, done: impl Fn() -> bool) -> bool {
+        let end = crate::irq::uptime_ms() + ms;
+        while !done() {
+            if crate::irq::uptime_ms() >= end {
+                return false;
+            }
+            crate::task::sched::sleep_ms(2);
+        }
+        true
+    }
+}
+
+/// The gate of the module holding `addr` (a function a module hands the
+/// kernel: that is how the DDK tells which module is calling).
+pub fn gate_of(addr: usize) -> Option<Arc<Gate>> {
+    let a = addr as u64;
+    if !(BASE..END).contains(&a) {
+        return None;
+    }
+    LOADED.lock().iter().find(|m| (m.base..m.base + m.size).contains(&a)).map(|m| m.gate.clone())
+}
 
 /// A loaded module.
 pub struct Loaded {
@@ -55,6 +156,11 @@ pub struct Loaded {
     /// Its `init` failed: kept for backtraces (threads or handlers it
     /// set up may still run), offered no devices.
     pub failed: bool,
+    pub gate: Arc<Gate>,
+    /// Its frames, freed when it is unloaded.
+    frames: Vec<u64>,
+    exit: Option<unsafe extern "C" fn()>,
+    cleanup: Option<unsafe extern "C" fn()>,
 }
 
 /// A module's PCI driver, as the registry offers functions to it.
@@ -404,8 +510,7 @@ pub fn load(file: &str, data: &[u8], args: &str) -> Result<String, String> {
         img.free();
         return fail("no rs2_module (not built with rs2_ddk::module!)");
     };
-    let desc_size = core::mem::size_of::<ModuleInfo>() as u64;
-    if desc.value.checked_add(desc_size).is_none_or(|e| e > size) {
+    if desc.value.checked_add(rs2_ddk::MODULE_INFO_SIZE_1_0 as u64).is_none_or(|e| e > size) {
         img.free();
         return fail("rs2_module outside the image");
     }
@@ -415,7 +520,7 @@ pub fn load(file: &str, data: &[u8], args: &str) -> Result<String, String> {
         *b = unsafe { *phys::phys_to_virt(img.frames[(at / PAGE) as usize] + at % PAGE) };
     }
     let (magic, major, minor, dsize) = (u32le(&raw, 0).unwrap(), u16le(&raw, 4).unwrap(), u16le(&raw, 6).unwrap(), u32le(&raw, 8).unwrap());
-    if magic != rs2_ddk::MODULE_MAGIC || (dsize as u64) < desc_size {
+    if magic != rs2_ddk::MODULE_MAGIC || dsize < rs2_ddk::MODULE_INFO_SIZE_1_0 {
         img.free();
         return fail("rs2_module is not a module descriptor");
     }
@@ -427,7 +532,9 @@ pub fn load(file: &str, data: &[u8], args: &str) -> Result<String, String> {
     // Map it.
     let root = paging::kernel_root();
     for (p, &frame) in img.frames.iter().enumerate() {
-        let mut flags = GLOBAL;
+        // Not global: unloading unmaps it, and the other processors drop
+        // non-global translations when told to (smp::tlb_shootdown).
+        let mut flags = 0;
         if img.write[p] {
             flags |= WRITABLE;
         }
@@ -441,6 +548,12 @@ pub fn load(file: &str, data: &[u8], args: &str) -> Result<String, String> {
         }
     }
     let info: &'static ModuleInfo = unsafe { &*((base + desc.value) as *const ModuleInfo) };
+    // exit and cleanup from DDK 1.2 (a larger descriptor), in the image.
+    let (exit, cleanup) = if dsize as usize >= core::mem::size_of::<ModuleInfo>() && desc.value + core::mem::size_of::<ModuleInfo>() as u64 <= size {
+        (info.exit, info.cleanup)
+    } else {
+        (None, None)
+    };
     let in_image = |p: u64, len: usize| p >= base && p.checked_add(len as u64).is_some_and(|e| e <= base + size);
     let name = if in_image(info.name as u64, info.name_len) {
         core::str::from_utf8(unsafe { core::slice::from_raw_parts(info.name, info.name_len) }).map_or_else(|_| String::from(file), String::from)
@@ -460,7 +573,9 @@ pub fn load(file: &str, data: &[u8], args: &str) -> Result<String, String> {
     crate::println!("kmod: {file}: {name}, DDK {major}.{minor}, at {base:#x}, {} KB, {} PCI matches", size / 1024, pci_ids.len());
 
     // Listed before init runs, so a backtrace through init names it.
-    LOADED.lock().push(Loaded { file: String::from(file), name: name.clone(), base, size, info, pci_ids, failed: false });
+    let gate = Gate::new();
+    let frames = core::mem::take(&mut img.frames);
+    LOADED.lock().push(Loaded { file: String::from(file), name: name.clone(), base, size, info, pci_ids, failed: false, gate, frames, exit, cleanup });
     if let Some(init) = info.init {
         let r = unsafe { init(args.as_ptr(), args.len()) };
         if r != 0 {
@@ -590,4 +705,112 @@ pub fn locate(addr: u64, f: impl FnOnce(&str, u64)) -> bool {
         }
         None => false,
     }
+}
+
+/// Load the module file `path` (KMOD LOAD, Rs2ModLoad) with `args`, then
+/// offer it the PCI functions without a driver and mount its disks.
+pub fn load_path(path: &str, args: &str) -> Result<String, String> {
+    let file = path.rsplit(['\\', '/', ':']).next().unwrap_or(path).to_ascii_uppercase();
+    if LOADED.lock().iter().any(|m| m.file.eq_ignore_ascii_case(&file)) {
+        return Err(alloc::format!("{file}: already loaded"));
+    }
+    let data = crate::fs::read_file(path).ok_or_else(|| alloc::format!("{path} not found"))?;
+    let name = load(&file, &data, args)?;
+    crate::drivers::offer_to_modules(core::slice::from_ref(&file));
+    crate::drivers::mount_module_disks();
+    Ok(name)
+}
+
+/// The loaded modules, a line each: file, name, base, size in KB, and
+/// "unloadable" or "failed" (KMOD, Rs2ModList).
+pub fn list() -> String {
+    let mut s = String::new();
+    for m in LOADED.lock().iter() {
+        let mut flags = Vec::new();
+        if m.exit.is_some() {
+            flags.push("unloadable");
+        }
+        if m.failed {
+            flags.push("failed");
+        }
+        s += &alloc::format!("{}\t{}\t{:#x}\t{}\t{}\n", m.file, m.name, m.base, m.size / 1024, flags.join(","));
+    }
+    s
+}
+
+/// How long unloading waits for calls under way and for threads.
+const UNLOAD_WAIT_MS: u64 = 5000;
+
+/// Unload the module `file` ("PCNET.KMD"; KMOD UNLOAD, Rs2ModUnload).
+pub fn unload(file: &str) -> Result<(), String> {
+    let file = &*file.to_ascii_uppercase();
+    let fail = |why: &str| Err(alloc::format!("{file}: {why}"));
+    let (gate, exit, cleanup) = {
+        let l = LOADED.lock();
+        let Some(m) = l.iter().find(|m| m.file == file) else {
+            return fail("not loaded");
+        };
+        let (Some(exit), Some(cleanup)) = (m.exit, m.cleanup) else {
+            return fail("cannot be unloaded (no exit entry: built before DDK 1.2, or without exit:)");
+        };
+        (m.gate.clone(), exit, cleanup)
+    };
+
+    // Its disks: not while a volume on one is mounted.
+    let disks: Vec<_> = gate.disks.lock().clone();
+    if !disks.is_empty() {
+        let back = crate::drivers::forget_disks(&disks);
+        // Ours, the gate's and this list's: anything more is a volume.
+        if disks.iter().any(|d| Arc::strong_count(d) > 2) {
+            crate::drivers::restore_disks(back);
+            return fail("a volume on its disk is in use");
+        }
+    }
+
+    // No more calls into it; sound output detached first (it stops the
+    // hardware through the module).
+    crate::audio::detach_owner(gate.id);
+    gate.open.store(false, Ordering::SeqCst);
+    if !Gate::wait(UNLOAD_WAIT_MS, || gate.inflight.load(Ordering::SeqCst) == 0) {
+        return fail("calls into it do not finish; left loaded but closed");
+    }
+
+    // Its threads are told to end, and it stops its hardware.
+    for t in gate.thread_handles.lock().iter() {
+        crate::task::sched::kill(t);
+    }
+    unsafe { exit() };
+    if !Gate::wait(UNLOAD_WAIT_MS, || gate.threads.load(Ordering::SeqCst) == 0) {
+        return fail(&alloc::format!("{} of its threads do not end; left loaded but closed", gate.threads.load(Ordering::SeqCst)));
+    }
+
+    // Its interrupt handlers go.
+    gate.irq_open.store(false, Ordering::SeqCst);
+    for (h, ctx) in core::mem::take(&mut *gate.intx.lock()) {
+        crate::msi::remove_intx(h, ctx);
+    }
+    if !Gate::wait(UNLOAD_WAIT_MS, || gate.inflight.load(Ordering::SeqCst) == 0) {
+        return fail("an interrupt handler does not return; left loaded but closed");
+    }
+
+    // It frees what it registered; then the image goes.
+    unsafe { cleanup() };
+    crate::drivers::registry::release(file);
+    gate.disks.lock().clear();
+    gate.thread_handles.lock().clear();
+    let m = {
+        let mut l = LOADED.lock();
+        let Some(i) = l.iter().position(|m| m.gate.id == gate.id) else { return fail("vanished") };
+        l.remove(i)
+    };
+    let root = paging::kernel_root();
+    for p in 0..m.frames.len() as u64 {
+        paging::unmap(root, m.base + p * PAGE);
+    }
+    crate::smp::tlb_shootdown(u64::MAX);
+    for f in m.frames {
+        phys::free(f);
+    }
+    crate::println!("kmod: {file} unloaded");
+    Ok(())
 }

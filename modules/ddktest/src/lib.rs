@@ -29,6 +29,13 @@ rs2_ddk::module! {
     init: init,
     pci: [PciMatch::id(0x1234, 0x11e8), PciMatch::class(2, 0)],
     probe: probe,
+    exit: exit,
+}
+
+/// Unloading: the idle thread is told to end by the kernel (its wait
+/// returns); nothing else runs.
+fn exit() {
+    log!("ddktest: exit");
 }
 
 /// QEMU's edu device: its registers and an event for its interrupt.
@@ -144,6 +151,14 @@ fn init(args: &str) -> bool {
     // module's frames (docs/MODULES.md, "Debugging").
     if args.split_whitespace().any(|w| w.eq_ignore_ascii_case("/PANIC")) {
         panic_now();
+    }
+    // A thread that waits for good, until unloading ends it (KMOD UNLOAD:
+    // its wait returns and thread::stopping() says why).
+    if let Some(ev) = Event::new() {
+        thread::spawn("ddktest idle", move || {
+            let got = ev.wait(rs2_ddk::WAIT_FOREVER);
+            log!("ddktest: idle thread ends (event {got}, stopping {})", thread::stopping());
+        });
     }
     // DEVICE=DDKTEST.KMD /DISK: a 1 MB RAM disk (FAT12, HELLO.TXT) through
     // the block class.

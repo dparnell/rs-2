@@ -41,6 +41,7 @@ pub mod proc;
 pub mod pty;
 pub mod queue;
 pub mod resource;
+pub mod kmodapi;
 pub mod rs2api;
 pub mod signal;
 pub mod sockets;

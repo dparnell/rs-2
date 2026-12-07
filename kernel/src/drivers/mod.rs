@@ -168,6 +168,21 @@ pub fn offer_to_modules(new: &[alloc::string::String]) {
     registry::offer_free(&mods);
 }
 
+/// Take `devs` (a module's disks) out of the disk list; returns them, for
+/// [`restore_disks`].
+pub fn forget_disks(devs: &[Arc<dyn BlockDev>]) -> Vec<Arc<dyn BlockDev>> {
+    let same = |a: &Arc<dyn BlockDev>, b: &Arc<dyn BlockDev>| Arc::as_ptr(a) as *const u8 == Arc::as_ptr(b) as *const u8;
+    let mut l = DISKS.lock();
+    let gone: Vec<_> = l.iter().filter(|d| devs.iter().any(|x| same(d, x))).cloned().collect();
+    l.retain(|d| !devs.iter().any(|x| same(d, x)));
+    gone
+}
+
+/// Put back what [`forget_disks`] took.
+pub fn restore_disks(devs: Vec<Arc<dyn BlockDev>>) {
+    DISKS.lock().extend(devs);
+}
+
 /// Mount the volumes of disks modules registered after boot (CONFIG.SYS
 /// modules), as a USB stick's.
 pub fn mount_module_disks() {

@@ -33,7 +33,7 @@ extern crate alloc;
 /// Interface version: incompatible changes.
 pub const DDK_MAJOR: u16 = 1;
 /// Interface version: additions.
-pub const DDK_MINOR: u16 = 1;
+pub const DDK_MINOR: u16 = 2;
 
 /// Both version numbers in one word, as [`sig::ddk_version`] returns them.
 pub const fn version_word(major: u16, minor: u16) -> u32 {
@@ -139,7 +139,20 @@ pub struct ModuleInfo {
     /// Set up one matching PCI function: [`PROBE_TAKEN`] if the module now
     /// drives it, [`PROBE_DECLINED`] to leave it to another driver.
     pub probe: Option<unsafe extern "C" fn(dev: *const PciDevice) -> i32>,
+    /// DDK 1.2. Unloading, first part: stop the hardware (no more
+    /// interrupts or DMA) and tell the module's threads to end. The
+    /// kernel calls nothing in the module any more from now on but its
+    /// interrupt handlers (until the device is quiet) and
+    /// [`ModuleInfo::cleanup`]. None: the module cannot be unloaded.
+    pub exit: Option<unsafe extern "C" fn()>,
+    /// DDK 1.2. Unloading, last part, once its threads have returned and
+    /// its interrupt handlers are gone: free what is left (the objects it
+    /// registered with the kernel, DMA memory). Then the image goes.
+    pub cleanup: Option<unsafe extern "C" fn()>,
 }
+
+/// `ModuleInfo::size` of DDK 1.0 and 1.1 modules (no `exit`).
+pub const MODULE_INFO_SIZE_1_0: u32 = 64;
 
 // The descriptor is a static in a module: its pointers are to the module's
 // own read-only data.
@@ -410,6 +423,10 @@ api! {
     /// good. False when another sound device is in use.
     fn ddk_audio_register(out: *const AudioOutOps, out_ctx: *mut c_void, inp: *const AudioInOps, in_ctx: *mut c_void) -> bool;
 
+    /// DDK 1.2. The calling thread (one the module started) is asked to
+    /// end: the module is being unloaded. Its waits return early then.
+    fn ddk_thread_stopping() -> bool;
+
     /// DDK 1.1. Hand a disk (or a CD drive: `optical`) to the kernel.
     /// From a boot module, it is a drive like the built-in ones (its
     /// partitions get letters with theirs); from a module CONFIG.SYS
@@ -437,7 +454,7 @@ mod tests {
         assert_eq!(size_of::<AudioOutOps>(), 8 * 8);
         assert_eq!(size_of::<AudioInOps>(), 10 * 8);
         assert_eq!(size_of::<BlockOps>(), 6 * 8);
-        assert_eq!(size_of::<ModuleInfo>(), 64);
+        assert_eq!(size_of::<ModuleInfo>(), 80);
         assert_eq!(align_of::<ModuleInfo>(), 8);
     }
 

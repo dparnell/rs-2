@@ -58,6 +58,19 @@ rs2_ddk::module! {
     name: "AMD PCnet Ethernet",
     pci: [PciMatch::id(0x1022, 0x2000)],
     probe: probe,
+    exit: exit,
+}
+
+/// The adapters this module runs, for [`exit`].
+static RUNNING: SpinLock<Vec<(rs2_ddk::PciDevice, Arc<Pcnet>)>> = SpinLock::new(Vec::new());
+
+/// Unloading: stop every chip (no more DMA or interrupts). The kernel
+/// frees the adapters afterwards (`cleanup`).
+fn exit() {
+    for (d, nic) in core::mem::take(&mut *RUNNING.lock()) {
+        shut_down(&pci::Device(d), &nic.io.lock());
+        log!("{}: stopped", nic.name);
+    }
 }
 
 // CSR0 bits.
@@ -371,7 +384,8 @@ fn probe(d: &pci::Device) -> bool {
         _init: init,
         irq: AtomicBool::new(false),
     });
-    // The context stays valid: the network layer keeps the adapter for good.
+    // The context stays valid until the module is unloaded: the kernel
+    // takes the handler away before the adapter is freed.
     if let Some(irq) = rs2_ddk::irq::setup(d, rs2_ddk::IRQ_WANT_INTX, interrupt, Arc::as_ptr(&nic) as usize) {
         let gsi = irq.number;
         let mut io = nic.io.lock();
@@ -383,7 +397,14 @@ fn probe(d: &pci::Device) -> bool {
         nic.irq.store(true, Ordering::Relaxed);
         log!("{}: INTx on GSI {gsi}", nic.name);
     }
-    rs2_ddk::net::register(nic)
+    RUNNING.lock().push((d.0, nic.clone()));
+    if rs2_ddk::net::register(nic) {
+        true
+    } else {
+        let (d, nic) = RUNNING.lock().pop().unwrap();
+        shut_down(&pci::Device(d), &nic.io.lock());
+        false
+    }
 }
 
 /// INTx handler (the context is the Pcnet): acknowledge CSR0 and wake

@@ -276,6 +276,49 @@ kmod: DDKTEST.KMD: DDK self-test, DDK 1.0, at 0xffffe00000004000, 40 KB
 ddktest: 16 checks passed, 0 failed (PCI 00:00.0 is 8086:29c0)
 ```
 
+## Unloading
+
+Done (DDK 1.2, December 2026). A module that names an `exit` function in
+`rs2_ddk::module!` (`exit: exit`) can be unloaded; the macro also fills in
+`cleanup`. Modules built for DDK 1.0 and 1.1 load as before but cannot be
+unloaded. `KMOD` (`OS2\KMOD.EXE`, RS2API 800-802) lists the loaded
+modules, loads one (`KMOD LOAD C:\RS2\BOOT\MODULES\PCNET.KMD [args]`)
+and unloads one (`KMOD UNLOAD PCNET.KMD`).
+
+Every call the kernel makes into a module goes through the module's
+`kmod::Gate`: its NIC, sound and disk tables, and its interrupt handlers.
+The kernel tells which module registered something by the address of a
+function in the table it was given (`kmod::gate_of`). `kmod::unload`:
+
+1. A module with a mounted volume on one of its disks is refused (`a
+   volume on its disk is in use`).
+2. Its sound device, if it is the one in use, is stopped and detached
+   (streams closed); then the gate closes and the calls under way are
+   waited for. Its network adapter now reports no link and `gone`; a
+   module loaded again with the same MAC address takes the old interface
+   back (`eth0: link up`, the DHCP lease kept).
+3. Its threads are told to end (their waits return,
+   `rs2_ddk::thread::stopping()` is true) and its `exit` runs: it stops
+   its hardware. Unloading waits for its threads to return.
+4. Its interrupt handlers are taken away (INTx handlers off their lines;
+   an MSI vector stays assigned, its handler doing nothing).
+5. `cleanup` frees the objects it registered (the `rs2_ddk` wrappers
+   record them) and with them their DMA memory.
+6. Its PCI functions are free again (a module loaded later is offered
+   them), and its image is unmapped and freed. Module pages are no
+   longer global, so the other processors' TLBs are flushed by the usual
+   shootdown. Its address range is not reused.
+
+If calls or threads do not finish within 5 seconds the module stays,
+closed, and KMOD says why. What a module allocated and did not free in
+`exit` (heap, events) stays allocated.
+
+Tested under QEMU (`--net pcnet --sound es1370 -- -device edu`): DDKTEST
+unloads (its idle thread ends), PCNET.KMD and ES137X.KMD unload and load
+again from `C:\RS2\BOOT\MODULES`; PING reaches the gateway and AUDTEST
+with `audcheck.py` passes after the reload. DDKTEST loaded by KMOD with
+`/DISK` mounts its RAM disk and then refuses to unload.
+
 ## Debugging
 
 - Each loaded module's file, name and address range are in `kmod::LOADED`

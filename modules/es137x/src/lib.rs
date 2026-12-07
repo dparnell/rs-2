@@ -42,6 +42,19 @@ rs2_ddk::module! {
         PciMatch::id(0x1102, 0x8938),
     ],
     probe: probe,
+    exit: exit,
+}
+
+/// The chips this module runs (I/O base, control bits), for [`exit`].
+static RUNNING: rs2_ddk::sync::SpinLock<alloc::vec::Vec<(u16, u32)>> = rs2_ddk::sync::SpinLock::new(alloc::vec::Vec::new());
+
+/// Unloading: DACs, ADC and interrupts off (no more DMA into the rings,
+/// which the kernel frees afterwards).
+fn exit() {
+    for (io, ctrl) in core::mem::take(&mut *RUNNING.lock()) {
+        quiet(io, ctrl);
+        log!("es137x: I/O {io:#x} stopped");
+    }
 }
 
 const RING_BYTES: usize = RING_FRAMES * 4;
@@ -452,7 +465,16 @@ fn probe(dev: &pci::Device) -> bool {
         return false;
     }
     match bring_up(dev) {
-        Some((out, inp)) => audio::register(out, inp),
+        Some((out, inp)) => {
+            let (io, ctrl) = (out.io, out.ctrl);
+            if audio::register(out, inp) {
+                RUNNING.lock().push((io, ctrl));
+                true
+            } else {
+                quiet(io, ctrl);
+                false
+            }
+        }
         None => false,
     }
 }

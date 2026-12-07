@@ -206,6 +206,14 @@ pub fn setup_intx(dev: &pci::Device, handler: fn(usize), ctx: usize) -> Option<u
     Some(g.gsi)
 }
 
+/// Take a handler [`setup_intx`] added off its line (an unloaded
+/// module's). The line and its vector stay.
+pub fn remove_intx(handler: fn(usize), ctx: usize) {
+    for l in LINES.lock().iter_mut() {
+        l.handlers.retain(|&(h, c)| !(h as usize == handler as usize && c == ctx));
+    }
+}
+
 /// Program and unmask the INTx lines (from [`start`]).
 fn start_intx() {
     let lines = LINES.lock();

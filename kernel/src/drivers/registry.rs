@@ -272,6 +272,12 @@ fn offer_modules(d: &pci::Device, mods: &[crate::kmod::PciModule]) -> Option<Str
     None
 }
 
+/// The module `file` was unloaded: the functions it ran are free again
+/// (a module loaded later is offered them).
+pub fn release(file: &str) {
+    CLAIMS.lock().retain(|c| !(c.module && c.driver == file));
+}
+
 /// Mark virtio functions as the virtio driver's (it is given every
 /// unclaimed one at once).
 pub fn claim_virtio(devs: &[pci::Device]) {

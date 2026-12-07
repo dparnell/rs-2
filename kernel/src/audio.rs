@@ -201,6 +201,10 @@ pub trait AudioOut: Send {
     fn stop(&mut self);
     /// The driver's registers, for the log.
     fn diag(&self) -> alloc::string::String;
+    /// The loadable module behind it (`kmod::Gate::id`), 0 if built in.
+    fn owner(&self) -> u32 {
+        0
+    }
 }
 
 /// A sound driver's input: a ring of [`RING_FRAMES`] 16-bit stereo
@@ -403,6 +407,30 @@ pub fn present() -> bool {
 /// Whether the sound hardware records.
 pub fn has_input() -> bool {
     INPUT.load(Ordering::Acquire)
+}
+
+/// Module `id` is being unloaded: if the sound device is its, stop it and
+/// let it go. Streams are closed (their waiters return).
+pub fn detach_owner(id: u32) {
+    let mut m = MIXER.lock();
+    if m.out.as_ref().is_none_or(|o| o.owner() != id) {
+        return;
+    }
+    if let Some(mut i) = m.inp.take() {
+        i.stop();
+    }
+    if let Some(mut o) = m.out.take() {
+        o.stop();
+    }
+    m.cap = None;
+    m.streams.clear();
+    m.soft = None;
+    m.in_soft = None;
+    INPUT.store(false, Ordering::Release);
+    PRESENT.store(false, Ordering::Release);
+    drop(m);
+    WAITERS.wake_all();
+    crate::println!("audio: sound device detached (module unloaded)");
 }
 
 /// The driver found an output (and maybe an input): use it if it is the

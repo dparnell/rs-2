@@ -108,6 +108,7 @@ macro_rules! module {
         name: $name:expr
         $(, init: $init:path)?
         $(, pci: [$($m:expr),* $(,)?], probe: $probe:path)?
+        $(, exit: $exit:path)?
         $(,)?
     ) => {
         const __RS2_PCI: &[$crate::PciMatch] = &[$($($m),*)?];
@@ -127,8 +128,57 @@ macro_rules! module {
             pci_ids: __RS2_PCI.as_ptr(),
             pci_count: __RS2_PCI.len(),
             probe: $crate::__module_probe!($($probe)?),
+            exit: $crate::__module_exit!($($exit)?),
+            cleanup: $crate::__module_cleanup!($($exit)?),
         };
     };
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __module_exit {
+    () => {
+        None
+    };
+    ($exit:path) => {{
+        unsafe extern "C" fn __rs2_exit() {
+            $exit()
+        }
+        Some(__rs2_exit)
+    }};
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __module_cleanup {
+    () => {
+        None
+    };
+    ($exit:path) => {{
+        unsafe extern "C" fn __rs2_cleanup() {
+            $crate::release_registered();
+        }
+        Some(__rs2_cleanup)
+    }};
+}
+
+/// Objects handed to the kernel (a NIC, a sound output, a disk): the
+/// context pointer and what frees it, freed on unloading
+/// ([`ModuleInfo::cleanup`], after the kernel has let go of them).
+static REGISTERED: sync::SpinLock<alloc::vec::Vec<(usize, unsafe fn(usize))>> = sync::SpinLock::new(alloc::vec::Vec::new());
+
+pub(crate) fn keep_registered(ctx: usize, free: unsafe fn(usize)) {
+    REGISTERED.lock().push((ctx, free));
+}
+
+/// Free every object registered with the kernel (the module is being
+/// unloaded and the kernel calls none of them any more).
+#[doc(hidden)]
+pub fn release_registered() {
+    let all = core::mem::take(&mut *REGISTERED.lock());
+    for (ctx, free) in all {
+        unsafe { free(ctx) };
+    }
 }
 
 #[doc(hidden)]
@@ -418,6 +468,12 @@ pub mod thread {
     }
 
     /// Start a kernel thread running `f`.
+    /// The calling thread (one the module started) is asked to end: the
+    /// module is being unloaded.
+    pub fn stopping() -> bool {
+        unsafe { sys::ddk_thread_stopping() }
+    }
+
     pub fn spawn(name: &str, f: impl FnOnce() + Send + 'static) -> bool {
         let job: Box<Job> = Box::new(Box::new(f));
         let ctx = Box::into_raw(job) as usize;
@@ -625,7 +681,12 @@ pub mod net {
         };
         let ctx = Arc::into_raw(nic) as *mut c_void;
         let ok = unsafe { sys::ddk_net_register(&ops, ctx) };
-        if !ok {
+        if ok {
+            unsafe fn free<N>(c: usize) {
+                drop(unsafe { Arc::from_raw(c as *const N) });
+            }
+            crate::module::keep_registered(ctx as usize, free::<N>);
+        } else {
             drop(unsafe { Arc::from_raw(ctx as *const N) });
         }
         ok
@@ -778,7 +839,15 @@ pub mod audio {
         let ic = input.map_or(core::ptr::null_mut(), |i| Box::into_raw(Box::new(i)) as *mut c_void);
         let ip: *const AudioInOps = if ic.is_null() { core::ptr::null() } else { &i_ops };
         let ok = unsafe { sys::ddk_audio_register(&o_ops, oc, ip, ic) };
-        if !ok {
+        if ok {
+            unsafe fn free<T>(c: usize) {
+                drop(unsafe { Box::from_raw(c as *mut T) });
+            }
+            crate::module::keep_registered(oc as usize, free::<O>);
+            if !ic.is_null() {
+                crate::module::keep_registered(ic as usize, free::<I>);
+            }
+        } else {
             drop(unsafe { Box::from_raw(oc as *mut O) });
             if !ic.is_null() {
                 drop(unsafe { Box::from_raw(ic as *mut I) });
@@ -850,7 +919,12 @@ pub mod block {
         };
         let ctx = Arc::into_raw(disk) as *mut c_void;
         let ok = unsafe { sys::ddk_block_register(&ops, ctx, optical) };
-        if !ok {
+        if ok {
+            unsafe fn free<D>(c: usize) {
+                drop(unsafe { Arc::from_raw(c as *const D) });
+            }
+            crate::module::keep_registered(ctx as usize, free::<D>);
+        } else {
             drop(unsafe { Arc::from_raw(ctx as *const D) });
         }
         ok

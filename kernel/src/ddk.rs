@@ -18,6 +18,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use rs2_ddk::{AudioInOps, AudioOutOps, BlockOps, IrqHandler, IrqInfo, NicOps, PciDevice, RxSink, ThreadEntry};
 
 use crate::drivers::pci;
+use crate::kmod::{gate_of, Gate};
 use crate::sync::SpinLock;
 use crate::task::WaitQueue;
 
@@ -82,6 +83,7 @@ exports! {
     ddk_audio_present,
     ddk_audio_register,
     ddk_block_register,
+    ddk_thread_stopping,
 }
 
 /// The address of export `name`, for the module loader.
@@ -236,17 +238,24 @@ fn kernel_device(d: &PciDevice) -> pci::Device {
 struct ModuleIrq {
     handler: IrqHandler,
     ctx: usize,
+    gate: Arc<Gate>,
 }
 
 fn module_irq(ctx: usize) {
     let h = unsafe { &*(ctx as *const ModuleIrq) };
+    // Not once the module is unloading and has stopped its device.
+    let Some(_pass) = h.gate.enter_irq() else { return };
     unsafe { (h.handler)(h.ctx) };
 }
 
 unsafe extern "C" fn ddk_irq_setup(dev: *const PciDevice, want: u32, handler: IrqHandler, ctx: usize, out: *mut IrqInfo) -> bool {
     let d = kernel_device(unsafe { &*dev });
-    // Kept for good: an interrupt may still arrive for it.
-    let h = Box::into_raw(Box::new(ModuleIrq { handler, ctx })) as usize;
+    let Some(gate) = gate_of(handler as usize) else {
+        crate::println!("ddk: irq_setup: the handler is not in a module");
+        return false;
+    };
+    // Kept for good, also after unloading: an MSI vector stays assigned.
+    let h = Box::into_raw(Box::new(ModuleIrq { handler, ctx, gate: gate.clone() })) as usize;
     let mut info = IrqInfo::default();
     if want & (rs2_ddk::IRQ_WANT_MSIX | rs2_ddk::IRQ_WANT_MSI) != 0
         && let Some((v, kind)) = crate::msi::setup(&d, want & rs2_ddk::IRQ_WANT_MSIX != 0, module_irq, h)
@@ -258,6 +267,7 @@ unsafe extern "C" fn ddk_irq_setup(dev: *const PciDevice, want: u32, handler: Ir
         && let Some(gsi) = crate::msi::setup_intx(&d, module_irq, h)
     {
         info = IrqInfo { kind: rs2_ddk::IRQ_INTX, number: gsi };
+        gate.intx.lock().push((module_irq, h));
     }
     if info.kind == rs2_ddk::IRQ_NONE {
         drop(unsafe { Box::from_raw(h as *mut ModuleIrq) });
@@ -296,8 +306,8 @@ extern "C" fn ddk_uptime_ms() -> u64 {
 
 /// Whether module threads may run (see above).
 static THREADS_RUN: AtomicBool = AtomicBool::new(false);
-/// Threads modules asked for before that: name, entry, context.
-static HELD: SpinLock<Vec<(&'static str, ThreadEntry, usize)>> = SpinLock::new(Vec::new());
+/// Threads modules asked for before that: name, entry, context, module.
+static HELD: SpinLock<Vec<(&'static str, ThreadEntry, usize, Arc<Gate>)>> = SpinLock::new(Vec::new());
 /// Longest an event wait polls during boot.
 const BOOT_WAIT_MS: u64 = 10_000;
 
@@ -308,9 +318,21 @@ pub fn start_threads() {
         THREADS_RUN.store(true, Ordering::Release);
         core::mem::take(&mut *h)
     };
-    for (name, entry, ctx) in held {
-        crate::task::kthread::spawn(name, move || unsafe { entry(ctx) });
+    for (name, entry, ctx, gate) in held {
+        start_thread(name, entry, ctx, gate);
     }
+}
+
+/// Start a module thread, counted on its gate (unloading waits for it).
+fn start_thread(name: &'static str, entry: ThreadEntry, ctx: usize, gate: Arc<Gate>) {
+    let g = gate.clone();
+    let t = crate::task::kthread::spawn(name, move || {
+        unsafe { entry(ctx) };
+        g.thread_ended();
+    });
+    let mut h = gate.thread_handles.lock();
+    h.retain(|t| t.state() != crate::task::thread::State::Dead);
+    h.push(t);
 }
 
 fn threads_run() -> bool {
@@ -336,17 +358,27 @@ extern "C" fn ddk_yield() {
 }
 
 unsafe extern "C" fn ddk_thread_spawn(name: *const u8, len: usize, entry: ThreadEntry, ctx: usize) -> bool {
-    // Thread names are static; modules are not unloaded.
+    let Some(gate) = gate_of(entry as usize) else {
+        crate::println!("ddk: thread_spawn: the entry point is not in a module");
+        return false;
+    };
+    // Thread names are static (a few bytes left behind by an unloaded
+    // module).
     let name: &'static str = Box::leak(String::from(unsafe { text(name, len) }).into_boxed_str());
+    gate.thread_started();
     {
         let mut h = HELD.lock();
         if !threads_run() {
-            h.push((name, entry, ctx));
+            h.push((name, entry, ctx, gate));
             return true;
         }
     }
-    crate::task::kthread::spawn(name, move || unsafe { entry(ctx) });
+    start_thread(name, entry, ctx, gate);
     true
+}
+
+extern "C" fn ddk_thread_stopping() -> bool {
+    crate::task::sched::current_opt().is_some_and(|t| t.exit_requested())
 }
 
 /// An auto-reset event.
@@ -387,8 +419,11 @@ unsafe extern "C" fn ddk_event_wait(e: *mut c_void, timeout_ms: u64) -> bool {
 /// A module's network adapter as a `net::Nic`.
 struct ModuleNic {
     name: String,
+    /// Kept: a module loaded again takes its old interface by it.
+    mac: [u8; 6],
     ops: NicOps,
     ctx: usize,
+    gate: Arc<Gate>,
 }
 
 impl ModuleNic {
@@ -408,38 +443,45 @@ impl crate::net::Nic for ModuleNic {
     }
 
     fn mac(&self) -> [u8; 6] {
-        let mut m = [0u8; 6];
-        unsafe { (self.ops.mac)(self.ctx(), m.as_mut_ptr()) };
-        m
+        self.mac
     }
 
+    // After unloading: no link, nothing sent or received, gone.
+
     fn link_up(&self) -> bool {
+        let Some(_p) = self.gate.enter() else { return false };
         unsafe { (self.ops.link_up)(self.ctx()) }
     }
 
     fn mtu(&self) -> usize {
+        let Some(_p) = self.gate.enter() else { return 1500 };
         unsafe { (self.ops.mtu)(self.ctx()) }
     }
 
     fn send(&self, frame: &[u8]) -> bool {
+        let Some(_p) = self.gate.enter() else { return false };
         unsafe { (self.ops.send)(self.ctx(), frame.as_ptr(), frame.len()) }
     }
 
     fn receive(&self, f: &mut dyn FnMut(&[u8])) -> usize {
+        let Some(_p) = self.gate.enter() else { return 0 };
         let mut f = f;
         let sink: RxSink = rx_sink;
         unsafe { (self.ops.receive)(self.ctx(), sink, &mut f as *mut &mut dyn FnMut(&[u8]) as *mut c_void) }
     }
 
     fn rx_pending(&self) -> bool {
+        let Some(_p) = self.gate.enter() else { return false };
         unsafe { (self.ops.rx_pending)(self.ctx()) }
     }
 
     fn interrupt_driven(&self) -> bool {
+        let Some(_p) = self.gate.enter() else { return false };
         unsafe { (self.ops.interrupt_driven)(self.ctx()) }
     }
 
     fn gone(&self) -> bool {
+        let Some(_p) = self.gate.enter() else { return true };
         unsafe { (self.ops.gone)(self.ctx()) }
     }
 }
@@ -454,10 +496,16 @@ unsafe extern "C" fn ddk_net_register(ops: *const NicOps, ctx: *mut c_void) -> b
         return false;
     }
     let ops = unsafe { core::ptr::read(ops) };
+    let Some(gate) = gate_of(ops.send as usize) else {
+        crate::println!("ddk: net_register: the table is not a module's");
+        return false;
+    };
     let mut buf = [0u8; 64];
     let n = unsafe { (ops.name)(ctx, buf.as_mut_ptr(), buf.len()) }.min(buf.len());
     let name = String::from(unsafe { text(buf.as_ptr(), n) });
-    crate::net::register(Arc::new(ModuleNic { name, ops, ctx: ctx as usize }));
+    let mut mac = [0u8; 6];
+    unsafe { (ops.mac)(ctx, mac.as_mut_ptr()) };
+    crate::net::register(Arc::new(ModuleNic { name, mac, ops, ctx: ctx as usize, gate }));
     true
 }
 
@@ -479,6 +527,7 @@ struct ModuleAudioOut {
     ops: AudioOutOps,
     ctx: usize,
     ring: usize,
+    gate: Arc<Gate>,
 }
 
 impl crate::audio::AudioOut for ModuleAudioOut {
@@ -486,22 +535,31 @@ impl crate::audio::AudioOut for ModuleAudioOut {
         unsafe { core::slice::from_raw_parts_mut(self.ring as *mut i16, crate::audio::RING_FRAMES * 2) }
     }
     fn position(&self) -> usize {
+        let Some(_p) = self.gate.enter() else { return 0 };
         unsafe { (self.ops.position)(self.ctx as *mut c_void) % crate::audio::RING_FRAMES }
     }
     fn running(&self) -> bool {
+        let Some(_p) = self.gate.enter() else { return false };
         unsafe { (self.ops.running)(self.ctx as *mut c_void) }
     }
     fn rate(&self) -> u32 {
+        let Some(_p) = self.gate.enter() else { return 48000 };
         unsafe { (self.ops.rate)(self.ctx as *mut c_void) }
     }
     fn start(&mut self) {
+        let Some(_p) = self.gate.enter() else { return };
         unsafe { (self.ops.start)(self.ctx as *mut c_void) }
     }
     fn stop(&mut self) {
+        let Some(_p) = self.gate.enter() else { return };
         unsafe { (self.ops.stop)(self.ctx as *mut c_void) }
     }
     fn diag(&self) -> String {
+        let Some(_p) = self.gate.enter() else { return String::new() };
         module_diag(self.ops.diag, self.ctx)
+    }
+    fn owner(&self) -> u32 {
+        self.gate.id
     }
 }
 
@@ -510,6 +568,7 @@ struct ModuleAudioIn {
     ops: AudioInOps,
     ctx: usize,
     ring: usize,
+    gate: Arc<Gate>,
 }
 
 impl crate::audio::AudioIn for ModuleAudioIn {
@@ -517,27 +576,35 @@ impl crate::audio::AudioIn for ModuleAudioIn {
         unsafe { core::slice::from_raw_parts(self.ring as *const i16, crate::audio::RING_FRAMES * 2) }
     }
     fn position(&self) -> usize {
+        let Some(_p) = self.gate.enter() else { return 0 };
         unsafe { (self.ops.position)(self.ctx as *mut c_void) % crate::audio::RING_FRAMES }
     }
     fn running(&self) -> bool {
+        let Some(_p) = self.gate.enter() else { return false };
         unsafe { (self.ops.running)(self.ctx as *mut c_void) }
     }
     fn rate(&self) -> u32 {
+        let Some(_p) = self.gate.enter() else { return 48000 };
         unsafe { (self.ops.rate)(self.ctx as *mut c_void) }
     }
     fn start(&mut self) {
+        let Some(_p) = self.gate.enter() else { return };
         unsafe { (self.ops.start)(self.ctx as *mut c_void) }
     }
     fn stop(&mut self) {
+        let Some(_p) = self.gate.enter() else { return };
         unsafe { (self.ops.stop)(self.ctx as *mut c_void) }
     }
     fn sources(&self) -> u32 {
+        let Some(_p) = self.gate.enter() else { return 0 };
         unsafe { (self.ops.sources)(self.ctx as *mut c_void) }
     }
     fn set_source(&mut self, source: u32) -> u32 {
+        let Some(_p) = self.gate.enter() else { return 0 };
         unsafe { (self.ops.set_source)(self.ctx as *mut c_void, source) }
     }
     fn diag(&self) -> String {
+        let Some(_p) = self.gate.enter() else { return String::new() };
         module_diag(self.ops.diag, self.ctx)
     }
 }
@@ -560,16 +627,20 @@ unsafe extern "C" fn ddk_audio_register(out: *const AudioOutOps, out_ctx: *mut c
         return false;
     }
     let ops = unsafe { core::ptr::read(out) };
+    let Some(gate) = gate_of(ops.start as usize) else {
+        crate::println!("ddk: audio_register: the table is not a module's");
+        return false;
+    };
     let ring = unsafe { (ops.ring)(out_ctx) } as usize;
     if ring == 0 || !ring.is_multiple_of(2) {
         return false;
     }
-    let o: crate::audio::Output = Box::new(ModuleAudioOut { ops, ctx: out_ctx as usize, ring });
+    let o: crate::audio::Output = Box::new(ModuleAudioOut { ops, ctx: out_ctx as usize, ring, gate: gate.clone() });
     let i = (!inp.is_null())
         .then(|| {
             let ops = unsafe { core::ptr::read(inp) };
             let ring = unsafe { (ops.ring)(in_ctx) } as usize;
-            (ring != 0 && ring.is_multiple_of(2)).then(|| Box::new(ModuleAudioIn { ops, ctx: in_ctx as usize, ring }) as crate::audio::Input)
+            (ring != 0 && ring.is_multiple_of(2)).then(|| Box::new(ModuleAudioIn { ops, ctx: in_ctx as usize, ring, gate: gate.clone() }) as crate::audio::Input)
         })
         .flatten();
     // The first device only: another may have come in between.
@@ -584,6 +655,7 @@ struct ModuleDisk {
     ctx: usize,
     sector_size: usize,
     count: u64,
+    gate: Arc<Gate>,
 }
 
 impl ModuleDisk {
@@ -609,13 +681,16 @@ impl crate::fs::block::BlockDev for ModuleDisk {
     }
     fn read(&self, lba: u64, buf: &mut [u8]) -> Result<(), u32> {
         self.check(lba, buf.len())?;
+        let _p = self.gate.enter().ok_or(rs2_ddk::BLOCK_ERROR_NOT_READY)?;
         block_result(unsafe { (self.ops.read)(self.ctx as *mut c_void, lba, buf.as_mut_ptr(), buf.len()) })
     }
     fn write(&self, lba: u64, buf: &[u8]) -> Result<(), u32> {
         self.check(lba, buf.len())?;
+        let _p = self.gate.enter().ok_or(rs2_ddk::BLOCK_ERROR_NOT_READY)?;
         block_result(unsafe { (self.ops.write)(self.ctx as *mut c_void, lba, buf.as_ptr(), buf.len()) })
     }
     fn flush(&self) -> Result<(), u32> {
+        let _p = self.gate.enter().ok_or(rs2_ddk::BLOCK_ERROR_NOT_READY)?;
         block_result(unsafe { (self.ops.flush)(self.ctx as *mut c_void) })
     }
 }
@@ -639,6 +714,10 @@ unsafe extern "C" fn ddk_block_register(ops: *const BlockOps, ctx: *mut c_void, 
         return false;
     }
     let ops = unsafe { core::ptr::read(ops) };
+    let Some(gate) = gate_of(ops.read as usize) else {
+        crate::println!("ddk: block_register: the table is not a module's");
+        return false;
+    };
     let sector_size = unsafe { (ops.sector_size)(ctx) };
     let count = unsafe { (ops.sector_count)(ctx) };
     if !sector_size.is_power_of_two() || !(512..=65536).contains(&sector_size) {
@@ -646,6 +725,8 @@ unsafe extern "C" fn ddk_block_register(ops: *const BlockOps, ctx: *mut c_void, 
         return false;
     }
     crate::println!("ddk: module {} with {count} sectors of {sector_size} bytes", if optical { "CD drive" } else { "disk" });
-    NEW_DISKS.lock().push((Arc::new(ModuleDisk { ops, ctx: ctx as usize, sector_size, count }), optical));
+    let disk: Arc<dyn crate::fs::block::BlockDev> = Arc::new(ModuleDisk { ops, ctx: ctx as usize, sector_size, count, gate: gate.clone() });
+    gate.disks.lock().push(disk.clone());
+    NEW_DISKS.lock().push((disk, optical));
     true
 }

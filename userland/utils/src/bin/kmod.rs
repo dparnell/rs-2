@@ -1,0 +1,94 @@
+//! KMOD: list, load and unload loadable kernel modules (`.KMD`,
+//! docs/MODULES.md).
+//!
+//! ```text
+//! KMOD                         the loaded modules
+//! KMOD LOAD path [arguments]   load a module (arguments go to its init)
+//! KMOD UNLOAD file             unload one ("KMOD UNLOAD PCNET.KMD")
+//! ```
+#![no_std]
+#![no_main]
+extern crate alloc;
+use alloc::string::String;
+use alloc::vec::Vec;
+use utils::*;
+os2::entry!(main);
+
+unsafe extern "C" {
+    #[link_name = "RS2API.800"]
+    fn Rs2ModList(buf: *mut u8, cb: u32, needed: *mut u32) -> u32;
+    #[link_name = "RS2API.801"]
+    fn Rs2ModLoad(path: *const u8, args: *const u8, msg: *mut u8, cb: u32) -> u32;
+    #[link_name = "RS2API.802"]
+    fn Rs2ModUnload(file: *const u8, msg: *mut u8, cb: u32) -> u32;
+}
+
+fn sz(s: &str) -> Vec<u8> {
+    let mut v: Vec<u8> = s.bytes().collect();
+    v.push(0);
+    v
+}
+
+fn text(b: &[u8]) -> String {
+    b.iter().take_while(|&&c| c != 0).map(|&c| c as char).collect()
+}
+
+fn list() -> u32 {
+    let mut need = 0u32;
+    let mut buf = alloc::vec![0u8; 4096];
+    let mut rc = unsafe { Rs2ModList(buf.as_mut_ptr(), buf.len() as u32, &mut need) };
+    if rc == 111 {
+        buf = alloc::vec![0u8; need as usize];
+        rc = unsafe { Rs2ModList(buf.as_mut_ptr(), buf.len() as u32, &mut need) };
+    }
+    if rc != 0 {
+        error(rc);
+        return rc;
+    }
+    let t = text(&buf);
+    if t.is_empty() {
+        outln("No loadable kernel modules are loaded.");
+        return 0;
+    }
+    outln("File          Size  Base                Name");
+    for line in t.lines() {
+        let f: Vec<&str> = line.split('\t').collect();
+        if f.len() < 5 {
+            continue;
+        }
+        let flags = if f[4].is_empty() { String::new() } else { alloc::format!(" ({})", f[4]) };
+        outln(&alloc::format!("{:<12} {:>4}K  {:<18}  {}{}", f[0], f[3], f[2], f[1], flags));
+    }
+    0
+}
+
+fn main(s: &os2::Startup) -> u32 {
+    let a = args(s);
+    let mut msg = [0u8; 256];
+    match a.first().map(|x| x.to_ascii_uppercase()).as_deref() {
+        None => list(),
+        Some("LOAD") if a.len() >= 2 => {
+            let rest = a[2..].join(" ");
+            let rc = unsafe { Rs2ModLoad(sz(&a[1]).as_ptr(), sz(&rest).as_ptr(), msg.as_mut_ptr(), msg.len() as u32) };
+            if rc == 0 {
+                outln(&alloc::format!("Loaded {}.", text(&msg)));
+            } else {
+                eprint(&alloc::format!("KMOD: {}\r\n", text(&msg)));
+            }
+            rc
+        }
+        Some("UNLOAD") if a.len() == 2 => {
+            let rc = unsafe { Rs2ModUnload(sz(&a[1]).as_ptr(), msg.as_mut_ptr(), msg.len() as u32) };
+            if rc == 0 {
+                outln(&alloc::format!("{} unloaded.", a[1].to_ascii_uppercase()));
+            } else {
+                eprint(&alloc::format!("KMOD: {}\r\n", text(&msg)));
+            }
+            rc
+        }
+        _ => {
+            eprint("Usage: KMOD [LOAD path [arguments] | UNLOAD file]\r\n");
+            1
+        }
+    }
+}
