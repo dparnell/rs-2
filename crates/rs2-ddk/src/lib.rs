@@ -1,0 +1,366 @@
+//! rs2 driver development kit: the interface between the kernel and
+//! loadable kernel modules (`.KMD` files). See docs/MODULES.md.
+//!
+//! Everything that crosses the boundary is C ABI: `#[repr(C)]` structures
+//! and `extern "C"` functions, so a module keeps working with kernels built
+//! by other compiler versions as long as the interface's major version
+//! matches.
+//!
+//! - The shared part (always built, used by the kernel too): version
+//!   numbers, the structures ([`PciDevice`], [`NicOps`], [`ModuleInfo`],
+//!   ...) and, in [`sig`], the type of every function the kernel exports.
+//!   The kernel checks its exports against [`sig`] at compile time.
+//! - The module part (feature `module`, on the kernel's target only): the
+//!   exports as imports ([`sys`]), `#[global_allocator]` and
+//!   `#[panic_handler]` forwarding to the kernel, and safe wrappers
+//!   ([`log!`], [`pci`], [`dma`], [`irq`], [`sync`], [`net`], ...).
+//!
+//! **Versioning.** [`DDK_MAJOR`] changes when anything already offered
+//! changes or goes away; [`DDK_MINOR`] when something is added (an export,
+//! or a field at the end of a structure that starts with its own size).
+//! The kernel loads a module whose major version equals its own and whose
+//! minor version is not newer.
+
+#![cfg_attr(not(test), no_std)]
+#![allow(clippy::missing_safety_doc)]
+
+use core::ffi::c_void;
+
+#[cfg(all(feature = "module", target_os = "none"))]
+extern crate alloc;
+
+/// Interface version: incompatible changes.
+pub const DDK_MAJOR: u16 = 1;
+/// Interface version: additions.
+pub const DDK_MINOR: u16 = 0;
+
+/// Both version numbers in one word, as [`sig::ddk_version`] returns them.
+pub const fn version_word(major: u16, minor: u16) -> u32 {
+    (major as u32) << 16 | minor as u32
+}
+
+/// Whether a kernel offering `kernel` can load a module built for
+/// `module` (both as `(major, minor)`).
+pub const fn compatible(kernel: (u16, u16), module: (u16, u16)) -> bool {
+    kernel.0 == module.0 && module.1 <= kernel.1
+}
+
+// ---------------------------------------------------------------------
+// Shared structures.
+
+/// A PCI function, as the kernel hands it to a module's probe entry.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PciDevice {
+    pub bus: u8,
+    pub dev: u8,
+    pub func: u8,
+    /// The interrupt line from configuration space (legacy; INTx routing
+    /// goes through [`sig::ddk_irq_setup`]).
+    pub irq: u8,
+    pub vendor: u16,
+    pub device: u16,
+    pub class: u8,
+    pub subclass: u8,
+    pub progif: u8,
+    pub _reserved: u8,
+}
+
+/// Which PCI functions a module drives: by vendor and device ID, by class,
+/// or both.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PciMatch {
+    /// [`PciMatch::ANY`] for any.
+    pub vendor: u16,
+    /// [`PciMatch::ANY`] for any.
+    pub device: u16,
+    pub class: u8,
+    pub subclass: u8,
+    pub progif: u8,
+    /// Which of class (1), subclass (2), programming interface (4) must
+    /// match.
+    pub class_mask: u8,
+}
+
+impl PciMatch {
+    pub const ANY: u16 = 0xffff;
+
+    /// One vendor and device ID.
+    pub const fn id(vendor: u16, device: u16) -> Self {
+        Self { vendor, device, class: 0, subclass: 0, progif: 0, class_mask: 0 }
+    }
+
+    /// A class and subclass, any programming interface.
+    pub const fn class(class: u8, subclass: u8) -> Self {
+        Self { vendor: Self::ANY, device: Self::ANY, class, subclass, progif: 0, class_mask: 3 }
+    }
+
+    /// A class, subclass and programming interface.
+    pub const fn class_progif(class: u8, subclass: u8, progif: u8) -> Self {
+        Self { vendor: Self::ANY, device: Self::ANY, class, subclass, progif, class_mask: 7 }
+    }
+
+    pub fn matches(&self, d: &PciDevice) -> bool {
+        (self.vendor == Self::ANY || self.vendor == d.vendor)
+            && (self.device == Self::ANY || self.device == d.device)
+            && (self.class_mask & 1 == 0 || self.class == d.class)
+            && (self.class_mask & 2 == 0 || self.subclass == d.subclass)
+            && (self.class_mask & 4 == 0 || self.progif == d.progif)
+    }
+}
+
+/// `ModuleInfo::magic`: "RS2M".
+pub const MODULE_MAGIC: u32 = u32::from_le_bytes(*b"RS2M");
+
+/// What a module tells the kernel about itself: a static named
+/// `rs2_module` (the [`module!`] macro writes it).
+#[repr(C)]
+#[derive(Debug)]
+pub struct ModuleInfo {
+    /// [`MODULE_MAGIC`].
+    pub magic: u32,
+    /// The DDK version the module was built against.
+    pub major: u16,
+    pub minor: u16,
+    /// `size_of::<ModuleInfo>()` of that version.
+    pub size: u32,
+    pub _reserved: u32,
+    /// The module's name (UTF-8, not terminated).
+    pub name: *const u8,
+    pub name_len: usize,
+    /// Called once after loading, with the rest of its CONFIG.SYS line.
+    /// 0 is success; anything else and the module is not used.
+    pub init: Option<unsafe extern "C" fn(args: *const u8, args_len: usize) -> i32>,
+    /// The PCI functions [`ModuleInfo::probe`] is offered.
+    pub pci_ids: *const PciMatch,
+    pub pci_count: usize,
+    /// Set up one matching PCI function: [`PROBE_TAKEN`] if the module now
+    /// drives it, [`PROBE_DECLINED`] to leave it to another driver.
+    pub probe: Option<unsafe extern "C" fn(dev: *const PciDevice) -> i32>,
+}
+
+// The descriptor is a static in a module: its pointers are to the module's
+// own read-only data.
+unsafe impl Sync for ModuleInfo {}
+
+/// `ModuleInfo::probe`: the module drives the device.
+pub const PROBE_TAKEN: i32 = 0;
+/// `ModuleInfo::probe`: the device is not the module's after all.
+pub const PROBE_DECLINED: i32 = 1;
+
+/// An interrupt handler; `ctx` is what was given to
+/// [`sig::ddk_irq_setup`]. Runs in interrupt context.
+pub type IrqHandler = unsafe extern "C" fn(ctx: usize);
+
+/// [`sig::ddk_irq_setup`]: kinds of interrupt to try, in this order.
+/// `IRQ_WANT_MSIX` takes MSI when the device has no MSI-X.
+pub const IRQ_WANT_MSIX: u32 = 1;
+pub const IRQ_WANT_MSI: u32 = 2;
+pub const IRQ_WANT_INTX: u32 = 4;
+
+/// `IrqInfo::kind`.
+pub const IRQ_NONE: u32 = 0;
+pub const IRQ_MSI: u32 = 1;
+pub const IRQ_MSIX: u32 = 2;
+pub const IRQ_INTX: u32 = 3;
+
+/// What [`sig::ddk_irq_setup`] set up.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct IrqInfo {
+    /// `IRQ_MSI`, `IRQ_MSIX`, `IRQ_INTX` or `IRQ_NONE`.
+    pub kind: u32,
+    /// The vector (MSI, MSI-X) or the GSI (INTx).
+    pub number: u32,
+}
+
+/// [`NicOps::receive`] hands each received frame (without FCS) to this.
+pub type RxSink = unsafe extern "C" fn(sink_ctx: *mut c_void, frame: *const u8, len: usize);
+
+/// A network adapter's operations, registered with
+/// [`sig::ddk_net_register`]. `ctx` is the module's own pointer. The rules
+/// of the kernel's `net::Nic` trait apply: [`NicOps::rx_pending`] is called
+/// from the timer interrupt and must not block or spin on a lock.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct NicOps {
+    /// `size_of::<NicOps>()` of the module's DDK version.
+    pub size: usize,
+    /// Write the adapter's name ("pcnet Am79C973 00:03.0") into `buf`;
+    /// returns its length (at most `cap`).
+    pub name: unsafe extern "C" fn(ctx: *mut c_void, buf: *mut u8, cap: usize) -> usize,
+    /// Write the 6-byte MAC address to `out`.
+    pub mac: unsafe extern "C" fn(ctx: *mut c_void, out: *mut u8),
+    pub link_up: unsafe extern "C" fn(ctx: *mut c_void) -> bool,
+    pub mtu: unsafe extern "C" fn(ctx: *mut c_void) -> usize,
+    /// Queue a frame (without FCS); false if the transmit ring is full.
+    pub send: unsafe extern "C" fn(ctx: *mut c_void, frame: *const u8, len: usize) -> bool,
+    /// Hand every received frame to `sink`; returns how many there were.
+    pub receive: unsafe extern "C" fn(ctx: *mut c_void, sink: RxSink, sink_ctx: *mut c_void) -> usize,
+    pub rx_pending: unsafe extern "C" fn(ctx: *mut c_void) -> bool,
+    /// The adapter interrupts on receive (and calls
+    /// [`sig::ddk_net_kick`]): the timer need not poll it.
+    pub interrupt_driven: unsafe extern "C" fn(ctx: *mut c_void) -> bool,
+    /// The adapter was removed.
+    pub gone: unsafe extern "C" fn(ctx: *mut c_void) -> bool,
+}
+
+/// A kernel thread's entry point.
+pub type ThreadEntry = unsafe extern "C" fn(ctx: usize);
+
+/// [`sig::ddk_event_wait`]: no time limit.
+pub const WAIT_FOREVER: u64 = u64::MAX;
+
+// ---------------------------------------------------------------------
+// The kernel's exports.
+
+/// Declares the exported functions once: their types in [`sig`], their
+/// names in [`EXPORT_NAMES`] and, for modules, their imports in `sys`.
+macro_rules! api {
+    ($( $(#[$m:meta])* fn $name:ident($($arg:ident: $ty:ty),* $(,)?) $(-> $ret:ty)?; )*) => {
+        /// The type of each kernel export. The kernel builds its export
+        /// table from these, so a mismatch does not compile.
+        #[allow(non_camel_case_types)]
+        pub mod sig {
+            use super::*;
+            $( $(#[$m])* pub type $name = unsafe extern "C" fn($($ty),*) $(-> $ret)?; )*
+        }
+
+        /// The names of all exports of this DDK version.
+        pub const EXPORT_NAMES: &[&str] = &[$(stringify!($name)),*];
+
+        /// The kernel's exports, resolved when the module is loaded.
+        #[cfg(all(feature = "module", target_os = "none"))]
+        pub mod sys {
+            use super::*;
+            unsafe extern "C" {
+                $( $(#[$m])* pub fn $name($($arg: $ty),*) $(-> $ret)?; )*
+            }
+        }
+    };
+}
+
+api! {
+    /// [`version_word`] of the kernel's DDK.
+    fn ddk_version() -> u32;
+
+    /// Write UTF-8 text to the kernel log (no newline added).
+    fn ddk_log(text: *const u8, len: usize);
+    /// Stop the system with a message (a kernel panic).
+    fn ddk_panic(text: *const u8, len: usize) -> !;
+
+    /// Kernel heap. Null when out of memory.
+    fn ddk_alloc(size: usize, align: usize) -> *mut u8;
+    fn ddk_alloc_zeroed(size: usize, align: usize) -> *mut u8;
+    fn ddk_free(ptr: *mut u8, size: usize, align: usize);
+    fn ddk_realloc(ptr: *mut u8, size: usize, align: usize, new_size: usize) -> *mut u8;
+
+    /// Zeroed, physically contiguous memory below `limit`, in whole pages;
+    /// returns its physical address, 0 when there is none.
+    fn ddk_dma_alloc(bytes: usize, limit: u64) -> u64;
+    /// Free what [`sig::ddk_dma_alloc`] gave, with the same size.
+    fn ddk_dma_free(phys: u64, bytes: usize);
+    /// The kernel's mapping of physical memory (RAM, not device memory).
+    fn ddk_phys_to_virt(phys: u64) -> *mut u8;
+    fn ddk_virt_to_phys(virt: *const u8) -> u64;
+    /// Map device memory uncached; returns the address of `phys`.
+    fn ddk_mmio_map(phys: u64, size: u64) -> *mut u8;
+
+    /// PCI configuration space (dword-aligned offsets).
+    fn ddk_pci_read32(bus: u8, dev: u8, func: u8, off: u8) -> u32;
+    fn ddk_pci_write32(bus: u8, dev: u8, func: u8, off: u8, value: u32);
+
+    /// Deliver the device's interrupt to `handler(ctx)`, trying the kinds
+    /// in `want` (`IRQ_WANT_*`) in the order MSI-X, MSI, INTx. Returns
+    /// false, with `out.kind` `IRQ_NONE`, if none could be set up (the
+    /// driver polls then).
+    fn ddk_irq_setup(dev: *const PciDevice, want: u32, handler: IrqHandler, ctx: usize, out: *mut IrqInfo) -> bool;
+
+    /// Enter a spin-locked section: interrupts off, and the CPU counted as
+    /// holding a spin lock (it must not block). Returns whether interrupts
+    /// were on, for [`sig::ddk_spin_exit`].
+    fn ddk_spin_enter() -> bool;
+    fn ddk_spin_exit(interrupts_were_on: bool);
+    /// Called while waiting for a spin lock: answers the kernel's
+    /// cross-CPU requests (TLB shootdowns).
+    fn ddk_spin_relax();
+
+    /// Milliseconds since boot.
+    fn ddk_uptime_ms() -> u64;
+    /// Block the calling thread.
+    fn ddk_sleep_ms(ms: u64);
+    /// Wait without blocking (usable before the scheduler runs, and while
+    /// probing).
+    fn ddk_delay_ms(ms: u64);
+    fn ddk_yield();
+
+    /// Start a kernel thread; false if it could not be created.
+    fn ddk_thread_spawn(name: *const u8, name_len: usize, entry: ThreadEntry, ctx: usize) -> bool;
+
+    /// An auto-reset event: [`sig::ddk_event_signal`] (also from
+    /// interrupt context) lets one wait return. Null when out of memory.
+    fn ddk_event_new() -> *mut c_void;
+    /// Free an event no one waits on or signals any more.
+    fn ddk_event_free(event: *mut c_void);
+    fn ddk_event_signal(event: *mut c_void);
+    /// Wait for the event (and reset it); false on timeout or when the
+    /// thread is asked to end. `WAIT_FOREVER` for no limit.
+    fn ddk_event_wait(event: *mut c_void, timeout_ms: u64) -> bool;
+
+    /// Hand a network adapter to the network layer. `ops` is copied;
+    /// `ctx` must stay valid for good.
+    fn ddk_net_register(ops: *const NicOps, ctx: *mut c_void) -> bool;
+    /// Frames arrived: wake the network thread (also from interrupt
+    /// context).
+    fn ddk_net_kick();
+}
+
+#[cfg(all(feature = "module", target_os = "none"))]
+mod module;
+#[cfg(all(feature = "module", target_os = "none"))]
+pub use module::*;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::mem::{align_of, size_of};
+
+    #[test]
+    fn layouts() {
+        assert_eq!(size_of::<PciDevice>(), 12);
+        assert_eq!(size_of::<PciMatch>(), 8);
+        assert_eq!(size_of::<IrqInfo>(), 8);
+        assert_eq!(size_of::<NicOps>(), 10 * 8);
+        assert_eq!(size_of::<ModuleInfo>(), 64);
+        assert_eq!(align_of::<ModuleInfo>(), 8);
+    }
+
+    #[test]
+    fn versions() {
+        assert!(compatible((1, 2), (1, 0)));
+        assert!(compatible((1, 2), (1, 2)));
+        assert!(!compatible((1, 2), (1, 3)));
+        assert!(!compatible((2, 0), (1, 0)));
+        assert_eq!(version_word(1, 2), 0x0001_0002);
+    }
+
+    #[test]
+    fn pci_match() {
+        let d = PciDevice { bus: 0, dev: 3, func: 0, irq: 11, vendor: 0x1022, device: 0x2000, class: 2, subclass: 0, progif: 0, _reserved: 0 };
+        assert!(PciMatch::id(0x1022, 0x2000).matches(&d));
+        assert!(!PciMatch::id(0x1022, 0x2001).matches(&d));
+        assert!(PciMatch::class(2, 0).matches(&d));
+        assert!(!PciMatch::class_progif(2, 0, 1).matches(&d));
+    }
+
+    #[test]
+    fn names() {
+        assert!(EXPORT_NAMES.iter().all(|n| n.starts_with("ddk_")));
+        let mut v: [&str; 64] = [""; 64];
+        v[..EXPORT_NAMES.len()].copy_from_slice(EXPORT_NAMES);
+        let v = &mut v[..EXPORT_NAMES.len()];
+        v.sort();
+        assert!(v.windows(2).all(|w| w[0] != w[1]), "duplicate export");
+    }
+}

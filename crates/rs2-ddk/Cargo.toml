@@ -1,0 +1,13 @@
+[package]
+name = "rs2-ddk"
+description = "rs2 driver development kit: the C-ABI interface between the kernel and loadable modules (docs/MODULES.md)"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[features]
+# The module side: the kernel's functions as imports, the allocator and
+# panic handler that forward to them, and safe wrappers. Only takes effect
+# on the kernel's target (x86_64-unknown-none); the kernel itself uses the
+# crate without it, for the shared types and signatures.
+module = []

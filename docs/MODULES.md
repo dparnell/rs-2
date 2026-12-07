@@ -1,6 +1,7 @@
 # Loadable kernel modules (design)
 
-Status: **proposal**, nothing implemented. December 2026.
+Status: step 1 of the [plan](#plan) done (the DDK crate and the kernel's
+exports); no module loader yet. December 2026.
 
 Today every hardware driver is compiled into the kernel (`kernel/src/drivers/`,
 about 4.7 MB of code and read-only data in the release build together with the
@@ -79,9 +80,23 @@ may keep the old major's exports for a while as shims.
 
 ### Module file: an ELF64 shared object
 
-A module is `ET_DYN`, position-independent (`-C relocation-model=pic`), built
-for `x86_64-unknown-none` as a `cdylib` with rust-lld. Undefined symbols are
-the DDK exports, reached through the GOT and PLT.
+A module is `ET_DYN`, position-independent. Rust does not offer `cdylib`
+for `x86_64-unknown-none` on the stable toolchain, so a module crate is a
+`staticlib`, compiled with `-C relocation-model=pic` (which overrides the
+kernel's `code-model=kernel`/`static` flags in `.cargo/config.toml`), and
+rust-lld links it into a shared object:
+
+```text
+RUSTFLAGS="-C relocation-model=pic" cargo build --release --target x86_64-unknown-none
+rust-lld -flavor gnu -shared --gc-sections -z max-page-size=4096 -z now -z text \
+    --version-script ver.map -u rs2_module libpcnet.a -o PCNET.KMD
+# ver.map: { global: rs2_module; local: *; };
+```
+
+Undefined symbols are the DDK exports, reached through the GOT. A test
+module with logging, formatting and a PCI probe came out at 22 KB stripped,
+with only `R_X86_64_RELATIVE` and `R_X86_64_GLOB_DAT` relocations, five
+undefined `ddk_*` symbols and `rs2_module` as its one export.
 
 - Position independence lets a module load anywhere, not only within ±2 GB of
   the kernel (which is linked with `code-model=kernel`).
@@ -89,21 +104,27 @@ the DDK exports, reached through the GOT and PLT.
   `R_X86_64_GLOB_DAT`, `R_X86_64_JUMP_SLOT` and `R_X86_64_64`: exactly the
   set `kernel/src/loader/elfload.rs` already applies to 64-bit user-space
   programs. The relocation code can be shared rather than written again.
-- The module's description is a `#[repr(C)]` static named `rs2_module` in a
-  section `.rs2mod`: magic, DDK version, name, a match table and the `init`
-  entry point. The `ddk::module!` macro writes it.
+- The module's description is a `#[repr(C)]` static named `rs2_module`,
+  the one symbol in the module's dynamic symbol table: magic, DDK version,
+  name, a PCI match table, the `init` and `probe` entry points
+  (`rs2_ddk::ModuleInfo`). The `rs2_ddk::module!` macro writes it.
 
 The file extension is `.KMD` ("kernel module"), so a CONFIG.SYS can carry
 both `BASEDEV=PCNET.KMD` and IBM's lines without the two being confused.
 
-### Exports are generated, not hand-listed
+### Exports are checked against the DDK at compile time
 
-The kernel's export table is a static array of `(name, address)` pairs in a
-section of its own. A `#[ddk_export]` attribute (a small proc-macro crate) on
-each export function adds an entry through `linkme`-style distributed slices,
-or `build.rs` scans `kernel/src/ddk/` and generates the array. The loader
-resolves a module's undefined symbols by name against this table only; a
-module cannot reach kernel internals that are not exported.
+The DDK crate declares each export once, in its `api!` list. That gives the
+function's type (`rs2_ddk::sig::ddk_log`), its name (`EXPORT_NAMES`) and,
+for modules, its import (`rs2_ddk::sys::ddk_log`). The kernel's export table
+(`kernel/src/ddk.rs`, `EXPORTS`, kept with `#[used]`) is a list of
+`(name, address)` pairs built by its `exports!` macro, which assigns each
+function to its `sig` type, so a signature that differs from the DDK's does
+not compile, and asserts the list is as long as `EXPORT_NAMES`, so a missing
+export does not compile either. At boot the kernel logs `ddk: interface
+1.0, 29 exports`. The loader resolves a module's undefined symbols by name
+against this table only; a module cannot reach kernel internals that are
+not exported.
 
 ### Where modules live in memory
 
@@ -187,7 +208,7 @@ too).
 
 ## Building and packaging
 
-- `crates/rs2-ddk` and its proc-macro crate in the workspace.
+- `crates/rs2-ddk` in the workspace (no proc macros).
 - Modules are crates under `modules/` (`modules/pcnet/`), built by
   `cargo xtask modules` with the kernel's target and `relocation-model=pic`,
   stripped of debug information as the kernel is (`xtask/src/elf.rs`).
@@ -201,7 +222,12 @@ too).
 
 1. **DDK crate and exports.** `crates/rs2-ddk` with logging, allocation,
    PCI configuration, MMIO mapping, port I/O, IRQ setup, kernel threads and
-   the NIC vtable; the kernel's export table. About 2-3 days.
+   the NIC vtable; the kernel's export table. **Done**: 29 exports (version,
+   log, panic, heap, DMA memory, MMIO, PCI configuration, interrupts,
+   spin-locked sections, time, threads, events, network adapters); on the
+   module side an allocator, a panic handler, `log!`, `module!`, port I/O,
+   `pci::Device`, `dma::Dma`, `irq::setup`, `sync::SpinLock`, `Event`,
+   `thread::spawn` and `net::Nic`/`net::register`.
 2. **Module loader.** Map an `ET_DYN` into the module region with W^X,
    resolve imports against the export table, apply relocations (sharing
    `elfload.rs`'s code), check `rs2_module`, call `init`. Boot modules from

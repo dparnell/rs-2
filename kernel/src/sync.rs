@@ -116,6 +116,25 @@ impl<T> Drop for SpinGuard<'_, T> {
     }
 }
 
+/// Enter a spin-locked section a loadable module's own spin lock guards
+/// (`ddk_spin_enter`): interrupts off and the CPU counted as holding a
+/// spin lock, as [`SpinLock::lock`] does. Returns whether interrupts were
+/// on, for [`exit_spin`].
+pub fn enter_spin() -> bool {
+    let irq = arch::interrupts_enabled();
+    arch::disable_interrupts();
+    held().fetch_add(1, Ordering::Relaxed);
+    irq
+}
+
+/// Leave a section [`enter_spin`] entered.
+pub fn exit_spin(irq: bool) {
+    held().fetch_sub(1, Ordering::Relaxed);
+    if irq {
+        arch::enable_interrupts();
+    }
+}
+
 /// A value initialised once during boot and read-only afterwards.
 pub struct Once<T> {
     done: AtomicBool,

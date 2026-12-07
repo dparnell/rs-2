@@ -23,6 +23,7 @@ mod conkbd;
 mod crash;
 mod console;
 mod cpupower;
+mod ddk;
 mod debug;
 mod display;
 mod drivers;
@@ -124,6 +125,7 @@ extern "C" fn kernel_main(info: &'static BootInfo) -> ! {
         fs::cache::DISABLED.store(true, core::sync::atomic::Ordering::Relaxed);
     }
     bootdiag::stage("vmware");
+    ddk::init();
     drivers::init();
     bootdiag::stage("drivers");
     fs::cdaudio::simulate();
