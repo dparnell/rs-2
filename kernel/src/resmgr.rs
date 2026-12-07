@@ -659,9 +659,21 @@ fn build() -> Tree {
             let level = crate::acpi::pci_routing().and_then(|r| r.route(d.bus, d.dev, pin, d.irq)).map_or(d.irq as u16, |g| g.gsi as u16);
             res.push(Res::Irq { level, pin: pin as u16, flags: RS_SHARED });
         }
-        let driver = match pci_driver(d) {
-            Some((name, desc, sub)) => t.driver(name, desc, sub),
-            None => 0,
+        // A loadable module that took the function is its driver.
+        let module = crate::drivers::registry::claim_of(d).filter(|c| c.module);
+        let driver = match (module, pci_driver(d)) {
+            (Some(c), _) => {
+                let sub = match d.class {
+                    1 => DRS_BLOCK,
+                    2 => DRS_NETWORK,
+                    3 => DRS_VIDEO,
+                    4 => DRS_AUDIO,
+                    _ => DRS_SERVICE,
+                };
+                t.driver(&c.driver, "Loadable kernel module", sub)
+            }
+            (None, Some((name, desc, sub))) => t.driver(name, desc, sub),
+            (None, None) => 0,
         };
         let (base, sub) = pci_types(d);
         let desc = alloc::format!("PCI {} {}", d.bdf(), pci_text(d));

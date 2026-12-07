@@ -165,6 +165,8 @@ extern "C" fn kernel_main(info: &'static BootInfo) -> ! {
     smp::start_aps();
     bootdiag::stage("other CPUs");
     msi::start();
+    // Threads loadable modules asked for during boot.
+    ddk::start_threads();
     drivers::hotplug::start();
     session::start();
     acpipm::start(cmdline);

@@ -1,7 +1,13 @@
 //! DDKTEST.KMD: a module that exercises the DDK's exports when it is
 //! loaded and logs what it found, one line per failure and a summary
-//! ("ddktest: 14 checks passed"). A second line comes from two kernel
+//! ("ddktest: 16 checks passed"). A second line comes from two kernel
 //! threads a moment later. Left out of distribution builds.
+//!
+//! It also drives QEMU's `edu` test device (1234:11e8, `-device edu`):
+//! maps its registers, checks the identification and liveness registers,
+//! and has it raise an interrupt, which must arrive (MSI or INTx). And it
+//! is offered network adapters, which it declines, so the built-in driver
+//! must still get them.
 
 #![no_std]
 
@@ -12,15 +18,96 @@ use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use rs2_ddk::dma::Dma;
 use rs2_ddk::sync::SpinLock;
-use rs2_ddk::{log, pci, thread, time, Event, PciDevice};
+use rs2_ddk::{irq, log, pci, thread, time, Event, PciDevice, PciMatch};
 
 rs2_ddk::module! {
     name: "DDK self-test",
     init: init,
+    pci: [PciMatch::id(0x1234, 0x11e8), PciMatch::class(2, 0)],
+    probe: probe,
+}
+
+/// QEMU's edu device: its registers and an event for its interrupt.
+struct Edu {
+    regs: *mut u32,
+    event: Event,
+    interrupts: AtomicU32,
+}
+
+unsafe impl Send for Edu {}
+unsafe impl Sync for Edu {}
+
+impl Edu {
+    fn read(&self, off: usize) -> u32 {
+        unsafe { core::ptr::read_volatile(self.regs.add(off / 4)) }
+    }
+
+    fn write(&self, off: usize, v: u32) {
+        unsafe { core::ptr::write_volatile(self.regs.add(off / 4), v) }
+    }
+}
+
+/// The edu device's interrupt (context: the `Edu`).
+unsafe extern "C" fn edu_interrupt(ctx: usize) {
+    let edu = unsafe { &*(ctx as *const Edu) };
+    let status = edu.read(0x24);
+    if status == 0 {
+        return; // shared INTx line, not ours
+    }
+    edu.write(0x64, status); // acknowledge
+    edu.interrupts.fetch_add(1, Ordering::Relaxed);
+    edu.event.signal();
+}
+
+static EDU: AtomicUsize = AtomicUsize::new(0);
+
+fn probe(d: &pci::Device) -> bool {
+    if d.class == 2 {
+        log!("ddktest: declining {} ({:04x}:{:04x}), a network adapter", d.bdf(), d.vendor, d.device);
+        return false;
+    }
+    if EDU.load(Ordering::Relaxed) != 0 {
+        return false;
+    }
+    d.enable();
+    let bar = d.bar(0);
+    let regs = rs2_ddk::mmio_map(bar, 4096) as *mut u32;
+    let Some(event) = Event::new() else { return false };
+    let edu: &'static Edu = alloc::boxed::Box::leak(Box::new(Edu { regs, event, interrupts: AtomicU32::new(0) }));
+    let id = edu.read(0);
+    edu.write(4, 0x1234_5678);
+    let alive = edu.read(4) == !0x1234_5678u32;
+    log!("ddktest: edu {} at {bar:#x}: id {id:#010x}, liveness {}", d.bdf(), if alive { "ok" } else { "FAILED" });
+    if id & 0xff != 0xed || !alive {
+        return false;
+    }
+    let ctx = edu as *const Edu as usize;
+    let Some(info) = irq::setup(d, rs2_ddk::IRQ_WANT_MSI | rs2_ddk::IRQ_WANT_INTX, edu_interrupt, ctx) else {
+        log!("ddktest: edu: FAILED: no interrupt");
+        return true;
+    };
+    let kind = match info.kind {
+        rs2_ddk::IRQ_MSI => "MSI vector",
+        rs2_ddk::IRQ_MSIX => "MSI-X vector",
+        _ => "INTx GSI",
+    };
+    let kind = alloc::format!("{kind} {}", info.number);
+    EDU.store(ctx, Ordering::Relaxed);
+    // Raise the interrupt once the system is running.
+    thread::spawn("ddktest edu", move || {
+        time::sleep_ms(50);
+        edu.write(0x60, 1);
+        let got = edu.event.wait(3000);
+        log!(
+            "ddktest: edu interrupt ({kind}): {}",
+            if got { alloc::format!("received ({} so far)", edu.interrupts.load(Ordering::Relaxed)) } else { String::from("FAILED: none within 3 s") }
+        );
+    });
+    true
 }
 
 static COUNTER: SpinLock<u32> = SpinLock::new(0);

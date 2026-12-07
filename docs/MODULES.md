@@ -1,8 +1,10 @@
 # Loadable kernel modules (design)
 
-Status: steps 1 and 2 of the [plan](#plan) done: the DDK crate, the
-kernel's exports and the module loader. Boot modules load and run their
-`init`; no PCI device is offered to a module yet. December 2026.
+Status: steps 1-3 of the [plan](#plan) done: the DDK crate, the kernel's
+exports, the module loader and the PCI driver registry. Boot modules load,
+run their `init` and are offered the PCI functions their match tables
+cover before the built-in drivers are. No real driver is a module yet.
+December 2026.
 
 Today every hardware driver is compiled into the kernel (`kernel/src/drivers/`,
 about 4.7 MB of code and read-only data in the release build together with the
@@ -151,23 +153,41 @@ arithmetic, the heap and modules' own statics through the page tables.
 
 ## Driver matching: registries instead of the probe list
 
-`drivers::init` today is one loop over the PCI functions with a hardcoded
-test per driver (`ahci::probe`, `e1000::probe`, `pcnet::probe`, ...). For
-modules to take part, this becomes a table:
+`drivers::init` used to be one loop over the PCI functions with a hardcoded
+test per driver (`ahci::probe`, `e1000::probe`, `pcnet::probe`, ...). It is
+now a registry (`kernel/src/drivers/registry.rs`, done):
 
-```rust
-struct PciDriver {
-    name: &'static str,
-    ids: &'static [PciMatch],      // vendor/device, or class/subclass/progif
-    probe: fn(&pci::Device) -> Probed,
-    priority: u8,                  // a module may override a built-in one
-}
+- `registry::BUILTIN` lists the built-in drivers in the old order, each a
+  `PciDriver { name, matches, probe }`: `matches` is the old test (a class
+  check, `e1000::model`, `igfx::is_igfx`...), `probe` sets the function up
+  and adds disks and CD drives to a `registry::Storage`. A sound driver only
+  matches while no sound device is attached (the first one that comes up is
+  used, as before).
+- `registry::offer` gives each PCI function to one driver: first to the
+  loaded modules whose `PciMatch` table covers it, in load order
+  (`kmod::pci_drivers`), then to the built-in drivers in order. A module
+  whose probe returns `PROBE_DECLINED`, or a built-in whose probe returns
+  false, leaves the function to the next. So a module overrides a built-in
+  driver by matching the same function; no priority numbers are needed.
+- Virtio functions no module took go to the virtio driver afterwards, all
+  together, as before (`virtio::probe` sets up every type at once).
+- `registry::CLAIMS` records who runs each function (`VIRTIO`, `E1000`,
+  `DDKTEST.KMD`...), for the resource manager and for a later pass over
+  the functions still free.
+
+The loader checks a module's match table lies in its image and that it has
+a probe entry; the log says how many matches it has:
+
+```text
+kmod: DDKTEST.KMD: DDK self-test, DDK 1.0, at 0xffffe00000000000, 40 KB, 2 PCI matches
+ddktest: declining 00:02.0 (8086:100e), a network adapter
+kmod: DDKTEST.KMD declined 00:02.0
+e1000 82540EM 00:02.0: INTx on GSI 22
+ddktest: edu 00:03.0 at 0x81000000: id 0x010000ed, liveness ok
+kmod: DDKTEST.KMD runs 00:03.0 (1234:11e8)
+...
+ddktest: edu interrupt (MSI vector 49): received (1 so far)
 ```
-
-The built-in drivers register entries statically; a module's `rs2_module`
-match table becomes entries at load time. Matching runs once all boot modules
-are loaded, so a module can claim a device a built-in driver would otherwise
-take (the higher priority wins; a function is given to one driver).
 
 The device classes that are closed enums today have to become open:
 
@@ -182,8 +202,23 @@ The device classes that are closed enums today have to become open:
   module yet.
 
 The resource manager (`resmgr.rs`, shown by RMVIEW and the Hardware Manager)
-lists a module's driver by the module's name, so RMVIEW shows `PCNET.KMD`
-for the card it drives.
+lists a module's driver by the module's file name, its type from the PCI
+class: `RMVIEW /D` shows `Driver DDKTEST.KMD: Loadable kernel module` with
+the `edu` device under it (done).
+
+### Boot modules run early
+
+A boot module's `init` and `probe` run in `drivers::init`, with interrupts
+still off and before the APIC, the other processors and MSI routing are
+started. A kernel thread turns interrupts on when it first runs
+(`kthread_start`), so a thread started then would let the boot code switch
+into it at its next wait and turn interrupts on too early (the first test
+of this hung in e1000's probe). The kernel starts its own threads only
+after `msi::start`, and the DDK now does the same: threads a module asks
+for during boot are held and started by `ddk::start_threads` at that
+point; until then `ddk_sleep_ms` waits like `ddk_delay_ms`, `ddk_yield`
+does nothing, and `ddk_event_wait` polls (at most 10 seconds). Interrupt
+handlers can be set up in `probe`; they fire once interrupts are on.
 
 ## Loading
 
@@ -274,7 +309,11 @@ ddktest: 16 checks passed, 0 failed (PCI 00:00.0 is 8086:29c0)
    others still load, and `rs2nomod` loads none (release build).
 3. **PCI driver registry.** Replace the probe list in `drivers::init` with
    the table; built-in drivers register statically; modules add entries.
-   About 1-2 days.
+   **Done** (`drivers/registry.rs`, module threads held until boot is
+   done, RMVIEW naming modules). Tested under QEMU: DDKTEST declines an
+   e1000, which the built-in driver then runs (DHCP lease), and drives
+   QEMU's `edu` device (`-device edu`): MMIO registers and an MSI interrupt
+   round trip. PCnet with HDA, and ES1370, still come up built in.
 4. **Proof: PCnet as a module.** `kernel/src/drivers/pcnet.rs` is 467 lines
    and uses only printing, PCI, port I/O, a spin lock, DMA buffers (the
    virtio `Dma` helper), a timed wait, INTx setup and `net::register`. Move it to `modules/pcnet/`, boot QEMU with a PCnet card,

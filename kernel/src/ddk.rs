@@ -9,6 +9,7 @@
 
 use alloc::boxed::Box;
 use alloc::string::String;
+use alloc::vec::Vec;
 use alloc::sync::Arc;
 use core::alloc::Layout;
 use core::ffi::c_void;
@@ -17,6 +18,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use rs2_ddk::{IrqHandler, IrqInfo, NicOps, PciDevice, RxSink, ThreadEntry};
 
 use crate::drivers::pci;
+use crate::sync::SpinLock;
 use crate::task::WaitQueue;
 
 /// One export: its name and address.
@@ -283,8 +285,41 @@ extern "C" fn ddk_uptime_ms() -> u64 {
     crate::irq::uptime_ms()
 }
 
+// Boot modules run their init and probe early in boot, with interrupts
+// still off and before the scheduler may switch threads: a new kernel
+// thread turns interrupts on when it first runs (kthread_start). So until
+// [`start_threads`] (after msi::start, where the kernel starts its own
+// threads), module threads are kept back, and sleeping and waiting poll.
+
+/// Whether module threads may run (see above).
+static THREADS_RUN: AtomicBool = AtomicBool::new(false);
+/// Threads modules asked for before that: name, entry, context.
+static HELD: SpinLock<Vec<(&'static str, ThreadEntry, usize)>> = SpinLock::new(Vec::new());
+/// Longest an event wait polls during boot.
+const BOOT_WAIT_MS: u64 = 10_000;
+
+/// The system is up: start the threads boot modules asked for.
+pub fn start_threads() {
+    let held = {
+        let mut h = HELD.lock();
+        THREADS_RUN.store(true, Ordering::Release);
+        core::mem::take(&mut *h)
+    };
+    for (name, entry, ctx) in held {
+        crate::task::kthread::spawn(name, move || unsafe { entry(ctx) });
+    }
+}
+
+fn threads_run() -> bool {
+    THREADS_RUN.load(Ordering::Acquire)
+}
+
 extern "C" fn ddk_sleep_ms(ms: u64) {
-    crate::task::sched::sleep_ms(ms)
+    if threads_run() {
+        crate::task::sched::sleep_ms(ms)
+    } else {
+        ddk_delay_ms(ms)
+    }
 }
 
 extern "C" fn ddk_delay_ms(ms: u64) {
@@ -292,12 +327,21 @@ extern "C" fn ddk_delay_ms(ms: u64) {
 }
 
 extern "C" fn ddk_yield() {
-    crate::task::sched::yield_now()
+    if threads_run() {
+        crate::task::sched::yield_now()
+    }
 }
 
 unsafe extern "C" fn ddk_thread_spawn(name: *const u8, len: usize, entry: ThreadEntry, ctx: usize) -> bool {
     // Thread names are static; modules are not unloaded.
     let name: &'static str = Box::leak(String::from(unsafe { text(name, len) }).into_boxed_str());
+    {
+        let mut h = HELD.lock();
+        if !threads_run() {
+            h.push((name, entry, ctx));
+            return true;
+        }
+    }
     crate::task::kthread::spawn(name, move || unsafe { entry(ctx) });
     true
 }
@@ -326,6 +370,10 @@ unsafe extern "C" fn ddk_event_signal(e: *mut c_void) {
 
 unsafe extern "C" fn ddk_event_wait(e: *mut c_void, timeout_ms: u64) -> bool {
     let e = unsafe { &*(e as *const Event) };
+    if !threads_run() {
+        let ms = timeout_ms.min(BOOT_WAIT_MS);
+        return crate::msi::poll(ms, || {}, || e.set.swap(false, Ordering::AcqRel));
+    }
     let deadline = (timeout_ms != rs2_ddk::WAIT_FOREVER)
         .then(|| crate::irq::ticks().saturating_add(timeout_ms.saturating_mul(crate::irq::HZ) / 1000));
     e.wait.wait_until(deadline, || e.set.swap(false, Ordering::AcqRel))

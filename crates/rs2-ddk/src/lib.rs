@@ -288,14 +288,19 @@ api! {
 
     /// Milliseconds since boot.
     fn ddk_uptime_ms() -> u64;
-    /// Block the calling thread.
+    /// Block the calling thread. During boot (a boot module's init and
+    /// probe run with interrupts off, before threads may switch) it waits
+    /// like [`sig::ddk_delay_ms`].
     fn ddk_sleep_ms(ms: u64);
     /// Wait without blocking (usable before the scheduler runs, and while
     /// probing).
     fn ddk_delay_ms(ms: u64);
+    /// Let other threads run (nothing during boot).
     fn ddk_yield();
 
-    /// Start a kernel thread; false if it could not be created.
+    /// Start a kernel thread; false if it could not be created. Threads
+    /// asked for during boot start once the system is up (after the other
+    /// processors and interrupt routing), as the kernel's own do.
     fn ddk_thread_spawn(name: *const u8, name_len: usize, entry: ThreadEntry, ctx: usize) -> bool;
 
     /// An auto-reset event: [`sig::ddk_event_signal`] (also from
@@ -305,7 +310,8 @@ api! {
     fn ddk_event_free(event: *mut c_void);
     fn ddk_event_signal(event: *mut c_void);
     /// Wait for the event (and reset it); false on timeout or when the
-    /// thread is asked to end. `WAIT_FOREVER` for no limit.
+    /// thread is asked to end. `WAIT_FOREVER` for no limit. During boot it
+    /// polls, for at most 10 seconds.
     fn ddk_event_wait(event: *mut c_void, timeout_ms: u64) -> bool;
 
     /// Hand a network adapter to the network layer. `ops` is copied;

@@ -20,6 +20,7 @@ pub mod pci;
 pub mod pcnet;
 pub mod pcilist;
 pub mod pvscsi;
+pub mod registry;
 pub mod scsi;
 pub mod storage;
 pub mod svga;
@@ -167,99 +168,32 @@ pub fn init() {
     crate::println!("pci: {} functions", devs.len());
     pcilist::log(&devs);
     crate::resmgr::scan_pci(&devs);
-    let mut disks: Vec<Arc<dyn BlockDev>> = Vec::new();
-    let mut optical: Vec<Arc<dyn BlockDev>> = Vec::new();
-    // USB storage comes after the built-in drives.
-    let (mut usb_disks, mut usb_optical) = (Vec::new(), Vec::new());
     if crate::boot_info().cmdline().split_whitespace().any(|w| w.eq_ignore_ascii_case("igfxmemtest")) {
         igfx::mem::cpu_test();
     }
+    // Each function goes to one driver: a module's first, then a built-in
+    // one (registry.rs).
+    let mods = crate::kmod::pci_drivers();
+    let mut found = registry::Storage::default();
     for d in &devs {
         crate::bootdiag::note(format_args!("pci {:02x}:{:02x}.{} class {:02x}{:02x}{:02x} {:04x}:{:04x}", d.bus, d.dev, d.func, d.class, d.subclass, d.progif, d.vendor, d.device));
         // USB disks are shown under their USB device (xhci::probe).
-        let seen = (disks.len(), optical.len());
-        if (d.class, d.subclass, d.progif) == (1, 6, 1) {
-            for p in ahci::probe(d) {
-                match p.kind {
-                    ahci::Kind::Ata => disks.push(p),
-                    ahci::Kind::Atapi => optical.push(p),
-                }
-            }
-        }
-        if (d.class, d.subclass) == (1, 1) {
-            for dr in ide::probe(d) {
-                match dr.kind {
-                    ide::Kind::Ata => disks.push(dr),
-                    ide::Kind::Atapi => optical.push(dr),
-                }
-            }
-        }
-        if (d.class, d.subclass, d.progif) == (0x0c, 3, 0x30) {
-            for (dev, is_optical) in xhci::probe(d) {
-                if is_optical { usb_optical.push(dev) } else { usb_disks.push(dev) }
-            }
-        }
-        if (d.class, d.subclass, d.progif) == (1, 8, 2) {
-            for ns in nvme::probe(d) {
-                disks.push(ns);
-            }
-        }
-        // Sound: the first device that comes up is used.
-        if !crate::audio::present() {
-            use crate::audio::{Input, Output};
-            let found = if (d.class, d.subclass) == (4, 3) {
-                hda::probe(d).map(|(o, i)| (Output::Hda(o), i.map(Input::Hda)))
-            } else if ac97::is_ac97(d) {
-                ac97::probe(d).map(|(o, i)| (Output::Ac97(o), i.map(Input::Ac97)))
-            } else if es137x::is_es137x(d) {
-                es137x::probe(d).map(|(o, i)| (Output::Es137x(o), i.map(Input::Es137x)))
-            } else {
-                None
-            };
-            if let Some((out, inp)) = found {
-                crate::audio::attach(out, inp);
-            }
-        }
-        if e1000::model(d).is_some() {
-            e1000::probe(d);
-        }
-        if vmxnet3::is_vmxnet3(d) {
-            vmxnet3::probe(d);
-        }
-        if mwifiex::is_mwifiex(d) {
-            mwifiex::probe(d);
-        }
-        if pcnet::is_pcnet(d) {
-            pcnet::probe(d);
-        }
-        if (d.vendor, d.device) == (0x15ad, 0x0405) {
-            svga::probe(d);
-        }
-        if igfx::is_igfx(d) {
-            igfx::probe(d);
-        }
-        if vbox::is_vmmdev(d) {
-            vbox::probe(d);
-        }
-        let units = match (d.vendor, d.device) {
-            (0x15ad, 0x07c0) => pvscsi::probe(d),
-            // LSI Logic 53c1030 and SAS1068 (MPT Fusion).
-            (0x1000, 0x0030 | 0x0054) => mpt::probe(d),
-            _ => Vec::new(),
-        };
-        for (dev, is_optical) in units {
-            if is_optical { optical.push(dev) } else { disks.push(dev) }
-        }
-        crate::resmgr::note_storage(d, &disks[seen.0..], &optical[seen.1..]);
+        let seen = (found.disks.len(), found.optical.len());
+        registry::offer(d, &mods, &mut found);
+        crate::resmgr::note_storage(d, &found.disks[seen.0..], &found.optical[seen.1..]);
     }
-    // Paravirtual (virtio) storage counts as built in.
-    let mut vio = virtio::probe(&devs);
+    let registry::Storage { mut disks, mut optical, mut usb_disks, mut usb_optical } = found;
+    // Paravirtual (virtio) storage counts as built in. The virtio driver
+    // sets up every virtio function no module took.
+    let free: Vec<pci::Device> = devs.iter().filter(|d| d.vendor == 0x1af4 && registry::claim_of(d).is_none()).copied().collect();
+    registry::claim_virtio(&free);
+    let mut vio = virtio::probe(&free);
     // The resource manager shows virtio disks on the first virtio block
     // function, CD drives on the first virtio SCSI one.
-    if let Some(d) = devs.iter().find(|d| d.vendor == 0x1af4 && matches!(d.device, 0x1001 | 0x1042)) {
+    if let Some(d) = free.iter().find(|d| matches!(d.device, 0x1001 | 0x1042)) {
         crate::resmgr::note_storage(d, &vio.disks, &[]);
     }
-    if let Some(d) = devs.iter().find(|d| d.vendor == 0x1af4 && matches!(d.device, 0x1004 | 0x1048)) {
+    if let Some(d) = free.iter().find(|d| matches!(d.device, 0x1004 | 0x1048)) {
         crate::resmgr::note_storage(d, &[], &vio.optical);
     }
     disks.append(&mut vio.disks);

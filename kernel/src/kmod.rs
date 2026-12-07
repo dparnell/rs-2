@@ -18,7 +18,7 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use rs2_ddk::ModuleInfo;
+use rs2_ddk::{ModuleInfo, PciMatch};
 
 use crate::mm::paging::{self, GLOBAL, NO_EXEC, WRITABLE};
 use crate::mm::phys;
@@ -35,7 +35,6 @@ const MAX_IMAGE: u64 = 64 << 20;
 static NEXT: SpinLock<u64> = SpinLock::new(BASE);
 
 /// A loaded module.
-#[allow(dead_code)] // `info` is for the PCI registry (docs/MODULES.md, step 3)
 pub struct Loaded {
     /// The file's name ("PCNET.KMD").
     pub file: String,
@@ -43,7 +42,27 @@ pub struct Loaded {
     pub name: String,
     pub base: u64,
     pub size: u64,
+    #[allow(dead_code)] // for later DDK versions' entries
     pub info: &'static ModuleInfo,
+    /// The PCI functions it drives (checked to lie in the image).
+    pub pci_ids: &'static [PciMatch],
+}
+
+/// A module's PCI driver, as the registry offers functions to it.
+pub struct PciModule {
+    pub file: String,
+    pub ids: &'static [PciMatch],
+    pub probe: unsafe extern "C" fn(*const rs2_ddk::PciDevice) -> i32,
+}
+
+/// The loaded modules that drive PCI functions, in load order.
+pub fn pci_drivers() -> Vec<PciModule> {
+    LOADED
+        .lock()
+        .iter()
+        .filter(|m| !m.pci_ids.is_empty())
+        .filter_map(|m| Some(PciModule { file: m.file.clone(), ids: m.pci_ids, probe: m.info.probe? }))
+        .collect()
 }
 
 /// The modules loaded and initialised.
@@ -408,7 +427,17 @@ pub fn load(file: &str, data: &[u8], args: &str) -> Result<String, String> {
     } else {
         String::from(file)
     };
-    crate::println!("kmod: {file}: {name}, DDK {major}.{minor}, at {base:#x}, {} KB", size / 1024);
+    let pci_ids: &'static [PciMatch] = if info.pci_count == 0 {
+        &[]
+    } else if info.probe.is_some()
+        && (info.pci_ids as usize).is_multiple_of(core::mem::align_of::<PciMatch>())
+        && info.pci_count.checked_mul(core::mem::size_of::<PciMatch>()).is_some_and(|n| in_image(info.pci_ids as u64, n))
+    {
+        unsafe { core::slice::from_raw_parts(info.pci_ids, info.pci_count) }
+    } else {
+        return fail("bad PCI match table");
+    };
+    crate::println!("kmod: {file}: {name}, DDK {major}.{minor}, at {base:#x}, {} KB, {} PCI matches", size / 1024, pci_ids.len());
 
     if let Some(init) = info.init {
         let r = unsafe { init(args.as_ptr(), args.len()) };
@@ -417,7 +446,7 @@ pub fn load(file: &str, data: &[u8], args: &str) -> Result<String, String> {
             return fail(&alloc::format!("initialisation failed ({r})"));
         }
     }
-    LOADED.lock().push(Loaded { file: String::from(file), name: name.clone(), base, size, info });
+    LOADED.lock().push(Loaded { file: String::from(file), name: name.clone(), base, size, info, pci_ids });
     Ok(name)
 }
 
