@@ -152,14 +152,6 @@ pub static BUILTIN: &[PciDriver] = &[
         },
     },
     PciDriver {
-        name: "PCNET",
-        matches: pcnet::is_pcnet,
-        probe: |d, _| {
-            pcnet::probe(d);
-            true
-        },
-    },
-    PciDriver {
         name: "SVGA",
         matches: |d| (d.vendor, d.device) == (0x15ad, 0x0405),
         probe: |d, _| {

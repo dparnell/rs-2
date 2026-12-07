@@ -839,6 +839,16 @@ fn boot_volume(o: &Opts, esp: &Path) -> Option<Option<image::FileList>> {
     if bios_image().exists() {
         files.push((bios_image(), "RS2\\BOOT\\BIOSBOOT.BIN".to_string()));
     }
+    // Loadable kernel modules, which the installer puts in the installed
+    // system's \RS2\MODULES (build_modules staged them in the ESP).
+    if let Ok(dir) = std::fs::read_dir(esp.join("RS2/MODULES")) {
+        let mut kmds: Vec<PathBuf> = dir.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("kmd"))).collect();
+        kmds.sort();
+        for k in kmds {
+            let name = k.file_name().unwrap().to_string_lossy().to_ascii_uppercase();
+            files.push((k, format!("RS2\\BOOT\\MODULES\\{name}")));
+        }
+    }
     Some(Some(files))
 }
 

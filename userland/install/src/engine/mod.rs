@@ -391,6 +391,13 @@ fn boot_files(esp: &mut Vol) -> Result<(), String> {
         let d = read_file(src).ok_or_else(|| alloc::format!("The boot file {src} is missing."))?;
         esp.put(dest, &d)?;
     }
+    // Loadable kernel modules (docs/MODULES.md): the boot loader brings
+    // what is in \RS2\MODULES. An update replaces them by name.
+    for e in list("C:\\RS2\\BOOT\\MODULES").into_iter().filter(|e| !e.dir) {
+        let src = alloc::format!("C:\\RS2\\BOOT\\MODULES\\{}", e.name);
+        let d = read_file(&src).ok_or_else(|| alloc::format!("The boot file {src} is missing."))?;
+        esp.put(&alloc::format!("RS2\\MODULES\\{}", e.name), &d)?;
+    }
     Ok(())
 }
 

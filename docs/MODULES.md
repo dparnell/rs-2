@@ -1,12 +1,11 @@
 # Loadable kernel modules (design)
 
-Status: steps 1-3 of the [plan](#plan) done: the DDK crate, the kernel's
-exports, the module loader and the PCI driver registry. Boot modules load,
-run their `init` and are offered the PCI functions their match tables
-cover before the built-in drivers are. No real driver is a module yet.
-December 2026.
+Status: steps 1-4 of the [plan](#plan) done: the DDK crate, the kernel's
+exports, the module loader, the PCI driver registry, and the first real
+driver as a module: the AMD PCnet Ethernet driver is `PCNET.KMD`
+(`modules/pcnet`), no longer part of the kernel. December 2026.
 
-Today every hardware driver is compiled into the kernel (`kernel/src/drivers/`,
+Before this work every hardware driver was compiled into the kernel (`kernel/src/drivers/`,
 about 4.7 MB of code and read-only data in the release build together with the
 rest of the kernel) and started when `drivers::init` finds its PCI device.
 CONFIG.SYS's `BASEDEV=`, `DEVICE=` and `IFS=` lines are recorded and ignored
@@ -284,6 +283,12 @@ ddktest: 16 checks passed, 0 failed (PCI 00:00.0 is 8086:29c0)
   translation, a module static, PCI configuration space, the spin lock and
   the uptime, then two kernel threads exchange an event after a 100 ms
   sleep. Every development boot runs it.
+- **Installed systems.** The boot image carries every built module as
+  `C:\RS2\BOOT\MODULES\NAME.KMD` too (beside `RS2\BOOT\KERNEL`), and the
+  installer's `boot_files` copies them into the installed EFI system
+  partition's `\RS2\MODULES`, on a new installation and on an update. An
+  update replaces modules by name; one dropped from a later version stays
+  behind (the installer has no way yet to tell rs2's modules from others).
 - Later, for CONFIG.SYS loading: `.KMD` files in `C:\OS2\BOOT` of the boot
   image as well.
 - A CI job builds every module against the current DDK, and a test boots
@@ -317,7 +322,13 @@ ddktest: 16 checks passed, 0 failed (PCI 00:00.0 is 8086:29c0)
 4. **Proof: PCnet as a module.** `kernel/src/drivers/pcnet.rs` is 467 lines
    and uses only printing, PCI, port I/O, a spin lock, DMA buffers (the
    virtio `Dma` helper), a timed wait, INTx setup and `net::register`. Move it to `modules/pcnet/`, boot QEMU with a PCnet card,
-   reach the network. About 1 day.
+   reach the network. **Done** (December 2026): `modules/pcnet` builds
+   `PCNET.KMD` (31 KB), the kernel no longer has a PCnet driver, the boot
+   volume carries the modules in `C:\RS2\BOOT\MODULES` and the installer
+   copies them to the ESP's `\RS2\MODULES`. Tested under QEMU: the live CD
+   with `--net pcnet` gets a DHCP lease through PCNET.KMD; a fresh JFS
+   install (`install /disk:1 /new:jfs /yes`) booted from NVMe loads
+   PCNET.KMD from its ESP and gets a DHCP lease.
 5. **CONFIG.SYS loading** from C:, the second matching pass, backtrace
    symbols, read-only RELRO. About 1-2 days.
 6. **Sound and block classes.** The `audio::Output`/`Input` refactor to

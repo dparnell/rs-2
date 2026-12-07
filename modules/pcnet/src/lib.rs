@@ -1,6 +1,11 @@
-//! AMD PCnet-PCI II / PCnet-FAST (Am79C970A, Am79C971/972/973/975; PCI
-//! 1022:2000): VMware's "vlance" (the "Flexible" adapter, the default
-//! for older guest types such as OS/2) and QEMU's `pcnet`.
+//! PCNET.KMD: AMD PCnet-PCI II / PCnet-FAST (Am79C970A,
+//! Am79C971/972/973/975; PCI 1022:2000): VMware's "vlance" (the
+//! "Flexible" adapter, the default for older guest types such as OS/2) and
+//! QEMU's `pcnet`.
+//!
+//! A loadable kernel module (docs/MODULES.md): it was the kernel's
+//! `drivers/pcnet.rs` and now reaches the kernel only through the DDK
+//! (`crates/rs2-ddk`). The kernel offers it every PCI function 1022:2000.
 //!
 //! The chip is programmed through I/O ports: the address PROM (the MAC)
 //! at the start of the window, and the control/status registers (CSRs)
@@ -21,7 +26,7 @@
 //! short frames on transmit (CSR4 APAD_XMT).
 //!
 //! The chip has no MSI: its INTx pin is routed through the ACPI
-//! namespace (`_PRT`, `msi::setup_intx`), and with CSR0 IENA set it
+//! namespace (`_PRT`, `rs2_ddk::irq::setup` with `IRQ_WANT_INTX`), and with CSR0 IENA set it
 //! interrupts on received frames (transmit and initialisation interrupts
 //! masked in CSR3); the handler acknowledges CSR0 and wakes the network
 //! thread. When the pin cannot be routed (`nointx`, no IOAPIC) the
@@ -33,17 +38,27 @@
 //! (VMware's vlance reads BCR4 as 0xc0 throughout) would otherwise never
 //! transmit.
 
+#![no_std]
+
+extern crate alloc;
+
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{fence, AtomicBool, Ordering};
 
-use super::pci;
-use super::virtio::queue::Dma;
-use crate::arch::{inb, inl, inw, outl, outw};
-use crate::net::Nic;
-use crate::sync::SpinLock;
+use rs2_ddk::dma::Dma;
+use rs2_ddk::net::Nic;
+use rs2_ddk::port::{inb, inl, inw, outl, outw};
+use rs2_ddk::sync::SpinLock;
+use rs2_ddk::{log, pci, PciMatch};
+
+rs2_ddk::module! {
+    name: "AMD PCnet Ethernet",
+    pci: [PciMatch::id(0x1022, 0x2000)],
+    probe: probe,
+}
 
 // CSR0 bits.
 const INIT: u32 = 1 << 0;
@@ -83,10 +98,6 @@ const TX_DESCS: usize = 1 << TX_LOG2;
 const BUF: usize = 2048;
 /// Largest frame handed to the chip (without FCS).
 const MAX_FRAME: usize = 1518;
-
-pub fn is_pcnet(d: &pci::Device) -> bool {
-    (d.vendor, d.device) == (0x1022, 0x2000)
-}
 
 /// The register window, 16- or 32-bit.
 struct Io {
@@ -184,7 +195,7 @@ impl Io {
 }
 
 fn delay_ms(ms: u64) {
-    super::virtio::wait(ms, || {}, || false);
+    rs2_ddk::time::delay_ms(ms);
 }
 
 fn get32(m: &Dma, off: usize) -> u32 {
@@ -256,12 +267,13 @@ fn chip_name(id: u32) -> &'static str {
     }
 }
 
-/// Set up an adapter and register it with the network layer.
-pub fn probe(d: &pci::Device) {
+/// Set up an adapter and register it with the network layer; false if it
+/// cannot be used (left stopped).
+fn probe(d: &pci::Device) -> bool {
     let b0 = d.read(0x10);
     if b0 & 1 == 0 {
-        crate::println!("pcnet {}: BAR 0 is not I/O", d.bdf());
-        return;
+        log!("pcnet {}: BAR 0 is not I/O", d.bdf());
+        return false;
     }
     d.enable();
     d.write(0x04, (d.read(0x04) & 0xffff) | 1 << 10);
@@ -273,9 +285,9 @@ pub fn probe(d: &pci::Device) {
         io.dwio = dwio;
         io.check()
     }) {
-        crate::println!("pcnet {}: no answer at I/O {base:#x}", d.bdf());
+        log!("pcnet {}: no answer at I/O {base:#x}", d.bdf());
         shut_down(d, &io);
-        return;
+        return false;
     }
     let id = io.csr(88) | io.csr(89) << 16;
     let chip = chip_name(id);
@@ -293,16 +305,16 @@ pub fn probe(d: &pci::Device) {
         }
     }
     if mac == [0; 6] || mac[0] & 1 != 0 {
-        crate::println!("{name}: no MAC address");
+        log!("{name}: no MAC address");
         shut_down(d, &io);
-        return;
+        return false;
     }
     let (Some(init), Some(rx), Some(rxbuf), Some(tx), Some(txbuf)) =
         (Dma::new(64), Dma::new(RX_DESCS * 16), Dma::new(RX_DESCS * BUF), Dma::new(TX_DESCS * 16), Dma::new(TX_DESCS * BUF))
     else {
-        crate::println!("{name}: out of memory");
+        log!("{name}: out of memory");
         shut_down(d, &io);
-        return;
+        return false;
     };
     io.set_bcr(20, SWSTYLE_PCNET_PCI);
     io.set_csr(4, io.csr(4) | CSR4_APAD_XMT);
@@ -340,15 +352,15 @@ pub fn probe(d: &pci::Device) {
         delay_ms(1);
     }
     if !done {
-        crate::println!("{name}: initialisation did not complete (CSR0 {:#x})", io.csr(0));
+        log!("{name}: initialisation did not complete (CSR0 {:#x})", io.csr(0));
         shut_down(d, &io);
-        return;
+        return false;
     }
     // Start; interrupts are turned on below if the INTx pin is routed.
     io.set_csr(0, IDON | STRT);
     let bcr4 = io.bcr(4);
     let link_led = bcr4 & LED_LNKSTE != 0;
-    crate::println!("{name}: {} I/O {base:#x}, chip id {id:#010x}, CSR0 {:#06x}, BCR4 {bcr4:#06x}", if io.dwio { "32-bit" } else { "16-bit" }, io.csr(0));
+    log!("{name}: {} I/O {base:#x}, chip id {id:#010x}, CSR0 {:#06x}, BCR4 {bcr4:#06x}", if io.dwio { "32-bit" } else { "16-bit" }, io.csr(0));
     let nic = Arc::new(Pcnet {
         name,
         mac,
@@ -359,7 +371,9 @@ pub fn probe(d: &pci::Device) {
         _init: init,
         irq: AtomicBool::new(false),
     });
-    if let Some(gsi) = crate::msi::setup_intx(d, interrupt, Arc::as_ptr(&nic) as usize) {
+    // The context stays valid: the network layer keeps the adapter for good.
+    if let Some(irq) = rs2_ddk::irq::setup(d, rs2_ddk::IRQ_WANT_INTX, interrupt, Arc::as_ptr(&nic) as usize) {
+        let gsi = irq.number;
         let mut io = nic.io.lock();
         let csr3 = io.csr(3);
         io.set_csr(3, csr3 | TINTM | IDONM);
@@ -367,14 +381,14 @@ pub fn probe(d: &pci::Device) {
         io.set_csr(0, 0);
         drop(io);
         nic.irq.store(true, Ordering::Relaxed);
-        crate::println!("{}: INTx on GSI {gsi}", nic.name);
+        log!("{}: INTx on GSI {gsi}", nic.name);
     }
-    crate::net::register(nic);
+    rs2_ddk::net::register(nic)
 }
 
 /// INTx handler (the context is the Pcnet): acknowledge CSR0 and wake
 /// the network thread.
-fn interrupt(ctx: usize) {
+unsafe extern "C" fn interrupt(ctx: usize) {
     let nic = unsafe { &*(ctx as *const Pcnet) };
     let io = nic.io.lock();
     let csr0 = io.csr(0);
@@ -383,7 +397,7 @@ fn interrupt(ctx: usize) {
     }
     io.set_csr(0, csr0 & CSR0_W1C);
     drop(io);
-    crate::net::kick();
+    rs2_ddk::net::kick();
 }
 
 impl Nic for Pcnet {

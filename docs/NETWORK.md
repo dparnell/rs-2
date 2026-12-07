@@ -20,7 +20,7 @@ programs (IBM FTP, TELNET, FINGER, RXSOCK, the Toolkit samples) run.
           └───────────────┬────────────────────────────┬───────────────┘
                      Nic trait                     loopback
          ┌────────────────┴──┬───────────────┬───────────────┐
-  drivers/e1000.rs  drivers/vmxnet3.rs  drivers/pcnet.rs  drivers/virtio/net.rs
+  drivers/e1000.rs  drivers/vmxnet3.rs  PCNET.KMD (module)  drivers/virtio/net.rs
                                        drivers/usbnet.rs (USB CDC ECM/NCM, over xhci)
 ```
 
@@ -57,7 +57,9 @@ link state, MTU, `send(frame)`, `receive(callback)` and `rx_pending()`.
   (TXPROD, RXPROD). Events (link change, queue errors) are read from the
   shared area, acknowledged through ECR, and the link state is asked
   for with GET_LINK. The boot log line names the model and PCI address.
-* **AMD PCnet** (`drivers/pcnet.rs`, 1022:2000: Am79C970A and the
+* **AMD PCnet** (`modules/pcnet`, the loadable kernel module PCNET.KMD,
+  [MODULES.md](MODULES.md); the kernel offers it every 1022:2000
+  function. It was `drivers/pcnet.rs` until December 2026. Am79C970A and the
   later PCnet-PCI/FAST parts; VMware's `vlance`/"Flexible", QEMU's
   `pcnet`): I/O ports in 16-bit mode (the mode IBM's PCNTND.OS2 uses),
   or 32-bit mode when the chip was left in it; reset, software style 2

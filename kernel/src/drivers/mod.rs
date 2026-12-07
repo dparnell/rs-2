@@ -17,7 +17,6 @@ pub mod mwifiex;
 pub mod nvme;
 pub mod part;
 pub mod pci;
-pub mod pcnet;
 pub mod pcilist;
 pub mod pvscsi;
 pub mod registry;
