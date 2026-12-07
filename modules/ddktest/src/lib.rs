@@ -145,6 +145,11 @@ fn init(args: &str) -> bool {
     if args.split_whitespace().any(|w| w.eq_ignore_ascii_case("/PANIC")) {
         panic_now();
     }
+    // DEVICE=DDKTEST.KMD /DISK: a 1 MB RAM disk (FAT12, HELLO.TXT) through
+    // the block class.
+    if args.split_whitespace().any(|w| w.eq_ignore_ascii_case("/DISK")) {
+        c.check("RAM disk registered", rs2_ddk::block::register(Arc::new(RamDisk::new()), false));
+    }
 
     // The heap, through the allocator that forwards to ddk_alloc.
     let v: Vec<u32> = (0..10_000).collect();
@@ -219,4 +224,77 @@ fn init(args: &str) -> bool {
 #[inline(never)]
 fn panic_now() -> ! {
     panic!("ddktest: /PANIC asked for");
+}
+
+/// `/DISK`: a FAT12 RAM disk of 2048 sectors holding HELLO.TXT.
+struct RamDisk(SpinLock<Vec<u8>>);
+
+const DISK_SECTORS: usize = 2048;
+const HELLO: &[u8] = b"Hello from DDKTEST.KMD's RAM disk\r\n";
+
+impl RamDisk {
+    fn new() -> RamDisk {
+        let mut d = alloc::vec![0u8; DISK_SECTORS * 512];
+        let put16 = |d: &mut [u8], o: usize, v: u16| d[o..o + 2].copy_from_slice(&v.to_le_bytes());
+        // Boot sector: 512-byte sectors, 1 per cluster, 1 reserved, 2 FATs
+        // of 6 sectors, 224 root entries (14 sectors): data from sector 27.
+        d[..3].copy_from_slice(&[0xeb, 0x3c, 0x90]);
+        d[3..11].copy_from_slice(b"RS2DDK  ");
+        put16(&mut d, 11, 512);
+        d[13] = 1;
+        put16(&mut d, 14, 1);
+        d[16] = 2;
+        put16(&mut d, 17, 224);
+        put16(&mut d, 19, DISK_SECTORS as u16);
+        d[21] = 0xf8;
+        put16(&mut d, 22, 6);
+        put16(&mut d, 24, 32);
+        put16(&mut d, 26, 2);
+        d[36] = 0x80;
+        d[38] = 0x29;
+        d[39..43].copy_from_slice(&0x2026_1207u32.to_le_bytes());
+        d[43..54].copy_from_slice(b"DDKTEST    ");
+        d[54..62].copy_from_slice(b"FAT12   ");
+        d[510] = 0x55;
+        d[511] = 0xaa;
+        // Both FATs: media, end, and cluster 2 (HELLO.TXT) the end.
+        for fat in [1, 7] {
+            d[fat * 512..fat * 512 + 5].copy_from_slice(&[0xf8, 0xff, 0xff, 0xff, 0x0f]);
+        }
+        // Root directory: the volume label and HELLO.TXT.
+        let root = 13 * 512;
+        d[root..root + 11].copy_from_slice(b"DDKTEST    ");
+        d[root + 11] = 0x08;
+        let e = root + 32;
+        d[e..e + 11].copy_from_slice(b"HELLO   TXT");
+        d[e + 11] = 0x20;
+        put16(&mut d, e + 26, 2);
+        d[e + 28..e + 32].copy_from_slice(&(HELLO.len() as u32).to_le_bytes());
+        d[27 * 512..27 * 512 + HELLO.len()].copy_from_slice(HELLO);
+        RamDisk(SpinLock::new(d))
+    }
+}
+
+impl rs2_ddk::block::Disk for RamDisk {
+    fn sector_size(&self) -> usize {
+        512
+    }
+
+    fn sector_count(&self) -> u64 {
+        DISK_SECTORS as u64
+    }
+
+    fn read(&self, lba: u64, buf: &mut [u8]) -> Result<(), u32> {
+        let at = lba as usize * 512;
+        let d = self.0.lock();
+        buf.copy_from_slice(d.get(at..at + buf.len()).ok_or(rs2_ddk::BLOCK_ERROR_NOT_FOUND)?);
+        Ok(())
+    }
+
+    fn write(&self, lba: u64, buf: &[u8]) -> Result<(), u32> {
+        let at = lba as usize * 512;
+        let mut d = self.0.lock();
+        d.get_mut(at..at + buf.len()).ok_or(rs2_ddk::BLOCK_ERROR_NOT_FOUND)?.copy_from_slice(buf);
+        Ok(())
+    }
 }

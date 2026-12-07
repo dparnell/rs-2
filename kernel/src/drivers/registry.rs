@@ -13,11 +13,13 @@
 //! the second pass, for modules CONFIG.SYS loads ([`offer_free`]), only
 //! offers what is still free.
 
+use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use super::*;
+use crate::audio::{Input, Output};
 use crate::fs::block::BlockDev;
 
 /// What the storage drivers found, for the drive letters.
@@ -46,12 +48,9 @@ fn storage_units(found: &mut Storage, units: Vec<(Arc<dyn BlockDev>, bool)>) {
 }
 
 /// Sound: the first device that comes up is used.
-fn attach_audio(found: Option<(crate::audio::Output, Option<crate::audio::Input>)>) -> bool {
+fn attach_audio(found: Option<(Output, Option<Input>)>) -> bool {
     match found {
-        Some((out, inp)) => {
-            crate::audio::attach(out, inp);
-            true
-        }
+        Some((out, inp)) => crate::audio::attach(out, inp),
         None => false,
     }
 }
@@ -108,24 +107,14 @@ pub static BUILTIN: &[PciDriver] = &[
         name: "HDA",
         matches: |d| (d.class, d.subclass) == (4, 3) && !crate::audio::present(),
         probe: |d, _| {
-            use crate::audio::{Input, Output};
-            attach_audio(hda::probe(d).map(|(o, i)| (Output::Hda(o), i.map(Input::Hda))))
+            attach_audio(hda::probe(d).map(|(o, i)| (Box::new(o) as Output, i.map(|i| Box::new(i) as Input))))
         },
     },
     PciDriver {
         name: "AC97",
         matches: |d| ac97::is_ac97(d) && !crate::audio::present(),
         probe: |d, _| {
-            use crate::audio::{Input, Output};
-            attach_audio(ac97::probe(d).map(|(o, i)| (Output::Ac97(o), i.map(Input::Ac97))))
-        },
-    },
-    PciDriver {
-        name: "ES1371",
-        matches: |d| es137x::is_es137x(d) && !crate::audio::present(),
-        probe: |d, _| {
-            use crate::audio::{Input, Output};
-            attach_audio(es137x::probe(d).map(|(o, i)| (Output::Es137x(o), i.map(Input::Es137x))))
+            attach_audio(ac97::probe(d).map(|(o, i)| (Box::new(o) as Output, i.map(|i| Box::new(i) as Input))))
         },
     },
     PciDriver {

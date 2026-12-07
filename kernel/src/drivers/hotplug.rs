@@ -55,6 +55,22 @@ fn added(h: Handle) {
     let name = info.name.clone();
     let units = storage::attach(info);
     crate::resmgr::note_usb_storage(h, &units);
+    let (letters, devs) = mount_units(&name, units);
+    // The device may have gone while it was being set up.
+    if xhci::hotplug_storage(h).is_none() {
+        for d in &letters {
+            crate::fs::unmount(*d);
+        }
+        forget_disks(&devs);
+        return;
+    }
+    MOUNTED.lock().push((h, letters, devs));
+}
+
+/// Mount the volumes on `units` (disk or CD drive) on the next free
+/// letters, as for a USB stick (also a loadable module's disks after boot,
+/// `drivers::mount_module_disks`). Returns the letters and the devices.
+pub fn mount_units(name: &str, units: Vec<(Arc<dyn BlockDev>, bool)>) -> (Vec<u8>, Vec<Arc<dyn BlockDev>>) {
     let mut letters = Vec::new();
     let mut devs = Vec::new();
     for (dev, optical) in units {
@@ -78,15 +94,7 @@ fn added(h: Handle) {
     } else {
         crate::println!("{name}: mounted as {}", names.iter().map(|c| alloc::format!("{c}:")).collect::<Vec<_>>().join(" "));
     }
-    // The device may have gone while it was being set up.
-    if xhci::hotplug_storage(h).is_none() {
-        for d in &letters {
-            crate::fs::unmount(*d);
-        }
-        forget_disks(&devs);
-        return;
-    }
-    MOUNTED.lock().push((h, letters, devs));
+    (letters, devs)
 }
 
 fn forget_disks(devs: &[Arc<dyn BlockDev>]) {

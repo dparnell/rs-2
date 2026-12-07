@@ -265,7 +265,8 @@ What is already done, by milestone. What is still to do is in
     cold reset, primary codec at 0 dB unmuted, 48 kHz (set through VRA
     when the codec has it), PCM out over all 32 buffer descriptors with
     the last valid index kept behind the current one
-  - Ensoniq AudioPCI (`drivers/es137x.rs`): the ES1370 (QEMU `ES1370`;
+  - Ensoniq AudioPCI (`drivers/es137x.rs`, since December 2026 the
+    loadable module `ES137X.KMD`, `modules/es137x`): the ES1370 (QEMU `ES1370`;
     AK4531 codec, DAC2 at 44100 Hz) and the ES1371/CT5880/EV1938
     (VMware's "Sound Blaster" `es1371`; AC'97 warm reset, sample rate
     converter set to 48 kHz on DAC2, codec at 0 dB), DAC2 looping a ring

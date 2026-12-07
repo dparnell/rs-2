@@ -1,11 +1,13 @@
 # Loadable kernel modules (design)
 
-Status: steps 1-5 of the [plan](#plan) done: the DDK crate, the kernel's
+Status: steps 1-6 of the [plan](#plan) done: the DDK crate, the kernel's
 exports, the module loader, the PCI driver registry, the first real
 driver as a module (the AMD PCnet Ethernet driver is `PCNET.KMD`,
-`modules/pcnet`, no longer part of the kernel), and loading from
-CONFIG.SYS's `BASEDEV=`/`DEVICE=` lines, module frames in backtraces and
-read-only RELRO. December 2026.
+`modules/pcnet`, no longer part of the kernel), loading from
+CONFIG.SYS's `BASEDEV=`/`DEVICE=` lines, module frames in backtraces,
+read-only RELRO, and the sound and disk classes of DDK 1.1, with the
+Ensoniq AudioPCI driver as the second module (`ES137X.KMD`,
+`modules/es137x`). December 2026.
 
 Before this work every hardware driver was compiled into the kernel (`kernel/src/drivers/`,
 about 4.7 MB of code and read-only data in the release build together with the
@@ -60,9 +62,9 @@ declares the interface:
   (wrapping `msi::setup` and `msi::setup_intx`), `ddk_spawn` (a kernel
   thread), sleeps and timers, spin locks and wait queues, port I/O.
 - Driver classes as `#[repr(C)]` tables of function pointers plus an opaque
-  context pointer: `DdkNicOps` (the methods of `net::Nic`), `DdkBlockOps`
-  (`fs::block::BlockDev`), `DdkAudioOps` (an `audio::Output`), later display
-  and input.
+  context pointer: `NicOps` (the methods of `net::Nic`), `BlockOps`
+  (`fs::block::BlockDev`), `AudioOutOps` and `AudioInOps` (the
+  `audio::AudioOut` and `AudioIn` traits), later display and input.
 - Safe Rust wrappers on top, so a driver is written much like the built-in
   ones: `impl ddk::Nic for Pcnet` and `ddk::net::register(nic)`, with the
   crate building the vtable.
@@ -129,7 +131,8 @@ for modules, its import (`rs2_ddk::sys::ddk_log`). The kernel's export table
 function to its `sig` type, so a signature that differs from the DDK's does
 not compile, and asserts the list is as long as `EXPORT_NAMES`, so a missing
 export does not compile either. At boot the kernel logs `ddk: interface
-1.0, 29 exports`. The loader resolves a module's undefined symbols by name
+1.1, 32 exports` (1.0 had 29: 1.1 added `ddk_audio_present`,
+`ddk_audio_register` and `ddk_block_register`). The loader resolves a module's undefined symbols by name
 against this table only; a module cannot reach kernel internals that are
 not exported.
 
@@ -195,11 +198,20 @@ ddktest: edu interrupt (MSI vector 49): received (1 so far)
 The device classes that are closed enums today have to become open:
 
 - **Storage** already goes through `Arc<dyn BlockDev>`; the probe returns
-  disks and optical drives as now.
+  disks and optical drives as now. A module registers one with
+  `ddk_block_register` (`rs2_ddk::block::register`, done): a boot module's
+  disks join the built-in ones in `drivers::init` (after them, before
+  virtio and USB), so their partitions get letters at boot; a CONFIG.SYS
+  module's are mounted on the next free letters as a USB stick's
+  (`hotplug::mount_units`; FAT, HPFS and CDFS, as for sticks).
 - **Network** already goes through `Arc<dyn Nic>` and `net::register`.
-- **Sound** is `audio::Output` and `audio::Input`, enums over HDA, AC'97
-  and ES137x with an `each!` macro. They become `Box<dyn AudioOut>` and
-  `Box<dyn AudioIn>`. This is the largest refactor of the three.
+- **Sound** was `audio::Output` and `audio::Input`, enums over HDA, AC'97
+  and ES137x with an `each!` macro. They are now the traits
+  `audio::AudioOut` and `AudioIn` (`Box<dyn ...>`, done); a module hands
+  its pair to the mixer with `ddk_audio_register`
+  (`rs2_ddk::audio::register`), and asks `ddk_audio_present` first, since
+  the first sound device that comes up is the one used. The mixer calls a
+  module's output and input from the timer interrupt with its lock held.
 - **Display** (`svga`, `igfx`, `vbox`) is left built in at first: the display
   path reaches into PM, GPU and page flipping, and no one needs a display
   module yet.
@@ -258,7 +270,7 @@ threads or handlers it set up may still run.
 The kernel log shows what happened:
 
 ```text
-ddk: interface 1.0, 29 exports
+ddk: interface 1.1, 32 exports
 kmod: ZZBAD.KMD: needs ddk_not_there (not in DDK 1.0)
 kmod: DDKTEST.KMD: DDK self-test, DDK 1.0, at 0xffffe00000004000, 40 KB
 ddktest: 16 checks passed, 0 failed (PCI 00:00.0 is 8086:29c0)
@@ -366,7 +378,14 @@ ddktest: 16 checks passed, 0 failed (PCI 00:00.0 is 8086:29c0)
    DDKTEST's data page writable; `/PANIC` gives the backtrace above.
 6. **Sound and block classes.** The `audio::Output`/`Input` refactor to
    traits and the vtables, then ES137x (506 lines) as the second proof module.
-   About 3 days.
+   About 3 days. **Done** (December 2026): DDK 1.1 (modules built for 1.0
+   still load). `ES137X.KMD` (28 KB) passes AUDTEST and
+   `tools/scripts/audcheck.py` on QEMU's ES1370 (playback through
+   `--sound-wav`, recording from `--sound-in tone:440`); HD Audio, still
+   built in, passes too through the trait. DDKTEST's `/DISK` argument
+   registers a 1 MB FAT12 RAM disk: loaded from CONFIG.SYS it is mounted
+   as the next letter, and CMD reads `HELLO.TXT`, copies it and appends to
+   the copy; from a boot module (a test build) it is a drive at boot.
 7. **Later:** unloading (`exit`, reference counts on the vtables, IRQ and
    thread teardown); module signing; display and input classes.
 

@@ -18,6 +18,7 @@
 //! muted) at the output's rate into a ring of its own, described and
 //! followed the same way.
 
+use crate::audio::AudioIn as _;
 use core::ptr::write_volatile;
 use core::sync::atomic::{fence, Ordering};
 
@@ -169,34 +170,34 @@ pub struct Output {
     rate: u32,
 }
 
-impl Output {
-    pub fn ring(&mut self) -> &mut [i16] {
+impl crate::audio::AudioOut for Output {
+    fn ring(&mut self) -> &mut [i16] {
         unsafe { core::slice::from_raw_parts_mut(phys::phys_to_virt(self.e.ring) as *mut i16, RING_FRAMES * 2) }
     }
 
-    pub fn rate(&self) -> u32 {
+    fn rate(&self) -> u32 {
         self.rate
     }
 
     /// The frame the hardware plays next.
-    pub fn position(&self) -> usize {
+    fn position(&self) -> usize {
         self.e.position()
     }
 
-    pub fn running(&self) -> bool {
+    fn running(&self) -> bool {
         self.e.running
     }
 
     /// Start playing the ring from frame 0 (the caller has filled it).
-    pub fn start(&mut self) {
+    fn start(&mut self) {
         self.e.start();
     }
 
-    pub fn stop(&mut self) {
+    fn stop(&mut self) {
         self.e.stop();
     }
 
-    pub fn diag(&self) -> alloc::string::String {
+    fn diag(&self) -> alloc::string::String {
         self.e.diag("PCM out")
     }
 }
@@ -209,40 +210,40 @@ pub struct Input {
     source: u32,
 }
 
-impl Input {
-    pub fn ring(&self) -> &[i16] {
+impl crate::audio::AudioIn for Input {
+    fn ring(&self) -> &[i16] {
         unsafe { core::slice::from_raw_parts(phys::phys_to_virt(self.e.ring) as *const i16, RING_FRAMES * 2) }
     }
 
-    pub fn rate(&self) -> u32 {
+    fn rate(&self) -> u32 {
         self.rate
     }
 
     /// The frame the ADC records next.
-    pub fn position(&self) -> usize {
+    fn position(&self) -> usize {
         self.e.position()
     }
 
-    pub fn running(&self) -> bool {
+    fn running(&self) -> bool {
         self.e.running
     }
 
-    pub fn start(&mut self) {
+    fn start(&mut self) {
         unsafe { core::ptr::write_bytes(phys::phys_to_virt(self.e.ring) as *mut u8, 0, RING_BYTES) };
         self.e.start();
     }
 
-    pub fn stop(&mut self) {
+    fn stop(&mut self) {
         self.e.stop();
     }
 
-    pub fn sources(&self) -> u32 {
+    fn sources(&self) -> u32 {
         crate::audio::SOURCE_LINE | crate::audio::SOURCE_MIC
     }
 
     /// The record select register: both channels from line in or the
     /// microphone.
-    pub fn set_source(&mut self, source: u32) -> u32 {
+    fn set_source(&mut self, source: u32) -> u32 {
         let source = if source == 0 { self.source } else { source };
         let c = Codec { mix: self.mix, bm: self.e.bm };
         c.write(REC_SELECT, if source == crate::audio::SOURCE_MIC { 0x0000 } else { 0x0404 });
@@ -250,7 +251,7 @@ impl Input {
         source
     }
 
-    pub fn diag(&self) -> alloc::string::String {
+    fn diag(&self) -> alloc::string::String {
         self.e.diag("PCM in")
     }
 }

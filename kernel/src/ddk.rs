@@ -15,7 +15,7 @@ use core::alloc::Layout;
 use core::ffi::c_void;
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use rs2_ddk::{IrqHandler, IrqInfo, NicOps, PciDevice, RxSink, ThreadEntry};
+use rs2_ddk::{AudioInOps, AudioOutOps, BlockOps, IrqHandler, IrqInfo, NicOps, PciDevice, RxSink, ThreadEntry};
 
 use crate::drivers::pci;
 use crate::sync::SpinLock;
@@ -79,6 +79,9 @@ exports! {
     ddk_event_wait,
     ddk_net_register,
     ddk_net_kick,
+    ddk_audio_present,
+    ddk_audio_register,
+    ddk_block_register,
 }
 
 /// The address of export `name`, for the module loader.
@@ -460,4 +463,189 @@ unsafe extern "C" fn ddk_net_register(ops: *const NicOps, ctx: *mut c_void) -> b
 
 extern "C" fn ddk_net_kick() {
     crate::net::kick();
+}
+
+// Sound.
+
+/// The text a module's `diag` writes.
+fn module_diag(f: unsafe extern "C" fn(*mut c_void, *mut u8, usize) -> usize, ctx: usize) -> String {
+    let mut buf = [0u8; 256];
+    let n = unsafe { f(ctx as *mut c_void, buf.as_mut_ptr(), buf.len()) }.min(buf.len());
+    String::from(unsafe { text(buf.as_ptr(), n) })
+}
+
+/// A module's sound output as an `audio::AudioOut`.
+struct ModuleAudioOut {
+    ops: AudioOutOps,
+    ctx: usize,
+    ring: usize,
+}
+
+impl crate::audio::AudioOut for ModuleAudioOut {
+    fn ring(&mut self) -> &mut [i16] {
+        unsafe { core::slice::from_raw_parts_mut(self.ring as *mut i16, crate::audio::RING_FRAMES * 2) }
+    }
+    fn position(&self) -> usize {
+        unsafe { (self.ops.position)(self.ctx as *mut c_void) % crate::audio::RING_FRAMES }
+    }
+    fn running(&self) -> bool {
+        unsafe { (self.ops.running)(self.ctx as *mut c_void) }
+    }
+    fn rate(&self) -> u32 {
+        unsafe { (self.ops.rate)(self.ctx as *mut c_void) }
+    }
+    fn start(&mut self) {
+        unsafe { (self.ops.start)(self.ctx as *mut c_void) }
+    }
+    fn stop(&mut self) {
+        unsafe { (self.ops.stop)(self.ctx as *mut c_void) }
+    }
+    fn diag(&self) -> String {
+        module_diag(self.ops.diag, self.ctx)
+    }
+}
+
+/// A module's sound input as an `audio::AudioIn`.
+struct ModuleAudioIn {
+    ops: AudioInOps,
+    ctx: usize,
+    ring: usize,
+}
+
+impl crate::audio::AudioIn for ModuleAudioIn {
+    fn ring(&self) -> &[i16] {
+        unsafe { core::slice::from_raw_parts(self.ring as *const i16, crate::audio::RING_FRAMES * 2) }
+    }
+    fn position(&self) -> usize {
+        unsafe { (self.ops.position)(self.ctx as *mut c_void) % crate::audio::RING_FRAMES }
+    }
+    fn running(&self) -> bool {
+        unsafe { (self.ops.running)(self.ctx as *mut c_void) }
+    }
+    fn rate(&self) -> u32 {
+        unsafe { (self.ops.rate)(self.ctx as *mut c_void) }
+    }
+    fn start(&mut self) {
+        unsafe { (self.ops.start)(self.ctx as *mut c_void) }
+    }
+    fn stop(&mut self) {
+        unsafe { (self.ops.stop)(self.ctx as *mut c_void) }
+    }
+    fn sources(&self) -> u32 {
+        unsafe { (self.ops.sources)(self.ctx as *mut c_void) }
+    }
+    fn set_source(&mut self, source: u32) -> u32 {
+        unsafe { (self.ops.set_source)(self.ctx as *mut c_void, source) }
+    }
+    fn diag(&self) -> String {
+        module_diag(self.ops.diag, self.ctx)
+    }
+}
+
+extern "C" fn ddk_audio_present() -> bool {
+    crate::audio::present()
+}
+
+unsafe extern "C" fn ddk_audio_register(out: *const AudioOutOps, out_ctx: *mut c_void, inp: *const AudioInOps, in_ctx: *mut c_void) -> bool {
+    // DDK 1.1 tables have every field; a later minor version may append.
+    if out.is_null() || unsafe { (*out).size } < core::mem::size_of::<AudioOutOps>() {
+        crate::println!("ddk: audio_register: output table missing or too small");
+        return false;
+    }
+    if !inp.is_null() && unsafe { (*inp).size } < core::mem::size_of::<AudioInOps>() {
+        crate::println!("ddk: audio_register: input table too small");
+        return false;
+    }
+    if crate::audio::present() {
+        return false;
+    }
+    let ops = unsafe { core::ptr::read(out) };
+    let ring = unsafe { (ops.ring)(out_ctx) } as usize;
+    if ring == 0 || !ring.is_multiple_of(2) {
+        return false;
+    }
+    let o: crate::audio::Output = Box::new(ModuleAudioOut { ops, ctx: out_ctx as usize, ring });
+    let i = (!inp.is_null())
+        .then(|| {
+            let ops = unsafe { core::ptr::read(inp) };
+            let ring = unsafe { (ops.ring)(in_ctx) } as usize;
+            (ring != 0 && ring.is_multiple_of(2)).then(|| Box::new(ModuleAudioIn { ops, ctx: in_ctx as usize, ring }) as crate::audio::Input)
+        })
+        .flatten();
+    // The first device only: another may have come in between.
+    crate::audio::attach(o, i)
+}
+
+// Disks.
+
+/// A module's disk as a `fs::block::BlockDev`.
+struct ModuleDisk {
+    ops: BlockOps,
+    ctx: usize,
+    sector_size: usize,
+    count: u64,
+}
+
+impl ModuleDisk {
+    fn check(&self, lba: u64, len: usize) -> Result<(), u32> {
+        let n = (len / self.sector_size) as u64;
+        if !len.is_multiple_of(self.sector_size) || lba.checked_add(n).is_none_or(|e| e > self.count) {
+            return Err(rs2_ddk::BLOCK_ERROR_NOT_FOUND);
+        }
+        Ok(())
+    }
+}
+
+fn block_result(r: u32) -> Result<(), u32> {
+    if r == 0 { Ok(()) } else { Err(r) }
+}
+
+impl crate::fs::block::BlockDev for ModuleDisk {
+    fn sector_size(&self) -> usize {
+        self.sector_size
+    }
+    fn sector_count(&self) -> u64 {
+        self.count
+    }
+    fn read(&self, lba: u64, buf: &mut [u8]) -> Result<(), u32> {
+        self.check(lba, buf.len())?;
+        block_result(unsafe { (self.ops.read)(self.ctx as *mut c_void, lba, buf.as_mut_ptr(), buf.len()) })
+    }
+    fn write(&self, lba: u64, buf: &[u8]) -> Result<(), u32> {
+        self.check(lba, buf.len())?;
+        block_result(unsafe { (self.ops.write)(self.ctx as *mut c_void, lba, buf.as_ptr(), buf.len()) })
+    }
+    fn flush(&self) -> Result<(), u32> {
+        block_result(unsafe { (self.ops.flush)(self.ctx as *mut c_void) })
+    }
+}
+
+/// Disks modules registered and nobody has taken yet: `drivers::init`
+/// takes boot modules' with the built-in drives, `drivers::mount_module_disks`
+/// mounts later ones.
+static NEW_DISKS: SpinLock<Vec<Unit>> = SpinLock::new(Vec::new());
+
+/// A disk and whether it is a CD drive.
+type Unit = (Arc<dyn crate::fs::block::BlockDev>, bool);
+
+/// The disks modules registered since the last call.
+pub fn take_disks() -> Vec<Unit> {
+    core::mem::take(&mut *NEW_DISKS.lock())
+}
+
+unsafe extern "C" fn ddk_block_register(ops: *const BlockOps, ctx: *mut c_void, optical: bool) -> bool {
+    if ops.is_null() || unsafe { (*ops).size } < core::mem::size_of::<BlockOps>() {
+        crate::println!("ddk: block_register: operations table missing or too small");
+        return false;
+    }
+    let ops = unsafe { core::ptr::read(ops) };
+    let sector_size = unsafe { (ops.sector_size)(ctx) };
+    let count = unsafe { (ops.sector_count)(ctx) };
+    if !sector_size.is_power_of_two() || !(512..=65536).contains(&sector_size) {
+        crate::println!("ddk: block_register: sector size {sector_size} not supported");
+        return false;
+    }
+    crate::println!("ddk: module {} with {count} sectors of {sector_size} bytes", if optical { "CD drive" } else { "disk" });
+    NEW_DISKS.lock().push((Arc::new(ModuleDisk { ops, ctx: ctx as usize, sector_size, count }), optical));
+    true
 }

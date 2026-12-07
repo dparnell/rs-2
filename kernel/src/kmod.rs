@@ -571,6 +571,7 @@ pub fn load_config_modules(lines: &[String]) {
     }
     if !new.is_empty() {
         crate::drivers::offer_to_modules(&new);
+        crate::drivers::mount_module_disks();
     }
 }
 

@@ -22,6 +22,7 @@
 //! offers it), the connections selected and the amplifiers on the way at
 //! 0 dB.
 
+use crate::audio::AudioIn as _;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::ptr::{read_volatile, write_volatile};
@@ -474,40 +475,42 @@ pub struct Output {
 unsafe impl Send for Output {}
 
 impl Output {
+    fn reset_stream(&self) {
+        sd_reset(self.regs, self.sd);
+    }
+}
+
+impl crate::audio::AudioOut for Output {
     /// The ring of interleaved stereo samples.
-    pub fn ring(&mut self) -> &mut [i16] {
+    fn ring(&mut self) -> &mut [i16] {
         unsafe { core::slice::from_raw_parts_mut(phys::phys_to_virt(self.ring) as *mut i16, RING_FRAMES * 2) }
     }
 
     /// The frame the hardware plays next (from the link position).
-    pub fn position(&self) -> usize {
+    fn position(&self) -> usize {
         (rd32(self.regs, self.sd + SD_LPIB) as usize % RING_BYTES) / 4
     }
 
-    pub fn running(&self) -> bool {
+    fn running(&self) -> bool {
         self.running
     }
 
-    pub fn rate(&self) -> u32 {
+    fn rate(&self) -> u32 {
         48000
     }
 
-    fn reset_stream(&self) {
-        sd_reset(self.regs, self.sd);
-    }
-
     /// Start playing the ring from frame 0 (the caller has filled it).
-    pub fn start(&mut self) {
+    fn start(&mut self) {
         sd_start(self.regs, self.sd, self.bdl, TAG);
         self.running = true;
     }
 
-    pub fn stop(&mut self) {
+    fn stop(&mut self) {
         sd_stop(self.regs, self.sd);
         self.running = false;
     }
 
-    pub fn diag(&self) -> String {
+    fn diag(&self) -> String {
         sd_diag(self.regs, self.sd)
     }
 }
@@ -588,42 +591,42 @@ pub struct Input {
 
 unsafe impl Send for Input {}
 
-impl Input {
-    pub fn ring(&self) -> &[i16] {
+impl crate::audio::AudioIn for Input {
+    fn ring(&self) -> &[i16] {
         unsafe { core::slice::from_raw_parts(phys::phys_to_virt(self.ring) as *const i16, RING_FRAMES * 2) }
     }
 
     /// The frame the ADC records next.
-    pub fn position(&self) -> usize {
+    fn position(&self) -> usize {
         (rd32(self.regs, self.sd + SD_LPIB) as usize % RING_BYTES) / 4
     }
 
-    pub fn running(&self) -> bool {
+    fn running(&self) -> bool {
         self.running
     }
 
-    pub fn rate(&self) -> u32 {
+    fn rate(&self) -> u32 {
         48000
     }
 
-    pub fn start(&mut self) {
+    fn start(&mut self) {
         unsafe { core::ptr::write_bytes(phys::phys_to_virt(self.ring) as *mut u8, 0, RING_BYTES) };
         sd_start(self.regs, self.sd, self.bdl, TAG_IN);
         self.running = true;
     }
 
-    pub fn stop(&mut self) {
+    fn stop(&mut self) {
         sd_stop(self.regs, self.sd);
         self.running = false;
     }
 
-    pub fn sources(&self) -> u32 {
+    fn sources(&self) -> u32 {
         self.routes.iter().fold(0, |a, r| a | r.0)
     }
 
     /// Route the ADC to the pin of `source`, or of the other source when
     /// the codec lacks it.
-    pub fn set_source(&mut self, source: u32) -> u32 {
+    fn set_source(&mut self, source: u32) -> u32 {
         let source = if source == 0 { self.source } else { source };
         let Some(i) = self.routes.iter().position(|r| r.0 == source).or(if self.routes.is_empty() { None } else { Some(0) }) else {
             return 0;
@@ -669,7 +672,7 @@ impl Input {
         src
     }
 
-    pub fn diag(&self) -> String {
+    fn diag(&self) -> String {
         alloc::format!("ADC {:#x}, source {}, {}", self.adc, self.source, sd_diag(self.regs, self.sd))
     }
 }

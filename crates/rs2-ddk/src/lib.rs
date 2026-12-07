@@ -7,7 +7,8 @@
 //! matches.
 //!
 //! - The shared part (always built, used by the kernel too): version
-//!   numbers, the structures ([`PciDevice`], [`NicOps`], [`ModuleInfo`],
+//!   numbers, the structures ([`PciDevice`], [`NicOps`], [`AudioOutOps`],
+//!   [`ModuleInfo`],
 //!   ...) and, in [`sig`], the type of every function the kernel exports.
 //!   The kernel checks its exports against [`sig`] at compile time.
 //! - The module part (feature `module`, on the kernel's target only): the
@@ -32,7 +33,7 @@ extern crate alloc;
 /// Interface version: incompatible changes.
 pub const DDK_MAJOR: u16 = 1;
 /// Interface version: additions.
-pub const DDK_MINOR: u16 = 0;
+pub const DDK_MINOR: u16 = 1;
 
 /// Both version numbers in one word, as [`sig::ddk_version`] returns them.
 pub const fn version_word(major: u16, minor: u16) -> u32 {
@@ -206,6 +207,86 @@ pub struct NicOps {
     pub gone: unsafe extern "C" fn(ctx: *mut c_void) -> bool,
 }
 
+/// Frames in a sound driver's rings (16-bit stereo: 4 bytes each). The
+/// mixer fills the output ring this far around, and reads the input ring
+/// the same way.
+pub const AUDIO_RING_FRAMES: usize = 16384;
+/// Recording sources ([`AudioInOps::sources`], `set_source`).
+pub const AUDIO_SOURCE_LINE: u32 = 1;
+pub const AUDIO_SOURCE_MIC: u32 = 2;
+
+/// A sound output, registered with [`sig::ddk_audio_register`]: a ring of
+/// [`AUDIO_RING_FRAMES`] interleaved 16-bit stereo frames the hardware
+/// plays in a loop. The kernel's mixer calls these from the timer
+/// interrupt, with its lock held: none may block.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct AudioOutOps {
+    /// `size_of::<AudioOutOps>()` of the module's DDK version.
+    pub size: usize,
+    /// The ring (stays at this address for good).
+    pub ring: unsafe extern "C" fn(ctx: *mut c_void) -> *mut i16,
+    /// The frame the hardware plays next.
+    pub position: unsafe extern "C" fn(ctx: *mut c_void) -> usize,
+    pub running: unsafe extern "C" fn(ctx: *mut c_void) -> bool,
+    /// Frames per second.
+    pub rate: unsafe extern "C" fn(ctx: *mut c_void) -> u32,
+    /// Play the ring from frame 0 (the mixer has filled it).
+    pub start: unsafe extern "C" fn(ctx: *mut c_void),
+    pub stop: unsafe extern "C" fn(ctx: *mut c_void),
+    /// The driver's registers as text, for the log; returns the length.
+    pub diag: unsafe extern "C" fn(ctx: *mut c_void, buf: *mut u8, cap: usize) -> usize,
+}
+
+/// A sound input: a ring of [`AUDIO_RING_FRAMES`] 16-bit stereo frames
+/// the hardware records into in a loop. Rules as for [`AudioOutOps`].
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct AudioInOps {
+    /// `size_of::<AudioInOps>()` of the module's DDK version.
+    pub size: usize,
+    pub ring: unsafe extern "C" fn(ctx: *mut c_void) -> *const i16,
+    /// The frame the hardware records next.
+    pub position: unsafe extern "C" fn(ctx: *mut c_void) -> usize,
+    pub running: unsafe extern "C" fn(ctx: *mut c_void) -> bool,
+    pub rate: unsafe extern "C" fn(ctx: *mut c_void) -> u32,
+    /// Record into the ring from frame 0.
+    pub start: unsafe extern "C" fn(ctx: *mut c_void),
+    pub stop: unsafe extern "C" fn(ctx: *mut c_void),
+    /// The [`AUDIO_SOURCE_LINE`] and [`AUDIO_SOURCE_MIC`] bits it has.
+    pub sources: unsafe extern "C" fn(ctx: *mut c_void) -> u32,
+    /// Record from `source` (0: the current one again, or the closest it
+    /// has); returns the source taken.
+    pub set_source: unsafe extern "C" fn(ctx: *mut c_void, source: u32) -> u32,
+    pub diag: unsafe extern "C" fn(ctx: *mut c_void, buf: *mut u8, cap: usize) -> usize,
+}
+
+/// A disk or CD drive, registered with [`sig::ddk_block_register`]: the
+/// kernel's `fs::block::BlockDev`. Called from threads (the file systems
+/// and the block cache), possibly several at once: a driver serialises
+/// its own hardware. Errors are OS/2 error codes (`BLOCK_ERROR_*`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct BlockOps {
+    /// `size_of::<BlockOps>()` of the module's DDK version.
+    pub size: usize,
+    /// Bytes per sector (512, 2048, 4096).
+    pub sector_size: unsafe extern "C" fn(ctx: *mut c_void) -> usize,
+    pub sector_count: unsafe extern "C" fn(ctx: *mut c_void) -> u64,
+    /// Read `len` bytes (whole sectors) from sector `lba`; 0 or an error.
+    pub read: unsafe extern "C" fn(ctx: *mut c_void, lba: u64, buf: *mut u8, len: usize) -> u32,
+    pub write: unsafe extern "C" fn(ctx: *mut c_void, lba: u64, buf: *const u8, len: usize) -> u32,
+    /// Commit the device's volatile write cache.
+    pub flush: unsafe extern "C" fn(ctx: *mut c_void) -> u32,
+}
+
+/// OS/2 error codes: ERROR_READ_FAULT, ERROR_WRITE_FAULT, ERROR_NOT_READY.
+pub const BLOCK_ERROR_READ: u32 = 30;
+pub const BLOCK_ERROR_WRITE: u32 = 29;
+pub const BLOCK_ERROR_NOT_READY: u32 = 21;
+/// ERROR_SECTOR_NOT_FOUND: outside the medium.
+pub const BLOCK_ERROR_NOT_FOUND: u32 = 27;
+
 /// A kernel thread's entry point.
 pub type ThreadEntry = unsafe extern "C" fn(ctx: usize);
 
@@ -320,6 +401,21 @@ api! {
     /// Frames arrived: wake the network thread (also from interrupt
     /// context).
     fn ddk_net_kick();
+
+    /// DDK 1.1. Whether a sound device is in use already (the first one
+    /// that comes up is used: a sound driver declines then).
+    fn ddk_audio_present() -> bool;
+    /// DDK 1.1. Hand a sound output, and an input or none (`inp` null), to
+    /// the mixer. The tables are copied; the contexts must stay valid for
+    /// good. False when another sound device is in use.
+    fn ddk_audio_register(out: *const AudioOutOps, out_ctx: *mut c_void, inp: *const AudioInOps, in_ctx: *mut c_void) -> bool;
+
+    /// DDK 1.1. Hand a disk (or a CD drive: `optical`) to the kernel.
+    /// From a boot module, it is a drive like the built-in ones (its
+    /// partitions get letters with theirs); from a module CONFIG.SYS
+    /// loaded, its volumes are mounted on the next free letters, as a USB
+    /// stick's. `ops` is copied; `ctx` must stay valid for good.
+    fn ddk_block_register(ops: *const BlockOps, ctx: *mut c_void, optical: bool) -> bool;
 }
 
 #[cfg(all(feature = "module", target_os = "none"))]
@@ -338,6 +434,9 @@ mod tests {
         assert_eq!(size_of::<PciMatch>(), 8);
         assert_eq!(size_of::<IrqInfo>(), 8);
         assert_eq!(size_of::<NicOps>(), 10 * 8);
+        assert_eq!(size_of::<AudioOutOps>(), 8 * 8);
+        assert_eq!(size_of::<AudioInOps>(), 10 * 8);
+        assert_eq!(size_of::<BlockOps>(), 6 * 8);
         assert_eq!(size_of::<ModuleInfo>(), 64);
         assert_eq!(align_of::<ModuleInfo>(), 8);
     }

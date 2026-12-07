@@ -1,6 +1,6 @@
 //! Sound output: the software mixer between the RS2API audio calls
-//! (`api::audio`) and the sound hardware ([`Output`]: `drivers::hda`,
-//! `drivers::ac97` or `drivers::es137x`).
+//! (`api::audio`) and the sound hardware ([`AudioOut`]: `drivers::hda`,
+//! `drivers::ac97`, or a loadable module's such as `ES137X.KMD`).
 //!
 //! Programs open streams with their own format (8000-48000 Hz and
 //! beyond, 8-bit unsigned or 16-bit signed, mono or stereo) and queue raw
@@ -17,7 +17,7 @@
 //! the hardware has passed its frame.
 //!
 //! Sound input is one [`Capture`] stream at a time. The driver's
-//! [`Input`] records 16-bit stereo into a ring of [`RING_FRAMES`] frames
+//! [`AudioIn`] records 16-bit stereo into a ring of [`RING_FRAMES`] frames
 //! at its own rate (48 kHz, 44.1 kHz on the ES1370); the tick takes what
 //! the hardware has written since the last tick, scales it by the
 //! stream's volume (the recording level), resamples it to the stream's
@@ -26,16 +26,16 @@
 //! behind). An input whose position stands still for [`STALL_MS`] is
 //! replaced by silence at the clock's pace, as for output.
 
+use alloc::boxed::Box;
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use crate::drivers::{ac97, es137x, hda};
 use crate::sync::SpinLock;
 use crate::task::WaitQueue;
 
 /// Frames in every driver's output ring (stereo, 16-bit: 4 bytes each).
-pub const RING_FRAMES: usize = 16384;
+pub const RING_FRAMES: usize = rs2_ddk::AUDIO_RING_FRAMES;
 /// How far ahead of the hardware the ring is filled (100 ms).
 const LEAD_MS: u64 = 100;
 /// Refill when at least this much of the ring is free (5 ms).
@@ -56,8 +56,8 @@ const CAPTURE_SECS: usize = 2;
 const IN_GUARD: usize = 16;
 
 /// Input sources ([`Input::set_source`]).
-pub const SOURCE_LINE: u32 = 1;
-pub const SOURCE_MIC: u32 = 2;
+pub const SOURCE_LINE: u32 = rs2_ddk::AUDIO_SOURCE_LINE;
+pub const SOURCE_MIC: u32 = rs2_ddk::AUDIO_SOURCE_MIC;
 
 pub struct Stream {
     pub id: u32,
@@ -184,118 +184,46 @@ impl Stream {
 }
 
 /// A sound driver's output: a ring of [`RING_FRAMES`] 16-bit stereo
-/// frames the hardware plays in a loop at [`Output::rate`].
-pub enum Output {
-    Hda(hda::Output),
-    Ac97(ac97::Output),
-    Es137x(es137x::Output),
-}
-
-macro_rules! each {
-    ($s:expr, $o:ident => $e:expr) => {
-        match $s {
-            Output::Hda($o) => $e,
-            Output::Ac97($o) => $e,
-            Output::Es137x($o) => $e,
-        }
-    };
-}
-
-impl Output {
+/// frames the hardware plays in a loop at [`AudioOut::rate`]. The
+/// built-in drivers (`drivers::hda`, `ac97`) implement it, and
+/// `ddk::ModuleAudioOut` for a loadable module's (ES137x is PCI
+/// `ES137X.KMD`).
+pub trait AudioOut: Send {
     /// The ring of interleaved stereo samples.
-    pub fn ring(&mut self) -> &mut [i16] {
-        each!(self, o => o.ring())
-    }
-
+    fn ring(&mut self) -> &mut [i16];
     /// The frame the hardware plays next.
-    pub fn position(&self) -> usize {
-        each!(self, o => o.position())
-    }
-
-    pub fn running(&self) -> bool {
-        each!(self, o => o.running())
-    }
-
+    fn position(&self) -> usize;
+    fn running(&self) -> bool;
     /// Frames per second.
-    pub fn rate(&self) -> u32 {
-        each!(self, o => o.rate())
-    }
-
+    fn rate(&self) -> u32;
     /// Start playing the ring from frame 0 (the caller has filled it).
-    pub fn start(&mut self) {
-        each!(self, o => o.start())
-    }
-
-    pub fn stop(&mut self) {
-        each!(self, o => o.stop())
-    }
-
+    fn start(&mut self);
+    fn stop(&mut self);
     /// The driver's registers, for the log.
-    pub fn diag(&self) -> alloc::string::String {
-        each!(self, o => o.diag())
-    }
+    fn diag(&self) -> alloc::string::String;
 }
 
 /// A sound driver's input: a ring of [`RING_FRAMES`] 16-bit stereo
-/// frames the hardware records into in a loop at [`Input::rate`].
-pub enum Input {
-    Hda(hda::Input),
-    Ac97(ac97::Input),
-    Es137x(es137x::Input),
-}
-
-macro_rules! each_in {
-    ($s:expr, $o:ident => $e:expr) => {
-        match $s {
-            Input::Hda($o) => $e,
-            Input::Ac97($o) => $e,
-            Input::Es137x($o) => $e,
-        }
-    };
-}
-
-impl Input {
+/// frames the hardware records into in a loop at [`AudioIn::rate`].
+pub trait AudioIn: Send {
     /// The ring of interleaved stereo samples.
-    pub fn ring(&self) -> &[i16] {
-        each_in!(self, o => o.ring())
-    }
-
+    fn ring(&self) -> &[i16];
     /// The frame the hardware records next.
-    pub fn position(&self) -> usize {
-        each_in!(self, o => o.position())
-    }
-
-    pub fn running(&self) -> bool {
-        each_in!(self, o => o.running())
-    }
-
-    pub fn rate(&self) -> u32 {
-        each_in!(self, o => o.rate())
-    }
-
+    fn position(&self) -> usize;
+    fn running(&self) -> bool;
+    fn rate(&self) -> u32;
     /// Start recording into the ring from frame 0.
-    pub fn start(&mut self) {
-        each_in!(self, o => o.start())
-    }
-
-    pub fn stop(&mut self) {
-        each_in!(self, o => o.stop())
-    }
-
+    fn start(&mut self);
+    fn stop(&mut self);
     /// The [`SOURCE_LINE`] and [`SOURCE_MIC`] bits the hardware has.
-    pub fn sources(&self) -> u32 {
-        each_in!(self, o => o.sources())
-    }
-
+    fn sources(&self) -> u32;
     /// Record from `source` (or the closest it has); the source taken.
-    pub fn set_source(&mut self, source: u32) -> u32 {
-        each_in!(self, o => o.set_source(source))
-    }
-
-    pub fn diag(&self) -> alloc::string::String {
-        each_in!(self, o => o.diag())
-    }
+    fn set_source(&mut self, source: u32) -> u32;
+    fn diag(&self) -> alloc::string::String;
 }
+
+pub type Output = Box<dyn AudioOut>;
+pub type Input = Box<dyn AudioIn>;
 
 /// The capture stream: what the input recorded, in its reader's format.
 pub struct Capture {
@@ -477,19 +405,21 @@ pub fn has_input() -> bool {
     INPUT.load(Ordering::Acquire)
 }
 
-/// The driver found an output (and maybe an input): use it (the first
-/// one).
-pub fn attach(out: Output, inp: Option<Input>) {
+/// The driver found an output (and maybe an input): use it if it is the
+/// first one (returns whether it was).
+pub fn attach(out: Output, inp: Option<Input>) -> bool {
     let mut m = MIXER.lock();
-    if m.out.is_none() {
-        m.rate = out.rate();
-        m.out = Some(out);
-        PRESENT.store(true, Ordering::Release);
-        if inp.is_some() {
-            m.inp = inp;
-            INPUT.store(true, Ordering::Release);
-        }
+    if m.out.is_some() {
+        return false;
     }
+    m.rate = out.rate();
+    m.out = Some(out);
+    PRESENT.store(true, Ordering::Release);
+    if inp.is_some() {
+        m.inp = inp;
+        INPUT.store(true, Ordering::Release);
+    }
+    true
 }
 
 impl Mixer {

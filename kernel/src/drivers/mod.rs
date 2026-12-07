@@ -4,7 +4,6 @@ pub mod ac97;
 pub mod ahci;
 pub mod e1000;
 pub mod floppy;
-pub mod es137x;
 pub mod hda;
 pub mod hid;
 pub mod hidreport;
@@ -169,6 +168,15 @@ pub fn offer_to_modules(new: &[alloc::string::String]) {
     registry::offer_free(&mods);
 }
 
+/// Mount the volumes of disks modules registered after boot (CONFIG.SYS
+/// modules), as a USB stick's.
+pub fn mount_module_disks() {
+    let units = crate::ddk::take_disks();
+    if !units.is_empty() {
+        hotplug::mount_units("module disk", units);
+    }
+}
+
 pub fn init() {
     let devs = pci::enumerate();
     crate::println!("pci: {} functions", devs.len());
@@ -187,6 +195,11 @@ pub fn init() {
         let seen = (found.disks.len(), found.optical.len());
         registry::offer(d, &mods, &mut found);
         crate::resmgr::note_storage(d, &found.disks[seen.0..], &found.optical[seen.1..]);
+    }
+    // Disks boot modules registered (in init or probe) come after the
+    // built-in drives.
+    for (dev, is_optical) in crate::ddk::take_disks() {
+        if is_optical { found.optical.push(dev) } else { found.disks.push(dev) }
     }
     let registry::Storage { mut disks, mut optical, mut usb_disks, mut usb_optical } = found;
     // Paravirtual (virtio) storage counts as built in. The virtio driver

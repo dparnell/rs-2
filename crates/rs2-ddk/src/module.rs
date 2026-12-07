@@ -637,3 +637,222 @@ pub mod net {
         unsafe { sys::ddk_net_kick() }
     }
 }
+
+/// Sound: a driver's output and input rings, handed to the kernel's mixer.
+pub mod audio {
+    use alloc::boxed::Box;
+    use alloc::string::String;
+    use core::ffi::c_void;
+
+    use crate::{sys, AudioInOps, AudioOutOps};
+    pub use crate::{AUDIO_RING_FRAMES as RING_FRAMES, AUDIO_SOURCE_LINE as SOURCE_LINE, AUDIO_SOURCE_MIC as SOURCE_MIC};
+
+    /// A sound output, as the kernel's `audio::AudioOut`. The mixer calls
+    /// it from the timer interrupt: nothing may block.
+    pub trait Output: Send + 'static {
+        /// The ring of [`RING_FRAMES`] interleaved stereo samples; the
+        /// same memory every time.
+        fn ring(&mut self) -> &mut [i16];
+        fn position(&self) -> usize;
+        fn running(&self) -> bool;
+        fn rate(&self) -> u32;
+        fn start(&mut self);
+        fn stop(&mut self);
+        fn diag(&self) -> String {
+            String::new()
+        }
+    }
+
+    /// A sound input, as the kernel's `audio::AudioIn`.
+    pub trait Input: Send + 'static {
+        fn ring(&self) -> &[i16];
+        fn position(&self) -> usize;
+        fn running(&self) -> bool;
+        fn rate(&self) -> u32;
+        fn start(&mut self);
+        fn stop(&mut self);
+        fn sources(&self) -> u32;
+        fn set_source(&mut self, source: u32) -> u32;
+        fn diag(&self) -> String {
+            String::new()
+        }
+    }
+
+    fn copy_text(t: &str, buf: *mut u8, cap: usize) -> usize {
+        let mut len = t.len().min(cap);
+        while !t.is_char_boundary(len) {
+            len -= 1;
+        }
+        unsafe { core::ptr::copy_nonoverlapping(t.as_ptr(), buf, len) };
+        len
+    }
+
+    unsafe fn out<'a, O: Output>(ctx: *mut c_void) -> &'a mut O {
+        unsafe { &mut *(ctx as *mut O) }
+    }
+    unsafe fn inp<'a, I: Input>(ctx: *mut c_void) -> &'a mut I {
+        unsafe { &mut *(ctx as *mut I) }
+    }
+
+    unsafe extern "C" fn o_ring<O: Output>(c: *mut c_void) -> *mut i16 {
+        unsafe { out::<O>(c) }.ring().as_mut_ptr()
+    }
+    unsafe extern "C" fn o_position<O: Output>(c: *mut c_void) -> usize {
+        unsafe { out::<O>(c) }.position()
+    }
+    unsafe extern "C" fn o_running<O: Output>(c: *mut c_void) -> bool {
+        unsafe { out::<O>(c) }.running()
+    }
+    unsafe extern "C" fn o_rate<O: Output>(c: *mut c_void) -> u32 {
+        unsafe { out::<O>(c) }.rate()
+    }
+    unsafe extern "C" fn o_start<O: Output>(c: *mut c_void) {
+        unsafe { out::<O>(c) }.start()
+    }
+    unsafe extern "C" fn o_stop<O: Output>(c: *mut c_void) {
+        unsafe { out::<O>(c) }.stop()
+    }
+    unsafe extern "C" fn o_diag<O: Output>(c: *mut c_void, buf: *mut u8, cap: usize) -> usize {
+        copy_text(&unsafe { out::<O>(c) }.diag(), buf, cap)
+    }
+
+    unsafe extern "C" fn i_ring<I: Input>(c: *mut c_void) -> *const i16 {
+        unsafe { inp::<I>(c) }.ring().as_ptr()
+    }
+    unsafe extern "C" fn i_position<I: Input>(c: *mut c_void) -> usize {
+        unsafe { inp::<I>(c) }.position()
+    }
+    unsafe extern "C" fn i_running<I: Input>(c: *mut c_void) -> bool {
+        unsafe { inp::<I>(c) }.running()
+    }
+    unsafe extern "C" fn i_rate<I: Input>(c: *mut c_void) -> u32 {
+        unsafe { inp::<I>(c) }.rate()
+    }
+    unsafe extern "C" fn i_start<I: Input>(c: *mut c_void) {
+        unsafe { inp::<I>(c) }.start()
+    }
+    unsafe extern "C" fn i_stop<I: Input>(c: *mut c_void) {
+        unsafe { inp::<I>(c) }.stop()
+    }
+    unsafe extern "C" fn i_sources<I: Input>(c: *mut c_void) -> u32 {
+        unsafe { inp::<I>(c) }.sources()
+    }
+    unsafe extern "C" fn i_set_source<I: Input>(c: *mut c_void, s: u32) -> u32 {
+        unsafe { inp::<I>(c) }.set_source(s)
+    }
+    unsafe extern "C" fn i_diag<I: Input>(c: *mut c_void, buf: *mut u8, cap: usize) -> usize {
+        copy_text(&unsafe { inp::<I>(c) }.diag(), buf, cap)
+    }
+
+    /// Whether a sound device is in use already.
+    pub fn present() -> bool {
+        unsafe { sys::ddk_audio_present() }
+    }
+
+    /// Hand `output` and `input` to the mixer, which keeps them for good.
+    /// False (and both dropped) when another sound device is in use.
+    pub fn register<O: Output, I: Input>(output: O, input: Option<I>) -> bool {
+        let o_ops = AudioOutOps {
+            size: core::mem::size_of::<AudioOutOps>(),
+            ring: o_ring::<O>,
+            position: o_position::<O>,
+            running: o_running::<O>,
+            rate: o_rate::<O>,
+            start: o_start::<O>,
+            stop: o_stop::<O>,
+            diag: o_diag::<O>,
+        };
+        let i_ops = AudioInOps {
+            size: core::mem::size_of::<AudioInOps>(),
+            ring: i_ring::<I>,
+            position: i_position::<I>,
+            running: i_running::<I>,
+            rate: i_rate::<I>,
+            start: i_start::<I>,
+            stop: i_stop::<I>,
+            sources: i_sources::<I>,
+            set_source: i_set_source::<I>,
+            diag: i_diag::<I>,
+        };
+        let oc = Box::into_raw(Box::new(output)) as *mut c_void;
+        let ic = input.map_or(core::ptr::null_mut(), |i| Box::into_raw(Box::new(i)) as *mut c_void);
+        let ip: *const AudioInOps = if ic.is_null() { core::ptr::null() } else { &i_ops };
+        let ok = unsafe { sys::ddk_audio_register(&o_ops, oc, ip, ic) };
+        if !ok {
+            drop(unsafe { Box::from_raw(oc as *mut O) });
+            if !ic.is_null() {
+                drop(unsafe { Box::from_raw(ic as *mut I) });
+            }
+        }
+        ok
+    }
+}
+
+/// Disks and CD drives.
+pub mod block {
+    use alloc::sync::Arc;
+    use core::ffi::c_void;
+
+    use crate::{sys, BlockOps};
+    pub use crate::{BLOCK_ERROR_NOT_FOUND, BLOCK_ERROR_NOT_READY, BLOCK_ERROR_READ, BLOCK_ERROR_WRITE};
+
+    /// A disk, as the kernel's `fs::block::BlockDev`. Errors are OS/2
+    /// error codes.
+    pub trait Disk: Send + Sync + 'static {
+        fn sector_size(&self) -> usize;
+        fn sector_count(&self) -> u64;
+        /// Read whole sectors from `lba` into `buf`.
+        fn read(&self, lba: u64, buf: &mut [u8]) -> Result<(), u32>;
+        fn write(&self, lba: u64, buf: &[u8]) -> Result<(), u32>;
+        fn flush(&self) -> Result<(), u32> {
+            Ok(())
+        }
+    }
+
+    unsafe fn this<'a, D: Disk>(ctx: *mut c_void) -> &'a D {
+        unsafe { &*(ctx as *const D) }
+    }
+
+    fn code(r: Result<(), u32>) -> u32 {
+        match r {
+            Ok(()) => 0,
+            Err(0) => BLOCK_ERROR_NOT_FOUND,
+            Err(e) => e,
+        }
+    }
+
+    unsafe extern "C" fn sector_size<D: Disk>(c: *mut c_void) -> usize {
+        unsafe { this::<D>(c) }.sector_size()
+    }
+    unsafe extern "C" fn sector_count<D: Disk>(c: *mut c_void) -> u64 {
+        unsafe { this::<D>(c) }.sector_count()
+    }
+    unsafe extern "C" fn read<D: Disk>(c: *mut c_void, lba: u64, buf: *mut u8, len: usize) -> u32 {
+        code(unsafe { this::<D>(c).read(lba, core::slice::from_raw_parts_mut(buf, len)) })
+    }
+    unsafe extern "C" fn write<D: Disk>(c: *mut c_void, lba: u64, buf: *const u8, len: usize) -> u32 {
+        code(unsafe { this::<D>(c).write(lba, core::slice::from_raw_parts(buf, len)) })
+    }
+    unsafe extern "C" fn flush<D: Disk>(c: *mut c_void) -> u32 {
+        code(unsafe { this::<D>(c) }.flush())
+    }
+
+    /// Hand `disk` to the kernel (`optical`: a CD drive), which keeps it
+    /// for good.
+    pub fn register<D: Disk>(disk: Arc<D>, optical: bool) -> bool {
+        let ops = BlockOps {
+            size: core::mem::size_of::<BlockOps>(),
+            sector_size: sector_size::<D>,
+            sector_count: sector_count::<D>,
+            read: read::<D>,
+            write: write::<D>,
+            flush: flush::<D>,
+        };
+        let ctx = Arc::into_raw(disk) as *mut c_void;
+        let ok = unsafe { sys::ddk_block_register(&ops, ctx, optical) };
+        if !ok {
+            drop(unsafe { Arc::from_raw(ctx as *const D) });
+        }
+        ok
+    }
+}

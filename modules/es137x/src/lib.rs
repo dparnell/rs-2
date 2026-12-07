@@ -18,12 +18,31 @@
 //! rate by dividing 1411200 Hz: 44100 Hz exactly. The ES1371 has an
 //! AC'97 codec behind its codec register and a sample rate converter,
 //! programmed for 48000 Hz on DAC2.
+//!
+//! A loadable kernel module, `ES137X.KMD` (docs/MODULES.md): it was
+//! `kernel/src/drivers/es137x.rs` until December 2026. The kernel's mixer
+//! drives it through `rs2_ddk::audio` (the sound class of DDK 1.1).
 
-use super::pci;
-use crate::arch::{inl, outl, outw};
-use crate::audio::RING_FRAMES;
-use crate::mm::phys;
-use crate::msi;
+#![no_std]
+
+extern crate alloc;
+
+use rs2_ddk::audio::{self, Input as _, RING_FRAMES, SOURCE_LINE, SOURCE_MIC};
+use rs2_ddk::dma::Dma;
+use rs2_ddk::port::{inl, outl, outw};
+use rs2_ddk::{log, pci, time, PciMatch};
+
+rs2_ddk::module! {
+    name: "Ensoniq AudioPCI sound",
+    // ES1370, ES1371, CT5880, and Ectiva's EV1938.
+    pci: [
+        PciMatch::id(0x1274, 0x5000),
+        PciMatch::id(0x1274, 0x1371),
+        PciMatch::id(0x1274, 0x5880),
+        PciMatch::id(0x1102, 0x8938),
+    ],
+    probe: probe,
+}
 
 const RING_BYTES: usize = RING_FRAMES * 4;
 
@@ -119,48 +138,43 @@ enum Chip {
     Es1371,
 }
 
-/// AudioPCI chips: the ES1370, or one with the ES1371's registers.
-pub fn is_es137x(dev: &pci::Device) -> bool {
-    matches!((dev.vendor, dev.device), (0x1274, 0x5000 | 0x1371 | 0x5880) | (0x1102, 0x8938))
-}
-
 /// DAC2: the ring the mixer fills.
 pub struct Output {
     io: u16,
     ctrl: u32,
-    ring: u64,
+    ring: Dma,
     rate: u32,
     running: bool,
 }
 
-impl Output {
-    pub fn ring(&mut self) -> &mut [i16] {
-        unsafe { core::slice::from_raw_parts_mut(phys::phys_to_virt(self.ring) as *mut i16, RING_FRAMES * 2) }
+impl audio::Output for Output {
+    fn ring(&mut self) -> &mut [i16] {
+        unsafe { core::slice::from_raw_parts_mut(self.ring.ptr(0) as *mut i16, RING_FRAMES * 2) }
     }
 
-    pub fn rate(&self) -> u32 {
+    fn rate(&self) -> u32 {
         self.rate
     }
 
     /// The frame DAC2 plays next: its current count, in longwords.
-    pub fn position(&self) -> usize {
+    fn position(&self) -> usize {
         unsafe {
             outl(self.io + MEM_PAGE, PAGE_DAC);
             (inl(self.io + DAC2_SIZE) >> 16) as usize % RING_FRAMES
         }
     }
 
-    pub fn running(&self) -> bool {
+    fn running(&self) -> bool {
         self.running
     }
 
     /// Start playing the ring from frame 0 (the caller has filled it).
-    pub fn start(&mut self) {
+    fn start(&mut self) {
         let io = self.io;
         unsafe {
             outl(io + CONTROL, (inl(io + CONTROL) | self.ctrl) & !DAC2_EN);
             outl(io + MEM_PAGE, PAGE_DAC);
-            outl(io + DAC2_FRAME, self.ring as u32);
+            outl(io + DAC2_FRAME, self.ring.base as u32);
             // Size in longwords, less one; the current count from 0.
             outl(io + DAC2_SIZE, RING_BYTES as u32 / 4 - 1);
             outl(io + SERIAL, inl(io + SERIAL) & R1_BITS | P2_MODE_16_STEREO | P2_END_INC);
@@ -171,7 +185,7 @@ impl Output {
         self.running = true;
     }
 
-    pub fn stop(&mut self) {
+    fn stop(&mut self) {
         let io = self.io;
         unsafe {
             outl(io + SERIAL, inl(io + SERIAL) & R1_BITS | P2_PAUSE);
@@ -180,7 +194,7 @@ impl Output {
         self.running = false;
     }
 
-    pub fn diag(&self) -> alloc::string::String {
+    fn diag(&self) -> alloc::string::String {
         let io = self.io;
         unsafe {
             outl(io + MEM_PAGE, PAGE_DAC);
@@ -202,7 +216,7 @@ impl Output {
 pub struct Input {
     io: u16,
     ctrl: u32,
-    ring: u64,
+    ring: Dma,
     rate: u32,
     running: bool,
     /// The ES1371's codec ([`CODEC_EV1938`] or 0); `None` on the ES1370.
@@ -210,34 +224,34 @@ pub struct Input {
     source: u32,
 }
 
-impl Input {
-    pub fn ring(&self) -> &[i16] {
-        unsafe { core::slice::from_raw_parts(phys::phys_to_virt(self.ring) as *const i16, RING_FRAMES * 2) }
+impl audio::Input for Input {
+    fn ring(&self) -> &[i16] {
+        unsafe { core::slice::from_raw_parts(self.ring.ptr(0) as *const i16, RING_FRAMES * 2) }
     }
 
-    pub fn rate(&self) -> u32 {
+    fn rate(&self) -> u32 {
         self.rate
     }
 
     /// The frame the ADC records next: its current count, in longwords.
-    pub fn position(&self) -> usize {
+    fn position(&self) -> usize {
         unsafe {
             outl(self.io + MEM_PAGE, PAGE_ADC);
             (inl(self.io + ADC_SIZE) >> 16) as usize % RING_FRAMES
         }
     }
 
-    pub fn running(&self) -> bool {
+    fn running(&self) -> bool {
         self.running
     }
 
-    pub fn start(&mut self) {
+    fn start(&mut self) {
         let io = self.io;
         unsafe {
-            core::ptr::write_bytes(phys::phys_to_virt(self.ring) as *mut u8, 0, RING_BYTES);
+            core::ptr::write_bytes(self.ring.ptr(0), 0, RING_BYTES);
             outl(io + CONTROL, (inl(io + CONTROL) | self.ctrl) & !ADC_EN);
             outl(io + MEM_PAGE, PAGE_ADC);
-            outl(io + ADC_FRAME, self.ring as u32);
+            outl(io + ADC_FRAME, self.ring.base as u32);
             outl(io + ADC_SIZE, RING_BYTES as u32 / 4 - 1);
             outl(io + SERIAL, inl(io + SERIAL) & !R1_BITS | R1_MODE_16_STEREO);
             outl(io + ADC_COUNT, RING_FRAMES as u32 / 4 - 1);
@@ -246,18 +260,18 @@ impl Input {
         self.running = true;
     }
 
-    pub fn stop(&mut self) {
+    fn stop(&mut self) {
         unsafe { outl(self.io + CONTROL, inl(self.io + CONTROL) & !ADC_EN) };
         self.running = false;
     }
 
-    pub fn sources(&self) -> u32 {
-        crate::audio::SOURCE_LINE | crate::audio::SOURCE_MIC
+    fn sources(&self) -> u32 {
+        SOURCE_LINE | SOURCE_MIC
     }
 
-    pub fn set_source(&mut self, source: u32) -> u32 {
+    fn set_source(&mut self, source: u32) -> u32 {
         let source = if source == 0 { self.source } else { source };
-        let mic = source == crate::audio::SOURCE_MIC;
+        let mic = source == SOURCE_MIC;
         match self.ac97 {
             Some(magic) => {
                 let c = Es1371 { io: self.io, magic };
@@ -275,7 +289,7 @@ impl Input {
         source
     }
 
-    pub fn diag(&self) -> alloc::string::String {
+    fn diag(&self) -> alloc::string::String {
         let io = self.io;
         unsafe {
             outl(io + MEM_PAGE, PAGE_ADC);
@@ -304,6 +318,18 @@ fn quiet(io: u16, ctrl: u32) {
         outl(io + SERIAL, 0);
         outl(io + CONTROL, ctrl & !(0x7 << 4));
     }
+}
+
+/// Wait up to `ms` milliseconds for `cond` (counted in waits of a
+/// millisecond: a boot module probes with interrupts off).
+fn poll(ms: u64, mut cond: impl FnMut() -> bool) -> bool {
+    for _ in 0..ms {
+        if cond() {
+            return true;
+        }
+        time::delay_ms(1);
+    }
+    cond()
 }
 
 fn spin(mut cond: impl FnMut() -> bool) -> bool {
@@ -418,9 +444,22 @@ impl Es1371 {
     }
 }
 
+/// The first sound device that comes up is used: decline when there is
+/// one, else bring the chip up and hand it to the mixer.
+fn probe(dev: &pci::Device) -> bool {
+    if audio::present() {
+        log!("es137x {}: another sound device is in use", dev.bdf());
+        return false;
+    }
+    match bring_up(dev) {
+        Some((out, inp)) => audio::register(out, inp),
+        None => false,
+    }
+}
+
 /// Bring up an AudioPCI chip: DAC2 at its rate, the codec unmuted, and
 /// the ADC.
-pub fn probe(dev: &pci::Device) -> Option<(Output, Option<Input>)> {
+fn bring_up(dev: &pci::Device) -> Option<(Output, Option<Input>)> {
     dev.enable();
     dev.set_intx_disabled(true);
     let chip = if (dev.vendor, dev.device) == (0x1274, 0x5000) { Chip::Es1370 } else { Chip::Es1371 };
@@ -429,7 +468,7 @@ pub fn probe(dev: &pci::Device) -> Option<(Output, Option<Input>)> {
     let name = alloc::format!("es137x {}: {:04x}:{:04x} {label} rev {rev}", dev.bdf(), dev.vendor, dev.device);
     let b0 = dev.read(0x10);
     if b0 & 1 == 0 || b0 & !3 == 0 {
-        crate::println!("{name}: no I/O BAR");
+        log!("{name}: no I/O BAR");
         return None;
     }
     let io = (b0 & 0xffc0) as u16;
@@ -461,21 +500,21 @@ pub fn probe(dev: &pci::Device) -> Option<(Output, Option<Input>)> {
             // CT5880 C, D and E, ES1371 rev 7 and 8 (CT5880 A).
             if matches!((dev.device, rev), (0x5880, 2..=4) | (0x1371, 7 | 8)) {
                 unsafe { outl(io + STATUS, AC97_RST_1371) };
-                msi::poll(20, || {}, || false);
+                time::delay_ms(20);
             }
             unsafe {
                 outl(io + CONTROL, ctrl | SYNC_RES_1371);
                 inl(io + CONTROL);
             }
-            msi::poll(1, || {}, || false);
+            time::delay_ms(1);
             unsafe { outl(io + CONTROL, ctrl) };
             let rate = 48000;
             c.src_init(rate);
             c.codec_write(AC_RESET, 0);
-            let ready = msi::poll(600, || {}, || c.codec_read(AC_POWERDOWN).is_some_and(|v| v & 0xe == 0xe));
+            let ready = poll(600, || c.codec_read(AC_POWERDOWN).is_some_and(|v| v & 0xe == 0xe));
             let id = c.codec_read(AC_VENDOR1).zip(c.codec_read(AC_VENDOR2));
             let Some((v1, v2)) = id.filter(|&(a, b)| ready || (a, b) != (0xffff, 0xffff)) else {
-                crate::println!("{name}: no codec");
+                log!("{name}: no codec");
                 quiet(io, ctrl);
                 return None;
             };
@@ -491,16 +530,16 @@ pub fn probe(dev: &pci::Device) -> Option<(Output, Option<Input>)> {
         }
     };
     // DMA memory below 4 GB (the frame address register is 32 bits).
-    let Some(ring) = phys::alloc_contig((RING_BYTES / 4096) as u64, 0xffff_ffff) else {
+    let Some(ring) = Dma::below(RING_BYTES, 1 << 32) else {
         quiet(io, ctrl);
         return None;
     };
-    let inp = phys::alloc_contig((RING_BYTES / 4096) as u64, 0xffff_ffff).map(|ring| {
+    let inp = Dma::below(RING_BYTES, 1 << 32).map(|ring| {
         let ac97 = (chip == Chip::Es1371).then_some(if dev.device == 0x8938 { CODEC_EV1938 } else { 0 });
-        let mut i = Input { io, ctrl, ring, rate, running: false, ac97, source: crate::audio::SOURCE_LINE };
-        i.set_source(crate::audio::SOURCE_LINE);
+        let mut i = Input { io, ctrl, ring, rate, running: false, ac97, source: SOURCE_LINE };
+        i.set_source(SOURCE_LINE);
         i
     });
-    crate::println!("{name}: {codec}, DAC2 {rate} Hz, 16-bit stereo{}", if inp.is_some() { ", ADC" } else { "" });
+    log!("{name}: {codec}, DAC2 {rate} Hz, 16-bit stereo{}", if inp.is_some() { ", ADC" } else { "" });
     Some((Output { io, ctrl, ring, rate, running: false }, inp))
 }
