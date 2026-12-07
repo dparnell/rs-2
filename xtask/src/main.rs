@@ -22,7 +22,13 @@
 //! cargo xtask disk [--hpfs|--fat32] [--system] [--size MB] [-o FILE]
 //!                                           test hard disk from work/disk.txt
 //!                                           (64 MB unless --size)
+//! cargo xtask sign FILE.KMD...              sign modules with the build's key
 //! ```
+//!
+//! Kernel modules are signed (docs/MODULES.md, "Signing") with the Ed25519
+//! key in `work/keys/module-signing.key` (`RS2_MODULE_SIGNING_KEY` names
+//! another file), made on the first build that needs it; the kernel is
+//! built knowing its public key.
 //!
 //! `--desktop` boots into the Workplace Shell (`init=OS2\PMSHELL.EXE` in place
 //! of work/cmdline.txt's `init=`), `--init "PROGRAM ARGS"` into another
@@ -566,6 +572,15 @@ fn main() -> ExitCode {
                 false
             }
         },
+        // sign FILE...: append (or replace) the module signature trailer.
+        "sign" => {
+            let files = &args[1..1 + words];
+            if files.is_empty() {
+                eprintln!("usage: cargo xtask sign FILE.KMD...");
+                return ExitCode::FAILURE;
+            }
+            files.iter().all(|f| sign_kmd(Path::new(f)))
+        }
         "diskget" => {
             // diskget IMAGE PATH... -o DIR: files of an HPFS disk image
             // (as `disk --hpfs` makes), by their names into DIR;
@@ -606,6 +621,11 @@ fn cargo_build(package: &str, target: &str, release: bool) -> Option<PathBuf> {
     let mut c = Command::new(std::env::var("CARGO").unwrap_or("cargo".into()));
     let profile = if release { "release" } else { "checked" };
     c.current_dir(root()).args(["build", "-p", package, "--target", target, "--profile", profile]);
+    if package == "rs2-kernel" {
+        // The key the kernel checks module signatures with.
+        let (_, public) = signing_key()?;
+        c.env("RS2_MODULE_KEY", hex(&public));
+    }
     if !c.status().ok()?.success() {
         return None;
     }
@@ -650,6 +670,9 @@ fn build(o: &Opts) -> Option<PathBuf> {
         let to = esp.join("RS2/MODULES").join(kmd.file_name().unwrap());
         copy(&kmd, &to);
         strip(&to);
+        if !sign_kmd(&to) {
+            return None;
+        }
     }
     let cmdline = root().join("work/cmdline.txt");
     if (o.desktop || o.init.is_some()) && !o.dist {
@@ -771,9 +794,73 @@ fn build_modules(dist: bool) -> Option<Vec<PathBuf>> {
             eprintln!("{}: linking {} failed", d.display(), file.display());
             return None;
         }
+        // Signed unstripped too, for loading it from a disk in tests.
+        if !sign_kmd(&file) {
+            return None;
+        }
         files.push(file);
     }
     Some(files)
+}
+
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/// The module signing key (seed, public key): from the file
+/// `RS2_MODULE_SIGNING_KEY` names or `work/keys/module-signing.key`
+/// (64 hex digits), made from /dev/urandom when that does not exist yet.
+fn signing_key() -> Option<([u8; 32], [u8; 32])> {
+    let path = std::env::var_os("RS2_MODULE_SIGNING_KEY").map(PathBuf::from).unwrap_or_else(|| root().join("work/keys/module-signing.key"));
+    let text = match std::fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(_) => {
+            let mut seed = [0u8; 32];
+            if std::fs::File::open("/dev/urandom").and_then(|mut f| std::io::Read::read_exact(&mut f, &mut seed)).is_err() {
+                eprintln!("cannot read /dev/urandom for a module signing key");
+                return None;
+            }
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, hex(&seed) + "\n").unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+            }
+            let public = rs2crypto::ed25519::public_key(&seed);
+            let _ = std::fs::write(path.with_extension("pub"), hex(&public) + "\n");
+            eprintln!("made a module signing key: {}", path.display());
+            hex(&seed)
+        }
+    };
+    let t = text.trim();
+    let seed: Option<[u8; 32]> = (t.len() == 64)
+        .then(|| (0..32).map(|i| u8::from_str_radix(&t[i * 2..i * 2 + 2], 16).ok()).collect::<Option<Vec<u8>>>())
+        .flatten()
+        .and_then(|v| v.try_into().ok());
+    let Some(seed) = seed else {
+        eprintln!("{}: not a module signing key (64 hex digits)", path.display());
+        return None;
+    };
+    Some((seed, rs2crypto::ed25519::public_key(&seed)))
+}
+
+/// Sign the module `file`: (re)place its signature trailer.
+fn sign_kmd(file: &Path) -> bool {
+    use rs2_ddk::signing;
+    let Some((seed, public)) = signing_key() else { return false };
+    let Ok(mut data) = std::fs::read(file) else {
+        eprintln!("{}: cannot read", file.display());
+        return false;
+    };
+    if let Some(s) = signing::split(&data) {
+        let n = s.body.len();
+        data.truncate(n);
+    }
+    let sig = rs2crypto::ed25519::sign(&seed, &data);
+    let t = signing::trailer(data.len(), &sig, &rs2crypto::ed25519::fingerprint(&public));
+    data.extend_from_slice(&t);
+    std::fs::write(file, data).is_ok()
 }
 
 /// A tool from the Rust toolchain's own bin directory (rust-lld,

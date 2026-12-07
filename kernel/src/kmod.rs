@@ -157,6 +157,8 @@ pub struct Loaded {
     /// set up may still run), offered no devices.
     pub failed: bool,
     pub gate: Arc<Gate>,
+    /// Its signature was checked and good.
+    pub signed: bool,
     /// Its frames, freed when it is unloaded.
     frames: Vec<u64>,
     exit: Option<unsafe extern "C" fn()>,
@@ -342,6 +344,7 @@ impl Image {
 /// `args`. Returns the module's name.
 pub fn load(file: &str, data: &[u8], args: &str) -> Result<String, String> {
     let fail = |why: &str| Err(alloc::format!("{file}: {why}"));
+    let (data, signed) = check_signature(file, data)?;
     if data.len() < 64 || &data[..4] != b"\x7fELF" || data[4] != 2 || data[5] != 1 {
         return fail("not an ELF64 file");
     }
@@ -570,12 +573,17 @@ pub fn load(file: &str, data: &[u8], args: &str) -> Result<String, String> {
     } else {
         return fail("bad PCI match table");
     };
-    crate::println!("kmod: {file}: {name}, DDK {major}.{minor}, at {base:#x}, {} KB, {} PCI matches", size / 1024, pci_ids.len());
+    crate::println!(
+        "kmod: {file}: {name}, DDK {major}.{minor}, {}, at {base:#x}, {} KB, {} PCI matches",
+        sig_label(signed),
+        size / 1024,
+        pci_ids.len()
+    );
 
     // Listed before init runs, so a backtrace through init names it.
     let gate = Gate::new();
     let frames = core::mem::take(&mut img.frames);
-    LOADED.lock().push(Loaded { file: String::from(file), name: name.clone(), base, size, info, pci_ids, failed: false, gate, frames, exit, cleanup });
+    LOADED.lock().push(Loaded { file: String::from(file), name: name.clone(), base, size, info, pci_ids, failed: false, gate, signed, frames, exit, cleanup });
     if let Some(init) = info.init {
         let r = unsafe { init(args.as_ptr(), args.len()) };
         if r != 0 {
@@ -597,6 +605,13 @@ pub fn load_boot_modules() {
         crate::println!("kmod: rs2nomod: modules not loaded");
         return;
     }
+    let key = module_key().map_or_else(|| String::from("none"), |k| k[..4].iter().map(|b| alloc::format!("{b:02x}")).collect());
+    let policy = match policy() {
+        SigPolicy::Off => "off",
+        SigPolicy::Warn => "warn",
+        SigPolicy::Require => "require",
+    };
+    crate::println!("kmod: signatures: {policy} (key {key})");
     for m in info.modules() {
         let file = m.name();
         if !file.to_ascii_uppercase().ends_with(".KMD") {
@@ -611,6 +626,86 @@ pub fn load_boot_modules() {
             crate::println!("kmod: {e}");
         }
     }
+}
+
+/// What to do about module signatures (`rs2modsig=` on the command line).
+#[derive(Clone, Copy, PartialEq)]
+enum SigPolicy {
+    /// Not checked.
+    Off,
+    /// Checked; a module that is not signed by the kernel's key loads with
+    /// a warning (but not one whose signature by that key is wrong).
+    Warn,
+    /// Only modules signed by the kernel's key load.
+    Require,
+}
+
+fn policy() -> SigPolicy {
+    for w in crate::boot_info().cmdline().split_whitespace() {
+        if let Some(v) = w.get(..10).filter(|k| k.eq_ignore_ascii_case("rs2modsig=")).map(|_| &w[10..]) {
+            if v.eq_ignore_ascii_case("off") {
+                return SigPolicy::Off;
+            }
+            if v.eq_ignore_ascii_case("require") {
+                return SigPolicy::Require;
+            }
+            return SigPolicy::Warn;
+        }
+    }
+    SigPolicy::Warn
+}
+
+/// "signed", "unsigned", or "not checked" (rs2modsig=off).
+fn sig_label(signed: bool) -> &'static str {
+    match (signed, policy()) {
+        (true, _) => "signed",
+        (false, SigPolicy::Off) => "not checked",
+        _ => "unsigned",
+    }
+}
+
+/// The public key modules are signed with (`cargo xtask` builds the kernel
+/// with it in `RS2_MODULE_KEY`).
+fn module_key() -> Option<[u8; 32]> {
+    let h = option_env!("RS2_MODULE_KEY")?.as_bytes();
+    if h.len() != 64 {
+        return None;
+    }
+    let nib = |c: u8| (c as char).to_digit(16).map(|d| d as u8);
+    let mut k = [0u8; 32];
+    for (i, b) in k.iter_mut().enumerate() {
+        *b = nib(h[2 * i])? << 4 | nib(h[2 * i + 1])?;
+    }
+    Some(k)
+}
+
+/// Check `data`'s signature trailer by the policy: the file without it,
+/// and whether it was signed by the kernel's key.
+fn check_signature<'a>(file: &str, data: &'a [u8]) -> Result<(&'a [u8], bool), String> {
+    use rs2crypto::ed25519;
+    let signed = rs2_ddk::signing::split(data);
+    let body = signed.as_ref().map_or(data, |s| s.body);
+    let policy = policy();
+    if policy == SigPolicy::Off {
+        return Ok((body, false));
+    }
+    let why = match (&signed, module_key()) {
+        (None, _) => "not signed",
+        (Some(_), None) => "signed, but this kernel has no module key",
+        (Some(s), Some(k)) if s.fingerprint != ed25519::fingerprint(&k) => "signed with another key",
+        (Some(s), Some(k)) => {
+            if ed25519::verify(&k, s.body, &s.signature) {
+                return Ok((body, true));
+            }
+            // Ours, but altered since.
+            return Err(alloc::format!("{file}: bad signature (the file was changed after signing)"));
+        }
+    };
+    if policy == SigPolicy::Require {
+        return Err(alloc::format!("{file}: {why} (rs2modsig=require)"));
+    }
+    crate::println!("kmod: warning: {file}: {why}");
+    Ok((body, false))
 }
 
 /// Whether the command line keeps the module `file` from loading:
@@ -733,6 +828,7 @@ pub fn list() -> String {
         if m.failed {
             flags.push("failed");
         }
+        flags.push(sig_label(m.signed));
         s += &alloc::format!("{}\t{}\t{:#x}\t{}\t{}\n", m.file, m.name, m.base, m.size / 1024, flags.join(","));
     }
     s

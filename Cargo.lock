@@ -289,5 +289,7 @@ dependencies = [
  "ipf",
  "msgf",
  "pmwin",
+ "rs2-ddk",
+ "rs2crypto",
  "smb",
 ]

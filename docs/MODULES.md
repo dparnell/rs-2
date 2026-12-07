@@ -319,6 +319,50 @@ again from `C:\RS2\BOOT\MODULES`; PING reaches the gateway and AUDTEST
 with `audcheck.py` passes after the reload. DDKTEST loaded by KMOD with
 `/DISK` mounts its RAM disk and then refuses to unload.
 
+## Signing
+
+Modules are signed with Ed25519 (RFC 8032; `crates/rs2crypto`'s
+`ed25519`, with its own SHA-512). `cargo xtask` signs every `.KMD` it
+builds, the unstripped one in `target/modules` and the stripped copy in
+the ESP, with the key in `work/keys/module-signing.key` (64 hex digits of
+seed; `RS2_MODULE_SIGNING_KEY` names another file). The first build
+without one makes one from `/dev/urandom`, beside its public key
+(`module-signing.pub`). The kernel is built with the public key
+(`RS2_MODULE_KEY`, which xtask sets; a kernel built without it has no
+key). `cargo xtask sign FILE.KMD...` signs modules built elsewhere.
+
+The signature is a 128-byte trailer at the end of the file
+(`rs2_ddk::signing`): the signature (64 bytes) of everything before the
+trailer, the signing key's fingerprint (the first 16 bytes of the SHA-512
+of the public key), the signed length (8 bytes, little-endian), 32 zero
+bytes, and the magic `RS2KSIG\x01`. Signing an already signed file
+replaces the trailer. The ELF reader never looks past its headers and
+segments, so the trailer does not change how a module loads.
+
+The loader checks it before anything else, by the policy of the command
+line's `rs2modsig=`:
+
+- `warn` (the default): a module that is not signed, signed with another
+  key, or signed while the kernel has no key loads, with
+  `kmod: warning: FILE: not signed` in the log.
+- `require`: only modules signed by the kernel's key load.
+- `off`: no checking ("not checked").
+
+Under `warn` and `require` a module signed by the kernel's key whose
+signature is wrong is refused: it was altered after signing. The boot log
+names the policy and the key (`kmod: signatures: warn (key d29e9cd3)`),
+each module's load line says `signed` or `unsigned`, and so does `KMOD`.
+
+Tested under QEMU: the built modules load as signed. A copy with its
+trailer removed loads with the warning under `warn` and is refused under
+`require`. A copy with one byte changed is refused under both. Under
+`off` all of them load.
+
+This is integrity and provenance, not yet security: a development build
+makes its own key, and anyone who can write to the ESP can also replace
+the kernel. It becomes a protection together with Secure Boot (a signed
+loader and kernel).
+
 ## Debugging
 
 - Each loaded module's file, name and address range are in `kmod::LOADED`
@@ -431,6 +475,8 @@ with `audcheck.py` passes after the reload. DDKTEST loaded by KMOD with
    the copy; from a boot module (a test build) it is a drive at boot.
 7. **Later:** unloading (`exit`, reference counts on the vtables, IRQ and
    thread teardown); module signing; display and input classes.
+   Unloading **done** (DDK 1.2, [Unloading](#unloading)); signing **done**
+   ([Signing](#signing)).
 
 Steps 1-4 give a working end-to-end result in roughly a week. Steps 5-6 make
 it usable for real drivers.
@@ -442,10 +488,8 @@ it usable for real drivers.
   stay built in; drivers for rare hardware (PCnet, ES137x, MPT, PVSCSI) are
   the candidates. Moving out a driver that is in daily use (e1000, HDA, xHCI)
   costs a vtable call per operation and is not worth it.
-- **Signed modules?** A module is ring-0 code. Only the system can write
-  `C:\OS2\BOOT` on an rs2 installation, but nothing stops someone writing a
-  `.KMD` to the ESP. Signing (an Ed25519 key in the kernel, a signature
-  section in the module) could come with a secure-boot story, not before.
+- **Signed modules.** Done: see [Signing](#signing). `rs2modsig=require`
+  as the default waits for Secure Boot.
 - **Interrupt context.** Several kernel traits have rules about what may run
   in the timer interrupt (`Nic::rx_pending`: try_lock only). The DDK has to
   spell these out per call, since a module author cannot read the kernel's

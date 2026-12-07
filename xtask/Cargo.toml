@@ -7,6 +7,8 @@ license.workspace = true
 publish = false
 
 [dependencies]
+rs2-ddk = { path = "../crates/rs2-ddk" }
+rs2crypto = { path = "../crates/rs2crypto" }
 dos = { path = "../crates/dos" }
 fat = { path = "../crates/fat" }
 ipf = { path = "../crates/ipf" }

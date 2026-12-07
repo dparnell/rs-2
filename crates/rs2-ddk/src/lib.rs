@@ -486,3 +486,46 @@ mod tests {
         assert!(v.windows(2).all(|w| w[0] != w[1]), "duplicate export");
     }
 }
+
+/// Signed modules (docs/MODULES.md, "Signing"): `cargo xtask` appends a
+/// trailer of [`signing::TRAILER_SIZE`] bytes to each `.KMD` it builds,
+/// holding an Ed25519 signature of everything before it. The kernel checks
+/// it against the public key it was built with, by the policy the command
+/// line's `rs2modsig=` sets.
+pub mod signing {
+    /// The trailer's last eight bytes.
+    pub const MAGIC: [u8; 8] = *b"RS2KSIG\x01";
+    /// Signature (64), key fingerprint (16), signed length (8, little
+    /// endian), reserved (32, zero), magic (8).
+    pub const TRAILER_SIZE: usize = 128;
+
+    /// A signed file's parts.
+    pub struct Signed<'a> {
+        /// What was signed: the file without its trailer.
+        pub body: &'a [u8],
+        pub signature: [u8; 64],
+        /// The first 16 bytes of the SHA-512 of the signing public key.
+        pub fingerprint: [u8; 16],
+    }
+
+    /// The signature trailer of `file`, if it has one (and its signed
+    /// length is right).
+    pub fn split(file: &[u8]) -> Option<Signed<'_>> {
+        let at = file.len().checked_sub(TRAILER_SIZE)?;
+        let t = &file[at..];
+        if t[120..] != MAGIC || u64::from_le_bytes(t[80..88].try_into().unwrap()) != at as u64 {
+            return None;
+        }
+        Some(Signed { body: &file[..at], signature: t[..64].try_into().unwrap(), fingerprint: t[64..80].try_into().unwrap() })
+    }
+
+    /// The trailer for `body` with `signature` by the key `fingerprint`.
+    pub fn trailer(body_len: usize, signature: &[u8; 64], fingerprint: &[u8; 16]) -> [u8; TRAILER_SIZE] {
+        let mut t = [0u8; TRAILER_SIZE];
+        t[..64].copy_from_slice(signature);
+        t[64..80].copy_from_slice(fingerprint);
+        t[80..88].copy_from_slice(&(body_len as u64).to_le_bytes());
+        t[120..].copy_from_slice(&MAGIC);
+        t
+    }
+}

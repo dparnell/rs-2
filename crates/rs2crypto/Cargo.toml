@@ -1,6 +1,6 @@
 [package]
 name = "rs2crypto"
-description = "no_std SHA-1, HMAC, PBKDF2, the 802.11 PRF, AES-128 (block, CTR, RFC 3394 key wrap): WPA2-Personal and the system keychain"
+description = "no_std SHA-1, HMAC, PBKDF2, the 802.11 PRF, AES-128 (block, CTR, RFC 3394 key wrap), SHA-512 and Ed25519: WPA2-Personal, the system keychain, signed kernel modules"
 edition.workspace = true
 version.workspace = true
 license.workspace = true
