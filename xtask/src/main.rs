@@ -676,9 +676,12 @@ fn build(o: &Opts) -> Option<PathBuf> {
     if !o.cmdline_extra.is_empty() {
         let f = esp.join("RS2/CMDLINE");
         let mut line = std::fs::read_to_string(&f).unwrap_or_default().trim_end().to_string();
+        // Words go before " -- " (the init program's arguments), except
+        // those after a "--" of their own, which are init's arguments.
+        let mut args = false;
         for w in &o.cmdline_extra {
-            // Words go before " -- " (the init program's arguments).
-            match line.find(" -- ") {
+            args |= w == "--";
+            match line.find(" -- ").filter(|_| !args) {
                 Some(i) => line.insert_str(i, &format!(" {w}")),
                 None => {
                     if !line.is_empty() {
