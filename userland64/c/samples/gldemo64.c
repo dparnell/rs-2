@@ -14,10 +14,15 @@
  * "gldemo64 bench done".
  *
  * /FULL makes the window the whole screen, without a frame (with /BENCH
- * too): on virgl the frames then go to the display without copies (the
- * kernel's SCANOUT, docs/GPU.md). Without /BENCH a small window opens over
- * the cube from 20 to 35 seconds after the start, to see the display go
- * back to PM's picture and return.
+ * too): on virgl and the Intel driver the frames then go to the display
+ * without copies (the kernel's SCANOUT, docs/GPU.md). Without /BENCH or
+ * /SELFTEST a small window opens over the cube from 20 to 35 seconds after
+ * the start, to see the display go back to PM's picture and return. With
+ * /SELFTEST the checks of the picture in the window are skipped (PM's
+ * screen does not have flipped frames), and the selftest runs itself again
+ * with RS2_IRIS_NO_FLIP=1 and RS2_IRIS_NO_DIRECT=1.
+ *
+ * The selftest times 100 swaps in a row ("100 swaps in N ms").
  *
  * /FLASH clears the window red and blue on alternate frames instead of the
  * cube: a picture of the display that has both is a torn frame. */
@@ -25,7 +30,11 @@
 #include <os2.h>
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <spawn.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 #include <EGL/egl.h>
 #include <GLES2/gl2.h>
@@ -460,7 +469,13 @@ static MRESULT EXPENTRY client_proc(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2
         if (selftest && frames >= 10 && !closing) {
             ULONG took = ms() - t0;
             printf("%d frames in %lu ms\n", frames, (unsigned long)took);
-            check_present(hwnd);
+            ULONG b0 = ms();
+            for (int i = 0; i < 100; i++)
+                draw(hwnd);
+            glFinish();
+            printf("100 swaps in %lu ms\n", (unsigned long)(ms() - b0));
+            if (!full)
+                check_present(hwnd);
             check_desktop_gl();
             eglMakeCurrent(dpy, surf, surf, ctx);
             closing = 1;
@@ -524,5 +539,22 @@ int main(int argc, char **argv) {
     WinTerminate(hab);
     if (selftest)
         printf("gldemo64 selftest done: %d failure(s)\n", failures);
+    if (selftest && full && !getenv("RS2_IRIS_NO_FLIP") && !getenv("RS2_IRIS_NO_DIRECT")) {
+        static const char *vars[] = {"RS2_IRIS_NO_FLIP", "RS2_IRIS_NO_DIRECT"};
+        for (int i = 0; i < 2; i++) {
+            printf("gldemo64: again with %s=1\n", vars[i]);
+            setenv(vars[i], "1", 1);
+            char *args[] = {argv[0], "/SELFTEST", "/FULL", NULL};
+            pid_t pid;
+            int st = 0;
+            if (posix_spawn(&pid, argv[0], NULL, NULL, args, environ) == 0 && waitpid(pid, &st, 0) == pid)
+                printf("gldemo64: %s=1: exit code %d\n", vars[i], WEXITSTATUS(st));
+            else
+                printf("gldemo64: %s=1: could not run %s\n", vars[i], argv[0]);
+            unsetenv(vars[i]);
+            failures += WEXITSTATUS(st) != 0;
+        }
+        printf("gldemo64 selftest with the other paths: %d failure(s)\n", failures);
+    }
     return failures != 0;
 }
