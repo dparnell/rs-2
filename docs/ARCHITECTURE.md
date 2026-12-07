@@ -544,8 +544,11 @@ it: `MODEL dir` checks random I/O of every size against a copy in memory,
 
 A process's address space (`kernel/src/vm.rs`) is the user half of its
 own x86-64 page tables. The kernel lives in the upper half (`-2 GB`, and
-physical memory at `0xFFFF_8000_0000_0000`); nothing of it is mapped below
-4 GB, so the whole 32-bit range is the program's. The layout follows
+physical memory at `0xFFFF_8000_0000_0000`, its heap at
+`0xFFFF_C000_0000_0000`, device memory at `0xFFFF_D000_0000_0000`,
+loadable modules at `0xFFFF_E000_0000_0000`, [MODULES.md](MODULES.md));
+nothing of it is mapped below 4 GB, so the whole 32-bit range is the
+program's. The layout follows
 IBM's Warp 4.5 kernels (studied in the debug kernel `os2krnld` of Warp
 4.52, 14.086: `PGSetupUserAddressSpace`, `VMAllocMem`,
 `VMQueryArenaAvailMem`, `vmRecalcShrBound`, `VR32AllocMem`,

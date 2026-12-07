@@ -293,6 +293,17 @@ pub mod pci {
     }
 }
 
+/// The kernel's DDK version, `(major, minor)`.
+pub fn kernel_version() -> (u16, u16) {
+    let v = unsafe { sys::ddk_version() };
+    ((v >> 16) as u16, v as u16)
+}
+
+/// The physical address of a kernel or module address (0 if unmapped).
+pub fn virt_to_phys(p: *const u8) -> u64 {
+    unsafe { sys::ddk_virt_to_phys(p) }
+}
+
 /// Map device memory uncached; returns the address of `phys`.
 pub fn mmio_map(phys: u64, size: u64) -> *mut u8 {
     unsafe { sys::ddk_mmio_map(phys, size) }

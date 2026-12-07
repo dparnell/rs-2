@@ -188,8 +188,15 @@ extern "C" fn ddk_phys_to_virt(phys: u64) -> *mut u8 {
     crate::mm::phys::phys_to_virt(phys)
 }
 
+/// The physical address of a kernel address: the physical map by
+/// arithmetic, anything else (the heap, a module's own statics) through
+/// the page tables. 0 if it is not mapped.
 extern "C" fn ddk_virt_to_phys(virt: *const u8) -> u64 {
-    crate::mm::phys::virt_to_phys(virt)
+    let va = virt as u64;
+    if (bootinfo::PHYS_MAP_BASE..crate::mm::heap::HEAP_BASE).contains(&va) {
+        return crate::mm::phys::virt_to_phys(virt);
+    }
+    crate::mm::paging::translate(crate::mm::paging::kernel_root(), va).unwrap_or(0)
 }
 
 extern "C" fn ddk_mmio_map(phys: u64, size: u64) -> *mut u8 {

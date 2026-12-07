@@ -645,6 +645,12 @@ fn build(o: &Opts) -> Option<PathBuf> {
     copy(&boot.join("rs2-boot.efi"), &esp.join("EFI/BOOT/BOOTX64.EFI"));
     copy(&kernel.join("rs2-kernel"), &esp.join("RS2/KERNEL"));
     strip(&esp.join("RS2/KERNEL"));
+    // Loadable kernel modules: boot modules, loaded before the drivers.
+    for kmd in build_modules(o.dist)? {
+        let to = esp.join("RS2/MODULES").join(kmd.file_name().unwrap());
+        copy(&kmd, &to);
+        strip(&to);
+    }
     let cmdline = root().join("work/cmdline.txt");
     if (o.desktop || o.init.is_some()) && !o.dist {
         let old = std::fs::read_to_string(&cmdline).unwrap_or_default();
@@ -703,6 +709,83 @@ fn build(o: &Opts) -> Option<PathBuf> {
         std::fs::write(&out, img).unwrap();
     }
     Some(esp)
+}
+
+/// Build the loadable kernel modules (docs/MODULES.md): every crate under
+/// `modules/` with `[package.metadata.rs2] kmd = "NAME"`, as a static
+/// library of position-independent code for the kernel's target, linked
+/// by rust-lld into a shared object `target/modules/NAME.KMD` (unstripped,
+/// for the debugger). Modules marked `test = true` are left out of
+/// distribution builds. Returns the files.
+fn build_modules(dist: bool) -> Option<Vec<PathBuf>> {
+    let mut dirs: Vec<PathBuf> = match std::fs::read_dir(root().join("modules")) {
+        Ok(d) => d.flatten().map(|e| e.path()).filter(|p| p.join("Cargo.toml").exists()).collect(),
+        Err(_) => return Some(Vec::new()),
+    };
+    dirs.sort();
+    let out = root().join("target/modules");
+    std::fs::create_dir_all(&out).unwrap();
+    // The module exports its descriptor and nothing else.
+    let ver = out.join("kmd.ver");
+    std::fs::write(&ver, "{ global: rs2_module; local: *; };\n").unwrap();
+    let lld = host_tool("rust-lld");
+    let mut files = Vec::new();
+    for d in dirs {
+        let toml = std::fs::read_to_string(d.join("Cargo.toml")).unwrap_or_default();
+        let value = |key: &str| {
+            toml.lines().find_map(|l| {
+                let (k, v) = l.split_once('=')?;
+                (k.trim() == key).then(|| v.trim().trim_matches('"').to_string())
+            })
+        };
+        let (Some(name), Some(kmd)) = (value("name"), value("kmd")) else {
+            eprintln!("{}: no name or [package.metadata.rs2] kmd", d.display());
+            return None;
+        };
+        if dist && value("test").as_deref() == Some("true") {
+            continue;
+        }
+        let mut c = Command::new(std::env::var("CARGO").unwrap_or("cargo".into()));
+        c.current_dir(&d)
+            .args(["build", "--release", "--target", "x86_64-unknown-none"])
+            .env("CARGO_TARGET_DIR", &out)
+            .env_remove("CARGO_ENCODED_RUSTFLAGS")
+            // Overrides the kernel's code-model=kernel, relocation-model=static.
+            .env("RUSTFLAGS", "-C relocation-model=pic -C force-frame-pointers=yes");
+        if !c.status().ok()?.success() {
+            return None;
+        }
+        let lib = out.join("x86_64-unknown-none/release").join(format!("lib{}.a", name.replace('-', "_")));
+        let file = out.join(format!("{}.KMD", kmd.to_ascii_uppercase()));
+        let ok = Command::new(&lld)
+            .args(["-flavor", "gnu", "-shared", "--gc-sections", "-z", "max-page-size=4096", "-z", "now", "-z", "text"])
+            .args(["--hash-style=both", "-u", "rs2_module", "--version-script"])
+            .arg(&ver)
+            .arg(&lib)
+            .arg("-o")
+            .arg(&file)
+            .status()
+            .ok()?
+            .success();
+        if !ok {
+            eprintln!("{}: linking {} failed", d.display(), file.display());
+            return None;
+        }
+        files.push(file);
+    }
+    Some(files)
+}
+
+/// A tool from the Rust toolchain's own bin directory (rust-lld,
+/// rust-objcopy).
+fn host_tool(name: &str) -> PathBuf {
+    let host = Command::new("rustc").args(["-vV"]).output().ok().map(|o| {
+        String::from_utf8_lossy(&o.stdout)
+            .lines()
+            .find_map(|l| l.strip_prefix("host: ").map(str::to_string))
+            .unwrap_or_default()
+    });
+    sysroot().join("lib/rustlib").join(host.unwrap_or_default()).join("bin").join(name)
 }
 
 /// Where `build` leaves the BIOS loader image (none from a --prebuilt
@@ -1857,13 +1940,7 @@ fn sysroot() -> PathBuf {
 /// Remove debug information (keeps the boot image small): with llvm-tools'
 /// rust-objcopy, or here where there is none (rs2).
 fn strip(file: &Path) {
-    let host = Command::new("rustc").args(["-vV"]).output().ok().map(|o| {
-        String::from_utf8_lossy(&o.stdout)
-            .lines()
-            .find_map(|l| l.strip_prefix("host: ").map(str::to_string))
-            .unwrap_or_default()
-    });
-    let objcopy = sysroot().join("lib/rustlib").join(host.unwrap_or_default()).join("bin/rust-objcopy");
+    let objcopy = host_tool("rust-objcopy");
     if objcopy.exists() {
         let _ = Command::new(objcopy).arg("--strip-debug").arg(file).status();
         return;

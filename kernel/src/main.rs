@@ -24,6 +24,7 @@ mod crash;
 mod console;
 mod cpupower;
 mod ddk;
+mod kmod;
 mod debug;
 mod display;
 mod drivers;
@@ -126,6 +127,7 @@ extern "C" fn kernel_main(info: &'static BootInfo) -> ! {
     }
     bootdiag::stage("vmware");
     ddk::init();
+    kmod::load_boot_modules();
     drivers::init();
     bootdiag::stage("drivers");
     fs::cdaudio::simulate();

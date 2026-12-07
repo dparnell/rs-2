@@ -1,7 +1,8 @@
 # Loadable kernel modules (design)
 
-Status: step 1 of the [plan](#plan) done (the DDK crate and the kernel's
-exports); no module loader yet. December 2026.
+Status: steps 1 and 2 of the [plan](#plan) done: the DDK crate, the
+kernel's exports and the module loader. Boot modules load and run their
+`init`; no PCI device is offered to a module yet. December 2026.
 
 Today every hardware driver is compiled into the kernel (`kernel/src/drivers/`,
 about 4.7 MB of code and read-only data in the release build together with the
@@ -101,9 +102,12 @@ undefined `ddk_*` symbols and `rs2_module` as its one export.
 - Position independence lets a module load anywhere, not only within ±2 GB of
   the kernel (which is linked with `code-model=kernel`).
 - The relocations a PIC shared object needs are `R_X86_64_RELATIVE`,
-  `R_X86_64_GLOB_DAT`, `R_X86_64_JUMP_SLOT` and `R_X86_64_64`: exactly the
-  set `kernel/src/loader/elfload.rs` already applies to 64-bit user-space
-  programs. The relocation code can be shared rather than written again.
+  `R_X86_64_GLOB_DAT`, `R_X86_64_JUMP_SLOT` and `R_X86_64_64`, the set
+  `kernel/src/loader/elfload.rs` applies to 64-bit user-space programs. That
+  loader is built around process address spaces and loader objects, so the
+  module loader (`kernel/src/kmod.rs`) has its own short ELF reader instead
+  of sharing it. It needs `DT_HASH` for the symbol count (xtask links with
+  `--hash-style=both`) and refuses `DT_TEXTREL`.
 - The module's description is a `#[repr(C)]` static named `rs2_module`,
   the one symbol in the module's dynamic symbol table: magic, DDK version,
   name, a PCI match table, the `init` and `probe` entry points
@@ -128,12 +132,22 @@ not exported.
 
 ### Where modules live in memory
 
-A new kernel region of its own, PML4 slot 448
-(`0xFFFF_E000_0000_0000`, 512 GB, unused today; to be confirmed against the
-memory layout in [ARCHITECTURE.md](ARCHITECTURE.md#memory-layout)). Each
-module's segments are mapped from fresh physical pages with W^X permissions:
-text read-only and executable, read-only data and the GOT after relocation
-read-only, data and bss writable and no-execute.
+A kernel region of its own, PML4 slot 448 (`0xFFFF_E000_0000_0000`,
+512 GB; `kmod::BASE`). Like every kernel-half slot, its page-table page
+exists from boot (`paging::init`), so every address space sees modules
+mapped later. Modules follow each other with an unmapped guard page between
+them; addresses are not reused.
+
+The image is built in fresh zeroed frames, written through the physical
+map: segments copied, relocations applied. Only then is each page mapped,
+once, with its final permissions: executable only where a `PF_X` segment
+lies, writable only where a `PF_W` one does, everything global. Since no
+page is ever remapped, no other CPU can hold a stale translation and no TLB
+shootdown is needed. Not done yet: the RELRO part (`.data.rel.ro`, the GOT)
+stays writable, since it shares the writable segment.
+
+`ddk_virt_to_phys` works on any kernel address: the physical map by
+arithmetic, the heap and modules' own statics through the page tables.
 
 ## Driver matching: registries instead of the probe list
 
@@ -173,11 +187,12 @@ for the card it drives.
 
 ## Loading
 
-1. **The UEFI and BIOS loaders already preload files**: every file in
-   `\RS2\MODULES` reaches the kernel as a `bootinfo::Module` (that is how
-   `C.IMG` arrives). `.KMD` files among them are boot modules, available
-   before any disk driver has run. This handles storage controllers whose
-   driver is a module.
+1. **Boot modules (done).** The UEFI and BIOS loaders preload every file in
+   `\RS2\MODULES` as a `bootinfo::Module` (that is how `C.IMG` arrives).
+   `kmod::load_boot_modules` loads the `.KMD` files among them right after
+   `ddk::init` and before `drivers::init`, so they are there before any disk
+   driver has run. `bootinfo` has room for 16 modules (`MAX_MODULES`),
+   `C.IMG` included.
 2. **CONFIG.SYS** is read once C: is mounted. Each `BASEDEV=` or `DEVICE=`
    line naming a `.KMD` file loads it from the path given, or from
    `C:\OS2\BOOT` when the name has no path (where OS/2 keeps `BASEDEV`
@@ -189,31 +204,53 @@ for the card it drives.
 
 A module that fails to load (bad magic, unsupported DDK version, a symbol not
 exported, `init` returning an error) is logged and skipped; boot continues.
-`RS2NOMOD` on the kernel command line skips all modules, as a way out of a
-module that crashes the system at boot (the Recovery Choices could offer it
-too).
+`rs2nomod` on the kernel command line (any case) skips all modules, as a
+way out of a module that crashes the system at boot (the Recovery Choices
+could offer it too). A refused module's address range is not reused.
+
+The kernel log shows what happened:
+
+```text
+ddk: interface 1.0, 29 exports
+kmod: ZZBAD.KMD: needs ddk_not_there (not in DDK 1.0)
+kmod: DDKTEST.KMD: DDK self-test, DDK 1.0, at 0xffffe00000004000, 40 KB
+ddktest: 16 checks passed, 0 failed (PCI 00:00.0 is 8086:29c0)
+```
 
 ## Debugging
 
-- Each loaded module's name and address range go into a table the
-  backtrace printer (`main.rs`, `backtrace`) consults, so a frame inside a
-  module prints as `PCNET.KMD+0x1a2c`, not a bare address. The crash screen's
-  QR report gets the same table.
-- The kernel log names each module as it loads: name, DDK version, base
-  address, size.
+- Each loaded module's file, name and address range are in `kmod::LOADED`;
+  `kmod::locate(addr)` gives the module and offset of an address (it takes
+  the lock with `try_lock`, for the panic path). Still to do: the backtrace
+  printer (`main.rs`, `backtrace`) using it, so a frame inside a module
+  prints as `PCNET.KMD+0x1a2c`, and the crash screen's QR report too.
+- The kernel log names each module as it loads: file, name, DDK version,
+  base address, size.
 - `MODLIST` (a small text-mode program over a new `DosQuerySysInfo`-style
   call, or an IOCtl on `RESMGR$`) lists the loaded modules.
 - lldb against QEMU's gdbstub: `target modules add` with the module's
-  unstripped ELF and `--slide` at the logged base address.
+  unstripped ELF (`target/modules/NAME.KMD`) and `--slide` at the logged
+  base address.
 
 ## Building and packaging
 
 - `crates/rs2-ddk` in the workspace (no proc macros).
-- Modules are crates under `modules/` (`modules/pcnet/`), built by
-  `cargo xtask modules` with the kernel's target and `relocation-model=pic`,
-  stripped of debug information as the kernel is (`xtask/src/elf.rs`).
-- `work/modules.txt` already places extra files in `\RS2\MODULES`; packaging
-  adds the built `.KMD` files there or in `C:\OS2\BOOT` of the boot image.
+- Modules are crates under `modules/`, each its own Cargo workspace (so the
+  kernel's `.cargo/config.toml` flags and profiles do not apply), a
+  `staticlib` with `panic = "abort"`, and with its file name in
+  `[package.metadata.rs2] kmd = "NAME"`. `cargo xtask build` (and `run`,
+  `iso`) builds every one (`build_modules`: `CARGO_TARGET_DIR=target/modules`,
+  `RUSTFLAGS="-C relocation-model=pic -C force-frame-pointers=yes"`), links
+  it with the toolchain's rust-lld into `target/modules/NAME.KMD`, and puts
+  a copy stripped of debug information in the ESP's `\RS2\MODULES`.
+- `test = true` in the same table leaves a module out of `--dist` builds.
+  `modules/ddktest` (DDKTEST.KMD) is such a module: at load it checks the
+  heap (`Vec`, `BTreeMap`, `String` growth), DMA memory, address
+  translation, a module static, PCI configuration space, the spin lock and
+  the uptime, then two kernel threads exchange an event after a 100 ms
+  sleep. Every development boot runs it.
+- Later, for CONFIG.SYS loading: `.KMD` files in `C:\OS2\BOOT` of the boot
+  image as well.
 - A CI job builds every module against the current DDK, and a test boots
   QEMU with a NIC handled only by a module (PCnet: `-nic user,model=pcnet`)
   and checks the network comes up.
@@ -229,9 +266,12 @@ too).
    `pci::Device`, `dma::Dma`, `irq::setup`, `sync::SpinLock`, `Event`,
    `thread::spawn` and `net::Nic`/`net::register`.
 2. **Module loader.** Map an `ET_DYN` into the module region with W^X,
-   resolve imports against the export table, apply relocations (sharing
-   `elfload.rs`'s code), check `rs2_module`, call `init`. Boot modules from
-   `bootinfo`. About 2 days.
+   resolve imports against the export table, apply relocations, check
+   `rs2_module`, call `init`. Boot modules from `bootinfo`. **Done**
+   (`kernel/src/kmod.rs`, `modules/ddktest`, xtask's `build_modules`,
+   `rs2nomod`). Tested under QEMU: DDKTEST passes all its checks, a module
+   importing a function the kernel does not export is refused and the
+   others still load, and `rs2nomod` loads none (release build).
 3. **PCI driver registry.** Replace the probe list in `drivers::init` with
    the table; built-in drivers register statically; modules add entries.
    About 1-2 days.
@@ -239,8 +279,8 @@ too).
    and uses only printing, PCI, port I/O, a spin lock, DMA buffers (the
    virtio `Dma` helper), a timed wait, INTx setup and `net::register`. Move it to `modules/pcnet/`, boot QEMU with a PCnet card,
    reach the network. About 1 day.
-5. **CONFIG.SYS loading** from C:, the second matching pass, `RS2NOMOD`,
-   backtrace symbols. About 1-2 days.
+5. **CONFIG.SYS loading** from C:, the second matching pass, backtrace
+   symbols, read-only RELRO. About 1-2 days.
 6. **Sound and block classes.** The `audio::Output`/`Input` refactor to
    traits and the vtables, then ES137x (506 lines) as the second proof module.
    About 3 days.
