@@ -183,6 +183,8 @@ struct Column {
 }
 
 struct Lv {
+    /// Wheel amount short of a line (ctl::wheel_lines).
+    wheel: i32,
     items: Vec<Item>,
     cols: Vec<Column>,
     /// Column indexes in display order.
@@ -1348,6 +1350,7 @@ pub extern "stdcall" fn Rs2CctlListViewProc(h: u32, m: u32, w: u32, l: u32) -> u
     match m {
         WM_NCCREATE => {
             set_state(h, Lv {
+                wheel: 0,
                 items: Vec::new(),
                 cols: Vec::new(),
                 order: Vec::new(),
@@ -1484,10 +1487,21 @@ pub extern "stdcall" fn Rs2CctlListViewProc(h: u32, m: u32, w: u32, l: u32) -> u
             relayout(h);
             0
         }
-        WM_MOUSEWHEEL => {
-            let d = hi(w) / 120;
-            let rh = row_height(h, t);
-            scroll_by(h, 0, -3 * d * rh);
+        // The wheel scrolls lines of WM_VSCROLL (three a notch: rows of
+        // the report and details views, half icon cells of the icon
+        // views); the list view, whose columns run across, scrolls a
+        // column a notch sideways, as Windows' does. WM_MOUSEHWHEEL
+        // scrolls across.
+        WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
+            let across = m == WM_MOUSEHWHEEL || view(h) == LVS_LIST;
+            let per = if across && view(h) == LVS_LIST { 1 } else { 3 };
+            // Up the wheel is back (SB_LINEUP/LEFT, 0), right is on.
+            let amount = if m == WM_MOUSEHWHEEL { -hi(w) } else { hi(w) };
+            let n = wheel_lines(&mut t.wheel, amount, per);
+            let sm = if across { WM_HSCROLL } else { WM_VSCROLL };
+            for _ in 0..n.abs() {
+                unsafe { SendMessageW(h, sm, if n > 0 { 0 } else { 1 }, 0) };
+            }
             0
         }
         LVM_GETBKCOLOR => if t.bk == u32::MAX { sys(COLOR_WINDOW) } else { t.bk },

@@ -442,17 +442,34 @@ told otherwise); `cargo xtask build` puts them on drive C: as
   QEMU's `send-key` to check that keys and shortcuts arrive: a key an
   accelerator took must not leave its character for a later press of
   the same key (Ctrl+B, then "b"), and Ctrl+A selects all.
-- `WHEEL32.EXE` (`wheel32.c`): a multi-line edit and a list box of 100
-  lines that log every `WM_MOUSEWHEEL` they and the main window get,
-  with where each has scrolled to. PM's wheel message (PM.md, "The mouse
-  wheel") becomes `WM_MOUSEWHEEL` (`WM_MOUSEHWHEEL`): wParam the amount
-  (120 a notch) and the button and shift keys, lParam the pointer in
-  screen coordinates. It goes to the window under the pointer (as
-  Windows 10 does), or the one with the capture; the multi-line edit and
-  the list box scroll three lines a notch, and `DefWindowProc` passes it
-  to the parent (PM's default, through the window's PM client). Tested:
-  `cargo xtask run --init "RS2\WHEEL32.EXE"` with `{mouse_abs}` and
-  `{wheel down}`.
+- `WHEEL32.EXE` (`wheel32.c`): a multi-line edit, a list box, a tree
+  view and a list view (list mode; report mode with `WHEEL32 report`) of
+  100 lines that log every `WM_MOUSEWHEEL` (`WM_MOUSEHWHEEL`) they and
+  the main window get, with where each has scrolled to. PM's wheel
+  message (PM.md, "The mouse wheel") becomes `WM_MOUSEWHEEL`
+  (`WM_MOUSEHWHEEL`): wParam the amount (120 a notch) and the button and
+  shift keys, lParam the pointer in screen coordinates. It goes to the
+  window under the pointer (as Windows 10 does), or the one with the
+  capture, and `DefWindowProc` passes it to the parent (PM's default,
+  through the window's PM client). How the controls scroll, as Windows'
+  do:
+  - the multi-line edit, the list box and the tree view: three lines a
+    notch;
+  - the list view: three rows a notch in the report and details views,
+    half icon cells in the icon views, and one column a notch sideways in
+    list mode, whose columns run across. `WM_MOUSEHWHEEL` scrolls it
+    across.
+  - The list view and the tree view keep what is short of a line for
+    the next message (`ctl::wheel_lines`), for wheels finer than a
+    notch.
+  - The tree view shows its vertical scroll bar when its rows need one,
+    unless `TVS_NOSCROLL`, as Windows' does: the program need not set
+    `WS_VSCROLL`.
+
+  Tested: `cargo xtask run --init "RS2\WHEEL32.EXE"` with `{mouse_abs}`
+  and `{wheel down}`, and the horizontal wheel through the PS/2 mouse
+  (`-- -machine vmport=off`, `{mouse_move}` to the list view,
+  `{wheel right}`).
 - `REGIMP.EXE FILE.REG` (`regimp.c`): not a test; merges a REGEDIT4
   file into the registry, as `regedit /s` does (see "Delphi 7").
 - `REGSVR32.EXE [/s] [/u] FILE.DLL` (`regsvr32.c`): registers a COM

@@ -42,6 +42,7 @@ pub const WM_LBUTTONDBLCLK: u32 = 0x203;
 pub const WM_RBUTTONDOWN: u32 = 0x204;
 pub const WM_RBUTTONUP: u32 = 0x205;
 pub const WM_MOUSEWHEEL: u32 = 0x20a;
+pub const WM_MOUSEHWHEEL: u32 = 0x20e;
 pub const WM_CAPTURECHANGED: u32 = 0x215;
 pub const WM_USER: u32 = 0x400;
 
@@ -352,6 +353,21 @@ pub fn sys(i: i32) -> u32 {
 
 pub fn lo(l: u32) -> i32 {
     l as u16 as i16 as i32
+}
+
+/// Lines a wheel message's amount (`hi(wParam)`, 120 a notch) scrolls,
+/// `per_notch` a notch: positive up (or right). What is left of a turn
+/// of less than a notch (fine-grained wheels) stays in `acc` for the
+/// next message, as Windows' controls keep it.
+pub fn wheel_lines(acc: &mut i32, amount: i32, per_notch: i32) -> i32 {
+    // A turn the other way drops what was left.
+    if (*acc > 0 && amount < 0) || (*acc < 0 && amount > 0) {
+        *acc = 0;
+    }
+    *acc += amount;
+    let lines = *acc * per_notch / 120;
+    *acc -= lines * 120 / per_notch;
+    lines
 }
 
 pub fn hi(l: u32) -> i32 {

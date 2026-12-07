@@ -78,6 +78,7 @@ const TVIS_EXPANDED: u32 = 0x20;
 const TVIS_EXPANDEDONCE: u32 = 0x40;
 
 const TVS_HASBUTTONS: u32 = 0x1;
+const TVS_NOSCROLL: u32 = 0x2000;
 const TVS_HASLINES: u32 = 0x2;
 const TVS_LINESATROOT: u32 = 0x4;
 const TVS_SHOWSELALWAYS: u32 = 0x20;
@@ -118,6 +119,8 @@ struct Item {
 }
 
 struct Tree {
+    /// Wheel amount short of a line (ctl::wheel_lines).
+    wheel: i32,
     items: Vec<Option<Item>>,
     roots: Vec<usize>,
     sel: Option<usize>,
@@ -311,6 +314,14 @@ fn update_scroll_(h: u32) {
     if t.top + per > n {
         t.top = n.saturating_sub(per);
     }
+    // As Windows' tree view, the vertical bar comes and goes with the
+    // rows unless TVS_NOSCROLL (the program's own WS_VSCROLL aside).
+    if style(h) & TVS_NOSCROLL == 0 {
+        let need = n > per;
+        if need != (style(h) & WS_VSCROLL != 0) {
+            unsafe { ShowScrollBar(h, 1, need as i32) };
+        }
+    }
     if style(h) & WS_VSCROLL != 0 {
         // SCROLLINFO: cbSize, fMask (SIF_ALL), nMin, nMax, nPage, nPos.
         let si = [28u32, 0x17, 0, n.saturating_sub(1) as u32, per as u32, t.top as u32, 0];
@@ -321,6 +332,8 @@ fn update_scroll_(h: u32) {
 unsafe extern "stdcall" {
     #[link_name = "W32USER.SetScrollInfo"]
     fn SetScrollInfo(h: u32, bar: i32, si: *const u32, redraw: i32) -> i32;
+    #[link_name = "W32USER.ShowScrollBar"]
+    fn ShowScrollBar(h: u32, bar: i32, show: i32) -> i32;
 }
 
 /// Select an item (None: none), with notifications when `action` is
@@ -904,6 +917,7 @@ pub extern "stdcall" fn Rs2CctlTreeProc(h: u32, m: u32, w: u32, l: u32) -> u32 {
     match m {
         WM_NCCREATE => {
             set_state(h, Tree {
+                wheel: 0,
                 items: Vec::new(),
                 roots: Vec::new(),
                 sel: None,
@@ -1024,9 +1038,11 @@ pub extern "stdcall" fn Rs2CctlTreeProc(h: u32, m: u32, w: u32, l: u32) -> u32 {
             scroll_to(h, to);
             0
         }
+        // Three rows a notch (and what is short of a row kept for the
+        // next message).
         WM_MOUSEWHEEL => {
-            let d = hi(w) / 120;
-            scroll_to(h, t.top as i64 - 3 * d as i64);
+            let n = wheel_lines(&mut t.wheel, hi(w), 3);
+            scroll_to(h, t.top as i64 - n as i64);
             0
         }
         TVM_INSERTITEMA | TVM_INSERTITEMW => {
