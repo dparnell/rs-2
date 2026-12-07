@@ -1334,6 +1334,10 @@ Stages:
    110 flips), 1710 ms with `RS2_VK_CPU_IMAGES=1` (still flipping),
    9155 ms through the back buffer and 18081 ms with `RS2_VK_NO_DIRECT=1`.
    i915 clients' engine lines end with the number of page flips so far.
+   GLDEMO64 `/SELFTEST /FULL` (build 1919) times 100 swaps and runs
+   itself again with `RS2_IRIS_NO_FLIP=1` and `RS2_IRIS_NO_DIRECT=1`: on
+   the Surface 1661 ms flipping (110 flips), 8994 ms through the back
+   buffer and 18258 ms through the CPU path, 0 failures.
 
 Test recipe: build the live stick with
 `cargo xtask iso --dist --release -o work/rs2-live.iso --cmdline 'bootlog bootdiag igfxtest'`
@@ -1342,7 +1346,8 @@ of the desktop, its PASS/FAIL lines going into the log too, or
 `conlog init=RS2\GPUT64.EXE` for Mesa's drivers, or
 `conlog init=RS2\GLDEMO64.EXE -- /SELFTEST` for a GL window,
 `conlog init=RS2\VKDEMO64.EXE -- /SELFTEST` for a Vulkan one,
-`conlog init=RS2\VKDEMO64.EXE -- /SELFTEST /FULL` for page flipping,
+`conlog init=RS2\VKDEMO64.EXE -- /SELFTEST /FULL` or
+`conlog init=RS2\GLDEMO64.EXE -- /SELFTEST /FULL` for page flipping,
 or `igfxmodetest` to cycle display modes),
 boot the Surface from it, and read the `igfx:` lines of `\RS2\BOOT.LOG`
 on the stick (or `LIVEBOOT.LOG`, see SURFACE-PRO-4.md).
