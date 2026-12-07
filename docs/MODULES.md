@@ -1,13 +1,14 @@
 # Loadable kernel modules (design)
 
-Status: steps 1-6 of the [plan](#plan) done: the DDK crate, the kernel's
-exports, the module loader, the PCI driver registry, the first real
-driver as a module (the AMD PCnet Ethernet driver is `PCNET.KMD`,
+Status: all seven steps of the [plan](#plan) done: the DDK crate, the
+kernel's exports, the module loader, the PCI driver registry, the first
+real driver as a module (the AMD PCnet Ethernet driver is `PCNET.KMD`,
 `modules/pcnet`, no longer part of the kernel), loading from
 CONFIG.SYS's `BASEDEV=`/`DEVICE=` lines, module frames in backtraces,
-read-only RELRO, and the sound and disk classes of DDK 1.1, with the
-Ensoniq AudioPCI driver as the second module (`ES137X.KMD`,
-`modules/es137x`). December 2026.
+read-only RELRO, the sound and disk classes of DDK 1.1 (the Ensoniq
+AudioPCI driver is `ES137X.KMD`), unloading (DDK 1.2, `KMOD`), signed
+modules, and the display and input classes of DDK 1.3 (`BGA.KMD` drives
+QEMU's standard VGA). December 2026.
 
 Before this work every hardware driver was compiled into the kernel (`kernel/src/drivers/`,
 about 4.7 MB of code and read-only data in the release build together with the
@@ -363,6 +364,53 @@ makes its own key, and anyone who can write to the ESP can also replace
 the kernel. It becomes a protection together with Secure Boot (a signed
 loader and kernel).
 
+## Display and input
+
+DDK 1.3 adds two more classes (38 exports).
+
+**Display.** `ddk_display_register(DisplayOps, ctx)` makes a module the
+display driver, in the place the built-in VMware SVGA II driver has in
+`display` (`set_mode`, `modes`, `display` for PM's mapping,
+`define_cursor`, the cursor tick). virtio-gpu and Intel's driver come
+before it, and it is refused while a built-in display driver runs. The
+table has `modes`, `set_mode` (which returns the new `Framebuffer`: the
+kernel checks it lies in its memory map and moves the text screens to
+it), `pm_area` (the video memory PM may map), and optionally `update`
+(for adapters that do not scan out the framebuffer by themselves: the
+kernel hands it the damage about 60 times a second from the timer tick),
+`define_cursor` and `move_cursor`. Calls go through the module's gate.
+On unloading the driver is removed, and the screen keeps the framebuffer
+it has.
+
+`modules/bga` (`BGA.KMD`, 32 KB) is the proof: the Bochs graphics
+adapter, which is QEMU's standard VGA (1234:1111) and which nothing drove
+before. It reads the DISPI registers through ports 0x1ce/0x1cf (ID,
+maxima, the video memory size) and switches modes there. The framebuffer
+is BAR 0, so it needs no `update`, and it has no cursor. Tested under
+QEMU: `VIDEO=1280x800` in CONFIG.SYS switches from the firmware's
+1024x768. Under the Workplace Shell, `modetest=25` switches to 800x600
+and back, and PM lays its desktop out again each time. `KMOD UNLOAD
+BGA.KMD` and `KMOD LOAD` work.
+
+**Input.** `ddk_input_register(InputOps, ctx)` adds a keyboard, a
+pointing device or both (`kinds`) and returns a handle. With it,
+`ddk_input_key` (set-1 scan codes), `ddk_input_pointer` (relative) and
+`ddk_input_pointer_abs` (a tablet) feed `kbd::key`, `mouse::motion` and
+`mouse::motion_abs`, as the built-in PS/2, USB and virtio drivers do. They
+are safe from interrupt context. A registered pointer makes
+`mouse::present()` true. The kernel calls a keyboard's `set_leds` from the
+timer tick when the lock keys change. On unloading its devices go, and
+events with a stale handle are dropped. There is no wheel yet: the kernel
+has no wheel entry point.
+
+No real input device has moved to a module yet: virtio-input needs the
+virtio transport, which is the built-in virtio driver's, and vmmouse needs
+the PS/2 controller's IRQ 12. DDKTEST's `/INPUT` argument is the test. 20
+seconds after loading it presses Caps Lock twice, types `echo Typed by
+DDKTEST.` and Enter into the foreground session, and moves the pointer.
+Tested under QEMU (`DEVICE=DDKTEST2.KMD /INPUT`): CMD runs the command,
+and the module logs the LED states 0x2 and 0x0 the kernel sends back.
+
 ## Debugging
 
 - Each loaded module's file, name and address range are in `kmod::LOADED`
@@ -475,8 +523,9 @@ loader and kernel).
    the copy; from a boot module (a test build) it is a drive at boot.
 7. **Later:** unloading (`exit`, reference counts on the vtables, IRQ and
    thread teardown); module signing; display and input classes.
-   Unloading **done** (DDK 1.2, [Unloading](#unloading)); signing **done**
-   ([Signing](#signing)).
+   **Done** (December 2026): unloading (DDK 1.2, [Unloading](#unloading)),
+   signing ([Signing](#signing)), and the display and input classes
+   (DDK 1.3, [Display and input](#display-and-input), `BGA.KMD`).
 
 Steps 1-4 give a working end-to-end result in roughly a week. Steps 5-6 make
 it usable for real drivers.

@@ -166,6 +166,18 @@ fn init(args: &str) -> bool {
         c.check("RAM disk registered", rs2_ddk::block::register(Arc::new(RamDisk::new()), false));
     }
 
+    // DEVICE=DDKTEST.KMD /INPUT: a keyboard and pointer through the input
+    // class. 20 s on it presses Caps Lock twice (the kernel sends the LED
+    // changes back), types a command into the foreground session and moves
+    // the pointer.
+    if args.split_whitespace().any(|w| w.eq_ignore_ascii_case("/INPUT")) {
+        let h = rs2_ddk::input::register(Leds, rs2_ddk::input::INPUT_KEYBOARD | rs2_ddk::input::INPUT_POINTER);
+        c.check("input device registered", h.is_some());
+        if let Some(h) = h {
+            thread::spawn("ddktest input", move || type_text(h));
+        }
+    }
+
     // The heap, through the allocator that forwards to ddk_alloc.
     let v: Vec<u32> = (0..10_000).collect();
     c.check("Vec of 10000", v.iter().map(|&x| x as u64).sum::<u64>() == 49_995_000);
@@ -239,6 +251,62 @@ fn init(args: &str) -> bool {
 #[inline(never)]
 fn panic_now() -> ! {
     panic!("ddktest: /PANIC asked for");
+}
+
+/// `/INPUT`'s device: logs the lock-key LEDs the kernel sends.
+struct Leds;
+
+impl rs2_ddk::input::Device for Leds {
+    fn set_leds(&self, leds: u8) {
+        log!("ddktest: keyboard LEDs {leds:#x}");
+    }
+}
+
+/// Set-1 scan code of `c` (lower case, digits, space, Enter) and whether
+/// it needs Shift.
+fn scancode(c: char) -> Option<(u8, bool)> {
+    const ROWS: [(&str, u8); 4] = [("1234567890", 0x02), ("qwertyuiop", 0x10), ("asdfghjkl", 0x1e), ("zxcvbnm", 0x2c)];
+    match c {
+        ' ' => return Some((0x39, false)),
+        '\r' => return Some((0x1c, false)),
+        '.' => return Some((0x34, false)),
+        _ => {}
+    }
+    let lower = c.to_ascii_lowercase();
+    ROWS.iter().find_map(|&(row, first)| row.find(lower).map(|i| (first + i as u8, c.is_ascii_uppercase())))
+}
+
+fn type_text(h: rs2_ddk::input::Handle) {
+    time::sleep_ms(20_000);
+    if thread::stopping() {
+        return;
+    }
+    let press = |sc: u8| {
+        h.key(sc, false);
+        time::sleep_ms(20);
+        h.key(sc | 0x80, false);
+        time::sleep_ms(20);
+    };
+    // Caps Lock on and off: the LEDs follow.
+    press(0x3a);
+    time::sleep_ms(300);
+    press(0x3a);
+    time::sleep_ms(300);
+    for c in "echo Typed by DDKTEST.\r".chars() {
+        let Some((sc, shift)) = scancode(c) else { continue };
+        if shift {
+            h.key(0x2a, false);
+        }
+        press(sc);
+        if shift {
+            h.key(0xaa, false);
+        }
+    }
+    for _ in 0..10 {
+        h.pointer(0, 8, 4);
+        time::sleep_ms(10);
+    }
+    log!("ddktest: typed a command and moved the pointer");
 }
 
 /// `/DISK`: a FAT12 RAM disk of 2048 sectors holding HELLO.TXT.

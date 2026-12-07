@@ -439,11 +439,14 @@ pub fn display() -> Option<Info> {
         // The memory PM draws into: what the display driver offers
         // (virtio-gpu, VMware SVGA II, whose driver takes the adapter
         // over now: the framebuffer may move), else a back buffer.
+        use crate::ddk::display as module;
         use crate::drivers::{igfx::kms, svga, virtio::gpu};
         let area = if gpu::present() {
             gpu::pm_area()
         } else if kms::present() {
             kms::pm_area()
+        } else if module::present() {
+            module::pm_area()
         } else {
             svga::pm_area()
         };
@@ -520,7 +523,8 @@ pub fn pm_mapped() -> bool {
 /// display's preferred size (virtio-gpu).
 pub fn set_mode(width: u32, height: u32) -> bool {
     let _g = MODE.lock();
-    use crate::drivers::{igfx::kms, svga, virtio::gpu};
+    use crate::ddk::display as module;
+        use crate::drivers::{igfx::kms, svga, virtio::gpu};
     let (width, height) = match (width, height) {
         (0, 0) if gpu::present() || kms::present() => match if gpu::present() { gpu::preferred() } else { kms::preferred() } {
             Some(p) => p,
@@ -537,6 +541,8 @@ pub fn set_mode(width: u32, height: u32) -> bool {
             gpu::set_mode(w, h)
         } else if kms::present() {
             kms::set_mode(w, h)
+        } else if module::present() {
+            module::set_mode(w, h)
         } else {
             svga::set_mode(w, h)
         }
@@ -570,11 +576,14 @@ pub fn host_size_changed() {
 /// Resolutions [`set_mode`] can switch to (only those that fit in PM's
 /// mapping once PM runs).
 pub fn modes() -> alloc::vec::Vec<(u32, u32)> {
-    use crate::drivers::{igfx::kms, svga, virtio::gpu};
+    use crate::ddk::display as module;
+        use crate::drivers::{igfx::kms, svga, virtio::gpu};
     let mut v = if gpu::present() {
         gpu::modes()
     } else if kms::present() {
         kms::modes()
+    } else if module::present() {
+        module::modes()
     } else {
         svga::modes()
     };
@@ -660,11 +669,14 @@ pub fn pointer() -> (i32, i32) {
 /// top left. False if there is no hardware cursor (PM draws the pointer
 /// itself then).
 pub fn define_cursor(w: u32, h: u32, hx: u32, hy: u32, pixels: &[u32]) -> bool {
-    use crate::drivers::{igfx::kms, svga, virtio::gpu};
+    use crate::ddk::display as module;
+        use crate::drivers::{igfx::kms, svga, virtio::gpu};
     let ok = if gpu::present() {
         gpu::define_cursor(w, h, hx, hy, pixels)
     } else if kms::present() {
         kms::define_cursor(w, h, hx, hy, pixels)
+    } else if module::present() {
+        module::define_cursor(w, h, hx, hy, pixels)
     } else {
         svga::define_cursor(w, h, hx, hy, pixels)
     };
@@ -704,6 +716,7 @@ pub fn tick() {
     crate::drivers::virtio::gpu::move_cursor(x, y, visible);
     crate::drivers::svga::move_cursor(x, y, visible);
     crate::drivers::igfx::kms::move_cursor(x, y, visible);
+    crate::ddk::display::move_cursor(x, y, visible);
 }
 
 /// The PM session ended: no more hardware cursor until PM defines one.

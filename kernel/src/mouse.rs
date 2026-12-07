@@ -174,7 +174,7 @@ pub fn ps2_present() -> bool {
 
 pub fn present() -> bool {
     let ps2 = STATE.lock().ps2;
-    ps2 || crate::drivers::hid::mouse_present() || crate::drivers::virtio::input::pointer_present()
+    ps2 || crate::drivers::hid::mouse_present() || crate::drivers::virtio::input::pointer_present() || crate::ddk::input_pointer_present()
 }
 
 pub fn drop_session(sid: u32) {

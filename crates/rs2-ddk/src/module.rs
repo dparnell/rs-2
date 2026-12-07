@@ -930,3 +930,139 @@ pub mod block {
         ok
     }
 }
+
+/// Display adapters (DDK 1.3).
+pub mod display {
+    use alloc::boxed::Box;
+    use alloc::vec::Vec;
+    use core::ffi::c_void;
+
+    pub use crate::{Framebuffer, FB_BGRX, FB_RGBX};
+    use crate::{sys, DisplayOps};
+
+    /// A display adapter, as the kernel uses it.
+    pub trait Display: Send + Sync + 'static {
+        /// The modes (width, height) it can show.
+        fn modes(&self) -> Vec<(u32, u32)>;
+        /// Switch to `width` x `height` at 32 bits per pixel.
+        fn set_mode(&self, width: u32, height: u32) -> Option<Framebuffer>;
+        /// The memory PM may map (physical address, size).
+        fn pm_area(&self) -> Option<(u64, u64)>;
+    }
+
+    unsafe fn this<'a, D: Display>(ctx: *mut c_void) -> &'a D {
+        unsafe { &*(ctx as *const D) }
+    }
+
+    unsafe extern "C" fn modes<D: Display>(c: *mut c_void, out: *mut [u32; 2], max: usize) -> usize {
+        let m = unsafe { this::<D>(c) }.modes();
+        let n = m.len().min(max);
+        for (i, &(w, h)) in m.iter().take(n).enumerate() {
+            unsafe { out.add(i).write([w, h]) };
+        }
+        n
+    }
+    unsafe extern "C" fn set_mode<D: Display>(c: *mut c_void, w: u32, h: u32, fb: *mut Framebuffer) -> bool {
+        match unsafe { this::<D>(c) }.set_mode(w, h) {
+            Some(f) => {
+                unsafe { fb.write(f) };
+                true
+            }
+            None => false,
+        }
+    }
+    unsafe extern "C" fn pm_area<D: Display>(c: *mut c_void, phys: *mut u64, size: *mut u64) -> bool {
+        match unsafe { this::<D>(c) }.pm_area() {
+            Some((p, n)) => {
+                unsafe {
+                    phys.write(p);
+                    size.write(n);
+                }
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Hand `display` to the kernel, which keeps it for good. False when
+    /// another display driver runs.
+    pub fn register<D: Display>(display: D) -> bool {
+        let ops = DisplayOps {
+            size: core::mem::size_of::<DisplayOps>(),
+            modes: modes::<D>,
+            set_mode: set_mode::<D>,
+            pm_area: pm_area::<D>,
+            update: None,
+            define_cursor: None,
+            move_cursor: None,
+        };
+        let ctx = Box::into_raw(Box::new(display)) as *mut c_void;
+        let ok = unsafe { sys::ddk_display_register(&ops, ctx) };
+        if ok {
+            unsafe fn free<D>(c: usize) {
+                drop(unsafe { Box::from_raw(c as *mut D) });
+            }
+            crate::module::keep_registered(ctx as usize, free::<D>);
+        } else {
+            drop(unsafe { Box::from_raw(ctx as *mut D) });
+        }
+        ok
+    }
+}
+
+/// Keyboards and pointing devices (DDK 1.3).
+pub mod input {
+    use alloc::boxed::Box;
+    use core::ffi::c_void;
+
+    pub use crate::{BUTTON_LEFT, BUTTON_MIDDLE, BUTTON_RIGHT, INPUT_KEYBOARD, INPUT_POINTER};
+    use crate::{sys, InputOps};
+
+    /// What the kernel asks of an input device.
+    pub trait Device: Send + Sync + 'static {
+        /// The lock keys changed (bit 0 Num, 1 Caps, 2 Scroll Lock).
+        /// Called from the timer interrupt: must not wait.
+        fn set_leds(&self, _leds: u8) {}
+    }
+
+    /// A registered input device: where its events go.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct Handle(u32);
+
+    impl Handle {
+        /// A key went down or up (scan code set 1, bit 7 a release; `ext`:
+        /// E0-prefixed). Also from an interrupt handler.
+        pub fn key(&self, scancode: u8, ext: bool) {
+            unsafe { sys::ddk_input_key(self.0, scancode, ext) }
+        }
+        /// Relative motion, y growing downwards.
+        pub fn pointer(&self, buttons: u8, dx: i32, dy: i32) {
+            unsafe { sys::ddk_input_pointer(self.0, buttons, dx, dy) }
+        }
+        /// An absolute position: `x` in 0..=`max_x`, `y` in 0..=`max_y`.
+        pub fn pointer_abs(&self, buttons: u8, x: u32, y: u32, max_x: u32, max_y: u32) {
+            unsafe { sys::ddk_input_pointer_abs(self.0, buttons, x, y, max_x, max_y) }
+        }
+    }
+
+    unsafe extern "C" fn set_leds<D: Device>(c: *mut c_void, leds: u8) {
+        unsafe { &*(c as *const D) }.set_leds(leds)
+    }
+
+    /// Add `device` with `kinds` ([`INPUT_KEYBOARD`] | [`INPUT_POINTER`]).
+    pub fn register<D: Device>(device: D, kinds: u32) -> Option<Handle> {
+        let ops = InputOps { size: core::mem::size_of::<InputOps>(), kinds, set_leds: set_leds::<D> };
+        let ctx = Box::into_raw(Box::new(device)) as *mut c_void;
+        let h = unsafe { sys::ddk_input_register(&ops, ctx) };
+        if h != 0 {
+            unsafe fn free<D>(c: usize) {
+                drop(unsafe { Box::from_raw(c as *mut D) });
+            }
+            crate::module::keep_registered(ctx as usize, free::<D>);
+            Some(Handle(h))
+        } else {
+            drop(unsafe { Box::from_raw(ctx as *mut D) });
+            None
+        }
+    }
+}

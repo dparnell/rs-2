@@ -33,7 +33,7 @@ extern crate alloc;
 /// Interface version: incompatible changes.
 pub const DDK_MAJOR: u16 = 1;
 /// Interface version: additions.
-pub const DDK_MINOR: u16 = 2;
+pub const DDK_MINOR: u16 = 3;
 
 /// Both version numbers in one word, as [`sig::ddk_version`] returns them.
 pub const fn version_word(major: u16, minor: u16) -> u32 {
@@ -300,6 +300,84 @@ pub const BLOCK_ERROR_NOT_READY: u32 = 21;
 /// ERROR_SECTOR_NOT_FOUND: outside the medium.
 pub const BLOCK_ERROR_NOT_FOUND: u32 = 27;
 
+/// A framebuffer: linear, 32 bits per pixel (the layout of the boot
+/// loader's).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Framebuffer {
+    /// Physical address of the first pixel.
+    pub base: u64,
+    /// Bytes from `base` that belong to it.
+    pub size: u64,
+    pub width: u32,
+    pub height: u32,
+    /// Pixels per scan line.
+    pub stride: u32,
+    /// [`FB_RGBX`] or [`FB_BGRX`].
+    pub format: u32,
+}
+
+/// Red in the low byte of a pixel.
+pub const FB_RGBX: u32 = 0;
+/// Blue in the low byte of a pixel.
+pub const FB_BGRX: u32 = 1;
+
+/// A display adapter (DDK 1.3), for mode changes (`VIDEO=`, the display
+/// settings) and Presentation Manager. The kernel keeps drawing into the
+/// framebuffer [`set_mode`](DisplayOps::set_mode) returns. `update`,
+/// `define_cursor` and `move_cursor` are optional (null): `update` for
+/// adapters that do not show the framebuffer by themselves, the cursor for
+/// a hardware pointer. `update` and `move_cursor` are called from the
+/// timer interrupt: they must not wait.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct DisplayOps {
+    /// `size_of::<DisplayOps>()` of the module's DDK version.
+    pub size: usize,
+    /// Fill `out` with up to `max` modes (width, height) the adapter can
+    /// show; returns how many.
+    pub modes: unsafe extern "C" fn(ctx: *mut c_void, out: *mut [u32; 2], max: usize) -> usize,
+    /// Switch to `width` x `height`, 32 bits per pixel, and describe the
+    /// new framebuffer in `fb`. False if it cannot.
+    pub set_mode: unsafe extern "C" fn(ctx: *mut c_void, width: u32, height: u32, fb: *mut Framebuffer) -> bool,
+    /// The memory PM may map (`phys`, `size`): the video memory from the
+    /// framebuffer's start, enough for the largest mode. False: none (PM
+    /// draws into a back buffer the kernel copies to the framebuffer).
+    pub pm_area: unsafe extern "C" fn(ctx: *mut c_void, phys: *mut u64, size: *mut u64) -> bool,
+    /// Show the rectangle (`x`, `y`, `w`, `h`) of the framebuffer; false:
+    /// try again later.
+    pub update: Option<unsafe extern "C" fn(ctx: *mut c_void, x: u32, y: u32, w: u32, h: u32) -> bool>,
+    /// Make `pixels` (0xAARRGGBB, `w` x `h`, hot spot `hx`, `hy`) the
+    /// hardware pointer; false if it cannot.
+    pub define_cursor: Option<unsafe extern "C" fn(ctx: *mut c_void, w: u32, h: u32, hx: u32, hy: u32, pixels: *const u32) -> bool>,
+    /// Put the hardware pointer at (`x`, `y`) (from the top left), or hide it.
+    pub move_cursor: Option<unsafe extern "C" fn(ctx: *mut c_void, x: u32, y: u32, visible: bool)>,
+}
+
+/// An input device (DDK 1.3): a keyboard, a pointing device or both
+/// ([`INPUT_KEYBOARD`], [`INPUT_POINTER`] in `kinds`). Its events go to
+/// [`sig::ddk_input_key`], [`sig::ddk_input_pointer`] and
+/// [`sig::ddk_input_pointer_abs`] with the handle
+/// [`sig::ddk_input_register`] returned.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct InputOps {
+    /// `size_of::<InputOps>()` of the module's DDK version.
+    pub size: usize,
+    pub kinds: u32,
+    /// The lock keys changed (a keyboard): bit 0 Num Lock, 1 Caps Lock,
+    /// 2 Scroll Lock. Called from the timer interrupt: must not wait.
+    pub set_leds: unsafe extern "C" fn(ctx: *mut c_void, leds: u8),
+}
+
+pub const INPUT_KEYBOARD: u32 = 1;
+pub const INPUT_POINTER: u32 = 2;
+
+/// Pointer buttons ([`sig::ddk_input_pointer`]).
+pub const BUTTON_LEFT: u8 = 1;
+pub const BUTTON_RIGHT: u8 = 2;
+pub const BUTTON_MIDDLE: u8 = 4;
+
 /// A kernel thread's entry point.
 pub type ThreadEntry = unsafe extern "C" fn(ctx: usize);
 
@@ -433,6 +511,26 @@ api! {
     /// loaded, its volumes are mounted on the next free letters, as a USB
     /// stick's. `ops` is copied; `ctx` must stay valid for good.
     fn ddk_block_register(ops: *const BlockOps, ctx: *mut c_void, optical: bool) -> bool;
+
+    /// DDK 1.3. Hand a display adapter to the kernel: the one display
+    /// driver from now on. False when the kernel has one already (a
+    /// built-in one, or another module's). `ops` is copied; `ctx` must stay
+    /// valid for good.
+    fn ddk_display_register(ops: *const DisplayOps, ctx: *mut c_void) -> bool;
+    /// DDK 1.3. Add an input device; returns its handle for the events
+    /// (0: refused). `ops` is copied; `ctx` must stay valid for good.
+    fn ddk_input_register(ops: *const InputOps, ctx: *mut c_void) -> u32;
+    /// DDK 1.3. A key went down or up: a scan code of set 1 (bit 7 set
+    /// for a release), `ext` for the keys with an E0 prefix. Also from
+    /// interrupt context.
+    fn ddk_input_key(handle: u32, scancode: u8, ext: bool);
+    /// DDK 1.3. Pointer motion: buttons ([`BUTTON_LEFT`], ...) and
+    /// movement in mickeys, y growing downwards. Also from interrupt
+    /// context.
+    fn ddk_input_pointer(handle: u32, buttons: u8, dx: i32, dy: i32);
+    /// DDK 1.3. An absolute pointer position (a tablet): `x` in
+    /// 0..=`max_x` across, `y` in 0..=`max_y` down the screen.
+    fn ddk_input_pointer_abs(handle: u32, buttons: u8, x: u32, y: u32, max_x: u32, max_y: u32);
 }
 
 #[cfg(all(feature = "module", target_os = "none"))]

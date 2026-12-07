@@ -15,7 +15,7 @@ use core::alloc::Layout;
 use core::ffi::c_void;
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use rs2_ddk::{AudioInOps, AudioOutOps, BlockOps, IrqHandler, IrqInfo, NicOps, PciDevice, RxSink, ThreadEntry};
+use rs2_ddk::{AudioInOps, AudioOutOps, BlockOps, DisplayOps, InputOps, IrqHandler, IrqInfo, NicOps, PciDevice, RxSink, ThreadEntry};
 
 use crate::drivers::pci;
 use crate::kmod::{gate_of, Gate};
@@ -84,6 +84,11 @@ exports! {
     ddk_audio_register,
     ddk_block_register,
     ddk_thread_stopping,
+    ddk_display_register,
+    ddk_input_register,
+    ddk_input_key,
+    ddk_input_pointer,
+    ddk_input_pointer_abs,
 }
 
 /// The address of export `name`, for the module loader.
@@ -729,4 +734,252 @@ unsafe extern "C" fn ddk_block_register(ops: *const BlockOps, ctx: *mut c_void, 
     gate.disks.lock().push(disk.clone());
     NEW_DISKS.lock().push((disk, optical));
     true
+}
+
+// ---------------------------------------------------------------------
+// Display adapters (DDK 1.3): the module's driver takes the place of the
+// built-in ones in `display` (after virtio-gpu and Intel's, which have
+// their own hardware).
+
+struct ModuleDisplay {
+    ops: DisplayOps,
+    ctx: usize,
+    gate: Arc<Gate>,
+}
+
+static DISPLAY: SpinLock<Option<ModuleDisplay>> = SpinLock::new(None);
+/// The display module wants the damage (it has `update`).
+static DISPLAY_UPDATES: AtomicBool = AtomicBool::new(false);
+
+unsafe extern "C" fn ddk_display_register(ops: *const DisplayOps, ctx: *mut c_void) -> bool {
+    if ops.is_null() || unsafe { (*ops).size } < core::mem::size_of::<DisplayOps>() {
+        crate::println!("ddk: display_register: operations table missing or too small");
+        return false;
+    }
+    let ops = unsafe { core::ptr::read(ops) };
+    let Some(gate) = gate_of(ops.set_mode as usize) else {
+        crate::println!("ddk: display_register: the table is not a module's");
+        return false;
+    };
+    use crate::drivers::{igfx::kms, svga, virtio::gpu};
+    if gpu::present() || kms::present() || svga::present() {
+        crate::println!("ddk: display_register: a built-in display driver runs");
+        return false;
+    }
+    let mut d = DISPLAY.lock();
+    if d.is_some() {
+        crate::println!("ddk: display_register: another module's display driver runs");
+        return false;
+    }
+    DISPLAY_UPDATES.store(ops.update.is_some(), Ordering::Relaxed);
+    *d = Some(ModuleDisplay { ops, ctx: ctx as usize, gate });
+    crate::println!("ddk: module display driver");
+    true
+}
+
+/// The module display driver's side of `display`.
+pub mod display {
+    use super::*;
+
+    /// Whether a module drives the display.
+    pub fn present() -> bool {
+        DISPLAY.lock().is_some()
+    }
+
+    /// Call `f` with the driver's table and context, inside its gate (not
+    /// holding the lock: the module may wait).
+    fn with<T>(f: impl FnOnce(&DisplayOps, *mut c_void) -> T) -> Option<T> {
+        let (ops, ctx, gate) = {
+            let g = DISPLAY.lock();
+            let d = g.as_ref()?;
+            (d.ops, d.ctx, d.gate.clone())
+        };
+        let _p = gate.enter()?;
+        Some(f(&ops, ctx as *mut c_void))
+    }
+
+    pub fn modes() -> Vec<(u32, u32)> {
+        with(|o, c| {
+            let mut v = alloc::vec![[0u32; 2]; 64];
+            let n = unsafe { (o.modes)(c, v.as_mut_ptr(), v.len()) }.min(v.len());
+            v[..n].iter().map(|m| (m[0], m[1])).collect()
+        })
+        .unwrap_or_default()
+    }
+
+    pub fn pm_area() -> Option<(u64, u64)> {
+        with(|o, c| {
+            let (mut p, mut n) = (0, 0);
+            unsafe { (o.pm_area)(c, &mut p, &mut n) }.then_some((p, n))
+        })
+        .flatten()
+    }
+
+    /// Switch modes and move the screens to the new framebuffer, which
+    /// must lie in the kernel's physical memory map.
+    pub fn set_mode(w: u32, h: u32) -> bool {
+        let Some(Some(fb)) = with(|o, c| {
+            let mut fb = rs2_ddk::Framebuffer::default();
+            unsafe { (o.set_mode)(c, w, h, &mut fb) }.then_some(fb)
+        }) else {
+            return false;
+        };
+        let top = crate::screen::framebuffer().map_or(0, |f| f.base + f.size).max(4 << 30);
+        let end = fb.base + fb.stride as u64 * 4 * fb.height as u64;
+        if (fb.width, fb.height) != (w, h) || fb.stride < w || end > top || end > fb.base + fb.size || fb.format > 1 {
+            crate::println!("ddk: display: the module's framebuffer for {w}x{h} is not usable ({fb:?})");
+            return false;
+        }
+        crate::screen::set_framebuffer(bootinfo::Framebuffer {
+            base: fb.base,
+            size: fb.size,
+            width: fb.width,
+            height: fb.height,
+            stride: fb.stride,
+            format: fb.format,
+        });
+        crate::println!("ddk: display: mode {w}x{h}");
+        true
+    }
+
+    pub fn define_cursor(w: u32, h: u32, hx: u32, hy: u32, pixels: &[u32]) -> bool {
+        if pixels.len() < (w * h) as usize {
+            return false;
+        }
+        with(|o, c| o.define_cursor.is_some_and(|f| unsafe { f(c, w, h, hx, hy, pixels.as_ptr()) })).unwrap_or(false)
+    }
+
+    /// Timer tick: never waits for the lock.
+    pub fn move_cursor(x: u32, y: u32, visible: bool) {
+        let Some(g) = DISPLAY.try_lock() else { return };
+        let Some(d) = g.as_ref() else { return };
+        let Some(f) = d.ops.move_cursor else { return };
+        let Some(_p) = d.gate.enter() else { return };
+        unsafe { f(d.ctx as *mut c_void, x, y, visible) }
+    }
+
+    /// Timer tick: hand what changed to a driver with `update`, about 60
+    /// times a second.
+    pub fn tick(ticks: u64) {
+        if ticks % 16 != 8 || !DISPLAY_UPDATES.load(Ordering::Relaxed) || crate::smp::this().index() != 0 {
+            return;
+        }
+        let Some(fb) = crate::screen::framebuffer() else { return };
+        let Some(g) = DISPLAY.try_lock() else { return };
+        let Some(d) = g.as_ref() else { return };
+        let Some(f) = d.ops.update else { return };
+        let Some(_p) = d.gate.enter() else { return };
+        let dm = crate::display::take_damage(fb.width, fb.height);
+        for (i, &(x0, y0, x1, y1)) in dm.rects().iter().enumerate() {
+            if !unsafe { f(d.ctx as *mut c_void, x0, y0, x1 - x0, y1 - y0) } {
+                crate::display::requeue_damage(&dm.rects()[i..]);
+                break;
+            }
+            crate::display::count_update(x1 - x0, y1 - y0);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------
+// Input devices (DDK 1.3).
+
+struct ModuleInput {
+    handle: u32,
+    kinds: u32,
+    ops: InputOps,
+    ctx: usize,
+    gate: Arc<Gate>,
+    /// The LED state last sent.
+    leds: u8,
+}
+
+static INPUTS: SpinLock<Vec<ModuleInput>> = SpinLock::new(Vec::new());
+static NEXT_INPUT: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(1);
+
+unsafe extern "C" fn ddk_input_register(ops: *const InputOps, ctx: *mut c_void) -> u32 {
+    if ops.is_null() || unsafe { (*ops).size } < core::mem::size_of::<InputOps>() {
+        crate::println!("ddk: input_register: operations table missing or too small");
+        return 0;
+    }
+    let ops = unsafe { core::ptr::read(ops) };
+    let Some(gate) = gate_of(ops.set_leds as usize) else {
+        crate::println!("ddk: input_register: the table is not a module's");
+        return 0;
+    };
+    let kinds = ops.kinds & (rs2_ddk::INPUT_KEYBOARD | rs2_ddk::INPUT_POINTER);
+    let handle = NEXT_INPUT.fetch_add(1, Ordering::Relaxed);
+    INPUTS.lock().push(ModuleInput { handle, kinds, ops, ctx: ctx as usize, gate, leds: 0xff });
+    let what = match kinds {
+        3 => "keyboard and pointer",
+        1 => "keyboard",
+        2 => "pointer",
+        _ => "device",
+    };
+    crate::println!("ddk: module input {what} ({handle})");
+    handle
+}
+
+/// Whether `handle` is a registered device of `kind` whose module is not
+/// being unloaded.
+fn input_live(handle: u32, kind: u32) -> bool {
+    INPUTS.lock().iter().any(|i| i.handle == handle && i.kinds & kind != 0 && i.gate.is_open())
+}
+
+extern "C" fn ddk_input_key(handle: u32, scancode: u8, ext: bool) {
+    if input_live(handle, rs2_ddk::INPUT_KEYBOARD) {
+        crate::kbd::key(scancode, ext);
+    }
+}
+
+extern "C" fn ddk_input_pointer(handle: u32, buttons: u8, dx: i32, dy: i32) {
+    if input_live(handle, rs2_ddk::INPUT_POINTER) {
+        crate::mouse::motion(buttons & 7, dx, dy);
+    }
+}
+
+extern "C" fn ddk_input_pointer_abs(handle: u32, buttons: u8, x: u32, y: u32, max_x: u32, max_y: u32) {
+    if input_live(handle, rs2_ddk::INPUT_POINTER) && max_x > 0 && max_y > 0 {
+        crate::mouse::motion_abs(buttons & 7, x.min(max_x), y.min(max_y), max_x, max_y);
+    }
+}
+
+/// Whether a module's pointing device is registered (`mouse::present`).
+pub fn input_pointer_present() -> bool {
+    INPUTS.lock().iter().any(|i| i.kinds & rs2_ddk::INPUT_POINTER != 0)
+}
+
+/// Timer tick: keyboards follow the lock keys.
+pub fn input_tick(ticks: u64) {
+    if ticks % 8 != 0 || crate::smp::this().index() != 0 {
+        return;
+    }
+    let want = crate::drivers::hid::leds();
+    // Called outside the lock (the module may send a key from set_leds).
+    let calls: Vec<(InputOps, usize, Arc<Gate>)> = {
+        let Some(mut l) = INPUTS.try_lock() else { return };
+        l.iter_mut()
+            .filter(|i| i.kinds & rs2_ddk::INPUT_KEYBOARD != 0 && i.leds != want)
+            .map(|i| {
+                i.leds = want;
+                (i.ops, i.ctx, i.gate.clone())
+            })
+            .collect()
+    };
+    for (ops, ctx, gate) in calls {
+        let Some(_p) = gate.enter() else { continue };
+        unsafe { (ops.set_leds)(ctx as *mut c_void, want) };
+    }
+}
+
+/// The module with gate `id` is being unloaded: its display driver and
+/// input devices go (the screen keeps the framebuffer it has).
+pub fn detach_owner(id: u32) {
+    let mut d = DISPLAY.lock();
+    if d.as_ref().is_some_and(|d| d.gate.id == id) {
+        *d = None;
+        DISPLAY_UPDATES.store(false, Ordering::Relaxed);
+        crate::println!("ddk: module display driver removed");
+    }
+    drop(d);
+    INPUTS.lock().retain(|i| i.gate.id != id);
 }

@@ -105,6 +105,11 @@ impl Gate {
         self.pass(&self.open)
     }
 
+    /// Whether it is not being unloaded.
+    pub fn is_open(&self) -> bool {
+        self.open.load(Ordering::SeqCst)
+    }
+
     /// Enter its interrupt handler.
     pub fn enter_irq(&self) -> Option<Pass<'_>> {
         self.pass(&self.irq_open)
@@ -866,6 +871,7 @@ pub fn unload(file: &str) -> Result<(), String> {
     // No more calls into it; sound output detached first (it stops the
     // hardware through the module).
     crate::audio::detach_owner(gate.id);
+    crate::ddk::detach_owner(gate.id);
     gate.open.store(false, Ordering::SeqCst);
     if !Gate::wait(UNLOAD_WAIT_MS, || gate.inflight.load(Ordering::SeqCst) == 0) {
         return fail("calls into it do not finish; left loaded but closed");
