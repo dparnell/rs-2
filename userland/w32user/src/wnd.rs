@@ -1307,7 +1307,7 @@ pub fn nc_calc_size(h: u16) {
 
 /// Put a plain window without a non-client area into a `Win32Frame` of
 /// its own, in its place.
-fn give_frame(h: u16) {
+pub fn give_frame(h: u16) {
     let Some(w) = wnd(h) else { return };
     let (pm, child, popup, visible, id, parent) = (w.client, w.style & WS_CHILD != 0, w.style & WS_POPUP != 0, w.style & WS_VISIBLE != 0, w.id, w.parent);
     let pm_parent = unsafe { WinQueryWindow(pm, QW_PARENT) };

@@ -464,7 +464,24 @@ told otherwise); `cargo xtask build` puts them on drive C: as
     notch.
   - The tree view shows its vertical scroll bar when its rows need one,
     unless `TVS_NOSCROLL`, as Windows' does: the program need not set
-    `WS_VSCROLL`.
+    `WS_VSCROLL`. Likewise the horizontal bar while a row is wider than
+    the window, unless `TVS_NOHSCROLL` (`WM_HSCROLL`, and
+    `WM_MOUSEHWHEEL` three indents a notch). Each item keeps its text's
+    width; text given on request (`LPSTR_TEXTCALLBACK`, as Delphi's
+    `TTreeNodes` give theirs) is measured when painted, as on Windows,
+    since Delphi sets a node's text only after inserting it. WHEEL32's
+    node 1 is such an item, wider than the tree.
+  - As on Windows, `SetScrollInfo` and `SetScrollRange` with a range
+    bring the bar to a window made without it, and `ShowScrollBar`
+    gives a window without a border a `Win32Frame` to hold the bar.
+    Borland's own tree in Delphi's Browser and Code Explorer counts on
+    both; before, its bars never showed.
+
+  Checked in the Delphi 7 IDE: the wheel in File > New > Other (an
+  icon-view list view, half cells a notch), Component > Configure
+  Palette (report view, three rows a notch), and the Browser's
+  (Ctrl+Shift+B, after Ctrl+F9) member tree; the Browser's class tree
+  and the Code Explorer now get their horizontal bars.
 
   WHEEL32 also logs how long each control takes to paint. `WHEEL32
   check` runs layout checks on the list mode's cells, which follow the

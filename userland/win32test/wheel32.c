@@ -95,6 +95,12 @@ static LRESULT CALLBACK wnd(HWND h, UINT m, WPARAM w, LPARAM l)
 {
     if (m == WM_MOUSEWHEEL || m == WM_MOUSEHWHEEL)
         logwheel("main", m, w, l);
+    if (m == WM_NOTIFY && ((NMHDR *)l)->code == TVN_GETDISPINFOA) {
+        TVITEMA *it = &((NMTVDISPINFOA *)l)->item;
+        if (it->mask & TVIF_TEXT)
+            lstrcpynA(it->pszText, "node 1, whose name is longer than the tree is wide", it->cchTextMax);
+        return 0;
+    }
     if (m == WM_TIMER && w == 1)
         DestroyWindow(h);
     if (m == WM_DESTROY)
@@ -220,7 +226,9 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
         ins.hParent = i % 5 == 0 ? TVI_ROOT : parent;
         ins.hInsertAfter = TVI_LAST;
         ins.item.mask = TVIF_TEXT;
-        ins.item.pszText = b;
+        /* Node 1's text comes on request (as Delphi's TTreeNodes give
+           theirs) and is wider than the tree: the horizontal bar. */
+        ins.item.pszText = i == 1 ? LPSTR_TEXTCALLBACKA : b;
         it = (HTREEITEM)SendMessageA(tree, TVM_INSERTITEMA, 0, (LPARAM)&ins);
         if (i % 5 == 0)
             parent = it;

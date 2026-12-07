@@ -83,7 +83,9 @@ const TVS_HASLINES: u32 = 0x2;
 const TVS_LINESATROOT: u32 = 0x4;
 const TVS_SHOWSELALWAYS: u32 = 0x20;
 const TVS_FULLROWSELECT: u32 = 0x1000;
+const TVS_NOHSCROLL: u32 = 0x8000;
 const WS_VSCROLL: u32 = 0x0020_0000;
+const WS_HSCROLL: u32 = 0x0010_0000;
 
 const TVE_COLLAPSE: u32 = 1;
 const TVE_EXPAND: u32 = 2;
@@ -116,11 +118,16 @@ struct Item {
     param: u32,
     parent: Option<usize>,
     kids: Vec<usize>,
+    /// The text's width, measured once (-1: not yet).
+    width: i32,
 }
 
 struct Tree {
-    /// Wheel amount short of a line (ctl::wheel_lines).
+    /// Wheel amounts short of a line (ctl::wheel_lines).
     wheel: i32,
+    hwheel: i32,
+    /// Pixels scrolled to the left.
+    left: i32,
     items: Vec<Option<Item>>,
     roots: Vec<usize>,
     sel: Option<usize>,
@@ -308,7 +315,64 @@ fn update_scroll(h: u32) {
 }
 
 fn update_scroll_(h: u32) {
-    let Some(t) = st(h) else { return };
+    // A bar shown or hidden changes the room for the other: once more.
+    for _ in 0..2 {
+        let changed = update_hscroll(h);
+        if !(update_vscroll(h) | changed) {
+            break;
+        }
+    }
+}
+
+/// The widest shown row: indent, image and text (the text widths kept
+/// in the items, so this measures only new or changed text). Text the
+/// program gives on request (LPSTR_TEXTCALLBACK, as Delphi's TTreeNodes
+/// do) is measured when painted, as Windows does: asked for here it may
+/// not be there yet (Delphi sets a node's text after inserting it), and
+/// asking for every row at every insert would be a notification each.
+fn content_width(h: u32, t: &mut Tree) -> i32 {
+    let s = style(h);
+    let root_indent = if s & TVS_LINESATROOT != 0 && s & (TVS_HASLINES | TVS_HASBUTTONS) != 0 { 1 } else { 0 };
+    let (iw, _) = image_size(t.himl);
+    let img = if t.himl != 0 { iw + 3 } else { 0 };
+    let mut fd = None;
+    let mut widest = 0;
+    for i in t.rows() {
+        if t.item(i).width < 0 && t.item(i).text.is_some() {
+            let hdc = fd.get_or_insert_with(|| FontDc::new(h, t.font)).hdc;
+            let w = label_width_plain(hdc, &text_of(h, t, i)) + 4;
+            t.item_mut(i).width = w;
+        }
+        widest = widest.max((t.level(i) + root_indent) * t.indent + 2 + img + t.item(i).width.max(0));
+    }
+    widest
+}
+
+/// The horizontal bar, as Windows': there while a row is wider than the
+/// window unless TVS_NOHSCROLL. True when it came or went.
+fn update_hscroll(h: u32) -> bool {
+    let Some(t) = st(h) else { return false };
+    if style(h) & TVS_NOHSCROLL != 0 {
+        t.left = 0;
+        return false;
+    }
+    let width = content_width(h, t);
+    let cw = client(h).w().max(1);
+    t.left = t.left.clamp(0, (width - cw).max(0));
+    let need = width > cw;
+    let changed = need != (style(h) & WS_HSCROLL != 0);
+    if changed {
+        unsafe { ShowScrollBar(h, 0, need as i32) };
+    }
+    if style(h) & WS_HSCROLL != 0 {
+        let si = [28u32, 0x17, 0, (width - 1).max(0) as u32, cw as u32, t.left as u32, 0];
+        unsafe { SetScrollInfo(h, 0, si.as_ptr(), 1) };
+    }
+    changed
+}
+
+fn update_vscroll(h: u32) -> bool {
+    let Some(t) = st(h) else { return false };
     let n = t.rows().len();
     let per = (client(h).h() / row_height(h, t)).max(1) as usize;
     if t.top + per > n {
@@ -316,10 +380,12 @@ fn update_scroll_(h: u32) {
     }
     // As Windows' tree view, the vertical bar comes and goes with the
     // rows unless TVS_NOSCROLL (the program's own WS_VSCROLL aside).
+    let mut changed = false;
     if style(h) & TVS_NOSCROLL == 0 {
         let need = n > per;
         if need != (style(h) & WS_VSCROLL != 0) {
             unsafe { ShowScrollBar(h, 1, need as i32) };
+            changed = true;
         }
     }
     if style(h) & WS_VSCROLL != 0 {
@@ -327,6 +393,7 @@ fn update_scroll_(h: u32) {
         let si = [28u32, 0x17, 0, n.saturating_sub(1) as u32, per as u32, t.top as u32, 0];
         unsafe { SetScrollInfo(h, 1, si.as_ptr(), 1) };
     }
+    changed
 }
 
 unsafe extern "stdcall" {
@@ -484,6 +551,7 @@ fn read_item(p: u32, wide: bool, it: &mut Item) {
     }
     if mask & TVIF_TEXT != 0 {
         it.text = if rd32(p, 16) == u32::MAX { None } else { Some(text_arg(rd32(p, 16), wide).unwrap_or_default()) };
+        it.width = -1;
     }
     if mask & TVIF_IMAGE != 0 {
         it.image = rd32(p, 24) as i32;
@@ -510,7 +578,7 @@ fn insert(h: u32, p: u32, wide: bool) -> u32 {
     if parent_h != 0 && parent_h != TVI_ROOT && parent.is_none() {
         return 0;
     }
-    let mut it = Item { text: Some(Vec::new()), image: 0, sel_image: 0, state: 0, children: 0, param: 0, parent, kids: Vec::new() };
+    let mut it = Item { text: Some(Vec::new()), image: 0, sel_image: 0, state: 0, children: 0, param: 0, parent, kids: Vec::new(), width: -1 };
     read_item(p + 8, wide, &mut it);
     it.state &= !(TVIS_SELECTED);
     let slot = match t.items.iter().position(|x| x.is_none()) {
@@ -573,7 +641,7 @@ fn geometry(h: u32, t: &Tree, i: usize, row: usize, hdc: u32) -> (Rect, i32, i32
     let rh = row_height(h, t);
     let y = (row as i32 - t.top as i32) * rh;
     let root_indent = if s & TVS_LINESATROOT != 0 && s & (TVS_HASLINES | TVS_HASBUTTONS) != 0 { 1 } else { 0 };
-    let x0 = (t.level(i) + root_indent) * t.indent;
+    let x0 = (t.level(i) + root_indent) * t.indent - t.left;
     let bx = x0 - t.indent / 2;
     let (iw, _) = image_size(t.himl);
     let img_x = x0 + 2;
@@ -634,6 +702,8 @@ fn on_paint(h: u32) {
     let Some(t) = st(h) else { return };
     let focused = unsafe { GetFocus() } == h;
     let enabled = unsafe { IsWindowEnabled(h) } != 0;
+    // Callback text measured on the way: (item, width).
+    let mut measured = Vec::new();
     paint(h, t.font, |hdc| {
         let bk = if t.bk == u32::MAX { sys(COLOR_WINDOW) } else { t.bk };
         fill_rgb(hdc, &c, bk);
@@ -648,6 +718,9 @@ fn on_paint(h: u32) {
         for (r, &i) in rows.iter().enumerate().skip(t.top).take(per) {
             let (row, bx, img_x, text_x, tw) = geometry(h, t, i, r, hdc);
             let it = t.item(i).clone();
+            if it.text.is_none() && it.width != tw {
+                measured.push((i, tw));
+            }
             let cy = row.t + rh / 2;
             // Lines.
             if s & TVS_HASLINES != 0 {
@@ -677,7 +750,7 @@ fn on_paint(h: u32) {
                     let ppos = psib.iter().position(|&x| x == p).unwrap_or(0);
                     if ppos + 1 < psib.len() && (depth > 0 || has_line_at_root) {
                         let root_indent = if has_line_at_root { 1 } else { 0 };
-                        let x = (depth + root_indent) * t.indent - t.indent / 2;
+                        let x = (depth + root_indent) * t.indent - t.indent / 2 - t.left;
                         unsafe {
                             MoveToEx(hdc, x, row.t, core::ptr::null_mut());
                             LineTo(hdc, x, row.b);
@@ -760,6 +833,16 @@ fn on_paint(h: u32) {
             custom_draw(h, 2, hdc, &c, 0, 0, 0, (0, 0), 0);
         }
     });
+    // New widths may want the horizontal bar (or no longer).
+    if !measured.is_empty() {
+        let Some(t) = st(h) else { return };
+        for (i, w) in measured {
+            if let Some(Some(it)) = t.items.get_mut(i) {
+                it.width = w;
+            }
+        }
+        update_scroll(h);
+    }
 }
 
 fn get_item(h: u32, p: u32, wide: bool) -> u32 {
@@ -845,6 +928,13 @@ fn sort_children(h: u32, parent: Option<usize>, cmp: Option<(u32, u32)>, recurse
     invalidate(h);
 }
 
+fn scroll_x(h: u32, left: i64) {
+    let Some(t) = st(h) else { return };
+    t.left = left.clamp(0, i32::MAX as i64) as i32;
+    update_scroll(h); // clamps to the widest row
+    invalidate(h);
+}
+
 fn scroll_to(h: u32, top: i64) {
     let Some(t) = st(h) else { return };
     let n = t.rows().len() as i64;
@@ -918,6 +1008,8 @@ pub extern "stdcall" fn Rs2CctlTreeProc(h: u32, m: u32, w: u32, l: u32) -> u32 {
         WM_NCCREATE => {
             set_state(h, Tree {
                 wheel: 0,
+                hwheel: 0,
+                left: 0,
                 items: Vec::new(),
                 roots: Vec::new(),
                 sel: None,
@@ -967,6 +1059,9 @@ pub extern "stdcall" fn Rs2CctlTreeProc(h: u32, m: u32, w: u32, l: u32) -> u32 {
         }
         WM_SETFONT => {
             t.font = w;
+            for it in t.items.iter_mut().flatten() {
+                it.width = -1;
+            }
             update_scroll(h);
             if l != 0 {
                 invalidate(h);
@@ -1045,6 +1140,27 @@ pub extern "stdcall" fn Rs2CctlTreeProc(h: u32, m: u32, w: u32, l: u32) -> u32 {
             scroll_to(h, t.top as i64 - n as i64);
             0
         }
+        WM_HSCROLL => {
+            let (left, page, line) = (t.left as i64, client(h).w().max(1) as i64, t.indent.max(1) as i64);
+            let to = match w & 0xffff {
+                0 => left - line,
+                1 => left + line,
+                2 => left - page,
+                3 => left + page,
+                4 | 5 => (w >> 16) as i64,
+                6 => 0,
+                7 => i64::MAX / 2,
+                _ => left,
+            };
+            scroll_x(h, to);
+            0
+        }
+        // Sideways: three of WM_HSCROLL's lines a notch (positive: right).
+        WM_MOUSEHWHEEL => {
+            let n = wheel_lines(&mut t.hwheel, hi(w), 3);
+            scroll_x(h, t.left as i64 + n as i64 * t.indent.max(1) as i64);
+            0
+        }
         TVM_INSERTITEMA | TVM_INSERTITEMW => {
             if l == 0 {
                 return 0;
@@ -1086,6 +1202,7 @@ pub extern "stdcall" fn Rs2CctlTreeProc(h: u32, m: u32, w: u32, l: u32) -> u32 {
         TVM_GETINDENT => t.indent as u32,
         TVM_SETINDENT => {
             t.indent = (w as i32).max(4);
+            update_scroll(h);
             invalidate(h);
             0
         }

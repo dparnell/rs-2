@@ -113,6 +113,10 @@ pub fn set_pos(h: u16, which: u16, pos: i32) -> i32 {
 }
 
 pub fn set_range(h: u16, which: u16, lo: i32, hi: i32) {
+    // A range brings the bar to a window made without it (Windows).
+    if bar(h, which).is_none() && which != SB_CTL && lo != hi {
+        show(h, which, true);
+    }
     let Some(b) = bar(h, which) else { return };
     b.min = lo;
     b.max = hi;
@@ -148,12 +152,16 @@ pub fn show(h: u16, which: u16, on: bool) {
     }
     if bar(h, which).is_none() {
         // ShowScrollBar adds a bar to a window made without it, as on
-        // Windows (the common controls' list view does so), when the
-        // window has a frame to hold it (a border: WS_EX_CLIENTEDGE...).
-        let Some(w) = wnd(h).filter(|w| w.frame != w.client && !w.framed) else { return };
+        // Windows (the common controls' list and tree views do so). The
+        // bar lives in the window's frame: a window without a border
+        // (Delphi's TTreeView in a panel) gets one first.
         if !on {
             return;
         }
+        if wnd(h).is_some_and(|w| w.frame == w.client) {
+            user::give_frame(h);
+        }
+        let Some(w) = wnd(h).filter(|w| w.frame != w.client && !w.framed) else { return };
         let bit = if which == SB_VERT { 0x0020_0000 } else { 0x0010_0000 };
         w.style |= bit;
         w.nc |= bit;
@@ -543,6 +551,16 @@ pub fn set_info(h: u16, which: u16, si: u32) -> i32 {
     }
     let r = |o: u32| crate::rd32(si, o);
     let mask = r(4);
+    if bar(h, which).is_none() && which != SB_CTL && mask & 1 != 0 {
+        // As on Windows, a range given to a window made without the bar
+        // brings the bar (Delphi's own browser trees count on it), or
+        // SIF_DISABLENOSCROLL's disabled one.
+        let (min, max, page) = (r(8) as i32, r(12) as i32, if mask & 2 != 0 { r(16) } else { 0 });
+        let useful = max > min && (page == 0 || (page as i64) <= (max - min) as i64);
+        if useful || mask & 8 != 0 {
+            show(h, which, true);
+        }
+    }
     let Some(b) = bar(h, which) else { return 0 };
     if mask & 1 != 0 {
         b.min = r(8) as i32;
