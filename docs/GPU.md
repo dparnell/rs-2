@@ -1302,8 +1302,38 @@ Stages:
    `igfxnokms` leaves the display to the firmware, `igfxnocursor` keeps
    the software pointer, `igfxmodetest` cycles six modes 3 s after the
    probe. On the Surface all six switched with 0 underruns. Not yet:
-   other outputs (DP over the dock), changing the panel's own timings,
-   page flipping.
+   other outputs (DP over the dock), changing the panel's own timings.
+8. **Page flipping** (done: VKDEMO64 /SELFTEST /FULL 0 failures on the
+   Surface, build 1916): a GL or Vulkan window that covers the whole
+   screen is shown by pointing plane 1 at the program's frame instead of
+   copying it into PM's back buffer, from which the CPU would copy it to
+   the framebuffer. The kernel's SCANOUT (0x84, `{handle, width, height,
+   stride}`) takes a linear BO the size of the mode, waits for its last
+   request, maps it into a scanout window of the global GTT (from 1 GB
+   up, 256 KB aligned) and has `kms::flip` write PLANE_STRIDE and
+   PLANE_SURF, which latch at the next vblank; the next flip first waits
+   (up to 50 ms) for PLANE_SURFLIVE to show the previous one, so there is
+   one flip per refresh and no tearing. The display engine does not snoop
+   the CPU caches, so such BOs are made uncached with GEM_SET_CACHING
+   (0x2f, NONE; GEM_GET_CACHING 0x30), which rebinds them with PAT 3 and
+   flushes them; iris and anv give external BOs MOCS "PTE", so the GPU's
+   writes reach memory too. PM gets its framebuffer back (and repaints)
+   when it presents anything, when the tick finds PM not shown (a text
+   session), when the mode changes, and when the BO is closed or its
+   process ends (`kms::release` waits until the plane no longer reads it).
+   Both drivers keep three linear screen-sized scanout buffers and, for a
+   window at 0,0 the size of the screen, copy the frame into the next one
+   on the GPU and flip to it: iris in `iris_rs2_winsys.c`
+   (`iris_rs2_present_flip`; `RS2_IRIS_NO_FLIP=1` turns it off), anv
+   through the WSI's private `wsi_memory_rs2_scanout_info`, which makes
+   anv allocate scanout memory, set it uncached and hand back the GEM
+   handle and `rs2drmScanout` (`RS2_VK_NO_FLIP=1` turns it off).
+   VKDEMO64 `/FULL` opens a frameless window the size of the screen; its
+   selftest then also runs itself with `RS2_VK_NO_FLIP=1`. On the Surface
+   (2736x1824) 100 full-screen presents take 1667 ms flipping (60 Hz,
+   110 flips), 1710 ms with `RS2_VK_CPU_IMAGES=1` (still flipping),
+   9155 ms through the back buffer and 18081 ms with `RS2_VK_NO_DIRECT=1`.
+   i915 clients' engine lines end with the number of page flips so far.
 
 Test recipe: build the live stick with
 `cargo xtask iso --dist --release -o work/rs2-live.iso --cmdline 'bootlog bootdiag igfxtest'`
@@ -1312,6 +1342,7 @@ of the desktop, its PASS/FAIL lines going into the log too, or
 `conlog init=RS2\GPUT64.EXE` for Mesa's drivers, or
 `conlog init=RS2\GLDEMO64.EXE -- /SELFTEST` for a GL window,
 `conlog init=RS2\VKDEMO64.EXE -- /SELFTEST` for a Vulkan one,
+`conlog init=RS2\VKDEMO64.EXE -- /SELFTEST /FULL` for page flipping,
 or `igfxmodetest` to cycle display modes),
 boot the Surface from it, and read the `igfx:` lines of `\RS2\BOOT.LOG`
 on the stick (or `LIVEBOOT.LOG`, see SURFACE-PRO-4.md).
