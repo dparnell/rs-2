@@ -598,6 +598,13 @@ pub fn proc_(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
             }
             0
         }
+        W_MOUSEWHEEL => {
+            let (n, up) = wheel_lines(wp);
+            for _ in 0..n {
+                send(h, W_VSCROLL, if up { 0 } else { 1 }, 0);
+            }
+            0
+        }
         W_VSCROLL => {
             let vis = visible(h);
             let Some(l) = lb(h) else { return 0 };

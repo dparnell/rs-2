@@ -39,6 +39,8 @@ const EV_ABS: u16 = 3;
 const SYN_REPORT: u16 = 0;
 const REL_X: u16 = 0;
 const REL_Y: u16 = 1;
+const REL_HWHEEL: u16 = 6;
+const REL_WHEEL: u16 = 8;
 const ABS_X: u16 = 0;
 const ABS_Y: u16 = 1;
 const BTN_LEFT: u16 = 0x110;
@@ -70,6 +72,8 @@ struct Dev {
     buttons: u8,
     dx: i32,
     dy: i32,
+    /// Wheel notches of the report: up, right.
+    wheel: (i32, i32),
     x: i32,
     y: i32,
     rel: bool,
@@ -92,6 +96,7 @@ enum Action {
     Scancode(u8, bool),
     Rel(u8, i32, i32),
     Abs(u8, u32, u32, u32, u32),
+    Wheel(i32, i32),
 }
 
 struct Actions {
@@ -117,6 +122,7 @@ impl Actions {
                 Action::Scancode(b, ext) => crate::kbd::key(b, ext),
                 Action::Rel(b, dx, dy) => crate::mouse::motion(b, dx, dy),
                 Action::Abs(b, x, y, mx, my) => crate::mouse::motion_abs(b, x, y, mx, my),
+                Action::Wheel(v, h) => crate::mouse::wheel(v, h),
             }
         }
     }
@@ -195,6 +201,8 @@ impl Dev {
                     self.dy += value;
                     self.rel = true;
                 }
+                REL_WHEEL => self.wheel.0 += value,
+                REL_HWHEEL => self.wheel.1 += value,
                 _ => {}
             },
             EV_ABS => match code {
@@ -223,6 +231,10 @@ impl Dev {
         } else if self.rel || self.buttons_changed {
             acts.push(Action::Rel(self.buttons, self.dx, self.dy));
         }
+        if self.wheel != (0, 0) {
+            acts.push(Action::Wheel(self.wheel.0, self.wheel.1));
+        }
+        self.wheel = (0, 0);
         self.dx = 0;
         self.dy = 0;
         self.rel = false;
@@ -345,6 +357,7 @@ pub fn attach(mut dev: Device) {
         buttons: 0,
         dx: 0,
         dy: 0,
+        wheel: (0, 0),
         x: 0,
         y: 0,
         rel: false,

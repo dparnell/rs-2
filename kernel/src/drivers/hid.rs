@@ -71,7 +71,9 @@ pub struct MouseEvent {
     pub buttons: u8,
     pub dx: i32,
     pub dy: i32,
+    /// Wheel notches up, and right (a horizontal wheel).
     pub wheel: i32,
+    pub hwheel: i32,
     pub time: u32,
 }
 
@@ -313,6 +315,7 @@ fn mouse_report(s: &mut State, data: &[u8], now: u64) {
         dx: data[1] as i8 as i32,
         dy: data[2] as i8 as i32,
         wheel: data.get(3).map_or(0, |&w| w as i8 as i32),
+        hwheel: 0,
         time: now as u32,
     };
     mouse_event(s, ev, None);
@@ -323,10 +326,11 @@ fn report_mouse(s: &mut State, n: usize, data: &[u8], now: u64) {
     let Report { mouse: Some(l), last, .. } = s.reports[n] else { return };
     let Some(p) = l.payload(data) else { return };
     let (Some(x), Some(y)) = (l.x.read(p), l.y.read(p)) else { return };
-    let wheel = l.wheel.and_then(|w| w.read(p)).filter(|_| l.wheel.is_some_and(|w| w.relative)).unwrap_or(0);
+    let rel = |f: Option<super::hidreport::Field>| f.filter(|f| f.relative).and_then(|f| f.read(p)).unwrap_or(0);
+    let (wheel, hwheel) = (rel(l.wheel), rel(l.pan));
     let buttons = l.buttons(p);
     if l.x.relative {
-        let ev = MouseEvent { buttons, dx: x, dy: y, wheel, time: now as u32 };
+        let ev = MouseEvent { buttons, dx: x, dy: y, wheel, hwheel, time: now as u32 };
         mouse_event(s, ev, None);
         return;
     }
@@ -334,7 +338,7 @@ fn report_mouse(s: &mut State, n: usize, data: &[u8], now: u64) {
     // queue, the position itself for the pointer.
     let (dx, dy) = last.map_or((0, 0), |(px, py)| (x - px, y - py));
     s.reports[n].last = Some((x, y));
-    let ev = MouseEvent { buttons, dx, dy, wheel, time: now as u32 };
+    let ev = MouseEvent { buttons, dx, dy, wheel, hwheel, time: now as u32 };
     let span = |f: &super::hidreport::Field, v: i32| ((v - f.min).max(0) as u32, (f.max - f.min).max(1) as u32);
     let (ax, mx) = span(&l.x, x);
     let (ay, my) = span(&l.y, y);
@@ -358,6 +362,8 @@ fn mouse_event(s: &mut State, ev: MouseEvent, abs: Option<(u32, u32, u32, u32)>)
         Some((x, y, mx, my)) => crate::mouse::motion_abs(ev.buttons, x, y, mx, my),
         None => crate::mouse::motion(ev.buttons, ev.dx, ev.dy),
     }
+    // USB's wheel counts notches up, as the mouse layer does.
+    crate::mouse::wheel(ev.wheel, ev.hwheel);
 }
 
 /// Typematic repeat; called from the USB poll.

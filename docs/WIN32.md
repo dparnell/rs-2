@@ -442,6 +442,17 @@ told otherwise); `cargo xtask build` puts them on drive C: as
   QEMU's `send-key` to check that keys and shortcuts arrive: a key an
   accelerator took must not leave its character for a later press of
   the same key (Ctrl+B, then "b"), and Ctrl+A selects all.
+- `WHEEL32.EXE` (`wheel32.c`): a multi-line edit and a list box of 100
+  lines that log every `WM_MOUSEWHEEL` they and the main window get,
+  with where each has scrolled to. PM's wheel message (PM.md, "The mouse
+  wheel") becomes `WM_MOUSEWHEEL` (`WM_MOUSEHWHEEL`): wParam the amount
+  (120 a notch) and the button and shift keys, lParam the pointer in
+  screen coordinates. It goes to the window under the pointer (as
+  Windows 10 does), or the one with the capture; the multi-line edit and
+  the list box scroll three lines a notch, and `DefWindowProc` passes it
+  to the parent (PM's default, through the window's PM client). Tested:
+  `cargo xtask run --init "RS2\WHEEL32.EXE"` with `{mouse_abs}` and
+  `{wheel down}`.
 - `REGIMP.EXE FILE.REG` (`regimp.c`): not a test; merges a REGEDIT4
   file into the registry, as `regedit /s` does (see "Delphi 7").
 - `REGSVR32.EXE [/s] [/u] FILE.DLL` (`regsvr32.c`): registers a COM

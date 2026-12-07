@@ -119,6 +119,18 @@ pub const W_RBUTTONDOWN: u16 = 0x0204;
 pub const W_RBUTTONUP: u16 = 0x0205;
 pub const W_MBUTTONDOWN: u16 = 0x0207;
 pub const W_MOUSEWHEEL: u16 = 0x020a;
+pub const W_MOUSEHWHEEL: u16 = 0x020e;
+/// PMWIN's wheel messages (pmwin input.rs): mp1 the pointer in desktop
+/// coordinates, mp2 the amount (120 a notch) | KC_ flags << 16.
+const WM_RS2_WHEEL: u32 = 0x0ff9;
+const WM_RS2_HWHEEL: u32 = 0x0ffa;
+
+/// Lines a wheel message of `wp` scrolls (SPI_GETWHEELSCROLLLINES, 3, a
+/// notch) and whether up (towards the start); for the controls.
+pub fn wheel_lines(wp: u32) -> (i32, bool) {
+    let amount = (wp >> 16) as i16 as i32;
+    ((amount.abs() * 3 / 120).max(1), amount > 0)
+}
 pub const W_PARENTNOTIFY: u16 = 0x0210;
 pub const W_ENTERMENULOOP: u16 = 0x0211;
 pub const W_EXITMENULOOP: u16 = 0x0212;
@@ -2447,6 +2459,14 @@ fn translate_pm(w_hwnd: u16, q: &QMsg) -> Option<(u16, u32, u32)> {
             (W_TIMER, t.map_or(q.mp1 & 0xffff, |t| t.id), t.map_or(0, |t| t.proc_))
         }
         WM_MOUSEMOVE => (W_MOUSEMOVE, mouse_keys(q.msg), point(q.mp1)),
+        // The wheel: WM_MOUSEWHEEL with the amount and the keys in
+        // wParam, the pointer in screen coordinates.
+        WM_RS2_WHEEL | WM_RS2_HWHEEL => {
+            let sy = screen_size().1;
+            let (x, y) = (q.mp1 as i16 as i32, (q.mp1 >> 16) as i16 as i32);
+            let m = if q.msg == WM_RS2_WHEEL { W_MOUSEWHEEL } else { W_MOUSEHWHEEL };
+            (m, (q.mp2 & 0xffff) << 16 | mouse_keys(0), ((sy - 1 - y) as u32 & 0xffff) << 16 | x as u32 & 0xffff)
+        }
         0x71..=0x79 => {
             let i = q.msg - 0x71;
             let (button, kind) = (i / 3, i % 3);
@@ -2533,6 +2553,9 @@ fn peek_range(hab: u32, filter: u32, lo: u32, hi: u32, remove: bool) -> Option<Q
     }
     if has(0x200, 0x20d) {
         ranges.push((WM_MOUSEMOVE, 0x79));
+    }
+    if has(0x20a, 0x20a) || has(0x20e, 0x20e) {
+        ranges.push((WM_RS2_WHEEL, WM_RS2_HWHEEL));
     }
     if has(0x0f, 0x0f) {
         ranges.push((WM_PAINT, WM_PAINT));
@@ -2681,8 +2704,14 @@ pub fn get_message(h: u16, lo: u32, hi: u32, peek: Option<u32>) -> Option<Msg> {
             // (Messages a program posts go where it posted them.)
             let input = q.msg & 0xffff_0000 != POSTED;
             let cap = if input { by_client(unsafe { WinQueryCapture(HWND_DESKTOP) }).map_or(0, |w| w.hwnd) } else { 0 };
-            if cap != 0 {
-                if cap != hwnd && msg != W_MOUSEWHEEL {
+            if msg == W_MOUSEWHEEL {
+                // (in screen coordinates: no hit testing; the capture
+                // window has it)
+                if cap != 0 {
+                    hwnd = cap;
+                }
+            } else if cap != 0 {
+                if cap != hwnd {
                     let (sx, sy) = to_screen(hwnd, lp as i16 as i32, (lp >> 16) as i16 as i32);
                     let (x, y) = to_client(cap, sx, sy);
                     lp = (y as u16 as u32) << 16 | x as u16 as u32;
@@ -3407,8 +3436,8 @@ pub fn system_metric(i: i32) -> i32 {
         // SM_CXMAXTRACK, SM_CYMAXTRACK, SM_CXMAXIMIZED, SM_CYMAXIMIZED
         59 | 61 => q(SV_CXSCREEN),
         60 | 62 => q(SV_CYSCREEN),
-        // SM_MOUSEWHEELPRESENT
-        75 => 0,
+        // SM_MOUSEWHEELPRESENT: PM passes a wheel on when there is one.
+        75 => 1,
         // SM_XVIRTUALSCREEN.. SM_CYVIRTUALSCREEN, SM_CMONITORS
         76 | 77 => 0,
         78 => q(SV_CXSCREEN),

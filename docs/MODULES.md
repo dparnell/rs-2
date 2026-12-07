@@ -400,14 +400,16 @@ pointing device or both (`kinds`) and returns a handle. With it,
 are safe from interrupt context. A registered pointer makes
 `mouse::present()` true. The kernel calls a keyboard's `set_leds` from the
 timer tick when the lock keys change. On unloading its devices go, and
-events with a stale handle are dropped. There is no wheel yet: the kernel
-has no wheel entry point.
+events with a stale handle are dropped. DDK 1.4 (39 exports) adds
+`ddk_input_wheel(handle, v, h)`, notches up and right, which feeds
+`mouse::wheel` (PM.md, "The mouse wheel").
 
 No real input device has moved to a module yet: virtio-input needs the
 virtio transport, which is the built-in virtio driver's, and vmmouse needs
 the PS/2 controller's IRQ 12. DDKTEST's `/INPUT` argument is the test. 20
 seconds after loading it presses Caps Lock twice, types `echo Typed by
-DDKTEST.` and Enter into the foreground session, and moves the pointer.
+DDKTEST.` and Enter into the foreground session, moves the pointer and
+turns the wheel.
 Tested under QEMU (`DEVICE=DDKTEST2.KMD /INPUT`): CMD runs the command,
 and the module logs the LED states 0x2 and 0x0 the kernel sends back.
 

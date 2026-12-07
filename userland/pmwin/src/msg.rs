@@ -503,6 +503,9 @@ pub extern "C" fn WinDefWindowProc(h: u32, msg: u32, mp1: u32, mp2: u32) -> u32 
             crate::cursor::blink(h);
             0
         }
+        // The mouse wheel: scroll the window's scroll bar, or its
+        // parent's.
+        crate::input::WM_RS2_WHEEL | crate::input::WM_RS2_HWHEEL => crate::input::default_wheel(h, msg, mp1, mp2),
         // Keys a window does not use go to its owner (a client's frame, a
         // dialog item's dialog), as in IBM's WinDefWindowProc.
         WM_CHAR => {

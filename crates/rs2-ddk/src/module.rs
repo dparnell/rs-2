@@ -1043,6 +1043,11 @@ pub mod input {
         pub fn pointer_abs(&self, buttons: u8, x: u32, y: u32, max_x: u32, max_y: u32) {
             unsafe { sys::ddk_input_pointer_abs(self.0, buttons, x, y, max_x, max_y) }
         }
+        /// The wheel turned: `v` notches up (negative down), `h` notches
+        /// right (negative left). DDK 1.4.
+        pub fn wheel(&self, v: i32, h: i32) {
+            unsafe { sys::ddk_input_wheel(self.0, v, h) }
+        }
     }
 
     unsafe extern "C" fn set_leds<D: Device>(c: *mut c_void, leds: u8) {

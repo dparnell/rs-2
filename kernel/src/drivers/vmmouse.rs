@@ -112,6 +112,8 @@ pub fn poll() -> bool {
         } else {
             crate::mouse::motion_abs(buttons, r.ebx.min(MAX), r.ecx.min(MAX), MAX, MAX);
         }
+        // The wheel: notches towards the user in the low byte.
+        crate::mouse::wheel(-(r.edx as u8 as i8 as i32), 0);
     }
     got
 }

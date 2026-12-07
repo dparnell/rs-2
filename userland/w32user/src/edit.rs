@@ -955,6 +955,15 @@ pub fn proc_(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
             scroll(h, m == W_VSCROLL, wp as u16, (wp >> 16) as i16 as i32);
             0
         }
+        // A multi-line edit scrolls with the wheel (a single-line one
+        // passes it to its parent).
+        W_MOUSEWHEEL if multi(h) => {
+            let (n, up) = wheel_lines(wp);
+            for _ in 0..n {
+                scroll(h, true, if up { 0 } else { 1 }, 0);
+            }
+            0
+        }
         W_CUT => {
             copy(h);
             replace_sel(h, b"", true);

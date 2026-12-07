@@ -89,6 +89,7 @@ exports! {
     ddk_input_key,
     ddk_input_pointer,
     ddk_input_pointer_abs,
+    ddk_input_wheel,
 }
 
 /// The address of export `name`, for the module loader.
@@ -940,6 +941,12 @@ extern "C" fn ddk_input_pointer(handle: u32, buttons: u8, dx: i32, dy: i32) {
 extern "C" fn ddk_input_pointer_abs(handle: u32, buttons: u8, x: u32, y: u32, max_x: u32, max_y: u32) {
     if input_live(handle, rs2_ddk::INPUT_POINTER) && max_x > 0 && max_y > 0 {
         crate::mouse::motion_abs(buttons & 7, x.min(max_x), y.min(max_y), max_x, max_y);
+    }
+}
+
+extern "C" fn ddk_input_wheel(handle: u32, v: i32, h: i32) {
+    if input_live(handle, rs2_ddk::INPUT_POINTER) {
+        crate::mouse::wheel(v, h);
     }
 }
 

@@ -53,6 +53,8 @@ pub struct MouseLayout {
     pub x: Field,
     pub y: Field,
     pub wheel: Option<Field>,
+    /// The horizontal wheel (Consumer AC Pan).
+    pub pan: Option<Field>,
 }
 
 impl MouseLayout {
@@ -152,6 +154,8 @@ const USAGE_MOUSE: u32 = 2;
 const USAGE_X: u32 = 0x30;
 const USAGE_Y: u32 = 0x31;
 const USAGE_WHEEL: u32 = 0x38;
+const PAGE_CONSUMER: u32 = 0x0c;
+const USAGE_AC_PAN: u32 = 0x238;
 
 #[derive(Clone, Copy, Default)]
 struct Globals {
@@ -273,6 +277,7 @@ pub fn parse(d: &[u8]) -> Found {
                                 x: Field { bit: 0, size: 0, signed: false, min: 0, max: 0, relative: true },
                                 y: Field { bit: 0, size: 0, signed: false, min: 0, max: 0, relative: true },
                                 wheel: None,
+                                pan: None,
                             });
                             if m.id != (id != 0).then_some(id) {
                                 // Another report of the same collection.
@@ -283,6 +288,7 @@ pub fn parse(d: &[u8]) -> Found {
                                 (PAGE_DESKTOP, USAGE_X) if m.x.size == 0 => m.x = f,
                                 (PAGE_DESKTOP, USAGE_Y) if m.y.size == 0 => m.y = f,
                                 (PAGE_DESKTOP, USAGE_WHEEL) if m.wheel.is_none() => m.wheel = Some(f),
+                                (PAGE_CONSUMER, USAGE_AC_PAN) if m.pan.is_none() => m.pan = Some(f),
                                 _ => {}
                             }
                         }

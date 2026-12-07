@@ -83,10 +83,13 @@ impl Session {
 struct State {
     sessions: BTreeMap<u32, Session>,
     buttons: u8,
-    /// PS/2 packet being assembled.
-    packet: [u8; 3],
+    /// PS/2 packet being assembled: 3 bytes, 4 with a wheel.
+    packet: [u8; 4],
     have: usize,
     ps2: bool,
+    /// The PS/2 mouse's ID: 0 plain, 3 IntelliMouse (a wheel), 4
+    /// IntelliMouse Explorer (a wheel, a horizontal one, buttons 4-5).
+    ps2_id: u8,
     /// Absolute (vmmouse) data arrived during the PS/2 packet.
     abs_seen: bool,
     /// Fractions (1/256 mickey) left over by acceleration and of pixels
@@ -98,9 +101,10 @@ struct State {
 static STATE: SpinLock<State> = SpinLock::new(State {
     sessions: BTreeMap::new(),
     buttons: 0,
-    packet: [0; 3],
+    packet: [0; 4],
     have: 0,
     ps2: false,
+    ps2_id: 0,
     abs_seen: false,
     accel_rem: (0, 0),
     pm_rem: (0, 0),
@@ -214,6 +218,19 @@ pub fn motion(buttons: u8, dx: i32, dy: i32) {
         m.row = (m.row + drow).clamp(0, rows - 1);
         m.col = (m.col + dcol).clamp(0, cols - 1);
     });
+}
+
+/// The wheel turned: `v` notches up (away from the user; negative
+/// down), `h` notches right (a tilt wheel; negative left). PM gets it
+/// (EV_WHEEL); text sessions have no wheel in MOUEVENTINFO.
+pub fn wheel(v: i32, h: i32) {
+    if v == 0 && h == 0 {
+        return;
+    }
+    let fg = crate::session::foreground();
+    if fg == crate::session::pm_session() && !crate::session::popup_active() {
+        crate::display::wheel(v, h);
+    }
 }
 
 /// An absolute position from a device (VMware's vmmouse, tablets): `x` in
@@ -449,13 +466,46 @@ pub fn init() {
         ctl(0x60) && data(cfg)
     };
     // Defaults, then streaming.
-    if !ok || !aux_command(0xf6) || !aux_command(0xf4) {
+    if !ok || !aux_command(0xf6) {
         return;
     }
-    STATE.lock().ps2 = true;
+    // The wheel: IntelliMouse's knock (sample rates 200, 100, 80) makes a
+    // wheel mouse answer ID 3 and send 4-byte packets; then the
+    // Explorer's (200, 200, 80) ID 4, with a horizontal wheel.
+    let mut id = 0;
+    if knock(&[200, 100, 80]) == Some(3) {
+        id = 3;
+        if knock(&[200, 200, 80]) == Some(4) {
+            id = 4;
+        }
+    }
+    // Back to the default rate (100 a second).
+    let _ = aux_command(0xf3) && aux_command(100);
+    if !aux_command(0xf4) {
+        return;
+    }
+    {
+        let mut s = STATE.lock();
+        s.ps2 = true;
+        s.ps2_id = id;
+    }
     crate::irq::register(12, irq);
-    crate::println!("mouse: PS/2");
+    match id {
+        3 => crate::println!("mouse: PS/2, wheel"),
+        4 => crate::println!("mouse: PS/2, wheels (IntelliMouse Explorer)"),
+        _ => crate::println!("mouse: PS/2"),
+    }
     crate::drivers::vmmouse::init();
+}
+
+/// Set the sample rates `rates` in turn and read the mouse's ID.
+fn knock(rates: &[u8]) -> Option<u8> {
+    for &r in rates {
+        if !aux_command(0xf3) || !aux_command(r) {
+            return None;
+        }
+    }
+    (aux_command(0xf2) && wait_read()).then(|| unsafe { inb(0x60) })
 }
 
 fn irq(_f: &mut TrapFrame) {
@@ -476,12 +526,13 @@ fn irq(_f: &mut TrapFrame) {
         let n = s.have;
         s.packet[n] = b;
         s.have += 1;
-        if s.have < 3 {
+        if s.have < if s.ps2_id >= 3 { 4 } else { 3 } {
             return;
         }
         s.have = 0;
-        (s.packet, core::mem::take(&mut s.abs_seen))
+        ((s.packet, s.ps2_id), core::mem::take(&mut s.abs_seen))
     };
+    let (pkt, id) = pkt;
     if abs {
         return;
     }
@@ -500,4 +551,20 @@ fn irq(_f: &mut TrapFrame) {
     // held.
     let held = if vm { crate::drivers::vmmouse::buttons() } else { 0 };
     motion(pkt[0] & 7 | held, dx, -dy);
+    // The wheel byte counts notches towards the user (Linux's psmouse
+    // decodes it the same way).
+    let z = pkt[3];
+    let sext = |v: u8, bits: u32| ((v as i32) << (32 - bits)) >> (32 - bits);
+    match id {
+        3 => wheel(-(z as i8 as i32), 0),
+        // Explorer 4.0: bits 6-7 say which wheel moved by the low six
+        // bits; otherwise the low four are the wheel, bits 4-5 buttons 4
+        // and 5.
+        4 => match z & 0xc0 {
+            0x80 => wheel(-sext(z, 6), 0),
+            0x40 => wheel(0, -sext(z, 6)),
+            _ => wheel(-sext(z, 4), 0),
+        },
+        _ => {}
+    }
 }

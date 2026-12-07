@@ -33,7 +33,7 @@ extern crate alloc;
 /// Interface version: incompatible changes.
 pub const DDK_MAJOR: u16 = 1;
 /// Interface version: additions.
-pub const DDK_MINOR: u16 = 3;
+pub const DDK_MINOR: u16 = 4;
 
 /// Both version numbers in one word, as [`sig::ddk_version`] returns them.
 pub const fn version_word(major: u16, minor: u16) -> u32 {
@@ -531,6 +531,10 @@ api! {
     /// DDK 1.3. An absolute pointer position (a tablet): `x` in
     /// 0..=`max_x` across, `y` in 0..=`max_y` down the screen.
     fn ddk_input_pointer_abs(handle: u32, buttons: u8, x: u32, y: u32, max_x: u32, max_y: u32);
+    /// DDK 1.4. The wheel turned: `v` notches up (away from the user;
+    /// negative down), `h` notches right (a tilt or horizontal wheel;
+    /// negative left). Also from interrupt context.
+    fn ddk_input_wheel(handle: u32, v: i32, h: i32);
 }
 
 #[cfg(all(feature = "module", target_os = "none"))]

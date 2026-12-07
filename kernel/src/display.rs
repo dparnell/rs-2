@@ -43,6 +43,10 @@ pub const EV_HOSTSIZE: u16 = 7;
 /// program is up, as IBM's PM does on the session manager's start
 /// notification.
 pub const EV_STARTED: u16 = 8;
+/// The mouse wheel turned: `a` notches up (i32; negative down), `b`
+/// notches right (a tilt wheel), flags as a mouse event's. The pointer is
+/// where the last EV_MOUSE left it.
+pub const EV_WHEEL: u16 = 9;
 
 /// One raw input event (INPUTEVENT, 16 bytes).
 #[derive(Clone, Copy, Default)]
@@ -406,6 +410,13 @@ fn set_pointer(buttons: u8, x: i32, y: i32) {
         let shift = (crate::kbd::shift_state_now() & 0x0f) << 8;
         push(Input { kind: EV_MOUSE, flags: buttons as u16 | shift, a: x as u32, b: y as u32, time: crate::irq::uptime_ms() as u32 });
     }
+}
+
+/// The wheel turned (`mouse::wheel`) while PM has the screen.
+pub fn wheel(v: i32, h: i32) {
+    let shift = (crate::kbd::shift_state_now() & 0x0f) << 8;
+    let buttons = BUTTONS.load(Ordering::Relaxed) as u16;
+    push(Input { kind: EV_WHEEL, flags: buttons | shift, a: v as u32, b: h as u32, time: crate::irq::uptime_ms() as u32 });
 }
 
 /// Framebuffer pixel (y down) of an absolute position.

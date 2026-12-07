@@ -39,6 +39,9 @@ pub const EV_HOSTSIZE: u16 = 7;
 /// A session was started in front of PM's (`a` = its process): with
 /// type-ahead on, keys are held for it (`StartLock`).
 pub const EV_STARTED: u16 = 8;
+/// The mouse wheel turned: `a` notches up (negative down), `b` notches
+/// right, flags as EV_MOUSE's.
+pub const EV_WHEEL: u16 = 9;
 
 fn pack(x: i32, y: i32) -> u32 {
     (x as u32 & 0xffff) | (y as u32) << 16
@@ -170,6 +173,113 @@ pub fn mouse(p: Point, buttons: u8, shift: u8, time: u32) {
             translate(target, msg, mp1, mp2, time);
         }
     }
+}
+
+// ---- The mouse wheel ----
+//
+// IBM's PM has no wheel message. OS/2's wheel mouse drivers (AMouse and
+// the like) scroll the scroll bar of the window under the pointer by
+// sending its owner WM_VSCROLL / WM_HSCROLL, which every PM program
+// understands. rs2 posts the window under the pointer WM_RS2_WHEEL (or
+// WM_RS2_HWHEEL), and WinDefWindowProc does that: a window that does not
+// handle it scrolls its own scroll bar, else hands it to its parent, so
+// it comes to the frame's FID_VERTSCROLL. The Win32 layer makes it
+// WM_MOUSEWHEEL (WM_MOUSEHWHEEL) for its windows.
+
+/// The wheel turned under the pointer: mp1 the pointer's position in
+/// desktop coordinates, mp2 the amount (WHEEL_DELTA, 120, a notch;
+/// positive away from the user) in the low word and the KC_ shift flags
+/// in the high word, as mouse messages have them.
+pub const WM_RS2_WHEEL: u32 = 0x0ff9;
+/// A horizontal (tilt) wheel: positive to the right.
+pub const WM_RS2_HWHEEL: u32 = 0x0ffa;
+/// Amount of one notch.
+pub const WHEEL_DELTA: i32 = 120;
+/// Lines a notch scrolls (Windows' SPI_GETWHEELSCROLLLINES default).
+pub const WHEEL_LINES: i32 = 3;
+
+/// KC_SHIFT, KC_CTRL and KC_ALT of the raw event's shift state.
+fn kc_flags(shift: u8) -> u32 {
+    (if shift & 0x3 != 0 { 0x08 } else { 0 }) | (if shift & 0x4 != 0 { 0x10 } else { 0 }) | (if shift & 0x8 != 0 { 0x20 } else { 0 })
+}
+
+/// EV_WHEEL: `v` notches up, `h` notches right.
+fn wheel(v: i32, h: i32, shift: u8, time: u32) {
+    let s = st();
+    note_shift(s, shift as u32);
+    if s.drag.is_some() {
+        return;
+    }
+    let p = s.pointer;
+    let target = if s.capture != 0 { s.capture } else { s.desk.window_at(p) };
+    if target == 0 || !in_sysmodal(target) || (s.capture == 0 && !input_enabled(target)) {
+        return;
+    }
+    let mp1 = pack(p.x, p.y);
+    let kc = kc_flags(shift) << 16;
+    for (n, msg) in [(v, WM_RS2_WHEEL), (h, WM_RS2_HWHEEL)] {
+        if n != 0 {
+            let amount = (n * WHEEL_DELTA).clamp(-0x8000, 0x7fff);
+            post_input(target, msg, mp1, amount as u16 as u32 | kc, time);
+        }
+    }
+}
+
+fn is_class(h: u32, name: &[u8]) -> bool {
+    let s = st();
+    s.desk.get(h).and_then(|w| s.classes.get(w.class as usize)).is_some_and(|c| c.name == name)
+}
+
+/// A scroll bar of window `h` for the wheel: `h` itself, or for a frame
+/// its FID_VERTSCROLL / FID_HORZSCROLL, or for another window (a list
+/// box, an MLE, a container) a child scroll bar, which must be visible
+/// and enabled.
+fn wheel_bar(h: u32, vertical: bool) -> Option<u32> {
+    use crate::ctl;
+    let fits = |b: u32| is_class(b, b"#8") && (ctl::style(b) & 1 != 0) == vertical;
+    if fits(h) {
+        return Some(h);
+    }
+    let frame = st().desk.get(h).and_then(|w| st().classes.get(w.class as usize)).is_some_and(|c| frame::is_frame_class(&c.name));
+    let fid = if vertical { frame::FID_VERTSCROLL } else { frame::FID_HORZSCROLL };
+    let kids = st().desk.get(h).map(|w| w.children.clone()).unwrap_or_default();
+    kids.into_iter().rev().find(|&b| {
+        fits(b)
+            && (!frame || ctl::id(b) == fid)
+            && ctl::style(b) & pmwin::ws::VISIBLE != 0
+            && ctl::enabled(b)
+    })
+}
+
+/// WinDefWindowProc for WM_RS2_WHEEL and WM_RS2_HWHEEL: scroll a scroll
+/// bar of the window (WM_VSCROLL / WM_HSCROLL to its owner, SB_LINEUP or
+/// SB_LINEDOWN three times a notch, then SB_ENDSCROLL), else pass the
+/// message to the parent. Returns whether something scrolled.
+pub fn default_wheel(h: u32, msg: u32, mp1: u32, mp2: u32) -> u32 {
+    use crate::ctl;
+    let vertical = msg == WM_RS2_WHEEL;
+    let Some(bar) = wheel_bar(h, vertical) else {
+        let parent = ctl::parent(h);
+        if parent == 0 || parent == HWND_DESKTOP || parent == pmwin::HWND_OBJECT {
+            return 0;
+        }
+        return crate::msg::send(parent, msg, mp1, mp2);
+    };
+    const SBM_QUERYPOS: u32 = 0x01a2;
+    let amount = mp2 as i16 as i32;
+    let lines = (amount.abs() * WHEEL_LINES / WHEEL_DELTA).max(1);
+    // Up the wheel is up the document (SB_LINEUP, 1); right is
+    // SB_LINERIGHT (2).
+    let cmd = if (amount > 0) == vertical { 1 } else { 2 };
+    let (owner, id) = (ctl::owner(bar), ctl::id(bar));
+    let wm = if vertical { ctl::WM_VSCROLL } else { ctl::WM_HSCROLL };
+    for _ in 0..lines {
+        let pos = crate::msg::send(bar, SBM_QUERYPOS, 0, 0) & 0xffff;
+        crate::msg::send(owner, wm, id, pos | cmd << 16);
+    }
+    let pos = crate::msg::send(bar, SBM_QUERYPOS, 0, 0) & 0xffff;
+    crate::msg::send(owner, wm, id, pos | 7 << 16);
+    1
 }
 
 // ---- Extended mouse messages ----
@@ -537,7 +647,7 @@ fn virtual_key(scan: u32, ch: u32) -> u32 {
 
 /// Handle one raw event (with the PM lock held).
 pub fn event(ev: &Input) {
-    if matches!(ev.kind, EV_MOUSE | EV_KEY) {
+    if matches!(ev.kind, EV_MOUSE | EV_KEY | EV_WHEEL) {
         st().last_input = crate::state::now();
     }
     match ev.kind {
@@ -548,6 +658,7 @@ pub fn event(ev: &Input) {
         }
         EV_MOUSE => mouse(Point::new(ev.a as i32, ev.b as i32), ev.flags as u8, (ev.flags >> 8) as u8, ev.time),
         EV_KEY => key(ev),
+        EV_WHEEL => wheel(ev.a as i32, ev.b as i32, (ev.flags >> 8) as u8, ev.time),
         EV_BACKGROUND => crate::state::to_shadow(),
         EV_REPAINT => {
             crate::state::to_screen();

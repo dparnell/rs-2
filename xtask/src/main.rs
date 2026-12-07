@@ -2453,6 +2453,15 @@ fn run(o: &Opts) -> bool {
                     std::thread::sleep(Duration::from_millis(100));
                     continue;
                 }
+                // The mouse wheel: {wheel up}, {wheel down}, {wheel left},
+                // {wheel right}, a notch.
+                if let Some(dir) = key.strip_prefix("wheel ") {
+                    let ev = |down: bool| format!(r#"{{"type":"btn","data":{{"down":{down},"button":"wheel-{dir}"}}}}"#);
+                    let events = format!("[{},{}]", ev(true), ev(false));
+                    qmp(&qmp_sock, &format!(r#"{{"execute":"input-send-event","arguments":{{"events":{events}}}}}"#));
+                    std::thread::sleep(Duration::from_millis(200));
+                    continue;
+                }
                 // A key held: {keydown alt} ... {keyup alt} (QEMU qcodes).
                 if let Some((down, k)) = key.strip_prefix("keydown ").map(|k| (true, k)).or_else(|| key.strip_prefix("keyup ").map(|k| (false, k))) {
                     let ev = format!(r#"[{{"type":"key","data":{{"down":{down},"key":{{"type":"qcode","data":"{k}"}}}}}}]"#);
@@ -2525,6 +2534,7 @@ fn run(o: &Opts) -> bool {
 /// ("{sleep N}" N seconds),
 /// "{mouse_move dx dy}" / "{mouse_button n}" QEMU mouse commands,
 /// "{mouse_abs x y}" an absolute pointer position (0..32767, via QMP),
+/// "{wheel up|down|left|right}" a notch of the mouse wheel (via QMP),
 /// "{shot NAME}" a screenshot as work/NAME.png.
 fn keys(s: &str) -> Vec<String> {
     let mut v = Vec::new();

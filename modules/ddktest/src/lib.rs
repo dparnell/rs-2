@@ -306,7 +306,11 @@ fn type_text(h: rs2_ddk::input::Handle) {
         h.pointer(0, 8, 4);
         time::sleep_ms(10);
     }
-    log!("ddktest: typed a command and moved the pointer");
+    // The wheel (DDK 1.4): two notches down, one up.
+    h.wheel(-2, 0);
+    time::sleep_ms(10);
+    h.wheel(1, 0);
+    log!("ddktest: typed a command, moved the pointer and turned the wheel");
 }
 
 /// `/DISK`: a FAT12 RAM disk of 2048 sectors holding HELLO.TXT.

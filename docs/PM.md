@@ -381,6 +381,46 @@ the arrow. Mouse messages carry `KC_SHIFT`, `KC_CTRL` and `KC_ALT` in
 mp2's high word: the kernel puts the keyboard's shift state into each
 mouse event (`Rs2ReadInput`'s flags, high byte).
 
+**The mouse wheel.** IBM's PM has no wheel message; OS/2's wheel
+drivers (AMouse and the like) scroll the scroll bar of the window under
+the pointer by sending its owner `WM_VSCROLL`/`WM_HSCROLL`, which every
+PM program understands. rs2 does the same:
+
+- The kernel reads the wheel of PS/2 mice (IntelliMouse, ID 3, and
+  IntelliMouse Explorer, ID 4, with a horizontal wheel), USB mice and
+  tablets (Wheel, and Consumer AC Pan for the horizontal one),
+  virtio-input (`REL_WHEEL`, `REL_HWHEEL`), VMware's absolute pointer
+  and module input devices (`ddk_input_wheel`, MODULES.md). All of them
+  call `mouse::wheel(v, h)` in notches, up and right positive. While PM
+  has the screen it becomes the raw event `EV_WHEEL` (9): `a` the
+  notches up, `b` the notches right, flags as a mouse event's. Text and
+  DOS sessions get nothing (MOUEVENTINFO has no wheel).
+- The input thread posts the window under the pointer (or the one with
+  the capture) the rs2-private `WM_RS2_WHEEL` (0x0FF9) or
+  `WM_RS2_HWHEEL` (0x0FFA): mp1 the pointer in desktop coordinates, mp2
+  the amount (120 a notch, `WHEEL_DELTA`) in the low word and the `KC_`
+  flags in the high word. Disabled windows and windows outside a
+  system-modal one get none.
+- `WinDefWindowProc` scrolls: a scroll bar of the window (the window
+  itself if it is one; for a frame its `FID_VERTSCROLL`/`FID_HORZSCROLL`;
+  for another window, such as a list box, an MLE or a container, a
+  visible and enabled child scroll bar of that direction) gets
+  `SB_LINEUP`/`SB_LINEDOWN` (`SB_LINELEFT`/`SB_LINERIGHT`) three times a
+  notch at its owner, then `SB_ENDSCROLL`. A window without one hands
+  the message to its parent, so a client's wheel comes to its frame's
+  scroll bar. The frame handles it itself rather than passing it to its
+  client like other messages it does not know.
+- The Win32 layer makes it `WM_MOUSEWHEEL` (`WM_MOUSEHWHEEL`) with the
+  pointer in screen coordinates (WIN32.md); `SM_MOUSEWHEELPRESENT` is 1.
+
+Tested under QEMU: the System Editor (MLE) and the OS/2 Window (its
+frame's scroll bar, through the scroll-back) scroll three lines a notch,
+with the wheel through PS/2 (`-- -machine vmport=off`), vmmouse, the USB
+tablet and virtio-input (`--virtio-tablet`, `--virtio-mouse`); xtask's
+typing scripts turn it with `{wheel up}`, `{wheel down}`, `{wheel left}`
+and `{wheel right}`. Of QEMU's devices only the PS/2 mouse sends a
+horizontal wheel.
+
 ## Windowed VIO sessions (OS/2 Window)
 
 Text-mode (VIO) programs run in PM windows as on OS/2: `START /WIN CMD`,

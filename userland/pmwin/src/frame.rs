@@ -1262,6 +1262,9 @@ pub extern "C" fn frame_proc(h: u32, msg: u32, mp1: u32, mp2: u32) -> u32 {
         // 0x43e/0x43f, the mouse messages 0x410-0x428, WM_FLASHWINDOW's
         // 0x691 and the bidi ones 0xbd0-0xbd3) go to its client, as in
         // IBM's frame procedure (WinFrameWndProc).
+        // The mouse wheel (rs2's): a frame scrolls its own scroll bars
+        // (its client passed it on).
+        crate::input::WM_RS2_WHEEL | crate::input::WM_RS2_HWHEEL => WinDefWindowProc(h, msg, mp1, mp2),
         0x7b..=0xaf | 0xb1..=0xba | 0x213..=0x406 | 0x409..=0x40f | 0x429..=0x43d | 0x440..=0x690 | 0x692..=0xbcf | 0xbd4.. => {
             let c = WinWindowFromID(h, FID_CLIENT);
             if c != 0 { send(c, msg, mp1, mp2) } else { WinDefWindowProc(h, msg, mp1, mp2) }
