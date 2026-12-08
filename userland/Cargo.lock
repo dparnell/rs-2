@@ -677,6 +677,7 @@ dependencies = [
  "os2",
  "os2-exe",
  "pmwin",
+ "shlink",
  "thunk16",
  "uls",
  "viocell",
@@ -698,6 +699,7 @@ dependencies = [
  "lanreq",
  "os2",
  "pmwin",
+ "shlink",
 ]
 
 [[package]]
@@ -843,6 +845,10 @@ version = "0.1.0"
 dependencies = [
  "os2",
 ]
+
+[[package]]
+name = "shlink"
+version = "0.1.0"
 
 [[package]]
 name = "so32dll-dll"
@@ -1127,6 +1133,7 @@ name = "w32shell-dll"
 version = "0.1.0"
 dependencies = [
  "os2",
+ "shlink",
 ]
 
 [[package]]

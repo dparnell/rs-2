@@ -348,6 +348,11 @@ fn associations(name: &[u8]) -> Vec<u32> {
 extern "C" fn df_open(obj: usize, cnr: u32, view: u32, param: u32) -> u32 {
     if view == OPEN_RUNNING || view == OPEN_DEFAULT {
         let p = path(obj);
+        // A Windows shortcut runs (or opens) what it points at.
+        if crate::lnk::is_shortcut(&p) {
+            crate::lnk::open(obj, &p);
+            return 0;
+        }
         // The programs for its types first, then those for its name.
         let by_type = crate::pages::types_of(obj).iter().flat_map(|t| crate::pages::programs_for_type(t)).collect::<Vec<u32>>();
         for h in by_type.into_iter().chain(associations(&split_path(&p).1)) {

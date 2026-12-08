@@ -182,6 +182,12 @@ fn find(path: &[u8]) -> Option<Source> {
             return Some(Source::Data(m));
         }
     }
+    // A Windows shortcut: its icon location's icon, else its target's.
+    if has_ext(path, &[b"LNK"]) {
+        if let Some(s) = shortcut_icon(path) {
+            return Some(s);
+        }
+    }
     if has_ext(path, &[b"EXE", b"DLL"]) {
         if let Some(b) = read_head(path, true).and_then(|d| exe_icon(d.slice())) {
             return Some(Source::Bytes(b));
@@ -191,6 +197,45 @@ fn find(path: &[u8]) -> Option<Source> {
         return Some(Source::System(sysptr::SPTR_PROGRAM));
     }
     Some(Source::System(sysptr::SPTR_FILE))
+}
+
+/// An environment variable (as named, else in capitals).
+fn env(name: &[u8]) -> Option<Vec<u8>> {
+    for n in [name.to_vec(), name.to_ascii_uppercase()] {
+        let mut z = n;
+        z.push(0);
+        let mut v: *const u8 = core::ptr::null();
+        if unsafe { os2::DosScanEnv(z.as_ptr(), &mut v) } == 0 && !v.is_null() {
+            return Some(cstr(v));
+        }
+    }
+    None
+}
+
+fn boot_drive() -> u8 {
+    let mut d = 3u32;
+    // QSV_BOOT_DRIVE
+    unsafe { os2::DosQuerySysInfo(5, 5, &mut d, 4) };
+    b'A' + d as u8 - 1
+}
+
+/// A .lnk file's icon: the icon location's (the index-th icon group of a
+/// program), else the target's.
+fn shortcut_icon(path: &[u8]) -> Option<Source> {
+    let m = read_file(path)?;
+    let l = shlink::parse(m.slice())?;
+    let (file, index) = if l.icon.is_empty() { (l.path, 0) } else { (l.icon, l.icon_index) };
+    let file = shlink::expand_env(&file, env, boot_drive());
+    if file.is_empty() || has_ext(&file, &[b"LNK"]) {
+        return None;
+    }
+    if index > 0 && has_ext(&file, &[b"EXE", b"DLL"]) {
+        if let Some(b) = read_head(&file, true).and_then(|d| windows_icon(d.slice(), index as usize)) {
+            return Some(Source::Bytes(b));
+        }
+    }
+    attributes(&file)?;
+    find(&file)
 }
 
 /// Rs2LoadFileIcon(pszFileName, fPrivate) = WinLoadFileIcon: the file's

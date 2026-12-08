@@ -37,10 +37,75 @@ fn ne_table(data: &[u8], header: usize) -> Option<Vec<(u16, u16)>> {
 /// whose resource table has its own layout: the alignment shift, then
 /// per type its ID | 0x8000, a count, 4 reserved bytes and 12-byte
 /// entries of offset and length in alignment units, flags and ID):
-/// (ID, bytes) in table order, named ones with ID 0. Empty for anything
+/// (ID, bytes) in table order, named ones with ID 0. A 32-bit Windows
+/// program's (PE) come from its resource directory. Empty for anything
 /// else.
 pub fn windows(data: &[u8], ty: u16) -> Vec<(u16, &[u8])> {
-    windows_table(data, ty).unwrap_or_default()
+    match crate::detect(data) {
+        Ok(Format::Pe { header }) => pe_table(data, header, ty).unwrap_or_default(),
+        _ => windows_table(data, ty).unwrap_or_default(),
+    }
+}
+
+/// A PE file's resources of type `ty`: the resource directory (data
+/// directory 2), its type level, then each name (the named ones first,
+/// as the directory keeps them, which is how ExtractIcon counts) and that
+/// name's first language.
+fn pe_table(data: &[u8], header: usize, ty: u16) -> Option<Vec<(u16, &[u8])>> {
+    let w = |o: usize| Some(u16::from_le_bytes([*data.get(o)?, *data.get(o + 1)?]));
+    let d = |o: usize| Some(u32::from_le_bytes([*data.get(o)?, *data.get(o + 1)?, *data.get(o + 2)?, *data.get(o + 3)?]));
+    let nsec = w(header + 6)? as usize;
+    let opt = header + 24;
+    let opt_size = w(header + 20)? as usize;
+    let dirs = match w(opt)? {
+        0x10b => opt + 96,
+        0x20b => opt + 112,
+        _ => return None,
+    };
+    if opt_size < dirs - opt + 3 * 8 {
+        return None;
+    }
+    let rsrc_rva = d(dirs + 2 * 8)?;
+    if rsrc_rva == 0 {
+        return None;
+    }
+    let sections = opt + opt_size;
+    // A virtual address's place in the file.
+    let at = |rva: u32| -> Option<usize> {
+        for i in 0..nsec {
+            let s = sections + i * 40;
+            let (vsize, va, raw, ptr) = (d(s + 8)?, d(s + 12)?, d(s + 16)?, d(s + 20)?);
+            if rva >= va && rva < va + vsize.max(raw) {
+                return Some((ptr + (rva - va)) as usize);
+            }
+        }
+        None
+    };
+    let root = at(rsrc_rva)?;
+    // A directory's entries: (name or ID word, offset word).
+    let entries = |dir: usize| -> Option<Vec<(u32, u32)>> {
+        let n = w(dir + 12)? as usize + w(dir + 14)? as usize;
+        (0..n.min(4096)).map(|i| Some((d(dir + 16 + i * 8)?, d(dir + 20 + i * 8)?))).collect()
+    };
+    let (_, types) = entries(root)?.into_iter().find(|&(id, off)| id == ty as u32 && off & 0x8000_0000 != 0)?;
+    let mut v = Vec::new();
+    for (name, off) in entries(root + (types & 0x7fff_ffff) as usize)? {
+        let mut off = off;
+        // Down to the first language's data entry.
+        while off & 0x8000_0000 != 0 {
+            let Some(&(_, o)) = entries(root + (off & 0x7fff_ffff) as usize)?.first() else { break };
+            off = o;
+        }
+        if off & 0x8000_0000 != 0 {
+            continue;
+        }
+        let e = root + off as usize;
+        let (rva, size) = (d(e)?, d(e + 4)? as usize);
+        if let Some(b) = at(rva).and_then(|f| data.get(f..f + size)) {
+            v.push((if name & 0x8000_0000 != 0 { 0 } else { name as u16 }, b));
+        }
+    }
+    Some(v)
 }
 
 fn windows_table(data: &[u8], ty: u16) -> Option<Vec<(u16, &[u8])>> {

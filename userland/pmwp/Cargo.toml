@@ -15,4 +15,5 @@ os2 = { path = "../os2" }
 lanreq = { path = "../lanreq" }
 pmwin = { path = "../../crates/pmwin" }
 gpi = { path = "../../crates/gpi" }
+shlink = { path = "../../crates/shlink" }
 ipf = { path = "../../crates/ipf" }

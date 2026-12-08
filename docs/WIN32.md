@@ -1550,7 +1550,7 @@ now; what it needed:
   shortcuts: W32SHELL writes and reads `.lnk` files (shell link format:
   header, LinkInfo with the local path, Unicode strings); the registry
   registers the class when it is missing. EOleSysError 0x80040154 and a
-  hang without it. Nothing on rs2's desktop shows `.lnk` files yet.
+  hang without it.
 - The Start Menu under USERPROFILE must be on a drive with long names
   (without USERPROFILE it is `C:\WIN32`; on FAT, "Unable to create
   directory").
@@ -1563,6 +1563,19 @@ FreeLibrary unloads gds32 and the next load reads the new RootDirectory;
 rs2's FreeLibrary leaves DLLs loaded, so an install away from the
 default `C:\Program Files\Borland\InterBase` gets "CertWriteFailed"
 (OK goes on; %INTERBASE% overrides it).
+
+The desktop shows and runs shortcuts. `crates/shlink` reads and writes
+`.lnk` files (code page 1252 strings; Unicode or ANSI LinkInfo paths;
+the ExtraData environment blocks; `%NAME%` expanded, the Windows
+directory as W32KERN has it), for W32SHELL's ShellLink, PMWIN's file
+icons and PMWP. A `.lnk` file's icon is its icon location's (that icon
+group of a program), else its target's; opening it starts the target
+program with the shortcut's arguments and working directory, or opens a
+folder or document as its object does, or says the target is missing.
+PMWIN's file icons read a 32-bit Windows program's (PE) icon groups too
+(`os2_exe::res::windows`, which knew only Win16 NE files): Win32
+programs show their own icons. `MKLNK.EXE` (win32test) makes a shortcut
+through ShellLink for testing.
 
 W32MSI opens a dialog a NewDialog event brings up where the one it
 replaces was, as Windows Installer does, not at its own HCentering and

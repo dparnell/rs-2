@@ -1,0 +1,9 @@
+[package]
+name = "shlink"
+description = "no_std: Windows shortcuts (.lnk files, MS-SHLLINK): read and write"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[lib]
+doctest = false

@@ -416,145 +416,24 @@ pub extern "stdcall" fn DllCanUnloadNow() -> u32 {
     S_FALSE
 }
 
-// ---- The .lnk file ----
+// ---- The .lnk file (crates/shlink) ----
 
-const HAS_LINK_INFO: u32 = 0x2;
-const HAS_NAME: u32 = 0x4;
-const HAS_RELATIVE_PATH: u32 = 0x8;
-const HAS_WORKING_DIR: u32 = 0x10;
-const HAS_ARGUMENTS: u32 = 0x20;
-const HAS_ICON_LOCATION: u32 = 0x40;
-const IS_UNICODE: u32 = 0x80;
-const HAS_ID_LIST: u32 = 0x1;
-
-fn put16(v: &mut Vec<u8>, x: u16) {
-    v.extend_from_slice(&x.to_le_bytes());
-}
-fn put32(v: &mut Vec<u8>, x: u32) {
-    v.extend_from_slice(&x.to_le_bytes());
-}
-
-/// The shortcut as a .lnk file: header, LinkInfo (the target's local
-/// path), then each string (description, working directory, arguments,
-/// icon) as a count and UTF-16.
 fn build(d: &Data) -> Vec<u8> {
-    let mut flags = IS_UNICODE;
-    let strings: [(u32, &[u8]); 4] = [(HAS_NAME, &d.desc), (HAS_WORKING_DIR, &d.dir), (HAS_ARGUMENTS, &d.args), (HAS_ICON_LOCATION, &d.icon)];
-    if !d.path.is_empty() {
-        flags |= HAS_LINK_INFO;
-    }
-    for (f, s) in strings {
-        if !s.is_empty() {
-            flags |= f;
-        }
-    }
-    let mut v = Vec::new();
-    put32(&mut v, 0x4c);
-    v.extend_from_slice(&CLSID_SHELLLINK);
-    put32(&mut v, flags);
-    // FILE_ATTRIBUTE_ARCHIVE; no times or size.
-    put32(&mut v, 0x20);
-    v.extend_from_slice(&[0; 28]);
-    put32(&mut v, d.icon_index as u32);
-    put32(&mut v, d.show as u32);
-    put16(&mut v, d.hotkey);
-    v.extend_from_slice(&[0; 10]);
-    if !d.path.is_empty() {
-        // LinkInfo: header (0x1C), VolumeID (a fixed disk, no label), the
-        // local base path, an empty common path suffix.
-        let volume: [u8; 17] = [17, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0x10, 0, 0, 0, 0];
-        let vol_off = 0x1c;
-        let base_off = vol_off + volume.len();
-        let suffix_off = base_off + d.path.len() + 1;
-        let size = suffix_off + 1;
-        put32(&mut v, size as u32);
-        put32(&mut v, 0x1c);
-        put32(&mut v, 1); // VolumeIDAndLocalBasePath
-        put32(&mut v, vol_off as u32);
-        put32(&mut v, base_off as u32);
-        put32(&mut v, 0);
-        put32(&mut v, suffix_off as u32);
-        v.extend_from_slice(&volume);
-        v.extend_from_slice(&d.path);
-        v.push(0);
-        v.push(0);
-    }
-    for (f, s) in strings {
-        if flags & f != 0 {
-            let w = to_wide(s);
-            put16(&mut v, w.len() as u16);
-            for c in w {
-                put16(&mut v, c);
-            }
-        }
-    }
-    // The terminal block.
-    put32(&mut v, 0);
-    v
+    shlink::build(&shlink::Link {
+        path: d.path.clone(),
+        args: d.args.clone(),
+        dir: d.dir.clone(),
+        desc: d.desc.clone(),
+        icon: d.icon.clone(),
+        icon_index: d.icon_index,
+        show: d.show,
+        hotkey: d.hotkey,
+    })
 }
 
 fn parse(b: &[u8]) -> Option<Data> {
-    let r16 = |o: usize| b.get(o..o + 2).map(|s| u16::from_le_bytes([s[0], s[1]]) as usize);
-    let r32 = |o: usize| b.get(o..o + 4).map(|s| u32::from_le_bytes(s.try_into().unwrap()) as usize);
-    if r32(0)? != 0x4c || b.get(4..20)? != CLSID_SHELLLINK {
-        return None;
-    }
-    let flags = r32(20)? as u32;
-    let mut d = Data { icon_index: r32(56)? as i32, show: r32(60)? as i32, hotkey: r16(64)? as u16, ..Data::default() };
-    let mut at = 0x4c;
-    if flags & HAS_ID_LIST != 0 {
-        at += 2 + r16(at)?;
-    }
-    if flags & HAS_LINK_INFO != 0 {
-        let size = r32(at)?;
-        let info = b.get(at..at + size)?;
-        let lflags = r32(at + 8)?;
-        let cstr_at = |o: usize| info.get(o..).map(|s| s[..s.iter().position(|&c| c == 0).unwrap_or(s.len())].to_vec());
-        if lflags & 1 != 0 {
-            let mut p = cstr_at(r32(at + 16)?)?;
-            let suffix = cstr_at(r32(at + 24)?).unwrap_or_default();
-            if !suffix.is_empty() && !p.ends_with(b"\\") {
-                p.push(b'\\');
-            }
-            p.extend_from_slice(&suffix);
-            d.path = p;
-        }
-        at += size;
-    }
-    let unicode = flags & IS_UNICODE != 0;
-    let next = |at: &mut usize| -> Option<Vec<u8>> {
-        let n = r16(*at)?;
-        *at += 2;
-        let s = if unicode {
-            let w: Vec<u16> = (0..n).map(|i| r16(*at + 2 * i).unwrap_or(0) as u16).collect();
-            *at += 2 * n;
-            narrow(&w)
-        } else {
-            let s = b.get(*at..*at + n)?.to_vec();
-            *at += n;
-            s
-        };
-        Some(s)
-    };
-    if flags & HAS_NAME != 0 {
-        d.desc = next(&mut at)?;
-    }
-    if flags & HAS_RELATIVE_PATH != 0 {
-        let rel = next(&mut at)?;
-        if d.path.is_empty() {
-            d.path = rel;
-        }
-    }
-    if flags & HAS_WORKING_DIR != 0 {
-        d.dir = next(&mut at)?;
-    }
-    if flags & HAS_ARGUMENTS != 0 {
-        d.args = next(&mut at)?;
-    }
-    if flags & HAS_ICON_LOCATION != 0 {
-        d.icon = next(&mut at)?;
-    }
-    Some(d)
+    let l = shlink::parse(b)?;
+    Some(Data { path: l.path, args: l.args, dir: l.dir, desc: l.desc, icon: l.icon, icon_index: l.icon_index, show: l.show, hotkey: l.hotkey, ..Data::default() })
 }
 
 fn read_file(path: &[u8]) -> Option<Vec<u8>> {

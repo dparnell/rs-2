@@ -47,6 +47,7 @@ mod launch;
 mod launchpad;
 mod warpcenter;
 mod lazy;
+mod lnk;
 mod menu;
 mod mindex;
 mod minwin;

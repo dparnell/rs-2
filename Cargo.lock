@@ -240,6 +240,10 @@ name = "rs2crypto"
 version = "0.1.0"
 
 [[package]]
+name = "shlink"
+version = "0.1.0"
+
+[[package]]
 name = "smb"
 version = "0.1.0"
 
