@@ -6,6 +6,7 @@
  *     options: /q /qn (no UI), /qb /passive (basic), /qr /qf (full),
  *              /l[*][v] LOGFILE, /norestart, /promptrestart
  *
+ * Without /q the package's own dialogs show (full UI, as on Windows).
  * Exits with the install's result (0, 1602 cancelled, 1603 failed...). */
 #include <windows.h>
 #include <msi.h>
@@ -22,7 +23,7 @@ int main(int argc, char **argv)
 {
     char mode = 0;
     const char *package = NULL, *log = NULL;
-    INSTALLUILEVEL ui = INSTALLUILEVEL_BASIC;
+    INSTALLUILEVEL ui = INSTALLUILEVEL_FULL;
     DWORD logmode = INSTALLLOGMODE_FATALEXIT | INSTALLLOGMODE_ERROR | INSTALLLOGMODE_WARNING |
                     INSTALLLOGMODE_USER | INSTALLLOGMODE_INFO | INSTALLLOGMODE_ACTIONSTART |
                     INSTALLLOGMODE_ACTIONDATA | INSTALLLOGMODE_COMMONDATA | INSTALLLOGMODE_PROPERTYDUMP |

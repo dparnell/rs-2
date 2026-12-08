@@ -290,3 +290,4 @@ MsiEnumClientsExW=__w32t_MsiEnumClientsExW @292
 MsiGetComponentPathExA=__w32t_MsiGetComponentPathExA @293
 MsiGetComponentPathExW=__w32t_MsiGetComponentPathExW @294
 QueryInstanceCount=__w32t_QueryInstanceCount @295
+Rs2MsiDialogProc=__w32t_Rs2MsiDialogProc @296

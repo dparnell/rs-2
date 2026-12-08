@@ -17,6 +17,7 @@ extern crate alloc;
 extern crate os2;
 
 mod api;
+mod dialog;
 mod host;
 mod install;
 mod stubs;

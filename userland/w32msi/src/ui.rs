@@ -1,7 +1,6 @@
 //! The internal UI: message boxes for errors, warnings and questions at
-//! the basic level and above. (The full UI, the package's Dialog and
-//! Control tables, is not drawn yet: full installs run at the basic
-//! level.)
+//! the basic level and above; the full UI's dialogs (dialog.rs) get the
+//! progress messages.
 
 use msi::host::*;
 use msi::Record;
@@ -22,6 +21,14 @@ pub fn internal(h: &mut Win32Host, kind: u32, rec: &Record) -> i32 {
     if level <= 2 {
         // INSTALLUILEVEL_NONE (or a level we do not know).
         return 0;
+    }
+    if level >= 4 {
+        if let Some(r) = crate::dialog::message(kind, rec) {
+            if r == 2 {
+                h.cancelled = true;
+            }
+            return r;
+        }
     }
     match kind & 0xff00_0000 {
         MSG_FATALEXIT | MSG_ERROR | MSG_WARNING | MSG_USER => {

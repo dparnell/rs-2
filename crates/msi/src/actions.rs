@@ -26,6 +26,25 @@ pub fn standard(se: &mut Session, host: &mut dyn Host, name: &str) -> Option<Ste
     let r = match name {
         "INSTALL" => return install(se),
         "ExecuteAction" => {
+            // The features the UI chose go to the execute sequence's
+            // costing (as Windows' client passes them to its server).
+            if se.costed && se.ui_level >= 4 {
+                let mut add = Vec::new();
+                let mut rem = Vec::new();
+                for (n, f) in &se.features {
+                    if f.action == ST_LOCAL {
+                        add.push(n.clone());
+                    } else if f.action == ST_ABSENT && f.installed == ST_LOCAL {
+                        rem.push(n.clone());
+                    }
+                }
+                if !add.is_empty() {
+                    se.set("ADDLOCAL", &add.join(","));
+                }
+                if !rem.is_empty() {
+                    se.set("REMOVE", &rem.join(","));
+                }
+            }
             se.start_sequence(if se.get("EXECUTEACTION").is_empty() || se.get("EXECUTEACTION") == "INSTALL" { "InstallExecuteSequence" } else { "AdminExecuteSequence" });
             return None;
         }

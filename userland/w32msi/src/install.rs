@@ -141,11 +141,22 @@ pub fn drive(sid: u32, base: usize, host: &mut Win32Host) -> u32 {
                 pending = Some(r);
             }
             Step::Dialog(d) => {
-                host.log(&format!("dialog {} not shown (no full UI)", d));
-                pending = Some(ERROR_SUCCESS);
+                pending = Some(crate::dialog::run(sid, &d, host));
             }
         }
     }
+}
+
+/// Run one action of a session (a dialog's DoAction).
+pub fn run_action(sid: u32, name: &str, host: &mut Win32Host) -> u32 {
+    let base = STATE.with(|st| {
+        let se = st.sessions.get_mut(&sid)?.as_deref_mut()?;
+        let base = se.depth();
+        se.start_action(name);
+        Some(base)
+    });
+    let Some(base) = base else { return ERROR_INSTALL_ALREADY_RUNNING };
+    drive(sid, base, host)
 }
 
 // ---- Custom actions ----
@@ -328,12 +339,8 @@ pub fn install_package(path: &str, cmdline: &str) -> u32 {
     let h = session_for(db, &path, &cmd);
     let sid = STATE.with(|st| st.session_of(h)).unwrap_or(0);
     let mut host = Win32Host::new();
-    // The internal UI's levels above basic are basic for now (no dialogs).
     STATE.with(|st| {
         if let Some(se) = st.session(h) {
-            if se.ui_level > 3 {
-                se.ui_level = 3;
-            }
             se.start_action("INSTALL");
         }
     });
@@ -341,6 +348,7 @@ pub fn install_package(path: &str, cmdline: &str) -> u32 {
     init.fields[1] = Value::Int(0);
     host.message(MSG_INITIALIZE, &init);
     let r = drive(sid, 0, &mut host);
+    crate::dialog::close_all();
     host.message(MSG_TERMINATE, &Record::new(0));
     let r = match r {
         ERROR_SUCCESS | 1626 => ERROR_SUCCESS,
