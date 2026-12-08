@@ -490,19 +490,165 @@ pub unsafe extern "stdcall" fn InitializeAcl(acl: *mut u8, len: u32, rev: u32) -
     TRUE
 }
 
+// ACLs keep their ACEs (an ACL header of 8 bytes: revision, size, ACE
+// count; each ACE: type, flags, size, then its body), so a program that
+// builds one and reads it back sees what it put in. Nothing enforces them.
+
+/// The ACEs of an ACL: (offset, size) each, and the bytes they use.
+unsafe fn aces(acl: *const u8) -> (alloc::vec::Vec<(usize, usize)>, usize) {
+    let (size, count) = unsafe { ((acl.add(2) as *const u16).read_unaligned() as usize, (acl.add(4) as *const u16).read_unaligned() as usize) };
+    let mut v = alloc::vec::Vec::new();
+    let mut at = 8;
+    for _ in 0..count {
+        if at + 4 > size {
+            break;
+        }
+        let n = unsafe { (acl.add(at + 2) as *const u16).read_unaligned() } as usize;
+        if n < 4 || at + n > size {
+            break;
+        }
+        v.push((at, n));
+        at += n;
+    }
+    (v, at)
+}
+
+/// Put `ace` (a whole ACE) in an ACL before ACE `index` (u32::MAX: at the
+/// end).
+unsafe fn insert_aces(acl: *mut u8, index: u32, list: &[u8]) -> i32 {
+    if acl.is_null() {
+        return fail(err::INVALID_PARAMETER, FALSE);
+    }
+    let size = unsafe { (acl.add(2) as *const u16).read_unaligned() } as usize;
+    let (have, used) = unsafe { aces(acl) };
+    if used + list.len() > size {
+        return fail(1344, FALSE); // ERROR_ALLOTTED_SPACE_EXCEEDED
+    }
+    // How many ACEs the list holds.
+    let mut n = 0u16;
+    let mut at = 0;
+    while at + 4 <= list.len() {
+        let k = u16::from_le_bytes([list[at + 2], list[at + 3]]) as usize;
+        if k < 4 {
+            break;
+        }
+        at += k;
+        n += 1;
+    }
+    let pos = have.get(index as usize).map_or(used, |&(o, _)| o);
+    unsafe {
+        core::ptr::copy(acl.add(pos), acl.add(pos + list.len()), used - pos);
+        core::ptr::copy_nonoverlapping(list.as_ptr(), acl.add(pos), list.len());
+        let c = (acl.add(4) as *mut u16).read_unaligned();
+        (acl.add(4) as *mut u16).write_unaligned(c + n);
+    }
+    TRUE
+}
+
+/// An ACE of `ty` granting/denying `mask` to `sid`, at the ACL's end.
+unsafe fn add_ace(acl: *mut u8, ty: u8, flags: u8, mask: u32, sid: *const u8) -> i32 {
+    if sid.is_null() || unsafe { IsValidSid(sid) } == 0 {
+        return fail(err::INVALID_PARAMETER, FALSE);
+    }
+    let sl = unsafe { GetLengthSid(sid) } as usize;
+    let n = 8 + sl;
+    let mut ace = alloc::vec![0u8; n];
+    ace[0] = ty;
+    ace[1] = flags;
+    ace[2..4].copy_from_slice(&(n as u16).to_le_bytes());
+    ace[4..8].copy_from_slice(&mask.to_le_bytes());
+    ace[8..].copy_from_slice(unsafe { core::slice::from_raw_parts(sid, sl) });
+    unsafe { insert_aces(acl, u32::MAX, &ace) }
+}
+
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn AddAccessAllowedAce(_acl: u32, _rev: u32, _mask: u32, _sid: u32) -> i32 {
+pub unsafe extern "stdcall" fn AddAccessAllowedAce(acl: *mut u8, _rev: u32, mask: u32, sid: *const u8) -> i32 {
+    unsafe { add_ace(acl, 0, 0, mask, sid) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn AddAccessAllowedAceEx(acl: *mut u8, _rev: u32, flags: u32, mask: u32, sid: *const u8) -> i32 {
+    unsafe { add_ace(acl, 0, flags as u8, mask, sid) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn AddAccessDeniedAce(acl: *mut u8, _rev: u32, mask: u32, sid: *const u8) -> i32 {
+    unsafe { add_ace(acl, 1, 0, mask, sid) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn AddAccessDeniedAceEx(acl: *mut u8, _rev: u32, flags: u32, mask: u32, sid: *const u8) -> i32 {
+    unsafe { add_ace(acl, 1, flags as u8, mask, sid) }
+}
+
+/// AddAce(acl, revision, start index, ACE list, its length).
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn AddAce(acl: *mut u8, _rev: u32, start: u32, list: *const u8, len: u32) -> i32 {
+    if list.is_null() {
+        return fail(err::INVALID_PARAMETER, FALSE);
+    }
+    let l = unsafe { core::slice::from_raw_parts(list, len as usize) }.to_vec();
+    unsafe { insert_aces(acl, start, &l) }
+}
+
+/// GetAce(acl, index, &ace): where ACE `index` is.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn GetAce(acl: *const u8, index: u32, out: *mut u32) -> i32 {
+    if acl.is_null() || out.is_null() {
+        return fail(err::INVALID_PARAMETER, FALSE);
+    }
+    let (v, _) = unsafe { aces(acl) };
+    match v.get(index as usize) {
+        Some(&(o, _)) => {
+            unsafe { *out = acl.add(o) as u32 };
+            TRUE
+        }
+        None => fail(err::INVALID_PARAMETER, FALSE),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn DeleteAce(acl: *mut u8, index: u32) -> i32 {
+    if acl.is_null() {
+        return fail(err::INVALID_PARAMETER, FALSE);
+    }
+    let (v, used) = unsafe { aces(acl) };
+    let Some(&(o, n)) = v.get(index as usize) else { return fail(err::INVALID_PARAMETER, FALSE) };
+    unsafe {
+        core::ptr::copy(acl.add(o + n), acl.add(o), used - o - n);
+        let c = (acl.add(4) as *mut u16).read_unaligned();
+        (acl.add(4) as *mut u16).write_unaligned(c - 1);
+    }
+    TRUE
+}
+
+/// GetAclInformation: class 1 the revision (4 bytes), class 2 the sizes
+/// (ACE count, bytes in use, bytes free).
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn GetAclInformation(acl: *const u8, info: *mut u32, len: u32, class: u32) -> i32 {
+    if acl.is_null() || info.is_null() {
+        return fail(err::INVALID_PARAMETER, FALSE);
+    }
+    unsafe {
+        match class {
+            1 if len >= 4 => *info = *acl as u32,
+            2 if len >= 12 => {
+                let (v, used) = aces(acl);
+                let size = (acl.add(2) as *const u16).read_unaligned() as u32;
+                *info = v.len() as u32;
+                *info.add(1) = used as u32;
+                *info.add(2) = size.saturating_sub(used as u32);
+            }
+            1 | 2 => return fail(err::INSUFFICIENT_BUFFER, FALSE),
+            _ => return fail(err::INVALID_PARAMETER, FALSE),
+        }
+    }
     TRUE
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn AddAccessAllowedAceEx(_acl: u32, _rev: u32, _flags: u32, _mask: u32, _sid: u32) -> i32 {
-    TRUE
-}
-
-#[unsafe(no_mangle)]
-pub extern "stdcall" fn AddAccessDeniedAce(_acl: u32, _rev: u32, _mask: u32, _sid: u32) -> i32 {
-    TRUE
+pub unsafe extern "stdcall" fn IsValidAcl(acl: *const u8) -> i32 {
+    (!acl.is_null() && unsafe { *acl } >= 2 && unsafe { *acl } <= 4) as i32
 }
 
 /// SetEntriesInAcl: an empty ACL (LocalAlloc'd; the caller frees it).

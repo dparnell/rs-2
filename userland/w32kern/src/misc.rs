@@ -480,3 +480,14 @@ pub unsafe extern "stdcall" fn GetSystemPreferredUILanguages(flags: u32, count: 
 pub unsafe extern "stdcall" fn GetProcessPreferredUILanguages(flags: u32, count: *mut u32, buf: *mut u16, size: *mut u32) -> i32 {
     unsafe { ui_languages(flags, count, buf, size) }
 }
+
+/// rs2 is no 64-bit Windows: no process is under WOW64.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn IsWow64Process(_h: u32, out: *mut i32) -> i32 {
+    if out.is_null() {
+        crate::set_error(87);
+        return 0;
+    }
+    unsafe { *out = 0 };
+    1
+}

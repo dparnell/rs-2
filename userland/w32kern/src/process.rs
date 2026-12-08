@@ -308,7 +308,18 @@ fn find_program(name: &[u8]) -> Option<Vec<u8>> {
         cands.insert(0, n);
     }
     if name.contains(&b'\\') || name.contains(&b'/') || name.contains(&b':') {
-        return cands.into_iter().find(|c| exists(c)).map(|c| crate::file::full_path(&c));
+        if let Some(c) = cands.iter().find(|c| exists(c)) {
+            return Some(crate::file::full_path(c));
+        }
+        // Windows's own programs (msiexec.exe, regsvr32.exe, rundll32.exe)
+        // asked for in its system directory: rs2 keeps them on the PATH.
+        let dir = &name[..name.len() - base.len()];
+        let dir = dir.strip_suffix(b"\\").or_else(|| dir.strip_suffix(b"/")).unwrap_or(dir);
+        let win = crate::misc::windows_dir();
+        if !dir.eq_ignore_ascii_case(&win) && !dir.eq_ignore_ascii_case(&[&win[..], b"\\SYSTEM32"].concat()) {
+            return None;
+        }
+        return find_program(base);
     }
     for d in search_dirs() {
         for c in &cands {
