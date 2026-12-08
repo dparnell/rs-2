@@ -45,6 +45,9 @@ pub struct Session {
     pub pty: bool,
     /// Its leader is the next process started in it (`claim_leader`).
     pub awaiting_leader: bool,
+    /// STARTDATA PgmControl's SSF_CONTROL_MAXIMIZE / MINIMIZE: how its
+    /// window comes up.
+    pub start_control: u32,
 }
 
 /// Held while the set of sessions, the foreground, the window list or the
@@ -255,8 +258,19 @@ pub fn create(title: String, parent_session: u32, parent_pid: Option<u32>, termq
     let _g = SWITCH.lock();
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
     crate::screen::create(id);
-    SESSIONS.lock().push(Session { id, title, leader: 0, parent_session, parent_pid, termq, windowable: false, windowed: false, pty: false, awaiting_leader: false });
+    SESSIONS.lock().push(Session { id, title, leader: 0, parent_session, parent_pid, termq, windowable: false, windowed: false, pty: false, awaiting_leader: false, start_control: 0 });
     id
+}
+
+/// How `sid`'s window comes up (STARTDATA PgmControl).
+pub fn set_start_control(sid: u32, control: u32) {
+    if let Some(s) = SESSIONS.lock().iter_mut().find(|s| s.id == sid) {
+        s.start_control = control;
+    }
+}
+
+pub fn start_control(sid: u32) -> u32 {
+    SESSIONS.lock().iter().find(|s| s.id == sid).map_or(0, |s| s.start_control)
 }
 
 /// Make `sid` a pseudo terminal session of `cols` x `rows` (crate::pty).

@@ -766,9 +766,39 @@ fn child_frames_activate(old: u32, new: u32) {
     }
 }
 
+unsafe extern "C" {
+    #[link_name = "RS2API.28"]
+    fn Rs2TakeStartControl() -> u32;
+}
+
+/// What a frame being shown gets from how its program was started
+/// (STARTDATA PgmControl: a shortcut's Run setting): as on OS/2, the
+/// first main window a program shows (a top-level frame of its own with
+/// a title bar, neither minimized nor maximized) comes up minimized or
+/// maximized. SWP_MINIMIZE, SWP_MAXIMIZE or 0.
+fn start_state(h: u32) -> u32 {
+    let s = st();
+    if !s.frames.contains_key(&h) {
+        return 0;
+    }
+    let Some(w) = s.desk.get(h) else { return 0 };
+    if w.parent != HWND_DESKTOP || w.visible_style() || w.style & (ws::MINIMIZED | ws::MAXIMIZED) != 0 {
+        return 0;
+    }
+    if s.queues.get(&w.queue).is_none_or(|q| q.pid != pid()) || WinWindowFromID(h, frame::FID_TITLEBAR) == 0 {
+        return 0;
+    }
+    match unsafe { Rs2TakeStartControl() } {
+        c if c & 4 != 0 => frame::SWP_MINIMIZE,
+        c if c & 2 != 0 => frame::SWP_MAXIMIZE | SWP_ACTIVATE,
+        _ => 0,
+    }
+}
+
 /// WinSetWindowPos(hwnd, hwndInsertBehind, x, y, cx, cy, fl)
 #[unsafe(no_mangle)]
 pub extern "C" fn WinSetWindowPos(h: u32, behind: u32, x: i32, y: i32, cx: i32, cy: i32, fl: u32) -> u32 {
+    let fl = if fl & SWP_SHOW != 0 && fl & (frame::SWP_MINIMIZE | frame::SWP_MAXIMIZE | frame::SWP_RESTORE) == 0 { fl | start_state(h) } else { fl };
     if fl & (SWP_SIZE | SWP_SHOW | frame::SWP_MINIMIZE | frame::SWP_MAXIMIZE) != 0 && !(fl & SWP_SIZE != 0 && cx > 0 && cy > 0) {
         apply_shell_position(h);
     }
@@ -910,6 +940,13 @@ pub extern "C" fn WinSetWindowPos(h: u32, behind: u32, x: i32, y: i32, cx: i32, 
 pub extern "C" fn WinShowWindow(h: u32, on: u32) -> u32 {
     if !st().desk.exists(h) {
         return 0;
+    }
+    if on != 0 {
+        let fl = start_state(h);
+        if fl != 0 {
+            WinSetWindowPos(h, HWND_TOP, 0, 0, 0, 0, SWP_SHOW | SWP_ZORDER | fl);
+            return 1;
+        }
     }
     show(h, on != 0);
     1

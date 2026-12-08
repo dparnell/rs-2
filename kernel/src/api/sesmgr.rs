@@ -34,6 +34,10 @@ const PROG_31_STD: u16 = 20;
 const WINOS2_PATH: &str = "C:\\OS2\\MDOS\\WINOS2\\WINOS2.COM";
 
 /// The fields of STARTDATA rs2 uses.
+/// STARTDATA PgmControl
+const SSF_CONTROL_MAXIMIZE: u32 = 0x0002;
+const SSF_CONTROL_MINIMIZE: u32 = 0x0004;
+
 struct StartData {
     related: bool,
     background: bool,
@@ -50,6 +54,10 @@ struct StartData {
     /// open handles (Borland C++'s IDE starts its output filters so, on
     /// a pipe) instead of the session's console.
     inherit: bool,
+    /// PgmControl's SSF_CONTROL_MAXIMIZE and SSF_CONTROL_MINIMIZE: how
+    /// the program's window comes up (a VIO window as PMVIOWIN makes it;
+    /// a PM program's first main window, Rs2TakeStartControl).
+    control: u32,
 }
 
 /// Read STARTDATA (pointers are 16:16 for the 16-bit API).
@@ -94,6 +102,7 @@ fn read_start_data(c: &Ctx, at: u32) -> Result<StartData, u32> {
         session_type: ty,
         trace: u16_at(6) != 0,
         inherit: u16_at(28) == 1,
+        control: u16_at(40) as u32 & (SSF_CONTROL_MAXIMIZE | SSF_CONTROL_MINIMIZE),
     })
 }
 
@@ -206,7 +215,7 @@ fn is_mz_only(path: &str) -> bool {
 /// Start a DOS session for DosExecPgm of a DOS program: unrelated, in
 /// the foreground, windowed as the caller is.
 pub fn start_dos_session(c: &Ctx, path: &str, inputs: &str, env: Vec<String>) -> Result<(u32, u32, u32), u32> {
-    let sd = StartData { related: false, background: false, title: None, name: None, inputs: String::new(), termq: None, env: None, session_type: SSF_TYPE_DEFAULT, trace: false, inherit: false };
+    let sd = StartData { related: false, background: false, title: None, name: None, inputs: String::new(), termq: None, env: None, session_type: SSF_TYPE_DEFAULT, trace: false, inherit: false, control: 0 };
     start_dos(c, &sd, Some(path.to_string()), inputs, env)
 }
 
@@ -232,6 +241,7 @@ fn start_dos(c: &Ctx, sd: &StartData, path: Option<String>, inputs: &str, env: V
     let parent_pid = sd.related.then_some(c.process.pid);
     let sid = session::create(title, caller_session, parent_pid, sd.termq.clone());
     session::expect_leader(sid);
+    session::set_start_control(sid, sd.control);
     session::make_windowable(sid, windowed);
     crate::vdm::register(sid);
     let args = if inputs.is_empty() { prog.clone() } else { alloc::format!("{prog} {inputs}") };
@@ -298,7 +308,7 @@ fn start_winos2(c: &Ctx, sd: &StartData, mut env: Vec<String>) -> Result<(u32, u
         env.retain(|e| !e.to_ascii_uppercase().starts_with("WINOS2_SEAMLESS="));
         env.push(String::from("WINOS2_SEAMLESS=1"));
     }
-    let mut sd2 = StartData { related: sd.related, background: sd.background, title: sd.title.clone(), name: None, inputs: String::new(), termq: sd.termq.clone(), env: None, session_type: if seamless { SSF_TYPE_WINDOWEDVDM } else { SSF_TYPE_VDM }, trace: false, inherit: false };
+    let mut sd2 = StartData { related: sd.related, background: sd.background, title: sd.title.clone(), name: None, inputs: String::new(), termq: sd.termq.clone(), env: None, session_type: if seamless { SSF_TYPE_WINDOWEDVDM } else { SSF_TYPE_VDM }, trace: false, inherit: false, control: sd.control };
     if sd2.title.is_none() {
         sd2.title = Some(String::from(if seamless { "WIN-OS/2" } else { "WIN-OS/2 Full Screen" }));
     }
@@ -359,6 +369,7 @@ fn start(c: &Ctx, sd: StartData) -> Result<(u32, u32, u32), u32> {
     }
     let sid = session::create(title, caller_session, parent_pid, sd.termq.clone());
     session::expect_leader(sid);
+    session::set_start_control(sid, sd.control);
     if windowed {
         session::make_windowed(sid);
     }
@@ -381,6 +392,7 @@ fn start(c: &Ctx, sd: StartData) -> Result<(u32, u32, u32), u32> {
             return Err(e);
         }
     };
+    child.start_control.store(sd.control, Ordering::Relaxed);
     session::set_leader(sid, child.pid);
     let mut rc = 0;
     if windowed {

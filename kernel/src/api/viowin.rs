@@ -32,6 +32,10 @@ const VS_ACTIVATE: u32 = 0x02;
 const VS_WINDOWABLE: u32 = 0x04;
 const VS_PM: u32 = 0x08;
 const VS_FOREGROUND: u32 = 0x10;
+/// The session was started maximized / minimized (STARTDATA PgmControl):
+/// its window comes up so.
+const VS_MAXIMIZE: u32 = 0x20;
+const VS_MINIMIZE: u32 = 0x40;
 
 /// RS2VIOSTATE.flags
 const ST_CURSOR: u32 = 0x01;
@@ -113,6 +117,13 @@ pub fn query_sessions(c: &mut Ctx) -> u32 {
         }
         if sid == activate {
             f |= VS_ACTIVATE;
+        }
+        let ctl = session::start_control(sid);
+        if ctl & 2 != 0 {
+            f |= VS_MAXIMIZE;
+        }
+        if ctl & 4 != 0 {
+            f |= VS_MINIMIZE;
         }
         list.push((sid, f, title));
     }

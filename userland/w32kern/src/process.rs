@@ -42,9 +42,15 @@ fn quoted(p: &[u8]) -> Vec<u8> {
 }
 
 /// The environment variable that carries a show state (SW_*) to a
-/// program started from the desktop or by CreateProcess: rs2's
-/// STARTUPINFO.wShowWindow. PMWP sets it for shortcuts.
+/// program started by CreateProcess: rs2's STARTUPINFO.wShowWindow.
 const SHOW_VAR: &[u8] = b"RS2_SHOWWINDOW";
+
+unsafe extern "C" {
+    /// The STARTDATA PgmControl the program's session was started with
+    /// (SSF_CONTROL_MAXIMIZE 2, SSF_CONTROL_MINIMIZE 4), once.
+    #[link_name = "RS2API.28"]
+    fn Rs2TakeStartControl() -> u32;
+}
 
 pub fn init() {
     let (mut tib, mut pib) = (core::ptr::null_mut(), core::ptr::null_mut());
@@ -73,9 +79,20 @@ pub fn init() {
     // The starter's STARTUPINFO show state travels as SHOW_VAR (a
     // shortcut's "Run" setting, CreateProcess's wShowWindow); the
     // program does not see it, and its own children do not inherit it.
-    let show = env.iter().position(|e| key_of(e).eq_ignore_ascii_case(SHOW_VAR)).map_or(0, |i| {
+    let var = env.iter().position(|e| key_of(e).eq_ignore_ascii_case(SHOW_VAR)).map(|i| {
         let e = env.remove(i);
         e[SHOW_VAR.len() + 1..].iter().take_while(|c| c.is_ascii_digit()).fold(0u32, |n, &c| n * 10 + (c - b'0') as u32)
+    });
+    // A session started maximized or minimized (STARTDATA PgmControl:
+    // the desktop starts shortcuts so) is SW_SHOWMAXIMIZED or
+    // SW_SHOWMINNOACTIVE; taking it keeps PMWIN from applying it again.
+    let ctl = unsafe { Rs2TakeStartControl() };
+    let show = var.unwrap_or(if ctl & 4 != 0 {
+        7
+    } else if ctl & 2 != 0 {
+        3
+    } else {
+        0
     });
     P.with(|x| {
         x.show = show;

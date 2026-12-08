@@ -98,13 +98,15 @@ pub fn open(obj: usize, path: &[u8]) {
     }
     if !is_dir(&l.path) && matches!(extension(&l.path).as_slice(), b"EXE" | b"COM" | b"CMD" | b"BAT") {
         let dir = if l.dir.is_empty() { split_path(&l.path).0 } else { l.dir.clone() };
-        // The shortcut's "Run" state goes to the program as its
-        // STARTUPINFO's (W32KERN reads RS2_SHOWWINDOW).
-        let env = match l.show {
-            0 | 1 => Vec::new(),
-            s => alloc::format!("RS2_SHOWWINDOW={s}\0").into_bytes(),
+        // The shortcut's "Run" state: STARTDATA PgmControl, which an
+        // OS/2 program's window (PMWIN, PMVIOWIN) and a Win32 program's
+        // STARTUPINFO (W32KERN) follow.
+        let control = match l.show {
+            3 => 2,              // SSF_CONTROL_MAXIMIZE
+            2 | 6 | 7 | 11 => 4, // SSF_CONTROL_MINIMIZE
+            _ => 0,
         };
-        launch::start_env(&l.path, &l.args, &dir, &title, launch::PROG_DEFAULT, &env);
+        launch::start_ctl(&l.path, &l.args, &dir, &title, launch::PROG_DEFAULT, b"", control);
         return;
     }
     // A folder or a document: as its own object opens.

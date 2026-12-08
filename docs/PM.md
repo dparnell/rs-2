@@ -92,8 +92,13 @@ rs2's own DLLs (applications never import it):
 - `Rs2PowerControl(ulFunc, ulParam, pBuf, cb)` (27): the processor power
   plan (ARCHITECTURE.md "Power management"), for the Power object and
   POWERCFG.
+- `Rs2TakeStartControl()` (28): the caller's STARTDATA PgmControl
+  (SSF_CONTROL_MAXIMIZE 2, SSF_CONTROL_MINIMIZE 4) when it leads a
+  session started so, once. PMWIN applies it to the program's first main
+  window (a shortcut's Run setting, WIN32.md); W32KERN makes it the
+  STARTUPINFO show state.
 
-RS2API ordinals: 1-7 and 20-27 PM (above), 10-16 windowed VIO sessions
+RS2API ordinals: 1-7 and 20-28 PM (above), 10-16 windowed VIO sessions
 (see [Windowed VIO sessions](#windowed-vio-sessions-os2-window)), 100
 performance counters, 200-221 sockets (docs/NETWORK.md), 500-501 AVIO
 (see [AVIO](#avio-vio-presentation-spaces-in-windows)).

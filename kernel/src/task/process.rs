@@ -141,6 +141,10 @@ pub struct Process {
     /// A detached process (EXEC_BACKGROUND, `DETACH`), or one it started:
     /// it has no session of its own in front.
     pub background: core::sync::atomic::AtomicBool,
+    /// STARTDATA PgmControl (SSF_CONTROL_MAXIMIZE / MINIMIZE) of the
+    /// session it leads, until PM takes it for its first main window
+    /// (Rs2TakeStartControl).
+    pub start_control: AtomicU32,
     /// Modules loaded with DosLoadModule (with use counts).
     pub loaded: SpinLock<Vec<(Arc<Module>, u32)>>,
     /// Logical video buffer (VioGetBuf), 0 if none.
@@ -500,6 +504,7 @@ pub fn exec(p: ExecParams<'_>) -> Result<Arc<Process>, u32> {
         terms_started: core::sync::atomic::AtomicBool::new(false),
         detached: core::sync::atomic::AtomicBool::new(p.detached),
         background: core::sync::atomic::AtomicBool::new(false),
+        start_control: AtomicU32::new(0),
         loaded: SpinLock::new(Vec::new()),
         searches: SpinLock::new(alloc::collections::BTreeMap::new()),
         lvb: SpinLock::new(0),

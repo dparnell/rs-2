@@ -192,6 +192,9 @@ struct VioSession {
 
 const VS_WINDOWED: u32 = 0x01;
 const VS_ACTIVATE: u32 = 0x02;
+/// Started maximized / minimized (STARTDATA PgmControl).
+const VS_MAXIMIZE: u32 = 0x20;
+const VS_MINIMIZE: u32 = 0x40;
 
 const ST_CURSOR: u32 = 0x01;
 const ST_BLINK: u32 = 0x02;
@@ -960,7 +963,19 @@ fn create_window(s: &VioSession) -> Option<usize> {
     let w = &wins()[i];
     w.register();
     if w.windowed {
-        unsafe { WinShowWindow(frame, 1) };
+        // As the session was started: a shortcut's Run setting.
+        let fl = if s.flags & VS_MINIMIZE != 0 {
+            SWP_SHOW | 0x0400 // SWP_MINIMIZE
+        } else if s.flags & VS_MAXIMIZE != 0 {
+            SWP_SHOW | 0x0800 | 0x0080 // SWP_MAXIMIZE | SWP_ACTIVATE
+        } else {
+            0
+        };
+        if fl != 0 {
+            unsafe { WinSetWindowPos(frame, 0, 0, 0, 0, 0, fl) };
+        } else {
+            unsafe { WinShowWindow(frame, 1) };
+        }
     }
     Some(i)
 }

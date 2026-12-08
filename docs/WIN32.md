@@ -1576,17 +1576,24 @@ Its Shortcut settings page edits the target, parameters, working
 directory, comment and Run state (normal window, maximized, minimized;
 written back into the file; a new target brings its icon).
 
-A shortcut's Run state reaches the program as STARTUPINFO's show state.
-PMWP starts the target with `RS2_SHOWWINDOW=<SW_*>` added to its
-environment; W32KERN takes it out at start-up (the program and its own
-children do not see it) and GetStartupInfo reports it as
-STARTF_USESHOWWINDOW and wShowWindow, so a CRT's WinMain nCmdShow and
-Delphi's CmdShow are the shortcut's. CreateProcess passes a
-STARTF_USESHOWWINDOW state to its child the same way (WinExec's too).
-W32USER's ShowWindow uses it as Windows does: SW_SHOWDEFAULT is the
-starter's state (else SW_SHOWNORMAL), and so is the first SW_SHOW or
-SW_SHOWNORMAL of a captioned top-level window. OS/2 programs started from
-a shortcut ignore it. `SHOWWIN.EXE` (win32test) shows a window as it was
+A shortcut's Run state is STARTDATA's PgmControl: PMWP starts the
+target with SSF_CONTROL_MAXIMIZE or SSF_CONTROL_MINIMIZE. The kernel
+keeps it for the session and its leading process. An OS/2 window
+(windowed VIO session) comes up so (PMVIOWIN sees it as RS2VIOSESSION's
+VS_MAXIMIZE / VS_MINIMIZE). A PM program's first main window (a
+top-level frame of its own with a title bar, shown neither minimized
+nor maximized) does too: PMWIN takes the state with
+Rs2TakeStartControl (RS2API 28), once per process. A Win32 program's
+W32KERN takes it at start-up and GetStartupInfo reports it as
+STARTF_USESHOWWINDOW with wShowWindow SW_SHOWMAXIMIZED or
+SW_SHOWMINNOACTIVE, so a CRT's WinMain nCmdShow and Delphi's CmdShow
+are the shortcut's. CreateProcess passes a STARTF_USESHOWWINDOW state
+to its child (WinExec's too) as `RS2_SHOWWINDOW=<SW_*>` in the child's
+environment, which W32KERN takes out at start-up (the program and its
+own children do not see it). W32USER's ShowWindow uses the state as
+Windows does: SW_SHOWDEFAULT is the starter's state (else
+SW_SHOWNORMAL), and so is the first SW_SHOW or SW_SHOWNORMAL of a
+captioned top-level window. `SHOWWIN.EXE` (win32test) shows a window as it was
 started and logs what it was given; `SHOWWIN n` starts itself through
 CreateProcess with show state n.
 PMWIN's file icons read a 32-bit Windows program's (PE) icon groups too

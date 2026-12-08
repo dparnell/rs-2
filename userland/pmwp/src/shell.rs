@@ -57,7 +57,7 @@ fn run_startup_cmd() {
     let mut info = [0u8; 64];
     // FIL_STANDARD
     if unsafe { os2::DosQueryPathInfo(path.as_ptr(), 1, info.as_mut_ptr(), 24) } == 0 {
-        crate::launch::start_session(&path[..path.len() - 1], b"", b"", b"STARTUP.CMD", 0, b"");
+        crate::launch::start_session(&path[..path.len() - 1], b"", b"", b"STARTUP.CMD", 0, b"", 0);
     }
 }
 

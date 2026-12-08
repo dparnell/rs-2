@@ -174,6 +174,14 @@ pub fn rs2_query_processes(c: &mut Ctx) -> u32 {
     out.len() as u32
 }
 
+/// Rs2TakeStartControl() (28): the caller's STARTDATA PgmControl
+/// (SSF_CONTROL_MAXIMIZE 2, SSF_CONTROL_MINIMIZE 4) when it leads a
+/// session started so, once: PMWIN asks as the program's first main
+/// window is shown.
+pub fn rs2_take_start_control(c: &mut Ctx) -> u32 {
+    c.process.start_control.swap(0, core::sync::atomic::Ordering::Relaxed)
+}
+
 /// Rs2KillProcess(pid) (26): end any process (not only a descendant,
 /// as DosKillProcess): the rescue screen's way out of a hang.
 pub fn rs2_kill_process(c: &mut Ctx) -> u32 {

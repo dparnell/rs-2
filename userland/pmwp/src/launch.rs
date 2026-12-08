@@ -32,7 +32,13 @@ pub fn start(exe: &[u8], params: &[u8], dir: &[u8], title: &[u8], progc: u32) ->
 /// object's PROGDETAILS pszEnvironment without its final NUL) added to
 /// the shell's environment, replacing a variable of the same name.
 pub fn start_env(exe: &[u8], params: &[u8], dir: &[u8], title: &[u8], progc: u32, env: &[u8]) -> u32 {
-    let rc = start_session(exe, params, dir, title, progc, env);
+    start_ctl(exe, params, dir, title, progc, env, 0)
+}
+
+/// `start_env` with STARTDATA PgmControl `control` (SSF_CONTROL_MAXIMIZE,
+/// SSF_CONTROL_MINIMIZE): how the program's window comes up.
+pub fn start_ctl(exe: &[u8], params: &[u8], dir: &[u8], title: &[u8], progc: u32, env: &[u8], control: u16) -> u32 {
+    let rc = start_session(exe, params, dir, title, progc, env, control);
     if rc != 0 {
         report(exe, rc);
     }
@@ -114,7 +120,18 @@ fn env_block(extra: &[u8]) -> Option<Vec<u8>> {
     Some(b)
 }
 
-pub fn start_session(exe: &[u8], params: &[u8], dir: &[u8], title: &[u8], progc: u32, env: &[u8]) -> u32 {
+/// STARTDATA up to the initial window position (length 50): with
+/// PgmControl.
+#[repr(C, packed)]
+struct StartDataCtl {
+    sd: os2::StartData,
+    icon_file: *const u8,
+    pgm_handle: u32,
+    pgm_control: u16,
+    init: [u16; 4],
+}
+
+pub fn start_session(exe: &[u8], params: &[u8], dir: &[u8], title: &[u8], progc: u32, env: &[u8], control: u16) -> u32 {
     let up = exe.to_ascii_uppercase();
     let dos = progc == PROG_VDM || progc == PROG_WINDOWEDVDM;
     let batch = !dos && (up.ends_with(b".CMD") || up.ends_with(b".BAT"));
@@ -163,7 +180,7 @@ pub fn start_session(exe: &[u8], params: &[u8], dir: &[u8], title: &[u8], progc:
     let env = crate::wincfg::session_env(progc, env);
     let env = env_block(&env);
     let sd = os2::StartData {
-        length: core::mem::size_of::<os2::StartData>() as u16,
+        length: core::mem::size_of::<StartDataCtl>() as u16,
         related: 0,
         fgbg: 0,
         trace: 0,
@@ -176,7 +193,8 @@ pub fn start_session(exe: &[u8], params: &[u8], dir: &[u8], title: &[u8], progc:
         session_type,
     };
     let (mut sid, mut pid) = (0, 0);
-    let rc = unsafe { os2::DosStartSession(&sd, &mut sid, &mut pid) };
+    let sd = StartDataCtl { sd, icon_file: core::ptr::null(), pgm_handle: 0, pgm_control: control, init: [0; 4] };
+    let rc = unsafe { os2::DosStartSession(&sd.sd, &mut sid, &mut pid) };
     // ERROR_SMG_START_IN_BACKGROUND is not an error.
     if rc == 457 { 0 } else { rc }
 }
