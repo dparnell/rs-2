@@ -43,7 +43,7 @@
 //! WCPRETTYCLOCK=YES|NO, WCDRIVES=ALL|C,D,... (the disks the monitor
 //! offers, chosen on the Monitors page as on IBM's); Lockup asks first (IBM's only asks before shut
 //! down, though its setting is "confirm lockup and shutdown"); the Desktop
-//! and Assistance menus go one folder deep (deeper folders open).
+//! and Assistance menus cascade into nested folders (up to eight deep).
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
@@ -1394,53 +1394,77 @@ fn folder_objects(f: usize, max: usize) -> Vec<usize> {
     v
 }
 
-/// Folders a menu lists one level into (the others open).
+/// Folders a menu cascades into (the others open).
 fn cascades(x: usize) -> bool {
     wps::is(x, "WPFolder") && !wps::is(x, "WPDrives") && !wps::is(x, "WPNetwork") && !wps::is(x, "WPDesktop")
 }
 
-/// Pop up a menu of folder `f`'s objects above (or below) item `it`.
-fn folder_menu(b: usize, f: usize, it: Hit) {
-    bars()[b].list.clear();
-    let mut titles: Vec<(Vec<u8>, u16, Option<Vec<(Vec<u8>, u16)>>)> = Vec::new();
-    let mut objs = folder_objects(f, 60);
+/// How deep folder menus nest (deeper folders open), and the most objects
+/// one menu tree lists (its template's size is a 16-bit count).
+const MENU_DEPTH: usize = 8;
+const MENU_OBJECTS: usize = 600;
+
+/// One object of a folder menu: its title, command and, for a folder,
+/// its "Open" line and its own objects.
+struct Node {
+    title: Vec<u8>,
+    id: u16,
+    sub: Option<(Vec<u8>, Vec<Node>)>,
+}
+
+/// Folder `f`'s objects as menu nodes, sorted by title, folders nested
+/// `depth` levels more.
+fn folder_nodes(b: usize, f: usize, depth: usize, chain: &mut Vec<usize>) -> Vec<Node> {
+    let left = MENU_OBJECTS.saturating_sub(bars()[b].list.len());
+    let mut objs = folder_objects(f, left.min(60));
     objs.sort_by_key(|&x| menu_title(x).to_ascii_uppercase());
+    let mut out = Vec::new();
     for x in objs {
+        if bars()[b].list.len() >= MENU_OBJECTS {
+            break;
+        }
         let id = (CMD_LIST as usize + bars()[b].list.len()) as u16;
         bars()[b].list.push(x);
-        let sub = if cascades(x) {
-            let mut inner = folder_objects(x, 40);
-            inner.sort_by_key(|&y| menu_title(y).to_ascii_uppercase());
-            let mut v = Vec::new();
-            for y in inner {
-                let id = (CMD_LIST as usize + bars()[b].list.len()) as u16;
-                bars()[b].list.push(y);
-                v.push((menu_title(y), id));
-            }
-            Some(v)
+        let title = menu_title(x);
+        // A folder inside itself (a link back up) opens rather than nests.
+        let sub = if depth > 0 && cascades(x) && !chain.contains(&x) {
+            chain.push(x);
+            let kids = folder_nodes(b, x, depth - 1, chain);
+            chain.pop();
+            Some(([&b"Open "[..], &title].concat(), kids))
         } else {
             None
         };
-        titles.push((menu_title(x), id, sub));
+        out.push(Node { title, id, sub });
     }
-    let mut items: Vec<Menu> = Vec::new();
-    // Folders: the folder itself first in its submenu (it opens).
-    let opens: Vec<Vec<u8>> = titles.iter().map(|(t, _, _)| [&b"Open "[..], t].concat()).collect();
-    for (k, (t, id, sub)) in titles.iter().enumerate() {
-        match sub {
-            Some(v) => {
-                let mut s = alloc::vec![Menu::Item(*id, &opens[k], true), Menu::Sep];
-                for (st, sid) in v {
-                    s.push(Menu::Item(*sid, st, true));
+    out
+}
+
+/// Menu items of `nodes`: a folder's submenu has the folder itself first
+/// (it opens), then its objects.
+fn node_items(nodes: &[Node]) -> Vec<Menu<'_>> {
+    nodes
+        .iter()
+        .map(|n| match &n.sub {
+            Some((open, kids)) => {
+                let mut s = alloc::vec![Menu::Item(n.id, open, true)];
+                if !kids.is_empty() {
+                    s.push(Menu::Sep);
+                    s.extend(node_items(kids));
                 }
-                if v.is_empty() {
-                    s.pop();
-                }
-                items.push(Menu::Sub(t, s));
+                Menu::Sub(&n.title, s)
             }
-            None => items.push(Menu::Item(*id, t, true)),
-        }
-    }
+            None => Menu::Item(n.id, &n.title, true),
+        })
+        .collect()
+}
+
+/// Pop up a menu of folder `f`'s objects above (or below) item `it`,
+/// folders cascading into submenus of their own.
+fn folder_menu(b: usize, f: usize, it: Hit) {
+    bars()[b].list.clear();
+    let nodes = folder_nodes(b, f, MENU_DEPTH, &mut alloc::vec![f]);
+    let mut items = node_items(&nodes);
     if items.is_empty() {
         items.push(Menu::Check(0xffff, b"(empty)", false));
     }
