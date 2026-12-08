@@ -963,6 +963,8 @@ pub const WIN32_MODULES: &[(&str, &str)] = &[
     ("COMCTL32", "W32CCTL"),
     ("WSOCK32", "W32SOCK"),
     ("WS2_32", "W32SOCK"),
+    // MSWSOCK's TransmitFile (the JDK's nio.dll) is W32SOCK's.
+    ("MSWSOCK", "W32SOCK"),
     ("SHELL32", "W32SHELL"),
     // The rich edit control, 1.0 and 2.0 (userland/w32rich).
     ("RICHED32", "W32RICH"),

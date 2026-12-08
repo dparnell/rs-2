@@ -67,6 +67,8 @@ unsafe extern "stdcall" {
     pub fn CloseHandle(h: u32) -> i32;
     #[link_name = "W32KERN.WaitForMultipleObjectsEx"]
     pub fn WaitForMultipleObjectsEx(n: u32, h: *const u32, all: i32, ms: u32, alertable: i32) -> u32;
+    #[link_name = "W32KERN.ReadFile"]
+    pub fn ReadFile(h: u32, buf: *mut u8, n: u32, read: *mut u32, ov: u32) -> i32;
     #[link_name = "W32USER.PostMessageW"]
     pub fn PostMessageW(h: u32, m: u32, w: u32, l: u32) -> i32;
     #[link_name = "W32USER.IsWindow"]

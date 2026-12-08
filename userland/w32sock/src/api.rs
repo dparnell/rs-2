@@ -302,3 +302,74 @@ pub unsafe extern "stdcall" fn inet_addr(s: *const u8) -> u32 {
 pub extern "stdcall" fn inet_ntoa(a: u32) -> *const u8 {
     tcpipcore::inet::inet_ntoa(a)
 }
+
+/// MSWSOCK's TransmitFile(socket, file, bytes, per send, overlapped,
+/// buffers, flags): the head buffer, the file (from the overlapped's
+/// offset, else the file's position; `bytes` 0: to its end), the tail,
+/// sent here before it returns (an overlapped call is done at once).
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn TransmitFile(s: u32, file: u32, bytes: u32, _per_send: u32, ov: *mut u32, bufs: *const u32, _flags: u32) -> i32 {
+    let send_all = |p: *const u8, n: u32| -> bool {
+        let mut off = 0u32;
+        while off < n {
+            let r = unsafe { send(s, p.add(off as usize), (n - off) as i32, 0) };
+            if r <= 0 {
+                return false;
+            }
+            off += r as u32;
+        }
+        true
+    };
+    let (head, head_n, tail, tail_n) = if bufs.is_null() {
+        (0, 0, 0, 0)
+    } else {
+        unsafe { (bufs.read(), bufs.add(1).read(), bufs.add(2).read(), bufs.add(3).read()) }
+    };
+    if head != 0 && !send_all(head as *const u8, head_n) {
+        return 0;
+    }
+    let mut total = head_n;
+    if file != 0 {
+        let mut pos = if ov.is_null() { None } else { Some(unsafe { (ov.add(2).read() as u64) | ((ov.add(3).read() as u64) << 32) }) };
+        let mut left = if bytes == 0 { u32::MAX } else { bytes };
+        let mut buf = alloc::vec![0u8; 65536];
+        while left > 0 {
+            let want = left.min(buf.len() as u32);
+            let mut got = 0u32;
+            // A positioned read: an OVERLAPPED of our own with the offset.
+            let mut o = [0u32; 5];
+            let op = match pos {
+                Some(p) => {
+                    o[2] = p as u32;
+                    o[3] = (p >> 32) as u32;
+                    o.as_mut_ptr() as u32
+                }
+                None => 0,
+            };
+            if unsafe { crate::ReadFile(file, buf.as_mut_ptr(), want, &mut got, op) } == 0 || got == 0 {
+                break;
+            }
+            if !send_all(buf.as_ptr(), got) {
+                return 0;
+            }
+            total = total.wrapping_add(got);
+            left = if bytes == 0 { left } else { left - got };
+            pos = pos.map(|p| p + got as u64);
+        }
+    }
+    if tail != 0 && !send_all(tail as *const u8, tail_n) {
+        return 0;
+    }
+    total = total.wrapping_add(tail_n);
+    if !ov.is_null() {
+        unsafe {
+            ov.write(0);
+            ov.add(1).write(total);
+            let ev = ov.add(4).read();
+            if ev != 0 {
+                crate::SetEvent(ev & !1);
+            }
+        }
+    }
+    1
+}
