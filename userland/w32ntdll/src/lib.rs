@@ -54,6 +54,14 @@ unsafe extern "C" {
     fn Rs2DebugTrace(psz: *const u8) -> u32;
     #[link_name = "DOSCALLS.227"]
     fn DosScanEnv(name: *const u8, value: *mut *const u8) -> u32;
+    #[link_name = "DOSCALLS.306"]
+    fn DosQueryMem(p: u32, size: *mut u32, flags: *mut u32) -> u32;
+}
+
+/// Can 8 bytes at `p` be read (committed and readable)?
+unsafe fn readable(p: u32) -> bool {
+    let (mut size, mut flags) = (8u32, 0u32);
+    p > 0x10000 && unsafe { DosQueryMem(p, &mut size, &mut flags) } == 0 && flags & 0x11 == 0x11 && size >= 8
 }
 
 /// W32EXC=1 in the environment: every RaiseException on the serial log
@@ -68,7 +76,7 @@ unsafe fn log_raise(code: u32, eip: u32, info: &[u32; 15], n: u32, ebp: u32) {
     unsafe {
         if ON == 2 {
             let mut v: *const u8 = core::ptr::null();
-            ON = if DosScanEnv(b"W32EXC\0".as_ptr(), &mut v) == 0 && !v.is_null() && *v != b'0' { if *v == b'2' { 3 } else { 1 } } else { 0 };
+            ON = if DosScanEnv(b"W32EXC\0".as_ptr(), &mut v) == 0 && !v.is_null() && *v != b'0' { match *v { b'2' => 3, b'3' => 4, _ => 1 } } else { 0 };
         }
         if ON == 0 {
             return;
@@ -136,6 +144,19 @@ unsafe fn log_raise(code: u32, eip: u32, info: &[u32; 15], n: u32, ebp: u32) {
             // _CxxThrowException's frame: where it was called from.
             b.extend_from_slice(b" from ");
             hex(&mut b, ((ebp + 4) as *const u32).read());
+            // And the frames above that one, while EBP chains go up.
+            let mut f = ebp;
+            for _ in 0..6 {
+                let next = (f as *const u32).read();
+                // (A frame further up the same stack: code without frame
+                // pointers leaves EBP holding anything.)
+                if next <= f || next - f > 0x10_0000 || next & 3 != 0 || !readable(next) {
+                    break;
+                }
+                f = next;
+                b.push(b'<');
+                hex(&mut b, ((f + 4) as *const u32).read());
+            }
         }
         if code == 0xe06d_7363 && n >= 3 && ok(info[2]) {
             let cta = ((info[2] + 12) as *const u32).read();
@@ -170,7 +191,7 @@ unsafe fn log_raise(code: u32, eip: u32, info: &[u32; 15], n: u32, ebp: u32) {
         }
         b.push(0);
         Rs2DebugTrace(b.as_ptr());
-        EXC_VERBOSE = (ON == 3) as u8;
+        EXC_VERBOSE = match ON { 3 => 1, 4 => 3, _ => 0 };
     }
 }
 
@@ -220,6 +241,8 @@ pub const STATUS_INVALID_DISPOSITION: u32 = 0xC000_0026;
 
 const DISPOSITION_CONTINUE_EXECUTION: u32 = 0;
 const DISPOSITION_CONTINUE_SEARCH: u32 = 1;
+const DISPOSITION_NESTED_EXCEPTION: u32 = 2;
+const DISPOSITION_COLLIDED_UNWIND: u32 = 3;
 
 const END_OF_CHAIN: u32 = 0xffff_ffff;
 
@@ -325,6 +348,39 @@ core::arch::global_asm!(
     "push dword ptr [ebp+12]",
     "call dword ptr [ebp+8]",
     "lea esp, [ebp-12]",
+    "pop edi",
+    "pop esi",
+    "pop ebx",
+    "pop ebp",
+    "ret",
+    // rs2_exec_handler(handler, rec, frame, ctx, dc, guard): handler(rec,
+    // frame, ctx, dc) with a registration of our own at the head of the
+    // chain while it runs ({next, guard, frame}), as Windows's
+    // RtlpExecuteHandlerForException/ForUnwind: an exception raised in
+    // the handler meets the guard first, and MSVC's _UnwindNestedFrames,
+    // which puts the head it found back after unwinding, puts back that
+    // registration and not one of the program's own (which would make the
+    // chain a loop).
+    ".globl rs2_exec_handler",
+    "rs2_exec_handler:",
+    "push ebp",
+    "mov ebp, esp",
+    "push ebx",
+    "push esi",
+    "push edi",
+    "push dword ptr [ebp+16]",
+    "push dword ptr [ebp+28]",
+    "push dword ptr fs:[0]",
+    "mov fs:[0], esp",
+    "push dword ptr [ebp+24]",
+    "push dword ptr [ebp+20]",
+    "push dword ptr [ebp+16]",
+    "push dword ptr [ebp+12]",
+    "call dword ptr [ebp+8]",
+    "lea esp, [ebp-24]",
+    "pop ecx",
+    "mov fs:[0], ecx",
+    "add esp, 8",
     "pop edi",
     "pop esi",
     "pop ebx",
@@ -444,6 +500,7 @@ core::arch::global_asm!(
 );
 
 unsafe extern "C" {
+    fn rs2_exec_handler(f: u32, rec: u32, frame: u32, ctx: u32, dc: u32, guard: u32) -> u32;
     fn rs2_call4(f: u32, a: u32, b: u32, c: u32, d: u32) -> u32;
     fn rs2_w32_kidispatch();
 }
@@ -843,13 +900,30 @@ unsafe fn dispatch(rec: *mut ExceptionRecord, ctx: *mut Context) -> ! {
     unsafe {
         let mut frame = teb_u32(teb::EXCEPTION_LIST);
         let mut dc: u32 = 0;
+        let mut nested: u32 = 0;
         while frame != END_OF_CHAIN && frame != 0 {
             if !frame_ok(frame) {
                 (*rec).flags |= 0x08; // EXCEPTION_STACK_INVALID
                 break;
             }
             let handler = (frame as *const u32).add(1).read();
-            let r = call(handler, rec as u32, frame, ctx as u32, &mut dc as *mut u32 as u32);
+            if frame == nested {
+                (*rec).flags &= !EXCEPTION_NESTED_CALL;
+                nested = 0;
+            }
+            let r = rs2_exec_handler(handler, rec as u32, frame, ctx as u32, &mut dc as *mut u32 as u32, guard_for_exception as *const () as u32);
+            if EXC_VERBOSE == 3 {
+                let mut b: Vec<u8> = Vec::new();
+                b.extend_from_slice(b"w32:   frame");
+                for (t, v) in [(&b" "[..], frame), (b" handler ", handler), (b" -> ", r)] {
+                    b.extend_from_slice(t);
+                    for i in (0..8).rev() {
+                        b.push(b"0123456789ABCDEF"[(v >> (4 * i)) as usize & 15]);
+                    }
+                }
+                b.push(0);
+                Rs2DebugTrace(b.as_ptr());
+            }
             match r {
                 DISPOSITION_CONTINUE_EXECUTION => {
                     if (*rec).flags & EXCEPTION_NONCONTINUABLE != 0 {
@@ -859,12 +933,24 @@ unsafe fn dispatch(rec: *mut ExceptionRecord, ctx: *mut Context) -> ! {
                     Rs2W32Continue(ctx);
                 }
                 DISPOSITION_CONTINUE_SEARCH => {}
-                _ => {
-                    // ExceptionNestedException and the others: go on
-                    // searching (the nested frame logic is not here).
+                DISPOSITION_NESTED_EXCEPTION => {
+                    // Raised in a handler (of an earlier dispatch, whose
+                    // frame `dc` is): the frames up to that one are
+                    // searched as part of a nested call.
+                    (*rec).flags |= EXCEPTION_NESTED_CALL;
+                    if dc > nested {
+                        nested = dc;
+                    }
                 }
+                _ => {}
             }
-            frame = (frame as *const u32).read();
+            let next = (frame as *const u32).read();
+            if next != END_OF_CHAIN && next <= frame {
+                // A chain that goes down the stack (or loops) ends here.
+                (*rec).flags |= 0x08; // EXCEPTION_STACK_INVALID
+                break;
+            }
+            frame = next;
         }
         // Nobody: the unhandled exception filter.
         let f = TOP_FILTER.load(Ordering::Acquire);
@@ -885,6 +971,33 @@ unsafe fn dispatch(rec: *mut ExceptionRecord, ctx: *mut Context) -> ! {
         Rs2W32Unhandled(rec, ctx);
         loop {}
     }
+}
+
+/// The registration rs2_exec_handler puts in front of a handler called
+/// for an exception: an exception raised inside that handler is a nested
+/// one (ExceptionNestedException), its dispatch told of the frame being
+/// handled ([reg+8]). An unwind passing it goes on (as Windows's).
+extern "C" fn guard_for_exception(rec: *mut ExceptionRecord, reg: u32, _ctx: u32, dc: *mut u32) -> u32 {
+    unsafe {
+        if (*rec).flags & (EXCEPTION_UNWINDING | EXCEPTION_EXIT_UNWIND) != 0 {
+            return DISPOSITION_CONTINUE_SEARCH;
+        }
+        *dc = ((reg + 8) as *const u32).read();
+    }
+    DISPOSITION_NESTED_EXCEPTION
+}
+
+/// The registration in front of a handler called while unwinding: an
+/// unwind that meets it collided with this one (ExceptionCollidedUnwind),
+/// told of the frame this one had got to.
+extern "C" fn guard_for_unwind(rec: *mut ExceptionRecord, reg: u32, _ctx: u32, dc: *mut u32) -> u32 {
+    unsafe {
+        if (*rec).flags & (EXCEPTION_UNWINDING | EXCEPTION_EXIT_UNWIND) == 0 {
+            return DISPOSITION_CONTINUE_SEARCH;
+        }
+        *dc = ((reg + 8) as *const u32).read();
+    }
+    DISPOSITION_COLLIDED_UNWIND
 }
 
 /// A handler did something not allowed (continued a noncontinuable
@@ -920,7 +1033,12 @@ pub extern "stdcall" fn RtlUnwind(target: u32, _target_ip: u32, rec: *mut Except
                 break;
             }
             let handler = (frame as *const u32).add(1).read();
-            call(handler, rec as u32, frame, &mut ctx as *mut Context as u32, &mut dc as *mut u32 as u32);
+            let r = rs2_exec_handler(handler, rec as u32, frame, &mut ctx as *mut Context as u32, &mut dc as *mut u32 as u32, guard_for_unwind as *const () as u32);
+            if r == DISPOSITION_COLLIDED_UNWIND {
+                // This unwind ran into an earlier one, which had got as
+                // far as `dc`: go on from there.
+                frame = dc;
+            }
             let next = (frame as *const u32).read();
             set_teb_u32(teb::EXCEPTION_LIST, next);
             frame = next;
