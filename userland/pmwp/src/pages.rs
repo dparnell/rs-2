@@ -516,6 +516,8 @@ extern "C" fn type_proc(h: u32, msg: u32, a: u32, b: u32) -> u32 {
 extern "C" fn df_add_pages(o: usize, nb: u32) -> u32 {
     som::call_parent(wps::ccd("WPDataFile"), wps::cd("WPObject"), m::WPObject::wpAddSettingsPages, &[o, nb as usize]);
     wps::call("WPDataFile", m::WPDataFile::wpAddFileTypePage, &[o, nb as usize]);
+    // A Windows shortcut's own page, first.
+    crate::lnk::add_page(o, nb);
     1
 }
 

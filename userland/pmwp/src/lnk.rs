@@ -2,7 +2,9 @@
 //! one runs its target (a program, with the shortcut's arguments and
 //! working directory) or opens it (a folder or document, as its object
 //! does). The icon is PMWIN's (the target's, or the shortcut's icon
-//! location). Win32 installers make them (W32SHELL's ShellLink).
+//! location). Win32 installers make them (W32SHELL's ShellLink). The
+//! Shortcut settings page edits the target, its parameters and working
+//! directory, and the comment.
 
 use alloc::vec::Vec;
 
@@ -45,10 +47,28 @@ fn env(name: &[u8]) -> Option<Vec<u8>> {
     None
 }
 
+fn write(path: &[u8], data: &[u8]) -> bool {
+    let c = z(path);
+    let (mut hf, mut act) = (0u32, 0u32);
+    // Replace or create; deny write, write only.
+    if unsafe { os2::DosOpen(c.as_ptr(), &mut hf, &mut act, 0, 0, 0x12, 0x21, core::ptr::null_mut()) } != 0 {
+        return false;
+    }
+    let mut n = 0u32;
+    let ok = unsafe { os2::DosWrite(hf, data.as_ptr(), data.len() as u32, &mut n) } == 0 && n as usize == data.len();
+    unsafe { os2::DosClose(hf) };
+    ok
+}
+
+/// The shortcut as it is in its file (%NAME%s as they are).
+pub fn link_of(path: &[u8]) -> Option<shlink::Link> {
+    shlink::parse(&read(path)?)
+}
+
 /// The shortcut's target, arguments and working directory, with their
 /// %NAME%s filled in.
 pub fn target(path: &[u8]) -> Option<shlink::Link> {
-    let mut l = shlink::parse(&read(path)?)?;
+    let mut l = link_of(path)?;
     let boot = crate::desktop::boot_drive();
     for s in [&mut l.path, &mut l.args, &mut l.dir, &mut l.icon] {
         *s = shlink::expand_env(s, env, boot);
@@ -85,5 +105,97 @@ pub fn open(obj: usize, path: &[u8]) {
     let o = wps::object_from_path(&l.path);
     if o != 0 {
         obj::call(m::WPObject::wpViewObject, &[o, 0, OPEN_DEFAULT as usize, 0]);
+    }
+}
+
+// ---- The Shortcut settings page ----
+
+const ID_TARGET: u16 = 480;
+const ID_ARGS: u16 = 481;
+const ID_DIR: u16 = 482;
+const ID_DESC: u16 = 483;
+const FIELDS: [u16; 4] = [ID_TARGET, ID_ARGS, ID_DIR, ID_DESC];
+
+fn field(l: &mut shlink::Link, id: u16) -> &mut Vec<u8> {
+    match id {
+        ID_TARGET => &mut l.path,
+        ID_ARGS => &mut l.args,
+        ID_DIR => &mut l.dir,
+        _ => &mut l.desc,
+    }
+}
+
+extern "C" fn page_proc(h: u32, msg: u32, a: u32, b: u32) -> u32 {
+    match msg {
+        WM_INITDLG => {
+            unsafe { WinSetWindowULong(h, QWL_USER, b) };
+            let mut l = wps::path_of(b as usize).and_then(|p| link_of(&p)).unwrap_or_default();
+            for id in FIELDS {
+                unsafe { WinSendDlgItemMsg(h, id as u32, EM_SETTEXTLIMIT, 259, 0) };
+                set_item_text(h, id as u32, field(&mut l, id));
+            }
+            0
+        }
+        WM_DESTROY => {
+            let o = unsafe { WinQueryWindowULong(h, QWL_USER) } as usize;
+            if let Some(p) = (o != 0).then(|| wps::path_of(o)).flatten() {
+                save(o, &p, h);
+            }
+            unsafe { WinDefDlgProc(h, msg, a, b) }
+        }
+        WM_COMMAND => 0,
+        _ => unsafe { WinDefDlgProc(h, msg, a, b) },
+    }
+}
+
+/// Write the page's fields into the .lnk file when they changed; a new
+/// target brings its icon.
+fn save(o: usize, path: &[u8], h: u32) {
+    let old = link_of(path);
+    let mut l = old.clone().unwrap_or_default();
+    for id in FIELDS {
+        *field(&mut l, id) = item_text(h, id as u32).trim_ascii().to_vec();
+    }
+    if old.as_ref() == Some(&l) {
+        return;
+    }
+    if old.is_none() && l.path.is_empty() {
+        return;
+    }
+    if l.show == 0 {
+        l.show = 1;
+    }
+    let new_target = old.as_ref().is_none_or(|x| x.path != l.path || x.icon != l.icon);
+    if !write(path, &shlink::build(&l)) {
+        message(owner(), b"The shortcut could not be saved.", &obj::title(o), MB_OK | MB_ERROR);
+        return;
+    }
+    if new_target {
+        obj::d(o).icon = 0;
+        crate::view::changed(o);
+    }
+}
+
+/// A data file's Shortcut page, when it is a shortcut.
+pub fn add_page(o: usize, nb: u32) {
+    let Some(p) = wps::path_of(o) else { return };
+    if !is_shortcut(&p) {
+        return;
+    }
+    // ES_AUTOSCROLL | ES_MARGIN
+    let entry = |y: i16, id: u16| item(WC_ENTRYFIELD, b"", WS_VISIBLE | WS_TABSTOP | WS_GROUP | 0x0004 | 0x0008, (8, y, 220, 8), id);
+    let tpl = template(crate::book::page_frame(), alloc::vec![
+        crate::book::label(b"Target (a program, folder or document):", (6, 106, 224)),
+        entry(96, ID_TARGET),
+        crate::book::label(b"Parameters:", (6, 82, 224)),
+        entry(72, ID_ARGS),
+        crate::book::label(b"Working directory:", (6, 58, 224)),
+        entry(48, ID_DIR),
+        crate::book::label(b"Comment:", (6, 34, 224)),
+        entry(24, ID_DESC),
+    ]);
+    let page = crate::book::make_page(nb, page_proc, &tpl, o);
+    if page != 0 {
+        crate::book::insert(o, nb, page, b"~Shortcut\0");
     }
 }

@@ -1572,6 +1572,10 @@ icons and PMWP. A `.lnk` file's icon is its icon location's (that icon
 group of a program), else its target's; opening it starts the target
 program with the shortcut's arguments and working directory, or opens a
 folder or document as its object does, or says the target is missing.
+Its Shortcut settings page edits the target, parameters, working
+directory and comment (written back into the file; a new target brings
+its icon). The window state a shortcut asks for (SW_SHOWMAXIMIZED, ...)
+is kept but not used: the shell does not pass one to Win32 programs yet.
 PMWIN's file icons read a 32-bit Windows program's (PE) icon groups too
 (`os2_exe::res::windows`, which knew only Win16 NE files): Win32
 programs show their own icons. `MKLNK.EXE` (win32test) makes a shortcut
