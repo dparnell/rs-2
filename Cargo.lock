@@ -144,6 +144,10 @@ name = "msgf"
 version = "0.1.0"
 
 [[package]]
+name = "msi"
+version = "0.1.0"
+
+[[package]]
 name = "omflink"
 version = "0.1.0"
 dependencies = [

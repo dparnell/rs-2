@@ -1,0 +1,9 @@
+[package]
+name = "msi"
+description = "no_std: Windows Installer packages: the compound file, the database and its SQL, conditions, formatted strings, and the install engine"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[lib]
+doctest = false
