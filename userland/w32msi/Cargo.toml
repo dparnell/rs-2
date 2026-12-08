@@ -14,3 +14,4 @@ path = "src/lib.rs"
 os2 = { path = "../os2" }
 msi = { path = "../../crates/msi" }
 cab = { path = "../../crates/cab" }
+shlink = { path = "../../crates/shlink" }

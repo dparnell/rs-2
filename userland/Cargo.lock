@@ -1105,6 +1105,7 @@ dependencies = [
  "cab",
  "msi",
  "os2",
+ "shlink",
 ]
 
 [[package]]

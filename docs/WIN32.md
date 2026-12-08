@@ -1577,6 +1577,22 @@ PMWIN's file icons read a 32-bit Windows program's (PE) icon groups too
 programs show their own icons. `MKLNK.EXE` (win32test) makes a shortcut
 through ShellLink for testing.
 
+Installers' shortcuts land on the desktop. Without USERPROFILE (rs2's own
+setup: one user), W32SHELL's Desktop folder (CSIDL_DESKTOPDIRECTORY and
+the common one) is the Workplace Shell's desktop directory,
+`<boot>:\DESKTOP`, and the Start menu is a "Start Menu" folder on it
+(Programs inside); the "All Users" folders are the user's. With a
+USERPROFILE the folders are under it as on Windows. W32MSI's
+CreateShortcuts writes the Shortcut table's `.lnk` files (crates/shlink;
+an Icon table icon goes to `[WindowsFolder]Installer\[ProductCode]\`),
+and RemoveShortcuts deletes them with the package's own empty folder. It
+asks SHGetFolderPath with CSIDL_FLAG_DONT_VERIFY (now honoured), so the
+Start menu folder is made only when something goes in it. The desktop
+shows files that other programs make or delete in its open folders (the
+desktop's included): with no DosFindNotify, a 2-second timer compares
+each open folder with its directory. Long names need a drive that has
+them: on a FAT boot drive "Start Menu" cannot be made (error 206).
+
 W32MSI opens a dialog a NewDialog event brings up where the one it
 replaces was, as Windows Installer does, not at its own HCentering and
 VCentering: Delphi 7's CustomerInformation (the serial number page) has

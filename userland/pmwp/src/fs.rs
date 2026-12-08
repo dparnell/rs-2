@@ -641,6 +641,55 @@ extern "C" fn wpPopulate(obj: usize, _reserved: u32, _path: *const u8, folders_o
     1
 }
 
+// ---- Files that other programs make or delete ----
+//
+// rs2 has no DosFindNotify, so the desktop's timer looks at the open
+// folders' directories (the desktop's among them): a file that came
+// joins the folder's content and views, one that went leaves them, as
+// IBM's shell shows what a command line or a Windows installer did.
+
+pub const TID_SYNC: u32 = 0x5732;
+pub const SYNC_MS: u32 = 2000;
+
+pub fn sync_open_folders() {
+    let mut folders: Vec<usize> = crate::view::wins().iter().filter(|w| w.found.is_none() && w.view != obj::OPEN_SETTINGS && w.obj != 0).map(|w| w.obj).collect();
+    folders.sort_unstable();
+    folders.dedup();
+    for f in folders {
+        if wps::is(f, "WPFolder") && fo(f).populated == 2 {
+            sync_folder(f);
+        }
+    }
+}
+
+fn sync_folder(folder: usize) {
+    let p = path(folder);
+    if p.is_empty() || !is_dir(&p) {
+        return;
+    }
+    let names: Vec<Vec<u8>> = list_dir(&p).into_iter().filter(|(_, attr)| attr & 0x02 == 0).map(|(n, _)| join(&p, &n)).collect();
+    // Gone: file system objects of this directory whose file is not there.
+    let gone: Vec<usize> = content(folder)
+        .iter()
+        .copied()
+        .filter(|&o| wps::path_of(o).is_some_and(|q| eq_nocase(&split_path(&q).0, &p) && !names.iter().any(|n| eq_nocase(n, &q))))
+        .collect();
+    for o in gone {
+        wps::call("WPFolder", m::WPFolder::wpDeleteFromContent, &[folder, o]);
+        wps::unregister(o);
+    }
+    // Come: names without an object in the content.
+    for n in names {
+        if wps::by_path(&n).is_some_and(|o| content(folder).contains(&o)) {
+            continue;
+        }
+        let o = wps::object_from_path(&n);
+        if o != 0 && !content(folder).contains(&o) {
+            wps::call("WPFolder", m::WPFolder::wpAddToContent, &[folder, o]);
+        }
+    }
+}
+
 /// Put back into a folder's content an object that its populate does
 /// not find (on disk or among its abstract objects), without telling the
 /// views: they are filled again after a populate.

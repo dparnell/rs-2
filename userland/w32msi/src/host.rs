@@ -356,11 +356,24 @@ impl Host for Win32Host {
         ok
     }
 
-    fn shortcut(&mut self, path: &str, target: &str, args: &str, _dir: &str, _description: &str, _icon: Option<(&str, i32)>) -> bool {
-        // Shell links are not made yet: the Start menu is the Workplace
-        // Shell's.
-        self.log(&format!("shortcut {} -> {} {} (not made)", path, target, args));
-        true
+    /// A .lnk file (crates/shlink), as W32SHELL's ShellLink writes them.
+    fn shortcut(&mut self, path: &str, target: &str, args: &str, dir: &str, description: &str, icon: Option<(&str, i32)>) -> bool {
+        let ansi = |s: &str| shlink::narrow(&s.encode_utf16().collect::<Vec<u16>>());
+        let link = shlink::Link {
+            path: ansi(target),
+            args: ansi(args),
+            dir: ansi(dir.trim_end_matches('\\')),
+            desc: ansi(description),
+            icon: icon.map(|i| ansi(i.0)).unwrap_or_default(),
+            icon_index: icon.map_or(0, |i| i.1),
+            show: 1,
+            hotkey: 0,
+        };
+        let Some(f) = self.create_file(path) else { return false };
+        let ok = self.write_file(f, &shlink::build(&link));
+        self.close_file(f, 0, 0, 0x20);
+        self.log(&format!("shortcut {} -> {} {}", path, target, args));
+        ok
     }
 
     fn self_register(&mut self, path: &str, register: bool) -> bool {
@@ -487,9 +500,12 @@ pub fn file_version(path: &str) -> Option<(u64, u32)> {
     Some(((ms << 32) | ls, lang))
 }
 
+/// A special folder's path, whether or not it is there yet
+/// (CSIDL_FLAG_DONT_VERIFY): the Start menu's Programs folder is made when
+/// a shortcut goes in it.
 fn folder(csidl: i32) -> Option<String> {
     let mut buf = [0u16; 260];
-    if unsafe { SHGetFolderPathW(0, csidl, 0, 0, buf.as_mut_ptr()) } != 0 {
+    if unsafe { SHGetFolderPathW(0, csidl | 0x4000, 0, 0, buf.as_mut_ptr()) } != 0 {
         return None;
     }
     let s = from_wbuf(&buf);

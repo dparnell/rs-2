@@ -386,6 +386,8 @@ fn make_view(folder: usize, view: u32, title: &[u8], desktop: bool, found: Optio
         unsafe {
             WinSetWindowPos(frame, HWND_BOTTOM, 0, 0, sw, sh, SWP_SIZE | SWP_MOVE | SWP_SHOW | SWP_ZORDER);
             Rs2SetDesktopWindow(frame);
+            // Files other programs make or delete in open folders.
+            WinStartTimer(WinQueryAnchorBlock(HWND_DESKTOP), client, crate::fs::TID_SYNC, crate::fs::SYNC_MS);
         }
     } else {
         if folder != 0 {
@@ -1485,6 +1487,10 @@ extern "C" fn client_proc(h: u32, msg: u32, a: u32, b: u32) -> u32 {
         }
         WM_TIMER if a == crate::minwin::TID_MINWATCH => {
             crate::minwin::check();
+            0
+        }
+        WM_TIMER if a == crate::fs::TID_SYNC => {
+            crate::fs::sync_open_folders();
             0
         }
         WM_TIMER if a == crate::hwmgr::TID_HWMGR => {

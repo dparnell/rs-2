@@ -89,7 +89,8 @@ pub fn standard(se: &mut Session, host: &mut dyn Host, name: &str) -> Option<Ste
         "RemoveIniValues" => write_ini(se, host, false),
         "WriteEnvironmentStrings" => environment(se, host, true),
         "RemoveEnvironmentStrings" => environment(se, host, false),
-        "CreateShortcuts" => shortcuts(se, host),
+        "CreateShortcuts" => shortcuts(se, host, true),
+        "RemoveShortcuts" => shortcuts(se, host, false),
         "SelfRegModules" => self_reg(se, host, true),
         "SelfUnregModules" => self_reg(se, host, false),
         "RegisterProduct" | "PublishProduct" => register_product(se, host),
@@ -111,7 +112,7 @@ pub fn standard(se: &mut Session, host: &mut dyn Host, name: &str) -> Option<Ste
         | "MsiUnpublishAssemblies" | "RegisterClassInfo" | "UnregisterClassInfo" | "RegisterProgIdInfo" | "UnregisterProgIdInfo" | "RegisterExtensionInfo"
         | "UnregisterExtensionInfo" | "RegisterMIMEInfo" | "UnregisterMIMEInfo" | "RegisterTypeLibraries" | "UnregisterTypeLibraries" | "RegisterComPlus"
         | "UnregisterComPlus" | "InstallODBC" | "RemoveODBC" | "InstallServices" | "StartServices" | "StopServices" | "DeleteServices" | "RegisterFonts"
-        | "UnregisterFonts" | "SetAllUsers" | "MsiConfigureServices" | "MsiInstallDRM" | "MsiUnpublishAssembly" | "CreateUserAccounts" | "RemoveShortcuts" => {
+        | "UnregisterFonts" | "SetAllUsers" | "MsiConfigureServices" | "MsiInstallDRM" | "MsiUnpublishAssembly" | "CreateUserAccounts" => {
             host.log(&format!("{}: nothing to do on rs2", name));
             ERROR_SUCCESS
         }
@@ -845,43 +846,85 @@ fn environment(se: &mut Session, host: &mut dyn Host, install: bool) -> u32 {
     ERROR_SUCCESS
 }
 
-fn shortcuts(se: &mut Session, host: &mut dyn Host) -> u32 {
-    let rows: Vec<(String, String, String, String, String, String, i32, String)> = se
+/// CreateShortcuts (`install`) and RemoveShortcuts: the Shortcut table's
+/// .lnk files for the components installed or going away. An icon from
+/// the Icon table is written where Windows Installer keeps them,
+/// `[WindowsFolder]Installer\[ProductCode]\<name>`.
+fn shortcuts(se: &mut Session, host: &mut dyn Host, install: bool) -> u32 {
+    struct Row {
+        dir: String,
+        name: String,
+        comp: String,
+        target: String,
+        args: String,
+        desc: String,
+        icon: String,
+        index: i32,
+        wkdir: String,
+    }
+    let rows: Vec<Row> = se
         .db
         .rows("Shortcut")
-        .map(|r| {
-            (
-                r.s("Directory_").to_string(),
-                r.s("Name").to_string(),
-                r.s("Component_").to_string(),
-                r.s("Target").to_string(),
-                r.s("Arguments").to_string(),
-                r.s("Description").to_string(),
-                r.int("IconIndex").unwrap_or(0),
-                r.s("WkDir").to_string(),
-            )
+        .map(|r| Row {
+            dir: r.s("Directory_").to_string(),
+            name: r.s("Name").to_string(),
+            comp: r.s("Component_").to_string(),
+            target: r.s("Target").to_string(),
+            args: r.s("Arguments").to_string(),
+            desc: r.s("Description").to_string(),
+            icon: r.s("Icon_").to_string(),
+            index: r.int("IconIndex").unwrap_or(0),
+            wkdir: r.s("WkDir").to_string(),
         })
         .collect();
-    for (dir, name, comp, target, args, desc, icon, wkdir) in rows {
-        if se.components.get(&comp).map(|x| x.action) != Some(ST_LOCAL) {
+    let want = if install { ST_LOCAL } else { ST_ABSENT };
+    for r in rows {
+        if se.components.get(&r.comp).map(|x| x.action) != Some(want) {
             continue;
         }
-        let Some(d) = se.dirs.get(&dir).map(|x| x.0.clone()) else { continue };
+        let Some(d) = se.dirs.get(&r.dir).map(|x| x.0.clone()) else { continue };
+        let path = format!("{}{}.lnk", d, long_name(&r.name));
+        if !install {
+            host.delete_file(&path);
+            // The package's own folder too, once it is empty (its Start
+            // menu folder), not a system folder (DesktopFolder,
+            // ProgramMenuFolder).
+            if !r.dir.ends_with("Folder") {
+                host.remove_dir(&d);
+            }
+            continue;
+        }
         // The target: a feature (advertised) is the component's key file;
         // else formatted text.
-        let t = if se.features.contains_key(&target) {
-            let kp = se.components[&comp].keypath.clone();
+        let t = if se.features.contains_key(&r.target) {
+            let kp = se.components[&r.comp].keypath.clone();
             se.file_target(&kp).unwrap_or_default()
         } else {
-            se.format(Some(&*host), &target)
+            se.format(Some(&*host), &r.target)
         };
-        let wd = if wkdir.is_empty() { String::new() } else { se.dirs.get(&wkdir).map(|x| x.0.clone()).unwrap_or_default() };
+        let wd = if r.wkdir.is_empty() { String::new() } else { se.dirs.get(&r.wkdir).map(|x| x.0.clone()).unwrap_or_default() };
         host.create_dir(&d);
-        let path = format!("{}{}.lnk", d, long_name(&name));
-        let args = se.format(Some(&*host), &args);
-        host.shortcut(&path, &t, &args, &wd, &desc, Some((&t, icon)));
+        let args = se.format(Some(&*host), &r.args);
+        let desc = se.format(Some(&*host), &r.desc);
+        let icon = if r.icon.is_empty() { None } else { icon_file(se, host, &r.icon) };
+        host.shortcut(&path, &t, &args, &wd, &desc, icon.as_deref().map(|i| (i, r.index)));
     }
     ERROR_SUCCESS
+}
+
+/// An Icon table entry as a file (written once).
+fn icon_file(se: &mut Session, host: &mut dyn Host, name: &str) -> Option<String> {
+    let dir = format!("{}Installer\\{}\\", se.get("WindowsFolder"), se.get("ProductCode"));
+    let path = format!("{}{}", dir, name);
+    if host.exists(&path) {
+        return Some(path);
+    }
+    let data = se.db.rows("Icon").find(|r| r.s("Name") == name).and_then(|r| se.db.stream(r.get("Data")))?;
+    host.create_dir(&dir);
+    let f = host.create_file(&path)?;
+    let ok = host.write_file(f, &data);
+    host.close_file(f, 0, 0, 0x20);
+    ok.then_some(path)
 }
 
 fn self_reg(se: &mut Session, host: &mut dyn Host, register: bool) -> u32 {

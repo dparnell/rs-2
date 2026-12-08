@@ -150,9 +150,26 @@ pub fn join(a: &[u8], b: &[u8]) -> Vec<u8> {
     v
 }
 
-/// The user's profile (USERPROFILE), where the user's folders are.
+/// The user's profile (USERPROFILE), where the user's folders are;
+/// without one, the Windows directory.
 pub fn profile() -> Vec<u8> {
-    env(b"USERPROFILE").unwrap_or_else(|| b"C:\\WIN32".to_vec())
+    env(b"USERPROFILE").unwrap_or_else(windows_dir)
+}
+
+/// Without USERPROFILE (rs2's own setup: one user, the Workplace Shell's
+/// desktop), the Windows desktop is the Workplace Shell's desktop folder
+/// (`<boot>:\\DESKTOP`) and the Start menu a folder on it: shortcuts that
+/// installers make show there. None with a USERPROFILE, or before the
+/// shell has made its desktop.
+fn wps_desktop() -> Option<Vec<u8>> {
+    if env(b"USERPROFILE").is_some() {
+        return None;
+    }
+    let mut d = 3u32;
+    // QSV_BOOT_DRIVE
+    unsafe { os2::DosQuerySysInfo(5, 5, &mut d, 4) };
+    let p = alloc::vec![b'A' + d as u8 - 1, b':', b'\\', b'D', b'E', b'S', b'K', b'T', b'O', b'P'];
+    exists(&p).then_some(p)
 }
 
 fn windows_dir() -> Vec<u8> {
@@ -180,8 +197,12 @@ fn program_files() -> Vec<u8> {
     env(b"ProgramFiles").unwrap_or_else(|| b"C:\\Program Files".to_vec())
 }
 
-/// The "All Users" profile: beside the user's.
+/// The "All Users" profile: beside the user's (the user's own when there
+/// is no USERPROFILE: rs2 has one user).
 fn all_users() -> Vec<u8> {
+    if env(b"USERPROFILE").is_none() {
+        return profile();
+    }
     let p = profile();
     let parent = match p.iter().rposition(|&c| c == b'\\') {
         Some(i) if i > 2 => p[..i].to_vec(),
@@ -193,10 +214,12 @@ fn all_users() -> Vec<u8> {
 /// A special folder's path (CSIDL_*), if it is in the file system.
 pub fn special_path(csidl: u32) -> Option<Vec<u8>> {
     let p = profile();
-    let start = join(&p, b"Start Menu");
-    let common_start = join(&all_users(), b"Start Menu");
+    let wps = wps_desktop();
+    let desktop = wps.clone().unwrap_or_else(|| join(&p, b"Desktop"));
+    let start = wps.as_ref().map_or_else(|| join(&p, b"Start Menu"), |d| join(d, b"Start Menu"));
+    let common_start = if wps.is_some() { start.clone() } else { join(&all_users(), b"Start Menu") };
     Some(match csidl & 0xff {
-        0x00 | 0x10 => join(&p, b"Desktop"),                          // DESKTOP, DESKTOPDIRECTORY
+        0x00 | 0x10 => desktop,                                       // DESKTOP, DESKTOPDIRECTORY
         0x02 => join(&start, b"Programs"),                            // PROGRAMS
         0x05 => join(&p, b"My Documents"),                            // PERSONAL
         0x06 => join(&p, b"Favorites"),                               // FAVORITES
@@ -212,7 +235,7 @@ pub fn special_path(csidl: u32) -> Option<Vec<u8>> {
         0x16 => common_start,                                         // COMMON_STARTMENU
         0x17 => join(&common_start, b"Programs"),                     // COMMON_PROGRAMS
         0x18 => join(&join(&common_start, b"Programs"), b"Startup"),  // COMMON_STARTUP
-        0x19 => join(&all_users(), b"Desktop"),                       // COMMON_DESKTOPDIRECTORY
+        0x19 => if wps.is_some() { desktop } else { join(&all_users(), b"Desktop") }, // COMMON_DESKTOPDIRECTORY
         0x1a => join(&p, b"Application Data"),                        // APPDATA
         0x1b => join(&p, b"PrintHood"),                               // PRINTHOOD
         0x1c => join(&join(&p, b"Local Settings"), b"Application Data"), // LOCAL_APPDATA
@@ -387,7 +410,8 @@ fn special_for(csidl: u32, create: bool) -> Option<Vec<u8>> {
             make_dirs(&p);
         }
     }
-    exists(&p).then_some(p)
+    // CSIDL_FLAG_DONT_VERIFY: the path, there or not.
+    (csidl & 0x4000 != 0 || exists(&p)).then_some(p)
 }
 
 #[unsafe(no_mangle)]

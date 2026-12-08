@@ -241,8 +241,9 @@ impl host::Host for TestHost {
     fn set_environment(&mut self, _: &str, _: Option<&str>, _: bool) -> bool {
         true
     }
-    fn shortcut(&mut self, _: &str, _: &str, _: &str, _: &str, _: &str, _: Option<(&str, i32)>) -> bool {
-        true
+    /// The "shortcut" is a text file: target, then description.
+    fn shortcut(&mut self, path: &str, target: &str, _: &str, _: &str, desc: &str, _: Option<(&str, i32)>) -> bool {
+        std::fs::write(self.path(path), format!("{target}\n{desc}")).is_ok()
     }
     fn self_register(&mut self, _: &str, _: bool) -> bool {
         true
@@ -305,4 +306,117 @@ fn install_jdk_package() {
     let tools = out.join("E/JDK/tools.zip");
     assert_eq!(std::fs::metadata(&tools).unwrap().len(), 265090803);
     std::fs::remove_dir_all(&out).ok();
+}
+
+/// A package made here (SQL) with a Start menu and a desktop shortcut:
+/// CreateShortcuts makes them, RemoveShortcuts (REMOVE=ALL) takes them
+/// away. MSI_SHORTCUT_OUT=file also saves the package (for MSIEXEC).
+#[test]
+fn shortcuts_install_and_remove() {
+    let mut db = Database::default();
+    let sql = |db: &mut Database, s: &str| {
+        let mut v = View::open(db, s).unwrap_or_else(|e| panic!("{s}: {e}"));
+        v.execute(db, &[]).unwrap_or_else(|e| panic!("{s}: {e}"));
+    };
+    for s in [
+        "CREATE TABLE `Property` (`Property` CHAR(72) NOT NULL, `Value` CHAR(0) NOT NULL PRIMARY KEY `Property`)",
+        "CREATE TABLE `Directory` (`Directory` CHAR(72) NOT NULL, `Directory_Parent` CHAR(72), `DefaultDir` CHAR(255) NOT NULL PRIMARY KEY `Directory`)",
+        "CREATE TABLE `Component` (`Component` CHAR(72) NOT NULL, `ComponentId` CHAR(38), `Directory_` CHAR(72) NOT NULL, `Attributes` SHORT NOT NULL, `Condition` CHAR(255), `KeyPath` CHAR(72) PRIMARY KEY `Component`)",
+        "CREATE TABLE `Feature` (`Feature` CHAR(38) NOT NULL, `Feature_Parent` CHAR(38), `Title` CHAR(64), `Description` CHAR(255), `Display` SHORT, `Level` SHORT NOT NULL, `Directory_` CHAR(72), `Attributes` SHORT NOT NULL PRIMARY KEY `Feature`)",
+        "CREATE TABLE `FeatureComponents` (`Feature_` CHAR(38) NOT NULL, `Component_` CHAR(72) NOT NULL PRIMARY KEY `Feature_`, `Component_`)",
+        "CREATE TABLE `Shortcut` (`Shortcut` CHAR(72) NOT NULL, `Directory_` CHAR(72) NOT NULL, `Name` CHAR(128) NOT NULL, `Component_` CHAR(72) NOT NULL, `Target` CHAR(72) NOT NULL, `Arguments` CHAR(255), `Description` CHAR(255), `Hotkey` SHORT, `Icon_` CHAR(72), `IconIndex` SHORT, `ShowCmd` SHORT, `WkDir` CHAR(72) PRIMARY KEY `Shortcut`)",
+        "CREATE TABLE `InstallExecuteSequence` (`Action` CHAR(72) NOT NULL, `Condition` CHAR(255), `Sequence` SHORT PRIMARY KEY `Action`)",
+        "INSERT INTO `Property` (`Property`, `Value`) VALUES ('ProductCode', '{5C7A0C11-2E2B-4C55-9B1E-0A5C1D2E3F40}')",
+        "INSERT INTO `Property` (`Property`, `Value`) VALUES ('ProductName', 'rs2 Shortcut Test')",
+        "INSERT INTO `Property` (`Property`, `Value`) VALUES ('ProductVersion', '1.0.0')",
+        "INSERT INTO `Property` (`Property`, `Value`) VALUES ('Manufacturer', 'rs2')",
+        "INSERT INTO `Property` (`Property`, `Value`) VALUES ('ProductLanguage', '1033')",
+        "INSERT INTO `Directory` (`Directory`, `Directory_Parent`, `DefaultDir`) VALUES ('TARGETDIR', '', 'SourceDir')",
+        "INSERT INTO `Directory` (`Directory`, `Directory_Parent`, `DefaultDir`) VALUES ('ProgramFilesFolder', 'TARGETDIR', '.')",
+        "INSERT INTO `Directory` (`Directory`, `Directory_Parent`, `DefaultDir`) VALUES ('INSTALLDIR', 'ProgramFilesFolder', 'SCTEST|Shortcut Test')",
+        "INSERT INTO `Directory` (`Directory`, `Directory_Parent`, `DefaultDir`) VALUES ('ProgramMenuFolder', 'TARGETDIR', '.')",
+        "INSERT INTO `Directory` (`Directory`, `Directory_Parent`, `DefaultDir`) VALUES ('MenuDir', 'ProgramMenuFolder', 'SCMENU|Shortcut Test')",
+        "INSERT INTO `Directory` (`Directory`, `Directory_Parent`, `DefaultDir`) VALUES ('DesktopFolder', 'TARGETDIR', '.')",
+        "INSERT INTO `Component` (`Component`, `ComponentId`, `Directory_`, `Attributes`, `Condition`, `KeyPath`) VALUES ('Main', '{5C7A0C11-2E2B-4C55-9B1E-0A5C1D2E3F41}', 'INSTALLDIR', 0, '', '')",
+        "INSERT INTO `Feature` (`Feature`, `Feature_Parent`, `Title`, `Description`, `Display`, `Level`, `Directory_`, `Attributes`) VALUES ('Main', '', 'Main', '', 1, 1, 'INSTALLDIR', 0)",
+        "INSERT INTO `FeatureComponents` (`Feature_`, `Component_`) VALUES ('Main', 'Main')",
+        "INSERT INTO `Shortcut` (`Shortcut`, `Directory_`, `Name`, `Component_`, `Target`, `Arguments`, `Description`, `Hotkey`, `Icon_`, `IconIndex`, `ShowCmd`, `WkDir`) VALUES ('Menu', 'MenuDir', 'GUI32|GUI32 Test', 'Main', '[WindowsVolume]RS2\\GUI32.EXE', '', 'GUI32 from an MSI', 0, '', 0, 1, '')",
+        "INSERT INTO `Shortcut` (`Shortcut`, `Directory_`, `Name`, `Component_`, `Target`, `Arguments`, `Description`, `Hotkey`, `Icon_`, `IconIndex`, `ShowCmd`, `WkDir`) VALUES ('Desk', 'DesktopFolder', 'RS2|RS2 Folder', 'Main', '[WindowsVolume]RS2', '', '', 0, '', 0, 1, 'INSTALLDIR')",
+    ] {
+        sql(&mut db, s);
+    }
+    for (a, n) in [
+        ("CostInitialize", 800),
+        ("FileCost", 900),
+        ("CostFinalize", 1000),
+        ("InstallValidate", 1400),
+        ("InstallInitialize", 1500),
+        ("ProcessComponents", 1600),
+        ("RemoveShortcuts", 3200),
+        ("RemoveFolders", 3600),
+        ("CreateFolders", 3700),
+        ("CreateShortcuts", 4500),
+        ("RegisterProduct", 6100),
+        ("PublishFeatures", 6300),
+        ("PublishProduct", 6400),
+        ("InstallFinalize", 6600),
+    ] {
+        sql(&mut db, &format!("INSERT INTO `InstallExecuteSequence` (`Action`, `Condition`, `Sequence`) VALUES ('{a}', '', {n})"));
+    }
+    db.summary.props.insert(summary::PID_TEMPLATE, summary::Prop::Str("Intel;1033".into()));
+    db.summary.props.insert(summary::PID_REVNUMBER, summary::Prop::Str("{5C7A0C11-2E2B-4C55-9B1E-0A5C1D2E3F42}".into()));
+    db.summary.props.insert(summary::PID_PAGECOUNT, summary::Prop::I4(200));
+    db.summary.props.insert(summary::PID_WORDCOUNT, summary::Prop::I4(2));
+    let bytes = db.save();
+    if let Ok(p) = std::env::var("MSI_SHORTCUT_OUT") {
+        std::fs::write(p, &bytes).unwrap();
+    }
+    let out = std::env::temp_dir().join(format!("msisc-{}", std::process::id()));
+    let mut h = TestHost { out: out.clone(), src: out.join("S"), files: Vec::new(), reg: Default::default(), log: Vec::new(), messages: 0 };
+    let sys: Vec<(String, String)> = [
+        ("VersionNT", "501"),
+        ("ProgramFilesFolder", "C:\\Program Files\\"),
+        ("ProgramMenuFolder", "C:\\DESKTOP\\Start Menu\\Programs\\"),
+        ("DesktopFolder", "C:\\DESKTOP\\"),
+        ("WindowsFolder", "C:\\WIN32\\"),
+        ("WindowsVolume", "C:\\"),
+        ("ROOTDRIVE", "C:\\"),
+        ("Privileged", "1"),
+        ("AdminUser", "1"),
+    ]
+    .iter()
+    .map(|(a, b)| (a.to_string(), b.to_string()))
+    .collect();
+    let run = |h: &mut TestHost, props: &[(String, String)]| {
+        let mut se = Session::new(Database::open(&bytes).unwrap(), "S:\\sc.msi", &sys, props);
+        se.ui_level = 2;
+        se.start_action("INSTALL");
+        let mut step = se.run(h, 0);
+        loop {
+            match step {
+                Step::Done(r) => break r,
+                _ => {
+                    se.resume(h, 0);
+                }
+            }
+            step = se.run(h, 0);
+        }
+    };
+    assert_eq!(run(&mut h, &[]), 0);
+    let menu = out.join("C/DESKTOP/Start Menu/Programs/Shortcut Test/GUI32 Test.lnk");
+    let desk = out.join("C/DESKTOP/RS2 Folder.lnk");
+    let l = shlink_parse(&std::fs::read(&menu).unwrap_or_else(|_| panic!("no {menu:?}; log {:?}", h.log)));
+    assert_eq!(l.0, "C:\\RS2\\GUI32.EXE");
+    assert_eq!(l.1, "GUI32 from an MSI");
+    assert!(desk.exists());
+    assert_eq!(run(&mut h, &[("REMOVE".into(), "ALL".into())]), 0);
+    assert!(!menu.exists() && !desk.exists(), "log {:?}", h.log);
+    assert!(!menu.parent().unwrap().exists());
+    std::fs::remove_dir_all(&out).ok();
+}
+
+fn shlink_parse(b: &[u8]) -> (String, String) {
+    let s = String::from_utf8_lossy(b).to_string();
+    let (a, b) = s.split_once('\n').unwrap_or((&s, ""));
+    (a.to_string(), b.to_string())
 }
