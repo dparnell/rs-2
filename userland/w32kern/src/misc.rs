@@ -414,3 +414,69 @@ pub extern "stdcall" fn MulDiv(a: i32, b: i32, c: i32) -> i32 {
     let q = if p >= 0 { (p + c / 2) / c } else { (p - c / 2) / c };
     i32::try_from(q).unwrap_or(-1)
 }
+
+/// The DLL search path's extra directory: rs2 searches LIBPATH and the
+/// program's directory, so it is noted nowhere.
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn SetDllDirectoryA(_dir: *const u8) -> i32 {
+    1
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn SetDllDirectoryW(_dir: *const u16) -> i32 {
+    1
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn SetDefaultDllDirectories(_flags: u32) -> i32 {
+    1
+}
+
+/// The UI language list rs2 gives (Get*PreferredUILanguages): US English,
+/// by name ("en-US") or, with MUI_LANGUAGE_ID (4), by number ("0409"), as
+/// a double-null-terminated list.
+unsafe fn ui_languages(flags: u32, count: *mut u32, buf: *mut u16, size: *mut u32) -> i32 {
+    let s: &[u8] = if flags & 4 != 0 { b"0409\0\0" } else { b"en-US\0\0" };
+    if size.is_null() {
+        crate::set_error(87);
+        return 0;
+    }
+    unsafe {
+        if !count.is_null() {
+            *count = 1;
+        }
+        let have = *size as usize;
+        *size = s.len() as u32;
+        if buf.is_null() {
+            return 1;
+        }
+        if have < s.len() {
+            crate::set_error(122);
+            return 0;
+        }
+        for (i, &c) in s.iter().enumerate() {
+            *buf.add(i) = c as u16;
+        }
+    }
+    1
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn GetThreadPreferredUILanguages(flags: u32, count: *mut u32, buf: *mut u16, size: *mut u32) -> i32 {
+    unsafe { ui_languages(flags, count, buf, size) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn GetUserPreferredUILanguages(flags: u32, count: *mut u32, buf: *mut u16, size: *mut u32) -> i32 {
+    unsafe { ui_languages(flags, count, buf, size) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn GetSystemPreferredUILanguages(flags: u32, count: *mut u32, buf: *mut u16, size: *mut u32) -> i32 {
+    unsafe { ui_languages(flags, count, buf, size) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn GetProcessPreferredUILanguages(flags: u32, count: *mut u32, buf: *mut u16, size: *mut u32) -> i32 {
+    unsafe { ui_languages(flags, count, buf, size) }
+}

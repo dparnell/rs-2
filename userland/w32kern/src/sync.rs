@@ -1024,3 +1024,26 @@ pub extern "stdcall" fn DisableThreadLibraryCalls(_h: u32) -> i32 {
 pub extern "stdcall" fn SetThreadDescription(_h: u32, _name: *const u16) -> u32 {
     0
 }
+
+// Fiber-local storage: rs2 has no fibers, so a thread's FLS is its TLS
+// (the slot's callback is not run when the thread ends).
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn FlsAlloc(_callback: u32) -> u32 {
+    TlsAlloc()
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn FlsFree(i: u32) -> i32 {
+    TlsFree(i)
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn FlsGetValue(i: u32) -> u32 {
+    TlsGetValue(i)
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn FlsSetValue(i: u32, v: u32) -> i32 {
+    TlsSetValue(i, v)
+}

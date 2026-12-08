@@ -55,6 +55,21 @@ fn device(name: &[u8]) -> Option<u32> {
     }
 }
 
+/// W32FILE=1 in the environment: every CreateFile that fails on the
+/// serial log, with its path and error.
+fn file_trace() -> bool {
+    static ON: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(2);
+    let v = ON.load(core::sync::atomic::Ordering::Relaxed);
+    if v != 2 {
+        return v == 1;
+    }
+    let mut b = [0u8; 4];
+    let n = unsafe { crate::process::GetEnvironmentVariableA(b"W32FILE\0".as_ptr(), b.as_mut_ptr(), 4) };
+    let on = n != 0 && b[0] != b'0';
+    ON.store(on as u8, core::sync::atomic::Ordering::Relaxed);
+    on
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn CreateFileA(name: *const u8, access: u32, share: u32, sa: *const u32, disposition: u32, flags: u32, _template: u32) -> u32 {
     let n = unsafe { cstr(name) };
@@ -109,6 +124,9 @@ pub unsafe extern "stdcall" fn CreateFileA(name: *const u8, access: u32, share: 
             (ERROR_OPEN_FAILED, _) => err::FILE_NOT_FOUND,
             (r, _) => win_error(r),
         };
+        if file_trace() {
+            crate::trace(alloc::format!("w32: CreateFile {} (access {access:#x}, disposition {disposition}) failed: OS/2 {rc}, error {e}", core::str::from_utf8(n).unwrap_or("?")).as_bytes());
+        }
         return fail(e, INVALID_HANDLE_VALUE);
     }
     // OPEN_ALWAYS and CREATE_ALWAYS say whether the file was there.

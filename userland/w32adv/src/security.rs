@@ -545,3 +545,35 @@ pub extern "stdcall" fn SetFileSecurityW(_file: u32, _info: u32, _sd: u32) -> i3
 pub extern "stdcall" fn SetKernelObjectSecurity(_h: u32, _info: u32, _sd: u32) -> i32 {
     TRUE
 }
+
+/// An SDDL string as a security descriptor: rs2 enforces none, so any
+/// string gives an empty self-relative one (revision 1, SE_SELF_RELATIVE,
+/// no owner, group or ACLs) in LocalAlloc memory.
+unsafe fn sddl_sd(s: *const u8, out: *mut u32, len: *mut u32) -> i32 {
+    if s.is_null() || out.is_null() {
+        return fail(err::INVALID_PARAMETER, FALSE);
+    }
+    let p = unsafe { crate::LocalAlloc(0x40, 20) } as *mut u8;
+    if p.is_null() {
+        return fail(8, FALSE);
+    }
+    unsafe {
+        *p = 1;
+        *(p.add(2) as *mut u16) = 0x8000;
+        *out = p as u32;
+        if !len.is_null() {
+            *len = 20;
+        }
+    }
+    TRUE
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn ConvertStringSecurityDescriptorToSecurityDescriptorA(s: *const u8, _rev: u32, out: *mut u32, len: *mut u32) -> i32 {
+    unsafe { sddl_sd(s, out, len) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn ConvertStringSecurityDescriptorToSecurityDescriptorW(s: *const u16, _rev: u32, out: *mut u32, len: *mut u32) -> i32 {
+    unsafe { sddl_sd(s as *const u8, out, len) }
+}
