@@ -499,7 +499,12 @@ fn install_files(se: &mut Session, host: &mut dyn Host) -> u32 {
             action_data(host, &[&j.source_name, &parent_dir(&j.target).to_string(), &j.size.to_string()]);
             host.create_dir(parent_dir(&j.target));
             if !host.copy_file(&from, &j.target) {
-                se.error(host, MSG_ERROR | 0x10, 1308, &[&from]);
+                // The source missing, or the target not written.
+                if host.exists(&from) {
+                    se.error(host, MSG_ERROR | 0x10, 1304, &[&j.target]);
+                } else {
+                    se.error(host, MSG_ERROR | 0x10, 1308, &[&from]);
+                }
                 return ERROR_INSTALL_FAILURE;
             }
             tick(se, host, j.size as u64);
@@ -573,7 +578,8 @@ fn install_files(se: &mut Session, host: &mut dyn Host) -> u32 {
             done.insert(k);
         }
         if let Some(t) = failed {
-            se.error(host, MSG_ERROR | 0x10, 1305, &[&t]);
+            // The target not made or written (1304, "Error writing to file").
+            se.error(host, MSG_ERROR | 0x10, 1304, &[&t]);
             return ERROR_INSTALL_FAILURE;
         }
         if r.is_err() {

@@ -232,8 +232,24 @@ impl Host for Win32Host {
         let _ = attribs; // read-only files stay writable: installs over them later
     }
 
+    /// A file from the source tree. A CD's files are read-only and the
+    /// copy keeps that: Windows Installer gives an installed file the
+    /// File table's attributes, so a file installed again (by a second
+    /// component, or a reinstall) can be overwritten; rs2 leaves it
+    /// writable.
     fn copy_file(&mut self, from: &str, to: &str) -> bool {
-        unsafe { CopyFileA(az(from).as_ptr(), az(to).as_ptr(), 0) != 0 }
+        let t = az(to);
+        unsafe {
+            SetFileAttributesA(t.as_ptr(), 0x80);
+            if CopyFileA(az(from).as_ptr(), t.as_ptr(), 0) == 0 {
+                return false;
+            }
+            let a = GetFileAttributesW(wz(to).as_ptr());
+            if a != INVALID && a & 1 != 0 {
+                SetFileAttributesA(t.as_ptr(), a & !1);
+            }
+        }
+        true
     }
 
     fn create_dir(&mut self, path: &str) -> bool {

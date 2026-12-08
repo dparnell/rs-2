@@ -95,12 +95,33 @@ pub extern "stdcall" fn IsProcessorFeaturePresent(f: u32) -> i32 {
     matches!(f, 3 | 6 | 8 | 10) as i32
 }
 
-/// The Windows directory: \WIN32 on the boot drive (made when first
-/// asked for). Programs keep INI files there.
+/// The Windows directory (and system directory): the one the WINDIR or
+/// SystemRoot variable names (as Windows sets them), otherwise \WIN32 on
+/// the boot drive; made when first asked for. Programs keep INI files
+/// there, and installers put DLLs with long names there: a boot volume
+/// on FAT keeps 8.3 names (OS/2's rule), so set WINDIR to a directory on
+/// an HPFS or JFS drive there.
 pub fn windows_dir() -> Vec<u8> {
-    let d = crate::file::boot_drive();
-    let mut v = alloc::vec![b'A' + d as u8 - 1];
-    v.extend_from_slice(b":\\WIN32");
+    let named = crate::process::env_get(b"WINDIR").or_else(|| crate::process::env_get(b"SystemRoot"));
+    let mut v = match named.filter(|n| n.len() > 2 && n[1] == b':') {
+        Some(mut n) => {
+            while n.len() > 3 && (n.ends_with(b"\\") || n.ends_with(b"/")) {
+                n.pop();
+            }
+            n
+        }
+        None => {
+            let d = crate::file::boot_drive();
+            let mut v = alloc::vec![b'A' + d as u8 - 1];
+            v.extend_from_slice(b":\\WIN32");
+            v
+        }
+    };
+    v.iter_mut().for_each(|c| {
+        if *c == b'/' {
+            *c = b'\\'
+        }
+    });
     static MADE: AtomicU32 = AtomicU32::new(0);
     if MADE.swap(1, Ordering::Relaxed) == 0 {
         let p = crate::z(&v);
