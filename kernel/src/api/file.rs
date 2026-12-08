@@ -67,8 +67,32 @@ fn check_names(fs: &dyn fs::FileSystem, p: &FullPath) -> Result<(), u32> {
 
 /// Write `len` bytes at user address `buf` (above 4 GB only from 64-bit
 /// callers, `Ctx::uptr`) to handle `hf`.
+/// A file read or write larger than this goes in pieces of it: the kernel
+/// holds what it moves, and a program may move a hundred megabytes at a
+/// time (Oracle's JDK setup writes each of its cabinets in one WriteFile).
+const IO_PIECE: u32 = 1 << 20;
+
+/// `len` bytes moved by `io(offset, n)` a piece at a time, until all are,
+/// one fails or one moves less (the end of the file, a lock, a full disk):
+/// the first error and how many bytes went.
+fn in_pieces(len: u32, mut io: impl FnMut(u32, u32) -> (u32, u32)) -> (u32, u32) {
+    let mut done = 0;
+    while done < len {
+        let want = (len - done).min(IO_PIECE);
+        let (e, n) = io(done, want);
+        done += n;
+        if e != 0 || n < want {
+            return (e, done);
+        }
+    }
+    (0, done)
+}
+
 pub fn write_handle(c: &Ctx, hf: u32, buf: impl Into<u64>, len: u32) -> (u32, u32) {
     let buf: u64 = buf.into();
+    if len > IO_PIECE && matches!(get(c, hf), Some(Handle::File(_))) {
+        return in_pieces(len, |at, n| write_handle(c, hf, buf + at as u64, n));
+    }
     let Some(h) = get(c, hf) else { return (err::INVALID_HANDLE, 0) };
     if let Handle::Drive(d) = &h {
         let Ok(buf) = u32::try_from(buf) else { return (err::INVALID_ADDRESS, 0) };
@@ -136,6 +160,9 @@ pub fn write_handle(c: &Ctx, hf: u32, buf: impl Into<u64>, len: u32) -> (u32, u3
 /// width, as `write_handle`).
 pub fn read_handle(c: &Ctx, hf: u32, buf: impl Into<u64>, len: u32) -> (u32, u32) {
     let buf: u64 = buf.into();
+    if len > IO_PIECE && matches!(get(c, hf), Some(Handle::File(_))) {
+        return in_pieces(len, |at, n| read_handle(c, hf, buf + at as u64, n));
+    }
     let Some(h) = get(c, hf) else { return (err::INVALID_HANDLE, 0) };
     if let Handle::Drive(d) = &h {
         let Ok(buf) = u32::try_from(buf) else { return (err::INVALID_ADDRESS, 0) };
