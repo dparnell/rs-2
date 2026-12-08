@@ -21,7 +21,7 @@ wcl386 -q -bt=nt -bd -l=nt_dll -fe=W32DLL.DLL "$dir/w32dll.c"
 wlib -q -n w32dll.lib +W32DLL.DLL
 mv W32DLL.DLL "$dir/bin/"
 for src in "$dir"/*.c; do
-    case "$(basename "$src")" in mtest.c | gui32.c | adv32.c | regimp.c | regq.c | regsvr32.c | rundll32.c | control.c | tip32.c | gl32.c | msiexec.c | msi32.c | gdithr32.c | caps32.c) continue ;; esac
+    case "$(basename "$src")" in mtest.c | gui32.c | adv32.c | regimp.c | regq.c | regsvr32.c | rundll32.c | control.c | tip32.c | gl32.c | msiexec.c | msi32.c | gdithr32.c | caps32.c | shlw32.c) continue ;; esac
     name=$(basename "$src" .c | tr a-z A-Z)
     imp=
     sys=nt
@@ -79,6 +79,8 @@ if command -v i686-w64-mingw32-gcc >/dev/null 2>&1; then
     i686-w64-mingw32-gcc -O1 -o "$dir/bin/GDITHR32.EXE" "$dir/gdithr32.c" -lgdi32
     # CAPS32: the display's DCs, caps and pixel format (as Java's AWT asks).
     i686-w64-mingw32-gcc -O1 -o "$dir/bin/CAPS32.EXE" "$dir/caps32.c" -lgdi32
+    # SHLW32: SHLWAPI's path and string calls (W32SHLW).
+    i686-w64-mingw32-gcc -O1 -o "$dir/bin/SHLW32.EXE" "$dir/shlw32.c" -lshlwapi
 else
     echo "win32test: MinGW-w64 (i686-w64-mingw32-gcc) not found: no MinGW programs"
 fi

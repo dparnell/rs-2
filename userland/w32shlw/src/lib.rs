@@ -1,0 +1,102 @@
+//! W32SHLW.DLL: SHLWAPI of rs2's Win32 layer (docs/WIN32.md): the path
+//! calls (Path*) and some of the string ones (Str*), each as A (the code
+//! page's bytes) and W (UTF-16). What W32SHLW lacks is W32STUB's polite
+//! stubs.
+//!
+//! Paths are Windows paths: `\` (or `/`) separates, `X:` names a drive,
+//! `\\server\share` is UNC; MAX_PATH (260) bounds what is written.
+
+#![no_std]
+#![no_main]
+#![allow(non_snake_case)]
+#![allow(clippy::missing_safety_doc)]
+
+extern crate alloc;
+extern crate os2;
+
+mod path;
+mod reg;
+mod string;
+mod thunks;
+
+unsafe extern "stdcall" {
+    #[link_name = "W32KERN.GetFileAttributesA"]
+    pub fn GetFileAttributesA(name: *const u8) -> u32;
+    #[link_name = "W32KERN.GetFileAttributesW"]
+    pub fn GetFileAttributesW(name: *const u16) -> u32;
+    #[link_name = "W32KERN.LocalAlloc"]
+    pub fn LocalAlloc(flags: u32, n: u32) -> *mut u8;
+}
+
+#[unsafe(no_mangle)]
+#[unsafe(link_section = ".text.start")]
+pub extern "C" fn _start(_hmod: u32, _flag: u32) -> u32 {
+    1
+}
+
+pub const MAX_PATH: usize = 260;
+
+/// A character of an A (byte) or W (UTF-16) string.
+pub trait Ch: Copy + PartialEq + 'static {
+    const NUL: Self;
+    fn of(c: u8) -> Self;
+    fn code(self) -> u32;
+    /// The character in upper case (ASCII and Latin-1 letters).
+    fn upper(self) -> u32 {
+        let c = self.code();
+        match c {
+            0x61..=0x7a => c - 0x20,
+            0xe0..=0xfe if c != 0xf7 => c - 0x20,
+            _ => c,
+        }
+    }
+}
+
+impl Ch for u8 {
+    const NUL: u8 = 0;
+    fn of(c: u8) -> u8 {
+        c
+    }
+    fn code(self) -> u32 {
+        self as u32
+    }
+}
+
+impl Ch for u16 {
+    const NUL: u16 = 0;
+    fn of(c: u8) -> u16 {
+        c as u16
+    }
+    fn code(self) -> u32 {
+        self as u32
+    }
+}
+
+/// The length of a NUL-terminated string.
+pub unsafe fn len<T: Ch>(p: *const T) -> usize {
+    let mut n = 0;
+    while unsafe { *p.add(n) } != T::NUL {
+        n += 1;
+    }
+    n
+}
+
+/// A NUL-terminated string as a slice (empty for NULL).
+pub unsafe fn slice<'a, T: Ch>(p: *const T) -> &'a [T] {
+    if p.is_null() {
+        return &[];
+    }
+    unsafe { core::slice::from_raw_parts(p, len(p)) }
+}
+
+/// Write `s` and a NUL at `out` if it fits in `cap` characters.
+pub unsafe fn put<T: Ch>(s: &[T], out: *mut T, cap: usize) -> bool {
+    if out.is_null() || s.len() + 1 > cap {
+        return false;
+    }
+    unsafe {
+        core::ptr::copy(s.as_ptr(), out, s.len());
+        *out.add(s.len()) = T::NUL;
+    }
+    true
+}

@@ -1137,6 +1137,8 @@ const USER_PROGRAMS: &[(&str, &str)] =
         ("w32cctl", "OS2\\DLL\\W32CCTL.DLL"),
         ("w32sock", "OS2\\DLL\\W32SOCK.DLL"),
         ("w32shell", "OS2\\DLL\\W32SHELL.DLL"),
+        // SHLWAPI: the path and string helpers.
+        ("w32shlw", "OS2\\DLL\\W32SHLW.DLL"),
         // RICHED32 and RICHED20: the rich edit control.
         ("w32rich", "OS2\\DLL\\W32RICH.DLL"),
         // MSXML: the XML DOM and XMLHTTP.

@@ -973,6 +973,8 @@ pub const WIN32_MODULES: &[(&str, &str)] = &[
     ("MSXML", "W32XML"),
     ("MSXML2", "W32XML"),
     ("MSXML3", "W32XML"),
+    // SHLWAPI's path and string calls (userland/w32shlw).
+    ("SHLWAPI", "W32SHLW"),
     // Windows Installer (userland/w32msi).
     ("MSI", "W32MSI"),
     ("VERSION", "W32KERN"),
@@ -987,7 +989,6 @@ pub const WIN32_MODULES: &[(&str, &str)] = &[
     // tools/scripts/gen_w32_stubs.py's, less the DLLs above.
     ("OLEDLG", STUB_DLL),
     ("IMAGEHLP", STUB_DLL),
-    ("SHLWAPI", STUB_DLL),
     ("WINMM", STUB_DLL),
     ("MSACM32", STUB_DLL),
     ("MPR", STUB_DLL),

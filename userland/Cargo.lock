@@ -1122,6 +1122,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "w32shlw-dll"
+version = "0.1.0"
+dependencies = [
+ "os2",
+]
+
+[[package]]
 name = "w32sock-dll"
 version = "0.1.0"
 dependencies = [
