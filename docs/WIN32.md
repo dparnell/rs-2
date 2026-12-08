@@ -1430,6 +1430,41 @@ Not planned: patches (.msp), advertisement, rollback (an install that
 fails leaves what it did), services, COM+ and ODBC actions (logged and
 skipped).
 
+**Status (December 2026).** The JDK's package installs with MSIEXEC
+(`MSIEXEC /i jdk1.8.0_191.msi /qn /l*v LOG INSTALLDIR=E:\JDK8\`, about
+ten minutes in QEMU) and the JDK works: `java -version`, javac, a Hello
+World, AWT and Swing (Metal) windows. MSI32's API tests pass (66/66 with
+the JDK's package). Found on the way:
+
+- DLL custom actions are called through a guard that restores the stack
+  pointer and the callee-saved registers: the JDK's MSIunziptools is
+  cdecl (it returns leaving its argument), which Windows, running actions
+  in another process, survives.
+- The installer's MSIInstallJDK needs `SHGetFolderPath(CSIDL_PROGRAM_
+  FILES_COMMONX86)`; SHELL32 makes the folders every Windows has when they
+  are asked for, and Program Files follows `%ProgramFiles%` (C: of the
+  test VM is FAT, without long names: `SET ProgramFiles=E:\Program Files`).
+- The PE loader satisfied zip.dll's import of java.dll with java.exe (both
+  module JAVA); only loaded DLLs count now.
+- nio.dll imports MSWSOCK's TransmitFile (W32SOCK has it); without nio no
+  FileChannel works and Java2D finds no fonts.
+- awt.dll delay-loads COMCTL32's SetWindowSubclass family by ordinal
+  (410-413, in W32CCTL), OLE drag and drop and CoFileTimeNow (W32OLE),
+  SHGetSettings (W32SHELL). GetProcAddress gives no stubs for DLLs rs2
+  implements, so a missing one is a delay-load exception (`W32EXC=1` names
+  its DLL and function).
+- Java2D learns the screen's format from `CreateDC("\\.\DISPLAY1")` and
+  GetDIBits of a compatible bitmap; both were wrong (no DC; 24 bits, no
+  BI_BITFIELDS masks), so it took the screen for 8-bit and drew nothing.
+
+Not yet: the bootstrapper EXE (`jdk-8u191-windows-i586.exe`) itself, the
+installer's MsiOpenDatabase of the cached package (error 110, harmless),
+and IMM32 (stubs: AWT's input methods).
+
+`W32EXC=1` also logs an MSVC C++ throw's type, its std::exception message
+and the caller of _CxxThrowException, which is how the installer's
+failures were found (`JdsError`s with Oracle's messages).
+
 ### Polite stubs
 
 W32STUB.DLL exports a stub for each of 11,328 functions of the Windows
