@@ -1819,13 +1819,11 @@ its ordinals: the Win32 registry calls in their A and W forms
 `RegQueryValue[Ex]A/W` 30-33, `RegSetValue[Ex]A/W` 42-45) and `KRegInit`/
 `KRegTerm` (50-51). IBM's REGISTRY keeps its keys in `\OS2\SYSTEM\SYSTEM.DAT` and
 `USER.DAT`, binary files mapped into shared memory with a server
-process; rs2 keeps them in two profiles (OS/2 INI files through PMSHAPI,
-shared by all processes and written through): `\OS2\SYSTEM\REGSYS.INI`
-for `HKEY_LOCAL_MACHINE` (and `HKEY_DYN_DATA`) and `REGUSER.INI` for
-`HKEY_USERS`. A key is a profile application named by its path ("HKLM\
-SOFTWARE\IBM", upper case: names are case-insensitive) with a key `K`
-holding the name as given; a value is a key `V` + its name in upper case
-holding the type, the name as given and the data. The predefined keys are
+process; rs2 keeps them in an SQLite database, `\OS2\SYSTEM\REGISTRY.DB`
+on the boot drive (see "The registry's database" below). A key is named
+by its path ("HKLM\SOFTWARE\IBM", upper case: names are
+case-insensitive; the roots are `HKLM`, `HKU` and `DYN` for
+`HKEY_DYN_DATA`) and keeps its name as given; so does a value. The predefined keys are
 Open32's handles (`HKEY_LOCAL_MACHINE` 0xFFFFFFEF ... `HKEY_CLASSES_ROOT`
 0xFFFFFFEC; the Win32 values are taken too) and map as in IBM's
 REGISTRY: `HKEY_CLASSES_ROOT` is `HKEY_LOCAL_MACHINE\SOFTWARE\Classes`,
@@ -1833,6 +1831,35 @@ REGISTRY: `HKEY_CLASSES_ROOT` is `HKEY_LOCAL_MACHINE\SOFTWARE\Classes`,
 `HKEY_LOCAL_MACHINE\CONFIG\0001`. Keys are deleted with their subkeys.
 `RegSetValueExA` wants Reserved 0, data for a string and less than 16365
 bytes, as IBM's (which keeps strings in Unicode, 32K at most).
+
+**The registry's database** (`userland/registry/src/store.rs`). SQLite
+3.53.2 (`userland/registry/sqlite/`, the amalgamation, built into the DLL
+by its `build.rs` with clang for i686, freestanding, without threads, WAL
+or temporary files) with two tables: `keys` (id, path unique, parent's
+id, name as given) and `vals` (id: the order values were made in, key,
+name in upper case unique per key, name as given, type, data). Every
+process opens its own connection (behind a mutex semaphore for its
+threads); each registry call is a transaction of its own, committed
+before it returns, so other processes see it at once and `RegFlushKey`
+has nothing to do. `sqlite/rs2.c` is the VFS: the OS/2 file calls, with
+SQLite's Windows locking scheme (the pending byte, reserved byte and
+shared range at 1 GB) over `DosSetFileLocks`, whose locks behave as
+`LockFileEx`'s; the journal is `REGISTRY.JNL` (8.3 for a FAT boot
+volume), in `journal_mode=TRUNCATE`, and the VFS keeps it open, so the
+hot-journal check before every transaction asks its size rather than
+searching the directory; `synchronous=NORMAL`. The first process to open
+a new database copies the keys rs2 kept before in two profiles
+(`REGSYS.INI`, `REGUSER.INI`: an application per key named by its path,
+`K` the name as given, `V`+name the type, name and data), then makes the
+start-up keys (the predefined keys' targets, MSXML's classes, the mapped
+font and locale keys) in one transaction. `SET REGTRACE=1` prints
+SQLite's errors to standard output. IBM programs with small stacks get a
+128 KB stack of the registry's own for its calls (helpmgr's
+`stack::deep`). `REGBENCH.EXE` (`userland/win32test/regbench.c`) times
+1400 keys ten levels deep with two values each, as Windows Installer's
+ProcessComponents writes them (17 s to make, 1.2 s to read back in
+QEMU's emulation, where the profiles took about 11 minutes), and
+`REGBENCH multi` has three processes write 300 keys each at once.
 
 **The W calls.** IBM's keep key and value names in the process code page
 (converted with UCONV) and string data in Unicode; rs2's keep both in the

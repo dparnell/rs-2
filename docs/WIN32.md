@@ -519,6 +519,10 @@ told otherwise); `cargo xtask build` puts them on drive C: as
   server (its DllRegisterServer), as Windows' regsvr32 does.
 - `REGQ.EXE HKCR\KEY` (`regq.c`): prints a key, its values and subkeys,
   as `reg query KEY /s` does.
+- `REGBENCH.EXE [N | multi]` (`regbench.c`): the registry under an
+  installer's load (N keys ten levels deep with two values, timed) and
+  shared by three processes writing at once (docs/PM.md, "The
+  registry's database").
 - `RUNDLL32.EXE FILE.DLL,ENTRY [ARGS]` (`rundll32.c`): calls a DLL's
   entry point (ENTRYW, ENTRYA, then ENTRY), as Windows' rundll32 does.
 - `CONTROL.EXE FILE.CPL[,@N][,EXTRA]` (`control.c`): opens a Control
