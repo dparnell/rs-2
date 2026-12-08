@@ -1141,6 +1141,7 @@ const USER_PROGRAMS: &[(&str, &str)] =
         ("w32rich", "OS2\\DLL\\W32RICH.DLL"),
         // MSXML: the XML DOM and XMLHTTP.
         ("w32xml", "OS2\\DLL\\W32XML.DLL"),
+        ("w32msi", "OS2\\DLL\\W32MSI.DLL"),
         // OPENGL32 and GLU32 (docs/GPU.md, "OPENGL32"): stubs into OGL64.DLL.
         ("w32gl", "OS2\\DLL\\W32GL.DLL"),
         ("pmbidi", "OS2\\DLL\\PMBIDI.DLL"),

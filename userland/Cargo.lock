@@ -35,6 +35,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "cab"
+version = "0.1.0"
+dependencies = [
+ "inflate",
+]
+
+[[package]]
 name = "clipos2"
 version = "0.1.0"
 dependencies = [
@@ -324,6 +331,13 @@ version = "0.1.0"
 dependencies = [
  "os2",
  "pmkit",
+]
+
+[[package]]
+name = "msi"
+version = "0.1.0"
+dependencies = [
+ "cab",
 ]
 
 [[package]]
@@ -1067,6 +1081,15 @@ dependencies = [
 name = "w32kern-dll"
 version = "0.1.0"
 dependencies = [
+ "os2",
+]
+
+[[package]]
+name = "w32msi-dll"
+version = "0.1.0"
+dependencies = [
+ "cab",
+ "msi",
  "os2",
 ]
 

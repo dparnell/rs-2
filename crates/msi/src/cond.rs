@@ -288,3 +288,26 @@ pub fn holds(env: &dyn Env, cond: &str) -> bool {
     matches!(evaluate(env, cond), Cond::True | Cond::None)
 }
 
+
+/// No installer: only the environment and literals.
+pub struct NoEnv;
+impl Env for NoEnv {
+    fn property(&self, _: &str) -> Option<String> {
+        None
+    }
+    fn environment(&self, _: &str) -> Option<String> {
+        None
+    }
+    fn feature_action(&self, _: &str) -> Option<i32> {
+        None
+    }
+    fn feature_installed(&self, _: &str) -> Option<i32> {
+        None
+    }
+    fn component_action(&self, _: &str) -> Option<i32> {
+        None
+    }
+    fn component_installed(&self, _: &str) -> Option<i32> {
+        None
+    }
+}

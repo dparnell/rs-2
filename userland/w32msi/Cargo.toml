@@ -1,0 +1,16 @@
+[package]
+name = "w32msi-dll"
+description = "W32MSI.DLL: MSI of rs2's Win32 layer: Windows Installer, its database API and the install engine (docs/WIN32.md)"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+autolib = false
+
+[[bin]]
+name = "w32msi"
+path = "src/lib.rs"
+
+[dependencies]
+os2 = { path = "../os2" }
+msi = { path = "../../crates/msi" }
+cab = { path = "../../crates/cab" }

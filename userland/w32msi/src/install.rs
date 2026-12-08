@@ -1,0 +1,1100 @@
+//! Installing: MsiInstallProduct and MsiConfigureProduct, sessions
+//! (MsiOpenPackage, MsiDoAction, properties, states), custom actions,
+//! the UI settings and the products installed.
+
+use alloc::boxed::Box;
+use alloc::collections::BTreeMap;
+use alloc::format;
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
+use core::sync::atomic::{AtomicU32, Ordering};
+
+use msi::actions::{PRODUCTS, UPGRADE_CODES};
+use msi::db::Value;
+use msi::host::*;
+use msi::session::{Custom, ERROR_INSTALL_ALREADY_RUNNING};
+use msi::{Database, Record, Session, Step};
+
+use crate::api::read_file;
+use crate::host::{reg_enum, reg_get, system_props, Win32Host};
+use crate::win::*;
+use crate::*;
+
+static NEXT_SESSION: AtomicU32 = AtomicU32::new(1);
+static TEMP_SEQ: AtomicU32 = AtomicU32::new(1);
+
+/// Custom action DLLs from Binary tables, loaded once: name -> module.
+static DLLS: Global<BTreeMap<String, u32>> = Global::new(BTreeMap::new());
+
+// ---- Helpers ----
+
+/// PROPERTY=VALUE pairs of a command line ("" quotes, "" inside them).
+pub fn parse_cmdline(s: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let c: Vec<char> = s.chars().collect();
+    let mut i = 0;
+    while i < c.len() {
+        while i < c.len() && c[i].is_whitespace() {
+            i += 1;
+        }
+        let st = i;
+        while i < c.len() && c[i] != '=' && !c[i].is_whitespace() {
+            i += 1;
+        }
+        let name: String = c[st..i].iter().collect();
+        if i >= c.len() || c[i] != '=' {
+            continue;
+        }
+        i += 1;
+        let mut val = String::new();
+        let mut quoted = false;
+        while i < c.len() {
+            let ch = c[i];
+            if ch == '"' {
+                if quoted && i + 1 < c.len() && c[i + 1] == '"' {
+                    val.push('"');
+                    i += 2;
+                    continue;
+                }
+                quoted = !quoted;
+                i += 1;
+                continue;
+            }
+            if ch.is_whitespace() && !quoted {
+                break;
+            }
+            val.push(ch);
+            i += 1;
+        }
+        if !name.is_empty() {
+            out.push((name.to_uppercase_if_public(), val));
+        }
+    }
+    out
+}
+
+trait PublicName {
+    fn to_uppercase_if_public(&self) -> String;
+}
+impl PublicName for String {
+    /// Public properties are upper case; the rest keep their case.
+    fn to_uppercase_if_public(&self) -> String {
+        self.clone()
+    }
+}
+
+pub fn full_path(p: &str) -> String {
+    let mut buf = [0u16; 520];
+    let n = unsafe { GetFullPathNameW(wz(p).as_ptr(), 520, buf.as_mut_ptr(), core::ptr::null_mut()) };
+    if n == 0 || n as usize >= buf.len() { p.to_string() } else { from_wbuf(&buf) }
+}
+
+fn temp_file(ext: &str) -> String {
+    let mut buf = [0u16; 260];
+    unsafe { GetTempPathW(260, buf.as_mut_ptr()) };
+    let mut d = from_wbuf(&buf);
+    if d.is_empty() {
+        d = "C:\\TEMP\\".into();
+    }
+    if !d.ends_with('\\') {
+        d.push('\\');
+    }
+    let n = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    format!("{}MSI{:X}{:X}.{}", d, unsafe { GetCurrentThreadId() } & 0xffff, n, ext)
+}
+
+fn checkout(sid: u32) -> Option<Box<Session>> {
+    STATE.with(|st| st.sessions.get_mut(&sid).and_then(|s| s.take()))
+}
+
+fn checkin(sid: u32, se: Box<Session>) {
+    STATE.with(|st| {
+        st.sessions.insert(sid, Some(se));
+    });
+}
+
+fn new_session(se: Session) -> u32 {
+    let sid = NEXT_SESSION.fetch_add(1, Ordering::Relaxed);
+    STATE.with(|st| {
+        st.sessions.insert(sid, Some(Box::new(se)));
+        st.add(Obj::Session(sid))
+    })
+}
+
+/// Run a session until the frames above `base` end.
+pub fn drive(sid: u32, base: usize, host: &mut Win32Host) -> u32 {
+    let mut pending: Option<u32> = None;
+    loop {
+        let Some(mut se) = checkout(sid) else { return ERROR_INSTALL_ALREADY_RUNNING };
+        let step = match pending.take() {
+            Some(r) => match se.resume(host, r) {
+                Some(s) => s,
+                None => se.run(host, base),
+            },
+            None => se.run(host, base),
+        };
+        checkin(sid, se);
+        match step {
+            Step::Done(r) => return r,
+            Step::Custom(c) => {
+                let r = custom(sid, &c, host);
+                pending = Some(r);
+            }
+            Step::Dialog(d) => {
+                host.log(&format!("dialog {} not shown (no full UI)", d));
+                pending = Some(ERROR_SUCCESS);
+            }
+        }
+    }
+}
+
+// ---- Custom actions ----
+
+fn custom(sid: u32, c: &Custom, host: &mut Win32Host) -> u32 {
+    host.log(&format!("custom action {} (type {}) {} {}", c.action, c.ty, c.source, c.target));
+    let r = match c.kind() {
+        1 | 17 => custom_dll(sid, c, host),
+        2 | 18 | 34 | 50 => custom_exe(c, host),
+        _ => {
+            host.log(&format!("custom action {}: scripts are not supported", c.action));
+            ERROR_INSTALL_FAILURE
+        }
+    };
+    host.log(&format!("custom action {} returned {}", c.action, r));
+    if c.continue_on_error() && r != ERROR_INSTALL_USEREXIT { ERROR_SUCCESS } else { r }
+}
+
+fn custom_dll(sid: u32, c: &Custom, host: &mut Win32Host) -> u32 {
+    let hmod = if c.kind() == 1 {
+        let cached = DLLS.with(|d| d.get(&c.source).copied());
+        match cached {
+            Some(h) => h,
+            None => {
+                let path = temp_file("dll");
+                if !crate::api::write_file(&path, c.data.as_deref().unwrap_or(&[])) {
+                    host.log(&format!("cannot write {}", path));
+                    return ERROR_INSTALL_FAILURE;
+                }
+                let h = unsafe { LoadLibraryW(wz(&path).as_ptr()) };
+                if h == 0 {
+                    host.log(&format!("cannot load {} (error {})", path, unsafe { GetLastError() }));
+                    return ERROR_INSTALL_FAILURE;
+                }
+                DLLS.with(|d| d.insert(c.source.clone(), h));
+                h
+            }
+        }
+    } else {
+        let h = unsafe { LoadLibraryW(wz(&c.path).as_ptr()) };
+        if h == 0 {
+            host.log(&format!("cannot load {}", c.path));
+            return ERROR_INSTALL_FAILURE;
+        }
+        h
+    };
+    let f = unsafe { GetProcAddress(hmod, az(&c.target).as_ptr()) };
+    if f == 0 {
+        host.log(&format!("{}: no function {}", c.source, c.target));
+        return ERROR_INSTALL_FAILURE;
+    }
+    let h = STATE.with(|st| st.add(Obj::Session(sid)));
+    let f: unsafe extern "stdcall" fn(u32) -> u32 = unsafe { core::mem::transmute(f) };
+    let r = unsafe { f(h) };
+    STATE.with(|st| st.handles.remove(&h));
+    if c.kind() == 17 {
+        unsafe { FreeLibrary(hmod) };
+    }
+    match r {
+        0 | 1626 | 1602 | 259 => r,
+        _ => ERROR_INSTALL_FAILURE,
+    }
+}
+
+fn custom_exe(c: &Custom, host: &mut Win32Host) -> u32 {
+    let (cmd, dir) = match c.kind() {
+        2 => {
+            let path = temp_file("exe");
+            if !crate::api::write_file(&path, c.data.as_deref().unwrap_or(&[])) {
+                return ERROR_INSTALL_FAILURE;
+            }
+            (format!("\"{}\" {}", path, c.target), String::new())
+        }
+        18 | 50 => (format!("\"{}\" {}", c.path, c.target), String::new()),
+        _ => (c.target.clone(), c.dir.clone()),
+    };
+    host.log(&format!("running {}", cmd));
+    let mut w = wz(&cmd);
+    let mut si = [0u32; 17];
+    si[0] = 68;
+    let mut pi = [0u32; 4];
+    let d = wz(dir.trim_end_matches('\\'));
+    let dp = if dir.is_empty() || !host_exists(&dir) { core::ptr::null() } else { d.as_ptr() };
+    if unsafe { CreateProcessW(core::ptr::null(), w.as_mut_ptr(), 0, 0, 0, 0, 0, dp, si.as_ptr(), &mut pi) } == 0 {
+        host.log(&format!("cannot run {} (error {})", cmd, unsafe { GetLastError() }));
+        return ERROR_INSTALL_FAILURE;
+    }
+    let mut code = 0u32;
+    // Asynchronous with no wait (0xC0 with the async bit): leave it.
+    if c.ty & 0xC0 != 0xC0 {
+        unsafe { WaitForSingleObject(pi[0], 0xFFFF_FFFF) };
+        unsafe { GetExitCodeProcess(pi[0], &mut code) };
+    }
+    unsafe {
+        CloseHandle(pi[0]);
+        CloseHandle(pi[1]);
+    }
+    if code != 0 {
+        host.log(&format!("{} exited with {}", cmd, code));
+        return ERROR_INSTALL_FAILURE;
+    }
+    ERROR_SUCCESS
+}
+
+fn host_exists(p: &str) -> bool {
+    unsafe { GetFileAttributesW(wz(p.trim_end_matches('\\')).as_ptr()) != 0xFFFF_FFFF }
+}
+
+// ---- Installing ----
+
+fn product_registered(pc: &str) -> bool {
+    !pc.is_empty() && reg_get(HKLM, &format!("{}\\{}", PRODUCTS, pc), "VersionString").is_some()
+}
+
+fn product_value(pc: &str, name: &str) -> Option<String> {
+    reg_get(HKLM, &format!("{}\\{}", PRODUCTS, pc), name).map(|v| v.text())
+}
+
+/// Open a package into a new session (not running anything).
+fn open_package(path: &str, cmd: &[(String, String)]) -> Result<u32, u32> {
+    let path = full_path(path);
+    let bytes = read_file(&path).ok_or(ERROR_INSTALL_PACKAGE_OPEN_FAILED)?;
+    let db = Database::open(&bytes).ok_or(ERROR_INSTALL_PACKAGE_INVALID)?;
+    Ok(session_for(db, &path, cmd))
+}
+
+fn session_for(db: Database, path: &str, cmd: &[(String, String)]) -> u32 {
+    let pc = db.rows("Property").find(|r| r.s("Property") == "ProductCode").map(|r| r.s("Value").to_string()).unwrap_or_default();
+    let mut props: Vec<(String, String)> = Vec::new();
+    if product_registered(&pc) {
+        props.push(("Installed".into(), product_value(&pc, "InstallDate").filter(|s| !s.is_empty()).unwrap_or_else(|| "1".into())));
+        props.push(("ProductState".into(), "5".into()));
+    } else {
+        props.push(("ProductState".into(), "-1".into()));
+    }
+    props.extend(cmd.iter().cloned());
+    let mut se = Session::new(db, path, &system_props(), &props);
+    se.ui_level = STATE.with(|st| st.ui_level) & 0x0f;
+    new_session(se)
+}
+
+/// The cached copy of a package (for repair and removal later).
+fn cache_package(path: &str, pc: &str) -> String {
+    if pc.is_empty() {
+        return path.to_string();
+    }
+    let mut buf = [0u16; 260];
+    unsafe { GetWindowsDirectoryW(buf.as_mut_ptr(), 260) };
+    let dir = format!("{}\\Installer", from_wbuf(&buf));
+    unsafe { CreateDirectoryW(wz(&dir).as_ptr(), 0) };
+    let name: String = pc.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+    let local = format!("{}\\{}.msi", dir, name);
+    if local.to_lowercase() != path.to_lowercase() {
+        unsafe { CopyFileA(az(path).as_ptr(), az(&local).as_ptr(), 0) };
+    }
+    local
+}
+
+/// MsiInstallProduct and friends: open, run INSTALL, close.
+pub fn install_package(path: &str, cmdline: &str) -> u32 {
+    trace(&format!("install {} [{}]", path, cmdline));
+    // A log that is not appended to starts empty.
+    if let Some((p, _, false)) = STATE.with(|st| st.log.clone()) {
+        crate::api::write_file(&p, &[]);
+    }
+    let mut cmd = parse_cmdline(cmdline);
+    let path = full_path(path);
+    let bytes = match read_file(&path) {
+        Some(b) => b,
+        None => return ERROR_INSTALL_PACKAGE_OPEN_FAILED,
+    };
+    let Some(db) = Database::open(&bytes) else { return ERROR_INSTALL_PACKAGE_INVALID };
+    drop(bytes);
+    let pc = db.rows("Property").find(|r| r.s("Property") == "ProductCode").map(|r| r.s("Value").to_string()).unwrap_or_default();
+    let removing = cmd.iter().any(|(k, v)| k == "REMOVE" && v.eq_ignore_ascii_case("ALL"));
+    let local = if removing { path.clone() } else { cache_package(&path, &pc) };
+    cmd.push(("RS2LOCALPACKAGE".into(), local));
+    let h = session_for(db, &path, &cmd);
+    let sid = STATE.with(|st| st.session_of(h)).unwrap_or(0);
+    let mut host = Win32Host::new();
+    // The internal UI's levels above basic are basic for now (no dialogs).
+    STATE.with(|st| {
+        if let Some(se) = st.session(h) {
+            if se.ui_level > 3 {
+                se.ui_level = 3;
+            }
+            se.start_action("INSTALL");
+        }
+    });
+    let mut init = Record::new(3);
+    init.fields[1] = Value::Int(0);
+    host.message(MSG_INITIALIZE, &init);
+    let r = drive(sid, 0, &mut host);
+    host.message(MSG_TERMINATE, &Record::new(0));
+    let r = match r {
+        ERROR_SUCCESS | 1626 => ERROR_SUCCESS,
+        x => x,
+    };
+    host.log(&format!("install of {} ended: {}", path, r));
+    drop(host);
+    MsiCloseHandle(h);
+    r
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn MsiInstallProductW(path: *const u16, cmd: *const u16) -> u32 {
+    let Some(p) = (unsafe { from_w(path) }) else { return ERROR_INVALID_PARAMETER };
+    install_package(&p, &unsafe { from_w(cmd) }.unwrap_or_default())
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn MsiInstallProductA(path: *const u8, cmd: *const u8) -> u32 {
+    let Some(p) = (unsafe { from_a(path) }) else { return ERROR_INVALID_PARAMETER };
+    install_package(&p, &unsafe { from_a(cmd) }.unwrap_or_default())
+}
+
+fn configure(pc: Option<String>, _level: i32, state: i32, cmd: Option<String>) -> u32 {
+    let Some(pc) = pc else { return ERROR_INVALID_PARAMETER };
+    if !product_registered(&pc) {
+        return ERROR_UNKNOWN_PRODUCT;
+    }
+    let local = product_value(&pc, "LocalPackage").filter(|p| host_exists(p)).or_else(|| {
+        let src = product_value(&pc, "InstallSource")?;
+        let name = product_value(&pc, "PackageName")?;
+        Some(format!("{}{}", src, name))
+    });
+    let Some(local) = local else { return ERROR_INSTALL_SOURCE_ABSENT };
+    let mut c = cmd.unwrap_or_default();
+    match state {
+        2 => c.push_str(" REMOVE=ALL"),
+        3 | 5 => c.push_str(" REINSTALL=ALL"),
+        _ => {}
+    }
+    install_package(&local, &c)
+}
+
+pub const ERROR_INSTALL_SOURCE_ABSENT: u32 = 1612;
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn MsiConfigureProductExW(pc: *const u16, level: i32, state: i32, cmd: *const u16) -> u32 {
+    configure(unsafe { from_w(pc) }, level, state, unsafe { from_w(cmd) })
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn MsiConfigureProductExA(pc: *const u8, level: i32, state: i32, cmd: *const u8) -> u32 {
+    configure(unsafe { from_a(pc) }, level, state, unsafe { from_a(cmd) })
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn MsiConfigureProductW(pc: *const u16, level: i32, state: i32) -> u32 {
+    configure(unsafe { from_w(pc) }, level, state, None)
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn MsiConfigureProductA(pc: *const u8, level: i32, state: i32) -> u32 {
+    configure(unsafe { from_a(pc) }, level, state, None)
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn MsiReinstallProductW(pc: *const u16, _mode: u32) -> u32 {
+    configure(unsafe { from_w(pc) }, 0, 5, None)
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn MsiReinstallProductA(pc: *const u8, _mode: u32) -> u32 {
+    configure(unsafe { from_a(pc) }, 0, 5, None)
+}
+
+// ---- Sessions ----
+
+fn open_package_handle(p: Option<String>, out: *mut u32) -> u32 {
+    let Some(p) = p else { return ERROR_INVALID_PARAMETER };
+    if out.is_null() {
+        return ERROR_INVALID_PARAMETER;
+    }
+    // "#123": a database handle's package.
+    if let Some(n) = p.strip_prefix('#').and_then(|n| n.parse::<u32>().ok()) {
+        let db = STATE.with(|st| {
+            let r = st.db_of(n)?;
+            match r {
+                DbRef::Own(i) => st.dbs.get(&i).map(|d| (d.db.clone(), d.path.clone())),
+                DbRef::Session(_) => None,
+            }
+        });
+        let Some((db, path)) = db else { return ERROR_INVALID_HANDLE };
+        unsafe { *out = session_for(db, &path, &[]) };
+        return ERROR_SUCCESS;
+    }
+    match open_package(&p, &[]) {
+        Ok(h) => {
+            unsafe { *out = h };
+            ERROR_SUCCESS
+        }
+        Err(e) => e,
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn MsiOpenPackageW(p: *const u16, out: *mut u32) -> u32 {
+    open_package_handle(unsafe { from_w(p) }, out)
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn MsiOpenPackageA(p: *const u8, out: *mut u32) -> u32 {
+    open_package_handle(unsafe { from_a(p) }, out)
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn MsiOpenPackageExW(p: *const u16, _opt: u32, out: *mut u32) -> u32 {
+    open_package_handle(unsafe { from_w(p) }, out)
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn MsiOpenPackageExA(p: *const u8, _opt: u32, out: *mut u32) -> u32 {
+    open_package_handle(unsafe { from_a(p) }, out)
+}
+
+fn open_product(pc: Option<String>, out: *mut u32) -> u32 {
+    let Some(pc) = pc else { return ERROR_INVALID_PARAMETER };
+    if !product_registered(&pc) {
+        return ERROR_UNKNOWN_PRODUCT;
+    }
+    let Some(p) = product_value(&pc, "LocalPackage") else { return ERROR_INSTALL_SOURCE_ABSENT };
+    open_package_handle(Some(p), out)
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn MsiOpenProductW(pc: *const u16, out: *mut u32) -> u32 {
+    open_product(unsafe { from_w(pc) }, out)
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn MsiOpenProductA(pc: *const u8, out: *mut u32) -> u32 {
+    open_product(unsafe { from_a(pc) }, out)
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn MsiGetActiveDatabase(h: u32) -> u32 {
+    STATE.with(|st| match st.session_of(h) {
+        Some(s) => st.add(Obj::Db(DbRef::Session(s))),
+        None => 0,
+    })
+}
+
+fn do_action(h: u32, action: Option<String>, sequence: bool) -> u32 {
+    let Some(a) = action else { return ERROR_INVALID_PARAMETER };
+    let Some(sid) = STATE.with(|st| st.session_of(h)) else { return ERROR_INVALID_HANDLE };
+    let base = STATE.with(|st| {
+        let se = st.session(h)?;
+        let base = se.depth();
+        if sequence {
+            se.start_sequence(&a);
+        } else {
+            se.start_action(&a);
+        }
+        Some(base)
+    });
+    let Some(base) = base else { return ERROR_INSTALL_ALREADY_RUNNING };
+    let mut host = Win32Host::new();
+    drive(sid, base, &mut host)
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn MsiDoActionW(h: u32, a: *const u16) -> u32 {
+    do_action(h, unsafe { from_w(a) }, false)
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn MsiDoActionA(h: u32, a: *const u8) -> u32 {
+    do_action(h, unsafe { from_a(a) }, false)
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn MsiSequenceW(h: u32, t: *const u16, _mode: i32) -> u32 {
+    do_action(h, unsafe { from_w(t) }, true)
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn MsiSequenceA(h: u32, t: *const u8, _mode: i32) -> u32 {
+    do_action(h, unsafe { from_a(t) }, true)
+}
+
+fn get_property(h: u32, name: Option<String>) -> Result<String, u32> {
+    let name = name.ok_or(ERROR_INVALID_PARAMETER)?;
+    STATE.with(|st| match st.session(h) {
+        Some(se) => Ok(se.get(&name)),
+        None => Err(ERROR_INVALID_HANDLE),
+    })
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn MsiGetPropertyW(h: u32, n: *const u16, buf: *mut u16, pcch: *mut u32) -> u32 {
+    match get_property(h, unsafe { from_w(n) }) {
+        Ok(s) => unsafe { out_w(&s, buf, pcch) },
+        Err(e) => e,
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn MsiGetPropertyA(h: u32, n: *const u8, buf: *mut u8, pcch: *mut u32) -> u32 {
+    match get_property(h, unsafe { from_a(n) }) {
+        Ok(s) => unsafe { out_a(&s, buf, pcch) },
+        Err(e) => e,
+    }
+}
+
+fn set_property(h: u32, name: Option<String>, v: Option<String>) -> u32 {
+    let Some(name) = name.filter(|n| !n.is_empty()) else { return ERROR_INVALID_PARAMETER };
+    STATE.with(|st| match st.session(h) {
+        Some(se) => {
+            se.set(&name, &v.unwrap_or_default());
+            ERROR_SUCCESS
+        }
+        None => ERROR_INVALID_HANDLE,
+    })
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn MsiSetPropertyW(h: u32, n: *const u16, v: *const u16) -> u32 {
+    set_property(h, unsafe { from_w(n) }, unsafe { from_w(v) })
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn MsiSetPropertyA(h: u32, n: *const u8, v: *const u8) -> u32 {
+    set_property(h, unsafe { from_a(n) }, unsafe { from_a(v) })
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn MsiGetMode(h: u32, mode: i32) -> i32 {
+    STATE.with(|st| st.session(h).map(|se| se.mode(mode) as i32).unwrap_or(0))
+}
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn MsiSetMode(h: u32, mode: i32, on: i32) -> u32 {
+    STATE.with(|st| match st.session(h) {
+        Some(se) => {
+            se.modes.insert(mode, on != 0);
+            ERROR_SUCCESS
+        }
+        None => ERROR_INVALID_HANDLE,
+    })
+}
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn MsiGetLanguage(h: u32) -> u16 {
+    STATE.with(|st| st.session(h).and_then(|se| se.get("ProductLanguage").parse().ok()).unwrap_or(0))
+}
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn MsiSetInstallLevel(h: u32, level: i32) -> u32 {
+    STATE.with(|st| match st.session(h) {
+        Some(se) => {
+            se.set("INSTALLLEVEL", &level.to_string());
+            ERROR_SUCCESS
+        }
+        None => ERROR_INVALID_HANDLE,
+    })
+}
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn MsiVerifyDiskSpace(h: u32) -> u32 {
+    if STATE.with(|st| st.session_of(h).is_some()) { ERROR_SUCCESS } else { ERROR_INVALID_HANDLE }
+}
+
+fn evaluate(h: u32, c: Option<String>) -> i32 {
+    let Some(c) = c else { return 3 };
+    STATE.with(|st| match st.session(h) {
+        Some(se) => se.condition(None, &c) as i32,
+        None => msi::cond::evaluate(&msi::cond::NoEnv, &c) as i32,
+    })
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn MsiEvaluateConditionW(h: u32, c: *const u16) -> i32 {
+    evaluate(h, unsafe { from_w(c) })
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn MsiEvaluateConditionA(h: u32, c: *const u8) -> i32 {
+    evaluate(h, unsafe { from_a(c) })
+}
+
+/// MsiProcessMessage: a custom action's message to the UI.
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn MsiProcessMessage(h: u32, kind: u32, hrec: u32) -> i32 {
+    let rec = STATE.with(|st| {
+        let mut rec = st.record(hrec)?.clone();
+        let k = kind & 0xff00_0000;
+        let texty = matches!(k, MSG_FATALEXIT | MSG_ERROR | MSG_WARNING | MSG_USER | MSG_INFO | MSG_ACTIONDATA);
+        if let Some(se) = st.session(h) {
+            if texty {
+                if rec.get(0).is_null() {
+                    if let Some(n) = rec.get(1).as_int() {
+                        let t = se.error_text(&n.to_string());
+                        if t != n.to_string() {
+                            rec.fields[0] = Value::Str(t);
+                        }
+                    }
+                }
+                if !rec.get(0).is_null() {
+                    let t = msi::format::format_record(&se.ctx(None), &rec);
+                    rec.fields[0] = Value::Str(t);
+                }
+            }
+        }
+        Some(rec)
+    });
+    let Some(rec) = rec else { return -1 };
+    let mut host = Win32Host::new();
+    if kind & 0xff00_0000 == MSG_INFO {
+        host.log(&crate::host::message_text(kind, &rec));
+    }
+    host.message(kind, &rec)
+}
+
+fn target_path(h: u32, f: Option<String>, source: bool) -> Result<String, u32> {
+    let f = f.ok_or(ERROR_INVALID_PARAMETER)?;
+    STATE.with(|st| {
+        let se = st.session(h).ok_or(ERROR_INVALID_HANDLE)?;
+        if se.dirs.is_empty() {
+            se.resolve_dirs();
+        }
+        se.dirs.get(&f).map(|d| if source { d.1.clone() } else { d.0.clone() }).ok_or(ERROR_DIRECTORY)
+    })
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn MsiGetTargetPathW(h: u32, f: *const u16, buf: *mut u16, pcch: *mut u32) -> u32 {
+    match target_path(h, unsafe { from_w(f) }, false) {
+        Ok(s) => unsafe { out_w(&s, buf, pcch) },
+        Err(e) => e,
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn MsiGetTargetPathA(h: u32, f: *const u8, buf: *mut u8, pcch: *mut u32) -> u32 {
+    match target_path(h, unsafe { from_a(f) }, false) {
+        Ok(s) => unsafe { out_a(&s, buf, pcch) },
+        Err(e) => e,
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn MsiGetSourcePathW(h: u32, f: *const u16, buf: *mut u16, pcch: *mut u32) -> u32 {
+    match target_path(h, unsafe { from_w(f) }, true) {
+        Ok(s) => unsafe { out_w(&s, buf, pcch) },
+        Err(e) => e,
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn MsiGetSourcePathA(h: u32, f: *const u8, buf: *mut u8, pcch: *mut u32) -> u32 {
+    match target_path(h, unsafe { from_a(f) }, true) {
+        Ok(s) => unsafe { out_a(&s, buf, pcch) },
+        Err(e) => e,
+    }
+}
+
+fn set_target_path(h: u32, f: Option<String>, p: Option<String>) -> u32 {
+    let (Some(f), Some(p)) = (f, p) else { return ERROR_INVALID_PARAMETER };
+    STATE.with(|st| {
+        let Some(se) = st.session(h) else { return ERROR_INVALID_HANDLE };
+        if se.dirs.is_empty() {
+            se.resolve_dirs();
+        }
+        if !se.dirs.contains_key(&f) {
+            return ERROR_DIRECTORY;
+        }
+        se.set(&f, &msi::session::dir_path(&p));
+        se.resolve_dirs();
+        ERROR_SUCCESS
+    })
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn MsiSetTargetPathW(h: u32, f: *const u16, p: *const u16) -> u32 {
+    set_target_path(h, unsafe { from_w(f) }, unsafe { from_w(p) })
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn MsiSetTargetPathA(h: u32, f: *const u8, p: *const u8) -> u32 {
+    set_target_path(h, unsafe { from_a(f) }, unsafe { from_a(p) })
+}
+
+fn feature_state(h: u32, f: Option<String>, inst: *mut i32, act: *mut i32, component: bool) -> u32 {
+    let Some(f) = f else { return ERROR_INVALID_PARAMETER };
+    STATE.with(|st| {
+        let Some(se) = st.session(h) else { return ERROR_INVALID_HANDLE };
+        let s = if component { se.components.get(&f).map(|c| (c.installed, c.action)) } else { se.features.get(&f).map(|x| (x.installed, x.action)) };
+        let Some((i, a)) = s else { return if component { ERROR_UNKNOWN_COMPONENT } else { ERROR_UNKNOWN_FEATURE } };
+        unsafe {
+            if !inst.is_null() {
+                *inst = i;
+            }
+            if !act.is_null() {
+                *act = a;
+            }
+        }
+        ERROR_SUCCESS
+    })
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn MsiGetFeatureStateW(h: u32, f: *const u16, i: *mut i32, a: *mut i32) -> u32 {
+    feature_state(h, unsafe { from_w(f) }, i, a, false)
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn MsiGetFeatureStateA(h: u32, f: *const u8, i: *mut i32, a: *mut i32) -> u32 {
+    feature_state(h, unsafe { from_a(f) }, i, a, false)
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn MsiGetComponentStateW(h: u32, f: *const u16, i: *mut i32, a: *mut i32) -> u32 {
+    feature_state(h, unsafe { from_w(f) }, i, a, true)
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn MsiGetComponentStateA(h: u32, f: *const u8, i: *mut i32, a: *mut i32) -> u32 {
+    feature_state(h, unsafe { from_a(f) }, i, a, true)
+}
+
+fn set_state(h: u32, f: Option<String>, state: i32, component: bool) -> u32 {
+    let Some(f) = f else { return ERROR_INVALID_PARAMETER };
+    STATE.with(|st| {
+        let Some(se) = st.session(h) else { return ERROR_INVALID_HANDLE };
+        if component {
+            match se.components.get_mut(&f) {
+                Some(c) => c.action = state,
+                None => return ERROR_UNKNOWN_COMPONENT,
+            }
+        } else {
+            match se.features.get_mut(&f) {
+                Some(x) => x.action = state,
+                None => return ERROR_UNKNOWN_FEATURE,
+            }
+        }
+        ERROR_SUCCESS
+    })
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn MsiSetFeatureStateW(h: u32, f: *const u16, s: i32) -> u32 {
+    set_state(h, unsafe { from_w(f) }, s, false)
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn MsiSetFeatureStateA(h: u32, f: *const u8, s: i32) -> u32 {
+    set_state(h, unsafe { from_a(f) }, s, false)
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn MsiSetComponentStateW(h: u32, f: *const u16, s: i32) -> u32 {
+    set_state(h, unsafe { from_w(f) }, s, true)
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn MsiSetComponentStateA(h: u32, f: *const u8, s: i32) -> u32 {
+    set_state(h, unsafe { from_a(f) }, s, true)
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn MsiGetFeatureCostW(h: u32, _f: *const u16, _t: i32, _s: i32, cost: *mut i32) -> u32 {
+    if !cost.is_null() {
+        unsafe { *cost = 0 };
+    }
+    if STATE.with(|st| st.session_of(h).is_some()) { ERROR_SUCCESS } else { ERROR_INVALID_HANDLE }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn MsiGetFeatureCostA(h: u32, f: *const u8, t: i32, s: i32, cost: *mut i32) -> u32 {
+    let _ = f;
+    unsafe { MsiGetFeatureCostW(h, core::ptr::null(), t, s, cost) }
+}
+
+// ---- The UI ----
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn MsiSetInternalUI(level: u32, _hwnd: *mut u32) -> u32 {
+    STATE.with(|st| {
+        let old = st.ui_level;
+        if level & 0x0f != 0 {
+            st.ui_level = level;
+        }
+        old
+    })
+}
+
+fn set_external(handler: usize, filter: u32, ctx: usize, wide: bool) -> usize {
+    STATE.with(|st| {
+        let old = st.ext_ui.handler;
+        st.ext_ui = ExtUi { handler, filter, ctx, wide, record: false };
+        old
+    })
+}
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn MsiSetExternalUIW(handler: usize, filter: u32, ctx: usize) -> usize {
+    set_external(handler, filter, ctx, true)
+}
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn MsiSetExternalUIA(handler: usize, filter: u32, ctx: usize) -> usize {
+    set_external(handler, filter, ctx, false)
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn MsiSetExternalUIRecord(handler: usize, filter: u32, ctx: usize, prev: *mut usize) -> u32 {
+    STATE.with(|st| {
+        if !prev.is_null() {
+            unsafe { *prev = st.ext_ui_record.handler };
+        }
+        st.ext_ui_record = ExtUi { handler, filter, ctx, wide: true, record: true };
+    });
+    ERROR_SUCCESS
+}
+
+fn enable_log(mode: u32, path: Option<String>, attrs: u32) -> u32 {
+    STATE.with(|st| {
+        st.log = match path {
+            Some(p) if mode != 0 && !p.is_empty() => Some((full_path(&p), mode, attrs & 1 != 0)),
+            _ => None,
+        };
+    });
+    ERROR_SUCCESS
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn MsiEnableLogW(mode: u32, p: *const u16, attrs: u32) -> u32 {
+    enable_log(mode, unsafe { from_w(p) }, attrs)
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn MsiEnableLogA(mode: u32, p: *const u8, attrs: u32) -> u32 {
+    enable_log(mode, unsafe { from_a(p) }, attrs)
+}
+
+// ---- Products installed ----
+
+fn products() -> Vec<String> {
+    reg_enum(HKLM, PRODUCTS, true).into_iter().filter(|p| product_registered(p)).collect()
+}
+
+/// A product code to a fixed 39-character buffer.
+unsafe fn guid_out_w(s: &str, buf: *mut u16) -> u32 {
+    if buf.is_null() {
+        return ERROR_INVALID_PARAMETER;
+    }
+    let mut n = 39u32;
+    unsafe { out_w(s, buf, &mut n) }
+}
+unsafe fn guid_out_a(s: &str, buf: *mut u8) -> u32 {
+    if buf.is_null() {
+        return ERROR_INVALID_PARAMETER;
+    }
+    let mut n = 39u32;
+    unsafe { out_a(s, buf, &mut n) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn MsiEnumProductsW(i: u32, buf: *mut u16) -> u32 {
+    match products().get(i as usize) {
+        Some(p) => unsafe { guid_out_w(p, buf) },
+        None => ERROR_NO_MORE_ITEMS,
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn MsiEnumProductsA(i: u32, buf: *mut u8) -> u32 {
+    match products().get(i as usize) {
+        Some(p) => unsafe { guid_out_a(p, buf) },
+        None => ERROR_NO_MORE_ITEMS,
+    }
+}
+
+fn related(up: Option<String>, i: u32) -> Result<String, u32> {
+    let up = up.ok_or(ERROR_INVALID_PARAMETER)?;
+    let list: Vec<String> = reg_enum(HKLM, &format!("{}\\{}", UPGRADE_CODES, up), false).into_iter().filter(|p| product_registered(p)).collect();
+    list.get(i as usize).cloned().ok_or(ERROR_NO_MORE_ITEMS)
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn MsiEnumRelatedProductsW(up: *const u16, _r: u32, i: u32, buf: *mut u16) -> u32 {
+    match related(unsafe { from_w(up) }, i) {
+        Ok(p) => unsafe { guid_out_w(&p, buf) },
+        Err(e) => e,
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn MsiEnumRelatedProductsA(up: *const u8, _r: u32, i: u32, buf: *mut u8) -> u32 {
+    match related(unsafe { from_a(up) }, i) {
+        Ok(p) => unsafe { guid_out_a(&p, buf) },
+        Err(e) => e,
+    }
+}
+
+fn version_dword(v: &str) -> u32 {
+    let p: Vec<u32> = v.split('.').map(|x| x.trim().parse().unwrap_or(0)).collect();
+    (p.first().copied().unwrap_or(0) << 24) | ((p.get(1).copied().unwrap_or(0) & 0xff) << 16) | (p.get(2).copied().unwrap_or(0) & 0xffff)
+}
+
+fn product_info(pc: Option<String>, prop: Option<String>) -> Result<String, u32> {
+    let (pc, prop) = (pc.ok_or(ERROR_INVALID_PARAMETER)?, prop.ok_or(ERROR_INVALID_PARAMETER)?);
+    if !product_registered(&pc) {
+        return Err(ERROR_UNKNOWN_PRODUCT);
+    }
+    let v = |n: &str| product_value(&pc, n).unwrap_or_default();
+    Ok(match prop.as_str() {
+        "InstalledProductName" | "ProductName" => v("ProductName"),
+        "Version" => version_dword(&v("VersionString")).to_string(),
+        "VersionMajor" => (version_dword(&v("VersionString")) >> 24).to_string(),
+        "VersionMinor" => ((version_dword(&v("VersionString")) >> 16) & 0xff).to_string(),
+        "InstanceType" => "0".into(),
+        "ProductState" => "5".into(),
+        "VersionString" | "Publisher" | "InstallLocation" | "InstallSource" | "LocalPackage" | "PackageName" | "InstallDate" | "Language" | "PackageCode" | "AssignmentType" | "ProductID" | "RegOwner" | "RegCompany" | "HelpLink" | "URLInfoAbout" | "URLUpdateInfo" | "Transforms" | "ProductIcon" | "HelpTelephone" | "LastUsedSource" => v(&prop),
+        _ => return Err(ERROR_UNKNOWN_PROPERTY),
+    })
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn MsiGetProductInfoW(pc: *const u16, p: *const u16, buf: *mut u16, pcch: *mut u32) -> u32 {
+    match product_info(unsafe { from_w(pc) }, unsafe { from_w(p) }) {
+        Ok(s) => unsafe { out_w(&s, buf, pcch) },
+        Err(e) => e,
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn MsiGetProductInfoA(pc: *const u8, p: *const u8, buf: *mut u8, pcch: *mut u32) -> u32 {
+    match product_info(unsafe { from_a(pc) }, unsafe { from_a(p) }) {
+        Ok(s) => unsafe { out_a(&s, buf, pcch) },
+        Err(e) => e,
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn MsiGetProductInfoExW(pc: *const u16, _user: *const u16, _ctx: u32, p: *const u16, buf: *mut u16, pcch: *mut u32) -> u32 {
+    unsafe { MsiGetProductInfoW(pc, p, buf, pcch) }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn MsiGetProductInfoExA(pc: *const u8, _user: *const u8, _ctx: u32, p: *const u8, buf: *mut u8, pcch: *mut u32) -> u32 {
+    unsafe { MsiGetProductInfoA(pc, p, buf, pcch) }
+}
+
+fn query_product(pc: Option<String>) -> i32 {
+    match pc {
+        Some(p) if product_registered(&p) => 5,
+        _ => -1,
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn MsiQueryProductStateW(pc: *const u16) -> i32 {
+    query_product(unsafe { from_w(pc) })
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn MsiQueryProductStateA(pc: *const u8) -> i32 {
+    query_product(unsafe { from_a(pc) })
+}
+
+fn query_feature(pc: Option<String>, f: Option<String>) -> i32 {
+    let (Some(pc), Some(f)) = (pc, f) else { return -2 };
+    if !product_registered(&pc) {
+        return -1;
+    }
+    match reg_get(HKLM, &format!("{}\\{}\\Features", PRODUCTS, pc), &f).map(|v| v.text()) {
+        Some(s) => s.parse().unwrap_or(2),
+        None => -1,
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn MsiQueryFeatureStateW(pc: *const u16, f: *const u16) -> i32 {
+    query_feature(unsafe { from_w(pc) }, unsafe { from_w(f) })
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn MsiQueryFeatureStateA(pc: *const u8, f: *const u8) -> i32 {
+    query_feature(unsafe { from_a(pc) }, unsafe { from_a(f) })
+}
+
+/// A component's path and the product that installed it.
+fn component(pc: Option<&str>, id: &str) -> Option<(String, String)> {
+    let list = match pc {
+        Some(p) => alloc::vec![p.to_string()],
+        None => products(),
+    };
+    list.into_iter().find_map(|p| reg_get(HKLM, &format!("{}\\{}\\ComponentIds", PRODUCTS, p), id).map(|v| (p, v.text())))
+}
+
+fn component_path(pc: Option<String>, id: Option<String>) -> (i32, String) {
+    let Some(id) = id else { return (-2, String::new()) };
+    match component(pc.as_deref(), &id) {
+        Some((_, path)) => (if path.is_empty() || host_exists(&path) { 3 } else { -1 }, path),
+        None => (-1, String::new()),
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn MsiGetComponentPathW(pc: *const u16, id: *const u16, buf: *mut u16, pcch: *mut u32) -> i32 {
+    let (st, p) = component_path(unsafe { from_w(pc) }, unsafe { from_w(id) });
+    if st != -1 && st != -2 && unsafe { out_w(&p, buf, pcch) } == ERROR_MORE_DATA {
+        return -5; // INSTALLSTATE_MOREDATA
+    }
+    st
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn MsiGetComponentPathA(pc: *const u8, id: *const u8, buf: *mut u8, pcch: *mut u32) -> i32 {
+    let (st, p) = component_path(unsafe { from_a(pc) }, unsafe { from_a(id) });
+    if st != -1 && st != -2 && unsafe { out_a(&p, buf, pcch) } == ERROR_MORE_DATA {
+        return -5;
+    }
+    st
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn MsiLocateComponentW(id: *const u16, buf: *mut u16, pcch: *mut u32) -> i32 {
+    unsafe { MsiGetComponentPathW(core::ptr::null(), id, buf, pcch) }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn MsiLocateComponentA(id: *const u8, buf: *mut u8, pcch: *mut u32) -> i32 {
+    unsafe { MsiGetComponentPathA(core::ptr::null(), id, buf, pcch) }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn MsiGetProductCodeW(id: *const u16, buf: *mut u16) -> u32 {
+    let Some(id) = (unsafe { from_w(id) }) else { return ERROR_INVALID_PARAMETER };
+    match component(None, &id) {
+        Some((p, _)) => unsafe { guid_out_w(&p, buf) },
+        None => ERROR_UNKNOWN_COMPONENT,
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn MsiGetProductCodeA(id: *const u8, buf: *mut u8) -> u32 {
+    let Some(id) = (unsafe { from_a(id) }) else { return ERROR_INVALID_PARAMETER };
+    match component(None, &id) {
+        Some((p, _)) => unsafe { guid_out_a(&p, buf) },
+        None => ERROR_UNKNOWN_COMPONENT,
+    }
+}
+
+fn enum_features(pc: Option<String>, i: u32) -> Result<(String, String), u32> {
+    let pc = pc.ok_or(ERROR_INVALID_PARAMETER)?;
+    if !product_registered(&pc) {
+        return Err(ERROR_UNKNOWN_PRODUCT);
+    }
+    let l = reg_enum(HKLM, &format!("{}\\{}\\Features", PRODUCTS, pc), false);
+    l.get(i as usize).map(|f| (f.clone(), String::new())).ok_or(ERROR_NO_MORE_ITEMS)
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn MsiEnumFeaturesW(pc: *const u16, i: u32, f: *mut u16, parent: *mut u16) -> u32 {
+    match enum_features(unsafe { from_w(pc) }, i) {
+        Ok((n, p)) => {
+            let mut c = 39u32;
+            unsafe { out_w(&n, f, &mut c) };
+            if !parent.is_null() {
+                let mut c = 39u32;
+                unsafe { out_w(&p, parent, &mut c) };
+            }
+            ERROR_SUCCESS
+        }
+        Err(e) => e,
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn MsiEnumFeaturesA(pc: *const u8, i: u32, f: *mut u8, parent: *mut u8) -> u32 {
+    match enum_features(unsafe { from_a(pc) }, i) {
+        Ok((n, p)) => {
+            let mut c = 39u32;
+            unsafe { out_a(&n, f, &mut c) };
+            if !parent.is_null() {
+                let mut c = 39u32;
+                unsafe { out_a(&p, parent, &mut c) };
+            }
+            ERROR_SUCCESS
+        }
+        Err(e) => e,
+    }
+}
+
+fn file_version(p: Option<String>) -> Result<(String, String), u32> {
+    let p = p.ok_or(ERROR_INVALID_PARAMETER)?;
+    if !host_exists(&p) {
+        return Err(2);
+    }
+    let (v, lang) = crate::host::file_version(&p).ok_or(1006u32)?;
+    Ok((format!("{}.{}.{}.{}", v >> 48, (v >> 32) & 0xffff, (v >> 16) & 0xffff, v & 0xffff), lang.to_string()))
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn MsiGetFileVersionW(p: *const u16, vb: *mut u16, vn: *mut u32, lb: *mut u16, ln: *mut u32) -> u32 {
+    match file_version(unsafe { from_w(p) }) {
+        Ok((v, l)) => {
+            let a = unsafe { out_w(&v, vb, vn) };
+            let b = unsafe { out_w(&l, lb, ln) };
+            if a != 0 { a } else { b }
+        }
+        Err(e) => e,
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn MsiGetFileVersionA(p: *const u8, vb: *mut u8, vn: *mut u32, lb: *mut u8, ln: *mut u32) -> u32 {
+    match file_version(unsafe { from_a(p) }) {
+        Ok((v, l)) => {
+            let a = unsafe { out_a(&v, vb, vn) };
+            let b = unsafe { out_a(&l, lb, ln) };
+            if a != 0 { a } else { b }
+        }
+        Err(e) => e,
+    }
+}

@@ -963,6 +963,8 @@ pub const WIN32_MODULES: &[(&str, &str)] = &[
     ("MSXML", "W32XML"),
     ("MSXML2", "W32XML"),
     ("MSXML3", "W32XML"),
+    // Windows Installer (userland/w32msi).
+    ("MSI", "W32MSI"),
     ("VERSION", "W32KERN"),
     ("PSAPI", "W32KERN"),
     // The printers (userland/w32user/src/spool.rs).
