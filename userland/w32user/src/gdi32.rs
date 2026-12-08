@@ -933,6 +933,9 @@ pub extern "stdcall" fn Chord(h: u32, l: i32, t: i32, r: i32, b: i32, x1: i32, y
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn PatBlt(h: u32, x: i32, y: i32, w: i32, hh: i32, rop: u32) -> i32 {
+    if crate::tracing() {
+        trace(format_args!("W32 PatBlt {h:#x} {x},{y} {w}x{hh} rop {rop:#x}"));
+    }
     crate::emf::pat_blt(h16(h), x, y, w, hh, rop);
     let hdc = h16(h);
     let r = [x.min(x + w), y.min(y + hh), x.max(x + w), y.max(y + hh)];
@@ -1435,6 +1438,9 @@ pub extern "stdcall" fn ExtTextOutA(h: u32, x: i32, y: i32, o: u32, r: u32, s: u
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn ExtTextOutW(h: u32, x: i32, y: i32, o: u32, r: u32, s: u32, n: u32, _dx: u32) -> i32 {
+    if crate::tracing() {
+        trace(format_args!("W32 ExtTextOutW {h:#x} {x},{y} n {n}"));
+    }
     // ETO_GLYPH_INDEX (0x10): glyph indexes are not characters here.
     ext_text_out(h, x, y, o, r, &if o & 0x10 != 0 { Vec::new() } else { text_arg(s, n as i32, true) })
 }
@@ -2138,11 +2144,25 @@ fn create_dc(d: u32, dev: u32, o: u32, dm: u32, wide: bool, output: bool) -> u32
     // (A DEVMODEW's fields after the device name are DEVMODEA's 32 bytes
     // further on.)
     let dm = if wide && dm != 0 { dm + 32 } else { dm };
+    // The display by a monitor's device name (\\.\DISPLAY1, as
+    // EnumDisplayDevices and GetMonitorInfo name it; Java's AWT asks so):
+    // the screen's DC, as GetDC(NULL) gives.
+    let display = |n: &[u8]| n.len() >= 11 && n[..11].eq_ignore_ascii_case(b"\\\\.\\DISPLAY");
+    if display(&s(d)) || display(&s(dev)) || s(d).eq_ignore_ascii_case(b"DISPLAY") {
+        let h = crate::wnd::get_dc(0);
+        if h != 0 {
+            DISPLAY_DCS.get().push(h);
+            return h as u32;
+        }
+    }
     match crate::print::create(&s(d), &s(dev), &s(o), dm, output) {
         Some(h) => h as u32,
         None => bitmap::create_memory_dc() as u32,
     }
 }
+
+/// The screen DCs CreateDC made (DeleteDC lets them go).
+static DISPLAY_DCS: Global<Vec<u16>> = Global::new(Vec::new());
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn CreateDCA(d: u32, dev: u32, o: u32, i: u32) -> u32 {
@@ -2172,6 +2192,11 @@ pub extern "stdcall" fn DeleteDC(h: u32) -> i32 {
         crate::print::close(hdc);
         return 1;
     }
+    let ds = DISPLAY_DCS.get();
+    if let Some(i) = ds.iter().position(|&x| x == hdc) {
+        ds.remove(i);
+        return gdi::release_dc(hdc) as i32;
+    }
     if dc(hdc).is_some_and(|d| d.kind != DcKind::Memory) {
         return 0;
     }
@@ -2185,6 +2210,9 @@ pub extern "stdcall" fn DeleteDC(h: u32) -> i32 {
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn IntersectClipRect(h: u32, l: i32, t: i32, r: i32, b: i32) -> i32 {
+    if crate::tracing() {
+        trace(format_args!("W32 IntersectClipRect {h:#x} {l},{t},{r},{b}"));
+    }
     crate::emf::intersect_clip(h16(h), [l, t, r, b]);
     let Some(d) = dc(h16(h)) else { return 0 };
     let rc = gdi::pm_rect(d, [l, t, r, b]);
@@ -2203,6 +2231,9 @@ pub extern "stdcall" fn ExcludeClipRect(h: u32, l: i32, t: i32, r: i32, b: i32) 
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn SelectClipRgn(h: u32, r: u32) -> i32 {
+    if crate::tracing() {
+        trace(format_args!("W32 SelectClipRgn {h:#x} {r:#x}"));
+    }
     crate::emf::select_clip_rgn(h16(h), &if r == 0 { Vec::new() } else { region::rects(h16(r)).unwrap_or_default() }, 5);
     region::select_clip(h16(h), h16(r)) as i32
 }
@@ -2211,6 +2242,9 @@ pub extern "stdcall" fn SelectClipRgn(h: u32, r: u32) -> i32 {
 /// modes combine with the region's bounding rectangle.
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn ExtSelectClipRgn(h: u32, r: u32, mode: i32) -> i32 {
+    if crate::tracing() {
+        trace(format_args!("W32 ExtSelectClipRgn {h:#x} {r:#x} mode {mode}"));
+    }
     if mode == 5 || r == 0 {
         return SelectClipRgn(h, r);
     }
@@ -2280,6 +2314,9 @@ pub extern "stdcall" fn RectVisible(h: u32, r: u32) -> i32 {
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn CreateRectRgn(l: i32, t: i32, r: i32, b: i32) -> u32 {
+    if crate::tracing() {
+        trace(format_args!("W32 CreateRectRgn {l},{t},{r},{b}"));
+    }
     region::new(region::rect(l, t, r, b)) as u32
 }
 
@@ -2396,6 +2433,10 @@ pub extern "stdcall" fn GetRegionData(h: u32, size: u32, p: u32) -> u32 {
 /// ExtCreateRegion(xform, size, RGNDATA): the rectangles (no transform).
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn ExtCreateRegion(_x: u32, _size: u32, p: u32) -> u32 {
+    if crate::tracing() && p != 0 {
+        let r = |o: u32| unsafe { ((p + o) as *const i32).read_unaligned() };
+        trace(format_args!("W32 ExtCreateRegion n {} bound {},{},{},{}", r(8), r(16), r(20), r(24), r(28)));
+    }
     if p == 0 {
         return 0;
     }
@@ -2531,7 +2572,11 @@ pub extern "stdcall" fn GetDIBits(_hdc: u32, hbm: u32, start: u32, scans: u32, b
     }
     let cb = l32(bmi, 0) as usize;
     if cb >= 16 && (bits.is_null() || w16(bmi, 14) == 0) {
-        let sbpp = section(b).map_or(if bpp == 1 { 1 } else { 24 }, |s| s.bpp);
+        // A bitmap of the display's format has the depth GetDeviceCaps
+        // gives (BITSPIXEL 32 unless PM runs at 256 colours): Java's AWT
+        // learns the screen's pixel format so.
+        let screen = if display_bits() == 8 { 8 } else { 32 };
+        let sbpp = section(b).map_or(if bpp == 1 { 1 } else if bpp == display_bits() { screen } else { 24 }, |s| s.bpp);
         unsafe {
             (bmi.add(4) as *mut u32).write_unaligned(w as u32);
             (bmi.add(8) as *mut u32).write_unaligned(bh as u32);
@@ -2547,6 +2592,15 @@ pub extern "stdcall" fn GetDIBits(_hdc: u32, hbm: u32, start: u32, scans: u32, b
         }
         if bits.is_null() {
             return bh;
+        }
+    }
+    // BI_BITFIELDS asked of 16 or 32 bits: the masks are filled in (they
+    // follow the header), as Windows does.
+    let (_, _, qbpp, comp) = dib_fields(bmi);
+    if comp == 3 && matches!(qbpp, 16 | 32) && cb == 40 {
+        let m: [u32; 3] = if qbpp == 16 { [0xf800, 0x07e0, 0x001f] } else { [0xff_0000, 0xff00, 0xff] };
+        for (i, v) in m.iter().enumerate() {
+            unsafe { (bmi.add(40 + 4 * i) as *mut u32).write_unaligned(*v) };
         }
     }
     read_dib(b, bmi, bits, start as i32, scans as i32)
@@ -2572,6 +2626,9 @@ pub extern "stdcall" fn CreateDIBitmap(hdc: u32, hdr: *const u8, init: u32, bits
 /// bottom).
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn SetDIBitsToDevice(h: u32, x: i32, y: i32, w: u32, hh: u32, sx: i32, sy: i32, start: u32, scans: u32, bits: *const u8, bmi: *const u8, usage: u32) -> i32 {
+    if crate::tracing() {
+        trace(format_args!("W32 SetDIBitsToDevice {h:#x} {x},{y} {w}x{hh}"));
+    }
     if bmi.is_null() || bits.is_null() {
         return 0;
     }
@@ -2609,6 +2666,9 @@ pub extern "stdcall" fn SetDIBitsToDevice(h: u32, x: i32, y: i32, w: u32, hh: u3
 /// StretchDIBits(hdc, x, y, w, h, sx, sy, sw, sh, bits, bmi, usage, rop).
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn StretchDIBits(h: u32, x: i32, y: i32, w: i32, hh: i32, sx: i32, sy: i32, sw: i32, sh: i32, bits: *const u8, bmi: *const u8, usage: u32, rop: u32) -> i32 {
+    if crate::tracing() {
+        trace(format_args!("W32 StretchDIBits {h:#x} {x},{y} {w}x{hh} rop {rop:#x}"));
+    }
     if bmi.is_null() || bits.is_null() {
         return 0;
     }
@@ -2657,6 +2717,9 @@ pub extern "stdcall" fn StretchDIBits(h: u32, x: i32, y: i32, w: i32, hh: i32, s
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn BitBlt(h: u32, x: i32, y: i32, w: i32, hh: i32, src: u32, sx: i32, sy: i32, rop: u32) -> i32 {
+    if crate::tracing() {
+        trace(format_args!("W32 BitBlt {h:#x} {x},{y} {w}x{hh} from {src:#x} {sx},{sy} rop {rop:#x}"));
+    }
     let (dst, src) = (h16(h), h16(src));
     drawing(dst, src, || {
         crate::emf::blt(dst, x, y, w, hh, src, sx, sy, w, hh, rop);

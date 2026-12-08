@@ -1476,7 +1476,11 @@ pub extern "stdcall" fn EndPaint(_h: u32, ps: u32) -> i32 {
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn GetDC(h: u32) -> u32 {
-    wnd::get_dc(if h == DESKTOP { 0 } else { hw(h) }) as u32
+    let dc = wnd::get_dc(if h == DESKTOP { 0 } else { hw(h) }) as u32;
+    if crate::tracing() {
+        crate::pm::trace(format_args!("W32 GetDC {h:#x} -> {dc:#x}"));
+    }
+    dc
 }
 
 #[unsafe(no_mangle)]
