@@ -2,7 +2,10 @@
  * class (W32SHELL), as installers do; for testing the desktop's
  * shortcuts (docs/WIN32.md).
  *
- *   MKLNK shortcut.lnk target [arguments [working-directory]]
+ *   MKLNK shortcut.lnk target [arguments [working-directory [show]]]
+ *
+ * show is the SW_* number the target runs with (3 maximized, 7
+ * minimized).
  *
  * Exit code 0 when the shortcut was saved. Built with MinGW-w64
  * (build.sh).
@@ -11,6 +14,7 @@
 #include <windows.h>
 #include <shlobj.h>
 #include <stdio.h>
+#include <stdlib.h>
 
 int main(int argc, char **argv)
 {
@@ -19,7 +23,7 @@ int main(int argc, char **argv)
     WCHAR w[MAX_PATH];
     HRESULT h;
     if (argc < 3) {
-        printf("usage: MKLNK shortcut.lnk target [arguments [working-directory]]\n");
+        printf("usage: MKLNK shortcut.lnk target [arguments [working-directory [show]]]\n");
         return 2;
     }
     CoInitialize(NULL);
@@ -33,6 +37,8 @@ int main(int argc, char **argv)
         IShellLinkA_SetArguments(sl, argv[3]);
     if (argc > 4)
         IShellLinkA_SetWorkingDirectory(sl, argv[4]);
+    if (argc > 5)
+        IShellLinkA_SetShowCmd(sl, atoi(argv[5]));
     IShellLinkA_SetDescription(sl, "Made by MKLNK");
     h = IShellLinkA_QueryInterface(sl, &IID_IPersistFile, (void **)&pf);
     if (SUCCEEDED(h)) {

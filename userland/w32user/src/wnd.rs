@@ -1726,8 +1726,25 @@ fn send_size_move(h: u16) {
     send(h, W_MOVE, 0, o);
 }
 
+/// Whether the startup show state (STARTUPINFO's wShowWindow) has been
+/// used: as on Windows, the first plain show of a top-level window with
+/// a caption takes it instead.
+static STARTUP_SHOWN: Global<bool> = Global::new(false);
+
 pub fn show_window(h: u16, cmd: u32) -> bool {
-    let Some((f, child, framed)) = wnd(h).map(|w| (w.frame, w.style & WS_CHILD != 0, w.framed)) else { return false };
+    let Some((f, child, framed, caption)) = wnd(h).map(|w| (w.frame, w.style & WS_CHILD != 0, w.framed, w.style & 0x00C0_0000 == 0x00C0_0000)) else { return false };
+    // SW_SHOWDEFAULT is the starter's state, else SW_SHOWNORMAL; so is
+    // the first SW_SHOW or SW_SHOWNORMAL of a captioned main window.
+    let cmd = if cmd == 10 || (!child && caption && (cmd == 1 || cmd == 5) && !*STARTUP_SHOWN.get()) {
+        let first = !core::mem::replace(STARTUP_SHOWN.get(), true);
+        match crate::kern::startup_show().filter(|_| first || cmd == 10) {
+            Some(s) if s != 10 => s,
+            _ if cmd == 10 => 1,
+            _ => cmd,
+        }
+    } else {
+        cmd
+    };
     let was = wnd(h).is_some_and(|w| w.style & WS_VISIBLE != 0);
     let mut fl = match cmd {
         0 => SWP_HIDE,

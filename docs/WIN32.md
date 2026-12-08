@@ -1573,13 +1573,26 @@ group of a program), else its target's; opening it starts the target
 program with the shortcut's arguments and working directory, or opens a
 folder or document as its object does, or says the target is missing.
 Its Shortcut settings page edits the target, parameters, working
-directory and comment (written back into the file; a new target brings
-its icon). The window state a shortcut asks for (SW_SHOWMAXIMIZED, ...)
-is kept but not used: the shell does not pass one to Win32 programs yet.
+directory, comment and Run state (normal window, maximized, minimized;
+written back into the file; a new target brings its icon).
+
+A shortcut's Run state reaches the program as STARTUPINFO's show state.
+PMWP starts the target with `RS2_SHOWWINDOW=<SW_*>` added to its
+environment; W32KERN takes it out at start-up (the program and its own
+children do not see it) and GetStartupInfo reports it as
+STARTF_USESHOWWINDOW and wShowWindow, so a CRT's WinMain nCmdShow and
+Delphi's CmdShow are the shortcut's. CreateProcess passes a
+STARTF_USESHOWWINDOW state to its child the same way (WinExec's too).
+W32USER's ShowWindow uses it as Windows does: SW_SHOWDEFAULT is the
+starter's state (else SW_SHOWNORMAL), and so is the first SW_SHOW or
+SW_SHOWNORMAL of a captioned top-level window. OS/2 programs started from
+a shortcut ignore it. `SHOWWIN.EXE` (win32test) shows a window as it was
+started and logs what it was given; `SHOWWIN n` starts itself through
+CreateProcess with show state n.
 PMWIN's file icons read a 32-bit Windows program's (PE) icon groups too
 (`os2_exe::res::windows`, which knew only Win16 NE files): Win32
 programs show their own icons. `MKLNK.EXE` (win32test) makes a shortcut
-through ShellLink for testing.
+through ShellLink for testing (`MKLNK x.lnk target args dir show`).
 
 Installers' shortcuts land on the desktop. Without USERPROFILE (rs2's own
 setup: one user), W32SHELL's Desktop folder (CSIDL_DESKTOPDIRECTORY and

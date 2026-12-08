@@ -79,7 +79,7 @@ pub fn one_queue() -> bool {
 
 // ---- W32KERN, when there is one ----
 
-const NAMES: [&[u8]; 16] = [
+const NAMES: [&[u8]; 17] = [
     b"SetLastError\0",
     b"GetModuleHandleA\0",
     b"FindResourceW\0",
@@ -96,10 +96,11 @@ const NAMES: [&[u8]; 16] = [
     b"GetPrivateProfileStringA\0",
     b"WritePrivateProfileStringA\0",
     b"SearchPathA\0",
+    b"GetStartupInfoA\0",
 ];
 
 /// The addresses found: 0 not looked for yet, 1 absent.
-static PROCS: Global<[usize; 16]> = Global::new([0; 16]);
+static PROCS: Global<[usize; 17]> = Global::new([0; 17]);
 
 fn proc_(i: usize) -> Option<usize> {
     // A Windows task has no W32KERN of its own: one a Win32 program has
@@ -236,6 +237,15 @@ pub fn global_free(g: u32) {
     if let Some(f) = kern!(12, fn(u32) -> u32) {
         unsafe { f(g) };
     }
+}
+
+/// The show state (SW_*) the program's starter asked for in its
+/// STARTUPINFO, if it did.
+pub fn startup_show() -> Option<u32> {
+    let f = kern!(16, fn(*mut u32) -> ())?;
+    let mut si = [0u32; 17];
+    unsafe { f(si.as_mut_ptr()) };
+    (si[11] & 1 != 0).then_some(si[12] & 0xffff)
 }
 
 /// WaitForMultipleObjects; WAIT_TIMEOUT without W32KERN.

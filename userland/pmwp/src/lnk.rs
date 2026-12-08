@@ -98,7 +98,13 @@ pub fn open(obj: usize, path: &[u8]) {
     }
     if !is_dir(&l.path) && matches!(extension(&l.path).as_slice(), b"EXE" | b"COM" | b"CMD" | b"BAT") {
         let dir = if l.dir.is_empty() { split_path(&l.path).0 } else { l.dir.clone() };
-        launch::start(&l.path, &l.args, &dir, &title, launch::PROG_DEFAULT);
+        // The shortcut's "Run" state goes to the program as its
+        // STARTUPINFO's (W32KERN reads RS2_SHOWWINDOW).
+        let env = match l.show {
+            0 | 1 => Vec::new(),
+            s => alloc::format!("RS2_SHOWWINDOW={s}\0").into_bytes(),
+        };
+        launch::start_env(&l.path, &l.args, &dir, &title, launch::PROG_DEFAULT, &env);
         return;
     }
     // A folder or a document: as its own object opens.
@@ -115,6 +121,18 @@ const ID_ARGS: u16 = 481;
 const ID_DIR: u16 = 482;
 const ID_DESC: u16 = 483;
 const FIELDS: [u16; 4] = [ID_TARGET, ID_ARGS, ID_DIR, ID_DESC];
+/// The "Run" radio buttons and the show states (SW_*) they stand for:
+/// normal window, maximized, minimized.
+const RUNS: [(u16, i32); 3] = [(484, 1), (485, 3), (486, 7)];
+
+/// The radio button for a show state (the minimized ones are one).
+fn run_button(show: i32) -> u16 {
+    match show {
+        3 => RUNS[1].0,
+        2 | 6 | 7 | 11 => RUNS[2].0,
+        _ => RUNS[0].0,
+    }
+}
 
 fn field(l: &mut shlink::Link, id: u16) -> &mut Vec<u8> {
     match id {
@@ -134,6 +152,7 @@ extern "C" fn page_proc(h: u32, msg: u32, a: u32, b: u32) -> u32 {
                 unsafe { WinSendDlgItemMsg(h, id as u32, EM_SETTEXTLIMIT, 259, 0) };
                 set_item_text(h, id as u32, field(&mut l, id));
             }
+            crate::setup::check(h, run_button(l.show), true);
             0
         }
         WM_DESTROY => {
@@ -155,6 +174,12 @@ fn save(o: usize, path: &[u8], h: u32) {
     let mut l = old.clone().unwrap_or_default();
     for id in FIELDS {
         *field(&mut l, id) = item_text(h, id as u32).trim_ascii().to_vec();
+    }
+    // A state the page has no button for stays as it is.
+    if let Some(&(_, s)) = RUNS.iter().find(|r| crate::setup::checked(h, r.0)) {
+        if run_button(l.show) != run_button(s) {
+            l.show = s;
+        }
     }
     if old.as_ref() == Some(&l) {
         return;
@@ -193,6 +218,10 @@ pub fn add_page(o: usize, nb: u32) {
         entry(48, ID_DIR),
         crate::book::label(b"Comment:", (6, 34, 224)),
         entry(24, ID_DESC),
+        crate::book::label(b"Run:", (6, 8, 22)),
+        crate::setup::radio(b"Normal window", (30, 7, 66), RUNS[0].0, true),
+        crate::setup::radio(b"Maximized", (98, 7, 56), RUNS[1].0, false),
+        crate::setup::radio(b"Minimized", (156, 7, 56), RUNS[2].0, false),
     ]);
     let page = crate::book::make_page(nb, page_proc, &tpl, o);
     if page != 0 {

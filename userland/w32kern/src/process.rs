@@ -22,9 +22,12 @@ struct Proc {
     env_block: Vec<u8>,
     env_block_w: Vec<u16>,
     pid: u32,
+    /// The show state the starter asked for (SW_*), 0 for none:
+    /// STARTUPINFO's wShowWindow with STARTF_USESHOWWINDOW.
+    show: u32,
 }
 
-static P: Global<Proc> = Global::new(Proc { cmdline: Vec::new(), cmdline_w: Vec::new(), env: Vec::new(), env_block: Vec::new(), env_block_w: Vec::new(), pid: 0 });
+static P: Global<Proc> = Global::new(Proc { cmdline: Vec::new(), cmdline_w: Vec::new(), env: Vec::new(), env_block: Vec::new(), env_block_w: Vec::new(), pid: 0, show: 0 });
 
 /// Quote a program name for a command line if it needs it.
 fn quoted(p: &[u8]) -> Vec<u8> {
@@ -37,6 +40,11 @@ fn quoted(p: &[u8]) -> Vec<u8> {
         p.to_vec()
     }
 }
+
+/// The environment variable that carries a show state (SW_*) to a
+/// program started from the desktop or by CreateProcess: rs2's
+/// STARTUPINFO.wShowWindow. PMWP sets it for shortcuts.
+const SHOW_VAR: &[u8] = b"RS2_SHOWWINDOW";
 
 pub fn init() {
     let (mut tib, mut pib) = (core::ptr::null_mut(), core::ptr::null_mut());
@@ -62,7 +70,15 @@ pub fn init() {
         env.push(s.to_vec());
         p = unsafe { p.add(s.len() + 1) };
     }
+    // The starter's STARTUPINFO show state travels as SHOW_VAR (a
+    // shortcut's "Run" setting, CreateProcess's wShowWindow); the
+    // program does not see it, and its own children do not inherit it.
+    let show = env.iter().position(|e| key_of(e).eq_ignore_ascii_case(SHOW_VAR)).map_or(0, |i| {
+        let e = env.remove(i);
+        e[SHOW_VAR.len() + 1..].iter().take_while(|c| c.is_ascii_digit()).fold(0u32, |n, &c| n * 10 + (c - b'0') as u32)
+    });
     P.with(|x| {
+        x.show = show;
         x.cmdline_w = to_wide(&cl);
         x.cmdline_w.push(0);
         cl.push(0);
@@ -442,6 +458,17 @@ pub unsafe extern "stdcall" fn CreateProcessA(app: *const u8, cmdline: *const u8
         }
         unsafe { core::slice::from_raw_parts(env, n + 2) }.to_vec()
     };
+    // STARTF_USESHOWWINDOW: the child's show state (GetStartupInfoA).
+    let mut env_b = env_b;
+    if !si.is_null() && unsafe { *si.add(11) } & 1 != 0 {
+        let mut v = SHOW_VAR.to_vec();
+        v.push(b'=');
+        v.extend_from_slice(alloc::format!("{}", unsafe { *si.add(12) } & 0xffff).as_bytes());
+        v.push(0);
+        // Before the block's final NUL (an empty block is two NULs).
+        let at = if env_b.len() >= 2 && env_b[0] == 0 { 0 } else { env_b.len() - 1 };
+        env_b.splice(at..at, v);
+    }
     // STARTF_USESTDHANDLES: the child's standard handles, through the
     // parent's 0, 1 and 2 for the moment of the start.
     let mut saved: [Option<u32>; 3] = [None; 3];
@@ -588,12 +615,18 @@ pub extern "stdcall" fn OpenProcess(_access: u32, _inherit: i32, pid: u32) -> u3
     handles::add(Obj::Wait(Waitable::new(Kind::Process { pid, done: false, code: STILL_ACTIVE })))
 }
 
-/// STARTUPINFOA: nothing special, the standard handles.
+/// STARTUPINFOA: the standard handles, and the show state the starter
+/// asked for (STARTF_USESHOWWINDOW).
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn GetStartupInfoA(si: *mut u32) {
     unsafe {
         core::ptr::write_bytes(si, 0, 17);
         *si = 68;
+        let show = P.with(|x| x.show);
+        if show != 0 {
+            *si.add(11) = 1;
+            *si.add(12) = show & 0xffff;
+        }
         *si.add(14) = handles::GetStdHandle(handles::STD_INPUT_HANDLE);
         *si.add(15) = handles::GetStdHandle(handles::STD_OUTPUT_HANDLE);
         *si.add(16) = handles::GetStdHandle(handles::STD_ERROR_HANDLE);
