@@ -225,9 +225,22 @@ value, as Windows on i386 does. Signals and the kernel's own exceptions
 (DosKillThread, a guard page) take the default action in a Win32
 process: its handlers never see OS/2's.
 
-Not yet: nested-exception frames (an exception in a handler is
-dispatched afresh), vectored handlers, the floating point state in the
-CONTEXT.
+Each handler is called with a registration of the dispatcher's own at
+the head of the chain, as Windows' RtlpExecuteHandlerForException and
+ForUnwind put there: an exception raised inside a handler meets it first
+and is a nested one (ExceptionNestedException, EXCEPTION_NESTED_CALL on
+the record), an unwind that meets the one of another unwind collided
+(ExceptionCollidedUnwind: it goes on from where that one had got). MSVC's
+`_UnwindNestedFrames` relies on it: after RtlUnwind it links the head it
+found back in, which without our registration was one of the program's
+frames, and the chain became a loop (a rethrow in a catch block then
+spun forever). A chain that goes down the stack ends the search.
+
+`W32EXC=1` logs, after a C++ throw's caller, the frames above it (`from
+A<B<C`, the EBP chain while it goes up the stack); `W32EXC=3` logs every
+handler the dispatcher calls (`w32:   frame F handler H -> R`).
+
+Not yet: vectored handlers, the floating point state in the CONTEXT.
 
 ### W32NTDLL, W32KERN, W32USER
 
@@ -945,7 +958,7 @@ Explorer-style hook flags, CHOOSEFONT, PRINTDLG, ...), on the core.
 | ADVAPI32 | W32ADV | the registry (RegOpenKeyEx, RegQueryValueEx, ... A and W), then stubs for the security calls (OpenProcessToken, GetUserName, the ACL calls succeed with one user), services refused, the crypto calls (CryptAcquireContext, hashes, random) | rs2's REGISTRY.DLL (`userland/registry`), which already implements the Win32 registry calls for Open32; rs2crypto |
 | COMCTL32 | W32CCTL | list view, tree view, toolbar, status bar, progress bar, trackbar, up-down, tab, tooltips, image lists, property sheets, the rebar; version 5.8 (no visual styles) | the shared core's controls; none of these exist in WIN16 |
 | SHELL32 | W32SHELL | ShellExecute(Ex) (rs2's associations, WPS's), SHGetFolderPath and SHGetSpecialFolderLocation (rs2's folders), SHBrowseForFolder, drag and drop of files (DragQueryFile, from PM's DM_DROP), Shell_NotifyIcon refused or a tray of rs2's own | WPS and PMSHAPI |
-| SHLWAPI | W32SHLW | the path and string helpers | |
+| SHLWAPI | W32SHLW | the path calls (PathAppend, PathCombine, PathCanonicalize, PathFileExists, PathRemoveFileSpec, ...), some string ones (StrCmpI, StrStrI, StrDup, ...) and the registry helpers (SHDeleteKey, SH(Reg)GetValue, SHSetValue), A and W (done; the rest W32STUB's; SHLW32 tests them) | W32ADV, W32KERN |
 | WINMM | W32MM | waveOut, midiOut, PlaySound, the mixer calls, MCI, timeGetTime and the multimedia timers, joystick refused | rs2's MMPM (docs/MMPM.md), as WIN16's MMSYSTEM will be |
 | WSOCK32, WS2_32 | W32SOCK | Berkeley sockets with Windows' names and errors, WSAStartup, WSAAsyncSelect (window messages), WSAEventSelect, getaddrinfo (done, see "Winsock") | rs2's TCP/IP sockets (docs/NETWORK.md) |
 | OLE32, OLEAUT32 | W32OLE | CoInitialize, CoCreateInstance for in-process and local servers from the registry, the IMalloc allocator, BSTRs and VARIANTs, type libraries and IDispatch over them, out-of-process COM (done, see "Out-of-process COM") | |
@@ -1457,9 +1470,38 @@ the JDK's package). Found on the way:
   GetDIBits of a compatible bitmap; both were wrong (no DC; 24 bits, no
   BI_BITFIELDS masks), so it took the screen for 8-bit and drew nothing.
 
-Not yet: the bootstrapper EXE (`jdk-8u191-windows-i586.exe`) itself, the
-installer's MsiOpenDatabase of the cached package (error 110, harmless),
-and IMM32 (stubs: AWT's input methods).
+The bootstrapper works too: `jdk-8u191-windows-i586.exe /s` installs the
+JDK into `%ProgramFiles%\Java\jdk1.8.0_191` (about ten minutes in QEMU
+with `--mem 1G`), and java, javac and a Hello World run from there. What
+it took:
+
+- The EXE is 207 MB, 197 MB of it its .rsrc (the second EXE), and the
+  second EXE 197 MB again (the package and cabinets). The file system
+  reads a module file over 8 MB without its overlay and without the data
+  of sections over 4 MB (`fs::load_module_file`); the PE loader builds the
+  image below the first such section and reads the section from the file
+  into the process 1 MB at a time.
+- DosRead and DosWrite move a large file transfer 1 MB at a time (the
+  kernel held the whole buffer; each cabinet is one 120 MB WriteFile).
+- The dispatcher's guard registrations (above): the second EXE rethrows
+  in a catch block.
+- The second EXE writes the cabinets on a thread while MSIEXEC runs; the
+  package's `waitextractevent` action waits for its named event, under
+  `UILevel=2`, a property the engine did not set.
+- It runs `%SystemRoot%\msiexec.exe`: CreateProcess of one of Windows's
+  programs in its system directory finds rs2's on the PATH (C:\RS2).
+- SHLWAPI (W32SHLW), FLS, SetDllDirectory, the preferred UI languages,
+  IsWow64Process, ConvertStringSecurityDescriptorToSecurityDescriptor, and
+  ACLs that keep their ACEs (HotSpot reads them back).
+- The test VM's C: is FAT without long names: `MD E:\TMP& SET TMP=E:\TMP&
+  SET USERPROFILE=E:\P& SET ProgramFiles=E:\Program Files` before it
+  (the temporary files and Application Data need long names, and C: too
+  little room). Its log is `%TMP%\jusched.log`.
+
+Not yet: `INSTALLDIR=` on the bootstrapper's command line (its settings
+validator rejects the value; the default folder works), the installer's
+MsiOpenDatabase of the cached package (error 110, harmless), and IMM32
+(stubs: AWT's input methods).
 
 `W32EXC=1` also logs an MSVC C++ throw's type, its std::exception message
 and the caller of _CxxThrowException, which is how the installer's
