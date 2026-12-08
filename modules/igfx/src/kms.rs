@@ -25,8 +25,8 @@
 //! firmware.
 
 use super::{Buffer, Mmio};
-use crate::sync::SpinLock;
-use bootinfo::Framebuffer;
+use rs2_ddk::sync::SpinLock;
+use rs2_ddk::Framebuffer;
 
 const TRANSCONF_A: u32 = 0x7_0008;
 const TRANSCONF_EDP: u32 = 0x7_f008;
@@ -137,7 +137,7 @@ struct Kms {
 static KMS: SpinLock<Option<Kms>> = SpinLock::new(None);
 
 fn cmdline_has(word: &str) -> bool {
-    crate::boot_info().cmdline().split_whitespace().any(|w| w.eq_ignore_ascii_case(word))
+    crate::os::cmdline_has(word)
 }
 
 fn active_size(total: u32) -> u32 {
@@ -399,15 +399,17 @@ fn phase(src: u32, dst: u32) -> u32 {
     if p < 0 { ((0x10000 + p) >> 2) as u32 & PS_PHASE_MASK } else { ((p >> 2) as u32 & PS_PHASE_MASK) | PS_PHASE_TRIP }
 }
 
-/// Switch to `w` x `h` and move the screens to it. The lock is held only
-/// while the registers are written (it keeps interrupts off).
-pub fn set_mode(w: u32, h: u32) -> bool {
+/// Switch to `w` x `h`; the new framebuffer, which the kernel moves the
+/// screens to. The lock is held only while the registers are written (it
+/// keeps interrupts off).
+pub fn set_mode(w: u32, h: u32) -> Option<Framebuffer> {
     let plan = KMS.lock().as_ref().filter(|k| k.fits((w, h))).map(|k| (k.m, k.panel, k.fb_base, k.fb_bytes, k.format, k.window((w, h))));
-    let Some((m, panel, fb_base, fb_bytes, format, win)) = plan else { return false };
+    let (m, panel, fb_base, fb_bytes, format, win) = plan?;
     let stride = Kms::stride(w);
     let scaled = (w, h) != panel;
-    // Black first: the new picture's rows land on other pixels.
-    let px = (bootinfo::PHYS_MAP_BASE + fb_base) as *mut u64;
+    // Black first: the new picture's rows land on other pixels. (The
+    // kernel's physical map covers the framebuffer.)
+    let px = crate::os::phys::phys_to_virt(fb_base) as *mut u64;
     let words = (fb_bytes.min(Kms::stride(panel.0) as u64 * panel.1 as u64) / 8) as usize;
     for i in 0..words {
         unsafe { px.add(i).write_volatile(0) };
@@ -415,7 +417,7 @@ pub fn set_mode(w: u32, h: u32) -> bool {
     wait_vblank(&m);
     {
         let mut g = KMS.lock();
-        let Some(k) = g.as_mut() else { return false };
+        let k = g.as_mut()?;
         m.w(PLANE_CTL_1_A, m.r(PLANE_CTL_1_A));
         m.w(PLANE_STRIDE_1_A, stride / 64);
         m.w(PLANE_POS_1_A, 0);
@@ -453,8 +455,7 @@ pub fn set_mode(w: u32, h: u32) -> bool {
         m.r(PS_WIN_SZ_1A),
         if under { "; FIFO underrun" } else { "" }
     );
-    crate::screen::set_framebuffer(Framebuffer { base: fb_base, size: fb_bytes, width: w, height: h, stride: stride / 4, format });
-    true
+    Some(Framebuffer { base: fb_base, size: fb_bytes, width: w, height: h, stride: stride / 4, format })
 }
 
 /// The memory PM maps: the framebuffer, as much as the panel's mode
@@ -495,12 +496,12 @@ pub fn underruns() -> u32 {
 /// modes (each held 1.5 s, the console redrawn in it) and back to the
 /// panel's, logging each and the underruns seen.
 pub fn mode_test() {
-    crate::task::sched::sleep_ms(3000);
+    crate::os::sleep_ms(3000);
     let panel = preferred().unwrap_or((0, 0));
     for (w, h) in [(1368, 912), (1024, 768), (1920, 1080), (640, 480), (2160, 1440), panel] {
-        let ok = crate::display::set_mode(w, h);
+        let ok = rs2_ddk::kernel::set_display_mode(w, h);
         crate::println!("igfx: mode test: {w}x{h} {}", if ok { "set" } else { "refused" });
-        crate::task::sched::sleep_ms(1500);
+        crate::os::sleep_ms(1500);
     }
     crate::println!("igfx: mode test done: {} FIFO underrun(s)", underruns());
 }
@@ -509,15 +510,15 @@ static FLIPS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new
 
 /// Sleep until `done`, polling each millisecond, for at most `ms`.
 fn poll(mut done: impl FnMut() -> bool, ms: u64) -> bool {
-    let t0 = crate::irq::uptime_ms();
+    let t0 = crate::os::uptime_ms();
     loop {
         if done() {
             return true;
         }
-        if crate::irq::uptime_ms().saturating_sub(t0) >= ms {
+        if crate::os::uptime_ms().saturating_sub(t0) >= ms {
             return false;
         }
-        crate::task::sched::sleep_ms(1);
+        crate::os::sleep_ms(1);
     }
 }
 
@@ -567,14 +568,45 @@ impl Kms {
 
 /// Wait until plane 1 neither shows nor is about to show anything in
 /// the `bytes` from global GTT address `gtt` (a buffer object going);
-/// it is put back on the framebuffer if it was armed with it.
-pub fn release(gtt: u32, bytes: u64) {
-    let Some(m) = KMS.lock().as_ref().map(|k| k.m) else { return };
+/// it is put back on the framebuffer if it was armed with it (true: the
+/// caller has PM repaint).
+pub fn release(gtt: u32, bytes: u64) -> bool {
+    let Some(m) = KMS.lock().as_ref().map(|k| k.m) else { return false };
     let inside = |a: u32| a >= gtt && (a as u64) < gtt as u64 + bytes;
-    if KMS.lock().as_ref().is_some_and(|k| k.flip.is_some_and(inside)) && end_flip() {
-        crate::display::post_repaint();
-    }
+    let unflipped = KMS.lock().as_ref().is_some_and(|k| k.flip.is_some_and(inside)) && end_flip();
     poll(|| !inside(m.r(PLANE_SURFLIVE_1_A) & !0xfff), 100);
+    unflipped
+}
+
+/// The display class's view.
+pub struct Display;
+
+impl rs2_ddk::display::Display for Display {
+    fn modes(&self) -> alloc::vec::Vec<(u32, u32)> {
+        modes()
+    }
+
+    fn set_mode(&self, width: u32, height: u32) -> Option<Framebuffer> {
+        set_mode(width, height)
+    }
+
+    fn pm_area(&self) -> Option<(u64, u64)> {
+        pm_area()
+    }
+
+    fn preferred(&self) -> Option<(u32, u32)> {
+        preferred()
+    }
+
+    const CURSOR: bool = true;
+
+    fn define_cursor(&self, w: u32, h: u32, hx: u32, hy: u32, pixels: &[u32]) -> bool {
+        define_cursor(w, h, hx, hy, pixels)
+    }
+
+    fn move_cursor(&self, x: u32, y: u32, visible: bool) {
+        move_cursor(x, y, visible)
+    }
 }
 
 /// Page flips so far.

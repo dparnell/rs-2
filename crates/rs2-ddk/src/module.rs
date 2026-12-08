@@ -948,6 +948,20 @@ pub mod display {
         fn set_mode(&self, width: u32, height: u32) -> Option<Framebuffer>;
         /// The memory PM may map (physical address, size).
         fn pm_area(&self) -> Option<(u64, u64)>;
+        /// DDK 1.5: the display's own resolution (a panel's), if it has one.
+        fn preferred(&self) -> Option<(u32, u32)> {
+            None
+        }
+        /// Whether it has a hardware pointer ([`Display::define_cursor`],
+        /// [`Display::move_cursor`]).
+        const CURSOR: bool = false;
+        /// Make `pixels` (0xAARRGGBB, `w` x `h`, hot spot `hx`, `hy`) the
+        /// pointer.
+        fn define_cursor(&self, _w: u32, _h: u32, _hx: u32, _hy: u32, _pixels: &[u32]) -> bool {
+            false
+        }
+        /// From the timer interrupt: must not wait.
+        fn move_cursor(&self, _x: u32, _y: u32, _visible: bool) {}
     }
 
     unsafe fn this<'a, D: Display>(ctx: *mut c_void) -> &'a D {
@@ -984,6 +998,26 @@ pub mod display {
         }
     }
 
+    unsafe extern "C" fn preferred<D: Display>(c: *mut c_void, w: *mut u32, h: *mut u32) -> bool {
+        match unsafe { this::<D>(c) }.preferred() {
+            Some((pw, ph)) => {
+                unsafe {
+                    w.write(pw);
+                    h.write(ph);
+                }
+                true
+            }
+            None => false,
+        }
+    }
+    unsafe extern "C" fn define_cursor<D: Display>(c: *mut c_void, w: u32, h: u32, hx: u32, hy: u32, p: *const u32) -> bool {
+        let pixels = unsafe { core::slice::from_raw_parts(p, (w * h) as usize) };
+        unsafe { this::<D>(c) }.define_cursor(w, h, hx, hy, pixels)
+    }
+    unsafe extern "C" fn move_cursor<D: Display>(c: *mut c_void, x: u32, y: u32, visible: bool) {
+        unsafe { this::<D>(c) }.move_cursor(x, y, visible)
+    }
+
     /// Hand `display` to the kernel, which keeps it for good. False when
     /// another display driver runs.
     pub fn register<D: Display>(display: D) -> bool {
@@ -993,8 +1027,9 @@ pub mod display {
             set_mode: set_mode::<D>,
             pm_area: pm_area::<D>,
             update: None,
-            define_cursor: None,
-            move_cursor: None,
+            define_cursor: if D::CURSOR { Some(define_cursor::<D>) } else { None },
+            move_cursor: if D::CURSOR { Some(move_cursor::<D>) } else { None },
+            preferred: Some(preferred::<D>),
         };
         let ctx = Box::into_raw(Box::new(display)) as *mut c_void;
         let ok = unsafe { sys::ddk_display_register(&ops, ctx) };
@@ -1005,6 +1040,232 @@ pub mod display {
             crate::module::keep_registered(ctx as usize, free::<D>);
         } else {
             drop(unsafe { Box::from_raw(ctx as *mut D) });
+        }
+        ok
+    }
+}
+
+/// The kernel's state (DDK 1.5).
+pub mod kernel {
+    use alloc::string::String;
+
+    use crate::{sys, Framebuffer};
+
+    /// The kernel command line.
+    pub fn cmdline() -> String {
+        let mut buf = alloc::vec![0u8; 1024];
+        let n = unsafe { sys::ddk_cmdline(buf.as_mut_ptr(), buf.len()) }.min(buf.len());
+        buf.truncate(n);
+        String::from_utf8(buf).unwrap_or_default()
+    }
+
+    /// Whether the command line has `word` (any case).
+    pub fn cmdline_has(word: &str) -> bool {
+        cmdline().split_whitespace().any(|w| w.eq_ignore_ascii_case(word))
+    }
+
+    /// The framebuffer the screens draw into now.
+    pub fn framebuffer() -> Option<Framebuffer> {
+        let mut fb = Framebuffer::default();
+        unsafe { sys::ddk_framebuffer(&mut fb) }.then_some(fb)
+    }
+
+    /// Time-stamp counter ticks per millisecond (0: not known).
+    pub fn tsc_per_ms() -> u64 {
+        unsafe { sys::ddk_tsc_per_ms() }
+    }
+
+    /// The time-stamp counter.
+    pub fn rdtsc() -> u64 {
+        unsafe { core::arch::x86_64::_rdtsc() }
+    }
+
+    /// Free pages of physical memory.
+    pub fn free_pages() -> u64 {
+        unsafe { sys::ddk_free_pages() }
+    }
+
+    /// Change the screen resolution as the display settings do.
+    pub fn set_display_mode(width: u32, height: u32) -> bool {
+        unsafe { sys::ddk_display_set_mode(width, height) }
+    }
+}
+
+/// A GPU's render engine for the kernel's i915 interface (DDK 1.5).
+/// Address spaces are the driver's `usize` handles.
+pub mod gpu {
+    use alloc::boxed::Box;
+    use core::ffi::c_void;
+
+    pub use crate::{GpuInfo, GPU_CACHE_CACHED, GPU_CACHE_DISPLAY, GPU_CACHE_UNCACHED, GPU_FLIP};
+    pub use crate::{GPU_E_BAD_ADDRESS, GPU_E_BANNED, GPU_E_BUSY, GPU_E_HANG, GPU_E_NO_CONTEXT, GPU_E_NO_GPU, GPU_E_NO_MEMORY, GPU_E_STUCK, GPU_E_TOO_BIG};
+    use crate::{sys, GpuOps};
+
+    /// What [`GpuOps`] asks; errors are `GPU_E_*`. See there for the rules.
+    pub trait Gpu: Send + Sync + 'static {
+        fn info(&self) -> GpuInfo;
+        fn stats(&self) -> alloc::string::String;
+        /// Every timer tick: must not wait.
+        fn tick(&self) {}
+        fn rps_pin(&self, on: bool);
+        fn done(&self, seqno: u32) -> bool;
+        fn wait(&self, seqno: u32, ms: u64) -> Result<bool, i32>;
+        fn last_seqno(&self, submitted: bool) -> u32;
+        fn resets(&self) -> u32;
+        fn timestamp(&self) -> Option<u64>;
+        fn vm_create(&self) -> Option<usize>;
+        fn vm_destroy(&self, vm: usize);
+        fn vm_bind(&self, vm: usize, va: u64, pages: &[u64], cache: u32) -> Result<(), i32>;
+        fn vm_unbind(&self, vm: usize, va: u64);
+        fn context_create(&self, vm: usize) -> Result<u32, i32>;
+        fn context_destroy(&self, id: u32) -> Result<(), i32>;
+        fn context_banned(&self, id: u32) -> Option<bool>;
+        fn submit(&self, id: u32, cmds: &[u32]) -> Result<u32, i32>;
+        fn scanout_map(&self, pages: &[u64]) -> Option<u32>;
+        fn scanout_unmap(&self, gpu: u32, n: usize);
+        fn flip(&self, gpu: u32, stride: u32, w: u32, h: u32) -> bool;
+        fn end_flip(&self, from_tick: bool) -> bool;
+        fn flip_release(&self, gpu: u32, bytes: u64) -> bool;
+        fn flips(&self) -> u64;
+    }
+
+    unsafe fn this<'a, G: Gpu>(c: *mut c_void) -> &'a G {
+        unsafe { &*(c as *const G) }
+    }
+
+    fn code<T>(r: Result<T, i32>, out: impl FnOnce(T)) -> i32 {
+        match r {
+            Ok(v) => {
+                out(v);
+                0
+            }
+            Err(e) => e.max(1),
+        }
+    }
+
+    unsafe extern "C" fn info<G: Gpu>(c: *mut c_void, out: *mut GpuInfo) {
+        unsafe { out.write(this::<G>(c).info()) }
+    }
+    unsafe extern "C" fn stats<G: Gpu>(c: *mut c_void, buf: *mut u8, cap: usize) -> usize {
+        let s = unsafe { this::<G>(c) }.stats();
+        let n = s.len().min(cap);
+        unsafe { core::ptr::copy_nonoverlapping(s.as_ptr(), buf, n) };
+        n
+    }
+    unsafe extern "C" fn tick<G: Gpu>(c: *mut c_void) {
+        unsafe { this::<G>(c) }.tick()
+    }
+    unsafe extern "C" fn rps_pin<G: Gpu>(c: *mut c_void, on: bool) {
+        unsafe { this::<G>(c) }.rps_pin(on)
+    }
+    unsafe extern "C" fn done<G: Gpu>(c: *mut c_void, seqno: u32) -> bool {
+        unsafe { this::<G>(c) }.done(seqno)
+    }
+    unsafe extern "C" fn wait<G: Gpu>(c: *mut c_void, seqno: u32, ms: u64, d: *mut bool) -> i32 {
+        code(unsafe { this::<G>(c) }.wait(seqno, ms), |v| unsafe { d.write(v) })
+    }
+    unsafe extern "C" fn last_seqno<G: Gpu>(c: *mut c_void, submitted: bool) -> u32 {
+        unsafe { this::<G>(c) }.last_seqno(submitted)
+    }
+    unsafe extern "C" fn resets<G: Gpu>(c: *mut c_void) -> u32 {
+        unsafe { this::<G>(c) }.resets()
+    }
+    unsafe extern "C" fn timestamp<G: Gpu>(c: *mut c_void, out: *mut u64) -> bool {
+        match unsafe { this::<G>(c) }.timestamp() {
+            Some(t) => {
+                unsafe { out.write(t) };
+                true
+            }
+            None => false,
+        }
+    }
+    unsafe extern "C" fn vm_create<G: Gpu>(c: *mut c_void) -> *mut c_void {
+        unsafe { this::<G>(c) }.vm_create().unwrap_or(0) as *mut c_void
+    }
+    unsafe extern "C" fn vm_destroy<G: Gpu>(c: *mut c_void, vm: *mut c_void) {
+        unsafe { this::<G>(c) }.vm_destroy(vm as usize)
+    }
+    unsafe extern "C" fn vm_bind<G: Gpu>(c: *mut c_void, vm: *mut c_void, va: u64, pages: *const u64, n: usize, cache: u32) -> i32 {
+        let pages = if n == 0 { &[][..] } else { unsafe { core::slice::from_raw_parts(pages, n) } };
+        code(unsafe { this::<G>(c) }.vm_bind(vm as usize, va, pages, cache), |_| ())
+    }
+    unsafe extern "C" fn vm_unbind<G: Gpu>(c: *mut c_void, vm: *mut c_void, va: u64) {
+        unsafe { this::<G>(c) }.vm_unbind(vm as usize, va)
+    }
+    unsafe extern "C" fn context_create<G: Gpu>(c: *mut c_void, vm: *mut c_void, id: *mut u32) -> i32 {
+        code(unsafe { this::<G>(c) }.context_create(vm as usize), |v| unsafe { id.write(v) })
+    }
+    unsafe extern "C" fn context_destroy<G: Gpu>(c: *mut c_void, id: u32) -> i32 {
+        code(unsafe { this::<G>(c) }.context_destroy(id), |_| ())
+    }
+    unsafe extern "C" fn context_banned<G: Gpu>(c: *mut c_void, id: u32) -> i32 {
+        match unsafe { this::<G>(c) }.context_banned(id) {
+            Some(b) => b as i32,
+            None => -1,
+        }
+    }
+    unsafe extern "C" fn submit<G: Gpu>(c: *mut c_void, id: u32, cmds: *const u32, n: usize, seqno: *mut u32) -> i32 {
+        let cmds = if n == 0 { &[][..] } else { unsafe { core::slice::from_raw_parts(cmds, n) } };
+        code(unsafe { this::<G>(c) }.submit(id, cmds), |v| unsafe { seqno.write(v) })
+    }
+    unsafe extern "C" fn scanout_map<G: Gpu>(c: *mut c_void, pages: *const u64, n: usize) -> u32 {
+        let pages = if n == 0 { &[][..] } else { unsafe { core::slice::from_raw_parts(pages, n) } };
+        unsafe { this::<G>(c) }.scanout_map(pages).unwrap_or(0)
+    }
+    unsafe extern "C" fn scanout_unmap<G: Gpu>(c: *mut c_void, gpu: u32, n: usize) {
+        unsafe { this::<G>(c) }.scanout_unmap(gpu, n)
+    }
+    unsafe extern "C" fn flip<G: Gpu>(c: *mut c_void, gpu: u32, stride: u32, w: u32, h: u32) -> bool {
+        unsafe { this::<G>(c) }.flip(gpu, stride, w, h)
+    }
+    unsafe extern "C" fn end_flip<G: Gpu>(c: *mut c_void, from_tick: bool) -> bool {
+        unsafe { this::<G>(c) }.end_flip(from_tick)
+    }
+    unsafe extern "C" fn flip_release<G: Gpu>(c: *mut c_void, gpu: u32, bytes: u64) -> bool {
+        unsafe { this::<G>(c) }.flip_release(gpu, bytes)
+    }
+    unsafe extern "C" fn flips<G: Gpu>(c: *mut c_void) -> u64 {
+        unsafe { this::<G>(c) }.flips()
+    }
+
+    /// Hand `gpu` to the kernel, which keeps it for good. False when
+    /// another GPU is registered.
+    pub fn register<G: Gpu>(gpu: G) -> bool {
+        let ops = GpuOps {
+            size: core::mem::size_of::<GpuOps>(),
+            info: info::<G>,
+            stats: stats::<G>,
+            tick: Some(tick::<G>),
+            rps_pin: rps_pin::<G>,
+            done: done::<G>,
+            wait: wait::<G>,
+            last_seqno: last_seqno::<G>,
+            resets: resets::<G>,
+            timestamp: timestamp::<G>,
+            vm_create: vm_create::<G>,
+            vm_destroy: vm_destroy::<G>,
+            vm_bind: vm_bind::<G>,
+            vm_unbind: vm_unbind::<G>,
+            context_create: context_create::<G>,
+            context_destroy: context_destroy::<G>,
+            context_banned: context_banned::<G>,
+            submit: submit::<G>,
+            scanout_map: scanout_map::<G>,
+            scanout_unmap: scanout_unmap::<G>,
+            flip: flip::<G>,
+            end_flip: end_flip::<G>,
+            flip_release: flip_release::<G>,
+            flips: flips::<G>,
+        };
+        let ctx = Box::into_raw(Box::new(gpu)) as *mut c_void;
+        let ok = unsafe { sys::ddk_gpu_register(&ops, ctx) };
+        if ok {
+            unsafe fn free<G>(c: usize) {
+                drop(unsafe { Box::from_raw(c as *mut G) });
+            }
+            crate::module::keep_registered(ctx as usize, free::<G>);
+        } else {
+            drop(unsafe { Box::from_raw(ctx as *mut G) });
         }
         ok
     }

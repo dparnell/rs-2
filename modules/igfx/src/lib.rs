@@ -17,16 +17,34 @@
 //! engine is reset, its workarounds reapplied and the guilty context
 //! rebuilt past the request; a program's context that hung is banned.
 //!
-//! The display engine is not touched: the screen keeps the firmware's
-//! (GOP) framebuffer. With `igfxtest` on the kernel command line a kernel
-//! thread runs the self-test (selftest.rs) once interrupts are up.
+//! The display engine (kms.rs) takes over the firmware's pipe and
+//! plane: mode changes, a hardware cursor and page flips. With `igfxtest`
+//! on the kernel command line a kernel thread runs the self-test
+//! (selftest.rs) once interrupts are up.
+//!
+//! A loadable kernel module, `IGFX.KMD` (docs/MODULES.md): the render
+//! engine is the DDK's GPU class (the kernel's i915 interface,
+//! `api::gpu_i915`, calls it), the display its display class. It cannot
+//! be unloaded (programs' GPU contexts and the screen depend on it);
+//! `rs2nomod=IGFX.KMD` or `noigfx` leaves the GPU to the firmware.
 //!
 //! Layout and register numbers follow Linux's i915 (intel_lrc.c,
 //! intel_execlists_submission.c, gen8_engine_cs.c, intel_reset.c,
 //! intel_uncore.c, intel_ggtt.c, intel_workarounds.c).
 
+#![no_std]
+
+extern crate alloc;
+
+/// A line in the kernel log.
+macro_rules! println {
+    ($($arg:tt)*) => { rs2_ddk::log!($($arg)*) };
+}
+pub(crate) use println;
+
 pub mod kms;
 pub mod mem;
+mod os;
 pub mod regs;
 mod selftest;
 pub mod wa;
@@ -36,12 +54,27 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, AtomicU8, Ordering};
 
-use super::pci;
-use crate::drivers::virtio::queue::Dma;
-use crate::mm::mmio;
-use crate::msi::Event;
-use crate::sync::SpinLock;
+use os::Event;
 use regs::*;
+use rs2_ddk::dma::Dma;
+use rs2_ddk::sync::SpinLock;
+use rs2_ddk::{pci, PciMatch};
+
+rs2_ddk::module! {
+    name: "Intel Gen9 graphics",
+    init: init,
+    pci: [PciMatch { vendor: 0x8086, device: PciMatch::ANY, class: 3, subclass: 0, progif: 0, class_mask: 1 }],
+    probe: probe,
+}
+
+/// `igfxmemtest`: the page table code on the CPU alone, at load (no GPU
+/// needed).
+fn init(_args: &str) -> bool {
+    if os::cmdline_has("igfxmemtest") {
+        mem::cpu_test();
+    }
+    true
+}
 
 const PAGE: usize = 4096;
 const RING_PAGES: usize = 4;
@@ -353,7 +386,7 @@ static ST_CAGF_MAX: AtomicU64 = AtomicU64::new(0);
 static IDLE_TSC: AtomicU64 = AtomicU64::new(0);
 
 fn tsc_us(t: u64) -> u64 {
-    let per = crate::rtc::tsc_per_ms();
+    let per = crate::os::tsc_per_ms();
     if per == 0 { 0 } else { t * 1000 / per }
 }
 
@@ -414,12 +447,18 @@ fn is_gen9(device: u16) -> bool {
     matches!(device >> 8, 0x19 | 0x59 | 0x87 | 0x3e | 0x9b) && device & 0xfff0 != 0x5a40 && device & 0xfff0 != 0x5a50
 }
 
+/// Intel graphics: a display controller of Intel's on bus 0.
 pub fn is_igfx(d: &pci::Device) -> bool {
     d.vendor == 0x8086 && d.class == 3 && d.bus == 0
 }
 
+/// The module's probe: true when the driver runs the GPU.
+fn probe(d: &pci::Device) -> bool {
+    is_igfx(d) && start(d)
+}
+
 pub fn wait(mut f: impl FnMut() -> bool, ms: u64) -> bool {
-    let start = crate::irq::uptime_ms();
+    let start = crate::os::uptime_ms();
     let mut spins = 0u64;
     loop {
         if f() {
@@ -427,7 +466,7 @@ pub fn wait(mut f: impl FnMut() -> bool, ms: u64) -> bool {
         }
         spins += 1;
         // Bounded by spins too, in case the timer is not running yet.
-        if crate::irq::uptime_ms().saturating_sub(start) > ms || spins > ms * 200_000 {
+        if crate::os::uptime_ms().saturating_sub(start) > ms || spins > ms * 200_000 {
             return false;
         }
         core::hint::spin_loop();
@@ -520,15 +559,15 @@ fn fw_put() {
     let mut f = FW.lock();
     f.count = f.count.saturating_sub(1);
     if f.count == 0 {
-        f.idle_at = crate::irq::ticks();
+        f.idle_at = crate::os::ticks();
     }
 }
 
 /// Forcewake held while it lives.
-pub(super) struct FwGuard;
+pub(crate) struct FwGuard;
 
 impl FwGuard {
-    pub(super) fn new(m: &Mmio) -> FwGuard {
+    pub(crate) fn new(m: &Mmio) -> FwGuard {
         fw_get(m);
         FwGuard
     }
@@ -550,7 +589,7 @@ fn busy_fw_put() {
 /// From the tick: let the GT sleep once nothing has needed it for a while.
 fn fw_tick(m: &Mmio) {
     let mut f = FW.lock();
-    if f.hw && f.count == 0 && crate::irq::ticks().saturating_sub(f.idle_at) >= FW_IDLE_TICKS {
+    if f.hw && f.count == 0 && crate::os::ticks().saturating_sub(f.idle_at) >= FW_IDLE_TICKS {
         if RC6_ON.load(Ordering::Relaxed) {
             m.w(GEN6_RC_CONTROL, RC_CTL_RC6_ENABLE);
             m.w(GEN6_RC_STATE, RC_SW_TARGET_RC6);
@@ -565,7 +604,7 @@ fn fw_tick(m: &Mmio) {
 /// thresholds, render and media power gating (WaRsDisableCoarsePowerGating
 /// is for GT3/GT4 only), and RC6 left to [`fw_tick`]'s parking.
 fn rc6_init(m: &Mmio) {
-    if crate::boot_info().cmdline().split_whitespace().any(|w| w.eq_ignore_ascii_case("igfxnorc6")) {
+    if os::cmdline_has("igfxnorc6") {
         crate::println!("igfx: RC6 off (igfxnorc6)");
         return;
     }
@@ -658,7 +697,7 @@ fn topology(m: &Mmio) -> (u32, u32, [u32; 3], u32, u32) {
     (slice, subslice, iz, slices.count_ones() * ss_mask.count_ones(), eus)
 }
 
-pub fn probe(d: &pci::Device) {
+fn start(d: &pci::Device) -> bool {
     let rev = (d.read(0x08) & 0xff) as u8;
     let ssid = d.read(0x2c);
     crate::println!(
@@ -671,11 +710,11 @@ pub fn probe(d: &pci::Device) {
     );
     if !is_gen9(d.device) {
         crate::println!("igfx: not a Gen9 GPU; left to the firmware framebuffer");
-        return;
+        return false;
     }
-    if crate::boot_info().cmdline().split_whitespace().any(|w| w.eq_ignore_ascii_case("noigfx")) {
+    if crate::os::cmdline_has("noigfx") {
         crate::println!("igfx: noigfx: left to the firmware framebuffer");
-        return;
+        return false;
     }
     d.enable();
     let gmch = d.read16(GMCH_CTRL);
@@ -697,10 +736,13 @@ pub fn probe(d: &pci::Device) {
     );
     if bar0 == 0 || gsm_size == 0 || ggtt_size < 2 * GTT_WINDOW {
         crate::println!("igfx: no register BAR or GTT");
-        return;
+        return false;
     }
-    let m = Mmio(mmio::map(bar0, 2 << 20));
-    let fb = &crate::boot_info().framebuffer;
+    let m = Mmio(rs2_ddk::mmio_map(bar0, 2 << 20));
+    let Some(fb) = rs2_ddk::kernel::framebuffer() else {
+        println!("igfx: no framebuffer");
+        return false;
+    };
     crate::println!(
         "igfx: GOP framebuffer {:#x} ({}x{}); plane A: ctl {:#x} stride {:#x} size {:#x} surface {:#x}; pipe A {:#x}; power wells {:#x}",
         fb.base,
@@ -713,7 +755,7 @@ pub fn probe(d: &pci::Device) {
         m.r(PIPESRC_A),
         m.r(PWR_WELL_CTL2)
     );
-    let gsm = mmio::map(bar0 + (8 << 20), gsm_size) as *mut u64;
+    let gsm = rs2_ddk::mmio_map(bar0 + (8 << 20), gsm_size) as *mut u64;
     // The firmware fills only the entries it uses (its framebuffer, in
     // stolen memory); the rest of the GTT holds whatever the memory held.
     let in_stolen = |p: u64| p & 1 != 0 && (p & 0x7f_ffff_f000) >= bdsm && (p & 0x7f_ffff_f000) < bdsm + stolen;
@@ -733,12 +775,12 @@ pub fn probe(d: &pci::Device) {
     );
     if fw_end > first {
         crate::println!("igfx: the firmware uses the top of the GTT; leaving the GPU alone");
-        return;
+        return false;
     }
     if !forcewake(&m) {
         crate::println!("igfx: the GPU did not wake; leaving it alone");
         release_forcewake(&m);
-        return;
+        return false;
     }
     {
         let mut f = FW.lock();
@@ -763,7 +805,7 @@ pub fn probe(d: &pci::Device) {
     if !mem::init_scratch() {
         crate::println!("igfx: no memory for the scratch page");
         release_forcewake(&m);
-        return;
+        return false;
     }
     let sp = mem::scratch_page() | 1;
     for i in first..end {
@@ -775,7 +817,7 @@ pub fn probe(d: &pci::Device) {
     else {
         crate::println!("igfx: no memory for the kernel context");
         release_forcewake(&m);
-        return;
+        return false;
     };
     let bb = wa::indirect_ctx_batch(scratch.addr(0x40));
     wa_bb.fill(0, &bb);
@@ -805,7 +847,7 @@ pub fn probe(d: &pci::Device) {
     if g.new_ctx(kvm) != Some(KERNEL_CTX) {
         crate::println!("igfx: no memory for the kernel context");
         release_forcewake(&m);
-        return;
+        return false;
     }
     HWS.store(g.hws.mem.ptr(0) as *mut u32, Ordering::Release);
     REGS.store(m.0, Ordering::Release);
@@ -820,16 +862,25 @@ pub fn probe(d: &pci::Device) {
     fw_put();
     if fb.base == bar2 + surf * PAGE as u64 {
         let cursor = with(|g| g.alloc(64)).flatten();
-        kms::init(m, fb, (fw_end - surf) * PAGE as u64, cursor);
-        if kms::present() && crate::boot_info().cmdline().split_whitespace().any(|w| w.eq_ignore_ascii_case("igfxmodetest")) {
-            crate::task::kthread::spawn("igfx-modes", kms::mode_test);
+        kms::init(m, &fb, (fw_end - surf) * PAGE as u64, cursor);
+        if kms::present() {
+            if !rs2_ddk::display::register(kms::Display) {
+                println!("igfx: display: the kernel has a display driver already");
+            }
+            if crate::os::cmdline_has("igfxmodetest") {
+                crate::os::spawn("igfx-modes", kms::mode_test);
+            }
         }
     } else {
         crate::println!("igfx: display: the loader's framebuffer is not plane 1's surface; left to the firmware");
     }
-    if crate::boot_info().cmdline().split_whitespace().any(|w| w.eq_ignore_ascii_case("igfxtest")) {
-        crate::task::kthread::spawn("igfx-test", selftest::run);
+    if !rs2_ddk::gpu::register(Igfx) {
+        println!("igfx: the kernel has a GPU already");
     }
+    if crate::os::cmdline_has("igfxtest") {
+        crate::os::spawn("igfx-test", selftest::run);
+    }
+    true
 }
 
 fn setup_irq(d: &pci::Device, m: &Mmio) {
@@ -851,11 +902,11 @@ fn setup_irq(d: &pci::Device, m: &Mmio) {
     m.w(gt_iir(0), !0);
     m.w(gt_iir(0), !0);
     m.w(RCS + RING_IMR, !ENGINE_IRQS);
-    match crate::msi::setup(d, false, interrupt, 0) {
-        Some((v, kind)) => {
+    match rs2_ddk::irq::setup(d, rs2_ddk::IRQ_WANT_MSI, irq_handler, 0) {
+        Some(i) => {
             EVENT.arm();
-            VECTOR.store(v, Ordering::Relaxed);
-            crate::println!("igfx: {kind} vector {v:#x}");
+            VECTOR.store(i.number as u8, Ordering::Relaxed);
+            crate::println!("igfx: MSI vector {:#x}", i.number);
         }
         None => crate::println!("igfx: no MSI; requests are polled"),
     }
@@ -867,6 +918,10 @@ fn setup_irq(d: &pci::Device, m: &Mmio) {
 /// on sends no message until the master enable toggles.
 pub fn poll_interrupt() {
     interrupt(0);
+}
+
+unsafe extern "C" fn irq_handler(ctx: usize) {
+    interrupt(ctx)
 }
 
 fn interrupt(_ctx: usize) {
@@ -909,7 +964,7 @@ fn process_csb(m: &Mmio) {
             let status = m.r(RCS + RING_CSB + rd * 8);
             if status & CSB_ACTIVE_IDLE != 0 {
                 IDLE_EVENTS.fetch_add(1, Ordering::Relaxed);
-                let now = crate::arch::rdtsc();
+                let now = crate::os::rdtsc();
                 let took = now.wrapping_sub(SUBMIT_TSC.load(Ordering::Relaxed));
                 if took < 1 << 40 {
                     ST_BUSY.fetch_add(took, Ordering::Relaxed);
@@ -1046,9 +1101,9 @@ impl Gpu {
         self.seqno = seqno;
         self.active = id;
         ST_REQS.fetch_add(1, Ordering::Relaxed);
-        SUBMIT_TSC.store(crate::arch::rdtsc(), Ordering::Relaxed);
+        SUBMIT_TSC.store(crate::os::rdtsc(), Ordering::Relaxed);
         BUSY.store(true, Ordering::Release);
-        SUBMITTED_AT.store(crate::irq::uptime_ms(), Ordering::Relaxed);
+        SUBMITTED_AT.store(crate::os::uptime_ms(), Ordering::Relaxed);
         LAST_SUBMITTED.store(seqno, Ordering::Release);
         let m = &self.m;
         if !BUSY_FW.swap(true, Ordering::AcqRel) {
@@ -1311,7 +1366,7 @@ pub fn submit_to(ctx: u32, body: &[u32]) -> Result<u32, Error> {
         }
         if waited {
             ST_SUBMIT_WAITS.fetch_add(1, Ordering::Relaxed);
-            ST_SUBMIT_LAT.fetch_add(crate::arch::rdtsc().wrapping_sub(IDLE_TSC.load(Ordering::Relaxed)), Ordering::Relaxed);
+            ST_SUBMIT_LAT.fetch_add(crate::os::rdtsc().wrapping_sub(IDLE_TSC.load(Ordering::Relaxed)), Ordering::Relaxed);
         }
         return g.submit_locked(ctx, body);
     }
@@ -1348,13 +1403,13 @@ pub fn done(seqno: u32) -> bool {
 /// unless it is the kernel's) and everything submitted counts as done.
 pub fn wait_for(seqno: u32, ms: u64) -> Result<bool, Error> {
     let m = regs().ok_or(Error::NoGpu)?;
-    let start = crate::irq::uptime_ms();
+    let start = crate::os::uptime_ms();
     let slept = !passed(seqno);
     if slept {
         rps_boost();
     }
     loop {
-        let spent = crate::irq::uptime_ms().saturating_sub(start);
+        let spent = crate::os::uptime_ms().saturating_sub(start);
         let slice = ms.saturating_sub(spent).min(250);
         if EVENT.wait(slice, pace, || {
             process_csb(&m);
@@ -1362,11 +1417,11 @@ pub fn wait_for(seqno: u32, ms: u64) -> Result<bool, Error> {
         }) {
             if slept {
                 ST_WAITS.fetch_add(1, Ordering::Relaxed);
-                ST_WAIT_LAT.fetch_add(crate::arch::rdtsc().wrapping_sub(IDLE_TSC.load(Ordering::Relaxed)), Ordering::Relaxed);
+                ST_WAIT_LAT.fetch_add(crate::os::rdtsc().wrapping_sub(IDLE_TSC.load(Ordering::Relaxed)), Ordering::Relaxed);
             }
             return Ok(true);
         }
-        let now = crate::irq::uptime_ms();
+        let now = crate::os::uptime_ms();
         let last = LAST_SUBMITTED.load(Ordering::Acquire);
         if !passed(last) && now.saturating_sub(SUBMITTED_AT.load(Ordering::Relaxed)) > HANG_MS && !RESETTING.load(Ordering::Acquire) {
             crate::println!("igfx: request {last} still running after {HANG_MS} ms (last done {})", last_seqno());
@@ -1525,4 +1580,149 @@ impl Gpu {
 
 pub fn msi_vector() -> u8 {
     VECTOR.load(Ordering::Relaxed)
+}
+
+// ---- The DDK's GPU class ----
+
+fn code(e: Error) -> i32 {
+    match e {
+        Error::NoGpu => rs2_ddk::GPU_E_NO_GPU,
+        Error::Stuck => rs2_ddk::GPU_E_STUCK,
+        Error::Hang => rs2_ddk::GPU_E_HANG,
+        Error::Banned => rs2_ddk::GPU_E_BANNED,
+        Error::NoContext => rs2_ddk::GPU_E_NO_CONTEXT,
+        Error::NoMemory => rs2_ddk::GPU_E_NO_MEMORY,
+        Error::TooBig => rs2_ddk::GPU_E_TOO_BIG,
+    }
+}
+
+/// An address space handle: an `Arc<mem::Vm>` the kernel holds.
+fn vm_of(h: usize) -> Arc<mem::Vm> {
+    let p = h as *const mem::Vm;
+    unsafe {
+        Arc::increment_strong_count(p);
+        Arc::from_raw(p)
+    }
+}
+
+/// The render engine, for the kernel's i915 interface.
+struct Igfx;
+
+impl rs2_ddk::gpu::Gpu for Igfx {
+    fn info(&self) -> rs2_ddk::GpuInfo {
+        let Some(i) = info() else { return rs2_ddk::GpuInfo::default() };
+        rs2_ddk::GpuInfo {
+            device: i.device,
+            rev: i.rev,
+            slice_mask: i.slice_mask,
+            subslice_mask: i.subslice_mask,
+            _reserved: [0; 3],
+            eu_mask: i.eu_mask,
+            subslices: i.subslices,
+            eus: i.eus,
+            flags: if kms::present() { rs2_ddk::GPU_FLIP } else { 0 },
+            ggtt_size: i.ggtt_size,
+            timestamp_hz: TIMESTAMP_HZ,
+        }
+    }
+
+    fn stats(&self) -> alloc::string::String {
+        take_stats()
+    }
+
+    fn tick(&self) {
+        tick()
+    }
+
+    fn rps_pin(&self, on: bool) {
+        rps_pin(on)
+    }
+
+    fn done(&self, seqno: u32) -> bool {
+        done(seqno)
+    }
+
+    fn wait(&self, seqno: u32, ms: u64) -> Result<bool, i32> {
+        wait_for(seqno, ms).map_err(code)
+    }
+
+    fn last_seqno(&self, submitted: bool) -> u32 {
+        if submitted { last_seqno_submitted() } else { last_seqno() }
+    }
+
+    fn resets(&self) -> u32 {
+        resets()
+    }
+
+    fn timestamp(&self) -> Option<u64> {
+        timestamp()
+    }
+
+    fn vm_create(&self) -> Option<usize> {
+        mem::Vm::new().map(|v| Arc::into_raw(v) as usize)
+    }
+
+    fn vm_destroy(&self, vm: usize) {
+        drop(unsafe { Arc::from_raw(vm as *const mem::Vm) });
+    }
+
+    fn vm_bind(&self, vm: usize, va: u64, pages: &[u64], cache: u32) -> Result<(), i32> {
+        let cache = match cache {
+            rs2_ddk::GPU_CACHE_UNCACHED => mem::Cache::Uncached,
+            rs2_ddk::GPU_CACHE_DISPLAY => mem::Cache::Display,
+            _ => mem::Cache::Cached,
+        };
+        vm_of(vm).bind(va, pages, cache).map_err(|e| match e {
+            mem::VmError::BadAddress => rs2_ddk::GPU_E_BAD_ADDRESS,
+            mem::VmError::Busy => rs2_ddk::GPU_E_BUSY,
+            mem::VmError::NoMemory => rs2_ddk::GPU_E_NO_MEMORY,
+        })
+    }
+
+    fn vm_unbind(&self, vm: usize, va: u64) {
+        vm_of(vm).unbind(va);
+    }
+
+    fn context_create(&self, vm: usize) -> Result<u32, i32> {
+        context_create(vm_of(vm)).map_err(code)
+    }
+
+    fn context_destroy(&self, id: u32) -> Result<(), i32> {
+        context_destroy(id).map_err(code)
+    }
+
+    fn context_banned(&self, id: u32) -> Option<bool> {
+        context_banned(id)
+    }
+
+    fn submit(&self, id: u32, cmds: &[u32]) -> Result<u32, i32> {
+        if id == KERNEL_CTX {
+            return Err(rs2_ddk::GPU_E_NO_CONTEXT);
+        }
+        submit_to(id, cmds).map_err(code)
+    }
+
+    fn scanout_map(&self, pages: &[u64]) -> Option<u32> {
+        with(|g| g.map_scanout(pages)).flatten()
+    }
+
+    fn scanout_unmap(&self, gpu: u32, n: usize) {
+        with(|g| g.unmap_scanout(gpu, n));
+    }
+
+    fn flip(&self, gpu: u32, stride: u32, w: u32, h: u32) -> bool {
+        kms::flip(gpu, stride, w, h)
+    }
+
+    fn end_flip(&self, from_tick: bool) -> bool {
+        if from_tick { kms::try_end_flip() } else { kms::end_flip() }
+    }
+
+    fn flip_release(&self, gpu: u32, bytes: u64) -> bool {
+        kms::release(gpu, bytes)
+    }
+
+    fn flips(&self) -> u64 {
+        kms::flips()
+    }
 }

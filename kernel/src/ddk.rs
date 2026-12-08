@@ -15,7 +15,9 @@ use core::alloc::Layout;
 use core::ffi::c_void;
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use rs2_ddk::{AudioInOps, AudioOutOps, BlockOps, DisplayOps, InputOps, IrqHandler, IrqInfo, NicOps, PciDevice, RxSink, ThreadEntry};
+use rs2_ddk::{AudioInOps, AudioOutOps, BlockOps, DisplayOps, GpuOps, InputOps, IrqHandler, IrqInfo, NicOps, PciDevice, RxSink, ThreadEntry};
+
+pub mod gpu;
 
 use crate::drivers::pci;
 use crate::kmod::{gate_of, Gate};
@@ -90,6 +92,12 @@ exports! {
     ddk_input_pointer,
     ddk_input_pointer_abs,
     ddk_input_wheel,
+    ddk_cmdline,
+    ddk_framebuffer,
+    ddk_tsc_per_ms,
+    ddk_free_pages,
+    ddk_display_set_mode,
+    ddk_gpu_register,
 }
 
 /// The address of export `name`, for the module loader.
@@ -739,8 +747,8 @@ unsafe extern "C" fn ddk_block_register(ops: *const BlockOps, ctx: *mut c_void, 
 
 // ---------------------------------------------------------------------
 // Display adapters (DDK 1.3): the module's driver takes the place of the
-// built-in ones in `display` (after virtio-gpu and Intel's, which have
-// their own hardware).
+// built-in ones in `display` (after virtio-gpu, which has its own
+// hardware). Intel's driver is one (IGFX.KMD).
 
 struct ModuleDisplay {
     ops: DisplayOps,
@@ -753,17 +761,24 @@ static DISPLAY: SpinLock<Option<ModuleDisplay>> = SpinLock::new(None);
 static DISPLAY_UPDATES: AtomicBool = AtomicBool::new(false);
 
 unsafe extern "C" fn ddk_display_register(ops: *const DisplayOps, ctx: *mut c_void) -> bool {
-    if ops.is_null() || unsafe { (*ops).size } < core::mem::size_of::<DisplayOps>() {
+    if ops.is_null() || unsafe { (*ops).size } < rs2_ddk::DISPLAY_OPS_SIZE_1_3 {
         crate::println!("ddk: display_register: operations table missing or too small");
         return false;
     }
-    let ops = unsafe { core::ptr::read(ops) };
+    // A DDK 1.3 or 1.4 table ends before `preferred`.
+    let ops = if unsafe { (*ops).size } >= core::mem::size_of::<DisplayOps>() {
+        unsafe { core::ptr::read(ops) }
+    } else {
+        let mut o = core::mem::MaybeUninit::<DisplayOps>::zeroed();
+        unsafe { core::ptr::copy_nonoverlapping(ops as *const u8, o.as_mut_ptr() as *mut u8, rs2_ddk::DISPLAY_OPS_SIZE_1_3) };
+        unsafe { o.assume_init() }
+    };
     let Some(gate) = gate_of(ops.set_mode as usize) else {
         crate::println!("ddk: display_register: the table is not a module's");
         return false;
     };
-    use crate::drivers::{igfx::kms, svga, virtio::gpu};
-    if gpu::present() || kms::present() || svga::present() {
+    use crate::drivers::{svga, virtio::gpu};
+    if gpu::present() || svga::present() {
         crate::println!("ddk: display_register: a built-in display driver runs");
         return false;
     }
@@ -841,6 +856,15 @@ pub mod display {
         });
         crate::println!("ddk: display: mode {w}x{h}");
         true
+    }
+
+    /// The display's own resolution (DDK 1.5 drivers).
+    pub fn preferred() -> Option<(u32, u32)> {
+        with(|o, c| {
+            let (mut w, mut h) = (0, 0);
+            o.preferred.is_some_and(|f| unsafe { f(c, &mut w, &mut h) }).then_some((w, h))
+        })
+        .flatten()
     }
 
     pub fn define_cursor(w: u32, h: u32, hx: u32, hy: u32, pixels: &[u32]) -> bool {
@@ -978,9 +1002,48 @@ pub fn input_tick(ticks: u64) {
     }
 }
 
+// ---------------------------------------------------------------------
+// The kernel's state (DDK 1.5).
+
+unsafe extern "C" fn ddk_cmdline(buf: *mut u8, cap: usize) -> usize {
+    let c = crate::boot_info().cmdline();
+    if !buf.is_null() {
+        let n = c.len().min(cap);
+        unsafe { core::ptr::copy_nonoverlapping(c.as_ptr(), buf, n) };
+    }
+    c.len()
+}
+
+unsafe extern "C" fn ddk_framebuffer(out: *mut rs2_ddk::Framebuffer) -> bool {
+    let Some(f) = crate::screen::framebuffer() else { return false };
+    if !out.is_null() {
+        unsafe {
+            *out = rs2_ddk::Framebuffer { base: f.base, size: f.size, width: f.width, height: f.height, stride: f.stride, format: f.format }
+        };
+    }
+    true
+}
+
+extern "C" fn ddk_tsc_per_ms() -> u64 {
+    crate::rtc::tsc_per_ms()
+}
+
+extern "C" fn ddk_free_pages() -> u64 {
+    crate::mm::phys::free_count()
+}
+
+extern "C" fn ddk_display_set_mode(width: u32, height: u32) -> bool {
+    crate::display::set_mode(width, height)
+}
+
+unsafe extern "C" fn ddk_gpu_register(ops: *const GpuOps, ctx: *mut c_void) -> bool {
+    unsafe { gpu::register(ops, ctx) }
+}
+
 /// The module with gate `id` is being unloaded: its display driver and
 /// input devices go (the screen keeps the framebuffer it has).
 pub fn detach_owner(id: u32) {
+    gpu::detach_owner(id);
     let mut d = DISPLAY.lock();
     if d.as_ref().is_some_and(|d| d.gate.id == id) {
         *d = None;

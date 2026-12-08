@@ -1068,6 +1068,19 @@ subset of i915's interface that Mesa's iris (GL 4.6/ES 3.2) and anv
 (Vulkan) use, and Mesa is built with an `xf86drm.h` shim as for svga. No
 emulator has an Intel GPU, so every step is tested on the Surface.
 
+Since December 2026 the driver is a loadable kernel module, `IGFX.KMD`
+(`modules/igfx/`, docs/MODULES.md), not part of the kernel. The file
+names below are now under `modules/igfx/src/` (`igfx/mod.rs` is its
+`lib.rs`). The kernel reaches the render engine through the DDK's GPU
+class (DDK 1.5, `kernel/src/ddk/gpu.rs`): the i915 interface
+(`api/gpu_i915.rs`) keeps its buffer objects and address-space
+bookkeeping, and hands the driver only physical pages to map. The
+display goes through the display class (mode changes, the hardware
+cursor, the panel's size as the preferred mode) and page flips through
+the GPU class. `rs2nomod=IGFX.KMD` leaves the GPU to the firmware, as
+`noigfx` does. The module cannot be unloaded. `igfxmemtest` runs when the
+module loads, so it also works under QEMU.
+
 Stages:
 
 1. **Probe and one command** (`kernel/src/drivers/igfx.rs`, works on the

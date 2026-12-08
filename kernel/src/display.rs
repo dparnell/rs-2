@@ -451,11 +451,9 @@ pub fn display() -> Option<Info> {
         // (virtio-gpu, VMware SVGA II, whose driver takes the adapter
         // over now: the framebuffer may move), else a back buffer.
         use crate::ddk::display as module;
-        use crate::drivers::{igfx::kms, svga, virtio::gpu};
+        use crate::drivers::{svga, virtio::gpu};
         let area = if gpu::present() {
             gpu::pm_area()
-        } else if kms::present() {
-            kms::pm_area()
         } else if module::present() {
             module::pm_area()
         } else {
@@ -535,9 +533,9 @@ pub fn pm_mapped() -> bool {
 pub fn set_mode(width: u32, height: u32) -> bool {
     let _g = MODE.lock();
     use crate::ddk::display as module;
-        use crate::drivers::{igfx::kms, svga, virtio::gpu};
+        use crate::drivers::{svga, virtio::gpu};
     let (width, height) = match (width, height) {
-        (0, 0) if gpu::present() || kms::present() => match if gpu::present() { gpu::preferred() } else { kms::preferred() } {
+        (0, 0) if gpu::present() || module::present() => match if gpu::present() { gpu::preferred() } else { module::preferred() } {
             Some(p) => p,
             None => return false,
         },
@@ -550,8 +548,6 @@ pub fn set_mode(width: u32, height: u32) -> bool {
     let set = |w, h| {
         if gpu::present() {
             gpu::set_mode(w, h)
-        } else if kms::present() {
-            kms::set_mode(w, h)
         } else if module::present() {
             module::set_mode(w, h)
         } else {
@@ -588,11 +584,9 @@ pub fn host_size_changed() {
 /// mapping once PM runs).
 pub fn modes() -> alloc::vec::Vec<(u32, u32)> {
     use crate::ddk::display as module;
-        use crate::drivers::{igfx::kms, svga, virtio::gpu};
+        use crate::drivers::{svga, virtio::gpu};
     let mut v = if gpu::present() {
         gpu::modes()
-    } else if kms::present() {
-        kms::modes()
     } else if module::present() {
         module::modes()
     } else {
@@ -621,7 +615,7 @@ pub fn present(rects: &[R]) {
     let Some(fb) = crate::screen::framebuffer() else { return };
     // A full-screen 3D program's frames were on the display: PM drew over
     // them (a menu, a window), so the framebuffer comes back, repainted.
-    if crate::drivers::virtio::gpu::end_scanout_3d() || crate::drivers::igfx::kms::end_flip() {
+    if crate::drivers::virtio::gpu::end_scanout_3d() || crate::ddk::gpu::end_flip() {
         post_repaint();
     }
     let m = DISPLAY.get().filter(|m| m.back);
@@ -681,11 +675,9 @@ pub fn pointer() -> (i32, i32) {
 /// itself then).
 pub fn define_cursor(w: u32, h: u32, hx: u32, hy: u32, pixels: &[u32]) -> bool {
     use crate::ddk::display as module;
-        use crate::drivers::{igfx::kms, svga, virtio::gpu};
+        use crate::drivers::{svga, virtio::gpu};
     let ok = if gpu::present() {
         gpu::define_cursor(w, h, hx, hy, pixels)
-    } else if kms::present() {
-        kms::define_cursor(w, h, hx, hy, pixels)
     } else if module::present() {
         module::define_cursor(w, h, hx, hy, pixels)
     } else {
@@ -712,7 +704,7 @@ pub fn tick() {
         present_all();
         // A text session has the screen: the framebuffer, not a flipped
         // frame (PM repaints when it is back).
-        if !pm_shown() && crate::drivers::igfx::kms::try_end_flip() {
+        if !pm_shown() && crate::ddk::gpu::try_end_flip() {
             post_repaint();
         }
     }
@@ -726,7 +718,6 @@ pub fn tick() {
     let y = (fb.height as i32 - 1 - PTR_Y.load(Ordering::Relaxed)).clamp(0, fb.height as i32 - 1) as u32;
     crate::drivers::virtio::gpu::move_cursor(x, y, visible);
     crate::drivers::svga::move_cursor(x, y, visible);
-    crate::drivers::igfx::kms::move_cursor(x, y, visible);
     crate::ddk::display::move_cursor(x, y, visible);
 }
 

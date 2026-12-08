@@ -7,8 +7,9 @@ real driver as a module (the AMD PCnet Ethernet driver is `PCNET.KMD`,
 CONFIG.SYS's `BASEDEV=`/`DEVICE=` lines, module frames in backtraces,
 read-only RELRO, the sound and disk classes of DDK 1.1 (the Ensoniq
 AudioPCI driver is `ES137X.KMD`), unloading (DDK 1.2, `KMOD`), signed
-modules, and the display and input classes of DDK 1.3 (`BGA.KMD` drives
-QEMU's standard VGA). December 2026.
+modules, the display and input classes of DDK 1.3 (`BGA.KMD` drives
+QEMU's standard VGA), and the GPU class of DDK 1.5 (the Intel Gen9
+driver is `IGFX.KMD`, [below](#gpus)). December 2026.
 
 Before this work every hardware driver was compiled into the kernel (`kernel/src/drivers/`,
 about 4.7 MB of code and read-only data in the release build together with the
@@ -213,9 +214,10 @@ The device classes that are closed enums today have to become open:
   (`rs2_ddk::audio::register`), and asks `ddk_audio_present` first, since
   the first sound device that comes up is the one used. The mixer calls a
   module's output and input from the timer interrupt with its lock held.
-- **Display** (`svga`, `igfx`, `vbox`) is left built in at first: the display
-  path reaches into PM, GPU and page flipping, and no one needs a display
-  module yet.
+- **Display** (`svga`, `vbox`) is left built in at first: the display
+  path reaches into PM, GPU and page flipping. The display class came
+  with DDK 1.3 (`BGA.KMD`), and Intel's driver moved to a module with
+  the GPU class of DDK 1.5 ([GPUs](#gpus)).
 
 The resource manager (`resmgr.rs`, shown by RMVIEW and the Hardware Manager)
 lists a module's driver by the module's file name, its type from the PCI
@@ -371,8 +373,9 @@ DDK 1.3 adds two more classes (38 exports).
 **Display.** `ddk_display_register(DisplayOps, ctx)` makes a module the
 display driver, in the place the built-in VMware SVGA II driver has in
 `display` (`set_mode`, `modes`, `display` for PM's mapping,
-`define_cursor`, the cursor tick). virtio-gpu and Intel's driver come
-before it, and it is refused while a built-in display driver runs. The
+`define_cursor`, the cursor tick). virtio-gpu comes before it, and it
+is refused while a built-in display driver runs (Intel's is a module
+itself since DDK 1.5). The
 table has `modes`, `set_mode` (which returns the new `Framebuffer`: the
 kernel checks it lies in its memory map and moves the text screens to
 it), `pm_area` (the video memory PM may map), and optionally `update`
@@ -412,6 +415,65 @@ DDKTEST.` and Enter into the foreground session, moves the pointer and
 turns the wheel.
 Tested under QEMU (`DEVICE=DDKTEST2.KMD /INPUT`): CMD runs the command,
 and the module logs the LED states 0x2 and 0x0 the kernel sends back.
+
+## GPUs
+
+DDK 1.5 (45 exports) moves the Intel Gen9 driver out of the kernel:
+`modules/igfx` builds `IGFX.KMD` (about 160 KB), the render engine,
+GPU memory, the display engine and the self-tests of docs/GPU.md
+("Intel Gen9"). It matches Intel's display controllers (vendor 8086,
+class 3) and declines anything that is not on bus 0 or not a Gen9 part,
+and leaves the GPU to the firmware with `noigfx`.
+
+**The GPU class.** `ddk_gpu_register(GpuOps, ctx)` hands the kernel a
+render engine for its i915 interface (`api::gpu_i915`, which Mesa's iris
+and anv use). `GpuOps` is what that interface needs of a driver: the
+device's description (`GpuInfo`: IDs, slices, subslices, EUs, GTT size,
+the timestamp frequency, whether it can page flip), requests (`submit`
+in a context, `done`, `wait` with the hang check and reset, the last
+sequence numbers, resets, the timestamp), address spaces (`vm_create`,
+`vm_bind` of physical pages at an address with a cache type,
+`vm_unbind`), contexts (`context_create` on an address space,
+`context_destroy`, `context_banned`), scanout mappings and page flips
+(`flip`, `end_flip`, `flip_release`), the frequency pin and statistics,
+and a `tick` from the timer interrupt (the driver's forcewake release,
+RC6 parking and clock governor). Buffer objects stay the kernel's
+(`ddk::gpu::Bo`, a program's shared-memory pages); its `ddk::gpu::Vm`
+remembers what is bound where and keeps the objects, and each context's
+address space is kept until the context is destroyed. The kernel's
+context (privileged batches) is never offered to the kernel's callers:
+`submit` refuses it. `kernel/src/ddk/gpu.rs` gives the rest of the
+kernel the names the built-in driver had (`igfx::wait_for`,
+`context_create`, ...).
+
+**Display additions.** `DisplayOps` gained `preferred` (the panel's own
+resolution, for a mode change to 0x0); a table from a DDK 1.3 or 1.4
+module (`size` without it) still registers. The module side's `Display`
+trait has default methods for it and for the hardware cursor
+(`const CURSOR: bool`, `define_cursor`, `move_cursor`), which IGFX uses.
+
+**Other exports.** `ddk_cmdline` (the module reads `igfxtest`,
+`igfxnorc6`, `igfxnokms`, ... from it: `rs2_ddk::kernel::cmdline_has`),
+`ddk_framebuffer` (the screen's framebuffer: IGFX checks it is plane 1's
+surface), `ddk_tsc_per_ms`, `ddk_free_pages` (the self-tests' leak
+checks) and `ddk_display_set_mode` (the kernel's mode change, for
+`igfxmodetest`).
+
+The driver's waits on the engine (a request done, the engine idle) are
+many threads waiting for a condition on one interrupt; the DDK's event
+wakes one waiter, so the module gives each waiter an event of its own
+and the interrupt handler signals them all (`modules/igfx/src/os.rs`).
+During boot (interrupts off, the timer still) it polls with a register
+read between polls, as the kernel's `msi::Event` does.
+
+IGFX has no `exit`: programs' contexts and the screen depend on it, so
+`KMOD UNLOAD IGFX.KMD` is refused. `rs2nomod=IGFX.KMD` is the way out.
+
+Tested under QEMU, which has no Intel GPU: the module loads at every
+boot and `igfxmemtest` passes in it (binding, walking, overlaps,
+unbinding, everything freed); `BGA.KMD` built for DDK 1.4 still
+registers, and the new one switches modes with `VIDEO=1280x800`. The
+GPU itself is tested on the Surface Pro 4 (`igfxtest`, Mesa's demos).
 
 ## Debugging
 

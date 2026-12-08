@@ -46,15 +46,10 @@ fn counts() -> (u64, u64, u64, u64) {
 }
 
 pub fn run() {
-    for _ in 0..300 {
-        if crate::msi::live() {
-            break;
-        }
-        crate::task::sched::sleep_ms(100);
-    }
-    crate::task::sched::sleep_ms(2000);
+    // Module threads start once interrupts are routed.
+    crate::os::sleep_ms(2000);
     super::poll_interrupt();
-    crate::println!("igfx: self-test (interrupts {})", if crate::msi::live() { "live" } else { "not live" });
+    crate::println!("igfx: self-test (MSI vector {:#x})", super::msi_vector());
     let mut t = Tally { pass: 0, fail: 0 };
     let Some((m, part, scratch_gtt)) = super::with(|g| (g.mmio(), g.part, g.scratch.gtt)) else {
         crate::println!("igfx: no GPU");
@@ -104,7 +99,7 @@ pub fn run() {
 
     // 2. Requests one after another.
     let before = counts();
-    let t0 = crate::irq::uptime_ms();
+    let t0 = crate::os::uptime_ms();
     let mut failed = None;
     const N: usize = 200;
     for i in 0..N {
@@ -114,13 +109,13 @@ pub fn run() {
             break;
         }
     }
-    let ms = crate::irq::uptime_ms() - t0;
+    let ms = crate::os::uptime_ms() - t0;
     let after = counts();
     let wrong = (0..N).filter(|&i| scratch(0x200 + i) != 0xa500_0000 | i as u32).count();
     t.check(
         failed.is_none() && wrong == 0,
         format_args!(
-            "{N} requests in {ms} ms ({} wrong{}); interrupts: {} user, {} context switch, {} idle, {} error; MSI {}",
+            "{N} requests in {ms} ms ({} wrong{}); interrupts: {} user, {} context switch, {} idle, {} error",
             wrong,
             match failed {
                 Some((i, e)) => alloc::format!(", request {i}: {e}"),
@@ -129,8 +124,7 @@ pub fn run() {
             after.0 - before.0,
             after.1 - before.1,
             after.3 - before.3,
-            after.2 - before.2,
-            crate::msi::count(super::msi_vector())
+            after.2 - before.2
         ),
     );
 
@@ -173,9 +167,9 @@ pub fn run() {
     };
     spin.fill(0, &[MI_ARB_CHECK, MI_BATCH_BUFFER_START, spin.gtt, 0]);
     let resets = super::with(|g| g.resets).unwrap_or(0);
-    let t0 = crate::irq::uptime_ms();
+    let t0 = crate::os::uptime_ms();
     let r = super::run(&[MI_ARB_ON_OFF | MI_ARB_ENABLE, MI_BATCH_BUFFER_START, spin.gtt, 0, MI_ARB_ON_OFF, MI_NOOP], 500);
-    let ms = crate::irq::uptime_ms() - t0;
+    let ms = crate::os::uptime_ms() - t0;
     let resets_now = super::with(|g| g.resets).unwrap_or(0);
     t.check(
         r == Err(Error::Hang) && resets_now == resets + 1,
@@ -243,7 +237,7 @@ fn memory(t: &mut Tally, m: &super::Mmio) {
     const VA_NONE: u64 = 0x5555_0000_0000;
     const VA_Z: u64 = (1 << 30) - 16 * 4096;
     const Z_PAGES: usize = 32;
-    let frames0 = crate::mm::phys::free_count();
+    let frames0 = crate::os::phys::free_count();
     let gtt0 = super::with(|g| g.gtt_free_pages()).unwrap_or(0);
     {
         let (Some(vm_a), Some(vm_b), Some(x), Some(y), Some(z), Some(bb_a), Some(bb_b)) = (
@@ -258,9 +252,9 @@ fn memory(t: &mut Tally, m: &super::Mmio) {
             t.check(false, format_args!("memory for the address space tests"));
             return;
         };
-        let bound = vm_a.bind(VA_X, &x, Cache::Cached).and(vm_a.bind(VA_BB, &bb_a, Cache::Cached)).and(vm_a.bind(VA_Z, &z, Cache::Cached));
-        let bound = bound.and(vm_b.bind(VA_X, &y, Cache::Cached)).and(vm_b.bind(VA_BB, &bb_b, Cache::Cached));
-        let overlap = vm_a.bind(VA_X, &y, Cache::Cached);
+        let bound = vm_a.bind(VA_X, x.page_list(), Cache::Cached).and(vm_a.bind(VA_BB, bb_a.page_list(), Cache::Cached)).and(vm_a.bind(VA_Z, z.page_list(), Cache::Cached));
+        let bound = bound.and(vm_b.bind(VA_X, y.page_list(), Cache::Cached)).and(vm_b.bind(VA_BB, bb_b.page_list(), Cache::Cached));
+        let overlap = vm_a.bind(VA_X, y.page_list(), Cache::Cached);
         t.check(
             bound.is_ok() && overlap == Err(mem::VmError::Busy) && vm_a.translate(VA_X) == Some(x.phys(0)),
             format_args!("binding: {:?}, a second binding over the first: {:?}, {} page tables", bound, overlap, vm_a.table_count()),
@@ -276,15 +270,15 @@ fn memory(t: &mut Tally, m: &super::Mmio) {
         // 5b. A batch in a program's address space.
         x.write(0x10, 0x1111_1111);
         let sp = mem::scratch_page();
-        let scratch_dw = || unsafe { (crate::mm::phys::phys_to_virt(sp) as *const u32).read_volatile() };
+        let scratch_dw = || unsafe { (crate::os::phys::phys_to_virt(sp) as *const u32).read_volatile() };
         let mut b = alloc::vec::Vec::new();
         b.extend_from_slice(&store(VA_X + 0x10, 0x3a3a_0001));
         b.extend_from_slice(&store(VA_NONE, 0x5c5c_0001));
         b.extend_from_slice(&[MI_BATCH_BUFFER_END, MI_NOOP]);
         bb_a.write_all(0, &b);
-        let t0 = crate::irq::uptime_ms();
+        let t0 = crate::os::uptime_ms();
         let r = super::exec(ctx_a, VA_BB, 1000);
-        let us = crate::irq::uptime_ms() - t0;
+        let us = crate::os::uptime_ms() - t0;
         t.check(
             r.is_ok() && x.read(0x10) == 0x3a3a_0001 && scratch_dw() == 0x5c5c_0001,
             format_args!(
@@ -363,7 +357,7 @@ fn memory(t: &mut Tally, m: &super::Mmio) {
         let d = (super::context_destroy(ctx_a), super::context_destroy(ctx_b));
         t.check(d == (Ok(()), Ok(())), format_args!("destroying the contexts: {:?}", d));
     }
-    let frames = crate::mm::phys::free_count() as i64 - frames0 as i64;
+    let frames = crate::os::phys::free_count() as i64 - frames0 as i64;
     let gtt = super::with(|g| (g.gtt_free_pages(), g.contexts())).unwrap_or((0, 0));
     t.check(
         frames.abs() < 8 && gtt.0 == gtt0 && gtt.1 == 1,

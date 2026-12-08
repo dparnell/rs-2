@@ -33,7 +33,7 @@ extern crate alloc;
 /// Interface version: incompatible changes.
 pub const DDK_MAJOR: u16 = 1;
 /// Interface version: additions.
-pub const DDK_MINOR: u16 = 4;
+pub const DDK_MINOR: u16 = 5;
 
 /// Both version numbers in one word, as [`sig::ddk_version`] returns them.
 pub const fn version_word(major: u16, minor: u16) -> u32 {
@@ -352,6 +352,138 @@ pub struct DisplayOps {
     pub define_cursor: Option<unsafe extern "C" fn(ctx: *mut c_void, w: u32, h: u32, hx: u32, hy: u32, pixels: *const u32) -> bool>,
     /// Put the hardware pointer at (`x`, `y`) (from the top left), or hide it.
     pub move_cursor: Option<unsafe extern "C" fn(ctx: *mut c_void, x: u32, y: u32, visible: bool)>,
+    /// DDK 1.5 (optional): the display's own resolution (a panel's), for
+    /// a mode change to (0, 0). The kernel reads it only when `size`
+    /// covers it.
+    pub preferred: Option<unsafe extern "C" fn(ctx: *mut c_void, width: *mut u32, height: *mut u32) -> bool>,
+}
+
+/// `DisplayOps::size` of DDK 1.3 and 1.4 (no `preferred`).
+pub const DISPLAY_OPS_SIZE_1_3: usize = 7 * 8;
+
+/// What a GPU is ([`GpuOps::info`]), for programs' 3D drivers (Mesa's
+/// device info). Intel's terms: slices, subslices, execution units.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GpuInfo {
+    /// PCI device ID and revision.
+    pub device: u16,
+    pub rev: u8,
+    pub slice_mask: u8,
+    /// Enabled subslices (the same in each slice).
+    pub subslice_mask: u8,
+    pub _reserved: [u8; 3],
+    /// Enabled EUs per slice and subslice.
+    pub eu_mask: [[u8; 4]; 3],
+    pub subslices: u32,
+    pub eus: u32,
+    /// `GPU_FLIP`.
+    pub flags: u32,
+    /// Bytes of global GTT.
+    pub ggtt_size: u64,
+    /// The render engine's timestamp counter, ticks per second.
+    pub timestamp_hz: u64,
+}
+
+/// [`GpuInfo::flags`]: the driver runs the display and can page flip
+/// ([`GpuOps::flip`]).
+pub const GPU_FLIP: u32 = 1;
+
+/// [`GpuOps`] errors (0 is success).
+pub const GPU_E_NO_GPU: i32 = 1;
+/// The engine did not go idle to take the request.
+pub const GPU_E_STUCK: i32 = 2;
+/// The request did not finish in time; the engine was reset.
+pub const GPU_E_HANG: i32 = 3;
+/// The context hung the GPU before and takes no more requests.
+pub const GPU_E_BANNED: i32 = 4;
+pub const GPU_E_NO_CONTEXT: i32 = 5;
+pub const GPU_E_NO_MEMORY: i32 = 6;
+/// More commands than one request takes.
+pub const GPU_E_TOO_BIG: i32 = 7;
+/// [`GpuOps::vm_bind`]: not page aligned, or past the address space.
+pub const GPU_E_BAD_ADDRESS: i32 = 8;
+/// [`GpuOps::vm_bind`]: overlaps something bound.
+pub const GPU_E_BUSY: i32 = 9;
+
+/// [`GpuOps::vm_bind`] cache types.
+pub const GPU_CACHE_CACHED: u32 = 0;
+pub const GPU_CACHE_UNCACHED: u32 = 1;
+/// For scanout.
+pub const GPU_CACHE_DISPLAY: u32 = 2;
+
+/// A GPU's render engine (DDK 1.5), for the kernel's i915 interface
+/// (`api::gpu_i915`, which Mesa's iris and anv drivers use): requests
+/// with sequence numbers, per-process address spaces (`vm`, the driver's
+/// pointer) holding pages the kernel owns, contexts, and showing a frame
+/// on the display in place of the framebuffer (page flipping). Calls come
+/// from threads and may wait, except `tick` and `end_flip` with
+/// `from_tick` (the timer interrupt: no waiting, no blocking locks).
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct GpuOps {
+    /// `size_of::<GpuOps>()` of the module's DDK version.
+    pub size: usize,
+    pub info: unsafe extern "C" fn(ctx: *mut c_void, out: *mut GpuInfo),
+    /// The engine's timing and clocks since the last call, as text for
+    /// the log; returns the length.
+    pub stats: unsafe extern "C" fn(ctx: *mut c_void, buf: *mut u8, cap: usize) -> usize,
+    /// Every timer tick (the boot processor), optional.
+    pub tick: Option<unsafe extern "C" fn(ctx: *mut c_void)>,
+    /// Hold the GPU clock at its highest (true) or give it back to the
+    /// driver's governor.
+    pub rps_pin: unsafe extern "C" fn(ctx: *mut c_void, on: bool),
+    /// Whether request `seqno` is done.
+    pub done: unsafe extern "C" fn(ctx: *mut c_void, seqno: u32) -> bool,
+    /// Wait up to `ms` (u64::MAX: forever) for request `seqno`; `done`
+    /// says whether it finished. A request that hangs meanwhile resets
+    /// the engine. 0 or an error.
+    pub wait: unsafe extern "C" fn(ctx: *mut c_void, seqno: u32, ms: u64, done: *mut bool) -> i32,
+    /// The last request done, or (`submitted`) the last one submitted.
+    pub last_seqno: unsafe extern "C" fn(ctx: *mut c_void, submitted: bool) -> u32,
+    /// Engine resets so far.
+    pub resets: unsafe extern "C" fn(ctx: *mut c_void) -> u32,
+    /// The render engine's timestamp counter.
+    pub timestamp: unsafe extern "C" fn(ctx: *mut c_void, out: *mut u64) -> bool,
+    /// A new address space; null when out of memory.
+    pub vm_create: unsafe extern "C" fn(ctx: *mut c_void) -> *mut c_void,
+    /// Drop the kernel's reference to an address space (contexts made on
+    /// it keep it until they go).
+    pub vm_destroy: unsafe extern "C" fn(ctx: *mut c_void, vm: *mut c_void),
+    /// Map the `n` physical pages `pages` at `va` (page aligned) with a
+    /// `GPU_CACHE_*` type; the GPU sees them from the next request. The
+    /// pages stay the kernel's: it keeps them until it has unbound them
+    /// and the requests that used them are done.
+    pub vm_bind: unsafe extern "C" fn(ctx: *mut c_void, vm: *mut c_void, va: u64, pages: *const u64, n: usize, cache: u32) -> i32,
+    /// Undo [`vm_bind`](GpuOps::vm_bind) of what was bound at `va`.
+    pub vm_unbind: unsafe extern "C" fn(ctx: *mut c_void, vm: *mut c_void, va: u64),
+    /// A context whose batches run in `vm`; its ID in `id`.
+    pub context_create: unsafe extern "C" fn(ctx: *mut c_void, vm: *mut c_void, id: *mut u32) -> i32,
+    /// Destroy a context once its requests are done.
+    pub context_destroy: unsafe extern "C" fn(ctx: *mut c_void, id: u32) -> i32,
+    /// 1 if the context hung the GPU and was banned, 0 if not, -1 if there
+    /// is no such context.
+    pub context_banned: unsafe extern "C" fn(ctx: *mut c_void, id: u32) -> i32,
+    /// Queue `n` command dwords in context `id`; the request's sequence
+    /// number in `seqno`.
+    pub submit: unsafe extern "C" fn(ctx: *mut c_void, id: u32, cmds: *const u32, n: usize, seqno: *mut u32) -> i32,
+    /// Map `n` pages for the display engine to read; their GPU address
+    /// (0: no room).
+    pub scanout_map: unsafe extern "C" fn(ctx: *mut c_void, pages: *const u64, n: usize) -> u32,
+    pub scanout_unmap: unsafe extern "C" fn(ctx: *mut c_void, gpu: u32, n: usize),
+    /// Show the frame at `gpu` (`w` x `h`, the mode's size, `stride` bytes
+    /// a row) in place of the framebuffer from the next vertical blank.
+    pub flip: unsafe extern "C" fn(ctx: *mut c_void, gpu: u32, stride: u32, w: u32, h: u32) -> bool,
+    /// The framebuffer back on the display; true if a frame was there
+    /// (the kernel has PM repaint). `from_tick`: called from the timer
+    /// interrupt, so nothing if the driver is busy.
+    pub end_flip: unsafe extern "C" fn(ctx: *mut c_void, from_tick: bool) -> bool,
+    /// Wait until the display neither shows nor is about to show the
+    /// `bytes` from `gpu` (memory going away); true if a frame of it was
+    /// taken off (the kernel has PM repaint).
+    pub flip_release: unsafe extern "C" fn(ctx: *mut c_void, gpu: u32, bytes: u64) -> bool,
+    /// Page flips so far.
+    pub flips: unsafe extern "C" fn(ctx: *mut c_void) -> u64,
 }
 
 /// An input device (DDK 1.3): a keyboard, a pointing device or both
@@ -535,6 +667,26 @@ api! {
     /// negative down), `h` notches right (a tilt or horizontal wheel;
     /// negative left). Also from interrupt context.
     fn ddk_input_wheel(handle: u32, v: i32, h: i32);
+
+    /// DDK 1.5. Copy the kernel command line into `buf` (UTF-8, at most
+    /// `cap` bytes); returns its whole length.
+    fn ddk_cmdline(buf: *mut u8, cap: usize) -> usize;
+    /// DDK 1.5. The framebuffer the screens draw into now; false if there
+    /// is none.
+    fn ddk_framebuffer(out: *mut Framebuffer) -> bool;
+    /// DDK 1.5. Time-stamp counter ticks per millisecond (0 if not
+    /// measured).
+    fn ddk_tsc_per_ms() -> u64;
+    /// DDK 1.5. Free pages of physical memory.
+    fn ddk_free_pages() -> u64;
+    /// DDK 1.5. Change the screen resolution as the display settings do
+    /// (through the registered display driver; PM lays out its desktop
+    /// again). Not from a display driver's own calls.
+    fn ddk_display_set_mode(width: u32, height: u32) -> bool;
+    /// DDK 1.5. Hand a GPU's render engine to the kernel (the one for the
+    /// i915 interface). False when one is registered already. `ops` is
+    /// copied; `ctx` must stay valid for good.
+    fn ddk_gpu_register(ops: *const GpuOps, ctx: *mut c_void) -> bool;
 }
 
 #[cfg(all(feature = "module", target_os = "none"))]
@@ -557,6 +709,9 @@ mod tests {
         assert_eq!(size_of::<AudioInOps>(), 10 * 8);
         assert_eq!(size_of::<BlockOps>(), 6 * 8);
         assert_eq!(size_of::<ModuleInfo>(), 80);
+        assert_eq!(size_of::<DisplayOps>(), DISPLAY_OPS_SIZE_1_3 + 8);
+        assert_eq!(size_of::<GpuInfo>(), 48);
+        assert_eq!(size_of::<GpuOps>(), 24 * 8);
         assert_eq!(align_of::<ModuleInfo>(), 8);
     }
 

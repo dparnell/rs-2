@@ -21,8 +21,8 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 use super::Mmio;
 use super::regs::*;
-use crate::mm::phys;
-use crate::sync::SpinLock;
+use crate::os::phys;
+use rs2_ddk::sync::SpinLock;
 
 const PAGE: u64 = 4096;
 const ENTRIES: usize = 512;
@@ -181,27 +181,25 @@ pub fn scratch_page() -> u64 {
     scratch(0)
 }
 
-/// Pages of system memory for the GPU, freed when the last reference
-/// (a binding or an owner) goes; or pages something else owns (a program's
-/// shared-memory object), kept alive while the GPU can see them.
+/// Pages of system memory for the GPU, freed with it: the self-tests'
+/// objects. Programs' objects are the kernel's (its `ddk::gpu::Bo`); an
+/// address space gets only their pages.
 pub struct Bo {
     pages: Vec<u64>,
-    owner: Option<Arc<dyn core::any::Any + Send + Sync>>,
 }
 
 impl Bo {
     pub fn new(bytes: usize) -> Option<Arc<Bo>> {
         let n = (bytes as u64).div_ceil(PAGE).max(1) as usize;
-        let mut bo = Bo { pages: Vec::with_capacity(n), owner: None };
+        let mut bo = Bo { pages: Vec::with_capacity(n) };
         for _ in 0..n {
-            bo.pages.push(phys::alloc_user()?);
+            bo.pages.push(phys::alloc()?);
         }
         Some(Arc::new(bo))
     }
 
-    /// `pages` belonging to `owner`, which this keeps.
-    pub fn wrap(pages: Vec<u64>, owner: Arc<dyn core::any::Any + Send + Sync>) -> Arc<Bo> {
-        Arc::new(Bo { pages, owner: Some(owner) })
+    pub fn page_list(&self) -> &[u64] {
+        &self.pages
     }
 
     pub fn pages(&self) -> usize {
@@ -237,9 +235,6 @@ impl Bo {
 
 impl Drop for Bo {
     fn drop(&mut self) {
-        if self.owner.is_some() {
-            return;
-        }
         for &p in &self.pages {
             phys::free(p);
         }
@@ -265,9 +260,10 @@ impl core::fmt::Display for VmError {
     }
 }
 
+/// What is bound at an address: its pages (the GPU's view; whoever bound
+/// them keeps them alive until unbound and no request uses them).
 struct Binding {
-    bo: Arc<Bo>,
-    cache: Cache,
+    pages: usize,
 }
 
 struct Inner {
@@ -324,20 +320,20 @@ impl Vm {
         self.inner.lock().pml4
     }
 
-    /// Bind all of `bo` at `va`. The GPU sees it from the next request
+    /// Bind `pages` at `va`. The GPU sees them from the next request
     /// (each request invalidates the GPU's TLBs).
-    pub fn bind(&self, va: u64, bo: &Arc<Bo>, cache: Cache) -> Result<(), VmError> {
-        let size = bo.size();
-        if va % PAGE != 0 || va.checked_add(size).is_none_or(|end| end > 1 << VA_BITS) {
+    pub fn bind(&self, va: u64, pages: &[u64], cache: Cache) -> Result<(), VmError> {
+        let size = pages.len() as u64 * PAGE;
+        if va % PAGE != 0 || pages.is_empty() || va.checked_add(size).is_none_or(|end| end > 1 << VA_BITS) {
             return Err(VmError::BadAddress);
         }
         let mut g = self.inner.lock();
         if let Some((&at, b)) = g.binds.range(..va + size).next_back() {
-            if at + b.bo.size() > va {
+            if at + b.pages as u64 * PAGE > va {
                 return Err(VmError::Busy);
             }
         }
-        for i in 0..bo.pages() {
+        for i in 0..pages.len() {
             let a = va + i as u64 * PAGE;
             let Some(e) = g.pte(a, true) else {
                 for j in 0..i {
@@ -348,43 +344,26 @@ impl Vm {
                 }
                 return Err(VmError::NoMemory);
             };
-            unsafe { e.write_volatile(bo.phys(i) | PRESENT | RW | cache.bits()) };
+            unsafe { e.write_volatile((pages[i] & ADDR) | PRESENT | RW | cache.bits()) };
             flush(e as *const u8, 8);
         }
-        g.binds.insert(va, Binding { bo: bo.clone(), cache });
+        g.binds.insert(va, Binding { pages: pages.len() });
         Ok(())
     }
 
     /// Unbind what was bound at `va`; the GPU stops seeing it from the next
     /// request, so the caller keeps the object until any request using it
     /// is done.
-    pub fn unbind(&self, va: u64) -> Option<Arc<Bo>> {
+    pub fn unbind(&self, va: u64) -> Option<()> {
         let mut g = self.inner.lock();
         let b = g.binds.remove(&va)?;
-        for i in 0..b.bo.pages() {
+        for i in 0..b.pages {
             if let Some(e) = g.pte(va + i as u64 * PAGE, false) {
                 unsafe { e.write_volatile(scratch_entry(0)) };
                 flush(e as *const u8, 8);
             }
         }
-        Some(b.bo)
-    }
-
-    /// The starts of the bindings that overlap `va`..`va + size`.
-    pub fn overlapping(&self, va: u64, size: u64) -> Vec<u64> {
-        let g = self.inner.lock();
-        let mut v: Vec<u64> = g.binds.range(va..va.saturating_add(size)).map(|(&a, _)| a).collect();
-        if let Some((&a, b)) = g.binds.range(..va).next_back() {
-            if a + b.bo.size() > va {
-                v.insert(0, a);
-            }
-        }
-        v
-    }
-
-    /// What is bound at `va` (the start of a binding).
-    pub fn lookup(&self, va: u64) -> Option<(Arc<Bo>, Cache)> {
-        self.inner.lock().binds.get(&va).map(|b| (b.bo.clone(), b.cache))
+        Some(())
     }
 
     /// The physical page `va` maps to, by walking the tables as the GPU
@@ -428,7 +407,7 @@ pub fn cpu_test() {
         };
         const VA_X: u64 = 0x7f12_3400_0000;
         const VA_Z: u64 = (1 << 30) - 16 * 4096;
-        let r = (vm.bind(VA_X, &x, Cache::Cached), vm.bind(VA_Z, &z, Cache::Uncached));
+        let r = (vm.bind(VA_X, x.page_list(), Cache::Cached), vm.bind(VA_Z, z.page_list(), Cache::Uncached));
         let walk = (0..32).filter(|&i| vm.translate(VA_Z + i * 4096) != Some(z.phys(i as usize))).count();
         crate::println!(
             "igfx-mem: {}: bind {:?}, {} of 32 pages across 1 GB mistranslated, {:#x} -> {:?} (want {:#x}), {} tables",
@@ -441,11 +420,11 @@ pub fn cpu_test() {
             vm.table_count()
         );
         let bad = (
-            vm.bind(VA_Z + 31 * 4096, &x, Cache::Cached),
-            vm.bind(VA_Z - 4096, &z, Cache::Cached),
-            vm.bind(1 << 48, &x, Cache::Cached),
-            vm.bind(VA_X + 12, &x, Cache::Cached),
-            vm.bind(VA_Z - 4096, &x, Cache::Cached),
+            vm.bind(VA_Z + 31 * 4096, x.page_list(), Cache::Cached),
+            vm.bind(VA_Z - 4096, z.page_list(), Cache::Cached),
+            vm.bind(1 << 48, x.page_list(), Cache::Cached),
+            vm.bind(VA_X + 12, x.page_list(), Cache::Cached),
+            vm.bind(VA_Z - 4096, x.page_list(), Cache::Cached),
         );
         crate::println!(
             "igfx-mem: {}: overlaps and bad addresses refused: {:?}",

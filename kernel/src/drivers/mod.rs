@@ -9,7 +9,6 @@ pub mod hid;
 pub mod hidreport;
 pub mod hotplug;
 pub mod hub;
-pub mod igfx;
 pub mod ide;
 pub mod mpt;
 pub mod mwifiex;
@@ -197,9 +196,6 @@ pub fn init() {
     crate::println!("pci: {} functions", devs.len());
     pcilist::log(&devs);
     crate::resmgr::scan_pci(&devs);
-    if crate::boot_info().cmdline().split_whitespace().any(|w| w.eq_ignore_ascii_case("igfxmemtest")) {
-        igfx::mem::cpu_test();
-    }
     // Each function goes to one driver: a module's first, then a built-in
     // one (registry.rs).
     let mods = crate::kmod::pci_drivers();

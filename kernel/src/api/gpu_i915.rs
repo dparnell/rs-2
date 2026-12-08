@@ -49,7 +49,7 @@ use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use super::{err, Ctx};
-use crate::drivers::igfx::{self, mem};
+use crate::ddk::gpu::{self as igfx, Bo as GpuBo, Cache, Vm};
 use crate::sync::SpinLock;
 use crate::vm::{self, pag, PageState, SegKind, SharedMem};
 
@@ -132,7 +132,10 @@ const MAX_OBJECTS: u32 = 1 << 16;
 /// Where the kernel places objects that are not softpinned (from 4 GB up;
 /// Mesa softpins its own below and above).
 const PLACE_BASE: u64 = 1 << 32;
-const VA_MASK: u64 = (1 << mem::VA_BITS) - 1;
+/// The render engine's TIMESTAMP register (RCS + 0x358), the one
+/// REG_READ serves.
+const RENDER_TIMESTAMP: u64 = 0x2358;
+const VA_MASK: u64 = (1 << igfx::VA_BITS) - 1;
 /// How long GEM_CLOSE and teardown wait for the GPU.
 const WAIT_MS: u64 = 15_000;
 
@@ -195,11 +198,11 @@ fn log_stats(pid: u32) {
     for r in rows.iter().take(10) {
         crate::println!("i915:   request {:#04x}: {} calls, {} us, max {} us", r.3, r.1, tsc_us(r.0), tsc_us(r.2));
     }
-    crate::println!("i915:   engine: {}; {} page flips so far", igfx::take_stats(), igfx::kms::flips());
+    crate::println!("i915:   engine: {}; {} page flips so far", igfx::take_stats(), igfx::flips());
 }
 
 struct Bo {
-    gpu: Arc<mem::Bo>,
+    gpu: Arc<GpuBo>,
     mem: Arc<SharedMem>,
     mapped: bool,
     /// Over PM's back buffer (SCREEN_BO): never mapped.
@@ -217,14 +220,14 @@ struct Bo {
 /// An address space: the GPU's tables, where each BO is bound, and the
 /// next address for objects the kernel places.
 struct Space {
-    vm: Arc<mem::Vm>,
+    vm: Arc<Vm>,
     at: BTreeMap<u32, u64>,
     next: u64,
 }
 
 impl Space {
     fn new() -> Option<Space> {
-        Some(Space { vm: mem::Vm::new()?, at: BTreeMap::new(), next: PLACE_BASE })
+        Some(Space { vm: Vm::new()?, at: BTreeMap::new(), next: PLACE_BASE })
     }
 }
 
@@ -278,7 +281,7 @@ struct Client {
     syncobjs: BTreeMap<u32, Syncobj>,
     next_syncobj: u32,
     /// SCREEN_BO's object: (stride, height), its name, the pages.
-    screen: Option<((u32, u32), u32, Arc<mem::Bo>, Arc<SharedMem>)>,
+    screen: Option<((u32, u32), u32, Arc<GpuBo>, Arc<SharedMem>)>,
     next_name: u32,
 }
 
@@ -485,7 +488,7 @@ fn getparam(c: &mut Ctx, arg: u64) -> R {
         46 => info.slice_mask as i32,                  // SLICE_MASK
         47 => info.subslice_mask as i32,               // SUBSLICE_MASK
         50 => 1,                                       // HAS_CONTEXT_ISOLATION: render
-        51 => igfx::regs::TIMESTAMP_HZ as i32,         // CS_TIMESTAMP_FREQUENCY
+        51 => info.timestamp_hz as i32,         // CS_TIMESTAMP_FREQUENCY
         _ => return Err(err::INVALID_PARAMETER),
     };
     put_u32(c, u64_at(&w, 2), v as u32)
@@ -532,7 +535,7 @@ fn gem_create(c: &mut Ctx, h: u32, arg: u64, ext: bool) -> R {
         pages: SpinLock::new(alloc::vec![PageState::Committed; n]),
         device: false,
     });
-    let gpu = mem::Bo::wrap(frames, shared.clone());
+    let gpu = GpuBo::wrap(frames, shared.clone());
     let handle = with(h, |cl| {
         let hb = cl.next_bo;
         cl.next_bo += 1;
@@ -606,7 +609,7 @@ fn screen_bo(c: &mut Ctx, h: u32, arg: u64) -> R {
             }
         }
         let pages: Vec<u64> = (0..bytes.div_ceil(PAGE)).map(|i| phys + i * PAGE).collect();
-        let bo = mem::Bo::wrap(pages, Arc::new(()));
+        let bo = GpuBo::wrap(pages, Arc::new(()));
         let name = cl.next_name;
         cl.next_name += 1;
         let len = bo.size();
@@ -641,8 +644,8 @@ fn gem_open(c: &mut Ctx, h: u32, arg: u64) -> R {
 /// global GTT.
 fn unscan(bo: &Bo) {
     if let Some(gtt) = bo.scan {
-        igfx::kms::release(gtt, bo.gpu.size());
-        igfx::with(|g| g.unmap_scanout(gtt, bo.gpu.pages()));
+        igfx::release(gtt, bo.gpu.size());
+        igfx::unmap_scanout(gtt, bo.gpu.pages());
     }
 }
 
@@ -666,12 +669,12 @@ fn set_caching(c: &mut Ctx, h: u32, arg: u64) -> R {
         }
         b.uncached = uncached;
         let (bo, last) = (b.gpu.clone(), b.last);
-        let bound: Vec<(Arc<mem::Vm>, u64)> = cl.spaces.values().filter_map(|sp| sp.at.get(&w[0]).map(|&va| (sp.vm.clone(), va))).collect();
+        let bound: Vec<(Arc<Vm>, u64)> = cl.spaces.values().filter_map(|sp| sp.at.get(&w[0]).map(|&va| (sp.vm.clone(), va))).collect();
         Ok((bo, last, bound))
     })?;
     if !bound.is_empty() {
         let _ = igfx::wait_for(last, WAIT_MS);
-        let cache = if uncached { mem::Cache::Uncached } else { mem::Cache::Cached };
+        let cache = if uncached { Cache::Uncached } else { Cache::Cached };
         for (vm, va) in bound {
             vm.unbind(va);
             let _ = vm.bind(va, &bo, cache);
@@ -691,7 +694,7 @@ fn get_caching(c: &mut Ctx, h: u32, arg: u64) -> R {
 }
 
 /// Write the BO's lines in the CPU's caches back to memory.
-fn flush_bo(bo: &mem::Bo) {
+fn flush_bo(bo: &GpuBo) {
     for i in 0..bo.pages() {
         let p = crate::mm::phys::phys_to_virt(bo.phys(i)) as *const u8;
         for o in (0..PAGE as usize).step_by(64) {
@@ -714,7 +717,7 @@ fn flush_bo(bo: &mem::Bo) {
 fn scanout(c: &mut Ctx, h: u32, arg: u64) -> R {
     let w = read_u32s::<4>(c, arg).ok_or(err::INVALID_PARAMETER)?;
     let (handle, width, height, stride) = (w[0], w[1], w[2], w[3]);
-    if !igfx::kms::present() || !crate::display::pm_shown() || crate::display::back_buffer().is_none() {
+    if !igfx::can_flip() || !crate::display::pm_shown() || crate::display::back_buffer().is_none() {
         return Err(err::NOT_SUPPORTED);
     }
     let (bo, last, uncached, scan, tiling) = with(h, |cl| {
@@ -734,18 +737,18 @@ fn scanout(c: &mut Ctx, h: u32, arg: u64) -> R {
         Some(a) => a,
         None => {
             let pages: Vec<u64> = (0..bo.pages()).map(|i| bo.phys(i)).collect();
-            let a = igfx::with(|g| g.map_scanout(&pages)).flatten().ok_or(err::NOT_ENOUGH_MEMORY)?;
+            let a = igfx::map_scanout(&pages).ok_or(err::NOT_ENOUGH_MEMORY)?;
             let kept = with(h, |cl| {
                 cl.bos.get_mut(&handle).map(|b| b.scan = Some(a)).ok_or(err::INVALID_HANDLE)
             });
             if kept.is_err() {
-                igfx::with(|g| g.unmap_scanout(a, pages.len()));
+                igfx::unmap_scanout(a, pages.len());
                 return Err(err::INVALID_HANDLE);
             }
             a
         }
     };
-    if igfx::kms::flip(gtt, stride, width, height) { Ok(()) } else { Err(err::NOT_SUPPORTED) }
+    if igfx::flip(gtt, stride, width, height) { Ok(()) } else { Err(err::NOT_SUPPORTED) }
 }
 
 fn bo_last(h: u32, handle: u32) -> Result<u32, u32> {
@@ -1025,7 +1028,7 @@ fn context_getparam(c: &mut Ctx, h: u32, arg: u64) -> R {
     let w = read_u32s::<6>(c, arg).ok_or(err::INVALID_PARAMETER)?;
     let (_, vm) = context(h, w[0])?;
     let v = match u64_at(&w, 2) {
-        CTX_PARAM_GTT_SIZE => 1 << mem::VA_BITS,
+        CTX_PARAM_GTT_SIZE => 1 << igfx::VA_BITS,
         CTX_PARAM_VM => vm as u64,
         CTX_PARAM_BAN_PERIOD | CTX_PARAM_NO_ERROR_CAPTURE | CTX_PARAM_PRIORITY | CTX_PARAM_RECOVERABLE => 0,
         CTX_PARAM_BANNABLE | CTX_PARAM_PERSISTENCE => 1,
@@ -1064,7 +1067,7 @@ fn reset_stats(c: &mut Ctx, h: u32, arg: u64) -> R {
 fn reg_read(c: &mut Ctx, arg: u64) -> R {
     let w = read_u32s::<2>(c, arg).ok_or(err::INVALID_PARAMETER)?;
     let reg = u64_at(&w, 0) & !1;
-    if reg != (igfx::regs::RCS + igfx::regs::RING_TIMESTAMP) as u64 {
+    if reg != RENDER_TIMESTAMP {
         return Err(err::ACCESS_DENIED);
     }
     put_u64(c, arg + 8, igfx::timestamp().ok_or(err::NOT_SUPPORTED)?)
@@ -1175,7 +1178,7 @@ fn canonical(va: u64) -> u64 {
 fn place(h: u32, vm: u32, handle: u32, va: u64) -> R {
     let (space, bo, was, others, cache) = with(h, |cl| {
         let b = cl.bos.get(&handle).ok_or(err::INVALID_HANDLE)?;
-        let (bo, cache) = (b.gpu.clone(), if b.uncached { mem::Cache::Uncached } else { mem::Cache::Cached });
+        let (bo, cache) = (b.gpu.clone(), if b.uncached { Cache::Uncached } else { Cache::Cached });
         let sp = cl.spaces.get(&vm).ok_or(err::INVALID_HANDLE)?;
         let was = sp.at.get(&handle).copied();
         let others: Vec<u64> = sp.vm.overlapping(va, bo.size()).into_iter().filter(|&a| Some(a) != was).collect();
@@ -1202,7 +1205,7 @@ fn place(h: u32, vm: u32, handle: u32, va: u64) -> R {
         Ok(())
     })?;
     space.bind(va, &bo, cache).map_err(|e| match e {
-        mem::VmError::NoMemory => err::NOT_ENOUGH_MEMORY,
+        igfx::Error::NoMemory => err::NOT_ENOUGH_MEMORY,
         _ => err::INVALID_PARAMETER,
     })?;
     with(h, |cl| {
@@ -1321,7 +1324,7 @@ fn execbuffer2(c: &mut Ctx, h: u32, arg: u64) -> R {
                 }
                 let va = sp.next.next_multiple_of(o.align.next_power_of_two());
                 sp.next = va + size.next_multiple_of(PAGE);
-                if sp.next > 1 << mem::VA_BITS {
+                if sp.next > 1 << igfx::VA_BITS {
                     return Err(err::NOT_ENOUGH_MEMORY);
                 }
                 Ok(va)

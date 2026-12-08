@@ -150,14 +150,6 @@ pub static BUILTIN: &[PciDriver] = &[
         },
     },
     PciDriver {
-        name: "IGFX",
-        matches: igfx::is_igfx,
-        probe: |d, _| {
-            igfx::probe(d);
-            true
-        },
-    },
-    PciDriver {
         name: "VBOX",
         matches: vbox::is_vmmdev,
         probe: |d, _| {
