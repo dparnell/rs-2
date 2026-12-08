@@ -173,10 +173,17 @@ fn tables(b: &mut Bits) -> Option<(Huffman, Huffman)> {
 
 /// Decompress `d`, handing the data to `sink` in order, in pieces.
 pub fn inflate<E>(d: &[u8], sink: &mut dyn FnMut(&[u8]) -> Result<(), E>) -> Result<(), Error<E>> {
+    inflate_dict(&[], d, sink)
+}
+
+/// [`inflate`] with `dict` as what came before the data (its last 32 KB
+/// count): a cabinet's MSZIP blocks go on from the previous block's data.
+pub fn inflate_dict<E>(dict: &[u8], d: &[u8], sink: &mut dyn FnMut(&[u8]) -> Result<(), E>) -> Result<(), Error<E>> {
     let mut b = Bits { d, pos: 0, buf: 0, n: 0 };
     // The last WINDOW bytes handed on, and what has not been.
     let mut o: Vec<u8> = Vec::with_capacity(WINDOW + PIECE + 300);
-    let mut sent = 0;
+    o.extend_from_slice(&dict[dict.len().saturating_sub(WINDOW)..]);
+    let mut sent = o.len();
     let bad = || Error::Damaged;
     macro_rules! flush {
         ($all:expr) => {

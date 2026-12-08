@@ -953,6 +953,7 @@ Explorer-style hook flags, CHOOSEFONT, PRINTDLG, ...), on the core.
 | WINSPOOL | W32USER (spool.rs) | printers and jobs | rs2's spooler, as WIN16's printing (docs/PRINTING.md) |
 | RICHED32, RICHED20 | W32RICH | the rich edit control (done, see "Rich edit") | |
 | MSXML, MSXML2, MSXML3 | W32XML | the XML DOM and XMLHTTP as an in-process COM server (done, see "MSXML") | |
+| MSI | W32MSI | Windows Installer: the database API, installing packages (MsiInstallProduct, MSIEXEC.EXE), custom actions, the installer's dialogs (see "Windows Installer") | crates/msi, crates/cab |
 | IMM32, MSIMG32, others | | stubs as programs need them | |
 
 Programs that only check for a DLL or a function get a stub that fails
@@ -1399,6 +1400,35 @@ the thread that made its apartment window), IStream-based marshaling
 (CoMarshalInterThreadInterfaceInStream), ITypeComp, and proxies for
 interfaces no type library describes (QueryInterface for them fails
 with E_NOINTERFACE).
+
+### Windows Installer
+
+Setups of the 2000s are MSI packages, often inside a bootstrapper EXE
+(Oracle's JDK 8, Delphi 7). The first target is the JDK 8u191 installer
+(`work/media/java/jdk-8u191-windows-i586.exe`): its EXE unpacks a second
+EXE, which writes the package (`jdk1.8.0_191.msi`) and four cabinets to
+a temporary folder and calls MSI.DLL by ordinal (OpenDatabase, views and
+records to look at the package, EnumProducts/EnumRelatedProducts/
+GetProductInfo for an older JDK, SetInternalUI/SetExternalUIW/EnableLog,
+then MsiInstallProduct). The package installs four files from the
+cabinets; the work is done by custom actions in its `installerdll`
+binary (unzipping tools.zip, unpack200 of the .pack files, a JRE setup),
+which call back into the session (Get/SetProperty, GetMode,
+ProcessMessage for progress, records, views).
+
+**Pieces.**
+
+| Part | Where | What |
+|------|-------|------|
+| Cabinets | `crates/cab` (no_std, host tests) | the CAB format: folders, files, MSZIP (crates/inflate) and LZX; for the installer, and later CABINET.DLL's FDI |
+| The database | `crates/msi` (no_std, host tests) | the compound file (OLE structured storage, read; substorages are transforms and nested packages); the string pool and tables; transforms (`_Tables`-relative, per-row masks); the SQL of MsiDatabaseOpenView (SELECT with WHERE, ORDER BY, joins of two tables; INSERT, UPDATE, DELETE on the in-memory tables; CREATE TABLE TEMPORARY); records and MsiFormatRecord's formatted strings; summary information |
+| The engine | `crates/msi` | properties (the package's, the command line's, the system's: VersionNT, WindowsFolder...), conditions, directories (source and target, the short\|long names), features and components (install states from ADDLOCAL, levels, conditions), costing (sizes only), the sequence tables, the standard actions, deferred actions run in order with CustomActionData; the host (files, registry, processes, UI) is a trait |
+| MSI.DLL | `userland/w32msi` (W32MSI.DLL) | the API (handles, A and W, Wine's ordinals), the host over W32KERN and W32ADV, custom actions (DLL ones from Binary in-process, EXE ones as processes, type 51 properties, type 19 errors, script ones refused), the internal UI (the Dialog/Control tables on W32USER) and the external UI callbacks, the installed-products list under HKLM\...\Installer and Uninstall |
+| MSIEXEC.EXE | `userland/w32msi` | /i /x /a /q[n\|b\|r\|f] /l*v PROPERTY=VALUE |
+
+Not planned: patches (.msp), advertisement, rollback (an install that
+fails leaves what it did), services, COM+ and ODBC actions (logged and
+skipped).
 
 ### Polite stubs
 

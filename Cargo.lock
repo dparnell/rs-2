@@ -11,6 +11,13 @@ name = "bootinfo"
 version = "0.1.0"
 
 [[package]]
+name = "cab"
+version = "0.1.0"
+dependencies = [
+ "inflate",
+]
+
+[[package]]
 name = "cc64"
 version = "0.1.0"
 

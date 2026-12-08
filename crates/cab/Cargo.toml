@@ -1,0 +1,12 @@
+[package]
+name = "cab"
+description = "no_std: Microsoft cabinet files (CAB): folders and files, MSZIP and LZX, decompressed in pieces"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[lib]
+doctest = false
+
+[dependencies]
+inflate = { path = "../inflate" }
