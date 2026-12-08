@@ -2,16 +2,12 @@
 //! and friends) that Open32 (PMWINX.DLL forwards its Reg* calls here) and
 //! the Registry Editor (REGEDIT2.EXE) use. IBM's REGISTRY keeps its keys in
 //! \OS2\SYSTEM\SYSTEM.DAT and USER.DAT, binary files it maps into shared
-//! memory; rs2 keeps them in two profiles (OS/2 INI files, through
-//! PMSHAPI, which shares them between processes and writes them through
-//! safely): \OS2\SYSTEM\REGSYS.INI for HKEY_LOCAL_MACHINE and REGUSER.INI
-//! for HKEY_USERS.
+//! memory; rs2 keeps them in an SQLite database, \OS2\SYSTEM\REGISTRY.DB
+//! (store.rs), shared by every process.
 //!
-//! A key is a profile application named by its path from the root
-//! ("HKLM\SOFTWARE\IBM", upper case: names are case-insensitive) with a
-//! key "K" holding the name as it was given; a value is a key "V" + its
-//! name in upper case holding the type (ULONG), the length of the name as
-//! given (USHORT), that name and the data. The predefined keys are IBM's
+//! A key is named by its path from the root ("HKLM\SOFTWARE\IBM", upper
+//! case: names are case-insensitive) and keeps its name as it was given;
+//! so does a value. The predefined keys are IBM's
 //! (Open32's os2win.h): HKEY_CLASSES_ROOT is HKEY_LOCAL_MACHINE\SOFTWARE\
 //! Classes, HKEY_CURRENT_USER is HKEY_USERS\.default, HKEY_CURRENT_CONFIG
 //! is HKEY_LOCAL_MACHINE\CONFIG\0001, as in IBM's REGISTRY; the Win32
@@ -35,6 +31,9 @@ use alloc::vec::Vec;
 mod exports;
 mod map;
 mod spool;
+mod sqlite;
+mod stack;
+mod store;
 mod wide;
 
 #[unsafe(no_mangle)]
@@ -45,13 +44,13 @@ pub extern "C" fn _start(_hmod: u32, _flag: u32) -> u32 {
 
 unsafe extern "C" {
     #[link_name = "PMSHAPI.102"]
-    fn PrfOpenProfile(hab: u32, name: *const u8) -> u32;
+    pub(crate) fn PrfOpenProfile(hab: u32, name: *const u8) -> u32;
+    #[link_name = "PMSHAPI.103"]
+    pub(crate) fn PrfCloseProfile(hini: u32) -> u32;
     #[link_name = "PMSHAPI.101"]
     fn PrfQueryProfileSize(hini: u32, app: *const u8, key: *const u8, size: *mut u32) -> u32;
     #[link_name = "PMSHAPI.117"]
     fn PrfQueryProfileData(hini: u32, app: *const u8, key: *const u8, buf: *mut u8, len: *mut u32) -> u32;
-    #[link_name = "PMSHAPI.118"]
-    fn PrfWriteProfileData(hini: u32, app: *const u8, key: *const u8, data: *const u8, len: u32) -> u32;
 }
 
 const ERROR_SUCCESS: u32 = 0;
@@ -88,58 +87,57 @@ struct Key {
 /// Open keys of this process (the DLL's data are per process): handle
 /// = index + KEY_BASE.
 static mut OPEN: Vec<Option<Key>> = Vec::new();
-static mut FILES: [u32; 2] = [0, 0];
 const KEY_BASE: u32 = 0x5245_0000;
 
 fn open_keys() -> &'static mut Vec<Option<Key>> {
     unsafe { &mut *core::ptr::addr_of_mut!(OPEN) }
 }
 
-/// The profile of a hive, opened on first use.
-fn file(h: Hive) -> u32 {
-    let i = h as usize;
-    let files = unsafe { &mut *core::ptr::addr_of_mut!(FILES) };
-    if files[i] == 0 {
-        let mut drive = 3u32;
-        // QSV_BOOT_DRIVE.
-        unsafe { os2::DosQuerySysInfo(5, 5, &mut drive, 4) };
-        let mut name = Vec::new();
-        name.push(b'@' + drive as u8);
-        name.extend_from_slice(if h == Hive::System { b":\\OS2\\SYSTEM\\REGSYS.INI\0" } else { b":\\OS2\\SYSTEM\\REGUSER.INI\0" });
-        files[i] = unsafe { PrfOpenProfile(0, name.as_ptr()) };
-        // The keys other predefined keys stand for (IBM's KRegInit makes
-        // them too), and the keys IBM's REGCONV makes when OS/2 is
-        // installed: Windows' font list in OS2.INI's PM_Fonts, the
-        // international settings from the locale.
-        if files[i] != 0 {
-            let mut ini = Vec::new();
-            ini.push(b'@' + drive as u8);
-            ini.extend_from_slice(b":\\OS2\\OS2.INI");
-            let fonts: [&[u8]; 3] = [&ini, b"PM_Fonts", b"profile_sz"];
-            let uls: [&[u8]; 3] = [b"", b"", b"uls"];
-            match h {
-                Hive::System => {
-                    create(h, b"HKLM", b"SOFTWARE\\Classes");
-                    // Windows always has these: COM servers' registration
-                    // opens them rather than making them.
-                    create(h, b"HKLM", b"SOFTWARE\\Classes\\CLSID");
-                    create(h, b"HKLM", b"SOFTWARE\\Classes\\Interface");
-                    create(h, b"HKLM", b"SOFTWARE\\Classes\\TypeLib");
-                    seed_msxml(h);
-                    create(h, b"HKLM", b"CONFIG\\0001");
-                    create(h, b"HKLM", b"System\\CurrentControlSet\\Control");
-                    create_mapping(h, b"HKLM", b"SOFTWARE\\MICROSOFT\\WINDOWS\\CURRENTVERSION\\FONTS", fonts);
-                    create_mapping(h, b"HKLM", b"SOFTWARE\\WIN.INI\\WINI_FONTS", fonts);
-                    create_mapping(h, b"HKLM", b"SOFTWARE\\WIN.INI\\WINI_INTL", uls);
-                }
-                Hive::User => {
-                    create(h, b"HKU", b".default\\SOFTWARE\\MICROSOFT\\WINDOWS\\CURRENTVERSION");
-                    create_mapping(h, b"HKU", b".default\\CONTROL PANEL\\INTERNATIONAL", uls);
-                }
-            }
+/// Whether the registry can be used: its database opened, and the keys
+/// every registry starts with made (once, by the first process to open a
+/// new database): the keys other predefined keys stand for (IBM's
+/// KRegInit makes them too), and the keys IBM's REGCONV makes when OS/2
+/// is installed: Windows' font list in OS2.INI's PM_Fonts, the
+/// international settings from the locale.
+fn ready() -> bool {
+    static mut SEEDED: bool = false;
+    if !store::ready() {
+        return false;
+    }
+    let seeded = unsafe { &mut *core::ptr::addr_of_mut!(SEEDED) };
+    if !*seeded {
+        *seeded = true;
+        if store::needs_seed() {
+            store::batch(|| {
+                seed();
+                store::seeded();
+            });
         }
     }
-    files[i]
+    true
+}
+
+fn seed() {
+    let mut ini = alloc::vec![store::boot_drive()];
+    ini.extend_from_slice(b":\\OS2\\OS2.INI");
+    let fonts: [&[u8]; 3] = [&ini, b"PM_Fonts", b"profile_sz"];
+    let uls: [&[u8]; 3] = [b"", b"", b"uls"];
+    let h = Hive::System;
+    create(h, b"HKLM", b"SOFTWARE\\Classes");
+    // Windows always has these: COM servers' registration opens them
+    // rather than making them.
+    create(h, b"HKLM", b"SOFTWARE\\Classes\\CLSID");
+    create(h, b"HKLM", b"SOFTWARE\\Classes\\Interface");
+    create(h, b"HKLM", b"SOFTWARE\\Classes\\TypeLib");
+    seed_msxml(h);
+    create(h, b"HKLM", b"CONFIG\\0001");
+    create(h, b"HKLM", b"System\\CurrentControlSet\\Control");
+    create_mapping(h, b"HKLM", b"SOFTWARE\\MICROSOFT\\WINDOWS\\CURRENTVERSION\\FONTS", fonts);
+    create_mapping(h, b"HKLM", b"SOFTWARE\\WIN.INI\\WINI_FONTS", fonts);
+    create_mapping(h, b"HKLM", b"SOFTWARE\\WIN.INI\\WINI_INTL", uls);
+    let h = Hive::User;
+    create(h, b"HKU", b".default\\SOFTWARE\\MICROSOFT\\WINDOWS\\CURRENTVERSION");
+    create_mapping(h, b"HKU", b".default\\CONTROL PANEL\\INTERNATIONAL", uls);
 }
 
 /// MSXML 3's classes (W32XML.DLL is msxml3.dll, userland/w32xml):
@@ -174,7 +172,7 @@ fn seed_msxml(h: Hive) {
     }
     let set = |sub: &[u8], name: &[u8], v: &[u8]| {
         if create(h, b"HKLM", sub) {
-            put(file(h), &join(b"HKLM", sub), Some(&value_key(name)), Some(&encode(name, REG_SZ, &z(v))));
+            store::set_value(&join(b"HKLM", sub), name, REG_SZ, &z(v));
         }
     };
     for (clsid, name, progid, indep) in MSXML {
@@ -190,7 +188,7 @@ fn seed_msxml(h: Hive) {
     }
 }
 
-fn upper(s: &[u8]) -> Vec<u8> {
+pub(crate) fn upper(s: &[u8]) -> Vec<u8> {
     s.iter().map(|c| c.to_ascii_uppercase()).collect()
 }
 
@@ -201,7 +199,7 @@ fn cstr(p: *const u8) -> Vec<u8> {
     (0..).map(|i| unsafe { *p.add(i) }).take_while(|&b| b != 0).collect()
 }
 
-fn z(s: &[u8]) -> Vec<u8> {
+pub(crate) fn z(s: &[u8]) -> Vec<u8> {
     let mut v = s.to_vec();
     v.push(0);
     v
@@ -239,13 +237,8 @@ fn join(base: &[u8], sub: &[u8]) -> Vec<u8> {
     p
 }
 
-/// Every key name (profile application) in a hive.
-fn apps(h: Hive) -> Vec<Vec<u8>> {
-    names(file(h), core::ptr::null())
-}
-
 /// The NUL-separated list of applications (app NULL) or keys of one.
-fn names(hini: u32, app: *const u8) -> Vec<Vec<u8>> {
+pub(crate) fn names(hini: u32, app: *const u8) -> Vec<Vec<u8>> {
     let mut cb = 0;
     if hini == 0 || unsafe { PrfQueryProfileSize(hini, app, core::ptr::null(), &mut cb) } == 0 || cb == 0 {
         return Vec::new();
@@ -256,7 +249,7 @@ fn names(hini: u32, app: *const u8) -> Vec<Vec<u8>> {
     buf.split(|&c| c == 0).filter(|s| !s.is_empty()).map(|s| s.to_vec()).collect()
 }
 
-fn get(hini: u32, app: &[u8], key: &[u8]) -> Option<Vec<u8>> {
+pub(crate) fn get(hini: u32, app: &[u8], key: &[u8]) -> Option<Vec<u8>> {
     let (a, k) = (z(app), z(key));
     let mut cb = 0;
     if unsafe { PrfQueryProfileSize(hini, a.as_ptr(), k.as_ptr(), &mut cb) } == 0 {
@@ -271,53 +264,25 @@ fn get(hini: u32, app: &[u8], key: &[u8]) -> Option<Vec<u8>> {
     Some(buf)
 }
 
-fn put(hini: u32, app: &[u8], key: Option<&[u8]>, data: Option<&[u8]>) -> bool {
-    let a = z(app);
-    let k = key.map(z);
-    let kp = k.as_ref().map_or(core::ptr::null(), |k| k.as_ptr());
-    let (dp, n) = data.map_or((core::ptr::null(), 0), |d| (if d.is_empty() { b"\0".as_ptr() } else { d.as_ptr() }, d.len() as u32));
-    unsafe { PrfWriteProfileData(hini, a.as_ptr(), kp, dp, n) != 0 }
-}
-
 /// A root key ("HKLM", "HKU", "DYN") always exists.
 fn exists(k: &Key) -> bool {
-    !k.path.contains(&b'\\') || get(file(k.hive), &k.path, b"K").is_some()
+    store::exists(&k.path)
 }
 
-/// Create the key and the keys above it; `names` holds the names as
-/// given for the components after `base`.
-fn create(hive: Hive, base: &[u8], sub: &[u8]) -> bool {
-    let hini = file(hive);
-    let mut p = base.to_vec();
-    for part in sub.split(|&c| c == b'\\').filter(|s| !s.is_empty()) {
-        p.push(b'\\');
-        p.extend(upper(part));
-        if get(hini, &p, b"K").is_none() && !put(hini, &p, Some(b"K"), Some(part)) {
-            return false;
-        }
-    }
-    true
+/// Create the key and the keys above it, with the names as given in
+/// `sub`.
+fn create(_hive: Hive, base: &[u8], sub: &[u8]) -> bool {
+    store::create(base, sub)
 }
 
-/// The subkeys of a key: (path, name as given), sorted by name.
+/// The subkeys of a key: (path, name as given), sorted by path.
 fn children(k: &Key) -> Vec<(Vec<u8>, Vec<u8>)> {
-    let hini = file(k.hive);
-    let mut prefix = k.path.clone();
-    prefix.push(b'\\');
-    let mut v: Vec<(Vec<u8>, Vec<u8>)> = apps(k.hive)
-        .into_iter()
-        .filter(|a| a.starts_with(&prefix) && !a[prefix.len()..].contains(&b'\\') && a.len() > prefix.len())
-        .map(|a| {
-            let name = get(hini, &a, b"K").unwrap_or_else(|| a[prefix.len()..].to_vec());
-            (a, name)
-        })
-        .collect();
-    v.sort_by(|a, b| a.0.cmp(&b.0));
-    v
+    store::children(&k.path)
 }
 
-/// A value: (name as given, type, data).
-fn decode(raw: &[u8]) -> Option<(Vec<u8>, u32, Vec<u8>)> {
+/// A value as rs2 kept them in profiles before (store.rs copies them):
+/// (name as given, type, data).
+pub(crate) fn decode(raw: &[u8]) -> Option<(Vec<u8>, u32, Vec<u8>)> {
     if raw.len() < 6 {
         return None;
     }
@@ -325,15 +290,6 @@ fn decode(raw: &[u8]) -> Option<(Vec<u8>, u32, Vec<u8>)> {
     let n = u16::from_le_bytes(raw[4..6].try_into().ok()?) as usize;
     let name = raw.get(6..6 + n)?.to_vec();
     Some((name, ty, raw[6 + n..].to_vec()))
-}
-
-fn encode(name: &[u8], ty: u32, data: &[u8]) -> Vec<u8> {
-    let mut v = Vec::with_capacity(6 + name.len() + data.len());
-    v.extend_from_slice(&ty.to_le_bytes());
-    v.extend_from_slice(&(name.len() as u16).to_le_bytes());
-    v.extend_from_slice(name);
-    v.extend_from_slice(data);
-    v
 }
 
 /// A key that maps its values (IBM's REGCONV makes them when OS/2 is
@@ -344,25 +300,16 @@ fn create_mapping(hive: Hive, base: &[u8], sub: &[u8], vals: [&[u8]; 3]) {
     if exists(&k) || !create(hive, base, sub) {
         return;
     }
-    let hini = file(hive);
     for (name, v) in [map::FILE_NAME, map::APP_NAME, map::ACCESS_METHOD].iter().zip(vals) {
         if !v.is_empty() {
-            put(hini, &k.path, Some(&value_key(name)), Some(&encode(name, REG_SZ, &z(v))));
+            store::set_value(&k.path, name, REG_SZ, &z(v));
         }
     }
 }
 
 /// The values stored with a key, in the order they were made.
 fn stored(k: &Key) -> Vec<(Vec<u8>, u32, Vec<u8>)> {
-    let hini = file(k.hive);
-    let a = z(&k.path);
-    names(hini, a.as_ptr()).into_iter().filter(|n| n.first() == Some(&b'V')).filter_map(|n| get(hini, &k.path, &n).and_then(|raw| decode(&raw))).collect()
-}
-
-fn value_key(name: &[u8]) -> Vec<u8> {
-    let mut v = alloc::vec![b'V'];
-    v.extend(upper(name));
-    v
+    store::values(&k.path)
 }
 
 fn new_handle(k: Key) -> u32 {
@@ -421,7 +368,7 @@ fn set_out(p: *mut u32, v: u32) {
 /// The key a handle and a relative path name, or an error.
 fn subkey(h: u32, sub: &[u8]) -> Result<Key, u32> {
     let base = key_of(h).ok_or(ERROR_BADKEY)?;
-    if file(base.hive) == 0 {
+    if !ready() {
         return Err(ERROR_CANTOPEN);
     }
     Ok(Key { hive: base.hive, path: join(&base.path, sub) })
@@ -451,7 +398,7 @@ pub(crate) fn create_key(h: u32, sub: &[u8], out: *mut u32, disp: *mut u32) -> u
         return ERROR_INVALID_PARAMETER;
     }
     let Some(base) = key_of(h) else { return ERROR_BADKEY };
-    if file(base.hive) == 0 {
+    if !ready() {
         return ERROR_CANTOPEN;
     }
     if !exists(&base) {
@@ -479,27 +426,19 @@ pub(crate) fn delete_key(h: u32, sub: &[u8]) -> u32 {
     if !exists(&k) {
         return ERROR_FILE_NOT_FOUND;
     }
-    let hini = file(k.hive);
-    let mut prefix = k.path.clone();
-    prefix.push(b'\\');
-    for a in apps(k.hive) {
-        if a == k.path || a.starts_with(&prefix) {
-            put(hini, &a, None, None);
-        }
-    }
-    ERROR_SUCCESS
+    if store::delete_tree(&k.path, true) { ERROR_SUCCESS } else { ERROR_ACCESS_DENIED }
 }
 
 /// A key's name as given.
 fn key_name(k: &Key) -> Vec<u8> {
     let last = k.path.rsplit(|&c| c == b'\\').next().unwrap_or(&[]).to_vec();
-    get(file(k.hive), &k.path, b"K").unwrap_or(last)
+    store::name(&k.path).unwrap_or(last)
 }
 
 /// The mapping of a key (map.rs), from its stored values (a
 /// spooler_value key's name too).
 fn mapping_of(k: &Key) -> Option<map::Map> {
-    let mut m = map::mapping(&stored(k), b"")?;
+    let mut m = map::mapping(&store::map_values(&k.path), b"")?;
     if m.method == Some(map::Method::SpoolerValue) {
         m.name = key_name(k);
     }
@@ -516,8 +455,7 @@ pub(crate) fn query_value(h: u32, name: &[u8]) -> Result<(u32, Vec<u8>), u32> {
             return m.get(name);
         }
     }
-    let raw = get(file(k.hive), &k.path, &value_key(name));
-    match raw.as_deref().and_then(decode) {
+    match store::value(&k.path, &upper(name)) {
         Some((_, t, d)) => Ok((t, d)),
         None if name.is_empty() => Ok((REG_SZ, alloc::vec![0])),
         None => Err(ERROR_FILE_NOT_FOUND),
@@ -549,7 +487,7 @@ fn all_values(k: &Key) -> Vec<(Vec<u8>, u32, Vec<u8>)> {
 /// The i-th subkey's name as given.
 pub(crate) fn enum_key(h: u32, i: u32) -> Result<Vec<u8>, u32> {
     let k = key_of(h).ok_or(ERROR_BADKEY)?;
-    children(&k).into_iter().nth(i as usize).map(|c| c.1).ok_or(ERROR_NO_MORE_ITEMS)
+    store::child(&k.path, i).ok_or(ERROR_NO_MORE_ITEMS)
 }
 
 /// Store a value. Its OS2_INI_* values (REG_SZ) make a key map its
@@ -564,23 +502,17 @@ pub(crate) fn set_value(h: u32, name: &[u8], ty: u32, mut d: Vec<u8>) -> u32 {
     if is_string(ty) && d.last() != Some(&0) {
         d.push(0);
     }
-    let vals = stored(&k);
     if ty == REG_SZ && map::is_map_name(name) {
-        if !vals.iter().all(|v| v.1 == REG_SZ && map::is_map_name(&v.0)) {
+        if !stored(&k).iter().all(|v| v.1 == REG_SZ && map::is_map_name(&v.0)) {
             return ERROR_INVALID_NAME;
         }
         if map::same(name, map::ACCESS_METHOD) && map::method(&d).is_none() {
             return ERROR_INVALID_NAME;
         }
-    } else if map::mapping(&vals, b"").is_some() {
+    } else if map::mapping(&store::map_values(&k.path), b"").is_some() {
         return ERROR_INVALID_NAME;
     }
-    let hini = file(k.hive);
-    // The key of a root's values.
-    if get(hini, &k.path, b"K").is_none() && !put(hini, &k.path, Some(b"K"), Some(&k.path)) {
-        return ERROR_ACCESS_DENIED;
-    }
-    if !put(hini, &k.path, Some(&value_key(name)), Some(&encode(name, ty, &d))) {
+    if !store::set_value(&k.path, name, ty, &d) {
         return ERROR_ACCESS_DENIED;
     }
     if ty == REG_SZ && map::same(name, map::ACCESS_METHOD) && map::method(&d) == Some(map::Method::SpoolerKey) {
@@ -596,12 +528,7 @@ pub(crate) fn delete_value(h: u32, name: &[u8]) -> u32 {
     if !name.is_empty() && !map::is_map_name(name) && mapping_of(&k).is_some() {
         return ERROR_INVALID_NAME;
     }
-    let vk = value_key(name);
-    let hini = file(k.hive);
-    if get(hini, &k.path, &vk).is_none() {
-        return ERROR_FILE_NOT_FOUND;
-    }
-    if put(hini, &k.path, Some(&vk), None) { ERROR_SUCCESS } else { ERROR_ACCESS_DENIED }
+    if store::delete_value(&k.path, &upper(name)) { ERROR_SUCCESS } else { ERROR_FILE_NOT_FOUND }
 }
 
 /// What RegQueryInfoKey reports: the subkey names and the values.

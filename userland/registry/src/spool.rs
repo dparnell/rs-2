@@ -11,7 +11,7 @@
 
 use alloc::vec::Vec;
 
-use crate::{ERROR_FILE_NOT_FOUND, ERROR_GEN_FAILURE, ERROR_INVALID_NAME, ERROR_NO_MORE_ITEMS, Key, REG_SZ, apps, create, encode, file, map, put, value_key, z};
+use crate::{ERROR_FILE_NOT_FOUND, ERROR_GEN_FAILURE, ERROR_INVALID_NAME, ERROR_NO_MORE_ITEMS, Key, REG_SZ, create, map, z};
 
 unsafe extern "C" {
     #[link_name = "PMSPL.399"]
@@ -151,14 +151,7 @@ pub fn ith(printer: &[u8], i: u32) -> Result<(Vec<u8>, u32, Vec<u8>), u32> {
 
 /// Make a spooler_key key's subkeys the queues again.
 pub fn refresh(k: &Key) {
-    let hini = file(k.hive);
-    let mut prefix = k.path.clone();
-    prefix.push(b'\\');
-    for a in apps(k.hive) {
-        if a.starts_with(&prefix) {
-            put(hini, &a, None, None);
-        }
-    }
+    crate::store::delete_tree(&k.path, false);
     let all = queues();
     for q in all.chunks(PRQ3) {
         let name = device_name(q);
@@ -167,9 +160,9 @@ pub fn refresh(k: &Key) {
         }
         let sub = crate::join(&k.path, &name);
         let method = z(b"spooler_value");
-        put(hini, &sub, Some(&value_key(map::ACCESS_METHOD)), Some(&encode(map::ACCESS_METHOD, REG_SZ, &method)));
+        crate::store::set_value(&sub, map::ACCESS_METHOD, REG_SZ, &method);
         if rd16(q, 10) & PRQ3_TYPE_APPDEFAULT != 0 {
-            put(hini, &k.path, Some(&value_key(b"Default")), Some(&encode(b"Default", REG_SZ, &z(&name))));
+            crate::store::set_value(&k.path, b"Default", REG_SZ, &z(&name));
         }
     }
 }

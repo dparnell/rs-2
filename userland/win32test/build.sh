@@ -21,7 +21,7 @@ wcl386 -q -bt=nt -bd -l=nt_dll -fe=W32DLL.DLL "$dir/w32dll.c"
 wlib -q -n w32dll.lib +W32DLL.DLL
 mv W32DLL.DLL "$dir/bin/"
 for src in "$dir"/*.c; do
-    case "$(basename "$src")" in mtest.c | gui32.c | adv32.c | regimp.c | regq.c | regsvr32.c | rundll32.c | control.c | tip32.c | gl32.c | msiexec.c | msi32.c | gdithr32.c | caps32.c | shlw32.c) continue ;; esac
+    case "$(basename "$src")" in mtest.c | gui32.c | adv32.c | regimp.c | regq.c | regbench.c | regsvr32.c | rundll32.c | control.c | tip32.c | gl32.c | msiexec.c | msi32.c | gdithr32.c | caps32.c | shlw32.c) continue ;; esac
     name=$(basename "$src" .c | tr a-z A-Z)
     imp=
     sys=nt
@@ -67,6 +67,9 @@ if command -v i686-w64-mingw32-gcc >/dev/null 2>&1; then
     i686-w64-mingw32-gcc -O1 -o "$dir/bin/REGIMP.EXE" "$dir/regimp.c" -ladvapi32
     # REGQ: prints a registry key ("reg query KEY /s").
     i686-w64-mingw32-gcc -O1 -o "$dir/bin/REGQ.EXE" "$dir/regq.c" -ladvapi32
+    # REGBENCH: the registry under an installer's load, and shared by
+    # processes writing at once.
+    i686-w64-mingw32-gcc -O1 -o "$dir/bin/REGBENCH.EXE" "$dir/regbench.c" -ladvapi32
     # REGSVR32: calls a COM server's DllRegisterServer.
     i686-w64-mingw32-gcc -O1 -o "$dir/bin/REGSVR32.EXE" "$dir/regsvr32.c" -lole32
     # RUNDLL32 (a DLL's entry point) and CONTROL (a .cpl's applet).
