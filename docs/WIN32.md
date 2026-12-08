@@ -962,6 +962,7 @@ Explorer-style hook flags, CHOOSEFONT, PRINTDLG, ...), on the core.
 | ADVAPI32 | W32ADV | the registry (RegOpenKeyEx, RegQueryValueEx, ... A and W), then stubs for the security calls (OpenProcessToken, GetUserName, the ACL calls succeed with one user), services refused, the crypto calls (CryptAcquireContext, hashes, random) | rs2's REGISTRY.DLL (`userland/registry`), which already implements the Win32 registry calls for Open32; rs2crypto |
 | COMCTL32 | W32CCTL | list view, tree view, toolbar, status bar, progress bar, trackbar, up-down, tab, tooltips, image lists, property sheets, the rebar; version 5.8 (no visual styles) | the shared core's controls; none of these exist in WIN16 |
 | SHELL32 | W32SHELL | ShellExecute(Ex) (rs2's associations, WPS's), SHGetFolderPath and SHGetSpecialFolderLocation (rs2's folders), SHBrowseForFolder, drag and drop of files (DragQueryFile, from PM's DM_DROP), Shell_NotifyIcon refused or a tray of rs2's own | WPS and PMSHAPI |
+| CABINET | W32CAB | FDI: FDICreate, FDIIsCabinet, FDICopy, FDIDestroy (ordinals 20-23), through the caller's own memory and file functions; FCI (making cabinets) is W32STUB's (done; ADV32 tests them) | crates/cab |
 | SHLWAPI | W32SHLW | the path calls (PathAppend, PathCombine, PathCanonicalize, PathFileExists, PathRemoveFileSpec, ...), some string ones (StrCmpI, StrStrI, StrDup, ...) and the registry helpers (SHDeleteKey, SH(Reg)GetValue, SHSetValue), A and W (done; the rest W32STUB's; SHLW32 tests them) | W32ADV, W32KERN |
 | WINMM | W32MM | waveOut, midiOut, PlaySound, the mixer calls, MCI, timeGetTime and the multimedia timers, joystick refused | rs2's MMPM (docs/MMPM.md), as WIN16's MMSYSTEM will be |
 | WSOCK32, WS2_32 | W32SOCK | Berkeley sockets with Windows' names and errors, WSAStartup, WSAAsyncSelect (window messages), WSAEventSelect, getaddrinfo (done, see "Winsock") | rs2's TCP/IP sockets (docs/NETWORK.md) |
@@ -1510,6 +1511,26 @@ MsiOpenDatabase of the cached package (error 110, harmless), and IMM32
 `W32EXC=1` also logs an MSVC C++ throw's type, its std::exception message
 and the caller of _CxxThrowException, which is how the installer's
 failures were found (`JdsError`s with Oracle's messages).
+
+Delphi 7's CD starts the same way: its `install.exe` menu runs
+`INSTALL\setup.exe`, InstallShield's launcher, which hands
+`Borland Delphi 7.msi` to MSIEXEC (whose wizard is the package's own
+dialogs). Before the launcher got that far:
+
+- It imports COMCTL32's InitCommonControls by ordinal (17): "The
+  procedure you specified was not found" at load. W32CCTL pins it.
+- It copies with OpenFile and the 16-bit `_lopen`, `_lread`, `_lwrite`,
+  `_llseek`, `_lclose` (now W32KERN's; they were stubs, so "Error writing
+  to the temporary location").
+- It finds its messages in `0x0409.ini`, a name it makes with
+  `wsprintfA("%#04x", 0x409)`: Windows writes "0x" and then the digits
+  zero-padded to the width. wsprintf ignored `#` ("0409.ini"), and the
+  launcher's own strings fail its check (error 1158, "Error populating
+  strings").
+- LoadLibrary of MSI.DLL (W32KERN's table of the Windows DLLs lacked MSI,
+  SHLWAPI, MSWSOCK and WINSPOOL; it must match the kernel loader's).
+- It loads CABINET.DLL for FDIIsCabinet (whether the package comes as a
+  cabinet) and quits without a word when CABINET.DLL is missing: W32CAB.
 
 ### Polite stubs
 

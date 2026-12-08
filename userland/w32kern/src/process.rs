@@ -627,7 +627,7 @@ pub(crate) fn base_name(p: &[u8]) -> Vec<u8> {
 }
 
 /// The rs2 DLL a Windows system DLL is (as the kernel's PE loader maps
-/// imports).
+/// imports: keep this in step with kernel/src/loader WIN32_MODULES).
 pub(crate) fn win32_module(name: &[u8]) -> Option<&'static [u8]> {
     let b = base_name(name);
     if b.starts_with(b"API-MS-WIN-CRT-") {
@@ -638,13 +638,16 @@ pub(crate) fn win32_module(name: &[u8]) -> Option<&'static [u8]> {
         b"ADVAPI32" => Some(b"W32ADV"),
         b"OLE32" | b"OLEAUT32" | b"OLEPRO32" => Some(b"W32OLE"),
         b"COMCTL32" => Some(b"W32CCTL"),
-        b"WSOCK32" | b"WS2_32" => Some(b"W32SOCK"),
+        b"WSOCK32" | b"WS2_32" | b"MSWSOCK" => Some(b"W32SOCK"),
+        b"SHLWAPI" => Some(b"W32SHLW"),
+        b"MSI" => Some(b"W32MSI"),
+        b"CABINET" => Some(b"W32CAB"),
         b"SHELL32" => Some(b"W32SHELL"),
         b"RICHED32" | b"RICHED20" => Some(b"W32RICH"),
         b"MSXML" | b"MSXML2" | b"MSXML3" => Some(b"W32XML"),
         b"OPENGL32" | b"GLU32" => Some(b"W32GL"),
         b"NTDLL" => Some(b"W32NTDLL"),
-        b"USER32" | b"GDI32" | b"MSIMG32" | b"COMDLG32" => Some(b"W32USER"),
+        b"USER32" | b"GDI32" | b"MSIMG32" | b"COMDLG32" | b"WINSPOOL" => Some(b"W32USER"),
         b"MSVCRT" | b"MSVCP60" | b"MSVCR70" | b"MSVCR71" | b"MSVCR80" | b"MSVCR90" | b"MSVCR100" | b"MSVCR110" | b"MSVCR120" | b"UCRTBASE" => Some(b"W32CRT"),
         _ => None,
     }

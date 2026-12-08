@@ -23,6 +23,7 @@
 #include <oleauto.h>
 #include <olectl.h>
 #include <msxml2.h>
+#include <fdi.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -4213,6 +4214,113 @@ static void cross_process_windows(void)
 
 #include "com/adv32com.c"
 
+/* CABINET's FDI (W32CAB): a stored cabinet of one file, "a.txt", in
+   two blocks ("hello " and "world"), taken apart with FDICopy. */
+static const unsigned char cab_bytes[] = {
+    0x4d, 0x53, 0x43, 0x46, 0x00, 0x00, 0x00, 0x00, 0x5d, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x2c, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0x01, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x42, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x0b, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x61, 0x2e, 0x74, 0x78, 0x74, 0x00, 0x00, 0x00, 0x00, 0x00, 0x06, 0x00, 0x06, 0x00, 0x68, 0x65, 0x6c, 0x6c, 0x6f, 0x20, 0x00, 0x00, 0x00, 0x00, 0x05, 0x00, 0x05, 0x00, 0x77, 0x6f, 0x72, 0x6c, 0x64
+};
+static FNALLOC(cab_alloc) { return HeapAlloc(GetProcessHeap(), 0, cb); }
+static FNFREE(cab_free) { HeapFree(GetProcessHeap(), 0, pv); }
+static FNOPEN(cab_open)
+{
+    HANDLE h = CreateFileA(pszFile, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    (void)oflag, (void)pmode;
+    return h == INVALID_HANDLE_VALUE ? -1 : (INT_PTR)h;
+}
+static FNREAD(cab_read) { DWORD n; return ReadFile((HANDLE)hf, pv, cb, &n, NULL) ? n : (UINT)-1; }
+static FNWRITE(cab_write) { DWORD n; return WriteFile((HANDLE)hf, pv, cb, &n, NULL) ? n : (UINT)-1; }
+static FNCLOSE(cab_close) { return CloseHandle((HANDLE)hf) ? 0 : -1; }
+static FNSEEK(cab_seek) { return SetFilePointer((HANDLE)hf, dist, NULL, seektype); }
+static int cab_notes[4];
+static FNFDINOTIFY(cab_notify)
+{
+    if (fdint < 4)
+        cab_notes[fdint]++;
+    if (fdint == fdintCOPY_FILE) {
+        HANDLE h;
+        if (strcmp(pfdin->psz1, "a.txt") || pfdin->cb != 11)
+            return -1;
+        h = CreateFileA("C:\\ADV32CAB.TXT", GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+        return h == INVALID_HANDLE_VALUE ? -1 : (INT_PTR)h;
+    }
+    if (fdint == fdintCLOSE_FILE_INFO)
+        return CloseHandle((HANDLE)pfdin->hf);
+    return 0;
+}
+
+static void cabinets(void)
+{
+    typedef HFDI (__cdecl *create_t)(PFNALLOC, PFNFREE, PFNOPEN, PFNREAD, PFNWRITE, PFNCLOSE, PFNSEEK, int, PERF);
+    typedef BOOL (__cdecl *is_t)(HFDI, INT_PTR, PFDICABINETINFO);
+    typedef BOOL (__cdecl *copy_t)(HFDI, char *, char *, int, PFNFDINOTIFY, PFNFDIDECRYPT, void *);
+    typedef BOOL (__cdecl *destroy_t)(HFDI);
+    HMODULE m = LoadLibraryA("CABINET.DLL");
+    create_t create = m ? (create_t)GetProcAddress(m, "FDICreate") : NULL;
+    is_t is = m ? (is_t)GetProcAddress(m, "FDIIsCabinet") : NULL;
+    copy_t copy = m ? (copy_t)GetProcAddress(m, "FDICopy") : NULL;
+    destroy_t destroy = m ? (destroy_t)GetProcAddress(m, "FDIDestroy") : NULL;
+    ERF erf;
+    FDICABINETINFO info;
+    HFDI fdi;
+    HANDLE f;
+    DWORD n;
+    INT_PTR hf;
+    char b[32];
+    check("LoadLibrary CABINET.DLL and its FDI calls", create && is && copy && destroy);
+    if (!create || !is || !copy || !destroy)
+        return;
+    f = CreateFileA("C:\\ADV32.CAB", GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+    WriteFile(f, cab_bytes, sizeof cab_bytes, &n, NULL);
+    CloseHandle(f);
+    fdi = create(cab_alloc, cab_free, cab_open, cab_read, cab_write, cab_close, cab_seek, cpuUNKNOWN, &erf);
+    check("FDICreate", fdi != NULL);
+    hf = cab_open("C:\\ADV32.CAB", 0, 0);
+    check("FDIIsCabinet", hf != -1 && is(fdi, hf, &info) && info.cFolders == 1 && info.cFiles == 1 && info.cbCabinet == sizeof cab_bytes);
+    cab_close(hf);
+    hf = cab_open("C:\\ADV32.EXE", 0, 0);
+    if (hf == -1)
+        hf = cab_open("C:\\RS2\\ADV32.EXE", 0, 0);
+    check("FDIIsCabinet of a program is false", hf != -1 && !is(fdi, hf, &info));
+    cab_close(hf);
+    check("FDICopy", copy(fdi, "ADV32.CAB", "C:\\", 0, cab_notify, NULL, NULL));
+    check("FDICopy's notifications", cab_notes[fdintCABINET_INFO] == 1 && cab_notes[fdintCOPY_FILE] == 1 && cab_notes[fdintCLOSE_FILE_INFO] == 1);
+    memset(b, 0, sizeof b);
+    f = CreateFileA("C:\\ADV32CAB.TXT", GENERIC_READ, 0, NULL, OPEN_EXISTING, 0, NULL);
+    check("FDICopy wrote the file", ReadFile(f, b, sizeof b, &n, NULL) && n == 11 && !strcmp(b, "hello world"));
+    CloseHandle(f);
+    check("FDICopy of a missing cabinet fails", !copy(fdi, "NONE.CAB", "C:\\", 0, cab_notify, NULL, NULL) && erf.erfOper == FDIERROR_CABINET_NOT_FOUND);
+    check("FDIDestroy", destroy(fdi));
+    DeleteFileA("C:\\ADV32.CAB");
+    DeleteFileA("C:\\ADV32CAB.TXT");
+}
+
+/* The 16-bit file calls (OpenFile, _lopen...) and wsprintf's %#x, as
+   InstallShield's setup.exe uses them (Delphi 7's CD). */
+static void old_files(void)
+{
+    char b[32];
+    OFSTRUCT of;
+    HFILE f;
+    LONG n;
+    wsprintfA(b, "%#04x", 0x409);
+    check("wsprintfA %#04x", !strcmp(b, "0x0409"));
+    wsprintfA(b, "%#x|%#X|%5x", 0x1f, 0x1f, 0x1f);
+    check("wsprintfA %#x %#X %5x", !strcmp(b, "0x1f|0X1F|   1f"));
+    f = OpenFile("C:\\ADV32OF.TMP", &of, OF_CREATE | OF_WRITE);
+    check("OpenFile OF_CREATE", f != HFILE_ERROR && of.nErrCode == 0 && !lstrcmpiA(of.szPathName, "C:\\ADV32OF.TMP"));
+    check("_lwrite", _lwrite(f, "hello rs2", 9) == 9);
+    check("_lclose", _lclose(f) == 0);
+    check("OpenFile OF_EXIST", OpenFile("C:\\ADV32OF.TMP", &of, OF_EXIST) != HFILE_ERROR);
+    f = _lopen("C:\\ADV32OF.TMP", OF_READ);
+    n = f == HFILE_ERROR ? -1 : _llseek(f, 6, 0);
+    check("_lopen, _llseek", n == 6);
+    memset(b, 0, sizeof b);
+    check("_lread", _lread(f, b, sizeof b) == 3 && !strcmp(b, "rs2"));
+    _lclose(f);
+    check("OpenFile OF_DELETE", OpenFile("C:\\ADV32OF.TMP", &of, OF_DELETE) != HFILE_ERROR);
+    check("OpenFile of a missing file fails", OpenFile("C:\\ADV32OF.TMP", &of, OF_READ) == HFILE_ERROR && of.nErrCode == ERROR_FILE_NOT_FOUND);
+}
+
 int main(int argc, char **argv)
 {
     char b[80];
@@ -4235,6 +4343,8 @@ int main(int argc, char **argv)
     if (argc > 3 && strcmp(argv[1], "xwndchild") == 0)
         return xwndchild(argv[2], argv[3]);
     registry();
+    old_files();
+    cabinets();
     security();
     crypto();
     ole();

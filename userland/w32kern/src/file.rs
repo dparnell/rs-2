@@ -1051,3 +1051,136 @@ pub unsafe extern "stdcall" fn UnlockFileEx(h: u32, _res: u32, len_lo: u32, len_
     let (lo, hi) = unsafe { (*ov.add(2), *ov.add(3)) };
     set_lock(h, range(lo, hi, len_lo, len_hi), true, false, 0)
 }
+
+// ---- The 16-bit file calls (HFILE): _lopen and OpenFile ----
+
+const HFILE_ERROR: u32 = 0xffff_ffff;
+
+/// An OF_ access and sharing mode as CreateFile's access and share.
+fn of_mode(style: u32) -> (u32, u32) {
+    let access = match style & 3 {
+        0 => GENERIC_READ,
+        1 => GENERIC_WRITE,
+        _ => GENERIC_READ | GENERIC_WRITE,
+    };
+    let share = match style & 0x70 {
+        0x10 => 0,                                  // OF_SHARE_EXCLUSIVE
+        0x20 => FILE_SHARE_READ,                    // OF_SHARE_DENY_WRITE
+        0x30 => FILE_SHARE_WRITE,                   // OF_SHARE_DENY_READ
+        _ => FILE_SHARE_READ | FILE_SHARE_WRITE,    // compatibility, deny none
+    };
+    (access, share)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn _lopen(path: *const u8, style: u32) -> u32 {
+    let (access, share) = of_mode(style);
+    unsafe { CreateFileA(path, access, share, core::ptr::null(), OPEN_EXISTING, 0, 0) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn _lcreat(path: *const u8, attr: u32) -> u32 {
+    unsafe { CreateFileA(path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, core::ptr::null(), CREATE_ALWAYS, attr & 7, 0) }
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn _lclose(h: u32) -> u32 {
+    if crate::handles::CloseHandle(h) != 0 { 0 } else { HFILE_ERROR }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn _lread(h: u32, buf: *mut u8, n: u32) -> u32 {
+    let mut got = 0;
+    if unsafe { ReadFile(h, buf, n, &mut got, 0) } != 0 { got } else { HFILE_ERROR }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn _hread(h: u32, buf: *mut u8, n: u32) -> u32 {
+    unsafe { _lread(h, buf, n) }
+}
+
+/// _lwrite: a count of 0 cuts the file at the file pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn _lwrite(h: u32, buf: *const u8, n: u32) -> u32 {
+    if n == 0 {
+        return if SetEndOfFile(h) != 0 { 0 } else { HFILE_ERROR };
+    }
+    let mut put = 0;
+    if unsafe { WriteFile(h, buf, n, &mut put, 0) } != 0 { put } else { HFILE_ERROR }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn _hwrite(h: u32, buf: *const u8, n: u32) -> u32 {
+    unsafe { _lwrite(h, buf, n) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn _llseek(h: u32, offset: i32, origin: u32) -> u32 {
+    unsafe { SetFilePointer(h, offset, core::ptr::null_mut(), origin) }
+}
+
+/// OFSTRUCT: cBytes, fFixedDisk, nErrCode, two reserved words, the path.
+#[repr(C)]
+pub struct OfStruct {
+    bytes: u8,
+    fixed: u8,
+    err: u16,
+    reserved: [u16; 2],
+    path: [u8; 128],
+}
+
+/// OpenFile: opens, makes, deletes or looks for a file; a name without a
+/// directory is looked for as LoadLibrary would (SearchPath).
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn OpenFile(name: *const u8, of: *mut OfStruct, style: u32) -> u32 {
+    const OF_PARSE: u32 = 0x100;
+    const OF_DELETE: u32 = 0x200;
+    const OF_CREATE: u32 = 0x1000;
+    const OF_EXIST: u32 = 0x4000;
+    const OF_REOPEN: u32 = 0x8000;
+    let of = unsafe { &mut *of };
+    let given: Vec<u8> = if style & OF_REOPEN != 0 {
+        let p = &of.path;
+        p[..p.iter().position(|&c| c == 0).unwrap_or(p.len())].to_vec()
+    } else {
+        unsafe { cstr(name) }.to_vec()
+    };
+    of.bytes = core::mem::size_of::<OfStruct>() as u8;
+    of.err = 0;
+    let bare = !given.iter().any(|&c| c == b'\\' || c == b'/' || c == b':');
+    let mut path = full_path(&given);
+    if bare && style & (OF_CREATE | OF_PARSE) == 0 && path_status(&path).is_err() {
+        let mut buf = [0u8; 260];
+        let n = unsafe { SearchPathA(core::ptr::null(), z(&given).as_ptr(), core::ptr::null(), 260, buf.as_mut_ptr(), core::ptr::null_mut()) };
+        if n > 0 && (n as usize) < buf.len() {
+            path = buf[..n as usize].to_vec();
+        }
+    }
+    let n = path.len().min(127);
+    of.path[..n].copy_from_slice(&path[..n]);
+    of.path[n] = 0;
+    of.fixed = (path.len() >= 2 && path[1] == b':' && path[0].to_ascii_uppercase() >= b'C') as u8;
+    if style & OF_PARSE != 0 {
+        return 0;
+    }
+    let zp = z(&path);
+    if style & OF_DELETE != 0 {
+        if DeleteFileA(zp.as_ptr()) != 0 {
+            return 1;
+        }
+        of.err = crate::misc::GetLastError() as u16;
+        return HFILE_ERROR;
+    }
+    let (access, share) = of_mode(style);
+    let disposition = if style & OF_CREATE != 0 { CREATE_ALWAYS } else { OPEN_EXISTING };
+    let h = unsafe { CreateFileA(zp.as_ptr(), access, share, core::ptr::null(), disposition, 0, 0) };
+    if h == INVALID_HANDLE_VALUE {
+        of.err = crate::misc::GetLastError() as u16;
+        return HFILE_ERROR;
+    }
+    if style & OF_EXIST != 0 {
+        crate::handles::CloseHandle(h);
+        return 1;
+    }
+    h
+}

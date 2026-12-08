@@ -1,0 +1,15 @@
+[package]
+name = "w32cab-dll"
+description = "W32CAB.DLL: CABINET of rs2's Win32 layer: FDI, the cabinet decompressor's calls (docs/WIN32.md)"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+autolib = false
+
+[[bin]]
+name = "w32cab"
+path = "src/lib.rs"
+
+[dependencies]
+os2 = { path = "../os2" }
+cab = { path = "../../crates/cab" }

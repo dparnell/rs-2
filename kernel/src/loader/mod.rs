@@ -977,6 +977,8 @@ pub const WIN32_MODULES: &[(&str, &str)] = &[
     ("SHLWAPI", "W32SHLW"),
     // Windows Installer (userland/w32msi).
     ("MSI", "W32MSI"),
+    // CABINET's FDI (userland/w32cab).
+    ("CABINET", "W32CAB"),
     ("VERSION", "W32KERN"),
     ("PSAPI", "W32KERN"),
     // The printers (userland/w32user/src/spool.rs).

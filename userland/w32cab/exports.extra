@@ -1,0 +1,5 @@
+; CABINET.DLL's ordinals
+FDICreate @20
+FDIIsCabinet @21
+FDICopy @22
+FDIDestroy @23

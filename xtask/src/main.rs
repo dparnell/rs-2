@@ -1144,6 +1144,8 @@ const USER_PROGRAMS: &[(&str, &str)] =
         // MSXML: the XML DOM and XMLHTTP.
         ("w32xml", "OS2\\DLL\\W32XML.DLL"),
         ("w32msi", "OS2\\DLL\\W32MSI.DLL"),
+        // CABINET: FDI, taking files out of cabinets.
+        ("w32cab", "OS2\\DLL\\W32CAB.DLL"),
         // OPENGL32 and GLU32 (docs/GPU.md, "OPENGL32"): stubs into OGL64.DLL.
         ("w32gl", "OS2\\DLL\\W32GL.DLL"),
         ("pmbidi", "OS2\\DLL\\PMBIDI.DLL"),

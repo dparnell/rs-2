@@ -3,3 +3,5 @@ SetWindowSubclass @410
 GetWindowSubclass @411
 RemoveWindowSubclass @412
 DefSubclassProc @413
+; Older programs (InstallShield's setup.exe) import this by ordinal
+InitCommonControls @17

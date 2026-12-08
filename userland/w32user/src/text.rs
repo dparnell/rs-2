@@ -222,7 +222,7 @@ pub extern "stdcall" fn IsCharAlphaNumericW(c: u16) -> i32 {
 
 // ---- wsprintf ----
 
-/// wvsprintfA(buf, fmt, args): %[-][0][width][.prec][l|h]{s,c,d,i,u,x,X,%}
+/// wvsprintfA(buf, fmt, args): %[-][0][#][width][.prec][l|h]{s,c,d,i,u,x,X,%}
 /// (Windows' wsprintf has no floating point); at most 1024 characters.
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn wvsprintfA(buf: *mut u8, fmt: *const u8, args: *const u32) -> i32 {
@@ -264,12 +264,14 @@ unsafe fn format(f: &[u8], mut args: *const u32, wide: bool) -> Vec<u8> {
             continue;
         }
         i += 1;
-        let (mut left, mut zero) = (false, false);
+        let (mut left, mut zero, mut hash) = (false, false, false);
         while i < f.len() && (f[i] == b'-' || f[i] == b'0' || f[i] == b'#') {
             if f[i] == b'-' {
                 left = true;
             } else if f[i] == b'0' {
                 zero = true;
+            } else {
+                hash = true;
             }
             i += 1;
         }
@@ -298,7 +300,7 @@ unsafe fn format(f: &[u8], mut args: *const u32, wide: bool) -> Vec<u8> {
         }
         let c = f[i];
         i += 1;
-        let s: Vec<u8> = match c {
+        let mut s: Vec<u8> = match c {
             b'%' => alloc::vec![b'%'],
             b'c' | b'C' => alloc::vec![next() as u8],
             b's' | b'S' => {
@@ -321,6 +323,16 @@ unsafe fn format(f: &[u8], mut args: *const u32, wide: bool) -> Vec<u8> {
             b'p' => alloc::format!("{:08X}", next()).into_bytes(),
             _ => alloc::vec![c],
         };
+        // %#x: "0x" before the digits, which zero padding fills to the
+        // width on their own, as Windows does: "%#04x" of 0x409 is
+        // "0x0409" (InstallShield's setup.exe finds 0x0409.ini so).
+        if hash && matches!(c, b'x' | b'X') {
+            if zero && !left {
+                let n = width.saturating_sub(s.len());
+                s.splice(0..0, core::iter::repeat_n(b'0', n));
+            }
+            s.splice(0..0, [b'0', if c == b'X' { b'X' } else { b'x' }]);
+        }
         let pad = width.saturating_sub(s.len());
         if left {
             out.extend_from_slice(&s);
