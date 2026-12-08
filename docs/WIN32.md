@@ -1577,7 +1577,8 @@ directory, comment and Run state (normal window, maximized, minimized;
 written back into the file; a new target brings its icon).
 
 A shortcut's Run state is STARTDATA's PgmControl: PMWP starts the
-target with SSF_CONTROL_MAXIMIZE or SSF_CONTROL_MINIMIZE. The kernel
+target with SSF_CONTROL_MAXIMIZE or SSF_CONTROL_MINIMIZE (as it starts a
+program object whose Session page says so, WPS.md). The kernel
 keeps it for the session and its leading process. An OS/2 window
 (windowed VIO session) comes up so (PMVIOWIN sees it as RS2VIOSESSION's
 VS_MAXIMIZE / VS_MINIMIZE). A PM program's first main window (a

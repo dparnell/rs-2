@@ -254,6 +254,8 @@ extern "C" fn program_proc(h: u32, msg: u32, a: u32, b: u32) -> u32 {
                 let mut cb = buf.len() as u32;
                 if wps::call("WPProgram", m::WPProgram::wpQueryProgDetails, &[o, buf.as_mut_ptr() as usize, &mut cb as *mut u32 as usize]) != 0 {
                     pd[1] = rd(buf.as_ptr() as u32, 4);
+                    // swpInitial.fl: the Session page's Run state.
+                    pd[9] = rd(buf.as_ptr() as u32, 36);
                 }
                 pd[0] = 72;
                 pd[4] = e.as_ptr() as u32;

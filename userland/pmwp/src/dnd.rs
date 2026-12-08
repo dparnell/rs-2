@@ -433,7 +433,8 @@ pub fn start_program_with(o: usize, path: &[u8]) -> u32 {
         params.extend_from_slice(path);
     }
     let env = unsafe { crate::launch::env_strings(rd(w, 32) as *const u8) };
-    crate::launch::start_env(&s(4), &params, &s(6), &s(3), rd(w, 4), &env);
+    let control = crate::launch::control_of_swp(rd(w, 36)) as u16;
+    crate::launch::start_ctl(&s(4), &params, &s(6), &s(3), rd(w, 4), &env, control);
     1
 }
 

@@ -33,6 +33,20 @@ pub struct ProgData {
     /// `SET NAME=value` setup strings): its DOS settings and variables,
     /// "NAME=value" strings each ending in a NUL.
     pub envs: Str,
+    /// How the program's window comes up: STARTDATA PgmControl's
+    /// SSF_CONTROL_MAXIMIZE (2) or SSF_CONTROL_MINIMIZE (4), 0 normal
+    /// (MAXIMIZED=YES, MINIMIZED=YES; PROGDETAILS swpInitial.fl).
+    pub control: u32,
+}
+
+/// A program object's Run state (STARTDATA PgmControl bits).
+pub fn run_state(obj: usize) -> u32 {
+    pd(obj).control
+}
+
+pub fn set_run_state(obj: usize, c: u32) {
+    pd(obj).control = c;
+    obj::call(m::WPObject::wpSaveDeferred, &[obj]);
 }
 
 /// The environment strings of a program object other than RS2COLORS.
@@ -141,6 +155,10 @@ extern "C" fn prog_setup(obj: usize, setup: *const u8) -> u32 {
             b"PARAMETERS" => p.params = str_new(&v),
             b"STARTUPDIR" => p.dir = str_new(&v),
             b"PROGTYPE" => p.progc = progtype(&v),
+            // As IBM's WPProgram: the window comes up minimized or
+            // maximized.
+            b"MINIMIZED" => p.control = if v.eq_ignore_ascii_case(b"YES") { 4 } else { p.control & !4 },
+            b"MAXIMIZED" => p.control = if v.eq_ignore_ascii_case(b"YES") { 2 } else { p.control & !2 },
             // rs2's own: the Compatibility page's colours.
             b"RS2COLORS" => p.colors = colors_value(&v),
             // An environment variable or DOS setting: SET NAME=value.
@@ -189,6 +207,7 @@ extern "C" fn prog_save_state(obj: usize) -> u32 {
     obj::wpSaveString(obj, c, 3, str_ptr(&p.dir));
     obj::wpSaveLong(obj, c, 4, p.progc);
     obj::wpSaveLong(obj, c, 5, p.colors);
+    obj::wpSaveLong(obj, c, 7, p.control);
     let e: Vec<u8> = str_bytes(&p.envs).iter().map(|&b| if b == 0 { SAVED_SEP } else { b }).collect();
     if !e.is_empty() {
         let e = z(&e);
@@ -215,6 +234,9 @@ extern "C" fn prog_restore_state(obj: usize, r: u32) -> u32 {
     if let Some(v) = restored_long(obj, b"WPProgram", 5) {
         p.colors = v;
     }
+    if let Some(v) = restored_long(obj, b"WPProgram", 7) {
+        p.control = v & 6;
+    }
     if let Some(v) = restored_string(obj, b"WPProgram", 6) {
         let list: Vec<Vec<u8>> = v.split(|&c| c == SAVED_SEP).filter(|e| !e.is_empty()).map(|e| e.to_vec()).collect();
         store_envs(obj, &list);
@@ -237,7 +259,7 @@ extern "C" fn prog_open(obj: usize, cnr: u32, view: u32, param: u32) -> u32 {
         let p = pd(obj);
         let (e, a, d) = (str_bytes(&p.exe).to_vec(), str_bytes(&p.params).to_vec(), str_bytes(&p.dir).to_vec());
         let t = obj::title(obj);
-        launch::start_env(&e, &a, &d, &t, p.progc, &prog_env(obj));
+        launch::start_ctl(&e, &a, &d, &t, p.progc, &prog_env(obj), p.control as u16);
         return 0;
     }
     som::call_parent(wps::ccd("WPProgram"), wps::cd("WPObject"), m::WPObject::wpOpen, &[obj, cnr as usize, view as usize, param as usize])
@@ -290,7 +312,12 @@ pub fn fill_prog_details_env(title: &[u8], exe: &[u8], params: &[u8], dir: &[u8]
 extern "C" fn wpQueryProgDetails(obj: usize, buf: *mut u8, cb: *mut u32) -> u32 {
     let p = pd(obj);
     let t = obj::title(obj);
-    fill_prog_details_env(&t, str_bytes(&p.exe), str_bytes(&p.params), str_bytes(&p.dir), p.progc, &prog_env(obj), buf, cb)
+    let r = fill_prog_details_env(&t, str_bytes(&p.exe), str_bytes(&p.params), str_bytes(&p.dir), p.progc, &prog_env(obj), buf, cb);
+    if r != 0 && !buf.is_null() {
+        // swpInitial.fl
+        unsafe { *(buf as *mut u32).add(9) = launch::swp_of_control(p.control) };
+    }
+    r
 }
 
 extern "C" fn wpSetProgDetails(obj: usize, det: *const u32) -> u32 {
@@ -300,6 +327,9 @@ extern "C" fn wpSetProgDetails(obj: usize, det: *const u32) -> u32 {
     let p = pd(obj);
     unsafe {
         p.progc = *det.add(1);
+        if *det >= 72 {
+            p.control = launch::control_of_swp(*det.add(9));
+        }
         let s = |i: usize| cstr(*det.add(i) as *const u8).to_vec();
         if *det.add(4) != 0 {
             p.exe = str_new(&s(4));

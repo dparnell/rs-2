@@ -120,6 +120,29 @@ fn env_block(extra: &[u8]) -> Option<Vec<u8>> {
     Some(b)
 }
 
+/// STARTDATA PgmControl for PROGDETAILS swpInitial.fl: SWP_MINIMIZE
+/// (0x400) is SSF_CONTROL_MINIMIZE (4), SWP_MAXIMIZE (0x800)
+/// SSF_CONTROL_MAXIMIZE (2).
+pub fn control_of_swp(fl: u32) -> u32 {
+    if fl & 0x400 != 0 {
+        4
+    } else if fl & 0x800 != 0 {
+        2
+    } else {
+        0
+    }
+}
+
+pub fn swp_of_control(c: u32) -> u32 {
+    if c & 4 != 0 {
+        0x400
+    } else if c & 2 != 0 {
+        0x800
+    } else {
+        0
+    }
+}
+
 /// STARTDATA up to the initial window position (length 50): with
 /// PgmControl.
 #[repr(C, packed)]

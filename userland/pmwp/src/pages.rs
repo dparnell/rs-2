@@ -715,6 +715,9 @@ fn is_dos(c: u32) -> bool {
 }
 
 const ID_DOS_PROPS: u16 = 848;
+/// The Run radio buttons and their STARTDATA PgmControl: normal window,
+/// maximized, minimized.
+const RUNS: [(u16, &[u8], u32); 3] = [(849, b"Norm~al window", 0), (850, b"Ma~ximized", 2), (851, b"Minimi~zed", 4)];
 
 fn progc(o: usize) -> u32 {
     let mut buf = alloc::vec![0u8; 2048];
@@ -740,15 +743,24 @@ extern "C" fn session_proc(h: u32, msg: u32, a: u32, b: u32) -> u32 {
                 set_item_text(h, 844, b"A Presentation Manager program runs in its own windows.");
             }
             unsafe { WinEnableWindow(WinWindowFromID(h, ID_DOS_PROPS as u32), is_dos(c) as u32) };
+            let r = crate::abs::run_state(o);
+            for (id, _, v) in RUNS {
+                check(h, id, r == v);
+            }
             0
         }
         WM_CONTROL if (a >> 16) == 1 => {
             let id = (a & 0xffff) as u16;
+            if let Some(&(_, _, v)) = RUNS.iter().find(|s| s.0 == id) {
+                crate::abs::set_run_state(page_obj(h), v);
+                return 0;
+            }
             if let Some(&(_, _, pc)) = SESSIONS.iter().find(|s| s.0 == id) {
                 // PROGDETAILS with only the type changed.
                 let mut pd = [0u32; 18];
                 pd[0] = 72;
                 pd[1] = pc;
+                pd[9] = crate::launch::swp_of_control(crate::abs::run_state(page_obj(h)));
                 wps::call("WPProgram", m::WPProgram::wpSetProgDetails, &[page_obj(h), pd.as_ptr() as usize]);
                 unsafe { WinEnableWindow(WinWindowFromID(h, ID_DOS_PROPS as u32), is_dos(pc) as u32) };
             }
@@ -769,10 +781,14 @@ extern "C" fn session_proc(h: u32, msg: u32, a: u32, b: u32) -> u32 {
 }
 
 extern "C" fn wpAddProgramSessionPage(o: usize, nb: u32) -> u32 {
-    let mut items: Vec<Item> = SESSIONS.iter().enumerate().map(|(i, &(id, t, _))| radio(t, (12, 92 - 11 * i as i16, 200), id, i == 0)).collect();
-    items.insert(0, book::label(b"Session", (6, 106, 220)));
-    items.push(button(b"DOS ~properties...", (12, 12, 90), ID_DOS_PROPS));
-    items.push(static_text(b"", (6, 2, 224), 844));
+    let mut items: Vec<Item> = SESSIONS.iter().enumerate().map(|(i, &(id, t, _))| radio(t, (12, 97 - 10 * i as i16, 200), id, i == 0)).collect();
+    items.insert(0, book::label(b"Session", (6, 108, 220)));
+    items.push(book::label(b"Run:", (6, 25, 22)));
+    for (i, &(id, t, _)) in RUNS.iter().enumerate() {
+        items.push(radio(t, ([30, 98, 156][i], 24, [66, 56, 60][i]), id, i == 0));
+    }
+    items.push(button(b"DOS ~properties...", (12, 10, 90), ID_DOS_PROPS));
+    items.push(static_text(b"", (6, 1, 224), 844));
     add_page(o, nb, session_proc, items, b"~Session\0")
 }
 
