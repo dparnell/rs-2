@@ -332,6 +332,14 @@ pub fn find_loaded(name: &str) -> Option<Arc<Module>> {
     r.modules.iter().filter(named).find(|m| !m.specific).or(r.modules.iter().find(named)).cloned()
 }
 
+/// A loaded DLL of that module name (not a program's executable: java.exe
+/// is JAVA, and zip.dll imports java.dll).
+pub fn find_loaded_dll(name: &str) -> Option<Arc<Module>> {
+    let r = REGISTRY.lock();
+    let named = |m: &&Arc<Module>| m.is_dll && m.name.eq_ignore_ascii_case(name);
+    r.modules.iter().filter(named).find(|m| !m.specific).or(r.modules.iter().find(named)).cloned()
+}
+
 /// A loaded DLL by the path of its file.
 pub fn find_loaded_path(path: &str) -> Option<Arc<Module>> {
     let same = |m: &str| m.len() == path.len() && m.bytes().zip(path.bytes()).all(|(x, y)| {
@@ -456,7 +464,7 @@ pub fn load_global(name: &str) -> Result<Arc<Module>, u32> {
         Ok(x) => x,
         Err(e) => {
             // Not on the LIBPATH: one of that name loaded by its path will do.
-            let specific = if by_path { None } else { find_loaded(&mname).filter(|m| m.is_dll) };
+            let specific = if by_path { None } else { find_loaded_dll(&mname) };
             if let Some(m) = specific {
                 return Ok(m);
             }

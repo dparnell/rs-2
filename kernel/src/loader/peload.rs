@@ -43,7 +43,7 @@ fn load_name(path: &str, dll: &str) -> String {
     }
     let dir = &path[..path.rfind('\\').map_or(0, |i| i + 1)];
     let file = if dll.contains('.') { dll.to_string() } else { alloc::format!("{dll}.DLL") };
-    if !dir.is_empty() && super::find_loaded(&mapped).is_none() {
+    if !dir.is_empty() && super::find_loaded_dll(&mapped).is_none() {
         let f = alloc::format!("{dir}{file}");
         if crate::fs::read_file(&f).is_some() {
             return f;
@@ -53,7 +53,7 @@ fn load_name(path: &str, dll: &str) -> String {
     // looks (Delphi's QTINTF70.DLL, the BPLs in Projects\Bpl). The PATH
     // is the caller's: the program's for LoadLibrary, the parent's at
     // exec (whose environment the child mostly inherits).
-    if super::find_loaded(&mapped).is_none() && !crate::fs::on_libpath(&file) {
+    if super::find_loaded_dll(&mapped).is_none() && !crate::fs::on_libpath(&file) {
         let path = crate::task::sched::current_opt().and_then(|t| t.process()).and_then(|p| p.env_var("PATH"));
         for d in path.as_deref().unwrap_or("").split(';').filter(|d| !d.is_empty()) {
             let f = alloc::format!("{}\\{file}", d.trim_end_matches('\\'));
