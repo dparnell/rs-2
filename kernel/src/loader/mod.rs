@@ -979,6 +979,8 @@ pub const WIN32_MODULES: &[(&str, &str)] = &[
     ("MSI", "W32MSI"),
     // CABINET's FDI (userland/w32cab).
     ("CABINET", "W32CAB"),
+    // SETUPAPI's file queues; its INF and device calls are W32STUB's.
+    ("SETUPAPI", "W32CAB"),
     ("VERSION", "W32KERN"),
     ("PSAPI", "W32KERN"),
     // The printers (userland/w32user/src/spool.rs).
@@ -1004,7 +1006,6 @@ pub const WIN32_MODULES: &[(&str, &str)] = &[
     ("CRYPT32", STUB_DLL),
     ("WINTRUST", STUB_DLL),
     ("SECUR32", STUB_DLL),
-    ("SETUPAPI", STUB_DLL),
     ("IPHLPAPI", STUB_DLL),
     ("DBGHELP", STUB_DLL),
     ("LZ32", STUB_DLL),

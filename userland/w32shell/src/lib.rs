@@ -28,6 +28,7 @@ mod cpl;
 mod exec;
 mod folder;
 mod info;
+mod link;
 mod pidl;
 mod thunks;
 
@@ -89,6 +90,14 @@ unsafe extern "stdcall" {
     pub fn GetLastError() -> u32;
     #[link_name = "W32KERN.CloseHandle"]
     pub fn CloseHandle(h: u32) -> i32;
+    #[link_name = "W32KERN.CreateFileA"]
+    pub fn CreateFileA(name: *const u8, access: u32, share: u32, sa: u32, disposition: u32, flags: u32, template: u32) -> u32;
+    #[link_name = "W32KERN.ReadFile"]
+    pub fn ReadFile(h: u32, buf: *mut u8, n: u32, got: *mut u32, ov: u32) -> i32;
+    #[link_name = "W32KERN.WriteFile"]
+    pub fn WriteFile(h: u32, buf: *const u8, n: u32, put: *mut u32, ov: u32) -> i32;
+    #[link_name = "W32KERN.GetFileSize"]
+    pub fn GetFileSize(h: u32, hi: u32) -> u32;
     #[link_name = "W32USER.MessageBoxA"]
     pub fn MessageBoxA(h: u32, text: *const u8, caption: *const u8, ty: u32) -> i32;
 }

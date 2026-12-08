@@ -43,7 +43,33 @@ pub fn os2_path(p: &[u8]) -> Vec<u8> {
     while v.len() > 1 && v.ends_with(b"\\") && !(v.len() == 3 && v[1] == b':') {
         v.pop();
     }
-    v
+    etc_alias(v)
+}
+
+/// Windows' TCP/IP files (services, hosts, protocol, networks) are in
+/// the system directory's drivers\etc; rs2's, as OS/2's, in %ETC%
+/// (\MPTN\ETC on the boot drive). The one folder is the other, so what
+/// an installer adds there (InterBase's gds_db port) is what rs2's
+/// getservbyname reads.
+fn etc_alias(v: Vec<u8>) -> Vec<u8> {
+    let win = crate::misc::windows_dir();
+    let up = v.to_ascii_uppercase();
+    let rest = [&b"\\DRIVERS\\ETC"[..], b"\\SYSTEM32\\DRIVERS\\ETC"].iter().find_map(|tail| {
+        let mut pre = win.to_ascii_uppercase();
+        pre.extend_from_slice(tail);
+        (up.starts_with(&pre) && (up.len() == pre.len() || up[pre.len()] == b'\\')).then(|| v[pre.len()..].to_vec())
+    });
+    let Some(rest) = rest else { return v };
+    let mut d = crate::process::env_get(b"ETC").filter(|e| e.len() > 2 && e[1] == b':').unwrap_or_else(|| {
+        let mut d = alloc::vec![b'A' + boot_drive() as u8 - 1];
+        d.extend_from_slice(b":\\MPTN\\ETC");
+        d
+    });
+    while d.ends_with(b"\\") {
+        d.pop();
+    }
+    d.extend_from_slice(&rest);
+    d
 }
 
 fn device(name: &[u8]) -> Option<u32> {

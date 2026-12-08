@@ -641,7 +641,7 @@ pub(crate) fn win32_module(name: &[u8]) -> Option<&'static [u8]> {
         b"WSOCK32" | b"WS2_32" | b"MSWSOCK" => Some(b"W32SOCK"),
         b"SHLWAPI" => Some(b"W32SHLW"),
         b"MSI" => Some(b"W32MSI"),
-        b"CABINET" => Some(b"W32CAB"),
+        b"CABINET" | b"SETUPAPI" => Some(b"W32CAB"),
         b"SHELL32" => Some(b"W32SHELL"),
         b"RICHED32" | b"RICHED20" => Some(b"W32RICH"),
         b"MSXML" | b"MSXML2" | b"MSXML3" => Some(b"W32XML"),

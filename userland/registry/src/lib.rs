@@ -113,6 +113,8 @@ fn ready() -> bool {
                 store::seeded();
             });
         }
+        seed_windows_dirs();
+        seed_shell_link();
     }
     true
 }
@@ -138,6 +140,58 @@ fn seed() {
     let h = Hive::User;
     create(h, b"HKU", b".default\\SOFTWARE\\MICROSOFT\\WINDOWS\\CURRENTVERSION");
     create_mapping(h, b"HKU", b".default\\CONTROL PANEL\\INTERNATIONAL", uls);
+}
+
+/// The folders Windows names in HKLM\SOFTWARE\Microsoft\Windows\
+/// CurrentVersion: ProgramFilesDir and CommonFilesDir, which installers
+/// read (InterBase's, from Delphi 7's: "Failed to query a registry key"
+/// without them). As W32SHELL's CSIDL_PROGRAM_FILES: %ProgramFiles% (and
+/// %CommonProgramFiles%), else C:\Program Files. Made when missing, so a
+/// registry from before has them too.
+fn seed_windows_dirs() {
+    const KEY: &[u8] = b"SOFTWARE\\Microsoft\\Windows\\CurrentVersion";
+    let path = join(b"HKLM", KEY);
+    if store::value(&path, b"PROGRAMFILESDIR").is_some() {
+        return;
+    }
+    let env = |name: &core::ffi::CStr| -> Option<Vec<u8>> {
+        let mut v: *const u8 = core::ptr::null();
+        (unsafe { os2::DosScanEnv(name.as_ptr() as *const u8, &mut v) } == 0 && !v.is_null())
+            .then(|| cstr(v))
+            .filter(|v| !v.is_empty())
+    };
+    let pf = env(c"ProgramFiles").unwrap_or_else(|| b"C:\\Program Files".to_vec());
+    let common = env(c"CommonProgramFiles").unwrap_or_else(|| {
+        let mut c = pf.clone();
+        c.extend_from_slice(b"\\Common Files");
+        c
+    });
+    store::batch(|| {
+        if create(Hive::System, b"HKLM", KEY) {
+            store::set_value(&path, b"ProgramFilesDir", REG_SZ, &z(&pf));
+            store::set_value(&path, b"CommonFilesDir", REG_SZ, &z(&common));
+        }
+    });
+}
+
+/// SHELL32's ShellLink class (W32SHELL's link.rs), which every Windows
+/// has: installers make their shortcuts with it. Made when missing.
+fn seed_shell_link() {
+    const KEY: &[u8] = b"SOFTWARE\\Classes\\CLSID\\{00021401-0000-0000-C000-000000000046}";
+    let inproc = join(b"HKLM", &[KEY, b"\\InprocServer32"].concat());
+    if store::value(&inproc, b"").is_some() {
+        return;
+    }
+    store::batch(|| {
+        let h = Hive::System;
+        if create(h, b"HKLM", KEY) {
+            store::set_value(&join(b"HKLM", KEY), b"", REG_SZ, &z(b"Shortcut"));
+        }
+        if create(h, b"HKLM", &[KEY, b"\\InprocServer32"].concat()) {
+            store::set_value(&inproc, b"", REG_SZ, &z(b"shell32.dll"));
+            store::set_value(&inproc, b"ThreadingModel", REG_SZ, &z(b"Apartment"));
+        }
+    });
 }
 
 /// MSXML 3's classes (W32XML.DLL is msxml3.dll, userland/w32xml):

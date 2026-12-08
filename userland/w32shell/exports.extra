@@ -15,3 +15,46 @@ ILFree @155
 ILCreateFromPathA @189
 ILCreateFromPathW @190
 SHGetMalloc @500
+; ShellLink's IShellLinkA/W methods (link.rs), made by a macro
+Rs2LkQueryA stdcall 12
+Rs2LkAddRefA stdcall 4
+Rs2LkReleaseA stdcall 4
+Rs2LkGetPathA stdcall 20
+Rs2LkGetIDList stdcall 8
+Rs2LkSetIDList stdcall 8
+Rs2LkGetDescriptionA stdcall 12
+Rs2LkSetDescriptionA stdcall 8
+Rs2LkGetWorkingDirectoryA stdcall 12
+Rs2LkSetWorkingDirectoryA stdcall 8
+Rs2LkGetArgumentsA stdcall 12
+Rs2LkSetArgumentsA stdcall 8
+Rs2LkGetHotkey stdcall 8
+Rs2LkSetHotkey stdcall 8
+Rs2LkGetShowCmd stdcall 8
+Rs2LkSetShowCmd stdcall 8
+Rs2LkGetIconLocationA stdcall 16
+Rs2LkSetIconLocationA stdcall 12
+Rs2LkSetRelativePathA stdcall 12
+Rs2LkResolve stdcall 12
+Rs2LkSetPathA stdcall 8
+Rs2LkQueryW stdcall 12
+Rs2LkAddRefW stdcall 4
+Rs2LkReleaseW stdcall 4
+Rs2LkGetPathW stdcall 20
+Rs2LkGetIDListW stdcall 8
+Rs2LkSetIDListW stdcall 8
+Rs2LkGetDescriptionW stdcall 12
+Rs2LkSetDescriptionW stdcall 8
+Rs2LkGetWorkingDirectoryW stdcall 12
+Rs2LkSetWorkingDirectoryW stdcall 8
+Rs2LkGetArgumentsW stdcall 12
+Rs2LkSetArgumentsW stdcall 8
+Rs2LkGetHotkeyW stdcall 8
+Rs2LkSetHotkeyW stdcall 8
+Rs2LkGetShowCmdW stdcall 8
+Rs2LkSetShowCmdW stdcall 8
+Rs2LkGetIconLocationW stdcall 16
+Rs2LkSetIconLocationW stdcall 12
+Rs2LkSetRelativePathW stdcall 12
+Rs2LkResolveW stdcall 12
+Rs2LkSetPathW stdcall 8
