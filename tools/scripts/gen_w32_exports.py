@@ -95,10 +95,19 @@ for l in extra:
     if m:
         taken.add(m.group(1))
     out.append(l)
+# The functions found here are numbered from 100, after every ordinal the
+# lines above take: elf2lx gives a line without one the ordinal after the
+# line before it's, so many such lines can reach past 100.
 ordinal = 100
+nxt = 1
 for l in out:
-    for o in re.findall(r"@(\d+)", l):
-        ordinal = max(ordinal, int(o) + 1)
+    s = l.strip()
+    if not s or s.startswith(";"):
+        continue
+    m = re.search(r" @(\d+)$", s)
+    o = int(m.group(1)) if m else nxt
+    nxt = o + 1
+    ordinal = max(ordinal, o + 1)
 for n in sorted(set(sigs) - taken):
     out.append(f"{n}=__w32t_{n} @{ordinal}")
     ordinal += 1
