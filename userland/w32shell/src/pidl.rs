@@ -600,3 +600,13 @@ pub unsafe extern "stdcall" fn ILCreateFromPathW(path: *const u16) -> *mut u8 {
 pub unsafe extern "stdcall" fn SHSimpleIDListFromPath(path: *const u16) -> *mut u8 {
     unsafe { ILCreateFromPathW(path) }
 }
+
+/// SHGetSettings(SHELLFLAGSTATE *, mask): Explorer's view settings, all
+/// off (the structure is a DWORD of bit fields; hidden files not shown,
+/// extensions shown).
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn SHGetSettings(state: *mut u32, _mask: u32) {
+    if !state.is_null() {
+        unsafe { state.write(0) };
+    }
+}

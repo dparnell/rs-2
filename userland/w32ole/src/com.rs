@@ -33,6 +33,43 @@ pub extern "stdcall" fn OleUninitialize() {}
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn CoFreeUnusedLibraries() {}
 
+/// A number for this process (its id), unique while it runs.
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn CoGetCurrentProcess() -> u32 {
+    unsafe { crate::GetCurrentProcessId() }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn CoFileTimeNow(ft: *mut u64) -> u32 {
+    if ft.is_null() {
+        return crate::E_INVALIDARG;
+    }
+    unsafe { crate::GetSystemTimeAsFileTime(ft) };
+    S_OK
+}
+
+// ---- OLE drag and drop: windows may register as drop targets (nothing
+// is dropped on them yet); a drag ends at once, cancelled. ----
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn RegisterDragDrop(hwnd: u32, target: u32) -> u32 {
+    if hwnd == 0 || target == 0 { crate::E_INVALIDARG } else { S_OK }
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn RevokeDragDrop(_hwnd: u32) -> u32 {
+    S_OK
+}
+
+/// DRAGDROP_S_CANCEL, nothing done.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn DoDragDrop(_data: u32, _source: u32, _ok: u32, effect: *mut u32) -> u32 {
+    if !effect.is_null() {
+        unsafe { effect.write(0) };
+    }
+    0x0004_0101
+}
+
 // ---- Activation: in-process servers registered under HKCR\CLSID ----
 
 const HKEY_CLASSES_ROOT: u32 = 0x8000_0000;

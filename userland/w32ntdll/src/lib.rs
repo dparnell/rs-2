@@ -106,6 +106,32 @@ unsafe fn log_raise(code: u32, eip: u32, info: &[u32; 15], n: u32, ebp: u32) {
         // catchable type's TypeDescriptor name); a std::exception's message
         // (VC10 and later: the char * after the vtable).
         let ok = |p: u32| p > 0x10000 && p < 0xc000_0000;
+        // A delay-load failure (module or procedure not found): info[0] a
+        // DelayLoadInfo (the DLL's name at +12; by name? at +16, the
+        // name or ordinal at +20).
+        if (code == 0xc06d_007e || code == 0xc06d_007f) && n >= 1 && ok(info[0]) {
+            let dli = info[0];
+            let cstr = |b: &mut alloc::vec::Vec<u8>, p: u32| {
+                let mut i = 0;
+                while i < 100 && ((p + i) as *const u8).read() != 0 {
+                    b.push(((p + i) as *const u8).read());
+                    i += 1;
+                }
+            };
+            let dll = ((dli + 12) as *const u32).read();
+            if ok(dll) {
+                b.push(b' ');
+                cstr(&mut b, dll);
+            }
+            let by_name = ((dli + 16) as *const u32).read() != 0;
+            let proc = ((dli + 20) as *const u32).read();
+            b.push(b'!');
+            if by_name && ok(proc) {
+                cstr(&mut b, proc);
+            } else {
+                hex(&mut b, proc);
+            }
+        }
         if code == 0xe06d_7363 && ok(ebp) && ebp & 3 == 0 {
             // _CxxThrowException's frame: where it was called from.
             b.extend_from_slice(b" from ");

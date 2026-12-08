@@ -1,0 +1,5 @@
+; COMCTL32 6 exports these by ordinal (awt.dll imports them so)
+SetWindowSubclass @410
+GetWindowSubclass @411
+RemoveWindowSubclass @412
+DefSubclassProc @413

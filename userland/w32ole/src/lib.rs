@@ -80,6 +80,8 @@ unsafe extern "stdcall" {
     pub fn GetCurrentProcessId() -> u32;
     #[link_name = "W32KERN.Sleep"]
     pub fn Sleep(ms: u32);
+    #[link_name = "W32KERN.GetSystemTimeAsFileTime"]
+    pub fn GetSystemTimeAsFileTime(ft: *mut u64);
     #[link_name = "W32KERN.LocalAlloc"]
     pub fn LocalAlloc(flags: u32, n: u32) -> u32;
     #[link_name = "W32KERN.LocalReAlloc"]

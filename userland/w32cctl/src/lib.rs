@@ -34,6 +34,7 @@ mod pager;
 mod progress;
 mod rebar;
 mod status;
+mod subclass;
 mod stdimages;
 mod tab;
 mod toolbar;
