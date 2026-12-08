@@ -1,0 +1,1012 @@
+//! The standard actions.
+
+use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
+use alloc::format;
+
+use crate::db::Value;
+use crate::host::*;
+use crate::record::Record;
+use crate::session::*;
+
+/// Where rs2 keeps what is installed (the layout is rs2's own; programs go
+/// through the API): one key per product, under it the values below and
+/// Features\NAME = state, Components\NAME = path.
+pub const PRODUCTS: &str = "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Installer\\Products";
+pub const UPGRADE_CODES: &str = "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Installer\\UpgradeCodes";
+pub const UNINSTALL: &str = "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall";
+
+fn s(v: &str) -> RegVal {
+    RegVal::Sz(v.to_string())
+}
+
+/// Perform a standard action. None when it pushed a sequence.
+pub fn standard(se: &mut Session, host: &mut dyn Host, name: &str) -> Option<Step> {
+    let r = match name {
+        "INSTALL" => return install(se),
+        "ExecuteAction" => {
+            se.start_sequence(if se.get("EXECUTEACTION").is_empty() || se.get("EXECUTEACTION") == "INSTALL" { "InstallExecuteSequence" } else { "AdminExecuteSequence" });
+            return None;
+        }
+        "LaunchConditions" => launch_conditions(se, host),
+        "AppSearch" => app_search(se, host),
+        "FindRelatedProducts" => find_related(se, host),
+        "CostInitialize" => {
+            se.set("CostingComplete", "0");
+            se.resolve_dirs();
+            ERROR_SUCCESS
+        }
+        "FileCost" => ERROR_SUCCESS,
+        "CostFinalize" => cost_finalize(se, host),
+        "InstallValidate" => {
+            // Progress total: one tick per byte of files to install.
+            let total: u64 = files_to_install(se).iter().map(|f| f.size as u64).sum();
+            se.progress = (0, total);
+            let mut r = Record::new(4);
+            r.fields[1] = Value::Int(0); // reset
+            r.fields[2] = Value::Int(total.min(i32::MAX as u64) as i32);
+            r.fields[3] = Value::Int(0);
+            r.fields[4] = Value::Int(0);
+            host.message(MSG_PROGRESS, &r);
+            ERROR_SUCCESS
+        }
+        "InstallInitialize" => {
+            se.scheduled = true;
+            ERROR_SUCCESS
+        }
+        "InstallFinalize" => {
+            se.scheduled = false;
+            ERROR_SUCCESS
+        }
+        "CreateFolders" => create_folders(se, host),
+        "InstallFiles" => install_files(se, host),
+        "DuplicateFiles" => duplicate_files(se, host),
+        "RemoveFiles" => remove_files(se, host),
+        "RemoveFolders" => remove_folders(se, host),
+        "WriteRegistryValues" => write_registry(se, host, true),
+        "RemoveRegistryValues" => write_registry(se, host, false),
+        "WriteIniValues" => write_ini(se, host, true),
+        "RemoveIniValues" => write_ini(se, host, false),
+        "WriteEnvironmentStrings" => environment(se, host, true),
+        "RemoveEnvironmentStrings" => environment(se, host, false),
+        "CreateShortcuts" => shortcuts(se, host),
+        "SelfRegModules" => self_reg(se, host, true),
+        "SelfUnregModules" => self_reg(se, host, false),
+        "RegisterProduct" | "PublishProduct" => register_product(se, host),
+        "PublishFeatures" => publish_features(se, host),
+        "ProcessComponents" => process_components(se, host),
+        "RemoveExistingProducts" => remove_existing(se, host),
+        "ValidateProductID" => {
+            if se.prop("ProductID").is_none() {
+                let pid = se.get("PIDKEY");
+                if !pid.is_empty() {
+                    se.set("ProductID", &pid);
+                }
+            }
+            ERROR_SUCCESS
+        }
+        "SetODBCFolders" | "MigrateFeatureStates" | "AllocateRegistrySpace" | "IsolateComponents" | "ResolveSource" | "ScheduleReboot" | "ForceReboot" | "RMCCPSearch"
+        | "CCPSearch" | "DisableRollback" | "InstallAdminPackage" | "InstallSFPCatalogFile" | "InstallExecute" | "InstallExecuteAgain" | "BindImage" | "PatchFiles"
+        | "MoveFiles" | "RemoveDuplicateFiles" | "RegisterUser" | "UnpublishComponents" | "UnpublishFeatures" | "PublishComponents" | "MsiPublishAssemblies"
+        | "MsiUnpublishAssemblies" | "RegisterClassInfo" | "UnregisterClassInfo" | "RegisterProgIdInfo" | "UnregisterProgIdInfo" | "RegisterExtensionInfo"
+        | "UnregisterExtensionInfo" | "RegisterMIMEInfo" | "UnregisterMIMEInfo" | "RegisterTypeLibraries" | "UnregisterTypeLibraries" | "RegisterComPlus"
+        | "UnregisterComPlus" | "InstallODBC" | "RemoveODBC" | "InstallServices" | "StartServices" | "StopServices" | "DeleteServices" | "RegisterFonts"
+        | "UnregisterFonts" | "SetAllUsers" | "MsiConfigureServices" | "MsiInstallDRM" | "MsiUnpublishAssembly" | "CreateUserAccounts" | "RemoveShortcuts" => {
+            host.log(&format!("{}: nothing to do on rs2", name));
+            ERROR_SUCCESS
+        }
+        "UnregisterProduct" => unregister_product(se, host),
+        _ => {
+            host.log(&format!("{}: unknown action", name));
+            ERROR_FUNCTION_NOT_CALLED
+        }
+    };
+    Some(Step::Done(r))
+}
+
+/// The top-level INSTALL: the UI sequence (if the UI is full or reduced),
+/// whose ExecuteAction runs the execute sequence; else the execute
+/// sequence alone.
+fn install(se: &mut Session) -> Option<Step> {
+    if se.ui_level >= 4 && se.db.table("InstallUISequence").is_some_and(|t| !t.rows.is_empty()) {
+        se.start_sequence("InstallUISequence");
+    } else {
+        se.start_sequence("InstallExecuteSequence");
+    }
+    None
+}
+
+fn launch_conditions(se: &mut Session, host: &mut dyn Host) -> u32 {
+    let rows: Vec<(String, String)> = se.db.rows("LaunchCondition").map(|r| (r.s("Condition").to_string(), r.s("Description").to_string())).collect();
+    for (c, d) in rows {
+        if !se.holds(Some(&*host), &c) {
+            let text = se.format(Some(&*host), &d);
+            host.log(&format!("LaunchCondition failed: {} ({})", c, text));
+            let mut r = Record::new(0);
+            r.fields[0] = Value::Str(text);
+            host.message(MSG_ERROR | 0x10, &r);
+            return ERROR_INSTALL_FAILURE;
+        }
+    }
+    ERROR_SUCCESS
+}
+
+fn root_of(se: &Session, r: i32) -> u32 {
+    match r {
+        0 => HKCR,
+        1 => HKCU,
+        2 => HKLM,
+        3 => HKU,
+        _ => {
+            if se.get("ALLUSERS").is_empty() {
+                HKCU
+            } else {
+                HKLM
+            }
+        }
+    }
+}
+
+fn app_search(se: &mut Session, host: &mut dyn Host) -> u32 {
+    let rows: Vec<(String, String)> = se.db.rows("AppSearch").map(|r| (r.s("Property").to_string(), r.s("Signature_").to_string())).collect();
+    for (prop, sig) in rows {
+        let mut found: Option<String> = None;
+        if let Some(r) = se.db.rows("RegLocator").find(|r| r.s("Signature_") == sig) {
+            let (root, key, name, ty) = (root_of(se, r.int("Root").unwrap_or(2)), r.s("Key").to_string(), r.s("Name").to_string(), r.int("Type").unwrap_or(0));
+            let key = se.format(Some(&*host), &key);
+            let name = se.format(Some(&*host), &name);
+            if let Some(v) = host.reg_get(root, &key, &name) {
+                let t = v.text();
+                found = match ty & 0xf {
+                    // Raw: the value as text, #-prefixed numbers.
+                    2 => Some(t),
+                    // A directory or file path: it must exist.
+                    0 | 1 => {
+                        let p = if ty & 0xf == 0 { dir_path(&t) } else { t };
+                        if host.exists(&p) { Some(p) } else { None }
+                    }
+                    _ => Some(t),
+                };
+            }
+        } else if let Some(r) = se.db.rows("CompLocator").find(|r| r.s("Signature_") == sig) {
+            let id = r.s("ComponentId").to_string();
+            let path = host.reg_enum(HKLM, PRODUCTS, true).into_iter().find_map(|p| host.reg_get(HKLM, &format!("{}\\{}\\ComponentIds", PRODUCTS, p), &id));
+            found = path.map(|v| v.text());
+        } else if let Some(r) = se.db.rows("IniLocator").find(|r| r.s("Signature_") == sig) {
+            let file = format!("{}{}", se.get("WindowsFolder"), long_name(r.s("FileName")));
+            if let Some(d) = host.read_file(&file) {
+                let text: String = d.iter().map(|&b| b as char).collect();
+                let (sec, key) = (r.s("Section").to_lowercase(), r.s("Key").to_lowercase());
+                let mut cur = String::new();
+                for l in text.lines() {
+                    let l = l.trim();
+                    if l.starts_with('[') {
+                        cur = l.trim_matches(|c| c == '[' || c == ']').to_lowercase();
+                    } else if cur == sec {
+                        if let Some((k, v)) = l.split_once('=') {
+                            if k.trim().to_lowercase() == key {
+                                found = Some(v.trim().to_string());
+                            }
+                        }
+                    }
+                }
+            }
+        } else if let Some(r) = se.db.rows("DrLocator").find(|r| r.s("Signature_") == sig) {
+            let p = se.format(Some(&*host), r.s("Path"));
+            if !p.is_empty() && host.exists(&dir_path(&p)) {
+                found = Some(dir_path(&p));
+            }
+        }
+        if let Some(v) = found {
+            host.log(&format!("AppSearch: Property: {}, Signature: {}, value {}", prop, sig, v));
+            se.set(&prop, &v);
+        }
+    }
+    ERROR_SUCCESS
+}
+
+/// The products installed with an upgrade code.
+pub fn related_products(host: &mut dyn Host, upgrade: &str) -> Vec<String> {
+    host.reg_enum(HKLM, &format!("{}\\{}", UPGRADE_CODES, upgrade), false)
+}
+
+pub fn product_value(host: &mut dyn Host, product: &str, name: &str) -> Option<String> {
+    host.reg_get(HKLM, &format!("{}\\{}", PRODUCTS, product), name).map(|v| v.text())
+}
+
+fn version_num(v: &str) -> u64 {
+    let mut n = 0u64;
+    let parts: Vec<u64> = v.split('.').map(|p| p.trim().parse().unwrap_or(0)).collect();
+    for i in 0..4 {
+        n = (n << 16) | (*parts.get(i).unwrap_or(&0) & 0xffff);
+    }
+    n
+}
+
+fn find_related(se: &mut Session, host: &mut dyn Host) -> u32 {
+    let rows: Vec<(String, String, String, i32, String)> = se
+        .db
+        .rows("Upgrade")
+        .map(|r| (r.s("UpgradeCode").to_string(), r.s("VersionMin").to_string(), r.s("VersionMax").to_string(), r.int("Attributes").unwrap_or(0), r.s("ActionProperty").to_string()))
+        .collect();
+    for (code, vmin, vmax, attr, prop) in rows {
+        for p in related_products(host, &code) {
+            let v = version_num(&product_value(host, &p, "VersionString").unwrap_or_default());
+            let ok_min = vmin.is_empty() || if attr & 0x100 != 0 { v >= version_num(&vmin) } else { v > version_num(&vmin) };
+            let ok_max = vmax.is_empty() || if attr & 0x200 != 0 { v <= version_num(&vmax) } else { v < version_num(&vmax) };
+            if ok_min && ok_max {
+                let mut cur = se.get(&prop);
+                if !cur.is_empty() {
+                    cur.push(';');
+                }
+                cur.push_str(&p);
+                se.set(&prop, &cur);
+                host.log(&format!("FindRelatedProducts: {} = {}", prop, cur));
+            }
+        }
+    }
+    ERROR_SUCCESS
+}
+
+fn list_has(list: &str, f: &str) -> Option<bool> {
+    if list.is_empty() {
+        return None;
+    }
+    Some(list == "ALL" || list.split(',').any(|x| x.trim() == f))
+}
+
+fn cost_finalize(se: &mut Session, host: &mut dyn Host) -> u32 {
+    se.resolve_dirs();
+    se.costed = true;
+    // Installed states from what was registered.
+    let pc = se.get("ProductCode");
+    let installed = product_value(host, &pc, "VersionString").is_some();
+    if installed && se.prop("Installed").is_none() {
+        se.set("Installed", &product_value(host, &pc, "InstallDate").unwrap_or_else(|| "1".into()));
+    }
+    let names: Vec<String> = se.features.keys().cloned().collect();
+    for f in &names {
+        let st = host.reg_get(HKLM, &format!("{}\\{}\\Features", PRODUCTS, pc), f).map(|v| v.text());
+        se.features.get_mut(f).unwrap().installed = match st.as_deref() {
+            Some("3") => ST_LOCAL,
+            Some("4") => ST_SOURCE,
+            Some(_) => ST_ABSENT,
+            None => if installed { ST_ABSENT } else { ST_UNKNOWN },
+        };
+    }
+    // Levels from the Condition table.
+    let conds: Vec<(String, i32, String)> = se.db.rows("Condition").map(|r| (r.s("Feature_").to_string(), r.int("Level").unwrap_or(0), r.s("Condition").to_string())).collect();
+    for (f, l, c) in conds {
+        if se.holds(Some(&*host), &c) {
+            if let Some(x) = se.features.get_mut(&f) {
+                x.level = l;
+            }
+        }
+    }
+    let level: i32 = se.get("INSTALLLEVEL").parse().unwrap_or(1);
+    let (addlocal, addsource, adddefault, remove, reinstall) = (se.get("ADDLOCAL"), se.get("ADDSOURCE"), se.get("ADDDEFAULT"), se.get("REMOVE"), se.get("REINSTALL"));
+    let any_list = !(addlocal.is_empty() && addsource.is_empty() && adddefault.is_empty() && remove.is_empty() && reinstall.is_empty());
+    for f in &names {
+        let x = se.features.get(f).unwrap().clone();
+        let mut a = ST_UNKNOWN;
+        if any_list {
+            if list_has(&addlocal, f) == Some(true) || list_has(&adddefault, f) == Some(true) || list_has(&addsource, f) == Some(true) {
+                a = ST_LOCAL;
+            }
+            if list_has(&reinstall, f) == Some(true) && x.installed == ST_LOCAL {
+                a = ST_LOCAL;
+            }
+            if list_has(&remove, f) == Some(true) {
+                a = ST_ABSENT;
+            }
+            if a == ST_UNKNOWN && !installed && x.level > 0 && x.level <= level && addlocal.is_empty() && adddefault.is_empty() && addsource.is_empty() && remove.is_empty() {
+                a = ST_LOCAL;
+            }
+        } else if !installed {
+            if x.level > 0 && x.level <= level {
+                a = ST_LOCAL;
+            }
+        }
+        se.features.get_mut(f).unwrap().action = a;
+    }
+    // Children of an absent parent are absent; of a new parent, follow it
+    // unless they say otherwise (attributes 0x2: follow parent).
+    for _ in 0..8 {
+        for f in &names {
+            let p = se.features[f].parent.clone();
+            if p.is_empty() {
+                continue;
+            }
+            let pa = se.features.get(&p).map(|x| x.action).unwrap_or(ST_UNKNOWN);
+            if pa == ST_ABSENT && se.features[f].action == ST_LOCAL {
+                se.features.get_mut(f).unwrap().action = ST_ABSENT;
+            }
+            if pa == ST_ABSENT && se.features[f].installed == ST_LOCAL {
+                se.features.get_mut(f).unwrap().action = ST_ABSENT;
+            }
+        }
+    }
+    for f in &names {
+        let x = &se.features[f];
+        let (fi, fa) = (x.installed, x.action);
+        host.log(&format!("Feature: {}; Installed: {}; Request: {}; Action: {}", f, st_name(fi), st_name(fa), st_name(fa)));
+    }
+    // Components: local if a feature of theirs is going local, absent if
+    // all their features are going away.
+    let fc: Vec<(String, String)> = se.db.rows("FeatureComponents").map(|r| (r.s("Feature_").to_string(), r.s("Component_").to_string())).collect();
+    let cnames: Vec<String> = se.components.keys().cloned().collect();
+    for c in &cnames {
+        let feats: Vec<&String> = fc.iter().filter(|(_, x)| x == c).map(|(f, _)| f).collect();
+        let st = host.reg_get(HKLM, &format!("{}\\{}\\Components", PRODUCTS, pc), c).map(|v| v.text());
+        let inst = if st.is_some() { ST_LOCAL } else if installed { ST_ABSENT } else { ST_UNKNOWN };
+        let going = feats.iter().any(|f| se.features.get(*f).is_some_and(|x| x.action == ST_LOCAL || (x.action == ST_UNKNOWN && x.installed == ST_LOCAL)));
+        let leaving = !feats.is_empty() && feats.iter().all(|f| se.features.get(*f).is_some_and(|x| x.action == ST_ABSENT || (x.action == ST_UNKNOWN && x.installed != ST_LOCAL)));
+        let cond = se.components[c].condition.clone();
+        let mut a = ST_UNKNOWN;
+        if going && (cond.is_empty() || se.holds(Some(&*host), &cond)) {
+            a = if inst == ST_LOCAL && feats.iter().all(|f| se.features[*f].action == ST_UNKNOWN) { ST_UNKNOWN } else { ST_LOCAL };
+        } else if leaving && inst == ST_LOCAL {
+            a = ST_ABSENT;
+        }
+        let x = se.components.get_mut(c).unwrap();
+        x.installed = inst;
+        x.action = a;
+    }
+    se.set("CostingComplete", "1");
+    // OutOfDiskSpace and friends: there is room.
+    se.set("OutOfDiskSpace", "0");
+    se.set("OutOfNoRbDiskSpace", "0");
+    se.set("PrimaryVolumeSpaceAvailable", "1000000");
+    se.set("PrimaryVolumeSpaceRequired", "0");
+    se.set("PrimaryVolumeSpaceRemaining", "1000000");
+    ERROR_SUCCESS
+}
+
+fn st_name(s: i32) -> &'static str {
+    match s {
+        ST_LOCAL => "Local",
+        ST_SOURCE => "Source",
+        ST_ABSENT => "Absent",
+        ST_ADVERTISED => "Advertise",
+        _ => "Null",
+    }
+}
+
+fn comp_dir(se: &Session, comp: &str) -> Option<String> {
+    let c = se.components.get(comp)?;
+    se.dirs.get(&c.directory).map(|d| d.0.clone())
+}
+
+fn create_folders(se: &mut Session, host: &mut dyn Host) -> u32 {
+    let rows: Vec<(String, String)> = se.db.rows("CreateFolder").map(|r| (r.s("Directory_").to_string(), r.s("Component_").to_string())).collect();
+    for (d, c) in rows {
+        if se.components.get(&c).map(|x| x.action) != Some(ST_LOCAL) {
+            continue;
+        }
+        if let Some(p) = se.dirs.get(&d).map(|x| x.0.clone()) {
+            host.create_dir(&p);
+        }
+    }
+    ERROR_SUCCESS
+}
+
+#[derive(Debug, Clone)]
+pub struct FileJob {
+    pub key: String,
+    pub target: String,
+    pub source_name: String,
+    pub source_dir: String,
+    pub size: u32,
+    pub sequence: i32,
+    pub attributes: i32,
+}
+
+fn files_to_install(se: &Session) -> Vec<FileJob> {
+    let mut v = Vec::new();
+    let short_s = se.short_source();
+    for r in se.db.rows("File") {
+        let comp = r.s("Component_");
+        if se.components.get(comp).map(|x| x.action) != Some(ST_LOCAL) {
+            continue;
+        }
+        let Some(target) = se.file_target(r.s("File")) else { continue };
+        let c = &se.components[comp];
+        let src_dir = se.dirs.get(&c.directory).map(|d| d.1.clone()).unwrap_or_default();
+        let n = r.s("FileName");
+        v.push(FileJob {
+            key: r.s("File").to_string(),
+            target,
+            source_name: if short_s { short_name(n) } else { long_name(n) }.to_string(),
+            source_dir: src_dir,
+            size: r.int("FileSize").unwrap_or(0) as u32,
+            sequence: r.int("Sequence").unwrap_or(0),
+            attributes: r.int("Attributes").unwrap_or(0),
+        });
+    }
+    v.sort_by_key(|f| f.sequence);
+    v
+}
+
+fn tick(se: &mut Session, host: &mut dyn Host, n: u64) {
+    se.progress.0 += n;
+    let mut r = Record::new(2);
+    r.fields[1] = Value::Int(2); // increment
+    r.fields[2] = Value::Int(n.min(i32::MAX as u64) as i32);
+    host.message(MSG_PROGRESS, &r);
+}
+
+fn action_data(host: &mut dyn Host, fields: &[&str]) {
+    let mut r = Record::new(fields.len());
+    for (i, f) in fields.iter().enumerate() {
+        r.fields[i + 1] = Value::Str(f.to_string());
+    }
+    host.message(MSG_ACTIONDATA, &r);
+}
+
+fn parent_dir(p: &str) -> &str {
+    match p.rfind('\\') {
+        Some(i) => &p[..=i],
+        None => "",
+    }
+}
+
+fn install_files(se: &mut Session, host: &mut dyn Host) -> u32 {
+    let jobs = files_to_install(se);
+    if jobs.is_empty() {
+        return ERROR_SUCCESS;
+    }
+    let compressed_pkg = se.db.summary.int(crate::summary::PID_WORDCOUNT).unwrap_or(0) & 2 != 0;
+    let media: Vec<(i32, i32, String)> = {
+        let mut m: Vec<(i32, i32, String)> = se.db.rows("Media").map(|r| (r.int("DiskId").unwrap_or(0), r.int("LastSequence").unwrap_or(0), r.s("Cabinet").to_string())).collect();
+        m.sort_by_key(|x| x.1);
+        m
+    };
+    let source_root = dir_path(&se.get("SourceDir"));
+    // Files from each cabinet, by the cabinet's name for them (File key).
+    let mut by_cab: BTreeMap<String, Vec<FileJob>> = BTreeMap::new();
+    for j in jobs {
+        let compressed = if j.attributes & 0x2000 != 0 { false } else if j.attributes & 0x4000 != 0 { true } else { compressed_pkg };
+        let cab = media.iter().find(|m| m.1 >= j.sequence).map(|m| m.2.clone()).unwrap_or_default();
+        if compressed && !cab.is_empty() {
+            by_cab.entry(cab).or_default().push(j);
+        } else {
+            // An uncompressed file in the source tree.
+            let from = format!("{}{}", j.source_dir, j.source_name);
+            action_data(host, &[&j.source_name, &parent_dir(&j.target).to_string(), &j.size.to_string()]);
+            host.create_dir(parent_dir(&j.target));
+            if !host.copy_file(&from, &j.target) {
+                se.error(host, MSG_ERROR | 0x10, 1308, &[&from]);
+                return ERROR_INSTALL_FAILURE;
+            }
+            tick(se, host, j.size as u64);
+        }
+    }
+    for (cab, jobs) in by_cab {
+        let mut src: alloc::boxed::Box<dyn cab::Source> = if let Some(stream) = cab.strip_prefix('#') {
+            match se.db.streams.get(stream) {
+                Some(d) => alloc::boxed::Box::new(VecSource(d.clone())),
+                None => {
+                    se.error(host, MSG_ERROR | 0x10, 1311, &[&cab]);
+                    return ERROR_INSTALL_FAILURE;
+                }
+            }
+        } else {
+            let path = format!("{}{}", source_root, cab);
+            match host.open_read(&path) {
+                Some(s) => s,
+                None => {
+                    se.error(host, MSG_ERROR | 0x10, 1311, &[&path]);
+                    return ERROR_INSTALL_FAILURE;
+                }
+            }
+        };
+        let c = match cab::Cabinet::open::<()>(&mut *src) {
+            Ok(c) => c,
+            Err(_) => {
+                se.error(host, MSG_ERROR | 0x10, 1335, &[&cab]);
+                return ERROR_INSTALL_FAILURE;
+            }
+        };
+        // The cabinet's files that are wanted, and where they go.
+        let want: BTreeMap<String, FileJob> = jobs.into_iter().map(|j| (j.key.clone(), j)).collect();
+        let mut open: Option<(usize, FileId)> = None;
+        let mut failed: Option<String> = None;
+        let mut done: BTreeSet<usize> = BTreeSet::new();
+        let r = c.extract::<()>(&mut *src, &mut |i, d| {
+            let f = &c.files[i];
+            let Some(j) = want.get(&f.name()) else { return Ok(()) };
+            if open.map(|o| o.0) != Some(i) {
+                if let Some((k, h)) = open.take() {
+                    let ff = &c.files[k];
+                    host.close_file(h, ff.date, ff.time, (ff.attribs & 0x27) as u32);
+                    done.insert(k);
+                }
+                action_data(host, &[&long_name(&j.source_name).to_string(), &parent_dir(&j.target).to_string(), &f.size.to_string()]);
+                host.log(&format!("Installing {} to {}", f.name(), j.target));
+                host.create_dir(parent_dir(&j.target));
+                match host.create_file(&j.target) {
+                    Some(h) => open = Some((i, h)),
+                    None => {
+                        failed = Some(j.target.clone());
+                        return Err(());
+                    }
+                }
+            }
+            if !host.write_file(open.unwrap().1, d) {
+                failed = Some(j.target.clone());
+                return Err(());
+            }
+            se.progress.0 += d.len() as u64;
+            let mut r = Record::new(2);
+            r.fields[1] = Value::Int(2);
+            r.fields[2] = Value::Int(d.len() as i32);
+            host.message(MSG_PROGRESS, &r);
+            Ok(())
+        });
+        if let Some((k, h)) = open.take() {
+            let ff = &c.files[k];
+            host.close_file(h, ff.date, ff.time, (ff.attribs & 0x27) as u32);
+            done.insert(k);
+        }
+        if let Some(t) = failed {
+            se.error(host, MSG_ERROR | 0x10, 1305, &[&t]);
+            return ERROR_INSTALL_FAILURE;
+        }
+        if r.is_err() {
+            se.error(host, MSG_ERROR | 0x10, 1335, &[&cab]);
+            return ERROR_INSTALL_FAILURE;
+        }
+        for (k, j) in &want {
+            if !c.files.iter().enumerate().any(|(i, f)| f.name() == *k && done.contains(&i)) {
+                host.log(&format!("InstallFiles: {} is not in cabinet {}", k, cab));
+                se.error(host, MSG_ERROR | 0x10, 1334, &[k, &cab]);
+                let _ = j;
+                return ERROR_INSTALL_FAILURE;
+            }
+        }
+    }
+    ERROR_SUCCESS
+}
+
+struct VecSource(Vec<u8>);
+impl cab::Source for VecSource {
+    fn read_at(&mut self, off: u64, buf: &mut [u8]) -> bool {
+        let o = off as usize;
+        match self.0.get(o..o + buf.len()) {
+            Some(s) => {
+                buf.copy_from_slice(s);
+                true
+            }
+            None => false,
+        }
+    }
+}
+
+fn duplicate_files(se: &mut Session, host: &mut dyn Host) -> u32 {
+    let rows: Vec<(String, String, String, String)> = se.db.rows("DuplicateFile").map(|r| (r.s("Component_").to_string(), r.s("File_").to_string(), r.s("DestName").to_string(), r.s("DestFolder").to_string())).collect();
+    for (c, f, name, folder) in rows {
+        if se.components.get(&c).map(|x| x.action) != Some(ST_LOCAL) {
+            continue;
+        }
+        let Some(from) = se.file_target(&f) else { continue };
+        let dir = if folder.is_empty() { comp_dir(se, &c).unwrap_or_default() } else { se.dirs.get(&folder).map(|d| d.0.clone()).unwrap_or_else(|| dir_path(&se.get(&folder))) };
+        let to = format!("{}{}", dir, if name.is_empty() { from.rsplit('\\').next().unwrap_or("").to_string() } else { long_name(&name).to_string() });
+        host.create_dir(&dir);
+        host.copy_file(&from, &to);
+    }
+    ERROR_SUCCESS
+}
+
+fn remove_files(se: &mut Session, host: &mut dyn Host) -> u32 {
+    // The package's own files of components going away.
+    let keys: Vec<(String, String)> = se.db.rows("File").map(|r| (r.s("File").to_string(), r.s("Component_").to_string())).collect();
+    for (k, c) in keys {
+        if se.components.get(&c).map(|x| x.action) == Some(ST_ABSENT) {
+            if let Some(t) = se.file_target(&k) {
+                host.delete_file(&t);
+            }
+        }
+    }
+    // The RemoveFile table: InstallMode 1 install, 2 uninstall, 3 both.
+    let rows: Vec<(String, String, String, i32)> = se.db.rows("RemoveFile").map(|r| (r.s("Component_").to_string(), r.s("FileName").to_string(), r.s("DirProperty").to_string(), r.int("InstallMode").unwrap_or(0))).collect();
+    for (c, name, dirprop, mode) in rows {
+        let a = se.components.get(&c).map(|x| x.action).unwrap_or(ST_UNKNOWN);
+        let go = (a == ST_LOCAL && mode & 1 != 0) || (a == ST_ABSENT && mode & 2 != 0);
+        if !go || name.is_empty() {
+            continue;
+        }
+        let dir = dir_path(&se.get(&dirprop));
+        if dir.is_empty() {
+            continue;
+        }
+        let n = long_name(&name);
+        if n.contains('*') || n.contains('?') {
+            continue; // wildcards: left (rs2's host has no FindFirstFile here)
+        }
+        host.delete_file(&format!("{}{}", dir, n));
+    }
+    ERROR_SUCCESS
+}
+
+fn remove_folders(se: &mut Session, host: &mut dyn Host) -> u32 {
+    let rows: Vec<(String, String, String, i32)> = se.db.rows("RemoveFile").map(|r| (r.s("Component_").to_string(), r.s("FileName").to_string(), r.s("DirProperty").to_string(), r.int("InstallMode").unwrap_or(0))).collect();
+    for (c, name, dirprop, mode) in rows {
+        let a = se.components.get(&c).map(|x| x.action).unwrap_or(ST_UNKNOWN);
+        if !((a == ST_LOCAL && mode & 1 != 0) || (a == ST_ABSENT && mode & 2 != 0)) || !name.is_empty() {
+            continue;
+        }
+        let dir = dir_path(&se.get(&dirprop));
+        if !dir.is_empty() {
+            host.remove_dir(&dir);
+        }
+    }
+    let cf: Vec<(String, String)> = se.db.rows("CreateFolder").map(|r| (r.s("Directory_").to_string(), r.s("Component_").to_string())).collect();
+    for (d, c) in cf {
+        if se.components.get(&c).map(|x| x.action) == Some(ST_ABSENT) {
+            if let Some(p) = se.dirs.get(&d).map(|x| x.0.clone()) {
+                host.remove_dir(&p);
+            }
+        }
+    }
+    ERROR_SUCCESS
+}
+
+/// A Registry table value: "#x..." binary, "#%..." expandable, "#n" a
+/// DWORD, "[~]" separates a multi-string; else a string.
+fn reg_value(v: &str) -> RegVal {
+    if let Some(h) = v.strip_prefix("#x").or_else(|| v.strip_prefix("#X")) {
+        let h: Vec<u8> = h.bytes().filter(|c| c.is_ascii_hexdigit()).collect();
+        let mut b = Vec::new();
+        let start = h.len() % 2;
+        if start == 1 {
+            b.push(hexv(h[0]));
+        }
+        for p in h[start..].chunks(2) {
+            b.push(hexv(p[0]) << 4 | hexv(p[1]));
+        }
+        return RegVal::Binary(b);
+    }
+    if let Some(e) = v.strip_prefix("#%") {
+        return RegVal::ExpandSz(e.to_string());
+    }
+    if let Some(n) = v.strip_prefix('#') {
+        if let Some(rest) = n.strip_prefix('#') {
+            return RegVal::Sz(format!("#{}", rest));
+        }
+        if let Ok(x) = n.trim().parse::<i64>() {
+            return RegVal::Dword(x as u32);
+        }
+        return RegVal::Sz(n.to_string());
+    }
+    if v.contains('\0') {
+        let parts: Vec<String> = v.split('\0').filter(|s| !s.is_empty()).map(|s| s.to_string()).collect();
+        return RegVal::MultiSz(parts);
+    }
+    RegVal::Sz(v.to_string())
+}
+
+fn hexv(c: u8) -> u8 {
+    (c as char).to_digit(16).unwrap_or(0) as u8
+}
+
+fn write_registry(se: &mut Session, host: &mut dyn Host, install: bool) -> u32 {
+    let rows: Vec<(i32, String, String, Value, String)> = se.db.rows("Registry").map(|r| (r.int("Root").unwrap_or(-1), r.s("Key").to_string(), r.s("Name").to_string(), r.get("Value").clone(), r.s("Component_").to_string())).collect();
+    for (root, key, name, value, comp) in rows {
+        let a = se.components.get(&comp).map(|x| x.action).unwrap_or(ST_UNKNOWN);
+        let root = root_of(se, root);
+        let key = se.format(Some(&*host), &key);
+        if install && a == ST_LOCAL {
+            if value.is_null() && (name == "+" || name == "*" || name.is_empty()) {
+                host.reg_set(root, &key, "", None);
+                continue;
+            }
+            if value.is_null() && name == "-" {
+                continue;
+            }
+            let n = if name == "+" || name == "-" || name == "*" { String::new() } else { se.format(Some(&*host), &name) };
+            let v = se.format(Some(&*host), value.as_str());
+            let mut rv = reg_value(&v);
+            if let RegVal::MultiSz(parts) = &rv {
+                // [~] at the start appends, at the end prepends: merge.
+                if let Some(RegVal::MultiSz(old)) = host.reg_get(root, &key, &n) {
+                    let mut all = parts.clone();
+                    if v.starts_with('\0') {
+                        all = old.into_iter().chain(parts.iter().cloned()).collect();
+                    } else if v.ends_with('\0') {
+                        all = parts.iter().cloned().chain(old).collect();
+                    }
+                    rv = RegVal::MultiSz(all);
+                }
+            }
+            action_data(host, &[&key, &n, &rv.text()]);
+            host.reg_set(root, &key, &n, Some(&rv));
+        } else if !install && a == ST_ABSENT {
+            if name == "-" || name == "*" {
+                host.reg_delete_key(root, &key);
+            } else {
+                let n = if name == "+" { String::new() } else { se.format(Some(&*host), &name) };
+                host.reg_delete_value(root, &key, &n);
+            }
+        }
+    }
+    if !install {
+        // RemoveRegistry: keys and values to take away on install.
+        let rows: Vec<(i32, String, String, String)> = se.db.rows("RemoveRegistry").map(|r| (r.int("Root").unwrap_or(-1), r.s("Key").to_string(), r.s("Name").to_string(), r.s("Component_").to_string())).collect();
+        for (root, key, name, comp) in rows {
+            if se.components.get(&comp).map(|x| x.action) != Some(ST_LOCAL) {
+                continue;
+            }
+            let root = root_of(se, root);
+            let key = se.format(Some(&*host), &key);
+            if name == "-" {
+                host.reg_delete_key(root, &key);
+            } else {
+                host.reg_delete_value(root, &key, &se.format(Some(&*host), &name));
+            }
+        }
+    }
+    ERROR_SUCCESS
+}
+
+fn write_ini(se: &mut Session, host: &mut dyn Host, install: bool) -> u32 {
+    let table = if install { "IniFile" } else { "RemoveIniFile" };
+    let rows: Vec<(String, String, String, String, String, i32, String)> = se
+        .db
+        .rows(table)
+        .map(|r| (r.s("FileName").to_string(), r.s("DirProperty").to_string(), r.s("Section").to_string(), r.s("Key").to_string(), r.s("Value").to_string(), r.int("Action").unwrap_or(0), r.s("Component_").to_string()))
+        .collect();
+    for (file, dirp, sec, key, val, action, comp) in rows {
+        if se.components.get(&comp).map(|x| x.action) != Some(ST_LOCAL) {
+            continue;
+        }
+        let dir = if dirp.is_empty() { se.get("WindowsFolder") } else { dir_path(&se.get(&dirp)) };
+        let path = format!("{}{}", dir, long_name(&file));
+        let (sec, key, val) = (se.format(Some(&*host), &sec), se.format(Some(&*host), &key), se.format(Some(&*host), &val));
+        // Actions: 0 add line, 1 create line, 3 add tag (IniFile); 2
+        // remove line, 4 remove tag (RemoveIniFile).
+        let remove = !install || action == 2 || action == 4;
+        host.ini_write(&path, &sec, &key, if remove { None } else { Some(&val) });
+    }
+    ERROR_SUCCESS
+}
+
+fn environment(se: &mut Session, host: &mut dyn Host, install: bool) -> u32 {
+    let rows: Vec<(String, String, String)> = se.db.rows("Environment").map(|r| (r.s("Name").to_string(), r.s("Value").to_string(), r.s("Component_").to_string())).collect();
+    for (name, value, comp) in rows {
+        let a = se.components.get(&comp).map(|x| x.action).unwrap_or(ST_UNKNOWN);
+        // Name prefixes: = create, + create on install, - remove on
+        // uninstall, ! remove on install, * system (else user).
+        let mut n = name.as_str();
+        let mut system = false;
+        let mut remove_on_install = false;
+        while let Some(c) = n.chars().next() {
+            match c {
+                '=' | '+' | '-' => n = &n[1..],
+                '!' => {
+                    remove_on_install = true;
+                    n = &n[1..]
+                }
+                '*' => {
+                    system = true;
+                    n = &n[1..]
+                }
+                _ => break,
+            }
+        }
+        if install && a == ST_LOCAL {
+            if remove_on_install {
+                host.set_environment(n, None, system);
+                continue;
+            }
+            let v = se.format(Some(&*host), &value);
+            // [~] marks where the old value goes: "[~];x" appends x.
+            let old = host.environment(n).unwrap_or_default();
+            let v = if v.contains('\0') {
+                let v = v.replace('\0', &old);
+                v.trim_matches(';').to_string()
+            } else {
+                v
+            };
+            host.set_environment(n, Some(&v), system);
+        } else if !install && a == ST_ABSENT {
+            host.set_environment(n, None, system);
+        }
+    }
+    ERROR_SUCCESS
+}
+
+fn shortcuts(se: &mut Session, host: &mut dyn Host) -> u32 {
+    let rows: Vec<(String, String, String, String, String, String, i32, String)> = se
+        .db
+        .rows("Shortcut")
+        .map(|r| {
+            (
+                r.s("Directory_").to_string(),
+                r.s("Name").to_string(),
+                r.s("Component_").to_string(),
+                r.s("Target").to_string(),
+                r.s("Arguments").to_string(),
+                r.s("Description").to_string(),
+                r.int("IconIndex").unwrap_or(0),
+                r.s("WkDir").to_string(),
+            )
+        })
+        .collect();
+    for (dir, name, comp, target, args, desc, icon, wkdir) in rows {
+        if se.components.get(&comp).map(|x| x.action) != Some(ST_LOCAL) {
+            continue;
+        }
+        let Some(d) = se.dirs.get(&dir).map(|x| x.0.clone()) else { continue };
+        // The target: a feature (advertised) is the component's key file;
+        // else formatted text.
+        let t = if se.features.contains_key(&target) {
+            let kp = se.components[&comp].keypath.clone();
+            se.file_target(&kp).unwrap_or_default()
+        } else {
+            se.format(Some(&*host), &target)
+        };
+        let wd = if wkdir.is_empty() { String::new() } else { se.dirs.get(&wkdir).map(|x| x.0.clone()).unwrap_or_default() };
+        host.create_dir(&d);
+        let path = format!("{}{}.lnk", d, long_name(&name));
+        let args = se.format(Some(&*host), &args);
+        host.shortcut(&path, &t, &args, &wd, &desc, Some((&t, icon)));
+    }
+    ERROR_SUCCESS
+}
+
+fn self_reg(se: &mut Session, host: &mut dyn Host, register: bool) -> u32 {
+    let files: Vec<String> = se.db.rows("SelfReg").map(|r| r.s("File_").to_string()).collect();
+    for f in files {
+        let comp = se.db.rows("File").find(|r| r.s("File") == f).map(|r| r.s("Component_").to_string()).unwrap_or_default();
+        let a = se.components.get(&comp).map(|x| x.action).unwrap_or(ST_UNKNOWN);
+        if (register && a == ST_LOCAL) || (!register && a == ST_ABSENT) {
+            if let Some(p) = se.file_target(&f) {
+                host.self_register(&p, register);
+            }
+        }
+    }
+    ERROR_SUCCESS
+}
+
+fn register_product(se: &mut Session, host: &mut dyn Host) -> u32 {
+    let pc = se.get("ProductCode");
+    if pc.is_empty() || se.get("REMOVE") == "ALL" {
+        return ERROR_SUCCESS;
+    }
+    let key = format!("{}\\{}", PRODUCTS, pc);
+    let set = |host: &mut dyn Host, k: &str, n: &str, v: &str| {
+        host.reg_set(HKLM, k, n, Some(&s(v)));
+    };
+    let today = se.get("Date");
+    let pairs = [
+        ("ProductName", se.get("ProductName")),
+        ("VersionString", se.get("ProductVersion")),
+        ("Publisher", se.get("Manufacturer")),
+        ("Language", se.get("ProductLanguage")),
+        ("PackageCode", se.get("PackageCode")),
+        ("UpgradeCode", se.get("UpgradeCode")),
+        ("InstallLocation", se.get("ARPINSTALLLOCATION")),
+        ("InstallSource", se.get("SourceDir")),
+        ("LocalPackage", se.get("RS2LOCALPACKAGE")),
+        ("PackageName", se.package_path.rsplit('\\').next().unwrap_or("").to_string()),
+        ("InstallDate", today.clone()),
+        ("AssignmentType", if se.get("ALLUSERS").is_empty() { "0".into() } else { "1".into() }),
+        ("ProductID", se.get("ProductID")),
+        ("RegOwner", se.get("USERNAME")),
+        ("RegCompany", se.get("COMPANYNAME")),
+        ("HelpLink", se.get("ARPHELPLINK")),
+        ("URLInfoAbout", se.get("ARPURLINFOABOUT")),
+        ("URLUpdateInfo", se.get("ARPURLUPDATEINFO")),
+        ("Transforms", se.get("TRANSFORMS")),
+    ];
+    for (n, v) in &pairs {
+        set(host, &key, n, v);
+    }
+    let up = se.get("UpgradeCode");
+    if !up.is_empty() {
+        host.reg_set(HKLM, &format!("{}\\{}", UPGRADE_CODES, up), &pc, Some(&s("")));
+    }
+    // Add/Remove Programs.
+    if se.prop("ARPSYSTEMCOMPONENT").is_none() {
+        let u = format!("{}\\{}", UNINSTALL, pc);
+        set(host, &u, "DisplayName", &se.get("ProductName"));
+        set(host, &u, "DisplayVersion", &se.get("ProductVersion"));
+        set(host, &u, "Publisher", &se.get("Manufacturer"));
+        set(host, &u, "InstallLocation", &se.get("ARPINSTALLLOCATION"));
+        set(host, &u, "InstallSource", &se.get("SourceDir"));
+        set(host, &u, "InstallDate", &today);
+        set(host, &u, "UninstallString", &format!("MsiExec.exe /X{}", pc));
+        host.reg_set(HKLM, &u, "WindowsInstaller", Some(&RegVal::Dword(1)));
+        if let Some(i) = se.prop("ARPPRODUCTICON") {
+            set(host, &u, "DisplayIcon", &i);
+        }
+        if se.prop("ARPNOMODIFY").is_some() {
+            host.reg_set(HKLM, &u, "NoModify", Some(&RegVal::Dword(1)));
+        }
+        if se.prop("ARPNOREMOVE").is_some() {
+            host.reg_set(HKLM, &u, "NoRemove", Some(&RegVal::Dword(1)));
+        }
+        if se.prop("ARPNOREPAIR").is_some() {
+            host.reg_set(HKLM, &u, "NoRepair", Some(&RegVal::Dword(1)));
+        }
+    }
+    ERROR_SUCCESS
+}
+
+fn publish_features(se: &mut Session, host: &mut dyn Host) -> u32 {
+    let pc = se.get("ProductCode");
+    if pc.is_empty() || se.get("REMOVE") == "ALL" {
+        return ERROR_SUCCESS;
+    }
+    let names: Vec<(String, i32, i32)> = se.features.iter().map(|(k, f)| (k.clone(), f.installed, f.action)).collect();
+    for (f, inst, act) in names {
+        let st = if act == ST_UNKNOWN { inst } else { act };
+        let st = if st == ST_UNKNOWN { ST_ABSENT } else { st };
+        host.reg_set(HKLM, &format!("{}\\{}\\Features", PRODUCTS, pc), &f, Some(&s(&st.to_string())));
+    }
+    ERROR_SUCCESS
+}
+
+fn process_components(se: &mut Session, host: &mut dyn Host) -> u32 {
+    let pc = se.get("ProductCode");
+    if pc.is_empty() {
+        return ERROR_SUCCESS;
+    }
+    let names: Vec<String> = se.components.keys().cloned().collect();
+    for c in names {
+        let x = se.components[&c].clone();
+        let k = format!("{}\\{}\\Components", PRODUCTS, pc);
+        let ki = format!("{}\\{}\\ComponentIds", PRODUCTS, pc);
+        if x.action == ST_LOCAL {
+            // The key path: a file's path, a registry key's, or the
+            // directory.
+            let path = if x.keypath.is_empty() || x.attributes & 4 != 0 { comp_dir(se, &c).unwrap_or_default() } else { se.file_target(&x.keypath).unwrap_or_else(|| comp_dir(se, &c).unwrap_or_default()) };
+            host.reg_set(HKLM, &k, &c, Some(&s(&path)));
+            if !x.id.is_empty() {
+                host.reg_set(HKLM, &ki, &x.id, Some(&s(&path)));
+            }
+        } else if x.action == ST_ABSENT {
+            host.reg_delete_value(HKLM, &k, &c);
+            if !x.id.is_empty() {
+                host.reg_delete_value(HKLM, &ki, &x.id);
+            }
+        }
+    }
+    if se.get("REMOVE") == "ALL" {
+        return unregister_product(se, host);
+    }
+    ERROR_SUCCESS
+}
+
+fn unregister_product(se: &mut Session, host: &mut dyn Host) -> u32 {
+    let pc = se.get("ProductCode");
+    if pc.is_empty() {
+        return ERROR_SUCCESS;
+    }
+    host.reg_delete_key(HKLM, &format!("{}\\{}", PRODUCTS, pc));
+    host.reg_delete_key(HKLM, &format!("{}\\{}", UNINSTALL, pc));
+    let up = se.get("UpgradeCode");
+    if !up.is_empty() {
+        host.reg_delete_value(HKLM, &format!("{}\\{}", UPGRADE_CODES, up), &pc);
+    }
+    ERROR_SUCCESS
+}
+
+fn remove_existing(se: &mut Session, host: &mut dyn Host) -> u32 {
+    // Products FindRelatedProducts found for upgrade rows that remove
+    // (not OnlyDetect, attribute 2): their registration goes; their files
+    // are overwritten by this install.
+    let rows: Vec<(String, i32)> = se.db.rows("Upgrade").map(|r| (r.s("ActionProperty").to_string(), r.int("Attributes").unwrap_or(0))).collect();
+    for (prop, attr) in rows {
+        if attr & 2 != 0 {
+            continue;
+        }
+        for p in se.get(&prop).split(';').filter(|p| !p.is_empty()).map(|p| p.to_string()).collect::<Vec<_>>() {
+            host.log(&format!("RemoveExistingProducts: {} (registration only)", p));
+            host.reg_delete_key(HKLM, &format!("{}\\{}", PRODUCTS, p));
+            host.reg_delete_key(HKLM, &format!("{}\\{}", UNINSTALL, p));
+        }
+    }
+    ERROR_SUCCESS
+}

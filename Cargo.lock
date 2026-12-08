@@ -146,6 +146,9 @@ version = "0.1.0"
 [[package]]
 name = "msi"
 version = "0.1.0"
+dependencies = [
+ "cab",
+]
 
 [[package]]
 name = "omflink"

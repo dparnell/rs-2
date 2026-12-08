@@ -7,16 +7,20 @@
 
 extern crate alloc;
 
+pub mod actions;
 pub mod cfb;
 pub mod cond;
 pub mod format;
+pub mod host;
 pub mod db;
 pub mod record;
+pub mod session;
 pub mod sql;
 pub mod summary;
 
 pub use db::{Database, Table, Value};
 pub use record::Record;
+pub use session::{Session, Step};
 pub use sql::View;
 
 #[cfg(test)]
