@@ -263,7 +263,14 @@ fn get(sid: u32, p: &str) -> String {
 }
 
 fn set(sid: u32, host: &mut Win32Host, p: &str, v: &str) {
-    host.log(&format!("PROPERTY CHANGE: {} = '{}' (dialog)", p, v));
+    let hidden = with_se(sid, |se| se.get("MsiHiddenProperties").split(';').any(|h| h.trim() == p)).unwrap_or(false);
+    set_quiet(sid, host, p, v, hidden);
+}
+
+/// Set a property; a hidden one (a serial number, a password) is not
+/// written to the log.
+fn set_quiet(sid: u32, host: &mut Win32Host, p: &str, v: &str, hidden: bool) {
+    host.log(&format!("PROPERTY CHANGE: {} = '{}' (dialog)", p, if hidden && !v.is_empty() { "**********" } else { v }));
     with_se(sid, |se| se.set(p, v));
 }
 
@@ -850,7 +857,8 @@ fn build(sid: u32, name: &str, host: &mut Win32Host, owner: u32) -> Option<*mut 
     refresh(sid, host, p);
     conditions(sid, host, p);
     unsafe {
-        if attr & D_VISIBLE != 0 {
+        // Windows shows a modal dialog whether or not it says Visible.
+        if attr & (D_VISIBLE | D_MODAL) != 0 {
             ShowWindow(hwnd, 5);
             SetForegroundWindow(hwnd);
         }
@@ -1098,7 +1106,8 @@ fn control_changed(sid: u32, host: &mut Win32Host, p: *mut Dlg, i: usize, code: 
         "Edit" | "PathEdit" if code == 0x300 => {
             let t = win_text(dl(p).ctls[i].hwnd);
             if !prop.is_empty() && get(sid, &prop) != t {
-                set(sid, host, &prop, &t);
+                let password = dl(p).ctls[i].attr & A_PASSWORD != 0;
+                set_quiet(sid, host, &prop, &t, password);
             }
             false
         }
@@ -1129,7 +1138,7 @@ fn control_changed(sid: u32, host: &mut Win32Host, p: *mut Dlg, i: usize, code: 
             if !prop.is_empty() {
                 let v = if full { val } else { String::new() };
                 if get(sid, &prop) != v {
-                    set(sid, host, &prop, &v);
+                    set_quiet(sid, host, &prop, &v, true);
                 }
             }
             if next != 0 {
