@@ -1532,6 +1532,43 @@ dialogs). Before the launcher got that far:
 - It loads CABINET.DLL for FDIIsCabinet (whether the package comes as a
   cabinet) and quits without a word when CABINET.DLL is missing: W32CAB.
 
+The MSI's LaunchInterBaseSetup custom action then runs the CD's
+`IB6.5\SETUP.EXE` (a Delphi program) with its own wizard. It finishes
+now; what it needed:
+
+- SETUPAPI's file queues (SetupOpenFileQueue, SetupQueueCopyA,
+  SetupQueueDeleteA, SetupCommitFileQueueA with the callback's
+  notifications, the default callback): W32CAB answers for SETUPAPI.DLL
+  too. A copy makes missing folders and leaves the file writable.
+- `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion` ProgramFilesDir and
+  CommonFilesDir, which the registry fills in when they are missing
+  (from %ProgramFiles% and %CommonProgramFiles%).
+- `<windows>\SYSTEM32\DRIVERS\ETC\SERVICES` (it adds the gds_db port):
+  W32KERN takes `<windows>\(SYSTEM32\)DRIVERS\ETC` to %ETC%, else
+  `<boot>:\MPTN\ETC`, OS/2 TCP/IP's own.
+- CLSID_ShellLink (IShellLinkA/W and IPersistFile) for its Start Menu
+  shortcuts: W32SHELL writes and reads `.lnk` files (shell link format:
+  header, LinkInfo with the local path, Unicode strings); the registry
+  registers the class when it is missing. EOleSysError 0x80040154 and a
+  hang without it. Nothing on rs2's desktop shows `.lnk` files yet.
+- The Start Menu under USERPROFILE must be on a drive with long names
+  (without USERPROFILE it is `C:\WIN32`; on FAT, "Unable to create
+  directory").
+
+Left as they are: "Unable to create OS service" for the InterBase server
+and Guardian (Ignore goes on: W32ADV makes no services), and the
+licence file, which gds32's `gds__prefix` puts in the RootDirectory it
+read when first called, cached in the DLL. On Windows the setup's
+FreeLibrary unloads gds32 and the next load reads the new RootDirectory;
+rs2's FreeLibrary leaves DLLs loaded, so an install away from the
+default `C:\Program Files\Borland\InterBase` gets "CertWriteFailed"
+(OK goes on; %INTERBASE% overrides it).
+
+W32MSI opens a dialog a NewDialog event brings up where the one it
+replaces was, as Windows Installer does, not at its own HCentering and
+VCentering: Delphi 7's CustomerInformation (the serial number page) has
+HCentering 0.
+
 ### Polite stubs
 
 W32STUB.DLL exports a stub for each of 11,328 functions of the Windows

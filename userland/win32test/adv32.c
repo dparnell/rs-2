@@ -4321,6 +4321,92 @@ static void old_files(void)
     check("OpenFile of a missing file fails", OpenFile("C:\\ADV32OF.TMP", &of, OF_READ) == HFILE_ERROR && of.nErrCode == ERROR_FILE_NOT_FOUND);
 }
 
+/* What installers use: SHELL32's ShellLink class (a .lnk written and
+   read back) and SETUPAPI's file queues (InterBase's setup on Delphi 7's
+   CD). */
+static UINT setup_notes[8];
+static UINT CALLBACK setup_cb(PVOID ctx, UINT note, UINT_PTR p1, UINT_PTR p2)
+{
+    (void)ctx; (void)p1; (void)p2;
+    if (note == 0x1) setup_notes[0]++;      /* SPFILENOTIFY_STARTQUEUE */
+    if (note == 0x3) setup_notes[1]++;      /* SPFILENOTIFY_STARTSUBQUEUE */
+    if (note == 0xb) setup_notes[2]++;      /* SPFILENOTIFY_STARTCOPY */
+    if (note == 0xc) setup_notes[3]++;      /* SPFILENOTIFY_ENDCOPY */
+    return note == 0xc ? 0 : 1;             /* NO_ERROR; else go on, FILEOP_DOIT */
+}
+
+static void installers(void)
+{
+    typedef HANDLE (WINAPI *open_t)(DWORD);
+    typedef BOOL (WINAPI *queue_t)(HANDLE, PCSTR, PCSTR, PCSTR, PCSTR, PCSTR, PCSTR, PCSTR, DWORD);
+    typedef BOOL (WINAPI *commit_t)(HWND, HANDLE, PVOID, PVOID);
+    typedef BOOL (WINAPI *close_t)(HANDLE);
+    IShellLinkA *sl = NULL;
+    IPersistFile *pf = NULL;
+    char b[MAX_PATH];
+    HANDLE f, q;
+    DWORD n;
+    HMODULE m;
+    CoInitialize(NULL);
+    check("CoCreateInstance CLSID_ShellLink", SUCCEEDED(CoCreateInstance(&CLSID_ShellLink, NULL, CLSCTX_INPROC_SERVER, &IID_IShellLinkA, (void **)&sl)) && sl);
+    if (sl) {
+        IShellLinkA_SetPath(sl, "C:\\RS2\\ADV32.EXE");
+        IShellLinkA_SetArguments(sl, "child 1");
+        IShellLinkA_SetDescription(sl, "ADV32's link");
+        IShellLinkA_SetWorkingDirectory(sl, "C:\\");
+        check("IShellLinkA to IPersistFile", SUCCEEDED(IShellLinkA_QueryInterface(sl, &IID_IPersistFile, (void **)&pf)) && pf);
+        check("IPersistFile::Save", pf && SUCCEEDED(IPersistFile_Save(pf, L"C:\\ADV32.LNK", TRUE)));
+        if (pf) IPersistFile_Release(pf);
+        IShellLinkA_Release(sl);
+        sl = NULL;
+        pf = NULL;
+    }
+    f = CreateFileA("C:\\ADV32.LNK", GENERIC_READ, 0, NULL, OPEN_EXISTING, 0, NULL);
+    check("the .lnk starts with its header", f != INVALID_HANDLE_VALUE && ReadFile(f, b, 20, &n, NULL) && n == 20 && b[0] == 0x4c && b[4] == 0x01 && b[5] == 0x14);
+    CloseHandle(f);
+    if (SUCCEEDED(CoCreateInstance(&CLSID_ShellLink, NULL, CLSCTX_INPROC_SERVER, &IID_IPersistFile, (void **)&pf)) && pf) {
+        check("IPersistFile::Load", SUCCEEDED(IPersistFile_Load(pf, L"C:\\ADV32.LNK", 0)));
+        if (SUCCEEDED(IPersistFile_QueryInterface(pf, &IID_IShellLinkA, (void **)&sl)) && sl) {
+            b[0] = 0;
+            check("IShellLinkA::GetPath after Load", SUCCEEDED(IShellLinkA_GetPath(sl, b, sizeof b, NULL, 0)) && !lstrcmpiA(b, "C:\\RS2\\ADV32.EXE"));
+            b[0] = 0;
+            check("IShellLinkA::GetArguments after Load", SUCCEEDED(IShellLinkA_GetArguments(sl, b, sizeof b)) && !strcmp(b, "child 1"));
+            b[0] = 0;
+            check("IShellLinkA::GetDescription after Load", SUCCEEDED(IShellLinkA_GetDescription(sl, b, sizeof b)) && !strcmp(b, "ADV32's link"));
+            IShellLinkA_Release(sl);
+        }
+        IPersistFile_Release(pf);
+    }
+    DeleteFileA("C:\\ADV32.LNK");
+
+    m = LoadLibraryA("SETUPAPI.DLL");
+    {
+        open_t open = m ? (open_t)GetProcAddress(m, "SetupOpenFileQueue") : NULL;
+        queue_t queue = m ? (queue_t)GetProcAddress(m, "SetupQueueCopyA") : NULL;
+        commit_t commit = m ? (commit_t)GetProcAddress(m, "SetupCommitFileQueueA") : NULL;
+        close_t close = m ? (close_t)GetProcAddress(m, "SetupCloseFileQueue") : NULL;
+        check("LoadLibrary SETUPAPI.DLL and its queue calls", open && queue && commit && close);
+        if (!open || !queue || !commit || !close)
+            return;
+        f = CreateFileA("C:\\ADV32SQ.TMP", GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+        WriteFile(f, "queued", 6, &n, NULL);
+        CloseHandle(f);
+        q = open(0);
+        check("SetupOpenFileQueue", q != INVALID_HANDLE_VALUE && q != NULL);
+        check("SetupQueueCopyA", queue(q, "C:\\", NULL, "ADV32SQ.TMP", NULL, NULL, "C:\\ADV32SQ", "ADV32SQ.OUT", 0));
+        check("SetupCommitFileQueueA", commit(NULL, q, (PVOID)setup_cb, NULL));
+        check("SetupCommitFileQueueA's notifications", setup_notes[0] == 1 && setup_notes[1] >= 1 && setup_notes[2] == 1 && setup_notes[3] == 1);
+        memset(b, 0, sizeof b);
+        f = CreateFileA("C:\\ADV32SQ\\ADV32SQ.OUT", GENERIC_READ, 0, NULL, OPEN_EXISTING, 0, NULL);
+        check("the queued copy made its folder and file", ReadFile(f, b, sizeof b, &n, NULL) && n == 6 && !strcmp(b, "queued"));
+        CloseHandle(f);
+        check("SetupCloseFileQueue", close(q));
+        DeleteFileA("C:\\ADV32SQ\\ADV32SQ.OUT");
+        RemoveDirectoryA("C:\\ADV32SQ");
+        DeleteFileA("C:\\ADV32SQ.TMP");
+    }
+}
+
 int main(int argc, char **argv)
 {
     char b[80];
@@ -4345,6 +4431,7 @@ int main(int argc, char **argv)
     registry();
     old_files();
     cabinets();
+    installers();
     security();
     crypto();
     ole();

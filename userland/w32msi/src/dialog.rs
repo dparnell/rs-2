@@ -101,6 +101,8 @@ unsafe extern "stdcall" {
     fn CreateIconFromResourceEx(bits: *const u8, n: u32, icon: i32, ver: u32, w: i32, h: i32, fl: u32) -> u32;
     #[link_name = "W32USER.DrawIconEx"]
     fn DrawIconEx(hdc: u32, x: i32, y: i32, icon: u32, w: i32, h: i32, step: u32, br: u32, fl: u32) -> i32;
+    #[link_name = "W32USER.GetWindowRect"]
+    fn GetWindowRect(h: u32, r: *mut Rect) -> i32;
     #[link_name = "W32USER.SetWindowPos"]
     fn SetWindowPos(h: u32, after: u32, x: i32, y: i32, cx: i32, cy: i32, fl: u32) -> i32;
     #[link_name = "W32USER.SetFocus"]
@@ -251,9 +253,14 @@ struct Ui {
     /// the control's window).
     pending: Vec<(u32, u32, u32, u32)>,
     fonts: BTreeMap<String, u32>,
+    /// Where the dialog a NewDialog event replaced was (its window's
+    /// centre): the next one opens there, as Windows Installer does, not
+    /// at its own HCentering/VCentering (Delphi 7's CustomerInformation
+    /// has 0, which would put it at the screen's left edge).
+    replaced: Option<(i32, i32)>,
 }
 
-static UI: Global<Ui> = Global::new(Ui { class: false, rich: false, open: Vec::new(), modeless: None, pending: Vec::new(), fonts: BTreeMap::new() });
+static UI: Global<Ui> = Global::new(Ui { class: false, rich: false, open: Vec::new(), modeless: None, pending: Vec::new(), fonts: BTreeMap::new(), replaced: None });
 
 fn with_se<R>(sid: u32, f: impl FnOnce(&mut Session) -> R) -> Option<R> {
     STATE.with(|st| st.sessions.get_mut(&sid).and_then(|s| s.as_deref_mut()).map(f))
@@ -676,8 +683,10 @@ fn build(sid: u32, name: &str, host: &mut Win32Host, owner: u32) -> Option<*mut 
     unsafe { AdjustWindowRectEx(&mut wr, style, 0, 0) };
     let (ww, wh) = (wr.r - wr.l, wr.b - wr.t);
     let (sw, sh) = unsafe { (GetSystemMetrics(0), GetSystemMetrics(1)) };
-    let x = (sw - ww).max(0) * int(&drow, "HCentering").clamp(0, 100) / 100;
-    let y = (sh - wh).max(0) * int(&drow, "VCentering").clamp(0, 100) / 100;
+    let (x, y) = match UI.with(|u| u.replaced.take()) {
+        Some((cx, cy)) => ((cx - ww / 2).clamp(0, (sw - ww).max(0)), (cy - wh / 2).clamp(0, (sh - wh).max(0))),
+        None => ((sw - ww).max(0) * int(&drow, "HCentering").clamp(0, 100) / 100, (sh - wh).max(0) * int(&drow, "VCentering").clamp(0, 100) / 100),
+    };
     let hwnd = unsafe { CreateWindowExW(0, wz("RS2MsiDialog").as_ptr(), wz(&title).as_ptr(), style, x, y, ww, wh, owner, 0, HMOD.load(core::sync::atomic::Ordering::Relaxed), 0) };
     if hwnd == 0 {
         host.log(&format!("dialog {}: no window", name));
@@ -897,6 +906,14 @@ fn build(sid: u32, name: &str, host: &mut Win32Host, owner: u32) -> Option<*mut 
     UI.with(|u| u.open.push(p));
     host.log(&format!("dialog {} shown", name));
     Some(p)
+}
+
+/// Note where a dialog is, for the one a NewDialog event puts in its place.
+fn remember_place(d: *mut Dlg) {
+    let mut r = Rect { l: 0, t: 0, r: 0, b: 0 };
+    if unsafe { GetWindowRect(dl(d).hwnd, &mut r) } != 0 {
+        UI.with(|u| u.replaced = Some(((r.l + r.r) / 2, (r.t + r.b) / 2)));
+    }
 }
 
 fn destroy(p: *mut Dlg) {
@@ -1351,6 +1368,9 @@ fn spawn(sid: u32, host: &mut Win32Host, parent: *mut Dlg, name: &str) -> End {
     unsafe { EnableWindow(ph, 0) };
     let e = run_loop(sid, host, d);
     unsafe { EnableWindow(ph, 1) };
+    if matches!(e, End::New(_)) {
+        remember_place(d);
+    }
     destroy(d);
     unsafe { SetForegroundWindow(ph) };
     refresh(sid, host, parent);
@@ -1425,6 +1445,9 @@ pub fn run(sid: u32, name: &str, host: &mut Win32Host) -> u32 {
             return ERROR_SUCCESS;
         }
         let e = run_loop(sid, host, d);
+        if matches!(e, End::New(_)) {
+            remember_place(d);
+        }
         destroy(d);
         host.log(&format!("dialog {} ended: {:?}", name, e));
         match e {
