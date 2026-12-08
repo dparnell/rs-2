@@ -109,6 +109,10 @@ pub fn standard(se: &mut Session, host: &mut dyn Host, name: &str) -> Option<Ste
 /// whose ExecuteAction runs the execute sequence; else the execute
 /// sequence alone.
 fn install(se: &mut Session) -> Option<Step> {
+    // UILevel: what the sequences' conditions see of the UI's level (2
+    // none, 3 basic, 4 reduced, 5 full; Oracle's JDK package waits for its
+    // bootstrapper only at 2).
+    se.props.insert("UILevel".into(), alloc::format!("{}", se.ui_level));
     if se.ui_level >= 4 && se.db.table("InstallUISequence").is_some_and(|t| !t.rows.is_empty()) {
         se.start_sequence("InstallUISequence");
     } else {
