@@ -49,13 +49,21 @@ fn load_name(path: &str, dll: &str) -> String {
             return f;
         }
     }
-    // Not loaded and not on the LIBPATH: along the PATH, as Windows
-    // looks (Delphi's QTINTF70.DLL, the BPLs in Projects\Bpl). The PATH
-    // is the caller's: the program's for LoadLibrary, the parent's at
-    // exec (whose environment the child mostly inherits).
+    // Not loaded and not on the LIBPATH: in the Windows (system)
+    // directory, then along the PATH, as Windows looks (Delphi's
+    // RTL70.BPL, which its installer puts in the system directory;
+    // QTINTF70.DLL, the BPLs in Projects\Bpl). The Windows directory is
+    // the one WINDIR or SystemRoot names, else C:\WIN32 (as W32KERN's
+    // GetSystemDirectory). The environment is the caller's: the
+    // program's for LoadLibrary, the parent's at exec (whose environment
+    // the child mostly inherits).
     if super::find_loaded_dll(&mapped).is_none() && !crate::fs::on_libpath(&file) {
-        let path = crate::task::sched::current_opt().and_then(|t| t.process()).and_then(|p| p.env_var("PATH"));
-        for d in path.as_deref().unwrap_or("").split(';').filter(|d| !d.is_empty()) {
+        let p = crate::task::sched::current_opt().and_then(|t| t.process());
+        let var = |n: &str| p.as_ref().and_then(|p| p.env_var(n));
+        let windir = var("WINDIR").or_else(|| var("SystemRoot")).filter(|w| w.as_bytes().get(1) == Some(&b':')).unwrap_or_else(|| "C:\\WIN32".into());
+        let path = var("PATH");
+        let dirs = core::iter::once(windir.as_str()).chain(path.as_deref().unwrap_or("").split(';'));
+        for d in dirs.filter(|d| !d.is_empty()) {
             let f = alloc::format!("{}\\{file}", d.trim_end_matches('\\'));
             if crate::fs::exists(&f) {
                 return f.to_ascii_uppercase();

@@ -351,6 +351,30 @@ fn split_cmdline(cl: &[u8]) -> (Vec<u8>, Vec<u8>) {
     }
 }
 
+/// The program a command line names, as Windows finds it: the quoted
+/// first word, or else the shortest run of words (a path with spaces left
+/// unquoted, as Delphi starts "D:\Program Files\...\d7reg.exe") that is a
+/// program. The program's file, the program as written and the rest.
+fn program_of(cl: &[u8]) -> Option<(Vec<u8>, Vec<u8>, Vec<u8>)> {
+    let (prog, rest) = split_cmdline(cl);
+    if let Some(f) = find_program(&prog) {
+        return Some((f, prog, rest));
+    }
+    let s = cl.iter().position(|&c| c != b' ' && c != b'\t').unwrap_or(cl.len());
+    let cl = &cl[s..];
+    if cl.starts_with(b"\"") {
+        return None;
+    }
+    let spaces = cl.iter().enumerate().filter(|(_, c)| **c == b' ' || **c == b'\t').map(|(i, _)| i);
+    for end in spaces.chain(core::iter::once(cl.len())).skip(1) {
+        let p = &cl[..end];
+        if let Some(f) = find_program(p) {
+            return Some((f, p.to_vec(), cl[end..].to_vec()));
+        }
+    }
+    None
+}
+
 /// PROCESS_INFORMATION.
 #[repr(C)]
 pub struct ProcessInformation {
@@ -388,14 +412,17 @@ pub unsafe extern "stdcall" fn WinExec(cmdline: *const u8, show: u32) -> u32 {
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn CreateProcessA(app: *const u8, cmdline: *const u8, _psa: u32, _tsa: u32, _inherit: i32, flags: u32, env: *const u8, cwd: *const u8, si: *const u32, pi: *mut ProcessInformation) -> i32 {
     let cl = unsafe { cstr(cmdline) }.to_vec();
-    let (prog, rest) = split_cmdline(&cl);
+    let (mut prog, rest) = split_cmdline(&cl);
     let (path, rest) = if !app.is_null() {
         let a = unsafe { cstr(app) }.to_vec();
         // With an application name, the whole command line is the
         // arguments after argv[0].
         (find_program(&a), if cmdline.is_null() { Vec::new() } else { rest })
     } else {
-        (find_program(&prog), rest)
+        program_of(&cl).map_or((None, rest), |(f, p, r)| {
+            prog = p;
+            (Some(f), r)
+        })
     };
     let Some(path) = path else { return fail(err::FILE_NOT_FOUND, FALSE) };
     // OS/2's arguments: the program as typed, NUL, the rest, NUL NUL.
