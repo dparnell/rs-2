@@ -63,7 +63,7 @@ unsafe extern "C" {
 /// Is W32EXC=2 (registers too) set? (After a log_raise.)
 static mut EXC_VERBOSE: u8 = 0;
 
-unsafe fn log_raise(code: u32, eip: u32, info: &[u32; 15], n: u32) {
+unsafe fn log_raise(code: u32, eip: u32, info: &[u32; 15], n: u32, ebp: u32) {
     static mut ON: u8 = 2;
     unsafe {
         if ON == 2 {
@@ -99,6 +99,46 @@ unsafe fn log_raise(code: u32, eip: u32, info: &[u32; 15], n: u32) {
                     let len = ((msg as usize - 4) as *const u32).read().min(200) as usize;
                     b.extend_from_slice(b": ");
                     b.extend_from_slice(core::slice::from_raw_parts(msg, len));
+                }
+            }
+        }
+        // MSVC C++: info[1] the object, info[2] its ThrowInfo (the first
+        // catchable type's TypeDescriptor name); a std::exception's message
+        // (VC10 and later: the char * after the vtable).
+        let ok = |p: u32| p > 0x10000 && p < 0xc000_0000;
+        if code == 0xe06d_7363 && ok(ebp) && ebp & 3 == 0 {
+            // _CxxThrowException's frame: where it was called from.
+            b.extend_from_slice(b" from ");
+            hex(&mut b, ((ebp + 4) as *const u32).read());
+        }
+        if code == 0xe06d_7363 && n >= 3 && ok(info[2]) {
+            let cta = ((info[2] + 12) as *const u32).read();
+            if ok(cta) && (cta as *const u32).read() > 0 {
+                let ct = ((cta + 4) as *const u32).read();
+                let td = if ok(ct) { ((ct + 4) as *const u32).read() } else { 0 };
+                if ok(td) {
+                    b.push(b' ');
+                    let name = (td + 8) as *const u8;
+                    let mut i = 0;
+                    while i < 100 && name.add(i).read() != 0 {
+                        b.push(name.add(i).read());
+                        i += 1;
+                    }
+                }
+            }
+            if ok(info[1]) {
+                let msg = ((info[1] + 4) as *const u32).read();
+                if ok(msg) {
+                    b.extend_from_slice(b": ");
+                    let mut i = 0;
+                    while i < 200 {
+                        let c = (msg as *const u8).add(i).read();
+                        if c == 0 || !(0x20..0x7f).contains(&c) {
+                            break;
+                        }
+                        b.push(c);
+                        i += 1;
+                    }
                 }
             }
         }
@@ -725,7 +765,7 @@ fn frame_ok(frame: u32) -> bool {
 #[unsafe(no_mangle)]
 extern "C" fn rs2_w32_dispatch(rec: *mut ExceptionRecord, ctx: *mut Context) -> ! {
     // A CPU exception: logged as a raise is (W32EXC).
-    unsafe { log_raise((*rec).code, (*rec).address, &(*rec).info, (*rec).nparams) };
+    unsafe { log_raise((*rec).code, (*rec).address, &(*rec).info, (*rec).nparams, 0) };
     unsafe { log_regs(&*rec, &*ctx) };
     unsafe { dispatch(rec, ctx) }
 }
@@ -750,7 +790,7 @@ extern "C" fn rs2_w32_raise(rec: *mut ExceptionRecord, ctx: *mut Context, code: 
                 r.info[i] = params.add(i).read();
             }
         }
-        log_raise(code, r.address, &r.info, r.nparams);
+        log_raise(code, r.address, &r.info, r.nparams, c.ebp);
         // A debugger has the first chance (it handled it: the caller goes
         // on after the raise).
         if Rs2W32DebugRaise(rec) != 0 {
