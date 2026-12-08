@@ -174,6 +174,12 @@ unsafe extern "stdcall" {
     fn GetSystemDirectoryA(buf: *mut u8, n: u32) -> u32;
 }
 
+/// %ProgramFiles%, as on Windows, else C:\Program Files (which needs a
+/// drive with long names: not FAT).
+fn program_files() -> Vec<u8> {
+    env(b"ProgramFiles").unwrap_or_else(|| b"C:\\Program Files".to_vec())
+}
+
 /// The "All Users" profile: beside the user's.
 fn all_users() -> Vec<u8> {
     let p = profile();
@@ -217,10 +223,10 @@ pub fn special_path(csidl: u32) -> Option<Vec<u8>> {
         0x23 => join(&all_users(), b"Application Data"),              // COMMON_APPDATA
         0x24 => windows_dir(),                                        // WINDOWS
         0x25 | 0x29 => system_dir(),                                  // SYSTEM, SYSTEMX86
-        0x26 | 0x2a => b"C:\\Program Files".to_vec(),                 // PROGRAM_FILES(X86)
+        0x26 | 0x2a => program_files(),                               // PROGRAM_FILES(X86)
         0x27 => join(&join(&p, b"My Documents"), b"My Pictures"),     // MYPICTURES
         0x28 => p,                                                    // PROFILE
-        0x2b | 0x2c => b"C:\\Program Files\\Common Files".to_vec(),   // PROGRAM_FILES_COMMON(X86)
+        0x2b | 0x2c => env(b"CommonProgramFiles").unwrap_or_else(|| join(&program_files(), b"Common Files")), // PROGRAM_FILES_COMMON(X86)
         0x2d => join(&all_users(), b"Templates"),                     // COMMON_TEMPLATES
         0x2e => join(&all_users(), b"Documents"),                     // COMMON_DOCUMENTS
         0x2f => join(&all_users(), b"Start Menu\\Programs\\Administrative Tools"), // COMMON_ADMINTOOLS
@@ -374,7 +380,9 @@ pub unsafe extern "stdcall" fn SHGetFolderLocation(h: u32, csidl: u32, _token: u
 
 fn special_for(csidl: u32, create: bool) -> Option<Vec<u8>> {
     let p = special_path(csidl)?;
-    if create || csidl & 0x8000 != 0 || matches!(csidl & 0xff, 0x00 | 0x05 | 0x10 | 0x1a | 0x1c | 0x28) {
+    // Made when asked for: those every Windows has (the JDK's installer
+    // fails without Common Files).
+    if create || csidl & 0x8000 != 0 || matches!(csidl & 0xff, 0x00 | 0x05 | 0x10 | 0x1a | 0x1c | 0x23 | 0x26 | 0x28 | 0x2a | 0x2b | 0x2c | 0x2e) {
         if !exists(&p) {
             make_dirs(&p);
         }
