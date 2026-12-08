@@ -45,6 +45,7 @@ mod stdio;
 mod string;
 mod thunks;
 mod time;
+mod vc10;
 
 #[unsafe(no_mangle)]
 #[unsafe(link_section = ".text.start")]
