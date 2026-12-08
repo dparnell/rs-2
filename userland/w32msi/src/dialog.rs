@@ -247,8 +247,9 @@ struct Ui {
     /// Open dialogs, the modeless one (if any) first.
     open: Vec<*mut Dlg>,
     modeless: Option<*mut Dlg>,
-    /// Control notifications not yet handled: (dialog window, id, code).
-    pending: Vec<(u32, u32, u32)>,
+    /// Control notifications not yet handled: (dialog window, id, code,
+    /// the control's window).
+    pending: Vec<(u32, u32, u32, u32)>,
     fonts: BTreeMap<String, u32>,
 }
 
@@ -394,11 +395,11 @@ fn dlg_of(h: u32) -> *mut Dlg {
 pub unsafe extern "stdcall" fn Rs2MsiDialogProc(h: u32, m: u32, wp: u32, lp: u32) -> u32 {
     match m {
         WM_COMMAND => {
-            UI.with(|u| u.pending.push((h, wp & 0xffff, wp >> 16)));
+            UI.with(|u| u.pending.push((h, wp & 0xffff, wp >> 16, lp)));
             0
         }
         WM_CLOSE => {
-            UI.with(|u| u.pending.push((h, 2, 0)));
+            UI.with(|u| u.pending.push((h, 2, 0, 0)));
             0
         }
         DM_GETDEFID => {
@@ -1376,7 +1377,7 @@ fn run_loop(sid: u32, host: &mut Win32Host, p: *mut Dlg) -> End {
         }
         loop {
             let ev = UI.with(|u| if u.pending.is_empty() { None } else { Some(u.pending.remove(0)) });
-            let Some((wh, id, code)) = ev else { break };
+            let Some((wh, id, code, from)) = ev else { break };
             if wh != h {
                 continue;
             }
@@ -1387,7 +1388,7 @@ fn run_loop(sid: u32, host: &mut Win32Host, p: *mut Dlg) -> End {
                 _ => None,
             };
             let Some(i) = i.filter(|&i| i < dl(p).ctls.len()) else { continue };
-            let clicked = if id < 1000 { true } else { control_changed(sid, host, p, i, code, 0) };
+            let clicked = if id < 1000 { true } else { control_changed(sid, host, p, i, code, from) };
             let clicked = if id >= 1000 && !clicked && code == 0 && dl(p).ctls[i].ty == "RadioButtonGroup" { true } else { clicked };
             if clicked {
                 if let Some(e) = events(sid, host, p, i) {
@@ -1451,7 +1452,7 @@ pub fn pump() -> bool {
         }
     }
     let evs = UI.with(|u| core::mem::take(&mut u.pending));
-    for (wh, id, code) in evs {
+    for (wh, id, code, _) in evs {
         let Some(d) = UI.with(|u| u.open.iter().copied().find(|&d| dl(d).hwnd == wh)) else { continue };
         let cancel_id = dl(d).cancel.map(|i| 1000 + i as u32);
         if (id == 2 || Some(id) == cancel_id) && code == 0 {
