@@ -430,3 +430,58 @@ pub unsafe extern "stdcall" fn VariantChangeType(dst: *mut Variant, src: *const 
 pub unsafe extern "stdcall" fn VariantChangeTypeEx(dst: *mut Variant, src: *const Variant, _lcid: u32, _flags: u32, vt: u32) -> u32 {
     unsafe { change_type(dst, src, vt as u16) }
 }
+
+/// A number from a string, as the VarXxFromStr functions read it
+/// (spaces around it, a sign, &H hex).
+unsafe fn str_number(s: *const u16) -> Option<i64> {
+    if s.is_null() {
+        return None;
+    }
+    let mut n = 0;
+    while unsafe { *s.add(n) } != 0 {
+        n += 1;
+    }
+    let t = alloc::string::String::from_utf16_lossy(unsafe { core::slice::from_raw_parts(s, n) });
+    let t = t.trim();
+    if let Some(h) = t.strip_prefix("&H").or_else(|| t.strip_prefix("&h")) {
+        return i64::from_str_radix(h, 16).ok();
+    }
+    if let Ok(i) = t.parse::<i64>() {
+        return Some(i);
+    }
+    // A decimal number: rounded to even, as VariantChangeType does.
+    let f = t.parse::<f64>().ok()?;
+    let r = libm_round_even(f);
+    Some(r as i64)
+}
+
+fn libm_round_even(f: f64) -> f64 {
+    let fl = f - (f % 1.0 + 1.0) % 1.0;
+    let d = f - fl;
+    if d > 0.5 || (d == 0.5 && (fl as i64) % 2 != 0) { fl + 1.0 } else { fl }
+}
+
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarUI4FromStr(s: *const u16, _lcid: u32, _flags: u32, out: *mut u32) -> u32 {
+    match unsafe { str_number(s) } {
+        None => DISP_E_TYPEMISMATCH,
+        Some(v) if !(0..=u32::MAX as i64).contains(&v) => DISP_E_OVERFLOW,
+        Some(v) => {
+            unsafe { *out = v as u32 };
+            0
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarI4FromStr(s: *const u16, _lcid: u32, _flags: u32, out: *mut i32) -> u32 {
+    match unsafe { str_number(s) } {
+        None => DISP_E_TYPEMISMATCH,
+        Some(v) if !(i32::MIN as i64..=i32::MAX as i64).contains(&v) => DISP_E_OVERFLOW,
+        Some(v) => {
+            unsafe { *out = v as i32 };
+            0
+        }
+    }
+}

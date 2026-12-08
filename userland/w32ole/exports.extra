@@ -34,6 +34,7 @@ VariantChangeTypeEx @147
 SafeArrayPtrOfIndex @148
 SysStringByteLen @149
 SysAllocStringByteLen @150
+VarUI4FromStr @277
 RegisterTypeLib @163
 DispGetParam @28
 DispGetIDsOfNames @29

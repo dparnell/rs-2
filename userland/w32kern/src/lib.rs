@@ -40,6 +40,7 @@ mod cptab;
 mod datefmt;
 mod debug;
 mod dup;
+mod extra;
 mod file;
 mod handles;
 mod mapping;

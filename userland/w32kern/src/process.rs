@@ -697,7 +697,7 @@ fn is_stub_handle(h: u32) -> bool {
 }
 
 /// The PE modules of the process: (image base, OS/2 module handle).
-fn pe_modules() -> Vec<(u32, u32)> {
+pub fn pe_modules() -> Vec<(u32, u32)> {
     let mut buf = alloc::vec![0u32; 256];
     let n = unsafe { crate::Rs2W32Modules(buf.as_mut_ptr(), 128) } as usize;
     buf[..n.min(128) * 2].chunks(2).map(|c| (c[0], c[1])).collect()

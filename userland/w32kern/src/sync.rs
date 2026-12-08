@@ -857,6 +857,14 @@ extern "C" fn rs2_w32_thread_main(param: u32) -> ! {
     ExitThread(code);
 }
 
+/// A thread of this process by its id (OpenThread).
+pub fn thread_object(id: u32) -> Option<Arc<Waitable>> {
+    if id == tid() {
+        return current_thread_object();
+    }
+    THREADS.with(|ts| ts.iter().find(|t| t.read(|k| matches!(k, Kind::Thread { tid, done: false, .. } if *tid == id))).cloned())
+}
+
 pub fn current_thread_object() -> Option<Arc<Waitable>> {
     let me = tid();
     THREADS.with(|ts| {
