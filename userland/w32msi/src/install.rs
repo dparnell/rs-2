@@ -199,6 +199,9 @@ fn custom_dll(sid: u32, c: &Custom, host: &mut Win32Host) -> u32 {
     }
     let h = STATE.with(|st| st.add(Obj::Session(sid)));
     let r = call_action(f, h, host, &c.action);
+    if r != 0 {
+        host.log(&format!("custom action {}: {} returned {}", c.action, c.target, r));
+    }
     STATE.with(|st| st.handles.remove(&h));
     if c.kind() == 17 {
         unsafe { FreeLibrary(hmod) };
