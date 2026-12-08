@@ -198,8 +198,7 @@ fn custom_dll(sid: u32, c: &Custom, host: &mut Win32Host) -> u32 {
         return ERROR_INSTALL_FAILURE;
     }
     let h = STATE.with(|st| st.add(Obj::Session(sid)));
-    let f: unsafe extern "stdcall" fn(u32) -> u32 = unsafe { core::mem::transmute(f) };
-    let r = unsafe { f(h) };
+    let r = call_action(f, h, host, &c.action);
     STATE.with(|st| st.handles.remove(&h));
     if c.kind() == 17 {
         unsafe { FreeLibrary(hmod) };
@@ -352,11 +351,13 @@ pub fn install_package(path: &str, cmdline: &str) -> u32 {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MsiInstallProductW(path: *const u16, cmd: *const u16) -> u32 {
+    crate::api("MsiInstallProductW", format_args!("{:x} {:x}", path as usize, cmd as usize));
     let Some(p) = (unsafe { from_w(path) }) else { return ERROR_INVALID_PARAMETER };
     install_package(&p, &unsafe { from_w(cmd) }.unwrap_or_default())
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MsiInstallProductA(path: *const u8, cmd: *const u8) -> u32 {
+    crate::api("MsiInstallProductA", format_args!("{:x} {:x}", path as usize, cmd as usize));
     let Some(p) = (unsafe { from_a(path) }) else { return ERROR_INVALID_PARAMETER };
     install_package(&p, &unsafe { from_a(cmd) }.unwrap_or_default())
 }
@@ -385,26 +386,32 @@ pub const ERROR_INSTALL_SOURCE_ABSENT: u32 = 1612;
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MsiConfigureProductExW(pc: *const u16, level: i32, state: i32, cmd: *const u16) -> u32 {
+    crate::api("MsiConfigureProductExW", format_args!("{:x} {:x} {:x} {:x}", pc as usize, level as usize, state as usize, cmd as usize));
     configure(unsafe { from_w(pc) }, level, state, unsafe { from_w(cmd) })
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MsiConfigureProductExA(pc: *const u8, level: i32, state: i32, cmd: *const u8) -> u32 {
+    crate::api("MsiConfigureProductExA", format_args!("{:x} {:x} {:x} {:x}", pc as usize, level as usize, state as usize, cmd as usize));
     configure(unsafe { from_a(pc) }, level, state, unsafe { from_a(cmd) })
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MsiConfigureProductW(pc: *const u16, level: i32, state: i32) -> u32 {
+    crate::api("MsiConfigureProductW", format_args!("{:x} {:x} {:x}", pc as usize, level as usize, state as usize));
     configure(unsafe { from_w(pc) }, level, state, None)
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MsiConfigureProductA(pc: *const u8, level: i32, state: i32) -> u32 {
+    crate::api("MsiConfigureProductA", format_args!("{:x} {:x} {:x}", pc as usize, level as usize, state as usize));
     configure(unsafe { from_a(pc) }, level, state, None)
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MsiReinstallProductW(pc: *const u16, _mode: u32) -> u32 {
+    crate::api("MsiReinstallProductW", format_args!("{:x} {:x}", pc as usize, _mode as usize));
     configure(unsafe { from_w(pc) }, 0, 5, None)
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MsiReinstallProductA(pc: *const u8, _mode: u32) -> u32 {
+    crate::api("MsiReinstallProductA", format_args!("{:x} {:x}", pc as usize, _mode as usize));
     configure(unsafe { from_a(pc) }, 0, 5, None)
 }
 
@@ -438,18 +445,22 @@ fn open_package_handle(p: Option<String>, out: *mut u32) -> u32 {
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MsiOpenPackageW(p: *const u16, out: *mut u32) -> u32 {
+    crate::api("MsiOpenPackageW", format_args!("{:x} {:x}", p as usize, out as usize));
     open_package_handle(unsafe { from_w(p) }, out)
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MsiOpenPackageA(p: *const u8, out: *mut u32) -> u32 {
+    crate::api("MsiOpenPackageA", format_args!("{:x} {:x}", p as usize, out as usize));
     open_package_handle(unsafe { from_a(p) }, out)
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MsiOpenPackageExW(p: *const u16, _opt: u32, out: *mut u32) -> u32 {
+    crate::api("MsiOpenPackageExW", format_args!("{:x} {:x} {:x}", p as usize, _opt as usize, out as usize));
     open_package_handle(unsafe { from_w(p) }, out)
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MsiOpenPackageExA(p: *const u8, _opt: u32, out: *mut u32) -> u32 {
+    crate::api("MsiOpenPackageExA", format_args!("{:x} {:x} {:x}", p as usize, _opt as usize, out as usize));
     open_package_handle(unsafe { from_a(p) }, out)
 }
 
@@ -463,15 +474,18 @@ fn open_product(pc: Option<String>, out: *mut u32) -> u32 {
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MsiOpenProductW(pc: *const u16, out: *mut u32) -> u32 {
+    crate::api("MsiOpenProductW", format_args!("{:x} {:x}", pc as usize, out as usize));
     open_product(unsafe { from_w(pc) }, out)
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MsiOpenProductA(pc: *const u8, out: *mut u32) -> u32 {
+    crate::api("MsiOpenProductA", format_args!("{:x} {:x}", pc as usize, out as usize));
     open_product(unsafe { from_a(pc) }, out)
 }
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn MsiGetActiveDatabase(h: u32) -> u32 {
+    crate::api("MsiGetActiveDatabase", format_args!("{:x}", h as usize));
     STATE.with(|st| match st.session_of(h) {
         Some(s) => st.add(Obj::Db(DbRef::Session(s))),
         None => 0,
@@ -497,23 +511,28 @@ fn do_action(h: u32, action: Option<String>, sequence: bool) -> u32 {
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MsiDoActionW(h: u32, a: *const u16) -> u32 {
+    crate::api("MsiDoActionW", format_args!("{:x} {:x}", h as usize, a as usize));
     do_action(h, unsafe { from_w(a) }, false)
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MsiDoActionA(h: u32, a: *const u8) -> u32 {
+    crate::api("MsiDoActionA", format_args!("{:x} {:x}", h as usize, a as usize));
     do_action(h, unsafe { from_a(a) }, false)
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MsiSequenceW(h: u32, t: *const u16, _mode: i32) -> u32 {
+    crate::api("MsiSequenceW", format_args!("{:x} {:x} {:x}", h as usize, t as usize, _mode as usize));
     do_action(h, unsafe { from_w(t) }, true)
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MsiSequenceA(h: u32, t: *const u8, _mode: i32) -> u32 {
+    crate::api("MsiSequenceA", format_args!("{:x} {:x} {:x}", h as usize, t as usize, _mode as usize));
     do_action(h, unsafe { from_a(t) }, true)
 }
 
 fn get_property(h: u32, name: Option<String>) -> Result<String, u32> {
     let name = name.ok_or(ERROR_INVALID_PARAMETER)?;
+    crate::api("  property", format_args!("{}", name));
     STATE.with(|st| match st.session(h) {
         Some(se) => Ok(se.get(&name)),
         None => Err(ERROR_INVALID_HANDLE),
@@ -521,6 +540,7 @@ fn get_property(h: u32, name: Option<String>) -> Result<String, u32> {
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MsiGetPropertyW(h: u32, n: *const u16, buf: *mut u16, pcch: *mut u32) -> u32 {
+    crate::api("MsiGetPropertyW", format_args!("{:x} {:x} {:x} {:x}", h as usize, n as usize, buf as usize, pcch as usize));
     match get_property(h, unsafe { from_w(n) }) {
         Ok(s) => unsafe { out_w(&s, buf, pcch) },
         Err(e) => e,
@@ -528,6 +548,7 @@ pub unsafe extern "stdcall" fn MsiGetPropertyW(h: u32, n: *const u16, buf: *mut 
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MsiGetPropertyA(h: u32, n: *const u8, buf: *mut u8, pcch: *mut u32) -> u32 {
+    crate::api("MsiGetPropertyA", format_args!("{:x} {:x} {:x} {:x}", h as usize, n as usize, buf as usize, pcch as usize));
     match get_property(h, unsafe { from_a(n) }) {
         Ok(s) => unsafe { out_a(&s, buf, pcch) },
         Err(e) => e,
@@ -536,6 +557,7 @@ pub unsafe extern "stdcall" fn MsiGetPropertyA(h: u32, n: *const u8, buf: *mut u
 
 fn set_property(h: u32, name: Option<String>, v: Option<String>) -> u32 {
     let Some(name) = name.filter(|n| !n.is_empty()) else { return ERROR_INVALID_PARAMETER };
+    crate::api("  set property", format_args!("{} = {:?}", name, v));
     STATE.with(|st| match st.session(h) {
         Some(se) => {
             se.set(&name, &v.unwrap_or_default());
@@ -546,19 +568,23 @@ fn set_property(h: u32, name: Option<String>, v: Option<String>) -> u32 {
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MsiSetPropertyW(h: u32, n: *const u16, v: *const u16) -> u32 {
+    crate::api("MsiSetPropertyW", format_args!("{:x} {:x} {:x}", h as usize, n as usize, v as usize));
     set_property(h, unsafe { from_w(n) }, unsafe { from_w(v) })
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MsiSetPropertyA(h: u32, n: *const u8, v: *const u8) -> u32 {
+    crate::api("MsiSetPropertyA", format_args!("{:x} {:x} {:x}", h as usize, n as usize, v as usize));
     set_property(h, unsafe { from_a(n) }, unsafe { from_a(v) })
 }
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn MsiGetMode(h: u32, mode: i32) -> i32 {
+    crate::api("MsiGetMode", format_args!("{:x} {:x}", h as usize, mode as usize));
     STATE.with(|st| st.session(h).map(|se| se.mode(mode) as i32).unwrap_or(0))
 }
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn MsiSetMode(h: u32, mode: i32, on: i32) -> u32 {
+    crate::api("MsiSetMode", format_args!("{:x} {:x} {:x}", h as usize, mode as usize, on as usize));
     STATE.with(|st| match st.session(h) {
         Some(se) => {
             se.modes.insert(mode, on != 0);
@@ -569,10 +595,12 @@ pub extern "stdcall" fn MsiSetMode(h: u32, mode: i32, on: i32) -> u32 {
 }
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn MsiGetLanguage(h: u32) -> u16 {
+    crate::api("MsiGetLanguage", format_args!("{:x}", h as usize));
     STATE.with(|st| st.session(h).and_then(|se| se.get("ProductLanguage").parse().ok()).unwrap_or(0))
 }
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn MsiSetInstallLevel(h: u32, level: i32) -> u32 {
+    crate::api("MsiSetInstallLevel", format_args!("{:x} {:x}", h as usize, level as usize));
     STATE.with(|st| match st.session(h) {
         Some(se) => {
             se.set("INSTALLLEVEL", &level.to_string());
@@ -583,6 +611,7 @@ pub extern "stdcall" fn MsiSetInstallLevel(h: u32, level: i32) -> u32 {
 }
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn MsiVerifyDiskSpace(h: u32) -> u32 {
+    crate::api("MsiVerifyDiskSpace", format_args!("{:x}", h as usize));
     if STATE.with(|st| st.session_of(h).is_some()) { ERROR_SUCCESS } else { ERROR_INVALID_HANDLE }
 }
 
@@ -595,16 +624,19 @@ fn evaluate(h: u32, c: Option<String>) -> i32 {
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MsiEvaluateConditionW(h: u32, c: *const u16) -> i32 {
+    crate::api("MsiEvaluateConditionW", format_args!("{:x} {:x}", h as usize, c as usize));
     evaluate(h, unsafe { from_w(c) })
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MsiEvaluateConditionA(h: u32, c: *const u8) -> i32 {
+    crate::api("MsiEvaluateConditionA", format_args!("{:x} {:x}", h as usize, c as usize));
     evaluate(h, unsafe { from_a(c) })
 }
 
 /// MsiProcessMessage: a custom action's message to the UI.
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn MsiProcessMessage(h: u32, kind: u32, hrec: u32) -> i32 {
+    crate::api("MsiProcessMessage", format_args!("{:x} {:x} {:x}", h as usize, kind as usize, hrec as usize));
     let rec = STATE.with(|st| {
         let mut rec = st.record(hrec)?.clone();
         let k = kind & 0xff00_0000;
@@ -647,6 +679,7 @@ fn target_path(h: u32, f: Option<String>, source: bool) -> Result<String, u32> {
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MsiGetTargetPathW(h: u32, f: *const u16, buf: *mut u16, pcch: *mut u32) -> u32 {
+    crate::api("MsiGetTargetPathW", format_args!("{:x} {:x} {:x} {:x}", h as usize, f as usize, buf as usize, pcch as usize));
     match target_path(h, unsafe { from_w(f) }, false) {
         Ok(s) => unsafe { out_w(&s, buf, pcch) },
         Err(e) => e,
@@ -654,6 +687,7 @@ pub unsafe extern "stdcall" fn MsiGetTargetPathW(h: u32, f: *const u16, buf: *mu
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MsiGetTargetPathA(h: u32, f: *const u8, buf: *mut u8, pcch: *mut u32) -> u32 {
+    crate::api("MsiGetTargetPathA", format_args!("{:x} {:x} {:x} {:x}", h as usize, f as usize, buf as usize, pcch as usize));
     match target_path(h, unsafe { from_a(f) }, false) {
         Ok(s) => unsafe { out_a(&s, buf, pcch) },
         Err(e) => e,
@@ -661,6 +695,7 @@ pub unsafe extern "stdcall" fn MsiGetTargetPathA(h: u32, f: *const u8, buf: *mut
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MsiGetSourcePathW(h: u32, f: *const u16, buf: *mut u16, pcch: *mut u32) -> u32 {
+    crate::api("MsiGetSourcePathW", format_args!("{:x} {:x} {:x} {:x}", h as usize, f as usize, buf as usize, pcch as usize));
     match target_path(h, unsafe { from_w(f) }, true) {
         Ok(s) => unsafe { out_w(&s, buf, pcch) },
         Err(e) => e,
@@ -668,6 +703,7 @@ pub unsafe extern "stdcall" fn MsiGetSourcePathW(h: u32, f: *const u16, buf: *mu
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MsiGetSourcePathA(h: u32, f: *const u8, buf: *mut u8, pcch: *mut u32) -> u32 {
+    crate::api("MsiGetSourcePathA", format_args!("{:x} {:x} {:x} {:x}", h as usize, f as usize, buf as usize, pcch as usize));
     match target_path(h, unsafe { from_a(f) }, true) {
         Ok(s) => unsafe { out_a(&s, buf, pcch) },
         Err(e) => e,
@@ -691,10 +727,12 @@ fn set_target_path(h: u32, f: Option<String>, p: Option<String>) -> u32 {
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MsiSetTargetPathW(h: u32, f: *const u16, p: *const u16) -> u32 {
+    crate::api("MsiSetTargetPathW", format_args!("{:x} {:x} {:x}", h as usize, f as usize, p as usize));
     set_target_path(h, unsafe { from_w(f) }, unsafe { from_w(p) })
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MsiSetTargetPathA(h: u32, f: *const u8, p: *const u8) -> u32 {
+    crate::api("MsiSetTargetPathA", format_args!("{:x} {:x} {:x}", h as usize, f as usize, p as usize));
     set_target_path(h, unsafe { from_a(f) }, unsafe { from_a(p) })
 }
 
@@ -717,18 +755,22 @@ fn feature_state(h: u32, f: Option<String>, inst: *mut i32, act: *mut i32, compo
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MsiGetFeatureStateW(h: u32, f: *const u16, i: *mut i32, a: *mut i32) -> u32 {
+    crate::api("MsiGetFeatureStateW", format_args!("{:x} {:x} {:x} {:x}", h as usize, f as usize, i as usize, a as usize));
     feature_state(h, unsafe { from_w(f) }, i, a, false)
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MsiGetFeatureStateA(h: u32, f: *const u8, i: *mut i32, a: *mut i32) -> u32 {
+    crate::api("MsiGetFeatureStateA", format_args!("{:x} {:x} {:x} {:x}", h as usize, f as usize, i as usize, a as usize));
     feature_state(h, unsafe { from_a(f) }, i, a, false)
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MsiGetComponentStateW(h: u32, f: *const u16, i: *mut i32, a: *mut i32) -> u32 {
+    crate::api("MsiGetComponentStateW", format_args!("{:x} {:x} {:x} {:x}", h as usize, f as usize, i as usize, a as usize));
     feature_state(h, unsafe { from_w(f) }, i, a, true)
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MsiGetComponentStateA(h: u32, f: *const u8, i: *mut i32, a: *mut i32) -> u32 {
+    crate::api("MsiGetComponentStateA", format_args!("{:x} {:x} {:x} {:x}", h as usize, f as usize, i as usize, a as usize));
     feature_state(h, unsafe { from_a(f) }, i, a, true)
 }
 
@@ -752,22 +794,27 @@ fn set_state(h: u32, f: Option<String>, state: i32, component: bool) -> u32 {
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MsiSetFeatureStateW(h: u32, f: *const u16, s: i32) -> u32 {
+    crate::api("MsiSetFeatureStateW", format_args!("{:x} {:x} {:x}", h as usize, f as usize, s as usize));
     set_state(h, unsafe { from_w(f) }, s, false)
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MsiSetFeatureStateA(h: u32, f: *const u8, s: i32) -> u32 {
+    crate::api("MsiSetFeatureStateA", format_args!("{:x} {:x} {:x}", h as usize, f as usize, s as usize));
     set_state(h, unsafe { from_a(f) }, s, false)
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MsiSetComponentStateW(h: u32, f: *const u16, s: i32) -> u32 {
+    crate::api("MsiSetComponentStateW", format_args!("{:x} {:x} {:x}", h as usize, f as usize, s as usize));
     set_state(h, unsafe { from_w(f) }, s, true)
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MsiSetComponentStateA(h: u32, f: *const u8, s: i32) -> u32 {
+    crate::api("MsiSetComponentStateA", format_args!("{:x} {:x} {:x}", h as usize, f as usize, s as usize));
     set_state(h, unsafe { from_a(f) }, s, true)
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MsiGetFeatureCostW(h: u32, _f: *const u16, _t: i32, _s: i32, cost: *mut i32) -> u32 {
+    crate::api("MsiGetFeatureCostW", format_args!("{:x} {:x} {:x} {:x} {:x}", h as usize, _f as usize, _t as usize, _s as usize, cost as usize));
     if !cost.is_null() {
         unsafe { *cost = 0 };
     }
@@ -775,6 +822,7 @@ pub unsafe extern "stdcall" fn MsiGetFeatureCostW(h: u32, _f: *const u16, _t: i3
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MsiGetFeatureCostA(h: u32, f: *const u8, t: i32, s: i32, cost: *mut i32) -> u32 {
+    crate::api("MsiGetFeatureCostA", format_args!("{:x} {:x} {:x} {:x} {:x}", h as usize, f as usize, t as usize, s as usize, cost as usize));
     let _ = f;
     unsafe { MsiGetFeatureCostW(h, core::ptr::null(), t, s, cost) }
 }
@@ -783,6 +831,7 @@ pub unsafe extern "stdcall" fn MsiGetFeatureCostA(h: u32, f: *const u8, t: i32, 
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MsiSetInternalUI(level: u32, _hwnd: *mut u32) -> u32 {
+    crate::api("MsiSetInternalUI", format_args!("{:x} {:x}", level as usize, _hwnd as usize));
     STATE.with(|st| {
         let old = st.ui_level;
         if level & 0x0f != 0 {
@@ -801,14 +850,17 @@ fn set_external(handler: usize, filter: u32, ctx: usize, wide: bool) -> usize {
 }
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn MsiSetExternalUIW(handler: usize, filter: u32, ctx: usize) -> usize {
+    crate::api("MsiSetExternalUIW", format_args!("{:x} {:x} {:x}", handler as usize, filter as usize, ctx as usize));
     set_external(handler, filter, ctx, true)
 }
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn MsiSetExternalUIA(handler: usize, filter: u32, ctx: usize) -> usize {
+    crate::api("MsiSetExternalUIA", format_args!("{:x} {:x} {:x}", handler as usize, filter as usize, ctx as usize));
     set_external(handler, filter, ctx, false)
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MsiSetExternalUIRecord(handler: usize, filter: u32, ctx: usize, prev: *mut usize) -> u32 {
+    crate::api("MsiSetExternalUIRecord", format_args!("{:x} {:x} {:x} {:x}", handler as usize, filter as usize, ctx as usize, prev as usize));
     STATE.with(|st| {
         if !prev.is_null() {
             unsafe { *prev = st.ext_ui_record.handler };
@@ -829,10 +881,12 @@ fn enable_log(mode: u32, path: Option<String>, attrs: u32) -> u32 {
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MsiEnableLogW(mode: u32, p: *const u16, attrs: u32) -> u32 {
+    crate::api("MsiEnableLogW", format_args!("{:x} {:x} {:x}", mode as usize, p as usize, attrs as usize));
     enable_log(mode, unsafe { from_w(p) }, attrs)
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MsiEnableLogA(mode: u32, p: *const u8, attrs: u32) -> u32 {
+    crate::api("MsiEnableLogA", format_args!("{:x} {:x} {:x}", mode as usize, p as usize, attrs as usize));
     enable_log(mode, unsafe { from_a(p) }, attrs)
 }
 
@@ -860,6 +914,7 @@ unsafe fn guid_out_a(s: &str, buf: *mut u8) -> u32 {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MsiEnumProductsW(i: u32, buf: *mut u16) -> u32 {
+    crate::api("MsiEnumProductsW", format_args!("{:x} {:x}", i as usize, buf as usize));
     match products().get(i as usize) {
         Some(p) => unsafe { guid_out_w(p, buf) },
         None => ERROR_NO_MORE_ITEMS,
@@ -867,6 +922,7 @@ pub unsafe extern "stdcall" fn MsiEnumProductsW(i: u32, buf: *mut u16) -> u32 {
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MsiEnumProductsA(i: u32, buf: *mut u8) -> u32 {
+    crate::api("MsiEnumProductsA", format_args!("{:x} {:x}", i as usize, buf as usize));
     match products().get(i as usize) {
         Some(p) => unsafe { guid_out_a(p, buf) },
         None => ERROR_NO_MORE_ITEMS,
@@ -880,6 +936,7 @@ fn related(up: Option<String>, i: u32) -> Result<String, u32> {
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MsiEnumRelatedProductsW(up: *const u16, _r: u32, i: u32, buf: *mut u16) -> u32 {
+    crate::api("MsiEnumRelatedProductsW", format_args!("{:x} {:x} {:x} {:x}", up as usize, _r as usize, i as usize, buf as usize));
     match related(unsafe { from_w(up) }, i) {
         Ok(p) => unsafe { guid_out_w(&p, buf) },
         Err(e) => e,
@@ -887,6 +944,7 @@ pub unsafe extern "stdcall" fn MsiEnumRelatedProductsW(up: *const u16, _r: u32, 
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MsiEnumRelatedProductsA(up: *const u8, _r: u32, i: u32, buf: *mut u8) -> u32 {
+    crate::api("MsiEnumRelatedProductsA", format_args!("{:x} {:x} {:x} {:x}", up as usize, _r as usize, i as usize, buf as usize));
     match related(unsafe { from_a(up) }, i) {
         Ok(p) => unsafe { guid_out_a(&p, buf) },
         Err(e) => e,
@@ -917,6 +975,7 @@ fn product_info(pc: Option<String>, prop: Option<String>) -> Result<String, u32>
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MsiGetProductInfoW(pc: *const u16, p: *const u16, buf: *mut u16, pcch: *mut u32) -> u32 {
+    crate::api("MsiGetProductInfoW", format_args!("{:x} {:x} {:x} {:x}", pc as usize, p as usize, buf as usize, pcch as usize));
     match product_info(unsafe { from_w(pc) }, unsafe { from_w(p) }) {
         Ok(s) => unsafe { out_w(&s, buf, pcch) },
         Err(e) => e,
@@ -924,6 +983,7 @@ pub unsafe extern "stdcall" fn MsiGetProductInfoW(pc: *const u16, p: *const u16,
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MsiGetProductInfoA(pc: *const u8, p: *const u8, buf: *mut u8, pcch: *mut u32) -> u32 {
+    crate::api("MsiGetProductInfoA", format_args!("{:x} {:x} {:x} {:x}", pc as usize, p as usize, buf as usize, pcch as usize));
     match product_info(unsafe { from_a(pc) }, unsafe { from_a(p) }) {
         Ok(s) => unsafe { out_a(&s, buf, pcch) },
         Err(e) => e,
@@ -931,10 +991,12 @@ pub unsafe extern "stdcall" fn MsiGetProductInfoA(pc: *const u8, p: *const u8, b
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MsiGetProductInfoExW(pc: *const u16, _user: *const u16, _ctx: u32, p: *const u16, buf: *mut u16, pcch: *mut u32) -> u32 {
+    crate::api("MsiGetProductInfoExW", format_args!("{:x} {:x} {:x} {:x} {:x} {:x}", pc as usize, _user as usize, _ctx as usize, p as usize, buf as usize, pcch as usize));
     unsafe { MsiGetProductInfoW(pc, p, buf, pcch) }
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MsiGetProductInfoExA(pc: *const u8, _user: *const u8, _ctx: u32, p: *const u8, buf: *mut u8, pcch: *mut u32) -> u32 {
+    crate::api("MsiGetProductInfoExA", format_args!("{:x} {:x} {:x} {:x} {:x} {:x}", pc as usize, _user as usize, _ctx as usize, p as usize, buf as usize, pcch as usize));
     unsafe { MsiGetProductInfoA(pc, p, buf, pcch) }
 }
 
@@ -946,10 +1008,12 @@ fn query_product(pc: Option<String>) -> i32 {
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MsiQueryProductStateW(pc: *const u16) -> i32 {
+    crate::api("MsiQueryProductStateW", format_args!("{:x}", pc as usize));
     query_product(unsafe { from_w(pc) })
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MsiQueryProductStateA(pc: *const u8) -> i32 {
+    crate::api("MsiQueryProductStateA", format_args!("{:x}", pc as usize));
     query_product(unsafe { from_a(pc) })
 }
 
@@ -965,10 +1029,12 @@ fn query_feature(pc: Option<String>, f: Option<String>) -> i32 {
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MsiQueryFeatureStateW(pc: *const u16, f: *const u16) -> i32 {
+    crate::api("MsiQueryFeatureStateW", format_args!("{:x} {:x}", pc as usize, f as usize));
     query_feature(unsafe { from_w(pc) }, unsafe { from_w(f) })
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MsiQueryFeatureStateA(pc: *const u8, f: *const u8) -> i32 {
+    crate::api("MsiQueryFeatureStateA", format_args!("{:x} {:x}", pc as usize, f as usize));
     query_feature(unsafe { from_a(pc) }, unsafe { from_a(f) })
 }
 
@@ -990,6 +1056,7 @@ fn component_path(pc: Option<String>, id: Option<String>) -> (i32, String) {
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MsiGetComponentPathW(pc: *const u16, id: *const u16, buf: *mut u16, pcch: *mut u32) -> i32 {
+    crate::api("MsiGetComponentPathW", format_args!("{:x} {:x} {:x} {:x}", pc as usize, id as usize, buf as usize, pcch as usize));
     let (st, p) = component_path(unsafe { from_w(pc) }, unsafe { from_w(id) });
     if st != -1 && st != -2 && unsafe { out_w(&p, buf, pcch) } == ERROR_MORE_DATA {
         return -5; // INSTALLSTATE_MOREDATA
@@ -998,6 +1065,7 @@ pub unsafe extern "stdcall" fn MsiGetComponentPathW(pc: *const u16, id: *const u
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MsiGetComponentPathA(pc: *const u8, id: *const u8, buf: *mut u8, pcch: *mut u32) -> i32 {
+    crate::api("MsiGetComponentPathA", format_args!("{:x} {:x} {:x} {:x}", pc as usize, id as usize, buf as usize, pcch as usize));
     let (st, p) = component_path(unsafe { from_a(pc) }, unsafe { from_a(id) });
     if st != -1 && st != -2 && unsafe { out_a(&p, buf, pcch) } == ERROR_MORE_DATA {
         return -5;
@@ -1006,14 +1074,17 @@ pub unsafe extern "stdcall" fn MsiGetComponentPathA(pc: *const u8, id: *const u8
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MsiLocateComponentW(id: *const u16, buf: *mut u16, pcch: *mut u32) -> i32 {
+    crate::api("MsiLocateComponentW", format_args!("{:x} {:x} {:x}", id as usize, buf as usize, pcch as usize));
     unsafe { MsiGetComponentPathW(core::ptr::null(), id, buf, pcch) }
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MsiLocateComponentA(id: *const u8, buf: *mut u8, pcch: *mut u32) -> i32 {
+    crate::api("MsiLocateComponentA", format_args!("{:x} {:x} {:x}", id as usize, buf as usize, pcch as usize));
     unsafe { MsiGetComponentPathA(core::ptr::null(), id, buf, pcch) }
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MsiGetProductCodeW(id: *const u16, buf: *mut u16) -> u32 {
+    crate::api("MsiGetProductCodeW", format_args!("{:x} {:x}", id as usize, buf as usize));
     let Some(id) = (unsafe { from_w(id) }) else { return ERROR_INVALID_PARAMETER };
     match component(None, &id) {
         Some((p, _)) => unsafe { guid_out_w(&p, buf) },
@@ -1022,6 +1093,7 @@ pub unsafe extern "stdcall" fn MsiGetProductCodeW(id: *const u16, buf: *mut u16)
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MsiGetProductCodeA(id: *const u8, buf: *mut u8) -> u32 {
+    crate::api("MsiGetProductCodeA", format_args!("{:x} {:x}", id as usize, buf as usize));
     let Some(id) = (unsafe { from_a(id) }) else { return ERROR_INVALID_PARAMETER };
     match component(None, &id) {
         Some((p, _)) => unsafe { guid_out_a(&p, buf) },
@@ -1039,6 +1111,7 @@ fn enum_features(pc: Option<String>, i: u32) -> Result<(String, String), u32> {
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MsiEnumFeaturesW(pc: *const u16, i: u32, f: *mut u16, parent: *mut u16) -> u32 {
+    crate::api("MsiEnumFeaturesW", format_args!("{:x} {:x} {:x} {:x}", pc as usize, i as usize, f as usize, parent as usize));
     match enum_features(unsafe { from_w(pc) }, i) {
         Ok((n, p)) => {
             let mut c = 39u32;
@@ -1054,6 +1127,7 @@ pub unsafe extern "stdcall" fn MsiEnumFeaturesW(pc: *const u16, i: u32, f: *mut 
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MsiEnumFeaturesA(pc: *const u8, i: u32, f: *mut u8, parent: *mut u8) -> u32 {
+    crate::api("MsiEnumFeaturesA", format_args!("{:x} {:x} {:x} {:x}", pc as usize, i as usize, f as usize, parent as usize));
     match enum_features(unsafe { from_a(pc) }, i) {
         Ok((n, p)) => {
             let mut c = 39u32;
@@ -1078,6 +1152,7 @@ fn file_version(p: Option<String>) -> Result<(String, String), u32> {
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MsiGetFileVersionW(p: *const u16, vb: *mut u16, vn: *mut u32, lb: *mut u16, ln: *mut u32) -> u32 {
+    crate::api("MsiGetFileVersionW", format_args!("{:x} {:x} {:x} {:x} {:x}", p as usize, vb as usize, vn as usize, lb as usize, ln as usize));
     match file_version(unsafe { from_w(p) }) {
         Ok((v, l)) => {
             let a = unsafe { out_w(&v, vb, vn) };
@@ -1089,6 +1164,7 @@ pub unsafe extern "stdcall" fn MsiGetFileVersionW(p: *const u16, vb: *mut u16, v
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MsiGetFileVersionA(p: *const u8, vb: *mut u8, vn: *mut u32, lb: *mut u8, ln: *mut u32) -> u32 {
+    crate::api("MsiGetFileVersionA", format_args!("{:x} {:x} {:x} {:x} {:x}", p as usize, vb as usize, vn as usize, lb as usize, ln as usize));
     match file_version(unsafe { from_a(p) }) {
         Ok((v, l)) => {
             let a = unsafe { out_a(&v, vb, vn) };
@@ -1097,4 +1173,72 @@ pub unsafe extern "stdcall" fn MsiGetFileVersionA(p: *const u8, vb: *mut u8, vn:
         }
         Err(e) => e,
     }
+}
+
+// A custom action runs through this: it records the stack pointer and the
+// registers a stdcall function must keep as the DLL returns them, then puts
+// back the right ones. Actions declared without __stdcall are common (the
+// JDK's MSIunziptools returns with a plain `ret`, leaving its argument), and
+// Windows, which runs them in another process, copes with them. `out` gets esp, the esp expected, ebx, esi,
+// edi and ebp. The saved stack pointers are kept by depth: an action can
+// start another (MsiDoAction).
+core::arch::global_asm!(
+    ".bss",
+    ".balign 4",
+    "rs2_ca_depth: .long 0",
+    "rs2_ca_esp: .space 64",
+    ".text",
+    ".globl rs2_call_action",
+    "rs2_call_action:",
+    "push ebp",
+    "push ebx",
+    "push esi",
+    "push edi",
+    "mov eax, [esp+20]",
+    "mov ecx, [esp+24]",
+    "mov edx, [rs2_ca_depth]",
+    "mov [rs2_ca_esp+edx*4], esp",
+    "inc dword ptr [rs2_ca_depth]",
+    "push ecx",
+    "call eax",
+    "dec dword ptr [rs2_ca_depth]",
+    "mov edx, [rs2_ca_depth]",
+    "mov ecx, [rs2_ca_esp+edx*4]",
+    "mov edx, [ecx+28]",
+    "mov [edx], esp",
+    "mov [edx+4], ecx",
+    "mov [edx+8], ebx",
+    "mov [edx+12], esi",
+    "mov [edx+16], edi",
+    "mov [edx+20], ebp",
+    "mov esp, ecx",
+    "pop edi",
+    "pop esi",
+    "pop ebx",
+    "pop ebp",
+    "ret",
+);
+
+unsafe extern "C" {
+    fn rs2_call_action(f: usize, h: u32, out: *mut [u32; 6]) -> u32;
+}
+
+/// Calls a DLL custom action, `f(hInstall)`, and logs what it disturbed.
+fn call_action(f: usize, h: u32, host: &mut Win32Host, name: &str) -> u32 {
+    let mut out = [0u32; 6];
+    let r = unsafe { rs2_call_action(f, h, &mut out) };
+    // What it pushed (edi, esi, ebx, ebp), read before anything reuses it.
+    let saved = unsafe { core::ptr::read_volatile(out[1] as *const [u32; 4]) };
+    let want = [saved[2], saved[1], saved[0], saved[3]];
+    let got = [out[2], out[3], out[4], out[5]];
+    if out[0] != out[1] {
+        // A cdecl function leaves its argument: not worth a word.
+        if out[0].wrapping_add(4) != out[1] {
+            host.log(&format!("custom action {}: the stack pointer came back {:08x}, not {:08x}", name, out[0], out[1]));
+        }
+    }
+    if want != got {
+        host.log(&format!("custom action {}: ebx esi edi ebp came back {:08x?}, not {:08x?}", name, got, want));
+    }
+    r
 }

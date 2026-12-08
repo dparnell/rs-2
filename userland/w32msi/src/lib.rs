@@ -183,6 +183,7 @@ impl State {
 /// buffer: the length; too small: ERROR_MORE_DATA and the length).
 pub unsafe fn out_w(s: &str, buf: *mut u16, pcch: *mut u32) -> u32 {
     let w: Vec<u16> = s.encode_utf16().collect();
+    api("  out", format_args!("{:?} cap {}", s, if pcch.is_null() { 0 } else { unsafe { *pcch } }));
     if pcch.is_null() {
         return if buf.is_null() { ERROR_SUCCESS } else { ERROR_INVALID_PARAMETER };
     }
@@ -210,6 +211,7 @@ pub unsafe fn out_w(s: &str, buf: *mut u16, pcch: *mut u32) -> u32 {
 /// The same for an A buffer (Windows-1252).
 pub unsafe fn out_a(s: &str, buf: *mut u8, pcch: *mut u32) -> u32 {
     let a = msi::db::encode(1252, s);
+    api("  out", format_args!("{:?} cap {}", s, if pcch.is_null() { 0 } else { unsafe { *pcch } }));
     if pcch.is_null() {
         return if buf.is_null() { ERROR_SUCCESS } else { ERROR_INVALID_PARAMETER };
     }
@@ -232,6 +234,21 @@ pub unsafe fn out_a(s: &str, buf: *mut u8, pcch: *mut u32) -> u32 {
         *buf.add(a.len()) = 0;
     }
     ERROR_SUCCESS
+}
+
+/// MSITRACE set in the environment: every API call goes to the kernel
+/// log (0 unknown, 1 off, 2 on).
+static TRACE_API: AtomicU32 = AtomicU32::new(0);
+
+pub fn api(name: &str, args: core::fmt::Arguments) {
+    let mut t = TRACE_API.load(Ordering::Relaxed);
+    if t == 0 {
+        t = if host::env("MSITRACE").is_some() { 2 } else { 1 };
+        TRACE_API.store(t, Ordering::Relaxed);
+    }
+    if t == 2 {
+        trace(&alloc::format!("{} {}", name, args));
+    }
 }
 
 /// A line in the kernel log (debugging).
@@ -270,6 +287,7 @@ pub extern "stdcall" fn DllGetVersion(info: *mut u32) -> u32 {
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn MsiCloseHandle(h: u32) -> u32 {
+    api("MsiCloseHandle", format_args!("{:x}", h));
     let gone = STATE.with(|st| {
         let o = st.handles.remove(&h);
         // A database's last handle closes it; a session's, the session.

@@ -218,8 +218,32 @@ static void package_tests(const char *pkg)
     check(MsiQueryProductStateA("{00000000-0000-0000-0000-000000000000}") == INSTALLSTATE_UNKNOWN, "unknown product");
 }
 
+/* MSI32 PACKAGE /do ACTION [PROPERTY=VALUE...]: run one action of a
+ * package (a custom action, with its properties) and print the result. */
+static int do_action(int argc, char **argv)
+{
+    MSIHANDLE h = 0;
+    MsiSetInternalUI(INSTALLUILEVEL_NONE, NULL);
+    UINT r = MsiOpenPackageA(argv[1], &h);
+    if (r) {
+        printf("msi32: open %s: %u\n", argv[1], r);
+        return 1;
+    }
+    for (int i = 4; i < argc; i++) {
+        char *eq = strchr(argv[i], '=');
+        if (!eq) continue;
+        *eq = 0;
+        MsiSetPropertyA(h, argv[i], eq + 1);
+    }
+    r = MsiDoActionA(h, argv[3]);
+    printf("msi32: action %s: %u\n", argv[3], r);
+    MsiCloseHandle(h);
+    return r != 0;
+}
+
 int main(int argc, char **argv)
 {
+    if (argc > 3 && !strcmp(argv[2], "/do")) return do_action(argc, argv);
     database_tests();
     if (argc > 1) package_tests(argv[1]);
     printf("msi32 done: %d failure(s) in %d checks\n", failures, checks);

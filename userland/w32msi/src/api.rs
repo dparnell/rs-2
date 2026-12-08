@@ -89,6 +89,7 @@ unsafe fn persist_arg_a(p: *const u8) -> (usize, Option<Vec<u16>>) {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MsiOpenDatabaseW(path: *const u16, persist: *const u16, out: *mut u32) -> u32 {
+    crate::api("MsiOpenDatabaseW", format_args!("{:x} {:x} {:x}", path as usize, persist as usize, out as usize));
     if out.is_null() {
         return ERROR_INVALID_PARAMETER;
     }
@@ -103,6 +104,7 @@ pub unsafe extern "stdcall" fn MsiOpenDatabaseW(path: *const u16, persist: *cons
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MsiOpenDatabaseA(path: *const u8, persist: *const u8, out: *mut u32) -> u32 {
+    crate::api("MsiOpenDatabaseA", format_args!("{:x} {:x} {:x}", path as usize, persist as usize, out as usize));
     let w = wz(&unsafe { from_a(path) }.unwrap_or_default());
     let (n, p) = unsafe { persist_arg_a(persist) };
     let pp = match &p {
@@ -114,6 +116,7 @@ pub unsafe extern "stdcall" fn MsiOpenDatabaseA(path: *const u8, persist: *const
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn MsiDatabaseCommit(h: u32) -> u32 {
+    crate::api("MsiDatabaseCommit", format_args!("{:x}", h as usize));
     let job = STATE.with(|st| {
         let r = st.db_of(h)?;
         match r {
@@ -143,6 +146,7 @@ pub extern "stdcall" fn MsiDatabaseCommit(h: u32) -> u32 {
 /// MSIDBSTATE_READ 0, MSIDBSTATE_WRITE 1.
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn MsiGetDatabaseState(h: u32) -> i32 {
+    crate::api("MsiGetDatabaseState", format_args!("{:x}", h as usize));
     STATE.with(|st| match st.db_of(h) {
         Some(DbRef::Own(i)) => (st.dbs.get(&i).map(|d| d.mode).unwrap_or(0) != 0) as i32,
         Some(DbRef::Session(_)) => 0,
@@ -171,15 +175,18 @@ fn open_view(h: u32, q: Option<String>, out: *mut u32) -> u32 {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MsiDatabaseOpenViewW(h: u32, q: *const u16, out: *mut u32) -> u32 {
+    crate::api("MsiDatabaseOpenViewW", format_args!("{:x} {:x} {:x}", h as usize, q as usize, out as usize));
     open_view(h, unsafe { from_w(q) }, out)
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MsiDatabaseOpenViewA(h: u32, q: *const u8, out: *mut u32) -> u32 {
+    crate::api("MsiDatabaseOpenViewA", format_args!("{:x} {:x} {:x}", h as usize, q as usize, out as usize));
     open_view(h, unsafe { from_a(q) }, out)
 }
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn MsiViewExecute(hv: u32, hrec: u32) -> u32 {
+    crate::api("MsiViewExecute", format_args!("{:x} {:x}", hv as usize, hrec as usize));
     STATE.with(|st| {
         let params: Vec<Value> = match st.record(hrec) {
             Some(r) => r.fields.iter().skip(1).cloned().collect(),
@@ -200,6 +207,7 @@ pub extern "stdcall" fn MsiViewExecute(hv: u32, hrec: u32) -> u32 {
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn MsiViewFetch(hv: u32, out: *mut u32) -> u32 {
+    crate::api("MsiViewFetch", format_args!("{:x} {:x}", hv as usize, out as usize));
     if out.is_null() {
         return ERROR_INVALID_PARAMETER;
     }
@@ -238,6 +246,7 @@ pub extern "stdcall" fn MsiViewFetch(hv: u32, out: *mut u32) -> u32 {
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn MsiViewClose(hv: u32) -> u32 {
+    crate::api("MsiViewClose", format_args!("{:x}", hv as usize));
     STATE.with(|st| match st.handles.get_mut(&hv) {
         Some(Obj::View { view, .. }) => {
             view.executed = false;
@@ -250,6 +259,7 @@ pub extern "stdcall" fn MsiViewClose(hv: u32) -> u32 {
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn MsiViewModify(hv: u32, mode: i32, hrec: u32) -> u32 {
+    crate::api("MsiViewModify", format_args!("{:x} {:x} {:x}", hv as usize, mode as usize, hrec as usize));
     STATE.with(|st| {
         let Some(mut rec) = st.record(hrec).cloned() else { return ERROR_INVALID_HANDLE };
         let Some(Obj::View { db, .. }) = st.handles.get(&hv) else { return ERROR_INVALID_HANDLE };
@@ -291,6 +301,7 @@ pub extern "stdcall" fn MsiViewModify(hv: u32, mode: i32, hrec: u32) -> u32 {
 /// MSICOLINFO_NAMES 0, MSICOLINFO_TYPES 1.
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn MsiViewGetColumnInfo(hv: u32, kind: u32, out: *mut u32) -> u32 {
+    crate::api("MsiViewGetColumnInfo", format_args!("{:x} {:x} {:x}", hv as usize, kind as usize, out as usize));
     if out.is_null() || kind > 1 {
         return ERROR_INVALID_PARAMETER;
     }
@@ -322,6 +333,7 @@ fn col_type_text(c: &msi::db::Column) -> String {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MsiViewGetErrorW(hv: u32, buf: *mut u16, pcch: *mut u32) -> i32 {
+    crate::api("MsiViewGetErrorW", format_args!("{:x} {:x} {:x}", hv as usize, buf as usize, pcch as usize));
     let (e, col) = STATE.with(|st| match st.handles.get(&hv) {
         Some(Obj::View { error, .. }) => error.clone().unwrap_or((0, String::new())),
         _ => (u32::MAX, String::new()),
@@ -334,6 +346,7 @@ pub unsafe extern "stdcall" fn MsiViewGetErrorW(hv: u32, buf: *mut u16, pcch: *m
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MsiViewGetErrorA(hv: u32, buf: *mut u8, pcch: *mut u32) -> i32 {
+    crate::api("MsiViewGetErrorA", format_args!("{:x} {:x} {:x}", hv as usize, buf as usize, pcch as usize));
     let (e, col) = STATE.with(|st| match st.handles.get(&hv) {
         Some(Obj::View { error, .. }) => error.clone().unwrap_or((0, String::new())),
         _ => (u32::MAX, String::new()),
@@ -368,10 +381,12 @@ fn primary_keys(h: u32, table: Option<String>, out: *mut u32) -> u32 {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MsiDatabaseGetPrimaryKeysW(h: u32, t: *const u16, out: *mut u32) -> u32 {
+    crate::api("MsiDatabaseGetPrimaryKeysW", format_args!("{:x} {:x} {:x}", h as usize, t as usize, out as usize));
     primary_keys(h, unsafe { from_w(t) }, out)
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MsiDatabaseGetPrimaryKeysA(h: u32, t: *const u8, out: *mut u32) -> u32 {
+    crate::api("MsiDatabaseGetPrimaryKeysA", format_args!("{:x} {:x} {:x}", h as usize, t as usize, out as usize));
     primary_keys(h, unsafe { from_a(t) }, out)
 }
 
@@ -389,10 +404,12 @@ fn persistent(h: u32, t: Option<String>) -> i32 {
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MsiDatabaseIsTablePersistentW(h: u32, t: *const u16) -> i32 {
+    crate::api("MsiDatabaseIsTablePersistentW", format_args!("{:x} {:x}", h as usize, t as usize));
     persistent(h, unsafe { from_w(t) })
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MsiDatabaseIsTablePersistentA(h: u32, t: *const u8) -> i32 {
+    crate::api("MsiDatabaseIsTablePersistentA", format_args!("{:x} {:x}", h as usize, t as usize));
     persistent(h, unsafe { from_a(t) })
 }
 
@@ -404,10 +421,12 @@ fn apply_transform(_h: u32, path: Option<String>, _cond: i32) -> u32 {
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MsiDatabaseApplyTransformW(h: u32, p: *const u16, cond: i32) -> u32 {
+    crate::api("MsiDatabaseApplyTransformW", format_args!("{:x} {:x} {:x}", h as usize, p as usize, cond as usize));
     apply_transform(h, unsafe { from_w(p) }, cond)
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MsiDatabaseApplyTransformA(h: u32, p: *const u8, cond: i32) -> u32 {
+    crate::api("MsiDatabaseApplyTransformA", format_args!("{:x} {:x} {:x}", h as usize, p as usize, cond as usize));
     apply_transform(h, unsafe { from_a(p) }, cond)
 }
 
@@ -415,6 +434,7 @@ pub unsafe extern "stdcall" fn MsiDatabaseApplyTransformA(h: u32, p: *const u8, 
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn MsiCreateRecord(n: u32) -> u32 {
+    crate::api("MsiCreateRecord", format_args!("{:x}", n as usize));
     if n > 65535 {
         return 0;
     }
@@ -423,11 +443,13 @@ pub extern "stdcall" fn MsiCreateRecord(n: u32) -> u32 {
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn MsiRecordGetFieldCount(h: u32) -> u32 {
+    crate::api("MsiRecordGetFieldCount", format_args!("{:x}", h as usize));
     STATE.with(|st| st.record(h).map(|r| r.count() as u32).unwrap_or(u32::MAX))
 }
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn MsiRecordGetInteger(h: u32, f: u32) -> i32 {
+    crate::api("MsiRecordGetInteger", format_args!("{:x} {:x}", h as usize, f as usize));
     STATE.with(|st| match st.record(h).map(|r| r.get(f as usize).clone()) {
         Some(Value::Int(i)) => i,
         Some(Value::Str(s)) => s.trim().parse().unwrap_or(MSI_NULL_INTEGER),
@@ -449,6 +471,7 @@ fn record_text(h: u32, f: u32) -> Result<String, u32> {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MsiRecordGetStringW(h: u32, f: u32, buf: *mut u16, pcch: *mut u32) -> u32 {
+    crate::api("MsiRecordGetStringW", format_args!("{:x} {:x} {:x} {:x}", h as usize, f as usize, buf as usize, pcch as usize));
     match record_text(h, f) {
         Ok(s) => unsafe { out_w(&s, buf, pcch) },
         Err(e) => e,
@@ -456,6 +479,7 @@ pub unsafe extern "stdcall" fn MsiRecordGetStringW(h: u32, f: u32, buf: *mut u16
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MsiRecordGetStringA(h: u32, f: u32, buf: *mut u8, pcch: *mut u32) -> u32 {
+    crate::api("MsiRecordGetStringA", format_args!("{:x} {:x} {:x} {:x}", h as usize, f as usize, buf as usize, pcch as usize));
     match record_text(h, f) {
         Ok(s) => unsafe { out_a(&s, buf, pcch) },
         Err(e) => e,
@@ -473,21 +497,25 @@ fn set_field(h: u32, f: u32, v: Value) -> u32 {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MsiRecordSetStringW(h: u32, f: u32, s: *const u16) -> u32 {
+    crate::api("MsiRecordSetStringW", format_args!("{:x} {:x} {:x}", h as usize, f as usize, s as usize));
     let v = unsafe { from_w(s) }.filter(|s| !s.is_empty()).map(Value::Str).unwrap_or(Value::Null);
     set_field(h, f, v)
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MsiRecordSetStringA(h: u32, f: u32, s: *const u8) -> u32 {
+    crate::api("MsiRecordSetStringA", format_args!("{:x} {:x} {:x}", h as usize, f as usize, s as usize));
     let v = unsafe { from_a(s) }.filter(|s| !s.is_empty()).map(Value::Str).unwrap_or(Value::Null);
     set_field(h, f, v)
 }
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn MsiRecordSetInteger(h: u32, f: u32, i: i32) -> u32 {
+    crate::api("MsiRecordSetInteger", format_args!("{:x} {:x} {:x}", h as usize, f as usize, i as usize));
     set_field(h, f, if i == MSI_NULL_INTEGER { Value::Null } else { Value::Int(i) })
 }
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn MsiRecordIsNull(h: u32, f: u32) -> i32 {
+    crate::api("MsiRecordIsNull", format_args!("{:x} {:x}", h as usize, f as usize));
     STATE.with(|st| match st.record(h) {
         Some(r) => (f as usize > r.count() || r.get(f as usize).is_null()) as i32,
         None => 0,
@@ -496,6 +524,7 @@ pub extern "stdcall" fn MsiRecordIsNull(h: u32, f: u32) -> i32 {
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn MsiRecordDataSize(h: u32, f: u32) -> u32 {
+    crate::api("MsiRecordDataSize", format_args!("{:x} {:x}", h as usize, f as usize));
     STATE.with(|st| match st.record(h) {
         Some(r) => match r.get(f as usize) {
             Value::Null => 0,
@@ -509,6 +538,7 @@ pub extern "stdcall" fn MsiRecordDataSize(h: u32, f: u32) -> u32 {
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn MsiRecordClearData(h: u32) -> u32 {
+    crate::api("MsiRecordClearData", format_args!("{:x}", h as usize));
     STATE.with(|st| match st.record(h) {
         Some(r) => {
             for f in r.fields.iter_mut() {
@@ -524,6 +554,7 @@ pub extern "stdcall" fn MsiRecordClearData(h: u32) -> u32 {
 /// MsiRecordReadStream: reads on from where the last read ended.
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MsiRecordReadStream(h: u32, f: u32, buf: *mut u8, pcb: *mut u32) -> u32 {
+    crate::api("MsiRecordReadStream", format_args!("{:x} {:x} {:x} {:x}", h as usize, f as usize, buf as usize, pcb as usize));
     if pcb.is_null() {
         return ERROR_INVALID_PARAMETER;
     }
@@ -570,10 +601,12 @@ fn set_stream(h: u32, f: u32, path: Option<String>) -> u32 {
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MsiRecordSetStreamW(h: u32, f: u32, p: *const u16) -> u32 {
+    crate::api("MsiRecordSetStreamW", format_args!("{:x} {:x} {:x}", h as usize, f as usize, p as usize));
     set_stream(h, f, unsafe { from_w(p) })
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MsiRecordSetStreamA(h: u32, f: u32, p: *const u8) -> u32 {
+    crate::api("MsiRecordSetStreamA", format_args!("{:x} {:x} {:x}", h as usize, f as usize, p as usize));
     set_stream(h, f, unsafe { from_a(p) })
 }
 
@@ -589,6 +622,7 @@ fn format_record(hinstall: u32, hrec: u32) -> Result<String, u32> {
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MsiFormatRecordW(hi: u32, hr: u32, buf: *mut u16, pcch: *mut u32) -> u32 {
+    crate::api("MsiFormatRecordW", format_args!("{:x} {:x} {:x} {:x}", hi as usize, hr as usize, buf as usize, pcch as usize));
     match format_record(hi, hr) {
         Ok(s) => unsafe { out_w(&s, buf, pcch) },
         Err(e) => e,
@@ -596,6 +630,7 @@ pub unsafe extern "stdcall" fn MsiFormatRecordW(hi: u32, hr: u32, buf: *mut u16,
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MsiFormatRecordA(hi: u32, hr: u32, buf: *mut u8, pcch: *mut u32) -> u32 {
+    crate::api("MsiFormatRecordA", format_args!("{:x} {:x} {:x} {:x}", hi as usize, hr as usize, buf as usize, pcch as usize));
     match format_record(hi, hr) {
         Ok(s) => unsafe { out_a(&s, buf, pcch) },
         Err(e) => e,
@@ -604,6 +639,7 @@ pub unsafe extern "stdcall" fn MsiFormatRecordA(hi: u32, hr: u32, buf: *mut u8, 
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn MsiGetLastErrorRecord() -> u32 {
+    crate::api("MsiGetLastErrorRecord", format_args!(""));
     STATE.with(|st| match st.last_error.take() {
         Some(r) => st.add(Obj::Record(r)),
         None => 0,
@@ -638,15 +674,18 @@ fn summary(hdb: u32, path: Option<String>, _updates: u32, out: *mut u32) -> u32 
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MsiGetSummaryInformationW(hdb: u32, p: *const u16, n: u32, out: *mut u32) -> u32 {
+    crate::api("MsiGetSummaryInformationW", format_args!("{:x} {:x} {:x} {:x}", hdb as usize, p as usize, n as usize, out as usize));
     summary(hdb, unsafe { from_w(p) }, n, out)
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MsiGetSummaryInformationA(hdb: u32, p: *const u8, n: u32, out: *mut u32) -> u32 {
+    crate::api("MsiGetSummaryInformationA", format_args!("{:x} {:x} {:x} {:x}", hdb as usize, p as usize, n as usize, out as usize));
     summary(hdb, unsafe { from_a(p) }, n, out)
 }
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn MsiSummaryInfoGetPropertyCount(h: u32, n: *mut u32) -> u32 {
+    crate::api("MsiSummaryInfoGetPropertyCount", format_args!("{:x} {:x}", h as usize, n as usize));
     STATE.with(|st| match st.handles.get(&h) {
         Some(Obj::Summary { sum, .. }) => {
             if !n.is_null() {
@@ -707,6 +746,7 @@ unsafe fn summary_out(p: Option<Prop>, ty: *mut u32, int: *mut i32, ft: *mut u64
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MsiSummaryInfoGetPropertyW(h: u32, pid: u32, ty: *mut u32, int: *mut i32, ft: *mut u64, buf: *mut u16, pcch: *mut u32) -> u32 {
+    crate::api("MsiSummaryInfoGetPropertyW", format_args!("{:x} {:x} {:x} {:x} {:x} {:x} {:x}", h as usize, pid as usize, ty as usize, int as usize, ft as usize, buf as usize, pcch as usize));
     match summary_get(h, pid) {
         Ok(p) => match unsafe { summary_out(p, ty, int, ft) } {
             Some(s) => unsafe { out_w(&s, buf, pcch) },
@@ -717,6 +757,7 @@ pub unsafe extern "stdcall" fn MsiSummaryInfoGetPropertyW(h: u32, pid: u32, ty: 
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MsiSummaryInfoGetPropertyA(h: u32, pid: u32, ty: *mut u32, int: *mut i32, ft: *mut u64, buf: *mut u8, pcch: *mut u32) -> u32 {
+    crate::api("MsiSummaryInfoGetPropertyA", format_args!("{:x} {:x} {:x} {:x} {:x} {:x} {:x}", h as usize, pid as usize, ty as usize, int as usize, ft as usize, buf as usize, pcch as usize));
     match summary_get(h, pid) {
         Ok(p) => match unsafe { summary_out(p, ty, int, ft) } {
             Some(s) => unsafe { out_a(&s, buf, pcch) },
@@ -744,15 +785,18 @@ fn summary_set(h: u32, pid: u32, ty: u32, int: i32, ft: *const u64, s: Option<St
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MsiSummaryInfoSetPropertyW(h: u32, pid: u32, ty: u32, int: i32, ft: *const u64, s: *const u16) -> u32 {
+    crate::api("MsiSummaryInfoSetPropertyW", format_args!("{:x} {:x} {:x} {:x} {:x} {:x}", h as usize, pid as usize, ty as usize, int as usize, ft as usize, s as usize));
     summary_set(h, pid, ty, int, ft, unsafe { from_w(s) })
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MsiSummaryInfoSetPropertyA(h: u32, pid: u32, ty: u32, int: i32, ft: *const u64, s: *const u8) -> u32 {
+    crate::api("MsiSummaryInfoSetPropertyA", format_args!("{:x} {:x} {:x} {:x} {:x} {:x}", h as usize, pid as usize, ty as usize, int as usize, ft as usize, s as usize));
     summary_set(h, pid, ty, int, ft, unsafe { from_a(s) })
 }
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn MsiSummaryInfoPersist(h: u32) -> u32 {
+    crate::api("MsiSummaryInfoPersist", format_args!("{:x}", h as usize));
     STATE.with(|st| {
         let (db, sum) = match st.handles.get(&h) {
             Some(Obj::Summary { db, sum }) => (*db, sum.clone()),
@@ -802,10 +846,12 @@ fn export(h: u32, table: Option<String>, folder: Option<String>, file: Option<St
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MsiDatabaseExportW(h: u32, t: *const u16, d: *const u16, f: *const u16) -> u32 {
+    crate::api("MsiDatabaseExportW", format_args!("{:x} {:x} {:x} {:x}", h as usize, t as usize, d as usize, f as usize));
     export(h, unsafe { from_w(t) }, unsafe { from_w(d) }, unsafe { from_w(f) })
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MsiDatabaseExportA(h: u32, t: *const u8, d: *const u8, f: *const u8) -> u32 {
+    crate::api("MsiDatabaseExportA", format_args!("{:x} {:x} {:x} {:x}", h as usize, t as usize, d as usize, f as usize));
     export(h, unsafe { from_a(t) }, unsafe { from_a(d) }, unsafe { from_a(f) })
 }
 
