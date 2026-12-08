@@ -762,6 +762,19 @@ pub fn on_libpath(name: &str) -> bool {
     search_dirs().iter().any(|d| exists(&alloc::format!("{}\\{}", d.trim_end_matches('\\'), file)))
 }
 
+/// A program's or DLL's file: its image without a large PE file's
+/// overlay (see `load_module_file`).
+pub fn read_module_file(path: &str) -> Option<Arc<[u8]>> {
+    load_module_file(path).ok()
+}
+
+/// Bytes of a file from `off` into `buf`: how many were read.
+pub fn read_at(path: &str, off: u64, buf: &mut [u8]) -> Result<usize, u32> {
+    let empty: [String; 26] = Default::default();
+    let p = path::canonical(path, 2, &empty)?;
+    fs_of(&p)?.open(&p.rel())?.read(off, buf)
+}
+
 /// [`read_file`], saying why it failed.
 fn load_file(path: &str) -> Result<Arc<[u8]>, u32> {
     let empty: [String; 26] = Default::default();
@@ -774,6 +787,77 @@ fn load_file(path: &str) -> Result<Arc<[u8]>, u32> {
         return Ok(Arc::from(&a[..n]));
     }
     Ok(a)
+}
+
+/// A module's file, as [`load_file`] but, for a large PE file, without
+/// its overlay (what follows the sections) and without the raw data of
+/// its huge sections: installers carry their payload so (Oracle's JDK 8
+/// setup is a 207 MB EXE, 197 MB of it in .rsrc), and the kernel's heap
+/// would not hold it. A section left out keeps its place in memory with
+/// no file data (raw size and offset 0) in the copy's header; the loader
+/// reads it from the file into the process (peload's `stream_sections`).
+fn load_module_file(path: &str) -> Result<Arc<[u8]>, u32> {
+    let empty: [String; 26] = Default::default();
+    let p = path::canonical(path, 2, &empty)?;
+    let f = fs_of(&p)?.open(&p.rel())?;
+    let size = f.size();
+    if size > LARGE_MODULE {
+        let mut h = alloc::vec![0u8; 64 << 10];
+        let n = f.read(0, &mut h)?;
+        h.truncate(n);
+        if let Some(a) = compact_pe(&*f, &h) {
+            return Ok(a);
+        }
+    }
+    let mut a: Arc<[u8]> = unsafe { Arc::<[u8]>::new_zeroed_slice(size as usize).assume_init() };
+    let n = f.read(0, Arc::get_mut(&mut a).unwrap())?;
+    if n < a.len() {
+        return Ok(Arc::from(&a[..n]));
+    }
+    Ok(a)
+}
+
+/// A module file larger than this is read without its overlay and huge
+/// sections.
+const LARGE_MODULE: u64 = 8 << 20;
+/// A section whose raw data is larger than this is left in the file.
+pub const HUGE_SECTION: u32 = 4 << 20;
+
+/// The compacted copy of a large PE file (see `load_module_file`): its
+/// headers, then the raw data of each section not huge, one after another
+/// (the section table says where). None: not a PE file.
+fn compact_pe(f: &dyn FsFile, h: &[u8]) -> Option<Arc<[u8]>> {
+    let u16_at = |o: usize| h.get(o..o + 2).map(|b| u16::from_le_bytes([b[0], b[1]]));
+    let u32_at = |o: usize| h.get(o..o + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    if h.get(..2)? != b"MZ" {
+        return None;
+    }
+    let pe = u32_at(0x3c)? as usize;
+    if h.get(pe..pe + 4)? != b"PE\0\0" {
+        return None;
+    }
+    let nsec = u16_at(pe + 6)? as usize;
+    let opt = pe + 24;
+    let table = opt + u16_at(pe + 20)? as usize;
+    let headers = (u32_at(opt + 60)? as usize).max(table + 40 * nsec);
+    let mut out: Vec<u8> = h.get(..headers)?.to_vec();
+    for i in 0..nsec {
+        let s = table + 40 * i;
+        let (raw, at) = (u32_at(s + 16)?, u32_at(s + 20)?);
+        let (new_raw, new_at) = if raw == 0 || at == 0 || raw > HUGE_SECTION {
+            (0u32, 0u32)
+        } else {
+            out.resize(out.len().next_multiple_of(512), 0);
+            let start = out.len();
+            out.resize(start + raw as usize, 0);
+            let n = f.read(at as u64, &mut out[start..]).ok()?;
+            out.truncate(start + n);
+            (n as u32, start as u32)
+        };
+        out[s + 16..s + 20].copy_from_slice(&new_raw.to_le_bytes());
+        out[s + 20..s + 24].copy_from_slice(&new_at.to_le_bytes());
+    }
+    Some(Arc::from(out))
 }
 
 /// Create or replace a whole file given a fully qualified path.
@@ -856,12 +940,12 @@ pub fn find_module(name: &str) -> Result<(String, Arc<[u8]>), u32> {
     const NOT_FOUND: u32 = 2;
     let has_path = name.contains(['\\', '/', ':']);
     if has_path {
-        return load_file(name).map(|d| (name.to_string(), d)).map_err(|e| if not_here(e) { NOT_FOUND } else { e });
+        return load_module_file(name).map(|d| (name.to_string(), d)).map_err(|e| if not_here(e) { NOT_FOUND } else { e });
     }
     let file = if name.contains('.') { name.to_string() } else { alloc::format!("{name}.DLL") };
     for dir in search_dirs() {
         let full = alloc::format!("{}\\{}", dir.trim_end_matches('\\'), file);
-        match load_file(&full) {
+        match load_module_file(&full) {
             Ok(d) => return Ok((full.to_ascii_uppercase(), d)),
             Err(e) if !not_here(e) => return Err(e),
             Err(_) => {}

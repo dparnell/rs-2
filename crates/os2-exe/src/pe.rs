@@ -300,7 +300,13 @@ impl<'a> Module<'a> {
     /// their RVAs, uninitialised parts zero), `image_size` bytes rounded
     /// up to pages.
     pub fn image(&self) -> Result<Vec<u8>, Error> {
-        let size = (self.header.image_size as usize).next_multiple_of(0x1000);
+        self.image_below(self.header.image_size)
+    }
+
+    /// [`Module::image`] up to `limit` (an RVA): what is above it is left
+    /// out (a loader that puts a huge section in place itself).
+    pub fn image_below(&self, limit: u32) -> Result<Vec<u8>, Error> {
+        let size = (limit.min(self.header.image_size) as usize).next_multiple_of(0x1000);
         let mut img = alloc::vec![0u8; size];
         let hs = (self.header.headers_size as usize).min(self.data.len()).min(size);
         img[..hs].copy_from_slice(&self.data[..hs]);

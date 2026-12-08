@@ -45,7 +45,7 @@ fn load_name(path: &str, dll: &str) -> String {
     let file = if dll.contains('.') { dll.to_string() } else { alloc::format!("{dll}.DLL") };
     if !dir.is_empty() && super::find_loaded_dll(&mapped).is_none() {
         let f = alloc::format!("{dir}{file}");
-        if crate::fs::read_file(&f).is_some() {
+        if crate::fs::exists(&f) {
             return f;
         }
     }
@@ -87,8 +87,12 @@ pub fn load(
     if h.is_dll() != dll {
         return Err(err::INVALID_MODULETYPE);
     }
-    let mut img = m.image().map_err(|_| err::BAD_EXE_FORMAT)?;
-    let size = img.len() as u32;
+    // Sections the file system left in the file (see fs::load_module_file):
+    // the image is built below the first, they are read in when placed.
+    let streamed = if dll { Vec::new() } else { streamed_sections(path, &m) };
+    let cut = streamed.iter().map(|s| s.0).min().unwrap_or(h.image_size);
+    let mut img = m.image_below(cut).map_err(|_| err::BAD_EXE_FORMAT)?;
+    let size = (h.image_size as usize).next_multiple_of(0x1000) as u32;
     let relocs = m.relocations().map_err(|_| err::BAD_EXE_FORMAT)?;
     let movable = !h.relocs_stripped() && !relocs.is_empty();
 
@@ -249,6 +253,10 @@ pub fn load(
         if !sp.poke_bytes(base, &img) {
             return Err(err::NOT_ENOUGH_MEMORY);
         }
+        if !streamed.is_empty() {
+            drop(img);
+            place_above(path, sp, base, cut, &m, &data, &streamed)?;
+        }
     }
     let _ = PAGE;
 
@@ -281,6 +289,68 @@ pub fn load(
         tls: Default::default(),
         image: Some(data.clone()),
     }))
+}
+
+/// The sections of a large PE file whose data the file system left in the
+/// file: (RVA, file offset, raw size), from the file's own section table.
+fn streamed_sections(path: &str, m: &pe::Module) -> Vec<(u32, u32, u32)> {
+    if !m.sections.iter().any(|s| s.raw_size == 0 && s.virtual_size > crate::fs::HUGE_SECTION) {
+        return Vec::new();
+    }
+    let mut h = alloc::vec![0u8; 64 << 10];
+    let Ok(n) = crate::fs::read_at(path, 0, &mut h) else { return Vec::new() };
+    h.truncate(n);
+    let u16_at = |o: usize| h.get(o..o + 2).map(|b| u16::from_le_bytes([b[0], b[1]]) as usize).unwrap_or(0);
+    let u32_at = |o: usize| h.get(o..o + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])).unwrap_or(0);
+    let pe = u32_at(0x3c) as usize;
+    let table = pe + 24 + u16_at(pe + 20);
+    let mut out = Vec::new();
+    for (i, s) in m.sections.iter().enumerate() {
+        let e = table + 40 * i;
+        let (raw, at) = (u32_at(e + 16), u32_at(e + 20));
+        if s.raw_size == 0 && raw > crate::fs::HUGE_SECTION && at != 0 {
+            out.push((s.rva, at, raw.min(s.virtual_size.max(raw))));
+        }
+    }
+    out
+}
+
+/// A program's sections at or above RVA `cut`: those whose data the
+/// compacted file holds from it, those left in the file from the file in
+/// pieces (so the kernel never holds them whole).
+fn place_above(
+    path: &str,
+    sp: &mut AddressSpace,
+    base: u32,
+    cut: u32,
+    m: &pe::Module,
+    data: &[u8],
+    streamed: &[(u32, u32, u32)],
+) -> Result<(), u32> {
+    for s in m.sections.iter().filter(|s| s.rva >= cut && s.raw_size != 0) {
+        let n = s.raw_size.min(s.virtual_size.max(s.raw_size)) as usize;
+        let Some(b) = data.get(s.raw_offset as usize..s.raw_offset as usize + n) else { continue };
+        if !sp.poke_bytes(base + s.rva, b) {
+            return Err(err::NOT_ENOUGH_MEMORY);
+        }
+    }
+    let mut buf = alloc::vec![0u8; 1 << 20];
+    for &(rva, at, raw) in streamed {
+        let mut done = 0u32;
+        while done < raw {
+            let want = ((raw - done) as usize).min(buf.len());
+            let n = crate::fs::read_at(path, (at + done) as u64, &mut buf[..want]).map_err(|_| err::BAD_EXE_FORMAT)?;
+            if n == 0 {
+                break;
+            }
+            if !sp.poke_bytes(base + rva + done, &buf[..n]) {
+                return Err(err::NOT_ENOUGH_MEMORY);
+            }
+            done += n as u32;
+        }
+        crate::trace!("loader: {path}: read {done:#x} bytes of a section at {rva:#x} from the file");
+    }
+    Ok(())
 }
 
 /// W32STUB's stub for function `name` of system DLL `dll`, loading

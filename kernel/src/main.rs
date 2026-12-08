@@ -238,7 +238,7 @@ pub mod boot {
         }
         for dir in ["C:\\", "C:\\OS2\\", "C:\\RS2\\"] {
             let full = alloc::format!("{dir}{p}");
-            if crate::fs::read_file(&full).is_some() {
+            if crate::fs::exists(&full) {
                 return full;
             }
         }
