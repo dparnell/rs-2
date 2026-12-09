@@ -18,6 +18,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use rs2_ddk::{AudioInOps, AudioOutOps, BlockOps, DisplayOps, GpuOps, InputOps, IrqHandler, IrqInfo, NicOps, PciDevice, RxSink, ThreadEntry, WlanBss, WlanKey, WlanOps, WlanResult};
 
 pub mod gpu;
+pub mod svga3d;
 
 use crate::drivers::pci;
 use crate::kmod::{gate_of, Gate};
@@ -102,6 +103,8 @@ exports! {
     ddk_wlan_register,
     ddk_wlan_kick,
     ddk_wlan_log,
+    ddk_svga3d_register,
+    ddk_display_framebuffer,
 }
 
 /// The address of export `name`, for the module loader.
@@ -781,8 +784,7 @@ unsafe extern "C" fn ddk_display_register(ops: *const DisplayOps, ctx: *mut c_vo
         crate::println!("ddk: display_register: the table is not a module's");
         return false;
     };
-    use crate::drivers::{svga, virtio::gpu};
-    if gpu::present() || svga::present() {
+    if crate::drivers::virtio::gpu::present() {
         crate::println!("ddk: display_register: a built-in display driver runs");
         return false;
     }
@@ -793,7 +795,9 @@ unsafe extern "C" fn ddk_display_register(ops: *const DisplayOps, ctx: *mut c_vo
     }
     DISPLAY_UPDATES.store(ops.update.is_some(), Ordering::Relaxed);
     *d = Some(ModuleDisplay { ops, ctx: ctx as usize, gate });
+    drop(d);
     crate::println!("ddk: module display driver");
+    crate::display::driver_added();
     true
 }
 
@@ -1048,6 +1052,7 @@ unsafe extern "C" fn ddk_gpu_register(ops: *const GpuOps, ctx: *mut c_void) -> b
 /// input devices go (the screen keeps the framebuffer it has).
 pub fn detach_owner(id: u32) {
     gpu::detach_owner(id);
+    svga3d::detach_owner(id);
     let mut d = DISPLAY.lock();
     if d.as_ref().is_some_and(|d| d.gate.id == id) {
         *d = None;
@@ -1281,6 +1286,31 @@ unsafe extern "C" fn ddk_wlan_register(ops: *const WlanOps, ctx: *mut c_void) ->
 
 extern "C" fn ddk_wlan_kick() {
     crate::net::wlan::kick();
+}
+
+unsafe extern "C" fn ddk_display_framebuffer(fb: *const rs2_ddk::Framebuffer) -> bool {
+    if fb.is_null() || DISPLAY.lock().is_some() || crate::drivers::virtio::gpu::present() {
+        return false;
+    }
+    let fb = unsafe { *fb };
+    let top = crate::screen::framebuffer().map_or(0, |f| f.base + f.size).max(4 << 30);
+    let end = fb.base + fb.stride as u64 * 4 * fb.height as u64;
+    if fb.width == 0 || fb.height == 0 || fb.stride < fb.width || end > top || end > fb.base + fb.size || fb.format > 1 {
+        crate::println!("ddk: display_framebuffer: not usable ({fb:?})");
+        return false;
+    }
+    crate::display::framebuffer_replaced(bootinfo::Framebuffer {
+        base: fb.base,
+        size: fb.size,
+        width: fb.width,
+        height: fb.height,
+        stride: fb.stride,
+        format: fb.format,
+    })
+}
+
+unsafe extern "C" fn ddk_svga3d_register(ops: *const rs2_ddk::Svga3dOps, ctx: *mut c_void) -> bool {
+    unsafe { svga3d::register(ops, ctx) }
 }
 
 unsafe extern "C" fn ddk_wlan_log(p: *const u8, len: usize) {

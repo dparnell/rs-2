@@ -15,8 +15,8 @@ Both display drivers show 2D only:
   TRANSFER_TO_HOST_2D and RESOURCE_FLUSH on the timer tick.
   It also has virgl 3D for programs (contexts, 3D resources, fenced
   submissions; "Phase 2 so far"), which EGL.DLL's virgl driver uses.
-- VMware SVGA II (`kernel/src/drivers/svga.rs`) sends UPDATE commands
-  through its FIFO.
+- VMware SVGA II (the module `SVGA.KMD`, `modules/svga`) sends UPDATE
+  commands through its FIFO.
 
 PM draws everything with the CPU into a back buffer in RAM
 (`kernel/src/display.rs`), which is copied to the framebuffer when PMWIN
@@ -857,6 +857,8 @@ only, so this is tested on Workstation only (the serial port to a file
 gives the log).
 
 **Brought up (2026-12-02, build 1776).** `kernel/src/drivers/svga3d.rs`
+(since 2026-12-10 `modules/svga/src/svga3d.rs` in `SVGA.KMD`, behind DDK
+1.7's SVGA3D class: docs/MODULES.md, "VMware SVGA II")
 checks the DX path once, when the driver takes the adapter over for PM,
 and logs `svga3d selftest:` lines. On Workstation Pro all of it passed:
 - command-buffer context 0 started through the device context;

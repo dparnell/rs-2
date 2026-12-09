@@ -1046,6 +1046,14 @@ pub mod display {
         }
         /// From the timer interrupt: must not wait.
         fn move_cursor(&self, _x: u32, _y: u32, _visible: bool) {}
+        /// Whether the adapter must be told what changed
+        /// ([`Display::update`]).
+        const UPDATE: bool = false;
+        /// Show the rectangle (`x`, `y`, `w`, `h`) of the framebuffer;
+        /// false: try again later. From the timer interrupt: must not wait.
+        fn update(&self, _x: u32, _y: u32, _w: u32, _h: u32) -> bool {
+            true
+        }
     }
 
     unsafe fn this<'a, D: Display>(ctx: *mut c_void) -> &'a D {
@@ -1101,6 +1109,9 @@ pub mod display {
     unsafe extern "C" fn move_cursor<D: Display>(c: *mut c_void, x: u32, y: u32, visible: bool) {
         unsafe { this::<D>(c) }.move_cursor(x, y, visible)
     }
+    unsafe extern "C" fn update<D: Display>(c: *mut c_void, x: u32, y: u32, w: u32, h: u32) -> bool {
+        unsafe { this::<D>(c) }.update(x, y, w, h)
+    }
 
     /// Hand `display` to the kernel, which keeps it for good. False when
     /// another display driver runs.
@@ -1110,7 +1121,7 @@ pub mod display {
             modes: modes::<D>,
             set_mode: set_mode::<D>,
             pm_area: pm_area::<D>,
-            update: None,
+            update: if D::UPDATE { Some(update::<D>) } else { None },
             define_cursor: if D::CURSOR { Some(define_cursor::<D>) } else { None },
             move_cursor: if D::CURSOR { Some(move_cursor::<D>) } else { None },
             preferred: Some(preferred::<D>),
@@ -1124,6 +1135,119 @@ pub mod display {
             crate::module::keep_registered(ctx as usize, free::<D>);
         } else {
             drop(unsafe { Box::from_raw(ctx as *mut D) });
+        }
+        ok
+    }
+}
+
+/// VMware SVGA3D (DDK 1.7): the device side of the kernel's program
+/// interface (RS2API 713-715). Errors are `SVGA3D_E_*`.
+pub mod svga3d {
+    use alloc::boxed::Box;
+    use alloc::vec::Vec;
+    use core::ffi::c_void;
+
+    pub use crate::{Svga3dInfo, Svga3dSurface, SVGA3D_DX, SVGA3D_E_NO_DEVICE, SVGA3D_E_NO_MEMORY, SVGA3D_E_REFUSED, SVGA3D_E_TIMEOUT, SVGA3D_E_TOO_BIG, SVGA3D_GL43, SVGA3D_SM41, SVGA3D_SM5};
+    use crate::{sys, Svga3dOps};
+
+    pub trait Svga3d: Send + Sync + 'static {
+        /// What the device offers and its device capabilities.
+        fn info(&self) -> (Svga3dInfo, Vec<u32>);
+        /// One command buffer, for DX context `dx`: its fence.
+        fn submit(&self, cmds: &[u8], dx: Option<u32>) -> Result<u32, u32>;
+        fn done_seqno(&self) -> u32;
+        fn last_seqno(&self) -> u32;
+        /// A MOB over `frames`: its id.
+        fn mob_define(&self, frames: &[u64], size: u32) -> Result<u32, u32>;
+        fn mob_destroy(&self, id: u32);
+        fn surface_create(&self, desc: &Svga3dSurface, mob: u32) -> Result<u32, u32>;
+        fn surface_unbind(&self, sid: u32) -> bool;
+        fn surface_destroy(&self, sid: u32);
+        /// A DX context: its id.
+        fn context_create(&self) -> Result<u32, u32>;
+        fn context_destroy(&self, id: u32);
+    }
+
+    unsafe fn this<'a, S: Svga3d>(ctx: *mut c_void) -> &'a S {
+        unsafe { &*(ctx as *const S) }
+    }
+
+    fn out(r: Result<u32, u32>, to: *mut u32) -> u32 {
+        match r {
+            Ok(v) => {
+                unsafe { to.write(v) };
+                0
+            }
+            Err(e) => e,
+        }
+    }
+
+    unsafe extern "C" fn info<S: Svga3d>(c: *mut c_void, o: *mut Svga3dInfo, devcaps: *mut u32, max: usize) {
+        let (i, caps) = unsafe { this::<S>(c) }.info();
+        unsafe { o.write(i) };
+        for (k, v) in caps.iter().take(max).enumerate() {
+            unsafe { devcaps.add(k).write(*v) };
+        }
+    }
+    unsafe extern "C" fn submit<S: Svga3d>(c: *mut c_void, cmds: *const u8, len: usize, dx: u32, seqno: *mut u32) -> u32 {
+        let cmds = if len == 0 { &[][..] } else { unsafe { core::slice::from_raw_parts(cmds, len) } };
+        out(unsafe { this::<S>(c) }.submit(cmds, (dx != u32::MAX).then_some(dx)), seqno)
+    }
+    unsafe extern "C" fn done_seqno<S: Svga3d>(c: *mut c_void) -> u32 {
+        unsafe { this::<S>(c) }.done_seqno()
+    }
+    unsafe extern "C" fn last_seqno<S: Svga3d>(c: *mut c_void) -> u32 {
+        unsafe { this::<S>(c) }.last_seqno()
+    }
+    unsafe extern "C" fn mob_define<S: Svga3d>(c: *mut c_void, frames: *const u64, n: usize, size: u32, id: *mut u32) -> u32 {
+        let frames = if n == 0 { &[][..] } else { unsafe { core::slice::from_raw_parts(frames, n) } };
+        out(unsafe { this::<S>(c) }.mob_define(frames, size), id)
+    }
+    unsafe extern "C" fn mob_destroy<S: Svga3d>(c: *mut c_void, id: u32) {
+        unsafe { this::<S>(c) }.mob_destroy(id)
+    }
+    unsafe extern "C" fn surface_create<S: Svga3d>(c: *mut c_void, d: *const Svga3dSurface, mob: u32, sid: *mut u32) -> u32 {
+        out(unsafe { this::<S>(c) }.surface_create(unsafe { &*d }, mob), sid)
+    }
+    unsafe extern "C" fn surface_unbind<S: Svga3d>(c: *mut c_void, sid: u32) -> bool {
+        unsafe { this::<S>(c) }.surface_unbind(sid)
+    }
+    unsafe extern "C" fn surface_destroy<S: Svga3d>(c: *mut c_void, sid: u32) {
+        unsafe { this::<S>(c) }.surface_destroy(sid)
+    }
+    unsafe extern "C" fn context_create<S: Svga3d>(c: *mut c_void, id: *mut u32) -> u32 {
+        out(unsafe { this::<S>(c) }.context_create(), id)
+    }
+    unsafe extern "C" fn context_destroy<S: Svga3d>(c: *mut c_void, id: u32) {
+        unsafe { this::<S>(c) }.context_destroy(id)
+    }
+
+    /// Hand the device to the kernel, which keeps it until the module is
+    /// unloaded. False when another one is registered.
+    pub fn register<S: Svga3d>(dev: S) -> bool {
+        let ops = Svga3dOps {
+            size: core::mem::size_of::<Svga3dOps>(),
+            info: info::<S>,
+            submit: submit::<S>,
+            done_seqno: done_seqno::<S>,
+            last_seqno: last_seqno::<S>,
+            mob_define: mob_define::<S>,
+            mob_destroy: mob_destroy::<S>,
+            surface_create: surface_create::<S>,
+            surface_unbind: surface_unbind::<S>,
+            surface_destroy: surface_destroy::<S>,
+            context_create: context_create::<S>,
+            context_destroy: context_destroy::<S>,
+        };
+        let ctx = Box::into_raw(Box::new(dev)) as *mut c_void;
+        let ok = unsafe { sys::ddk_svga3d_register(&ops, ctx) };
+        if ok {
+            unsafe fn free<S>(c: usize) {
+                drop(unsafe { Box::from_raw(c as *mut S) });
+            }
+            crate::module::keep_registered(ctx as usize, free::<S>);
+        } else {
+            drop(unsafe { Box::from_raw(ctx as *mut S) });
         }
         ok
     }
@@ -1167,6 +1291,12 @@ pub mod kernel {
     /// Free pages of physical memory.
     pub fn free_pages() -> u64 {
         unsafe { sys::ddk_free_pages() }
+    }
+
+    /// DDK 1.7, from a display driver's `exit`: the adapter shows `fb`
+    /// now; the screens move there.
+    pub fn display_framebuffer(fb: &Framebuffer) -> bool {
+        unsafe { sys::ddk_display_framebuffer(fb) }
     }
 
     /// Change the screen resolution as the display settings do.

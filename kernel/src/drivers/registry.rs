@@ -94,14 +94,6 @@ pub static BUILTIN: &[PciDriver] = &[
         },
     },
     PciDriver {
-        name: "SVGA",
-        matches: |d| (d.vendor, d.device) == (0x15ad, 0x0405),
-        probe: |d, _| {
-            svga::probe(d);
-            true
-        },
-    },
-    PciDriver {
         name: "VBOX",
         matches: vbox::is_vmmdev,
         probe: |d, _| {

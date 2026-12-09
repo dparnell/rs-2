@@ -10,7 +10,9 @@
 //! 2D driver uses). Then it checks the path once ("svga3d selftest:" lines
 //! in the log).
 //!
-//! For programs (api/svga.rs, RS2API 713-715) it keeps:
+//! For programs it is the device behind the kernel's program interface
+//! (RS2API 713-715, `kernel/src/api/svga.rs`), registered as DDK 1.7's
+//! SVGA3D class ([`Device`]); it keeps:
 //! - command buffers on context 0, numbered (the number is the fence): up
 //!   to [`MAX_IN_FLIGHT`] at once, retired in order, polled ([`submit`],
 //!   [`wait`], [`done`]); a buffer the device refuses is logged with the
@@ -24,15 +26,31 @@
 //!
 //! Ids are the device's: a MOB's id is the handle of its buffer in the
 //! program interface, so the commands Mesa writes need no translation.
+//! The MOBs and DX contexts programs make are kept here by id ([`MOBS`],
+//! [`CONTEXTS`]) with their page tables and object tables.
+//!
+//! [`shutdown`] (unloading) waits for the device, clears the object
+//! tables and stops context 0, so that nothing of the programs' memory is
+//! used any more, then frees the driver's memory.
 
-use alloc::collections::VecDeque;
+use alloc::collections::{BTreeMap, VecDeque};
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use crate::api::err;
-use crate::arch::{inl, outl};
-use crate::drivers::virtio::queue::Dma;
-use crate::sync::SpinLock;
+use rs2_ddk::dma::Dma;
+use rs2_ddk::log;
+use rs2_ddk::port::{inl, outl};
+use rs2_ddk::svga3d::{Svga3d, Svga3dInfo, Svga3dSurface};
+use rs2_ddk::sync::SpinLock;
+
+/// Errors (`SVGA3D_E_*`), under the names the kernel's driver used.
+mod err {
+    pub const NOT_SUPPORTED: u32 = rs2_ddk::SVGA3D_E_NO_DEVICE;
+    pub const INVALID_PARAMETER: u32 = rs2_ddk::SVGA3D_E_REFUSED;
+    pub const TOO_BIG: u32 = rs2_ddk::SVGA3D_E_TOO_BIG;
+    pub const NOT_ENOUGH_MEMORY: u32 = rs2_ddk::SVGA3D_E_NO_MEMORY;
+    pub const TIMEOUT: u32 = rs2_ddk::SVGA3D_E_TIMEOUT;
+}
 
 const REG_COMMAND_LOW: u32 = 48;
 const REG_COMMAND_HIGH: u32 = 49;
@@ -68,10 +86,6 @@ pub const MAX_IN_FLIGHT: usize = 8;
 const CB_HEADER: usize = 64;
 
 pub const INVALID_ID: u32 = u32::MAX;
-/// The first SVGA3D command id; lower ones are the FIFO's 2D commands.
-pub const CMD_BASE: u32 = 1040;
-/// One past the last SVGA3D command id (SVGA_3D_CMD_MAX).
-pub const CMD_MAX: u32 = 1303;
 const CMD_DESTROY_GB_MOB: u32 = 1094;
 const CMD_DESTROY_GB_SURFACE: u32 = 1098;
 const CMD_BIND_GB_SURFACE: u32 = 1099;
@@ -246,7 +260,7 @@ fn status_of(mem: &Dma) -> (u32, u32) {
 /// Hand the buffer at `mem` to the device on `context`.
 fn kick(mem: &Dma, context: u32) -> bool {
     let at = mem.addr(0);
-    super::svga::reg_write(&[(REG_COMMAND_HIGH, (at >> 32) as u32), (REG_COMMAND_LOW, at as u32 | context)])
+    crate::reg_write(&[(REG_COMMAND_HIGH, (at >> 32) as u32), (REG_COMMAND_LOW, at as u32 | context)])
 }
 
 /// A device-context command (start or stop a context), waited for.
@@ -258,13 +272,13 @@ fn device_command(words: &[u32]) -> bool {
     if !kick(&mem, CB_CONTEXT_DEVICE) {
         return false;
     }
-    let start = crate::irq::uptime_ms();
+    let start = rs2_ddk::time::uptime_ms();
     loop {
         let (s, _) = status_of(&mem);
         if s != 0 {
             return s == CB_STATUS_COMPLETED;
         }
-        if crate::irq::uptime_ms().saturating_sub(start) > 2000 {
+        if rs2_ddk::time::uptime_ms().saturating_sub(start) > 2000 {
             return false;
         }
         core::hint::spin_loop();
@@ -292,10 +306,10 @@ impl Dev {
                 continue;
             }
             if status == 0 {
-                if crate::irq::uptime_ms().saturating_sub(self.head_since) < LOST_MS {
+                if rs2_ddk::time::uptime_ms().saturating_sub(self.head_since) < LOST_MS {
                     return;
                 }
-                crate::println!("svga3d: command buffer {} lost (no answer in {LOST_MS} ms)", f.seqno);
+                log!("svga3d: command buffer {} lost (no answer in {LOST_MS} ms)", f.seqno);
                 self.last_error = Some((f.seqno, 0, 0));
             } else {
                 let len = unsafe { (f.mem.ptr(20) as *const u32).read_volatile() } as usize;
@@ -304,15 +318,15 @@ impl Dev {
                 } else {
                     0
                 };
-                crate::println!("svga3d: command buffer {} refused: status {status}, at byte {off} (command {id})", f.seqno);
+                log!("svga3d: command buffer {} refused: status {status}, at byte {off} (command {id})", f.seqno);
                 self.last_error = Some((f.seqno, status, id));
             }
             self.retire();
             if !self.flight.is_empty() && !device_command(&[DC_CMD_PREEMPT, CB_CONTEXT_0, 0]) {
-                crate::println!("svga3d: preempting context 0 failed");
+                log!("svga3d: preempting context 0 failed");
             }
             if !start_context_0() {
-                crate::println!("svga3d: command buffer context 0 did not restart");
+                log!("svga3d: command buffer context 0 did not restart");
             }
             for f in &self.flight {
                 if status_of(&f.mem).0 != CB_STATUS_COMPLETED {
@@ -330,7 +344,7 @@ impl Dev {
     fn retire(&mut self) {
         let Some(f) = self.flight.pop_front() else { return };
         self.done_seqno = f.seqno;
-        self.head_since = crate::irq::uptime_ms();
+        self.head_since = rs2_ddk::time::uptime_ms();
         if self.spare.len() < MAX_IN_FLIGHT {
             self.spare.push((f.mem, f.cap));
         }
@@ -366,19 +380,19 @@ fn pause(polls: &mut u32) {
     if *polls < 200 {
         core::hint::spin_loop();
     } else {
-        crate::task::sched::yield_now();
+        rs2_ddk::time::yield_now();
     }
 }
 
 /// Wait up to `ms` for fence `seqno`.
 pub fn wait(seqno: u32, ms: u64) -> bool {
-    let start = crate::irq::uptime_ms();
+    let start = rs2_ddk::time::uptime_ms();
     let mut polls = 0;
     loop {
         if done(seqno) {
             return true;
         }
-        if crate::irq::uptime_ms().saturating_sub(start) >= ms {
+        if rs2_ddk::time::uptime_ms().saturating_sub(start) >= ms {
             return false;
         }
         pause(&mut polls);
@@ -389,14 +403,14 @@ pub fn wait(seqno: u32, ms: u64) -> bool {
 /// DX context `dx` if given: its fence. Waits while the device has
 /// [`MAX_IN_FLIGHT`] buffers.
 pub fn submit(cmds: &[u8], dx: Option<u32>) -> Result<u32, u32> {
-    let start = crate::irq::uptime_ms();
+    let start = rs2_ddk::time::uptime_ms();
     let mut polls = 0;
     loop {
         {
             let mut g = DEV.lock();
             let d = g.as_mut().ok_or(err::NOT_SUPPORTED)?;
             if cmds.len() > d.info.cb_max {
-                return Err(err::INVALID_PARAMETER);
+                return Err(err::TOO_BIG);
             }
             d.poll();
             if d.flight.len() < MAX_IN_FLIGHT {
@@ -413,7 +427,7 @@ pub fn submit(cmds: &[u8], dx: Option<u32>) -> Result<u32, u32> {
                 let seqno = d.next_seqno;
                 d.next_seqno = d.next_seqno.wrapping_add(1);
                 if d.flight.is_empty() {
-                    d.head_since = crate::irq::uptime_ms();
+                    d.head_since = rs2_ddk::time::uptime_ms();
                 }
                 if !kick(&mem, CB_CONTEXT_0) {
                     return Err(err::NOT_SUPPORTED);
@@ -422,7 +436,7 @@ pub fn submit(cmds: &[u8], dx: Option<u32>) -> Result<u32, u32> {
                 return Ok(seqno);
             }
         }
-        if crate::irq::uptime_ms().saturating_sub(start) > LOST_MS * 2 {
+        if rs2_ddk::time::uptime_ms().saturating_sub(start) > LOST_MS * 2 {
             return Err(err::TIMEOUT);
         }
         pause(&mut polls);
@@ -537,7 +551,7 @@ impl Mob {
         if run(&c, None) {
             release_id(OT_MOB, self.id);
         } else {
-            crate::println!("svga3d: MOB {} not destroyed; its id stays used", self.id);
+            log!("svga3d: MOB {} not destroyed; its id stays used", self.id);
         }
     }
 }
@@ -564,18 +578,7 @@ impl KernelMob {
 }
 
 /// A guest-backed surface's description (DRM_VMW_GB_SURFACE_CREATE_EXT).
-pub struct SurfaceDesc {
-    pub flags: u64,
-    pub format: u32,
-    pub mip_levels: u32,
-    pub multisample_count: u32,
-    pub multisample_pattern: u32,
-    pub quality_level: u32,
-    pub autogen_filter: u32,
-    pub size: [u32; 3],
-    pub array_size: u32,
-    pub buffer_byte_stride: u32,
-}
+pub type SurfaceDesc = Svga3dSurface;
 
 /// Define a guest-backed surface (the newest form the device takes) and
 /// bind it to MOB `mob`: its id.
@@ -680,7 +683,7 @@ impl DxContext {
 }
 
 fn check(ok: bool, what: &str) -> bool {
-    crate::println!("svga3d selftest: {}: {what}", if ok { "PASS" } else { "FAIL" });
+    log!("svga3d selftest: {}: {what}", if ok { "PASS" } else { "FAIL" });
     ok
 }
 
@@ -719,7 +722,7 @@ pub fn init(io: u16, caps: u32) {
         cb_max: if cap2 & CAP2_CB_MAX_SIZE_4MB != 0 { 4 << 20 } else { 512 << 10 },
         devcaps,
     };
-    crate::println!(
+    log!(
         "svga3d: DX {}, SM4.1 {}, SM5 {}, GL 4.3 {}; command buffers up to {} KB",
         info.dx,
         info.sm41,
@@ -764,8 +767,118 @@ pub fn init(io: u16, caps: u32) {
         *DEV.lock() = None;
         return;
     }
-    core::mem::forget(tables);
+    *TABLES.lock() = tables;
     selftest();
+    if rs2_ddk::svga3d::register(Device) {
+        log!("svga3d: registered for programs (RS2API 713-715)");
+    }
+}
+
+/// The object tables' memory and page tables (the device's for good, until
+/// [`shutdown`]).
+static TABLES: SpinLock<Vec<(Dma, Vec<Dma>)>> = SpinLock::new(Vec::new());
+/// Programs' MOBs (their page tables) by id.
+static MOBS: SpinLock<BTreeMap<u32, Mob>> = SpinLock::new(BTreeMap::new());
+/// Programs' DX contexts by id.
+static CONTEXTS: SpinLock<BTreeMap<u32, DxContext>> = SpinLock::new(BTreeMap::new());
+
+/// Unloading: wait for the device (a few seconds at most), take the object
+/// tables away and stop context 0; then the memory goes.
+pub fn shutdown() {
+    if DEV.lock().is_none() {
+        return;
+    }
+    wait(last_seqno(), LOST_MS);
+    let mut c = Cmds::default();
+    for &(ty, _, _) in &OTABLES {
+        c.cmd(CMD_SET_OTABLE_BASE64, &[ty, 0, 0, 0, 0, INVALID_ID]);
+    }
+    let ok = run(&c, None);
+    let stopped = device_command(&[DC_CMD_START_STOP_CONTEXT, 0, CB_CONTEXT_0]);
+    log!("svga3d: object tables cleared {}, context 0 stopped {}", ok, stopped);
+    *DEV.lock() = None;
+    MOBS.lock().clear();
+    CONTEXTS.lock().clear();
+    TABLES.lock().clear();
+}
+
+/// The device for the kernel's program interface.
+struct Device;
+
+impl Svga3d for Device {
+    fn info(&self) -> (Svga3dInfo, Vec<u32>) {
+        let Some(i) = info() else { return (Svga3dInfo::default(), Vec::new()) };
+        let flags = [(i.dx, rs2_ddk::SVGA3D_DX), (i.sm41, rs2_ddk::SVGA3D_SM41), (i.sm5, rs2_ddk::SVGA3D_SM5), (i.gl43, rs2_ddk::SVGA3D_GL43)]
+            .iter()
+            .filter(|f| f.0)
+            .fold(0, |a, f| a | f.1);
+        let out = Svga3dInfo {
+            caps: i.caps,
+            cap2: i.cap2,
+            gb_memory: i.gb_memory,
+            cb_max: i.cb_max as u64,
+            mob_max: i.mob_max,
+            flags,
+            devcaps: i.devcaps.len() as u32,
+            _reserved: 0,
+        };
+        (out, i.devcaps)
+    }
+
+    fn submit(&self, cmds: &[u8], dx: Option<u32>) -> Result<u32, u32> {
+        if cmds.is_empty() {
+            return Ok(last_seqno());
+        }
+        submit(cmds, dx)
+    }
+
+    fn done_seqno(&self) -> u32 {
+        done_seqno()
+    }
+
+    fn last_seqno(&self) -> u32 {
+        last_seqno()
+    }
+
+    fn mob_define(&self, frames: &[u64], size: u32) -> Result<u32, u32> {
+        let mob = Mob::define(frames, size).ok_or(err::NOT_ENOUGH_MEMORY)?;
+        let id = mob.id;
+        MOBS.lock().insert(id, mob);
+        Ok(id)
+    }
+
+    fn mob_destroy(&self, id: u32) {
+        let mob = MOBS.lock().remove(&id);
+        if let Some(m) = mob {
+            m.destroy();
+        }
+    }
+
+    fn surface_create(&self, desc: &Svga3dSurface, mob: u32) -> Result<u32, u32> {
+        surface_create(desc, mob)
+    }
+
+    fn surface_unbind(&self, sid: u32) -> bool {
+        surface_unbind(sid)
+    }
+
+    fn surface_destroy(&self, sid: u32) {
+        surface_destroy(sid)
+    }
+
+    fn context_create(&self) -> Result<u32, u32> {
+        let ctx = DxContext::create().ok_or(err::NOT_ENOUGH_MEMORY)?;
+        let id = ctx.id;
+        CONTEXTS.lock().insert(id, ctx);
+        Ok(id)
+    }
+
+    fn context_destroy(&self, id: u32) {
+        let ctx = CONTEXTS.lock().remove(&id);
+        if let Some(c) = ctx {
+            c.destroy();
+        }
+    }
 }
 
 /// Check the path once, through what programs use: a DX context with its
@@ -802,6 +915,7 @@ fn selftest() {
         size: [DIM as u32, DIM as u32, 1],
         array_size: 1,
         buffer_byte_stride: 0,
+        _reserved: 0,
     };
     let Ok(sid) = surface_create(&desc, pixels.mob.id) else {
         check(false, "a 64x64 render target bound to its MOB");
@@ -824,12 +938,12 @@ fn selftest() {
             bad += (!close) as u32;
         }
         let first = unsafe { (pixels.mem.ptr(0) as *const u32).read_volatile() };
-        crate::println!("svga3d selftest: pixel 0 = {first:#010x}, {bad} of {} wrong (want {want:#010x})", DIM * DIM);
+        log!("svga3d selftest: pixel 0 = {first:#010x}, {bad} of {} wrong (want {want:#010x})", DIM * DIM);
         check(bad == 0, "the cleared pixels in guest memory");
     }
     check(surface_unbind(sid), "surface unbound");
     surface_destroy(sid);
     pixels.destroy();
     ctx.destroy();
-    crate::println!("svga3d selftest: done (fence {}); object tables and context 0 stay on for programs", done_seqno());
+    log!("svga3d selftest: done (fence {}); object tables and context 0 stay on for programs", done_seqno());
 }

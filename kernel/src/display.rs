@@ -448,16 +448,17 @@ pub fn display() -> Option<Info> {
     let _g = DISPLAY.get().is_none().then(|| MODE.lock());
     if DISPLAY.get().is_none() {
         // The memory PM draws into: what the display driver offers
-        // (virtio-gpu, VMware SVGA II, whose driver takes the adapter
-        // over now: the framebuffer may move), else a back buffer.
+        // (virtio-gpu, a module's, such as VMware SVGA II's, which takes
+        // the adapter over now: the framebuffer may move), else a back
+        // buffer.
         use crate::ddk::display as module;
-        use crate::drivers::{svga, virtio::gpu};
+        use crate::drivers::virtio::gpu;
         let area = if gpu::present() {
             gpu::pm_area()
         } else if module::present() {
             module::pm_area()
         } else {
-            svga::pm_area()
+            None
         };
         let fb = crate::screen::framebuffer()?;
         // At most a quarter of the free memory.
@@ -533,7 +534,7 @@ pub fn pm_mapped() -> bool {
 pub fn set_mode(width: u32, height: u32) -> bool {
     let _g = MODE.lock();
     use crate::ddk::display as module;
-        use crate::drivers::{svga, virtio::gpu};
+    use crate::drivers::virtio::gpu;
     let (width, height) = match (width, height) {
         (0, 0) if gpu::present() || module::present() => match if gpu::present() { gpu::preferred() } else { module::preferred() } {
             Some(p) => p,
@@ -548,10 +549,8 @@ pub fn set_mode(width: u32, height: u32) -> bool {
     let set = |w, h| {
         if gpu::present() {
             gpu::set_mode(w, h)
-        } else if module::present() {
-            module::set_mode(w, h)
         } else {
-            svga::set_mode(w, h)
+            module::set_mode(w, h)
         }
     };
     if !set(width, height) {
@@ -563,13 +562,42 @@ pub fn set_mode(width: u32, height: u32) -> bool {
             set(old.width, old.height);
             return false;
         }
-        // Keep the pointer on the screen; PM repaints everything.
-        PTR_X.store(PTR_X.load(Ordering::Relaxed).min(width as i32 - 1), Ordering::Relaxed);
-        PTR_Y.store(PTR_Y.load(Ordering::Relaxed).min(height as i32 - 1), Ordering::Relaxed);
-        damage(0, 0, width, height);
-        MODE_GEN.fetch_add(1, Ordering::Relaxed);
-        push(Input { kind: EV_MODE, a: width, b: height, time: crate::irq::uptime_ms() as u32, ..Default::default() });
+        mode_changed(width, height);
     }
+    true
+}
+
+/// PM lays its desktop out again for `width` x `height`.
+fn mode_changed(width: u32, height: u32) {
+    // Keep the pointer on the screen; PM repaints everything.
+    PTR_X.store(PTR_X.load(Ordering::Relaxed).min(width as i32 - 1), Ordering::Relaxed);
+    PTR_Y.store(PTR_Y.load(Ordering::Relaxed).min(height as i32 - 1), Ordering::Relaxed);
+    damage(0, 0, width, height);
+    MODE_GEN.fetch_add(1, Ordering::Relaxed);
+    push(Input { kind: EV_MODE, a: width, b: height, time: crate::irq::uptime_ms() as u32, ..Default::default() });
+}
+
+/// A display driver that was unregistered gave the adapter back in
+/// another mode (VMware SVGA II's legacy mode, which the firmware set):
+/// the screens, and PM, move to `fb`. False if PM's mapping does not
+/// hold it (the screens stay as they were).
+pub fn framebuffer_replaced(fb: bootinfo::Framebuffer) -> bool {
+    let _g = MODE.lock();
+    let Some(old) = crate::screen::framebuffer() else { return false };
+    crate::screen::set_framebuffer(fb);
+    if DISPLAY.get().is_some() {
+        if query().is_none() {
+            crate::println!("display: {}x{} does not fit in PM's mapping", fb.width, fb.height);
+            crate::screen::set_framebuffer(old);
+            return false;
+        }
+        if (old.width, old.height) != (fb.width, fb.height) {
+            mode_changed(fb.width, fb.height);
+        } else if let Some(m) = DISPLAY.get().filter(|m| m.back) {
+            copy_back(m, &fb, (0, 0, fb.width, fb.height));
+        }
+    }
+    crate::println!("display: the screens draw into {}x{} at {:#x} again", fb.width, fb.height, fb.base);
     true
 }
 
@@ -584,14 +612,8 @@ pub fn host_size_changed() {
 /// mapping once PM runs).
 pub fn modes() -> alloc::vec::Vec<(u32, u32)> {
     use crate::ddk::display as module;
-        use crate::drivers::{svga, virtio::gpu};
-    let mut v = if gpu::present() {
-        gpu::modes()
-    } else if module::present() {
-        module::modes()
-    } else {
-        svga::modes()
-    };
+    use crate::drivers::virtio::gpu;
+    let mut v = if gpu::present() { gpu::modes() } else { module::modes() };
     if let Some(m) = DISPLAY.get() {
         if !m.driver {
             v.clear();
@@ -675,14 +697,9 @@ pub fn pointer() -> (i32, i32) {
 /// itself then).
 pub fn define_cursor(w: u32, h: u32, hx: u32, hy: u32, pixels: &[u32]) -> bool {
     use crate::ddk::display as module;
-        use crate::drivers::{svga, virtio::gpu};
-    let ok = if gpu::present() {
-        gpu::define_cursor(w, h, hx, hy, pixels)
-    } else if module::present() {
-        module::define_cursor(w, h, hx, hy, pixels)
-    } else {
-        svga::define_cursor(w, h, hx, hy, pixels)
-    };
+    use crate::drivers::virtio::gpu;
+    *POINTER_SHAPE.lock() = Some((w, h, hx, hy, pixels[..(w * h) as usize].to_vec()));
+    let ok = if gpu::present() { gpu::define_cursor(w, h, hx, hy, pixels) } else { module::define_cursor(w, h, hx, hy, pixels) };
     if ok {
         CURSOR_DEFINED.store(true, Ordering::Relaxed);
         CURSOR.store(true, Ordering::Relaxed);
@@ -717,8 +734,30 @@ pub fn tick() {
     let x = PTR_X.load(Ordering::Relaxed).clamp(0, fb.width as i32 - 1) as u32;
     let y = (fb.height as i32 - 1 - PTR_Y.load(Ordering::Relaxed)).clamp(0, fb.height as i32 - 1) as u32;
     crate::drivers::virtio::gpu::move_cursor(x, y, visible);
-    crate::drivers::svga::move_cursor(x, y, visible);
     crate::ddk::display::move_cursor(x, y, visible);
+}
+
+/// PM's pointer as it last defined it (w, h, hot spot, pixels), for a
+/// display driver that comes later.
+static POINTER_SHAPE: crate::sync::SpinLock<Option<(u32, u32, u32, u32, alloc::vec::Vec<u32>)>> = crate::sync::SpinLock::new(None);
+
+/// A module's display driver was registered: if PM runs, let it take the
+/// adapter over as it would have when PM mapped the screen (its PM area
+/// is not mapped again: PM keeps what it has), and give it PM's pointer.
+pub fn driver_added() {
+    if DISPLAY.get().is_none() {
+        return;
+    }
+    let _ = crate::ddk::display::pm_area();
+    let shape = POINTER_SHAPE.lock().clone();
+    if let Some((w, h, hx, hy, px)) = shape {
+        if crate::ddk::display::define_cursor(w, h, hx, hy, &px) {
+            CURSOR_DEFINED.store(true, Ordering::Relaxed);
+        }
+    }
+    if let Some(fb) = crate::screen::framebuffer() {
+        damage(0, 0, fb.width, fb.height);
+    }
 }
 
 /// The PM session ended: no more hardware cursor until PM defines one.
@@ -726,6 +765,7 @@ pub fn reset_cursor() {
     CURSOR.store(false, Ordering::Relaxed);
     tick();
     CURSOR_DEFINED.store(false, Ordering::Relaxed);
+    *POINTER_SHAPE.lock() = None;
 }
 
 /// `modetest=S` (default 20): S seconds after PM maps the screen, switch

@@ -1,7 +1,10 @@
 //! RS2API 713-715: 3D on VMware's SVGA II adapter (the DX path) for user
 //! programs, shaped after Linux's vmwgfx DRM interface so that Mesa's svga
 //! winsys can sit on it with little change (docs/GPU.md, "VMware SVGA3D").
-//! The device side is drivers/svga3d.rs.
+//! The device side is the module `SVGA.KMD` (modules/svga) behind DDK
+//! 1.7's SVGA3D class (ddk/svga3d.rs). A handle belongs to the module
+//! instance it was opened under: once that is unloaded it is
+//! ERROR_INVALID_HANDLE, and closing it frees only the program's memory.
 //!
 //! | Ord | Call |
 //! |---|---|
@@ -44,7 +47,7 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use super::{err, Ctx};
-use crate::drivers::svga3d::{self, DxContext, Mob, SurfaceDesc, INVALID_ID};
+use crate::ddk::svga3d::{self, DxContext, Mob, SurfaceDesc, INVALID_ID};
 use crate::sync::SpinLock;
 use crate::vm::{self, pag, PageState, SegKind, SharedMem};
 
@@ -115,6 +118,8 @@ struct Screen {
 
 struct Client {
     pid: u32,
+    /// The SVGA3D registration it was opened under.
+    epoch: u32,
     screen: Option<Screen>,
     bos: BTreeMap<u32, Bo>,
     /// Surfaces and the buffer each is bound to.
@@ -142,7 +147,7 @@ pub fn open(c: &mut Ctx) -> u32 {
         let mut s = STATE.lock();
         let h = s.next_handle;
         s.next_handle += 1;
-        s.clients.insert(h, Client { pid: c.process.pid, screen: None, bos: BTreeMap::new(), surfaces: BTreeMap::new(), contexts: BTreeMap::new(), last_seqno: 0 });
+        s.clients.insert(h, Client { pid: c.process.pid, epoch: svga3d::generation(), screen: None, bos: BTreeMap::new(), surfaces: BTreeMap::new(), contexts: BTreeMap::new(), last_seqno: 0 });
         h
     };
     if !c.uwrite_u32(c.uptr(0), h) {
@@ -171,16 +176,19 @@ pub fn close(c: &mut Ctx) -> u32 {
 /// the caller if it is the owner and still running).
 fn release(cl: Option<Client>, c: Option<&mut Ctx>) {
     let Some(cl) = cl else { return };
-    svga3d::wait(cl.last_seqno, WAIT_MS);
+    let g = cl.epoch;
+    if g == svga3d::generation() {
+        svga3d::wait(cl.last_seqno, WAIT_MS);
+    }
     for (_, ctx) in cl.contexts {
         ctx.destroy();
     }
     if let Some(sc) = cl.screen {
-        svga3d::surface_destroy(sc.sid);
+        svga3d::surface_destroy(g, sc.sid);
         sc.mob.destroy();
     }
     for &sid in cl.surfaces.keys() {
-        svga3d::surface_destroy(sid);
+        svga3d::surface_destroy(g, sid);
     }
     if let Some(c) = c {
         let mut sp = c.space();
@@ -230,28 +238,31 @@ fn u64_at(w: &[u32], i: usize) -> u64 {
 /// Rs2SvgaIoctl(ULONG hsvga, ULONG request, PVOID arg).
 pub fn ioctl(c: &mut Ctx) -> u32 {
     let (h, req, arg) = (c.arg(0), c.arg(1), c.uptr(2));
-    match STATE.lock().clients.get(&h) {
-        Some(cl) if cl.pid == c.process.pid => {}
+    let g = match STATE.lock().clients.get(&h) {
+        Some(cl) if cl.pid == c.process.pid => cl.epoch,
         _ => return err::INVALID_HANDLE,
+    };
+    if g != svga3d::generation() {
+        return err::INVALID_HANDLE;
     }
     let r = match req {
         GET_PARAM => get_param(c, arg),
         GET_3D_CAP => get_3d_cap(c, arg),
-        ALLOC_DMABUF => alloc_dmabuf(c, h, arg),
-        UNREF_DMABUF => unref_dmabuf(c, h, arg),
-        MAP => map(c, h, arg),
-        SCREEN_SURFACE => screen_surface(c, h, arg),
+        ALLOC_DMABUF => alloc_dmabuf(c, h, g, arg),
+        UNREF_DMABUF => unref_dmabuf(c, h, g, arg),
+        MAP => map(c, h, g, arg),
+        SCREEN_SURFACE => screen_surface(c, h, g, arg),
         CREATE_CONTEXT => Err(err::NOT_SUPPORTED),
-        CREATE_EXTENDED_CONTEXT => create_context(c, h, arg),
-        UNREF_CONTEXT => unref_context(c, h, arg),
-        GB_SURFACE_CREATE => surface_create(c, h, arg, false),
-        GB_SURFACE_CREATE_EXT => surface_create(c, h, arg, true),
-        UNREF_SURFACE => unref_surface(c, h, arg),
-        EXECBUF => execbuf(c, h, arg),
+        CREATE_EXTENDED_CONTEXT => create_context(c, h, g, arg),
+        UNREF_CONTEXT => unref_context(c, h, g, arg),
+        GB_SURFACE_CREATE => surface_create(c, h, g, arg, false),
+        GB_SURFACE_CREATE_EXT => surface_create(c, h, g, arg, true),
+        UNREF_SURFACE => unref_surface(c, h, g, arg),
+        EXECBUF => execbuf(c, h, g, arg),
         FENCE_WAIT => fence_wait(c, arg),
         FENCE_SIGNALED => fence_signaled(c, arg),
         FENCE_UNREF => Ok(()),
-        SYNCCPU => synccpu(c, h, arg),
+        SYNCCPU => synccpu(c, h, g, arg),
         _ => Err(err::NOT_SUPPORTED),
     };
     r.err().unwrap_or(0)
@@ -317,7 +328,7 @@ fn new_pages(size: u64) -> Result<Arc<SharedMem>, u32> {
     }))
 }
 
-fn alloc_dmabuf(c: &mut Ctx, h: u32, arg: u64) -> R {
+fn alloc_dmabuf(c: &mut Ctx, h: u32, g: u32, arg: u64) -> R {
     let w = read_u32s::<2>(c, arg).ok_or(err::INVALID_PARAMETER)?;
     let size = (w[0] as u64).max(1);
     let pages = size.next_multiple_of(PAGE);
@@ -326,7 +337,7 @@ fn alloc_dmabuf(c: &mut Ctx, h: u32, arg: u64) -> R {
     }
     let mem = new_pages(pages)?;
     let frames = mem.frames.lock().clone();
-    let mob = Mob::define(&frames, size as u32).ok_or(err::NOT_ENOUGH_MEMORY)?;
+    let mob = Mob::define(g, &frames, size as u32).ok_or(err::NOT_ENOUGH_MEMORY)?;
     let id = mob.id;
     {
         let mut s = STATE.lock();
@@ -341,7 +352,7 @@ fn alloc_dmabuf(c: &mut Ctx, h: u32, arg: u64) -> R {
     write_u32s(c, arg, &[id, 0, id, id, 0, 0])
 }
 
-fn unref_dmabuf(c: &mut Ctx, h: u32, arg: u64) -> R {
+fn unref_dmabuf(c: &mut Ctx, h: u32, g: u32, arg: u64) -> R {
     let w = read_u32s::<1>(c, arg).ok_or(err::INVALID_PARAMETER)?;
     let (bo, bound, last) = {
         let mut s = STATE.lock();
@@ -355,7 +366,7 @@ fn unref_dmabuf(c: &mut Ctx, h: u32, arg: u64) -> R {
     };
     svga3d::wait(last, WAIT_MS);
     for sid in bound {
-        svga3d::surface_unbind(sid);
+        svga3d::surface_unbind(g, sid);
     }
     if bo.mapped {
         let _ = c.space().free(bo.mem.base);
@@ -364,7 +375,7 @@ fn unref_dmabuf(c: &mut Ctx, h: u32, arg: u64) -> R {
     Ok(())
 }
 
-fn map(c: &mut Ctx, h: u32, arg: u64) -> R {
+fn map(c: &mut Ctx, h: u32, _g: u32, arg: u64) -> R {
     let w = read_u32s::<4>(c, arg).ok_or(err::INVALID_PARAMETER)?;
     let (mem, was) = {
         let mut s = STATE.lock();
@@ -381,13 +392,13 @@ fn map(c: &mut Ctx, h: u32, arg: u64) -> R {
     if c.uwrite(arg, &base.to_le_bytes()) { Ok(()) } else { Err(err::INVALID_PARAMETER) }
 }
 
-fn create_context(c: &mut Ctx, h: u32, arg: u64) -> R {
+fn create_context(c: &mut Ctx, h: u32, g: u32, arg: u64) -> R {
     let w = read_u32s::<2>(c, arg).ok_or(err::INVALID_PARAMETER)?;
     // drm_vmw_context_dx.
     if w[0] != 1 {
         return Err(err::NOT_SUPPORTED);
     }
-    let ctx = DxContext::create().ok_or(err::NOT_ENOUGH_MEMORY)?;
+    let ctx = DxContext::create(g).ok_or(err::NOT_ENOUGH_MEMORY)?;
     let id = ctx.id;
     {
         let mut s = STATE.lock();
@@ -401,7 +412,7 @@ fn create_context(c: &mut Ctx, h: u32, arg: u64) -> R {
     write_u32s(c, arg, &[id, 0])
 }
 
-fn unref_context(c: &mut Ctx, h: u32, arg: u64) -> R {
+fn unref_context(c: &mut Ctx, h: u32, _g: u32, arg: u64) -> R {
     let w = read_u32s::<1>(c, arg).ok_or(err::INVALID_PARAMETER)?;
     let (ctx, last) = {
         let mut s = STATE.lock();
@@ -416,7 +427,7 @@ fn unref_context(c: &mut Ctx, h: u32, arg: u64) -> R {
 /// GB_SURFACE_CREATE(_EXT): drm_vmw_gb_surface_create_req (12 words),
 /// then for _EXT the version, the upper flags, the multisample pattern,
 /// the quality level, the buffer stride and a word that must be 0.
-fn surface_create(c: &mut Ctx, h: u32, arg: u64, ext: bool) -> R {
+fn surface_create(c: &mut Ctx, h: u32, g: u32, arg: u64, ext: bool) -> R {
     let w = read_u32s::<18>(c, arg).ok_or(err::INVALID_PARAMETER)?;
     let w = if ext { w } else { core::array::from_fn(|i| if i < 12 { w[i] } else { 0 }) };
     let buffer = w[6];
@@ -436,13 +447,14 @@ fn surface_create(c: &mut Ctx, h: u32, arg: u64, ext: bool) -> R {
         size: [w[8], w[9], w[10]],
         array_size: w[7],
         buffer_byte_stride: w[16],
+        _reserved: 0,
     };
-    let sid = svga3d::surface_create(&desc, buffer)?;
+    let sid = svga3d::surface_create(g, &desc, buffer)?;
     {
         let mut s = STATE.lock();
         let Some(cl) = s.clients.get_mut(&h) else {
             drop(s);
-            svga3d::surface_destroy(sid);
+            svga3d::surface_destroy(g, sid);
             return Err(err::INVALID_HANDLE);
         };
         cl.surfaces.insert(sid, buffer);
@@ -452,7 +464,7 @@ fn surface_create(c: &mut Ctx, h: u32, arg: u64, ext: bool) -> R {
     write_u32s(c, arg, &[sid, bo_size, buffer, bo_size, buffer, 0])
 }
 
-fn unref_surface(c: &mut Ctx, h: u32, arg: u64) -> R {
+fn unref_surface(c: &mut Ctx, h: u32, g: u32, arg: u64) -> R {
     let w = read_u32s::<1>(c, arg).ok_or(err::INVALID_PARAMETER)?;
     let last = {
         let mut s = STATE.lock();
@@ -461,7 +473,7 @@ fn unref_surface(c: &mut Ctx, h: u32, arg: u64) -> R {
         cl.last_seqno
     };
     svga3d::wait(last, WAIT_MS);
-    svga3d::surface_destroy(w[0]);
+    svga3d::surface_destroy(g, w[0]);
     Ok(())
 }
 
@@ -482,7 +494,7 @@ fn commands_ok(cmds: &[u8]) -> bool {
     true
 }
 
-fn execbuf(c: &mut Ctx, h: u32, arg: u64) -> R {
+fn execbuf(c: &mut Ctx, h: u32, g: u32, arg: u64) -> R {
     let w = read_u32s::<10>(c, arg).ok_or(err::INVALID_PARAMETER)?;
     let (commands, size, fence_rep, version, context) = (u64_at(&w, 0), w[2] as usize, u64_at(&w, 4), w[6], w[8]);
     if version < 2 {
@@ -504,7 +516,7 @@ fn execbuf(c: &mut Ctx, h: u32, arg: u64) -> R {
         cl.contexts.get(&context).ok_or(err::INVALID_PARAMETER)?;
         Some(context)
     };
-    let seqno = if cmds.is_empty() { svga3d::last_seqno() } else { svga3d::submit(&cmds, dx)? };
+    let seqno = if cmds.is_empty() { svga3d::last_seqno() } else { svga3d::submit(g, &cmds, dx)? };
     if let Some(cl) = STATE.lock().clients.get_mut(&h) {
         cl.last_seqno = seqno;
     }
@@ -527,7 +539,7 @@ fn fence_signaled(c: &mut Ctx, arg: u64) -> R {
     write_u32s(c, arg + 8, &[done as u32, svga3d::done_seqno(), if done { w[1] } else { 0 }])
 }
 
-fn synccpu(c: &mut Ctx, h: u32, arg: u64) -> R {
+fn synccpu(c: &mut Ctx, h: u32, _g: u32, arg: u64) -> R {
     let w = read_u32s::<4>(c, arg).ok_or(err::INVALID_PARAMETER)?;
     let last = {
         let s = STATE.lock();
@@ -544,7 +556,7 @@ fn synccpu(c: &mut Ctx, h: u32, arg: u64) -> R {
     if svga3d::wait(last, WAIT_MS) { Ok(()) } else { Err(BUSY) }
 }
 
-fn screen_surface(c: &mut Ctx, h: u32, arg: u64) -> R {
+fn screen_surface(c: &mut Ctx, h: u32, g: u32, arg: u64) -> R {
     const B8G8R8A8_UNORM: u32 = 141;
     const B8G8R8X8_UNORM: u32 = 142;
     const R8G8B8A8_UNORM: u32 = 29;
@@ -570,11 +582,11 @@ fn screen_surface(c: &mut Ctx, h: u32, arg: u64) -> R {
     };
     if let (Some(sc), last) = old {
         svga3d::wait(last, WAIT_MS);
-        svga3d::surface_destroy(sc.sid);
+        svga3d::surface_destroy(g, sc.sid);
         sc.mob.destroy();
     }
     let frames: Vec<u64> = (0..bytes.div_ceil(PAGE)).map(|i| phys + i * PAGE).collect();
-    let mob = Mob::define(&frames, bytes as u32).ok_or(err::NOT_ENOUGH_MEMORY)?;
+    let mob = Mob::define(g, &frames, bytes as u32).ok_or(err::NOT_ENOUGH_MEMORY)?;
     const SURFACE_HINT_RENDERTARGET: u64 = 1 << 6;
     const SURFACE_BIND_RENDER_TARGET: u64 = 1 << 24;
     let desc = SurfaceDesc {
@@ -588,8 +600,9 @@ fn screen_surface(c: &mut Ctx, h: u32, arg: u64) -> R {
         size: [key.1 / 4, key.2, 1],
         array_size: 1,
         buffer_byte_stride: 0,
+        _reserved: 0,
     };
-    let sid = match svga3d::surface_create(&desc, mob.id) {
+    let sid = match svga3d::surface_create(g, &desc, mob.id) {
         Ok(sid) => sid,
         Err(e) => {
             mob.destroy();
@@ -600,7 +613,7 @@ fn screen_surface(c: &mut Ctx, h: u32, arg: u64) -> R {
         let mut s = STATE.lock();
         let Some(cl) = s.clients.get_mut(&h) else {
             drop(s);
-            svga3d::surface_destroy(sid);
+            svga3d::surface_destroy(g, sid);
             mob.destroy();
             return Err(err::INVALID_HANDLE);
         };

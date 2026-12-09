@@ -12,8 +12,10 @@ QEMU's standard VGA), and the GPU class of DDK 1.5 (the Intel Gen9
 driver is `IGFX.KMD`, [below](#gpus)). Since then every PCI network and
 sound driver has moved out too: `E1000.KMD`, `VMXNET3.KMD`, `HDA.KMD`
 and `AC97.KMD` ([Which drivers are modules](#which-drivers-are-modules)),
-and with the WLAN class of DDK 1.6 the Surface's Marvell WiFi driver is
-`MWIFIEX.KMD` ([below](#wifi-chips)). December 2026.
+with the WLAN class of DDK 1.6 the Surface's Marvell WiFi driver is
+`MWIFIEX.KMD` ([below](#wifi-chips)), and with the SVGA3D class of DDK
+1.7 VMware's SVGA II driver is `SVGA.KMD` ([below](#vmware-svga-ii)).
+December 2026.
 
 Before this work every hardware driver was compiled into the kernel (`kernel/src/drivers/`,
 about 4.7 MB of code and read-only data in the release build together with the
@@ -218,10 +220,11 @@ The device classes that are closed enums today have to become open:
   (`rs2_ddk::audio::register`), and asks `ddk_audio_present` first, since
   the first sound device that comes up is the one used. The mixer calls a
   module's output and input from the timer interrupt with its lock held.
-- **Display** (`svga`, `vbox`) is left built in at first: the display
+- **Display** (`svga`, `vbox`) was left built in at first: the display
   path reaches into PM, GPU and page flipping. The display class came
-  with DDK 1.3 (`BGA.KMD`), and Intel's driver moved to a module with
-  the GPU class of DDK 1.5 ([GPUs](#gpus)).
+  with DDK 1.3 (`BGA.KMD`), Intel's driver moved to a module with
+  the GPU class of DDK 1.5 ([GPUs](#gpus)), and VMware's with the SVGA3D
+  class of DDK 1.7 ([VMware SVGA II](#vmware-svga-ii)).
 
 The resource manager (`resmgr.rs`, shown by RMVIEW and the Hardware Manager)
 lists a module's driver by the module's file name, its type from the PCI
@@ -375,7 +378,7 @@ loader and kernel).
 DDK 1.3 adds two more classes (38 exports).
 
 **Display.** `ddk_display_register(DisplayOps, ctx)` makes a module the
-display driver, in the place the built-in VMware SVGA II driver has in
+display driver, in the place the built-in VMware SVGA II driver had in
 `display` (`set_mode`, `modes`, `display` for PM's mapping,
 `define_cursor`, the cursor tick). virtio-gpu comes before it, and it
 is refused while a built-in display driver runs (Intel's is a module
@@ -537,6 +540,59 @@ module), WIFI STATUS with the module's diagnostics, KMOD UNLOAD (wlan0
 WIFI.CFG). MWIFIEX.KMD loads and unloads without a chip; the 88W8897
 itself is tested only on the Surface.
 
+## VMware SVGA II
+
+DDK 1.7 (51 exports) adds the SVGA3D class, and VMware's SVGA II driver
+is the module `SVGA.KMD` (`modules/svga`, from the former
+`drivers/svga.rs` and `drivers/svga3d.rs`). It is two classes at once:
+
+- **Display** (DDK 1.3's): modes, mode changes, PM's area (VRAM), the
+  hardware cursor, and now `update`, which the module's `Display` trait
+  offers (`const UPDATE`): the kernel's timer hands it the damaged
+  rectangles about 60 times a second, as it does for virtio-gpu, and the
+  module turns them into FIFO UPDATE commands. `video=` on the command
+  line is applied by the module after it registers
+  (`rs2_ddk::kernel::set_display_mode`).
+- **SVGA3D**: `ddk_svga3d_register(Svga3dOps, ctx)`, from the module when
+  it brings the DX path up (when it takes the adapter over for PM). The
+  module owns the device: command buffers and their fences, the object
+  tables, MOBs over pages it is given, surfaces and DX contexts (with
+  their object tables, which are its memory). The program interface
+  (`api/svga.rs`, RS2API 713-715) stays in the kernel with its handles,
+  the programs' pages and process cleanup, and waits for fences by
+  polling `done_seqno` (`ddk/svga3d.rs`, which keeps the names the
+  built-in driver had). Device capabilities are read once, at
+  registration. Ids cross unchanged, so the commands programs write
+  still need no translation.
+
+Each SVGA3D registration has a generation. A handle opened under one
+that is gone (the module was unloaded, perhaps loaded again) answers
+ERROR_INVALID_HANDLE, and closing it frees only the program's memory:
+the device never sees its ids again.
+
+**Unloading** clears the object tables (SET_OTABLE_BASE64 with no
+memory, as vmwgfx's takedown), stops command-buffer context 0, hides the
+cursor and turns the FIFO off (`CONFIG_DONE` 0): the adapter is in its
+legacy mode again and shows the framebuffer by itself, which the screens
+keep drawing into. If the module had changed the mode, it first puts
+back the mode the adapter had when it was loaded, the firmware's, since
+the legacy display shows that layout (QEMU's draws from its VGA side),
+and moves the screens back with `ddk_display_framebuffer` (DDK 1.7: a
+display driver's `exit` says which framebuffer the adapter shows now).
+
+**Loading while PM runs.** A display driver that registers while PM has
+the screen mapped is asked for PM's area once (`display::driver_added`;
+SVGA takes the adapter over then, as it would have when PM mapped the
+screen, and PM keeps the mapping it has) and given PM's pointer shape,
+which `display` now remembers.
+
+**Tested** under QEMU (`--vmware`, 2D only: QEMU's SVGA II has no 3D):
+the desktop with the hardware cursor; `modetest` under PM (800x600 and
+back); with `VIDEO=1280x800` in CONFIG.SYS, `KMOD UNLOAD SVGA.KMD`
+gives the text screens back at the firmware's 1024x768 and `KMOD LOAD`
+takes the adapter again. Not yet tested: the SVGA3D class on VMware
+(the selftest and SVGA64), and unloading or loading while PM runs.
+
 ## Debugging
 
 - Each loaded module's file, name and address range are in `kmod::LOADED`
@@ -682,11 +738,11 @@ built-in ones did (DHCP, AUDTEST, audcheck).
 | virtio (block, SCSI, network, GPU, input, console, RNG) | built in | One transport for all types; block is a boot disk, and GPU, input and console are tied into the display, input and console code |
 | Floppy | built in | Not a PCI function (the registry offers only those), and tied into the diskette `DosDevIOCtl`s and removable-media file system |
 | VMware mouse (backdoor) | built in | No PCI function; polled by `mouse.rs` |
-| VMware SVGA II (+ SVGA3D) | built in, **candidate** | Qualifies by the rule (the GOP frame buffer remains), but `display.rs` calls it directly for cursor, damage and modes, and `api/svga.rs` submits user-mode 3D commands to `svga3d`: needs an SVGA3D extension of the GPU class first |
+| VMware SVGA II (+ SVGA3D) | `SVGA.KMD` | The display class for modes, cursor and damage; the SVGA3D class of DDK 1.7 for the device behind RS2API 713-715 ([VMware SVGA II](#vmware-svga-ii)), whose handles stay in `api/svga.rs` |
 | VirtualBox VMMDev | built in, **candidate** | Needs a character device class for `\DEV\VBOX` and the clipboard `DosDevIOCtl` |
 | Marvell Wi-Fi (`mwifiex`) | `MWIFIEX.KMD` | The WLAN class of DDK 1.6 ([WiFi chips](#wifi-chips)); the WPA supplicant and connection manager stay in `net::wlan` |
 
-The two candidates are the next moves, each behind a new DDK class.
+The VirtualBox candidate is the next move, behind a new DDK class.
 The installer copies every `.KMD` of `C:\RS2\BOOT\MODULES` to the
 ESP's `\RS2\MODULES` and an update replaces them by name, so an updated
 system gets the new modules with the kernel that needs them. The boot

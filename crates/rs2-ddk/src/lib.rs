@@ -33,7 +33,7 @@ extern crate alloc;
 /// Interface version: incompatible changes.
 pub const DDK_MAJOR: u16 = 1;
 /// Interface version: additions.
-pub const DDK_MINOR: u16 = 6;
+pub const DDK_MINOR: u16 = 7;
 
 /// Both version numbers in one word, as [`sig::ddk_version`] returns them.
 pub const fn version_word(major: u16, minor: u16) -> u32 {
@@ -655,6 +655,103 @@ pub struct WlanOps {
     pub poll: unsafe extern "C" fn(ctx: *mut c_void, sink: WlanEventSink, sink_ctx: *mut c_void),
 }
 
+/// What an SVGA3D device offers ([`Svga3dOps::info`]), for the kernel's
+/// program interface (RS2API 713-715, shaped after Linux's vmwgfx).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Svga3dInfo {
+    /// SVGA_REG_CAPABILITIES and SVGA_REG_CAP2.
+    pub caps: u32,
+    pub cap2: u32,
+    /// Guest-backed object memory, in bytes.
+    pub gb_memory: u64,
+    /// The largest command buffer, in bytes.
+    pub cb_max: u64,
+    /// The largest MOB, in bytes.
+    pub mob_max: u32,
+    /// `SVGA3D_DX`, `SVGA3D_SM41`, `SVGA3D_SM5`, `SVGA3D_GL43`.
+    pub flags: u32,
+    /// How many device capabilities (SVGA3D_DEVCAP_*) there are.
+    pub devcaps: u32,
+    pub _reserved: u32,
+}
+
+/// [`Svga3dInfo::flags`]: DX contexts.
+pub const SVGA3D_DX: u32 = 1;
+/// Shader model 4.1.
+pub const SVGA3D_SM41: u32 = 2;
+/// Shader model 5.
+pub const SVGA3D_SM5: u32 = 4;
+/// What OpenGL 4.3 needs (SVGA_CAP2_DX3).
+pub const SVGA3D_GL43: u32 = 8;
+
+/// [`Svga3dOps`] errors (0 is success).
+pub const SVGA3D_E_NO_DEVICE: u32 = 1;
+/// The commands are bigger than a command buffer.
+pub const SVGA3D_E_TOO_BIG: u32 = 2;
+pub const SVGA3D_E_NO_MEMORY: u32 = 3;
+/// The device did not take or finish the buffer in time.
+pub const SVGA3D_E_TIMEOUT: u32 = 4;
+/// The device refused it.
+pub const SVGA3D_E_REFUSED: u32 = 5;
+
+/// A guest-backed surface (DRM_VMW_GB_SURFACE_CREATE_EXT's fields).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Svga3dSurface {
+    pub flags: u64,
+    pub format: u32,
+    pub mip_levels: u32,
+    pub multisample_count: u32,
+    pub multisample_pattern: u32,
+    pub quality_level: u32,
+    pub autogen_filter: u32,
+    pub size: [u32; 3],
+    pub array_size: u32,
+    pub buffer_byte_stride: u32,
+    pub _reserved: u32,
+}
+
+/// VMware's SVGA3D (DDK 1.7): the DX path of the SVGA II adapter. The
+/// module owns the device: command buffers, the object tables, memory
+/// objects (MOBs), surfaces and DX contexts; ids are the device's, so the
+/// commands programs write need no translation. The kernel keeps the
+/// program interface: handles, the programs' memory, waiting for fences
+/// (by polling `done_seqno`). Calls may wait (not from interrupts).
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Svga3dOps {
+    /// `size_of::<Svga3dOps>()` of the module's DDK version.
+    pub size: usize,
+    /// What the device offers, and up to `max` device capabilities (one
+    /// u32 each) in `devcaps`.
+    pub info: unsafe extern "C" fn(ctx: *mut c_void, out: *mut Svga3dInfo, devcaps: *mut u32, max: usize),
+    /// Hand `len` bytes of SVGA3D commands to the device as one command
+    /// buffer, for DX context `dx` (`u32::MAX`: none); its fence in
+    /// `seqno`. Waits while the device has as many as it takes.
+    pub submit: unsafe extern "C" fn(ctx: *mut c_void, cmds: *const u8, len: usize, dx: u32, seqno: *mut u32) -> u32,
+    /// The last fence the device has finished (fences wrap).
+    pub done_seqno: unsafe extern "C" fn(ctx: *mut c_void) -> u32,
+    /// The last fence handed out.
+    pub last_seqno: unsafe extern "C" fn(ctx: *mut c_void) -> u32,
+    /// Define a MOB over `n` pages (`frames`, physical addresses), `size`
+    /// bytes of them; its id in `id`. The caller keeps the pages until
+    /// [`mob_destroy`](Svga3dOps::mob_destroy).
+    pub mob_define: unsafe extern "C" fn(ctx: *mut c_void, frames: *const u64, n: usize, size: u32, id: *mut u32) -> u32,
+    /// Destroy MOB `id` after everything before it: its pages may be freed
+    /// when this returns.
+    pub mob_destroy: unsafe extern "C" fn(ctx: *mut c_void, id: u32),
+    /// Define a surface and bind it to MOB `mob`; its id in `sid`.
+    pub surface_create: unsafe extern "C" fn(ctx: *mut c_void, desc: *const Svga3dSurface, mob: u32, sid: *mut u32) -> u32,
+    /// Unbind surface `sid` from its MOB (before the MOB goes).
+    pub surface_unbind: unsafe extern "C" fn(ctx: *mut c_void, sid: u32) -> bool,
+    pub surface_destroy: unsafe extern "C" fn(ctx: *mut c_void, sid: u32),
+    /// A DX context with its object tables (the module's memory); its id
+    /// in `id`.
+    pub context_create: unsafe extern "C" fn(ctx: *mut c_void, id: *mut u32) -> u32,
+    pub context_destroy: unsafe extern "C" fn(ctx: *mut c_void, id: u32),
+}
+
 /// A kernel thread's entry point.
 pub type ThreadEntry = unsafe extern "C" fn(ctx: usize);
 
@@ -847,6 +944,15 @@ api! {
     /// DDK 1.6. A line for the kernel log and for WIFI STATUS's recent
     /// lines (no newline).
     fn ddk_wlan_log(text: *const u8, len: usize);
+    /// DDK 1.7. Hand an SVGA3D device to the kernel's program interface
+    /// (RS2API 713-715). `ops` is copied; `ctx` must stay valid for good.
+    fn ddk_svga3d_register(ops: *const Svga3dOps, ctx: *mut c_void) -> bool;
+    /// DDK 1.7. From a display driver's `exit` (it is no longer the
+    /// display driver then): the adapter shows `fb` now (it went back to
+    /// the mode the firmware set), and the screens are to draw there.
+    /// False if no display driver may be replaced so (another one runs)
+    /// or `fb` is not usable.
+    fn ddk_display_framebuffer(fb: *const Framebuffer) -> bool;
 }
 
 #[cfg(all(feature = "module", target_os = "none"))]
@@ -877,6 +983,9 @@ mod tests {
         assert_eq!(size_of::<WlanKey>(), 40);
         assert_eq!(size_of::<WlanResult>(), 128);
         assert_eq!(size_of::<WlanOps>(), 14 * 8);
+        assert_eq!(size_of::<Svga3dInfo>(), 40);
+        assert_eq!(size_of::<Svga3dSurface>(), 56);
+        assert_eq!(size_of::<Svga3dOps>(), 12 * 8);
     }
 
     #[test]

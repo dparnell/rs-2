@@ -1,10 +1,13 @@
 //! VMware SVGA II display adapter (PCI 15ad:0405), in VMware VMs and
-//! QEMU's `vmware-svga`.
+//! QEMU's `vmware-svga`, as a loadable module, `SVGA.KMD`
+//! (docs/MODULES.md): a display adapter of DDK 1.3's display class, and
+//! with 3D the device behind the kernel's SVGA3D program interface (DDK
+//! 1.7, [`svga3d`]).
 //!
 //! The firmware leaves the adapter in the GOP mode the loader picked, and
 //! as long as nobody asks for another resolution rs2 leaves it alone.
 //! With `video=WxH` on the kernel command line (when the firmware does
-//! not offer that mode itself), or through [`set_mode`], the driver takes
+//! not offer that mode itself), or through a mode change, the driver takes
 //! the adapter over: it programs the mode through the index/value
 //! register ports (BAR 0), initialises the command FIFO (BAR 2) and moves
 //! the screen to the new framebuffer layout in VRAM (BAR 1).
@@ -12,24 +15,41 @@
 //! Once the FIFO is enabled the host may only refresh the screen when it
 //! gets UPDATE commands (QEMU does that; VMware usually traces writes to
 //! the framebuffer, which SVGA_REG_TRACES asks for explicitly), so the
-//! timer sends an UPDATE for each damaged rectangle
-//! ([`crate::display::take_damage`]: what the text screens and PM drew)
-//! about 60 times a second.
+//! kernel's timer hands each damaged rectangle (what the text screens and
+//! PM drew) to [`Display::update`] about 60 times a second, which sends
+//! an UPDATE for it.
 //!
 //! With the cursor capabilities the mouse pointer is a hardware cursor:
 //! PM's server defines it once (DEFINE_CURSOR, a 32x32 AND mask and
 //! 32-bit image) and the timer tick moves it through the cursor
 //! registers. The driver takes the adapter over (at the mode it has) when
-//! PM starts, so that the FIFO is there for it.
+//! PM starts, so that the FIFO is there for it; loaded while PM runs, it
+//! does so at once (the kernel asks for PM's area again).
+//!
+//! Unloading stops 3D (object tables gone, command buffer context 0
+//! stopped), hides the cursor and gives the adapter back to its legacy
+//! mode (no FIFO), in which the device shows the framebuffer by itself.
 
+#![no_std]
+
+extern crate alloc;
+
+mod svga3d;
+
+use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use bootinfo::Framebuffer;
+use rs2_ddk::display::{Display, Framebuffer};
+use rs2_ddk::port::{inl, outl};
+use rs2_ddk::sync::SpinLock;
+use rs2_ddk::{log, pci, PciMatch};
 
-use super::pci;
-use crate::arch::{inl, outl};
-use crate::mm::mmio;
-use crate::sync::SpinLock;
+rs2_ddk::module! {
+    name: "VMware SVGA II",
+    pci: [PciMatch::id(0x15ad, 0x0405)],
+    probe: probe,
+    exit: exit,
+}
 
 const SVGA_ID_2: u32 = 0x9000_0002;
 
@@ -58,6 +78,7 @@ const REG_CURSOR_ID: u32 = 24;
 const REG_CURSOR_X: u32 = 25;
 const REG_CURSOR_Y: u32 = 26;
 const REG_CURSOR_ON: u32 = 27;
+const REG_CONFIG_DONE_OFF: u32 = 0;
 const REG_TRACES: u32 = 45;
 
 const CAP_CURSOR: u32 = 0x0000_0020;
@@ -118,6 +139,10 @@ struct Svga {
 unsafe impl Send for Svga {}
 
 static SVGA: SpinLock<Option<Svga>> = SpinLock::new(None);
+/// The framebuffer when the module was loaded (the firmware's mode, if the
+/// adapter was in its legacy mode then): where the screens go back to
+/// when it is unloaded.
+static LEGACY_FB: SpinLock<Option<Framebuffer>> = SpinLock::new(None);
 /// Whether [`tick`] has updates to send.
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 
@@ -200,11 +225,7 @@ impl Svga {
     }
 
     fn update_rect(&self, x: u32, y: u32, w: u32, h: u32, wait: bool) -> bool {
-        let ok = self.fifo_cmd(&[CMD_UPDATE, x, y, w, h], wait);
-        if ok {
-            crate::display::count_update(w, h);
-        }
-        ok
+        self.fifo_cmd(&[CMD_UPDATE, x, y, w, h], wait)
     }
 
     /// Program a mode; returns the new framebuffer.
@@ -225,7 +246,7 @@ impl Svga {
         let offset = self.read(REG_FB_OFFSET) as u64;
         let fb_size = self.read(REG_FB_SIZE) as u64;
         if (rw, rh) != (w, h) || pitch < w * 4 || offset + pitch as u64 * h as u64 > self.vram_size {
-            crate::println!("svga: mode {w}x{h} refused (got {rw}x{rh}, pitch {pitch})");
+            log!("svga: mode {w}x{h} refused (got {rw}x{rh}, pitch {pitch})");
             return None;
         }
         self.width = w;
@@ -244,7 +265,7 @@ impl Svga {
 
 /// Find the adapter; switch to the `video=` mode if the loader could not
 /// set it through the firmware.
-pub fn probe(dev: &pci::Device) {
+fn probe(dev: &pci::Device) -> bool {
     dev.enable();
     let io = dev.bar(0) as u16;
     let mut s = Svga {
@@ -263,8 +284,8 @@ pub fn probe(dev: &pci::Device) {
     };
     s.write(REG_ID, SVGA_ID_2);
     if io == 0 || s.read(REG_ID) != SVGA_ID_2 {
-        crate::println!("svga: VMware SVGA II does not support version 2");
-        return;
+        log!("svga: VMware SVGA II does not support version 2");
+        return false;
     }
     s.vram = s.read(REG_FB_START) as u64;
     s.vram_size = s.read(REG_VRAM_SIZE) as u64;
@@ -272,12 +293,12 @@ pub fn probe(dev: &pci::Device) {
     s.max = (s.read(REG_MAX_WIDTH), s.read(REG_MAX_HEIGHT));
     let (fifo, fifo_size) = (s.read(REG_MEM_START) as u64, s.read(REG_MEM_SIZE));
     if s.vram == 0 || fifo == 0 || fifo_size < 4096 {
-        crate::println!("svga: bad VRAM/FIFO configuration");
-        return;
+        log!("svga: bad VRAM/FIFO configuration");
+        return false;
     }
-    s.fifo = mmio::map(fifo, fifo_size as u64) as *mut u32;
+    s.fifo = rs2_ddk::mmio_map(fifo, fifo_size as u64) as *mut u32;
     s.fifo_size = fifo_size;
-    crate::println!(
+    log!(
         "svga: VMware SVGA II, {} MB VRAM, up to {}x{}, capabilities {:#x}",
         s.vram_size >> 20,
         s.max.0,
@@ -285,14 +306,71 @@ pub fn probe(dev: &pci::Device) {
         s.caps
     );
     log_3d(&s);
+    let legacy = s.read(REG_CONFIG_DONE) == 0;
     *SVGA.lock() = Some(s);
-    let want = bootinfo::video_mode(crate::boot_info().cmdline());
-    let cur = crate::screen::framebuffer().map(|f| (f.width, f.height));
+    if legacy {
+        *LEGACY_FB.lock() = rs2_ddk::kernel::framebuffer();
+    }
+    if !rs2_ddk::display::register(Adapter) {
+        *SVGA.lock() = None;
+        return false;
+    }
+    let want = video_mode(&rs2_ddk::kernel::cmdline());
+    let cur = rs2_ddk::kernel::framebuffer().map(|f| (f.width, f.height));
     if let Some((w, h)) = want {
-        if Some((w, h)) != cur && !set_mode(w, h) {
-            crate::println!("svga: cannot set {w}x{h}");
+        if Some((w, h)) != cur && !rs2_ddk::kernel::set_display_mode(w, h) {
+            log!("svga: cannot set {w}x{h}");
         }
     }
+    true
+}
+
+/// `video=WIDTHxHEIGHT` on the command line (anything after the height,
+/// such as `-32` or `@60`, is ignored).
+fn video_mode(cmdline: &str) -> Option<(u32, u32)> {
+    let v = cmdline.split_whitespace().find_map(|w| w.strip_prefix("video="))?;
+    let (w, rest) = v.split_once(['x', 'X'])?;
+    let h = rest.split(|c: char| !c.is_ascii_digit()).next()?;
+    Some((w.parse().ok()?, h.parse().ok()?))
+}
+
+/// Unloading: 3D stops, the cursor goes, and the adapter goes back to its
+/// legacy mode, in which it shows the framebuffer without UPDATE commands:
+/// in the mode it had when the module was loaded (the firmware's), to
+/// which the screens move back, since the legacy display shows that
+/// layout (QEMU's: the VGA side's).
+fn exit() {
+    svga3d::shutdown();
+    ACTIVE.store(false, Ordering::Relaxed);
+    let legacy = *LEGACY_FB.lock();
+    let mut g = SVGA.lock();
+    if let Some(s) = g.as_mut().filter(|s| s.enabled) {
+        let back = legacy.filter(|l| rs2_ddk::kernel::framebuffer().is_some_and(|f| (f.width, f.height, f.base, f.stride) != (l.width, l.height, l.base, l.stride)));
+        if let Some(l) = back {
+            if s.set_mode(l.width, l.height).is_none() {
+                log!("svga: cannot go back to {}x{}", l.width, l.height);
+            }
+        }
+        s.write(REG_CURSOR_ON, 0);
+        s.update(true);
+        s.write(REG_SYNC, 1);
+        for _ in 0..1_000_000 {
+            if s.read(REG_BUSY) == 0 {
+                break;
+            }
+        }
+        s.write(REG_CONFIG_DONE, REG_CONFIG_DONE_OFF);
+        s.enabled = false;
+        log!("svga: the adapter is back in its legacy mode");
+        drop(g);
+        if let Some(l) = back {
+            if !rs2_ddk::kernel::display_framebuffer(&l) {
+                log!("svga: the screens could not move back to {}x{}", l.width, l.height);
+            }
+        }
+        g = SVGA.lock();
+    }
+    *g = None;
 }
 
 /// What the device offers for 3D (SVGA3D), logged at boot so that a run on
@@ -368,21 +446,21 @@ fn log_3d(s: &Svga) {
         }
         out
     };
-    crate::println!("svga: capabilities {}", names(s.caps, &CAPS));
+    log!("svga: capabilities {}", names(s.caps, &CAPS));
     let cap2 = if s.caps & CAP_CAP2_REGISTER != 0 { s.read(REG_CAP2) } else { 0 };
     if cap2 != 0 {
-        crate::println!("svga: capabilities 2 ({cap2:#x}) {}", names(cap2, &CAPS2));
+        log!("svga: capabilities 2 ({cap2:#x}) {}", names(cap2, &CAPS2));
     }
     if s.caps & CAP_3D == 0 {
-        crate::println!("svga: no 3D (turn on 3D acceleration in the VM's display settings)");
+        log!("svga: no 3D (turn on 3D acceleration in the VM's display settings)");
         return;
     }
     if s.caps & CAP_GBOBJECTS == 0 {
-        crate::println!("svga: 3D without guest-backed objects (an old virtual hardware version): not usable by Mesa's svga driver");
+        log!("svga: 3D without guest-backed objects (an old virtual hardware version): not usable by Mesa's svga driver");
         return;
     }
     let gb_kb = if cap2 & CAP2_GB_MEMSIZE_2 != 0 { s.read(REG_GBOBJECT_MEM_SIZE_KB) } else { s.read(REG_SUGGESTED_GBOBJECT_MEM_SIZE_KB) };
-    crate::println!(
+    log!(
         "svga: guest-backed memory {} MB, largest object {} MB, memory size {} MB, primary {} MB, screen targets up to {}x{}",
         gb_kb / 1024,
         s.read(REG_MOB_MAX_SIZE) >> 20,
@@ -405,25 +483,19 @@ fn log_3d(s: &Svga) {
         let _ = core::fmt::Write::write_fmt(&mut line, format_args!("{i}={v:#x}"));
         n += 1;
         if line.len() > 100 {
-            crate::println!("svga3d devcaps: {line}");
+            log!("svga3d devcaps: {line}");
             line.clear();
         }
     }
     if !line.is_empty() {
-        crate::println!("svga3d devcaps: {line}");
+        log!("svga3d devcaps: {line}");
     }
-    crate::println!("svga3d: {n} non-zero device capabilities of {DEVCAP_MAX}");
-}
-
-/// Read register `reg` under the driver's lock (svga3d: the index and
-/// value ports must not interleave with the 2D driver's use of them).
-pub fn reg_read(reg: u32) -> Option<u32> {
-    SVGA.lock().as_ref().map(|s| s.read(reg))
+    log!("svga3d: {n} non-zero device capabilities of {DEVCAP_MAX}");
 }
 
 /// Write registers in order under the driver's lock (svga3d's command
 /// buffer submission: COMMAND_HIGH, then COMMAND_LOW).
-pub fn reg_write(regs: &[(u32, u32)]) -> bool {
+pub(crate) fn reg_write(regs: &[(u32, u32)]) -> bool {
     let g = SVGA.lock();
     let Some(s) = g.as_ref() else { return false };
     for &(r, v) in regs {
@@ -432,90 +504,94 @@ pub fn reg_write(regs: &[(u32, u32)]) -> bool {
     true
 }
 
-/// Whether the driver can change modes.
-pub fn present() -> bool {
-    SVGA.lock().is_some()
-}
+/// The adapter as the kernel sees it (the state is in [`SVGA`]).
+struct Adapter;
 
-/// Resolutions that fit the adapter (for a display settings dialog).
-pub fn modes() -> alloc::vec::Vec<(u32, u32)> {
-    let g = SVGA.lock();
-    let Some(s) = g.as_ref() else { return alloc::vec::Vec::new() };
-    MODES.iter().copied().filter(|&(w, h)| w <= s.max.0 && h <= s.max.1 && w as u64 * h as u64 * 4 <= s.vram_size).collect()
-}
-
-/// Switch to `w` x `h` (32 bits per pixel) and move the screens to the
-/// new framebuffer. The framebuffer must stay in the kernel's physical
-/// memory map.
-pub fn set_mode(w: u32, h: u32) -> bool {
-    let fb = {
-        let mut g = SVGA.lock();
-        let Some(s) = g.as_mut() else { return false };
-        let Some(fb) = s.set_mode(w, h) else { return false };
-        fb
-    };
-    // The loader maps physical memory up to 4 GB or the end of the boot
-    // framebuffer, whichever is higher.
-    let top = crate::screen::framebuffer().map_or(0, |f| f.base + f.size).max(4 << 30);
-    if fb.base + fb.stride as u64 * 4 * fb.height as u64 > top {
-        crate::println!("svga: framebuffer at {:#x} outside the memory map", fb.base);
-        return false;
+impl Display for Adapter {
+    /// Resolutions that fit the adapter (for a display settings dialog).
+    fn modes(&self) -> Vec<(u32, u32)> {
+        let g = SVGA.lock();
+        let Some(s) = g.as_ref() else { return Vec::new() };
+        MODES.iter().copied().filter(|&(w, h)| w <= s.max.0 && h <= s.max.1 && w as u64 * h as u64 * 4 <= s.vram_size).collect()
     }
-    crate::screen::set_framebuffer(fb);
-    crate::println!("svga: mode {w}x{h}");
-    if let Some(s) = SVGA.lock().as_mut() {
+
+    /// Switch to `w` x `h` (32 bits per pixel); the kernel moves the
+    /// screens to the new framebuffer.
+    fn set_mode(&self, w: u32, h: u32) -> Option<Framebuffer> {
+        let mut g = SVGA.lock();
+        let s = g.as_mut()?;
+        let fb = s.set_mode(w, h)?;
+        log!("svga: mode {w}x{h}");
         s.update(true);
         s.cursor_sent = None;
+        ACTIVE.store(true, Ordering::Relaxed);
+        Some(fb)
     }
-    ACTIVE.store(true, Ordering::Relaxed);
-    true
-}
 
-/// Timer tick: refresh what changed about 60 times a second while the
-/// driver owns the adapter.
-pub fn tick(ticks: u64) {
-    if ticks % 16 != 8 || !ACTIVE.load(Ordering::Relaxed) || crate::smp::this().index() != 0 {
-        return;
+    /// The memory PM maps (taking the adapter over first): VRAM from its
+    /// start, as much as the largest mode needs (at most what a 3840x2160
+    /// screen takes), so that a mode change under PM stays inside.
+    fn pm_area(&self) -> Option<(u64, u64)> {
+        take_over();
+        let g = SVGA.lock();
+        let s = g.as_ref().filter(|s| s.enabled)?;
+        let need = (s.max.0 as u64 * s.max.1 as u64 * 4).min(PM_AREA_MAX);
+        Some((s.vram, s.vram_size.min(need)))
     }
-    let Some(g) = SVGA.try_lock() else { return };
-    let Some(s) = g.as_ref() else { return };
-    let d = crate::display::take_damage(s.width, s.height);
-    for (i, &(x0, y0, x1, y1)) in d.rects().iter().enumerate() {
-        if !s.update_rect(x0, y0, x1 - x0, y1 - y0, false) {
-            // The FIFO is full: the rest next time.
-            crate::display::requeue_damage(&d.rects()[i..]);
-            break;
+
+    const UPDATE: bool = true;
+
+    /// From the timer: send an UPDATE for what changed while the driver
+    /// owns the adapter (before that the device shows the framebuffer by
+    /// itself). False: the FIFO is full, the rest next time.
+    fn update(&self, x: u32, y: u32, w: u32, h: u32) -> bool {
+        if !ACTIVE.load(Ordering::Relaxed) {
+            return true;
         }
+        let Some(g) = SVGA.try_lock() else { return false };
+        let Some(s) = g.as_ref() else { return true };
+        s.update_rect(x, y, w, h, false)
+    }
+
+    const CURSOR: bool = true;
+
+    fn define_cursor(&self, w: u32, h: u32, hx: u32, hy: u32, pixels: &[u32]) -> bool {
+        define_cursor(w, h, hx, hy, pixels)
+    }
+
+    fn move_cursor(&self, x: u32, y: u32, visible: bool) {
+        move_cursor(x, y, visible)
     }
 }
 
 /// PM is starting: own the adapter (at the mode it has, if the firmware
 /// set it) so that the FIFO is available for a hardware cursor.
-pub fn take_over() {
+fn take_over() {
     let enabled = SVGA.lock().as_ref().map(|s| s.enabled);
     if enabled != Some(false) {
         return;
     }
-    if let Some(fb) = crate::screen::framebuffer() {
-        set_mode(fb.width, fb.height);
+    if let Some(fb) = rs2_ddk::kernel::framebuffer() {
+        // The mode it has: the framebuffer stays where the screens draw.
+        let mut g = SVGA.lock();
+        if let Some(s) = g.as_mut() {
+            match s.set_mode(fb.width, fb.height) {
+                Some(n) if (n.base, n.stride) == (fb.base, fb.stride) => {}
+                Some(n) => log!("svga: the framebuffer moved ({:#x}, {} a row, was {:#x}, {})", n.base, n.stride, fb.base, fb.stride),
+                None => log!("svga: cannot take {}x{} over", fb.width, fb.height),
+            }
+            s.update(true);
+            s.cursor_sent = None;
+        }
+        drop(g);
+        ACTIVE.store(true, Ordering::Relaxed);
     }
     // The adapter is enabled with its FIFO now: bring 3D up and check it
     // (once; docs/GPU.md, "VMware SVGA3D").
     let state = SVGA.lock().as_ref().filter(|s| s.enabled).map(|s| (s.io, s.caps));
     if let Some((io, caps)) = state {
-        super::svga3d::init(io, caps);
+        svga3d::init(io, caps);
     }
-}
-
-/// The memory PM maps (taking the adapter over first): VRAM from its
-/// start, as much as the largest mode needs (at most what a 3840x2160
-/// screen takes), so that a mode change under PM stays inside.
-pub fn pm_area() -> Option<(u64, u64)> {
-    take_over();
-    let g = SVGA.lock();
-    let s = g.as_ref().filter(|s| s.enabled)?;
-    let need = (s.max.0 as u64 * s.max.1 as u64 * 4).min(PM_AREA_MAX);
-    Some((s.vram, s.vram_size.min(need)))
 }
 
 /// Largest VRAM area mapped into PM processes.
@@ -524,7 +600,7 @@ const PM_AREA_MAX: u64 = 3840 * 2160 * 4;
 /// Define the hardware cursor: `pixels` (0xAARRGGBB, `w` x `h`, at most
 /// 32x32; alpha 0 is transparent) with the hot spot at (`hx`, `hy`).
 /// False if the adapter has no cursor support.
-pub fn define_cursor(w: u32, h: u32, hx: u32, hy: u32, pixels: &[u32]) -> bool {
+fn define_cursor(w: u32, h: u32, hx: u32, hy: u32, pixels: &[u32]) -> bool {
     if w > CURSOR_DIM || h > CURSOR_DIM || pixels.len() < (w * h) as usize {
         return false;
     }
@@ -560,13 +636,13 @@ pub fn define_cursor(w: u32, h: u32, hx: u32, hy: u32, pixels: &[u32]) -> bool {
     s.write(REG_CURSOR_ID, 0);
     s.cursor = true;
     s.cursor_sent = None;
-    crate::println!("svga: hardware cursor {w}x{h}");
+    log!("svga: hardware cursor {w}x{h}");
     true
 }
 
 /// Timer tick: put the cursor at (`x`, `y`) (pixels from the top left),
 /// or hide it.
-pub fn move_cursor(x: u32, y: u32, visible: bool) {
+fn move_cursor(x: u32, y: u32, visible: bool) {
     let Some(mut g) = SVGA.try_lock() else { return };
     let Some(s) = g.as_mut() else { return };
     if !s.cursor || s.cursor_sent == Some((x, y, visible)) {
