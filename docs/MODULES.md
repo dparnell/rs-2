@@ -9,7 +9,10 @@ read-only RELRO, the sound and disk classes of DDK 1.1 (the Ensoniq
 AudioPCI driver is `ES137X.KMD`), unloading (DDK 1.2, `KMOD`), signed
 modules, the display and input classes of DDK 1.3 (`BGA.KMD` drives
 QEMU's standard VGA), and the GPU class of DDK 1.5 (the Intel Gen9
-driver is `IGFX.KMD`, [below](#gpus)). December 2026.
+driver is `IGFX.KMD`, [below](#gpus)). Since then every PCI network and
+sound driver has moved out too: `E1000.KMD`, `VMXNET3.KMD`, `HDA.KMD`
+and `AC97.KMD` ([Which drivers are modules](#which-drivers-are-modules)).
+December 2026.
 
 Before this work every hardware driver was compiled into the kernel (`kernel/src/drivers/`,
 about 4.7 MB of code and read-only data in the release build together with the
@@ -594,13 +597,46 @@ GPU itself is tested on the Surface Pro 4 (`igfxtest`, Mesa's demos).
 Steps 1-4 give a working end-to-end result in roughly a week. Steps 5-6 make
 it usable for real drivers.
 
+## Which drivers are modules
+
+The rule: **a driver stays built in when rs2 cannot reach a working
+command line or desktop without it, or when it is woven into a kernel
+subsystem the DDK has no class for. Every driver whose absence only
+costs a feature (network, sound, an accelerated display) is a module.**
+So `rs2nomod`, the way out of a module that crashes at boot, still gives
+a system that boots from its disk and takes keyboard and mouse input,
+just without network and sound, and with the firmware's frame buffer.
+
+The cost that once argued for keeping busy drivers (e1000, HD Audio)
+built in, a call through a vtable per frame or per mixer tick, is lost in
+the device I/O around it; under QEMU the module drivers behave as the
+built-in ones did (DHCP, AUDTEST, audcheck).
+
+| Driver | Where | Why |
+|---|---|---|
+| PCnet, e1000/e1000e, vmxnet3 | `PCNET.KMD`, `E1000.KMD`, `VMXNET3.KMD` | Network: `NicOps` covers them fully |
+| HD Audio, AC'97, ES137x | `HDA.KMD`, `AC97.KMD`, `ES137X.KMD` | Sound: `AudioOutOps`/`AudioInOps`; the first device that comes up is used, so each declines when another is in use |
+| Bochs VGA, Intel Gen9 | `BGA.KMD`, `IGFX.KMD` | Display and GPU classes; the GOP frame buffer remains without them |
+| AHCI, IDE, NVMe | built in | The boot disk: `rs2nomod` must still boot |
+| PVSCSI, MPT (LSI Logic) | built in | Boot disks on VMware and ESXi, and they share `drivers/scsi.rs` with virtio-scsi and USB storage. A module could carry them (the boot loader preloads `\RS2\MODULES`), but `rs2nomod` would then lose the boot disk |
+| xHCI, hubs, HID, USB storage and network | built in | USB keyboards and mice are the only input on machines like the Surface; boot sticks; about 3,900 lines that share state |
+| virtio (block, SCSI, network, GPU, input, console, RNG) | built in | One transport for all types; block is a boot disk, and GPU, input and console are tied into the display, input and console code |
+| Floppy | built in | Not a PCI function (the registry offers only those), and tied into the diskette `DosDevIOCtl`s and removable-media file system |
+| VMware mouse (backdoor) | built in | No PCI function; polled by `mouse.rs` |
+| VMware SVGA II (+ SVGA3D) | built in, **candidate** | Qualifies by the rule (the GOP frame buffer remains), but `display.rs` calls it directly for cursor, damage and modes, and `api/svga.rs` submits user-mode 3D commands to `svga3d`: needs an SVGA3D extension of the GPU class first |
+| VirtualBox VMMDev | built in, **candidate** | Needs a character device class for `\DEV\VBOX` and the clipboard `DosDevIOCtl` |
+| Marvell Wi-Fi (`mwifiex`) | built in, **candidate** | Rare hardware (the Surface); needs a WLAN class (scan, associate, install keys: the WPA supplicant stays in `net::wlan`) and a way to read its firmware file |
+
+The three candidates are the next moves, each behind a new DDK class.
+The installer copies every `.KMD` of `C:\RS2\BOOT\MODULES` to the
+ESP's `\RS2\MODULES` and an update replaces them by name, so an updated
+system gets the new modules with the kernel that needs them. The boot
+information has room for 32 modules (`MAX_MODULES`, magic `RS2BOOT3`).
+
 ## Open questions
 
-- **Which drivers move out of the kernel?** Nothing has to; the kernel's size
-  is not a problem today. A reasonable rule: storage drivers needed to boot
-  stay built in; drivers for rare hardware (PCnet, ES137x, MPT, PVSCSI) are
-  the candidates. Moving out a driver that is in daily use (e1000, HDA, xHCI)
-  costs a vtable call per operation and is not worth it.
+- **Which drivers move out of the kernel?** Answered: see
+  [Which drivers are modules](#which-drivers-are-modules).
 - **Signed modules.** Done: see [Signing](#signing). `rs2modsig=require`
   as the default waits for Secure Boot.
 - **Interrupt context.** Several kernel traits have rules about what may run
