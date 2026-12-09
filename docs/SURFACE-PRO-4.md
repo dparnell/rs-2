@@ -19,7 +19,7 @@ been in QEMU, VirtualBox and VMware).
 | Type Cover | USB HID device on the internal xHCI (keyboard, consumer keys, precision touchpad) | Boot-protocol keyboards and mice only | The keyboard should work in boot protocol. The touchpad needs a HID report-descriptor parser (or still works as a boot mouse) |
 | Touch screen + pen | Intel Precise Touch & Stylus (IPTS): touch controller behind the Intel ME, reached through MEI (HECI) | None | New: MEI driver plus IPTS client (see below) |
 | WiFi | Marvell AVASTAR 88W8897 (PCIe; Bluetooth on USB) | None (rs2 has wired NICs only) | New: mwifiex-style driver, 802.11 association, WPA2 (see below) |
-| Audio | Realtek ALC298 on HD Audio (8086:9D70) | `drivers/hda.rs` | Probably the codec's amplifier/pin setup. Low priority |
+| Audio | Realtek ALC298 on HD Audio (8086:9D70) | `HDA.KMD` (`modules/hda`) | Probably the codec's amplifier/pin setup. Low priority |
 | Buttons | Power and volume buttons on GPIOs (ACPI MSHW0040) | ACPI power-off only | Needs a real AML interpreter (GPIO controller + `_DSM`). Low priority |
 | CPU power | Skylake HWP, MWAIT C-states to C10, RAPL | `cpupower.rs`: power plans (POWERCFG, the Power object's Plan page), MWAIT idle, tickless idle APs, HWP requests, RAPL readings | Untested on the Surface: check `POWERCFG /WATCH` (package watts on each plan) |
 | Battery | ACPI control-method battery behind the EC | AML interpreter (`crates/aml`), EC driver (`ec.rs`), PNP0C0A/ACPI0003 into `APM$`, POWERCFG and the Power object (`acpipm.rs`); checked in QEMU with a test SSDT | Not tried on the Surface: its DSDT, its EC (ECDT or PNP0C09) and the `_Qxx` events; look for `acpi: AML:` and `acpi: battery` in the boot log |

@@ -1,6 +1,6 @@
 //! Sound output: the software mixer between the RS2API audio calls
-//! (`api::audio`) and the sound hardware ([`AudioOut`]: `drivers::hda`,
-//! `drivers::ac97`, or a loadable module's such as `ES137X.KMD`).
+//! (`api::audio`) and the sound hardware ([`AudioOut`]: every sound
+//! driver is a loadable module, `HDA.KMD`, `AC97.KMD` or `ES137X.KMD`).
 //!
 //! Programs open streams with their own format (8000-48000 Hz and
 //! beyond, 8-bit unsigned or 16-bit signed, mono or stereo) and queue raw
@@ -184,10 +184,9 @@ impl Stream {
 }
 
 /// A sound driver's output: a ring of [`RING_FRAMES`] 16-bit stereo
-/// frames the hardware plays in a loop at [`AudioOut::rate`]. The
-/// built-in drivers (`drivers::hda`, `ac97`) implement it, and
-/// `ddk::ModuleAudioOut` for a loadable module's (ES137x is PCI
-/// `ES137X.KMD`).
+/// frames the hardware plays in a loop at [`AudioOut::rate`].
+/// `ddk::ModuleAudioOut` implements it for a loadable module's (HDA.KMD,
+/// AC97.KMD, ES137X.KMD).
 pub trait AudioOut: Send {
     /// The ring of interleaved stereo samples.
     fn ring(&mut self) -> &mut [i16];

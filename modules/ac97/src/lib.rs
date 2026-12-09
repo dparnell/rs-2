@@ -1,4 +1,4 @@
-//! Intel ICH AC'97 audio controllers (82801AA and later, AMD and nVidia
+//! AC97.KMD: Intel ICH AC'97 audio controllers (82801AA and later, AMD and nVidia
 //! chipsets with the same interface): QEMU's `AC97`, VirtualBox's
 //! default sound card, Proxmox's `ac97`, older VMware.
 //!
@@ -17,16 +17,77 @@
 //! microphone, at 0 dB record gain; their paths to the analog output
 //! muted) at the output's rate into a ring of its own, described and
 //! followed the same way.
+//!
+//! A loadable kernel module (docs/MODULES.md): it was the kernel's
+//! `drivers/ac97.rs` and now reaches the kernel only through the DDK
+//! (`crates/rs2-ddk`). The first sound device that comes up is the one
+//! used, so it declines when another is in use. Unloading it stops both
+//! engines.
 
-use crate::audio::AudioIn as _;
+#![no_std]
+
+extern crate alloc;
+
+use alloc::vec::Vec;
 use core::ptr::write_volatile;
 use core::sync::atomic::{fence, Ordering};
 
-use super::pci;
-use crate::arch::{inb, inl, inw, outb, outl, outw};
-use crate::audio::RING_FRAMES;
-use crate::mm::phys;
-use crate::msi;
+use rs2_ddk::audio::{self, Input as _, RING_FRAMES, SOURCE_LINE, SOURCE_MIC};
+use rs2_ddk::dma::Dma;
+use rs2_ddk::port::{inb, inl, inw, outb, outl, outw};
+use rs2_ddk::sync::SpinLock;
+use rs2_ddk::{log, pci, time, PciMatch};
+
+rs2_ddk::module! {
+    name: "Intel AC'97 audio",
+    pci: [
+        // Intel 82801AA/AB (ICH, ICH0), ICH2, ICH3, ICH4, ICH5, ESB,
+        // ICH6, ICH7, 440MX.
+        PciMatch::id(0x8086, 0x2415), PciMatch::id(0x8086, 0x2425), PciMatch::id(0x8086, 0x2445),
+        PciMatch::id(0x8086, 0x2485), PciMatch::id(0x8086, 0x24c5), PciMatch::id(0x8086, 0x24d5),
+        PciMatch::id(0x8086, 0x25a6), PciMatch::id(0x8086, 0x266e), PciMatch::id(0x8086, 0x27de),
+        PciMatch::id(0x8086, 0x7195),
+        // AMD 768 and 8111.
+        PciMatch::id(0x1022, 0x7445), PciMatch::id(0x1022, 0x746d),
+        // nVidia nForce, nForce2, nForce3, CK8, CK8S, CK804, MCP04.
+        PciMatch::id(0x10de, 0x01b1), PciMatch::id(0x10de, 0x006a), PciMatch::id(0x10de, 0x00da),
+        PciMatch::id(0x10de, 0x008a), PciMatch::id(0x10de, 0x00ea), PciMatch::id(0x10de, 0x0059),
+        PciMatch::id(0x10de, 0x003a),
+    ],
+    probe: probe,
+    exit: exit,
+}
+
+/// The bus master register bases of the controllers this module runs,
+/// for [`exit`].
+static RUNNING: SpinLock<Vec<u16>> = SpinLock::new(Vec::new());
+
+/// Unloading: every engine stopped (no more DMA into the rings, which
+/// the kernel frees afterwards).
+fn exit() {
+    for bm in core::mem::take(&mut *RUNNING.lock()) {
+        quiet(bm);
+        log!("ac97: controller at I/O {bm:#x} stopped");
+    }
+}
+
+/// Wait up to `ms` milliseconds for `cond`: a short spin first, then in
+/// waits of a millisecond (a boot module probes with interrupts off).
+fn poll(ms: u64, mut cond: impl FnMut() -> bool) -> bool {
+    for _ in 0..1000 {
+        if cond() {
+            return true;
+        }
+        core::hint::spin_loop();
+    }
+    for _ in 0..ms {
+        if cond() {
+            return true;
+        }
+        time::delay_ms(1);
+    }
+    cond()
+}
 
 const RING_BYTES: usize = RING_FRAMES * 4;
 /// Buffer descriptors (the hardware's fixed count).
@@ -75,28 +136,14 @@ const CNT_COLD: u32 = 2;
 /// GLOB_STA: primary codec ready.
 const STA_PCR: u32 = 1 << 8;
 
-/// Controllers with Intel's ICH register layout.
-pub fn is_ac97(dev: &pci::Device) -> bool {
-    matches!(
-        (dev.vendor, dev.device),
-        // Intel 82801AA/AB (ICH, ICH0), ICH2, ICH3, ICH4, ICH5, ESB,
-        // ICH6, ICH7, 440MX.
-        (0x8086, 0x2415 | 0x2425 | 0x2445 | 0x2485 | 0x24c5 | 0x24d5 | 0x25a6 | 0x266e | 0x27de | 0x7195)
-            // AMD 768 and 8111.
-            | (0x1022, 0x7445 | 0x746d)
-            // nVidia nForce, nForce2, nForce3, CK8, CK8S, CK804, MCP04.
-            | (0x10de, 0x01b1 | 0x006a | 0x00da | 0x008a | 0x00ea | 0x0059 | 0x003a)
-    )
-}
-
 /// A DMA engine (PCM in or out) over a ring of [`RING_FRAMES`] frames
 /// in [`BDL_ENTRIES`] descriptors.
 struct Engine {
     /// The box's registers (NABMBAR plus [`PI`] or [`PO`]).
     reg: u16,
     bm: u16,
-    bdl: u64,
-    ring: u64,
+    /// The descriptor list, then the ring (a page on).
+    mem: Dma,
     running: bool,
 }
 
@@ -125,7 +172,7 @@ impl Engine {
             outb(r + CR, 0);
             outb(r + CR, CR_RR);
         }
-        msi::poll(10, || {}, || unsafe { inb(r + CR) } & CR_RR == 0);
+        poll(10, || unsafe { inb(r + CR) } & CR_RR == 0);
         unsafe { outw(r + SR, 0x1c) };
     }
 
@@ -133,7 +180,7 @@ impl Engine {
         self.reset();
         let r = self.reg;
         unsafe {
-            outl(r + BDBAR, self.bdl as u32);
+            outl(r + BDBAR, self.mem.base as u32);
             outb(r + LVI, BDL_ENTRIES as u8 - 1);
             fence(Ordering::SeqCst);
             // No interrupts (IOCE, FEIE, LVBIE clear).
@@ -170,9 +217,9 @@ pub struct Output {
     rate: u32,
 }
 
-impl crate::audio::AudioOut for Output {
+impl audio::Output for Output {
     fn ring(&mut self) -> &mut [i16] {
-        unsafe { core::slice::from_raw_parts_mut(phys::phys_to_virt(self.e.ring) as *mut i16, RING_FRAMES * 2) }
+        unsafe { core::slice::from_raw_parts_mut(self.e.mem.ptr(4096) as *mut i16, RING_FRAMES * 2) }
     }
 
     fn rate(&self) -> u32 {
@@ -210,9 +257,9 @@ pub struct Input {
     source: u32,
 }
 
-impl crate::audio::AudioIn for Input {
+impl audio::Input for Input {
     fn ring(&self) -> &[i16] {
-        unsafe { core::slice::from_raw_parts(phys::phys_to_virt(self.e.ring) as *const i16, RING_FRAMES * 2) }
+        unsafe { core::slice::from_raw_parts(self.e.mem.ptr(4096) as *const i16, RING_FRAMES * 2) }
     }
 
     fn rate(&self) -> u32 {
@@ -229,7 +276,7 @@ impl crate::audio::AudioIn for Input {
     }
 
     fn start(&mut self) {
-        unsafe { core::ptr::write_bytes(phys::phys_to_virt(self.e.ring) as *mut u8, 0, RING_BYTES) };
+        unsafe { core::ptr::write_bytes(self.e.mem.ptr(4096), 0, RING_BYTES) };
         self.e.start();
     }
 
@@ -238,7 +285,7 @@ impl crate::audio::AudioIn for Input {
     }
 
     fn sources(&self) -> u32 {
-        crate::audio::SOURCE_LINE | crate::audio::SOURCE_MIC
+        SOURCE_LINE | SOURCE_MIC
     }
 
     /// The record select register: both channels from line in or the
@@ -246,7 +293,7 @@ impl crate::audio::AudioIn for Input {
     fn set_source(&mut self, source: u32) -> u32 {
         let source = if source == 0 { self.source } else { source };
         let c = Codec { mix: self.mix, bm: self.e.bm };
-        c.write(REC_SELECT, if source == crate::audio::SOURCE_MIC { 0x0000 } else { 0x0404 });
+        c.write(REC_SELECT, if source == SOURCE_MIC { 0x0000 } else { 0x0404 });
         self.source = source;
         source
     }
@@ -278,7 +325,7 @@ impl Codec {
     /// Wait for the codec access semaphore (reads 0 when it is ours).
     fn claim(&self) {
         let bm = self.bm;
-        msi::poll(5, || {}, || unsafe { inb(bm + CAS) } & 1 == 0);
+        poll(5, || unsafe { inb(bm + CAS) } & 1 == 0);
     }
 
     fn read(&self, r: u16) -> u16 {
@@ -292,19 +339,41 @@ impl Codec {
     }
 }
 
+/// The first sound device that comes up is used: decline when there is
+/// one, else bring the controller up and hand it to the mixer.
+fn probe(dev: &pci::Device) -> bool {
+    if audio::present() {
+        log!("ac97 {}: another sound device is in use", dev.bdf());
+        return false;
+    }
+    match bring_up(dev) {
+        Some((out, inp)) => {
+            let bm = out.e.bm;
+            if audio::register(out, inp) {
+                RUNNING.lock().push(bm);
+                true
+            } else {
+                quiet(bm);
+                false
+            }
+        }
+        None => false,
+    }
+}
+
 /// Bring up an AC'97 controller and its primary codec: PCM out, and PCM
 /// in at the same rate if the codec takes it.
-pub fn probe(dev: &pci::Device) -> Option<(Output, Option<Input>)> {
+fn bring_up(dev: &pci::Device) -> Option<(Output, Option<Input>)> {
     dev.enable();
     dev.set_intx_disabled(true);
     let (b0, b1) = (dev.read(0x10), dev.read(0x14));
-    let name = alloc::format!("ac97 {}: {:04x}:{:04x}", dev.bdf(), dev.vendor, dev.device);
+    let name = alloc::format!("ac97 {}: {:04x}:{:04x}", dev.bdf(), dev.0.vendor, dev.0.device);
     if b0 & 1 == 0 || b1 & 1 == 0 || b0 & !3 == 0 || b1 & !3 == 0 {
-        crate::println!("{name}: no I/O BARs");
+        log!("{name}: no I/O BARs");
         return None;
     }
     // ICH4 and later: the I/O BARs answer only with IOSE set.
-    if dev.vendor == 0x8086 && matches!(dev.device, 0x24c5 | 0x24d5 | 0x25a6 | 0x266e | 0x27de) {
+    if dev.0.vendor == 0x8086 && matches!(dev.0.device, 0x24c5 | 0x24d5 | 0x25a6 | 0x266e | 0x27de) {
         let v = dev.read(0x40);
         dev.write(0x40, v | 1 << 8);
     }
@@ -313,18 +382,18 @@ pub fn probe(dev: &pci::Device) -> Option<(Output, Option<Input>)> {
     // Cold reset: hold the link in reset, then release it and wait for
     // the primary codec.
     unsafe { outl(bm + GLOB_CNT, 0) };
-    msi::poll(1, || {}, || false);
+    time::delay_ms(1);
     unsafe { outl(bm + GLOB_CNT, CNT_COLD) };
-    if !msi::poll(600, || {}, || unsafe { inl(bm + GLOB_STA) } & STA_PCR != 0) {
-        crate::println!("{name}: no codec");
+    if !poll(600, || unsafe { inl(bm + GLOB_STA) } & STA_PCR != 0) {
+        log!("{name}: no codec");
         quiet(bm);
         return None;
     }
     let c = Codec { mix, bm };
     c.write(RESET, 0);
     // DAC, analog mixer and reference ready.
-    if !msi::poll(600, || {}, || c.read(POWERDOWN) & 0xe == 0xe) {
-        crate::println!("{name}: codec not ready ({:#06x})", c.read(POWERDOWN));
+    if !poll(600, || c.read(POWERDOWN) & 0xe == 0xe) {
+        log!("{name}: codec not ready ({:#06x})", c.read(POWERDOWN));
     }
     let id = (c.read(VENDOR1) as u32) << 16 | c.read(VENDOR2) as u32;
     // 0 dB, unmuted.
@@ -359,24 +428,23 @@ pub fn probe(dev: &pci::Device) -> Option<(Output, Option<Input>)> {
     let cnt = unsafe { inl(bm + GLOB_CNT) } & !(3 << 20 | 3 << 22);
     unsafe { outl(bm + GLOB_CNT, cnt | CNT_COLD) };
     // DMA memory below 4 GB: the descriptor list, then the ring.
-    let Some(mem) = phys::alloc_contig(1 + (RING_BYTES / 4096) as u64, 0xffff_ffff) else {
+    let Some(mem) = Dma::below(4096 + RING_BYTES, 1 << 32) else {
         quiet(bm);
         return None;
     };
-    let (bdl, ring) = (mem, mem + 4096);
-    fill_bdl(bdl, ring);
+    fill_bdl(&mem);
     let inp = in_ok
-        .then(|| phys::alloc_contig(1 + (RING_BYTES / 4096) as u64, 0xffff_ffff))
+        .then(|| Dma::below(4096 + RING_BYTES, 1 << 32))
         .flatten()
         .map(|mem| {
-            fill_bdl(mem, mem + 4096);
-            let e = Engine { reg: bm + PI, bm, bdl: mem, ring: mem + 4096, running: false };
+            fill_bdl(&mem);
+            let e = Engine { reg: bm + PI, bm, mem, running: false };
             e.reset();
-            let mut i = Input { e, mix, rate, source: crate::audio::SOURCE_LINE };
-            i.set_source(crate::audio::SOURCE_LINE);
+            let mut i = Input { e, mix, rate, source: SOURCE_LINE };
+            i.set_source(SOURCE_LINE);
             i
         });
-    crate::println!(
+    log!(
         "{name}: codec {:04x}:{:04x}{}, {} Hz, 16-bit stereo{}",
         id >> 16,
         id & 0xffff,
@@ -384,14 +452,16 @@ pub fn probe(dev: &pci::Device) -> Option<(Output, Option<Input>)> {
         rate,
         if inp.is_some() { ", PCM in" } else { "" }
     );
-    let e = Engine { reg: bm + PO, bm, bdl, ring, running: false };
+    let e = Engine { reg: bm + PO, bm, mem, running: false };
     e.reset();
     Some((Output { e, rate }, inp))
 }
 
-/// A ring's descriptors: [`ENTRY_FRAMES`] frames each.
-fn fill_bdl(bdl: u64, ring: u64) {
-    let b = phys::phys_to_virt(bdl) as *mut u32;
+/// A ring's descriptors (at the start of `mem`, the ring a page on):
+/// [`ENTRY_FRAMES`] frames each.
+fn fill_bdl(mem: &Dma) {
+    let b = mem.ptr(0) as *mut u32;
+    let ring = mem.addr(4096);
     for i in 0..BDL_ENTRIES {
         let a = ring + (i * ENTRY_FRAMES * 4) as u64;
         unsafe {

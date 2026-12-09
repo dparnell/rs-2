@@ -444,16 +444,13 @@ fn pci_types(d: &pci::Device) -> (u16, u16) {
 
 /// The kernel driver that runs a PCI function: (name, description, subtype).
 fn pci_driver(d: &pci::Device) -> Option<(&'static str, &'static str, u16)> {
-    use crate::drivers::*;
     Some(match (d.class, d.subclass, d.progif) {
         _ if d.vendor == 0x1af4 => ("VIRTIO", "Virtio devices", DRS_SERVICE),
         (1, 6, 1) => ("AHCI", "SATA (AHCI) disks and CD drives", DRS_BLOCK),
         (1, 1, _) => ("IDE", "IDE disks and CD drives", DRS_BLOCK),
         (1, 8, 2) => ("NVME", "NVM Express disks", DRS_BLOCK),
         (0x0c, 3, 0x30) => ("XHCI", "USB 3 (xHCI): keyboards, mice, disks", DRS_SERVICE),
-        (4, 3, _) => ("HDA", "High Definition Audio", DRS_AUDIO),
         (7, 1, _) => ("LPT", "Parallel ports LPT1-LPT3", DRS_CHAR),
-        _ if ac97::is_ac97(d) => ("AC97", "AC'97 audio", DRS_AUDIO),
         _ if (d.vendor, d.device) == (0x15ad, 0x0405) => ("SVGA", "VMware SVGA II display", DRS_VIDEO),
         _ if (d.vendor, d.device) == (0x15ad, 0x07c0) => ("PVSCSI", "VMware paravirtual SCSI", DRS_BLOCK),
         _ if (d.vendor, d.device) == (0x1000, 0x0030) || (d.vendor, d.device) == (0x1000, 0x0054) => ("MPT", "LSI Logic MPT Fusion SCSI", DRS_BLOCK),

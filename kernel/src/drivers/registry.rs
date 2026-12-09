@@ -13,13 +13,11 @@
 //! the second pass, for modules CONFIG.SYS loads ([`offer_free`]), only
 //! offers what is still free.
 
-use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use super::*;
-use crate::audio::{Input, Output};
 use crate::fs::block::BlockDev;
 
 /// What the storage drivers found, for the drive letters.
@@ -44,14 +42,6 @@ pub struct PciDriver {
 fn storage_units(found: &mut Storage, units: Vec<(Arc<dyn BlockDev>, bool)>) {
     for (dev, is_optical) in units {
         if is_optical { found.optical.push(dev) } else { found.disks.push(dev) }
-    }
-}
-
-/// Sound: the first device that comes up is used.
-fn attach_audio(found: Option<(Output, Option<Input>)>) -> bool {
-    match found {
-        Some((out, inp)) => crate::audio::attach(out, inp),
-        None => false,
     }
 }
 
@@ -101,20 +91,6 @@ pub static BUILTIN: &[PciDriver] = &[
                 f.disks.push(ns);
             }
             true
-        },
-    },
-    PciDriver {
-        name: "HDA",
-        matches: |d| (d.class, d.subclass) == (4, 3) && !crate::audio::present(),
-        probe: |d, _| {
-            attach_audio(hda::probe(d).map(|(o, i)| (Box::new(o) as Output, i.map(|i| Box::new(i) as Input))))
-        },
-    },
-    PciDriver {
-        name: "AC97",
-        matches: |d| ac97::is_ac97(d) && !crate::audio::present(),
-        probe: |d, _| {
-            attach_audio(ac97::probe(d).map(|(o, i)| (Box::new(o) as Output, i.map(|i| Box::new(i) as Input))))
         },
     },
     PciDriver {

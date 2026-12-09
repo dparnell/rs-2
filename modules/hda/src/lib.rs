@@ -1,4 +1,4 @@
-//! Intel High Definition Audio controllers (PCI class 04.03): ICH6 and
+//! HDA.KMD: Intel High Definition Audio controllers (PCI class 04.03): ICH6 and
 //! later chipsets, QEMU's `intel-hda`/`ich9-intel-hda`, VMware's "HD
 //! Audio" and Proxmox's ich9-intel-hda.
 //!
@@ -10,7 +10,7 @@
 //! amplifiers on its path are unmuted at 0 dB and the DACs are bound to
 //! one output stream: 48 kHz, 16-bit stereo, played from a ring of
 //! [`RING_FRAMES`] frames described by a buffer descriptor list of four
-//! entries. The software mixer (`crate::audio`) fills the ring ahead of
+//! entries. The kernel's software mixer fills the ring ahead of
 //! the hardware's link position (LPIB) from the timer tick, so the stream
 //! raises no interrupts.
 //!
@@ -21,20 +21,64 @@
 //! enabled for input (with an 80 % microphone bias voltage where the pin
 //! offers it), the connections selected and the amplifiers on the way at
 //! 0 dB.
+//!
+//! A loadable kernel module (docs/MODULES.md): it was the kernel's
+//! `drivers/hda.rs` and now reaches the kernel only through the DDK
+//! (`crates/rs2-ddk`). The kernel offers it every PCI function of class
+//! 04.03; the first sound device that comes up is the one used, so it
+//! declines when another is in use. Unloading it stops the streams and
+//! puts the controller in reset.
 
-use crate::audio::AudioIn as _;
+#![no_std]
+
+extern crate alloc;
+
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{fence, Ordering};
 
-use super::pci;
-use crate::mm::{mmio, phys};
-use crate::msi;
+use rs2_ddk::audio::{self, Input as _, RING_FRAMES, SOURCE_LINE, SOURCE_MIC};
+use rs2_ddk::dma::Dma;
+use rs2_ddk::sync::SpinLock;
+use rs2_ddk::{log, pci, time, PciMatch};
+
+rs2_ddk::module! {
+    name: "Intel High Definition Audio",
+    pci: [PciMatch::class(4, 3)],
+    probe: probe,
+    exit: exit,
+}
+
+/// The register windows of the controllers this module runs, for
+/// [`exit`].
+static RUNNING: SpinLock<Vec<usize>> = SpinLock::new(Vec::new());
+
+/// Unloading: every stream stopped, the command rings off and the
+/// controller in reset (no more DMA into the memory the kernel frees
+/// afterwards).
+fn exit() {
+    for regs in core::mem::take(&mut *RUNNING.lock()) {
+        quiet(regs as *mut u8);
+        log!("hda: controller at {regs:#x} stopped");
+    }
+}
+
+/// Stop every stream and the command rings, and put the controller in
+/// reset.
+fn quiet(regs: *mut u8) {
+    let gcap = rd16(regs, GCAP);
+    let streams = (gcap >> 8 & 0xf) as usize + (gcap >> 12 & 0xf) as usize + (gcap >> 3 & 0x1f) as usize;
+    for i in 0..streams {
+        sd_stop(regs, SD_BASE + i * 0x20);
+    }
+    wr32(regs, INTCTL, 0);
+    wr8(regs, CORBCTL, 0);
+    wr8(regs, RIRBCTL, 0);
+    wr32(regs, GCTL, rd32(regs, GCTL) & !1);
+}
 
 const PAGE: usize = 4096;
-
-use crate::audio::RING_FRAMES;
 
 const RING_BYTES: usize = RING_FRAMES * 4;
 /// Buffer descriptor list entries the ring is split into.
@@ -136,8 +180,24 @@ fn wr32(r: *mut u8, o: usize, v: u32) {
     unsafe { write_volatile(r.add(o) as *mut u32, v) }
 }
 
-fn wait(r: *mut u8, ms: u64, cond: impl FnMut() -> bool) -> bool {
-    msi::poll(ms, || { let _ = rd32(r, GCTL); }, cond)
+/// Wait up to `ms` milliseconds for `cond`: a short spin first (codec
+/// verbs answer within microseconds), then in waits of a millisecond (a
+/// boot module probes with interrupts off).
+fn wait(r: *mut u8, ms: u64, mut cond: impl FnMut() -> bool) -> bool {
+    for _ in 0..2000 {
+        if cond() {
+            return true;
+        }
+        let _ = rd32(r, GCTL);
+        core::hint::spin_loop();
+    }
+    for _ in 0..ms {
+        if cond() {
+            return true;
+        }
+        time::delay_ms(1);
+    }
+    cond()
 }
 
 /// How codec verbs reach the codecs.
@@ -171,7 +231,7 @@ impl Link {
             let rp = self.rirb_rp;
             let ok = wait(regs, CMD_TIMEOUT_MS, || rd16(regs, RIRBWP) as usize & 0xff != rp);
             if !ok {
-                crate::println!("hda: CORB/RIRB do not answer; using immediate commands");
+                log!("hda: CORB/RIRB do not answer; using immediate commands");
                 self.rings = None;
                 wr8(regs, CORBCTL, 0);
                 wr8(regs, RIRBCTL, 0);
@@ -269,8 +329,8 @@ fn pin_source(w: &Widget) -> Option<u32> {
     }
     match w.config >> 20 & 0xf {
         // Line in, aux.
-        0x8 | 0x9 => Some(crate::audio::SOURCE_LINE),
-        0xa => Some(crate::audio::SOURCE_MIC),
+        0x8 | 0x9 => Some(SOURCE_LINE),
+        0xa => Some(SOURCE_MIC),
         _ => None,
     }
 }
@@ -302,7 +362,7 @@ impl Group {
         let mut best: Option<(u32, Vec<(u32, Vec<(u32, usize)>)>)> = None;
         for adc in self.widgets.iter().filter(|w| w.kind() == W_INPUT) {
             let mut routes = Vec::new();
-            for src in [crate::audio::SOURCE_LINE, crate::audio::SOURCE_MIC] {
+            for src in [SOURCE_LINE, SOURCE_MIC] {
                 let mut path = Vec::new();
                 if self.in_path(adc.nid, src, 6, &mut path) {
                     routes.push((src, path));
@@ -470,6 +530,8 @@ pub struct Output {
     bdl: u64,
     ring: u64,
     running: bool,
+    /// CORB, RIRB, the BDL and the ring.
+    mem: Dma,
 }
 
 unsafe impl Send for Output {}
@@ -480,10 +542,11 @@ impl Output {
     }
 }
 
-impl crate::audio::AudioOut for Output {
+impl audio::Output for Output {
     /// The ring of interleaved stereo samples.
     fn ring(&mut self) -> &mut [i16] {
-        unsafe { core::slice::from_raw_parts_mut(phys::phys_to_virt(self.ring) as *mut i16, RING_FRAMES * 2) }
+        let p = self.mem.ptr((self.ring - self.mem.base) as usize);
+        unsafe { core::slice::from_raw_parts_mut(p as *mut i16, RING_FRAMES * 2) }
     }
 
     /// The frame the hardware plays next (from the link position).
@@ -559,10 +622,9 @@ fn sd_diag(r: *mut u8, sd: usize) -> String {
     )
 }
 
-/// The ring's buffer descriptor list: the ring in equal parts.
-fn fill_bdl(bdl: u64, ring: u64) {
+/// The ring's buffer descriptor list (at `b`): the ring in equal parts.
+fn fill_bdl(b: *mut u32, ring: u64) {
     let part = RING_BYTES / BDL_ENTRIES;
-    let b = phys::phys_to_virt(bdl) as *mut u32;
     for i in 0..BDL_ENTRIES {
         let a = ring + (i * part) as u64;
         unsafe {
@@ -587,13 +649,16 @@ pub struct Input {
     /// The path from the ADC to each source's pin.
     routes: Vec<(u32, Vec<(u32, usize)>)>,
     source: u32,
+    /// The BDL and the ring.
+    mem: Dma,
 }
 
 unsafe impl Send for Input {}
 
-impl crate::audio::AudioIn for Input {
+impl audio::Input for Input {
     fn ring(&self) -> &[i16] {
-        unsafe { core::slice::from_raw_parts(phys::phys_to_virt(self.ring) as *const i16, RING_FRAMES * 2) }
+        let p = self.mem.ptr((self.ring - self.mem.base) as usize);
+        unsafe { core::slice::from_raw_parts(p as *const i16, RING_FRAMES * 2) }
     }
 
     /// The frame the ADC records next.
@@ -610,7 +675,7 @@ impl crate::audio::AudioIn for Input {
     }
 
     fn start(&mut self) {
-        unsafe { core::ptr::write_bytes(phys::phys_to_virt(self.ring) as *mut u8, 0, RING_BYTES) };
+        unsafe { core::ptr::write_bytes(self.mem.ptr((self.ring - self.mem.base) as usize), 0, RING_BYTES) };
         sd_start(self.regs, self.sd, self.bdl, TAG_IN);
         self.running = true;
     }
@@ -661,7 +726,7 @@ impl crate::audio::AudioIn for Input {
                 }
                 W_PIN => {
                     // Input enabled; a microphone gets 80 % bias.
-                    let vref = if src == crate::audio::SOURCE_MIC && w.pin_caps & 1 << 12 != 0 { 4 } else { 0 };
+                    let vref = if src == SOURCE_MIC && w.pin_caps & 1 << 12 != 0 { 4 } else { 0 };
                     l.cmd(g.cad, nid, SET_PIN_CTL << 8 | 0x20 | vref);
                     unmute(l, g, w, false, 0);
                 }
@@ -677,9 +742,31 @@ impl crate::audio::AudioIn for Input {
     }
 }
 
+/// The first sound device that comes up is used: decline when there is
+/// one, else bring the controller up and hand it to the mixer.
+fn probe(dev: &pci::Device) -> bool {
+    if audio::present() {
+        log!("hda {}: another sound device is in use", dev.bdf());
+        return false;
+    }
+    match bring_up(dev) {
+        Some((out, inp)) => {
+            let regs = out.regs;
+            if audio::register(out, inp) {
+                RUNNING.lock().push(regs as usize);
+                true
+            } else {
+                quiet(regs);
+                false
+            }
+        }
+        None => false,
+    }
+}
+
 /// Bring up an HDA controller: the output stream if a codec has an
 /// output path, and the input stream if one has an input path.
-pub fn probe(dev: &pci::Device) -> Option<(Output, Option<Input>)> {
+fn bring_up(dev: &pci::Device) -> Option<(Output, Option<Input>)> {
     dev.enable();
     dev.set_intx_disabled(true);
     let bar = dev.bar(0);
@@ -688,17 +775,21 @@ pub fn probe(dev: &pci::Device) -> Option<(Output, Option<Input>)> {
     }
     // Intel: traffic class 0 for the controller's DMA (TCSEL), as the
     // ICH data sheets ask, against clicks.
-    if dev.vendor == 0x8086 {
+    if dev.0.vendor == 0x8086 {
         let v = dev.read(0x44);
         dev.write(0x44, v & !7);
     }
-    let regs = mmio::map(bar, 0x4000);
+    let regs = rs2_ddk::mmio_map(bar, 0x4000);
+    if regs.is_null() {
+        log!("hda {}: cannot map BAR 0 at {bar:#x}", dev.bdf());
+        return None;
+    }
     let gcap = rd16(regs, GCAP);
     let (iss, oss) = ((gcap >> 8 & 0xf) as usize, (gcap >> 12 & 0xf) as usize);
     let ok64 = gcap & 1 != 0;
-    let name = alloc::format!("hda {}: {:04x}:{:04x} HDA {}.{}", dev.bdf(), dev.vendor, dev.device, rd8(regs, VMAJ), rd8(regs, VMIN));
+    let name = alloc::format!("hda {}: {:04x}:{:04x} HDA {}.{}", dev.bdf(), dev.0.vendor, dev.0.device, rd8(regs, VMAJ), rd8(regs, VMIN));
     if oss == 0 {
-        crate::println!("{name}: no output streams");
+        log!("{name}: no output streams");
         return None;
     }
     // Controller reset: CRST low, then high; the codecs then announce
@@ -708,22 +799,22 @@ pub fn probe(dev: &pci::Device) -> Option<(Output, Option<Input>)> {
     wr8(regs, RIRBCTL, 0);
     wr32(regs, GCTL, rd32(regs, GCTL) & !1);
     if !wait(regs, 100, || rd32(regs, GCTL) & 1 == 0) {
-        crate::println!("{name}: does not enter reset");
+        log!("{name}: does not enter reset");
         return None;
     }
-    msi::poll(1, || {}, || false);
+    time::delay_ms(1);
     wr32(regs, GCTL, rd32(regs, GCTL) | 1);
     if !wait(regs, 100, || rd32(regs, GCTL) & 1 != 0) {
-        crate::println!("{name}: does not leave reset");
+        log!("{name}: does not leave reset");
         return None;
     }
     wait(regs, 100, || rd16(regs, STATESTS) & 0x7fff != 0);
     // Give late codecs the rest of their 521 us.
-    msi::poll(2, || {}, || false);
+    time::delay_ms(2);
     let codecs = rd16(regs, STATESTS) & 0x7fff;
     wr16(regs, STATESTS, codecs);
     if codecs == 0 {
-        crate::println!("{name}: no codecs");
+        log!("{name}: no codecs");
         return None;
     }
     // DMA memory below 4 GB unless the controller does 64-bit
@@ -731,9 +822,15 @@ pub fn probe(dev: &pci::Device) -> Option<(Output, Option<Input>)> {
     // another, then the ring.
     let limit = if ok64 { u64::MAX } else { 0xffff_ffff };
     let pages = 2 + RING_BYTES / PAGE;
-    let mem = phys::alloc_contig(pages as u64, limit)?;
-    let (corb, rirb, bdl, ring) = (mem, mem + 1024, mem + PAGE as u64, mem + 2 * PAGE as u64);
-    let mut link = Link { regs, rings: setup_rings(regs, corb, rirb), rirb_rp: 0 };
+    let Some(mem) = Dma::below(pages * PAGE, limit) else {
+        log!("{name}: out of memory");
+        quiet(regs);
+        return None;
+    };
+    let m = mem.base;
+    let (corb, rirb, bdl, ring) = (m, m + 1024, m + PAGE as u64, m + 2 * PAGE as u64);
+    let rings = setup_rings(regs, mem.ptr(0) as *mut u32, mem.ptr(1024) as *mut u32, corb, rirb);
+    let mut link = Link { regs, rings, rirb_rp: 0 };
     let mut out = None;
     let mut input: Option<(Group, u32, Vec<(u32, Vec<(u32, usize)>)>)> = None;
     for cad in 0..15u32 {
@@ -741,11 +838,11 @@ pub fn probe(dev: &pci::Device) -> Option<(Output, Option<Input>)> {
             continue;
         }
         let Some(id) = link.cmd(cad, 0, GET_PARAM << 8 | P_VENDOR) else {
-            crate::println!("{name}: codec {cad} does not answer");
+            log!("{name}: codec {cad} does not answer");
             continue;
         };
         let Some(g) = read_group(&mut link, cad) else {
-            crate::println!("{name}: codec {cad} {:04x}:{:04x}: no audio function group", id >> 16, id & 0xffff);
+            log!("{name}: codec {cad} {:04x}:{:04x}: no audio function group", id >> 16, id & 0xffff);
             continue;
         };
         let paths = route(&mut link, &g);
@@ -755,14 +852,14 @@ pub fn probe(dev: &pci::Device) -> Option<(Output, Option<Input>)> {
                 .iter()
                 .map(|(src, p)| {
                     let chain: Vec<String> = p.iter().map(|&(n, _)| alloc::format!("{n:#x}")).collect();
-                    alloc::format!("{} {}", if *src == crate::audio::SOURCE_MIC { "mic in" } else { "line in" }, chain.join(" -> "))
+                    alloc::format!("{} {}", if *src == SOURCE_MIC { "mic in" } else { "line in" }, chain.join(" -> "))
                 })
                 .collect::<Vec<_>>()
                 .join(", ")
                 + &alloc::format!(" (ADC {adc:#x})"),
             None => String::from("no input path"),
         };
-        crate::println!(
+        log!(
             "{name}: codec {cad} {:04x}:{:04x}, function group {:#x}, {} widgets: {}; {in_text}",
             id >> 16,
             id & 0xffff,
@@ -777,19 +874,22 @@ pub fn probe(dev: &pci::Device) -> Option<(Output, Option<Input>)> {
             input = Some((g, adc, routes));
         }
     }
-    out?;
-    fill_bdl(bdl, ring);
+    if out.is_none() {
+        quiet(regs);
+        return None;
+    }
+    fill_bdl(mem.ptr(PAGE) as *mut u32, ring);
     let sd = SD_BASE + iss * 0x20;
-    let o = Output { regs, sd, bdl, ring, running: false };
+    let o = Output { regs, sd, bdl, ring, running: false, mem };
     o.reset_stream();
     // The input: its BDL page and ring.
     let inp = input.and_then(|(group, adc, routes)| {
-        let mem = phys::alloc_contig(1 + (RING_BYTES / PAGE) as u64, limit)?;
-        let (bdl, ring) = (mem, mem + PAGE as u64);
-        fill_bdl(bdl, ring);
-        let mut i = Input { regs, sd: SD_BASE, bdl, ring, running: false, link, group, adc, routes, source: crate::audio::SOURCE_LINE };
+        let mem = Dma::below(PAGE + RING_BYTES, limit)?;
+        let (bdl, ring) = (mem.base, mem.base + PAGE as u64);
+        fill_bdl(mem.ptr(0) as *mut u32, ring);
+        let mut i = Input { regs, sd: SD_BASE, bdl, ring, running: false, link, group, adc, routes, source: SOURCE_LINE, mem };
         sd_reset(regs, SD_BASE);
-        i.set_source(crate::audio::SOURCE_LINE);
+        i.set_source(SOURCE_LINE);
         Some(i)
     });
     Some((o, inp))
@@ -797,7 +897,7 @@ pub fn probe(dev: &pci::Device) -> Option<(Output, Option<Input>)> {
 
 /// Program and start the CORB and RIRB; `None` if they cannot be set up
 /// (the immediate command registers are used then).
-fn setup_rings(regs: *mut u8, corb: u64, rirb: u64) -> Option<(*mut u32, *mut u32, usize, usize)> {
+fn setup_rings(regs: *mut u8, corb_v: *mut u32, rirb_v: *mut u32, corb: u64, rirb: u64) -> Option<(*mut u32, *mut u32, usize, usize)> {
     fn size(cap: u8) -> Option<(u8, usize)> {
         [(2u8, 256usize), (1, 16), (0, 2)].into_iter().find(|&(code, _)| cap >> 4 & 1 << code != 0)
     }
@@ -823,6 +923,5 @@ fn setup_rings(regs: *mut u8, corb: u64, rirb: u64) -> Option<(*mut u32, *mut u3
     wr16(regs, RINTCNT, 1);
     wr8(regs, CORBCTL, 2);
     wr8(regs, RIRBCTL, 3);
-    let v = |p: u64| phys::phys_to_virt(p) as *mut u32;
-    Some((v(corb), v(rirb), nc, nr))
+    Some((corb_v, rirb_v, nc, nr))
 }

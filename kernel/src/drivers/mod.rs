@@ -1,9 +1,7 @@
 //! Device drivers.
 
-pub mod ac97;
 pub mod ahci;
 pub mod floppy;
-pub mod hda;
 pub mod hid;
 pub mod hidreport;
 pub mod hotplug;

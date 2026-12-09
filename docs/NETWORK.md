@@ -20,7 +20,7 @@ programs (IBM FTP, TELNET, FINGER, RXSOCK, the Toolkit samples) run.
           └───────────────┬────────────────────────────┬───────────────┘
                      Nic trait                     loopback
          ┌────────────────┴──┬───────────────┬───────────────┐
-  drivers/e1000.rs  drivers/vmxnet3.rs  PCNET.KMD (module)  drivers/virtio/net.rs
+    E1000.KMD       VMXNET3.KMD     PCNET.KMD       drivers/virtio/net.rs
                                        drivers/usbnet.rs (USB CDC ECM/NCM, over xhci)
 ```
 
@@ -32,8 +32,11 @@ names, NET.EXE, NETAPI, the Network folder) is described in
 
 All implement `net::Nic` (`kernel/src/net/mod.rs`): name, MAC address,
 link state, MTU, `send(frame)`, `receive(callback)` and `rx_pending()`.
+The PCI adapters are loadable modules (docs/MODULES.md: `modules/e1000`,
+`modules/vmxnet3`, `modules/pcnet`), which implement it through the DDK's
+`NicOps`; virtio-net and USB adapters are built in.
 
-* **Intel e1000/e1000e** (`drivers/e1000.rs`): 82540EM (QEMU's `e1000`,
+* **Intel e1000/e1000e** (`E1000.KMD`, `modules/e1000`): 82540EM (QEMU's `e1000`,
   VirtualBox's default), 82545EM (VMware's `e1000`, VirtualBox "MT
   Server"), 82543GC, 82544, 82541/82547, 82546 and 82574L (QEMU's
   `e1000e`, the q35 default). Reset, link up (CTRL.SLU), MAC address from
@@ -43,7 +46,7 @@ link state, MTU, `send(frame)`, `receive(callback)` and `rx_pending()`.
   cleared, legacy descriptors: 128 receive buffers of 2 KB kept owned by
   the hardware, 64 transmit buffers frames are copied into. CRC stripped,
   short frames padded by the hardware.
-* **VMware vmxnet3** (`drivers/vmxnet3.rs`, 15ad:07b0; QEMU's
+* **VMware vmxnet3** (`VMXNET3.KMD`, `modules/vmxnet3`, 15ad:07b0; QEMU's
   `vmxnet3`): device and UPT revision 1 selected through BAR 1's
   VRRS/UVRS, MAC address from MACL/MACH (or the GET_PERM_MAC commands),
   the "driver shared" area (magic, MTU 1500, no offloads, unicast and
