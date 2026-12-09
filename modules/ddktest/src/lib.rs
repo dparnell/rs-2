@@ -18,8 +18,10 @@
 //! `/CHAR` (or `ddktest=char`) serves `\DEV\DDKTEST$` through the
 //! character device class (DDK 1.8), IOCtl category 0x80: function 1
 //! gives the parameters back reversed and the data in upper case; function
-//! 2 waits until the module is unloaded (ERROR_INTERRUPT). APITEST
-//! DDKCHAR [WAIT] drives it.
+//! 2 waits until the module is unloaded (ERROR_INTERRUPT). It is a loop
+//! back for DosWrite and DosRead (DDK 1.9): a write takes up to 4096
+//! bytes, a read gives back what was written. APITEST DDKCHAR [WAIT]
+//! drives it.
 
 #![no_std]
 
@@ -521,6 +523,8 @@ impl rs2_ddk::wlan::Wlan for SimWifi {
 struct TestChar;
 
 static CHAR_STOP: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+/// What was written and not read yet.
+static CHAR_LOOP: SpinLock<Vec<u8>> = SpinLock::new(Vec::new());
 
 impl rs2_ddk::chardev::CharDevice for TestChar {
     fn ioctl(&self, io: &mut rs2_ddk::chardev::Ioctl) -> Result<(), u32> {
@@ -542,6 +546,23 @@ impl rs2_ddk::chardev::CharDevice for TestChar {
             }
             _ => Err(1),
         }
+    }
+
+    const READ: bool = true;
+    fn read(&self, buf: &mut [u8]) -> Result<usize, u32> {
+        let mut l = CHAR_LOOP.lock();
+        let n = buf.len().min(l.len());
+        buf[..n].copy_from_slice(&l[..n]);
+        l.drain(..n);
+        Ok(n)
+    }
+
+    const WRITE: bool = true;
+    fn write(&self, data: &[u8]) -> Result<usize, (u32, usize)> {
+        let mut l = CHAR_LOOP.lock();
+        let n = data.len().min(4096usize.saturating_sub(l.len()));
+        l.extend_from_slice(&data[..n]);
+        Ok(n)
     }
 
     fn cancel(&self) {

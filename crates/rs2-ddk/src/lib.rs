@@ -33,7 +33,7 @@ extern crate alloc;
 /// Interface version: incompatible changes.
 pub const DDK_MAJOR: u16 = 1;
 /// Interface version: additions.
-pub const DDK_MINOR: u16 = 8;
+pub const DDK_MINOR: u16 = 9;
 
 /// Both version numbers in one word, as [`sig::ddk_version`] returns them.
 pub const fn version_word(major: u16, minor: u16) -> u32 {
@@ -783,10 +783,22 @@ pub struct CharOps {
     /// The module is being unloaded: calls that wait return now, and new
     /// ones are refused. Comes before `exit`, while calls may still run.
     pub cancel: unsafe extern "C" fn(ctx: *mut c_void),
+    /// DDK 1.9. DosRead: up to `len` bytes into `buf` (the kernel's
+    /// buffer), how many in `done` (0: nothing to read, or the end).
+    /// None: reads give 0 bytes.
+    pub read: Option<unsafe extern "C" fn(ctx: *mut c_void, buf: *mut u8, len: usize, done: *mut usize) -> u32>,
+    /// DDK 1.9. DosWrite: `len` bytes from `data` (the kernel's copy),
+    /// how many it took in `done` (fewer is a short write; `done` counts
+    /// with an error too). None: writes are taken and dropped, as by NUL.
+    pub write: Option<unsafe extern "C" fn(ctx: *mut c_void, data: *const u8, len: usize, done: *mut usize) -> u32>,
 }
 
+/// The size of a DDK 1.8 [`CharOps`], which ends before `read`.
+pub const CHAR_OPS_SIZE_1_8: usize = 4 * 8;
+
 /// [`CharOps`] buffers are at most this long (the kernel refuses longer
-/// IOCtl buffers with ERROR_INVALID_PARAMETER).
+/// IOCtl buffers with ERROR_INVALID_PARAMETER, and reads and writes
+/// longer ones in part).
 pub const CHAR_BUFFER_MAX: usize = 1024 * 1024;
 
 /// A kernel thread's entry point.
@@ -1029,7 +1041,7 @@ mod tests {
         assert_eq!(size_of::<Svga3dInfo>(), 40);
         assert_eq!(size_of::<Svga3dSurface>(), 56);
         assert_eq!(size_of::<Svga3dOps>(), 12 * 8);
-        assert_eq!(size_of::<CharOps>(), 4 * 8);
+        assert_eq!(size_of::<CharOps>(), CHAR_OPS_SIZE_1_8 + 2 * 8);
     }
 
     #[test]

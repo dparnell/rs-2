@@ -1946,13 +1946,27 @@ fn ddk_char(wait: bool) -> u32 {
             // The module is gone now: its handle is stale.
             let rc2 = DosDevIOCtl(h, 0x80, 1, p.as_mut_ptr(), 4, &mut cp, d.as_mut_ptr(), d.len() as u32, &mut cd);
             println!("ddkchar: after unload {rc2}");
+            let mut n = 0u32;
+            let rc3 = DosWrite(h, p.as_ptr(), 4, &mut n);
+            println!("ddkchar: DosWrite after unload {rc3}");
             DosClose(h);
-            return if rc == 95 && rc2 == 6 { 0 } else { 1 };
+            return if rc == 95 && rc2 == 6 && rc3 == 6 { 0 } else { 1 };
         }
         let rc = DosDevIOCtl(h, 0x80, 1, p.as_mut_ptr(), 4, &mut cp, d.as_mut_ptr(), d.len() as u32, &mut cd);
         check("echo IOCtl", rc == 0 && &p == b"dcba" && &d == b"HELLO, MODULE" && cp == 4 && cd == 13);
         let rc = DosDevIOCtl(h, 0x80, 9, p.as_mut_ptr(), 4, &mut cp, d.as_mut_ptr(), d.len() as u32, &mut cd);
         check("unknown function", rc == 0xff03);
+        // DosWrite and DosRead: a loop back that holds 4096 bytes.
+        let out: alloc::vec::Vec<u8> = (0..5000u32).map(|i| (i % 251) as u8).collect();
+        let mut n = 0u32;
+        let rc = DosWrite(h, out.as_ptr(), out.len() as u32, &mut n);
+        check("DosWrite to a module's device (short)", rc == 0 && n == 4096);
+        let mut back = alloc::vec![0u8; 8192];
+        let mut m = 0u32;
+        let rc = DosRead(h, back.as_mut_ptr(), back.len() as u32, &mut m);
+        check("DosRead from a module's device", rc == 0 && m == 4096 && back[..4096] == out[..4096]);
+        let rc = DosRead(h, back.as_mut_ptr(), back.len() as u32, &mut m);
+        check("DosRead with nothing left", rc == 0 && m == 0);
         DosClose(h);
         let n = FAILS.load(Ordering::Relaxed);
         println!("ddkchar done: {n} failure(s)");

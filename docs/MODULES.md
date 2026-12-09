@@ -617,8 +617,16 @@ that is gone answers ERROR_INVALID_HANDLE, also after the module is
 loaded again. **Unloading** calls `cancel` before it waits for the calls
 in flight: the module ends its waits (DDKTEST's with ERROR_INTERRUPT,
 VirtualBox's with VERR_INTERRUPTED in the reply) and refuses new ones.
-DosRead and DosWrite are not part of the class yet (`CharOps` starts
-with its size, so they can follow).
+
+**DosRead and DosWrite** came with DDK 1.9 (no new export: `CharOps`
+gained `read` and `write` at its end, both optional, and 1.8 tables,
+which end before them, still register). The module gets a kernel buffer
+of at most `CHAR_BUFFER_MAX` bytes: a read says how many bytes it gave
+(0: nothing to read), a write how many it took, so short writes reach
+the program as they do from other devices. Without `read` a read gives
+0 bytes; without `write` a write is taken and dropped, as by `NUL`. In
+the `CharDevice` trait they are `const READ`/`const WRITE` and `read`
+and `write`.
 
 `VBOX.KMD` (`modules/vbox`, from the former `drivers/vbox.rs`) is the
 first user: VirtualBox's VMMDev and the HGCM shared clipboard client for
@@ -631,9 +639,11 @@ the guest driver terminated.
 **Tested** under QEMU with DDKTEST's device (`ddktest=char` on the
 command line, or `DEVICE=DDKTEST.KMD /CHAR`): the kernel's name and a
 second registration are refused, `APITEST DDKCHAR` checks the echo IOCtl
-and an unknown function, and with `APITEST DDKCHAR WAIT` detached,
+and an unknown function, and DosWrite and DosRead through the device's
+loop back (5000 bytes written, 4096 taken; 4096 read back the same, then
+0), and with `APITEST DDKCHAR WAIT` detached,
 `KMOD UNLOAD DDKTEST.KMD` ends its wait (95) and its handle then answers
-6. Not tested: `VBOX.KMD` on VirtualBox (neither was the built-in
+6, to DosDevIOCtl and DosWrite. Not tested: `VBOX.KMD` on VirtualBox (neither was the built-in
 driver: QEMU has no VMMDev).
 
 ## Debugging

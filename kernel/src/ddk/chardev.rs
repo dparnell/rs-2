@@ -1,5 +1,6 @@
 //! Character devices modules serve (DDK 1.8): `\DEV\NAME` for DosOpen and
-//! DosDevIOCtl, `crate::fs::CharDev::Module`. The first is VirtualBox's
+//! DosDevIOCtl (and since DDK 1.9 DosRead and DosWrite),
+//! `crate::fs::CharDev::Module`. The first is VirtualBox's
 //! `\DEV\VBOXGST$` (`VBOX.KMD`, `modules/vbox`).
 //!
 //! A name keeps its slot for good, so a handle names a slot and the
@@ -40,11 +41,18 @@ fn valid(name: &str) -> bool {
 }
 
 pub(super) unsafe fn register(name: &str, ops: *const CharOps, ctx: *mut c_void) -> bool {
-    if ops.is_null() || unsafe { (*ops).size } < core::mem::size_of::<CharOps>() {
+    if ops.is_null() || unsafe { (*ops).size } < rs2_ddk::CHAR_OPS_SIZE_1_8 {
         crate::println!("ddk: chardev_register: operations table missing or too small");
         return false;
     }
-    let ops = unsafe { core::ptr::read(ops) };
+    // A DDK 1.8 table ends before `read` and `write` (None).
+    let ops = if unsafe { (*ops).size } >= core::mem::size_of::<CharOps>() {
+        unsafe { core::ptr::read(ops) }
+    } else {
+        let mut o = core::mem::MaybeUninit::<CharOps>::zeroed();
+        unsafe { core::ptr::copy_nonoverlapping(ops as *const u8, o.as_mut_ptr() as *mut u8, rs2_ddk::CHAR_OPS_SIZE_1_8) };
+        unsafe { o.assume_init() }
+    };
     let Some(gate) = gate_of(ops.ioctl as usize) else {
         crate::println!("ddk: chardev_register: the table is not a module's");
         return false;
@@ -144,5 +152,41 @@ pub fn ioctl(slot: u8, epoch: u32, category: u32, function: u32, params: &mut [u
     match rc {
         None => (err::INVALID_HANDLE, 0, 0),
         Some(rc) => (rc, po.min(params.len()), dout.min(data.len())),
+    }
+}
+
+/// DosRead of up to `len` bytes (at most CHAR_BUFFER_MAX): status and
+/// the bytes.
+pub fn read(slot: u8, epoch: u32, len: usize) -> (u32, Vec<u8>) {
+    let mut v = alloc::vec![0u8; len.min(CHAR_BUFFER_MAX)];
+    let mut n = 0usize;
+    let rc = with(slot, epoch, |o, c| match o.read {
+        Some(f) => unsafe { f(c, v.as_mut_ptr(), v.len(), &mut n) },
+        None => 0,
+    });
+    match rc {
+        None => (err::INVALID_HANDLE, Vec::new()),
+        Some(rc) => {
+            v.truncate(n.min(v.len()));
+            (rc, v)
+        }
+    }
+}
+
+/// DosWrite (at most CHAR_BUFFER_MAX bytes of `data`): status and the
+/// bytes taken.
+pub fn write(slot: u8, epoch: u32, data: &[u8]) -> (u32, usize) {
+    let data = &data[..data.len().min(CHAR_BUFFER_MAX)];
+    let mut n = 0usize;
+    let rc = with(slot, epoch, |o, c| match o.write {
+        Some(f) => unsafe { f(c, data.as_ptr(), data.len(), &mut n) },
+        None => {
+            n = data.len();
+            0
+        }
+    });
+    match rc {
+        None => (err::INVALID_HANDLE, 0),
+        Some(rc) => (rc, n.min(data.len())),
     }
 }

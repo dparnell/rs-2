@@ -1283,6 +1283,21 @@ pub mod chardev {
         /// The module is being unloaded: calls that wait return now, and
         /// new ones are refused.
         fn cancel(&self) {}
+        /// Whether the device has [`read`](CharDevice::read) (DDK 1.9);
+        /// without it reads give 0 bytes.
+        const READ: bool = false;
+        /// DosRead into `buf`: how many bytes (0: nothing, or the end).
+        fn read(&self, _buf: &mut [u8]) -> Result<usize, u32> {
+            Ok(0)
+        }
+        /// Whether the device has [`write`](CharDevice::write) (DDK 1.9);
+        /// without it writes are taken and dropped, as by NUL.
+        const WRITE: bool = false;
+        /// DosWrite: how many bytes of `data` it took (fewer is a short
+        /// write); an error with the bytes taken before it.
+        fn write(&self, data: &[u8]) -> Result<usize, (u32, usize)> {
+            Ok(data.len())
+        }
     }
 
     unsafe fn this<'a, D: CharDevice>(ctx: *mut c_void) -> &'a D {
@@ -1319,11 +1334,35 @@ pub mod chardev {
     unsafe extern "C" fn cancel<D: CharDevice>(c: *mut c_void) {
         unsafe { this::<D>(c) }.cancel()
     }
+    unsafe extern "C" fn read<D: CharDevice>(c: *mut c_void, p: *mut u8, len: usize, done: *mut usize) -> u32 {
+        let (n, rc) = match unsafe { this::<D>(c) }.read(unsafe { buf(p, len) }) {
+            Ok(n) => (n.min(len), 0),
+            Err(e) => (0, e),
+        };
+        unsafe { done.write(n) };
+        rc
+    }
+    unsafe extern "C" fn write<D: CharDevice>(c: *mut c_void, p: *const u8, len: usize, done: *mut usize) -> u32 {
+        let data = if len == 0 || p.is_null() { &[][..] } else { unsafe { core::slice::from_raw_parts(p, len) } };
+        let (n, rc) = match unsafe { this::<D>(c) }.write(data) {
+            Ok(n) => (n, 0),
+            Err((e, n)) => (n, e),
+        };
+        unsafe { done.write(n.min(len)) };
+        rc
+    }
 
     /// Serve `\DEV\name` until the module is unloaded. False if the name
     /// is taken or not valid.
     pub fn register<D: CharDevice>(name: &str, dev: D) -> bool {
-        let ops = CharOps { size: core::mem::size_of::<CharOps>(), open: open::<D>, ioctl: ioctl::<D>, cancel: cancel::<D> };
+        let ops = CharOps {
+            size: core::mem::size_of::<CharOps>(),
+            open: open::<D>,
+            ioctl: ioctl::<D>,
+            cancel: cancel::<D>,
+            read: if D::READ { Some(read::<D>) } else { None },
+            write: if D::WRITE { Some(write::<D>) } else { None },
+        };
         let ctx = Box::into_raw(Box::new(dev)) as *mut c_void;
         let ok = unsafe { sys::ddk_chardev_register(name.as_ptr(), name.len(), &ops, ctx) };
         if ok {

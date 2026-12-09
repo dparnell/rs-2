@@ -112,6 +112,10 @@ pub fn write_handle(c: &Ctx, hf: u32, buf: impl Into<u64>, len: u32) -> (u32, u3
             let (e, w) = crate::chardev::lpt_write_rc(n as usize, &data);
             (e, w as u32)
         }
+        Handle::Char(fs::CharDev::Module { slot, epoch }) => {
+            let (e, n) = crate::ddk::chardev::write(slot, epoch, &data);
+            (e, n as u32)
+        }
         Handle::Char(d) => (0, crate::chardev::write(d, &data) as u32),
         // The spooler gone: the output is dropped, as a port that went away.
         Handle::Spool(_, p) => (0, p.write(&data) as u32),
@@ -174,6 +178,14 @@ pub fn read_handle(c: &Ctx, hf: u32, buf: impl Into<u64>, len: u32) -> (u32, u32
             crate::conkbd::read_cooked(len as usize)
         }
         Handle::Clock => crate::chardev::clock_read(),
+        Handle::Char(fs::CharDev::Module { slot, epoch }) => {
+            let (e, v) = crate::ddk::chardev::read(slot, epoch, len as usize);
+            if e != 0 && v.is_empty() {
+                return (e, 0);
+            }
+            status = e;
+            v
+        }
         Handle::Char(d) => crate::chardev::read(d, len as usize),
         Handle::Spool(..) => Vec::new(),
         Handle::Nul | Handle::Screen | Handle::DosDev | Handle::PhysDisk(..) | Handle::Drive(_) => Vec::new(),
