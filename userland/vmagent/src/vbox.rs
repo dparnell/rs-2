@@ -1,5 +1,5 @@
 //! VirtualBox's shared clipboard through the kernel's VMMDev driver
-//! (`\DEV\VBOXGST$`, IOCtl category 0x80; kernel/src/drivers/vbox.rs):
+//! (`\DEV\VBOXGST$`, IOCtl category 0x80; modules/vbox, VBOX.KMD):
 //! the legacy protocol of the clipboard service, text as UTF-16LE with
 //! CR LF. The host shares the clipboard only when the machine's "Shared
 //! Clipboard" setting allows it (Disabled by default).

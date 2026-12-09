@@ -33,7 +33,7 @@ extern crate alloc;
 /// Interface version: incompatible changes.
 pub const DDK_MAJOR: u16 = 1;
 /// Interface version: additions.
-pub const DDK_MINOR: u16 = 7;
+pub const DDK_MINOR: u16 = 8;
 
 /// Both version numbers in one word, as [`sig::ddk_version`] returns them.
 pub const fn version_word(major: u16, minor: u16) -> u32 {
@@ -752,6 +752,43 @@ pub struct Svga3dOps {
     pub context_destroy: unsafe extern "C" fn(ctx: *mut c_void, id: u32),
 }
 
+/// A character device a module serves (DDK 1.8): `\DEV\NAME`, which
+/// programs open with DosOpen and drive with DosDevIOCtl
+/// ([`sig::ddk_chardev_register`]). Calls come from the program's thread
+/// and may wait (not from interrupts); errors are OS/2 error codes (0 is
+/// success).
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct CharOps {
+    /// `size_of::<CharOps>()` of the module's DDK version.
+    pub size: usize,
+    /// A program opens the device: 0, or the error DosOpen returns.
+    pub open: unsafe extern "C" fn(ctx: *mut c_void) -> u32,
+    /// DosDevIOCtl `category`/`function`. The parameter and data buffers
+    /// are the kernel's copies of the program's (`params_len` and
+    /// `data_len` bytes, holding what the program passed); the module
+    /// changes them in place and sets how many bytes of each go back to
+    /// the program in `params_out` and `data_out` (they start at 0).
+    pub ioctl: unsafe extern "C" fn(
+        ctx: *mut c_void,
+        category: u32,
+        function: u32,
+        params: *mut u8,
+        params_len: usize,
+        params_out: *mut usize,
+        data: *mut u8,
+        data_len: usize,
+        data_out: *mut usize,
+    ) -> u32,
+    /// The module is being unloaded: calls that wait return now, and new
+    /// ones are refused. Comes before `exit`, while calls may still run.
+    pub cancel: unsafe extern "C" fn(ctx: *mut c_void),
+}
+
+/// [`CharOps`] buffers are at most this long (the kernel refuses longer
+/// IOCtl buffers with ERROR_INVALID_PARAMETER).
+pub const CHAR_BUFFER_MAX: usize = 1024 * 1024;
+
 /// A kernel thread's entry point.
 pub type ThreadEntry = unsafe extern "C" fn(ctx: usize);
 
@@ -953,6 +990,12 @@ api! {
     /// False if no display driver may be replaced so (another one runs)
     /// or `fb` is not usable.
     fn ddk_display_framebuffer(fb: *const Framebuffer) -> bool;
+    /// DDK 1.8. Serve character device `\DEV\name` (up to eight
+    /// characters: letters, digits and `$#@_-`, matched in any case) until
+    /// the module is unloaded. `ops` is copied; `ctx` must stay valid for
+    /// good. False if the name is taken (by the kernel or a module) or
+    /// not valid.
+    fn ddk_chardev_register(name: *const u8, name_len: usize, ops: *const CharOps, ctx: *mut c_void) -> bool;
 }
 
 #[cfg(all(feature = "module", target_os = "none"))]
@@ -986,6 +1029,7 @@ mod tests {
         assert_eq!(size_of::<Svga3dInfo>(), 40);
         assert_eq!(size_of::<Svga3dSurface>(), 56);
         assert_eq!(size_of::<Svga3dOps>(), 12 * 8);
+        assert_eq!(size_of::<CharOps>(), 4 * 8);
     }
 
     #[test]

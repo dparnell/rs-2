@@ -260,7 +260,8 @@ fn dispatch(c: &mut Ctx, r: &Req) -> u32 {
         (Handle::Spool(n, conn), 5) => printer(c, r, n as usize, Some(&conn)),
         (Handle::Char(CharDev::Mouse | CharDev::Pointer), 7) => mouse(c, r),
         (Handle::Char(CharDev::ResMgr), 0x80) => crate::resmgr::ioctl(c, r),
-        (Handle::Char(CharDev::VBox), 0x80) => vbox(c, r),
+        // The kernel's own functions (category 0xB's flushes) stay here.
+        (Handle::Char(CharDev::Module { slot, epoch }), cat) if cat >= 0x80 || r.function & 0x40 != 0 => module_dev(c, r, slot, epoch),
         (Handle::Char(CharDev::VMware), 0x80) if r.function == 1 => vmware(c, r),
         (Handle::Screen, 3) => screen(c, r),
         (Handle::Char(CharDev::OemHlp), _) => super::oemdev::oemhlp(c, r),
@@ -1271,30 +1272,23 @@ fn screen(c: &Ctx, r: &Req) -> u32 {
     }
 }
 
-/// \\DEV\\VBOXGST$ (crate::drivers::vbox): parameters {format, rc, a, b},
-/// data the buffer.
-fn vbox(c: &mut Ctx, r: &Req) -> u32 {
-    let Some(p) = c.read_vec(r.params, 16) else { return err::INVALID_ADDRESS };
-    let format = u32::from_le_bytes([p[0], p[1], p[2], p[3]]);
-    let input = if r.function == 4 {
-        match c.read_vec(r.data, r.data_len.min(1024 * 1024)) {
-            Some(d) => d,
-            None => return err::INVALID_ADDRESS,
-        }
-    } else {
-        alloc::vec::Vec::new()
+/// A module's device (crate::ddk::chardev): it works on copies of both
+/// buffers, and says how much of each goes back.
+fn module_dev(c: &mut Ctx, r: &Req, slot: u8, epoch: u32) -> u32 {
+    let max = rs2_ddk::CHAR_BUFFER_MAX as u32;
+    if r.params_len > max || r.data_len > max {
+        return err::INVALID_PARAMETER;
+    }
+    let copy = |addr: u32, len: u32| if len == 0 { Some(alloc::vec::Vec::new()) } else { c.read_vec(addr, len) };
+    let (Some(mut p), Some(mut d)) = (copy(r.params, r.params_len), copy(r.data, r.data_len)) else {
+        return err::INVALID_ADDRESS;
     };
-    let rep = crate::drivers::vbox::clipboard(r.function, format, &input, r.data_len as usize);
-    let mut out = [0u8; 16];
-    out[0..4].copy_from_slice(&format.to_le_bytes());
-    out[4..8].copy_from_slice(&rep.rc.to_le_bytes());
-    out[8..12].copy_from_slice(&rep.a.to_le_bytes());
-    out[12..16].copy_from_slice(&rep.b.to_le_bytes());
-    if !c.write(r.params, &out) || (!rep.data.is_empty() && !c.write(r.data, &rep.data)) {
+    let (rc, pn, dn) = crate::ddk::chardev::ioctl(slot, epoch, r.category, r.function, &mut p, &mut d);
+    if (pn > 0 && !c.write(r.params, &p[..pn])) || (dn > 0 && !c.write(r.data, &d[..dn])) {
         return err::INVALID_ADDRESS;
     }
-    set_lens(c, r, 16, rep.data.len() as u32);
-    0
+    set_lens(c, r, pn as u32, dn as u32);
+    rc
 }
 
 /// \\DEV\\VMWARE$ function 1: a backdoor call; parameters EAX, EBX, ECX,

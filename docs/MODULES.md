@@ -13,9 +13,10 @@ driver is `IGFX.KMD`, [below](#gpus)). Since then every PCI network and
 sound driver has moved out too: `E1000.KMD`, `VMXNET3.KMD`, `HDA.KMD`
 and `AC97.KMD` ([Which drivers are modules](#which-drivers-are-modules)),
 with the WLAN class of DDK 1.6 the Surface's Marvell WiFi driver is
-`MWIFIEX.KMD` ([below](#wifi-chips)), and with the SVGA3D class of DDK
-1.7 VMware's SVGA II driver is `SVGA.KMD` ([below](#vmware-svga-ii)).
-December 2026.
+`MWIFIEX.KMD` ([below](#wifi-chips)), with the SVGA3D class of DDK
+1.7 VMware's SVGA II driver is `SVGA.KMD` ([below](#vmware-svga-ii)),
+and with the character device class of DDK 1.8 VirtualBox's VMMDev
+driver is `VBOX.KMD` ([below](#character-devices)). December 2026.
 
 Before this work every hardware driver was compiled into the kernel (`kernel/src/drivers/`,
 about 4.7 MB of code and read-only data in the release build together with the
@@ -593,6 +594,48 @@ gives the text screens back at the firmware's 1024x768 and `KMOD LOAD`
 takes the adapter again. Not yet tested: the SVGA3D class on VMware
 (the selftest and SVGA64), and unloading or loading while PM runs.
 
+## Character devices
+
+DDK 1.8 (52 exports) adds a class for character devices a module names
+and serves: `ddk_chardev_register(name, CharOps, ctx)`
+(`rs2_ddk::chardev::register` with the `CharDevice` trait), for
+`\DEV\NAME` (up to eight characters, any case). `CharOps` has `open`
+(DosOpen may be refused), `ioctl` and `cancel`. DosDevIOCtl hands the
+module copies of the parameter and data buffers (at most
+`CHAR_BUFFER_MAX`, 1 MB, each), which it changes in place, and how many
+bytes of each go back; the kernel copies those and stores the lengths.
+The kernel keeps the functions of the categories below 0x80 that are its
+own (category 0xB's flushes); ERROR_INVALID_FUNCTION from the module
+becomes the device's "unknown command" (0xFF03 in the user categories),
+as for built-in devices. A name the kernel has (`COM1`, `VMWARE$`) or
+another module serves is refused. Calls come on the program's thread and
+may wait for long (VirtualBox's clipboard wait does).
+
+A name keeps its slot (`crate::fs::CharDev::Module`) for good and each
+registration has a generation, so a handle opened under a registration
+that is gone answers ERROR_INVALID_HANDLE, also after the module is
+loaded again. **Unloading** calls `cancel` before it waits for the calls
+in flight: the module ends its waits (DDKTEST's with ERROR_INTERRUPT,
+VirtualBox's with VERR_INTERRUPTED in the reply) and refuses new ones.
+DosRead and DosWrite are not part of the class yet (`CharOps` starts
+with its size, so they can follow).
+
+`VBOX.KMD` (`modules/vbox`, from the former `drivers/vbox.rs`) is the
+first user: VirtualBox's VMMDev and the HGCM shared clipboard client for
+VMAGENT, `\DEV\VBOXGST$` with the same IOCtls as before
+([docs/AGENT.md](AGENT.md#virtualbox)). On unload it disconnects the
+client (VirtualBox allows one per machine, so a reload connects again),
+leaves a waiting request the host still holds to the host, and reports
+the guest driver terminated.
+
+**Tested** under QEMU with DDKTEST's device (`ddktest=char` on the
+command line, or `DEVICE=DDKTEST.KMD /CHAR`): the kernel's name and a
+second registration are refused, `APITEST DDKCHAR` checks the echo IOCtl
+and an unknown function, and with `APITEST DDKCHAR WAIT` detached,
+`KMOD UNLOAD DDKTEST.KMD` ends its wait (95) and its handle then answers
+6. Not tested: `VBOX.KMD` on VirtualBox (neither was the built-in
+driver: QEMU has no VMMDev).
+
 ## Debugging
 
 - Each loaded module's file, name and address range are in `kmod::LOADED`
@@ -739,10 +782,11 @@ built-in ones did (DHCP, AUDTEST, audcheck).
 | Floppy | built in | Not a PCI function (the registry offers only those), and tied into the diskette `DosDevIOCtl`s and removable-media file system |
 | VMware mouse (backdoor) | built in | No PCI function; polled by `mouse.rs` |
 | VMware SVGA II (+ SVGA3D) | `SVGA.KMD` | The display class for modes, cursor and damage; the SVGA3D class of DDK 1.7 for the device behind RS2API 713-715 ([VMware SVGA II](#vmware-svga-ii)), whose handles stay in `api/svga.rs` |
-| VirtualBox VMMDev | built in, **candidate** | Needs a character device class for `\DEV\VBOX` and the clipboard `DosDevIOCtl` |
+| VirtualBox VMMDev | `VBOX.KMD` | The character device class of DDK 1.8 serves `\DEV\VBOXGST$` and its clipboard `DosDevIOCtl`s ([Character devices](#character-devices)) |
 | Marvell Wi-Fi (`mwifiex`) | `MWIFIEX.KMD` | The WLAN class of DDK 1.6 ([WiFi chips](#wifi-chips)); the WPA supplicant and connection manager stay in `net::wlan` |
 
-The VirtualBox candidate is the next move, behind a new DDK class.
+That leaves no PCI driver that could move out without giving up booting
+or typing under `rs2nomod`.
 The installer copies every `.KMD` of `C:\RS2\BOOT\MODULES` to the
 ESP's `\RS2\MODULES` and an update replaces them by name, so an updated
 system gets the new modules with the kernel that needs them. The boot

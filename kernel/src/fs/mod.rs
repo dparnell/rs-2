@@ -490,8 +490,9 @@ pub enum CharDev {
     VioPort(u8),
     /// RESMGR$: the resource manager (crate::resmgr).
     ResMgr,
-    /// VBOXGST$: VirtualBox's shared clipboard (crate::drivers::vbox).
-    VBox,
+    /// A module's device (crate::ddk::chardev): its name's slot and the
+    /// registration it was opened under.
+    Module { slot: u8, epoch: u32 },
     /// VMWARE$: VMware's backdoor calls (crate::vmware::call_regs).
     VMware,
     /// OEMHLP$: machine information (crate::api::oemdev).
@@ -517,7 +518,7 @@ impl CharDev {
                 _ => "\\DEV\\VIOCON$",
             }),
             CharDev::ResMgr => String::from("\\DEV\\RESMGR$"),
-            CharDev::VBox => String::from("\\DEV\\VBOXGST$"),
+            CharDev::Module { slot, .. } => crate::ddk::chardev::name(*slot),
             CharDev::VMware => String::from("\\DEV\\VMWARE$"),
             CharDev::OemHlp => String::from("\\DEV\\OEMHLP$"),
             CharDev::TestCfg => String::from("\\DEV\\TESTCFG$"),
@@ -549,7 +550,6 @@ pub fn device_name(path: &str) -> Option<Device> {
         "VDAGENT$" => Device::Char(CharDev::VioPort(crate::drivers::virtio::console::SPICE)),
         "QEMUGA$" => Device::Char(CharDev::VioPort(crate::drivers::virtio::console::QEMU_GA)),
         "RESMGR$" => Device::Char(CharDev::ResMgr),
-        "VBOXGST$" => Device::Char(CharDev::VBox),
         "VMWARE$" => Device::Char(CharDev::VMware),
         "OEMHLP$" => Device::Char(CharDev::OemHlp),
         "TESTCFG$" => Device::Char(CharDev::TestCfg),
@@ -557,7 +557,7 @@ pub fn device_name(path: &str) -> Option<Device> {
         b => match (b.strip_prefix("COM"), b.strip_prefix("LPT")) {
             (Some(n), _) if matches!(n, "1" | "2" | "3" | "4") => Device::Char(CharDev::Com(n.as_bytes()[0] - b'1')),
             (_, Some(n)) if matches!(n, "1" | "2" | "3") => Device::Char(CharDev::Lpt(n.as_bytes()[0] - b'1')),
-            _ => return None,
+            _ => return crate::ddk::chardev::lookup(b).map(Device::Char),
         },
     };
     // `\DEV\X` or a bare name (any directory).
@@ -717,7 +717,6 @@ impl Handle {
         let missing = match d {
             Device::Char(CharDev::Random) => !crate::chardev::random_present(),
             Device::Char(CharDev::VioPort(k)) => !crate::drivers::virtio::console::port_present(k),
-            Device::Char(CharDev::VBox) => !crate::drivers::vbox::present(),
             Device::Char(CharDev::VMware) => !crate::vmware::present(),
             _ => false,
         };
@@ -726,6 +725,9 @@ impl Handle {
         }
         if let Device::Char(CharDev::VioPort(k)) = d {
             crate::drivers::virtio::console::open(k);
+        }
+        if let Device::Char(CharDev::Module { slot, epoch }) = d {
+            crate::ddk::chardev::open(slot, epoch)?;
         }
         Ok(Handle::device(d))
     }

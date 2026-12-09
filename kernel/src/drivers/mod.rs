@@ -18,7 +18,6 @@ pub mod scsi;
 pub mod storage;
 pub mod usb;
 pub mod usbnet;
-pub mod vbox;
 pub mod vmmouse;
 pub mod virtio;
 pub mod xhci;

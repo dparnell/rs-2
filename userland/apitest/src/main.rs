@@ -66,6 +66,9 @@ fn main(s: &Startup) -> u32 {
     if s.args().trim_ascii() == b"syncparent" {
         return sync_parent();
     }
+    if s.args().trim_ascii().eq_ignore_ascii_case(b"ddkchar") || s.args().trim_ascii().eq_ignore_ascii_case(b"ddkchar wait") {
+        return ddk_char(s.args().trim_ascii().len() > 7);
+    }
     if s.args().trim_ascii() == b"orphan" {
         return orphan_child();
     }
@@ -1919,4 +1922,40 @@ fn debugging() {
     check("DBG_C_Term", connected && dbg(&mut b, DBG_C_TERM) == 0);
     let rc = unsafe { DosWaitChild(0, 0, &mut res, &mut got, pid) };
     check("terminated child", rc == 0 && res.code_terminate == 3);
+}
+
+/// APITEST DDKCHAR [WAIT]: `\DEV\DDKTEST$`, DDKTEST.KMD's character
+/// device (`/CHAR` or `ddktest=char`): an echo IOCtl, or one that waits
+/// until the module is unloaded.
+fn ddk_char(wait: bool) -> u32 {
+    unsafe {
+        let (mut h, mut act) = (0, 0);
+        let rc = DosOpen(b"\\DEV\\DDKTEST$\0".as_ptr(), &mut h, &mut act, 0, 0, 1, 0x42, null_mut());
+        check("DosOpen \\DEV\\DDKTEST$", rc == 0);
+        if rc != 0 {
+            println!("ddkchar: DosOpen {rc}");
+            return 1;
+        }
+        let mut p = *b"abcd";
+        let mut d = *b"hello, module";
+        let (mut cp, mut cd) = (0u32, 0u32);
+        if wait {
+            println!("ddkchar: waiting");
+            let rc = DosDevIOCtl(h, 0x80, 2, p.as_mut_ptr(), 4, &mut cp, d.as_mut_ptr(), d.len() as u32, &mut cd);
+            println!("ddkchar: wait returned {rc}");
+            // The module is gone now: its handle is stale.
+            let rc2 = DosDevIOCtl(h, 0x80, 1, p.as_mut_ptr(), 4, &mut cp, d.as_mut_ptr(), d.len() as u32, &mut cd);
+            println!("ddkchar: after unload {rc2}");
+            DosClose(h);
+            return if rc == 95 && rc2 == 6 { 0 } else { 1 };
+        }
+        let rc = DosDevIOCtl(h, 0x80, 1, p.as_mut_ptr(), 4, &mut cp, d.as_mut_ptr(), d.len() as u32, &mut cd);
+        check("echo IOCtl", rc == 0 && &p == b"dcba" && &d == b"HELLO, MODULE" && cp == 4 && cd == 13);
+        let rc = DosDevIOCtl(h, 0x80, 9, p.as_mut_ptr(), 4, &mut cp, d.as_mut_ptr(), d.len() as u32, &mut cd);
+        check("unknown function", rc == 0xff03);
+        DosClose(h);
+        let n = FAILS.load(Ordering::Relaxed);
+        println!("ddkchar done: {n} failure(s)");
+        n
+    }
 }

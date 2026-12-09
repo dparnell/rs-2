@@ -82,8 +82,8 @@ converts line ends itself.
 ### VirtualBox
 
 VirtualBox's VMMDev (PCI 80EE:CAFE) takes requests whose physical address
-the guest writes to its I/O port. The kernel's driver
-(`kernel/src/drivers/vbox.rs`) reports the guest (interface 1.4, OS/2 Warp
+the guest writes to its I/O port. The driver, a loadable module
+(`VBOX.KMD`, `modules/vbox`, docs/MODULES.md), reports the guest (interface 1.4, OS/2 Warp
 4.5; nothing reaches the host's services before that), and calls the
 shared clipboard service through HGCM (Call64 requests with embedded
 buffers, below 4 GB). It polls each request's DONE flag and keeps the
@@ -91,10 +91,11 @@ device's interrupt off (the PCI command register's INTx disable), as the
 host turns the HGCM interrupt on by itself.
 
 A VirtualBox host allows one clipboard client per machine, and frees a
-request only when it has written its result back. So the kernel owns the
-client for good, and keeps the request that waits for host messages
-(MSG_OLD_GET_WAIT) even when the thread waiting for it ends: a restarted
-agent carries on with the same client and wait. `\DEV\VBOXGST$` gives the
+request only when it has written its result back. So the driver owns the
+client while it is loaded, and keeps the request that waits for host
+messages (MSG_OLD_GET_WAIT) even when the thread waiting for it ends: a
+restarted agent carries on with the same client and wait. Unloading the
+module ends a wait under way and disconnects the client. `\DEV\VBOXGST$` gives the
 agent the service's four calls as IOCtls (category 0x80: 1 wait, 2 report
 formats, 3 read, 4 write; parameters `{format, rc, a, b}`).
 

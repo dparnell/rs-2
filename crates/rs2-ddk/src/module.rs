@@ -1253,6 +1253,91 @@ pub mod svga3d {
     }
 }
 
+/// Character devices (DDK 1.8): `\DEV\NAME`, opened with DosOpen and
+/// driven with DosDevIOCtl. Errors are OS/2 error codes.
+pub mod chardev {
+    use alloc::boxed::Box;
+    use core::ffi::c_void;
+
+    pub use crate::CHAR_BUFFER_MAX;
+    use crate::{sys, CharOps};
+
+    /// One DosDevIOCtl: the buffers are the kernel's copies of the
+    /// program's, changed in place; `params_out`/`data_out` say how many
+    /// bytes of each go back (0 at first).
+    pub struct Ioctl<'a> {
+        pub category: u32,
+        pub function: u32,
+        pub params: &'a mut [u8],
+        pub data: &'a mut [u8],
+        pub params_out: usize,
+        pub data_out: usize,
+    }
+
+    pub trait CharDevice: Send + Sync + 'static {
+        /// A program opens the device.
+        fn open(&self) -> Result<(), u32> {
+            Ok(())
+        }
+        fn ioctl(&self, io: &mut Ioctl) -> Result<(), u32>;
+        /// The module is being unloaded: calls that wait return now, and
+        /// new ones are refused.
+        fn cancel(&self) {}
+    }
+
+    unsafe fn this<'a, D: CharDevice>(ctx: *mut c_void) -> &'a D {
+        unsafe { &*(ctx as *const D) }
+    }
+
+    unsafe fn buf<'a>(p: *mut u8, len: usize) -> &'a mut [u8] {
+        if len == 0 || p.is_null() { &mut [] } else { unsafe { core::slice::from_raw_parts_mut(p, len) } }
+    }
+
+    unsafe extern "C" fn open<D: CharDevice>(c: *mut c_void) -> u32 {
+        unsafe { this::<D>(c) }.open().err().unwrap_or(0)
+    }
+    #[allow(clippy::too_many_arguments)]
+    unsafe extern "C" fn ioctl<D: CharDevice>(
+        c: *mut c_void,
+        category: u32,
+        function: u32,
+        params: *mut u8,
+        params_len: usize,
+        params_out: *mut usize,
+        data: *mut u8,
+        data_len: usize,
+        data_out: *mut usize,
+    ) -> u32 {
+        let mut io = Ioctl { category, function, params: unsafe { buf(params, params_len) }, data: unsafe { buf(data, data_len) }, params_out: 0, data_out: 0 };
+        let rc = unsafe { this::<D>(c) }.ioctl(&mut io).err().unwrap_or(0);
+        unsafe {
+            params_out.write(io.params_out.min(params_len));
+            data_out.write(io.data_out.min(data_len));
+        }
+        rc
+    }
+    unsafe extern "C" fn cancel<D: CharDevice>(c: *mut c_void) {
+        unsafe { this::<D>(c) }.cancel()
+    }
+
+    /// Serve `\DEV\name` until the module is unloaded. False if the name
+    /// is taken or not valid.
+    pub fn register<D: CharDevice>(name: &str, dev: D) -> bool {
+        let ops = CharOps { size: core::mem::size_of::<CharOps>(), open: open::<D>, ioctl: ioctl::<D>, cancel: cancel::<D> };
+        let ctx = Box::into_raw(Box::new(dev)) as *mut c_void;
+        let ok = unsafe { sys::ddk_chardev_register(name.as_ptr(), name.len(), &ops, ctx) };
+        if ok {
+            unsafe fn free<D>(c: usize) {
+                drop(unsafe { Box::from_raw(c as *mut D) });
+            }
+            crate::module::keep_registered(ctx as usize, free::<D>);
+        } else {
+            drop(unsafe { Box::from_raw(ctx as *mut D) });
+        }
+        ok
+    }
+}
+
 /// The kernel's state (DDK 1.5).
 pub mod kernel {
     use alloc::string::String;

@@ -14,6 +14,12 @@
 //! `C:\CONFIG.SYS` as its "firmware" (ddk_file_read), finds two networks
 //! (RS2-OPEN, open, and RS2-WPA2) and joins the open one; WIFI STATUS
 //! shows what it sent.
+//!
+//! `/CHAR` (or `ddktest=char`) serves `\DEV\DDKTEST$` through the
+//! character device class (DDK 1.8), IOCtl category 0x80: function 1
+//! gives the parameters back reversed and the data in upper case; function
+//! 2 waits until the module is unloaded (ERROR_INTERRUPT). APITEST
+//! DDKCHAR [WAIT] drives it.
 
 #![no_std]
 
@@ -187,6 +193,13 @@ fn init(args: &str) -> bool {
     // DEVICE=DDKTEST.KMD /WLAN: a simulated WiFi chip.
     if args.split_whitespace().any(|w| w.eq_ignore_ascii_case("/WLAN")) || rs2_ddk::kernel::cmdline_has("ddktest=wlan") {
         c.check("WiFi chip registered", rs2_ddk::wlan::register(Arc::new(SimWifi::new())));
+    }
+
+    // DEVICE=DDKTEST.KMD /CHAR: \DEV\DDKTEST$.
+    if args.split_whitespace().any(|w| w.eq_ignore_ascii_case("/CHAR")) || rs2_ddk::kernel::cmdline_has("ddktest=char") {
+        c.check("kernel's device name refused", !rs2_ddk::chardev::register("COM1", TestChar));
+        c.check("character device registered", rs2_ddk::chardev::register("ddktest$", TestChar));
+        c.check("a name only once", !rs2_ddk::chardev::register("DDKTEST$", TestChar));
     }
 
     // The heap, through the allocator that forwards to ddk_alloc.
@@ -501,5 +514,38 @@ impl rs2_ddk::wlan::Wlan for SimWifi {
         if e != 0 {
             f(rs2_ddk::wlan::Event::Other(e));
         }
+    }
+}
+
+/// `/CHAR`'s `\DEV\DDKTEST$`.
+struct TestChar;
+
+static CHAR_STOP: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+impl rs2_ddk::chardev::CharDevice for TestChar {
+    fn ioctl(&self, io: &mut rs2_ddk::chardev::Ioctl) -> Result<(), u32> {
+        match (io.category, io.function) {
+            (0x80, 1) => {
+                io.params.reverse();
+                io.params_out = io.params.len();
+                io.data.make_ascii_uppercase();
+                io.data_out = io.data.len();
+                Ok(())
+            }
+            (0x80, 2) => {
+                log!("ddktest: \\DEV\\DDKTEST$ waits");
+                while !CHAR_STOP.load(Ordering::Relaxed) && !thread::stopping() {
+                    time::sleep_ms(10);
+                }
+                log!("ddktest: \\DEV\\DDKTEST$ wait ended");
+                Err(95) // ERROR_INTERRUPT
+            }
+            _ => Err(1),
+        }
+    }
+
+    fn cancel(&self) {
+        log!("ddktest: \\DEV\\DDKTEST$ cancelled");
+        CHAR_STOP.store(true, Ordering::Relaxed);
     }
 }
