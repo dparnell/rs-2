@@ -1,26 +1,47 @@
-//! virtio-input: keyboards, mice and tablets (absolute pointing devices).
+//! virtio-input as a loadable module, `VIOINPUT.KMD` (docs/MODULES.md):
+//! keyboards, mice and tablets (absolute pointing devices), PCI 1af4:1052.
 //!
 //! The device sends Linux evdev events (type, code, value) on its event
 //! queue, which is kept full of 8-byte buffers and drained from its
-//! MSI-X interrupt (polled from the timer tick without one). Key events become set-1 scancodes for `kbd::key`, as USB
-//! keyboards do; relative motion goes to `mouse::motion` and absolute
-//! positions (tablets: exact pointer placement in a VM, without grabbing
-//! the host mouse) to `mouse::motion_abs`, scaled by the axis ranges the
-//! device reports (ABS_INFO). Motion and buttons are collected until
-//! SYN_REPORT, so one report is one pointer event. The status queue (LEDs)
-//! is not used.
+//! interrupt (MSI-X, else INTx) and from the module's thread, which polls
+//! every 10 ms when there is no interrupt and every 100 ms as a safety net
+//! when there is. Key events become set-1 scan codes, as USB keyboards
+//! send; relative motion and absolute positions (tablets: exact pointer
+//! placement in a VM, without grabbing the host mouse) go to the DDK's
+//! input class, scaled by the axis ranges the device reports (ABS_INFO).
+//! Motion and buttons are collected until SYN_REPORT, so one report is one
+//! pointer event. The status queue (LEDs) is not used.
 //!
-//! A device is started (DRIVER_OK) on the first poll, after the PS/2
-//! devices are enabled: QEMU sends pointer events to the pointing device
-//! activated last, and only routes the host's absolute pointer to a
-//! tablet if that is the one.
+//! A device is started (DRIVER_OK) by the module's thread, which runs once
+//! the kernel starts module threads, after the PS/2 devices are enabled:
+//! QEMU sends pointer events to the pointing device activated last, and
+//! only routes the host's absolute pointer to a tablet if that is the one.
+//!
+//! The transport is the DDK's module-side virtio library
+//! (`rs2_ddk::virtio`); the kernel's own virtio driver no longer takes
+//! input devices.
 
+#![no_std]
+
+extern crate alloc;
+
+use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicBool, Ordering};
 
-use super::pci::Device;
-use super::queue::{Buf, Dma, Virtqueue};
-use crate::sync::SpinLock;
+use rs2_ddk::dma::Dma;
+use rs2_ddk::input::{self, Handle};
+use rs2_ddk::sync::SpinLock;
+use rs2_ddk::virtio::{self, Buf, Device, Isr, Virtqueue};
+use rs2_ddk::{log, pci, PciMatch, IRQ_INTX};
+
+rs2_ddk::module! {
+    name: "virtio-input",
+    pci: [PciMatch::id(virtio::VENDOR, virtio::device_id(18))],
+    probe: probe,
+    exit: exit,
+}
 
 // Configuration: select, subsel, size, then the data union at 8.
 const CFG_SELECT: usize = 0;
@@ -59,12 +80,12 @@ pub enum Kind {
     Keyboard,
     Mouse,
     Tablet,
-    Other,
 }
 
 struct Dev {
     name: String,
     kind: Kind,
+    handle: Handle,
     q: Virtqueue,
     mem: Dma,
     /// ABS_X and ABS_Y ranges (min, max).
@@ -82,47 +103,51 @@ struct Dev {
     /// Ctrl keys held (bit 0 left, bit 1 right), for Ctrl+Pause.
     ctrl: u8,
     seen: bool,
-    /// DRIVER_OK has been set (on the first poll).
+    /// DRIVER_OK has been set (by the module's thread).
     started: bool,
     dev: Device,
 }
 
 static DEVS: SpinLock<Vec<Dev>> = SpinLock::new(Vec::new());
+/// A device has no interrupt: the thread polls often.
+static POLLED: AtomicBool = AtomicBool::new(false);
+/// The poll thread is running.
+static THREAD: AtomicBool = AtomicBool::new(false);
 
 /// What a batch of events asks for, done after the device lock is gone.
 #[derive(Clone, Copy)]
 enum Action {
     /// A set-1 scan code (bit 7 = release) and whether it is E0-prefixed.
-    Scancode(u8, bool),
-    Rel(u8, i32, i32),
-    Abs(u8, u32, u32, u32, u32),
-    Wheel(i32, i32),
+    Scancode(Handle, u8, bool),
+    Rel(Handle, u8, i32, i32),
+    Abs(Handle, u8, u32, u32, u32, u32),
+    Wheel(Handle, i32, i32),
 }
 
 struct Actions {
-    v: [Action; 64],
+    v: [Option<Action>; 64],
     n: usize,
 }
 
 impl Actions {
     fn push(&mut self, a: Action) {
         if self.n < self.v.len() {
-            self.v[self.n] = a;
+            self.v[self.n] = Some(a);
             self.n += 1;
         }
     }
 
-    fn key(&mut self, sc: u16, release: bool) {
-        self.push(Action::Scancode(sc as u8 | if release { 0x80 } else { 0 }, sc & 0x100 != 0));
+    fn key(&mut self, h: Handle, sc: u16, release: bool) {
+        self.push(Action::Scancode(h, sc as u8 | if release { 0x80 } else { 0 }, sc & 0x100 != 0));
     }
 
     fn run(&self) {
-        for a in &self.v[..self.n] {
+        for a in self.v[..self.n].iter().flatten() {
             match *a {
-                Action::Scancode(b, ext) => crate::kbd::key(b, ext),
-                Action::Rel(b, dx, dy) => crate::mouse::motion(b, dx, dy),
-                Action::Abs(b, x, y, mx, my) => crate::mouse::motion_abs(b, x, y, mx, my),
-                Action::Wheel(v, h) => crate::mouse::wheel(v, h),
+                Action::Scancode(h, b, ext) => h.key(b, ext),
+                Action::Rel(h, b, dx, dy) => h.pointer(b, dx, dy),
+                Action::Abs(h, b, x, y, mx, my) => h.pointer_abs(b, x, y, mx, my),
+                Action::Wheel(h, v, w) => h.wheel(v, w),
             }
         }
     }
@@ -176,7 +201,7 @@ impl Dev {
                 KEY_PAUSE => {
                     // Only Ctrl+Pause (Break) means anything to the console.
                     if self.ctrl != 0 {
-                        acts.key(0x146, value == 0);
+                        acts.key(self.handle, 0x146, value == 0);
                     }
                 }
                 _ => {
@@ -188,7 +213,7 @@ impl Dev {
                     if value != 0 { self.ctrl |= bit } else { self.ctrl &= !bit }
                     // Value 2 is autorepeat: a make code again, as PS/2 sends.
                     if let Some(sc) = key_scancode(code) {
-                        acts.key(sc, value == 0);
+                        acts.key(self.handle, sc, value == 0);
                     }
                 }
             },
@@ -227,12 +252,12 @@ impl Dev {
             let axis = |v: i32, (min, max): (i32, i32)| ((v.clamp(min, max) - min) as u32, (max - min).max(1) as u32);
             let (x, mx) = axis(self.x, self.range[0]);
             let (y, my) = axis(self.y, self.range[1]);
-            acts.push(Action::Abs(self.buttons, x, y, mx, my));
+            acts.push(Action::Abs(self.handle, self.buttons, x, y, mx, my));
         } else if self.rel || self.buttons_changed {
-            acts.push(Action::Rel(self.buttons, self.dx, self.dy));
+            acts.push(Action::Rel(self.handle, self.buttons, self.dx, self.dy));
         }
         if self.wheel != (0, 0) {
-            acts.push(Action::Wheel(self.wheel.0, self.wheel.1));
+            acts.push(Action::Wheel(self.handle, self.wheel.0, self.wheel.1));
         }
         self.wheel = (0, 0);
         self.dx = 0;
@@ -245,9 +270,6 @@ impl Dev {
     /// Take the events the device has delivered and give the buffers back.
     fn drain(&mut self, acts: &mut Actions) {
         if !self.started {
-            self.started = true;
-            self.dev.ready();
-            self.q.kick();
             return;
         }
         let mut n = 0;
@@ -270,7 +292,7 @@ impl Dev {
             self.q.kick();
             if !self.seen {
                 self.seen = true;
-                crate::trace!("virtio-input: {}: first events", self.name);
+                log!("virtio-input {}: {}: first events", self.dev.name(), self.name);
             }
         }
     }
@@ -305,10 +327,36 @@ fn abs_range(dev: &Device, axis: u8) -> (i32, i32) {
     if max > min { (min, max) } else { (0, 0x7fff) }
 }
 
-/// Set up a virtio-input device.
-pub fn attach(mut dev: Device) {
-    if dev.negotiate(0).is_none() {
+/// What the interrupt handler needs: the ISR register to acknowledge
+/// (and check) an INTx interrupt with.
+struct IrqCtx {
+    isr: Isr,
+    intx: AtomicBool,
+}
+
+unsafe extern "C" fn on_irq(ctx: usize) {
+    let c = unsafe { &*(ctx as *const IrqCtx) };
+    // A shared INTx line: only if this device asked.
+    if c.intx.load(Ordering::Relaxed) && c.isr.read() & 1 == 0 {
         return;
+    }
+    poll();
+}
+
+/// The input device seen by the kernel: nothing to ask of it (the LED
+/// status queue is not used).
+struct Input;
+
+impl input::Device for Input {}
+
+/// Set up a virtio-input device.
+fn probe(d: &pci::Device) -> bool {
+    let Some(mut dev) = Device::new(d) else {
+        log!("virtio-input {}: no virtio 1.x registers", d.bdf());
+        return false;
+    };
+    if dev.negotiate(0).is_none() {
+        return false;
     }
     let name: String = config(&dev, CFG_ID_NAME, 0).iter().take_while(|&&c| c != 0).map(|&c| c as char).collect();
     let kind = if has_bit(&config(&dev, CFG_EV_BITS, EV_ABS as u8), ABS_X) {
@@ -318,39 +366,56 @@ pub fn attach(mut dev: Device) {
     } else if has_bit(&config(&dev, CFG_EV_BITS, EV_KEY as u8), KEY_A) {
         Kind::Keyboard
     } else {
-        Kind::Other
+        log!("virtio-input {}: {name}: neither keyboard nor pointer, not used", dev.name());
+        dev.fail();
+        return false;
     };
     let range = if kind == Kind::Tablet { [abs_range(&dev, ABS_X as u8), abs_range(&dev, ABS_Y as u8)] } else { [(0, 0x7fff); 2] };
-    let Some(mut q) = dev.queue_irq(0, EVENTS) else {
-        crate::println!("virtio-input {}: no event queue", dev.name());
+    // Kept for good: an interrupt vector stays assigned after unloading.
+    let ctx = Box::leak(Box::new(IrqCtx { isr: dev.isr(), intx: AtomicBool::new(false) }));
+    let irq = dev.irq(on_irq, ctx as *const IrqCtx as usize);
+    ctx.intx.store(irq.is_some_and(|i| i.kind == IRQ_INTX), Ordering::Relaxed);
+    let Some(mut q) = dev.queue(0, EVENTS, irq.is_some()) else {
+        log!("virtio-input {}: no event queue", dev.name());
         dev.fail();
-        return;
+        return false;
     };
     let Some(mem) = Dma::new(q.size() as usize * 8) else {
         dev.fail();
-        return;
+        return false;
     };
     for i in 0..q.size() as usize {
         let _ = q.add(&[Buf::into(mem.addr(i * 8), 8)]);
     }
-    match q.event() {
-        Some(e) => e.set_hook(poll),
-        None => super::needs_polling(),
-    }
+    let kinds = if kind == Kind::Keyboard { input::INPUT_KEYBOARD } else { input::INPUT_POINTER };
+    let Some(handle) = input::register(Input, kinds) else {
+        log!("virtio-input {}: the input class refused it", dev.name());
+        dev.fail();
+        return false;
+    };
+    let how = match irq {
+        Some(i) if i.kind == IRQ_INTX => alloc::format!("INTx on GSI {}", i.number),
+        Some(i) => alloc::format!("MSI-X vector {:#x}", i.number),
+        None => {
+            POLLED.store(true, Ordering::Relaxed);
+            String::from("polled")
+        }
+    };
     match kind {
-        Kind::Tablet => crate::println!(
-            "virtio-input {}: {name}, tablet (x {}..{}, y {}..{})",
+        Kind::Tablet => log!(
+            "virtio-input {}: {name}, tablet (x {}..{}, y {}..{}), {how}",
             dev.name(),
             range[0].0,
             range[0].1,
             range[1].0,
             range[1].1
         ),
-        _ => crate::println!("virtio-input {}: {name}, {kind:?}", dev.name()),
+        _ => log!("virtio-input {}: {name}, {kind:?}, {how}", dev.name()),
     }
-    let d = Dev {
+    DEVS.lock().push(Dev {
         name,
         kind,
+        handle,
         q,
         mem,
         range,
@@ -367,29 +432,57 @@ pub fn attach(mut dev: Device) {
         seen: false,
         started: false,
         dev,
-    };
-    DEVS.lock().push(d);
+    });
+    if !THREAD.swap(true, Ordering::Relaxed) && !rs2_ddk::thread::spawn("vioinput", run) {
+        THREAD.store(false, Ordering::Relaxed);
+        log!("virtio-input: no thread: the devices stay stopped");
+    }
+    true
 }
 
-/// Process delivered events (timer tick).
-pub fn poll() {
-    let mut acts = Actions { v: [Action::Scancode(0, false); 64], n: 0 };
-    {
-        let Some(mut devs) = DEVS.try_lock() else {
-            super::retry();
-            return;
-        };
-        if devs.is_empty() {
-            return;
+/// The module's thread: start the devices, then poll.
+fn run() {
+    while !rs2_ddk::thread::stopping() {
+        {
+            let mut devs = DEVS.lock();
+            for d in devs.iter_mut().filter(|d| !d.started) {
+                d.started = true;
+                d.dev.ready();
+                d.q.kick();
+            }
         }
-        for d in devs.iter_mut() {
-            d.drain(&mut acts);
+        poll();
+        rs2_ddk::time::sleep_ms(if POLLED.load(Ordering::Relaxed) { 10 } else { 100 });
+    }
+}
+
+/// An interrupt found the devices locked: whoever holds them polls again.
+static RETRY: AtomicBool = AtomicBool::new(false);
+
+/// Process delivered events (interrupt handler and thread).
+fn poll() {
+    loop {
+        let mut acts = Actions { v: [None; 64], n: 0 };
+        {
+            let Some(mut devs) = DEVS.try_lock() else {
+                RETRY.store(true, Ordering::Relaxed);
+                return;
+            };
+            for d in devs.iter_mut() {
+                d.drain(&mut acts);
+            }
+        }
+        acts.run();
+        if !RETRY.swap(false, Ordering::Relaxed) {
+            break;
         }
     }
-    acts.run();
 }
 
-/// Whether a virtio mouse or tablet is attached.
-pub fn pointer_present() -> bool {
-    DEVS.lock().iter().any(|d| matches!(d.kind, Kind::Mouse | Kind::Tablet))
+/// Unloading: stop the devices before their queues' memory is freed.
+fn exit() {
+    for d in DEVS.lock().drain(..) {
+        d.dev.reset();
+        log!("virtio-input {}: {} stopped", d.dev.name(), d.name);
+    }
 }

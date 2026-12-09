@@ -102,7 +102,7 @@ fn irq(_f: &mut TrapFrame) {
 /// prefix; the shift and lock state changes under `STATE` in one piece,
 /// so keys from several keyboards (or CPUs) at once cannot tear it. Safe
 /// to call from interrupt context (the PS/2 IRQ, the USB poll in the
-/// timer tick, virtio-input's interrupt).
+/// timer tick, a module input device such as VIOINPUT.KMD).
 pub fn key(sc: u8, ext: bool) {
     let (ev, extra, before, after) = {
         let mut s = STATE.lock();

@@ -311,11 +311,11 @@ it is declared.
   stale frame. Coprocessor registers it writes are loaded by the thread
   itself when it wakes.
 - The keyboard: each source keeps its own E0 prefix (the PS/2 interrupt
-  handler; USB HID and virtio-input pass whole keys to `kbd::key`), and
-  a key's whole shift-state change (modifiers, locks, the lock keys held
-  down, Insert) is made under kbd's `STATE`, so keys from several
-  keyboards on several CPUs cannot tear it. The LEDs are set from the
-  state read with the PS/2 port locked.
+  handler; USB HID and module devices such as virtio-input pass whole
+  keys to `kbd::key`), and a key's whole shift-state change (modifiers,
+  locks, the lock keys held down, Insert) is made under kbd's `STATE`, so
+  keys from several keyboards on several CPUs cannot tear it. The LEDs
+  are set from the state read with the PS/2 port locked.
 - The global infoseg's time fields: one writer at a time (`WRITER`: the
   timer on CPU 0, DosSetDateTime anywhere; the clock is read inside it).
   Programs read the fields with no lock (IBM's DosGetDateTime copies

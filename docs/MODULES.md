@@ -15,8 +15,10 @@ and `AC97.KMD` ([Which drivers are modules](#which-drivers-are-modules)),
 with the WLAN class of DDK 1.6 the Surface's Marvell WiFi driver is
 `MWIFIEX.KMD` ([below](#wifi-chips)), with the SVGA3D class of DDK
 1.7 VMware's SVGA II driver is `SVGA.KMD` ([below](#vmware-svga-ii)),
-and with the character device class of DDK 1.8 VirtualBox's VMMDev
-driver is `VBOX.KMD` ([below](#character-devices)). December 2026.
+with the character device class of DDK 1.8 VirtualBox's VMMDev
+driver is `VBOX.KMD` ([below](#character-devices)), and virtio-input is
+`VIOINPUT.KMD` over the DDK's module-side virtio transport
+([below](#virtio-input)). December 2026.
 
 Before this work every hardware driver was compiled into the kernel (`kernel/src/drivers/`,
 about 4.7 MB of code and read-only data in the release build together with the
@@ -415,14 +417,48 @@ events with a stale handle are dropped. DDK 1.4 (39 exports) adds
 `ddk_input_wheel(handle, v, h)`, notches up and right, which feeds
 `mouse::wheel` (PM.md, "The mouse wheel").
 
-No real input device has moved to a module yet: virtio-input needs the
-virtio transport, which is the built-in virtio driver's, and vmmouse needs
-the PS/2 controller's IRQ 12. DDKTEST's `/INPUT` argument is the test. 20
-seconds after loading it presses Caps Lock twice, types `echo Typed by
-DDKTEST.` and Enter into the foreground session, moves the pointer and
-turns the wheel.
+DDKTEST's `/INPUT` argument is the class's test. 20 seconds after
+loading it presses Caps Lock twice, types `echo Typed by DDKTEST.` and
+Enter into the foreground session, moves the pointer and turns the wheel.
 Tested under QEMU (`DEVICE=DDKTEST2.KMD /INPUT`): CMD runs the command,
 and the module logs the LED states 0x2 and 0x0 the kernel sends back.
+vmmouse stays built in: it has no PCI function and needs the PS/2
+controller's IRQ 12.
+
+### virtio-input
+
+`modules/vioinput` builds `VIOINPUT.KMD` (about 44 KB): virtio keyboards,
+mice and tablets (PCI 1af4:1052), the driver that was
+`kernel/src/drivers/virtio/input.rs`. Each device is one input-class
+device (a keyboard or a pointer). The evdev handling is unchanged: keys
+become set-1 scan codes, relative and absolute motion and the wheel are
+collected until SYN_REPORT.
+
+The kernel's virtio transport is not exported. Instead `rs2_ddk::virtio`
+is a small transport compiled into the module (library code over the
+DDK's PCI, MMIO, DMA and interrupt calls, no new exports, so no DDK
+version change): virtio 1.x devices only (input has no legacy form),
+their capability windows, feature negotiation, split virtqueues and one
+interrupt per device, MSI-X entry 0 for the queues (configuration
+changes get no vector), else INTx with the ISR register read in the
+handler. The interrupt drains the event queue; a thread polls every 10
+ms without an interrupt and every 100 ms as a safety net with one, and
+picks up events an interrupt found the lock taken for. The thread also
+sets DRIVER_OK: module threads first run after the PS/2 devices are
+enabled, and QEMU sends its pointer to the device activated last, so the
+tablet must come after the PS/2 mouse. Unloading resets the devices
+before their queues are freed. Other virtio types could use the same
+transport.
+
+The kernel's virtio driver leaves input devices alone (it logs that
+VIOINPUT.KMD is not loaded). Under `rs2nomod` a QEMU or KVM machine
+still has its PS/2 keyboard and mouse.
+
+Tested under QEMU with `--virtio-input` (keyboard, mouse and tablet): MSI-X
+and, with `nomsi`, INTx; typed commands reach CMD through the virtio
+keyboard and tablet positions arrive; `KMOD UNLOAD VIOINPUT.KMD` stops
+the three devices (QEMU then sends keys to the PS/2 keyboard) and `KMOD
+LOAD` starts them again on new vectors.
 
 ## GPUs
 
@@ -788,7 +824,8 @@ built-in ones did (DHCP, AUDTEST, audcheck).
 | AHCI, IDE, NVMe | built in | The boot disk: `rs2nomod` must still boot |
 | PVSCSI, MPT (LSI Logic) | built in | Boot disks on VMware and ESXi, and they share `drivers/scsi.rs` with virtio-scsi and USB storage. A module could carry them (the boot loader preloads `\RS2\MODULES`), but `rs2nomod` would then lose the boot disk |
 | xHCI, hubs, HID, USB storage and network | built in | USB keyboards and mice are the only input on machines like the Surface; boot sticks; about 3,900 lines that share state |
-| virtio (block, SCSI, network, GPU, input, console, RNG) | built in | One transport for all types; block is a boot disk, and GPU, input and console are tied into the display, input and console code |
+| virtio (block, SCSI, network, GPU, console, RNG) | built in | One transport for all these types; block is a boot disk, and GPU and console are tied into the display and console code |
+| virtio-input | `VIOINPUT.KMD` | The input class, with the DDK's module-side virtio transport ([virtio-input](#virtio-input)); PS/2 remains under `rs2nomod` |
 | Floppy | built in | Not a PCI function (the registry offers only those), and tied into the diskette `DosDevIOCtl`s and removable-media file system |
 | VMware mouse (backdoor) | built in | No PCI function; polled by `mouse.rs` |
 | VMware SVGA II (+ SVGA3D) | `SVGA.KMD` | The display class for modes, cursor and damage; the SVGA3D class of DDK 1.7 for the device behind RS2API 713-715 ([VMware SVGA II](#vmware-svga-ii)), whose handles stay in `api/svga.rs` |

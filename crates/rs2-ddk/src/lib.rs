@@ -1014,6 +1014,9 @@ api! {
 mod module;
 #[cfg(all(feature = "module", target_os = "none"))]
 pub use module::*;
+/// A virtio 1.x PCI transport for modules (library code, no exports).
+#[cfg(all(feature = "module", target_os = "none"))]
+pub mod virtio;
 
 #[cfg(test)]
 mod tests {
