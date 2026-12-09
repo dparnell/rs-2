@@ -94,14 +94,6 @@ pub static BUILTIN: &[PciDriver] = &[
         },
     },
     PciDriver {
-        name: "MWIFIEX",
-        matches: mwifiex::is_mwifiex,
-        probe: |d, _| {
-            mwifiex::probe(d);
-            true
-        },
-    },
-    PciDriver {
         name: "SVGA",
         matches: |d| (d.vendor, d.device) == (0x15ad, 0x0405),
         probe: |d, _| {

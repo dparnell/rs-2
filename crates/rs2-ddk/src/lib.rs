@@ -33,7 +33,7 @@ extern crate alloc;
 /// Interface version: incompatible changes.
 pub const DDK_MAJOR: u16 = 1;
 /// Interface version: additions.
-pub const DDK_MINOR: u16 = 5;
+pub const DDK_MINOR: u16 = 6;
 
 /// Both version numbers in one word, as [`sig::ddk_version`] returns them.
 pub const fn version_word(major: u16, minor: u16) -> u32 {
@@ -510,6 +510,151 @@ pub const BUTTON_LEFT: u8 = 1;
 pub const BUTTON_RIGHT: u8 = 2;
 pub const BUTTON_MIDDLE: u8 = 4;
 
+/// A wireless network (DDK 1.6): the fixed fields of a beacon or probe
+/// response and its elements as received. Found by a scan, and handed back
+/// to join it; each side parses the elements itself.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct WlanBss {
+    pub bssid: [u8; 6],
+    /// Used when the elements do not name the channel.
+    pub channel: u8,
+    /// Signal strength in dBm.
+    pub rssi: i8,
+    pub capability: u16,
+    pub beacon_interval: u16,
+    pub _reserved: u32,
+    pub ies: *const u8,
+    pub ies_len: usize,
+}
+
+/// A key for a full-MAC chip to install (DDK 1.6).
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct WlanKey {
+    /// The access point (pairwise) or ff:ff:ff:ff:ff:ff (group).
+    pub peer: [u8; 6],
+    pub pairwise: bool,
+    /// The first group key since association.
+    pub first: bool,
+    pub index: u8,
+    pub _reserved: [u8; 7],
+    /// The receive sequence counter to start from (group keys).
+    pub rsc: u64,
+    /// 16 bytes CCMP, 32 bytes TKIP.
+    pub key: *const u8,
+    pub key_len: usize,
+}
+
+/// The outcome of a WLAN operation (DDK 1.6): [`WLAN_OK`] or a
+/// `WLAN_E_*` code, with text (a firmware path, what timed out or was
+/// refused, a description) and, for [`WLAN_E_REFUSED`], the chip's result
+/// code in `detail`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct WlanResult {
+    pub code: u32,
+    pub detail: u32,
+    pub len: u32,
+    pub text: [u8; 116],
+}
+
+impl WlanResult {
+    pub const OK: WlanResult = WlanResult { code: WLAN_OK, detail: 0, len: 0, text: [0; 116] };
+
+    /// `code` with `text` (cut at a character boundary).
+    pub fn new(code: u32, detail: u32, text: &str) -> WlanResult {
+        let mut r = WlanResult { code, detail, ..WlanResult::OK };
+        let mut n = text.len().min(r.text.len());
+        while !text.is_char_boundary(n) {
+            n -= 1;
+        }
+        r.text[..n].copy_from_slice(&text.as_bytes()[..n]);
+        r.len = n as u32;
+        r
+    }
+
+    pub fn text(&self) -> &str {
+        let b = &self.text[..(self.len as usize).min(self.text.len())];
+        match core::str::from_utf8(b) {
+            Ok(s) => s,
+            Err(e) => core::str::from_utf8(&b[..e.valid_up_to()]).unwrap_or(""),
+        }
+    }
+}
+
+pub const WLAN_OK: u32 = 0;
+/// The adapter is not up (yet, or it failed to start).
+pub const WLAN_E_NOT_READY: u32 = 1;
+/// A firmware file is missing (text: its path).
+pub const WLAN_E_NO_FIRMWARE: u32 = 2;
+/// The chip did not answer in time (text: what).
+pub const WLAN_E_TIMEOUT: u32 = 3;
+/// The chip refused a command (text: which; detail: its result code).
+pub const WLAN_E_REFUSED: u32 = 4;
+/// Anything else (text: what).
+pub const WLAN_E_FAILED: u32 = 5;
+pub const WLAN_E_UNSUPPORTED: u32 = 6;
+
+/// [`WlanOps::caps`] bits.
+pub const WLAN_CAP_2GHZ: u32 = 1;
+pub const WLAN_CAP_5GHZ: u32 = 2;
+/// The firmware does the 802.11 MAC work: scan, association, encryption.
+pub const WLAN_CAP_FULL_MAC: u32 = 4;
+
+/// [`WlanEventSink`] kinds: a received Ethernet II frame (EAPOL
+/// included) in `data`; the association ended (`detail` the 802.11
+/// reason, `data` why, as text); another firmware event (`detail` its
+/// code, logged).
+pub const WLAN_EVENT_FRAME: u32 = 1;
+pub const WLAN_EVENT_DISCONNECTED: u32 = 2;
+pub const WLAN_EVENT_OTHER: u32 = 3;
+
+/// Takes one network a scan found.
+pub type WlanBssSink = unsafe extern "C" fn(sink_ctx: *mut c_void, bss: *const WlanBss);
+/// Takes one event ([`WLAN_EVENT_FRAME`], ...).
+pub type WlanEventSink = unsafe extern "C" fn(sink_ctx: *mut c_void, kind: u32, detail: u32, data: *const u8, len: usize);
+
+/// A WiFi chip (DDK 1.6), as the kernel's WiFi layer drives it: the layer
+/// brings it up on its own thread once the boot volume is there (the
+/// firmware is a file), scans, runs the connection manager and the WPA2
+/// supplicant, and makes it a network interface. The calls that may take
+/// a while (`start`, `scan`, `connect`, `set_key`, `set_power_save`) run
+/// on that thread or a program's, one at a time; they may sleep.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct WlanOps {
+    /// `size_of::<WlanOps>()` of the module's DDK version.
+    pub size: usize,
+    /// "88W8897 02:00.0".
+    pub name: unsafe extern "C" fn(ctx: *mut c_void, buf: *mut u8, cap: usize) -> usize,
+    /// `WLAN_CAP_*` bits.
+    pub caps: unsafe extern "C" fn(ctx: *mut c_void) -> u32,
+    /// The station address (known once started).
+    pub mac: unsafe extern "C" fn(ctx: *mut c_void, out: *mut u8),
+    /// Bring the chip up (firmware, initialisation); on success a line
+    /// describing it in `info` (its whole length in `info_len`).
+    pub start: unsafe extern "C" fn(ctx: *mut c_void, info: *mut u8, cap: usize, info_len: *mut usize, res: *mut WlanResult),
+    /// Scan (for `ssid`, or all if it is empty) and hand each network
+    /// found to `sink`. Blocks a few seconds.
+    pub scan: unsafe extern "C" fn(ctx: *mut c_void, ssid: *const u8, ssid_len: usize, sink: WlanBssSink, sink_ctx: *mut c_void, res: *mut WlanResult),
+    /// `key=value` lines for WIFI STATUS; returns their whole length.
+    pub diagnostics: unsafe extern "C" fn(ctx: *mut c_void, buf: *mut u8, cap: usize) -> usize,
+    /// Associate with `bss` (found by the last scan), offering `rsn_ie`
+    /// (null: an open network); the association ID in `aid`.
+    pub connect: unsafe extern "C" fn(ctx: *mut c_void, bss: *const WlanBss, rsn_ie: *const u8, rsn_len: usize, aid: *mut u16, res: *mut WlanResult),
+    /// Leave the network.
+    pub disconnect: unsafe extern "C" fn(ctx: *mut c_void),
+    pub set_power_save: unsafe extern "C" fn(ctx: *mut c_void, on: bool, res: *mut WlanResult),
+    pub set_key: unsafe extern "C" fn(ctx: *mut c_void, key: *const WlanKey, res: *mut WlanResult),
+    /// Queue an Ethernet II frame; false if there is no room.
+    pub send: unsafe extern "C" fn(ctx: *mut c_void, frame: *const u8, len: usize) -> bool,
+    /// Wait (up to `ms`) until the frames queued so far are sent.
+    pub flush_tx: unsafe extern "C" fn(ctx: *mut c_void, ms: u64),
+    /// Hand over events and received frames. On the WiFi thread only.
+    pub poll: unsafe extern "C" fn(ctx: *mut c_void, sink: WlanEventSink, sink_ctx: *mut c_void),
+}
+
 /// A kernel thread's entry point.
 pub type ThreadEntry = unsafe extern "C" fn(ctx: usize);
 
@@ -687,6 +832,21 @@ api! {
     /// i915 interface). False when one is registered already. `ops` is
     /// copied; `ctx` must stay valid for good.
     fn ddk_gpu_register(ops: *const GpuOps, ctx: *mut c_void) -> bool;
+
+    /// DDK 1.6. Read a whole file (`C:\RS2\FIRMWARE\...`) into memory
+    /// from the module heap: the module frees it with
+    /// [`sig::ddk_free`]`(data, len, 1)` (nothing to free when `len` is 0).
+    /// False if it cannot be read (no such file, no file system yet).
+    fn ddk_file_read(path: *const u8, path_len: usize, data: *mut *mut u8, len: *mut usize) -> bool;
+    /// DDK 1.6. Hand a WiFi chip to the WiFi layer. `ops` is copied; `ctx`
+    /// must stay valid for good.
+    fn ddk_wlan_register(ops: *const WlanOps, ctx: *mut c_void) -> bool;
+    /// DDK 1.6. Wake the WiFi thread (the chip's interrupt; also from
+    /// interrupt context).
+    fn ddk_wlan_kick();
+    /// DDK 1.6. A line for the kernel log and for WIFI STATUS's recent
+    /// lines (no newline).
+    fn ddk_wlan_log(text: *const u8, len: usize);
 }
 
 #[cfg(all(feature = "module", target_os = "none"))]
@@ -713,6 +873,10 @@ mod tests {
         assert_eq!(size_of::<GpuInfo>(), 48);
         assert_eq!(size_of::<GpuOps>(), 24 * 8);
         assert_eq!(align_of::<ModuleInfo>(), 8);
+        assert_eq!(size_of::<WlanBss>(), 32);
+        assert_eq!(size_of::<WlanKey>(), 40);
+        assert_eq!(size_of::<WlanResult>(), 128);
+        assert_eq!(size_of::<WlanOps>(), 14 * 8);
     }
 
     #[test]

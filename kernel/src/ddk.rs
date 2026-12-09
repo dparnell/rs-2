@@ -15,7 +15,7 @@ use core::alloc::Layout;
 use core::ffi::c_void;
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use rs2_ddk::{AudioInOps, AudioOutOps, BlockOps, DisplayOps, GpuOps, InputOps, IrqHandler, IrqInfo, NicOps, PciDevice, RxSink, ThreadEntry};
+use rs2_ddk::{AudioInOps, AudioOutOps, BlockOps, DisplayOps, GpuOps, InputOps, IrqHandler, IrqInfo, NicOps, PciDevice, RxSink, ThreadEntry, WlanBss, WlanKey, WlanOps, WlanResult};
 
 pub mod gpu;
 
@@ -98,6 +98,10 @@ exports! {
     ddk_free_pages,
     ddk_display_set_mode,
     ddk_gpu_register,
+    ddk_file_read,
+    ddk_wlan_register,
+    ddk_wlan_kick,
+    ddk_wlan_log,
 }
 
 /// The address of export `name`, for the module loader.
@@ -1052,4 +1056,233 @@ pub fn detach_owner(id: u32) {
     }
     drop(d);
     INPUTS.lock().retain(|i| i.gate.id != id);
+}
+
+// Files.
+
+unsafe extern "C" fn ddk_file_read(path: *const u8, path_len: usize, data: *mut *mut u8, len: *mut usize) -> bool {
+    let path = unsafe { text(path, path_len) };
+    let Some(f) = crate::fs::read_file(path) else { return false };
+    let p = if f.is_empty() {
+        core::ptr::null_mut()
+    } else {
+        // The module heap is the kernel heap: the module frees it with
+        // the layout (len, 1).
+        let p = unsafe { ddk_alloc(f.len(), 1) };
+        if p.is_null() {
+            return false;
+        }
+        unsafe { core::ptr::copy_nonoverlapping(f.as_ptr(), p, f.len()) };
+        p
+    };
+    unsafe {
+        *data = p;
+        *len = f.len();
+    }
+    true
+}
+
+// WiFi chips.
+
+/// A module's WiFi chip as a `net::wlan::WlanDriver`. Once its module is
+/// unloading every call fails (NotReady) and it is gone.
+struct ModuleWlan {
+    name: String,
+    ops: WlanOps,
+    ctx: usize,
+    gate: Arc<Gate>,
+}
+
+impl ModuleWlan {
+    fn ctx(&self) -> *mut c_void {
+        self.ctx as *mut c_void
+    }
+}
+
+fn wlan_error(r: &WlanResult) -> Result<(), crate::net::wlan::WlanError> {
+    use crate::net::wlan::WlanError as E;
+    let t = String::from(r.text());
+    Err(match r.code {
+        rs2_ddk::WLAN_OK => return Ok(()),
+        rs2_ddk::WLAN_E_NOT_READY => E::NotReady,
+        rs2_ddk::WLAN_E_NO_FIRMWARE => E::NoFirmware(t),
+        rs2_ddk::WLAN_E_TIMEOUT => E::Timeout(t),
+        rs2_ddk::WLAN_E_REFUSED => E::Refused(t, r.detail as u16),
+        rs2_ddk::WLAN_E_UNSUPPORTED => E::Unsupported,
+        _ => E::Failed(t),
+    })
+}
+
+fn wlan_bss(b: &wlan::ie::Bss) -> WlanBss {
+    WlanBss {
+        bssid: b.bssid,
+        channel: b.channel,
+        rssi: b.rssi,
+        capability: b.capability,
+        beacon_interval: b.beacon_interval,
+        _reserved: 0,
+        ies: b.ies.as_ptr(),
+        ies_len: b.ies.len(),
+    }
+}
+
+unsafe extern "C" fn wlan_bss_sink(sink: *mut c_void, b: *const WlanBss) {
+    let v = unsafe { &mut *(sink as *mut Vec<wlan::ie::Bss>) };
+    let b = unsafe { &*b };
+    let ies = if b.ies.is_null() { &[][..] } else { unsafe { core::slice::from_raw_parts(b.ies, b.ies_len) } };
+    v.push(wlan::ie::Bss::new(b.bssid, b.rssi, b.beacon_interval, b.capability, ies, b.channel));
+}
+
+unsafe extern "C" fn wlan_event_sink(sink: *mut c_void, kind: u32, detail: u32, data: *const u8, len: usize) {
+    use crate::net::wlan::WlanEvent;
+    let f = unsafe { &mut *(sink as *mut &mut dyn FnMut(WlanEvent)) };
+    let d = if data.is_null() { &[][..] } else { unsafe { core::slice::from_raw_parts(data, len) } };
+    f(match kind {
+        rs2_ddk::WLAN_EVENT_FRAME => WlanEvent::Frame(d.to_vec()),
+        rs2_ddk::WLAN_EVENT_DISCONNECTED => WlanEvent::Disconnected { why: String::from(unsafe { text(data, len) }), reason: detail as u16 },
+        _ => WlanEvent::Other(detail),
+    });
+}
+
+impl crate::net::wlan::WlanDriver for ModuleWlan {
+    fn name(&self) -> String {
+        self.name.clone()
+    }
+
+    fn caps(&self) -> crate::net::wlan::WlanCaps {
+        let Some(_p) = self.gate.enter() else { return Default::default() };
+        let c = unsafe { (self.ops.caps)(self.ctx()) };
+        crate::net::wlan::WlanCaps {
+            band_2ghz: c & rs2_ddk::WLAN_CAP_2GHZ != 0,
+            band_5ghz: c & rs2_ddk::WLAN_CAP_5GHZ != 0,
+            full_mac: c & rs2_ddk::WLAN_CAP_FULL_MAC != 0,
+        }
+    }
+
+    fn mac_address(&self) -> [u8; 6] {
+        let mut m = [0u8; 6];
+        if let Some(_p) = self.gate.enter() {
+            unsafe { (self.ops.mac)(self.ctx(), m.as_mut_ptr()) };
+        }
+        m
+    }
+
+    fn start(&self) -> Result<String, crate::net::wlan::WlanError> {
+        let _p = self.gate.enter().ok_or(crate::net::wlan::WlanError::NotReady)?;
+        let mut buf = alloc::vec![0u8; 512];
+        let mut n = 0usize;
+        let mut r = WlanResult::OK;
+        unsafe { (self.ops.start)(self.ctx(), buf.as_mut_ptr(), buf.len(), &mut n, &mut r) };
+        wlan_error(&r)?;
+        Ok(String::from(unsafe { text(buf.as_ptr(), n.min(buf.len())) }))
+    }
+
+    fn scan(&self, req: &crate::net::wlan::ScanRequest) -> Result<Vec<wlan::ie::Bss>, crate::net::wlan::WlanError> {
+        let _p = self.gate.enter().ok_or(crate::net::wlan::WlanError::NotReady)?;
+        let mut found: Vec<wlan::ie::Bss> = Vec::new();
+        let mut r = WlanResult::OK;
+        unsafe { (self.ops.scan)(self.ctx(), req.ssid.as_ptr(), req.ssid.len(), wlan_bss_sink, &mut found as *mut _ as *mut c_void, &mut r) };
+        wlan_error(&r)?;
+        Ok(found)
+    }
+
+    fn diagnostics(&self) -> Vec<(String, String)> {
+        let Some(_p) = self.gate.enter() else { return Vec::new() };
+        let mut buf = alloc::vec![0u8; 1024];
+        let n = unsafe { (self.ops.diagnostics)(self.ctx(), buf.as_mut_ptr(), buf.len()) };
+        if n > buf.len() {
+            buf.resize(n, 0);
+            unsafe { (self.ops.diagnostics)(self.ctx(), buf.as_mut_ptr(), buf.len()) };
+        }
+        let t = unsafe { text(buf.as_ptr(), n.min(buf.len())) };
+        t.lines().filter_map(|l| l.split_once('=')).map(|(k, v)| (String::from(k), String::from(v))).collect()
+    }
+
+    fn connect(&self, bss: &wlan::ie::Bss, rsn_ie: Option<&[u8]>) -> Result<u16, crate::net::wlan::WlanError> {
+        let _p = self.gate.enter().ok_or(crate::net::wlan::WlanError::NotReady)?;
+        let b = wlan_bss(bss);
+        let (rp, rl) = rsn_ie.map_or((core::ptr::null(), 0), |r| (r.as_ptr(), r.len()));
+        let mut aid = 0u16;
+        let mut r = WlanResult::OK;
+        unsafe { (self.ops.connect)(self.ctx(), &b, rp, rl, &mut aid, &mut r) };
+        wlan_error(&r)?;
+        Ok(aid)
+    }
+
+    fn disconnect(&self) {
+        let Some(_p) = self.gate.enter() else { return };
+        unsafe { (self.ops.disconnect)(self.ctx()) }
+    }
+
+    fn set_power_save(&self, on: bool) -> Result<(), crate::net::wlan::WlanError> {
+        let _p = self.gate.enter().ok_or(crate::net::wlan::WlanError::NotReady)?;
+        let mut r = WlanResult::OK;
+        unsafe { (self.ops.set_power_save)(self.ctx(), on, &mut r) };
+        wlan_error(&r)
+    }
+
+    fn set_key(&self, key: &crate::net::wlan::Key) -> Result<(), crate::net::wlan::WlanError> {
+        let _p = self.gate.enter().ok_or(crate::net::wlan::WlanError::NotReady)?;
+        let k = WlanKey {
+            peer: key.peer,
+            pairwise: key.pairwise,
+            first: key.first,
+            index: key.index,
+            _reserved: [0; 7],
+            rsc: key.rsc,
+            key: key.key.as_ptr(),
+            key_len: key.key.len(),
+        };
+        let mut r = WlanResult::OK;
+        unsafe { (self.ops.set_key)(self.ctx(), &k, &mut r) };
+        wlan_error(&r)
+    }
+
+    fn send(&self, frame: &[u8]) -> bool {
+        let Some(_p) = self.gate.enter() else { return false };
+        unsafe { (self.ops.send)(self.ctx(), frame.as_ptr(), frame.len()) }
+    }
+
+    fn flush_tx(&self, ms: u64) {
+        let Some(_p) = self.gate.enter() else { return };
+        unsafe { (self.ops.flush_tx)(self.ctx(), ms) }
+    }
+
+    fn poll(&self, f: &mut dyn FnMut(crate::net::wlan::WlanEvent)) {
+        let Some(_p) = self.gate.enter() else { return };
+        let mut f = f;
+        unsafe { (self.ops.poll)(self.ctx(), wlan_event_sink, &mut f as *mut &mut dyn FnMut(crate::net::wlan::WlanEvent) as *mut c_void) }
+    }
+
+    fn gone(&self) -> bool {
+        self.gate.enter().is_none()
+    }
+}
+
+unsafe extern "C" fn ddk_wlan_register(ops: *const WlanOps, ctx: *mut c_void) -> bool {
+    if ops.is_null() {
+        return false;
+    }
+    if unsafe { (*ops).size } < core::mem::size_of::<WlanOps>() {
+        crate::println!("ddk: wlan_register: operations table too small");
+        return false;
+    }
+    let ops = unsafe { core::ptr::read(ops) };
+    let Some(gate) = gate_of(ops.poll as usize) else {
+        crate::println!("ddk: wlan_register: the table is not a module's");
+        return false;
+    };
+    let mut buf = [0u8; 64];
+    let n = unsafe { (ops.name)(ctx, buf.as_mut_ptr(), buf.len()) }.min(buf.len());
+    let name = String::from(unsafe { text(buf.as_ptr(), n) });
+    crate::net::wlan::register(Arc::new(ModuleWlan { name, ops, ctx: ctx as usize, gate }));
+    true
+}
+
+extern "C" fn ddk_wlan_kick() {
+    crate::net::wlan::kick();
+}
+
+unsafe extern "C" fn ddk_wlan_log(p: *const u8, len: usize) {
+    crate::net::wlan::log(String::from(unsafe { text(p, len) }));
 }

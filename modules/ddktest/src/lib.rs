@@ -8,6 +8,12 @@
 //! and has it raise an interrupt, which must arrive (MSI or INTx). And it
 //! is offered network adapters, which it declines, so the built-in driver
 //! must still get them.
+//!
+//! `/WLAN` (or `ddktest=wlan` on the kernel command line, for the boot
+//! module) adds a simulated WiFi chip through the WLAN class: it reads
+//! `C:\CONFIG.SYS` as its "firmware" (ddk_file_read), finds two networks
+//! (RS2-OPEN, open, and RS2-WPA2) and joins the open one; WIFI STATUS
+//! shows what it sent.
 
 #![no_std]
 
@@ -176,6 +182,11 @@ fn init(args: &str) -> bool {
         if let Some(h) = h {
             thread::spawn("ddktest input", move || type_text(h));
         }
+    }
+
+    // DEVICE=DDKTEST.KMD /WLAN: a simulated WiFi chip.
+    if args.split_whitespace().any(|w| w.eq_ignore_ascii_case("/WLAN")) || rs2_ddk::kernel::cmdline_has("ddktest=wlan") {
+        c.check("WiFi chip registered", rs2_ddk::wlan::register(Arc::new(SimWifi::new())));
     }
 
     // The heap, through the allocator that forwards to ddk_alloc.
@@ -383,5 +394,112 @@ impl rs2_ddk::block::Disk for RamDisk {
         let mut d = self.0.lock();
         d.get_mut(at..at + buf.len()).ok_or(rs2_ddk::BLOCK_ERROR_NOT_FOUND)?.copy_from_slice(buf);
         Ok(())
+    }
+}
+
+/// A simulated WiFi chip (`/WLAN`) for the WLAN class.
+struct SimWifi {
+    up: core::sync::atomic::AtomicBool,
+    joined: SpinLock<Option<[u8; 6]>>,
+    sent: AtomicU64,
+    /// An event for the next poll (after joining).
+    pending: AtomicU32,
+}
+
+const SIM_MAC: [u8; 6] = [0x02, 0xdd, 0x4b, 0, 0, 1];
+const SIM_EVENT: u32 = 0x5eed;
+
+/// The elements of a simulated network: SSID, rates, DS parameter set,
+/// and an RSN element (CCMP, PSK) if `wpa2`.
+fn sim_ies(ssid: &[u8], channel: u8, wpa2: bool) -> Vec<u8> {
+    let mut v = alloc::vec![0, ssid.len() as u8];
+    v.extend(ssid);
+    v.extend([1, 4, 0x82, 0x84, 0x8b, 0x96, 3, 1, channel]);
+    if wpa2 {
+        v.extend([48, 20, 1, 0, 0x00, 0x0f, 0xac, 4, 1, 0, 0x00, 0x0f, 0xac, 4, 1, 0, 0x00, 0x0f, 0xac, 2, 0, 0]);
+    }
+    v
+}
+
+impl SimWifi {
+    fn new() -> SimWifi {
+        SimWifi { up: core::sync::atomic::AtomicBool::new(false), joined: SpinLock::new(None), sent: AtomicU64::new(0), pending: AtomicU32::new(0) }
+    }
+}
+
+impl rs2_ddk::wlan::Wlan for SimWifi {
+    fn name(&self) -> String {
+        String::from("DDKTEST simulated WiFi")
+    }
+
+    fn caps(&self) -> u32 {
+        rs2_ddk::wlan::WLAN_CAP_2GHZ | rs2_ddk::wlan::WLAN_CAP_5GHZ | rs2_ddk::wlan::WLAN_CAP_FULL_MAC
+    }
+
+    fn mac(&self) -> [u8; 6] {
+        SIM_MAC
+    }
+
+    fn start(&self) -> Result<String, rs2_ddk::wlan::Error> {
+        let fw = rs2_ddk::fs::read("C:\\CONFIG.SYS").ok_or(rs2_ddk::wlan::Error::NoFirmware("C:\\CONFIG.SYS".into()))?;
+        rs2_ddk::wlog!("ddktest: WiFi \"firmware\" C:\\CONFIG.SYS read, {} bytes", fw.len());
+        time::sleep_ms(50);
+        self.up.store(true, Ordering::Release);
+        Ok(alloc::format!("simulated, firmware {} bytes", fw.len()))
+    }
+
+    fn scan(&self, _ssid: &[u8], found: &mut dyn FnMut(&rs2_ddk::wlan::Bss)) -> Result<(), rs2_ddk::wlan::Error> {
+        if !self.up.load(Ordering::Acquire) {
+            return Err(rs2_ddk::wlan::Error::NotReady);
+        }
+        time::sleep_ms(100);
+        let nets: [([u8; 6], &[u8], u8, i8, bool); 2] = [([0x02, 0, 0, 0, 0, 6], b"RS2-OPEN", 6, -48, false), ([0x02, 0, 0, 0, 0, 36], b"RS2-WPA2", 36, -61, true)];
+        for (bssid, ssid, ch, rssi, wpa2) in nets {
+            let ies = sim_ies(ssid, ch, wpa2);
+            let cap = 1 | if wpa2 { 1 << 4 } else { 0 };
+            found(&rs2_ddk::wlan::Bss { bssid, channel: ch, rssi, capability: cap, beacon_interval: 100, ies: &ies });
+        }
+        Ok(())
+    }
+
+    fn diagnostics(&self) -> Vec<(String, String)> {
+        alloc::vec![("tx_frames".into(), alloc::format!("{}", self.sent.load(Ordering::Relaxed)))]
+    }
+
+    fn connect(&self, bss: &rs2_ddk::wlan::Bss, rsn_ie: Option<&[u8]>) -> Result<u16, rs2_ddk::wlan::Error> {
+        if rsn_ie.is_some() {
+            return Err(rs2_ddk::wlan::Error::Refused("ASSOCIATE".into(), 0x11));
+        }
+        // The elements came back as they were found.
+        if bss.ies != &sim_ies(b"RS2-OPEN", 6, false)[..] || bss.channel != 6 || bss.capability != 1 {
+            return Err(rs2_ddk::wlan::Error::Failed("the network came back changed".into()));
+        }
+        time::sleep_ms(20);
+        *self.joined.lock() = Some(bss.bssid);
+        self.pending.store(SIM_EVENT, Ordering::Release);
+        Ok(7)
+    }
+
+    fn disconnect(&self) {
+        *self.joined.lock() = None;
+    }
+
+    fn set_power_save(&self, _on: bool) -> Result<(), rs2_ddk::wlan::Error> {
+        Ok(())
+    }
+
+    fn send(&self, frame: &[u8]) -> bool {
+        if self.joined.lock().is_none() || frame.len() < 14 {
+            return false;
+        }
+        self.sent.fetch_add(1, Ordering::Relaxed);
+        true
+    }
+
+    fn poll(&self, f: &mut dyn FnMut(rs2_ddk::wlan::Event)) {
+        let e = self.pending.swap(0, Ordering::AcqRel);
+        if e != 0 {
+            f(rs2_ddk::wlan::Event::Other(e));
+        }
     }
 }

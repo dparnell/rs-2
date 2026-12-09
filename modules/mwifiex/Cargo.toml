@@ -1,0 +1,28 @@
+[package]
+name = "mwifiex"
+description = "Marvell 88W8897 PCIe WiFi (the Surface Pro 4's) as a loadable kernel module (MWIFIEX.KMD, docs/MODULES.md)"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[package.metadata.rs2]
+kmd = "MWIFIEX"
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+rs2-ddk = { path = "../../crates/rs2-ddk", features = ["module"] }
+wlan = { path = "../../crates/wlan" }
+
+# A module is its own workspace: built for the kernel's target with
+# position-independent code, not with the kernel's flags.
+[workspace]
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+opt-level = 2
+debug = true

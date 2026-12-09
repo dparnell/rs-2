@@ -23,6 +23,15 @@
 //!
 //! Power saving stays off (the firmware is known to crash with it on, and
 //! the Surface then needs a D3cold cycle of the slot to recover).
+//!
+//! A loadable module, MWIFIEX.KMD (docs/MODULES.md), of the DDK's WLAN
+//! class: the kernel's WiFi layer (`kernel/src/net/wlan`) starts the chip
+//! on its own thread once the firmware file can be read, and does the
+//! connection manager, WPA2 and the network interface.
+
+#![no_std]
+
+extern crate alloc;
 
 use alloc::collections::VecDeque;
 use alloc::string::String;
@@ -31,23 +40,50 @@ use alloc::vec::Vec;
 use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{fence, AtomicU32, AtomicU64, Ordering};
 
+use rs2_ddk::dma::Dma;
+use rs2_ddk::sync::{Mutex, SpinLock};
+use rs2_ddk::wlan::{self as ddk_wlan, Error as WlanError, Event as WlanEvent, Wlan};
+use rs2_ddk::{pci, time, wlog, PciMatch};
 use wlan::ie::Bss;
 use wlan::mwifiex as mw;
 use wlan::reorder::Reorder;
-
-use super::pci;
-use super::virtio::queue::Dma;
-use crate::mm::mmio;
-use crate::net::wlan::{ScanRequest, WlanCaps, WlanDriver, WlanError, WlanEvent};
-use crate::sync::{Mutex, SpinLock};
 
 pub const FIRMWARE: &str = "C:\\RS2\\FIRMWARE\\PCIE8897.BIN";
 
 const VENDOR_MARVELL: u16 = 0x11ab;
 const DEVICE_88W8897: u16 = 0x2b38;
 
-pub fn is_mwifiex(d: &pci::Device) -> bool {
-    d.vendor == VENDOR_MARVELL && d.device == DEVICE_88W8897
+rs2_ddk::module! {
+    name: "Marvell 88W8897 WiFi",
+    pci: [PciMatch::id(VENDOR_MARVELL, DEVICE_88W8897)],
+    probe: probe,
+    exit: exit,
+}
+
+/// The chips this module runs, for [`exit`].
+static RUNNING: SpinLock<Vec<Arc<Card>>> = SpinLock::new(Vec::new());
+
+/// Unloading (no call of the WiFi layer is under way): leave the network,
+/// shut the firmware down as Linux does on removal (a later load finds it
+/// running and initialises it again), mask its interrupts and stop its
+/// DMA into the memory the kernel frees afterwards.
+fn exit() {
+    for card in core::mem::take(&mut *RUNNING.lock()) {
+        card.disconnect();
+        {
+            let mut g = card.inner.lock();
+            if g.up {
+                if let Err(e) = card.command(&mut g, mw::CMD_FUNC_SHUTDOWN, &[], 2000) {
+                    wlog!("{}: firmware shutdown: {e}", card.name);
+                }
+                g.up = false;
+            }
+        }
+        card.regs.w(HOST_INT_MASK, 0);
+        let d = &card.dev;
+        d.write(0x04, (d.read(0x04) & 0xffff & !0x4) | 0x400);
+        wlog!("{}: stopped", card.name);
+    }
 }
 
 // Registers (BAR 2) of the 8897 (`mwifiex_reg_8897`).
@@ -349,17 +385,22 @@ static UPLD_RDY: AtomicU64 = AtomicU64::new(0);
 static RX_LOGGED: AtomicU32 = AtomicU32::new(0);
 const RX_LOGGED_MAX: u32 = 24;
 
-fn interrupt(_ctx: usize) {
+unsafe extern "C" fn interrupt(_ctx: usize) {
     IRQS.fetch_add(1, Ordering::Relaxed);
-    crate::net::wlan::kick();
+    ddk_wlan::kick();
 }
 
 fn delay_ms(ms: u64) {
-    super::virtio::wait(ms, || {}, || false);
+    time::delay_ms(ms);
 }
 
+/// Microseconds since some point (the time-stamp counter).
 fn now_us() -> u64 {
-    crate::rtc::mono_scaled(1_000_000)
+    let per_ms = rs2_ddk::kernel::tsc_per_ms();
+    if per_ms == 0 {
+        return time::uptime_ms() * 1000;
+    }
+    (rs2_ddk::kernel::rdtsc() as u128 * 1000 / per_ms as u128) as u64
 }
 
 /// Poll `cond` for up to `us` microseconds, without sleeping.
@@ -393,15 +434,13 @@ fn power_up(d: &pci::Device) {
         d.write(0x10 + i as u8 * 4, *b);
     }
     d.write(0x04, cmd);
-    crate::wlog!("mwifiex {}: was in D{}, now D0", d.bdf(), pmcsr & 3);
+    wlog!("mwifiex {}: was in D{}, now D0", d.bdf(), pmcsr & 3);
 }
 
-/// Found while the PCI bus is probed: map the registers and register with
-/// the WiFi layer; [`Card::start`] runs later on the wlan thread.
-pub fn probe(d: &pci::Device) {
-    if !is_mwifiex(d) {
-        return;
-    }
+/// Found while the PCI bus is probed (or the module is loaded): map the
+/// registers and register with the WiFi layer; [`Card::start`] runs later
+/// on the wlan thread.
+fn probe(d: &pci::Device) -> bool {
     let name = alloc::format!("88W8897 {}", d.bdf());
     power_up(d);
     d.enable();
@@ -409,10 +448,10 @@ pub fn probe(d: &pci::Device) {
     d.set_intx_disabled(true);
     let base = d.bar(2);
     if base == 0 || d.read(0x18) & 1 != 0 {
-        crate::wlog!("{name}: BAR 2 is not memory ({:#x})", d.read(0x18));
-        return;
+        wlog!("{name}: BAR 2 is not memory ({:#x})", d.read(0x18));
+        return false;
     }
-    let regs = Regs(mmio::map(base, BAR2_SIZE));
+    let regs = Regs(rs2_ddk::mmio_map(base, BAR2_SIZE));
     let card = Card {
         name,
         dev: *d,
@@ -446,14 +485,22 @@ pub fn probe(d: &pci::Device) {
     };
     // The interrupt only wakes the wlan thread, which reads the status;
     // without MSI that thread polls.
-    match crate::msi::setup(d, false, interrupt, 0) {
-        Some((v, kind)) => {
-            crate::wlog!("{}: {kind} vector {v:#x}", card.name);
+    match rs2_ddk::irq::setup(d, rs2_ddk::IRQ_WANT_MSI, interrupt, 0) {
+        Some(i) => {
+            wlog!("{}: MSI vector {:#x}", card.name, i.number);
             card.msi.store(true, Ordering::Relaxed);
         }
-        None => crate::wlog!("{}: no MSI; polled", card.name),
+        None => wlog!("{}: no MSI; polled", card.name),
     }
-    crate::net::wlan::register(Arc::new(card));
+    let card = Arc::new(card);
+    RUNNING.lock().push(card.clone());
+    if ddk_wlan::register(card) {
+        true
+    } else {
+        let card = RUNNING.lock().pop().unwrap();
+        card.regs.w(HOST_INT_MASK, 0);
+        false
+    }
 }
 
 impl Card {
@@ -468,7 +515,7 @@ impl Card {
                 return true;
             }
             if t + 1 < tries {
-                crate::task::sched::sleep_ms(100);
+                time::sleep_ms(100);
             }
         }
         false
@@ -482,9 +529,9 @@ impl Card {
             // After a function reset the card wants only the WiFi part of
             // a combo image; PCIE8897.BIN is WiFi only (starts with a
             // download command 1), so it goes as it is.
-            crate::wlog!("{}: card was function-reset", self.name);
+            wlog!("{}: card was function-reset", self.name);
         }
-        let t0 = crate::irq::uptime_ms();
+        let t0 = time::uptime_ms();
         let (mut offset, mut blocks, mut retries, mut sent) = (0usize, 0usize, 0, 0usize);
         while offset < fw.len() {
             // The card writes the size of the block it wants.
@@ -494,7 +541,7 @@ impl Card {
                 len != 0
             });
             if len == 0 {
-                crate::wlog!("{}: card stopped asking for firmware at {offset} of {}", self.name, fw.len());
+                wlog!("{}: card stopped asking for firmware at {offset} of {}", self.name, fw.len());
                 break;
             }
             if len > UPLD_SIZE {
@@ -522,12 +569,12 @@ impl Card {
             r.w(CMD_SIZE, (blocks * FW_BLOCK) as u32);
             r.w(CPU_INT_EVENT, CPU_INTR_DOOR_BELL);
             if !spin_until(500_000, || r.r(CPU_INT_STATUS) & CPU_INTR_DOOR_BELL == 0) {
-                return Err(WlanError::Timeout("firmware block"));
+                return Err(WlanError::Timeout("firmware block".into()));
             }
             offset += txlen;
             sent += 1;
         }
-        crate::wlog!("{}: firmware sent ({} bytes, {sent} blocks, {} ms)", self.name, offset, crate::irq::uptime_ms() - t0);
+        wlog!("{}: firmware sent ({} bytes, {sent} blocks, {} ms)", self.name, offset, time::uptime_ms() - t0);
         Ok(())
     }
 
@@ -583,7 +630,7 @@ impl Card {
                         Some((pd, _)) => alloc::format!("block ack request, TID {} sequence {}", pd.tid, pd.seq),
                         None => String::from("dropped"),
                     };
-                    crate::wlog!("{}: rx slot {i}: {len} bytes, type {typ}, {rxpd}: {what}", self.name);
+                    wlog!("{}: rx slot {i}: {len} bytes, type {typ}, {rxpd}: {what}", self.name);
                 }
                 if let Some(p) = parsed {
                     got.push(p);
@@ -605,7 +652,7 @@ impl Card {
         // Frames to us of a traffic class with a block-ack session go
         // through its reorder window; the rest straight on.
         let mac = *self.mac.lock();
-        let now = crate::irq::uptime_ms();
+        let now = time::uptime_ms();
         let mut out: Vec<Vec<Vec<u8>>> = Vec::new();
         {
             let mut ro = self.reorder.lock();
@@ -626,7 +673,7 @@ impl Card {
     /// an open network), ask for transmit block ack, on 802.11n/ac.
     fn schedule_tx_ba(&self) {
         if matches!(*self.mode.lock(), "802.11n" | "802.11ac") {
-            self.ba_tx_at.store(crate::irq::uptime_ms() + 1000, Ordering::Relaxed);
+            self.ba_tx_at.store(time::uptime_ms() + 1000, Ordering::Relaxed);
         }
     }
 
@@ -665,15 +712,15 @@ impl Card {
         let mut g = self.inner.lock();
         match self.command(&mut g, mw::CMD_11N_ADDBA_RSP, &body, 2000) {
             Ok(r) if r.first().is_some_and(|&x| x != 0) => {
-                crate::wlog!("{}: block ack on TID {tid} not set up (firmware result {})", self.name, r[0]);
+                wlog!("{}: block ack on TID {tid} not set up (firmware result {})", self.name, r[0]);
                 let mut held = Vec::new();
                 self.reorder.lock().stop(tid, &mut held);
                 drop(g);
                 self.queue_rx(held);
             }
-            Ok(_) => crate::wlog!("{}: block ack on TID {tid} (window {win}, from sequence {ssn})", self.name),
+            Ok(_) => wlog!("{}: block ack on TID {tid} (window {win}, from sequence {ssn})", self.name),
             Err(e) => {
-                crate::wlog!("{}: block ack on TID {tid}: {e}", self.name);
+                wlog!("{}: block ack on TID {tid}: {e}", self.name);
                 let mut held = Vec::new();
                 self.reorder.lock().stop(tid, &mut held);
                 drop(g);
@@ -720,7 +767,7 @@ impl Card {
     /// A command, waking the chip first if it sleeps.
     fn command(&self, g: &mut Inner, cmd: u16, body: &[u8], timeout_ms: u64) -> Result<Vec<u8>, WlanError> {
         if !self.wake() {
-            return Err(WlanError::Timeout("waking the chip"));
+            return Err(WlanError::Timeout("waking the chip".into()));
         }
         self.command_raw(g, cmd, body, timeout_ms)
     }
@@ -738,9 +785,9 @@ impl Card {
     /// still not read).
     fn wake(&self) -> bool {
         // A sleep confirmation under way finishes first.
-        let t0 = crate::irq::uptime_ms();
-        while self.ps.load(Ordering::Acquire) == PS_SLEEP_CFM && crate::irq::uptime_ms() - t0 < 200 {
-            crate::task::sched::sleep_ms(1);
+        let t0 = time::uptime_ms();
+        while self.ps.load(Ordering::Acquire) == PS_SLEEP_CFM && time::uptime_ms() - t0 < 200 {
+            time::sleep_ms(1);
         }
         if self.ps.load(Ordering::Acquire) == PS_SLEEP_CFM {
             return false;
@@ -756,17 +803,17 @@ impl Card {
             spin_until(if i < 15 { 500 } else { 10_000 }, || IRQS.load(Ordering::Acquire) != mark)
         });
         if !woke {
-            crate::wlog!("{}: the firmware did not wake up", self.name);
+            wlog!("{}: the firmware did not wake up", self.name);
             if self.ps_on.load(Ordering::Acquire) && !self.ps_off_pending.swap(true, Ordering::AcqRel) {
                 self.ps_gave_up.store(true, Ordering::Release);
-                crate::wlog!("{}: power saving goes off once the chip answers (the firmware misses wake requests)", self.name);
+                wlog!("{}: power saving goes off once the chip answers (the firmware misses wake requests)", self.name);
             }
             return false;
         }
         self.ps.store(PS_AWAKE, Ordering::Release);
         let n = self.wakes.fetch_add(1, Ordering::Relaxed);
         if n < PS_LOGGED {
-            crate::wlog!("{}: woke the chip ({} ms)", self.name, crate::irq::uptime_ms() - t0);
+            wlog!("{}: woke the chip ({} ms)", self.name, time::uptime_ms() - t0);
         }
         true
     }
@@ -780,7 +827,7 @@ impl Card {
         }
         if IRQS.load(Ordering::Acquire) != self.sleep_irqs.load(Ordering::Acquire) {
             if self.ps.compare_exchange(PS_ASLEEP, PS_AWAKE, Ordering::AcqRel, Ordering::Relaxed).is_ok() && self.sleeps.load(Ordering::Relaxed) <= PS_LOGGED {
-                crate::wlog!("{}: the chip woke up (interrupt)", self.name);
+                wlog!("{}: the chip woke up (interrupt)", self.name);
             }
             return true;
         }
@@ -816,13 +863,13 @@ impl Card {
                 self.ps.store(PS_ASLEEP, Ordering::Release);
                 let n = self.sleeps.fetch_add(1, Ordering::Relaxed);
                 if n < PS_LOGGED {
-                    crate::wlog!("{}: the chip sleeps", self.name);
+                    wlog!("{}: the chip sleeps", self.name);
                 }
             }
             Err(e) => {
                 self.ps.store(PS_AWAKE, Ordering::Release);
                 if self.sleeps.load(Ordering::Relaxed) == 0 {
-                    crate::wlog!("{}: sleep confirmation: {e}", self.name);
+                    wlog!("{}: sleep confirmation: {e}", self.name);
                 }
             }
         }
@@ -841,9 +888,9 @@ impl Card {
                 self.ps_on.store(false, Ordering::Release);
                 self.ps_off_pending.store(false, Ordering::Release);
                 self.ps.store(PS_AWAKE, Ordering::Release);
-                crate::wlog!("{}: power saving off", self.name);
+                wlog!("{}: power saving off", self.name);
             }
-            Err(e) => crate::wlog!("{}: turning power saving off: {e}", self.name),
+            Err(e) => wlog!("{}: turning power saving off: {e}", self.name),
         }
     }
 
@@ -855,9 +902,9 @@ impl Card {
         let body = mw::addba_req_body(peer, token, 0, mw::BA_TX_WINDOW);
         let mut g = self.inner.lock();
         match self.command(&mut g, mw::CMD_11N_ADDBA_REQ, &body, 3000).map(|r| mw::addba_req_result(&r)) {
-            Ok(Ok((tid, win))) => crate::wlog!("{}: transmit block ack on TID {tid} (window {win}): frames go out aggregated", self.name),
-            Ok(Err(status)) => crate::wlog!("{}: the access point declined transmit block ack (status {status})", self.name),
-            Err(e) => crate::wlog!("{}: transmit block ack: {e}", self.name),
+            Ok(Ok((tid, win))) => wlog!("{}: transmit block ack on TID {tid} (window {win}): frames go out aggregated", self.name),
+            Ok(Err(status)) => wlog!("{}: the access point declined transmit block ack (status {status})", self.name),
+            Err(e) => wlog!("{}: transmit block ack: {e}", self.name),
         }
     }
 
@@ -882,16 +929,16 @@ impl Card {
             r.w(CMD_SIZE, total as u32);
             r.w(CPU_INT_EVENT, CPU_INTR_DOOR_BELL);
         }
-        let t0 = crate::irq::uptime_ms();
+        let t0 = time::uptime_ms();
         loop {
             if self.service(g) & HOST_INTR_CMD_DONE != 0 {
                 break;
             }
-            if crate::irq::uptime_ms() - t0 > timeout_ms {
-                crate::wlog!("{}: {name} timed out (host int status {:#x}, fw status {:#x})", self.name, r.r(HOST_INT_STATUS), r.r(FW_STATUS));
-                return Err(WlanError::Timeout(name));
+            if time::uptime_ms() - t0 > timeout_ms {
+                wlog!("{}: {name} timed out (host int status {:#x}, fw status {:#x})", self.name, r.r(HOST_INT_STATUS), r.r(FW_STATUS));
+                return Err(WlanError::Timeout(name.into()));
             }
-            crate::task::sched::sleep_ms(1);
+            time::sleep_ms(1);
         }
         r.w(CMDRSP_ADDR_LO, 0);
         r.w(CMDRSP_ADDR_HI, 0);
@@ -904,11 +951,11 @@ impl Card {
             return Err(WlanError::Failed(alloc::format!("{name}: response to {:#x}", resp.command)));
         }
         if resp.result != 0 {
-            return Err(WlanError::Refused(name, resp.result));
+            return Err(WlanError::Refused(name.into(), resp.result));
         }
         if !g.up {
             // Start-up: every step in the log until the chip has worked once.
-            crate::wlog!("{}: {name} done ({} bytes, {} ms)", self.name, resp.body.len(), crate::irq::uptime_ms() - t0);
+            wlog!("{}: {name} done ({} bytes, {} ms)", self.name, resp.body.len(), time::uptime_ms() - t0);
         }
         Ok(resp.body.to_vec())
     }
@@ -923,7 +970,7 @@ impl Card {
             0x1200 => "B0",
             _ => "?",
         };
-        crate::wlog!(
+        wlog!(
             "{}: BAR 2 at {:#x}, revision {rev:#x} ({rev_name}), firmware status {:#x}, scratch 13 {:#x}, host interrupt status {:#x}",
             self.name,
             self.dev.bar(2),
@@ -939,22 +986,22 @@ impl Card {
             *self.data.lock() = Some(d);
         }
         if self.fw_ready(1) {
-            crate::wlog!("{}: firmware already running", self.name);
+            wlog!("{}: firmware already running", self.name);
         } else {
             // Zero: this function downloads (the 8897's Bluetooth half on
             // USB could be doing it with a combo image).
             let winner = r.r(FW_STATUS) == 0;
             if winner {
                 if rev == 0x1100 {
-                    crate::wlog!("{}: revision A0 needs pcie8897_uapsta_a0.bin; trying the B0 image", self.name);
+                    wlog!("{}: revision A0 needs pcie8897_uapsta_a0.bin; trying the B0 image", self.name);
                 }
-                let fw = crate::fs::read_file(FIRMWARE).ok_or_else(|| WlanError::NoFirmware(FIRMWARE.into()))?;
+                let fw = rs2_ddk::fs::read(FIRMWARE).ok_or_else(|| WlanError::NoFirmware(FIRMWARE.into()))?;
                 self.download(g.rings.as_ref().unwrap(), &fw)?;
             } else {
-                crate::wlog!("{}: firmware download by the other function (status {:#x}); waiting", self.name, r.r(FW_STATUS));
+                wlog!("{}: firmware download by the other function (status {:#x}); waiting", self.name, r.r(FW_STATUS));
             }
             if !self.fw_ready(150) {
-                return Err(WlanError::Timeout("firmware start"));
+                return Err(WlanError::Timeout("firmware start".into()));
             }
         }
         r.w(HOST_INT_MASK, HOST_INTR_MASK);
@@ -962,7 +1009,7 @@ impl Card {
             let rings = g.rings.as_ref().unwrap();
             let dg = self.data.lock();
             let d = dg.as_ref().unwrap();
-            mw::pcie_desc_details((d.txbd.base, TXRX_BD as u32), (d.rxbd.base, TXRX_BD as u32), (rings.evtbd.base, EVT_BD as u32), 0)
+            mw::pcie_desc_details((d.txbd.addr(0), TXRX_BD as u32), (d.rxbd.addr(0), TXRX_BD as u32), (rings.evtbd.addr(0), EVT_BD as u32), 0)
         };
         self.command(g, mw::CMD_PCIE_DESC_DETAILS, &details, 2000)?;
         self.command(g, mw::CMD_FUNC_INIT, &[], 5000)?;
@@ -970,13 +1017,13 @@ impl Card {
         let spec = mw::HwSpec::parse(&spec_body).ok_or(WlanError::Failed("short GET_HW_SPEC response".into()))?;
         let (kmaj, kmin) = mw::key_api_version(&spec_body);
         self.key_api.store(kmaj as u32, Ordering::Relaxed);
-        crate::wlog!("{}: key API {kmaj}.{kmin}", self.name);
+        wlog!("{}: key API {kmaj}.{kmin}", self.name);
         *self.mac.lock() = spec.mac;
         *self.fw_version.lock() = spec.fw_version();
         let caps = mw::Caps::from_spec(&spec);
         *self.caps.lock() = Some(caps);
         if caps.ht() {
-            crate::wlog!(
+            wlog!(
                 "{}: 802.11n ({} stream(s), {} MHz){}",
                 self.name,
                 caps.streams(),
@@ -989,14 +1036,14 @@ impl Card {
             txb.extend(v.to_le_bytes());
         }
         if let Err(e) = self.command(g, mw::CMD_RECONFIGURE_TX_BUFF, &txb, 2000) {
-            crate::wlog!("{}: {e}", self.name);
+            wlog!("{}: {e}", self.name);
         }
         let mac_ctl = mw::MAC_RX_ON | mw::MAC_TX_ON | mw::MAC_ETHERNETII;
         self.command(g, mw::CMD_MAC_CONTROL, &mac_ctl.to_le_bytes(), 2000)?;
         if caps.ht() {
             // What the firmware may use when it sends at 802.11n rates.
             if let Err(e) = self.command(g, mw::CMD_11N_CFG, &mw::ht_cfg_body(), 2000) {
-                crate::wlog!("{}: {e}", self.name);
+                wlog!("{}: {e}", self.name);
             }
         }
         // Let the firmware deliver received frames.
@@ -1022,7 +1069,7 @@ impl Card {
                     return mw::parse_scan_response(&body).ok_or_else(|| WlanError::Failed(alloc::format!("unparsable scan response ({} bytes)", body.len())));
                 }
                 Err(WlanError::Refused(_, code)) => {
-                    crate::wlog!("{}: legacy scan refused ({code:#x}); using the extended scan", self.name);
+                    wlog!("{}: legacy scan refused ({code:#x}); using the extended scan", self.name);
                     g.ext_scan = true;
                 }
                 Err(e) => return Err(e),
@@ -1031,7 +1078,7 @@ impl Card {
         g.events.retain(|e| e.0 != mw::EVENT_EXT_SCAN_REPORT);
         self.command(g, mw::CMD_802_11_SCAN_EXT, &mw::scan_body(chans, 1, true), 5000)?;
         let mut found = Vec::new();
-        let t0 = crate::irq::uptime_ms();
+        let t0 = time::uptime_ms();
         loop {
             let mut done = false;
             for (cause, body) in core::mem::take(&mut g.events) {
@@ -1048,26 +1095,26 @@ impl Card {
                 return Ok(found);
             }
             let dwell: u64 = chans.iter().map(|c| c.time_ms as u64).sum();
-            if crate::irq::uptime_ms() - t0 > dwell + 3000 {
-                return Err(WlanError::Timeout("extended scan report"));
+            if time::uptime_ms() - t0 > dwell + 3000 {
+                return Err(WlanError::Timeout("extended scan report".into()));
             }
-            crate::task::sched::sleep_ms(5);
+            time::sleep_ms(5);
             self.service(g);
         }
     }
 
 }
 
-impl WlanDriver for Card {
+impl Wlan for Card {
     fn name(&self) -> String {
         self.name.clone()
     }
 
-    fn caps(&self) -> WlanCaps {
-        WlanCaps { band_2ghz: true, band_5ghz: true, full_mac: true }
+    fn caps(&self) -> u32 {
+        ddk_wlan::WLAN_CAP_2GHZ | ddk_wlan::WLAN_CAP_5GHZ | ddk_wlan::WLAN_CAP_FULL_MAC
     }
 
-    fn mac_address(&self) -> [u8; 6] {
+    fn mac(&self) -> [u8; 6] {
         *self.mac.lock()
     }
 
@@ -1075,7 +1122,7 @@ impl WlanDriver for Card {
         let mut g = self.inner.lock();
         let r = self.init(&mut g);
         if r.is_err() {
-            crate::wlog!(
+            wlog!(
                 "{}: start failed: fw status {:#x}, host int status {:#x}, PCI command/status {:#x}",
                 self.name,
                 self.regs.r(FW_STATUS),
@@ -1086,20 +1133,11 @@ impl WlanDriver for Card {
         r
     }
 
-    fn scan(&self, _req: &ScanRequest) -> Result<Vec<Bss>, WlanError> {
-        let mut g = self.inner.lock();
-        if !g.up {
-            return Err(WlanError::NotReady);
+    fn scan(&self, _ssid: &[u8], found: &mut dyn FnMut(&ddk_wlan::Bss)) -> Result<(), WlanError> {
+        for b in self.scan_list()? {
+            found(&ddk_wlan::Bss { bssid: b.bssid, channel: b.channel, rssi: b.rssi, capability: b.capability, beacon_interval: b.beacon_interval, ies: &b.ies });
         }
-        let found = self.scan_all(&mut g)?;
-        if found.is_empty() && !g.ext_scan {
-            // Linux always uses the extended scan on this chip: if the
-            // legacy one finds nothing, try that before believing it.
-            crate::wlog!("{}: the legacy scan found nothing; trying the extended scan", self.name);
-            g.ext_scan = true;
-            return self.scan_all(&mut g);
-        }
-        Ok(found)
+        Ok(())
     }
 
     fn diagnostics(&self) -> Vec<(String, String)> {
@@ -1131,7 +1169,8 @@ impl WlanDriver for Card {
         ]
     }
 
-    fn connect(&self, bss: &Bss, rsn_ie: Option<&[u8]>) -> Result<u16, WlanError> {
+    fn connect(&self, b: &ddk_wlan::Bss, rsn_ie: Option<&[u8]>) -> Result<u16, WlanError> {
+        let bss = &Bss::new(b.bssid, b.rssi, b.beacon_interval, b.capability, b.ies, b.channel);
         let mut g = self.inner.lock();
         if !g.up {
             return Err(WlanError::NotReady);
@@ -1149,14 +1188,14 @@ impl WlanDriver for Card {
             // legacy rates instead (not one that did not answer: the
             // connection manager tries that again as it is).
             Err((e, true)) if mode != legacy => {
-                crate::wlog!("{}: joining as {mode} failed ({e}); trying {legacy}", self.name);
+                wlog!("{}: joining as {mode} failed ({e}); trying {legacy}", self.name);
                 (self.associate(&mut g, bss, rsn_ie, None).map_err(|e| e.0)?, legacy)
             }
             Err((e, _)) => return Err(e),
         };
         *self.bssid.lock() = Some(bss.bssid);
         *self.mode.lock() = mode;
-        crate::wlog!("{}: associated as {mode}", self.name);
+        wlog!("{}: associated as {mode}", self.name);
         self.ba_tx_at.store(0, Ordering::Relaxed);
         if rsn_ie.is_none() {
             self.schedule_tx_ba();
@@ -1170,11 +1209,12 @@ impl WlanDriver for Card {
         let Some(b) = self.bssid.lock().take() else { return };
         let mut g = self.inner.lock();
         if let Err(e) = self.command(&mut g, mw::CMD_802_11_DEAUTHENTICATE, &mw::deauth_body(b, 3), 3000) {
-            crate::wlog!("{}: deauthenticate: {e}", self.name);
+            wlog!("{}: deauthenticate: {e}", self.name);
         }
     }
 
-    fn set_key(&self, key: &mw::Key) -> Result<(), WlanError> {
+    fn set_key(&self, k: &ddk_wlan::Key) -> Result<(), WlanError> {
+        let key = &mw::Key { pairwise: k.pairwise, peer: k.peer, index: k.index, key: k.key.to_vec(), rsc: k.rsc, first: k.first };
         let mut g = self.inner.lock();
         let body = mw::key_material_body(key, self.key_api.load(Ordering::Relaxed) as u8);
         self.command(&mut g, mw::CMD_802_11_KEY_MATERIAL, &body, 3000)?;
@@ -1199,7 +1239,7 @@ impl WlanDriver for Card {
             Err(WlanError::Timeout(_)) if !on && self.ps_on.load(Ordering::Acquire) => {
                 self.ps_off_pending.store(true, Ordering::Release);
                 self.ps_gave_up.store(false, Ordering::Release);
-                crate::wlog!("{}: power saving goes off once the chip answers", self.name);
+                wlog!("{}: power saving goes off once the chip answers", self.name);
                 return Ok(());
             }
             Err(e) => return Err(e),
@@ -1210,7 +1250,7 @@ impl WlanDriver for Card {
         if !on {
             self.ps.store(PS_AWAKE, Ordering::Release);
         }
-        crate::wlog!("{}: power saving {}", self.name, if on { "on" } else { "off" });
+        wlog!("{}: power saving {}", self.name, if on { "on" } else { "off" });
         Ok(())
     }
 
@@ -1274,7 +1314,7 @@ impl WlanDriver for Card {
         if !self.hw_ok() {
             return; // asleep: it only sleeps with the ring empty
         }
-        let t0 = crate::irq::uptime_ms();
+        let t0 = time::uptime_ms();
         loop {
             {
                 let mut dg = self.data.lock();
@@ -1284,10 +1324,10 @@ impl WlanDriver for Card {
                     return;
                 }
             }
-            if crate::irq::uptime_ms() - t0 > ms {
+            if time::uptime_ms() - t0 > ms {
                 return;
             }
-            crate::task::sched::sleep_ms(1);
+            time::sleep_ms(1);
         }
     }
 
@@ -1310,11 +1350,11 @@ impl WlanDriver for Card {
         }
         // Gaps in a reorder window that the AP gave up on.
         let mut held = Vec::new();
-        self.reorder.lock().tick(crate::irq::uptime_ms(), &mut held);
+        self.reorder.lock().tick(time::uptime_ms(), &mut held);
         if !held.is_empty() {
             self.queue_rx(held);
         }
-        if self.ba_tx_at.load(Ordering::Relaxed) != 0 && crate::irq::uptime_ms() >= self.ba_tx_at.load(Ordering::Relaxed) {
+        if self.ba_tx_at.load(Ordering::Relaxed) != 0 && time::uptime_ms() >= self.ba_tx_at.load(Ordering::Relaxed) {
             self.ba_tx_at.store(0, Ordering::Relaxed);
             self.request_tx_ba();
         }
@@ -1343,7 +1383,7 @@ impl WlanDriver for Card {
                         let mut held = Vec::new();
                         self.reorder.lock().stop(tid, &mut held);
                         self.queue_rx(held);
-                        crate::wlog!("{}: block ack on TID {tid} ended", self.name);
+                        wlog!("{}: block ack on TID {tid} ended", self.name);
                     }
                     continue;
                 }
@@ -1367,7 +1407,7 @@ impl WlanDriver for Card {
         }
         loop {
             let Some(fr) = self.rxq.lock().pop_front() else { break };
-            f(WlanEvent::Frame(fr));
+            f(WlanEvent::Frame(&fr));
         }
         if self.ps_off_pending.load(Ordering::Acquire) && self.hw_ok() {
             self.power_save_off_now();
@@ -1378,6 +1418,24 @@ impl WlanDriver for Card {
 }
 
 impl Card {
+    /// Scan every channel (the firmware scans for all networks).
+    fn scan_list(&self) -> Result<Vec<Bss>, WlanError> {
+        let mut g = self.inner.lock();
+        if !g.up {
+            return Err(WlanError::NotReady);
+        }
+        let found = self.scan_all(&mut g)?;
+        if found.is_empty() && !g.ext_scan {
+            // Linux always uses the extended scan on this chip: if the
+            // legacy one finds nothing, try that before believing it.
+            wlog!("{}: the legacy scan found nothing; trying the extended scan", self.name);
+            g.ext_scan = true;
+            return self.scan_all(&mut g);
+        }
+        Ok(found)
+    }
+
+
     fn scan_all(&self, g: &mut Inner) -> Result<Vec<Bss>, WlanError> {
         // Up to four channels per command, one band and kind at a time
         // (the response buffer holds about 2 KB of beacons).
@@ -1393,12 +1451,12 @@ impl Card {
             match self.scan_group(g, &chans[i..j]) {
                 Ok(v) => {
                     if first {
-                        crate::wlog!("{}: channels {}-{}{}: {} network(s)", self.name, chans[i].channel, chans[j - 1].channel, if chans[i].passive { " (passive)" } else { "" }, v.len());
+                        wlog!("{}: channels {}-{}{}: {} network(s)", self.name, chans[i].channel, chans[j - 1].channel, if chans[i].passive { " (passive)" } else { "" }, v.len());
                     }
                     found.extend(v)
                 }
                 Err(e @ WlanError::Timeout(_)) => return Err(e),
-                Err(e) => crate::wlog!("{}: scan of channels {}-{}: {e}", self.name, chans[i].channel, chans[j - 1].channel),
+                Err(e) => wlog!("{}: scan of channels {}-{}: {e}", self.name, chans[i].channel, chans[j - 1].channel),
             }
             i = j;
         }

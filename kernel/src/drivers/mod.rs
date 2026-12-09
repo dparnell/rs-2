@@ -8,7 +8,6 @@ pub mod hotplug;
 pub mod hub;
 pub mod ide;
 pub mod mpt;
-pub mod mwifiex;
 pub mod nvme;
 pub mod part;
 pub mod pci;

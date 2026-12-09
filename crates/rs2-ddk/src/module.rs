@@ -520,6 +520,8 @@ impl Drop for Event {
 pub mod sync {
     use super::*;
 
+    pub use super::mutex::{Mutex, MutexGuard};
+
     /// A spin lock that disables interrupts while held, as the kernel's:
     /// it can be shared between thread context and interrupt handlers,
     /// and the holder must not block.
@@ -581,6 +583,88 @@ pub mod sync {
             self.lock.locked.store(false, Ordering::Release);
             unsafe { sys::ddk_spin_exit(self.irq) };
         }
+    }
+}
+
+/// A lock whose holder may sleep (a command that waits for a chip for
+/// seconds): waiters sleep in 1 ms steps. Not for interrupt handlers.
+pub mod mutex {
+    use super::*;
+
+    pub struct Mutex<T> {
+        locked: AtomicBool,
+        value: UnsafeCell<T>,
+    }
+
+    unsafe impl<T: Send> Sync for Mutex<T> {}
+    unsafe impl<T: Send> Send for Mutex<T> {}
+
+    impl<T> Mutex<T> {
+        pub const fn new(value: T) -> Self {
+            Self { locked: AtomicBool::new(false), value: UnsafeCell::new(value) }
+        }
+
+        pub fn lock(&self) -> MutexGuard<'_, T> {
+            let mut spins = 0u32;
+            while self.locked.compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed).is_err() {
+                spins += 1;
+                if spins < 64 {
+                    core::hint::spin_loop();
+                } else {
+                    crate::time::sleep_ms(1);
+                }
+            }
+            MutexGuard { lock: self }
+        }
+    }
+
+    pub struct MutexGuard<'a, T> {
+        lock: &'a Mutex<T>,
+    }
+
+    impl<T> Deref for MutexGuard<'_, T> {
+        type Target = T;
+        fn deref(&self) -> &T {
+            unsafe { &*self.lock.value.get() }
+        }
+    }
+
+    impl<T> DerefMut for MutexGuard<'_, T> {
+        fn deref_mut(&mut self) -> &mut T {
+            unsafe { &mut *self.lock.value.get() }
+        }
+    }
+
+    impl<T> Drop for MutexGuard<'_, T> {
+        fn drop(&mut self) {
+            self.lock.locked.store(false, Ordering::Release);
+        }
+    }
+}
+
+pub use mutex::{Mutex, MutexGuard};
+
+// ---------------------------------------------------------------------
+// Files.
+
+pub mod fs {
+    use alloc::vec::Vec;
+
+    use crate::sys;
+
+    /// A whole file (`C:\RS2\FIRMWARE\...`), DDK 1.6; None if it cannot
+    /// be read (no such file, or no file system yet: read firmware from a
+    /// thread, not while probing).
+    pub fn read(path: &str) -> Option<Vec<u8>> {
+        let (mut p, mut n) = (core::ptr::null_mut(), 0usize);
+        if !unsafe { sys::ddk_file_read(path.as_ptr(), path.len(), &mut p, &mut n) } {
+            return None;
+        }
+        if n == 0 || p.is_null() {
+            return Some(Vec::new());
+        }
+        // From the module heap with the layout (n, 1): a Vec owns it.
+        Some(unsafe { Vec::from_raw_parts(p, n, n) })
     }
 }
 
@@ -1331,4 +1415,311 @@ pub mod input {
             None
         }
     }
+}
+
+// ---------------------------------------------------------------------
+// WiFi chips (DDK 1.6).
+
+/// A WiFi chip for the kernel's WiFi layer, which does the rest: bringing
+/// it up on its own thread (once firmware files can be read), the
+/// connection manager, WPA2 (the supplicant derives the keys a full-MAC
+/// chip installs), WIFI.CFG and the network interface.
+pub mod wlan {
+    use alloc::string::String;
+    use alloc::vec::Vec;
+
+    use super::*;
+    use crate::{WlanBss, WlanBssSink, WlanEventSink, WlanKey, WlanOps, WlanResult};
+
+    pub use crate::{WLAN_CAP_2GHZ, WLAN_CAP_5GHZ, WLAN_CAP_FULL_MAC};
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub enum Error {
+        NotReady,
+        /// A firmware file is missing: its path.
+        NoFirmware(String),
+        /// The chip did not answer in time: to what.
+        Timeout(String),
+        /// The chip refused a command: which, its result code.
+        Refused(String, u16),
+        Failed(String),
+        Unsupported,
+    }
+
+    impl core::fmt::Display for Error {
+        fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+            match self {
+                Error::NotReady => write!(f, "adapter not ready"),
+                Error::NoFirmware(p) => write!(f, "firmware {p} not found"),
+                Error::Timeout(w) => write!(f, "timeout ({w})"),
+                Error::Refused(w, r) => write!(f, "{w} refused (result {r:#x})"),
+                Error::Failed(s) => write!(f, "{s}"),
+                Error::Unsupported => write!(f, "not supported"),
+            }
+        }
+    }
+
+    fn result(r: Result<(), Error>) -> WlanResult {
+        match r {
+            Ok(()) => WlanResult::OK,
+            Err(Error::NotReady) => WlanResult::new(crate::WLAN_E_NOT_READY, 0, ""),
+            Err(Error::NoFirmware(p)) => WlanResult::new(crate::WLAN_E_NO_FIRMWARE, 0, &p),
+            Err(Error::Timeout(w)) => WlanResult::new(crate::WLAN_E_TIMEOUT, 0, &w),
+            Err(Error::Refused(w, c)) => WlanResult::new(crate::WLAN_E_REFUSED, c as u32, &w),
+            Err(Error::Failed(s)) => WlanResult::new(crate::WLAN_E_FAILED, 0, &s),
+            Err(Error::Unsupported) => WlanResult::new(crate::WLAN_E_UNSUPPORTED, 0, ""),
+        }
+    }
+
+    /// A network: the fixed fields of its beacon and its elements.
+    #[derive(Clone, Copy, Debug)]
+    pub struct Bss<'a> {
+        pub bssid: [u8; 6],
+        pub channel: u8,
+        pub rssi: i8,
+        pub capability: u16,
+        pub beacon_interval: u16,
+        pub ies: &'a [u8],
+    }
+
+    impl Bss<'_> {
+        fn raw(&self) -> WlanBss {
+            WlanBss {
+                bssid: self.bssid,
+                channel: self.channel,
+                rssi: self.rssi,
+                capability: self.capability,
+                beacon_interval: self.beacon_interval,
+                _reserved: 0,
+                ies: self.ies.as_ptr(),
+                ies_len: self.ies.len(),
+            }
+        }
+    }
+
+    unsafe fn bytes<'a>(p: *const u8, n: usize) -> &'a [u8] {
+        if p.is_null() || n == 0 { &[] } else { unsafe { core::slice::from_raw_parts(p, n) } }
+    }
+
+    /// A key to install.
+    #[derive(Clone, Copy, Debug)]
+    pub struct Key<'a> {
+        pub pairwise: bool,
+        pub peer: [u8; 6],
+        pub index: u8,
+        pub key: &'a [u8],
+        pub rsc: u64,
+        pub first: bool,
+    }
+
+    /// What [`Wlan::poll`] hands over.
+    #[derive(Clone, Copy, Debug)]
+    pub enum Event<'a> {
+        /// A received Ethernet II frame (EAPOL included).
+        Frame(&'a [u8]),
+        /// The association ended: why, and the 802.11 reason code.
+        Disconnected { why: &'a str, reason: u16 },
+        /// Another firmware event (logged).
+        Other(u32),
+    }
+
+    /// A WiFi chip, as the kernel's `WlanDriver` trait.
+    pub trait Wlan: Send + Sync + 'static {
+        /// "88W8897 02:00.0".
+        fn name(&self) -> String;
+        /// `WLAN_CAP_*` bits.
+        fn caps(&self) -> u32;
+        /// The station address (known once started).
+        fn mac(&self) -> [u8; 6];
+        /// Bring the chip up; a line describing it. May sleep.
+        fn start(&self) -> Result<String, Error>;
+        /// Scan (for `ssid`, or all) and hand each network to `found`.
+        fn scan(&self, ssid: &[u8], found: &mut dyn FnMut(&Bss)) -> Result<(), Error>;
+        /// Diagnostic `(key, value)` pairs for WIFI STATUS.
+        fn diagnostics(&self) -> Vec<(String, String)> {
+            Vec::new()
+        }
+        /// Associate with `bss`; the association ID.
+        fn connect(&self, _bss: &Bss, _rsn_ie: Option<&[u8]>) -> Result<u16, Error> {
+            Err(Error::Unsupported)
+        }
+        fn disconnect(&self) {}
+        fn set_power_save(&self, _on: bool) -> Result<(), Error> {
+            Err(Error::Unsupported)
+        }
+        fn set_key(&self, _key: &Key) -> Result<(), Error> {
+            Err(Error::Unsupported)
+        }
+        /// Queue an Ethernet II frame; false if there is no room.
+        fn send(&self, _frame: &[u8]) -> bool {
+            false
+        }
+        fn flush_tx(&self, _ms: u64) {}
+        /// Hand over events and received frames.
+        fn poll(&self, _f: &mut dyn FnMut(Event)) {}
+    }
+
+    unsafe fn this<'a, W: Wlan>(ctx: *mut c_void) -> &'a W {
+        unsafe { &*(ctx as *const W) }
+    }
+
+    /// Copy `s` into `buf` (cut at a character boundary); its whole length.
+    unsafe fn put(s: &str, buf: *mut u8, cap: usize) -> usize {
+        let mut n = s.len().min(cap);
+        while !s.is_char_boundary(n) {
+            n -= 1;
+        }
+        if n > 0 {
+            unsafe { core::ptr::copy_nonoverlapping(s.as_ptr(), buf, n) };
+        }
+        s.len()
+    }
+
+    unsafe extern "C" fn name<W: Wlan>(ctx: *mut c_void, buf: *mut u8, cap: usize) -> usize {
+        let n = unsafe { this::<W>(ctx) }.name();
+        unsafe { put(&n, buf, cap) }.min(cap)
+    }
+
+    unsafe extern "C" fn caps<W: Wlan>(ctx: *mut c_void) -> u32 {
+        unsafe { this::<W>(ctx) }.caps()
+    }
+
+    unsafe extern "C" fn mac<W: Wlan>(ctx: *mut c_void, out: *mut u8) {
+        let m = unsafe { this::<W>(ctx) }.mac();
+        unsafe { core::ptr::copy_nonoverlapping(m.as_ptr(), out, 6) };
+    }
+
+    unsafe extern "C" fn start<W: Wlan>(ctx: *mut c_void, info: *mut u8, cap: usize, info_len: *mut usize, res: *mut WlanResult) {
+        let r = match unsafe { this::<W>(ctx) }.start() {
+            Ok(s) => {
+                unsafe { *info_len = put(&s, info, cap) };
+                Ok(())
+            }
+            Err(e) => Err(e),
+        };
+        unsafe { *res = result(r) };
+    }
+
+    unsafe extern "C" fn scan<W: Wlan>(ctx: *mut c_void, ssid: *const u8, ssid_len: usize, sink: WlanBssSink, sink_ctx: *mut c_void, res: *mut WlanResult) {
+        let ssid = unsafe { bytes(ssid, ssid_len) };
+        let r = unsafe { this::<W>(ctx) }.scan(ssid, &mut |b: &Bss| {
+            let raw = b.raw();
+            unsafe { sink(sink_ctx, &raw) };
+        });
+        unsafe { *res = result(r) };
+    }
+
+    unsafe extern "C" fn diagnostics<W: Wlan>(ctx: *mut c_void, buf: *mut u8, cap: usize) -> usize {
+        let mut s = String::new();
+        for (k, v) in unsafe { this::<W>(ctx) }.diagnostics() {
+            s.push_str(&k);
+            s.push('=');
+            s.push_str(&v);
+            s.push('\n');
+        }
+        unsafe { put(&s, buf, cap) }
+    }
+
+    unsafe extern "C" fn connect<W: Wlan>(ctx: *mut c_void, bss: *const WlanBss, rsn: *const u8, rsn_len: usize, aid: *mut u16, res: *mut WlanResult) {
+        let b = unsafe { &*bss };
+        let bss = Bss {
+            bssid: b.bssid,
+            channel: b.channel,
+            rssi: b.rssi,
+            capability: b.capability,
+            beacon_interval: b.beacon_interval,
+            ies: unsafe { bytes(b.ies, b.ies_len) },
+        };
+        let rsn = (!rsn.is_null()).then(|| unsafe { bytes(rsn, rsn_len) });
+        let r = unsafe { this::<W>(ctx) }.connect(&bss, rsn).map(|a| unsafe { *aid = a });
+        unsafe { *res = result(r) };
+    }
+
+    unsafe extern "C" fn disconnect<W: Wlan>(ctx: *mut c_void) {
+        unsafe { this::<W>(ctx) }.disconnect()
+    }
+
+    unsafe extern "C" fn set_power_save<W: Wlan>(ctx: *mut c_void, on: bool, res: *mut WlanResult) {
+        let r = unsafe { this::<W>(ctx) }.set_power_save(on);
+        unsafe { *res = result(r) };
+    }
+
+    unsafe extern "C" fn set_key<W: Wlan>(ctx: *mut c_void, key: *const WlanKey, res: *mut WlanResult) {
+        let k = unsafe { &*key };
+        let key = Key { pairwise: k.pairwise, peer: k.peer, index: k.index, key: unsafe { bytes(k.key, k.key_len) }, rsc: k.rsc, first: k.first };
+        let r = unsafe { this::<W>(ctx) }.set_key(&key);
+        unsafe { *res = result(r) };
+    }
+
+    unsafe extern "C" fn send<W: Wlan>(ctx: *mut c_void, frame: *const u8, len: usize) -> bool {
+        unsafe { this::<W>(ctx).send(bytes(frame, len)) }
+    }
+
+    unsafe extern "C" fn flush_tx<W: Wlan>(ctx: *mut c_void, ms: u64) {
+        unsafe { this::<W>(ctx) }.flush_tx(ms)
+    }
+
+    unsafe extern "C" fn poll<W: Wlan>(ctx: *mut c_void, sink: WlanEventSink, sink_ctx: *mut c_void) {
+        unsafe { this::<W>(ctx) }.poll(&mut |e: Event| {
+            let (kind, detail, data) = match e {
+                Event::Frame(f) => (crate::WLAN_EVENT_FRAME, 0, f),
+                Event::Disconnected { why, reason } => (crate::WLAN_EVENT_DISCONNECTED, reason as u32, why.as_bytes()),
+                Event::Other(c) => (crate::WLAN_EVENT_OTHER, c, &[][..]),
+            };
+            unsafe { sink(sink_ctx, kind, detail, data.as_ptr(), data.len()) };
+        })
+    }
+
+    /// Hand `chip` to the WiFi layer. The kernel keeps it for good.
+    pub fn register<W: Wlan>(chip: Arc<W>) -> bool {
+        let ops = WlanOps {
+            size: core::mem::size_of::<WlanOps>(),
+            name: name::<W>,
+            caps: caps::<W>,
+            mac: mac::<W>,
+            start: start::<W>,
+            scan: scan::<W>,
+            diagnostics: diagnostics::<W>,
+            connect: connect::<W>,
+            disconnect: disconnect::<W>,
+            set_power_save: set_power_save::<W>,
+            set_key: set_key::<W>,
+            send: send::<W>,
+            flush_tx: flush_tx::<W>,
+            poll: poll::<W>,
+        };
+        let ctx = Arc::into_raw(chip) as *mut c_void;
+        let ok = unsafe { sys::ddk_wlan_register(&ops, ctx) };
+        if ok {
+            unsafe fn free<W>(c: usize) {
+                drop(unsafe { Arc::from_raw(c as *const W) });
+            }
+            crate::module::keep_registered(ctx as usize, free::<W>);
+        } else {
+            drop(unsafe { Arc::from_raw(ctx as *const W) });
+        }
+        ok
+    }
+
+    /// Wake the WiFi thread (the chip's interrupt handler).
+    pub fn kick() {
+        unsafe { sys::ddk_wlan_kick() }
+    }
+
+    /// A line in the kernel log and in WIFI STATUS.
+    pub fn log_str(s: &str) {
+        unsafe { sys::ddk_wlan_log(s.as_ptr(), s.len()) }
+    }
+
+    pub fn log_fmt(args: core::fmt::Arguments) {
+        let mut s = String::new();
+        let _ = s.write_fmt(args);
+        log_str(&s);
+    }
+}
+
+/// [`wlan::log_fmt`]: a line in the kernel log and in WIFI STATUS.
+#[macro_export]
+macro_rules! wlog {
+    ($($arg:tt)*) => { $crate::wlan::log_fmt(format_args!($($arg)*)) };
 }

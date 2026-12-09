@@ -1,7 +1,7 @@
 //! The host interface of Marvell's full-MAC WiFi firmware (88W8897,
 //! 88W8997 and relatives; Linux `drivers/net/wireless/marvell/mwifiex`,
 //! `fw.h`), without the bus: what goes in a command and comes back in a
-//! response or event. The PCIe transport is `kernel/src/drivers/mwifiex.rs`.
+//! response or event. The PCIe transport is `modules/mwifiex` (MWIFIEX.KMD).
 //!
 //! Everything the firmware and the host exchange starts with a 4-byte
 //! interface header: length (including the header) and type ([`TYPE_CMD`],

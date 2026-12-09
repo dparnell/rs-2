@@ -2,11 +2,13 @@
 //! between WiFi chip drivers and the rest of rs2.
 //!
 //! Chip drivers implement [`WlanDriver`] and [`register`] their adapters
-//! while the PCI bus is probed. A chip that needs firmware cannot start
-//! then (no file system yet), so [`start`], called once the boot volume
-//! and CONFIG.SYS are there, runs a kernel thread ("wlan") that brings
-//! each adapter up ([`WlanDriver::start`]: firmware download, chip
-//! initialisation), reads `\MPTN\ETC\WIFI.CFG`, scans once (logging what
+//! while the PCI bus is probed, or when their module is loaded (a module
+//! of the DDK's WLAN class, `ddk.rs`'s `ModuleWlan`: MWIFIEX.KMD). A chip
+//! that needs firmware cannot start then (no file system yet), so
+//! [`start`], called once the boot volume and CONFIG.SYS are there, runs a
+//! kernel thread ("wlan") that reads `\MPTN\ETC\WIFI.CFG`, brings each
+//! adapter up ([`WlanDriver::start`]: firmware download, chip
+//! initialisation; also those registered later), scans once (logging what
 //! it finds) and from then on runs the connection manager:
 //!
 //! * It joins the network asked for ([`connect`], WIFI CONNECT) or else
@@ -73,9 +75,9 @@ pub enum WlanError {
     /// A firmware file is missing.
     NoFirmware(String),
     /// The chip did not answer in time.
-    Timeout(&'static str),
+    Timeout(String),
     /// The chip refused a command: (what, its result code).
-    Refused(&'static str, u16),
+    Refused(String, u16),
     /// Anything else, described.
     Failed(String),
     Unsupported,
@@ -117,7 +119,7 @@ pub enum WlanEvent {
     /// A received Ethernet II frame (EAPOL included).
     Frame(Vec<u8>),
     /// The association ended: why, and the 802.11 reason code.
-    Disconnected { why: &'static str, reason: u16 },
+    Disconnected { why: String, reason: u16 },
     /// Another firmware event (logged).
     Other(u32),
 }
@@ -166,6 +168,10 @@ pub trait WlanDriver: Send + Sync {
     /// Hand over events and received frames. Called by the wlan thread
     /// only; may sleep briefly.
     fn poll(&self, _f: &mut dyn FnMut(WlanEvent)) {}
+    /// The chip went away (its module was unloaded).
+    fn gone(&self) -> bool {
+        false
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -257,10 +263,17 @@ pub fn kick() {
     WAIT.wake_all();
 }
 
-/// A driver found a chip.
+/// The wlan thread runs (it starts adapters registered later, by a module
+/// loaded after boot).
+static STARTED: AtomicBool = AtomicBool::new(false);
+static THREAD: AtomicBool = AtomicBool::new(false);
+
+/// A driver found a chip. It is started on the wlan thread (once
+/// [`start`] has run). A chip whose module was unloaded and loaded again
+/// takes its old adapter number.
 pub fn register(drv: Arc<dyn WlanDriver>) {
     crate::wlog!("wlan: {} found", drv.name());
-    let a = Adapter {
+    let a = Arc::new(Adapter {
         power_save: core::sync::atomic::AtomicU8::new(0),
         drv,
         state: SpinLock::new(State { status: Status::Found, info: String::new(), results: Vec::new(), last_scan_ms: 0 }),
@@ -279,8 +292,19 @@ pub fn register(drv: Arc<dyn WlanDriver>) {
         }),
         port_open: AtomicBool::new(false),
         rxq: SpinLock::new(VecDeque::new()),
-    };
-    ADAPTERS.lock().push(Arc::new(a));
+    });
+    {
+        let mut all = ADAPTERS.lock();
+        let name = a.drv.name();
+        match all.iter().position(|o| o.drv.gone() && o.drv.name() == name) {
+            Some(i) => all[i] = a,
+            None => all.push(a),
+        }
+    }
+    if STARTED.load(Ordering::Acquire) {
+        spawn_thread();
+        kick();
+    }
 }
 
 pub fn count() -> usize {
@@ -408,53 +432,66 @@ impl super::Nic for WlanNic {
     fn rx_pending(&self) -> bool {
         self.a.rxq.try_lock().is_some_and(|q| !q.is_empty())
     }
+
+    fn gone(&self) -> bool {
+        self.a.drv.gone()
+    }
 }
 
 /// Start the adapters on the wlan thread. Called once at boot, after
-/// CONFIG.SYS is read.
+/// CONFIG.SYS is read (firmware files can be read from then on).
 pub fn start() {
-    if count() == 0 {
+    STARTED.store(true, Ordering::Release);
+    if count() > 0 {
+        spawn_thread();
+    }
+}
+
+/// The wlan thread, once there is an adapter.
+fn spawn_thread() {
+    if THREAD.swap(true, Ordering::AcqRel) {
         return;
     }
     crate::task::kthread::spawn("wlan", || {
         load_config();
-        let n = count();
-        for i in 0..n {
-            let Some(a) = adapter(i) else { continue };
-            a.state.lock().status = Status::Starting;
-            let t0 = crate::irq::uptime_ms();
-            let r = {
-                let _g = a.busy.lock();
-                a.drv.start()
-            };
-            match r {
-                Ok(info) => {
-                    crate::wlog!("wlan{i}: {} up in {} ms: {info}", a.drv.name(), crate::irq::uptime_ms() - t0);
-                    let mut s = a.state.lock();
-                    s.status = Status::Up;
-                    s.info = info;
-                }
-                Err(e) => {
-                    crate::wlog!("wlan{i}: {} failed to start: {e}", a.drv.name());
-                    a.state.lock().status = Status::Failed(alloc::format!("{e}"));
-                    continue;
-                }
-            }
-            apply_power_save();
-            let nic = WlanNic { a: a.clone(), name: alloc::format!("wlan{i} {}", a.drv.name()), mac: a.drv.mac_address() };
-            super::register(Arc::new(nic));
-            match scan(i, &ScanRequest::default()) {
-                Ok(v) => {
-                    crate::wlog!("wlan{i}: scan found {} network(s)", v.len());
-                    for b in &v {
-                        crate::wlog!("wlan{i}:   {}", describe(b));
-                    }
-                }
-                Err(e) => crate::wlog!("wlan{i}: scan failed: {e}"),
-            }
-        }
         manage();
     });
+}
+
+/// Bring up adapter `i` (found, not started yet): its interface, and a
+/// first scan for the log.
+fn bring_up(i: usize, a: &Arc<Adapter>) {
+    a.state.lock().status = Status::Starting;
+    let t0 = crate::irq::uptime_ms();
+    let r = {
+        let _g = a.busy.lock();
+        a.drv.start()
+    };
+    match r {
+        Ok(info) => {
+            crate::wlog!("wlan{i}: {} up in {} ms: {info}", a.drv.name(), crate::irq::uptime_ms() - t0);
+            let mut s = a.state.lock();
+            s.status = Status::Up;
+            s.info = info;
+        }
+        Err(e) => {
+            crate::wlog!("wlan{i}: {} failed to start: {e}", a.drv.name());
+            a.state.lock().status = Status::Failed(alloc::format!("{e}"));
+            return;
+        }
+    }
+    apply_power_save();
+    let nic = WlanNic { a: a.clone(), name: alloc::format!("wlan{i} {}", a.drv.name()), mac: a.drv.mac_address() };
+    super::register(Arc::new(nic));
+    match scan(i, &ScanRequest::default()) {
+        Ok(v) => {
+            crate::wlog!("wlan{i}: scan found {} network(s)", v.len());
+            for b in &v {
+                crate::wlog!("wlan{i}:   {}", describe(b));
+            }
+        }
+        Err(e) => crate::wlog!("wlan{i}: scan failed: {e}"),
+    }
 }
 
 /// The connection manager: forever.
@@ -462,6 +499,20 @@ fn manage() {
     loop {
         let all = ADAPTERS.lock().clone();
         for (i, a) in all.iter().enumerate() {
+            if a.drv.gone() {
+                let mut st = a.state.lock();
+                if !matches!(st.status, Status::Failed(_)) {
+                    st.status = Status::Failed("removed".into());
+                    drop(st);
+                    a.port_open.store(false, Ordering::Release);
+                    a.conn.lock().link = Link::Idle;
+                    crate::wlog!("wlan{i}: {} removed", a.drv.name());
+                }
+                continue;
+            }
+            if a.state.lock().status == Status::Found {
+                bring_up(i, a);
+            }
             if a.state.lock().status != Status::Up {
                 continue;
             }

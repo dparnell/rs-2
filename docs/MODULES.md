@@ -11,8 +11,9 @@ modules, the display and input classes of DDK 1.3 (`BGA.KMD` drives
 QEMU's standard VGA), and the GPU class of DDK 1.5 (the Intel Gen9
 driver is `IGFX.KMD`, [below](#gpus)). Since then every PCI network and
 sound driver has moved out too: `E1000.KMD`, `VMXNET3.KMD`, `HDA.KMD`
-and `AC97.KMD` ([Which drivers are modules](#which-drivers-are-modules)).
-December 2026.
+and `AC97.KMD` ([Which drivers are modules](#which-drivers-are-modules)),
+and with the WLAN class of DDK 1.6 the Surface's Marvell WiFi driver is
+`MWIFIEX.KMD` ([below](#wifi-chips)). December 2026.
 
 Before this work every hardware driver was compiled into the kernel (`kernel/src/drivers/`,
 about 4.7 MB of code and read-only data in the release build together with the
@@ -478,6 +479,64 @@ unbinding, everything freed); `BGA.KMD` built for DDK 1.4 still
 registers, and the new one switches modes with `VIDEO=1280x800`. The
 GPU itself is tested on the Surface Pro 4 (`igfxtest`, Mesa's demos).
 
+## WiFi chips
+
+DDK 1.6 (49 exports) moves the Marvell 88W8897 driver (the Surface Pro
+4's WiFi, SURFACE-PRO-4.md "Phase 4") out of the kernel: `modules/mwifiex`
+builds `MWIFIEX.KMD` (about 110 KB; it links `crates/wlan` for the
+firmware's command format, the reorder window and the scan parsing). It
+matches 11AB:2B38.
+
+**The WLAN class.** `ddk_wlan_register(WlanOps, ctx)` hands a chip to
+the kernel's WiFi layer (`net::wlan`), which keeps everything that is
+not the chip's: the `wlan` thread that starts it, `WIFI.CFG` and the
+keychain, the connection manager, the WPA2 supplicant (it derives the
+keys; a full-MAC chip installs them) and the network interface. So
+`WlanOps` is the kernel's `WlanDriver` trait in C: `name`, `caps`
+(`WLAN_CAP_*`), `mac`, `start` (firmware and initialisation, a line
+describing the chip), `scan` (each network to a sink as a `WlanBss`: the
+beacon's fixed fields and its elements, which each side parses with
+`wlan::ie::Bss::new`), `diagnostics` (`key=value` lines for WIFI
+STATUS), `connect` (a `WlanBss` and the station's RSN element; the
+association ID), `disconnect`, `set_power_save`, `set_key` (`WlanKey`),
+`send`, `flush_tx` and `poll` (received frames, disconnections and other
+firmware events to a sink). The calls that may fail fill a `WlanResult`:
+a `WLAN_E_*` code, text (a firmware path, what timed out, what was
+refused) and the chip's result code. `ddk_wlan_kick` wakes the `wlan`
+thread from the chip's interrupt, and `ddk_wlan_log` writes a line to the
+kernel log and to the recent lines WIFI STATUS shows.
+
+**Firmware.** `ddk_file_read(path)` reads a whole file into the module's
+heap (`rs2_ddk::fs::read`). Files exist only once the boot volume is
+mounted, after the boot modules have probed, which is why the chip's
+`start` runs on the `wlan` thread and not in `probe`. A module loaded
+after boot (`KMOD LOAD`, CONFIG.SYS) registers after the thread has
+started; the thread starts every chip it finds not yet started. A chip
+whose module is unloaded is "removed" (its interface has no link and is
+`gone`); loaded again, it takes its old adapter number and interface,
+and rejoins the network of WIFI.CFG.
+
+**Locks that sleep.** The driver holds its controller lock across a
+command, for up to seconds while the chip scans, so `rs2_ddk::sync`
+gained a `Mutex` whose waiters sleep (1 ms steps) beside the
+interrupt-safe `SpinLock`.
+
+**Unloading** leaves the network, sends FUNC_SHUTDOWN as Linux does on
+removal (loaded again, the driver finds the firmware running and
+initialises it again without downloading it), masks the chip's
+interrupts and turns bus mastering off.
+
+DDKTEST's `/WLAN` argument (or `ddktest=wlan` on the kernel command
+line, for the boot module) registers a simulated chip: its `start` reads
+`C:\CONFIG.SYS` as firmware, its scan finds RS2-OPEN (open, channel 6)
+and RS2-WPA2, and it joins the open one, checking that the network came
+back as it was found. Tested under QEMU both ways: WIFI SCAN, WIFI
+CONNECT RS2-OPEN (`eth0: link up`, DHCP's first frame sent through the
+module), WIFI STATUS with the module's diagnostics, KMOD UNLOAD (wlan0
+"removed", link down) and KMOD LOAD again (wlan0 back, connected from
+WIFI.CFG). MWIFIEX.KMD loads and unloads without a chip; the 88W8897
+itself is tested only on the Surface.
+
 ## Debugging
 
 - Each loaded module's file, name and address range are in `kmod::LOADED`
@@ -625,9 +684,9 @@ built-in ones did (DHCP, AUDTEST, audcheck).
 | VMware mouse (backdoor) | built in | No PCI function; polled by `mouse.rs` |
 | VMware SVGA II (+ SVGA3D) | built in, **candidate** | Qualifies by the rule (the GOP frame buffer remains), but `display.rs` calls it directly for cursor, damage and modes, and `api/svga.rs` submits user-mode 3D commands to `svga3d`: needs an SVGA3D extension of the GPU class first |
 | VirtualBox VMMDev | built in, **candidate** | Needs a character device class for `\DEV\VBOX` and the clipboard `DosDevIOCtl` |
-| Marvell Wi-Fi (`mwifiex`) | built in, **candidate** | Rare hardware (the Surface); needs a WLAN class (scan, associate, install keys: the WPA supplicant stays in `net::wlan`) and a way to read its firmware file |
+| Marvell Wi-Fi (`mwifiex`) | `MWIFIEX.KMD` | The WLAN class of DDK 1.6 ([WiFi chips](#wifi-chips)); the WPA supplicant and connection manager stay in `net::wlan` |
 
-The three candidates are the next moves, each behind a new DDK class.
+The two candidates are the next moves, each behind a new DDK class.
 The installer copies every `.KMD` of `C:\RS2\BOOT\MODULES` to the
 ESP's `\RS2\MODULES` and an update replaces them by name, so an updated
 system gets the new modules with the kernel that needs them. The boot

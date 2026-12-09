@@ -516,7 +516,9 @@ consists of:
   a `wlan` kernel thread started after CONFIG.SYS is read that starts
   each chip, reads `\MPTN\ETC\WIFI.CFG` and scans once, logging every
   network found.
-- `kernel/src/drivers/mwifiex.rs`: the 88W8897 (11AB:2B38). Firmware
+- `modules/mwifiex` (MWIFIEX.KMD since December 2026, a module of the
+  DDK's WLAN class, MODULES.md "WiFi chips"; first
+  `kernel/src/drivers/mwifiex.rs`): the 88W8897 (11AB:2B38). Firmware
   from `C:\RS2\FIRMWARE\PCIE8897.BIN` (xtask fetches
   `mrvl/pcie8897_uapsta.bin` from linux-firmware into `work/firmware`;
   Marvell's licence, which allows binary redistribution, is
