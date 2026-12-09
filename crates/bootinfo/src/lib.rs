@@ -10,14 +10,16 @@ pub const PHYS_MAP_BASE: u64 = 0xFFFF_8000_0000_0000;
 /// Virtual base of the kernel image.
 pub const KERNEL_BASE: u64 = 0xFFFF_FFFF_8000_0000;
 /// `BootInfo::magic`.
-pub const MAGIC: u64 = u64::from_le_bytes(*b"RS2BOOT2");
+/// RS2BOOT3: room for 32 modules (RS2BOOT2 had 16, too few once more
+/// drivers became modules, docs/MODULES.md).
+pub const MAGIC: u64 = u64::from_le_bytes(*b"RS2BOOT3");
 
 /// Room for the kernel command line, its NUL included (RS2BOOT1 had 256,
 /// which cut long `init=` argument lists short without a word).
 pub const CMDLINE_MAX: usize = 1024;
 
 pub const MAX_MEMORY_REGIONS: usize = 512;
-pub const MAX_MODULES: usize = 16;
+pub const MAX_MODULES: usize = 32;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u32)]

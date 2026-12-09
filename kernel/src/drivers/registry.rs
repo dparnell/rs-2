@@ -118,14 +118,6 @@ pub static BUILTIN: &[PciDriver] = &[
         },
     },
     PciDriver {
-        name: "E1000",
-        matches: |d| e1000::model(d).is_some(),
-        probe: |d, _| {
-            e1000::probe(d);
-            true
-        },
-    },
-    PciDriver {
         name: "VMXNET3",
         matches: vmxnet3::is_vmxnet3,
         probe: |d, _| {

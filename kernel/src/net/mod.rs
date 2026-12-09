@@ -1,6 +1,7 @@
 //! Networking: the network interface drivers and the TCP/IP stack.
 //!
-//! Drivers (`drivers::e1000`, `drivers::virtio::net`) implement [`Nic`]
+//! Drivers (`drivers::vmxnet3`, `drivers::virtio::net`, and modules such
+//! as E1000.KMD through the DDK) implement [`Nic`]
 //! and [`register`] their devices while the PCI bus is probed. The
 //! protocol stack is the `tcpip` crate: one [`Stack`] behind a sleeping
 //! lock, with the loopback interface as interface 0 and the NICs as

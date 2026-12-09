@@ -2,7 +2,6 @@
 
 pub mod ac97;
 pub mod ahci;
-pub mod e1000;
 pub mod floppy;
 pub mod hda;
 pub mod hid;

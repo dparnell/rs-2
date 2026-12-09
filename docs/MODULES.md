@@ -244,7 +244,7 @@ handlers can be set up in `probe`; they fire once interrupts are on.
    `\RS2\MODULES` as a `bootinfo::Module` (that is how `C.IMG` arrives).
    `kmod::load_boot_modules` loads the `.KMD` files among them right after
    `ddk::init` and before `drivers::init`, so they are there before any disk
-   driver has run. `bootinfo` has room for 16 modules (`MAX_MODULES`),
+   driver has run. `bootinfo` has room for 32 modules (`MAX_MODULES`),
    `C.IMG` included.
 2. **CONFIG.SYS (done)** is read once C: is mounted (`boot::start`, before
    the network starts). Each `BASEDEV=` or `DEVICE=`

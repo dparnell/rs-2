@@ -1,4 +1,4 @@
-//! Intel 8254x and 82574 gigabit Ethernet ("e1000"/"e1000e"): the
+//! E1000.KMD: Intel 8254x and 82574 gigabit Ethernet ("e1000"/"e1000e"): the
 //! default network adapter of QEMU (82540EM, 82574L on q35), VirtualBox
 //! (82540EM, 82543GC, 82545EM) and VMware's e1000 (82545EM), and common
 //! on real boards of the same era.
@@ -14,17 +14,64 @@
 //! on received frames, receive overruns and link changes: the handler
 //! acknowledges ICR and wakes the network thread. The others stay masked
 //! and the timer tick polls the descriptors' DD bits (see `net`).
+//!
+//! A loadable kernel module (docs/MODULES.md): it was the kernel's
+//! `drivers/e1000.rs` and now reaches the kernel only through the DDK
+//! (`crates/rs2-ddk`). The kernel offers it the Intel functions of
+//! [`MODELS`]; unloading it (`KMOD UNLOAD E1000.KMD`) stops every adapter.
+
+#![no_std]
+
+extern crate alloc;
 
 use alloc::string::String;
 use alloc::sync::Arc;
+use alloc::vec::Vec;
 use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{fence, Ordering};
 
-use super::pci;
-use super::virtio::queue::Dma;
-use crate::mm::mmio;
-use crate::net::Nic;
-use crate::sync::SpinLock;
+use rs2_ddk::dma::Dma;
+use rs2_ddk::net::Nic;
+use rs2_ddk::sync::SpinLock;
+use rs2_ddk::{log, pci, PciMatch};
+
+rs2_ddk::module! {
+    name: "Intel PRO/1000 Ethernet",
+    pci: [
+        PciMatch::id(0x8086, 0x1000), PciMatch::id(0x8086, 0x1001), PciMatch::id(0x8086, 0x1004),
+        PciMatch::id(0x8086, 0x1008), PciMatch::id(0x8086, 0x100c), PciMatch::id(0x8086, 0x100e),
+        PciMatch::id(0x8086, 0x100f), PciMatch::id(0x8086, 0x1010), PciMatch::id(0x8086, 0x1011),
+        PciMatch::id(0x8086, 0x1015), PciMatch::id(0x8086, 0x1016), PciMatch::id(0x8086, 0x1017),
+        PciMatch::id(0x8086, 0x101e), PciMatch::id(0x8086, 0x1026), PciMatch::id(0x8086, 0x1027),
+        PciMatch::id(0x8086, 0x1028), PciMatch::id(0x8086, 0x1075), PciMatch::id(0x8086, 0x1076),
+        PciMatch::id(0x8086, 0x1078), PciMatch::id(0x8086, 0x107c), PciMatch::id(0x8086, 0x10d3),
+        PciMatch::id(0x8086, 0x10f6),
+    ],
+    probe: probe,
+    exit: exit,
+}
+
+/// The adapters this module runs, for [`exit`].
+static RUNNING: SpinLock<Vec<(rs2_ddk::PciDevice, Arc<E1000>)>> = SpinLock::new(Vec::new());
+
+/// Unloading: stop every adapter (no more DMA or interrupts). The kernel
+/// frees them afterwards.
+fn exit() {
+    for (d, nic) in core::mem::take(&mut *RUNNING.lock()) {
+        shut_down(&pci::Device(d), &nic.regs);
+        log!("{}: stopped", nic.name);
+    }
+}
+
+/// Leave the adapter quiet: receive and transmit off, interrupts masked,
+/// no bus mastering.
+fn shut_down(d: &pci::Device, regs: &Regs) {
+    regs.w(IMC, u32::MAX);
+    regs.w(RCTL, 0);
+    regs.w(TCTL, 0);
+    let _ = regs.r(STATUS);
+    d.write(0x04, (d.read(0x04) & 0xffff & !(1 << 2)) | 1 << 10);
+}
 
 // Registers.
 const CTRL: usize = 0x0000;
@@ -119,11 +166,11 @@ const MODELS: &[(u16, &str, bool)] = &[
     (0x10f6, "82574LA", true),
 ];
 
-pub fn model(d: &pci::Device) -> Option<(&'static str, bool)> {
-    if d.vendor != 0x8086 {
+fn model(d: &pci::Device) -> Option<(&'static str, bool)> {
+    if d.0.vendor != 0x8086 {
         return None;
     }
-    MODELS.iter().find(|m| m.0 == d.device).map(|m| (m.1, m.2))
+    MODELS.iter().find(|m| m.0 == d.0.device).map(|m| (m.1, m.2))
 }
 
 struct Regs(*mut u8);
@@ -165,17 +212,21 @@ pub struct E1000 {
     irq: bool,
 }
 
-/// MSI handler: acknowledge the causes and wake the network thread. The
-/// context is the register window.
-fn interrupt(regs: usize) {
+/// MSI or INTx handler: acknowledge the causes and wake the network
+/// thread. The context is the register window.
+unsafe extern "C" fn interrupt(regs: usize) {
     let r = Regs(regs as *mut u8);
     let icr = r.r(ICR);
+    if icr == 0 {
+        // A shared INTx line: not ours.
+        return;
+    }
     r.w(ICR, icr);
-    crate::net::kick();
+    rs2_ddk::net::kick();
 }
 
 fn delay_ms(ms: u64) {
-    super::virtio::wait(ms, || {}, || false);
+    rs2_ddk::time::delay_ms(ms);
 }
 
 /// Read an EEPROM word: through EERD, or on the older parts (82540 to
@@ -269,22 +320,27 @@ fn read_mac(regs: &Regs, new_layout: bool) -> Option<[u8; 6]> {
     (mac != [0; 6] && mac[0] & 1 == 0).then_some(mac)
 }
 
-/// Set up an adapter and register it with the network layer.
-pub fn probe(d: &pci::Device) {
-    let Some((model, new_layout)) = model(d) else { return };
-    let name = alloc::format!("e1000 {model} {:02x}:{:02x}.{}", d.bus, d.dev, d.func);
+/// Set up an adapter and register it with the network layer; false if it
+/// cannot be used.
+fn probe(d: &pci::Device) -> bool {
+    let Some((model, new_layout)) = model(d) else { return false };
+    let name = alloc::format!("e1000 {model} {}", d.bdf());
     if d.read(0x10) & 1 != 0 {
-        crate::println!("{name}: BAR 0 is not memory");
-        return;
+        log!("{name}: BAR 0 is not memory");
+        return false;
     }
     d.enable();
     // Interrupts masked at the PCI level too (INTx disable).
-    d.write(0x04, (d.read(0x04) & 0xffff) | 1 << 10);
+    d.set_intx_disabled(true);
     let base = d.bar(0);
     if base == 0 {
-        return;
+        return false;
     }
-    let regs = Regs(mmio::map(base, BAR_SIZE));
+    let regs = Regs(rs2_ddk::mmio_map(base, BAR_SIZE));
+    if regs.0.is_null() {
+        log!("{name}: cannot map BAR 0 at {base:#x}");
+        return false;
+    }
     regs.w(IMC, u32::MAX);
     regs.w(CTRL, regs.r(CTRL) | CTRL_RST);
     delay_ms(2);
@@ -301,8 +357,9 @@ pub fn probe(d: &pci::Device) {
     let ctrl = regs.r(CTRL) & !(CTRL_LRST | CTRL_PHY_RST | CTRL_VME | CTRL_ILOS);
     regs.w(CTRL, ctrl | CTRL_SLU | CTRL_ASDE);
     let Some(mac) = read_mac(&regs, new_layout) else {
-        crate::println!("{name}: no MAC address");
-        return;
+        log!("{name}: no MAC address");
+        shut_down(d, &regs);
+        return false;
     };
     for i in 0..128 {
         regs.w(MTA + i * 4, 0);
@@ -310,8 +367,9 @@ pub fn probe(d: &pci::Device) {
     let (Some(rx), Some(rxbuf), Some(tx), Some(txbuf)) =
         (Dma::new(RX_DESCS * 16), Dma::new(RX_DESCS * BUF), Dma::new(TX_DESCS * 16), Dma::new(TX_DESCS * BUF))
     else {
-        crate::println!("{name}: out of memory");
-        return;
+        log!("{name}: out of memory");
+        shut_down(d, &regs);
+        return false;
     };
     for i in 0..RX_DESCS {
         unsafe {
@@ -341,26 +399,29 @@ pub fn probe(d: &pci::Device) {
     regs.w(TDT, 0);
     regs.w(TCTL, TCTL_EN | TCTL_PSP | 0x10 << 4 | 0x40 << 12);
     regs.w(TIPG, 10 | 8 << 10 | 6 << 20);
-    let irq = match crate::msi::setup(d, false, interrupt, regs.0 as usize) {
-        Some((v, kind)) => {
-            crate::println!("{name}: {kind} vector {v:#x}");
+    // MSI (the 82574L), else the INTx pin routed by ACPI (the 8254x).
+    let irq = match rs2_ddk::irq::setup(d, rs2_ddk::IRQ_WANT_MSI | rs2_ddk::IRQ_WANT_INTX, interrupt, regs.0 as usize) {
+        Some(info) => {
+            if info.kind == rs2_ddk::IRQ_INTX {
+                log!("{name}: INTx on GSI {}", info.number);
+            } else {
+                log!("{name}: MSI vector {:#x}", info.number);
+            }
             let _ = regs.r(ICR);
             regs.w(IMS, INT_CAUSES);
             true
         }
-        // No MSI (the 8254x): the INTx pin, routed by ACPI.
-        None => match crate::msi::setup_intx(d, interrupt, regs.0 as usize) {
-            Some(gsi) => {
-                crate::println!("{name}: INTx on GSI {gsi}");
-                let _ = regs.r(ICR);
-                regs.w(IMS, INT_CAUSES);
-                true
-            }
-            None => false,
-        },
+        None => false,
     };
-    let nic = E1000 { name, mac, regs, irq, rings: SpinLock::new(Rings { rx, rxbuf, rx_next: 0, tx, txbuf, tx_next: 0 }) };
-    crate::net::register(Arc::new(nic));
+    let nic = Arc::new(E1000 { name, mac, regs, irq, rings: SpinLock::new(Rings { rx, rxbuf, rx_next: 0, tx, txbuf, tx_next: 0 }) });
+    RUNNING.lock().push((d.0, nic.clone()));
+    if rs2_ddk::net::register(nic) {
+        true
+    } else {
+        let (d, nic) = RUNNING.lock().pop().unwrap();
+        shut_down(&pci::Device(d), &nic.regs);
+        false
+    }
 }
 
 impl Nic for E1000 {
@@ -401,7 +462,7 @@ impl Nic for E1000 {
 
     fn receive(&self, f: &mut dyn FnMut(&[u8])) -> usize {
         // Copy out under the lock, deliver after it.
-        let mut frames: alloc::vec::Vec<alloc::vec::Vec<u8>> = alloc::vec::Vec::new();
+        let mut frames: Vec<Vec<u8>> = Vec::new();
         {
             let mut r = self.rings.lock();
             while frames.len() < RX_DESCS / 2 {
