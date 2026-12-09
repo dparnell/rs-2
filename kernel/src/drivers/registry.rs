@@ -118,14 +118,6 @@ pub static BUILTIN: &[PciDriver] = &[
         },
     },
     PciDriver {
-        name: "VMXNET3",
-        matches: vmxnet3::is_vmxnet3,
-        probe: |d, _| {
-            vmxnet3::probe(d);
-            true
-        },
-    },
-    PciDriver {
         name: "MWIFIEX",
         matches: mwifiex::is_mwifiex,
         probe: |d, _| {

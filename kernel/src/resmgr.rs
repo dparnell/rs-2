@@ -454,7 +454,6 @@ fn pci_driver(d: &pci::Device) -> Option<(&'static str, &'static str, u16)> {
         (4, 3, _) => ("HDA", "High Definition Audio", DRS_AUDIO),
         (7, 1, _) => ("LPT", "Parallel ports LPT1-LPT3", DRS_CHAR),
         _ if ac97::is_ac97(d) => ("AC97", "AC'97 audio", DRS_AUDIO),
-        _ if vmxnet3::is_vmxnet3(d) => ("VMXNET3", "VMware VMXNET3 Ethernet", DRS_NETWORK),
         _ if (d.vendor, d.device) == (0x15ad, 0x0405) => ("SVGA", "VMware SVGA II display", DRS_VIDEO),
         _ if (d.vendor, d.device) == (0x15ad, 0x07c0) => ("PVSCSI", "VMware paravirtual SCSI", DRS_BLOCK),
         _ if (d.vendor, d.device) == (0x1000, 0x0030) || (d.vendor, d.device) == (0x1000, 0x0054) => ("MPT", "LSI Logic MPT Fusion SCSI", DRS_BLOCK),

@@ -26,7 +26,6 @@ pub mod usbnet;
 pub mod vbox;
 pub mod vmmouse;
 pub mod virtio;
-pub mod vmxnet3;
 pub mod xhci;
 
 use alloc::sync::Arc;

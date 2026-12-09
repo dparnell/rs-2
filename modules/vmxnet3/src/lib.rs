@@ -1,4 +1,4 @@
-//! VMware vmxnet3: the paravirtual network adapter of VMware Workstation,
+//! VMXNET3.KMD: VMware vmxnet3, the paravirtual network adapter of VMware Workstation,
 //! Fusion and ESXi (PCI 15ad:07b0), also emulated by QEMU (`-device
 //! vmxnet3`).
 //!
@@ -31,6 +31,14 @@
 //! The device ABI is the one VMware publishes with its open-source
 //! drivers (`vmxnet3_defs.h`); revision 1 of the device and UPT version 1
 //! are selected, which every implementation supports.
+//!
+//! A loadable kernel module (docs/MODULES.md): it was the kernel's
+//! `drivers/vmxnet3.rs` and now reaches the kernel only through the DDK
+//! (`crates/rs2-ddk`); unloading it stops every adapter.
+
+#![no_std]
+
+extern crate alloc;
 
 use alloc::string::String;
 use alloc::sync::Arc;
@@ -38,11 +46,29 @@ use alloc::vec::Vec;
 use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{fence, AtomicBool, Ordering};
 
-use super::pci;
-use super::virtio::queue::Dma;
-use crate::mm::mmio;
-use crate::net::Nic;
-use crate::sync::SpinLock;
+use rs2_ddk::dma::Dma;
+use rs2_ddk::net::Nic;
+use rs2_ddk::sync::SpinLock;
+use rs2_ddk::{log, pci, PciMatch};
+
+rs2_ddk::module! {
+    name: "VMware VMXNET3 Ethernet",
+    pci: [PciMatch::id(0x15ad, 0x07b0)],
+    probe: probe,
+    exit: exit,
+}
+
+/// The adapters this module runs, for [`exit`].
+static RUNNING: SpinLock<Vec<(rs2_ddk::PciDevice, Arc<Vmxnet3>)>> = SpinLock::new(Vec::new());
+
+/// Unloading: stop every adapter (no more DMA or interrupts). The kernel
+/// frees them afterwards.
+fn exit() {
+    for (d, nic) in core::mem::take(&mut *RUNNING.lock()) {
+        shut_down(&pci::Device(d), nic.bar1);
+        log!("{}: stopped", nic.name);
+    }
+}
 
 // BAR 0 registers (8 bytes apart per queue / vector).
 const IMR: usize = 0x000;
@@ -80,6 +106,8 @@ const DS_INTR: usize = 80;
 const DS_RXFILTER: usize = 120;
 const DS_ECR: usize = 696;
 const DS_SIZE: usize = 720;
+// The shared area ends before the queue descriptors in the same page.
+const _: () = assert!(DS_SIZE <= QDESC);
 // Vmxnet3_MiscConf, relative to DS_MISC.
 const MISC_VERSION: usize = 0;
 const MISC_GOS: usize = 4;
@@ -150,10 +178,6 @@ const RXC_DESCS: usize = RX_DESCS + RX2_DESCS;
 /// Transmit data ring entries (header copies; unused, but provided).
 const TX_DATA: usize = 128;
 const BUF: usize = 2048;
-
-pub fn is_vmxnet3(d: &pci::Device) -> bool {
-    (d.vendor, d.device) == (0x15ad, 0x07b0)
-}
 
 #[derive(Clone, Copy)]
 struct Win(*mut u8);
@@ -263,12 +287,16 @@ pub struct Vmxnet3 {
     link: AtomicBool,
     rings: SpinLock<Rings>,
     irq: bool,
+    /// The transmit data ring and the empty body ring, kept for the
+    /// device's lifetime.
+    _txdata: Dma,
+    _rx2: Dma,
 }
 
 /// Interrupt handler (MSI-X/MSI, not shared): wake the network thread,
 /// which looks at both queues and the events.
-fn interrupt(_ctx: usize) {
-    crate::net::kick();
+unsafe extern "C" fn interrupt(_ctx: usize) {
+    rs2_ddk::net::kick();
 }
 
 /// A command whose result is read back (ACTIVATE_DEV and the GET_s).
@@ -299,39 +327,44 @@ fn read_mac(bar1: Win) -> [u8; 6] {
     [lo as u8, (lo >> 8) as u8, (lo >> 16) as u8, (lo >> 24) as u8, hi as u8, (hi >> 8) as u8]
 }
 
-/// Set up an adapter and register it with the network layer.
-pub fn probe(d: &pci::Device) {
+/// Set up an adapter and register it with the network layer; false if it
+/// cannot be used (left stopped).
+fn probe(d: &pci::Device) -> bool {
     let name = alloc::format!("vmxnet3 {}", d.bdf());
     // BAR 0 and BAR 1 are memory windows (BAR 1 follows a 64-bit BAR 0
     // in the next slot but one).
     let b0 = d.read(0x10);
     let idx1 = if b0 & 1 == 0 && (b0 >> 1) & 3 == 2 { 2 } else { 1 };
     if b0 & 1 != 0 || d.read(0x10 + idx1 * 4) & 1 != 0 {
-        crate::println!("{name}: BARs are not memory");
-        return;
+        log!("{name}: BARs are not memory");
+        return false;
     }
     d.enable();
-    d.write(0x04, (d.read(0x04) & 0xffff) | 1 << 10);
-    let (p0, p1) = (d.bar(0), d.bar(idx1));
+    d.set_intx_disabled(true);
+    let (p0, p1) = (d.bar(0), d.bar(idx1 as u8));
     if p0 == 0 || p1 == 0 {
-        return;
+        return false;
     }
-    let bar0 = Win(mmio::map(p0, 0x1000));
-    let bar1 = Win(mmio::map(p1, 0x1000));
+    let bar0 = Win(rs2_ddk::mmio_map(p0, 0x1000));
+    let bar1 = Win(rs2_ddk::mmio_map(p1, 0x1000));
+    if bar0.0.is_null() || bar1.0.is_null() {
+        log!("{name}: cannot map the BARs");
+        return false;
+    }
     // Revision 1 of the device and of UPT.
     if bar1.r(VRRS) & 1 == 0 || bar1.r(UVRS) & 1 == 0 {
-        crate::println!("{name}: device revision 1 not supported ({:#x}, {:#x})", bar1.r(VRRS), bar1.r(UVRS));
+        log!("{name}: device revision 1 not supported ({:#x}, {:#x})", bar1.r(VRRS), bar1.r(UVRS));
         shut_down(d, bar1);
-        return;
+        return false;
     }
     bar1.w(VRRS, 1);
     bar1.w(UVRS, 1);
     issue(bar1, CMD_RESET_DEV);
     let mac = read_mac(bar1);
     if mac == [0; 6] || mac[0] & 1 != 0 {
-        crate::println!("{name}: no MAC address");
+        log!("{name}: no MAC address");
         shut_down(d, bar1);
-        return;
+        return false;
     }
     let mems = (
         Dma::new(4096),
@@ -345,16 +378,16 @@ pub fn probe(d: &pci::Device) {
         Dma::new(RXC_DESCS * 16),
     );
     let (Some(shared), Some(tx), Some(txbuf), Some(txcomp), Some(txdata), Some(rx), Some(rx2), Some(rxbuf), Some(rxcomp)) = mems else {
-        crate::println!("{name}: out of memory");
+        log!("{name}: out of memory");
         shut_down(d, bar1);
-        return;
+        return false;
     };
     // Descriptors start out owned by no one (generation 0).
     for (m, len) in [(&shared, 4096), (&tx, TX_DESCS * 16), (&txcomp, TX_DESCS * 16), (&rx, RX_DESCS * 16), (&rx2, RX2_DESCS * 16), (&rxcomp, RXC_DESCS * 16)] {
         unsafe { core::ptr::write_bytes(m.ptr(0), 0, len) };
     }
     // One vector for everything; interrupts stay disabled without one.
-    let irq = crate::msi::setup(d, true, interrupt, 0);
+    let irq = rs2_ddk::irq::setup(d, rs2_ddk::IRQ_WANT_MSIX | rs2_ddk::IRQ_WANT_MSI, interrupt, 0);
 
     let s = &shared;
     put32(s, DS_MAGIC, MAGIC);
@@ -429,17 +462,17 @@ pub fn probe(d: &pci::Device) {
     bar1.w(DSAH, (shared.base >> 32) as u32);
     let st = command(bar1, CMD_ACTIVATE_DEV);
     if st != 0 {
-        crate::println!("{name}: activation failed ({st:#x})");
+        log!("{name}: activation failed ({st:#x})");
         shut_down(d, bar1);
-        return;
+        return false;
     }
     bar0.w(RXPROD, rings.rx_fill as u32);
     bar0.w(RXPROD2, 0);
     issue(bar1, CMD_UPDATE_RX_MODE);
     issue(bar1, CMD_UPDATE_VLAN_FILTERS);
     match irq {
-        Some((v, kind)) => {
-            crate::println!("{name}: {kind} vector {v:#x}");
+        Some(info) => {
+            log!("{name}: {} vector {:#x}", if info.kind == rs2_ddk::IRQ_MSIX { "MSI-X" } else { "MSI" }, info.number);
             bar0.w(IMR, 0);
         }
         None => bar0.w(IMR, 1),
@@ -455,12 +488,18 @@ pub fn probe(d: &pci::Device) {
         link: AtomicBool::new(link & 1 != 0),
         rings: SpinLock::new(rings),
         irq: irq.is_some(),
+        _txdata: txdata,
+        _rx2: rx2,
     };
-    // The transmit data ring and the empty body ring stay allocated for
-    // the device's lifetime.
-    core::mem::forget(txdata);
-    core::mem::forget(rx2);
-    crate::net::register(Arc::new(nic));
+    let nic = Arc::new(nic);
+    RUNNING.lock().push((d.0, nic.clone()));
+    if rs2_ddk::net::register(nic) {
+        true
+    } else {
+        let (d, nic) = RUNNING.lock().pop().unwrap();
+        shut_down(&pci::Device(d), nic.bar1);
+        false
+    }
 }
 
 impl Vmxnet3 {
@@ -479,13 +518,13 @@ impl Vmxnet3 {
         if ecr & ECR_LINK != 0 {
             let l = self.command(CMD_GET_LINK);
             self.link.store(l & 1 != 0, Ordering::Relaxed);
-            crate::println!("{}: link {} ({} Mb/s)", self.name, if l & 1 != 0 { "up" } else { "down" }, l >> 16);
+            log!("{}: link {} ({} Mb/s)", self.name, if l & 1 != 0 { "up" } else { "down" }, l >> 16);
         }
         if ecr & (ECR_TQERR | ECR_RQERR) != 0 {
             self.command(CMD_GET_QUEUE_STATUS);
             let te = get32(&self.shared, QDESC + TXQ_STATUS + 4);
             let re = get32(&self.shared, QDESC + 256 + RXQ_STATUS + 4);
-            crate::println!("{}: queue error (tx {te:#x}, rx {re:#x})", self.name);
+            log!("{}: queue error (tx {te:#x}, rx {re:#x})", self.name);
         }
     }
 }
