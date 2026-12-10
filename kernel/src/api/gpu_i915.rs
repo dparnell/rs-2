@@ -303,6 +303,11 @@ pub fn is_handle(h: u32) -> bool {
     h >= HANDLE_BASE
 }
 
+/// Whether `h` is a handle of process `pid`.
+pub fn owns(h: u32, pid: u32) -> bool {
+    STATE.lock().clients.get(&h).is_some_and(|cl| cl.pid == pid)
+}
+
 /// Rs2GpuOpen(PULONG phgpu).
 pub fn open(c: &mut Ctx) -> u32 {
     let Some(space) = Space::new() else { return err::NOT_ENOUGH_MEMORY };

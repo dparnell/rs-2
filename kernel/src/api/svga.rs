@@ -134,7 +134,20 @@ struct State {
     next_handle: u32,
 }
 
-static STATE: SpinLock<State> = SpinLock::new(State { clients: BTreeMap::new(), next_handle: 1 });
+/// The first handle (`api::gpu3d` tells the interfaces' handles apart);
+/// Intel's start at `gpu_i915::HANDLE_BASE`.
+pub const HANDLE_BASE: u32 = 0x2000_0000;
+
+static STATE: SpinLock<State> = SpinLock::new(State { clients: BTreeMap::new(), next_handle: HANDLE_BASE });
+
+pub fn is_handle(h: u32) -> bool {
+    (HANDLE_BASE..super::gpu_i915::HANDLE_BASE).contains(&h)
+}
+
+/// Whether `h` is a handle of process `pid`.
+pub fn owns(h: u32, pid: u32) -> bool {
+    STATE.lock().clients.get(&h).is_some_and(|cl| cl.pid == pid)
+}
 
 type R = Result<(), u32>;
 

@@ -178,8 +178,7 @@ static STATE: SpinLock<State> = SpinLock::new(State { clients: BTreeMap::new(), 
 /// Rs2GpuOpen(PULONG phgpu).
 pub fn open(c: &mut Ctx) -> u32 {
     if !gpu::virgl().0 {
-        // An Intel GPU's handles are gpu_i915's.
-        return if super::gpu_i915::present() { super::gpu_i915::open(c) } else { err::NOT_SUPPORTED };
+        return err::NOT_SUPPORTED;
     }
     let name: Vec<u8> = c.process.exe.name.bytes().take(64).collect();
     let h = {
@@ -196,12 +195,14 @@ pub fn open(c: &mut Ctx) -> u32 {
     0
 }
 
+/// Whether `h` is a handle of process `pid`.
+pub fn owns(h: u32, pid: u32) -> bool {
+    STATE.lock().clients.get(&h).is_some_and(|cl| cl.pid == pid)
+}
+
 /// Rs2GpuClose(ULONG hgpu).
 pub fn close(c: &mut Ctx) -> u32 {
     let h = c.arg(0);
-    if super::gpu_i915::is_handle(h) {
-        return super::gpu_i915::close(c);
-    }
     let cl = {
         let mut s = STATE.lock();
         match s.clients.get(&h) {
@@ -240,7 +241,6 @@ fn release(cl: Option<Client>) {
 
 /// A process ended: its handles go.
 pub fn process_ended(pid: u32) {
-    super::gpu_i915::process_ended(pid);
     loop {
         let cl = {
             let mut s = STATE.lock();
@@ -310,9 +310,6 @@ fn ensure_ctx(h: u32) -> Result<u32, u32> {
 /// Rs2GpuIoctl(ULONG hgpu, ULONG request, PVOID arg).
 pub fn ioctl(c: &mut Ctx) -> u32 {
     let (h, req, arg) = (c.arg(0), c.arg(1), c.uptr(2));
-    if super::gpu_i915::is_handle(h) {
-        return super::gpu_i915::ioctl(c);
-    }
     match STATE.lock().clients.get(&h) {
         Some(cl) if cl.pid == c.process.pid => {}
         _ => return err::INVALID_HANDLE,
