@@ -452,21 +452,14 @@ pub fn display() -> Option<Info> {
         // the adapter over now: the framebuffer may move), else a back
         // buffer.
         use crate::ddk::display as module;
-        use crate::drivers::virtio::gpu;
-        let area = if gpu::present() {
-            gpu::pm_area()
-        } else if module::present() {
-            module::pm_area()
-        } else {
-            None
-        };
+        let area = if module::present() { module::pm_area() } else { None };
         let fb = crate::screen::framebuffer()?;
         // At most a quarter of the free memory.
         let back_buffer = |n: u64| {
             let pages = n.next_multiple_of(PAGE as u64) / PAGE as u64;
             (pages <= crate::mm::phys::free_count() / 4).then(|| crate::mm::phys::alloc_contig(pages, u64::MAX)).flatten()
         };
-        let driver = area.is_some() || gpu::present();
+        let driver = area.is_some();
         let screen = fb.stride as u64 * fb.height as u64 * 4;
         let (phys, size, back) = match area {
             // For the largest mode, else for this one (then only modes
@@ -475,8 +468,6 @@ pub fn display() -> Option<Info> {
                 Some((b, n)) => (b, n, true),
                 None => (p, n, false),
             },
-            // virtio-gpu without room for more: its current framebuffer.
-            None if gpu::present() => (fb.base & !(PAGE as u64 - 1), (fb.base & (PAGE as u64 - 1)) + fb.stride as u64 * fb.height as u64 * 4, false),
             None => {
                 let n = (fb.stride as u64 * fb.height as u64 * 4).next_multiple_of(PAGE as u64);
                 match crate::mm::phys::alloc_contig(n / PAGE as u64, u64::MAX) {
@@ -534,9 +525,8 @@ pub fn pm_mapped() -> bool {
 pub fn set_mode(width: u32, height: u32) -> bool {
     let _g = MODE.lock();
     use crate::ddk::display as module;
-    use crate::drivers::virtio::gpu;
     let (width, height) = match (width, height) {
-        (0, 0) if gpu::present() || module::present() => match if gpu::present() { gpu::preferred() } else { module::preferred() } {
+        (0, 0) if module::present() => match module::preferred() {
             Some(p) => p,
             None => return false,
         },
@@ -546,13 +536,7 @@ pub fn set_mode(width: u32, height: u32) -> bool {
     if (old.width, old.height) == (width, height) {
         return true;
     }
-    let set = |w, h| {
-        if gpu::present() {
-            gpu::set_mode(w, h)
-        } else {
-            module::set_mode(w, h)
-        }
-    };
+    let set = module::set_mode;
     if !set(width, height) {
         return false;
     }
@@ -577,13 +561,19 @@ fn mode_changed(width: u32, height: u32) {
     push(Input { kind: EV_MODE, a: width, b: height, time: crate::irq::uptime_ms() as u32, ..Default::default() });
 }
 
-/// A display driver that was unregistered gave the adapter back in
-/// another mode (VMware SVGA II's legacy mode, which the firmware set):
-/// the screens, and PM, move to `fb`. False if PM's mapping does not
+/// A display driver shows `fb` now: one that was unregistered gave the
+/// adapter back in another mode (VMware SVGA II's legacy mode, which the
+/// firmware set), or one starting has its own (virtio-gpu): the screens,
+/// and PM, move to `fb`. False if PM's mapping does not
 /// hold it (the screens stay as they were).
 pub fn framebuffer_replaced(fb: bootinfo::Framebuffer) -> bool {
     let _g = MODE.lock();
-    let Some(old) = crate::screen::framebuffer() else { return false };
+    let Some(old) = crate::screen::framebuffer() else {
+        // The first one (virtio-gpu-pci: the firmware had none).
+        crate::screen::set_framebuffer(fb);
+        crate::println!("display: the screens draw into {}x{} at {:#x}", fb.width, fb.height, fb.base);
+        return true;
+    };
     crate::screen::set_framebuffer(fb);
     if DISPLAY.get().is_some() {
         if query().is_none() {
@@ -612,8 +602,7 @@ pub fn host_size_changed() {
 /// mapping once PM runs).
 pub fn modes() -> alloc::vec::Vec<(u32, u32)> {
     use crate::ddk::display as module;
-    use crate::drivers::virtio::gpu;
-    let mut v = if gpu::present() { gpu::modes() } else { module::modes() };
+    let mut v = module::modes();
     if let Some(m) = DISPLAY.get() {
         if !m.driver {
             v.clear();
@@ -637,7 +626,7 @@ pub fn present(rects: &[R]) {
     let Some(fb) = crate::screen::framebuffer() else { return };
     // A full-screen 3D program's frames were on the display: PM drew over
     // them (a menu, a window), so the framebuffer comes back, repainted.
-    if crate::drivers::virtio::gpu::end_scanout_3d() || crate::ddk::gpu3d::end_flip() {
+    if crate::ddk::gpu3d::end_flip() {
         post_repaint();
     }
     let m = DISPLAY.get().filter(|m| m.back);
@@ -697,9 +686,8 @@ pub fn pointer() -> (i32, i32) {
 /// itself then).
 pub fn define_cursor(w: u32, h: u32, hx: u32, hy: u32, pixels: &[u32]) -> bool {
     use crate::ddk::display as module;
-    use crate::drivers::virtio::gpu;
     *POINTER_SHAPE.lock() = Some((w, h, hx, hy, pixels[..(w * h) as usize].to_vec()));
-    let ok = if gpu::present() { gpu::define_cursor(w, h, hx, hy, pixels) } else { module::define_cursor(w, h, hx, hy, pixels) };
+    let ok = module::define_cursor(w, h, hx, hy, pixels);
     if ok {
         CURSOR_DEFINED.store(true, Ordering::Relaxed);
         CURSOR.store(true, Ordering::Relaxed);
@@ -733,7 +721,6 @@ pub fn tick() {
     let visible = CURSOR.load(Ordering::Relaxed) && pm != 0 && crate::session::foreground() == pm && !crate::session::popup_active();
     let x = PTR_X.load(Ordering::Relaxed).clamp(0, fb.width as i32 - 1) as u32;
     let y = (fb.height as i32 - 1 - PTR_Y.load(Ordering::Relaxed)).clamp(0, fb.height as i32 - 1) as u32;
-    crate::drivers::virtio::gpu::move_cursor(x, y, visible);
     crate::ddk::display::move_cursor(x, y, visible);
 }
 

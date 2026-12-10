@@ -48,7 +48,7 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use super::{err, Ctx};
-use crate::drivers::virtio::gpu::{self, Create3d, Transfer3d};
+use crate::ddk::virgl::{self as gpu, Create3d, Transfer3d};
 use crate::sync::SpinLock;
 use crate::vm::{self, pag, PageState, SegKind, SharedMem};
 
@@ -157,6 +157,9 @@ impl Syncobj {
 
 struct Client {
     pid: u32,
+    /// The GPU's generation when it was opened (`ddk::virgl::generation`):
+    /// after the module was loaded again the handle is dead.
+    epoch: u32,
     /// The host context (0 until made), its capability set, its name.
     ctx: u32,
     capset: u32,
@@ -170,10 +173,9 @@ struct Client {
 struct State {
     clients: BTreeMap<u32, Client>,
     next_handle: u32,
-    next_ctx: u32,
 }
 
-static STATE: SpinLock<State> = SpinLock::new(State { clients: BTreeMap::new(), next_handle: 1, next_ctx: 1 });
+static STATE: SpinLock<State> = SpinLock::new(State { clients: BTreeMap::new(), next_handle: 1 });
 
 /// Rs2GpuOpen(PULONG phgpu).
 pub fn open(c: &mut Ctx) -> u32 {
@@ -185,7 +187,7 @@ pub fn open(c: &mut Ctx) -> u32 {
         let mut s = STATE.lock();
         let h = s.next_handle;
         s.next_handle += 1;
-        s.clients.insert(h, Client { pid: c.process.pid, ctx: 0, capset: 0, name, bos: BTreeMap::new(), next_bo: 1, syncobjs: BTreeMap::new(), next_syncobj: 1 });
+        s.clients.insert(h, Client { pid: c.process.pid, epoch: gpu::generation(), ctx: 0, capset: 0, name, bos: BTreeMap::new(), next_bo: 1, syncobjs: BTreeMap::new(), next_syncobj: 1 });
         h
     };
     if !c.uwrite_u32(c.uptr(0), h) {
@@ -225,6 +227,10 @@ pub fn close(c: &mut Ctx) -> u32 {
 /// The host side of a client that is gone: its resources, its context.
 fn release(cl: Option<Client>) {
     let Some(cl) = cl else { return };
+    if cl.epoch != gpu::generation() {
+        // Made on a GPU that has gone: nothing of it is on this one.
+        return;
+    }
     let last = cl.bos.values().map(|b| b.fence).max().unwrap_or(0);
     gpu::wait_fence(last, WAIT_MS);
     for bo in cl.bos.values() {
@@ -278,15 +284,9 @@ fn ensure_ctx(h: u32) -> Result<u32, u32> {
         }
         (cl.capset, cl.name.clone())
     };
-    let id = {
-        let mut s = STATE.lock();
-        let id = s.next_ctx;
-        s.next_ctx += 1;
-        id
-    };
-    if !gpu::ctx_create(id, capset, &name) {
+    let Some(id) = gpu::ctx_create(capset, &name) else {
         return Err(err::NOT_SUPPORTED);
-    }
+    };
     let mut s = STATE.lock();
     match s.clients.get_mut(&h) {
         Some(cl) if cl.ctx == 0 => {
@@ -311,7 +311,7 @@ fn ensure_ctx(h: u32) -> Result<u32, u32> {
 pub fn ioctl(c: &mut Ctx) -> u32 {
     let (h, req, arg) = (c.arg(0), c.arg(1), c.uptr(2));
     match STATE.lock().clients.get(&h) {
-        Some(cl) if cl.pid == c.process.pid => {}
+        Some(cl) if cl.pid == c.process.pid && cl.epoch == gpu::generation() => {}
         _ => return err::INVALID_HANDLE,
     }
     let r = match req {
@@ -353,7 +353,7 @@ fn getparam(c: &mut Ctx, arg: u64) -> R {
         PARAM_SUPPORTED_CAPSET_IDS => gpu::capsets().iter().filter(|s| s.id < 32).fold(0, |m, s| m | 1 << s.id),
         PARAM_RESOURCE_BLOB => gpu::blob().0 as u32,
         PARAM_HOST_VISIBLE => (gpu::blob().1 != 0) as u32,
-        PARAM_BLOB_ALIGNMENT if gpu::blob().1 != 0 => gpu::HOSTMEM_ALIGN as u32,
+        PARAM_BLOB_ALIGNMENT if gpu::blob().1 != 0 => gpu::hostmem_align() as u32,
         // CROSS_DEVICE, debug names: not yet.
         2..=9 => 0,
         _ => return Err(err::INVALID_PARAMETER),
@@ -463,10 +463,9 @@ fn resource_create(c: &mut Ctx, h: u32, arg: u64) -> R {
         pages: SpinLock::new(alloc::vec![PageState::Committed; n]),
         device: false,
     });
-    let res = gpu::new_resource_id();
-    if res == 0 || !gpu::resource_create_3d(res, &cr, &frames) {
+    let Some(res) = gpu::resource_create_3d(&cr, &frames) else {
         return Err(err::INVALID_PARAMETER);
-    }
+    };
     if !gpu::ctx_resource(ctx, res, true) {
         gpu::resource_unref(res);
         return Err(err::INVALID_PARAMETER);
@@ -709,10 +708,9 @@ fn screen_bo(c: &mut Ctx, h: u32, arg: u64) -> R {
         flags: 0,
     };
     let frames: Vec<u64> = (0..size / PAGE).map(|i| phys + i * PAGE).collect();
-    let res = gpu::new_resource_id();
-    if res == 0 || !gpu::resource_create_3d(res, &cr, &frames) {
+    let Some(res) = gpu::resource_create_3d(&cr, &frames) else {
         return Err(err::INVALID_PARAMETER);
-    }
+    };
     if !gpu::ctx_resource(ctx, res, true) {
         gpu::resource_unref(res);
         return Err(err::INVALID_PARAMETER);
@@ -826,11 +824,10 @@ fn resource_create_blob(c: &mut Ctx, h: u32, arg: u64) -> R {
         let (f, m) = alloc_pages(size)?;
         (f, Some(m))
     };
-    let res = gpu::new_resource_id();
-    if res == 0 || !gpu::resource_create_blob(ctx, res, blob_mem, flags, blob_id, size, &frames) {
+    let Some(res) = gpu::resource_create_blob(ctx, blob_mem, flags, blob_id, size, &frames) else {
         // The frames go with the shared-memory object.
         return Err(err::INVALID_PARAMETER);
-    }
+    };
     if !gpu::ctx_resource(ctx, res, true) {
         gpu::resource_unref(res);
         return Err(err::INVALID_PARAMETER);

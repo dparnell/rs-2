@@ -19,7 +19,6 @@
 //! The display (`gpu`) is always polled: it flushes from the timer tick.
 
 pub mod blk;
-pub mod gpu;
 pub mod pci;
 pub mod queue;
 pub mod scsi;
@@ -112,7 +111,7 @@ pub fn probe(devs: &[bus::Device]) -> Found {
             TYPE_INPUT => crate::println!("virtio: {}: input devices are VIOINPUT.KMD's, which is not loaded", dev.name()),
             TYPE_RNG => crate::println!("virtio: {}: entropy sources are VIORNG.KMD's, which is not loaded", dev.name()),
             TYPE_CONSOLE => crate::println!("virtio: {}: consoles are VIOCON.KMD's, which is not loaded", dev.name()),
-            TYPE_GPU => gpu::attach(dev),
+            TYPE_GPU => crate::println!("virtio: {}: GPUs are VIOGPU.KMD's, which is not loaded", dev.name()),
             TYPE_NET => crate::println!("virtio: {}: network adapters are VIONET.KMD's, which is not loaded", dev.name()),
             _ => crate::println!("virtio: {}: no driver", dev.name()),
         }

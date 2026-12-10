@@ -5,9 +5,9 @@
 //!
 //! This is module-side code over the DDK's PCI, MMIO, DMA and interrupt
 //! calls, not a kernel interface: the kernel keeps its own transport for
-//! the virtio drivers built into it (block, SCSI, network, GPU, console,
-//! entropy). Legacy (0.9.5) devices are not supported; types that exist
-//! only as virtio 1.x devices (input, ...) never need them.
+//! the virtio drivers built into it (block, SCSI). Legacy (0.9.5) devices
+//! are not supported; types that exist only as virtio 1.x devices
+//! (input, ...) never need them.
 //!
 //! Interrupts: [`Device::irq`] asks the kernel for MSI-X (entry 0, which
 //! every queue set up with `irq` then uses; configuration changes get no
@@ -42,6 +42,7 @@ const CAP_COMMON: u8 = 1;
 const CAP_NOTIFY: u8 = 2;
 const CAP_ISR: u8 = 3;
 const CAP_DEVICE: u8 = 4;
+const CAP_SHARED_MEMORY: u8 = 8;
 
 // struct virtio_pci_common_cfg.
 const DEVICE_FEATURE_SELECT: usize = 0x00;
@@ -147,6 +148,33 @@ impl Device {
 
     pub fn name(&self) -> alloc::string::String {
         self.pci.bdf()
+    }
+
+    /// Shared memory region `id` (VIRTIO_PCI_CAP_SHARED_MEMORY_CFG): its
+    /// physical address and length, if the device has it in a memory BAR.
+    pub fn shared_memory(&self, id: u8) -> Option<(u64, u64)> {
+        let d = &self.pci;
+        if d.read(0x04) >> 16 & 0x10 == 0 {
+            return None;
+        }
+        let mut off = cfg8(d, 0x34) & !3;
+        for _ in 0..48 {
+            if off < 0x40 {
+                break;
+            }
+            if cfg8(d, off) == 0x09 && cfg8(d, off + 3) == CAP_SHARED_MEMORY && cfg8(d, off + 5) == id && cfg8(d, off + 2) >= 24 {
+                let bar = cfg8(d, off + 4);
+                if bar > 5 || d.read(0x10 + bar * 4) & 1 != 0 {
+                    return None;
+                }
+                let offset = d.read(off + 8) as u64 | (d.read(off + 16) as u64) << 32;
+                let len = d.read(off + 12) as u64 | (d.read(off + 20) as u64) << 32;
+                let base = d.bar(bar);
+                return (base != 0 && len != 0).then_some((base + offset, len));
+            }
+            off = cfg8(d, off + 1) & !3;
+        }
+        None
     }
 
     fn c8(&self, off: usize) -> u8 {

@@ -227,16 +227,49 @@ pub fn fence_done(fence: u64) -> bool {
 }
 
 /// Wait up to `ms` (u64::MAX: forever) for `fence`: Ok(true) when done.
+/// A driver whose fences interrupt (GPU3D_F_FENCE_IRQ) is waited for
+/// here, sleeping until it signals; others wait themselves.
 pub fn fence_wait(fence: u64, ms: u64) -> Result<bool, i32> {
-    with(0, 0, |o, c| {
-        let mut d = false;
-        match unsafe { (o.fence_wait)(c, fence, ms, &mut d) } {
-            0 => Ok(d),
-            e => Err(e),
+    let f = flags();
+    if kind().is_none() {
+        return Err(rs2_ddk::GPU_E_NO_GPU);
+    }
+    if f & rs2_ddk::GPU3D_F_FENCE_IRQ == 0 {
+        return with(0, 0, |o, c| {
+            let mut d = false;
+            match unsafe { (o.fence_wait)(c, fence, ms, &mut d) } {
+                0 => Ok(d),
+                e => Err(e),
+            }
+        })
+        .unwrap_or(Err(rs2_ddk::GPU_E_NO_GPU));
+    }
+    // A frame's copy comes back within a millisecond or so: catching it
+    // by polling a little saves the sleep and the wake-up.
+    for _ in 0..FENCE_SPIN_POLLS {
+        if fence_done(fence) {
+            return Ok(true);
         }
-    })
-    .unwrap_or(Err(rs2_ddk::GPU_E_NO_GPU))
+    }
+    let start = crate::irq::uptime_ms();
+    loop {
+        let seen = wake_generation();
+        if fence_done(fence) {
+            return Ok(true);
+        }
+        if kind().is_none() {
+            return Err(rs2_ddk::GPU_E_NO_GPU);
+        }
+        let spent = crate::irq::uptime_ms().saturating_sub(start);
+        if spent >= ms {
+            return Ok(fence_done(fence));
+        }
+        wait_change(seen, ms - spent);
+    }
 }
+
+/// Polls of [`fence_done`] [`fence_wait`] makes before it sleeps.
+const FENCE_SPIN_POLLS: u32 = 200;
 
 /// The last fence handed out (`submitted`) or done.
 pub fn last_fence(submitted: bool) -> u64 {

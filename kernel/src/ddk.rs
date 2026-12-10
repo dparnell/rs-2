@@ -19,6 +19,7 @@ use rs2_ddk::{AudioInOps, AudioOutOps, BlockOps, DisplayOps, InputOps, IrqHandle
 
 pub mod gpu;
 pub mod gpu3d;
+pub mod virgl;
 pub mod chardev;
 pub mod entropy;
 pub mod svga3d;
@@ -760,8 +761,7 @@ unsafe extern "C" fn ddk_block_register(ops: *const BlockOps, ctx: *mut c_void, 
 
 // ---------------------------------------------------------------------
 // Display adapters (DDK 1.3): the module's driver takes the place of the
-// built-in ones in `display` (after virtio-gpu, which has its own
-// hardware). Intel's driver is one (IGFX.KMD).
+// built-in ones in `display`. Intel's driver is one (IGFX.KMD).
 
 struct ModuleDisplay {
     ops: DisplayOps,
@@ -790,10 +790,6 @@ unsafe extern "C" fn ddk_display_register(ops: *const DisplayOps, ctx: *mut c_vo
         crate::println!("ddk: display_register: the table is not a module's");
         return false;
     };
-    if crate::drivers::virtio::gpu::present() {
-        crate::println!("ddk: display_register: a built-in display driver runs");
-        return false;
-    }
     let mut d = DISPLAY.lock();
     if d.is_some() {
         crate::println!("ddk: display_register: another module's display driver runs");
@@ -1304,7 +1300,7 @@ extern "C" fn ddk_wlan_kick() {
 }
 
 unsafe extern "C" fn ddk_display_framebuffer(fb: *const rs2_ddk::Framebuffer) -> bool {
-    if fb.is_null() || DISPLAY.lock().is_some() || crate::drivers::virtio::gpu::present() {
+    if fb.is_null() || DISPLAY.lock().is_some() {
         return false;
     }
     let fb = unsafe { *fb };
