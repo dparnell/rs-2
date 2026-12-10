@@ -346,8 +346,8 @@ crash report across a warm reboot (a RAM region the loader writes to
 
 Before WiFi, a USB Ethernet adapter gives a network for testing and for
 the syslog log. Done (2026-11-16) for adapters of the communications
-class, CDC ECM and CDC NCM (`drivers/usbnet.rs`, with the transfers in
-`drivers/xhci.rs`):
+class, CDC ECM and CDC NCM (then `drivers/usbnet.rs`, now `USBNET.KMD`
+in `modules/usbnet`; the transfers in `drivers/xhci.rs`):
 
 - The function is found by its communications interface (subclass 6
   ECM or 0x0d NCM) with its union descriptor naming the data interface,

@@ -369,7 +369,9 @@ own jobs" uses.
 
 ## The parallel port driver
 
-The kernel's LPT1-LPT3 (`kernel/src/parport.rs`) work as IBM's
+The kernel's LPT1-LPT3 (`kernel/src/parport.rs`, with the port
+hardware in `PARPORT.KMD`, `modules/parport`, since DDK 2.1: see
+[MODULES.md](MODULES.md#parallel-ports)) work as IBM's
 PRINT01.SYS does (its disassembly studied with `print01.sym`; Warp 4.52's
 driver, 13.8 KB, 16-bit NE):
 
@@ -425,7 +427,7 @@ driver, 13.8 KB, 16-bit NE):
   wait on the peripheral is bounded (35 ms per IEEE 1284 handshake, the
   port's timeout for data), so a port with nothing 1284 behind it never
   hangs. The protocol code is `crates/parport`, written over a port I/O
-  trait; the kernel gives it port I/O and the waits.
+  trait; PARPORT.KMD gives it port I/O and the waits.
 - **Real hardware only.** QEMU's parallel port is a plain SPP port with
   a file or character device behind it (no ECR, no EPP, no 1284
   peripheral) and QEMU has no PCI parallel card, so in QEMU only
@@ -507,7 +509,7 @@ IPP), and the Workplace Shell's printer objects work:
 | The queue processor: PM_Q_STD (the metafile played on an OD_DIRECT DC, page setup from the metafile) and PM_Q_RAW (DEVESC_RAWDATA) | `userland/pmprint` | PRNTEST |
 | The PostScript driver: DevOpenDC OD_QUEUED/OD_DIRECT/OD_INFO, STARTDOC/NEWFRAME/ENDDOC/ABORTDOC/RAWDATA/GETJOBID/job properties escapes, DevQueryCaps (300 dpi, CAPS_TECH_POSTSCRIPT), DevQueryHardcopyCaps (Letter, A4, Legal, A3, A5, Executive), DevQueryDeviceNames, DevPostDeviceModes (a job properties dialog: form, orientation, copies) | PMWIN `printer.rs`, `crates/gpi/src/psdev.rs` | PRNTEST, host unit tests (`cargo test -p gpi`), Ghostscript renders the output as the screen shows it |
 | Ports: FILE (FILEn), LPT1-3 (the kernel drives the parallel port), COM1-4, LPRn (RFC 1179), IPPn (IPP/1.1 Print-Job) | PMSPL `port.rs`, kernel `chardev.rs` | PRNTEST LPR/IPP with `tools/scripts/printer_listen.py`; LPT1 with QEMU's `-parallel file:` |
-| The parallel port driver: ports from ACPI, PCI cards and probing; output on the acknowledge interrupt (polled without one), PRINT01's timeout and infinite retry, hard errors; the category 5 IOCtls; ECP chips' FIFO, ECP and EPP output, IEEE 1284 device IDs in byte and nibble mode | kernel `parport.rs`, `crates/parport` | PRNTEST LPT (LPT1, LPT2, `lptpoll`) and LPT STALL (`lptstall=`) with QEMU's `-parallel file:`, the host file compared byte for byte; the 1284 modes only by `cargo test -p parport` (simulated port; not on real hardware) |
+| The parallel port driver: ports from ACPI, PCI cards and probing; output on the acknowledge interrupt (polled without one), PRINT01's timeout and infinite retry, hard errors; the category 5 IOCtls; ECP chips' FIFO, ECP and EPP output, IEEE 1284 device IDs in byte and nibble mode | kernel `parport.rs`, `modules/parport` (PARPORT.KMD), `crates/parport` | PRNTEST LPT (LPT1, LPT2, `lptpoll`) and LPT STALL (`lptstall=`) with QEMU's `-parallel file:`, the host file compared byte for byte; the 1284 modes only by `cargo test -p parport` (simulated port; not on real hardware) |
 | Printer objects: job view, settings (queue, driver, job properties, port and settings, default printer), new printers from the template, deleting, files dropped and data files' Print | PMWP `printer.rs` | QEMU desktop runs (screenshots in the session's progress folder) |
 | Print in programs | rs2's E (File > Print), the help manager (Services > Print), IBM's Picture Viewer, the Toolkit's print sample (PRTSAMP: a metafile, sized to the page), EPM's formatted printing (File > Print file: its print thread draws each page on a `PU_TWIPS` presentation space of a queued DC) | QEMU runs, output rendered with Ghostscript |
 | Windows 3.x programs (native Win16): printer DCs, StartDoc...EndDoc and the escapes, PrintDlg, WIN.INI's printers (docs/WIN16.md) | WIN16 `print.rs`: queued PM_Q_RAW DCs | W16TEST, `RS2\PRINT16.EXE` (output rendered with Ghostscript), NOTE16's File > Print |

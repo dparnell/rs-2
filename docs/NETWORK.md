@@ -20,8 +20,8 @@ programs (IBM FTP, TELNET, FINGER, RXSOCK, the Toolkit samples) run.
           └───────────────┬────────────────────────────┬───────────────┘
                      Nic trait                     loopback
          ┌────────────────┴──┬───────────────┬───────────────┐
-    E1000.KMD       VMXNET3.KMD     PCNET.KMD       drivers/virtio/net.rs
-                                       drivers/usbnet.rs (USB CDC ECM/NCM, over xhci)
+    E1000.KMD       VMXNET3.KMD     PCNET.KMD       VIONET.KMD
+                                       USBNET.KMD (USB CDC ECM/NCM, over xhci)
 ```
 
 The LAN requester (SMB file and print sharing: network drives, UNC
@@ -82,15 +82,17 @@ through the DDK's `NicOps`; USB adapters are built in.
   `virtio_net_hdr` without offloads, header and frame as a
   two-descriptor chain, the receive queue kept full. Receive and link
   changes interrupt (MSI-X, else INTx).
-* **USB Ethernet adapters, CDC ECM and NCM** (`drivers/usbnet.rs`,
-  transfers in `drivers/xhci.rs`; QEMU's `usb-net`, RTL8153 adapters
+* **USB Ethernet adapters, CDC ECM and NCM** (`USBNET.KMD`,
+  `modules/usbnet`, on the USB driver class of DDK 2.1, see
+  [MODULES.md](MODULES.md#usb-drivers); transfers in
+  `drivers/xhci.rs`; QEMU's `usb-net`, RTL8153 adapters
   through their ECM configuration): MAC address from the iMACAddress
   string, the data interface's bulk alternate setting, packet filter;
   8 receive buffers kept queued on bulk IN (NCM: up to 16 KB transfer
   blocks, every datagram taken), 16 page-sized transmit buffers (NCM:
   one frame per NTB16), link state from NETWORK_CONNECTION
-  notifications. Completions are seen in the xHCI interrupt, which wakes
-  the network thread. Adapters plugged in after boot get the next
+  notifications. Completions are seen in the xHCI interrupt, which tells
+  the module, which wakes the network thread. Adapters plugged in after boot get the next
   interface; one plugged in again takes its old one (same MAC). See
   [SURFACE-PRO-4.md](SURFACE-PRO-4.md) (Phase 2).
 
@@ -313,7 +315,7 @@ cargo xtask run --net ...                              # e1000 (82540EM) on QEMU
 cargo xtask run --net vmxnet3 ...                      # also 82545em, e1000e, virtio
 cargo xtask run --net-model DEVICE ...                 # any QEMU NIC device
 cargo xtask run --virtio-net ...                       # virtio-net (VIONET.KMD; not --virtio-legacy)
-cargo xtask run --usb-net ...                          # QEMU's usb-net on xHCI (CDC ECM, drivers/usbnet.rs)
+cargo xtask run --usb-net ...                          # QEMU's usb-net on xHCI (CDC ECM, USBNET.KMD)
 cargo xtask run --net --hostfwd tcp::8080-:80 ...      # more port forwards (5555 -> 23 is always there)
 cargo xtask run --net --guestfwd "tcp:10.0.2.100:79-cmd:nc 127.0.0.1 7979" ...   # guest connections to a host port
 ```

@@ -24,7 +24,10 @@ virtio-console is `VIOCON.KMD` on the character device class
 ([below](#virtio-console)), and virtio-net is `VIONET.KMD`
 ([below](#virtio-net)). DDK 2.0 gives every 3D driver one class
 ([3D acceleration](#3d-acceleration)): IGFX and SVGA register there, and
-virtio-gpu, with virgl, is `VIOGPU.KMD` ([below](#virtio-gpu)).
+virtio-gpu, with virgl, is `VIOGPU.KMD` ([below](#virtio-gpu)). DDK
+2.1 adds a class for USB drivers, through which USB Ethernet is
+`USBNET.KMD` ([USB drivers](#usb-drivers)), and one for the parallel
+ports' hardware, `PARPORT.KMD` ([Parallel ports](#parallel-ports)).
 December 2026.
 
 Before this work every hardware driver was compiled into the kernel (`kernel/src/drivers/`,
@@ -895,6 +898,102 @@ loop back (5000 bytes written, 4096 taken; 4096 read back the same, then
 6, to DosDevIOCtl and DosWrite. Not tested: `VBOX.KMD` on VirtualBox (neither was the built-in
 driver: QEMU has no VMMDev).
 
+## USB drivers
+
+DDK 2.1 (64 exports) lets a module drive USB devices. The xHCI driver
+stays built in (USB keyboards are the only input on some machines,
+and sticks are boot disks): it enumerates every device, keeps hubs,
+mass storage and HID keyboards and mice for itself, and runs every
+transfer ring. A configuration none of those takes is offered to the
+module drivers registered with `ddk_usb_register(UsbDriverOps, ctx)`
+(`rs2_ddk::usb::register` with the `Driver` trait), in the order they
+registered; a device whose first configuration finds no driver has its
+others offered too.
+
+- `probe(info, config, claim)` gets the device descriptor's fields
+  (`UsbDeviceInfo`) and the whole configuration descriptor, and claims
+  up to one bulk-IN, one bulk-OUT and one interrupt-IN endpoint by
+  address, from any interface or alternate setting. It runs with the
+  controller's lock held, perhaps in the interrupt: no waiting, no
+  allocating, no USB calls.
+- xHCI sets the configuration and configures those endpoints, then the
+  kernel's "usb drivers" thread calls `attach(dev, info, config)`. The
+  module sets the device up with `ddk_usb_control` (a control transfer
+  through a bounce page; a stall is recovered from on the kernel's side)
+  and selects alternate settings itself, then `ddk_usb_start(dev,
+  rx_size)`: receive buffers of up to 16 KB stay queued on the bulk-IN
+  endpoint, the interrupt-IN endpoint is read continuously.
+- `ddk_usb_send` queues one bulk-OUT transfer (a page at most, 16 in
+  flight), `ddk_usb_recv` copies out the oldest received transfer and
+  queues its buffer again.
+- `event(dev, kind, data)` reports received transfers
+  (`USB_EVENT_RECEIVED`), interrupt-IN data and removal
+  (`USB_EVENT_GONE`), with the controller's lock held: the module notes
+  them and wakes whoever reads. A device removed while `attach` runs is
+  reported once `attach` returns.
+
+A device is named by a 64-bit handle (controller, device, and an epoch
+that makes a handle from a removed device fail with `USB_GONE`). A
+driver that registers late has the devices without one read again; one
+that is unloaded has its devices' endpoints dropped (a Configure
+Endpoint command with Deconfigure set), and they wait for another
+driver. The resource manager shows a module's CDC device as a network
+adapter, others as `USB device (FILE.KMD)`.
+
+`modules/usbnet` builds `USBNET.KMD`, the CDC ECM and NCM driver that
+was `kernel/src/drivers/usbnet.rs` (with its enumeration steps in
+`drivers/xhci.rs`): `probe` finds the communications interface, its
+union's data interface and the first alternate setting with a bulk
+pair; `attach` reads the MAC address string, NCM's transfer block
+parameters and sets its receive size, selects the data interface's
+alternate setting and the packet filter, starts the endpoints and
+registers a NIC. Link state comes from NETWORK_CONNECTION
+notifications in `event`.
+
+Tested under QEMU with `--usb-net` (QEMU's adapter offers RNDIS first:
+USBNET declines it and takes the ECM configuration) and
+tools/scripts/nettesthost.py: `NETTEST config ping bulk -port 5586`
+passes (DHCP, ping, 1 MB each way). Through the monitor (`device_del
+usbnet`, `device_add usb-net,netdev=n0,bus=xhci.0,id=usbnet`) eth0's
+link goes down and comes back with the adapter; after `KMOD UNLOAD
+USBNET.KMD` the link goes down and `KMOD LOAD` takes the adapter again
+(the same test passes). With a USB hub, keyboard and tablet the HID
+devices stay with the kernel. NCM is checked on the host only (QEMU
+has no NCM device), and no real adapter was tried since the move.
+
+## Parallel ports
+
+DDK 2.1 also has a class for the parallel ports' hardware:
+`ddk_parport_register(ParportOps, ctx)` (`rs2_ddk::parport::register`
+with the `Ports` trait), one driver at a time. The kernel keeps what
+programs see (`kernel/src/parport.rs`): LPT1-LPT3, their category 5
+IOCtls and settings (frame, retry, timeout, font, title, modes), the
+spooler, one writer per port, and the hard-error pop-up with its retry
+loop. It asks the module for a port's `info` (base, ECR, interrupt,
+capabilities, PCI card or not), to `write` with the port's settings
+(`ParportWrite`: communication and transfer mode, infinite retry, the
+timeout), `init_printer`, `device_id`, `status`, `reset_modes` (the
+modes a printer refused are tried again) and `counters`.
+
+`modules/parport` builds `PARPORT.KMD`, the hardware half of what was
+`kernel/src/parport.rs`, over `crates/parport` as before: it finds the
+ports on first use (ACPI PNP0400/PNP0401 through the new
+`ddk_acpi_device`, PCI cards offered to its probe as class 07h/01h, the
+standard addresses), sets up the acknowledge interrupt on first output
+(an ISA level through the new `ddk_isa_irq_setup`, which modules may
+share, or a card's INTx), and runs the IEEE 1284 modes. Its waits sleep
+on a DDK event the interrupt signals and give up when the thread is
+asked to end (`ddk_thread_interrupted`; `ddk_may_sleep` tells it when
+it may sleep at all). Without the module LPT1-LPT3 have no port, as on
+a machine without one: output goes nowhere unless the spooler takes it.
+
+Tested under QEMU with `-parallel file:`: `PRNTEST LPT` passes every
+check and the file matches byte for byte, interrupt-driven (IRQ 7) and
+with `lptpoll`; `PRNTEST LPT 1 STALL` with `lptstall=2000,4000` gets
+ERROR_OUT_OF_PAPER after the timeout and finishes with infinite retry;
+after `KMOD UNLOAD PARPORT.KMD` PRNTEST still passes (the bytes go
+nowhere), and after `KMOD LOAD` output is interrupt-driven again.
+
 ## Debugging
 
 - Each loaded module's file, name and address range are in `kmod::LOADED`
@@ -1036,7 +1135,9 @@ built-in ones did (DHCP, AUDTEST, audcheck).
 | Bochs VGA, Intel Gen9 | `BGA.KMD`, `IGFX.KMD` | Display and GPU classes; the GOP frame buffer remains without them |
 | AHCI, IDE, NVMe | built in | The boot disk: `rs2nomod` must still boot |
 | PVSCSI, MPT (LSI Logic) | built in | Boot disks on VMware and ESXi, and they share `drivers/scsi.rs` with virtio-scsi and USB storage. A module could carry them (the boot loader preloads `\RS2\MODULES`), but `rs2nomod` would then lose the boot disk |
-| xHCI, hubs, HID, USB storage and network | built in | USB keyboards and mice are the only input on machines like the Surface; boot sticks; about 3,900 lines that share state |
+| xHCI, hubs, HID, USB storage | built in | USB keyboards and mice are the only input on machines like the Surface; boot sticks |
+| USB Ethernet (CDC ECM, NCM) | `USBNET.KMD` | The USB driver class of DDK 2.1 ([USB drivers](#usb-drivers)); xHCI runs its transfers |
+| Parallel ports | `PARPORT.KMD` | The parallel port class of DDK 2.1 ([Parallel ports](#parallel-ports)); the kernel keeps LPT1-LPT3, their IOCtls and the spooler |
 | virtio (block, SCSI) | built in | Boot disks ([What stays built in](#what-stays-built-in)) |
 | virtio-gpu | `VIOGPU.KMD` | The display class for 2D and the 3D class of DDK 2.0 for virgl ([virtio-gpu](#virtio-gpu)); the firmware's framebuffer remains under `rs2nomod` (none with `virtio-gpu-pci`) |
 | virtio-net | `VIONET.KMD` | The network class ([virtio-net](#virtio-net)) |
