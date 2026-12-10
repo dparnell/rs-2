@@ -27,7 +27,9 @@ virtio-console is `VIOCON.KMD` on the character device class
 virtio-gpu, with virgl, is `VIOGPU.KMD` ([below](#virtio-gpu)). DDK
 2.1 adds a class for USB drivers, through which USB Ethernet is
 `USBNET.KMD` ([USB drivers](#usb-drivers)), and one for the parallel
-ports' hardware, `PARPORT.KMD` ([Parallel ports](#parallel-ports)).
+ports' hardware, `PARPORT.KMD` ([Parallel ports](#parallel-ports)). With
+DDK 2.2's PS/2 port hook VMware's backdoor (absolute pointer and
+`\DEV\VMWARE$`) is `VMWARE.KMD` ([VMware backdoor](#vmware-backdoor)).
 December 2026.
 
 Before this work every hardware driver was compiled into the kernel (`kernel/src/drivers/`,
@@ -859,7 +861,7 @@ bytes of each go back; the kernel copies those and stores the lengths.
 The kernel keeps the functions of the categories below 0x80 that are its
 own (category 0xB's flushes); ERROR_INVALID_FUNCTION from the module
 becomes the device's "unknown command" (0xFF03 in the user categories),
-as for built-in devices. A name the kernel has (`COM1`, `VMWARE$`) or
+as for built-in devices. A name the kernel has (`COM1`, `MOUSE$`) or
 another module serves is refused. Calls come on the program's thread and
 may wait for long (VirtualBox's clipboard wait does).
 
@@ -993,6 +995,46 @@ with `lptpoll`; `PRNTEST LPT 1 STALL` with `lptstall=2000,4000` gets
 ERROR_OUT_OF_PAPER after the timeout and finishes with infinite retry;
 after `KMOD UNLOAD PARPORT.KMD` PRNTEST still passes (the bytes go
 nowhere), and after `KMOD LOAD` output is interrupt-driven again.
+
+## VMware backdoor
+
+`modules/vmware` builds `VMWARE.KMD`, what was `kernel/src/vmware.rs`
+and `drivers/vmmouse.rs`: VMware's backdoor, an `in eax, dx` on port
+0x5658 (VMware, and QEMU with `vmport`, which QEMU turns on by default
+on PC machines). The module makes the call itself; it touches the port
+only when CPUID reports a hypervisor and stays loaded and quiet when
+the backdoor does not answer. It logs the backdoor's version and the
+host's clock, and serves two things:
+
+- `\DEV\VMWARE$` on the character device class (IOCtl 0x80/1, six
+  registers in and out) for VMAGENT's GuestRPC and clipboard
+  ([AGENT.md](AGENT.md)).
+- The absolute pointer, on the input class with DDK 2.2's PS/2 port hook.
+  The host signals the pointer's data with dummy PS/2 packets on IRQ 12,
+  so the kernel's PS/2 mouse, on every interrupt, asks the module first
+  (`InputOps::aux_interrupt`): the module drains its queue into
+  `ddk_input_pointer_abs` and answers its buttons and whether it had
+  data (the PS/2 packet under way is then dropped).
+  `InputOps::aux_ready` tells it when the PS/2 mouse is up, from
+  `mouse::init` or at registration if it already is, and it switches the
+  pointer to absolute mode then. Only the first device with the hook is
+  used. A DDK 1.3 `InputOps` (without the two entries) still registers.
+  Unloading switches the pointer back to relative PS/2 packets.
+
+DDK 2.2 adds no export: `InputOps` grows by the two entries (the kernel
+reads a table by its `size`), and `rs2_ddk::input::Device` gains
+`PS2_AUX`, `aux_ready` and `aux_interrupt`. The kernel keeps only a
+trace line naming the hypervisor.
+
+Tested under QEMU with `--vmware --desktop`: an absolute click (QMP
+`input-send-event`, `{mouse_abs ...}`) selects the LaunchPad icon;
+`VMAGENT /TEST` reads the backdoor's version through `\DEV\VMWARE$`
+(QEMU's vmport has no GuestRPC, so the agent then ends); `KMOD UNLOAD
+VMWARE.KMD` removes the device (the agent finds none) and `KMOD LOAD`
+brings back both the device and the absolute pointer. The return to
+relative PS/2 motion after an unload was not seen on screen (QEMU's HMP
+relative moves did not move PM's pointer in that harness even without
+vmport), and the module has not run on VMware itself since the move.
 
 ## Debugging
 
@@ -1145,7 +1187,7 @@ built-in ones did (DHCP, AUDTEST, audcheck).
 | virtio-rng | `VIORNG.KMD` | The entropy class of DDK 1.10 ([Entropy sources](#entropy-sources)); RDRAND remains under `rs2nomod` |
 | virtio-console | `VIOCON.KMD` | The character device class serves `\DEV\VIOCON$`, `\DEV\VDAGENT$` and `\DEV\QEMUGA$` ([virtio-console](#virtio-console)); under `rs2nomod` the guest agents have no port |
 | Floppy | built in | Not a PCI function (the registry offers only those), and tied into the diskette `DosDevIOCtl`s and removable-media file system |
-| VMware mouse (backdoor) | built in | No PCI function; polled by `mouse.rs` |
+| VMware backdoor (absolute pointer, `VMWARE$`) | `VMWARE.KMD` | The input class with DDK 2.2's PS/2 port hook and the character device class ([VMware backdoor](#vmware-backdoor)); under `rs2nomod` the pointer is relative PS/2 and VMAGENT has no channel |
 | VMware SVGA II (+ SVGA3D) | `SVGA.KMD` | The display class for modes, cursor and damage; the 3D class (DDK 1.7's SVGA3D class until 2.0) for the device behind RS2API 710-712 ([VMware SVGA II](#vmware-svga-ii)), whose handles stay in `api/svga.rs` |
 | VirtualBox VMMDev | `VBOX.KMD` | The character device class of DDK 1.8 serves `\DEV\VBOXGST$` and its clipboard `DosDevIOCtl`s ([Character devices](#character-devices)) |
 | Marvell Wi-Fi (`mwifiex`) | `MWIFIEX.KMD` | The WLAN class of DDK 1.6 ([WiFi chips](#wifi-chips)); the WPA supplicant and connection manager stay in `net::wlan` |

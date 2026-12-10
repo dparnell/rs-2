@@ -31,7 +31,8 @@ The machine-specific code is concentrated:
 - Inline assembly sits in about ten files: `arch/` (GDT, IDT, port I/O,
   interrupt flag), `task/sched.rs` (context switch), `smp.rs` (the
   INIT/SIPI trampoline), `power.rs`, `main.rs`, `chardev.rs`,
-  `api/debug.rs` (debug registers) and `vmware.rs` (the backdoor port).
+  `api/debug.rs` (debug registers); the backdoor port is in VMWARE.KMD
+  (`modules/vmware`).
 - Port I/O (`inb`/`outb`/`inl`/`outl`...) is used about 350 times, nearly
   all for legacy PC hardware: PCI configuration through 0xCF8/0xCFC, the
   PIT, PIC, CMOS clock, PS/2 keyboard and mouse, 16550 serial, IDE, AC'97,

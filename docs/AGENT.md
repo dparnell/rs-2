@@ -109,9 +109,10 @@ and the host asks for the data when something is pasted on its side.
 ### VMware
 
 The VMware backdoor is an `in eax, dx` on port 0x5658 with the magic
-number in EAX. The kernel makes the call for the agent (`\DEV\VMWARE$`,
-IOCtl 0x80/1: the six registers in and out; EAX and the port are always
-the backdoor's), and the protocol is in `crates/guestagent` (from
+number in EAX. VMWARE.KMD (`modules/vmware`, docs/MODULES.md) makes the
+call for the agent (`\DEV\VMWARE$`, IOCtl 0x80/1: the six registers in
+and out; EAX and the port are always the backdoor's; without the module
+the device does not exist and the agent ends), and the protocol is in `crates/guestagent` (from
 open-vm-tools):
 
 - GuestRPC's message layer (command 0x1E: open, send size and payload,
