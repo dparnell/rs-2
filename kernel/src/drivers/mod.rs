@@ -17,7 +17,6 @@ pub mod registry;
 pub mod scsi;
 pub mod storage;
 pub mod usb;
-pub mod vmmouse;
 pub mod virtio;
 pub mod xhci;
 

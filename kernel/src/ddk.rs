@@ -944,17 +944,36 @@ static INPUTS: SpinLock<Vec<ModuleInput>> = SpinLock::new(Vec::new());
 static NEXT_INPUT: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(1);
 
 unsafe extern "C" fn ddk_input_register(ops: *const InputOps, ctx: *mut c_void) -> u32 {
-    if ops.is_null() || unsafe { (*ops).size } < core::mem::size_of::<InputOps>() {
+    if ops.is_null() || unsafe { (*ops).size } < rs2_ddk::INPUT_OPS_SIZE_1_3 {
         crate::println!("ddk: input_register: operations table missing or too small");
         return 0;
     }
-    let ops = unsafe { core::ptr::read(ops) };
+    // A DDK 1.3 table ends before the PS/2 port's entries (None).
+    let ops = if unsafe { (*ops).size } >= core::mem::size_of::<InputOps>() {
+        unsafe { core::ptr::read(ops) }
+    } else {
+        let mut o = core::mem::MaybeUninit::<InputOps>::zeroed();
+        unsafe { core::ptr::copy_nonoverlapping(ops as *const u8, o.as_mut_ptr() as *mut u8, rs2_ddk::INPUT_OPS_SIZE_1_3) };
+        unsafe { o.assume_init() }
+    };
     let Some(gate) = gate_of(ops.set_leds as usize) else {
         crate::println!("ddk: input_register: the table is not a module's");
         return 0;
     };
     let kinds = ops.kinds & (rs2_ddk::INPUT_KEYBOARD | rs2_ddk::INPUT_POINTER);
     let handle = NEXT_INPUT.fetch_add(1, Ordering::Relaxed);
+    let aux = match (ops.aux_ready, ops.aux_interrupt) {
+        (Some(ready), Some(interrupt)) => {
+            let mut a = AUX.lock();
+            if a.is_none() {
+                *a = Some(AuxHook { ready, interrupt, ctx: ctx as usize, gate: gate.clone(), started: false });
+                true
+            } else {
+                false
+            }
+        }
+        _ => false,
+    };
     INPUTS.lock().push(ModuleInput { handle, kinds, ops, ctx: ctx as usize, gate, leds: 0xff });
     let what = match kinds {
         3 => "keyboard and pointer",
@@ -962,8 +981,62 @@ unsafe extern "C" fn ddk_input_register(ops: *const InputOps, ctx: *mut c_void) 
         2 => "pointer",
         _ => "device",
     };
-    crate::println!("ddk: module input {what} ({handle})");
+    let port = if aux { ", on the PS/2 mouse port" } else { "" };
+    crate::println!("ddk: module input {what} ({handle}){port}");
+    if aux {
+        aux_start();
+    }
     handle
+}
+
+/// A module pointer that signals through the PS/2 mouse port (DDK 2.2).
+struct AuxHook {
+    ready: unsafe extern "C" fn(*mut c_void),
+    interrupt: unsafe extern "C" fn(*mut c_void) -> u32,
+    ctx: usize,
+    gate: Arc<Gate>,
+    /// `ready` was called.
+    started: bool,
+}
+
+static AUX: SpinLock<Option<AuxHook>> = SpinLock::new(None);
+/// The kernel's PS/2 mouse is up (`mouse::init`).
+static PS2_UP: AtomicBool = AtomicBool::new(false);
+
+/// Call the hook's `ready` once both it and the PS/2 mouse are there.
+fn aux_start() {
+    let call = {
+        let mut a = AUX.lock();
+        match a.as_mut() {
+            Some(h) if !h.started && PS2_UP.load(Ordering::SeqCst) => {
+                h.started = true;
+                Some((h.ready, h.ctx, h.gate.clone()))
+            }
+            _ => None,
+        }
+    };
+    if let Some((ready, ctx, gate)) = call {
+        let Some(_p) = gate.enter() else { return };
+        unsafe { ready(ctx as *mut c_void) };
+    }
+}
+
+/// The PS/2 mouse is set up (`mouse::init`, from a thread).
+pub fn input_aux_ready() {
+    PS2_UP.store(true, Ordering::SeqCst);
+    aux_start();
+}
+
+/// A PS/2 mouse interrupt (`mouse::irq`): the module pointer's answer
+/// (buttons held, [`rs2_ddk::AUX_TAKEN`]), or None without one.
+pub fn input_aux_interrupt() -> Option<u32> {
+    let (interrupt, ctx, gate) = {
+        let a = AUX.lock();
+        let h = a.as_ref().filter(|h| h.started)?;
+        (h.interrupt, h.ctx, h.gate.clone())
+    };
+    let _p = gate.enter()?;
+    Some(unsafe { interrupt(ctx as *mut c_void) })
 }
 
 /// Whether `handle` is a registered device of `kind` whose module is not
@@ -1087,6 +1160,12 @@ pub fn detach_owner(id: u32) {
     }
     drop(d);
     INPUTS.lock().retain(|i| i.gate.id != id);
+    {
+        let mut a = AUX.lock();
+        if a.as_ref().is_some_and(|h| h.gate.id == id) {
+            *a = None;
+        }
+    }
 }
 
 // Files.

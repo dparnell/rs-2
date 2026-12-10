@@ -90,7 +90,7 @@ struct State {
     /// The PS/2 mouse's ID: 0 plain, 3 IntelliMouse (a wheel), 4
     /// IntelliMouse Explorer (a wheel, a horizontal one, buttons 4-5).
     ps2_id: u8,
-    /// Absolute (vmmouse) data arrived during the PS/2 packet.
+    /// Absolute data (VMWARE.KMD's pointer) arrived during the PS/2 packet.
     abs_seen: bool,
     /// Fractions (1/256 mickey) left over by acceleration and of pixels
     /// left over by the PM tracking speed, per axis.
@@ -495,7 +495,9 @@ pub fn init() {
         4 => crate::println!("mouse: PS/2, wheels (IntelliMouse Explorer)"),
         _ => crate::println!("mouse: PS/2"),
     }
-    crate::drivers::vmmouse::init();
+    // A module's pointer that signals through this port (VMWARE.KMD's
+    // absolute pointer) starts now.
+    crate::ddk::input_aux_ready();
 }
 
 /// Set the sample rates `rates` in turn and read the mouse's ID.
@@ -510,11 +512,12 @@ fn knock(rates: &[u8]) -> Option<u8> {
 
 fn irq(_f: &mut TrapFrame) {
     let b = unsafe { inb(0x60) };
-    // With VMware's absolute pointer the PS/2 packets signal its data;
-    // a packet without any is ordinary relative motion (QEMU sends those
-    // for relative input devices).
-    let vm = crate::drivers::vmmouse::active();
-    let abs = vm && crate::drivers::vmmouse::poll();
+    // With VMware's absolute pointer (VMWARE.KMD) the PS/2 packets signal
+    // its data, which the module hands over now; a packet without any is
+    // ordinary relative motion (QEMU sends those for relative input
+    // devices).
+    let aux = crate::ddk::input_aux_interrupt().unwrap_or(0);
+    let abs = aux & rs2_ddk::AUX_TAKEN != 0;
     let (pkt, abs) = {
         let mut s = STATE.lock();
         s.abs_seen |= abs;
@@ -549,7 +552,7 @@ fn irq(_f: &mut TrapFrame) {
     }
     // PS/2 y grows upwards. Buttons held on the absolute pointer stay
     // held.
-    let held = if vm { crate::drivers::vmmouse::buttons() } else { 0 };
+    let held = (aux & 7) as u8;
     motion(pkt[0] & 7 | held, dx, -dy);
     // The wheel byte counts notches towards the user (Linux's psmouse
     // decodes it the same way).

@@ -33,7 +33,7 @@ extern crate alloc;
 /// Interface version: incompatible changes.
 pub const DDK_MAJOR: u16 = 2;
 /// Interface version: additions.
-pub const DDK_MINOR: u16 = 1;
+pub const DDK_MINOR: u16 = 2;
 
 /// Both version numbers in one word, as [`sig::ddk_version`] returns them.
 pub const fn version_word(major: u16, minor: u16) -> u32 {
@@ -687,7 +687,26 @@ pub struct InputOps {
     /// The lock keys changed (a keyboard): bit 0 Num Lock, 1 Caps Lock,
     /// 2 Scroll Lock. Called from the timer interrupt: must not wait.
     pub set_leds: unsafe extern "C" fn(ctx: *mut c_void, leds: u8),
+    /// DDK 2.2. A pointer that signals through the PS/2 mouse port
+    /// (VMware's absolute pointer, whose host raises IRQ 12 with dummy
+    /// PS/2 packets): the port is set up and taking interrupts. Called
+    /// once, from a thread: when the kernel's PS/2 mouse starts, or at
+    /// registration if it already has. None: not such a device. Only the
+    /// first device with one is used.
+    pub aux_ready: Option<unsafe extern "C" fn(ctx: *mut c_void)>,
+    /// DDK 2.2. A PS/2 mouse interrupt, before the kernel reads the byte
+    /// (in the interrupt: must not wait). The device hands its events to
+    /// the `ddk_input_*` calls and answers its buttons held (bits 0-2)
+    /// plus [`AUX_TAKEN`] when it had events, which makes the kernel drop
+    /// the PS/2 packet under way; 0 while it is not active.
+    pub aux_interrupt: Option<unsafe extern "C" fn(ctx: *mut c_void) -> u32>,
 }
+
+/// The size of a DDK 1.3 [`InputOps`], which ends before `aux_ready`.
+pub const INPUT_OPS_SIZE_1_3: usize = 3 * 8;
+
+/// [`InputOps::aux_interrupt`]: the device had events for this interrupt.
+pub const AUX_TAKEN: u32 = 0x100;
 
 pub const INPUT_KEYBOARD: u32 = 1;
 pub const INPUT_POINTER: u32 = 2;
@@ -1425,6 +1444,7 @@ mod tests {
         assert_eq!(size_of::<Svga3dInfo>(), 40);
         assert_eq!(size_of::<Svga3dSurface>(), 56);
         assert_eq!(size_of::<CharOps>(), CHAR_OPS_SIZE_1_8 + 2 * 8);
+        assert_eq!(size_of::<InputOps>(), INPUT_OPS_SIZE_1_3 + 2 * 8);
         assert_eq!(size_of::<EntropyOps>(), 2 * 8);
         assert_eq!(size_of::<UsbDeviceInfo>(), 12);
         assert_eq!(size_of::<UsbClaim>(), 4);

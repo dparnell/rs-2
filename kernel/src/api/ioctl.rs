@@ -262,7 +262,6 @@ fn dispatch(c: &mut Ctx, r: &Req) -> u32 {
         (Handle::Char(CharDev::ResMgr), 0x80) => crate::resmgr::ioctl(c, r),
         // The kernel's own functions (category 0xB's flushes) stay here.
         (Handle::Char(CharDev::Module { slot, epoch }), cat) if cat >= 0x80 || r.function & 0x40 != 0 => module_dev(c, r, slot, epoch),
-        (Handle::Char(CharDev::VMware), 0x80) if r.function == 1 => vmware(c, r),
         (Handle::Screen, 3) => screen(c, r),
         (Handle::Char(CharDev::OemHlp), _) => super::oemdev::oemhlp(c, r),
         (Handle::Char(CharDev::TestCfg), _) => super::oemdev::testcfg(c, r),
@@ -1289,22 +1288,4 @@ fn module_dev(c: &mut Ctx, r: &Req, slot: u8, epoch: u32) -> u32 {
     }
     set_lens(c, r, pn as u32, dn as u32);
     rc
-}
-
-/// \\DEV\\VMWARE$ function 1: a backdoor call; parameters EAX, EBX, ECX,
-/// EDX, ESI, EDI in and out (crate::vmware::call_regs).
-fn vmware(c: &mut Ctx, r: &Req) -> u32 {
-    let Some(p) = c.read_vec(r.params, 24) else { return err::INVALID_ADDRESS };
-    let w = |i: usize| u32::from_le_bytes([p[4 * i], p[4 * i + 1], p[4 * i + 2], p[4 * i + 3]]);
-    let regs = crate::vmware::Regs { eax: w(0), ebx: w(1), ecx: w(2), edx: w(3), esi: w(4), edi: w(5) };
-    let Some(o) = crate::vmware::call_regs(regs) else { return err::INVALID_CATEGORY };
-    let mut out = [0u8; 24];
-    for (i, v) in [o.eax, o.ebx, o.ecx, o.edx, o.esi, o.edi].iter().enumerate() {
-        out[4 * i..4 * i + 4].copy_from_slice(&v.to_le_bytes());
-    }
-    if !c.write(r.params, &out) {
-        return err::INVALID_ADDRESS;
-    }
-    set_lens(c, r, 24, 0);
-    0
 }

@@ -489,8 +489,6 @@ pub enum CharDev {
     /// A module's device (crate::ddk::chardev): its name's slot and the
     /// registration it was opened under.
     Module { slot: u8, epoch: u32 },
-    /// VMWARE$: VMware's backdoor calls (crate::vmware::call_regs).
-    VMware,
     /// OEMHLP$: machine information (crate::api::oemdev).
     OemHlp,
     /// TESTCFG$: bus, ROM and port queries for installers
@@ -510,7 +508,6 @@ impl CharDev {
             CharDev::Random => String::from("\\DEV\\RANDOM$"),
             CharDev::ResMgr => String::from("\\DEV\\RESMGR$"),
             CharDev::Module { slot, .. } => crate::ddk::chardev::name(*slot),
-            CharDev::VMware => String::from("\\DEV\\VMWARE$"),
             CharDev::OemHlp => String::from("\\DEV\\OEMHLP$"),
             CharDev::TestCfg => String::from("\\DEV\\TESTCFG$"),
             CharDev::Apm => String::from("\\DEV\\APM$"),
@@ -538,7 +535,6 @@ pub fn device_name(path: &str) -> Option<Device> {
         "POINTER$" => Device::Char(CharDev::Pointer),
         "RANDOM$" => Device::Char(CharDev::Random),
         "RESMGR$" => Device::Char(CharDev::ResMgr),
-        "VMWARE$" => Device::Char(CharDev::VMware),
         "OEMHLP$" => Device::Char(CharDev::OemHlp),
         "TESTCFG$" => Device::Char(CharDev::TestCfg),
         "APM$" => Device::Char(CharDev::Apm),
@@ -704,7 +700,6 @@ impl Handle {
         }
         let missing = match d {
             Device::Char(CharDev::Random) => !crate::chardev::random_present(),
-            Device::Char(CharDev::VMware) => !crate::vmware::present(),
             _ => false,
         };
         if missing {

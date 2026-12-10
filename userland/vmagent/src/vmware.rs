@@ -1,6 +1,6 @@
 //! VMware: GuestRPC and copy/paste (guestagent::vmware) over the
-//! backdoor, whose calls the kernel makes (`\DEV\VMWARE$`, IOCtl 0x80/1;
-//! kernel/src/vmware.rs). The reader thread polls the host's TCLO
+//! backdoor, whose calls VMWARE.KMD makes (`\DEV\VMWARE$`, IOCtl 0x80/1;
+//! modules/vmware). The reader thread polls the host's TCLO
 //! channels; the main thread answers the host's requests for the guest's
 //! text. Both use the protocol state under a mutex semaphore.
 
@@ -35,6 +35,21 @@ pub struct VMware {
 
 // The state is only touched with the mutex semaphore held.
 unsafe impl Sync for VMware {}
+
+/// The backdoor's version through `\DEV\VMWARE$` (GETVERSION), for
+/// `/TEST`: None without the device or a backdoor.
+pub fn backdoor_version() -> Option<u32> {
+    let (mut h, mut action) = (0u32, 0u32);
+    let rc = unsafe { os2::DosOpen(b"\\DEV\\VMWARE$\0".as_ptr(), &mut h, &mut action, 0, 0, 0x01, 0x0042, core::ptr::null_mut()) };
+    if rc != 0 {
+        return None;
+    }
+    let mut port = Port(h);
+    // GETVERSION (10) echoes the magic number in EBX.
+    let r = port.call(Regs { ebx: !0x564d_5868, ecx: 10, ..Regs::default() });
+    unsafe { os2::DosClose(h) };
+    (r.ebx == 0x564d_5868).then_some(r.eax)
+}
 
 impl VMware {
     pub fn open() -> Option<VMware> {

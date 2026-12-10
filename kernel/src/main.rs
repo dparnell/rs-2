@@ -64,7 +64,6 @@ mod vdm;
 mod vm;
 mod vm64;
 mod viowin;
-mod vmware;
 
 use bootinfo::BootInfo;
 
@@ -121,11 +120,11 @@ extern "C" fn kernel_main(info: &'static BootInfo) -> ! {
     task::sched::init();
     fs::init(info);
     bootdiag::stage("sched, fs");
-    vmware::init();
+    hypervisor_trace();
     if info.cmdline().split_whitespace().any(|w| w == "nocache") {
         fs::cache::DISABLED.store(true, core::sync::atomic::Ordering::Relaxed);
     }
-    bootdiag::stage("vmware");
+    bootdiag::stage("hypervisor");
     ddk::init();
     kmod::load_boot_modules();
     drivers::init();
@@ -449,4 +448,20 @@ fn panic(info: &core::panic::PanicInfo) -> ! {
     backtrace(rbp);
     crash::show(mark, "kernel panic");
     arch::halt_forever();
+}
+
+/// Name the hypervisor in the trace (CPUID's vendor string:
+/// "VMwareVMware", "TCGTCGTCGTCG", "KVMKVMKVM", ...). VMware's own
+/// support, the backdoor, is VMWARE.KMD (modules/vmware).
+fn hypervisor_trace() {
+    if core::arch::x86_64::__cpuid(1).ecx & (1 << 31) == 0 {
+        return;
+    }
+    let r = core::arch::x86_64::__cpuid(0x4000_0000);
+    let mut v = [0u8; 12];
+    v[0..4].copy_from_slice(&r.ebx.to_le_bytes());
+    v[4..8].copy_from_slice(&r.ecx.to_le_bytes());
+    v[8..12].copy_from_slice(&r.edx.to_le_bytes());
+    let name: alloc::string::String = v.iter().filter(|&&b| b != 0).map(|&b| b as char).collect();
+    crate::trace!("hypervisor: {name}");
 }

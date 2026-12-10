@@ -268,6 +268,9 @@ fn main(s: &os2::Startup) -> u32 {
     let Some(backend) = backend else {
         // No hypervisor channel.
         if test {
+            if let Some(v) = vmware::backdoor_version() {
+                os2::println!("VMAGENT: VMware backdoor version {v} through \\DEV\\VMWARE$, no GuestRPC");
+            }
             os2::println!("VMAGENT: no channel to a host");
         }
         return 1;

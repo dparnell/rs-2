@@ -1881,7 +1881,7 @@ pub mod input {
     use alloc::boxed::Box;
     use core::ffi::c_void;
 
-    pub use crate::{BUTTON_LEFT, BUTTON_MIDDLE, BUTTON_RIGHT, INPUT_KEYBOARD, INPUT_POINTER};
+    pub use crate::{AUX_TAKEN, BUTTON_LEFT, BUTTON_MIDDLE, BUTTON_RIGHT, INPUT_KEYBOARD, INPUT_POINTER};
     use crate::{sys, InputOps};
 
     /// What the kernel asks of an input device.
@@ -1889,6 +1889,19 @@ pub mod input {
         /// The lock keys changed (bit 0 Num, 1 Caps, 2 Scroll Lock).
         /// Called from the timer interrupt: must not wait.
         fn set_leds(&self, _leds: u8) {}
+        /// Whether the device signals through the PS/2 mouse port
+        /// ([`aux_ready`](Device::aux_ready),
+        /// [`aux_interrupt`](Device::aux_interrupt); DDK 2.2).
+        const PS2_AUX: bool = false;
+        /// The PS/2 mouse port is up and taking interrupts (once, from a
+        /// thread).
+        fn aux_ready(&self) {}
+        /// A PS/2 mouse interrupt (in the interrupt: must not wait):
+        /// buttons held (bits 0-2), plus [`AUX_TAKEN`] when the device had
+        /// events; 0 while it is not active.
+        fn aux_interrupt(&self) -> u32 {
+            0
+        }
     }
 
     /// A registered input device: where its events go.
@@ -1896,6 +1909,14 @@ pub mod input {
     pub struct Handle(u32);
 
     impl Handle {
+        /// The handle as a number (never 0), to keep in an atomic.
+        pub fn raw(&self) -> u32 {
+            self.0
+        }
+        /// A handle from [`raw`](Handle::raw); None for 0.
+        pub fn from_raw(raw: u32) -> Option<Handle> {
+            (raw != 0).then_some(Handle(raw))
+        }
         /// A key went down or up (scan code set 1, bit 7 a release; `ext`:
         /// E0-prefixed). Also from an interrupt handler.
         pub fn key(&self, scancode: u8, ext: bool) {
@@ -1920,9 +1941,23 @@ pub mod input {
         unsafe { &*(c as *const D) }.set_leds(leds)
     }
 
+    unsafe extern "C" fn aux_ready<D: Device>(c: *mut c_void) {
+        unsafe { &*(c as *const D) }.aux_ready()
+    }
+
+    unsafe extern "C" fn aux_interrupt<D: Device>(c: *mut c_void) -> u32 {
+        unsafe { &*(c as *const D) }.aux_interrupt()
+    }
+
     /// Add `device` with `kinds` ([`INPUT_KEYBOARD`] | [`INPUT_POINTER`]).
     pub fn register<D: Device>(device: D, kinds: u32) -> Option<Handle> {
-        let ops = InputOps { size: core::mem::size_of::<InputOps>(), kinds, set_leds: set_leds::<D> };
+        let ops = InputOps {
+            size: core::mem::size_of::<InputOps>(),
+            kinds,
+            set_leds: set_leds::<D>,
+            aux_ready: if D::PS2_AUX { Some(aux_ready::<D>) } else { None },
+            aux_interrupt: if D::PS2_AUX { Some(aux_interrupt::<D>) } else { None },
+        };
         let ctx = Box::into_raw(Box::new(device)) as *mut c_void;
         let h = unsafe { sys::ddk_input_register(&ops, ctx) };
         if h != 0 {
