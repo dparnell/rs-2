@@ -33,8 +33,8 @@ names, NET.EXE, NETAPI, the Network folder) is described in
 All implement `net::Nic` (`kernel/src/net/mod.rs`): name, MAC address,
 link state, MTU, `send(frame)`, `receive(callback)` and `rx_pending()`.
 The PCI adapters are loadable modules (docs/MODULES.md: `modules/e1000`,
-`modules/vmxnet3`, `modules/pcnet`), which implement it through the DDK's
-`NicOps`; virtio-net and USB adapters are built in.
+`modules/vmxnet3`, `modules/pcnet`, `modules/vionet`), which implement it
+through the DDK's `NicOps`; USB adapters are built in.
 
 * **Intel e1000/e1000e** (`E1000.KMD`, `modules/e1000`): 82540EM (QEMU's `e1000`,
   VirtualBox's default), 82545EM (VMware's `e1000`, VirtualBox "MT
@@ -76,11 +76,12 @@ The PCI adapters are loadable modules (docs/MODULES.md: `modules/e1000`,
   pin is routed through ACPI (below), CSR0 IENA set with the transmit and
   initialisation interrupts masked in CSR3; the handler acknowledges
   CSR0. Without a route it is polled.
-* **virtio-net** (`drivers/virtio/net.rs`) on the existing virtio PCI
-  transport (modern and legacy): features MAC and STATUS, the 12-byte
-  (1.x) or 10-byte (legacy) `virtio_net_hdr` without offloads, header and
-  frame as a two-descriptor chain (what legacy devices without
-  ANY_LAYOUT need), the receive queue kept full.
+* **virtio-net** (`VIONET.KMD`, `modules/vionet`) on the DDK's
+  module-side virtio transport (virtio 1.x only; 1af4:1041 and the
+  transitional 1af4:1000): features MAC and STATUS, the 12-byte
+  `virtio_net_hdr` without offloads, header and frame as a
+  two-descriptor chain, the receive queue kept full. Receive and link
+  changes interrupt (MSI-X, else INTx).
 * **USB Ethernet adapters, CDC ECM and NCM** (`drivers/usbnet.rs`,
   transfers in `drivers/xhci.rs`; QEMU's `usb-net`, RTL8153 adapters
   through their ECM configuration): MAC address from the iMACAddress
@@ -311,7 +312,7 @@ cargo test -p tcpip                                    # protocol unit tests
 cargo xtask run --net ...                              # e1000 (82540EM) on QEMU user networking
 cargo xtask run --net vmxnet3 ...                      # also 82545em, e1000e, virtio
 cargo xtask run --net-model DEVICE ...                 # any QEMU NIC device
-cargo xtask run --virtio-net [--virtio-legacy] ...     # virtio-net
+cargo xtask run --virtio-net ...                       # virtio-net (VIONET.KMD; not --virtio-legacy)
 cargo xtask run --usb-net ...                          # QEMU's usb-net on xHCI (CDC ECM, drivers/usbnet.rs)
 cargo xtask run --net --hostfwd tcp::8080-:80 ...      # more port forwards (5555 -> 23 is always there)
 cargo xtask run --net --guestfwd "tcp:10.0.2.100:79-cmd:nc 127.0.0.1 7979" ...   # guest connections to a host port

@@ -1,0 +1,27 @@
+[package]
+name = "vionet"
+description = "virtio-net, the paravirtual network adapter (1af4:1041, 1af4:1000), as a loadable kernel module (VIONET.KMD, docs/MODULES.md)"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[package.metadata.rs2]
+kmd = "VIONET"
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+rs2-ddk = { path = "../../crates/rs2-ddk", features = ["module"] }
+
+# A module is its own workspace: built for the kernel's target with
+# position-independent code, not with the kernel's flags.
+[workspace]
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+opt-level = 2
+debug = true

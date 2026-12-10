@@ -21,7 +21,8 @@ driver is `VBOX.KMD` ([below](#character-devices)), and virtio-input is
 ([below](#virtio-input)), with the entropy class of DDK 1.10
 virtio-rng is `VIORNG.KMD` ([below](#entropy-sources)), and
 virtio-console is `VIOCON.KMD` on the character device class
-([below](#virtio-console)). December 2026.
+([below](#virtio-console)), and virtio-net is `VIONET.KMD`
+([below](#virtio-net)). December 2026.
 
 Before this work every hardware driver was compiled into the kernel (`kernel/src/drivers/`,
 about 4.7 MB of code and read-only data in the release build together with the
@@ -523,6 +524,42 @@ guest-get-host-name, and `--exec CMD /c ver` through guest-exec);
 `KMOD UNLOAD VIOCON.KMD` with QEMUGA blocked in DosRead completes, the
 names go, and `KMOD LOAD` brings the ports back.
 
+### virtio-net
+
+`modules/vionet` builds `VIONET.KMD`, the driver that was
+`kernel/src/drivers/virtio/net.rs`, on the network class (`NicOps`, as
+PCNET, E1000 and VMXNET3) and the module-side virtio transport, which
+gains `Device::config_irq` (configuration changes on the same MSI-X
+vector; under INTx ISR bit 1) and `cfg16` for it (no new exports). It
+matches 1af4:1041 and the transitional 1af4:1000 QEMU uses on a PCI bus.
+The receive queue and link changes interrupt and kick the network
+thread; transmit buffers are reclaimed on the next send. Legacy-only
+devices (`--virtio-legacy`) are no longer driven.
+
+Tested under QEMU with `--net virtio` and tools/scripts/nettesthost.py,
+with MSI-X and with `nomsi` (INTx): `NETTEST config ping bulk -port 5586`
+passes (DHCP, ping to the gateway, 1 MB each way); after `KMOD UNLOAD
+VIONET.KMD` (`eth0: link down`) and `KMOD LOAD`, eth0 takes the adapter
+back with its lease and the same test passes. Link changes from the
+host (`set_link`) were not tried.
+
+### What stays built in
+
+The other virtio types stay in the kernel, on its own transport (which
+also drives legacy 0.9.5 devices):
+
+- **block** and **SCSI**: boot disks (`--boot-virtio`; Proxmox and cloud
+  VMs boot from them), so they stay for `rs2nomod`, as AHCI, NVMe and
+  PVSCSI do; SCSI also shares `drivers/scsi.rs` with PVSCSI, MPT and USB
+  storage.
+- **GPU**: besides the 2D display (which the display class could carry)
+  it is the virgl 3D device behind `api/gpu.rs` (contexts and capability
+  sets, 3D and blob resources mapped into programs, fenced transfers and
+  submissions, 3D scanout) and the hardware cursor. The DDK's GPU class
+  is shaped for Intel's engine (address spaces, seqnos, page flips); a
+  module would need a virgl class of its own, about 25 operations, for a
+  device only QEMU with virglrenderer offers.
+
 ## GPUs
 
 DDK 1.5 (45 exports) moves the Intel Gen9 driver out of the kernel:
@@ -887,7 +924,8 @@ built-in ones did (DHCP, AUDTEST, audcheck).
 | AHCI, IDE, NVMe | built in | The boot disk: `rs2nomod` must still boot |
 | PVSCSI, MPT (LSI Logic) | built in | Boot disks on VMware and ESXi, and they share `drivers/scsi.rs` with virtio-scsi and USB storage. A module could carry them (the boot loader preloads `\RS2\MODULES`), but `rs2nomod` would then lose the boot disk |
 | xHCI, hubs, HID, USB storage and network | built in | USB keyboards and mice are the only input on machines like the Surface; boot sticks; about 3,900 lines that share state |
-| virtio (block, SCSI, network, GPU) | built in | One transport for all these types; block is a boot disk, and GPU is tied into the display code |
+| virtio (block, SCSI, GPU) | built in | Block and SCSI are boot disks; GPU is the virgl 3D device behind `api/gpu.rs`, which no DDK class covers ([What stays built in](#what-stays-built-in)) |
+| virtio-net | `VIONET.KMD` | The network class ([virtio-net](#virtio-net)) |
 | virtio-input | `VIOINPUT.KMD` | The input class, with the DDK's module-side virtio transport ([virtio-input](#virtio-input)); PS/2 remains under `rs2nomod` |
 | virtio-rng | `VIORNG.KMD` | The entropy class of DDK 1.10 ([Entropy sources](#entropy-sources)); RDRAND remains under `rs2nomod` |
 | virtio-console | `VIOCON.KMD` | The character device class serves `\DEV\VIOCON$`, `\DEV\VDAGENT$` and `\DEV\QEMUGA$` ([virtio-console](#virtio-console)); under `rs2nomod` the guest agents have no port |

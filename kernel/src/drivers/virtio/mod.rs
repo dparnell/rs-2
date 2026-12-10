@@ -4,23 +4,22 @@
 //! `pci` is the transport (modern devices through their vendor
 //! capabilities, legacy 0.9.5 devices through I/O BAR 0), `queue` the
 //! split virtqueue; the device drivers sit on top: block (`blk`), SCSI
-//! host (`scsi`), display (`gpu`, 2D) and network (`net`). Input devices
-//! (keyboards, mice and tablets), entropy sources and consoles
-//! (virtio-serial) are modules, `VIOINPUT.KMD`, `VIORNG.KMD` and
-//! `VIOCON.KMD` (`modules/vioinput`, `modules/viorng`, `modules/viocon`,
-//! with the DDK's module-side virtio transport).
+//! host (`scsi`) and display (`gpu`, 2D and virgl). Network adapters,
+//! input devices (keyboards, mice and tablets), entropy sources and
+//! consoles (virtio-serial) are modules, `VIONET.KMD`, `VIOINPUT.KMD`,
+//! `VIORNG.KMD` and `VIOCON.KMD` (`modules/vionet`, `modules/vioinput`,
+//! `modules/viorng`, `modules/viocon`, with the DDK's module-side virtio
+//! transport).
 //!
 //! Interrupts come through MSI-X (PCI INTx cannot be routed without ACPI
 //! _PRT and stays masked): queues set up with `queue_irq` get a vector
 //! whose handler signals the queue's [`Event`](crate::msi::Event). Block
-//! and SCSI requests sleep on it; the network receive queue runs its
-//! consumer from the handler. Without MSI-X (or with `nomsi`) used rings
+//! and SCSI requests sleep on it. Without MSI-X (or with `nomsi`) used rings
 //! are polled: requests by the requesting thread, yielding the CPU.
 //! The display (`gpu`) is always polled: it flushes from the timer tick.
 
 pub mod blk;
 pub mod gpu;
-pub mod net;
 pub mod pci;
 pub mod queue;
 pub mod scsi;
@@ -91,9 +90,9 @@ pub struct Found {
 }
 
 /// Set up every virtio function among `devs`. Disks and optical drives are
-/// returned for the drive letter assignment. Input devices, entropy
-/// sources and consoles are left to VIOINPUT.KMD, VIORNG.KMD and
-/// VIOCON.KMD.
+/// returned for the drive letter assignment. Network adapters, input
+/// devices, entropy sources and consoles are left to VIONET.KMD,
+/// VIOINPUT.KMD, VIORNG.KMD and VIOCON.KMD.
 pub fn probe(devs: &[bus::Device]) -> Found {
     let mut found = Found::default();
     for d in devs {
@@ -114,7 +113,7 @@ pub fn probe(devs: &[bus::Device]) -> Found {
             TYPE_RNG => crate::println!("virtio: {}: entropy sources are VIORNG.KMD's, which is not loaded", dev.name()),
             TYPE_CONSOLE => crate::println!("virtio: {}: consoles are VIOCON.KMD's, which is not loaded", dev.name()),
             TYPE_GPU => gpu::attach(dev),
-            TYPE_NET => net::attach(dev),
+            TYPE_NET => crate::println!("virtio: {}: network adapters are VIONET.KMD's, which is not loaded", dev.name()),
             _ => crate::println!("virtio: {}: no driver", dev.name()),
         }
     }

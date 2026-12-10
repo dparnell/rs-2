@@ -252,6 +252,20 @@ impl Device {
         Some(info)
     }
 
+    /// Configuration changes interrupt too (through [`Device::irq`]'s
+    /// interrupt; under INTx the handler sees ISR bit 1). False without
+    /// an interrupt or if the device refuses the vector.
+    pub fn config_irq(&mut self) -> bool {
+        match self.irq {
+            Some(i) if i.kind == IRQ_MSIX => {
+                self.w16(MSIX_CONFIG, 0);
+                self.c16(MSIX_CONFIG) == 0
+            }
+            Some(_) => true,
+            None => false,
+        }
+    }
+
     /// Set up virtqueue `index` with up to `want` entries; `irq`: used
     /// buffers interrupt through [`Device::irq`]'s interrupt (else the
     /// queue is polled). None if the device has no such queue.
@@ -311,6 +325,13 @@ impl Device {
         let mut b = [0u8];
         self.cfg_read(off, &mut b);
         b[0]
+    }
+
+    pub fn cfg16(&self, off: usize) -> u16 {
+        if self.device.is_null() {
+            return 0;
+        }
+        unsafe { read_volatile(self.device.add(off) as *const u16) }
     }
 
     pub fn cfg32(&self, off: usize) -> u32 {
