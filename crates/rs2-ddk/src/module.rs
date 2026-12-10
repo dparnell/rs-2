@@ -1138,17 +1138,22 @@ pub mod display {
         }
         ok
     }
+
+    /// The host changed the display's preferred size (its window was
+    /// resized): PM is told and switches to it. Also from an interrupt.
+    pub fn host_size_changed() {
+        unsafe { sys::ddk_display_host_size_changed() }
+    }
 }
 
-/// VMware SVGA3D (DDK 1.7): the device side of the kernel's program
-/// interface (RS2API 713-715). Errors are `SVGA3D_E_*`.
+/// VMware SVGA3D (DDK 1.7, registered through the 3D class since DDK
+/// 2.0): the device side of the kernel's program interface. Errors are
+/// `SVGA3D_E_*`.
 pub mod svga3d {
-    use alloc::boxed::Box;
     use alloc::vec::Vec;
-    use core::ffi::c_void;
 
-    pub use crate::{Svga3dInfo, Svga3dSurface, SVGA3D_DX, SVGA3D_E_NO_DEVICE, SVGA3D_E_NO_MEMORY, SVGA3D_E_REFUSED, SVGA3D_E_TIMEOUT, SVGA3D_E_TOO_BIG, SVGA3D_GL43, SVGA3D_SM41, SVGA3D_SM5};
-    use crate::{sys, Svga3dOps};
+    pub use crate::{Svga3dInfo, Svga3dSurface, Svga3dSurfaceCreate, SVGA3D_DX, SVGA3D_E_NO_DEVICE, SVGA3D_E_NO_MEMORY, SVGA3D_E_REFUSED, SVGA3D_E_TIMEOUT, SVGA3D_E_TOO_BIG, SVGA3D_GL43, SVGA3D_SM41, SVGA3D_SM5};
+    use crate::gpu3d::{self, Gpu3d};
 
     pub trait Svga3d: Send + Sync + 'static {
         /// What the device offers and its device capabilities.
@@ -1168,88 +1173,95 @@ pub mod svga3d {
         fn context_destroy(&self, id: u32);
     }
 
-    unsafe fn this<'a, S: Svga3d>(ctx: *mut c_void) -> &'a S {
-        unsafe { &*(ctx as *const S) }
+    /// The 3D class's error for an `SVGA3D_E_*`.
+    fn gpu_error(e: u32) -> i32 {
+        match e {
+            SVGA3D_E_TOO_BIG => crate::GPU_E_TOO_BIG,
+            SVGA3D_E_NO_MEMORY => crate::GPU_E_NO_MEMORY,
+            SVGA3D_E_TIMEOUT => crate::GPU_E_TIMEOUT,
+            SVGA3D_E_REFUSED => crate::GPU_E_REFUSED,
+            SVGA3D_E_NO_DEVICE => crate::GPU_E_NO_GPU,
+            _ => crate::GPU_E_NOT_SUPPORTED,
+        }
     }
 
-    fn out(r: Result<u32, u32>, to: *mut u32) -> u32 {
-        match r {
-            Ok(v) => {
-                unsafe { to.write(v) };
-                0
+    /// An [`Svga3d`] as the 3D class asks it: fences are the command
+    /// buffers' sequence numbers (they wrap).
+    struct Adapter<S>(S);
+
+    impl<S: Svga3d> Gpu3d for Adapter<S> {
+        fn kind(&self) -> u32 {
+            crate::GPU3D_VMWARE
+        }
+        fn query(&self, what: u32, _arg: u64) -> Option<Vec<u8>> {
+            match what {
+                crate::GPU3D_Q_SVGA_INFO => Some(gpu3d::bytes(&self.0.info().0)),
+                crate::GPU3D_Q_SVGA_DEVCAPS => Some(self.0.info().1.iter().flat_map(|v| v.to_le_bytes()).collect()),
+                _ => None,
             }
-            Err(e) => e,
+        }
+        fn create(&self, kind: u32, desc: &[u8], pages: &[u64]) -> gpu3d::Result<u64> {
+            let r = match kind {
+                crate::GPU3D_O_MOB => self.0.mob_define(pages, gpu3d::read::<u32>(desc).ok_or(crate::GPU_E_NOT_SUPPORTED)?),
+                crate::GPU3D_O_SURFACE => {
+                    let d: Svga3dSurfaceCreate = gpu3d::read(desc).ok_or(crate::GPU_E_NOT_SUPPORTED)?;
+                    self.0.surface_create(&d.surface, d.mob)
+                }
+                crate::GPU3D_O_CONTEXT => self.0.context_create(),
+                _ => return Err(crate::GPU_E_NOT_SUPPORTED),
+            };
+            r.map(|v| v as u64).map_err(gpu_error)
+        }
+        fn destroy(&self, kind: u32, id: u64) -> gpu3d::Result<()> {
+            match kind {
+                crate::GPU3D_O_MOB => self.0.mob_destroy(id as u32),
+                crate::GPU3D_O_SURFACE => self.0.surface_destroy(id as u32),
+                crate::GPU3D_O_CONTEXT => self.0.context_destroy(id as u32),
+                _ => return Err(crate::GPU_E_NOT_SUPPORTED),
+            }
+            Ok(())
+        }
+        fn control(&self, op: u32, id: u64, _arg: &mut [u8]) -> gpu3d::Result<()> {
+            match op {
+                crate::GPU3D_C_SURFACE_UNBIND if self.0.surface_unbind(id as u32) => Ok(()),
+                crate::GPU3D_C_SURFACE_UNBIND => Err(crate::GPU_E_REFUSED),
+                _ => Err(crate::GPU_E_NOT_SUPPORTED),
+            }
+        }
+        fn submit(&self, context: Option<u64>, _ring: Option<u32>, cmds: &[u8]) -> gpu3d::Result<u64> {
+            self.0.submit(cmds, context.map(|c| c as u32)).map(|s| s as u64).map_err(gpu_error)
+        }
+        fn fence_done(&self, fence: u64) -> bool {
+            (self.0.done_seqno().wrapping_sub(fence as u32) as i32) >= 0
+        }
+        /// Poll a little, then let other threads run.
+        fn fence_wait(&self, fence: u64, ms: u64) -> gpu3d::Result<bool> {
+            let start = crate::time::uptime_ms();
+            let mut polls = 0u32;
+            loop {
+                if self.fence_done(fence) {
+                    return Ok(true);
+                }
+                if crate::time::uptime_ms().saturating_sub(start) >= ms {
+                    return Ok(false);
+                }
+                polls += 1;
+                if polls < 200 {
+                    core::hint::spin_loop();
+                } else {
+                    crate::time::yield_now();
+                }
+            }
+        }
+        fn last_fence(&self, submitted: bool) -> u64 {
+            (if submitted { self.0.last_seqno() } else { self.0.done_seqno() }) as u64
         }
     }
 
-    unsafe extern "C" fn info<S: Svga3d>(c: *mut c_void, o: *mut Svga3dInfo, devcaps: *mut u32, max: usize) {
-        let (i, caps) = unsafe { this::<S>(c) }.info();
-        unsafe { o.write(i) };
-        for (k, v) in caps.iter().take(max).enumerate() {
-            unsafe { devcaps.add(k).write(*v) };
-        }
-    }
-    unsafe extern "C" fn submit<S: Svga3d>(c: *mut c_void, cmds: *const u8, len: usize, dx: u32, seqno: *mut u32) -> u32 {
-        let cmds = if len == 0 { &[][..] } else { unsafe { core::slice::from_raw_parts(cmds, len) } };
-        out(unsafe { this::<S>(c) }.submit(cmds, (dx != u32::MAX).then_some(dx)), seqno)
-    }
-    unsafe extern "C" fn done_seqno<S: Svga3d>(c: *mut c_void) -> u32 {
-        unsafe { this::<S>(c) }.done_seqno()
-    }
-    unsafe extern "C" fn last_seqno<S: Svga3d>(c: *mut c_void) -> u32 {
-        unsafe { this::<S>(c) }.last_seqno()
-    }
-    unsafe extern "C" fn mob_define<S: Svga3d>(c: *mut c_void, frames: *const u64, n: usize, size: u32, id: *mut u32) -> u32 {
-        let frames = if n == 0 { &[][..] } else { unsafe { core::slice::from_raw_parts(frames, n) } };
-        out(unsafe { this::<S>(c) }.mob_define(frames, size), id)
-    }
-    unsafe extern "C" fn mob_destroy<S: Svga3d>(c: *mut c_void, id: u32) {
-        unsafe { this::<S>(c) }.mob_destroy(id)
-    }
-    unsafe extern "C" fn surface_create<S: Svga3d>(c: *mut c_void, d: *const Svga3dSurface, mob: u32, sid: *mut u32) -> u32 {
-        out(unsafe { this::<S>(c) }.surface_create(unsafe { &*d }, mob), sid)
-    }
-    unsafe extern "C" fn surface_unbind<S: Svga3d>(c: *mut c_void, sid: u32) -> bool {
-        unsafe { this::<S>(c) }.surface_unbind(sid)
-    }
-    unsafe extern "C" fn surface_destroy<S: Svga3d>(c: *mut c_void, sid: u32) {
-        unsafe { this::<S>(c) }.surface_destroy(sid)
-    }
-    unsafe extern "C" fn context_create<S: Svga3d>(c: *mut c_void, id: *mut u32) -> u32 {
-        out(unsafe { this::<S>(c) }.context_create(), id)
-    }
-    unsafe extern "C" fn context_destroy<S: Svga3d>(c: *mut c_void, id: u32) {
-        unsafe { this::<S>(c) }.context_destroy(id)
-    }
-
-    /// Hand the device to the kernel, which keeps it until the module is
-    /// unloaded. False when another one is registered.
+    /// Hand the device to the kernel's 3D class, which keeps it until the
+    /// module is unloaded. False when another GPU is registered.
     pub fn register<S: Svga3d>(dev: S) -> bool {
-        let ops = Svga3dOps {
-            size: core::mem::size_of::<Svga3dOps>(),
-            info: info::<S>,
-            submit: submit::<S>,
-            done_seqno: done_seqno::<S>,
-            last_seqno: last_seqno::<S>,
-            mob_define: mob_define::<S>,
-            mob_destroy: mob_destroy::<S>,
-            surface_create: surface_create::<S>,
-            surface_unbind: surface_unbind::<S>,
-            surface_destroy: surface_destroy::<S>,
-            context_create: context_create::<S>,
-            context_destroy: context_destroy::<S>,
-        };
-        let ctx = Box::into_raw(Box::new(dev)) as *mut c_void;
-        let ok = unsafe { sys::ddk_svga3d_register(&ops, ctx) };
-        if ok {
-            unsafe fn free<S>(c: usize) {
-                drop(unsafe { Box::from_raw(c as *mut S) });
-            }
-            crate::module::keep_registered(ctx as usize, free::<S>);
-        } else {
-            drop(unsafe { Box::from_raw(ctx as *mut S) });
-        }
-        ok
+        gpu3d::register(Adapter(dev))
     }
 }
 
@@ -1471,14 +1483,18 @@ pub mod kernel {
 /// A GPU's render engine for the kernel's i915 interface (DDK 1.5).
 /// Address spaces are the driver's `usize` handles.
 pub mod gpu {
-    use alloc::boxed::Box;
-    use core::ffi::c_void;
+    use alloc::vec::Vec;
 
     pub use crate::{GpuInfo, GPU_CACHE_CACHED, GPU_CACHE_DISPLAY, GPU_CACHE_UNCACHED, GPU_FLIP};
     pub use crate::{GPU_E_BAD_ADDRESS, GPU_E_BANNED, GPU_E_BUSY, GPU_E_HANG, GPU_E_NO_CONTEXT, GPU_E_NO_GPU, GPU_E_NO_MEMORY, GPU_E_STUCK, GPU_E_TOO_BIG};
-    use crate::{sys, GpuOps};
+    use crate::gpu3d::{self, Gpu3d};
 
-    /// What [`GpuOps`] asks; errors are `GPU_E_*`. See there for the rules.
+    /// Intel's render engine (DDK 1.5's GPU class, registered through the
+    /// 3D class since DDK 2.0): requests with sequence numbers,
+    /// per-process address spaces (`vm`, the driver's pointer) holding
+    /// pages the kernel owns, contexts, page flipping. Calls come from
+    /// threads and may wait, except `tick` and `end_flip` with `from_tick`.
+    /// Errors are `GPU_E_*`.
     pub trait Gpu: Send + Sync + 'static {
         fn info(&self) -> GpuInfo;
         fn stats(&self) -> alloc::string::String;
@@ -1506,11 +1522,215 @@ pub mod gpu {
         fn flips(&self) -> u64;
     }
 
-    unsafe fn this<'a, G: Gpu>(c: *mut c_void) -> &'a G {
+    /// A [`Gpu`] as the 3D class asks it: fences are its sequence numbers,
+    /// address spaces its `vm` pointers.
+    struct Adapter<G>(G);
+
+    impl<G: Gpu> Gpu3d for Adapter<G> {
+        fn kind(&self) -> u32 {
+            crate::GPU3D_INTEL
+        }
+        fn flags(&self) -> u32 {
+            if self.0.info().flags & GPU_FLIP != 0 { crate::GPU3D_F_FLIP } else { 0 }
+        }
+        fn query(&self, what: u32, _arg: u64) -> Option<Vec<u8>> {
+            match what {
+                crate::GPU3D_Q_INTEL_INFO => Some(gpu3d::bytes(&self.0.info())),
+                crate::GPU3D_Q_RESETS => Some(self.0.resets().to_le_bytes().to_vec()),
+                crate::GPU3D_Q_TIMESTAMP => self.0.timestamp().map(|t| t.to_le_bytes().to_vec()),
+                _ => None,
+            }
+        }
+        fn stats(&self) -> alloc::string::String {
+            self.0.stats()
+        }
+        fn wants_tick(&self) -> bool {
+            true
+        }
+        fn tick(&self) {
+            self.0.tick()
+        }
+        fn create(&self, kind: u32, desc: &[u8], _pages: &[u64]) -> gpu3d::Result<u64> {
+            match kind {
+                crate::GPU3D_O_VM => self.0.vm_create().map(|v| v as u64).ok_or(GPU_E_NO_MEMORY),
+                crate::GPU3D_O_CONTEXT => {
+                    let vm: u64 = gpu3d::read(desc).ok_or(crate::GPU_E_NOT_SUPPORTED)?;
+                    self.0.context_create(vm as usize).map(|id| id as u64)
+                }
+                _ => Err(crate::GPU_E_NOT_SUPPORTED),
+            }
+        }
+        fn destroy(&self, kind: u32, id: u64) -> gpu3d::Result<()> {
+            match kind {
+                crate::GPU3D_O_VM => {
+                    self.0.vm_destroy(id as usize);
+                    Ok(())
+                }
+                crate::GPU3D_O_CONTEXT => self.0.context_destroy(id as u32),
+                _ => Err(crate::GPU_E_NOT_SUPPORTED),
+            }
+        }
+        fn control(&self, op: u32, id: u64, arg: &mut [u8]) -> gpu3d::Result<()> {
+            match op {
+                crate::GPU3D_C_RPS_PIN => {
+                    self.0.rps_pin(id != 0);
+                    Ok(())
+                }
+                crate::GPU3D_C_VM_BIND => {
+                    let b: crate::Gpu3dBind = gpu3d::read(arg).ok_or(crate::GPU_E_NOT_SUPPORTED)?;
+                    let pages = if b.n == 0 || b.pages.is_null() { &[][..] } else { unsafe { core::slice::from_raw_parts(b.pages, b.n) } };
+                    self.0.vm_bind(id as usize, b.va, pages, b.cache)
+                }
+                crate::GPU3D_C_VM_UNBIND => {
+                    let va: u64 = gpu3d::read(arg).ok_or(crate::GPU_E_NOT_SUPPORTED)?;
+                    self.0.vm_unbind(id as usize, va);
+                    Ok(())
+                }
+                crate::GPU3D_C_CONTEXT_BANNED => {
+                    let b = self.0.context_banned(id as u32).ok_or(GPU_E_NO_CONTEXT)?;
+                    gpu3d::write(arg, b as u32)
+                }
+                _ => Err(crate::GPU_E_NOT_SUPPORTED),
+            }
+        }
+        fn submit(&self, context: Option<u64>, _ring: Option<u32>, cmds: &[u8]) -> gpu3d::Result<u64> {
+            let id = context.ok_or(GPU_E_NO_CONTEXT)? as u32;
+            let words: Vec<u32> = cmds.chunks_exact(4).map(|w| u32::from_le_bytes([w[0], w[1], w[2], w[3]])).collect();
+            self.0.submit(id, &words).map(|s| s as u64)
+        }
+        fn fence_done(&self, fence: u64) -> bool {
+            self.0.done(fence as u32)
+        }
+        fn fence_wait(&self, fence: u64, ms: u64) -> gpu3d::Result<bool> {
+            self.0.wait(fence as u32, ms)
+        }
+        fn last_fence(&self, submitted: bool) -> u64 {
+            self.0.last_seqno(submitted) as u64
+        }
+        fn scanout_map(&self, pages: &[u64]) -> Option<u64> {
+            self.0.scanout_map(pages).filter(|&a| a != 0).map(|a| a as u64)
+        }
+        fn scanout_unmap(&self, handle: u64, n: usize) {
+            self.0.scanout_unmap(handle as u32, n)
+        }
+        fn flip(&self, handle: u64, stride: u32, w: u32, h: u32) -> bool {
+            self.0.flip(handle as u32, stride, w, h)
+        }
+        fn end_flip(&self, from_tick: bool) -> bool {
+            self.0.end_flip(from_tick)
+        }
+        fn flip_release(&self, handle: u64, bytes: u64) -> bool {
+            self.0.flip_release(handle as u32, bytes)
+        }
+        fn flips(&self) -> u64 {
+            self.0.flips()
+        }
+    }
+
+    /// Hand `gpu` to the kernel's 3D class, which keeps it until the
+    /// module is unloaded. False when another GPU is registered.
+    pub fn register<G: Gpu>(gpu: G) -> bool {
+        gpu3d::register(Adapter(gpu))
+    }
+}
+
+/// 3D acceleration (DDK 2.0): the one class every 3D driver registers,
+/// whatever the vendor. Drivers implement [`Gpu3d`] directly or through a
+/// vendor's trait ([`crate::gpu::Gpu`] for Intel, [`crate::svga3d::Svga3d`]
+/// for VMware, [`crate::virgl::Virgl`] for virtio-gpu), whose `register`
+/// adapts it. Errors are `GPU_E_*`.
+pub mod gpu3d {
+    use alloc::boxed::Box;
+    use alloc::string::String;
+    use alloc::vec::Vec;
+    use core::ffi::c_void;
+
+    pub use crate::{
+        Gpu3dBind, GPU3D_C_ATTACH, GPU3D_C_CONTEXT_BANNED, GPU3D_C_DETACH, GPU3D_C_MAP_BLOB, GPU3D_C_RPS_PIN, GPU3D_C_SURFACE_UNBIND, GPU3D_C_TRANSFER, GPU3D_C_UNMAP_BLOB,
+        GPU3D_C_VM_BIND, GPU3D_C_VM_UNBIND, GPU3D_F_FENCE_IRQ, GPU3D_F_FLIP, GPU3D_INTEL, GPU3D_O_BLOB, GPU3D_O_CONTEXT, GPU3D_O_MOB, GPU3D_O_RESOURCE, GPU3D_O_SURFACE,
+        GPU3D_O_VM, GPU3D_Q_FLIPPED, GPU3D_Q_INTEL_INFO, GPU3D_Q_RESETS, GPU3D_Q_SVGA_DEVCAPS, GPU3D_Q_SVGA_INFO, GPU3D_Q_TIMESTAMP, GPU3D_Q_VIRGL_CAPSET,
+        GPU3D_Q_VIRGL_CAPSETS, GPU3D_Q_VIRGL_INFO, GPU3D_VIRGL, GPU3D_VMWARE, GPU_E_BAD_ADDRESS, GPU_E_BANNED, GPU_E_BUSY, GPU_E_HANG, GPU_E_NOT_SUPPORTED,
+        GPU_E_NO_CONTEXT, GPU_E_NO_GPU, GPU_E_NO_MEMORY, GPU_E_REFUSED, GPU_E_STUCK, GPU_E_TIMEOUT, GPU_E_TOO_BIG,
+    };
+    use crate::{sys, Gpu3dOps};
+
+    pub type Result<T> = core::result::Result<T, i32>;
+
+    /// A GPU's 3D acceleration, as [`Gpu3dOps`] asks it (see there).
+    pub trait Gpu3d: Send + Sync + 'static {
+        /// `GPU3D_INTEL`, `GPU3D_VMWARE` or `GPU3D_VIRGL`.
+        fn kind(&self) -> u32;
+        /// `GPU3D_F_*`.
+        fn flags(&self) -> u32 {
+            0
+        }
+        /// Fact `what` (`GPU3D_Q_*`): its bytes, None if there is none.
+        fn query(&self, what: u32, arg: u64) -> Option<Vec<u8>>;
+        fn stats(&self) -> String {
+            String::new()
+        }
+        /// Whether [`Gpu3d::tick`] is wanted.
+        fn wants_tick(&self) -> bool {
+            false
+        }
+        /// Every timer tick: must not wait.
+        fn tick(&self) {}
+        fn create(&self, kind: u32, desc: &[u8], pages: &[u64]) -> Result<u64>;
+        fn destroy(&self, kind: u32, id: u64) -> Result<()>;
+        fn control(&self, _op: u32, _id: u64, _arg: &mut [u8]) -> Result<()> {
+            Err(GPU_E_NOT_SUPPORTED)
+        }
+        fn submit(&self, context: Option<u64>, ring: Option<u32>, cmds: &[u8]) -> Result<u64>;
+        /// From the timer interrupt too: must not wait.
+        fn fence_done(&self, fence: u64) -> bool;
+        fn fence_wait(&self, fence: u64, ms: u64) -> Result<bool>;
+        fn last_fence(&self, submitted: bool) -> u64;
+        fn scanout_map(&self, _pages: &[u64]) -> Option<u64> {
+            None
+        }
+        fn scanout_unmap(&self, _handle: u64, _n: usize) {}
+        fn flip(&self, _handle: u64, _stride: u32, _w: u32, _h: u32) -> bool {
+            false
+        }
+        fn end_flip(&self, _from_tick: bool) -> bool {
+            false
+        }
+        fn flip_release(&self, _handle: u64, _bytes: u64) -> bool {
+            false
+        }
+        fn flips(&self) -> u64 {
+            0
+        }
+    }
+
+    /// A `repr(C)` value from a descriptor or argument (None if too short).
+    pub fn read<T: Copy>(b: &[u8]) -> Option<T> {
+        (b.len() >= core::mem::size_of::<T>()).then(|| unsafe { core::ptr::read_unaligned(b.as_ptr() as *const T) })
+    }
+
+    /// Put a `repr(C)` value back into an argument.
+    pub fn write<T: Copy>(b: &mut [u8], v: T) -> Result<()> {
+        if b.len() < core::mem::size_of::<T>() {
+            return Err(GPU_E_NOT_SUPPORTED);
+        }
+        unsafe { core::ptr::write_unaligned(b.as_mut_ptr() as *mut T, v) };
+        Ok(())
+    }
+
+    /// The bytes of a `repr(C)` value (for [`Gpu3d::query`]).
+    pub fn bytes<T: Copy>(v: &T) -> Vec<u8> {
+        unsafe { core::slice::from_raw_parts(v as *const T as *const u8, core::mem::size_of::<T>()) }.to_vec()
+    }
+
+    unsafe fn this<'a, G: Gpu3d>(c: *mut c_void) -> &'a G {
         unsafe { &*(c as *const G) }
     }
 
-    fn code<T>(r: Result<T, i32>, out: impl FnOnce(T)) -> i32 {
+    unsafe fn slice<'a, T>(p: *const T, n: usize) -> &'a [T] {
+        if n == 0 || p.is_null() { &[] } else { unsafe { core::slice::from_raw_parts(p, n) } }
+    }
+
+    fn code<T>(r: Result<T>, out: impl FnOnce(T)) -> i32 {
         match r {
             Ok(v) => {
                 out(v);
@@ -1520,113 +1740,85 @@ pub mod gpu {
         }
     }
 
-    unsafe extern "C" fn info<G: Gpu>(c: *mut c_void, out: *mut GpuInfo) {
-        unsafe { out.write(this::<G>(c).info()) }
+    unsafe extern "C" fn query<G: Gpu3d>(c: *mut c_void, what: u32, arg: u64, buf: *mut u8, cap: usize) -> isize {
+        match unsafe { this::<G>(c) }.query(what, arg) {
+            Some(v) => {
+                if !buf.is_null() {
+                    unsafe { core::ptr::copy_nonoverlapping(v.as_ptr(), buf, v.len().min(cap)) };
+                }
+                v.len() as isize
+            }
+            None => -1,
+        }
     }
-    unsafe extern "C" fn stats<G: Gpu>(c: *mut c_void, buf: *mut u8, cap: usize) -> usize {
+    unsafe extern "C" fn stats<G: Gpu3d>(c: *mut c_void, buf: *mut u8, cap: usize) -> usize {
         let s = unsafe { this::<G>(c) }.stats();
         let n = s.len().min(cap);
         unsafe { core::ptr::copy_nonoverlapping(s.as_ptr(), buf, n) };
         n
     }
-    unsafe extern "C" fn tick<G: Gpu>(c: *mut c_void) {
+    unsafe extern "C" fn tick<G: Gpu3d>(c: *mut c_void) {
         unsafe { this::<G>(c) }.tick()
     }
-    unsafe extern "C" fn rps_pin<G: Gpu>(c: *mut c_void, on: bool) {
-        unsafe { this::<G>(c) }.rps_pin(on)
+    unsafe extern "C" fn create<G: Gpu3d>(c: *mut c_void, kind: u32, desc: *const u8, len: usize, pages: *const u64, n: usize, id: *mut u64) -> i32 {
+        code(unsafe { this::<G>(c).create(kind, slice(desc, len), slice(pages, n)) }, |v| unsafe { id.write(v) })
     }
-    unsafe extern "C" fn done<G: Gpu>(c: *mut c_void, seqno: u32) -> bool {
-        unsafe { this::<G>(c) }.done(seqno)
+    unsafe extern "C" fn destroy<G: Gpu3d>(c: *mut c_void, kind: u32, id: u64) -> i32 {
+        code(unsafe { this::<G>(c) }.destroy(kind, id), |_| ())
     }
-    unsafe extern "C" fn wait<G: Gpu>(c: *mut c_void, seqno: u32, ms: u64, d: *mut bool) -> i32 {
-        code(unsafe { this::<G>(c) }.wait(seqno, ms), |v| unsafe { d.write(v) })
+    unsafe extern "C" fn control<G: Gpu3d>(c: *mut c_void, op: u32, id: u64, arg: *mut u8, len: usize) -> i32 {
+        let arg = if len == 0 || arg.is_null() { &mut [][..] } else { unsafe { core::slice::from_raw_parts_mut(arg, len) } };
+        code(unsafe { this::<G>(c) }.control(op, id, arg), |_| ())
     }
-    unsafe extern "C" fn last_seqno<G: Gpu>(c: *mut c_void, submitted: bool) -> u32 {
-        unsafe { this::<G>(c) }.last_seqno(submitted)
+    unsafe extern "C" fn submit<G: Gpu3d>(c: *mut c_void, context: u64, ring: u32, cmds: *const u8, len: usize, fence: *mut u64) -> i32 {
+        let (context, ring) = ((context != u64::MAX).then_some(context), (ring != u32::MAX).then_some(ring));
+        code(unsafe { this::<G>(c).submit(context, ring, slice(cmds, len)) }, |v| unsafe { fence.write(v) })
     }
-    unsafe extern "C" fn resets<G: Gpu>(c: *mut c_void) -> u32 {
-        unsafe { this::<G>(c) }.resets()
+    unsafe extern "C" fn fence_done<G: Gpu3d>(c: *mut c_void, fence: u64) -> bool {
+        fence == 0 || unsafe { this::<G>(c) }.fence_done(fence)
     }
-    unsafe extern "C" fn timestamp<G: Gpu>(c: *mut c_void, out: *mut u64) -> bool {
-        match unsafe { this::<G>(c) }.timestamp() {
-            Some(t) => {
-                unsafe { out.write(t) };
-                true
-            }
-            None => false,
-        }
+    unsafe extern "C" fn fence_wait<G: Gpu3d>(c: *mut c_void, fence: u64, ms: u64, d: *mut bool) -> i32 {
+        code(unsafe { this::<G>(c) }.fence_wait(fence, ms), |v| unsafe { d.write(v) })
     }
-    unsafe extern "C" fn vm_create<G: Gpu>(c: *mut c_void) -> *mut c_void {
-        unsafe { this::<G>(c) }.vm_create().unwrap_or(0) as *mut c_void
+    unsafe extern "C" fn last_fence<G: Gpu3d>(c: *mut c_void, submitted: bool) -> u64 {
+        unsafe { this::<G>(c) }.last_fence(submitted)
     }
-    unsafe extern "C" fn vm_destroy<G: Gpu>(c: *mut c_void, vm: *mut c_void) {
-        unsafe { this::<G>(c) }.vm_destroy(vm as usize)
+    unsafe extern "C" fn scanout_map<G: Gpu3d>(c: *mut c_void, pages: *const u64, n: usize) -> u64 {
+        unsafe { this::<G>(c).scanout_map(slice(pages, n)) }.unwrap_or(0)
     }
-    unsafe extern "C" fn vm_bind<G: Gpu>(c: *mut c_void, vm: *mut c_void, va: u64, pages: *const u64, n: usize, cache: u32) -> i32 {
-        let pages = if n == 0 { &[][..] } else { unsafe { core::slice::from_raw_parts(pages, n) } };
-        code(unsafe { this::<G>(c) }.vm_bind(vm as usize, va, pages, cache), |_| ())
+    unsafe extern "C" fn scanout_unmap<G: Gpu3d>(c: *mut c_void, h: u64, n: usize) {
+        unsafe { this::<G>(c) }.scanout_unmap(h, n)
     }
-    unsafe extern "C" fn vm_unbind<G: Gpu>(c: *mut c_void, vm: *mut c_void, va: u64) {
-        unsafe { this::<G>(c) }.vm_unbind(vm as usize, va)
+    unsafe extern "C" fn flip<G: Gpu3d>(c: *mut c_void, h: u64, stride: u32, w: u32, hh: u32) -> bool {
+        unsafe { this::<G>(c) }.flip(h, stride, w, hh)
     }
-    unsafe extern "C" fn context_create<G: Gpu>(c: *mut c_void, vm: *mut c_void, id: *mut u32) -> i32 {
-        code(unsafe { this::<G>(c) }.context_create(vm as usize), |v| unsafe { id.write(v) })
-    }
-    unsafe extern "C" fn context_destroy<G: Gpu>(c: *mut c_void, id: u32) -> i32 {
-        code(unsafe { this::<G>(c) }.context_destroy(id), |_| ())
-    }
-    unsafe extern "C" fn context_banned<G: Gpu>(c: *mut c_void, id: u32) -> i32 {
-        match unsafe { this::<G>(c) }.context_banned(id) {
-            Some(b) => b as i32,
-            None => -1,
-        }
-    }
-    unsafe extern "C" fn submit<G: Gpu>(c: *mut c_void, id: u32, cmds: *const u32, n: usize, seqno: *mut u32) -> i32 {
-        let cmds = if n == 0 { &[][..] } else { unsafe { core::slice::from_raw_parts(cmds, n) } };
-        code(unsafe { this::<G>(c) }.submit(id, cmds), |v| unsafe { seqno.write(v) })
-    }
-    unsafe extern "C" fn scanout_map<G: Gpu>(c: *mut c_void, pages: *const u64, n: usize) -> u32 {
-        let pages = if n == 0 { &[][..] } else { unsafe { core::slice::from_raw_parts(pages, n) } };
-        unsafe { this::<G>(c) }.scanout_map(pages).unwrap_or(0)
-    }
-    unsafe extern "C" fn scanout_unmap<G: Gpu>(c: *mut c_void, gpu: u32, n: usize) {
-        unsafe { this::<G>(c) }.scanout_unmap(gpu, n)
-    }
-    unsafe extern "C" fn flip<G: Gpu>(c: *mut c_void, gpu: u32, stride: u32, w: u32, h: u32) -> bool {
-        unsafe { this::<G>(c) }.flip(gpu, stride, w, h)
-    }
-    unsafe extern "C" fn end_flip<G: Gpu>(c: *mut c_void, from_tick: bool) -> bool {
+    unsafe extern "C" fn end_flip<G: Gpu3d>(c: *mut c_void, from_tick: bool) -> bool {
         unsafe { this::<G>(c) }.end_flip(from_tick)
     }
-    unsafe extern "C" fn flip_release<G: Gpu>(c: *mut c_void, gpu: u32, bytes: u64) -> bool {
-        unsafe { this::<G>(c) }.flip_release(gpu, bytes)
+    unsafe extern "C" fn flip_release<G: Gpu3d>(c: *mut c_void, h: u64, bytes: u64) -> bool {
+        unsafe { this::<G>(c) }.flip_release(h, bytes)
     }
-    unsafe extern "C" fn flips<G: Gpu>(c: *mut c_void) -> u64 {
+    unsafe extern "C" fn flips<G: Gpu3d>(c: *mut c_void) -> u64 {
         unsafe { this::<G>(c) }.flips()
     }
 
-    /// Hand `gpu` to the kernel, which keeps it for good. False when
-    /// another GPU is registered.
-    pub fn register<G: Gpu>(gpu: G) -> bool {
-        let ops = GpuOps {
-            size: core::mem::size_of::<GpuOps>(),
-            info: info::<G>,
+    /// Hand `gpu` to the kernel, which keeps it until the module is
+    /// unloaded. False when another GPU is registered.
+    pub fn register<G: Gpu3d>(gpu: G) -> bool {
+        let ops = Gpu3dOps {
+            size: core::mem::size_of::<Gpu3dOps>(),
+            kind: gpu.kind(),
+            flags: gpu.flags(),
+            query: query::<G>,
             stats: stats::<G>,
-            tick: Some(tick::<G>),
-            rps_pin: rps_pin::<G>,
-            done: done::<G>,
-            wait: wait::<G>,
-            last_seqno: last_seqno::<G>,
-            resets: resets::<G>,
-            timestamp: timestamp::<G>,
-            vm_create: vm_create::<G>,
-            vm_destroy: vm_destroy::<G>,
-            vm_bind: vm_bind::<G>,
-            vm_unbind: vm_unbind::<G>,
-            context_create: context_create::<G>,
-            context_destroy: context_destroy::<G>,
-            context_banned: context_banned::<G>,
+            tick: if gpu.wants_tick() { Some(tick::<G>) } else { None },
+            create: create::<G>,
+            destroy: destroy::<G>,
+            control: control::<G>,
             submit: submit::<G>,
+            fence_done: fence_done::<G>,
+            fence_wait: fence_wait::<G>,
+            last_fence: last_fence::<G>,
             scanout_map: scanout_map::<G>,
             scanout_unmap: scanout_unmap::<G>,
             flip: flip::<G>,
@@ -1635,7 +1827,7 @@ pub mod gpu {
             flips: flips::<G>,
         };
         let ctx = Box::into_raw(Box::new(gpu)) as *mut c_void;
-        let ok = unsafe { sys::ddk_gpu_register(&ops, ctx) };
+        let ok = unsafe { sys::ddk_gpu3d_register(&ops, ctx) };
         if ok {
             unsafe fn free<G>(c: usize) {
                 drop(unsafe { Box::from_raw(c as *mut G) });
@@ -1645,6 +1837,12 @@ pub mod gpu {
             drop(unsafe { Box::from_raw(ctx as *mut G) });
         }
         ok
+    }
+
+    /// Fences signalled: wake the kernel's waiters (also from an
+    /// interrupt handler; drivers with [`GPU3D_F_FENCE_IRQ`]).
+    pub fn signal() {
+        unsafe { sys::ddk_gpu3d_signal() }
     }
 }
 

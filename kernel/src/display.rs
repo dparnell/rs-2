@@ -637,7 +637,7 @@ pub fn present(rects: &[R]) {
     let Some(fb) = crate::screen::framebuffer() else { return };
     // A full-screen 3D program's frames were on the display: PM drew over
     // them (a menu, a window), so the framebuffer comes back, repainted.
-    if crate::drivers::virtio::gpu::end_scanout_3d() || crate::ddk::gpu::end_flip() {
+    if crate::drivers::virtio::gpu::end_scanout_3d() || crate::ddk::gpu3d::end_flip() {
         post_repaint();
     }
     let m = DISPLAY.get().filter(|m| m.back);
@@ -721,7 +721,7 @@ pub fn tick() {
         present_all();
         // A text session has the screen: the framebuffer, not a flipped
         // frame (PM repaints when it is back).
-        if !pm_shown() && crate::ddk::gpu::try_end_flip() {
+        if !pm_shown() && crate::ddk::gpu3d::try_end_flip() {
             post_repaint();
         }
     }

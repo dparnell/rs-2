@@ -31,9 +31,9 @@ use core::ffi::c_void;
 extern crate alloc;
 
 /// Interface version: incompatible changes.
-pub const DDK_MAJOR: u16 = 1;
+pub const DDK_MAJOR: u16 = 2;
 /// Interface version: additions.
-pub const DDK_MINOR: u16 = 10;
+pub const DDK_MINOR: u16 = 0;
 
 /// Both version numbers in one word, as [`sig::ddk_version`] returns them.
 pub const fn version_word(major: u16, minor: u16) -> u32 {
@@ -361,7 +361,7 @@ pub struct DisplayOps {
 /// `DisplayOps::size` of DDK 1.3 and 1.4 (no `preferred`).
 pub const DISPLAY_OPS_SIZE_1_3: usize = 7 * 8;
 
-/// What a GPU is ([`GpuOps::info`]), for programs' 3D drivers (Mesa's
+/// What a GPU is ([`GPU3D_Q_INTEL_INFO`]), for programs' 3D drivers (Mesa's
 /// device info). Intel's terms: slices, subslices, execution units.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -386,10 +386,10 @@ pub struct GpuInfo {
 }
 
 /// [`GpuInfo::flags`]: the driver runs the display and can page flip
-/// ([`GpuOps::flip`]).
+/// ([`Gpu3dOps::flip`]).
 pub const GPU_FLIP: u32 = 1;
 
-/// [`GpuOps`] errors (0 is success).
+/// [`Gpu3dOps`] errors (0 is success).
 pub const GPU_E_NO_GPU: i32 = 1;
 /// The engine did not go idle to take the request.
 pub const GPU_E_STUCK: i32 = 2;
@@ -401,88 +401,275 @@ pub const GPU_E_NO_CONTEXT: i32 = 5;
 pub const GPU_E_NO_MEMORY: i32 = 6;
 /// More commands than one request takes.
 pub const GPU_E_TOO_BIG: i32 = 7;
-/// [`GpuOps::vm_bind`]: not page aligned, or past the address space.
+/// [`GPU3D_C_VM_BIND`]: not page aligned, or past the address space.
 pub const GPU_E_BAD_ADDRESS: i32 = 8;
-/// [`GpuOps::vm_bind`]: overlaps something bound.
+/// [`GPU3D_C_VM_BIND`]: overlaps something bound.
 pub const GPU_E_BUSY: i32 = 9;
 
-/// [`GpuOps::vm_bind`] cache types.
+/// [`GPU3D_C_VM_BIND`] cache types.
 pub const GPU_CACHE_CACHED: u32 = 0;
 pub const GPU_CACHE_UNCACHED: u32 = 1;
 /// For scanout.
 pub const GPU_CACHE_DISPLAY: u32 = 2;
 
-/// A GPU's render engine (DDK 1.5), for the kernel's i915 interface
-/// (`api::gpu_i915`, which Mesa's iris and anv drivers use): requests
-/// with sequence numbers, per-process address spaces (`vm`, the driver's
-/// pointer) holding pages the kernel owns, contexts, and showing a frame
-/// on the display in place of the framebuffer (page flipping). Calls come
-/// from threads and may wait, except `tick` and `end_flip` with
-/// `from_tick` (the timer interrupt: no waiting, no blocking locks).
+/// [`GPU_E_NO_GPU`]..: also the errors of [`Gpu3dOps`] (0 is success).
+/// The device refused the request.
+pub const GPU_E_REFUSED: i32 = 10;
+/// The device did not take or finish the request in time.
+pub const GPU_E_TIMEOUT: i32 = 11;
+/// The device or its driver has no such request or object.
+pub const GPU_E_NOT_SUPPORTED: i32 = 12;
+
+/// [`Gpu3dOps::kind`]: Intel's render engine (Gen9: Mesa's iris and anv
+/// through `api::gpu_i915`).
+pub const GPU3D_INTEL: u32 = 1;
+/// VMware's SVGA3D, the DX path of SVGA II (Mesa's svga, `api::svga`).
+pub const GPU3D_VMWARE: u32 = 2;
+/// virtio-gpu's 3D (virgl and venus contexts, `api::gpu`).
+pub const GPU3D_VIRGL: u32 = 3;
+
+/// [`Gpu3dOps::flags`]: frames can be shown in place of the framebuffer
+/// ([`Gpu3dOps::flip`]).
+pub const GPU3D_F_FLIP: u32 = 1;
+/// The driver calls [`sig::ddk_gpu3d_signal`] whenever fences signal (from
+/// its interrupt), so that waiters may sleep instead of polling.
+pub const GPU3D_F_FENCE_IRQ: u32 = 2;
+
+/// [`Gpu3dOps::query`]: [`GpuInfo`] (Intel).
+pub const GPU3D_Q_INTEL_INFO: u32 = 1;
+/// Engine resets so far, a u32.
+pub const GPU3D_Q_RESETS: u32 = 2;
+/// The render engine's timestamp counter, a u64.
+pub const GPU3D_Q_TIMESTAMP: u32 = 3;
+/// [`Svga3dInfo`] (VMware).
+pub const GPU3D_Q_SVGA_INFO: u32 = 16;
+/// The device capabilities, one u32 each (VMware).
+pub const GPU3D_Q_SVGA_DEVCAPS: u32 = 17;
+/// [`VirglInfo`].
+pub const GPU3D_Q_VIRGL_INFO: u32 = 32;
+/// The capability sets the host offers, [`VirglCapset`] each.
+pub const GPU3D_Q_VIRGL_CAPSETS: u32 = 33;
+/// Capability set `arg & 0xffffffff` at version `arg >> 32`.
+pub const GPU3D_Q_VIRGL_CAPSET: u32 = 34;
+/// What [`Gpu3dOps::flip`] shows now, a u64 (0: the framebuffer).
+pub const GPU3D_Q_FLIPPED: u32 = 48;
+
+/// [`Gpu3dOps::create`] and `destroy`: a context. Intel: on the address
+/// space a u64 descriptor names; VMware: a DX context (no descriptor);
+/// virgl: [`VirglContext`].
+pub const GPU3D_O_CONTEXT: u32 = 1;
+/// An address space (Intel; no descriptor).
+pub const GPU3D_O_VM: u32 = 2;
+/// A memory object over the pages (VMware; the descriptor: u32 bytes).
+pub const GPU3D_O_MOB: u32 = 3;
+/// A surface bound to a MOB (VMware): [`Svga3dSurfaceCreate`].
+pub const GPU3D_O_SURFACE: u32 = 4;
+/// A 3D resource backed by the pages (virgl): [`VirglResource`].
+pub const GPU3D_O_RESOURCE: u32 = 5;
+/// A blob resource (virgl): [`VirglBlob`]; destroyed as a resource.
+pub const GPU3D_O_BLOB: u32 = 6;
+
+/// [`Gpu3dOps::control`]: pin the clocks up (`id` 1) or not (0) (Intel).
+pub const GPU3D_C_RPS_PIN: u32 = 1;
+/// Bind pages into address space `id`: [`Gpu3dBind`] (Intel).
+pub const GPU3D_C_VM_BIND: u32 = 2;
+/// Unbind what is at the u64 address in `arg` from address space `id`.
+pub const GPU3D_C_VM_UNBIND: u32 = 3;
+/// Whether context `id` was banned for hanging the GPU: a u32 0 or 1
+/// (GPU_E_NO_CONTEXT if there is no such context).
+pub const GPU3D_C_CONTEXT_BANNED: u32 = 4;
+/// Unbind surface `id` from its MOB (VMware).
+pub const GPU3D_C_SURFACE_UNBIND: u32 = 5;
+/// Attach resource `id` to the context in `arg` (a u32) (virgl).
+pub const GPU3D_C_ATTACH: u32 = 6;
+pub const GPU3D_C_DETACH: u32 = 7;
+/// Map blob resource `id` into the host-visible memory: [`VirglMap`].
+pub const GPU3D_C_MAP_BLOB: u32 = 8;
+/// Unmap it ([`VirglMap`] as `MAP_BLOB` filled it in).
+pub const GPU3D_C_UNMAP_BLOB: u32 = 9;
+/// A fenced transfer of resource `id`: [`VirglTransfer`].
+pub const GPU3D_C_TRANSFER: u32 = 10;
+
+/// [`GPU3D_C_VM_BIND`]'s argument.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
-pub struct GpuOps {
-    /// `size_of::<GpuOps>()` of the module's DDK version.
+pub struct Gpu3dBind {
+    pub va: u64,
+    pub pages: *const u64,
+    pub n: usize,
+    /// `GPU_CACHE_*`.
+    pub cache: u32,
+    pub _reserved: u32,
+}
+
+/// [`GPU3D_O_SURFACE`]'s descriptor.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Svga3dSurfaceCreate {
+    pub surface: Svga3dSurface,
+    pub mob: u32,
+    pub _reserved: u32,
+}
+
+/// [`GPU3D_Q_VIRGL_INFO`].
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct VirglInfo {
+    /// `VIRGL_3D`, `VIRGL_CONTEXT_INIT`, `VIRGL_BLOB`.
+    pub flags: u32,
+    pub capsets: u32,
+    /// The host-visible memory blob resources are mapped into (bytes; 0:
+    /// none), and the alignment of what is mapped there.
+    pub hostmem: u64,
+    pub hostmem_align: u64,
+}
+
+/// [`VirglInfo::flags`]: 3D (VIRTIO_GPU_F_VIRGL).
+pub const VIRGL_3D: u32 = 1;
+/// Contexts take a capability set (F_CONTEXT_INIT) and have rings.
+pub const VIRGL_CONTEXT_INIT: u32 = 2;
+/// Blob resources (F_RESOURCE_BLOB).
+pub const VIRGL_BLOB: u32 = 4;
+
+/// One of [`GPU3D_Q_VIRGL_CAPSETS`].
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct VirglCapset {
+    pub id: u32,
+    pub max_version: u32,
+    pub max_size: u32,
+    pub _reserved: u32,
+}
+
+/// [`GPU3D_O_CONTEXT`] on virgl: capability set (0: the host's default)
+/// and a name for the host's logs.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct VirglContext {
+    pub capset: u32,
+    pub name_len: u32,
+    pub name: [u8; 64],
+}
+
+/// [`GPU3D_O_RESOURCE`]: RESOURCE_CREATE_3D's parameters (Gallium's).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct VirglResource {
+    pub target: u32,
+    pub format: u32,
+    pub bind: u32,
+    pub width: u32,
+    pub height: u32,
+    pub depth: u32,
+    pub array_size: u32,
+    pub last_level: u32,
+    pub nr_samples: u32,
+    pub flags: u32,
+}
+
+/// [`GPU3D_O_BLOB`]: context (0: guest memory only), where the memory is
+/// (1 guest, 2 host, 3 both), VIRTGPU_BLOB_FLAG_*, the context's object
+/// and the size.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct VirglBlob {
+    pub ctx: u32,
+    pub blob_mem: u32,
+    pub flags: u32,
+    pub _reserved: u32,
+    pub blob_id: u64,
+    pub size: u64,
+}
+
+/// [`GPU3D_C_MAP_BLOB`] and [`GPU3D_C_UNMAP_BLOB`].
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct VirglMap {
+    pub ctx: u32,
+    /// Out: the host's map_info (VIRTIO_GPU_MAP_CACHE_*).
+    pub cache: u32,
+    pub size: u64,
+    /// Out: the physical address, and the offset in the host-visible
+    /// memory (UNMAP_BLOB takes it back).
+    pub phys: u64,
+    pub offset: u64,
+}
+
+/// [`GPU3D_C_TRANSFER`]: to the host or from it, the box (x, y, z, w, h,
+/// d) of mip `level` and where it is in the backing.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct VirglTransfer {
+    pub ctx: u32,
+    pub to_host: u32,
+    pub boxx: [u32; 6],
+    pub offset: u64,
+    pub level: u32,
+    pub stride: u32,
+    pub layer_stride: u32,
+    pub _reserved: u32,
+    /// Out: its fence.
+    pub fence: u64,
+}
+
+/// A GPU's 3D acceleration (DDK 2.0): the one table every 3D driver
+/// registers ([`sig::ddk_gpu3d_register`]), whatever the vendor
+/// ([`GPU3D_INTEL`], [`GPU3D_VMWARE`], [`GPU3D_VIRGL`]). The kernel keeps
+/// the program interface (RS2API 710-712: handles, the programs' memory,
+/// sync objects) and hands the driver physical pages. What every GPU has
+/// is here: contexts, command submission, fences on one rising timeline,
+/// showing a frame in place of the framebuffer. What a vendor has of its
+/// own are objects (`GPU3D_O_*`: address spaces, MOBs, surfaces,
+/// resources) made from a descriptor and pages, operations on them
+/// (`GPU3D_C_*`) and facts (`GPU3D_Q_*`). Calls come from threads and may
+/// wait, except `tick`, `fence_done` and `end_flip` with `from_tick` (the
+/// timer interrupt: no waiting, no blocking locks). Errors are `GPU_E_*`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Gpu3dOps {
+    /// `size_of::<Gpu3dOps>()` of the module's DDK version.
     pub size: usize,
-    pub info: unsafe extern "C" fn(ctx: *mut c_void, out: *mut GpuInfo),
-    /// The engine's timing and clocks since the last call, as text for
-    /// the log; returns the length.
+    /// `GPU3D_INTEL`, `GPU3D_VMWARE` or `GPU3D_VIRGL`.
+    pub kind: u32,
+    /// `GPU3D_F_*`.
+    pub flags: u32,
+    /// Copy fact `what` (`GPU3D_Q_*`, with `arg`) into `buf`: its whole
+    /// length (which may be more than `cap`), or -1 if there is none.
+    pub query: unsafe extern "C" fn(ctx: *mut c_void, what: u32, arg: u64, buf: *mut u8, cap: usize) -> isize,
+    /// Timing and clocks since the last call, as text.
     pub stats: unsafe extern "C" fn(ctx: *mut c_void, buf: *mut u8, cap: usize) -> usize,
-    /// Every timer tick (the boot processor), optional.
+    /// Every timer tick (the boot processor), if given.
     pub tick: Option<unsafe extern "C" fn(ctx: *mut c_void)>,
-    /// Hold the GPU clock at its highest (true) or give it back to the
-    /// driver's governor.
-    pub rps_pin: unsafe extern "C" fn(ctx: *mut c_void, on: bool),
-    /// Whether request `seqno` is done.
-    pub done: unsafe extern "C" fn(ctx: *mut c_void, seqno: u32) -> bool,
-    /// Wait up to `ms` (u64::MAX: forever) for request `seqno`; `done`
-    /// says whether it finished. A request that hangs meanwhile resets
-    /// the engine. 0 or an error.
-    pub wait: unsafe extern "C" fn(ctx: *mut c_void, seqno: u32, ms: u64, done: *mut bool) -> i32,
-    /// The last request done, or (`submitted`) the last one submitted.
-    pub last_seqno: unsafe extern "C" fn(ctx: *mut c_void, submitted: bool) -> u32,
-    /// Engine resets so far.
-    pub resets: unsafe extern "C" fn(ctx: *mut c_void) -> u32,
-    /// The render engine's timestamp counter.
-    pub timestamp: unsafe extern "C" fn(ctx: *mut c_void, out: *mut u64) -> bool,
-    /// A new address space; null when out of memory.
-    pub vm_create: unsafe extern "C" fn(ctx: *mut c_void) -> *mut c_void,
-    /// Drop the kernel's reference to an address space (contexts made on
-    /// it keep it until they go).
-    pub vm_destroy: unsafe extern "C" fn(ctx: *mut c_void, vm: *mut c_void),
-    /// Map the `n` physical pages `pages` at `va` (page aligned) with a
-    /// `GPU_CACHE_*` type; the GPU sees them from the next request. The
-    /// pages stay the kernel's: it keeps them until it has unbound them
-    /// and the requests that used them are done.
-    pub vm_bind: unsafe extern "C" fn(ctx: *mut c_void, vm: *mut c_void, va: u64, pages: *const u64, n: usize, cache: u32) -> i32,
-    /// Undo [`vm_bind`](GpuOps::vm_bind) of what was bound at `va`.
-    pub vm_unbind: unsafe extern "C" fn(ctx: *mut c_void, vm: *mut c_void, va: u64),
-    /// A context whose batches run in `vm`; its ID in `id`.
-    pub context_create: unsafe extern "C" fn(ctx: *mut c_void, vm: *mut c_void, id: *mut u32) -> i32,
-    /// Destroy a context once its requests are done.
-    pub context_destroy: unsafe extern "C" fn(ctx: *mut c_void, id: u32) -> i32,
-    /// 1 if the context hung the GPU and was banned, 0 if not, -1 if there
-    /// is no such context.
-    pub context_banned: unsafe extern "C" fn(ctx: *mut c_void, id: u32) -> i32,
-    /// Queue `n` command dwords in context `id`; the request's sequence
-    /// number in `seqno`.
-    pub submit: unsafe extern "C" fn(ctx: *mut c_void, id: u32, cmds: *const u32, n: usize, seqno: *mut u32) -> i32,
-    /// Map `n` pages for the display engine to read; their GPU address
-    /// (0: no room).
-    pub scanout_map: unsafe extern "C" fn(ctx: *mut c_void, pages: *const u64, n: usize) -> u32,
-    pub scanout_unmap: unsafe extern "C" fn(ctx: *mut c_void, gpu: u32, n: usize),
-    /// Show the frame at `gpu` (`w` x `h`, the mode's size, `stride` bytes
-    /// a row) in place of the framebuffer from the next vertical blank.
-    pub flip: unsafe extern "C" fn(ctx: *mut c_void, gpu: u32, stride: u32, w: u32, h: u32) -> bool,
-    /// The framebuffer back on the display; true if a frame was there
-    /// (the kernel has PM repaint). `from_tick`: called from the timer
-    /// interrupt, so nothing if the driver is busy.
+    /// Make an object of `kind` from `desc` (`len` bytes) and `n` pages:
+    /// its id in `id`.
+    pub create: unsafe extern "C" fn(ctx: *mut c_void, kind: u32, desc: *const u8, len: usize, pages: *const u64, n: usize, id: *mut u64) -> i32,
+    /// Destroy object `id` of `kind` once the requests before it are done
+    /// (memory objects: their pages may be freed when this returns).
+    pub destroy: unsafe extern "C" fn(ctx: *mut c_void, kind: u32, id: u64) -> i32,
+    /// Operation `op` on object `id`, `arg` (`len` bytes) in and out.
+    pub control: unsafe extern "C" fn(ctx: *mut c_void, op: u32, id: u64, arg: *mut u8, len: usize) -> i32,
+    /// Queue `len` bytes of commands in `context` (`u64::MAX`: none) on
+    /// `ring` (`u32::MAX`: the default): its fence in `fence`.
+    pub submit: unsafe extern "C" fn(ctx: *mut c_void, context: u64, ring: u32, cmds: *const u8, len: usize, fence: *mut u64) -> i32,
+    /// Whether `fence` and every one before it are done (0 always is).
+    pub fence_done: unsafe extern "C" fn(ctx: *mut c_void, fence: u64) -> bool,
+    /// Wait up to `ms` (`u64::MAX`: forever) for `fence`: `done` says
+    /// whether it is.
+    pub fence_wait: unsafe extern "C" fn(ctx: *mut c_void, fence: u64, ms: u64, done: *mut bool) -> i32,
+    /// The last fence handed out (`submitted`), or the last one done.
+    pub last_fence: unsafe extern "C" fn(ctx: *mut c_void, submitted: bool) -> u64,
+    /// Map pages for the display engine to read: their handle (0: none).
+    pub scanout_map: unsafe extern "C" fn(ctx: *mut c_void, pages: *const u64, n: usize) -> u64,
+    pub scanout_unmap: unsafe extern "C" fn(ctx: *mut c_void, handle: u64, n: usize),
+    /// Show the frame `handle` names (a scanout mapping, or a virgl
+    /// resource), `w` x `h`, in place of the framebuffer.
+    pub flip: unsafe extern "C" fn(ctx: *mut c_void, handle: u64, stride: u32, w: u32, h: u32) -> bool,
+    /// The framebuffer back; true if a frame was shown.
     pub end_flip: unsafe extern "C" fn(ctx: *mut c_void, from_tick: bool) -> bool,
-    /// Wait until the display neither shows nor is about to show the
-    /// `bytes` from `gpu` (memory going away); true if a frame of it was
-    /// taken off (the kernel has PM repaint).
-    pub flip_release: unsafe extern "C" fn(ctx: *mut c_void, gpu: u32, bytes: u64) -> bool,
-    /// Page flips so far.
+    /// Wait until the display no longer shows `bytes` from `handle`; true
+    /// if a frame of it was shown (PM repaints).
+    pub flip_release: unsafe extern "C" fn(ctx: *mut c_void, handle: u64, bytes: u64) -> bool,
+    /// Frames shown so far.
     pub flips: unsafe extern "C" fn(ctx: *mut c_void) -> u64,
 }
 
@@ -655,7 +842,7 @@ pub struct WlanOps {
     pub poll: unsafe extern "C" fn(ctx: *mut c_void, sink: WlanEventSink, sink_ctx: *mut c_void),
 }
 
-/// What an SVGA3D device offers ([`Svga3dOps::info`]), for the kernel's
+/// What an SVGA3D device offers ([`GPU3D_Q_SVGA_INFO`]), for the kernel's
 /// program interface (RS2API 713-715, shaped after Linux's vmwgfx).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
@@ -685,7 +872,8 @@ pub const SVGA3D_SM5: u32 = 4;
 /// What OpenGL 4.3 needs (SVGA_CAP2_DX3).
 pub const SVGA3D_GL43: u32 = 8;
 
-/// [`Svga3dOps`] errors (0 is success).
+/// The errors of `rs2_ddk::svga3d::Svga3d` (0 is success); the 3D
+/// class takes them as `GPU_E_*`.
 pub const SVGA3D_E_NO_DEVICE: u32 = 1;
 /// The commands are bigger than a command buffer.
 pub const SVGA3D_E_TOO_BIG: u32 = 2;
@@ -710,46 +898,6 @@ pub struct Svga3dSurface {
     pub array_size: u32,
     pub buffer_byte_stride: u32,
     pub _reserved: u32,
-}
-
-/// VMware's SVGA3D (DDK 1.7): the DX path of the SVGA II adapter. The
-/// module owns the device: command buffers, the object tables, memory
-/// objects (MOBs), surfaces and DX contexts; ids are the device's, so the
-/// commands programs write need no translation. The kernel keeps the
-/// program interface: handles, the programs' memory, waiting for fences
-/// (by polling `done_seqno`). Calls may wait (not from interrupts).
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct Svga3dOps {
-    /// `size_of::<Svga3dOps>()` of the module's DDK version.
-    pub size: usize,
-    /// What the device offers, and up to `max` device capabilities (one
-    /// u32 each) in `devcaps`.
-    pub info: unsafe extern "C" fn(ctx: *mut c_void, out: *mut Svga3dInfo, devcaps: *mut u32, max: usize),
-    /// Hand `len` bytes of SVGA3D commands to the device as one command
-    /// buffer, for DX context `dx` (`u32::MAX`: none); its fence in
-    /// `seqno`. Waits while the device has as many as it takes.
-    pub submit: unsafe extern "C" fn(ctx: *mut c_void, cmds: *const u8, len: usize, dx: u32, seqno: *mut u32) -> u32,
-    /// The last fence the device has finished (fences wrap).
-    pub done_seqno: unsafe extern "C" fn(ctx: *mut c_void) -> u32,
-    /// The last fence handed out.
-    pub last_seqno: unsafe extern "C" fn(ctx: *mut c_void) -> u32,
-    /// Define a MOB over `n` pages (`frames`, physical addresses), `size`
-    /// bytes of them; its id in `id`. The caller keeps the pages until
-    /// [`mob_destroy`](Svga3dOps::mob_destroy).
-    pub mob_define: unsafe extern "C" fn(ctx: *mut c_void, frames: *const u64, n: usize, size: u32, id: *mut u32) -> u32,
-    /// Destroy MOB `id` after everything before it: its pages may be freed
-    /// when this returns.
-    pub mob_destroy: unsafe extern "C" fn(ctx: *mut c_void, id: u32),
-    /// Define a surface and bind it to MOB `mob`; its id in `sid`.
-    pub surface_create: unsafe extern "C" fn(ctx: *mut c_void, desc: *const Svga3dSurface, mob: u32, sid: *mut u32) -> u32,
-    /// Unbind surface `sid` from its MOB (before the MOB goes).
-    pub surface_unbind: unsafe extern "C" fn(ctx: *mut c_void, sid: u32) -> bool,
-    pub surface_destroy: unsafe extern "C" fn(ctx: *mut c_void, sid: u32),
-    /// A DX context with its object tables (the module's memory); its id
-    /// in `id`.
-    pub context_create: unsafe extern "C" fn(ctx: *mut c_void, id: *mut u32) -> u32,
-    pub context_destroy: unsafe extern "C" fn(ctx: *mut c_void, id: u32),
 }
 
 /// An entropy source a module offers (DDK 1.10): a hardware or host
@@ -989,10 +1137,6 @@ api! {
     /// (through the registered display driver; PM lays out its desktop
     /// again). Not from a display driver's own calls.
     fn ddk_display_set_mode(width: u32, height: u32) -> bool;
-    /// DDK 1.5. Hand a GPU's render engine to the kernel (the one for the
-    /// i915 interface). False when one is registered already. `ops` is
-    /// copied; `ctx` must stay valid for good.
-    fn ddk_gpu_register(ops: *const GpuOps, ctx: *mut c_void) -> bool;
 
     /// DDK 1.6. Read a whole file (`C:\RS2\FIRMWARE\...`) into memory
     /// from the module heap: the module frees it with
@@ -1008,9 +1152,6 @@ api! {
     /// DDK 1.6. A line for the kernel log and for WIFI STATUS's recent
     /// lines (no newline).
     fn ddk_wlan_log(text: *const u8, len: usize);
-    /// DDK 1.7. Hand an SVGA3D device to the kernel's program interface
-    /// (RS2API 713-715). `ops` is copied; `ctx` must stay valid for good.
-    fn ddk_svga3d_register(ops: *const Svga3dOps, ctx: *mut c_void) -> bool;
     /// DDK 1.7. From a display driver's `exit` (it is no longer the
     /// display driver then): the adapter shows `fb` now (it went back to
     /// the mode the firmware set), and the screens are to draw there.
@@ -1026,6 +1167,18 @@ api! {
     /// DDK 1.10. Offer an entropy source until the module is unloaded.
     /// `ops` is copied; `ctx` must stay valid for good.
     fn ddk_entropy_register(ops: *const EntropyOps, ctx: *mut c_void) -> bool;
+    /// DDK 2.0 (in place of 1.5's `ddk_gpu_register` and 1.7's
+    /// `ddk_svga3d_register`). Hand a GPU's 3D acceleration to the kernel
+    /// (RS2API 710-712): one at a time, False when one is registered
+    /// already. `ops` is copied; `ctx` must stay valid for good.
+    fn ddk_gpu3d_register(ops: *const Gpu3dOps, ctx: *mut c_void) -> bool;
+    /// DDK 2.0. Fences signalled ([`GPU3D_F_FENCE_IRQ`]): wake the
+    /// threads that wait for them (also from interrupt context).
+    fn ddk_gpu3d_signal();
+    /// DDK 2.0. The host changed the display's preferred size (its window
+    /// was resized): PM is told and switches to it (also from interrupt
+    /// context).
+    fn ddk_display_host_size_changed();
 }
 
 #[cfg(all(feature = "module", target_os = "none"))]
@@ -1053,7 +1206,15 @@ mod tests {
         assert_eq!(size_of::<ModuleInfo>(), 80);
         assert_eq!(size_of::<DisplayOps>(), DISPLAY_OPS_SIZE_1_3 + 8);
         assert_eq!(size_of::<GpuInfo>(), 48);
-        assert_eq!(size_of::<GpuOps>(), 24 * 8);
+        assert_eq!(size_of::<Gpu3dOps>(), 18 * 8);
+        assert_eq!(size_of::<Gpu3dBind>(), 32);
+        assert_eq!(size_of::<Svga3dSurfaceCreate>(), 64);
+        assert_eq!(size_of::<VirglInfo>(), 24);
+        assert_eq!(size_of::<VirglContext>(), 72);
+        assert_eq!(size_of::<VirglResource>(), 40);
+        assert_eq!(size_of::<VirglBlob>(), 32);
+        assert_eq!(size_of::<VirglMap>(), 32);
+        assert_eq!(size_of::<VirglTransfer>(), 64);
         assert_eq!(align_of::<ModuleInfo>(), 8);
         assert_eq!(size_of::<WlanBss>(), 32);
         assert_eq!(size_of::<WlanKey>(), 40);
@@ -1061,7 +1222,6 @@ mod tests {
         assert_eq!(size_of::<WlanOps>(), 14 * 8);
         assert_eq!(size_of::<Svga3dInfo>(), 40);
         assert_eq!(size_of::<Svga3dSurface>(), 56);
-        assert_eq!(size_of::<Svga3dOps>(), 12 * 8);
         assert_eq!(size_of::<CharOps>(), CHAR_OPS_SIZE_1_8 + 2 * 8);
         assert_eq!(size_of::<EntropyOps>(), 2 * 8);
     }

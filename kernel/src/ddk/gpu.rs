@@ -1,82 +1,23 @@
-//! GPUs (DDK 1.5): a module's render engine behind the kernel's i915
-//! interface (`api::gpu_i915`), and its page flipping for `display`.
-//!
-//! The Intel Gen9 driver is the module `IGFX.KMD` (`modules/igfx`); this
-//! is the kernel's view of it, with the names the built-in driver had.
-//! Buffer objects stay the kernel's: an address space here remembers what
-//! is bound where (keeping the pages alive) and hands the driver only the
-//! physical pages. Every call goes through the module's gate.
+//! Intel's render engine through the 3D class (`ddk::gpu3d`, DDK 2.0;
+//! DDK 1.5's GPU class before): the kernel's view of `IGFX.KMD`
+//! (`modules/igfx`) behind the i915 interface (`api::gpu_i915`), with the
+//! names the built-in driver had. Buffer objects stay the kernel's: an
+//! address space here remembers what is bound where (keeping the pages
+//! alive) and hands the driver only the physical pages.
 
 use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use core::ffi::c_void;
 
-use rs2_ddk::{GpuInfo, GpuOps};
+use rs2_ddk::{GpuInfo, GPU3D_INTEL as INTEL};
 
-use crate::kmod::{gate_of, Gate};
+use super::gpu3d;
 use crate::sync::SpinLock;
 
 /// Bits of GPU virtual address in an address space (a 4-level PPGTT).
 pub const VA_BITS: u32 = 48;
 const PAGE: u64 = 4096;
-
-struct ModuleGpu {
-    ops: GpuOps,
-    ctx: usize,
-    gate: Arc<Gate>,
-}
-
-static GPU: SpinLock<Option<ModuleGpu>> = SpinLock::new(None);
-
-pub(super) unsafe fn register(ops: *const GpuOps, ctx: *mut c_void) -> bool {
-    if ops.is_null() || unsafe { (*ops).size } < core::mem::size_of::<GpuOps>() {
-        crate::println!("ddk: gpu_register: operations table missing or too small");
-        return false;
-    }
-    let ops = unsafe { core::ptr::read(ops) };
-    let Some(gate) = gate_of(ops.submit as usize) else {
-        crate::println!("ddk: gpu_register: the table is not a module's");
-        return false;
-    };
-    let mut g = GPU.lock();
-    if g.is_some() {
-        crate::println!("ddk: gpu_register: a GPU is registered already");
-        return false;
-    }
-    *g = Some(ModuleGpu { ops, ctx: ctx as usize, gate });
-    crate::println!("ddk: module GPU");
-    true
-}
-
-pub(super) fn detach_owner(id: u32) {
-    let mut g = GPU.lock();
-    if g.as_ref().is_some_and(|m| m.gate.id == id) {
-        *g = None;
-        crate::println!("ddk: module GPU removed");
-    }
-}
-
-/// Call `f` with the driver's table and context, inside its gate (not
-/// holding the lock: the module may wait).
-fn with<T>(f: impl FnOnce(&GpuOps, *mut c_void) -> T) -> Option<T> {
-    let (ops, ctx, gate) = {
-        let g = GPU.lock();
-        let m = g.as_ref()?;
-        (m.ops, m.ctx, m.gate.clone())
-    };
-    let _p = gate.enter()?;
-    Some(f(&ops, ctx as *mut c_void))
-}
-
-/// [`with`] from the timer interrupt: nothing if the lock is busy.
-fn try_with<T>(f: impl FnOnce(&GpuOps, *mut c_void) -> T) -> Option<T> {
-    let g = GPU.try_lock()?;
-    let m = g.as_ref()?;
-    let _p = m.gate.enter()?;
-    Some(f(&m.ops, m.ctx as *mut c_void))
-}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Error {
@@ -117,88 +58,62 @@ fn result(e: i32) -> Result<(), Error> {
     if e == 0 { Ok(()) } else { Err(Error::from_code(e)) }
 }
 
-/// Whether a module runs a GPU.
+/// Whether the 3D GPU is Intel's.
 pub fn present() -> bool {
-    GPU.lock().is_some()
+    gpu3d::kind() == Some(INTEL)
 }
 
 /// What the GPU is.
 pub fn info() -> Option<GpuInfo> {
-    with(|o, c| {
-        let mut i = GpuInfo::default();
-        unsafe { (o.info)(c, &mut i) };
-        i
-    })
+    gpu3d::query_as::<GpuInfo>(INTEL, rs2_ddk::GPU3D_Q_INTEL_INFO, 0)
 }
 
 /// Whether frames can be shown on the display in place of the
 /// framebuffer ([`flip`]).
 pub fn can_flip() -> bool {
-    info().is_some_and(|i| i.flags & rs2_ddk::GPU_FLIP != 0)
+    present() && gpu3d::flags() & rs2_ddk::GPU3D_F_FLIP != 0
 }
 
 /// The engine's timing and clocks since the last call.
 pub fn take_stats() -> String {
-    with(|o, c| {
-        let mut buf = alloc::vec![0u8; 1024];
-        let n = unsafe { (o.stats)(c, buf.as_mut_ptr(), buf.len()) }.min(buf.len());
-        String::from_utf8_lossy(&buf[..n]).into_owned()
-    })
-    .unwrap_or_default()
-}
-
-/// Timer tick (the boot processor).
-pub fn tick() {
-    if crate::smp::this().index() != 0 {
-        return;
-    }
-    try_with(|o, c| {
-        if let Some(f) = o.tick {
-            unsafe { f(c) }
-        }
-    });
+    if present() { gpu3d::stats() } else { String::new() }
 }
 
 pub fn rps_pin(on: bool) {
-    with(|o, c| unsafe { (o.rps_pin)(c, on) });
+    let _ = gpu3d::control(INTEL, 0, rs2_ddk::GPU3D_C_RPS_PIN, on as u64, &mut []);
 }
 
 /// Whether request `seqno` is done (true without a GPU).
 pub fn done(seqno: u32) -> bool {
-    with(|o, c| unsafe { (o.done)(c, seqno) }).unwrap_or(true)
+    !present() || gpu3d::fence_done(seqno as u64)
 }
 
 /// Wait up to `ms` (u64::MAX: forever) for request `seqno`: Ok(true) when
 /// done, Ok(false) when the time ran out.
 pub fn wait_for(seqno: u32, ms: u64) -> Result<bool, Error> {
-    with(|o, c| {
-        let mut d = false;
-        result(unsafe { (o.wait)(c, seqno, ms, &mut d) }).map(|()| d)
-    })
-    .unwrap_or(Err(Error::NoGpu))
+    if !present() {
+        return Err(Error::NoGpu);
+    }
+    gpu3d::fence_wait(seqno as u64, ms).map_err(Error::from_code)
 }
 
 /// The last request done.
 pub fn last_seqno() -> u32 {
-    with(|o, c| unsafe { (o.last_seqno)(c, false) }).unwrap_or(0)
+    if present() { gpu3d::last_fence(false) as u32 } else { 0 }
 }
 
 /// The last request submitted.
 pub fn last_seqno_submitted() -> u32 {
-    with(|o, c| unsafe { (o.last_seqno)(c, true) }).unwrap_or(0)
+    if present() { gpu3d::last_fence(true) as u32 } else { 0 }
 }
 
 pub fn resets() -> u32 {
-    with(|o, c| unsafe { (o.resets)(c) }).unwrap_or(0)
+    gpu3d::query_as::<u32>(INTEL, rs2_ddk::GPU3D_Q_RESETS, 0).unwrap_or(0)
 }
 
 /// The render engine's timestamp counter.
 pub fn timestamp() -> Option<u64> {
-    with(|o, c| {
-        let mut t = 0;
-        unsafe { (o.timestamp)(c, &mut t) }.then_some(t)
-    })
-    .flatten()
+    gpu3d::query_as::<u64>(INTEL, rs2_ddk::GPU3D_Q_TIMESTAMP, 0)
 }
 
 /// The commands that run a batch buffer at `va` in the context's address
@@ -214,11 +129,8 @@ pub fn bb_start(va: u64) -> [u32; 6] {
 
 /// Queue `body` in context `ctx`; its sequence number.
 pub fn submit_to(ctx: u32, body: &[u32]) -> Result<u32, Error> {
-    with(|o, c| {
-        let mut s = 0;
-        result(unsafe { (o.submit)(c, ctx, body.as_ptr(), body.len(), &mut s) }).map(|()| s)
-    })
-    .unwrap_or(Err(Error::NoGpu))
+    let bytes = unsafe { core::slice::from_raw_parts(body.as_ptr() as *const u8, body.len() * 4) };
+    gpu3d::submit(INTEL, 0, Some(ctx as u64), None, bytes).map(|s| s as u32).map_err(Error::from_code)
 }
 
 /// Each context's address space: kept (with what is bound in it) until
@@ -227,18 +139,14 @@ static CONTEXT_VMS: SpinLock<BTreeMap<u32, Arc<Vm>>> = SpinLock::new(BTreeMap::n
 
 /// A context whose batches run in `vm`.
 pub fn context_create(vm: Arc<Vm>) -> Result<u32, Error> {
-    let id = with(|o, c| {
-        let mut id = 0;
-        result(unsafe { (o.context_create)(c, vm.handle as *mut c_void, &mut id) }).map(|()| id)
-    })
-    .unwrap_or(Err(Error::NoGpu))?;
+    let id = gpu3d::create(INTEL, vm.epoch, rs2_ddk::GPU3D_O_CONTEXT, gpu3d::bytes_of(&vm.handle), &[]).map_err(Error::from_code)? as u32;
     CONTEXT_VMS.lock().insert(id, vm);
     Ok(id)
 }
 
 /// Destroy context `ctx` once its requests are done.
 pub fn context_destroy(ctx: u32) -> Result<(), Error> {
-    let r = with(|o, c| result(unsafe { (o.context_destroy)(c, ctx) })).unwrap_or(Err(Error::NoGpu));
+    let r = gpu3d::destroy(INTEL, 0, rs2_ddk::GPU3D_O_CONTEXT, ctx as u64).map_err(Error::from_code);
     if r.is_ok() {
         let vm = CONTEXT_VMS.lock().remove(&ctx);
         drop(vm);
@@ -248,48 +156,35 @@ pub fn context_destroy(ctx: u32) -> Result<(), Error> {
 
 /// Whether context `ctx` was banned for hanging the GPU.
 pub fn context_banned(ctx: u32) -> Option<bool> {
-    match with(|o, c| unsafe { (o.context_banned)(c, ctx) })? {
-        -1 => None,
-        b => Some(b != 0),
-    }
+    let mut b = 0u32;
+    gpu3d::control(INTEL, 0, rs2_ddk::GPU3D_C_CONTEXT_BANNED, ctx as u64, gpu3d::bytes_of_mut(&mut b)).ok()?;
+    Some(b != 0)
 }
 
 /// Map pages for the display engine to read; their GPU address.
 pub fn map_scanout(pages: &[u64]) -> Option<u32> {
-    with(|o, c| unsafe { (o.scanout_map)(c, pages.as_ptr(), pages.len()) }).filter(|&a| a != 0)
+    gpu3d::scanout_map(pages).map(|a| a as u32)
 }
 
 /// Undo [`map_scanout`]; the display must no longer read them.
 pub fn unmap_scanout(gpu: u32, pages: usize) {
-    with(|o, c| unsafe { (o.scanout_unmap)(c, gpu, pages) });
+    gpu3d::scanout_unmap(gpu as u64, pages)
 }
 
 /// Page flip: show the frame at `gpu` in place of the framebuffer.
 pub fn flip(gpu: u32, stride: u32, w: u32, h: u32) -> bool {
-    with(|o, c| unsafe { (o.flip)(c, gpu, stride, w, h) }).unwrap_or(false)
-}
-
-/// The framebuffer back after [`flip`]; true if a frame was there.
-pub fn end_flip() -> bool {
-    with(|o, c| unsafe { (o.end_flip)(c, false) }).unwrap_or(false)
-}
-
-/// [`end_flip`] from the timer tick: nothing if the driver is busy.
-pub fn try_end_flip() -> bool {
-    try_with(|o, c| unsafe { (o.end_flip)(c, true) }).unwrap_or(false)
+    gpu3d::flip(gpu as u64, stride, w, h)
 }
 
 /// Wait until the display no longer shows the `bytes` from `gpu` (a
 /// buffer object going); PM repaints if a frame of it was on the screen.
 pub fn release(gpu: u32, bytes: u64) {
-    if with(|o, c| unsafe { (o.flip_release)(c, gpu, bytes) }).unwrap_or(false) {
-        crate::display::post_repaint();
-    }
+    gpu3d::release(gpu as u64, bytes)
 }
 
 /// Page flips so far.
 pub fn flips() -> u64 {
-    with(|o, c| unsafe { (o.flips)(c) }).unwrap_or(0)
+    gpu3d::flips()
 }
 
 /// How a binding is cached.
@@ -342,26 +237,21 @@ impl Bo {
 /// An address space: the driver's, and what the kernel bound in it
 /// (holding each object until it is unbound).
 pub struct Vm {
-    handle: usize,
-    /// The gate of the driver that made it (it frees it).
-    gate: Arc<Gate>,
-    ops: GpuOps,
-    ctx: usize,
+    handle: u64,
+    /// The registration that made it (it frees it; nothing if that one
+    /// has gone).
+    epoch: u32,
     binds: SpinLock<BTreeMap<u64, Arc<Bo>>>,
 }
 
 impl Vm {
     pub fn new() -> Option<Arc<Vm>> {
-        let (ops, ctx, gate) = {
-            let g = GPU.lock();
-            let m = g.as_ref()?;
-            (m.ops, m.ctx, m.gate.clone())
-        };
-        let handle = {
-            let _p = gate.enter()?;
-            unsafe { (ops.vm_create)(ctx as *mut c_void) as usize }
-        };
-        (handle != 0).then(|| Arc::new(Vm { handle, gate, ops, ctx, binds: SpinLock::new(BTreeMap::new()) }))
+        if !present() {
+            return None;
+        }
+        let epoch = gpu3d::generation();
+        let handle = gpu3d::create(INTEL, epoch, rs2_ddk::GPU3D_O_VM, &[], &[]).ok()?;
+        (handle != 0).then(|| Arc::new(Vm { handle, epoch, binds: SpinLock::new(BTreeMap::new()) }))
     }
 
     /// Bind all of `bo` at `va`. The GPU sees it from the next request.
@@ -376,9 +266,9 @@ impl Vm {
                 return Err(Error::Busy);
             }
         }
-        let _p = self.gate.enter().ok_or(Error::NoGpu)?;
         let pages = bo.page_list();
-        result(unsafe { (self.ops.vm_bind)(self.ctx as *mut c_void, self.handle as *mut c_void, va, pages.as_ptr(), pages.len(), cache.code()) })?;
+        let mut arg = rs2_ddk::Gpu3dBind { va, pages: pages.as_ptr(), n: pages.len(), cache: cache.code(), _reserved: 0 };
+        gpu3d::control(INTEL, self.epoch, rs2_ddk::GPU3D_C_VM_BIND, self.handle, gpu3d::bytes_of_mut(&mut arg)).map_err(Error::from_code)?;
         b.insert(va, bo.clone());
         Ok(())
     }
@@ -389,9 +279,8 @@ impl Vm {
     pub fn unbind(&self, va: u64) -> Option<Arc<Bo>> {
         let mut b = self.binds.lock();
         let bo = b.remove(&va)?;
-        if let Some(_p) = self.gate.enter() {
-            unsafe { (self.ops.vm_unbind)(self.ctx as *mut c_void, self.handle as *mut c_void, va) };
-        }
+        let mut at = va;
+        let _ = gpu3d::control(INTEL, self.epoch, rs2_ddk::GPU3D_C_VM_UNBIND, self.handle, gpu3d::bytes_of_mut(&mut at));
         Some(bo)
     }
 
@@ -412,8 +301,6 @@ impl Drop for Vm {
     fn drop(&mut self) {
         // The driver's tables go with it (contexts made on it hold their
         // own reference); the objects bound go with `binds`.
-        if let Some(_p) = self.gate.enter() {
-            unsafe { (self.ops.vm_destroy)(self.ctx as *mut c_void, self.handle as *mut c_void) };
-        }
+        let _ = gpu3d::destroy(INTEL, self.epoch, rs2_ddk::GPU3D_O_VM, self.handle);
     }
 }

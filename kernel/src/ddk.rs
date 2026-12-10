@@ -15,9 +15,10 @@ use core::alloc::Layout;
 use core::ffi::c_void;
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use rs2_ddk::{AudioInOps, AudioOutOps, BlockOps, DisplayOps, GpuOps, InputOps, IrqHandler, IrqInfo, NicOps, PciDevice, RxSink, ThreadEntry, WlanBss, WlanKey, WlanOps, WlanResult};
+use rs2_ddk::{AudioInOps, AudioOutOps, BlockOps, DisplayOps, InputOps, IrqHandler, IrqInfo, NicOps, PciDevice, RxSink, ThreadEntry, WlanBss, WlanKey, WlanOps, WlanResult};
 
 pub mod gpu;
+pub mod gpu3d;
 pub mod chardev;
 pub mod entropy;
 pub mod svga3d;
@@ -100,15 +101,16 @@ exports! {
     ddk_tsc_per_ms,
     ddk_free_pages,
     ddk_display_set_mode,
-    ddk_gpu_register,
     ddk_file_read,
     ddk_wlan_register,
     ddk_wlan_kick,
     ddk_wlan_log,
-    ddk_svga3d_register,
     ddk_display_framebuffer,
     ddk_chardev_register,
     ddk_entropy_register,
+    ddk_gpu3d_register,
+    ddk_gpu3d_signal,
+    ddk_display_host_size_changed,
 }
 
 /// The address of export `name`, for the module loader.
@@ -1048,15 +1050,22 @@ extern "C" fn ddk_display_set_mode(width: u32, height: u32) -> bool {
     crate::display::set_mode(width, height)
 }
 
-unsafe extern "C" fn ddk_gpu_register(ops: *const GpuOps, ctx: *mut c_void) -> bool {
-    unsafe { gpu::register(ops, ctx) }
+unsafe extern "C" fn ddk_gpu3d_register(ops: *const rs2_ddk::Gpu3dOps, ctx: *mut c_void) -> bool {
+    unsafe { gpu3d::register(ops, ctx) }
+}
+
+extern "C" fn ddk_gpu3d_signal() {
+    gpu3d::wake_waiters();
+}
+
+extern "C" fn ddk_display_host_size_changed() {
+    crate::display::host_size_changed();
 }
 
 /// The module with gate `id` is being unloaded: its display driver and
 /// input devices go (the screen keeps the framebuffer it has).
 pub fn detach_owner(id: u32) {
-    gpu::detach_owner(id);
-    svga3d::detach_owner(id);
+    gpu3d::detach_owner(id);
     chardev::detach_owner(id);
     entropy::detach_owner(id);
     let mut d = DISPLAY.lock();
@@ -1313,10 +1322,6 @@ unsafe extern "C" fn ddk_display_framebuffer(fb: *const rs2_ddk::Framebuffer) ->
         stride: fb.stride,
         format: fb.format,
     })
-}
-
-unsafe extern "C" fn ddk_svga3d_register(ops: *const rs2_ddk::Svga3dOps, ctx: *mut c_void) -> bool {
-    unsafe { svga3d::register(ops, ctx) }
 }
 
 unsafe extern "C" fn ddk_chardev_register(name: *const u8, len: usize, ops: *const rs2_ddk::CharOps, ctx: *mut c_void) -> bool {
