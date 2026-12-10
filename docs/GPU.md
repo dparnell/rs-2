@@ -10,7 +10,8 @@ projects, and the order to build them in.
 
 Both display drivers show 2D only:
 
-- virtio-gpu (`kernel/src/drivers/virtio/gpu.rs`) makes one 2D resource
+- virtio-gpu (the module `VIOGPU.KMD`, `modules/viogpu`; built into the
+  kernel until December 2026) makes one 2D resource
   backed by guest RAM and copies the damaged rectangles to the host with
   TRANSFER_TO_HOST_2D and RESOURCE_FLUSH on the timer tick.
   It also has virgl 3D for programs (contexts, 3D resources, fenced
@@ -449,7 +450,9 @@ fallback when there is no GPU driver.
   (work/qemu-spice.sock) and uses UTM's QEMU on macOS; `RS2_QEMU` names
   another binary (on Linux the distribution's QEMU with `-display
   sdl,gl=on` would do). UTM's device has `venus=off`, `blob=off` by default.
-- **Kernel driver** (`kernel/src/drivers/virtio/gpu.rs`): takes
+- **Driver** (`modules/viogpu`, `VIOGPU.KMD` since 10 December 2026,
+  on the DDK's display class and its 3D class, docs/MODULES.md "3D
+  acceleration"; before that `kernel/src/drivers/virtio/gpu.rs`): takes
   VIRTIO_GPU_F_VIRGL and F_CONTEXT_INIT when offered, reads the capability
   sets (GET_CAPSET_INFO at attach, GET_CAPSET on demand), and has
   CTX_CREATE (with a capability set when context types are there),
@@ -468,7 +471,7 @@ fallback when there is no GPU driver.
   interrupt collects what came back, unless a thread is in the driver
   (`try_lock`; that thread collects instead). Every fence collected, and
   every syncobj signalled from the CPU, wakes the GPU waiters
-  (`gpu::wake_waiters`). WAIT, GEM_CLOSE's wait, SCANOUT's wait and
+  (`ddk::gpu3d::wake_waiters`; the module calls `ddk_gpu3d_signal`). WAIT, GEM_CLOSE's wait, SCANOUT's wait and
   syncobj waits (SYNCOBJ_WAIT, an EXECBUFFER's in-syncobjs) sleep until
   then, re-checking every 20 ms in case an interrupt is lost. A fence
   wait polls the device 200 times first, because a frame's copy often
@@ -479,7 +482,9 @@ fallback when there is no GPU driver.
   once, **339** polling briefly then sleeping. Full-screen cube about 430
   either way; the 400-cube scene 152 → **207** (the waits no longer take
   the CPU from the emulated guest).
-- **The interface** (`kernel/src/api/gpu.rs`, RS2API 710-712):
+- **The interface** (`kernel/src/api/gpu.rs`, RS2API 710-712, which
+  since DDK 2.0 also hands out Intel's and VMware's handles,
+  `api/gpu3d.rs`; this file's are the virgl ones, through `ddk::virgl`):
   `Rs2GpuOpen(&hgpu)`, `Rs2GpuClose(hgpu)` and `Rs2GpuIoctl(hgpu,
   request, arg)`, callable from 64-bit and 32-bit code. A handle is what
   an open DRM file is on Linux: one host context (made on first use, or
@@ -896,7 +901,8 @@ framebuffer.
 **Program interface (build 1793; SVGA64 passes on Workstation Pro, 0 failures).**
 `kernel/src/drivers/svga3d.rs` now keeps the DX path up for programs and
 `kernel/src/api/svga.rs` exposes it as RS2API 713-715 (Rs2SvgaOpen,
-Rs2SvgaClose, Rs2SvgaIoctl), with vmwgfx's request numbers and
+Rs2SvgaClose, Rs2SvgaIoctl; since DDK 2.0 the same calls as
+Rs2GpuOpen/Close/Ioctl, 710-712, which open whichever GPU there is), with vmwgfx's request numbers and
 structures, so that Mesa's `winsys/svga/drm` can sit on it:
 - GET_PARAM, GET_3D_CAP (the device capabilities, guest-backed form),
   ALLOC_DMABUF/UNREF_DMABUF (guest pages and a MOB over them; the handle

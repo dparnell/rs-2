@@ -22,7 +22,10 @@ driver is `VBOX.KMD` ([below](#character-devices)), and virtio-input is
 virtio-rng is `VIORNG.KMD` ([below](#entropy-sources)), and
 virtio-console is `VIOCON.KMD` on the character device class
 ([below](#virtio-console)), and virtio-net is `VIONET.KMD`
-([below](#virtio-net)). December 2026.
+([below](#virtio-net)). DDK 2.0 gives every 3D driver one class
+([3D acceleration](#3d-acceleration)): IGFX and SVGA register there, and
+virtio-gpu, with virgl, is `VIOGPU.KMD` ([below](#virtio-gpu)).
+December 2026.
 
 Before this work every hardware driver was compiled into the kernel (`kernel/src/drivers/`,
 about 4.7 MB of code and read-only data in the release build together with the
@@ -543,22 +546,56 @@ VIONET.KMD` (`eth0: link down`) and `KMOD LOAD`, eth0 takes the adapter
 back with its lease and the same test passes. Link changes from the
 host (`set_link`) were not tried.
 
+### virtio-gpu
+
+`modules/viogpu` builds `VIOGPU.KMD`, the driver that was
+`kernel/src/drivers/virtio/gpu.rs`, on the display class (2D) and the
+3D class of DDK 2.0 (virgl, [3D acceleration](#3d-acceleration)). It
+matches 1af4:1050 (`virtio-vga`, `virtio-gpu-pci`, the `-gl` variants);
+the module-side transport gains `Device::shared_memory` (the
+host-visible region blob resources are mapped into).
+
+- **2D**: the framebuffer is a 2D resource backed by one contiguous
+  block of RAM. The kernel's damaged rectangles reach `update` from the
+  timer, and each becomes a TRANSFER_TO_HOST_2D and a RESOURCE_FLUSH
+  queued without waiting from a page of slot pairs (false, so the kernel
+  keeps the rest, while no pair is free). A mode reuses the backing when
+  it fits, else gets a new one; the old one is freed at the next switch,
+  as the kernel moves the screens after `set_mode` returns. PM's area is
+  the backing. The first mode is `video=`, else the firmware's size,
+  else the host's preferred one; the module shows it and hands it to the
+  kernel with `ddk_display_framebuffer` before it registers (with
+  `virtio-gpu-pci` the firmware had no framebuffer, and the screens
+  start then). The hardware cursor uses the cursor queue. A thread looks
+  for VIRTIO_GPU_EVENT_DISPLAY twice a second and calls
+  `ddk_display_host_size_changed` (DDK 2.0), which has PM take the
+  host's new size.
+- **3D**: contexts, 3D and blob resources (`GPU3D_O_*`), attach,
+  MAP_BLOB, transfers (`GPU3D_C_*`) and SUBMIT_3D, all fenced on one
+  timeline. The control queue's interrupt collects returned commands
+  and calls `ddk_gpu3d_signal`, so the kernel's waiters sleep
+  (`GPU3D_F_FENCE_IRQ`); without an interrupt they poll `fence_done`,
+  which collects. A full-screen frame is a flip: the resource goes on
+  scanout 0 until the kernel ends it.
+- **Unloading** resets the device; on `virtio-vga` the screens go back
+  to the firmware's framebuffer (the VGA side), on `virtio-gpu-pci`
+  they keep drawing into the backing, which is then never freed.
+  Programs' handles from before answer ERROR_INVALID_HANDLE.
+
+Tested under QEMU: the desktop on `--virtio-gpu` and
+`--virtio-gpu-pci`; on `--virtio-gpu-gl` VIRGL64 (all checks) and
+GLDEMO64 `/SELFTEST` with MSI-X and with `nomsi` (INTx); GLDEMO64
+`/BENCH /FULL` 436 fps for the cube through flips (427 built in); `KMOD
+UNLOAD VIOGPU.KMD` and `KMOD LOAD` from a text session. Blob resources
+and context types were not tried (UTM's QEMU offers neither).
+
 ### What stays built in
 
 The other virtio types stay in the kernel, on its own transport (which
-also drives legacy 0.9.5 devices):
-
-- **block** and **SCSI**: boot disks (`--boot-virtio`; Proxmox and cloud
-  VMs boot from them), so they stay for `rs2nomod`, as AHCI, NVMe and
-  PVSCSI do; SCSI also shares `drivers/scsi.rs` with PVSCSI, MPT and USB
-  storage.
-- **GPU**: besides the 2D display (which the display class could carry)
-  it is the virgl 3D device behind `api/gpu.rs` (contexts and capability
-  sets, 3D and blob resources mapped into programs, fenced transfers and
-  submissions, 3D scanout) and the hardware cursor. The DDK's GPU class
-  is shaped for Intel's engine (address spaces, seqnos, page flips); a
-  module would need a virgl class of its own, about 25 operations, for a
-  device only QEMU with virglrenderer offers.
+also drives legacy 0.9.5 devices): **block** and **SCSI**, which are
+boot disks (`--boot-virtio`; Proxmox and cloud VMs boot from them), so
+they stay for `rs2nomod`, as AHCI, NVMe and PVSCSI do; SCSI also shares
+`drivers/scsi.rs` with PVSCSI, MPT and USB storage.
 
 ## GPUs
 
@@ -569,7 +606,9 @@ GPU memory, the display engine and the self-tests of docs/GPU.md
 class 3) and declines anything that is not on bus 0 or not a Gen9 part,
 and leaves the GPU to the firmware with `noigfx`.
 
-**The GPU class.** `ddk_gpu_register(GpuOps, ctx)` hands the kernel a
+**The GPU class.** (Since DDK 2.0 the Intel part of the 3D class,
+[3D acceleration](#3d-acceleration); `rs2_ddk::gpu::register` adapts
+the same trait to it.) `ddk_gpu_register(GpuOps, ctx)` handed the kernel a
 render engine for its i915 interface (`api::gpu_i915`, which Mesa's iris
 and anv use). `GpuOps` is what that interface needs of a driver: the
 device's description (`GpuInfo`: IDs, slices, subslices, EUs, GTT size,
@@ -618,6 +657,78 @@ boot and `igfxmemtest` passes in it (binding, walking, overlaps,
 unbinding, everything freed); `BGA.KMD` built for DDK 1.4 still
 registers, and the new one switches modes with `VIDEO=1280x800`. The
 GPU itself is tested on the Surface Pro 4 (`igfxtest`, Mesa's demos).
+
+## 3D acceleration
+
+DDK 2.0 (54 exports) gives every 3D driver the same kernel interface:
+`ddk_gpu3d_register(Gpu3dOps, ctx)` replaces DDK 1.5's
+`ddk_gpu_register` and 1.7's `ddk_svga3d_register`. The major version
+changes because those two exports are gone, so a 1.x module is refused
+and every module is rebuilt. One GPU is registered at a time.
+
+`Gpu3dOps` has a shared core and a vendor part:
+
+- **Shared core.** `kind` (`GPU3D_INTEL`, `GPU3D_VMWARE`,
+  `GPU3D_VIRGL`), `flags` (`GPU3D_F_FLIP`: frames can be shown in place
+  of the framebuffer; `GPU3D_F_FENCE_IRQ`: the driver calls
+  `ddk_gpu3d_signal` when fences signal). Then `submit` (commands in a
+  context, on a ring; returns a fence), fences on one timeline
+  (`fence_done`, `fence_wait`, `last_fence`), flips (`scanout_map`,
+  `scanout_unmap`, `flip`, `end_flip`, `flip_release`, `flips`),
+  `stats`, and a `tick` from the timer.
+- **Vendor part.** Three generic operations whose meaning depends on the
+  vendor:
+  - `query(what, arg)`: facts, `GPU3D_Q_*`. Intel's `GpuInfo`, resets,
+    timestamp; VMware's `Svga3dInfo` and device caps; virgl's
+    `VirglInfo`, capability sets, one capability set's data; the
+    resource shown by a flip.
+  - `create(kind, descriptor, pages)` and `destroy(kind, id)`: objects,
+    `GPU3D_O_*`. Contexts (all three), Intel address spaces, VMware MOBs
+    and surfaces, virgl 3D and blob resources. Each has a `repr(C)`
+    descriptor (`Svga3dSurfaceCreate`, `VirglContext`,
+    `VirglResource`, `VirglBlob`, ...).
+  - `control(op, id, arg)`: operations on them, `GPU3D_C_*`. Binding
+    pages into an address space (`Gpu3dBind`), whether a context is
+    banned, unbinding a surface, attaching a resource to a context,
+    MAP_BLOB, fenced transfers (`VirglTransfer`, which returns its
+    fence).
+
+  Errors are `GPU_E_*` (DDK 2.0 adds `REFUSED`, `TIMEOUT` and
+  `NOT_SUPPORTED`).
+
+The module side keeps the vendor traits: `rs2_ddk::gpu::Gpu` (Intel)
+and `rs2_ddk::svga3d::Svga3d` (VMware) are unchanged, and their
+`register` adapts them to `rs2_ddk::gpu3d::Gpu3d`, so IGFX and SVGA did
+not change. VIOGPU implements `Gpu3d` directly.
+
+In the kernel, `ddk/gpu3d.rs` is the registry: a generation per
+registration, calls through the module's gate, and the waiting. With
+`GPU3D_F_FENCE_IRQ` a fence wait polls `fence_done` 200 times, then
+sleeps on a wait queue `ddk_gpu3d_signal` wakes, looking again every
+20 ms. Without it the driver's own `fence_wait` runs: Intel's waits on
+its interrupt, VMware's polls. `ddk/gpu.rs` (Intel), `ddk/svga3d.rs`
+(VMware) and `ddk/virgl.rs` are the vendors' views of the class, with
+the names the built-in drivers had.
+
+**Programs** get one interface too. RS2API 710-712 (Rs2GpuOpen,
+Rs2GpuClose, Rs2GpuIoctl, `api/gpu3d.rs`) open whichever GPU is
+registered. The requests stay the vendor's Linux DRM ones, which Mesa's
+winsys for it expects: virtgpu's (`api/gpu.rs`), i915's
+(`api/gpu_i915.rs`) or vmwgfx's (`api/svga.rs`). Handles say whose they
+are: virgl's are below 0x20000000, VMware's from there, Intel's from
+0x40000000. Request 0xF0 GET_DRIVER is the same on every handle: a
+ULONG out, 1 Intel, 2 VMware, 3 virtio-gpu. 713-715 (Rs2SvgaOpen,
+Rs2SvgaClose, Rs2SvgaIoctl) remain as the same calls; 713 opens only a
+VMware GPU. A handle opened under an earlier registration answers
+ERROR_INVALID_HANDLE.
+
+`ddk_display_host_size_changed` (DDK 2.0, for display drivers) tells
+PM the host wants another size (virtio-gpu's display event).
+
+Tested under QEMU: VIOGPU's virgl path ([virtio-gpu](#virtio-gpu)), and
+IGFX and SVGA loading as DDK 2.0 modules. Their 3D paths were not run,
+since QEMU has neither an Intel GPU nor SVGA3D: IGFX needs the Surface,
+SVGA3D needs VMware.
 
 ## WiFi chips
 
@@ -690,7 +801,9 @@ is the module `SVGA.KMD` (`modules/svga`, from the former
   module turns them into FIFO UPDATE commands. `video=` on the command
   line is applied by the module after it registers
   (`rs2_ddk::kernel::set_display_mode`).
-- **SVGA3D**: `ddk_svga3d_register(Svga3dOps, ctx)`, from the module when
+- **SVGA3D** (since DDK 2.0 the VMware part of the 3D class, [3D
+  acceleration](#3d-acceleration), through `rs2_ddk::svga3d::register`,
+  whose trait is unchanged): `ddk_svga3d_register(Svga3dOps, ctx)`, from the module when
   it brings the DX path up (when it takes the adapter over for PM). The
   module owns the device: command buffers and their fences, the object
   tables, MOBs over pages it is given, surfaces and DX contexts (with
@@ -924,14 +1037,15 @@ built-in ones did (DHCP, AUDTEST, audcheck).
 | AHCI, IDE, NVMe | built in | The boot disk: `rs2nomod` must still boot |
 | PVSCSI, MPT (LSI Logic) | built in | Boot disks on VMware and ESXi, and they share `drivers/scsi.rs` with virtio-scsi and USB storage. A module could carry them (the boot loader preloads `\RS2\MODULES`), but `rs2nomod` would then lose the boot disk |
 | xHCI, hubs, HID, USB storage and network | built in | USB keyboards and mice are the only input on machines like the Surface; boot sticks; about 3,900 lines that share state |
-| virtio (block, SCSI, GPU) | built in | Block and SCSI are boot disks; GPU is the virgl 3D device behind `api/gpu.rs`, which no DDK class covers ([What stays built in](#what-stays-built-in)) |
+| virtio (block, SCSI) | built in | Boot disks ([What stays built in](#what-stays-built-in)) |
+| virtio-gpu | `VIOGPU.KMD` | The display class for 2D and the 3D class of DDK 2.0 for virgl ([virtio-gpu](#virtio-gpu)); the firmware's framebuffer remains under `rs2nomod` (none with `virtio-gpu-pci`) |
 | virtio-net | `VIONET.KMD` | The network class ([virtio-net](#virtio-net)) |
 | virtio-input | `VIOINPUT.KMD` | The input class, with the DDK's module-side virtio transport ([virtio-input](#virtio-input)); PS/2 remains under `rs2nomod` |
 | virtio-rng | `VIORNG.KMD` | The entropy class of DDK 1.10 ([Entropy sources](#entropy-sources)); RDRAND remains under `rs2nomod` |
 | virtio-console | `VIOCON.KMD` | The character device class serves `\DEV\VIOCON$`, `\DEV\VDAGENT$` and `\DEV\QEMUGA$` ([virtio-console](#virtio-console)); under `rs2nomod` the guest agents have no port |
 | Floppy | built in | Not a PCI function (the registry offers only those), and tied into the diskette `DosDevIOCtl`s and removable-media file system |
 | VMware mouse (backdoor) | built in | No PCI function; polled by `mouse.rs` |
-| VMware SVGA II (+ SVGA3D) | `SVGA.KMD` | The display class for modes, cursor and damage; the SVGA3D class of DDK 1.7 for the device behind RS2API 713-715 ([VMware SVGA II](#vmware-svga-ii)), whose handles stay in `api/svga.rs` |
+| VMware SVGA II (+ SVGA3D) | `SVGA.KMD` | The display class for modes, cursor and damage; the 3D class (DDK 1.7's SVGA3D class until 2.0) for the device behind RS2API 710-712 ([VMware SVGA II](#vmware-svga-ii)), whose handles stay in `api/svga.rs` |
 | VirtualBox VMMDev | `VBOX.KMD` | The character device class of DDK 1.8 serves `\DEV\VBOXGST$` and its clipboard `DosDevIOCtl`s ([Character devices](#character-devices)) |
 | Marvell Wi-Fi (`mwifiex`) | `MWIFIEX.KMD` | The WLAN class of DDK 1.6 ([WiFi chips](#wifi-chips)); the WPA supplicant and connection manager stay in `net::wlan` |
 
