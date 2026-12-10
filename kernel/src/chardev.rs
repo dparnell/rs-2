@@ -669,15 +669,17 @@ fn rdrand() -> Option<u64> {
     None
 }
 
-/// Whether RANDOM$ has a source: virtio-rng, or the CPU's RDRAND.
+/// Whether RANDOM$ has a source: a module's (virtio-rng, VIORNG.KMD), or
+/// the CPU's RDRAND.
 pub fn random_present() -> bool {
-    crate::drivers::virtio::rng::present() || has_rdrand()
+    crate::ddk::entropy::present() || has_rdrand()
 }
 
-/// Kernel entropy: `buf` filled from virtio-rng, the rest from RDRAND.
+/// Kernel entropy: `buf` filled from the module sources, the rest from
+/// RDRAND.
 /// Returns how many bytes could be produced.
 pub fn random_fill(buf: &mut [u8]) -> usize {
-    let mut n = crate::drivers::virtio::rng::fill(buf);
+    let mut n = crate::ddk::entropy::fill(buf);
     if n < buf.len() && has_rdrand() {
         while n < buf.len() {
             let Some(v) = rdrand() else { break };

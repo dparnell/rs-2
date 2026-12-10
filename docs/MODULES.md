@@ -18,7 +18,8 @@ with the WLAN class of DDK 1.6 the Surface's Marvell WiFi driver is
 with the character device class of DDK 1.8 VirtualBox's VMMDev
 driver is `VBOX.KMD` ([below](#character-devices)), and virtio-input is
 `VIOINPUT.KMD` over the DDK's module-side virtio transport
-([below](#virtio-input)). December 2026.
+([below](#virtio-input)), and with the entropy class of DDK 1.10
+virtio-rng is `VIORNG.KMD` ([below](#entropy-sources)). December 2026.
 
 Before this work every hardware driver was compiled into the kernel (`kernel/src/drivers/`,
 about 4.7 MB of code and read-only data in the release build together with the
@@ -460,6 +461,34 @@ keyboard and tablet positions arrive; `KMOD UNLOAD VIOINPUT.KMD` stops
 the three devices (QEMU then sends keys to the PS/2 keyboard) and `KMOD
 LOAD` starts them again on new vectors.
 
+### Entropy sources
+
+DDK 1.10 (53 exports) adds `ddk_entropy_register(EntropyOps, ctx)`:
+`EntropyOps { size, fill(ctx, buf, len) -> bytes }`, called from thread
+context and allowed to wait for the device (seconds at most). The
+kernel's `chardev::random_fill`, behind `\DEV\RANDOM$`, the keychain,
+WPA and SMB, takes bytes from the module sources first and the rest from
+RDRAND; `random_present` is true with either. On unloading the module's
+sources go; a call in flight runs to its end first, as for every class.
+The Rust side is `rs2_ddk::entropy::{Source, register}`.
+
+`modules/viorng` builds `VIORNG.KMD`, the driver that was
+`kernel/src/drivers/virtio/rng.rs`, over the same module-side virtio
+transport as VIOINPUT. It matches the modern ID 1af4:1044 and the
+transitional 1af4:1005 QEMU gives the device on a PCI (not PCIe) bus,
+which the transport drives through its modern capabilities (a device
+with modern registers turned off is declined and the kernel logs that
+VIORNG.KMD is not loaded). A request of up to 4 KB waits on an event the
+interrupt signals (MSI-X, else INTx), or polls every millisecond without
+one; a request not answered in 5 seconds turns the source off, since its
+buffer may still be written.
+
+Tested under QEMU with `--virtio-rng`: `APITEST RANDOM` reads 64 KB of
+`\DEV\RANDOM$` (16 device requests; all 256 byte values appear) and two
+16-byte reads that differ, with MSI-X and with `nomsi` (INTx). After
+`KMOD UNLOAD VIORNG.KMD` the same test passes on RDRAND alone, and
+`KMOD LOAD` brings the device back.
+
 ## GPUs
 
 DDK 1.5 (45 exports) moves the Intel Gen9 driver out of the kernel:
@@ -824,8 +853,9 @@ built-in ones did (DHCP, AUDTEST, audcheck).
 | AHCI, IDE, NVMe | built in | The boot disk: `rs2nomod` must still boot |
 | PVSCSI, MPT (LSI Logic) | built in | Boot disks on VMware and ESXi, and they share `drivers/scsi.rs` with virtio-scsi and USB storage. A module could carry them (the boot loader preloads `\RS2\MODULES`), but `rs2nomod` would then lose the boot disk |
 | xHCI, hubs, HID, USB storage and network | built in | USB keyboards and mice are the only input on machines like the Surface; boot sticks; about 3,900 lines that share state |
-| virtio (block, SCSI, network, GPU, console, RNG) | built in | One transport for all these types; block is a boot disk, and GPU and console are tied into the display and console code |
+| virtio (block, SCSI, network, GPU, console) | built in | One transport for all these types; block is a boot disk, and GPU and console are tied into the display and console code |
 | virtio-input | `VIOINPUT.KMD` | The input class, with the DDK's module-side virtio transport ([virtio-input](#virtio-input)); PS/2 remains under `rs2nomod` |
+| virtio-rng | `VIORNG.KMD` | The entropy class of DDK 1.10 ([Entropy sources](#entropy-sources)); RDRAND remains under `rs2nomod` |
 | Floppy | built in | Not a PCI function (the registry offers only those), and tied into the diskette `DosDevIOCtl`s and removable-media file system |
 | VMware mouse (backdoor) | built in | No PCI function; polled by `mouse.rs` |
 | VMware SVGA II (+ SVGA3D) | `SVGA.KMD` | The display class for modes, cursor and damage; the SVGA3D class of DDK 1.7 for the device behind RS2API 713-715 ([VMware SVGA II](#vmware-svga-ii)), whose handles stay in `api/svga.rs` |

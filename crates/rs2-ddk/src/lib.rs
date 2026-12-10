@@ -33,7 +33,7 @@ extern crate alloc;
 /// Interface version: incompatible changes.
 pub const DDK_MAJOR: u16 = 1;
 /// Interface version: additions.
-pub const DDK_MINOR: u16 = 9;
+pub const DDK_MINOR: u16 = 10;
 
 /// Both version numbers in one word, as [`sig::ddk_version`] returns them.
 pub const fn version_word(major: u16, minor: u16) -> u32 {
@@ -752,6 +752,21 @@ pub struct Svga3dOps {
     pub context_destroy: unsafe extern "C" fn(ctx: *mut c_void, id: u32),
 }
 
+/// An entropy source a module offers (DDK 1.10): a hardware or host
+/// random number generator ([`sig::ddk_entropy_register`]). The kernel
+/// takes its random bytes (`\DEV\RANDOM$`, key generation, WPA nonces)
+/// from the module sources first, then from the CPU's RDRAND.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct EntropyOps {
+    /// `size_of::<EntropyOps>()` of the module's DDK version.
+    pub size: usize,
+    /// Fill up to `len` bytes of `buf` (the kernel's) with random bytes;
+    /// returns how many (0: none now). Thread context: may wait for the
+    /// device, but not for long (seconds at most).
+    pub fill: unsafe extern "C" fn(ctx: *mut c_void, buf: *mut u8, len: usize) -> usize,
+}
+
 /// A character device a module serves (DDK 1.8): `\DEV\NAME`, which
 /// programs open with DosOpen and drive with DosDevIOCtl
 /// ([`sig::ddk_chardev_register`]). Calls come from the program's thread
@@ -1008,6 +1023,9 @@ api! {
     /// good. False if the name is taken (by the kernel or a module) or
     /// not valid.
     fn ddk_chardev_register(name: *const u8, name_len: usize, ops: *const CharOps, ctx: *mut c_void) -> bool;
+    /// DDK 1.10. Offer an entropy source until the module is unloaded.
+    /// `ops` is copied; `ctx` must stay valid for good.
+    fn ddk_entropy_register(ops: *const EntropyOps, ctx: *mut c_void) -> bool;
 }
 
 #[cfg(all(feature = "module", target_os = "none"))]
@@ -1045,6 +1063,7 @@ mod tests {
         assert_eq!(size_of::<Svga3dSurface>(), 56);
         assert_eq!(size_of::<Svga3dOps>(), 12 * 8);
         assert_eq!(size_of::<CharOps>(), CHAR_OPS_SIZE_1_8 + 2 * 8);
+        assert_eq!(size_of::<EntropyOps>(), 2 * 8);
     }
 
     #[test]

@@ -1377,6 +1377,45 @@ pub mod chardev {
     }
 }
 
+/// Entropy sources (DDK 1.10).
+pub mod entropy {
+    use alloc::boxed::Box;
+    use core::ffi::c_void;
+
+    use crate::{sys, EntropyOps};
+
+    /// A random number generator the kernel takes random bytes from.
+    pub trait Source: Send + Sync + 'static {
+        /// Fill as much of `buf` as there is now; returns how many bytes.
+        /// Thread context: may wait for the device (seconds at most).
+        fn fill(&self, buf: &mut [u8]) -> usize;
+    }
+
+    unsafe extern "C" fn fill<S: Source>(c: *mut c_void, p: *mut u8, len: usize) -> usize {
+        if p.is_null() || len == 0 {
+            return 0;
+        }
+        let buf = unsafe { core::slice::from_raw_parts_mut(p, len) };
+        unsafe { &*(c as *const S) }.fill(buf).min(len)
+    }
+
+    /// Offer `source` until the module is unloaded.
+    pub fn register<S: Source>(source: S) -> bool {
+        let ops = EntropyOps { size: core::mem::size_of::<EntropyOps>(), fill: fill::<S> };
+        let ctx = Box::into_raw(Box::new(source)) as *mut c_void;
+        let ok = unsafe { sys::ddk_entropy_register(&ops, ctx) };
+        if ok {
+            unsafe fn free<S>(c: usize) {
+                drop(unsafe { Box::from_raw(c as *mut S) });
+            }
+            crate::module::keep_registered(ctx as usize, free::<S>);
+        } else {
+            drop(unsafe { Box::from_raw(ctx as *mut S) });
+        }
+        ok
+    }
+}
+
 /// The kernel's state (DDK 1.5).
 pub mod kernel {
     use alloc::string::String;

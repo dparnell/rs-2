@@ -4,15 +4,16 @@
 //! `pci` is the transport (modern devices through their vendor
 //! capabilities, legacy 0.9.5 devices through I/O BAR 0), `queue` the
 //! split virtqueue; the device drivers sit on top: block (`blk`), SCSI
-//! host (`scsi`), entropy (`rng`), console (`console`), display (`gpu`,
-//! 2D) and network (`net`). Input devices (keyboards, mice and tablets)
-//! are the module `VIOINPUT.KMD`'s (`modules/vioinput`, with the DDK's
-//! module-side virtio transport).
+//! host (`scsi`), console (`console`), display (`gpu`, 2D) and network
+//! (`net`). Input devices (keyboards, mice and tablets) and entropy
+//! sources are modules, `VIOINPUT.KMD` and `VIORNG.KMD`
+//! (`modules/vioinput`, `modules/viorng`, with the DDK's module-side
+//! virtio transport).
 //!
 //! Interrupts come through MSI-X (PCI INTx cannot be routed without ACPI
 //! _PRT and stays masked): queues set up with `queue_irq` get a vector
 //! whose handler signals the queue's [`Event`](crate::msi::Event). Block,
-//! SCSI, entropy and console requests sleep on it; the console receive
+//! SCSI and console requests sleep on it; the console receive
 //! queue and the network receive queue run their consumer from
 //! the handler (a hook that only uses `try_lock`). Without MSI-X (or with
 //! `nomsi`) used rings are polled as before: requests by the requesting
@@ -26,7 +27,6 @@ pub mod gpu;
 pub mod net;
 pub mod pci;
 pub mod queue;
-pub mod rng;
 pub mod scsi;
 
 use alloc::sync::Arc;
@@ -115,8 +115,9 @@ pub struct Found {
 }
 
 /// Set up every virtio function among `devs`. Disks and optical drives are
-/// returned for the drive letter assignment; entropy and console
-/// devices register themselves. Input devices are left to VIOINPUT.KMD.
+/// returned for the drive letter assignment; console devices register
+/// themselves. Input devices and entropy sources are left to
+/// VIOINPUT.KMD and VIORNG.KMD.
 pub fn probe(devs: &[bus::Device]) -> Found {
     let mut found = Found::default();
     for d in devs {
@@ -134,7 +135,7 @@ pub fn probe(devs: &[bus::Device]) -> Found {
                 }
             }
             TYPE_INPUT => crate::println!("virtio: {}: input devices are VIOINPUT.KMD's, which is not loaded", dev.name()),
-            TYPE_RNG => rng::attach(dev),
+            TYPE_RNG => crate::println!("virtio: {}: entropy sources are VIORNG.KMD's, which is not loaded", dev.name()),
             TYPE_CONSOLE => console::attach(dev),
             TYPE_GPU => gpu::attach(dev),
             TYPE_NET => net::attach(dev),

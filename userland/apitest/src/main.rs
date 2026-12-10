@@ -69,6 +69,9 @@ fn main(s: &Startup) -> u32 {
     if s.args().trim_ascii().eq_ignore_ascii_case(b"ddkchar") || s.args().trim_ascii().eq_ignore_ascii_case(b"ddkchar wait") {
         return ddk_char(s.args().trim_ascii().len() > 7);
     }
+    if s.args().trim_ascii().eq_ignore_ascii_case(b"random") {
+        return random();
+    }
     if s.args().trim_ascii() == b"orphan" {
         return orphan_child();
     }
@@ -1927,6 +1930,40 @@ fn debugging() {
 /// APITEST DDKCHAR [WAIT]: `\DEV\DDKTEST$`, DDKTEST.KMD's character
 /// device (`/CHAR` or `ddktest=char`): an echo IOCtl, or one that waits
 /// until the module is unloaded.
+/// `APITEST random`: read \DEV\RANDOM$ (VIORNG.KMD's entropy source, or
+/// RDRAND): 64 KB (more than one device request), then two short reads
+/// that must differ.
+fn random() -> u32 {
+    unsafe {
+        let (mut h, mut act) = (0, 0);
+        let rc = DosOpen(b"\\DEV\\RANDOM$\0".as_ptr(), &mut h, &mut act, 0, 0, 1, 0x40, null_mut());
+        check("DosOpen \\DEV\\RANDOM$", rc == 0);
+        if rc != 0 {
+            println!("random: DosOpen {rc}");
+            return 1;
+        }
+        let mut big = alloc::vec![0u8; 65536];
+        let mut n = 0u32;
+        let rc = DosRead(h, big.as_mut_ptr(), big.len() as u32, &mut n);
+        // Each byte value about 256 times: none missing.
+        let mut seen = [false; 256];
+        big[..n as usize].iter().for_each(|&b| seen[b as usize] = true);
+        println!("random: read {n} bytes, rc {rc}, {} byte values", seen.iter().filter(|&&x| x).count());
+        check("DosRead 64 KB from RANDOM$", rc == 0 && n == 65536 && seen.iter().all(|&x| x));
+        let (mut a, mut b) = ([0u8; 16], [0u8; 16]);
+        let (mut na, mut nb) = (0u32, 0u32);
+        DosRead(h, a.as_mut_ptr(), 16, &mut na);
+        DosRead(h, b.as_mut_ptr(), 16, &mut nb);
+        let hex = |v: &[u8]| v.iter().map(|x| alloc::format!("{x:02x}")).collect::<alloc::string::String>();
+        println!("random: {} {}", hex(&a), hex(&b));
+        check("two reads differ", na == 16 && nb == 16 && a != b);
+        DosClose(h);
+        let n = FAILS.load(Ordering::Relaxed);
+        println!("random done: {n} failure(s)");
+        n
+    }
+}
+
 fn ddk_char(wait: bool) -> u32 {
     unsafe {
         let (mut h, mut act) = (0, 0);

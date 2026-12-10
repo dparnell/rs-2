@@ -19,6 +19,7 @@ use rs2_ddk::{AudioInOps, AudioOutOps, BlockOps, DisplayOps, GpuOps, InputOps, I
 
 pub mod gpu;
 pub mod chardev;
+pub mod entropy;
 pub mod svga3d;
 
 use crate::drivers::pci;
@@ -107,6 +108,7 @@ exports! {
     ddk_svga3d_register,
     ddk_display_framebuffer,
     ddk_chardev_register,
+    ddk_entropy_register,
 }
 
 /// The address of export `name`, for the module loader.
@@ -1056,6 +1058,7 @@ pub fn detach_owner(id: u32) {
     gpu::detach_owner(id);
     svga3d::detach_owner(id);
     chardev::detach_owner(id);
+    entropy::detach_owner(id);
     let mut d = DISPLAY.lock();
     if d.as_ref().is_some_and(|d| d.gate.id == id) {
         *d = None;
@@ -1318,6 +1321,10 @@ unsafe extern "C" fn ddk_svga3d_register(ops: *const rs2_ddk::Svga3dOps, ctx: *m
 
 unsafe extern "C" fn ddk_chardev_register(name: *const u8, len: usize, ops: *const rs2_ddk::CharOps, ctx: *mut c_void) -> bool {
     unsafe { chardev::register(text(name, len), ops, ctx) }
+}
+
+unsafe extern "C" fn ddk_entropy_register(ops: *const rs2_ddk::EntropyOps, ctx: *mut c_void) -> bool {
+    unsafe { entropy::register(ops, ctx) }
 }
 
 unsafe extern "C" fn ddk_wlan_log(p: *const u8, len: usize) {
