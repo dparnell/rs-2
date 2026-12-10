@@ -1,7 +1,7 @@
 //! Networking: the network interface drivers and the TCP/IP stack.
 //!
-//! Drivers (`drivers::usbnet`, and modules such as VIONET.KMD and
-//! E1000.KMD through the DDK) implement [`Nic`]
+//! Drivers (modules such as VIONET.KMD, E1000.KMD and USBNET.KMD,
+//! through the DDK) implement [`Nic`]
 //! and [`register`] their devices while the PCI bus is probed. The
 //! protocol stack is the `tcpip` crate: one [`Stack`] behind a sleeping
 //! lock, with the loopback interface as interface 0 and the NICs as

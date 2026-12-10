@@ -1,5 +1,5 @@
-//! The hardware side of rs2's parallel port driver (kernel `parport.rs`,
-//! docs/PRINTING.md "The parallel port driver"), written over a port I/O
+//! The hardware side of rs2's parallel port driver (`PARPORT.KMD`,
+//! modules/parport; docs/PRINTING.md "The parallel port driver"), written over a port I/O
 //! trait ([`Io`]) so that it runs on the host against a simulated port
 //! (`cargo test -p parport`; QEMU's parallel port is a plain SPP port
 //! with no IEEE 1284 peripheral behind it).

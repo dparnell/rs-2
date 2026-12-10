@@ -764,7 +764,7 @@ fn build() -> Tree {
     }
     // Parallel ports found by probing (PCI cards are PCI functions).
     for i in 0..3 {
-        let Some(f) = crate::parport::info(i).filter(|f| f.pci.is_none()) else { continue };
+        let Some(f) = crate::parport::info(i).filter(|f| !f.pci) else { continue };
         if lpts & (1 << i) == 0 {
             let mut res = alloc::vec![io(f.base, if f.base == 0x3bc { 4 } else { 8 })];
             if f.ecr != 0 {
@@ -800,7 +800,10 @@ fn usb_text(d: &xhci::UsbInfo) -> (&'static str, String, u16, u16) {
     match &d.kind {
         xhci::UsbKind::Hub { ports, usb3 } => ("USBHUB", alloc::format!("USB {} hub, {ports} ports", if *usb3 { 3 } else { 2 }), AS_BASE_RESERVED, 0),
         xhci::UsbKind::Storage => ("USBMSD", s("USB mass storage device"), AS_BASE_MSD, 0x80),
-        xhci::UsbKind::Net => ("USBNET", s("USB Ethernet adapter"), AS_BASE_NETWORK, 1),
+        // USBNET.KMD's CDC Ethernet adapters; other module drivers' devices
+        // by their class.
+        xhci::UsbKind::Module { class: 2 | 0x0a, .. } => ("USBNET", s("USB Ethernet adapter"), AS_BASE_NETWORK, 1),
+        xhci::UsbKind::Module { driver, .. } => ("USBDEV", alloc::format!("USB device ({driver})"), AS_BASE_RESERVED, 0x80),
         xhci::UsbKind::Hid(k) => match k.as_slice() {
             [Hid::Keyboard] => ("USBKBD", s("USB keyboard"), AS_BASE_INPUT, 1),
             [Hid::Mouse] => ("USBMOUSE", s("USB mouse"), AS_BASE_INPUT, 3),

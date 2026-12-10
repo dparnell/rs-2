@@ -428,6 +428,24 @@ pub mod irq {
         let mut info = IrqInfo::default();
         unsafe { sys::ddk_irq_setup(&dev.0, want, handler, ctx, &mut info) }.then_some(info)
     }
+
+    /// DDK 2.1. Deliver ISA interrupt level `level` to `handler(ctx)`:
+    /// false if the kernel uses the level (modules may share one).
+    pub fn setup_isa(level: u8, handler: IrqHandler, ctx: usize) -> bool {
+        unsafe { sys::ddk_isa_irq_setup(level, handler, ctx) }
+    }
+}
+
+/// The ACPI namespace (DDK 2.1).
+pub mod acpi {
+    use crate::{sys, AcpiDevice};
+
+    /// The `index`-th present device whose _HID is `hid`, with the I/O
+    /// ranges and interrupt of its current resources.
+    pub fn device(hid: &str, index: u32) -> Option<AcpiDevice> {
+        let mut out = AcpiDevice::default();
+        unsafe { sys::ddk_acpi_device(hid.as_ptr(), hid.len(), index, &mut out) }.then_some(out)
+    }
 }
 
 // ---------------------------------------------------------------------
@@ -467,13 +485,25 @@ pub mod thread {
         job();
     }
 
-    /// Start a kernel thread running `f`.
     /// The calling thread (one the module started) is asked to end: the
     /// module is being unloaded.
     pub fn stopping() -> bool {
         unsafe { sys::ddk_thread_stopping() }
     }
 
+    /// DDK 2.1. Whether the calling code may sleep (a thread, no spin
+    /// lock held, not an interrupt handler).
+    pub fn may_sleep() -> bool {
+        unsafe { sys::ddk_may_sleep() }
+    }
+
+    /// DDK 2.1. Whether the calling thread (any thread, a program's too)
+    /// was asked to end: long waits give up.
+    pub fn interrupted() -> bool {
+        unsafe { sys::ddk_thread_interrupted() }
+    }
+
+    /// Start a kernel thread running `f`.
     pub fn spawn(name: &str, f: impl FnOnce() + Send + 'static) -> bool {
         let job: Box<Job> = Box::new(Box::new(f));
         let ctx = Box::into_raw(job) as usize;
@@ -2213,4 +2243,251 @@ pub mod wlan {
 #[macro_export]
 macro_rules! wlog {
     ($($arg:tt)*) => { $crate::wlan::log_fmt(format_args!($($arg)*)) };
+}
+
+/// USB function drivers (DDK 2.1): devices the kernel's xHCI driver has
+/// no driver for are offered to [`usb::Driver::probe`].
+pub mod usb {
+    use alloc::boxed::Box;
+    use core::ffi::c_void;
+
+    use crate::{sys, UsbClaim, UsbDeviceInfo, UsbDriverOps};
+
+    /// A USB device a module drives; it stops working once removed.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct Device(pub u64);
+
+    /// Why a control transfer failed.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Error {
+        Stall,
+        Gone,
+        Timeout,
+        Failed,
+    }
+
+    /// A setup packet.
+    #[derive(Clone, Copy, Debug)]
+    pub struct Setup {
+        pub request_type: u8,
+        pub request: u8,
+        pub value: u16,
+        pub index: u16,
+        pub length: u16,
+    }
+
+    impl Setup {
+        pub fn bytes(&self) -> [u8; 8] {
+            let mut b = [0u8; 8];
+            b[0] = self.request_type;
+            b[1] = self.request;
+            b[2..4].copy_from_slice(&self.value.to_le_bytes());
+            b[4..6].copy_from_slice(&self.index.to_le_bytes());
+            b[6..8].copy_from_slice(&self.length.to_le_bytes());
+            b
+        }
+    }
+
+    impl Device {
+        /// A control transfer; `data` is at least `s.length` bytes (at
+        /// most 4096). The bytes moved.
+        pub fn control(&self, s: Setup, data: &mut [u8], timeout_ms: u64) -> Result<usize, Error> {
+            if data.len() < s.length as usize || s.length > 4096 {
+                return Err(Error::Failed);
+            }
+            let r = unsafe { sys::ddk_usb_control(self.0, s.bytes().as_ptr(), data.as_mut_ptr(), timeout_ms) };
+            match r {
+                n if n >= 0 => Ok(n as usize),
+                crate::USB_STALL => Err(Error::Stall),
+                crate::USB_GONE => Err(Error::Gone),
+                crate::USB_TIMEOUT => Err(Error::Timeout),
+                _ => Err(Error::Failed),
+            }
+        }
+
+        /// Start the claimed endpoints (receive transfers of up to
+        /// `rx_size` bytes).
+        pub fn start(&self, rx_size: usize) -> bool {
+            unsafe { sys::ddk_usb_start(self.0, rx_size) }
+        }
+
+        /// Send one bulk-OUT transfer; false if no buffer is free.
+        pub fn send(&self, data: &[u8]) -> bool {
+            unsafe { sys::ddk_usb_send(self.0, data.as_ptr(), data.len()) }
+        }
+
+        /// The oldest received transfer, cut to `buf`; None when none.
+        pub fn recv(&self, buf: &mut [u8]) -> Option<usize> {
+            let n = unsafe { sys::ddk_usb_recv(self.0, buf.as_mut_ptr(), buf.len()) };
+            (n >= 0).then_some(n as usize)
+        }
+    }
+
+    /// What happened on a device ([`Driver::event`]).
+    pub enum Event<'a> {
+        Received,
+        Interrupt(&'a [u8]),
+        Gone,
+    }
+
+    /// A USB driver.
+    pub trait Driver: Send + Sync + 'static {
+        /// Whether to drive this configuration (`config`: its whole
+        /// descriptor); which endpoints. The controller's lock is held,
+        /// maybe in an interrupt: no waiting, no allocating, no USB calls.
+        fn probe(&self, info: &UsbDeviceInfo, config: &[u8]) -> Option<UsbClaim>;
+        /// Set the device up and [`Device::start`] it. Thread context.
+        fn attach(&self, dev: Device, info: &UsbDeviceInfo, config: &[u8]) -> bool;
+        /// Under the controller's lock, maybe in an interrupt: note it.
+        fn event(&self, dev: Device, ev: Event<'_>);
+    }
+
+    unsafe fn slice<'a>(p: *const u8, len: usize) -> &'a [u8] {
+        if p.is_null() || len == 0 { &[] } else { unsafe { core::slice::from_raw_parts(p, len) } }
+    }
+
+    unsafe extern "C" fn probe<D: Driver>(c: *mut c_void, info: *const UsbDeviceInfo, config: *const u8, len: usize, claim: *mut UsbClaim) -> bool {
+        let d = unsafe { &*(c as *const D) };
+        match d.probe(unsafe { &*info }, unsafe { slice(config, len) }) {
+            Some(x) => {
+                unsafe { *claim = x };
+                true
+            }
+            None => false,
+        }
+    }
+
+    unsafe extern "C" fn attach<D: Driver>(c: *mut c_void, dev: u64, info: *const UsbDeviceInfo, config: *const u8, len: usize) -> bool {
+        let d = unsafe { &*(c as *const D) };
+        d.attach(Device(dev), unsafe { &*info }, unsafe { slice(config, len) })
+    }
+
+    unsafe extern "C" fn event<D: Driver>(c: *mut c_void, dev: u64, kind: u32, data: *const u8, len: usize) {
+        let d = unsafe { &*(c as *const D) };
+        let ev = match kind {
+            crate::USB_EVENT_RECEIVED => Event::Received,
+            crate::USB_EVENT_INTERRUPT => Event::Interrupt(unsafe { slice(data, len) }),
+            crate::USB_EVENT_GONE => Event::Gone,
+            _ => return,
+        };
+        d.event(Device(dev), ev);
+    }
+
+    /// Offer USB devices to `driver` until the module is unloaded.
+    pub fn register<D: Driver>(driver: D) -> bool {
+        let ops = UsbDriverOps { size: core::mem::size_of::<UsbDriverOps>(), probe: probe::<D>, attach: attach::<D>, event: event::<D> };
+        let ctx = Box::into_raw(Box::new(driver)) as *mut c_void;
+        let ok = unsafe { sys::ddk_usb_register(&ops, ctx) };
+        if ok {
+            unsafe fn free<D>(c: usize) {
+                drop(unsafe { Box::from_raw(c as *mut D) });
+            }
+            crate::module::keep_registered(ctx as usize, free::<D>);
+        } else {
+            drop(unsafe { Box::from_raw(ctx as *mut D) });
+        }
+        ok
+    }
+}
+
+/// Parallel ports (DDK 2.1): the hardware behind LPT1-LPT3.
+pub mod parport {
+    use alloc::boxed::Box;
+    use alloc::vec::Vec;
+    use core::ffi::c_void;
+
+    use crate::{sys, ParportInfo, ParportOps, ParportWrite};
+
+    /// The ports' hardware; `n` is 0-2. Errors are OS/2 error codes.
+    pub trait Ports: Send + Sync + 'static {
+        fn info(&self, n: usize) -> Option<ParportInfo>;
+        /// Send `data`: (error, bytes sent).
+        fn write(&self, n: usize, data: &[u8], how: &ParportWrite) -> (u32, usize);
+        fn init_printer(&self, n: usize);
+        fn device_id(&self, n: usize) -> Result<Vec<u8>, u32>;
+        fn status(&self, n: usize) -> u8;
+        fn reset_modes(&self, n: usize);
+        /// (bytes sent, acknowledge interrupts).
+        fn counters(&self, n: usize) -> (u64, u64);
+    }
+
+    fn me<'a, P>(c: *mut c_void) -> &'a P {
+        unsafe { &*(c as *const P) }
+    }
+
+    unsafe extern "C" fn info<P: Ports>(c: *mut c_void, n: u32, out: *mut ParportInfo) -> bool {
+        match me::<P>(c).info(n as usize) {
+            Some(i) => {
+                unsafe { *out = i };
+                true
+            }
+            None => false,
+        }
+    }
+
+    unsafe extern "C" fn write<P: Ports>(c: *mut c_void, n: u32, data: *const u8, len: usize, how: *const ParportWrite, done: *mut usize) -> u32 {
+        let data = if data.is_null() || len == 0 { &[][..] } else { unsafe { core::slice::from_raw_parts(data, len) } };
+        let (e, k) = me::<P>(c).write(n as usize, data, unsafe { &*how });
+        unsafe { *done = k.min(len) };
+        e
+    }
+
+    unsafe extern "C" fn init_printer<P: Ports>(c: *mut c_void, n: u32) {
+        me::<P>(c).init_printer(n as usize)
+    }
+
+    unsafe extern "C" fn device_id<P: Ports>(c: *mut c_void, n: u32, buf: *mut u8, cap: usize, len: *mut usize) -> u32 {
+        match me::<P>(c).device_id(n as usize) {
+            Ok(id) => {
+                let k = id.len().min(cap);
+                unsafe {
+                    core::ptr::copy_nonoverlapping(id.as_ptr(), buf, k);
+                    *len = k;
+                }
+                0
+            }
+            Err(e) => e,
+        }
+    }
+
+    unsafe extern "C" fn status<P: Ports>(c: *mut c_void, n: u32) -> u8 {
+        me::<P>(c).status(n as usize)
+    }
+
+    unsafe extern "C" fn reset_modes<P: Ports>(c: *mut c_void, n: u32) {
+        me::<P>(c).reset_modes(n as usize)
+    }
+
+    unsafe extern "C" fn counters<P: Ports>(c: *mut c_void, n: u32, sent: *mut u64, acked: *mut u64) {
+        let (s, a) = me::<P>(c).counters(n as usize);
+        unsafe {
+            *sent = s;
+            *acked = a;
+        }
+    }
+
+    /// Drive the parallel ports until the module is unloaded.
+    pub fn register<P: Ports>(ports: P) -> bool {
+        let ops = ParportOps {
+            size: core::mem::size_of::<ParportOps>(),
+            info: info::<P>,
+            write: write::<P>,
+            init_printer: init_printer::<P>,
+            device_id: device_id::<P>,
+            status: status::<P>,
+            reset_modes: reset_modes::<P>,
+            counters: counters::<P>,
+        };
+        let ctx = Box::into_raw(Box::new(ports)) as *mut c_void;
+        let ok = unsafe { sys::ddk_parport_register(&ops, ctx) };
+        if ok {
+            unsafe fn free<P>(c: usize) {
+                drop(unsafe { Box::from_raw(c as *mut P) });
+            }
+            crate::module::keep_registered(ctx as usize, free::<P>);
+        } else {
+            drop(unsafe { Box::from_raw(ctx as *mut P) });
+        }
+        ok
+    }
 }

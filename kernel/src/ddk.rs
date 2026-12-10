@@ -22,7 +22,9 @@ pub mod gpu3d;
 pub mod virgl;
 pub mod chardev;
 pub mod entropy;
+pub mod parport;
 pub mod svga3d;
+pub mod usb;
 
 use crate::drivers::pci;
 use crate::kmod::{gate_of, Gate};
@@ -112,6 +114,16 @@ exports! {
     ddk_gpu3d_register,
     ddk_gpu3d_signal,
     ddk_display_host_size_changed,
+    ddk_usb_register,
+    ddk_usb_control,
+    ddk_usb_start,
+    ddk_usb_send,
+    ddk_usb_recv,
+    ddk_parport_register,
+    ddk_acpi_device,
+    ddk_isa_irq_setup,
+    ddk_may_sleep,
+    ddk_thread_interrupted,
 }
 
 /// The address of export `name`, for the module loader.
@@ -1062,6 +1074,9 @@ extern "C" fn ddk_display_host_size_changed() {
 /// input devices go (the screen keeps the framebuffer it has).
 pub fn detach_owner(id: u32) {
     gpu3d::detach_owner(id);
+    usb::detach_owner(id);
+    parport::detach_owner(id);
+    isa_detach_owner(id);
     chardev::detach_owner(id);
     entropy::detach_owner(id);
     let mut d = DISPLAY.lock();
@@ -1322,6 +1337,139 @@ unsafe extern "C" fn ddk_display_framebuffer(fb: *const rs2_ddk::Framebuffer) ->
 
 unsafe extern "C" fn ddk_chardev_register(name: *const u8, len: usize, ops: *const rs2_ddk::CharOps, ctx: *mut c_void) -> bool {
     unsafe { chardev::register(text(name, len), ops, ctx) }
+}
+
+unsafe extern "C" fn ddk_parport_register(ops: *const rs2_ddk::ParportOps, ctx: *mut c_void) -> bool {
+    unsafe { parport::register(ops, ctx) }
+}
+
+unsafe extern "C" fn ddk_usb_register(ops: *const rs2_ddk::UsbDriverOps, ctx: *mut c_void) -> bool {
+    unsafe { usb::register(ops, ctx) }
+}
+
+unsafe extern "C" fn ddk_usb_control(dev: u64, setup: *const u8, data: *mut u8, timeout_ms: u64) -> i32 {
+    unsafe { usb::control(dev, setup, data, timeout_ms) }
+}
+
+extern "C" fn ddk_usb_start(dev: u64, rx_size: usize) -> bool {
+    usb::start_endpoints(dev, rx_size)
+}
+
+unsafe extern "C" fn ddk_usb_send(dev: u64, data: *const u8, len: usize) -> bool {
+    unsafe { usb::send(dev, data, len) }
+}
+
+unsafe extern "C" fn ddk_usb_recv(dev: u64, buf: *mut u8, cap: usize) -> isize {
+    unsafe { usb::recv(dev, buf, cap) }
+}
+
+// ACPI.
+
+unsafe extern "C" fn ddk_acpi_device(hid: *const u8, len: usize, index: u32, out: *mut rs2_ddk::AcpiDevice) -> bool {
+    let hid = unsafe { text(hid, len) };
+    let Some(a) = crate::acpi::devices().into_iter().filter(|a| !a.absent && a.hid.eq_ignore_ascii_case(hid)).nth(index as usize) else {
+        return false;
+    };
+    let res = a.crs.as_deref().map(crate::resmgr::crs_resources).unwrap_or_default();
+    let mut d = rs2_ddk::AcpiDevice { irq: rs2_ddk::PARPORT_NO_IRQ, ..Default::default() };
+    for r in &res {
+        match *r {
+            crate::resmgr::Res::Io { base, len, .. } if (d.io_count as usize) < 4 => {
+                d.io_base[d.io_count as usize] = base;
+                d.io_len[d.io_count as usize] = len;
+                d.io_count += 1;
+            }
+            crate::resmgr::Res::Irq { level, .. } if d.irq == rs2_ddk::PARPORT_NO_IRQ && level < 255 => d.irq = level as u8,
+            _ => {}
+        }
+    }
+    if !out.is_null() {
+        unsafe { *out = d };
+    }
+    true
+}
+
+// ISA interrupt levels for modules: each level's module handlers (boxed
+// `ModuleIrq`s, kept for good) behind one kernel handler.
+
+static ISA: [SpinLock<Vec<usize>>; 16] = [const { SpinLock::new(Vec::new()) }; 16];
+/// The level's kernel handler is `isa_entry` (it stays after unloading).
+static ISA_OURS: [AtomicBool; 16] = [const { AtomicBool::new(false) }; 16];
+
+fn isa_dispatch(level: usize) {
+    let hs = ISA[level].lock().clone();
+    for h in hs {
+        module_irq(h);
+    }
+}
+
+fn isa_entry<const N: usize>(_f: &mut crate::arch::idt::TrapFrame) {
+    isa_dispatch(N)
+}
+
+const ISA_ENTRY: [fn(&mut crate::arch::idt::TrapFrame); 16] = [
+    isa_entry::<0>,
+    isa_entry::<1>,
+    isa_entry::<2>,
+    isa_entry::<3>,
+    isa_entry::<4>,
+    isa_entry::<5>,
+    isa_entry::<6>,
+    isa_entry::<7>,
+    isa_entry::<8>,
+    isa_entry::<9>,
+    isa_entry::<10>,
+    isa_entry::<11>,
+    isa_entry::<12>,
+    isa_entry::<13>,
+    isa_entry::<14>,
+    isa_entry::<15>,
+];
+
+unsafe extern "C" fn ddk_isa_irq_setup(level: u8, handler: IrqHandler, ctx: usize) -> bool {
+    if level == 0 || level == 2 || level >= 16 {
+        return false;
+    }
+    let Some(gate) = gate_of(handler as usize) else {
+        crate::println!("ddk: isa_irq_setup: the handler is not in a module");
+        return false;
+    };
+    let l = level as usize;
+    let mut hs = ISA[l].lock();
+    // A level the kernel uses itself (COM ports, the keyboard...) is not
+    // shared; one modules use is.
+    let ours = ISA_OURS[l].load(Ordering::Acquire);
+    if !ours && crate::irq::registered(level) {
+        return false;
+    }
+    let h = Box::into_raw(Box::new(ModuleIrq { handler, ctx, gate })) as usize;
+    hs.push(h);
+    drop(hs);
+    if !ours {
+        ISA_OURS[l].store(true, Ordering::Release);
+        crate::irq::register(level, ISA_ENTRY[l]);
+    }
+    true
+}
+
+/// A module is gone: its ISA handlers stop being called (the boxes stay:
+/// a handler may be running on another CPU).
+fn isa_detach_owner(id: u32) {
+    for l in ISA.iter() {
+        l.lock().retain(|&h| unsafe { &*(h as *const ModuleIrq) }.gate.id != id);
+    }
+}
+
+// The calling thread.
+
+extern "C" fn ddk_may_sleep() -> bool {
+    crate::smp::this().irq_depth.load(Ordering::Relaxed) == 0
+        && crate::sync::held_spin_locks() == 0
+        && crate::task::sched::current_opt().is_some_and(|t| !t.is_idle())
+}
+
+extern "C" fn ddk_thread_interrupted() -> bool {
+    crate::task::sched::current_opt().is_some_and(|t| t.exit_requested())
 }
 
 unsafe extern "C" fn ddk_entropy_register(ops: *const rs2_ddk::EntropyOps, ctx: *mut c_void) -> bool {

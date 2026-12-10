@@ -168,6 +168,7 @@ extern "C" fn kernel_main(info: &'static BootInfo) -> ! {
     // Threads loadable modules asked for during boot.
     ddk::start_threads();
     drivers::hotplug::start();
+    ddk::usb::start_thread();
     session::start();
     acpipm::start(cmdline);
     fs::cache::start();

@@ -23,15 +23,20 @@
 //! speed devices behind a high-speed hub, its transaction translator in
 //! the slot context.
 //!
-//! USB network adapters (CDC ECM and NCM, `usbnet`) run asynchronously
-//! like the HID endpoints: receive buffers stay queued on the bulk-IN
-//! endpoint and completed ones wait for the network thread
-//! ([`net_take`]), which copies them out and queues them again; frames
-//! to send go into transmit buffers on the bulk-OUT endpoint
-//! ([`net_send`]) that their completion frees. A device whose first
-//! configuration has no driver has its other configurations read (QEMU's
-//! usb-net lists RNDIS first, Realtek RTL8153 adapters their vendor
-//! mode).
+//! Configurations none of those drivers takes are offered to the USB
+//! drivers of loadable modules (`crate::ddk::usb`, DDK 2.1; USB Ethernet
+//! is `USBNET.KMD`). The module claims up to a bulk-IN, a bulk-OUT and an
+//! interrupt-IN endpoint; once they are configured its `attach` runs on
+//! a thread and sets the device up through [`func_control`], then starts
+//! the endpoints ([`func_start`]). They run asynchronously like the HID
+//! endpoints: receive buffers stay queued on the bulk-IN endpoint and
+//! completed ones wait for the module ([`func_recv`]), which copies them
+//! out and so queues them again; transfers to send go into transmit
+//! buffers on the bulk-OUT endpoint ([`func_send`]) that their
+//! completion frees; the interrupt-IN endpoint's data goes to the
+//! module's `event` entry as it comes. A device whose first configuration
+//! has no driver has its other configurations read (QEMU's usb-net lists
+//! RNDIS first, Realtek RTL8153 adapters their vendor mode).
 //!
 //! Mass storage transfers are synchronous instead and run in the thread
 //! doing the I/O (`storage`): [`bulk`] and [`control`] queue the TRBs under
@@ -71,15 +76,16 @@ const MAX_HID: usize = 4;
 const REPORT_BUF: usize = 2048;
 const REPORT_MAX: usize = 256;
 const HUB_BUF: usize = REPORT_BUF + MAX_HID * REPORT_MAX;
-/// USB network adapters: the notification endpoint's buffer in the data
-/// page, the receive buffers (of up to NET_RX_MAX_PAGES pages: a frame,
-/// or an NCM transfer block) and the transmit buffers (a page each).
-const NET_INT_BUF: usize = HUB_BUF + 64;
-const NET_INT_MAX: usize = 64;
-const NET_RX_BUFS: usize = 8;
-const NET_RX_MAX_PAGES: usize = 4;
-const NET_TX_BUFS: usize = 16;
-const NET_BUF_PAGES: usize = NET_RX_BUFS * NET_RX_MAX_PAGES + NET_TX_BUFS;
+/// Module-driven functions: the interrupt-IN endpoint's buffer in the
+/// data page, the receive buffers (of up to FUNC_RX_MAX_PAGES pages: a
+/// frame, or an NCM transfer block) and the transmit buffers (a page
+/// each).
+const FUNC_INT_BUF: usize = HUB_BUF + 64;
+const FUNC_INT_MAX: usize = 64;
+const FUNC_RX_BUFS: usize = 8;
+const FUNC_RX_MAX_PAGES: usize = 4;
+const FUNC_TX_BUFS: usize = 16;
+const FUNC_BUF_PAGES: usize = FUNC_RX_BUFS * FUNC_RX_MAX_PAGES + FUNC_TX_BUFS;
 /// Time allowed for one command or control transfer.
 const STEP_TIMEOUT_MS: u64 = 1000;
 /// A command the controller has not completed this long after it reached
@@ -379,15 +385,10 @@ enum Step {
     SetIdle(u8),
     HubDesc,
     HubDepth,
-    /// Network adapters: the MAC address string, NCM transfer block
-    /// parameters and receive size, the data interface's alternate
-    /// setting, the packet filter.
-    NetMac,
-    NcmParams,
-    NcmInputSize,
-    NetAlt,
-    NetFilter,
     Configure,
+    /// A module driver went away: its endpoints are dropped, then the
+    /// device waits for another driver (Unused).
+    Deconfigure,
     /// Recovering EP0 after a stall, then continuing the saved step.
     Ep0Reset,
     Ep0Dequeue,
@@ -439,61 +440,59 @@ enum RxState {
     Ready,
 }
 
-/// A receive buffer of a network adapter.
+/// A receive buffer of a module-driven function.
 #[derive(Clone, Copy)]
 struct RxBuf {
     state: RxState,
     /// Its TRBs while queued.
-    trbs: [u64; NET_RX_MAX_PAGES],
+    trbs: [u64; FUNC_RX_MAX_PAGES],
     len: usize,
 }
 
-/// What a USB network adapter's NIC reads without the controller lock
-/// (it is asked while the lock is held: registration, the timer tick).
-#[derive(Default)]
-pub struct NetState {
-    /// Configured and running (false once removed or failed).
-    pub alive: AtomicBool,
-    /// Link up: true until a NETWORK_CONNECTION notification says not.
-    pub link: AtomicBool,
-    /// Received transfers wait for `net_take`.
-    pub rx: AtomicBool,
-}
-
-/// A CDC Ethernet (ECM or NCM) function: its endpoints and the buffers of
-/// its transfers.
-struct NetDev {
-    state: Arc<NetState>,
-    cdc: usb::CdcEther,
-    mac: [u8; 6],
-    /// NCM: the transfer block parameters.
-    ntb: Option<usb::NtbParams>,
+/// A configuration a module's USB driver claimed: its endpoints and the
+/// buffers of their transfers.
+struct FuncDev {
+    drv: crate::ddk::usb::Driver,
+    info: rs2_ddk::UsbDeviceInfo,
+    /// The configuration descriptor, for `attach`.
+    config: Vec<u8>,
+    ep_in: Option<usb::Endpoint>,
+    ep_out: Option<usb::Endpoint>,
+    ep_int: Option<usb::Endpoint>,
     ring_in: Ring,
     ring_out: Ring,
     ring_int: Ring,
-    /// NET_BUF_PAGES contiguous pages: receive buffers, then transmit
+    /// FUNC_BUF_PAGES contiguous pages: receive buffers, then transmit
     /// buffers.
     bufs: u64,
     /// Pages of each receive buffer.
     rx_pages: usize,
-    rx: [RxBuf; NET_RX_BUFS],
+    rx: [RxBuf; FUNC_RX_BUFS],
     /// Completed receive buffers in arrival order (a ring).
-    ready: [u8; NET_RX_BUFS],
+    ready: [u8; FUNC_RX_BUFS],
     ready_head: usize,
     ready_len: usize,
     /// TRB of each transmit buffer's transfer in flight (0: free).
-    tx: [u64; NET_TX_BUFS],
+    tx: [u64; FUNC_TX_BUFS],
     tx_next: usize,
     errors: u32,
+    /// The module started the endpoints.
+    started: bool,
+    /// Its `attach` succeeded: it is told when the device goes.
+    attached: bool,
 }
 
-impl NetDev {
+impl FuncDev {
     fn rx_buf(&self, b: usize) -> u64 {
-        self.bufs + (b * NET_RX_MAX_PAGES * PAGE) as u64
+        self.bufs + (b * FUNC_RX_MAX_PAGES * PAGE) as u64
     }
 
     fn tx_buf(&self, b: usize) -> u64 {
-        self.bufs + ((NET_RX_BUFS * NET_RX_MAX_PAGES + b) * PAGE) as u64
+        self.bufs + ((FUNC_RX_BUFS * FUNC_RX_MAX_PAGES + b) * PAGE) as u64
+    }
+
+    fn is_ep(&self, dci: u8) -> bool {
+        [self.ep_in, self.ep_out, self.ep_int].iter().flatten().any(|e| e.dci() == dci)
     }
 }
 
@@ -543,9 +542,13 @@ struct Device {
     hids: Vec<Hid>,
     hub: Option<HubDev>,
     msc: Option<Msc>,
-    net: Option<NetDev>,
-    /// Index of the configuration being read or used.
+    func: Option<FuncDev>,
+    /// Index of the configuration being read or used, and its length.
     config_index: u8,
+    config_len: u16,
+    /// Read again for a module driver that registered: no "no driver"
+    /// message if there still is none.
+    reprobing: bool,
     /// LED state last sent; a SET_REPORT (or hub request) is in flight.
     leds: u8,
     ctl_busy: bool,
@@ -577,8 +580,10 @@ impl Device {
             hids: Vec::new(),
             hub: None,
             msc: None,
-            net: None,
+            func: None,
             config_index: 0,
+            config_len: 0,
+            reprobing: false,
             leds: 0,
             ctl_busy: false,
             reports: 0,
@@ -617,13 +622,13 @@ impl Device {
         if self.hub.as_ref().is_some_and(|h| h.ep.dci() == dci) {
             return self.hub.as_mut().map(|h| &mut h.ring);
         }
-        if let Some(n) = self.net.as_mut() {
-            if n.cdc.ep_in.dci() == dci {
-                return Some(&mut n.ring_in);
-            } else if n.cdc.ep_out.dci() == dci {
-                return Some(&mut n.ring_out);
-            } else if n.cdc.ep_notify.is_some_and(|e| e.dci() == dci) {
-                return Some(&mut n.ring_int);
+        if let Some(f) = self.func.as_mut() {
+            if f.ep_in.is_some_and(|e| e.dci() == dci) {
+                return Some(&mut f.ring_in);
+            } else if f.ep_out.is_some_and(|e| e.dci() == dci) {
+                return Some(&mut f.ring_out);
+            } else if f.ep_int.is_some_and(|e| e.dci() == dci) {
+                return Some(&mut f.ring_int);
             }
         }
         let m = self.msc.as_mut()?;
@@ -900,9 +905,8 @@ fn restart(dev: &pci::Device, mut old: Ctrl) -> Option<Ctrl> {
         for h in &d.hids {
             hid::detach(h.handle);
         }
-        if let Some(n) = &d.net {
-            n.state.alive.store(false, Ordering::Release);
-        }
+        // Module drivers are not attached during boot yet (their thread
+        // starts later): queued attaches find the old devices gone.
     }
     old.new_storage.clear();
     let mut c = start(dev)?;
@@ -1258,9 +1262,11 @@ impl Ctrl {
         for h in &d.hids {
             hid::detach(h.handle);
         }
-        if let Some(n) = &d.net {
-            n.state.alive.store(false, Ordering::Release);
-            crate::net::kick();
+        if let Some(f) = &d.func {
+            if f.attached {
+                let h = Handle { ctrl: self.index, dev: i, epoch: d.epoch };
+                f.drv.event(h.to_u64(), rs2_ddk::USB_EVENT_GONE, &[]);
+            }
         }
         if matches!(d.step, Step::Running) {
             crate::println!("{}: port {} device removed", self.name, d.path());
@@ -1270,14 +1276,14 @@ impl Ctrl {
         }
         if d.slot != 0 {
             let trb = self.cmd.push(0, 0, TRB_DISABLE_SLOT << 10 | (d.slot as u32) << 24);
-            self.cmds.push((trb, i, 0, Cmd::DisableSlot(d.mem, d.net.as_ref().map_or(0, |n| n.bufs))));
+            self.cmds.push((trb, i, 0, Cmd::DisableSlot(d.mem, d.func.as_ref().map_or(0, |f| f.bufs))));
             self.ring_doorbell(0, 0);
         } else {
             if d.mem != 0 {
                 free_pages(d.mem);
             }
-            if let Some(n) = &d.net {
-                free_net(n.bufs);
+            if let Some(f) = &d.func {
+                free_func(f.bufs);
             }
         }
     }
@@ -1299,9 +1305,10 @@ impl Ctrl {
             let sc = if d.parent.is_none() { alloc::format!(", PORTSC {:#x}", rd32(self.op, PORTSC + (d.root_port as usize - 1) * 0x10)) } else { String::new() };
             crate::println!("{name}: port {}: {why} (step {:?}{sc}){again}", d.path(), d.step);
             d.step = Step::Failed;
-            if let Some(n) = &d.net {
-                n.state.alive.store(false, Ordering::Release);
-                crate::net::kick();
+            let h = Handle { ctrl: self.index, dev: i, epoch: d.epoch };
+            if let Some(f) = d.func.as_mut().filter(|f| f.attached) {
+                f.attached = false;
+                f.drv.event(h.to_u64(), rs2_ddk::USB_EVENT_GONE, &[]);
             }
         }
         if let Some((p, epoch)) = retry {
@@ -1616,7 +1623,7 @@ impl Ctrl {
                     free_pages(mem);
                 }
                 if bufs != 0 {
-                    free_net(bufs);
+                    free_func(bufs);
                 }
                 return;
             }
@@ -1658,6 +1665,14 @@ impl Ctrl {
             }
             Step::Evaluate => self.get_device_desc(i),
             Step::Configure => self.start_running(i),
+            Step::Deconfigure => {
+                let d = self.dev(i);
+                if let Some(f) = d.func.take() {
+                    free_func(f.bufs);
+                }
+                d.step = Step::Unused;
+                changed();
+            }
             Step::Ep0Reset => {
                 let d = self.dev(i);
                 let ctl = TRB_SET_DEQ << 10 | (d.slot as u32) << 24 | 1 << 16;
@@ -1705,10 +1720,8 @@ impl Ctrl {
         }
         let ok = code == CC_SUCCESS || code == CC_SHORT;
         let d = self.dev(i);
-        if d.net.as_ref().is_some_and(|n| {
-            n.cdc.ep_in.dci() == dci || n.cdc.ep_out.dci() == dci || n.cdc.ep_notify.is_some_and(|e| e.dci() == dci)
-        }) {
-            self.net_event(i, dci, &ev);
+        if d.func.as_ref().is_some_and(|f| f.is_ep(dci)) {
+            self.func_event(i, dci, &ev);
             return;
         }
         if d.hub.as_ref().is_some_and(|h| h.ep.dci() == dci) {
@@ -1783,9 +1796,6 @@ impl Ctrl {
                 | Step::ReportDesc(_)
                 | Step::SetIdle(_)
                 | Step::HubDepth
-                | Step::NetMac
-                | Step::NcmInputSize
-                | Step::NetFilter
                 | Step::Running
         );
         if code == CC_STALL && tolerable {
@@ -1928,15 +1938,17 @@ impl Ctrl {
             Step::ConfigHead => {
                 let h = d.data_slice(9);
                 let total = u16::from_le_bytes([h[2], h[3]]).clamp(9, REPORT_BUF as u16);
+                d.config_len = total;
                 d.step = Step::Config;
                 let index = d.config_index;
                 self.control(i, Setup::get_config(index, total));
             }
             Step::Config => {
-                let (value, ifaces) = usb::parse_interfaces(d.data_slice(REPORT_BUF));
+                let raw = d.data_slice(d.config_len as usize).to_vec();
+                let (value, ifaces) = usb::parse_interfaces(&raw);
                 d.config = value;
                 d.iface_class = if d.desc.class != 0 { d.desc.class } else { ifaces.iter().find(|f| f.alt == 0).map_or(0, |f| f.class) };
-                if !self.choose_driver(i, &ifaces) {
+                if !self.choose_driver(i, &ifaces, &raw) {
                     let d = self.dev(i);
                     if d.config_index + 1 < d.desc.configs {
                         // Another configuration may have a driver.
@@ -1948,13 +1960,16 @@ impl Ctrl {
                     }
                     let name = self.name.clone();
                     let d = self.dev(i);
-                    crate::println!(
-                        "{name}: port {}: device {:04x}:{:04x} class {:#x} (no driver)",
-                        d.path(),
-                        d.desc.vendor,
-                        d.desc.product,
-                        d.desc.class
-                    );
+                    if !d.reprobing {
+                        crate::println!(
+                            "{name}: port {}: device {:04x}:{:04x} class {:#x} (no driver)",
+                            d.path(),
+                            d.desc.vendor,
+                            d.desc.product,
+                            d.desc.class
+                        );
+                    }
+                    d.reprobing = false;
                     d.step = Step::Unused;
                     changed();
                     return;
@@ -1967,58 +1982,12 @@ impl Ctrl {
                     let usb3 = h.hub.usb3;
                     d.step = Step::HubDesc;
                     self.control(i, Setup::hub_descriptor(usb3));
-                } else if let Some(n) = &d.net {
-                    match n.cdc.mac_string {
-                        0 => self.net_after_mac(i),
-                        index => {
-                            d.step = Step::NetMac;
-                            self.control(i, Setup::get_string(index, 26));
-                        }
-                    }
                 } else if d.hids.is_empty() {
                     self.configure_endpoints(i);
                 } else {
                     self.hid_setup(i, 0);
                 }
             }
-            Step::NetMac => {
-                let mac = usb::parse_mac_string(d.data_slice(26));
-                let (vendor, product, slot) = (d.desc.vendor, d.desc.product, d.slot);
-                let n = d.net.as_mut().unwrap();
-                n.mac = mac.unwrap_or_else(|| {
-                    // Locally administered, stable for the device.
-                    let (v, p) = (vendor.to_be_bytes(), product.to_be_bytes());
-                    [0x02, v[0], v[1], p[0], p[1], slot]
-                });
-                if mac.is_none() {
-                    crate::println!("{}: port {}: no MAC address string; using a made-up one", self.name, self.devs[i].as_ref().unwrap().path());
-                }
-                self.net_after_mac(i);
-            }
-            Step::NcmParams => {
-                let p = usb::parse_ntb_params(d.data_slice(28)).unwrap_or(usb::NtbParams {
-                    in_max: 2048,
-                    out_max: 2048,
-                    out_divisor: 4,
-                    out_remainder: 0,
-                    out_align: 4,
-                });
-                let n = d.net.as_mut().unwrap();
-                let size = (p.in_max as usize).clamp(2048, NET_RX_MAX_PAGES * PAGE);
-                n.rx_pages = size.div_ceil(PAGE);
-                n.ntb = Some(p);
-                let comm = n.cdc.comm;
-                unsafe { (phys::phys_to_virt(d.data()) as *mut u32).write_unaligned((size as u32).to_le()) };
-                d.step = Step::NcmInputSize;
-                self.control(i, Setup::ntb_input_size(comm));
-            }
-            Step::NcmInputSize => self.net_set_alt(i),
-            Step::NetAlt => {
-                let comm = d.net.as_ref().unwrap().cdc.comm;
-                d.step = Step::NetFilter;
-                self.control(i, Setup::packet_filter(comm, usb::CDC_FILTER_DEFAULT));
-            }
-            Step::NetFilter => self.configure_endpoints(i),
             Step::ReportDesc(n) => {
                 let path = d.path();
                 let name = self.name.clone();
@@ -2093,7 +2062,7 @@ impl Ctrl {
                     let mut buf = [0u8; 32];
                     buf.copy_from_slice(d.data_slice(32));
                     d.hub.as_mut().unwrap().hub.done(&buf, now);
-                } else if d.net.is_none() {
+                } else if d.func.is_none() {
                     crate::trace!("usb: slot {} LEDs set to {:#x}", d.slot, d.leds);
                 }
             }
@@ -2101,9 +2070,9 @@ impl Ctrl {
         }
     }
 
-    /// Pick the driver for a configuration: hub, mass storage (Bulk-Only)
-    /// or HID boot devices.
-    fn choose_driver(&mut self, i: usize, ifaces: &[usb::Interface]) -> bool {
+    /// Pick the driver for a configuration: hub, mass storage (Bulk-Only),
+    /// a module's USB driver, or HID boot devices.
+    fn choose_driver(&mut self, i: usize, ifaces: &[usb::Interface], raw: &[u8]) -> bool {
         let name = self.name.clone();
         let d = self.dev(i);
         let alt0 = || ifaces.iter().filter(|f| f.alt == 0);
@@ -2131,32 +2100,7 @@ impl Ctrl {
                 return true;
             }
         }
-        if let Some(cdc) = usb::cdc_ether(ifaces) {
-            let Some(bufs) = alloc_pages(NET_BUF_PAGES, self.limit) else {
-                crate::println!("{name}: port {}: out of memory for a network adapter", self.dev(i).path());
-                return false;
-            };
-            let d = self.dev(i);
-            let idle = RxBuf { state: RxState::Idle, trbs: [0; NET_RX_MAX_PAGES], len: 0 };
-            let state = Arc::new(NetState { alive: AtomicBool::new(false), link: AtomicBool::new(true), rx: AtomicBool::new(false) });
-            d.net = Some(NetDev {
-                state,
-                cdc,
-                mac: [0; 6],
-                ntb: None,
-                ring_in: Ring::new(d.page(4)),
-                ring_out: Ring::new(d.page(5)),
-                ring_int: Ring::new(d.page(6)),
-                bufs,
-                rx_pages: 1,
-                rx: [idle; NET_RX_BUFS],
-                ready: [0; NET_RX_BUFS],
-                ready_head: 0,
-                ready_len: 0,
-                tx: [0; NET_TX_BUFS],
-                tx_next: 0,
-                errors: 0,
-            });
+        if self.choose_module(i, ifaces, raw) {
             return true;
         }
         let d = self.dev(i);
@@ -2175,6 +2119,67 @@ impl Ctrl {
             d.hids.push(Hid { iface: f, kind, layout: None, boot, dci, ring, len, handle: 0, errors: 0 });
         }
         !d.hids.is_empty()
+    }
+
+    /// Offer the configuration to the modules' USB drivers.
+    fn choose_module(&mut self, i: usize, ifaces: &[usb::Interface], raw: &[u8]) -> bool {
+        let name = self.name.clone();
+        let limit = self.limit;
+        let d = self.dev(i);
+        let info = rs2_ddk::UsbDeviceInfo {
+            vendor: d.desc.vendor,
+            product: d.desc.product,
+            usb: d.desc.usb,
+            class: d.desc.class,
+            subclass: d.desc.subclass,
+            protocol: d.desc.protocol,
+            speed: d.speed,
+            config_index: d.config_index,
+            configs: d.desc.configs,
+        };
+        let Some((drv, claim)) = crate::ddk::usb::probe(&info, raw) else { return false };
+        let find = |addr: u8, kind: u8, is_in: bool| -> Result<Option<usb::Endpoint>, ()> {
+            if addr == 0 {
+                return Ok(None);
+            }
+            let e = ifaces.iter().flat_map(|f| f.endpoints.iter()).find(|e| e.address == addr).copied().ok_or(())?;
+            if e.kind() == kind && e.is_in() == is_in { Ok(Some(e)) } else { Err(()) }
+        };
+        let (Ok(ep_in), Ok(ep_out), Ok(ep_int)) =
+            (find(claim.bulk_in, usb::EP_BULK, true), find(claim.bulk_out, usb::EP_BULK, false), find(claim.interrupt_in, usb::EP_INTERRUPT, true))
+        else {
+            crate::println!("{name}: port {}: {} claimed endpoints the configuration does not have", d.path(), drv.name);
+            return false;
+        };
+        let Some(bufs) = alloc_pages(FUNC_BUF_PAGES, limit) else {
+            crate::println!("{name}: port {}: out of memory for {}", self.dev(i).path(), drv.name);
+            return false;
+        };
+        let d = self.dev(i);
+        let idle = RxBuf { state: RxState::Idle, trbs: [0; FUNC_RX_MAX_PAGES], len: 0 };
+        d.func = Some(FuncDev {
+            drv,
+            info,
+            config: raw.to_vec(),
+            ep_in,
+            ep_out,
+            ep_int,
+            ring_in: Ring::new(d.page(4)),
+            ring_out: Ring::new(d.page(5)),
+            ring_int: Ring::new(d.page(6)),
+            bufs,
+            rx_pages: 1,
+            rx: [idle; FUNC_RX_BUFS],
+            ready: [0; FUNC_RX_BUFS],
+            ready_head: 0,
+            ready_len: 0,
+            tx: [0; FUNC_TX_BUFS],
+            tx_next: 0,
+            errors: 0,
+            started: false,
+            attached: false,
+        });
+        true
     }
 
     /// xHCI endpoint interval (2^n * 125 us) for an interrupt endpoint.
@@ -2239,11 +2244,15 @@ impl Ctrl {
             eps.push((m.ep_in, EP_BULK_IN, m.ring_in.base));
             eps.push((m.ep_out, EP_BULK_OUT, m.ring_out.base));
         }
-        if let Some(n) = &d.net {
-            eps.push((n.cdc.ep_in, EP_BULK_IN, n.ring_in.base));
-            eps.push((n.cdc.ep_out, EP_BULK_OUT, n.ring_out.base));
-            if let Some(e) = n.cdc.ep_notify {
-                eps.push((e, EP_INTERRUPT_IN, n.ring_int.base));
+        if let Some(f) = &d.func {
+            if let Some(e) = f.ep_in {
+                eps.push((e, EP_BULK_IN, f.ring_in.base));
+            }
+            if let Some(e) = f.ep_out {
+                eps.push((e, EP_BULK_OUT, f.ring_out.base));
+            }
+            if let Some(e) = f.ep_int {
+                eps.push((e, EP_INTERRUPT_IN, f.ring_int.base));
             }
         }
         let mut add = 1u32;
@@ -2288,21 +2297,9 @@ impl Ctrl {
             }
             return;
         }
-        if let Some(n) = &d.net {
-            let (mac, ntb, notify, state) = (n.mac, n.ntb, n.cdc.ep_notify.map(|e| e.dci()), n.state.clone());
-            state.alive.store(true, Ordering::Release);
-            let kind = if ntb.is_some() { "NCM" } else { "ECM" };
-            let mtu = 1500;
-            crate::println!(
-                "{name}: port {path}: USB Ethernet ({kind}) {vendor:04x}:{product:04x}, MAC {} (slot {slot})",
-                tcpip::MacFmt(mac)
-            );
-            let h = Handle { ctrl: index, dev: i, epoch: d.epoch };
-            self.net_queue_rx(i);
-            if let Some(dci) = notify {
-                self.queue_interrupt(i, dci);
-            }
-            super::usbnet::attach(h, state, mac, ntb, mtu, alloc::format!("usb {} port {path}", self.name));
+        if let Some(f) = &d.func {
+            crate::println!("{name}: port {path}: {vendor:04x}:{product:04x} for {} (slot {slot})", f.drv.name);
+            crate::ddk::usb::ATTACH.post(Handle { ctrl: index, dev: i, epoch: d.epoch });
             return;
         }
         // Force the first LED update.
@@ -2336,10 +2333,10 @@ impl Ctrl {
         } else if let Some(h) = d.hub.as_mut().filter(|h| h.ep.dci() == dci) {
             let len = h.ep.max_packet.clamp(1, 8) as u32;
             h.ring.push(data + HUB_BUF as u64, len, TRB_NORMAL << 10 | TRB_IOC | TRB_ISP);
-        } else if let Some(n) = d.net.as_mut().filter(|n| n.cdc.ep_notify.is_some_and(|e| e.dci() == dci)) {
-            let e = n.cdc.ep_notify.unwrap();
-            let len = (e.max_packet as usize).clamp(8, NET_INT_MAX) as u32;
-            n.ring_int.push(data + NET_INT_BUF as u64, len, TRB_NORMAL << 10 | TRB_IOC | TRB_ISP);
+        } else if let Some(f) = d.func.as_mut().filter(|f| f.ep_int.is_some_and(|e| e.dci() == dci)) {
+            let e = f.ep_int.unwrap();
+            let len = (e.max_packet as usize).clamp(8, FUNC_INT_MAX) as u32;
+            f.ring_int.push(data + FUNC_INT_BUF as u64, len, TRB_NORMAL << 10 | TRB_IOC | TRB_ISP);
         } else {
             return;
         }
@@ -2363,51 +2360,28 @@ impl Ctrl {
         }
     }
 
-    // Network adapters.
-
-    /// After the MAC address: NCM transfer block parameters, or the data
-    /// interface.
-    fn net_after_mac(&mut self, i: usize) {
-        let d = self.dev(i);
-        let n = d.net.as_ref().unwrap();
-        if n.cdc.ncm {
-            let comm = n.cdc.comm;
-            d.step = Step::NcmParams;
-            self.control(i, Setup::ntb_parameters(comm));
-        } else {
-            self.net_set_alt(i);
-        }
-    }
-
-    /// Select the data interface's alternate setting with the bulk
-    /// endpoints (the device starts moving frames).
-    fn net_set_alt(&mut self, i: usize) {
-        let d = self.dev(i);
-        let n = d.net.as_ref().unwrap();
-        let (data, alt) = (n.cdc.data, n.cdc.alt);
-        d.step = Step::NetAlt;
-        self.control(i, Setup::set_interface(data, alt));
-    }
+    // Module-driven functions.
 
     /// Queue every idle receive buffer on the bulk-IN endpoint.
-    fn net_queue_rx(&mut self, i: usize) {
+    fn func_queue_rx(&mut self, i: usize) {
         let Some(d) = self.devs[i].as_mut() else { return };
         let slot = d.slot;
-        let Some(n) = d.net.as_mut() else { return };
-        let (dci, mps, pages) = (n.cdc.ep_in.dci(), n.cdc.ep_in.max_packet as usize, n.rx_pages);
+        let Some(f) = d.func.as_mut().filter(|f| f.started) else { return };
+        let Some(ep) = f.ep_in else { return };
+        let (dci, mps, pages) = (ep.dci(), ep.max_packet as usize, f.rx_pages);
         let mut any = false;
-        for b in 0..NET_RX_BUFS {
-            if n.rx[b].state != RxState::Idle {
+        for b in 0..FUNC_RX_BUFS {
+            if f.rx[b].state != RxState::Idle {
                 continue;
             }
-            let base = n.rx_buf(b);
+            let base = f.rx_buf(b);
             for k in 0..pages {
                 let last = k + 1 == pages;
                 let flags = TRB_NORMAL << 10 | TRB_ISP | if last { TRB_IOC } else { TRB_CH };
                 let status = PAGE as u32 | td_size((pages - 1 - k) * PAGE, mps) << 17;
-                n.rx[b].trbs[k] = n.ring_in.push(base + (k * PAGE) as u64, status, flags);
+                f.rx[b].trbs[k] = f.ring_in.push(base + (k * PAGE) as u64, status, flags);
             }
-            n.rx[b].state = RxState::Queued;
+            f.rx[b].state = RxState::Queued;
             any = true;
         }
         if any {
@@ -2415,53 +2389,53 @@ impl Ctrl {
         }
     }
 
-    /// A transfer of a network adapter completed.
-    fn net_event(&mut self, i: usize, dci: u8, ev: &Event) {
+    /// A transfer of a module-driven function completed.
+    fn func_event(&mut self, i: usize, dci: u8, ev: &Event) {
         let code = ev.code();
         let ok = code == CC_SUCCESS || code == CC_SHORT;
         let residue = (ev.status & 0xff_ffff) as usize;
+        let index = self.index;
         let d = self.dev(i);
-        let data = d.data();
-        let n = d.net.as_mut().unwrap();
-        let failed = if dci == n.cdc.ep_in.dci() {
-            let pages = n.rx_pages;
-            let found = (0..NET_RX_BUFS)
-                .filter(|&b| n.rx[b].state == RxState::Queued)
-                .find_map(|b| n.rx[b].trbs[..pages].iter().position(|&t| t == ev.param).map(|k| (b, k)));
+        let (data, h) = (d.data(), Handle { ctrl: index, dev: i, epoch: d.epoch });
+        let f = d.func.as_mut().unwrap();
+        let failed = if f.ep_in.is_some_and(|e| e.dci() == dci) {
+            let pages = f.rx_pages;
+            let found = (0..FUNC_RX_BUFS)
+                .filter(|&b| f.rx[b].state == RxState::Queued)
+                .find_map(|b| f.rx[b].trbs[..pages].iter().position(|&t| t == ev.param).map(|k| (b, k)));
             let Some((b, k)) = found else { return };
             if ok {
-                n.errors = 0;
-                n.rx[b].state = RxState::Ready;
-                n.rx[b].len = k * PAGE + PAGE.saturating_sub(residue.min(PAGE));
-                let tail = (n.ready_head + n.ready_len) % NET_RX_BUFS;
-                n.ready[tail] = b as u8;
-                n.ready_len += 1;
-                n.state.rx.store(true, Ordering::Release);
-                crate::net::kick();
+                f.errors = 0;
+                f.rx[b].state = RxState::Ready;
+                f.rx[b].len = k * PAGE + PAGE.saturating_sub(residue.min(PAGE));
+                let tail = (f.ready_head + f.ready_len) % FUNC_RX_BUFS;
+                f.ready[tail] = b as u8;
+                f.ready_len += 1;
+                if f.attached {
+                    f.drv.event(h.to_u64(), rs2_ddk::USB_EVENT_RECEIVED, &[]);
+                }
                 false
             } else {
-                n.rx[b].state = RxState::Idle;
+                f.rx[b].state = RxState::Idle;
                 true
             }
-        } else if dci == n.cdc.ep_out.dci() {
-            let Some(k) = n.tx.iter().position(|&t| t == ev.param) else { return };
-            n.tx[k] = 0;
+        } else if f.ep_out.is_some_and(|e| e.dci() == dci) {
+            let Some(k) = f.tx.iter().position(|&t| t == ev.param) else { return };
+            f.tx[k] = 0;
             if ok {
-                n.errors = 0;
+                f.errors = 0;
             }
             !ok
         } else {
             if ok {
-                n.errors = 0;
-                let len = n.cdc.ep_notify.map_or(8, |e| (e.max_packet as usize).clamp(8, NET_INT_MAX));
+                f.errors = 0;
+                let len = f.ep_int.map_or(8, |e| (e.max_packet as usize).clamp(8, FUNC_INT_MAX));
                 let got = len.saturating_sub(residue);
-                let b = unsafe { core::slice::from_raw_parts(phys::phys_to_virt(data).add(NET_INT_BUF), got) };
-                // NETWORK_CONNECTION: wValue 1 = connected.
-                if got >= 8 && b[0] == 0xa1 && b[1] == 0x00 {
-                    let up = b[2] != 0;
-                    if n.state.link.swap(up, Ordering::AcqRel) != up {
-                        crate::net::kick();
-                    }
+                let b = unsafe { core::slice::from_raw_parts(phys::phys_to_virt(data).add(FUNC_INT_BUF), got) };
+                let mut copy = [0u8; FUNC_INT_MAX];
+                copy[..got].copy_from_slice(b);
+                if f.attached {
+                    f.drv.event(h.to_u64(), rs2_ddk::USB_EVENT_INTERRUPT, &copy[..got]);
                 }
                 self.queue_interrupt(i, dci);
                 return;
@@ -2469,15 +2443,15 @@ impl Ctrl {
             true
         };
         if failed {
-            let n = self.dev(i).net.as_mut().unwrap();
-            n.errors += 1;
-            let errors = n.errors;
-            crate::trace!("usb: slot {} network endpoint {dci} completion code {code}", self.dev(i).slot);
+            let f = self.dev(i).func.as_mut().unwrap();
+            f.errors += 1;
+            let errors = f.errors;
+            crate::trace!("usb: slot {} endpoint {dci} completion code {code}", self.dev(i).slot);
             // A stall also halted the device's side.
             let d = self.dev(i);
             if code == CC_STALL && !d.ctl_busy {
-                let n = d.net.as_ref().unwrap();
-                let ep = [n.cdc.ep_in, n.cdc.ep_out].into_iter().chain(n.cdc.ep_notify).find(|e| e.dci() == dci);
+                let f = d.func.as_ref().unwrap();
+                let ep = [f.ep_in, f.ep_out, f.ep_int].into_iter().flatten().find(|e| e.dci() == dci);
                 if let Some(ep) = ep {
                     d.ctl_busy = true;
                     self.control(i, Setup::clear_halt(ep.address));
@@ -2487,20 +2461,37 @@ impl Ctrl {
         }
     }
 
+    /// The module driving device `i` is gone: drop its endpoints (a
+    /// Configure Endpoint command with Deconfigure set); then the device
+    /// waits for another driver.
+    fn deconfigure(&mut self, i: usize) {
+        let d = self.dev(i);
+        if let Some(f) = d.func.as_mut() {
+            f.attached = false;
+            f.started = false;
+        }
+        if d.step != Step::Running {
+            return;
+        }
+        let ctl = TRB_CONFIGURE << 10 | 1 << 9 | (d.slot as u32) << 24;
+        d.step = Step::Deconfigure;
+        self.command(i, Cmd::Step, 0, ctl);
+    }
+
     /// Endpoint `dci` was reset after an error and its queue dropped:
     /// queue its transfers again.
     fn restart_endpoint(&mut self, i: usize, dci: u8) {
-        let Some(n) = self.devs[i].as_mut().and_then(|d| d.net.as_mut()) else {
+        let Some(f) = self.devs[i].as_mut().and_then(|d| d.func.as_mut()) else {
             self.queue_interrupt(i, dci);
             return;
         };
-        if n.cdc.ep_in.dci() == dci {
-            for b in n.rx.iter_mut().filter(|b| b.state == RxState::Queued) {
+        if f.ep_in.is_some_and(|e| e.dci() == dci) {
+            for b in f.rx.iter_mut().filter(|b| b.state == RxState::Queued) {
                 b.state = RxState::Idle;
             }
-            self.net_queue_rx(i);
-        } else if n.cdc.ep_out.dci() == dci {
-            n.tx = [0; NET_TX_BUFS];
+            self.func_queue_rx(i);
+        } else if f.ep_out.is_some_and(|e| e.dci() == dci) {
+            f.tx = [0; FUNC_TX_BUFS];
         } else {
             self.queue_interrupt(i, dci);
         }
@@ -2552,6 +2543,18 @@ pub struct Handle {
     epoch: u32,
 }
 
+impl Handle {
+    /// As modules see it (`crate::ddk::usb`): controller, device and
+    /// epoch in one word.
+    pub fn to_u64(self) -> u64 {
+        (self.ctrl as u64 & 0xff) << 56 | (self.dev as u64 & 0xff_ffff) << 32 | self.epoch as u64
+    }
+
+    pub fn from_u64(v: u64) -> Handle {
+        Handle { ctrl: (v >> 56) as usize, dev: (v >> 32 & 0xff_ffff) as usize, epoch: v as u32 }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum XferError {
     /// The endpoint stalled (and is halted).
@@ -2580,8 +2583,9 @@ pub fn generation() -> u32 {
 pub enum UsbKind {
     Hub { ports: u8, usb3: bool },
     Storage,
-    /// A CDC Ethernet adapter.
-    Net,
+    /// Driven by a module's USB driver (its file); the device's or first
+    /// interface's class.
+    Module { driver: String, class: u8 },
     /// HID boot interfaces (keyboard, mouse or both).
     Hid(Vec<hid::Kind>),
     /// No driver; the device's (or first interface's) class.
@@ -2627,8 +2631,8 @@ pub fn devices() -> Vec<UsbInfo> {
                 UsbKind::Hub { ports: h.hub.desc.ports, usb3: h.hub.usb3 }
             } else if d.msc.is_some() {
                 UsbKind::Storage
-            } else if d.net.is_some() {
-                UsbKind::Net
+            } else if let Some(f) = &d.func {
+                UsbKind::Module { driver: f.drv.name.clone(), class: d.iface_class }
             } else if !d.hids.is_empty() {
                 let mut k: Vec<hid::Kind> = d.hids.iter().map(|h| h.kind).collect();
                 k.dedup();
@@ -2870,8 +2874,8 @@ fn stop_endpoint(h: Handle, dci: u8) -> Result<(), XferError> {
     set_dequeue(h, dci)
 }
 
-fn free_net(bufs: u64) {
-    for i in 0..NET_BUF_PAGES {
+fn free_func(bufs: u64) {
+    for i in 0..FUNC_BUF_PAGES {
         phys::free(bufs + (i * PAGE) as u64);
     }
 }
@@ -2882,55 +2886,169 @@ fn free_pages(mem: u64) {
     }
 }
 
-// Network adapters (thread context, for `usbnet`).
+// Module-driven functions (thread context, for `crate::ddk::usb`).
 
-/// Fill a free transmit buffer (`fill` gets it and the bulk-OUT packet
-/// size, and returns the length) and send it. False if none is free, the
-/// device is gone or `fill` returned 0.
-pub fn net_send(h: Handle, fill: impl FnOnce(&mut [u8], usize) -> usize) -> bool {
+/// What `attach` gets: the driver, the device and its configuration.
+pub fn func_attach_info(h: Handle) -> Option<(crate::ddk::usb::Driver, rs2_ddk::UsbDeviceInfo, Vec<u8>)> {
+    with_dev(h, |c| {
+        let f = c.dev(h.dev).func.as_ref()?;
+        Some((f.drv.clone(), f.info, f.config.clone()))
+    })
+    .ok()
+    .flatten()
+}
+
+/// The driver's `attach` returned `ok`. If the device went meanwhile, a
+/// driver that took it is told now; one that declined it leaves it
+/// without a driver.
+pub fn func_attached(h: Handle, ok: bool, drv: &crate::ddk::usb::Driver) {
+    let mut cs = CTRLS.lock();
+    let alive = cs.get_mut(h.ctrl).is_some_and(|c| c.alive(h));
+    if !alive {
+        drop(cs);
+        if ok {
+            drv.event(h.to_u64(), rs2_ddk::USB_EVENT_GONE, &[]);
+        }
+        return;
+    }
+    let c = &mut cs[h.ctrl];
+    let name = c.name.clone();
+    let d = c.dev(h.dev);
+    let path = d.path();
+    let Some(f) = d.func.as_mut() else { return };
+    if ok {
+        f.attached = true;
+    } else {
+        crate::println!("{name}: port {path}: {} gave the device up", f.drv.name);
+        c.deconfigure(h.dev);
+    }
+}
+
+/// Start the claimed endpoints: receive transfers of up to `rx_size`
+/// bytes, the interrupt-IN endpoint.
+pub fn func_start(h: Handle, rx_size: usize) -> bool {
     with_dev(h, |c| {
         let d = c.dev(h.dev);
-        let slot = d.slot;
-        let Some(n) = d.net.as_mut() else { return false };
-        let k = n.tx_next;
-        if n.tx[k] != 0 {
-            return false;
+        let Some(f) = d.func.as_mut() else { return false };
+        if f.started {
+            return true;
         }
-        let buf = n.tx_buf(k);
-        let page = unsafe { core::slice::from_raw_parts_mut(phys::phys_to_virt(buf), PAGE) };
-        let len = fill(page, n.cdc.ep_out.max_packet as usize).min(PAGE);
-        if len == 0 {
-            return false;
+        f.rx_pages = rx_size.div_ceil(PAGE).clamp(1, FUNC_RX_MAX_PAGES);
+        f.started = true;
+        let int = f.ep_int.map(|e| e.dci());
+        c.func_queue_rx(h.dev);
+        if let Some(dci) = int {
+            c.queue_interrupt(h.dev, dci);
         }
-        n.tx[k] = n.ring_out.push(buf, len as u32, TRB_NORMAL << 10 | TRB_IOC);
-        n.tx_next = (k + 1) % NET_TX_BUFS;
-        let dci = n.cdc.ep_out.dci();
-        c.ring_doorbell(slot, dci);
         true
     })
     .unwrap_or(false)
 }
 
-/// Copies of the transfers received since the last call (frames, or NCM
-/// transfer blocks), oldest first; their buffers are queued again.
-pub fn net_take(h: Handle) -> Vec<Vec<u8>> {
+/// A control transfer for a module (through a bounce page below the
+/// controller's address limit). A stall is recovered from on our side.
+pub fn func_control(h: Handle, setup: [u8; 8], buf: &mut [u8], timeout_ms: u64) -> Result<usize, XferError> {
+    let s = Setup {
+        request_type: setup[0],
+        request: setup[1],
+        value: u16::from_le_bytes([setup[2], setup[3]]),
+        index: u16::from_le_bytes([setup[4], setup[5]]),
+        length: u16::from_le_bytes([setup[6], setup[7]]),
+    };
+    let len = (s.length as usize).min(buf.len()).min(PAGE);
+    let limit = with_dev(h, |c| c.limit)?;
+    let page = alloc_pages(1, limit).ok_or(XferError::Failed(0))?;
+    let p = phys::phys_to_virt(page);
+    unsafe {
+        core::ptr::write_bytes(p, 0, PAGE);
+        if !s.is_in() {
+            core::ptr::copy_nonoverlapping(buf.as_ptr(), p, len);
+        }
+    }
+    let r = control(h, s, page, timeout_ms);
+    if let Ok(n) = r
+        && s.is_in()
+    {
+        unsafe { core::ptr::copy_nonoverlapping(p, buf.as_mut_ptr(), n.min(len)) };
+    }
+    phys::free(page);
+    if r == Err(XferError::Stall) {
+        let _ = clear_halt(h, 1);
+    }
+    r.map(|n| n.min(len))
+}
+
+/// Queue one bulk-OUT transfer. False if no transmit buffer is free or
+/// the device is gone.
+pub fn func_send(h: Handle, data: &[u8]) -> bool {
     with_dev(h, |c| {
-        let mut out = Vec::new();
-        let Some(n) = c.dev(h.dev).net.as_mut() else { return out };
-        while n.ready_len > 0 {
-            let b = n.ready[n.ready_head] as usize;
-            n.ready_head = (n.ready_head + 1) % NET_RX_BUFS;
-            n.ready_len -= 1;
-            let len = n.rx[b].len.min(n.rx_pages * PAGE);
-            let src = unsafe { core::slice::from_raw_parts(phys::phys_to_virt(n.rx_buf(b)), len) };
-            out.push(src.to_vec());
-            n.rx[b].state = RxState::Idle;
+        let d = c.dev(h.dev);
+        let slot = d.slot;
+        let Some(f) = d.func.as_mut().filter(|f| f.started) else { return false };
+        let Some(ep) = f.ep_out else { return false };
+        let k = f.tx_next;
+        if f.tx[k] != 0 || data.is_empty() || data.len() > PAGE {
+            return false;
         }
-        n.state.rx.store(false, Ordering::Release);
-        if !out.is_empty() {
-            c.net_queue_rx(h.dev);
-        }
-        out
+        let buf = f.tx_buf(k);
+        unsafe { core::ptr::copy_nonoverlapping(data.as_ptr(), phys::phys_to_virt(buf), data.len()) };
+        f.tx[k] = f.ring_out.push(buf, data.len() as u32, TRB_NORMAL << 10 | TRB_IOC);
+        f.tx_next = (k + 1) % FUNC_TX_BUFS;
+        c.ring_doorbell(slot, ep.dci());
+        true
     })
-    .unwrap_or_default()
+    .unwrap_or(false)
+}
+
+/// The oldest received transfer, copied into `buf` (cut to its length);
+/// its buffer is queued again. None when none waits.
+pub fn func_recv(h: Handle, buf: &mut [u8]) -> Option<usize> {
+    with_dev(h, |c| {
+        let f = c.dev(h.dev).func.as_mut()?;
+        if f.ready_len == 0 {
+            return None;
+        }
+        let b = f.ready[f.ready_head] as usize;
+        f.ready_head = (f.ready_head + 1) % FUNC_RX_BUFS;
+        f.ready_len -= 1;
+        let len = f.rx[b].len.min(f.rx_pages * PAGE);
+        let n = len.min(buf.len());
+        unsafe { core::ptr::copy_nonoverlapping(phys::phys_to_virt(f.rx_buf(b)), buf.as_mut_ptr(), n) };
+        f.rx[b].state = RxState::Idle;
+        c.func_queue_rx(h.dev);
+        Some(n)
+    })
+    .ok()
+    .flatten()
+}
+
+/// A module's USB driver registered: devices without a driver have their
+/// configurations read again.
+pub fn reprobe() {
+    let mut cs = CTRLS.lock();
+    for c in cs.iter_mut() {
+        for i in 0..c.devs.len() {
+            let Some(d) = c.devs[i].as_mut() else { continue };
+            if d.step != Step::Unused || d.slot == 0 {
+                continue;
+            }
+            d.reprobing = true;
+            d.config_index = 0;
+            d.step = Step::ConfigHead;
+            c.control(i, Setup::get_config(0, 9));
+        }
+    }
+}
+
+/// Module `id`'s USB driver is gone: the devices it drove lose their
+/// endpoints and wait for another driver.
+pub fn driver_gone(id: u32) {
+    let mut cs = CTRLS.lock();
+    for c in cs.iter_mut() {
+        for i in 0..c.devs.len() {
+            if c.devs[i].as_ref().and_then(|d| d.func.as_ref()).is_some_and(|f| f.drv.gate.id == id) {
+                c.deconfigure(i);
+            }
+        }
+    }
 }

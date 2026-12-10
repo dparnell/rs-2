@@ -33,7 +33,7 @@ extern crate alloc;
 /// Interface version: incompatible changes.
 pub const DDK_MAJOR: u16 = 2;
 /// Interface version: additions.
-pub const DDK_MINOR: u16 = 0;
+pub const DDK_MINOR: u16 = 1;
 
 /// Both version numbers in one word, as [`sig::ddk_version`] returns them.
 pub const fn version_word(major: u16, minor: u16) -> u32 {
@@ -915,6 +915,173 @@ pub struct EntropyOps {
     pub fill: unsafe extern "C" fn(ctx: *mut c_void, buf: *mut u8, len: usize) -> usize,
 }
 
+// ---------------------------------------------------------------------
+// USB function drivers (DDK 2.1).
+
+/// A USB device offered to a module's USB driver ([`UsbDriverOps`]): the
+/// fields of its device descriptor and which configuration is offered.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UsbDeviceInfo {
+    pub vendor: u16,
+    pub product: u16,
+    /// bcdUSB.
+    pub usb: u16,
+    pub class: u8,
+    pub subclass: u8,
+    pub protocol: u8,
+    /// [`USB_SPEED_FULL`], [`USB_SPEED_LOW`], [`USB_SPEED_HIGH`] or
+    /// [`USB_SPEED_SUPER`].
+    pub speed: u8,
+    /// The configuration offered (0-based index, not its value) and how
+    /// many the device has.
+    pub config_index: u8,
+    pub configs: u8,
+}
+
+pub const USB_SPEED_FULL: u8 = 1;
+pub const USB_SPEED_LOW: u8 = 2;
+pub const USB_SPEED_HIGH: u8 = 3;
+pub const USB_SPEED_SUPER: u8 = 4;
+
+/// What a USB driver takes of a configuration: up to one bulk-IN, one
+/// bulk-OUT and one interrupt-IN endpoint, by address (0: none). They may
+/// belong to any interface or alternate setting of the configuration; the
+/// driver selects alternate settings itself (SET_INTERFACE) before
+/// [`sig::ddk_usb_start`].
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UsbClaim {
+    pub bulk_in: u8,
+    pub bulk_out: u8,
+    pub interrupt_in: u8,
+    pub _reserved: u8,
+}
+
+/// [`UsbDriverOps::event`] kinds: received transfers wait for
+/// [`sig::ddk_usb_recv`]; the interrupt-IN endpoint delivered `data`; the
+/// device was removed or failed (no more calls for it succeed).
+pub const USB_EVENT_RECEIVED: u32 = 1;
+pub const USB_EVENT_INTERRUPT: u32 = 2;
+pub const USB_EVENT_GONE: u32 = 3;
+
+/// [`sig::ddk_usb_control`] errors (anything not negative is the bytes
+/// moved).
+pub const USB_STALL: i32 = -1;
+pub const USB_GONE: i32 = -2;
+pub const USB_TIMEOUT: i32 = -3;
+pub const USB_FAILED: i32 = -4;
+
+/// A module's USB driver (DDK 2.1, [`sig::ddk_usb_register`]). The
+/// kernel's xHCI driver enumerates devices and runs their transfer rings;
+/// every configuration that no built-in driver (hub, mass storage, HID)
+/// takes is offered to the module drivers. A device is named by a 64-bit
+/// handle that stops working once it is removed.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct UsbDriverOps {
+    /// `size_of::<UsbDriverOps>()` of the module's DDK version.
+    pub size: usize,
+    /// Whether to drive configuration `info.config_index` (`config` is its
+    /// whole configuration descriptor); fills `claim`. Called with the
+    /// controller's lock held, perhaps from an interrupt: must not wait,
+    /// allocate or call the USB exports.
+    pub probe: unsafe extern "C" fn(ctx: *mut c_void, info: *const UsbDeviceInfo, config: *const u8, len: usize, claim: *mut UsbClaim) -> bool,
+    /// The configuration is set and the claimed endpoints are ready: set
+    /// the device up (control requests), then [`sig::ddk_usb_start`].
+    /// Thread context. False gives the device up.
+    pub attach: unsafe extern "C" fn(ctx: *mut c_void, dev: u64, info: *const UsbDeviceInfo, config: *const u8, len: usize) -> bool,
+    /// Something happened on an attached device ([`USB_EVENT_RECEIVED`],
+    /// ...). Called with the controller's lock held, perhaps from an
+    /// interrupt: note it and wake whoever reads, nothing more.
+    pub event: unsafe extern "C" fn(ctx: *mut c_void, dev: u64, kind: u32, data: *const u8, len: usize),
+}
+
+// ---------------------------------------------------------------------
+// Parallel ports (DDK 2.1).
+
+/// A parallel port behind LPT1-LPT3 ([`ParportOps::info`]).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ParportInfo {
+    /// The data register's I/O port.
+    pub base: u16,
+    /// The extended control register's (0: not an ECP port).
+    pub ecr: u16,
+    /// ISA interrupt level ([`PARPORT_NO_IRQ`]: none).
+    pub irq: u8,
+    /// [`PARPORT_CAP_BYTE`] | [`PARPORT_CAP_EPP`] | [`PARPORT_CAP_ECP`].
+    pub caps: u8,
+    /// A PCI card (1) rather than a port of the chipset.
+    pub pci: u8,
+    pub _reserved: u8,
+    /// Where it was found: "ACPI", "PCI", "probe" (NUL padded).
+    pub source: [u8; 8],
+}
+
+pub const PARPORT_NO_IRQ: u8 = 0xff;
+pub const PARPORT_CAP_BYTE: u8 = 1;
+pub const PARPORT_CAP_EPP: u8 = 2;
+pub const PARPORT_CAP_ECP: u8 = 4;
+
+/// How [`ParportOps::write`] sends: the IOCtl settings of the port.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ParportWrite {
+    /// PRT_SETCOMMMODE: 0 compatibility, 1 nibble, 2 byte, 3 EPP, 4 ECP.
+    pub comm: u8,
+    /// PRT_SETDATAXFERMODE: 0 programmed I/O, 1 the ECP chip's FIFO.
+    pub xfer: u8,
+    /// PRT_SETINFINITERETRY: wait as long as the printer takes.
+    pub infinite: u8,
+    pub _reserved: u8,
+    /// How long the printer may make no progress (PRT_SETIRQTIMEOUT).
+    pub timeout_ms: u32,
+}
+
+/// The parallel ports' hardware (DDK 2.1, [`sig::ddk_parport_register`]):
+/// the kernel keeps the LPT devices, their IOCtl settings, the spooler
+/// and the hard-error pop-up, and calls these for the port itself. Port
+/// numbers are 0-2 (LPT1-LPT3). Errors are OS/2 error codes (device
+/// errors 19 + the driver's code; 0 is success). Calls other than `info`,
+/// `status` and `counters` come one at a time per port, from threads that
+/// may sleep.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct ParportOps {
+    /// `size_of::<ParportOps>()` of the module's DDK version.
+    pub size: usize,
+    /// The port behind LPTn, or false.
+    pub info: unsafe extern "C" fn(ctx: *mut c_void, n: u32, out: *mut ParportInfo) -> bool,
+    /// Send `len` bytes; `done` gets how many went out.
+    pub write: unsafe extern "C" fn(ctx: *mut c_void, n: u32, data: *const u8, len: usize, how: *const ParportWrite, done: *mut usize) -> u32,
+    /// Pulse INIT and wait for the printer (PRT_INITPRINTER).
+    pub init_printer: unsafe extern "C" fn(ctx: *mut c_void, n: u32),
+    /// The IEEE 1284 device ID with its length word (PRT_QUERDEVICEID):
+    /// up to `cap` bytes into `buf`, the length in `len`.
+    pub device_id: unsafe extern "C" fn(ctx: *mut c_void, n: u32, buf: *mut u8, cap: usize, len: *mut usize) -> u32,
+    /// The status register.
+    pub status: unsafe extern "C" fn(ctx: *mut c_void, n: u32) -> u8,
+    /// The communication mode was set or the printer initialised: try the
+    /// modes a printer refused before again.
+    pub reset_modes: unsafe extern "C" fn(ctx: *mut c_void, n: u32),
+    /// Bytes sent and acknowledge interrupts taken.
+    pub counters: unsafe extern "C" fn(ctx: *mut c_void, n: u32, sent: *mut u64, acked: *mut u64),
+}
+
+/// A device in the ACPI namespace ([`sig::ddk_acpi_device`]): the I/O
+/// ranges and the first interrupt of its current resources (`_CRS`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AcpiDevice {
+    pub io_base: [u16; 4],
+    pub io_len: [u16; 4],
+    pub io_count: u8,
+    /// [`PARPORT_NO_IRQ`] (0xff): none.
+    pub irq: u8,
+    pub _reserved: [u8; 2],
+}
+
 /// A character device a module serves (DDK 1.8): `\DEV\NAME`, which
 /// programs open with DosOpen and drive with DosDevIOCtl
 /// ([`sig::ddk_chardev_register`]). Calls come from the program's thread
@@ -1179,6 +1346,41 @@ api! {
     /// was resized): PM is told and switches to it (also from interrupt
     /// context).
     fn ddk_display_host_size_changed();
+    /// DDK 2.1. Offer USB devices to a module's USB driver until the
+    /// module is unloaded; devices nothing drives yet are offered at once.
+    /// `ops` is copied; `ctx` must stay valid for good.
+    fn ddk_usb_register(ops: *const UsbDriverOps, ctx: *mut c_void) -> bool;
+    /// DDK 2.1. A control transfer on the device's endpoint 0 (thread
+    /// context): `setup` the 8-byte setup packet, `data` its wLength
+    /// bytes (at most 4096). The bytes moved, or [`USB_STALL`] (endpoint
+    /// 0 is recovered already), [`USB_GONE`], ...
+    fn ddk_usb_control(dev: u64, setup: *const u8, data: *mut u8, timeout_ms: u64) -> i32;
+    /// DDK 2.1. Start the claimed endpoints: receive transfers of up to
+    /// `rx_size` bytes (at most 16 KB) stay queued on the bulk-IN
+    /// endpoint, the interrupt-IN endpoint is read continuously.
+    fn ddk_usb_start(dev: u64, rx_size: usize) -> bool;
+    /// DDK 2.1. Queue one transfer of `len` bytes (at most 4096) on the
+    /// bulk-OUT endpoint; false if all transmit buffers are in flight or
+    /// the device is gone.
+    fn ddk_usb_send(dev: u64, data: *const u8, len: usize) -> bool;
+    /// DDK 2.1. The oldest received transfer, copied into `buf` (cut to
+    /// `cap`); its length, or -1 when none waits.
+    fn ddk_usb_recv(dev: u64, buf: *mut u8, cap: usize) -> isize;
+    /// DDK 2.1. Drive the parallel ports: one module at a time. `ops` is
+    /// copied; `ctx` must stay valid for good.
+    fn ddk_parport_register(ops: *const ParportOps, ctx: *mut c_void) -> bool;
+    /// DDK 2.1. The `index`-th present device in the ACPI namespace whose
+    /// _HID is `hid` ("PNP0400"), with its resources.
+    fn ddk_acpi_device(hid: *const u8, hid_len: usize, index: u32, out: *mut AcpiDevice) -> bool;
+    /// DDK 2.1. Take ISA interrupt level `level` (1-15, not 2): false if
+    /// the kernel uses it. Modules may share a level.
+    fn ddk_isa_irq_setup(level: u8, handler: IrqHandler, ctx: usize) -> bool;
+    /// DDK 2.1. Whether the calling code may sleep (a thread, no spin
+    /// lock held, not an interrupt).
+    fn ddk_may_sleep() -> bool;
+    /// DDK 2.1. Whether the calling thread was asked to end (its process
+    /// is ending, or Ctrl+Break): long waits stop.
+    fn ddk_thread_interrupted() -> bool;
 }
 
 #[cfg(all(feature = "module", target_os = "none"))]
@@ -1224,6 +1426,13 @@ mod tests {
         assert_eq!(size_of::<Svga3dSurface>(), 56);
         assert_eq!(size_of::<CharOps>(), CHAR_OPS_SIZE_1_8 + 2 * 8);
         assert_eq!(size_of::<EntropyOps>(), 2 * 8);
+        assert_eq!(size_of::<UsbDeviceInfo>(), 12);
+        assert_eq!(size_of::<UsbClaim>(), 4);
+        assert_eq!(size_of::<UsbDriverOps>(), 4 * 8);
+        assert_eq!(size_of::<ParportInfo>(), 16);
+        assert_eq!(size_of::<ParportWrite>(), 8);
+        assert_eq!(size_of::<ParportOps>(), 8 * 8);
+        assert_eq!(size_of::<AcpiDevice>(), 20);
     }
 
     #[test]
@@ -1247,7 +1456,7 @@ mod tests {
     #[test]
     fn names() {
         assert!(EXPORT_NAMES.iter().all(|n| n.starts_with("ddk_")));
-        let mut v: [&str; 64] = [""; 64];
+        let mut v: [&str; 128] = [""; 128];
         v[..EXPORT_NAMES.len()].copy_from_slice(EXPORT_NAMES);
         let v = &mut v[..EXPORT_NAMES.len()];
         v.sort();
