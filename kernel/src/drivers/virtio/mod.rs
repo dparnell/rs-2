@@ -4,25 +4,21 @@
 //! `pci` is the transport (modern devices through their vendor
 //! capabilities, legacy 0.9.5 devices through I/O BAR 0), `queue` the
 //! split virtqueue; the device drivers sit on top: block (`blk`), SCSI
-//! host (`scsi`), console (`console`), display (`gpu`, 2D) and network
-//! (`net`). Input devices (keyboards, mice and tablets) and entropy
-//! sources are modules, `VIOINPUT.KMD` and `VIORNG.KMD`
-//! (`modules/vioinput`, `modules/viorng`, with the DDK's module-side
-//! virtio transport).
+//! host (`scsi`), display (`gpu`, 2D) and network (`net`). Input devices
+//! (keyboards, mice and tablets), entropy sources and consoles
+//! (virtio-serial) are modules, `VIOINPUT.KMD`, `VIORNG.KMD` and
+//! `VIOCON.KMD` (`modules/vioinput`, `modules/viorng`, `modules/viocon`,
+//! with the DDK's module-side virtio transport).
 //!
 //! Interrupts come through MSI-X (PCI INTx cannot be routed without ACPI
 //! _PRT and stays masked): queues set up with `queue_irq` get a vector
-//! whose handler signals the queue's [`Event`](crate::msi::Event). Block,
-//! SCSI and console requests sleep on it; the console receive
-//! queue and the network receive queue run their consumer from
-//! the handler (a hook that only uses `try_lock`). Without MSI-X (or with
-//! `nomsi`) used rings are polled as before: requests by the requesting
-//! thread, yielding the CPU, receive queues from the timer tick
-//! ([`tick`]), which then also catches a hook that found its lock busy.
+//! whose handler signals the queue's [`Event`](crate::msi::Event). Block
+//! and SCSI requests sleep on it; the network receive queue runs its
+//! consumer from the handler. Without MSI-X (or with `nomsi`) used rings
+//! are polled: requests by the requesting thread, yielding the CPU.
 //! The display (`gpu`) is always polled: it flushes from the timer tick.
 
 pub mod blk;
-pub mod console;
 pub mod gpu;
 pub mod net;
 pub mod pci;
@@ -57,26 +53,6 @@ pub const TYPE_RNG: u32 = 4;
 pub const TYPE_SCSI: u32 = 8;
 pub const TYPE_GPU: u32 = 16;
 pub const TYPE_INPUT: u32 = 18;
-
-/// Polling interval of the console queue, in timer ticks.
-const POLL_TICKS: u64 = 4;
-/// With interrupts, a slow poll is the safety net.
-const SLOW_POLL_TICKS: u64 = 100;
-
-/// A console receive queue has no interrupt: poll it.
-static POLLED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
-/// An interrupt hook found its lock taken: poll at the next tick.
-static RETRY: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
-
-/// A receive queue without an interrupt was set up.
-pub(crate) fn needs_polling() {
-    POLLED.store(true, core::sync::atomic::Ordering::Relaxed);
-}
-
-/// A hook could not get its lock: retry from the tick.
-pub(crate) fn retry() {
-    RETRY.store(true, core::sync::atomic::Ordering::Relaxed);
-}
 
 /// The device type of a virtio PCI function, if it is one: modern IDs are
 /// 0x1040 + type, transitional ones (0x1000-0x103f) carry the type in the
@@ -115,9 +91,9 @@ pub struct Found {
 }
 
 /// Set up every virtio function among `devs`. Disks and optical drives are
-/// returned for the drive letter assignment; console devices register
-/// themselves. Input devices and entropy sources are left to
-/// VIOINPUT.KMD and VIORNG.KMD.
+/// returned for the drive letter assignment. Input devices, entropy
+/// sources and consoles are left to VIOINPUT.KMD, VIORNG.KMD and
+/// VIOCON.KMD.
 pub fn probe(devs: &[bus::Device]) -> Found {
     let mut found = Found::default();
     for d in devs {
@@ -136,23 +112,13 @@ pub fn probe(devs: &[bus::Device]) -> Found {
             }
             TYPE_INPUT => crate::println!("virtio: {}: input devices are VIOINPUT.KMD's, which is not loaded", dev.name()),
             TYPE_RNG => crate::println!("virtio: {}: entropy sources are VIORNG.KMD's, which is not loaded", dev.name()),
-            TYPE_CONSOLE => console::attach(dev),
+            TYPE_CONSOLE => crate::println!("virtio: {}: consoles are VIOCON.KMD's, which is not loaded", dev.name()),
             TYPE_GPU => gpu::attach(dev),
             TYPE_NET => net::attach(dev),
             _ => crate::println!("virtio: {}: no driver", dev.name()),
         }
     }
     found
-}
-
-/// Periodic work from the timer interrupt: console input.
-pub fn tick() {
-    use core::sync::atomic::Ordering::Relaxed;
-    let every = if POLLED.load(Relaxed) { POLL_TICKS } else { SLOW_POLL_TICKS };
-    if crate::irq::ticks() % every != 0 && !RETRY.swap(false, Relaxed) {
-        return;
-    }
-    console::poll();
 }
 
 /// Poll `cond` for up to `ms` milliseconds, yielding the CPU. Before the

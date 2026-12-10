@@ -51,7 +51,8 @@ character device speaks it and connects it to QEMU's clipboard, which the
 display (Cocoa on macOS, GTK, VNC) shares with the host's; a SPICE server
 (Proxmox, libvirt) hands it to the SPICE client instead.
 
-The kernel's virtio-console driver negotiates MULTIPORT and keeps its
+The virtio-console driver (`VIOCON.KMD`, a loadable module: see
+[MODULES.md](MODULES.md#virtio-console)) negotiates MULTIPORT and keeps its
 control queues: the host adds ports, names them and says when its side is
 open. Every virtio-serial controller present is used (Proxmox puts the SPICE
 port and the QEMU guest agent's port on two). Named ports are character

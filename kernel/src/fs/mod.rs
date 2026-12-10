@@ -484,10 +484,6 @@ pub enum CharDev {
     Pointer,
     /// RANDOM$: the entropy source (virtio-rng, else RDRAND).
     Random,
-    /// A virtio-serial port: VIOCON$ (the console), VDAGENT$ (the SPICE
-    /// agent's port), QEMUGA$ (the QEMU guest agent's); the kinds are
-    /// crate::drivers::virtio::console's.
-    VioPort(u8),
     /// RESMGR$: the resource manager (crate::resmgr).
     ResMgr,
     /// A module's device (crate::ddk::chardev): its name's slot and the
@@ -512,11 +508,6 @@ impl CharDev {
             CharDev::Mouse => String::from("\\DEV\\MOUSE$"),
             CharDev::Pointer => String::from("\\DEV\\POINTER$"),
             CharDev::Random => String::from("\\DEV\\RANDOM$"),
-            CharDev::VioPort(k) => String::from(match *k {
-                crate::drivers::virtio::console::SPICE => "\\DEV\\VDAGENT$",
-                crate::drivers::virtio::console::QEMU_GA => "\\DEV\\QEMUGA$",
-                _ => "\\DEV\\VIOCON$",
-            }),
             CharDev::ResMgr => String::from("\\DEV\\RESMGR$"),
             CharDev::Module { slot, .. } => crate::ddk::chardev::name(*slot),
             CharDev::VMware => String::from("\\DEV\\VMWARE$"),
@@ -546,9 +537,6 @@ pub fn device_name(path: &str) -> Option<Device> {
         "MOUSE$" => Device::Char(CharDev::Mouse),
         "POINTER$" => Device::Char(CharDev::Pointer),
         "RANDOM$" => Device::Char(CharDev::Random),
-        "VIOCON$" => Device::Char(CharDev::VioPort(crate::drivers::virtio::console::CONSOLE)),
-        "VDAGENT$" => Device::Char(CharDev::VioPort(crate::drivers::virtio::console::SPICE)),
-        "QEMUGA$" => Device::Char(CharDev::VioPort(crate::drivers::virtio::console::QEMU_GA)),
         "RESMGR$" => Device::Char(CharDev::ResMgr),
         "VMWARE$" => Device::Char(CharDev::VMware),
         "OEMHLP$" => Device::Char(CharDev::OemHlp),
@@ -716,15 +704,11 @@ impl Handle {
         }
         let missing = match d {
             Device::Char(CharDev::Random) => !crate::chardev::random_present(),
-            Device::Char(CharDev::VioPort(k)) => !crate::drivers::virtio::console::port_present(k),
             Device::Char(CharDev::VMware) => !crate::vmware::present(),
             _ => false,
         };
         if missing {
             return Err(err::FILE_NOT_FOUND);
-        }
-        if let Device::Char(CharDev::VioPort(k)) = d {
-            crate::drivers::virtio::console::open(k);
         }
         if let Device::Char(CharDev::Module { slot, epoch }) = d {
             crate::ddk::chardev::open(slot, epoch)?;

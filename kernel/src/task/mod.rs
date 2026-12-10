@@ -250,7 +250,6 @@ pub fn timer_tick(_f: &mut TrapFrame) {
     crate::api::timer::tick();
     crate::drivers::xhci::tick();
     crate::ddk::gpu::tick();
-    crate::drivers::virtio::tick();
     crate::net::tick();
     crate::audio::tick();
     crate::screen::tick(crate::irq::ticks());

@@ -18,8 +18,10 @@ with the WLAN class of DDK 1.6 the Surface's Marvell WiFi driver is
 with the character device class of DDK 1.8 VirtualBox's VMMDev
 driver is `VBOX.KMD` ([below](#character-devices)), and virtio-input is
 `VIOINPUT.KMD` over the DDK's module-side virtio transport
-([below](#virtio-input)), and with the entropy class of DDK 1.10
-virtio-rng is `VIORNG.KMD` ([below](#entropy-sources)). December 2026.
+([below](#virtio-input)), with the entropy class of DDK 1.10
+virtio-rng is `VIORNG.KMD` ([below](#entropy-sources)), and
+virtio-console is `VIOCON.KMD` on the character device class
+([below](#virtio-console)). December 2026.
 
 Before this work every hardware driver was compiled into the kernel (`kernel/src/drivers/`,
 about 4.7 MB of code and read-only data in the release build together with the
@@ -489,6 +491,38 @@ Tested under QEMU with `--virtio-rng`: `APITEST RANDOM` reads 64 KB of
 `KMOD UNLOAD VIORNG.KMD` the same test passes on RDRAND alone, and
 `KMOD LOAD` brings the device back.
 
+### virtio-console
+
+`modules/viocon` builds `VIOCON.KMD`, the driver that was
+`kernel/src/drivers/virtio/console.rs`, on the module-side virtio
+transport and the character device class (DDK 1.9, no new exports). It
+matches 1af4:1043 and the transitional 1af4:1003 (QEMU's
+`virtio-serial-pci` on a PCI bus); with the first device it registers
+`\DEV\VIOCON$`, `\DEV\VDAGENT$` and `\DEV\QEMUGA$`, the names the kernel
+used to answer itself (`CharDev::VioPort` is gone). Opening one whose
+port is not there (yet) fails with ERROR_FILE_NOT_FOUND, as before; opening
+a named port reopens it on the host's side. MULTIPORT, the control
+queues and every controller present are handled as before (see
+[AGENT.md](AGENT.md)).
+
+A module thread, "viocon", answers the control messages and drains the
+receive queues into each port's buffer when the device interrupts
+(MSI-X, else INTx; every 100 ms besides), or every 10 ms without an
+interrupt; the kernel's timer tick no longer polls virtio
+(`drivers::virtio::tick` is gone). DosRead waits on an event per port
+(50 ms steps) and returns 0 bytes when the port goes or the module is
+unloaded; DosWrite waits for the device (5 seconds, after which the
+port's transmit side is turned off and the write fails with
+ERROR_WRITE_FAULT). Legacy-only devices (`--virtio-legacy`) are no
+longer driven: the transport is virtio 1.x only.
+
+Tested under QEMU with `--virtio-console FILE --agent`, with MSI-X and
+with `nomsi` (INTx): `ECHO ... > \DEV\VIOCON$` reaches the host's file;
+QEMUGA.EXE answers `qga.py` (guest-ping, guest-info, guest-get-osinfo,
+guest-get-host-name, and `--exec CMD /c ver` through guest-exec);
+`KMOD UNLOAD VIOCON.KMD` with QEMUGA blocked in DosRead completes, the
+names go, and `KMOD LOAD` brings the ports back.
+
 ## GPUs
 
 DDK 1.5 (45 exports) moves the Intel Gen9 driver out of the kernel:
@@ -853,9 +887,10 @@ built-in ones did (DHCP, AUDTEST, audcheck).
 | AHCI, IDE, NVMe | built in | The boot disk: `rs2nomod` must still boot |
 | PVSCSI, MPT (LSI Logic) | built in | Boot disks on VMware and ESXi, and they share `drivers/scsi.rs` with virtio-scsi and USB storage. A module could carry them (the boot loader preloads `\RS2\MODULES`), but `rs2nomod` would then lose the boot disk |
 | xHCI, hubs, HID, USB storage and network | built in | USB keyboards and mice are the only input on machines like the Surface; boot sticks; about 3,900 lines that share state |
-| virtio (block, SCSI, network, GPU, console) | built in | One transport for all these types; block is a boot disk, and GPU and console are tied into the display and console code |
+| virtio (block, SCSI, network, GPU) | built in | One transport for all these types; block is a boot disk, and GPU is tied into the display code |
 | virtio-input | `VIOINPUT.KMD` | The input class, with the DDK's module-side virtio transport ([virtio-input](#virtio-input)); PS/2 remains under `rs2nomod` |
 | virtio-rng | `VIORNG.KMD` | The entropy class of DDK 1.10 ([Entropy sources](#entropy-sources)); RDRAND remains under `rs2nomod` |
+| virtio-console | `VIOCON.KMD` | The character device class serves `\DEV\VIOCON$`, `\DEV\VDAGENT$` and `\DEV\QEMUGA$` ([virtio-console](#virtio-console)); under `rs2nomod` the guest agents have no port |
 | Floppy | built in | Not a PCI function (the registry offers only those), and tied into the diskette `DosDevIOCtl`s and removable-media file system |
 | VMware mouse (backdoor) | built in | No PCI function; polled by `mouse.rs` |
 | VMware SVGA II (+ SVGA3D) | `SVGA.KMD` | The display class for modes, cursor and damage; the SVGA3D class of DDK 1.7 for the device behind RS2API 713-715 ([VMware SVGA II](#vmware-svga-ii)), whose handles stay in `api/svga.rs` |
