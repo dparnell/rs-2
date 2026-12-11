@@ -29,6 +29,9 @@ static CALLER: [AtomicU64; SLOTS] = [const { AtomicU64::new(0) }; SLOTS];
 pub fn init() {
     let line = crate::boot_info().cmdline();
     if let Some(name) = line.split_whitespace().find_map(|w| w.strip_prefix("profile=")) {
+        // A process's name is its module's (CMD): an extension given
+        // (profile=CMD.EXE) is left out.
+        let name = name.split('.').next().unwrap_or(name);
         *TARGET.lock() = name.to_ascii_uppercase();
         ON.store(true, Ordering::Release);
         crate::println!("prof: sampling processes named {name}");

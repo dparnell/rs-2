@@ -78,6 +78,22 @@ pub unsafe extern "C" fn realloc(p: *mut u8, n: usize) -> *mut u8 {
     }
 }
 
+/// REGTRACE=2: every statement run, with its arguments, to standard output.
+fn every_statement() -> bool {
+    use core::sync::atomic::{AtomicU8, Ordering};
+    static ON: AtomicU8 = AtomicU8::new(0);
+    match ON.load(Ordering::Relaxed) {
+        1 => false,
+        2 => true,
+        _ => {
+            let mut v: *const u8 = core::ptr::null();
+            let on = unsafe { os2::DosScanEnv(b"REGTRACE\0".as_ptr(), &mut v) } == 0 && !v.is_null() && unsafe { *v } == b'2';
+            ON.store(if on { 2 } else { 1 }, Ordering::Relaxed);
+            on
+        }
+    }
+}
+
 /// REGTRACE=1: SQLite's errors to standard output.
 pub fn trace(what: &[u8], db: *mut c_void, rc: i32) {
     let mut v: *const u8 = core::ptr::null();
@@ -180,6 +196,20 @@ impl Db {
 
     /// Run a statement, calling `f` with each row; false when it failed.
     pub fn query(&mut self, sql: &'static [u8], args: &[Arg], mut f: impl FnMut(&Row)) -> bool {
+        if every_statement() {
+            let mut line = b"REGISTRY: ".to_vec();
+            line.extend_from_slice(&sql[..sql.len().min(48)]);
+            for a in args {
+                line.extend_from_slice(b" | ");
+                match a {
+                    Arg::B(b) => line.extend(b.iter().take(80).map(|&c| if (0x20..0x7f).contains(&c) { c } else { b'.' })),
+                    Arg::I(v) => line.extend_from_slice(alloc::format!("{v}").as_bytes()),
+                }
+            }
+            line.extend_from_slice(b"\r\n");
+            let mut w = 0;
+            unsafe { os2::DosWrite(1, line.as_ptr(), line.len() as u32, &mut w) };
+        }
         let Some(s) = self.stmt(sql) else { return false };
         for (i, a) in args.iter().enumerate() {
             let i = i as i32 + 1;

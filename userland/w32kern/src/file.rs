@@ -83,7 +83,7 @@ fn device(name: &[u8]) -> Option<u32> {
 
 /// W32FILE=1 in the environment: every CreateFile that fails on the
 /// serial log, with its path and error.
-fn file_trace() -> bool {
+pub fn file_trace() -> bool {
     static ON: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(2);
     let v = ON.load(core::sync::atomic::Ordering::Relaxed);
     if v != 2 {

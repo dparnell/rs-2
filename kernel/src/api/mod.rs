@@ -479,6 +479,8 @@ pub static TRACE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBoo
 
 /// `apitrace=NAME` on the command line: trace the calls of programs whose
 /// name starts with NAME (or one of a comma-separated list: `apitrace=CMD,PMSHELL`).
+/// A process's name is its module's (CMD), so an extension given
+/// (`apitrace=CMD.EXE`) is left out.
 pub static TRACE_NAME: crate::sync::Once<alloc::string::String> = crate::sync::Once::new();
 
 /// Whether `apitrace=NAME` names this process's program.
@@ -486,7 +488,7 @@ fn traced(p: &Process) -> bool {
     TRACE_NAME.get().is_some_and(|n| {
         let name = &p.exe.name;
         let base = name[name.rfind('\\').map_or(0, |i| i + 1)..].to_ascii_uppercase();
-        n.split(',').any(|n| !n.is_empty() && base.starts_with(n))
+        n.split(',').map(|n| n.strip_suffix(".EXE").or_else(|| n.strip_suffix(".COM")).unwrap_or(n)).any(|n| !n.is_empty() && base.starts_with(n))
     })
 }
 
@@ -645,7 +647,8 @@ pub fn dispatch_with(f: &mut TrapFrame, route: bool, forced: Option<u32>) {
     if trace {
         let ret = ctx.read_u32(ctx.args_at - 4).unwrap_or(0);
         crate::trace!(
-            "[{}:{}] {}.{} {} from {:x} sp {:x}",
+            "{} [{}:{}] {}.{} {} from {:x} sp {:x}",
+            crate::irq::ticks(),
             process.pid,
             thread.tid,
             gate::MODULES[module as usize],
@@ -706,7 +709,7 @@ pub fn dispatch_with(f: &mut TrapFrame, route: bool, forced: Option<u32>) {
         api64::after(&ctx, module as u8, ordinal as u16);
     }
     if trace {
-        crate::trace!("    -> {}", result);
+        crate::trace!("{}    -> {}", crate::irq::ticks(), result);
     }
     // A thread told to end does not return from the call, unless it is
     // running its exception handlers for the termination.

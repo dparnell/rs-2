@@ -199,6 +199,11 @@ pub fn kick(c: &PerCpu) {
 /// holder may be the one waiting here: so every spin loop in the kernel
 /// (`SpinLock::lock`, this wait itself) calls [`service_tlb`], which does
 /// the flush the IPI would have done. Several CPUs may shoot down at once.
+/// Shootdowns that sent IPIs, and the TSC cycles spent waiting for them
+/// (Ctrl+Alt+F12 dumps).
+pub static SHOOTDOWNS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+pub static SHOOTDOWN_CYCLES: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
 pub fn tlb_shootdown(mask: u64) {
     let me = this().bit();
     let mut targets: [(u8, u64); MAX_CPUS] = [(0, 0); MAX_CPUS];
@@ -225,6 +230,10 @@ pub fn tlb_shootdown(mask: u64) {
                 crate::log::print_unlocked(format_args!("[smp: TLB shootdown of cpu {i} not acknowledged yet]\n"));
             }
         }
+    }
+    if n > 0 {
+        SHOOTDOWNS.fetch_add(1, Ordering::Relaxed);
+        SHOOTDOWN_CYCLES.fetch_add(arch::rdtsc().wrapping_sub(start), Ordering::Relaxed);
     }
 }
 

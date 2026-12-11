@@ -88,6 +88,12 @@ pub fn thread_report() -> alloc::string::String {
     }
     let (slept, polled) = crate::msi::waits();
     emit!("msi counts:{v}; waits that timed out (missed): {}; waits slept {slept}, polled {polled}", crate::msi::missed());
+    emit!("timer: {}", crate::bench::summary());
+    emit!(
+        "tlb shootdowns: {}, {} M cycles waiting",
+        crate::smp::SHOOTDOWNS.load(core::sync::atomic::Ordering::Relaxed),
+        crate::smp::SHOOTDOWN_CYCLES.load(core::sync::atomic::Ordering::Relaxed) / 1_000_000
+    );
     let Some(procs) = crate::task::process::try_all() else {
         emit!("process list busy");
         crate::smp::dump_all();

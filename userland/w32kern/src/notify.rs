@@ -125,6 +125,9 @@ fn first(dir: String, subtree: bool, filter: u32) -> u32 {
         return INVALID_HANDLE_VALUE;
     }
     let seen = snapshot(&dir, subtree, filter);
+    if crate::file::file_trace() {
+        crate::trace(alloc::format!("w32: change notification on {dir} (subtree {subtree}, filter {filter:#x})").as_bytes());
+    }
     WATCHES.with(|w| w.push(Watch { handle, dir, subtree, filter, seen }));
     start_watcher();
     handle

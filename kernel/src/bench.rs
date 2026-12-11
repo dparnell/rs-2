@@ -32,6 +32,17 @@ pub fn add_tick_cycles(c: u64) {
     TICK_CYCLES.fetch_add(c, Ordering::Relaxed);
 }
 
+/// Ticks and busy ticks of the first CPUs, and the boot processor's tick
+/// work in M cycles (Ctrl+Alt+F12 dumps).
+pub fn summary() -> alloc::string::String {
+    let mut s = alloc::string::String::new();
+    for i in 0..crate::smp::online().count().min(MAX_CPUS) {
+        s.push_str(&alloc::format!("cpu{i} ticks {} busy {}; ", TICKS[i].load(Ordering::Relaxed), BUSY[i].load(Ordering::Relaxed)));
+    }
+    s.push_str(&alloc::format!("tick work {} M cycles", TICK_CYCLES.load(Ordering::Relaxed) / 1_000_000));
+    s
+}
+
 /// (busy ticks summed over the CPUs, ticks of the boot CPU, tick cycles).
 fn sample() -> (u64, u64, u64) {
     let busy = BUSY.iter().map(|b| b.load(Ordering::Relaxed)).sum();

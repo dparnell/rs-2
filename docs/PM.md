@@ -1863,7 +1863,8 @@ a new database copies the keys rs2 kept before in two profiles
 `K` the name as given, `V`+name the type, name and data), then makes the
 start-up keys (the predefined keys' targets, MSXML's classes, the mapped
 font and locale keys) in one transaction. `SET REGTRACE=1` prints
-SQLite's errors to standard output. IBM programs with small stacks get a
+SQLite's errors to standard output; `REGTRACE=2` also every statement
+run, with its arguments. IBM programs with small stacks get a
 128 KB stack of the registry's own for its calls (helpmgr's
 `stack::deep`). `REGBENCH.EXE` (`userland/win32test/regbench.c`) times
 1400 keys ten levels deep with two values each, as Windows Installer's
@@ -3792,7 +3793,7 @@ Only the application's calls are logged, not PMWIN's own nested ones.
 The export trampolines pass their index to the lock's entry
 (`gen_pm_exports.py` writes the names table). `SET PMTRACE=2` also logs
 what each call returns (`[pid] tid = 1a`), which tells the window handles
-a program gets. For the kernel's side, `apitrace=NAME.EXE` on the kernel
+a program gets. For the kernel's side, `apitrace=NAME` on the kernel
 command line (`RS2\CMDLINE`) traces one program's DOS calls, the files it
 opens, the modules it loads (where their objects went) and the exceptions
 it gets.
