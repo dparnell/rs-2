@@ -446,10 +446,14 @@ fn path_status(path: &[u8]) -> Result<[u8; 24], u32> {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn GetFileAttributesA(name: *const u8) -> u32 {
-    match path_status(unsafe { cstr(name) }) {
+    let r = match path_status(unsafe { cstr(name) }) {
         Ok(b) => win_attr(u32_at(&b, 20)),
         Err(e) => fail(e, INVALID_FILE_ATTRIBUTES),
+    };
+    if file_trace() {
+        crate::trace(alloc::format!("w32: GetFileAttributes {} -> {r:#x}", core::str::from_utf8(unsafe { cstr(name) }).unwrap_or("?")).as_bytes());
     }
+    r
 }
 
 #[unsafe(no_mangle)]
@@ -520,6 +524,9 @@ pub extern "stdcall" fn CreateDirectoryA(name: *const u8, _sa: u32) -> i32 {
                 set_error(err::ALREADY_EXISTS);
             }
         }
+    }
+    if file_trace() {
+        crate::trace(alloc::format!("w32: CreateDirectory {} -> {r} (error {})", core::str::from_utf8(unsafe { cstr(name) }).unwrap_or("?"), crate::last_error()).as_bytes());
     }
     r
 }

@@ -1625,6 +1625,16 @@ registry started a write transaction for a key that exists and for a
 value set to what it holds already. The IDE is up 33 s after Register
 Later, as long as a start with the licence in place.
 
+D7REG run on its own with no `%USERPROFILE%\.borland` folder: Cancel
+shows "Cannot create file ...\.borland\registry.dat" and the wizard
+stays open, and every Cancel after that does the same. That is D7REG's
+own doing: its wizard takes the licence file's name from the profile
+folder when it starts and writes it on Cancel without creating the
+folder (its other path, which does DirectoryExists/ForceDirectories,
+only runs when that name is empty); the IDE creates `.borland` before it
+starts D7REG, and from the IDE Cancel ends D7REG and the IDE says
+"Registration failed".
+
 Timing tests in QEMU on macOS: run with `--headless`. A QEMU with its
 Cocoa window that is hidden or covered is put in App Nap about 45 s
 after it starts (`ps -o pri` drops from 46 to 4) and runs about six
@@ -1633,7 +1643,9 @@ after whatever it ran last.
 
 `W16TRACE=1` and `W32TRACE=1` print the names of registered window
 messages; `W32EXC=2` prints the most frequent return addresses on the
-stack when a stack overflows (recursion). The 16-bit setup's process is
+stack when a stack overflows (recursion). `W32FILE=1` logs every
+CreateFile that fails, every GetFileAttributes and every
+CreateDirectory, with the path and result. The 16-bit setup's process is
 ISSET_SE (`apitrace=ISSET`).
 
 The desktop shows and runs shortcuts. `crates/shlink` reads and writes
