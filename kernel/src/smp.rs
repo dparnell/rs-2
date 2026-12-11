@@ -391,6 +391,11 @@ fn off(sym: *const u8) -> u64 {
 const AP_STACK: usize = 64 * 1024;
 
 static PAT: AtomicU64 = AtomicU64::new(0);
+/// The BSP's CR0 and CR4, which each AP copies: an AP comes out of INIT
+/// with caching off (CD/NW) and write protection (WP) clear, and without
+/// the CR4 bits (DE, MCE, ...) the firmware gave the BSP.
+static CR0: AtomicU64 = AtomicU64::new(0);
+static CR4: AtomicU64 = AtomicU64::new(0);
 
 /// Page tables the trampoline enters long mode with (below 4 GB): the
 /// kernel half of the kernel's tables, plus an identity mapping of the low
@@ -448,6 +453,13 @@ pub fn start_aps() {
     };
     let Some(pml4) = trampoline_tables() else { return };
     PAT.store(unsafe { arch::rdmsr(MSR_PAT) }, Ordering::Relaxed);
+    unsafe {
+        let (cr0, cr4): (u64, u64);
+        core::arch::asm!("mov {}, cr0", out(reg) cr0);
+        core::arch::asm!("mov {}, cr4", out(reg) cr4);
+        CR0.store(cr0, Ordering::Relaxed);
+        CR4.store(cr4, Ordering::Relaxed);
+    }
     let len = off(core::ptr::addr_of!(ap_tramp_end)) as usize;
     let dst = crate::mm::phys::phys_to_virt(page);
     unsafe {
@@ -507,6 +519,13 @@ extern "C" fn ap_main(c: &'static PerCpu) -> ! {
     set_gs(c);
     arch::gdt::init_ap(c);
     arch::idt::load();
+    unsafe {
+        // Caches on and WP set, as on the BSP; flush whatever the
+        // no-fill mode left behind before turning them on.
+        core::arch::asm!("wbinvd");
+        core::arch::asm!("mov cr0, {}", in(reg) CR0.load(Ordering::Relaxed));
+        core::arch::asm!("mov cr4, {}", in(reg) CR4.load(Ordering::Relaxed));
+    }
     arch::init_fpu();
     unsafe { arch::wrmsr(MSR_PAT, PAT.load(Ordering::Relaxed)) };
     crate::apic::init_ap();
