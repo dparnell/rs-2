@@ -488,6 +488,10 @@ fn open(c: &Ctx, name: &str, size: u64, attrib: u32, flags: u32, omode: u32, eas
                     if info.attr & attr::READONLY != 0 {
                         return Err(err::ACCESS_DENIED);
                     }
+                    // Not a running program's file (before it is cut).
+                    if crate::loader::image_in_use(&p.display()) {
+                        return Err(err::SHARING_VIOLATION);
+                    }
                     let f = fsys.open(&rel)?;
                     f.set_size(size)?;
                     f.set_info(&SetInfo { attr: Some(attrib | attr::ARCHIVED), ..Default::default() })?;
@@ -897,7 +901,7 @@ pub fn dos_delete(c: &mut Ctx) -> u32 {
         if path::has_wildcards(p.file_name()) {
             return Err(err::FILE_NOT_FOUND);
         }
-        if crate::fs::is_open(p) {
+        if crate::fs::is_open(p) || crate::loader::image_in_use(&p.display()) {
             return Err(err::SHARING_VIOLATION);
         }
         f.delete(&p.rel())

@@ -159,9 +159,20 @@ fn update_bar(h: u16) {
     let max = (l.items.len() as i32 - vis).max(0);
     l.top = l.top.clamp(0, max);
     let top = l.top;
-    crate::scroll::set_range(h, 1, 0, max);
-    crate::scroll::set_pos(h, 1, top);
-    crate::scroll::show(h, 1, max > 0 || keep);
+    if keep {
+        // LBS_DISABLENOSCROLL: the bar stays, disabled while there is
+        // nothing to scroll. (Hiding it for the empty range and showing
+        // it again resized the list, whose WM_SIZE came back here without
+        // end: InstallShield 5's Browse dialog.)
+        crate::scroll::set_range_keep(h, 1, 0, max);
+        crate::scroll::set_pos(h, 1, top);
+        crate::scroll::show(h, 1, true);
+        crate::scroll::enable(h, 1, if max > 0 { 0 } else { 3 });
+    } else {
+        crate::scroll::set_range(h, 1, 0, max);
+        crate::scroll::set_pos(h, 1, top);
+        crate::scroll::show(h, 1, max > 0);
+    }
 }
 
 fn show_item(h: u16, i: i32) {

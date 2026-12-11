@@ -310,21 +310,34 @@ fn reserve_shared_in(size: u32, at: Option<u32>, high: bool) -> Option<u32> {
         a.insert(base, size);
         return Some(base);
     }
-    let (mut top, floor) = if high { (limit(), high_floor()) } else { (GATE_BASE, SHARED_FLOOR) };
-    loop {
-        let base = top.checked_sub(size)?;
-        if base < floor {
-            return None;
-        }
-        match a.iter().find(|&(&b, &s)| base < b + s && b < base + size) {
-            Some((&b, _)) => top = b,
-            None => {
-                a.insert(base, size);
-                return Some(base);
+    let (top, floor) = if high { (limit(), high_floor()) } else { (GATE_BASE, SHARED_FLOOR) };
+    // Anywhere: first outside the window kept for DLLs that ask for their
+    // own base there, then (the arena full) in it.
+    let keep = (!high).then_some((DLL_WINDOW.0, DLL_WINDOW.1));
+    for avoid in [keep, None] {
+        let mut top = top;
+        loop {
+            let Some(base) = top.checked_sub(size).filter(|&b| b >= floor) else { break };
+            let taken = a.iter().map(|(&b, &s)| (b, s)).chain(avoid.map(|(lo, hi)| (lo, hi - lo)));
+            match taken.filter(|&(b, s)| base < b + s && b < base + size).map(|(b, _)| b).min() {
+                Some(b) => top = b,
+                None => {
+                    a.insert(base, size);
+                    return Some(base);
+                }
             }
         }
     }
+    None
 }
+
+/// The shared arena's range kept for Win32 DLLs that ask for their own
+/// base: 0x10000000 is the Microsoft linker's default for DLLs, and many
+/// are built without relocations (InstallShield's _SETUP.DLL). Each
+/// Windows process has its own address space for them; rs2's DLLs share
+/// one, so objects placed anywhere go here only when nothing else is
+/// free.
+pub const DLL_WINDOW: (u32, u32) = (0x1000_0000, 0x1200_0000);
 
 /// Where Windows DLLs' segments go (docs/WIN16.md): selectors below
 /// 8000h, as on Windows, where programs compare selectors and instance

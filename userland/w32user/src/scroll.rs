@@ -174,6 +174,9 @@ pub fn show(h: u16, which: u16, on: bool) {
     if b.shown == on {
         return;
     }
+    if crate::tracing() {
+        crate::trace(format_args!("W32 scroll bar {h:#x} {} {}", if which == SB_VERT { "vertical" } else { "horizontal" }, if on { "shown" } else { "hidden" }));
+    }
     b.shown = on;
     let (pm, vert) = (b.pm, b.vert);
     let Some((framed, f)) = wnd(h).map(|w| (w.framed, w.frame)) else { return };

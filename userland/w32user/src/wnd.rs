@@ -547,6 +547,9 @@ fn raw_call(p: u32, h: u16, m: u16, wp: u32, lp: u32) -> u32 {
         return 0;
     }
     if let Some(f) = native(p) {
+        if crate::tracing() {
+            trace(format_args!("W32 msg {h:#x} {m:#x} {wp:#x} {lp:#x} (built-in)"));
+        }
         u().native_depth += 1;
         let r = f(h, m, wp, lp);
         u().native_depth -= 1;

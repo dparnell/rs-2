@@ -196,7 +196,7 @@ unsafe fn log_raise(code: u32, eip: u32, info: &[u32; 15], n: u32, ebp: u32) {
 }
 
 /// W32EXC=2: a CPU exception's data address (an access violation's) and
-/// registers.
+/// registers; for a stack overflow, the code addresses on the stack.
 unsafe fn log_regs(rec: &ExceptionRecord, c: &Context) {
     if unsafe { EXC_VERBOSE } == 0 {
         return;
@@ -207,6 +207,29 @@ unsafe fn log_regs(rec: &ExceptionRecord, c: &Context) {
         c.eax, c.ebx, c.ecx, c.edx, c.esi, c.edi, c.ebp, c.esp
     );
     unsafe { Rs2DebugTrace(s.as_ptr()) };
+    // A stack overflow: the code addresses on the stack, the most frequent
+    // first (a recursion's return addresses repeat), and how deep it is.
+    if rec.code == 0xC000_00FD {
+        let mut seen: alloc::vec::Vec<(u32, u32)> = alloc::vec::Vec::new();
+        let mut p = c.esp & !3;
+        while p < c.esp.saturating_add(0x40_0000) && unsafe { readable(p) } {
+            let v = unsafe { (p as *const u32).read() };
+            if (0x0040_0000..0x2000_0000).contains(&v) {
+                match seen.iter_mut().find(|e| e.0 == v) {
+                    Some(e) => e.1 += 1,
+                    None => seen.push((v, 1)),
+                }
+            }
+            p += 4;
+        }
+        seen.sort_by(|a, b| b.1.cmp(&a.1));
+        let mut out = alloc::format!("w32:   stack {:08X}..{:08X}, most frequent:", c.esp, p);
+        for (v, n) in seen.iter().take(24) {
+            out.push_str(&alloc::format!(" {v:08X}x{n}"));
+        }
+        out.push('\0');
+        unsafe { Rs2DebugTrace(out.as_ptr()) };
+    }
 }
 
 /// To the kernel log: the handler that continued a noncontinuable

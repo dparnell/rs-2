@@ -475,7 +475,7 @@ pub fn call(ord: u32, a: &mut Pascal) -> u32 {
             unsafe { os2::DosGetInfoBlocks(&mut tib, &mut pib) };
             if pib.is_null() { 0 } else { far(unsafe { (*pib).pchenv }) }
         }
-        // GetWinFlags: protected mode, 386, enhanced mode, coprocessor.
+        // GetWinFlags: protected mode, 386, enhanced mode, coprocessor, NT.
         132 => WINFLAGS,
         // FatalAppExit(action, msg)
         137 => {
@@ -533,8 +533,11 @@ pub fn huge(far: u32) -> *mut u8 {
     flat(far)
 }
 
-/// WF_PMODE | WF_CPU386 | WF_ENHANCED | WF_80x87.
-pub const WINFLAGS: u32 = 0x0001 | 0x0004 | 0x0020 | 0x0400;
+/// WF_PMODE | WF_CPU386 | WF_ENHANCED | WF_80x87 | WF_WINNT: as Windows
+/// NT's WOW, where Win32 programs run too (InstallShield 5's 16-bit
+/// SETUP.EXE then starts its 32-bit engine, _INST32I.EX_, rather than
+/// stopping with "Setup requires a different version of Windows").
+pub const WINFLAGS: u32 = 0x0001 | 0x0004 | 0x0020 | 0x0400 | 0x4000;
 
 pub fn keyboard(ord: u32, a: &mut Pascal) -> u32 {
     match ord {

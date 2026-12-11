@@ -107,7 +107,12 @@ pub fn load(
     // The base.
     let preferred = h.image_base;
     let base = if dll {
-        let at = (preferred % TILE == 0).then(|| vm::reserve_shared(size, Some(preferred))).flatten();
+        // A DLL that can move, asking for a base in the window kept for
+        // those that cannot (vm::DLL_WINDOW), goes elsewhere: InstallShield
+        // loads _ISRES.DLL (relocatable) and then _SETUP.DLL (not), both
+        // based at 0x10000000, where Windows moves the second.
+        let window = preferred < vm::DLL_WINDOW.1 && preferred.saturating_add(size) > vm::DLL_WINDOW.0;
+        let at = (preferred % TILE == 0 && !(movable && window)).then(|| vm::reserve_shared(size, Some(preferred))).flatten();
         match at {
             Some(b) => b,
             None if movable => vm::reserve_shared(size, None).ok_or(err::NOT_ENOUGH_MEMORY)?,

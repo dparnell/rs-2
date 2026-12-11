@@ -92,7 +92,15 @@ pub fn call(ord: u32, a: &mut Pascal) -> Option<u32> {
             0
         }
         // RegisterWindowMessage(name): a global atom.
-        2118 => add(a.l(), true) as u32,
+        2118 => {
+            let n = a.l();
+            let m = add(n, true);
+            if crate::tracing() && n >> 16 != 0 {
+                let s = unsafe { crate::cstr(thunk16::flat(n)) };
+                crate::pm::trace(format_args!("W16 RegisterWindowMessage {} -> {m:#x}", alloc::string::String::from_utf8_lossy(s)));
+            }
+            m as u32
+        }
         // SetProp(hwnd, name, data), GetProp(hwnd, name), RemoveProp:
         // W32USER's, keyed by the name's global atom.
         2026 => {

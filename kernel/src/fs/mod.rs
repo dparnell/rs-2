@@ -622,6 +622,9 @@ impl OpenFile {
         let key = path.display().to_ascii_uppercase();
         let access = open_mode & mode::ACCESS_MASK;
         let share = open_mode & mode::SHARE_MASK;
+        if access != mode::READONLY && crate::loader::image_in_use(&path.display()) {
+            return Err(err::SHARING_VIOLATION);
+        }
         {
             let mut s = SHARES.lock();
             // Checked again with SHARES held (see lock_drive).

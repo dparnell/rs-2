@@ -349,6 +349,19 @@ pub fn find_loaded_path(path: &str) -> Option<Arc<Module>> {
     REGISTRY.lock().modules.iter().find(|m| m.is_dll && same(&m.path)).cloned()
 }
 
+/// Is the file at `path` the image of a running program, or of a 32-bit
+/// DLL a process uses? OS/2 and Windows keep such a file from being
+/// written or deleted (32: sharing violation). InstallShield 5's _ISDEL
+/// opens the setup engine for writing to learn whether it has ended, and
+/// deletes the setup files once it has. 16-bit DLLs are left alone (Delphi
+/// rewrites COMPLIB.DCL while it is loaded).
+pub fn image_in_use(path: &str) -> bool {
+    if find_loaded_exe_path(path).is_some() {
+        return true;
+    }
+    find_loaded_path(path).is_some_and(|m| m.format != Format::Ne && in_use(&m))
+}
+
 /// A running program's executable by the path of its file, the newest
 /// when several processes run it.
 pub fn find_loaded_exe_path(path: &str) -> Option<Arc<Module>> {

@@ -1364,10 +1364,11 @@ pub fn register_message(name: &[u8]) -> u32 {
         return 0;
     }
     let z = crate::z(name);
-    unsafe {
-        let t = WinQuerySystemAtomTable();
-        WinAddAtom(t, z.as_ptr())
+    let m = unsafe { WinAddAtom(WinQuerySystemAtomTable(), z.as_ptr()) };
+    if crate::tracing() {
+        crate::trace(format_args!("W32 RegisterWindowMessage {} -> {m:#x}", alloc::string::String::from_utf8_lossy(name)));
     }
+    m
 }
 
 #[unsafe(no_mangle)]
