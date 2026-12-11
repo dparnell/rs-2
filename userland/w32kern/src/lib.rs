@@ -45,6 +45,7 @@ mod file;
 mod handles;
 mod mapping;
 mod mem;
+mod notify;
 mod misc;
 mod process;
 mod profile;
