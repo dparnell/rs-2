@@ -2,7 +2,9 @@
 //! \OS2\SYSTEM\REGISTRY.DB on the boot drive, shared by every process
 //! (SQLite's locking, sqlite/rs2.c). Each call is a transaction of its
 //! own, committed when it returns, so another process sees it at once;
-//! RegFlushKey has nothing left to do.
+//! RegFlushKey has nothing left to do. A key that exists already and a
+//! value set to what it holds need no write transaction (Delphi 7's IDE
+//! opens and sets thousands on its first start).
 //!
 //! keys: id, path (upper case, from the root: "HKLM\SOFTWARE"; unique),
 //!       parent's id (none for the roots HKLM, HKU and DYN), name as given.
@@ -164,6 +166,14 @@ fn make(db: &mut Db, path: &[u8], last: Option<&[u8]>) -> Option<i64> {
     parent
 }
 
+fn same_value(db: &mut Db, key: i64, uname: &[u8], name: &[u8], ty: u32, data: &[u8]) -> bool {
+    let mut same = false;
+    db.query(b"SELECT name, type, data FROM vals WHERE key=?1 AND uname=?2", &[Arg::I(key), Arg::B(uname)], |r| {
+        same = r.blob(0) == name && r.int(1) as u32 == ty && r.blob(2) == data;
+    });
+    same
+}
+
 fn put_value(db: &mut Db, key: i64, uname: &[u8], name: &[u8], ty: u32, data: &[u8]) -> bool {
     db.run(
         b"INSERT INTO vals(key, uname, name, type, data) VALUES(?1, ?2, ?3, ?4, ?5) ON CONFLICT(key, uname) DO UPDATE SET name=excluded.name, type=excluded.type, data=excluded.data",
@@ -229,6 +239,16 @@ pub fn name(path: &[u8]) -> Option<Vec<u8>> {
 /// `sub`.
 pub fn create(base: &[u8], sub: &[u8]) -> bool {
     with(|db| {
+        // A key that exists already (most RegCreateKeyEx calls: Delphi's
+        // TRegistry opens keys so) needs no write transaction.
+        let mut full = base.to_vec();
+        for part in sub.split(|&c| c == b'\\').filter(|s| !s.is_empty()) {
+            full.push(b'\\');
+            full.extend(crate::upper(part));
+        }
+        if id_of(db, &full).is_some() {
+            return true;
+        }
         let mut path = base.to_vec();
         let mut ok = true;
         write(db, |db| {
@@ -346,6 +366,8 @@ pub fn value(path: &[u8], uname: &[u8]) -> Option<Value> {
 pub fn set_value(path: &[u8], name: &[u8], ty: u32, data: &[u8]) -> bool {
     let uname = crate::upper(name);
     with(|db| match id_of(db, path) {
+        // The same value again: nothing to write.
+        Some(id) if same_value(db, id, &uname, name, ty, data) => true,
         Some(id) => put_value(db, id, &uname, name, ty, data),
         None => false,
     })

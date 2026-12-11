@@ -1089,7 +1089,7 @@ fn find_module_handle(name: &str) -> Option<u16> {
 /// what it loaded, their imports).
 fn find_module_handle_here(c: &Ctx, name: &str) -> Option<u16> {
     let h = find_module_handle(name)?;
-    super::module::term_order(&c.process).iter().any(|x| x.module.hmte == h).then_some(h)
+    super::module::uses(&c.process, h).then_some(h)
 }
 
 /// DosQueryModuleHandle / DosGetModHandle: the handle of a module loaded

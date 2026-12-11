@@ -90,6 +90,30 @@ fn entries(root: u32, dir: u32) -> Vec<(Name, u32)> {
         .collect()
 }
 
+/// Whether directory entry `e`'s name is `want`, read in place.
+fn is_named(root: u32, e: u32, want: &Name) -> bool {
+    let nm = rd32(e);
+    match want {
+        Name::Id(id) => nm & 0x8000_0000 == 0 && nm as u16 == *id,
+        Name::Str(w) => {
+            if nm & 0x8000_0000 == 0 {
+                return false;
+            }
+            let s = root + (nm & 0x7fff_ffff);
+            rd16(s) as usize == w.len() && w.iter().enumerate().all(|(k, &c)| wupper(rd16(s + 2 + 2 * k as u32)) == c)
+        }
+    }
+}
+
+/// The entry of directory `dir` named `want` (offset with the
+/// subdirectory bit), without building the list: FindResource is called
+/// a great deal (Delphi looks up every form and string table so).
+fn lookup(root: u32, dir: u32, want: &Name) -> Option<u32> {
+    let d = root + dir;
+    let n = (rd16(d + 12) as u32 + rd16(d + 14) as u32).min(4096);
+    (0..n).map(|i| d + 16 + i * 8).find(|&e| is_named(root, e, want)).map(|e| rd32(e + 4))
+}
+
 /// The resource directory of a module: (its address, the image base).
 fn root(h: u32) -> Option<(u32, u32)> {
     let base = base_of(h);
@@ -101,20 +125,23 @@ fn root(h: u32) -> Option<(u32, u32)> {
 /// first language.
 pub fn find(h: u32, ty: &Name, name: &Name, lang: Option<u16>) -> Option<u32> {
     let (r, _) = root(h)?;
-    let (_, t) = entries(r, 0).into_iter().find(|e| e.0 == *ty)?;
+    let t = lookup(r, 0, ty)?;
     if t & 0x8000_0000 == 0 {
         return None;
     }
-    let (_, n) = entries(r, t & 0x7fff_ffff).into_iter().find(|e| e.0 == *name)?;
+    let n = lookup(r, t & 0x7fff_ffff, name)?;
     if n & 0x8000_0000 == 0 {
         return Some(r + n);
     }
-    let langs = entries(r, n & 0x7fff_ffff);
+    let ld = n & 0x7fff_ffff;
     let pick = lang
-        .and_then(|l| langs.iter().find(|e| e.0 == Name::Id(l)))
-        .or_else(|| langs.iter().find(|e| matches!(e.0, Name::Id(0))))
-        .or_else(|| langs.first())?;
-    (pick.1 & 0x8000_0000 == 0).then_some(r + pick.1)
+        .and_then(|l| lookup(r, ld, &Name::Id(l)))
+        .or_else(|| lookup(r, ld, &Name::Id(0)))
+        .or_else(|| {
+            let d = r + ld;
+            (rd16(d + 12) as u32 + rd16(d + 14) as u32 > 0).then(|| rd32(d + 16 + 4))
+        })?;
+    (pick & 0x8000_0000 == 0).then_some(r + pick)
 }
 
 /// A resource's data and size from its HRSRC.
@@ -129,7 +156,7 @@ pub fn data(h: u32, hrsrc: u32) -> Option<(u32, u32)> {
 /// The names of a module's resources of a type.
 pub fn names(h: u32, ty: &Name) -> Vec<Name> {
     let Some((r, _)) = root(h) else { return Vec::new() };
-    let Some((_, t)) = entries(r, 0).into_iter().find(|e| e.0 == *ty) else { return Vec::new() };
+    let Some(t) = lookup(r, 0, ty) else { return Vec::new() };
     if t & 0x8000_0000 == 0 {
         return Vec::new();
     }

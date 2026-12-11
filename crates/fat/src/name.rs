@@ -97,6 +97,42 @@ pub fn from_83(raw: &[u8]) -> String {
     s
 }
 
+/// Whether the short name `raw` (11 bytes) reads as `s` ([`from_83`]),
+/// ASCII letters without case.
+pub fn short_eq(raw: &[u8], s: &str) -> bool {
+    let mut b = [0u8; 11];
+    b.copy_from_slice(&raw[..11]);
+    if b[0] == 0x05 {
+        b[0] = 0xe5;
+    }
+    let base = trim(&b[..8]);
+    let ext = trim(&b[8..11]);
+    let dot: &[u8] = if ext.is_empty() { &[] } else { b"." };
+    let mut it = base.iter().chain(dot).chain(ext).map(|&c| c as char);
+    let mut cs = s.chars();
+    loop {
+        match (it.next(), cs.next()) {
+            (None, None) => return true,
+            (Some(a), Some(c)) if a.eq_ignore_ascii_case(&c) => {}
+            _ => return false,
+        }
+    }
+}
+
+/// Whether the long name `w` (UTF-16) reads as `s`, ASCII letters without
+/// case (bad UTF-16 reads as '?').
+pub fn wide_eq(w: &[u16], s: &str) -> bool {
+    let mut it = char::decode_utf16(w.iter().copied()).map(|r| r.unwrap_or('?'));
+    let mut cs = s.chars();
+    loop {
+        match (it.next(), cs.next()) {
+            (None, None) => return true,
+            (Some(a), Some(c)) if a.eq_ignore_ascii_case(&c) => {}
+            _ => return false,
+        }
+    }
+}
+
 fn trim(b: &[u8]) -> &[u8] {
     let n = b.iter().rposition(|&c| c != b' ').map_or(0, |i| i + 1);
     &b[..n]

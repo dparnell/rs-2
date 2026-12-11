@@ -789,9 +789,32 @@ fn is_stub_handle(h: u32) -> bool {
 
 /// The PE modules of the process: (image base, OS/2 module handle).
 pub fn pe_modules() -> Vec<(u32, u32)> {
-    let mut buf = alloc::vec![0u32; 256];
-    let n = unsafe { crate::Rs2W32Modules(buf.as_mut_ptr(), 128) } as usize;
-    buf[..n.min(128) * 2].chunks(2).map(|c| (c[0], c[1])).collect()
+    // The Delphi IDE has well over a hundred: ask again when they do not fit.
+    let mut max = 256usize;
+    loop {
+        let mut buf = alloc::vec![0u32; max * 2];
+        let n = unsafe { crate::Rs2W32Modules(buf.as_mut_ptr(), max as u32) } as usize;
+        if n <= max {
+            return buf[..n * 2].chunks(2).map(|c| (c[0], c[1])).collect();
+        }
+        max = n + 16;
+    }
+}
+
+/// Base names of PE modules by (image base, handle), so GetModuleHandle
+/// asks the kernel for each module's name once: Delphi calls it thousands
+/// of times while loading its packages. A module unloaded and another
+/// loaded at the same base gets the same handle only by chance; both
+/// must match.
+static BASE_NAMES: Global<alloc::collections::BTreeMap<(u32, u32), Vec<u8>>> = Global::new(alloc::collections::BTreeMap::new());
+
+fn pe_base_name(base: u32, hmte: u32) -> Option<Vec<u8>> {
+    if let Some(n) = BASE_NAMES.with(|m| m.get(&(base, hmte)).cloned()) {
+        return Some(n);
+    }
+    let n = base_name(&module_path(hmte)?);
+    BASE_NAMES.with(|m| m.insert((base, hmte), n.clone()));
+    Some(n)
 }
 
 fn hmte_of(h: u32) -> u32 {
@@ -823,7 +846,7 @@ pub unsafe extern "stdcall" fn GetModuleHandleA(name: *const u8) -> u32 {
     }
     let want = base_name(n);
     for (base, hmte) in pe_modules() {
-        if module_path(hmte).is_some_and(|p| base_name(&p) == want) {
+        if pe_base_name(base, hmte).is_some_and(|b| b == want) {
             return base;
         }
     }

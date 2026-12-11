@@ -350,11 +350,10 @@ pub fn debug_raise(c: &mut Ctx) -> u32 {
 
 /// The PE modules a process uses, dependencies first.
 pub fn modules(p: &Process) -> Vec<Arc<Module>> {
-    fn walk(m: &Arc<Module>, out: &mut Vec<Arc<Module>>, seen: &mut Vec<u16>) {
-        if seen.contains(&m.hmte) {
+    fn walk(m: &Arc<Module>, out: &mut Vec<Arc<Module>>, seen: &mut alloc::collections::BTreeSet<u16>) {
+        if !seen.insert(m.hmte) {
             return;
         }
-        seen.push(m.hmte);
         for d in m.deps() {
             walk(&d, out, seen);
         }
@@ -363,7 +362,7 @@ pub fn modules(p: &Process) -> Vec<Arc<Module>> {
         }
     }
     let mut out = Vec::new();
-    let mut seen = Vec::new();
+    let mut seen = alloc::collections::BTreeSet::new();
     walk(&p.exe, &mut out, &mut seen);
     let loaded: Vec<Arc<Module>> = p.loaded.lock().iter().map(|(m, _)| m.clone()).collect();
     for m in &loaded {

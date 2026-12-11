@@ -651,7 +651,32 @@ impl<D: BlockDevice> Volume<D> {
     /// Sector LBA and byte offset of entry `index` in `dir`, None past the
     /// end of the directory.
     fn entry_pos(&self, dir: Dir, index: u32) -> Result<Option<(u64, usize)>> {
+        self.entry_pos_from(dir, index, &mut None)
+    }
+
+    /// As `entry_pos`, for walking a directory in order: `at` keeps the
+    /// cluster reached (its number in the chain and the cluster), so the
+    /// chain is not followed from its start for every entry.
+    fn entry_pos_from(&self, dir: Dir, index: u32, at: &mut Option<(u32, u32)>) -> Result<Option<(u64, usize)>> {
         let per_sector = self.bps / 32;
+        if let Dir::Cluster(start) = dir {
+            let per_cluster = per_sector * self.spc;
+            let want = index / per_cluster;
+            let (mut n, mut c) = match *at {
+                Some((n, c)) if n <= want => (n, c),
+                _ => (0, start),
+            };
+            while n < want {
+                match self.next_cluster(c)? {
+                    Some(x) => c = x,
+                    None => return Ok(None),
+                }
+                n += 1;
+            }
+            *at = Some((n, c));
+            let within = index % per_cluster;
+            return Ok(Some((self.cluster_lba(c) + (within / per_sector) as u64, (within % per_sector * 32) as usize)));
+        }
         match dir {
             Dir::FixedRoot => {
                 if index >= self.root_entries {
@@ -678,14 +703,27 @@ impl<D: BlockDevice> Volume<D> {
     /// volume label).
     pub fn read_dir(&self, dir: Dir) -> Result<Vec<Entry>> {
         let mut out = Vec::new();
+        self.scan_dir(dir, |d, lfn, index| {
+            out.push(self.entry_from(dir, d, lfn, index));
+            false
+        })?;
+        Ok(out)
+    }
+
+    /// Walk a directory's live entries (as `read_dir`), giving `f` each
+    /// one's raw 32 bytes, its long name (empty when none) and its index,
+    /// until `f` says to stop. Nothing is built for the entries passed
+    /// over: a lookup in a directory of hundreds of files is then cheap.
+    fn scan_dir(&self, dir: Dir, mut f: impl FnMut(&[u8], &[u16], u32) -> bool) -> Result<()> {
         let mut lfn: Vec<u16> = Vec::new();
         // (sequence number, checksum, characters)
         let mut lfn_parts: Vec<(u8, u8, [u16; 13])> = Vec::new();
         let mut sec = vec![0u8; self.bps as usize];
         let mut cur_lba = u64::MAX;
         let mut index = 0;
+        let mut at = None;
         loop {
-            let Some((lba, off)) = self.entry_pos(dir, index)? else { break };
+            let Some((lba, off)) = self.entry_pos_from(dir, index, &mut at)? else { break };
             if lba != cur_lba {
                 self.read_sector(lba, &mut sec)?;
                 cur_lba = lba;
@@ -711,8 +749,7 @@ impl<D: BlockDevice> Volume<D> {
                 lfn_parts.clear();
                 continue;
             }
-            let short = name::from_83(&d[0..11]);
-            if short == "." || short == ".." {
+            if d[0] == b'.' && (d[1..11].iter().all(|&c| c == b' ') || (d[1] == b'.' && d[2..11].iter().all(|&c| c == b' '))) {
                 lfn_parts.clear();
                 continue;
             }
@@ -735,37 +772,49 @@ impl<D: BlockDevice> Volume<D> {
                 }
             }
             lfn_parts.clear();
-            let long: String = char::decode_utf16(lfn.iter().copied()).map(|r| r.unwrap_or('?')).collect();
-            let hi = rd16(d, 20) as u32;
-            let cluster = rd16(d, 26) as u32 | if self.fat_type == FatType::Fat32 { hi << 16 } else { 0 };
-            out.push(Entry {
-                name: if long.is_empty() { short.clone() } else { long },
-                short,
-                attr: d[11],
-                size: rd32(d, 28),
-                cluster,
-                created: Timestamp { time: rd16(d, 14), date: rd16(d, 16) },
-                accessed: rd16(d, 18),
-                modified: Timestamp { time: rd16(d, 22), date: rd16(d, 24) },
-                ea_handle: if self.fat_type == FatType::Fat32 { 0 } else { hi as u16 },
-                nt_flags: d[12],
-                slot: Some(Slot { dir, index: index - 1 }),
-            });
+            if f(d, &lfn, index - 1) {
+                break;
+            }
         }
-        Ok(out)
+        Ok(())
+    }
+
+    /// The entry for raw directory entry `d` (at `index`) with long name `lfn`.
+    fn entry_from(&self, dir: Dir, d: &[u8], lfn: &[u16], index: u32) -> Entry {
+        let short = name::from_83(&d[0..11]);
+        let long: String = char::decode_utf16(lfn.iter().copied()).map(|r| r.unwrap_or('?')).collect();
+        let hi = rd16(d, 20) as u32;
+        let cluster = rd16(d, 26) as u32 | if self.fat_type == FatType::Fat32 { hi << 16 } else { 0 };
+        Entry {
+            name: if long.is_empty() { short.clone() } else { long },
+            short,
+            attr: d[11],
+            size: rd32(d, 28),
+            cluster,
+            created: Timestamp { time: rd16(d, 14), date: rd16(d, 16) },
+            accessed: rd16(d, 18),
+            modified: Timestamp { time: rd16(d, 22), date: rd16(d, 24) },
+            ea_handle: if self.fat_type == FatType::Fat32 { 0 } else { hi as u16 },
+            nt_flags: d[12],
+            slot: Some(Slot { dir, index }),
+        }
     }
 
     fn find_in(&self, dir: Dir, component: &str) -> Result<Option<Entry>> {
         let want83 = to_83(component);
-        for e in self.read_dir(dir)? {
-            if e.name.eq_ignore_ascii_case(component)
-                || e.short.eq_ignore_ascii_case(component)
-                || want83.as_deref().is_some_and(|w| e.short.eq_ignore_ascii_case(w))
-            {
-                return Ok(Some(e));
+        let mut found = None;
+        self.scan_dir(dir, |d, lfn, index| {
+            // As comparing the entry's name (long, else short) and its
+            // short name, without case.
+            let hit = (!lfn.is_empty() && name::wide_eq(lfn, component))
+                || name::short_eq(&d[0..11], component)
+                || want83.as_deref().is_some_and(|w| name::short_eq(&d[0..11], w));
+            if hit {
+                found = Some(self.entry_from(dir, d, lfn, index));
             }
-        }
-        Ok(None)
+            hit
+        })?;
+        Ok(found)
     }
 
     /// Look up a path; the empty path is the root directory.

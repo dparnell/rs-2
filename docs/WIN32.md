@@ -1609,6 +1609,27 @@ built from rectangles in one sweep, and setting the same window region
 again changes nothing. With the shared heap's bins that took D7REG's
 wizard from about 150 s to under 90 s when the IDE starts it (13 s on
 its own), and the IDE's start after it from about 9 minutes to 90 s.
+PM now repaints only the windows that have something to update (the
+desktop keeps a set of them) instead of walking every window: D7REG's
+wizard shows 23 s after the IDE is started. The IDE's first start
+after Register Later copies its defaults from HKLM into HKCU, opening
+thousands of keys and values and loading its packages. What made it
+slow: FindResource built a string for each directory entry it compared
+(now compared in place); DosQueryModuleHandle only found modules with
+termination routines among a process's own and loaded the rest again
+(now a walk of the process's imports); the FAT driver built an entry,
+long name and all, for every directory entry while looking for one
+name, and followed the cluster chain from the start for each
+(`find_in` matches the raw entry; `entry_pos` keeps its place); the
+registry started a write transaction for a key that exists and for a
+value set to what it holds already. The IDE is up 33 s after Register
+Later, as long as a start with the licence in place.
+
+Timing tests in QEMU on macOS: run with `--headless`. A QEMU with its
+Cocoa window that is hidden or covered is put in App Nap about 45 s
+after it starts (`ps -o pri` drops from 46 to 4) and runs about six
+times slower from then on, which looks like the guest slowing down
+after whatever it ran last.
 
 `W16TRACE=1` and `W32TRACE=1` print the names of registered window
 messages; `W32EXC=2` prints the most frequent return addresses on the

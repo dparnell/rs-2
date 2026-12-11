@@ -821,6 +821,7 @@ pub extern "C" fn WinScrollWindow(h: u32, dx: i32, dy: i32, scroll: *const RectL
         inside.offset(dx, dy);
         let new = old.combine(&Region::from_rect(sr), Op::Diff).combine(&inside.intersect_rect(sr), Op::Or);
         w.update = pmwin::Region::from_disjoint(new.rects());
+        st().desk.note_update(h);
     }
     if fl & 2 != 0 {
         for r in exposed.rects() {

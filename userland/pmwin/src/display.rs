@@ -88,6 +88,7 @@ fn painting(s: &mut crate::state::State, now: u32) -> bool {
     if !s.drawing.is_empty() {
         return true;
     }
+    let waiting: alloc::vec::Vec<(u32, u32)> = s.desk.with_update().map(|w| (w.hwnd, w.queue)).collect();
     let hung = |q: u32| s.queues.get(&q).is_some_and(|q| q.hung);
     let shown = |mut h: u32| loop {
         let Some(w) = s.desk.get(h) else { return false };
@@ -99,7 +100,7 @@ fn painting(s: &mut crate::state::State, now: u32) -> bool {
         }
         h = w.parent;
     };
-    s.desk.all().any(|w| !w.update.is_empty() && !hung(w.queue) && shown(w.hwnd))
+    waiting.iter().any(|&(h, q)| !hung(q) && shown(h))
         || s.pss.iter().flatten().any(|e| e.gpi.upd.is_some() && (e.gpi.cached || e.gpi.painting))
 }
 

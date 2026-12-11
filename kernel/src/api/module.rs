@@ -197,6 +197,27 @@ pub fn in_use_handles(p: &Process) -> Vec<u16> {
     in_use(p).iter().map(|m| m.hmte).collect()
 }
 
+/// Whether a process uses module `hmte` (its program, what it loaded,
+/// their imports): as `in_use`, stopping at the module. Delphi asks for
+/// module handles thousands of times while it loads its packages.
+pub fn uses(p: &Process, hmte: u16) -> bool {
+    fn visit(m: &Arc<Module>, hmte: u16, seen: &mut alloc::collections::BTreeSet<u16>) -> bool {
+        if m.hmte == hmte {
+            return true;
+        }
+        if !seen.insert(m.hmte) {
+            return false;
+        }
+        m.imports.iter().any(|i| visit(i, hmte, seen)) || m.cyclic.lock().clone().iter().any(|i| visit(i, hmte, seen))
+    }
+    let mut seen = alloc::collections::BTreeSet::new();
+    if visit(&p.exe, hmte, &mut seen) {
+        return true;
+    }
+    let loaded: Vec<Arc<Module>> = p.loaded.lock().iter().map(|(m, _)| m.clone()).collect();
+    loaded.iter().any(|m| visit(m, hmte, &mut seen))
+}
+
 /// The modules a process uses (its program, what it loaded, their imports),
 /// imports first.
 fn in_use(p: &Process) -> Vec<Arc<Module>> {

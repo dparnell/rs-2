@@ -145,12 +145,17 @@ pub struct Desktop {
     /// desktop; 0: none): it never comes to the top, and windows sent to
     /// the bottom go just above it.
     pub pinned: Hwnd,
+    /// Windows that may have an update region (every window that has one
+    /// is here; some here have none any more): what `painting` looks at,
+    /// instead of every window (Delphi's IDE has thousands).
+    to_paint: BTreeSet<Hwnd>,
 }
 
 impl Desktop {
     /// A desktop of `w` x `h` pixels with the desktop and object windows.
     pub fn new(w: i32, h: i32) -> Desktop {
-        let mut d = Desktop { windows: BTreeMap::new(), next: 3, wake: BTreeSet::new(), generation: 0, pinned: 0 };
+        let mut d = Desktop { windows: BTreeMap::new(), next: 3, wake: BTreeSet::new(), generation: 0, pinned: 0, to_paint: BTreeSet::new() };
+        d.to_paint.insert(HWND_DESKTOP);
         for (hwnd, style, cx, cy) in [(HWND_DESKTOP, ws::VISIBLE | ws::CLIPCHILDREN, w, h), (HWND_OBJECT, 0, 0, 0)] {
             d.windows.insert(hwnd, Window {
                 hwnd,
@@ -192,8 +197,25 @@ impl Desktop {
         if let Some(w) = self.windows.get(&h) {
             if !w.update.is_empty() {
                 self.wake.insert(w.queue);
+                self.to_paint.insert(h);
             }
         }
+    }
+
+    /// Note that a window's update region was set from outside (it may
+    /// have become non-empty).
+    pub fn note_update(&mut self, h: Hwnd) {
+        if self.windows.get(&h).is_some_and(|w| !w.update.is_empty()) {
+            self.to_paint.insert(h);
+        }
+    }
+
+    /// The windows with an update region (dropping the ones noted that
+    /// have none any more or are gone).
+    pub fn with_update(&mut self) -> impl Iterator<Item = &Window> {
+        let windows = &self.windows;
+        self.to_paint.retain(|h| windows.get(h).is_some_and(|w| !w.update.is_empty()));
+        self.to_paint.iter().filter_map(|h| self.windows.get(h))
     }
 
     pub fn all_mut(&mut self) -> impl Iterator<Item = &mut Window> {
@@ -254,6 +276,7 @@ impl Desktop {
         }
         self.generation = self.generation.wrapping_add(1);
         self.wake.insert(queue);
+        self.note_update(hwnd);
         Some(hwnd)
     }
 
@@ -867,6 +890,11 @@ impl Desktop {
 
     /// The next window of `queue` that needs painting (parents first).
     pub fn paint_pending(&self, queue: u32) -> Option<Hwnd> {
+        // Most of the time none of the queue's windows has anything to
+        // paint: no walk of the tree then.
+        if !self.to_paint.iter().any(|h| self.windows.get(h).is_some_and(|w| w.queue == queue && !w.update.is_empty())) {
+            return None;
+        }
         let mut stack = alloc::vec![HWND_DESKTOP];
         while let Some(h) = stack.pop() {
             let Some(w) = self.get(h) else { continue };
