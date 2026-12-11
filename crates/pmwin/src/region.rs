@@ -22,6 +22,13 @@ impl Region {
         g
     }
 
+    /// From rectangles that do not overlap already (a GPI region's), as
+    /// they are: building with `add` costs a split per pair.
+    pub fn from_disjoint(mut rects: Vec<Rect>) -> Region {
+        rects.retain(|r| !r.is_empty());
+        Region { rects }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.rects.is_empty()
     }

@@ -97,12 +97,39 @@ impl Region {
         Region { bands: alloc::vec![Band { y0: r.bottom, y1: r.top, spans: alloc::vec![(r.left, r.right)] }] }
     }
 
+    /// The union of `rs` (any order or overlap), in one sweep up the
+    /// rectangles' edges: OR-ing them in one at a time cost a full combine
+    /// each (Qt's window shapes come as hundreds of rectangles).
     pub fn from_rects(rs: &[Rect]) -> Region {
-        let mut acc = Region::new();
-        for r in rs {
-            acc = acc.combine(&Region::from_rect(*r), Op::Or);
+        let mut rs: Vec<Rect> = rs.iter().copied().filter(|r| !r.is_empty()).collect();
+        match rs.len() {
+            0 => return Region::new(),
+            1 => return Region::from_rect(rs[0]),
+            _ => {}
         }
-        acc
+        rs.sort_unstable_by_key(|r| r.bottom);
+        let mut ys: Vec<i32> = rs.iter().flat_map(|r| [r.bottom, r.top]).collect();
+        ys.sort_unstable();
+        ys.dedup();
+        let mut g = Region::new();
+        let mut active: Vec<Rect> = Vec::new();
+        let mut next = 0;
+        let mut spans = Vec::new();
+        for w in ys.windows(2) {
+            let (y0, y1) = (w[0], w[1]);
+            active.retain(|r| r.top > y0);
+            while next < rs.len() && rs[next].bottom <= y0 {
+                active.push(rs[next]);
+                next += 1;
+            }
+            spans.clear();
+            spans.extend(active.iter().map(|r| (r.left, r.right)));
+            normalise(&mut spans);
+            if !spans.is_empty() {
+                g.push_band(y0, y1, spans.clone());
+            }
+        }
+        g
     }
 
     /// From rows of spans (y -> [x0, x1) list, any order or overlap).
@@ -302,4 +329,24 @@ mod more_tests {
         let g = vis.combine(&c, Op::And);
         assert!(g.contains(Point::new(527, 354)), "{:?}", g.rects());
     }
+    #[test]
+    fn from_rects_matches_combine() {
+        let rs = [
+            Rect::new(0, 0, 10, 5),
+            Rect::new(5, 3, 20, 8),
+            Rect::new(30, 0, 40, 2),
+            Rect::new(0, 5, 10, 6),
+            Rect::new(2, 1, 3, 2),
+            Rect::new(50, 50, 50, 60),
+            Rect::new(8, 7, 31, 9),
+        ];
+        let mut acc = Region::new();
+        for r in &rs {
+            acc = acc.combine(&Region::from_rect(*r), Op::Or);
+        }
+        assert_eq!(Region::from_rects(&rs), acc);
+        assert_eq!(Region::from_rects(&[]), Region::new());
+        assert_eq!(Region::from_rects(&rs[..1]), Region::from_rect(rs[0]));
+    }
+
 }

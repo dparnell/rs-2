@@ -662,11 +662,7 @@ pub extern "C" fn WinSetClipRegion(h: u32, hrgn: u32) -> u32 {
         None
     } else {
         let Some(g) = region(hrgn) else { return 0 };
-        let mut t = pmwin::Region::new();
-        for r in g.rects() {
-            t.add(r);
-        }
-        Some(t)
+        Some(pmwin::Region::from_disjoint(g.rects()))
     };
     st().desk.set_shape(h, shape, false);
     1
@@ -688,13 +684,14 @@ pub extern "C" fn Rs2WinSetWindowRgn(h: u32, hrgn: u32) -> u32 {
         None
     } else {
         let Some(g) = region(hrgn) else { return 0 };
-        let mut t = pmwin::Region::new();
-        for r in g.rects() {
-            t.add(r);
-        }
-        Some(t)
+        Some(pmwin::Region::from_disjoint(g.rects()))
     };
     let win = shape.is_some();
+    // The same region again (Qt sets it on every resize and paint): no
+    // change, nothing to repaint.
+    if s.desk.get(h).is_some_and(|w| w.shape == shape && w.win_region == win) {
+        return 1;
+    }
     st().desk.set_shape(h, shape, win);
     1
 }
@@ -823,11 +820,7 @@ pub extern "C" fn WinScrollWindow(h: u32, dx: i32, dy: i32, scroll: *const RectL
         let mut inside = old.intersect_rect(sr);
         inside.offset(dx, dy);
         let new = old.combine(&Region::from_rect(sr), Op::Diff).combine(&inside.intersect_rect(sr), Op::Or);
-        let mut u = pmwin::Region::new();
-        for r in new.rects() {
-            u.add(r);
-        }
-        w.update = u;
+        w.update = pmwin::Region::from_disjoint(new.rects());
     }
     if fl & 2 != 0 {
         for r in exposed.rects() {

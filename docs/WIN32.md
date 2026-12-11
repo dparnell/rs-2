@@ -1596,6 +1596,20 @@ ended. It installs ("Installation completed OK"); what it needed:
   program. The 16-bit setup broadcasts its registered messages with
   SendMessage and waited for the wizard's window.
 
+After the install the IDE starts (in the same boot: the registry is on
+C:, which `xtask run` rebuilds; `COPY C:\OS2\SYSTEM\REGISTRY.DB` to
+the hard disk keeps it for later boots) and runs D7REG, which finds the
+serial number and key the install recorded; Register Later lets the IDE
+come up, "Unregistered". D7REG is a CLX (Qt) program: its widgets set
+window regions of hundreds of rectangles (SetWindowRgn ->
+Rs2WinSetWindowRgn, ExtCreateRegion -> GpiCreateRegion). Building
+those took a split per pair of rectangles; a GPI region's rectangles
+are disjoint already and are now taken as they are, GPI regions are
+built from rectangles in one sweep, and setting the same window region
+again changes nothing. With the shared heap's bins that took D7REG's
+wizard from about 150 s to under 90 s when the IDE starts it (13 s on
+its own), and the IDE's start after it from about 9 minutes to 90 s.
+
 `W16TRACE=1` and `W32TRACE=1` print the names of registered window
 messages; `W32EXC=2` prints the most frequent return addresses on the
 stack when a stack overflows (recursion). The 16-bit setup's process is

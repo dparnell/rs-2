@@ -15,8 +15,13 @@ use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 const HEAP_NAME: &[u8] = b"\\SHAREMEM\\PMWIN\\STATE\0";
 /// Address space reserved for the state (committed as it is touched).
 const HEAP_SIZE: u32 = 64 << 20;
-const MAGIC: u32 = 0x4d50_3253; // "S2PM"
+const MAGIC: u32 = 0x4d50_3254; // "T2PM" (the layout with bins)
 const MIN: usize = 16;
+/// Blocks up to this size, freed, go to a bin of their size: freeing and
+/// reusing them takes no walk of the free list, which grows long once a
+/// big program (Delphi's IDE) has fragmented the heap.
+const BINNED: usize = 512;
+const BINS: usize = BINNED / MIN;
 
 unsafe extern "C" {
     #[link_name = "DOSCALLS.300"]
@@ -39,6 +44,10 @@ pub struct Header {
     pub state: *mut u8,
     /// Bytes in use (for diagnostics).
     pub used: usize,
+    /// Freed small blocks by size (bin i holds blocks of (i + 1) * MIN
+    /// bytes), not merged with their neighbours until the free list runs
+    /// short.
+    bins: [*mut Free; BINS],
 }
 
 #[repr(C)]
@@ -118,6 +127,7 @@ fn attach() {
                 (*h).free = f;
                 (*h).state = null_mut();
                 (*h).used = 0;
+                (*h).bins = [null_mut(); BINS];
                 (*h).magic = MAGIC;
             }
         }
@@ -188,10 +198,46 @@ unsafe fn alloc_in(h: *mut Header, size: usize, align: usize) -> *mut u8 {
     null_mut()
 }
 
+/// Give the binned blocks back to the free list (merged with their
+/// neighbours).
+unsafe fn flush_bins(h: *mut Header) {
+    for i in 0..BINS {
+        unsafe {
+            let mut b = (*h).bins[i];
+            (*h).bins[i] = null_mut();
+            while !b.is_null() {
+                let next = (*b).next;
+                insert(h, b as usize, (i + 1) * MIN);
+                b = next;
+            }
+        }
+    }
+}
+
 unsafe fn shared_alloc(l: Layout) -> *mut u8 {
     crate::lock::enter_quiet();
     let h = header();
-    let p = unsafe { alloc_in(h, l.size(), l.align()) };
+    let size = l.size().max(MIN).next_multiple_of(MIN);
+    let mut p = null_mut();
+    if size <= BINNED && l.align() <= MIN {
+        unsafe {
+            let bin = &mut (*h).bins[size / MIN - 1];
+            if !bin.is_null() {
+                p = *bin as *mut u8;
+                *bin = (**bin).next;
+                (*h).used += size;
+            }
+        }
+    }
+    if p.is_null() {
+        p = unsafe { alloc_in(h, l.size(), l.align()) };
+    }
+    if p.is_null() {
+        unsafe {
+            flush_bins(h);
+            p = alloc_in(h, l.size(), l.align());
+        }
+    }
     crate::lock::leave_quiet();
     p
 }
@@ -202,7 +248,13 @@ unsafe fn shared_dealloc(p: *mut u8, l: Layout) {
     let size = l.size().max(MIN).next_multiple_of(MIN);
     unsafe {
         (*h).used -= size;
-        insert(h, p as usize, size);
+        if size <= BINNED {
+            let f = p as *mut Free;
+            (*f).next = (*h).bins[size / MIN - 1];
+            (*h).bins[size / MIN - 1] = f;
+        } else {
+            insert(h, p as usize, size);
+        }
     }
     crate::lock::leave_quiet();
 }

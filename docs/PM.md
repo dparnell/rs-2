@@ -308,7 +308,12 @@ object (`\SHAREMEM\PMWIN\STATE`, 64 MB reserved, committed as used)
 mapped at the same address in every PM process; its heap is PMWIN's
 global allocator, so the window tree, queues, classes, presentation
 spaces and GPI objects are ordinary Rust collections that any process
-can read and free. What belongs to one process carries its pid: private
+can read and free. The heap is first fit on an address-ordered free
+list; freed blocks of up to 512 bytes go to a bin per size instead and
+are reused from there (given back to the free list only when it runs
+short), because once a big program (Delphi's IDE) has fragmented the
+heap, walking the list on every small allocation and free made PM calls
+slow for every process. What belongs to one process carries its pid: private
 window classes (and their procedure addresses), presentation spaces, GPI
 objects (regions, bitmaps, DCs, palettes), accelerator tables. Window
 procedures are only ever called on the thread that owns the window's
