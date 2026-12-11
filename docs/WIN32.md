@@ -1564,6 +1564,43 @@ rs2's FreeLibrary leaves DLLs loaded, so an install away from the
 default `C:\Program Files\Borland\InterBase` gets "CertWriteFailed"
 (OK goes on; %INTERBASE% overrides it).
 
+The MSI's LaunchlJRESetup then runs the CD's `info\extras\jre1-2-2.exe`,
+Sun's JRE 1.2.2 in an InstallShield 5 PackageForTheWeb package: it
+unpacks into %TMP% and starts the 16-bit `Setup.exe` (WIN16), which
+starts the 32-bit engine (`_ISTMP1.DIR\xxxxxxxx._MP`) and `_ISDEL.EXE`,
+the 16-bit helper that deletes the setup's files once the engine has
+ended. It installs ("Installation completed OK"); what it needed:
+
+- GetWinFlags with WF_WINNT. Without it the 16-bit setup takes the
+  Windows 3.1 road (`_INST16.EX_`) and stops with "Setup requires a
+  different version of Windows. Error 102."
+- `_SETUP.DLL` at its base 0x10000000 (it has no relocations), after the
+  engine has put `_ISRES.DLL` (relocatable, also based at 0x10000000)
+  somewhere. The kernel keeps 0x10000000-0x12000000 (`vm::DLL_WINDOW`)
+  for DLLs that ask for it: a relocatable DLL asking for it, and an
+  allocation anywhere, go elsewhere while there is room. A DLL that
+  cannot move and finds its range held by PE DLLs that no process uses
+  any more has them unloaded (`loader::evict_unused`); rs2 otherwise keeps
+  freed DLLs loaded, and the JRE's `_SETUP.DLL` would keep VisiBroker's
+  out.
+- A running program's file, or a 32-bit DLL in use, cannot be opened for
+  writing, replaced or deleted (error 32, as on OS/2 and Windows):
+  `_ISDEL` opens the engine for writing to learn whether it has ended.
+  When it could, it deleted the setup's files during the install ("An
+  error occurred during the move data process: -113").
+- LBS_DISABLENOSCROLL list boxes (the Browse dialog's folders) keep
+  their scroll bar, disabled when there is nothing to scroll. Showing
+  and hiding it resized the list box, which set the bar again: endless
+  WM_SIZE, stack overflow.
+- MSIEXEC answers messages while it waits for a custom action's
+  program. The 16-bit setup broadcasts its registered messages with
+  SendMessage and waited for the wizard's window.
+
+`W16TRACE=1` and `W32TRACE=1` print the names of registered window
+messages; `W32EXC=2` prints the most frequent return addresses on the
+stack when a stack overflows (recursion). The 16-bit setup's process is
+ISSET_SE (`apitrace=ISSET`).
+
 The desktop shows and runs shortcuts. `crates/shlink` reads and writes
 `.lnk` files (code page 1252 strings; Unicode or ANSI LinkInfo paths;
 the ExtraData environment blocks; `%NAME%` expanded, the Windows

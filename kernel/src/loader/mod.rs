@@ -349,6 +349,40 @@ pub fn find_loaded_path(path: &str) -> Option<Arc<Module>> {
     REGISTRY.lock().modules.iter().find(|m| m.is_dll && same(&m.path)).cloned()
 }
 
+/// Give up the PE DLLs in `lo..hi` that no process uses, so a DLL that
+/// cannot move gets its base there: false when one of them is in use.
+/// Windows unloads a DLL its last user frees; rs2 keeps them, and
+/// InstallShield's _SETUP.DLL (no relocations, base 0x10000000) from one
+/// setup (Delphi 7's JRE) would otherwise keep the next (VisiBroker's)
+/// from loading. Processes that freed it still have its pages mapped:
+/// they go too.
+pub fn evict_unused(lo: u32, hi: u32) -> bool {
+    let hit: Vec<Arc<Module>> = REGISTRY
+        .lock()
+        .modules
+        .iter()
+        .filter(|m| m.is_dll && m.format == Format::Pe && m.objects.iter().any(|o| o.base < hi && lo < o.base + o.size))
+        .cloned()
+        .collect();
+    if hit.is_empty() || hit.iter().any(in_use) {
+        return false;
+    }
+    REGISTRY.lock().modules.retain(|x| !hit.iter().any(|m| Arc::ptr_eq(x, m)));
+    for p in crate::task::process::all() {
+        let mut sp = p.space.lock();
+        for o in hit.iter().flat_map(|m| m.objects.iter()) {
+            let _ = sp.free(o.base);
+        }
+    }
+    for m in &hit {
+        crate::trace!("loader: {} ({}) unloaded: nothing uses it and its range is wanted", m.name, m.path);
+        for o in &m.objects {
+            crate::vm::release_shared(o.base);
+        }
+    }
+    true
+}
+
 /// Is the file at `path` the image of a running program, or of a 32-bit
 /// DLL a process uses? OS/2 and Windows keep such a file from being
 /// written or deleted (32: sharing violation). InstallShield 5's _ISDEL
@@ -934,8 +968,8 @@ pub const WIN16_UNDEFINED: u32 = 999;
 
 /// KERNEL's absolute entries (WIN16 ordinals): __AHSHIFT, __AHINCR (a
 /// huge block's tiles are 8 selectors apart) and __WINFLAGS (protected
-/// mode, 386, enhanced mode, coprocessor).
-pub const WIN16_CONSTANTS: &[(u32, u16)] = &[(1113, 3), (1114, 8), (1178, 0x0425)];
+/// mode, 386, enhanced mode, coprocessor, NT: WIN16's GetWinFlags).
+pub const WIN16_CONSTANTS: &[(u32, u16)] = &[(1113, 3), (1114, 8), (1178, 0x4425)];
 
 /// Where a Windows module's import of `name` goes: WIN16 and the
 /// ordinal base for the system modules, else `name` itself (base 0).

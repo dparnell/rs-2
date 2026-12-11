@@ -249,7 +249,7 @@ fn custom_exe(c: &Custom, host: &mut Win32Host) -> u32 {
     let mut code = 0u32;
     // Asynchronous with no wait (0xC0 with the async bit): leave it.
     if c.ty & 0xC0 != 0xC0 {
-        unsafe { WaitForSingleObject(pi[0], 0xFFFF_FFFF) };
+        crate::dialog::wait_pumping(pi[0]);
         unsafe { GetExitCodeProcess(pi[0], &mut code) };
     }
     unsafe {

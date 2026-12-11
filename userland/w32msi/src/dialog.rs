@@ -53,6 +53,8 @@ unsafe extern "stdcall" {
     fn GetMessageW(m: *mut [u32; 7], h: u32, a: u32, b: u32) -> i32;
     #[link_name = "W32USER.PeekMessageW"]
     fn PeekMessageW(m: *mut [u32; 7], h: u32, a: u32, b: u32, rm: u32) -> i32;
+    #[link_name = "W32USER.MsgWaitForMultipleObjects"]
+    fn MsgWaitForMultipleObjects(n: u32, hs: *const u32, all: i32, ms: u32, mask: u32) -> u32;
     #[link_name = "W32USER.TranslateMessage"]
     fn TranslateMessage(m: *const [u32; 7]) -> i32;
     #[link_name = "W32USER.DispatchMessageW"]
@@ -1378,6 +1380,27 @@ fn spawn(sid: u32, host: &mut Win32Host, parent: *mut Dlg, name: &str) -> End {
     match e {
         End::New(n) => spawn(sid, host, parent, &n),
         e => e,
+    }
+}
+
+/// Wait for a process (a custom action's program) while the wizard's
+/// windows go on answering messages, as Windows Installer's UI thread
+/// does. InstallShield 5's 16-bit SETUP (the JRE that Delphi 7 installs)
+/// broadcasts with SendMessage and would wait for a window that does not
+/// answer.
+pub fn wait_pumping(h: u32) {
+    loop {
+        // 1: messages came in (QS_ALLINPUT | QS_SENDMESSAGE).
+        if unsafe { MsgWaitForMultipleObjects(1, &h, 0, 0xFFFF_FFFF, 0x04FF) } != 1 {
+            return;
+        }
+        let mut m = [0u32; 7];
+        while unsafe { PeekMessageW(&mut m, 0, 0, 0, 1) } != 0 {
+            unsafe {
+                TranslateMessage(&m);
+                DispatchMessageW(&m);
+            }
+        }
     }
 }
 

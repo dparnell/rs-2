@@ -112,7 +112,12 @@ pub fn load(
         // loads _ISRES.DLL (relocatable) and then _SETUP.DLL (not), both
         // based at 0x10000000, where Windows moves the second.
         let window = preferred < vm::DLL_WINDOW.1 && preferred.saturating_add(size) > vm::DLL_WINDOW.0;
-        let at = (preferred % TILE == 0 && !(movable && window)).then(|| vm::reserve_shared(size, Some(preferred))).flatten();
+        let fixed = preferred % TILE == 0 && !(movable && window);
+        let mut at = fixed.then(|| vm::reserve_shared(size, Some(preferred))).flatten();
+        // One that cannot move: unused DLLs in its way go.
+        if at.is_none() && fixed && !movable && super::evict_unused(preferred, preferred.saturating_add(size)) {
+            at = vm::reserve_shared(size, Some(preferred));
+        }
         match at {
             Some(b) => b,
             None if movable => vm::reserve_shared(size, None).ok_or(err::NOT_ENOUGH_MEMORY)?,
