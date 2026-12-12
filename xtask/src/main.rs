@@ -894,6 +894,14 @@ fn boot_volume(o: &Opts, esp: &Path) -> Option<Option<image::FileList>> {
     // rs2's interface repositories (first, so that a modules.txt line
     // can put another in its place).
     let mut files = interface_repositories();
+    // The TCP/IP files (\MPTN\ETC: HOSTS, SERVICES...) a development
+    // volume takes from dist/manifest.txt too: Windows installers add
+    // to SERVICES (InterBase 6.5's gds_db) and fail when it is missing.
+    if !o.dist {
+        let dist = std::fs::read_to_string(root().join("dist/manifest.txt")).unwrap_or_default();
+        let etc: String = dist.lines().filter(|l| l.split_once("->").is_some_and(|(_, d)| d.trim().to_ascii_uppercase().starts_with("MPTN\\ETC\\"))).map(|l| format!("{l}\n")).collect();
+        files.extend(image::manifest(&root(), &etc));
+    }
     files.extend(image::manifest(&root(), &text));
     files.extend(userland);
     files.extend(win16_tests());
