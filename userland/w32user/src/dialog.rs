@@ -56,6 +56,9 @@ pub struct Dlg {
     pub def_id: u16,
     /// Dialog base units: the font's average width and height.
     pub base: (i32, i32),
+    /// WM_SETFONT's font, for WM_GETFONT (InstallShield's component list
+    /// takes its dialog's).
+    pub font: u16,
 }
 
 fn dlg(h: u16) -> Option<&'static mut Dlg> {
@@ -297,6 +300,13 @@ pub fn def_dlg_proc_form(h: u16, m: u16, wp: u32, lp: u32, wide: bool) -> u32 {
             0
         }
         W_GETDLGCODE => 0,
+        W_SETFONT => {
+            if let Some(d) = dlg(h) {
+                d.font = wp as u16;
+            }
+            0
+        }
+        W_GETFONT => dlg(h).map_or(0, |d| d.font as u32),
         W_SHOWWINDOW => def_window_proc(h, m, wp, lp),
         _ => def_window_proc(h, m, wp, lp),
     }
@@ -478,7 +488,7 @@ pub fn create_dialog(hinst: u32, t: &[u8], owner: u16, proc_: u32, param: u32, u
         move_window(h, wr[0], wr[1], wr[2] - wr[0] + cx - ccx, wr[3] - wr[1] + cy - ccy, crate::pm::SWP_MOVE | crate::pm::SWP_SIZE);
     }
     if let Some(wd) = wnd(h) {
-        wd.data = Some(alloc::boxed::Box::new(Dlg { unicode, result: 0, ended: false, focus: 0, def_id: IDOK, base: (bx, by) }));
+        wd.data = Some(alloc::boxed::Box::new(Dlg { unicode, result: 0, ended: false, focus: 0, def_id: IDOK, base: (bx, by), font: 0 }));
         if wd.extra.len() >= 8 {
             wd.extra[4..8].copy_from_slice(&proc_.to_le_bytes());
         }
