@@ -284,6 +284,7 @@ pub fn wface_of(i: u8) -> &'static WFace {
 /// How many Windows faces there are (with the added ones), and whether
 /// face `i` is offered to EnumFonts.
 pub fn face_count() -> usize {
+    crate::gdi32::load_installed(None);
     FACES.len() + added().len()
 }
 
@@ -310,10 +311,13 @@ const ALIASES: &[(&[u8], u8)] = &[
 /// The face index of a Windows face name (or alias).
 pub fn find_face(name: &[u8]) -> Option<u8> {
     let n = trim_nul(name);
+    let added_face = || added().iter().position(|a| offered(a) && a.face.name.eq_ignore_ascii_case(n)).map(|k| FACES.len() + k);
     FACES
         .iter()
         .position(|f| f.name.eq_ignore_ascii_case(n))
-        .or_else(|| added().iter().position(|a| offered(a) && a.face.name.eq_ignore_ascii_case(n)).map(|k| FACES.len() + k))
+        .or_else(added_face)
+        // A font installed system-wide, added on first use.
+        .or_else(|| (!n.is_empty() && crate::gdi32::load_installed(Some(n))).then(added_face).flatten())
         .map(|i| i as u8)
         .or_else(|| ALIASES.iter().find(|a| a.0.eq_ignore_ascii_case(n)).map(|a| a.1))
 }

@@ -247,49 +247,125 @@ pub extern "stdcall" fn Beep(_freq: u32, _ms: u32) -> i32 {
     TRUE
 }
 
-/// FormatMessageA: FORMAT_MESSAGE_FROM_SYSTEM gives "Error n."; from a
-/// string, its text with %1..%9 from the arguments (strings).
+/// A message from a module's message table (RT_MESSAGETABLE 1): the
+/// MESSAGE_RESOURCE_DATA blocks of IDs, each entry a length, a flag
+/// (1: UTF-16) and the text.
+pub fn module_message(h: u32, id: u32, lang: u32) -> Option<Vec<u8>> {
+    use crate::res::{data, find, Name};
+    let lang = (lang != 0).then_some(lang as u16);
+    let r = find(h, &Name::Id(11), &Name::Id(1), lang)?;
+    let (p, size) = data(h, r)?;
+    let rd32 = |a: u32| unsafe { (a as *const u32).read_unaligned() };
+    let rd16 = |a: u32| unsafe { (a as *const u16).read_unaligned() };
+    let blocks = rd32(p).min(4096);
+    for k in 0..blocks {
+        let b = p + 4 + k * 12;
+        let (lo, hi, off) = (rd32(b), rd32(b + 4), rd32(b + 8));
+        if id < lo || id > hi {
+            continue;
+        }
+        let mut e = p + off;
+        for _ in lo..id {
+            let len = rd16(e) as u32;
+            if len == 0 || e + len > p + size {
+                return None;
+            }
+            e += len;
+        }
+        let (len, flags) = (rd16(e) as u32, rd16(e + 2));
+        if len < 4 || e + len > p + size {
+            return None;
+        }
+        let n = (len - 4) as usize;
+        let text = if flags & 1 != 0 {
+            let w: Vec<u16> = (0..n / 2).map(|i| rd16(e + 4 + 2 * i as u32)).take_while(|&c| c != 0).collect();
+            crate::text::from_wide(&w)
+        } else {
+            let b = unsafe { core::slice::from_raw_parts((e + 4) as *const u8, n) };
+            b.iter().copied().take_while(|&c| c != 0).collect()
+        };
+        return Some(text);
+    }
+    None
+}
+
+/// A message template with its inserts: %1..%99 (with an optional
+/// !printf format!: strings unless it names a number), %n a line
+/// break, %0 the end without one, %% %. %! the character. `args` is an
+/// array of words (on i386 a va_list is one too).
+pub unsafe fn format_inserts(s: &[u8], args: *const u32, ignore: bool) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < s.len() {
+        if s[i] == b'%' && i + 1 < s.len() && !ignore {
+            let c = s[i + 1];
+            if (b'1'..=b'9').contains(&c) && !args.is_null() {
+                let mut k = (c - b'0') as usize;
+                i += 2;
+                if i < s.len() && s[i].is_ascii_digit() {
+                    k = k * 10 + (s[i] - b'0') as usize;
+                    i += 1;
+                }
+                let mut fmt: &[u8] = b"s";
+                if s.get(i) == Some(&b'!') {
+                    if let Some(j) = s[i + 1..].iter().position(|&x| x == b'!') {
+                        fmt = &s[i + 1..i + 1 + j];
+                        i += j + 2;
+                    }
+                }
+                let v = unsafe { *args.add(k - 1) };
+                match fmt.last().copied().unwrap_or(b's') {
+                    b'd' | b'i' => out.extend_from_slice(alloc::format!("{}", v as i32).as_bytes()),
+                    b'u' => out.extend_from_slice(alloc::format!("{v}").as_bytes()),
+                    b'x' => out.extend_from_slice(alloc::format!("{v:x}").as_bytes()),
+                    b'X' => out.extend_from_slice(alloc::format!("{v:X}").as_bytes()),
+                    b'c' => out.push(v as u8),
+                    _ if v != 0 => out.extend_from_slice(unsafe { cstr(v as *const u8) }),
+                    _ => out.extend_from_slice(b"(null)"),
+                }
+                continue;
+            }
+            match c {
+                b'0' => break,
+                b'n' => out.extend_from_slice(b"\r\n"),
+                b'r' => out.push(b'\r'),
+                b't' => out.push(b'\t'),
+                b'b' => out.push(b' '),
+                _ => out.push(c),
+            }
+            i += 2;
+            continue;
+        }
+        out.push(s[i]);
+        i += 1;
+    }
+    out
+}
+
+/// FormatMessageA: from a string; from a module's message table
+/// (FORMAT_MESSAGE_FROM_HMODULE; no such message is
+/// ERROR_MR_MID_NOT_FOUND unless FROM_SYSTEM is given too); or
+/// FORMAT_MESSAGE_FROM_SYSTEM: Windows' text for the common codes,
+/// "Error n." for the rest.
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn FormatMessageA(flags: u32, src: *const u8, id: u32, _lang: u32, buf: *mut u8, size: u32, args: *const u32) -> u32 {
+pub unsafe extern "stdcall" fn FormatMessageA(flags: u32, src: *const u8, id: u32, lang: u32, buf: *mut u8, size: u32, args: *const u32) -> u32 {
     const ALLOCATE: u32 = 0x100;
     const IGNORE_INSERTS: u32 = 0x200;
     const FROM_STRING: u32 = 0x400;
-    const ARGUMENT_ARRAY: u32 = 0x2000;
+    const FROM_HMODULE: u32 = 0x800;
+    const FROM_SYSTEM: u32 = 0x1000;
+    let ignore = flags & IGNORE_INSERTS != 0;
     let text: Vec<u8> = if flags & FROM_STRING != 0 {
-        let s = unsafe { cstr(src) };
-        let mut out = Vec::new();
-        let mut i = 0;
-        while i < s.len() {
-            if s[i] == b'%' && i + 1 < s.len() && flags & IGNORE_INSERTS == 0 {
-                let c = s[i + 1];
-                if (b'1'..=b'9').contains(&c) && !args.is_null() {
-                    let k = (c - b'1') as usize;
-                    // Without ARGUMENT_ARRAY args is a va_list, which on
-                    // i386 is the same array of words.
-                    let _ = ARGUMENT_ARRAY;
-                    let p = unsafe { *args.add(k) } as *const u8;
-                    out.extend_from_slice(unsafe { cstr(p) });
-                    i += 2;
-                    // A "!s!" format after the number.
-                    if s.get(i) == Some(&b'!') {
-                        if let Some(j) = s[i + 1..].iter().position(|&x| x == b'!') {
-                            i += j + 2;
-                        }
-                    }
-                    continue;
-                }
-                match c {
-                    b'n' => out.extend_from_slice(b"\r\n"),
-                    b'%' => out.push(b'%'),
-                    _ => out.push(c),
-                }
-                i += 2;
-                continue;
-            }
-            out.push(s[i]);
-            i += 1;
+        unsafe { format_inserts(cstr(src), args, ignore) }
+    } else if let Some(t) = (flags & FROM_HMODULE != 0).then(|| module_message(src as u32, id, lang)).flatten() {
+        let mut m = unsafe { format_inserts(&t, args, ignore) };
+        // FORMAT_MESSAGE_MAX_WIDTH_MASK: no line breaks.
+        if flags & 0xff == 0xff {
+            m.retain(|&c| c != b'\r' && c != b'\n');
         }
-        out
+        m
+    } else if flags & FROM_HMODULE != 0 && flags & FROM_SYSTEM == 0 {
+        return fail(err::MR_MID_NOT_FOUND, 0);
     } else {
         // FORMAT_MESSAGE_FROM_SYSTEM: Windows' text for the common codes.
         let mut m = match system_message(id) {

@@ -187,6 +187,7 @@ pub mod err {
     pub const MORE_DATA: u32 = 234;
     pub const NO_MORE_ITEMS: u32 = 259;
     pub const NOT_OWNER: u32 = 288;
+    pub const MR_MID_NOT_FOUND: u32 = 317;
     pub const TOO_MANY_POSTS: u32 = 298;
     pub const INVALID_ADDRESS: u32 = 487;
     pub const RESOURCE_DATA_NOT_FOUND: u32 = 1812;

@@ -1897,6 +1897,90 @@ fn remove_faces(key: &[u8]) -> i32 {
     any as i32
 }
 
+// ---- Fonts installed system-wide ----
+//
+// Windows loads at startup every font its registry lists (HKLM
+// SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts, and the Windows 9x
+// key): "Tahoma Bold (TrueType)" = TAHOMABD.TTF, a bare name in the
+// Fonts folder. Here each is added (as AddFontResource) the first time a
+// program asks for its family, or for every face (EnumFonts): Word 2000
+// stops when Tahoma, which its setup installs, is not there.
+
+unsafe extern "C" {
+    #[link_name = "REGISTRY.RegOpenKeyExA"]
+    fn r_RegOpenKeyExA(h: u32, sub: *const u8, opt: u32, sam: u32, out: *mut u32) -> u32;
+    #[link_name = "REGISTRY.RegEnumValueA"]
+    fn r_RegEnumValueA(h: u32, i: u32, name: *mut u8, nlen: *mut u32, r: u32, ty: *mut u32, data: *mut u8, dlen: *mut u32) -> u32;
+    #[link_name = "REGISTRY.RegCloseKey"]
+    fn r_RegCloseKey(h: u32) -> u32;
+}
+
+/// An installed font: its family (the value's name without "(TrueType)"
+/// and the style words), its file, whether it has been added.
+struct Installed {
+    family: Vec<u8>,
+    file: Vec<u8>,
+    added: bool,
+}
+
+static INSTALLED: Global<Option<Vec<Installed>>> = Global::new(None);
+
+fn family_of(value: &[u8]) -> Vec<u8> {
+    let mut v = value;
+    if let Some(i) = v.iter().position(|&c| c == b'(') {
+        v = &v[..i];
+    }
+    let mut words: Vec<&[u8]> = v.split(|&c| c == b' ').filter(|w| !w.is_empty()).collect();
+    const STYLES: [&[u8]; 6] = [b"Bold", b"Italic", b"Regular", b"Oblique", b"Normal", b"&"];
+    while words.len() > 1 && STYLES.iter().any(|s| s.eq_ignore_ascii_case(words[words.len() - 1])) {
+        words.pop();
+    }
+    words.join(&b' ')
+}
+
+fn installed() -> &'static mut Vec<Installed> {
+    INSTALLED.get().get_or_insert_with(|| {
+        let mut v: Vec<Installed> = Vec::new();
+        for key in [&b"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Fonts\0"[..], b"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Fonts\0"] {
+            let mut h = 0;
+            if unsafe { r_RegOpenKeyExA(0x8000_0002, key.as_ptr(), 0, 1, &mut h) } != 0 {
+                continue;
+            }
+            for i in 0.. {
+                let (mut name, mut data) = ([0u8; 260], [0u8; 300]);
+                let (mut nl, mut dl, mut ty) = (260u32, 300u32, 0u32);
+                if unsafe { r_RegEnumValueA(h, i, name.as_mut_ptr(), &mut nl, 0, &mut ty, data.as_mut_ptr(), &mut dl) } != 0 {
+                    break;
+                }
+                let file = &data[..(dl as usize).min(300)];
+                let file = &file[..file.iter().position(|&c| c == 0).unwrap_or(file.len())];
+                if (ty == 1 || ty == 2) && !file.is_empty() && !v.iter().any(|e| e.file.eq_ignore_ascii_case(file)) {
+                    v.push(Installed { family: family_of(&name[..nl as usize]), file: file.to_vec(), added: false });
+                }
+            }
+            unsafe { r_RegCloseKey(h) };
+        }
+        v
+    })
+}
+
+/// Add the installed fonts of a family (None: all of them) not added yet;
+/// those of a built-in face stay the built-in one. Whether any was.
+pub fn load_installed(family: Option<&[u8]>) -> bool {
+    let mut any = false;
+    for e in installed().iter_mut() {
+        if e.added || family.is_some_and(|f| !f.eq_ignore_ascii_case(&e.family)) {
+            continue;
+        }
+        e.added = true;
+        if gdi::FACES.iter().any(|f| f.name.eq_ignore_ascii_case(&e.family)) {
+            continue;
+        }
+        any |= add_font_resource(&e.file, 0) > 0;
+    }
+    any
+}
+
 /// RemoveFontResource(Ex): the file's faces go.
 fn remove_font_resource(name: &[u8]) -> i32 {
     match font_file(name) {

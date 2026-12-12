@@ -3,6 +3,8 @@
  *     MSIEXEC /i PACKAGE [PROPERTY=VALUE ...]     install
  *     MSIEXEC /x PACKAGE|{PRODUCT-CODE} [...]     remove
  *     MSIEXEC /f PACKAGE|{PRODUCT-CODE}           repair
+ *     MSIEXEC /y DLL, /z DLL                      (un)register a DLL, as
+ *                                                 regsvr32 (Office setup)
  *     options: /q /qn (no UI), /qb /passive (basic), /qr /qf (full),
  *              /l[*][v] LOGFILE, /norestart, /promptrestart
  *
@@ -38,7 +40,7 @@ int main(int argc, char **argv)
                 ui = INSTALLUILEVEL_BASIC | INSTALLUILEVEL_PROGRESSONLY;
             } else if (!_stricmp(a + 1, "norestart") || !_stricmp(a + 1, "promptrestart") || !_stricmp(a + 1, "forcerestart")) {
                 /* rs2 never needs the restart */
-            } else if (c == 'i' || c == 'x' || c == 'f') {
+            } else if (c == 'i' || c == 'x' || c == 'f' || c == 'y' || c == 'z') {
                 mode = c;
                 if (a[2]) package = a + 2;          /* /x{GUID} */
                 else if (i + 1 < argc) package = argv[++i];
@@ -68,6 +70,15 @@ int main(int argc, char **argv)
     if (!mode || !package) {
         usage();
         return 1639;
+    }
+    if (mode == 'y' || mode == 'z') {
+        /* DllRegisterServer / DllUnregisterServer of a DLL. */
+        HMODULE h = LoadLibraryA(package);
+        if (!h) return 1157; /* ERROR_DLL_NOT_FOUND */
+        HRESULT (WINAPI *f)(void) = (HRESULT (WINAPI *)(void))GetProcAddress(h, mode == 'y' ? "DllRegisterServer" : "DllUnregisterServer");
+        HRESULT hr = f ? f() : E_FAIL;
+        FreeLibrary(h);
+        return SUCCEEDED(hr) ? 0 : 1603;
     }
     MsiSetInternalUI(ui, NULL);
     if (log) MsiEnableLogA(logmode, log, 0);

@@ -92,6 +92,8 @@ pub fn standard(se: &mut Session, host: &mut dyn Host, name: &str) -> Option<Ste
         "CreateShortcuts" => shortcuts(se, host, true),
         "RemoveShortcuts" => shortcuts(se, host, false),
         "SelfRegModules" => self_reg(se, host, true),
+        "RegisterFonts" => register_fonts(se, host, true),
+        "UnregisterFonts" => register_fonts(se, host, false),
         "SelfUnregModules" => self_reg(se, host, false),
         "RegisterProduct" | "PublishProduct" => register_product(se, host),
         "PublishFeatures" => publish_features(se, host),
@@ -111,8 +113,7 @@ pub fn standard(se: &mut Session, host: &mut dyn Host, name: &str) -> Option<Ste
         | "MoveFiles" | "RemoveDuplicateFiles" | "RegisterUser" | "UnpublishComponents" | "UnpublishFeatures" | "PublishComponents" | "MsiPublishAssemblies"
         | "MsiUnpublishAssemblies" | "RegisterClassInfo" | "UnregisterClassInfo" | "RegisterProgIdInfo" | "UnregisterProgIdInfo" | "RegisterExtensionInfo"
         | "UnregisterExtensionInfo" | "RegisterMIMEInfo" | "UnregisterMIMEInfo" | "RegisterTypeLibraries" | "UnregisterTypeLibraries" | "RegisterComPlus"
-        | "UnregisterComPlus" | "InstallODBC" | "RemoveODBC" | "InstallServices" | "StartServices" | "StopServices" | "DeleteServices" | "RegisterFonts"
-        | "UnregisterFonts" | "SetAllUsers" | "MsiConfigureServices" | "MsiInstallDRM" | "MsiUnpublishAssembly" | "CreateUserAccounts" => {
+        | "UnregisterComPlus" | "InstallODBC" | "RemoveODBC" | "InstallServices" | "StartServices" | "StopServices" | "DeleteServices" | "SetAllUsers" | "MsiConfigureServices" | "MsiInstallDRM" | "MsiUnpublishAssembly" | "CreateUserAccounts" => {
             host.log(&format!("{}: nothing to do on rs2", name));
             ERROR_SUCCESS
         }
@@ -1108,6 +1109,77 @@ fn self_reg(se: &mut Session, host: &mut dyn Host, register: bool) -> u32 {
         }
     }
     ERROR_SUCCESS
+}
+
+/// Where Windows lists the fonts it loads at startup (rs2's GDI adds
+/// them when a program asks for them).
+const FONTS_KEY: &str = "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Fonts";
+
+/// RegisterFonts / UnregisterFonts: the Font table's files of components
+/// installed (removed) listed in (taken from) the fonts key, under their
+/// title, or the font's full name and " (TrueType)" without one; a file
+/// in the Fonts folder by its bare name.
+fn register_fonts(se: &mut Session, host: &mut dyn Host, register: bool) -> u32 {
+    let rows: Vec<(String, String)> = se.db.rows("Font").map(|r| (r.s("File_").to_string(), r.s("FontTitle").to_string())).collect();
+    let fonts_dir = se.get("FontsFolder");
+    for (f, title) in rows {
+        let comp = se.db.rows("File").find(|r| r.s("File") == f).map(|r| r.s("Component_").to_string()).unwrap_or_default();
+        let a = se.components.get(&comp).map(|x| x.action).unwrap_or(ST_UNKNOWN);
+        if (register && a != ST_LOCAL) || (!register && a != ST_ABSENT) {
+            continue;
+        }
+        let Some(path) = se.file_target(&f) else { continue };
+        let title = if !title.is_empty() {
+            title
+        } else {
+            match host.read_file(&path).and_then(|d| font_full_name(&d)) {
+                Some(n) => format!("{} (TrueType)", n),
+                None => continue,
+            }
+        };
+        let (dir, name) = path.rsplit_once('\\').map(|(d, n)| (format!("{}\\", d), n.to_string())).unwrap_or_default();
+        let data = if !fonts_dir.is_empty() && dir.eq_ignore_ascii_case(&fonts_dir) { name } else { path.clone() };
+        if register {
+            host.reg_set(HKLM, FONTS_KEY, &title, Some(&s(&data)));
+            host.log(&format!("font {} = {}", title, data));
+        } else {
+            host.reg_delete_value(HKLM, FONTS_KEY, &title);
+        }
+    }
+    ERROR_SUCCESS
+}
+
+/// A TrueType or OpenType font's full name (name ID 4; Windows' English
+/// one first), from the first font of a collection.
+pub fn font_full_name(d: &[u8]) -> Option<String> {
+    let be16 = |o: usize| d.get(o..o + 2).map(|b| u16::from_be_bytes([b[0], b[1]]) as usize);
+    let be32 = |o: usize| d.get(o..o + 4).map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]) as usize);
+    let base = if d.get(..4)? == b"ttcf" { be32(12)? } else { 0 };
+    let n = be16(base + 4)?;
+    let name = (0..n.min(64)).map(|i| base + 12 + 16 * i).find(|&r| d.get(r..r + 4) == Some(b"name"))?;
+    let t = be32(name + 8)?;
+    let (count, strings) = (be16(t + 2)?, t + be16(t + 4)?);
+    let mut best: Option<(u32, String)> = None;
+    for i in 0..count.min(1024) {
+        let r = t + 6 + 12 * i;
+        let (plat, enc, lang, id, len, off) = (be16(r)?, be16(r + 2)?, be16(r + 4)?, be16(r + 6)?, be16(r + 8)?, be16(r + 10)?);
+        if id != 4 {
+            continue;
+        }
+        let raw = d.get(strings + off..strings + off + len)?;
+        let (rank, text) = match plat {
+            3 if enc <= 1 || enc == 10 => {
+                let w: Vec<u16> = raw.chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
+                (if lang == 0x409 { 3 } else { 2 }, String::from_utf16_lossy(&w))
+            }
+            1 if enc == 0 => (1, raw.iter().map(|&c| if c < 0x80 { c as char } else { '?' }).collect()),
+            _ => continue,
+        };
+        if best.as_ref().is_none_or(|b| rank > b.0) {
+            best = Some((rank, text));
+        }
+    }
+    best.map(|b| b.1).filter(|n| !n.is_empty())
 }
 
 fn register_product(se: &mut Session, host: &mut dyn Host) -> u32 {

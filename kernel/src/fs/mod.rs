@@ -825,10 +825,24 @@ fn compact_pe(f: &dyn FsFile, h: &[u8]) -> Option<Arc<[u8]>> {
     let table = opt + u16_at(pe + 20)? as usize;
     let headers = (u32_at(opt + 60)? as usize).max(table + 40 * nsec);
     let mut out: Vec<u8> = h.get(..headers)?.to_vec();
+    // The data directories' RVAs (not the certificates': a file offset).
+    // A section holding one stays: the loader reads the tables from the
+    // compacted copy (Word 2000's 7.5 MB .text has its exports and
+    // imports at the end).
+    let dirs_at = opt + if u16_at(opt)? == 0x20b { 112 } else { 96 };
+    let ndirs = (u32_at(dirs_at - 4)? as usize).min(16);
+    let dirs: Vec<u32> = (0..ndirs)
+        .filter(|&d| d != 4)
+        .filter_map(|d| Some((u32_at(dirs_at + 8 * d)?, u32_at(dirs_at + 8 * d + 4)?)))
+        .filter(|&(rva, size)| rva != 0 && size != 0)
+        .map(|(rva, _)| rva)
+        .collect();
     for i in 0..nsec {
         let s = table + 40 * i;
         let (raw, at) = (u32_at(s + 16)?, u32_at(s + 20)?);
-        let (new_raw, new_at) = if raw == 0 || at == 0 || raw > HUGE_SECTION {
+        let (va, vsize) = (u32_at(s + 12)?, u32_at(s + 8)?);
+        let holds_dir = dirs.iter().any(|&d| d >= va && d - va < vsize.max(raw));
+        let (new_raw, new_at) = if raw == 0 || at == 0 || (raw > HUGE_SECTION && !holds_dir) {
             (0u32, 0u32)
         } else {
             out.resize(out.len().next_multiple_of(512), 0);

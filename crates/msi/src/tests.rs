@@ -420,3 +420,13 @@ fn shlink_parse(b: &[u8]) -> (String, String) {
     let (a, b) = s.split_once('\n').unwrap_or((&s, ""));
     (a.to_string(), b.to_string())
 }
+
+#[test]
+fn font_full_names() {
+    // A Mac's copies of Windows fonts, when there are any.
+    for (file, want) in [("Tahoma.ttf", "Tahoma"), ("Tahoma Bold.ttf", "Tahoma Bold")] {
+        let Ok(d) = std::fs::read(format!("/System/Library/Fonts/Supplemental/{}", file)) else { continue };
+        assert_eq!(crate::actions::font_full_name(&d).as_deref(), Some(want));
+    }
+    assert_eq!(crate::actions::font_full_name(b"not a font"), None);
+}

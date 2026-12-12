@@ -503,7 +503,7 @@ pub unsafe extern "stdcall" fn FormatMessageW(flags: u32, src: *const u16, id: u
         unsafe { wstr(src) }.to_vec()
     } else {
         let mut b = alloc::vec![0u8; 1024];
-        let n = unsafe { crate::misc::FormatMessageA((flags & !(ALLOCATE | FROM_STRING)) | IGNORE_INSERTS, core::ptr::null(), id, lang, b.as_mut_ptr(), 1024, core::ptr::null()) };
+        let n = unsafe { crate::misc::FormatMessageA((flags & !(ALLOCATE | FROM_STRING)) | IGNORE_INSERTS, src as *const u8, id, lang, b.as_mut_ptr(), 1024, core::ptr::null()) };
         if n == 0 {
             return 0;
         }
