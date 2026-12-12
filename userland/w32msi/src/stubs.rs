@@ -91,16 +91,6 @@ pub extern "stdcall" fn MsiEnumClientsW(a0: u32, a1: u32, a2: u32) -> u32 {
     120
 }
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn MsiEnumComponentQualifiersA(a0: u32, a1: u32, a2: u32, a3: u32, a4: u32, a5: u32) -> u32 {
-    trace("MsiEnumComponentQualifiersA: not implemented");
-    120
-}
-#[unsafe(no_mangle)]
-pub extern "stdcall" fn MsiEnumComponentQualifiersW(a0: u32, a1: u32, a2: u32, a3: u32, a4: u32, a5: u32) -> u32 {
-    trace("MsiEnumComponentQualifiersW: not implemented");
-    120
-}
-#[unsafe(no_mangle)]
 pub extern "stdcall" fn MsiEnumComponentsA(a0: u32, a1: u32) -> u32 {
     trace("MsiEnumComponentsA: not implemented");
     120
@@ -158,16 +148,6 @@ pub extern "stdcall" fn MsiGetProductPropertyA(a0: u32, a1: u32, a2: u32, a3: u3
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn MsiGetProductPropertyW(a0: u32, a1: u32, a2: u32, a3: u32) -> u32 {
     trace("MsiGetProductPropertyW: not implemented");
-    120
-}
-#[unsafe(no_mangle)]
-pub extern "stdcall" fn MsiGetUserInfoA(a0: u32, a1: u32, a2: u32, a3: u32, a4: u32, a5: u32, a6: u32) -> u32 {
-    trace("MsiGetUserInfoA: not implemented");
-    120
-}
-#[unsafe(no_mangle)]
-pub extern "stdcall" fn MsiGetUserInfoW(a0: u32, a1: u32, a2: u32, a3: u32, a4: u32, a5: u32, a6: u32) -> u32 {
-    trace("MsiGetUserInfoW: not implemented");
     120
 }
 #[unsafe(no_mangle)]
@@ -241,16 +221,6 @@ pub extern "stdcall" fn MsiProvideComponentW(a0: u32, a1: u32, a2: u32, a3: u32,
     120
 }
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn MsiProvideQualifiedComponentA(a0: u32, a1: u32, a2: u32, a3: u32, a4: u32) -> u32 {
-    trace("MsiProvideQualifiedComponentA: not implemented");
-    120
-}
-#[unsafe(no_mangle)]
-pub extern "stdcall" fn MsiProvideQualifiedComponentW(a0: u32, a1: u32, a2: u32, a3: u32, a4: u32) -> u32 {
-    trace("MsiProvideQualifiedComponentW: not implemented");
-    120
-}
-#[unsafe(no_mangle)]
 pub extern "stdcall" fn MsiReinstallFeatureA(a0: u32, a1: u32, a2: u32) -> u32 {
     trace("MsiReinstallFeatureA: not implemented");
     120
@@ -269,16 +239,6 @@ pub extern "stdcall" fn MsiReinstallFeatureFromDescriptorW(a0: u32, a1: u32) -> 
 pub extern "stdcall" fn MsiReinstallFeatureW(a0: u32, a1: u32, a2: u32) -> u32 {
     trace("MsiReinstallFeatureW: not implemented");
     120
-}
-#[unsafe(no_mangle)]
-pub extern "stdcall" fn MsiUseFeatureA(a0: u32, a1: u32) -> i32 {
-    trace("MsiUseFeatureA: not implemented");
-    -1
-}
-#[unsafe(no_mangle)]
-pub extern "stdcall" fn MsiUseFeatureW(a0: u32, a1: u32) -> i32 {
-    trace("MsiUseFeatureW: not implemented");
-    -1
 }
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn MsiVerifyPackageA(a0: u32) -> u32 {
@@ -366,16 +326,6 @@ pub extern "stdcall" fn MsiInvalidateFeatureCache(a0: u32, a1: u32) -> u32 {
     120
 }
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn MsiUseFeatureExA(a0: u32, a1: u32, a2: u32, a3: u32) -> i32 {
-    trace("MsiUseFeatureExA: not implemented");
-    -1
-}
-#[unsafe(no_mangle)]
-pub extern "stdcall" fn MsiUseFeatureExW(a0: u32, a1: u32, a2: u32, a3: u32) -> i32 {
-    trace("MsiUseFeatureExW: not implemented");
-    -1
-}
-#[unsafe(no_mangle)]
 pub extern "stdcall" fn MsiLoadStringA(a0: u32, a1: u32, a2: u32, a3: u32, a4: u32) -> u32 {
     trace("MsiLoadStringA: not implemented");
     120
@@ -403,16 +353,6 @@ pub extern "stdcall" fn MsiDecomposeDescriptorA(a0: u32, a1: u32, a2: u32, a3: u
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn MsiDecomposeDescriptorW(a0: u32, a1: u32, a2: u32, a3: u32, a4: u32) -> u32 {
     trace("MsiDecomposeDescriptorW: not implemented");
-    120
-}
-#[unsafe(no_mangle)]
-pub extern "stdcall" fn MsiProvideQualifiedComponentExA(a0: u32, a1: u32, a2: u32, a3: u32, a4: u32, a5: u32, a6: u32, a7: u32) -> u32 {
-    trace("MsiProvideQualifiedComponentExA: not implemented");
-    120
-}
-#[unsafe(no_mangle)]
-pub extern "stdcall" fn MsiProvideQualifiedComponentExW(a0: u32, a1: u32, a2: u32, a3: u32, a4: u32, a5: u32, a6: u32, a7: u32) -> u32 {
-    trace("MsiProvideQualifiedComponentExW: not implemented");
     120
 }
 #[unsafe(no_mangle)]

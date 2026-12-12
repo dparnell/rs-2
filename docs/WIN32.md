@@ -1747,6 +1747,25 @@ back into the long one (shortname.rs). Programs from the 8.3 days
 depend on this: Office 2000's OPC custom action hex-encodes a file name
 from GetShortPathNameA into a 36-byte buffer.
 
+RegisterFonts lists the Font table's files in HKLM
+`SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts`. The value name is
+the row's title, or the font's full name plus " (TrueType)" when the
+title is empty. A file in the Fonts folder is stored by its bare name.
+Windows loads every font listed there at startup. W32USER instead adds
+a listed font, as AddFontResource would, the first time a program asks
+for its family. EnumFonts adds them all. Word 2000 needs this: it
+refuses to start without Tahoma, which its setup installs.
+
+PublishComponents records the PublishComponent table's qualified
+components under `...\Installer\QualifiedComponents\<category>`. Each
+value is named for a qualifier and holds the product, the component's
+GUID and the data for the program. MsiProvideQualifiedComponent(Ex)
+answers with that component's key path and MsiEnumComponentQualifiers
+lists the values. Office finds its Assistant characters, templates and
+converters this way.
+MsiGetUserInfo answers with the name, organisation and product ID that
+setup recorded. MsiUseFeature(Ex) answers with the feature's state.
+
 ### Polite stubs
 
 W32STUB.DLL exports a stub for each of 11,328 functions of the Windows

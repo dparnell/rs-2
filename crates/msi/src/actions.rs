@@ -15,6 +15,9 @@ use crate::session::*;
 /// Features\NAME = state, Components\NAME = path.
 pub const PRODUCTS: &str = "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Installer\\Products";
 pub const UPGRADE_CODES: &str = "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Installer\\UpgradeCodes";
+/// Qualified components (PublishComponents): a key per category GUID, a
+/// value per qualifier: [product code, component GUID, application data].
+pub const QUALIFIED: &str = "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Installer\\QualifiedComponents";
 pub const UNINSTALL: &str = "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall";
 
 fn s(v: &str) -> RegVal {
@@ -93,6 +96,8 @@ pub fn standard(se: &mut Session, host: &mut dyn Host, name: &str) -> Option<Ste
         "RemoveShortcuts" => shortcuts(se, host, false),
         "SelfRegModules" => self_reg(se, host, true),
         "RegisterFonts" => register_fonts(se, host, true),
+        "PublishComponents" => publish_components(se, host, true),
+        "UnpublishComponents" => publish_components(se, host, false),
         "UnregisterFonts" => register_fonts(se, host, false),
         "SelfUnregModules" => self_reg(se, host, false),
         "RegisterProduct" | "PublishProduct" => register_product(se, host),
@@ -110,7 +115,7 @@ pub fn standard(se: &mut Session, host: &mut dyn Host, name: &str) -> Option<Ste
         }
         "SetODBCFolders" | "MigrateFeatureStates" | "AllocateRegistrySpace" | "IsolateComponents" | "ResolveSource" | "ScheduleReboot" | "ForceReboot"
         | "DisableRollback" | "InstallAdminPackage" | "InstallSFPCatalogFile" | "InstallExecute" | "InstallExecuteAgain" | "BindImage" | "PatchFiles"
-        | "MoveFiles" | "RemoveDuplicateFiles" | "RegisterUser" | "UnpublishComponents" | "UnpublishFeatures" | "PublishComponents" | "MsiPublishAssemblies"
+        | "MoveFiles" | "RemoveDuplicateFiles" | "RegisterUser" | "UnpublishFeatures" | "MsiPublishAssemblies"
         | "MsiUnpublishAssemblies" | "RegisterClassInfo" | "UnregisterClassInfo" | "RegisterProgIdInfo" | "UnregisterProgIdInfo" | "RegisterExtensionInfo"
         | "UnregisterExtensionInfo" | "RegisterMIMEInfo" | "UnregisterMIMEInfo" | "RegisterTypeLibraries" | "UnregisterTypeLibraries" | "RegisterComPlus"
         | "UnregisterComPlus" | "InstallODBC" | "RemoveODBC" | "InstallServices" | "StartServices" | "StopServices" | "DeleteServices" | "SetAllUsers" | "MsiConfigureServices" | "MsiInstallDRM" | "MsiUnpublishAssembly" | "CreateUserAccounts" => {
@@ -1106,6 +1111,35 @@ fn self_reg(se: &mut Session, host: &mut dyn Host, register: bool) -> u32 {
             if let Some(p) = se.file_target(&f) {
                 host.self_register(&p, register);
             }
+        }
+    }
+    ERROR_SUCCESS
+}
+
+/// PublishComponents / UnpublishComponents: the PublishComponent table's
+/// qualified components (a category GUID and a qualifier naming a
+/// component, with data for the program) of components installed
+/// (removed), for MsiProvideQualifiedComponent and
+/// MsiEnumComponentQualifiers (Office finds its Assistant characters,
+/// templates and converters so).
+fn publish_components(se: &mut Session, host: &mut dyn Host, publish: bool) -> u32 {
+    let pc = se.get("ProductCode");
+    if pc.is_empty() {
+        return ERROR_SUCCESS;
+    }
+    let rows: Vec<(String, String, String, String)> = se
+        .db
+        .rows("PublishComponent")
+        .map(|r| (r.s("ComponentId").to_string(), r.s("Qualifier").to_string(), r.s("Component_").to_string(), r.s("AppData").to_string()))
+        .collect();
+    for (cat, qual, comp, data) in rows {
+        let Some(c) = se.components.get(&comp) else { continue };
+        let key = format!("{}\\{}", QUALIFIED, cat);
+        if publish && c.action == ST_LOCAL {
+            let v = RegVal::MultiSz(alloc::vec![pc.clone(), c.id.clone(), data]);
+            host.reg_set(HKLM, &key, &qual, Some(&v));
+        } else if !publish && c.action == ST_ABSENT || se.get("REMOVE") == "ALL" {
+            host.reg_delete_value(HKLM, &key, &qual);
         }
     }
     ERROR_SUCCESS

@@ -9,7 +9,7 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU32, Ordering};
 
-use msi::actions::{PRODUCTS, UPGRADE_CODES};
+use msi::actions::{PRODUCTS, QUALIFIED, UPGRADE_CODES};
 use msi::db::Value;
 use msi::host::*;
 use msi::session::{Custom, ERROR_INSTALL_ALREADY_RUNNING};
@@ -1252,4 +1252,157 @@ fn call_action(f: usize, h: u32, host: &mut Win32Host, name: &str) -> u32 {
         host.log(&format!("custom action {}: ebx esi edi ebp came back {:08x?}, not {:08x?}", name, got, want));
     }
     r
+}
+
+// ---- Qualified components (PublishComponents) ----
+
+const ERROR_INDEX_ABSENT: u32 = 1611;
+
+/// A category's qualifier: (product code, component GUID, data).
+fn qualified(cat: &str, qual: &str) -> Result<(String, String, String), u32> {
+    let key = format!("{}\\{}", QUALIFIED, cat);
+    match reg_get(HKLM, &key, qual) {
+        Some(RegVal::MultiSz(v)) if v.len() >= 2 => Ok((v[0].clone(), v[1].clone(), v.get(2).cloned().unwrap_or_default())),
+        _ if reg_enum(HKLM, &key, false).is_empty() => Err(ERROR_UNKNOWN_COMPONENT),
+        _ => Err(ERROR_INDEX_ABSENT),
+    }
+}
+
+/// The path of a qualified component (of `product` when given).
+fn provide_qualified(cat: Option<String>, qual: Option<String>, product: Option<String>) -> Result<String, u32> {
+    let (Some(cat), Some(qual)) = (cat, qual) else { return Err(ERROR_INVALID_PARAMETER) };
+    let (pc, id, _) = qualified(&cat, &qual)?;
+    if product.as_ref().is_some_and(|p| !p.is_empty() && !p.eq_ignore_ascii_case(&pc)) {
+        return Err(ERROR_UNKNOWN_PRODUCT);
+    }
+    match component(Some(&pc), &id) {
+        Some((_, path)) if path.is_empty() || host_exists(&path) => Ok(path),
+        Some(_) => Err(2), // ERROR_FILE_NOT_FOUND
+        None => Err(ERROR_UNKNOWN_COMPONENT),
+    }
+}
+
+/// MsiProvideQualifiedComponent(category, qualifier, mode, path, pcch):
+/// the component's key path (nothing is installed on demand).
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn MsiProvideQualifiedComponentW(cat: *const u16, q: *const u16, _mode: u32, buf: *mut u16, pcch: *mut u32) -> u32 {
+    crate::api("MsiProvideQualifiedComponentW", format_args!("{:?} {:?}", unsafe { from_w(cat) }, unsafe { from_w(q) }));
+    match provide_qualified(unsafe { from_w(cat) }, unsafe { from_w(q) }, None) {
+        Ok(p) => unsafe { out_w(&p, buf, pcch) },
+        Err(e) => e,
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn MsiProvideQualifiedComponentA(cat: *const u8, q: *const u8, _mode: u32, buf: *mut u8, pcch: *mut u32) -> u32 {
+    crate::api("MsiProvideQualifiedComponentA", format_args!("{:?} {:?}", unsafe { from_a(cat) }, unsafe { from_a(q) }));
+    match provide_qualified(unsafe { from_a(cat) }, unsafe { from_a(q) }, None) {
+        Ok(p) => unsafe { out_a(&p, buf, pcch) },
+        Err(e) => e,
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn MsiProvideQualifiedComponentExW(cat: *const u16, q: *const u16, _mode: u32, pc: *const u16, _u1: u32, _u2: u32, buf: *mut u16, pcch: *mut u32) -> u32 {
+    crate::api("MsiProvideQualifiedComponentExW", format_args!("{:?} {:?}", unsafe { from_w(cat) }, unsafe { from_w(q) }));
+    match provide_qualified(unsafe { from_w(cat) }, unsafe { from_w(q) }, unsafe { from_w(pc) }) {
+        Ok(p) => unsafe { out_w(&p, buf, pcch) },
+        Err(e) => e,
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn MsiProvideQualifiedComponentExA(cat: *const u8, q: *const u8, _mode: u32, pc: *const u8, _u1: u32, _u2: u32, buf: *mut u8, pcch: *mut u32) -> u32 {
+    crate::api("MsiProvideQualifiedComponentExA", format_args!("{:?} {:?}", unsafe { from_a(cat) }, unsafe { from_a(q) }));
+    match provide_qualified(unsafe { from_a(cat) }, unsafe { from_a(q) }, unsafe { from_a(pc) }) {
+        Ok(p) => unsafe { out_a(&p, buf, pcch) },
+        Err(e) => e,
+    }
+}
+
+/// The `i`th qualifier of a category and its data.
+fn enum_qualifier(cat: Option<String>, i: u32) -> Result<(String, String), u32> {
+    let Some(cat) = cat else { return Err(ERROR_INVALID_PARAMETER) };
+    let names = reg_enum(HKLM, &format!("{}\\{}", QUALIFIED, cat), false);
+    if names.is_empty() {
+        return Err(ERROR_UNKNOWN_COMPONENT);
+    }
+    let q = names.get(i as usize).ok_or(ERROR_NO_MORE_ITEMS)?;
+    let (_, _, data) = qualified(&cat, q)?;
+    Ok((q.clone(), data))
+}
+
+/// MsiEnumComponentQualifiers(category, index, qualifier, pcch, data,
+/// pcch): the category's qualifiers one at a time.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn MsiEnumComponentQualifiersW(cat: *const u16, i: u32, q: *mut u16, qn: *mut u32, d: *mut u16, dn: *mut u32) -> u32 {
+    crate::api("MsiEnumComponentQualifiersW", format_args!("{:?} {}", unsafe { from_w(cat) }, i));
+    match enum_qualifier(unsafe { from_w(cat) }, i) {
+        Ok((qual, data)) => {
+            let r = unsafe { out_w(&qual, q, qn) };
+            let r2 = if d.is_null() && dn.is_null() { ERROR_SUCCESS } else { unsafe { out_w(&data, d, dn) } };
+            if r != ERROR_SUCCESS { r } else { r2 }
+        }
+        Err(e) => e,
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn MsiEnumComponentQualifiersA(cat: *const u8, i: u32, q: *mut u8, qn: *mut u32, d: *mut u8, dn: *mut u32) -> u32 {
+    crate::api("MsiEnumComponentQualifiersA", format_args!("{:?} {}", unsafe { from_a(cat) }, i));
+    match enum_qualifier(unsafe { from_a(cat) }, i) {
+        Ok((qual, data)) => {
+            let r = unsafe { out_a(&qual, q, qn) };
+            let r2 = if d.is_null() && dn.is_null() { ERROR_SUCCESS } else { unsafe { out_a(&data, d, dn) } };
+            if r != ERROR_SUCCESS { r } else { r2 }
+        }
+        Err(e) => e,
+    }
+}
+
+// ---- User information, feature use ----
+
+/// MsiGetUserInfo's answer: USERINFOSTATE_PRESENT (1) with the name,
+/// organisation and product ID setup recorded; UNKNOWN (-1) for a
+/// product not installed; MOREDATA (-3) for a buffer too small.
+fn user_info(pc: Option<String>, mut out: impl FnMut(usize, &str) -> u32) -> i32 {
+    let Some(pc) = pc else { return -2 };
+    if !product_registered(&pc) {
+        return -1;
+    }
+    let mut more = false;
+    for (k, prop) in ["RegOwner", "RegCompany", "ProductID"].iter().enumerate() {
+        let v = product_info(Some(pc.clone()), Some(prop.to_string())).unwrap_or_default();
+        more |= out(k, &v) == ERROR_MORE_DATA;
+    }
+    if more { -3 } else { 1 }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn MsiGetUserInfoW(pc: *const u16, u: *mut u16, un: *mut u32, o: *mut u16, on: *mut u32, s: *mut u16, sn: *mut u32) -> i32 {
+    crate::api("MsiGetUserInfoW", format_args!("{:?}", unsafe { from_w(pc) }));
+    let bufs = [(u, un), (o, on), (s, sn)];
+    user_info(unsafe { from_w(pc) }, |k, v| if bufs[k].0.is_null() && bufs[k].1.is_null() { ERROR_SUCCESS } else { unsafe { out_w(v, bufs[k].0, bufs[k].1) } })
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn MsiGetUserInfoA(pc: *const u8, u: *mut u8, un: *mut u32, o: *mut u8, on: *mut u32, s: *mut u8, sn: *mut u32) -> i32 {
+    crate::api("MsiGetUserInfoA", format_args!("{:?}", unsafe { from_a(pc) }));
+    let bufs = [(u, un), (o, on), (s, sn)];
+    user_info(unsafe { from_a(pc) }, |k, v| if bufs[k].0.is_null() && bufs[k].1.is_null() { ERROR_SUCCESS } else { unsafe { out_a(v, bufs[k].0, bufs[k].1) } })
+}
+
+/// MsiUseFeature(Ex): the feature's state (programs call it before using
+/// one; Windows also counts the uses).
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn MsiUseFeatureW(pc: *const u16, f: *const u16) -> i32 {
+    crate::api("MsiUseFeatureW", format_args!("{:?} {:?}", unsafe { from_w(pc) }, unsafe { from_w(f) }));
+    query_feature(unsafe { from_w(pc) }, unsafe { from_w(f) })
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn MsiUseFeatureA(pc: *const u8, f: *const u8) -> i32 {
+    crate::api("MsiUseFeatureA", format_args!("{:?} {:?}", unsafe { from_a(pc) }, unsafe { from_a(f) }));
+    query_feature(unsafe { from_a(pc) }, unsafe { from_a(f) })
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn MsiUseFeatureExW(pc: *const u16, f: *const u16, _mode: u32, _r: u32) -> i32 {
+    unsafe { MsiUseFeatureW(pc, f) }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn MsiUseFeatureExA(pc: *const u8, f: *const u8, _mode: u32, _r: u32) -> i32 {
+    unsafe { MsiUseFeatureA(pc, f) }
 }
