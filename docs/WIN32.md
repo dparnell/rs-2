@@ -295,7 +295,10 @@ Windows' for most numbers.
 
 `userland/w32user` → `\OS2\DLL\W32USER.DLL`: USER32 and GDI32 (stage
 2: "Stage 2 as built"); for a console program, MessageBox writes to
-standard error (it has no PM queue).
+standard error (it has no PM queue). MessageBox is PM's WinMessageBox
+with rs2's own style bit 0x10000 (MB_RS2_WIN32): the lines break at
+Windows' width, 4/5 of the screen less the icon (ReactOS's
+SoftModalMessageBox), instead of PM's 2/5.
 
 **Stack alignment.** Windows programs (as OS/2 ones) keep the stack
 4-byte aligned, and Rust code for i686 assumes 16: its SSE stores to the
@@ -1555,6 +1558,15 @@ now; what it needed:
   (without USERPROFILE it is `C:\WIN32`; on FAT, "Unable to create
   directory").
 
+Its wizard (TFrmWiz2000) is a TPageControl whose tabs are all hidden:
+the tab control reserves no tab row without tabs (the pages sat 25 px
+low, their bottoms cut). Its labels break lines with LF CR, which
+DrawText takes as one break, as Windows (CR LF, LF CR, CR, LF); a blank
+line between ran the components label under its combo box. The
+development boot volume has `\MPTN\ETC`'s files from dist/manifest.txt,
+so SERVICES is there for the gds_db line ("TCP services file does not
+exist" without it).
+
 Left as they are: "Unable to create OS service" for the InterBase server
 and Guardian (Ignore goes on: W32ADV makes no services), and the
 licence file, which gds32's `gds__prefix` puts in the RootDirectory it
@@ -1592,6 +1604,11 @@ ended. It installs ("Installation completed OK"); what it needed:
   their scroll bar, disabled when there is nothing to scroll. Showing
   and hiding it resized the list box, which set the bar again: endless
   WM_SIZE, stack overflow.
+- The Browse dialog (Choose Folder) is GetOpenFileName with a Windows
+  3.1 template: its folder list and drive box (lst2, cmb2) are
+  owner-drawn, and the common dialog draws them (a folder, a drive,
+  the name). The component list (ISAVIEWCMPTCLASS) draws in its
+  dialog's WM_GETFONT, which DefDlgProc keeps from WM_SETFONT.
 - MSIEXEC answers messages while it waits for a custom action's
   program. The 16-bit setup broadcasts its registered messages with
   SendMessage and waited for the wizard's window.
