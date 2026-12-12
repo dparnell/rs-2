@@ -3505,32 +3505,6 @@ pub fn prop_name(p: u32, wide: bool) -> Vec<u8> {
 
 // ---- Message boxes ----
 
-/// Break text into lines of at most `max` characters at blanks, as
-/// Windows' message box wraps long lines (PM's keeps them).
-fn wrap(s: &[u8], max: usize) -> Vec<u8> {
-    let mut out = Vec::with_capacity(s.len() + 8);
-    for (i, line) in s.split(|&c| c == b'\n').enumerate() {
-        if i > 0 {
-            out.push(b'\n');
-        }
-        let mut col = 0;
-        for (j, word) in line.split(|&c| c == b' ').enumerate() {
-            if j > 0 {
-                if col + 1 + word.len() > max && col > 0 {
-                    out.push(b'\n');
-                    col = 0;
-                } else {
-                    out.push(b' ');
-                    col += 1;
-                }
-            }
-            out.extend_from_slice(word);
-            col += word.len();
-        }
-    }
-    out
-}
-
 /// MessageBox: PM's message box (on the console's standard error when
 /// the program has no PM queue: a console program).
 pub fn message_box(h: u16, text: &[u8], cap: &[u8], ty: u32) -> u32 {
@@ -3550,7 +3524,8 @@ pub fn message_box(h: u16, text: &[u8], cap: &[u8], ty: u32) -> u32 {
             _ => 1,
         };
     }
-    let t = z(&wrap(text, 64));
+    // PM breaks the lines, at Windows' width (MB_RS2_WIN32).
+    let t = z(text);
     let c = z(cap);
     let buttons = match ty & 0x0f {
         1 => 1,
@@ -3567,7 +3542,7 @@ pub fn message_box(h: u16, text: &[u8], cap: &[u8], ty: u32) -> u32 {
         0x40 => 0x0030,
         _ => 0,
     };
-    let fl = buttons | icon | (ty & 0x0300) | if ty & 0x1000 != 0 { 0x1000 } else { 0 } | 0x4000;
+    let fl = buttons | icon | (ty & 0x0300) | if ty & 0x1000 != 0 { 0x1000 } else { 0 } | 0x4000 | 0x0001_0000;
     let owner = wnd(top_level(h)).map_or(0, |w| w.frame);
     let r = unsafe { WinMessageBox(HWND_DESKTOP, owner, t.as_ptr(), c.as_ptr(), 0, fl) };
     if r == 0xffff { 0 } else { r }

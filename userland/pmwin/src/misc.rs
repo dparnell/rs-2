@@ -338,8 +338,11 @@ pub extern "C" fn WinMessageBox(parent: u32, owner: u32, text: *const u8, title:
     // Lines longer than the box are broken at blanks (IBM's MboxScaleSize
     // draws the text with DT_WORDBREAK in a field of fixed width, the box
     // growing downwards up to 2/3 of the screen).
+    // MB_RS2_WIN32 (0x0001_0000, rs2's own, from W32USER's MessageBox):
+    // Windows' width instead, 4/5 of the screen less the icon and its gap
+    // (ReactOS's SoftModalMessageBox).
     let (sw, sh) = (st().surface.width, st().surface.height);
-    let max = (sw * 2 / 5).max(320);
+    let max = if style & 0x0001_0000 != 0 { sw * 4 / 5 - if style & 0x70 != 0 { 48 } else { 0 } } else { (sw * 2 / 5).max(320) };
     let mut lines: Vec<Vec<u8>> = Vec::new();
     for l in text.split(|&b| b == b'\n') {
         let l: Vec<u8> = l.iter().copied().filter(|&b| b != b'\r').collect();

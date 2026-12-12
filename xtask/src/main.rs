@@ -65,7 +65,7 @@
 //! (`qemu-vdagent`, clipboard shared with the host's through QEMU's
 //! window) on a virtio-serial port named `com.redhat.spice.0`, for
 //! VMAGENT.EXE (docs/AGENT.md), and the QEMU guest agent's port
-//! (`org.qemu.guest_agent.0`, QEMUGA.EXE) on the socket work/qemu-ga.sock
+//! (`org.qemu.guest_agent.0`, QEMUGA.EXE) on the socket qemu-ga.sock in the run directory
 //! (tools/scripts/qga.py). Headless, the host's side is a VNC
 //! server on work/qemu-vnc.sock (QEMU's VNC clipboard is the same).
 //! `--virtio-gpu` replaces the standard VGA with `virtio-vga` (the
@@ -2207,8 +2207,8 @@ fn virtio_devices(o: &Opts, c: &mut Command) {
         c.args(["-chardev", "qemu-vdagent,id=vdagent,clipboard=on,mouse=off"]);
         c.args(["-device", "virtserialport,chardev=vdagent,name=com.redhat.spice.0"]);
         // The QEMU guest agent's port: a socket for tools/scripts/qga.py
-        // (as Proxmox's and libvirt's).
-        let qga = socket_path(&root().join("work"), "qemu-ga.sock");
+        // (as Proxmox's and libvirt's), in the run directory.
+        let qga = socket_path(&run_dir(), "qemu-ga.sock");
         let _ = std::fs::remove_file(&qga);
         c.arg("-chardev").arg(format!("socket,id=qga0,path={},server=on,wait=off", qga.display()));
         c.args(["-device", "virtserialport,chardev=qga0,name=org.qemu.guest_agent.0"]);

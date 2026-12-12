@@ -206,7 +206,7 @@ On the host's side:
 - QEMU: `-device virtio-serial-pci -chardev socket,path=qga.sock,server=on,wait=off,id=qga0
   -device virtserialport,chardev=qga0,name=org.qemu.guest_agent.0` (`cargo
   xtask run --agent` adds it beside the SPICE agent's port, on
-  `work/qemu-ga.sock`).
+  `work/qemu-ga.sock`, or $RS2_RUN_DIR/qemu-ga.sock).
 
 Commands (`guest-info` lists them):
 

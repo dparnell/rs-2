@@ -833,7 +833,8 @@ fn fill_files(h: u16, dir: &[u8], pattern: &[u8]) {
 }
 
 /// WM_DRAWITEM for an owner-drawn file or directory list (a program's
-/// template, as Windows 3.1's own): the name, a folder for directories.
+/// template, as Windows 3.1's own): the name, a folder for directories, a
+/// drive for the drives box (InstallShield 5's Choose Folder).
 fn draw_file_item(h: u16, p: u32) {
     let rd = |i: u32| crate::rd32(p, 4 * i);
     let (id, item, action, state, hdc) = (rd(1) as u16, rd(2), rd(3), rd(4), rd(6) as u16);
@@ -846,6 +847,8 @@ fn draw_file_item(h: u16, p: u32) {
     let Some(f) = file(h) else { return };
     let text = match id {
         LST1 => f.files.get(item as usize).cloned(),
+        CMB2 if item != u32::MAX => Some(item_text(get_item(h, CMB2), CB_GETLBTEXT, item)),
+        CMB2 => None,
         _ => f.labels.get(item as usize).cloned(),
     };
     let sel = state & 1 != 0;
@@ -864,6 +867,19 @@ fn draw_file_item(h: u16, p: u32) {
         gdi::fill(hdc, [fx, fy + 2, fx + 14, fy + 10], 0x00ffff);
         gdi::frame(hdc, [fx, fy + 2, fx + 14, fy + 10], 0x008080);
         x += 18;
+    } else if id == CMB2 && !name.is_empty() {
+        // A small drive: a grey box with a slot (a floppy for A: and B:).
+        let (fx, fy) = (x, mid - 5);
+        if matches!(name[0].to_ascii_lowercase(), b'a' | b'b') {
+            gdi::fill(hdc, [fx + 1, fy, fx + 13, fy + 11], 0x808080);
+            gdi::fill(hdc, [fx + 4, fy, fx + 10, fy + 4], 0xc0c0c0);
+            gdi::fill(hdc, [fx + 3, fy + 6, fx + 11, fy + 11], 0xffffff);
+        } else {
+            gdi::fill(hdc, [fx, fy + 2, fx + 15, fy + 9], 0xc0c0c0);
+            gdi::frame(hdc, [fx, fy + 2, fx + 15, fy + 9], 0x000000);
+            gdi::fill(hdc, [fx + 2, fy + 6, fx + 6, fy + 7], 0x00c000);
+        }
+        x += 19;
     }
     gdi::set_text_color(hdc, gdi::sys_color(fg));
     gdi::set_bk_mode(hdc, gdi::TRANSPARENT);
@@ -874,7 +890,7 @@ fn draw_file_item(h: u16, p: u32) {
 }
 
 fn file_msg(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
-    if m == W_DRAWITEM && (wp == LST1 as u32 || wp == LST2 as u32) {
+    if m == W_DRAWITEM && (wp == LST1 as u32 || wp == LST2 as u32 || wp == CMB2 as u32) {
         draw_file_item(h, lp);
         return 1;
     }
