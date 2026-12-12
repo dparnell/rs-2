@@ -1138,6 +1138,11 @@ pub fn char_widths(hdc: u16) -> [u16; 256] {
     if let Some(w) = g().widths.get(&key) {
         return *w;
     }
+    if let Some(w) = crate::glyph::big_widths(hdc, 256.0) {
+        g().widths.insert(key, w);
+        return w;
+    }
+    let Some(d) = dc(hdc) else { return [8; 256] };
     apply_font(d);
     let mut w = [0u16; 256];
     for (c, v) in w.iter_mut().enumerate() {
@@ -1571,6 +1576,38 @@ pub fn text_metrics(hdc: u16) -> [u8; 31] {
 
 /// TextOut: the alignment (TA_*) of the DC; TA_UPDATECP moves the
 /// current position.
+/// ExtTextOut's lpDx: each character drawn at its own advance (logical
+/// units; ETO_PDY pairs give x and y), the run aligned by their sum.
+pub fn text_out_dx(h: u16, x: i32, y: i32, text: &[u8], dx: &[(i32, i32)]) {
+    let Some(d) = dc(h) else { return };
+    let (asc, desc, _, _) = metrics(d);
+    let align = d.s.align;
+    let (x, y) = if align & 1 != 0 { d.s.pos } else { (x, y) };
+    let w: i32 = dx.iter().map(|a| a.0).sum();
+    let x0 = match align & 6 {
+        2 => x - w,
+        6 => x - w / 2,
+        _ => x,
+    };
+    let y0 = match align & 24 {
+        8 => y - asc - desc,
+        24 => y - asc,
+        _ => y,
+    };
+    let (mut cx, mut cy) = (x0, y0);
+    for (i, c) in text.iter().enumerate() {
+        text_at(h, cx, cy, core::slice::from_ref(c));
+        let (ax, ay) = dx.get(i).copied().unwrap_or((0, 0));
+        cx += ax;
+        cy -= ay;
+    }
+    if align & 1 != 0 {
+        if let Some(d) = dc(h) {
+            d.s.pos = (x + w, y);
+        }
+    }
+}
+
 pub fn text_out(h: u16, x: i32, y: i32, text: &[u8]) {
     let Some(d) = dc(h) else { return };
     let (asc, desc, _, _) = metrics(d);

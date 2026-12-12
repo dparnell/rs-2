@@ -714,6 +714,26 @@ pub fn char_abc(hdc: u16, c: u32, wide: bool) -> Option<(i32, i32, i32)> {
     })
 }
 
+/// The advances of the first 256 characters from the outlines, for a
+/// TrueType face at a size past `min_em` pels: PM's text box is far out
+/// there (Word measures its text with a 2048-pel Times New Roman and got
+/// about twice the widths).
+pub fn big_widths(hdc: u16, min_em: f64) -> Option<[u16; 256]> {
+    crate::fpu_quiet("big_widths", || {
+        let (f, em, xr, font, _) = dc_face(hdc)?;
+        if !gdi::wface_of(f.wface).tt || em < min_em {
+            return None;
+        }
+        let s = font.scale_for(em) * xr;
+        let mut w = [0u16; 256];
+        for (c, v) in w.iter_mut().enumerate().skip(1) {
+            let (_, adv) = font.outline(to_char(c as u32, false));
+            *v = (adv * s + 0.5).clamp(0.0, 65535.0) as u16;
+        }
+        Some(w)
+    })
+}
+
 /// The same unrounded (GetCharABCWidthsFloat): an empty glyph's B 0.
 pub fn char_abc_float(hdc: u16, c: u32, wide: bool) -> Option<(f32, f32, f32)> {
     crate::fpu_quiet("char_abc_float", || {

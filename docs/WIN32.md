@@ -1766,6 +1766,33 @@ converters this way.
 MsiGetUserInfo answers with the name, organisation and product ID that
 setup recorded. MsiUseFeature(Ex) answers with the feature's state.
 
+Word 2000's window needed these fixes. Each matches how Windows behaves:
+
+- SystemParametersInfo(SPI_GETICONMETRICS) fills ICONMETRICS, including
+  the icon title font. Office's command bars build a font from it. When
+  the LOGFONT was left unfilled, they computed toolbar rows 12,000
+  pixels tall. SPI_GETMINIMIZEDMETRICS is filled too.
+- A top-level window created with WS_MAXIMIZE but without WS_VISIBLE is
+  maximized, still hidden, before CreateWindow returns. Its WM_SIZE
+  says SIZE_MAXIMIZED. Word lays out its bars and document in that
+  client area. It ignores the maximized WM_SIZE that comes later, when
+  the window is shown.
+- ShowWindow sends WM_WINDOWPOSCHANGING and WM_WINDOWPOSCHANGED when it
+  shows, hides, maximizes, minimizes or restores a window.
+  IsWindowVisible checks WS_VISIBLE on the window and on its parents,
+  so a window being shown counts as visible in its WM_SIZE. (PM sizes
+  a frame before showing it.)
+- SetDIBitsToDevice reads its source y from the bottom of a bottom-up
+  DIB. Office draws each toolbar icon out of one tall strip of icons,
+  so measuring from the top picked the wrong icon.
+- ExtTextOut uses its lpDx advances (x,y pairs with ETO_PDY), aligned by
+  their sum. Word draws its text one character at a time at its own
+  advances.
+- For a TrueType face larger than 256 pixels, GetCharWidth takes the
+  widths from the outlines. PM's text box is wrong at those sizes.
+  Word measures text with a 2048-pixel Times New Roman and was getting
+  widths about twice too large.
+
 ### Polite stubs
 
 W32STUB.DLL exports a stub for each of 11,328 functions of the Windows

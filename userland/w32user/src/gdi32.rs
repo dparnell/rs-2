@@ -429,6 +429,7 @@ pub extern "stdcall" fn GetPolyFillMode(h: u32) -> u32 {
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn SetTextCharacterExtra(_h: u32, _n: i32) -> i32 {
+    if crate::tracing() { trace(format_args!("W32 SetTextCharacterExtra {_h:#x} {_n}")); }
     0
 }
 
@@ -439,6 +440,7 @@ pub extern "stdcall" fn GetTextCharacterExtra(_h: u32) -> i32 {
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn SetTextJustification(_h: u32, _e: i32, _b: i32) -> i32 {
+    if crate::tracing() { trace(format_args!("W32 SetTextJustification {_h:#x} {_e} {_b}")); }
     1
 }
 
@@ -1218,6 +1220,7 @@ pub extern "stdcall" fn ExtCreatePen(style: u32, width: u32, lb: u32, _n: u32, _
 
 /// CreateFont's arguments to a font.
 fn font(height: i32, width: i32, weight: i32, italic: u32, underline: u32, pitch: u32, face: &[u8]) -> u32 {
+    if crate::tracing() { trace(format_args!("W32 CreateFont {height} {width} {weight} {:?}", alloc::string::String::from_utf8_lossy(face))); }
     let weight = if weight <= 0 { 400 } else { weight as u16 };
     let h = gdi::new_obj(Obj::Font(gdi::font_of(height, width, weight, italic & 0xff != 0, underline & 0xff != 0, pitch as u8, face)));
     crate::gdi2::set_alias(h, face);
@@ -1256,12 +1259,16 @@ fn font_indirect(p: u32, wide: bool) -> u32 {
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn CreateFontIndirectA(p: u32) -> u32 {
-    font_indirect(p, false)
+    let r = font_indirect(p, false);
+    if crate::tracing() && r != 0 { crate::trace(format_args!("W32 CreateFontIndirect h {} w {} -> {r:#x}", crate::rd32(p, 0) as i32, crate::rd32(p, 4) as i32)); }
+    r
 }
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn CreateFontIndirectW(p: u32) -> u32 {
-    font_indirect(p, true)
+    let r = font_indirect(p, true);
+    if crate::tracing() && r != 0 { crate::trace(format_args!("W32 CreateFontIndirect h {} w {} -> {r:#x}", crate::rd32(p, 0) as i32, crate::rd32(p, 4) as i32)); }
+    r
 }
 
 /// CreateFontIndirectEx(ENUMLOGFONTEXDV): its LOGFONT comes first.
@@ -1367,12 +1374,16 @@ fn get_object(o: u32, cb: i32, p: *mut u8, wide: bool) -> i32 {
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn GetObjectA(o: u32, cb: i32, p: *mut u8) -> i32 {
-    get_object(o, cb, p, false)
+    let r = get_object(o, cb, p, false);
+    if crate::tracing() { crate::trace(format_args!("W32 GetObject {o:#x} cb {cb} -> {r} [{} {} {}]", if p.is_null() { 0 } else { crate::rd32(p as u32, 0) }, if p.is_null() { 0 } else { crate::rd32(p as u32, 4) }, if p.is_null() { 0 } else { crate::rd32(p as u32, 8) })); }
+    r
 }
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn GetObjectW(o: u32, cb: i32, p: *mut u8) -> i32 {
-    get_object(o, cb, p, true)
+    let r = get_object(o, cb, p, true);
+    if crate::tracing() { crate::trace(format_args!("W32 GetObject {o:#x} cb {cb} -> {r} [{} {} {}]", if p.is_null() { 0 } else { crate::rd32(p as u32, 0) }, if p.is_null() { 0 } else { crate::rd32(p as u32, 4) }, if p.is_null() { 0 } else { crate::rd32(p as u32, 8) })); }
+    r
 }
 
 #[unsafe(no_mangle)]
@@ -1385,6 +1396,7 @@ pub extern "stdcall" fn UnrealizeObject(_o: u32) -> i32 {
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn TextOutA(h: u32, x: i32, y: i32, s: u32, n: i32) -> i32 {
+    if crate::tracing() { trace(format_args!("W32 TextOutA {h:#x} {x},{y} {:?}", alloc::string::String::from_utf8_lossy(&text_arg(s, n.max(0), false)))); }
     text_out(h, x, y, &text_arg(s, n.max(0), false))
 }
 
@@ -1406,6 +1418,23 @@ fn text_out(h: u32, x: i32, y: i32, t: &[u8]) -> i32 {
 /// ExtTextOut(hdc, x, y, options, rect, text, n, dx): ETO_OPAQUE 2,
 /// ETO_CLIPPED 4.
 fn ext_text_out(h: u32, x: i32, y: i32, opts: u32, r: u32, t: &[u8]) -> i32 {
+    ext_text_out_dx(h, x, y, opts, r, t, &[])
+}
+
+/// The lpDx advances of an ExtTextOut of `n` characters (pairs with
+/// ETO_PDY 0x2000), if the text came out one byte per character.
+fn advances(dx: u32, n: u32, opts: u32, t: &[u8]) -> Vec<(i32, i32)> {
+    if dx == 0 || t.len() != n as usize {
+        return Vec::new();
+    }
+    (0..n).map(|i| if opts & 0x2000 != 0 {
+        (crate::rd32(dx, 8 * i) as i32, crate::rd32(dx, 8 * i + 4) as i32)
+    } else {
+        (crate::rd32(dx, 4 * i) as i32, 0)
+    }).collect()
+}
+
+fn ext_text_out_dx(h: u32, x: i32, y: i32, opts: u32, r: u32, t: &[u8], dx: &[(i32, i32)]) -> i32 {
     crate::emf::text(h16(h), x, y, opts, crate::read_rect(r), t);
     let hdc = h16(h);
     if dc(hdc).is_none() {
@@ -1422,7 +1451,11 @@ fn ext_text_out(h: u32, x: i32, y: i32, opts: u32, r: u32, t: &[u8]) -> i32 {
             }
         }
         if !t.is_empty() {
-            gdi::text_out(hdc, x, y, t);
+            if dx.len() == t.len() {
+                gdi::text_out_dx(hdc, x, y, t, dx);
+            } else {
+                gdi::text_out(hdc, x, y, t);
+            }
         }
         if rect.is_some() && opts & 4 != 0 {
             gdi::unclip(hdc);
@@ -1432,17 +1465,24 @@ fn ext_text_out(h: u32, x: i32, y: i32, opts: u32, r: u32, t: &[u8]) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn ExtTextOutA(h: u32, x: i32, y: i32, o: u32, r: u32, s: u32, n: u32, _dx: u32) -> i32 {
-    ext_text_out(h, x, y, o, r, &text_arg(s, n as i32, false))
+pub extern "stdcall" fn ExtTextOutA(h: u32, x: i32, y: i32, o: u32, r: u32, s: u32, n: u32, dx: u32) -> i32 {
+    let t = text_arg(s, n as i32, false);
+    if crate::tracing() {
+        trace(format_args!("W32 ExtTextOutA {h:#x} {x},{y} {:?} dx {:?}", alloc::string::String::from_utf8_lossy(&t), advances(dx, n, o, &t)));
+    }
+    let a = advances(dx, n, o, &t);
+    ext_text_out_dx(h, x, y, o, r, &t, &a)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn ExtTextOutW(h: u32, x: i32, y: i32, o: u32, r: u32, s: u32, n: u32, _dx: u32) -> i32 {
-    if crate::tracing() {
-        trace(format_args!("W32 ExtTextOutW {h:#x} {x},{y} n {n}"));
-    }
+pub extern "stdcall" fn ExtTextOutW(h: u32, x: i32, y: i32, o: u32, r: u32, s: u32, n: u32, dx: u32) -> i32 {
     // ETO_GLYPH_INDEX (0x10): glyph indexes are not characters here.
-    ext_text_out(h, x, y, o, r, &if o & 0x10 != 0 { Vec::new() } else { text_arg(s, n as i32, true) })
+    let t = if o & 0x10 != 0 { Vec::new() } else { text_arg(s, n as i32, true) };
+    let a = advances(dx, n, o, &t);
+    if crate::tracing() {
+        trace(format_args!("W32 ExtTextOutW {h:#x} {x},{y} {:?} dx {a:?}", alloc::string::String::from_utf8_lossy(&t)));
+    }
+    ext_text_out_dx(h, x, y, o, r, &t, &a)
 }
 
 fn extent(h: u32, t: &[u8], p: u32) -> i32 {
@@ -1456,12 +1496,16 @@ fn extent(h: u32, t: &[u8], p: u32) -> i32 {
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn GetTextExtentPoint32A(h: u32, s: u32, n: i32, p: u32) -> i32 {
-    extent(h, &text_arg(s, n.max(0), false), p)
+    let r = extent(h, &text_arg(s, n.max(0), false), p);
+    if crate::tracing() && r != 0 { crate::trace(format_args!("W32 GetTextExtent {h:#x} n {n} -> {}x{}", crate::rd32(p, 0), crate::rd32(p, 4))); }
+    r
 }
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn GetTextExtentPoint32W(h: u32, s: u32, n: i32, p: u32) -> i32 {
-    extent(h, &text_arg(s, n.max(0), true), p)
+    let r = extent(h, &text_arg(s, n.max(0), true), p);
+    if crate::tracing() && r != 0 { crate::trace(format_args!("W32 GetTextExtent {h:#x} n {n} -> {}x{}", crate::rd32(p, 0), crate::rd32(p, 4))); }
+    r
 }
 
 #[unsafe(no_mangle)]
@@ -1541,12 +1585,16 @@ fn text_metrics(h: u32, p: u32, wide: bool) -> i32 {
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn GetTextMetricsA(h: u32, p: u32) -> i32 {
-    text_metrics(h, p, false)
+    let r = text_metrics(h, p, false);
+    if crate::tracing() && r != 0 { crate::trace(format_args!("W32 GetTextMetrics {h:#x} -> h {} asc {} avew {}", crate::rd32(p, 0) as i32, crate::rd32(p, 4) as i32, crate::rd32(p, 20) as i32)); }
+    r
 }
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn GetTextMetricsW(h: u32, p: u32) -> i32 {
-    text_metrics(h, p, true)
+    let r = text_metrics(h, p, true);
+    if crate::tracing() && r != 0 { crate::trace(format_args!("W32 GetTextMetrics {h:#x} -> h {} asc {} avew {}", crate::rd32(p, 0) as i32, crate::rd32(p, 4) as i32, crate::rd32(p, 20) as i32)); }
+    r
 }
 
 pub fn text_face(h: u32, cb: i32, buf: u32, wide: bool) -> i32 {
@@ -1590,6 +1638,10 @@ fn char_width(h: u32, first: u32, last: u32, p: u32, wide: bool) -> i32 {
     for (i, c) in (first..=last).enumerate() {
         crate::wr32(p, 4 * i as u32, gdi::char_width_of(hdc, c, wide) as u32);
     }
+    if crate::tracing() {
+        let at = |c: u32| if (first..=last).contains(&c) { crate::rd32(p, 4 * (c - first)) as i32 } else { -1 };
+        trace(format_args!("W32 GetCharWidth {h:#x} {first:#x}..{last:#x} first {} H {} e {} l {}", crate::rd32(p, 0) as i32, at(0x48), at(0x65), at(0x6c)));
+    }
     1
 }
 
@@ -1616,6 +1668,7 @@ pub extern "stdcall" fn GetCharWidth32W(h: u32, f: u32, l: u32, p: u32) -> i32 {
 /// GetCharABCWidths: from the face's outlines (glyph.rs); the raster
 /// faces, which Windows refuses, A and C 0 and B the width.
 fn abc(h: u32, first: u32, last: u32, p: u32, wide: bool) -> i32 {
+    if crate::tracing() { trace(format_args!("W32 GetCharABCWidths {h:#x} {first:#x}..{last:#x}")); }
     let hdc = h16(h);
     if p == 0 || dc(hdc).is_none() || last < first {
         return 0;
@@ -1692,6 +1745,7 @@ pub extern "stdcall" fn GetTextCharsetInfo(h: u32, p: u32, _f: u32) -> i32 {
 /// gets (ENUMLOGFONT(EX), NEW)TEXTMETRIC(EX), FontType, lParam) for each
 /// face (or the one named), until it returns 0.
 fn enum_fonts(h: u32, name: &[u8], f: u32, lp: u32, wide: bool) -> i32 {
+    if crate::tracing() { crate::trace(format_args!("W32 EnumFonts {:?}", alloc::string::String::from_utf8_lossy(name))); }
     let _ = h16(h);
     // One font per face (no face named), or each size of a raster face
     // and each style of a TrueType one (WIN16's EnumFonts).
@@ -2725,7 +2779,7 @@ pub extern "stdcall" fn CreateDIBitmap(hdc: u32, hdr: *const u8, init: u32, bits
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn SetDIBitsToDevice(h: u32, x: i32, y: i32, w: u32, hh: u32, sx: i32, sy: i32, start: u32, scans: u32, bits: *const u8, bmi: *const u8, usage: u32) -> i32 {
     if crate::tracing() {
-        trace(format_args!("W32 SetDIBitsToDevice {h:#x} {x},{y} {w}x{hh}"));
+        trace(format_args!("W32 SetDIBitsToDevice {h:#x} {x},{y} {w}x{hh} from {sx},{sy} scans {start}+{scans} of {}", if bmi.is_null() { 0 } else { dib_fields(bmi).1 }));
     }
     if bmi.is_null() || bits.is_null() {
         return 0;
@@ -2733,9 +2787,11 @@ pub extern "stdcall" fn SetDIBitsToDevice(h: u32, x: i32, y: i32, w: u32, hh: u3
     let hdc = h16(h);
     let (_, dib_h, _, _) = dib_fields(bmi);
     let (w, hh) = (w as i32, hh as i32);
-    // In the normalized (bottom-up) rows: the source's top row.
+    // In the normalized (bottom-up) rows given: the source's bottom row.
+    // A bottom-up DIB's sy counts from its bottom (the lower-left corner,
+    // as Windows has it); a top-down one's from its top.
     let (scans, start) = (scans as i32, start as i32);
-    let sy_bu = dib_h.abs() - sy - hh - start;
+    let sy_bu = if dib_h > 0 { sy - start } else { dib_h.abs() - sy - hh - start };
     let (hdr, data) = normalize_dib(hdc, bmi, bits, usage as u16, scans);
     if start == 0 && scans >= dib_h.abs() {
         crate::emf::dib(hdc, x, y, w, hh, [sx, dib_h.abs() - sy - hh, w, hh], &hdr, &data, 0x00cc_0020);

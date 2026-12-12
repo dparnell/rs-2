@@ -477,6 +477,7 @@ pub extern "stdcall" fn GetClientRect(h: u32, r: u32) -> i32 {
         return crate::fail(1400, 0);
     }
     let (cx, cy) = wnd::client_size(hw(h));
+    if crate::tracing() { crate::trace(format_args!("W32 GetClientRect {h:#x} -> {cx}x{cy}")); }
     write_rect(r, [0, 0, cx, cy]);
     1
 }
@@ -659,7 +660,9 @@ pub extern "stdcall" fn IsWindow(h: u32) -> i32 {
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn IsWindowVisible(h: u32) -> i32 {
-    wnd(hw(h)).is_some_and(|w| unsafe { WinIsWindowVisible(w.frame) } != 0) as i32
+    let v = wnd::is_visible(hw(h));
+    if crate::tracing() { crate::trace(format_args!("W32 IsWindowVisible {h:#x} -> {v}")); }
+    v as i32
 }
 
 #[unsafe(no_mangle)]
@@ -2511,7 +2514,9 @@ pub extern "stdcall" fn BlockInput(_b: i32) -> i32 {
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn GetSystemMetrics(i: i32) -> i32 {
-    wnd::system_metric(i)
+    let r = wnd::system_metric(i);
+    if crate::tracing() { crate::trace(format_args!("W32 GetSystemMetrics {i} -> {r}")); }
+    r
 }
 
 /// GetSysColor: Windows 3.1's colours for 0-20; the later indexes
@@ -2562,6 +2567,7 @@ fn put_logfont(p: u32, wide: bool, bold: bool) {
 }
 
 fn spi(act: u32, param: u32, pv: u32, wide: bool) -> i32 {
+    if crate::tracing() { crate::trace(format_args!("W32 SPI {act:#x} {param:#x} {pv:#x}")); }
     let put = |v: u32| {
         if pv != 0 {
             wr32(pv, 0, v);
@@ -2589,6 +2595,27 @@ fn spi(act: u32, param: u32, pv: u32, wide: bool) -> i32 {
             if pv != 0 {
                 put_logfont(pv, wide, false);
             }
+        }
+        // SPI_GETMINIMIZEDMETRICS: cbSize, iWidth, iHorzGap, iVertGap,
+        // iArrange (ARW_BOTTOMLEFT | ARW_LEFT).
+        43 => {
+            if pv == 0 {
+                return 0;
+            }
+            for (o, v) in [(4, wnd::system_metric(57)), (8, 2), (12, 2), (16, 0)] {
+                wr32(pv, o, v as u32);
+            }
+        }
+        // SPI_GETICONMETRICS: cbSize, iHorzSpacing, iVertSpacing,
+        // iTitleWrap, lfFont (the icon title font).
+        45 => {
+            if pv == 0 {
+                return 0;
+            }
+            for (o, v) in [(4, 75), (8, 75), (12, 1)] {
+                wr32(pv, o, v);
+            }
+            put_logfont(pv + 16, wide, false);
         }
         // SPI_GETNONCLIENTMETRICS: cbSize, iBorderWidth, iScrollWidth,
         // iScrollHeight, iCaptionWidth, iCaptionHeight, lfCaptionFont,

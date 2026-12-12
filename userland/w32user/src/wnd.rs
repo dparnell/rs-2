@@ -556,7 +556,7 @@ fn raw_call(p: u32, h: u16, m: u16, wp: u32, lp: u32) -> u32 {
         return r;
     }
     if crate::tracing() {
-        trace(format_args!("W32 msg {h:#x} {m:#x} {wp:#x} {lp:#x}"));
+        trace(format_args!("W32 msg {h:#x} {m:#x} {wp:#x} {lp:#x} proc {p:#x}"));
     }
     call_proc4(p, h as u32, m as u32, wp, lp)
 }
@@ -1249,6 +1249,15 @@ pub fn create(c: &Create) -> u16 {
     if child && c.exstyle & WS_EX_NOPARENTNOTIFY == 0 {
         send(parent, W_PARENTNOTIFY, (c.menu & 0xffff) << 16 | W_CREATE as u32, hwnd as u32);
     }
+    // WS_MAXIMIZE without WS_VISIBLE: Windows maximizes the window, still
+    // hidden, before CreateWindow returns (Word lays out its command bars
+    // and document in the maximized client area before showing it).
+    if style & (WS_VISIBLE | WS_MAXIMIZE | WS_CHILD) == WS_MAXIMIZE {
+        if let Some(f) = wnd(hwnd).filter(|w| w.framed).map(|w| w.frame) {
+            unsafe { WinSetWindowPos(f, HWND_TOP, 0, 0, 0, 0, SWP_MAXIMIZE) };
+            send_size_move(hwnd);
+        }
+    }
     if style & WS_VISIBLE != 0 && wnd(hwnd).is_some() {
         let cmd = if style & WS_MAXIMIZE != 0 { 3 } else if style & WS_MINIMIZE != 0 { 6 } else { 5 };
         show_window(hwnd, cmd);
@@ -1701,6 +1710,24 @@ fn parent_notify_click(h: u16, m: u16, lp: u32) {
     }
 }
 
+/// IsWindowVisible: WS_VISIBLE on the window and every parent, as
+/// Windows has it; a window being shown is visible to its WM_SIZE (PM
+/// sizes a frame before it shows it).
+pub fn is_visible(h: u16) -> bool {
+    let mut h = h;
+    for _ in 0..64 {
+        let Some((style, parent)) = wnd(h).map(|w| (w.style, w.parent)) else { return false };
+        if style & WS_VISIBLE == 0 {
+            return false;
+        }
+        if style & WS_CHILD == 0 || parent == 0 {
+            return true;
+        }
+        h = parent;
+    }
+    true
+}
+
 pub fn is_iconic(h: u16) -> bool {
     frame_state(h) & SWP_MINIMIZE != 0
 }
@@ -1721,7 +1748,9 @@ fn send_size_move(h: u16) {
     let Some(w) = wnd(h) else { return };
     w.need_size = false;
     let (cw, ch) = client_size(h);
-    send(h, W_SIZE, 0, (ch as u32) << 16 | cw as u32 & 0xffff);
+    // SIZE_MAXIMIZED 2, SIZE_MINIMIZED 1, else SIZE_RESTORED.
+    let kind = if is_zoomed(h) { 2 } else if is_iconic(h) { 1 } else { 0 };
+    send(h, W_SIZE, kind, (ch as u32) << 16 | cw as u32 & 0xffff);
     let o = client_origin(h);
     if let Some(w) = wnd(h) {
         w.moved_to = Some(o);
@@ -1735,6 +1764,12 @@ fn send_size_move(h: u16) {
 static STARTUP_SHOWN: Global<bool> = Global::new(false);
 
 pub fn show_window(h: u16, cmd: u32) -> bool {
+    show_window_(h, cmd, true)
+}
+
+/// ShowWindow; `notify`: send WM_WINDOWPOSCHANGING and CHANGED (not when
+/// SetWindowPos, which sends its own, shows or hides the window).
+pub fn show_window_(h: u16, cmd: u32, notify: bool) -> bool {
     let Some((f, child, framed, caption)) = wnd(h).map(|w| (w.frame, w.style & WS_CHILD != 0, w.framed, w.style & 0x00C0_0000 == 0x00C0_0000)) else { return false };
     // SW_SHOWDEFAULT is the starter's state, else SW_SHOWNORMAL; so is
     // the first SW_SHOW or SW_SHOWNORMAL of a captioned main window.
@@ -1777,9 +1812,28 @@ pub fn show_window(h: u16, cmd: u32) -> bool {
             w.style |= WS_VISIBLE;
         }
     }
+    // As Windows' ShowWindow does through SetWindowPos: the window is
+    // told before and after (Word lays out its main window on
+    // WM_WINDOWPOSCHANGED): SWP_SHOWWINDOW 0x40 or SWP_HIDEWINDOW 0x80,
+    // SWP_NOSIZE | SWP_NOMOVE 3 unless minimized, maximized or restored
+    // (then SWP_FRAMECHANGED 0x20), SWP_NOZORDER 4 and SWP_NOACTIVATE
+    // 0x10 when neither is done.
+    let resize = fl & (SWP_MINIMIZE | SWP_MAXIMIZE | SWP_RESTORE) != 0;
+    let wfl = if cmd == 0 { 0x80 } else { 0x40 }
+        | if resize { 0x20 } else { 3 }
+        | if fl & SWP_ZORDER == 0 { 4 } else { 0 }
+        | if fl & SWP_ACTIVATE == 0 { 0x10 } else { 0 };
+    let changes = notify && (cmd == 0 && was || cmd != 0 && !was || resize);
+    if changes {
+        let r = window_rect(h);
+        let _ = pos_changing(h, 0, r[0], r[1], r[2] - r[0], r[3] - r[1], wfl | 3);
+    }
     unsafe { WinSetWindowPos(f, HWND_TOP, 0, 0, 0, 0, fl) };
     if cmd != 0 && wnd(h).is_some_and(|w| w.need_size) {
         send_size_move(h);
+    }
+    if changes {
+        pos_changed(h, 0, wfl);
     }
     if fl & SWP_ACTIVATE != 0 && !is_child(h, focus()) {
         if let Some(c) = wnd(h).map(|w| w.client) {
@@ -1792,6 +1846,7 @@ pub fn show_window(h: u16, cmd: u32) -> bool {
 /// Move and size a window (Windows coordinates: the parent's client
 /// area, or the screen).
 pub fn move_window(h: u16, x: i32, y: i32, cx: i32, cy: i32, fl: u32) -> bool {
+    if crate::tracing() { crate::trace(format_args!("W32 MoveWindow {h:#x} {x},{y} {cx}x{cy} fl {fl:#x}")); }
     let Some((f, parent)) = wnd(h).map(|w| (w.frame, w.parent)) else { return false };
     let child = is_child_style(h);
     let ph = wnd(parent).filter(|_| child).map_or(screen_size().1, |p| client_height(p.client));
@@ -1820,6 +1875,7 @@ pub fn move_window(h: u16, x: i32, y: i32, cx: i32, cy: i32, fl: u32) -> bool {
 /// SWP_NOMOVE 2, SWP_NOZORDER 4, SWP_NOACTIVATE 0x10, SWP_FRAMECHANGED
 /// 0x20, SWP_SHOWWINDOW 0x40, SWP_HIDEWINDOW 0x80.
 pub fn set_window_pos(h: u16, after: u32, x: i32, y: i32, cx: i32, cy: i32, fl: u32) -> bool {
+    if crate::tracing() { crate::trace(format_args!("W32 SetWindowPos {h:#x} {x},{y} {cx}x{cy} fl {fl:#x}")); }
     // WM_WINDOWPOSCHANGING: the program may change the position, the
     // size or the flags (VCL applies its size constraints and OnCanResize
     // there); WM_WINDOWPOSCHANGED afterwards.
@@ -1876,10 +1932,10 @@ fn set_window_pos_(h: u16, after: u32, x: i32, y: i32, cx: i32, cy: i32, fl: u32
         nc_calc_size(h);
     }
     if fl & 0x40 != 0 {
-        show_window(h, if fl & 0x10 != 0 { 8 } else { 5 });
+        show_window_(h, if fl & 0x10 != 0 { 8 } else { 5 }, false);
     }
     if fl & 0x80 != 0 {
-        show_window(h, 0);
+        show_window_(h, 0, false);
     }
     // The Z order: HWND_TOP 0, HWND_BOTTOM 1, HWND_TOPMOST -1,
     // HWND_NOTOPMOST -2, or behind a window.
