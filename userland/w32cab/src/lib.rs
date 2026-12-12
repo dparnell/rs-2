@@ -1,4 +1,5 @@
-//! W32CAB.DLL: CABINET.DLL and SETUPAPI's file queues (setupapi.rs) of
+//! W32CAB.DLL: CABINET.DLL and SETUPAPI's file queues (setupapi.rs) and
+//! INF files (setupinf.rs) of
 //! rs2's Win32 layer (docs/WIN32.md). FDI is the calls that take files
 //! out of a cabinet (FDICreate, FDIIsCabinet, FDICopy, FDIDestroy), on
 //! crates/cab. The caller's own functions do
@@ -18,6 +19,7 @@ extern crate alloc;
 extern crate os2;
 
 mod setupapi;
+mod setupinf;
 mod thunks;
 
 use alloc::boxed::Box;

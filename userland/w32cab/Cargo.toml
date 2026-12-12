@@ -13,3 +13,4 @@ path = "src/lib.rs"
 [dependencies]
 os2 = { path = "../os2" }
 cab = { path = "../../crates/cab" }
+setupinf = { path = "../../crates/setupinf" }

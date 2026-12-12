@@ -2,7 +2,8 @@
 //! SetupQueueDelete, SetupCommitFileQueue (with the caller's callback or
 //! the default one), SetupCloseFileQueue. InterBase 6.5's installer
 //! (ibinstall.dll, run by Delphi 7's) copies its shared files with them.
-//! The rest of SETUPAPI (INF files, devices) is W32STUB's.
+//! INF files are setupinf.rs's; the rest of SETUPAPI (devices) is
+//! W32STUB's.
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
