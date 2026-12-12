@@ -322,6 +322,10 @@ pub fn parse(data: &[u8]) -> Result<TypeLib, u32> {
         info.helpctx = f(17)? as u32;
         let nimpl = c.r.i16(b + 0x4c)? as usize;
         info.vft = c.r.i16(b + 0x4e)? as u16;
+        if info.kind == TKIND_DISPATCH && info.flags & 0x40 == 0 {
+            // Stored as 4 bytes a method: its vtable is IDispatch's.
+            info.vft = 28;
+        }
         info.size = f(20)? as u32;
         let dt1 = f(21)?;
         let memoff = f(1)?;

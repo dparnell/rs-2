@@ -526,8 +526,9 @@ fn func(name: &str, memid: i32, ovft: u16, ret: u16, params: Vec<Param>) -> Func
     }
 }
 
-/// stdole2.tlb ({00020430-0000-0000-C000-000000000046} 2.0): its first
-/// six types, in its order (other libraries name them by index).
+/// stdole2.tlb ({00020430-0000-0000-C000-000000000046} 2.0): its types
+/// in its order (other libraries name them by index), but for the last,
+/// the StdFunctions module.
 pub fn stdole() -> &'static TypeLib {
     let p = STDOLE.with(|s| *s);
     if p != 0 {
@@ -549,9 +550,53 @@ pub fn stdole() -> &'static TypeLib {
         i.size = size;
         i
     };
-    let guid_info = rec("GUID", Guid::NULL, 16);
-    let dp = rec("DISPPARAMS", Guid::NULL, 16);
-    let ei = rec("EXCEPINFO", Guid::NULL, 32);
+    // The records' fields (Microsoft's OLEAUT32 lays a record out from
+    // them when it reads stdole from a file): (name, type, offset).
+    let fields = |mut i: Info, list: Vec<(&str, TDesc, u32)>| {
+        i.vars = list
+            .into_iter()
+            .enumerate()
+            .map(|(k, (name, ty, oinst))| Var {
+                name: w(name),
+                memid: 0x4000_0000 + k as i32,
+                ty,
+                flags: 0,
+                kind: 0, // VAR_PERINSTANCE
+                value: None,
+                oinst,
+                doc: Vec::new(),
+                helpctx: 0,
+            })
+            .collect();
+        i
+    };
+    const VT_UI1: u16 = 17;
+    const VT_BSTR: u16 = 8;
+    const VT_ERROR: u16 = 10;
+    let vt = TDesc::Vt;
+    let guid_info = fields(rec("GUID", Guid::NULL, 16), alloc::vec![
+        ("Data1", vt(VT_UI4), 0),
+        ("Data2", vt(VT_UI2), 4),
+        ("Data3", vt(VT_UI2), 6),
+        ("Data4", TDesc::CArray(Box::new(vt(VT_UI1)), alloc::vec![(8, 0)]), 8),
+    ]);
+    let dp = fields(rec("DISPPARAMS", Guid::NULL, 16), alloc::vec![
+        ("rgvarg", ptr(vt(VT_VARIANT)), 0),
+        ("rgdispidNamedArgs", ptr(vt(VT_I4)), 4),
+        ("cArgs", vt(VT_UINT), 8),
+        ("cNamedArgs", vt(VT_UINT), 12),
+    ]);
+    let ei = fields(rec("EXCEPINFO", Guid::NULL, 32), alloc::vec![
+        ("wCode", vt(VT_UI2), 0),
+        ("wReserved", vt(VT_UI2), 2),
+        ("bstrSource", vt(VT_BSTR), 4),
+        ("bstrDescription", vt(VT_BSTR), 8),
+        ("bstrHelpFile", vt(VT_BSTR), 12),
+        ("dwHelpContext", vt(VT_UI4), 16),
+        ("pvReserved", ptr(vt(VT_VOID)), 20),
+        ("pfnDeferredFillIn", ptr(vt(VT_VOID)), 24),
+        ("scode", vt(VT_ERROR), 28),
+    ]);
     let mut unk = Info::new(TKIND_INTERFACE);
     unk.name = w("IUnknown");
     unk.guid = crate::com::IID_IUNKNOWN;
@@ -612,8 +657,237 @@ pub fn stdole() -> &'static TypeLib {
         func("Reset", 0x6001_0002, 20, VT_HRESULT, Vec::new()),
         func("Clone", 0x6001_0003, 24, VT_HRESULT, alloc::vec![param("ppenum", ptr(ptr(TDesc::User(5 << 2))), PARAMFLAG_FOUT)]),
     ];
-    let _ = VT_INT;
     lib.infos = alloc::vec![guid_info, dp, ei, unk, disp, en];
+
+    // 6-29: the OLE_ and FONT aliases and OLE_TRISTATE, in stdole2's order
+    // and with its GUIDs.
+    const VT_R4: u16 = 4;
+    const VT_CY: u16 = 6;
+    const VT_BOOL: u16 = 11;
+    const VT_I2: u16 = 2;
+    let ole = |d1: u32| Guid { d1, d2: 0xbe0f, d3: 0x101a, d4: [0x8b, 0xbb, 0x00, 0xaa, 0x00, 0x30, 0x0c, 0xab] };
+    let ctl = |d1: u32| Guid { d1, d2: 0x9069, d3: 0x101b, d4: [0xae, 0x2d, 0x08, 0x00, 0x2b, 0x2e, 0xc7, 0x13] };
+    let aliases: [(&str, Guid, u16); 17] = [
+        ("OLE_COLOR", ole(0x6650_4301), VT_UI4),
+        ("OLE_XPOS_PIXELS", ole(0x6650_4302), VT_I4),
+        ("OLE_YPOS_PIXELS", ole(0x6650_4303), VT_I4),
+        ("OLE_XSIZE_PIXELS", ole(0x6650_4304), VT_I4),
+        ("OLE_YSIZE_PIXELS", ole(0x6650_4305), VT_I4),
+        ("OLE_XPOS_HIMETRIC", ole(0x6650_4306), VT_I4),
+        ("OLE_YPOS_HIMETRIC", ole(0x6650_4307), VT_I4),
+        ("OLE_XSIZE_HIMETRIC", ole(0x6650_4308), VT_I4),
+        ("OLE_YSIZE_HIMETRIC", ole(0x6650_4309), VT_I4),
+        ("OLE_XPOS_CONTAINER", ctl(0xbf03_0640), VT_R4),
+        ("OLE_YPOS_CONTAINER", ctl(0xbf03_0641), VT_R4),
+        ("OLE_XSIZE_CONTAINER", ctl(0xbf03_0642), VT_R4),
+        ("OLE_YSIZE_CONTAINER", ctl(0xbf03_0643), VT_R4),
+        ("OLE_HANDLE", ole(0x6650_4313), VT_INT),
+        ("OLE_OPTEXCLUSIVE", ole(0x6650_430b), VT_BOOL),
+        ("OLE_CANCELBOOL", ctl(0xbf03_0644), VT_BOOL),
+        ("OLE_ENABLEDEFAULTBOOL", ctl(0xbf03_0645), VT_BOOL),
+    ];
+    let alias = |name: &str, g: Guid, t: TDesc, size: u32| {
+        let mut i = Info::new(TKIND_ALIAS);
+        i.name = w(name);
+        i.guid = g;
+        i.alias = Some(t);
+        i.size = size;
+        i.align = size.min(4) as u16;
+        i
+    };
+    let vsize = |v: u16| match v {
+        VT_BOOL | VT_I2 => 2,
+        VT_CY => 8,
+        _ => 4,
+    };
+    for (name, g, v) in aliases {
+        lib.infos.push(alias(name, g, vt(v), vsize(v)));
+    }
+    let mut tri = Info::new(TKIND_ENUM);
+    tri.name = w("OLE_TRISTATE");
+    tri.guid = ole(0x6650_430a);
+    tri.size = 4;
+    tri.vars = ["Unchecked", "Checked", "Gray"]
+        .iter()
+        .enumerate()
+        .map(|(k, n)| Var {
+            name: w(n),
+            memid: 0x4000_0000 + k as i32,
+            ty: vt(VT_INT),
+            flags: 0,
+            kind: VAR_CONST,
+            value: Some(Value::Int(k as i32, VT_I4)),
+            oinst: 0,
+            doc: Vec::new(),
+            helpctx: 0,
+        })
+        .collect();
+    lib.infos.push(tri);
+    for (name, d1, v) in [
+        ("FONTNAME", 0x6650_430d, VT_BSTR),
+        ("FONTSIZE", 0x6650_430e, VT_CY),
+        ("FONTBOLD", 0x6650_430f, VT_BOOL),
+        ("FONTITALIC", 0x6650_4310, VT_BOOL),
+        ("FONTUNDERSCORE", 0x6650_4311, VT_BOOL),
+        ("FONTSTRIKETHROUGH", 0x6650_4312, VT_BOOL),
+    ] {
+        lib.infos.push(alias(name, ole(d1), vt(v), vsize(v)));
+    }
+
+    // 30-37: IFont, Font, IFontDisp, StdFont, IPicture, Picture,
+    // IPictureDisp, StdPicture.
+    let user = |i: u32| TDesc::User(i << 2);
+    const HANDLE: u32 = 19;
+    let m = |name: &str, memid: i32, ovft: u16, inv: u32, params: Vec<Param>| {
+        let mut f = func(name, memid, ovft, VT_HRESULT, params);
+        f.flags = 0;
+        f.invkind = inv;
+        f
+    };
+    const OUTRET: u16 = 0xa; // PARAMFLAG_FOUT | PARAMFLAG_FRETVAL
+    let get = |name: &str, memid: i32, ovft: u16, p: &str, t: TDesc| m(name, memid, ovft, INVOKE_PROPERTYGET, alloc::vec![param(p, ptr(t), OUTRET)]);
+    let put = |name: &str, memid: i32, ovft: u16, t: TDesc| m(name, memid, ovft, INVOKE_PROPERTYPUT, alloc::vec![param("", t, PARAMFLAG_FIN)]);
+    let mut ifont = Info::new(TKIND_INTERFACE);
+    ifont.name = w("IFont");
+    ifont.guid = crate::font::IID_IFONT;
+    ifont.flags = 0x10; // FHIDDEN
+    ifont.vft = 100;
+    ifont.impls = alloc::vec![(3 << 2, 0)];
+    let mut fs = Vec::new();
+    for (k, (name, p, t)) in [
+        ("Name", "pname", vt(VT_BSTR)),
+        ("Size", "psize", vt(VT_CY)),
+        ("Bold", "pbold", vt(VT_BOOL)),
+        ("Italic", "pitalic", vt(VT_BOOL)),
+        ("Underline", "punderline", vt(VT_BOOL)),
+        ("Strikethrough", "pstrikethrough", vt(VT_BOOL)),
+        ("Weight", "pweight", vt(VT_I2)),
+        ("Charset", "pcharset", vt(VT_I2)),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = 0x6001_0000 + 2 * k as i32;
+        let o = 12 + 8 * k as u16;
+        fs.push(get(name, id, o, p, t.clone()));
+        fs.push(put(name, id, o + 4, t));
+    }
+    fs.push(get("hFont", 0x6001_0010, 76, "phfont", user(HANDLE)));
+    fs.push(m("Clone", 0x6001_0011, 80, INVOKE_FUNC, alloc::vec![param("ppfont", ptr(ptr(user(30))), PARAMFLAG_FOUT)]));
+    fs.push(m("IsEqual", 0x6001_0012, 84, INVOKE_FUNC, alloc::vec![param("pfontOther", ptr(user(30)), PARAMFLAG_FIN)]));
+    fs.push(m("SetRatio", 0x6001_0013, 88, INVOKE_FUNC, alloc::vec![
+        param("cyLogical", vt(VT_I4), PARAMFLAG_FIN),
+        param("cyHimetric", vt(VT_I4), PARAMFLAG_FIN),
+    ]));
+    fs.push(m("AddRefHfont", 0x6001_0014, 92, INVOKE_FUNC, alloc::vec![param("hFont", user(HANDLE), PARAMFLAG_FIN)]));
+    fs.push(m("ReleaseHfont", 0x6001_0015, 96, INVOKE_FUNC, alloc::vec![param("hFont", user(HANDLE), PARAMFLAG_FIN)]));
+    ifont.funcs = fs;
+    lib.infos.push(ifont);
+
+    let prop = |name: &str, memid: i32, ty: TDesc, flags: u16| Var {
+        name: w(name),
+        memid,
+        ty,
+        flags,
+        kind: VAR_DISPATCH,
+        value: None,
+        oinst: 0,
+        doc: Vec::new(),
+        helpctx: 0,
+    };
+    let mut font = Info::new(TKIND_DISPATCH);
+    font.name = w("Font");
+    font.guid = crate::font::IID_IFONTDISP;
+    font.vft = 28;
+    font.impls = alloc::vec![(4 << 2, 0)];
+    font.vars = alloc::vec![
+        prop("Name", 0, vt(VT_BSTR), 0),
+        prop("Size", 2, vt(VT_CY), 0),
+        prop("Bold", 3, vt(VT_BOOL), 0),
+        prop("Italic", 4, vt(VT_BOOL), 0),
+        prop("Underline", 5, vt(VT_BOOL), 0),
+        prop("Strikethrough", 6, vt(VT_BOOL), 0),
+        prop("Weight", 7, vt(VT_I2), 0),
+        prop("Charset", 8, vt(VT_I2), 0),
+    ];
+    lib.infos.push(font);
+    lib.infos.push(alias("IFontDisp", Guid::NULL, user(31), 4));
+    let coclass = |name: &str, d1: u32, default: u32, iface: u32| {
+        let mut i = Info::new(TKIND_COCLASS);
+        i.name = w(name);
+        i.guid = Guid { d1, d2: 0x8f91, d3: 0x11ce, d4: [0x9d, 0xe3, 0x00, 0xaa, 0x00, 0x4b, 0xb8, 0x51] };
+        i.size = 4;
+        i.flags = 2; // FCANCREATE
+        i.impls = alloc::vec![(default << 2, 1), (iface << 2, 0)]; // IMPLTYPEFLAG_FDEFAULT
+        i
+    };
+    lib.infos.push(coclass("StdFont", 0x0be3_5203, 31, 30));
+
+    let mut ipic = Info::new(TKIND_INTERFACE);
+    ipic.name = w("IPicture");
+    ipic.guid = Guid { d1: 0x7bf8_0980, d2: 0xbf32, d3: 0x101a, d4: [0x8b, 0xbb, 0x00, 0xaa, 0x00, 0x30, 0x0c, 0xab] };
+    ipic.flags = 0x10;
+    ipic.vft = 72;
+    ipic.impls = alloc::vec![(3 << 2, 0)];
+    let src = |n: &str, t: u32| param(n, user(t), PARAMFLAG_FIN);
+    let render = || alloc::vec![
+        param("hdc", vt(VT_INT), PARAMFLAG_FIN),
+        param("x", vt(VT_I4), PARAMFLAG_FIN),
+        param("y", vt(VT_I4), PARAMFLAG_FIN),
+        param("cx", vt(VT_I4), PARAMFLAG_FIN),
+        param("cy", vt(VT_I4), PARAMFLAG_FIN),
+        src("xSrc", 11),
+        src("ySrc", 12),
+        src("cxSrc", 13),
+        src("cySrc", 14),
+        param("prcWBounds", ptr(vt(VT_VOID)), PARAMFLAG_FIN),
+    ];
+    ipic.funcs = alloc::vec![
+        get("Handle", 0x6001_0000, 12, "phandle", user(HANDLE)),
+        get("hPal", 0x6001_0001, 16, "phpal", user(HANDLE)),
+        get("Type", 0x6001_0002, 20, "ptype", vt(VT_I2)),
+        get("Width", 0x6001_0003, 24, "pwidth", user(13)),
+        get("Height", 0x6001_0004, 28, "pheight", user(14)),
+        m("Render", 0x6001_0005, 32, INVOKE_FUNC, render()),
+        put("hPal", 0x6001_0001, 36, user(HANDLE)),
+        get("CurDC", 0x6001_0007, 40, "phdcOut", vt(VT_INT)),
+        m("SelectPicture", 0x6001_0008, 44, INVOKE_FUNC, alloc::vec![
+            param("hdcIn", vt(VT_INT), PARAMFLAG_FIN),
+            param("phdcOut", ptr(vt(VT_INT)), PARAMFLAG_FOUT),
+            param("phbmpOut", ptr(user(HANDLE)), PARAMFLAG_FOUT),
+        ]),
+        get("KeepOriginalFormat", 0x6001_0009, 48, "pfkeep", vt(VT_BOOL)),
+        put("KeepOriginalFormat", 0x6001_0009, 52, vt(VT_BOOL)),
+        m("PictureChanged", 0x6001_000b, 56, INVOKE_FUNC, Vec::new()),
+        m("SaveAsFile", 0x6001_000c, 60, INVOKE_FUNC, alloc::vec![
+            param("pstm", ptr(vt(VT_VOID)), PARAMFLAG_FIN),
+            param("fSaveMemCopy", vt(VT_BOOL), PARAMFLAG_FIN),
+            param("pcbSize", ptr(vt(VT_I4)), PARAMFLAG_FOUT),
+        ]),
+        get("Attributes", 0x6001_000d, 64, "pdwAttr", vt(VT_I4)),
+        m("SetHdc", 0x6001_000e, 68, INVOKE_FUNC, alloc::vec![param("hdc", user(HANDLE), PARAMFLAG_FIN)]),
+    ];
+    lib.infos.push(ipic);
+    let mut pic = Info::new(TKIND_DISPATCH);
+    pic.name = w("Picture");
+    pic.guid = Guid { d1: 0x7bf8_0981, d2: 0xbf32, d3: 0x101a, d4: [0x8b, 0xbb, 0x00, 0xaa, 0x00, 0x30, 0x0c, 0xab] };
+    pic.vft = 28;
+    pic.impls = alloc::vec![(4 << 2, 0)];
+    let mut r = func("Render", 6, 0, VT_VOID, render());
+    r.flags = 0;
+    r.funckind = FUNC_DISPATCH;
+    pic.funcs = alloc::vec![r];
+    const READONLY: u16 = 1; // VARFLAG_FREADONLY
+    pic.vars = alloc::vec![
+        prop("Handle", 0, user(HANDLE), READONLY),
+        prop("hPal", 2, user(HANDLE), 0),
+        prop("Type", 3, vt(VT_I2), READONLY),
+        prop("Width", 4, user(13), READONLY),
+        prop("Height", 5, user(14), READONLY),
+    ];
+    lib.infos.push(pic);
+    lib.infos.push(alias("IPictureDisp", Guid::NULL, user(35), 4));
+    lib.infos.push(coclass("StdPicture", 0x0be3_5204, 35, 34));
     lib.dispatch = 4 << 2;
     let path = w("stdole2.tlb");
     let l = finish(lib, &path);

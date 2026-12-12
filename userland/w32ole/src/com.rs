@@ -11,11 +11,13 @@ const CO_E_ERRORINDLL: u32 = 0x8004_01f9;
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn CoInitialize(_res: u32) -> u32 {
+    crate::msftw::write_stdole_files();
     S_OK
 }
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn CoInitializeEx(_res: u32, _model: u32) -> u32 {
+    crate::msftw::write_stdole_files();
     S_OK
 }
 
@@ -24,11 +26,33 @@ pub extern "stdcall" fn CoUninitialize() {}
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn OleInitialize(_res: u32) -> u32 {
+    crate::msftw::write_stdole_files();
     S_OK
 }
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn OleUninitialize() {}
+
+/// OLEAUT32's self-registration (ACME setups call their 32AUTOLE's, which
+/// is this DLL here): stdole's files are in place, and rs2 answers its
+/// type library from the registry without an entry.
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn DllRegisterServer() -> u32 {
+    crate::msftw::write_stdole_files();
+    S_OK
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn DllUnregisterServer() -> u32 {
+    S_OK
+}
+
+/// OLEAUT32's version: 2.40, build 4275 (Office 2000's), as
+/// MAKELONG(build, version). VBA 5 checks it.
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn OaBuildVersion() -> u32 {
+    40 << 16 | 4275
+}
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn CoFreeUnusedLibraries() {}

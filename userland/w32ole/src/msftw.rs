@@ -214,7 +214,11 @@ impl W<'_> {
             recs.i32(ret);
             recs.i32(f.flags as i32);
             recs.i16(f.ovft as i16);
-            recs.i16(52); // the FUNCDESC's size
+            // The size of the FUNCDESC that OLEAUT32 rebuilds from this
+            // record (it allocates that much): the FUNCDESC, an ELEMDESC a
+            // parameter, its type descriptions and default values.
+            let size = 0x34 + 0x10 * n + desc_extra(&f.ret) + f.params.iter().map(|p| desc_extra(&p.ty) + if p.default.is_some() { 0x18 } else { 0 }).sum::<usize>();
+            recs.i16(size as i16);
             let fk = (f.funckind & 7) | (f.invkind & 0xf) << 3 | (f.callconv & 0xf) << 8 | if defaults { 0x1000 } else { 0 };
             recs.i32(fk as i32);
             recs.i16(n as i16);
@@ -246,7 +250,9 @@ impl W<'_> {
             recs.i32(t);
             recs.i32(v.flags as i32);
             recs.i16(v.kind as i16);
-            recs.i16(36); // the VARDESC's size
+            // The VARDESC's size with its type description and value.
+            let size = 0x24 + desc_extra(&v.ty) + if v.kind == VAR_CONST { 0x10 } else { 0 };
+            recs.i16(size as i16);
             let val = match (&v.value, v.kind) {
                 (Some(val), VAR_CONST) => self.value(val),
                 _ => v.oinst as i32,
@@ -296,6 +302,39 @@ unsafe extern "stdcall" {
     fn WriteFile(h: u32, buf: *const u8, n: u32, done: *mut u32, ov: u32) -> i32;
     #[link_name = "W32KERN.CloseHandle"]
     fn CloseHandle(h: u32) -> i32;
+    #[link_name = "W32KERN.GetSystemDirectoryW"]
+    fn GetSystemDirectoryW(buf: *mut u16, n: u32) -> u32;
+}
+
+/// An interface's MSFT datatype2: the functions it inherits << 16 and its
+/// depth below IUnknown. A base in this library is followed; one in
+/// another counts as one level, its functions from the vtable's size.
+fn inheritance(lib: &TypeLib, t: usize) -> i32 {
+    let mut depth = 0;
+    let mut cur = t;
+    loop {
+        let Some(&(h, _)) = lib.infos[cur].impls.first() else { break };
+        depth += 1;
+        let i = (h >> 2) as usize;
+        if h & 3 != 0 || h & HREF_EXTERNAL != 0 || i >= lib.infos.len() || i == cur || depth > 16 {
+            break;
+        }
+        cur = i;
+    }
+    let info = &lib.infos[t];
+    let inherited = if info.impls.is_empty() { 0 } else { (info.vft as usize / 4).saturating_sub(info.funcs.len()) };
+    (inherited as i32) << 16 | depth
+}
+
+/// The bytes a type description needs beyond the TYPEDESC it is in: a
+/// pointer's or safe array's TYPEDESC (8), a C array's ARRAYDESC (its
+/// element's TYPEDESC, the dimension count and a SAFEARRAYBOUND each).
+fn desc_extra(t: &TDesc) -> usize {
+    match t {
+        TDesc::Vt(_) | TDesc::User(_) => 0,
+        TDesc::Ptr(i) | TDesc::SafeArray(i) => 8 + desc_extra(i),
+        TDesc::CArray(i, dims) => 12 + 8 * dims.len() + desc_extra(i),
+    }
 }
 
 /// The bytes of a library's MSFT file.
@@ -402,29 +441,46 @@ pub fn build(lib: &TypeLib) -> Vec<u8> {
             _ => (info.impls.len().min(1), info.impls.first().map_or(-1, |&(h, _)| w.href(h))),
         };
         let mut f = [0i32; 25];
-        f[0] = (info.kind & 0xf) as i32 | ((info.align as i32 & 0x1f) << 11);
+        // As Microsoft's OLEAUT32 reads it: the kind, the alignment twice
+        // and the type's index; res2 and res3 sizes OLEAUT32 allocates
+        // for the members (0 with none), res4 3, res5 0. res3 is exact as
+        // stdole2.tlb has it (0x38 a function and 0x10 a parameter, 0x2c
+        // a variable); res2 is at least the member block's size.
+        let align = if info.align == 0 { 4 } else { info.align as i32 & 0x1f };
+        f[0] = (info.kind & 0xf) as i32 | 0x20 | align << 11 | align << 6 | (t as i32) << 16;
         f[1] = -1; // the members' offset: filled in below
-        f[2] = mem.len() as i32;
-        f[3] = -1;
-        f[4] = -1;
-        f[5] = -1;
+        let nparams: usize = info.funcs.iter().map(|f| f.params.len()).sum();
+        let res3 = 0x38 * info.funcs.len() + 0x10 * nparams + 0x2c * info.vars.len();
+        f[2] = if mem.is_empty() { 0 } else { ((2 * mem.len() + res3 + 0x3f) & !0x3f) as i32 };
+        f[3] = res3 as i32;
+        f[4] = 3;
+        f[5] = 0;
         f[6] = (info.funcs.len() as i32 & 0xffff) | (info.vars.len() as i32) << 16;
         f[7] = 0;
         f[8] = 0;
         f[9] = 0;
         f[10] = 0;
         f[11] = guid;
-        f[12] = info.flags as i32;
+        // A dispinterface is dispatchable (TYPEFLAG_FDISPATCHABLE), as
+        // Microsoft's compiler marks it.
+        f[12] = info.flags as i32 | if info.kind == TKIND_DISPATCH { 0x1000 } else { 0 };
         f[13] = name;
         f[14] = info.major as i32 | (info.minor as i32) << 16;
         f[15] = doc;
         f[16] = 0;
         f[17] = info.helpctx as i32;
         f[18] = -1;
-        f[19] = (nimpl as i32 & 0xffff) | (info.vft as i32) << 16;
-        f[20] = info.size as i32;
+        // A (not dual) dispinterface's vtable size is 4 bytes a method, as
+        // Microsoft's files have it (OLEAUT32 reports IDispatch's 28).
+        let vft = if info.kind == TKIND_DISPATCH && info.flags & 0x40 == 0 { 4 * info.funcs.len() as i32 } else { info.vft as i32 };
+        f[19] = (nimpl as i32 & 0xffff) | vft << 16;
+        // An interface's instance is its vtable pointer.
+        let iface = matches!(info.kind, TKIND_INTERFACE | TKIND_DISPATCH | TKIND_COCLASS);
+        f[20] = if info.size == 0 && iface { 4 } else { info.size as i32 };
         f[21] = dt1;
-        f[22] = 0;
+        // An interface's inheritance: the functions it inherits (16-31)
+        // and how deep it is (0-15).
+        f[22] = if info.kind == TKIND_INTERFACE { inheritance(lib, t) } else { 0 };
         f[23] = 0;
         f[24] = -1;
         for v in f {
@@ -490,7 +546,10 @@ pub fn build(lib: &TypeLib) -> Vec<u8> {
     out.i32(libguid);
     out.i32(lib.lcid as i32);
     out.i32(0); // lcid2
-    out.i32(lib.syskind as i32);
+    // varflags: the system kind, and 0x40, which tells OLEAUT32 the type
+    // infos are in this format (without it Microsoft's converts each as
+    // an older one's, losing their members).
+    out.i32((lib.syskind & 0xf) as i32 | 0x40);
     out.i32(lib.major as i32 | (lib.minor as i32) << 16);
     out.i32(lib.flags as i32);
     out.i32(n as i32);
@@ -539,4 +598,44 @@ pub fn save(lib: &TypeLib) -> u32 {
     // A copy loaded before is out of date now.
     crate::typelib::forget(&lib.path);
     if ok { S_OK } else { STG_E_WRITEFAULT }
+}
+
+/// stdole's type libraries as files in the system directory:
+/// STDOLE2.TLB (2.0) and STDOLE32.TLB (1.0), written from the built-in
+/// types if they are not there. W32OLE needs no file, but a program's own
+/// copy of Microsoft's OLEAUT32 (Office 97's setup has one) reads them
+/// for the types other libraries import from stdole. Once a process, when
+/// it initialises COM.
+pub fn write_stdole_files() {
+    use core::sync::atomic::{AtomicBool, Ordering};
+    static DONE: AtomicBool = AtomicBool::new(false);
+    if DONE.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    let mut buf = [0u16; 260];
+    let n = unsafe { GetSystemDirectoryW(buf.as_mut_ptr(), 260) } as usize;
+    if n == 0 || n >= 240 {
+        return;
+    }
+    let mut data: Option<Vec<u8>> = None;
+    for (file, major) in [("\\STDOLE2.TLB", 2u32), ("\\STDOLE32.TLB", 1)] {
+        let mut p = buf[..n].to_vec();
+        p.extend(file.encode_utf16());
+        p.push(0);
+        // GENERIC_WRITE, CREATE_NEW: kept if the file is there.
+        let h = unsafe { CreateFileW(p.as_ptr(), 0x4000_0000, 0, 0, 1, 0x80, 0) };
+        if h == u32::MAX {
+            continue;
+        }
+        let d = data.get_or_insert_with(|| build(crate::typelib::stdole()));
+        // The header's version (major | minor << 16) at 0x18.
+        if d.len() >= 0x1c {
+            d[0x18..0x1c].copy_from_slice(&major.to_le_bytes());
+        }
+        let mut done = 0;
+        unsafe {
+            WriteFile(h, d.as_ptr(), d.len() as u32, &mut done, 0);
+            CloseHandle(h);
+        }
+    }
 }

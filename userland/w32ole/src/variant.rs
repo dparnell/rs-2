@@ -485,3 +485,436 @@ pub unsafe extern "stdcall" fn VarI4FromStr(s: *const u16, _lcid: u32, _flags: u
         }
     }
 }
+
+// ---- VarXxFromYy: OLEAUT32's conversions between two types, by
+// number (MSJET35 imports them so), each as VariantChangeType does it.
+
+/// Convert `src` to `vt` and put the value's `size` bytes at `out`.
+unsafe fn var_from(src: Variant, vt: u16, out: *mut u8, size: usize) -> u32 {
+    if out.is_null() {
+        return E_INVALIDARG;
+    }
+    let mut d = Variant { vt: VT_EMPTY, r: [0; 3], val: 0 };
+    let r = unsafe { change_type(&mut d, &src, vt) };
+    if r == S_OK {
+        // The value moves to `out` (a BSTR with it: not cleared here).
+        unsafe { core::ptr::copy_nonoverlapping(&d.val as *const u64 as *const u8, out, size) };
+    }
+    r
+}
+
+/// A string's value as `vt` (the string copied into a BSTR first).
+unsafe fn var_from_str(s: *const u16, vt: u16, out: *mut u8, size: usize) -> u32 {
+    if s.is_null() {
+        return E_INVALIDARG;
+    }
+    let b = unsafe { crate::bstr::SysAllocString(s) };
+    let r = unsafe { var_from(Variant { vt: VT_BSTR, r: [0; 3], val: b as u32 as u64 }, vt, out, size) };
+    unsafe { crate::bstr::SysFreeString(b) };
+    r
+}
+
+/// An object's value (its default property, DISPID_VALUE) as `vt`.
+unsafe fn var_from_disp(d: u32, vt: u16, out: *mut u8, size: usize) -> u32 {
+    unsafe { var_from(Variant { vt: VT_DISPATCH, r: [0; 3], val: d as u64 }, vt, out, size) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarI2FromUI1(x: u32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_UI1, r: [0; 3], val: x as u8 as u64 }, VT_I2, out, 2) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarI2FromI4(x: i32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_I4, r: [0; 3], val: x as u32 as u64 }, VT_I2, out, 2) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarI2FromR4(x: f32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_R4, r: [0; 3], val: x.to_bits() as u64 }, VT_I2, out, 2) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarI2FromR8(x: f64, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_R8, r: [0; 3], val: x.to_bits() }, VT_I2, out, 2) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarI2FromCy(x: i64, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_CY, r: [0; 3], val: x as u64 }, VT_I2, out, 2) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarI2FromDate(x: f64, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_DATE, r: [0; 3], val: x.to_bits() }, VT_I2, out, 2) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarI2FromStr(s: *const u16, _lcid: u32, _flags: u32, out: *mut u8) -> u32 {
+    unsafe { var_from_str(s, VT_I2, out, 2) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarI2FromDisp(d: u32, _lcid: u32, out: *mut u8) -> u32 {
+    unsafe { var_from_disp(d, VT_I2, out, 2) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarI2FromBool(x: u32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_BOOL, r: [0; 3], val: x as u16 as u64 }, VT_I2, out, 2) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarI4FromUI1(x: u32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_UI1, r: [0; 3], val: x as u8 as u64 }, VT_I4, out, 4) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarI4FromI2(x: u32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_I2, r: [0; 3], val: x as u16 as u64 }, VT_I4, out, 4) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarI4FromR4(x: f32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_R4, r: [0; 3], val: x.to_bits() as u64 }, VT_I4, out, 4) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarI4FromR8(x: f64, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_R8, r: [0; 3], val: x.to_bits() }, VT_I4, out, 4) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarI4FromCy(x: i64, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_CY, r: [0; 3], val: x as u64 }, VT_I4, out, 4) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarI4FromDate(x: f64, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_DATE, r: [0; 3], val: x.to_bits() }, VT_I4, out, 4) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarI4FromDisp(d: u32, _lcid: u32, out: *mut u8) -> u32 {
+    unsafe { var_from_disp(d, VT_I4, out, 4) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarI4FromBool(x: u32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_BOOL, r: [0; 3], val: x as u16 as u64 }, VT_I4, out, 4) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarR4FromUI1(x: u32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_UI1, r: [0; 3], val: x as u8 as u64 }, VT_R4, out, 4) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarR4FromI2(x: u32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_I2, r: [0; 3], val: x as u16 as u64 }, VT_R4, out, 4) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarR4FromI4(x: i32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_I4, r: [0; 3], val: x as u32 as u64 }, VT_R4, out, 4) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarR4FromR8(x: f64, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_R8, r: [0; 3], val: x.to_bits() }, VT_R4, out, 4) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarR4FromCy(x: i64, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_CY, r: [0; 3], val: x as u64 }, VT_R4, out, 4) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarR4FromDate(x: f64, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_DATE, r: [0; 3], val: x.to_bits() }, VT_R4, out, 4) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarR4FromStr(s: *const u16, _lcid: u32, _flags: u32, out: *mut u8) -> u32 {
+    unsafe { var_from_str(s, VT_R4, out, 4) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarR4FromDisp(d: u32, _lcid: u32, out: *mut u8) -> u32 {
+    unsafe { var_from_disp(d, VT_R4, out, 4) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarR4FromBool(x: u32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_BOOL, r: [0; 3], val: x as u16 as u64 }, VT_R4, out, 4) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarR8FromUI1(x: u32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_UI1, r: [0; 3], val: x as u8 as u64 }, VT_R8, out, 8) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarR8FromI2(x: u32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_I2, r: [0; 3], val: x as u16 as u64 }, VT_R8, out, 8) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarR8FromI4(x: i32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_I4, r: [0; 3], val: x as u32 as u64 }, VT_R8, out, 8) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarR8FromR4(x: f32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_R4, r: [0; 3], val: x.to_bits() as u64 }, VT_R8, out, 8) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarR8FromCy(x: i64, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_CY, r: [0; 3], val: x as u64 }, VT_R8, out, 8) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarR8FromDate(x: f64, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_DATE, r: [0; 3], val: x.to_bits() }, VT_R8, out, 8) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarR8FromStr(s: *const u16, _lcid: u32, _flags: u32, out: *mut u8) -> u32 {
+    unsafe { var_from_str(s, VT_R8, out, 8) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarR8FromDisp(d: u32, _lcid: u32, out: *mut u8) -> u32 {
+    unsafe { var_from_disp(d, VT_R8, out, 8) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarR8FromBool(x: u32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_BOOL, r: [0; 3], val: x as u16 as u64 }, VT_R8, out, 8) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarDateFromUI1(x: u32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_UI1, r: [0; 3], val: x as u8 as u64 }, VT_DATE, out, 8) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarDateFromI2(x: u32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_I2, r: [0; 3], val: x as u16 as u64 }, VT_DATE, out, 8) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarDateFromI4(x: i32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_I4, r: [0; 3], val: x as u32 as u64 }, VT_DATE, out, 8) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarDateFromR4(x: f32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_R4, r: [0; 3], val: x.to_bits() as u64 }, VT_DATE, out, 8) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarDateFromR8(x: f64, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_R8, r: [0; 3], val: x.to_bits() }, VT_DATE, out, 8) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarDateFromCy(x: i64, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_CY, r: [0; 3], val: x as u64 }, VT_DATE, out, 8) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarDateFromStr(s: *const u16, _lcid: u32, _flags: u32, out: *mut u8) -> u32 {
+    unsafe { var_from_str(s, VT_DATE, out, 8) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarDateFromDisp(d: u32, _lcid: u32, out: *mut u8) -> u32 {
+    unsafe { var_from_disp(d, VT_DATE, out, 8) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarDateFromBool(x: u32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_BOOL, r: [0; 3], val: x as u16 as u64 }, VT_DATE, out, 8) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarCyFromUI1(x: u32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_UI1, r: [0; 3], val: x as u8 as u64 }, VT_CY, out, 8) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarCyFromI2(x: u32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_I2, r: [0; 3], val: x as u16 as u64 }, VT_CY, out, 8) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarCyFromI4(x: i32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_I4, r: [0; 3], val: x as u32 as u64 }, VT_CY, out, 8) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarCyFromR4(x: f32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_R4, r: [0; 3], val: x.to_bits() as u64 }, VT_CY, out, 8) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarCyFromR8(x: f64, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_R8, r: [0; 3], val: x.to_bits() }, VT_CY, out, 8) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarCyFromDate(x: f64, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_DATE, r: [0; 3], val: x.to_bits() }, VT_CY, out, 8) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarCyFromStr(s: *const u16, _lcid: u32, _flags: u32, out: *mut u8) -> u32 {
+    unsafe { var_from_str(s, VT_CY, out, 8) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarCyFromDisp(d: u32, _lcid: u32, out: *mut u8) -> u32 {
+    unsafe { var_from_disp(d, VT_CY, out, 8) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarCyFromBool(x: u32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_BOOL, r: [0; 3], val: x as u16 as u64 }, VT_CY, out, 8) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarBstrFromUI1(x: u32, _lcid: u32, _flags: u32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_UI1, r: [0; 3], val: x as u8 as u64 }, VT_BSTR, out, 4) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarBstrFromI2(x: u32, _lcid: u32, _flags: u32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_I2, r: [0; 3], val: x as u16 as u64 }, VT_BSTR, out, 4) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarBstrFromI4(x: i32, _lcid: u32, _flags: u32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_I4, r: [0; 3], val: x as u32 as u64 }, VT_BSTR, out, 4) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarBstrFromR4(x: f32, _lcid: u32, _flags: u32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_R4, r: [0; 3], val: x.to_bits() as u64 }, VT_BSTR, out, 4) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarBstrFromR8(x: f64, _lcid: u32, _flags: u32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_R8, r: [0; 3], val: x.to_bits() }, VT_BSTR, out, 4) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarBstrFromCy(x: i64, _lcid: u32, _flags: u32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_CY, r: [0; 3], val: x as u64 }, VT_BSTR, out, 4) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarBstrFromDate(x: f64, _lcid: u32, _flags: u32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_DATE, r: [0; 3], val: x.to_bits() }, VT_BSTR, out, 4) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarBstrFromDisp(d: u32, _lcid: u32, out: *mut u8) -> u32 {
+    unsafe { var_from_disp(d, VT_BSTR, out, 4) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarBstrFromBool(x: u32, _lcid: u32, _flags: u32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_BOOL, r: [0; 3], val: x as u16 as u64 }, VT_BSTR, out, 4) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarBoolFromUI1(x: u32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_UI1, r: [0; 3], val: x as u8 as u64 }, VT_BOOL, out, 2) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarBoolFromI2(x: u32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_I2, r: [0; 3], val: x as u16 as u64 }, VT_BOOL, out, 2) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarBoolFromI4(x: i32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_I4, r: [0; 3], val: x as u32 as u64 }, VT_BOOL, out, 2) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarBoolFromR4(x: f32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_R4, r: [0; 3], val: x.to_bits() as u64 }, VT_BOOL, out, 2) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarBoolFromR8(x: f64, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_R8, r: [0; 3], val: x.to_bits() }, VT_BOOL, out, 2) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarBoolFromDate(x: f64, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_DATE, r: [0; 3], val: x.to_bits() }, VT_BOOL, out, 2) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarBoolFromCy(x: i64, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_CY, r: [0; 3], val: x as u64 }, VT_BOOL, out, 2) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarBoolFromStr(s: *const u16, _lcid: u32, _flags: u32, out: *mut u8) -> u32 {
+    unsafe { var_from_str(s, VT_BOOL, out, 2) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarBoolFromDisp(d: u32, _lcid: u32, out: *mut u8) -> u32 {
+    unsafe { var_from_disp(d, VT_BOOL, out, 2) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarUI1FromI2(x: u32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_I2, r: [0; 3], val: x as u16 as u64 }, VT_UI1, out, 1) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarUI1FromI4(x: i32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_I4, r: [0; 3], val: x as u32 as u64 }, VT_UI1, out, 1) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarUI1FromR4(x: f32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_R4, r: [0; 3], val: x.to_bits() as u64 }, VT_UI1, out, 1) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarUI1FromR8(x: f64, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_R8, r: [0; 3], val: x.to_bits() }, VT_UI1, out, 1) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarUI1FromCy(x: i64, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_CY, r: [0; 3], val: x as u64 }, VT_UI1, out, 1) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarUI1FromDate(x: f64, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_DATE, r: [0; 3], val: x.to_bits() }, VT_UI1, out, 1) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarUI1FromStr(s: *const u16, _lcid: u32, _flags: u32, out: *mut u8) -> u32 {
+    unsafe { var_from_str(s, VT_UI1, out, 1) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarUI1FromDisp(d: u32, _lcid: u32, out: *mut u8) -> u32 {
+    unsafe { var_from_disp(d, VT_UI1, out, 1) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarUI1FromBool(x: u32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_BOOL, r: [0; 3], val: x as u16 as u64 }, VT_UI1, out, 1) }
+}
