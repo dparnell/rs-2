@@ -1659,6 +1659,9 @@ fn draw_text(hdc: u32, s: u32, n: i32, r: u32, fmt: u32, wide: bool) -> i32 {
 fn draw_text_(hdc: u32, s: u32, n: i32, r: u32, fmt: u32, wide: bool) -> i32 {
     let Some(rect) = read_rect(r) else { return 0 };
     let text = crate::gdi32::text_arg(s, n, wide);
+    if crate::tracing() {
+        crate::pm::trace(format_args!("W32 DrawText {fmt:#x} {:?} {:?}", rect, alloc::string::String::from_utf8_lossy(&text)));
+    }
     crate::emf::draw_text(hdc as u16, &text, rect, (fmt & 0xffff) as u16);
     // DT_END_ELLIPSIS, DT_PATH_ELLIPSIS, DT_MODIFYSTRING and the others
     // above the 3.1 flags draw as plain text.

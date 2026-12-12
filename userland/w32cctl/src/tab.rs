@@ -202,7 +202,9 @@ fn layout(h: u32) {
 fn adjust(h: u32, r: &mut Rect, larger: bool) {
     let s = style(h);
     let Some(t) = st(h) else { return };
-    let area = t.rows.max(1) * row_height(h, t) + 2;
+    // No tabs, no row (a VCL TPageControl whose tabs are all hidden: the
+    // InterBase 6.5 setup's wizard pages fill it).
+    let area = if t.tabs.is_empty() { 0 } else { t.rows.max(1) * row_height(h, t) + 2 };
     let (top, bottom) = if s & TCS_BOTTOM != 0 { (0, area) } else { (area, 0) };
     let border = if s & TCS_BUTTONS != 0 { 0 } else { 4 };
     if larger {

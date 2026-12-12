@@ -1302,8 +1302,19 @@ pub fn draw_text_bytes(hdc: u16, text: &[u8], rect: [i32; 4], fmt: u16) -> (i32,
     if fmt & DT_SINGLELINE != 0 {
         lines.push(&text);
     } else {
-        for l in text.split(|&c| c == b'\n') {
-            lines.push(l.strip_suffix(b"\r").unwrap_or(l));
+        // CR LF, LF CR, a CR alone or an LF alone ends a line, as
+        // Windows' DrawText (the InterBase 6.5 setup's labels break with
+        // LF CR).
+        let mut rest: &[u8] = &text;
+        loop {
+            let Some(i) = rest.iter().position(|&c| c == b'\r' || c == b'\n') else {
+                lines.push(rest);
+                break;
+            };
+            lines.push(&rest[..i]);
+            let pair = matches!((rest[i], rest.get(i + 1)), (b'\r', Some(b'\n')) | (b'\n', Some(b'\r')));
+            let skip = if pair { 2 } else { 1 };
+            rest = &rest[i + skip..];
         }
     }
     let pr = pm_rect(d, rect);
