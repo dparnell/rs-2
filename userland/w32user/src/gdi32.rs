@@ -1994,14 +1994,28 @@ fn font_file(name: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
     let path: Vec<u8> = name.iter().map(|&c| if c == b'/' { b'\\' } else { c }).collect();
     let bare = !path.iter().any(|&c| c == b'\\' || c == b':');
     crate::emf::read_path(&path).map(|d| (d, path.clone())).or_else(|| {
+        if !bare {
+            return None;
+        }
+        // A bare name is also looked for in Windows' Fonts folder (where
+        // installers copy a font before adding it: Office 2000's setup
+        // does Tahoma.TTF so), then in PSFONTS.
+        let fonts = crate::kern::windows_dir().map(|mut w| {
+            w.extend_from_slice(b"\\FONTS\\");
+            w.extend_from_slice(&path);
+            w
+        });
+        if let Some(d) = fonts.as_ref().and_then(|f| crate::emf::read_path(f)) {
+            return Some((d, fonts.unwrap()));
+        }
         let ps = crate::glyph::psfonts_path(&path);
-        if bare { crate::emf::read_path(&ps).map(|d| (d, ps)) } else { None }
+        crate::emf::read_path(&ps).map(|d| (d, ps))
     })
 }
 
 /// GetFontResourceInfo(W)(file, size, buffer, type): what a font file
 /// (TrueType, OpenType, a collection or a .FON; a bare name also looked
-/// for in PSFONTS) holds, by type: 0 the number of fonts, 1 its
+/// for in Windows' Fonts folder and PSFONTS) holds, by type: 0 the number of fonts, 1 its
 /// description (full names joined with " & ", or a .FON's), 2 a LOGFONT
 /// of each font (height and width 0 for a scalable one), 3 whether it is
 /// TrueType, 4 a TrueType file's path, 5 whether it was removed (never).

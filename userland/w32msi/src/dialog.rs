@@ -443,9 +443,11 @@ pub unsafe extern "stdcall" fn Rs2MsiDialogProc(h: u32, m: u32, wp: u32, lp: u32
 fn paint(d: &Dlg, hdc: u32) {
     let all = Rect { l: 0, t: 0, r: 4000, b: 4000 };
     unsafe { FillRect(hdc, &all, GetSysColorBrush(15)) };
-    // Pictures first, then lines and frames, then text.
+    // Pictures first, then lines and frames, then text. Within a kind
+    // the Control table's later rows first: Windows Installer's earlier
+    // controls lie on top (Office 2000's CornerGraphic over its WhiteBar).
     for pass in 0..3 {
-        for c in &d.ctls {
+        for c in d.ctls.iter().rev() {
             if !c.visible || !painted(&c.ty) {
                 continue;
             }
@@ -765,36 +767,64 @@ fn build(sid: u32, name: &str, host: &mut Win32Host, owner: u32) -> Option<*mut 
                 }
             }
             "MaskedEdit" => {
+                // Only what lies between '<' and '>' shows (Office 2000's
+                // PIDTemplate is "12345<````=````=...`````>@@@@@": a hidden
+                // prefix, random digits after). '=' is one more character
+                // of the group before it, ending that group; a hyphen is
+                // drawn between the two boxes.
                 let tmpl = fmt(sid, host, &text);
-                let inner = tmpl.trim_start_matches('<').trim_end_matches('>');
+                let inner = match tmpl.find('<') {
+                    Some(a) => &tmpl[a + 1..],
+                    None => &tmpl[..],
+                };
+                let inner = inner.find('>').map_or(inner, |b| &inner[..b]);
                 let chars: Vec<char> = inner.chars().collect();
-                let total = chars.len().max(1) as i32;
-                let mut x = rect.l;
+                let input = |k: char| matches!(k, '#' | '%' | '?' | '^' | '&' | '`');
+                // The groups: (kind, length, literal text, hyphen after).
+                let mut groups: Vec<(char, usize, String, bool)> = Vec::new();
                 let mut i = 0;
                 while i < chars.len() {
                     let k = chars[i];
-                    let input = matches!(k, '#' | '%' | '?' | '^' | '&' | '`' | '@');
                     let mut j = i;
                     while j < chars.len() && chars[j] == k {
                         j += 1;
                     }
-                    let n = j - i;
+                    if input(k) {
+                        let ends = chars.get(j) == Some(&'=');
+                        groups.push((k, j - i + ends as usize, String::new(), ends));
+                        j += ends as usize;
+                    } else {
+                        groups.push(('\0', j - i, chars[i..j].iter().collect(), false));
+                    }
+                    i = j;
+                }
+                let units: usize = groups.iter().map(|g| g.1 + g.3 as usize).sum();
+                let total = units.max(1) as i32;
+                let mut x = rect.l;
+                for (k, n, lit, hyphen) in groups {
                     let wpx = (rect.r - rect.l) * n as i32 / total;
                     let pr = Rect { l: x, t: rect.t, r: x + wpx, b: rect.b };
-                    if input {
-                        let eh = child(WS_EX_CLIENTEDGE, "EDIT", "", 0x80 | WS_TABSTOP | vis | dis | if k == '^' { 8 } else { 0 }, &pr, hwnd, id, cfont);
+                    if k != '\0' {
+                        let eh = child(WS_EX_CLIENTEDGE, "EDIT", "", 0x80 | WS_TABSTOP | vis | dis | if k == '^' || k == '`' { 8 } else { 0 }, &pr, hwnd, id, cfont);
                         unsafe { SendMessageW(eh, EM_LIMITTEXT, n as u32, 0) };
                         c.parts.push(eh);
                         c.mask.push((k as u8, n));
                     } else {
-                        let lit: String = chars[i..j].iter().collect();
                         let sh = child(0, "STATIC", &lit, 1 | vis, &pr, hwnd, 0xffff, cfont); // SS_CENTER
                         c.parts.push(sh);
                         c.mask.push((0, n));
                         c.values.push(lit);
                     }
                     x += wpx;
-                    i = j;
+                    if hyphen {
+                        let w = (rect.r - rect.l) / total;
+                        let hr = Rect { l: x, t: rect.t, r: x + w, b: rect.b };
+                        let sh = child(0, "STATIC", "-", 1 | vis, &hr, hwnd, 0xffff, cfont);
+                        c.parts.push(sh);
+                        c.mask.push((0, 0));
+                        c.values.push(String::new());
+                        x += w;
+                    }
                 }
             }
             "RadioButtonGroup" => {

@@ -129,7 +129,10 @@ pub fn load(
     } else {
         let sp = space.as_deref_mut().unwrap();
         let below_shared = |b: u32| b.checked_add(size).is_some_and(|e| e <= vm::SHARED_FLOOR);
-        if preferred % TILE == 0 && preferred >= vm::ARENA_START && below_shared(preferred) && sp.is_free(preferred, size) {
+        // Or in the high private arena: Office 2000's SETUP.EXE is based
+        // at 0x30000000 with its relocations stripped.
+        let high = |b: u32| vm::has_high() && b >= vm::HIGH_BASE;
+        if preferred % TILE == 0 && preferred >= vm::ARENA_START && (below_shared(preferred) || high(preferred)) && sp.is_free(preferred, size) {
             preferred
         } else if movable {
             let mut b = vm::ARENA_START;

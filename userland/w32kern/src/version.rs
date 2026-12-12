@@ -120,12 +120,14 @@ fn wtext(s: &str) -> Vec<u8> {
 }
 
 /// The version resource of a Windows DLL rs2 stands in for.
-fn made_version(base: &[u8]) -> Vec<u8> {
+fn made_version(base: &[u8], ext: &str) -> Vec<u8> {
     let (ms, ls, text) = match base {
         b"COMCTL32" => (5 << 16 | 81, 4704 << 16 | 1100, "5.81.4704.1100"),
+        // Windows Installer 3.1, as W32MSI's DllGetVersion says.
+        b"MSI" | b"MSIEXEC" => (3 << 16 | 1, 4000 << 16, "3.1.4000.0"),
         _ => (5 << 16 | 1, 2600 << 16, "5.1.2600.0"),
     };
-    let name = alloc::string::String::from_utf8_lossy(base).to_ascii_lowercase() + ".dll";
+    let name = alloc::string::String::from_utf8_lossy(base).to_ascii_lowercase() + ext;
     let mut fixed = Vec::new();
     for v in [0xfeef_04bdu32, 0x1_0000, ms, ls, ms, ls, 0x3f, 0, 0x4_0004, 2, 0, 0, 0] {
         fixed.extend_from_slice(&v.to_le_bytes());
@@ -162,7 +164,12 @@ fn version_of(name: &[u8]) -> Option<Vec<u8>> {
         }
     }
     let base = crate::process::base_name(name);
-    (crate::process::win32_module(&base).is_some() || crate::process::stub_dll(&base).is_some()).then(|| made_version(&base))
+    // Windows's own programs asked for in its system directory (Office
+    // 2000's setup reads msiexec.exe's): rs2's stand-in on the PATH.
+    if crate::process::system_program(name).is_some() {
+        return Some(made_version(&base, ".exe"));
+    }
+    (crate::process::win32_module(&base).is_some() || crate::process::stub_dll(&base).is_some()).then(|| made_version(&base, ".dll"))
 }
 
 fn size_of(name: &[u8], handle: *mut u32) -> u32 {

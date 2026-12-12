@@ -79,7 +79,7 @@ pub fn one_queue() -> bool {
 
 // ---- W32KERN, when there is one ----
 
-const NAMES: [&[u8]; 17] = [
+const NAMES: [&[u8]; 18] = [
     b"SetLastError\0",
     b"GetModuleHandleA\0",
     b"FindResourceW\0",
@@ -97,10 +97,11 @@ const NAMES: [&[u8]; 17] = [
     b"WritePrivateProfileStringA\0",
     b"SearchPathA\0",
     b"GetStartupInfoA\0",
+    b"GetWindowsDirectoryA\0",
 ];
 
 /// The addresses found: 0 not looked for yet, 1 absent.
-static PROCS: Global<[usize; 17]> = Global::new([0; 17]);
+static PROCS: Global<[usize; 18]> = Global::new([0; 18]);
 
 fn proc_(i: usize) -> Option<usize> {
     // A Windows task has no W32KERN of its own: one a Win32 program has
@@ -237,6 +238,14 @@ pub fn global_free(g: u32) {
     if let Some(f) = kern!(12, fn(u32) -> u32) {
         unsafe { f(g) };
     }
+}
+
+/// GetWindowsDirectoryA (None without W32KERN).
+pub fn windows_dir() -> Option<alloc::vec::Vec<u8>> {
+    let f = kern!(17, fn(*mut u8, u32) -> u32)?;
+    let mut b = [0u8; 260];
+    let n = unsafe { f(b.as_mut_ptr(), 260) } as usize;
+    (n > 0 && n < 260).then(|| b[..n].to_vec())
 }
 
 /// The show state (SW_*) the program's starter asked for in its

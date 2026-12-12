@@ -344,15 +344,7 @@ fn find_program(name: &[u8]) -> Option<Vec<u8>> {
         if let Some(c) = cands.iter().find(|c| exists(c)) {
             return Some(crate::file::full_path(c));
         }
-        // Windows's own programs (msiexec.exe, regsvr32.exe, rundll32.exe)
-        // asked for in its system directory: rs2 keeps them on the PATH.
-        let dir = &name[..name.len() - base.len()];
-        let dir = dir.strip_suffix(b"\\").or_else(|| dir.strip_suffix(b"/")).unwrap_or(dir);
-        let win = crate::misc::windows_dir();
-        if !dir.eq_ignore_ascii_case(&win) && !dir.eq_ignore_ascii_case(&[&win[..], b"\\SYSTEM32"].concat()) {
-            return None;
-        }
-        return find_program(base);
+        return system_program(name);
     }
     for d in search_dirs() {
         for c in &cands {
@@ -367,6 +359,20 @@ fn find_program(name: &[u8]) -> Option<Vec<u8>> {
         }
     }
     None
+}
+
+/// Windows's own programs (msiexec.exe, regsvr32.exe, rundll32.exe) asked
+/// for by a path in its system directory, which has no such file: rs2
+/// keeps them on the PATH. The file found there.
+pub(crate) fn system_program(name: &[u8]) -> Option<Vec<u8>> {
+    let base = name.rsplit(|&c| c == b'\\' || c == b'/').next().unwrap_or(name);
+    let dir = &name[..name.len() - base.len()];
+    let dir = dir.strip_suffix(b"\\").or_else(|| dir.strip_suffix(b"/")).unwrap_or(dir);
+    let win = crate::misc::windows_dir();
+    if base.is_empty() || (!dir.eq_ignore_ascii_case(&win) && !dir.eq_ignore_ascii_case(&[&win[..], b"\\SYSTEM32"].concat())) {
+        return None;
+    }
+    find_program(base)
 }
 
 /// Split a command line into its program and the rest.
