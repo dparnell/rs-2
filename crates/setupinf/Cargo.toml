@@ -1,0 +1,9 @@
+[package]
+name = "setupinf"
+description = "no_std: Windows setup INF files (sections, keys, fields, %string% and directory id substitution), as SETUPAPI reads them"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[lib]
+doctest = false

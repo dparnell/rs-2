@@ -1,0 +1,9 @@
+[package]
+name = "szdd"
+description = "no_std: files compressed by Microsoft's COMPRESS (SZDD), as LZEXPAND and LZ32 expand them"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[lib]
+doctest = false

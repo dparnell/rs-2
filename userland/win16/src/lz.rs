@@ -10,12 +10,11 @@ use thunk16::Pascal;
 
 use crate::Global;
 
-const MAGIC: &[u8] = b"SZDD\x88\xf0\x27\x33";
 /// LZ handles: LZ_BASE + index (above any DOS handle).
 const LZ_BASE: u16 = 0x400;
-const LZERROR_BADINHANDLE: u32 = 0xffff; // -1
-const LZERROR_READ: u32 = 0xfffc; // -4
-const LZERROR_WRITE: u32 = 0xfffb; // -5
+const LZERROR_BADINHANDLE: u32 = szdd::LZERROR_BADINHANDLE as u16 as u32;
+const LZERROR_READ: u32 = szdd::LZERROR_READ as u16 as u32;
+const LZERROR_WRITE: u32 = szdd::LZERROR_WRITE as u16 as u32;
 
 struct Lz {
     data: Vec<u8>,
@@ -32,47 +31,7 @@ fn lz(h: u16) -> Option<&'static mut Lz> {
 
 /// Expand SZDD data.
 pub fn expand(src: &[u8]) -> Option<Vec<u8>> {
-    if src.len() < 14 || &src[..8] != MAGIC {
-        return None;
-    }
-    let size = u32::from_le_bytes([src[10], src[11], src[12], src[13]]) as usize;
-    let mut out = Vec::with_capacity(size);
-    let mut win = [b' '; 4096];
-    let mut wp = 4096 - 16;
-    let mut i = 14;
-    while i < src.len() && out.len() < size {
-        let flags = src[i];
-        i += 1;
-        for bit in 0..8 {
-            if i >= src.len() || out.len() >= size {
-                break;
-            }
-            if flags & (1 << bit) != 0 {
-                let c = src[i];
-                i += 1;
-                out.push(c);
-                win[wp] = c;
-                wp = (wp + 1) & 4095;
-            } else {
-                if i + 1 >= src.len() {
-                    break;
-                }
-                let (a, b) = (src[i] as usize, src[i + 1] as usize);
-                i += 2;
-                let mut p = a | (b & 0xf0) << 4;
-                let n = (b & 0x0f) + 3;
-                for _ in 0..n {
-                    let c = win[p];
-                    p = (p + 1) & 4095;
-                    out.push(c);
-                    win[wp] = c;
-                    wp = (wp + 1) & 4095;
-                }
-            }
-        }
-    }
-    out.truncate(size);
-    Some(out)
+    szdd::expand(src)
 }
 
 /// The whole of a DOS file, from its start (the position is kept).
@@ -107,7 +66,7 @@ fn init(hf: u16) -> u32 {
         os2::DosRead(hf as u32, head.as_mut_ptr(), 8, &mut n);
         os2::DosSetFilePtr(hf as u32, 0, 0, &mut pos);
     }
-    if n < 8 || head != *MAGIC {
+    if n < 8 || !szdd::is_compressed(&head) {
         return hf as u32;
     }
     let Some(data) = read_all(hf).and_then(|v| expand(&v)) else { return LZERROR_READ };
@@ -133,14 +92,8 @@ fn close(h: u16) {
 /// GetExpandedName(src, dst): the name a compressed file had (its last
 /// character is in the header; COMPRESS -r leaves "_" in its place).
 fn expanded_name(src: &[u8]) -> Vec<u8> {
-    let mut name = src.to_vec();
-    if let Some(data) = crate::module::read_file(src, 14) {
-        if data.len() >= 10 && &data[..8] == MAGIC && data[9] != 0 && name.last() == Some(&b'_') {
-            let n = name.len();
-            name[n - 1] = data[9];
-        }
-    }
-    name
+    let head = crate::module::read_file(src, 14).unwrap_or_default();
+    szdd::expanded_name(src, &head)
 }
 
 /// LZCopy: write the expanded data (or a copy) to `dst`.

@@ -412,6 +412,18 @@ pub extern "stdcall" fn SetProcessAffinityMask(_h: u32, _m: u32) -> i32 {
     TRUE
 }
 
+/// SetThreadAffinityMask: accepted (rs2 picks the processor); the old
+/// mask is every processor's. 0 for a mask naming none of them.
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn SetThreadAffinityMask(_h: u32, m: u32) -> u32 {
+    let (mut p, mut sys) = (0u32, 0u32);
+    unsafe { GetProcessAffinityMask(0, &mut p, &mut sys) };
+    if m & sys == 0 {
+        return fail(err::INVALID_PARAMETER, 0);
+    }
+    sys
+}
+
 /// A thread's registers: a debuggee's (debug.rs); not our own threads'.
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn GetThreadContext(h: u32, ctx: *mut u8) -> i32 {

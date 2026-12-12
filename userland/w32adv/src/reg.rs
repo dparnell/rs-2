@@ -182,18 +182,108 @@ unsafe extern "C" {
     fn r_RegQueryInfoKeyW(a0: u32, a1: u32, a2: u32, a3: u32, a4: u32, a5: u32, a6: u32, a7: u32, a8: u32, a9: u32, a10: u32, a11: u32) -> u32;
 }
 
+// ---- Explorer's Shell Folders ----
+//
+// Windows' shell keeps the special folders' paths in HKCU and HKLM
+// ...\Explorer\Shell Folders (and User Shell Folders), and programs read
+// them there: Office 97's setup looks for "Common Programs" and the like.
+// rs2 writes them (W32SHELL's paths, SHGetFolderPathA) the first time a
+// process opens such a key.
+
+const HKEY_LOCAL_MACHINE: u32 = 0x8000_0002;
+const EXPLORER: &[u8] = b"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\";
+
+/// (value name, CSIDL) of the user's folders and of All Users'.
+const USER_FOLDERS: [(&[u8], u32); 18] = [
+    (b"AppData", 0x1a), (b"Cookies", 0x21), (b"Desktop", 0x10), (b"Favorites", 0x06), (b"Fonts", 0x14), (b"History", 0x22),
+    (b"Cache", 0x20), (b"Local AppData", 0x1c), (b"NetHood", 0x13), (b"Personal", 0x05), (b"PrintHood", 0x1b), (b"Programs", 0x02),
+    (b"Recent", 0x08), (b"SendTo", 0x09), (b"Start Menu", 0x0b), (b"Startup", 0x07), (b"Templates", 0x15), (b"My Pictures", 0x27),
+];
+const COMMON_FOLDERS: [(&[u8], u32); 8] = [
+    (b"Common AppData", 0x23), (b"Common Desktop", 0x19), (b"Common Documents", 0x2e), (b"Common Favorites", 0x1f),
+    (b"Common Programs", 0x17), (b"Common Start Menu", 0x16), (b"Common Startup", 0x18), (b"Common Templates", 0x2d),
+];
+
+/// A key name that is Explorer's (User) Shell Folders, or one above it.
+fn shell_folders_key(sub: &[u8]) -> bool {
+    let l: alloc::vec::Vec<u8> = sub.iter().map(|c| c.to_ascii_lowercase()).collect();
+    l.ends_with(b"shell folders") || l.ends_with(b"shell folders\\")
+}
+
+fn write_shell_folders() {
+    static DONE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+    if DONE.swap(true, core::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    let mut hmod = 0u32;
+    let mut f = 0usize;
+    let mut fail = [0u8; 16];
+    if unsafe { os2::DosLoadModule(fail.as_mut_ptr(), 16, b"W32SHELL\0".as_ptr(), &mut hmod) } != 0
+        || unsafe { os2::DosQueryProcAddr(hmod, 0, b"SHGetFolderPathA\0".as_ptr(), &mut f) } != 0
+    {
+        return;
+    }
+    let get = unsafe { core::mem::transmute::<usize, unsafe extern "stdcall" fn(u32, u32, u32, u32, *mut u8) -> u32>(f) };
+    let write = |root: u32, list: &[(&[u8], u32)]| {
+        for key in [&b"Shell Folders"[..], b"User Shell Folders"] {
+            let mut name = EXPLORER.to_vec();
+            name.extend_from_slice(key);
+            name.push(0);
+            let mut k = 0u32;
+            if unsafe { r_RegCreateKeyExA(root, name.as_ptr() as u32, 0, 0, 0, 0xf003f, 0, &mut k as *mut u32 as u32, 0) } != err::SUCCESS {
+                continue;
+            }
+            for &(value, csidl) in list {
+                let mut buf = [0u8; 260];
+                if unsafe { get(0, csidl, 0, 0, buf.as_mut_ptr()) } != 0 {
+                    continue;
+                }
+                let n = buf.iter().position(|&c| c == 0).unwrap_or(259);
+                let v = [value, b"\0"].concat();
+                unsafe { r_RegSetValueExA(k, v.as_ptr() as u32, 0, 1, buf.as_ptr() as u32, n as u32 + 1) };
+            }
+            unsafe { r_RegCloseKey(k) };
+        }
+    };
+    write(HKEY_CURRENT_USER, &USER_FOLDERS);
+    write(HKEY_LOCAL_MACHINE, &COMMON_FOLDERS);
+}
+
+fn before_open(sub: &[u8]) {
+    if shell_folders_key(sub) {
+        write_shell_folders();
+    }
+}
+
+fn before_open_w(sub: u32) {
+    if sub != 0 {
+        let w = unsafe { wstr(sub as *const u16) };
+        let a: alloc::vec::Vec<u8> = w.iter().map(|&c| if c < 0x80 { c as u8 } else { b'?' }).collect();
+        before_open(&a);
+    }
+}
+
+fn before_open_a(sub: u32) {
+    if sub != 0 {
+        before_open(unsafe { cstr(sub as *const u8) });
+    }
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn RegOpenKeyExA(a0: u32, a1: u32, a2: u32, a3: u32, a4: u32) -> u32 {
+    before_open_a(a1);
     unsafe { r_RegOpenKeyExA(a0, a1, a2, a3, a4) }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn RegOpenKeyA(a0: u32, a1: u32, a2: u32) -> u32 {
+    before_open_a(a1);
     unsafe { r_RegOpenKeyA(a0, a1, a2) }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn RegCreateKeyExA(a0: u32, a1: u32, a2: u32, a3: u32, a4: u32, a5: u32, a6: u32, a7: u32, a8: u32) -> u32 {
+    before_open_a(a1);
     unsafe { r_RegCreateKeyExA(a0, a1, a2, a3, a4, a5, a6, a7, a8) }
 }
 
@@ -264,16 +354,19 @@ pub unsafe extern "stdcall" fn RegQueryInfoKeyA(a0: u32, a1: u32, a2: u32, a3: u
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn RegOpenKeyExW(a0: u32, a1: u32, a2: u32, a3: u32, a4: u32) -> u32 {
+    before_open_w(a1);
     unsafe { r_RegOpenKeyExW(a0, a1, a2, a3, a4) }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn RegOpenKeyW(a0: u32, a1: u32, a2: u32) -> u32 {
+    before_open_w(a1);
     unsafe { r_RegOpenKeyW(a0, a1, a2) }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn RegCreateKeyExW(a0: u32, a1: u32, a2: u32, a3: u32, a4: u32, a5: u32, a6: u32, a7: u32, a8: u32) -> u32 {
+    before_open_w(a1);
     unsafe { r_RegCreateKeyExW(a0, a1, a2, a3, a4, a5, a6, a7, a8) }
 }
 

@@ -102,7 +102,14 @@ pub fn load(
     let mut img = m.image_below(cut).map_err(|_| err::BAD_EXE_FORMAT)?;
     let size = (h.image_size as usize).next_multiple_of(0x1000) as u32;
     let relocs = m.relocations().map_err(|_| err::BAD_EXE_FORMAT)?;
-    let movable = !h.relocs_stripped() && !relocs.is_empty();
+    // A DLL without code (no entry point, imports or TLS: odbcint.dll,
+    // ODBC's resources, based at 0x4a00000 with its relocations stripped)
+    // has nothing that depends on where it is, and can go anywhere.
+    let codeless = dll
+        && h.entry == 0
+        && m.imports().map_or(false, |i| i.is_empty())
+        && m.tls().map_or(false, |t| t.is_none());
+    let movable = (!h.relocs_stripped() && !relocs.is_empty()) || codeless;
 
     // The base.
     let preferred = h.image_base;

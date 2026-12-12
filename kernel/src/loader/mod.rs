@@ -989,6 +989,8 @@ pub const WIN32_MODULES: &[(&str, &str)] = &[
     ("USER32", "W32USER"),
     ("GDI32", "W32USER"),
     ("MSIMG32", "W32USER"),
+    // CTL3D32: Windows NT's copy in its system directory (ctl3d.rs).
+    ("CTL3D32", "W32USER"),
     ("COMDLG32", "W32USER"),
     // The C runtimes: Windows' own MSVCRT.DLL, Visual C++'s and the UCRT.
     ("MSVCRT", "W32CRT"),
@@ -1030,6 +1032,8 @@ pub const WIN32_MODULES: &[(&str, &str)] = &[
     ("SETUPAPI", "W32CAB"),
     ("VERSION", "W32KERN"),
     ("PSAPI", "W32KERN"),
+    // LZ32's expansion of COMPRESS's files (userland/w32kern/src/lz.rs).
+    ("LZ32", "W32KERN"),
     // The printers (userland/w32user/src/spool.rs).
     ("WINSPOOL", "W32USER"),
     // OpenGL (docs/GPU.md, "OPENGL32").
@@ -1055,7 +1059,6 @@ pub const WIN32_MODULES: &[(&str, &str)] = &[
     ("SECUR32", STUB_DLL),
     ("IPHLPAPI", STUB_DLL),
     ("DBGHELP", STUB_DLL),
-    ("LZ32", STUB_DLL),
     ("MSVFW32", STUB_DLL),
     ("AVIFIL32", STUB_DLL),
     ("HLINK", STUB_DLL),

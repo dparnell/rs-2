@@ -46,6 +46,7 @@ mod caret;
 mod comdlg;
 mod cptab;
 mod ctl;
+mod ctl3d;
 mod dde;
 mod progman;
 mod ddeml;

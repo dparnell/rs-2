@@ -43,6 +43,7 @@ mod dup;
 mod extra;
 mod file;
 mod handles;
+mod lz;
 mod mapping;
 mod mem;
 mod notify;
@@ -187,6 +188,7 @@ pub mod err {
     pub const NOT_OWNER: u32 = 288;
     pub const TOO_MANY_POSTS: u32 = 298;
     pub const INVALID_ADDRESS: u32 = 487;
+    pub const RESOURCE_DATA_NOT_FOUND: u32 = 1812;
     pub const RESOURCE_TYPE_NOT_FOUND: u32 = 1813;
     pub const RESOURCE_NAME_NOT_FOUND: u32 = 1814;
 }

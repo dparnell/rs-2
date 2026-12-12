@@ -336,6 +336,8 @@ fn heap_alloc(i: usize, n: usize, zero: bool) -> u32 {
         (p as *mut u32).write(HEAP_MAGIC);
         (p as *mut u32).add(1).write(i as u32);
         (p as *mut u32).add(2).write(n as u32);
+        // What was allocated: HeapReAlloc shrinks a block in place.
+        (p as *mut u32).add(3).write(n as u32);
     }
     let user = p as u32 + HDR as u32;
     HEAPS.with(|hs| {
@@ -355,8 +357,15 @@ fn block(p: u32) -> Option<(usize, usize)> {
     unsafe { (h.read() == HEAP_MAGIC).then(|| (h.add(1).read() as usize, h.add(2).read() as usize)) }
 }
 
+/// The bytes allocated for a block (its size, or more after a shrinking
+/// HeapReAlloc).
+fn capacity(p: u32) -> usize {
+    unsafe { ((p - HDR as u32) as *const u32).add(3).read() as usize }
+}
+
 fn heap_free(p: u32) -> bool {
-    let Some((i, n)) = block(p) else { return false };
+    let Some((i, _)) = block(p) else { return false };
+    let n = capacity(p);
     HEAPS.with(|hs| {
         if let Some(Some(b)) = hs.get_mut(i) {
             if let Some(k) = b.iter().rposition(|&x| x == p) {
@@ -420,7 +429,8 @@ pub extern "stdcall" fn HeapDestroy(h: u32) -> i32 {
     let blocks = HEAPS.with(|hs| hs.get_mut(i).and_then(|x| x.take()));
     let Some(blocks) = blocks else { return fail(err::INVALID_HANDLE, FALSE) };
     for p in blocks {
-        if let Some((_, n)) = block(p) {
+        if block(p).is_some() {
+            let n = capacity(p);
             unsafe {
                 ((p - HDR as u32) as *mut u32).write(0);
                 alloc::alloc::dealloc((p - HDR as u32) as *mut u8, layout(n));
@@ -452,8 +462,18 @@ pub extern "stdcall" fn HeapFree(_h: u32, _flags: u32, p: u32) -> i32 {
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn HeapReAlloc(h: u32, flags: u32, p: u32, n: u32) -> u32 {
     let Some((_, old)) = block(p) else { return fail(err::INVALID_PARAMETER, 0) };
+    // A block that still fits stays where it is, as on Windows: Office
+    // 97's MSSETUP shrinks its INF buffer with GlobalReAlloc and keeps
+    // its end pointer.
+    if n as usize <= capacity(p) {
+        if flags & HEAP_ZERO_MEMORY != 0 && n as usize > old {
+            unsafe { core::ptr::write_bytes((p as usize + old) as *mut u8, 0, n as usize - old) };
+        }
+        unsafe { ((p - HDR as u32) as *mut u32).add(2).write(n) };
+        return p;
+    }
     if flags & HEAP_REALLOC_IN_PLACE_ONLY != 0 {
-        return if n as usize <= old { p } else { fail(err::NOT_ENOUGH_MEMORY, 0) };
+        return fail(err::NOT_ENOUGH_MEMORY, 0);
     }
     let q = HeapAlloc(h, flags, n);
     if q == 0 {

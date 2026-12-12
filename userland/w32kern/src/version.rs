@@ -312,3 +312,171 @@ pub unsafe extern "stdcall" fn VerQueryValueA(block: *const u8, sub: *const u8, 
     }
     (vlen != 0) as i32
 }
+
+// ---- VerFindFile and VerInstallFile ----
+//
+// Setup programs ask VerFindFile where a file belongs (a shared one in
+// the system directory, else the program's) and where a copy is now, then
+// VerInstallFile copies (and expands: LZ32) it there.
+
+const VFFF_ISSHAREDFILE: u32 = 1;
+const VFF_CURNEDEST: u32 = 1;
+const VFF_BUFFTOOSMALL: u32 = 4;
+const VIFF_FORCEINSTALL: u32 = 1;
+const VIF_TEMPFILE: u32 = 0x1;
+const VIF_SRCOLD: u32 = 0x4;
+const VIF_CANNOTCREATE: u32 = 0x800;
+const VIF_CANNOTREADSRC: u32 = 0x1_0000;
+const VIF_CANNOTREADDST: u32 = 0x2_0000;
+const VIF_OUTOFMEMORY: u32 = 0x8_0000;
+const VIF_BUFFTOOSMALL: u32 = 0x4_0000;
+
+fn join(dir: &[u8], name: &[u8]) -> Vec<u8> {
+    let mut p = dir.to_vec();
+    if !p.is_empty() && !matches!(p.last(), Some(b'\\') | Some(b'/') | Some(b':')) {
+        p.push(b'\\');
+    }
+    p.extend_from_slice(name);
+    p
+}
+
+fn exists(path: &[u8]) -> bool {
+    let p = crate::z(path);
+    let a = unsafe { crate::file::GetFileAttributesA(p.as_ptr()) };
+    a != u32::MAX
+}
+
+/// Copy `s` into a caller's buffer of `*len` bytes; whether it fit. The
+/// length is set to what is needed either way.
+unsafe fn give(s: &[u8], buf: *mut u8, len: *mut u32) -> bool {
+    let room = unsafe { *len } as usize;
+    unsafe { *len = s.len() as u32 + 1 };
+    if buf.is_null() || room == 0 {
+        return false;
+    }
+    let k = s.len().min(room - 1);
+    unsafe {
+        core::ptr::copy_nonoverlapping(s.as_ptr(), buf, k);
+        *buf.add(k) = 0;
+    }
+    k == s.len()
+}
+
+fn system_dir() -> Vec<u8> {
+    let mut b = [0u8; 260];
+    let n = unsafe { crate::misc::GetSystemDirectoryA(b.as_mut_ptr(), 260) } as usize;
+    b[..n.min(259)].to_vec()
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VerFindFileA(flags: u32, name: *const u8, _win_dir: *const u8, app_dir: *const u8, cur: *mut u8, cur_len: *mut u32, dest: *mut u8, dest_len: *mut u32) -> u32 {
+    let name = unsafe { cstr(name) };
+    let app = if app_dir.is_null() { &b""[..] } else { unsafe { cstr(app_dir) } };
+    let sys = system_dir();
+    let d: Vec<u8> = if flags & VFFF_ISSHAREDFILE != 0 || app.is_empty() { sys.clone() } else { app.to_vec() };
+    // Where a copy is now: the destination, the system directory, the
+    // program's directory.
+    let c: Vec<u8> = [d.clone(), sys, app.to_vec()].into_iter().find(|x| !x.is_empty() && exists(&join(x, name))).unwrap_or_default();
+    let mut r = 0;
+    if !c.is_empty() && !c.eq_ignore_ascii_case(&d) {
+        r |= VFF_CURNEDEST;
+    }
+    let ok1 = unsafe { give(&c, cur, cur_len) } || c.is_empty() && !cur.is_null();
+    let ok2 = unsafe { give(&d, dest, dest_len) };
+    if !ok1 || !ok2 {
+        r |= VFF_BUFFTOOSMALL;
+    }
+    r
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VerFindFileW(flags: u32, name: *const u16, win_dir: *const u16, app_dir: *const u16, cur: *mut u16, cur_len: *mut u32, dest: *mut u16, dest_len: *mut u32) -> u32 {
+    let a = |p: *const u16| if p.is_null() { Vec::new() } else { crate::z(&from_wide(unsafe { wstr(p) })) };
+    let (n, w, ap) = (a(name), a(win_dir), a(app_dir));
+    let (mut cb, mut db) = ([0u8; 260], [0u8; 260]);
+    let (mut cl, mut dl) = (260u32, 260u32);
+    let r = unsafe { VerFindFileA(flags, n.as_ptr(), if win_dir.is_null() { core::ptr::null() } else { w.as_ptr() }, if app_dir.is_null() { core::ptr::null() } else { ap.as_ptr() }, cb.as_mut_ptr(), &mut cl, db.as_mut_ptr(), &mut dl) };
+    let mut r = r & !VFF_BUFFTOOSMALL;
+    let mut out = |b: &[u8], buf: *mut u16, len: *mut u32| {
+        let s = to_wide(&b[..b.iter().position(|&c| c == 0).unwrap_or(0)]);
+        let room = unsafe { *len } as usize;
+        unsafe { *len = s.len() as u32 + 1 };
+        if buf.is_null() || room <= s.len() {
+            r |= VFF_BUFFTOOSMALL;
+            return;
+        }
+        unsafe {
+            core::ptr::copy_nonoverlapping(s.as_ptr(), buf, s.len());
+            *buf.add(s.len()) = 0;
+        }
+    };
+    out(&cb, cur, cur_len);
+    out(&db, dest, dest_len);
+    r
+}
+
+/// VerInstallFile: copy (expanding) src_dir\src to dest_dir\dest; a
+/// newer copy there is kept unless VIFF_FORCEINSTALL.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VerInstallFileA(flags: u32, src: *const u8, dest: *const u8, src_dir: *const u8, dest_dir: *const u8, _cur_dir: *const u8, tmp: *mut u8, tmp_len: *mut u32) -> u32 {
+    let (src, dest) = unsafe { (cstr(src), cstr(dest)) };
+    let (sd, dd) = unsafe { (cstr(src_dir), cstr(dest_dir)) };
+    let Some(raw) = read_file(&join(sd, src)) else { return VIF_CANNOTREADSRC };
+    let data = szdd::expand(&raw).unwrap_or(raw);
+    let to = join(dd, dest);
+    if flags & VIFF_FORCEINSTALL == 0 && exists(&to) {
+        let old = read_file(&to).map(|d| file_version(&d)).unwrap_or(None);
+        let new = file_version(&data);
+        if let (Some(o), Some(n)) = (old, new) {
+            if n < o {
+                if !tmp_len.is_null() {
+                    unsafe { give(b"", tmp, tmp_len) };
+                }
+                return VIF_SRCOLD;
+            }
+        } else if read_file(&to).is_none() {
+            return VIF_CANNOTREADDST;
+        }
+    }
+    let zp = crate::z(&to);
+    let h = unsafe { crate::file::CreateFileA(zp.as_ptr(), 0x4000_0000, 0, core::ptr::null(), 2, 0x80, 0) };
+    if h == u32::MAX {
+        return VIF_CANNOTCREATE;
+    }
+    let mut put = 0u32;
+    let ok = unsafe { crate::file::WriteFile(h, data.as_ptr(), data.len() as u32, &mut put, 0) } != 0 && put as usize == data.len();
+    crate::handles::CloseHandle(h);
+    if !ok {
+        return VIF_OUTOFMEMORY;
+    }
+    if !tmp_len.is_null() && !unsafe { give(b"", tmp, tmp_len) } && !tmp.is_null() {
+        return VIF_BUFFTOOSMALL;
+    }
+    let _ = VIF_TEMPFILE;
+    0
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VerInstallFileW(flags: u32, src: *const u16, dest: *const u16, src_dir: *const u16, dest_dir: *const u16, cur_dir: *const u16, tmp: *mut u16, tmp_len: *mut u32) -> u32 {
+    let a = |p: *const u16| if p.is_null() { crate::z(b"") } else { crate::z(&from_wide(unsafe { wstr(p) })) };
+    let mut t = [0u8; 260];
+    let mut tl = 260u32;
+    let r = unsafe { VerInstallFileA(flags, a(src).as_ptr(), a(dest).as_ptr(), a(src_dir).as_ptr(), a(dest_dir).as_ptr(), a(cur_dir).as_ptr(), t.as_mut_ptr(), &mut tl) };
+    if !tmp_len.is_null() {
+        let room = unsafe { *tmp_len };
+        unsafe { *tmp_len = 1 };
+        if !tmp.is_null() && room > 0 {
+            unsafe { *tmp = 0 };
+        }
+    }
+    r
+}
+
+/// A PE file's fixed file version (dwFileVersionMS, LS), if it has one.
+fn file_version(data: &[u8]) -> Option<(u32, u32)> {
+    // VS_FIXEDFILEINFO starts with its signature 0xFEEF04BD.
+    let sig = 0xfeef_04bdu32.to_le_bytes();
+    let i = data.windows(4).position(|w| w == sig)?;
+    let r = |o: usize| data.get(i + o..i + o + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    Some((r(8)?, r(12)?))
+}

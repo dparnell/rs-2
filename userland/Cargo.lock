@@ -840,6 +840,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "setupinf"
+version = "0.1.0"
+
+[[package]]
 name = "shelltest"
 version = "0.1.0"
 dependencies = [
@@ -922,6 +926,10 @@ version = "0.1.0"
 dependencies = [
  "os2",
 ]
+
+[[package]]
+name = "szdd"
+version = "0.1.0"
 
 [[package]]
 name = "tcp32dll-dll"
@@ -1067,6 +1075,7 @@ version = "0.1.0"
 dependencies = [
  "cab",
  "os2",
+ "setupinf",
 ]
 
 [[package]]
@@ -1096,6 +1105,7 @@ name = "w32kern-dll"
 version = "0.1.0"
 dependencies = [
  "os2",
+ "szdd",
 ]
 
 [[package]]
@@ -1189,6 +1199,7 @@ name = "win16-dll"
 version = "0.1.0"
 dependencies = [
  "os2",
+ "szdd",
  "thunk16",
 ]
 

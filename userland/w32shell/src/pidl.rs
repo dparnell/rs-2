@@ -464,6 +464,13 @@ pub unsafe extern "stdcall" fn SHGetPathFromIDListA(p: *const u8, buf: *mut u8) 
     }
 }
 
+/// SHGetPathFromIDList: Windows 95's name for the A call (Office 97's
+/// setup DLLs import it).
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn SHGetPathFromIDList(p: *const u8, buf: *mut u8) -> i32 {
+    unsafe { SHGetPathFromIDListA(p, buf) }
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn SHGetPathFromIDListW(p: *const u8, buf: *mut u16) -> i32 {
     match items_path(&unsafe { decode(p) }) {

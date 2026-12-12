@@ -250,3 +250,37 @@ pub unsafe extern "stdcall" fn EnumResourceNamesA(h: u32, ty: *const u8, f: u32,
 pub unsafe extern "stdcall" fn EnumResourceNamesW(h: u32, ty: *const u16, f: u32, lp: u32) -> i32 {
     enum_names(h, &unsafe { Name::w(ty) }, ty as u32, f, lp, true)
 }
+
+/// EnumResourceLanguagesA/W(h, type, name, proc, lparam): proc(h, type,
+/// name, language, lparam) for each language of the resource until it
+/// returns FALSE.
+fn enum_langs(h: u32, ty: &Name, name: &Name, ty_arg: u32, name_arg: u32, f: u32, lp: u32) -> i32 {
+    let Some((r, _)) = root(h) else { return fail(err::RESOURCE_DATA_NOT_FOUND, FALSE) };
+    let Some(t) = lookup(r, 0, ty).filter(|t| t & 0x8000_0000 != 0) else {
+        return fail(err::RESOURCE_TYPE_NOT_FOUND, FALSE);
+    };
+    let Some(n) = lookup(r, t & 0x7fff_ffff, name).filter(|n| n & 0x8000_0000 != 0) else {
+        return fail(err::RESOURCE_NAME_NOT_FOUND, FALSE);
+    };
+    for (lang, _) in entries(r, n & 0x7fff_ffff) {
+        let Name::Id(lang) = lang else { continue };
+        let r = unsafe {
+            let p: extern "stdcall" fn(u32, u32, u32, u16, u32) -> i32 = core::mem::transmute(f);
+            p(h, ty_arg, name_arg, lang, lp)
+        };
+        if r == 0 {
+            break;
+        }
+    }
+    TRUE
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn EnumResourceLanguagesA(h: u32, ty: *const u8, name: *const u8, f: u32, lp: u32) -> i32 {
+    enum_langs(h, &unsafe { Name::a(ty) }, &unsafe { Name::a(name) }, ty as u32, name as u32, f, lp)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn EnumResourceLanguagesW(h: u32, ty: *const u16, name: *const u16, f: u32, lp: u32) -> i32 {
+    enum_langs(h, &unsafe { Name::w(ty) }, &unsafe { Name::w(name) }, ty as u32, name as u32, f, lp)
+}
