@@ -84,6 +84,15 @@ pub trait Host {
     fn exists(&mut self, path: &str) -> bool;
     /// A file's version resource (FileVersion as major<<48|...).
     fn file_version(&mut self, path: &str) -> Option<u64>;
+    /// A directory's entries: (name, is a directory, size). Searches
+    /// that look below a directory (DrLocator depths) use it.
+    fn list_dir(&mut self, _path: &str) -> Vec<(String, bool, u64)> {
+        Vec::new()
+    }
+    /// The fixed drives' roots ("C:\\"), for searches without a drive.
+    fn fixed_drives(&mut self) -> Vec<String> {
+        Vec::new()
+    }
 
     fn reg_get(&mut self, root: u32, key: &str, name: &str) -> Option<RegVal>;
     /// Value names, or (subkeys = true) subkey names, of a key.

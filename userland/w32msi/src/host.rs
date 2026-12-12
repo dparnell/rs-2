@@ -284,6 +284,19 @@ impl Host for Win32Host {
         file_version(path).map(|(v, _)| v)
     }
 
+    fn list_dir(&mut self, path: &str) -> Vec<(String, bool, u64)> {
+        list_dir(path)
+    }
+
+    fn fixed_drives(&mut self) -> Vec<String> {
+        let mask = unsafe { GetLogicalDrives() };
+        (2..26u8)
+            .filter(|n| mask & 1 << n != 0)
+            .map(|n| format!("{}:\\", (b'A' + n) as char))
+            .filter(|r| unsafe { GetDriveTypeW(wz(r).as_ptr()) } == 3)
+            .collect()
+    }
+
     fn reg_get(&mut self, root: u32, key: &str, name: &str) -> Option<RegVal> {
         reg_get(root, key, name)
     }

@@ -125,12 +125,6 @@ unsafe extern "stdcall" {
     fn GetWindowLongW(h: u32, i: i32) -> u32;
     #[link_name = "W32USER.SetWindowLongW"]
     fn SetWindowLongW(h: u32, i: i32, v: u32) -> u32;
-    #[link_name = "W32KERN.FindFirstFileW"]
-    fn FindFirstFileW(name: *const u16, fd: *mut [u16; 300]) -> u32;
-    #[link_name = "W32KERN.FindNextFileW"]
-    fn FindNextFileW(h: u32, fd: *mut [u16; 300]) -> i32;
-    #[link_name = "W32KERN.FindClose"]
-    fn FindClose(h: u32) -> i32;
 }
 
 const WM_CLOSE: u32 = 0x10;
@@ -650,25 +644,39 @@ fn set_feature(sid: u32, f: &str, on: bool) {
     });
 }
 
-fn subdirs(path: &str) -> Vec<String> {
+/// The drives a VolumeSelectCombo lists ("C:\\"...): its attributes
+/// pick the kinds (msidbControlAttributesRemovableVolume 0x10000, Fixed
+/// 0x20000, Remote 0x40000, CDROM 0x80000, RAMDisk 0x100000, Floppy
+/// 0x200000); none of them: fixed drives.
+fn volumes(attr: u32) -> Vec<String> {
+    let kinds = if attr & 0x3f_0000 == 0 { 0x2_0000 } else { attr & 0x3f_0000 };
+    let mask = unsafe { GetLogicalDrives() };
     let mut out = Vec::new();
-    let pat = format!("{}\\*", path.trim_end_matches('\\'));
-    let mut fd = [0u16; 300];
-    let h = unsafe { FindFirstFileW(wz(&pat).as_ptr(), &mut fd) };
-    if h == 0xffff_ffff {
-        return out;
-    }
-    loop {
-        let attrs = fd[0] as u32 | (fd[1] as u32) << 16;
-        let name = from_wbuf(&fd[22..282]);
-        if attrs & 0x10 != 0 && name != "." && name != ".." {
-            out.push(name);
+    for n in 0..26u32 {
+        if mask & 1 << n == 0 {
+            continue;
         }
-        if unsafe { FindNextFileW(h, &mut fd) } == 0 {
-            break;
+        let root = format!("{}:\\", (b'A' + n as u8) as char);
+        // DRIVE_REMOVABLE 2, FIXED 3, REMOTE 4, CDROM 5, RAMDISK 6;
+        // A: and B: are the floppies.
+        let bit = match unsafe { GetDriveTypeW(wz(&root).as_ptr()) } {
+            2 if n < 2 => 0x20_0000,
+            2 => 0x1_0000,
+            3 => 0x2_0000,
+            4 => 0x4_0000,
+            5 => 0x8_0000,
+            6 => 0x10_0000,
+            _ => 0,
+        };
+        if kinds & bit != 0 {
+            out.push(root);
         }
     }
-    unsafe { FindClose(h) };
+    out
+}
+
+fn subdirs(path: &str) -> Vec<String> {
+    let mut out: Vec<String> = list_dir(path).into_iter().filter(|e| e.1).map(|e| e.0).collect();
     out.sort();
     out
 }
@@ -1031,7 +1039,27 @@ fn refresh(sid: u32, host: &mut Win32Host, p: *mut Dlg) {
                 }
                 dl(p).ctls[i].values = names;
             }
-            "DirectoryCombo" | "VolumeSelectCombo" => unsafe {
+            "VolumeSelectCombo" => unsafe {
+                let v = dir_value(sid, &prop);
+                let vols = volumes(dl(p).ctls[i].attr);
+                SendMessageW(hwnd, CB_RESETCONTENT, 0, 0);
+                for d in &vols {
+                    SendMessageW(hwnd, CB_ADDSTRING, 0, wz(d).as_ptr() as u32);
+                }
+                let sel = vols.iter().position(|d| v.len() >= 2 && d[..2].eq_ignore_ascii_case(&v[..2]));
+                match sel {
+                    Some(k) => SendMessageW(hwnd, CB_SETCURSEL, k as u32, 0),
+                    // No drive chosen yet: the first, and the property says so.
+                    None if !vols.is_empty() && !prop.is_empty() => {
+                        SendMessageW(hwnd, CB_SETCURSEL, 0, 0);
+                        set_quiet(sid, host, &prop, &vols[0], false);
+                        0
+                    }
+                    None => 0,
+                };
+                dl(p).ctls[i].values = vols;
+            },
+            "DirectoryCombo" => unsafe {
                 let v = dir_value(sid, &prop);
                 SendMessageW(hwnd, CB_RESETCONTENT, 0, 0);
                 SendMessageW(hwnd, CB_ADDSTRING, 0, wz(&v).as_ptr() as u32);
@@ -1196,8 +1224,8 @@ fn control_changed(sid: u32, host: &mut Win32Host, p: *mut Dlg, i: usize, code: 
             }
             false
         }
-        "ListBox" | "ComboBox" | "ListView" if code == 1 => {
-            let (h, combo) = (dl(p).ctls[i].hwnd, ty == "ComboBox");
+        "ListBox" | "ComboBox" | "ListView" | "VolumeSelectCombo" if code == 1 => {
+            let (h, combo) = (dl(p).ctls[i].hwnd, ty == "ComboBox" || ty == "VolumeSelectCombo");
             let sel = unsafe { SendMessageW(h, if combo { CB_GETCURSEL } else { LB_GETCURSEL }, 0, 0) } as usize;
             let v = dl(p).ctls[i].values.get(sel).cloned();
             if let (Some(v), false) = (v, prop.is_empty()) {

@@ -106,8 +106,8 @@ pub fn standard(se: &mut Session, host: &mut dyn Host, name: &str) -> Option<Ste
             }
             ERROR_SUCCESS
         }
-        "SetODBCFolders" | "MigrateFeatureStates" | "AllocateRegistrySpace" | "IsolateComponents" | "ResolveSource" | "ScheduleReboot" | "ForceReboot" | "RMCCPSearch"
-        | "CCPSearch" | "DisableRollback" | "InstallAdminPackage" | "InstallSFPCatalogFile" | "InstallExecute" | "InstallExecuteAgain" | "BindImage" | "PatchFiles"
+        "SetODBCFolders" | "MigrateFeatureStates" | "AllocateRegistrySpace" | "IsolateComponents" | "ResolveSource" | "ScheduleReboot" | "ForceReboot"
+        | "DisableRollback" | "InstallAdminPackage" | "InstallSFPCatalogFile" | "InstallExecute" | "InstallExecuteAgain" | "BindImage" | "PatchFiles"
         | "MoveFiles" | "RemoveDuplicateFiles" | "RegisterUser" | "UnpublishComponents" | "UnpublishFeatures" | "PublishComponents" | "MsiPublishAssemblies"
         | "MsiUnpublishAssemblies" | "RegisterClassInfo" | "UnregisterClassInfo" | "RegisterProgIdInfo" | "UnregisterProgIdInfo" | "RegisterExtensionInfo"
         | "UnregisterExtensionInfo" | "RegisterMIMEInfo" | "UnregisterMIMEInfo" | "RegisterTypeLibraries" | "UnregisterTypeLibraries" | "RegisterComPlus"
@@ -117,6 +117,8 @@ pub fn standard(se: &mut Session, host: &mut dyn Host, name: &str) -> Option<Ste
             ERROR_SUCCESS
         }
         "UnregisterProduct" => unregister_product(se, host),
+        "CCPSearch" => ccp_search(se, host, false),
+        "RMCCPSearch" => ccp_search(se, host, true),
         _ => {
             host.log(&format!("{}: unknown action", name));
             ERROR_FUNCTION_NOT_CALLED
@@ -175,59 +177,226 @@ fn root_of(se: &Session, r: i32) -> u32 {
 fn app_search(se: &mut Session, host: &mut dyn Host) -> u32 {
     let rows: Vec<(String, String)> = se.db.rows("AppSearch").map(|r| (r.s("Property").to_string(), r.s("Signature_").to_string())).collect();
     for (prop, sig) in rows {
-        let mut found: Option<String> = None;
-        if let Some(r) = se.db.rows("RegLocator").find(|r| r.s("Signature_") == sig) {
-            let (root, key, name, ty) = (root_of(se, r.int("Root").unwrap_or(2)), r.s("Key").to_string(), r.s("Name").to_string(), r.int("Type").unwrap_or(0));
-            let key = se.format(Some(&*host), &key);
-            let name = se.format(Some(&*host), &name);
-            if let Some(v) = host.reg_get(root, &key, &name) {
-                let t = v.text();
-                found = match ty & 0xf {
-                    // Raw: the value as text, #-prefixed numbers.
-                    2 => Some(t),
-                    // A directory or file path: it must exist.
-                    0 | 1 => {
-                        let p = if ty & 0xf == 0 { dir_path(&t) } else { t };
-                        if host.exists(&p) { Some(p) } else { None }
-                    }
-                    _ => Some(t),
-                };
-            }
-        } else if let Some(r) = se.db.rows("CompLocator").find(|r| r.s("Signature_") == sig) {
-            let id = r.s("ComponentId").to_string();
-            let path = host.reg_enum(HKLM, PRODUCTS, true).into_iter().find_map(|p| host.reg_get(HKLM, &format!("{}\\{}\\ComponentIds", PRODUCTS, p), &id));
-            found = path.map(|v| v.text());
-        } else if let Some(r) = se.db.rows("IniLocator").find(|r| r.s("Signature_") == sig) {
-            let file = format!("{}{}", se.get("WindowsFolder"), long_name(r.s("FileName")));
-            if let Some(d) = host.read_file(&file) {
-                let text: String = d.iter().map(|&b| b as char).collect();
-                let (sec, key) = (r.s("Section").to_lowercase(), r.s("Key").to_lowercase());
-                let mut cur = String::new();
-                for l in text.lines() {
-                    let l = l.trim();
-                    if l.starts_with('[') {
-                        cur = l.trim_matches(|c| c == '[' || c == ']').to_lowercase();
-                    } else if cur == sec {
-                        if let Some((k, v)) = l.split_once('=') {
-                            if k.trim().to_lowercase() == key {
-                                found = Some(v.trim().to_string());
-                            }
-                        }
-                    }
-                }
-            }
-        } else if let Some(r) = se.db.rows("DrLocator").find(|r| r.s("Signature_") == sig) {
-            let p = se.format(Some(&*host), r.s("Path"));
-            if !p.is_empty() && host.exists(&dir_path(&p)) {
-                found = Some(dir_path(&p));
-            }
-        }
-        if let Some(v) = found {
+        if let Some(v) = locate(se, host, &sig, 0) {
             host.log(&format!("AppSearch: Property: {}, Signature: {}, value {}", prop, sig, v));
             se.set(&prop, &v);
         }
     }
     ERROR_SUCCESS
+}
+
+/// CCPSearch (RMCCPSearch: `removable`): is a qualifying product for an
+/// upgrade there? CCP_Success = 1 if one of the CCPSearch table's
+/// signatures is found. CCPSearch looks where the locators say on this
+/// machine; RMCCPSearch only below the drive the user picked (CCP_DRIVE,
+/// the locators whose parent it is).
+fn ccp_search(se: &mut Session, host: &mut dyn Host, removable: bool) -> u32 {
+    let sigs: Vec<String> = se.db.rows("CCPSearch").map(|r| r.s("Signature_").to_string()).collect();
+    for sig in sigs {
+        let v = if removable {
+            let drive = se.get("CCP_DRIVE");
+            if drive.is_empty() {
+                break;
+            }
+            let rows: Vec<(String, u32)> = se.db.rows("DrLocator").filter(|r| r.s("Signature_") == sig && r.s("Parent") == "CCP_DRIVE").map(|r| (r.s("Path").to_string(), r.int("Depth").unwrap_or(0) as u32)).collect();
+            rows.into_iter().find_map(|(path, depth)| {
+                let path = se.format(Some(&*host), &path);
+                let dir = format!("{}{}", dir_path(&drive), path.trim_start_matches('\\'));
+                find_below(se, host, &sig, &dir_path(&dir), depth)
+            })
+        } else {
+            locate(se, host, &sig, 0)
+        };
+        if let Some(v) = v {
+            host.log(&format!("{}: found {} at {}", if removable { "RMCCPSearch" } else { "CCPSearch" }, sig, v));
+            se.set("CCP_Success", "1");
+            return ERROR_SUCCESS;
+        }
+    }
+    host.log(&format!("{}: no qualifying product found", if removable { "RMCCPSearch" } else { "CCPSearch" }));
+    ERROR_SUCCESS
+}
+
+/// Parse "8.9.9999" as a file version (missing parts 0).
+fn parse_version(v: &str) -> Option<u64> {
+    let mut n = 0u64;
+    let mut parts = 0;
+    for p in v.trim().split('.') {
+        if parts == 4 {
+            return None;
+        }
+        n = n << 16 | p.trim().parse::<u16>().ok()? as u64;
+        parts += 1;
+    }
+    Some(n << (16 * (4 - parts)))
+}
+
+/// Does a file match a Signature table row (versions and sizes; dates and
+/// languages are not checked)?
+fn matches(se: &Session, host: &mut dyn Host, sig: &str, path: &str, size: Option<u64>) -> bool {
+    let Some(r) = se.db.rows("Signature").find(|r| r.s("Signature") == sig) else { return false };
+    let (minv, maxv) = (r.s("MinVersion").to_string(), r.s("MaxVersion").to_string());
+    let (mins, maxs) = (r.int("MinSize"), r.int("MaxSize"));
+    if let Some(size) = size {
+        if mins.map_or(false, |m| size < m as u32 as u64) || maxs.map_or(false, |m| size > m as u32 as u64) {
+            return false;
+        }
+    }
+    if !minv.is_empty() || !maxv.is_empty() {
+        let Some(v) = host.file_version(path) else { return false };
+        if parse_version(&minv).map_or(false, |m| v < m) || parse_version(&maxv).map_or(false, |m| v > m) {
+            return false;
+        }
+    }
+    true
+}
+
+/// The Signature table's file name of a signature (None: a directory
+/// signature).
+fn sig_file(se: &Session, sig: &str) -> Option<String> {
+    se.db.rows("Signature").find(|r| r.s("Signature") == sig).map(|r| long_name(r.s("FileName")).to_string())
+}
+
+/// Look for a signature in a directory (`dir` ends in \\) and `depth`
+/// levels of subdirectories: a file signature's file path, or for a
+/// directory signature the directory.
+fn find_below(se: &Session, host: &mut dyn Host, sig: &str, dir: &str, depth: u32) -> Option<String> {
+    let file = sig_file(se, sig);
+    let mut todo = alloc::vec![(dir.to_string(), 0u32)];
+    let mut seen = 0usize;
+    while let Some((d, lvl)) = todo.pop() {
+        seen += 1;
+        if seen > 20_000 {
+            break;
+        }
+        let entries = host.list_dir(&d);
+        match &file {
+            Some(f) => {
+                if let Some((n, _, size)) = entries.iter().find(|e| !e.1 && e.0.eq_ignore_ascii_case(f)) {
+                    let p = format!("{}{}", d, n);
+                    if matches(se, host, sig, &p, Some(*size)) {
+                        return Some(p);
+                    }
+                }
+                // Without a listing (a host that has none): the file itself.
+                if entries.is_empty() && lvl == 0 {
+                    let p = format!("{}{}", d, f);
+                    if host.exists(&p) && matches(se, host, sig, &p, None) {
+                        return Some(p);
+                    }
+                }
+            }
+            None => {
+                if host.exists(&d) {
+                    return Some(d);
+                }
+            }
+        }
+        if lvl < depth {
+            for (n, isdir, _) in entries.iter().rev() {
+                if *isdir && n != "." && n != ".." {
+                    todo.push((format!("{}{}\\", d, n), lvl + 1));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Find a signature through its locators (RegLocator, CompLocator,
+/// IniLocator, DrLocator, in that order): the file's path for a file
+/// signature (the Signature table), else the directory or value.
+/// `nest` guards DrLocator parent chains.
+fn locate(se: &Session, host: &mut dyn Host, sig: &str, nest: u32) -> Option<String> {
+    if nest > 8 {
+        return None;
+    }
+    let is_file = sig_file(se, sig).is_some();
+    // A path a locator gave: for a file signature a directory to look in
+    // (or, `file`, the file itself).
+    let check = |host: &mut dyn Host, p: String, file: bool| -> Option<String> {
+        if !is_file {
+            return if host.exists(&p) { Some(p) } else { None };
+        }
+        if file {
+            return if host.exists(&p) && matches(se, host, sig, &p, None) { Some(p) } else { None };
+        }
+        find_below(se, host, sig, &dir_path(&p), 0)
+    };
+    let regs: Vec<(u32, String, String, i32)> = se.db.rows("RegLocator").filter(|r| r.s("Signature_") == sig).map(|r| (root_of(se, r.int("Root").unwrap_or(2)), r.s("Key").to_string(), r.s("Name").to_string(), r.int("Type").unwrap_or(0))).collect();
+    for (root, key, name, ty) in regs {
+        let key = se.format(Some(&*host), &key);
+        let name = se.format(Some(&*host), &name);
+        let Some(v) = host.reg_get(root, &key, &name) else { continue };
+        let t = v.text();
+        let found = match ty & 0xf {
+            // Raw: the value as text, #-prefixed numbers.
+            2 => Some(t),
+            // A directory.
+            0 => {
+                if is_file { check(host, t, false) } else { check(host, dir_path(&t), false) }
+            }
+            // A file path.
+            1 => check(host, t, true),
+            _ => Some(t),
+        };
+        if found.is_some() {
+            return found;
+        }
+    }
+    let comps: Vec<String> = se.db.rows("CompLocator").filter(|r| r.s("Signature_") == sig).map(|r| r.s("ComponentId").to_string()).collect();
+    for id in comps {
+        let path = host.reg_enum(HKLM, PRODUCTS, true).into_iter().find_map(|p| host.reg_get(HKLM, &format!("{}\\{}\\ComponentIds", PRODUCTS, p), &id));
+        if let Some(v) = path {
+            return Some(v.text());
+        }
+    }
+    let inis: Vec<(String, String, String)> = se.db.rows("IniLocator").filter(|r| r.s("Signature_") == sig).map(|r| (long_name(r.s("FileName")).to_string(), r.s("Section").to_lowercase(), r.s("Key").to_lowercase())).collect();
+    for (file, sec, key) in inis {
+        let file = format!("{}{}", se.get("WindowsFolder"), file);
+        let Some(d) = host.read_file(&file) else { continue };
+        let text: String = d.iter().map(|&b| b as char).collect();
+        let mut cur = String::new();
+        for l in text.lines() {
+            let l = l.trim();
+            if l.starts_with('[') {
+                cur = l.trim_matches(|c| c == '[' || c == ']').to_lowercase();
+            } else if cur == sec {
+                if let Some((k, v)) = l.split_once('=') {
+                    if k.trim().to_lowercase() == key {
+                        return Some(v.trim().to_string());
+                    }
+                }
+            }
+        }
+    }
+    let drs: Vec<(String, String, u32)> = se.db.rows("DrLocator").filter(|r| r.s("Signature_") == sig).map(|r| (r.s("Parent").to_string(), r.s("Path").to_string(), r.int("Depth").unwrap_or(0) as u32)).collect();
+    for (parent, path, depth) in drs {
+        let path = se.format(Some(&*host), &path);
+        let bases: Vec<String> = if !parent.is_empty() {
+            // The parent signature's directory (a file's: where it is).
+            match locate(se, host, &parent, nest + 1) {
+                Some(p) if sig_file(se, &parent).is_some() => alloc::vec![p.rsplit_once('\\').map(|(d, _)| dir_path(d)).unwrap_or_default()],
+                Some(p) => alloc::vec![dir_path(&p)],
+                None => continue,
+            }
+        } else if path.len() >= 2 && (path.as_bytes()[1] == b':' || path.starts_with("\\\\")) {
+            alloc::vec![String::new()]
+        } else {
+            // No drive: every fixed drive.
+            host.fixed_drives()
+        };
+        for b in bases {
+            let dir = if path.is_empty() { b } else if b.is_empty() { path.clone() } else { format!("{}{}", b, path.trim_start_matches('\\')) };
+            if dir.is_empty() {
+                continue;
+            }
+            if let Some(v) = find_below(se, host, sig, &dir_path(&dir), depth) {
+                return Some(v);
+            }
+        }
+    }
+    None
 }
 
 /// The products installed with an upgrade code.

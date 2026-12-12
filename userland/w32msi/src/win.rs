@@ -22,6 +22,16 @@ unsafe extern "stdcall" {
     pub fn RemoveDirectoryA(name: *const u8) -> i32;
     #[link_name = "W32KERN.GetFileAttributesW"]
     pub fn GetFileAttributesW(name: *const u16) -> u32;
+    #[link_name = "W32KERN.FindFirstFileW"]
+    pub fn FindFirstFileW(name: *const u16, fd: *mut [u16; 300]) -> u32;
+    #[link_name = "W32KERN.FindNextFileW"]
+    pub fn FindNextFileW(h: u32, fd: *mut [u16; 300]) -> i32;
+    #[link_name = "W32KERN.FindClose"]
+    pub fn FindClose(h: u32) -> i32;
+    #[link_name = "W32KERN.GetLogicalDrives"]
+    pub fn GetLogicalDrives() -> u32;
+    #[link_name = "W32KERN.GetDriveTypeW"]
+    pub fn GetDriveTypeW(root: *const u16) -> u32;
     #[link_name = "W32KERN.SetFileAttributesA"]
     pub fn SetFileAttributesA(name: *const u8, a: u32) -> i32;
     #[link_name = "W32KERN.CopyFileA"]
@@ -147,4 +157,30 @@ pub unsafe fn from_a(p: *const u8) -> Option<alloc::string::String> {
 pub fn from_wbuf(b: &[u16]) -> alloc::string::String {
     let n = b.iter().position(|&c| c == 0).unwrap_or(b.len());
     alloc::string::String::from_utf16_lossy(&b[..n])
+}
+
+/// A directory's entries but . and ..: (name, is a directory, size).
+pub fn list_dir(path: &str) -> alloc::vec::Vec<(alloc::string::String, bool, u64)> {
+    let mut out = alloc::vec::Vec::new();
+    let pat = alloc::format!("{}\\*", path.trim_end_matches('\\'));
+    let mut fd = [0u16; 300];
+    let h = unsafe { FindFirstFileW(wz(&pat).as_ptr(), &mut fd) };
+    if h == 0xffff_ffff {
+        return out;
+    }
+    loop {
+        // WIN32_FIND_DATAW: attributes, 3 times, size high and low, 2
+        // reserved, the name.
+        let attrs = fd[0] as u32 | (fd[1] as u32) << 16;
+        let size = ((fd[14] as u64 | (fd[15] as u64) << 16) << 32) | (fd[16] as u64 | (fd[17] as u64) << 16);
+        let name = from_wbuf(&fd[22..282]);
+        if name != "." && name != ".." {
+            out.push((name, attrs & 0x10 != 0, size));
+        }
+        if unsafe { FindNextFileW(h, &mut fd) } == 0 {
+            break;
+        }
+    }
+    unsafe { FindClose(h) };
+    out
 }
