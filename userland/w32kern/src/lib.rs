@@ -52,6 +52,7 @@ mod process;
 mod profile;
 mod res;
 mod shared;
+mod shortname;
 mod sync;
 mod text;
 mod time;

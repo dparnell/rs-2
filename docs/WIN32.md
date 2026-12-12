@@ -1724,6 +1724,29 @@ replaces was, as Windows Installer does, not at its own HCentering and
 VCentering: Delphi 7's CustomerInformation (the serial number page) has
 HCentering 0.
 
+Upgrade editions check for a qualifying product. CCPSearch looks for
+each CCPSearch table signature through its locators: RegLocator,
+CompLocator, IniLocator and DrLocator. A DrLocator path without a drive
+is tried on every fixed drive, `Depth` levels down. A file signature
+(the Signature table) must match the file's version and size, but not
+its date or language. When a signature is found, CCP_Success is 1.
+RMCCPSearch searches only below the drive picked in the dialog's
+VolumeSelectCombo (CCP_DRIVE), which lists the drive kinds its control
+attributes name. AppSearch uses the same locators. Office 2000's upgrade
+key passes once Office 97 (the user's own) is installed: CCPSearch
+finds its MSO97.DLL.
+
+Windows gives a long name a short one (PROGRA~1). HPFS and JFS keep no
+second name, so W32KERN builds the short name from the directory as it
+is now: the first six usable characters of the name, then ~N, then the
+first three of the extension. N counts the directory's earlier long
+names that start the same way. GetShortPathName and GetLongPathName
+convert between the two forms. Every path a program passes goes through
+`os2_path`, which turns a short name that does not exist as written
+back into the long one (shortname.rs). Programs from the 8.3 days
+depend on this: Office 2000's OPC custom action hex-encodes a file name
+from GetShortPathNameA into a 36-byte buffer.
+
 ### Polite stubs
 
 W32STUB.DLL exports a stub for each of 11,328 functions of the Windows

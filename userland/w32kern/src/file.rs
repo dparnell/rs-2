@@ -36,14 +36,14 @@ fn win_attr(a: u32) -> u32 {
     if a == 0 { FILE_ATTRIBUTE_NORMAL } else { a }
 }
 
-/// A path for OS/2: '/' becomes '\', and a trailing '\' of a directory
-/// (not a root) goes.
+/// A path for OS/2: '/' becomes '\', a trailing '\' of a directory
+/// (not a root) goes, and short names (PROGRA~1) become their long ones.
 pub fn os2_path(p: &[u8]) -> Vec<u8> {
     let mut v: Vec<u8> = p.iter().map(|&c| if c == b'/' { b'\\' } else { c }).collect();
     while v.len() > 1 && v.ends_with(b"\\") && !(v.len() == 3 && v[1] == b':') {
         v.pop();
     }
-    etc_alias(v)
+    etc_alias(crate::shortname::expand(v))
 }
 
 /// Windows' TCP/IP files (services, hosts, protocol, networks) are in
@@ -804,14 +804,54 @@ pub unsafe extern "stdcall" fn GetFullPathNameW(name: *const u16, size: u32, buf
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn GetShortPathNameA(long: *const u8, buf: *mut u8, size: u32) -> u32 {
-    let s = unsafe { cstr(long) }.to_vec();
-    unsafe { put_str(&s, buf, size) }
+    if long.is_null() {
+        return fail(err::INVALID_PARAMETER, 0);
+    }
+    let p: Vec<u8> = unsafe { cstr(long) }.iter().map(|&c| if c == b'/' { b'\\' } else { c }).collect();
+    match crate::shortname::shorten(&p) {
+        Some(s) => unsafe { put_str(&s, buf, size) },
+        None => fail(err::FILE_NOT_FOUND, 0),
+    }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn GetLongPathNameA(short: *const u8, buf: *mut u8, size: u32) -> u32 {
-    let s = unsafe { cstr(short) }.to_vec();
-    unsafe { put_str(&s, buf, size) }
+    if short.is_null() {
+        return fail(err::INVALID_PARAMETER, 0);
+    }
+    let p: Vec<u8> = unsafe { cstr(short) }.iter().map(|&c| if c == b'/' { b'\\' } else { c }).collect();
+    match crate::shortname::lengthen(&p) {
+        Some(s) => unsafe { put_str(&s, buf, size) },
+        None => fail(err::FILE_NOT_FOUND, 0),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn GetShortPathNameW(long: *const u16, buf: *mut u16, size: u32) -> u32 {
+    if long.is_null() {
+        return fail(err::INVALID_PARAMETER, 0);
+    }
+    let a = z(&from_wide(unsafe { wstr(long) }));
+    let mut out = [0u8; 1024];
+    let n = unsafe { GetShortPathNameA(a.as_ptr(), out.as_mut_ptr(), out.len() as u32) } as usize;
+    if n == 0 || n >= out.len() {
+        return 0;
+    }
+    unsafe { put_wstr(&to_wide(&out[..n]), buf, size) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn GetLongPathNameW(short: *const u16, buf: *mut u16, size: u32) -> u32 {
+    if short.is_null() {
+        return fail(err::INVALID_PARAMETER, 0);
+    }
+    let a = z(&from_wide(unsafe { wstr(short) }));
+    let mut out = [0u8; 1024];
+    let n = unsafe { GetLongPathNameA(a.as_ptr(), out.as_mut_ptr(), out.len() as u32) } as usize;
+    if n == 0 || n >= out.len() {
+        return 0;
+    }
+    unsafe { put_wstr(&to_wide(&out[..n]), buf, size) }
 }
 
 #[unsafe(no_mangle)]
