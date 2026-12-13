@@ -480,3 +480,58 @@ pub unsafe extern "stdcall" fn RegSetValueW(a0: u32, a1: u32, a2: u32, a3: u32, 
 pub unsafe extern "stdcall" fn RegQueryInfoKeyW(a0: u32, a1: u32, a2: u32, a3: u32, a4: u32, a5: u32, a6: u32, a7: u32, a8: u32, a9: u32, a10: u32, a11: u32) -> u32 {
     unsafe { r_RegQueryInfoKeyW(a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11) }
 }
+
+// ---- Hive files: rs2's registry is one store with no hive files to
+// load, save or replace; Windows refuses these without
+// SeBackupPrivilege/SeRestorePrivilege, so they fail as it does then
+// (ERROR_PRIVILEGE_NOT_HELD) ----
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn RegLoadKeyA(_key: u32, _sub: u32, _file: u32) -> u32 {
+    1314
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn RegLoadKeyW(_key: u32, _sub: u32, _file: u32) -> u32 {
+    1314
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn RegUnLoadKeyA(_key: u32, _sub: u32) -> u32 {
+    1314
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn RegUnLoadKeyW(_key: u32, _sub: u32) -> u32 {
+    1314
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn RegSaveKeyA(_key: u32, _file: u32, _sa: u32) -> u32 {
+    1314
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn RegSaveKeyW(_key: u32, _file: u32, _sa: u32) -> u32 {
+    1314
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn RegRestoreKeyA(_key: u32, _file: u32, _flags: u32) -> u32 {
+    1314
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn RegRestoreKeyW(_key: u32, _file: u32, _flags: u32) -> u32 {
+    1314
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn RegReplaceKeyA(_key: u32, _sub: u32, _new: u32, _old: u32) -> u32 {
+    1314
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn RegReplaceKeyW(_key: u32, _sub: u32, _new: u32, _old: u32) -> u32 {
+    1314
+}

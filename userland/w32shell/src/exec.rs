@@ -512,3 +512,24 @@ pub unsafe extern "stdcall" fn ShellAboutW(h: u32, app: *const u16, other: *cons
     let o = z(&narrow(&wstr(other)));
     unsafe { ShellAboutA(h, a.as_ptr(), o.as_ptr(), icon) }
 }
+
+unsafe extern "stdcall" {
+    #[link_name = "W32USER.LoadIconA"]
+    fn LoadIconA(inst: u32, name: u32) -> u32;
+}
+
+/// ExtractAssociatedIcon: ExtractIcon finds no icon in a file here, so
+/// Windows' last resort, the standard application icon (index 0).
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn ExtractAssociatedIconA(_hinst: u32, _path: *mut u8, index: *mut u16) -> u32 {
+    if !index.is_null() {
+        unsafe { *index = 0 };
+    }
+    // IDI_APPLICATION
+    unsafe { LoadIconA(0, 32512) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn ExtractAssociatedIconW(hinst: u32, path: *mut u16, index: *mut u16) -> u32 {
+    unsafe { ExtractAssociatedIconA(hinst, path as *mut u8, index) }
+}

@@ -797,3 +797,54 @@ pub unsafe extern "stdcall" fn IsWow64Process(_h: u32, out: *mut i32) -> i32 {
     unsafe { *out = 0 };
     1
 }
+
+/// SetComputerName: Windows takes the new name at the next start; rs2's
+/// is HOSTNAME, set in CONFIG.SYS, so the name is checked and not kept.
+fn computer_name_ok(n: &[u8]) -> bool {
+    !n.is_empty() && n.len() <= 15 && n.iter().all(|&c| c.is_ascii_alphanumeric() || b"!@#$%^&')(.-_{}~".contains(&c))
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn SetComputerNameA(name: *const u8) -> i32 {
+    if name.is_null() || !computer_name_ok(unsafe { crate::cstr(name) }) {
+        return fail(err::INVALID_PARAMETER, FALSE);
+    }
+    TRUE
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn SetComputerNameW(name: *const u16) -> i32 {
+    if name.is_null() || !computer_name_ok(&crate::text::from_wide(unsafe { crate::wstr(name) })) {
+        return fail(err::INVALID_PARAMETER, FALSE);
+    }
+    TRUE
+}
+
+/// FatalAppExit: the message in a box (W32USER's MessageBox), then the
+/// process ends.
+fn fatal_app_exit(msg: &[u8]) -> ! {
+    crate::trace(&[&b"w32: FatalAppExit: "[..], msg].concat());
+    let mut hm = 0;
+    let mut f = [0u8; 64];
+    let mut pfn = 0usize;
+    if unsafe { os2::DosLoadModule(f.as_mut_ptr(), 64, b"W32USER\0".as_ptr(), &mut hm) } == 0
+        && unsafe { os2::DosQueryProcAddr(hm, 0, b"MessageBoxA\0".as_ptr(), &mut pfn) } == 0
+    {
+        let m = crate::z(msg);
+        let box_: extern "stdcall" fn(u32, *const u8, *const u8, u32) -> i32 = unsafe { core::mem::transmute(pfn) };
+        // MB_OK | MB_ICONHAND | MB_SYSTEMMODAL
+        box_(0, m.as_ptr(), b"Fatal Application Exit\0".as_ptr(), 0x1010);
+    }
+    crate::process::ExitProcess(255)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn FatalAppExitA(_action: u32, msg: *const u8) {
+    fatal_app_exit(if msg.is_null() { b"" } else { unsafe { crate::cstr(msg) } })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn FatalAppExitW(_action: u32, msg: *const u16) {
+    let m = if msg.is_null() { Vec::new() } else { crate::text::from_wide(unsafe { crate::wstr(msg) }) };
+    fatal_app_exit(&m)
+}

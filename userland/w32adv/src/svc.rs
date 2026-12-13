@@ -145,3 +145,96 @@ pub extern "stdcall" fn StartServiceA(_h: u32, _n: u32, _args: u32) -> i32 {
 pub extern "stdcall" fn StartServiceW(_h: u32, _n: u32, _args: u32) -> i32 {
     fail(ERROR_INVALID_HANDLE, FALSE)
 }
+
+// ---- The rest of the manager's calls: no service exists, so a service
+// handle is always invalid and names are unknown ----
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn ChangeServiceConfigA(_h: u32, _ty: u32, _start: u32, _error: u32, _path: u32, _group: u32, _tag: u32, _deps: u32, _user: u32, _password: u32, _display: u32) -> i32 {
+    fail(ERROR_INVALID_HANDLE, FALSE)
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn ChangeServiceConfigW(_h: u32, _ty: u32, _start: u32, _error: u32, _path: u32, _group: u32, _tag: u32, _deps: u32, _user: u32, _password: u32, _display: u32) -> i32 {
+    fail(ERROR_INVALID_HANDLE, FALSE)
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn QueryServiceConfigA(_h: u32, _config: u32, _size: u32, _needed: u32) -> i32 {
+    fail(ERROR_INVALID_HANDLE, FALSE)
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn QueryServiceConfigW(_h: u32, _config: u32, _size: u32, _needed: u32) -> i32 {
+    fail(ERROR_INVALID_HANDLE, FALSE)
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn EnumDependentServicesA(_h: u32, _state: u32, _buf: u32, _size: u32, _needed: u32, _returned: u32) -> i32 {
+    fail(ERROR_INVALID_HANDLE, FALSE)
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn EnumDependentServicesW(_h: u32, _state: u32, _buf: u32, _size: u32, _needed: u32, _returned: u32) -> i32 {
+    fail(ERROR_INVALID_HANDLE, FALSE)
+}
+
+/// QUERY_SERVICE_LOCK_STATUS: the database is not locked.
+unsafe fn lock_status(manager: u32, status: *mut u32, size: u32, needed: *mut u32) -> i32 {
+    if manager != MANAGER {
+        return fail(ERROR_INVALID_HANDLE, FALSE);
+    }
+    // fIsLocked, lpLockOwner (an empty string after the struct), dwLockDuration.
+    let need = 12 + 4;
+    unsafe {
+        if !needed.is_null() {
+            *needed = need;
+        }
+        if status.is_null() || size < need {
+            // ERROR_INSUFFICIENT_BUFFER
+            return fail(122, FALSE);
+        }
+        *status = 0;
+        *status.add(1) = status.add(3) as u32;
+        *status.add(2) = 0;
+        *status.add(3) = 0;
+    }
+    TRUE
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn QueryServiceLockStatusA(manager: u32, status: *mut u32, size: u32, needed: *mut u32) -> i32 {
+    unsafe { lock_status(manager, status, size, needed) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn QueryServiceLockStatusW(manager: u32, status: *mut u32, size: u32, needed: *mut u32) -> i32 {
+    unsafe { lock_status(manager, status, size, needed) }
+}
+
+fn name_of(manager: u32) -> i32 {
+    if manager != MANAGER {
+        return fail(ERROR_INVALID_HANDLE, FALSE);
+    }
+    fail(ERROR_SERVICE_DOES_NOT_EXIST, FALSE)
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn GetServiceKeyNameA(manager: u32, _display: u32, _buf: u32, _cch: u32) -> i32 {
+    name_of(manager)
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn GetServiceKeyNameW(manager: u32, _display: u32, _buf: u32, _cch: u32) -> i32 {
+    name_of(manager)
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn GetServiceDisplayNameA(manager: u32, _name: u32, _buf: u32, _cch: u32) -> i32 {
+    name_of(manager)
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn GetServiceDisplayNameW(manager: u32, _name: u32, _buf: u32, _cch: u32) -> i32 {
+    name_of(manager)
+}

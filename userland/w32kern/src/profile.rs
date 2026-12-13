@@ -423,3 +423,106 @@ pub unsafe extern "stdcall" fn WriteProfileStringW(app: *const u16, key: *const 
     let (ap, k, v) = (a(app), a(key), a(value));
     unsafe { WriteProfileStringA(ptr(&ap), ptr(&k), ptr(&v)) }
 }
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn GetProfileSectionW(app: *const u16, buf: *mut u16, size: u32) -> u32 {
+    let f: Vec<u16> = crate::text::to_wide(b"WIN.INI\0");
+    unsafe { GetPrivateProfileSectionW(app, buf, size, f.as_ptr()) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn WriteProfileSectionA(app: *const u8, data: *const u8) -> i32 {
+    unsafe { WritePrivateProfileSectionA(app, data, WIN_INI.as_ptr() as *const u8) }
+}
+
+/// A double-NUL-terminated wide list as bytes.
+unsafe fn list_a(p: *const u16) -> Option<Vec<u8>> {
+    if p.is_null() {
+        return None;
+    }
+    let mut v = Vec::new();
+    let mut q = p;
+    loop {
+        let s = unsafe { crate::wstr(q) };
+        if s.is_empty() {
+            break;
+        }
+        v.extend_from_slice(&crate::text::from_wide(s));
+        v.push(0);
+        q = unsafe { q.add(s.len() + 1) };
+    }
+    v.push(0);
+    Some(v)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn WritePrivateProfileSectionW(app: *const u16, data: *const u16, file: *const u16) -> i32 {
+    let (ap, d, f) = (a(app), unsafe { list_a(data) }, a(file));
+    unsafe { WritePrivateProfileSectionA(ptr(&ap), ptr(&d), ptr(&f)) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn WriteProfileSectionW(app: *const u16, data: *const u16) -> i32 {
+    let (ap, d) = (a(app), unsafe { list_a(data) });
+    unsafe { WriteProfileSectionA(ptr(&ap), ptr(&d)) }
+}
+
+// ---- Structures: the bytes in hex and a checksum byte (their sum) ----
+
+const HEX: &[u8; 16] = b"0123456789ABCDEF";
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn WritePrivateProfileStructA(app: *const u8, key: *const u8, data: *const u8, size: u32, file: *const u8) -> i32 {
+    if data.is_null() {
+        // No data: the key goes.
+        return unsafe { WritePrivateProfileStringA(app, key, core::ptr::null(), file) };
+    }
+    let b = unsafe { core::slice::from_raw_parts(data, size as usize) };
+    let mut s = Vec::with_capacity(b.len() * 2 + 3);
+    let mut sum = 0u8;
+    for &c in b {
+        s.push(HEX[(c >> 4) as usize]);
+        s.push(HEX[(c & 15) as usize]);
+        sum = sum.wrapping_add(c);
+    }
+    s.push(HEX[(sum >> 4) as usize]);
+    s.push(HEX[(sum & 15) as usize]);
+    s.push(0);
+    unsafe { WritePrivateProfileStringA(app, key, s.as_ptr(), file) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn GetPrivateProfileStructA(app: *const u8, key: *const u8, data: *mut u8, size: u32, file: *const u8) -> i32 {
+    let want = size as usize * 2 + 2;
+    let mut s = alloc::vec![0u8; want + 8];
+    let n = unsafe { GetPrivateProfileStringA(app, key, b"\0".as_ptr(), s.as_mut_ptr(), s.len() as u32, file) } as usize;
+    if n != want {
+        return crate::fail(crate::err::INVALID_PARAMETER, FALSE);
+    }
+    let hex = |c: u8| (c as char).to_digit(16).map(|d| d as u8);
+    let mut bytes = Vec::with_capacity(size as usize + 1);
+    for pair in s[..n].chunks(2) {
+        let (Some(h), Some(l)) = (hex(pair[0]), hex(pair[1])) else { return crate::fail(crate::err::INVALID_PARAMETER, FALSE) };
+        bytes.push(h << 4 | l);
+    }
+    let sum = bytes[..size as usize].iter().fold(0u8, |a, &b| a.wrapping_add(b));
+    if sum != bytes[size as usize] {
+        return crate::fail(crate::err::INVALID_DATA, FALSE);
+    }
+    if !data.is_null() {
+        unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), data, size as usize) };
+    }
+    TRUE
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn WritePrivateProfileStructW(app: *const u16, key: *const u16, data: *const u8, size: u32, file: *const u16) -> i32 {
+    let (ap, k, f) = (a(app), a(key), a(file));
+    unsafe { WritePrivateProfileStructA(ptr(&ap), ptr(&k), data, size, ptr(&f)) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn GetPrivateProfileStructW(app: *const u16, key: *const u16, data: *mut u8, size: u32, file: *const u16) -> i32 {
+    let (ap, k, f) = (a(app), a(key), a(file));
+    unsafe { GetPrivateProfileStructA(ptr(&ap), ptr(&k), data, size, ptr(&f)) }
+}

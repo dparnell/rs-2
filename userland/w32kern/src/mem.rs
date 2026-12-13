@@ -731,3 +731,20 @@ pub unsafe extern "stdcall" fn GlobalMemoryStatus(m: *mut u32) {
     }
     let _ = (HEAP_NO_SERIALIZE, PAG_COMMIT);
 }
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn IsBadStringPtrW(a: u32, max: u32) -> i32 {
+    let mut p = a;
+    let mut n = 0;
+    while n < max {
+        if !accessible(p, 2, PAG_READ) {
+            return TRUE;
+        }
+        if unsafe { (p as *const u16).read_unaligned() } == 0 {
+            return FALSE;
+        }
+        p += 2;
+        n += 1;
+    }
+    FALSE
+}

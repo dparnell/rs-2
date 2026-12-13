@@ -723,3 +723,388 @@ pub unsafe extern "stdcall" fn ConvertStringSecurityDescriptorToSecurityDescript
 pub unsafe extern "stdcall" fn ConvertStringSecurityDescriptorToSecurityDescriptorW(s: *const u16, _rev: u32, out: *mut u32, len: *mut u32) -> i32 {
     unsafe { sddl_sd(s as *const u8, out, len) }
 }
+
+// ---- Account names, privilege names, file security (SQLSTR.DLL, Office
+// 2000's Unicode layer, looks every W form up and stops without one) ----
+
+/// The SID of an account name ("Administrators", "Everyone", the user's
+/// name, with or without a domain).
+fn account_sid(name: &[u8]) -> Option<(&'static [u8], &'static [u8], u32)> {
+    let n = match name.iter().rposition(|&c| c == b'\\') {
+        Some(i) => &name[i + 1..],
+        None => name,
+    };
+    if n.eq_ignore_ascii_case(b"Administrators") {
+        Some((&SID_ADMINS, b"BUILTIN", 4))
+    } else if n.eq_ignore_ascii_case(b"Everyone") {
+        Some((&SID_EVERYONE, b"", 5))
+    } else if n.eq_ignore_ascii_case(&user_name()) {
+        Some((&SID_USER, b"RS2", 1))
+    } else {
+        None
+    }
+}
+
+unsafe fn lookup_account_name(name: &[u8], sid_out: *mut u8, cb: *mut u32, dom: &mut dyn FnMut(&[u8]) -> i32, use_: *mut u32) -> i32 {
+    // ERROR_NONE_MAPPED
+    let Some((s, d, u)) = account_sid(name) else { return fail(1332, FALSE) };
+    if cb.is_null() {
+        return fail(err::INVALID_PARAMETER, FALSE);
+    }
+    let fits = !sid_out.is_null() && unsafe { *cb } as usize >= s.len();
+    let dom_ok = dom(d);
+    unsafe { *cb = s.len() as u32 };
+    if !fits || dom_ok == FALSE {
+        return fail(err::INSUFFICIENT_BUFFER, FALSE);
+    }
+    unsafe {
+        core::ptr::copy_nonoverlapping(s.as_ptr(), sid_out, s.len());
+        if !use_.is_null() {
+            *use_ = u;
+        }
+    }
+    TRUE
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn LookupAccountNameA(_system: *const u8, name: *const u8, sid: *mut u8, cb: *mut u32, dom: *mut u8, cchdom: *mut u32, use_: *mut u32) -> i32 {
+    let n = unsafe { crate::cstr(name) }.to_vec();
+    unsafe {
+        lookup_account_name(
+            &n,
+            sid,
+            cb,
+            &mut |d| {
+                let r = out_string(d, dom, cchdom);
+                if r != FALSE {
+                    *cchdom -= 1;
+                }
+                r
+            },
+            use_,
+        )
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn LookupAccountNameW(_system: *const u16, name: *const u16, sid: *mut u8, cb: *mut u32, dom: *mut u16, cchdom: *mut u32, use_: *mut u32) -> i32 {
+    let n = from_wide(unsafe { crate::wstr(name) });
+    unsafe {
+        lookup_account_name(
+            &n,
+            sid,
+            cb,
+            &mut |d| {
+                let r = out_string(&to_wide(d), dom, cchdom);
+                if r != FALSE {
+                    *cchdom -= 1;
+                }
+                r
+            },
+            use_,
+        )
+    }
+}
+
+/// The name of a privilege's LUID.
+fn privilege_name(luid: *const u32) -> Option<&'static [u8]> {
+    if luid.is_null() || unsafe { *luid.add(1) } != 0 {
+        return None;
+    }
+    let v = unsafe { *luid } as usize;
+    v.checked_sub(2).and_then(|i| PRIVILEGES.get(i)).copied()
+}
+
+/// LookupPrivilegeName: `*cch` is the length without the NUL on success.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn LookupPrivilegeNameA(_system: *const u8, luid: *const u32, name: *mut u8, cch: *mut u32) -> i32 {
+    let Some(n) = privilege_name(luid) else { return fail(1313, FALSE) };
+    let r = unsafe { out_string(n, name, cch) };
+    if r != FALSE {
+        unsafe { *cch -= 1 };
+    }
+    r
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn LookupPrivilegeNameW(_system: *const u16, luid: *const u32, name: *mut u16, cch: *mut u32) -> i32 {
+    let Some(n) = privilege_name(luid) else { return fail(1313, FALSE) };
+    let r = unsafe { out_string(&to_wide(n), name, cch) };
+    if r != FALSE {
+        unsafe { *cch -= 1 };
+    }
+    r
+}
+
+/// A privilege's display name: its name less "Se" and "Privilege".
+fn display_of(name: &[u8]) -> Option<Vec<u8>> {
+    let p = PRIVILEGES.iter().find(|p| p.eq_ignore_ascii_case(name))?;
+    let core = p.strip_prefix(b"Se").unwrap_or(p);
+    Some(core.strip_suffix(b"Privilege").unwrap_or(core).to_vec())
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn LookupPrivilegeDisplayNameA(_system: *const u8, name: *const u8, buf: *mut u8, cch: *mut u32, lang: *mut u32) -> i32 {
+    let Some(d) = display_of(unsafe { crate::cstr(name) }) else { return fail(1313, FALSE) };
+    let r = unsafe { out_string(&d, buf, cch) };
+    if r != FALSE {
+        unsafe {
+            *cch -= 1;
+            if !lang.is_null() {
+                *lang = 0x0409;
+            }
+        }
+    }
+    r
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn LookupPrivilegeDisplayNameW(_system: *const u16, name: *const u16, buf: *mut u16, cch: *mut u32, lang: *mut u32) -> i32 {
+    let Some(d) = display_of(&from_wide(unsafe { crate::wstr(name) })) else { return fail(1313, FALSE) };
+    let r = unsafe { out_string(&to_wide(&d), buf, cch) };
+    if r != FALSE {
+        unsafe {
+            *cch -= 1;
+            if !lang.is_null() {
+                *lang = 0x0409;
+            }
+        }
+    }
+    r
+}
+
+/// GetFileSecurity: rs2 enforces none, so every file has a descriptor
+/// with no DACL (everyone has all access), owned by Administrators when
+/// the owner is asked for (OWNER_SECURITY_INFORMATION).
+unsafe fn file_security(info: u32, sd: *mut u8, len: u32, needed: *mut u32) -> i32 {
+    let owner = info & 1 != 0;
+    let size = 20 + if owner { SID_ADMINS.len() } else { 0 };
+    if !needed.is_null() {
+        unsafe { *needed = size as u32 };
+    }
+    if sd.is_null() || (len as usize) < size {
+        return fail(err::INSUFFICIENT_BUFFER, FALSE);
+    }
+    let mut b = alloc::vec![0u8; size];
+    b[0] = 1; // revision
+    b[2..4].copy_from_slice(&0x8000u16.to_le_bytes()); // SE_SELF_RELATIVE
+    if owner {
+        b[4..8].copy_from_slice(&20u32.to_le_bytes());
+        b[20..].copy_from_slice(&SID_ADMINS);
+    }
+    unsafe { core::ptr::copy_nonoverlapping(b.as_ptr(), sd, size) };
+    TRUE
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn GetFileSecurityA(_file: *const u8, info: u32, sd: *mut u8, len: u32, needed: *mut u32) -> i32 {
+    unsafe { file_security(info, sd, len, needed) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn GetFileSecurityW(_file: *const u16, info: u32, sd: *mut u8, len: u32, needed: *mut u32) -> i32 {
+    unsafe { file_security(info, sd, len, needed) }
+}
+
+// ---- Audit alarms: access is granted, nothing is audited ----
+
+unsafe fn grant(desired: u32, granted: *mut u32, status: *mut i32, on_close: *mut i32) -> i32 {
+    unsafe {
+        if !granted.is_null() {
+            *granted = desired;
+        }
+        if !status.is_null() {
+            *status = TRUE;
+        }
+        if !on_close.is_null() {
+            *on_close = FALSE;
+        }
+    }
+    TRUE
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn AccessCheckAndAuditAlarmA(_sub: u32, _id: u32, _ty: u32, _name: u32, _sd: u32, desired: u32, _map: u32, _create: i32, granted: *mut u32, status: *mut i32, on_close: *mut i32) -> i32 {
+    unsafe { grant(desired, granted, status, on_close) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn AccessCheckAndAuditAlarmW(_sub: u32, _id: u32, _ty: u32, _name: u32, _sd: u32, desired: u32, _map: u32, _create: i32, granted: *mut u32, status: *mut i32, on_close: *mut i32) -> i32 {
+    unsafe { grant(desired, granted, status, on_close) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn ObjectOpenAuditAlarmA(_sub: u32, _id: u32, _ty: u32, _name: u32, _sd: u32, _token: u32, _desired: u32, _granted: u32, _privs: u32, _create: i32, _access: i32, on_close: *mut i32) -> i32 {
+    unsafe { grant(0, core::ptr::null_mut(), core::ptr::null_mut(), on_close) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn ObjectOpenAuditAlarmW(_sub: u32, _id: u32, _ty: u32, _name: u32, _sd: u32, _token: u32, _desired: u32, _granted: u32, _privs: u32, _create: i32, _access: i32, on_close: *mut i32) -> i32 {
+    unsafe { grant(0, core::ptr::null_mut(), core::ptr::null_mut(), on_close) }
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn ObjectCloseAuditAlarmA(_sub: u32, _id: u32, _on_close: i32) -> i32 {
+    TRUE
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn ObjectCloseAuditAlarmW(_sub: u32, _id: u32, _on_close: i32) -> i32 {
+    TRUE
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn ObjectDeleteAuditAlarmA(_sub: u32, _id: u32, _on_close: i32) -> i32 {
+    TRUE
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn ObjectDeleteAuditAlarmW(_sub: u32, _id: u32, _on_close: i32) -> i32 {
+    TRUE
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn ObjectPrivilegeAuditAlarmA(_sub: u32, _id: u32, _token: u32, _desired: u32, _privs: u32, _granted: i32) -> i32 {
+    TRUE
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn ObjectPrivilegeAuditAlarmW(_sub: u32, _id: u32, _token: u32, _desired: u32, _privs: u32, _granted: i32) -> i32 {
+    TRUE
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn PrivilegedServiceAuditAlarmA(_sub: u32, _service: u32, _token: u32, _privs: u32, _granted: i32) -> i32 {
+    TRUE
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn PrivilegedServiceAuditAlarmW(_sub: u32, _service: u32, _token: u32, _privs: u32, _granted: i32) -> i32 {
+    TRUE
+}
+
+// ---- Logging on, shutting down ----
+
+/// LogonUser: rs2 has one user and no passwords to check them against;
+/// another logon is refused (ERROR_LOGON_FAILURE).
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn LogonUserA(_user: u32, _domain: u32, _password: u32, _ty: u32, _provider: u32, token: *mut u32) -> i32 {
+    if !token.is_null() {
+        unsafe { *token = 0 };
+    }
+    fail(1326, FALSE)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn LogonUserW(user: u32, domain: u32, password: u32, ty: u32, provider: u32, token: *mut u32) -> i32 {
+    unsafe { LogonUserA(user, domain, password, ty, provider, token) }
+}
+
+/// InitiateSystemShutdown: programs do not shut rs2 down
+/// (ERROR_PRIVILEGE_NOT_HELD).
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn InitiateSystemShutdownA(_machine: u32, _msg: u32, _timeout: u32, _force: i32, _reboot: i32) -> i32 {
+    fail(1314, FALSE)
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn InitiateSystemShutdownW(_machine: u32, _msg: u32, _timeout: u32, _force: i32, _reboot: i32) -> i32 {
+    fail(1314, FALSE)
+}
+
+/// AbortSystemShutdown: none is in progress (ERROR_NO_SHUTDOWN_IN_PROGRESS).
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn AbortSystemShutdownA(_machine: u32) -> i32 {
+    fail(1116, FALSE)
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn AbortSystemShutdownW(_machine: u32) -> i32 {
+    fail(1116, FALSE)
+}
+
+// ---- CreateProcessAsUser: rs2 has one user, so the token's user is the
+// caller's and this is CreateProcess ----
+
+unsafe extern "stdcall" {
+    #[link_name = "W32KERN.CreateProcessA"]
+    fn k_CreateProcessA(app: u32, cmd: u32, pa: u32, ta: u32, inherit: i32, flags: u32, env: u32, dir: u32, si: u32, pi: u32) -> i32;
+    #[link_name = "W32KERN.CreateProcessW"]
+    fn k_CreateProcessW(app: u32, cmd: u32, pa: u32, ta: u32, inherit: i32, flags: u32, env: u32, dir: u32, si: u32, pi: u32) -> i32;
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn CreateProcessAsUserA(_token: u32, app: u32, cmd: u32, pa: u32, ta: u32, inherit: i32, flags: u32, env: u32, dir: u32, si: u32, pi: u32) -> i32 {
+    unsafe { k_CreateProcessA(app, cmd, pa, ta, inherit, flags, env, dir, si, pi) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn CreateProcessAsUserW(_token: u32, app: u32, cmd: u32, pa: u32, ta: u32, inherit: i32, flags: u32, env: u32, dir: u32, si: u32, pi: u32) -> i32 {
+    unsafe { k_CreateProcessW(app, cmd, pa, ta, inherit, flags, env, dir, si, pi) }
+}
+
+/// CreateWellKnownSid: the well-known SIDs that need no domain (Everyone,
+/// the NT AUTHORITY ones, BUILTIN's groups). A domain's (WinAccount*)
+/// are refused (ERROR_INVALID_PARAMETER): rs2 has no domain.
+fn well_known(ty: u32) -> Option<(u8, &'static [u32])> {
+    Some(match ty {
+        0 => (0, &[0]),
+        1 => (1, &[0]),
+        2 => (2, &[0]),
+        3 => (3, &[0]),
+        4 => (3, &[1]),
+        5 => (3, &[2]),
+        6 => (3, &[3]),
+        7 => (5, &[]),
+        8 => (5, &[1]),
+        9 => (5, &[2]),
+        10 => (5, &[3]),
+        11 => (5, &[4]),
+        12 => (5, &[6]),
+        13 => (5, &[7]),
+        14 => (5, &[8]),
+        15 => (5, &[9]),
+        16 => (5, &[10]),
+        17 => (5, &[11]),
+        18 => (5, &[12]),
+        19 => (5, &[13]),
+        20 => (5, &[14]),
+        21 => (5, &[1000]),
+        22 => (5, &[18]),
+        23 => (5, &[19]),
+        24 => (5, &[20]),
+        25 => (5, &[32]),
+        26 => (5, &[32, 544]),
+        27 => (5, &[32, 545]),
+        28 => (5, &[32, 546]),
+        29 => (5, &[32, 547]),
+        30 => (5, &[32, 548]),
+        31 => (5, &[32, 549]),
+        32 => (5, &[32, 550]),
+        33 => (5, &[32, 551]),
+        34 => (5, &[32, 552]),
+        _ => return None,
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn CreateWellKnownSid(ty: u32, _domain: *const u8, sid_out: *mut u8, cb: *mut u32) -> i32 {
+    let Some((auth, subs)) = well_known(ty) else { return fail(err::INVALID_PARAMETER, FALSE) };
+    if cb.is_null() {
+        return fail(err::INVALID_PARAMETER, FALSE);
+    }
+    let size = 8 + 4 * subs.len();
+    if sid_out.is_null() || (unsafe { *cb } as usize) < size {
+        unsafe { *cb = size as u32 };
+        return fail(err::INSUFFICIENT_BUFFER, FALSE);
+    }
+    let mut b = alloc::vec![1u8, subs.len() as u8, 0, 0, 0, 0, 0, auth];
+    for s in subs {
+        b.extend_from_slice(&s.to_le_bytes());
+    }
+    unsafe {
+        core::ptr::copy_nonoverlapping(b.as_ptr(), sid_out, size);
+        *cb = size as u32;
+    }
+    TRUE
+}

@@ -35,6 +35,7 @@ use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 mod atom;
+mod comm;
 mod console;
 mod cptab;
 mod datefmt;
@@ -43,6 +44,7 @@ mod dup;
 mod extra;
 mod file;
 mod handles;
+mod ipc;
 mod lz;
 mod mapping;
 mod mem;

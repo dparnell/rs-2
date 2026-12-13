@@ -284,3 +284,77 @@ pub unsafe extern "stdcall" fn EnumResourceLanguagesA(h: u32, ty: *const u8, nam
 pub unsafe extern "stdcall" fn EnumResourceLanguagesW(h: u32, ty: *const u16, name: *const u16, f: u32, lp: u32) -> i32 {
     enum_langs(h, &unsafe { Name::w(ty) }, &unsafe { Name::w(name) }, ty as u32, name as u32, f, lp)
 }
+
+/// EnumResourceTypesA/W(h, proc, lparam): proc(h, type, lparam) for each
+/// type until it returns FALSE; a named type is passed as a string.
+fn enum_types(h: u32, f: u32, lp: u32, wide: bool) -> i32 {
+    let Some((r, _)) = root(h) else { return fail(err::RESOURCE_DATA_NOT_FOUND, FALSE) };
+    for (ty, _) in entries(r, 0) {
+        let mut buf: Vec<u8> = Vec::new();
+        let arg = match &ty {
+            Name::Id(i) => *i as u32,
+            Name::Str(s) => {
+                if wide {
+                    for &c in s.iter().chain([0u16].iter()) {
+                        buf.extend_from_slice(&c.to_le_bytes());
+                    }
+                } else {
+                    buf = crate::text::from_wide(s);
+                    buf.push(0);
+                }
+                buf.as_ptr() as u32
+            }
+        };
+        let r = unsafe {
+            let p: extern "stdcall" fn(u32, u32, u32) -> i32 = core::mem::transmute(f);
+            p(h, arg, lp)
+        };
+        if r == 0 {
+            break;
+        }
+    }
+    TRUE
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn EnumResourceTypesA(h: u32, f: u32, lp: u32) -> i32 {
+    enum_types(h, f, lp, false)
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn EnumResourceTypesW(h: u32, f: u32, lp: u32) -> i32 {
+    enum_types(h, f, lp, true)
+}
+
+// ---- Updating a file's resources: not done; Begin fails, so callers
+// stop before changing anything (ERROR_CALL_NOT_IMPLEMENTED) ----
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn BeginUpdateResourceA(_file: *const u8, _delete: i32) -> u32 {
+    fail(err::CALL_NOT_IMPLEMENTED, 0)
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn BeginUpdateResourceW(_file: *const u16, _delete: i32) -> u32 {
+    fail(err::CALL_NOT_IMPLEMENTED, 0)
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn UpdateResourceA(_h: u32, _ty: *const u8, _name: *const u8, _lang: u16, _data: u32, _size: u32) -> i32 {
+    fail(err::INVALID_HANDLE, FALSE)
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn UpdateResourceW(_h: u32, _ty: *const u16, _name: *const u16, _lang: u16, _data: u32, _size: u32) -> i32 {
+    fail(err::INVALID_HANDLE, FALSE)
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn EndUpdateResourceA(_h: u32, _discard: i32) -> i32 {
+    fail(err::INVALID_HANDLE, FALSE)
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn EndUpdateResourceW(_h: u32, _discard: i32) -> i32 {
+    fail(err::INVALID_HANDLE, FALSE)
+}

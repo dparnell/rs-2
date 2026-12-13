@@ -62,6 +62,8 @@ const DEFAULT_ATTR: u32 = 0x07;
 static ATTR: AtomicU32 = AtomicU32::new(DEFAULT_ATTR);
 static MODE_IN: AtomicU32 = AtomicU32::new(0x7);
 static MODE_OUT: AtomicU32 = AtomicU32::new(0x3);
+/// Input records WriteConsoleInput queued: read before the keyboard's.
+static INJECTED: crate::Global<alloc::collections::VecDeque<[u8; 20]>> = crate::Global::new(alloc::collections::VecDeque::new());
 
 pub fn init() {}
 
@@ -584,6 +586,13 @@ pub unsafe extern "stdcall" fn ReadConsoleInputA(h: u32, rec: *mut u8, n: u32, r
         unsafe { *read = 0 };
         return TRUE;
     }
+    if let Some(r) = INJECTED.with(|q| q.pop_front()) {
+        unsafe {
+            core::ptr::copy_nonoverlapping(r.as_ptr(), rec, 20);
+            *read = 1;
+        }
+        return TRUE;
+    }
     let Some(k) = key_in(true) else { return fail(err::INVALID_HANDLE, FALSE) };
     unsafe {
         key_record(&k, rec);
@@ -607,6 +616,13 @@ pub unsafe extern "stdcall" fn PeekConsoleInputA(h: u32, rec: *mut u8, n: u32, r
     if console_handle(h).is_none() {
         return fail(err::INVALID_HANDLE, FALSE);
     }
+    if let Some(r) = INJECTED.with(|q| q.front().copied()).filter(|_| n > 0) {
+        unsafe {
+            core::ptr::copy_nonoverlapping(r.as_ptr(), rec, 20);
+            *read = 1;
+        }
+        return TRUE;
+    }
     match key_in(false) {
         Some(k) if n > 0 => unsafe {
             key_record(&k, rec);
@@ -627,7 +643,7 @@ pub unsafe extern "stdcall" fn GetNumberOfConsoleInputEvents(h: u32, n: *mut u32
     if console_handle(h).is_none() {
         return fail(err::INVALID_HANDLE, FALSE);
     }
-    unsafe { *n = key_in(false).is_some() as u32 };
+    unsafe { *n = INJECTED.with(|q| q.len() as u32) + key_in(false).is_some() as u32 };
     TRUE
 }
 
@@ -636,6 +652,7 @@ pub extern "stdcall" fn FlushConsoleInputBuffer(h: u32) -> i32 {
     if console_handle(h).is_none() {
         return fail(err::INVALID_HANDLE, FALSE);
     }
+    INJECTED.with(|q| q.clear());
     unsafe { call16(entry(KBDFLUSHBUFFER), &[0]) };
     TRUE
 }
@@ -649,4 +666,39 @@ pub extern "stdcall" fn GetNumberOfConsoleMouseButtons(n: *mut u32) -> i32 {
 #[allow(dead_code)]
 fn unused() {
     let _ = far16::<u8>;
+}
+
+/// WriteConsoleInput: records for ReadConsoleInput and PeekConsoleInput to
+/// give before the keyboard's (in this process).
+unsafe fn write_input(h: u32, rec: *const u8, n: u32, written: *mut u32, wide: bool) -> i32 {
+    if console_handle(h).is_none() {
+        return fail(err::INVALID_HANDLE, FALSE);
+    }
+    INJECTED.with(|q| {
+        for i in 0..n as usize {
+            let mut r = [0u8; 20];
+            unsafe { core::ptr::copy_nonoverlapping(rec.add(i * 20), r.as_mut_ptr(), 20) };
+            // A KEY_EVENT's character is kept as the A form reads it.
+            if wide && u16::from_le_bytes([r[0], r[1]]) == 1 {
+                let c = u16::from_le_bytes([r[14], r[15]]);
+                let b = crate::text::wide_to_byte(0, c).unwrap_or(b'?') as u16;
+                r[14..16].copy_from_slice(&b.to_le_bytes());
+            }
+            q.push_back(r);
+        }
+    });
+    if !written.is_null() {
+        unsafe { *written = n };
+    }
+    TRUE
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn WriteConsoleInputA(h: u32, rec: *const u8, n: u32, written: *mut u32) -> i32 {
+    unsafe { write_input(h, rec, n, written, false) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn WriteConsoleInputW(h: u32, rec: *const u8, n: u32, written: *mut u32) -> i32 {
+    unsafe { write_input(h, rec, n, written, true) }
 }

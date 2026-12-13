@@ -65,6 +65,7 @@ const ERROR_BADKEY: u32 = 1010;
 const ERROR_CANTOPEN: u32 = 1011;
 
 const REG_SZ: u32 = 1;
+const REG_DWORD: u32 = 4;
 const REG_BINARY: u32 = 3;
 const REG_CREATED_NEW_KEY: u32 = 1;
 const REG_OPENED_EXISTING_KEY: u32 = 2;
@@ -114,6 +115,7 @@ fn ready() -> bool {
             });
         }
         seed_windows_dirs();
+        seed_windows_version();
         seed_shell_link();
         seed_html_help();
     }
@@ -171,6 +173,30 @@ fn seed_windows_dirs() {
         if create(Hive::System, b"HKLM", KEY) {
             store::set_value(&path, b"ProgramFilesDir", REG_SZ, &z(&pf));
             store::set_value(&path, b"CommonFilesDir", REG_SZ, &z(&common));
+        }
+    });
+}
+
+/// Values about Windows itself every system has: the service pack
+/// (HKLM\System\CurrentControlSet\Control\Windows CSDVersion, the pack
+/// times 0x100; rs2's version is XP's with SP3) and the product type
+/// (ProductOptions ProductType, "WinNT" for a workstation). Internet
+/// Explorer 5's setup, on NT 4, reads CSDVersion ("NT4 Service Pack 3
+/// must be installed" without it). Made when missing.
+fn seed_windows_version() {
+    const WIN: &[u8] = b"System\\CurrentControlSet\\Control\\Windows";
+    const OPTIONS: &[u8] = b"System\\CurrentControlSet\\Control\\ProductOptions";
+    let win = join(b"HKLM", WIN);
+    let options = join(b"HKLM", OPTIONS);
+    if store::value(&win, b"CSDVERSION").is_some() && store::value(&options, b"PRODUCTTYPE").is_some() {
+        return;
+    }
+    store::batch(|| {
+        if store::value(&win, b"CSDVERSION").is_none() && create(Hive::System, b"HKLM", WIN) {
+            store::set_value(&win, b"CSDVersion", REG_DWORD, &0x300u32.to_le_bytes());
+        }
+        if store::value(&options, b"PRODUCTTYPE").is_none() && create(Hive::System, b"HKLM", OPTIONS) {
+            store::set_value(&options, b"ProductType", REG_SZ, &z(b"WinNT"));
         }
     });
 }

@@ -411,12 +411,14 @@ static void stubs(void)
     SetLastError(0);
     r = GetNumaHighestNodeNumber(&node);
     check("a missing KERNEL32 function fails", !r && GetLastError() == ERROR_CALL_NOT_IMPLEMENTED && node == 7);
-    /* A missing ADVAPI32 function: logging on as another user. */
+    /* A missing ADVAPI32 function: impersonating another user. */
+    SetLastError(0);
+    check("ImpersonateLoggedOnUser fails", !ImpersonateLoggedOnUser(NULL) && GetLastError() == ERROR_CALL_NOT_IMPLEMENTED);
+    /* LogonUser: rs2 has one user (ERROR_LOGON_FAILURE). */
     {
         HANDLE tok = NULL;
-        SetLastError(0);
         check("LogonUserA fails", !LogonUserA("user", ".", "x", LOGON32_LOGON_INTERACTIVE, LOGON32_PROVIDER_DEFAULT, &tok)
-            && GetLastError() == ERROR_CALL_NOT_IMPLEMENTED);
+            && GetLastError() == ERROR_LOGON_FAILURE && tok == NULL);
     }
     /* An OLE32 function W32OLE lacks: E_NOTIMPL. */
     {
@@ -4606,6 +4608,439 @@ static void urlmon(void)
     DeleteFileA(path);
 }
 
+/* ---- The W functions Office 2000's SQLSTR.DLL looks up (it stops
+   without one), and what was added for them ---- */
+
+static const struct { const char *dll, *name; } sqlstr_w[] = {
+    { "advapi32.dll", "AbortSystemShutdownW" },
+    { "advapi32.dll", "AccessCheckAndAuditAlarmW" },
+    { "advapi32.dll", "BackupEventLogW" },
+    { "advapi32.dll", "ChangeServiceConfigW" },
+    { "advapi32.dll", "ClearEventLogW" },
+    { "advapi32.dll", "CreateProcessAsUserW" },
+    { "advapi32.dll", "CreateServiceW" },
+    { "advapi32.dll", "EnumDependentServicesW" },
+    { "advapi32.dll", "EnumServicesStatusW" },
+    { "advapi32.dll", "GetFileSecurityW" },
+    { "advapi32.dll", "GetServiceDisplayNameW" },
+    { "advapi32.dll", "GetServiceKeyNameW" },
+    { "advapi32.dll", "InitiateSystemShutdownW" },
+    { "advapi32.dll", "LogonUserW" },
+    { "advapi32.dll", "LookupAccountNameW" },
+    { "advapi32.dll", "LookupAccountSidW" },
+    { "advapi32.dll", "LookupPrivilegeDisplayNameW" },
+    { "advapi32.dll", "LookupPrivilegeNameW" },
+    { "advapi32.dll", "LookupPrivilegeValueW" },
+    { "advapi32.dll", "ObjectCloseAuditAlarmW" },
+    { "advapi32.dll", "ObjectDeleteAuditAlarmW" },
+    { "advapi32.dll", "ObjectOpenAuditAlarmW" },
+    { "advapi32.dll", "ObjectPrivilegeAuditAlarmW" },
+    { "advapi32.dll", "OpenBackupEventLogW" },
+    { "advapi32.dll", "OpenEventLogW" },
+    { "advapi32.dll", "OpenSCManagerW" },
+    { "advapi32.dll", "OpenServiceW" },
+    { "advapi32.dll", "PrivilegedServiceAuditAlarmW" },
+    { "advapi32.dll", "QueryServiceConfigW" },
+    { "advapi32.dll", "QueryServiceLockStatusW" },
+    { "advapi32.dll", "ReadEventLogW" },
+    { "advapi32.dll", "RegConnectRegistryW" },
+    { "advapi32.dll", "RegCreateKeyExW" },
+    { "advapi32.dll", "RegCreateKeyW" },
+    { "advapi32.dll", "RegDeleteKeyW" },
+    { "advapi32.dll", "RegDeleteValueW" },
+    { "advapi32.dll", "RegEnumKeyExW" },
+    { "advapi32.dll", "RegEnumKeyW" },
+    { "advapi32.dll", "RegEnumValueW" },
+    { "advapi32.dll", "RegLoadKeyW" },
+    { "advapi32.dll", "RegOpenKeyExW" },
+    { "advapi32.dll", "RegOpenKeyW" },
+    { "advapi32.dll", "RegQueryInfoKeyW" },
+    { "advapi32.dll", "RegQueryValueExW" },
+    { "advapi32.dll", "RegQueryValueW" },
+    { "advapi32.dll", "RegReplaceKeyW" },
+    { "advapi32.dll", "RegRestoreKeyW" },
+    { "advapi32.dll", "RegSaveKeyW" },
+    { "advapi32.dll", "RegSetValueExW" },
+    { "advapi32.dll", "RegSetValueW" },
+    { "advapi32.dll", "RegUnLoadKeyW" },
+    { "advapi32.dll", "RegisterEventSourceW" },
+    { "advapi32.dll", "RegisterServiceCtrlHandlerW" },
+    { "advapi32.dll", "ReportEventW" },
+    { "advapi32.dll", "SetFileSecurityW" },
+    { "advapi32.dll", "StartServiceCtrlDispatcherW" },
+    { "advapi32.dll", "StartServiceW" },
+    { "comctl32.dll", "CreatePropertySheetPageW" },
+    { "comctl32.dll", "PropertySheetW" },
+    { "comdlg32.dll", "ChooseColorW" },
+    { "comdlg32.dll", "ChooseFontW" },
+    { "comdlg32.dll", "PageSetupDlgW" },
+    { "comdlg32.dll", "PrintDlgW" },
+    { "gdi32.dll", "AddFontResourceW" },
+    { "gdi32.dll", "CopyEnhMetaFileW" },
+    { "gdi32.dll", "CopyMetaFileW" },
+    { "gdi32.dll", "CreateColorSpaceW" },
+    { "gdi32.dll", "CreateDCW" },
+    { "gdi32.dll", "CreateEnhMetaFileW" },
+    { "gdi32.dll", "CreateICW" },
+    { "gdi32.dll", "CreateMetaFileW" },
+    { "gdi32.dll", "CreateScalableFontResourceW" },
+    { "gdi32.dll", "EnumFontFamiliesExW" },
+    { "gdi32.dll", "EnumFontFamiliesW" },
+    { "gdi32.dll", "EnumFontsW" },
+    { "gdi32.dll", "EnumICMProfilesW" },
+    { "gdi32.dll", "GetCharABCWidthsFloatW" },
+    { "gdi32.dll", "GetCharABCWidthsW" },
+    { "gdi32.dll", "GetCharWidth32W" },
+    { "gdi32.dll", "GetCharWidthFloatW" },
+    { "gdi32.dll", "GetCharWidthW" },
+    { "gdi32.dll", "GetCharacterPlacementW" },
+    { "gdi32.dll", "GetEnhMetaFileDescriptionW" },
+    { "gdi32.dll", "GetEnhMetaFileW" },
+    { "gdi32.dll", "GetGlyphOutlineW" },
+    { "gdi32.dll", "GetICMProfileW" },
+    { "gdi32.dll", "GetKerningPairsW" },
+    { "gdi32.dll", "GetLogColorSpaceW" },
+    { "gdi32.dll", "GetMetaFileW" },
+    { "gdi32.dll", "GetOutlineTextMetricsW" },
+    { "gdi32.dll", "GetTextExtentExPointW" },
+    { "gdi32.dll", "GetTextFaceW" },
+    { "gdi32.dll", "PolyTextOutW" },
+    { "gdi32.dll", "RemoveFontResourceW" },
+    { "gdi32.dll", "ResetDCW" },
+    { "gdi32.dll", "SetICMProfileW" },
+    { "kernel32.dll", "AddAtomW" },
+    { "kernel32.dll", "BeginUpdateResourceW" },
+    { "kernel32.dll", "BuildCommDCBAndTimeoutsW" },
+    { "kernel32.dll", "BuildCommDCBW" },
+    { "kernel32.dll", "CallNamedPipeW" },
+    { "kernel32.dll", "CommConfigDialogW" },
+    { "kernel32.dll", "CompareStringW" },
+    { "kernel32.dll", "CopyFileExW" },
+    { "kernel32.dll", "CopyFileW" },
+    { "kernel32.dll", "CreateDirectoryExW" },
+    { "kernel32.dll", "CreateDirectoryW" },
+    { "kernel32.dll", "CreateEventW" },
+    { "kernel32.dll", "CreateFileMappingW" },
+    { "kernel32.dll", "CreateMailslotW" },
+    { "kernel32.dll", "CreateMutexW" },
+    { "kernel32.dll", "CreateNamedPipeW" },
+    { "kernel32.dll", "CreateProcessW" },
+    { "kernel32.dll", "CreateSemaphoreW" },
+    { "kernel32.dll", "CreateWaitableTimerW" },
+    { "kernel32.dll", "DefineDosDeviceW" },
+    { "kernel32.dll", "EndUpdateResourceW" },
+    { "kernel32.dll", "EnumResourceLanguagesW" },
+    { "kernel32.dll", "EnumResourceNamesW" },
+    { "kernel32.dll", "EnumResourceTypesW" },
+    { "kernel32.dll", "ExpandEnvironmentStringsW" },
+    { "kernel32.dll", "FatalAppExitW" },
+    { "kernel32.dll", "FindAtomW" },
+    { "kernel32.dll", "FindFirstChangeNotificationW" },
+    { "kernel32.dll", "FindFirstFileW" },
+    { "kernel32.dll", "FindNextFileW" },
+    { "kernel32.dll", "FindResourceExW" },
+    { "kernel32.dll", "GetAtomNameW" },
+    { "kernel32.dll", "GetBinaryTypeW" },
+    { "kernel32.dll", "GetCommandLineW" },
+    { "kernel32.dll", "GetCompressedFileSizeW" },
+    { "kernel32.dll", "GetCurrentDirectoryW" },
+    { "kernel32.dll", "GetDateFormatW" },
+    { "kernel32.dll", "GetDefaultCommConfigW" },
+    { "kernel32.dll", "GetDiskFreeSpaceExW" },
+    { "kernel32.dll", "GetDiskFreeSpaceW" },
+    { "kernel32.dll", "GetDriveTypeW" },
+    { "kernel32.dll", "GetEnvironmentVariableW" },
+    { "kernel32.dll", "GetFileAttributesExW" },
+    { "kernel32.dll", "GetFileAttributesW" },
+    { "kernel32.dll", "GetFullPathNameW" },
+    { "kernel32.dll", "GetLocaleInfoW" },
+    { "kernel32.dll", "GetLogicalDriveStringsW" },
+    { "kernel32.dll", "GetModuleHandleW" },
+    { "kernel32.dll", "GetNamedPipeHandleStateW" },
+    { "kernel32.dll", "GetPrivateProfileIntW" },
+    { "kernel32.dll", "GetPrivateProfileSectionNamesW" },
+    { "kernel32.dll", "GetPrivateProfileSectionW" },
+    { "kernel32.dll", "GetPrivateProfileStringW" },
+    { "kernel32.dll", "GetPrivateProfileStructW" },
+    { "kernel32.dll", "GetProfileIntW" },
+    { "kernel32.dll", "GetProfileSectionW" },
+    { "kernel32.dll", "GetProfileStringW" },
+    { "kernel32.dll", "GetShortPathNameW" },
+    { "kernel32.dll", "GetSystemDirectoryW" },
+    { "kernel32.dll", "GetTempFileNameW" },
+    { "kernel32.dll", "GetTempPathW" },
+    { "kernel32.dll", "GetTimeFormatW" },
+    { "kernel32.dll", "GetVersionExW" },
+    { "kernel32.dll", "GetVolumeInformationW" },
+    { "kernel32.dll", "GetWindowsDirectoryW" },
+    { "kernel32.dll", "GlobalAddAtomW" },
+    { "kernel32.dll", "GlobalFindAtomW" },
+    { "kernel32.dll", "GlobalGetAtomNameW" },
+    { "kernel32.dll", "IsBadStringPtrW" },
+    { "kernel32.dll", "LoadLibraryExW" },
+    { "kernel32.dll", "LoadLibraryW" },
+    { "kernel32.dll", "MoveFileExW" },
+    { "kernel32.dll", "OpenEventW" },
+    { "kernel32.dll", "OpenFileMappingW" },
+    { "kernel32.dll", "OpenMutexW" },
+    { "kernel32.dll", "OpenSemaphoreW" },
+    { "kernel32.dll", "OpenWaitableTimerW" },
+    { "kernel32.dll", "OutputDebugStringW" },
+    { "kernel32.dll", "QueryDosDeviceW" },
+    { "kernel32.dll", "ReadConsoleInputW" },
+    { "kernel32.dll", "RemoveDirectoryW" },
+    { "kernel32.dll", "SearchPathW" },
+    { "kernel32.dll", "SetComputerNameW" },
+    { "kernel32.dll", "SetCurrentDirectoryW" },
+    { "kernel32.dll", "SetDefaultCommConfigW" },
+    { "kernel32.dll", "SetEnvironmentVariableW" },
+    { "kernel32.dll", "SetFileAttributesW" },
+    { "kernel32.dll", "SetVolumeLabelW" },
+    { "kernel32.dll", "UpdateResourceW" },
+    { "kernel32.dll", "WaitNamedPipeW" },
+    { "kernel32.dll", "WriteConsoleInputW" },
+    { "kernel32.dll", "WritePrivateProfileSectionW" },
+    { "kernel32.dll", "WritePrivateProfileStringW" },
+    { "kernel32.dll", "WritePrivateProfileStructW" },
+    { "kernel32.dll", "WriteProfileSectionW" },
+    { "kernel32.dll", "WriteProfileStringW" },
+    { "shell32.dll", "DragQueryFileW" },
+    { "shell32.dll", "ExtractAssociatedIconW" },
+    { "shell32.dll", "ExtractIconExW" },
+    { "shell32.dll", "ExtractIconW" },
+    { "shell32.dll", "FindExecutableW" },
+    { "shell32.dll", "SHBrowseForFolderW" },
+    { "shell32.dll", "SHFileOperationW" },
+    { "shell32.dll", "SHGetFileInfoW" },
+    { "shell32.dll", "SHGetPathFromIDListW" },
+    { "shell32.dll", "ShellAboutW" },
+    { "shell32.dll", "ShellExecuteExW" },
+    { "shell32.dll", "ShellExecuteW" },
+    { "user32.dll", "AppendMenuW" },
+    { "user32.dll", "BroadcastSystemMessageW" },
+    { "user32.dll", "CallMsgFilterW" },
+    { "user32.dll", "ChangeDisplaySettingsW" },
+    { "user32.dll", "ChangeMenuW" },
+    { "user32.dll", "CharLowerBuffW" },
+    { "user32.dll", "CharToOemBuffW" },
+    { "user32.dll", "CharToOemW" },
+    { "user32.dll", "CharUpperBuffW" },
+    { "user32.dll", "CopyAcceleratorTableW" },
+    { "user32.dll", "CreateAcceleratorTableW" },
+    { "user32.dll", "CreateDesktopW" },
+    { "user32.dll", "CreateDialogParamW" },
+    { "user32.dll", "CreateMDIWindowW" },
+    { "user32.dll", "CreateWindowStationW" },
+    { "user32.dll", "DefDlgProcW" },
+    { "user32.dll", "DefFrameProcW" },
+    { "user32.dll", "DefMDIChildProcW" },
+    { "user32.dll", "DialogBoxIndirectParamW" },
+    { "user32.dll", "DialogBoxParamW" },
+    { "user32.dll", "DispatchMessageW" },
+    { "user32.dll", "DlgDirListComboBoxW" },
+    { "user32.dll", "DlgDirListW" },
+    { "user32.dll", "DlgDirSelectComboBoxExW" },
+    { "user32.dll", "DlgDirSelectExW" },
+    { "user32.dll", "DrawStateW" },
+    { "user32.dll", "DrawTextExW" },
+    { "user32.dll", "EnumDesktopsW" },
+    { "user32.dll", "EnumDisplaySettingsW" },
+    { "user32.dll", "EnumPropsExW" },
+    { "user32.dll", "EnumPropsW" },
+    { "user32.dll", "EnumWindowStationsW" },
+    { "user32.dll", "FindWindowExW" },
+    { "user32.dll", "FindWindowW" },
+    { "user32.dll", "GetClassInfoExW" },
+    { "user32.dll", "GetClassLongW" },
+    { "user32.dll", "GetClassNameW" },
+    { "user32.dll", "GetClipboardFormatNameW" },
+    { "user32.dll", "GetKeyNameTextW" },
+    { "user32.dll", "GetKeyboardLayoutNameW" },
+    { "user32.dll", "GetMenuItemInfoW" },
+    { "user32.dll", "GetMenuStringW" },
+    { "user32.dll", "GetMessageW" },
+    { "user32.dll", "GetTabbedTextExtentW" },
+    { "user32.dll", "GetUserObjectInformationW" },
+    { "user32.dll", "GrayStringW" },
+    { "user32.dll", "InsertMenuItemW" },
+    { "user32.dll", "InsertMenuW" },
+    { "user32.dll", "IsCharAlphaNumericW" },
+    { "user32.dll", "IsCharAlphaW" },
+    { "user32.dll", "IsCharLowerW" },
+    { "user32.dll", "IsCharUpperW" },
+    { "user32.dll", "LoadAcceleratorsW" },
+    { "user32.dll", "LoadCursorFromFileW" },
+    { "user32.dll", "LoadImageW" },
+    { "user32.dll", "LoadKeyboardLayoutW" },
+    { "user32.dll", "LoadMenuIndirectW" },
+    { "user32.dll", "MapVirtualKeyExW" },
+    { "user32.dll", "MapVirtualKeyW" },
+    { "user32.dll", "MessageBoxExW" },
+    { "user32.dll", "MessageBoxIndirectW" },
+    { "user32.dll", "MessageBoxW" },
+    { "user32.dll", "ModifyMenuW" },
+    { "user32.dll", "OemToCharBuffW" },
+    { "user32.dll", "OemToCharW" },
+    { "user32.dll", "OpenDesktopW" },
+    { "user32.dll", "OpenWindowStationW" },
+    { "user32.dll", "PostThreadMessageW" },
+    { "user32.dll", "RegisterClassExW" },
+    { "user32.dll", "RegisterClassW" },
+    { "user32.dll", "RegisterClipboardFormatW" },
+    { "user32.dll", "RegisterWindowMessageW" },
+    { "user32.dll", "SendMessageCallbackW" },
+    { "user32.dll", "SendMessageTimeoutW" },
+    { "user32.dll", "SendNotifyMessageW" },
+    { "user32.dll", "SetClassLongW" },
+    { "user32.dll", "SetMenuItemInfoW" },
+    { "user32.dll", "SetUserObjectInformationW" },
+    { "user32.dll", "SetWindowsHookExW" },
+    { "user32.dll", "SetWindowsHookW" },
+    { "user32.dll", "SystemParametersInfoW" },
+    { "user32.dll", "TabbedTextOutW" },
+    { "user32.dll", "UnregisterClassW" },
+    { "user32.dll", "VkKeyScanExW" },
+    { "user32.dll", "VkKeyScanW" },
+    { "version.dll", "GetFileVersionInfoSizeW" }
+};
+
+static DWORD WINAPI pipe_server(LPVOID p)
+{
+    HANDLE h = (HANDLE)p;
+    char buf[16];
+    DWORD n = 0;
+    if (ConnectNamedPipe(h, NULL) || GetLastError() == ERROR_PIPE_CONNECTED) {
+        if (ReadFile(h, buf, sizeof buf, &n, NULL) && n == 4 && memcmp(buf, "ping", 4) == 0)
+            WriteFile(h, "pong!", 5, &n, NULL);
+        FlushFileBuffers(h);
+        DisconnectNamedPipe(h);
+    }
+    return 0;
+}
+
+static void sqlstr_functions(void)
+{
+    int i, missing = 0;
+    char b[200];
+    for (i = 0; i < (int)(sizeof sqlstr_w / sizeof sqlstr_w[0]); i++) {
+        HMODULE m = LoadLibraryA(sqlstr_w[i].dll);
+        if (!m || !GetProcAddress(m, sqlstr_w[i].name)) {
+            if (missing++ < 5) {
+                snprintf(b, sizeof b, "  missing: %s.%s", sqlstr_w[i].dll, sqlstr_w[i].name);
+                say(b);
+            }
+        }
+    }
+    snprintf(b, sizeof b, "GetProcAddress finds SQLSTR's %d W functions", (int)(sizeof sqlstr_w / sizeof sqlstr_w[0]));
+    check(b, missing == 0);
+
+    {
+        HANDLE h = CreateNamedPipeA("\\\\.\\pipe\\rs2test", PIPE_ACCESS_DUPLEX, PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT,
+            1, 512, 512, 0, NULL);
+        char out[16] = "";
+        DWORD n = 0, state = 0, cur = 0;
+        HANDLE t;
+        check("CreateNamedPipe", h != INVALID_HANDLE_VALUE);
+        check("GetNamedPipeHandleState: message read mode", GetNamedPipeHandleStateA(h, &state, &cur, NULL, NULL, NULL, 0)
+            && (state & PIPE_READMODE_MESSAGE) && !(state & PIPE_NOWAIT));
+        t = CreateThread(NULL, 0, pipe_server, h, 0, NULL);
+        check("CallNamedPipe: a client's question and the server's answer",
+            CallNamedPipeA("\\\\.\\pipe\\rs2test", "ping", 4, out, sizeof out, &n, 5000) && n == 5 && memcmp(out, "pong!", 5) == 0);
+        WaitForSingleObject(t, 5000);
+        CloseHandle(t);
+        CloseHandle(h);
+        check("WaitNamedPipe: no such pipe", !WaitNamedPipeA("\\\\.\\pipe\\rs2nothere", 10));
+    }
+    {
+        HANDLE t = CreateWaitableTimerA(NULL, TRUE, "rs2timer"), t2;
+        LARGE_INTEGER due;
+        DWORD start;
+        check("CreateWaitableTimer: not signalled", t && WaitForSingleObject(t, 0) == WAIT_TIMEOUT);
+        t2 = OpenWaitableTimerA(TIMER_ALL_ACCESS, FALSE, "rs2timer");
+        check("OpenWaitableTimer by name", t2 != NULL);
+        due.QuadPart = -500000; /* 50 ms */
+        start = GetTickCount();
+        check("SetWaitableTimer; signalled when due", SetWaitableTimer(t, &due, 0, NULL, NULL, FALSE)
+            && WaitForSingleObject(t2, 3000) == WAIT_OBJECT_0 && GetTickCount() - start >= 40);
+        due.QuadPart = -3000000; /* 300 ms */
+        check("CancelWaitableTimer: never signalled", SetWaitableTimer(t, &due, 0, NULL, NULL, FALSE) && CancelWaitableTimer(t)
+            && WaitForSingleObject(t, 600) == WAIT_TIMEOUT);
+        CloseHandle(t2);
+        CloseHandle(t);
+    }
+    {
+        DCB d;
+        COMMTIMEOUTS to;
+        COMMCONFIG cc;
+        DWORD size = sizeof cc;
+        memset(&d, 0, sizeof d);
+        d.DCBlength = sizeof d;
+        check("BuildCommDCB, MODE's notation", BuildCommDCBA("COM1: baud=19200 parity=E data=7 stop=2 xon=on", &d)
+            && d.BaudRate == 19200 && d.Parity == EVENPARITY && d.ByteSize == 7 && d.StopBits == TWOSTOPBITS && d.fOutX && d.fInX);
+        check("BuildCommDCB, the old notation", BuildCommDCBA("COM2:96,n,8,1,p", &d) && d.BaudRate == 9600 && d.Parity == NOPARITY
+            && d.ByteSize == 8 && d.StopBits == ONESTOPBIT && !d.fOutX && d.fOutxCtsFlow && d.fRtsControl == RTS_CONTROL_HANDSHAKE);
+        check("BuildCommDCB refuses nonsense", !BuildCommDCBA("baud=fast", &d));
+        check("BuildCommDCBAndTimeouts: to=on", BuildCommDCBAndTimeoutsA("baud=1200 to=on", &d, &to) && to.WriteTotalTimeoutConstant == 60000);
+        check("GetDefaultCommConfig COM1", GetDefaultCommConfigA("COM1", &cc, &size) && cc.dcb.BaudRate == 9600 && cc.dwProviderSubType == PST_RS232);
+    }
+    {
+        char ini[MAX_PATH];
+        struct { int a; short b; char c; } in = { 0x12345678, -2, 'x' }, out;
+        GetTempPathA(sizeof ini, ini);
+        strcat(ini, "STRUCT.INI");
+        DeleteFileA(ini);
+        memset(&out, 0, sizeof out);
+        check("Write/GetPrivateProfileStruct round trip", WritePrivateProfileStructA("s", "k", &in, sizeof in, ini)
+            && GetPrivateProfileStructA("s", "k", &out, sizeof out, ini) && memcmp(&in, &out, sizeof in) == 0);
+        check("GetPrivateProfileStruct: the wrong size fails", !GetPrivateProfileStructA("s", "k", &out, sizeof out - 1, ini));
+        DeleteFileA(ini);
+    }
+    {
+        char dev[200], path[MAX_PATH];
+        DWORD ty = 99;
+        WCHAR w[MAX_PATH];
+        check("QueryDosDevice C:", QueryDosDeviceA("C:", dev, sizeof dev) && strncmp(dev, "\\Device\\", 8) == 0);
+        check("QueryDosDevice: the list has C:", QueryDosDeviceA(NULL, dev, sizeof dev) > 0);
+        GetModuleFileNameA(NULL, path, sizeof path);
+        check("GetBinaryType: this program is SCS_32BIT_BINARY", GetBinaryTypeA(path, &ty) && ty == SCS_32BIT_BINARY);
+        MultiByteToWideChar(CP_ACP, 0, path, -1, w, MAX_PATH);
+        check("GetCompressedFileSizeW: the size", GetCompressedFileSizeW(w, NULL) > 1000);
+        check("IsBadStringPtrW", !IsBadStringPtrW(L"abc", 10) && IsBadStringPtrW((LPCWSTR)8, 10));
+        check("SearchPathW finds this program", SearchPathW(NULL, L"ADV32.EXE", NULL, MAX_PATH, w, NULL) > 0);
+    }
+    {
+        BYTE sid[64], every[64];
+        DWORD cb = sizeof sid, cbe = sizeof every, cchd = 32, cch = 64;
+        char dom[32], name[64], disp[64];
+        SID_NAME_USE use;
+        LUID luid, back;
+        DWORD lang;
+        CreateWellKnownSid(WinWorldSid, NULL, every, &cbe);
+        check("LookupAccountName Everyone", LookupAccountNameA(NULL, "Everyone", sid, &cb, dom, &cchd, &use)
+            && use == SidTypeWellKnownGroup && EqualSid(sid, every));
+        check("LookupPrivilegeName: SeShutdownPrivilege's LUID", LookupPrivilegeValueA(NULL, "SeShutdownPrivilege", &luid)
+            && LookupPrivilegeNameA(NULL, &luid, name, &cch) && strcmp(name, "SeShutdownPrivilege") == 0 && cch == 19);
+        cch = sizeof disp;
+        check("LookupPrivilegeDisplayName", LookupPrivilegeDisplayNameA(NULL, "SeShutdownPrivilege", disp, &cch, &lang) && cch > 0);
+        (void)back;
+    }
+    {
+        char path[MAX_PATH];
+        DWORD need = 0;
+        BYTE sd[256];
+        GetModuleFileNameA(NULL, path, sizeof path);
+        check("GetFileSecurity: the size, then the descriptor", !GetFileSecurityA(path, OWNER_SECURITY_INFORMATION, NULL, 0, &need)
+            && need > 0 && GetFileSecurityA(path, OWNER_SECURITY_INFORMATION, sd, sizeof sd, &need) && IsValidSecurityDescriptor(sd));
+    }
+    {
+        HANDLE l = OpenEventLogA(NULL, "Application");
+        DWORD n = 1;
+        check("OpenEventLog; an empty log", l && GetNumberOfEventLogRecords(l, &n) && n == 0);
+        CloseEventLog(l);
+        check("AbortSystemShutdown: none in progress", !AbortSystemShutdownA(NULL) && GetLastError() == ERROR_NO_SHUTDOWN_IN_PROGRESS);
+    }
+}
+
 int main(int argc, char **argv)
 {
     char b[80];
@@ -4635,6 +5070,7 @@ int main(int argc, char **argv)
     crypto();
     ole();
     urlmon();
+    sqlstr_functions();
     com_out_of_process();
     stubs();
     controls();

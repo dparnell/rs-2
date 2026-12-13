@@ -39,6 +39,10 @@ fn win_attr(a: u32) -> u32 {
 /// A path for OS/2: '/' becomes '\', a trailing '\' of a directory
 /// (not a root) goes, and short names (PROGRA~1) become their long ones.
 pub fn os2_path(p: &[u8]) -> Vec<u8> {
+    // \\.\pipe\NAME: an OS/2 named pipe.
+    if let Some(n) = crate::ipc::pipe_name(p) {
+        return n;
+    }
     let mut v: Vec<u8> = p.iter().map(|&c| if c == b'/' { b'\\' } else { c }).collect();
     while v.len() > 1 && v.ends_with(b"\\") && !(v.len() == 3 && v[1] == b':') {
         v.pop();
@@ -1268,4 +1272,236 @@ pub unsafe extern "stdcall" fn OpenFile(name: *const u8, of: *mut OfStruct, styl
         return 1;
     }
     h
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn GetLogicalDriveStringsW(size: u32, buf: *mut u16) -> u32 {
+    let mut a = [0u8; 26 * 4 + 1];
+    let n = unsafe { GetLogicalDriveStringsA(a.len() as u32, a.as_mut_ptr()) } as usize;
+    if (size as usize) < n + 1 {
+        return n as u32 + 1;
+    }
+    for (i, &c) in a[..=n].iter().enumerate() {
+        unsafe { *buf.add(i) = c as u16 };
+    }
+    n as u32
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn SearchPathW(path: *const u16, file: *const u16, ext: *const u16, size: u32, buf: *mut u16, file_part: *mut *mut u16) -> u32 {
+    let w = |s: *const u16| (!s.is_null()).then(|| z(&from_wide(unsafe { wstr(s) })));
+    let (p, f, e) = (w(path), w(file), w(ext));
+    let ptr = |v: &Option<Vec<u8>>| v.as_ref().map_or(core::ptr::null(), |x| x.as_ptr());
+    let mut a = alloc::vec![0u8; 1024];
+    let n = unsafe { SearchPathA(ptr(&p), ptr(&f), ptr(&e), a.len() as u32, a.as_mut_ptr(), core::ptr::null_mut()) } as usize;
+    if n == 0 || n >= a.len() {
+        return 0;
+    }
+    let wide = to_wide(&a[..n]);
+    if (size as usize) < wide.len() + 1 {
+        return wide.len() as u32 + 1;
+    }
+    let r = unsafe { put_wstr(&wide, buf, size) };
+    if !file_part.is_null() {
+        let i = wide.iter().rposition(|&c| c == b'\\' as u16).map_or(0, |i| i + 1);
+        unsafe { *file_part = buf.add(i) };
+    }
+    r
+}
+
+/// GetBinaryType: SCS_32BIT_BINARY 0, SCS_DOS_BINARY 1, SCS_WOW_BINARY 2
+/// (16-bit Windows), SCS_PIF_BINARY 3, SCS_OS216_BINARY 5 (OS/2's NE
+/// and LX programs), SCS_64BIT_BINARY 6.
+fn binary_type(name: &[u8]) -> Result<u32, u32> {
+    let up = name.to_ascii_uppercase();
+    if up.ends_with(b".PIF") {
+        return Ok(3);
+    }
+    let p = z(&os2_path(name));
+    let (mut hf, mut action) = (0u32, 0u32);
+    // OPEN_ACTION_OPEN_IF_EXISTS, OPEN_SHARE_DENYNONE | OPEN_ACCESS_READONLY.
+    let rc = unsafe { os2::DosOpen(p.as_ptr(), &mut hf, &mut action, 0, 0, 1, 0x40, core::ptr::null_mut()) };
+    if rc != 0 {
+        return Err(win_error(rc));
+    }
+    let mut h = [0u8; 64];
+    let mut got = 0;
+    unsafe { os2::DosRead(hf, h.as_mut_ptr(), 64, &mut got) };
+    let mut r = Err(193); // ERROR_BAD_EXE_FORMAT
+    if got >= 2 && &h[..2] == b"MZ" {
+        r = Ok(1);
+        let off = u32::from_le_bytes([h[60], h[61], h[62], h[63]]);
+        let mut s = [0u8; 64];
+        let mut n = 0;
+        let mut pos = 0u32;
+        if got == 64 && off >= 64 && unsafe { os2::DosSetFilePtr(hf, off as i32, 0, &mut pos) } == 0 && unsafe { os2::DosRead(hf, s.as_mut_ptr(), 64, &mut n) } == 0 && n >= 24 {
+            r = match &s[..2] {
+                b"PE" if s[2] == 0 && s[3] == 0 => Ok(if u16::from_le_bytes([s[4], s[5]]) == 0x8664 { 6 } else { 0 }),
+                // The NE header's target OS (offset 0x36): 1 is OS/2.
+                b"NE" => Ok(if n > 0x36 && s[0x36] == 1 { 5 } else { 2 }),
+                b"LX" | b"LE" => Ok(5),
+                _ => Ok(1),
+            };
+        }
+    } else if up.ends_with(b".COM") {
+        r = Ok(1);
+    }
+    unsafe { os2::DosClose(hf) };
+    r
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn GetBinaryTypeA(name: *const u8, ty: *mut u32) -> i32 {
+    if name.is_null() || ty.is_null() {
+        return fail(err::INVALID_PARAMETER, FALSE);
+    }
+    match binary_type(unsafe { cstr(name) }) {
+        Ok(t) => {
+            unsafe { *ty = t };
+            TRUE
+        }
+        Err(e) => fail(e, FALSE),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn GetBinaryTypeW(name: *const u16, ty: *mut u32) -> i32 {
+    if name.is_null() {
+        return fail(err::INVALID_PARAMETER, FALSE);
+    }
+    let n = z(&from_wide(unsafe { wstr(name) }));
+    unsafe { GetBinaryTypeA(n.as_ptr(), ty) }
+}
+
+/// GetCompressedFileSize: no file system here compresses, so the size.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn GetCompressedFileSizeA(name: *const u8, hi: *mut u32) -> u32 {
+    match path_status(unsafe { cstr(name) }) {
+        Ok(b) => {
+            if !hi.is_null() {
+                unsafe { *hi = 0 };
+            }
+            set_error(0);
+            u32_at(&b, 12)
+        }
+        Err(e) => fail(e, u32::MAX),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn GetCompressedFileSizeW(name: *const u16, hi: *mut u32) -> u32 {
+    let n = z(&from_wide(unsafe { wstr(name) }));
+    unsafe { GetCompressedFileSizeA(n.as_ptr(), hi) }
+}
+
+/// QueryDosDevice: what an MS-DOS device name stands for ("C:" is
+/// \Device\HarddiskVolumeN, "COM1" \Device\Serial0, ...), or with no
+/// name the list of them.
+fn dos_device(name: &[u8]) -> Option<Vec<u8>> {
+    let up = name.to_ascii_uppercase();
+    if up.len() == 2 && up[1] == b':' && up[0].is_ascii_uppercase() {
+        let d = up[0] - b'A';
+        if GetLogicalDrives() & (1 << d) == 0 {
+            return None;
+        }
+        return Some(match d {
+            0 | 1 => alloc::format!("\\Device\\Floppy{d}").into_bytes(),
+            _ => alloc::format!("\\Device\\HarddiskVolume{}", d - 1).into_bytes(),
+        });
+    }
+    for (pre, dev) in [(&b"COM"[..], "Serial"), (b"LPT", "Parallel")] {
+        if let Some(n) = up.strip_prefix(pre).and_then(|n| core::str::from_utf8(n).ok()?.parse::<u32>().ok()).filter(|n| (1..=4).contains(n)) {
+            return Some(alloc::format!("\\Device\\{dev}{}", n - 1).into_bytes());
+        }
+    }
+    match &up[..] {
+        b"NUL" => Some(b"\\Device\\Null".to_vec()),
+        b"PRN" => Some(b"\\DosDevices\\LPT1".to_vec()),
+        b"AUX" => Some(b"\\DosDevices\\COM1".to_vec()),
+        _ => None,
+    }
+}
+
+fn dos_devices(name: Option<&[u8]>) -> Option<Vec<u8>> {
+    let mut v = Vec::new();
+    match name {
+        Some(n) => {
+            v = dos_device(n)?;
+            v.push(0);
+        }
+        None => {
+            let map = GetLogicalDrives();
+            for i in 0..26u8 {
+                if map & (1 << i) != 0 {
+                    v.extend_from_slice(&[b'A' + i, b':', 0]);
+                }
+            }
+            for d in [&b"AUX"[..], b"COM1", b"COM2", b"LPT1", b"NUL", b"PRN"] {
+                v.extend_from_slice(d);
+                v.push(0);
+            }
+        }
+    }
+    v.push(0);
+    Some(v)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn QueryDosDeviceA(name: *const u8, buf: *mut u8, max: u32) -> u32 {
+    let n = (!name.is_null()).then(|| unsafe { cstr(name) });
+    let Some(v) = dos_devices(n) else { return fail(err::FILE_NOT_FOUND, 0) };
+    if (max as usize) < v.len() || buf.is_null() {
+        return fail(err::INSUFFICIENT_BUFFER, 0);
+    }
+    unsafe { core::ptr::copy_nonoverlapping(v.as_ptr(), buf, v.len()) };
+    v.len() as u32
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn QueryDosDeviceW(name: *const u16, buf: *mut u16, max: u32) -> u32 {
+    let n = (!name.is_null()).then(|| from_wide(unsafe { wstr(name) }));
+    let Some(v) = dos_devices(n.as_deref()) else { return fail(err::FILE_NOT_FOUND, 0) };
+    if (max as usize) < v.len() || buf.is_null() {
+        return fail(err::INSUFFICIENT_BUFFER, 0);
+    }
+    for (i, &c) in v.iter().enumerate() {
+        unsafe { *buf.add(i) = c as u16 };
+    }
+    v.len() as u32
+}
+
+/// DefineDosDevice: rs2's drive letters and devices are fixed.
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn DefineDosDeviceA(_flags: u32, _name: *const u8, _target: *const u8) -> i32 {
+    fail(err::ACCESS_DENIED, FALSE)
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn DefineDosDeviceW(_flags: u32, _name: *const u16, _target: *const u16) -> i32 {
+    fail(err::ACCESS_DENIED, FALSE)
+}
+
+/// SetVolumeLabel: OS/2's FSIL_VOLSER level (a length byte and up to 11
+/// characters); NULL removes the label.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn SetVolumeLabelA(root: *const u8, label: *const u8) -> i32 {
+    let l = if label.is_null() { &[][..] } else { unsafe { cstr(label) } };
+    if l.len() > 11 {
+        return fail(err::INVALID_NAME, FALSE);
+    }
+    let mut b = [0u8; 13];
+    b[0] = l.len() as u8;
+    b[1..1 + l.len()].copy_from_slice(l);
+    match unsafe { os2::DosSetFSInfo(drive_of(root), 2, b.as_ptr(), 13) } {
+        0 => TRUE,
+        rc => fail(win_error(rc), FALSE),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn SetVolumeLabelW(root: *const u16, label: *const u16) -> i32 {
+    let r = (!root.is_null()).then(|| z(&from_wide(unsafe { wstr(root) })));
+    let l = (!label.is_null()).then(|| z(&from_wide(unsafe { wstr(label) })));
+    let ptr = |v: &Option<Vec<u8>>| v.as_ref().map_or(core::ptr::null(), |x| x.as_ptr());
+    unsafe { SetVolumeLabelA(ptr(&r), ptr(&l)) }
 }
