@@ -33,6 +33,7 @@ mod listview;
 mod monthcal;
 mod pager;
 mod progress;
+mod propsheet;
 mod rebar;
 mod status;
 mod subclass;

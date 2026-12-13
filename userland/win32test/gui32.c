@@ -10,6 +10,7 @@
 #include <winspool.h>
 #include <commdlg.h>
 #include <dlgs.h>
+#include <commctrl.h>
 #include <stdio.h>
 #include <string.h>
 #include "gui32.h"
@@ -1540,6 +1541,107 @@ static void emf_checks(void)
     DeleteObject(red);
 }
 
+
+/* ---- Property sheets and wizards (COMCTL32) ---- */
+
+static int ps_init[2], ps_init_lp[2], ps_active[2], ps_next, ps_finish, ps_apply[2], ps_kill;
+static HWND ps_page[2], ps_tab;
+static int ps_wizard;
+
+static INT_PTR CALLBACK ps_proc(HWND h, UINT m, WPARAM wp, LPARAM lp)
+{
+    int i;
+    (void)wp;
+    if (m == WM_INITDIALOG) {
+        PROPSHEETPAGEA *p = (PROPSHEETPAGEA *)lp;
+        i = p->lParam == 222;
+        ps_init[i]++;
+        ps_init_lp[i] = p->lParam == 111 || p->lParam == 222;
+        ps_page[i] = h;
+        SetWindowLongPtrA(h, DWLP_USER, i);
+        return TRUE;
+    }
+    if (m == WM_NOTIFY) {
+        NMHDR *n = (NMHDR *)lp;
+        HWND sheet = GetParent(h);
+        i = (int)GetWindowLongPtrA(h, DWLP_USER);
+        switch (n->code) {
+        case PSN_SETACTIVE:
+            ps_active[i]++;
+            if (ps_wizard) {
+                PropSheet_SetWizButtons(sheet, i == 0 ? PSWIZB_NEXT : PSWIZB_BACK | PSWIZB_FINISH);
+                PostMessageA(sheet, PSM_PRESSBUTTON, i == 0 ? PSBTN_NEXT : PSBTN_FINISH, 0);
+            } else if (i == 0) {
+                ps_tab = PropSheet_GetTabControl(sheet);
+                PostMessageA(sheet, PSM_SETCURSEL, 1, 0);
+            } else {
+                PostMessageA(sheet, PSM_PRESSBUTTON, PSBTN_OK, 0);
+            }
+            SetWindowLongPtrA(h, DWLP_MSGRESULT, 0);
+            return TRUE;
+        case PSN_WIZNEXT:
+            ps_next++;
+            SetWindowLongPtrA(h, DWLP_MSGRESULT, 0);
+            return TRUE;
+        case PSN_WIZFINISH:
+            ps_finish++;
+            SetWindowLongPtrA(h, DWLP_MSGRESULT, FALSE);
+            return TRUE;
+        case PSN_KILLACTIVE:
+            ps_kill++;
+            SetWindowLongPtrA(h, DWLP_MSGRESULT, FALSE);
+            return TRUE;
+        case PSN_APPLY:
+            ps_apply[i]++;
+            SetWindowLongPtrA(h, DWLP_MSGRESULT, PSNRET_NOERROR);
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
+static void propsheet_checks(void)
+{
+    PROPSHEETPAGEA p[2];
+    PROPSHEETHEADERA s;
+    INT_PTR r;
+    int k;
+    for (k = 0; k < 2; k++) {
+        memset(&p[k], 0, sizeof p[k]);
+        p[k].dwSize = sizeof p[k];
+        p[k].hInstance = inst;
+        p[k].pszTemplate = MAKEINTRESOURCEA(k ? IDD_PAGE2 : IDD_PAGE1);
+        p[k].pfnDlgProc = ps_proc;
+        p[k].lParam = k ? 222 : 111;
+    }
+    memset(&s, 0, sizeof s);
+    s.dwSize = sizeof s;
+    s.dwFlags = PSH_PROPSHEETPAGE | PSH_WIZARD;
+    s.hwndParent = main_wnd;
+    s.hInstance = inst;
+    s.nPages = 2;
+    s.ppsp = p;
+    ps_wizard = 1;
+    r = PropertySheetA(&s);
+    checkv("PropertySheetA (wizard) ends with Finish", r > 0, (long)r);
+    check("a wizard page gets WM_INITDIALOG with its PROPSHEETPAGE", ps_init[0] == 1 && ps_init[1] == 1 && ps_init_lp[0] && ps_init_lp[1]);
+    check("PSN_SETACTIVE for each wizard page", ps_active[0] == 1 && ps_active[1] == 1);
+    check("PSN_WIZNEXT, then PSN_WIZFINISH", ps_next == 1 && ps_finish == 1);
+    check("the owner is enabled again", IsWindowEnabled(main_wnd));
+
+    memset(ps_init, 0, sizeof ps_init);
+    memset(ps_active, 0, sizeof ps_active);
+    ps_wizard = 0;
+    s.dwFlags = PSH_PROPSHEETPAGE | PSH_NOAPPLYNOW;
+    s.pszCaption = "GUI32";
+    r = PropertySheetA(&s);
+    checkv("PropertySheetA (tabs) ends with OK", r > 0, (long)r);
+    check("PSM_GETTABCONTROL", ps_tab != NULL);
+    check("PSM_SETCURSEL shows the second page", ps_init[1] == 1 && ps_active[1] == 1 && ps_kill >= 1);
+    check("PSN_APPLY to both pages on OK", ps_apply[0] == 1 && ps_apply[1] == 1);
+    check("the pages are destroyed with the sheet", !IsWindow(ps_page[0]) && !IsWindow(ps_page[1]));
+}
+
 int WINAPI WinMain(HINSTANCE hi, HINSTANCE prev, LPSTR cmd, int show)
 {
     WNDCLASSEXA wc;
@@ -1576,6 +1678,7 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE prev, LPSTR cmd, int show)
     gdi_checks();
     dialog_checks();
     comdlg_checks();
+    propsheet_checks();
     mdi_checks();
     hook_checks();
     print_checks();
