@@ -238,7 +238,12 @@ spun forever). A chain that goes down the stack ends the search.
 
 `W32EXC=1` logs, after a C++ throw's caller, the frames above it (`from
 A<B<C`, the EBP chain while it goes up the stack); `W32EXC=3` logs every
-handler the dispatcher calls (`w32:   frame F handler H -> R`).
+handler the dispatcher calls (`w32:   frame F handler H -> R`) and, for
+a CPU exception, the first 32 code addresses on the stack (`w32:
+stack ESP: ...`, the calls that led there with stale ones among them).
+`W32REG=1` logs ADVAPI32's registry opens and value reads with the
+handle or result and four return addresses up the EBP chain (`from
+...`), to find the code that reads a value.
 
 Not yet: vectored handlers, the floating point state in the CONTEXT.
 
@@ -1396,7 +1401,9 @@ MemoEdit). Its parts:
 |------|-------|
 | Type libraries (typelib.rs, msft.rs, sltg.rs) | LoadTypeLib(Ex) of a .tlb file or an EXE's or DLL's TYPELIB resource (`FILE\n` for resource n), in both formats: MSFT (MIDL, widl, ICreateTypeLib2) and SLTG (ICreateTypeLib's: Delphi's type library editor writes these). Layouts as Wine documents them; SLTG help strings (compressed) come back empty. stdole2.tlb's first types (GUID, DISPPARAMS, EXCEPINFO, IUnknown, IDispatch, IEnumVARIANT) are built in, as rs2 has no stdole2.tlb. Libraries are loaded once per process and kept. RegisterTypeLib writes HKCR\TypeLib\{libid}\ver (lcid\win32, FLAGS, HELPDIR) and HKCR\Interface\{iid} (ProxyStubClsid32 the type library marshaler) for dual, oleautomation and dispinterfaces; LoadRegTypeLib, QueryPathOfRegTypeLib, UnRegisterTypeLib |
 | ITypeLib, ITypeInfo (typeinfo.rs) | the attributes, FUNCDESC/VARDESC/TYPEATTR, names, IDs of names, documentation, implemented types, ITypeLib2/ITypeInfo2's plain calls (custom data: none). A dual interface has its two views, as on Windows: TKIND_DISPATCH (GetTypeInfoOfGuid's: [retval] becomes the result, it inherits IDispatch) and TKIND_INTERFACE (GetRefTypeOfImplType(-1)). No ITypeComp |
-| ActiveX controls' helpers (ole2.rs, font.rs) | streams and lock bytes on HGLOBALs (CreateStreamOnHGlobal grows the caller's HGLOBAL to exactly the stream's size: Delphi reads it back with GlobalSize), CreateOleAdviseHolder, CreateDataAdviseHolder, ReleaseStgMedium, OleRegGetUserType, OleRegGetMiscStatus, OleRegEnumVerbs, OleRun and friends over IRunnableObject, OleDraw, menu descriptors (no menu merging), IsAccelerator; the standard font object (OleCreateFontIndirect: IFont, IFontDisp, IPropertyNotifySink through a connection point). OLEPRO32 is W32OLE, by import and by LoadLibrary. No structured storage (StgCreateDocfile...), OLE clipboard, drag and drop, picture object or property frames yet. Delphi 7's ActiveX Control wizard makes a control that registers, imports onto the palette, drops onto a form (its properties set through IDispatch) and runs in a program (events through its connection point) |
+| ActiveX controls' helpers (ole2.rs, font.rs) | streams and lock bytes on HGLOBALs (CreateStreamOnHGlobal grows the caller's HGLOBAL to exactly the stream's size: Delphi reads it back with GlobalSize), CreateOleAdviseHolder, CreateDataAdviseHolder, ReleaseStgMedium, OleRegGetUserType, OleRegGetMiscStatus, OleRegEnumVerbs, OleRun and friends over IRunnableObject, OleDraw, menu descriptors (no menu merging), IsAccelerator; the standard font object (OleCreateFontIndirect: IFont, IFontDisp, IPropertyNotifySink through a connection point). OLEPRO32 is W32OLE, by import and by LoadLibrary. No OLE clipboard, drag and drop, picture object or property frames yet. Delphi 7's ActiveX Control wizard makes a control that registers, imports onto the palette, drops onto a form (its properties set through IDispatch) and runs in a program (events through its connection point) |
+| Structured storage (storage.rs, crates/cfb) | compound files: StgCreateDocfile (a NULL name: a temporary file deleted on release), StgOpenStorage, their ILockBytes forms, StgCreate/OpenStorageEx, StgIsStorageFile/ILockBytes. A document is read whole into a tree in memory and written whole (crates/cfb: version 3, 512-byte sectors, the mini stream for small streams, a balanced red-black directory, DIFAT past 109 FAT sectors) on the root's Commit, or on the last release when not transacted; IStorage (all of it: CopyTo and MoveElementTo through the destination's own methods, transacted Revert to the last commit), IStream, IEnumSTATSTG, IRootStorage::SwitchToFile. Read/WriteClassStg/Stm, GetClassFile (a compound file's class, else its extension's), Read/WriteFmtUserTypeStg (the CompObj stream), OleSave, OleSaveToStream, OleLoadFromStream. No IPropertySetStorage, no locking between processes (each open reads the file) |
+| Monikers (moniker.rs) | the running object table per process (GetRunningObjectTable: Register, Revoke, IsRunning, GetObject, NoteChangeTime, EnumRunning; names compared case blind), CreateBindCtx, file monikers (CreateFileMoniker: display name, IsEqual, Hash, BindToObject through the table). Excel registers its workbooks |
 | Making type libraries (create.rs, msftw.rs) | CreateTypeLib and CreateTypeLib2: ICreateTypeLib2 and ICreateTypeInfo2 over the same model (a library being made is also an ITypeLib, each of its types an ITypeInfo; an interface made TYPEFLAG_FDUAL becomes a dual, its ICreateTypeInfo its TKIND_INTERFACE view). AddRefTypeInfo to another library's types makes imports; LayOut works out vtable offsets, member IDs and structure layouts; SaveAllChanges writes an MSFT file (both functions write MSFT) and LoadTypeLib reads the new file afterwards. Custom data, SetMops and the like are accepted and dropped; the name and GUID hash tables are left empty (rs2's reader does not use them). Delphi's IDE writes a project's .tlb this way when it compiles one |
 | Calling through types (invoke.rs) | ITypeInfo::Invoke: DISPPARAMS' arguments (by position, named, DISPID_PROPERTYPUT; optional ones, defaults) changed to the vtable function's parameter types and the function called; [retval] into the result; a failed HRESULT is DISP_E_EXCEPTION with EXCEPINFO from the thread's error info. DispCallFunc, DispInvoke, DispGetIDsOfNames, DispGetParam, CreateStdDispatch. CreateDispTypeInfo is refused |
 | Error info (errinfo.rs) | CreateErrorInfo's object, SetErrorInfo/GetErrorInfo per thread (Delphi's safecall exceptions travel this way) |
@@ -1924,10 +1931,36 @@ browser:
 - Office 2000's MSOHELP.EXE refuses to start ("IE 3.0 Required")
   unless `HKLM\Software\Microsoft\Internet Explorer`'s Build is four
   characters or more (read into 12 bytes); the registry seeds Build
-  only (`rs2 HH`), no Version.
+  (`rs2 HH`) and Version 4.72.3110.0 (IE 4.01's: Access wants 3.00,
+  Outlook 4.01 or more; not IE 5's, whose components programs would
+  then expect).
 
 `cargo test -p chm` converts every topic of Word 2000's help
 (work/chm/WDMAIN9.CHM, copied from an install) and compiles it.
+
+### Office 2000
+
+Office 2000 Premium installs from its CD (with Office 97 as the
+qualifying product) by its own SETUP.EXE through W32MSI. Give
+`INSTALLPFILES=1` on SETUP's command line: rs2 reports Windows XP, and
+Office installs the system files it brings (MFC42, MSVCRT40, SCRRUN,
+the OLE DB providers) only below Windows 2000 or with that property.
+rs2's own DLLs (OLEAUT32, MSVCRT, COMCTL32, RICHED20...) stay what
+programs load, whatever files land in SYSTEM32.
+
+| Program | State |
+|---------|-------|
+| Word | starts, types; the Office Assistant (Clippit, its balloon, questions) and HTML Help topics work |
+| Excel | starts with Book1. Its windows are CS_OWNDC and it draws with the DCs it got while they were smaller: a window DC's client height follows the window's resizes (gdi::client_resized), else its sheets were drawn 194 pixels low |
+| PowerPoint | starts, with the Assistant's welcome |
+| Access | starts at its startup dialog (needs IE's Version in the registry) |
+| Outlook | stops: "requires Microsoft Outlook Express 4.01 or greater" (OE comes with IE 5's setup on the Office CD, not installed) |
+| FrontPage | loads (MFC42 with MSVCRT's multibyte functions); its first screen needs structured storage |
+
+Office's first SetCursor comes before any window or WinInitialize:
+PMWIN maps the framebuffer in WinSetPointer, WinShowPointer,
+WinGetPS, WinGetClipPS and WinGetScreenPS as well, else drawing the
+pointer faulted in a process that had not mapped it.
 
 ### Polite stubs
 

@@ -1232,6 +1232,142 @@ static void com_ole2(void)
         IStream_Release(c);
 }
 
+/* Structured storage: compound files on disk and on ILockBytes. */
+static const GUID CLSID_StgTest = {0x2f0c9a51, 0x5d3e, 0x4b7a, {0x8c, 0x11, 0x6e, 0x22, 0x90, 0x3d, 0x4a, 0x77}};
+
+static void com_storage(void)
+{
+    static const WCHAR file[] = L"C:\\ADV32STG.TMP";
+    IStorage *stg = NULL, *sub = NULL, *back = NULL, *sub2 = NULL, *copy = NULL;
+    IStream *s = NULL;
+    IEnumSTATSTG *en = NULL;
+    ILockBytes *lb = NULL;
+    IRootStorage *root = NULL;
+    STATSTG st;
+    CLSID cls;
+    char big[5000], buf[5000];
+    ULONG got = 0, n = 0;
+    int i, names = 0;
+    HRESULT hr;
+    CLIPFORMAT cf = 0;
+    LPOLESTR user = NULL;
+
+    for (i = 0; i < (int)sizeof big; i++)
+        big[i] = (char)(i * 7);
+    DeleteFileW(file);
+    hr = StgCreateDocfile(file, STGM_CREATE | STGM_READWRITE | STGM_SHARE_EXCLUSIVE, 0, &stg);
+    checkv("StgCreateDocfile", hr == S_OK && stg, hr);
+    if (!stg)
+        return;
+    check("IStorage::CreateStream, Write (a small and a large stream)",
+        IStorage_CreateStream(stg, L"Small", STGM_CREATE | STGM_READWRITE | STGM_SHARE_EXCLUSIVE, 0, 0, &s) == S_OK
+        && IStream_Write(s, "tiny", 4, &got) == S_OK && got == 4 && IStream_Release(s) == 0
+        && IStorage_CreateStream(stg, L"Large", STGM_CREATE | STGM_READWRITE | STGM_SHARE_EXCLUSIVE, 0, 0, &s) == S_OK
+        && IStream_Write(s, big, sizeof big, &got) == S_OK && got == sizeof big && IStream_Release(s) == 0);
+    check("IStorage::CreateStream: an existing name without STGM_CREATE fails",
+        IStorage_CreateStream(stg, L"small", STGM_READWRITE | STGM_SHARE_EXCLUSIVE, 0, 0, &s) == STG_E_FILEALREADYEXISTS);
+    check("IStorage::CreateStorage, a stream in it, SetClass",
+        IStorage_CreateStorage(stg, L"Sub", STGM_CREATE | STGM_READWRITE | STGM_SHARE_EXCLUSIVE, 0, 0, &sub) == S_OK
+        && IStorage_CreateStream(sub, L"Inner", STGM_CREATE | STGM_READWRITE | STGM_SHARE_EXCLUSIVE, 0, 0, &s) == S_OK
+        && IStream_Write(s, "deep", 4, &got) == S_OK && IStream_Release(s) == 0
+        && WriteClassStg(stg, &CLSID_StgTest) == S_OK && IStorage_Release(sub) == 0);
+    check("WriteFmtUserTypeStg", WriteFmtUserTypeStg(stg, CF_TEXT, L"Test Document") == S_OK);
+    check("IStorage::Commit", IStorage_Commit(stg, STGC_DEFAULT) == S_OK);
+    check("IStorage::Release (the last reference)", IStorage_Release(stg) == 0);
+    stg = NULL;
+
+    check("StgIsStorageFile", StgIsStorageFile(file) == S_OK);
+    hr = StgOpenStorage(file, NULL, STGM_READ | STGM_SHARE_DENY_WRITE, NULL, 0, &back);
+    checkv("StgOpenStorage", hr == S_OK && back, hr);
+    if (!back)
+        return;
+    check("ReadClassStg", ReadClassStg(back, &cls) == S_OK && IsEqualGUID(&cls, &CLSID_StgTest));
+    check("ReadFmtUserTypeStg", ReadFmtUserTypeStg(back, &cf, &user) == S_OK && cf == CF_TEXT && user
+        && lstrcmpW(user, L"Test Document") == 0);
+    if (user)
+        CoTaskMemFree(user);
+    check("IStorage::OpenStream (case blind), Read: the large stream",
+        IStorage_OpenStream(back, L"LARGE", NULL, STGM_READ | STGM_SHARE_EXCLUSIVE, 0, &s) == S_OK
+        && IStream_Read(s, buf, sizeof buf, &got) == S_OK && got == sizeof big && memcmp(buf, big, sizeof big) == 0
+        && IStream_Stat(s, &st, STATFLAG_NONAME) == S_OK && st.cbSize.QuadPart == sizeof big && IStream_Release(s) == 0);
+    check("... the small one", IStorage_OpenStream(back, L"Small", NULL, STGM_READ | STGM_SHARE_EXCLUSIVE, 0, &s) == S_OK
+        && IStream_Read(s, buf, sizeof buf, &got) == S_OK && got == 4 && memcmp(buf, "tiny", 4) == 0 && IStream_Release(s) == 0);
+    check("IStorage::OpenStorage, the stream in it",
+        IStorage_OpenStorage(back, L"Sub", NULL, STGM_READ | STGM_SHARE_EXCLUSIVE, NULL, 0, &sub) == S_OK
+        && IStorage_OpenStream(sub, L"Inner", NULL, STGM_READ | STGM_SHARE_EXCLUSIVE, 0, &s) == S_OK
+        && IStream_Read(s, buf, 10, &got) == S_OK && got == 4 && memcmp(buf, "deep", 4) == 0 && IStream_Release(s) == 0
+        && IStorage_Release(sub) == 0);
+    check("a missing element: STG_E_FILENOTFOUND",
+        IStorage_OpenStream(back, L"Nope", NULL, STGM_READ | STGM_SHARE_EXCLUSIVE, 0, &s) == STG_E_FILENOTFOUND);
+    check("a read-only storage refuses CreateStream",
+        IStorage_CreateStream(back, L"X", STGM_CREATE | STGM_READWRITE | STGM_SHARE_EXCLUSIVE, 0, 0, &s) == STG_E_ACCESSDENIED);
+    if (IStorage_EnumElements(back, 0, NULL, 0, &en) == S_OK) {
+        while (IEnumSTATSTG_Next(en, 1, &st, &n) == S_OK && n == 1) {
+            if (st.pwcsName && (lstrcmpW(st.pwcsName, L"Small") == 0 || lstrcmpW(st.pwcsName, L"Large") == 0
+                    || (lstrcmpW(st.pwcsName, L"Sub") == 0 && st.type == STGTY_STORAGE)))
+                names++;
+            CoTaskMemFree(st.pwcsName);
+        }
+        IEnumSTATSTG_Release(en);
+    }
+    checkv("IStorage::EnumElements", names == 3, names);
+    check("IStorage::Stat: the file's name and class", IStorage_Stat(back, &st, STATFLAG_DEFAULT) == S_OK
+        && st.type == STGTY_STORAGE && IsEqualGUID(&st.clsid, &CLSID_StgTest) && st.pwcsName
+        && lstrcmpiW(st.pwcsName, file) == 0);
+    CoTaskMemFree(st.pwcsName);
+
+    /* CopyTo a storage on ILockBytes, then read it back from there. */
+    check("CreateILockBytesOnHGlobal, StgCreateDocfileOnILockBytes, IStorage::CopyTo",
+        CreateILockBytesOnHGlobal(NULL, TRUE, &lb) == S_OK
+        && StgCreateDocfileOnILockBytes(lb, STGM_CREATE | STGM_READWRITE | STGM_SHARE_EXCLUSIVE, 0, &copy) == S_OK
+        && IStorage_CopyTo(back, 0, NULL, NULL, copy) == S_OK && IStorage_Commit(copy, STGC_DEFAULT) == S_OK
+        && IStorage_Release(copy) == 0);
+    IStorage_Release(back);
+    copy = NULL;
+    check("StgIsStorageILockBytes", lb && StgIsStorageILockBytes(lb) == S_OK);
+    hr = lb ? StgOpenStorageOnILockBytes(lb, NULL, STGM_READWRITE | STGM_SHARE_EXCLUSIVE, NULL, 0, &copy) : E_FAIL;
+    checkv("StgOpenStorageOnILockBytes", hr == S_OK && copy, hr);
+    if (copy) {
+        check("... the copy has the class and the substorage's stream",
+            ReadClassStg(copy, &cls) == S_OK && IsEqualGUID(&cls, &CLSID_StgTest)
+            && IStorage_OpenStorage(copy, L"Sub", NULL, STGM_READWRITE | STGM_SHARE_EXCLUSIVE, NULL, 0, &sub2) == S_OK
+            && IStorage_OpenStream(sub2, L"Inner", NULL, STGM_READ | STGM_SHARE_EXCLUSIVE, 0, &s) == S_OK
+            && IStream_Read(s, buf, 10, &got) == S_OK && got == 4 && IStream_Release(s) == 0 && IStorage_Release(sub2) == 0);
+        check("IStorage::RenameElement, DestroyElement",
+            IStorage_RenameElement(copy, L"Small", L"Renamed") == S_OK
+            && IStorage_OpenStream(copy, L"Renamed", NULL, STGM_READ | STGM_SHARE_EXCLUSIVE, 0, &s) == S_OK
+            && IStream_Release(s) == 0 && IStorage_DestroyElement(copy, L"Large") == S_OK
+            && IStorage_OpenStream(copy, L"Large", NULL, STGM_READ | STGM_SHARE_EXCLUSIVE, 0, &s) == STG_E_FILENOTFOUND);
+        check("IRootStorage::SwitchToFile", IStorage_QueryInterface(copy, &IID_IRootStorage, (void **)&root) == S_OK
+            && IRootStorage_SwitchToFile(root, (LPOLESTR)L"C:\\ADV32ST2.TMP") == S_OK && IRootStorage_Release(root) == 1);
+        IStorage_Release(copy);
+        check("... the new file holds the renamed stream",
+            StgOpenStorage(L"C:\\ADV32ST2.TMP", NULL, STGM_READ | STGM_SHARE_DENY_WRITE, NULL, 0, &copy) == S_OK
+            && IStorage_OpenStream(copy, L"Renamed", NULL, STGM_READ | STGM_SHARE_EXCLUSIVE, 0, &s) == S_OK
+            && IStream_Read(s, buf, 10, &got) == S_OK && got == 4 && memcmp(buf, "tiny", 4) == 0 && IStream_Release(s) == 0
+            && IStorage_Release(copy) == 0);
+    }
+    if (lb)
+        ILockBytes_Release(lb);
+
+    /* A transacted storage: Revert drops what was not committed. */
+    stg = NULL;
+    hr = StgOpenStorage(file, NULL, STGM_TRANSACTED | STGM_READWRITE | STGM_SHARE_EXCLUSIVE, NULL, 0, &stg);
+    checkv("StgOpenStorage (transacted)", hr == S_OK && stg, hr);
+    if (stg) {
+        check("IStorage::Revert", IStorage_DestroyElement(stg, L"Small") == S_OK && IStorage_Revert(stg) == S_OK
+            && IStorage_OpenStream(stg, L"Small", NULL, STGM_READ | STGM_SHARE_EXCLUSIVE, 0, &s) == S_OK
+            && IStream_Release(s) == 0);
+        IStorage_Release(stg);
+    }
+    stg = NULL;
+    check("a temporary docfile (NULL name)", StgCreateDocfile(NULL, STGM_CREATE | STGM_READWRITE | STGM_SHARE_EXCLUSIVE
+        | STGM_DELETEONRELEASE, 0, &stg) == S_OK && stg && IStorage_Release(stg) == 0);
+    check("StgIsStorageFile: a file that is not one", StgIsStorageFile(L"C:\\CONFIG.SYS") == S_FALSE);
+    DeleteFileW(file);
+    DeleteFileW(L"C:\\ADV32ST2.TMP");
+}
+
 /* OleCreateFontIndirect: the standard font object. */
 typedef struct {
     IPropertyNotifySinkVtbl *lpVtbl;
@@ -1325,6 +1461,7 @@ static void com_out_of_process(void)
     com_types();
     com_create();
     com_ole2();
+    com_storage();
     com_font();
     com_remote();
 }

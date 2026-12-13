@@ -1308,6 +1308,34 @@ static LRESULT CALLBACK cwp_proc2(int code, WPARAM wp, LPARAM lp)
     return CallNextHookEx(cwp_hook2, code, wp, lp);
 }
 
+/* WH_CBT the MFC way: the class's procedure is DefWindowProc and the hook
+ * subclasses each new window before its first message. */
+static HHOOK cbt_hook;
+static HWND cbt_created, cbt_destroyed;
+static int cbt_nccreate, cbt_create;
+static const char *cbt_class;
+
+static LRESULT CALLBACK cbt_wnd_proc(HWND h, UINT m, WPARAM wp, LPARAM lp)
+{
+    if (m == WM_NCCREATE)
+        cbt_nccreate++;
+    if (m == WM_CREATE)
+        cbt_create++;
+    return DefWindowProcA(h, m, wp, lp);
+}
+
+static LRESULT CALLBACK cbt_proc(int code, WPARAM wp, LPARAM lp)
+{
+    if (code == HCBT_CREATEWND) {
+        CBT_CREATEWNDA *c = (CBT_CREATEWNDA *)lp;
+        cbt_created = (HWND)wp;
+        cbt_class = c->lpcs->lpszClass;
+        SetWindowLongPtrA((HWND)wp, GWLP_WNDPROC, (LONG_PTR)cbt_wnd_proc);
+    } else if (code == HCBT_DESTROYWND)
+        cbt_destroyed = (HWND)wp;
+    return CallNextHookEx(cbt_hook, code, wp, lp);
+}
+
 static LRESULT CALLBACK gm_proc(int code, WPARAM wp, LPARAM lp)
 {
     MSG *m = (MSG *)lp;
@@ -1335,6 +1363,22 @@ static void hook_checks(void)
     check("PeekMessage (a message for WH_GETMESSAGE)", PeekMessageA(&m, main_wnd, WM_USER + 8, WM_USER + 8, PM_REMOVE));
     check("WH_GETMESSAGE hooks see and change the message", gm_seen == 1 && m.wParam == 99);
     UnhookWindowsHookEx(gm_hook);
+    {
+        WNDCLASSA wc = {0};
+        HWND w;
+        wc.lpfnWndProc = DefWindowProcA;
+        wc.hInstance = GetModuleHandleA(NULL);
+        wc.lpszClassName = "Gui32Cbt";
+        RegisterClassA(&wc);
+        cbt_hook = SetWindowsHookExA(WH_CBT, cbt_proc, NULL, GetCurrentThreadId());
+        w = CreateWindowA("Gui32Cbt", "cbt", WS_OVERLAPPEDWINDOW, 0, 0, 100, 100, NULL, NULL, wc.hInstance, NULL);
+        check("WH_CBT: HCBT_CREATEWND with the window and its CREATESTRUCT", w && cbt_created == w && cbt_class
+            && lstrcmpA(cbt_class, "Gui32Cbt") == 0);
+        check("... the hook's subclass gets WM_NCCREATE and WM_CREATE", cbt_nccreate == 1 && cbt_create == 1);
+        DestroyWindow(w);
+        check("WH_CBT: HCBT_DESTROYWND", cbt_destroyed == w);
+        UnhookWindowsHookEx(cbt_hook);
+    }
 }
 
 /* ---- MDI ---- */

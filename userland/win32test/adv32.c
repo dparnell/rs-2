@@ -275,6 +275,38 @@ static void ole(void)
     v.boolVal = VARIANT_TRUE;
     check("VariantChangeType BOOL to BSTR", VariantChangeType(&v2, &v, 0, VT_BSTR) == S_OK && !wcscmp(v2.bstrVal, L"True"));
     VariantClear(&v2);
+    /* OLEAUT32 2.20's types: VT_I1, VT_UI2, VT_UI4 and VT_DECIMAL. */
+    {
+        CHAR c = 0;
+        USHORT us = 0;
+        ULONG ul = 0;
+        DECIMAL d;
+        double r = 0;
+        BSTR b = NULL;
+        NUMPARSE np;
+        BYTE dig[30];
+
+        check("VarI1FromI4, and its overflow", VarI1FromI4(-100, &c) == S_OK && c == -100
+            && VarI1FromI4(200, &c) == DISP_E_OVERFLOW);
+        check("VarUI2FromStr, VarUI4FromR8 (half to even)", VarUI2FromStr(L"65535", 0, 0, &us) == S_OK && us == 65535
+            && VarUI4FromR8(2.5, &ul) == S_OK && ul == 2);
+        check("VarDecFromStr, VarR8FromDec", VarDecFromStr(L"-12.75", 0, 0, &d) == S_OK && d.sign == DECIMAL_NEG
+            && d.scale == 2 && d.Lo32 == 1275 && VarR8FromDec(&d, &r) == S_OK && r == -12.75);
+        check("VarBstrFromDec", VarBstrFromDec(&d, 0, 0, &b) == S_OK && b && !wcscmp(b, L"-12.75"));
+        SysFreeString(b);
+        v.decVal = d; /* the whole VARIANT: its type goes in after */
+        v.vt = VT_DECIMAL;
+        check("VariantChangeType DECIMAL to I4 (rounds)", VariantChangeType(&v2, &v, 0, VT_I4) == S_OK && v2.lVal == -13);
+        np.cDig = 30;
+        np.dwInFlags = NUMPRS_STD;
+        check("VarParseNumFromStr", VarParseNumFromStr(L" -1,234.50", 0, 0, &np, dig) == S_OK && np.cDig == 5
+            && np.nPwr10 == -1 && (np.dwOutFlags & NUMPRS_NEG) && np.cchUsed == 10);
+        check("VarNumFromParseNum: the smallest type allowed", VarNumFromParseNum(&np, dig, VTBIT_I4 | VTBIT_R8, &v2) == S_OK
+            && v2.vt == VT_R8 && v2.dblVal == -1234.5);
+        np.cDig = 30;
+        check("... a whole number as VT_I2", VarParseNumFromStr(L"300", 0, 0, &np, dig) == S_OK
+            && VarNumFromParseNum(&np, dig, VTBIT_I1 | VTBIT_I2 | VTBIT_I4, &v2) == S_OK && v2.vt == VT_I2 && v2.iVal == 300);
+    }
 
     bd[0].cElements = 3;
     bd[0].lLbound = 1;
@@ -361,11 +393,51 @@ static void stubs(void)
         check("LogonUserA fails", !LogonUserA("user", ".", "x", LOGON32_LOGON_INTERACTIVE, LOGON32_PROVIDER_DEFAULT, &tok)
             && GetLastError() == ERROR_CALL_NOT_IMPLEMENTED);
     }
-    /* An OLE32 function W32OLE lacks (monikers): E_NOTIMPL. */
+    /* An OLE32 function W32OLE lacks: E_NOTIMPL. */
+    {
+        void *obj = NULL;
+        hr = BindMoniker(NULL, 0, &IID_IUnknown, &obj);
+        checkv("BindMoniker: E_NOTIMPL", hr == E_NOTIMPL, hr);
+    }
+    /* Monikers: a bind context, the running object table, a file moniker
+     * that binds to the object registered under its name. */
     {
         IBindCtx *bc = NULL;
+        IRunningObjectTable *rot = NULL;
+        IMoniker *mk = NULL, *mk2 = NULL;
+        IUnknown *got = NULL, *obj = NULL;
+        LPOLESTR name = NULL;
+        DWORD cookie = 0;
+
+        CreateStreamOnHGlobal(NULL, TRUE, (IStream **)&obj);
         hr = CreateBindCtx(0, &bc);
-        checkv("CreateBindCtx: E_NOTIMPL", hr == E_NOTIMPL, hr);
+        checkv("CreateBindCtx", hr == S_OK && bc, hr);
+        check("GetRunningObjectTable, CreateFileMoniker", GetRunningObjectTable(0, &rot) == S_OK && rot
+            && CreateFileMoniker(L"C:\\ROT\\Book1.xls", &mk) == S_OK && mk);
+        if (bc && rot && mk && obj) {
+            check("IMoniker::GetDisplayName", IMoniker_GetDisplayName(mk, bc, NULL, &name) == S_OK && name
+                && lstrcmpW(name, L"C:\\ROT\\Book1.xls") == 0);
+            CoTaskMemFree(name);
+            check("IRunningObjectTable::Register, IsRunning (another moniker, case blind)",
+                IRunningObjectTable_Register(rot, 0, obj, mk, &cookie) == S_OK && cookie
+                && CreateFileMoniker(L"c:\\rot\\BOOK1.XLS", &mk2) == S_OK && IRunningObjectTable_IsRunning(rot, mk2) == S_OK);
+            check("IMoniker::BindToObject: the registered object",
+                IMoniker_BindToObject(mk2, bc, NULL, &IID_IUnknown, (void **)&got) == S_OK && got == obj);
+            if (got)
+                IUnknown_Release(got);
+            check("IRunningObjectTable::Revoke", IRunningObjectTable_Revoke(rot, cookie) == S_OK
+                && IRunningObjectTable_IsRunning(rot, mk2) == S_FALSE);
+        }
+        if (mk2)
+            IMoniker_Release(mk2);
+        if (mk)
+            IMoniker_Release(mk);
+        if (rot)
+            IRunningObjectTable_Release(rot);
+        if (bc)
+            IBindCtx_Release(bc);
+        if (obj)
+            IUnknown_Release(obj);
     }
     /* VERSION: no version for a file that is not a PE file; COMCTL32
      * (W32CCTL) says 5.81, as programs that check for 4.71 want. */
