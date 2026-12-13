@@ -184,3 +184,8 @@ _wstat64 cdecl 8
 _fstat64 cdecl 8
 ; MSVCRT 6's, by its C++ name (src/msvcrt6.rs).
 ?_set_se_translator@@YAP6AXIPAU_EXCEPTION_POINTERS@@@ZP6AXI0@Z@Z=rs2_crt_set_se_translator
+??8type_info@@QBEHABV0@@Z=rs2_rtti_ti_eq
+??9type_info@@QBEHABV0@@Z=rs2_rtti_ti_ne
+?before@type_info@@QBEHABV0@@Z=rs2_rtti_ti_before
+?raw_name@type_info@@QBEPBDXZ=rs2_rtti_ti_raw_name
+?name@type_info@@QBEPBDXZ=rs2_rtti_ti_name

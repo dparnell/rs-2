@@ -580,10 +580,60 @@ struct group {
     void (*fn)(void);
 };
 
+/* MSVC's RTTI as its compiler lays it out, made by hand (Open Watcom's C++
+ * has its own): class D : public B1, public B2, private B3. */
+typedef struct { void *vft; void *spare; char name[16]; } TypeDesc;
+typedef struct { void *td; DWORD contained; int mdisp, pdisp, vdisp; DWORD attr; } BaseDesc;
+typedef struct { DWORD sig, attr, count; BaseDesc **bases; } Hierarchy;
+typedef struct { DWORD sig; int offset, cd; TypeDesc *td; Hierarchy *h; } Locator;
+static TypeDesc td_d = { NULL, NULL, ".?AVD@@" }, td_b1 = { NULL, NULL, ".?AVB1@@" },
+    td_b2 = { NULL, NULL, ".?AVB2@@" }, td_b2_other = { NULL, NULL, ".?AVB2@@" },
+    td_b3 = { NULL, NULL, ".?AVB3@@" }, td_x = { NULL, NULL, ".?AVX@ns@@" };
+static BaseDesc bd_d = { &td_d, 3, 0, -1, 0, 0 }, bd_b1 = { &td_b1, 0, 0, -1, 0, 0 },
+    bd_b2 = { &td_b2, 0, 8, -1, 0, 0 }, bd_b3 = { &td_b3, 0, 16, -1, 0, 1 };
+static BaseDesc *bases_d[] = { &bd_d, &bd_b1, &bd_b2, &bd_b3 };
+static Hierarchy h_d = { 0, 1, 4, bases_d };
+static Locator col_d0 = { 0, 0, 0, &td_d, &h_d }, col_d8 = { 0, 8, 0, &td_d, &h_d }, col_d16 = { 0, 16, 0, &td_d, &h_d };
+static void *vt_d0[] = { &col_d0, NULL }, *vt_d8[] = { &col_d8, NULL }, *vt_d16[] = { &col_d16, NULL };
+typedef void *(__cdecl *dyncast_t)(void *, LONG, void *, void *, int);
+typedef void *(__cdecl *typeid_t)(void *);
+/* thiscall: the object in ECX, the rest on the stack, popped by the callee */
+static FARPROC ti_name, ti_eq, ti_ne;
+static const char *this0(FARPROC f, void *obj);
+#pragma aux this0 = "call eax" parm [eax] [ecx] value [eax] modify [eax ecx edx];
+static int this1(FARPROC f, void *obj, void *arg);
+#pragma aux this1 = "push ebx" "call eax" parm [eax] [ecx] [ebx] value [eax] modify [eax ecx edx];
+
+static void t_rtti(void)
+{
+    struct { void **vp1; int a; void **vp2; int b; void **vp3; int c; } d = { &vt_d0[1], 1, &vt_d8[1], 2, &vt_d16[1], 3 };
+    HMODULE crt = LoadLibraryA("msvcrt.dll");
+    dyncast_t dc = (dyncast_t)GetProcAddress(crt, "__RTDynamicCast");
+    typeid_t tid = (typeid_t)GetProcAddress(crt, "__RTtypeid");
+    typeid_t tovoid = (typeid_t)GetProcAddress(crt, "__RTCastToVoid");
+    ti_name = GetProcAddress(crt, "?name@type_info@@QBEPBDXZ");
+    ti_eq = GetProcAddress(crt, "??8type_info@@QBEHABV0@@Z");
+    ti_ne = GetProcAddress(crt, "??9type_info@@QBEHABV0@@Z");
+    check(dc && tid && tovoid && ti_name && ti_eq && ti_ne, "the RTTI functions are exported");
+    if (!(dc && tid && tovoid && ti_name && ti_eq && ti_ne))
+        return;
+    check(dc(&d.vp2, 0, &td_b2, &td_b1, 0) == &d.vp1, "dynamic_cast across: B2 to B1");
+    check(dc(&d.vp2, 0, &td_b2, &td_d, 0) == &d, "dynamic_cast down: B2 to D");
+    check(dc(&d, 0, &td_b1, &td_b2_other, 0) == &d.vp2, "dynamic_cast to a type by name (another module's descriptor)");
+    check(dc(&d, 0, &td_b1, &td_x, 0) == NULL, "dynamic_cast to a type it does not have: NULL");
+    check(dc(&d, 0, &td_b1, &td_b3, 0) == NULL, "dynamic_cast to a private base: NULL");
+    check(dc(NULL, 0, &td_b1, &td_d, 0) == NULL, "dynamic_cast of NULL");
+    check(tid(&d.vp2) == &td_d, "typeid: the complete class's type_info");
+    check(tovoid(&d.vp3) == &d, "dynamic_cast<void *>: the complete object");
+    check(strcmp(this0(ti_name, &td_d), "class D") == 0 && strcmp(this0(ti_name, &td_x), "class ns::X") == 0, "type_info::name");
+    check(this1(ti_eq, &td_b2, &td_b2_other) && this1(ti_ne, &td_b1, &td_b2) && !this1(ti_ne, &td_b2, &td_b2_other), "type_info::operator== and !=");
+}
+
+
 static struct group groups[] = {
     { "BASIC", t_basic }, { "FILE", t_file }, { "MEM", t_mem }, { "THREAD", t_thread },
     { "SEH", t_seh }, { "PROC", t_proc }, { "STR", t_str }, { "TIME", t_time },
-    { "CON", t_con }, { "DLL", t_dll }, { NULL, NULL }
+    { "CON", t_con }, { "DLL", t_dll }, { "RTTI", t_rtti }, { NULL, NULL }
 };
 
 int main(int argc, char **argv)

@@ -44,6 +44,7 @@ mod msvcrt6;
 mod seh;
 mod start;
 mod stdio;
+mod rtti;
 mod string;
 mod thunks;
 mod time;
