@@ -702,3 +702,40 @@ pub unsafe extern "stdcall" fn WriteConsoleInputA(h: u32, rec: *const u8, n: u32
 pub unsafe extern "stdcall" fn WriteConsoleInputW(h: u32, rec: *const u8, n: u32, written: *mut u32) -> i32 {
     unsafe { write_input(h, rec, n, written, true) }
 }
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn GetConsoleTitleW(buf: *mut u16, size: u32) -> u32 {
+    unsafe { crate::put_wstr(&to_wide(b"Win32"), buf, size) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn WriteConsoleOutputCharacterW(h: u32, s: *const u16, n: u32, pos: u32, written: *mut u32) -> i32 {
+    let a: Vec<u8> = unsafe { core::slice::from_raw_parts(s, n as usize) }.iter().map(|&c| crate::text::wide_to_byte(0, c).unwrap_or(b'?')).collect();
+    unsafe { WriteConsoleOutputCharacterA(h, a.as_ptr(), n, pos, written) }
+}
+
+/// ReadConsoleOutputW: CHAR_INFOs with the characters widened.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn ReadConsoleOutputW(h: u32, buf: *mut u16, bsize: u32, bpos: u32, region: *mut i16) -> i32 {
+    let r = unsafe { ReadConsoleOutputA(h, buf, bsize, bpos, region) };
+    if r == TRUE {
+        let (bw, bh) = (bsize as u16 as usize, (bsize >> 16) as u16 as usize);
+        for i in 0..bw * bh {
+            unsafe {
+                let c = buf.add(i * 2);
+                *c = crate::text::byte_to_wide(0, *c as u8);
+            }
+        }
+    }
+    r
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn ScrollConsoleScreenBufferW(h: u32, rect: *const i16, clip: *const i16, dest: u32, fill: *const u16) -> i32 {
+    let f = if fill.is_null() {
+        [b' ' as u16, 7]
+    } else {
+        unsafe { [crate::text::wide_to_byte(0, *fill).unwrap_or(b' ') as u16, *fill.add(1)] }
+    };
+    unsafe { ScrollConsoleScreenBufferA(h, rect, clip, dest, f.as_ptr()) }
+}

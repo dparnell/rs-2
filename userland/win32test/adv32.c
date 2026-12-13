@@ -5041,6 +5041,24 @@ static void sqlstr_functions(void)
             HW_PROFILE_INFOW hw;
             check("GetCurrentHwProfileW: a GUID", GetCurrentHwProfileW(&hw) && hw.szHwProfileGuid[0] == L'{' && lstrlenW(hw.szHwProfileGuid) == 38);
         }
+        {
+            HKEY k;
+            VALENTA v[2];
+            char buf[64];
+            DWORD total = 4;
+            RegCreateKeyExA(HKEY_CURRENT_USER, "Software\\rs2multi", 0, NULL, 0, KEY_ALL_ACCESS, NULL, &k, NULL);
+            RegSetValueExA(k, "one", 0, REG_SZ, (const BYTE *)"first", 6);
+            RegSetValueExA(k, "two", 0, REG_DWORD, (const BYTE *)&total, 4);
+            v[0].ve_valuename = "one";
+            v[1].ve_valuename = "two";
+            check("RegQueryMultipleValues: the size first", RegQueryMultipleValuesA(k, v, 2, NULL, &total) == ERROR_MORE_DATA && total == 10);
+            total = sizeof buf;
+            check("RegQueryMultipleValues: both values", RegQueryMultipleValuesA(k, v, 2, buf, &total) == 0 && total == 10
+                && v[0].ve_type == REG_SZ && strcmp((char *)v[0].ve_valueptr, "first") == 0
+                && v[1].ve_type == REG_DWORD && v[1].ve_valuelen == 4 && *(DWORD *)v[1].ve_valueptr == 4);
+            RegCloseKey(k);
+            RegDeleteKeyA(HKEY_CURRENT_USER, "Software\\rs2multi");
+        }
         check("AbortSystemShutdown: none in progress", !AbortSystemShutdownA(NULL) && GetLastError() == ERROR_NO_SHUTDOWN_IN_PROGRESS);
     }
 }

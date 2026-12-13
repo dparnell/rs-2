@@ -848,3 +848,8 @@ pub unsafe extern "stdcall" fn FatalAppExitW(_action: u32, msg: *const u16) {
     let m = if msg.is_null() { Vec::new() } else { crate::text::from_wide(unsafe { crate::wstr(msg) }) };
     fatal_app_exit(&m)
 }
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn GetSystemWindowsDirectoryW(buf: *mut u16, size: u32) -> u32 {
+    unsafe { GetWindowsDirectoryW(buf, size) }
+}

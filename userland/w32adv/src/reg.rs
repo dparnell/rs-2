@@ -535,3 +535,63 @@ pub extern "stdcall" fn RegReplaceKeyA(_key: u32, _sub: u32, _new: u32, _old: u3
 pub extern "stdcall" fn RegReplaceKeyW(_key: u32, _sub: u32, _new: u32, _old: u32) -> u32 {
     1314
 }
+
+/// RegQueryMultipleValues: each VALENT's (name, length, pointer, type)
+/// filled from RegQueryValueEx, the data one after another in `buf`;
+/// ERROR_MORE_DATA with the size needed when it does not fit.
+unsafe fn query_multiple(key: u32, list: *mut u32, n: u32, buf: *mut u8, total: *mut u32, wide: bool) -> u32 {
+    if total.is_null() || (list.is_null() && n != 0) {
+        return 87;
+    }
+    let q = |name: u32, ty: *mut u32, data: *mut u8, size: *mut u32| unsafe {
+        if wide {
+            RegQueryValueExW(key, name, 0, ty as u32, data as u32, size as u32)
+        } else {
+            RegQueryValueExA(key, name, 0, ty as u32, data as u32, size as u32)
+        }
+    };
+    // The sizes first.
+    let mut need = 0u32;
+    for i in 0..n as usize {
+        let e = unsafe { list.add(i * 4) };
+        let mut size = 0u32;
+        let mut ty = 0u32;
+        let r = q(unsafe { *e }, &mut ty, core::ptr::null_mut(), &mut size);
+        if r != 0 {
+            return r;
+        }
+        need += size;
+    }
+    let room = unsafe { *total };
+    unsafe { *total = need };
+    if buf.is_null() || room < need {
+        return 234; // ERROR_MORE_DATA
+    }
+    let mut at = 0u32;
+    for i in 0..n as usize {
+        let e = unsafe { list.add(i * 4) };
+        let mut size = need - at;
+        let mut ty = 0u32;
+        let r = q(unsafe { *e }, &mut ty, unsafe { buf.add(at as usize) }, &mut size);
+        if r != 0 {
+            return r;
+        }
+        unsafe {
+            *e.add(1) = size;
+            *e.add(2) = buf.add(at as usize) as u32;
+            *e.add(3) = ty;
+        }
+        at += size;
+    }
+    0
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn RegQueryMultipleValuesA(key: u32, list: *mut u32, n: u32, buf: *mut u8, total: *mut u32) -> u32 {
+    unsafe { query_multiple(key, list, n, buf, total, false) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn RegQueryMultipleValuesW(key: u32, list: *mut u32, n: u32, buf: *mut u8, total: *mut u32) -> u32 {
+    unsafe { query_multiple(key, list, n, buf, total, true) }
+}

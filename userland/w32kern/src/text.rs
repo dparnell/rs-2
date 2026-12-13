@@ -614,3 +614,8 @@ pub unsafe extern "stdcall" fn GetLocaleInfoW(_lcid: u32, ty: u32, buf: *mut u16
     }
     unsafe { crate::put_wstr(&w, buf, size as u32) as i32 + 1 }
 }
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn GetStringTypeExW(_lcid: u32, ty: u32, s: *const u16, n: i32, out: *mut u16) -> i32 {
+    unsafe { GetStringTypeW(ty, s, n, out) }
+}
