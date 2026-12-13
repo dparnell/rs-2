@@ -1909,6 +1909,16 @@ browser:
   tables (a row a paragraph), links to the file's topics, BMP and GIF
   pictures (a short palette filled up). Scripts, objects, style sheets,
   frames and links to other files or the web are left out.
+- The help window of a `.CHM` has HTML Help's navigation pane on its
+  left: a Contents tab (and an Index tab when the file has an index)
+  over the outline, books shown "+" closed and "-" open. Clicking a book
+  opens or closes it and shows its page (its title and its topics);
+  clicking a topic shows it. The topic shown is selected, its books
+  opened. Show/Hide (first in the button row, standing for the Contents
+  button) widens or narrows the window by the pane, to the left where
+  there is room. A caller that places the help window (Office docks it
+  in a strip beside Word) gets it with the pane hidden, as Office's
+  small window type has it.
 - WINHELP.EXE gets 30 seconds to start (5 were too few beside Word and
   Agent). Library lists quote a file with spaces in its path.
 - Office 2000's MSOHELP.EXE refuses to start ("IE 3.0 Required")

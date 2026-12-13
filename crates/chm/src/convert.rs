@@ -390,6 +390,11 @@ impl Lazy<'_> {
                 body = t.out;
             }
             None => {
+                // A book's page: its title as a heading (as a topic's
+                // H1), then its topics.
+                body.extend_from_slice(b":font facename=Helv size=18x18.:hp2.");
+                body.extend_from_slice(&escape_437(&title));
+                body.extend_from_slice(b":ehp2.:font facename=default size=0x0.\n:p.\n");
                 body.extend_from_slice(b":ul compact.\n");
                 for &c in &p.children {
                     let ct = &self.panels[c as usize - 1].title;

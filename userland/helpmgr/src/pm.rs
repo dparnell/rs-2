@@ -83,6 +83,8 @@ unsafe extern "C" {
     pub fn WinSetWindowText(h: u32, text: *const u8) -> u32;
     #[link_name = "PMWIN.899"]
     pub fn WinWindowFromID(h: u32, id: u32) -> u32;
+    #[link_name = "PMWIN.752"]
+    pub fn WinGetKeyState(desk: u32, vk: i32) -> i32;
     #[link_name = "PMWIN.875"]
     pub fn WinSetWindowPos(h: u32, behind: u32, x: i32, y: i32, cx: i32, cy: i32, fl: u32) -> u32;
     #[link_name = "PMWIN.837"]

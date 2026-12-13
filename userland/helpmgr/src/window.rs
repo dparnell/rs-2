@@ -24,6 +24,10 @@ const ID_LIST: u32 = 12;
 const ID_ENTRY: u32 = 13;
 const ID_LIBS: u32 = 14;
 const ID_HSCROLL: u32 = 15;
+/// The navigation pane's list (an HTML Help file's tabs).
+const ID_NAV: u32 = 16;
+/// Show or hide the navigation pane.
+const ID_SHOWHIDE: u32 = 6;
 const ID_PREVIOUS: u32 = 1;
 const ID_SEARCH: u32 = 2;
 const ID_INDEX: u32 = 4;
@@ -32,6 +36,16 @@ const BUTTONS: [(u32, &[u8]); 4] =
     [(ID_PREVIOUS, b"~Previous\0"), (ID_SEARCH, b"~Search...\0"), (ID_INDEX, b"~Index\0"), (ID_CONTENTS, b"~Contents\0")];
 
 const BUTTON_ROW: i32 = 34;
+/// The navigation pane's width and its tabs' height.
+const NAV_W: i32 = 230;
+const TAB_H: i32 = 24;
+
+/// A tab of the navigation pane.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tab {
+    Contents,
+    Index,
+}
 const ENTRY_ROW: i32 = 30;
 
 /// What the window shows.
@@ -103,6 +117,16 @@ struct View {
     libs: u32,
     lib_dirs: Vec<Vec<u8>>,
     marked: Vec<Vec<u8>>,
+    /// An HTML Help file's navigation pane (HTML Help's tabs): its list,
+    /// the panels of its rows, the books opened in its contents, whether
+    /// it shows, its tab, and a refill under way (its selections are not
+    /// the user's).
+    nav: u32,
+    nav_rows: Vec<PanelRef>,
+    nav_open: Vec<PanelRef>,
+    nav_shown: bool,
+    tab: Tab,
+    nav_filling: bool,
 }
 
 impl View {
@@ -239,6 +263,12 @@ fn make(inst: &mut Instance, footnote: bool, parent: u32, style: u16) -> &'stati
         libs: 0,
         lib_dirs: Vec::new(),
         marked: Vec::new(),
+        nav: 0,
+        nav_rows: Vec::new(),
+        nav_open: Vec::new(),
+        nav_shown: false,
+        tab: Tab::Contents,
+        nav_filling: false,
     }));
     unsafe { WinSetWindowULong(client, QWL_USER, v as u32) };
     let v = unsafe { &mut *v };
@@ -255,6 +285,12 @@ fn make(inst: &mut Instance, footnote: bool, parent: u32, style: u16) -> &'stati
             child(client, b"#3\0", &text[..text.len() - 1], WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON | BS_NOPOINTERFOCUS, id);
         }
         v.libs = child(client, b"#7\0", b"", WS_TABSTOP | LS_MULTIPLESEL, ID_LIBS);
+        if html_help(inst) {
+            v.nav = child(client, b"#7\0", b"", WS_VISIBLE | WS_TABSTOP, ID_NAV);
+            child(client, b"#3\0", b"~Hide", WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON | BS_NOPOINTERFOCUS, ID_SHOWHIDE);
+            v.nav_shown = true;
+            fill_nav(v);
+        }
         sv::attach_menu(inst.hab, frame, inst.book);
     }
     v
@@ -275,6 +311,10 @@ const WM_ACTIVATE_LATER: u32 = 0x1000 + 0x31;
 fn activate_now(v: &View) {
     unsafe {
         WinSetWindowPos(v.frame, HWND_TOP, 0, 0, 0, 0, SWP_SHOW | SWP_ZORDER | SWP_ACTIVATE);
+        // A topic chosen in the navigation pane leaves the focus there.
+        if v.nav != 0 && WinQueryFocus(HWND_DESKTOP) == v.nav {
+            return;
+        }
         WinSetFocus(HWND_DESKTOP, match v.mode {
             Mode::Panel(_) => v.panel,
             Mode::Search(_) => v.entry,
@@ -392,8 +432,9 @@ fn enter(v: &mut View) {
     // The panel's place first: it is laid out for its width.
     place(v);
     match v.mode.clone() {
-        Mode::Panel(_) => {
+        Mode::Panel(p) => {
             relayout(v);
+            sync_nav(v, p);
         }
         Mode::Contents => fill_contents(v),
         Mode::Index => fill_index(v),
@@ -858,11 +899,249 @@ pub fn find_topic(inst: &Instance, topic: &[u8]) -> Option<PanelRef> {
     None
 }
 
+// ---- The navigation pane (an HTML Help file's tabs) ----
+
+/// Whether the help window shows an HTML Help file (a `.CHM`).
+fn html_help(inst: &Instance) -> bool {
+    inst.libs.first().is_some_and(|l| l.chm_paths.is_some())
+}
+
+/// The pane's tabs: Contents, and Index when the file has one.
+fn tabs(v: &View) -> Vec<(Tab, &'static [u8])> {
+    let mut t: Vec<(Tab, &'static [u8])> = vec![(Tab::Contents, b"Contents")];
+    if v.inst().libs.iter().any(|l| !l.doc().index().is_empty()) {
+        t.push((Tab::Index, b"Index"));
+    }
+    t
+}
+
+/// The tabs' rectangles (client coordinates), left to right.
+fn tab_rects(v: &View) -> Vec<(Tab, &'static [u8], RectL)> {
+    let r = window_rect(v.client);
+    let top = r.t;
+    let row = BUTTON_ROW;
+    let pane_top = (top - row).max(0) + row;
+    let mut x = 4;
+    let hps = unsafe { WinGetPS(v.client) };
+    let out = tabs(v)
+        .into_iter()
+        .map(|(t, name)| {
+            let mut b = [PointL::default(); 5];
+            unsafe { GpiQueryTextBox(hps, name.len() as i32, name.as_ptr(), 5, b.as_mut_ptr()) };
+            let w = (b[2].x - b[0].x).max(30) + 20;
+            let rc = RectL { l: x, b: pane_top - TAB_H, r: x + w, t: pane_top - 2 };
+            x += w;
+            (t, name, rc)
+        })
+        .collect();
+    unsafe { WinReleasePS(hps) };
+    out
+}
+
+fn tab_at(v: &View, x: i32, y: i32) -> Option<Tab> {
+    if v.nav == 0 || !v.nav_shown {
+        return None;
+    }
+    tab_rects(v).into_iter().find(|(_, _, r)| x >= r.l && x < r.r && y >= r.b && y < r.t).map(|t| t.0)
+}
+
+/// The tabs, the chosen one joined to the pane below it.
+fn draw_tabs(v: &View, hps: u32) {
+    if v.nav == 0 || !v.nav_shown {
+        return;
+    }
+    let line = |a: (i32, i32), b: (i32, i32), c: i32| unsafe {
+        GpiSetColor(hps, c);
+        GpiMove(hps, &PointL { x: a.0, y: a.1 });
+        GpiLine(hps, &PointL { x: b.0, y: b.1 });
+    };
+    let rects = tab_rects(v);
+    let Some(base) = rects.first().map(|r| r.2.b) else { return };
+    let pane_r = NAV_W.min(window_rect(v.client).r / 2) - 4;
+    for (t, name, r) in &rects {
+        let on = *t == v.tab;
+        let r = if on { RectL { t: r.t + 2, ..*r } } else { RectL { l: r.l + 2, r: r.r - 2, ..*r } };
+        unsafe { WinFillRect(hps, &RectL { b: r.b + 1, ..r }, if on { SYSCLR_WINDOW } else { CLR_PALEGRAY }) };
+        line((r.l, r.b), (r.l, r.t - 1), CLR_WHITE);
+        line((r.l, r.t - 1), (r.r - 1, r.t - 1), CLR_WHITE);
+        line((r.r - 1, r.t - 1), (r.r - 1, r.b), CLR_BLACK);
+        unsafe {
+            GpiSetColor(hps, SYSCLR_WINDOWTEXT);
+            GpiSetBackMix(hps, 2);
+            GpiCharStringAt(hps, &PointL { x: r.l + 10, y: r.b + 7 }, name.len() as i32, name.as_ptr());
+        }
+    }
+    // The pane's top edge, broken under the chosen tab.
+    let on = rects.iter().find(|r| r.0 == v.tab).map(|r| r.2);
+    match on {
+        Some(o) => {
+            line((4, base), (o.l, base), CLR_WHITE);
+            line((o.r - 1, base), (pane_r, base), CLR_WHITE);
+        }
+        None => line((4, base), (pane_r, base), CLR_WHITE),
+    }
+}
+
+/// Fill the pane's list for its tab: the contents with the books
+/// opened (a book shows "+" closed, "-" open), or the index.
+fn fill_nav(v: &mut View) {
+    if v.nav == 0 {
+        return;
+    }
+    v.nav_filling = true;
+    send(v.nav, LM_DELETEALL, 0, 0);
+    v.nav_rows.clear();
+    let add = |v: &mut View, row: Vec<u8>, p: PanelRef| {
+        let t = z(&row);
+        send(v.nav, LM_INSERTITEM, LIT_END, t.as_ptr() as u32);
+        v.nav_rows.push(p);
+    };
+    match v.tab {
+        Tab::Contents => {
+            let all = contents_entries(v.inst());
+            let mut hide_below: Option<u8> = None;
+            for (i, (p, level, title)) in all.iter().enumerate() {
+                if let Some(l) = hide_below {
+                    if *level > l {
+                        continue;
+                    }
+                    hide_below = None;
+                }
+                let parent = all.get(i + 1).is_some_and(|n| n.1 > *level);
+                let open = v.nav_open.contains(p);
+                let mut row = vec![b' '; (*level as usize - 1) * 3];
+                row.extend_from_slice(if !parent { b"  " } else if open { b"- " } else { b"+ " });
+                row.extend_from_slice(title);
+                add(v, row, *p);
+                if parent && !open {
+                    hide_below = Some(*level);
+                }
+            }
+        }
+        Tab::Index => {
+            let inst = v.inst();
+            for (lib, l) in inst.libs.iter().enumerate().filter(|(_, l)| !l.extra) {
+                for e in l.doc().index() {
+                    let mut row = if e.level() == 2 { b"   ".to_vec() } else { Vec::new() };
+                    row.extend_from_slice(&e.text);
+                    add(v, row, PanelRef { lib, toc: e.toc });
+                }
+            }
+        }
+    }
+    if let Mode::Panel(p) = v.mode {
+        if let Some(i) = v.nav_rows.iter().position(|&r| r == p) {
+            send(v.nav, LM_SELECTITEM, i as u32, 1);
+        }
+    }
+    v.nav_filling = false;
+}
+
+/// Whether contents entry `p` has entries under it.
+fn is_book(v: &View, p: PanelRef) -> bool {
+    let all = contents_entries(v.inst());
+    all.iter().position(|e| e.0 == p).is_some_and(|i| all.get(i + 1).is_some_and(|n| n.1 > all[i].1))
+}
+
+/// A row of the pane chosen: its topic shows; a book clicked (or
+/// entered) opens or closes as well.
+fn nav_chosen(v: &mut View, enter: bool) {
+    let i = send(v.nav, LM_QUERYSELECTION, LIT_FIRST, 0) as i16;
+    let Some(&p) = v.nav_rows.get(i.max(0) as usize) else { return };
+    let clicked = unsafe { WinGetKeyState(HWND_DESKTOP, 1) } & 0x8000 != 0;
+    if v.tab == Tab::Contents && (clicked || enter) && is_book(v, p) {
+        match v.nav_open.iter().position(|&o| o == p) {
+            Some(k) => {
+                v.nav_open.remove(k);
+            }
+            None => v.nav_open.push(p),
+        }
+    }
+    if v.mode != Mode::Panel(p) {
+        go(v, Mode::Panel(p), true);
+    }
+    fill_nav(v);
+}
+
+/// Show `p` selected in the contents, its books opened.
+fn sync_nav(v: &mut View, p: PanelRef) {
+    if v.nav == 0 || v.tab != Tab::Contents {
+        return;
+    }
+    let all = contents_entries(v.inst());
+    if let Some(i) = all.iter().position(|e| e.0 == p) {
+        let mut level = all[i].1;
+        for e in all[..i].iter().rev() {
+            if e.1 < level {
+                if !v.nav_open.contains(&e.0) {
+                    v.nav_open.push(e.0);
+                }
+                level = e.1;
+            }
+        }
+    }
+    fill_nav(v);
+}
+
+fn show_tab(v: &mut View, t: Tab) {
+    if !v.nav_shown {
+        set_nav(v, true, true);
+    }
+    v.tab = t;
+    fill_nav(v);
+    unsafe {
+        WinInvalidateRect(v.client, core::ptr::null(), 0);
+        WinSetFocus(HWND_DESKTOP, v.nav);
+    }
+}
+
+/// Show or hide the pane; `resize` widens (or narrows) the window by
+/// it, to the left where there is room, as HTML Help's Show and Hide do.
+fn set_nav(v: &mut View, show: bool, resize: bool) {
+    if v.nav == 0 || v.nav_shown == show {
+        return;
+    }
+    v.nav_shown = show;
+    let t = z(if show { b"~Hide" } else { b"~Show" });
+    unsafe { WinSetWindowText(WinWindowFromID(v.client, ID_SHOWHIDE), t.as_ptr()) };
+    if resize {
+        let mut s = Swp::default();
+        unsafe { WinQueryWindowPos(v.frame, &mut s) };
+        let sw = sysval(SV_CXSCREEN);
+        let (x, cx) = if show {
+            let x = (s.x - NAV_W).max(0);
+            (x, (s.cx + NAV_W).min(sw - x))
+        } else {
+            let cx = (s.cx - NAV_W).max(200);
+            (s.x + s.cx - cx, cx)
+        };
+        unsafe { WinSetWindowPos(v.frame, 0, x, s.y, cx, s.cy, SWP_MOVE | SWP_SIZE) };
+    }
+    // The client's WM_SIZE lays it out; without a resize, here.
+    place(v);
+    if matches!(v.mode, Mode::Panel(_)) && window_rect(v.panel).r != v.page_width {
+        relayout(v);
+    }
+    unsafe { WinInvalidateRect(v.client, core::ptr::null(), 1) };
+}
+
+/// Hide the pane without resizing the window (a caller placing the help
+/// window in a narrow strip, as Office does, gets HTML Help's small
+/// window: the topic, and Show).
+pub fn hide_nav(inst: &mut Instance) {
+    if let Some(v) = view_of(inst) {
+        set_nav(v, false, false);
+    }
+}
+
 // ---- Layout of the client ----
 
 fn place(v: &View) {
     let r = window_rect(v.client);
-    let (w, h) = (r.r, r.t);
+    let (full_w, h) = (r.r, r.t);
+    // The navigation pane on the left; the rest is shifted right of it.
+    let nx = if v.nav_shown { NAV_W.min(full_w / 2) } else { 0 };
+    let w = full_w - nx;
     let sb = sysval(SV_CXVSCROLL).max(12);
     let row = if v.footnote || v.vp.is_some() { 0 } else { BUTTON_ROW };
     let top = (h - row).max(0);
@@ -883,23 +1162,42 @@ fn place(v: &View) {
     let sb = if vs { sb } else { 0 };
     let hb = if hs { sysval(SV_CYHSCROLL).max(12) } else { 0 };
     unsafe {
+        let px = px + nx;
         WinSetWindowPos(v.panel, 0, px, row + py + hb, (pw - sb).max(0), (ph - hb).max(0), SWP_MOVE | SWP_SIZE);
         WinSetWindowPos(v.scroll, 0, px + pw - sb, row + py + hb, sb, (ph - hb).max(0), SWP_MOVE | SWP_SIZE);
         WinSetWindowPos(v.hscroll, 0, px, row + py, (pw - sb).max(0), hb, SWP_MOVE | SWP_SIZE);
+        if v.nav != 0 {
+            WinSetWindowPos(v.nav, 0, 4, row, (nx - 8).max(0), (top - TAB_H).max(0), SWP_MOVE | SWP_SIZE);
+            WinShowWindow(v.nav, v.nav_shown as u32);
+        }
         WinShowWindow(v.hscroll, (panel_mode && hs) as u32);
         let ltop = if search { (top - ENTRY_ROW).max(0) } else { top };
-        WinSetWindowPos(v.list, 0, 0, BUTTON_ROW, w, ltop, SWP_MOVE | SWP_SIZE);
-        WinSetWindowPos(v.libs, 0, 0, BUTTON_ROW, w, top, SWP_MOVE | SWP_SIZE);
+        WinSetWindowPos(v.list, 0, nx, BUTTON_ROW, w, ltop, SWP_MOVE | SWP_SIZE);
+        WinSetWindowPos(v.libs, 0, nx, BUTTON_ROW, w, top, SWP_MOVE | SWP_SIZE);
         WinShowWindow(v.libs, libraries as u32);
-        WinSetWindowPos(v.entry, 0, 6, BUTTON_ROW + ltop + 4, (w - 12).max(0), ENTRY_ROW - 8, SWP_MOVE | SWP_SIZE);
+        WinSetWindowPos(v.entry, 0, nx + 6, BUTTON_ROW + ltop + 4, (w - 12).max(0), ENTRY_ROW - 8, SWP_MOVE | SWP_SIZE);
         WinShowWindow(v.panel, panel_mode as u32);
         WinShowWindow(v.scroll, (panel_mode && vs) as u32);
         WinShowWindow(v.list, (!panel_mode && !libraries) as u32);
         WinShowWindow(v.entry, search as u32);
+        // An HTML Help file's tabs stand for the Contents button, and
+        // for Index when it has one; Show/Hide goes first.
+        let html = v.nav != 0;
+        let index = !v.inst().libs.iter().all(|l| l.doc().index().is_empty());
+        let shown = |id: u32| !html || match id {
+            ID_CONTENTS => false,
+            ID_INDEX => index,
+            _ => true,
+        };
+        let ids: Vec<u32> = html.then_some(ID_SHOWHIDE).into_iter().chain(BUTTONS.iter().map(|b| b.0)).filter(|&id| shown(id)).collect();
+        let bw = ((full_w - 6) / ids.len().max(1) as i32 - 6).clamp(40, 100);
         let mut x = 6;
         for (id, _) in BUTTONS {
-            WinSetWindowPos(WinWindowFromID(v.client, id), 0, x, 4, 100, BUTTON_ROW - 8, SWP_MOVE | SWP_SIZE);
-            x += 106;
+            WinShowWindow(WinWindowFromID(v.client, id), shown(id) as u32);
+        }
+        for id in ids {
+            WinSetWindowPos(WinWindowFromID(v.client, id), 0, x, 4, bw, BUTTON_ROW - 8, SWP_MOVE | SWP_SIZE);
+            x += bw + 6;
         }
         WinEnableWindow(WinWindowFromID(v.client, ID_PREVIOUS), (!v.history.is_empty()) as u32);
     }
@@ -930,9 +1228,23 @@ fn client_proc_(h: u32, msg: u32, mp1: u32, mp2: u32) -> u32 {
             let r = window_rect(h);
             unsafe {
                 WinFillRect(hps, &r, SYSCLR_HELPBACKGROUND);
+                draw_tabs(v, hps);
                 WinEndPaint(hps);
             }
             0
+        }
+        WM_BUTTON1DOWN => {
+            let (x, y) = (lo(mp1) as i16 as i32, hi(mp1) as i16 as i32);
+            if let Some(t) = tab_at(v, x, y) {
+                if t != v.tab {
+                    v.tab = t;
+                    fill_nav(v);
+                    unsafe { WinInvalidateRect(h, core::ptr::null(), 0) };
+                }
+                unsafe { WinSetFocus(HWND_DESKTOP, v.nav) };
+                return 1;
+            }
+            unsafe { WinDefWindowProc(h, msg, mp1, mp2) }
         }
         WM_ACTIVATE_LATER => {
             activate_now(v);
@@ -952,13 +1264,17 @@ fn client_proc_(h: u32, msg: u32, mp1: u32, mp2: u32) -> u32 {
                     go(v, Mode::Search(q), true);
                 }
                 ID_INDEX => go(v, Mode::Index, true),
+                ID_CONTENTS if v.nav != 0 => show_tab(v, Tab::Contents),
                 ID_CONTENTS => go(v, Mode::Contents, true),
+                ID_SHOWHIDE => set_nav(v, !v.nav_shown, true),
                 id => menu_command(v, id as u16),
             }
             0
         }
         WM_CONTROL => {
-            if lo(mp1) == ID_LIST && hi(mp1) == LN_ENTER {
+            if lo(mp1) == ID_NAV && !v.nav_filling && (hi(mp1) == LN_SELECT || hi(mp1) == LN_ENTER) {
+                nav_chosen(v, hi(mp1) == LN_ENTER);
+            } else if lo(mp1) == ID_LIST && hi(mp1) == LN_ENTER {
                 open_selected(v);
             } else if lo(mp1) == ID_LIBS && hi(mp1) == LN_SELECT {
                 marked_from_list(v);

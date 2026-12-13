@@ -622,6 +622,7 @@ fn win_help(hab: u32, h: u32, file: &[u8], cmd: u32, num: u32, text: &[u8], owne
         let p = unsafe { Box::from_raw(PLACE.swap(core::ptr::null_mut(), core::sync::atomic::Ordering::Relaxed)) };
         let [x, y, cx, cy] = *p;
         if cx > 0 && cy > 0 {
+            window::hide_nav(inst);
             let sy = unsafe { WinQuerySysValue(HWND_DESKTOP, SV_CYSCREEN) };
             unsafe { WinSetWindowPos(inst.frame, HWND_TOP, x, sy - y - cy, cx, cy, SWP_MOVE | SWP_SIZE | SWP_ZORDER) };
         }
