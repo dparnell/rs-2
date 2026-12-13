@@ -509,6 +509,7 @@ pub unsafe extern "stdcall" fn FormatMessageW(flags: u32, src: *const u16, id: u
         }
         to_wide(&b[..n as usize])
     };
+    let args = if flags & IGNORE_INSERTS != 0 { args } else { unsafe { crate::misc::insert_args(flags, args) } };
     let mut out: Vec<u16> = Vec::new();
     let mut i = 0;
     let pct = b'%' as u16;
@@ -530,25 +531,26 @@ pub unsafe extern "stdcall" fn FormatMessageW(flags: u32, src: *const u16, id: u
                         i += j + 2;
                     }
                 }
+                let f: Vec<u8> = fmt.iter().map(|&c| c as u8).collect();
+                let sp = crate::misc::Spec::parse(if f.is_empty() { b"s" } else { &f });
                 let v = unsafe { *args.add(k - 1) };
-                let f = alloc::string::String::from_utf16_lossy(&fmt);
-                if f.ends_with('d') || f.ends_with('i') {
-                    out.extend(alloc::format!("{}", v as i32).encode_utf16());
-                } else if f.ends_with('u') {
-                    out.extend(alloc::format!("{}", v).encode_utf16());
-                } else if f.ends_with('x') {
-                    out.extend(alloc::format!("{:x}", v).encode_utf16());
-                } else if f.ends_with('X') {
-                    out.extend(alloc::format!("{:X}", v).encode_utf16());
-                } else if f == "S" || f == "hs" {
-                    out.extend(to_wide(unsafe { cstr(v as *const u8) }));
-                } else if v != 0 {
-                    out.extend_from_slice(unsafe { wstr(v as *const u16) });
+                if !sp.is_string() {
+                    out.extend(sp.number(v).iter().map(|&c| c as u16));
+                } else if v == 0 {
+                    out.extend(sp.pad(to_wide(b"(null)"), b' ' as u16));
+                } else if sp.conv == b'S' || sp.size == b'h' {
+                    out.extend(sp.pad(to_wide(unsafe { cstr(v as *const u8) }), b' ' as u16));
+                } else {
+                    out.extend(sp.pad(unsafe { wstr(v as *const u16) }.to_vec(), b' ' as u16));
                 }
                 continue;
             }
             match d {
+                0x30 => break,                            // %0
                 0x6e => out.extend_from_slice(&[13, 10]), // %n
+                0x72 => out.push(13),                     // %r
+                0x74 => out.push(9),                      // %t
+                0x62 => out.push(0x20),                   // %b
                 _ => out.push(d),
             }
             i += 2;

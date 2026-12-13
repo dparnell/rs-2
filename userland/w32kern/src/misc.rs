@@ -305,10 +305,129 @@ pub fn module_message(h: u32, id: u32, lang: u32) -> Option<Vec<u8>> {
     None
 }
 
+/// FormatMessage's arguments: an array of words with
+/// FORMAT_MESSAGE_ARGUMENT_ARRAY, else the address of a `va_list` (on
+/// i386 the address of the arguments, so an array too).
+pub unsafe fn insert_args(flags: u32, args: *const u32) -> *const u32 {
+    const ARGUMENT_ARRAY: u32 = 0x2000;
+    if args.is_null() || flags & ARGUMENT_ARRAY != 0 {
+        args
+    } else {
+        unsafe { *(args as *const *const u32) }
+    }
+}
+
+/// An insert's `!printf format!`: flags, width, precision, size and
+/// conversion (`*` widths are not taken from the arguments).
+pub struct Spec {
+    left: bool,
+    zero: bool,
+    plus: bool,
+    space: bool,
+    alt: bool,
+    width: usize,
+    prec: Option<usize>,
+    /// h (narrow) or l/w (wide) before a string conversion.
+    pub size: u8,
+    pub conv: u8,
+}
+
+impl Spec {
+    pub fn parse(f: &[u8]) -> Spec {
+        let mut sp = Spec { left: false, zero: false, plus: false, space: false, alt: false, width: 0, prec: None, size: 0, conv: b's' };
+        let mut i = 0;
+        while let Some(&c) = f.get(i) {
+            match c {
+                b'-' => sp.left = true,
+                b'0' => sp.zero = true,
+                b'+' => sp.plus = true,
+                b' ' => sp.space = true,
+                b'#' => sp.alt = true,
+                _ => break,
+            }
+            i += 1;
+        }
+        while let Some(&c) = f.get(i).filter(|c| c.is_ascii_digit()) {
+            sp.width = sp.width * 10 + (c - b'0') as usize;
+            i += 1;
+        }
+        if f.get(i) == Some(&b'.') {
+            i += 1;
+            let mut p = 0;
+            while let Some(&c) = f.get(i).filter(|c| c.is_ascii_digit()) {
+                p = p * 10 + (c - b'0') as usize;
+                i += 1;
+            }
+            sp.prec = Some(p);
+        }
+        while let Some(&c) = f.get(i).filter(|c| matches!(c, b'h' | b'l' | b'w' | b'I' | b'L')) {
+            if matches!(c, b'h' | b'l' | b'w') {
+                sp.size = c;
+            }
+            i += 1;
+        }
+        if let Some(&c) = f.get(i) {
+            sp.conv = c;
+        }
+        sp
+    }
+
+    pub fn is_string(&self) -> bool {
+        matches!(self.conv, b's' | b'S')
+    }
+
+    /// A number's text, padded (ASCII).
+    pub fn number(&self, v: u32) -> Vec<u8> {
+        let (sign, digits) = match self.conv {
+            b'd' | b'i' => {
+                let n = v as i32;
+                let sign = if n < 0 { "-" } else if self.plus { "+" } else if self.space { " " } else { "" };
+                (sign, alloc::format!("{}", (n as i64).unsigned_abs()))
+            }
+            b'x' => (if self.alt && v != 0 { "0x" } else { "" }, alloc::format!("{v:x}")),
+            b'X' => (if self.alt && v != 0 { "0X" } else { "" }, alloc::format!("{v:X}")),
+            b'o' => (if self.alt && v != 0 { "0" } else { "" }, alloc::format!("{v:o}")),
+            b'c' => return self.pad(alloc::vec![v as u8], b' '),
+            _ => ("", alloc::format!("{v}")),
+        };
+        let mut digits = digits.into_bytes();
+        if let Some(p) = self.prec {
+            while digits.len() < p {
+                digits.insert(0, b'0');
+            }
+        }
+        let mut body: Vec<u8> = sign.bytes().collect();
+        if self.zero && !self.left && self.prec.is_none() {
+            while body.len() + digits.len() < self.width {
+                body.push(b'0');
+            }
+        }
+        body.extend(digits);
+        self.pad(body, b' ')
+    }
+
+    /// A string cut to the precision and padded to the width.
+    pub fn pad<T: Copy>(&self, mut body: Vec<T>, fill: T) -> Vec<T> {
+        if self.is_string() {
+            if let Some(p) = self.prec {
+                body.truncate(p);
+            }
+        }
+        while body.len() < self.width {
+            if self.left {
+                body.push(fill);
+            } else {
+                body.insert(0, fill);
+            }
+        }
+        body
+    }
+}
+
 /// A message template with its inserts: %1..%99 (with an optional
 /// !printf format!: strings unless it names a number), %n a line
 /// break, %0 the end without one, %% %. %! the character. `args` is an
-/// array of words (on i386 a va_list is one too).
+/// array of words (insert_args).
 pub unsafe fn format_inserts(s: &[u8], args: *const u32, ignore: bool) -> Vec<u8> {
     let mut out = Vec::new();
     let mut i = 0;
@@ -329,15 +448,17 @@ pub unsafe fn format_inserts(s: &[u8], args: *const u32, ignore: bool) -> Vec<u8
                         i += j + 2;
                     }
                 }
+                let sp = Spec::parse(fmt);
                 let v = unsafe { *args.add(k - 1) };
-                match fmt.last().copied().unwrap_or(b's') {
-                    b'd' | b'i' => out.extend_from_slice(alloc::format!("{}", v as i32).as_bytes()),
-                    b'u' => out.extend_from_slice(alloc::format!("{v}").as_bytes()),
-                    b'x' => out.extend_from_slice(alloc::format!("{v:x}").as_bytes()),
-                    b'X' => out.extend_from_slice(alloc::format!("{v:X}").as_bytes()),
-                    b'c' => out.push(v as u8),
-                    _ if v != 0 => out.extend_from_slice(unsafe { cstr(v as *const u8) }),
-                    _ => out.extend_from_slice(b"(null)"),
+                if !sp.is_string() {
+                    out.extend(sp.number(v));
+                } else if v == 0 {
+                    out.extend(sp.pad(b"(null)".to_vec(), b' '));
+                } else if sp.conv == b'S' || matches!(sp.size, b'l' | b'w') {
+                    let w = unsafe { crate::wstr(v as *const u16) };
+                    out.extend(sp.pad(w.iter().map(|&c| if c < 0x100 { c as u8 } else { b'?' }).collect(), b' '));
+                } else {
+                    out.extend(sp.pad(unsafe { cstr(v as *const u8) }.to_vec(), b' '));
                 }
                 continue;
             }
@@ -371,6 +492,7 @@ pub unsafe extern "stdcall" fn FormatMessageA(flags: u32, src: *const u8, id: u3
     const FROM_HMODULE: u32 = 0x800;
     const FROM_SYSTEM: u32 = 0x1000;
     let ignore = flags & IGNORE_INSERTS != 0;
+    let args = if ignore { args } else { unsafe { insert_args(flags, args) } };
     let text: Vec<u8> = if flags & FROM_STRING != 0 {
         unsafe { format_inserts(cstr(src), args, ignore) }
     } else if let Some(t) = (flags & FROM_HMODULE != 0).then(|| module_message(src as u32, id, lang)).flatten() {

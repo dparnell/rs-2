@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <excpt.h>
+#include <stdarg.h>
 
 /* W32DLL.DLL's exports (bound at load time). */
 __declspec(dllimport) extern LONG W32DllAttaches;
@@ -414,6 +415,17 @@ static void t_proc(void)
 
 /* ---- STR ---- */
 
+/* FormatMessage with a va_list, as programs' message helpers call it. */
+static DWORD fmt_va(char *buf, DWORD size, const char *tmpl, ...)
+{
+    va_list ap;
+    DWORD n;
+    va_start(ap, tmpl);
+    n = FormatMessageA(FORMAT_MESSAGE_FROM_STRING, tmpl, 0, 0, buf, size, &ap);
+    va_end(ap);
+    return n;
+}
+
 static void t_str(void)
 {
     WCHAR w[64];
@@ -425,6 +437,21 @@ static void t_str(void)
     n = WideCharToMultiByte(CP_ACP, 0, L"World", -1, a, sizeof a, NULL, NULL);
     check(n == 6 && strcmp(a, "World") == 0, "WideCharToMultiByte");
     check(lstrlenA("abc") == 3 && lstrlenW(L"abcd") == 4, "lstrlenA/W");
+    {
+        DWORD_PTR arr[3];
+        char m[128];
+        WCHAR wm[64];
+        arr[0] = 42; arr[1] = (DWORD_PTR)"28.8"; arr[2] = 255;
+        FormatMessageA(FORMAT_MESSAGE_FROM_STRING | FORMAT_MESSAGE_ARGUMENT_ARRAY, "%1!d! seconds over %2", 0, 0, m, sizeof m, (va_list *)arr);
+        check(strcmp(m, "42 seconds over 28.8") == 0, "FormatMessageA with an argument array");
+        fmt_va(m, sizeof m, "%1!d! seconds over %2", 7, "33.6");
+        check(strcmp(m, "7 seconds over 33.6") == 0, "FormatMessageA with a va_list");
+        FormatMessageA(FORMAT_MESSAGE_FROM_STRING | FORMAT_MESSAGE_ARGUMENT_ARRAY, "[%1!5d!][%1!-4d!][%1!03d!][%3!#x!][%2!.2s!][%2!6s!]%0tail", 0, 0, m, sizeof m, (va_list *)arr);
+        check(strcmp(m, "[   42][42  ][042][0xff][28][  28.8]") == 0, "FormatMessageA's widths, precision and %0");
+        arr[1] = (DWORD_PTR)L"wide";
+        FormatMessageW(FORMAT_MESSAGE_FROM_STRING | FORMAT_MESSAGE_ARGUMENT_ARRAY, L"%2 %1!u!%%", 0, 0, wm, 64, (va_list *)arr);
+        check(lstrcmpW(wm, L"wide 42%") == 0, "FormatMessageW with an argument array");
+    }
     lstrcpyA(a, "one");
     lstrcatA(a, "two");
     check(lstrcmpA(a, "onetwo") == 0, "lstrcpyA/lstrcatA/lstrcmpA");
