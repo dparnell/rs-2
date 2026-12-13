@@ -387,7 +387,7 @@ fn compare(have: u32, want: u32, cond: u64) -> bool {
 /// VerifyVersionInfo: against the Windows rs2 reports (misc::winver:
 /// Windows XP SP3, 5.1.2600, workstation, unless a compatibility layer
 /// says otherwise).
-fn verify(major: u32, minor: u32, build: u32, platform: u32, spmaj: u32, spmin: u32, product: u32, ty: u32, mask: u64) -> i32 {
+fn verify(major: u32, minor: u32, build: u32, platform: u32, spmaj: u32, spmin: u32, suite: u32, product: u32, ty: u32, mask: u64) -> i32 {
     let cond = |bit: u32| (mask >> (bit * 3)) & 7;
     let v = crate::misc::winver();
     let have = [v.major, v.minor, v.verify_sp.0, v.verify_sp.1];
@@ -421,6 +421,17 @@ fn verify(major: u32, minor: u32, build: u32, platform: u32, spmaj: u32, spmin: 
     if ty & 8 != 0 {
         ok &= compare(v.platform, platform, cond(3));
     }
+    if ty & 0x40 != 0 {
+        // VER_SUITENAME: rs2 has no suites (no Terminal Server: IE 5's
+        // setup asks to switch one to install mode). VER_AND wants all
+        // the bits, VER_OR one of them.
+        let have = 0u32;
+        ok &= match cond(6) {
+            6 => have & suite == suite,
+            7 => have & suite != 0,
+            _ => true,
+        };
+    }
     if ty & 0x80 != 0 {
         ok &= compare(1, product, cond(7));
     }
@@ -434,7 +445,7 @@ unsafe fn verify_info(info: *const u8, csd: usize, ty: u32, mask: u64) -> i32 {
     let u = |o: usize| unsafe { (info.add(o) as *const u32).read_unaligned() };
     let h = |o: usize| unsafe { (info.add(o) as *const u16).read_unaligned() } as u32;
     let sp = 20 + csd;
-    verify(u(4), u(8), u(12), u(16), h(sp), h(sp + 2), unsafe { *info.add(sp + 6) } as u32, ty, mask)
+    verify(u(4), u(8), u(12), u(16), h(sp), h(sp + 2), h(sp + 4), unsafe { *info.add(sp + 6) } as u32, ty, mask)
 }
 
 #[unsafe(no_mangle)]

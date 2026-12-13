@@ -42,6 +42,16 @@ static void t_basic(void)
     vi.dwOSVersionInfoSize = sizeof vi;
     check(GetVersionExA(&vi), "GetVersionExA");
     check(vi.dwPlatformId == VER_PLATFORM_WIN32_NT, "platform NT");
+    {
+        /* No Terminal Server (IE 5's setup asks): VER_SUITENAME, VER_AND. */
+        OSVERSIONINFOEXA x;
+        memset(&x, 0, sizeof x);
+        x.dwOSVersionInfoSize = sizeof x;
+        x.wSuiteMask = VER_SUITE_TERMINAL;
+        check(!VerifyVersionInfoA(&x, VER_SUITENAME, VerSetConditionMask(0, VER_SUITENAME, VER_AND)), "VerifyVersionInfo: no Terminal Server");
+        x.dwMajorVersion = 5;
+        check(VerifyVersionInfoA(&x, VER_MAJORVERSION, VerSetConditionMask(0, VER_MAJORVERSION, VER_GREATER_EQUAL)), "VerifyVersionInfo: 5 or more");
+    }
     check(out != INVALID_HANDLE_VALUE && out != NULL, "GetStdHandle(output)");
     check(WriteFile(out, "", 0, &n, NULL), "WriteFile of nothing");
     SetLastError(1234);
