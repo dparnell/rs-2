@@ -30,6 +30,10 @@ _dstbias
 _adjust_fdiv
 _sys_errlist
 _sys_nerr
+_mbctype
+_HUGE
+__pioinfo
+__badioinfo
 _tzname
 ; In assembly (src/misc.rs).
 _setjmp3
@@ -119,6 +123,8 @@ swscanf=va vswscanf 2
 fwscanf=va vfwscanf 2
 _spawnl=va _spawnv 2
 _spawnlp=va _spawnvp 2
+_spawnle=va _spawnv 2
+_spawnlpe=va _spawnvp 2
 _execl=va _execv 1
 _execlp=va _execvp 1
 ; Made by macros (start.rs getter!, string.rs isfn!/iswfn!, fs.rs stat_fns!).
@@ -176,3 +182,5 @@ _fstat32i64 cdecl 8
 _stat64 cdecl 8
 _wstat64 cdecl 8
 _fstat64 cdecl 8
+; MSVCRT 6's, by its C++ name (src/msvcrt6.rs).
+?_set_se_translator@@YAP6AXIPAU_EXCEPTION_POINTERS@@@ZP6AXI0@Z@Z=rs2_crt_set_se_translator

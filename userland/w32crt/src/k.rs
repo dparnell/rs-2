@@ -47,6 +47,8 @@ unsafe extern "stdcall" {
     pub fn SetLastError(e: u32);
     #[link_name = "W32KERN.GetFileAttributesA"]
     pub fn GetFileAttributesA(name: *const u8) -> u32;
+    #[link_name = "W32KERN.GetFileAttributesW"]
+    pub fn GetFileAttributesW(name: *const u16) -> u32;
     #[link_name = "W32KERN.GetFileAttributesExA"]
     pub fn GetFileAttributesExA(name: *const u8, level: u32, info: *mut u32) -> i32;
     #[link_name = "W32KERN.SetFileAttributesA"]

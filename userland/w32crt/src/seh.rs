@@ -192,6 +192,35 @@ pub static mut _sys_nerr: i32 = 43;
 /// _mktemp(template): the trailing "XXXXXX" become a letter and the
 /// process id (5 digits); the first letter from 'a' that names no file.
 /// NULL when there is no such template or every letter is taken.
+/// _wmktemp: _mktemp's wide form.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn _wmktemp(t: *mut u16) -> *mut u16 {
+    unsafe {
+        if t.is_null() {
+            return t;
+        }
+        let mut n = 0;
+        while *t.add(n) != 0 {
+            n += 1;
+        }
+        if n < 6 || (n - 6..n).any(|i| *t.add(i) != b'X' as u16) {
+            return core::ptr::null_mut();
+        }
+        let mut pid = crate::k::GetCurrentProcessId() % 100_000;
+        for i in (n - 5..n).rev() {
+            *t.add(i) = (b'0' + (pid % 10) as u8) as u16;
+            pid /= 10;
+        }
+        for c in b'a'..=b'z' {
+            *t.add(n - 6) = c as u16;
+            if crate::k::GetFileAttributesW(t) == u32::MAX {
+                return t;
+            }
+        }
+        core::ptr::null_mut()
+    }
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn _mktemp(t: *mut u8) -> *mut u8 {
     unsafe {

@@ -1179,6 +1179,27 @@ pub unsafe extern "C" fn _itow(v: i32, buf: *mut u16, radix: i32) -> *mut u16 {
     buf
 }
 
+/// _rotl, _rotr, _lrotl, _lrotr: a 32-bit value rotated.
+#[unsafe(no_mangle)]
+pub extern "C" fn _rotl(v: u32, n: i32) -> u32 {
+    v.rotate_left(n as u32 & 31)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn _rotr(v: u32, n: i32) -> u32 {
+    v.rotate_right(n as u32 & 31)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn _lrotl(v: u32, n: i32) -> u32 {
+    v.rotate_left(n as u32 & 31)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn _lrotr(v: u32, n: i32) -> u32 {
+    v.rotate_right(n as u32 & 31)
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn abs(v: i32) -> i32 {
     v.wrapping_abs()

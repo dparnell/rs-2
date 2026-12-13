@@ -40,6 +40,7 @@ mod math;
 mod mem;
 mod mbs;
 mod misc;
+mod msvcrt6;
 mod seh;
 mod start;
 mod stdio;
@@ -53,6 +54,7 @@ mod vc10;
 pub extern "C" fn _start(_hmod: u32, flag: u32) -> u32 {
     if flag == 0 {
         start::init();
+        msvcrt6::init_ioinfo();
         io::init();
         stdio::init();
     }

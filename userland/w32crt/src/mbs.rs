@@ -133,6 +133,46 @@ pub extern "C" fn isleadbyte(_c: i32) -> i32 {
     0
 }
 
+/// _ismbclegal: whether `c` is a valid double-byte character: none in
+/// a single-byte code page.
+#[unsafe(no_mangle)]
+pub extern "C" fn _ismbclegal(_c: u32) -> i32 {
+    0
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn _mbsspn(s: *const u8, set: *const u8) -> usize {
+    unsafe { crate::string::strspn(s, set) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn _mbscspn(s: *const u8, set: *const u8) -> usize {
+    unsafe { crate::string::strcspn(s, set) }
+}
+
+/// _mbsnbcat: at most `n` bytes of `s` after `d`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn _mbsnbcat(d: *mut u8, s: *const u8, n: usize) -> *mut u8 {
+    unsafe { crate::string::strncat(d, s, n) }
+}
+
+/// The multibyte character types (`_mbctype[c + 1]`): no lead or trail
+/// bytes in a single-byte code page.
+#[unsafe(no_mangle)]
+pub static mut _mbctype: [u8; 257] = [0; 257];
+
+#[unsafe(no_mangle)]
+pub extern "C" fn __p__mbctype() -> *mut u8 {
+    &raw mut _mbctype as *mut u8
+}
+
+/// _setmbcp: the multibyte code page; rs2's is the ANSI one, single-byte,
+/// whatever is asked.
+#[unsafe(no_mangle)]
+pub extern "C" fn _setmbcp(_cp: i32) -> i32 {
+    0
+}
+
 // ---- Wide conversions and paths ----
 
 unsafe fn put_wide(d: &[u8], buf: *mut u16) -> *mut u16 {
