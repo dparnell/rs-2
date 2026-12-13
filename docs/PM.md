@@ -1121,6 +1121,13 @@ The GPI covers:
   SetWindowRgn: the parent and siblings draw outside it, the mouse
   there goes to what is below, the window's children are clipped to it
   too, and top-level windows may have one.
+- Topmost windows: rs2's own `Rs2WinSetTopmost(hwnd, on)` (PMWIN 9039)
+  keeps a window above its siblings that are not topmost, whatever
+  later raises them. W32USER uses it for WS_EX_TOPMOST and
+  HWND_TOPMOST.
+- `WinTranslateAccel` sends WM_TRANSLATEACCEL up the parent chain only
+  while the parents belong to the same process. The message's mp1 is
+  a pointer to the caller's QMSG, which another process cannot read.
 - Bitmaps: `GpiCreateBitmap`, bits in and out in 1/4/8/24 bpp with 1.x
   and 2.x headers (and RLE4/RLE8 input), `GpiLoadBitmap` from
   `RT_BITMAP` resources, `GpiBitBlt` (ternary ROPs, stretching,

@@ -52,6 +52,9 @@ pub struct Swp {
 unsafe extern "C" {
     #[link_name = "PMWIN.763"]
     pub fn WinInitialize(fl: u32) -> u32;
+    /// rs2's own: keep a window above the others (PMWIN 9039).
+    #[link_name = "PMWIN.9039"]
+    pub fn Rs2WinSetTopmost(h: u32, on: u32) -> u32;
     /// rs2's own: a Windows window region (PMWIN 9035).
     #[link_name = "PMWIN.9035"]
     pub fn Rs2WinSetWindowRgn(h: u32, hrgn: u32) -> u32;

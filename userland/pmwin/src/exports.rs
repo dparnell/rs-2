@@ -527,10 +527,11 @@ aligned! {
     __a_WinValidateRect => crate::win::WinValidateRect, 3, 498;
     __a_WinUpdateWindow => crate::win::WinUpdateWindow, 1, 499;
     __a_WinDrawText => crate::win::WinDrawText, 7, 500;
+    __a_Rs2WinSetTopmost => crate::win::Rs2WinSetTopmost, 2, 501;
 }
 
 /// Export names and argument counts by trampoline index.
-pub static NAMES: [(&str, u8); 501] = [
+pub static NAMES: [(&str, u8); 502] = [
     ("WinLoadAccelTable", 3),
     ("WinCreateAccelTable", 2),
     ("WinDestroyAccelTable", 1),
@@ -1032,4 +1033,5 @@ pub static NAMES: [(&str, u8); 501] = [
     ("WinValidateRect", 3),
     ("WinUpdateWindow", 1),
     ("WinDrawText", 7),
+    ("Rs2WinSetTopmost", 2),
 ];

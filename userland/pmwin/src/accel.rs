@@ -202,7 +202,12 @@ pub fn frame_translate(frame: u32, pq: u32) -> u32 {
 /// frame) and then the system keys.
 pub fn def_translate(h: u32, pq: u32) -> u32 {
     let parent = ctl::parent(h);
-    if parent != 0 && parent != pmwin::HWND_DESKTOP && parent != pmwin::HWND_OBJECT {
+    // Not to another process's window (a Windows child's parent may be
+    // one: Word's controls in Microsoft Agent's balloon): the QMSG is
+    // this process's memory, and its accelerators are not ours.
+    let s = st();
+    let foreign = s.queues.get(&s.queue_of(parent)).is_some_and(|q| q.pid != crate::state::pid());
+    if parent != 0 && parent != pmwin::HWND_DESKTOP && parent != pmwin::HWND_OBJECT && !foreign {
         return crate::msg::send(parent, WM_TRANSLATEACCEL, pq, 0);
     }
     let Some(mut m) = qmsg_at(pq) else { return 0 };

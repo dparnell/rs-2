@@ -43,3 +43,4 @@ Rs2WinSetWindowRgn 9035
 Rs2WinDirectBegin 9036
 Rs2WinDirectEnd 9037
 Rs2GpiLoadFontData 9038
+Rs2WinSetTopmost 9039

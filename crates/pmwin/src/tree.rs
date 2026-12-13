@@ -53,6 +53,9 @@ pub struct Window {
     /// SetWindowRgn): its parent, its siblings and hit testing see only
     /// the shape, and it clips the window's children too.
     pub win_region: bool,
+    /// Kept above its siblings that are not (Rs2WinSetTopmost, for
+    /// W32USER's WS_EX_TOPMOST and HWND_TOPMOST).
+    pub topmost: bool,
 }
 
 impl Window {
@@ -178,6 +181,7 @@ impl Desktop {
                 validated: 0,
                 shape: None,
                 win_region: false,
+                topmost: false,
             });
         }
         d
@@ -267,8 +271,10 @@ impl Desktop {
             validated: 0,
             shape: None,
             win_region: false,
+            topmost: false,
         });
         self.windows.get_mut(&parent)?.children.push(hwnd);
+        self.keep_topmost(parent);
         // Only a window that shows needs painting (Desktop::invalidate):
         // one created hidden, or inside a hidden window, paints when shown.
         if !self.is_showing(hwnd) {
@@ -658,6 +664,7 @@ impl Desktop {
         if let Some(w) = self.windows.get_mut(&h) {
             w.parent = parent;
         }
+        self.keep_topmost(parent);
         self.generation = self.generation.wrapping_add(1);
         self.invalidate_screen(r);
         self.invalidate(h, None, true);
@@ -691,6 +698,7 @@ impl Desktop {
             pw.children.retain(|&c| c != h);
             pw.children.push(h);
         }
+        self.keep_topmost(p);
         self.generation = self.generation.wrapping_add(1);
         for r in covered {
             self.invalidate(h, Some(r), true);
@@ -727,8 +735,37 @@ impl Desktop {
             pw.children.push(h);
         }
         self.reorder_ownees(h);
+        self.keep_topmost(p);
         self.generation = self.generation.wrapping_add(1);
         self.repaint_gained(&affected, before);
+    }
+
+    /// Topmost windows above their other siblings, each group in the order
+    /// it had.
+    fn keep_topmost(&mut self, p: Hwnd) {
+        let Some(kids) = self.windows.get(&p).map(|pw| pw.children.clone()) else { return };
+        let top = |c: &Hwnd| self.windows.get(c).is_some_and(|w| w.topmost);
+        if !kids.iter().any(top) {
+            return;
+        }
+        let mut order: Vec<Hwnd> = kids.iter().copied().filter(|c| !top(c)).collect();
+        order.extend(kids.iter().copied().filter(|c| top(c)));
+        if order != kids {
+            if let Some(pw) = self.windows.get_mut(&p) {
+                pw.children = order;
+            }
+            self.generation = self.generation.wrapping_add(1);
+        }
+    }
+
+    /// Make a window topmost (above its siblings that are not, raised to
+    /// the top) or not.
+    pub fn set_topmost(&mut self, h: Hwnd, on: bool) {
+        let Some(w) = self.windows.get_mut(&h) else { return };
+        w.topmost = on;
+        if on {
+            self.raise(h);
+        }
     }
 
     /// What each of `windows` shows now and did not show in `before`
@@ -821,6 +858,7 @@ impl Desktop {
             let at = pw.children.iter().position(|&c| c == behind).unwrap_or(0);
             pw.children.insert(at, h);
         }
+        self.keep_topmost(p);
         self.generation = self.generation.wrapping_add(1);
         let r = self.screen_rect(h);
         self.invalidate_screen(r);
@@ -840,6 +878,7 @@ impl Desktop {
             pw.children.retain(|&c| c != h);
             pw.children.insert(at, h);
         }
+        self.keep_topmost(p);
         self.generation = self.generation.wrapping_add(1);
         let r = self.screen_rect(h);
         self.invalidate_screen(r);
@@ -942,6 +981,25 @@ mod tests {
         assert_eq!(d.window_at(Point::new(70, 70)), b);
         assert_eq!(d.window_at(Point::new(20, 20)), a);
         assert_eq!(d.window_at(Point::new(300, 300)), HWND_DESKTOP);
+        d.to_top(a);
+        assert_eq!(d.window_at(Point::new(70, 70)), a);
+    }
+
+    #[test]
+    fn topmost_windows_stay_above() {
+        let mut d = desk();
+        let a = d.create(HWND_DESKTOP, 0, 1, ws::VISIBLE, Rect::new(10, 10, 110, 110), 1, 1, 0, 0).unwrap();
+        let t = d.create(HWND_DESKTOP, 0, 1, ws::VISIBLE, Rect::new(60, 60, 160, 160), 2, 1, 0, 0).unwrap();
+        d.set_topmost(t, true);
+        // Raising, activating or creating another window leaves it below.
+        d.to_top(a);
+        assert_eq!(d.window_at(Point::new(70, 70)), t);
+        d.raise(a);
+        assert_eq!(d.window_at(Point::new(70, 70)), t);
+        let b = d.create(HWND_DESKTOP, 0, 1, ws::VISIBLE, Rect::new(50, 50, 150, 150), 3, 1, 0, 0).unwrap();
+        assert_eq!(d.window_at(Point::new(70, 70)), t);
+        assert_eq!(d.window_at(Point::new(55, 55)), b);
+        d.set_topmost(t, false);
         d.to_top(a);
         assert_eq!(d.window_at(Point::new(70, 70)), a);
     }

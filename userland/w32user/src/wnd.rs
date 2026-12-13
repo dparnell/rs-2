@@ -1270,6 +1270,10 @@ pub fn create(c: &Create) -> u16 {
             send_size_move(hwnd);
         }
     }
+    // WS_EX_TOPMOST: above every window that is not (PM keeps it so).
+    if !child && c.exstyle & WS_EX_TOPMOST != 0 {
+        unsafe { Rs2WinSetTopmost(frame, 1) };
+    }
     if style & WS_VISIBLE != 0 && wnd(hwnd).is_some() {
         let cmd = if style & WS_MAXIMIZE != 0 { 3 } else if style & WS_MINIMIZE != 0 { 6 } else { 5 };
         show_window(hwnd, cmd);
@@ -1491,6 +1495,16 @@ fn palette_changed(frame: u32) {
 /// the corner between its scroll bars.
 extern "C" fn frame_proc(pmh: u32, msg: u32, mp1: u32, mp2: u32) -> u32 {
     match msg {
+        // The focus given to the frame goes to its client, as PM's frame
+        // does (activating a bordered pop-up such as Office's balloon put
+        // it on the frame, and the window never had WM_SETFOCUS).
+        WM_SETFOCUS if mp2 & 0xffff != 0 => {
+            let c = wnd(hwnd_of(pmh)).map_or(0, |w| w.client);
+            if c != 0 && c != pmh {
+                unsafe { WinSetFocus(HWND_DESKTOP, c) };
+            }
+            0
+        }
         WM_SIZE => {
             let h = hwnd_of(pmh);
             if h != 0 {
@@ -1786,6 +1800,9 @@ pub fn show_window(h: u16, cmd: u32) -> bool {
 /// ShowWindow; `notify`: send WM_WINDOWPOSCHANGING and CHANGED (not when
 /// SetWindowPos, which sends its own, shows or hides the window).
 pub fn show_window_(h: u16, cmd: u32, notify: bool) -> bool {
+    if crate::tracing() {
+        trace(format_args!("W32 ShowWindow {h:#x} {cmd}"));
+    }
     let Some((f, child, framed, caption)) = wnd(h).map(|w| (w.frame, w.style & WS_CHILD != 0, w.framed, w.style & 0x00C0_0000 == 0x00C0_0000)) else { return false };
     // SW_SHOWDEFAULT is the starter's state, else SW_SHOWNORMAL; so is
     // the first SW_SHOW or SW_SHOWNORMAL of a captioned main window.
@@ -1808,6 +1825,14 @@ pub fn show_window_(h: u16, cmd: u32, notify: bool) -> bool {
         9 => SWP_SHOW | SWP_RESTORE | SWP_ACTIVATE | SWP_ZORDER,
         _ => SWP_SHOW | SWP_ACTIVATE | SWP_ZORDER,
     };
+    // A top-level window without a PM frame (a pop-up) that an
+    // activating show brings up takes the focus, as Windows activates it
+    // (Office's question balloon: its WM_SETFOCUS passes the focus to the
+    // question box). WS_EX_NOACTIVATE windows do not.
+    let popup_focus = !framed
+        && !child
+        && fl & SWP_ACTIVATE != 0
+        && wnd(h).is_some_and(|w| w.exstyle & 0x0800_0000 == 0 && w.style & WS_DISABLED == 0);
     if !framed {
         fl &= !(SWP_ACTIVATE | SWP_MINIMIZE | SWP_MAXIMIZE | SWP_RESTORE);
         if child {
@@ -1851,7 +1876,7 @@ pub fn show_window_(h: u16, cmd: u32, notify: bool) -> bool {
     if changes {
         pos_changed(h, 0, wfl);
     }
-    if fl & SWP_ACTIVATE != 0 && !is_child(h, focus()) {
+    if (fl & SWP_ACTIVATE != 0 || popup_focus) && !is_child(h, focus()) {
         if let Some(c) = wnd(h).map(|w| w.client) {
             unsafe { WinSetFocus(HWND_DESKTOP, c) };
         }
@@ -1956,6 +1981,15 @@ fn set_window_pos_(h: u16, after: u32, x: i32, y: i32, cx: i32, cy: i32, fl: u32
     // The Z order: HWND_TOP 0, HWND_BOTTOM 1, HWND_TOPMOST -1,
     // HWND_NOTOPMOST -2, or behind a window.
     if fl & 4 == 0 {
+        // HWND_TOPMOST (-1) and HWND_NOTOPMOST (-2) set or clear
+        // WS_EX_TOPMOST; PM keeps topmost windows above the others.
+        if matches!(after, 0xffff_ffff | 0xffff_fffe) {
+            if let Some(w) = wnd(h).filter(|w| w.style & WS_CHILD == 0) {
+                let on = after == 0xffff_ffff;
+                w.exstyle = if on { w.exstyle | WS_EX_TOPMOST } else { w.exstyle & !WS_EX_TOPMOST };
+                unsafe { Rs2WinSetTopmost(w.frame, on as u32) };
+            }
+        }
         if let Some(fr) = wnd(h).map(|w| w.frame) {
             let behind = match after {
                 0 | 0xffff_ffff | 0xffff_fffe => HWND_TOP,
@@ -2048,6 +2082,18 @@ pub fn focus() -> u16 {
 /// SetFocus: the previous focus window.
 pub fn set_focus(h: u16) -> u16 {
     let old = focus();
+    // Another process's window: as with AttachThreadInput on Windows
+    // (Microsoft Agent's balloon gives the focus to Word's question box),
+    // PM's focus is the system's.
+    if h != 0 && wnd(h).is_none() {
+        if let Some(p) = crate::foreign::pm(h as u32) {
+            if crate::tracing() {
+                trace(format_args!("W32 SetFocus {h:#x}: another process's window"));
+            }
+            unsafe { WinSetFocus(HWND_DESKTOP, p) };
+        }
+        return old;
+    }
     let mut t = h;
     for _ in 0..64 {
         let Some((style, parent)) = wnd(t).map(|w| (w.style, w.parent)) else { break };
@@ -2168,7 +2214,20 @@ pub fn get_window(h: u16, cmd: u32) -> u16 {
             if cmd == 2 { s.get(i + 1).copied().unwrap_or(0) } else if i > 0 { s[i - 1] } else { 0 }
         }
         4 => wnd(h).filter(|w| w.style & WS_CHILD == 0).map_or(0, |w| w.parent),
-        5 => children(h).first().copied().unwrap_or(0),
+        5 => match children(h).first() {
+            Some(&c) => c,
+            // Another process's child (Word's contents in Microsoft
+            // Agent's balloon): PM's top child, by the system's HWNDs.
+            None => {
+                let Some(pm) = wnd(h).map(|w| w.client) else { return 0 };
+                let top = unsafe { WinQueryWindow(pm, 3) }; // QW_TOP
+                if top == 0 {
+                    return 0;
+                }
+                let x = crate::foreign::hwnd_of_pm(top);
+                if x <= 0xffff && crate::foreign::pm(x).is_some() { x as u16 } else { 0 }
+            }
+        },
         // GW_ENABLEDPOPUP
         6 => owned_popups(h).into_iter().find(|&p| wnd(p).is_some_and(|w| w.style & (WS_VISIBLE | WS_DISABLED) == WS_VISIBLE)).unwrap_or(0),
         _ => 0,

@@ -899,6 +899,16 @@ pub extern "stdcall" fn GetWindowThreadProcessId(h: u32, pid: u32) -> u32 {
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn SetForegroundWindow(h: u32) -> i32 {
+    // Another process's window (Microsoft Agent gives Word back the
+    // foreground when its character is clicked): PM's frame of it.
+    if wnd(hw(h)).is_none() {
+        let Some(f) = foreign_frame(h) else { return 0 };
+        let r = unsafe { WinSetActiveWindow(HWND_DESKTOP, f) };
+        if crate::tracing() {
+            crate::trace(format_args!("W32 SetForegroundWindow {h:#x} (another process's, PM {f:#x}): {r}, active {:#x}", unsafe { WinQueryActiveWindow(HWND_DESKTOP) }));
+        }
+        return 1;
+    }
     match wnd(wnd::top_level(hw(h))) {
         Some(w) => {
             let f = w.frame;
@@ -911,16 +921,52 @@ pub extern "stdcall" fn SetForegroundWindow(h: u32) -> i32 {
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn GetForegroundWindow() -> u32 {
-    wnd::hwnd_of(unsafe { WinQueryActiveWindow(HWND_DESKTOP) }) as u32
+    let a = unsafe { WinQueryActiveWindow(HWND_DESKTOP) };
+    match wnd::hwnd_of(a) {
+        0 => foreign_hwnd(a),
+        h => h as u32,
+    }
+}
+
+/// The PM window to activate for another process's top-level window:
+/// its frame (the parent of a frame's client), else the window itself.
+fn foreign_frame(h: u32) -> Option<u32> {
+    let mut p = crate::foreign::pm(h)?;
+    for _ in 0..64 {
+        let up = unsafe { WinQueryWindow(p, crate::pm::QW_PARENT) };
+        if up == 0 || up == HWND_DESKTOP {
+            return Some(p);
+        }
+        p = up;
+    }
+    Some(p)
+}
+
+/// The system's HWND of another process's active PM window (a frame's
+/// client is its Windows window), 0 when it is not a Windows window.
+fn foreign_hwnd(a: u32) -> u32 {
+    if a == 0 {
+        return 0;
+    }
+    let c = unsafe { WinWindowFromID(a, crate::pm::FID_CLIENT) };
+    for p in [c, a] {
+        if p != 0 {
+            let h = crate::foreign::hwnd_of_pm(p);
+            if h <= 0xffff && crate::foreign::pm(h).is_some() {
+                return h;
+            }
+        }
+    }
+    0
 }
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn SetActiveWindow(h: u32) -> u32 {
-    let old = wnd::hwnd_of(unsafe { WinQueryActiveWindow(HWND_DESKTOP) });
-    if let Some(f) = wnd(wnd::top_level(hw(h))).map(|w| w.frame) {
+    let old = GetForegroundWindow();
+    if let Some(f) = wnd(wnd::top_level(hw(h))).map(|w| w.frame).or_else(|| foreign_frame(h)) {
         unsafe { WinSetActiveWindow(HWND_DESKTOP, f) };
     }
-    old as u32
+    old
 }
 
 #[unsafe(no_mangle)]
@@ -938,7 +984,11 @@ pub extern "stdcall" fn BringWindowToTop(h: u32) -> i32 {
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn SetFocus(h: u32) -> u32 {
-    wnd::set_focus(hw(h)) as u32
+    let r = wnd::set_focus(hw(h)) as u32;
+    if crate::tracing() {
+        crate::trace(format_args!("W32 SetFocus {h:#x} -> {r:#x}"));
+    }
+    r
 }
 
 #[unsafe(no_mangle)]

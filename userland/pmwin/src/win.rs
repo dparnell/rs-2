@@ -1887,3 +1887,17 @@ pub fn paint_desktop() {
     }
     pointer::show(s);
 }
+
+/// Rs2WinSetTopmost(hwnd, fOn) (PMWIN 9039, rs2's own): keep a window
+/// above its siblings that are not topmost, as Windows' WS_EX_TOPMOST
+/// (W32USER's HWND_TOPMOST and HWND_NOTOPMOST). Making it topmost brings
+/// it to the top.
+#[unsafe(no_mangle)]
+pub extern "C" fn Rs2WinSetTopmost(h: u32, on: u32) -> u32 {
+    if h == HWND_DESKTOP || !st().desk.exists(h) {
+        crate::misc::set_error(0x1001); // PMERR_INVALID_HWND
+        return 0;
+    }
+    st().desk.set_topmost(h, on != 0);
+    1
+}

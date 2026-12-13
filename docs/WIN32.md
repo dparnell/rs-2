@@ -1857,8 +1857,31 @@ Getting it to start took these, each as Windows does it:
   contents (MSOBALLOONCHILD and its option buttons) inside Agent's
   balloon window (MSOBALLOON, from BLNMGR.DLL in AgentSvr).
 
+- WS_EX_TOPMOST, and SetWindowPos with HWND_TOPMOST or HWND_NOTOPMOST,
+  keep a top-level window above the others with PM's
+  `Rs2WinSetTopmost` (PMWIN 9039). Clippit fell behind Word, and a click
+  on him went to Word.
+- Another process's windows work with SetFocus, SetForegroundWindow,
+  SetActiveWindow, GetForegroundWindow and GetWindow(GW_CHILD).
+  BLNMGR finds Word's contents as its balloon's child and gives them the
+  focus. Agent hands the foreground back to Word when Clippit is
+  clicked.
+- A pop-up with a border (a `Win32Frame`) passes the focus it gets to
+  its client, as PM's frame does. Before this, Word's question box
+  never had the focus, and typing went to Clippit.
+- PM does not send WM_TRANSLATEACCEL to a parent in another process.
+  The message carries a pointer to the sender's QMSG, and AgentSvr
+  crashed reading Word's.
+
 Word now starts with Clippit animating on his sheet of paper and the
-welcome balloon showing its text and options.
+welcome balloon showing its text and options. Clicking Clippit opens
+"What would you like to do?". A question typed there and searched
+brings up a list of help topics ("print a document" lists five). Opening a
+topic starts Office's msohelp.exe, which stops with "IE 3.0 Required".
+It checks `HKLM\Software\Microsoft\Internet Explorer` (Version or
+Build, at least 3.0 build 1155). Behind that check it needs HTML Help
+(hhctrl.ocx) and Internet Explorer's WebBrowser control, which rs2
+does not have.
 
 ### Polite stubs
 
