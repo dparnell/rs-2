@@ -405,6 +405,38 @@ impl Host for Win32Host {
         unsafe { FreeLibrary(h) };
         ok
     }
+
+    /// LoadTypeLibEx with REGKIND_REGISTER (OLEAUT32's, loaded here:
+    /// RegisterTypeLib registers the library and its interfaces).
+    /// Unregistering is left to the TypeLib table's keys.
+    fn register_type_lib(&mut self, path: &str, register: bool) -> bool {
+        if !register {
+            return false;
+        }
+        let h = unsafe { LoadLibraryW(wz("OLEAUT32.DLL").as_ptr()) };
+        if h == 0 {
+            return false;
+        }
+        let f = unsafe { GetProcAddress(h, b"LoadTypeLibEx\0".as_ptr()) };
+        if f == 0 {
+            return false;
+        }
+        let f: unsafe extern "stdcall" fn(*const u16, u32, *mut u32) -> u32 = unsafe { core::mem::transmute(f) };
+        let mut tl = 0u32;
+        let r = unsafe { f(wz(path).as_ptr(), 1, &mut tl) };
+        if r == 0 && tl != 0 {
+            // ITypeLib::Release.
+            unsafe {
+                let vt = *(tl as *const u32);
+                let rel: unsafe extern "stdcall" fn(u32) -> u32 = core::mem::transmute(*((vt + 8) as *const u32));
+                rel(tl);
+            }
+        }
+        if r != 0 {
+            self.log(&alloc::format!("RegisterTypeLibraries: {} failed: {:#x}", path, r));
+        }
+        r == 0
+    }
 }
 
 fn w_bytes(s: &str) -> Vec<u8> {

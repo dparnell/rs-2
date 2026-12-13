@@ -415,6 +415,11 @@ pub fn top_levels() -> Vec<u16> {
     u().wnds.iter().filter(|w| w.style & WS_CHILD == 0).map(|w| w.hwnd).collect()
 }
 
+/// The windows a thread made.
+pub fn of_thread(tid: u32) -> Vec<u16> {
+    u().wnds.iter().filter(|w| w.tid == tid).map(|w| w.hwnd).collect()
+}
+
 pub fn all() -> Vec<u16> {
     u().wnds.iter().map(|w| w.hwnd).collect()
 }

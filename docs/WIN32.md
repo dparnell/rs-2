@@ -1396,13 +1396,15 @@ MemoEdit). Its parts:
 |------|-------|
 | Type libraries (typelib.rs, msft.rs, sltg.rs) | LoadTypeLib(Ex) of a .tlb file or an EXE's or DLL's TYPELIB resource (`FILE\n` for resource n), in both formats: MSFT (MIDL, widl, ICreateTypeLib2) and SLTG (ICreateTypeLib's: Delphi's type library editor writes these). Layouts as Wine documents them; SLTG help strings (compressed) come back empty. stdole2.tlb's first types (GUID, DISPPARAMS, EXCEPINFO, IUnknown, IDispatch, IEnumVARIANT) are built in, as rs2 has no stdole2.tlb. Libraries are loaded once per process and kept. RegisterTypeLib writes HKCR\TypeLib\{libid}\ver (lcid\win32, FLAGS, HELPDIR) and HKCR\Interface\{iid} (ProxyStubClsid32 the type library marshaler) for dual, oleautomation and dispinterfaces; LoadRegTypeLib, QueryPathOfRegTypeLib, UnRegisterTypeLib |
 | ITypeLib, ITypeInfo (typeinfo.rs) | the attributes, FUNCDESC/VARDESC/TYPEATTR, names, IDs of names, documentation, implemented types, ITypeLib2/ITypeInfo2's plain calls (custom data: none). A dual interface has its two views, as on Windows: TKIND_DISPATCH (GetTypeInfoOfGuid's: [retval] becomes the result, it inherits IDispatch) and TKIND_INTERFACE (GetRefTypeOfImplType(-1)). No ITypeComp |
-| ActiveX controls' helpers (ole2.rs, font.rs) | streams and lock bytes on HGLOBALs (CreateStreamOnHGlobal grows the caller's HGLOBAL to exactly the stream's size: Delphi reads it back with GlobalSize), CreateOleAdviseHolder, CreateDataAdviseHolder, ReleaseStgMedium, OleRegGetUserType, OleRegGetMiscStatus, OleRegEnumVerbs, OleRun and friends over IRunnableObject, OleDraw, menu descriptors (no menu merging), IsAccelerator, CoMarshalInterThreadInterfaceInStream (in-process: the pointer); the standard font object (OleCreateFontIndirect: IFont, IFontDisp, IPropertyNotifySink through a connection point). OLEPRO32 is W32OLE, by import and by LoadLibrary. No structured storage (StgCreateDocfile...), OLE clipboard, drag and drop, picture object or property frames yet. Delphi 7's ActiveX Control wizard makes a control that registers, imports onto the palette, drops onto a form (its properties set through IDispatch) and runs in a program (events through its connection point) |
+| ActiveX controls' helpers (ole2.rs, font.rs) | streams and lock bytes on HGLOBALs (CreateStreamOnHGlobal grows the caller's HGLOBAL to exactly the stream's size: Delphi reads it back with GlobalSize), CreateOleAdviseHolder, CreateDataAdviseHolder, ReleaseStgMedium, OleRegGetUserType, OleRegGetMiscStatus, OleRegEnumVerbs, OleRun and friends over IRunnableObject, OleDraw, menu descriptors (no menu merging), IsAccelerator; the standard font object (OleCreateFontIndirect: IFont, IFontDisp, IPropertyNotifySink through a connection point). OLEPRO32 is W32OLE, by import and by LoadLibrary. No structured storage (StgCreateDocfile...), OLE clipboard, drag and drop, picture object or property frames yet. Delphi 7's ActiveX Control wizard makes a control that registers, imports onto the palette, drops onto a form (its properties set through IDispatch) and runs in a program (events through its connection point) |
 | Making type libraries (create.rs, msftw.rs) | CreateTypeLib and CreateTypeLib2: ICreateTypeLib2 and ICreateTypeInfo2 over the same model (a library being made is also an ITypeLib, each of its types an ITypeInfo; an interface made TYPEFLAG_FDUAL becomes a dual, its ICreateTypeInfo its TKIND_INTERFACE view). AddRefTypeInfo to another library's types makes imports; LayOut works out vtable offsets, member IDs and structure layouts; SaveAllChanges writes an MSFT file (both functions write MSFT) and LoadTypeLib reads the new file afterwards. Custom data, SetMops and the like are accepted and dropped; the name and GUID hash tables are left empty (rs2's reader does not use them). Delphi's IDE writes a project's .tlb this way when it compiles one |
 | Calling through types (invoke.rs) | ITypeInfo::Invoke: DISPPARAMS' arguments (by position, named, DISPID_PROPERTYPUT; optional ones, defaults) changed to the vtable function's parameter types and the function called; [retval] into the result; a failed HRESULT is DISP_E_EXCEPTION with EXCEPINFO from the thread's error info. DispCallFunc, DispInvoke, DispGetIDsOfNames, DispGetParam, CreateStdDispatch. CreateDispTypeInfo is refused |
 | Error info (errinfo.rs) | CreateErrorInfo's object, SetErrorInfo/GetErrorInfo per thread (Delphi's safecall exceptions travel this way) |
 | Classes and activation (rpc.rs) | CoRegisterClassObject/CoRevokeClassObject (REGCLS_SINGLEUSE, MULTIPLEUSE, SUSPENDED; CoResumeClassObjects, CoSuspendClassObjects, CoAddRefServerProcess, CoReleaseServerProcess). Local servers' classes are in a table in named shared memory (\SHAREMEM\W32\COMCLASS under \SEM32\W32\COMCLASS); CoGetClassObject/CoCreateInstance(Ex) with CLSCTX_LOCAL_SERVER finds the class there or starts HKCR\CLSID\{clsid}\LocalServer32's command with ` -Embedding` and waits (up to two minutes, answering messages sent to it) for it to register. RegisterActiveObject/GetActiveObject/RevokeActiveObject (the running object table, the same table). CoDisconnectObject, CoLockObjectExternal |
 | The channel (rpc.rs, wire.rs) | each thread with objects other processes use has a message-only window ("Rs2OleApartment"); a call is a SendMessage to the object's apartment window with its request in shared memory given to that process (DosGiveSharedMem), so it runs on the server's thread from its message loop, as in a single-threaded apartment, and the caller answers calls back to it while it waits; the reply comes back the same way. Releases are posted. Values travel as bytes: numbers, BSTRs, VARIANTs (by-reference ones with their values, copied back), SAFEARRAYs, interface pointers as object references (apartment, stub number, process, IID) |
-| Stubs and proxies (stub.rs, proxy.rs) | a stub keeps an object other processes refer to while they hold references (each reference sent carries one, given back on the proxy's last Release); a reference back to its own process is the object itself. A proxy manager per remote object (one identity: QueryInterface(IUnknown) is the same pointer), a proxy per interface, all on one vtable of 512 slot thunks. Shapes: IUnknown, IDispatch (GetTypeInfoCount, GetTypeInfo as the library and type, loaded on this side; GetIDsOfNames; Invoke), IClassFactory, ISupportErrorInfo (answered locally), and any interface a registered type library describes (HKCR\Interface\{iid}\TypeLib), its parameters by type ([in], [out], [in, out], [retval]; the base types, BSTR, VARIANT, SAFEARRAY, interface pointers, structures as bytes). A failed call's error info comes back with it. CoMarshalInterface and the rest of the marshaling API are stubs |
+| Stubs and proxies (stub.rs, proxy.rs) | a stub keeps an object other processes refer to while they hold references (each reference sent carries one, given back on the proxy's last Release); a reference back to its own process is the object itself. A proxy manager per remote object (one identity: QueryInterface(IUnknown) is the same pointer), a proxy per interface, all on one vtable of 512 slot thunks. Shapes: IUnknown, IDispatch (GetTypeInfoCount, GetTypeInfo as the library and type, loaded on this side; GetIDsOfNames; Invoke), IClassFactory, ISupportErrorInfo (answered locally), and any interface a registered type library describes (HKCR\Interface\{iid}\TypeLib), its parameters by type ([in], [out], [in, out], [retval]; the base types, BSTR, VARIANT, SAFEARRAY, interface pointers, structures as bytes). A failed call's error info comes back with it |
+| Custom marshaling (wire.rs) | an object with its own IMarshal (not the standard or free-threaded marshaler) is sent as its unmarshal class and the bytes its MarshalInterface writes; the other side creates that class in-process and calls UnmarshalInterface. Microsoft Agent's and Office's balloon objects travel this way: their proxies carry calls themselves (WM_COPYDATA and shared memory) |
+| Marshaling into streams (ole2.rs) | CoMarshalInterface writes "RS2M", a length, and the interface as the channel sends it; CoUnmarshalInterface, CoReleaseMarshalData and CoGetMarshalSizeMax read and size it. CoMarshalInterThreadInterfaceInStream and CoGetInterfaceAndReleaseStream use the same format with MSHCTX_INPROC: an object that marshals itself is asked in that context (Agent's proxy makes one for the other thread), anything else unmarshals to the object itself |
 
 Tests: ADV32's com/adv32com.c (its type libraries from com/adv32com.idl
 by widl: MSFT as resource 1, SLTG as resource 2; "ADV32 comserver" is
@@ -1417,8 +1419,7 @@ W32OLE's activations and failed calls to the kernel log.
 
 Not done: cross-machine COM (CoCreateInstanceEx's server info is
 ignored), free-threaded apartments (calls to an object always run on
-the thread that made its apartment window), IStream-based marshaling
-(CoMarshalInterThreadInterfaceInStream), ITypeComp, and proxies for
+the thread that made its apartment window), ITypeComp, and proxies for
 interfaces no type library describes (QueryInterface for them fails
 with E_NOINTERFACE).
 
@@ -1665,6 +1666,15 @@ CreateFile that fails, every GetFileAttributes and every
 CreateDirectory, with the path and result. The 16-bit setup's process is
 ISSET_SE (`apitrace=ISSET`).
 
+`W32WAIT=1` logs each WaitForSingleObject, WaitForMultipleObjects and
+Sleep with its handle and the return addresses up the EBP chain (a
+repeat from the same place is logged every 500th time): which wait a
+hung program is in. Ctrl+Alt+F12's thread dump shows each thread's user
+ESP and EBP and the words on its user stack that follow a call
+instruction. A Rust panic in any of rs2's DLLs is written to the kernel
+log as well as the program's own output (`panic: ...`), so a program
+that vanishes without a word shows why.
+
 The desktop shows and runs shortcuts. `crates/shlink` reads and writes
 `.lnk` files (code page 1252 strings; Unicode or ANSI LinkInfo paths;
 the ExtraData environment blocks; `%NAME%` expanded, the Windows
@@ -1766,6 +1776,13 @@ converters this way.
 MsiGetUserInfo answers with the name, organisation and product ID that
 setup recorded. MsiUseFeature(Ex) answers with the feature's state.
 
+RegisterClassInfo, RegisterProgIdInfo, RegisterExtensionInfo,
+RegisterMIMEInfo and RegisterTypeLibraries write the Class, ProgId,
+Extension, Verb, MIME and TypeLib tables to HKCR as Windows Installer
+does (a class's server is its component's key file, its Context the key;
+a type library is registered through OLEAUT32's LoadTypeLibEx). Office's
+balloon manager (BlnMgr.BlnMgr.1) is registered only this way.
+
 Word 2000's window needed these fixes. Each matches how Windows behaves:
 
 - SystemParametersInfo(SPI_GETICONMETRICS) fills ICONMETRICS, including
@@ -1793,6 +1810,38 @@ Word 2000's window needed these fixes. Each matches how Windows behaves:
   Word measures text with a 2048-pixel Times New Roman and was getting
   widths about twice too large.
 
+The Office Assistant is Microsoft Agent 2.0 (`<windows>\Msagent\
+AGENTSVR.EXE`, a local server started with `-Embedding`) driven from a
+thread of Word's that MSO9 starts; its balloon is OBALLOON.DLL in Word.
+Getting it to start took these, each as Windows does it:
+
+- GetSystemDirectory is `<windows>\SYSTEM32` (made on first use), and
+  both the kernel's PE loader and LoadLibrary look there before the
+  Windows directory. AgentSvr finds its language DLL in
+  `<parent of the system directory>\msagent\intl\Agt0409.dll`.
+- The C runtime's multibyte string functions (`_mbs*`, `_ismbc*`),
+  `_ltow`, `_ultow`, `_wsplitpath`, `_wmakepath`, `_fcvt` and
+  `_EH_prolog` (W32CRT's mbs.rs); CoLoadLibrary, CoFreeLibrary,
+  CoRegisterMessageFilter, CoInitializeSecurity.
+- A Visual C++ delay-load miss (exception C06D007F) whose DLL rs2 has
+  but whose function it lacks gets W32STUB's stub for it, and the
+  program goes on, as the import would have bound.
+- Custom marshaling and stream marshaling (above).
+- TranslateCharsetInfo(TCI_SRCCODEPAGE) of 850 or 437, the OS/2 code
+  pages that are rs2's ANSI code page, is ANSI_CHARSET. Agent refused
+  US English (SetLanguageID, AGENTERR_LANGUAGENOTFOUND) without it.
+- A thread that ends has its windows destroyed (W32KERN's ExitThread
+  calls W32USER's Rs2W32UserThreadEnd), and PM stops waiting for a
+  reply from a queue whose thread is gone (it checks every second).
+  Word hung destroying the Assistant thread's windows.
+- EnumFonts for one face adds only that installed font, and a font file
+  too big for the memory left is skipped instead of ending the
+  process. AgentSvr ran out reading every font Office installs (15 MB
+  BATANG.TTF among them).
+
+Word now starts with the Assistant's balloon up. Clippit's own window is
+not drawn yet and the balloon is empty.
+
 ### Polite stubs
 
 W32STUB.DLL exports a stub for each of 11,328 functions of the Windows
@@ -1805,7 +1854,9 @@ ERROR_CALL_NOT_IMPLEMENTED. It returns the failure value of the return
 type: E_NOTIMPL for an HRESULT, the error itself for the registry's
 LSTATUS, MMSYSERR_NOTSUPPORTED for a multimedia result, SOCKET_ERROR
 (WSASYSNOTREADY for WSAStartup) for Winsock (W32SOCK's missing calls), ERROR_NO_NETWORK for MPR's
-WNet calls, and 0 (FALSE, NULL) otherwise. The first call of each stub
+WNet calls, ERROR_CALL_NOT_IMPLEMENTED for a NET_API_STATUS (the Net*
+calls: MDM.EXE read garbage from NetWkstaUserGetInfo's "success"), and 0
+(FALSE, NULL) otherwise. The first call of each stub
 is logged (`w32stub: OLE32.CoRegisterClassObject (not implemented)`).
 
 The kernel's PE loader binds an import by name to the stub when the

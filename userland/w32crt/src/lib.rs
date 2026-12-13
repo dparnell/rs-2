@@ -38,6 +38,7 @@ mod io;
 mod k;
 mod math;
 mod mem;
+mod mbs;
 mod misc;
 mod seh;
 mod start;

@@ -113,6 +113,26 @@ macro_rules! entry {
 #[panic_handler]
 fn panic(info: &core::panic::PanicInfo) -> ! {
     println!("panic: {}", info);
+    // The kernel's log too: a PM program's standard output goes nowhere.
+    struct Buf([u8; 256], usize);
+    impl core::fmt::Write for Buf {
+        fn write_str(&mut self, s: &str) -> core::fmt::Result {
+            for &b in s.as_bytes() {
+                if self.1 < self.0.len() - 2 {
+                    self.0[self.1] = if b == b'\n' { b' ' } else { b };
+                    self.1 += 1;
+                }
+            }
+            Ok(())
+        }
+    }
+    unsafe extern "system" {
+        #[link_name = "RS2API.4"]
+        fn Rs2DebugTrace(psz: *const u8) -> u32;
+    }
+    let mut b = Buf([0; 256], 0);
+    let _ = core::fmt::Write::write_fmt(&mut b, format_args!("panic: {}\n", info));
+    unsafe { Rs2DebugTrace(b.0.as_ptr()) };
     unsafe { DosExit(1, 255) };
     loop {}
 }

@@ -116,12 +116,21 @@ pub fn standard(se: &mut Session, host: &mut dyn Host, name: &str) -> Option<Ste
         "SetODBCFolders" | "MigrateFeatureStates" | "AllocateRegistrySpace" | "IsolateComponents" | "ResolveSource" | "ScheduleReboot" | "ForceReboot"
         | "DisableRollback" | "InstallAdminPackage" | "InstallSFPCatalogFile" | "InstallExecute" | "InstallExecuteAgain" | "BindImage" | "PatchFiles"
         | "MoveFiles" | "RemoveDuplicateFiles" | "RegisterUser" | "UnpublishFeatures" | "MsiPublishAssemblies"
-        | "MsiUnpublishAssemblies" | "RegisterClassInfo" | "UnregisterClassInfo" | "RegisterProgIdInfo" | "UnregisterProgIdInfo" | "RegisterExtensionInfo"
-        | "UnregisterExtensionInfo" | "RegisterMIMEInfo" | "UnregisterMIMEInfo" | "RegisterTypeLibraries" | "UnregisterTypeLibraries" | "RegisterComPlus"
+        | "MsiUnpublishAssemblies" | "RegisterComPlus"
         | "UnregisterComPlus" | "InstallODBC" | "RemoveODBC" | "InstallServices" | "StartServices" | "StopServices" | "DeleteServices" | "SetAllUsers" | "MsiConfigureServices" | "MsiInstallDRM" | "MsiUnpublishAssembly" | "CreateUserAccounts" => {
             host.log(&format!("{}: nothing to do on rs2", name));
             ERROR_SUCCESS
         }
+        "RegisterClassInfo" => class_info(se, host, true),
+        "UnregisterClassInfo" => class_info(se, host, false),
+        "RegisterProgIdInfo" => progid_info(se, host, true),
+        "UnregisterProgIdInfo" => progid_info(se, host, false),
+        "RegisterExtensionInfo" => extension_info(se, host, true),
+        "UnregisterExtensionInfo" => extension_info(se, host, false),
+        "RegisterMIMEInfo" => mime_info(se, host, true),
+        "UnregisterMIMEInfo" => mime_info(se, host, false),
+        "RegisterTypeLibraries" => type_libraries(se, host, true),
+        "UnregisterTypeLibraries" => type_libraries(se, host, false),
         "UnregisterProduct" => unregister_product(se, host),
         "CCPSearch" => ccp_search(se, host, false),
         "RMCCPSearch" => ccp_search(se, host, true),
@@ -1353,6 +1362,338 @@ fn remove_existing(se: &mut Session, host: &mut dyn Host) -> u32 {
             host.log(&format!("RemoveExistingProducts: {} (registration only)", p));
             host.reg_delete_key(HKLM, &format!("{}\\{}", PRODUCTS, p));
             host.reg_delete_key(HKLM, &format!("{}\\{}", UNINSTALL, p));
+        }
+    }
+    ERROR_SUCCESS
+}
+
+// ---- COM classes, ProgIDs, extensions, MIME types, type libraries ----
+
+/// Whether a component is being installed (`register`) or removed.
+fn comp_acts(se: &Session, comp: &str, register: bool) -> bool {
+    let a = se.components.get(comp).map(|x| x.action).unwrap_or(ST_UNKNOWN);
+    if register { a == ST_LOCAL } else { a == ST_ABSENT || se.get("REMOVE") == "ALL" }
+}
+
+/// The full path of a component's key file.
+fn comp_key_file(se: &Session, comp: &str) -> Option<String> {
+    let kp = se.components.get(comp)?.keypath.clone();
+    if kp.is_empty() {
+        return None;
+    }
+    se.file_target(&kp)
+}
+
+fn base_name(p: &str) -> &str {
+    p.rsplit('\\').next().unwrap_or(p)
+}
+
+/// The icon file of the Icon table's entry (written out), "path,index".
+fn icon_ref(se: &mut Session, host: &mut dyn Host, icon: &str, index: Option<i32>) -> Option<String> {
+    if icon.is_empty() {
+        return None;
+    }
+    let f = icon_file(se, host, icon)?;
+    Some(format!("{},{}", f, index.unwrap_or(0)))
+}
+
+/// RegisterClassInfo / UnregisterClassInfo: the Class table's COM
+/// classes of components installed (removed), under HKCR\CLSID: the
+/// description, the server (the component's key file; LocalServer's
+/// with the arguments), ProgID, VersionIndependentProgID, AppID,
+/// InprocHandler, DefaultIcon.
+fn class_info(se: &mut Session, host: &mut dyn Host, register: bool) -> u32 {
+    struct Cls {
+        clsid: String,
+        context: String,
+        comp: String,
+        progid: String,
+        desc: String,
+        appid: String,
+        icon: String,
+        icon_index: Option<i32>,
+        handler: String,
+        arg: String,
+        attrs: i32,
+    }
+    let rows: Vec<Cls> = se
+        .db
+        .rows("Class")
+        .map(|r| Cls {
+            clsid: r.s("CLSID").to_string(),
+            context: r.s("Context").to_string(),
+            comp: r.s("Component_").to_string(),
+            progid: r.s("ProgId_Default").to_string(),
+            desc: r.s("Description").to_string(),
+            appid: r.s("AppId_").to_string(),
+            icon: r.s("Icon_").to_string(),
+            icon_index: r.int("IconIndex"),
+            handler: r.s("DefInprocHandler").to_string(),
+            arg: r.s("Argument").to_string(),
+            attrs: r.int("Attributes").unwrap_or(0),
+        })
+        .collect();
+    let mut done: BTreeSet<String> = BTreeSet::new();
+    for c in rows {
+        if !comp_acts(se, &c.comp, register) {
+            continue;
+        }
+        let key = format!("CLSID\\{}", c.clsid);
+        if !register {
+            host.reg_delete_key(HKCR, &key);
+            continue;
+        }
+        let Some(file) = comp_key_file(se, &c.comp) else { continue };
+        // 0x1 (msidbClassAttributesRelativePath): the file's name alone.
+        let file = if c.attrs & 1 != 0 { base_name(&file).to_string() } else { file };
+        let mut server = file.clone();
+        if !c.arg.is_empty() {
+            server = format!("{} {}", server, se.format(Some(&*host), &c.arg));
+        }
+        action_data(host, &[&c.clsid, &c.desc]);
+        if done.insert(c.clsid.clone()) && !c.desc.is_empty() {
+            host.reg_set(HKCR, &key, "", Some(&s(&c.desc)));
+        }
+        host.reg_set(HKCR, &format!("{}\\{}", key, c.context), "", Some(&s(&server)));
+        if !c.progid.is_empty() {
+            host.reg_set(HKCR, &format!("{}\\ProgID", key), "", Some(&s(&c.progid)));
+            // The version-independent ProgID: the one whose child is this.
+            if let Some((vi, _)) = se.db.rows("ProgId").find(|r| r.s("ProgId") == c.progid).map(|r| (r.s("ProgId_Parent").to_string(), ())) {
+                if !vi.is_empty() {
+                    host.reg_set(HKCR, &format!("{}\\VersionIndependentProgID", key), "", Some(&s(&vi)));
+                }
+            }
+        }
+        if !c.appid.is_empty() {
+            host.reg_set(HKCR, &key, "AppID", Some(&s(&c.appid)));
+            app_id(se, host, &c.appid);
+        }
+        if !c.handler.is_empty() {
+            let h = match c.handler.as_str() {
+                "1" => "ole2.dll",
+                "2" | "3" => "ole32.dll",
+                x => x,
+            };
+            let sub = if c.context.ends_with("32") { "InprocHandler32" } else { "InprocHandler" };
+            host.reg_set(HKCR, &format!("{}\\{}", key, sub), "", Some(&s(h)));
+        }
+        if let Some(i) = icon_ref(se, host, &c.icon, c.icon_index) {
+            host.reg_set(HKCR, &format!("{}\\DefaultIcon", key), "", Some(&s(&i)));
+        }
+    }
+    ERROR_SUCCESS
+}
+
+/// The AppId table's entry for a class: HKCR\AppID\{id}.
+fn app_id(se: &mut Session, host: &mut dyn Host, id: &str) {
+    let Some((rs, lsvc, dllsur, act, sp, rr)) = se.db.rows("AppId").find(|r| r.s("AppId") == id).map(|r| {
+        (
+            r.s("RemoteServerName").to_string(),
+            r.s("LocalService").to_string(),
+            r.s("DllSurrogate").to_string(),
+            r.int("ActivateAtStorage"),
+            r.s("ServiceParameters").to_string(),
+            r.int("RunAsInteractiveUser"),
+        )
+    }) else {
+        return;
+    };
+    let key = format!("AppID\\{}", id);
+    host.reg_set(HKCR, &key, "", None);
+    let str_vals = [("RemoteServerName", rs), ("LocalService", lsvc), ("DllSurrogate", dllsur), ("ServiceParameters", sp)];
+    for (n, v) in str_vals {
+        if !v.is_empty() {
+            let v = se.format(Some(&*host), &v);
+            host.reg_set(HKCR, &key, n, Some(&s(&v)));
+        }
+    }
+    if act == Some(1) {
+        host.reg_set(HKCR, &key, "ActivateAtStorage", Some(&s("Y")));
+    }
+    if rr == Some(1) {
+        host.reg_set(HKCR, &key, "RunAs", Some(&s("Interactive User")));
+    }
+}
+
+/// The class a ProgID stands for: its own, else its parent's.
+fn progid_class(se: &Session, progid: &str) -> Option<String> {
+    let mut p = progid.to_string();
+    for _ in 0..4 {
+        let (cls, parent) = se.db.rows("ProgId").find(|r| r.s("ProgId") == p).map(|r| (r.s("Class_").to_string(), r.s("ProgId_Parent").to_string()))?;
+        if !cls.is_empty() {
+            return Some(cls);
+        }
+        if parent.is_empty() {
+            return None;
+        }
+        p = parent;
+    }
+    None
+}
+
+/// The component of a class (any of its contexts).
+fn class_comp(se: &Session, clsid: &str) -> Option<String> {
+    se.db.rows("Class").find(|r| r.s("CLSID") == clsid).map(|r| r.s("Component_").to_string())
+}
+
+/// RegisterProgIdInfo / UnregisterProgIdInfo: the ProgId table's names of
+/// classes registered (or those of extensions), under HKCR: the
+/// description, CLSID, CurVer (a version-independent one's current
+/// version), DefaultIcon.
+fn progid_info(se: &mut Session, host: &mut dyn Host, register: bool) -> u32 {
+    let rows: Vec<(String, String, String, String, Option<i32>)> = se
+        .db
+        .rows("ProgId")
+        .map(|r| (r.s("ProgId").to_string(), r.s("ProgId_Parent").to_string(), r.s("Description").to_string(), r.s("Icon_").to_string(), r.int("IconIndex")))
+        .collect();
+    for (progid, parent, desc, icon, index) in rows {
+        let cls = progid_class(se, &progid);
+        // Whose component decides: the class's, else an extension's.
+        let comp = cls
+            .as_deref()
+            .and_then(|c| class_comp(se, c))
+            .or_else(|| se.db.rows("Extension").find(|r| r.s("ProgId_") == progid).map(|r| r.s("Component_").to_string()));
+        let Some(comp) = comp else { continue };
+        if !comp_acts(se, &comp, register) {
+            continue;
+        }
+        if !register {
+            host.reg_delete_key(HKCR, &progid);
+            continue;
+        }
+        action_data(host, &[&progid]);
+        if !desc.is_empty() {
+            host.reg_set(HKCR, &progid, "", Some(&s(&desc)));
+        } else {
+            host.reg_set(HKCR, &progid, "", None);
+        }
+        if let Some(c) = &cls {
+            host.reg_set(HKCR, &format!("{}\\CLSID", progid), "", Some(&s(c)));
+        }
+        if parent.is_empty() {
+            // Version-independent: CurVer is its child (the current one).
+            if let Some(child) = se.db.rows("ProgId").find(|r| r.s("ProgId_Parent") == progid).map(|r| r.s("ProgId").to_string()) {
+                host.reg_set(HKCR, &format!("{}\\CurVer", progid), "", Some(&s(&child)));
+            }
+        }
+        if let Some(i) = icon_ref(se, host, &icon, index) {
+            host.reg_set(HKCR, &format!("{}\\DefaultIcon", progid), "", Some(&s(&i)));
+        }
+    }
+    ERROR_SUCCESS
+}
+
+/// RegisterExtensionInfo / UnregisterExtensionInfo: the Extension table's
+/// file extensions of components installed (removed), under HKCR: the
+/// ProgID, Content Type, and the Verb table's commands (the component's
+/// key file and the verb's arguments) under the ProgID's shell key.
+fn extension_info(se: &mut Session, host: &mut dyn Host, register: bool) -> u32 {
+    let rows: Vec<(String, String, String, String)> = se
+        .db
+        .rows("Extension")
+        .map(|r| (r.s("Extension").to_string(), r.s("Component_").to_string(), r.s("ProgId_").to_string(), r.s("MIME_").to_string()))
+        .collect();
+    for (ext, comp, progid, mime) in rows {
+        if !comp_acts(se, &comp, register) {
+            continue;
+        }
+        let key = format!(".{}", ext);
+        if !register {
+            if !progid.is_empty() && host.reg_get(HKCR, &key, "").map(|v| v.text()) == Some(progid.clone()) {
+                host.reg_delete_key(HKCR, &key);
+            }
+            continue;
+        }
+        action_data(host, &[&ext]);
+        if !progid.is_empty() {
+            host.reg_set(HKCR, &key, "", Some(&s(&progid)));
+        } else {
+            host.reg_set(HKCR, &key, "", None);
+        }
+        if !mime.is_empty() {
+            host.reg_set(HKCR, &key, "Content Type", Some(&s(&mime)));
+        }
+        let Some(file) = comp_key_file(se, &comp) else { continue };
+        let owner = if progid.is_empty() { key.clone() } else { progid.clone() };
+        let mut verbs: Vec<(i32, String, String, String)> = se
+            .db
+            .rows("Verb")
+            .filter(|r| r.s("Extension_") == ext)
+            .map(|r| (r.int("Sequence").unwrap_or(i32::MAX), r.s("Verb").to_string(), r.s("Command").to_string(), r.s("Argument").to_string()))
+            .collect();
+        verbs.sort();
+        for (i, (_, verb, command, arg)) in verbs.iter().enumerate() {
+            let vk = format!("{}\\shell\\{}", owner, verb);
+            if !command.is_empty() {
+                host.reg_set(HKCR, &vk, "", Some(&s(command)));
+            }
+            let arg = se.format(Some(&*host), arg);
+            let cmd = if arg.is_empty() { format!("\"{}\"", file) } else { format!("\"{}\" {}", file, arg) };
+            host.reg_set(HKCR, &format!("{}\\command", vk), "", Some(&s(&cmd)));
+            if i == 0 {
+                host.reg_set(HKCR, &format!("{}\\shell", owner), "", Some(&s(verb)));
+            }
+        }
+    }
+    ERROR_SUCCESS
+}
+
+/// RegisterMIMEInfo / UnregisterMIMEInfo: the MIME table's content types
+/// of extensions registered, under HKCR\MIME\Database\Content Type.
+fn mime_info(se: &mut Session, host: &mut dyn Host, register: bool) -> u32 {
+    let rows: Vec<(String, String, String)> = se.db.rows("MIME").map(|r| (r.s("ContentType").to_string(), r.s("Extension_").to_string(), r.s("CLSID").to_string())).collect();
+    for (ct, ext, clsid) in rows {
+        let Some(comp) = se.db.rows("Extension").find(|r| r.s("Extension") == ext).map(|r| r.s("Component_").to_string()) else { continue };
+        if !comp_acts(se, &comp, register) {
+            continue;
+        }
+        let key = format!("MIME\\Database\\Content Type\\{}", ct);
+        if !register {
+            host.reg_delete_key(HKCR, &key);
+            continue;
+        }
+        host.reg_set(HKCR, &key, "Extension", Some(&s(&format!(".{}", ext))));
+        if !clsid.is_empty() {
+            host.reg_set(HKCR, &key, "CLSID", Some(&s(&clsid)));
+        }
+    }
+    ERROR_SUCCESS
+}
+
+/// RegisterTypeLibraries / UnregisterTypeLibraries: the TypeLib table's
+/// libraries in components installed (removed), by RegisterTypeLib (the
+/// host's), which registers their interfaces too; else their keys under
+/// HKCR\TypeLib.
+fn type_libraries(se: &mut Session, host: &mut dyn Host, register: bool) -> u32 {
+    let rows: Vec<(String, i32, String, i32, String, String)> = se
+        .db
+        .rows("TypeLib")
+        .map(|r| (r.s("LibID").to_string(), r.int("Language").unwrap_or(0), r.s("Component_").to_string(), r.int("Version").unwrap_or(0), r.s("Description").to_string(), r.s("Directory_").to_string()))
+        .collect();
+    for (libid, lang, comp, version, desc, dir) in rows {
+        if !comp_acts(se, &comp, register) {
+            continue;
+        }
+        let Some(file) = comp_key_file(se, &comp) else { continue };
+        action_data(host, &[&libid, &file]);
+        if host.register_type_lib(&file, register) {
+            continue;
+        }
+        // Version: the minor in the low 8 bits, the major above.
+        let ver = format!("{}.{:x}", (version >> 8) & 0xffff, version & 0xff);
+        let key = format!("TypeLib\\{}\\{}", libid, ver);
+        if !register {
+            host.reg_delete_key(HKCR, &key);
+            continue;
+        }
+        if !desc.is_empty() {
+            host.reg_set(HKCR, &key, "", Some(&s(&desc)));
+        }
+        host.reg_set(HKCR, &format!("{}\\{:x}\\win32", key, lang), "", Some(&s(&file)));
+        host.reg_set(HKCR, &format!("{}\\FLAGS", key), "", Some(&s("0")));
+        let help = if dir.is_empty() { parent_dir(&file).to_string() } else { se.get(&dir) };
+        if !help.is_empty() {
+            host.reg_set(HKCR, &format!("{}\\HELPDIR", key), "", Some(&s(help.trim_end_matches('\\'))));
         }
     }
     ERROR_SUCCESS

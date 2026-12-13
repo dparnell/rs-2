@@ -113,4 +113,10 @@ pub trait Host {
     fn shortcut(&mut self, path: &str, target: &str, args: &str, dir: &str, description: &str, icon: Option<(&str, i32)>) -> bool;
     /// DllRegisterServer / DllUnregisterServer of a DLL.
     fn self_register(&mut self, path: &str, register: bool) -> bool;
+    /// Register (unregister) the type library in a file, as
+    /// RegisterTypeLib does (its interfaces too). False if the host cannot:
+    /// the TypeLib table's keys are written instead.
+    fn register_type_lib(&mut self, _path: &str, _register: bool) -> bool {
+        false
+    }
 }

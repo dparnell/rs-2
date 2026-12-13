@@ -221,8 +221,19 @@ pub unsafe fn import(o: &ObjRef) -> Res<u32> {
 
 /// QueryInterface in the object's process: the interface pointer.
 pub fn remote_query(r: &ObjRef, iid: &Guid) -> Res<u32> {
-    let o = fresh_ref(r, iid)?;
-    unsafe { crate::rpc::import(&o) }
+    let mut w = W::default();
+    w.u32(r.oid);
+    w.guid(iid);
+    let reply = request(r.apt, r.pid, OP_QI, &w.0)?;
+    let mut rd = Rd::new(&reply);
+    let hr = rd.u32()?;
+    if hr != S_OK {
+        return Err(hr);
+    }
+    match unsafe { wire::get_iface(&mut rd) }? {
+        0 => Err(E_NOINTERFACE),
+        p => Ok(p),
+    }
 }
 
 /// A new reference to an object of another process (for passing on).
@@ -236,10 +247,12 @@ pub fn fresh_ref(r: &ObjRef, iid: &Guid) -> Res<ObjRef> {
     if hr != S_OK {
         return Err(hr);
     }
-    if rd.u8()? == 0 {
-        return Err(E_NOINTERFACE);
+    match rd.u8()? {
+        0 => Err(E_NOINTERFACE),
+        // An object that marshals itself: no reference to pass on.
+        2 => Err(E_NOINTERFACE),
+        _ => ObjRef::read(&mut rd),
     }
-    ObjRef::read(&mut rd)
 }
 
 unsafe fn pm_add_ref(p: *mut Proxy) -> u32 {

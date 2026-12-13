@@ -58,6 +58,43 @@ pub fn dump_cpu(f: &crate::arch::idt::TrapFrame) {
     crate::trace!("cpu {} thread {}{} at {:04x}:{:x} rflags {:x}\n    kernel:{}", me.index(), id, who, f.cs, f.rip, f.rflags, stack);
 }
 
+/// The words on a thread's user stack that look like return addresses
+/// (in a 32-bit program's code: 0x10000..0x20000000 and above the
+/// shared arena's data, a heuristic).
+fn user_stack(p: &crate::task::process::Process, esp: u32) -> alloc::string::String {
+    let mut out = alloc::string::String::new();
+    let Some(space) = p.space.try_lock() else { return out };
+    let root = space.root;
+    drop(space);
+    let mut n = 0;
+    for i in 0..2048u32 {
+        let va = esp.wrapping_add(i * 4);
+        let Some(pa) = crate::mm::paging::translate(root, va as u64) else { break };
+        let w = unsafe { *(crate::mm::phys::phys_to_virt(pa) as *const u32) };
+        if (0x10000..0x7000_0000).contains(&w) && w & 0xffff_0000 != 0 {
+            let at = w.wrapping_sub(5);
+            // A call before it: E8 rel32 or FF /2.
+            let call = crate::mm::paging::translate(root, at as u64).map_or(false, |pa| {
+                let b = unsafe { core::slice::from_raw_parts(crate::mm::phys::phys_to_virt(pa) as *const u8, 1) };
+                b[0] == 0xe8
+            }) || [2u32, 3, 6].iter().any(|&k| {
+                crate::mm::paging::translate(root, w.wrapping_sub(k) as u64).map_or(false, |pa| {
+                    let b = unsafe { core::slice::from_raw_parts(crate::mm::phys::phys_to_virt(pa) as *const u8, 2) };
+                    b[0] == 0xff && (b[1] >> 3) & 7 == 2
+                })
+            });
+            if call {
+                out.push_str(&alloc::format!(" {w:08x}"));
+                n += 1;
+                if n >= 40 {
+                    break;
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Print all threads (from the keyboard interrupt); every CPU, this one
 /// included, then reports where it was through an IPI.
 /// Ctrl+Alt+F12: the thread report on the serial port.
@@ -126,6 +163,9 @@ pub fn thread_report() -> alloc::string::String {
             }
             if state == State::Blocked {
                 emit!("    wake_at {} sleeper {:?} timed_out {}", t.wake_at(), crate::task::sched::is_sleeper(&t), t.timed_out());
+            }
+            if f.cs & 3 == 3 {
+                emit!("    user esp {:08x} ebp {:08x}:{}", f.rsp as u32, f.rbp as u32, user_stack(&p, f.rsp as u32));
             }
             // Return addresses between the saved stack pointer and the
             // user frame (a heuristic: any word that points into .text).

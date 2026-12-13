@@ -301,6 +301,55 @@ fn wait_any(ev: u32, sems: &[u32], ms: u32) {
     unsafe { DosCloseMuxWaitSem(mux) };
 }
 
+/// W32WAIT=1 in the environment: waits and sleeps on the log with the
+/// return addresses on the stack (a program that stops responding).
+fn trace_wait(what: &str, a: u32) {
+    use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
+    static ON: AtomicU32 = AtomicU32::new(2);
+    static LAST: AtomicU32 = AtomicU32::new(0);
+    static REPEAT: AtomicU32 = AtomicU32::new(0);
+    unsafe extern "system" {
+        #[link_name = "DOSCALLS.227"]
+        fn DosScanEnv(name: *const u8, value: *mut *const u8) -> u32;
+    }
+    if ON.load(Relaxed) == 2 {
+        let mut v: *const u8 = core::ptr::null();
+        let on = unsafe { DosScanEnv(b"W32WAIT\0".as_ptr(), &mut v) } == 0 && !v.is_null() && unsafe { *v } != b'0';
+        ON.store(on as u32, Relaxed);
+    }
+    if ON.load(Relaxed) == 0 {
+        return;
+    }
+    let mut ebp: u32;
+    let esp: u32;
+    unsafe { core::arch::asm!("mov {}, ebp", "mov {}, esp", out(reg) ebp, out(reg) esp) };
+    let mut rets = [0u32; 10];
+    let mut n = 0;
+    while n < rets.len() && ebp > esp && ebp < esp + 0x100000 && ebp & 3 == 0 {
+        rets[n] = unsafe { *((ebp + 4) as *const u32) };
+        n += 1;
+        let next = unsafe { *(ebp as *const u32) };
+        if next <= ebp {
+            break;
+        }
+        ebp = next;
+    }
+    let sig = rets[..n].iter().fold(a ^ what.len() as u32, |h, &r| h.rotate_left(5) ^ r);
+    if LAST.swap(sig, Relaxed) == sig {
+        let r = REPEAT.fetch_add(1, Relaxed) + 1;
+        if r % 500 != 0 {
+            return;
+        }
+    } else {
+        REPEAT.store(0, Relaxed);
+    }
+    let mut line = alloc::format!("w32wait: {what} {a:#x} x{}:", REPEAT.load(Relaxed));
+    for r in &rets[..n] {
+        line.push_str(&alloc::format!(" {r:08x}"));
+    }
+    crate::trace(line.as_bytes());
+}
+
 fn objects(hs: &[u32]) -> Option<Vec<Arc<Waitable>>> {
     hs.iter()
         .map(|&h| match h {
@@ -313,6 +362,7 @@ fn objects(hs: &[u32]) -> Option<Vec<Arc<Waitable>>> {
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn WaitForSingleObject(h: u32, timeout: u32) -> u32 {
+    trace_wait("WaitForSingleObject", h);
     let Some(o) = objects(&[h]) else { return fail(err::INVALID_HANDLE, WAIT_FAILED) };
     wait(&o, false, timeout)
 }
@@ -328,6 +378,7 @@ pub unsafe extern "stdcall" fn WaitForMultipleObjects(n: u32, hs: *const u32, al
         return fail(err::INVALID_PARAMETER, WAIT_FAILED);
     }
     let hs = unsafe { core::slice::from_raw_parts(hs, n as usize) };
+    trace_wait("WaitForMultipleObjects", hs[0]);
     let Some(o) = objects(hs) else { return fail(err::INVALID_HANDLE, WAIT_FAILED) };
     wait(&o, all != 0, timeout)
 }
@@ -339,6 +390,7 @@ pub unsafe extern "stdcall" fn WaitForMultipleObjectsEx(n: u32, hs: *const u32, 
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn Sleep(ms: u32) {
+    trace_wait("Sleep", ms);
     unsafe { os2::DosSleep(ms) };
 }
 
@@ -919,6 +971,16 @@ pub extern "stdcall" fn CreateThread(_sa: u32, stack: u32, func: u32, param: u32
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn ExitThread(code: u32) -> ! {
     unsafe { crate::Rs2W32ThreadDetach() };
+    // Its windows go (W32USER, if the process uses it).
+    let mut hm = 0u32;
+    let mut f = 0usize;
+    if unsafe { os2::DosQueryModuleHandle(b"W32USER\0".as_ptr(), &mut hm) } == 0
+        && unsafe { os2::DosQueryProcAddr(hm, 0, b"Rs2W32UserThreadEnd\0".as_ptr(), &mut f) } == 0
+        && f != 0
+    {
+        let f: extern "stdcall" fn(u32) = unsafe { core::mem::transmute(f) };
+        f(GetCurrentThreadId());
+    }
     if let Some(o) = current_thread_object() {
         o.update(|k| {
             if let Kind::Thread { done, code: c, .. } = k {

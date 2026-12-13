@@ -49,8 +49,9 @@ fn load_name(path: &str, dll: &str) -> String {
             return f;
         }
     }
-    // Not loaded and not on the LIBPATH: in the Windows (system)
-    // directory, then along the PATH, as Windows looks (Delphi's
+    // Not loaded and not on the LIBPATH: in the system directory
+    // (SYSTEM32 in the Windows directory), the Windows directory, then
+    // along the PATH, as Windows looks (Delphi's
     // RTL70.BPL, which its installer puts in the system directory;
     // QTINTF70.DLL, the BPLs in Projects\Bpl). The Windows directory is
     // the one WINDIR or SystemRoot names, else C:\WIN32 (as W32KERN's
@@ -62,7 +63,8 @@ fn load_name(path: &str, dll: &str) -> String {
         let var = |n: &str| p.as_ref().and_then(|p| p.env_var(n));
         let windir = var("WINDIR").or_else(|| var("SystemRoot")).filter(|w| w.as_bytes().get(1) == Some(&b':')).unwrap_or_else(|| "C:\\WIN32".into());
         let path = var("PATH");
-        let dirs = core::iter::once(windir.as_str()).chain(path.as_deref().unwrap_or("").split(';'));
+        let sysdir = alloc::format!("{}\\SYSTEM32", windir.trim_end_matches('\\'));
+        let dirs = [sysdir.as_str(), windir.as_str()].into_iter().chain(path.as_deref().unwrap_or("").split(';'));
         for d in dirs.filter(|d| !d.is_empty()) {
             let f = alloc::format!("{}\\{file}", d.trim_end_matches('\\'));
             if crate::fs::exists(&f) {

@@ -715,7 +715,18 @@ pub fn read_path(name: &[u8]) -> Option<Vec<u8>> {
     if unsafe { os2::DosOpen(path.as_ptr(), &mut f, &mut action, 0, 0, 0x0001, 0x0040, core::ptr::null_mut()) } != 0 {
         return None;
     }
+    // Its size up front; a file there is not room for is not read (a
+    // 15 MB CJK font in a process short of memory).
     let mut data = Vec::new();
+    let mut size = 0u32;
+    if unsafe { os2::DosSetFilePtr(f, 0, 2, &mut size) } == 0 {
+        let mut at = 0u32;
+        unsafe { os2::DosSetFilePtr(f, 0, 0, &mut at) };
+        if data.try_reserve_exact(size as usize).is_err() {
+            unsafe { os2::DosClose(f) };
+            return None;
+        }
+    }
     let mut buf = [0u8; 4096];
     loop {
         let mut n = 0;

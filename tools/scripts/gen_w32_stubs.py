@@ -8,7 +8,7 @@ decorated name in MinGW-w64's import library; an undecorated name is
 cdecl, nothing to pop), sets the last error to ERROR_CALL_NOT_IMPLEMENTED
 and returns the value that means "failed" for the function's return type
 (from MinGW-w64's headers): E_NOTIMPL for an HRESULT, the error itself for
-the registry's LSTATUS, MMSYSERR_NOTSUPPORTED for a multimedia result,
+the registry's LSTATUS and NETAPI32's NET_API_STATUS, MMSYSERR_NOTSUPPORTED for a multimedia result,
 SOCKET_ERROR for Winsock, else 0 (FALSE, NULL). The kernel's PE loader
 binds an import that a system DLL lacks (or a system DLL rs2 has no DLL
 for, mapped to W32STUB) to the stub, so a program that only checks for a
@@ -137,7 +137,7 @@ def header_types(wanted):
             elif any(w in hmacros for w in words):
                 types[name] = "HRESULT"
             elif words:
-                for w in ("LSTATUS", "MMRESULT", "MCIERROR", "SOCKET", "BOOL", "LONG", "int", "DWORD"):
+                for w in ("LSTATUS", "NET_API_STATUS", "MMRESULT", "MCIERROR", "SOCKET", "BOOL", "LONG", "int", "DWORD"):
                     if w in words:
                         types[name] = w
                         break
@@ -151,6 +151,10 @@ def fail_value(dll, name, ty):
         return ERROR_CALL_NOT_IMPLEMENTED
     if ty in ("MMRESULT", "MCIERROR"):
         return MMSYSERR_NOTSUPPORTED
+    # NETAPI32's NET_API_STATUS: 0 is NERR_Success (Machine Debug
+    # Manager's MDM.EXE reads what NetWkstaUserGetInfo returned).
+    if ty == "NET_API_STATUS":
+        return ERROR_CALL_NOT_IMPLEMENTED
     if dll in ("WSOCK32", "WS2_32"):
         if name == "WSAStartup":
             return WSASYSNOTREADY

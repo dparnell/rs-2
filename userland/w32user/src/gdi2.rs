@@ -507,6 +507,18 @@ pub extern "stdcall" fn TranslateCharsetInfo(src: u32, cs: u32, fl: u32) -> i32 
     }
     let found = match fl {
         1 => CHARSETS.iter().find(|c| c.0 == src),
+        // The process's ANSI code page is the OS/2 one (850 or 437:
+        // GetACP, LOCALE_IDEFAULTANSICODEPAGE): ANSI_CHARSET, as 1252
+        // (Microsoft Agent checks its language's code page so).
+        2 if src == 850 || src == 437 => {
+            crate::wr32(cs, 0, 0);
+            crate::wr32(cs, 4, src);
+            for k in 0..6 {
+                crate::wr32(cs, 8 + 4 * k, 0);
+            }
+            crate::wr32(cs, 24, 1);
+            return 1;
+        }
         2 => CHARSETS.iter().find(|c| c.1 == src),
         3 if src != 0 => {
             let bits = crate::rd32(src, 0);

@@ -863,6 +863,22 @@ pub extern "stdcall" fn SetWindowWord(h: u32, i: i32, v: u32) -> u32 {
     wnd::window_value(hw(h), i, Some(v & 0xffff), 2, false) & 0xffff
 }
 
+/// A thread ends (W32KERN's ExitThread): its windows are destroyed, as
+/// Windows does (nobody would answer a message sent to them).
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn Rs2W32UserThreadEnd(_tid: u32) {
+    // One queue for all threads (a Win16 program's): nothing is the
+    // thread's own.
+    if crate::kern::one_queue() {
+        return;
+    }
+    for h in wnd::of_thread(crate::tid()) {
+        if wnd(h).is_some() {
+            wnd::destroy_window(h);
+        }
+    }
+}
+
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn GetWindowThreadProcessId(h: u32, pid: u32) -> u32 {
     if let Some(p) = crate::foreign::pm(h) {
@@ -1161,7 +1177,11 @@ pub extern "stdcall" fn PostMessageW(h: u32, m: u32, wp: u32, lp: u32) -> i32 {
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn PostThreadMessageA(t: u32, m: u32, wp: u32, lp: u32) -> i32 {
-    wnd::post_thread(t, m as u16, wp, lp) as i32
+    let r = wnd::post_thread(t, m as u16, wp, lp) as i32;
+    if crate::tracing() {
+        crate::trace(format_args!("W32 PostThreadMessage {t} {m:#x} {wp:#x} {lp:#x} -> {r}"));
+    }
+    r
 }
 
 #[unsafe(no_mangle)]
@@ -1272,7 +1292,11 @@ fn msg_wait(n: u32, hs: *const u32, all: bool, timeout: u32) -> u32 {
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn MsgWaitForMultipleObjects(n: u32, hs: *const u32, all: i32, timeout: u32, _mask: u32) -> u32 {
-    msg_wait(n, hs, all != 0, timeout)
+    let r = msg_wait(n, hs, all != 0, timeout);
+    if crate::tracing() && n > 0 {
+        crate::trace(format_args!("W32 MsgWaitForMultipleObjects {n} {:#x} timeout {timeout:#x} -> {r:#x}", unsafe { *hs }));
+    }
+    r
 }
 
 #[unsafe(no_mangle)]
@@ -2697,9 +2721,42 @@ pub extern "stdcall" fn MessageBeep(t: u32) -> i32 {
     1
 }
 
+/// Words on the stack that may be return addresses into a program or its
+/// DLLs (0x00401000 to 0x70000000), for a trace of who called.
+#[inline(never)]
+fn callers() -> alloc::string::String {
+    let esp: u32;
+    unsafe { core::arch::asm!("mov {}, esp", out(reg) esp) };
+    let mut out = alloc::string::String::new();
+    let mut n = 0;
+    for i in 0..4096u32 {
+        let a = esp + i * 4;
+        // The stack's end: a page that is not there.
+        if a & 0xfff == 0 {
+            let (mut cb, mut fl) = (0x1000u32, 0u32);
+            // PAG_COMMIT 0x10, PAG_READ 1.
+            if unsafe { os2::DosQueryMem(a as *mut u8, &mut cb, &mut fl) } != 0 || fl & 0x11 != 0x11 {
+                break;
+            }
+        }
+        let w = unsafe { *(a as *const u32) };
+        if (0x0040_1000..0x7000_0000).contains(&w) {
+            out.push_str(&alloc::format!(" {w:08x}"));
+            n += 1;
+            if n >= 40 {
+                break;
+            }
+        }
+    }
+    out
+}
+
 fn message_box(h: u32, text: u32, cap: u32, ty: u32, wide: bool) -> i32 {
     let t = str_arg(text, wide).unwrap_or_default();
     let c = str_arg(cap, wide).unwrap_or_else(|| b"Error".to_vec());
+    if crate::tracing() {
+        crate::trace(format_args!("W32 MessageBox {:?} from{}", alloc::string::String::from_utf8_lossy(&c), callers()));
+    }
     wnd::message_box(hw(h), &t, &c, ty) as i32
 }
 

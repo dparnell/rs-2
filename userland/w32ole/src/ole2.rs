@@ -10,7 +10,7 @@ use alloc::{boxed::Box, vec::Vec};
 
 use crate::com::{guid_string, CoTaskMemAlloc, CoTaskMemFree, Guid, IID_IUNKNOWN};
 use crate::typeinfo::Vtbl;
-use crate::{call_method, thunk, E_FAIL, E_INVALIDARG, E_NOINTERFACE, E_NOTIMPL, E_OUTOFMEMORY, E_POINTER, S_FALSE, S_OK};
+use crate::{call_method, thunk, E_INVALIDARG, E_NOINTERFACE, E_NOTIMPL, E_OUTOFMEMORY, E_POINTER, S_FALSE, S_OK};
 
 pub const IID_ISEQUENTIALSTREAM: Guid =
     Guid { d1: 0x0c73_3a30, d2: 0x2a1c, d3: 0x11ce, d4: [0xad, 0xe5, 0x00, 0xaa, 0x00, 0x44, 0x77, 0x3d] };
@@ -1037,53 +1037,175 @@ pub unsafe extern "stdcall" fn IsAccelerator(table: u32, n: i32, msg: *const u32
     0
 }
 
+// ---- Marshaling an interface into a stream ----
+
+/// Our marshaled interfaces: "RS2M", the length of what follows, then an
+/// interface pointer as calls between processes carry one (wire.rs: an
+/// object reference, or an object's own marshal data).
+const MARSHAL_TAG: u32 = 0x4d32_5352;
+/// A standard reference's size: tag, length, kind, ObjRef.
+const MARSHAL_STD: u32 = 4 + 4 + 1 + 12 + 16;
+
+/// CoGetMarshalSizeMax: the bytes CoMarshalInterface writes at most.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn CoGetMarshalSizeMax(size: *mut u32, iid: *const Guid, unk: u32, ctx: u32, pv: u32, flags: u32) -> u32 {
+    if size.is_null() {
+        return E_POINTER;
+    }
+    let mut n = MARSHAL_STD;
+    // An object that marshals itself: its own size, with the classes.
+    let m = if unk != 0 { query(unk, &IID_IMARSHAL) } else { None };
+    if let (Some(m), false) = (m, iid.is_null()) {
+        let mut own = 0u32;
+        if unsafe { call_method(m, 4, &[iid as u32, unk, ctx, pv, flags, &mut own as *mut u32 as u32]) } == S_OK {
+            n = n.max(4 + 4 + 1 + 16 + 16 + 4 + own);
+        }
+        unsafe { call_method(m, 2, &[]) };
+    }
+    unsafe { *size = n };
+    S_OK
+}
+
+const IID_IMARSHAL: Guid = Guid { d1: 3, d2: 0, d3: 0, d4: [0xc0, 0, 0, 0, 0, 0, 0, 0x46] };
+
+/// CoMarshalInterface: the interface (for this process or another one)
+/// written to a stream.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn CoMarshalInterface(s: u32, iid: *const Guid, unk: u32, ctx: u32, _pv: u32, _flags: u32) -> u32 {
+    if s == 0 || iid.is_null() || unk == 0 {
+        return E_INVALIDARG;
+    }
+    let iid = unsafe { *iid };
+    let Some(p) = query(unk, &iid) else { return E_NOINTERFACE };
+    let mut body = crate::wire::W::default();
+    // MSHCTX_INPROC (3), another thread here: an object that marshals
+    // itself is asked so (Microsoft Agent's proxies make one for the
+    // thread); others unmarshal to the object itself.
+    let r = unsafe { crate::wire::put_iface_ctx(&mut body, p, &iid, ctx) };
+    unsafe { call_method(p, 2, &[]) };
+    if let Err(e) = r {
+        return e;
+    }
+    let mut w = crate::wire::W::default();
+    w.u32(MARSHAL_TAG);
+    w.u32(body.0.len() as u32);
+    w.0.extend_from_slice(&body.0);
+    let mut put = 0u32;
+    let r = unsafe { call_method(s, 4, &[w.0.as_ptr() as u32, w.0.len() as u32, &mut put as *mut u32 as u32]) };
+    if crate::tracing() {
+        crate::trace(format_args!("CoMarshalInterface {:#x} {} ctx {ctx}: {r:#x}", unk, alloc::string::String::from_utf16_lossy(&crate::com::guid_string(&iid))));
+    }
+    r
+}
+
+/// What CoMarshalInterface wrote (the interface pointer's bytes).
+unsafe fn read_marshaled(s: u32) -> Result<Vec<u8>, u32> {
+    let mut h = [0u32; 2];
+    let mut got = 0u32;
+    let r = unsafe { call_method(s, 3, &[h.as_mut_ptr() as u32, 8, &mut got as *mut u32 as u32]) };
+    if (r != S_OK && r != S_FALSE) || got != 8 || h[0] != MARSHAL_TAG || h[1] > 1 << 20 {
+        return Err(crate::wire::RPC_E_INVALID_DATA);
+    }
+    let mut b = alloc::vec![0u8; h[1] as usize];
+    let r = unsafe { call_method(s, 3, &[b.as_mut_ptr() as u32, h[1], &mut got as *mut u32 as u32]) };
+    if (r != S_OK && r != S_FALSE) || got != h[1] {
+        return Err(crate::wire::RPC_E_INVALID_DATA);
+    }
+    Ok(b)
+}
+
+/// CoUnmarshalInterface: the interface a CoMarshalInterface stream holds
+/// (the object itself in its own process, else a proxy or what the
+/// object's unmarshal class makes).
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn CoUnmarshalInterface(s: u32, iid: *const Guid, o: *mut u32) -> u32 {
+    if s == 0 || o.is_null() {
+        return E_INVALIDARG;
+    }
+    unsafe { *o = 0 };
+    let b = match unsafe { read_marshaled(s) } {
+        Ok(b) => b,
+        Err(e) => return e,
+    };
+    let got = unsafe { crate::wire::get_iface(&mut crate::wire::Rd::new(&b)) };
+    if crate::tracing() {
+        crate::trace(format_args!("CoUnmarshalInterface: {got:x?}"));
+    }
+    let p = match got {
+        Ok(0) => return E_NOINTERFACE,
+        Ok(p) => p,
+        Err(e) => return e,
+    };
+    if iid.is_null() {
+        unsafe { *o = p };
+        return S_OK;
+    }
+    let q = query(p, unsafe { &*iid });
+    unsafe { call_method(p, 2, &[]) };
+    match q {
+        Some(q) => {
+            unsafe { *o = q };
+            S_OK
+        }
+        None => E_NOINTERFACE,
+    }
+}
+
+/// CoReleaseMarshalData: gives back what a marshaled interface holds,
+/// without using it.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn CoReleaseMarshalData(s: u32) -> u32 {
+    if s == 0 {
+        return E_INVALIDARG;
+    }
+    match unsafe { read_marshaled(s) } {
+        Ok(b) => {
+            if let Ok(p) = unsafe { crate::wire::get_iface(&mut crate::wire::Rd::new(&b)) } {
+                if p != 0 {
+                    unsafe { call_method(p, 2, &[]) };
+                }
+            }
+            S_OK
+        }
+        Err(e) => e,
+    }
+}
+
 // ---- An interface for another thread ----
 
-/// CoMarshalInterThreadInterfaceInStream: in-process, the interface
-/// pointer itself (with a reference) in a stream.
+/// CoMarshalInterThreadInterfaceInStream: CoMarshalInterface into a new
+/// stream (the same data: programs unmarshal it with either function).
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn CoMarshalInterThreadInterfaceInStream(iid: *const Guid, unk: u32, o: *mut u32) -> u32 {
     if iid.is_null() || unk == 0 || o.is_null() {
         return E_INVALIDARG;
     }
     unsafe { *o = 0 };
-    let Some(p) = query(unk, unsafe { &*iid }) else { return E_NOINTERFACE };
     let mut s = 0;
     let r = unsafe { CreateStreamOnHGlobal(0, 1, &mut s) };
     if r != S_OK {
-        unsafe { call_method(p, 2, &[]) };
+        return r;
+    }
+    let r = unsafe { CoMarshalInterface(s, iid, unk, 3, 0, 0) };
+    if r != S_OK {
+        unsafe { call_method(s, 2, &[]) };
         return r;
     }
     unsafe {
-        call_method(s, 4, &[&p as *const u32 as u32, 4, 0]);
         call_method(s, 5, &[0, 0, 0, 0]);
         *o = s;
     }
     S_OK
 }
 
-/// CoGetInterfaceAndReleaseStream: the interface CoMarshalInter-
-/// ThreadInterfaceInStream put there; the stream is released.
+/// CoGetInterfaceAndReleaseStream: CoUnmarshalInterface, then the
+/// stream released.
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn CoGetInterfaceAndReleaseStream(s: u32, iid: *const Guid, o: *mut u32) -> u32 {
     if s == 0 || iid.is_null() || o.is_null() {
         return E_INVALIDARG;
     }
-    unsafe { *o = 0 };
-    let mut p = 0u32;
-    let mut got = 0u32;
-    unsafe { call_method(s, 3, &[&mut p as *mut u32 as u32, 4, &mut got as *mut u32 as u32]) };
+    let r = unsafe { CoUnmarshalInterface(s, iid, o) };
     unsafe { call_method(s, 2, &[]) };
-    if got != 4 || p == 0 {
-        return E_FAIL;
-    }
-    let r = match query(p, unsafe { &*iid }) {
-        Some(q) => {
-            unsafe { *o = q };
-            S_OK
-        }
-        None => E_NOINTERFACE,
-    };
-    unsafe { call_method(p, 2, &[]) };
     r
 }

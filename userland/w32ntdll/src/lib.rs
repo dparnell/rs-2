@@ -56,6 +56,10 @@ unsafe extern "C" {
     fn DosScanEnv(name: *const u8, value: *mut *const u8) -> u32;
     #[link_name = "DOSCALLS.306"]
     fn DosQueryMem(p: u32, size: *mut u32, flags: *mut u32) -> u32;
+    #[link_name = "DOSCALLS.318"]
+    fn DosLoadModule(fail: *mut u8, n: u32, name: *const u8, h: *mut u32) -> u32;
+    #[link_name = "DOSCALLS.321"]
+    fn DosQueryProcAddr(h: u32, ord: u32, name: *const u8, p: *mut u32) -> u32;
 }
 
 /// Can 8 bytes at `p` be read (committed and readable)?
@@ -896,6 +900,16 @@ extern "C" fn rs2_w32_raise(rec: *mut ExceptionRecord, ctx: *mut Context, code: 
                 r.info[i] = params.add(i).read();
             }
         }
+        // Visual C++'s delay-load helper found no such function in a
+        // Windows system DLL: W32STUB's polite stub, as the loader binds a
+        // static import of it (the helper goes on with DelayLoadInfo's
+        // pfnCur when the raise returns).
+        if code == 0xc06d_007f && r.nparams >= 1 {
+            if let Some(p) = delay_stub(r.info[0]) {
+                ((r.info[0] + 28) as *mut u32).write(p);
+                Rs2W32Continue(ctx);
+            }
+        }
         log_raise(code, r.address, &r.info, r.nparams, c.ebp);
         // A debugger has the first chance (it handled it: the caller goes
         // on after the raise).
@@ -904,6 +918,50 @@ extern "C" fn rs2_w32_raise(rec: *mut ExceptionRecord, ctx: *mut Context, code: 
         }
         dispatch(rec, ctx)
     }
+}
+
+/// W32STUB's stub for the function a delay-load DelayLoadInfo names
+/// ("DLL.Name": by name, of a DLL W32STUB has stubs of).
+unsafe fn delay_stub(dli: u32) -> Option<u32> {
+    let ok = |p: u32| p > 0x10000 && p < 0xc000_0000;
+    if !ok(dli) || !unsafe { readable(dli + 12) } || !unsafe { readable(dli + 20) } {
+        return None;
+    }
+    let (dll, by_name, name) = unsafe { (((dli + 12) as *const u32).read(), ((dli + 16) as *const u32).read(), ((dli + 20) as *const u32).read()) };
+    if by_name == 0 || !ok(dll) || !ok(name) {
+        return None;
+    }
+    let mut full: alloc::vec::Vec<u8> = alloc::vec::Vec::new();
+    let mut i = 0;
+    loop {
+        let c = unsafe { ((dll + i) as *const u8).read() };
+        if c == 0 || c == b'.' || i > 64 {
+            break;
+        }
+        full.push(c.to_ascii_uppercase());
+        i += 1;
+    }
+    full.push(b'.');
+    let mut i = 0;
+    loop {
+        let c = unsafe { ((name + i) as *const u8).read() };
+        if c == 0 || i > 200 {
+            break;
+        }
+        full.push(c);
+        i += 1;
+    }
+    full.push(0);
+    let mut fail = [0u8; 16];
+    let mut h = 0u32;
+    if unsafe { DosLoadModule(fail.as_mut_ptr(), 16, b"W32STUB\0".as_ptr(), &mut h) } != 0 {
+        return None;
+    }
+    let mut p = 0u32;
+    if unsafe { DosQueryProcAddr(h, 0, full.as_ptr(), &mut p) } != 0 || p == 0 {
+        return None;
+    }
+    Some(p)
 }
 
 /// RtlRaiseException(record): raise it with the caller's context.

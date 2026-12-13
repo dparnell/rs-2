@@ -308,7 +308,7 @@ pub fn child_ended(pid: u32) -> Option<u32> {
 }
 
 /// Directories programs and DLLs are looked for in: the program's, the
-/// current one, the Windows directories, the PATH.
+/// current one, the system and Windows directories, the PATH.
 pub fn search_dirs() -> Vec<Vec<u8>> {
     let mut v = Vec::new();
     let mut exe = [0u8; 260];
@@ -317,6 +317,7 @@ pub fn search_dirs() -> Vec<Vec<u8>> {
         v.push(exe[..i].to_vec());
     }
     v.push(crate::file::current_dir(crate::file::current_drive()));
+    v.push(crate::misc::system_dir());
     v.push(crate::misc::windows_dir());
     if let Some(p) = env_get(b"PATH") {
         for d in p.split(|&c| c == b';').filter(|d| !d.is_empty()) {

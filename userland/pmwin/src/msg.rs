@@ -34,6 +34,32 @@ unsafe extern "C" {
     fn DosPostEventSem(hev: u32) -> u32;
     #[link_name = "DOSCALLS.329"]
     fn DosWaitEventSem(hev: u32, ms: u32) -> u32;
+    #[link_name = "DOSCALLS.368"]
+    fn DosQuerySysState(list: u32, level: u32, pid: u32, tid: u32, buf: *mut u8, cb: u32) -> u32;
+}
+
+/// Does thread `tid` of process `pid` still run? (DosQuerySysState; yes
+/// when it cannot tell.)
+fn thread_alive(pid: u32, tid: u32) -> bool {
+    let mut buf = alloc::vec![0u8; 0x10000];
+    // QS_PROCESS
+    if unsafe { DosQuerySysState(1, 0, pid, 0, buf.as_mut_ptr(), buf.len() as u32) } != 0 {
+        return true;
+    }
+    let base = buf.as_ptr() as usize;
+    let rd32 = |a: usize| -> Option<u32> {
+        (a >= base && a + 4 <= base + buf.len()).then(|| u32::from_le_bytes(buf[a - base..a - base + 4].try_into().unwrap()))
+    };
+    let rd16 = |a: usize| -> Option<u16> {
+        (a >= base && a + 2 <= base + buf.len()).then(|| u16::from_le_bytes(buf[a - base..a - base + 2].try_into().unwrap()))
+    };
+    let Some(proc_) = rd32(base + 4).map(|p| p as usize) else { return true };
+    // The process record (QS_PROCESS 1): gone with the process.
+    if rd32(proc_) != Some(1) || rd16(proc_ + 8) != Some(pid as u16) {
+        return false;
+    }
+    let (Some(thr), Some(n)) = (rd32(proc_ + 4), rd16(proc_ + 26)) else { return true };
+    (0..n as usize).any(|i| rd16(thr as usize + i * 28 + 4) == Some(tid as u16))
 }
 
 const DC_SEM_SHARED: u32 = 1;
@@ -247,7 +273,16 @@ fn wait_reply(to: u32, mine: u32, id: u32) -> u32 {
                 let sem = x.sem;
                 let mut n = 0;
                 unsafe { DosResetEventSem(sem, &mut n) };
-                lock::unlocked(|| unsafe { DosWaitEventSem(sem, 1000) });
+                // ERROR_TIMEOUT: the receiver's thread may have ended
+                // without destroying its queue (nobody will answer).
+                if lock::unlocked(|| unsafe { DosWaitEventSem(sem, 1000) }) == 640 {
+                    let owner = st().queues.get(&to).map(|q| (q.pid, q.tid));
+                    if let Some((pid, tid)) = owner {
+                        if !lock::unlocked(|| thread_alive(pid, tid)) {
+                            return 0;
+                        }
+                    }
+                }
             }
             Some(_) => {}
             None => lock::sleep(1),

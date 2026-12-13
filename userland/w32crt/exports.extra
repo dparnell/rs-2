@@ -37,6 +37,8 @@ _setjmp
 setjmp
 longjmp
 _ftol
+; In assembly (src/mbs.rs).
+_EH_prolog
 ; In assembly (src/cxxeh.rs): Visual C++'s C++ exceptions, MSVCRT's.
 __CxxFrameHandler=rs2_cxx_frame_handler_entry
 ??1type_info@@UAE@XZ=rs2_cxx_type_info_del

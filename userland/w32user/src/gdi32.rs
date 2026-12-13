@@ -1750,7 +1750,14 @@ fn enum_fonts(h: u32, name: &[u8], f: u32, lp: u32, wide: bool) -> i32 {
     // One font per face (no face named), or each size of a raster face
     // and each style of a TrueType one (WIN16's EnumFonts).
     let mut list: Vec<(usize, i32, u32, bool)> = Vec::new();
-    for i in (0..gdi::face_count()).filter(|&i| gdi::face_listed(i)) {
+    // A face named: only its installed font loaded, not every one.
+    let count = if name.is_empty() {
+        gdi::face_count()
+    } else {
+        let _ = gdi::find_face(name);
+        gdi::face_count_loaded()
+    };
+    for i in (0..count).filter(|&i| gdi::face_listed(i)) {
         let wf = gdi::wface_of(i as u8);
         if name.is_empty() {
             let height = if wf.tt { -16 } else { wf.sizes.first().copied().unwrap_or(16) };

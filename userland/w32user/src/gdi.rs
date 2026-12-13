@@ -288,6 +288,12 @@ pub fn face_count() -> usize {
     FACES.len() + added().len()
 }
 
+/// How many Windows faces there are now (installed fonts not asked for
+/// yet left out).
+pub fn face_count_loaded() -> usize {
+    FACES.len() + added().len()
+}
+
 pub fn face_listed(i: usize) -> bool {
     i < FACES.len() || added().get(i - FACES.len()).is_some_and(|a| a.listed && offered(a))
 }

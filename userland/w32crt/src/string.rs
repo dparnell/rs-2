@@ -1114,7 +1114,7 @@ pub unsafe extern "C" fn _wtof(w: *const u16) -> f64 {
     unsafe { wcstod(w, core::ptr::null_mut()) }
 }
 
-fn to_radix(mut v: u64, neg: bool, radix: u32) -> Vec<u8> {
+pub(crate) fn to_radix(mut v: u64, neg: bool, radix: u32) -> Vec<u8> {
     let mut d = Vec::new();
     loop {
         d.push(core::char::from_digit((v % radix as u64) as u32, radix).unwrap_or('0') as u8);

@@ -111,11 +111,28 @@ impl<'a> Rd<'a> {
 
 // ---- Interface pointers ----
 
-/// An interface pointer: an object reference to the object's stub (rpc.rs
-/// exports it), or none.
+/// An interface pointer: none (0); an object reference to the object's
+/// stub, rpc.rs exporting it (1); or, for an object that marshals itself
+/// (IMarshal with an unmarshal class of its own: Office's balloon
+/// manager), the interface's IID, that class and the object's marshal
+/// data (2).
 pub unsafe fn put_iface(w: &mut W, p: u32, iid: &Guid) -> Res<()> {
+    unsafe { put_iface_ctx(w, p, iid, MSHCTX_LOCAL) }
+}
+
+/// put_iface in a marshaling context (MSHCTX_LOCAL for another process,
+/// MSHCTX_INPROC for another thread here): an object that marshals
+/// itself is asked in that context.
+pub unsafe fn put_iface_ctx(w: &mut W, p: u32, iid: &Guid, ctx: u32) -> Res<()> {
     if p == 0 {
         w.u8(0);
+        return Ok(());
+    }
+    if let Some((clsid, data)) = unsafe { custom_marshal(p, iid, ctx)? } {
+        w.u8(2);
+        w.guid(iid);
+        w.guid(&clsid);
+        w.bytes(&data);
         return Ok(());
     }
     let r = unsafe { crate::rpc::export(p, iid)? };
@@ -125,13 +142,124 @@ pub unsafe fn put_iface(w: &mut W, p: u32, iid: &Guid) -> Res<()> {
 }
 
 /// The interface pointer an object reference stands for (a new local
-/// reference: the object itself if it lives here, else a proxy).
+/// reference: the object itself if it lives here, else a proxy, or what
+/// the object's unmarshal class makes of its marshal data).
 pub unsafe fn get_iface(r: &mut Rd) -> Res<u32> {
-    if r.u8()? == 0 {
-        return Ok(0);
+    match r.u8()? {
+        0 => Ok(0),
+        2 => {
+            let iid = r.guid()?;
+            let clsid = r.guid()?;
+            let data = r.bytes()?;
+            unsafe { custom_unmarshal(&clsid, data, &iid) }
+        }
+        _ => {
+            let o = crate::rpc::ObjRef::read(r)?;
+            unsafe { crate::rpc::import(&o) }
+        }
     }
-    let o = crate::rpc::ObjRef::read(r)?;
-    unsafe { crate::rpc::import(&o) }
+}
+
+// ---- Custom marshaling (IMarshal) ----
+
+const IID_IMARSHAL: Guid = Guid { d1: 0x0000_0003, d2: 0, d3: 0, d4: [0xc0, 0, 0, 0, 0, 0, 0, 0x46] };
+const CLSID_STDMARSHAL: Guid = Guid { d1: 0x0000_0017, d2: 0, d3: 0, d4: [0xc0, 0, 0, 0, 0, 0, 0, 0x46] };
+/// The free-threaded marshaler's in-process class (for another process
+/// it marshals the standard way).
+const CLSID_INPROCFREEMARSHALER: Guid = Guid { d1: 0x0000_033a, d2: 0, d3: 0, d4: [0xc0, 0, 0, 0, 0, 0, 0, 0x46] };
+pub const MSHCTX_LOCAL: u32 = 0;
+const MSHLFLAGS_NORMAL: u32 = 0;
+
+/// An object that marshals itself: its unmarshal class and the data its
+/// IMarshal::MarshalInterface writes, for another process on this
+/// machine. None: the standard way.
+pub unsafe fn custom_marshal(p: u32, iid: &Guid, ctx: u32) -> Res<Option<(Guid, Vec<u8>)>> {
+    // A proxy of ours stands for an object in another process: passed on
+    // by reference to it.
+    if unsafe { crate::proxy::remote_of(p) }.is_some() {
+        return Ok(None);
+    }
+    if crate::tracing() {
+        crate::trace(format_args!("marshal {:#x} {}", p, alloc::string::String::from_utf16_lossy(&crate::com::guid_string(iid))));
+    }
+    let m = unsafe { crate::query(p, &IID_IMARSHAL) };
+    if m == 0 {
+        return Ok(None);
+    }
+    let ip = iid as *const Guid as u32;
+    let mut clsid = Guid::NULL;
+    let hr = unsafe { crate::call_method(m, 3, &[ip, p, ctx, 0, MSHLFLAGS_NORMAL, &mut clsid as *mut Guid as u32]) };
+    if hr != 0 || clsid == CLSID_STDMARSHAL || clsid == CLSID_INPROCFREEMARSHALER || clsid == Guid::NULL {
+        unsafe { crate::call_method(m, 2, &[]) };
+        return Ok(None);
+    }
+    let mut s = 0u32;
+    let hr = unsafe { crate::ole2::CreateStreamOnHGlobal(0, 1, &mut s) };
+    if hr != 0 {
+        unsafe { crate::call_method(m, 2, &[]) };
+        return Err(hr);
+    }
+    let hr = unsafe { crate::call_method(m, 5, &[s, ip, p, ctx, 0, MSHLFLAGS_NORMAL]) };
+    unsafe { crate::call_method(m, 2, &[]) };
+    let data = if hr == 0 { unsafe { stream_bytes(s) } } else { Err(hr) };
+    unsafe { crate::call_method(s, 2, &[]) };
+    if crate::tracing() {
+        crate::trace(format_args!("custom marshal {} by {}: {:#x}", alloc::string::String::from_utf16_lossy(&crate::com::guid_string(iid)), alloc::string::String::from_utf16_lossy(&crate::com::guid_string(&clsid)), hr));
+    }
+    Ok(Some((clsid, data?)))
+}
+
+/// Everything in a stream (from its start).
+unsafe fn stream_bytes(s: u32) -> Res<Vec<u8>> {
+    let mut end = [0u32; 2];
+    // IStream::Seek(0, STREAM_SEEK_END) for the size, then from the start.
+    let hr = unsafe { crate::call_method(s, 5, &[0, 0, 2, end.as_mut_ptr() as u32]) };
+    if hr != 0 {
+        return Err(hr);
+    }
+    let n = end[0] as usize;
+    unsafe { crate::call_method(s, 5, &[0, 0, 0, 0]) };
+    let mut b = alloc::vec![0u8; n];
+    let mut got = 0u32;
+    let hr = unsafe { crate::call_method(s, 3, &[b.as_mut_ptr() as u32, n as u32, &mut got as *mut u32 as u32]) };
+    if hr != 0 && hr != 1 {
+        return Err(hr);
+    }
+    b.truncate(got as usize);
+    Ok(b)
+}
+
+/// The object custom marshal data stands for: the unmarshal class's
+/// IMarshal::UnmarshalInterface (in-process) reads it.
+pub unsafe fn custom_unmarshal(clsid: &Guid, data: &[u8], iid: &Guid) -> Res<u32> {
+    let mut m = 0u32;
+    let hr = unsafe { crate::com::CoCreateInstance(clsid, 0, 1, &IID_IMARSHAL, &mut m) };
+    if hr != 0 || m == 0 {
+        if crate::tracing() {
+            crate::trace(format_args!("custom unmarshal: no {}: {:#x}", alloc::string::String::from_utf16_lossy(&crate::com::guid_string(clsid)), hr));
+        }
+        return Err(if hr != 0 { hr } else { crate::E_NOINTERFACE });
+    }
+    let mut s = 0u32;
+    let hr = unsafe { crate::ole2::CreateStreamOnHGlobal(0, 1, &mut s) };
+    if hr != 0 {
+        unsafe { crate::call_method(m, 2, &[]) };
+        return Err(hr);
+    }
+    let mut put = 0u32;
+    unsafe { crate::call_method(s, 4, &[data.as_ptr() as u32, data.len() as u32, &mut put as *mut u32 as u32]) };
+    unsafe { crate::call_method(s, 5, &[0, 0, 0, 0]) };
+    let mut out = 0u32;
+    let hr = unsafe { crate::call_method(m, 6, &[s, iid as *const Guid as u32, &mut out as *mut u32 as u32]) };
+    unsafe { crate::call_method(s, 2, &[]) };
+    unsafe { crate::call_method(m, 2, &[]) };
+    if crate::tracing() {
+        crate::trace(format_args!("custom unmarshal {} by {}: {:#x}", alloc::string::String::from_utf16_lossy(&crate::com::guid_string(iid)), alloc::string::String::from_utf16_lossy(&crate::com::guid_string(clsid)), hr));
+    }
+    if hr != 0 {
+        return Err(hr);
+    }
+    Ok(out)
 }
 
 // ---- VARIANTs ----

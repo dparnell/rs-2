@@ -260,6 +260,15 @@ pub fn send(p: u32, m: u32, wp: u32, lp: u32, wide: bool) -> u32 {
             }
         }
         let r = unsafe { WinSendMsg(p, XCOPY, wp, s as u32) };
+        if crate::tracing() {
+            let n = cb.min(40) as usize;
+            let b = if src != 0 { unsafe { core::slice::from_raw_parts(src as *const u8, n) } } else { &[] };
+            let mut hex = alloc::string::String::new();
+            for x in b {
+                hex.push_str(&alloc::format!("{x:02x}"));
+            }
+            crate::pm::trace(format_args!("W32 WM_COPYDATA to {p:#x} data {data:#x} cb {cb} -> {r:#x}: {hex}"));
+        }
         unsafe { os2::DosFreeMem(s) };
         return r;
     }

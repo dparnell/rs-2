@@ -57,6 +57,54 @@ pub extern "stdcall" fn OaBuildVersion() -> u32 {
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn CoFreeUnusedLibraries() {}
 
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn CoFreeUnusedLibrariesEx(_delay: u32, _res: u32) {}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn CoFreeAllLibraries() {}
+
+/// CoInitializeSecurity: rs2's calls between processes have no
+/// authentication to set up.
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn CoInitializeSecurity(_sd: u32, _n: i32, _auth: u32, _res: u32, _level: u32, _imp: u32, _list: u32, _caps: u32, _res3: u32) -> u32 {
+    crate::S_OK
+}
+
+static MESSAGE_FILTER: crate::Global<u32> = crate::Global::new(0);
+
+/// CoRegisterMessageFilter: the apartment's IMessageFilter (kept and
+/// handed back; calls between processes here never block on a busy
+/// server, so it is not asked).
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn CoRegisterMessageFilter(new: u32, old: *mut u32) -> u32 {
+    if new != 0 {
+        unsafe { crate::call_method(new, 1, &[]) };
+    }
+    let prev = MESSAGE_FILTER.with(|f| core::mem::replace(f, new));
+    if !old.is_null() {
+        unsafe { *old = prev };
+    } else if prev != 0 {
+        unsafe { crate::call_method(prev, 2, &[]) };
+    }
+    crate::S_OK
+}
+
+/// CoLoadLibrary: LoadLibrary (the auto-free flag only matters to
+/// CoFreeUnusedLibraries, which keeps every library).
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn CoLoadLibrary(name: *const u16, _auto_free: i32) -> u32 {
+    if name.is_null() {
+        return 0;
+    }
+    unsafe { LoadLibraryW(name) }
+}
+
+/// CoFreeLibrary: FreeLibrary.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn CoFreeLibrary(h: u32) {
+    unsafe { FreeLibrary(h) };
+}
+
 /// A number for this process (its id), unique while it runs.
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn CoGetCurrentProcess() -> u32 {
@@ -114,6 +162,8 @@ unsafe extern "C" {
 unsafe extern "stdcall" {
     #[link_name = "W32KERN.LoadLibraryW"]
     fn LoadLibraryW(name: *const u16) -> u32;
+    #[link_name = "W32KERN.FreeLibrary"]
+    fn FreeLibrary(h: u32) -> i32;
     #[link_name = "W32KERN.GetProcAddress"]
     fn GetProcAddress(h: u32, name: *const u8) -> u32;
     #[link_name = "W32KERN.ExpandEnvironmentStringsW"]
@@ -233,11 +283,16 @@ pub unsafe extern "stdcall" fn CoCreateInstance(clsid: *const Guid, outer: u32, 
     unsafe { *out = 0 };
     let mut cf = 0u32;
     let r = unsafe { CoGetClassObject(clsid, ctx, 0, &IID_ICLASSFACTORY, &mut cf) };
-    if r != S_OK {
-        return r;
+    let r = if r != S_OK {
+        r
+    } else {
+        let r = unsafe { crate::call_method(cf, 3, &[outer, iid as u32, out as u32]) };
+        unsafe { crate::release(cf) };
+        r
+    };
+    if r != S_OK && crate::tracing() && !clsid.is_null() {
+        crate::trace(format_args!("CoCreateInstance {} ctx {ctx:#x}: {r:#x}", alloc::string::String::from_utf16_lossy(&guid_string(unsafe { &*clsid }))));
     }
-    let r = unsafe { crate::call_method(cf, 3, &[outer, iid as u32, out as u32]) };
-    unsafe { crate::release(cf) };
     r
 }
 
