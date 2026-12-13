@@ -411,6 +411,19 @@ static void t_proc(void)
         CloseHandle(pi.hProcess);
         CloseHandle(pi.hThread);
     }
+    /* A compatibility layer (inherited): the child reports Windows NT 4.0 SP5. */
+    SetEnvironmentVariableA("__COMPAT_LAYER", "NT4SP5");
+    GetModuleFileNameA(NULL, buf, sizeof buf);
+    strcat(buf, " VERSION");
+    memset(&pi, 0, sizeof pi);
+    check(CreateProcessA(NULL, buf, NULL, NULL, TRUE, 0, NULL, NULL, &si, &pi), "CreateProcessA W32TEST VERSION");
+    SetEnvironmentVariableA("__COMPAT_LAYER", NULL);
+    if (pi.hProcess) {
+        WaitForSingleObject(pi.hProcess, 30000);
+        check(GetExitCodeProcess(pi.hProcess, &code) && code == 4051, "__COMPAT_LAYER=NT4SP5: NT 4.0 build 1381 SP5");
+        CloseHandle(pi.hProcess);
+        CloseHandle(pi.hThread);
+    }
 }
 
 /* ---- STR ---- */
@@ -667,6 +680,17 @@ int main(int argc, char **argv)
 {
     int i, j;
     setvbuf(stdout, NULL, _IONBF, 0);
+    /* W32TEST VERSION: the version as an exit code (PROC's layer check):
+       major, minor, service pack, 1 for NT 4's build. */
+    if (argc == 2 && _stricmp(argv[1], "VERSION") == 0) {
+        OSVERSIONINFOEXA x;
+        DWORD v = GetVersion();
+        memset(&x, 0, sizeof x);
+        x.dwOSVersionInfoSize = sizeof x;
+        GetVersionExA((OSVERSIONINFOA *)&x);
+        return (int)((v & 0xff) * 1000 + ((v >> 8) & 0xff) * 100 + x.wServicePackMajor * 10
+            + (x.dwBuildNumber == 1381 && (v >> 16) == 1381 && strcmp(x.szCSDVersion, "Service Pack 5") == 0));
+    }
     for (i = 0; groups[i].name; i++) {
         int run = argc < 2;
         for (j = 1; j < argc; j++)

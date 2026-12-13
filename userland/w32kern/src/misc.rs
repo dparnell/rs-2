@@ -16,10 +16,88 @@ pub extern "stdcall" fn SetLastError(e: u32) {
     set_error(e);
 }
 
-/// Windows XP: 5.1, build 2600.
+/// The Windows rs2 reports: Windows XP (5.1, build 2600), unless the
+/// environment's `__COMPAT_LAYER` (Windows' own compatibility modes,
+/// which child processes inherit) names an older one: WIN95, WIN98,
+/// NT4SP5, WIN2000 or WINXPSP2. IE 5's setup, for one, offers nothing
+/// above NT 4.
+pub struct WinVer {
+    pub major: u32,
+    pub minor: u32,
+    pub build: u32,
+    /// VER_PLATFORM_WIN32_WINDOWS (1) or VER_PLATFORM_WIN32_NT (2).
+    pub platform: u32,
+    pub csd: &'static str,
+    /// The service pack GetVersionEx reports, and the one
+    /// VerifyVersionInfo compares with (XP's SP3 with no layer).
+    pub sp: (u32, u32),
+    pub verify_sp: (u32, u32),
+}
+
+const LAYERS: &[(&str, WinVer)] = &[
+    ("WIN95", WinVer { major: 4, minor: 0, build: 950, platform: 1, csd: "", sp: (0, 0), verify_sp: (0, 0) }),
+    ("WIN98", WinVer { major: 4, minor: 10, build: 1998, platform: 1, csd: "", sp: (0, 0), verify_sp: (0, 0) }),
+    ("NT4SP5", WinVer { major: 4, minor: 0, build: 1381, platform: 2, csd: "Service Pack 5", sp: (5, 0), verify_sp: (5, 0) }),
+    ("WIN2000", WinVer { major: 5, minor: 0, build: 2195, platform: 2, csd: "Service Pack 3", sp: (3, 0), verify_sp: (3, 0) }),
+    ("WINXPSP2", WinVer { major: 5, minor: 1, build: 2600, platform: 2, csd: "Service Pack 2", sp: (2, 0), verify_sp: (2, 0) }),
+];
+
+const XP: WinVer = WinVer { major: 5, minor: 1, build: 2600, platform: 2, csd: "", sp: (0, 0), verify_sp: (3, 0) };
+
+/// The layer chosen (LAYERS' index + 1; 0 none), read once.
+static LAYER: AtomicU32 = AtomicU32::new(u32::MAX);
+
+pub fn winver() -> &'static WinVer {
+    let mut l = LAYER.load(Ordering::Relaxed);
+    if l == u32::MAX {
+        let v = crate::process::env_get(b"__COMPAT_LAYER").unwrap_or_default();
+        l = v
+            .split(|&c| c == b' ')
+            .find_map(|w| LAYERS.iter().position(|(n, _)| w.eq_ignore_ascii_case(n.as_bytes())))
+            .map_or(0, |i| i as u32 + 1);
+        LAYER.store(l, Ordering::Relaxed);
+    }
+    if l == 0 { &XP } else { &LAYERS[l as usize - 1].1 }
+}
+
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn GetVersion() -> u32 {
-    2600 << 16 | 1 << 8 | 5
+    let v = winver();
+    if v.platform == 1 {
+        // Windows 95/98: the high bit set, no build.
+        0xc000_0000 | v.minor << 8 | v.major
+    } else {
+        v.build << 16 | v.minor << 8 | v.major
+    }
+}
+
+/// Fill an OSVERSIONINFO(EX)A or W (`wide`) of `size` bytes.
+unsafe fn put_version(info: *mut u32, size: u32, wide: bool) {
+    let v = winver();
+    let csd_len = if wide { 256 } else { 128 };
+    unsafe {
+        core::ptr::write_bytes(info.add(1) as *mut u8, 0, size as usize - 4);
+        *info.add(1) = v.major;
+        *info.add(2) = v.minor;
+        // Windows 9x's build number has the version in its high word.
+        *info.add(3) = if v.platform == 1 { v.major << 24 | v.minor << 16 | v.build } else { v.build };
+        *info.add(4) = v.platform;
+        let csd = (info as *mut u8).add(20);
+        for (i, c) in v.csd.bytes().enumerate() {
+            if wide {
+                (csd.add(i * 2) as *mut u16).write_unaligned(c as u16);
+            } else {
+                *csd.add(i) = c;
+            }
+        }
+        if size as usize >= 20 + csd_len + 8 {
+            let ex = csd.add(csd_len);
+            (ex as *mut u16).write_unaligned(v.sp.0 as u16);
+            (ex.add(2) as *mut u16).write_unaligned(v.sp.1 as u16);
+            // wProductType: VER_NT_WORKSTATION.
+            *ex.add(6) = 1;
+        }
+    }
 }
 
 /// OSVERSIONINFOA (148 bytes) or OSVERSIONINFOEXA (156).
@@ -29,17 +107,7 @@ pub unsafe extern "stdcall" fn GetVersionExA(info: *mut u32) -> i32 {
     if size != 148 && size != 156 {
         return fail(err::INSUFFICIENT_BUFFER, FALSE);
     }
-    unsafe {
-        core::ptr::write_bytes(info.add(1) as *mut u8, 0, size as usize - 4);
-        *info.add(1) = 5;
-        *info.add(2) = 1;
-        *info.add(3) = 2600;
-        *info.add(4) = 2; // VER_PLATFORM_WIN32_NT
-        if size == 156 {
-            // wProductType: VER_NT_WORKSTATION.
-            *(info as *mut u8).add(154) = 1;
-        }
-    }
+    unsafe { put_version(info, size, false) };
     TRUE
 }
 
@@ -50,16 +118,7 @@ pub unsafe extern "stdcall" fn GetVersionExW(info: *mut u32) -> i32 {
     if size != 276 && size != 284 {
         return fail(err::INSUFFICIENT_BUFFER, FALSE);
     }
-    unsafe {
-        core::ptr::write_bytes(info.add(1) as *mut u8, 0, size as usize - 4);
-        *info.add(1) = 5;
-        *info.add(2) = 1;
-        *info.add(3) = 2600;
-        *info.add(4) = 2;
-        if size == 284 {
-            *(info as *mut u8).add(282) = 1;
-        }
-    }
+    unsafe { put_version(info, size, true) };
     TRUE
 }
 

@@ -384,10 +384,13 @@ fn compare(have: u32, want: u32, cond: u64) -> bool {
     }
 }
 
-/// VerifyVersionInfo: against Windows XP SP3 (5.1.2600, workstation).
+/// VerifyVersionInfo: against the Windows rs2 reports (misc::winver:
+/// Windows XP SP3, 5.1.2600, workstation, unless a compatibility layer
+/// says otherwise).
 fn verify(major: u32, minor: u32, build: u32, platform: u32, spmaj: u32, spmin: u32, product: u32, ty: u32, mask: u64) -> i32 {
     let cond = |bit: u32| (mask >> (bit * 3)) & 7;
-    let have = [5u32, 1, 3, 0];
+    let v = crate::misc::winver();
+    let have = [v.major, v.minor, v.verify_sp.0, v.verify_sp.1];
     let want = [major, minor, spmaj, spmin];
     let bits = [1u32, 0, 5, 4]; // MAJOR (2), MINOR (1), SPMAJOR (0x20), SPMINOR (0x10)
     let mut ok = true;
@@ -413,10 +416,10 @@ fn verify(major: u32, minor: u32, build: u32, platform: u32, spmaj: u32, spmin: 
         };
     }
     if ty & 4 != 0 {
-        ok &= compare(2600, build, cond(2));
+        ok &= compare(v.build, build, cond(2));
     }
     if ty & 8 != 0 {
-        ok &= compare(2, platform, cond(3));
+        ok &= compare(v.platform, platform, cond(3));
     }
     if ty & 0x80 != 0 {
         ok &= compare(1, product, cond(7));
