@@ -179,19 +179,28 @@ fn seed_windows_dirs() {
 /// help viewer (MSOHELP.EXE) refuses to start ("IE 3.0 Required")
 /// unless it is at least four characters long or 1155 or more (read
 /// into 12 bytes: it must be shorter). rs2's HTML Help (HtmlHelp, shown
-/// by the help manager) needs no browser, so only Build is set: no
-/// Version, nothing that says a browser is installed. Made when missing
-/// or different.
+/// by the help manager) needs no browser, so Build is set, and a Version
+/// for programs that read it. Made when missing or different.
 fn seed_html_help() {
     const KEY: &[u8] = b"SOFTWARE\\Microsoft\\Internet Explorer";
     const BUILD: &[u8] = b"rs2 HH";
+    // IE 4.01's version number: Office 2000's programs will not start
+    // without one (Access wants 3.00, Outlook 4.01); not IE 5's, whose
+    // components they would then expect.
+    const VERSION: &[u8] = b"4.72.3110.0";
     let path = join(b"HKLM", KEY);
-    if store::value(&path, b"BUILD").is_some_and(|v| v.2.strip_suffix(&[0]) == Some(BUILD)) {
+    let build = store::value(&path, b"BUILD").is_some_and(|v| v.2.strip_suffix(&[0]) == Some(BUILD));
+    if build && store::value(&path, b"VERSION").is_some() {
         return;
     }
     store::batch(|| {
         create(Hive::System, b"HKLM", KEY);
-        store::set_value(&path, b"Build", REG_SZ, &z(BUILD));
+        if !build {
+            store::set_value(&path, b"Build", REG_SZ, &z(BUILD));
+        }
+        if store::value(&path, b"VERSION").is_none() {
+            store::set_value(&path, b"Version", REG_SZ, &z(VERSION));
+        }
     });
 }
 

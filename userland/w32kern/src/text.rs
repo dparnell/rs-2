@@ -510,8 +510,24 @@ pub extern "stdcall" fn IsValidLocale(_lcid: u32, _flags: u32) -> i32 {
 pub(crate) const DAYS: [&str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
 pub(crate) const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 
+/// LOCALE_RETURN_NUMBER: the value as a DWORD.
+const LOCALE_RETURN_NUMBER: u32 = 0x2000_0000;
+
+/// A LOCALE_RETURN_NUMBER request's DWORD: the value's digits.
+fn locale_number(ty: u32) -> Option<u32> {
+    let s = locale_info(ty & !LOCALE_RETURN_NUMBER)?;
+    let d: Vec<u8> = s.iter().copied().take_while(u8::is_ascii_digit).collect();
+    if d.is_empty() {
+        return None;
+    }
+    core::str::from_utf8(&d).ok()?.parse().ok()
+}
+
+/// The value of locale type `ty` (its flags, LOCALE_NOUSEROVERRIDE and
+/// the like, ignored).
 pub(crate) fn locale_info(ty: u32) -> Option<Vec<u8>> {
-    let s: &[u8] = match ty & 0xffff {
+    let ty = ty & 0xffff;
+    let s: &[u8] = match ty {
         0x01 => b"0409",                // LOCALE_ILANGUAGE
         0x02 => b"English (United States)",
         0x03 => b"ENU",                 // LOCALE_SABBREVLANGNAME
@@ -554,6 +570,17 @@ pub(crate) fn locale_info(ty: u32) -> Option<Vec<u8>> {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn GetLocaleInfoA(_lcid: u32, ty: u32, buf: *mut u8, size: i32) -> i32 {
+    if ty & LOCALE_RETURN_NUMBER != 0 {
+        let Some(n) = locale_number(ty) else { return fail(err::INVALID_PARAMETER, 0) };
+        if size == 0 {
+            return 4;
+        }
+        if size < 4 || buf.is_null() {
+            return fail(err::INSUFFICIENT_BUFFER, 0);
+        }
+        unsafe { (buf as *mut u32).write_unaligned(n) };
+        return 4;
+    }
     let Some(s) = locale_info(ty) else { return fail(err::INVALID_PARAMETER, 0) };
     if size == 0 {
         return s.len() as i32 + 1;
@@ -566,6 +593,17 @@ pub unsafe extern "stdcall" fn GetLocaleInfoA(_lcid: u32, ty: u32, buf: *mut u8,
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn GetLocaleInfoW(_lcid: u32, ty: u32, buf: *mut u16, size: i32) -> i32 {
+    if ty & LOCALE_RETURN_NUMBER != 0 {
+        let Some(n) = locale_number(ty) else { return fail(err::INVALID_PARAMETER, 0) };
+        if size == 0 {
+            return 2;
+        }
+        if size < 2 || buf.is_null() {
+            return fail(err::INSUFFICIENT_BUFFER, 0);
+        }
+        unsafe { (buf as *mut u32).write_unaligned(n) };
+        return 2;
+    }
     let Some(s) = locale_info(ty) else { return fail(err::INVALID_PARAMETER, 0) };
     let w = to_wide(&s);
     if size == 0 {

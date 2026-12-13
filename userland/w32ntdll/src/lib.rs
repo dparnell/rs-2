@@ -211,6 +211,22 @@ unsafe fn log_regs(rec: &ExceptionRecord, c: &Context) {
         c.eax, c.ebx, c.ecx, c.edx, c.esi, c.edi, c.ebp, c.esp
     );
     unsafe { Rs2DebugTrace(s.as_ptr()) };
+    // W32EXC=3: the first code addresses on the stack (the calls that led
+    // here, with stale ones among them).
+    if unsafe { EXC_VERBOSE } == 3 && rec.code != 0xC000_00FD {
+        let mut out = alloc::format!("w32:   stack {:08X}:", c.esp);
+        let (mut p, mut n) = (c.esp & !3, 0);
+        while n < 32 && p < c.esp.saturating_add(0x2000) && unsafe { readable(p) } {
+            let v = unsafe { (p as *const u32).read() };
+            if (0x0040_0000..0x2000_0000).contains(&v) {
+                out.push_str(&alloc::format!(" {v:08X}"));
+                n += 1;
+            }
+            p += 4;
+        }
+        out.push('\0');
+        unsafe { Rs2DebugTrace(out.as_ptr()) };
+    }
     // A stack overflow: the code addresses on the stack, the most frequent
     // first (a recursion's return addresses repeat), and how deep it is.
     if rec.code == 0xC000_00FD {

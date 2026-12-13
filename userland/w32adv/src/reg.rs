@@ -4,6 +4,52 @@ use crate::{cstr, err, to_wide, wstr};
 
 
 const HKEY_CURRENT_USER: u32 = 0x8000_0001;
+
+/// Whether registry calls are logged (SET W32REG=1): opens and value
+/// reads with their results.
+fn tracing() -> bool {
+    static ON: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(2);
+    match ON.load(core::sync::atomic::Ordering::Relaxed) {
+        2 => {
+            let mut p: *const u8 = core::ptr::null();
+            let on = unsafe { os2::DosScanEnv(b"W32REG\0".as_ptr(), &mut p) } == 0;
+            ON.store(on as u32, core::sync::atomic::Ordering::Relaxed);
+            on
+        }
+        v => v == 1,
+    }
+}
+
+fn name_a(p: u32) -> alloc::string::String {
+    if p == 0 { "(default)".into() } else { alloc::string::String::from_utf8_lossy(unsafe { cstr(p as *const u8) }).into_owned() }
+}
+
+fn name_w(p: u32) -> alloc::string::String {
+    if p == 0 { "(default)".into() } else { alloc::string::String::from_utf16_lossy(&unsafe { wstr(p as *const u16) }) }
+}
+
+fn log(what: &str, key: u32, name: &str, r: u32) {
+    if !tracing() {
+        return;
+    }
+    // The return addresses up the EBP chain: who asked.
+    let mut ebp: u32;
+    let esp: u32;
+    unsafe { core::arch::asm!("mov {}, ebp", "mov {}, esp", out(reg) ebp, out(reg) esp) };
+    let mut line = alloc::format!("W32REG {what} {key:#x} {name}: {r} from");
+    for _ in 0..4 {
+        if !(ebp > esp && ebp < esp + 0x100000 && ebp & 3 == 0) {
+            break;
+        }
+        line.push_str(&alloc::format!(" {:08x}", unsafe { *((ebp + 4) as *const u32) }));
+        let next = unsafe { *(ebp as *const u32) };
+        if next <= ebp {
+            break;
+        }
+        ebp = next;
+    }
+    crate::trace(line.as_bytes());
+}
 const KEY_READ: u32 = 0x2_0019;
 
 /// RegConnectRegistry: the local machine's keys; no remote registry.
@@ -272,7 +318,10 @@ fn before_open_a(sub: u32) {
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn RegOpenKeyExA(a0: u32, a1: u32, a2: u32, a3: u32, a4: u32) -> u32 {
     before_open_a(a1);
-    unsafe { r_RegOpenKeyExA(a0, a1, a2, a3, a4) }
+    let r = unsafe { r_RegOpenKeyExA(a0, a1, a2, a3, a4) };
+    let h = if r == 0 && a4 != 0 { unsafe { *(a4 as *const u32) } } else { 0 };
+    log("open", a0, &alloc::format!("{} -> {h:#x}", name_a(a1)), r);
+    r
 }
 
 #[unsafe(no_mangle)]
@@ -329,7 +378,9 @@ pub unsafe extern "stdcall" fn RegEnumValueA(a0: u32, a1: u32, a2: u32, a3: u32,
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn RegQueryValueExA(a0: u32, a1: u32, a2: u32, a3: u32, a4: u32, a5: u32) -> u32 {
-    unsafe { r_RegQueryValueExA(a0, a1, a2, a3, a4, a5) }
+    let r = unsafe { r_RegQueryValueExA(a0, a1, a2, a3, a4, a5) };
+    log("query", a0, &name_a(a1), r);
+    r
 }
 
 #[unsafe(no_mangle)]
@@ -355,7 +406,10 @@ pub unsafe extern "stdcall" fn RegQueryInfoKeyA(a0: u32, a1: u32, a2: u32, a3: u
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn RegOpenKeyExW(a0: u32, a1: u32, a2: u32, a3: u32, a4: u32) -> u32 {
     before_open_w(a1);
-    unsafe { r_RegOpenKeyExW(a0, a1, a2, a3, a4) }
+    let r = unsafe { r_RegOpenKeyExW(a0, a1, a2, a3, a4) };
+    let h = if r == 0 && a4 != 0 { unsafe { *(a4 as *const u32) } } else { 0 };
+    log("open", a0, &alloc::format!("{} -> {h:#x}", name_w(a1)), r);
+    r
 }
 
 #[unsafe(no_mangle)]
@@ -402,7 +456,9 @@ pub unsafe extern "stdcall" fn RegEnumValueW(a0: u32, a1: u32, a2: u32, a3: u32,
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn RegQueryValueExW(a0: u32, a1: u32, a2: u32, a3: u32, a4: u32, a5: u32) -> u32 {
-    unsafe { r_RegQueryValueExW(a0, a1, a2, a3, a4, a5) }
+    let r = unsafe { r_RegQueryValueExW(a0, a1, a2, a3, a4, a5) };
+    log("query", a0, &name_w(a1), r);
+    r
 }
 
 #[unsafe(no_mangle)]

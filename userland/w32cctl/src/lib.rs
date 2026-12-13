@@ -28,6 +28,7 @@ mod flatsb;
 mod header;
 mod hotkey;
 mod imagelist;
+mod legacy;
 mod listview;
 mod monthcal;
 mod pager;
