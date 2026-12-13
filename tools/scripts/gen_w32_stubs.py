@@ -55,6 +55,8 @@ DLLS = [
     ("OPENGL32", "opengl32"), ("GLU32", "glu32"), ("DDRAW", "ddraw"),
     ("DSOUND", "dsound"), ("DINPUT", "dinput"),
     ("OLEPRO32", "olepro32"), ("IMAGEHLP", "imagehlp"),
+    # Network DDE (Office 2000's SQLSTR.DLL refuses to load without it).
+    ("NDDEAPI", "nddeapi"),
 ]
 
 IMPLEMENTED = {"KERNEL32", "USER32", "GDI32", "ADVAPI32", "COMDLG32", "MSIMG32", "OLE32", "OLEAUT32", "COMCTL32", "VERSION"}

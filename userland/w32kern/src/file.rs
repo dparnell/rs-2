@@ -537,6 +537,18 @@ pub unsafe extern "stdcall" fn CreateDirectoryW(name: *const u16, sa: u32) -> i3
     CreateDirectoryA(n.as_ptr(), sa)
 }
 
+/// CreateDirectoryExA(template, new, sa): the template directory's
+/// attributes are not copied (OS/2's directories have none that matter).
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn CreateDirectoryExA(_template: *const u8, name: *const u8, sa: u32) -> i32 {
+    CreateDirectoryA(name, sa)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn CreateDirectoryExW(_template: *const u16, name: *const u16, sa: u32) -> i32 {
+    unsafe { CreateDirectoryW(name, sa) }
+}
+
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn RemoveDirectoryA(name: *const u8) -> i32 {
     path_call(name, |p| unsafe { os2::DosDeleteDir(p) })

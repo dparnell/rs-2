@@ -49,6 +49,7 @@ mod moniker;
 mod msft;
 mod msftw;
 mod ole2;
+mod propvar;
 mod proxy;
 mod rpc;
 mod safearray;

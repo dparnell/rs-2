@@ -307,6 +307,30 @@ static void ole(void)
         check("... a whole number as VT_I2", VarParseNumFromStr(L"300", 0, 0, &np, dig) == S_OK
             && VarNumFromParseNum(&np, dig, VTBIT_I1 | VTBIT_I2 | VTBIT_I4, &v2) == S_OK && v2.vt == VT_I2 && v2.iVal == 300);
     }
+    {
+        /* PROPVARIANTs: task-memory strings, vectors, BLOBs (OLE32). */
+        PROPVARIANT a, c;
+        static char *strs[2] = { "one", "two" };
+        static BYTE blob[3] = { 1, 2, 3 };
+        PropVariantInit(&a);
+        a.vt = VT_LPWSTR;
+        a.pwszVal = CoTaskMemAlloc(8);
+        memcpy(a.pwszVal, L"abc", 8);
+        check("PropVariantCopy VT_LPWSTR copies the string", PropVariantCopy(&c, &a) == S_OK && c.vt == VT_LPWSTR
+            && c.pwszVal != a.pwszVal && !wcscmp(c.pwszVal, L"abc"));
+        check("PropVariantClear", PropVariantClear(&a) == S_OK && a.vt == VT_EMPTY && PropVariantClear(&c) == S_OK);
+        a.vt = VT_VECTOR | VT_LPSTR;
+        a.calpstr.cElems = 2;
+        a.calpstr.pElems = strs;
+        check("PropVariantCopy VT_VECTOR | VT_LPSTR", PropVariantCopy(&c, &a) == S_OK && c.calpstr.cElems == 2
+            && c.calpstr.pElems != strs && c.calpstr.pElems[1] != strs[1] && !strcmp(c.calpstr.pElems[1], "two"));
+        PropVariantClear(&c);
+        a.vt = VT_BLOB;
+        a.blob.cbSize = 3;
+        a.blob.pBlobData = blob;
+        check("PropVariantCopy VT_BLOB, then FreePropVariantArray", PropVariantCopy(&c, &a) == S_OK
+            && c.blob.pBlobData != blob && c.blob.pBlobData[2] == 3 && FreePropVariantArray(1, &c) == S_OK && c.vt == VT_EMPTY);
+    }
 
     bd[0].cElements = 3;
     bd[0].lLbound = 1;
