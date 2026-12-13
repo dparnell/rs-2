@@ -1,0 +1,15 @@
+[package]
+name = "chm"
+description = "no_std reader of Microsoft HTML Help files (.CHM) that converts their topics into OS/2 IPF help libraries"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[lib]
+doctest = false
+
+[dependencies]
+cab = { path = "../cab" }
+ipf = { path = "../ipf" }
+winhlp = { path = "../winhlp" }
+mmimage = { path = "../mmimage" }

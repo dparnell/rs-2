@@ -1018,6 +1018,8 @@ pub const WIN32_MODULES: &[(&str, &str)] = &[
     // The rich edit control, 1.0 and 2.0 (userland/w32rich).
     ("RICHED32", "W32RICH"),
     ("RICHED20", "W32RICH"),
+    // HTML Help: shown by the help manager (userland/w32user/src/winhelp.rs).
+    ("HHCTRL", "W32USER"),
     // MSXML: the XML DOM and XMLHTTP (userland/w32xml).
     ("MSXML", "W32XML"),
     ("MSXML2", "W32XML"),

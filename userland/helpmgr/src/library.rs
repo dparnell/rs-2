@@ -71,10 +71,26 @@ impl Drop for HelpFile {
 /// holds it too).
 const KEPT_TOPICS: usize = 8;
 
-/// A Windows help file converted a topic at a time.
+/// What converts a help file's topics: WinHelp's or HTML Help's.
+enum Topics {
+    Win(winhlp::Lazy<'static>),
+    Chm(chm::Lazy<'static>),
+}
+
+impl Topics {
+    fn topic(&self, res: u16) -> Option<Vec<u8>> {
+        match self {
+            Topics::Win(l) => l.topic(res).ok(),
+            Topics::Chm(l) => l.topic(res).ok(),
+        }
+    }
+}
+
+/// A Windows help file (WinHelp's or HTML Help's) converted a topic at
+/// a time.
 struct Lazy {
     /// Reads `file` (which is freed after it).
-    lazy: ManuallyDrop<winhlp::Lazy<'static>>,
+    lazy: ManuallyDrop<Topics>,
     file: *mut HelpFile,
     /// Panels converted lately: res and document.
     kept: RefCell<Vec<(u16, Rc<OwnedDoc>)>>,
@@ -121,6 +137,9 @@ pub struct Library {
     pub extra: bool,
     /// A Windows help file's lookups (its outline is `doc`).
     pub winhelp: Option<Box<winhlp::Converted>>,
+    /// An HTML Help file's topic paths (lower case, from its root) and
+    /// their panels.
+    pub chm_paths: Option<Vec<(alloc::string::String, u16)>>,
     lazy: Option<Lazy>,
 }
 
@@ -146,7 +165,7 @@ impl Library {
                 d
             }
             None => {
-                let d = Rc::new(OwnedDoc::parse(l.lazy.topic(res).ok()?).ok()?);
+                let d = Rc::new(OwnedDoc::parse(l.lazy.topic(res)?).ok()?);
                 if kept.len() >= KEPT_TOPICS {
                     kept.remove(0);
                 }
@@ -236,15 +255,32 @@ pub fn open(name: &[u8], book: bool) -> Result<Library, u32> {
                     return Err(crate::HMERR_LOAD_DLL_BAD_FORMAT);
                 }
             };
-            let lazy = Lazy { lazy: ManuallyDrop::new(lazy), file, kept: RefCell::new(Vec::new()) };
+            let lazy = Lazy { lazy: ManuallyDrop::new(Topics::Win(lazy)), file, kept: RefCell::new(Vec::new()) };
             let Ok(doc) = OwnedDoc::parse(core::mem::take(&mut c.ipf)) else { return Err(crate::HMERR_LOAD_DLL_BAD_FORMAT) };
-            return Ok(Library { doc, path, base: 0, extra: false, winhelp: Some(Box::new(c)), lazy: Some(lazy) });
+            return Ok(Library { doc, path, base: 0, extra: false, winhelp: Some(Box::new(c)), chm_paths: None, lazy: Some(lazy) });
+        }
+        if winhlp::ReadAt::read_at(&f, 0, &mut magic) && chm::is_chm(&magic) {
+            // An HTML Help file (HtmlHelp's, through WINHELP.EXE).
+            let file = Box::into_raw(Box::new(f));
+            let file_ref: &'static HelpFile = unsafe { &*file };
+            let (o, lazy) = match chm::open(winhlp::Src::File(file_ref)) {
+                Ok(r) => r,
+                Err(e) => {
+                    crate::trace(format_args!("HELPMGR {}: {e:?}", alloc::string::String::from_utf8_lossy(&path)));
+                    unsafe { drop(Box::from_raw(file)) };
+                    return Err(crate::HMERR_LOAD_DLL_BAD_FORMAT);
+                }
+            };
+            let mut c = o.help;
+            let lazy = Lazy { lazy: ManuallyDrop::new(Topics::Chm(lazy)), file, kept: RefCell::new(Vec::new()) };
+            let Ok(doc) = OwnedDoc::parse(core::mem::take(&mut c.ipf)) else { return Err(crate::HMERR_LOAD_DLL_BAD_FORMAT) };
+            return Ok(Library { doc, path, base: 0, extra: false, winhelp: Some(Box::new(c)), chm_paths: Some(o.paths), lazy: Some(lazy) });
         }
         let Some(data) = read_file(&f) else { return Err(crate::HMERR_READ_LIB_FILE) };
         drop(f);
         match OwnedDoc::parse(data) {
             Ok(doc) if book || doc.doc.is_help() || doc.doc.header.kind == ipf::KIND_BOOK => {
-                return Ok(Library { doc, path, base: 0, extra: false, winhelp: None, lazy: None });
+                return Ok(Library { doc, path, base: 0, extra: false, winhelp: None, chm_paths: None, lazy: None });
             }
             _ => return Err(crate::HMERR_LOAD_DLL_BAD_FORMAT),
         }
@@ -252,7 +288,26 @@ pub fn open(name: &[u8], book: bool) -> Result<Library, u32> {
     Err(crate::HMERR_OPEN_LIB_FILE)
 }
 
-/// The files of a library name list ("A.HLP B.HLP", "A+B").
+/// The files of a library name list ("A.HLP B.HLP", "A+B"); a name in
+/// double quotes may have spaces (WinHelp's and HtmlHelp's files, as
+/// "D:\Program Files\...").
 pub fn names(list: &[u8]) -> Vec<Vec<u8>> {
-    list.split(|&c| c == b' ' || c == b'+' || c == b',').filter(|n| !n.is_empty()).map(|n| n.to_vec()).collect()
+    let mut out = Vec::new();
+    let mut cur = Vec::new();
+    let mut quoted = false;
+    for &c in list {
+        match c {
+            b'"' => quoted = !quoted,
+            b' ' | b'+' | b',' if !quoted => {
+                if !cur.is_empty() {
+                    out.push(core::mem::take(&mut cur));
+                }
+            }
+            _ => cur.push(c),
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
 }

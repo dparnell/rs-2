@@ -3957,6 +3957,17 @@ pub extern "stdcall" fn WinHelpW(h: u32, f: u32, c: u32, d: u32) -> i32 {
     crate::winhelp::win_help(h, f, c, d, true)
 }
 
+/// HHCTRL.OCX's HtmlHelpA (the loader maps HHCTRL to W32USER).
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn HtmlHelpA(h: u32, f: u32, c: u32, d: u32) -> u32 {
+    crate::winhelp::html_help(h, f, c, d, false)
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn HtmlHelpW(h: u32, f: u32, c: u32, d: u32) -> u32 {
+    crate::winhelp::html_help(h, f, c, d, true)
+}
+
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn RegisterHotKey(_h: u32, _i: i32, _m: u32, _v: u32) -> i32 {
     1

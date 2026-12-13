@@ -22,6 +22,16 @@ name = "cc64"
 version = "0.1.0"
 
 [[package]]
+name = "chm"
+version = "0.1.0"
+dependencies = [
+ "cab",
+ "ipf",
+ "mmimage",
+ "winhlp",
+]
+
+[[package]]
 name = "crashqr"
 version = "0.1.0"
 

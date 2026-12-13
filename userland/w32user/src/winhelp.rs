@@ -162,7 +162,9 @@ fn server(start: bool) -> u32 {
     if unsafe { os2::DosExecPgm(fail.as_mut_ptr(), fail.len() as u32, 1, a.as_ptr(), core::ptr::null(), &mut res, z.as_ptr()) } != 0 {
         return 0;
     }
-    for _ in 0..100 {
+    // Up to 30 s: a busy system (Office's help starting beside Word and
+    // Agent) takes more than 5.
+    for _ in 0..600 {
         unsafe { os2::DosSleep(50) };
         let h = find_window();
         if h != 0 {
@@ -251,6 +253,11 @@ pub fn win_help(h: u32, file: u32, cmd: u32, data: u32, wide: bool) -> i32 {
         _ => (cmd, data, Vec::new()),
     };
     let owner = wnd(top_level(hw(h))).map_or(0, |w| w.frame);
+    send(srv, cmd, num, &path, &text, owner)
+}
+
+/// Hand WINHELP.EXE (window `srv`) a request; its answer.
+fn send(srv: u32, cmd: u32, num: u32, path: &[u8], text: &[u8], owner: u32) -> i32 {
     let mut req: Vec<u8> = Vec::with_capacity(64 + path.len() + text.len());
     req.extend_from_slice(&MAGIC.to_le_bytes());
     req.extend_from_slice(&(cmd as u16).to_le_bytes());
@@ -259,9 +266,9 @@ pub fn win_help(h: u32, file: u32, cmd: u32, data: u32, wide: bool) -> i32 {
     req.extend_from_slice(&owner.to_le_bytes());
     req.extend_from_slice(&(path.len() as u16).to_le_bytes());
     req.extend_from_slice(&(text.len() as u16).to_le_bytes());
-    req.extend_from_slice(&path);
+    req.extend_from_slice(path);
     req.push(0);
-    req.extend_from_slice(&text);
+    req.extend_from_slice(text);
     req.push(0);
     if req.len() > MAX {
         return 0;
@@ -284,4 +291,153 @@ pub fn win_help(h: u32, file: u32, cmd: u32, data: u32, wide: bool) -> i32 {
     }
     unsafe { os2::DosFreeMem(block) };
     r as i32
+}
+
+// ---- HtmlHelp (HHCTRL.OCX) ----
+//
+// HtmlHelpA/W(hwndCaller, file, command, data): Microsoft's HTML Help
+// shows .CHM files in Internet Explorer's browser control; rs2's shows
+// them in the help manager's window as WinHelp files are, through
+// WINHELP.EXE, which converts a topic at a time into IPF (crates/chm).
+// The loader maps HHCTRL.OCX to W32USER. `file` may name a topic
+// ("x.chm::/html/a.htm") and a window type (">main", ignored).
+
+const HH_DISPLAY_TOPIC: u32 = 0x00;
+const HH_DISPLAY_TOC: u32 = 0x01;
+const HH_DISPLAY_INDEX: u32 = 0x02;
+const HH_DISPLAY_SEARCH: u32 = 0x03;
+const HH_SET_WIN_TYPE: u32 = 0x04;
+const HH_GET_WIN_TYPE: u32 = 0x05;
+const HH_GET_WIN_HANDLE: u32 = 0x06;
+const HH_SYNC: u32 = 0x09;
+const HH_KEYWORD_LOOKUP: u32 = 0x0d;
+const HH_DISPLAY_TEXT_POPUP: u32 = 0x0e;
+const HH_HELP_CONTEXT: u32 = 0x0f;
+const HH_TP_HELP_CONTEXTMENU: u32 = 0x10;
+const HH_TP_HELP_WM_HELP: u32 = 0x11;
+const HH_CLOSE_ALL: u32 = 0x12;
+const HH_ALINK_LOOKUP: u32 = 0x13;
+const HH_GET_LAST_ERROR: u32 = 0x14;
+const HH_INITIALIZE: u32 = 0x1c;
+const HH_UNINITIALIZE: u32 = 0x1d;
+const HH_SAFE_DISPLAY_TOPIC: u32 = 0x20;
+const HH_SET_GLOBAL_PROPERTY: u32 = 0xfc;
+const HH_PRETRANSLATEMESSAGE: u32 = 0xfd;
+/// HELPMGR's (WINHELP.EXE's) command for a topic by its path.
+const RS2_HELP_PATH: u32 = 0x7002;
+const RS2_HELP_AKEY: u32 = 0x7001;
+/// HELPMGR's command for where the help window goes.
+const RS2_HELP_PLACE: u32 = 0x7003;
+
+/// The help window's handle for the caller: WINHELP.EXE's window as
+/// another process's Windows handle.
+fn hh_window(srv: u32) -> u32 {
+    crate::foreign::hwnd_of_pm(srv)
+}
+
+pub fn html_help(h: u32, file: u32, cmd: u32, data: u32, wide: bool) -> u32 {
+    let file = arg_str(file, wide);
+    let text_arg = || if data >> 16 != 0 { arg_str(data, wide) } else { Vec::new() };
+    crate::pm::trace(format_args!("W32 HtmlHelp {h:#x} {} cmd {cmd:#x} data {data:#x}", alloc::string::String::from_utf8_lossy(&file)));
+    match cmd {
+        HH_INITIALIZE => {
+            if data != 0 {
+                unsafe { *(data as *mut u32) = 1 };
+            }
+            return 1;
+        }
+        HH_UNINITIALIZE | HH_SET_GLOBAL_PROPERTY | HH_SET_WIN_TYPE | HH_SYNC => return 1,
+        HH_PRETRANSLATEMESSAGE => return 0,
+        HH_GET_WIN_TYPE => {
+            if data != 0 {
+                unsafe { *(data as *mut u32) = 0 };
+            }
+            return u32::MAX;
+        }
+        HH_GET_LAST_ERROR => {
+            // HH_LAST_ERROR: cbStruct, hr (S_OK), description.
+            if data != 0 {
+                unsafe {
+                    *((data + 4) as *mut u32) = 0;
+                    *((data + 8) as *mut u32) = 0;
+                }
+            }
+            return 0;
+        }
+        HH_GET_WIN_HANDLE => {
+            let srv = server(false);
+            return if srv == 0 { 0 } else { hh_window(srv) };
+        }
+        _ => {}
+    }
+    // "x.chm::/topic>window".
+    let file = match file.iter().position(|&c| c == b'>') {
+        Some(i) => file[..i].to_vec(),
+        None => file,
+    };
+    let (chm, topic) = match file.windows(2).position(|w| w == b"::") {
+        Some(i) => (file[..i].to_vec(), Some(file[i + 2..].to_vec())),
+        None => (file, None),
+    };
+    let srv = server(cmd != HH_CLOSE_ALL);
+    if srv == 0 {
+        return 0;
+    }
+    let path = if chm.is_empty() { Vec::new() } else { help_file(&chm) };
+    let owner = wnd(top_level(hw(h))).map_or(0, |w| w.frame);
+    let (c, num, text): (u32, u32, Vec<u8>) = match cmd {
+        HH_DISPLAY_TOPIC | HH_SAFE_DISPLAY_TOPIC => match topic.or_else(|| Some(text_arg()).filter(|t| !t.is_empty())) {
+            Some(t) => (RS2_HELP_PATH, 0, t),
+            None => (HELP_CONTENTS, 0, Vec::new()),
+        },
+        HH_DISPLAY_TOC | HH_DISPLAY_SEARCH => (HELP_CONTENTS, 0, Vec::new()),
+        HH_DISPLAY_INDEX => (HELP_PARTIALKEY, 0, text_arg()),
+        HH_HELP_CONTEXT => (HELP_CONTEXT, data, Vec::new()),
+        // HH_AKLINK: cbStruct, fReserved, pszKeywords (";" between
+        // them), ...; the first keyword's topic.
+        HH_KEYWORD_LOOKUP | HH_ALINK_LOOKUP if data != 0 => {
+            let k = arg_str(crate::rd32(data, 8), wide);
+            let first = k.split(|&c| c == b';').next().unwrap_or(&[]).to_vec();
+            (if cmd == HH_ALINK_LOOKUP { RS2_HELP_AKEY } else { HELP_KEY }, 0, first)
+        }
+        HH_TP_HELP_CONTEXTMENU | HH_TP_HELP_WM_HELP => {
+            let ctl = hw(h);
+            let id = wnd(ctl).map_or(0, |w| w.id);
+            let mut ctx = 0;
+            let mut i = 0;
+            while data != 0 && i < 512 {
+                let (cid, c) = (crate::rd32(data, 8 * i), crate::rd32(data, 8 * i + 4));
+                if cid == 0 {
+                    break;
+                }
+                if cid == id {
+                    ctx = c;
+                    break;
+                }
+                i += 1;
+            }
+            if ctx == 0 {
+                return 0;
+            }
+            (HELP_CONTEXTPOPUP, ctx, Vec::new())
+        }
+        HH_DISPLAY_TEXT_POPUP => return 0,
+        HH_CLOSE_ALL => (HELP_QUIT, 0, Vec::new()),
+        _ => return 0,
+    };
+    // The help window goes where the caller's window is: Office's help
+    // viewer (MSOHELP.EXE) docks a window on the screen's edge for its
+    // window type and calls HtmlHelp from it.
+    let shows = matches!(c, RS2_HELP_PATH | HELP_CONTENTS | HELP_CONTEXT | HELP_KEY | RS2_HELP_AKEY | HELP_PARTIALKEY);
+    if shows && h != 0 && crate::wnd::is_visible(hw(h)) && !crate::wnd::is_child_style(hw(h)) {
+        let r = crate::wnd::window_screen_rect(hw(h));
+        let v: Vec<u8> = [r[0], r[1], r[2] - r[0], r[3] - r[1]].iter().flat_map(|x| x.to_le_bytes()).collect();
+        send(srv, RS2_HELP_PLACE, 0, &path, &v, owner);
+    }
+    let r = send(srv, c, num, &path, &text, owner);
+    crate::pm::trace(format_args!("W32 HtmlHelp -> WINHELP {srv:#x} cmd {c:#x} {num:#x} {}: {r}", alloc::string::String::from_utf8_lossy(&text)));
+    if r == 0 {
+        return 0;
+    }
+    hh_window(srv)
 }

@@ -225,6 +225,13 @@ impl Lzx {
         })
     }
 
+    /// Start at frame `n` of a stream (a CHM's reset point: a fresh
+    /// decoder there, the E8 translation's position where it would be).
+    pub fn start_at_frame(&mut self, n: u32) {
+        self.frame = n;
+        self.intel_curpos = (n as i32).wrapping_mul(32768);
+    }
+
     fn read_lengths(&mut self, b: &mut Bits, which: u8, first: usize, last: usize) -> Result<(), Damaged> {
         let mut pre = [0u8; PRETREE_NUM];
         for p in pre.iter_mut() {

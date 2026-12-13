@@ -3970,6 +3970,9 @@ it gets.
   category and PM REXX (bringing REXX) installed, the Games and REXX
   folders appearing on the desktop, and after a restart Solitaire
   started from the Games folder.
+- HTML Help files (`docs/WIN32.md` "HTML Help"): `cargo test -p chm`
+  converts Word 2000's help (work/chm/WDMAIN9.CHM); HELPMGR opens a
+  `.CHM` named to WINHELP.EXE as it opens a `.HLP`.
 - Windows help files (`docs/WIN16.md` "Windows Help"): `cargo test -p winhlp`
   converts every `.HLP` under work/win16apps (Delphi's, the CD's, CICA's)
   and checks topics, jumps, keywords and contexts; QEMU runs with

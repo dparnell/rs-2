@@ -42,6 +42,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "chm"
+version = "0.1.0"
+dependencies = [
+ "cab",
+ "ipf",
+ "mmimage",
+ "winhlp",
+]
+
+[[package]]
 name = "clipos2"
 version = "0.1.0"
 dependencies = [
@@ -142,6 +152,7 @@ dependencies = [
 name = "helpmgr-dll"
 version = "0.1.0"
 dependencies = [
+ "chm",
  "ipf",
  "os2",
  "thunk16",

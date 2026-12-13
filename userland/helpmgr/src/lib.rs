@@ -489,6 +489,7 @@ pub extern "C" fn Rs2WinHelp(hab: u32, inst: u32, file: *const u8, cmd: u32, num
         let file = unsafe { cstr(file) }.to_vec();
         let text = if text.is_null() { Vec::new() } else { unsafe { core::slice::from_raw_parts(text, ntext as usize) }.to_vec() };
         let r = win_help(hab, inst, &file, cmd, num, &text, owner);
+        trace(format_args!("HELPMGR Rs2WinHelp {} cmd {cmd:#x} {num:#x}: {r:?}", alloc::string::String::from_utf8_lossy(&file)));
         if !rc.is_null() {
             unsafe { *rc = r.err().unwrap_or(0) };
         }
@@ -507,11 +508,22 @@ const HELP_PARTIALKEY: u32 = 0x0105;
 const HELP_MULTIKEY: u32 = 0x0201;
 /// rs2's own (WINHELP.EXE's ALink): an A keyword's topic.
 const RS2_HELP_AKEY: u32 = 0x7001;
+/// rs2's own (HtmlHelp's HH_DISPLAY_TOPIC): an HTML Help file's topic by
+/// its path in the file ("html/a.htm", "/html/a.htm#anchor").
+const RS2_HELP_PATH: u32 = 0x7002;
+/// rs2's own (HtmlHelp's window type): where the help window goes, four
+/// i32s in the text: x, y from the top, width, height (screen pixels).
+const RS2_HELP_PLACE: u32 = 0x7003;
+
+/// The place RS2_HELP_PLACE gave, for the help window when it shows.
+static PLACE: core::sync::atomic::AtomicPtr<[i32; 4]> = core::sync::atomic::AtomicPtr::new(core::ptr::null_mut());
 
 fn win_help(hab: u32, h: u32, file: &[u8], cmd: u32, num: u32, text: &[u8], owner: u32) -> Result<u32, u32> {
     let new = h == 0 || instance(h).is_none();
     let h = if new {
-        let h = create(hab, file, b"", HelpTable::None, false, true)?;
+        // One file, which may have spaces in its path.
+        let quoted = [&b"\""[..], file, b"\""].concat();
+        let h = create(hab, &quoted, b"", HelpTable::None, false, true)?;
         let inst = instance(h).unwrap();
         let title = inst.libs.first().map(|l| match &l.winhelp {
             Some(w) if !w.title.is_empty() => w.title.clone(),
@@ -532,6 +544,16 @@ fn win_help(hab: u32, h: u32, file: &[u8], cmd: u32, num: u32, text: &[u8], owne
         return Ok(h);
     };
     let contents = wh.contents_res;
+    if cmd == RS2_HELP_PLACE {
+        if text.len() >= 16 {
+            let v = |i: usize| i32::from_le_bytes(text[i * 4..i * 4 + 4].try_into().unwrap());
+            let old = PLACE.swap(Box::into_raw(Box::new([v(0), v(1), v(2), v(3)])), core::sync::atomic::Ordering::Relaxed);
+            if !old.is_null() {
+                drop(unsafe { Box::from_raw(old) });
+            }
+        }
+        return Ok(h);
+    }
     let act = match cmd {
         HELP_CONTEXT | HELP_CONTEXTPOPUP => Act::Show(wh.map_number(num).unwrap_or(contents)),
         HELP_SETCONTENTS => match wh.map_number(num) {
@@ -554,6 +576,15 @@ fn win_help(hab: u32, h: u32, file: &[u8], cmd: u32, num: u32, text: &[u8], owne
             _ => Act::Index,
         },
         HELP_COMMAND => macro_action(wh, text),
+        RS2_HELP_PATH => {
+            let path = alloc::string::String::from_utf8_lossy(text);
+            let k = chm::norm(&path);
+            let paths = inst.libs.first().and_then(|l| l.chm_paths.as_deref()).unwrap_or(&[]);
+            match paths.binary_search_by(|e| e.0.as_str().cmp(&k)) {
+                Ok(i) => Act::Show(paths[i].1),
+                Err(_) => Act::Show(contents),
+            }
+        }
         HELP_CONTENTS => Act::Show(contents),
         // HELP_FORCEFILE and the rest: the file is shown.
         _ => Act::Nothing,
@@ -584,6 +615,16 @@ fn win_help(hab: u32, h: u32, file: &[u8], cmd: u32, num: u32, text: &[u8], owne
             }
         }
         _ => {}
+    }
+    // The window type's place, once the window is there.
+    let p = PLACE.load(core::sync::atomic::Ordering::Relaxed);
+    if !p.is_null() && inst.frame != 0 {
+        let p = unsafe { Box::from_raw(PLACE.swap(core::ptr::null_mut(), core::sync::atomic::Ordering::Relaxed)) };
+        let [x, y, cx, cy] = *p;
+        if cx > 0 && cy > 0 {
+            let sy = unsafe { WinQuerySysValue(HWND_DESKTOP, SV_CYSCREEN) };
+            unsafe { WinSetWindowPos(inst.frame, HWND_TOP, x, sy - y - cy, cx, cy, SWP_MOVE | SWP_SIZE | SWP_ZORDER) };
+        }
     }
     Ok(h)
 }

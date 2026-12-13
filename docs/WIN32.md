@@ -1876,12 +1876,48 @@ Getting it to start took these, each as Windows does it:
 Word now starts with Clippit animating on his sheet of paper and the
 welcome balloon showing its text and options. Clicking Clippit opens
 "What would you like to do?". A question typed there and searched
-brings up a list of help topics ("print a document" lists five). Opening a
-topic starts Office's msohelp.exe, which stops with "IE 3.0 Required".
-It checks `HKLM\Software\Microsoft\Internet Explorer` (Version or
-Build, at least 3.0 build 1155). Behind that check it needs HTML Help
-(hhctrl.ocx) and Internet Explorer's WebBrowser control, which rs2
-does not have.
+brings up a list of help topics ("print a document" lists five).
+Clicking one opens it in rs2's HTML Help (below), docked beside Word
+as Office docks it.
+
+### HTML Help
+
+Microsoft's HTML Help (HHCTRL.OCX) shows `.CHM` files in Internet
+Explorer's browser control. rs2's shows them in the help manager's
+window, as it shows WinHelp files (WIN16.md "Windows Help"), with no
+browser:
+
+- The loader maps HHCTRL.OCX to W32USER, whose `HtmlHelpA/W`
+  (`userland/w32user/src/winhelp.rs`) hand the request to WINHELP.EXE
+  as WinHelp does: HH_DISPLAY_TOPIC (a topic path from `file.chm::/a.htm`
+  or `dwData`) as rs2's command 0x7002, HH_HELP_CONTEXT as
+  HELP_CONTEXT, HH_DISPLAY_TOC/SEARCH as HELP_CONTENTS, HH_DISPLAY_INDEX
+  as the index, HH_KEYWORD_LOOKUP / HH_ALINK_LOOKUP as the first
+  keyword, HH_TP_HELP_* as a control's popup, HH_CLOSE_ALL as HELP_QUIT.
+  HH_INITIALIZE, HH_SET_GLOBAL_PROPERTY and HH_SET_WIN_TYPE succeed;
+  HH_GET_WIN_TYPE finds no type; HH_GET_WIN_HANDLE gives WINHELP.EXE's
+  window. Before a topic shows, the caller's window gives the help
+  window its place (rs2's 0x7003): Office's help viewer docks a window
+  for its window type and calls from it.
+- HELPMGR opens a `.CHM` (`ITSF`) with `crates/chm`: the container
+  (the directory's listing chunks; LZX-compressed section 1 decoded a
+  reset interval at a time with `cab::lzx`), the contents (`.hhc`) as
+  the panels' outline, the topics not in it as hidden panels titled
+  from `#TOPICS`, `#IVB`'s context numbers, the index (`.hhk`) as
+  keywords. A topic's HTML becomes IPF when it is shown: paragraphs,
+  headings (larger Helv), bold/italic/underline, lists, `PRE`, simple
+  tables (a row a paragraph), links to the file's topics, BMP and GIF
+  pictures (a short palette filled up). Scripts, objects, style sheets,
+  frames and links to other files or the web are left out.
+- WINHELP.EXE gets 30 seconds to start (5 were too few beside Word and
+  Agent). Library lists quote a file with spaces in its path.
+- Office 2000's MSOHELP.EXE refuses to start ("IE 3.0 Required")
+  unless `HKLM\Software\Microsoft\Internet Explorer`'s Build is four
+  characters or more (read into 12 bytes); the registry seeds Build
+  only (`rs2 HH`), no Version.
+
+`cargo test -p chm` converts every topic of Word 2000's help
+(work/chm/WDMAIN9.CHM, copied from an install) and compiles it.
 
 ### Polite stubs
 

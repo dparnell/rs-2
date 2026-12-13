@@ -115,6 +115,7 @@ fn ready() -> bool {
         }
         seed_windows_dirs();
         seed_shell_link();
+        seed_html_help();
     }
     true
 }
@@ -171,6 +172,26 @@ fn seed_windows_dirs() {
             store::set_value(&path, b"ProgramFilesDir", REG_SZ, &z(&pf));
             store::set_value(&path, b"CommonFilesDir", REG_SZ, &z(&common));
         }
+    });
+}
+
+/// HKLM\Software\Microsoft\Internet Explorer's Build: Office 2000's
+/// help viewer (MSOHELP.EXE) refuses to start ("IE 3.0 Required")
+/// unless it is at least four characters long or 1155 or more (read
+/// into 12 bytes: it must be shorter). rs2's HTML Help (HtmlHelp, shown
+/// by the help manager) needs no browser, so only Build is set: no
+/// Version, nothing that says a browser is installed. Made when missing
+/// or different.
+fn seed_html_help() {
+    const KEY: &[u8] = b"SOFTWARE\\Microsoft\\Internet Explorer";
+    const BUILD: &[u8] = b"rs2 HH";
+    let path = join(b"HKLM", KEY);
+    if store::value(&path, b"BUILD").is_some_and(|v| v.2.strip_suffix(&[0]) == Some(BUILD)) {
+        return;
+    }
+    store::batch(|| {
+        create(Hive::System, b"HKLM", KEY);
+        store::set_value(&path, b"Build", REG_SZ, &z(BUILD));
     });
 }
 
