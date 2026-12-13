@@ -1955,7 +1955,11 @@ programs load, whatever files land in SYSTEM32.
 | PowerPoint | starts, with the Assistant's welcome |
 | Access | starts at its startup dialog (needs IE's Version in the registry) |
 | Outlook | stops: "requires Microsoft Outlook Express 4.01 or greater" (OE comes with IE 5's setup on the Office CD, not installed) |
-| FrontPage | loads (MFC42 with MSVCRT's multibyte functions); its first screen needs structured storage |
+| FrontPage | starts with a new page in its editor (Page view, views bar, toolbars, status bar). It needed structured storage (its toolbar state, CmdUI.PRF), WH_CBT hooks (MFC subclasses its windows in HCBT_CREATEWND), `__RTDynamicCast` (its editor FPEDITAX.DLL), and FormatMessage's va_list |
+
+Open: with FrontPage running, Word started next stays behind it
+(Word is activated, then loses activation to another window, likely
+the Assistant's).
 
 Office's first SetCursor comes before any window or WinInitialize:
 PMWIN maps the framebuffer in WinSetPointer, WinShowPointer,
