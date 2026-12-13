@@ -133,6 +133,16 @@ The kernel fills in the PEB's ImageBaseAddress (0x08),
 NumberOfProcessors (0x64) and the version (0xA4: 5.1, build 2600,
 VER_PLATFORM_WIN32_NT).
 
+**Compatibility layers.** GetVersion, GetVersionEx and
+VerifyVersionInfo report Windows XP (5.1.2600) unless the environment's
+`__COMPAT_LAYER`, Windows' own variable for its compatibility modes,
+names another: `WIN95` (4.0.950, VER_PLATFORM_WIN32_WINDOWS), `WIN98`
+(4.10.1998), `NT4SP5` (4.0.1381, Service Pack 5), `WIN2000` (5.0.2195,
+SP3) or `WINXPSP2`. Child processes inherit it, so `SET
+__COMPAT_LAYER=NT4SP5` before a setup program covers the programs it
+starts (IE 5's setup offers nothing above NT 4). The PEB's version and
+RtlGetVersion stay XP's.
+
 A Win32 thread's **TEB is its OS/2 TIB**: `Thread::tib` is the TEB, FS
 (`TIB_SEL`) points at it, and DosGetInfoBlocks returns it. The first
 words agree:
