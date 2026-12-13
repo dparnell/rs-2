@@ -385,6 +385,149 @@ pub extern "stdcall" fn GetLayeredWindowAttributes(h: u32, key: u32, alpha: *mut
     1
 }
 
+/// UpdateLayeredWindow(hwnd, hdcDst, pptDst, psize, hdcSrc, pptSrc,
+/// crKey, pblend, dwFlags). PM has no layered windows, so the window
+/// takes its position and size, a window region of the source's visible
+/// pixels (ULW_COLORKEY: not the key; ULW_ALPHA with per-pixel alpha:
+/// alpha not 0; otherwise all of it), and the source's pixels. Partial
+/// transparency is drawn opaque. Microsoft Agent draws its characters
+/// this way.
+pub fn update_layered(h: u32, _dst: u32, ppt: u32, psize: u32, src: u32, psrc: u32, key: u32, blend: u32, fl: u32) -> i32 {
+    let hh = hw(h);
+    if wnd::wnd(hh).is_none() {
+        return fail(1400, 0);
+    }
+    let r = wnd::window_rect(hh);
+    let (mut cx, mut cy) = (r[2] - r[0], r[3] - r[1]);
+    let mut swp = 0x14 | 0x0200; // SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER
+    let (mut x, mut y) = (0, 0);
+    if ppt != 0 {
+        (x, y) = (rd(ppt, 0) as i32, rd(ppt, 4) as i32);
+    } else {
+        swp |= 2; // SWP_NOMOVE
+    }
+    if psize != 0 {
+        (cx, cy) = (rd(psize, 0) as i32, rd(psize, 4) as i32);
+    } else {
+        swp |= 1; // SWP_NOSIZE
+    }
+    // Only a change moves the window (Agent passes both every frame).
+    if swp & 2 == 0 && (x, y) == (r[0], r[1]) {
+        swp |= 2;
+    }
+    if swp & 1 == 0 && (cx, cy) == (r[2] - r[0], r[3] - r[1]) {
+        swp |= 1;
+    }
+    if swp & 3 != 3 {
+        u32_::SetWindowPos(h, 0, x, y, cx, cy, swp);
+    }
+    if src == 0 || cx <= 0 || cy <= 0 {
+        return 1;
+    }
+    let (sx, sy) = if psrc != 0 { (rd(psrc, 0) as i32, rd(psrc, 4) as i32) } else { (0, 0) };
+    // Which pixels show.
+    let per_pixel_alpha = fl & 2 != 0 && blend != 0 && unsafe { *((blend + 3) as *const u8) } & 1 != 0;
+    let shape = if fl & 1 != 0 || per_pixel_alpha { layered_mask(src, sx, sy, cx, cy, fl & 1 != 0, key) } else { None };
+    let masked = shape.is_some();
+    let rects = shape.unwrap_or_else(|| crate::region::rect(0, 0, cx, cy));
+    // A new region only when the shape changes: setting one redraws.
+    let mut sum = 0x811c_9dc5u32;
+    for q in &rects {
+        for v in q {
+            sum = (sum ^ *v as u32).wrapping_mul(0x0100_0193);
+        }
+    }
+    if crate::tracing() {
+        crate::pm::trace(format_args!("W32 UpdateLayeredWindow {h:#x} {cx}x{cy} src {src:#x} key {key:#x} fl {fl:#x}: {} rects{}", rects.len(), if !masked && fl & 1 != 0 { " (no mask)" } else { "" }));
+    }
+    if kept("layered.shape", h) != Some(sum) {
+        keep("layered.shape", h, sum);
+        let rg = crate::region::new(rects);
+        wnd::set_window_rgn(hh, rg, false);
+    }
+    let dc = u32_::GetWindowDC(h);
+    crate::gdi32::BitBlt(dc, 0, 0, cx, cy, src, sx, sy, 0x00cc_0020);
+    u32_::ReleaseDC(h, dc);
+    1
+}
+
+/// The rows of a layered window's source that show, as rectangles of
+/// runs (rows with the same runs merged).
+fn layered_mask(src: u32, sx: i32, sy: i32, cx: i32, cy: i32, colorkey: bool, key: u32) -> Option<crate::region::Rects> {
+    let hbm = crate::gdi32::GetCurrentObject(src, 7);
+    let (_, bw, bh, _) = crate::bitmap::bitmap_of(hbm as u16)?;
+    if bw <= 0 || bh <= 0 {
+        return None;
+    }
+    let mut bmi = [0u8; 40];
+    bmi[0..4].copy_from_slice(&40u32.to_le_bytes());
+    bmi[4..8].copy_from_slice(&(bw as u32).to_le_bytes());
+    bmi[8..12].copy_from_slice(&(bh as u32).to_le_bytes());
+    bmi[12..14].copy_from_slice(&1u16.to_le_bytes());
+    bmi[14..16].copy_from_slice(&32u16.to_le_bytes());
+    let mut bits: Vec<u32> = Vec::new();
+    bits.try_reserve_exact(bw as usize * bh as usize).ok()?;
+    bits.resize(bw as usize * bh as usize, 0);
+    if crate::gdi32::GetDIBits(src, hbm, 0, bh as u32, bits.as_mut_ptr() as *mut u8, bmi.as_mut_ptr(), 0) <= 0 {
+        return None;
+    }
+    // The key as the 0x00RRGGBB a 32-bit DIB holds; PALETTEINDEX(n) is
+    // entry n of the source's palette.
+    let key = if colorkey {
+        let k = if key >> 24 == 1 {
+            let mut pe = [0u8; 4];
+            let pal = crate::gdi32::GetCurrentObject(src, 5);
+            if pal == 0 || crate::gdi32::GetPaletteEntries(pal, key & 0xffff, 1, pe.as_mut_ptr() as u32) == 0 {
+                return None;
+            }
+            pe[0] as u32 | (pe[1] as u32) << 8 | (pe[2] as u32) << 16
+        } else {
+            key & 0xff_ffff
+        };
+        Some((k & 0xff) << 16 | (k & 0xff00) | (k >> 16) & 0xff)
+    } else {
+        None
+    };
+    let mut out: crate::region::Rects = Vec::new();
+    let mut prev: Vec<(i32, i32)> = Vec::new();
+    let mut first = 0usize;
+    for y in 0..cy {
+        let by = sy + y;
+        let mut runs: Vec<(i32, i32)> = Vec::new();
+        if (0..bh).contains(&by) {
+            let row = &bits[(bh - 1 - by) as usize * bw as usize..][..bw as usize];
+            let mut start = None;
+            for x in 0..=cx {
+                let bx = sx + x;
+                let on = x < cx
+                    && (0..bw).contains(&bx)
+                    && match key {
+                        Some(k) => row[bx as usize] & 0xff_ffff != k,
+                        None => row[bx as usize] >> 24 != 0,
+                    };
+                match (on, start) {
+                    (true, None) => start = Some(x),
+                    (false, Some(s)) => {
+                        runs.push((s, x));
+                        start = None;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if runs == prev {
+            for q in &mut out[first..] {
+                q[3] = y + 1;
+            }
+        } else {
+            first = out.len();
+            out.extend(runs.iter().map(|&(a, b)| [a, y, b, y + 1]));
+            prev = runs;
+        }
+    }
+    Some(out)
+}
+
 /// UpdateLayeredWindowIndirect(hwnd, UPDATELAYEREDWINDOWINFO).
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn UpdateLayeredWindowIndirect(h: u32, p: u32) -> i32 {

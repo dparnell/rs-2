@@ -3924,8 +3924,8 @@ pub extern "stdcall" fn SetLayeredWindowAttributes(h: u32, k: u32, a: u8, f: u32
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn UpdateLayeredWindow(_h: u32, _d: u32, _p: u32, _s: u32, _sd: u32, _sp: u32, _k: u32, _b: u32, _f: u32) -> i32 {
-    0
+pub extern "stdcall" fn UpdateLayeredWindow(h: u32, d: u32, p: u32, s: u32, sd: u32, sp: u32, k: u32, b: u32, f: u32) -> i32 {
+    crate::user2::update_layered(h, d, p, s, sd, sp, k, b, f)
 }
 
 #[unsafe(no_mangle)]

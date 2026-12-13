@@ -1072,7 +1072,14 @@ pub fn create(c: &Create) -> u16 {
     let framed = is_framed(style) || mdi_child;
     let edge = if c.exstyle & WS_EX_CLIENTEDGE != 0 { 0x8000_0000 } else { 0 };
     let nc = if mdi_child { 0 } else { style & (WS_BORDER | WS_DLGFRAME | WS_THICKFRAME | WS_VSCROLL | WS_HSCROLL | if child { WS_CAPTION } else { 0 }) | edge };
-    if child && wnd(parent).is_none() {
+    // A child's parent may be another process's window, as on Windows
+    // (Office's balloon controls live in Microsoft Agent's balloon): PM's
+    // windows are the system's.
+    let parent_pm = wnd(parent).map(|w| w.client).or_else(|| crate::foreign::pm(parent as u32));
+    if child && parent_pm.is_none() {
+        if crate::tracing() {
+            trace(format_args!("W32 CreateWindow: child of no window {parent:#x}"));
+        }
         return crate::fail(1406, 0); // ERROR_TLW_WITH_WSCHILD
     }
     let (sx, sy) = screen_size();
@@ -1110,7 +1117,7 @@ pub fn create(c: &Create) -> u16 {
         }
         (f, client)
     } else {
-        let pm_parent = if child { wnd(parent).map_or(0, |w| w.client) } else { HWND_DESKTOP };
+        let pm_parent = if child { parent_pm.unwrap_or(0) } else { HWND_DESKTOP };
         let ph = if child { client_height(pm_parent) } else { sy };
         let pmy = ph - y - cy;
         let behind = if child { HWND_BOTTOM } else { HWND_TOP };
@@ -1721,7 +1728,11 @@ fn parent_notify_click(h: u16, m: u16, lp: u32) {
 pub fn is_visible(h: u16) -> bool {
     let mut h = h;
     for _ in 0..64 {
-        let Some((style, parent)) = wnd(h).map(|w| (w.style, w.parent)) else { return false };
+        let Some((style, parent)) = wnd(h).map(|w| (w.style, w.parent)) else {
+            // Another process's window (a child's parent may be one): PM
+            // knows whether it and its parents show.
+            return crate::foreign::pm(h as u32).is_some_and(|p| unsafe { WinIsWindowVisible(p) } != 0);
+        };
         if style & WS_VISIBLE == 0 {
             return false;
         }
@@ -2316,8 +2327,25 @@ pub fn set_timer(h: u16, id: u32, ms: u32, proc_: u32) -> u32 {
     } else {
         id
     };
-    // PM's timer IDs: the window's, or one of the thread's.
-    let pm_id = if h == 0 { id & 0x7fff } else { id & 0x7fff };
+    // PM's timer IDs are 15 bits. A Windows ID that does not fit, or
+    // whose low bits another of the window's timers has, gets a free one
+    // (Microsoft Agent's are 0x10000000, 0x20000000...); WM_TIMER gives
+    // the program its own ID back.
+    let pm_id = match s.timers.iter().find(|x| x.hwnd == h && x.id == id) {
+        Some(x) => x.pm_id,
+        None => {
+            let taken = |p: u32| s.timers.iter().any(|x| x.hwnd == h && x.pm_id == p);
+            let p = id & 0x7fff;
+            if p != 0 && (h == 0 || p == id) && !taken(p) {
+                p
+            } else {
+                match (0x6000..0x7000u32).find(|&p| !taken(p)) {
+                    Some(p) => p,
+                    None => return 0,
+                }
+            }
+        }
+    };
     if unsafe { WinStartTimer(queue().hab, pm, pm_id, ms.max(1)) } == 0 {
         return 0;
     }

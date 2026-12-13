@@ -1839,8 +1839,26 @@ Getting it to start took these, each as Windows does it:
   process. AgentSvr ran out reading every font Office installs (15 MB
   BATANG.TTF among them).
 
-Word now starts with the Assistant's balloon up. Clippit's own window is
-not drawn yet and the balloon is empty.
+- UpdateLayeredWindow does what PM can: the window takes the position and
+  size, a window region of the source's visible pixels (ULW_COLORKEY:
+  every pixel but the key, a PALETTEINDEX key looked up in the source's
+  palette; ULW_ALPHA with per-pixel alpha: alpha not 0), and the source's
+  pixels; partial transparency is opaque. The region is set again only
+  when the shape changes. Agent draws every frame of Clippit this way and
+  drew nothing while the call failed.
+- A timer ID that does not fit PM's 15 bits, or that shares its low bits
+  with another of the window's timers, gets a free PM ID, and WM_TIMER
+  carries the program's own ID. Agent's frame timers are 0x10000000,
+  0x20000000, 0x40000000 and 0x80000000: all were PM timer 0, and the
+  animation stopped after its first frame.
+- A child window's parent may be another process's window: PM's windows
+  are the system's, so the child's PM parent is that window's client.
+  IsWindowVisible asks PM about such a parent. Word puts the balloon's
+  contents (MSOBALLOONCHILD and its option buttons) inside Agent's
+  balloon window (MSOBALLOON, from BLNMGR.DLL in AgentSvr).
+
+Word now starts with Clippit animating on his sheet of paper and the
+welcome balloon showing its text and options.
 
 ### Polite stubs
 
