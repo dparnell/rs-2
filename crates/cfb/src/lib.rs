@@ -1,6 +1,10 @@
-//! The compound file (OLE structured storage, [MS-CFB]) that holds a
-//! package: storages as a tree of streams and storages. Read only; a
-//! database written back is made fresh by `write`.
+//! The compound file (OLE structured storage, [MS-CFB]): Windows
+//! Installer packages, Office documents. Read whole into a tree of
+//! storages and streams; written back whole by `write`.
+
+#![cfg_attr(not(test), no_std)]
+
+extern crate alloc;
 
 use alloc::collections::BTreeMap;
 use alloc::string::String;
@@ -332,12 +336,12 @@ pub fn write(st: &Storage) -> Vec<u8> {
     }
     let minifat_start = place(&mf, &mut fat, &mut body);
     let nminifat = mf.len().div_ceil(SS) as u32;
-    // The directory: each storage's children as a degenerate tree (all
-    // right siblings), sorted as the format wants (length, then upper
-    // case).
+    // The directory: each storage's children as a balanced red-black tree,
+    // sorted as the format wants (length, then upper case).
     let mut left = vec![NOSTREAM; ents.len()];
     let mut right = vec![NOSTREAM; ents.len()];
     let mut child = vec![NOSTREAM; ents.len()];
+    let mut red = vec![false; ents.len()];
     for i in 0..ents.len() {
         let mut kids = ents[i].kids.clone();
         kids.sort_by(|&a, &b| {
@@ -349,13 +353,21 @@ pub fn write(st: &Storage) -> Vec<u8> {
                 ux.cmp(&uy)
             })
         });
-        if let Some(&f) = kids.first() {
-            child[i] = f as u32;
+        // Middle elements as roots: every leaf is at depth `full` or one
+        // below, and those below the complete levels are red.
+        let full = (usize::BITS - 1 - (kids.len() + 1).leading_zeros()) as usize;
+        fn build(kids: &[usize], depth: usize, full: usize, left: &mut [u32], right: &mut [u32], red: &mut [bool]) -> u32 {
+            if kids.is_empty() {
+                return NOSTREAM;
+            }
+            let m = kids.len() / 2;
+            let me = kids[m];
+            red[me] = depth >= full;
+            left[me] = build(&kids[..m], depth + 1, full, left, right, red);
+            right[me] = build(&kids[m + 1..], depth + 1, full, left, right, red);
+            me as u32
         }
-        for w in kids.windows(2) {
-            right[w[0]] = w[1] as u32;
-        }
-        let _ = &mut left;
+        child[i] = build(&kids, 0, full, &mut left, &mut right, &mut red);
     }
     let mut dir = Vec::new();
     for (i, e) in ents.iter().enumerate() {
@@ -366,7 +378,7 @@ pub fn write(st: &Storage) -> Vec<u8> {
         }
         d[64..66].copy_from_slice(&((units.len() as u16 + 1) * 2).to_le_bytes());
         d[66] = e.kind;
-        d[67] = 1; // black
+        d[67] = if red[i] { 0 } else { 1 };
         d[68..72].copy_from_slice(&left[i].to_le_bytes());
         d[72..76].copy_from_slice(&right[i].to_le_bytes());
         d[76..80].copy_from_slice(&child[i].to_le_bytes());
@@ -381,18 +393,24 @@ pub fn write(st: &Storage) -> Vec<u8> {
         dir.extend_from_slice(&d);
     }
     let dir_start = place(&dir, &mut fat, &mut body);
-    // The FAT covers itself: find n with fat.len() + n entries in n sectors.
+    // The FAT covers itself and the DIFAT sectors that list FAT sectors
+    // past the header's 109: find n FAT sectors holding everything.
+    let per = SS / 4;
+    let ndifat_for = |n: usize| n.saturating_sub(109).div_ceil(per - 1);
     let mut nfat = 1usize;
-    while (fat.len() + nfat).div_ceil(SS / 4) > nfat {
+    while (fat.len() + nfat + ndifat_for(nfat)).div_ceil(per) > nfat {
         nfat += 1;
     }
+    let ndifat = ndifat_for(nfat);
     let fat_first = fat.len() as u32;
     for _ in 0..nfat {
         fat.push(0xFFFF_FFFD);
     }
-    fat.resize(nfat * SS / 4, FREE);
-    // DIFAT beyond 109 FAT sectors is not written (packages are small).
-    assert!(nfat <= 109, "compound file too large");
+    let difat_first = fat.len() as u32;
+    for _ in 0..ndifat {
+        fat.push(0xFFFF_FFFC);
+    }
+    fat.resize(nfat * per, FREE);
     let mut out = vec![0u8; SS];
     out[..8].copy_from_slice(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]);
     out[24..26].copy_from_slice(&0x3Eu16.to_le_bytes());
@@ -405,7 +423,8 @@ pub fn write(st: &Storage) -> Vec<u8> {
     out[56..60].copy_from_slice(&4096u32.to_le_bytes());
     out[60..64].copy_from_slice(&minifat_start.to_le_bytes());
     out[64..68].copy_from_slice(&nminifat.to_le_bytes());
-    out[68..72].copy_from_slice(&END.to_le_bytes());
+    out[68..72].copy_from_slice(&(if ndifat > 0 { difat_first } else { END }).to_le_bytes());
+    out[72..76].copy_from_slice(&(ndifat as u32).to_le_bytes());
     for i in 0..109 {
         let v = if i < nfat { fat_first + i as u32 } else { FREE };
         out[76 + 4 * i..80 + 4 * i].copy_from_slice(&v.to_le_bytes());
@@ -414,5 +433,80 @@ pub fn write(st: &Storage) -> Vec<u8> {
     for v in &fat {
         out.extend_from_slice(&v.to_le_bytes());
     }
+    // The DIFAT sectors (they follow the FAT): 127 FAT sector numbers
+    // each, then the next one's.
+    let mut rest = (109..nfat).map(|i| fat_first + i as u32);
+    for k in 0..ndifat {
+        for _ in 0..per - 1 {
+            out.extend_from_slice(&rest.next().unwrap_or(FREE).to_le_bytes());
+        }
+        let next = if k + 1 < ndifat { difat_first + k as u32 + 1 } else { END };
+        out.extend_from_slice(&next.to_le_bytes());
+    }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tree() -> Storage {
+        let mut st = Storage::default();
+        st.clsid = [7; 16];
+        for i in 0..40 {
+            st.streams.insert(alloc::format!("s{i}"), vec![i as u8; i * 300]);
+        }
+        let mut sub = Storage::default();
+        sub.streams.insert(String::from("\u{1}CompObj"), vec![1, 2, 3]);
+        sub.clsid = [9; 16];
+        st.storages.insert(String::from("ObjectPool"), sub);
+        st
+    }
+
+    #[test]
+    fn round_trip() {
+        let st = tree();
+        let back = read(&write(&st)).expect("readable");
+        assert_eq!(back.clsid, st.clsid);
+        assert_eq!(back.streams, st.streams);
+        assert_eq!(back.storages["ObjectPool"].streams, st.storages["ObjectPool"].streams);
+        assert_eq!(back.storages["ObjectPool"].clsid, [9; 16]);
+    }
+
+    /// Every path from a storage's tree root to a missing child passes the
+    /// same number of black nodes, and no red node has a red child.
+    #[test]
+    fn red_black() {
+        let d = write(&tree());
+        let dir_start = u32_at(&d, 48) as usize;
+        let ent = |i: u32| {
+            // The directory is contiguous in what `write` makes.
+            let o = 512 + dir_start * 512 + i as usize * 128;
+            (d[o + 67], u32_at(&d, o + 68), u32_at(&d, o + 72))
+        };
+        fn walk(ent: &dyn Fn(u32) -> (u8, u32, u32), n: u32, parent_red: bool) -> usize {
+            if n == NOSTREAM {
+                return 1;
+            }
+            let (color, l, r) = ent(n);
+            let is_red = color == 0;
+            assert!(!(is_red && parent_red), "red under red");
+            let (a, b) = (walk(ent, l, is_red), walk(ent, r, is_red));
+            assert_eq!(a, b, "black heights");
+            a + !is_red as usize
+        }
+        let root_child = u32_at(&d, 512 + dir_start * 512 + 76);
+        walk(&ent, root_child, false);
+    }
+
+    /// More than 109 FAT sectors: DIFAT sectors list the rest.
+    #[test]
+    fn difat() {
+        let mut st = Storage::default();
+        st.streams.insert(String::from("big"), (0..9_000_000u32).map(|i| (i * 7 + i / 513) as u8).collect());
+        let d = write(&st);
+        assert!(u32_at(&d, 72) > 0, "DIFAT sectors");
+        let back = read(&d).expect("readable");
+        assert_eq!(back.streams["big"], st.streams["big"]);
+    }
 }

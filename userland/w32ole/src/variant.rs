@@ -20,6 +20,7 @@ pub const VT_ERROR: u16 = 10;
 pub const VT_BOOL: u16 = 11;
 pub const VT_VARIANT: u16 = 12;
 pub const VT_UNKNOWN: u16 = 13;
+pub const VT_DECIMAL: u16 = 14;
 pub const VT_I1: u16 = 16;
 pub const VT_UI1: u16 = 17;
 pub const VT_UI2: u16 = 18;
@@ -204,6 +205,8 @@ enum Val {
     Int(i128),
     Float(f64),
     Cy(i64),
+    /// A DECIMAL: its signed 96-bit mantissa and scale (0..=28).
+    Dec(i128, u8),
     Bool(bool),
     Str(Vec<u16>),
     Object(u32),
@@ -225,6 +228,14 @@ fn read(v: &Variant) -> Result<Val, u32> {
         VT_R4 => Val::Float(f32::from_bits(x as u32) as f64),
         VT_R8 | VT_DATE => Val::Float(f64::from_bits(x)),
         VT_CY => Val::Cy(x as i64),
+        VT_DECIMAL => {
+            let m = (((v.r[1] as u32 | (v.r[2] as u32) << 16) as i128) << 64) | x as i128;
+            let scale = (v.r[0] & 0xff) as u8;
+            if scale > 28 {
+                return Err(E_INVALIDARG);
+            }
+            Val::Dec(if v.r[0] & 0x8000 != 0 { -m } else { m }, scale)
+        }
         VT_BOOL => Val::Bool(x as u16 != 0),
         VT_BSTR => Val::Str(unsafe { bstr::chars(v.ptr() as *const u16) }.to_vec()),
         VT_DISPATCH | VT_UNKNOWN => Val::Object(v.ptr()),
@@ -274,6 +285,7 @@ fn to_string(v: &Val) -> Result<Vec<u16>, u32> {
             let s = alloc::format!("{}", *c as f64 / 10000.0);
             wide(&s)
         }
+        Val::Dec(m, sc) => wide(&dec_string(*m, *sc)),
         Val::Bool(b) => wide(if *b { "True" } else { "False" }),
         Val::Str(s) => s.clone(),
         Val::Null | Val::Object(_) => return Err(DISP_E_TYPEMISMATCH),
@@ -287,6 +299,10 @@ fn to_number(v: &Val) -> Result<Val, u32> {
         Val::Int(i) => Val::Int(*i),
         Val::Float(f) => Val::Float(*f),
         Val::Cy(c) => Val::Float(*c as f64 / 10000.0),
+        Val::Dec(m, sc) => {
+            let p = 10i128.pow(*sc as u32);
+            if m % p == 0 { Val::Int(m / p) } else { Val::Float(*m as f64 / p as f64) }
+        }
         Val::Bool(b) => Val::Int(if *b { -1 } else { 0 }),
         Val::Str(s) => {
             if let Some(a) = ascii(s) {
@@ -327,6 +343,88 @@ fn to_float(v: &Val) -> Result<f64, u32> {
     })
 }
 
+/// The largest DECIMAL mantissa (96 bits).
+const DEC_MAX: i128 = (1 << 96) - 1;
+
+/// A DECIMAL's digits with its point.
+fn dec_string(m: i128, sc: u8) -> alloc::string::String {
+    let mut d = alloc::format!("{}", m.unsigned_abs());
+    let sc = sc as usize;
+    if sc > 0 {
+        while d.len() <= sc {
+            d.insert(0, '0');
+        }
+        d.insert(d.len() - sc, '.');
+    }
+    if m < 0 {
+        d.insert(0, '-');
+    }
+    d
+}
+
+/// A decimal number's text exactly ("-12.50", "3", "1e3" by way of a
+/// double) as a mantissa and scale.
+fn dec_parse(t: &str) -> Option<(i128, u8)> {
+    let t = t.trim();
+    let (neg, t) = match t.strip_prefix('-') {
+        Some(r) => (true, r),
+        None => (false, t.strip_prefix('+').unwrap_or(t)),
+    };
+    if t.is_empty() || t.contains(['e', 'E']) {
+        let f: f64 = t.parse().ok()?;
+        return dec_from_f64(if neg { -f } else { f });
+    }
+    let (int, frac) = t.split_once('.').unwrap_or((t, ""));
+    if !(int.bytes().all(|c| c.is_ascii_digit()) && frac.bytes().all(|c| c.is_ascii_digit())) || (int.is_empty() && frac.is_empty()) {
+        return None;
+    }
+    let frac = &frac[..frac.len().min(28)];
+    let mut m: i128 = 0;
+    for c in int.bytes().chain(frac.bytes()) {
+        m = m.checked_mul(10)?.checked_add((c - b'0') as i128)?;
+        if m > DEC_MAX {
+            return None;
+        }
+    }
+    Some((if neg { -m } else { m }, frac.len() as u8))
+}
+
+/// A double as a DECIMAL: its shortest exact text.
+fn dec_from_f64(f: f64) -> Option<(i128, u8)> {
+    if !f.is_finite() {
+        return None;
+    }
+    let s = alloc::format!("{f}");
+    if s.contains(['e', 'E']) {
+        return None;
+    }
+    dec_parse(&s)
+}
+
+fn to_dec(v: &Val) -> Result<(i128, u8), u32> {
+    let d = match v {
+        Val::Dec(m, sc) => Some((*m, *sc)),
+        Val::Cy(c) => Some((*c as i128, 4)),
+        Val::Str(s) => {
+            let a = ascii(s).ok_or(DISP_E_TYPEMISMATCH)?;
+            let t = core::str::from_utf8(&a).map_err(|_| DISP_E_TYPEMISMATCH)?;
+            match dec_parse(t) {
+                Some(d) => Some(d),
+                None => return to_dec(&to_number(v)?),
+            }
+        }
+        _ => match to_number(v)? {
+            Val::Int(i) => Some((i, 0)),
+            Val::Float(f) => dec_from_f64(f),
+            _ => None,
+        },
+    };
+    match d {
+        Some((m, sc)) if m.abs() <= DEC_MAX => Ok((m, sc)),
+        _ => Err(DISP_E_OVERFLOW),
+    }
+}
+
 /// Convert `v` to type `vt`: the new variant (owning what it holds).
 fn convert(v: &Val, vt: u16) -> Result<Variant, u32> {
     let mut out = Variant { vt, r: [0; 3], val: 0 };
@@ -357,6 +455,13 @@ fn convert(v: &Val, vt: u16) -> Result<Variant, u32> {
                 round_even(f) as i64 as u64
             }
         },
+        VT_DECIMAL => {
+            let (m, sc) = to_dec(v)?;
+            let neg = m < 0;
+            let a = m.unsigned_abs();
+            out.r = [sc as u16 | if neg { 0x8000 } else { 0 }, (a >> 64) as u16, (a >> 80) as u16];
+            a as u64
+        }
         VT_BOOL => {
             let b = match v {
                 Val::Bool(b) => *b,
@@ -497,10 +602,28 @@ unsafe fn var_from(src: Variant, vt: u16, out: *mut u8, size: usize) -> u32 {
     let mut d = Variant { vt: VT_EMPTY, r: [0; 3], val: 0 };
     let r = unsafe { change_type(&mut d, &src, vt) };
     if r == S_OK {
-        // The value moves to `out` (a BSTR with it: not cleared here).
-        unsafe { core::ptr::copy_nonoverlapping(&d.val as *const u64 as *const u8, out, size) };
+        if vt == VT_DECIMAL {
+            // A DECIMAL is the whole variant, its first word reserved.
+            unsafe {
+                core::ptr::copy_nonoverlapping(&d as *const Variant as *const u8, out, 16);
+                *(out as *mut u16) = 0;
+            }
+        } else {
+            // The value moves to `out` (a BSTR with it: not cleared here).
+            unsafe { core::ptr::copy_nonoverlapping(&d.val as *const u64 as *const u8, out, size) };
+        }
     }
     r
+}
+
+/// A DECIMAL at `p` as a variant.
+unsafe fn dec_variant(p: *const u8) -> Variant {
+    let mut v = Variant { vt: VT_EMPTY, r: [0; 3], val: 0 };
+    if !p.is_null() {
+        unsafe { core::ptr::copy_nonoverlapping(p, &mut v as *mut Variant as *mut u8, 16) };
+        v.vt = VT_DECIMAL;
+    }
+    v
 }
 
 /// A string's value as `vt` (the string copied into a BSTR first).
@@ -917,4 +1040,845 @@ pub unsafe extern "stdcall" fn VarUI1FromDisp(d: u32, _lcid: u32, out: *mut u8) 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn VarUI1FromBool(x: u32, out: *mut u8) -> u32 {
     unsafe { var_from(Variant { vt: VT_BOOL, r: [0; 3], val: x as u16 as u64 }, VT_UI1, out, 1) }
+}
+
+// ---- The conversions to and from VT_I1, VT_UI2, VT_UI4 and VT_DECIMAL
+// (OLEAUT32 2.20's numbers 190-282; Jet 4 and OLE DB import them).
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarDecFromUI1(x: u32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_UI1, r: [0; 3], val: x as u8 as u64 }, VT_DECIMAL, out, 16) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarDecFromI2(x: i32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_I2, r: [0; 3], val: x as u16 as u64 }, VT_DECIMAL, out, 16) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarDecFromI4(x: i32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_I4, r: [0; 3], val: x as u32 as u64 }, VT_DECIMAL, out, 16) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarDecFromR4(x: f32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_R4, r: [0; 3], val: x.to_bits() as u64 }, VT_DECIMAL, out, 16) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarDecFromR8(x: f64, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_R8, r: [0; 3], val: x.to_bits() }, VT_DECIMAL, out, 16) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarDecFromDate(x: f64, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_DATE, r: [0; 3], val: x.to_bits() }, VT_DECIMAL, out, 16) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarDecFromCy(x: i64, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_CY, r: [0; 3], val: x as u64 }, VT_DECIMAL, out, 16) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarDecFromStr(s: *const u16, _lcid: u32, _flags: u32, out: *mut u8) -> u32 {
+    unsafe { var_from_str(s, VT_DECIMAL, out, 16) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarDecFromDisp(d: u32, _lcid: u32, out: *mut u8) -> u32 {
+    unsafe { var_from_disp(d, VT_DECIMAL, out, 16) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarDecFromBool(x: i32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_BOOL, r: [0; 3], val: x as u16 as u64 }, VT_DECIMAL, out, 16) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarI2FromI1(x: i32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_I1, r: [0; 3], val: x as u8 as u64 }, VT_I2, out, 2) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarI2FromUI2(x: u32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_UI2, r: [0; 3], val: x as u16 as u64 }, VT_I2, out, 2) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarI2FromUI4(x: u32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_UI4, r: [0; 3], val: x as u64 }, VT_I2, out, 2) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarI2FromDec(x: *const u8, out: *mut u8) -> u32 {
+    unsafe { var_from(dec_variant(x), VT_I2, out, 2) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarI4FromI1(x: i32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_I1, r: [0; 3], val: x as u8 as u64 }, VT_I4, out, 4) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarI4FromUI2(x: u32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_UI2, r: [0; 3], val: x as u16 as u64 }, VT_I4, out, 4) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarI4FromUI4(x: u32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_UI4, r: [0; 3], val: x as u64 }, VT_I4, out, 4) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarI4FromDec(x: *const u8, out: *mut u8) -> u32 {
+    unsafe { var_from(dec_variant(x), VT_I4, out, 4) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarR4FromI1(x: i32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_I1, r: [0; 3], val: x as u8 as u64 }, VT_R4, out, 4) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarR4FromUI2(x: u32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_UI2, r: [0; 3], val: x as u16 as u64 }, VT_R4, out, 4) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarR4FromUI4(x: u32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_UI4, r: [0; 3], val: x as u64 }, VT_R4, out, 4) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarR4FromDec(x: *const u8, out: *mut u8) -> u32 {
+    unsafe { var_from(dec_variant(x), VT_R4, out, 4) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarR8FromI1(x: i32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_I1, r: [0; 3], val: x as u8 as u64 }, VT_R8, out, 8) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarR8FromUI2(x: u32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_UI2, r: [0; 3], val: x as u16 as u64 }, VT_R8, out, 8) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarR8FromUI4(x: u32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_UI4, r: [0; 3], val: x as u64 }, VT_R8, out, 8) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarR8FromDec(x: *const u8, out: *mut u8) -> u32 {
+    unsafe { var_from(dec_variant(x), VT_R8, out, 8) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarDateFromI1(x: i32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_I1, r: [0; 3], val: x as u8 as u64 }, VT_DATE, out, 8) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarDateFromUI2(x: u32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_UI2, r: [0; 3], val: x as u16 as u64 }, VT_DATE, out, 8) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarDateFromUI4(x: u32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_UI4, r: [0; 3], val: x as u64 }, VT_DATE, out, 8) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarDateFromDec(x: *const u8, out: *mut u8) -> u32 {
+    unsafe { var_from(dec_variant(x), VT_DATE, out, 8) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarCyFromI1(x: i32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_I1, r: [0; 3], val: x as u8 as u64 }, VT_CY, out, 8) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarCyFromUI2(x: u32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_UI2, r: [0; 3], val: x as u16 as u64 }, VT_CY, out, 8) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarCyFromUI4(x: u32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_UI4, r: [0; 3], val: x as u64 }, VT_CY, out, 8) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarCyFromDec(x: *const u8, out: *mut u8) -> u32 {
+    unsafe { var_from(dec_variant(x), VT_CY, out, 8) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarBstrFromI1(x: i32, _lcid: u32, _flags: u32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_I1, r: [0; 3], val: x as u8 as u64 }, VT_BSTR, out, 4) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarBstrFromUI2(x: u32, _lcid: u32, _flags: u32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_UI2, r: [0; 3], val: x as u16 as u64 }, VT_BSTR, out, 4) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarBstrFromUI4(x: u32, _lcid: u32, _flags: u32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_UI4, r: [0; 3], val: x as u64 }, VT_BSTR, out, 4) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarBstrFromDec(x: *const u8, _lcid: u32, _flags: u32, out: *mut u8) -> u32 {
+    unsafe { var_from(dec_variant(x), VT_BSTR, out, 4) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarBoolFromI1(x: i32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_I1, r: [0; 3], val: x as u8 as u64 }, VT_BOOL, out, 2) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarBoolFromUI2(x: u32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_UI2, r: [0; 3], val: x as u16 as u64 }, VT_BOOL, out, 2) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarBoolFromUI4(x: u32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_UI4, r: [0; 3], val: x as u64 }, VT_BOOL, out, 2) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarBoolFromDec(x: *const u8, out: *mut u8) -> u32 {
+    unsafe { var_from(dec_variant(x), VT_BOOL, out, 2) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarUI1FromI1(x: i32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_I1, r: [0; 3], val: x as u8 as u64 }, VT_UI1, out, 1) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarUI1FromUI2(x: u32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_UI2, r: [0; 3], val: x as u16 as u64 }, VT_UI1, out, 1) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarUI1FromUI4(x: u32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_UI4, r: [0; 3], val: x as u64 }, VT_UI1, out, 1) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarUI1FromDec(x: *const u8, out: *mut u8) -> u32 {
+    unsafe { var_from(dec_variant(x), VT_UI1, out, 1) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarDecFromI1(x: i32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_I1, r: [0; 3], val: x as u8 as u64 }, VT_DECIMAL, out, 16) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarDecFromUI2(x: u32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_UI2, r: [0; 3], val: x as u16 as u64 }, VT_DECIMAL, out, 16) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarDecFromUI4(x: u32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_UI4, r: [0; 3], val: x as u64 }, VT_DECIMAL, out, 16) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarI1FromUI1(x: u32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_UI1, r: [0; 3], val: x as u8 as u64 }, VT_I1, out, 1) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarI1FromI2(x: i32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_I2, r: [0; 3], val: x as u16 as u64 }, VT_I1, out, 1) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarI1FromI4(x: i32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_I4, r: [0; 3], val: x as u32 as u64 }, VT_I1, out, 1) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarI1FromR4(x: f32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_R4, r: [0; 3], val: x.to_bits() as u64 }, VT_I1, out, 1) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarI1FromR8(x: f64, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_R8, r: [0; 3], val: x.to_bits() }, VT_I1, out, 1) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarI1FromDate(x: f64, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_DATE, r: [0; 3], val: x.to_bits() }, VT_I1, out, 1) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarI1FromCy(x: i64, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_CY, r: [0; 3], val: x as u64 }, VT_I1, out, 1) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarI1FromStr(s: *const u16, _lcid: u32, _flags: u32, out: *mut u8) -> u32 {
+    unsafe { var_from_str(s, VT_I1, out, 1) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarI1FromDisp(d: u32, _lcid: u32, out: *mut u8) -> u32 {
+    unsafe { var_from_disp(d, VT_I1, out, 1) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarI1FromBool(x: i32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_BOOL, r: [0; 3], val: x as u16 as u64 }, VT_I1, out, 1) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarI1FromUI2(x: u32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_UI2, r: [0; 3], val: x as u16 as u64 }, VT_I1, out, 1) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarI1FromUI4(x: u32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_UI4, r: [0; 3], val: x as u64 }, VT_I1, out, 1) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarI1FromDec(x: *const u8, out: *mut u8) -> u32 {
+    unsafe { var_from(dec_variant(x), VT_I1, out, 1) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarUI2FromUI1(x: u32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_UI1, r: [0; 3], val: x as u8 as u64 }, VT_UI2, out, 2) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarUI2FromI2(x: i32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_I2, r: [0; 3], val: x as u16 as u64 }, VT_UI2, out, 2) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarUI2FromI4(x: i32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_I4, r: [0; 3], val: x as u32 as u64 }, VT_UI2, out, 2) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarUI2FromR4(x: f32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_R4, r: [0; 3], val: x.to_bits() as u64 }, VT_UI2, out, 2) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarUI2FromR8(x: f64, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_R8, r: [0; 3], val: x.to_bits() }, VT_UI2, out, 2) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarUI2FromDate(x: f64, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_DATE, r: [0; 3], val: x.to_bits() }, VT_UI2, out, 2) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarUI2FromCy(x: i64, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_CY, r: [0; 3], val: x as u64 }, VT_UI2, out, 2) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarUI2FromStr(s: *const u16, _lcid: u32, _flags: u32, out: *mut u8) -> u32 {
+    unsafe { var_from_str(s, VT_UI2, out, 2) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarUI2FromDisp(d: u32, _lcid: u32, out: *mut u8) -> u32 {
+    unsafe { var_from_disp(d, VT_UI2, out, 2) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarUI2FromBool(x: i32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_BOOL, r: [0; 3], val: x as u16 as u64 }, VT_UI2, out, 2) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarUI2FromI1(x: i32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_I1, r: [0; 3], val: x as u8 as u64 }, VT_UI2, out, 2) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarUI2FromUI4(x: u32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_UI4, r: [0; 3], val: x as u64 }, VT_UI2, out, 2) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarUI2FromDec(x: *const u8, out: *mut u8) -> u32 {
+    unsafe { var_from(dec_variant(x), VT_UI2, out, 2) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarUI4FromUI1(x: u32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_UI1, r: [0; 3], val: x as u8 as u64 }, VT_UI4, out, 4) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarUI4FromI2(x: i32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_I2, r: [0; 3], val: x as u16 as u64 }, VT_UI4, out, 4) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarUI4FromI4(x: i32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_I4, r: [0; 3], val: x as u32 as u64 }, VT_UI4, out, 4) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarUI4FromR4(x: f32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_R4, r: [0; 3], val: x.to_bits() as u64 }, VT_UI4, out, 4) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarUI4FromR8(x: f64, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_R8, r: [0; 3], val: x.to_bits() }, VT_UI4, out, 4) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarUI4FromDate(x: f64, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_DATE, r: [0; 3], val: x.to_bits() }, VT_UI4, out, 4) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarUI4FromCy(x: i64, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_CY, r: [0; 3], val: x as u64 }, VT_UI4, out, 4) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarUI4FromDisp(d: u32, _lcid: u32, out: *mut u8) -> u32 {
+    unsafe { var_from_disp(d, VT_UI4, out, 4) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarUI4FromBool(x: i32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_BOOL, r: [0; 3], val: x as u16 as u64 }, VT_UI4, out, 4) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarUI4FromI1(x: i32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_I1, r: [0; 3], val: x as u8 as u64 }, VT_UI4, out, 4) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarUI4FromUI2(x: u32, out: *mut u8) -> u32 {
+    unsafe { var_from(Variant { vt: VT_UI2, r: [0; 3], val: x as u16 as u64 }, VT_UI4, out, 4) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarUI4FromDec(x: *const u8, out: *mut u8) -> u32 {
+    unsafe { var_from(dec_variant(x), VT_UI4, out, 4) }
+}
+
+/// ClearCustData: a CUSTDATA's items (GUID and VARIANT each) cleared and
+/// freed.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn ClearCustData(cd: *mut [u32; 2]) {
+    if cd.is_null() {
+        return;
+    }
+    let [n, items] = unsafe { *cd };
+    if items != 0 {
+        for i in 0..n {
+            unsafe { VariantClear((items + i * 32 + 16) as *mut Variant) };
+        }
+        crate::com::CoTaskMemFree(items as *mut u8);
+    }
+    unsafe { *cd = [0, 0] };
+}
+
+// ---- The NDR user-marshal routines MIDL proxies call. BSTRs: an aligned
+// header (characters, bytes or 0xffffffff for NULL, characters again)
+// and the characters. VARIANTs and SAFEARRAYs go between processes by
+// rs2's own proxies (wire.rs); a MIDL proxy's call with one raises
+// RPC_S_CANNOT_SUPPORT.
+
+const RPC_S_CANNOT_SUPPORT: u32 = 1764;
+
+unsafe extern "stdcall" {
+    #[link_name = "W32KERN.RaiseException"]
+    fn RaiseException(code: u32, flags: u32, n: u32, args: *const u32);
+}
+
+fn align4(n: u32) -> u32 {
+    (n + 3) & !3
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn BSTR_UserSize(_flags: *mut u32, start: u32, b: *const *mut u16) -> u32 {
+    let bytes = if b.is_null() || unsafe { *b }.is_null() { 0 } else { unsafe { bstr::byte_len(*b) } };
+    align4(start) + 12 + (bytes + 1) / 2 * 2
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn BSTR_UserMarshal(_flags: *mut u32, buf: *mut u8, b: *const *mut u16) -> *mut u8 {
+    let p = align4(buf as u32) as *mut u8;
+    let s = if b.is_null() { core::ptr::null_mut() } else { unsafe { *b } };
+    let bytes = if s.is_null() { 0 } else { unsafe { bstr::byte_len(s) } };
+    let chars = (bytes + 1) / 2;
+    unsafe {
+        let h = p as *mut u32;
+        *h = chars;
+        *h.add(1) = if s.is_null() { u32::MAX } else { bytes };
+        *h.add(2) = chars;
+        if !s.is_null() {
+            core::ptr::copy_nonoverlapping(s as *const u8, p.add(12), chars as usize * 2);
+        }
+        p.add(12 + chars as usize * 2)
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn BSTR_UserUnmarshal(_flags: *mut u32, buf: *mut u8, b: *mut *mut u16) -> *mut u8 {
+    let p = align4(buf as u32) as *mut u8;
+    unsafe {
+        let h = p as *const u32;
+        let chars = *h.add(2);
+        let bytes = *h.add(1);
+        if !b.is_null() {
+            if !(*b).is_null() {
+                bstr::SysFreeString(*b);
+            }
+            *b = if bytes == u32::MAX { core::ptr::null_mut() } else { bstr::alloc_bytes(p.add(12), bytes) };
+        }
+        p.add(12 + chars as usize * 2)
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn BSTR_UserFree(_flags: *mut u32, b: *mut *mut u16) {
+    if !b.is_null() && !unsafe { *b }.is_null() {
+        unsafe {
+            bstr::SysFreeString(*b);
+            *b = core::ptr::null_mut();
+        }
+    }
+}
+
+fn cannot_marshal() -> ! {
+    unsafe { RaiseException(RPC_S_CANNOT_SUPPORT, 1, 0, core::ptr::null()) };
+    loop {}
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn VARIANT_UserSize(_flags: *mut u32, _start: u32, _v: *const Variant) -> u32 {
+    cannot_marshal()
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn VARIANT_UserMarshal(_flags: *mut u32, _buf: *mut u8, _v: *const Variant) -> *mut u8 {
+    cannot_marshal()
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn VARIANT_UserUnmarshal(_flags: *mut u32, _buf: *mut u8, _v: *mut Variant) -> *mut u8 {
+    cannot_marshal()
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VARIANT_UserFree(_flags: *mut u32, v: *mut Variant) {
+    unsafe { VariantClear(v) };
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn LPSAFEARRAY_UserSize(_flags: *mut u32, _start: u32, _a: *const u32) -> u32 {
+    cannot_marshal()
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn LPSAFEARRAY_UserMarshal(_flags: *mut u32, _buf: *mut u8, _a: *const u32) -> *mut u8 {
+    cannot_marshal()
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn LPSAFEARRAY_UserUnmarshal(_flags: *mut u32, _buf: *mut u8, _a: *mut u32) -> *mut u8 {
+    cannot_marshal()
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn LPSAFEARRAY_UserFree(_flags: *mut u32, a: *mut *mut safearray::SafeArray) {
+    if !a.is_null() && !unsafe { *a }.is_null() {
+        unsafe {
+            safearray::SafeArrayDestroy(*a);
+            *a = core::ptr::null_mut();
+        }
+    }
+}
+
+// ---- VarParseNumFromStr and VarNumFromParseNum: a number's text as
+// digits and a power of ten (NUMPARSE), then as the smallest type
+// allowed that holds it.
+
+const NUMPRS_LEADING_WHITE: u32 = 0x1;
+const NUMPRS_TRAILING_WHITE: u32 = 0x2;
+const NUMPRS_LEADING_PLUS: u32 = 0x4;
+const NUMPRS_LEADING_MINUS: u32 = 0x10;
+const NUMPRS_HEX_OCT: u32 = 0x40;
+const NUMPRS_DECIMAL: u32 = 0x100;
+const NUMPRS_THOUSANDS: u32 = 0x200;
+const NUMPRS_EXPONENT: u32 = 0x800;
+const NUMPRS_USE_ALL: u32 = 0x1000;
+const NUMPRS_NEG: u32 = 0x1_0000;
+const NUMPRS_INEXACT: u32 = 0x2_0000;
+
+/// NUMPARSE.
+#[repr(C)]
+pub struct NumParse {
+    c_dig: i32,
+    in_flags: u32,
+    out_flags: u32,
+    cch_used: i32,
+    base_shift: i32,
+    pwr10: i32,
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarParseNumFromStr(s: *const u16, _lcid: u32, _flags: u32, np: *mut NumParse, dig: *mut u8) -> u32 {
+    if s.is_null() || np.is_null() || dig.is_null() {
+        return E_INVALIDARG;
+    }
+    let np = unsafe { &mut *np };
+    let text: &[u16] = unsafe {
+        let mut n = 0;
+        while *s.add(n) != 0 {
+            n += 1;
+        }
+        core::slice::from_raw_parts(s, n)
+    };
+    let fl = np.in_flags;
+    let max = np.c_dig.max(0) as usize;
+    let (mut out, mut i, mut n, mut pwr, mut shift) = (0u32, 0usize, 0usize, 0i32, 0i32);
+    let at = |i: usize| text.get(i).copied().unwrap_or(0);
+    let white = |c: u16| c == b' ' as u16 || c == 9;
+    if fl & NUMPRS_LEADING_WHITE != 0 && white(at(i)) {
+        out |= NUMPRS_LEADING_WHITE;
+        while white(at(i)) {
+            i += 1;
+        }
+    }
+    if fl & NUMPRS_LEADING_PLUS != 0 && at(i) == b'+' as u16 {
+        out |= NUMPRS_LEADING_PLUS;
+        i += 1;
+    } else if fl & NUMPRS_LEADING_MINUS != 0 && at(i) == b'-' as u16 {
+        out |= NUMPRS_LEADING_MINUS | NUMPRS_NEG;
+        i += 1;
+    }
+    let mut any = false;
+    let push = |d: u8, frac: bool, n: &mut usize, pwr: &mut i32, out: &mut u32| {
+        if *n == 0 && d == 0 && shift == 0 {
+            if frac {
+                *pwr -= 1;
+            }
+            return;
+        }
+        if *n < max {
+            unsafe { *dig.add(*n) = d };
+            *n += 1;
+            if frac {
+                *pwr -= 1;
+            }
+        } else {
+            *out |= NUMPRS_INEXACT;
+            if !frac {
+                *pwr += 1;
+            }
+        }
+    };
+    if fl & NUMPRS_HEX_OCT != 0 && at(i) == b'&' as u16 && matches!(at(i + 1) | 0x20, 0x68 | 0x6f) {
+        shift = if at(i + 1) | 0x20 == 0x68 { 4 } else { 3 };
+        out |= NUMPRS_HEX_OCT;
+        i += 2;
+        loop {
+            let c = at(i);
+            let d = match c {
+                0x30..=0x37 => c - 0x30,
+                0x38..=0x39 if shift == 4 => c - 0x30,
+                _ if shift == 4 && (0x61..=0x66).contains(&(c | 0x20)) => (c | 0x20) - 0x61 + 10,
+                _ => break,
+            } as u8;
+            any = true;
+            if !(n == 0 && d == 0) && n < max {
+                unsafe { *dig.add(n) = d };
+                n += 1;
+            }
+            i += 1;
+        }
+    } else {
+        loop {
+            let c = at(i);
+            if (0x30..=0x39).contains(&c) {
+                any = true;
+                push((c - 0x30) as u8, false, &mut n, &mut pwr, &mut out);
+            } else if c == b',' as u16 && fl & NUMPRS_THOUSANDS != 0 && any {
+                out |= NUMPRS_THOUSANDS;
+            } else {
+                break;
+            }
+            i += 1;
+        }
+        if fl & NUMPRS_DECIMAL != 0 && at(i) == b'.' as u16 {
+            out |= NUMPRS_DECIMAL;
+            i += 1;
+            while (0x30..=0x39).contains(&at(i)) {
+                any = true;
+                push((at(i) - 0x30) as u8, true, &mut n, &mut pwr, &mut out);
+                i += 1;
+            }
+        }
+        if any && fl & NUMPRS_EXPONENT != 0 && at(i) | 0x20 == b'e' as u16 {
+            let mut j = i + 1;
+            let neg = at(j) == b'-' as u16;
+            if neg || at(j) == b'+' as u16 {
+                j += 1;
+            }
+            if (0x30..=0x39).contains(&at(j)) {
+                let mut e = 0i32;
+                while (0x30..=0x39).contains(&at(j)) {
+                    e = (e * 10 + (at(j) - 0x30) as i32).min(100_000);
+                    j += 1;
+                }
+                pwr += if neg { -e } else { e };
+                out |= NUMPRS_EXPONENT;
+                i = j;
+            }
+        }
+    }
+    if !any {
+        return DISP_E_TYPEMISMATCH;
+    }
+    // Trailing zeros of the digits go into the power.
+    while shift == 0 && n > 1 && unsafe { *dig.add(n - 1) } == 0 {
+        n -= 1;
+        pwr += 1;
+    }
+    if fl & NUMPRS_TRAILING_WHITE != 0 && white(at(i)) {
+        out |= NUMPRS_TRAILING_WHITE;
+        while white(at(i)) {
+            i += 1;
+        }
+    }
+    if fl & NUMPRS_USE_ALL != 0 && i < text.len() {
+        return DISP_E_TYPEMISMATCH;
+    }
+    np.c_dig = n as i32;
+    np.out_flags = out;
+    np.cch_used = i as i32;
+    np.base_shift = shift;
+    np.pwr10 = pwr;
+    S_OK
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VarNumFromParseNum(np: *const NumParse, dig: *const u8, bits: u32, out: *mut Variant) -> u32 {
+    if np.is_null() || dig.is_null() || out.is_null() {
+        return E_INVALIDARG;
+    }
+    let np = unsafe { &*np };
+    let digits = unsafe { core::slice::from_raw_parts(dig, np.c_dig.max(0) as usize) };
+    let neg = np.out_flags & NUMPRS_NEG != 0;
+    let base: i128 = if np.base_shift > 0 { 1 << np.base_shift } else { 10 };
+    let mut m: i128 = 0;
+    let mut big = false;
+    for &d in digits {
+        match m.checked_mul(base).and_then(|v| v.checked_add(d as i128)) {
+            Some(v) if v < 1 << 100 => m = v,
+            _ => big = true,
+        }
+    }
+    let bit = |vt: u16| bits & (1 << vt) != 0;
+    // A whole number: the first integer type allowed that holds it.
+    let mut whole = None;
+    if !big && np.pwr10 >= 0 && np.pwr10 < 30 {
+        if let Some(v) = m.checked_mul(10i128.pow(np.pwr10 as u32)) {
+            whole = Some(if neg { -v } else { v });
+        }
+    }
+    if let Some(v) = whole {
+        let types: [(u16, i128, i128); 8] = [
+            (VT_I1, i8::MIN as i128, i8::MAX as i128),
+            (VT_UI1, 0, u8::MAX as i128),
+            (VT_I2, i16::MIN as i128, i16::MAX as i128),
+            (VT_UI2, 0, u16::MAX as i128),
+            (VT_I4, i32::MIN as i128, i32::MAX as i128),
+            (VT_UI4, 0, u32::MAX as i128),
+            (VT_I8, i64::MIN as i128, i64::MAX as i128),
+            (VT_UI8, 0, u64::MAX as i128),
+        ];
+        for (vt, lo, hi) in types {
+            if bit(vt) && (lo..=hi).contains(&v) {
+                let val = match vt {
+                    VT_I1 | VT_UI1 => v as u8 as u64,
+                    VT_I2 | VT_UI2 => v as u16 as u64,
+                    VT_I4 | VT_UI4 => v as u32 as u64,
+                    _ => v as u64,
+                };
+                unsafe { *out = Variant { vt, r: [0; 3], val } };
+                return S_OK;
+            }
+        }
+    }
+    let f = {
+        let mut x = 0f64;
+        for &d in digits {
+            x = x * base as f64 + d as f64;
+        }
+        let x = x * pow10(np.pwr10);
+        if neg { -x } else { x }
+    };
+    if bit(VT_R8) || bit(VT_DATE) {
+        let vt = if bit(VT_R8) { VT_R8 } else { VT_DATE };
+        unsafe { *out = Variant { vt, r: [0; 3], val: f.to_bits() } };
+        return S_OK;
+    }
+    if bit(VT_R4) && f.abs() <= f32::MAX as f64 {
+        unsafe { *out = Variant { vt: VT_R4, r: [0; 3], val: (f as f32).to_bits() as u64 } };
+        return S_OK;
+    }
+    if bit(VT_CY) && f.abs() < 9.2e14 {
+        unsafe { *out = Variant { vt: VT_CY, r: [0; 3], val: round_even(f * 10000.0) as i64 as u64 } };
+        return S_OK;
+    }
+    if bit(VT_DECIMAL) && !big && np.base_shift == 0 {
+        let (mut mm, mut sc) = (if neg { -m } else { m }, -np.pwr10);
+        while sc < 0 {
+            match mm.checked_mul(10) {
+                Some(v) if v.abs() <= DEC_MAX => mm = v,
+                _ => return DISP_E_OVERFLOW,
+            }
+            sc += 1;
+        }
+        while sc > 28 {
+            mm /= 10;
+            sc -= 1;
+        }
+        if let Ok(v) = convert(&Val::Dec(mm, sc as u8), VT_DECIMAL) {
+            unsafe { *out = v };
+            return S_OK;
+        }
+    }
+    DISP_E_OVERFLOW
+}
+
+fn pow10(e: i32) -> f64 {
+    let mut x = 1.0;
+    let mut k = e.unsigned_abs().min(400);
+    let mut b = 10.0f64;
+    while k > 0 {
+        if k & 1 != 0 {
+            x *= b;
+        }
+        b *= b;
+        k >>= 1;
+    }
+    if e < 0 { 1.0 / x } else { x }
 }

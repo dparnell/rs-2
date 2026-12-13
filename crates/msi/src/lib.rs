@@ -8,7 +8,7 @@
 extern crate alloc;
 
 pub mod actions;
-pub mod cfb;
+pub use cfb;
 pub mod cond;
 pub mod format;
 pub mod host;

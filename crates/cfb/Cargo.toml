@@ -1,0 +1,9 @@
+[package]
+name = "cfb"
+description = "no_std: the compound file (OLE structured storage, [MS-CFB]): read into a tree of storages and streams, and written back"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[lib]
+doctest = false

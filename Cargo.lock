@@ -22,6 +22,10 @@ name = "cc64"
 version = "0.1.0"
 
 [[package]]
+name = "cfb"
+version = "0.1.0"
+
+[[package]]
 name = "chm"
 version = "0.1.0"
 dependencies = [
@@ -158,6 +162,7 @@ name = "msi"
 version = "0.1.0"
 dependencies = [
  "cab",
+ "cfb",
 ]
 
 [[package]]

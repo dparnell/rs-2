@@ -1,0 +1,770 @@
+//! The running object table, file monikers and bind contexts: what a
+//! program registers its open documents with (Excel registers each
+//! workbook under a file moniker when it starts) and finds them by.
+//!
+//! The table is the process's own: a document registered in another
+//! process is not found. Monikers are matched by their display names,
+//! case ignored (any program's moniker: its `GetDisplayName`).
+
+use alloc::{boxed::Box, vec::Vec};
+
+use crate::com::{CoTaskMemAlloc, Guid, IID_IUNKNOWN};
+use crate::typeinfo::Vtbl;
+use crate::{call_method, thunk, Global, E_FAIL, E_INVALIDARG, E_NOINTERFACE, E_NOTIMPL, E_POINTER, S_FALSE, S_OK};
+
+const IID_IRUNNINGOBJECTTABLE: Guid = Guid::ole(0x0000_0010);
+const IID_IMONIKER: Guid = Guid::ole(0x0000_000f);
+const IID_IPERSIST: Guid = Guid::ole(0x0000_010c);
+const IID_IPERSISTSTREAM: Guid = Guid::ole(0x0000_0109);
+const IID_IBINDCTX: Guid = Guid::ole(0x0000_000e);
+const IID_IENUMMONIKER: Guid = Guid::ole(0x0000_0102);
+const CLSID_FILEMONIKER: Guid = Guid::ole(0x0000_0303);
+
+const MK_E_UNAVAILABLE: u32 = 0x8004_01e3;
+const MK_E_NOOBJECT: u32 = 0x8004_01e5;
+const MK_E_NOINVERSE: u32 = 0x8004_01ec;
+const MK_E_NOPREFIX: u32 = 0x8004_01ee;
+const MK_E_NEEDGENERIC: u32 = 0x8004_01e2;
+const MK_S_REDUCED_TO_SELF: u32 = 0x0004_01e2;
+/// IMoniker's slots (after IUnknown, IPersist and IPersistStream).
+const SLOT_GETDISPLAYNAME: usize = 20;
+const MKSYS_FILEMONIKER: u32 = 2;
+
+unsafe fn out(p: *mut u32, v: u32) -> u32 {
+    if p.is_null() {
+        return E_POINTER;
+    }
+    unsafe { *p = v };
+    S_OK
+}
+
+fn lower(s: &[u16]) -> Vec<u16> {
+    s.iter().map(|&c| if (b'A' as u16..=b'Z' as u16).contains(&c) { c + 32 } else { c }).collect()
+}
+
+unsafe fn wstr(p: *const u16) -> Vec<u16> {
+    let mut v = Vec::new();
+    if p.is_null() {
+        return v;
+    }
+    let mut i = 0;
+    loop {
+        let c = unsafe { *p.add(i) };
+        if c == 0 {
+            break;
+        }
+        v.push(c);
+        i += 1;
+    }
+    v
+}
+
+/// A moniker's display name, case folded (none if it gives none).
+fn key_of(mk: u32) -> Option<Vec<u16>> {
+    if mk == 0 {
+        return None;
+    }
+    if unsafe { *(mk as *const *const u32) } == FILE_VTBL.ptr() {
+        return Some(lower(&unsafe { &*(mk as *const FileMk) }.path));
+    }
+    let bc = new_bind_ctx();
+    let mut name = 0u32;
+    let r = unsafe { call_method(mk, SLOT_GETDISPLAYNAME, &[bc, 0, &mut name as *mut u32 as u32]) };
+    unsafe { call_method(bc, 2, &[]) };
+    if r != S_OK || name == 0 {
+        return None;
+    }
+    let s = unsafe { wstr(name as *const u16) };
+    crate::com::CoTaskMemFree(name as *mut u8);
+    Some(lower(&s))
+}
+
+fn add_ref(p: u32) {
+    if p != 0 {
+        unsafe { call_method(p, 1, &[]) };
+    }
+}
+
+fn release(p: u32) {
+    if p != 0 {
+        unsafe { call_method(p, 2, &[]) };
+    }
+}
+
+extern "stdcall" fn add_ref_n(this: *mut u32) -> u32 {
+    unsafe {
+        *this.add(1) += 1;
+        *this.add(1)
+    }
+}
+
+// ---- The running object table ----
+
+struct Entry {
+    cookie: u32,
+    unk: u32,
+    mk: u32,
+    key: Vec<u16>,
+    /// FILETIME of the last change.
+    time: u64,
+}
+
+struct Table {
+    next: u32,
+    entries: Vec<Entry>,
+}
+
+static TABLE: Global<Table> = Global::new(Table { next: 1, entries: Vec::new() });
+
+/// The table object: one, never freed.
+#[repr(C)]
+struct Rot {
+    vtbl: *const u32,
+    refs: u32,
+}
+
+static ROT: Global<u32> = Global::new(0);
+
+fn rot() -> u32 {
+    ROT.with(|r| {
+        if *r == 0 {
+            *r = Box::into_raw(Box::new(Rot { vtbl: ROT_VTBL.ptr(), refs: 1 })) as u32;
+        }
+        *r
+    })
+}
+
+fn now() -> u64 {
+    let mut ft = 0u64;
+    unsafe { GetSystemTimeAsFileTime(&mut ft) };
+    ft
+}
+
+unsafe extern "stdcall" {
+    #[link_name = "W32KERN.GetSystemTimeAsFileTime"]
+    fn GetSystemTimeAsFileTime(ft: *mut u64);
+}
+
+unsafe extern "stdcall" fn rot_query(this: u32, iid: *const Guid, o: *mut u32) -> u32 {
+    if o.is_null() || iid.is_null() {
+        return E_POINTER;
+    }
+    let g = unsafe { &*iid };
+    if *g == IID_IUNKNOWN || *g == IID_IRUNNINGOBJECTTABLE {
+        unsafe { out(o, this) }
+    } else {
+        unsafe { *o = 0 };
+        E_NOINTERFACE
+    }
+}
+
+extern "stdcall" fn rot_addref(_this: u32) -> u32 {
+    2
+}
+
+extern "stdcall" fn rot_release(_this: u32) -> u32 {
+    1
+}
+
+unsafe extern "stdcall" fn rot_register(_this: u32, _flags: u32, unk: u32, mk: u32, cookie: *mut u32) -> u32 {
+    if unk == 0 || mk == 0 || cookie.is_null() {
+        return E_INVALIDARG;
+    }
+    let Some(key) = key_of(mk) else { return E_INVALIDARG };
+    add_ref(unk);
+    add_ref(mk);
+    let time = now();
+    let (c, dup) = TABLE.with(|t| {
+        let dup = t.entries.iter().any(|e| e.key == key);
+        let c = t.next;
+        t.next += 1;
+        t.entries.push(Entry { cookie: c, unk, mk, key, time });
+        (c, dup)
+    });
+    if crate::tracing() {
+        crate::trace(format_args!("ROT Register -> {c}{}", if dup { " (already running)" } else { "" }));
+    }
+    unsafe { *cookie = c };
+    // MK_S_MONIKERALREADYREGISTERED
+    if dup { 0x0004_01e7 } else { S_OK }
+}
+
+extern "stdcall" fn rot_revoke(_this: u32, cookie: u32) -> u32 {
+    let e = TABLE.with(|t| t.entries.iter().position(|e| e.cookie == cookie).map(|i| t.entries.remove(i)));
+    match e {
+        Some(e) => {
+            release(e.unk);
+            release(e.mk);
+            S_OK
+        }
+        None => E_INVALIDARG,
+    }
+}
+
+fn find<R>(mk: u32, f: impl FnOnce(&Entry) -> R) -> Option<R> {
+    let key = key_of(mk)?;
+    TABLE.with(|t| t.entries.iter().find(|e| e.key == key).map(f))
+}
+
+extern "stdcall" fn rot_is_running(_this: u32, mk: u32) -> u32 {
+    if find(mk, |_| ()).is_some() { S_OK } else { S_FALSE }
+}
+
+unsafe extern "stdcall" fn rot_get_object(_this: u32, mk: u32, o: *mut u32) -> u32 {
+    if o.is_null() {
+        return E_POINTER;
+    }
+    unsafe { *o = 0 };
+    match find(mk, |e| e.unk) {
+        Some(unk) => {
+            add_ref(unk);
+            unsafe { out(o, unk) }
+        }
+        None => MK_E_UNAVAILABLE,
+    }
+}
+
+unsafe extern "stdcall" fn rot_note_change(_this: u32, cookie: u32, ft: *const u64) -> u32 {
+    if ft.is_null() {
+        return E_INVALIDARG;
+    }
+    let t = unsafe { ft.read_unaligned() };
+    if TABLE.with(|tb| tb.entries.iter_mut().find(|e| e.cookie == cookie).map(|e| e.time = t)).is_some() { S_OK } else { E_INVALIDARG }
+}
+
+unsafe extern "stdcall" fn rot_time(_this: u32, mk: u32, ft: *mut u64) -> u32 {
+    if ft.is_null() {
+        return E_POINTER;
+    }
+    match find(mk, |e| e.time) {
+        Some(t) => {
+            unsafe { ft.write_unaligned(t) };
+            S_OK
+        }
+        None => MK_E_UNAVAILABLE,
+    }
+}
+
+unsafe extern "stdcall" fn rot_enum(_this: u32, o: *mut u32) -> u32 {
+    let mks: Vec<u32> = TABLE.with(|t| t.entries.iter().map(|e| e.mk).collect());
+    for &m in &mks {
+        add_ref(m);
+    }
+    unsafe { out(o, new_enum(mks)) }
+}
+
+thunk!(__rot_query, rot_query, 3);
+thunk!(__rot_addref, rot_addref, 1);
+thunk!(__rot_release, rot_release, 1);
+thunk!(__rot_register, rot_register, 5);
+thunk!(__rot_revoke, rot_revoke, 2);
+thunk!(__rot_is_running, rot_is_running, 2);
+thunk!(__rot_get_object, rot_get_object, 3);
+thunk!(__rot_note_change, rot_note_change, 3);
+thunk!(__rot_time, rot_time, 3);
+thunk!(__rot_enum, rot_enum, 2);
+
+static ROT_VTBL: Vtbl<10> = Vtbl([
+    __rot_query,
+    __rot_addref,
+    __rot_release,
+    __rot_register,
+    __rot_revoke,
+    __rot_is_running,
+    __rot_get_object,
+    __rot_note_change,
+    __rot_time,
+    __rot_enum,
+]);
+
+/// GetRunningObjectTable: the process's table.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn GetRunningObjectTable(_reserved: u32, o: *mut u32) -> u32 {
+    unsafe { out(o, rot()) }
+}
+
+// ---- IEnumMoniker over a list ----
+
+#[repr(C)]
+struct EnumMk {
+    vtbl: *const u32,
+    refs: u32,
+    items: Vec<u32>,
+    pos: usize,
+}
+
+fn new_enum(items: Vec<u32>) -> u32 {
+    Box::into_raw(Box::new(EnumMk { vtbl: ENUM_VTBL.ptr(), refs: 1, items, pos: 0 })) as u32
+}
+
+unsafe extern "stdcall" fn en_query(this: *mut EnumMk, iid: *const Guid, o: *mut u32) -> u32 {
+    if o.is_null() || iid.is_null() {
+        return E_POINTER;
+    }
+    let g = unsafe { &*iid };
+    if *g == IID_IUNKNOWN || *g == IID_IENUMMONIKER {
+        unsafe { (*this).refs += 1 };
+        unsafe { out(o, this as u32) }
+    } else {
+        unsafe { *o = 0 };
+        E_NOINTERFACE
+    }
+}
+
+unsafe extern "stdcall" fn en_release(this: *mut EnumMk) -> u32 {
+    unsafe {
+        (*this).refs -= 1;
+        let n = (*this).refs;
+        if n == 0 {
+            let b = Box::from_raw(this);
+            for &m in &b.items {
+                release(m);
+            }
+        }
+        n
+    }
+}
+
+unsafe extern "stdcall" fn en_next(this: &mut EnumMk, n: u32, o: *mut u32, got: *mut u32) -> u32 {
+    if o.is_null() {
+        return E_POINTER;
+    }
+    let mut k = 0;
+    while k < n as usize && this.pos < this.items.len() {
+        let m = this.items[this.pos];
+        add_ref(m);
+        unsafe { *o.add(k) = m };
+        k += 1;
+        this.pos += 1;
+    }
+    if !got.is_null() {
+        unsafe { *got = k as u32 };
+    }
+    if k == n as usize { S_OK } else { S_FALSE }
+}
+
+extern "stdcall" fn en_skip(this: &mut EnumMk, n: u32) -> u32 {
+    this.pos = (this.pos + n as usize).min(this.items.len());
+    if this.pos < this.items.len() { S_OK } else { S_FALSE }
+}
+
+extern "stdcall" fn en_reset(this: &mut EnumMk) -> u32 {
+    this.pos = 0;
+    S_OK
+}
+
+unsafe extern "stdcall" fn en_clone(this: &mut EnumMk, o: *mut u32) -> u32 {
+    for &m in &this.items {
+        add_ref(m);
+    }
+    let c = new_enum(this.items.clone());
+    unsafe { (*(c as *mut EnumMk)).pos = this.pos };
+    unsafe { out(o, c) }
+}
+
+thunk!(__en_query, en_query, 3);
+thunk!(__en_addref, add_ref_n, 1);
+thunk!(__en_release, en_release, 1);
+thunk!(__en_next, en_next, 4);
+thunk!(__en_skip, en_skip, 2);
+thunk!(__en_reset, en_reset, 1);
+thunk!(__en_clone, en_clone, 2);
+
+static ENUM_VTBL: Vtbl<7> = Vtbl([__en_query, __en_addref, __en_release, __en_next, __en_skip, __en_reset, __en_clone]);
+
+// ---- File monikers ----
+
+#[repr(C)]
+struct FileMk {
+    vtbl: *const u32,
+    refs: u32,
+    path: Vec<u16>,
+}
+
+fn new_file(path: Vec<u16>) -> u32 {
+    Box::into_raw(Box::new(FileMk { vtbl: FILE_VTBL.ptr(), refs: 1, path })) as u32
+}
+
+unsafe extern "stdcall" fn fm_query(this: *mut FileMk, iid: *const Guid, o: *mut u32) -> u32 {
+    if o.is_null() || iid.is_null() {
+        return E_POINTER;
+    }
+    let g = unsafe { &*iid };
+    if *g == IID_IUNKNOWN || *g == IID_IMONIKER || *g == IID_IPERSIST || *g == IID_IPERSISTSTREAM {
+        unsafe { (*this).refs += 1 };
+        unsafe { out(o, this as u32) }
+    } else {
+        unsafe { *o = 0 };
+        E_NOINTERFACE
+    }
+}
+
+unsafe extern "stdcall" fn fm_release(this: *mut FileMk) -> u32 {
+    unsafe {
+        (*this).refs -= 1;
+        let n = (*this).refs;
+        if n == 0 {
+            drop(Box::from_raw(this));
+        }
+        n
+    }
+}
+
+unsafe extern "stdcall" fn fm_class(_this: u32, o: *mut Guid) -> u32 {
+    if o.is_null() {
+        return E_POINTER;
+    }
+    unsafe { *o = CLSID_FILEMONIKER };
+    S_OK
+}
+
+extern "stdcall" fn fm_dirty(_this: u32) -> u32 {
+    S_FALSE
+}
+
+extern "stdcall" fn fm_load(_this: u32, _stm: u32) -> u32 {
+    E_NOTIMPL
+}
+
+extern "stdcall" fn fm_save(_this: u32, _stm: u32, _clear: u32) -> u32 {
+    E_NOTIMPL
+}
+
+unsafe extern "stdcall" fn fm_size(this: &mut FileMk, o: *mut u64) -> u32 {
+    if o.is_null() {
+        return E_POINTER;
+    }
+    unsafe { o.write_unaligned(64 + this.path.len() as u64 * 3) };
+    S_OK
+}
+
+/// BindToObject: the object registered as running under this name.
+unsafe extern "stdcall" fn fm_bind(this: u32, _bc: u32, _left: u32, iid: *const Guid, o: *mut u32) -> u32 {
+    if o.is_null() || iid.is_null() {
+        return E_POINTER;
+    }
+    unsafe { *o = 0 };
+    match find(this, |e| e.unk) {
+        Some(unk) => unsafe { call_method(unk, 0, &[iid as u32, o as u32]) },
+        None => MK_E_NOOBJECT,
+    }
+}
+
+unsafe extern "stdcall" fn fm_bind_storage(_this: u32, _bc: u32, _left: u32, _iid: *const Guid, o: *mut u32) -> u32 {
+    if !o.is_null() {
+        unsafe { *o = 0 };
+    }
+    E_NOTIMPL
+}
+
+unsafe extern "stdcall" fn fm_reduce(this: u32, _bc: u32, _how: u32, left: *mut u32, o: *mut u32) -> u32 {
+    let _ = left;
+    if o.is_null() {
+        return E_POINTER;
+    }
+    add_ref(this);
+    unsafe { *o = this };
+    MK_S_REDUCED_TO_SELF
+}
+
+unsafe extern "stdcall" fn fm_compose(_this: u32, _right: u32, _only: u32, o: *mut u32) -> u32 {
+    if o.is_null() {
+        return E_POINTER;
+    }
+    unsafe { *o = 0 };
+    MK_E_NEEDGENERIC
+}
+
+unsafe extern "stdcall" fn fm_enum(_this: u32, _fwd: u32, o: *mut u32) -> u32 {
+    unsafe { out(o, 0) }
+}
+
+extern "stdcall" fn fm_is_equal(this: u32, other: u32) -> u32 {
+    match (key_of(this), key_of(other)) {
+        (Some(a), Some(b)) if a == b => S_OK,
+        _ => S_FALSE,
+    }
+}
+
+unsafe extern "stdcall" fn fm_hash(this: &mut FileMk, o: *mut u32) -> u32 {
+    let h = lower(&this.path).iter().fold(0u32, |h, &c| h.rotate_left(3) ^ c as u32);
+    unsafe { out(o, h) }
+}
+
+extern "stdcall" fn fm_is_running(this: u32, _bc: u32, _left: u32, _newly: u32) -> u32 {
+    rot_is_running(0, this)
+}
+
+unsafe extern "stdcall" fn fm_time(this: u32, _bc: u32, _left: u32, ft: *mut u64) -> u32 {
+    unsafe { rot_time(0, this, ft) }
+}
+
+unsafe extern "stdcall" fn fm_inverse(_this: u32, o: *mut u32) -> u32 {
+    if !o.is_null() {
+        unsafe { *o = 0 };
+    }
+    MK_E_NOINVERSE
+}
+
+unsafe extern "stdcall" fn fm_prefix(_this: u32, _other: u32, o: *mut u32) -> u32 {
+    if !o.is_null() {
+        unsafe { *o = 0 };
+    }
+    MK_E_NOPREFIX
+}
+
+unsafe extern "stdcall" fn fm_relative(_this: u32, _other: u32, o: *mut u32) -> u32 {
+    if !o.is_null() {
+        unsafe { *o = 0 };
+    }
+    E_NOTIMPL
+}
+
+unsafe extern "stdcall" fn fm_name(this: &mut FileMk, _bc: u32, _left: u32, o: *mut u32) -> u32 {
+    if o.is_null() {
+        return E_POINTER;
+    }
+    let n = (this.path.len() + 1) * 2;
+    let p = CoTaskMemAlloc(n as u32) as *mut u16;
+    if p.is_null() {
+        return crate::E_OUTOFMEMORY;
+    }
+    unsafe {
+        core::ptr::copy_nonoverlapping(this.path.as_ptr(), p, this.path.len());
+        *p.add(this.path.len()) = 0;
+        out(o, p as u32)
+    }
+}
+
+unsafe extern "stdcall" fn fm_parse(_this: u32, _bc: u32, _left: u32, _name: u32, eaten: *mut u32, o: *mut u32) -> u32 {
+    if !eaten.is_null() {
+        unsafe { *eaten = 0 };
+    }
+    if !o.is_null() {
+        unsafe { *o = 0 };
+    }
+    E_NOTIMPL
+}
+
+unsafe extern "stdcall" fn fm_is_system(_this: u32, o: *mut u32) -> u32 {
+    unsafe { out(o, MKSYS_FILEMONIKER) }
+}
+
+thunk!(__fm_query, fm_query, 3);
+thunk!(__fm_addref, add_ref_n, 1);
+thunk!(__fm_release, fm_release, 1);
+thunk!(__fm_class, fm_class, 2);
+thunk!(__fm_dirty, fm_dirty, 1);
+thunk!(__fm_load, fm_load, 2);
+thunk!(__fm_save, fm_save, 3);
+thunk!(__fm_size, fm_size, 2);
+thunk!(__fm_bind, fm_bind, 5);
+thunk!(__fm_bind_storage, fm_bind_storage, 5);
+thunk!(__fm_reduce, fm_reduce, 5);
+thunk!(__fm_compose, fm_compose, 4);
+thunk!(__fm_enum, fm_enum, 3);
+thunk!(__fm_is_equal, fm_is_equal, 2);
+thunk!(__fm_hash, fm_hash, 2);
+thunk!(__fm_is_running, fm_is_running, 4);
+thunk!(__fm_time, fm_time, 4);
+thunk!(__fm_inverse, fm_inverse, 2);
+thunk!(__fm_prefix, fm_prefix, 3);
+thunk!(__fm_relative, fm_relative, 3);
+thunk!(__fm_name, fm_name, 4);
+thunk!(__fm_parse, fm_parse, 6);
+thunk!(__fm_is_system, fm_is_system, 2);
+
+static FILE_VTBL: Vtbl<23> = Vtbl([
+    __fm_query,
+    __fm_addref,
+    __fm_release,
+    __fm_class,
+    __fm_dirty,
+    __fm_load,
+    __fm_save,
+    __fm_size,
+    __fm_bind,
+    __fm_bind_storage,
+    __fm_reduce,
+    __fm_compose,
+    __fm_enum,
+    __fm_is_equal,
+    __fm_hash,
+    __fm_is_running,
+    __fm_time,
+    __fm_inverse,
+    __fm_prefix,
+    __fm_relative,
+    __fm_name,
+    __fm_parse,
+    __fm_is_system,
+]);
+
+/// CreateFileMoniker: a moniker for the file `path`.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn CreateFileMoniker(path: *const u16, o: *mut u32) -> u32 {
+    if o.is_null() {
+        return E_POINTER;
+    }
+    unsafe { *o = 0 };
+    if path.is_null() {
+        return E_INVALIDARG;
+    }
+    let p = unsafe { wstr(path) };
+    if crate::tracing() {
+        crate::trace(format_args!("CreateFileMoniker {}", alloc::string::String::from_utf16_lossy(&p)));
+    }
+    unsafe { out(o, new_file(p)) }
+}
+
+// ---- Bind contexts ----
+
+#[repr(C)]
+struct BindCtx {
+    vtbl: *const u32,
+    refs: u32,
+    bound: Vec<u32>,
+    /// BIND_OPTS2's words after cbStruct.
+    opts: [u32; 7],
+}
+
+fn new_bind_ctx() -> u32 {
+    Box::into_raw(Box::new(BindCtx { vtbl: BC_VTBL.ptr(), refs: 1, bound: Vec::new(), opts: [0, 2, 0, 0, 0, 0, 0] })) as u32
+}
+
+unsafe extern "stdcall" fn bc_query(this: *mut BindCtx, iid: *const Guid, o: *mut u32) -> u32 {
+    if o.is_null() || iid.is_null() {
+        return E_POINTER;
+    }
+    let g = unsafe { &*iid };
+    if *g == IID_IUNKNOWN || *g == IID_IBINDCTX {
+        unsafe { (*this).refs += 1 };
+        unsafe { out(o, this as u32) }
+    } else {
+        unsafe { *o = 0 };
+        E_NOINTERFACE
+    }
+}
+
+unsafe extern "stdcall" fn bc_release(this: *mut BindCtx) -> u32 {
+    unsafe {
+        (*this).refs -= 1;
+        let n = (*this).refs;
+        if n == 0 {
+            let b = Box::from_raw(this);
+            for &p in &b.bound {
+                release(p);
+            }
+        }
+        n
+    }
+}
+
+extern "stdcall" fn bc_register_bound(this: &mut BindCtx, p: u32) -> u32 {
+    add_ref(p);
+    this.bound.push(p);
+    S_OK
+}
+
+extern "stdcall" fn bc_revoke_bound(this: &mut BindCtx, p: u32) -> u32 {
+    match this.bound.iter().position(|&b| b == p) {
+        Some(i) => {
+            this.bound.remove(i);
+            release(p);
+            S_OK
+        }
+        None => MK_E_NOOBJECT,
+    }
+}
+
+extern "stdcall" fn bc_release_bound(this: &mut BindCtx) -> u32 {
+    for p in core::mem::take(&mut this.bound) {
+        release(p);
+    }
+    S_OK
+}
+
+unsafe extern "stdcall" fn bc_set_opts(this: &mut BindCtx, p: *const u32) -> u32 {
+    if p.is_null() {
+        return E_INVALIDARG;
+    }
+    let n = (unsafe { *p } as usize / 4).saturating_sub(1).min(7);
+    for i in 0..n {
+        this.opts[i] = unsafe { *p.add(1 + i) };
+    }
+    S_OK
+}
+
+unsafe extern "stdcall" fn bc_get_opts(this: &mut BindCtx, p: *mut u32) -> u32 {
+    if p.is_null() {
+        return E_INVALIDARG;
+    }
+    let n = (unsafe { *p } as usize / 4).saturating_sub(1).min(7);
+    for i in 0..n {
+        unsafe { *p.add(1 + i) = this.opts[i] };
+    }
+    S_OK
+}
+
+unsafe extern "stdcall" fn bc_rot(_this: u32, o: *mut u32) -> u32 {
+    unsafe { out(o, rot()) }
+}
+
+extern "stdcall" fn bc_register_param(_this: u32, _key: u32, _p: u32) -> u32 {
+    S_OK
+}
+
+unsafe extern "stdcall" fn bc_get_param(_this: u32, _key: u32, o: *mut u32) -> u32 {
+    if !o.is_null() {
+        unsafe { *o = 0 };
+    }
+    E_FAIL
+}
+
+unsafe extern "stdcall" fn bc_enum_param(_this: u32, o: *mut u32) -> u32 {
+    if !o.is_null() {
+        unsafe { *o = 0 };
+    }
+    E_NOTIMPL
+}
+
+extern "stdcall" fn bc_revoke_param(_this: u32, _key: u32) -> u32 {
+    S_FALSE
+}
+
+thunk!(__bc_query, bc_query, 3);
+thunk!(__bc_addref, add_ref_n, 1);
+thunk!(__bc_release, bc_release, 1);
+thunk!(__bc_register_bound, bc_register_bound, 2);
+thunk!(__bc_revoke_bound, bc_revoke_bound, 2);
+thunk!(__bc_release_bound, bc_release_bound, 1);
+thunk!(__bc_set_opts, bc_set_opts, 2);
+thunk!(__bc_get_opts, bc_get_opts, 2);
+thunk!(__bc_rot, bc_rot, 2);
+thunk!(__bc_register_param, bc_register_param, 3);
+thunk!(__bc_get_param, bc_get_param, 3);
+thunk!(__bc_enum_param, bc_enum_param, 2);
+thunk!(__bc_revoke_param, bc_revoke_param, 2);
+
+static BC_VTBL: Vtbl<13> = Vtbl([
+    __bc_query,
+    __bc_addref,
+    __bc_release,
+    __bc_register_bound,
+    __bc_revoke_bound,
+    __bc_release_bound,
+    __bc_set_opts,
+    __bc_get_opts,
+    __bc_rot,
+    __bc_register_param,
+    __bc_get_param,
+    __bc_enum_param,
+    __bc_revoke_param,
+]);
+
+/// CreateBindCtx: a bind context (its options; the objects bound in it
+/// released with it).
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn CreateBindCtx(_reserved: u32, o: *mut u32) -> u32 {
+    unsafe { out(o, new_bind_ctx()) }
+}
