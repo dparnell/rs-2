@@ -1108,3 +1108,43 @@ pub unsafe extern "stdcall" fn CreateWellKnownSid(ty: u32, _domain: *const u8, s
     }
     TRUE
 }
+
+/// GetCurrentHwProfile: one hardware profile, undocked
+/// (DOCKINFO_UNDOCKED), with a fixed GUID. HW_PROFILE_INFO: dwDockInfo,
+/// szHwProfileGuid[39], szHwProfileName[80].
+const HW_GUID: &[u8] = b"{8c0e2b4a-6f3d-4b1e-9a7c-52a5f1e0b2d6}";
+const HW_NAME: &[u8] = b"Profile 1";
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn GetCurrentHwProfileA(info: *mut u8) -> i32 {
+    if info.is_null() {
+        return fail(err::INVALID_PARAMETER, FALSE);
+    }
+    unsafe {
+        core::ptr::write_bytes(info, 0, 4 + 39 + 80);
+        (info as *mut u32).write_unaligned(1);
+        core::ptr::copy_nonoverlapping(HW_GUID.as_ptr(), info.add(4), HW_GUID.len());
+        core::ptr::copy_nonoverlapping(HW_NAME.as_ptr(), info.add(43), HW_NAME.len());
+    }
+    TRUE
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn GetCurrentHwProfileW(info: *mut u8) -> i32 {
+    if info.is_null() {
+        return fail(err::INVALID_PARAMETER, FALSE);
+    }
+    unsafe {
+        core::ptr::write_bytes(info, 0, 4 + 2 * (39 + 80));
+        (info as *mut u32).write_unaligned(1);
+        let g = info.add(4) as *mut u16;
+        for (i, &c) in HW_GUID.iter().enumerate() {
+            g.add(i).write_unaligned(c as u16);
+        }
+        let n = info.add(4 + 78) as *mut u16;
+        for (i, &c) in HW_NAME.iter().enumerate() {
+            n.add(i).write_unaligned(c as u16);
+        }
+    }
+    TRUE
+}

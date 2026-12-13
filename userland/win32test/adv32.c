@@ -5037,6 +5037,10 @@ static void sqlstr_functions(void)
         DWORD n = 1;
         check("OpenEventLog; an empty log", l && GetNumberOfEventLogRecords(l, &n) && n == 0);
         CloseEventLog(l);
+        {
+            HW_PROFILE_INFOW hw;
+            check("GetCurrentHwProfileW: a GUID", GetCurrentHwProfileW(&hw) && hw.szHwProfileGuid[0] == L'{' && lstrlenW(hw.szHwProfileGuid) == 38);
+        }
         check("AbortSystemShutdown: none in progress", !AbortSystemShutdownA(NULL) && GetLastError() == ERROR_NO_SHUTDOWN_IN_PROGRESS);
     }
 }

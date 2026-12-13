@@ -667,10 +667,11 @@ fn press(sh: &mut Sheet, id: u32) {
     let Some(i) = sh.cur else { return };
     match id {
         IDD_BACK | IDD_NEXT => {
+            // Not refused when the button is disabled: a wizard's "please
+            // wait" page greys Back and Next and goes on with
+            // PSM_PRESSBUTTON when its work is done (Internet Explorer
+            // 5's setup). A click cannot reach a disabled button.
             let back = id == IDD_BACK;
-            if !sh.item(id).eq(&0) && unsafe { IsWindowEnabled(sh.item(id)) } == 0 {
-                return;
-            }
             let r = sh.notify(i, if back { PSN_WIZBACK } else { PSN_WIZNEXT }, 0);
             if r == u32::MAX {
                 return;

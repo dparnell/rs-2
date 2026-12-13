@@ -1569,7 +1569,9 @@ static INT_PTR CALLBACK ps_proc(HWND h, UINT m, WPARAM wp, LPARAM lp)
         case PSN_SETACTIVE:
             ps_active[i]++;
             if (ps_wizard) {
-                PropSheet_SetWizButtons(sheet, i == 0 ? PSWIZB_NEXT : PSWIZB_BACK | PSWIZB_FINISH);
+                /* The first page greys Back and Next, as a "please wait"
+                 * page does, and goes on by PSM_PRESSBUTTON anyway. */
+                PropSheet_SetWizButtons(sheet, i == 0 ? 0 : PSWIZB_BACK | PSWIZB_FINISH);
                 PostMessageA(sheet, PSM_PRESSBUTTON, i == 0 ? PSBTN_NEXT : PSBTN_FINISH, 0);
             } else if (i == 0) {
                 ps_tab = PropSheet_GetTabControl(sheet);
@@ -1626,7 +1628,7 @@ static void propsheet_checks(void)
     checkv("PropertySheetA (wizard) ends with Finish", r > 0, (long)r);
     check("a wizard page gets WM_INITDIALOG with its PROPSHEETPAGE", ps_init[0] == 1 && ps_init[1] == 1 && ps_init_lp[0] && ps_init_lp[1]);
     check("PSN_SETACTIVE for each wizard page", ps_active[0] == 1 && ps_active[1] == 1);
-    check("PSN_WIZNEXT, then PSN_WIZFINISH", ps_next == 1 && ps_finish == 1);
+    check("PSN_WIZNEXT (Next greyed, pressed by PSM_PRESSBUTTON), then PSN_WIZFINISH", ps_next == 1 && ps_finish == 1);
     check("the owner is enabled again", IsWindowEnabled(main_wnd));
 
     memset(ps_init, 0, sizeof ps_init);
