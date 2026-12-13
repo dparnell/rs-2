@@ -4389,6 +4389,31 @@ static void cabinets(void)
     CloseHandle(f);
     check("FDICopy of a missing cabinet fails", !copy(fdi, "NONE.CAB", "C:\\", 0, cab_notify, NULL, NULL) && erf.erfOper == FDIERROR_CABINET_NOT_FOUND);
     check("FDIDestroy", destroy(fdi));
+    {
+        /* Extract: the SESSION interface ADVPACK's ExtractFiles uses. */
+        struct filelist { char *name; struct filelist *next; BOOL extract; };
+        struct { INT size; ERF err; struct filelist *list; INT count; INT op; CHAR dest[MAX_PATH]; CHAR cur[MAX_PATH]; CHAR res[MAX_PATH]; struct filelist *filter; } ses;
+        typedef HRESULT (WINAPI *extract_t)(void *, LPCSTR);
+        extract_t ex = (extract_t)GetProcAddress(m, "Extract");
+        check("CABINET's Extract", ex != NULL);
+        if (ex) {
+            memset(&ses, 0, sizeof ses);
+            ses.op = 1; /* EXTRACT_FILLFILELIST */
+            check("Extract lists the files", ex(&ses, "C:\\ADV32.CAB") == S_OK && ses.count == 1 && ses.list
+                && !strcmp(ses.list->name, "a.txt") && ses.size == 11);
+            ses.op = 2; /* EXTRACT_EXTRACTFILES */
+            strcpy(ses.dest, "C:\\CABOUT\\SUB");
+            memset(b, 0, sizeof b);
+            check("Extract writes them under Destination", ex(&ses, "C:\\ADV32.CAB") == S_OK);
+            f = CreateFileA("C:\\CABOUT\\SUB\\a.txt", GENERIC_READ, 0, NULL, OPEN_EXISTING, 0, NULL);
+            check("... the file's data", ReadFile(f, b, sizeof b, &n, NULL) && n == 11 && !strcmp(b, "hello world"));
+            CloseHandle(f);
+            DeleteFileA("C:\\CABOUT\\SUB\\a.txt");
+            RemoveDirectoryA("C:\\CABOUT\\SUB");
+            RemoveDirectoryA("C:\\CABOUT");
+            check("Extract of a missing cabinet fails", ex(&ses, "C:\\NONE.CAB") != S_OK);
+        }
+    }
     DeleteFileA("C:\\ADV32.CAB");
     DeleteFileA("C:\\ADV32CAB.TXT");
 }

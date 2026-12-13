@@ -18,6 +18,7 @@
 extern crate alloc;
 extern crate os2;
 
+mod extract;
 mod setupapi;
 mod setupinf;
 mod thunks;
@@ -189,7 +190,7 @@ fn z(b: &[u8]) -> Vec<u8> {
     v
 }
 
-unsafe fn cstr<'a>(p: *const u8) -> &'a [u8] {
+pub(crate) unsafe fn cstr<'a>(p: *const u8) -> &'a [u8] {
     if p.is_null() {
         return &[];
     }
