@@ -669,6 +669,7 @@ pub extern "C" fn WinInvertRect(hps: u32, prcl: *const crate::gpiapi::RectL) -> 
 /// WinGetScreenPS(hwndDesktop): a presentation space on the whole screen.
 #[unsafe(no_mangle)]
 pub extern "C" fn WinGetScreenPS(_desk: u32) -> u32 {
+    ensure_mapped();
     let s = st();
     let r = gpi::Rect::new(0, 0, s.surface.width, s.surface.height);
     crate::gpiapi::create(s, 0, gpi::Point::new(0, 0), alloc::vec![r])

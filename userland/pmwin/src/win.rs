@@ -1588,6 +1588,7 @@ pub extern "C" fn WinQuerySysModalWindow(_desk: u32) -> u32 {
 /// WinGetPS(hwnd): a presentation space clipped to the visible region.
 #[unsafe(no_mangle)]
 pub extern "C" fn WinGetPS(h: u32) -> u32 {
+    crate::misc::ensure_mapped();
     let s = st();
     let Some(w) = s.desk.get(h) else { return 0 };
     let clip_children = w.style & ws::CLIPCHILDREN != 0;
@@ -1606,6 +1607,7 @@ pub extern "C" fn WinGetPS(h: u32) -> u32 {
 /// is taken as that.
 #[unsafe(no_mangle)]
 pub extern "C" fn WinGetClipPS(h: u32, _clip: u32, fl: u32) -> u32 {
+    crate::misc::ensure_mapped();
     let s = st();
     let Some(w) = s.desk.get(h) else { return 0 };
     let parent = w.parent;

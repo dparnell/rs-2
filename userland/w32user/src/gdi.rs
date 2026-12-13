@@ -542,6 +542,18 @@ pub fn poly_fill_mode(hdc: u16) -> u16 {
     dc(hdc).map_or(0, |d| d.s.poly_fill)
 }
 
+/// A window's client area is `height` high now: the DCs on it that are
+/// still in use (GetDC's, BeginPaint's) count Windows' rows from its new
+/// top. A program may keep one for good (CS_OWNDC: Excel draws its
+/// sheets with the DC it got when the window was smaller).
+pub fn client_resized(pm: u32, height: i32) {
+    for d in g().dcs.iter_mut() {
+        if d.pmwnd == pm && matches!(d.kind, DcKind::Window | DcKind::Paint) && d.height != height {
+            d.height = height;
+        }
+    }
+}
+
 /// The DC's size in pels: its window's client area, or its bitmap.
 pub fn dc_size(hdc: u16) -> (i32, i32) {
     let Some(d) = dc(hdc) else { return (0, 0) };

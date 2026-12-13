@@ -425,6 +425,9 @@ pub extern "C" fn WinQueryPointer(_desk: u32) -> u32 {
 /// hides it until another is set).
 #[unsafe(no_mangle)]
 pub extern "C" fn WinSetPointer(_desk: u32, h: u32) -> u32 {
+    // A process may draw before WinInitialize (a Win32 program's first
+    // SetCursor or GetDC): the framebuffer is mapped first.
+    crate::misc::ensure_mapped();
     if h != 0 && get(h).is_none() {
         return 0;
     }
@@ -685,6 +688,7 @@ pub fn init(s: &mut State) {
 /// while it is not negative.
 #[unsafe(no_mangle)]
 pub extern "C" fn WinShowPointer(_desk: u32, show: u32) -> u32 {
+    crate::misc::ensure_mapped();
     let s = st();
     if show != 0 {
         s.ptr_level = s.ptr_level.saturating_add(1);

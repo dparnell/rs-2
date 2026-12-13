@@ -1,8 +1,9 @@
 //! Hooks (SetWindowsHookEx): WH_MSGFILTER in the dialog loop,
 //! WH_KEYBOARD and WH_GETMESSAGE as GetMessage takes a message,
 //! WH_CALLWNDPROC on SendMessage (WIN16's, kept for both kinds of
-//! program; a 16-bit hook procedure is called through the host). The
-//! other kinds are kept and not called. Hooks are the thread's (or the
+//! program; a 16-bit hook procedure is called through the host), WH_CBT
+//! as a window is created and destroyed (HCBT_CREATEWND,
+//! HCBT_DESTROYWND). The other kinds are kept and not called. Hooks are the thread's (or the
 //! process's, with no thread given); system-wide hooks across processes
 //! are WIN16's own (it forwards its tasks' messages).
 
@@ -15,6 +16,9 @@ pub const WH_MSGFILTER: i32 = -1;
 pub const WH_KEYBOARD: i32 = 2;
 pub const WH_GETMESSAGE: i32 = 3;
 pub const WH_CALLWNDPROC: i32 = 4;
+pub const WH_CBT: i32 = 5;
+pub const HCBT_CREATEWND: i32 = 3;
+pub const HCBT_DESTROYWND: i32 = 4;
 
 struct Hook {
     h: u32,

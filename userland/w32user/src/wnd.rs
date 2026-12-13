@@ -1247,6 +1247,17 @@ pub fn create(c: &Create) -> u16 {
     if let Some(w) = wnd(hwnd) {
         w.created = true;
     }
+    // WH_CBT's HCBT_CREATEWND (CBT_CREATEWND: the CREATESTRUCT and the
+    // window it goes after) before the window's first message: MFC
+    // registers its classes with DefWindowProc and subclasses each window
+    // to its own procedure here. A nonzero answer refuses the window.
+    if crate::hook::has(crate::hook::WH_CBT) {
+        let cbt: [u32; 2] = [csp, 0];
+        if crate::hook::call(crate::hook::WH_CBT, crate::hook::HCBT_CREATEWND, hwnd as u32, cbt.as_ptr() as u32) != 0 {
+            destroy_window(hwnd);
+            return 0;
+        }
+    }
     let ok = deliver(hwnd, W_NCCREATE, 0, csp, wide_args) != 0 && {
         nc_calc_size(hwnd);
         wnd(hwnd).is_some()
@@ -2025,6 +2036,9 @@ pub fn destroy_window(h: u16) -> bool {
     }
     if wnd(h).is_none() {
         return true;
+    }
+    if crate::hook::has(crate::hook::WH_CBT) && wnd(h).is_some_and(|w| w.created) {
+        crate::hook::call(crate::hook::WH_CBT, crate::hook::HCBT_DESTROYWND, h as u32, 0);
     }
     crate::caret::window_gone(h);
     // The window hears WM_DESTROY before its children (PM's destruction
@@ -3098,6 +3112,9 @@ extern "C" fn pm_wndproc(pmh: u32, msg: u32, mp1: u32, mp2: u32) -> u32 {
         WM_SIZE => {
             let (cx, cy) = (mp2 as u16, (mp2 >> 16) as u16);
             keep_children_at_top(h, (mp1 >> 16) as u16 as i32, cy as i32);
+            // DCs the program kept (a CS_OWNDC window's, used for good):
+            // their top is the client's new top.
+            gdi::client_resized(pmh, cy as i32);
             let cls = wnd(h).and_then(|w| u().classes.get(w.class)).map_or(0, |c| c.style);
             if cls & (CS_HREDRAW | CS_VREDRAW) != 0 {
                 unsafe { WinInvalidateRect(pmh, core::ptr::null(), 0) };
