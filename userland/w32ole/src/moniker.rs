@@ -626,10 +626,13 @@ struct BindCtx {
     bound: Vec<u32>,
     /// BIND_OPTS2's words after cbStruct.
     opts: [u32; 7],
+    /// RegisterObjectParam's objects by key (URLMON's bind status
+    /// callback is "_BSCB_Holder_").
+    params: Vec<(Vec<u16>, u32)>,
 }
 
 fn new_bind_ctx() -> u32 {
-    Box::into_raw(Box::new(BindCtx { vtbl: BC_VTBL.ptr(), refs: 1, bound: Vec::new(), opts: [0, 2, 0, 0, 0, 0, 0] })) as u32
+    Box::into_raw(Box::new(BindCtx { vtbl: BC_VTBL.ptr(), refs: 1, bound: Vec::new(), opts: [0, 2, 0, 0, 0, 0, 0], params: Vec::new() })) as u32
 }
 
 unsafe extern "stdcall" fn bc_query(this: *mut BindCtx, iid: *const Guid, o: *mut u32) -> u32 {
@@ -653,6 +656,9 @@ unsafe extern "stdcall" fn bc_release(this: *mut BindCtx) -> u32 {
         if n == 0 {
             let b = Box::from_raw(this);
             for &p in &b.bound {
+                release(p);
+            }
+            for &(_, p) in &b.params {
                 release(p);
             }
         }
@@ -710,15 +716,36 @@ unsafe extern "stdcall" fn bc_rot(_this: u32, o: *mut u32) -> u32 {
     unsafe { out(o, rot()) }
 }
 
-extern "stdcall" fn bc_register_param(_this: u32, _key: u32, _p: u32) -> u32 {
+unsafe extern "stdcall" fn bc_register_param(this: &mut BindCtx, key: *const u16, p: u32) -> u32 {
+    if key.is_null() {
+        return E_INVALIDARG;
+    }
+    let k = unsafe { wstr(key) };
+    add_ref(p);
+    match this.params.iter_mut().find(|(n, _)| *n == k) {
+        Some(e) => release(core::mem::replace(&mut e.1, p)),
+        None => this.params.push((k, p)),
+    }
     S_OK
 }
 
-unsafe extern "stdcall" fn bc_get_param(_this: u32, _key: u32, o: *mut u32) -> u32 {
-    if !o.is_null() {
-        unsafe { *o = 0 };
+unsafe extern "stdcall" fn bc_get_param(this: &mut BindCtx, key: *const u16, o: *mut u32) -> u32 {
+    if o.is_null() {
+        return E_POINTER;
     }
-    E_FAIL
+    unsafe { *o = 0 };
+    if key.is_null() {
+        return E_INVALIDARG;
+    }
+    let k = unsafe { wstr(key) };
+    match this.params.iter().find(|(n, _)| *n == k) {
+        Some(&(_, p)) => {
+            add_ref(p);
+            unsafe { *o = p };
+            S_OK
+        }
+        None => E_FAIL,
+    }
 }
 
 unsafe extern "stdcall" fn bc_enum_param(_this: u32, o: *mut u32) -> u32 {
@@ -728,8 +755,18 @@ unsafe extern "stdcall" fn bc_enum_param(_this: u32, o: *mut u32) -> u32 {
     E_NOTIMPL
 }
 
-extern "stdcall" fn bc_revoke_param(_this: u32, _key: u32) -> u32 {
-    S_FALSE
+unsafe extern "stdcall" fn bc_revoke_param(this: &mut BindCtx, key: *const u16) -> u32 {
+    if key.is_null() {
+        return E_INVALIDARG;
+    }
+    let k = unsafe { wstr(key) };
+    match this.params.iter().position(|(n, _)| *n == k) {
+        Some(i) => {
+            release(this.params.remove(i).1);
+            S_OK
+        }
+        None => S_FALSE,
+    }
 }
 
 thunk!(__bc_query, bc_query, 3);

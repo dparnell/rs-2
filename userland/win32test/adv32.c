@@ -22,6 +22,7 @@
 #include <tlhelp32.h>
 #include <oleauto.h>
 #include <olectl.h>
+#include <urlmon.h>
 #include <msxml2.h>
 #include <fdi.h>
 #include <stdio.h>
@@ -4503,6 +4504,108 @@ static void installers(void)
     }
 }
 
+/* ---- URLMON: URL monikers and downloads of local files ---- */
+
+static int bsc_start, bsc_data, bsc_stop, bsc_cachefile;
+static DWORD bsc_size;
+static HRESULT bsc_result = 1;
+
+static HRESULT STDMETHODCALLTYPE bsc_qi(IBindStatusCallback *t, REFIID iid, void **o)
+{
+    if (IsEqualIID(iid, &IID_IUnknown) || IsEqualIID(iid, &IID_IBindStatusCallback)) {
+        *o = t;
+        return S_OK;
+    }
+    *o = NULL;
+    return E_NOINTERFACE;
+}
+static ULONG STDMETHODCALLTYPE bsc_ref(IBindStatusCallback *t) { (void)t; return 2; }
+static HRESULT STDMETHODCALLTYPE bsc_start_(IBindStatusCallback *t, DWORD r, IBinding *b) { (void)t; (void)r; bsc_start += b != NULL; return S_OK; }
+static HRESULT STDMETHODCALLTYPE bsc_prio(IBindStatusCallback *t, LONG *p) { (void)t; *p = 0; return S_OK; }
+static HRESULT STDMETHODCALLTYPE bsc_low(IBindStatusCallback *t, DWORD r) { (void)t; (void)r; return S_OK; }
+static HRESULT STDMETHODCALLTYPE bsc_progress(IBindStatusCallback *t, ULONG p, ULONG m, ULONG code, LPCWSTR text)
+{
+    (void)t; (void)p; (void)m;
+    if (code == BINDSTATUS_CACHEFILENAMEAVAILABLE && text && wcsstr(text, L"URLTEST.TXT"))
+        bsc_cachefile++;
+    return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE bsc_stop_(IBindStatusCallback *t, HRESULT hr, LPCWSTR e) { (void)t; (void)e; bsc_stop++; bsc_result = hr; return S_OK; }
+static HRESULT STDMETHODCALLTYPE bsc_info(IBindStatusCallback *t, DWORD *f, BINDINFO *bi) { (void)t; (void)bi; *f = BINDF_ASYNCHRONOUS; return S_OK; }
+static HRESULT STDMETHODCALLTYPE bsc_data_(IBindStatusCallback *t, DWORD f, DWORD n, FORMATETC *fmt, STGMEDIUM *m)
+{
+    (void)t; (void)fmt;
+    if ((f & BSCF_LASTDATANOTIFICATION) && m && m->tymed == TYMED_ISTREAM && m->pstm) {
+        bsc_data++;
+        bsc_size = n;
+    }
+    return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE bsc_obj(IBindStatusCallback *t, REFIID i, IUnknown *u) { (void)t; (void)i; (void)u; return S_OK; }
+static IBindStatusCallbackVtbl bsc_vtbl = { bsc_qi, bsc_ref, bsc_ref, bsc_start_, bsc_prio, bsc_low, bsc_progress, bsc_stop_, bsc_info, bsc_data_, bsc_obj };
+static IBindStatusCallback bsc = { &bsc_vtbl };
+
+static void urlmon(void)
+{
+    char path[MAX_PATH], url[MAX_PATH + 16], got[MAX_PATH];
+    WCHAR wurl[MAX_PATH + 16];
+    IStream *st = NULL;
+    IMoniker *mk = NULL;
+    IBindCtx *bc = NULL;
+    DWORD n = 0;
+    char buf[16];
+    HANDLE f;
+    GetTempPathA(sizeof path, path);
+    strcat(path, "URLTEST.TXT");
+    f = CreateFileA(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+    WriteFile(f, "hello, url", 10, &n, NULL);
+    CloseHandle(f);
+    snprintf(url, sizeof url, "file://%s", path);
+    MultiByteToWideChar(CP_ACP, 0, url, -1, wurl, MAX_PATH + 16);
+    check("URLDownloadToCacheFileA: a file is its own cache file", URLDownloadToCacheFileA(NULL, url, got, sizeof got, 0, NULL) == S_OK
+        && _stricmp(got, path) == 0);
+    check("URLOpenBlockingStreamA reads the file", URLOpenBlockingStreamA(NULL, url, &st, 0, NULL) == S_OK && st
+        && st->lpVtbl->Read(st, buf, sizeof buf, &n) == S_OK && n == 10 && memcmp(buf, "hello, url", 10) == 0);
+    if (st)
+        st->lpVtbl->Release(st);
+    st = NULL;
+    check("CreateURLMoniker", CreateURLMoniker(NULL, wurl, &mk) == S_OK && mk);
+    check("CreateAsyncBindCtx", CreateAsyncBindCtx(0, &bsc, NULL, &bc) == S_OK && bc);
+    if (mk && bc) {
+        HRESULT hr = mk->lpVtbl->BindToStorage(mk, bc, NULL, &IID_IStream, (void **)&st);
+        checkv("BindToStorage (asynchronous): MK_S_ASYNCHRONOUS", hr == MK_S_ASYNCHRONOUS, hr);
+        check("... OnStartBinding, OnDataAvailable, OnStopBinding(S_OK)", bsc_start == 1 && bsc_data == 1 && bsc_size == 10
+            && bsc_stop == 1 && bsc_result == S_OK);
+        check("... BINDSTATUS_CACHEFILENAMEAVAILABLE names the file", bsc_cachefile == 1);
+        check("RevokeBindStatusCallback", RevokeBindStatusCallback(bc, &bsc) == S_OK);
+        if (st)
+            st->lpVtbl->Release(st);
+        st = NULL;
+        hr = mk->lpVtbl->BindToStorage(mk, bc, NULL, &IID_IStream, (void **)&st);
+        check("BindToStorage with no callback: the stream", hr == S_OK && st && st->lpVtbl->Read(st, buf, 5, &n) == S_OK && n == 5);
+        if (st)
+            st->lpVtbl->Release(st);
+    }
+    if (bc)
+        bc->lpVtbl->Release(bc);
+    if (mk)
+        mk->lpVtbl->Release(mk);
+    {
+        IMoniker *rel = NULL;
+        LPOLESTR name = NULL;
+        check("CreateURLMoniker relative to another", mk && CreateURLMoniker(NULL, L"file://C:/A/B/one.cab", &mk) == S_OK
+            && CreateURLMoniker(mk, L"two.cab", &rel) == S_OK && rel->lpVtbl->GetDisplayName(rel, NULL, NULL, &name) == S_OK
+            && wcscmp(name, L"file://C:/A/B/two.cab") == 0);
+        if (name)
+            CoTaskMemFree(name);
+        if (rel)
+            rel->lpVtbl->Release(rel);
+        if (mk)
+            mk->lpVtbl->Release(mk);
+    }
+    DeleteFileA(path);
+}
+
 int main(int argc, char **argv)
 {
     char b[80];
@@ -4531,6 +4634,7 @@ int main(int argc, char **argv)
     security();
     crypto();
     ole();
+    urlmon();
     com_out_of_process();
     stubs();
     controls();

@@ -1009,6 +1009,8 @@ pub const WIN32_MODULES: &[(&str, &str)] = &[
     ("OLEAUT32", "W32OLE"),
     // OLEPRO32's functions (the font object...) are OLEAUT32's too.
     ("OLEPRO32", "W32OLE"),
+    // URL monikers and downloads (files only: userland/w32ole/src/urlmon.rs).
+    ("URLMON", "W32OLE"),
     ("COMCTL32", "W32CCTL"),
     ("WSOCK32", "W32SOCK"),
     ("WS2_32", "W32SOCK"),
@@ -1051,7 +1053,6 @@ pub const WIN32_MODULES: &[(&str, &str)] = &[
     ("MSACM32", STUB_DLL),
     ("MPR", STUB_DLL),
     ("IMM32", STUB_DLL),
-    ("URLMON", STUB_DLL),
     ("WININET", STUB_DLL),
     ("UXTHEME", STUB_DLL),
     ("RPCRT4", STUB_DLL),
