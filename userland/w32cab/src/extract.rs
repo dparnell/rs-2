@@ -272,3 +272,19 @@ pub unsafe extern "stdcall" fn DeleteExtractedFiles(session: *mut u8) -> u32 {
     }
     0
 }
+
+/// DllGetVersion: CABINET 5.0. ADVPACK takes Extract from CABINET.DLL
+/// only when this says a build above 0.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn DllGetVersion(p: *mut u32) -> u32 {
+    if p.is_null() || unsafe { *p } < 20 {
+        return 0x8007_0057; // E_INVALIDARG
+    }
+    unsafe {
+        *p.add(1) = 5;
+        *p.add(2) = 0;
+        *p.add(3) = 2147;
+        *p.add(4) = 2; // DLLVER_PLATFORM_NT
+    }
+    0
+}

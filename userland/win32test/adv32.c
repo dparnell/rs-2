@@ -13,6 +13,7 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
+#include <shlwapi.h>
 #include <sddl.h>
 #include <commctrl.h>
 #include <richedit.h>
@@ -4396,6 +4397,12 @@ static void cabinets(void)
         typedef HRESULT (WINAPI *extract_t)(void *, LPCSTR);
         extract_t ex = (extract_t)GetProcAddress(m, "Extract");
         check("CABINET's Extract", ex != NULL);
+        {
+            typedef HRESULT (WINAPI *ver_t)(DLLVERSIONINFO *);
+            ver_t ver = (ver_t)GetProcAddress(m, "DllGetVersion");
+            DLLVERSIONINFO vi = { sizeof vi };
+            check("CABINET's DllGetVersion (ADVPACK needs a build)", ver && ver(&vi) == S_OK && vi.dwMajorVersion >= 5 && vi.dwBuildNumber > 0);
+        }
         if (ex) {
             memset(&ses, 0, sizeof ses);
             ses.op = 1; /* EXTRACT_FILLFILELIST */
