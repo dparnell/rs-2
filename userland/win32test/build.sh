@@ -56,7 +56,7 @@ if command -v i686-w64-mingw32-gcc >/dev/null 2>&1; then
         && i686-w64-mingw32-widl -I. -DOLDTLB --oldtlb -t -o "$dir/obj/adv32old.tlb" adv32com.idl)
     (cd "$dir/obj" && printf '1 TYPELIB "adv32com.tlb"\n2 TYPELIB "adv32old.tlb"\n' > adv32com.rc \
         && i686-w64-mingw32-windres adv32com.rc -o adv32res.o)
-    i686-w64-mingw32-gcc -O1 -o "$dir/bin/ADV32.EXE" "$dir/adv32.c" "$dir/obj/adv32res.o" -ladvapi32 -lole32 -loleaut32 -luuid -lversion -lws2_32 -lcomctl32 -lshell32 -lgdi32 -lurlmon
+    i686-w64-mingw32-gcc -O1 -o "$dir/bin/ADV32.EXE" "$dir/adv32.c" "$dir/obj/adv32res.o" -ladvapi32 -lole32 -loleaut32 -luuid -lversion -lws2_32 -lcomctl32 -lshell32 -lgdi32 -lurlmon -lrpcrt4
     # TIP32: tooltips to look at (a button, a rectangle, a toolbar's).
     i686-w64-mingw32-gcc -O1 -mwindows -o "$dir/bin/TIP32.EXE" "$dir/tip32.c" -lcomctl32
     # GL32: OPENGL32, GLU32 and GDI32's pixel formats (W32GL, OGL64).

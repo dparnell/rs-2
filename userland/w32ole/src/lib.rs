@@ -59,6 +59,7 @@ mod stub;
 mod thunks;
 mod typeinfo;
 mod typelib;
+mod uuid;
 mod urlmon;
 mod variant;
 mod wire;
