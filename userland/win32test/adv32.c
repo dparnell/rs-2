@@ -1704,6 +1704,22 @@ static void kernel_more(void)
         check("UnmapViewOfFile", UnmapViewOfFile(v1));
     CloseHandle(m2);
     CloseHandle(m);
+    {
+        /* SEC_RESERVE, as MAPI's shared heap: reserved until committed. */
+        MEMORY_BASIC_INFORMATION mbi;
+        HANDLE r1 = CreateFileMappingA(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE | SEC_RESERVE, 0, 0x40000, "ADV32RES"), r2;
+        char *a = r1 ? MapViewOfFile(r1, FILE_MAP_WRITE, 0, 0, 0) : NULL, *b2;
+        check("SEC_RESERVE: the view is reserved", a && VirtualQuery(a, &mbi, sizeof mbi) && mbi.State == MEM_RESERVE);
+        check("SEC_RESERVE: VirtualAlloc commits a part", a && VirtualAlloc(a, 0x10000, MEM_COMMIT, PAGE_READWRITE) == a
+            && VirtualQuery(a, &mbi, sizeof mbi) && mbi.State == MEM_COMMIT && VirtualQuery(a + 0x10000, &mbi, sizeof mbi) && mbi.State == MEM_RESERVE);
+        if (a)
+            strcpy(a + 100, "heap");
+        r2 = OpenFileMappingA(FILE_MAP_WRITE, FALSE, "ADV32RES");
+        b2 = r2 ? MapViewOfFile(r2, FILE_MAP_WRITE, 0, 0, 0) : NULL;
+        check("SEC_RESERVE: another view sees it committed", b2 && VirtualQuery(b2, &mbi, sizeof mbi) && mbi.State == MEM_COMMIT && !strcmp(b2 + 100, "heap"));
+        CloseHandle(r2);
+        CloseHandle(r1);
+    }
 
     f = CreateFileA("C:\\ADV32MAP.TXT", GENERIC_READ | GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
     WriteFile(f, "hello, mapping", 14, &n, NULL);

@@ -5,7 +5,9 @@
 //! view of it, in any process, is the same memory. A mapping of a file is
 //! read into a view (OS/2 has no mapped files): a view with FILE_MAP_WRITE
 //! is written back to the file by FlushViewOfFile and UnmapViewOfFile;
-//! views do not see each other's changes before that.
+//! views do not see each other's changes before that. A SEC_RESERVE
+//! mapping's pages are reserved until VirtualAlloc commits them (in any
+//! process: OS/2 keeps shared pages' state with the memory).
 
 use alloc::sync::Arc;
 use alloc::vec::Vec;
@@ -45,6 +47,7 @@ static VIEWS: Global<Vec<View>> = Global::new(Vec::new());
 const FILE_MAP_COPY: u32 = 1;
 const FILE_MAP_WRITE: u32 = 2;
 const ERROR_ALREADY_EXISTS: u32 = 183;
+const SEC_RESERVE: u32 = 0x400_0000;
 const OBJ_GETTABLE: u32 = 0x100;
 const OBJ_GIVEABLE: u32 = 0x200;
 
@@ -70,7 +73,6 @@ fn file_size(hf: u32) -> u32 {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn CreateFileMappingA(h: u32, _sa: u32, prot: u32, size_hi: u32, size_lo: u32, name: *const u8) -> u32 {
-    let _ = prot;
     if size_hi != 0 {
         return fail(err::NOT_ENOUGH_MEMORY, 0);
     }
@@ -80,7 +82,10 @@ pub unsafe extern "stdcall" fn CreateFileMappingA(h: u32, _sa: u32, prot: u32, s
             return fail(err::INVALID_PARAMETER, 0);
         }
         let mut p: *mut u8 = core::ptr::null_mut();
-        let flags = os2::PAG_READ | os2::PAG_WRITE | os2::PAG_COMMIT;
+        // SEC_RESERVE: the pages are only reserved, for VirtualAlloc to
+        // commit (MAPI's shared heap: whoever finds it reserved sets it up).
+        let commit = if prot & SEC_RESERVE != 0 { 0 } else { os2::PAG_COMMIT };
+        let flags = os2::PAG_READ | os2::PAG_WRITE | commit;
         if name.is_null() {
             if unsafe { os2::DosAllocSharedMem(&mut p, core::ptr::null(), size_lo, flags | OBJ_GETTABLE | OBJ_GIVEABLE) } != 0 {
                 return fail(err::NOT_ENOUGH_MEMORY, 0);
