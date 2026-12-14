@@ -5015,6 +5015,85 @@ static DWORD WINAPI pipe_server(LPVOID p)
     return 0;
 }
 
+/* NTDLL's security calls and SHELL32's ordinals, as IE 5's Task
+   Scheduler (MSTask.dll) imports them. */
+static void mstask_imports(void)
+{
+    typedef LONG (WINAPI *sd_t)(PSECURITY_DESCRIPTOR, ULONG);
+    typedef LONG (WINAPI *acl_t)(PACL, ULONG, ULONG);
+    typedef LONG (WINAPI *ace_t)(PACL, ULONG, ULONG, PSID);
+    typedef LONG (WINAPI *dacl_t)(PSECURITY_DESCRIPTOR, BOOLEAN, PACL, BOOLEAN);
+    typedef ULONG (WINAPI *len_t)(PSID);
+    typedef LONG (WINAPI *tok_t)(HANDLE, ACCESS_MASK, PHANDLE);
+    typedef LONG (WINAPI *thtok_t)(HANDLE, ACCESS_MASK, BOOLEAN, PHANDLE);
+    typedef LONG (WINAPI *close_t)(HANDLE);
+    typedef ULONG (WINAPI *st_t)(LONG);
+    typedef LONG (WINAPI *ac_t)(PSECURITY_DESCRIPTOR, HANDLE, ACCESS_MASK, PGENERIC_MAPPING, PPRIVILEGE_SET, PULONG, PACCESS_MASK, PLONG);
+    typedef ULONG (WINAPI *reg_t)(HWND, int, LONG, UINT, int, void *);
+    typedef BOOL (WINAPI *dereg_t)(ULONG);
+    typedef void *(WINAPI *alloc_t)(SIZE_T);
+    typedef void (WINAPI *free_t)(void *);
+    typedef UINT (WINAPI *merge_t)(HMENU, HMENU, UINT, UINT, UINT, ULONG);
+    HMODULE nt = GetModuleHandleA("ntdll.dll"), sh = LoadLibraryA("SHELL32.DLL");
+    sd_t csd = (sd_t)GetProcAddress(nt, "RtlCreateSecurityDescriptor");
+    acl_t cacl = (acl_t)GetProcAddress(nt, "RtlCreateAcl");
+    ace_t ace = (ace_t)GetProcAddress(nt, "RtlAddAccessAllowedAce");
+    dacl_t dacl = (dacl_t)GetProcAddress(nt, "RtlSetDaclSecurityDescriptor");
+    len_t len = (len_t)GetProcAddress(nt, "RtlLengthSid");
+    tok_t ptok = (tok_t)GetProcAddress(nt, "NtOpenProcessToken");
+    thtok_t ttok = (thtok_t)GetProcAddress(nt, "NtOpenThreadToken");
+    close_t ntclose = (close_t)GetProcAddress(nt, "NtClose");
+    st_t st = (st_t)GetProcAddress(nt, "RtlNtStatusToDosError");
+    ac_t ac = (ac_t)GetProcAddress(nt, "NtAccessCheck");
+    SECURITY_DESCRIPTOR sd;
+    BYTE aclbuf[128];
+    SID_IDENTIFIER_AUTHORITY world = { SECURITY_WORLD_SID_AUTHORITY };
+    PSID everyone = NULL;
+    HANDLE t = NULL;
+    GENERIC_MAPPING map = { 1, 2, 4, 7 };
+    ACCESS_MASK granted = 0;
+    LONG status = -1;
+    check("NTDLL's security calls", csd && cacl && ace && dacl && len && ptok && ttok && ntclose && st && ac
+        && GetProcAddress(nt, "RtlSetOwnerSecurityDescriptor") && GetProcAddress(nt, "RtlSetGroupSecurityDescriptor"));
+    if (!csd || !cacl || !ace || !dacl || !len || !ptok || !ttok || !ntclose || !st || !ac)
+        return;
+    AllocateAndInitializeSid(&world, 1, SECURITY_WORLD_RID, 0, 0, 0, 0, 0, 0, 0, &everyone);
+    check("RtlCreateSecurityDescriptor, RtlCreateAcl, RtlAddAccessAllowedAce, RtlSetDacl...",
+        csd(&sd, SECURITY_DESCRIPTOR_REVISION) == 0 && cacl((PACL)aclbuf, sizeof aclbuf, ACL_REVISION) == 0
+        && ace((PACL)aclbuf, ACL_REVISION, GENERIC_ALL, everyone) == 0 && dacl(&sd, TRUE, (PACL)aclbuf, FALSE) == 0);
+    check("RtlLengthSid", len(everyone) == 12);
+    check("NtOpenProcessToken, NtClose", ptok(GetCurrentProcess(), TOKEN_QUERY, &t) == 0 && t && ntclose(t) == 0);
+    check("NtOpenThreadToken: STATUS_NO_TOKEN", ttok(GetCurrentThread(), TOKEN_QUERY, TRUE, &t) == (LONG)0xC000007C);
+    check("NtAccessCheck grants, generic rights mapped", ac(&sd, t, GENERIC_READ | GENERIC_WRITE, &map, NULL, NULL, &granted, &status) == 0 && status == 0 && granted == 3);
+    check("RtlNtStatusToDosError", st(0) == 0 && st((LONG)0xC0000022) == ERROR_ACCESS_DENIED && st((LONG)0xC0000034) == ERROR_FILE_NOT_FOUND && st((LONG)0xC000007C) == ERROR_NO_TOKEN);
+    FreeSid(everyone);
+    {
+        reg_t reg = (reg_t)GetProcAddress(sh, MAKEINTRESOURCEA(2));
+        dereg_t dereg = (dereg_t)GetProcAddress(sh, MAKEINTRESOURCEA(4));
+        alloc_t sha = (alloc_t)GetProcAddress(sh, MAKEINTRESOURCEA(196));
+        free_t shf = (free_t)GetProcAddress(sh, MAKEINTRESOURCEA(195));
+        merge_t merge = (merge_t)GetProcAddress(sh, MAKEINTRESOURCEA(67));
+        ULONG id;
+        void *p;
+        HMENU a = CreatePopupMenu(), b = CreatePopupMenu();
+        check("SHELL32 ordinals 2, 4, 15, 28, 67, 73, 174, 195, 196", reg && dereg && sha && shf && merge && GetProcAddress(sh, MAKEINTRESOURCEA(15))
+            && GetProcAddress(sh, MAKEINTRESOURCEA(28)) && GetProcAddress(sh, MAKEINTRESOURCEA(73)) && GetProcAddress(sh, MAKEINTRESOURCEA(174)));
+        if (reg && dereg && sha && shf && merge) {
+            id = reg(NULL, 1, -1, WM_USER, 0, NULL);
+            check("SHChangeNotifyRegister and Deregister", id != 0 && dereg(id));
+            p = sha(16);
+            check("SHAlloc", p != NULL);
+            shf(p);
+            AppendMenuA(a, MF_STRING, 1, "One");
+            AppendMenuA(b, MF_STRING, 5, "Five");
+            AppendMenuA(b, MF_STRING, 6, "Six");
+            check("Shell_MergeMenus moves the ids up", merge(a, b, (UINT)-1, 100, 200, 0) == 107 && GetMenuItemCount(a) == 3 && GetMenuItemID(a, 2) == 106);
+        }
+        DestroyMenu(a);
+        DestroyMenu(b);
+    }
+}
+
 static void sqlstr_functions(void)
 {
     int i, missing = 0;
@@ -5190,6 +5269,7 @@ int main(int argc, char **argv)
     ole();
     urlmon();
     sqlstr_functions();
+    mstask_imports();
     com_out_of_process();
     stubs();
     controls();

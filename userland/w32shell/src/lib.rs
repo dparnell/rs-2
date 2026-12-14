@@ -29,6 +29,7 @@ mod exec;
 mod folder;
 mod info;
 mod link;
+mod notify;
 mod pidl;
 mod thunks;
 

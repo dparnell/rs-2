@@ -19,3 +19,15 @@ RtlFillMemory=__w32t_RtlFillMemory @24
 NtCurrentTeb=__w32t_NtCurrentTeb @25
 RtlGetVersion=__w32t_RtlGetVersion @26
 RtlCaptureContext @27
+NtAccessCheck=__w32t_NtAccessCheck @100
+NtClose=__w32t_NtClose @101
+NtOpenProcessToken=__w32t_NtOpenProcessToken @102
+NtOpenThreadToken=__w32t_NtOpenThreadToken @103
+RtlAddAccessAllowedAce=__w32t_RtlAddAccessAllowedAce @104
+RtlCreateAcl=__w32t_RtlCreateAcl @105
+RtlCreateSecurityDescriptor=__w32t_RtlCreateSecurityDescriptor @106
+RtlLengthSid=__w32t_RtlLengthSid @107
+RtlNtStatusToDosError=__w32t_RtlNtStatusToDosError @108
+RtlSetDaclSecurityDescriptor=__w32t_RtlSetDaclSecurityDescriptor @109
+RtlSetGroupSecurityDescriptor=__w32t_RtlSetGroupSecurityDescriptor @110
+RtlSetOwnerSecurityDescriptor=__w32t_RtlSetOwnerSecurityDescriptor @111

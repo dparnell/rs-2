@@ -1,5 +1,8 @@
 ; SHELL32's ordinals for the ITEMIDLIST calls (programs import some of
 ; them by number); the rest are numbered from 501.
+SHChangeNotifyRegister @2
+SHChangeNotifyDeregister @4
+ILGetDisplayName @15
 ILFindLastID @16
 ILRemoveLastID @17
 ILClone @18
@@ -8,12 +11,18 @@ ILIsEqual @21
 ILIsParent @23
 ILFindChild @24
 ILCombine @25
+SHILCreateFromPath @28
+Shell_MergeMenus @67
+SHShellFolderView_Message @73
 ILGetSize @152
 ILGetNext @153
 ILAppendID @154
 ILFree @155
+SHCreateShellFolderViewEx @174
 ILCreateFromPathA @189
 ILCreateFromPathW @190
+SHFree @195
+SHAlloc @196
 SHGetMalloc @500
 ; ShellLink's IShellLinkA/W methods (link.rs), made by a macro
 Rs2LkQueryA stdcall 12
