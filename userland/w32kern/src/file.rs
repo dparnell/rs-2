@@ -1505,3 +1505,16 @@ pub unsafe extern "stdcall" fn SetVolumeLabelW(root: *const u16, label: *const u
     let ptr = |v: &Option<Vec<u8>>| v.as_ref().map_or(core::ptr::null(), |x| x.as_ptr());
     unsafe { SetVolumeLabelA(ptr(&r), ptr(&l)) }
 }
+
+/// File names are in the process's ANSI code page; the OEM one is not
+/// used for them (SetFileApisToOEM is accepted and changes nothing).
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn AreFileApisANSI() -> i32 {
+    1
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn SetFileApisToANSI() {}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn SetFileApisToOEM() {}

@@ -693,3 +693,49 @@ pub unsafe extern "stdcall" fn CoCreateGuid(out: *mut Guid) -> u32 {
     }
     S_OK
 }
+
+/// CoBuildVersion: COM's major (23) and minor (700) build numbers, as
+/// Windows gives them. MAPI (omint.dll) checks them before starting.
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn CoBuildVersion() -> u32 {
+    (23 << 16) | 700
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn OleBuildVersion() -> u32 {
+    (23 << 16) | 700
+}
+
+/// IStream::Read (vtable slot 3) or Write (slot 4) of four bytes.
+unsafe fn stream_io(stm: u32, slot: usize, p: *mut u8) -> u32 {
+    if stm == 0 {
+        return crate::E_INVALIDARG;
+    }
+    unsafe {
+        let vtbl = *(stm as *const *const usize);
+        let f: unsafe extern "stdcall" fn(u32, *mut u8, u32, *mut u32) -> u32 = core::mem::transmute(*vtbl.add(slot));
+        let mut n = 0u32;
+        let hr = f(stm, p, 4, &mut n);
+        if hr as i32 >= 0 && n != 4 { 0x8003_001E } else { hr } // STG_E_READFAULT
+    }
+}
+
+/// CoMarshalHresult and CoUnmarshalHresult: the HRESULT's four bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn CoMarshalHresult(stm: u32, hr: u32) -> u32 {
+    let mut v = hr.to_le_bytes();
+    unsafe { stream_io(stm, 4, v.as_mut_ptr()) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn CoUnmarshalHresult(stm: u32, out: *mut u32) -> u32 {
+    if out.is_null() {
+        return crate::E_INVALIDARG;
+    }
+    let mut v = [0u8; 4];
+    let r = unsafe { stream_io(stm, 3, v.as_mut_ptr()) };
+    if r as i32 >= 0 {
+        unsafe { *out = u32::from_le_bytes(v) };
+    }
+    r
+}

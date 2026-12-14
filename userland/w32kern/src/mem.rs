@@ -748,3 +748,14 @@ pub extern "stdcall" fn IsBadStringPtrW(a: u32, max: u32) -> i32 {
     }
     FALSE
 }
+
+/// The "huge" forms (16-bit Windows' over 64K) are the same on Win32.
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn IsBadHugeReadPtr(a: u32, n: u32) -> i32 {
+    IsBadReadPtr(a, n)
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn IsBadHugeWritePtr(a: u32, n: u32) -> i32 {
+    IsBadWritePtr(a, n)
+}

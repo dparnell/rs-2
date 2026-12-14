@@ -5068,6 +5068,20 @@ static void mstask_imports(void)
     check("RtlNtStatusToDosError", st(0) == 0 && st((LONG)0xC0000022) == ERROR_ACCESS_DENIED && st((LONG)0xC0000034) == ERROR_FILE_NOT_FOUND && st((LONG)0xC000007C) == ERROR_NO_TOKEN);
     FreeSid(everyone);
     {
+        /* What MAPI (Outlook 2000's omint.dll) asks before it starts. */
+        IStream *stm = NULL;
+        HRESULT got = 0;
+        LARGE_INTEGER zero = {{0, 0}};
+        check("CoBuildVersion: 23.700", CoBuildVersion() == ((23 << 16) | 700));
+        check("AreFileApisANSI", AreFileApisANSI());
+        check("IsBadHugeReadPtr", !IsBadHugeReadPtr(&got, sizeof got) && IsBadHugeReadPtr(NULL, 4));
+        if (SUCCEEDED(CreateStreamOnHGlobal(NULL, TRUE, &stm))) {
+            check("CoMarshalHresult, CoUnmarshalHresult", CoMarshalHresult(stm, E_ACCESSDENIED) == S_OK
+                && SUCCEEDED(IStream_Seek(stm, zero, STREAM_SEEK_SET, NULL)) && CoUnmarshalHresult(stm, &got) == S_OK && got == E_ACCESSDENIED);
+            IStream_Release(stm);
+        }
+    }
+    {
         reg_t reg = (reg_t)GetProcAddress(sh, MAKEINTRESOURCEA(2));
         dereg_t dereg = (dereg_t)GetProcAddress(sh, MAKEINTRESOURCEA(4));
         alloc_t sha = (alloc_t)GetProcAddress(sh, MAKEINTRESOURCEA(196));
