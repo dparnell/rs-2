@@ -864,7 +864,9 @@ fn layout(sh: &mut Sheet) {
         sh.header = header;
         let top = if sh.wizard97() { 0 } else { my };
         let left = if sh.wizard97() { 0 } else { m };
-        sh.area = Rect::new(left, top, left + pw, top + ph);
+        // The pages' area, the header's included: a page under the header
+        // starts below it (place_page), one without covers it.
+        sh.area = Rect::new(left, top, left + pw, top + header + ph);
         cw = pw + 2 * left;
         let line_y = top + header + ph + my;
         ch = line_y + 2 + my + bh + my;

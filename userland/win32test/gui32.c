@@ -1644,6 +1644,13 @@ static void propsheet_checks(void)
     check("the owner is enabled again", IsWindowEnabled(main_wnd));
     checkv("a page in a bigger font than the sheet's fits in it", ps_fits == 1, ps_fits);
     checkv("a wizard's caption has no \"Properties for\"", !strcmp(ps_title, "GUI32 wizard"), (long)strlen(ps_title));
+    /* A Wizard 97 with a header: its pages are below the header, each as
+       tall as the largest page (Internet Connection Wizard's SMTP box). */
+    ps_fits = -1;
+    s.dwFlags = PSH_PROPSHEETPAGE | PSH_WIZARD97 | PSH_HEADER;
+    r = PropertySheetA(&s);
+    checkv("PropertySheetA (Wizard 97, a header) ends with Finish", r > 0, (long)r);
+    checkv("a Wizard 97 page under a header is its full height", ps_fits == 1, ps_fits);
 
     memset(ps_init, 0, sizeof ps_init);
     memset(ps_active, 0, sizeof ps_active);
