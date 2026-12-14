@@ -107,8 +107,11 @@ fn eq(a: &[u8], b: &[u8]) -> bool {
     a.eq_ignore_ascii_case(b)
 }
 
-/// The entries of a section (None: no such section).
-fn section(lines: &[Line], app: &[u8]) -> Option<Vec<(Vec<u8>, Vec<u8>)>> {
+/// The entries of a section (None: no such section). A line without "="
+/// (not a comment) is a key without a value: Windows lists it among the
+/// keys and in the section, and gives the default for it (Outlook's
+/// outlbar.inf lists shortcuts so).
+fn section(lines: &[Line], app: &[u8]) -> Option<Vec<(Vec<u8>, Option<Vec<u8>>)>> {
     let mut found = None;
     let mut cur = false;
     for l in lines {
@@ -119,7 +122,13 @@ fn section(lines: &[Line], app: &[u8]) -> Option<Vec<(Vec<u8>, Vec<u8>)>> {
                     found = Some(Vec::new());
                 }
             }
-            Line::Entry(k, v) if cur => found.as_mut().unwrap().push((k.clone(), v.clone())),
+            Line::Entry(k, v) if cur => found.as_mut().unwrap().push((k.clone(), Some(v.clone()))),
+            Line::Other(o) if cur => {
+                let t = trim(o);
+                if !t.is_empty() && t[0] != b';' {
+                    found.as_mut().unwrap().push((t.to_vec(), None));
+                }
+            }
             _ => {}
         }
     }
@@ -173,7 +182,7 @@ pub unsafe extern "stdcall" fn GetPrivateProfileStringA(app: *const u8, key: *co
         return unsafe { put_list(&keys, buf, size) };
     }
     let k = unsafe { cstr(key) };
-    let v = sec.and_then(|s| s.into_iter().find(|e| eq(&e.0, k)).map(|e| unquote(&e.1).to_vec()));
+    let v = sec.and_then(|s| s.into_iter().find_map(|e| if eq(&e.0, k) { e.1.map(|v| unquote(&v).to_vec()) } else { None }));
     let v = v.unwrap_or_else(|| trim(unsafe { cstr(def) }).to_vec());
     if buf.is_null() || size == 0 {
         return 0;
@@ -223,8 +232,10 @@ pub unsafe extern "stdcall" fn GetPrivateProfileSectionA(app: *const u8, buf: *m
         .into_iter()
         .map(|(k, v)| {
             let mut e = k;
-            e.push(b'=');
-            e.extend_from_slice(&v);
+            if let Some(v) = v {
+                e.push(b'=');
+                e.extend_from_slice(&v);
+            }
             e
         })
         .collect();

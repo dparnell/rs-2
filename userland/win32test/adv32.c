@@ -1713,6 +1713,22 @@ static void kernel_more(void)
     n = GetPrivateProfileSectionNamesA(b, sizeof b, ini);
     check("WritePrivateProfileString, a section deleted", n == 4 && memcmp(b, "Sec\0", 5) == 0);
     DeleteFileA(ini);
+    {
+        /* A line without "=" is a key without a value (Outlook's
+         * outlbar.inf): listed among the keys, the default by name. */
+        HANDLE f = CreateFileA(ini, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+        static const char text[] = "[Bar]\r\n; a comment\r\nToday\r\nInbox=1,0\r\n\r\n[Other]\r\nX=1\r\n";
+        DWORD w;
+        WriteFile(f, text, sizeof text - 1, &w, NULL);
+        CloseHandle(f);
+        n = GetPrivateProfileStringA("Bar", NULL, "", b, sizeof b, ini);
+        checkv("GetPrivateProfileString, the keys: a line without \"=\" is one", n == 12 && memcmp(b, "Today\0Inbox\0", 13) == 0, n);
+        n = GetPrivateProfileStringA("Bar", "Today", "dflt", b, sizeof b, ini);
+        check("GetPrivateProfileString of a key without a value: the default", strcmp(b, "dflt") == 0);
+        n = GetPrivateProfileSectionA("Bar", b, sizeof b, ini);
+        check("GetPrivateProfileSection: the line as it is", memcmp(b, "Today\0Inbox=1,0\0", 18) == 0);
+        DeleteFileA(ini);
+    }
 
     m = CreateFileMappingA(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, 8192, "ADV32MAP");
     check("CreateFileMapping of the paging file", m != NULL && GetLastError() == 0);
