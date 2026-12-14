@@ -50,7 +50,14 @@ fn load_name(path: &str, dll: &str) -> String {
     }
     let dir = &path[..path.rfind('\\').map_or(0, |i| i + 1)];
     let file = if dll.contains('.') { dll.to_string() } else { alloc::format!("{dll}.DLL") };
-    if !dir.is_empty() && super::find_loaded_dll(&mapped).is_none() {
+    // An installed system DLL is looked for by Windows' order whatever
+    // else is loaded (rs2's modules are system-wide, Windows' per
+    // process): one of that name loaded by its path elsewhere (Outlook's
+    // SYSTEM32\MAPI32.DLL) is not found by name, and the LIBPATH's "."
+    // gave NEWPROF Office 97's from the Windows directory. A load by path
+    // shares the module of the same file.
+    let loaded = !installed && super::find_loaded_dll(&mapped).is_some();
+    if !dir.is_empty() && !loaded {
         let f = alloc::format!("{dir}{file}");
         if crate::fs::exists(&f) {
             return f;
@@ -68,7 +75,7 @@ fn load_name(path: &str, dll: &str) -> String {
     // (A system DLL that is installed goes by Windows' order alone: the
     // LIBPATH's "." found Office 97's MAPI32 in the Windows directory,
     // NEWPROF's current one, before Office 2000's in SYSTEM32.)
-    if super::find_loaded_dll(&mapped).is_none() && (installed || !crate::fs::on_libpath(&file)) {
+    if !loaded && (installed || !crate::fs::on_libpath(&file)) {
         let p = crate::task::sched::current_opt().and_then(|t| t.process());
         let var = |n: &str| p.as_ref().and_then(|p| p.env_var(n));
         let windir = var("WINDIR").or_else(|| var("SystemRoot")).filter(|w| w.as_bytes().get(1) == Some(&b':')).unwrap_or_else(|| "C:\\WIN32".into());
@@ -82,7 +89,7 @@ fn load_name(path: &str, dll: &str) -> String {
             }
         }
     }
-    if installed && super::find_loaded_dll(&mapped).is_none() {
+    if installed {
         return String::from(super::STUB_DLL);
     }
     mapped
