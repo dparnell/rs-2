@@ -37,8 +37,15 @@ pub const NTDLL: &str = "W32NTDLL";
 /// Where an import of the PE module at `path` of DLL `dll` is loaded
 /// from: an rs2 Win32 DLL, the program's directory, or by name (LIBPATH).
 fn load_name(path: &str, dll: &str) -> String {
-    let mapped = super::win32_import(dll);
-    if !mapped.eq_ignore_ascii_case(&super::module_name(dll)) {
+    let mut mapped = super::win32_import(dll);
+    // A system DLL that a program installs, when it is there (MAPI32:
+    // Outlook's NEWPROF.EXE imports Office's MAPI32.DLL by ordinal), else
+    // W32STUB.
+    let installed = super::prefer_installed(dll);
+    if installed {
+        mapped = super::module_name(dll);
+    }
+    if !installed && !mapped.eq_ignore_ascii_case(&super::module_name(dll)) {
         return mapped;
     }
     let dir = &path[..path.rfind('\\').map_or(0, |i| i + 1)];
@@ -71,6 +78,9 @@ fn load_name(path: &str, dll: &str) -> String {
                 return f.to_ascii_uppercase();
             }
         }
+    }
+    if installed && super::find_loaded_dll(&mapped).is_none() {
+        return String::from(super::STUB_DLL);
     }
     mapped
 }
@@ -223,7 +233,12 @@ pub fn load(
     let mut missing = 0;
     for (mi, imp) in imports_pe.iter().enumerate() {
         for (slot, by) in &imp.entries {
+            // W32STUB's own numbers are not the DLL's: an import of a
+            // stubbed DLL by number is not found (OLEAUT32's are named
+            // below).
+            let stubbed = load_names[mi].eq_ignore_ascii_case(super::STUB_DLL);
             let mut t = match by {
+                pe::ImportBy::Ordinal(_) if stubbed => Err(err::PROC_NOT_FOUND),
                 pe::ImportBy::Ordinal(o) => imports.target(mi as u16 + 1, ImportBy::Ordinal(*o as u32)),
                 pe::ImportBy::Name { name, .. } => imports.target(mi as u16 + 1, ImportBy::Name(&s(name))),
             };

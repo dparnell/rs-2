@@ -697,7 +697,7 @@ pub(crate) fn win32_module(name: &[u8]) -> Option<&'static [u8]> {
         // (Office 95/97) carry and load by that name to register type
         // libraries; rs2's own does that (Microsoft's refuses its own
         // IDispatch while converting an SLTG library here).
-        b"OLE32" | b"OLEAUT32" | b"OLEPRO32" | b"32AUTOLE" | b"URLMON" => Some(b"W32OLE"),
+        b"OLE32" | b"OLEAUT32" | b"OLEPRO32" | b"32AUTOLE" | b"URLMON" | b"RPCRT4" => Some(b"W32OLE"),
         b"COMCTL32" => Some(b"W32CCTL"),
         b"WSOCK32" | b"WS2_32" | b"MSWSOCK" => Some(b"W32SOCK"),
         b"SHLWAPI" => Some(b"W32SHLW"),
@@ -931,8 +931,10 @@ pub fn load_library(name: &[u8]) -> u32 {
     // of these itself checks whether the system has it, and goes on to use
     // it when it does (the BDE and ODBC32: its stubs' failures leave the
     // BDE with garbage handles). rs2 has none of them.
+    // MAPI32 is the mail client's when one is installed (Office's).
     let optional = base_name(name).eq_ignore_ascii_case(b"ODBC32");
-    if let Some(h) = stub_dll(name).filter(|_| !optional) {
+    let installed = base_name(name).eq_ignore_ascii_case(b"MAPI32");
+    if let Some(h) = stub_dll(name).filter(|_| !optional && !installed) {
         return h;
     }
     let base = name.rsplit(|&c| c == b'\\' || c == b'/').next().unwrap_or(name);
@@ -956,6 +958,11 @@ pub fn load_library(name: &[u8]) -> u32 {
             exists(&p).then(|| crate::file::full_path(&p))
         })
     };
+    if installed && found.is_none() {
+        if let Some(h) = stub_dll(name) {
+            return h;
+        }
+    }
     // Not found as a file: an OS/2 DLL along the LIBPATH by its name.
     let what = found.unwrap_or_else(|| base_name(&file));
     let mut h = 0;

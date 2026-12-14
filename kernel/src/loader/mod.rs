@@ -1011,6 +1011,7 @@ pub const WIN32_MODULES: &[(&str, &str)] = &[
     ("OLEPRO32", "W32OLE"),
     // URL monikers and downloads (files only: userland/w32ole/src/urlmon.rs).
     ("URLMON", "W32OLE"),
+    ("RPCRT4", "W32OLE"),
     ("COMCTL32", "W32CCTL"),
     ("WSOCK32", "W32SOCK"),
     ("WS2_32", "W32SOCK"),
@@ -1055,7 +1056,6 @@ pub const WIN32_MODULES: &[(&str, &str)] = &[
     ("IMM32", STUB_DLL),
     ("WININET", STUB_DLL),
     ("UXTHEME", STUB_DLL),
-    ("RPCRT4", STUB_DLL),
     ("NETAPI32", STUB_DLL),
     ("USERENV", STUB_DLL),
     ("CRYPT32", STUB_DLL),
@@ -1079,6 +1079,12 @@ pub const STUB_DLL: &str = "W32STUB";
 
 /// Whether `name` is a Windows system DLL (one rs2's Win32 layer stands
 /// in for), whose missing functions are W32STUB's stubs.
+/// System DLLs that programs install (MAPI32.DLL comes with a mail
+/// client): the installed DLL is loaded when there is one, else W32STUB.
+pub fn prefer_installed(name: &str) -> bool {
+    module_name(name) == "MAPI32"
+}
+
 pub fn win32_system(name: &str) -> bool {
     let m = module_name(name);
     m.starts_with("API-MS-WIN-CRT-") || WIN32_MODULES.iter().any(|(n, _)| *n == m)

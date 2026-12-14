@@ -15,6 +15,7 @@
 #include <windows.h>
 #include <shlwapi.h>
 #include <setupapi.h>
+#include <rpc.h>
 #include <sddl.h>
 #include <commctrl.h>
 #include <richedit.h>
@@ -5119,6 +5120,26 @@ static DWORD WINAPI pipe_server(LPVOID p)
    Scheduler (MSTask.dll) imports them. */
 static void mstask_imports(void)
 {
+    {
+        /* RPCRT4's UUIDs (MAPI names a profile with UuidCreate). */
+        UUID u1, u2, nil;
+        RPC_CSTR t = NULL;
+        RPC_STATUS st = 1;
+        check("UuidCreate", UuidCreate(&u1) == RPC_S_OK && UuidCreate(&u2) == RPC_S_OK && memcmp(&u1, &u2, sizeof u1) != 0 && (u1.Data3 >> 12) == 4);
+        check("UuidToStringA: lower case, no braces", UuidToStringA(&u1, &t) == RPC_S_OK && t && strlen((char *)t) == 36 && t[8] == '-' && !strpbrk((char *)t, "ABCDEF{"));
+        check("UuidFromStringA round trip", t && UuidFromStringA(t, &u2) == RPC_S_OK && UuidEqual(&u1, &u2, &st) && st == RPC_S_OK);
+        check("RpcStringFreeA", RpcStringFreeA(&t) == RPC_S_OK && t == NULL);
+        check("UuidFromStringA: a bad one", UuidFromStringA((RPC_CSTR)"not-a-uuid", &u2) == RPC_S_INVALID_STRING_UUID);
+        check("UuidCreateNil and UuidIsNil", UuidCreateNil(&nil) == RPC_S_OK && UuidIsNil(&nil, &st) && !UuidIsNil(&u1, &st));
+        check("UuidCompare", UuidCompare(&u1, &u1, &st) == 0 && UuidCompare(&nil, &u1, &st) == -1 && UuidCompare(&u1, NULL, &st) == 1);
+    }
+    {
+        /* MAPI32 without a mail client: W32STUB's, whose numbers are not MAPI's. */
+        HMODULE mapi = LoadLibraryA("MAPI32.DLL");
+        check("LoadLibrary MAPI32 without one installed: the stubs", mapi != NULL);
+        check("GetProcAddress MAPI32 by name: a stub", mapi && GetProcAddress(mapi, "MAPILogon") != NULL);
+        check("GetProcAddress MAPI32 by number: none", mapi && GetProcAddress(mapi, MAKEINTRESOURCEA(11)) == NULL);
+    }
     typedef LONG (WINAPI *sd_t)(PSECURITY_DESCRIPTOR, ULONG);
     typedef LONG (WINAPI *acl_t)(PACL, ULONG, ULONG);
     typedef LONG (WINAPI *ace_t)(PACL, ULONG, ULONG, PSID);
