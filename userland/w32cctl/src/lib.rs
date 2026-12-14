@@ -24,6 +24,7 @@ mod comboex;
 mod ctl;
 mod date;
 mod datetime;
+mod dpa;
 mod draglist;
 mod flatsb;
 mod header;

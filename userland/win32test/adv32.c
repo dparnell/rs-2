@@ -4293,6 +4293,12 @@ static DWORD logon_count(const char *name)
 
 /* A restart or log off does what the next logon would: RunOnce, then
    Active Setup's per-user steps (IE 5's setup registers its DLLs so). */
+static int CALLBACK adv32_dpa_cmp(void *a, void *b, LPARAM lp)
+{
+    (void)lp;
+    return (int)(INT_PTR)a - (int)(INT_PTR)b;
+}
+
 static void logon(void)
 {
     char self[MAX_PATH], cmd[MAX_PATH + 32];
@@ -5232,6 +5238,54 @@ static void mstask_imports(void)
             gecr(top, &r, info);
         check("COMCTL32 #4 GetEffectiveClientRect less a visible bar", gecr && bar && r.top == 20 && r.bottom == 100 && r.left == 0 && r.right == 200);
         DestroyWindow(top);
+    }
+    {
+        /* COMCTL32's dynamic arrays by number (IE 5's IERNONCE, GRPCONV). */
+        typedef void *(WINAPI *dpac_t)(int);
+        typedef int (WINAPI *dpai_t)(void *, int, void *);
+        typedef void *(WINAPI *dpag_t)(void *, int);
+        typedef BOOL (WINAPI *dpas_t)(void *, int (CALLBACK *)(void *, void *, LPARAM), LPARAM);
+        typedef int (WINAPI *dpaf_t)(void *, void *, int, int (CALLBACK *)(void *, void *, LPARAM), LPARAM, UINT);
+        typedef void *(WINAPI *dpad_t)(void *, int);
+        typedef BOOL (WINAPI *dpax_t)(void *);
+        typedef void *(WINAPI *dsac_t)(int, int);
+        typedef int (WINAPI *dsai_t)(void *, int, void *);
+        typedef void *(WINAPI *dsag_t)(void *, int);
+        typedef BOOL (WINAPI *strset_t)(LPSTR *, LPCSTR);
+        HMODULE cc = LoadLibraryA("COMCTL32.DLL");
+        dpac_t create = (dpac_t)GetProcAddress(cc, MAKEINTRESOURCEA(328));
+        dpai_t insert = (dpai_t)GetProcAddress(cc, MAKEINTRESOURCEA(334));
+        dpag_t get = (dpag_t)GetProcAddress(cc, MAKEINTRESOURCEA(332));
+        dpas_t sort = (dpas_t)GetProcAddress(cc, MAKEINTRESOURCEA(338));
+        dpaf_t search = (dpaf_t)GetProcAddress(cc, MAKEINTRESOURCEA(339));
+        dpad_t del = (dpad_t)GetProcAddress(cc, MAKEINTRESOURCEA(336));
+        dpax_t destroy = (dpax_t)GetProcAddress(cc, MAKEINTRESOURCEA(329));
+        dsac_t dsa_create = (dsac_t)GetProcAddress(cc, MAKEINTRESOURCEA(320));
+        dsai_t dsa_insert = (dsai_t)GetProcAddress(cc, MAKEINTRESOURCEA(324));
+        dsag_t dsa_ptr = (dsag_t)GetProcAddress(cc, MAKEINTRESOURCEA(323));
+        strset_t strset = (strset_t)GetProcAddress(cc, MAKEINTRESOURCEA(234));
+        check("COMCTL32 DPA and DSA by number", create && insert && get && sort && search && del && destroy && dsa_create && dsa_insert && dsa_ptr && strset);
+        if (create && insert && get && sort && search && del && destroy) {
+            void *d = create(4);
+            int k;
+            for (k = 0; k < 20; k++)
+                insert(d, 1000, (void *)(INT_PTR)((k * 7) % 20));
+            check("DPA_InsertPtr past the end appends; the count is the header's first field", *(int *)d == 20 && get(d, 1) == (void *)7);
+            sort(d, adv32_dpa_cmp, 0);
+            check("DPA_Sort", get(d, 0) == (void *)0 && get(d, 19) == (void *)19 && get(d, 20) == NULL);
+            check("DPA_Search sorted, and where an absent one would go", search(d, (void *)13, 0, adv32_dpa_cmp, 0, 1) == 13 && search(d, (void *)50, 0, adv32_dpa_cmp, 0, 1 | 2) == 20);
+            check("DPA_DeletePtr", del(d, 0) == (void *)0 && *(int *)d == 19 && get(d, 0) == (void *)1);
+            check("DPA_Destroy", destroy(d));
+        }
+        if (dsa_create && dsa_insert && dsa_ptr && strset) {
+            void *a = dsa_create(sizeof(POINT), 2);
+            POINT p1 = {1, 2}, p2 = {3, 4};
+            LPSTR str = NULL;
+            dsa_insert(a, 0, &p1);
+            dsa_insert(a, 0, &p2);
+            check("DSA_InsertItem copies items", *(int *)a == 2 && ((POINT *)dsa_ptr(a, 0))->x == 3 && ((POINT *)dsa_ptr(a, 1))->y == 2);
+            check("Str_SetPtrA", strset(&str, "abc") && str && strcmp(str, "abc") == 0 && strset(&str, NULL) && str == NULL);
+        }
     }
     typedef LONG (WINAPI *sd_t)(PSECURITY_DESCRIPTOR, ULONG);
     typedef LONG (WINAPI *acl_t)(PACL, ULONG, ULONG);
