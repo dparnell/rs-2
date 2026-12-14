@@ -41,6 +41,10 @@ unsafe extern "stdcall" {
     fn WideCharToMultiByte(cp: u32, flags: u32, w: *const u16, n: i32, s: *mut u8, sn: i32, def: usize, used: usize) -> i32;
     #[link_name = "W32KERN.SetLastError"]
     fn SetLastError(e: u32);
+    #[link_name = "W32KERN.MoveFileExA"]
+    fn MoveFileExA(from: *const u8, to: *const u8, flags: u32) -> i32;
+    #[link_name = "W32KERN.WritePrivateProfileStringA"]
+    fn WritePrivateProfileStringA(section: *const u8, key: *const u8, value: *const u8, file: *const u8) -> i32;
     #[link_name = "W32ADV.RegCreateKeyExA"]
     fn RegCreateKeyExA(key: usize, sub: *const u8, res: u32, class: usize, opt: u32, sam: u32, sa: usize, out: *mut usize, disp: *mut u32) -> u32;
     #[link_name = "W32ADV.RegOpenKeyExA"]
@@ -69,7 +73,9 @@ const ERROR_SECTION_NOT_FOUND: u32 = 0xe000_0101;
 const ERROR_INVALID_DATA: u32 = 13;
 
 // SPINST_*
+const SPINST_INIFILES: u32 = 0x2;
 const SPINST_REGISTRY: u32 = 0x4;
+const SPINST_FILES: u32 = 0x10;
 const SPINST_REGSVR: u32 = 0x100;
 const SPINST_UNREGSVR: u32 = 0x200;
 
@@ -824,12 +830,169 @@ fn named_sections(inf: &Hinf, s: usize, key: &[u8]) -> Vec<usize> {
     out
 }
 
-unsafe fn install(h: usize, section: &[u8], flags: u32, relative: usize) -> i32 {
+/// A line's key (if any) and fields, substituted, as one list.
+fn all_fields(inf: &Hinf, line: &Line) -> Vec<Vec<u8>> {
+    line.key.iter().chain(line.fields.iter()).map(|f| inf.subst(f)).collect()
+}
+
+/// The first line keyed `key` in the first of `sections` that has one
+/// (`[SourceDisksFiles.x86]` before `[SourceDisksFiles]`).
+fn keyed<'a>(inf: &'a Hinf, sections: &[&[u8]], key: &[u8]) -> Option<&'a Line> {
+    for name in sections {
+        if let Some(s) = inf.inf.section(name) {
+            if let Some(l) = inf.inf.find(s, 0, key) {
+                return inf.inf.line(s, l);
+            }
+        }
+    }
+    None
+}
+
+/// Where a copy section's files go: `[DestinationDirs]`' line for it,
+/// else its DefaultDestDir, else the Windows directory.
+fn dest_dir(inf: &Hinf, section: &[u8]) -> Vec<u8> {
+    let line = keyed(inf, &[b"DestinationDirs"], section).or_else(|| keyed(inf, &[b"DestinationDirs"], b"DefaultDestDir"));
+    let Some(line) = line else { return dir_buf(GetWindowsDirectoryA) };
+    let f: Vec<Vec<u8>> = line.fields.iter().map(|x| inf.subst(x)).collect();
+    let dir = f.first().and_then(|d| parse_int(d)).and_then(|d| inf.dirid(d)).unwrap_or_else(|| dir_buf(GetWindowsDirectoryA));
+    join(&dir, f.get(1).map_or(&[][..], |v| v))
+}
+
+/// Where a source file is: the root, the disk's path from
+/// `[SourceDisksNames]`, the subdirectory from `[SourceDisksFiles]`.
+fn source_of(inf: &Hinf, root: &[u8], file: &[u8]) -> Vec<u8> {
+    let mut dir = root.to_vec();
+    if let Some(line) = keyed(inf, &[b"SourceDisksFiles.x86", b"SourceDisksFiles"], file) {
+        let f: Vec<Vec<u8>> = line.fields.iter().map(|x| inf.subst(x)).collect();
+        if let Some(disk) = f.first().filter(|d| !d.is_empty()) {
+            if let Some(dl) = keyed(inf, &[b"SourceDisksNames.x86", b"SourceDisksNames"], disk) {
+                let df: Vec<Vec<u8>> = dl.fields.iter().map(|x| inf.subst(x)).collect();
+                if let Some(path) = df.get(3).filter(|p| !p.is_empty()) {
+                    dir = join(&dir, path);
+                }
+            }
+        }
+        if let Some(sub) = f.get(1).filter(|p| !p.is_empty()) {
+            dir = join(&dir, sub);
+        }
+    }
+    join(&dir, file)
+}
+
+/// CopyFiles, DelFiles and RenFiles of an install section, queued and
+/// committed with the caller's callback (the default one without).
+unsafe fn install_files(inf: &Hinf, s: usize, source: &[u8], copy_flags: u32, owner: usize, cb: usize, ctx: usize) -> bool {
+    let root = if source.is_empty() { inf.dir.clone() } else { source.to_vec() };
+    let q = crate::setupapi::SetupOpenFileQueue();
+    let mut renames: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
+    for (key, kind) in [(&b"DelFiles"[..], 0), (&b"CopyFiles"[..], 1), (&b"RenFiles"[..], 2)] {
+        let mut from = 0;
+        while let Some(l) = inf.inf.find(s, from, key) {
+            from = l + 1;
+            for name in &inf.inf.sections[s].lines[l].fields {
+                let name = inf.subst(name);
+                if name.is_empty() {
+                    continue;
+                }
+                // CopyFiles=@file: the one file, to DefaultDestDir.
+                if let Some(file) = name.strip_prefix(b"@") {
+                    if kind == 1 {
+                        let src = z(&source_of(inf, &root, file));
+                        let dir = z(&dest_dir(inf, b"DefaultDestDir"));
+                        unsafe { crate::setupapi::SetupQueueCopyA(q, src.as_ptr(), core::ptr::null(), c"".as_ptr() as *const u8, core::ptr::null(), core::ptr::null(), dir.as_ptr(), z(file).as_ptr(), copy_flags) };
+                    }
+                    continue;
+                }
+                let Some(t) = inf.inf.section(&name) else { continue };
+                let dir = dest_dir(inf, &name);
+                for line in &inf.inf.sections[t].lines {
+                    let f = all_fields(inf, line);
+                    let Some(target) = f.first().filter(|x| !x.is_empty()) else { continue };
+                    match kind {
+                        0 => {
+                            let d = z(&dir);
+                            unsafe { crate::setupapi::SetupQueueDeleteA(q, d.as_ptr(), z(target).as_ptr()) };
+                        }
+                        1 => {
+                            let file = f.get(1).filter(|x| !x.is_empty()).unwrap_or(target);
+                            let flags = f.get(3).and_then(|x| parse_int(x)).unwrap_or(0) as u32;
+                            // COPYFLG_NO_OVERWRITE, COPYFLG_REPLACEONLY.
+                            let mut style = copy_flags;
+                            if flags & 0x10 != 0 {
+                                style |= 0x8;
+                            }
+                            if flags & 0x400 != 0 {
+                                style |= 0x2;
+                            }
+                            let src = z(&source_of(inf, &root, file));
+                            let d = z(&dir);
+                            unsafe { crate::setupapi::SetupQueueCopyA(q, src.as_ptr(), core::ptr::null(), c"".as_ptr() as *const u8, core::ptr::null(), core::ptr::null(), d.as_ptr(), z(target).as_ptr(), style) };
+                        }
+                        _ => {
+                            if let Some(old) = f.get(1).filter(|x| !x.is_empty()) {
+                                renames.push((join(&dir, old), join(&dir, target)));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let cb = (cb != 0).then(|| unsafe { core::mem::transmute::<usize, crate::setupapi::Callback>(cb) });
+    let ok = unsafe { crate::setupapi::SetupCommitFileQueueA(owner, q, cb, ctx as *mut u8) } != 0;
+    crate::setupapi::SetupCloseFileQueue(q);
+    for (old, new) in renames {
+        // MOVEFILE_REPLACE_EXISTING
+        unsafe { MoveFileExA(z(&old).as_ptr(), z(&new).as_ptr(), 1) };
+    }
+    ok
+}
+
+/// UpdateInis: ini file, section, old entry, new entry, flags. The new
+/// entry (`key=value`) is written; an old one alone is removed.
+fn update_inis(inf: &Hinf, s: usize) {
+    for t in named_sections(inf, s, b"UpdateInis") {
+        for line in &inf.inf.sections[t].lines {
+            let f = all_fields(inf, line);
+            let (Some(file), Some(section)) = (f.first(), f.get(1)) else { continue };
+            let path = if file.iter().any(|&c| c == b'\\' || c == b':') { file.clone() } else { join(&dir_buf(GetWindowsDirectoryA), file) };
+            let (pz, sz) = (z(&path), z(section));
+            let entry = |e: &[u8]| -> (Vec<u8>, Vec<u8>) {
+                match e.iter().position(|&c| c == b'=') {
+                    Some(i) => (e[..i].trim_ascii().to_vec(), e[i + 1..].trim_ascii().to_vec()),
+                    None => (e.trim_ascii().to_vec(), Vec::new()),
+                }
+            };
+            match (f.get(2).filter(|x| !x.is_empty()), f.get(3).filter(|x| !x.is_empty())) {
+                (_, Some(new)) => {
+                    let (k, v) = entry(new);
+                    unsafe { WritePrivateProfileStringA(sz.as_ptr(), z(&k).as_ptr(), z(&v).as_ptr(), pz.as_ptr()) };
+                }
+                (Some(old), None) => {
+                    let (k, _) = entry(old);
+                    if k != b"*" {
+                        unsafe { WritePrivateProfileStringA(sz.as_ptr(), z(&k).as_ptr(), core::ptr::null(), pz.as_ptr()) };
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn install(h: usize, section: &[u8], flags: u32, relative: usize, source: &[u8], copy_flags: u32, owner: usize, cb: usize, ctx: usize) -> i32 {
     let Some(inf) = (unsafe { hinf(h) }) else { return 0 };
     let Some(s) = inf.inf.section(section) else {
         unsafe { SetLastError(ERROR_SECTION_NOT_FOUND) };
         return 0;
     };
+    if flags & SPINST_FILES != 0 && !unsafe { install_files(inf, s, source, copy_flags, owner, cb, ctx) } {
+        return 0;
+    }
+    if flags & SPINST_INIFILES != 0 {
+        update_inis(inf, s);
+    }
     if flags & SPINST_REGISTRY != 0 {
         for t in named_sections(inf, s, b"DelReg") {
             for line in &inf.inf.sections[t].lines {
@@ -856,39 +1019,42 @@ unsafe fn install(h: usize, section: &[u8], flags: u32, relative: usize) -> i32 
     1
 }
 
-/// The registry and self-registration of an install section (files,
-/// INI files, profile items and the like are not done here).
+/// An install section's files (CopyFiles, DelFiles, RenFiles), INI files
+/// (UpdateInis), registry and self-registration (profile items, INI
+/// fields and the like are not done here).
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn SetupInstallFromInfSectionA(
-    _owner: usize,
+    owner: usize,
     h: usize,
     section: *const u8,
     flags: u32,
     relative: usize,
-    _source: *const u8,
-    _copy_flags: u32,
-    _cb: usize,
-    _ctx: usize,
+    source: *const u8,
+    copy_flags: u32,
+    cb: usize,
+    ctx: usize,
     _devinfo: usize,
     _devdata: usize,
 ) -> i32 {
-    unsafe { install(h, cstr(section), flags, relative) }
+    unsafe { install(h, cstr(section), flags, relative, cstr(source), copy_flags, owner, cb, ctx) }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn SetupInstallFromInfSectionW(
-    _owner: usize,
+    owner: usize,
     h: usize,
     section: *const u16,
     flags: u32,
     relative: usize,
-    _source: *const u16,
-    _copy_flags: u32,
+    source: *const u16,
+    copy_flags: u32,
     _cb: usize,
     _ctx: usize,
     _devinfo: usize,
     _devdata: usize,
 ) -> i32 {
+    // The W callback gets wide FILEPATHS: the default one is used.
     let s = narrow(unsafe { wstr(section) });
-    unsafe { install(h, &s, flags, relative) }
+    let src = narrow(unsafe { wstr(source) });
+    unsafe { install(h, &s, flags, relative, &src, copy_flags, owner, 0, 0) }
 }

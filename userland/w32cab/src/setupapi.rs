@@ -54,7 +54,7 @@ const SP_COPY_NOOVERWRITE: u32 = 0x8;
 
 const ERROR_CANCELLED: u32 = 1223;
 
-type Callback = unsafe extern "stdcall" fn(*mut u8, u32, usize, usize) -> u32;
+pub(crate) type Callback = unsafe extern "stdcall" fn(*mut u8, u32, usize, usize) -> u32;
 
 enum Op {
     Copy { source: Vec<u8>, target: Vec<u8>, style: u32 },

@@ -14,6 +14,7 @@
 #include <ws2tcpip.h>
 #include <windows.h>
 #include <shlwapi.h>
+#include <setupapi.h>
 #include <sddl.h>
 #include <commctrl.h>
 #include <richedit.h>
@@ -4535,6 +4536,70 @@ static void installers(void)
         DeleteFileA("C:\\ADV32SQ\\ADV32SQ.OUT");
         RemoveDirectoryA("C:\\ADV32SQ");
         DeleteFileA("C:\\ADV32SQ.TMP");
+    }
+    {
+        /* SetupInstallFromInfSection's files and INI files, as ADVPACK
+           runs IE 5's component INFs: CopyFiles from the INF's own
+           folder (a disk path and a subfolder), DelFiles, UpdateInis. */
+        typedef HINF (WINAPI *openinf_t)(PCSTR, PCSTR, DWORD, PUINT);
+        typedef BOOL (WINAPI *inst_t)(HWND, HINF, PCSTR, UINT, HKEY, PCSTR, UINT, PVOID, PVOID, PVOID, PVOID);
+        typedef void (WINAPI *closeinf_t)(HINF);
+        openinf_t openinf = (openinf_t)GetProcAddress(m, "SetupOpenInfFileA");
+        inst_t inst = (inst_t)GetProcAddress(m, "SetupInstallFromInfSectionA");
+        closeinf_t closeinf = (closeinf_t)GetProcAddress(m, "SetupCloseInfFile");
+        static const char inf[] =
+            "[Version]\r\nSignature=\"$CHICAGO$\"\r\n"
+            "[Go]\r\nCopyFiles=Two.Files\r\nDelFiles=Gone.Files\r\nUpdateInis=Ini.Up\r\n"
+            "[DestinationDirs]\r\nTwo.Files=24,ADV32INF\\OUT\r\nGone.Files=24,ADV32INF\\OUT\r\n"
+            "[SourceDisksNames]\r\n1=\"disk\",,0,DISK\r\n"
+            "[SourceDisksFiles]\r\nONE.TXT=1\r\nTWO.TXT=1,SUB\r\n"
+            "[Two.Files]\r\nONE.TXT\r\nRENAMED.TXT,TWO.TXT,,32\r\n"
+            "[Gone.Files]\r\nOLD.TXT\r\n"
+            "[Ini.Up]\r\nC:\\ADV32INF\\T.INI,Sec,,\"Key=Value\"\r\n";
+        HINF hi;
+        char w[16];
+        CreateDirectoryA("C:\\ADV32INF", NULL);
+        CreateDirectoryA("C:\\ADV32INF\\DISK", NULL);
+        CreateDirectoryA("C:\\ADV32INF\\DISK\\SUB", NULL);
+        CreateDirectoryA("C:\\ADV32INF\\OUT", NULL);
+        f = CreateFileA("C:\\ADV32INF\\T.INF", GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+        WriteFile(f, inf, sizeof inf - 1, &n, NULL);
+        CloseHandle(f);
+        f = CreateFileA("C:\\ADV32INF\\DISK\\ONE.TXT", GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+        WriteFile(f, "one", 3, &n, NULL);
+        CloseHandle(f);
+        f = CreateFileA("C:\\ADV32INF\\DISK\\SUB\\TWO.TXT", GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+        WriteFile(f, "two", 3, &n, NULL);
+        CloseHandle(f);
+        f = CreateFileA("C:\\ADV32INF\\OUT\\OLD.TXT", GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+        CloseHandle(f);
+        hi = openinf ? openinf("C:\\ADV32INF\\T.INF", NULL, INF_STYLE_WIN4, NULL) : INVALID_HANDLE_VALUE;
+        check("SetupOpenInfFileA", hi != INVALID_HANDLE_VALUE);
+        check("SetupInstallFromInfSection: files and INI files", inst && inst(NULL, hi, "Go", SPINST_FILES | SPINST_INIFILES, NULL, NULL, SP_COPY_NEWER, NULL, NULL, NULL, NULL));
+        memset(b, 0, sizeof b);
+        f = CreateFileA("C:\\ADV32INF\\OUT\\ONE.TXT", GENERIC_READ, 0, NULL, OPEN_EXISTING, 0, NULL);
+        check("... CopyFiles from the disk's path", ReadFile(f, b, sizeof b, &n, NULL) && n == 3 && !strcmp(b, "one"));
+        CloseHandle(f);
+        memset(b, 0, sizeof b);
+        f = CreateFileA("C:\\ADV32INF\\OUT\\RENAMED.TXT", GENERIC_READ, 0, NULL, OPEN_EXISTING, 0, NULL);
+        check("... from its subfolder, under another name", ReadFile(f, b, sizeof b, &n, NULL) && n == 3 && !strcmp(b, "two"));
+        CloseHandle(f);
+        check("... DelFiles", GetFileAttributesA("C:\\ADV32INF\\OUT\\OLD.TXT") == INVALID_FILE_ATTRIBUTES);
+        w[0] = 0;
+        GetPrivateProfileStringA("Sec", "Key", "", w, sizeof w, "C:\\ADV32INF\\T.INI");
+        check("... UpdateInis", !strcmp(w, "Value"));
+        if (closeinf && hi != INVALID_HANDLE_VALUE)
+            closeinf(hi);
+        DeleteFileA("C:\\ADV32INF\\OUT\\ONE.TXT");
+        DeleteFileA("C:\\ADV32INF\\OUT\\RENAMED.TXT");
+        DeleteFileA("C:\\ADV32INF\\DISK\\SUB\\TWO.TXT");
+        DeleteFileA("C:\\ADV32INF\\DISK\\ONE.TXT");
+        DeleteFileA("C:\\ADV32INF\\T.INF");
+        DeleteFileA("C:\\ADV32INF\\T.INI");
+        RemoveDirectoryA("C:\\ADV32INF\\OUT");
+        RemoveDirectoryA("C:\\ADV32INF\\DISK\\SUB");
+        RemoveDirectoryA("C:\\ADV32INF\\DISK");
+        RemoveDirectoryA("C:\\ADV32INF");
     }
 }
 
