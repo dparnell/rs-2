@@ -57,7 +57,8 @@ END
 IDD_PAGE2 DIALOGEX 0, 0, 200, 100
 STYLE DS_SETFONT | WS_CHILD | WS_CAPTION
 CAPTION "Second"
-FONT 8, "MS Shell Dlg"
+FONT 12, "MS Sans Serif"
 BEGIN
     LTEXT "Page two", -1, 7, 7, 100, 8
+    LTEXT "corner", 1234, 160, 88, 36, 10
 END

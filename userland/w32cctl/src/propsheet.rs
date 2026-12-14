@@ -479,10 +479,67 @@ fn page_title(p: &Page) -> Vec<u16> {
     template_of(p).and_then(|t| template_info(&t)).map(|i| i.2).unwrap_or_default()
 }
 
-/// A page's size in the sheet's pixels.
+/// A page's size in pixels: its template's dialog units in the page's
+/// own font (a page in a bigger font than the sheet's is as big as its
+/// dialog will be, not clipped).
 fn page_size(sh: &Sheet, p: &Page) -> (i32, i32) {
-    let (cx, cy) = template_of(p).and_then(|t| template_info(&t)).map_or((212, 188), |i| i.1);
+    let t = template_of(p);
+    let (cx, cy) = t.as_deref().and_then(template_info).map_or((212, 188), |i| i.1);
+    if let Some((pt, face)) = t.as_deref().and_then(template_font) {
+        let h = measure_dialog(sh, pt, &face);
+        if h != 0 {
+            let r = dlu(h, cx, cy);
+            unsafe { DestroyWindow(h) };
+            return r;
+        }
+    }
     dlu(sh.hwnd, cx, cy)
+}
+
+/// A template's font (DS_SETFONT): its point size and face.
+fn template_font(t: &[u8]) -> Option<(u16, Vec<u16>)> {
+    let w = |o: usize| t.get(o..o + 2).map_or(0, |b| u16::from_le_bytes([b[0], b[1]]));
+    let ex = w(2) == 0xffff;
+    let style = u32::from(w(if ex { 12 } else { 0 })) | (u32::from(w(if ex { 14 } else { 2 })) << 16);
+    if style & DS_SETFONT == 0 {
+        return None;
+    }
+    let mut o = if ex { 26 } else { 18 };
+    for _ in 0..2 {
+        if w(o) == 0xffff {
+            o += 4;
+        } else {
+            while o < t.len() && w(o) != 0 {
+                o += 2;
+            }
+            o += 2;
+        }
+    }
+    while o + 1 < t.len() && w(o) != 0 {
+        o += 2;
+    }
+    o += 2;
+    let pt = w(o);
+    o += if ex { 6 } else { 2 };
+    let mut face = Vec::new();
+    while o + 1 < t.len() && w(o) != 0 {
+        face.push(w(o));
+        o += 2;
+    }
+    Some((pt, face))
+}
+
+/// A hidden dialog in a font, to measure dialog units with.
+fn measure_dialog(sh: &Sheet, pt: u16, face: &[u16]) -> u32 {
+    let mut b: Vec<u16> = Vec::new();
+    let style = WS_POPUP | DS_SETFONT;
+    b.extend_from_slice(&[style as u16, (style >> 16) as u16, 0, 0]);
+    b.extend_from_slice(&[0, 0, 0, 10, 10, 0, 0, 0, pt]);
+    b.extend_from_slice(face);
+    b.push(0);
+    let mut al = alloc::vec![0u32; b.len().div_ceil(2) + 1];
+    unsafe { core::ptr::copy_nonoverlapping(b.as_ptr(), al.as_mut_ptr() as *mut u16, b.len()) };
+    unsafe { CreateDialogIndirectParamW(sh.hinst, al.as_ptr() as *const u8, sh.hwnd, 0, 0) }
 }
 
 fn dlu(h: u32, x: i32, y: i32) -> (i32, i32) {
@@ -890,7 +947,9 @@ fn layout(sh: &mut Sheet) {
 
 fn set_title(sh: &Sheet, flags: u32, p: u32, wide: bool) {
     let mut t = res_text(sh.hinst, p, wide);
-    if flags & PSH_PROPTITLE != 0 {
+    // A wizard's caption is as given (Outlook 2000's startup wizard sets
+    // PSH_PROPTITLE); only a property sheet's is "Properties for ...".
+    if flags & PSH_PROPTITLE != 0 && !sh.wizard() {
         let mut v = wz("Properties for ");
         v.pop();
         v.extend_from_slice(&t);

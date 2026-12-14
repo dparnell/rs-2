@@ -1546,7 +1546,8 @@ static void emf_checks(void)
 
 static int ps_init[2], ps_init_lp[2], ps_active[2], ps_next, ps_finish, ps_apply[2], ps_kill;
 static HWND ps_page[2], ps_tab;
-static int ps_wizard;
+static int ps_wizard, ps_fits = -1;
+static char ps_title[64];
 
 static INT_PTR CALLBACK ps_proc(HWND h, UINT m, WPARAM wp, LPARAM lp)
 {
@@ -1568,6 +1569,16 @@ static INT_PTR CALLBACK ps_proc(HWND h, UINT m, WPARAM wp, LPARAM lp)
         switch (n->code) {
         case PSN_SETACTIVE:
             ps_active[i]++;
+            if (ps_wizard && i == 1) {
+                /* The second page, in a bigger font than the sheet's,
+                 * has room for the control at its template's corner. */
+                RECT pr, cr;
+                GetClientRect(h, &pr);
+                GetWindowRect(GetDlgItem(h, 1234), &cr);
+                MapWindowPoints(NULL, h, (POINT *)&cr, 2);
+                ps_fits = GetDlgItem(h, 1234) && cr.right <= pr.right && cr.bottom <= pr.bottom;
+                GetWindowTextA(sheet, ps_title, sizeof ps_title);
+            }
             if (ps_wizard) {
                 /* The first page greys Back and Next, as a "please wait"
                  * page does, and goes on by PSM_PRESSBUTTON anyway. */
@@ -1618,7 +1629,8 @@ static void propsheet_checks(void)
     }
     memset(&s, 0, sizeof s);
     s.dwSize = sizeof s;
-    s.dwFlags = PSH_PROPSHEETPAGE | PSH_WIZARD;
+    s.dwFlags = PSH_PROPSHEETPAGE | PSH_WIZARD | PSH_PROPTITLE;
+    s.pszCaption = "GUI32 wizard";
     s.hwndParent = main_wnd;
     s.hInstance = inst;
     s.nPages = 2;
@@ -1630,6 +1642,8 @@ static void propsheet_checks(void)
     check("PSN_SETACTIVE for each wizard page", ps_active[0] == 1 && ps_active[1] == 1);
     check("PSN_WIZNEXT (Next greyed, pressed by PSM_PRESSBUTTON), then PSN_WIZFINISH", ps_next == 1 && ps_finish == 1);
     check("the owner is enabled again", IsWindowEnabled(main_wnd));
+    checkv("a page in a bigger font than the sheet's fits in it", ps_fits == 1, ps_fits);
+    checkv("a wizard's caption has no \"Properties for\"", !strcmp(ps_title, "GUI32 wizard"), (long)strlen(ps_title));
 
     memset(ps_init, 0, sizeof ps_init);
     memset(ps_active, 0, sizeof ps_active);
