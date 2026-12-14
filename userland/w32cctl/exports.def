@@ -6,6 +6,10 @@ RemoveWindowSubclass=__w32t_RemoveWindowSubclass @412
 DefSubclassProc=__w32t_DefSubclassProc @413
 ; Older programs (InstallShield's setup.exe) import this by ordinal
 InitCommonControls=__w32t_InitCommonControls @17
+GetEffectiveClientRect=__w32t_GetEffectiveClientRect @4
+MakeDragList=__w32t_MakeDragList @13
+LBItemFromPt=__w32t_LBItemFromPt @14
+DrawInsert=__w32t_DrawInsert @15
 ; Outlook 2000 imports these by ordinal (COMCTL32 4.7x's numbers)
 DrawStatusTextA=__w32t_DrawStatusTextA @5
 CreateStatusWindowA=__w32t_CreateStatusWindowA @6

@@ -5151,6 +5151,27 @@ static void mstask_imports(void)
         check("SHLWAPI #376 MLGetUILanguage", uilang && uilang() == GetUserDefaultUILanguage());
         check("SHLWAPI #88 GetStringTypeExWrapW", stex && stex(LOCALE_USER_DEFAULT, CT_CTYPE1, L"a1", 2, ct) && (ct[0] & C1_LOWER) && (ct[1] & C1_DIGIT));
     }
+    {
+        /* COMCTL32's flat helpers by number (Outlook Express's MSOE). */
+        typedef void (WINAPI *gecr_t)(HWND, RECT *, const INT *);
+        HMODULE cc = LoadLibraryA("COMCTL32.DLL");
+        gecr_t gecr = cc ? (gecr_t)GetProcAddress(cc, MAKEINTRESOURCEA(4)) : NULL;
+        check("COMCTL32 #13 #14 #15 MakeDragList, LBItemFromPt, DrawInsert",
+              cc && GetProcAddress(cc, MAKEINTRESOURCEA(13)) && GetProcAddress(cc, MAKEINTRESOURCEA(14)) && GetProcAddress(cc, MAKEINTRESOURCEA(15)));
+        WNDCLASSA gc = {0};
+        gc.lpfnWndProc = DefWindowProcA;
+        gc.hInstance = GetModuleHandleA(NULL);
+        gc.lpszClassName = "Adv32Gecr";
+        RegisterClassA(&gc);
+        HWND top = CreateWindowExA(0, "Adv32Gecr", "", WS_POPUP | WS_VISIBLE, 0, 0, 200, 100, NULL, NULL, GetModuleHandleA(NULL), NULL);
+        HWND bar = CreateWindowExA(0, "STATIC", "", WS_CHILD | WS_VISIBLE, 0, 0, 200, 20, top, (HMENU)77, GetModuleHandleA(NULL), NULL);
+        INT info[] = {1, 0, 1, 77, 0, 0};
+        RECT r = {0};
+        if (gecr)
+            gecr(top, &r, info);
+        check("COMCTL32 #4 GetEffectiveClientRect less a visible bar", gecr && bar && r.top == 20 && r.bottom == 100 && r.left == 0 && r.right == 200);
+        DestroyWindow(top);
+    }
     typedef LONG (WINAPI *sd_t)(PSECURITY_DESCRIPTOR, ULONG);
     typedef LONG (WINAPI *acl_t)(PACL, ULONG, ULONG);
     typedef LONG (WINAPI *ace_t)(PACL, ULONG, ULONG, PSID);
