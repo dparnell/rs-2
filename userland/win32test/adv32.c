@@ -149,6 +149,22 @@ static void security(void)
     check("LookupAccountSidA", LookupAccountSidA(NULL, ((TOKEN_USER *)info)->User.Sid, name, &n, dom, &nd, &use)
         && use == SidTypeUser && n == strlen(name));
     check("TokenElevation", GetTokenInformation(t, TokenElevation, &el, sizeof el, &ret) && el.TokenIsElevated);
+    {
+        /* The groups of a user logged on at the screen: MAPI looks for
+         * INTERACTIVE, else it takes itself for a service. */
+        static BYTE gbuf[512];
+        TOKEN_GROUPS *g = (TOKEN_GROUPS *)gbuf;
+        SID_IDENTIFIER_AUTHORITY ntauth = {SECURITY_NT_AUTHORITY};
+        PSID inter = NULL;
+        DWORD k;
+        int found = 0;
+        AllocateAndInitializeSid(&ntauth, 1, SECURITY_INTERACTIVE_RID, 0, 0, 0, 0, 0, 0, 0, &inter);
+        if (GetTokenInformation(t, TokenGroups, gbuf, sizeof gbuf, &ret))
+            for (k = 0; k < g->GroupCount; k++)
+                found |= IsValidSid(g->Groups[k].Sid) && EqualSid(g->Groups[k].Sid, inter);
+        check("TokenGroups has INTERACTIVE (S-1-5-4)", found);
+        FreeSid(inter);
+    }
 
     check("AllocateAndInitializeSid", AllocateAndInitializeSid(&nt, 2, SECURITY_BUILTIN_DOMAIN_RID,
         DOMAIN_ALIAS_RID_ADMINS, 0, 0, 0, 0, 0, 0, &admins));

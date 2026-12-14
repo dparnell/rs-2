@@ -19,6 +19,10 @@ const TOKEN: u32 = 0x7ead_0001;
 const SID_USER: [u8; 28] = [1, 5, 0, 0, 0, 0, 0, 5, 21, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0xe8, 3, 0, 0];
 const SID_ADMINS: [u8; 16] = [1, 2, 0, 0, 0, 0, 0, 5, 32, 0, 0, 0, 0x20, 2, 0, 0];
 const SID_EVERYONE: [u8; 12] = [1, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0];
+// NT AUTHORITY\INTERACTIVE (S-1-5-4) and Authenticated Users (S-1-5-11):
+// the user logged on at the screen.
+const SID_INTERACTIVE: [u8; 12] = [1, 1, 0, 0, 0, 0, 0, 5, 4, 0, 0, 0];
+const SID_AUTH_USERS: [u8; 12] = [1, 1, 0, 0, 0, 0, 0, 5, 11, 0, 0, 0];
 
 /// The user's name: USERNAME, else USER, else "User".
 fn user_name() -> Vec<u8> {
@@ -119,8 +123,16 @@ pub unsafe extern "stdcall" fn GetTokenInformation(_token: u32, class: u32, buf:
         match class {
             // TokenUser: SID_AND_ATTRIBUTES.
             1 => with_sids(buf, len, ret, &[SID0, 0], &[&SID_USER]),
-            // TokenGroups: one group, Administrators.
-            2 => with_sids(buf, len, ret, &[1, SID0, SE_GROUP_DEFAULT], &[&SID_ADMINS]),
+            // TokenGroups: those of a user logged on at the screen, an
+            // administrator. (MAPI looks for INTERACTIVE: without it, it
+            // takes itself for a service and refuses logons with UI.)
+            2 => with_sids(
+                buf,
+                len,
+                ret,
+                &[4, SID0, SE_GROUP_DEFAULT, SID0 - 1, SE_GROUP_DEFAULT, SID0 - 2, SE_GROUP_DEFAULT, SID0 - 3, SE_GROUP_DEFAULT],
+                &[&SID_ADMINS, &SID_EVERYONE, &SID_INTERACTIVE, &SID_AUTH_USERS],
+            ),
             // TokenPrivileges: none listed (they are all granted).
             3 => with_sids(buf, len, ret, &[0], &[]),
             // TokenOwner, TokenPrimaryGroup.
