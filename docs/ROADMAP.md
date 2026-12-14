@@ -80,28 +80,32 @@ What is still to do. Everything already finished is in
 Windows 3.x programs as OS/2 processes, without Win-OS/2 or any
 Microsoft file (docs/WIN16.md).
 
-- stage 4: DPMI, the floating point emulator, MMSYSTEM, OLE, TOOLHELP and
-  the task/module databases
+- stage 4: MMSYSTEM, OLE 2, self-loading programs, the rest of the
+  compatibility tail (DPMI's selector calls, WIN87EM and TOOLHELP work)
 
 ## Native Win32
 
 32-bit Windows (PE) programs as OS/2 processes, on rs2 DLLs that share
 WIN16's USER and GDI core (plan: docs/WIN32.md).
 
-- stage 1's rest: the PEB's loader lists, Ctrl+C handlers and mouse
-  input in the console, FreeLibrary unloading, W32CRT's gaps (pipes,
-  `_CI*` intrinsics for MSVC-built programs, locales other than "C")
-- stage 2's rest: Explorer-style file dialogs, PageSetupDlg, the window
-  manager's tables locked for windows on several threads, paths and
-  world transforms, the other kinds of hook
-- stage 3 (ADVAPI32, OLE32/OLEAUT32's basics and the polite stubs are
-  done): COMCTL32, SHELL32, VERSION, WINMM, Winsock, COM classes from
-  the registry, KERNEL32's date and time formats (GetDateFormat,
-  GetTimeFormat)
+- stage 1's rest: the PEB's loader lists, Ctrl+C handlers
+  (SetConsoleCtrlHandler only answers TRUE) and mouse input in the
+  console, FreeLibrary unloading (modules stay loaded), W32CRT locales
+  other than "C"
+- stage 2's rest: Explorer-style file dialogs that look like Explorer's
+  (their hooks and CDN_ messages work), printers for PrintDlg and
+  PageSetupDlg, the window manager's tables locked for windows on several
+  threads, world transforms (SetWorldTransform fails), the hook kinds
+  other than MSGFILTER, KEYBOARD, GETMESSAGE, CALLWNDPROC and CBT
+- stage 3's rest: WINMM (stubs only: no timeGetTime, PlaySound or wave
+  output); ADVAPI32, OLE32/OLEAUT32, COMCTL32, SHELL32, VERSION, Winsock,
+  registry COM classes and GetDateFormat/GetTimeFormat are done
 
 ## Milestone 5: install media
 
-- choice of partitions and file systems, BIOS boot, boot manager
+- installing beside other partitions (the installer erases the whole
+  disk; FAT32, HPFS or JFS is chosen), a boot manager
+- BIOS boot on real hardware and VMware (only QEMU's SeaBIOS so far)
 
 ## Later
 
@@ -111,9 +115,9 @@ WIN16's USER and GDI core (plan: docs/WIN32.md).
   those blocks flat), multiple images per file, compound files (RIFF CF)
 - self-hosting: rs2 builds its own ISO; left: rustdoc, downloads (git,
   curl), a shell; see [SELF-HOSTING.md](SELF-HOSTING.md)
-- 3D graphics: OpenGL (PGL, WGL, EGL), Vulkan and WebGPU (wgpu) on Mesa,
-  first rendered by the CPU, then virtio-gpu 3D, then native GPUs; see
-  [GPU.md](GPU.md)
+- 3D graphics (OpenGL, Vulkan and WebGPU on Mesa, rendered by the CPU,
+  are done): virgl on virtio-gpu finished, Venus run for the first time,
+  VMware SVGA3D, then native GPUs (Intel Gen9 first); see [GPU.md](GPU.md)
 - other architectures (AArch64 on QEMU `virt` and the Raspberry Pi 4,
   then RISC-V): an architecture layer in the kernel, a native kernel,
   OS/2 programs on an x86 runner built from x86emu, native system DLLs
