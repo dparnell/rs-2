@@ -171,6 +171,19 @@ fn unquote(v: &[u8]) -> &[u8] {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn GetPrivateProfileStringA(app: *const u8, key: *const u8, def: *const u8, buf: *mut u8, size: u32, file: *const u8) -> u32 {
+    let n = unsafe { profile_string(app, key, def, buf, size, file) };
+    // W32FILE=1: each read, with what it gave.
+    if crate::file::file_trace() {
+        let s = |p: *const u8| if p.is_null() { alloc::string::String::from("(null)") } else { unsafe { cstr(p) }.iter().map(|&c| c as char).collect() };
+        let got: alloc::string::String = if buf.is_null() { alloc::string::String::new() } else {
+            unsafe { core::slice::from_raw_parts(buf, (n as usize).min(80)) }.iter().map(|&c| if c == 0 { '|' } else { c as char }).collect()
+        };
+        crate::trace(alloc::format!("w32: GetPrivateProfileString {} [{}] {} -> {n} \"{got}\"", s(file), s(app), s(key)).as_bytes());
+    }
+    n
+}
+
+unsafe fn profile_string(app: *const u8, key: *const u8, def: *const u8, buf: *mut u8, size: u32, file: *const u8) -> u32 {
     let lines = parse(&read_file(&path_of(unsafe { cstr(file) })));
     if app.is_null() {
         let names: Vec<Vec<u8>> = lines.iter().filter_map(|l| if let Line::Section(s) = l { Some(s.clone()) } else { None }).collect();
