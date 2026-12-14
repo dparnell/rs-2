@@ -495,6 +495,18 @@ static void stubs(void)
     check("GetProcAddress of a stub", GetProcAddress(h, "PlaySoundA") != NULL && GetProcAddress(h, "NoSuchFunction") == NULL);
     check("LoadLibraryA(NOSUCH) fails", LoadLibraryA("NOSUCH.DLL") == NULL && GetLastError() == ERROR_MOD_NOT_FOUND);
     check("GetProcAddress of a missing function", GetProcAddress(GetModuleHandleA("KERNEL32"), "GetNumaHighestNodeNumber") == NULL);
+    {
+        /* GetModuleHandleEx by address: the module whose image holds it,
+         * none for memory outside every image. */
+        static const char in_image[] = "adv32";
+        HMODULE m = NULL, m2 = (HMODULE)1;
+        void *heap = VirtualAlloc(NULL, 0x1000, MEM_COMMIT, PAGE_READWRITE);
+        BOOL r = GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, in_image, &m);
+        check("GetModuleHandleExA of an address in the program's image: the program", r && m == GetModuleHandleA(NULL));
+        r = GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)heap, &m2);
+        checkv("GetModuleHandleExA of memory in no module fails", !r && m2 == NULL, (long)(UINT_PTR)m2);
+        VirtualFree(heap, 0, MEM_RELEASE);
+    }
     check("LoadLibraryA(ADVAPI32)", LoadLibraryA("ADVAPI32.DLL") != NULL);
     /* COMCTL32 is W32CCTL; what it lacks is the stubs (Delphi's CommCtrl
      * calls FlatSB_* found so without a check). */

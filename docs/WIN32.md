@@ -1716,6 +1716,11 @@ and the line of W32KERN's source that gave it (`w32fail: error 2 at
 w32kern/src/file.rs:455`); most are expected, so count them and look at
 those near the program's trouble. `W32EXC` names the PE module and
 offset of the address an exception was raised at.
+`W32STACK=<class>` (such as `#32770`) logs, when a window of that class
+is created, the return addresses on the stack as module+offset: before
+the `|` are words below the stack pointer, left by calls that have
+returned (the one that failed, before a program shows its error), after
+it the calls that led to the window.
 
 `W32WAIT=1` logs each WaitForSingleObject, WaitForMultipleObjects and
 Sleep with its handle and the return addresses up the EBP chain (a

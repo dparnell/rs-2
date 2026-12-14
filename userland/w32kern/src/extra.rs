@@ -265,6 +265,13 @@ fn module_ex(flags: u32, name: *const u8, out: *mut u32) -> i32 {
                 best = base;
             }
         }
+        // Within that module's image (its SizeOfImage), else none of them.
+        if best != 0 {
+            let pe = best + unsafe { ((best + 0x3c) as *const u32).read() };
+            if addr - best >= unsafe { ((pe + 0x50) as *const u32).read() } {
+                best = 0;
+            }
+        }
         if best == 0 {
             // An OS/2 module's code (W32 DLLs): its handle.
             let (mut hmod, mut obj, mut off) = (0u32, 0u32, 0u32);

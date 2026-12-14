@@ -347,6 +347,97 @@ pub fn tracing() -> bool {
     *t == 1
 }
 
+/// `SET W32STACK=class`: when a window of that class is created (such as
+/// #32770, the dialog a program shows its error in), the code addresses
+/// in PE modules on the stack, as module+offset: those above the stack
+/// pointer are the calls that led here, those below it are left from
+/// calls that have returned (such as the one that failed).
+pub fn stack_class() -> Option<&'static [u8]> {
+    static T: Global<(u8, [u8; 64], usize)> = Global::new((2, [0; 64], 0));
+    let t = T.get();
+    if t.0 == 2 {
+        let mut v: *const u8 = core::ptr::null();
+        t.0 = 0;
+        if unsafe { os2::DosScanEnv(b"W32STACK\0".as_ptr(), &mut v) } == 0 && !v.is_null() {
+            let mut n = 0;
+            while n < 64 && unsafe { *v.add(n) } != 0 {
+                t.1[n] = unsafe { *v.add(n) };
+                n += 1;
+            }
+            t.2 = n;
+            t.0 = (n > 0) as u8;
+        }
+    }
+    (t.0 == 1).then(|| unsafe { core::slice::from_raw_parts(t.1.as_ptr(), t.2) })
+}
+
+unsafe extern "C" {
+    #[link_name = "RS2API.433"]
+    fn Rs2W32Modules(buf: *mut u32, max: u32) -> u32;
+    #[link_name = "DOSCALLS.320"]
+    fn DosQueryModuleName(h: u32, n: u32, name: *mut u8) -> u32;
+    #[link_name = "DOSCALLS.306"]
+    fn DosQueryMem(p: u32, size: *mut u32, flags: *mut u32) -> u32;
+}
+
+/// Write the stack's PE code addresses to the log (see stack_class).
+pub fn trace_stack(what: &str) {
+    let readable = |p: u32, n: u32| {
+        let (mut size, mut flags) = (n, 0u32);
+        p > 0x10000 && unsafe { DosQueryMem(p, &mut size, &mut flags) } == 0 && flags & 0x11 == 0x11 && size >= n
+    };
+    // The modules: (base, end, name).
+    let mut m = [0u32; 1024];
+    let n = (unsafe { Rs2W32Modules(m.as_mut_ptr(), 512) } as usize).min(512);
+    let mut mods: alloc::vec::Vec<(u32, u32, alloc::string::String)> = alloc::vec::Vec::new();
+    for i in 0..n {
+        let (base, hmte) = (m[i * 2], m[i * 2 + 1]);
+        if !readable(base, 0x40) {
+            continue;
+        }
+        let pe = base + unsafe { ((base + 0x3c) as *const u32).read() };
+        if !readable(pe, 0x54) {
+            continue;
+        }
+        let size = unsafe { ((pe + 0x50) as *const u32).read() };
+        let mut nm = [0u8; 260];
+        unsafe { DosQueryModuleName(hmte, 260, nm.as_mut_ptr()) };
+        let len = nm.iter().position(|&c| c == 0).unwrap_or(0);
+        let file = nm[..len].rsplit(|&c| c == b'\\').next().unwrap_or(&[]);
+        mods.push((base, base + size, file.iter().map(|&c| c as char).collect()));
+    }
+    let esp: u32;
+    unsafe { core::arch::asm!("mov {}, esp", out(reg) esp) };
+    let mut out = alloc::format!("{what}:");
+    let mut p = (esp & !3).saturating_sub(0x4000);
+    let mut k = 0;
+    while p < esp.saturating_add(0x4000) && k < 400 {
+        if p & 0xfff == 0 || p == (esp & !3).saturating_sub(0x4000) {
+            if !readable(p, 4) {
+                p = (p | 0xfff) + 1;
+                continue;
+            }
+        }
+        let v = unsafe { (p as *const u32).read() };
+        // A return address: after a call instruction (E8 rel32, FF /2).
+        if let Some(md) = mods.iter().find(|md| md.0 <= v && v < md.1) {
+            let call = readable(v - 6, 6) && unsafe {
+                let b = (v - 6) as *const u8;
+                b.add(1).read() == 0xe8 || b.read() == 0xff || b.add(1).read() == 0xff || b.add(2).read() == 0xff || b.add(3).read() == 0xff || b.add(4).read() == 0xff
+            };
+            if call {
+                if p == (esp & !3) || (p > esp && !out.contains('|')) {
+                    out.push_str(" |");
+                }
+                out.push_str(&alloc::format!(" {}+{:X}", md.2, v - md.0));
+                k += 1;
+            }
+        }
+        p += 4;
+    }
+    trace(format_args!("{out}"));
+}
+
 /// Call Windows code: a window procedure or callback with four
 /// arguments (stdcall; esp is restored whatever it pops).
 pub fn call4(f: u32, a: u32, b: u32, c: u32, d: u32) -> u32 {

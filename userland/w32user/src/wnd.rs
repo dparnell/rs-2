@@ -1293,6 +1293,9 @@ pub fn create(c: &Create) -> u16 {
         let cname: alloc::string::String = u().classes[ci].name.iter().map(|&c| c as char).collect();
         trace(format_args!("W32 CreateWindow -> {hwnd:#x} (PM {frame:#x}/{client:#x}) class {cname} parent {parent:#x} style {style:#x} {x},{y} {cx}x{cy}"));
     }
+    if crate::stack_class().is_some_and(|c| c.eq_ignore_ascii_case(&u().classes[ci].name)) {
+        crate::trace_stack("W32 CreateWindow stack");
+    }
     hwnd
 }
 
