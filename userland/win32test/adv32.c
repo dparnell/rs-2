@@ -4259,6 +4259,90 @@ static void services(void)
     check("EnumServicesStatusA: no services", EnumServicesStatusA(m, SERVICE_WIN32, SERVICE_STATE_ALL, NULL, 0, &needed, &count, &resume) && count == 0);
     checkv("StartServiceCtrlDispatcherA outside a service", !StartServiceCtrlDispatcherA(table) && GetLastError() == ERROR_FAILED_SERVICE_CONTROLLER_CONNECT, (long)GetLastError());
     check("CloseServiceHandle", CloseServiceHandle(m));
+    {
+        /* A service of our own: ADV32 itself, run as "adv32 service". */
+        char path[MAX_PATH + 16], b[256];
+        SC_HANDLE s, m2 = OpenSCManagerA(NULL, NULL, SC_MANAGER_ALL_ACCESS);
+        SERVICE_STATUS st;
+        QUERY_SERVICE_CONFIGA *qc = (QUERY_SERVICE_CONFIGA *)b;
+        ENUM_SERVICE_STATUSA es[8];
+        DWORD n, i, found = 0;
+        int k;
+        GetModuleFileNameA(NULL, path, MAX_PATH);
+        strcat(path, " service");
+        s = CreateServiceA(m2, "Rs2Adv32", "ADV32's service", SERVICE_ALL_ACCESS, SERVICE_WIN32_OWN_PROCESS, SERVICE_DEMAND_START,
+            SERVICE_ERROR_NORMAL, path, NULL, NULL, NULL, NULL, NULL);
+        check("CreateServiceA", s != NULL);
+        checkv("CreateServiceA again: ERROR_SERVICE_EXISTS", !CreateServiceA(m2, "Rs2Adv32", NULL, SERVICE_ALL_ACCESS, SERVICE_WIN32_OWN_PROCESS,
+            SERVICE_DEMAND_START, SERVICE_ERROR_NORMAL, path, NULL, NULL, NULL, NULL, NULL) && GetLastError() == ERROR_SERVICE_EXISTS, (long)GetLastError());
+        CloseServiceHandle(s);
+        s = OpenServiceA(m2, "Rs2Adv32", SERVICE_ALL_ACCESS);
+        check("OpenServiceA finds it", s != NULL);
+        check("QueryServiceConfigA", QueryServiceConfigA(s, qc, sizeof b, &n) && qc->dwServiceType == SERVICE_WIN32_OWN_PROCESS
+            && qc->dwStartType == SERVICE_DEMAND_START && !strcmp(qc->lpBinaryPathName, path) && !strcmp(qc->lpDisplayName, "ADV32's service"));
+        check("ChangeServiceConfigA", ChangeServiceConfigA(s, SERVICE_NO_CHANGE, SERVICE_AUTO_START, SERVICE_NO_CHANGE, NULL, NULL, NULL, NULL, NULL, NULL, NULL)
+            && QueryServiceConfigA(s, qc, sizeof b, &n) && qc->dwStartType == SERVICE_AUTO_START);
+        n = sizeof b;
+        check("GetServiceDisplayNameA", GetServiceDisplayNameA(m2, "Rs2Adv32", b, &n) && !strcmp(b, "ADV32's service"));
+        n = sizeof b;
+        check("GetServiceKeyNameA", GetServiceKeyNameA(m2, "ADV32's service", b, &n) && !strcmp(b, "Rs2Adv32"));
+        resume = 0;
+        if (EnumServicesStatusA(m2, SERVICE_WIN32, SERVICE_STATE_ALL, es, sizeof es, &needed, &count, &resume))
+            for (i = 0; i < count; i++)
+                found |= !strcmp(es[i].lpServiceName, "Rs2Adv32") && es[i].ServiceStatus.dwCurrentState == SERVICE_STOPPED;
+        check("EnumServicesStatusA lists it, stopped", found);
+        check("QueryServiceStatus: stopped", QueryServiceStatus(s, &st) && st.dwCurrentState == SERVICE_STOPPED);
+        checkv("ControlService of a stopped service: ERROR_SERVICE_NOT_ACTIVE", !ControlService(s, SERVICE_CONTROL_STOP, &st) && GetLastError() == ERROR_SERVICE_NOT_ACTIVE, (long)GetLastError());
+        check("StartServiceA", StartServiceA(s, 0, NULL));
+        for (k = 0; k < 100 && QueryServiceStatus(s, &st) && st.dwCurrentState != SERVICE_RUNNING; k++)
+            Sleep(100);
+        checkv("the service runs (its ServiceMain said so)", st.dwCurrentState == SERVICE_RUNNING && (st.dwControlsAccepted & SERVICE_ACCEPT_STOP), (long)st.dwCurrentState);
+        checkv("StartServiceA again: ERROR_SERVICE_ALREADY_RUNNING", !StartServiceA(s, 0, NULL) && GetLastError() == ERROR_SERVICE_ALREADY_RUNNING, (long)GetLastError());
+        check("ControlService STOP", ControlService(s, SERVICE_CONTROL_STOP, &st));
+        for (k = 0; k < 100 && QueryServiceStatus(s, &st) && st.dwCurrentState != SERVICE_STOPPED; k++)
+            Sleep(100);
+        checkv("the service stops (its handler got the control)", st.dwCurrentState == SERVICE_STOPPED && st.dwWin32ExitCode == 0, (long)st.dwCurrentState);
+        check("DeleteService", DeleteService(s));
+        CloseServiceHandle(s);
+        check("OpenServiceA after DeleteService fails", OpenServiceA(m2, "Rs2Adv32", SERVICE_QUERY_STATUS) == NULL && GetLastError() == ERROR_SERVICE_DOES_NOT_EXIST);
+        CloseServiceHandle(m2);
+    }
+}
+
+/* "adv32 service": ADV32 as a service, until it is told to stop. */
+static SERVICE_STATUS_HANDLE svc_h;
+static SERVICE_STATUS svc_st;
+static HANDLE svc_stop;
+
+static void WINAPI svc_handler(DWORD c)
+{
+    if (c == SERVICE_CONTROL_STOP) {
+        svc_st.dwCurrentState = SERVICE_STOP_PENDING;
+        SetServiceStatus(svc_h, &svc_st);
+        SetEvent(svc_stop);
+    }
+}
+
+static void WINAPI svc_main(DWORD argc, LPSTR *argv)
+{
+    (void)argc;
+    (void)argv;
+    svc_stop = CreateEventA(NULL, TRUE, FALSE, NULL);
+    svc_h = RegisterServiceCtrlHandlerA("Rs2Adv32", svc_handler);
+    svc_st.dwServiceType = SERVICE_WIN32_OWN_PROCESS;
+    svc_st.dwCurrentState = SERVICE_RUNNING;
+    svc_st.dwControlsAccepted = SERVICE_ACCEPT_STOP;
+    SetServiceStatus(svc_h, &svc_st);
+    WaitForSingleObject(svc_stop, 30000);
+    svc_st.dwCurrentState = SERVICE_STOPPED;
+    svc_st.dwControlsAccepted = 0;
+    SetServiceStatus(svc_h, &svc_st);
+}
+
+static int service_child(void)
+{
+    SERVICE_TABLE_ENTRYA t[2] = { { "Rs2Adv32", svc_main }, { NULL, NULL } };
+    return StartServiceCtrlDispatcherA(t) ? 0 : 1;
 }
 
 static void cross_process_windows(void)
@@ -5258,6 +5342,8 @@ int main(int argc, char **argv)
     char b[80];
     if (argc > 1 && strcmp(argv[1], "comserver") == 0)
         return comserver();
+    if (argc > 1 && strcmp(argv[1], "service") == 0)
+        return service_child();
     if (argc > 1 && strcmp(argv[1], "child") == 0)
         return child();
     if (argc > 1 && strcmp(argv[1], "hwchild") == 0)
