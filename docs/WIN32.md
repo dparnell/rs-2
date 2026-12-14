@@ -275,6 +275,17 @@ Not yet: vectored handlers, the floating point state in the CONTEXT.
   `Rs2W32BaseOfHmte`, the unhandled filter; RtlUnwind, RtlRaiseException,
   RtlCaptureContext, RtlZeroMemory/MoveMemory/FillMemory, RtlGetVersion,
   NtCurrentTeb.
+- security.rs: RtlCreateSecurityDescriptor, RtlCreateAcl,
+  RtlAddAccessAllowedAce, RtlSet{Dacl,Owner,Group}SecurityDescriptor,
+  RtlLengthSid, NtOpenProcessToken, NtOpenThreadToken (STATUS_NO_TOKEN),
+  NtClose, NtAccessCheck (grants what is asked) and RtlNtStatusToDosError
+  (the common codes). They call W32ADV's and W32KERN's functions, looked
+  up with DosQueryProcAddr when first used: W32NTDLL loads before them.
+- NTDLL's C runtime functions (wcslen, wcscpy, _wcsicmp, sprintf...) are
+  W32CRT's: the PE loader binds an NTDLL import W32NTDLL lacks to
+  W32CRT's function of that name, W32CRT then being one more import of
+  the module (a forwarder in W32NTDLL would make W32CRT, which needs
+  W32NTDLL, its dependency). IE 5's SENSCFG.DLL imports some.
 
 `userland/w32kern` → `\OS2\DLL\W32KERN.DLL`, KERNEL32 (about 300 calls),
 by area:
@@ -1067,7 +1078,12 @@ W32SHELL.DLL is SHELL32:
   sorting need no more calls). The desktop is the empty list; its items
   are My Computer and what is in the desktop directory; a path's list is
   My Computer, the drive, then each name. The IL* calls keep SHELL32's
-  ordinals.
+  ordinals, as do those IE 5's MSTask.dll imports by number:
+  SHChangeNotifyRegister/Deregister (2, 4: accepted, no notifications
+  are sent), ILGetDisplayName (15), SHILCreateFromPath (28),
+  Shell_MergeMenus (67), SHShellFolderView_Message (73: 0),
+  SHCreateShellFolderViewEx (174: E_NOTIMPL), SHFree and SHAlloc (195,
+  196).
 - The special folders (CSIDL_*): the user's under USERPROFILE ("My
   Documents", "Application Data", "Start Menu"...), made when asked for
   (they always exist on Windows; a FAT disk cannot hold their names), the
@@ -1565,6 +1581,13 @@ now; what it needed:
   SetupQueueDeleteA, SetupCommitFileQueueA with the callback's
   notifications, the default callback): W32CAB answers for SETUPAPI.DLL
   too. A copy makes missing folders and leaves the file writable.
+  SetupInstallFromInfSection does an install section's files
+  (SPINST_FILES: CopyFiles, sections and `@file`, DelFiles, RenFiles;
+  sources under the given root or the INF's folder, with
+  [SourceDisksNames]' path and [SourceDisksFiles]' subfolder; targets
+  from [DestinationDirs]; committed with the caller's callback), INI
+  files (SPINST_INIFILES: UpdateInis), the registry and RegisterDlls.
+  ADVPACK installs IE 5's components with it.
 - `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion` ProgramFilesDir and
   CommonFilesDir, which the registry fills in when they are missing
   (from %ProgramFiles% and %CommonProgramFiles%).
