@@ -26,6 +26,25 @@ unsafe extern "stdcall" {
     pub fn GetFileAttributesW(name: *const u16) -> u32;
     #[link_name = "W32KERN.LocalAlloc"]
     pub fn LocalAlloc(flags: u32, n: u32) -> *mut u8;
+    #[link_name = "W32KERN.GetStringTypeExW"]
+    fn GetStringTypeExW(lcid: u32, ty: u32, s: *const u16, n: i32, out: *mut u16) -> i32;
+    #[link_name = "W32KERN.GetUserDefaultUILanguage"]
+    fn GetUserDefaultUILanguage() -> u16;
+}
+
+// SHLWAPI's unnamed exports, imported by ordinal (exports.extra numbers
+// them): Outlook Express's INETCOMM takes these two.
+
+/// Ordinal 88: KERNEL32's GetStringTypeExW, which Windows 9x lacked.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn GetStringTypeExWrapW(lcid: u32, ty: u32, s: *const u16, n: i32, out: *mut u16) -> i32 {
+    unsafe { GetStringTypeExW(lcid, ty, s, n, out) }
+}
+
+/// Ordinal 376: the language of the user interface.
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn MLGetUILanguage() -> u16 {
+    unsafe { GetUserDefaultUILanguage() }
 }
 
 #[unsafe(no_mangle)]

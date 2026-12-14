@@ -1,3 +1,7 @@
+; SHLWAPI's unnamed exports keep their ordinals (programs import them by
+; number); the names after them are numbered on from there.
+GetStringTypeExWrapW @88
+MLGetUILanguage @376
 ; SHLWAPI's functions are exported by name; what W32SHLW lacks is W32STUB's
 ; polite stubs (under SHLWAPI's name). Every function here is made by a
 ; both! macro (A and W), so each is listed with its arguments' size.

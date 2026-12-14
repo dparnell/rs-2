@@ -5140,6 +5140,17 @@ static void mstask_imports(void)
         check("GetProcAddress MAPI32 by name: a stub", mapi && GetProcAddress(mapi, "MAPILogon") != NULL);
         check("GetProcAddress MAPI32 by number: none", mapi && GetProcAddress(mapi, MAKEINTRESOURCEA(11)) == NULL);
     }
+    {
+        /* SHLWAPI's unnamed exports, by number (Outlook Express's INETCOMM). */
+        typedef LANGID (WINAPI *uilang_t)(void);
+        typedef BOOL (WINAPI *stex_t)(LCID, DWORD, LPCWSTR, int, LPWORD);
+        HMODULE shl = LoadLibraryA("SHLWAPI.DLL");
+        uilang_t uilang = shl ? (uilang_t)GetProcAddress(shl, MAKEINTRESOURCEA(376)) : NULL;
+        stex_t stex = shl ? (stex_t)GetProcAddress(shl, MAKEINTRESOURCEA(88)) : NULL;
+        WORD ct[2] = {0, 0};
+        check("SHLWAPI #376 MLGetUILanguage", uilang && uilang() == GetUserDefaultUILanguage());
+        check("SHLWAPI #88 GetStringTypeExWrapW", stex && stex(LOCALE_USER_DEFAULT, CT_CTYPE1, L"a1", 2, ct) && (ct[0] & C1_LOWER) && (ct[1] & C1_DIGIT));
+    }
     typedef LONG (WINAPI *sd_t)(PSECURITY_DESCRIPTOR, ULONG);
     typedef LONG (WINAPI *acl_t)(PACL, ULONG, ULONG);
     typedef LONG (WINAPI *ace_t)(PACL, ULONG, ULONG, PSID);
