@@ -1546,7 +1546,7 @@ static void emf_checks(void)
 
 static int ps_init[2], ps_init_lp[2], ps_active[2], ps_next, ps_finish, ps_apply[2], ps_kill;
 static HWND ps_page[2], ps_tab;
-static int ps_wizard, ps_fits = -1;
+static int ps_wizard, ps_fits = -1, ps_nav = -1;
 static char ps_title[64];
 
 static INT_PTR CALLBACK ps_proc(HWND h, UINT m, WPARAM wp, LPARAM lp)
@@ -1560,6 +1560,21 @@ static INT_PTR CALLBACK ps_proc(HWND h, UINT m, WPARAM wp, LPARAM lp)
         ps_init_lp[i] = p->lParam == 111 || p->lParam == 222;
         ps_page[i] = h;
         SetWindowLongPtrA(h, DWLP_USER, i);
+        return TRUE;
+    }
+    if (m == WM_APP && ps_nav < 0) {
+        /* Tab and a label's mnemonic, through the sheet's dialog manager,
+         * reach the page's controls. */
+        HWND sheet = GetParent(h), e1 = GetDlgItem(h, IDC_PEDIT), e2 = GetDlgItem(h, IDC_PEDIT2);
+        MSG km = {0};
+        SetFocus(e1);
+        ps_nav = GetNextDlgTabItem(sheet, e1, FALSE) == e2;
+        SetFocus(e1);
+        km.hwnd = e1;
+        km.message = WM_SYSCHAR;
+        km.wParam = 'o';
+        km.lParam = 1 << 29;
+        ps_nav |= (IsDialogMessageA(sheet, &km) && GetFocus() == e2) << 1;
         return TRUE;
     }
     if (m == WM_NOTIFY) {
@@ -1579,6 +1594,8 @@ static INT_PTR CALLBACK ps_proc(HWND h, UINT m, WPARAM wp, LPARAM lp)
                 ps_fits = GetDlgItem(h, 1234) && cr.right <= pr.right && cr.bottom <= pr.bottom;
                 GetWindowTextA(sheet, ps_title, sizeof ps_title);
             }
+            if (ps_wizard && i == 0 && ps_nav < 0)
+                PostMessageA(h, WM_APP, 0, 0); /* once the page is shown */
             if (ps_wizard) {
                 /* The first page greys Back and Next, as a "please wait"
                  * page does, and goes on by PSM_PRESSBUTTON anyway. */
@@ -1644,6 +1661,7 @@ static void propsheet_checks(void)
     check("the owner is enabled again", IsWindowEnabled(main_wnd));
     checkv("a page in a bigger font than the sheet's fits in it", ps_fits == 1, ps_fits);
     checkv("a wizard's caption has no \"Properties for\"", !strcmp(ps_title, "GUI32 wizard"), (long)strlen(ps_title));
+    checkv("a sheet's Tab and mnemonics reach its page's controls (GetNextDlgTabItem, IsDialogMessage)", ps_nav == 3, ps_nav);
     /* A Wizard 97 with a header: its pages are below the header, each as
        tall as the largest page (Internet Connection Wizard's SMTP box). */
     ps_fits = -1;

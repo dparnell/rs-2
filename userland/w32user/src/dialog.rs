@@ -127,9 +127,28 @@ fn usable(c: u16) -> bool {
     wnd(c).is_some_and(|w| w.style & WS_VISIBLE != 0 && w.style & WS_DISABLED == 0)
 }
 
+/// A dialog's controls in tab order, as the dialog manager walks them:
+/// a child with WS_EX_CONTROLPARENT (a property sheet's page, a page's
+/// own nested dialog) is not one but stands for its controls, when it is
+/// shown and enabled (a sheet's hidden pages are left out).
+fn controls(h: u16) -> Vec<u16> {
+    const WS_EX_CONTROLPARENT: u32 = 0x1_0000;
+    let mut v = Vec::new();
+    for c in children(h) {
+        if wnd(c).is_some_and(|w| w.exstyle & WS_EX_CONTROLPARENT != 0) {
+            if usable(c) {
+                v.extend(controls(c));
+            }
+        } else {
+            v.push(c);
+        }
+    }
+    v
+}
+
 /// The next (or previous) control with WS_TABSTOP after `from`.
 pub fn next_tab(h: u16, from: u16, prev: bool) -> u16 {
-    let mut cs = children(h);
+    let mut cs = controls(h);
     if prev {
         cs.reverse();
     }
@@ -147,7 +166,7 @@ pub fn next_tab(h: u16, from: u16, prev: bool) -> u16 {
 /// The next (or previous) control in `from`'s group (WS_GROUP starts
 /// one).
 pub fn next_group(h: u16, from: u16, prev: bool) -> u16 {
-    let cs = children(h);
+    let cs = controls(h);
     let Some(i) = cs.iter().position(|&c| c == from) else { return from };
     let group = |c: u16| wnd(c).is_some_and(|w| w.style & WS_GROUP != 0);
     let mut start = i;
@@ -174,7 +193,7 @@ pub fn next_group(h: u16, from: u16, prev: bool) -> u16 {
 /// control).
 fn mnemonic(h: u16, c: u8) -> Option<u16> {
     let c = c.to_ascii_lowercase();
-    let cs = children(h);
+    let cs = controls(h);
     for (i, &w) in cs.iter().enumerate() {
         let t = window_text(w);
         let mut k = 0;

@@ -17,3 +17,4 @@
 #define IDD_PAGE1 320
 #define IDD_PAGE2 321
 #define IDC_PEDIT 322
+#define IDC_PEDIT2 372
