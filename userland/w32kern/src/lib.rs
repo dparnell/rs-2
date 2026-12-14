@@ -138,9 +138,33 @@ pub fn last_error() -> u32 {
 }
 
 /// Set the last error and return `v`.
+///
+/// W32FAIL=1 in the environment: every failure on the serial log, with
+/// its error and the place in this DLL's source that failed (most are
+/// expected, such as GetFileAttributes of a file that is not there, so
+/// look for the ones near a program's trouble).
+#[track_caller]
 pub fn fail<T>(e: u32, v: T) -> T {
     set_error(e);
+    if fail_trace() {
+        let l = core::panic::Location::caller();
+        let s = alloc::format!("w32fail: error {e} at {}:{}", l.file(), l.line()).into_bytes();
+        trace(&s);
+    }
     v
+}
+
+fn fail_trace() -> bool {
+    static ON: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(2);
+    let v = ON.load(core::sync::atomic::Ordering::Relaxed);
+    if v != 2 {
+        return v == 1;
+    }
+    // (Not GetEnvironmentVariableA: it can fail, and its failure comes back here.)
+    let mut p: *const u8 = core::ptr::null();
+    let on = unsafe { os2::DosScanEnv(b"W32FAIL\0".as_ptr(), &mut p) } == 0 && !p.is_null() && unsafe { *p } != b'0';
+    ON.store(on as u8, core::sync::atomic::Ordering::Relaxed);
+    on
 }
 
 /// An OS/2 error as Windows reports it (most numbers are the same).

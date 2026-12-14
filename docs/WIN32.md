@@ -1711,6 +1711,12 @@ CreateFile that fails, every GetFileAttributes and every
 CreateDirectory, with the path and result. The 16-bit setup's process is
 ISSET_SE (`apitrace=ISSET`).
 
+`W32FAIL=1` logs every KERNEL32 call that fails, with the error it sets
+and the line of W32KERN's source that gave it (`w32fail: error 2 at
+w32kern/src/file.rs:455`); most are expected, so count them and look at
+those near the program's trouble. `W32EXC` names the PE module and
+offset of the address an exception was raised at.
+
 `W32WAIT=1` logs each WaitForSingleObject, WaitForMultipleObjects and
 Sleep with its handle and the return addresses up the EBP chain (a
 repeat from the same place is logged every 500th time): which wait a

@@ -61,6 +61,40 @@ unsafe extern "C" {
     fn DosLoadModule(fail: *mut u8, n: u32, name: *const u8, h: *mut u32) -> u32;
     #[link_name = "DOSCALLS.321"]
     fn DosQueryProcAddr(h: u32, ord: u32, name: *const u8, p: *mut u32) -> u32;
+    #[link_name = "DOSCALLS.320"]
+    fn DosQueryModuleName(h: u32, n: u32, name: *mut u8) -> u32;
+}
+
+/// " (NAME.DLL+offset)" for a code address in a PE module (its image
+/// base and size from its headers), else nothing: the trace then says
+/// which module an address is in without a debugger.
+unsafe fn where_is(b: &mut alloc::vec::Vec<u8>, addr: u32) {
+    let mut m = [0u32; 512];
+    let n = (unsafe { Rs2W32Modules(m.as_mut_ptr(), 256) } as usize).min(256);
+    let mut best = (0u32, 0u32);
+    for i in 0..n {
+        let (base, hmte) = (m[i * 2], m[i * 2 + 1]);
+        if base <= addr && base > best.0 {
+            best = (base, hmte);
+        }
+    }
+    let (base, hmte) = best;
+    if base == 0 || !unsafe { readable(base + 0x3c) } {
+        return;
+    }
+    let pe = base + unsafe { ((base + 0x3c) as *const u32).read() };
+    if !unsafe { readable(pe + 0x50) } || addr - base >= unsafe { ((pe + 0x50) as *const u32).read() } {
+        return;
+    }
+    let mut name = [0u8; 260];
+    if unsafe { DosQueryModuleName(hmte, 260, name.as_mut_ptr()) } != 0 {
+        return;
+    }
+    let len = name.iter().position(|&c| c == 0).unwrap_or(0);
+    let file = name[..len].rsplit(|&c| c == b'\\').next().unwrap_or(&[]);
+    b.extend_from_slice(b" (");
+    b.extend_from_slice(file);
+    b.extend_from_slice(alloc::format!("+{:X})", addr - base).as_bytes());
 }
 
 /// Can 8 bytes at `p` be read (committed and readable)?
@@ -96,6 +130,7 @@ unsafe fn log_raise(code: u32, eip: u32, info: &[u32; 15], n: u32, ebp: u32) {
         hex(&mut b, code);
         b.extend_from_slice(b" at ");
         hex(&mut b, eip);
+        where_is(&mut b, eip);
         // Delphi: info[0] the address, info[1] the object (its VMT's class
         // name at -44, its message an AnsiString at +4).
         if code == 0x0eed_fade && n >= 2 && info[1] > 0x10000 {
@@ -180,7 +215,7 @@ unsafe fn log_raise(code: u32, eip: u32, info: &[u32; 15], n: u32, ebp: u32) {
             }
             if ok(info[1]) {
                 let msg = ((info[1] + 4) as *const u32).read();
-                if ok(msg) {
+                if ok(msg) && readable(msg) {
                     b.extend_from_slice(b": ");
                     let mut i = 0;
                     while i < 200 {
