@@ -65,7 +65,10 @@ fn load_name(path: &str, dll: &str) -> String {
     // GetSystemDirectory). The environment is the caller's: the
     // program's for LoadLibrary, the parent's at exec (whose environment
     // the child mostly inherits).
-    if super::find_loaded_dll(&mapped).is_none() && !crate::fs::on_libpath(&file) {
+    // (A system DLL that is installed goes by Windows' order alone: the
+    // LIBPATH's "." found Office 97's MAPI32 in the Windows directory,
+    // NEWPROF's current one, before Office 2000's in SYSTEM32.)
+    if super::find_loaded_dll(&mapped).is_none() && (installed || !crate::fs::on_libpath(&file)) {
         let p = crate::task::sched::current_opt().and_then(|t| t.process());
         let var = |n: &str| p.as_ref().and_then(|p| p.env_var(n));
         let windir = var("WINDIR").or_else(|| var("SystemRoot")).filter(|w| w.as_bytes().get(1) == Some(&b':')).unwrap_or_else(|| "C:\\WIN32".into());
