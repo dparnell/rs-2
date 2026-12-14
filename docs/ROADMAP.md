@@ -24,8 +24,8 @@ What is still to do. Everything already finished is in
 - next: run the VirtualBox and VMware guest agent backends on those
   hosts; bitmaps on the shared clipboard
 - VirtualBox VMMDev (absolute pointer), testing on real VMware
-- VMware "fit guest" resizing (needs the tools RPC channel,
-  `Resolution_Set`), write-combining (PAT) mappings of framebuffers on
+- VMware "fit guest" resizing (`Resolution_Set` over the GuestRPC
+  channel VMAGENT already uses for the clipboard), write-combining (PAT) mappings of framebuffers on
   real hardware
 - networking: DBCS translation in TNLS32/TNLS16, a BOOTP/DHCP server, a
   SLIP/PPP dialer, multicast/IGMP
@@ -113,8 +113,9 @@ WIN16's USER and GDI core (plan: docs/WIN32.md).
   byte-range locks, IBM's NET.EXE on rs2's NETAPI, NFS
 - MMPM/2: MPEG and Indeo video, IBM's Ultimotion codebook (rs2 draws
   those blocks flat), multiple images per file, compound files (RIFF CF)
-- self-hosting: rs2 builds its own ISO; left: rustdoc, downloads (git,
-  curl), a shell; see [SELF-HOSTING.md](SELF-HOSTING.md)
+- self-hosting: rs2 builds its own ISO; left: rustdoc, cargo's network
+  (registry and git dependencies), git and curl; see
+  [SELF-HOSTING.md](SELF-HOSTING.md)
 - 3D graphics (OpenGL, Vulkan and WebGPU on Mesa, rendered by the CPU,
   are done): virgl on virtio-gpu finished, Venus run for the first time,
   VMware SVGA3D, then native GPUs (Intel Gen9 first); see [GPU.md](GPU.md)
