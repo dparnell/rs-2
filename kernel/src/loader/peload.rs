@@ -238,6 +238,13 @@ pub fn load(
                     }
                 }
             }
+            // NTDLL's C runtime functions (wcslen, _wcsicmp, sprintf...)
+            // are W32CRT's.
+            if let (Err(_), pe::ImportBy::Name { name, .. }) = (&t, by) {
+                if super::module_name(&s(imp.dll)) == "NTDLL" {
+                    t = crt(&mut imports, &s(name));
+                }
+            }
             // A function a system DLL lacks: W32STUB's polite stub.
             if let (Err(_), pe::ImportBy::Name { name, .. }) = (&t, by) {
                 let dll = s(imp.dll);
@@ -434,6 +441,18 @@ fn stub(imports: &mut Imports, dll: &str, name: &str) -> Result<Target, u32> {
         }
     };
     imports.target(i, ImportBy::Name(&alloc::format!("{}.{name}", super::module_name(dll))))
+}
+
+/// `name` in W32CRT, loaded as one more import if it is not one.
+fn crt(imports: &mut Imports, name: &str) -> Result<Target, u32> {
+    let i = match imports.index("W32CRT") {
+        Some(i) => i,
+        None => {
+            imports.push(super::load_global("W32CRT")?);
+            imports.index("W32CRT").ok_or(err::PROC_NOT_FOUND)?
+        }
+    };
+    imports.target(i, ImportBy::Name(name))
 }
 
 /// A forwarder, "DLL.Name" or "DLL.#12", to a module of Win32's names.
