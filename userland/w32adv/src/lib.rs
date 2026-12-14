@@ -29,6 +29,7 @@ extern crate os2;
 
 mod crypto;
 mod eventlog;
+mod logon;
 mod reg;
 mod security;
 mod svc;

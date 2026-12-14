@@ -3789,8 +3789,27 @@ pub extern "stdcall" fn SwitchDesktop(_h: u32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn ExitWindowsEx(_f: u32, _r: u32) -> i32 {
-    0
+pub extern "stdcall" fn ExitWindowsEx(f: u32, _r: u32) -> i32 {
+    // rs2 is not shut down for a Windows program; a restart or a log off
+    // does what the next logon would (W32ADV's Rs2RunLogon), so setups'
+    // "after the restart" steps are done. EWX_SHUTDOWN, EWX_POWEROFF: no.
+    const EWX_SHUTDOWN: u32 = 1;
+    const EWX_REBOOT: u32 = 2;
+    const EWX_POWEROFF: u32 = 8;
+    if f & EWX_REBOOT == 0 && f & (EWX_SHUTDOWN | EWX_POWEROFF) != 0 {
+        return 0;
+    }
+    let mut fail = [0u8; 32];
+    let mut m = 0u32;
+    let mut p = 0usize;
+    unsafe {
+        if os2::DosLoadModule(fail.as_mut_ptr(), 32, b"W32ADV\0".as_ptr(), &mut m) != 0 || os2::DosQueryProcAddr(m, 0, b"Rs2RunLogon\0".as_ptr(), &mut p) != 0 {
+            return 0;
+        }
+        let run: extern "stdcall" fn() -> u32 = core::mem::transmute(p);
+        run();
+    }
+    1
 }
 
 #[unsafe(no_mangle)]

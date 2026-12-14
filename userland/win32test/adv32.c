@@ -4265,6 +4265,67 @@ static void msxml_xslt(void)
     IXMLDOMDocument_Release(src);
 }
 
+/* "adv32 logon NAME": run by a logon's RunOnce or Active Setup step;
+   counts itself in HKCU\Software\Rs2Adv32Logon\NAME. */
+static int logon_child(const char *name)
+{
+    HKEY k;
+    DWORD n = 0, sz = sizeof n;
+    if (RegCreateKeyExA(HKEY_CURRENT_USER, "Software\\Rs2Adv32Logon", 0, NULL, 0, KEY_ALL_ACCESS, NULL, &k, NULL))
+        return 1;
+    RegQueryValueExA(k, name, NULL, NULL, (BYTE *)&n, &sz);
+    n++;
+    RegSetValueExA(k, name, 0, REG_DWORD, (BYTE *)&n, sizeof n);
+    RegCloseKey(k);
+    return 0;
+}
+
+static DWORD logon_count(const char *name)
+{
+    HKEY k;
+    DWORD n = 0, sz = sizeof n;
+    if (RegOpenKeyExA(HKEY_CURRENT_USER, "Software\\Rs2Adv32Logon", 0, KEY_READ, &k))
+        return 0;
+    RegQueryValueExA(k, name, NULL, NULL, (BYTE *)&n, &sz);
+    RegCloseKey(k);
+    return n;
+}
+
+/* A restart or log off does what the next logon would: RunOnce, then
+   Active Setup's per-user steps (IE 5's setup registers its DLLs so). */
+static void logon(void)
+{
+    char self[MAX_PATH], cmd[MAX_PATH + 32];
+    HKEY k;
+    DWORD sz;
+    char ver[32];
+    GetModuleFileNameA(NULL, self, sizeof self);
+    if (RegCreateKeyExA(HKEY_LOCAL_MACHINE, "Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce", 0, NULL, 0, KEY_ALL_ACCESS, NULL, &k, NULL) == 0) {
+        sprintf(cmd, "\"%s\" logon once", self);
+        RegSetValueExA(k, "Adv32Once", 0, REG_SZ, (BYTE *)cmd, strlen(cmd) + 1);
+        RegCloseKey(k);
+    }
+    if (RegCreateKeyExA(HKEY_LOCAL_MACHINE, "Software\\Microsoft\\Active Setup\\Installed Components\\{0D2E1A90-0000-4E6F-8A11-ADF32AD32A00}", 0, NULL, 0, KEY_ALL_ACCESS, NULL, &k, NULL) == 0) {
+        DWORD one = 1;
+        sprintf(cmd, "\"%s\" logon stub", self);
+        RegSetValueExA(k, "StubPath", 0, REG_SZ, (BYTE *)cmd, strlen(cmd) + 1);
+        RegSetValueExA(k, "Version", 0, REG_SZ, (BYTE *)"1,0,0,0", 8);
+        RegSetValueExA(k, "IsInstalled", 0, REG_DWORD, (BYTE *)&one, sizeof one);
+        RegCloseKey(k);
+    }
+    check("ExitWindowsEx(EWX_LOGOFF): the next logon's steps", ExitWindowsEx(EWX_LOGOFF, 0));
+    check("logon: the RunOnce command ran once", logon_count("once") == 1);
+    check("logon: the Active Setup step ran", logon_count("stub") == 1);
+    sz = sizeof ver;
+    check("logon: RunOnce's value is gone", RegGetValueA(HKEY_LOCAL_MACHINE, "Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce", "Adv32Once", RRF_RT_ANY, NULL, NULL, NULL) != ERROR_SUCCESS);
+    check("logon: this user's version of the step", RegGetValueA(HKEY_CURRENT_USER, "Software\\Microsoft\\Active Setup\\Installed Components\\{0D2E1A90-0000-4E6F-8A11-ADF32AD32A00}", "Version", RRF_RT_REG_SZ, NULL, ver, &sz) == ERROR_SUCCESS && strcmp(ver, "1,0,0,0") == 0);
+    ExitWindowsEx(EWX_REBOOT, 0);
+    check("logon again: neither runs twice", logon_count("once") == 1 && logon_count("stub") == 1);
+    check("ExitWindowsEx(EWX_SHUTDOWN): not for a Windows program", !ExitWindowsEx(EWX_SHUTDOWN, 0));
+    RegDeleteKeyA(HKEY_LOCAL_MACHINE, "Software\\Microsoft\\Active Setup\\Installed Components\\{0D2E1A90-0000-4E6F-8A11-ADF32AD32A00}");
+    RegDeleteKeyA(HKEY_CURRENT_USER, "Software\\Microsoft\\Active Setup\\Installed Components\\{0D2E1A90-0000-4E6F-8A11-ADF32AD32A00}");
+}
+
 static void services(void)
 {
     SC_HANDLE m = OpenSCManagerA(NULL, NULL, SC_MANAGER_CONNECT | SC_MANAGER_ENUMERATE_SERVICE);
@@ -5413,6 +5474,8 @@ int main(int argc, char **argv)
         return comserver();
     if (argc > 1 && strcmp(argv[1], "service") == 0)
         return service_child();
+    if (argc > 2 && strcmp(argv[1], "logon") == 0)
+        return logon_child(argv[2]);
     if (argc > 1 && strcmp(argv[1], "child") == 0)
         return child();
     if (argc > 1 && strcmp(argv[1], "hwchild") == 0)
@@ -5457,6 +5520,7 @@ int main(int argc, char **argv)
     module_scope();
     cross_process_windows();
     services();
+    logon();
     msxml();
     msxml_late();
     msxml_xslt();

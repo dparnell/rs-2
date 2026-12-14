@@ -1003,13 +1003,23 @@ pub unsafe extern "stdcall" fn LogonUserW(user: u32, domain: u32, password: u32,
 /// InitiateSystemShutdown: programs do not shut rs2 down
 /// (ERROR_PRIVILEGE_NOT_HELD).
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn InitiateSystemShutdownA(_machine: u32, _msg: u32, _timeout: u32, _force: i32, _reboot: i32) -> i32 {
-    fail(1314, FALSE)
+pub extern "stdcall" fn InitiateSystemShutdownA(_machine: u32, _msg: u32, _timeout: u32, _force: i32, reboot: i32) -> i32 {
+    shutdown(reboot)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn InitiateSystemShutdownW(_machine: u32, _msg: u32, _timeout: u32, _force: i32, _reboot: i32) -> i32 {
-    fail(1314, FALSE)
+pub extern "stdcall" fn InitiateSystemShutdownW(_machine: u32, _msg: u32, _timeout: u32, _force: i32, reboot: i32) -> i32 {
+    shutdown(reboot)
+}
+
+/// InitiateSystemShutdown: rs2 is not turned off or restarted for a
+/// Windows program; a restart does what the next logon would (logon.rs).
+fn shutdown(reboot: i32) -> i32 {
+    if reboot == 0 {
+        return fail(1314, FALSE);
+    }
+    crate::logon::Rs2RunLogon();
+    TRUE
 }
 
 /// AbortSystemShutdown: none is in progress (ERROR_NO_SHUTDOWN_IN_PROGRESS).
