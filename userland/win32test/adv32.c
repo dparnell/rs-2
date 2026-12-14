@@ -5264,6 +5264,12 @@ static void mstask_imports(void)
         dsai_t dsa_insert = (dsai_t)GetProcAddress(cc, MAKEINTRESOURCEA(324));
         dsag_t dsa_ptr = (dsag_t)GetProcAddress(cc, MAKEINTRESOURCEA(323));
         strset_t strset = (strset_t)GetProcAddress(cc, MAKEINTRESOURCEA(234));
+        typedef HRESULT (WINAPI *dllinst_t)(BOOL, LPCWSTR);
+        typedef HRESULT (WINAPI *dllreg_t)(void);
+        dllinst_t dllinst = (dllinst_t)GetProcAddress(cc, "DllInstall");
+        HMODULE sh = LoadLibraryA("SHELL32.DLL");
+        dllreg_t shreg = sh ? (dllreg_t)GetProcAddress(sh, "DllRegisterServer") : NULL;
+        check("COMCTL32 DllInstall and SHELL32 DllRegisterServer: done (IE 5's IERNONCE)", dllinst && dllinst(TRUE, L"i") == S_OK && shreg && shreg() == S_OK);
         check("COMCTL32 DPA and DSA by number", create && insert && get && sort && search && del && destroy && dsa_create && dsa_insert && dsa_ptr && strset);
         if (create && insert && get && sort && search && del && destroy) {
             void *d = create(4);

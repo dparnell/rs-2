@@ -7,7 +7,8 @@ function's arguments as stdcall does (their size is the @N of the
 decorated name in MinGW-w64's import library; an undecorated name is
 cdecl, nothing to pop), sets the last error to ERROR_CALL_NOT_IMPLEMENTED
 and returns the value that means "failed" for the function's return type
-(from MinGW-w64's headers): E_NOTIMPL for an HRESULT, the error itself for
+(from MinGW-w64's headers; DllRegisterServer, DllUnregisterServer and
+DllInstall succeed): E_NOTIMPL for an HRESULT, the error itself for
 the registry's LSTATUS and NETAPI32's NET_API_STATUS, MMSYSERR_NOTSUPPORTED for a multimedia result,
 SOCKET_ERROR for Winsock, else 0 (FALSE, NULL). The kernel's PE loader
 binds an import that a system DLL lacks (or a system DLL rs2 has no DLL
@@ -147,6 +148,11 @@ def header_types(wanted):
 
 
 def fail_value(dll, name, ty):
+    # Registering a system DLL is done (S_OK): its classes are rs2's own,
+    # registered already, and setups register the system DLLs they copy
+    # (IE 5's IERNONCE stops at each failure with a message box).
+    if name in ("DllRegisterServer", "DllUnregisterServer", "DllInstall"):
+        return 0
     if ty == "HRESULT":
         return E_NOTIMPL
     if ty == "LSTATUS" or (dll == "ADVAPI32" and name.startswith("Reg") and ty == "LONG"):
