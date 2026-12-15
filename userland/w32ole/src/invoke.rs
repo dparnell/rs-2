@@ -388,6 +388,24 @@ pub unsafe fn invoke(t: &'static TInfo, inst: u32, memid: i32, flags: u16, param
     let (n_shown, _, _) = shown(f, true);
     let positional = n_args.saturating_sub(n_named);
     let put = inv & (INVOKE_PROPERTYPUT | INVOKE_PROPERTYPUTREF) != 0;
+    // A property without parameters, read with some: they are for the
+    // default member of the object it gives (Access' `Form!Name` reads
+    // _Form's Controls with the name).
+    if positional > 0 && n_shown == 0 && inv & INVOKE_PROPERTYGET != 0 && f.invkind == INVOKE_PROPERTYGET {
+        let mut o = Variant { vt: VT_EMPTY, r: [0; 3], val: 0 };
+        let none = [0u32; 4];
+        let mut r = unsafe { invoke(t, inst, memid, INVOKE_PROPERTYGET as u16, none.as_ptr() as u32, &mut o as *mut Variant as u32, exc, argerr) };
+        if r == S_OK {
+            r = if o.vt == VT_DISPATCH && o.val as u32 != 0 {
+                let null = Guid::NULL;
+                unsafe { call_method(o.val as u32, 6, &[0, &null as *const Guid as u32, 0x400, flags as u32, params, res as u32, exc, argerr]) }
+            } else {
+                DISP_E_BADPARAMCOUNT
+            };
+        }
+        unsafe { variant::VariantClear(&mut o) };
+        return r;
+    }
     if positional > n_shown {
         return DISP_E_BADPARAMCOUNT;
     }

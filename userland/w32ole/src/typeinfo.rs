@@ -312,8 +312,14 @@ pub unsafe fn vardesc(v: &Var) -> u32 {
 // ---- Looking members up ----
 
 /// The type a view inherits from (its first implemented type), as a
-/// type info.
+/// type info. (A dual's dispatch view implements IDispatch, but has what
+/// its interface inherits: `Form!Name` is _Form's member 0, asked of the
+/// interface Access makes for each form.)
 fn base_of(t: &TInfo) -> Option<&'static TInfo> {
+    if t.disp_view() && t.info().dual() {
+        let twin = unsafe { from_itypeinfo(object(t.lib, t.index as usize, true)) }?;
+        return ref_info(twin, 0);
+    }
     ref_info(t, 0)
 }
 

@@ -572,6 +572,8 @@ impl Desktop {
             w.y = y;
             w.cx = cx.max(0);
             w.cy = cy.max(0);
+            // What was to paint outside its new size is gone.
+            w.update.intersect(&Rect::new(0, 0, w.cx, w.cy));
         }
         self.generation = self.generation.wrapping_add(1);
         if showing {
@@ -1038,6 +1040,15 @@ mod tests {
         assert_eq!(d.window_at(Point::new(150, 150)), f);
         assert_eq!(d.window_at(Point::new(115, 115)), g);
         assert_eq!(d.visible_region(g, false).area(), 10 * 10);
+    }
+
+    #[test]
+    fn a_smaller_window_has_nothing_to_paint_outside() {
+        let mut d = desk();
+        let w = d.create(HWND_DESKTOP, 0, 1, ws::VISIBLE, Rect::new(10, 10, 110, 85), 1, 1, 0, 0).unwrap();
+        d.invalidate(w, None, true);
+        d.set_pos(w, 10, 26, 100, 59);
+        assert_eq!(d.get(w).unwrap().update.bounds(), Rect::new(0, 0, 100, 59));
     }
 
     #[test]

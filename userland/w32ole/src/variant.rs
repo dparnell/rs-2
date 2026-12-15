@@ -155,12 +155,37 @@ pub unsafe fn own_value(vt: u16, p: *mut u8) -> u32 {
     S_OK
 }
 
+/// Whether a VARIANT may have this type. (VariantClear refuses the
+/// others, so one never set up isn't freed as an array.)
+fn known(vt: u16) -> bool {
+    matches!(vt & !(VT_ARRAY | VT_BYREF), 0..=14 | 16..=23 | VT_RECORD | 0x48)
+}
+
+/// What looks like return addresses on the stack, for traces.
+fn callers() -> alloc::string::String {
+    let mut s = alloc::string::String::new();
+    let here = 0u32;
+    for k in 0..160 {
+        let a = unsafe { (&here as *const u32).add(k).read_volatile() };
+        if (0x1a00_0000..0x1fff_0000).contains(&a) || (0x3000_0000..0x4000_0000).contains(&a) {
+            let _ = core::fmt::write(&mut s, format_args!("{a:x} "));
+        }
+    }
+    s
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn VariantClear(v: *mut Variant) -> u32 {
     if v.is_null() {
         return E_INVALIDARG;
     }
     let vt = unsafe { (*v).vt };
+    if !known(vt) {
+        if crate::tracing() {
+            crate::trace(format_args!("VariantClear: no type {vt:#x}, {}", callers()));
+        }
+        return DISP_E_BADVARTYPE;
+    }
     if vt & VT_BYREF == 0 {
         unsafe { clear_value(vt, &mut (*v).val as *mut u64 as *mut u8) };
     }
@@ -178,7 +203,10 @@ pub unsafe extern "stdcall" fn VariantCopy(dst: *mut Variant, src: *const Varian
     }
     let s = unsafe { *src };
     unsafe {
-        VariantClear(dst);
+        let r = VariantClear(dst);
+        if r != S_OK {
+            return r;
+        }
         *dst = s;
         if s.vt & VT_BYREF != 0 {
             return S_OK;
@@ -663,7 +691,11 @@ unsafe fn change_type(dst: *mut Variant, src: *const Variant, flags: u32, vt: u1
         let r = unsafe { VariantCopy(&mut c, &s) };
         if r == S_OK {
             unsafe {
-                VariantClear(dst);
+                let r = VariantClear(dst);
+                if r != S_OK {
+                    VariantClear(&mut c);
+                    return r;
+                }
                 *dst = c;
             }
         }
@@ -679,7 +711,7 @@ unsafe fn change_type(dst: *mut Variant, src: *const Variant, flags: u32, vt: u1
         unsafe { VariantClear(&mut d) };
         return r;
     }
-    let new = match read(&s).and_then(|v| {
+    let mut new = match read(&s).and_then(|v| {
         // "-1" and "0", unless asked for words.
         if vt == VT_BSTR && flags & (VARIANT_ALPHABOOL | VARIANT_LOCALBOOL) == 0 {
             if let Val::Bool(b) = v {
@@ -695,7 +727,11 @@ unsafe fn change_type(dst: *mut Variant, src: *const Variant, flags: u32, vt: u1
         Err(e) => return e,
     };
     unsafe {
-        VariantClear(dst);
+        let r = VariantClear(dst);
+        if r != S_OK {
+            VariantClear(&mut new);
+            return r;
+        }
         *dst = new;
     }
     S_OK
