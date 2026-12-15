@@ -227,11 +227,11 @@ pub fn init() {
             // Unpartitioned ("superfloppy") volume.
             if !try_mount_fat(disk.clone(), "disk: unpartitioned FAT volume")
                 && !try_mount_hpfs(disk.clone(), "disk: unpartitioned HPFS volume")
-                && crate::fs::jfsfs::probe(disk)
+                && (crate::fs::jfsfs::probe(disk) || crate::fs::extfs::probe(disk))
             {
-                if let Some((fs, _)) = crate::fs::probe_mount(disk.clone()) {
+                if let Some((fs, name)) = crate::fs::probe_mount(disk.clone()) {
                     if let Some(d) = next_letter() {
-                        crate::println!("disk: unpartitioned JFS volume");
+                        crate::println!("disk: unpartitioned {name} volume");
                         crate::fs::mount(d, fs);
                     }
                 }
@@ -319,7 +319,7 @@ pub fn init() {
                 return;
             }
             // GPT data partitions hold any file system: probe them.
-            if p.mbr_type == 0 && p.gpt_type == part::GPT_BASIC_DATA {
+            if p.mbr_type == 0 && (p.gpt_type == part::GPT_BASIC_DATA || p.gpt_type == part::GPT_LINUX_DATA) {
                 match crate::fs::probe_mount(Arc::new(p)) {
                     Some((fs, name)) => {
                         if let Some(d) = next_letter() {
@@ -349,6 +349,16 @@ pub fn init() {
                             }
                         }
                         None => crate::println!("disk: partition type 0x35 is not a JFS volume rs2 can mount"),
+                    },
+                    // Linux: ext2/3/4 are read (read-only); others are not.
+                    0x83 => match crate::fs::probe_mount(Arc::new(p)) {
+                        Some((fs, name)) => {
+                            if let Some(d) = next_letter() {
+                                crate::println!("disk: {name} partition type 0x83 (read-only)");
+                                crate::fs::mount(d, fs);
+                            }
+                        }
+                        None => crate::println!("disk: partition type 0x83 holds no file system rs2 can mount"),
                     },
                     _ => {}
                 }

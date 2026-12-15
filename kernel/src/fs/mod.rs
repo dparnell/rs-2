@@ -10,6 +10,7 @@ pub mod namecache;
 pub mod cdaudio;
 pub mod cdrom;
 pub mod ea;
+pub mod extfs;
 pub mod fatfs;
 pub mod hpfsfs;
 pub mod iso9660;
@@ -184,8 +185,8 @@ pub fn unchecked(d: u8) -> bool {
     d < 26 && UNCHECKED.load(Ordering::SeqCst) & 1 << d != 0
 }
 
-/// Mount whatever file system a volume holds: FAT, then HPFS, then JFS (and the
-/// other installable file systems as they come). `dev` is wrapped for
+/// Mount whatever file system a volume holds: FAT, then HPFS, then JFS,
+/// then ext2/3/4 (read-only). `dev` is wrapped for
 /// hard-error pop-ups here. The name of the file system found, or None.
 pub fn probe_mount(dev: Arc<dyn block::BlockDev>) -> Option<(Arc<dyn FileSystem>, &'static str)> {
     let wrapped = crate::api::harderr::wrap(dev.clone());
@@ -200,6 +201,12 @@ pub fn probe_mount(dev: Arc<dyn block::BlockDev>) -> Option<(Arc<dyn FileSystem>
     if jfsfs::probe(&dev) {
         if let Ok(fs) = jfsfs::JfsFs::mount(wrapped.clone()) {
             return Some((fs, "JFS"));
+        }
+    }
+    if extfs::probe(&dev) {
+        if let Ok(fs) = extfs::ExtFs::mount(wrapped.clone()) {
+            let name = fs.name();
+            return Some((fs, name));
         }
     }
     None
@@ -328,6 +335,11 @@ pub fn probe_volume(dev: Arc<dyn block::BlockDev>) -> Arc<dyn FileSystem> {
     }
     if jfsfs::probe(&dev) {
         if let Ok(fs) = jfsfs::JfsFs::mount(dev.clone()) {
+            return fs;
+        }
+    }
+    if extfs::probe(&dev) {
+        if let Ok(fs) = extfs::ExtFs::mount(dev.clone()) {
             return fs;
         }
     }
