@@ -191,7 +191,7 @@ pub unsafe extern "stdcall" fn VirtualQuery(addr: u32, info: *mut MemoryBasicInf
         return fail(err::INSUFFICIENT_BUFFER, 0);
     }
     let m = unsafe { &mut *info };
-    if !describe(addr, m, &query, &|base| unsafe { crate::pe::optional(base) }.is_some()) {
+    if !describe(addr, m, &query, &|base| crate::debug::pe_image(crate::process::GetCurrentProcessId(), base)) {
         return fail(err::INVALID_PARAMETER, 0);
     }
     core::mem::size_of::<MemoryBasicInformation>() as u32

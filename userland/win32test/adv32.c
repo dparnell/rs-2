@@ -5648,6 +5648,20 @@ static VOID CALLBACK apc(ULONG_PTR p) { *(int *)p += 1; }
 static void CALLBACK tick(UINT id, UINT m, DWORD_PTR user, DWORD_PTR a, DWORD_PTR c) { InterlockedIncrement((LONG *)user); }
 
 /* What Oracle 11.2's installer and client use. */
+static void *volatile churned;
+static volatile LONG churn_stop;
+
+static DWORD WINAPI alloc_free(void *unused)
+{
+    (void)unused;
+    while (!churn_stop) {
+        void *p = VirtualAlloc(NULL, 0x10000, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+        churned = p;
+        VirtualFree(p, 0, MEM_RELEASE);
+    }
+    return 0;
+}
+
 static void oracle_needs(void)
 {
     HANDLE r, w, f;
@@ -5661,13 +5675,28 @@ static void oracle_needs(void)
     HMODULE mm;
     HKEY k;
 
+    /* VirtualQuery while another thread frees what it looks at. */
+    {
+        HANDLE th = CreateThread(NULL, 0, alloc_free, NULL, 0, NULL);
+        MEMORY_BASIC_INFORMATION mi;
+        DWORD end = GetTickCount() + 1500;
+        int image;
+        while (GetTickCount() < end)
+            VirtualQuery(churned, &mi, sizeof mi);
+        churn_stop = 1;
+        WaitForSingleObject(th, 5000);
+        CloseHandle(th);
+        check("VirtualQuery of memory being freed", 1);
+        image = VirtualQuery(GetModuleHandleA(NULL), &mi, sizeof mi) && mi.Type == MEM_IMAGE;
+        check("VirtualQuery: the program is an image", image);
+    }
     /* RemoveDirectory's errors: Oracle empties a directory on 145. */
     CreateDirectoryA("ADV32RD", NULL);
     CloseHandle(CreateFileA("ADV32RD\\F", GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL));
     checkv("RemoveDirectory: files in it", !RemoveDirectoryA("ADV32RD") && GetLastError() == ERROR_DIR_NOT_EMPTY, GetLastError());
     checkv("RemoveDirectory: a file", !RemoveDirectoryA("ADV32RD\\F") && GetLastError() == ERROR_DIRECTORY, GetLastError());
     DeleteFileA("ADV32RD\\F");
-    check(RemoveDirectoryA("ADV32RD"), "RemoveDirectory: emptied");
+    check("RemoveDirectory: emptied", RemoveDirectoryA("ADV32RD"));
 
     CreatePipe(&r, &w, NULL, 0);
     check("PeekNamedPipe of an empty anonymous pipe", PeekNamedPipe(r, NULL, 0, NULL, &avail, NULL) && avail == 0);

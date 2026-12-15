@@ -585,7 +585,12 @@ pub unsafe extern "stdcall" fn SetFileAttributesA(name: *const u8, attr: u32) ->
 
 fn path_call(name: *const u8, f: impl FnOnce(*const u8) -> u32) -> i32 {
     let p = z(&os2_path(unsafe { cstr(name) }));
-    match f(p.as_ptr()) {
+    let rc = f(p.as_ptr());
+    if file_trace() {
+        // (delete, make or remove a directory, move, set attributes)
+        crate::trace(alloc::format!("w32: change {} -> OS/2 {rc}", alloc::string::String::from_utf8_lossy(unsafe { cstr(name) })).as_bytes());
+    }
+    match rc {
         0 => TRUE,
         rc => fail(win_error(rc), FALSE),
     }
@@ -640,9 +645,10 @@ pub unsafe extern "stdcall" fn CreateDirectoryExW(_template: *const u16, name: *
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn RemoveDirectoryA(name: *const u8) -> i32 {
     let r = path_call(name, |p| unsafe { os2::DosDeleteDir(p) });
-    // OS/2 says access denied for a directory with files in it and for a
-    // file. (Oracle's installer empties the directory on the first.)
-    if r == FALSE && crate::last_error() == err::ACCESS_DENIED {
+    // OS/2 says access denied for a directory with files in it, path not
+    // found for a file. (Oracle's installer empties the directory on the first.)
+    let e = crate::last_error();
+    if r == FALSE && (e == err::ACCESS_DENIED || e == err::PATH_NOT_FOUND) {
         let n = unsafe { cstr(name) };
         match path_status(n) {
             Ok(b) if u32_at(&b, 20) & 0x10 == 0 => set_error(ERROR_DIRECTORY),
@@ -650,7 +656,7 @@ pub extern "stdcall" fn RemoveDirectoryA(name: *const u8) -> i32 {
                 let has_files = !dir_is_empty(n);
                 set_error(if has_files { ERROR_DIR_NOT_EMPTY } else { err::ACCESS_DENIED });
             }
-            Err(_) => set_error(err::ACCESS_DENIED),
+            Err(_) => set_error(e),
         }
     }
     r
