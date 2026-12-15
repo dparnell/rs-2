@@ -218,6 +218,7 @@ pub fn init() {
     }
     disks.append(&mut vio.disks);
     optical.append(&mut vio.optical);
+    let shares = core::mem::take(&mut vio.shares);
     disks.append(&mut usb_disks);
     optical.append(&mut usb_optical);
     let mut parts: Vec<part::Partition> = Vec::new();
@@ -405,6 +406,13 @@ pub fn init() {
         let has_disc = cd.sector_count() != 0;
         if let Some(d) = next_letter() {
             crate::fs::mount(d, crate::fs::cdrom::CdDrive::new(cd.clone(), has_disc));
+        }
+    }
+    // Host folders (virtio-9p, virtio-fs) come after the CD drives.
+    for (fs, tag) in shares {
+        if let Some(d) = next_letter() {
+            crate::println!("{}: host folder \"{tag}\" ({})", (b'A' + d) as char, fs.name());
+            crate::fs::mount(d, fs);
         }
     }
     *DISKS.lock() = disks;

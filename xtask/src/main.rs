@@ -10,7 +10,7 @@
 //!                  [--virtio-disk IMG]... [--virtio-scsi IMG]... [--virtio-cd ISO]...
 //!                  [--virtio-input|--virtio-kbd|--virtio-mouse|--virtio-tablet]
 //!                  [--virtio-rng] [--virtio-console PATH] [--agent] [--virtio-gpu|--virtio-gpu-pci|--virtio-gpu-gl|--virtio-gpu-blob]
-//!                  [--virtio-legacy] [--boot-virtio]
+//!                  [--virtio-legacy] [--boot-virtio] [--virtfs DIR[,TAG]]... [--virtiofs DIR[,TAG]]...
 //!                  [--net [MODEL]] [--virtio-net] [--net-model MODEL] [--hostfwd RULE]... [--guestfwd RULE]... [--tftp DIR]
 //!                  [--sound [hda|ac97|es1370]] [--sound-wav FILE] [--sound-in FILE|tone:HZ]
 //!                  [--smp N] [--mem SIZE] [--bare] [--cmdline 'WORDS']
@@ -61,6 +61,13 @@
 //! `--virtio-mouse`, `--virtio-tablet`), `--virtio-rng` an entropy source,
 //! `--virtio-console PATH` a console whose output goes to file PATH, or,
 //! if the FIFOs PATH.in and PATH.out exist, connected to them.
+//! `--virtfs DIR[,TAG]` shares host folder DIR with virtio-9p (9P2000.L,
+//! QEMU's `local` fsdev; the tag, `host0`, `host1`... if none, becomes
+//! the drive's label), `--virtiofs DIR[,TAG]` with virtio-fs: it starts
+//! virtiofsd on a socket in the run directory and gives the guest shared
+//! memory (`memory-backend-memfd`); both are Linux-only, so on macOS
+//! only `--virtfs` works. The folders get the drive letters after the
+//! disks and CD drives.
 //! `--agent` adds the guest agent's channel: QEMU's SPICE agent
 //! (`qemu-vdagent`, clipboard shared with the host's through QEMU's
 //! window) on a virtio-serial port named `com.redhat.spice.0`, for
@@ -194,6 +201,9 @@ struct Opts {
     scsi_hba: Option<String>,
     /// `run`: virtio devices (see the module documentation).
     virtio_disks: Vec<PathBuf>,
+    /// Host folders: virtio-9p (`--virtfs`), virtio-fs (`--virtiofs`).
+    virtfs: Vec<String>,
+    virtiofs: Vec<String>,
     virtio_scsi: Vec<PathBuf>,
     virtio_cds: Vec<PathBuf>,
     virtio_kbd: bool,
@@ -271,6 +281,8 @@ fn parse(args: &[String]) -> Opts {
         pvscsi_cd: None,
         scsi_hba: None,
         virtio_disks: vec![],
+        virtfs: vec![],
+        virtiofs: vec![],
         virtio_scsi: vec![],
         virtio_cds: vec![],
         virtio_kbd: false,
@@ -392,6 +404,14 @@ fn parse(args: &[String]) -> Opts {
                 o.virtio_console = Some(PathBuf::from(&args[i]));
             }
             "--virtio-legacy" => o.virtio_legacy = true,
+            "--virtfs" => {
+                i += 1;
+                o.virtfs.push(args[i].clone());
+            }
+            "--virtiofs" => {
+                i += 1;
+                o.virtiofs.push(args[i].clone());
+            }
             "--agent" => o.agent = true,
             "--virtio-gpu" => o.virtio_gpu = Some("virtio-vga"),
             "--virtio-gpu-pci" => o.virtio_gpu = Some("virtio-gpu-pci"),
@@ -2159,6 +2179,46 @@ fn usb_devices(o: &Opts, c: &mut Command) {
     }
 }
 
+fn abs_path(p: &str) -> PathBuf {
+    let p = PathBuf::from(p);
+    std::fs::canonicalize(&p).unwrap_or_else(|_| {
+        eprintln!("xtask: host folder {} not found", p.display());
+        std::process::exit(1)
+    })
+}
+
+/// Start virtiofsd sharing `dir` on a socket in the run directory, wait
+/// for the socket and return it. virtiofsd exits when QEMU goes.
+fn start_virtiofsd(n: usize, dir: &Path) -> PathBuf {
+    let found = ["virtiofsd", "/usr/libexec/virtiofsd", "/usr/lib/qemu/virtiofsd", "/usr/lib/virtiofsd"]
+        .into_iter()
+        .find(|p| Command::new(p).arg("--version").stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok());
+    let Some(bin) = found else {
+        eprintln!(
+            "xtask: --virtiofs needs virtiofsd, which was not found{}; --virtfs (virtio-9p) shares a folder without it",
+            if cfg!(target_os = "macos") { " (it is Linux-only, and QEMU on macOS has no vhost-user-fs device)" } else { "" }
+        );
+        std::process::exit(1)
+    };
+    let sock = socket_path(&run_dir(), &format!("virtiofsd{n}.sock"));
+    let _ = std::fs::remove_file(&sock);
+    let mut cmd = Command::new(bin);
+    cmd.arg(format!("--socket-path={}", sock.display())).arg(format!("--shared-dir={}", dir.display()));
+    cmd.args(["--cache=never", "--sandbox=none"]);
+    if let Err(e) = cmd.spawn() {
+        eprintln!("xtask: cannot start {bin}: {e}");
+        std::process::exit(1)
+    }
+    for _ in 0..100 {
+        if sock.exists() {
+            return sock;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    eprintln!("xtask: virtiofsd did not create {}", sock.display());
+    std::process::exit(1)
+}
+
 /// The virtio devices.
 fn virtio_devices(o: &Opts, c: &mut Command) {
     // Legacy-only (0.9.5) devices for the transport's legacy path.
@@ -2167,6 +2227,22 @@ fn virtio_devices(o: &Opts, c: &mut Command) {
         let boot = if n == 0 && o.boot_virtio { ",bootindex=0" } else { "" };
         c.arg("-drive").arg(format!("file={},if=none,id=vd{n},format=raw", d.display()));
         c.arg("-device").arg(format!("virtio-blk-pci,drive=vd{n},id=vblk{n}{boot}{legacy}"));
+    }
+    // Host folders: DIR or DIR,TAG.
+    let split = |n: usize, s: &str| match s.rsplit_once(',') {
+        Some((d, t)) if !t.is_empty() && !t.contains('/') => (abs_path(d), t.to_string()),
+        _ => (abs_path(s), format!("host{n}")),
+    };
+    for (n, s) in o.virtfs.iter().enumerate() {
+        let (dir, tag) = split(n, s);
+        c.arg("-fsdev").arg(format!("local,id=fs9p{n},path={},security_model=none", dir.display()));
+        c.arg("-device").arg(format!("virtio-9p-pci,fsdev=fs9p{n},mount_tag={tag}{legacy}"));
+    }
+    for (n, s) in o.virtiofs.iter().enumerate() {
+        let (dir, tag) = split(o.virtfs.len() + n, s);
+        let sock = start_virtiofsd(n, &dir);
+        c.arg("-chardev").arg(format!("socket,id=vfs{n},path={}", sock.display()));
+        c.arg("-device").arg(format!("vhost-user-fs-pci,chardev=vfs{n},tag={tag}"));
     }
     if !o.virtio_scsi.is_empty() || !o.virtio_cds.is_empty() {
         c.arg("-device").arg(format!("virtio-scsi-pci,id=vscsi{legacy}"));
@@ -2337,6 +2413,11 @@ fn run(o: &Opts) -> bool {
     let mut c = Command::new(qemu_binary(o));
     let machine = if o.bare { "q35,i8042=off,hpet=off" } else { "q35" };
     c.args(["-machine", machine, "-cpu", "max", "-m", &o.mem, "-no-reboot", "-smp", &o.smp.to_string()]);
+    // vhost-user devices (virtio-fs) need guest memory virtiofsd can map.
+    if !o.virtiofs.is_empty() {
+        c.arg("-object").arg(format!("memory-backend-memfd,id=mem,size={},share=on", o.mem));
+        c.args(["-numa", "node,memdev=mem"]);
+    }
     // --bios: QEMU's own BIOS (SeaBIOS) instead of OVMF.
     if !o.bios {
         let (code, vars) = ovmf();

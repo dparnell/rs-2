@@ -1,0 +1,6 @@
+[package]
+name = "ninep"
+description = "no_std 9P2000.L client (QEMU virtio-9p host folders)"
+edition.workspace = true
+version.workspace = true
+license.workspace = true

@@ -181,6 +181,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "ninep"
+version = "0.1.0"
+
+[[package]]
 name = "ntfs"
 version = "0.1.0"
 dependencies = [
@@ -264,6 +268,7 @@ dependencies = [
  "hpfs",
  "jfs",
  "keychain",
+ "ninep",
  "ntfs",
  "os2-exe",
  "parport",

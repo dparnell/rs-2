@@ -23,6 +23,7 @@ jfs = { path = "../crates/jfs" }
 ext4 = { path = "../crates/ext4" }
 exfat = { path = "../crates/exfat" }
 ntfs = { path = "../crates/ntfs" }
+ninep = { path = "../crates/ninep" }
 tcpip = { path = "../crates/tcpip" }
 wlan = { path = "../crates/wlan" }
 keychain = { path = "../crates/keychain" }

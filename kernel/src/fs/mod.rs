@@ -13,6 +13,7 @@ pub mod ea;
 pub mod exfatfs;
 pub mod extfs;
 pub mod fatfs;
+pub mod hostfs;
 pub mod hpfsfs;
 pub mod iso9660;
 pub mod jfsfs;

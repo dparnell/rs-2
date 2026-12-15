@@ -4,7 +4,9 @@
 //! `pci` is the transport (modern devices through their vendor
 //! capabilities, legacy 0.9.5 devices through I/O BAR 0), `queue` the
 //! split virtqueue; the device drivers sit on top: block (`blk`), SCSI
-//! host (`scsi`) and display (`gpu`, 2D and virgl). Network adapters,
+//! host (`scsi`), display (`gpu`, 2D and virgl) and host folders (`p9`
+//! for virtio-9p, `vfs` for virtio-fs; built in like the disks, as the
+//! DDK has no file system class). Network adapters,
 //! input devices (keyboards, mice and tablets), entropy sources and
 //! consoles (virtio-serial) are modules, `VIONET.KMD`, `VIOINPUT.KMD`,
 //! `VIORNG.KMD` and `VIOCON.KMD` (`modules/vionet`, `modules/vioinput`,
@@ -19,6 +21,7 @@
 //! The display (`gpu`) is always polled: it flushes from the timer tick.
 
 pub mod blk;
+pub mod p9;
 pub mod pci;
 pub mod queue;
 pub mod scsi;
@@ -51,6 +54,8 @@ pub const TYPE_RNG: u32 = 4;
 pub const TYPE_SCSI: u32 = 8;
 pub const TYPE_GPU: u32 = 16;
 pub const TYPE_INPUT: u32 = 18;
+pub const TYPE_9P: u32 = 9;
+pub const TYPE_FS: u32 = 26;
 
 /// The device type of a virtio PCI function, if it is one: modern IDs are
 /// 0x1040 + type, transitional ones (0x1000-0x103f) carry the type in the
@@ -76,7 +81,8 @@ fn type_name(t: u32) -> &'static str {
         TYPE_GPU => "GPU",
         TYPE_INPUT => "input",
         5 => "memory balloon",
-        9 => "9P transport",
+        TYPE_9P => "9P transport",
+        TYPE_FS => "file system",
         _ => "unknown",
     }
 }
@@ -86,6 +92,8 @@ fn type_name(t: u32) -> &'static str {
 pub struct Found {
     pub disks: Vec<Arc<dyn BlockDev>>,
     pub optical: Vec<Arc<dyn BlockDev>>,
+    /// Host folders (virtio-9p, virtio-fs) and their mount tags.
+    pub shares: Vec<(Arc<dyn crate::fs::FileSystem>, alloc::string::String)>,
 }
 
 /// Set up every virtio function among `devs`. Disks and optical drives are
@@ -108,6 +116,7 @@ pub fn probe(devs: &[bus::Device]) -> Found {
                     if optical { found.optical.push(unit) } else { found.disks.push(unit) }
                 }
             }
+            TYPE_9P => found.shares.extend(p9::attach(dev)),
             TYPE_INPUT => crate::println!("virtio: {}: input devices are VIOINPUT.KMD's, which is not loaded", dev.name()),
             TYPE_RNG => crate::println!("virtio: {}: entropy sources are VIORNG.KMD's, which is not loaded", dev.name()),
             TYPE_CONSOLE => crate::println!("virtio: {}: consoles are VIOCON.KMD's, which is not loaded", dev.name()),
