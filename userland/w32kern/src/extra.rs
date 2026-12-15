@@ -225,19 +225,26 @@ pub unsafe extern "stdcall" fn CreatePipe(read: *mut u32, write: *mut u32, _sa: 
     TRUE
 }
 
-/// PeekNamedPipe: how much a pipe holds (0 when OS/2 cannot say, as for
-/// its anonymous pipes); for a file, what is left of it.
+unsafe extern "C" {
+    #[link_name = "RS2API.439"]
+    fn Rs2W32PeekPipe(hf: u32, buf: *mut u8, cb: u32, read: *mut u32, avail: *mut u32) -> u32;
+}
+
+/// PeekNamedPipe: how much a pipe, anonymous or named, holds, and a copy
+/// of it. ERROR_BROKEN_PIPE ends the loop of a program that polls the
+/// output of one it started (Oracle's RemoteExecService).
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn PeekNamedPipe(h: u32, buf: *mut u8, size: u32, read: *mut u32, avail: *mut u32, left: *mut u32) -> i32 {
     let Some(hf) = handles::file(h) else { return fail(err::INVALID_HANDLE, FALSE) };
-    let mut got = 0u32;
-    let mut av = [0u16; 2];
-    let mut state = 0u32;
-    let rc = unsafe { os2::DosPeekNPipe(hf, buf, if buf.is_null() { 0 } else { size }, &mut got, av.as_mut_ptr(), &mut state) };
-    let (n, total) = if rc == 0 { (got, av[0] as u32) } else { (0, 0) };
+    let (mut got, mut total) = (0u32, 0u32);
+    let rc = unsafe { Rs2W32PeekPipe(hf, buf, if buf.is_null() { 0 } else { size }, &mut got, &mut total) };
+    if rc != 0 {
+        // ERROR_BAD_PIPE (a file, the console): ERROR_INVALID_FUNCTION.
+        return fail(if rc == 230 { 1 } else { crate::win_error(rc) }, FALSE);
+    }
     unsafe {
         if !read.is_null() {
-            *read = n;
+            *read = got;
         }
         if !avail.is_null() {
             *avail = total;

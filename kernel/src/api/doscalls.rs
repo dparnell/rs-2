@@ -307,6 +307,7 @@ pub fn handler(module: u8, ordinal: u16) -> Option<Handler> {
         (8, 436) => super::win32::process_memory,
         (8, 437) => super::win32::query_mem_ex,
         (8, 438) => super::win32::module_exports,
+        (8, 439) => super::npipe::peek_pipe,
         (8, 407) => super::vdm::request,
         (8, 100) => super::sysctl::rs2_query_counters,
         (8, 200) => super::sockets::query_iface,

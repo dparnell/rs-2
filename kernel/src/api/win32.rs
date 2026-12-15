@@ -23,6 +23,7 @@
 //! | 436 | `Rs2W32ProcessMemory(ULONG pid, ULONG addr, PVOID pBuf, ULONG cb, ULONG fWrite, PULONG pcbDone)`: read (or write, `fWrite` 1) another process's memory, as Read/WriteProcessMemory: what its pages allow it to read (or to be written as a debugger writes, whatever their protection), up to the first page that is not there; 0, ERROR_PARTIAL_COPY (299) or ERROR_INVALID_PROCID |
 //! | 437 | `Rs2W32QueryMemEx(ULONG pid, ULONG addr, PULONG pcb, PULONG pFlag)`: DosQueryMem on another process's memory (VirtualQueryEx) |
 //! | 438 | `Rs2W32ModuleExports(ULONG hmte, PSZ pszPrefix, PBYTE pBuf, ULONG cb)`: the named exports of a module whose names start with the prefix (left out of them): for each the address (ULONG), the ordinal (USHORT), the name's length (BYTE) and the name; nothing is written when they take more than `cb` bytes. Returns the bytes they take |
+//! | 439 | `Rs2W32PeekPipe(HFILE hf, PVOID pBuf, ULONG cb, PULONG pcbRead, PULONG pcbAvail)`: PeekNamedPipe, for anonymous pipes too (npipe.rs): ERROR_BROKEN_PIPE when all is read and the other end is closed, ERROR_BAD_PIPE for a file |
 
 use alloc::sync::Arc;
 use alloc::vec::Vec;
