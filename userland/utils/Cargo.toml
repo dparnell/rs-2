@@ -7,6 +7,7 @@ license.workspace = true
 
 [dependencies]
 os2 = { path = "../os2" }
+timezone = { path = "../../crates/timezone" }
 fat = { path = "../../crates/fat" }
 hpfs = { path = "../../crates/hpfs" }
 jfs = { path = "../../crates/jfs" }

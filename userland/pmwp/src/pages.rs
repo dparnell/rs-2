@@ -311,8 +311,7 @@ extern "C" fn file2_proc(h: u32, msg: u32, a: u32, b: u32) -> u32 {
 }
 
 extern "C" fn wpAddFile2Page(o: usize, nb: u32) -> u32 {
-    // BS_AUTOCHECKBOX
-    let cb = |t: &[u8], (x, y): (i16, i16), id: u16| item(WC_BUTTON, t, WS_VISIBLE | WS_TABSTOP | 0x0001, (x, y, 80, 10), id);
+    let cb = |t: &[u8], (x, y): (i16, i16), id: u16| item(WC_BUTTON, t, WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX, (x, y, 80, 10), id);
     add_more(o, nb, file2_proc, alloc::vec![
         book::label(b"Date/Time", (6, 106, 220)),
         book::label(b"Created", (12, 94, 70)),

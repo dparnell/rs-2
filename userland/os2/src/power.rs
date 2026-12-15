@@ -4,6 +4,8 @@
 
 use alloc::vec::Vec;
 
+use crate::configsys;
+
 pub const PERFORMANCE: u32 = 0;
 pub const BALANCED: u32 = 1;
 pub const POWER_SAVER: u32 = 2;
@@ -78,104 +80,16 @@ pub fn parse(s: &str) -> Option<u32> {
     }
 }
 
-/// CONFIG.SYS's text with its POWERPLAN= statement set to `plan` (any
-/// there replaced; the new one goes where the first was, else at the
-/// end).
-pub fn with_plan(text: &[u8], plan: u32) -> Vec<u8> {
-    let text = match text.iter().position(|&b| b == 0x1a) {
-        Some(i) => &text[..i],
-        None => text,
-    };
-    let stmt = alloc::format!("POWERPLAN={}\r\n", WORDS[plan.min(2) as usize]);
-    let mut out = Vec::new();
-    let mut put = false;
-    for line in text.split_inclusive(|&b| b == b'\n') {
-        let t: Vec<u8> = line.iter().copied().skip_while(|&b| b == b' ' || b == b'\t').collect();
-        if t.len() >= 10 && t[..10].eq_ignore_ascii_case(b"POWERPLAN=") {
-            if !put {
-                out.extend_from_slice(stmt.as_bytes());
-                put = true;
-            }
-            continue;
-        }
-        out.extend_from_slice(line);
-    }
-    if !put {
-        if !out.is_empty() && !out.ends_with(b"\n") {
-            out.extend_from_slice(b"\r\n");
-        }
-        out.extend_from_slice(stmt.as_bytes());
-    }
-    out
-}
-
-/// The plan CONFIG.SYS's POWERPLAN= names, if any.
-pub fn saved_plan(text: &[u8]) -> Option<u32> {
-    text.split(|&b| b == b'\n').find_map(|l| {
-        let t: Vec<u8> = l.iter().copied().skip_while(|&b| b == b' ' || b == b'\t').collect();
-        if t.len() >= 10 && t[..10].eq_ignore_ascii_case(b"POWERPLAN=") {
-            let v: alloc::string::String = t[10..].iter().map(|&b| b as char).collect();
-            parse(&v)
-        } else {
-            None
-        }
-    })
-}
-
-/// The boot drive's CONFIG.SYS path ("C:\CONFIG.SYS"), NUL-terminated.
-pub fn config_path() -> [u8; 14] {
-    let mut d = 3u32;
-    unsafe { crate::dos::DosQuerySysInfo(5, 5, &mut d, 4) };
-    let mut p = *b"C:\\CONFIG.SYS\0";
-    p[0] = b'A' + (d.clamp(1, 26) - 1) as u8;
-    p
-}
-
-fn read(path: &[u8]) -> Option<Vec<u8>> {
-    use crate::dos::*;
-    let (mut hf, mut act) = (0u32, 0u32);
-    if unsafe { DosOpen(path.as_ptr(), &mut hf, &mut act, 0, 0, 0x01, 0x40, core::ptr::null_mut()) } != 0 {
-        return None;
-    }
-    let mut out = Vec::new();
-    let mut buf = [0u8; 4096];
-    loop {
-        let mut got = 0;
-        if unsafe { DosRead(hf, buf.as_mut_ptr(), buf.len() as u32, &mut got) } != 0 || got == 0 {
-            break;
-        }
-        out.extend_from_slice(&buf[..got as usize]);
-    }
-    unsafe { DosClose(hf) };
-    Some(out)
-}
-
-/// The plan saved in CONFIG.SYS (the plan at the next boot).
+/// The plan saved in CONFIG.SYS's POWERPLAN= (the plan at the next boot).
 pub fn query_saved() -> Option<u32> {
-    saved_plan(&read(&config_path())?)
+    let v = configsys::get(&configsys::read()?, "POWERPLAN")?;
+    parse(&v.iter().map(|&b| b as char).collect::<alloc::string::String>())
 }
 
 /// Write POWERPLAN= into CONFIG.SYS; 0 or the error.
 pub fn save(plan: u32) -> u32 {
-    use crate::dos::*;
-    let path = config_path();
-    let Some(old) = read(&path) else { return 2 };
-    let data = with_plan(&old, plan);
-    let (mut hf, mut act) = (0u32, 0u32);
-    let rc = unsafe { DosOpen(path.as_ptr(), &mut hf, &mut act, data.len() as u32, 0, 0x12, 0x21, core::ptr::null_mut()) };
-    if rc != 0 {
-        return rc;
-    }
-    let mut done = 0;
-    let rc = unsafe { DosWrite(hf, data.as_ptr(), data.len() as u32, &mut done) };
-    unsafe { DosClose(hf) };
-    if rc != 0 {
-        rc
-    } else if done as usize != data.len() {
-        112
-    } else {
-        0
-    }
+    let Some(old) = configsys::read() else { return 2 };
+    configsys::write(&configsys::with(&old, "POWERPLAN", Some(WORDS[plan.min(2) as usize].as_bytes())))
 }
 
 /// The power status `APM$` reports (category 0xC function 0x60, the

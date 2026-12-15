@@ -8,6 +8,7 @@
 
 extern crate alloc;
 
+pub mod configsys;
 pub mod dos;
 pub mod fmt;
 pub mod heap;
@@ -16,6 +17,7 @@ pub mod net;
 pub mod path;
 pub mod power;
 pub mod vio;
+pub mod zone;
 
 /// Programs using `alloc` get the OS/2 heap.
 #[cfg(feature = "heap")]

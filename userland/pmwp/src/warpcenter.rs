@@ -2185,8 +2185,7 @@ fn page_buttons() -> [Item; 2] {
 extern "C" fn wc_add_display_page(o: usize, nb: u32) -> u32 {
     let mut v = alloc::vec![book::label(b"The bar:", (6, 110, 200))];
     for (i, &(t, _, _)) in OPTS.iter().enumerate() {
-        // BS_AUTOCHECKBOX
-        v.push(item(WC_BUTTON, t, WS_VISIBLE | WS_TABSTOP | WS_GROUP | 0x0005, (10, 99 - i as i16 * 10, 220, 10), ID_DISPLAY + i as u16));
+        v.push(item(WC_BUTTON, t, WS_VISIBLE | WS_TABSTOP | WS_GROUP | BS_AUTOCHECKBOX, (10, 99 - i as i16 * 10, 220, 10), ID_DISPLAY + i as u16));
     }
     // BS_AUTORADIOBUTTON
     let radio = |t: &[u8], x: i16, y: i16, id: u16, first: bool| item(WC_BUTTON, t, WS_VISIBLE | WS_TABSTOP | if first { WS_GROUP } else { 0 } | 0x0004, (x, y, 100, 10), id);
@@ -2331,7 +2330,7 @@ extern "C" fn monitors_proc(h: u32, msg: u32, a: u32, b: u32) -> u32 {
 extern "C" fn wc_add_monitors_page(o: usize, nb: u32) -> u32 {
     let mut v = alloc::vec![book::label(b"The monitor shows, a click going on to the next:", (6, 110, 226))];
     for (i, &(t, _)) in MONS.iter().enumerate() {
-        v.push(item(WC_BUTTON, t, WS_VISIBLE | WS_TABSTOP | WS_GROUP | 0x0005, (10, 98 - i as i16 * 11, 200, 10), ID_MON + i as u16));
+        v.push(item(WC_BUTTON, t, WS_VISIBLE | WS_TABSTOP | WS_GROUP | BS_AUTOCHECKBOX, (10, 98 - i as i16 * 11, 200, 10), ID_MON + i as u16));
     }
     // BS_AUTORADIOBUTTON
     v.push(item(WC_BUTTON, b"~All fixed disks", WS_VISIBLE | WS_TABSTOP | WS_GROUP | 0x0004, (22, 64, 90, 10), ID_ALLDISKS));

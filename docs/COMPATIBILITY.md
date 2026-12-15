@@ -51,7 +51,11 @@ Status: **works** = the tested function behaves as on OS/2;
 
 IBM's utilities in rs2. rs2's own versions (which ship without IBM's files)
 are listed in [UTILITIES.md](UTILITIES.md). IBM's RESTORE restores files with
-EAs since rs2's 16-bit DosOpenL takes a 16-bit FEALIST, as DosOpen2.
+EAs since rs2's 16-bit DosOpenL takes a 16-bit FEALIST, as DosOpen2. IBM's
+CMD.EXE passes the same format, and `COPY` of files with EAs works since an
+open that neither creates nor replaces the file ignores the list: CMD opens
+the source with a still empty one, which it then fills with `DosQFileInfo`
+level 4.
 
 | Program | Status | Notes |
 |---------|--------|-------|
@@ -1536,8 +1540,7 @@ open-source browsers](BROWSER.md#os2-open-source-browsers).
 - Extended attributes: `ERROR_NEED_EAS_FOUND` is only reported by
   `DosCopy` (critical EAs to a target without EA support); `DosOpen` does
   not refuse files with critical EAs to programs that are not EA-aware.
-  The 16:16 EAOP2 of `Dos16OpenL` is assumed to point at an FEA2LIST
-  (unverified). IBM's CHKDSK could not check rs2-written FAT volumes
+  IBM's CHKDSK could not check rs2-written FAT volumes
   (`UFAT.DLL` is not on the media); the FAT32 EA flag values follow
   FAT32.IFS from memory and are unverified against a real disk.
 - AVIO (VIO presentation spaces in PM windows): cells are always drawn in

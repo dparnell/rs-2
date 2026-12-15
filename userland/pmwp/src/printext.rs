@@ -61,8 +61,7 @@ pub fn bin_items() -> Vec<Item> {
 /// Print times for large jobs only, and the size that makes a job large.
 pub fn limit_items() -> Vec<Item> {
     alloc::vec![
-        // BS_AUTOCHECKBOX
-        item(WC_BUTTON, b"Print ~times only for jobs over", WS_VISIBLE | WS_TABSTOP | WS_GROUP | 0x0001, (6, 2, 140, 10), ID_LARGEONLY),
+        item(WC_BUTTON, b"Print ~times only for jobs over", WS_VISIBLE | WS_TABSTOP | WS_GROUP | BS_AUTOCHECKBOX, (6, 2, 140, 10), ID_LARGEONLY),
         spin((148, 1, 46), ID_LIMITKB),
         book::label(b"KB", (198, 3, 20)),
     ]

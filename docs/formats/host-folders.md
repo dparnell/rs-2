@@ -62,8 +62,8 @@ READONLY when the owner has no write permission (setting or clearing
 READONLY changes the owner's write bit). Names starting with `.` are HIDDEN. Setting SYSTEM or
 HIDDEN does nothing.
 
-**Times** are the host's, in UTC (rs2 has no time zone setting), shown
-as they are. Modification and access times can be set (Tsetattr / FUSE
+**Times** are the host's, in UTC, shown in local time by the system's
+time zone (docs/ARCHITECTURE.md "Time zone"; without one, as they are). Modification and access times can be set (Tsetattr / FUSE
 SETATTR); the creation time cannot.
 
 **No extended attributes.** Both protocols could carry them (as host

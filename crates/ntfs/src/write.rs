@@ -11,6 +11,7 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
+use crate::filerec::Fr;
 use crate::*;
 
 /// `$VOLUME_INFORMATION` flags.
@@ -24,6 +25,10 @@ const FIRST_FREE_RECORD: u64 = 64;
 /// makes them; only with clusters up to 4 KB, as on Windows.
 pub(crate) const COMPRESSION_UNIT: u8 = 4;
 pub(crate) const MAX_COMPRESSED_CLUSTER: u64 = 4096;
+
+/// Attribute values up to this stay resident, in an extension record if
+/// need be.
+const SMALL_VALUE: usize = 256;
 
 /// MFT records added at a time when the MFT is full.
 const MFT_GROW_RECORDS: u64 = 64;
@@ -140,8 +145,17 @@ pub(crate) fn res_attr(ty: u32, name: &[u16], value: &[u8], indexed: bool) -> Ve
 }
 
 /// A non-resident attribute of one extent mapping `runs`.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn nonres_attr(ty: u32, name: &[u16], flags: u16, cu: u8, runs: &[Run], cs: u64, alloc: u64, size: u64, init: u64) -> Vec<u8> {
-    let hl = if flags & (aflag::COMPRESSED | aflag::SPARSE) != 0 { 72 } else { 64 };
+    let stored: u64 = runs.iter().filter(|r| r.lcn.is_some()).map(|r| r.len).sum();
+    extent_attr(ty, name, flags, cu, runs, Some((alloc, size, init, stored * cs)))
+}
+
+/// An extent of a non-resident attribute. The first has the sizes:
+/// allocated, data, initialized, and (stored if it is compressed or
+/// sparse) the clusters' bytes.
+pub(crate) fn extent_attr(ty: u32, name: &[u16], flags: u16, cu: u8, runs: &[Run], sizes: Option<(u64, u64, u64, u64)>) -> Vec<u8> {
+    let hl = if sizes.is_some() && flags & (aflag::COMPRESSED | aflag::SPARSE) != 0 { 72 } else { 64 };
     let mp = (hl + 2 * name.len()).next_multiple_of(8);
     let pairs = encode_runs(runs);
     let len = (mp + pairs.len()).next_multiple_of(8);
@@ -155,22 +169,41 @@ pub(crate) fn nonres_attr(ty: u32, name: &[u16], flags: u16, cu: u8, runs: &[Run
     for (i, &c) in name.iter().enumerate() {
         wr16(&mut a, hl + 2 * i, c);
     }
-    wr64(&mut a, 16, 0);
+    wr64(&mut a, 16, runs.first().map_or(0, |r| r.vcn));
     wr64(&mut a, 24, run_end(runs).wrapping_sub(1));
     wr16(&mut a, 32, mp as u16);
     a[34] = cu;
-    wr64(&mut a, 40, alloc);
-    wr64(&mut a, 48, size);
-    wr64(&mut a, 56, init);
-    if hl == 72 {
-        let stored: u64 = runs.iter().filter(|r| r.lcn.is_some()).map(|r| r.len).sum();
-        wr64(&mut a, 64, stored * cs);
+    if let Some((alloc, size, init, stored)) = sizes {
+        wr64(&mut a, 40, alloc);
+        wr64(&mut a, 48, size);
+        wr64(&mut a, 56, init);
+        if hl == 72 {
+            wr64(&mut a, 64, stored);
+        }
     }
     a[mp..mp + pairs.len()].copy_from_slice(&pairs);
     a
 }
 
+/// A free record of `rs` bytes, formatted.
+pub(crate) fn blank_record(rs: usize, n: u64, seq: u16) -> Vec<u8> {
+    let uc = rs / 512 + 1;
+    let ao = (0x30 + 2 * uc).next_multiple_of(8);
+    let mut b = vec![0u8; rs];
+    b[..4].copy_from_slice(b"FILE");
+    wr16(&mut b, 4, 0x30);
+    wr16(&mut b, 6, uc as u16);
+    wr16(&mut b, 16, seq);
+    wr16(&mut b, 20, ao as u16);
+    wr32(&mut b, 24, ao as u32 + 8);
+    wr32(&mut b, 28, rs as u32);
+    wr32(&mut b, 44, n as u32);
+    wr32(&mut b, ao, atype::END);
+    b
+}
+
 /// An MFT record being changed (fixed up).
+#[derive(Clone)]
 pub(crate) struct Rec {
     pub n: u64,
     pub b: Vec<u8>,
@@ -196,7 +229,7 @@ impl Rec {
         out
     }
 
-    fn name_at(&self, o: usize) -> Vec<u16> {
+    pub fn name_at(&self, o: usize) -> Vec<u16> {
         let (nl, no) = (self.b[o + 9] as usize, rd16(&self.b, o + 10) as usize);
         (0..nl).map(|i| rd16(&self.b, o + no + 2 * i)).collect()
     }
@@ -208,13 +241,14 @@ impl Rec {
         })
     }
 
-    pub fn has(&self, ty: u32) -> bool {
-        self.list().iter().any(|&(o, _)| rd32(&self.b, o) == ty)
-    }
-
     pub fn attr(&self, o: usize) -> Result<Attr> {
         let len = rd32(&self.b, o + 4) as usize;
         parse_attr(&self.b[o..o + len])
+    }
+
+    /// Bytes the record has left.
+    pub fn room(&self) -> usize {
+        self.b.len().saturating_sub(rd32(&self.b, 24) as usize)
     }
 
     /// The value of the resident attribute at `o`.
@@ -248,8 +282,14 @@ impl Rec {
                 attrs.remove(i);
             }
             (None, Some(mut a)) => {
+                // The numbers run out after 65535 attributes: then any
+                // free one.
+                let used = |n: u16| attrs.iter().any(|x| rd16(x, 14) == n);
+                if next == u16::MAX || used(next) {
+                    next = (0..u16::MAX).find(|&n| !used(n)).unwrap();
+                }
                 wr16(&mut a, 14, next);
-                next = next.wrapping_add(1);
+                next += 1;
                 attrs.push(a);
             }
             (None, None) => return Ok(()),
@@ -548,24 +588,6 @@ impl<D: BlockDevice> Volume<D> {
         Ok(rd16(&self.record(n)?, 16))
     }
 
-    /// A free record, formatted.
-    pub(crate) fn blank_record(&self, n: u64, seq: u16) -> Vec<u8> {
-        let rs = self.rec_size as usize;
-        let uc = rs / 512 + 1;
-        let ao = (0x30 + 2 * uc).next_multiple_of(8);
-        let mut b = vec![0u8; rs];
-        b[..4].copy_from_slice(b"FILE");
-        wr16(&mut b, 4, 0x30);
-        wr16(&mut b, 6, uc as u16);
-        wr16(&mut b, 16, seq);
-        wr16(&mut b, 20, ao as u16);
-        wr32(&mut b, 24, ao as u32 + 8);
-        wr32(&mut b, 28, rs as u32);
-        wr32(&mut b, 44, n as u32);
-        wr32(&mut b, ao, atype::END);
-        b
-    }
-
     fn mft_bitmap(&mut self) -> Result<Vec<u8>> {
         if let Some(b) = &self.wr.mft_bitmap {
             return Ok(b.clone());
@@ -577,7 +599,7 @@ impl<D: BlockDevice> Volume<D> {
         Ok(b)
     }
 
-    fn set_mft_bit(&mut self, n: u64, used: bool) -> Result<()> {
+    pub(crate) fn set_mft_bit(&mut self, n: u64, used: bool) -> Result<()> {
         let mut bm = self.mft_bitmap()?;
         let i = (n / 8) as usize;
         if i >= bm.len() {
@@ -631,36 +653,39 @@ impl<D: BlockDevice> Volume<D> {
 
     /// Add records to the MFT (and bits for them to its bitmap).
     fn grow_mft(&mut self) -> Result<()> {
-        let mut r = self.edit(rec::MFT)?;
-        if r.has(atype::ATTRIBUTE_LIST) {
-            return Err(Error::Unsupported);
-        }
-        let o = r.find(atype::DATA, &[]).ok_or_else(|| corrupt!())?;
-        let a = r.attr(o)?;
+        let mut fr = self.fr_load(rec::MFT)?;
+        let a = fr.attr(atype::DATA, &[])?.ok_or_else(|| corrupt!())?;
         let (cs, rs) = (self.csize as u64, self.rec_size as u64);
         let add = (MFT_GROW_RECORDS * rs).next_multiple_of(cs) / cs;
         let hint = a.runs.iter().rev().find_map(|x| x.lcn.map(|l| l + x.len)).unwrap_or(0);
         let mut runs = a.runs.clone();
         let mut vcn = run_end(&runs);
+        let mut fresh = Vec::new();
         for (l, n) in self.alloc_clusters(add, hint)? {
-            runs.push(Run { vcn, lcn: Some(l), len: n });
+            fresh.push(Run { vcn, lcn: Some(l), len: n });
             vcn += n;
         }
+        runs.extend_from_slice(&fresh);
         let runs = merge_runs(&runs);
         let alloc = vcn * cs;
         let first_new = a.init / rs;
+        // Its runlist may only go on in records the MFT has already.
+        let n_ext = fr.ext.len();
+        let fits = fr.set_non(atype::DATA, &[], a.flags, a.cu, &runs, alloc, alloc, alloc);
+        if fits.is_err() || fr.ext.len() > n_ext {
+            self.free_runs(&fresh)?;
+            return Err(Error::DiskFull);
+        }
         self.mft = runs.clone();
         for n in first_new..alloc / rs {
-            let b = self.blank_record(n, 1);
-            let mut raw = b.clone();
+            let mut raw = blank_record(rs as usize, n, 1);
             protect(&mut raw, 1);
             let mft = core::mem::take(&mut self.mft);
             let res = self.write_runs(&mft, n * rs, &raw);
             self.mft = mft;
             res?;
         }
-        r.set_at(Some(o), Some(nonres_attr(atype::DATA, &[], a.flags, a.cu, &runs, cs, alloc, alloc, alloc)))?;
-        self.put(r)?;
+        self.fr_put(fr)?;
         let mut bm = self.mft_bitmap()?;
         let need = ((alloc / rs).div_ceil(64) * 8) as usize;
         if bm.len() < need {
@@ -772,7 +797,7 @@ impl<D: BlockDevice> Volume<D> {
     }
 
     /// `runs` cut or grown to `clusters` clusters (allocated).
-    fn resize_runs(&mut self, runs: &[Run], clusters: u64) -> Result<Vec<Run>> {
+    pub(crate) fn resize_runs(&mut self, runs: &[Run], clusters: u64) -> Result<Vec<Run>> {
         let have = run_end(runs);
         let mut out = Vec::new();
         if clusters <= have {
@@ -804,14 +829,10 @@ impl<D: BlockDevice> Volume<D> {
     // ---- Attribute values ----
 
     /// Set the whole value of attribute `ty`/`name` of file `n`: resident
-    /// while it fits in the record, else in clusters.
+    /// while it fits in its record (small ones always), else in clusters.
     pub(crate) fn set_value(&mut self, n: u64, ty: u32, name: &[u16], data: &[u8]) -> Result<()> {
-        let mut r = self.edit(n)?;
-        let at = r.find(ty, name);
-        let old = match at {
-            Some(o) => Some(r.attr(o)?),
-            None => None,
-        };
+        let mut fr = self.fr_load(n)?;
+        let old = fr.attr(ty, name)?;
         let cs = self.csize as u64;
         let mut runs = match &old {
             Some(a) if a.value.is_none() => {
@@ -821,37 +842,38 @@ impl<D: BlockDevice> Volume<D> {
                 a.runs.clone()
             }
             _ => {
-                match r.set_at(at, Some(res_attr(ty, name, data, false))) {
-                    Ok(()) => return self.put(r),
+                let mut t = fr.clone();
+                match t.set_res(ty, name, data, 0, data.len() <= SMALL_VALUE) {
+                    Ok(()) => return self.fr_put(t),
                     Err(Error::RecordFull) => {}
                     Err(e) => return Err(e),
                 }
                 Vec::new()
             }
         };
+        let fresh = runs.is_empty();
         let clusters = (data.len() as u64).div_ceil(cs);
         runs = self.resize_runs(&runs, clusters)?;
         let mut d = data.to_vec();
         d.resize((clusters * cs) as usize, 0);
-        self.write_runs(&runs, 0, &d)?;
         let flags = old.as_ref().map_or(0, |a| a.flags);
         let len = data.len() as u64;
-        if let Err(e) = r.set_at(at, Some(nonres_attr(ty, name, flags, 0, &runs, cs, clusters * cs, len, len))) {
-            if old.as_ref().is_none_or(|a| a.value.is_some()) {
-                self.free_runs(&runs)?;
-            }
-            return Err(e);
+        let done = self
+            .write_runs(&runs, 0, &d)
+            .and_then(|_| fr.set_non(ty, name, flags, 0, &runs, clusters * cs, len, len))
+            .and_then(|_| self.fr_put(fr));
+        if done.is_err() && fresh {
+            self.free_runs(&runs)?;
         }
-        self.put(r)
+        done
     }
 
     /// Remove attribute `ty`/`name` of file `n` (and free its clusters).
     pub(crate) fn remove_attr(&mut self, n: u64, ty: u32, name: &[u16]) -> Result<()> {
-        let mut r = self.edit(n)?;
-        let Some(o) = r.find(ty, name) else { return Ok(()) };
-        let a = r.attr(o)?;
-        r.set_at(Some(o), None)?;
-        self.put(r)?;
+        let mut fr = self.fr_load(n)?;
+        let Some(a) = fr.attr(ty, name)? else { return Ok(()) };
+        fr.remove(ty, name)?;
+        self.fr_put(fr)?;
         self.free_runs(&a.runs)
     }
 
@@ -879,21 +901,19 @@ impl<D: BlockDevice> Volume<D> {
             self.write_runs(&s.runs, off, data)?;
             return Ok(data.len());
         }
-        let extents = attrs.iter().filter(|a| a.ty == atype::DATA && a.name.is_empty()).count();
-        let mut r = self.edit(e.mft)?;
-        let Some(o) = r.find(atype::DATA, &[]).filter(|_| extents == 1) else { return Err(Error::Unsupported) };
-        let a = r.attr(o)?;
+        let mut fr = self.fr_load(e.mft)?;
+        let a = fr.attr(atype::DATA, &[])?.ok_or_else(|| corrupt!())?;
         if let Some(v) = &a.value {
             let mut nv = v.clone();
             if (nv.len() as u64) < end {
                 nv.resize(end as usize, 0);
             }
             nv[off as usize..end as usize].copy_from_slice(data);
-            self.set_data_value(r, o, &a, &nv, e)?;
+            self.set_data_value(fr, &a, &nv, e)?;
             return Ok(data.len());
         }
         if a.flags & aflag::COMPRESSED != 0 {
-            self.write_compressed(r, &a, off, data, e)?;
+            self.write_compressed(fr, &a, off, data, e)?;
             return Ok(data.len());
         }
         let mut runs = a.runs.clone();
@@ -906,12 +926,12 @@ impl<D: BlockDevice> Volume<D> {
             let size = a.size.max(end);
             let init = if off > a.init { end } else { a.init.max(end) };
             let alloc = run_end(&runs) * cs;
-            r.set_at(Some(o), Some(nonres_attr(atype::DATA, &[], a.flags, a.cu, &runs, cs, alloc, size, init)))?;
+            fr.set_non(atype::DATA, &[], a.flags, a.cu, &runs, alloc, size, init)?;
+            self.fr_put(fr)?;
             Ok((size, alloc))
         })();
         match done {
             Ok((size, alloc)) => {
-                self.put(r)?;
                 e.size = size;
                 e.alloc = alloc;
                 Ok(data.len())
@@ -925,11 +945,12 @@ impl<D: BlockDevice> Volume<D> {
 
     /// Store a file's data `v` (it was resident): resident if it fits,
     /// else moved to clusters.
-    fn set_data_value(&mut self, mut r: Rec, o: usize, a: &Attr, v: &[u8], e: &mut Entry) -> Result<()> {
+    fn set_data_value(&mut self, mut fr: Fr, a: &Attr, v: &[u8], e: &mut Entry) -> Result<()> {
         let cs = self.csize as u64;
-        match r.set_at(Some(o), Some(res_attr(atype::DATA, &[], v, false))) {
+        let mut t = fr.clone();
+        match t.set_res(atype::DATA, &[], v, a.flags, false) {
             Ok(()) => {
-                self.put(r)?;
+                self.fr_put(t)?;
                 e.size = v.len() as u64;
                 e.alloc = e.size.next_multiple_of(8);
                 return Ok(());
@@ -950,21 +971,23 @@ impl<D: BlockDevice> Volume<D> {
                 size: 0,
                 init: 0,
             };
-            return self.write_compressed(r, &empty, 0, v, e);
+            return self.write_compressed(fr, &empty, 0, v, e);
         }
         let clusters = (v.len() as u64).div_ceil(cs);
         let runs = self.resize_runs(&[], clusters)?;
         let mut d = v.to_vec();
         d.resize((clusters * cs) as usize, 0);
         let len = v.len() as u64;
-        let done = self.write_runs(&runs, 0, &d).and_then(|_| {
-            r.set_at(Some(o), Some(nonres_attr(atype::DATA, &[], a.flags & !aflag::SPARSE, 0, &runs, cs, clusters * cs, len, len)))
-        });
+        // (No compression flag: clusters too large for it.)
+        let flags = a.flags & !(aflag::SPARSE | aflag::COMPRESSED);
+        let done = self
+            .write_runs(&runs, 0, &d)
+            .and_then(|_| fr.set_non(atype::DATA, &[], flags, 0, &runs, clusters * cs, len, len))
+            .and_then(|_| self.fr_put(fr));
         if let Err(x) = done {
             self.free_runs(&runs)?;
             return Err(x);
         }
-        self.put(r)?;
         e.size = len;
         e.alloc = clusters * cs;
         Ok(())
@@ -975,7 +998,7 @@ impl<D: BlockDevice> Volume<D> {
     /// and stored again: compressed (LZNT1) in fewer clusters than the
     /// unit has, the rest sparse; as it is if that does not save a
     /// cluster; not at all (sparse) if it is all zeros.
-    fn write_compressed(&mut self, mut r: Rec, a: &Attr, off: u64, data: &[u8], e: &mut Entry) -> Result<()> {
+    fn write_compressed(&mut self, mut fr: Fr, a: &Attr, off: u64, data: &[u8], e: &mut Entry) -> Result<()> {
         let cs = self.csize as u64;
         if a.cu == 0 || a.cu > 8 {
             return Err(Error::Unsupported);
@@ -983,7 +1006,6 @@ impl<D: BlockDevice> Volume<D> {
         let cuc = 1u64 << a.cu;
         let cub = cuc * cs;
         let end = off + data.len() as u64;
-        let o = r.find(atype::DATA, &[]).ok_or_else(|| corrupt!())?;
         let old = Stream { size: u64::MAX, init: u64::MAX, flags: a.flags, cu: a.cu, value: None, runs: a.runs.clone() };
         let mut runs = a.runs.clone();
         let mut freed = Vec::new();
@@ -1038,12 +1060,12 @@ impl<D: BlockDevice> Volume<D> {
             let init = a.init.max(end);
             let alloc = run_end(&runs) * cs;
             let flags = (a.flags | aflag::COMPRESSED) & !aflag::SPARSE;
-            r.set_at(Some(o), Some(nonres_attr(atype::DATA, &[], flags, a.cu, &runs, cs, alloc, size, init)))?;
+            fr.set_non(atype::DATA, &[], flags, a.cu, &runs, alloc, size, init)?;
+            self.fr_put(fr)?;
             Ok((size, alloc))
         })();
         match done {
             Ok((size, alloc)) => {
-                self.put(r)?;
                 self.free_runs(&freed)?;
                 e.size = size;
                 e.alloc = alloc;
@@ -1123,18 +1145,15 @@ impl<D: BlockDevice> Volume<D> {
         }
         self.begin()?;
         let cs = self.csize as u64;
-        let attrs = self.all_attrs(e.mft)?;
-        let extents = attrs.iter().filter(|a| a.ty == atype::DATA && a.name.is_empty()).count();
-        let mut r = self.edit(e.mft)?;
-        let Some(o) = r.find(atype::DATA, &[]).filter(|_| extents == 1) else { return Err(Error::Unsupported) };
-        let a = r.attr(o)?;
+        let mut fr = self.fr_load(e.mft)?;
+        let a = fr.attr(atype::DATA, &[])?.ok_or_else(|| corrupt!())?;
         if a.flags & aflag::ENCRYPTED != 0 {
             return Err(Error::Encrypted);
         }
         if let Some(v) = &a.value {
             let mut nv = v.clone();
             nv.resize(size as usize, 0);
-            return self.set_data_value(r, o, &a, &nv, e);
+            return self.set_data_value(fr, &a, &nv, e);
         }
         if size == a.size {
             return Ok(());
@@ -1168,8 +1187,8 @@ impl<D: BlockDevice> Volume<D> {
         };
         let alloc = run_end(&runs) * cs;
         let init = a.init.min(size);
-        r.set_at(Some(o), Some(nonres_attr(atype::DATA, &[], a.flags, a.cu, &runs, cs, alloc, size, init)))?;
-        self.put(r)?;
+        fr.set_non(atype::DATA, &[], a.flags, a.cu, &runs, alloc, size, init)?;
+        self.fr_put(fr)?;
         e.size = size;
         e.alloc = alloc;
         Ok(())

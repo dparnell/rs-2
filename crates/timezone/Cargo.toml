@@ -1,0 +1,6 @@
+[package]
+name = "timezone"
+description = "no_std time zones: the TZ variable (OS/2's and POSIX's rules), local time to UTC and back, and a list of the world's zones"
+edition.workspace = true
+version.workspace = true
+license.workspace = true

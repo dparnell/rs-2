@@ -277,7 +277,12 @@ impl Guest for Os2 {
         let Some(ns) = ns else { return Ok(()) };
         let mut dt: os2::DateTime = unsafe { core::mem::zeroed() };
         unsafe { os2::DosGetDateTime(&mut dt) };
-        let local = ns.div_euclid(1_000_000_000) - tz_west(&dt) * 60;
+        let utc = ns.div_euclid(1_000_000_000);
+        // With the offset of that day, not today's.
+        if dt.timezone != -1 {
+            dt.timezone = (os2::zone::query().zone().offset(utc).0 / 60) as i16;
+        }
+        let local = utc - tz_west(&dt) * 60;
         let (y, m, d) = civil_from_days(local.div_euclid(86400));
         let t = local.rem_euclid(86400);
         dt.year = y as u16;
@@ -297,7 +302,9 @@ impl Guest for Os2 {
     fn timezone(&mut self) -> (i64, Option<String>) {
         let mut dt: os2::DateTime = unsafe { core::mem::zeroed() };
         unsafe { os2::DosGetDateTime(&mut dt) };
-        (-tz_west(&dt) * 60, None)
+        let s = os2::zone::query();
+        let name = (!s.tz.is_empty()).then(|| String::from(s.zone().abbreviation(s.dst)));
+        (-tz_west(&dt) * 60, name)
     }
 
     fn cpus(&mut self) -> u32 {

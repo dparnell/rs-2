@@ -1,6 +1,7 @@
 //! Extended attributes: set, query, enumerate and delete on files and
 //! directories (FEA2/GEA2 lists, DosEnumAttribute, DosFindFirst levels 2
-//! and 3, DosCopy and DosMove).
+//! and 3, DosCopy and DosMove), and a copy through the 16-bit calls as
+//! IBM's CMD.EXE does it.
 
 use alloc::format;
 use alloc::string::String;
@@ -8,6 +9,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::ptr::null_mut;
 
+use os2::vio::{call16, far16, ptr_words};
 use os2::*;
 
 use crate::check;
@@ -150,6 +152,73 @@ fn ascii(text: &[u8]) -> Vec<u8> {
     v
 }
 
+unsafe extern "C" {
+    #[link_name = "DOSCALLS.567"]
+    fn DOS16OPENL();
+    #[link_name = "DOSCALLS.74"]
+    fn DOS16QFILEINFO();
+}
+
+/// What the 16-bit calls point at, within one 64 KB tile: the OS/2 1.x
+/// EAOP (GEALIST, FEALIST, oError) and its FEALIST buffer.
+#[repr(C, align(1024))]
+struct Copy16 {
+    eaop: [u32; 3],
+    hf: u16,
+    action: u16,
+    name: [u8; 64],
+    list: [u8; 512],
+}
+
+impl Copy16 {
+    /// 16-bit DosOpenL with the EAOP: (return code, handle, action).
+    fn open(&mut self, path: &[u8], flags: u16, mode: u16) -> (u16, u32, u16) {
+        self.name[..path.len()].copy_from_slice(path);
+        self.eaop = [0, far16(self.list.as_ptr()), 0];
+        let (n, h, a, e) = (ptr_words(self.name.as_ptr()), ptr_words(&self.hf), ptr_words(&self.action), ptr_words(&self.eaop));
+        // psz, phf, pusAction, cbFile (two ULONGs), usAttr, fsOpenFlags,
+        // ulOpenMode, peaop, ulReserved.
+        let w = [n[0], n[1], h[0], h[1], a[0], a[1], 0, 0, 0, 0, 0, flags, 0, mode, e[0], e[1], 0, 0];
+        unsafe {
+            let rc = call16(DOS16OPENL as *const () as usize, &w);
+            (rc, core::ptr::read_volatile(&self.hf) as u32, core::ptr::read_volatile(&self.action))
+        }
+    }
+}
+
+/// Copy `file`'s EAs to a new file as CMD.EXE's COPY does: open the source
+/// with a list that only has its cbList yet, fill it with DosQFileInfo
+/// level 4, and pass it on when creating the target.
+fn cmd_copy(d: &str, file: &[u8], copy: &[u8]) {
+    let t = |s: &str| format!("{d} {s}");
+    let mut c = Copy16 { eaop: [0; 3], hf: 0, action: 0, name: [0; 64], list: [0; 512] };
+    c.list[..4].copy_from_slice(&512u32.to_le_bytes());
+    unsafe {
+        // The same empty list is refused when it would be used.
+        DosDelete(copy.as_ptr());
+        let (rc, _, _) = c.open(copy, 0x12, 0x42);
+        check(&t("DosOpenL16 creates nothing with a bad EA list"), rc == 254 && DosDelete(copy.as_ptr()) == 2);
+        let (rc, hf, action) = c.open(file, 0x01, 0x40);
+        check(&t("DosOpenL16 of a file ignores the EA list"), rc == 0 && action == 1);
+        if rc != 0 {
+            return;
+        }
+        let e = ptr_words(&c.eaop);
+        let rc = call16(DOS16QFILEINFO as *const () as usize, &[hf as u16, 4, e[0], e[1], 12]);
+        DosClose(hf);
+        check(&t("DosQFileInfo16 level 4"), rc == 0);
+        let (rc, hf, action) = c.open(copy, 0x12, 0x42);
+        check(&t("DosOpenL16 with EAs"), rc == 0 && action == 2);
+        if rc == 0 {
+            DosClose(hf);
+        }
+        let names: [&[u8]; 3] = [b".TYPE", b".LONGNAME", b"RS2.TEST"];
+        let (want, got) = (query_path(file, &names, 1024), query_path(copy, &names, 1024));
+        check(&t("16-bit copy keeps EAs"), got.0 == 0 && got.1 == want.1 && ea_size(copy) == ea_size(file));
+        DosDelete(copy.as_ptr());
+    }
+}
+
 pub fn run() {
     let mut drives = vec![String::from("C:")];
     // And the test disks made by `cargo xtask disk` (labels RS2DISK and
@@ -256,6 +325,19 @@ fn on_drive(d: &str) {
         let mut l = fea2(&[(0, b"A", b"x"), (0, b"B", b"y")]);
         l[4..8].copy_from_slice(&200u32.to_le_bytes());
         check(&t("ERROR_EA_LIST_INCONSISTENT"), set_path(&file, &mut l).0 == 255);
+        // A list is only read when the file is created or replaced.
+        let mut l = fea2(&[(0, b"BAD*NAME", b"x")]);
+        for (flags, want) in [(OPEN_ACTION_OPEN_IF_EXISTS, 0), (OPEN_ACTION_REPLACE_IF_EXISTS, 254)] {
+            let mut op = EaOp2 { gea2: null_mut(), fea2: l.as_mut_ptr(), error: 0 };
+            let (mut hf, mut action) = (0, 0);
+            let mode = OPEN_ACCESS_READWRITE | OPEN_SHARE_DENYNONE;
+            let rc = DosOpen(file.as_ptr(), &mut hf, &mut action, 0, FILE_NORMAL, flags, mode, &mut op as *mut _ as *mut u8);
+            if rc == 0 {
+                DosClose(hf);
+            }
+            check(&t("DosOpen of a file with a bad EA list"), rc == want && enum_path(&file).1.len() == 3);
+        }
+        cmd_copy(d, &file, &copy);
         // DosFindFirst level 2 (cbList) and level 3 (EAs per entry).
         let spec = z(&format!("{d}\\EATEST.*"));
         let mut fb = [0u8; 600];

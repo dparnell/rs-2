@@ -11,6 +11,7 @@ path = "src/lib.rs"
 [dependencies]
 libc = { version = "0.2", default-features = false }
 libm = "0.2"
+timezone = { path = "../../crates/timezone" }
 dlmalloc = { version = "0.2", default-features = false }
 unwinding = { version = "0.2", default-features = false, features = ["unwinder", "dwarf-expr", "hide-trace"] }
 

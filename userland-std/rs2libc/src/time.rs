@@ -1,9 +1,13 @@
 //! Clocks and sleeping. CLOCK_MONOTONIC is the high-resolution timer
 //! (DosTmrQueryTime); CLOCK_REALTIME is DosGetDateTime's local time taken
 //! as UTC when OS/2 knows no time zone, with the monotonic clock's
-//! sub-second part so that it advances smoothly.
+//! sub-second part so that it advances smoothly. Other times (files',
+//! localtime) use the rules of `TZ`, CONFIG.SYS's unless the program has
+//! one of its own.
 
 use core::ffi::c_int;
+
+use timezone::Zone;
 
 use crate::errno::fail;
 use crate::sys::*;
@@ -35,11 +39,17 @@ fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
     era * 146097 + doe - 719468
 }
 
-/// Seconds to add to local time (file times, DosGetDateTime) for UTC.
-pub fn zone_seconds() -> i64 {
+/// The time zone's rules: TZ's, else the system clock's offset, else UTC.
+pub fn zone() -> Zone {
+    let tz = unsafe { crate::misc::getenv(c"TZ".as_ptr()) };
+    if !tz.is_null() {
+        if let Some(z) = unsafe { core::ffi::CStr::from_ptr(tz) }.to_str().ok().and_then(Zone::parse) {
+            return z;
+        }
+    }
     let mut dt = DateTime::default();
     unsafe { DosGetDateTime(&mut dt) };
-    if dt.timezone != -1 { dt.timezone as i64 * 60 } else { 0 }
+    Zone::fixed(if dt.timezone != -1 { dt.timezone as i32 * 60 } else { 0 })
 }
 
 /// (seconds, nanoseconds) since 1970 UTC.
@@ -51,6 +61,8 @@ pub fn realtime() -> (i64, u32) {
     if dt.timezone != -1 {
         // Minutes west of UTC.
         secs += dt.timezone as i64 * 60;
+    } else {
+        secs = zone().to_utc(secs);
     }
     (secs, dt.hundredths as u32 * 10_000_000)
 }
@@ -176,13 +188,6 @@ pub unsafe extern "C" fn sleep(s: u32) -> u32 {
     0
 }
 
-/// Seconds east of UTC of OS/2's local time (its time zone, if set).
-fn local_offset() -> i64 {
-    let mut dt = DateTime::default();
-    unsafe { DosGetDateTime(&mut dt) };
-    if dt.timezone == -1 { 0 } else { -(dt.timezone as i64) * 60 }
-}
-
 pub fn civil_from_days(z: i64) -> (i64, u32, u32) {
     let z = z + 719468;
     let era = if z >= 0 { z } else { z - 146096 } / 146097;
@@ -224,7 +229,12 @@ pub unsafe extern "C" fn gmtime_r(t: *const libc::time_t, tm: *mut libc::tm) -> 
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn localtime_r(t: *const libc::time_t, tm: *mut libc::tm) -> *mut libc::tm {
-    unsafe { fill_tm(*t as i64, local_offset(), tm) }
+    unsafe {
+        let (west, dst) = zone().offset(*t as i64);
+        fill_tm(*t as i64, -(west as i64), tm);
+        (*tm).tm_isdst = dst as c_int;
+    }
+    tm
 }
 
 #[unsafe(no_mangle)]

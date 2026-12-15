@@ -8,7 +8,8 @@
 //! is looked up as it is first, then case-insensitively in a listing of
 //! its directory, as OS/2 programs expect (a Linux host's names are
 //! case-sensitive). Names are UTF-8 on the host, code page 850 here
-//! (`fs::unicode`). Times are the host's UTC seconds, shown as they are.
+//! (`fs::unicode`). Times are the host's UTC seconds, shown as local
+//! time.
 //! Names starting with `.` are hidden, a file without owner write
 //! permission is read-only. No extended attributes. Nothing is cached:
 //! the host changes the folder behind our back.
@@ -137,11 +138,6 @@ pub struct HostFs {
     inner: Arc<Mutex<Inner>>,
 }
 
-fn stamp(secs: u64) -> Stamp {
-    let (date, time) = hpfs::time::to_dos(secs.min(u32::MAX as u64) as u32);
-    Stamp { date, time }
-}
-
 fn info_of(name: &str, a: &HAttr, unit: u64) -> FileInfo {
     let mut at = if a.is_dir() { attr::DIRECTORY } else { attr::ARCHIVED };
     if a.mode & 0o200 == 0 && !a.is_dir() {
@@ -156,9 +152,9 @@ fn info_of(name: &str, a: &HAttr, unit: u64) -> FileInfo {
         attr: at,
         size,
         alloc: if a.blocks != 0 { a.blocks * 512 } else { size.next_multiple_of(unit) },
-        created: stamp(a.ctime),
-        accessed: stamp(a.atime),
-        modified: stamp(a.mtime),
+        created: super::stamp_of_utc(a.ctime),
+        accessed: super::stamp_of_utc(a.atime),
+        modified: super::stamp_of_utc(a.mtime),
         ea_size: 0,
     }
 }
@@ -478,7 +474,7 @@ fn set(g: &mut Inner, n: Node, fh: Option<u64>, a: &HAttr, info: &SetInfo) -> Re
             s.mode = Some(mode & 0o7777);
         }
     }
-    let secs = |st: &Stamp| hpfs::time::from_dos(st.date, st.time) as u64;
+    let secs = |st: &Stamp| super::utc_of_stamp(*st);
     s.mtime = info.modified.as_ref().filter(|s| s.date != 0).map(secs);
     s.atime = info.accessed.as_ref().filter(|s| s.date != 0).map(secs);
     if s.mode.is_none() && s.mtime.is_none() && s.atime.is_none() {

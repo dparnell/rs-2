@@ -45,6 +45,26 @@ fn text_at(hps: u32, p: Point, t: &[u8]) -> i32 {
     draw(hps, |e, surf| gpi::font::with_control_glyphs(|| e.ps.gpi_text(surf, p, t, None, None, false, false))).map_or(GPI_ERROR, |_| GPI_OK)
 }
 
+/// Rs2GpiCharAtU(hps, pptl, ch, near) (PMWIN 9040, rs2's own):
+/// GpiCharStringAt of one Unicode character, which the outline faces that
+/// have it draw; the others, and what records the call (a metafile),
+/// take `near`, its nearest byte of code page 850. For the text of
+/// Windows' W functions.
+#[unsafe(no_mangle)]
+pub extern "C" fn Rs2GpiCharAtU(hps: u32, p: *const PointL, ch: u32, near: u32) -> i32 {
+    let b = near as u8;
+    gpi::font::with_char(b, char::from_u32(ch).unwrap_or('\0'), || GpiCharStringAt(hps, p, 1, &b))
+}
+
+/// Rs2GpiCharWidthU(hps, ch, near) (PMWIN 9041, rs2's own): the advance
+/// of the character as Rs2GpiCharAtU draws it.
+#[unsafe(no_mangle)]
+pub extern "C" fn Rs2GpiCharWidthU(hps: u32, ch: u32, near: u32) -> i32 {
+    let b = near as u8;
+    let Some(e) = entry(st(), hps) else { return 0 };
+    gpi::font::with_char(b, char::from_u32(ch).unwrap_or('\0'), || e.ps.text_box(&[b])[4].x)
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn GpiCharString(hps: u32, n: i32, s: *const u8) -> i32 {
     let Some(pos) = entry(st(), hps).map(|e| e.ps.pos) else { return GPI_ERROR };

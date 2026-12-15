@@ -260,6 +260,7 @@ pub fn handler(module: u8, ordinal: u16) -> Option<Handler> {
         (8, 6) => super::rs2api::rs2_show_pointer,
         (8, 7) => super::rs2api::rs2_power_off,
         (8, 27) => super::rs2api::rs2_power_control,
+        (8, 29) => super::rs2api::rs2_time_zone,
         (8, 28) => super::rs2api::rs2_take_start_control,
         (8, 20) => super::rs2api::rs2_update_display,
         (8, 21) => super::rs2api::rs2_query_display,
@@ -757,7 +758,7 @@ fn dos_sleep(c: &mut Ctx) -> u32 {
 fn write_datetime(c: &Ctx, a: u32) -> u32 {
     let (t, hundredths) = crate::rtc::now_hundredths();
     // DATETIME: hours, minutes, seconds, hundredths, day, month, year,
-    // timezone (minutes from UTC, -1 = undefined), weekday.
+    // timezone (minutes west of UTC, -1 = undefined), weekday.
     let mut b = [0u8; 11];
     b[0] = t.hour;
     b[1] = t.minute;
@@ -766,14 +767,14 @@ fn write_datetime(c: &Ctx, a: u32) -> u32 {
     b[4] = t.day;
     b[5] = t.month;
     b[6..8].copy_from_slice(&t.year.to_le_bytes());
-    b[8..10].copy_from_slice(&(-1i16).to_le_bytes());
+    b[8..10].copy_from_slice(&crate::rtc::timezone_minutes().unwrap_or(-1).to_le_bytes());
     b[10] = t.weekday;
     if c.write(a, &b) { 0 } else { err::INVALID_ADDRESS }
 }
 
 /// DosSetDateTime(pDateTime): DATETIME as for DosGetDateTime.
 fn set_datetime(c: &Ctx, a: u32) -> u32 {
-    let Some(b) = c.read_vec(a, 8) else { return err::INVALID_ADDRESS };
+    let Some(b) = c.read_vec(a, 10) else { return err::INVALID_ADDRESS };
     let year = u16::from_le_bytes([b[6], b[7]]);
     let t = crate::rtc::DateTime {
         hour: b[0],
@@ -790,7 +791,8 @@ fn set_datetime(c: &Ctx, a: u32) -> u32 {
     {
         return err::TS_DATETIME;
     }
-    crate::rtc::set(&t, b[3]);
+    let west = i16::from_le_bytes([b[8], b[9]]);
+    crate::rtc::set(&t, b[3], (west != -1).then_some(west));
     crate::infoseg::update();
     0
 }

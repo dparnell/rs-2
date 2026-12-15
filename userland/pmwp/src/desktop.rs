@@ -702,8 +702,7 @@ fn enable_pw(h: u32, on: bool) {
 
 extern "C" fn wpAddDesktopLockup1Page(o: usize, nb: u32) -> u32 {
     let mut items = alloc::vec![
-        // BS_AUTOCHECKBOX
-        item(WC_BUTTON, b"~Screen saver mode (no password)", WS_VISIBLE | WS_TABSTOP | WS_GROUP | 0x0001, (8, 104, 200, 10), ID_SAVER),
+        item(WC_BUTTON, b"~Screen saver mode (no password)", WS_VISIBLE | WS_TABSTOP | WS_GROUP | BS_AUTOCHECKBOX, (8, 104, 200, 10), ID_SAVER),
         group(b"Password", (4, 20, 226, 80)),
     ];
     items.extend(pw_items(40));
@@ -870,8 +869,7 @@ extern "C" fn lockup3_proc(h: u32, msg: u32, a: u32, b: u32) -> u32 {
 }
 
 extern "C" fn wpAddDesktopLockup3Page(o: usize, nb: u32) -> u32 {
-    // BS_AUTOCHECKBOX
-    let cb = |t: &[u8], (x, y, cx): (i16, i16, i16), id: u16| item(WC_BUTTON, t, WS_VISIBLE | WS_TABSTOP | WS_GROUP | 0x0001, (x, y, cx, 10), id);
+    let cb = |t: &[u8], (x, y, cx): (i16, i16, i16), id: u16| item(WC_BUTTON, t, WS_VISIBLE | WS_TABSTOP | WS_GROUP | BS_AUTOCHECKBOX, (x, y, cx, 10), id);
     let items = alloc::vec![
         group(b"Timeout", (4, 30, 114, 86)),
         radio(b"~No automatic lockup", (8, 96, 106), ID_NOAUTO, true),
@@ -963,8 +961,7 @@ extern "C" fn archive_proc(h: u32, msg: u32, a: u32, b: u32) -> u32 {
 }
 
 extern "C" fn wpAddDesktopArcRest1Page(o: usize, nb: u32) -> u32 {
-    // BS_AUTOCHECKBOX
-    let cb = |t: &[u8], (x, y, cx): (i16, i16, i16), id: u16| item(WC_BUTTON, t, WS_VISIBLE | WS_TABSTOP | WS_GROUP | 0x0001, (x, y, cx, 10), id);
+    let cb = |t: &[u8], (x, y, cx): (i16, i16, i16), id: u16| item(WC_BUTTON, t, WS_VISIBLE | WS_TABSTOP | WS_GROUP | BS_AUTOCHECKBOX, (x, y, cx, 10), id);
     add_page(o, nb, archive_proc, alloc::vec![
         group(b"Archive system files", (4, 62, 226, 54)),
         cb(b"Create archive at each system startup", (8, 96, 216), ID_ARC_ON),
@@ -1109,8 +1106,7 @@ extern "C" fn desktop_page_proc(h: u32, msg: u32, a: u32, b: u32) -> u32 {
 
 extern "C" fn wpAddDesktopDefDT1Page(o: usize, nb: u32) -> u32 {
     add_page(o, nb, desktop_page_proc, alloc::vec![
-        // BS_AUTOCHECKBOX
-        item(WC_BUTTON, b"Save Desktop properties", WS_VISIBLE | WS_TABSTOP | WS_GROUP | 0x0001, (8, 100, 200, 10), ID_PRESERVE),
+        item(WC_BUTTON, b"Save Desktop properties", WS_VISIBLE | WS_TABSTOP | WS_GROUP | BS_AUTOCHECKBOX, (8, 100, 200, 10), ID_PRESERVE),
         group(b"Default drop operation", (4, 50, 200, 44)),
         radio(b"~Create shadow", (8, 74, 180), ID_DROP_SHADOW, true),
         radio(b"~Move", (8, 62, 180), ID_DROP_MOVE, false),

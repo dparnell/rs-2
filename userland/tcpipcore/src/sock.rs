@@ -869,19 +869,22 @@ pub unsafe fn send_file(abi: Abi, ps: *mut i32, p: *mut u32, flags: i32) -> i32 
     0
 }
 
-/// gettimeofday(tv, tz): the clock (local time, treated as UTC).
+/// gettimeofday(tv, tz): the clock in UTC (local time if no time zone is
+/// set) and the minutes west of UTC.
 pub unsafe fn gettimeofday(tv: *mut i32, tz: *mut i32) -> i32 {
     let mut dt = os2::DateTime::default();
     unsafe { os2::DosGetDateTime(&mut dt) };
     let days = days_from_civil(dt.year as i64, dt.month as i64, dt.day as i64);
     let secs = days * 86400 + dt.hours as i64 * 3600 + dt.minutes as i64 * 60 + dt.seconds as i64;
+    let west = if dt.timezone == -1 { 0 } else { dt.timezone as i32 };
+    let secs = secs + west as i64 * 60;
     unsafe {
         if !tv.is_null() {
             *tv = secs as i32;
             *tv.add(1) = dt.hundredths as i32 * 10000;
         }
         if !tz.is_null() {
-            *tz = if dt.timezone == -1 { 0 } else { dt.timezone as i32 };
+            *tz = west;
             *tz.add(1) = 0;
         }
     }

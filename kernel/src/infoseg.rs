@@ -64,7 +64,7 @@ pub fn init() {
     let p = page();
     unsafe {
         let w16 = |o: usize, v: u16| (p.add(o) as *mut u16).write_unaligned(v);
-        w16(12, 0xffff); // timezone: unknown
+        w16(12, 0xffff); // timezone: unknown (update())
         w16(14, 310); // cusecTimerInterval (tenths of ms * 10)
         *p.add(21) = 20; // major version
         *p.add(22) = 45; // minor version
@@ -189,6 +189,7 @@ pub fn update() {
     }
     if crate::irq::ticks() % 256 == 0 {
         crate::rtc::resync();
+        crate::rtc::zone_tick();
     }
     let _w = WRITER.lock();
     let ms = crate::irq::uptime_ms();
@@ -208,6 +209,9 @@ pub fn update() {
     field(4).store(ms as u32, Ordering::Relaxed);
     let hund = ((now % 1000) / 10) as u8;
     field(8).store(u32::from_le_bytes([t.hour, t.minute, t.second, hund]), Ordering::Relaxed);
+    // With the interval after it, as a dword of its own.
+    let west = crate::rtc::timezone_minutes().unwrap_or(-1) as u16;
+    field(12).store(310 << 16 | west as u32, Ordering::Relaxed);
     let y = t.year.to_le_bytes();
     field(16).store(u32::from_le_bytes([t.day, t.month, y[0], y[1]]), Ordering::Relaxed);
     unsafe { &*(p.add(20) as *const AtomicU8) }.store(t.weekday, Ordering::Relaxed);

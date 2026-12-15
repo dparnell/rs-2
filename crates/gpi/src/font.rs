@@ -27,11 +27,17 @@ pub struct Font {
     loaded: Option<Vec<Glyph>>,
     /// An outline font's glyphs at this size (coverage maps).
     rendered: Option<Vec<crate::ttf::Rendered>>,
+    /// The characters drawn by `with_char` so far (code page 850 lacks
+    /// them), in order; touched only with PM's lock held.
+    extra: core::cell::UnsafeCell<Vec<(char, &'static crate::ttf::Rendered)>>,
     /// The outlines it was rendered from (other sizes come from them).
     pub source: Option<&'static Source>,
     /// Pels to the em (for outline fonts, the size it was made at).
     pub em: i32,
 }
+
+unsafe impl Sync for Font {}
+unsafe impl Send for Font {}
 
 /// What an outline font file offers: TrueType or Type 1.
 pub trait Outlines: Sync {
@@ -239,6 +245,33 @@ pub fn with_control_glyphs<T>(f: impl FnOnce() -> T) -> T {
     r
 }
 
+/// The byte `with_char` gives another character, in the top 8 bits, and
+/// the character; 0: none.
+static CHAR: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+/// `f` with byte `b` standing for the character `ch`, one code page 850
+/// lacks, in the outline fonts that have it (the others draw `b`, its
+/// nearest). Called only with PM's lock held.
+pub fn with_char<T>(b: u8, ch: char, f: impl FnOnce() -> T) -> T {
+    use core::sync::atomic::Ordering;
+    let was = CHAR.swap((b as u32) << 24 | ch as u32, Ordering::Relaxed);
+    let r = f();
+    CHAR.store(was, Ordering::Relaxed);
+    r
+}
+
+/// The character `with_char` has byte `b` stand for now.
+pub(crate) fn instead(b: u8) -> Option<char> {
+    let v = CHAR.load(core::sync::atomic::Ordering::Relaxed);
+    if v == 0 || (v >> 24) as u8 != b { None } else { char::from_u32(v & 0xff_ffff) }
+}
+
+/// The character byte `b` draws in a face: code page 850's, or the one
+/// `with_char` gives it if the face has that.
+pub fn char_of(b: u8, outlines: &dyn Outlines) -> char {
+    instead(b).filter(|&c| outlines.glyph(c) != 0).unwrap_or_else(|| cp850(b))
+}
+
 /// A control character drawn blank now.
 fn blank(b: u8) -> bool {
     (0x07..=0x0d).contains(&b) && !CONTROL_GLYPHS.load(core::sync::atomic::Ordering::Relaxed)
@@ -250,7 +283,7 @@ impl Font {
         for (b, g) in glyphs.iter_mut().enumerate() {
             *g = lookup(cp850(b as u8)).or_else(|| lookup('?')).unwrap_or([0; 16]);
         }
-        Font { name: "System VIO", width: 8, height: 16, descender: 4, glyphs, loaded: None, rendered: None, source: None, em: 16 }
+        Font { name: "System VIO", width: 8, height: 16, descender: 4, glyphs, loaded: None, rendered: None, extra: Default::default(), source: None, em: 16 }
     }
 
     /// An OS/2 image font resource (FONTSIGNATURE "OS/2 FONT",
@@ -317,7 +350,7 @@ impl Font {
         }
         let avg = if fields[10] > 0 { fields[10] as i32 } else { cw.max(1) };
         let name: &'static str = alloc::boxed::Box::leak(alloc::string::String::from_utf8_lossy(&face).into_owned().into_boxed_str());
-        let font = Font { name, width: avg, height: ch, descender: (ch - base).max(0), glyphs: [[0; 16]; 256], loaded: Some(glyphs), rendered: None, source: None, em: ch };
+        let font = Font { name, width: avg, height: ch, descender: (ch - base).max(0), glyphs: [[0; 16]; 256], loaded: Some(glyphs), rendered: None, extra: Default::default(), source: None, em: ch };
         Some((font, Os2FontInfo { family, face, fields }))
     }
 
@@ -382,7 +415,7 @@ impl Font {
             .collect();
         let name: &'static str = alloc::boxed::Box::leak(alloc::string::String::from_utf8_lossy(&face).into_owned().into_boxed_str());
         let descender = (height - ascent).max(0);
-        let font = Font { name, width: avg.max(1), height, descender, glyphs: [[0; 16]; 256], loaded: Some(glyphs), rendered: None, source: None, em: (height - internal).max(1) };
+        let font = Font { name, width: avg.max(1), height, descender, glyphs: [[0; 16]; 256], loaded: Some(glyphs), rendered: None, extra: Default::default(), source: None, em: (height - internal).max(1) };
         // FOCAMETRICS from usRegistryId: code page 850, the heights and
         // widths, the weight and width class, the resolution, the
         // characters (all of 850's), the point size, fixed pitch
@@ -427,7 +460,30 @@ impl Font {
             // (BEL..CR draw blank but for GPI's character strings: `blank`.)
             v.push(if b == 0 { crate::ttf::Rendered::default() } else { render(cp850(b)) });
         }
-        Font { name, width: avg.max(1), height: ascender + descender, descender, glyphs: [[0; 16]; 256], loaded: None, rendered: Some(v), source: None, em: 0 }
+        Font { name, width: avg.max(1), height: ascender + descender, descender, glyphs: [[0; 16]; 256], loaded: None, rendered: Some(v), extra: Default::default(), source: None, em: 0 }
+    }
+
+    /// An outline font's glyph for byte `b`.
+    fn glyph(&self, b: u8) -> Option<&crate::ttf::Rendered> {
+        let g = self.rendered.as_ref()?;
+        Some(instead(b).and_then(|c| self.other(c)).unwrap_or(&g[b as usize]))
+    }
+
+    /// A character that has no byte, rendered on first use; None if the
+    /// face lacks it.
+    fn other(&self, c: char) -> Option<&'static crate::ttf::Rendered> {
+        let v = unsafe { &mut *self.extra.get() };
+        match v.binary_search_by_key(&c, |e| e.0) {
+            Ok(i) => Some(v[i].1),
+            Err(i) => {
+                let src = self.source.filter(|s| s.outlines.glyph(c) != 0)?;
+                let px = self.em as f64;
+                let g = src.outlines.render(c, src.outlines.scale_for(px), src.bold * px);
+                let g: &'static crate::ttf::Rendered = alloc::boxed::Box::leak(alloc::boxed::Box::new(g));
+                v.insert(i, (c, g));
+                Some(g)
+            }
+        }
     }
 
     /// Whether glyphs have partial coverage (draw with `coverage`).
@@ -437,8 +493,8 @@ impl Font {
 
     /// The columns (relative to the pen) a glyph may ink: (first, count).
     pub fn ink(&self, b: u8) -> (i32, i32) {
-        match &self.rendered {
-            Some(g) => (g[b as usize].left, g[b as usize].w),
+        match self.glyph(b) {
+            Some(g) => (g.left, g.w),
             None => (0, self.char_width(b)),
         }
     }
@@ -449,9 +505,8 @@ impl Font {
         if blank(b) {
             return 0;
         }
-        match &self.rendered {
+        match self.glyph(b) {
             Some(g) => {
-                let g = &g[b as usize];
                 // The glyph's top row in cell rows.
                 let x = col - g.left;
                 let y = r - (self.height - self.descender - g.top);
@@ -488,8 +543,8 @@ impl Font {
 
     /// Width (and advance) of character `b`.
     pub fn char_width(&self, b: u8) -> i32 {
-        if let Some(g) = &self.rendered {
-            return g[b as usize].advance;
+        if let Some(g) = self.glyph(b) {
+            return g.advance;
         }
         match &self.loaded {
             Some(g) => g[b as usize].width,

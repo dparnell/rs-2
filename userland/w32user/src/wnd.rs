@@ -57,6 +57,7 @@ pub const W_SYSCOLORCHANGE: u16 = 0x0015;
 pub const W_SHOWWINDOW: u16 = 0x0018;
 pub const W_SETTINGCHANGE: u16 = 0x001a;
 pub const W_ACTIVATEAPP: u16 = 0x001c;
+pub const W_CHILDACTIVATE: u16 = 0x0022;
 pub const W_SETCURSOR: u16 = 0x0020;
 pub const W_MOUSEACTIVATE: u16 = 0x0021;
 pub const W_GETMINMAXINFO: u16 = 0x0024;
@@ -308,6 +309,8 @@ struct User {
     /// The window of a button press that said MA_NOACTIVATE (its
     /// DefWindowProc of the press then does not activate it).
     no_activate: Option<u16>,
+    /// The threads told that they are active (WM_ACTIVATEAPP).
+    active_threads: Vec<u32>,
 }
 
 static USER: Global<User> = Global::new(User {
@@ -319,6 +322,7 @@ static USER: Global<User> = Global::new(User {
     inflight: Vec::new(),
     last: None,
     no_activate: None,
+    active_threads: Vec::new(),
     chars: Vec::new(),
     timers: Vec::new(),
     next_timer: 0x7000,
@@ -1487,11 +1491,48 @@ fn min_max_info(h: u16, ti: u32) {
 /// window minimized in the high word; lParam the other window).
 fn activate(h: u16, active: bool, other_pm: u32, q: QMsg) {
     let other = hwnd_of(other_pm) as u32;
+    let top = wnd(h).is_some_and(|w| w.style & WS_CHILD == 0);
+    if active && top {
+        activate_app(true);
+    }
     send(h, W_NCACTIVATE, active as u32, 0);
     let min = if is_iconic(h) { 0x1_0000 } else { 0 };
     send_inflight(h, W_ACTIVATE, active as u32 | min, other, q);
+    if !active && top {
+        activate_app(false);
+    }
     if active && crate::bitmap::display_bits() == 8 && wnd(h).is_some_and(|w| w.style & WS_CHILD == 0) {
         send(h, W_QUERYNEWPALETTE, 0, 0);
+    }
+}
+
+/// WM_ACTIVATEAPP to this thread's top-level windows when the active
+/// window becomes one of them, or another thread's (PM has changed the
+/// active window before it sends WM_ACTIVATE). Excel sets the focus, so
+/// edits cells, only between the two.
+fn activate_app(active: bool) {
+    let t = tid();
+    if active == u().active_threads.contains(&t) {
+        return;
+    }
+    let a = unsafe { WinQueryActiveWindow(HWND_DESKTOP) };
+    let (other, pid) = if a != 0 { crate::foreign::owner(a) } else { (0, 0) };
+    if active {
+        u().active_threads.push(t);
+    } else {
+        if pid == crate::foreign::this_pid() && (other == t || crate::kern::one_queue()) {
+            return;
+        }
+        u().active_threads.retain(|&x| x != t);
+    }
+    if crate::tracing() {
+        crate::trace(format_args!("W32 WM_ACTIVATEAPP {active} (thread {t}, active PM {a:#x} of {pid}/{other})"));
+    }
+    let lp = if active { 0 } else { other };
+    for h in top_levels() {
+        if wnd(h).is_some_and(|w| w.created && w.tid == t) {
+            send(h, W_ACTIVATEAPP, active as u32, lp);
+        }
     }
 }
 
@@ -1936,6 +1977,12 @@ pub fn set_window_pos(h: u16, after: u32, x: i32, y: i32, cx: i32, cy: i32, fl: 
     // there); WM_WINDOWPOSCHANGED afterwards.
     let Some((x, y, cx, cy, fl)) = pos_changing(h, after, x, y, cx, cy, fl) else { return wnd(h).is_some() };
     let ok = set_window_pos_(h, after, x, y, cx, cy, fl);
+    // A child window is not activated (SWP_NOACTIVATE, SWP_HIDEWINDOW):
+    // it is told, and activates itself. Excel makes the sheet of a
+    // workbook it opened the active one so.
+    if fl & 0x90 == 0 && is_child_style(h) {
+        send(h, W_CHILDACTIVATE, 0, 0);
+    }
     pos_changed(h, after, fl);
     ok
 }
@@ -2032,7 +2079,7 @@ pub fn descendants(h: u16) -> Vec<u16> {
 }
 
 pub fn destroy_window(h: u16) -> bool {
-    let Some(f) = wnd(h).map(|w| w.frame) else { return false };
+    let Some((f, top)) = wnd(h).map(|w| (w.frame, w.style & WS_CHILD == 0)) else { return false };
     // Owned pop-ups go first.
     for o in owned_popups(h) {
         destroy_window(o);
@@ -2056,6 +2103,10 @@ pub fn destroy_window(h: u16) -> bool {
         send(h, W_NCDESTROY, 0, 0);
     }
     forget(h);
+    // (PM does not tell a destroyed window that another is active.)
+    if top {
+        activate_app(false);
+    }
     true
 }
 
@@ -3552,7 +3603,8 @@ pub fn class_value(h: u16, i: i32, set: Option<u32>, n: usize) -> u32 {
         if let Some(v) = set {
             *f = v;
         }
-        return old;
+        // A class with no small icon of its own has its icon's.
+        return if i == -34 && old == 0 { crate::icon::small(c.icon) } else { old };
     }
     match i {
         -20 => return c.cls_extra.len() as u32,

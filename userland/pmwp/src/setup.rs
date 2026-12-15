@@ -469,8 +469,7 @@ extern "C" fn beep_proc(h: u32, msg: u32, a: u32, b: u32) -> u32 {
 extern "C" fn wpAddSoundWarningBeepPage(o: usize, nb: u32) -> u32 {
     add_page(o, nb, beep_proc, alloc::vec![
         book::label(b"Warning beep:", (6, 104, 200)),
-        // BS_AUTOCHECKBOX
-        item(WC_BUTTON, b"~Beep when a warning or error is shown", WS_VISIBLE | WS_TABSTOP | WS_GROUP | 0x0005, (10, 90, 220, 10), ID_BEEP),
+        item(WC_BUTTON, b"~Beep when a warning or error is shown", WS_VISIBLE | WS_TABSTOP | WS_GROUP | BS_AUTOCHECKBOX, (10, 90, 220, 10), ID_BEEP),
         item(WC_BUTTON, b"~Test", WS_VISIBLE | WS_TABSTOP | WS_GROUP, (10, 66, 54, 14), ID_TEST),
     ], b"~Warning beep\0")
 }

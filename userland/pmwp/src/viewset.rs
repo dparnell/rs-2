@@ -87,7 +87,7 @@ fn radio(t: &[u8], (x, y, cx): (i16, i16, i16), id: u16, first: bool) -> Item {
     item(WC_BUTTON, t, WS_VISIBLE | WS_TABSTOP | if first { WS_GROUP } else { 0 } | 0x0004, (x, y, cx, 10), id)
 }
 fn checkbox(t: &[u8], (x, y, cx): (i16, i16, i16), id: u16) -> Item {
-    item(WC_BUTTON, t, WS_VISIBLE | WS_TABSTOP | WS_GROUP | 0x0005, (x, y, cx, 10), id)
+    item(WC_BUTTON, t, WS_VISIBLE | WS_TABSTOP | WS_GROUP | BS_AUTOCHECKBOX, (x, y, cx, 10), id)
 }
 
 fn owner(h: u32) -> usize {

@@ -99,7 +99,8 @@ root directory is inode 2.
 | 0x84, 0x88, 0x8C | 4 each | ctime, mtime, atime extra: bits 0-1 extend the seconds past 2038 |
 | 0x90 | 4 | crtime (creation), 0x94 its extra |
 
-Times are seconds since 1970, UTC. OS/2 is given crtime as the creation
+Times are seconds since 1970, UTC, shown in local time by the system's
+time zone (docs/ARCHITECTURE.md "Time zone"). OS/2 is given crtime as the creation
 time where the inode has one, else ctime. Files whose owner may not write
 them (mode bit 0o200 clear) get FILE_READONLY, names starting with `.` get
 FILE_HIDDEN.

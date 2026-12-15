@@ -15,9 +15,9 @@
 //! read-only. exFAT keeps no extended attributes.
 //!
 //! Names are Unicode (`&str`); paths are relative to the root, components
-//! separated by `\` or `/`. Times are exFAT timestamps: the DOS date in
-//! the high 16 bits, the DOS time in the low ones (local time; a UTC
-//! offset another system stored is ignored). The on-disk layout is
+//! separated by `\` or `/`. Times are exFAT timestamps ([`Time`]): the DOS
+//! date in the high 16 bits, the DOS time in the low ones (local time),
+//! and the UTC offset stored with them. The on-disk layout is
 //! described in `docs/formats/exfat.md`.
 
 #![no_std]
@@ -138,6 +138,33 @@ pub struct Slot {
     pub entries: u8,
 }
 
+/// A time stamp: the DOS date and time (local time) and the UTC offset
+/// byte (bit 7: valid; the rest quarter hours east of UTC, signed).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Time {
+    pub dos: u32,
+    pub utc: u8,
+}
+
+impl From<u32> for Time {
+    /// With no word on the time zone.
+    fn from(dos: u32) -> Time {
+        Time { dos, utc: 0 }
+    }
+}
+
+impl Time {
+    /// `west` minutes west of UTC, if known.
+    pub fn new(dos: u32, west: Option<i32>) -> Time {
+        Time { dos, utc: west.map_or(0, |w| 0x80 | (-w / 15) as u8 & 0x7f) }
+    }
+
+    /// Minutes west of UTC, if it says.
+    pub fn west(&self) -> Option<i32> {
+        (self.utc & 0x80 != 0).then(|| -((self.utc << 1) as i8 as i32 / 2) * 15)
+    }
+}
+
 /// A file or directory.
 #[derive(Debug, Clone)]
 pub struct Entry {
@@ -149,9 +176,9 @@ pub struct Entry {
     /// Bytes written (ValidDataLength); beyond it a file reads as zeros.
     pub valid: u64,
     pub data: Chain,
-    pub created: u32,
-    pub modified: u32,
-    pub accessed: u32,
+    pub created: Time,
+    pub modified: Time,
+    pub accessed: Time,
     pub created_10ms: u8,
     pub modified_10ms: u8,
     /// The entry set; None for the root.
@@ -567,9 +594,9 @@ impl<D: BlockDevice> Volume<D> {
             size,
             valid: size,
             data: self.root_chain(),
-            created: 0,
-            modified: 0,
-            accessed: 0,
+            created: Time::default(),
+            modified: Time::default(),
+            accessed: Time::default(),
             created_10ms: 0,
             modified_10ms: 0,
             slot: None,
@@ -632,7 +659,8 @@ impl<D: BlockDevice> Volume<D> {
         Ok((dir, name))
     }
 
-    pub fn create_file(&mut self, path: &str, attr_bits: u16, now: u32) -> Result<Entry> {
+    pub fn create_file(&mut self, path: &str, attr_bits: u16, now: impl Into<Time>) -> Result<Entry> {
+        let now = now.into();
         self.check_writable()?;
         let (dir, name) = self.parent_of(path)?;
         let dc = Self::dir_chain(&dir);
@@ -657,7 +685,8 @@ impl<D: BlockDevice> Volume<D> {
         Ok(e)
     }
 
-    pub fn mkdir(&mut self, path: &str, now: u32) -> Result<Entry> {
+    pub fn mkdir(&mut self, path: &str, now: impl Into<Time>) -> Result<Entry> {
+        let now = now.into();
         self.check_writable()?;
         let (dir, name) = self.parent_of(path)?;
         let dc = Self::dir_chain(&dir);

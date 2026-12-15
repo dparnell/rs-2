@@ -18,8 +18,9 @@
 //! extended attributes and the label. There is no journal: the first
 //! change empties `$LogFile` (as ntfs-3g does) and marks the volume dirty
 //! until [`Volume::mark_clean`]; a volume Windows left unclean or
-//! hibernated stays read-only. Compressed data and attributes spread
-//! over several records are read but not changed ([`Error::Unsupported`]).
+//! hibernated stays read-only. Compressed files are written compressed;
+//! attributes that outgrow a record go on in extension records, listed
+//! by an attribute list.
 //!
 //! Names are Unicode (`&str`); paths are relative to the root, components
 //! separated by `\` or `/`, compared case-insensitively. Times are NT
@@ -33,6 +34,7 @@ extern crate std;
 
 extern crate alloc;
 
+mod filerec;
 mod index;
 mod ixwrite;
 mod lznt1;
@@ -62,8 +64,7 @@ pub enum Error {
     /// The file is encrypted (EFS): its data cannot be read here.
     Encrypted,
     /// Data stored in a way rs2 does not read (an unknown compression),
-    /// or a change rs2 does not make (compressed data, attributes spread
-    /// over several records).
+    /// or a change rs2 does not make.
     Unsupported,
     /// The volume is mounted read-only (see [`Volume::read_only_reason`]).
     ReadOnly,
@@ -591,27 +592,8 @@ impl<D: BlockDevice> Volume<D> {
         let Some(list) = attrs.iter().find(|a| a.ty == atype::ATTRIBUTE_LIST).cloned() else {
             return Ok(attrs);
         };
-        let data = match &list.value {
-            Some(v) => v.clone(),
-            None => {
-                let mut d = vec![0u8; list.size.min(1 << 24) as usize];
-                self.read_runs(&list.runs, 0, &mut d)?;
-                d
-            }
-        };
-        let mut others: Vec<u64> = Vec::new();
-        let mut p = 0;
-        while p + 26 <= data.len() {
-            let len = rd16(&data, p + 4) as usize;
-            if len < 26 {
-                break;
-            }
-            let rn = rd64(&data, p + 16) & 0xffff_ffff_ffff;
-            if rn != n && !others.contains(&rn) {
-                others.push(rn);
-            }
-            p += len;
-        }
+        let data = self.list_data(&list)?;
+        let others = filerec::list_records(&data).into_iter().filter(|&rn| rn != n);
         for rn in others {
             let r = self.record(rn)?;
             attrs.extend(parse_attrs(&r)?);

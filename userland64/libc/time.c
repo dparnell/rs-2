@@ -1,6 +1,7 @@
 /* <time.h>. The clock runs on local time; TZ ("EST5EDT", "CET-1CEST",
  * with POSIX ",M3.2.0,M11.1.0" or OS/2 ",3,2,0,7200,11,1,0,7200,3600"
- * rules) says how far that is from UTC. Without TZ, local time is UTC. */
+ * rules) says how far that is from UTC. Without TZ it is the system's offset
+ * (DosGetDateTime's timezone), or UTC if that is not set either. */
 #include "libc.h"
 #include <time.h>
 #include <string.h>
@@ -120,8 +121,21 @@ static const char *parse_rule(const char *p, rule *r) {
 
 void tzset(void) {
     const char *tz = getenv("TZ");
-    if (!tz)
-        tz = "";
+    if (!tz) {
+        /* The system's offset now, if it knows its time zone: it may
+         * change while the program runs. */
+        DATETIME dt;
+        DosGetDateTime(&dt);
+        int west = dt.timezone == -1 ? 0 : dt.timezone;
+        timezone = std_off = dst_off = west * 60;
+        daylight = has_dst = 0;
+        strcpy(std_name, "UTC");
+        if (west)
+            snprintf(std_name, sizeof std_name, "%c%02d%02d", west > 0 ? '-' : '+', abs(west) / 60, abs(west) % 60);
+        dst_name[0] = 0;
+        tz_ready = 0;
+        return;
+    }
     if (tz_ready && !strncmp(tz, tz_seen, sizeof tz_seen - 1))
         return;
     strncpy(tz_seen, tz, sizeof tz_seen - 1);
@@ -207,7 +221,9 @@ static time_t now(int *hundredths) {
         *hundredths = dt.hundredths;
     time_t local = _rs2_days_from_civil(dt.year, dt.month, dt.day) * 86400 + dt.hours * 3600 + dt.minutes * 60 + dt.seconds;
     int dst;
-    if (!getenv("TZ") && dt.timezone != -1)
+    /* The system knows its time zone: right in the hour that comes twice
+     * too, and whatever the program's own TZ says. */
+    if (dt.timezone != -1)
         return local + dt.timezone * 60;
     /* The offset at that moment: try standard time, then check. */
     tzset();

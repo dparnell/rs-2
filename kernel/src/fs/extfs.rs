@@ -57,8 +57,7 @@ fn map(e: ext4::Error) -> u32 {
 }
 
 fn stamp(secs: u32) -> Stamp {
-    let (date, time) = hpfs::time::to_dos(secs);
-    Stamp { date, time }
+    super::stamp_of_utc(secs as u64)
 }
 
 fn info_of(e: &ext4::Entry) -> FileInfo {

@@ -8,3 +8,6 @@ license.workspace = true
 [features]
 default = ["heap"]
 heap = []
+
+[dependencies]
+timezone = { path = "../../crates/timezone" }

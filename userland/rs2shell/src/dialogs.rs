@@ -100,8 +100,7 @@ fn session_page() -> Vec<u8> {
 }
 
 fn dos_page() -> Vec<u8> {
-    // BS_AUTOCHECKBOX
-    let check = |t: &[u8], y: i16, id: u16| item(WC_BUTTON, t, WS_VISIBLE | WS_TABSTOP | WS_GROUP | 0x0003, (8, y, 220, 10), id);
+    let check = |t: &[u8], y: i16, id: u16| item(WC_BUTTON, t, WS_VISIBLE | WS_TABSTOP | WS_GROUP | BS_AUTOCHECKBOX, (8, y, 220, 10), id);
     template(page_frame(), alloc::vec![
         label(b"Settings of DOS programs (DOS sessions):", (6, 104, 220)),
         check(b"DOS in the ~high memory area", 90, ID_DOS_HIGH),
@@ -400,8 +399,7 @@ pub fn system_setup() {
         let (x, y) = (8 + (i as i16 % 3) * 62, 76 - (i as i16 / 3) * 18);
         v.push(item(WC_BUTTON, t, WS_VISIBLE | WS_TABSTOP | if i == 0 { WS_GROUP } else { 0 }, (x, y, 56, 13), ID_PRESET + i as u16));
     }
-    // BS_AUTOCHECKBOX
-    v.push(item(WC_BUTTON, b"Minimized windows go to the ~Minimized Window Viewer", WS_VISIBLE | WS_TABSTOP | WS_GROUP | 0x0005, (8, 30, 220, 10), ID_VIEWER));
+    v.push(item(WC_BUTTON, b"Minimized windows go to the ~Minimized Window Viewer", WS_VISIBLE | WS_TABSTOP | WS_GROUP | BS_AUTOCHECKBOX, (8, 30, 220, 10), ID_VIEWER));
     v.push(item(WC_BUTTON, b"OK", WS_VISIBLE | WS_TABSTOP | WS_GROUP | 0x0400, (6, 5, 50, 14), DID_OK as u16));
     v.push(item(WC_BUTTON, b"Cancel", WS_VISIBLE | WS_TABSTOP, (62, 5, 50, 14), DID_CANCEL as u16));
     let tpl = template(dialog_frame(b"System Setup", 236, 126), v);

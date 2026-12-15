@@ -222,7 +222,21 @@ fn pic_w(p: *const u16) -> Option<Vec<u8>> {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn GetDateFormatA(_lcid: u32, flags: u32, date: *const SystemTime, pic: *const u8, buf: *mut u8, size: i32) -> i32 {
-    unsafe { give_a(date_text(flags, date, pic_a(pic)), buf, size) }
+    let r = unsafe { date_text(flags, date, pic_a(pic)) };
+    trace_fmt("GetDateFormat", flags, pic_a(pic), &r);
+    unsafe { give_a(r, buf, size) }
+}
+
+/// W32FILE=1 logs each picture and its text.
+fn trace_fmt(what: &str, flags: u32, pic: Option<Vec<u8>>, r: &Result<Vec<u8>, u32>) {
+    if crate::file::file_trace() {
+        let pic = pic.map(|p| alloc::string::String::from_utf8_lossy(&p).into_owned());
+        let got = match r {
+            Ok(s) => alloc::format!("\"{}\"", alloc::string::String::from_utf8_lossy(s)),
+            Err(e) => alloc::format!("error {e}"),
+        };
+        crate::trace(alloc::format!("w32: {what} flags {flags:#x} {pic:?} -> {got}").as_bytes());
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -232,7 +246,9 @@ pub unsafe extern "stdcall" fn GetDateFormatW(_lcid: u32, flags: u32, date: *con
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn GetTimeFormatA(_lcid: u32, flags: u32, time: *const SystemTime, pic: *const u8, buf: *mut u8, size: i32) -> i32 {
-    unsafe { give_a(time_text(flags, time, pic_a(pic)), buf, size) }
+    let r = unsafe { time_text(flags, time, pic_a(pic)) };
+    trace_fmt("GetTimeFormat", flags, pic_a(pic), &r);
+    unsafe { give_a(r, buf, size) }
 }
 
 #[unsafe(no_mangle)]

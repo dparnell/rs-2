@@ -62,15 +62,28 @@ fn map(e: exfat::Error) -> u32 {
     }
 }
 
-fn stamp(ts: u32) -> Stamp {
-    Stamp { date: (ts >> 16) as u16, time: ts as u16 }
+/// exFAT keeps local time and how far that is from UTC: a time from
+/// another zone (or season) is shown in this one.
+fn stamp(t: exfat::Time) -> Stamp {
+    let s = Stamp { date: (t.dos >> 16) as u16, time: t.dos as u16 };
+    match (t.west(), hpfs::time::from_dos(s.date, s.time)) {
+        (Some(w), secs) if secs != 0 && crate::rtc::timezone_minutes().is_some() => {
+            super::stamp_of_utc((secs as i64 + w as i64 * 60).max(0) as u64)
+        }
+        _ => s,
+    }
 }
 
-fn ts(s: Stamp) -> u32 {
-    (s.date as u32) << 16 | s.time as u32
+fn ts(s: Stamp) -> exfat::Time {
+    let dos = (s.date as u32) << 16 | s.time as u32;
+    let west = crate::rtc::timezone_minutes().map(|_| {
+        let local = hpfs::time::from_dos(s.date, s.time) as i64;
+        ((crate::rtc::local_to_utc(local) - local) / 60) as i32
+    });
+    exfat::Time::new(dos, west)
 }
 
-fn now() -> u32 {
+fn now() -> exfat::Time {
     ts(super::now())
 }
 

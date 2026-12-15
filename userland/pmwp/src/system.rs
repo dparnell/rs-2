@@ -542,8 +542,7 @@ extern "C" fn confirm_page_proc(h: u32, msg: u32, a: u32, b: u32) -> u32 {
 }
 
 extern "C" fn wpAddSystemConfirmationPage(o: usize, nb: u32) -> u32 {
-    // BS_AUTOCHECKBOX
-    let items = CONFIRMS.iter().enumerate().map(|(i, &(id, t, _))| item(WC_BUTTON, t, WS_VISIBLE | WS_TABSTOP | if i == 0 { WS_GROUP } else { 0 } | 0x0001, (10, 100 - 14 * i as i16, 220, 10), id)).collect();
+    let items = CONFIRMS.iter().enumerate().map(|(i, &(id, t, _))| item(WC_BUTTON, t, WS_VISIBLE | WS_TABSTOP | if i == 0 { WS_GROUP } else { 0 } | BS_AUTOCHECKBOX, (10, 100 - 14 * i as i16, 220, 10), id)).collect();
     add_page(o, nb, confirm_page_proc, items, b"~Confirmations\0")
 }
 
@@ -575,7 +574,7 @@ const INPUT: [(u16, &[u8], i32, u32); 6] = [
 const SV_LOCKSTARTINPUT: i32 = 98;
 
 unsafe extern "C" {
-    #[link_name = "PMWIN.708"]
+    #[link_name = "PMWIN.901"]
     fn WinBroadcastMsg(h: u32, msg: u32, a: u32, b: u32, flags: u32) -> u32;
 }
 
@@ -594,7 +593,7 @@ pub fn set_input_setting(key: &[u8], v: u32) {
     unsafe {
         WinSetSysValue(HWND_DESKTOP, sv, v as i32);
         // BMSG_POST | BMSG_DESCENDANTS: programs hear of the change.
-        WinBroadcastMsg(HWND_DESKTOP, WM_SYSVALUECHANGED, sv as u32, sv as u32, 0x0001 | 0x0008);
+        WinBroadcastMsg(HWND_DESKTOP, WM_SYSVALUECHANGED, sv as u32, sv as u32, 0x0004);
     }
 }
 
@@ -646,8 +645,7 @@ extern "C" fn input_page_proc(h: u32, msg: u32, a: u32, b: u32) -> u32 {
 }
 
 fn checkbox(t: &[u8], (x, y, cx): (i16, i16, i16), id: u16) -> Item {
-    // BS_AUTOCHECKBOX
-    item(WC_BUTTON, t, WS_VISIBLE | WS_TABSTOP | WS_GROUP | 0x0001, (x, y, cx, 10), id)
+    item(WC_BUTTON, t, WS_VISIBLE | WS_TABSTOP | WS_GROUP | BS_AUTOCHECKBOX, (x, y, cx, 10), id)
 }
 
 extern "C" fn wpAddSystemInputPage(o: usize, nb: u32) -> u32 {
@@ -858,7 +856,7 @@ fn screen_256() -> bool {
     unsafe extern "C" {
         #[link_name = "PMGPI.606"]
         fn DevQueryCaps(hdc: u32, first: i32, n: i32, out: *mut i32) -> u32;
-        #[link_name = "PMWIN.795"]
+        #[link_name = "PMWIN.794"]
         fn WinOpenWindowDC(h: u32) -> u32;
     }
     let mut bits = 0i32;
@@ -1232,8 +1230,7 @@ extern "C" fn clock_view_proc(h: u32, msg: u32, a: u32, b: u32) -> u32 {
 }
 
 extern "C" fn wpAddClockView1Page(o: usize, nb: u32) -> u32 {
-    // BS_AUTOCHECKBOX
-    let cb = |t: &[u8], y: i16, id: u16| item(WC_BUTTON, t, WS_VISIBLE | WS_TABSTOP | 0x0001, (124, y, 110, 10), id);
+    let cb = |t: &[u8], y: i16, id: u16| item(WC_BUTTON, t, WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX, (124, y, 110, 10), id);
     add_page(o, nb, clock_view_proc, alloc::vec![
         book::label(b"Information", (6, 106, 110)),
         radio(b"~Time only", (12, 92, 104), ID_TIMEONLY, true),
@@ -1318,8 +1315,103 @@ extern "C" fn wpAddClockDateTimePage(o: usize, nb: u32) -> u32 {
     ], b"~Date/Time\0")
 }
 
+// The Time Zone page (rs2's own): the zone and what the hardware clock
+// holds, used at once and written to CONFIG.SYS.
+const ID_ZONES: u16 = 740;
+const ID_RTCUTC: u16 = 741;
+const ID_ZONENOW: u16 = 742;
+const ID_ZONERULE: u16 = 743;
+/// Where the zone chosen is kept: many have the same rules.
+const ZONE_KEY: &[u8] = b"Rs2TimeZone";
+
+/// The list's entry for the zone in use: 0 none, i + 1 for ZONES[i]; None
+/// for one that is not in the list.
+fn zone_index(s: &os2::zone::State) -> Option<usize> {
+    use os2::zone::{Zone, ZONES};
+    let Some(z) = Zone::parse(&s.tz) else { return s.west.is_none().then_some(0) };
+    let same = |i: usize| Zone::parse(ZONES[i].tz) == Some(z);
+    let chosen = prf_read(HINI_USER, b"PM_Workplace", ZONE_KEY).unwrap_or_default();
+    let chosen = ZONES.iter().position(|i| i.id.as_bytes() == chosen.strip_suffix(b"\0").unwrap_or(&chosen));
+    chosen.filter(|&i| same(i)).or_else(|| (0..ZONES.len()).find(|&i| same(i))).map(|i| i + 1)
+}
+
+fn zone_texts(h: u32, s: &os2::zone::State) {
+    let t = match s.west {
+        None => alloc::string::String::from("No time zone: UTC is not known."),
+        Some(w) => alloc::format!("Now {}{}", os2::zone::offset_text(w), if s.dst { ", daylight saving time" } else { "" }),
+    };
+    let set = |id: u16, t: &str| unsafe { WinSetWindowText(WinWindowFromID(h, id as u32), z(t.as_bytes()).as_ptr()) };
+    set(ID_ZONENOW, &t);
+    set(ID_ZONERULE, if s.tz.is_empty() { "" } else { &s.tz });
+}
+
+extern "C" fn clock_zone_proc(h: u32, msg: u32, a: u32, b: u32) -> u32 {
+    use os2::zone::{self, Zone, ZONES};
+    match msg {
+        WM_INITDLG => {
+            let s = zone::query();
+            let lb = unsafe { WinWindowFromID(h, ID_ZONES as u32) };
+            let add = |t: &str| unsafe { WinSendMsg(lb, LM_INSERTITEM, LIT_END, z(t.as_bytes()).as_ptr() as u32) };
+            add("(None)");
+            for i in ZONES {
+                let west = Zone::parse(i.tz).map_or(0, |z| z.west / 60);
+                add(&alloc::format!("{}  {}", zone::offset_text(west), i.name));
+            }
+            if let Some(i) = zone_index(&s) {
+                unsafe { WinSendMsg(lb, LM_SELECTITEM, i as u32, 1) };
+                unsafe { WinSendMsg(lb, crate::mindex::LM_SETTOPINDEX, i.saturating_sub(2) as u32, 0) };
+            }
+            check(h, ID_RTCUTC, s.rtc_utc);
+            zone_texts(h, &s);
+            // From here on what the list and the check box say counts.
+            unsafe { WinSetWindowULong(h, QWL_USER, b) };
+            0
+        }
+        WM_CONTROL if page_obj(h) != 0 => {
+            let s = zone::query();
+            let (tz, rtc) = match ((a & 0xffff) as u16, a >> 16) {
+                (ID_ZONES, LN_SELECT) => {
+                    let i = unsafe { WinSendMsg(WinWindowFromID(h, ID_ZONES as u32), LM_QUERYSELECTION, LIT_NONE, 0) } as usize;
+                    if i > ZONES.len() {
+                        return 0;
+                    }
+                    let id = i.checked_sub(1).map(|i| ZONES[i].id.as_bytes());
+                    prf_write(HINI_USER, b"PM_Workplace", ZONE_KEY, id);
+                    let tz = i.checked_sub(1).and_then(|i| Zone::parse(ZONES[i].tz)).map(|z| zone::os2_tz(&z));
+                    (tz.unwrap_or_default(), s.rtc_utc)
+                }
+                (ID_RTCUTC, 1) => (s.tz.clone(), checked(h, ID_RTCUTC)),
+                _ => return 0,
+            };
+            if (&tz, rtc) != (&s.tz, s.rtc_utc) && zone::set(&tz, rtc) == 0 {
+                zone::save(&tz, rtc);
+                for &(_, _, c) in unsafe { CLOCKS.iter() } {
+                    unsafe { WinInvalidateRect(c, core::ptr::null(), 0) };
+                }
+            }
+            zone_texts(h, &zone::query());
+            0
+        }
+        WM_COMMAND => 0,
+        _ => unsafe { WinDefDlgProc(h, msg, a, b) },
+    }
+}
+
+fn add_clock_zone_page(o: usize, nb: u32) -> u32 {
+    use crate::syssetup::{listbox, text};
+    add_page(o, nb, clock_zone_proc, alloc::vec![
+        book::label(b"Time zone:", (6, 108, 120)),
+        listbox((6, 50, 170, 56), ID_ZONES),
+        text(b"", (6, 38, 226), ID_ZONENOW),
+        text(b"", (6, 28, 226), ID_ZONERULE),
+        item(WC_BUTTON, b"The computer's ~hardware clock is set to UTC", WS_VISIBLE | WS_TABSTOP | WS_GROUP | BS_AUTOCHECKBOX, (6, 14, 226, 10), ID_RTCUTC),
+        book::label(b"Programs use a new zone after the next start.", (6, 2, 226)),
+    ], b"Time ~Zone\0")
+}
+
 extern "C" fn clock_add_pages(o: usize, nb: u32) -> u32 {
     som::call_parent(wps::ccd("WPClock"), wps::cd("WPObject"), m::WPObject::wpAddSettingsPages, &[o, nb as usize]);
+    add_clock_zone_page(o, nb);
     wps::call("WPClock", m::WPClock::wpAddClockDateTimePage, &[o, nb as usize]);
     wps::call("WPClock", m::WPClock::wpAddClockView1Page, &[o, nb as usize]);
     1

@@ -7,4 +7,5 @@ license.workspace = true
 
 [dependencies]
 os2 = { path = "../os2" }
+timezone = { path = "../../crates/timezone" }
 thunk16 = { path = "../thunk16" }

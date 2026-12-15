@@ -498,12 +498,12 @@ fn file_time(date: u16, time: u16) -> i64 {
     let doy = (153 * mp + 2) / 5 + d.max(1) as i64 - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     let days = era * 146097 + doe - 719468;
-    days * 86400 + h * 3600 + mi * 60 + s + crate::time::zone_seconds()
+    crate::time::zone().to_utc(days * 86400 + h * 3600 + mi * 60 + s)
 }
 
 /// An FDATE/FTIME pair of seconds since 1970 (clamped to what it holds).
 fn file_date(t: i64) -> (u16, u16) {
-    let t = (t - crate::time::zone_seconds()).max(315_532_800);
+    let t = crate::time::zone().to_local(t).max(315_532_800);
     let (y, m, d) = crate::time::civil_from_days(t.div_euclid(86400));
     let s = t.rem_euclid(86400) as u32;
     if y > 2107 {

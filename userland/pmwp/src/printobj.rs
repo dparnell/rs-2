@@ -144,8 +144,14 @@ fn cnr(h: u32) -> &'static mut Cnr {
     }
 }
 
+/// `fill` and `select` are at work: the selections the container tells
+/// the page of then are theirs, not the user's (a container selects its
+/// first record by itself), and `notify` passes over them.
+static mut FILLING: u32 = 0;
+
 /// Show `objs` (small icons with names) in a container of a page.
 fn fill(h: u32, objs: &[usize]) {
+    unsafe { FILLING += 1 };
     let c = cnr(h);
     send(h, CM_REMOVERECORD, 0, mp(0, CMA_FREE | CMA_INVALIDATE));
     c.recs.clear();
@@ -171,7 +177,10 @@ fn fill(h: u32, objs: &[usize]) {
         let ri: [u32; 6] = [24, CMA_END, 0, 0, 1, 1];
         send(h, CM_INSERTRECORD, r, ri.as_ptr() as u32);
     }
-    unsafe { WinInvalidateRect(h, null(), 1) };
+    unsafe {
+        FILLING -= 1;
+        WinInvalidateRect(h, null(), 1);
+    }
 }
 
 fn obj_of(h: u32, rec: u32) -> usize {
@@ -180,14 +189,17 @@ fn obj_of(h: u32, rec: u32) -> usize {
 
 fn select(h: u32, o: usize) {
     let recs: Vec<(u32, usize)> = cnr(h).recs.iter().map(|r| (r.0, r.1)).collect();
+    unsafe { FILLING += 1 };
     for (r, x) in recs {
         send(h, CM_SETRECORDEMPHASIS, r, mp((x == o) as u32, CRA_SELECTED));
     }
+    unsafe { FILLING -= 1 };
 }
 
 /// A container's notification on a page: CN_ENTER opens the object's
 /// settings, CN_CONTEXTMENU shows its menu (WM_COMMAND to the page goes
-/// to the object then, see `page_command`); a selection is returned.
+/// to the object then, see `page_command`); a selection the user makes
+/// is returned.
 fn notify(page: u32, h: u32, code: u32, b: u32) -> Option<usize> {
     match code {
         CN_ENTER => {
@@ -205,7 +217,7 @@ fn notify(page: u32, h: u32, code: u32, b: u32) -> Option<usize> {
             None
         }
         // NOTIFYRECORDEMPHASIS: hwndCnr, pRecord, fEmphasisMask.
-        CN_EMPHASIS if rd(b, 8) & CRA_SELECTED != 0 => {
+        CN_EMPHASIS if unsafe { FILLING == 0 } && rd(b, 8) & CRA_SELECTED != 0 => {
             // RECORDCORE: cb, flRecordAttr (selected now).
             let rec = rd(b, 4);
             (rec != 0 && rd(rec, 4) & CRA_SELECTED != 0).then(|| obj_of(h, rec)).filter(|&o| o != 0)
@@ -946,18 +958,7 @@ fn info(o: usize) -> Option<QueueInfo> {
     printer::queue_info(&queue_of(o))
 }
 
-/// The driver containers are being filled: their selection notifications
-/// are the filling's, not the user's (each fill makes new records, whose
-/// selection would otherwise set the driver and fill again, without end).
-static mut FILLING_DRIVERS: bool = false;
-
 fn fill_drivers(h: u32, o: usize) {
-    unsafe { FILLING_DRIVERS = true };
-    fill_drivers_now(h, o);
-    unsafe { FILLING_DRIVERS = false };
-}
-
-fn fill_drivers_now(h: u32, o: usize) {
     let devs = installed_devices();
     let objs: Vec<usize> = devs.iter().map(|d| make_pdr(d)).filter(|&x| x != 0).collect();
     fill(unsafe { WinWindowFromID(h, ID_INSTALLED as u32) }, &objs);
@@ -991,7 +992,7 @@ extern "C" fn driver_page_proc(h: u32, msg: u32, a: u32, b: u32) -> u32 {
             if let Some(d) = notify(h, c, a >> 16, b) {
                 // A driver chosen in the installed ones: the printer's.
                 let o = page_obj(h);
-                if (a & 0xffff) as u16 == ID_INSTALLED && unsafe { !FILLING_DRIVERS } && info(o).is_none_or(|i| i.driver != pdr_name(d)) {
+                if (a & 0xffff) as u16 == ID_INSTALLED && info(o).is_none_or(|i| i.driver != pdr_name(d)) {
                     printer::set_driver(&queue_of(o), &pdr_name(d));
                     fill_drivers(h, o);
                 }
@@ -1030,8 +1031,7 @@ pub extern "C" fn wpAddPrinterDriverPage(o: usize, nb: u32) -> u32 {
         book::label(b"Default printer driver", (6, 52, 100)),
         container(ID_DEFDRV, (6, 14, 140, 36)),
         item(WC_BUTTON, b"~Job properties...", WS_VISIBLE | WS_TABSTOP | WS_GROUP, (152, 30, 78, 13), ID_JOBPROPS),
-        // BS_AUTOCHECKBOX
-        item(WC_BUTTON, b"~Default printer", WS_VISIBLE | WS_TABSTOP | WS_GROUP | 0x0001, (6, 2, 120, 10), ID_DEFPRN),
+        item(WC_BUTTON, b"~Default printer", WS_VISIBLE | WS_TABSTOP | WS_GROUP | BS_AUTOCHECKBOX, (6, 2, 120, 10), ID_DEFPRN),
     ], b"~Printer driver\0")
 }
 
@@ -1098,8 +1098,7 @@ pub extern "C" fn wpAddPrinterPortPage(o: usize, nb: u32) -> u32 {
     add_page(o, nb, port_page_proc, alloc::vec![
         book::label(b"Output port", (6, 108, 100)),
         container(ID_PORTS, (6, 36, 224, 70)),
-        // BS_AUTOCHECKBOX
-        item(WC_BUTTON, b"Output to ~file", WS_VISIBLE | WS_TABSTOP | WS_GROUP | 0x0001, (6, 22, 100, 10), ID_TOFILE),
+        item(WC_BUTTON, b"Output to ~file", WS_VISIBLE | WS_TABSTOP | WS_GROUP | BS_AUTOCHECKBOX, (6, 22, 100, 10), ID_TOFILE),
         item(WC_BUTTON, b"~Install new port...", WS_VISIBLE | WS_TABSTOP | WS_GROUP, (6, 4, 90, 13), ID_NEWPORT),
         book::label(b"Open a port to change its settings.", (100, 6, 130)),
     ], b"~Output port\0")
@@ -1177,8 +1176,7 @@ extern "C" fn queue_page_proc(h: u32, msg: u32, a: u32, b: u32) -> u32 {
 }
 
 pub extern "C" fn wpAddQueueOptionsPage(o: usize, nb: u32) -> u32 {
-    // BS_AUTOCHECKBOX
-    let cb = |t: &[u8], y: i16, id: u16| item(WC_BUTTON, t, WS_VISIBLE | WS_TABSTOP | WS_GROUP | 0x0001, (6, y, 160, 10), id);
+    let cb = |t: &[u8], y: i16, id: u16| item(WC_BUTTON, t, WS_VISIBLE | WS_TABSTOP | WS_GROUP | BS_AUTOCHECKBOX, (6, y, 160, 10), id);
     add_page(o, nb, queue_page_proc, alloc::vec![
         book::label(b"Queue priority (1 high - 9 low)", (6, 108, 120)),
         spin((130, 106, 30), ID_QPRIO),
@@ -1681,8 +1679,7 @@ pub fn create_dialog(title: &[u8]) -> Option<(Vec<u8>, Vec<u8>, Vec<u8>)> {
         item(WC_BUTTON, b"~Install new printer driver...", WS_VISIBLE | WS_TABSTOP | WS_GROUP, (11, 25, 120, 14), ID_CINSTALL),
         book::label(b"Output port", (180, 122, 146)),
         container(ID_CPORT, (181, 59, 146, 61)),
-        // BS_AUTOCHECKBOX
-        item(WC_BUTTON, b"Output to ~file", WS_VISIBLE | WS_TABSTOP | WS_GROUP | 0x0001, (180, 45, 84, 10), ID_CFILE),
+        item(WC_BUTTON, b"Output to ~file", WS_VISIBLE | WS_TABSTOP | WS_GROUP | BS_AUTOCHECKBOX, (180, 45, 84, 10), ID_CFILE),
         item(WC_BUTTON, b"~Create", WS_VISIBLE | WS_TABSTOP | WS_GROUP | 0x0400, (11, 5, 50, 14), ID_CREATE),
         item(WC_BUTTON, b"Cancel", WS_VISIBLE | WS_TABSTOP, (69, 5, 50, 14), DID_CANCEL as u16),
     ]);
@@ -1723,7 +1720,11 @@ extern "C" fn install_drv_proc(h: u32, msg: u32, a: u32, b: u32) -> u32 {
         WM_INITDLG => {
             let objs: Vec<usize> = printer::driver_devices(b"PSCRIPT").iter().map(|d| make_pdr(&[&b"PSCRIPT."[..], d].concat())).filter(|&x| x != 0).collect();
             fill(unsafe { WinWindowFromID(h, ID_DRVLIST as u32) }, &objs);
-            unsafe { DRV_OBJS = objs };
+            // The first is selected.
+            unsafe {
+                DRV_PICK = objs.first().map(|&o| pdr_name(o)).unwrap_or_default();
+                DRV_OBJS = objs;
+            }
             1
         }
         WM_CONTROL if (a & 0xffff) as u16 == ID_DRVLIST => {

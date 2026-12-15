@@ -216,7 +216,7 @@ Commands (`guest-info` lists them):
 | `guest-shutdown` (`powerdown`, `halt`, `reboot`) | with the Workplace Shell running, its Shut down (programs are asked to close, objects saved), without asking; otherwise the file systems are flushed and the machine turned off or restarted at once. No reply when it works, as qemu-ga |
 | `guest-network-get-interfaces` | the adapters as OS/2 names them (`lan0`.., `lo`): hardware address, IPv4 address and prefix, counters |
 | `guest-get-osinfo`, `guest-get-host-name` (%HOSTNAME%), `guest-get-vcpus`, `guest-get-users` (none) | |
-| `guest-get-time`, `guest-set-time`, `guest-get-timezone` | the system clock (its time zone offset from DosGetDateTime, UTC when not set) |
+| `guest-get-time`, `guest-set-time`, `guest-get-timezone` | the system clock (its time zone from `Rs2TimeZone`, with the name in use, UTC when not set; a time set is converted with that day's offset) |
 | `guest-fsfreeze-freeze`, `-freeze-list`, `-thaw`, `-status` | rs2 cannot hold writes back: a "freeze" writes every file system's cache out (DosResetBuffer) and so does the thaw; the status follows. Enough for a consistent snapshot of what was written before it |
 | `guest-fstrim` | nothing to trim |
 | `guest-file-open`, `-read`, `-write`, `-seek`, `-flush`, `-close` | files of the guest (modes `r`, `r+`, `w`, `w+`, `a`, `a+`); only handles the agent opened |

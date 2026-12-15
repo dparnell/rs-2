@@ -28,6 +28,10 @@ pub struct Icon {
     pub cursor: bool,
     /// The PM pointer made for SetCursor (0: not yet).
     pub pm: u32,
+    /// The module and icon group it was loaded from, for its other sizes.
+    pub res: Option<(u32, &'static [u8])>,
+    /// Its 16 x 16 form (`small`; 0: not yet).
+    pub small: u16,
 }
 
 /// Icons by handle: 0xE000 + 2 * index (no selector, window or GDI
@@ -64,6 +68,9 @@ pub fn destroy(h: u32) -> bool {
     }
     let Some(i) = (h as u16).checked_sub(BASE).map(|i| i as usize / 2) else { return false };
     let Some(icon) = ICONS.get().get_mut(i).and_then(|x| x.take()) else { return false };
+    if icon.small != 0 {
+        destroy(icon.small as u32);
+    }
     gdi::delete_object(icon.and);
     gdi::delete_object(icon.xor);
     true
@@ -117,12 +124,12 @@ pub fn from_image(dib: &[u8], hot: (i32, i32), cursor: bool) -> u16 {
     if xor == 0 || and == 0 {
         return 0;
     }
-    add(Icon { w, h, hot, and, xor, cursor, pm: 0 })
+    add(Icon { w, h, hot, and, xor, cursor, pm: 0, res: None, small: 0 })
 }
 
-/// The best image of an icon or cursor group (the one nearest 32 x 32
-/// with the most colours up to 256): its resource ID.
-pub fn pick(dir: &[u8], cursor: bool) -> Option<u16> {
+/// The best image of an icon or cursor group (the one nearest `size`
+/// pels wide with the most colours up to 256): its resource ID.
+pub fn pick(dir: &[u8], cursor: bool, size: i32) -> Option<u16> {
     let n = rd16(dir, 4) as usize;
     let mut best: Option<(i32, u16)> = None;
     for k in 0..n {
@@ -134,7 +141,7 @@ pub fn pick(dir: &[u8], cursor: bool) -> Option<u16> {
         };
         let w = if w == 0 { 256 } else { w };
         let depth = if bits > 0 { bits } else if colors == 0 { 8 } else { (colors as u32).trailing_zeros() as i32 };
-        let score = -(w - 32).abs() * 100 + if depth <= 8 { depth } else { -depth };
+        let score = -(w - size).abs() * 100 + if depth <= 8 { depth } else { -depth };
         let id = rd16(dir, e + 12);
         if best.is_none_or(|b| score > b.0) {
             best = Some((score, id));
@@ -175,12 +182,87 @@ pub fn pm_pointer(h: u32) -> u32 {
     p
 }
 
-/// LoadIcon / LoadCursor from a module's resources.
-pub fn load(hinst: u32, name: &Name, cursor: bool) -> u16 {
-    let (gt, it) = if cursor { (RT_GROUP_CURSOR, RT_CURSOR) } else { (RT_GROUP_ICON, RT_ICON) };
-    let Some(dir) = res::find(hinst, gt, name) else { return 0 };
-    let Some(id) = pick(dir, cursor) else { return 0 };
-    let Some(img) = res::find(hinst, it, &Name::Id(id)) else { return 0 };
+/// LoadIcon / LoadCursor from a module's resources: the image nearest
+/// `size` pels wide.
+pub fn load(hinst: u32, name: &Name, cursor: bool, size: i32) -> u16 {
+    let Some(dir) = res::find(hinst, if cursor { RT_GROUP_CURSOR } else { RT_GROUP_ICON }, name) else { return 0 };
+    let h = load_from(hinst, dir, cursor, size);
+    if let Some(i) = get_mut(h) {
+        i.res = Some((hinst, dir));
+    }
+    h
+}
+
+fn get_mut(h: u16) -> Option<&'static mut Icon> {
+    ICONS.get().get_mut(h.checked_sub(BASE)? as usize / 2)?.as_mut()
+}
+
+/// A copy of an icon at `w` x `h` pels (0: its own size), from the
+/// nearest image of its group with `reload`; 0 for no icon.
+pub fn resized(h: u32, w: i32, ih: i32, reload: bool) -> u16 {
+    let Some(i) = get(h).or_else(|| system(h).and_then(|s| get(s as u32))) else { return 0 };
+    let (w, ih) = (if w > 0 { w } else { i.w }, if ih > 0 { ih } else { i.h });
+    let group = i.res;
+    if reload
+        && let Some((hinst, dir)) = group
+    {
+        let n = load_from(hinst, dir, i.cursor, w);
+        if let Some(x) = get_mut(n) {
+            x.res = group;
+            if (x.w, x.h) == (w, ih) {
+                return n;
+            }
+            let r = resized(n as u32, w, ih, false);
+            destroy(n as u32);
+            return r;
+        }
+    }
+    let scale = |b: u16| {
+        let Some((_, bw, bh, bpp)) = crate::bitmap::bitmap_of(b) else { return 0 };
+        if (bw, bh) == (w, ih) {
+            return crate::bitmap::copy_bitmap(b);
+        }
+        let n = crate::bitmap::new_bitmap(w, ih, bpp);
+        let (from, to) = (crate::bitmap::create_memory_dc(), crate::bitmap::create_memory_dc());
+        crate::bitmap::select(from, b);
+        crate::bitmap::select(to, n);
+        gdi::set_stretch_mode(to, 3); // COLORONCOLOR
+        crate::bitmap::blt(to, 0, 0, w, ih, from, 0, 0, bw, bh, 0x00cc_0020);
+        for m in [from, to] {
+            crate::bitmap::deselect(m);
+            gdi::release_dc(m);
+        }
+        n
+    };
+    let hot = (i.hot.0 * w / i.w.max(1), i.hot.1 * ih / i.h.max(1));
+    let (and, xor, cursor) = (scale(i.and), scale(i.xor), i.cursor);
+    if and == 0 || xor == 0 {
+        return 0;
+    }
+    add(Icon { w, h: ih, hot, and, xor, cursor, pm: 0, res: group, small: 0 })
+}
+
+/// The 16 x 16 form of an icon, kept with it: what a class with an icon
+/// but no small one has as its small icon.
+pub fn small(h: u32) -> u32 {
+    let own = if h >> 16 == 0 { system(h).unwrap_or(h as u16) } else { return 0 };
+    let Some(i) = get(own as u32) else { return 0 };
+    if i.small != 0 {
+        return i.small as u32;
+    }
+    if (i.w, i.h) == (16, 16) {
+        return h;
+    }
+    let s = resized(own as u32, 16, 16, true);
+    if let Some(i) = get_mut(own) {
+        i.small = s;
+    }
+    s as u32
+}
+
+fn load_from(hinst: u32, dir: &[u8], cursor: bool, size: i32) -> u16 {
+    let Some(id) = pick(dir, cursor, size) else { return 0 };
+    let Some(img) = res::find(hinst, if cursor { RT_CURSOR } else { RT_ICON }, &Name::Id(id)) else { return 0 };
     if cursor {
         // A cursor image starts with its hot spot.
         let hot = (rd16(img, 0) as i32, rd16(img, 2) as i32);
@@ -200,22 +282,33 @@ pub fn create(w: i32, h: i32, planes: u16, bpp: u16, and: *const u8, xor: *const
     if a == 0 || x == 0 {
         return 0;
     }
-    add(Icon { w, h, hot: (w / 2, h / 2), and: a, xor: x, cursor: false, pm: 0 })
+    add(Icon { w, h, hot: (w / 2, h / 2), and: a, xor: x, cursor: false, pm: 0, res: None, small: 0 })
 }
 
 /// DrawIcon(hdc, x, y, hicon)
 pub fn draw(hdc: u16, x: i32, y: i32, h: u32) -> bool {
+    draw_ex(hdc, x, y, h, 0, 0, 3)
+}
+
+/// DrawIconEx: at `cx` x `cy` pels (0: its own size), the mask with
+/// DI_MASK (1) and the image with DI_IMAGE (2); one alone is copied.
+pub fn draw_ex(hdc: u16, x: i32, y: i32, h: u32, cx: i32, cy: i32, fl: u32) -> bool {
     let Some(i) = get(h).or_else(|| system(h).and_then(|s| get(s as u32))) else {
         system_icon(hdc, x, y, h);
         return true;
     };
     let (w, ih, and, xor) = (i.w, i.h, i.and, i.xor);
+    let (cx, cy) = (if cx > 0 { cx } else { w }, if cy > 0 { cy } else { ih });
     let mem = crate::bitmap::create_memory_dc();
     let (text, bk) = (gdi::set_text_color(hdc, 0), gdi::set_bk_color(hdc, 0xffffff));
-    crate::bitmap::select(mem, and);
-    crate::bitmap::blit(hdc, x, y, w, ih, mem, 0, 0, SRCAND);
-    crate::bitmap::select(mem, xor);
-    crate::bitmap::blit(hdc, x, y, w, ih, mem, 0, 0, SRCINVERT);
+    let mode = gdi::set_stretch_mode(hdc, 3); // COLORONCOLOR
+    for (flag, b, rop) in [(1, and, SRCAND), (2, xor, SRCINVERT)] {
+        if fl & flag != 0 {
+            crate::bitmap::select(mem, b);
+            crate::bitmap::blt(hdc, x, y, cx, cy, mem, 0, 0, w, ih, if fl & 3 == 3 { rop } else { 0x00cc_0020 });
+        }
+    }
+    gdi::set_stretch_mode(hdc, mode);
     gdi::set_text_color(hdc, text);
     gdi::set_bk_color(hdc, bk);
     crate::bitmap::deselect(mem);

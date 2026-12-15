@@ -1002,6 +1002,9 @@ pub extern "stdcall" fn CloseFigure(h: u32) -> i32 {
 /// Draw the closed path's figures with the pen and/or the brush, then
 /// discard it.
 fn draw_path(h: u32, stroke: bool, fill: bool) -> i32 {
+    if crate::tracing() {
+        crate::trace(format_args!("W32 path {h:#x} {:?} pen {:?}", path::closed(h16(h)).map(|p| path::figures(p)), gdi::dc(h16(h)).map(|d| (gdi::pen_color(d), d.s.rop2, gdi::stretch_mode(h16(h))))));
+    }
     let hdc = h16(h);
     let Some(p) = path::take(hdc) else { return crate::fail(1003, 0) };
     let figs = path::figures(&p);

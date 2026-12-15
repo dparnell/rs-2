@@ -496,6 +496,22 @@ pub fn now() -> Stamp {
     Stamp { date: f.date, time: f.time }
 }
 
+/// UTC seconds since 1970, as NTFS, ext4, servers and the host keep file
+/// times, as local date and time.
+pub fn stamp_of_utc(secs: u64) -> Stamp {
+    let local = crate::rtc::utc_to_local(secs.min(u32::MAX as u64) as i64);
+    let (date, time) = hpfs::time::to_dos(local.clamp(0, u32::MAX as i64) as u32);
+    Stamp { date, time }
+}
+
+/// A local date and time as UTC seconds since 1970 (0 for an empty one).
+pub fn utc_of_stamp(s: Stamp) -> u64 {
+    match hpfs::time::from_dos(s.date, s.time) {
+        0 => 0,
+        t => crate::rtc::local_to_utc(t as i64).max(0) as u64,
+    }
+}
+
 // ---- Devices ----
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

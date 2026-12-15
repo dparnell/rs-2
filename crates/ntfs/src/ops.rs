@@ -75,6 +75,13 @@ fn is_dos_name(name: &str) -> bool {
     }
 }
 
+/// The namespace for a new name. A Win32 name promises a DOS name beside
+/// it, which rs2 does not make (ntfs-3g refuses to delete a file whose
+/// DOS name is missing): POSIX stands alone.
+fn namespace(name: &str) -> u8 {
+    if is_dos_name(name) { ns::WIN32_AND_DOS } else { ns::POSIX }
+}
+
 /// A path's directory components and last component.
 fn split(path: &str) -> Result<(String, &str)> {
     let parts = components(path);
@@ -192,11 +199,11 @@ impl<D: BlockDevice> Volume<D> {
             wr32(&mut si, 52, rd32(&psi, 52));
         }
         let d = Dup { created: now, modified: now, changed: now, accessed: now, attr: fa | if dir { attr::DUP_DIRECTORY } else { 0 }, ..Dup::default() };
-        let fnv = fname(pref, &un, if is_dos_name(name) { ns::WIN32_AND_DOS } else { ns::WIN32 }, &d);
+        let fnv = fname(pref, &un, namespace(name), &d);
         let mut ix = self.ix_load(parent.mft, &I30, Coll::FileName)?;
         let (n, seq) = self.alloc_record()?;
         let made = (|| {
-            let mut r = Rec { n, b: self.blank_record(n, seq) };
+            let mut r = Rec { n, b: write::blank_record(self.rec_size as usize, n, seq) };
             wr16(&mut r.b, 18, 1);
             wr16(&mut r.b, 22, if dir { 3 } else { 1 });
             r.set(atype::STANDARD_INFORMATION, &[], Some(res_attr(atype::STANDARD_INFORMATION, &[], &si, false)))?;
@@ -273,15 +280,13 @@ impl<D: BlockDevice> Volume<D> {
     fn unlink(&mut self, e: &Entry) -> Result<()> {
         let mine = self.names_of(e)?;
         let all = self.names(e.mft)?.len();
-        let mut r = self.edit(e.mft)?;
+        let mut fr = self.fr_load(e.mft)?;
         let rest = all - mine.len();
         if rest > 0 {
             for m in &mine {
-                let o = r.list().into_iter().map(|(o, _)| o).find(|&o| rd32(&r.b, o) == atype::FILE_NAME && r.value(o) == &m.value[..]);
-                let Some(o) = o else { return Err(Error::Unsupported) };
-                r.set_at(Some(o), None)?;
+                fr.remove_value(atype::FILE_NAME, &m.value)?;
             }
-            wr16(&mut r.b, 18, rest as u16);
+            wr16(&mut fr.base.b, 18, rest as u16);
         }
         let mut ix = self.ix_load(e.parent, &I30, Coll::FileName)?;
         for m in &mine {
@@ -292,7 +297,7 @@ impl<D: BlockDevice> Volume<D> {
         }
         self.ix_flush(&mut ix)?;
         if rest > 0 {
-            return self.put(r);
+            return self.fr_put(fr);
         }
         self.free_file(e.mft)
     }
@@ -312,26 +317,7 @@ impl<D: BlockDevice> Volume<D> {
         }
         let mut recs = vec![n];
         if let Some(list) = attrs.iter().find(|a| a.ty == atype::ATTRIBUTE_LIST) {
-            let data = match &list.value {
-                Some(v) => v.clone(),
-                None => {
-                    let mut d = vec![0u8; list.size.min(1 << 24) as usize];
-                    self.read_runs(&list.runs, 0, &mut d)?;
-                    d
-                }
-            };
-            let mut p = 0;
-            while p + 26 <= data.len() {
-                let len = rd16(&data, p + 4) as usize;
-                if len < 26 {
-                    break;
-                }
-                let rn = rd64(&data, p + 16) & REF_MASK;
-                if !recs.contains(&rn) {
-                    recs.push(rn);
-                }
-                p += len;
-            }
+            recs.extend(filerec::list_records(&self.list_data(list)?).into_iter().filter(|&rn| rn != n));
         }
         for a in &attrs {
             self.free_runs(&a.runs)?;
@@ -392,17 +378,15 @@ impl<D: BlockDevice> Volume<D> {
         self.begin()?;
         let mine = self.names_of(&src)?;
         let all = self.names(src.mft)?.len();
-        let mut r = self.edit(src.mft)?;
+        let mut fr = self.fr_load(src.mft)?;
         for m in &mine {
-            let o = r.list().into_iter().map(|(o, _)| o).find(|&o| rd32(&r.b, o) == atype::FILE_NAME && r.value(o) == &m.value[..]);
-            let Some(o) = o else { return Err(Error::Unsupported) };
-            r.set_at(Some(o), None)?;
+            fr.remove_value(atype::FILE_NAME, &m.value)?;
         }
         let tref = self.file_ref(tdir.mft)?;
         let d = self.dup_of(src.mft)?;
-        let fnv = fname(tref, &un, if is_dos_name(tname) { ns::WIN32_AND_DOS } else { ns::WIN32 }, &d);
-        r.set_at(None, Some(res_attr(atype::FILE_NAME, &[], &fnv, true)))?;
-        wr16(&mut r.b, 18, (all - mine.len() + 1) as u16);
+        let fnv = fname(tref, &un, namespace(tname), &d);
+        fr.add(res_attr(atype::FILE_NAME, &[], &fnv, true))?;
+        wr16(&mut fr.base.b, 18, (all - mine.len() + 1) as u16);
         let sref = self.file_ref(src.mft)?;
         let mut tix = self.ix_load(tdir.mft, &I30, Coll::FileName)?;
         self.ix_insert(&mut tix, IEnt::file(sref, fnv))?;
@@ -419,7 +403,7 @@ impl<D: BlockDevice> Volume<D> {
             }
             self.ix_flush(&mut six)?;
         }
-        self.put(r)
+        self.fr_put(fr)
     }
 
     /// Store `e`'s times and attributes (the OS/2 ones: read-only,

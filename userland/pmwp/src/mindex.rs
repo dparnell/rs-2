@@ -40,7 +40,7 @@ const ID_LABEL: u32 = 12;
 const WC_STATIC_W: u32 = 0xffff_0005;
 const WC_ENTRYFIELD_W: u32 = 0xffff_0006;
 const WC_LISTBOX_W: u32 = 0xffff_0007;
-const LM_SETTOPINDEX: u32 = 0x0162;
+pub(crate) const LM_SETTOPINDEX: u32 = 0x0162;
 const EN_CHANGE: u32 = 4;
 const HM_SHOW_TOC: u32 = 0x235;
 /// The letter tabs ("#": the top) and their width.

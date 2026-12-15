@@ -25,7 +25,7 @@
 use alloc::vec::Vec;
 
 use crate::pm::*;
-use crate::wnd::{self as user, hw, wnd};
+use crate::wnd::{self as user, hw, wnd, W_CHILDACTIVATE};
 use crate::{rd32, wr32};
 
 pub const W_MDICREATE: u16 = 0x0220;
@@ -45,7 +45,6 @@ const W_SIZE: u16 = 0x0005;
 const W_SETFOCUS: u16 = 0x0007;
 const W_SETTEXT: u16 = 0x000c;
 const W_CLOSE: u16 = 0x0010;
-const W_CHILDACTIVATE: u16 = 0x0022;
 const W_COMMAND: u16 = 0x0111;
 const W_SYSCOMMAND: u16 = 0x0112;
 const W_MOUSEACTIVATE: u16 = 0x0021;

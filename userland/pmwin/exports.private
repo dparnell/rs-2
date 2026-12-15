@@ -44,3 +44,5 @@ Rs2WinDirectBegin 9036
 Rs2WinDirectEnd 9037
 Rs2GpiLoadFontData 9038
 Rs2WinSetTopmost 9039
+Rs2GpiCharAtU 9040
+Rs2GpiCharWidthU 9041

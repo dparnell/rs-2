@@ -304,7 +304,7 @@ by area:
 | profile.rs | INI files: Get/WritePrivateProfileString, -Int, -Section, -SectionNames, -Struct (the bytes in hex and their sum), and WIN.INI's (GetProfileString...); a name without a directory is in the Windows directory | the file read (and written back whole) at each call |
 | text.rs | code pages (ANSI and OEM are the process's OS/2 page, 437 or 850, so its bytes need no translation; UTF-16 through that page's table; UTF-8), lstr*, CompareString, LCMapString, GetStringType, GetLocaleInfo (US English) | |
 | datefmt.rs | GetDateFormat and GetTimeFormat (the locale's formats or a picture: `d M y g h H m s t`, quoted text; the weekday from the date; TIME_NO*/FORCE24HOURFORMAT), SetThreadLocale (US English only), the Gregorian calendar's GetCalendarInfo and EnumCalendarInfo(Ex) | |
-| time.rs | system and local time, FILETIME conversions, time zone, tick count, performance counter | DosGetDateTime, DosTmrQueryTime |
+| time.rs | system and local time, FILETIME conversions, time zone (the system's rules as TIME_ZONE_INFORMATION; CONFIG.SYS's `TZ` is kept out of a Win32 program's environment, where C runtimes would misread its OS/2 form, and passed on to its children), tick count, performance counter | DosGetDateTime, `Rs2TimeZone`, DosTmrQueryTime |
 | console.rs | the console | VIO and KBD (16-bit, through os2::vio::call16) |
 | atom.rs | atoms: local ones in a PM atom table of the process, global ones in PM's system atom table (shared with WIN16's) | WinAddAtom... |
 | ipc.rs | named pipes (CreateNamedPipe, Connect/DisconnectNamedPipe, Wait/Call/TransactNamedPipe, Get/SetNamedPipeHandleState, GetNamedPipeInfo; CreateFile opens `\\.\pipe\NAME`, which is OS/2's `\PIPE\NAME`); waitable timers (an event a thread of the timer's sets when due and each period; no completion routine; a name is known in its process only); mailslots fail (ERROR_NOT_SUPPORTED) | DosCreateNPipe, DosConnectNPipe, DosCallNPipe... |
@@ -611,6 +611,20 @@ SetWindowLongW(GWL_WNDPROC), a dialog of DialogBoxParamW) gets the W
 form of WM_SETTEXT, WM_GETTEXT, WM_CREATE's CREATESTRUCT, WM_CHAR...,
 converted in `wnd::call_conv`; SendMessageW to an A window converts the
 other way. GetMessageW gives WM_CHAR's character in UTF-16.
+
+Wide text drawn or measured (TextOutW, ExtTextOutW, GetTextExtent*W) keeps
+the characters the code page lacks: PowerPoint's bullets and Word's quotes
+under code page 850. They are drawn one by one from the font's outlines
+through PMWIN 9040 and 9041 (`Rs2GpiCharAtU`, `Rs2GpiCharWidthU`; `Beyond`
+in gdi.rs), with the nearest byte character where the font has no such
+glyph. Symbol fonts of programs draw U+F000 + code. WideCharToMultiByte
+gives the nearest character too, unless WC_NO_BEST_FIT_CHARS.
+
+**Polygons** are filled without their right and bottom edges, which are
+the pen's (PM's areas have their boundary): `region::polygons_in`, in
+device units; printers keep PM's areas. **Icons** are drawn at the size
+asked for, from the nearest image of their group (LoadImage, CopyImage);
+a class with no small icon has its icon at 16 x 16 as GCL_HICONSM.
 
 **Built-in procedures.** DefWindowProc, DefDlgProc and the controls'
 procedures are Rust functions; programs see the addresses of their
@@ -947,6 +961,11 @@ small commits with W16TEST and the real programs in docs/WIN16.md
   WM_CHARTOITEM/VKEYTOITEM, WM_MDIACTIVATE, the WM_CTLCOLOR* messages
   (one message each, not WM_CTLCOLOR with a type). The facade translates
   between this and the core's form. WM_NOTIFY (COMCTL32) is new.
+- **Activation.** WM_ACTIVATEAPP goes to all top-level windows of a
+  thread, hidden ones too, when it gains or loses the active window.
+  WM_CHILDACTIVATE goes to a child window that SetWindowPos (without
+  SWP_NOACTIVATE or SWP_HIDEWINDOW) or BringWindowToTop would have
+  activated were it a top-level one; Excel depends on both.
 - **Threads and queues.** Each thread that creates a window gets a
   message queue (PM's WinCreateMsgQueue, made on demand as Windows does);
   a window belongs to its thread, SendMessage to another thread's window
