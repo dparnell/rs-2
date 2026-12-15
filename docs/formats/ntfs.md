@@ -2,9 +2,8 @@
 
 rs2 reads and writes NTFS, the file system of Windows NT and its
 successors, so that OS/2 programs can use a Windows partition on a
-dual-boot machine or an external disk. What it does not change (files
-spread over several MFT records) and the volumes it leaves read-only are
-under "Writing".
+dual-boot machine or an external disk. What it does not change and the
+volumes it leaves read-only are under "Writing".
 
 The code is `crates/ntfs` (no_std), used by the kernel driver
 `kernel/src/fs/ntfsfs.rs`. It was written from published descriptions
@@ -174,9 +173,10 @@ A new file has $STANDARD_INFORMATION (72 bytes, with the security id of
 its directory, so it gets the directory's access rights), one
 $FILE_NAME and an empty resident $DATA. A new directory has an empty
 $I30 $INDEX_ROOT instead of $DATA. A name that is a valid upper-case 8.3
-name goes in the Win32-and-DOS namespace; any other goes in Win32, with no
-separate DOS name, as on Windows with 8.3 names turned off. Names Windows
-refuses (`\ / : * ? " < > |`, control characters, a trailing dot or
+name goes in the Win32-and-DOS namespace; any other goes in POSIX, as
+ntfs-3g and Linux's ntfs3 do. It must not be Win32: that promises a DOS
+name beside it, which rs2 does not make, and ntfs-3g cannot delete a file
+whose DOS name is missing. Names Windows refuses (`\ / : * ? " < > |`, control characters, a trailing dot or
 space) give ERROR_FILENAME_EXCED_RANGE.
 
 Data stays resident in the record while it fits, then moves to clusters.
@@ -227,22 +227,31 @@ case, each entry padded to 4 bytes) with $EA_INFORMATION: the packed size
 as OS/2 counts it, the number of NEED_EA entries, and $EA's size. The
 label is $VOLUME_NAME in record 3.
 
-Not changed, ERROR_ACCESS_DENIED:
-- encrypted files;
-- a file whose $DATA, or a directory whose index, lies outside the base
-  record (files with an attribute list, which are rare);
-- deleting one of several hard links whose names lie in extension records;
-- growing an MFT that has an attribute list. With 64 more records at a
-  time, it fragments slowly.
+A file's base record and its extension records are loaded, changed in
+memory and written together (`filerec.rs`):
+- An attribute that grows stays in its record if it fits. If not, it goes
+  to another of the file's records with room, or to a new one.
+- A runlist too long for one record is split into extents over several.
+- The attribute list is then built anew, sorted by type, name and first
+  VCN. It is resident while it fits in the base record, else in clusters.
+  If the base record has no room even for that, its largest attributes
+  move out ($STANDARD_INFORMATION never, an index root last).
+- Once everything fits in the base record again with 64 bytes to spare, it
+  moves back there, the extension records are freed and the list goes.
 
-A file whose runlist outgrows its record gives ERROR_DISK_FULL: rs2 does
-not move attributes out into extension records. Quotas ($Quota) and the
+Extension records are written before the base record that names them, and
+freed after it.
+
+Encrypted files are not changed (ERROR_ACCESS_DENIED). The MFT's own
+runlist may go on in extension records it already has, but gets no new
+ones: an MFT fragmented beyond that (well over a hundred pieces) cannot grow, and
+creating a file then gives ERROR_DISK_FULL. Quotas ($Quota) and the
 change journal ($UsnJrnl) are not updated; Windows tolerates both, as it
 does after ntfs-3g.
 
 ## Tests
 
-`cargo test -p ntfs` (12 tests) reads `testdata/linux.img.gz`, a 16 MB
+`cargo test -p ntfs` (16 tests) reads `testdata/linux.img.gz`, a 16 MB
 volume ntfs-3g made in an Alpine Linux VM (`testdata/mklinux.sh`): long,
 Unicode and hidden names with their DOS names, nested directories, a
 directory of 150 long names (index blocks), fragmented files, a sparse
@@ -256,10 +265,13 @@ ends with a check of the whole volume: every cluster the records use is
 set in $Bitmap and every set bit is used; every record in use is set in
 the MFT bitmap; and every directory's B-tree is checked for key order,
 leaves all at one depth, file references whose sequence numbers match,
-and files that carry the name.
+and files that carry the name. An attribute list must name every
+attribute of the file's records exactly once, in order, and every
+extension record in use must be in its file's list. A Win32 name must
+have its DOS name.
 - Write: a new file growing out of its record in odd-sized pieces, a write
   past the end, an overwrite of ntfs-3g's data, cutting and growing, a
-  write into a sparse hole, and a compressed file refused.
+  write into a sparse hole.
 - Many files: 600 files with long names in a new directory and 100 more
   in an existing one. This splits nodes over several levels and grows the
   MFT. Then every other file is deleted (deletes from inner nodes rebuild
@@ -273,6 +285,15 @@ and files that carry the name.
   grown again, all checked against a model. New files in the compressed
   directory, both compressible and random data (stored as it is). Then an
   LZNT1 round trip on text, noise, mixed data, runs and zeros.
+- Attribute lists:
+  - the file with 21 hard links is written, cut, grown and renamed, then
+    its names are deleted one by one until the list is gone;
+  - a file written one cluster at a time in turn with another (1000 runs,
+    its $DATA in 4 extents) and a compressed one get 400 random writes and
+    size changes against a model;
+  - a file and a directory get 80 named streams each, so that their lists
+    go into clusters, and the directory then 200 files;
+  - the disk fills up while runlists spill.
 - Dirty flag: the volume stays dirty until `mark_clean`, and another
   mount of it in between stays read-only.
 
@@ -281,6 +302,8 @@ every image, `ntfsfix -n` and `ntfsresize -i -f` (its consistency check
 and cluster accounting) find nothing wrong. Both ntfs-3g and the kernel's
 ntfs3 driver list and read everything back with the same contents: the
 600-file tree, md5s of the written files, attributes, EAs and the label.
+ntfs-3g also writes into and deletes the files rs2 made, the fragmented
+and the many-streamed ones included, and the volumes stay consistent.
 Windows CHKDSK has not been run on rs2's images.
 
 In QEMU, a REXX script on the NTFS disk runs the following, logging to a
@@ -299,8 +322,15 @@ A second run does the same in the compressed directory: CACHETEST MODEL
 and XCOPY of the 107 EXEs, all compressed. ntfs-3g and ntfs3 both
 decompress them to the same bytes as the originals.
 
-From Linux afterwards, the volume is clean (flags 0) and consistent, and
-reads back the same.
+A third run uses three of the unit tests' images, whose files have
+attribute lists: CACHETEST MODEL in the directory whose list is in
+clusters (3000 rounds, no failures), then REXX CHAROUT into and past the
+end of the file in 4 extents and into the fragmented compressed file,
+COPY, SysPutEA, REN, and DEL of 10 of the hard links. The contents match
+what the same changes give on the host.
+
+From Linux after each run, the volumes are clean (flags 0) and
+consistent, and read back the same.
 
 Reading in QEMU (`cargo xtask run --virtio-disk ntfs.img`): DIR (no DOS
 names or metafiles), TYPE, COPY of the compressed and the fragmented file
@@ -308,7 +338,8 @@ to C: and COMP with no differences, VOL.
 
 ## Limits
 
-See "Writing" for what is not changed. Names translate through code page 850: a character it lacks
-(say `€`) shows as `_`, and the file cannot be opened by that name.
+See "Writing" for what is not changed. Names translate through code page
+850: a character it lacks (say `€`) shows as `_`, and the file cannot be
+opened by that name.
 Named streams are not shown. Reparse points (symbolic links, junctions,
 deduplicated files) are not followed.

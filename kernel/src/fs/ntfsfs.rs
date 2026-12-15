@@ -12,8 +12,7 @@
 //! the reason is printed at mount. The first change marks the volume
 //! dirty; DosShutdown marks it clean. Compressed files are written
 //! compressed (LZNT1), and new files in a compressed directory are
-//! compressed. Files whose attributes fill several MFT records are read
-//! but not changed (ERROR_ACCESS_DENIED).
+//! compressed.
 
 use alloc::collections::BTreeMap;
 use alloc::sync::{Arc, Weak};

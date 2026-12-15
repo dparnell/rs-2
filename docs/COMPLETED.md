@@ -366,6 +366,12 @@ What is already done, by milestone. What is still to do is in
   compressed, as they are, or sparse), and new files in compressed
   directories compressed; ntfs-3g and ntfs3 decompress them to the same
   bytes; CACHETEST MODEL in a compressed directory in QEMU
+- done: NTFS files with attribute lists changed: attributes and long
+  runlists spill into extension records and move back when they fit, so
+  very fragmented files and files with many hard links can be written;
+  checked with ntfs-3g (which also changes and deletes them) and ntfs3
+- fixed: ntfs-3g could not delete files rs2 made with names that are not
+  8.3 (Win32 names without a DOS name; now POSIX ones)
 - done: host folders as drives
   ([formats/host-folders.md](formats/host-folders.md)): virtio-9p
   (9P2000.L, `crates/ninep`, `cargo xtask run --virtfs DIR`) and virtio-fs
