@@ -1708,7 +1708,8 @@ after whatever it ran last.
 messages; `W32EXC=2` prints the most frequent return addresses on the
 stack when a stack overflows (recursion). `W32FILE=1` logs every
 CreateFile that fails, every GetFileAttributes and every
-CreateDirectory, with the path and result, and every
+CreateDirectory, with the path and result (CreateFile when it
+succeeds too, with the handle), and every
 GetPrivateProfileString (file, section, key and what it gave). The 16-bit setup's process is
 ISSET_SE (`apitrace=ISSET`).
 

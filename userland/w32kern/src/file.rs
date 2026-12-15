@@ -162,7 +162,11 @@ pub unsafe extern "stdcall" fn CreateFileA(name: *const u8, access: u32, share: 
     // OPEN_ALWAYS and CREATE_ALWAYS say whether the file was there.
     let existed = action == 1 || action == 3;
     set_error(if existed && (disposition == OPEN_ALWAYS || disposition == CREATE_ALWAYS) { err::ALREADY_EXISTS } else { 0 });
-    handles::add(Obj::File { hf })
+    let h = handles::add(Obj::File { hf });
+    if file_trace() {
+        crate::trace(alloc::format!("w32: CreateFile {} (access {access:#x}, disposition {disposition}) -> {h:#x}", core::str::from_utf8(n).unwrap_or("?")).as_bytes());
+    }
+    h
 }
 
 #[unsafe(no_mangle)]
