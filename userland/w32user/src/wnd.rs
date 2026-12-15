@@ -2109,6 +2109,7 @@ pub fn destroy_window(h: u16) -> bool {
         crate::hook::call(crate::hook::WH_CBT, crate::hook::HCBT_DESTROYWND, h as u32, 0);
     }
     crate::caret::window_gone(h);
+    crate::clip::window_going(h);
     // The window hears WM_DESTROY before its children (PM's destruction
     // tells them; a frame's client hears nothing from PM), WM_NCDESTROY
     // after them.
@@ -2782,6 +2783,8 @@ fn translate_pm(w_hwnd: u16, q: &QMsg) -> Option<(u16, u32, u32)> {
         m if crate::kern::host().is_none() && crate::dde::is_w16x(m) => crate::dde::incoming(m, q.mp1, q.mp2, Some(q.time)),
         // A PM program's DDE server.
         m if crate::kern::host().is_none() && crate::dde::is_pm_dde(m) => crate::dde::from_pm(m, q.mp1, q.mp2, q.time),
+        // The clipboard's (WIN16 translates its own).
+        m if crate::kern::host().is_none() && crate::clip::is_message(m) => crate::clip::translate(m, q.mp1),
         _ => return crate::kern::translate(w_hwnd, q),
     })
 }

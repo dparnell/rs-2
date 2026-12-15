@@ -570,6 +570,51 @@ unsafe fn common_prefix<T: Ch>(a: *const T, b: *const T, out: *mut T) -> i32 {
 }
 both!(PathCommonPrefixA, PathCommonPrefixW, fn(a: In, b: In, out: Out) -> i32 = common_prefix);
 
+/// PathRelativePathTo: `to` as seen from the directory `from` (or the
+/// one its file is in): "..\\" for each level up, then the rest.
+unsafe fn relative_to<T: Ch>(out: *mut T, from: *const T, from_attr: u32, to: *const T, _to_attr: u32) -> i32 {
+    if out.is_null() || from.is_null() || to.is_null() {
+        return 0;
+    }
+    let (from, to) = unsafe { (slice(from), slice(to)) };
+    const DIRECTORY: u32 = 0x10;
+    // (The separator before a file's name goes with it.)
+    let mut end = if from_attr & DIRECTORY != 0 { from.len() } else { name_start(from) };
+    while end > 0 && is_sep(from[end - 1]) {
+        end -= 1;
+    }
+    let dir: Vec<&[T]> = from[..end].split(|&c| is_sep(c)).collect();
+    let there: Vec<&[T]> = to.split(|&c| is_sep(c)).collect();
+    let low = |c: T| if (0x41..=0x5a).contains(&c.code()) { c.code() + 32 } else { c.code() };
+    let same = dir.iter().zip(&there).take_while(|(a, b)| a.len() == b.len() && a.iter().zip(b.iter()).all(|(&x, &y)| low(x) == low(y))).count();
+    if same == 0 {
+        unsafe { *out = T::of(0) };
+        return 0;
+    }
+    let mut v: Vec<T> = Vec::new();
+    let up = dir.len() - same;
+    if up == 0 {
+        v.extend([T::of(b'.')]);
+    }
+    for i in 0..up {
+        if i > 0 {
+            v.push(T::of(b'\\'));
+        }
+        v.extend([T::of(b'.'), T::of(b'.')]);
+    }
+    for p in &there[same..] {
+        v.push(T::of(b'\\'));
+        v.extend_from_slice(p);
+    }
+    if v.len() >= MAX_PATH {
+        unsafe { *out = T::of(0) };
+        return 0;
+    }
+    unsafe { put(&v, out, MAX_PATH) };
+    1
+}
+both!(PathRelativePathToA, PathRelativePathToW, fn(out: Out, from: In, fa: U32, to: In, ta: U32) -> i32 = relative_to);
+
 /// PathIsURL: a scheme (two or more letters, digits, `+`, `-` or `.`,
 /// starting with a letter) and a colon.
 unsafe fn is_url<T: Ch>(p: *const T) -> i32 {

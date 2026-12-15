@@ -65,6 +65,12 @@ pub extern "stdcall" fn OpenThreadToken(_thread: u32, _access: u32, _self: i32, 
     fail(err::NO_TOKEN, FALSE)
 }
 
+/// SetThreadToken: one user, so every token is the thread's already.
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn SetThreadToken(_thread: u32, _token: u32) -> i32 {
+    TRUE
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn DuplicateToken(_token: u32, _level: u32, h: *mut u32) -> i32 {
     unsafe { OpenProcessToken(0, 0, h) }

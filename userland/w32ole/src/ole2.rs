@@ -681,8 +681,20 @@ pub unsafe extern "stdcall" fn ReleaseStgMedium(m: *mut u32) {
             }
             // TYMED_FILE: the name.
             2 if unk == 0 && h != 0 => CoTaskMemFree(h as *mut u8),
-            // TYMED_GDI, TYMED_MFPICT, TYMED_ENHMF
-            16 | 32 | 64 if unk == 0 && h != 0 => {
+            // TYMED_MFPICT: METAFILEPICT's metafile, then itself.
+            32 if unk == 0 && h != 0 => {
+                let p = GlobalLock(h) as *const u32;
+                if !p.is_null() {
+                    let f = gdi_free(32);
+                    if f != 0 && GlobalSize(h) >= 16 {
+                        crate::invoke::call_stdcall(f, &[*p.add(3)]);
+                    }
+                    GlobalUnlock(h);
+                }
+                GlobalFree(h);
+            }
+            // TYMED_GDI, TYMED_ENHMF
+            16 | 64 if unk == 0 && h != 0 => {
                 let f = gdi_free(tymed);
                 if f != 0 {
                     crate::invoke::call_stdcall(f, &[h]);
@@ -705,7 +717,7 @@ fn gdi_free(tymed: u32) -> u32 {
     }
     let name = match tymed {
         16 => c"DeleteObject",
-        32 => return 0,
+        32 => c"DeleteMetaFile",
         _ => c"DeleteEnhMetaFile",
     };
     unsafe { GetProcAddress(h, name.as_ptr() as *const u8) }

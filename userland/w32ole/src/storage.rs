@@ -67,6 +67,8 @@ unsafe extern "stdcall" {
     fn GetFileSize(h: u32, hi: *mut u32) -> u32;
     #[link_name = "W32KERN.CloseHandle"]
     fn CloseHandle(h: u32) -> i32;
+    #[link_name = "W32KERN.GetFileAttributesW"]
+    fn GetFileAttributesW(name: *const u16) -> u32;
     #[link_name = "W32KERN.DeleteFileW"]
     fn DeleteFileW(name: *const u16) -> i32;
     #[link_name = "W32KERN.GetTempPathW"]
@@ -1462,6 +1464,12 @@ pub unsafe extern "stdcall" fn WriteClassStm(stm: u32, clsid: *const u8) -> u32 
     }
     let mut done = 0u32;
     unsafe { call_method(stm, 4, &[clsid as u32, 16, &mut done as *mut u32 as u32]) }
+}
+
+/// Is `name` (with its NUL) a file?
+pub fn file_exists(name: &[u16]) -> bool {
+    let a = unsafe { GetFileAttributesW(name.as_ptr()) };
+    a != u32::MAX && a & 0x10 == 0
 }
 
 /// GetClassFile(name, pclsid): a compound file's class, else the class

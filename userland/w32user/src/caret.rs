@@ -1,9 +1,5 @@
 //! The caret (CreateCaret, SetCaretPos, ShowCaret...) on PM's text
-//! cursor of the window's client, and the clipboard (OpenClipboard,
-//! SetClipboardData...) on PM's: CF_TEXT is PM's CF_TEXT, given to PM in
-//! giveable shared memory and read back into a global block.
-
-use alloc::vec::Vec;
+//! cursor of the window's client.
 
 use crate::pm::*;
 use crate::wnd::{self as user, wnd};
@@ -78,45 +74,5 @@ pub fn hide_for_paint(_h: u16) {}
 pub fn window_gone(h: u16) {
     if CARET.get().as_ref().is_some_and(|c| c.hwnd == h) {
         destroy();
-    }
-}
-
-// ---- The clipboard ----
-
-
-/// Text on the clipboard (CF_TEXT).
-pub fn clip_text() -> Option<Vec<u8>> {
-    let hab = crate::hab();
-    let opened = unsafe { WinOpenClipbrd(hab) } != 0;
-    let p = unsafe { WinQueryClipbrdData(hab, 1) } as *const u8;
-    let r = if p.is_null() { None } else { Some(unsafe { crate::cstr(p) }.to_vec()) };
-    if opened {
-        unsafe { WinCloseClipbrd(hab) };
-    }
-    r
-}
-
-/// Put text on the clipboard (replacing what is there).
-pub fn set_clip_text(t: &[u8]) -> bool {
-    let hab = crate::hab();
-    if unsafe { WinOpenClipbrd(hab) } == 0 {
-        return false;
-    }
-    unsafe { WinEmptyClipbrd(hab) };
-    let ok = give_text(t);
-    unsafe { WinCloseClipbrd(hab) };
-    ok
-}
-
-fn give_text(t: &[u8]) -> bool {
-    let mut p: *mut u8 = core::ptr::null_mut();
-    if unsafe { os2::DosAllocSharedMem(&mut p, core::ptr::null(), t.len() as u32 + 1, os2::PAG_READ | os2::PAG_WRITE | os2::PAG_COMMIT | os2::OBJ_GIVEABLE) } != 0 {
-        return false;
-    }
-    unsafe {
-        core::ptr::copy_nonoverlapping(t.as_ptr(), p, t.len());
-        *p.add(t.len()) = 0;
-        // CFI_POINTER
-        WinSetClipbrdData(crate::hab(), p as u32, 1, 0x0400) != 0
     }
 }

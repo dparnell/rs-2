@@ -126,14 +126,17 @@ fn empty() {
 }
 
 /// Store an item (the clipboard must be open or the caller is rendering
-/// a delayed format).
+/// a delayed format). A format that is there keeps its place: programs
+/// take the first one they know (the owner offers its best first).
 pub fn put(fmt: u32, info: u32, data: Data) {
     let c = clip();
+    let new = Item { fmt, info, data };
     if let Some(i) = c.items.iter().position(|x| x.fmt == fmt) {
-        let old = c.items.remove(i);
+        let old = core::mem::replace(&mut c.items[i], new);
         release(old);
+    } else {
+        c.items.push(new);
     }
-    clip().items.push(Item { fmt, info, data });
     clip().changed = true;
 }
 

@@ -43,6 +43,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 mod bitmap;
 mod caret;
+mod clip;
 mod comdlg;
 mod cptab;
 mod ctl;

@@ -105,3 +105,5 @@ SHRegGetValueA stdcall 24
 SHRegGetValueW stdcall 24
 SHSetValueA stdcall 24
 SHSetValueW stdcall 24
+PathRelativePathToA stdcall 20
+PathRelativePathToW stdcall 20

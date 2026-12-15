@@ -470,12 +470,12 @@ fn copy(h: u16) {
     let (lo, hi) = e.sel();
     if lo < hi {
         let t = e.text[lo..hi].to_vec();
-        caret::set_clip_text(&t);
+        crate::clip::set_text(&t);
     }
 }
 
 fn paste(h: u16) {
-    if let Some(t) = caret::clip_text() {
+    if let Some(t) = crate::clip::text() {
         replace_sel(h, &t, true);
     }
 }

@@ -330,6 +330,18 @@ unsafe extern "C" {
     pub fn WinSetClipbrdData(hab: u32, data: u32, fmt: u32, info: u32) -> u32;
     #[link_name = "PMWIN.806"]
     pub fn WinQueryClipbrdData(hab: u32, fmt: u32) -> u32;
+    #[link_name = "PMWIN.739"]
+    pub fn WinEnumClipbrdFmts(hab: u32, fmt: u32) -> u32;
+    #[link_name = "PMWIN.855"]
+    pub fn WinSetClipbrdOwner(hab: u32, h: u32) -> u32;
+    #[link_name = "PMWIN.808"]
+    pub fn WinQueryClipbrdOwner(hab: u32) -> u32;
+    #[link_name = "PMWIN.856"]
+    pub fn WinSetClipbrdViewer(hab: u32, h: u32) -> u32;
+    #[link_name = "PMWIN.809"]
+    pub fn WinQueryClipbrdViewer(hab: u32) -> u32;
+    #[link_name = "PMWIN.9034"]
+    pub fn Rs2QueryClipbrdSeq() -> u32;
     #[link_name = "PMWIN.807"]
     pub fn WinQueryClipbrdFmtInfo(hab: u32, fmt: u32, info: *mut u32) -> u32;
     #[link_name = "PMWIN.752"]

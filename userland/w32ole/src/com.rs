@@ -642,12 +642,39 @@ pub unsafe extern "stdcall" fn CLSIDFromProgID(s: *const u16, out: *mut Guid) ->
     }
 }
 
+/// ProgIDFromCLSID: HKCR\CLSID\{...}\ProgID.
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn ProgIDFromCLSID(_g: *const Guid, out: *mut *mut u16) -> u32 {
-    if !out.is_null() {
-        unsafe { *out = core::ptr::null_mut() };
+pub unsafe extern "stdcall" fn ProgIDFromCLSID(g: *const Guid, out: *mut *mut u16) -> u32 {
+    if g.is_null() || out.is_null() {
+        return E_INVALIDARG;
     }
-    REGDB_E_CLASSNOTREG
+    unsafe { *out = core::ptr::null_mut() };
+    let mut k: alloc::vec::Vec<u16> = "CLSID\\".encode_utf16().collect();
+    k.extend_from_slice(&guid_string(unsafe { &*g }));
+    k.extend("\\ProgID".encode_utf16());
+    let Some(v) = class_value(&k) else { return REGDB_E_CLASSNOTREG };
+    let p = CoTaskMemAlloc(v.len() as u32 * 2) as *mut u16;
+    if p.is_null() {
+        return crate::E_OUTOFMEMORY;
+    }
+    unsafe {
+        core::ptr::copy_nonoverlapping(v.as_ptr(), p, v.len());
+        *out = p;
+    }
+    S_OK
+}
+
+/// CoTreatAsClass(old, new): HKCR\CLSID\{old}\TreatAs (CLSID_NULL or
+/// the class itself: none).
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn CoTreatAsClass(old: *const Guid, new: *const Guid) -> u32 {
+    if old.is_null() || new.is_null() {
+        return E_INVALIDARG;
+    }
+    let (o, n) = unsafe { (*old, *new) };
+    let k = alloc::string::String::from_utf16_lossy(&guid_string(&o));
+    let v = if n == o { alloc::vec::Vec::new() } else { guid_string(&n).to_vec() };
+    if crate::typelib::reg_set(&alloc::format!("CLSID\\{k}\\TreatAs"), "", &v) { S_OK } else { 0x8004_0151 }
 }
 
 #[unsafe(no_mangle)]

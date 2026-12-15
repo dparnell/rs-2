@@ -2,7 +2,8 @@
 //! locale here: text.rs's locale_info): GetDateFormat, GetTimeFormat, and
 //! the Gregorian calendar's information (GetCalendarInfo,
 //! EnumCalendarInfo). Delphi's SysUtils imports them all; DateTimePicker
-//! style controls and C runtimes format with them.
+//! style controls and C runtimes format with them. Numbers and amounts
+//! of money are formatted here too (GetNumberFormat, GetCurrencyFormat).
 //!
 //! Pictures as Windows takes them: `d dd ddd dddd`, `M MM MMM MMMM`,
 //! `y yy yyyy`, `g gg` (the era), `h hh H HH m mm s ss t tt`, text in
@@ -254,6 +255,239 @@ pub unsafe extern "stdcall" fn GetTimeFormatA(_lcid: u32, flags: u32, time: *con
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn GetTimeFormatW(_lcid: u32, flags: u32, time: *const SystemTime, pic: *const u16, buf: *mut u16, size: i32) -> i32 {
     unsafe { give_w(time_text(flags, time, pic_w(pic)), buf, size) }
+}
+
+// ---- Numbers ----
+
+/// NUMBERFMT, and what CURRENCYFMT has more.
+struct NumFmt {
+    digits: u32,
+    leading_zero: bool,
+    grouping: u32,
+    decimal: Vec<u8>,
+    thousand: Vec<u8>,
+    negative: u32,
+    positive: u32,
+    symbol: Vec<u8>,
+}
+
+/// The locale's (US English), or the program's at `p`.
+unsafe fn num_fmt(p: *const u32, currency: bool, wide: bool) -> NumFmt {
+    if p.is_null() {
+        return NumFmt {
+            digits: 2,
+            leading_zero: true,
+            grouping: 3,
+            decimal: b".".to_vec(),
+            thousand: b",".to_vec(),
+            negative: !currency as u32,
+            positive: 0,
+            symbol: b"$".to_vec(),
+        };
+    }
+    let w = |i: usize| unsafe { p.add(i).read_unaligned() };
+    let s = |i: usize| if wide { pic_w(w(i) as *const u16) } else { pic_a(w(i) as *const u8) }.unwrap_or_default();
+    NumFmt {
+        digits: w(0),
+        leading_zero: w(1) != 0,
+        grouping: w(2),
+        decimal: s(3),
+        thousand: s(4),
+        negative: w(5),
+        positive: if currency { w(6) } else { 0 },
+        symbol: if currency { s(7) } else { Vec::new() },
+    }
+}
+
+/// A number's text ("-1234.567") with the format's digits (rounded) and
+/// separators, without its sign; and whether it is below zero.
+fn number(v: &[u8], f: &NumFmt) -> Option<(bool, Vec<u8>)> {
+    let (neg, v) = match v.strip_prefix(b"-") {
+        Some(r) => (true, r),
+        None => (false, v),
+    };
+    let dot = v.iter().position(|&c| c == b'.').unwrap_or(v.len());
+    let (int, frac) = (&v[..dot], v.get(dot + 1..).unwrap_or(b""));
+    if int.is_empty() && frac.is_empty() || !int.iter().chain(frac).all(u8::is_ascii_digit) {
+        return None;
+    }
+    let n = f.digits as usize;
+    let mut d: Vec<u8> = int.iter().copied().skip_while(|&c| c == b'0').collect();
+    let int_len = d.len();
+    d.extend((0..n).map(|i| frac.get(i).copied().unwrap_or(b'0')));
+    let mut int_len = int_len;
+    if frac.get(n).is_some_and(|&c| c >= b'5') {
+        let mut i = d.len();
+        loop {
+            if i == 0 {
+                d.insert(0, b'1');
+                int_len += 1;
+                break;
+            }
+            i -= 1;
+            if d[i] != b'9' {
+                d[i] += 1;
+                break;
+            }
+            d[i] = b'0';
+        }
+    }
+    // Groups: 3 is 3;0 (repeated); 32 is 3;2;0; 30 is 3 once.
+    let mut sizes: Vec<usize> = Vec::new();
+    let mut g = f.grouping;
+    while g != 0 {
+        sizes.insert(0, (g % 10) as usize);
+        g /= 10;
+    }
+    let repeat = sizes.last() != Some(&0);
+    if !repeat {
+        sizes.pop();
+    }
+    let mut cuts = Vec::new();
+    let (mut at, mut k) = (int_len, 0);
+    while let Some(&s) = sizes.get(k).or(if repeat { sizes.last() } else { None }) {
+        if s == 0 || at <= s {
+            break;
+        }
+        at -= s;
+        cuts.push(at);
+        k += 1;
+    }
+    let mut out = Vec::new();
+    if int_len == 0 && (f.leading_zero || n == 0) {
+        out.push(b'0');
+    }
+    for (i, &c) in d[..int_len].iter().enumerate() {
+        if cuts.contains(&i) {
+            out.extend_from_slice(&f.thousand);
+        }
+        out.push(c);
+    }
+    if n > 0 {
+        out.extend_from_slice(&f.decimal);
+        out.extend_from_slice(&d[int_len..]);
+    }
+    Some((neg && d.iter().any(|&c| c != b'0'), out))
+}
+
+/// `pattern`: n the number, $ the symbol, the rest as it is.
+fn fill(pattern: &str, n: &[u8], symbol: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for c in pattern.bytes() {
+        match c {
+            b'n' => out.extend_from_slice(n),
+            b'$' => out.extend_from_slice(symbol),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+const NUMBER_NEGATIVE: [&str; 5] = ["(n)", "-n", "- n", "n-", "n -"];
+const MONEY_POSITIVE: [&str; 4] = ["$n", "n$", "$ n", "n $"];
+const MONEY_NEGATIVE: [&str; 16] = [
+    "($n)", "-$n", "$-n", "$n-", "(n$)", "-n$", "n-$", "n$-", "-n $", "-$ n", "n $-", "$ n-", "$ -n", "n- $", "($ n)", "(n $)",
+];
+
+/// LOCALE_NOUSEROVERRIDE is the one flag; not with a format.
+unsafe fn number_text(flags: u32, v: Option<Vec<u8>>, f: *const u32, currency: bool, wide: bool) -> Result<Vec<u8>, u32> {
+    if !f.is_null() && flags != 0 {
+        return Err(err::INVALID_FLAGS);
+    }
+    let f = unsafe { num_fmt(f, currency, wide) };
+    if f.digits > 99 {
+        return Err(err::INVALID_PARAMETER);
+    }
+    let (neg, n) = v.and_then(|v| number(&v, &f)).ok_or(err::INVALID_PARAMETER)?;
+    let pat = match (currency, neg) {
+        (false, false) => Some("n"),
+        (false, true) => NUMBER_NEGATIVE.get(f.negative as usize).copied(),
+        (true, false) => MONEY_POSITIVE.get(f.positive as usize).copied(),
+        (true, true) => MONEY_NEGATIVE.get(f.negative as usize).copied(),
+    };
+    Ok(fill(pat.ok_or(err::INVALID_PARAMETER)?, &n, &f.symbol))
+}
+
+/// GetNumberFormat(lcid, flags, value, NUMBERFMT, buffer, size)
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn GetNumberFormatA(_lcid: u32, flags: u32, v: *const u8, f: *const u32, buf: *mut u8, size: i32) -> i32 {
+    unsafe { give_a(number_text(flags, pic_a(v), f, false, false), buf, size) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn GetNumberFormatW(_lcid: u32, flags: u32, v: *const u16, f: *const u32, buf: *mut u16, size: i32) -> i32 {
+    unsafe { give_w(number_text(flags, pic_w(v), f, false, true), buf, size) }
+}
+
+/// GetCurrencyFormat(lcid, flags, value, CURRENCYFMT, buffer, size)
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn GetCurrencyFormatA(_lcid: u32, flags: u32, v: *const u8, f: *const u32, buf: *mut u8, size: i32) -> i32 {
+    unsafe { give_a(number_text(flags, pic_a(v), f, true, false), buf, size) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn GetCurrencyFormatW(_lcid: u32, flags: u32, v: *const u16, f: *const u32, buf: *mut u16, size: i32) -> i32 {
+    unsafe { give_w(number_text(flags, pic_w(v), f, true, true), buf, size) }
+}
+
+// ---- The locale's pictures ----
+
+/// The pictures Windows lists for US English.
+const SHORT_DATES: [&[u8]; 7] = [b"M/d/yyyy", b"M/d/yy", b"MM/dd/yy", b"MM/dd/yyyy", b"yy/MM/dd", b"yyyy-MM-dd", b"dd-MMM-yy"];
+const LONG_DATES: [&[u8]; 4] = [b"dddd, MMMM dd, yyyy", b"MMMM dd, yyyy", b"dddd, dd MMMM, yyyy", b"dd MMMM, yyyy"];
+const YEAR_MONTHS: [&[u8]; 1] = [b"MMMM, yyyy"];
+const TIMES: [&[u8]; 4] = [b"h:mm:ss tt", b"hh:mm:ss tt", b"H:mm:ss", b"HH:mm:ss"];
+
+/// Call `f` with each picture until it answers FALSE.
+fn each(f: usize, list: &[&[u8]], wide: bool) -> i32 {
+    if f == 0 {
+        return fail(err::INVALID_PARAMETER, FALSE);
+    }
+    for s in list {
+        let mut z = s.to_vec();
+        z.push(0);
+        let w = to_wide(&z);
+        let p = if wide { w.as_ptr() as u32 } else { z.as_ptr() as u32 };
+        let f: unsafe extern "stdcall" fn(u32) -> i32 = unsafe { core::mem::transmute(f) };
+        if unsafe { f(p) } == 0 {
+            break;
+        }
+    }
+    TRUE
+}
+
+fn dates(flags: u32) -> &'static [&'static [u8]] {
+    match flags & (DATE_SHORTDATE | DATE_LONGDATE | DATE_YEARMONTH) {
+        DATE_LONGDATE => &LONG_DATES,
+        DATE_YEARMONTH => &YEAR_MONTHS,
+        _ => &SHORT_DATES,
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn EnumDateFormatsA(f: usize, _lcid: u32, flags: u32) -> i32 {
+    each(f, dates(flags), false)
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn EnumDateFormatsW(f: usize, _lcid: u32, flags: u32) -> i32 {
+    each(f, dates(flags), true)
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn EnumTimeFormatsA(f: usize, _lcid: u32, _flags: u32) -> i32 {
+    each(f, &TIMES, false)
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn EnumTimeFormatsW(f: usize, _lcid: u32, _flags: u32) -> i32 {
+    each(f, &TIMES, true)
+}
+
+/// ConvertDefaultLocale: the neutral and default ones are US English.
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn ConvertDefaultLocale(lcid: u32) -> u32 {
+    if matches!(lcid, 0 | 0x400 | 0x800 | 0x9) { 0x409 } else { lcid }
 }
 
 /// SetThreadLocale: the one locale there is.

@@ -41,6 +41,7 @@ extern crate os2;
 mod bstr;
 mod com;
 mod create;
+mod dataobj;
 mod oledate;
 mod errinfo;
 mod font;

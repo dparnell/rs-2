@@ -1643,44 +1643,6 @@ pub extern "stdcall" fn DeregisterShellHookWindow(h: u32) -> i32 {
     (wnd::wnd(hw(h)).is_some()) as i32
 }
 
-/// SetClipboardViewer's window (SetClipboardViewer keeps it).
-pub static VIEWER: crate::Global<u32> = crate::Global::new(0);
-
-#[unsafe(no_mangle)]
-pub extern "stdcall" fn GetClipboardViewer() -> u32 {
-    *VIEWER.get()
-}
-
-/// GetUpdatedClipboardFormats(formats, n, &count): those on the
-/// clipboard.
-#[unsafe(no_mangle)]
-pub extern "stdcall" fn GetUpdatedClipboardFormats(p: u32, n: u32, out: u32) -> i32 {
-    if out == 0 {
-        return fail(87, 0);
-    }
-    let opened = u32_::OpenClipboard(0) != 0;
-    let mut v = Vec::new();
-    let mut f = 0;
-    loop {
-        f = u32_::EnumClipboardFormats(f);
-        if f == 0 {
-            break;
-        }
-        v.push(f);
-    }
-    if opened {
-        u32_::CloseClipboard();
-    }
-    wr(out, 0, v.len() as u32);
-    if (v.len() as u32) > n || (p == 0 && !v.is_empty()) {
-        return fail(122, 0);
-    }
-    for (i, f) in v.iter().enumerate() {
-        wr(p, 4 * i as u32, *f);
-    }
-    1
-}
-
 /// Packed DDE lParams: (low, high) by handle.
 static DDE: crate::Global<Vec<Option<(u32, u32)>>> = crate::Global::new(Vec::new());
 const DDE_BASE: u32 = 0x00e9_0001;

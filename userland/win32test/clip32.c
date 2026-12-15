@@ -1,0 +1,528 @@
+/* CLIP32: tests of rs2's Win32 clipboard (W32USER's clip.rs), OLE's on it
+ * (W32OLE's dataobj.rs), item and composite monikers and display names,
+ * and the locale's number formats (docs/WIN32.md). It starts itself as
+ * "clip32 child" to read the clipboard from another process. Each failed
+ * check prints a line, then "clip32 done: N failure(s) in M checks".
+ * Built with MinGW-w64 (build.sh).
+ */
+#define COBJMACROS
+#include <windows.h>
+#include <ole2.h>
+#include <shlwapi.h>
+#include <stdio.h>
+#include <string.h>
+
+static int failures, checks;
+static UINT cf_own, cf_embed;
+static HWND wnd;
+static int rendered, destroyed, all;
+
+static void say(const char *s)
+{
+    printf("%s\n", s);
+    OutputDebugStringA(s);
+}
+
+static void checkv(const char *what, int ok, long v)
+{
+    char b[256];
+    checks++;
+    if (!ok) {
+        failures++;
+        snprintf(b, sizeof b, "clip32: FAILED %s (%ld, error %lu)", what, v, GetLastError());
+        say(b);
+    }
+}
+#define check(what, ok) checkv(what, ok, 0)
+
+static HGLOBAL block(const void *p, size_t n)
+{
+    HGLOBAL g = GlobalAlloc(GMEM_MOVEABLE | GMEM_DDESHARE, n);
+    memcpy(GlobalLock(g), p, n);
+    GlobalUnlock(g);
+    return g;
+}
+
+static int holds(HGLOBAL g, const void *p, size_t n)
+{
+    int r;
+    if (!g || GlobalSize(g) < n)
+        return 0;
+    r = memcmp(GlobalLock(g), p, n) == 0;
+    GlobalUnlock(g);
+    return r;
+}
+
+static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l)
+{
+    switch (m) {
+    case WM_RENDERFORMAT:
+        rendered++;
+        if (w == cf_own)
+            SetClipboardData(cf_own, block("late", 5));
+        if (w == CF_UNICODETEXT)
+            SetClipboardData(CF_UNICODETEXT, block(L"wide\x263a", 12));
+        return 0;
+    case WM_RENDERALLFORMATS:
+        all++;
+        if (OpenClipboard(h)) {
+            SetClipboardData(cf_own, block("last", 5));
+            CloseClipboard();
+        }
+        return 0;
+    case WM_DESTROYCLIPBOARD:
+        destroyed++;
+        return 0;
+    }
+    return DefWindowProcA(h, m, w, l);
+}
+
+/* Run "clip32 child WHAT", answering messages until it ends: its code. */
+static DWORD child(const char *what)
+{
+    char cmd[300];
+    STARTUPINFOA si = { sizeof si };
+    PROCESS_INFORMATION pi;
+    DWORD code = 99;
+    MSG m;
+    GetModuleFileNameA(0, cmd, 250);
+    strcat(cmd, " child ");
+    strcat(cmd, what);
+    if (!CreateProcessA(0, cmd, 0, 0, FALSE, 0, 0, 0, &si, &pi))
+        return 98;
+    while (MsgWaitForMultipleObjects(1, &pi.hProcess, FALSE, 30000, QS_ALLINPUT) == WAIT_OBJECT_0 + 1)
+        while (PeekMessageA(&m, 0, 0, 0, PM_REMOVE))
+            DispatchMessageA(&m);
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hProcess);
+    CloseHandle(pi.hThread);
+    return code;
+}
+
+/* ---- A data object: text, an own format, and a storage ---- */
+
+static long refs = 1;
+
+static HRESULT STDMETHODCALLTYPE d_qi(IDataObject *t, REFIID iid, void **o)
+{
+    if (IsEqualGUID(iid, &IID_IUnknown) || IsEqualGUID(iid, &IID_IDataObject)) {
+        refs++;
+        *o = t;
+        return S_OK;
+    }
+    *o = 0;
+    return E_NOINTERFACE;
+}
+static ULONG STDMETHODCALLTYPE d_add(IDataObject *t) { return ++refs; }
+static ULONG STDMETHODCALLTYPE d_rel(IDataObject *t) { return --refs; }
+static HRESULT STDMETHODCALLTYPE d_get(IDataObject *t, FORMATETC *f, STGMEDIUM *m)
+{
+    memset(m, 0, sizeof *m);
+    if (f->cfFormat == CF_TEXT && f->tymed & TYMED_HGLOBAL) {
+        m->tymed = TYMED_HGLOBAL;
+        m->hGlobal = block("object", 7);
+        return S_OK;
+    }
+    if (f->cfFormat == cf_own && f->tymed & TYMED_ISTREAM) {
+        m->tymed = TYMED_ISTREAM;
+        CreateStreamOnHGlobal(0, TRUE, &m->pstm);
+        IStream_Write(m->pstm, "stream", 6, 0);
+        return S_OK;
+    }
+    return DV_E_FORMATETC;
+}
+static HRESULT STDMETHODCALLTYPE d_here(IDataObject *t, FORMATETC *f, STGMEDIUM *m)
+{
+    IStream *s;
+    if (f->cfFormat != cf_embed || m->tymed != TYMED_ISTORAGE)
+        return DV_E_FORMATETC;
+    if (IStorage_CreateStream(m->pstg, L"Contents", STGM_CREATE | STGM_READWRITE | STGM_SHARE_EXCLUSIVE, 0, 0, &s) != S_OK)
+        return E_FAIL;
+    IStream_Write(s, "embedded", 8, 0);
+    IStream_Release(s);
+    return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE d_query(IDataObject *t, FORMATETC *f)
+{
+    return f->cfFormat == CF_TEXT || f->cfFormat == cf_own || f->cfFormat == cf_embed ? S_OK : DV_E_FORMATETC;
+}
+static HRESULT STDMETHODCALLTYPE d_canon(IDataObject *t, FORMATETC *f, FORMATETC *o) { return E_NOTIMPL; }
+static HRESULT STDMETHODCALLTYPE d_set(IDataObject *t, FORMATETC *f, STGMEDIUM *m, BOOL r) { return E_NOTIMPL; }
+
+static int at;
+static HRESULT STDMETHODCALLTYPE e_qi(IEnumFORMATETC *t, REFIID iid, void **o) { *o = t; return S_OK; }
+static ULONG STDMETHODCALLTYPE e_ref(IEnumFORMATETC *t) { return 1; }
+static HRESULT STDMETHODCALLTYPE e_next(IEnumFORMATETC *t, ULONG n, FORMATETC *f, ULONG *got)
+{
+    static const DWORD ty[3] = { TYMED_ISTORAGE, TYMED_ISTREAM, TYMED_HGLOBAL };
+    if (got)
+        *got = 0;
+    if (at >= 3)
+        return S_FALSE;
+    f->cfFormat = at == 0 ? cf_embed : at == 1 ? cf_own : CF_TEXT;
+    f->ptd = 0;
+    f->dwAspect = DVASPECT_CONTENT;
+    f->lindex = -1;
+    f->tymed = ty[at++];
+    if (got)
+        *got = 1;
+    return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE e_skip(IEnumFORMATETC *t, ULONG n) { at += n; return S_OK; }
+static HRESULT STDMETHODCALLTYPE e_reset(IEnumFORMATETC *t) { at = 0; return S_OK; }
+static HRESULT STDMETHODCALLTYPE e_clone(IEnumFORMATETC *t, IEnumFORMATETC **o) { return E_NOTIMPL; }
+static IEnumFORMATETCVtbl evt = { e_qi, e_ref, e_ref, e_next, e_skip, e_reset, e_clone };
+static IEnumFORMATETC en = { &evt };
+static HRESULT STDMETHODCALLTYPE d_enum(IDataObject *t, DWORD dir, IEnumFORMATETC **o)
+{
+    at = 0;
+    *o = &en;
+    return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE d_adv(IDataObject *t, FORMATETC *f, DWORD a, IAdviseSink *s, DWORD *c) { return OLE_E_ADVISENOTSUPPORTED; }
+static HRESULT STDMETHODCALLTYPE d_unadv(IDataObject *t, DWORD c) { return OLE_E_ADVISENOTSUPPORTED; }
+static HRESULT STDMETHODCALLTYPE d_enadv(IDataObject *t, IEnumSTATDATA **o) { return OLE_E_ADVISENOTSUPPORTED; }
+static IDataObjectVtbl dvt = { d_qi, d_add, d_rel, d_get, d_here, d_query, d_canon, d_set, d_enum, d_adv, d_unadv, d_enadv };
+static IDataObject obj = { &dvt };
+
+static int storage_has(IStorage *stg)
+{
+    IStream *s;
+    char b[16] = { 0 };
+    ULONG n = 0;
+    if (IStorage_OpenStream(stg, L"Contents", 0, STGM_READ | STGM_SHARE_EXCLUSIVE, 0, &s) != S_OK)
+        return 0;
+    IStream_Read(s, b, 15, &n);
+    IStream_Release(s);
+    return n == 8 && !strcmp(b, "embedded");
+}
+
+/* OleGetClipboard's object gives what the test's data object had. */
+static int read_ole(void)
+{
+    IDataObject *d;
+    IEnumFORMATETC *e;
+    FORMATETC f = { CF_TEXT, 0, DVASPECT_CONTENT, -1, TYMED_HGLOBAL };
+    STGMEDIUM m;
+    int bad = 0, n = 0;
+    if (OleGetClipboard(&d) != S_OK)
+        return 100;
+    if (IDataObject_GetData(d, &f, &m) != S_OK || !holds(m.hGlobal, "object", 7))
+        bad |= 1;
+    else
+        ReleaseStgMedium(&m);
+    f.cfFormat = cf_own;
+    f.tymed = TYMED_ISTREAM;
+    if (IDataObject_GetData(d, &f, &m) != S_OK || m.tymed != TYMED_ISTREAM)
+        bad |= 2;
+    else
+        ReleaseStgMedium(&m);
+    f.cfFormat = cf_embed;
+    f.tymed = TYMED_ISTORAGE;
+    if (IDataObject_QueryGetData(d, &f) != S_OK)
+        bad |= 4;
+    memset(&m, 0, sizeof m);
+    m.tymed = TYMED_ISTORAGE;
+    StgCreateDocfile(0, STGM_CREATE | STGM_READWRITE | STGM_SHARE_EXCLUSIVE | STGM_DELETEONRELEASE, 0, &m.pstg);
+    if (IDataObject_GetDataHere(d, &f, &m) != S_OK || !storage_has(m.pstg))
+        bad |= 8;
+    IStorage_Release(m.pstg);
+    f.cfFormat = CF_DIB;
+    f.tymed = TYMED_HGLOBAL;
+    if (IDataObject_GetData(d, &f, &m) == S_OK)
+        bad |= 16;
+    if (IDataObject_EnumFormatEtc(d, DATADIR_GET, &e) == S_OK) {
+        while (IEnumFORMATETC_Next(e, 1, &f, 0) == S_OK)
+            n++;
+        IEnumFORMATETC_Release(e);
+    }
+    if (n < 3)
+        bad |= 32;
+    if (OleQueryCreateFromData(d) != S_OK)
+        bad |= 64;
+    IDataObject_Release(d);
+    return bad;
+}
+
+static int in_child(const char *what)
+{
+    int r = 0;
+    if (!strcmp(what, "ole")) {
+        OleInitialize(0);
+        return read_ole();
+    }
+    if (!OpenClipboard(0))
+        return 50;
+    if (!strcmp(what, "late")) {
+        if (!holds(GetClipboardData(cf_own), "late", 5))
+            r |= 1;
+        if (!holds(GetClipboardData(CF_TEXT), "wide?", 6))
+            r |= 2;
+        if (!holds(GetClipboardData(CF_UNICODETEXT), L"wide\x263a", 12))
+            r |= 4;
+        if (!GetClipboardOwner())
+            r |= 8;
+    } else if (!strcmp(what, "last")) {
+        if (!holds(GetClipboardData(cf_own), "last", 5))
+            r |= 1;
+    } else if (!strcmp(what, "pictures")) {
+        HBITMAP b = GetClipboardData(CF_BITMAP);
+        HENHMETAFILE e = GetClipboardData(CF_ENHMETAFILE);
+        BITMAP bm;
+        HDC dc = CreateCompatibleDC(0);
+        if (!b || !GetObject(b, sizeof bm, &bm) || bm.bmWidth != 5 || bm.bmHeight != 3)
+            r |= 1;
+        SelectObject(dc, b);
+        if (GetPixel(dc, 1, 0) != RGB(255, 0, 0) || GetPixel(dc, 1, 2) != RGB(0, 0, 255))
+            r |= 2;
+        DeleteDC(dc);
+        if (!e || !GetEnhMetaFileHeader(e, 0, 0))
+            r |= 4;
+        if (!IsClipboardFormatAvailable(CF_METAFILEPICT) || !GetClipboardData(CF_METAFILEPICT))
+            r |= 8;
+        if (!GetClipboardData(CF_DIB))
+            r |= 16;
+    }
+    CloseClipboard();
+    return r;
+}
+
+static void clipboard(void)
+{
+    char b[64];
+    HGLOBAL g;
+    UINT f, n, first;
+    UINT pri[2];
+    WCHAR w[8];
+    DWORD seq;
+
+    check("SetClipboardData needs it open", !SetClipboardData(CF_TEXT, block("x", 2)));
+    check("OpenClipboard", OpenClipboard(wnd));
+    check("open again, another window", !OpenClipboard(GetDesktopWindow()));
+    check("EmptyClipboard", EmptyClipboard());
+    check("empty: no formats", CountClipboardFormats() == 0);
+    check("owner", GetClipboardOwner() == wnd);
+    g = block("one\0two", 8);
+    check("own format", SetClipboardData(cf_own, g) == g);
+    check("text", SetClipboardData(CF_TEXT, block("caf\xe9", 5)) != 0);
+    check("same handle back", GetClipboardData(cf_own) == g);
+    MultiByteToWideChar(CP_ACP, 0, "caf\xe9", 5, w, 5);
+    check("CF_UNICODETEXT of text", holds(GetClipboardData(CF_UNICODETEXT), w, 10));
+    check("CF_OEMTEXT of text", GetClipboardData(CF_OEMTEXT) != 0);
+    first = EnumClipboardFormats(0);
+    check("the first format set is the first", first == cf_own);
+    for (f = 0, n = 0; (f = EnumClipboardFormats(f)) != 0;)
+        n++;
+    checkv("formats: own and three texts", n == 4 && CountClipboardFormats() == 4, n);
+    CloseClipboard();
+    check("GetClipboardData needs it open", !GetClipboardData(CF_TEXT));
+    OpenClipboard(0);
+    g = GetClipboardData(cf_own);
+    check("own format's size and bytes", holds(g, "one\0two", 8) && GlobalSize(g) == 8);
+    check("text back", holds(GetClipboardData(CF_TEXT), "caf\xe9", 5));
+    CloseClipboard();
+    check("format name", GetClipboardFormatNameA(cf_own, b, sizeof b) == 10 && !strcmp(b, "CLIP32 own"));
+    check("no name for CF_TEXT", !GetClipboardFormatNameA(CF_TEXT, b, sizeof b));
+    pri[0] = CF_DIB;
+    pri[1] = CF_TEXT;
+    check("priority", GetPriorityClipboardFormat(pri, 2) == CF_TEXT);
+    check("priority: none", GetPriorityClipboardFormat(pri, 1) == -1);
+
+    /* Delayed rendering, in this process and for another one. */
+    seq = GetClipboardSequenceNumber();
+    destroyed = rendered = 0;
+    OpenClipboard(wnd);
+    EmptyClipboard();
+    check("WM_DESTROYCLIPBOARD", destroyed == 1);
+    SetClipboardData(cf_own, 0);
+    SetClipboardData(CF_UNICODETEXT, 0);
+    CloseClipboard();
+    check("sequence number", GetClipboardSequenceNumber() != seq);
+    check("offered formats are there", IsClipboardFormatAvailable(cf_own) && IsClipboardFormatAvailable(CF_TEXT) && rendered == 0);
+    checkv("another process reads them", (n = child("late")) == 0, n);
+    checkv("rendered once each", rendered == 2, rendered);
+
+    /* A window that goes renders what it still owes. */
+    OpenClipboard(wnd);
+    EmptyClipboard();
+    SetClipboardData(cf_own, 0);
+    CloseClipboard();
+    DestroyWindow(wnd);
+    check("WM_RENDERALLFORMATS", all == 1);
+    checkv("the data outlives its window", (n = child("last")) == 0, n);
+    wnd = CreateWindowA("Clip32", "", WS_OVERLAPPEDWINDOW, 0, 0, 10, 10, 0, 0, 0, 0);
+}
+
+static void pictures(void)
+{
+    HDC s = GetDC(0), dc = CreateCompatibleDC(s), m;
+    HBITMAP b = CreateCompatibleBitmap(s, 5, 3);
+    HGDIOBJ old = SelectObject(dc, b);
+    RECT r = { 0, 0, 5, 1 }, blue = { 0, 1, 5, 3 }, fr = { 0, 0, 1000, 1000 };
+    HBRUSH br = CreateSolidBrush(RGB(255, 0, 0)), bb = CreateSolidBrush(RGB(0, 0, 255));
+    DWORD n;
+    FillRect(dc, &r, br);
+    FillRect(dc, &blue, bb);
+    SelectObject(dc, old);
+    m = CreateEnhMetaFileA(0, 0, &fr, 0);
+    Rectangle(m, 0, 0, 20, 20);
+    OpenClipboard(wnd);
+    EmptyClipboard();
+    check("CF_BITMAP", SetClipboardData(CF_BITMAP, b) != 0);
+    check("CF_ENHMETAFILE", SetClipboardData(CF_ENHMETAFILE, CloseEnhMetaFile(m)) != 0);
+    CloseClipboard();
+    checkv("another process reads the pictures", (n = child("pictures")) == 0, n);
+    DeleteDC(dc);
+    ReleaseDC(0, s);
+    DeleteObject(br);
+    DeleteObject(bb);
+}
+
+static void ole(void)
+{
+    DWORD n;
+    MSG m;
+    checkv("OleSetClipboard", (n = OleSetClipboard(&obj)) == S_OK, n);
+    check("it keeps the object", refs == 2);
+    check("OleIsCurrentClipboard", OleIsCurrentClipboard(&obj) == S_OK);
+    checkv("OleGetClipboard here", (n = read_ole()) == 0, n);
+    checkv("OleGetClipboard in another process", (n = child("ole")) == 0, n);
+    checkv("OleFlushClipboard", (n = OleFlushClipboard()) == S_OK, n);
+    checkv("the object is let go", refs == 1, refs);
+    check("not current any more", OleIsCurrentClipboard(&obj) == S_FALSE);
+    checkv("the flushed data here", (n = read_ole()) == 0, n);
+    checkv("the flushed data in another process", (n = child("ole")) == 0, n);
+    OleSetClipboard(&obj);
+    OpenClipboard(wnd);
+    EmptyClipboard();
+    CloseClipboard();
+    while (PeekMessageA(&m, 0, 0, 0, PM_REMOVE))
+        DispatchMessageA(&m);
+    checkv("emptied by a program: the object is let go", refs == 1, refs);
+    OleSetClipboard(0);
+    check("OleSetClipboard(NULL) empties it", CountClipboardFormats() == 0);
+}
+
+static int name_is(IMoniker *m, const WCHAR *w)
+{
+    IBindCtx *bc;
+    LPOLESTR s = 0;
+    int r;
+    CreateBindCtx(0, &bc);
+    IMoniker_GetDisplayName(m, bc, 0, &s);
+    IBindCtx_Release(bc);
+    r = s && !wcsicmp(s, w);
+    CoTaskMemFree(s);
+    return r;
+}
+
+static void monikers(void)
+{
+    IMoniker *f, *i, *c = 0, *p = 0;
+    IBindCtx *bc;
+    ULONG eaten = 0;
+    DWORD sys = 0;
+    HRESULT r;
+    HANDLE h;
+    CLSID id;
+    check("CreateItemMoniker", CreateItemMoniker(L"!", L"part", &i) == S_OK && name_is(i, L"!part"));
+    check("it is an item moniker", IMoniker_IsSystemMoniker(i, &sys) == S_OK && sys == MKSYS_ITEMMONIKER);
+    CreateFileMoniker(L"C:\\no.doc", &f);
+    check("CreateGenericComposite", CreateGenericComposite(f, i, &c) == S_OK && name_is(c, L"C:\\no.doc!part"));
+    check("a composite's class", IMoniker_GetClassID(c, &id) == S_OK && id.Data1 == 0x309);
+    IMoniker_Release(c);
+    check("ComposeWith", IMoniker_ComposeWith(f, i, FALSE, &c) == S_OK && name_is(c, L"C:\\no.doc!part"));
+    IMoniker_Release(c);
+    IMoniker_Release(i);
+    IMoniker_Release(f);
+    h = CreateFileA("C:\\CLIP32.TMP", GENERIC_WRITE, 0, 0, CREATE_ALWAYS, 0, 0);
+    CloseHandle(h);
+    CreateBindCtx(0, &bc);
+    r = MkParseDisplayName(bc, L"C:\\CLIP32.TMP!a!b", &eaten, &p);
+    checkv("MkParseDisplayName", r == S_OK && eaten == 17 && name_is(p, L"C:\\CLIP32.TMP!a!b"), r);
+    if (p)
+        IMoniker_Release(p);
+    r = MkParseDisplayName(bc, L"C:\\nothing.here", &eaten, &p);
+    checkv("MkParseDisplayName: no such file", r != S_OK && !p, r);
+    IBindCtx_Release(bc);
+    DeleteFileA("C:\\CLIP32.TMP");
+}
+
+static void number(const char *v, const NUMBERFMTA *f, const char *want)
+{
+    char b[80] = "";
+    GetNumberFormatA(LOCALE_USER_DEFAULT, 0, v, f, b, sizeof b);
+    if (strcmp(b, want)) {
+        strcat(b, " for ");
+        strcat(b, want);
+    }
+    check(b, !strcmp(b, want));
+}
+
+static void money(const char *v, const CURRENCYFMTA *f, const char *want)
+{
+    char b[80] = "";
+    GetCurrencyFormatA(LOCALE_USER_DEFAULT, 0, v, f, b, sizeof b);
+    if (strcmp(b, want)) {
+        strcat(b, " for ");
+        strcat(b, want);
+    }
+    check(b, !strcmp(b, want));
+}
+
+static int pics;
+static BOOL CALLBACK pic(LPSTR s) { pics++; return TRUE; }
+
+static void numbers(void)
+{
+    NUMBERFMTA f = { 3, 0, 32, ".", ",", 0 }, g = { 0, 1, 30, ".", "'", 3 };
+    CURRENCYFMTA c = { 2, 1, 3, ",", ".", 8, 3, "kr" };
+    WCHAR w[40] = { 0 };
+    char b[MAX_PATH];
+    number("1234567.891", 0, "1,234,567.89");
+    number("-1234.5", 0, "-1,234.50");
+    number("999.995", 0, "1,000.00");
+    number("0.004", 0, "0.00");
+    number("-0.001", 0, "0.00");
+    number("-12345678.5", &f, "(1,23,45,678.500)");
+    number("0.5", &f, ".500");
+    number("-1234567", &g, "1234'567-");
+    money("1234.5", 0, "$1,234.50");
+    money("-1234.5", 0, "($1,234.50)");
+    money("1234.5", &c, "1.234,50 kr");
+    money("-1234.5", &c, "-1.234,50 kr");
+    check("a bad number", !GetNumberFormatA(LOCALE_USER_DEFAULT, 0, "12a", 0, b, sizeof b) && GetLastError() == ERROR_INVALID_PARAMETER);
+    check("size asked", GetNumberFormatA(LOCALE_USER_DEFAULT, 0, "1", 0, 0, 0) == 5);
+    check("GetNumberFormatW", GetNumberFormatW(LOCALE_USER_DEFAULT, 0, L"1234", 0, w, 40) == 9 && !wcscmp(w, L"1,234.00"));
+    check("EnumTimeFormatsA", EnumTimeFormatsA(pic, LOCALE_USER_DEFAULT, 0) && pics >= 2);
+    pics = 0;
+    check("EnumDateFormatsA", EnumDateFormatsA(pic, LOCALE_USER_DEFAULT, DATE_LONGDATE) && pics >= 2);
+    check("ConvertDefaultLocale", ConvertDefaultLocale(LOCALE_USER_DEFAULT) == 0x409);
+    check("PathRelativePathToA", PathRelativePathToA(b, "C:\\a\\b\\c", FILE_ATTRIBUTE_DIRECTORY, "C:\\a\\x\\f.txt", 0) && !strcmp(b, "..\\..\\x\\f.txt"));
+    check("PathRelativePathToA: below", PathRelativePathToA(b, "C:\\a\\me.mdb", 0, "c:\\A\\p\\f.gif", 0) && !strcmp(b, ".\\p\\f.gif"));
+    check("PathRelativePathToA: another drive", !PathRelativePathToA(b, "C:\\a", FILE_ATTRIBUTE_DIRECTORY, "D:\\a", 0));
+}
+
+int main(int argc, char **argv)
+{
+    char b[80];
+    WNDCLASSA wc = { 0 };
+    cf_own = RegisterClipboardFormatA("CLIP32 own");
+    cf_embed = RegisterClipboardFormatA("Embed Source");
+    if (argc > 2 && !strcmp(argv[1], "child"))
+        return in_child(argv[2]);
+    OleInitialize(0);
+    wc.lpfnWndProc = proc;
+    wc.lpszClassName = "Clip32";
+    RegisterClassA(&wc);
+    wnd = CreateWindowA("Clip32", "", WS_OVERLAPPEDWINDOW, 0, 0, 10, 10, 0, 0, 0, 0);
+    clipboard();
+    pictures();
+    ole();
+    monikers();
+    numbers();
+    OleUninitialize();
+    snprintf(b, sizeof b, "clip32 done: %d failure(s) in %d checks", failures, checks);
+    say(b);
+    return failures;
+}

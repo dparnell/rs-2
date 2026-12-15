@@ -1,6 +1,7 @@
-//! The running object table, file monikers and bind contexts: what a
-//! program registers its open documents with (Excel registers each
-//! workbook under a file moniker when it starts) and finds them by.
+//! The running object table, file, item and composite monikers, display
+//! names (MkParseDisplayName) and bind contexts: what a program registers
+//! its open documents with (Excel registers each workbook under a file
+//! moniker when it starts) and finds them by.
 //!
 //! The table is the process's own: a document registered in another
 //! process is not found. Monikers are matched by their display names,
@@ -18,7 +19,12 @@ const IID_IPERSIST: Guid = Guid::ole(0x0000_010c);
 const IID_IPERSISTSTREAM: Guid = Guid::ole(0x0000_0109);
 const IID_IBINDCTX: Guid = Guid::ole(0x0000_000e);
 const IID_IENUMMONIKER: Guid = Guid::ole(0x0000_0102);
+const IID_IPERSISTFILE: Guid = Guid::ole(0x0000_010b);
+const IID_IOLEITEMCONTAINER: Guid = Guid::ole(0x0000_011c);
+const IID_IPARSEDISPLAYNAME: Guid = Guid::ole(0x0000_011a);
 const CLSID_FILEMONIKER: Guid = Guid::ole(0x0000_0303);
+const CLSID_ITEMMONIKER: Guid = Guid::ole(0x0000_0304);
+const CLSID_COMPOSITEMONIKER: Guid = Guid::ole(0x0000_0309);
 
 const MK_E_UNAVAILABLE: u32 = 0x8004_01e3;
 const MK_E_NOOBJECT: u32 = 0x8004_01e5;
@@ -28,7 +34,11 @@ const MK_E_NEEDGENERIC: u32 = 0x8004_01e2;
 const MK_S_REDUCED_TO_SELF: u32 = 0x0004_01e2;
 /// IMoniker's slots (after IUnknown, IPersist and IPersistStream).
 const SLOT_GETDISPLAYNAME: usize = 20;
+const MKSYS_GENERICCOMPOSITE: u32 = 1;
 const MKSYS_FILEMONIKER: u32 = 2;
+const MKSYS_ITEMMONIKER: u32 = 4;
+const MK_E_SYNTAX: u32 = 0x8004_01e4;
+const MK_E_INTERMEDIATEINTERFACENOTSUPPORTED: u32 = 0x8004_01e7;
 
 unsafe fn out(p: *mut u32, v: u32) -> u32 {
     if p.is_null() {
@@ -372,17 +382,63 @@ thunk!(__en_clone, en_clone, 2);
 
 static ENUM_VTBL: Vtbl<7> = Vtbl([__en_query, __en_addref, __en_release, __en_next, __en_skip, __en_reset, __en_clone]);
 
-// ---- File monikers ----
+// ---- File, item and composite monikers ----
+
+enum Kind {
+    File,
+    /// An item of what is left of it: its delimiter's length in `path`.
+    Item(usize),
+    /// Monikers (references), left to right.
+    Composite(Vec<u32>),
+}
 
 #[repr(C)]
 struct FileMk {
     vtbl: *const u32,
     refs: u32,
+    /// The display name: a file's path, an item's delimiter and name.
     path: Vec<u16>,
+    kind: Kind,
+}
+
+fn new_kind(path: Vec<u16>, kind: Kind) -> u32 {
+    Box::into_raw(Box::new(FileMk { vtbl: FILE_VTBL.ptr(), refs: 1, path, kind })) as u32
 }
 
 fn new_file(path: Vec<u16>) -> u32 {
-    Box::into_raw(Box::new(FileMk { vtbl: FILE_VTBL.ptr(), refs: 1, path })) as u32
+    new_kind(path, Kind::File)
+}
+
+/// A moniker's display name as it gives it.
+fn name_of(mk: u32) -> Vec<u16> {
+    let bc = new_bind_ctx();
+    let mut name = 0u32;
+    let r = unsafe { call_method(mk, SLOT_GETDISPLAYNAME, &[bc, 0, &mut name as *mut u32 as u32]) };
+    release(bc);
+    if r != S_OK || name == 0 {
+        return Vec::new();
+    }
+    let s = unsafe { wstr(name as *const u16) };
+    crate::com::CoTaskMemFree(name as *mut u8);
+    s
+}
+
+/// `a` then `b` (a new moniker; the parts of ours taken apart).
+fn compose(a: u32, b: u32) -> u32 {
+    let mut parts = Vec::new();
+    for m in [a, b] {
+        let mine = unsafe { *(m as *const *const u32) } == FILE_VTBL.ptr();
+        match if mine { Some(&unsafe { &*(m as *const FileMk) }.kind) } else { None } {
+            Some(Kind::Composite(v)) => parts.extend_from_slice(v),
+            _ => parts.push(m),
+        }
+    }
+    let mut path = Vec::new();
+    for &m in &parts {
+        add_ref(m);
+        path.extend(name_of(m));
+    }
+    new_kind(path, Kind::Composite(parts))
 }
 
 unsafe extern "stdcall" fn fm_query(this: *mut FileMk, iid: *const Guid, o: *mut u32) -> u32 {
@@ -404,17 +460,28 @@ unsafe extern "stdcall" fn fm_release(this: *mut FileMk) -> u32 {
         (*this).refs -= 1;
         let n = (*this).refs;
         if n == 0 {
-            drop(Box::from_raw(this));
+            let m = Box::from_raw(this);
+            if let Kind::Composite(v) = &m.kind {
+                for &p in v {
+                    release(p);
+                }
+            }
         }
         n
     }
 }
 
-unsafe extern "stdcall" fn fm_class(_this: u32, o: *mut Guid) -> u32 {
+unsafe extern "stdcall" fn fm_class(this: &mut FileMk, o: *mut Guid) -> u32 {
     if o.is_null() {
         return E_POINTER;
     }
-    unsafe { *o = CLSID_FILEMONIKER };
+    unsafe {
+        *o = match this.kind {
+            Kind::File => CLSID_FILEMONIKER,
+            Kind::Item(_) => CLSID_ITEMMONIKER,
+            Kind::Composite(_) => CLSID_COMPOSITEMONIKER,
+        }
+    };
     S_OK
 }
 
@@ -438,16 +505,76 @@ unsafe extern "stdcall" fn fm_size(this: &mut FileMk, o: *mut u64) -> u32 {
     S_OK
 }
 
-/// BindToObject: the object registered as running under this name.
-unsafe extern "stdcall" fn fm_bind(this: u32, _bc: u32, _left: u32, iid: *const Guid, o: *mut u32) -> u32 {
+/// BindToObject: the object registered as running under this name; else
+/// a file's, loaded by its class (IPersistFile), an item's from what is
+/// left of it (IOleItemContainer), a composite's from its parts.
+unsafe extern "stdcall" fn fm_bind(this: u32, bc: u32, left: u32, iid: *const Guid, o: *mut u32) -> u32 {
     if o.is_null() || iid.is_null() {
         return E_POINTER;
     }
     unsafe { *o = 0 };
-    match find(this, |e| e.unk) {
-        Some(unk) => unsafe { call_method(unk, 0, &[iid as u32, o as u32]) },
-        None => MK_E_NOOBJECT,
+    if let Some(unk) = find(this, |e| e.unk) {
+        return unsafe { call_method(unk, 0, &[iid as u32, o as u32]) };
     }
+    let m = unsafe { &*(this as *const FileMk) };
+    match &m.kind {
+        Kind::File => {
+            let mut z = m.path.clone();
+            z.push(0);
+            let mut clsid = IID_IUNKNOWN;
+            let r = unsafe { crate::storage::GetClassFile(z.as_ptr(), &mut clsid as *mut Guid as *mut u8) };
+            if r != S_OK {
+                return r;
+            }
+            let mut pf = 0u32;
+            // CLSCTX_SERVER
+            let r = unsafe { crate::com::CoCreateInstance(&clsid, 0, 5, &IID_IPERSISTFILE, &mut pf) };
+            if r != S_OK {
+                return r;
+            }
+            // Load(name, STGM_READWRITE | STGM_SHARE_DENY_NONE)
+            let mut r = unsafe { call_method(pf, 5, &[z.as_ptr() as u32, 0x42]) };
+            if r & 0x8000_0000 == 0 {
+                r = unsafe { call_method(pf, 0, &[iid as u32, o as u32]) };
+            }
+            release(pf);
+            r
+        }
+        Kind::Item(d) => {
+            if left == 0 {
+                return E_INVALIDARG;
+            }
+            let mut c = 0u32;
+            let r = unsafe { call_method(left, 8, &[bc, 0, &IID_IOLEITEMCONTAINER as *const Guid as u32, &mut c as *mut u32 as u32]) };
+            if r != S_OK {
+                return if r == E_NOINTERFACE { MK_E_INTERMEDIATEINTERFACENOTSUPPORTED } else { r };
+            }
+            let mut z = m.path[*d..].to_vec();
+            z.push(0);
+            // GetObject(item, BINDSPEED_INDEFINITE, bc, iid, ppv)
+            let r = unsafe { call_method(c, 6, &[z.as_ptr() as u32, 1, bc, iid as u32, o as u32]) };
+            release(c);
+            r
+        }
+        Kind::Composite(v) => {
+            let Some((&last, rest)) = v.split_last() else { return MK_E_NOOBJECT };
+            let mut to_left = 0;
+            for &p in rest {
+                let n = if to_left == 0 { new_join(&[p]) } else { compose(to_left, p) };
+                release(to_left);
+                to_left = n;
+            }
+            let r = unsafe { call_method(last, 8, &[bc, to_left, iid as u32, o as u32]) };
+            release(to_left);
+            r
+        }
+    }
+}
+
+/// One moniker alone is itself.
+fn new_join(v: &[u32]) -> u32 {
+    add_ref(v[0]);
+    v[0]
 }
 
 unsafe extern "stdcall" fn fm_bind_storage(_this: u32, _bc: u32, _left: u32, _iid: *const Guid, o: *mut u32) -> u32 {
@@ -467,12 +594,20 @@ unsafe extern "stdcall" fn fm_reduce(this: u32, _bc: u32, _how: u32, left: *mut 
     MK_S_REDUCED_TO_SELF
 }
 
-unsafe extern "stdcall" fn fm_compose(_this: u32, _right: u32, _only: u32, o: *mut u32) -> u32 {
+unsafe extern "stdcall" fn fm_compose(this: u32, right: u32, only: u32, o: *mut u32) -> u32 {
     if o.is_null() {
         return E_POINTER;
     }
     unsafe { *o = 0 };
-    MK_E_NEEDGENERIC
+    if only != 0 {
+        return MK_E_NEEDGENERIC;
+    }
+    add_ref(this);
+    let n = if right == 0 { this } else { compose(this, right) };
+    if right != 0 {
+        release(this);
+    }
+    unsafe { out(o, n) }
 }
 
 unsafe extern "stdcall" fn fm_enum(_this: u32, _fwd: u32, o: *mut u32) -> u32 {
@@ -546,8 +681,13 @@ unsafe extern "stdcall" fn fm_parse(_this: u32, _bc: u32, _left: u32, _name: u32
     E_NOTIMPL
 }
 
-unsafe extern "stdcall" fn fm_is_system(_this: u32, o: *mut u32) -> u32 {
-    unsafe { out(o, MKSYS_FILEMONIKER) }
+unsafe extern "stdcall" fn fm_is_system(this: &mut FileMk, o: *mut u32) -> u32 {
+    let k = match this.kind {
+        Kind::File => MKSYS_FILEMONIKER,
+        Kind::Item(_) => MKSYS_ITEMMONIKER,
+        Kind::Composite(_) => MKSYS_GENERICCOMPOSITE,
+    };
+    unsafe { out(o, k) }
 }
 
 thunk!(__fm_query, fm_query, 3);
@@ -615,6 +755,106 @@ pub unsafe extern "stdcall" fn CreateFileMoniker(path: *const u16, o: *mut u32) 
         crate::trace(format_args!("CreateFileMoniker {}", alloc::string::String::from_utf16_lossy(&p)));
     }
     unsafe { out(o, new_file(p)) }
+}
+
+/// CreateItemMoniker(delimiter, item, ppmk): its display name is both.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn CreateItemMoniker(delim: *const u16, item: *const u16, o: *mut u32) -> u32 {
+    if o.is_null() || item.is_null() {
+        return E_INVALIDARG;
+    }
+    let mut p = unsafe { wstr(delim) };
+    let d = p.len();
+    p.extend(unsafe { wstr(item) });
+    unsafe { out(o, new_kind(p, Kind::Item(d))) }
+}
+
+/// CreateGenericComposite(first, rest, ppmk)
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn CreateGenericComposite(a: u32, b: u32, o: *mut u32) -> u32 {
+    if o.is_null() {
+        return E_POINTER;
+    }
+    let n = match (a, b) {
+        (0, 0) => 0,
+        (a, 0) => new_join(&[a]),
+        (0, b) => new_join(&[b]),
+        _ => compose(a, b),
+    };
+    unsafe { out(o, n) }
+}
+
+/// BindMoniker(moniker, options, iid, ppv)
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn BindMoniker(mk: u32, _opts: u32, iid: *const Guid, o: *mut u32) -> u32 {
+    if mk == 0 || iid.is_null() || o.is_null() {
+        return E_INVALIDARG;
+    }
+    let bc = new_bind_ctx();
+    let r = unsafe { call_method(mk, 8, &[bc, 0, iid as u32, o as u32]) };
+    release(bc);
+    r
+}
+
+/// MkParseDisplayName(bc, name, &eaten, &moniker): "ProgID:..." is the
+/// class's to parse (IParseDisplayName); a file's path with "!item"s
+/// after it is a file moniker and item monikers.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn MkParseDisplayName(bc: u32, name: *const u16, eaten: *mut u32, o: *mut u32) -> u32 {
+    if name.is_null() || eaten.is_null() || o.is_null() {
+        return E_INVALIDARG;
+    }
+    unsafe {
+        *eaten = 0;
+        *o = 0;
+    }
+    let n = unsafe { wstr(name) };
+    if let Some(c) = n.iter().position(|&c| c == b':' as u16).filter(|&c| c > 1) {
+        let mut id = n[..c].to_vec();
+        id.push(0);
+        let mut clsid = IID_IUNKNOWN;
+        if unsafe { crate::com::CLSIDFromProgID(id.as_ptr(), &mut clsid) } == S_OK {
+            let mut p = 0u32;
+            let mut r = unsafe { crate::com::CoGetClassObject(&clsid, 5, 0, &IID_IPARSEDISPLAYNAME, &mut p) };
+            if r != S_OK {
+                r = unsafe { crate::com::CoCreateInstance(&clsid, 0, 5, &IID_IPARSEDISPLAYNAME, &mut p) };
+            }
+            if r != S_OK {
+                return r;
+            }
+            let r = unsafe { call_method(p, 3, &[bc, name as u32, eaten as u32, o as u32]) };
+            release(p);
+            return r;
+        }
+    }
+    // The longest part that is a file, or is registered as running.
+    let mut ends: Vec<usize> = (0..n.len()).filter(|&i| n[i] == b'!' as u16).collect();
+    ends.push(n.len());
+    for &e in ends.iter().rev() {
+        if e == 0 {
+            continue;
+        }
+        let f = new_file(n[..e].to_vec());
+        let mut z = n[..e].to_vec();
+        z.push(0);
+        if find(f, |_| ()).is_none() && !crate::storage::file_exists(&z) {
+            release(f);
+            continue;
+        }
+        let mut mk = f;
+        for item in n[e..].split(|&c| c == b'!' as u16).filter(|i| !i.is_empty()) {
+            let mut p = alloc::vec![b'!' as u16];
+            p.extend_from_slice(item);
+            let it = new_kind(p, Kind::Item(1));
+            let c = compose(mk, it);
+            release(mk);
+            release(it);
+            mk = c;
+        }
+        unsafe { *eaten = n.len() as u32 };
+        return unsafe { out(o, mk) };
+    }
+    MK_E_SYNTAX
 }
 
 // ---- Bind contexts ----
