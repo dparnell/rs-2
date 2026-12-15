@@ -29,12 +29,13 @@ pub const VT_I8: u16 = 20;
 pub const VT_UI8: u16 = 21;
 pub const VT_INT: u16 = 22;
 pub const VT_UINT: u16 = 23;
+pub const VT_RECORD: u16 = 36;
 pub const VT_ARRAY: u16 = 0x2000;
 pub const VT_BYREF: u16 = 0x4000;
 
-const DISP_E_BADVARTYPE: u32 = 0x8002_0008;
-const DISP_E_TYPEMISMATCH: u32 = 0x8002_0005;
-const DISP_E_OVERFLOW: u32 = 0x8002_000a;
+pub const DISP_E_BADVARTYPE: u32 = 0x8002_0008;
+pub const DISP_E_TYPEMISMATCH: u32 = 0x8002_0005;
+pub const DISP_E_OVERFLOW: u32 = 0x8002_000a;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -87,6 +88,17 @@ pub unsafe fn clear_value(vt: u16, p: *mut u8) {
             VT_VARIANT => {
                 VariantClear(p as *mut Variant);
             }
+            VT_RECORD => {
+                // (pvRecord, pRecInfo)
+                let [rec, info] = *(p as *const [u32; 2]);
+                if info != 0 {
+                    if rec != 0 {
+                        crate::call_method(info, 18, &[rec]);
+                    }
+                    release(info);
+                }
+                *(p as *mut [u32; 2]) = [0, 0];
+            }
             _ => {}
         }
     }
@@ -123,6 +135,19 @@ pub unsafe fn own_value(vt: u16, p: *mut u8) -> u32 {
                 let src = *(p as *const Variant);
                 (*(p as *mut Variant)).vt = VT_EMPTY;
                 return VariantCopy(p as *mut Variant, &src);
+            }
+            VT_RECORD => {
+                let [rec, info] = *(p as *const [u32; 2]);
+                if info != 0 && rec != 0 {
+                    let mut copy = 0u32;
+                    let r = crate::call_method(info, 17, &[rec, &mut copy as *mut u32 as u32]);
+                    if r != S_OK {
+                        *(p as *mut [u32; 2]) = [0, 0];
+                        return r;
+                    }
+                    *(p as *mut u32) = copy;
+                }
+                add_ref(info);
             }
             _ => {}
         }
@@ -168,7 +193,7 @@ pub unsafe extern "stdcall" fn VariantCopy(dst: *mut Variant, src: *const Varian
 
 /// The value a VT_BYREF variant points at, as a variant of its own
 /// (not owning it).
-unsafe fn deref(v: &Variant) -> Result<Variant, u32> {
+pub unsafe fn deref(v: &Variant) -> Result<Variant, u32> {
     if v.vt & VT_BYREF == 0 {
         return Ok(*v);
     }
@@ -179,6 +204,9 @@ unsafe fn deref(v: &Variant) -> Result<Variant, u32> {
     }
     if vt == VT_VARIANT {
         return Ok(unsafe { *(p as *const Variant) });
+    }
+    if vt == VT_DECIMAL {
+        return Ok(unsafe { dec_variant(p) });
     }
     let n = size_of(vt).ok_or(DISP_E_BADVARTYPE)?;
     let mut out = Variant { vt, r: [0; 3], val: 0 };
@@ -199,11 +227,12 @@ pub unsafe extern "stdcall" fn VariantCopyInd(dst: *mut Variant, src: *const Var
 }
 
 /// A value read from a variant, for conversions.
-enum Val {
+pub enum Val {
     Empty,
     Null,
     Int(i128),
     Float(f64),
+    Date(f64),
     Cy(i64),
     /// A DECIMAL: its signed 96-bit mantissa and scale (0..=28).
     Dec(i128, u8),
@@ -212,7 +241,7 @@ enum Val {
     Object(u32),
 }
 
-fn read(v: &Variant) -> Result<Val, u32> {
+pub fn read(v: &Variant) -> Result<Val, u32> {
     let x = v.val;
     Ok(match v.vt {
         VT_EMPTY => Val::Empty,
@@ -226,7 +255,8 @@ fn read(v: &Variant) -> Result<Val, u32> {
         VT_I8 => Val::Int(x as i64 as i128),
         VT_UI8 => Val::Int(x as i128),
         VT_R4 => Val::Float(f32::from_bits(x as u32) as f64),
-        VT_R8 | VT_DATE => Val::Float(f64::from_bits(x)),
+        VT_R8 => Val::Float(f64::from_bits(x)),
+        VT_DATE => Val::Date(f64::from_bits(x)),
         VT_CY => Val::Cy(x as i64),
         VT_DECIMAL => {
             let m = (((v.r[1] as u32 | (v.r[2] as u32) << 16) as i128) << 64) | x as i128;
@@ -244,12 +274,12 @@ fn read(v: &Variant) -> Result<Val, u32> {
 }
 
 /// Round half to even, as OLE's conversions to integers do.
-fn round_even(f: f64) -> f64 {
+pub fn round_even(f: f64) -> f64 {
     let r = round_away(f);
     if (f - trunc(f)).abs() == 0.5 && r % 2.0 != 0.0 { r - f.signum() } else { r }
 }
 
-fn trunc(f: f64) -> f64 {
+pub fn trunc(f: f64) -> f64 {
     if f.abs() >= 4503599627370496.0 { f } else { (f as i64) as f64 }
 }
 
@@ -262,29 +292,117 @@ fn ascii(s: &[u16]) -> Option<Vec<u8>> {
     s.iter().map(|&c| u8::try_from(c).ok()).collect()
 }
 
-/// A number from a string ("12", " -3.5 ", "1e3").
+/// A number from a string ("12", " -3.5 ", "1e3"; also as Visual Basic
+/// has it: "$1,234.50", "(5)", "5-", "&H1F", "&O17").
 fn parse(s: &[u16]) -> Option<Val> {
     let a = ascii(s)?;
     let t = core::str::from_utf8(&a).ok()?.trim();
-    if let Ok(i) = t.parse::<i128>() {
-        return Some(Val::Int(i));
+    if let Some(h) = t.strip_prefix("&H").or_else(|| t.strip_prefix("&h")) {
+        // (Four digits or fewer are an Integer, eight a Long: signed.)
+        let h = h.trim_end_matches('&');
+        let i = u32::from_str_radix(h, 16).ok()?;
+        return Some(Val::Int(if h.len() <= 4 { i as u16 as i16 as i128 } else { i as i32 as i128 }));
     }
-    t.parse::<f64>().ok().map(Val::Float)
+    if let Some(o) = t.strip_prefix("&O").or_else(|| t.strip_prefix("&o")) {
+        return Some(Val::Int(u32::from_str_radix(o, 8).ok()? as i32 as i128));
+    }
+    let (mut neg, mut t) = (false, t);
+    if let Some(i) = t.strip_prefix('(').and_then(|i| i.strip_suffix(')')) {
+        (neg, t) = (true, i.trim());
+    }
+    let mut d = alloc::string::String::new();
+    let mut money = false;
+    for (i, c) in t.char_indices() {
+        match c {
+            '0'..='9' | '.' => d.push(c),
+            'e' | 'E' if !d.is_empty() => d.push('e'),
+            '+' | '-' if d.ends_with('e') => d.push(c),
+            '+' | '-' if d.is_empty() && !neg => neg = c == '-',
+            '-' if !neg && i + 1 == t.len() => neg = true,
+            // Group separators: in the whole part, after a digit.
+            ',' if !d.is_empty() && !d.contains(['.', 'e']) => {}
+            '$' if !money => money = true,
+            ' ' if d.is_empty() => {}
+            _ => return None,
+        }
+    }
+    if !d.bytes().any(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    if let Ok(i) = d.parse::<i128>() {
+        return Some(Val::Int(if neg { -i } else { i }));
+    }
+    let f = d.parse::<f64>().ok()?;
+    Some(Val::Float(if neg { -f } else { f }))
 }
 
 fn wide(s: &str) -> Vec<u16> {
     s.bytes().map(|b| b as u16).collect()
 }
 
-fn to_string(v: &Val) -> Result<Vec<u16>, u32> {
+/// A floating-point number's text: up to `digits` digits ("%.15G"), as
+/// OLE makes it ("0.1", "1E+15", "1.5E-07").
+pub fn float_text(f: f64, digits: usize) -> alloc::string::String {
+    if f.is_nan() {
+        return if f.is_sign_negative() { "-1.#IND" } else { "1.#QNAN" }.into();
+    }
+    if f.is_infinite() {
+        return if f < 0.0 { "-1.#INF" } else { "1.#INF" }.into();
+    }
+    if f == 0.0 {
+        return "0".into();
+    }
+    let s = alloc::format!("{:.*e}", digits - 1, f.abs());
+    let (m, e) = s.split_once('e').unwrap_or((&s, "0"));
+    let e: i32 = e.parse().unwrap_or(0);
+    let mut d: alloc::string::String = m.chars().filter(|c| *c != '.').collect();
+    while d.len() > 1 && d.ends_with('0') {
+        d.pop();
+    }
+    let mut out = alloc::string::String::new();
+    if f < 0.0 {
+        out.push('-');
+    }
+    if e < -4 || e >= digits as i32 {
+        out.push_str(&d[..1]);
+        if d.len() > 1 {
+            out.push('.');
+            out.push_str(&d[1..]);
+        }
+        out.push_str(&alloc::format!("E{}{:02}", if e < 0 { '-' } else { '+' }, e.abs()));
+    } else if e < 0 {
+        out.push_str("0.");
+        for _ in 0..-e - 1 {
+            out.push('0');
+        }
+        out.push_str(&d);
+    } else {
+        let w = e as usize + 1;
+        while d.len() < w {
+            d.push('0');
+        }
+        out.push_str(&d[..w]);
+        if d.len() > w {
+            out.push('.');
+            out.push_str(&d[w..]);
+        }
+    }
+    out
+}
+
+/// A DECIMAL's text without zeros at the end of its fraction.
+fn trim_dec(m: i128, sc: u8) -> alloc::string::String {
+    let s = dec_string(m, sc);
+    if s.contains('.') { s.trim_end_matches('0').trim_end_matches('.').into() } else { s }
+}
+
+pub fn to_string(v: &Val) -> Result<Vec<u16>, u32> {
     Ok(match v {
         Val::Empty => Vec::new(),
         Val::Int(i) => wide(&alloc::format!("{i}")),
-        Val::Float(f) => wide(&alloc::format!("{f}")),
-        Val::Cy(c) => {
-            let s = alloc::format!("{}", *c as f64 / 10000.0);
-            wide(&s)
-        }
+        Val::Float(f) => wide(&float_text(*f, 15)),
+        Val::Date(d) => crate::oledate::date_text(*d, 0).ok_or(E_INVALIDARG)?,
+        Val::Cy(c) => wide(&trim_dec(*c as i128, 4)),
         Val::Dec(m, sc) => wide(&dec_string(*m, *sc)),
         Val::Bool(b) => wide(if *b { "True" } else { "False" }),
         Val::Str(s) => s.clone(),
@@ -293,11 +411,11 @@ fn to_string(v: &Val) -> Result<Vec<u16>, u32> {
 }
 
 /// The value as a number: an integer (Ok(Int)) or a float.
-fn to_number(v: &Val) -> Result<Val, u32> {
+pub fn to_number(v: &Val) -> Result<Val, u32> {
     Ok(match v {
         Val::Empty => Val::Int(0),
         Val::Int(i) => Val::Int(*i),
-        Val::Float(f) => Val::Float(*f),
+        Val::Float(f) | Val::Date(f) => Val::Float(*f),
         Val::Cy(c) => Val::Float(*c as f64 / 10000.0),
         Val::Dec(m, sc) => {
             let p = 10i128.pow(*sc as u32);
@@ -307,10 +425,10 @@ fn to_number(v: &Val) -> Result<Val, u32> {
         Val::Str(s) => {
             if let Some(a) = ascii(s) {
                 let t = a.trim_ascii();
-                if t.eq_ignore_ascii_case(b"true") {
+                if t.eq_ignore_ascii_case(b"true") || t == b"#TRUE#" {
                     return Ok(Val::Int(-1));
                 }
-                if t.eq_ignore_ascii_case(b"false") {
+                if t.eq_ignore_ascii_case(b"false") || t == b"#FALSE#" {
                     return Ok(Val::Int(0));
                 }
             }
@@ -320,7 +438,7 @@ fn to_number(v: &Val) -> Result<Val, u32> {
     })
 }
 
-fn to_int(v: &Val, lo: i128, hi: i128) -> Result<i128, u32> {
+pub fn to_int(v: &Val, lo: i128, hi: i128) -> Result<i128, u32> {
     let i = match to_number(v)? {
         Val::Int(i) => i,
         Val::Float(f) => {
@@ -335,7 +453,7 @@ fn to_int(v: &Val, lo: i128, hi: i128) -> Result<i128, u32> {
     if i < lo || i > hi { Err(DISP_E_OVERFLOW) } else { Ok(i) }
 }
 
-fn to_float(v: &Val) -> Result<f64, u32> {
+pub fn to_float(v: &Val) -> Result<f64, u32> {
     Ok(match to_number(v)? {
         Val::Int(i) => i as f64,
         Val::Float(f) => f,
@@ -344,7 +462,7 @@ fn to_float(v: &Val) -> Result<f64, u32> {
 }
 
 /// The largest DECIMAL mantissa (96 bits).
-const DEC_MAX: i128 = (1 << 96) - 1;
+pub const DEC_MAX: i128 = (1 << 96) - 1;
 
 /// A DECIMAL's digits with its point.
 fn dec_string(m: i128, sc: u8) -> alloc::string::String {
@@ -390,7 +508,7 @@ fn dec_parse(t: &str) -> Option<(i128, u8)> {
 }
 
 /// A double as a DECIMAL: its shortest exact text.
-fn dec_from_f64(f: f64) -> Option<(i128, u8)> {
+pub fn dec_from_f64(f: f64) -> Option<(i128, u8)> {
     if !f.is_finite() {
         return None;
     }
@@ -401,7 +519,7 @@ fn dec_from_f64(f: f64) -> Option<(i128, u8)> {
     dec_parse(&s)
 }
 
-fn to_dec(v: &Val) -> Result<(i128, u8), u32> {
+pub fn to_dec(v: &Val) -> Result<(i128, u8), u32> {
     let d = match v {
         Val::Dec(m, sc) => Some((*m, *sc)),
         Val::Cy(c) => Some((*c as i128, 4)),
@@ -426,7 +544,7 @@ fn to_dec(v: &Val) -> Result<(i128, u8), u32> {
 }
 
 /// Convert `v` to type `vt`: the new variant (owning what it holds).
-fn convert(v: &Val, vt: u16) -> Result<Variant, u32> {
+pub fn convert(v: &Val, vt: u16) -> Result<Variant, u32> {
     let mut out = Variant { vt, r: [0; 3], val: 0 };
     let int = |lo: i128, hi: i128| to_int(v, lo, hi).map(|i| i as u64);
     out.val = match vt {
@@ -444,9 +562,24 @@ fn convert(v: &Val, vt: u16) -> Result<Variant, u32> {
         VT_I8 => int(i64::MIN as i128, i64::MAX as i128)?,
         VT_UI8 => int(0, u64::MAX as i128)?,
         VT_R4 => (to_float(v)? as f32).to_bits() as u64,
-        VT_R8 | VT_DATE => to_float(v)?.to_bits(),
+        VT_R8 => to_float(v)?.to_bits(),
+        VT_DATE => match v {
+            Val::Str(s) => crate::oledate::parse_date(s, 0)?.to_bits(),
+            _ => {
+                let f = to_float(v)?;
+                if !crate::oledate::in_range(f) {
+                    return Err(DISP_E_OVERFLOW);
+                }
+                f.to_bits()
+            }
+        },
         VT_CY => match v {
             Val::Cy(c) => *c as u64,
+            Val::Dec(..) => {
+                let (m, sc) = to_dec(v)?;
+                let m = if sc > 4 { crate::varmath::div_even(m, 10i128.pow(sc as u32 - 4)) } else { m * 10i128.pow(4 - sc as u32) };
+                i64::try_from(m).map_err(|_| DISP_E_OVERFLOW)? as u64
+            }
             _ => {
                 let f = to_float(v)? * 10000.0;
                 if f.abs() >= 9.2e18 {
@@ -495,7 +628,28 @@ fn convert(v: &Val, vt: u16) -> Result<Variant, u32> {
     Ok(out)
 }
 
-unsafe fn change_type(dst: *mut Variant, src: *const Variant, vt: u16) -> u32 {
+const VARIANT_ALPHABOOL: u32 = 2;
+const VARIANT_LOCALBOOL: u32 = 16;
+
+/// An object's default property (DISPID_VALUE, IDispatch::Invoke): the
+/// caller clears it.
+pub unsafe fn default_value(d: u32) -> Result<Variant, u32> {
+    if d == 0 {
+        return Err(DISP_E_TYPEMISMATCH);
+    }
+    let null = crate::com::Guid::NULL;
+    let params = [0u32; 4];
+    let mut v = Variant { vt: VT_EMPTY, r: [0; 3], val: 0 };
+    // DISPATCH_PROPERTYGET | DISPATCH_METHOD, as programs ask.
+    let r = unsafe { crate::call_method(d, 6, &[0, &null as *const crate::com::Guid as u32, 0x400, 3, params.as_ptr() as u32, &mut v as *mut Variant as u32, 0, 0]) };
+    if r != S_OK || v.vt == VT_DISPATCH {
+        unsafe { VariantClear(&mut v) };
+        return Err(DISP_E_TYPEMISMATCH);
+    }
+    Ok(v)
+}
+
+unsafe fn change_type(dst: *mut Variant, src: *const Variant, flags: u32, vt: u16) -> u32 {
     if dst.is_null() || src.is_null() {
         return E_INVALIDARG;
     }
@@ -515,7 +669,28 @@ unsafe fn change_type(dst: *mut Variant, src: *const Variant, vt: u16) -> u32 {
         }
         return r;
     }
-    let new = match read(&s).and_then(|v| convert(&v, vt)) {
+    // An object's value is its default property's.
+    if s.vt == VT_DISPATCH && vt != VT_UNKNOWN && vt != VT_EMPTY {
+        let mut d = match unsafe { default_value(s.val as u32) } {
+            Ok(d) => d,
+            Err(e) => return e,
+        };
+        let r = unsafe { change_type(dst, &d, flags, vt) };
+        unsafe { VariantClear(&mut d) };
+        return r;
+    }
+    let new = match read(&s).and_then(|v| {
+        // "-1" and "0", unless asked for words.
+        if vt == VT_BSTR && flags & (VARIANT_ALPHABOOL | VARIANT_LOCALBOOL) == 0 {
+            if let Val::Bool(b) = v {
+                return convert(&Val::Int(-(b as i128)), vt);
+            }
+        }
+        if let (VT_R4, VT_BSTR, Val::Float(f)) = (s.vt, vt, &v) {
+            return convert(&Val::Str(wide(&float_text(*f, 7))), vt);
+        }
+        convert(&v, vt)
+    }) {
         Ok(n) => n,
         Err(e) => return e,
     };
@@ -527,13 +702,13 @@ unsafe fn change_type(dst: *mut Variant, src: *const Variant, vt: u16) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn VariantChangeType(dst: *mut Variant, src: *const Variant, _flags: u32, vt: u32) -> u32 {
-    unsafe { change_type(dst, src, vt as u16) }
+pub unsafe extern "stdcall" fn VariantChangeType(dst: *mut Variant, src: *const Variant, flags: u32, vt: u32) -> u32 {
+    unsafe { change_type(dst, src, flags, vt as u16) }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn VariantChangeTypeEx(dst: *mut Variant, src: *const Variant, _lcid: u32, _flags: u32, vt: u32) -> u32 {
-    unsafe { change_type(dst, src, vt as u16) }
+pub unsafe extern "stdcall" fn VariantChangeTypeEx(dst: *mut Variant, src: *const Variant, _lcid: u32, flags: u32, vt: u32) -> u32 {
+    unsafe { change_type(dst, src, flags, vt as u16) }
 }
 
 /// A number from a string, as the VarXxFromStr functions read it
@@ -595,12 +770,12 @@ pub unsafe extern "stdcall" fn VarI4FromStr(s: *const u16, _lcid: u32, _flags: u
 // number (MSJET35 imports them so), each as VariantChangeType does it.
 
 /// Convert `src` to `vt` and put the value's `size` bytes at `out`.
-unsafe fn var_from(src: Variant, vt: u16, out: *mut u8, size: usize) -> u32 {
+pub unsafe fn var_from(src: Variant, vt: u16, out: *mut u8, size: usize) -> u32 {
     if out.is_null() {
         return E_INVALIDARG;
     }
     let mut d = Variant { vt: VT_EMPTY, r: [0; 3], val: 0 };
-    let r = unsafe { change_type(&mut d, &src, vt) };
+    let r = unsafe { change_type(&mut d, &src, VARIANT_ALPHABOOL, vt) };
     if r == S_OK {
         if vt == VT_DECIMAL {
             // A DECIMAL is the whole variant, its first word reserved.
@@ -617,7 +792,7 @@ unsafe fn var_from(src: Variant, vt: u16, out: *mut u8, size: usize) -> u32 {
 }
 
 /// A DECIMAL at `p` as a variant.
-unsafe fn dec_variant(p: *const u8) -> Variant {
+pub unsafe fn dec_variant(p: *const u8) -> Variant {
     let mut v = Variant { vt: VT_EMPTY, r: [0; 3], val: 0 };
     if !p.is_null() {
         unsafe { core::ptr::copy_nonoverlapping(p, &mut v as *mut Variant as *mut u8, 16) };
@@ -848,8 +1023,17 @@ pub unsafe extern "stdcall" fn VarDateFromCy(x: i64, out: *mut u8) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn VarDateFromStr(s: *const u16, _lcid: u32, _flags: u32, out: *mut u8) -> u32 {
-    unsafe { var_from_str(s, VT_DATE, out, 8) }
+pub unsafe extern "stdcall" fn VarDateFromStr(s: *const u16, _lcid: u32, flags: u32, out: *mut u8) -> u32 {
+    if s.is_null() || out.is_null() {
+        return DISP_E_TYPEMISMATCH;
+    }
+    match crate::oledate::parse_date(unsafe { crate::wstr(s) }, flags) {
+        Ok(d) => {
+            unsafe { (out as *mut f64).write_unaligned(d) };
+            S_OK
+        }
+        Err(e) => e,
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -938,8 +1122,14 @@ pub unsafe extern "stdcall" fn VarBstrFromCy(x: i64, _lcid: u32, _flags: u32, ou
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn VarBstrFromDate(x: f64, _lcid: u32, _flags: u32, out: *mut u8) -> u32 {
-    unsafe { var_from(Variant { vt: VT_DATE, r: [0; 3], val: x.to_bits() }, VT_BSTR, out, 4) }
+pub unsafe extern "stdcall" fn VarBstrFromDate(x: f64, _lcid: u32, flags: u32, out: *mut u8) -> u32 {
+    if out.is_null() {
+        return E_INVALIDARG;
+    }
+    let Some(t) = crate::oledate::date_text(x, flags) else { return E_INVALIDARG };
+    let b = bstr::from_slice(&t);
+    unsafe { (out as *mut *mut u16).write_unaligned(b) };
+    if b.is_null() { E_OUTOFMEMORY } else { S_OK }
 }
 
 #[unsafe(no_mangle)]
@@ -1869,7 +2059,7 @@ pub unsafe extern "stdcall" fn VarNumFromParseNum(np: *const NumParse, dig: *con
     DISP_E_OVERFLOW
 }
 
-fn pow10(e: i32) -> f64 {
+pub fn pow10(e: i32) -> f64 {
     let mut x = 1.0;
     let mut k = e.unsigned_abs().min(400);
     let mut b = 10.0f64;

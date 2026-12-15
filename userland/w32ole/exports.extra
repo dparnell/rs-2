@@ -259,3 +259,183 @@ LPSAFEARRAY_UserUnmarshal @293
 LPSAFEARRAY_UserFree @294
 VarParseNumFromStr @46
 VarNumFromParseNum @47
+
+SafeArrayAllocDescriptorEx @41
+SafeArrayCreateEx @42
+SafeArrayCreateVectorEx @43
+SafeArraySetRecordInfo @44
+SafeArrayGetRecordInfo @45
+SafeArraySetIID @57
+SafeArrayGetIID @67
+VarFormat @87
+VarFormatDateTime @97
+VarFormatNumber @107
+VarFormatPercent @117
+VarFormatCurrency @127
+VarWeekdayName @128
+VarMonthName @129
+VarAdd @141
+VarAnd @142
+VarDiv @143
+VarEqv @152
+VarIdiv @153
+VarImp @154
+VarMod @155
+VarMul @156
+VarOr @157
+VarPow @158
+VarSub @159
+VarXor @167
+VarAbs @168
+VarFix @169
+VarInt @172
+VarNeg @173
+VarNot @174
+VarRound @175
+VarCmp @176
+VarDecAdd @177
+VarDecDiv @178
+VarDecMul @179
+VarDecSub @181
+VarDecAbs @182
+VarDecFix @187
+VarDecInt @188
+VarDecNeg @189
+VarDecRound @203
+VarDecCmp @204
+VarDecCmpR8 @298
+VarCyAdd @299
+VarCyMul @303
+VarCyMulI4 @304
+VarCySub @305
+VarCyAbs @306
+VarCyFix @307
+VarCyInt @308
+VarCyNeg @309
+VarCyRound @310
+VarCyCmp @311
+VarCyCmpR8 @312
+VarBstrCat @313
+VarBstrCmp @314
+VarR8Pow @315
+VarR4CmpR8 @316
+VarR8Round @317
+VarCat @318
+GetRecordInfoFromGuids @322
+GetRecordInfoFromTypeInfo @323
+VarCyMulI8 @329
+GetAltMonthNames @332
+VarI8FromUI1 @333
+VarI8FromI2 @334
+VarI8FromR4 @335
+VarI8FromR8 @336
+VarI8FromCy @337
+VarI8FromDate @338
+VarI8FromStr @339
+VarI8FromDisp @340
+VarI8FromBool @341
+VarI8FromI1 @342
+VarI8FromUI2 @343
+VarI8FromUI4 @344
+VarI8FromDec @345
+VarI2FromI8 @346
+VarI2FromUI8 @347
+VarI4FromI8 @348
+VarI4FromUI8 @349
+VarR4FromI8 @360
+VarR4FromUI8 @361
+VarR8FromI8 @362
+VarR8FromUI8 @363
+VarDateFromI8 @364
+VarDateFromUI8 @365
+VarCyFromI8 @366
+VarCyFromUI8 @367
+VarBstrFromI8 @368
+VarBstrFromUI8 @369
+VarBoolFromI8 @370
+VarBoolFromUI8 @371
+VarUI1FromI8 @372
+VarUI1FromUI8 @373
+VarDecFromI8 @374
+VarDecFromUI8 @375
+VarI1FromI8 @376
+VarI1FromUI8 @377
+VarUI2FromI8 @378
+VarUI2FromUI8 @379
+SafeArrayCopyData @412
+VectorFromBstr @413
+BstrFromVector @414
+OleIconToCursor @415
+VarUI4FromI8 @425
+VarUI4FromUI8 @426
+VarI8FromUI8 @427
+VarUI8FromI8 @428
+VarUI8FromUI1 @429
+VarUI8FromI2 @430
+VarUI8FromR4 @431
+VarUI8FromR8 @432
+VarUI8FromCy @433
+VarUI8FromDate @434
+VarUI8FromStr @435
+VarUI8FromDisp @436
+VarUI8FromBool @437
+VarUI8FromI1 @438
+VarUI8FromUI2 @439
+VarUI8FromUI4 @440
+VarUI8FromDec @441
+VarDecAdd stdcall 12
+VarDecDiv stdcall 12
+VarDecMul stdcall 12
+VarDecSub stdcall 12
+VarI8FromUI1 stdcall 8
+VarI8FromI2 stdcall 8
+VarI8FromR4 stdcall 8
+VarI8FromR8 stdcall 12
+VarI8FromCy stdcall 12
+VarI8FromDate stdcall 12
+VarI8FromStr stdcall 16
+VarI8FromDisp stdcall 12
+VarI8FromBool stdcall 8
+VarI8FromI1 stdcall 8
+VarI8FromUI2 stdcall 8
+VarI8FromUI4 stdcall 8
+VarI8FromDec stdcall 8
+VarI2FromI8 stdcall 12
+VarI2FromUI8 stdcall 12
+VarI4FromI8 stdcall 12
+VarI4FromUI8 stdcall 12
+VarR4FromI8 stdcall 12
+VarR4FromUI8 stdcall 12
+VarR8FromI8 stdcall 12
+VarR8FromUI8 stdcall 12
+VarDateFromI8 stdcall 12
+VarDateFromUI8 stdcall 12
+VarCyFromI8 stdcall 12
+VarCyFromUI8 stdcall 12
+VarBoolFromI8 stdcall 12
+VarBoolFromUI8 stdcall 12
+VarUI1FromI8 stdcall 12
+VarUI1FromUI8 stdcall 12
+VarDecFromI8 stdcall 12
+VarDecFromUI8 stdcall 12
+VarI1FromI8 stdcall 12
+VarI1FromUI8 stdcall 12
+VarUI2FromI8 stdcall 12
+VarUI2FromUI8 stdcall 12
+VarUI4FromI8 stdcall 12
+VarUI4FromUI8 stdcall 12
+VarI8FromUI8 stdcall 12
+VarUI8FromI8 stdcall 12
+VarUI8FromUI1 stdcall 8
+VarUI8FromI2 stdcall 8
+VarUI8FromR4 stdcall 8
+VarUI8FromR8 stdcall 12
+VarUI8FromCy stdcall 12
+VarUI8FromDate stdcall 12
+VarUI8FromStr stdcall 16
+VarUI8FromDisp stdcall 12
+VarUI8FromBool stdcall 8
+VarUI8FromI1 stdcall 8
+VarUI8FromUI2 stdcall 8
+VarUI8FromUI4 stdcall 8
+VarUI8FromDec stdcall 8

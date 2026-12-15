@@ -52,6 +52,7 @@ mod msftw;
 mod ole2;
 mod propvar;
 mod proxy;
+mod recinfo;
 mod rpc;
 mod safearray;
 mod sltg;
@@ -62,7 +63,9 @@ mod typeinfo;
 mod typelib;
 mod uuid;
 mod urlmon;
+mod varfmt;
 mod variant;
+mod varmath;
 mod wire;
 
 #[unsafe(no_mangle)]

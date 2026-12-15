@@ -21,7 +21,7 @@ wcl386 -q -bt=nt -bd -l=nt_dll -fe=W32DLL.DLL "$dir/w32dll.c"
 wlib -q -n w32dll.lib +W32DLL.DLL
 mv W32DLL.DLL "$dir/bin/"
 for src in "$dir"/*.c; do
-    case "$(basename "$src")" in mtest.c | gui32.c | adv32.c | regimp.c | regq.c | regbench.c | regsvr32.c | rundll32.c | control.c | tip32.c | gl32.c | msiexec.c | msi32.c | gdithr32.c | caps32.c | shlw32.c | mklnk.c | showwin.c | clip32.c) continue ;; esac
+    case "$(basename "$src")" in mtest.c | gui32.c | adv32.c | regimp.c | regq.c | regbench.c | regsvr32.c | rundll32.c | control.c | tip32.c | gl32.c | msiexec.c | msi32.c | gdithr32.c | caps32.c | shlw32.c | mklnk.c | showwin.c | clip32.c | var32.c) continue ;; esac
     name=$(basename "$src" .c | tr a-z A-Z)
     imp=
     sys=nt
@@ -58,6 +58,7 @@ if command -v i686-w64-mingw32-gcc >/dev/null 2>&1; then
         && i686-w64-mingw32-windres adv32com.rc -o adv32res.o)
     i686-w64-mingw32-gcc -O1 -o "$dir/bin/ADV32.EXE" "$dir/adv32.c" "$dir/obj/adv32res.o" -ladvapi32 -lole32 -loleaut32 -luuid -lversion -lws2_32 -lcomctl32 -lshell32 -lgdi32 -lurlmon -lrpcrt4
     i686-w64-mingw32-gcc -O1 -o "$dir/bin/CLIP32.EXE" "$dir/clip32.c" -lole32 -luuid -lshlwapi -lgdi32
+    i686-w64-mingw32-gcc -O1 -o "$dir/bin/VAR32.EXE" "$dir/var32.c" -lole32 -loleaut32 -luuid
     # TIP32: tooltips to look at (a button, a rectangle, a toolbar's).
     i686-w64-mingw32-gcc -O1 -mwindows -o "$dir/bin/TIP32.EXE" "$dir/tip32.c" -lcomctl32
     # GL32: OPENGL32, GLU32 and GDI32's pixel formats (W32GL, OGL64).

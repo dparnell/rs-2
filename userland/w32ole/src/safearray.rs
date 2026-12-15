@@ -3,7 +3,8 @@
 //! fastest in the data. The element type is kept before the descriptor
 //! (FADF_HAVEVARTYPE).
 
-use crate::variant::{self, Variant, VT_BSTR, VT_DISPATCH, VT_UNKNOWN, VT_VARIANT};
+use crate::com::Guid;
+use crate::variant::{self, Variant, VT_BSTR, VT_DECIMAL, VT_DISPATCH, VT_RECORD, VT_UNKNOWN, VT_VARIANT};
 use crate::{alloc_zeroed, free, realloc, E_INVALIDARG, E_OUTOFMEMORY, S_OK};
 
 #[repr(C)]
@@ -23,6 +24,11 @@ pub struct Bound {
     pub lower: i32,
 }
 
+/// What comes before a descriptor: the element type, the IRecordInfo
+/// (FADF_RECORD) or the interface's GUID (FADF_HAVEIID, all 16 bytes).
+const PRE: u32 = 16;
+const FADF_RECORD: u16 = 0x20;
+const FADF_HAVEIID: u16 = 0x40;
 const FADF_HAVEVARTYPE: u16 = 0x80;
 const FADF_BSTR: u16 = 0x100;
 const FADF_UNKNOWN: u16 = 0x200;
@@ -46,8 +52,11 @@ unsafe fn bounds<'a>(a: *mut SafeArray) -> &'a mut [Bound] {
 /// plain bytes (VT_EMPTY).
 unsafe fn vt(a: *const SafeArray) -> u16 {
     let f = unsafe { (*a).features };
+    if f & FADF_RECORD != 0 {
+        return VT_RECORD;
+    }
     if f & FADF_HAVEVARTYPE != 0 {
-        return unsafe { *((a as *const u8).sub(4) as *const u32) as u16 };
+        return unsafe { *(a as *const u32).sub(1) as u16 };
     }
     if f & FADF_BSTR != 0 {
         VT_BSTR
@@ -71,14 +80,19 @@ unsafe fn descriptor(vt: u16, dims: u32) -> Result<*mut SafeArray, u32> {
     if dims == 0 || dims > 64 {
         return Err(E_INVALIDARG);
     }
-    let elem = variant::size_of(vt).ok_or(DISP_E_BADVARTYPE)?;
-    let p = alloc_zeroed(4 + 16 + 8 * dims);
+    let elem = match vt {
+        VT_DECIMAL => 16,
+        // (SafeArrayCreateEx sets it from the record's type.)
+        VT_RECORD => 0,
+        _ => variant::size_of(vt).ok_or(DISP_E_BADVARTYPE)?,
+    };
+    let p = alloc_zeroed(PRE + 16 + 8 * dims);
     if p.is_null() {
         return Err(E_OUTOFMEMORY);
     }
     unsafe {
-        (p as *mut u32).write(vt as u32);
-        let a = p.add(4) as *mut SafeArray;
+        let a = p.add(PRE as usize) as *mut SafeArray;
+        (a as *mut u32).sub(1).write(vt as u32);
         (*a).dims = dims as u16;
         (*a).elem = elem;
         (*a).features = FADF_HAVEVARTYPE
@@ -102,7 +116,7 @@ unsafe fn create(vt: u16, given: &[Bound]) -> *mut SafeArray {
         let n = count(a).saturating_mul((*a).elem);
         (*a).data = alloc_zeroed(n);
         if (*a).data.is_null() {
-            free((a as *mut u8).sub(4));
+            free((a as *mut u8).sub(PRE as usize));
             return core::ptr::null_mut();
         }
     }
@@ -122,10 +136,32 @@ pub unsafe extern "stdcall" fn SafeArrayCreateVector(vt: u32, lower: i32, n: u32
     unsafe { create(vt as u16, &[Bound { count: n, lower }]) }
 }
 
+/// The IRecordInfo of an array of records.
+unsafe fn record_info(a: *mut SafeArray) -> u32 {
+    unsafe { if (*a).features & FADF_RECORD != 0 { *(a as *const u32).sub(1) } else { 0 } }
+}
+
+/// Free a descriptor, and its record type's reference.
+unsafe fn free_descriptor(a: *mut SafeArray) {
+    unsafe {
+        crate::release(record_info(a));
+        free((a as *mut u8).sub(PRE as usize));
+    }
+}
+
 /// Free what elements `from..to` own.
 unsafe fn clear_elements(a: *mut SafeArray, from: u32, to: u32) {
     let t = unsafe { vt(a) };
     let e = unsafe { (*a).elem };
+    if t == VT_RECORD {
+        let info = unsafe { record_info(a) };
+        for i in from..to {
+            if info != 0 {
+                unsafe { crate::call_method(info, 4, &[(*a).data.add((i * e) as usize) as u32]) };
+            }
+        }
+        return;
+    }
     for i in from..to {
         unsafe { variant::clear_value(t, (*a).data.add((i * e) as usize)) };
     }
@@ -144,7 +180,7 @@ pub unsafe extern "stdcall" fn SafeArrayDestroy(a: *mut SafeArray) -> u32 {
             clear_elements(a, 0, count(a));
             free((*a).data);
         }
-        free((a as *mut u8).sub(4));
+        free_descriptor(a);
     }
     S_OK
 }
@@ -157,12 +193,12 @@ pub unsafe extern "stdcall" fn SafeArrayAllocDescriptor(dims: u32, out: *mut *mu
         return E_INVALIDARG;
     }
     // No element type before it (VT_EMPTY): its elements own nothing.
-    let p = alloc_zeroed(4 + 16 + 8 * dims);
+    let p = alloc_zeroed(PRE + 16 + 8 * dims);
     if p.is_null() {
         return E_OUTOFMEMORY;
     }
     unsafe {
-        let a = p.add(4) as *mut SafeArray;
+        let a = p.add(PRE as usize) as *mut SafeArray;
         (*a).dims = dims as u16;
         *out = a;
     }
@@ -195,7 +231,7 @@ pub unsafe extern "stdcall" fn SafeArrayDestroyDescriptor(a: *mut SafeArray) -> 
         if (*a).locks != 0 {
             return DISP_E_ARRAYISLOCKED;
         }
-        free((a as *mut u8).sub(4));
+        free_descriptor(a);
     }
     S_OK
 }
@@ -352,6 +388,9 @@ pub unsafe extern "stdcall" fn SafeArrayGetElement(a: *mut SafeArray, idx: *cons
             (*(out as *mut Variant)).vt = 0;
             return variant::VariantCopy(out as *mut Variant, p as *const Variant);
         }
+        if t == VT_RECORD {
+            return crate::call_method(record_info(a), 5, &[p as u32, out as u32]);
+        }
         core::ptr::copy_nonoverlapping(p, out, (*a).elem as usize);
         variant::own_value(t, out)
     }
@@ -367,6 +406,7 @@ pub unsafe extern "stdcall" fn SafeArrayPutElement(a: *mut SafeArray, idx: *cons
         let t = vt(a);
         match t {
             VT_VARIANT => variant::VariantCopy(p as *mut Variant, v as *const Variant),
+            VT_RECORD => crate::call_method(record_info(a), 5, &[v as u32, p as u32]),
             VT_BSTR | VT_UNKNOWN | VT_DISPATCH => {
                 // `v` is the BSTR or the object itself.
                 let mut copy = v as u32;
@@ -431,19 +471,19 @@ pub unsafe extern "stdcall" fn SafeArrayCopy(a: *mut SafeArray, out: *mut *mut S
     }
     unsafe {
         let dims = (*a).dims as u32;
-        let size = 4 + 16 + 8 * dims;
+        let size = PRE + 16 + 8 * dims;
         let p = alloc_zeroed(size);
         if p.is_null() {
             return E_OUTOFMEMORY;
         }
-        core::ptr::copy_nonoverlapping((a as *const u8).add(16), p.add(4 + 16), 8 * dims as usize);
-        let c = p.add(4) as *mut SafeArray;
+        core::ptr::copy_nonoverlapping((a as *const u8).add(16), p.add(PRE as usize + 16), 8 * dims as usize);
+        let c = p.add(PRE as usize) as *mut SafeArray;
         (*c).dims = dims as u16;
         (*c).features = (*a).features & !FADF_PLACED;
         (*c).elem = (*a).elem;
-        if (*a).features & FADF_HAVEVARTYPE != 0 {
-            (p as *mut u32).write(vt(a) as u32);
-        }
+        // (The element type, record type or interface before it.)
+        core::ptr::copy_nonoverlapping((a as *const u8).sub(before(a)), (c as *mut u8).sub(before(a)), before(a));
+        crate::add_ref(record_info(c));
         let n = count(a);
         let e = (*a).elem;
         (*c).data = alloc_zeroed(n.saturating_mul(e));
@@ -452,19 +492,211 @@ pub unsafe extern "stdcall" fn SafeArrayCopy(a: *mut SafeArray, out: *mut *mut S
             return E_OUTOFMEMORY;
         }
         if !(*a).data.is_null() {
-            core::ptr::copy_nonoverlapping((*a).data, (*c).data, (n * e) as usize);
-            let t = vt(a);
-            for i in 0..n {
-                let r = variant::own_value(t, (*c).data.add((i * e) as usize));
-                if r != S_OK {
-                    // What is not yet its own must not be freed with it.
-                    core::ptr::write_bytes((*c).data.add((i * e) as usize), 0, ((n - i) * e) as usize);
-                    SafeArrayDestroy(c);
-                    return r;
-                }
+            let r = copy_elements(a, c, n);
+            if r != S_OK {
+                SafeArrayDestroy(c);
+                return r;
             }
         }
         *out = c;
     }
     S_OK
+}
+
+/// How many bytes before a descriptor mean something.
+unsafe fn before(a: *const SafeArray) -> usize {
+    match unsafe { (*a).features } {
+        f if f & FADF_HAVEIID != 0 => 16,
+        f if f & (FADF_HAVEVARTYPE | FADF_RECORD) != 0 => 4,
+        _ => 0,
+    }
+}
+
+/// Copies of `n` elements of `a` in `c`, whose data is clear: each made
+/// its own.
+unsafe fn copy_elements(a: *mut SafeArray, c: *mut SafeArray, n: u32) -> u32 {
+    unsafe {
+        let (t, e) = (vt(a), (*a).elem);
+        if t == VT_RECORD {
+            for i in 0..n {
+                let o = (i * e) as usize;
+                let r = crate::call_method(record_info(a), 5, &[(*a).data.add(o) as u32, (*c).data.add(o) as u32]);
+                if r != S_OK {
+                    return r;
+                }
+            }
+            return S_OK;
+        }
+        core::ptr::copy_nonoverlapping((*a).data, (*c).data, (n * e) as usize);
+        for i in 0..n {
+            let r = variant::own_value(t, (*c).data.add((i * e) as usize));
+            if r != S_OK {
+                // What is not yet its own must not be freed with it.
+                core::ptr::write_bytes((*c).data.add((i * e) as usize), 0, ((n - i) * e) as usize);
+                return r;
+            }
+        }
+    }
+    S_OK
+}
+
+/// SafeArrayCopyData: the elements of `a` into `b`, an array of the same
+/// shape.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn SafeArrayCopyData(a: *mut SafeArray, b: *mut SafeArray) -> u32 {
+    if a.is_null() || b.is_null() {
+        return E_INVALIDARG;
+    }
+    unsafe {
+        if (*a).dims != (*b).dims || (*a).elem != (*b).elem || bounds(a).iter().zip(bounds(b).iter()).any(|(x, y)| x.count != y.count) {
+            return E_INVALIDARG;
+        }
+        if (*a).data.is_null() || (*b).data.is_null() {
+            return E_INVALIDARG;
+        }
+        let n = count(a);
+        clear_elements(b, 0, n);
+        core::ptr::write_bytes((*b).data, 0, (n * (*b).elem) as usize);
+        copy_elements(a, b, n)
+    }
+}
+
+/// SafeArrayAllocDescriptorEx: a descriptor for elements of type `vt`.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn SafeArrayAllocDescriptorEx(vt: u32, dims: u32, out: *mut *mut SafeArray) -> u32 {
+    if out.is_null() {
+        return E_INVALIDARG;
+    }
+    match unsafe { descriptor(vt as u16, dims) } {
+        Ok(a) => {
+            unsafe { *out = a };
+            S_OK
+        }
+        Err(e) => e,
+    }
+}
+
+/// SafeArrayCreateEx: `extra` is the IRecordInfo of VT_RECORD elements,
+/// the IID of objects.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn SafeArrayCreateEx(vt: u32, dims: u32, b: *const Bound, extra: u32) -> *mut SafeArray {
+    let none = core::ptr::null_mut();
+    if b.is_null() || dims == 0 {
+        return none;
+    }
+    let given = unsafe { core::slice::from_raw_parts(b, dims as usize) };
+    if vt as u16 == VT_RECORD {
+        if extra == 0 {
+            return none;
+        }
+        unsafe {
+            let Ok(a) = descriptor(VT_RECORD, dims) else { return none };
+            let mut size = 0u32;
+            crate::call_method(extra, 8, &[&mut size as *mut u32 as u32]);
+            (*a).elem = size;
+            (*a).features = 0;
+            SafeArraySetRecordInfo(a, extra);
+            for (d, g) in bounds(a).iter_mut().zip(given.iter().rev()) {
+                *d = *g;
+            }
+            if SafeArrayAllocData(a) != S_OK {
+                free_descriptor(a);
+                return none;
+            }
+            return a;
+        }
+    }
+    let a = unsafe { create(vt as u16, given) };
+    if !a.is_null() && extra != 0 && matches!(vt as u16, VT_UNKNOWN | VT_DISPATCH) {
+        unsafe { SafeArraySetIID(a, extra as *const Guid) };
+    }
+    a
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn SafeArrayCreateVectorEx(vt: u32, lower: i32, n: u32, extra: u32) -> *mut SafeArray {
+    unsafe { SafeArrayCreateEx(vt, 1, &Bound { count: n, lower }, extra) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn SafeArraySetRecordInfo(a: *mut SafeArray, info: u32) -> u32 {
+    if a.is_null() {
+        return E_INVALIDARG;
+    }
+    unsafe {
+        crate::add_ref(info);
+        crate::release(record_info(a));
+        (a as *mut u32).sub(1).write(info);
+        (*a).features = (*a).features & !FADF_HAVEVARTYPE | FADF_RECORD;
+    }
+    S_OK
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn SafeArrayGetRecordInfo(a: *mut SafeArray, out: *mut u32) -> u32 {
+    if a.is_null() || out.is_null() || unsafe { (*a).features } & FADF_RECORD == 0 {
+        return E_INVALIDARG;
+    }
+    unsafe {
+        *out = record_info(a);
+        crate::add_ref(*out);
+    }
+    S_OK
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn SafeArraySetIID(a: *mut SafeArray, iid: *const Guid) -> u32 {
+    if a.is_null() || iid.is_null() || unsafe { (*a).features } & (FADF_UNKNOWN | FADF_DISPATCH) == 0 {
+        return E_INVALIDARG;
+    }
+    unsafe {
+        // (The GUID takes the element type's place: the features have it.)
+        (*a).features = (*a).features & !FADF_HAVEVARTYPE | FADF_HAVEIID;
+        core::ptr::copy_nonoverlapping(iid as *const u8, (a as *mut u8).sub(16), 16);
+    }
+    S_OK
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn SafeArrayGetIID(a: *mut SafeArray, out: *mut Guid) -> u32 {
+    if a.is_null() || out.is_null() {
+        return E_INVALIDARG;
+    }
+    let g = match unsafe { (*a).features } {
+        f if f & FADF_HAVEIID != 0 => unsafe { (a as *const u8).sub(16).cast::<Guid>().read_unaligned() },
+        f if f & FADF_DISPATCH != 0 => crate::com::IID_IDISPATCH,
+        f if f & FADF_UNKNOWN != 0 => crate::com::IID_IUNKNOWN,
+        _ => return E_INVALIDARG,
+    };
+    unsafe { out.write_unaligned(g) };
+    S_OK
+}
+
+/// VectorFromBstr: a string's bytes as an array of bytes, and back.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VectorFromBstr(b: *const u16, out: *mut *mut SafeArray) -> u32 {
+    if out.is_null() {
+        return E_INVALIDARG;
+    }
+    unsafe {
+        let n = crate::bstr::byte_len(b);
+        let a = create(variant::VT_UI1, &[Bound { count: n, lower: 0 }]);
+        *out = a;
+        if a.is_null() {
+            return E_OUTOFMEMORY;
+        }
+        core::ptr::copy_nonoverlapping(b as *const u8, (*a).data, n as usize);
+    }
+    S_OK
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn BstrFromVector(a: *mut SafeArray, out: *mut *mut u16) -> u32 {
+    if a.is_null() || out.is_null() || unsafe { (*a).dims != 1 || (*a).elem != 1 } {
+        return E_INVALIDARG;
+    }
+    unsafe {
+        *out = crate::bstr::alloc_bytes((*a).data, count(a));
+        if (*out).is_null() { E_OUTOFMEMORY } else { S_OK }
+    }
 }

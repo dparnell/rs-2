@@ -6,6 +6,8 @@
 //! OleTranslateColor, and the picture and property frame calls rs2 has
 //! no IPicture for yet.
 
+use alloc::vec::Vec;
+
 use crate::{E_INVALIDARG, S_OK};
 
 const E_NOTIMPL: u32 = 0x8000_4001;
@@ -20,24 +22,24 @@ const EPOCH: i64 = -25_569;
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct SystemTime {
-    year: u16,
-    month: u16,
-    day_of_week: u16,
-    day: u16,
-    hour: u16,
-    minute: u16,
-    second: u16,
-    ms: u16,
+    pub year: u16,
+    pub month: u16,
+    pub day_of_week: u16,
+    pub day: u16,
+    pub hour: u16,
+    pub minute: u16,
+    pub second: u16,
+    pub ms: u16,
 }
 
 #[repr(C)]
 pub struct Udate {
-    st: SystemTime,
-    day_of_year: u16,
+    pub st: SystemTime,
+    pub day_of_year: u16,
 }
 
 /// Days since 1970-01-01 of a (proleptic Gregorian) date.
-fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+pub fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     let y = if m <= 2 { y - 1 } else { y };
     let era = y.div_euclid(400);
     let yoe = y - era * 400;
@@ -64,7 +66,7 @@ fn leap(y: i64) -> bool {
 }
 
 /// A date's parts, the day of the week (Sunday 0) and of the year (1 up).
-fn to_parts(date: f64) -> Option<(SystemTime, u16)> {
+pub fn to_parts(date: f64) -> Option<(SystemTime, u16)> {
     if !(DATE_MIN..DATE_MAX).contains(&date) {
         return None;
     }
@@ -94,7 +96,7 @@ fn to_parts(date: f64) -> Option<(SystemTime, u16)> {
 }
 
 /// A date from parts; a month or day past its end carries on into the next.
-fn from_parts(y: i64, m: i64, d: i64, h: i64, mi: i64, s: i64) -> Option<f64> {
+pub fn from_parts(y: i64, m: i64, d: i64, h: i64, mi: i64, s: i64) -> Option<f64> {
     let y = y + (m - 1).div_euclid(12);
     let m = (m - 1).rem_euclid(12) + 1;
     let days = days_from_civil(y, m, 1) + d - 1 - EPOCH;
@@ -108,7 +110,7 @@ fn from_parts(y: i64, m: i64, d: i64, h: i64, mi: i64, s: i64) -> Option<f64> {
 }
 
 /// A two-digit year as OLE takes it: 0-29 the 2000s, 30-99 the 1900s.
-fn full_year(y: u16) -> i64 {
+pub fn full_year(y: u16) -> i64 {
     match y {
         0..=29 => 2000 + y as i64,
         30..=99 => 1900 + y as i64,
@@ -209,9 +211,286 @@ pub unsafe extern "stdcall" fn VariantTimeToDosDateTime(date: f64, dos_date: *mu
     1
 }
 
+// ---- Dates as text.
+
+pub const VAR_TIMEVALUEONLY: u32 = 1;
+pub const VAR_DATEVALUEONLY: u32 = 2;
+const DISP_E_TYPEMISMATCH: u32 = 0x8002_0005;
+
+unsafe extern "stdcall" {
+    #[link_name = "W32KERN.GetDateFormatW"]
+    fn GetDateFormatW(lcid: u32, flags: u32, date: *const SystemTime, pic: *const u16, buf: *mut u16, size: i32) -> i32;
+    #[link_name = "W32KERN.GetTimeFormatW"]
+    fn GetTimeFormatW(lcid: u32, flags: u32, time: *const SystemTime, pic: *const u16, buf: *mut u16, size: i32) -> i32;
+    #[link_name = "W32KERN.GetLocaleInfoW"]
+    fn GetLocaleInfoW(lcid: u32, ty: u32, buf: *mut u16, size: i32) -> i32;
+    #[link_name = "W32KERN.GetLocalTime"]
+    fn GetLocalTime(st: *mut SystemTime);
+}
+
+pub fn in_range(date: f64) -> bool {
+    (DATE_MIN..DATE_MAX).contains(&date)
+}
+
+/// A locale's text (LOCALE_*).
+pub fn locale(ty: u32) -> Vec<u16> {
+    let mut b = [0u16; 80];
+    let n = unsafe { GetLocaleInfoW(0x400, ty, b.as_mut_ptr(), b.len() as i32) };
+    b[..(n - 1).max(0) as usize].to_vec()
+}
+
+pub const DATE_SHORTDATE: u32 = 1;
+pub const DATE_LONGDATE: u32 = 2;
+
+/// A date in the locale's short or long form (`flags` DATE_*).
+pub fn date_form(st: &SystemTime, flags: u32) -> Vec<u16> {
+    let mut b = [0u16; 100];
+    let n = unsafe { GetDateFormatW(0x400, flags, st, core::ptr::null(), b.as_mut_ptr(), b.len() as i32) };
+    b[..(n - 1).max(0) as usize].to_vec()
+}
+
+/// The time of day in the locale's form.
+pub fn time_form(st: &SystemTime) -> Vec<u16> {
+    let mut b = [0u16; 60];
+    let n = unsafe { GetTimeFormatW(0x400, 0, st, core::ptr::null(), b.as_mut_ptr(), b.len() as i32) };
+    b[..(n - 1).max(0) as usize].to_vec()
+}
+
+/// A date as a string: the short date, then the time unless it is
+/// midnight; only the time for day 0 (VAR_TIMEVALUEONLY,
+/// VAR_DATEVALUEONLY: one of them).
+pub fn date_text(date: f64, flags: u32) -> Option<Vec<u16>> {
+    let (st, _) = to_parts(date)?;
+    let midnight = st.hour == 0 && st.minute == 0 && st.second == 0;
+    let day0 = st.year == 1899 && st.month == 12 && st.day == 30;
+    let (day, time) = match flags & 3 {
+        VAR_TIMEVALUEONLY => (false, true),
+        VAR_DATEVALUEONLY => (true, false),
+        _ => (!day0, !midnight || day0),
+    };
+    let mut out = Vec::new();
+    if day {
+        out = date_form(&st, DATE_SHORTDATE);
+    }
+    if time {
+        if day {
+            out.push(b' ' as u16);
+        }
+        out.extend(time_form(&st));
+    }
+    Some(out)
+}
+
+/// The month or the day a word starts (three letters or more, or the
+/// whole name): months 1-12.
+fn month_word(w: &[u8]) -> Option<i64> {
+    const M: [&str; 12] = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
+    let i = M.iter().position(|m| w.len() >= 3 && m.as_bytes().starts_with(w))?;
+    Some(i as i64 + 1)
+}
+
+fn day_word(w: &[u8]) -> bool {
+    const D: [&str; 7] = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
+    w.len() >= 3 && D.iter().any(|d| d.as_bytes().starts_with(w))
+}
+
+fn month_days(y: i64, m: i64) -> i64 {
+    match m {
+        2 => 28 + leap(y) as i64,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
+}
+
+/// A date from text: "1/15/2000", "15 Jan 2000", "January 15, 2000 3:45
+/// PM", "2000-01-15", "12:30:05", "3 pm"; with no year, this year's. A
+/// number that is no date is one as a count of days.
+pub fn parse_date(s: &[u16], flags: u32) -> Result<f64, u32> {
+    let bad = Err(DISP_E_TYPEMISMATCH);
+    let t: Vec<u8> = s.iter().map(|&c| if c < 0x80 { (c as u8).to_ascii_lowercase() } else if c == 0xa0 { b' ' } else { 0 }).collect();
+    let t = t.trim_ascii();
+    // (Visual Basic's literals: #1/15/2000#.)
+    let t = t.strip_prefix(b"#").and_then(|t| t.strip_suffix(b"#")).unwrap_or(t);
+    if t.is_empty() {
+        return bad;
+    }
+    let (mut nums, mut month): (Vec<(i64, usize)>, Option<(i64, usize)>) = (Vec::new(), None);
+    let mut time: Vec<i64> = Vec::new();
+    let mut pm: Option<bool> = None;
+    let mut i = 0;
+    while i < t.len() {
+        let c = t[i];
+        if c.is_ascii_digit() {
+            let b = i;
+            while i < t.len() && t[i].is_ascii_digit() {
+                i += 1;
+            }
+            if i - b > 8 {
+                return bad;
+            }
+            let n: i64 = t[b..i].iter().fold(0, |n, d| n * 10 + (d - b'0') as i64);
+            let colon = t.get(i) == Some(&b':');
+            let mut j = i;
+            while t.get(j) == Some(&b' ') {
+                j += 1;
+            }
+            let ampm = matches!(t.get(j), Some(b'a' | b'p')) && (t.get(j + 1) == Some(&b'm') || !t.get(j + 1).is_some_and(|c| c.is_ascii_alphabetic()));
+            // (The time goes on after a colon only.)
+            let after = b > 0 && t[b - 1] == b':';
+            if colon || after || (ampm && time.is_empty()) {
+                if time.len() >= 3 || (!after && !time.is_empty()) {
+                    return bad;
+                }
+                time.push(n);
+                if colon {
+                    i += 1;
+                }
+                // Parts of a second: dropped.
+                if time.len() == 3 && t.get(i) == Some(&b'.') {
+                    i += 1;
+                    while i < t.len() && t[i].is_ascii_digit() {
+                        i += 1;
+                    }
+                }
+            } else {
+                nums.push((n, i - b));
+            }
+        } else if c.is_ascii_alphabetic() {
+            let b = i;
+            while i < t.len() && t[i].is_ascii_alphabetic() {
+                i += 1;
+            }
+            let w = &t[b..i];
+            match w {
+                b"am" | b"a" if !time.is_empty() && pm.is_none() => pm = Some(false),
+                b"pm" | b"p" if !time.is_empty() && pm.is_none() => pm = Some(true),
+                // ISO 8601's.
+                b"t" if nums.len() == 3 => {}
+                _ => match month_word(w) {
+                    Some(m) if month.is_none() => month = Some((m, nums.len())),
+                    None if day_word(w) => {}
+                    _ => return bad,
+                },
+            }
+            if t.get(i) == Some(&b'.') {
+                i += 1;
+            }
+        } else if matches!(c, b' ' | b'/' | b'-' | b',' | b'.') {
+            i += 1;
+        } else {
+            return number_date(t);
+        }
+    }
+    let time_of = |time: &[i64]| -> Result<(i64, i64, i64), u32> {
+        let at = |i: usize| time.get(i).copied().unwrap_or(0);
+        let (mut h, m, s) = (at(0), at(1), at(2));
+        if let Some(p) = pm {
+            if !(1..=12).contains(&h) && h != 0 {
+                // (13:00 PM is 13:00.)
+                if !(p && h < 24) {
+                    return Err(DISP_E_TYPEMISMATCH);
+                }
+            } else {
+                h = h % 12 + if p { 12 } else { 0 };
+            }
+        }
+        if h > 23 || m > 59 || s > 59 { Err(DISP_E_TYPEMISMATCH) } else { Ok((h, m, s)) }
+    };
+    let (h, mi, sec) = time_of(&time)?;
+    if nums.is_empty() && month.is_none() {
+        if time.is_empty() {
+            return bad;
+        }
+        return Ok(((h * 3600 + mi * 60 + sec) as f64) / 86_400.0);
+    }
+    let this_year = || {
+        let mut st = SystemTime::default();
+        unsafe { GetLocalTime(&mut st) };
+        st.year as i64
+    };
+    let year = |(n, w): (i64, usize)| if w <= 2 { full_year(n as u16) } else { n };
+    let ok = |y: i64, m: i64, d: i64| (100..=9999).contains(&y) && (1..=12).contains(&m) && (1..=month_days(y, m)).contains(&d);
+    let pick = |c: &[(i64, i64, i64)]| c.iter().copied().find(|&(y, m, d)| ok(y, m, d));
+    let got = match (month, nums.as_slice()) {
+        (Some((m, _)), [a]) => {
+            // A day of this year, else the year of the 1st.
+            let y = this_year();
+            if a.1 <= 2 && ok(y, m, a.0) { Some((y, m, a.0)) } else { pick(&[(year(*a), m, 1)]) }
+        }
+        (Some((m, at)), [a, b]) => {
+            // "15 Jan 2000", "Jan 15 2000", "2000 Jan 15".
+            let first = (year(*b), m, a.0);
+            let second = (year(*a), m, b.0);
+            if a.1 > 2 || (at == 0 && a.0 > 31) { pick(&[second, first]) } else { pick(&[first, second]) }
+        }
+        (None, [a, b]) => {
+            // No year: this one ("1/15"); a month and a year ("1/2000").
+            let y = this_year();
+            if b.1 > 2 {
+                pick(&[(b.0, a.0, 1)])
+            } else if a.1 > 2 {
+                pick(&[(a.0, b.0, 1)])
+            } else {
+                pick(&order2(y, a.0, b.0)).or_else(|| pick(&[(year(*b), a.0, 1)]))
+            }
+        }
+        (None, [a, b, c]) => {
+            if a.1 > 2 {
+                pick(&[(a.0, b.0, c.0), (a.0, c.0, b.0)])
+            } else {
+                let y = year(*c);
+                let mut v = order2(y, a.0, b.0).to_vec();
+                if idate() == 2 {
+                    v.insert(0, (year(*a), b.0, c.0));
+                } else {
+                    v.push((year(*a), b.0, c.0));
+                }
+                pick(&v)
+            }
+        }
+        (None, [_]) if time.is_empty() => return number_date(t),
+        _ => None,
+    };
+    let Some((y, m, d)) = got else { return bad };
+    let date = from_parts(y, m, d, h, mi, sec).ok_or(DISP_E_TYPEMISMATCH)?;
+    Ok(match flags & 3 {
+        VAR_TIMEVALUEONLY => ((h * 3600 + mi * 60 + sec) as f64) / 86_400.0,
+        VAR_DATEVALUEONLY => date as i64 as f64,
+        _ => date,
+    })
+}
+
+/// LOCALE_IDATE: 0 month-day-year, 1 day-month-year, 2 year-month-day.
+fn idate() -> u16 {
+    locale(0x21).first().map_or(0, |c| c.wrapping_sub(b'0' as u16))
+}
+
+/// Two numbers as month and day, the locale's way round first.
+fn order2(y: i64, a: i64, b: i64) -> [(i64, i64, i64); 2] {
+    if idate() == 1 { [(y, b, a), (y, a, b)] } else { [(y, a, b), (y, b, a)] }
+}
+
+/// "36540.5": a date by its number.
+fn number_date(t: &[u8]) -> Result<f64, u32> {
+    let s = core::str::from_utf8(t).map_err(|_| DISP_E_TYPEMISMATCH)?;
+    if !s.bytes().all(|c| c.is_ascii_digit() || matches!(c, b'.' | b'-' | b'+')) {
+        return Err(DISP_E_TYPEMISMATCH);
+    }
+    let f: f64 = s.parse().map_err(|_| DISP_E_TYPEMISMATCH)?;
+    if in_range(f) { Ok(f) } else { Err(DISP_E_TYPEMISMATCH) }
+}
+
 unsafe extern "stdcall" {
     #[link_name = "W32USER.GetSysColor"]
     fn GetSysColor(i: i32) -> u32;
+    #[link_name = "W32USER.CopyIcon"]
+    fn CopyIcon(icon: u32) -> u32;
+}
+
+/// OleIconToCursor: an icon as a cursor (one is the other here).
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn OleIconToCursor(_inst: u32, icon: u32) -> u32 {
+    unsafe { CopyIcon(icon) }
 }
 
 /// OLE_COLOR to COLORREF: 0x80000000 | n is system colour n, the rest

@@ -642,6 +642,13 @@ pub unsafe extern "stdcall" fn CLSIDFromProgID(s: *const u16, out: *mut Guid) ->
     }
 }
 
+/// CLSIDFromProgIDEx: CLSIDFromProgID (what a class store could install
+/// is not looked for).
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn CLSIDFromProgIDEx(s: *const u16, out: *mut Guid) -> u32 {
+    unsafe { CLSIDFromProgID(s, out) }
+}
+
 /// ProgIDFromCLSID: HKCR\CLSID\{...}\ProgID.
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn ProgIDFromCLSID(g: *const Guid, out: *mut *mut u16) -> u32 {
