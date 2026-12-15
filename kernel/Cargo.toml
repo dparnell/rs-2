@@ -22,6 +22,7 @@ pathcache = { path = "../crates/pathcache" }
 jfs = { path = "../crates/jfs" }
 ext4 = { path = "../crates/ext4" }
 exfat = { path = "../crates/exfat" }
+ntfs = { path = "../crates/ntfs" }
 tcpip = { path = "../crates/tcpip" }
 wlan = { path = "../crates/wlan" }
 keychain = { path = "../crates/keychain" }

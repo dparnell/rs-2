@@ -264,6 +264,7 @@ dependencies = [
  "hpfs",
  "jfs",
  "keychain",
+ "ntfs",
  "os2-exe",
  "parport",
  "pathcache",

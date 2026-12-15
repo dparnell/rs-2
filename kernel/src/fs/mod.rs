@@ -16,6 +16,7 @@ pub mod fatfs;
 pub mod hpfsfs;
 pub mod iso9660;
 pub mod jfsfs;
+pub mod ntfsfs;
 pub mod path;
 pub mod redir;
 pub mod removable;
@@ -188,7 +189,7 @@ pub fn unchecked(d: u8) -> bool {
 }
 
 /// Mount whatever file system a volume holds: FAT, then HPFS, JFS, ext2/3/4
-/// (read-only), exFAT. `dev` is wrapped for
+/// (read-only), exFAT, NTFS (read-only). `dev` is wrapped for
 /// hard-error pop-ups here. The name of the file system found, or None.
 pub fn probe_mount(dev: Arc<dyn block::BlockDev>) -> Option<(Arc<dyn FileSystem>, &'static str)> {
     let wrapped = crate::api::harderr::wrap(dev.clone());
@@ -214,6 +215,11 @@ pub fn probe_mount(dev: Arc<dyn block::BlockDev>) -> Option<(Arc<dyn FileSystem>
     if exfatfs::probe(&dev) {
         if let Ok(fs) = exfatfs::ExfatFs::mount(wrapped.clone()) {
             return Some((fs, "exFAT"));
+        }
+    }
+    if ntfsfs::probe(&dev) {
+        if let Ok(fs) = ntfsfs::NtfsFs::mount(wrapped.clone()) {
+            return Some((fs, "NTFS"));
         }
     }
     None
@@ -352,6 +358,11 @@ pub fn probe_volume(dev: Arc<dyn block::BlockDev>) -> Arc<dyn FileSystem> {
     }
     if exfatfs::probe(&dev) {
         if let Ok(fs) = exfatfs::ExfatFs::mount(dev.clone()) {
+            return fs;
+        }
+    }
+    if ntfsfs::probe(&dev) {
+        if let Ok(fs) = ntfsfs::NtfsFs::mount(dev.clone()) {
             return fs;
         }
     }
