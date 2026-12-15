@@ -1,5 +1,5 @@
-//! NTFS, read-only: the file system of Windows NT and its successors,
-//! for disks shared with Windows.
+//! NTFS: the file system of Windows NT and its successors, for disks
+//! shared with Windows.
 //!
 //! Reads the master file table (records with their update sequence
 //! fixups, attribute lists spreading a file over several records),
@@ -11,6 +11,15 @@
 //! attributes (the ones OS/2 and Windows' OS/2 subsystem keep), the
 //! volume label and free space. Encrypted files are refused
 //! ([`Error::Encrypted`]); metadata files (`$MFT`...) are not listed.
+//!
+//! Writing (after [`Volume::enable_write`]): files and directories are
+//! created, written, truncated, renamed and deleted, with their B-tree
+//! indexes, the cluster and MFT bitmaps, a growing MFT, `$MFTMirr`,
+//! extended attributes and the label. There is no journal: the first
+//! change empties `$LogFile` (as ntfs-3g does) and marks the volume dirty
+//! until [`Volume::mark_clean`]; a volume Windows left unclean or
+//! hibernated stays read-only. Compressed data and attributes spread
+//! over several records are read but not changed ([`Error::Unsupported`]).
 //!
 //! Names are Unicode (`&str`); paths are relative to the root, components
 //! separated by `\` or `/`, compared case-insensitively. Times are NT
@@ -25,10 +34,15 @@ extern crate std;
 extern crate alloc;
 
 mod index;
+mod ixwrite;
 mod lznt1;
+mod ops;
+mod write;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_write;
 
 use alloc::collections::BTreeMap;
 use alloc::string::String;
@@ -47,8 +61,20 @@ pub enum Error {
     Corrupt,
     /// The file is encrypted (EFS): its data cannot be read here.
     Encrypted,
-    /// Data stored in a way rs2 does not read (an unknown compression).
+    /// Data stored in a way rs2 does not read (an unknown compression),
+    /// or a change rs2 does not make (compressed data, attributes spread
+    /// over several records).
     Unsupported,
+    /// The volume is mounted read-only (see [`Volume::read_only_reason`]).
+    ReadOnly,
+    Exists,
+    DirectoryNotEmpty,
+    InvalidName,
+    /// A read-only file, or a directory moved into itself.
+    AccessDenied,
+    DiskFull,
+    /// The file's MFT record has no room for the change.
+    RecordFull,
 }
 
 pub type Result<T> = core::result::Result<T, Error>;
@@ -67,6 +93,9 @@ pub trait BlockDevice {
     fn sector_size(&self) -> usize;
     fn sector_count(&self) -> u64;
     fn read(&self, lba: u64, buf: &mut [u8]) -> Result<()>;
+    fn write(&self, _lba: u64, _buf: &[u8]) -> Result<()> {
+        Err(Error::ReadOnly)
+    }
 }
 
 impl<T: BlockDevice + ?Sized> BlockDevice for &T {
@@ -78,6 +107,9 @@ impl<T: BlockDevice + ?Sized> BlockDevice for &T {
     }
     fn read(&self, lba: u64, buf: &mut [u8]) -> Result<()> {
         (**self).read(lba, buf)
+    }
+    fn write(&self, lba: u64, buf: &[u8]) -> Result<()> {
+        (**self).write(lba, buf)
     }
 }
 
@@ -101,10 +133,14 @@ pub mod atype {
     pub const STANDARD_INFORMATION: u32 = 0x10;
     pub const ATTRIBUTE_LIST: u32 = 0x20;
     pub const FILE_NAME: u32 = 0x30;
+    pub const OBJECT_ID: u32 = 0x40;
     pub const VOLUME_NAME: u32 = 0x60;
+    pub const VOLUME_INFORMATION: u32 = 0x70;
     pub const DATA: u32 = 0x80;
     pub const INDEX_ROOT: u32 = 0x90;
     pub const INDEX_ALLOCATION: u32 = 0xa0;
+    pub const BITMAP: u32 = 0xb0;
+    pub const REPARSE_POINT: u32 = 0xc0;
     pub const EA_INFORMATION: u32 = 0xd0;
     pub const EA: u32 = 0xe0;
     pub const END: u32 = 0xffff_ffff;
@@ -120,10 +156,13 @@ pub mod aflag {
 /// Well-known MFT records.
 pub mod rec {
     pub const MFT: u64 = 0;
+    pub const MFT_MIRR: u64 = 1;
+    pub const LOGFILE: u64 = 2;
     pub const VOLUME: u64 = 3;
     pub const ROOT: u64 = 5;
     pub const BITMAP: u64 = 6;
     pub const UPCASE: u64 = 10;
+    pub const EXTEND: u64 = 11;
     /// Records below this are metadata files.
     pub const FIRST_USER: u64 = 24;
 }
@@ -147,6 +186,22 @@ pub(crate) fn rd32(b: &[u8], o: usize) -> u32 {
 pub(crate) fn rd64(b: &[u8], o: usize) -> u64 {
     u64::from_le_bytes(b[o..o + 8].try_into().unwrap())
 }
+
+pub(crate) fn wr16(b: &mut [u8], o: usize, v: u16) {
+    b[o..o + 2].copy_from_slice(&v.to_le_bytes());
+}
+
+pub(crate) fn wr32(b: &mut [u8], o: usize, v: u32) {
+    b[o..o + 4].copy_from_slice(&v.to_le_bytes());
+}
+
+pub(crate) fn wr64(b: &mut [u8], o: usize, v: u64) {
+    b[o..o + 8].copy_from_slice(&v.to_le_bytes());
+}
+
+/// The record number in a file reference (the top 16 bits are the
+/// record's sequence number).
+pub(crate) const REF_MASK: u64 = 0xffff_ffff_ffff;
 
 /// A run of clusters: `len` clusters from virtual cluster `vcn` lie at
 /// `lcn` (None: sparse, reads as zeros).
@@ -213,7 +268,7 @@ pub(crate) struct Attr {
 }
 
 /// The attributes of a fixed-up record.
-fn parse_attrs(r: &[u8]) -> Result<Vec<Attr>> {
+pub(crate) fn parse_attrs(r: &[u8]) -> Result<Vec<Attr>> {
     let mut out = Vec::new();
     let mut p = rd16(r, 20) as usize;
     let used = (rd32(r, 24) as usize).min(r.len());
@@ -226,56 +281,60 @@ fn parse_attrs(r: &[u8]) -> Result<Vec<Attr>> {
         if len < 16 || p + len > used {
             return Err(corrupt!());
         }
-        let a = &r[p..p + len];
-        let nonres = a[8] != 0;
-        let (nlen, noff) = (a[9] as usize, rd16(a, 10) as usize);
-        if noff + 2 * nlen > len {
-            return Err(corrupt!());
-        }
-        let name = (0..nlen).map(|i| rd16(a, noff + 2 * i)).collect();
-        let flags = rd16(a, 12);
-        if !nonres {
-            let (vlen, voff) = (rd32(a, 16) as usize, rd16(a, 20) as usize);
-            if voff + vlen > len {
-                return Err(corrupt!());
-            }
-            out.push(Attr {
-                ty,
-                name,
-                flags,
-                value: Some(a[voff..voff + vlen].to_vec()),
-                lowest_vcn: 0,
-                runs: Vec::new(),
-                cu: 0,
-                alloc: vlen as u64,
-                size: vlen as u64,
-                init: vlen as u64,
-            });
-        } else {
-            if len < 64 {
-                return Err(corrupt!());
-            }
-            let lowest = rd64(a, 16);
-            let mp = rd16(a, 32) as usize;
-            if mp > len {
-                return Err(corrupt!());
-            }
-            out.push(Attr {
-                ty,
-                name,
-                flags,
-                value: None,
-                lowest_vcn: lowest,
-                runs: decode_runs(&a[mp..], lowest)?,
-                cu: a[34],
-                alloc: rd64(a, 40),
-                size: rd64(a, 48),
-                init: rd64(a, 56),
-            });
-        }
+        out.push(parse_attr(&r[p..p + len])?);
         p += len;
     }
     Ok(out)
+}
+
+/// One attribute (its whole length).
+pub(crate) fn parse_attr(a: &[u8]) -> Result<Attr> {
+    let (ty, len) = (rd32(a, 0), a.len());
+    let nonres = a[8] != 0;
+    let (nlen, noff) = (a[9] as usize, rd16(a, 10) as usize);
+    if noff + 2 * nlen > len {
+        return Err(corrupt!());
+    }
+    let name = (0..nlen).map(|i| rd16(a, noff + 2 * i)).collect();
+    let flags = rd16(a, 12);
+    if !nonres {
+        let (vlen, voff) = (rd32(a, 16) as usize, rd16(a, 20) as usize);
+        if voff + vlen > len {
+            return Err(corrupt!());
+        }
+        return Ok(Attr {
+            ty,
+            name,
+            flags,
+            value: Some(a[voff..voff + vlen].to_vec()),
+            lowest_vcn: 0,
+            runs: Vec::new(),
+            cu: 0,
+            alloc: vlen as u64,
+            size: vlen as u64,
+            init: vlen as u64,
+        });
+    }
+    if len < 64 {
+        return Err(corrupt!());
+    }
+    let lowest = rd64(a, 16);
+    let mp = rd16(a, 32) as usize;
+    if mp > len {
+        return Err(corrupt!());
+    }
+    Ok(Attr {
+        ty,
+        name,
+        flags,
+        value: None,
+        lowest_vcn: lowest,
+        runs: decode_runs(&a[mp..], lowest)?,
+        cu: a[34],
+        alloc: rd64(a, 40),
+        size: rd64(a, 48),
+        init: rd64(a, 56),
+    })
 }
 
 /// A stream (an attribute's value, all its extents put together).
@@ -319,6 +378,8 @@ pub struct Entry {
     pub name: String,
     /// MFT record number.
     pub mft: u64,
+    /// The directory it was found in (the root's own record for the root).
+    pub parent: u64,
     /// Windows file attributes.
     pub attr: u32,
     pub size: u64,
@@ -363,9 +424,10 @@ pub struct Volume<D: BlockDevice> {
     pub label: String,
     pub(crate) free: Option<u64>,
     pub(crate) records: BTreeMap<u64, Vec<u8>>,
+    pub(crate) wr: write::State,
 }
 
-fn components(path: &str) -> Vec<&str> {
+pub(crate) fn components(path: &str) -> Vec<&str> {
     path.split(['\\', '/']).filter(|s| !s.is_empty() && *s != ".").collect()
 }
 
@@ -412,6 +474,7 @@ impl<D: BlockDevice> Volume<D> {
             label: String::new(),
             free: None,
             records: BTreeMap::new(),
+            wr: write::State::default(),
             dev,
         };
         // $MFT's own record, from where the boot sector says.
@@ -665,7 +728,7 @@ impl<D: BlockDevice> Volume<D> {
     }
 
     /// The entry for record `n`, from its own attributes.
-    pub(crate) fn entry_of(&mut self, n: u64, name: String) -> Result<Entry> {
+    pub(crate) fn entry_of(&mut self, n: u64, parent: u64, name: String) -> Result<Entry> {
         let attrs = self.all_attrs(n)?;
         let r = self.record(n)?;
         let is_dir = rd16(&r, 22) & 2 != 0;
@@ -680,6 +743,7 @@ impl<D: BlockDevice> Volume<D> {
         Ok(Entry {
             name,
             mft: n,
+            parent,
             attr: a,
             size,
             alloc,
@@ -691,7 +755,7 @@ impl<D: BlockDevice> Volume<D> {
     }
 
     pub fn root_entry(&mut self) -> Result<Entry> {
-        self.entry_of(rec::ROOT, String::new())
+        self.entry_of(rec::ROOT, rec::ROOT, String::new())
     }
 
     pub fn lookup(&mut self, path: &str) -> Result<Entry> {
@@ -711,7 +775,10 @@ impl<D: BlockDevice> Volume<D> {
             let name: Vec<u16> = p.encode_utf16().collect();
             let last = i + 1 == parts.len();
             match self.find(cur.mft, &name)? {
-                Some((n, stored)) => stack.push(self.entry_of(n, stored)?),
+                Some((n, stored)) => {
+                    let parent = cur.mft;
+                    stack.push(self.entry_of(n, parent, stored)?)
+                }
                 None => return Err(if last { Error::NotFound } else { Error::PathNotFound }),
             }
         }

@@ -29,6 +29,15 @@ impl BlockDevice for Mem {
         buf.copy_from_slice(&d[o..o + buf.len()]);
         Ok(())
     }
+    fn write(&self, lba: u64, buf: &[u8]) -> Result<()> {
+        let o = lba as usize * 512;
+        let mut d = self.data.borrow_mut();
+        if o + buf.len() > d.len() {
+            return Err(Error::Io);
+        }
+        d[o..o + buf.len()].copy_from_slice(buf);
+        Ok(())
+    }
 }
 
 fn gunzip(gz: &[u8]) -> Vec<u8> {
@@ -49,7 +58,7 @@ fn gunzip(gz: &[u8]) -> Vec<u8> {
     out
 }
 
-fn image() -> Vec<u8> {
+pub fn image() -> Vec<u8> {
     gunzip(include_bytes!("../testdata/linux.img.gz"))
 }
 
@@ -57,11 +66,11 @@ fn linux() -> Volume<Mem> {
     Volume::mount(Mem { data: RefCell::new(image()) }).unwrap()
 }
 
-fn lines(a: u32, b: u32) -> Vec<u8> {
+pub fn lines(a: u32, b: u32) -> Vec<u8> {
     (a..=b).flat_map(|i| format!("{i:015}\n").into_bytes()).collect()
 }
 
-fn read_all(v: &mut Volume<Mem>, path: &str) -> Vec<u8> {
+pub fn read_all(v: &mut Volume<Mem>, path: &str) -> Vec<u8> {
     let e = v.lookup(path).unwrap();
     let s = v.data(&e).unwrap();
     let mut b = vec![0u8; s.size as usize + 10];

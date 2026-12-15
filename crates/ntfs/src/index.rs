@@ -190,6 +190,7 @@ impl<D: BlockDevice> Volume<D> {
             out.push(Entry {
                 name: String::from_utf16_lossy(&k.name),
                 mft: k.mft,
+                parent: dir.mft,
                 attr: a,
                 size: if is_dir { 0 } else { k.size },
                 alloc: if is_dir { 0 } else { k.alloc },
