@@ -181,6 +181,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ntfs"
+version = "0.1.0"
+dependencies = [
+ "inflate",
+]
+
+[[package]]
 name = "omflink"
 version = "0.1.0"
 dependencies = [

@@ -1,0 +1,9 @@
+[package]
+name = "ntfs"
+description = "no_std NTFS file system reader"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dev-dependencies]
+inflate = { path = "../inflate" }
