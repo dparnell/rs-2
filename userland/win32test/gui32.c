@@ -582,6 +582,33 @@ static void mono_dib_checks(HDC screen)
     DeleteDC(dc);
 }
 
+/* The rows of a size x size DC with black in them. */
+static int black_rows(HDC dc, int size)
+{
+    int x, y, n = 0;
+    for (y = 0; y < size; y++)
+        for (x = 0; x < size; x++)
+            if (GetPixel(dc, x, y) == 0) {
+                n++;
+                break;
+            }
+    return n;
+}
+
+static HFONT rec_font;
+static int rec_seen;
+
+static int CALLBACK own_font_rec(HDC dc, HANDLETABLE *t, const ENHMETARECORD *r, int n, LPARAM lp)
+{
+    if (r->iType == EMR_EXTTEXTOUTW || r->iType == EMR_EXTTEXTOUTA) {
+        POINT p[2] = { { 0, 0 }, { 1440, 1440 } };
+        LPtoDP(dc, p, 2);
+        rec_seen = p[1].x - p[0].x > 80 && p[1].x - p[0].x < 110 && p[1].y - p[0].y > 80 && p[1].y - p[0].y < 110;
+        SelectObject(dc, rec_font);
+    }
+    return PlayEnhMetaFileRecord(dc, t, r, n);
+}
+
 static void gdi_checks(void)
 {
     HDC screen = GetDC(NULL), mem = CreateCompatibleDC(screen);
@@ -708,6 +735,56 @@ static void gdi_checks(void)
         SelectObject(md, o);
         DeleteDC(md);
         DeleteObject(mk);
+    }
+
+    /* A font's size is in logical units: drawn scaled by the mapping,
+       measured in logical units; and an enhanced metafile enumerated as
+       Access does its reports (its own font selected between records). */
+    {
+        HDC md = CreateCompatibleDC(screen), me;
+        HBITMAP b1 = CreateBitmap(200, 200, 1, 1, NULL);
+        HFONT big = CreateFontA(-1440, 0, 0, 0, 400, 0, 0, 0, 0, 0, 0, 0, 0, "Arial");
+        HENHMETAFILE he;
+        RECT all = { 0, 0, 200, 200 };
+        SIZE e1;
+        int rows;
+        SelectObject(md, b1);
+        PatBlt(md, 0, 0, 200, 200, WHITENESS);
+        SetMapMode(md, MM_ANISOTROPIC);
+        SetWindowExtEx(md, 1440, 1440, NULL);
+        SetViewportExtEx(md, 96, 96, NULL);
+        SelectObject(md, big);
+        GetTextExtentPoint32A(md, "H", 1, &e1);
+        checkv("text measured in logical units", e1.cx > 900 && e1.cx < 1200 && e1.cy > 1440 && e1.cy < 1800, e1.cy);
+        TextOutA(md, 0, 0, "H", 1);
+        SetMapMode(md, MM_TEXT);
+        rows = black_rows(md, 200);
+        checkv("text drawn scaled by the mapping", rows > 60 && rows < 76, rows);
+
+        me = CreateEnhMetaFileA(screen, NULL, NULL, NULL);
+        SetMapMode(me, MM_ANISOTROPIC);
+        SetWindowExtEx(me, 1440, 1440, NULL);
+        SetViewportExtEx(me, 96, 96, NULL);
+        SelectObject(me, big);
+        SetBkMode(me, TRANSPARENT);
+        Rectangle(me, 0, 0, 2900, 2900);
+        TextOutA(me, 200, 200, "H", 1);
+        he = CloseEnhMetaFile(me);
+        PatBlt(md, 0, 0, 200, 200, WHITENESS);
+        rec_font = big;
+        rec_seen = 0;
+        EnumEnhMetaFile(md, he, own_font_rec, NULL, &all);
+        checkv("EnumEnhMetaFile: the DC has the metafile's mapping", rec_seen == 1, rec_seen);
+        BitBlt(md, 0, 0, 200, 4, NULL, 0, 0, WHITENESS);
+        BitBlt(md, 0, 190, 200, 10, NULL, 0, 0, WHITENESS);
+        BitBlt(md, 0, 0, 4, 200, NULL, 0, 0, WHITENESS);
+        BitBlt(md, 190, 0, 10, 200, NULL, 0, 0, WHITENESS);
+        rows = black_rows(md, 200);
+        checkv("text of a metafile in a font selected meanwhile", rows > 60 && rows < 80, rows);
+        DeleteEnhMetaFile(he);
+        DeleteDC(md);
+        DeleteObject(b1);
+        DeleteObject(big);
     }
 
     /* SaveDC and RestoreDC: a memory DC's bitmap is part of the state

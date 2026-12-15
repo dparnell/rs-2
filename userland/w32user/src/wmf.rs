@@ -439,6 +439,9 @@ fn region16(r: &[u8]) -> u32 {
 /// selections and attributes undone.
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn PlayMetaFile(hdc: u32, h: u32) -> i32 {
+    if crate::tracing() {
+        crate::trace(format_args!("W32 PlayMetaFile {hdc:#x}"));
+    }
     let Some(b) = bytes(h).cloned() else { return 0 };
     let mut p = WPlay { hdc, objs: alloc::vec![0; w16(&b, 10) as usize] };
     let level = gdi32::SaveDC(hdc);
@@ -461,6 +464,9 @@ static ENUMS: crate::Global<Vec<(u32, usize)>> = crate::Global::new(Vec::new());
 /// nObjects, data) for each record until it returns 0.
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn EnumMetaFile(hdc: u32, h: u32, f: u32, lp: u32) -> i32 {
+    if crate::tracing() {
+        crate::trace(format_args!("W32 EnumMetaFile {hdc:#x}"));
+    }
     let Some(b) = bytes(h).cloned() else { return 0 };
     if f == 0 {
         return 0;
@@ -550,6 +556,9 @@ pub extern "stdcall" fn CreateMetaFileW(file: u32) -> u32 {
 /// was named).
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn CloseMetaFile(hdc: u32) -> u32 {
+    if crate::tracing() {
+        crate::trace(format_args!("W32 CloseMetaFile {hdc:#x}"));
+    }
     let dcs = DCS.get();
     let Some(i) = dcs.iter().position(|d| d.0 == hdc) else { return 0 };
     let (_, file) = dcs.remove(i);

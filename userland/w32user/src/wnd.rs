@@ -1536,6 +1536,9 @@ fn activate(h: u16, active: bool, other_pm: u32, q: QMsg) {
     send(h, W_NCACTIVATE, active as u32, 0);
     let min = if is_iconic(h) { 0x1_0000 } else { 0 };
     send_inflight(h, W_ACTIVATE, active as u32 | min, other, q);
+    if top {
+        crate::mdi::top_activated(h, active);
+    }
     if !active && top {
         activate_app(false);
     }

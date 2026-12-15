@@ -828,6 +828,9 @@ pub extern "stdcall" fn CreateEnhMetaFileW(href: u32, file: u32, frame: u32, des
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn CloseEnhMetaFile(h: u32) -> u32 {
+    if crate::tracing() {
+        crate::trace(format_args!("W32 CloseEnhMetaFile {h:#x}"));
+    }
     let hdc = if h > 0xffff { 0 } else { h as u16 };
     let recs = RECS.get();
     let Some(i) = recs.iter().position(|r| r.hdc == hdc) else { return 0 };
@@ -1036,9 +1039,67 @@ struct Play {
     /// Pels per millimetre of the reference device.
     ppmm: (f64, f64),
     objs: Vec<u32>,
+    /// The target's mapping as the play began.
+    base: Map,
+    /// EnumEnhMetaFile's: the target has the metafile's own mapping,
+    /// scaled, and is drawn on in the metafile's units, as in Windows,
+    /// where the records change the DC itself: what the program does to
+    /// the DC between the records fits in (Access's reports: it tests
+    /// rectangles and selects its own fonts).
+    live: bool,
+}
+
+/// A DC's mapping.
+fn mapping_of(hdc: u32) -> Map {
+    gdi::dc(hdc as u16).map_or(Map { mode: 1, worg: (0, 0), wext: (1, 1), vorg: (0, 0), vext: (1, 1) }, |d| Map {
+        mode: d.s.map as i32,
+        worg: d.s.worg,
+        wext: d.s.wext,
+        vorg: d.s.vorg,
+        vext: d.s.vext,
+    })
+}
+
+fn set_mapping(hdc: u32, m: Map) {
+    if let Some(d) = gdi::dc(hdc as u16) {
+        d.s.map = m.mode as u16;
+        (d.s.worg, d.s.wext, d.s.vorg, d.s.vext) = (m.worg, m.wext, m.vorg, m.vext);
+    }
 }
 
 impl Play {
+    /// One record on the target.
+    fn step(&mut self, ty: u32, rec: &[u8]) {
+        self.record(ty, rec);
+        let mapping = matches!(
+            ty,
+            EMR_SETMAPMODE | EMR_SETWINDOWORGEX | EMR_SETWINDOWEXTEX | EMR_SETVIEWPORTORGEX | EMR_SETVIEWPORTEXTEX | EMR_RESTOREDC
+        );
+        if self.live && mapping {
+            set_mapping(self.target, self.scaled());
+        }
+    }
+
+    /// The metafile's mapping and its scaling in one.
+    fn scaled(&self) -> Map {
+        const K: i32 = 1_000_000;
+        let b = &self.base;
+        let (x0, y0) = self.dev(self.map.worg.0, self.map.worg.1);
+        let (x1, y1) = self.dev(self.map.worg.0 + K, self.map.worg.1 + K);
+        let kx = b.vext.0 as f64 / if b.wext.0 == 0 { 1.0 } else { b.wext.0 as f64 };
+        let ky = b.vext.1 as f64 / if b.wext.1 == 0 { 1.0 } else { b.wext.1 as f64 };
+        Map {
+            mode: 8,
+            worg: self.map.worg,
+            wext: (K, K),
+            vorg: (
+                rnd((self.ax * x0 + self.bx - b.worg.0 as f64) * kx + b.vorg.0 as f64),
+                rnd((self.ay * y0 + self.by - b.worg.1 as f64) * ky + b.vorg.1 as f64),
+            ),
+            vext: (rnd((x1 - x0) * self.ax * kx), rnd((y1 - y0) * self.ay * ky)),
+        }
+    }
+
     /// Logical units of the metafile to its device units.
     fn dev(&self, x: i32, y: i32) -> (f64, f64) {
         let m = &self.map;
@@ -1057,6 +1118,9 @@ impl Play {
     }
 
     fn pt(&self, x: i32, y: i32) -> (i32, i32) {
+        if self.live {
+            return (x, y);
+        }
         let (dx, dy) = self.dev(x, y);
         (rnd(self.ax * dx + self.bx), rnd(self.ay * dy + self.by))
     }
@@ -1068,6 +1132,9 @@ impl Play {
 
     /// A length along x (or y) in logical units, scaled.
     fn len(&self, v: i32, along_y: bool) -> i32 {
+        if self.live {
+            return v.abs();
+        }
         let (x1, y1) = self.dev(v, v);
         let (x0, y0) = self.dev(0, 0);
         let d = if along_y { (y1 - y0) * self.ay } else { (x1 - x0) * self.ax };
@@ -1453,6 +1520,8 @@ fn new_play(hdc: u32, b: &[u8], r: [i32; 4]) -> Option<Play> {
         stack: Vec::new(),
         ppmm,
         objs: Vec::new(),
+        base: mapping_of(hdc),
+        live: false,
     })
 }
 
@@ -1468,6 +1537,8 @@ fn plain_play(hdc: u32) -> Play {
         stack: Vec::new(),
         ppmm: (96.0 / 25.4, 96.0 / 25.4),
         objs: Vec::new(),
+        base: mapping_of(hdc),
+        live: false,
     }
 }
 
@@ -1530,6 +1601,9 @@ fn play(hdc: u32, b: &[u8], r: [i32; 4]) -> i32 {
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn PlayEnhMetaFile(hdc: u32, h: u32, r: u32) -> i32 {
+    if crate::tracing() {
+        crate::trace(format_args!("W32 PlayEnhMetaFile {hdc:#x}"));
+    }
     let Some(b) = bytes(h) else { return 0 };
     let Some(r) = crate::read_rect(r) else { return 0 };
     // A copy: what plays may make or delete metafiles.
@@ -1546,6 +1620,9 @@ static PLAYS: Global<Vec<Play>> = Global::new(Vec::new());
 /// frame on `rect`). The table's first entry is the metafile.
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn EnumEnhMetaFile(hdc: u32, h: u32, f: u32, lp: u32, r: u32) -> i32 {
+    if crate::tracing() {
+        crate::trace(format_args!("W32 EnumEnhMetaFile {hdc:#x}"));
+    }
     let Some(b) = bytes(h) else { return 0 };
     if f == 0 {
         return 0;
@@ -1557,6 +1634,10 @@ pub extern "stdcall" fn EnumEnhMetaFile(hdc: u32, h: u32, f: u32, lp: u32, r: u3
     play.objs = alloc::vec![0; n];
     play.objs[0] = h;
     let level = if hdc != 0 { start_play(hdc) } else { 0 };
+    if hdc != 0 && play.ax != 0.0 && play.ay != 0.0 {
+        play.live = true;
+        set_mapping(hdc, play.scaled());
+    }
     PLAYS.get().push(play);
     let mut ret = 1;
     for (_, at) in records(&b) {
@@ -1595,7 +1676,7 @@ pub extern "stdcall" fn PlayEnhMetaFileRecord(hdc: u32, ht: *mut u32, rec: *cons
         return 1;
     }
     if let Some(p) = PLAYS.get().iter_mut().rev().find(|p| p.target == hdc) {
-        p.record(ty, &data);
+        p.step(ty, &data);
         return 1;
     }
     let mut p = plain_play(hdc);

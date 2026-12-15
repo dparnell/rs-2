@@ -178,6 +178,17 @@ pub fn frame_activated(h: u16) -> bool {
     true
 }
 
+/// A top-level window was activated or deactivated: the title bar of the
+/// active child of its MDI client goes with it (whether or not the
+/// program passes WM_NCACTIVATE to DefFrameProc: Access does not).
+pub fn top_activated(h: u16, on: bool) {
+    for k in user::children(h) {
+        if let Some(a) = client(k).map(|c| c.active).filter(|&a| a != 0) {
+            hilite(a, on);
+        }
+    }
+}
+
 /// A child the program made itself (CreateWindowEx with the client as its
 /// parent, as Access does, not WM_MDICREATE) is one of the client's from
 /// its first activation.
@@ -794,15 +805,6 @@ pub fn def_frame_proc(h: u16, mc: u16, m: u16, wp: u32, lp: u32) -> u32 {
                 }
             }
             user::def_window_proc(h, m, wp, lp)
-        }
-        // The active child's title bar goes with the frame's (PM dims
-        // it for a dialog and does not light it again).
-        W_NCACTIVATE => {
-            let r = user::def_window_proc(h, m, wp, lp);
-            if let Some(a) = client(mc).map(|c| c.active).filter(|&a| a != 0) {
-                hilite(a, wp & 0xffff != 0);
-            }
-            r
         }
         // The client fills the frame's client area.
         W_SIZE => {

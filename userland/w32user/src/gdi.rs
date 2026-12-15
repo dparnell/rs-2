@@ -1135,20 +1135,91 @@ pub fn apply_font(d: &mut Dc) {
         }
         GpiSetCharSet(d.hps, 1);
         if outline {
-            // The em height: a cell height (positive) is about 1.2 em.
-            let h = if f.height < 0 { -f.height } else if f.height > 0 { f.height * 5 / 6 } else { 13 };
-            let w = if f.width > 0 { f.width * 2 } else { h };
-            let bx = [w.max(1) << 16, h.max(1) << 16];
-            GpiSetCharBox(d.hps, bx.as_ptr());
+            GpiSetCharBox(d.hps, char_box(&f).as_ptr());
         }
     }
 }
 
-/// The font's ascender, descender, average width and widest character.
-pub fn metrics(d: &mut Dc) -> (i32, i32, i32, i32) {
-    apply_font(d);
+/// An outline font's character box (16.16) for its LOGFONT's sizes as
+/// pels. The em height: a cell height (positive) is about 1.2 em.
+fn char_box(f: &Font) -> [i32; 2] {
+    let h = if f.height < 0 { -f.height } else if f.height > 0 { f.height * 5 / 6 } else { 13 };
+    let w = if f.width > 0 { f.width * 2 } else { h };
+    [w.max(1) << 16, h.max(1) << 16]
+}
+
+/// How many device pels a logical unit is, across and down, when the
+/// DC's mapping scales at all.
+fn map_scale(d: &Dc) -> Option<(f64, f64)> {
+    let s = &d.s;
+    if s.map == MM_TEXT || s.wext.0 == 0 || s.wext.1 == 0 {
+        return None;
+    }
+    let abs = |v: f64| if v < 0.0 { -v } else { v };
+    let (x, y) = (abs(s.vext.0 as f64 / s.wext.0 as f64), abs(s.vext.1 as f64 / s.wext.1 as f64));
+    let one = |v: f64| v > 0.9999 && v < 1.0001;
+    (!(one(x) && one(y)) && x > 0.0 && y > 0.0).then_some((x, y))
+}
+
+/// Draw text with the DC's font at its size on the device, `f` given the
+/// ascent there. A font's size is in logical units, and so are the
+/// widths and metrics asked of it; where the mapping scales, its
+/// character box does only while drawing. (The raster fonts stay.)
+fn at_device_size(d: &mut Dc, f: impl FnOnce(&mut Dc, i32)) {
+    let (asc, _, _, _) = metrics(d);
+    let font = match obj(d.s.font) {
+        Some(Obj::Font(f)) => f,
+        _ => sys_font(),
+    };
+    let outline = font.face >= 2 && (font.face != 5 || wface_of(font.wface).tt);
+    let Some((sx, sy)) = map_scale(d).filter(|_| outline) else { return f(d, asc) };
+    let full = char_box(&font);
+    let bx = [((full[0] as f64 * sx) as i32).max(1 << 16), ((full[1] as f64 * sy) as i32).max(1 << 16)];
+    unsafe { GpiSetCharBox(d.hps, bx.as_ptr()) };
     let mut fm = [0u8; 256];
     unsafe { GpiQueryFontMetrics(d.hps, 208, fm.as_mut_ptr()) };
+    f(d, cell_of(&fm).0);
+    unsafe { GpiSetCharBox(d.hps, full.as_ptr()) };
+}
+
+/// The font's ascender, descender, average width and widest character.
+pub fn metrics(d: &mut Dc) -> (i32, i32, i32, i32) {
+    let fm = font_metrics(d);
+    cell_of(&fm)
+}
+
+/// The DC's font's FONTMETRICS. PM makes no font of the biggest sizes
+/// and answers for those with the em alone: theirs are a smaller one's,
+/// scaled.
+fn font_metrics(d: &mut Dc) -> [u8; 256] {
+    apply_font(d);
+    let mut fm = [0u8; 256];
+    let font = match obj(d.s.font) {
+        Some(Obj::Font(f)) => f,
+        _ => sys_font(),
+    };
+    let outline = font.face >= 2 && (font.face != 5 || wface_of(font.wface).tt);
+    let full = char_box(&font);
+    let n = ((full[1] >> 16) + 255) / 256;
+    if !outline || n < 2 {
+        unsafe { GpiQueryFontMetrics(d.hps, 208, fm.as_mut_ptr()) };
+        return fm;
+    }
+    unsafe {
+        GpiSetCharBox(d.hps, [(full[0] / n).max(1 << 16), full[1] / n].as_ptr());
+        GpiQueryFontMetrics(d.hps, 208, fm.as_mut_ptr());
+        GpiSetCharBox(d.hps, full.as_ptr());
+    }
+    // lEmHeight .. lMaxCharInc.
+    for o in (68..108).step_by(4) {
+        let v = i32::from_le_bytes(fm[o..o + 4].try_into().unwrap());
+        fm[o..o + 4].copy_from_slice(&(v.saturating_mul(n)).to_le_bytes());
+    }
+    fm
+}
+
+/// FONTMETRICS' ascender, descender, average width, widest character.
+fn cell_of(fm: &[u8; 256]) -> (i32, i32, i32, i32) {
     let l = |o: usize| i32::from_le_bytes(fm[o..o + 4].try_into().unwrap());
     // lMaxAscender, lMaxDescender, lAveCharWidth, lMaxCharInc.
     let (asc, desc) = (l(76), l(80));
@@ -1337,7 +1408,6 @@ fn text_at_u(hdc: u16, x: i32, y: i32, s: &[u8], ex: &[Beyond]) {
         return bytes_at(hdc, x, y, s);
     }
     let w = widths_of(hdc, s, ex);
-    let (asc, _, _, _) = metrics(d);
     let (mut x, mut from) = (x, 0);
     for i in 0..s.len() {
         let Some((c, near)) = beyond(d, s[i], own(i)) else { continue };
@@ -1345,7 +1415,9 @@ fn text_at_u(hdc: u16, x: i32, y: i32, s: &[u8], ex: &[Beyond]) {
         x += w[from..i].iter().sum::<i32>();
         set_text_attrs(d);
         let (px, py) = to_dev(d, x, y);
-        unsafe { Rs2GpiCharAtU(d.hps, &PointL { x: px, y: d.height - py - asc }, c as u32, near as u32) };
+        at_device_size(d, |d, asc| unsafe {
+            Rs2GpiCharAtU(d.hps, &PointL { x: px, y: d.height - py - asc }, c as u32, near as u32);
+        });
         x += w[i];
         from = i + 1;
     }
@@ -1357,12 +1429,61 @@ fn bytes_at(hdc: u16, x: i32, y: i32, s: &[u8]) {
     if s.is_empty() {
         return;
     }
+    if map_scale(d).is_some() {
+        return words_at(hdc, x, y, s);
+    }
     let (asc, _, _, _) = metrics(d);
     set_text_attrs(d);
     let (x, y) = to_dev(d, x, y);
     let p = PointL { x, y: d.height - y - asc };
     let s = pm_text(d, s);
     unsafe { GpiCharStringAt(d.hps, &p, s.len() as i32, s.as_ptr()) };
+}
+
+/// Text under a mapping that scales: each word where the logical widths
+/// before it put it, so that the text is as long as it was measured
+/// (the small font's own widths are whole pels); a word too wide for its
+/// place letter by letter.
+fn words_at(hdc: u16, x: i32, y: i32, s: &[u8]) {
+    let w = char_widths(hdc);
+    let Some(d) = dc(hdc) else { return };
+    set_text_attrs(d);
+    let width = |t: &[u8]| t.iter().map(|&c| w[c as usize] as i32).sum::<i32>();
+    at_device_size(d, |d, asc| {
+        let py = d.height - to_dev(d, x, y).1 - asc;
+        if d.s.bk_mode == OPAQUE {
+            // Behind all of it: the words do not quite meet.
+            let mut fm = [0u8; 256];
+            unsafe { GpiQueryFontMetrics(d.hps, 208, fm.as_mut_ptr()) };
+            let desc = cell_of(&fm).1;
+            let (a, b) = (to_dev(d, x, y).0, to_dev(d, x + width(s), y).0);
+            let rc = RectL { l: a.min(b), r: a.max(b), b: py - desc, t: py + asc };
+            unsafe { WinFillRect(d.hps, &rc, rgb(d.s.bk)) };
+        }
+        let draw = |d: &Dc, at: i32, t: &[u8]| {
+            let p = PointL { x: to_dev(d, at, y).0, y: py };
+            let t = pm_text(d, t);
+            unsafe { GpiCharStringAt(d.hps, &p, t.len() as i32, t.as_ptr()) };
+        };
+        let (mut at, mut i) = (x, 0);
+        while i < s.len() {
+            let letters = s[i..].iter().position(|&c| c == b' ').unwrap_or(s.len() - i);
+            let spaces = s[i + letters..].iter().position(|&c| c != b' ').unwrap_or(s.len() - i - letters);
+            let word = &s[i..i + letters + spaces];
+            let room = (to_dev(d, at + width(&word[..letters]), y).0 - to_dev(d, at, y).0).abs();
+            if text_width_ps(d.hps, &pm_text(d, &word[..letters])) <= room + 1 {
+                draw(d, at, word);
+            } else {
+                let mut cx = at;
+                for k in 0..word.len() {
+                    draw(d, cx, &word[k..k + 1]);
+                    cx += width(&word[k..k + 1]);
+                }
+            }
+            at += width(word);
+            i += word.len();
+        }
+    });
 }
 
 /// Line from (x0, y0) to (x1, y1), the last pel excluded, in a colour.
@@ -1581,7 +1702,10 @@ pub fn pen_color(d: &Dc) -> Option<(u32, i32)> {
             };
             unsafe { GpiSetLineType(d.hps, lt) };
             set_line_mix(d);
-            Some((color, width.max(1) as i32))
+            // (Its width is in logical units.)
+            let width = width as i32;
+            let width = map_scale(d).map_or(width, |(x, _)| (width as f64 * x + 0.5) as i32);
+            Some((color, width.max(1)))
         }
         _ => None,
     }
@@ -1678,9 +1802,7 @@ pub fn font_of(height: i32, width: i32, weight: u16, italic: bool, underline: bo
 pub fn text_metrics(hdc: u16) -> [u8; 31] {
     let mut b = [0u8; 31];
     let Some(d) = dc(hdc) else { return b };
-    apply_font(d);
-    let mut fm = [0u8; 256];
-    unsafe { GpiQueryFontMetrics(d.hps, 208, fm.as_mut_ptr()) };
+    let fm = font_metrics(d);
     let l = |o: usize| i32::from_le_bytes(fm[o..o + 4].try_into().unwrap());
     // lMaxAscender, lMaxDescender, lInternalLeading, lExternalLeading,
     // lAveCharWidth, lMaxCharInc.
@@ -1718,6 +1840,9 @@ pub fn text_metrics(hdc: u16) -> [u8; 31] {
 pub fn text_out_dx(h: u16, x: i32, y: i32, text: &[u8], ex: &[Beyond], dx: &[(i32, i32)]) {
     let Some(d) = dc(h) else { return };
     let (asc, desc, _, _) = metrics(d);
+    // (Up is more in the modes whose y goes up.)
+    let up = d.s.map != MM_TEXT && (d.s.vext.1 < 0) != (d.s.wext.1 < 0);
+    let (asc, desc) = if up { (-asc, -desc) } else { (asc, desc) };
     let align = d.s.align;
     let (x, y) = if align & 1 != 0 { d.s.pos } else { (x, y) };
     let w: i32 = dx.iter().map(|a| a.0).sum();
@@ -1751,6 +1876,9 @@ pub fn text_out_dx(h: u16, x: i32, y: i32, text: &[u8], ex: &[Beyond], dx: &[(i3
 pub fn text_out(h: u16, x: i32, y: i32, text: &[u8], ex: &[Beyond]) {
     let Some(d) = dc(h) else { return };
     let (asc, desc, _, _) = metrics(d);
+    // (Up is more in the modes whose y goes up.)
+    let up = d.s.map != MM_TEXT && (d.s.vext.1 < 0) != (d.s.wext.1 < 0);
+    let (asc, desc) = if up { (-asc, -desc) } else { (asc, desc) };
     let align = d.s.align;
     let (x, y) = if align & 1 != 0 { d.s.pos } else { (x, y) };
     let w: i32 = widths_of(h, text, ex).iter().sum();

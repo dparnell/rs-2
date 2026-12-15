@@ -538,6 +538,9 @@ pub extern "stdcall" fn SetICMMode(_h: u32, _m: i32) -> i32 {
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn SetMapMode(h: u32, m: i32) -> i32 {
     crate::emf::set_map_mode(h16(h), m);
+    if crate::tracing() {
+        trace(format_args!("W32 SetMapMode {h:#x} {m}"));
+    }
     let Some(d) = dc(h16(h)) else { return 0 };
     if !(1..=8).contains(&m) {
         return 0;
@@ -564,6 +567,9 @@ pub extern "stdcall" fn GetMapMode(h: u32) -> i32 {
 /// window extent, 2 viewport origin, 3 viewport extent).
 fn set_mapping(h: u32, which: u32, x: i32, y: i32, old: u32) -> i32 {
     crate::emf::simple(h16(h), [10, 9, 12, 11][(which as usize).min(3)], &[x, y]);
+    if crate::tracing() {
+        trace(format_args!("W32 SetMapping {h:#x} {} {x},{y}", ["window org", "window ext", "viewport org", "viewport ext"][which.min(3) as usize]));
+    }
     let Some(d) = dc(h16(h)) else { return 0 };
     let fixed_ext = which % 2 == 1 && d.s.map != gdi::MM_ISOTROPIC && d.s.map != gdi::MM_ANISOTROPIC;
     let slot = match which {
@@ -607,6 +613,12 @@ fn offset_org(h: u32, window: bool, dx: i32, dy: i32, old: u32) -> i32 {
     let slot = if window { &mut d.s.worg } else { &mut d.s.vorg };
     write_point(old, *slot);
     *slot = (slot.0 + dx, slot.1 + dy);
+    let o = *slot;
+    // Recorded as the new origin, as Windows does.
+    crate::emf::simple(h16(h), if window { 10 } else { 12 }, &[o.0, o.1]);
+    if crate::tracing() {
+        trace(format_args!("W32 OffsetOrg {h:#x} window {window} {dx},{dy} -> {o:?}"));
+    }
     1
 }
 
@@ -628,6 +640,8 @@ fn scale_ext(h: u32, window: bool, xn: i32, xd: i32, yn: i32, yd: i32, old: u32)
     write_point(old, o);
     if aniso && xd != 0 && yd != 0 {
         *slot = (o.0 * xn / xd, o.1 * yn / yd);
+        let e = *slot;
+        crate::emf::simple(h16(h), if window { 9 } else { 11 }, &[e.0, e.1]);
         if d.s.map == gdi::MM_ISOTROPIC {
             gdi::isotropic(d);
         }
@@ -1040,6 +1054,9 @@ pub extern "stdcall" fn ExtFloodFill(h: u32, x: i32, y: i32, c: u32, t: u32) -> 
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn SaveDC(h: u32) -> i32 {
+    if crate::tracing() {
+        trace(format_args!("W32 SaveDC {h:#x}"));
+    }
     crate::emf::save_dc(h16(h));
     let Some(d) = dc(h16(h)) else { return 0 };
     // A copy of the clip region, for RestoreDC to put back.
@@ -1060,6 +1077,9 @@ pub extern "stdcall" fn SaveDC(h: u32) -> i32 {
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn RestoreDC(h: u32, lvl: i32) -> i32 {
+    if crate::tracing() {
+        trace(format_args!("W32 RestoreDC {h:#x} {lvl}"));
+    }
     crate::emf::restore_dc(h16(h), lvl);
     let Some(d) = dc(h16(h)) else { return 0 };
     let n = d.saved.len() as i32;

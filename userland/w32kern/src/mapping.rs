@@ -23,12 +23,41 @@ pub struct Mapping {
     shared: u32,
 }
 
+/// This process' shared memory: (address, the mappings of it). Memory
+/// opened again by its name is at the same address, and one DosFreeMem
+/// takes it away: only the last mapping may (Office's programs open the
+/// cache of toolbar pictures they use twice).
+static SHARED: Global<Vec<(u32, u32)>> = Global::new(Vec::new());
+
+/// A mapping of shared memory.
+fn shared_mapping(p: *mut u8, size: u32) -> Mapping {
+    let a = p as u32;
+    SHARED.with(|v| match v.iter_mut().find(|e| e.0 == a) {
+        Some(e) => e.1 += 1,
+        None => v.push((a, 1)),
+    });
+    Mapping { hf: None, size, shared: a }
+}
+
+/// A mapping goes: whether it was the last of its memory.
+fn let_go(a: u32) -> bool {
+    SHARED.with(|v| {
+        let Some(i) = v.iter().position(|e| e.0 == a) else { return true };
+        v[i].1 -= 1;
+        if v[i].1 == 0 {
+            v.remove(i);
+            return true;
+        }
+        false
+    })
+}
+
 impl Drop for Mapping {
     fn drop(&mut self) {
         if let Some(hf) = self.hf {
             unsafe { os2::DosClose(hf) };
         }
-        if self.shared != 0 {
+        if self.shared != 0 && let_go(self.shared) {
             unsafe { os2::DosFreeMem(self.shared as *mut u8) };
         }
     }
@@ -93,7 +122,7 @@ pub unsafe extern "stdcall" fn CreateFileMappingA(h: u32, _sa: u32, prot: u32, s
         } else {
             let n = shared_name(unsafe { crate::cstr(name) });
             if unsafe { os2::DosGetNamedSharedMem(&mut p, n.as_ptr(), os2::PAG_READ | os2::PAG_WRITE) } == 0 {
-                let m = Mapping { hf: None, size: size_lo, shared: p as u32 };
+                let m = shared_mapping(p, size_lo);
                 let r = handles::add(Obj::Mapping(Arc::new(m)));
                 crate::set_error(ERROR_ALREADY_EXISTS);
                 return r;
@@ -102,7 +131,7 @@ pub unsafe extern "stdcall" fn CreateFileMappingA(h: u32, _sa: u32, prot: u32, s
                 return fail(err::NOT_ENOUGH_MEMORY, 0);
             }
         }
-        return handles::add(Obj::Mapping(Arc::new(Mapping { hf: None, size: size_lo, shared: p as u32 })));
+        return handles::add(Obj::Mapping(Arc::new(shared_mapping(p, size_lo))));
     }
     let Some(hf) = handles::file(h) else { return fail(err::INVALID_HANDLE, 0) };
     let mut dup = 0xffff_ffffu32;
@@ -138,7 +167,7 @@ pub unsafe extern "stdcall" fn OpenFileMappingA(_access: u32, _inherit: i32, nam
     let mut size = 0xffff_ffffu32;
     let mut fl = 0u32;
     unsafe { os2::DosQueryMem(p, &mut size, &mut fl) };
-    handles::add(Obj::Mapping(Arc::new(Mapping { hf: None, size, shared: p as u32 })))
+    handles::add(Obj::Mapping(Arc::new(shared_mapping(p, size))))
 }
 
 #[unsafe(no_mangle)]
@@ -178,6 +207,9 @@ pub unsafe extern "stdcall" fn MapViewOfFileEx(h: u32, access: u32, off_hi: u32,
             p as u32
         }
     };
+    if crate::file::file_trace() {
+        crate::trace(alloc::format!("w32: MapViewOfFile {h:#x} {off_lo:#x}+{len:#x} of {:#x} file {} -> {addr:#x}", m.size, m.hf.is_some()).as_bytes());
+    }
     VIEWS.with(|v| v.push(View { addr, map: m.clone(), offset: off_lo, len, write }));
     addr
 }
@@ -226,6 +258,9 @@ pub extern "stdcall" fn UnmapViewOfFile(addr: u32) -> i32 {
         Some(vs.remove(i))
     });
     let Some(v) = v else { return fail(err::INVALID_ADDRESS, FALSE) };
+    if crate::file::file_trace() {
+        crate::trace(alloc::format!("w32: UnmapViewOfFile {addr:#x}").as_bytes());
+    }
     if v.map.hf.is_some() {
         write_back(&v, v.addr, v.len);
         unsafe { os2::DosFreeMem(v.addr as *mut u8) };

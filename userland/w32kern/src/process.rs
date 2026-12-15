@@ -1115,6 +1115,9 @@ fn load_library_ex(name: &[u8], flags: u32) -> u32 {
         copy(va, at, raw.min(if vsize != 0 { vsize } else { raw }));
     }
     DATAFILES.with(|d| d.push((base as u32, image as u32)));
+    if crate::file::file_trace() {
+        crate::trace(alloc::format!("w32: data file {} at {base:p} + {image:#x}", alloc::string::String::from_utf8_lossy(&path)).as_bytes());
+    }
     base as u32
 }
 
@@ -1126,6 +1129,9 @@ pub extern "stdcall" fn FreeLibrary(h: u32) -> i32 {
         return TRUE;
     }
     if DATAFILES.with(|d| d.iter().position(|x| x.0 == h).map(|i| d.remove(i))).is_some() {
+        if crate::file::file_trace() {
+            crate::trace(alloc::format!("w32: data file {h:#x} freed").as_bytes());
+        }
         unsafe { os2::DosFreeMem(h as *mut u8) };
         return TRUE;
     }

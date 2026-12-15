@@ -293,7 +293,8 @@ static void ole(void)
     checkv("VariantChangeType overflow", hr == DISP_E_OVERFLOW, hr);
     v.vt = VT_BOOL;
     v.boolVal = VARIANT_TRUE;
-    check("VariantChangeType BOOL to BSTR", VariantChangeType(&v2, &v, 0, VT_BSTR) == S_OK && !wcscmp(v2.bstrVal, L"True"));
+    check("VariantChangeType BOOL to BSTR", VariantChangeType(&v2, &v, 0, VT_BSTR) == S_OK && !wcscmp(v2.bstrVal, L"-1"));
+    check("VariantChangeType BOOL to BSTR, VARIANT_ALPHABOOL", VariantChangeType(&v2, &v, VARIANT_ALPHABOOL, VT_BSTR) == S_OK && !wcscmp(v2.bstrVal, L"True"));
     VariantClear(&v2);
     /* OLEAUT32 2.20's types: VT_I1, VT_UI2, VT_UI4 and VT_DECIMAL. */
     {
@@ -439,11 +440,10 @@ static void stubs(void)
         check("LogonUserA fails", !LogonUserA("user", ".", "x", LOGON32_LOGON_INTERACTIVE, LOGON32_PROVIDER_DEFAULT, &tok)
             && GetLastError() == ERROR_LOGON_FAILURE && tok == NULL);
     }
-    /* An OLE32 function W32OLE lacks: E_NOTIMPL. */
     {
         void *obj = NULL;
         hr = BindMoniker(NULL, 0, &IID_IUnknown, &obj);
-        checkv("BindMoniker: E_NOTIMPL", hr == E_NOTIMPL, hr);
+        checkv("BindMoniker of none: E_INVALIDARG", hr == E_INVALIDARG, hr);
     }
     /* Monikers: a bind context, the running object table, a file moniker
      * that binds to the object registered under its name. */
@@ -1788,9 +1788,13 @@ static void kernel_more(void)
     check("OpenFileMapping by name", v2 && strcmp(v2 + 4096, "shared") == 0);
     m2 = CreateFileMappingA(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, 8192, "ADV32MAP");
     check("CreateFileMapping of one there: ERROR_ALREADY_EXISTS", m2 != NULL && GetLastError() == ERROR_ALREADY_EXISTS);
+    v2 = m2 ? MapViewOfFile(m2, FILE_MAP_READ, 0, 0, 0) : NULL;
+    if (v2)
+        UnmapViewOfFile(v2);
+    CloseHandle(m2);
+    check("the first mapping's view stays when a second one is closed", v1 && !IsBadReadPtr(v1 + 4096, 7) && strcmp(v1 + 4096, "shared") == 0);
     if (v1)
         check("UnmapViewOfFile", UnmapViewOfFile(v1));
-    CloseHandle(m2);
     CloseHandle(m);
     {
         /* SEC_RESERVE, as MAPI's shared heap: reserved until committed. */
