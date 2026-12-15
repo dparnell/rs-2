@@ -176,6 +176,13 @@ fn do_funcs(c: &Ctx, base: usize, nf: usize, nv: usize) -> Result<Vec<Func>, u32
         }
         let doc = if optional > 28 { c.string(c.r.i32(rec + 28)?) } else { Vec::new() };
         let helpctx = if optional > 24 { c.r.i32(rec + 24)? as u32 } else { 0 };
+        // oEntry: an ordinal or a name (a module's functions).
+        let entry = if optional > 32 {
+            let e = c.r.i32(rec + 32)?;
+            if fk & 0x2000 != 0 { Some(Entry::Ordinal(e as u16)) } else { Some(c.string(e)).filter(|s| !s.is_empty()).map(Entry::Name) }
+        } else {
+            None
+        };
         let funckind = (fk & 7) as u32;
         let invkind = ((fk >> 3) & 0xf) as u32;
         let mut f = Func {
@@ -191,6 +198,7 @@ fn do_funcs(c: &Ctx, base: usize, nf: usize, nv: usize) -> Result<Vec<Func>, u32
             nopt,
             doc,
             helpctx,
+            entry,
         };
         // The second of a property's get/put pair may have no name.
         let propish = |k: u32| matches!(k, INVOKE_PROPERTYGET | INVOKE_PROPERTYPUT | INVOKE_PROPERTYPUTREF);

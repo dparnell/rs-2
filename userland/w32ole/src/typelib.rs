@@ -118,6 +118,14 @@ pub struct Func {
     pub nopt: i16,
     pub doc: Vec<u16>,
     pub helpctx: u32,
+    /// A module's function: its name or ordinal in the module's DLL.
+    pub entry: Option<Entry>,
+}
+
+#[derive(Clone)]
+pub enum Entry {
+    Ordinal(u16),
+    Name(Vec<u16>),
 }
 
 #[derive(Clone)]
@@ -523,6 +531,7 @@ fn func(name: &str, memid: i32, ovft: u16, ret: u16, params: Vec<Param>) -> Func
         nopt: 0,
         doc: Vec::new(),
         helpctx: 0,
+        entry: None,
     }
 }
 

@@ -59,6 +59,7 @@ mod sltg;
 mod storage;
 mod stub;
 mod thunks;
+mod typecomp;
 mod typeinfo;
 mod typelib;
 mod uuid;

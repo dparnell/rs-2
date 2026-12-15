@@ -2887,7 +2887,8 @@ pub extern "stdcall" fn SetDIBitsToDevice(h: u32, x: i32, y: i32, w: u32, hh: u3
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn StretchDIBits(h: u32, x: i32, y: i32, w: i32, hh: i32, sx: i32, sy: i32, sw: i32, sh: i32, bits: *const u8, bmi: *const u8, usage: u32, rop: u32) -> i32 {
     if crate::tracing() {
-        trace(format_args!("W32 StretchDIBits {h:#x} {x},{y} {w}x{hh} rop {rop:#x}"));
+        let (bw, bh, bpp, _) = if bmi.is_null() { (0, 0, 0, 0) } else { dib_fields(bmi) };
+        trace(format_args!("W32 StretchDIBits {h:#x} {x},{y} {w}x{hh} from {sx},{sy} {sw}x{sh} of {bw}x{bh}x{bpp} rop {rop:#x}"));
     }
     if bmi.is_null() || bits.is_null() {
         return 0;

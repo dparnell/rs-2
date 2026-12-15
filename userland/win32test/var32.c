@@ -437,6 +437,43 @@ static void records(void)
     IRecordInfo_Release(ri);
 }
 
+/* ITypeComp of the library and of a type (typecomp.rs). */
+static void bindings(void)
+{
+    static const IID stdole = { 0x00020430, 0, 0, { 0xc0, 0, 0, 0, 0, 0, 0, 0x46 } };
+    ITypeLib *tl = NULL;
+    ITypeComp *tc = NULL, *tc2 = NULL;
+    ITypeInfo *ti = NULL;
+    DESCKIND k;
+    BINDPTR p;
+    HRESULT h = LoadRegTypeLib(&stdole, 2, 0, 0, &tl);
+    ok("LoadRegTypeLib stdole2", h == S_OK && tl, h);
+    if (h != S_OK)
+        return;
+    h = ITypeLib_GetTypeComp(tl, &tc);
+    ok("ITypeLib::GetTypeComp", h == S_OK && tc, h);
+    if (h != S_OK)
+        return;
+    h = ITypeComp_Bind(tc, L"checked", 0, 0, &ti, &k, &p);
+    ok("an enumeration's constant", h == S_OK && k == DESCKIND_VARDESC && ti && p.lpvardesc->varkind == VAR_CONST && V_I4(p.lpvardesc->lpvarValue) == 1, h);
+    h = ITypeComp_Bind(tc, L"OLE_TRISTATE", 0, 0, &ti, &k, &p);
+    ok("an enumeration's name", h == S_OK && k == DESCKIND_TYPECOMP && p.lptcomp, h);
+    h = ITypeComp_Bind(tc, L"IUnknown", 0, 0, &ti, &k, &p);
+    ok("an interface's name", h == S_OK && k == DESCKIND_NONE, h);
+    h = ITypeComp_BindType(tc, L"IFont", 0, &ti, &tc2);
+    ok("BindType", h == S_OK && ti, h);
+    if (h != S_OK || !ti)
+        return;
+    h = ITypeInfo_GetTypeComp(ti, &tc2);
+    ok("ITypeInfo::GetTypeComp", h == S_OK && tc2, h);
+    h = ITypeComp_Bind(tc2, L"Bold", 0, DISPATCH_PROPERTYPUT, &ti, &k, &p);
+    ok("a property's put", h == S_OK && k == DESCKIND_FUNCDESC && p.lpfuncdesc->invkind == INVOKE_PROPERTYPUT, h);
+    h = ITypeComp_Bind(tc2, L"Bold", 0, DISPATCH_METHOD, &ti, &k, &p);
+    ok("not a method", h == TYPE_E_TYPEMISMATCH && k == DESCKIND_NONE, h);
+    h = ITypeComp_Bind(tc2, L"AddRef", 0, 0, &ti, &k, &p);
+    ok("an inherited function", h == S_OK && k == DESCKIND_FUNCDESC, h);
+}
+
 int main(void)
 {
     char b[80];
@@ -445,6 +482,7 @@ int main(void)
     formats();
     dates();
     records();
+    bindings();
     snprintf(b, sizeof b, "var32 done: %d failure(s) in %d checks", failures, checks);
     say(b);
     return failures != 0;

@@ -524,6 +524,7 @@ unsafe extern "stdcall" fn ci_add_func(this: &CInfo, index: u32, fd: *const u8) 
             nopt: r16(26) as i16,
             doc: Vec::new(),
             helpctx: 0,
+            entry: None,
         }
     };
     info.funcs.insert(index as usize, f);
