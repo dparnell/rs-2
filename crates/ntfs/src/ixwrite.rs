@@ -15,7 +15,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::cmp::Ordering;
 
-use crate::write::{nonres_attr, protect, res_attr, run_end};
+use crate::write::{protect, run_end};
 use crate::*;
 
 const HAS_SUB: u16 = 1;
@@ -192,47 +192,29 @@ pub(crate) struct Ix {
 impl<D: BlockDevice> Volume<D> {
     /// Index `name` of file `n`, ordered by `coll`.
     pub(crate) fn ix_load(&mut self, n: u64, name: &[u16], coll: Coll) -> Result<Ix> {
-        let r = self.edit(n)?;
-        if r.has(atype::ATTRIBUTE_LIST) {
-            let all = self.all_attrs(n)?;
-            for ty in [atype::INDEX_ROOT, atype::INDEX_ALLOCATION, atype::BITMAP] {
-                let elsewhere = all.iter().filter(|a| a.ty == ty && a.name == name).count();
-                if elsewhere > r.find(ty, name).is_some() as usize {
-                    return Err(Error::Unsupported);
-                }
-            }
-        }
-        let o = r.find(atype::INDEX_ROOT, name).ok_or(Error::NotADirectory)?;
-        let v = r.value(o).to_vec();
+        let fr = self.fr_load(n)?;
+        let v = fr.attr(atype::INDEX_ROOT, name)?.and_then(|a| a.value).ok_or(Error::NotADirectory)?;
         if v.len() < 32 {
             return Err(corrupt!());
         }
         let root = parse_node(&v, 16)?;
-        let alloc = match r.find(atype::INDEX_ALLOCATION, name) {
-            Some(o) => {
-                let a = r.attr(o)?;
-                if a.value.is_some() || run_end(&a.runs) * self.csize as u64 != a.alloc {
-                    return Err(Error::Unsupported);
-                }
-                Some(a)
+        let alloc = fr.attr(atype::INDEX_ALLOCATION, name)?;
+        if alloc.as_ref().is_some_and(|a| a.value.is_some() || run_end(&a.runs) * self.csize as u64 != a.alloc) {
+            return Err(Error::Unsupported);
+        }
+        let bitmap = match fr.attr(atype::BITMAP, name)? {
+            Some(Attr { value: Some(v), .. }) => v,
+            Some(a) => {
+                let s = Self::stream_of(core::slice::from_ref(&a), atype::BITMAP, name).ok_or_else(|| corrupt!())?;
+                let mut b = vec![0u8; s.size as usize];
+                self.read_stream(&s, 0, &mut b)?;
+                b
             }
-            None => None,
-        };
-        let bitmap = match r.find(atype::BITMAP, name) {
-            Some(o) => match r.attr(o)? {
-                Attr { value: Some(v), .. } => v,
-                a => {
-                    let s = Self::stream_of(core::slice::from_ref(&a), atype::BITMAP, name).ok_or_else(|| corrupt!())?;
-                    let mut b = vec![0u8; s.size as usize];
-                    self.read_stream(&s, 0, &mut b)?;
-                    b
-                }
-            },
             None => Vec::new(),
         };
-        let root_len = rd32(&r.b, o + 4) as usize;
+        let (used, root_len) = fr.usage(atype::INDEX_ROOT, name).ok_or_else(|| corrupt!())?;
         let reserve = if alloc.is_none() { 128 } else { 16 };
-        let root_room = (r.b.len() + root_len).saturating_sub(rd32(&r.b, 24) as usize + 32 + 32 + reserve);
+        let root_room = (self.rec_size as usize + root_len).saturating_sub(used + 32 + 32 + reserve);
         let is = self.idx_size as u64;
         let unit = if is >= self.csize as u64 { self.csize as u64 } else { 512 };
         let uc = is as usize / 512 + 1;
@@ -557,7 +539,7 @@ impl<D: BlockDevice> Volume<D> {
         }
         ix.dirty.clear();
         if ix.root_dirty || ix.alloc_dirty {
-            let mut r = self.edit(ix.n)?;
+            let mut fr = self.fr_load(ix.n)?;
             if ix.root_dirty {
                 let nb = ser_node(&ix.root);
                 let mut v = ix.hdr.clone();
@@ -567,14 +549,13 @@ impl<D: BlockDevice> Volume<D> {
                 wr32(&mut v, 24, 16 + nb.len() as u32);
                 v[28] = ix.root.iter().any(|e| e.sub.is_some()) as u8;
                 v.extend_from_slice(&nb);
-                r.set(atype::INDEX_ROOT, &ix.name, Some(res_attr(atype::INDEX_ROOT, &ix.name, &v, false)))?;
+                fr.set_res(atype::INDEX_ROOT, &ix.name, &v, 0, true)?;
             }
             if ix.alloc_dirty {
                 let a = ix.alloc.as_ref().unwrap();
-                let cs = self.csize as u64;
-                r.set(atype::INDEX_ALLOCATION, &ix.name, Some(nonres_attr(atype::INDEX_ALLOCATION, &ix.name, 0, 0, &a.runs, cs, a.alloc, a.size, a.init)))?;
+                fr.set_non(atype::INDEX_ALLOCATION, &ix.name, 0, 0, &a.runs, a.alloc, a.size, a.init)?;
             }
-            self.put(r)?;
+            self.fr_put(fr)?;
             ix.root_dirty = false;
             ix.alloc_dirty = false;
         }

@@ -53,7 +53,15 @@ fn check(v: &mut Volume<Mem>) {
         let Ok(r) = v.record(n) else { continue };
         assert!(bit(&mbm, n), "record {n} in use but free in the MFT bitmap");
         if rd64(&r, 32) != 0 {
+            let base = rd64(&r, 32) & REF_MASK;
+            assert!(list_of(v, base).iter().any(|e| e.3 & REF_MASK == n), "extension record {n} not in the list of {base}");
             continue;
+        }
+        check_list(v, n);
+        let names: Vec<(u64, u8)> =
+            v.all_attrs(n).unwrap().iter().filter(|a| a.ty == atype::FILE_NAME).filter_map(|a| a.value.as_ref()).map(|x| (rd64(x, 0), x[65])).collect();
+        for x in names.iter().filter(|x| x.1 == ns::WIN32) {
+            assert!(names.contains(&(x.0, ns::DOS)), "Win32 name without a DOS name in record {n}");
         }
         for a in v.all_attrs(n).unwrap() {
             for run in &a.runs {
@@ -99,6 +107,61 @@ fn check(v: &mut Volume<Mem>) {
         }
         depth_check(v, &mut ix);
     }
+}
+
+/// The entries of record `n`'s attribute list: type, name, first vcn,
+/// record, instance.
+fn list_of(v: &mut Volume<Mem>, n: u64) -> Vec<(u32, Vec<u16>, u64, u64, u16)> {
+    let r = v.record(n).unwrap();
+    let Some(l) = parse_attrs(&r).unwrap().into_iter().find(|a| a.ty == atype::ATTRIBUTE_LIST) else { return Vec::new() };
+    let d = v.list_data(&l).unwrap();
+    let mut out = Vec::new();
+    let mut p = 0;
+    while p < d.len() {
+        let len = rd16(&d, p + 4) as usize;
+        assert!(len >= 26 && len % 8 == 0 && p + len <= d.len(), "list entry length {len} in record {n}");
+        let name = (0..d[p + 6] as usize).map(|i| rd16(&d, p + d[p + 7] as usize + 2 * i)).collect();
+        out.push((rd32(&d, p), name, rd64(&d, p + 8), rd64(&d, p + 16), rd16(&d, p + 24)));
+        p += len;
+    }
+    out
+}
+
+/// A file's attribute list names every attribute of its records, once,
+/// in order, and no others; extents follow each other.
+fn check_list(v: &mut Volume<Mem>, n: u64) {
+    let list = list_of(v, n);
+    if list.is_empty() {
+        return;
+    }
+    for w in list.windows(2) {
+        assert!((w[0].0, w[0].2) <= (w[1].0, w[1].2) || w[0].0 < w[1].0 || w[0].1 != w[1].1, "list order in record {n}");
+    }
+    let mut recs: Vec<u64> = list.iter().map(|e| e.3).collect();
+    recs.sort();
+    recs.dedup();
+    assert!(recs.iter().any(|&m| m & REF_MASK == n), "list of {n} without its base record");
+    let mut have = Vec::new();
+    for m in recs {
+        let rn = m & REF_MASK;
+        let r = crate::write::Rec { n: rn, b: v.record(rn).unwrap().to_vec() };
+        assert_eq!(rd16(&r.b, 16) as u64, m >> 48, "sequence number of {rn}");
+        if rn != n {
+            assert_eq!(rd64(&r.b, 32) & REF_MASK, n, "base of {rn}");
+        }
+        for (o, _) in r.list() {
+            let ty = rd32(&r.b, o);
+            if ty != atype::ATTRIBUTE_LIST {
+                let low = if r.b[o + 8] != 0 { rd64(&r.b, o + 16) } else { 0 };
+                have.push((ty, r.name_at(o), low, m, rd16(&r.b, o + 14)));
+            }
+        }
+    }
+    let mut want = list;
+    want.sort();
+    have.sort();
+    assert_eq!(want, have, "attribute list of {n}");
+    v.fr_load(n).and_then(|f| f.attr(atype::DATA, &[])).unwrap();
 }
 
 /// Every leaf of an index at the same depth.
@@ -410,4 +473,205 @@ fn compressed_writes() {
     check(&mut v);
     v.mark_clean().unwrap();
     keep(&v, "comp");
+}
+
+/// Extension records of a file.
+fn extensions(v: &mut Volume<Mem>, path: &str) -> usize {
+    let n = v.lookup(path).unwrap().mft;
+    v.fr_load(n).unwrap().ext.len()
+}
+
+/// A file whose record overflowed with names (ntfs-3g's): written, cut,
+/// renamed, given extended attributes, and its names deleted one by one.
+#[test]
+fn hard_links_change() {
+    let mut v = mounted();
+    let mut model = lines(1, 1000);
+    let mut e = v.lookup("links\\target.txt").unwrap();
+    assert!(extensions(&mut v, "links\\target.txt") > 0);
+    v.write(&mut e, 5000, b"CHANGED").unwrap();
+    model[5000..5007].copy_from_slice(b"CHANGED");
+    v.write(&mut e, 16000, &[7u8; 50_000]).unwrap();
+    model.resize(66_000, 7);
+    model[16000..].fill(7);
+    assert_eq!(read_all(&mut v, "links\\target.txt"), model);
+    v.set_size(&mut e, 100).unwrap();
+    v.set_size(&mut e, 30_000).unwrap();
+    model.truncate(100);
+    model.resize(30_000, 0);
+    v.update_entry(&e, T).unwrap();
+    check(&mut v);
+    let d = v.lookup("links").unwrap();
+    let names: Vec<String> = v.read_dir(&d).unwrap().into_iter().map(|x| x.name).collect();
+    assert_eq!(names.len(), 21);
+    v.rename(&format!("links\\{}", names[3]), "moved to the root with a name that is long as well.txt").unwrap();
+    check(&mut v);
+    let mut v = remount(v);
+    assert_eq!(read_all(&mut v, "moved to the root with a name that is long as well.txt"), model);
+    keep(&v, "links");
+    for (i, n) in names.iter().enumerate().filter(|x| x.0 != 3) {
+        v.delete(&format!("links\\{n}")).unwrap();
+        check(&mut v);
+        assert_eq!(read_all(&mut v, "moved to the root with a name that is long as well.txt"), model, "after {i}");
+    }
+    // One name left: no list any more.
+    assert_eq!(extensions(&mut v, "moved to the root with a name that is long as well.txt"), 0);
+    assert!(list_of(&mut v, e.mft).is_empty());
+    v.delete("moved to the root with a name that is long as well.txt").unwrap();
+    check(&mut v);
+}
+
+/// Two files written a cluster at a time in turn: runlists of several
+/// records. Then random changes against a model, and back to nothing.
+#[test]
+fn fragmented_files() {
+    let mut v = mounted();
+    let dirs = ["frag a.bin", "comp\\frag b.bin"];
+    let mut es: Vec<Entry> = dirs.iter().map(|p| v.create_file(p, 0, T).unwrap()).collect();
+    let mut seed = 99u32;
+    let mut rnd = || {
+        seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
+        seed >> 8
+    };
+    let mut models = [Vec::new(), Vec::new()];
+    let mut spacer = v.create_file("spacer", 0, T).unwrap();
+    // The plain file in turn with a spacer; the compressed one in units.
+    for i in 0..1000u64 {
+        let c: Vec<u8> = (0..4096).map(|_| rnd() as u8).collect();
+        v.write(&mut es[0], i * 4096, &c).unwrap();
+        v.write(&mut spacer, i * 4096, &c[..100]).unwrap();
+        models[0].extend_from_slice(&c);
+    }
+    let text = lines(1, 120_000);
+    for c in text.chunks(65536) {
+        let at = models[1].len() as u64;
+        v.write(&mut es[1], at, c).unwrap();
+        models[1].extend_from_slice(c);
+    }
+    let many = extensions(&mut v, "frag a.bin");
+    assert!(many >= 3, "{many} extension records");
+    check(&mut v);
+    for _ in 0..400 {
+        let k = (rnd() & 1) as usize;
+        let len = models[k].len().max(1);
+        match rnd() % 12 {
+            0 => {
+                let size = (len + rnd() as usize % 60_000).saturating_sub(30_000);
+                v.set_size(&mut es[k], size as u64).unwrap();
+                models[k].resize(size, 0);
+            }
+            _ => {
+                let at = rnd() as usize % len;
+                let n = 1 + rnd() as usize % 9000;
+                let d: Vec<u8> = (0..n).map(|i| if i & 64 == 0 { rnd() as u8 } else { b'=' }).collect();
+                match v.write(&mut es[k], at as u64, &d) {
+                    Ok(_) => {
+                        if models[k].len() < at + n {
+                            models[k].resize(at + n, 0);
+                        }
+                        models[k][at..at + n].copy_from_slice(&d);
+                    }
+                    Err(Error::DiskFull) => {}
+                    Err(x) => panic!("{x:?}"),
+                }
+            }
+        }
+    }
+    for k in 0..2 {
+        assert!(read_all(&mut v, dirs[k]) == models[k], "{}", dirs[k]);
+        v.update_entry(&es[k], T).unwrap();
+    }
+    v.update_entry(&spacer, T).unwrap();
+    check(&mut v);
+    assert!(extensions(&mut v, "frag a.bin") >= 3);
+    let mut v = remount(v);
+    for k in 0..2 {
+        assert!(read_all(&mut v, dirs[k]) == models[k], "{} after remount", dirs[k]);
+    }
+    if let Ok(dir) = std::env::var("NTFS_OUT") {
+        std::fs::write(format!("{dir}/frag-a.bin"), &models[0]).unwrap();
+        std::fs::write(format!("{dir}/frag-b.bin"), &models[1]).unwrap();
+    }
+    keep(&v, "frag");
+    v.set_size(&mut es[0], 3 * 4096).unwrap();
+    assert_eq!(extensions(&mut v, "frag a.bin"), 0);
+    check(&mut v);
+    for p in dirs {
+        v.delete(p).unwrap();
+    }
+    v.delete("spacer").unwrap();
+    check(&mut v);
+}
+
+/// So many attributes that the list itself goes into clusters, on a file
+/// and on a directory (whose index keeps working).
+#[test]
+fn list_in_clusters() {
+    let mut v = mounted();
+    let f = v.create_file("streams.txt", 0, T).unwrap();
+    v.mkdir("sdir", T).unwrap();
+    let d = v.lookup("sdir").unwrap();
+    let stream = |i: usize| -> Vec<u16> { format!("stream number {i:03}").encode_utf16().collect() };
+    for n in [f.mft, d.mft] {
+        for i in 0..80 {
+            v.set_value(n, atype::DATA, &stream(i), &vec![i as u8; 150 + i]).unwrap();
+        }
+        let r = v.record(n).unwrap();
+        let l = parse_attrs(&r).unwrap().into_iter().find(|a| a.ty == atype::ATTRIBUTE_LIST).unwrap();
+        assert!(l.value.is_none(), "list in clusters");
+    }
+    check(&mut v);
+    let mut e = v.lookup("streams.txt").unwrap();
+    v.write(&mut e, 0, &lines(1, 3000)).unwrap();
+    v.update_entry(&e, T).unwrap();
+    for i in 0..200 {
+        v.create_file(&format!("sdir\\a file in the directory {i}"), 0, T).unwrap();
+    }
+    check(&mut v);
+    let mut v = remount(v);
+    assert_eq!(read_all(&mut v, "streams.txt"), lines(1, 3000));
+    let sd = v.lookup("sdir").unwrap();
+    assert_eq!(v.read_dir(&sd).unwrap().len(), 200);
+    keep(&v, "streams");
+    for i in 0..80 {
+        let a = v.fr_load(f.mft).unwrap().attr(atype::DATA, &stream(i)).unwrap().unwrap();
+        assert_eq!(a.value.unwrap(), vec![i as u8; 150 + i]);
+        v.remove_attr(f.mft, atype::DATA, &stream(i)).unwrap();
+    }
+    assert_eq!(extensions(&mut v, "streams.txt"), 0);
+    check(&mut v);
+    for i in 0..200 {
+        v.delete(&format!("sdir\\a file in the directory {i}")).unwrap();
+    }
+    v.rmdir("sdir").unwrap();
+    v.delete("streams.txt").unwrap();
+    check(&mut v);
+}
+
+/// The disk filling up while runlists spill leaves it consistent.
+#[test]
+fn full_while_spilling() {
+    let mut v = mounted();
+    let mut a = v.create_file("a", 0, T).unwrap();
+    let mut b = v.create_file("b", 0, T).unwrap();
+    let mut full = 0;
+    for i in 0..100_000u64 {
+        for e in [&mut a, &mut b] {
+            match v.write(e, i * 4096, &[1u8; 4096]) {
+                Ok(_) => {}
+                Err(Error::DiskFull) => full += 1,
+                Err(x) => panic!("{x:?}"),
+            }
+        }
+        if full > 4 {
+            break;
+        }
+    }
+    assert!(full > 4);
+    v.update_entry(&a, T).unwrap();
+    v.update_entry(&b, T).unwrap();
+    check(&mut v);
+    v.delete("a").unwrap();
+    v.delete("b").unwrap();
+    check(&mut v);
 }
