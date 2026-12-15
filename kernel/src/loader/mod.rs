@@ -1069,6 +1069,9 @@ pub const WIN32_MODULES: &[(&str, &str)] = &[
     ("SHLWAPI", "W32SHLW"),
     // Hyperlink objects and browse contexts (userland/w32hlink).
     ("HLINK", "W32HLINK"),
+    // The ODBC driver manager and installer (userland/w32odbc, w32odbcp).
+    ("ODBC32", "W32ODBC"),
+    ("ODBCCP32", "W32ODBCP"),
     // Windows Installer (userland/w32msi).
     ("MSI", "W32MSI"),
     // CABINET's FDI (userland/w32cab).
@@ -1105,7 +1108,6 @@ pub const WIN32_MODULES: &[(&str, &str)] = &[
     ("DBGHELP", STUB_DLL),
     ("MSVFW32", STUB_DLL),
     ("AVIFIL32", STUB_DLL),
-    ("ODBC32", STUB_DLL),
     ("MAPI32", STUB_DLL),
     ("DDRAW", STUB_DLL),
     ("DSOUND", STUB_DLL),

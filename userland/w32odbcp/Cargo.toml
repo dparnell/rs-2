@@ -1,0 +1,14 @@
+[package]
+name = "w32odbcp-dll"
+description = "W32ODBCP.DLL: ODBCCP32 of rs2's Win32 layer: the ODBC installer: drivers and data sources in the registry (docs/WIN32.md, \"ODBC\")"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+autolib = false
+
+[[bin]]
+name = "w32odbcp"
+path = "src/lib.rs"
+
+[dependencies]
+os2 = { path = "../os2" }

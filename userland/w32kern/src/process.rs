@@ -752,6 +752,8 @@ pub(crate) fn win32_module(name: &[u8]) -> Option<&'static [u8]> {
         b"WSOCK32" | b"WS2_32" | b"MSWSOCK" | b"IPHLPAPI" => Some(b"W32SOCK"),
         b"SHLWAPI" => Some(b"W32SHLW"),
         b"HLINK" => Some(b"W32HLINK"),
+        b"ODBC32" => Some(b"W32ODBC"),
+        b"ODBCCP32" => Some(b"W32ODBCP"),
         b"MSI" => Some(b"W32MSI"),
         b"CABINET" | b"SETUPAPI" => Some(b"W32CAB"),
         b"SHELL32" => Some(b"W32SHELL"),
@@ -977,14 +979,9 @@ pub fn load_library(name: &[u8]) -> u32 {
         }
         return crate::facade::handle(h, 0, &base_name(name));
     }
-    // Stubs stand in for what a program imports; a program that loads one
-    // of these itself checks whether the system has it, and goes on to use
-    // it when it does (the BDE and ODBC32: its stubs' failures leave the
-    // BDE with garbage handles). rs2 has none of them.
     // MAPI32 is the mail client's when one is installed (Office's).
-    let optional = base_name(name).eq_ignore_ascii_case(b"ODBC32");
     let installed = base_name(name).eq_ignore_ascii_case(b"MAPI32");
-    if let Some(h) = stub_dll(name).filter(|_| !optional && !installed) {
+    if let Some(h) = stub_dll(name).filter(|_| !installed) {
         return h;
     }
     let base = name.rsplit(|&c| c == b'\\' || c == b'/').next().unwrap_or(name);
