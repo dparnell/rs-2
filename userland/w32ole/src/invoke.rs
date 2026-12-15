@@ -211,6 +211,21 @@ impl Kind {
     }
 }
 
+/// A pointer to a class: to its default interface (the one marked, else
+/// the first that isn't a source), an IDispatch if it names none.
+/// (Access' form controls are such; Jet's expressions want IDispatch.)
+fn default_iface(l: &'static TypeLib, i: usize) -> Kind {
+    let impls = &l.infos[i].impls;
+    let d = impls.iter().find(|f| f.1 & 3 == 1).or_else(|| impls.iter().find(|f| f.1 & 2 == 0));
+    match d.and_then(|&(h, _)| l.resolve(h)) {
+        Some((dl, di, _)) => {
+            let info = &dl.infos[di];
+            Kind::Iface(info.guid, info.kind == TKIND_DISPATCH || info.flags & TYPEFLAG_FDISPATCHABLE != 0)
+        }
+        None => Kind::Iface(IID_IDISPATCH, true),
+    }
+}
+
 /// What a type description is.
 pub fn kind_of(lib: &'static TypeLib, t: &TDesc) -> Kind {
     let (t, owner) = unalias(lib, t);
@@ -236,7 +251,7 @@ pub fn kind_of(lib: &'static TypeLib, t: &TDesc) -> Kind {
                         return Kind::Iface(info.guid, info.kind == TKIND_DISPATCH || info.flags & TYPEFLAG_FDISPATCHABLE != 0);
                     }
                     if info.kind == TKIND_COCLASS {
-                        return Kind::Iface(IID_IUNKNOWN, false);
+                        return default_iface(l, i);
                     }
                 }
             }

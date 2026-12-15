@@ -244,6 +244,25 @@ pub fn activate(h: u16, child: u16) {
     update_menu(h);
 }
 
+/// The mouse was pressed on a child that isn't the active one: it comes
+/// to the top, and activates itself (WM_CHILDACTIVATE).
+fn pressed(h: u16, child: u16) {
+    if child != 0 && client(h).is_some_and(|c| c.active != child) {
+        user::set_window_pos(child, 0, 0, 0, 0, 0, 3);
+    }
+}
+
+/// A press on a part of a frame PM draws (its title bar, its border):
+/// on an MDI child's, as a press inside it.
+pub fn frame_pressed(pmh: u32) {
+    if let Some(f) = user::framed_child(pmh) {
+        let h = client_of(f);
+        if client(h).is_some() {
+            pressed(h, f);
+        }
+    }
+}
+
 /// The next (or previous) child after `from`.
 fn next(h: u16, from: u16, back: bool) -> u16 {
     let Some(c) = client(h) else { return 0 };
@@ -698,6 +717,14 @@ pub fn client_proc(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
         }
         W_MDIACTIVATE => {
             activate(h, hw(wp));
+            0
+        }
+        // A press in a child's windows: that child comes up.
+        user::W_PARENTNOTIFY if matches!(wp as u16, 0x201 | 0x204 | 0x207) => {
+            let c = user::child_from_point(h, lp as i16 as i32, (lp >> 16) as i16 as i32, 1);
+            if c != h {
+                pressed(h, c);
+            }
             0
         }
         // The active child; lParam, if given, says whether it is

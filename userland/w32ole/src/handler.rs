@@ -18,7 +18,10 @@ const CF_METAFILEPICT: u32 = 3;
 const CF_DIB: u32 = 8;
 const CF_ENHMETAFILE: u32 = 14;
 
+const CF_PALETTE: u32 = 9;
+
 const TYMED_HGLOBAL: u32 = 1;
+const TYMED_GDI: u32 = 16;
 const TYMED_MFPICT: u32 = 32;
 const TYMED_ENHMF: u32 = 64;
 
@@ -96,6 +99,8 @@ unsafe extern "stdcall" {
     fn SetStretchBltMode(dc: u32, m: i32) -> i32;
     #[link_name = "W32USER.StretchDIBits"]
     fn StretchDIBits(dc: u32, x: i32, y: i32, w: i32, h: i32, sx: i32, sy: i32, sw: i32, sh: i32, bits: *const u8, bmi: *const u8, usage: u32, rop: u32) -> i32;
+    #[link_name = "W32USER.CreatePalette"]
+    fn CreatePalette(p: *const u8) -> u32;
     #[link_name = "W32USER.RegisterClipboardFormatA"]
     fn RegisterClipboardFormatA(name: *const u8) -> u32;
 }
@@ -249,6 +254,46 @@ impl Pres {
             _ => (TYMED_HGLOBAL, new_block(&self.data, GMEM_MOVEABLE_SHARE)),
         };
         (h != 0).then_some((t, h))
+    }
+
+    /// Its colours as a LOGPALETTE: a DIB's table, or the palette a
+    /// metafile makes.
+    fn palette(&self) -> Option<Vec<u8>> {
+        let d = &self.data;
+        match self.cf {
+            CF_DIB if rd(d, 0)? >= 40 => {
+                let head = rd(d, 0)? as usize;
+                let n = match rd(d, 12)? >> 16 {
+                    b @ (1 | 4 | 8) => match rd(d, 32)? as usize {
+                        0 => 1 << b,
+                        n => n.min(1 << b),
+                    },
+                    _ => return None,
+                };
+                let mut v = alloc::vec![0, 3, n as u8, (n >> 8) as u8];
+                for q in d.get(head..head + 4 * n)?.chunks(4) {
+                    v.extend_from_slice(&[q[2], q[1], q[0], 0]);
+                }
+                Some(v)
+            }
+            CF_METAFILEPICT => {
+                // (METAHEADER: 9 words; records: size in words, function.)
+                let mut o = 18;
+                loop {
+                    let n = rd(d, o)? as usize;
+                    if n < 3 {
+                        return None;
+                    }
+                    if rd(d, o + 4)? & 0xffff == 0x00f7 {
+                        let v = d.get(o + 6..o.checked_add(2 * n)?)?.to_vec();
+                        let colors = (rd(&v, 0)? >> 16) as usize;
+                        return (v.len() >= 4 + 4 * colors).then_some(v);
+                    }
+                    o = o.checked_add(n.checked_mul(2)?)?;
+                }
+            }
+            _ => None,
+        }
     }
 
     fn format(&self) -> Format {
@@ -727,9 +772,21 @@ extern "stdcall" fn v_draw(this: &Face, aspect: u32, _lindex: i32, _pv: u32, _pt
     S_OK
 }
 
-extern "stdcall" fn v_colors(_this: &Face, _a: u32, _l: i32, _pv: u32, _ptd: u32, _dc: u32, o: *mut u32) -> u32 {
+/// GetColorSet: the picture's colours as a LOGPALETTE (CoTaskMemAlloc'd),
+/// S_FALSE when it has no table of them.
+extern "stdcall" fn v_colors(this: &Face, aspect: u32, _l: i32, _pv: u32, _ptd: u32, _dc: u32, o: *mut u32) -> u32 {
+    if o.is_null() {
+        return E_POINTER;
+    }
     put(o, 0);
-    S_FALSE
+    let Some(p) = this.h().picture(aspect) else { return OLE_E_BLANK };
+    let Some(b) = p.palette() else { return S_FALSE };
+    let m = crate::com::CoTaskMemAlloc(b.len() as u32);
+    if m.is_null() {
+        return E_OUTOFMEMORY;
+    }
+    unsafe { core::ptr::copy_nonoverlapping(b.as_ptr(), m, b.len()) };
+    put(o, m as u32)
 }
 
 extern "stdcall" fn v_freeze(_this: &Face, _a: u32, _l: i32, _pv: u32, o: *mut u32) -> u32 {
@@ -779,7 +836,20 @@ extern "stdcall" fn d_get(this: &Face, f: *const Format, m: *mut u32) -> u32 {
         return E_INVALIDARG;
     }
     unsafe { core::ptr::write_bytes(m, 0, 3) };
-    let Some(p) = wanted(this.h(), f) else { return DV_E_FORMATETC };
+    let Some(p) = wanted(this.h(), f) else {
+        // The picture's palette, for CF_PALETTE.
+        let f = unsafe { f.read_unaligned() };
+        if f[0] == CF_PALETTE && f[4] & TYMED_GDI != 0 {
+            if let Some(b) = this.h().picture(f[2]).and_then(Pres::palette) {
+                unsafe {
+                    *m = TYMED_GDI;
+                    *m.add(1) = CreatePalette(b.as_ptr());
+                }
+                return S_OK;
+            }
+        }
+        return DV_E_FORMATETC;
+    };
     let Some((t, h)) = p.handle() else { return E_OUTOFMEMORY };
     unsafe {
         *m = t;

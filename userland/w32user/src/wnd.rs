@@ -2382,6 +2382,12 @@ pub fn child_from_point(h: u16, x: i32, y: i32, skip: u32) -> u16 {
     h
 }
 
+/// The child window whose PM frame `pmh` is, or is a part of.
+pub fn framed_child(pmh: u32) -> Option<u16> {
+    let f = by_frame(pmh).or_else(|| by_frame(unsafe { WinQueryWindow(pmh, QW_PARENT) }))?;
+    (f.framed && f.style & WS_CHILD != 0).then_some(f.hwnd)
+}
+
 /// InvalidateRect: children too unless the window clips them.
 pub fn invalidate(h: u16, r: Option<[i32; 4]>) {
     let Some((c, style)) = wnd(h).map(|w| (w.client, w.style)) else { return };
@@ -2988,6 +2994,9 @@ pub fn get_message(h: u16, lo: u32, hi: u32, peek: Option<u32>) -> Option<Msg> {
             if q.msg == WM_REALIZEPALETTE && q.hwnd == 0 {
                 palette_changed(q.mp1);
                 continue;
+            }
+            if matches!(q.msg, WM_BUTTON1DOWN | 0x0074 | 0x0077) {
+                crate::mdi::frame_pressed(q.hwnd);
             }
             unsafe { WinDispatchMsg(hab, &q) };
             continue;

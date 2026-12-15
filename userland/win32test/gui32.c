@@ -814,6 +814,29 @@ static void gdi_checks(void)
     check("GetTextExtentPoint32A", GetTextExtentPoint32A(mem, "Hello", 5, &sz) && sz.cx > 0 && sz.cy > 0);
     check("GetTextMetricsA", GetTextMetricsA(mem, &tm) && tm.tmHeight > 0 && tm.tmAveCharWidth > 0);
 
+    /* FillRgn combines brush and screen as SetROP2 says. */
+    {
+        HDC md = CreateCompatibleDC(screen);
+        HBITMAP bm = CreateCompatibleBitmap(screen, 8, 8), ob = SelectObject(md, bm);
+        HBRUSH blue = CreateSolidBrush(RGB(0, 0, 255));
+        HRGN rg = CreateRectRgn(0, 0, 4, 8);
+        PatBlt(md, 0, 0, 8, 8, WHITENESS);
+        SetROP2(md, R2_XORPEN);
+        FillRgn(md, rg, blue);
+        checkv("FillRgn with R2_XORPEN", GetPixel(md, 1, 1) == RGB(255, 255, 0) && GetPixel(md, 5, 1) == RGB(255, 255, 255), GetPixel(md, 1, 1));
+        SetROP2(md, R2_NOT);
+        FillRgn(md, rg, blue);
+        checkv("FillRgn with R2_NOT", GetPixel(md, 1, 1) == RGB(0, 0, 255), GetPixel(md, 1, 1));
+        SetROP2(md, R2_COPYPEN);
+        FillRgn(md, rg, GetStockObject(BLACK_BRUSH));
+        checkv("FillRgn with R2_COPYPEN", GetPixel(md, 1, 1) == 0, GetPixel(md, 1, 1));
+        SelectObject(md, ob);
+        DeleteDC(md);
+        DeleteObject(bm);
+        DeleteObject(blue);
+        DeleteObject(rg);
+    }
+
     /* Regions. */
     a = CreateRectRgn(0, 0, 10, 10);
     b = CreateRectRgn(5, 5, 20, 20);

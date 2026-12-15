@@ -503,6 +503,137 @@ static void numbers(void)
     check("PathRelativePathToA: another drive", !PathRelativePathToA(b, "C:\\a", FILE_ATTRIBUTE_DIRECTORY, "D:\\a", 0));
 }
 
+/* An OLE 1 object stream in memory (an OLESTREAM: its table's Get and
+ * Put). */
+typedef struct { LPOLESTREAMVTBL tbl; BYTE b[8000]; DWORD len, at; } Ole1;
+
+static DWORD CALLBACK o1_get(LPOLESTREAM p, void *d, DWORD n)
+{
+    Ole1 *s = (Ole1 *)p;
+    if (n > s->len - s->at)
+        n = s->len - s->at;
+    memcpy(d, s->b + s->at, n);
+    s->at += n;
+    return n;
+}
+
+static DWORD CALLBACK o1_put(LPOLESTREAM p, const void *d, DWORD n)
+{
+    Ole1 *s = (Ole1 *)p;
+    if (n > sizeof s->b - s->len)
+        return 0;
+    memcpy(s->b + s->len, d, n);
+    s->len += n;
+    return n;
+}
+
+static IStorage *new_storage(void)
+{
+    ILockBytes *lb = 0;
+    IStorage *stg = 0;
+    CreateILockBytesOnHGlobal(0, TRUE, &lb);
+    StgCreateDocfileOnILockBytes(lb, STGM_CREATE | STGM_READWRITE | STGM_SHARE_EXCLUSIVE, 0, &stg);
+    ILockBytes_Release(lb);
+    return stg;
+}
+
+static void add(Ole1 *s, const void *p, DWORD n) { o1_put((LPOLESTREAM)s, p, n); }
+static void addu(Ole1 *s, DWORD v) { add(s, &v, 4); }
+static void adds(Ole1 *s, const char *z) { addu(s, strlen(z) + 1); add(s, z, strlen(z) + 1); }
+
+/* The object on `stg` drawn by the default handler: its colour. */
+static COLORREF drawn(IStorage *stg, SIZEL *size)
+{
+    IOleObject *o = 0;
+    COLORREF c = CLR_INVALID;
+    RECTL r = { 2, 2, 18, 18 };
+    if (OleLoad(stg, &IID_IOleObject, 0, (void **)&o) == S_OK) {
+        IViewObject2 *v = 0;
+        HDC screen = GetDC(0), dc = CreateCompatibleDC(screen);
+        HBITMAP bm = CreateCompatibleBitmap(screen, 20, 20), old = SelectObject(dc, bm);
+        PatBlt(dc, 0, 0, 20, 20, WHITENESS);
+        IOleObject_GetExtent(o, DVASPECT_CONTENT, size);
+        if (IOleObject_QueryInterface(o, &IID_IViewObject2, (void **)&v) == S_OK) {
+            if (IViewObject2_Draw(v, DVASPECT_CONTENT, -1, 0, 0, 0, dc, &r, 0, 0, 0) == S_OK && GetPixel(dc, 1, 1) == RGB(255, 255, 255))
+                c = GetPixel(dc, 10, 10);
+            IViewObject2_Release(v);
+        }
+        IOleObject_Release(o);
+        SelectObject(dc, old);
+        DeleteObject(bm);
+        DeleteDC(dc);
+        ReleaseDC(0, screen);
+    }
+    return c;
+}
+
+/* OLE 1 objects to storages and back, shown by the default handler. */
+static void ole1(void)
+{
+    static OLESTREAMVTBL tbl;
+    static Ole1 a, b;
+    struct { BITMAPFILEHEADER f; BITMAPINFOHEADER h; DWORD px[4]; } __attribute__((packed)) bmp = { { 0x4d42, sizeof bmp, 0, 0, 54 }, { 40, 2, 2, 1, 32 }, { 0xff0000, 0xff0000, 0xff0000, 0xff0000 } };
+    HMETAFILE mf;
+    HDC m;
+    HBRUSH br;
+    BYTE bits[1000];
+    WORD mp16[4] = { 8, 1000, 2000, 0 };
+    UINT n;
+    SIZEL sz = { 0, 0 };
+    IStorage *stg, *two;
+    CLSID id;
+    COLORREF c;
+    tbl.Get = o1_get;
+    tbl.Put = (void *)o1_put;
+    a.tbl = b.tbl = &tbl;
+
+    /* Paintbrush's, without a picture: its .BMP is one. */
+    addu(&a, 0x501); addu(&a, 2); adds(&a, "PBrush"); addu(&a, 0); addu(&a, 0);
+    addu(&a, sizeof bmp); add(&a, &bmp, sizeof bmp);
+    addu(&a, 0x501); addu(&a, 0);
+    stg = new_storage();
+    check("OleConvertOLESTREAMToIStorage", OleConvertOLESTREAMToIStorage((LPOLESTREAM)&a, stg, 0) == S_OK);
+    check("OLE 1: the class", ReadClassStg(stg, &id) == S_OK && id.Data1 != 0);
+    c = drawn(stg, &sz);
+    checkv("OLE 1: a bitmap is drawn", c == RGB(255, 0, 0), c);
+    checkv("OLE 1: its size", sz.cx == 2 * 2540 / 96 && sz.cy == sz.cx, sz.cx);
+
+    /* Back, and again a storage. */
+    check("OleConvertIStorageToOLESTREAM", OleConvertIStorageToOLESTREAM(stg, (LPOLESTREAM)&b) == S_OK);
+    check("OLE 1: the stream's object", b.len > a.len - 4 && !memcmp(b.b, a.b, a.len - 4));
+    IStorage_Release(stg);
+    two = new_storage();
+    check("OLE 1: and to a storage again", OleConvertOLESTREAMToIStorage((LPOLESTREAM)&b, two, 0) == S_OK && b.at == b.len);
+    c = drawn(two, &sz);
+    checkv("OLE 1: drawn again", c == RGB(255, 0, 0), c);
+    IStorage_Release(two);
+
+    /* A static metafile. */
+    m = CreateMetaFileA(0);
+    SetWindowExtEx(m, 100, 100, 0);
+    br = SelectObject(m, CreateSolidBrush(RGB(0, 0, 255)));
+    PatBlt(m, 0, 0, 100, 100, PATCOPY);
+    DeleteObject(SelectObject(m, br));
+    mf = CloseMetaFile(m);
+    n = GetMetaFileBitsEx(mf, sizeof bits, bits);
+    DeleteMetaFile(mf);
+    a.len = a.at = 0;
+    addu(&a, 0x501); addu(&a, 3); adds(&a, "METAFILEPICT"); addu(&a, 1000); addu(&a, -2000);
+    addu(&a, n + 8); add(&a, mp16, 8); add(&a, bits, n);
+    stg = new_storage();
+    check("OLE 1: a static metafile", OleConvertOLESTREAMToIStorage((LPOLESTREAM)&a, stg, 0) == S_OK);
+    c = drawn(stg, &sz);
+    checkv("OLE 1: the metafile is drawn", c == RGB(0, 0, 255), c);
+    checkv("OLE 1: the metafile's size", sz.cx == 1000 && sz.cy == 2000, sz.cy);
+    IStorage_Release(stg);
+
+    a.len = a.at = 0;
+    addu(&a, 0x501); addu(&a, 2); addu(&a, 300);
+    stg = new_storage();
+    check("OLE 1: a stream cut short", OleConvertOLESTREAMToIStorage((LPOLESTREAM)&a, stg, 0) == CONVERT10_E_OLESTREAM_GET);
+    IStorage_Release(stg);
+}
+
 int main(int argc, char **argv)
 {
     char b[80];
@@ -519,6 +650,7 @@ int main(int argc, char **argv)
     clipboard();
     pictures();
     ole();
+    ole1();
     monikers();
     numbers();
     OleUninitialize();

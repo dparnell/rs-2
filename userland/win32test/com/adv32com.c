@@ -387,7 +387,7 @@ static void com_types(void)
     if (hr != S_OK)
         return;
     check("a dual interface: its TKIND_DISPATCH view", ITypeInfo_GetTypeAttr(ti, &ta) == S_OK && ta->typekind == TKIND_DISPATCH
-        && (ta->wTypeFlags & TYPEFLAG_FDUAL) && IsEqualGUID(&ta->guid, &IID_ICalc) && ta->cFuncs == 12);
+        && (ta->wTypeFlags & TYPEFLAG_FDUAL) && IsEqualGUID(&ta->guid, &IID_ICalc) && ta->cFuncs == 19); /* (all the vtable's) */
     ITypeInfo_ReleaseTypeAttr(ti, ta);
     check("its base is IDispatch (stdole2's, built in)", ITypeInfo_GetRefTypeOfImplType(ti, 0, &h) == S_OK
         && ITypeInfo_GetRefTypeInfo(ti, h, &base) == S_OK && ITypeInfo_GetTypeAttr(base, &ta) == S_OK
@@ -415,9 +415,27 @@ static void com_types(void)
         && fd->lprgelemdescParam[2].tdesc.vt == VT_PTR && fd->lprgelemdescParam[2].tdesc.lptdesc->vt == VT_I4
         && (fd->lprgelemdescParam[2].paramdesc.wParamFlags & PARAMFLAG_FRETVAL));
     ITypeInfo_ReleaseFuncDesc(twin, fd);
-    check("the dispatch view's FUNCDESC: [retval] the result", ITypeInfo_GetFuncDesc(ti, 0, &fd) == S_OK
+    check("the dispatch view's FUNCDESC: [retval] the result", ITypeInfo_GetFuncDesc(ti, 7, &fd) == S_OK
         && fd->funckind == FUNC_DISPATCH && fd->cParams == 2 && fd->elemdescFunc.tdesc.vt == VT_I4);
     ITypeInfo_ReleaseFuncDesc(ti, fd);
+    check("the dispatch view: IDispatch's functions first", ITypeInfo_GetFuncDesc(ti, 0, &fd) == S_OK
+        && ITypeInfo_GetNames(ti, fd->memid, names, 1, &got) == S_OK && wstr_is(names[0], L"QueryInterface"));
+    SysFreeString(names[0]);
+    /* (Its first parameter, a GUID: the base's reference.) */
+    base = NULL;
+    check("an inherited function's reference", fd->cParams > 0 && fd->lprgelemdescParam[0].tdesc.vt == VT_PTR
+        && fd->lprgelemdescParam[0].tdesc.lptdesc->vt == VT_USERDEFINED
+        && ITypeInfo_GetRefTypeInfo(ti, fd->lprgelemdescParam[0].tdesc.lptdesc->hreftype, &base) == S_OK
+        && ITypeInfo_GetDocumentation(base, MEMBERID_NIL, &name, NULL, NULL, NULL) == S_OK && wstr_is(name, L"GUID"));
+    if (base) {
+        SysFreeString(name);
+        ITypeInfo_Release(base);
+    }
+    ITypeInfo_ReleaseFuncDesc(ti, fd);
+    check("the interface view's GetRefTypeOfImplType(-1): the dispatch view", ITypeInfo_GetRefTypeOfImplType(twin, -1, &h) == S_OK
+        && ITypeInfo_GetRefTypeInfo(twin, h, &base) == S_OK && base == ti);
+    if (base)
+        ITypeInfo_Release(base);
     found = ITypeInfo_GetFuncDesc(twin, 11, &fd) == S_OK && fd->cParams == 3
         && (fd->lprgelemdescParam[1].paramdesc.wParamFlags & (PARAMFLAG_FOPT | PARAMFLAG_FHASDEFAULT)) == (PARAMFLAG_FOPT | PARAMFLAG_FHASDEFAULT)
         && fd->lprgelemdescParam[1].paramdesc.pparamdescex
