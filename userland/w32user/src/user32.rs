@@ -672,6 +672,9 @@ pub extern "stdcall" fn IsWindowEnabled(h: u32) -> i32 {
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn EnableWindow(h: u32, on: i32) -> i32 {
+    if crate::tracing() {
+        crate::trace(format_args!("W32 EnableWindow {h:#x} {}", on != 0));
+    }
     wnd::enable_window(hw(h), on != 0) as i32
 }
 
@@ -976,6 +979,9 @@ pub extern "stdcall" fn GetActiveWindow() -> u32 {
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn BringWindowToTop(h: u32) -> i32 {
+    if wnd::is_child_style(hw(h)) {
+        return wnd::set_window_pos(hw(h), 0, 0, 0, 0, 0, 3) as i32;
+    }
     if let Some(f) = wnd(hw(h)).map(|w| w.frame) {
         unsafe { WinSetWindowPos(f, HWND_TOP, 0, 0, 0, 0, SWP_ZORDER) };
     }

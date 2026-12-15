@@ -943,10 +943,15 @@ small commits with W16TEST and the real programs in docs/WIN16.md
 - **Message packing.** WPARAM is 32 bits, so messages that packed a
   handle and a code into LPARAM move them: WM_COMMAND (notification code
   in WPARAM's high word, the control in LPARAM), WM_HSCROLL/WM_VSCROLL,
-  WM_MENUSELECT, WM_MENUCHAR, WM_PARENTNOTIFY, WM_ACTIVATE, WM_ACTIVATEAPP (per thread, also to its hidden top-level windows),
+  WM_MENUSELECT, WM_MENUCHAR, WM_PARENTNOTIFY, WM_ACTIVATE,
   WM_CHARTOITEM/VKEYTOITEM, WM_MDIACTIVATE, the WM_CTLCOLOR* messages
   (one message each, not WM_CTLCOLOR with a type). The facade translates
   between this and the core's form. WM_NOTIFY (COMCTL32) is new.
+- **Activation.** WM_ACTIVATEAPP goes to all top-level windows of a
+  thread, hidden ones too, when it gains or loses the active window.
+  WM_CHILDACTIVATE goes to a child window that SetWindowPos (without
+  SWP_NOACTIVATE or SWP_HIDEWINDOW) or BringWindowToTop would have
+  activated were it a top-level one; Excel depends on both.
 - **Threads and queues.** Each thread that creates a window gets a
   message queue (PM's WinCreateMsgQueue, made on demand as Windows does);
   a window belongs to its thread, SendMessage to another thread's window

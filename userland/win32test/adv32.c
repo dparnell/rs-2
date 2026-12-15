@@ -2875,7 +2875,7 @@ static LRESULT CALLBACK xwnd_proc(HWND h, UINT m, WPARAM wp, LPARAM lp)
 /* WM_ACTIVATEAPP: to every top-level window of the thread when its first
    window becomes active, and when another process's does (Excel edits
    cells only in between). "ADV32 actchild" shows a window for a while. */
-static int act_on, act_off, act_hidden_on;
+static int act_on, act_off, act_hidden_on, act_child;
 
 static LRESULT CALLBACK act_proc(HWND h, UINT m, WPARAM wp, LPARAM lp)
 {
@@ -2885,6 +2885,8 @@ static LRESULT CALLBACK act_proc(HWND h, UINT m, WPARAM wp, LPARAM lp)
         else if (wp)
             act_hidden_on++;
     }
+    if (m == WM_CHILDACTIVATE)
+        act_child++;
     return DefWindowProcA(h, m, wp, lp);
 }
 
@@ -2958,6 +2960,17 @@ static void activate_app(void)
     } else {
         check("CreateProcess(actchild)", 0);
     }
+    /* A child window brought to the top is told so, unless
+       SWP_NOACTIVATE. */
+    h2 = CreateWindowA("ADV32ACT", "child", WS_CHILD | WS_VISIBLE, 0, 0, 20, 20, h, NULL, GetModuleHandleA(NULL), NULL);
+    act_child = 0;
+    SetWindowPos(h2, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    MoveWindow(h2, 1, 1, 20, 20, FALSE);
+    checkv("WM_CHILDACTIVATE: not with SWP_NOACTIVATE", act_child == 0, act_child);
+    SetWindowPos(h2, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+    checkv("SetWindowPos of a child window: WM_CHILDACTIVATE", act_child == 1, act_child);
+    BringWindowToTop(h2);
+    checkv("BringWindowToTop of a child window: WM_CHILDACTIVATE", act_child == 2, act_child);
     DestroyWindow(h);
     DestroyWindow(hidden);
 }

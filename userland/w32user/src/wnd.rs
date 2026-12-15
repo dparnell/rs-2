@@ -57,6 +57,7 @@ pub const W_SYSCOLORCHANGE: u16 = 0x0015;
 pub const W_SHOWWINDOW: u16 = 0x0018;
 pub const W_SETTINGCHANGE: u16 = 0x001a;
 pub const W_ACTIVATEAPP: u16 = 0x001c;
+pub const W_CHILDACTIVATE: u16 = 0x0022;
 pub const W_SETCURSOR: u16 = 0x0020;
 pub const W_MOUSEACTIVATE: u16 = 0x0021;
 pub const W_GETMINMAXINFO: u16 = 0x0024;
@@ -1976,6 +1977,12 @@ pub fn set_window_pos(h: u16, after: u32, x: i32, y: i32, cx: i32, cy: i32, fl: 
     // there); WM_WINDOWPOSCHANGED afterwards.
     let Some((x, y, cx, cy, fl)) = pos_changing(h, after, x, y, cx, cy, fl) else { return wnd(h).is_some() };
     let ok = set_window_pos_(h, after, x, y, cx, cy, fl);
+    // A child window is not activated (SWP_NOACTIVATE, SWP_HIDEWINDOW):
+    // it is told, and activates itself. Excel makes the sheet of a
+    // workbook it opened the active one so.
+    if fl & 0x90 == 0 && is_child_style(h) {
+        send(h, W_CHILDACTIVATE, 0, 0);
+    }
     pos_changed(h, after, fl);
     ok
 }
