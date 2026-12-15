@@ -645,7 +645,18 @@ static int login(const char *dsn, const char *user)
     got("driver", b, NULL);
     SQLAllocHandle(SQL_HANDLE_STMT, d, &s);
     got("user", one(s, "SELECT USER FROM DUAL"), NULL);
-    got("number", one(s, "SELECT 12345678901234567890.5 FROM DUAL"), "12345678901234567890.5");
+    {
+        /* A NUMBER without a precision is a double to Oracle's driver: 15
+         * digits. One with a precision is exact. */
+        SQLSMALLINT type = 0, digits = 0, null;
+        SQLULEN size = 0;
+        if (good(SQLExecDirect(s, CH("SELECT 12345678901234567890.5 FROM DUAL"), SQL_NTS)))
+            SQLDescribeCol(s, 1, CH(b), sizeof b, &n, &type, &size, &digits, &null);
+        SQLFreeStmt(s, SQL_CLOSE);
+        checkv("a NUMBER's type is SQL_DOUBLE", type == SQL_DOUBLE, type);
+        got("number", one(s, "SELECT 12345678901234567890.5 FROM DUAL"), "12345678901234600000");
+        got("number(21,1)", one(s, "SELECT CAST(12345678901234567890.5 AS NUMBER(21,1)) FROM DUAL"), "12345678901234567890.5");
+    }
     got("function", one(s, "SELECT {fn UCASE('abc')} FROM DUAL"), "ABC");
     {
         SQL_TIMESTAMP_STRUCT ts;
