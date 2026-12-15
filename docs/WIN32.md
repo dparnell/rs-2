@@ -2075,8 +2075,13 @@ pointer faulted in a process that had not mapped it.
 
 The 32-bit Windows client (win32_11gR2_client.zip, 11.2.0.1.0) installs
 with its own installer, Administrator type, and reports success; SQL*Plus
-and TNSPING run from the installed system after a restart. Checked without
-a database so far: a connection gets as far as ORA-12541 (no listener).
+and TNSPING run from the installed system after a restart. Checked against
+a real 11.2 database over TCP: SQL*Plus logs in with a user name and
+password, and numbers, dates, intervals, a CLOB, DESCRIBE, a 3,000 row
+fetch, PL/SQL with DBMS_OUTPUT and a server error (ORA-00942) come back
+right. Accented letters show as code page 1252 bytes in the OS/2 page
+("é" as "Ú" in 850), as SQL*Plus does in a Windows console unless
+NLS_LANG names the console's page.
 
 The installer runs on its own Java 1.5, starts a service on this computer
 for its checks and runs batch files. What it needed:
