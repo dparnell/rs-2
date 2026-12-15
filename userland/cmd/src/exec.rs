@@ -190,7 +190,13 @@ pub fn run_simple(sh: &mut Shell, s: &Simple, async_: bool) -> Option<u32> {
 /// Locate a program: an explicit path, else the current directory and
 /// the PATH, trying .COM, .EXE, .CMD and .BAT.
 pub fn find_program(sh: &Shell, name: &str) -> Option<String> {
-    let exts: &[&str] = if name.contains('.') && !name.ends_with('.') { &[""] } else { &[".COM", ".EXE", ".CMD", ".BAT"] };
+    // (a dot in a directory's name is no extension: \11.2.0\BIN\JAVA)
+    let file = name.rsplit(['\\', '/', ':']).next().unwrap_or(name);
+    let exts: &[&str] = match file.contains('.') && !file.ends_with('.') {
+        true if sh.win => &["", ".COM", ".EXE", ".BAT", ".CMD"],
+        true => &[""],
+        false => &[".COM", ".EXE", ".CMD", ".BAT"],
+    };
     let try_dir = |dir: &str| -> Option<String> {
         for e in exts {
             let cand = if dir.is_empty() { alloc::format!("{name}{e}") } else { alloc::format!("{}\\{name}{e}", dir.trim_end_matches('\\')) };

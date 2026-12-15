@@ -2,7 +2,6 @@
 
 use crate::{cstr, err, wstr};
 
-
 const HKEY_CURRENT_USER: u32 = 0x8000_0001;
 
 /// Whether registry calls are logged (SET W32REG=1): opens and value
@@ -79,13 +78,17 @@ fn this_computer(m: &[u8]) -> bool {
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn RegConnectRegistryA(machine: *const u8, key: u32, out: *mut u32) -> u32 {
     let m = unsafe { cstr(machine) };
-    unsafe { connect(this_computer(m), key, out) }
+    let r = unsafe { connect(this_computer(m), key, out) };
+    log("connect", key, &name_a(machine as u32), r);
+    r
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn RegConnectRegistryW(machine: *const u16, key: u32, out: *mut u32) -> u32 {
     let m = unsafe { wstr(machine) };
-    unsafe { connect(this_computer(&crate::from_wide(m)), key, out) }
+    let r = unsafe { connect(this_computer(&crate::from_wide(m)), key, out) };
+    log("connect", key, &name_w(machine as u32), r);
+    r
 }
 
 #[unsafe(no_mangle)]
