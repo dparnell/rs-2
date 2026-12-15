@@ -288,8 +288,11 @@ fn change(v: &mut Volume<Mem>, many: bool) {
     v.write(&mut r, 0, &pattern(4 << 20, 9), NOW).unwrap();
 }
 
-/// Build the crashed image, mount it, compare with the expected tree.
-fn crash_and_replay(log_size: u64, many: bool, wrap: bool) {
+/// The crashed image, the tree it should come back as, and inodes
+/// deleted with the tree roots they should keep.
+type Crashed = (Vec<u8>, Vec<String>, Vec<(u32, Vec<u8>)>);
+
+fn crashed(log_size: u64, many: bool, wrap: bool) -> Crashed {
     let a0 = volume(log_size);
     let mut va = Volume::mount(Mem(RefCell::new(a0.clone()))).unwrap();
     assert_eq!(va.bsize, 4096);
@@ -446,6 +449,12 @@ fn crash_and_replay(log_size: u64, many: bool, wrap: bool) {
         wr32(&mut c[s as usize..], sb::STATE, state::MOUNT);
     }
 
+    (c, expect, deleted)
+}
+
+/// Build the crashed image, mount it, compare with the expected tree.
+fn crash_and_replay(log_size: u64, many: bool, wrap: bool) {
+    let (c, expect, deleted) = crashed(log_size, many, wrap);
     let mut v = Volume::mount(Mem(RefCell::new(c))).unwrap();
     let rp = v.replayed().expect("replayed").clone();
     std::println!("{rp:?}");
@@ -476,4 +485,15 @@ fn replay_restores_committed_changes() {
 #[test]
 fn replay_across_the_end_of_the_ring() {
     crash_and_replay(4 << 20, true, true);
+}
+
+/// A crashed volume for trying replay in rs2 itself:
+/// JFS_IMAGE=path cargo test -p jfs make_crashed_image -- --ignored
+#[test]
+#[ignore]
+fn make_crashed_image() {
+    let (c, expect, _) = crashed(4 << 20, true, true);
+    let path = std::env::var("JFS_IMAGE").unwrap();
+    std::fs::write(&path, c).unwrap();
+    std::fs::write(format!("{path}.txt"), expect.join("\n")).unwrap();
 }

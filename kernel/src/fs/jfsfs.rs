@@ -3,7 +3,8 @@
 //! Long names (up to 254 characters) in UCS-2, case preserved; OS/2
 //! volumes are case-insensitive. Names are translated with code page 850.
 //! The volume is marked mounted at its first change and clean again at
-//! DosShutdown ([`FileSystem::shutdown`]).
+//! DosShutdown ([`FileSystem::shutdown`]). A log another system left in
+//! use is replayed when the volume is mounted (`jfs::Volume::mount`).
 
 use alloc::collections::BTreeMap;
 use alloc::sync::{Arc, Weak};
@@ -111,6 +112,9 @@ pub fn probe(dev: &Arc<dyn BlockDev>) -> bool {
 impl JfsFs {
     pub fn mount(dev: Arc<dyn BlockDev>) -> Result<Arc<dyn FileSystem>, u32> {
         let vol = jfs::Volume::mount(JfsDev(dev)).map_err(map)?;
+        if let Some(r) = vol.replayed() {
+            crate::println!("jfs: log replayed ({} records, {} pages written)", r.records, r.pages);
+        }
         Ok(Arc::new(JfsFs { inner: Arc::new(Inner { vol: Mutex::new(vol), open: SpinLock::new(BTreeMap::new()) }) }))
     }
 

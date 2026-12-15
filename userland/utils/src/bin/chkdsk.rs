@@ -498,10 +498,16 @@ fn check_jfs(d: u8, fix: bool, verbose: bool) -> u32 {
         outln("CHKDSK cannot lock the drive because files on it are in use.\r\nThe /F parameter cannot be used on this drive now.");
         return 108;
     }
+    if let Some(r) = vol.replayed() {
+        if !pm() {
+            outln(&alloc::format!("CHKDSK replayed the file system log ({} records, {} pages).", r.records, r.pages));
+        }
+    }
     vol.set_readonly(!fix);
     let checked = if fix {
         // Repair: what the check finds is set right from the directory
-        // tree; the log is reset and the volume marked clean.
+        // tree; a log mount could not replay is reset and the volume
+        // marked clean.
         let now = {
             let mut dt = os2::DateTime::default();
             unsafe { os2::DosGetDateTime(&mut dt) };
