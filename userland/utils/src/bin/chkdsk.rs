@@ -10,7 +10,9 @@
 //! bitmaps against what the tree owns; /F corrects them and clears the
 //! dirty flag), JFS volumes `jfs::Volume::check` (trees, inode and block
 //! maps, link counts) and with /F `jfs::Volume::repair` (maps, counts,
-//! orphans into FOUND.nnn, the log marked redone).
+//! orphans into FOUND.nnn, the log marked redone). exFAT volumes get
+//! `exfat::Volume::check` (entry sets, checksums, name hashes, chains,
+//! the allocation bitmap) and with /F `exfat::Volume::repair`.
 //!
 //! /P reports to the Presentation Manager front end (IBM's PMCHKDSK, which
 //! runs `CHKDSK.COM drive /P` with its stdin and stdout on pipes): results
@@ -94,6 +96,7 @@ fn main(s: &os2::Startup) -> u32 {
         "FAT" => check_fat(d, fix, verbose),
         "HPFS" => check_hpfs(d, fix, verbose),
         "JFS" => check_jfs(d, fix, verbose),
+        "EXFAT" => check_exfat(d, fix, verbose),
         _ => {
             outln(&alloc::format!("CHKDSK does not support the {fs} file system."));
             1
@@ -583,6 +586,99 @@ fn check_jfs(d: u8, fix: bool, verbose: bool) -> u32 {
     outln(&alloc::format!("{} kilobytes are in extended attributes.", num(eak, 12)));
     outln(&alloc::format!("{} kilobytes are reserved for system use.", num(sys, 12)));
     outln(&alloc::format!("{} kilobytes are available for use.", num(freek, 12)));
+    if fix {
+        // Unlocking remounts the volume the repair rewrote.
+        drop(vol);
+        disk.unlock();
+    }
+    if r.ok() { 0 } else { 1 }
+}
+
+fn check_exfat(d: u8, fix: bool, verbose: bool) -> u32 {
+    let disk = match Disk::open(d, fix) {
+        Ok(x) => x,
+        Err(rc) => {
+            error(rc);
+            return rc;
+        }
+    };
+    show_label(d);
+    if fix && disk.lock() != 0 {
+        if pm() {
+            pm_msg(108, &[]);
+            return 108;
+        }
+        outln("CHKDSK cannot lock the drive because files on it are in use.\r\nThe /F parameter cannot be used on this drive now.");
+        return 108;
+    }
+    let mut vol = match exfat::Volume::mount(&disk) {
+        Ok(v) => v,
+        Err(_) => {
+            report(1373, &[], "CHKDSK cannot read the exFAT structures of this volume.");
+            if fix {
+                disk.unlock();
+            }
+            return 1;
+        }
+    };
+    vol.set_readonly(!fix);
+    let checked = if fix {
+        match vol.repair() {
+            Ok(before) => {
+                if !pm() {
+                    for p in &before.problems {
+                        outln(&alloc::format!("  {p}"));
+                    }
+                    if before.fixed > 0 {
+                        outln(&alloc::format!("CHKDSK corrected {} problem(s).", before.fixed));
+                    }
+                }
+                vol.check()
+            }
+            Err(e) => Err(e),
+        }
+    } else {
+        vol.check()
+    };
+    let r = match checked {
+        Ok(r) => r,
+        Err(_) => {
+            report(1373, &[], "CHKDSK cannot read the exFAT structures of this volume.");
+            if fix {
+                drop(vol);
+                disk.unlock();
+            }
+            return 1;
+        }
+    };
+    if verbose || !r.ok() {
+        for p in &r.problems {
+            outln(&alloc::format!("  {p}"));
+        }
+    }
+    let i = vol.info();
+    let kb = |c: u64| c * i.cluster_size as u64 / 1024;
+    let total = kb(i.clusters as u64);
+    let (dirk, filek, freek) = (kb(r.dir_clusters), kb(r.file_clusters), kb(r.free_clusters));
+    let sys = total.saturating_sub(dirk + filek + freek);
+    if pm() {
+        pm_msg(568, &[total]);
+        pm_msg(569, &[dirk, r.dirs]);
+        pm_msg(570, &[filek, r.files]);
+        pm_msg(632, &[sys]);
+        pm_msg(571, &[freek]);
+    } else {
+        if r.ok() {
+            outln("\r\nThe file system is consistent.");
+        } else {
+            outln(&alloc::format!("\r\nCHKDSK found {} problem(s) in the file system.", r.problems.len()));
+        }
+        outln(&alloc::format!("\r\n{} kilobytes total disk space.", num(total, 12)));
+        outln(&alloc::format!("{} kilobytes are in {} directories.", num(dirk, 12), r.dirs));
+        outln(&alloc::format!("{} kilobytes are in {} user files.", num(filek, 12), r.files));
+        outln(&alloc::format!("{} kilobytes are reserved for system use.", num(sys, 12)));
+        outln(&alloc::format!("{} kilobytes are available for use.", num(freek, 12)));
+    }
     if fix {
         // Unlocking remounts the volume the repair rewrote.
         drop(vol);

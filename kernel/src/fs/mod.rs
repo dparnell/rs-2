@@ -10,6 +10,7 @@ pub mod namecache;
 pub mod cdaudio;
 pub mod cdrom;
 pub mod ea;
+pub mod exfatfs;
 pub mod extfs;
 pub mod fatfs;
 pub mod hpfsfs;
@@ -18,6 +19,7 @@ pub mod jfsfs;
 pub mod path;
 pub mod redir;
 pub mod removable;
+pub mod unicode;
 
 use alloc::collections::BTreeMap;
 use alloc::string::{String, ToString};
@@ -185,8 +187,8 @@ pub fn unchecked(d: u8) -> bool {
     d < 26 && UNCHECKED.load(Ordering::SeqCst) & 1 << d != 0
 }
 
-/// Mount whatever file system a volume holds: FAT, then HPFS, then JFS,
-/// then ext2/3/4 (read-only). `dev` is wrapped for
+/// Mount whatever file system a volume holds: FAT, then HPFS, JFS, ext2/3/4
+/// (read-only), exFAT. `dev` is wrapped for
 /// hard-error pop-ups here. The name of the file system found, or None.
 pub fn probe_mount(dev: Arc<dyn block::BlockDev>) -> Option<(Arc<dyn FileSystem>, &'static str)> {
     let wrapped = crate::api::harderr::wrap(dev.clone());
@@ -207,6 +209,11 @@ pub fn probe_mount(dev: Arc<dyn block::BlockDev>) -> Option<(Arc<dyn FileSystem>
         if let Ok(fs) = extfs::ExtFs::mount(wrapped.clone()) {
             let name = fs.name();
             return Some((fs, name));
+        }
+    }
+    if exfatfs::probe(&dev) {
+        if let Ok(fs) = exfatfs::ExfatFs::mount(wrapped.clone()) {
+            return Some((fs, "exFAT"));
         }
     }
     None
@@ -340,6 +347,11 @@ pub fn probe_volume(dev: Arc<dyn block::BlockDev>) -> Arc<dyn FileSystem> {
     }
     if extfs::probe(&dev) {
         if let Ok(fs) = extfs::ExtFs::mount(dev.clone()) {
+            return fs;
+        }
+    }
+    if exfatfs::probe(&dev) {
+        if let Ok(fs) = exfatfs::ExfatFs::mount(dev.clone()) {
             return fs;
         }
     }

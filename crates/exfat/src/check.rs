@@ -19,6 +19,9 @@ pub struct Report {
     pub files: u64,
     pub dirs: u64,
     pub used_clusters: u64,
+    /// Clusters of directories and of files.
+    pub dir_clusters: u64,
+    pub file_clusters: u64,
     pub free_clusters: u64,
     /// Clusters marked in use that nothing owns.
     pub lost_clusters: u64,
@@ -117,6 +120,7 @@ impl<D: BlockDevice> Volume<D> {
             };
             claim(self, &cl, &path, &mut r);
             r.dirs += 1;
+            r.dir_clusters += cl.len() as u64;
             self.load_dir(d)?;
             let data = self.dirs[&d.cluster].data.clone();
             let mut sets = Vec::new();
@@ -164,6 +168,7 @@ impl<D: BlockDevice> Volume<D> {
                             stack.push((e.data, full));
                         } else {
                             r.files += 1;
+                            r.file_clusters += cl.len() as u64;
                             claim(self, &cl, &full, &mut r);
                         }
                     }

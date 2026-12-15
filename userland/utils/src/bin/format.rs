@@ -1,4 +1,4 @@
-//! FORMAT: create a file system. FORMAT drive: [/FS:FAT|FAT32|HPFS|JFS]
+//! FORMAT: create a file system. FORMAT drive: [/FS:FAT|FAT32|HPFS|JFS|EXFAT]
 //! [/V[:label]] [/Q] [/ONCE] [/F:size]
 //!
 //! A diskette (DSK_BLOCKREMOVABLE) is formatted track by track with
@@ -61,6 +61,7 @@ enum Fs {
     Fat32,
     Hpfs,
     Jfs,
+    Exfat,
 }
 
 fn usage_error() -> u32 {
@@ -83,6 +84,7 @@ fn main(s: &os2::Startup) -> u32 {
                 "FAT32" => Fs::Fat32,
                 "HPFS" => Fs::Hpfs,
                 "JFS" => Fs::Jfs,
+                "EXFAT" => Fs::Exfat,
                 _ => {
                     eprint(&alloc::format!("SYS1330: The system cannot accept the {u} parameter.\r\n"));
                     return 87;
@@ -156,6 +158,7 @@ fn main(s: &os2::Startup) -> u32 {
     let fs = fs.unwrap_or(match cur.as_str() {
         "HPFS" => Fs::Hpfs,
         "JFS" => Fs::Jfs,
+        "EXFAT" => Fs::Exfat,
         _ => Fs::Fat,
     });
     // Hard disks: confirm with the current label, then the warning
@@ -234,6 +237,22 @@ fn main(s: &os2::Startup) -> u32 {
             let p = jfs::FormatParams { label: lab, serial: ser, hidden_sectors: hidden, now, ..Default::default() };
             jfs::format(&&disk, &p).is_ok()
         }
+        Fs::Exfat => {
+            if bytes < exfat::MIN_BYTES {
+                disk.unlock();
+                fail(1279, "", "SYS1295: The volume is too small for exFAT (1 MB at least).\r\n");
+                return 1;
+            }
+            // The label in Unicode (it is code page text here).
+            let u = jfs::CodePage::builtin(850).encode(lab).unwrap_or_default();
+            let p = exfat::FormatParams {
+                label: String::from_utf16_lossy(&u),
+                serial: ser,
+                hidden_sectors: hidden as u64,
+                ..Default::default()
+            };
+            exfat::format(&disk, &p).is_ok()
+        }
     };
     // Mount the new file system (also after a failure: the old one is gone).
     disk.redetermine();
@@ -245,6 +264,7 @@ fn main(s: &os2::Startup) -> u32 {
     let name = match fs {
         Fs::Hpfs => "HPFS",
         Fs::Jfs => "JFS",
+        Fs::Exfat => "EXFAT",
         _ => "FAT",
     };
     if pm() {

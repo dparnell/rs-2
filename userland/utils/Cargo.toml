@@ -10,6 +10,7 @@ os2 = { path = "../os2" }
 fat = { path = "../../crates/fat" }
 hpfs = { path = "../../crates/hpfs" }
 jfs = { path = "../../crates/jfs" }
+exfat = { path = "../../crates/exfat" }
 os2-backup = { path = "../../crates/os2-backup" }
 os2-pack = { path = "../../crates/os2-pack" }
 lvm = { path = "../../crates/lvm" }

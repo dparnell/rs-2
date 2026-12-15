@@ -121,6 +121,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "exfat"
+version = "0.1.0"
+
+[[package]]
 name = "fat"
 version = "0.1.0"
 
@@ -1033,6 +1037,7 @@ version = "0.1.0"
 name = "utils"
 version = "0.1.0"
 dependencies = [
+ "exfat",
  "fat",
  "hpfs",
  "jfs",

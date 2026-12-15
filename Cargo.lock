@@ -251,6 +251,7 @@ dependencies = [
  "aml",
  "bootinfo",
  "crashqr",
+ "exfat",
  "ext4",
  "fat",
  "hpfs",

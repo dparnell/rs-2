@@ -227,8 +227,9 @@ pub fn init() {
             // Unpartitioned ("superfloppy") volume.
             if !try_mount_fat(disk.clone(), "disk: unpartitioned FAT volume")
                 && !try_mount_hpfs(disk.clone(), "disk: unpartitioned HPFS volume")
-                && (crate::fs::jfsfs::probe(disk) || crate::fs::extfs::probe(disk))
             {
+                // JFS, ext2/3/4, exFAT, NTFS (probe_mount looks at the
+                // superblocks; an empty disk has none).
                 if let Some((fs, name)) = crate::fs::probe_mount(disk.clone()) {
                     if let Some(d) = next_letter() {
                         crate::println!("disk: unpartitioned {name} volume");
@@ -336,8 +337,17 @@ pub fn init() {
                 match p.mbr_type {
                     // 0x07 is shared by HPFS, NTFS and exFAT: check the superblock.
                     0x07 => {
-                        if !try_mount_hpfs(Arc::new(p), "disk: HPFS partition type 0x7") {
-                            crate::println!("disk: partition type 0x7 is not HPFS (NTFS/exFAT not supported)");
+                        let p = Arc::new(p);
+                        if !try_mount_hpfs(p.clone(), "disk: HPFS partition type 0x7") {
+                            match crate::fs::probe_mount(p) {
+                                Some((fs, name)) => {
+                                    if let Some(d) = next_letter() {
+                                        crate::println!("disk: {name} partition type 0x7");
+                                        crate::fs::mount(d, fs);
+                                    }
+                                }
+                                None => crate::println!("disk: partition type 0x7 holds no file system rs2 can mount"),
+                            }
                         }
                     }
                     // OS/2 LVM: JFS volumes (others need LVM, not supported).
@@ -368,7 +378,17 @@ pub fn init() {
                 0 => alloc::string::String::from("disk: FAT EFI system partition (GPT)"),
                 t => alloc::format!("disk: FAT partition type {t:#x}"),
             };
-            try_mount_fat(Arc::new(p), &what);
+            let p = Arc::new(p);
+            if !try_mount_fat(p.clone(), &what) {
+                // FAT partition types also carry exFAT (and FORMAT may
+                // have put another file system there).
+                if let Some((fs, name)) = crate::fs::probe_mount(p) {
+                    if let Some(d) = next_letter() {
+                        crate::println!("{what}: {name} volume");
+                        crate::fs::mount(d, fs);
+                    }
+                }
+            }
         })();
         if is_boot {
             let new = mounted_mask() & !before;
