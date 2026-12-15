@@ -303,13 +303,13 @@ fn row_height(h: u32, t: &Lv) -> i32 {
 }
 
 /// An icon view's cell.
+/// LVM_SETICONSPACING's parts each replace the default only when given
+/// (the Outlook Bar sets the width alone, the height 0).
 fn icon_cell(h: u32, t: &Lv) -> (i32, i32) {
-    if t.spacing.0 > 0 {
-        return t.spacing;
-    }
     let (ix, iy) = img_size(t.images[0]);
     let fh = lv_font_height(h, t);
-    ((ix + 43).max(75), iy.max(32) + 2 * fh + 12)
+    let (dx, dy) = ((ix + 43).max(75), iy.max(32) + 2 * fh + 12);
+    (if t.spacing.0 > 0 { t.spacing.0 } else { dx }, if t.spacing.1 > 0 { t.spacing.1 } else { dy })
 }
 
 /// A small icon or list view's cell width: the widest item (measured
@@ -406,8 +406,13 @@ fn item_rects(h: u32, t: &Lv, i: usize) -> (Rect, Rect, Rect) {
             let (ix, iy) = img_size(t.images[0]);
             let (ix, iy) = (ix.max(32), iy.max(32));
             let icon = Rect::new(x + (cw - ix) / 2, y + 2, x + (cw - ix) / 2 + ix, y + 2 + iy);
-            let label = Rect::new(x + 2, icon.b + 2, x + cw - 2, y + ch - 2);
-            (Rect::new(x, y, x + cw, y + ch), icon, label)
+            // The label is as tall as its text, at most two lines (the
+            // bounds are the icon and the label, as comctl32's: programs
+            // that place items stack them by it).
+            let _ = ch;
+            let lh = label_height(h, t, i, cw - 4);
+            let label = Rect::new(x + 2, icon.b + 2, x + cw - 2, icon.b + 2 + lh);
+            (Rect::new(x, y, x + cw, label.b + 2), icon, label)
         }
         v => {
             let cw = small_cell(h, t);
@@ -429,6 +434,19 @@ fn item_rects(h: u32, t: &Lv, i: usize) -> (Rect, Rect, Rect) {
             (Rect::new(x, y, x + cw, y + rh), icon, label)
         }
     }
+}
+
+/// An icon view label's height: its text wrapped to `w`, two lines at most.
+fn label_height(h: u32, t: &Lv, i: usize, w: i32) -> i32 {
+    let fh = lv_font_height(h, t);
+    let text = text_of(h, t, i, 0);
+    if text.is_empty() {
+        return fh;
+    }
+    let fd = FontDc::new(h, t.font);
+    let mut r = Rect::new(0, 0, w.max(1), 0);
+    unsafe { DrawTextW(fd.hdc, text.as_ptr(), text.len() as i32, &mut r, DT_CENTER | 0x10 /* DT_WORDBREAK */ | DT_CALCRECT | DT_NOPREFIX) };
+    r.h().clamp(fh, 2 * fh)
 }
 
 /// From an item's box to the point LVM_GETITEMPOSITION/SETITEMPOSITION

@@ -1145,6 +1145,11 @@ static void controls(void)
         checkv("LVM_GETITEMRECT: the icon at the position", ri.left == 12 && ri.top == 150, ri.left * 1000 + ri.top);
         SendMessageA(lv, LVM_GETITEMPOSITION, 0, (LPARAM)&p1);
         check("an item not placed stays first", p1.y < 150);
+        SendMessageA(lv, LVM_SETICONSPACING, 0, MAKELPARAM(85, 0));
+        ri.left = LVIR_BOUNDS;
+        SendMessageA(lv, LVM_GETITEMRECT, 1, (LPARAM)&ri);
+        checkv("LVM_SETICONSPACING(85, 0): items still an icon and a label tall", ri.bottom - ri.top >= 32 + 10 && ri.right - ri.left == 85,
+            (ri.right - ri.left) * 1000 + ri.bottom - ri.top);
         check("LVM_GETBKCOLOR: the window colour by default", SendMessageA(lv, LVM_GETBKCOLOR, 0, 0) == (LRESULT)GetSysColor(COLOR_WINDOW));
         SendMessageA(lv, LVM_SETBKCOLOR, 0, CLR_NONE);
         check("LVM_SETBKCOLOR(CLR_NONE): no background (not the default)", SendMessageA(lv, LVM_GETBKCOLOR, 0, 0) == (LRESULT)CLR_NONE);
