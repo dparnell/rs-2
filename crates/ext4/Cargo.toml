@@ -1,0 +1,12 @@
+[package]
+name = "ext4"
+description = "no_std ext2/ext3/ext4 (Linux) file system reader, with jbd2 journal replay into memory"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+jfs = { path = "../jfs" }
+
+[dev-dependencies]
+inflate = { path = "../inflate" }

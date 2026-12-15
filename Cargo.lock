@@ -68,6 +68,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "ext4"
+version = "0.1.0"
+dependencies = [
+ "inflate",
+ "jfs",
+]
+
+[[package]]
 name = "fat"
 version = "0.1.0"
 
