@@ -1119,6 +1119,38 @@ static void controls(void)
     check("RB_DELETEBAND", SendMessageA(rb, RB_DELETEBAND, 0, 0) && SendMessageA(rb, RB_GETBANDCOUNT, 0, 0) == 1);
     check("a deleted band's child goes back to its parent", GetParent(btn) == parent);
 
+    {
+        /* An icon view's items placed by LVM_SETITEMPOSITION(32), as the
+           Outlook Bar lays out its shortcuts: the point is the icon's top
+           left, and other items keep their places. */
+        HWND lv = CreateWindowExA(0, WC_LISTVIEWA, "", WS_CHILD | WS_VISIBLE | LVS_ICON | LVS_NOSCROLL, 10, 100, 100, 400, parent, (HMENU)9, wc.hInstance, NULL);
+        LVITEMA li;
+        POINT p1 = {0, 0}, p2 = {0, 0}, at = {12, 150};
+        RECT ri;
+        int i;
+        memset(&li, 0, sizeof li);
+        li.mask = LVIF_TEXT;
+        li.pszText = (LPSTR)"Inbox";
+        for (i = 0; i < 3; i++) {
+            li.iItem = i;
+            SendMessageA(lv, LVM_INSERTITEMA, 0, (LPARAM)&li);
+        }
+        check("LVM_SETITEMPOSITION32", SendMessageA(lv, LVM_SETITEMPOSITION32, 1, (LPARAM)&at) != 0);
+        check("LVM_SETITEMPOSITION", SendMessageA(lv, LVM_SETITEMPOSITION, 2, MAKELPARAM(20, 260)) != 0);
+        SendMessageA(lv, LVM_GETITEMPOSITION, 1, (LPARAM)&p1);
+        SendMessageA(lv, LVM_GETITEMPOSITION, 2, (LPARAM)&p2);
+        checkv("LVM_GETITEMPOSITION: where it was put", p1.x == 12 && p1.y == 150 && p2.x == 20 && p2.y == 260, p1.x * 1000 + p1.y);
+        ri.left = LVIR_ICON;
+        SendMessageA(lv, LVM_GETITEMRECT, 1, (LPARAM)&ri);
+        checkv("LVM_GETITEMRECT: the icon at the position", ri.left == 12 && ri.top == 150, ri.left * 1000 + ri.top);
+        SendMessageA(lv, LVM_GETITEMPOSITION, 0, (LPARAM)&p1);
+        check("an item not placed stays first", p1.y < 150);
+        check("LVM_GETBKCOLOR: the window colour by default", SendMessageA(lv, LVM_GETBKCOLOR, 0, 0) == (LRESULT)GetSysColor(COLOR_WINDOW));
+        SendMessageA(lv, LVM_SETBKCOLOR, 0, CLR_NONE);
+        check("LVM_SETBKCOLOR(CLR_NONE): no background (not the default)", SendMessageA(lv, LVM_GETBKCOLOR, 0, 0) == (LRESULT)CLR_NONE);
+        DestroyWindow(lv);
+    }
+
     /* The progress bar. */
     pb = CreateWindowExA(0, PROGRESS_CLASSA, "", WS_CHILD | WS_VISIBLE, 10, 100, 200, 16, parent, (HMENU)8, wc.hInstance, NULL);
     check("progress bar created", pb != NULL);

@@ -171,6 +171,9 @@ struct Item {
     indent: i32,
     subs: Vec<Option<Vec<u16>>>,
     sub_images: Vec<i32>,
+    /// An icon or small icon view's box, placed by LVM_SETITEMPOSITION
+    /// (None: the grid's place).
+    pos: Option<(i32, i32)>,
 }
 
 #[derive(Clone, Default)]
@@ -396,7 +399,10 @@ fn item_rects(h: u32, t: &Lv, i: usize) -> (Rect, Rect, Rect) {
             let (cw, ch) = icon_cell(h, t);
             let per = (c.w() / cw).max(1);
             let (col, row) = (i as i32 % per, i as i32 / per);
-            let (x, y) = (col * cw - t.sx, row * ch - t.sy);
+            let (x, y) = match t.items.get(i).and_then(|it| it.pos) {
+                Some((x, y)) => (x - t.sx, y - t.sy),
+                None => (col * cw - t.sx, row * ch - t.sy),
+            };
             let (ix, iy) = img_size(t.images[0]);
             let (ix, iy) = (ix.max(32), iy.max(32));
             let icon = Rect::new(x + (cw - ix) / 2, y + 2, x + (cw - ix) / 2 + ix, y + 2 + iy);
@@ -406,7 +412,10 @@ fn item_rects(h: u32, t: &Lv, i: usize) -> (Rect, Rect, Rect) {
         v => {
             let cw = small_cell(h, t);
             let rh = row_height(h, t);
-            let (x, y) = if v == LVS_LIST {
+            let placed = if v == LVS_SMALLICON { t.items.get(i).and_then(|it| it.pos) } else { None };
+            let (x, y) = if let Some((x, y)) = placed {
+                (x - t.sx, y - t.sy)
+            } else if v == LVS_LIST {
                 let per = (c.h() / rh).max(1);
                 ((i as i32 / per) * cw - t.sx, (i as i32 % per) * rh - t.sy)
             } else {
@@ -420,6 +429,17 @@ fn item_rects(h: u32, t: &Lv, i: usize) -> (Rect, Rect, Rect) {
             (Rect::new(x, y, x + cw, y + rh), icon, label)
         }
     }
+}
+
+/// From an item's box to the point LVM_GETITEMPOSITION/SETITEMPOSITION
+/// use: in an icon view the icon's top left (as comctl32 does).
+fn pos_offset(h: u32, t: &Lv) -> (i32, i32) {
+    if view(h) != LVS_ICON {
+        return (0, 0);
+    }
+    let (cw, _) = icon_cell(h, t);
+    let ix = img_size(t.images[0]).0.max(32);
+    ((cw - ix) / 2, 2)
 }
 
 /// A report column's cell at row top `y`.
@@ -445,7 +465,14 @@ fn content_size(h: u32, t: &Lv) -> (i32, i32) {
         LVS_ICON => {
             let (cw, ch) = icon_cell(h, t);
             let per = (c.w() / cw).max(1);
-            (per * cw, ((n + per - 1) / per) * ch)
+            let (mut w, mut hh) = (per * cw, ((n + per - 1) / per) * ch);
+            for it in &t.items {
+                if let Some((x, y)) = it.pos {
+                    w = w.max(x + cw);
+                    hh = hh.max(y + ch);
+                }
+            }
+            (w, hh)
         }
         LVS_LIST => {
             let rh = row_height(h, t);
@@ -949,7 +976,7 @@ fn draw_item(hdc: u32, h: u32, t: &Lv, i: usize, pre: u32, focused_wnd: bool, bk
     } else if show {
         (sys(COLOR_BTNTEXT), sys(COLOR_BTNFACE))
     } else {
-        (if t.fg == u32::MAX { sys(COLOR_WINDOWTEXT) } else { t.fg }, if t.text_bk == u32::MAX || t.text_bk == 0xff00_0000 { bk } else { t.text_bk })
+        (if t.fg == UNSET { sys(COLOR_WINDOWTEXT) } else { t.fg }, if t.text_bk == CLR_DEFAULT { bk } else { t.text_bk })
     };
     let mut sub_notify = false;
     let mut post = false;
@@ -1024,11 +1051,11 @@ fn draw_item(hdc: u32, h: u32, t: &Lv, i: usize, pre: u32, focused_wnd: bool, bk
                         let fd_w = text_size(hdc, &text).0;
                         Rect::new(label.l, cell.t, (label.l + fd_w + 6).min(cell.r), cell.b)
                     };
-                    fill_rgb(hdc, &hr, cb);
+                    if cb != CLR_NONE { fill_rgb(hdc, &hr, cb); }
                 } else if cb != bk {
-                    fill_rgb(hdc, &cell, cb);
+                    if cb != CLR_NONE { fill_rgb(hdc, &cell, cb); }
                 }
-                draw_text(hdc, &text, &tr, just | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS, if highlight { cf } else if show && !full && k > 0 { if t.fg == u32::MAX { sys(COLOR_WINDOWTEXT) } else { t.fg } } else { cf });
+                draw_text(hdc, &text, &tr, just | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS, if highlight { cf } else if show && !full && k > 0 { if t.fg == UNSET { sys(COLOR_WINDOWTEXT) } else { t.fg } } else { cf });
                 unsafe { RestoreDC(hdc, save) };
             }
             if t.ext & LVS_EX_GRIDLINES != 0 {
@@ -1058,7 +1085,7 @@ fn draw_item(hdc: u32, h: u32, t: &Lv, i: usize, pre: u32, focused_wnd: bool, bk
             let lw = calc.w().min(label.w());
             let tr = Rect::new(label.l + (label.w() - lw) / 2 - 2, label.t, label.l + (label.w() + lw) / 2 + 2, label.t + calc.h().min(label.h()));
             if show {
-                fill_rgb(hdc, &tr, tbk);
+                if tbk != CLR_NONE { fill_rgb(hdc, &tr, tbk); }
             }
             draw_text(hdc, &text, &tr, DT_CENTER | 0x10 | DT_NOPREFIX | DT_END_ELLIPSIS, fg);
             if focused_wnd && it.state & LVIS_FOCUSED != 0 {
@@ -1078,7 +1105,7 @@ fn draw_item(hdc: u32, h: u32, t: &Lv, i: usize, pre: u32, focused_wnd: bool, bk
             let tw = text_size(hdc, &text).0;
             let tr = Rect::new(label.l, label.t, (label.l + tw + 4).min(label.r), label.b);
             if show {
-                fill_rgb(hdc, &tr, tbk);
+                if tbk != CLR_NONE { fill_rgb(hdc, &tr, tbk); }
             }
             draw_text(hdc, &text, &Rect::new(tr.l + 2, tr.t, tr.r, tr.b), DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS, fg);
             if focused_wnd && it.state & LVIS_FOCUSED != 0 {
@@ -1091,13 +1118,23 @@ fn draw_item(hdc: u32, h: u32, t: &Lv, i: usize, pre: u32, focused_wnd: bool, bk
     }
 }
 
+/// A colour not set (the system colour); CLR_NONE is transparent, and
+/// CLR_DEFAULT a text background as the list's.
+const UNSET: u32 = 0xffff_fffe;
+const CLR_NONE: u32 = 0xffff_ffff;
+const CLR_DEFAULT: u32 = 0xff00_0000;
+
 fn on_paint(h: u32) {
     let c = client(h);
     let Some(t) = st(h) else { return };
     let focused_wnd = unsafe { GetFocus() } == h;
     paint(h, t.font, |hdc| {
-        let bk = if t.bk == u32::MAX || t.bk == 0xffff_ffff { sys(COLOR_WINDOW) } else { t.bk };
-        fill_rgb(hdc, &c, bk);
+        // CLR_NONE: no background (the program's WM_ERASEBKGND gave one;
+        // the Outlook Bar is grey so).
+        let bk = if t.bk == UNSET { sys(COLOR_WINDOW) } else { t.bk };
+        if bk != CLR_NONE {
+            fill_rgb(hdc, &c, bk);
+        }
         let (pre, _, _) = custom_draw(h, 1, hdc, &c, 0, 0, 0, (0, 0), 0);
         if pre & 4 != 0 {
             return;
@@ -1431,9 +1468,9 @@ fn list_view_proc(h: u32, m: u32, w: u32, l: u32) -> u32 {
                 order: Vec::new(),
                 header: 0,
                 images: [0; 3],
-                bk: u32::MAX,
-                fg: u32::MAX,
-                text_bk: u32::MAX,
+                bk: UNSET,
+                fg: UNSET,
+                text_bk: CLR_DEFAULT,
                 sx: 0,
                 sy: 0,
                 mark: -1,
@@ -1581,13 +1618,13 @@ fn list_view_proc(h: u32, m: u32, w: u32, l: u32) -> u32 {
             }
             0
         }
-        LVM_GETBKCOLOR => if t.bk == u32::MAX { sys(COLOR_WINDOW) } else { t.bk },
+        LVM_GETBKCOLOR => if t.bk == UNSET { sys(COLOR_WINDOW) } else { t.bk },
         LVM_SETBKCOLOR => {
             t.bk = l;
             invalidate(h);
             1
         }
-        LVM_GETTEXTCOLOR => if t.fg == u32::MAX { sys(COLOR_WINDOWTEXT) } else { t.fg },
+        LVM_GETTEXTCOLOR => if t.fg == UNSET { sys(COLOR_WINDOWTEXT) } else { t.fg },
         LVM_SETTEXTCOLOR => {
             t.fg = l;
             invalidate(h);
@@ -1750,11 +1787,29 @@ fn list_view_proc(h: u32, m: u32, w: u32, l: u32) -> u32 {
                 return 0;
             }
             let (b, _, _) = item_rects(h, t, w as usize);
-            wr32(l, 0, b.l as u32);
-            wr32(l, 4, b.t as u32);
+            let (dx, dy) = pos_offset(h, t);
+            wr32(l, 0, (b.l + t.sx + dx) as u32);
+            wr32(l, 4, (b.t + t.sy + dy) as u32);
             1
         }
-        LVM_SETITEMPOSITION | LVM_SETITEMPOSITION32 => 1,
+        LVM_SETITEMPOSITION | LVM_SETITEMPOSITION32 => {
+            let v = view(h);
+            if (v != LVS_ICON && v != LVS_SMALLICON) || w as usize >= t.items.len() {
+                return 0;
+            }
+            // SETITEMPOSITION packs the point in lParam; ...32 points at a POINT.
+            let (x, y) = if m == LVM_SETITEMPOSITION {
+                (lo(l), hi(l))
+            } else if l != 0 {
+                (rd32(l, 0) as i32, rd32(l, 4) as i32)
+            } else {
+                return 0;
+            };
+            let (dx, dy) = pos_offset(h, t);
+            t.items[w as usize].pos = Some((x - dx, y - dy));
+            invalidate(h);
+            1
+        }
         LVM_GETSTRINGWIDTHA | LVM_GETSTRINGWIDTHW => {
             let s = text_arg(l, m == LVM_GETSTRINGWIDTHW).unwrap_or_default();
             let fd = FontDc::new(h, t.font);
