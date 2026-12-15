@@ -639,7 +639,51 @@ pub unsafe extern "stdcall" fn CreateDirectoryExW(_template: *const u16, name: *
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn RemoveDirectoryA(name: *const u8) -> i32 {
-    path_call(name, |p| unsafe { os2::DosDeleteDir(p) })
+    let r = path_call(name, |p| unsafe { os2::DosDeleteDir(p) });
+    // OS/2 says access denied for a directory with files in it and for a
+    // file. (Oracle's installer empties the directory on the first.)
+    if r == FALSE && crate::last_error() == err::ACCESS_DENIED {
+        let n = unsafe { cstr(name) };
+        match path_status(n) {
+            Ok(b) if u32_at(&b, 20) & 0x10 == 0 => set_error(ERROR_DIRECTORY),
+            Ok(_) => {
+                let has_files = !dir_is_empty(n);
+                set_error(if has_files { ERROR_DIR_NOT_EMPTY } else { err::ACCESS_DENIED });
+            }
+            Err(_) => set_error(err::ACCESS_DENIED),
+        }
+    }
+    r
+}
+
+const ERROR_DIR_NOT_EMPTY: u32 = 145;
+const ERROR_DIRECTORY: u32 = 267;
+
+fn dir_is_empty(dir: &[u8]) -> bool {
+    let mut spec = dir.to_vec();
+    if !dir.ends_with(b"\\") && !dir.ends_with(b"/") {
+        spec.push(b'\\');
+    }
+    spec.extend_from_slice(b"*\0");
+    // WIN32_FIND_DATAA: the name at 44.
+    let mut fd = [0u8; 320];
+    let h = unsafe { FindFirstFileA(spec.as_ptr(), fd.as_mut_ptr()) };
+    if h == u32::MAX {
+        return true;
+    }
+    let mut empty = true;
+    loop {
+        let n = unsafe { cstr(fd[44..].as_ptr()) };
+        if n != b"." && n != b".." {
+            empty = false;
+            break;
+        }
+        if unsafe { FindNextFileA(h, fd.as_mut_ptr()) } == FALSE {
+            break;
+        }
+    }
+    FindClose(h);
+    empty
 }
 
 #[unsafe(no_mangle)]

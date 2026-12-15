@@ -5661,6 +5661,14 @@ static void oracle_needs(void)
     HMODULE mm;
     HKEY k;
 
+    /* RemoveDirectory's errors: Oracle empties a directory on 145. */
+    CreateDirectoryA("ADV32RD", NULL);
+    CloseHandle(CreateFileA("ADV32RD\\F", GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL));
+    checkv("RemoveDirectory: files in it", !RemoveDirectoryA("ADV32RD") && GetLastError() == ERROR_DIR_NOT_EMPTY, GetLastError());
+    checkv("RemoveDirectory: a file", !RemoveDirectoryA("ADV32RD\\F") && GetLastError() == ERROR_DIRECTORY, GetLastError());
+    DeleteFileA("ADV32RD\\F");
+    check(RemoveDirectoryA("ADV32RD"), "RemoveDirectory: emptied");
+
     CreatePipe(&r, &w, NULL, 0);
     check("PeekNamedPipe of an empty anonymous pipe", PeekNamedPipe(r, NULL, 0, NULL, &avail, NULL) && avail == 0);
     WriteFile(w, "hello", 5, &n, NULL);
