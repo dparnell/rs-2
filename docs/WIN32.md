@@ -995,7 +995,7 @@ Explorer-style hook flags, CHOOSEFONT, PRINTDLG, ...), on the core.
 | SHELL32 | W32SHELL | ShellExecute(Ex) (rs2's associations, WPS's), SHGetFolderPath and SHGetSpecialFolderLocation (rs2's folders), SHBrowseForFolder, drag and drop of files (DragQueryFile, from PM's DM_DROP), Shell_NotifyIcon refused or a tray of rs2's own | WPS and PMSHAPI |
 | CABINET | W32CAB | FDI: FDICreate, FDIIsCabinet, FDICopy, FDIDestroy (ordinals 20-23), through the caller's own memory and file functions; Extract and DeleteExtractedFiles (the SESSION interface ADVPACK's ExtractFiles uses: list a cabinet's files, write them under Destination, a FilterList honoured) and DllGetVersion (5.0.2147: ADVPACK takes Extract from CABINET only with a build above 0); FCI (making cabinets) is W32STUB's (done; ADV32 tests them) | crates/cab |
 | SHLWAPI | W32SHLW | the path calls (PathAppend, PathCombine, PathCanonicalize, PathFileExists, PathRemoveFileSpec, ...), some string ones (StrCmpI, StrStrI, StrDup, ...) and the registry helpers (SHDeleteKey, SH(Reg)GetValue, SHSetValue), A and W (done; the rest W32STUB's; SHLW32 tests them) | W32ADV, W32KERN |
-| WINMM | W32MM | waveOut, midiOut, PlaySound, the mixer calls, MCI, timeGetTime and the multimedia timers, joystick refused | rs2's MMPM (docs/MMPM.md), as WIN16's MMSYSTEM will be |
+| WINMM | W32MM (the timers so far, in W32KERN) | waveOut, midiOut, PlaySound, the mixer calls, MCI, timeGetTime and the multimedia timers, joystick refused | rs2's MMPM (docs/MMPM.md), as WIN16's MMSYSTEM will be |
 | WSOCK32, WS2_32 | W32SOCK | Berkeley sockets with Windows' names and errors, WSAStartup, WSAAsyncSelect (window messages), WSAEventSelect, getaddrinfo (done, see "Winsock") | rs2's TCP/IP sockets (docs/NETWORK.md) |
 | OLE32, OLEAUT32 | W32OLE | CoInitialize, CoCreateInstance for in-process and local servers from the registry, the IMalloc allocator, BSTRs and VARIANTs, type libraries and IDispatch over them, out-of-process COM (done, see "Out-of-process COM") | |
 | VERSION | W32VER | GetFileVersionInfo, VerQueryValue | WIN16's VER code |
@@ -2019,6 +2019,40 @@ Office's first SetCursor comes before any window or WinInitialize:
 PMWIN maps the framebuffer in WinSetPointer, WinShowPointer,
 WinGetPS, WinGetClipPS and WinGetScreenPS as well, else drawing the
 pointer faulted in a process that had not mapped it.
+
+### Oracle 11.2 client
+
+The 32-bit Windows client (win32_11gR2_client.zip, 11.2.0.1.0) installs
+with its own installer, Administrator type, and reports success; SQL*Plus
+and TNSPING run from the installed system after a restart. Checked without
+a database so far: a connection gets as far as ORA-12541 (no listener).
+
+The installer runs on its own Java 1.5, starts a service on this computer
+for its checks and runs batch files. What it needed:
+
+- The loader binds a Win32 import to the DLL of that name **the process
+  itself** uses (`find_in_process`), else looks for one as Windows does.
+  It took any process's: the installed Java's ZIP.DLL got the JVM.DLL of
+  the installer's Java, which was running, and crashed in it.
+- CMD.EXE has Windows' command language (userland/cmd/src/wincmd.rs) when
+  a Win32 program starts it: W32KERN's CreateProcess sets RS2_WINCMD in
+  its environment, and runs .BAT and .CMD files through it. Blocks, ELSE,
+  IF DEFINED and EQU..GEQ, CALL :LABEL, GOTO :EOF, EXIT /B, %*, %~dp0,
+  %VAR:a=b%, %VAR:~n,m%, FOR /L and /D, PUSHD. Not: FOR /F and /R, SET /A
+  and /P, !VAR!. For OS/2 programs CMD and .BAT files are as before.
+- VirtualQuery reads a PE image's headers through the kernel (RS2API
+  436): another thread may free the block meanwhile.
+- PeekNamedPipe on anonymous pipes (RS2API 439), RemoveDirectory's
+  ERROR_DIR_NOT_EMPTY, volume names, the administrative shares
+  (\\HOST\D$), IPHLPAPI's tables, APCs, HKLM's Session
+  Manager\Environment.
+
+Its check of the PATH variable fails ("n/a"): tick Ignore All. The fault
+is the installer's: it puts its service's path in quotes, reads it back
+with them and looks for the folder \\HOST\"D$\....
+
+Open: ODBC. The driver (SQORA32.DLL) is installed, but there is no ODBC32
+driver manager for programs to reach it through.
 
 ### Polite stubs
 
