@@ -267,8 +267,11 @@ impl Hinf {
 
     /// A line's field `i` (0 its key) substituted.
     fn field(&self, line: &Line, i: usize) -> Option<Vec<u8>> {
+        // Field 0 is the key; a line of one field without "=" is its own
+        // key, as SETUPAPI finds it (Outlook's outlbar.inf shortcuts such
+        // as "TodaysOutlook").
         if i == 0 {
-            return line.key.as_ref().map(|k| self.subst(k));
+            return line.match_key().map(|k| self.subst(k));
         }
         line.fields.get(i - 1).map(|f| self.subst(f))
     }

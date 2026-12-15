@@ -4802,6 +4802,42 @@ static void installers(void)
         check("... UpdateInis", !strcmp(w, "Value"));
         if (closeinf && hi != INVALID_HANDLE_VALUE)
             closeinf(hi);
+        {
+            /* Outlook's outlbar.inf: a shortcut line without "=" is its
+               own key, field 0 as well as 1. */
+            typedef BOOL (WINAPI *first_t)(HINF, PCSTR, PCSTR, INFCONTEXT *);
+            typedef BOOL (WINAPI *next_t)(INFCONTEXT *, INFCONTEXT *);
+            typedef BOOL (WINAPI *field_t)(INFCONTEXT *, DWORD, PSTR, DWORD, PDWORD);
+            typedef BOOL (WINAPI *int_t)(INFCONTEXT *, DWORD, INT *);
+            first_t first = (first_t)GetProcAddress(m, "SetupFindFirstLineA");
+            next_t next = (next_t)GetProcAddress(m, "SetupFindNextLine");
+            field_t field = (field_t)GetProcAddress(m, "SetupGetStringFieldA");
+            int_t intf = (int_t)GetProcAddress(m, "SetupGetIntField");
+            static const char bar[] =
+                "[Version]\r\nSignature=\"$CHICAGO$\"\r\n"
+                "[Group]\r\nName=%GRP%\r\nShortcuts=Group.Shortcuts\r\n"
+                "[Group.Shortcuts]\r\nTodaysOutlook\r\nInbox=1,0\r\n"
+                "[Strings]\r\nGRP=\"Outlook Shortcuts\"\r\n";
+            INFCONTEXT c;
+            char k[32], v[32];
+            int i1 = -1, i2 = -1;
+            f = CreateFileA("C:\\ADV32INF\\BAR.INF", GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+            WriteFile(f, bar, sizeof bar - 1, &n, NULL);
+            CloseHandle(f);
+            hi = openinf ? openinf("C:\\ADV32INF\\BAR.INF", NULL, INF_STYLE_WIN4, NULL) : INVALID_HANDLE_VALUE;
+            k[0] = v[0] = 0;
+            check("SetupGetStringField: a [Strings] name", first && field && first(hi, "Group", "Name", &c)
+                && field(&c, 1, v, sizeof v, NULL) && !strcmp(v, "Outlook Shortcuts"));
+            k[0] = v[0] = 0;
+            check("SetupGetStringField 0 of a line without \"=\": its field", first && field && first(hi, "Group.Shortcuts", NULL, &c)
+                && field(&c, 0, k, sizeof k, NULL) && !strcmp(k, "TodaysOutlook") && field(&c, 1, v, sizeof v, NULL) && !strcmp(v, "TodaysOutlook"));
+            k[0] = 0;
+            check("... and the next line's key and int fields", next && intf && next(&c, &c) && field(&c, 0, k, sizeof k, NULL)
+                && !strcmp(k, "Inbox") && intf(&c, 1, &i1) && intf(&c, 2, &i2) && i1 == 1 && i2 == 0);
+            if (closeinf && hi != INVALID_HANDLE_VALUE)
+                closeinf(hi);
+            DeleteFileA("C:\\ADV32INF\\BAR.INF");
+        }
         DeleteFileA("C:\\ADV32INF\\OUT\\ONE.TXT");
         DeleteFileA("C:\\ADV32INF\\OUT\\RENAMED.TXT");
         DeleteFileA("C:\\ADV32INF\\DISK\\SUB\\TWO.TXT");
