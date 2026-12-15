@@ -576,6 +576,49 @@ static void t_time(void)
 
 /* ---- CON ---- */
 
+static void type_keys(HANDLE in, const char *s)
+{
+    for (; *s; s++) {
+        INPUT_RECORD r;
+        DWORD n;
+        memset(&r, 0, sizeof r);
+        r.EventType = KEY_EVENT;
+        r.Event.KeyEvent.bKeyDown = TRUE;
+        r.Event.KeyEvent.wRepeatCount = 1;
+        r.Event.KeyEvent.uChar.AsciiChar = *s;
+        WriteConsoleInputA(in, &r, 1, &n);
+    }
+}
+
+/* Input without echo (how programs ask for a password) and without lines. */
+static void t_con_input(HANDLE out)
+{
+    HANDLE in = GetStdHandle(STD_INPUT_HANDLE);
+    CONSOLE_SCREEN_BUFFER_INFO b0, b1;
+    DWORD mode, n;
+    char b[40];
+
+    if (GetFileType(in) != FILE_TYPE_CHAR) {
+        printf("(CON input skipped: input is not a console)\n");
+        return;
+    }
+    check(GetConsoleMode(in, &mode) && (mode & 7) == 7, "the console's input mode");
+    check(SetConsoleMode(in, ENABLE_PROCESSED_INPUT | ENABLE_LINE_INPUT), "SetConsoleMode without echo");
+    GetConsoleScreenBufferInfo(out, &b0);
+    type_keys(in, "abx\bc\r");
+    memset(b, 0, sizeof b);
+    check(ReadConsoleA(in, b, sizeof b, &n, NULL) && n == 5 && !memcmp(b, "abc\r\n", 5), "ReadConsole without echo");
+    GetConsoleScreenBufferInfo(out, &b1);
+    check(b0.dwCursorPosition.X == b1.dwCursorPosition.X && b0.dwCursorPosition.Y == b1.dwCursorPosition.Y, "nothing shows");
+    type_keys(in, "hello\r");
+    check(ReadFile(in, b, 3, &n, NULL) && n == 3 && !memcmp(b, "hel", 3), "the first part of a line");
+    check(ReadFile(in, b, sizeof b, &n, NULL) && n == 4 && !memcmp(b, "lo\r\n", 4), "the rest of it");
+    check(SetConsoleMode(in, 0), "SetConsoleMode(0)");
+    type_keys(in, "q");
+    check(ReadConsoleA(in, b, sizeof b, &n, NULL) && n == 1 && b[0] == 'q', "a key without Enter");
+    SetConsoleMode(in, mode);
+}
+
 static void t_con(void)
 {
     HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
@@ -601,6 +644,7 @@ static void t_con(void)
     check(FillConsoleOutputCharacterA(out, '*', 5, at, &n) && n == 5, "FillConsoleOutputCharacterA");
     check(SetConsoleTitleA("W32TEST"), "SetConsoleTitleA");
     printf("\n");
+    t_con_input(out);
 }
 
 /* ---- DLL ---- */

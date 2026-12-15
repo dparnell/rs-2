@@ -1513,7 +1513,8 @@ ODBC32.EXE installs the test driver as an ODBC 3 Unicode, an ODBC 3 ANSI
 and an ODBC 2 driver, makes data sources, and runs the same checks through
 each as a program of either version: `odbc32 done: 0 failure(s) in 688
 checks`. It ends by removing them. `ODBC32 LIST` shows the drivers and
-data sources, `ODBC32 CONNECT "DSN=..."` connects and prints the
+data sources, `ODBC32 LOGIN DSN USER` asks for the password (not shown) and
+checks a real Oracle database, reading only, `ODBC32 CONNECT "DSN=..."` connects and prints the
 diagnostics. ODBCAD32.EXE adds, configures and removes data sources.
 
 Tried with real programs: Oracle's driver ("Oracle 11.2 client"), and the
@@ -2166,8 +2167,11 @@ ODBC: its installer registers the driver (SQORA32.DLL) with ODBCINST.INI,
 and it loads under rs2's driver manager ("ODBC"): connecting to an address
 without a listener gives `HY000 12541 [Oracle][ODBC][Ora]ORA-12541:
 TNS:no listener` from SQLGetDiagRec, by a connection string and by a data
-source made in its own setup dialog. A login to a real database through
-ODBC has not been tried. The client's `bin` must be in the PATH of the
+source made in its own setup dialog. With a real 11.2 database (`ODBC32
+LOGIN DSN USER`) it logs in; dates, doubles, Unicode text, NULL, a CLOB in
+pieces, parameters, 3,050 rows 100 at a time, SQLTables, SQLColumns and a
+server error (42S02, ORA-00942) come back right. A NUMBER without a
+precision comes with 15 digits. The client's `bin` must be in the PATH of the
 program (the installer sets HKLM's Environment, which programs started by
 OS/2 ones do not get): without it the setup DLL finds no ORACLIENT11.DLL
 and crashes. The tabs' pages in its setup dialog stay empty.
