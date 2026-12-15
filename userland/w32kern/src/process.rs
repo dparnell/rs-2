@@ -125,6 +125,20 @@ pub extern "stdcall" fn GetCurrentProcess() -> u32 {
     CURRENT_PROCESS
 }
 
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn GetProcessId(h: u32) -> u32 {
+    if h == CURRENT_PROCESS {
+        return GetCurrentProcessId();
+    }
+    let pid = crate::handles::waitable(h).and_then(|o| {
+        o.read(|k| match k {
+            crate::sync::Kind::Process { pid, .. } => Some(*pid),
+            _ => None,
+        })
+    });
+    pid.unwrap_or_else(|| fail(err::INVALID_HANDLE, 0))
+}
+
 // ---- The environment ----
 
 fn key_of(s: &[u8]) -> &[u8] {
@@ -308,7 +322,7 @@ pub fn child_ended(pid: u32) -> Option<u32> {
 }
 
 /// Directories programs and DLLs are looked for in: the program's, the
-/// current one, the system and Windows directories, the PATH.
+/// current one, the system and Windows directories, the PATH, rs2's own.
 pub fn search_dirs() -> Vec<Vec<u8>> {
     let mut v = Vec::new();
     let mut exe = [0u8; 260];
@@ -323,6 +337,14 @@ pub fn search_dirs() -> Vec<Vec<u8>> {
         for d in p.split(|&c| c == b';').filter(|d| !d.is_empty()) {
             v.push(d.to_vec());
         }
+    }
+    // Where rs2 keeps what Windows has in its system directory (CMD.EXE,
+    // MSIEXEC.EXE, REGSVR32.EXE): found whatever the PATH (Oracle's
+    // installer sets one of its own directory alone).
+    let mut drive = 0u32;
+    unsafe { os2::DosQuerySysInfo(5, 5, &mut drive, 4) };
+    for d in [&b":\\OS2"[..], b":\\RS2"] {
+        v.push([&[b'@' + drive as u8], d].concat());
     }
     v
 }

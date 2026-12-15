@@ -240,6 +240,23 @@ pub fn load(
             }
         }
     }
+    // A forwarder to a function a system DLL lacks is its stub, as an
+    // import of it is (Oracle's ORAUTS.DLL forwards a hundred).
+    for (i, e) in ex.entries.iter().enumerate() {
+        let (Some(pe::Export::Forward(f)), ord) = (e, ex.base as usize + i) else { continue };
+        let f = s(f);
+        let Some((dll, name)) = f.rsplit_once('.') else { continue };
+        let module = super::win32_import(dll);
+        if ord == 0 || name.starts_with('#') || !super::win32_system(dll) || Pending::has(&super::module_name(&module)) {
+            continue;
+        }
+        if super::load_global(&module).and_then(|m| m.resolve_name(name, 0)).is_err() {
+            if let Ok(t) = stub(&mut imports, dll, name) {
+                crate::trace!("loader: {path}: {f}, forwarded to, is a stub");
+                exports[ord - 1] = Export::At(t);
+            }
+        }
+    }
     let mut missing = 0;
     for (mi, imp) in imports_pe.iter().enumerate() {
         for (slot, by) in &imp.entries {

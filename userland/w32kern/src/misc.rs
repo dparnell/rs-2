@@ -254,6 +254,64 @@ pub unsafe extern "stdcall" fn GetComputerNameW(buf: *mut u16, size: *mut u32) -
     (r as usize == w.len()) as i32
 }
 
+/// GetComputerNameEx's names: 0 and 4 NetBIOS, 1 and 5 the DNS host
+/// name, 2 and 6 the DNS domain (none), 3 and 7 the whole DNS name.
+fn computer_name_ex(kind: u32) -> Option<Vec<u8>> {
+    let n = crate::process::env_get(b"HOSTNAME").unwrap_or_else(|| b"RS2".to_vec());
+    match kind {
+        0 | 4 => Some(n.iter().take(15).map(|c| c.to_ascii_uppercase()).collect()),
+        1 | 3 | 5 | 7 => Some(n),
+        2 | 6 => Some(Vec::new()),
+        _ => None,
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn GetComputerNameExA(kind: u32, buf: *mut u8, size: *mut u32) -> i32 {
+    let Some(n) = computer_name_ex(kind).filter(|_| !size.is_null()) else { return fail(err::INVALID_PARAMETER, FALSE) };
+    let r = unsafe { put_str(&n, buf, *size) };
+    unsafe { *size = r };
+    if r as usize == n.len() { TRUE } else { fail(234, FALSE) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn GetComputerNameExW(kind: u32, buf: *mut u16, size: *mut u32) -> i32 {
+    let Some(n) = computer_name_ex(kind).filter(|_| !size.is_null()) else { return fail(err::INVALID_PARAMETER, FALSE) };
+    let n = to_wide(&n);
+    let r = unsafe { put_wstr(&n, buf, *size) };
+    unsafe { *size = r };
+    if r as usize == n.len() { TRUE } else { fail(234, FALSE) }
+}
+
+/// The working set is not limited: Windows' default figures.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn GetProcessWorkingSetSize(_process: u32, min: *mut u32, max: *mut u32) -> i32 {
+    if min.is_null() || max.is_null() {
+        return fail(err::INVALID_PARAMETER, FALSE);
+    }
+    unsafe {
+        *min = 50 * 4096;
+        *max = 345 * 4096;
+    }
+    TRUE
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn SetProcessWorkingSetSize(_process: u32, _min: u32, _max: u32) -> i32 {
+    TRUE
+}
+
+/// The neutral and default locales as the one they stand for.
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn ConvertDefaultLocale(l: u32) -> u32 {
+    match l {
+        0 | 0x400 => crate::text::GetUserDefaultLCID(),
+        0x800 => crate::text::GetSystemDefaultLCID(),
+        l if l < 0x400 => l | 0x400,
+        l => l,
+    }
+}
+
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn IsDebuggerPresent() -> i32 {
     // The PEB's BeingDebugged, which the kernel keeps.

@@ -23,6 +23,7 @@ use crate::{err, fail, teb_get, teb_set, Global, Lock, FALSE, TEB_TID, TEB_TLS_S
 pub const INFINITE: u32 = 0xffff_ffff;
 pub const WAIT_OBJECT_0: u32 = 0;
 pub const WAIT_ABANDONED_0: u32 = 0x80;
+pub const WAIT_IO_COMPLETION: u32 = 0xc0;
 pub const WAIT_TIMEOUT: u32 = 258;
 pub const WAIT_FAILED: u32 = 0xffff_ffff;
 pub const STILL_ACTIVE: u32 = 259;
@@ -176,6 +177,13 @@ fn now_ms() -> u32 {
 /// Wait for one (`all` false) or all of `objs`: WAIT_OBJECT_0 + i,
 /// WAIT_TIMEOUT.
 pub fn wait(objs: &[Arc<Waitable>], all: bool, timeout: u32) -> u32 {
+    wait_for(objs, all, timeout, false)
+}
+
+/// As [`wait`]; an alertable wait also ends (WAIT_IO_COMPLETION) when
+/// there are asynchronous procedure calls for the thread, having run
+/// them.
+fn wait_for(objs: &[Arc<Waitable>], all: bool, timeout: u32, alertable: bool) -> u32 {
     let me = tid();
     let start = now_ms();
     let has_process = objs.iter().any(|o| o.read(|k| matches!(k, Kind::Process { .. })));
@@ -230,6 +238,9 @@ pub fn wait(objs: &[Arc<Waitable>], all: bool, timeout: u32) -> u32 {
                     let abandoned = take(&objs[i], &mut t);
                     return Some(if abandoned { WAIT_ABANDONED_0 } else { WAIT_OBJECT_0 } + i as u32);
                 }
+                if alertable && unsafe { &*APCS.0.get() }.iter().any(|a| a.tid == me) {
+                    return Some(WAIT_IO_COMPLETION);
+                }
                 let elapsed = now_ms().wrapping_sub(start);
                 if timeout != INFINITE && elapsed >= timeout {
                     return Some(WAIT_TIMEOUT);
@@ -250,6 +261,10 @@ pub fn wait(objs: &[Arc<Waitable>], all: bool, timeout: u32) -> u32 {
             };
             let r = if has_shared { crate::shared::locked(|t| check(Some(t))).flatten() } else { check(None) };
             if let Some(r) = r {
+                drop(_g);
+                if r == WAIT_IO_COMPLETION {
+                    run_apcs();
+                }
                 return r;
             }
             ev = thread_event();
@@ -274,6 +289,73 @@ pub fn wait(objs: &[Arc<Waitable>], all: bool, timeout: u32) -> u32 {
             }
         }
     }
+}
+
+// ---- Asynchronous procedure calls ----
+
+/// One queued for thread `tid`: QueueUserAPC's function with its
+/// parameter, or a ReadFileEx's completion routine with the error, the
+/// count and the OVERLAPPED.
+struct Apc {
+    tid: u32,
+    func: u32,
+    args: [u32; 3],
+    completion: bool,
+}
+
+/// Those queued, oldest first (under SYNC).
+struct Apcs(UnsafeCell<Vec<Apc>>);
+unsafe impl Sync for Apcs {}
+static APCS: Apcs = Apcs(UnsafeCell::new(Vec::new()));
+
+fn queue_apc(a: Apc) {
+    let ev = EVENTS.with(|v| v.get(a.tid as usize).copied().unwrap_or(0));
+    let _g = SYNC.lock();
+    unsafe { &mut *APCS.0.get() }.push(a);
+    if ev != 0 {
+        unsafe { os2::DosPostEventSem(ev) };
+    }
+}
+
+/// A completion routine's call, for the calling thread's next alertable
+/// wait.
+pub fn queue_completion(func: u32, error: u32, n: u32, ov: u32) {
+    queue_apc(Apc { tid: tid(), func, args: [error, n, ov], completion: true });
+}
+
+/// Run the calling thread's.
+fn run_apcs() {
+    let me = tid();
+    loop {
+        let a = {
+            let _g = SYNC.lock();
+            let q = unsafe { &mut *APCS.0.get() };
+            let Some(i) = q.iter().position(|a| a.tid == me) else { return };
+            q.remove(i)
+        };
+        unsafe {
+            if a.completion {
+                let f: extern "stdcall" fn(u32, u32, u32) = core::mem::transmute(a.func as usize);
+                f(a.args[0], a.args[1], a.args[2]);
+            } else {
+                let f: extern "stdcall" fn(u32) = core::mem::transmute(a.func as usize);
+                f(a.args[0]);
+            }
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn QueueUserAPC(func: u32, thread: u32, data: u32) -> u32 {
+    let t = objects(&[thread]).and_then(|o| {
+        o[0].read(|k| match k {
+            Kind::Thread { tid, done: false, .. } => Some(*tid),
+            _ => None,
+        })
+    });
+    let Some(t) = t else { return fail(err::INVALID_HANDLE, 0) };
+    queue_apc(Apc { tid: t, func, args: [data, 0, 0], completion: false });
+    1
 }
 
 unsafe extern "C" {
@@ -368,24 +450,26 @@ pub extern "stdcall" fn WaitForSingleObject(h: u32, timeout: u32) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn WaitForSingleObjectEx(h: u32, timeout: u32, _alertable: i32) -> u32 {
-    WaitForSingleObject(h, timeout)
+pub extern "stdcall" fn WaitForSingleObjectEx(h: u32, timeout: u32, alertable: i32) -> u32 {
+    trace_wait("WaitForSingleObjectEx", h);
+    let Some(o) = objects(&[h]) else { return fail(err::INVALID_HANDLE, WAIT_FAILED) };
+    wait_for(&o, false, timeout, alertable != 0)
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn WaitForMultipleObjects(n: u32, hs: *const u32, all: i32, timeout: u32) -> u32 {
+    unsafe { WaitForMultipleObjectsEx(n, hs, all, timeout, FALSE) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn WaitForMultipleObjectsEx(n: u32, hs: *const u32, all: i32, timeout: u32, alertable: i32) -> u32 {
     if n == 0 || n > 64 || hs.is_null() {
         return fail(err::INVALID_PARAMETER, WAIT_FAILED);
     }
     let hs = unsafe { core::slice::from_raw_parts(hs, n as usize) };
     trace_wait("WaitForMultipleObjects", hs[0]);
     let Some(o) = objects(hs) else { return fail(err::INVALID_HANDLE, WAIT_FAILED) };
-    wait(&o, all != 0, timeout)
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn WaitForMultipleObjectsEx(n: u32, hs: *const u32, all: i32, timeout: u32, _alertable: i32) -> u32 {
-    unsafe { WaitForMultipleObjects(n, hs, all, timeout) }
+    wait_for(&o, all != 0, timeout, alertable != 0)
 }
 
 #[unsafe(no_mangle)]
@@ -395,7 +479,11 @@ pub extern "stdcall" fn Sleep(ms: u32) {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SleepEx(ms: u32, _alertable: i32) -> u32 {
+pub extern "stdcall" fn SleepEx(ms: u32, alertable: i32) -> u32 {
+    if alertable != 0 {
+        let r = wait_for(&[], false, ms, true);
+        return if r == WAIT_IO_COMPLETION { r } else { 0 };
+    }
     unsafe { os2::DosSleep(ms) };
     0
 }
@@ -702,6 +790,12 @@ pub unsafe extern "stdcall" fn InitializeCriticalSection(cs: *mut CriticalSectio
     }
 }
 
+/// The spin count there was.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn SetCriticalSectionSpinCount(cs: *mut CriticalSection, spin: u32) -> u32 {
+    unsafe { core::mem::replace(&mut (*cs).spin, spin) }
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn InitializeCriticalSectionAndSpinCount(cs: *mut CriticalSection, spin: u32) -> i32 {
     unsafe {
@@ -968,9 +1062,24 @@ pub extern "stdcall" fn CreateThread(_sa: u32, stack: u32, func: u32, param: u32
     handles::add(Obj::Wait(obj))
 }
 
+/// CreateRemoteThread: only in the calling process.
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn CreateRemoteThread(process: u32, sa: u32, stack: u32, func: u32, param: u32, flags: u32, ptid: *mut u32) -> u32 {
+    if crate::process::GetProcessId(process) != crate::process::GetCurrentProcessId() {
+        return fail(err::NOT_SUPPORTED, 0);
+    }
+    CreateThread(sa, stack, func, param, flags, ptid)
+}
+
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn ExitThread(code: u32) -> ! {
     unsafe { crate::Rs2W32ThreadDetach() };
+    {
+        // Thread IDs are used again.
+        let me = tid();
+        let _g = SYNC.lock();
+        unsafe { &mut *APCS.0.get() }.retain(|a| a.tid != me);
+    }
     // Its windows go (W32USER, if the process uses it).
     let mut hm = 0u32;
     let mut f = 0usize;

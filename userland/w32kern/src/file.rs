@@ -242,6 +242,37 @@ pub unsafe extern "stdcall" fn WriteFile(h: u32, buf: *const u8, n: u32, written
     if rc != 0 { fail(win_error(rc), FALSE) } else { TRUE }
 }
 
+/// ReadFileEx and WriteFileEx: the transfer is done now, the completion
+/// routine called in the thread's next alertable wait. Their OVERLAPPED's
+/// hEvent is the program's own.
+unsafe fn with_completion(ov: *mut u32, done: u32, f: impl FnOnce(*mut u32) -> i32) -> i32 {
+    if ov.is_null() {
+        return fail(err::INVALID_PARAMETER, FALSE);
+    }
+    let mut n = 0;
+    unsafe {
+        let ev = ov.add(4).replace(0);
+        let r = f(&mut n);
+        ov.add(4).write(ev);
+        if r == FALSE {
+            return r;
+        }
+    }
+    crate::sync::queue_completion(done, 0, n, ov as u32);
+    crate::set_error(0);
+    TRUE
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn ReadFileEx(h: u32, buf: *mut u8, n: u32, ov: *mut u32, done: u32) -> i32 {
+    unsafe { with_completion(ov, done, |got| ReadFile(h, buf, n, got, ov as u32)) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn WriteFileEx(h: u32, buf: *const u8, n: u32, ov: *mut u32, done: u32) -> i32 {
+    unsafe { with_completion(ov, done, |got| WriteFile(h, buf, n, got, ov as u32)) }
+}
+
 unsafe extern "C" {
     #[link_name = "DOSCALLS.988"]
     fn DosSetFilePtrL(hf: u32, off: i64, method: u32, actual: *mut i64) -> u32;
@@ -773,7 +804,11 @@ pub unsafe extern "stdcall" fn GetCurrentDirectoryW(size: u32, buf: *mut u16) ->
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn SetCurrentDirectoryA(path: *const u8) -> i32 {
-    let p = os2_path(unsafe { cstr(path) });
+    // Quotes are in no name: a service of Oracle's installer goes to the
+    // directory of its quoted command line, opening quote and all.
+    let p = unsafe { cstr(path) };
+    let p = p.strip_prefix(b"\"").unwrap_or(p);
+    let p = os2_path(p.strip_suffix(b"\"").unwrap_or(p));
     let mut rest = &p[..];
     if p.len() >= 2 && p[1] == b':' {
         let d = (p[0].to_ascii_uppercase().wrapping_sub(b'A')) as u32 + 1;
