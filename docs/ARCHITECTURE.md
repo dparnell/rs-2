@@ -414,7 +414,8 @@ every DosFreeMem shoots down the other three CPUs' TLBs.
 
 Every volume on a fixed disk or USB stick reaches its device through
 `fs/cache.rs`, which `harderr::wrap` puts below the hard-error pop-ups, so
-HPFS, FAT, JFS, ext2/3/4 (read-only, docs/formats/ext4.md) and DASD
+HPFS, FAT, JFS, exFAT (docs/formats/exfat.md), NTFS (read-only,
+docs/formats/ntfs.md), ext2/3/4 (read-only, docs/formats/ext4.md) and DASD
 handles all share it and see the same blocks.
 Blocks are 4 KB page frames with a bit per sector for valid and dirty. The
 frames are a budget shared by the volumes: an eighth of memory (at most
@@ -489,7 +490,9 @@ spare block's dirty flag as IBM does: set and flushed before the first write
 of a mount, cleared by DosShutdown after everything is out, and left alone if
 it was set at mount (CHKDSK /F clears it). FAT keeps the boot sector's flag
 the same way, on volumes that write lazily: bit 0 of byte 25h, where OS/2's
-kernel has it (FatDirtyBitToggle), byte 41h on FAT32. JFS mounts such a volume
+kernel has it (FatDirtyBitToggle), byte 41h on FAT32. exFAT has VolumeDirty
+in its boot sector (outside the boot checksum), set at the first change and
+cleared at DosShutdown. JFS mounts such a volume
 read-only. A JFS log another system left in use is replayed at mount
 (docs/formats/jfs.md).
 
@@ -549,6 +552,21 @@ read again, time in each API call and in exceptions. `nocache` on the kernel
 command line runs without the cache, for comparing. `CACHETST` (RS2\) tests
 it: `MODEL dir` checks random I/O of every size against a copy in memory,
 `MARK dir` leaves files for looking at a disk image after a crash.
+
+## Host folders
+
+A folder of the machine QEMU runs on can be a drive: virtio-9p (9P2000.L,
+QEMU's `-virtfs`) and virtio-fs (FUSE, virtiofsd) both carry one, and the
+kernel drives both (`drivers/virtio/p9.rs`, `drivers/virtio/vfs.rs`, on the
+protocol crates `ninep` and `fuse`). They are built in, like the virtio
+disks, because the DDK has no file system class. Both name files by path
+component, so one file system serves both: `fs/hostfs.rs` resolves a path
+one component at a time (case-insensitively when the host's spelling
+differs), translates names between UTF-8 and code page 850, and caches
+nothing, since the host changes the folder behind rs2's back; the block
+cache and the path cache are not in the way. The drives come after the
+disks and CD drives, labelled with the mount tag
+(docs/formats/host-folders.md; `cargo xtask run --virtfs DIR`).
 
 ## Memory layout
 

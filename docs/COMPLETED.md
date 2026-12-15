@@ -343,6 +343,24 @@ What is already done, by milestone. What is still to do is in
   attributes as EAs, case-insensitive lookups; a journal left in use is
   replayed into memory (the disk is not written); tested on images Linux's
   mkfs made, and in QEMU
+- done: exFAT read/write (`crates/exfat`, layout in
+  [formats/exfat.md](formats/exfat.md)): allocation bitmap, FAT chains and
+  NoFatChain files, entry set checksums and name hashes, up-case table
+  (case-insensitive names), VolumeDirty; FORMAT /FS:EXFAT and CHKDSK [/F];
+  on MBR 0x07 and FAT types, GPT basic data, unpartitioned disks; writes
+  checked with Linux fsck.exfat
+- done: NTFS read-only (`crates/ntfs`, layout in
+  [formats/ntfs.md](formats/ntfs.md)): MFT records with fixups, resident and
+  non-resident attributes, runlists, attribute lists, $I30 B-trees, long
+  names with DOS names hidden, sparse and LZNT1-compressed files, $EA as
+  OS/2 EAs; encrypted files refused (ERROR_ACCESS_DENIED); tested on an image
+  ntfs-3g made, and in QEMU
+- done: host folders as drives
+  ([formats/host-folders.md](formats/host-folders.md)): virtio-9p
+  (9P2000.L, `crates/ninep`, `cargo xtask run --virtfs DIR`) and virtio-fs
+  (FUSE, `crates/fuse`, `--virtiofs DIR` with virtiofsd on Linux hosts),
+  read/write, case-insensitive lookups; 9p tested in QEMU on macOS, virtio-fs
+  with virtiofsd in a Linux VM
 
 ## Milestone 3: rs2 user space
 

@@ -1181,6 +1181,7 @@ built-in ones did (DHCP, AUDTEST, audcheck).
 | USB Ethernet (CDC ECM, NCM) | `USBNET.KMD` | The USB driver class of DDK 2.1 ([USB drivers](#usb-drivers)); xHCI runs its transfers |
 | Parallel ports | `PARPORT.KMD` | The parallel port class of DDK 2.1 ([Parallel ports](#parallel-ports)); the kernel keeps LPT1-LPT3, their IOCtls and the spooler |
 | virtio (block, SCSI) | built in | Boot disks ([What stays built in](#what-stays-built-in)) |
+| virtio-9p, virtio-fs (host folders) | built in | File systems, which the DDK has no class for (see *File systems as modules* below); they use the kernel's virtio transport |
 | virtio-gpu | `VIOGPU.KMD` | The display class for 2D and the 3D class of DDK 2.0 for virgl ([virtio-gpu](#virtio-gpu)); the firmware's framebuffer remains under `rs2nomod` (none with `virtio-gpu-pci`) |
 | virtio-net | `VIONET.KMD` | The network class ([virtio-net](#virtio-net)) |
 | virtio-input | `VIOINPUT.KMD` | The input class, with the DDK's module-side virtio transport ([virtio-input](#virtio-input)); PS/2 remains under `rs2nomod` |
@@ -1211,7 +1212,8 @@ information has room for 32 modules (`MAX_MODULES`, magic `RS2BOOT3`).
   locking comments.
 - **File systems as modules** (`IFS=`): the `FileSystem` trait is much wider
   than a driver's, and HPFS, JFS, FAT and ISO 9660 all have to be built in to
-  boot anyway. Left out of this design.
+  boot anyway. Left out of this design: exFAT, NTFS, ext2/3/4 and the host
+  folder file systems (virtio-9p, virtio-fs) are built in too.
 
 ## IBM drivers
 
