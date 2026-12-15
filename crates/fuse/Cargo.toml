@@ -1,0 +1,6 @@
+[package]
+name = "fuse"
+description = "no_std FUSE client (virtio-fs host folders)"
+edition.workspace = true
+version.workspace = true
+license.workspace = true

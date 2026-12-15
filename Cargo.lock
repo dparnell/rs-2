@@ -80,6 +80,10 @@ name = "fat"
 version = "0.1.0"
 
 [[package]]
+name = "fuse"
+version = "0.1.0"
+
+[[package]]
 name = "gpi"
 version = "0.1.0"
 
@@ -265,6 +269,7 @@ dependencies = [
  "exfat",
  "ext4",
  "fat",
+ "fuse",
  "hpfs",
  "jfs",
  "keychain",

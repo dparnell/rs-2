@@ -25,6 +25,7 @@ pub mod p9;
 pub mod pci;
 pub mod queue;
 pub mod scsi;
+pub mod vfs;
 
 use alloc::sync::Arc;
 use alloc::vec::Vec;
@@ -117,6 +118,7 @@ pub fn probe(devs: &[bus::Device]) -> Found {
                 }
             }
             TYPE_9P => found.shares.extend(p9::attach(dev)),
+            TYPE_FS => found.shares.extend(vfs::attach(dev)),
             TYPE_INPUT => crate::println!("virtio: {}: input devices are VIOINPUT.KMD's, which is not loaded", dev.name()),
             TYPE_RNG => crate::println!("virtio: {}: entropy sources are VIORNG.KMD's, which is not loaded", dev.name()),
             TYPE_CONSOLE => crate::println!("virtio: {}: consoles are VIOCON.KMD's, which is not loaded", dev.name()),
