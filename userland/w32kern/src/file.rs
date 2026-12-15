@@ -46,6 +46,11 @@ pub fn os2_path(p: &[u8]) -> Vec<u8> {
     if let Some(l) = admin_share(p) {
         return os2_path(&l);
     }
+    if let Some((d, rest)) = crate::extra::volume_drive(p) {
+        let mut l = alloc::vec![d, b':'];
+        l.extend_from_slice(rest);
+        return os2_path(&l);
+    }
     let mut v: Vec<u8> = p.iter().map(|&c| if c == b'/' { b'\\' } else { c }).collect();
     while v.len() > 1 && v.ends_with(b"\\") && !(v.len() == 3 && v[1] == b':') {
         v.pop();
@@ -119,9 +124,10 @@ pub fn file_trace() -> bool {
     if v != 2 {
         return v == 1;
     }
-    let mut b = [0u8; 4];
-    let n = unsafe { crate::process::GetEnvironmentVariableA(b"W32FILE\0".as_ptr(), b.as_mut_ptr(), 4) };
-    let on = n != 0 && b[0] != b'0';
+    // (Not GetEnvironmentVariableA: it sets the last error, which the
+    // traced call has just set.)
+    let mut p: *const u8 = core::ptr::null();
+    let on = unsafe { os2::DosScanEnv(b"W32FILE\0".as_ptr(), &mut p) } == 0 && !p.is_null() && unsafe { *p } != b'0';
     ON.store(on as u8, core::sync::atomic::Ordering::Relaxed);
     on
 }
@@ -1035,6 +1041,9 @@ pub unsafe extern "stdcall" fn GetLogicalDriveStringsA(size: u32, buf: *mut u8) 
 
 fn drive_of(root: *const u8) -> u32 {
     let r = unsafe { cstr(root) };
+    if let Some((d, _)) = crate::extra::volume_drive(r) {
+        return (d - b'A') as u32 + 1;
+    }
     if r.len() >= 2 && r[1] == b':' { (r[0].to_ascii_uppercase().wrapping_sub(b'A')) as u32 + 1 } else { current_drive() }
 }
 

@@ -597,3 +597,147 @@ pub unsafe extern "stdcall" fn FormatMessageW(flags: u32, src: *const u16, id: u
     unsafe { put_wstr(&out, buf, size) }
 }
 
+
+// Volume names: rs2's volumes have no GUIDs, so a drive's is made of its
+// letter, the same at each boot.
+const VOLUME_HEAD: &[u8] = b"\\\\?\\Volume{72733276-6f6c-11d0-8000-0000000000";
+
+fn volume_name(drive: u8) -> Vec<u8> {
+    let mut v = VOLUME_HEAD.to_vec();
+    v.extend_from_slice(alloc::format!("{:02x}}}\\", drive.to_ascii_uppercase()).as_bytes());
+    v
+}
+
+/// The drive letter of a path that starts with a volume's name, and the
+/// rest of the path after the name.
+pub fn volume_drive(p: &[u8]) -> Option<(u8, &[u8])> {
+    if p.len() < VOLUME_HEAD.len() + 3 || !p[..VOLUME_HEAD.len()].eq_ignore_ascii_case(VOLUME_HEAD) {
+        return None;
+    }
+    let rest = &p[VOLUME_HEAD.len()..];
+    let d = u8::from_str_radix(core::str::from_utf8(&rest[..2]).ok()?, 16).ok()?;
+    (rest[2] == b'}' && d.is_ascii_uppercase()).then(|| (d, &rest[3..]))
+}
+
+fn volume_of_mount(p: &[u8]) -> Result<Vec<u8>, u32> {
+    match p {
+        [d, b':', b'\\' | b'/'] if d.is_ascii_alphabetic() => {
+            let i = d.to_ascii_uppercase() - b'A';
+            if GetLogicalDrives() & (1 << i) == 0 { Err(err::PATH_NOT_FOUND) } else { Ok(volume_name(*d)) }
+        }
+        // ERROR_INVALID_NAME: no trailing backslash
+        _ if !p.ends_with(b"\\") => Err(123),
+        _ => match volume_drive(p) {
+            Some((d, b"\\")) => Ok(volume_name(d)),
+            // ERROR_NOT_A_REPARSE_POINT
+            _ => Err(4390),
+        },
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn GetVolumeNameForVolumeMountPointA(mount: *const u8, buf: *mut u8, size: u32) -> i32 {
+    match volume_of_mount(unsafe { cstr(mount) }) {
+        Ok(v) if (size as usize) > v.len() => {
+            unsafe { crate::put_str(&v, buf, size) };
+            TRUE
+        }
+        // ERROR_FILENAME_EXCED_RANGE
+        Ok(_) => fail(206, FALSE),
+        Err(e) => fail(e, FALSE),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn GetVolumeNameForVolumeMountPointW(mount: *const u16, buf: *mut u16, size: u32) -> i32 {
+    match volume_of_mount(&from_wide(unsafe { wstr(mount) })) {
+        Ok(v) if (size as usize) > v.len() => {
+            unsafe { put_wstr(&to_wide(&v), buf, size) };
+            TRUE
+        }
+        Ok(_) => fail(206, FALSE),
+        Err(e) => fail(e, FALSE),
+    }
+}
+
+/// A volume search's state: the drives still to come, a bit each.
+fn next_volume(left: &mut u32) -> Option<Vec<u8>> {
+    if *left == 0 {
+        return None;
+    }
+    let i = left.trailing_zeros();
+    *left &= *left - 1;
+    Some(volume_name(b'A' + i as u8))
+}
+
+fn first_volume(put: impl FnOnce(&[u8]) -> bool) -> u32 {
+    // The diskette drives only if they are all there is.
+    let all = GetLogicalDrives();
+    let mut left = if all & !3 != 0 { all & !3 } else { all };
+    let Some(v) = next_volume(&mut left) else { return fail(18, u32::MAX) };
+    if !put(&v) {
+        return fail(206, u32::MAX);
+    }
+    alloc::boxed::Box::into_raw(alloc::boxed::Box::new(left)) as u32
+}
+
+fn another_volume(h: u32, put: impl FnOnce(&[u8]) -> bool) -> i32 {
+    if h == 0 || h == u32::MAX {
+        return fail(err::INVALID_HANDLE, FALSE);
+    }
+    match next_volume(unsafe { &mut *(h as *mut u32) }) {
+        Some(v) if put(&v) => TRUE,
+        Some(_) => fail(206, FALSE),
+        // ERROR_NO_MORE_FILES
+        None => fail(18, FALSE),
+    }
+}
+
+fn put_a(buf: *mut u8, size: u32) -> impl FnOnce(&[u8]) -> bool {
+    move |v| {
+        let fits = (size as usize) > v.len();
+        if fits {
+            unsafe { crate::put_str(v, buf, size) };
+        }
+        fits
+    }
+}
+
+fn put_w(buf: *mut u16, size: u32) -> impl FnOnce(&[u8]) -> bool {
+    move |v| {
+        let fits = (size as usize) > v.len();
+        if fits {
+            unsafe { put_wstr(&to_wide(v), buf, size) };
+        }
+        fits
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn FindFirstVolumeA(buf: *mut u8, size: u32) -> u32 {
+    first_volume(put_a(buf, size))
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn FindFirstVolumeW(buf: *mut u16, size: u32) -> u32 {
+    first_volume(put_w(buf, size))
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn FindNextVolumeA(h: u32, buf: *mut u8, size: u32) -> i32 {
+    another_volume(h, put_a(buf, size))
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn FindNextVolumeW(h: u32, buf: *mut u16, size: u32) -> i32 {
+    another_volume(h, put_w(buf, size))
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn FindVolumeClose(h: u32) -> i32 {
+    if h == 0 || h == u32::MAX {
+        return fail(err::INVALID_HANDLE, FALSE);
+    }
+    drop(unsafe { alloc::boxed::Box::from_raw(h as *mut u32) });
+    TRUE
+}
