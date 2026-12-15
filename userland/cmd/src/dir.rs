@@ -83,7 +83,9 @@ fn list(spec: &str, o: &Opts) -> u32 {
         outln(&alloc::format!("Directory of {}", dir.trim_end_matches('\\').to_string() + if dir.len() <= 3 { "\\" } else { "" }));
         outln("");
     }
-    let files = match find(&full, o.attr) {
+    // The bare and wide listings have no EA column.
+    let found = if o.bare || o.wide { find(&full, o.attr) } else { find_eas(&full, o.attr) };
+    let files = match found {
         Ok(f) => f,
         Err(e) => {
             if !o.bare {
@@ -118,7 +120,7 @@ fn list(spec: &str, o: &Opts) -> u32 {
             }
         } else {
             let size = if is_dir { String::from("<DIR>") } else { alloc::format!("{}", f.size) };
-            outln(&alloc::format!("{}  {}  {:>10}  {:>10}  {}", fmt_date(f.date), fmt_time(f.time), size, 0, f.name));
+            outln(&alloc::format!("{}  {}  {:>10}  {:>10}  {}", fmt_date(f.date), fmt_time(f.time), size, f.ea, f.name));
             lines += 1;
             if o.pause && lines % 20 == 0 {
                 out("Press Enter to continue . . . ");

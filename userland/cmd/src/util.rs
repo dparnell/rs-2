@@ -138,19 +138,38 @@ pub struct Found {
     pub size: u32,
     pub date: u16,
     pub time: u16,
+    /// Size of the EA list as DIR shows it (cbList, 0 when the file has
+    /// none); only filled in by [`find_eas`].
+    pub ea: u32,
 }
 
 /// All matches of a wildcard specification.
 pub fn find(spec: &str, attr: u32) -> Result<Vec<Found>, u32> {
+    find_level(spec, attr, FIL_STANDARD)
+}
+
+/// [`find`] with the EA list sizes (FIL_QUERYEASIZE), as IBM's DIR shows
+/// them. A file system that refuses the level gets a plain search.
+pub fn find_eas(spec: &str, attr: u32) -> Result<Vec<Found>, u32> {
+    match find_level(spec, attr, FIL_QUERYEASIZE) {
+        // 2 file not found, 3 path not found, 18 no more files.
+        Err(rc) if !matches!(rc, 2 | 3 | 18) => find(spec, attr),
+        r => r,
+    }
+}
+
+fn find_level(spec: &str, attr: u32, level: u32) -> Result<Vec<Found>, u32> {
     let mut v = Vec::new();
     let c = cstr(spec);
     let mut hdir = HDIR_CREATE;
     let mut buf = alloc::vec![0u8; 8192];
     let mut count = 64;
-    let mut rc = unsafe { DosFindFirst(c.as_ptr(), &mut hdir, attr, buf.as_mut_ptr(), buf.len() as u32, &mut count, FIL_STANDARD) };
+    let mut rc = unsafe { DosFindFirst(c.as_ptr(), &mut hdir, attr, buf.as_mut_ptr(), buf.len() as u32, &mut count, level) };
     if rc != 0 {
         return Err(rc);
     }
+    // FILEFINDBUF4 has cbList before the name.
+    let name_at = if level == FIL_QUERYEASIZE { 32 } else { 28 };
     loop {
         let mut off = 0usize;
         for _ in 0..count {
@@ -160,9 +179,11 @@ pub fn find(spec: &str, attr: u32) -> Result<Vec<Found>, u32> {
             let time = u16::from_le_bytes([e[14], e[15]]);
             let size = u32::from_le_bytes([e[16], e[17], e[18], e[19]]);
             let attr = u32::from_le_bytes([e[24], e[25], e[26], e[27]]);
-            let n = e[28] as usize;
-            let name: String = e[29..29 + n].iter().map(|&b| b as char).collect();
-            v.push(Found { name, attr, size, date, time });
+            let ea = if level == FIL_QUERYEASIZE { u32::from_le_bytes([e[28], e[29], e[30], e[31]]) } else { 0 };
+            let n = e[name_at] as usize;
+            let name: String = e[name_at + 1..name_at + 1 + n].iter().map(|&b| b as char).collect();
+            // cbList is 4 (just itself) when there are no EAs.
+            v.push(Found { name, attr, size, date, time, ea: if ea > 4 { ea } else { 0 } });
             if next == 0 {
                 break;
             }
