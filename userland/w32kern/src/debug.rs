@@ -1315,6 +1315,21 @@ pub extern "stdcall" fn FlushInstructionCache(_h: u32, _addr: u32, _n: u32) -> i
     TRUE
 }
 
+/// A PE image: "MZ" and "PE" where its headers say, read by the kernel: a
+/// thread may free the memory meanwhile (Oracle's installer crashed on
+/// that, a new Java thread asking about the block above its stack).
+pub fn pe_image(pid: u32, base: u32) -> bool {
+    let mut mz = [0u8; 0x40];
+    let mut got = 0;
+    if unsafe { Rs2W32ProcessMemory(pid, base, mz.as_mut_ptr() as u32, 0x40, 0, &mut got) } != 0 || &mz[..2] != b"MZ" {
+        return false;
+    }
+    let at = u32::from_le_bytes(mz[0x3c..0x40].try_into().unwrap());
+    let mut pe = [0u8; 4];
+    let rc = unsafe { Rs2W32ProcessMemory(pid, base.wrapping_add(at), pe.as_mut_ptr() as u32, 4, 0, &mut got) };
+    rc == 0 && pe == *b"PE\0\0"
+}
+
 /// VirtualQueryEx: another process's memory as its DosQueryMem has it
 /// (RS2API 437).
 #[unsafe(no_mangle)]
@@ -1330,19 +1345,7 @@ pub unsafe extern "stdcall" fn VirtualQueryEx(h: u32, addr: u32, info: *mut crat
         let (mut size, mut flags) = (u32::MAX, 0u32);
         (unsafe { Rs2W32QueryMemEx(pid, a, &mut size, &mut flags) } == 0).then_some((size, flags))
     };
-    // A PE image: "MZ" and "PE" where its headers say.
-    let image = |base: u32| {
-        let mut mz = [0u8; 0x40];
-        let mut got = 0;
-        if unsafe { Rs2W32ProcessMemory(pid, base, mz.as_mut_ptr() as u32, 0x40, 0, &mut got) } != 0 || &mz[..2] != b"MZ" {
-            return false;
-        }
-        let at = u32::from_le_bytes(mz[0x3c..0x40].try_into().unwrap());
-        let mut pe = [0u8; 4];
-        let rc = unsafe { Rs2W32ProcessMemory(pid, base.wrapping_add(at), pe.as_mut_ptr() as u32, 4, 0, &mut got) };
-        rc == 0 && pe == *b"PE\0\0"
-    };
-    if !crate::mem::describe(addr, unsafe { &mut *info }, &query, &image) {
+    if !crate::mem::describe(addr, unsafe { &mut *info }, &query, &|base| pe_image(pid, base)) {
         return fail(err::INVALID_PARAMETER, 0);
     }
     core::mem::size_of::<crate::mem::MemoryBasicInformation>() as u32

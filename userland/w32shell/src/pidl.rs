@@ -2,6 +2,7 @@
 //!
 //! - My Computer: kind 1;
 //! - a drive: kind 2, its letter;
+//! - the network (My Network Places): kind 4; it is empty;
 //! - a file or folder: kind 3, flags (1: a folder), its attributes, size
 //!   and last write time (FILETIME), its name and a NUL;
 //!
@@ -16,12 +17,14 @@ use crate::*;
 pub const KIND_COMPUTER: u8 = 1;
 pub const KIND_DRIVE: u8 = 2;
 pub const KIND_FS: u8 = 3;
+pub const KIND_NETWORK: u8 = 4;
 
 pub const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
 
 #[derive(Clone, Debug)]
 pub enum Item {
     Computer,
+    Network,
     Drive(u8),
     Fs { dir: bool, attrs: u32, size: u64, time: u64, name: Vec<u8> },
 }
@@ -31,6 +34,7 @@ impl Item {
         let mut b = Vec::new();
         match self {
             Item::Computer => b.push(KIND_COMPUTER),
+            Item::Network => b.push(KIND_NETWORK),
             Item::Drive(d) => {
                 b.push(KIND_DRIVE);
                 b.push(*d);
@@ -52,6 +56,7 @@ impl Item {
     fn decode(b: &[u8]) -> Option<Item> {
         match *b.first()? {
             KIND_COMPUTER => Some(Item::Computer),
+            KIND_NETWORK => Some(Item::Network),
             KIND_DRIVE => Some(Item::Drive(*b.get(1)?)),
             KIND_FS if b.len() >= 22 => {
                 let name = &b[22..];
@@ -79,6 +84,7 @@ impl Item {
     pub fn key(&self) -> Vec<u8> {
         match self {
             Item::Computer => b"\x01".to_vec(),
+            Item::Network => b"\x04".to_vec(),
             Item::Drive(d) => alloc::vec![2, d.to_ascii_uppercase()],
             Item::Fs { name, .. } => name.iter().map(|c| c.to_ascii_uppercase()).collect(),
         }
@@ -283,6 +289,8 @@ pub fn special_items(csidl: u32) -> Option<Vec<Item>> {
     match csidl & 0xff {
         0x00 => return Some(Vec::new()),
         0x11 => return Some(alloc::vec![Item::Computer]),
+        // NETWORK: Java's file dialog has to have it.
+        0x12 => return Some(alloc::vec![Item::Network]),
         _ => {}
     }
     let path = special_path(csidl)?;
@@ -404,8 +412,8 @@ pub unsafe extern "stdcall" fn SHGetFolderLocation(h: u32, csidl: u32, _token: u
 fn special_for(csidl: u32, create: bool) -> Option<Vec<u8>> {
     let p = special_path(csidl)?;
     // Made when asked for: those every Windows has (the JDK's installer
-    // fails without Common Files).
-    if create || csidl & 0x8000 != 0 || matches!(csidl & 0xff, 0x00 | 0x05 | 0x10 | 0x1a | 0x1c | 0x23 | 0x26 | 0x28 | 0x2a | 0x2b | 0x2c | 0x2e) {
+    // fails without Common Files, Oracle's without Common Programs).
+    if create || csidl & 0x8000 != 0 || matches!(csidl & 0xff, 0x00 | 0x02 | 0x05 | 0x07 | 0x0b | 0x10 | 0x16 | 0x17 | 0x18 | 0x19 | 0x1a | 0x1c | 0x23 | 0x26 | 0x28 | 0x2a | 0x2b | 0x2c | 0x2e) {
         if !exists(&p) {
             make_dirs(&p);
         }

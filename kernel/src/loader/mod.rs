@@ -340,6 +340,36 @@ pub fn find_loaded_dll(name: &str) -> Option<Arc<Module>> {
     r.modules.iter().filter(named).find(|m| !m.specific).or(r.modules.iter().find(named)).cloned()
 }
 
+/// load_exe is at work: the current process is the new program's parent,
+/// whose DLLs are not the program's. (Kept under the loader lock.)
+static EXEC: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// The DLL of that module name the current process uses, if any. A Win32
+/// DLL's import means that one, as on Windows: with two Java runtimes
+/// running (Oracle's installer and what it installed), each ZIP.DLL wants
+/// its own JVM.DLL.
+pub fn find_in_process(name: &str) -> Option<Arc<Module>> {
+    fn find(m: &Arc<Module>, name: &str, seen: &mut Vec<u16>) -> Option<Arc<Module>> {
+        if seen.contains(&m.hmte) {
+            return None;
+        }
+        seen.push(m.hmte);
+        if m.is_dll && m.name.eq_ignore_ascii_case(name) {
+            return Some(m.clone());
+        }
+        m.deps().iter().find_map(|d| find(d, name, seen))
+    }
+    if EXEC.load(core::sync::atomic::Ordering::Relaxed) {
+        return None;
+    }
+    let p = crate::task::sched::current_opt().and_then(|t| t.process())?;
+    let mut seen = Vec::new();
+    find(&p.exe, name, &mut seen).or_else(|| {
+        let loaded: Vec<Arc<Module>> = p.loaded.lock().iter().map(|(m, _)| m.clone()).collect();
+        loaded.iter().find_map(|m| find(m, name, &mut seen))
+    })
+}
+
 /// A loaded DLL by the path of its file.
 pub fn find_loaded_path(path: &str) -> Option<Arc<Module>> {
     let same = |m: &str| m.len() == path.len() && m.bytes().zip(path.bytes()).all(|(x, y)| {
@@ -737,7 +767,13 @@ pub fn attach(m: &Arc<Module>, space: &mut AddressSpace) -> Result<(), u32> {
 
 /// Load an executable into a fresh process address space.
 pub fn load_exe(path: &str, data: Arc<[u8]>, space: &mut AddressSpace) -> Result<Arc<Module>, u32> {
-    let m = load_image(path, data, false, false, Some(space))?;
+    let m = {
+        let _l = lock();
+        let was = EXEC.swap(true, core::sync::atomic::Ordering::Relaxed);
+        let m = load_image(path, data, false, false, Some(space));
+        EXEC.store(was, core::sync::atomic::Ordering::Relaxed);
+        m?
+    };
     register(m.clone());
     attach(&m, space)?;
     Ok(m)
@@ -1017,6 +1053,8 @@ pub const WIN32_MODULES: &[(&str, &str)] = &[
     ("WS2_32", "W32SOCK"),
     // MSWSOCK's TransmitFile (the JDK's nio.dll) is W32SOCK's.
     ("MSWSOCK", "W32SOCK"),
+    // The interfaces and the resolver (userland/w32sock/src/iphlp.rs).
+    ("IPHLPAPI", "W32SOCK"),
     ("SHELL32", "W32SHELL"),
     // The rich edit control, 1.0 and 2.0 (userland/w32rich).
     ("RICHED32", "W32RICH"),
@@ -1039,6 +1077,8 @@ pub const WIN32_MODULES: &[(&str, &str)] = &[
     ("SETUPAPI", "W32CAB"),
     ("VERSION", "W32KERN"),
     ("PSAPI", "W32KERN"),
+    // The time functions only (mmtime.rs); the rest are stubs.
+    ("WINMM", "W32KERN"),
     // LZ32's expansion of COMPRESS's files (userland/w32kern/src/lz.rs).
     ("LZ32", "W32KERN"),
     // The printers (userland/w32user/src/spool.rs).
@@ -1052,7 +1092,6 @@ pub const WIN32_MODULES: &[(&str, &str)] = &[
     ("OLEDLG", STUB_DLL),
     ("NDDEAPI", STUB_DLL),
     ("IMAGEHLP", STUB_DLL),
-    ("WINMM", STUB_DLL),
     ("MSACM32", STUB_DLL),
     ("MPR", STUB_DLL),
     ("IMM32", STUB_DLL),
@@ -1063,7 +1102,6 @@ pub const WIN32_MODULES: &[(&str, &str)] = &[
     ("CRYPT32", STUB_DLL),
     ("WINTRUST", STUB_DLL),
     ("SECUR32", STUB_DLL),
-    ("IPHLPAPI", STUB_DLL),
     ("DBGHELP", STUB_DLL),
     ("MSVFW32", STUB_DLL),
     ("AVIFIL32", STUB_DLL),

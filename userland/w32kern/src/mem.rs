@@ -191,7 +191,7 @@ pub unsafe extern "stdcall" fn VirtualQuery(addr: u32, info: *mut MemoryBasicInf
         return fail(err::INSUFFICIENT_BUFFER, 0);
     }
     let m = unsafe { &mut *info };
-    if !describe(addr, m, &query, &|base| unsafe { crate::pe::optional(base) }.is_some()) {
+    if !describe(addr, m, &query, &|base| crate::debug::pe_image(crate::process::GetCurrentProcessId(), base)) {
         return fail(err::INVALID_PARAMETER, 0);
     }
     core::mem::size_of::<MemoryBasicInformation>() as u32
@@ -327,6 +327,10 @@ fn layout(n: usize) -> Layout {
 
 /// Allocate a block of heap `i`.
 fn heap_alloc(i: usize, n: usize, zero: bool) -> u32 {
+    // More than any block can be (a size that overflowed): no memory.
+    if n >= 0x7fff_0000 {
+        return 0;
+    }
     let lay = layout(n);
     let p = unsafe { if zero { alloc::alloc::alloc_zeroed(lay) } else { alloc::alloc::alloc(lay) } };
     if p.is_null() {

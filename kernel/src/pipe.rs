@@ -88,6 +88,22 @@ impl PipeEnd {
         }
     }
 
+    /// Up to `n` of the bytes in the pipe, left in it, and how many there
+    /// are: ERROR_BROKEN_PIPE when it is empty with no writer left (as
+    /// Windows' PeekNamedPipe).
+    pub fn peek(&self, n: usize) -> Result<(Vec<u8>, usize), u32> {
+        if self.write {
+            return Err(err::ACCESS_DENIED);
+        }
+        // The writers first: one may write its last bytes and close.
+        let writers = self.pipe.writers.load(Ordering::Acquire);
+        let b = self.pipe.buf.lock();
+        if b.is_empty() && writers == 0 {
+            return Err(err::BROKEN_PIPE);
+        }
+        Ok((b.iter().take(n).copied().collect(), b.len()))
+    }
+
     pub fn write(&self, data: &[u8]) -> Result<usize, u32> {
         if !self.write {
             return Err(err::ACCESS_DENIED);

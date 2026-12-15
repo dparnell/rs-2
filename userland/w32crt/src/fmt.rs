@@ -51,7 +51,7 @@ pub fn ucrt(options: u64, wide: bool) -> Opts {
     Opts { wide, three: options & 0x10 != 0, legacy_wide: options & 0x4 != 0 }
 }
 
-fn units_a(s: &[u8]) -> Vec<u16> {
+pub fn units_a(s: &[u8]) -> Vec<u16> {
     s.iter().map(|&b| b as u16).collect()
 }
 
@@ -888,7 +888,13 @@ fn is_space(c: u16) -> bool {
 
 /// scanf: the number of assignments, or -1 if the input ended before the
 /// first conversion.
-pub fn scan(input: &mut dyn Input, fmt: &[u16], mut args: Args, wide: bool) -> i32 {
+pub fn scan(input: &mut dyn Input, fmt: &[u16], args: Args, wide: bool) -> i32 {
+    scan_impl(input, fmt, args, wide, false)
+}
+
+/// [`scan`]; `secure` (scanf_s): each %s, %c and %[ has its buffer's size
+/// after its pointer, and one that is too small ends the scan.
+pub fn scan_impl(input: &mut dyn Input, fmt: &[u16], mut args: Args, wide: bool, secure: bool) -> i32 {
     let mut count = 0;
     let mut consumed = 0usize;
     let mut i = 0;
@@ -1121,6 +1127,13 @@ pub fn scan(input: &mut dyn Input, fmt: &[u16], mut args: Args, wide: bool) -> i
                 if !suppress {
                     let p = args.u32();
                     let term = conv != b'c' && conv != b'C';
+                    if secure && got.len() + term as usize > args.u32() as usize {
+                        if p != 0 && term {
+                            unsafe { if wide_dst { *(p as *mut u16) = 0 } else { *(p as *mut u8) = 0 } };
+                        }
+                        crate::set_errno(34);
+                        break;
+                    }
                     unsafe {
                         if wide_dst {
                             let w: Vec<u16> = if wide { got.clone() } else { widen(&got.iter().map(|&u| u as u8).collect::<Vec<u8>>()) };

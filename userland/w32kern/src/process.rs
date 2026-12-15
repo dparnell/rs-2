@@ -133,6 +133,20 @@ pub extern "stdcall" fn GetCurrentProcess() -> u32 {
     CURRENT_PROCESS
 }
 
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn GetProcessId(h: u32) -> u32 {
+    if h == CURRENT_PROCESS {
+        return GetCurrentProcessId();
+    }
+    let pid = crate::handles::waitable(h).and_then(|o| {
+        o.read(|k| match k {
+            crate::sync::Kind::Process { pid, .. } => Some(*pid),
+            _ => None,
+        })
+    });
+    pid.unwrap_or_else(|| fail(err::INVALID_HANDLE, 0))
+}
+
 // ---- The environment ----
 
 fn key_of(s: &[u8]) -> &[u8] {
@@ -321,7 +335,7 @@ pub fn child_ended(pid: u32) -> Option<u32> {
 }
 
 /// Directories programs and DLLs are looked for in: the program's, the
-/// current one, the system and Windows directories, the PATH.
+/// current one, the system and Windows directories, the PATH, rs2's own.
 pub fn search_dirs() -> Vec<Vec<u8>> {
     let mut v = Vec::new();
     let mut exe = [0u8; 260];
@@ -336,6 +350,14 @@ pub fn search_dirs() -> Vec<Vec<u8>> {
         for d in p.split(|&c| c == b';').filter(|d| !d.is_empty()) {
             v.push(d.to_vec());
         }
+    }
+    // Where rs2 keeps what Windows has in its system directory (CMD.EXE,
+    // MSIEXEC.EXE, REGSVR32.EXE): found whatever the PATH (Oracle's
+    // installer sets one of its own directory alone).
+    let mut drive = 0u32;
+    unsafe { os2::DosQuerySysInfo(5, 5, &mut drive, 4) };
+    for d in [&b":\\OS2"[..], b":\\RS2"] {
+        v.push([&[b'@' + drive as u8], d].concat());
     }
     v
 }
@@ -477,9 +499,19 @@ pub unsafe extern "stdcall" fn CreateProcessA(app: *const u8, cmdline: *const u8
             (Some(f), r)
         })
     };
-    let Some(path) = path else { return fail(err::FILE_NOT_FOUND, FALSE) };
+    let Some(mut path) = path else { return fail(err::FILE_NOT_FOUND, FALSE) };
+    // A batch file is CMD's to run, as on Windows.
+    let up = path.to_ascii_uppercase();
+    let mut rest = rest;
+    if up.ends_with(b".BAT") || up.ends_with(b".CMD") {
+        let Some(cmd) = find_program(b"CMD.EXE") else { return fail(err::FILE_NOT_FOUND, FALSE) };
+        rest = [b" /C \"\"", &path[..], b"\"", &rest[..], b"\""].concat();
+        prog = b"cmd.exe".to_vec();
+        path = cmd;
+    }
+    let is_cmd = path.to_ascii_uppercase().ends_with(b"\\CMD.EXE");
     // OS/2's arguments: the program as typed, NUL, the rest, NUL NUL.
-    let shown = if app.is_null() { prog.clone() } else { unsafe { cstr(app) }.to_vec() };
+    let shown = if app.is_null() || up.ends_with(b".BAT") || up.ends_with(b".CMD") { prog.clone() } else { unsafe { cstr(app) }.to_vec() };
     let mut args = quoted(&shown);
     args.push(0);
     args.extend_from_slice(&rest);
@@ -497,6 +529,11 @@ pub unsafe extern "stdcall" fn CreateProcessA(app: *const u8, cmdline: *const u8
     };
     // STARTF_USESHOWWINDOW: the child's show state (GetStartupInfoA).
     let mut env_b = env_b;
+    // CMD.EXE takes Windows' command language from a Win32 program.
+    if is_cmd {
+        let at = if env_b.len() >= 2 && env_b[0] == 0 { 0 } else { env_b.len() - 1 };
+        env_b.splice(at..at, *b"RS2_WINCMD=1\0");
+    }
     if !si.is_null() && unsafe { *si.add(11) } & 1 != 0 {
         let mut v = SHOW_VAR.to_vec();
         v.push(b'=');
@@ -704,7 +741,7 @@ pub(crate) fn win32_module(name: &[u8]) -> Option<&'static [u8]> {
         return Some(b"W32CRT");
     }
     match &b[..] {
-        b"KERNEL32" | b"VERSION" | b"PSAPI" | b"LZ32" => Some(b"W32KERN"),
+        b"KERNEL32" | b"VERSION" | b"PSAPI" | b"LZ32" | b"WINMM" => Some(b"W32KERN"),
         b"ADVAPI32" => Some(b"W32ADV"),
         // 32AUTOLE: the copy of Microsoft's OLEAUT32 that ACME setups
         // (Office 95/97) carry and load by that name to register type
@@ -712,7 +749,7 @@ pub(crate) fn win32_module(name: &[u8]) -> Option<&'static [u8]> {
         // IDispatch while converting an SLTG library here).
         b"OLE32" | b"OLEAUT32" | b"OLEPRO32" | b"32AUTOLE" | b"URLMON" | b"RPCRT4" => Some(b"W32OLE"),
         b"COMCTL32" => Some(b"W32CCTL"),
-        b"WSOCK32" | b"WS2_32" | b"MSWSOCK" => Some(b"W32SOCK"),
+        b"WSOCK32" | b"WS2_32" | b"MSWSOCK" | b"IPHLPAPI" => Some(b"W32SOCK"),
         b"SHLWAPI" => Some(b"W32SHLW"),
         b"HLINK" => Some(b"W32HLINK"),
         b"MSI" => Some(b"W32MSI"),
@@ -732,12 +769,9 @@ pub(crate) fn win32_module(name: &[u8]) -> Option<&'static [u8]> {
 //
 // A program that imports COMCTL32 finds it loaded on Windows, and
 // GetModuleHandle and GetProcAddress of its functions work: here such a
-// DLL gets a pseudo handle (STUB_BASE + 16 * its number in W32STUB's
-// list) whose GetProcAddress gives the stub ("COMCTL32.Function"). The
+// DLL gets a handle of its own (facade.rs) whose GetProcAddress gives the stub ("COMCTL32.Function"). The
 // DLLs rs2 implements keep NULL for a function they lack, as programs
 // probe for optional calls that way.
-
-const STUB_BASE: u32 = 0xfff0_0000;
 
 /// W32STUB's module handle (loaded on first use).
 fn w32stub() -> u32 {
@@ -766,7 +800,7 @@ pub(crate) fn stub_dll(name: &[u8]) -> Option<u32> {
     let b = z(&base_name(name));
     match unsafe { f(b.as_ptr()) } {
         0 => None,
-        i => Some(STUB_BASE + 16 * i),
+        i => Some(crate::facade::handle(hm, i, &b[..b.len() - 1])),
     }
 }
 
@@ -778,7 +812,7 @@ fn stub_proc(h: u32, name: *const u8) -> u32 {
         return fail(err::PROC_NOT_FOUND, 0);
     }
     let f: unsafe extern "C" fn(u32) -> *const u8 = unsafe { core::mem::transmute(pfn) };
-    let dll = unsafe { f((h - STUB_BASE) / 16) };
+    let dll = unsafe { f(crate::facade::find(h).map_or(0, |x| x.stub)) };
     if dll.is_null() {
         return fail(err::PROC_NOT_FOUND, 0);
     }
@@ -809,7 +843,7 @@ fn is_module(hmte: u32, name: &[u8]) -> bool {
 }
 
 fn is_stub_handle(h: u32) -> bool {
-    h >= STUB_BASE && h - STUB_BASE < 16 * 256 && h % 16 == 0 && h != STUB_BASE
+    crate::facade::find(h).is_some_and(|x| x.stub != 0)
 }
 
 /// The PE modules of the process: (image base, OS/2 module handle).
@@ -847,6 +881,8 @@ fn hmte_of(h: u32) -> u32 {
         unsafe { crate::Rs2W32HmteOfBase(exe_base()) }
     } else if h < 0x10000 {
         h
+    } else if let Some(f) = crate::facade::find(h) {
+        f.hmte
     } else {
         unsafe { crate::Rs2W32HmteOfBase(h) }
     }
@@ -862,7 +898,7 @@ pub unsafe extern "stdcall" fn GetModuleHandleA(name: *const u8) -> u32 {
         let mut h = 0;
         let mz = z(m);
         if unsafe { os2::DosQueryModuleHandle(mz.as_ptr(), &mut h) } == 0 {
-            return h;
+            return crate::facade::handle(h, 0, &base_name(n));
         }
         return fail(err::MOD_NOT_FOUND, 0);
     }
@@ -939,7 +975,7 @@ pub fn load_library(name: &[u8]) -> u32 {
         if unsafe { os2::DosLoadModule(f.as_mut_ptr(), 64, mz.as_ptr(), &mut h) } != 0 {
             return fail(err::MOD_NOT_FOUND, 0);
         }
-        return h;
+        return crate::facade::handle(h, 0, &base_name(name));
     }
     // Stubs stand in for what a program imports; a program that loads one
     // of these itself checks whether the system has it, and goes on to use
@@ -1135,11 +1171,13 @@ pub unsafe extern "stdcall" fn GetProcAddress(h: u32, name: *const u8) -> u32 {
         }
         // PSAPI is W32KERN too: its functions not there are stubs.
         if is_module(hmte, b"W32KERN\0") {
-            return stub_named(b"PSAPI", name);
+            let p = stub_named(b"WINMM", name);
+            return if p != 0 { p } else { stub_named(b"PSAPI", name) };
         }
         if is_module(hmte, b"W32SOCK\0") {
             let p = stub_named(b"WS2_32", name);
-            return if p != 0 { p } else { stub_named(b"WSOCK32", name) };
+            let p = if p != 0 { p } else { stub_named(b"WSOCK32", name) };
+            return if p != 0 { p } else { stub_named(b"IPHLPAPI", name) };
         }
         return fail(err::PROC_NOT_FOUND, 0);
     }

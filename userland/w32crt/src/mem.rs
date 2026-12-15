@@ -5,12 +5,16 @@ use core::alloc::Layout;
 
 const HDR: usize = 16;
 
+/// More than any block can be: such a size (-1 from an overflow, say)
+/// gets NULL, as in Windows.
+const TOO_BIG: usize = 0x7fff_0000;
+
 fn layout(n: usize) -> Layout {
     Layout::from_size_align(n + HDR, 16).unwrap()
 }
 
 pub fn heap_alloc(n: usize) -> *mut u8 {
-    let p = unsafe { alloc::alloc::alloc(layout(n.max(1))) };
+    let p = if n < TOO_BIG { unsafe { alloc::alloc::alloc(layout(n.max(1))) } } else { core::ptr::null_mut() };
     if p.is_null() {
         crate::set_errno(crate::ENOMEM);
         return p;
@@ -100,7 +104,7 @@ pub extern "C" fn _recalloc(p: *mut u8, n: usize, size: usize) -> *mut u8 {
 #[unsafe(no_mangle)]
 pub extern "C" fn _aligned_malloc(n: usize, align: usize) -> *mut u8 {
     let align = align.max(4).next_power_of_two();
-    let raw = malloc(n + align + 4);
+    let raw = malloc(n.saturating_add(align + 4));
     if raw.is_null() {
         return raw;
     }

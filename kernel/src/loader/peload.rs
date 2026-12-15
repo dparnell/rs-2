@@ -56,8 +56,13 @@ fn load_name(path: &str, dll: &str) -> String {
     // SYSTEM32\MAPI32.DLL) is not found by name, and the LIBPATH's "."
     // gave NEWPROF Office 97's from the Windows directory. A load by path
     // shares the module of the same file.
-    let loaded = !installed && super::find_loaded_dll(&mapped).is_some();
-    if !dir.is_empty() && !loaded {
+    if !installed {
+        // The process's own one, wherever it came from.
+        if let Some(m) = super::find_in_process(&mapped) {
+            return if m.specific { m.path.clone() } else { mapped };
+        }
+    }
+    if !dir.is_empty() {
         let f = alloc::format!("{dir}{file}");
         if crate::fs::exists(&f) {
             return f;
@@ -75,7 +80,7 @@ fn load_name(path: &str, dll: &str) -> String {
     // (A system DLL that is installed goes by Windows' order alone: the
     // LIBPATH's "." found Office 97's MAPI32 in the Windows directory,
     // NEWPROF's current one, before Office 2000's in SYSTEM32.)
-    if !loaded && (installed || !crate::fs::on_libpath(&file)) {
+    if installed || !crate::fs::on_libpath(&file) {
         let p = crate::task::sched::current_opt().and_then(|t| t.process());
         let var = |n: &str| p.as_ref().and_then(|p| p.env_var(n));
         let windir = var("WINDIR").or_else(|| var("SystemRoot")).filter(|w| w.as_bytes().get(1) == Some(&b':')).unwrap_or_else(|| "C:\\WIN32".into());
@@ -237,6 +242,23 @@ pub fn load(
                 if let Ok(d) = super::load_global(module) {
                     imports.push(d);
                 }
+            }
+        }
+    }
+    // A forwarder to a function a system DLL lacks is its stub, as an
+    // import of it is (Oracle's ORAUTS.DLL forwards a hundred).
+    for (i, e) in ex.entries.iter().enumerate() {
+        let (Some(pe::Export::Forward(f)), ord) = (e, ex.base as usize + i) else { continue };
+        let f = s(f);
+        let Some((dll, name)) = f.rsplit_once('.') else { continue };
+        let module = super::win32_import(dll);
+        if ord == 0 || name.starts_with('#') || !super::win32_system(dll) || Pending::has(&super::module_name(&module)) {
+            continue;
+        }
+        if super::load_global(&module).and_then(|m| m.resolve_name(name, 0)).is_err() {
+            if let Ok(t) = stub(&mut imports, dll, name) {
+                crate::trace!("loader: {path}: {f}, forwarded to, is a stub");
+                exports[ord - 1] = Export::At(t);
             }
         }
     }
