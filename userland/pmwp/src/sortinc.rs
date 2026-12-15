@@ -207,7 +207,7 @@ extern "C" fn wpAddFolderSortPage(o: usize, nb: u32) -> u32 {
     for (i, &(val, t)) in ATTRIBUTES.iter().enumerate() {
         v.push(radio(t, 82 - 12 * i as i16, ID_NONE + val as u16, false));
     }
-    v.push(item(WC_BUTTON, b"~Always maintain sort order", WS_VISIBLE | WS_TABSTOP | WS_GROUP | 0x0005, (10, 12, 210, 10), ID_ALWAYS));
+    v.push(item(WC_BUTTON, b"~Always maintain sort order", WS_VISIBLE | WS_TABSTOP | WS_GROUP | BS_AUTOCHECKBOX, (10, 12, 210, 10), ID_ALWAYS));
     let tpl = template(book::page_frame(), v);
     let page = book::make_page(nb, sort_page_proc, &tpl, o);
     if page == 0 {

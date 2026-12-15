@@ -208,8 +208,7 @@ extern "C" fn wpAddObjectGeneralPage(o: usize, nb: u32) -> u32 {
     let mut items = alloc::vec![label(b"Title (^ starts a new line):", (6, 104, 220)), entry(b"", (8, 92, 216), ID_TITLE)];
     // An object that cannot be copied (a drive) cannot be a template.
     if obj::call(m::WPObject::wpQueryStyle, &[o]) as u32 & obj::OBJSTYLE_NOCOPY == 0 {
-        // BS_AUTOCHECKBOX
-        items.push(item(WC_BUTTON, b"~Template (opening or dragging it makes a new object)", WS_VISIBLE | WS_TABSTOP | WS_GROUP | 0x0005, (8, 70, 220, 10), ID_TEMPLATE));
+        items.push(item(WC_BUTTON, b"~Template (opening or dragging it makes a new object)", WS_VISIBLE | WS_TABSTOP | WS_GROUP | BS_AUTOCHECKBOX, (8, 70, 220, 10), ID_TEMPLATE));
     }
     let tpl = template(page_frame(), items);
     let page = make_page(nb, general_proc, &tpl, o);

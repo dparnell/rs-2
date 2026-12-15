@@ -810,6 +810,9 @@ pub fn item(class: u16, text: &[u8], style: u32, (x, y, cx, cy): (i16, i16, i16,
 
 pub const WC_FRAME: u16 = 1;
 pub const WC_BUTTON: u16 = 3;
+/// A check box that a click turns on and off (BS_CHECKBOX, 1, and
+/// BS_3STATE, 5, leave that to their owner).
+pub const BS_AUTOCHECKBOX: u32 = 2;
 pub const WC_STATIC: u16 = 5;
 pub const WC_ENTRYFIELD: u16 = 6;
 pub const WC_NOTEBOOK_ID: u16 = 0x28;

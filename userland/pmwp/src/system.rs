@@ -542,8 +542,7 @@ extern "C" fn confirm_page_proc(h: u32, msg: u32, a: u32, b: u32) -> u32 {
 }
 
 extern "C" fn wpAddSystemConfirmationPage(o: usize, nb: u32) -> u32 {
-    // BS_AUTOCHECKBOX
-    let items = CONFIRMS.iter().enumerate().map(|(i, &(id, t, _))| item(WC_BUTTON, t, WS_VISIBLE | WS_TABSTOP | if i == 0 { WS_GROUP } else { 0 } | 0x0001, (10, 100 - 14 * i as i16, 220, 10), id)).collect();
+    let items = CONFIRMS.iter().enumerate().map(|(i, &(id, t, _))| item(WC_BUTTON, t, WS_VISIBLE | WS_TABSTOP | if i == 0 { WS_GROUP } else { 0 } | BS_AUTOCHECKBOX, (10, 100 - 14 * i as i16, 220, 10), id)).collect();
     add_page(o, nb, confirm_page_proc, items, b"~Confirmations\0")
 }
 
@@ -575,7 +574,7 @@ const INPUT: [(u16, &[u8], i32, u32); 6] = [
 const SV_LOCKSTARTINPUT: i32 = 98;
 
 unsafe extern "C" {
-    #[link_name = "PMWIN.708"]
+    #[link_name = "PMWIN.901"]
     fn WinBroadcastMsg(h: u32, msg: u32, a: u32, b: u32, flags: u32) -> u32;
 }
 
@@ -594,7 +593,7 @@ pub fn set_input_setting(key: &[u8], v: u32) {
     unsafe {
         WinSetSysValue(HWND_DESKTOP, sv, v as i32);
         // BMSG_POST | BMSG_DESCENDANTS: programs hear of the change.
-        WinBroadcastMsg(HWND_DESKTOP, WM_SYSVALUECHANGED, sv as u32, sv as u32, 0x0001 | 0x0008);
+        WinBroadcastMsg(HWND_DESKTOP, WM_SYSVALUECHANGED, sv as u32, sv as u32, 0x0004);
     }
 }
 
@@ -646,8 +645,7 @@ extern "C" fn input_page_proc(h: u32, msg: u32, a: u32, b: u32) -> u32 {
 }
 
 fn checkbox(t: &[u8], (x, y, cx): (i16, i16, i16), id: u16) -> Item {
-    // BS_AUTOCHECKBOX
-    item(WC_BUTTON, t, WS_VISIBLE | WS_TABSTOP | WS_GROUP | 0x0001, (x, y, cx, 10), id)
+    item(WC_BUTTON, t, WS_VISIBLE | WS_TABSTOP | WS_GROUP | BS_AUTOCHECKBOX, (x, y, cx, 10), id)
 }
 
 extern "C" fn wpAddSystemInputPage(o: usize, nb: u32) -> u32 {
@@ -858,7 +856,7 @@ fn screen_256() -> bool {
     unsafe extern "C" {
         #[link_name = "PMGPI.606"]
         fn DevQueryCaps(hdc: u32, first: i32, n: i32, out: *mut i32) -> u32;
-        #[link_name = "PMWIN.795"]
+        #[link_name = "PMWIN.794"]
         fn WinOpenWindowDC(h: u32) -> u32;
     }
     let mut bits = 0i32;
@@ -1232,8 +1230,7 @@ extern "C" fn clock_view_proc(h: u32, msg: u32, a: u32, b: u32) -> u32 {
 }
 
 extern "C" fn wpAddClockView1Page(o: usize, nb: u32) -> u32 {
-    // BS_AUTOCHECKBOX
-    let cb = |t: &[u8], y: i16, id: u16| item(WC_BUTTON, t, WS_VISIBLE | WS_TABSTOP | 0x0001, (124, y, 110, 10), id);
+    let cb = |t: &[u8], y: i16, id: u16| item(WC_BUTTON, t, WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX, (124, y, 110, 10), id);
     add_page(o, nb, clock_view_proc, alloc::vec![
         book::label(b"Information", (6, 106, 110)),
         radio(b"~Time only", (12, 92, 104), ID_TIMEONLY, true),
@@ -1407,8 +1404,7 @@ fn add_clock_zone_page(o: usize, nb: u32) -> u32 {
         listbox((6, 50, 170, 56), ID_ZONES),
         text(b"", (6, 38, 226), ID_ZONENOW),
         text(b"", (6, 28, 226), ID_ZONERULE),
-        // BS_AUTOCHECKBOX
-        item(WC_BUTTON, b"The computer's ~hardware clock is set to UTC", WS_VISIBLE | WS_TABSTOP | WS_GROUP | 0x0002, (6, 14, 226, 10), ID_RTCUTC),
+        item(WC_BUTTON, b"The computer's ~hardware clock is set to UTC", WS_VISIBLE | WS_TABSTOP | WS_GROUP | BS_AUTOCHECKBOX, (6, 14, 226, 10), ID_RTCUTC),
         book::label(b"Programs use a new zone after the next start.", (6, 2, 226)),
     ], b"Time ~Zone\0")
 }

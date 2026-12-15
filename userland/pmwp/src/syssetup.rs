@@ -154,8 +154,7 @@ pub fn push(t: &[u8], (x, y): (i16, i16), id: u16) -> Item {
 }
 
 pub fn checkbox(t: &[u8], (x, y, cx): (i16, i16, i16), id: u16) -> Item {
-    // BS_AUTOCHECKBOX
-    item(WC_BUTTON, t, WS_VISIBLE | WS_TABSTOP | WS_GROUP | 0x0001, (x, y, cx, 10), id)
+    item(WC_BUTTON, t, WS_VISIBLE | WS_TABSTOP | WS_GROUP | BS_AUTOCHECKBOX, (x, y, cx, 10), id)
 }
 
 pub fn entry((x, y, cx): (i16, i16, i16), id: u16) -> Item {

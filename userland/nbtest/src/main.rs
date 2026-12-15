@@ -393,8 +393,8 @@ fn advanced_template() -> Vec<u8> {
     template(&[
         Item { class: 1, text: b"", style: 0, r: (0, 0, 150, 100), id: 300 },
         Item { class: 5, text: b"Advanced settings", style: WS_VISIBLE | 0x0001, r: (8, 80, 140, 10), id: 301 },
-        Item { class: 3, text: b"~Use the cache", style: tab | WS_GROUP | 0x0005, r: (8, 62, 120, 10), id: 302 },
-        Item { class: 3, text: b"~Log requests", style: tab | 0x0005, r: (8, 48, 120, 10), id: 303 },
+        Item { class: 3, text: b"~Use the cache", style: tab | WS_GROUP | 0x0002, r: (8, 62, 120, 10), id: 302 },
+        Item { class: 3, text: b"~Log requests", style: tab | 0x0002, r: (8, 48, 120, 10), id: 303 },
         Item { class: 5, text: b"Cache size:", style: WS_VISIBLE | 0x0001, r: (8, 30, 50, 10), id: 304 },
         Item { class: 6, text: b"1024", style: tab | WS_GROUP | 0x0001, r: (62, 30, 50, 10), id: 305 },
     ])

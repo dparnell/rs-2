@@ -76,8 +76,7 @@ pub fn ask(folder: usize) {
         label(b"Find the objects whose names match:", (6, 58, 218)),
         // ES_AUTOSCROLL | ES_MARGIN
         item(WC_ENTRYFIELD, b"", WS_VISIBLE | WS_TABSTOP | WS_GROUP | 0x0004 | 0x0008, (8, 46, 214, 8), ID_PATTERN),
-        // BS_AUTOCHECKBOX
-        item(WC_BUTTON, b"Search all ~subfolders", WS_VISIBLE | WS_TABSTOP | WS_GROUP | 0x0005, (8, 26, 200, 10), ID_SUBFOLDERS),
+        item(WC_BUTTON, b"Search all ~subfolders", WS_VISIBLE | WS_TABSTOP | WS_GROUP | BS_AUTOCHECKBOX, (8, 26, 200, 10), ID_SUBFOLDERS),
         item(WC_BUTTON, b"~Find", WS_VISIBLE | WS_TABSTOP | WS_GROUP | 0x0400, (6, 4, 54, 14), DID_OK as u16),
         item(WC_BUTTON, b"Cancel", WS_VISIBLE | WS_TABSTOP, (64, 4, 54, 14), DID_CANCEL as u16),
     ]);

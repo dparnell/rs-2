@@ -598,8 +598,7 @@ extern "C" fn wpAddFolderMenu2Page(o: usize, nb: u32) -> u32 {
             group(b"Menu style", (4, 60, 160, 56)),
             radio(b"Display ~long menus", (10, 92, 150), ID_LONG, true),
             radio(b"Display ~short menus", (10, 78, 150), ID_SHORT, false),
-            // BS_AUTOCHECKBOX
-            item(WC_BUTTON, b"Display ~Folder Menu Bars", WS_VISIBLE | WS_TABSTOP | WS_GROUP | 0x0001, (8, 44, 160, 10), ID_BAR),
+            item(WC_BUTTON, b"Display ~Folder Menu Bars", WS_VISIBLE | WS_TABSTOP | WS_GROUP | BS_AUTOCHECKBOX, (8, 44, 160, 10), ID_BAR),
         ]);
         book::make_page(nb, menu2_proc, &tpl, o)
     };

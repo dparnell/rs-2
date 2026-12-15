@@ -998,8 +998,7 @@ extern "C" fn page1_proc(h: u32, msg: u32, a: u32, b: u32) -> u32 {
 extern "C" fn wpAddLaunchPadPage1(o: usize, nb: u32) -> u32 {
     let mut v = alloc::vec![book::label(b"The LaunchPad:", (6, 106, 200))];
     for (i, &(t, _, _)) in OPTS.iter().enumerate() {
-        // BS_AUTOCHECKBOX
-        v.push(item(WC_BUTTON, t, WS_VISIBLE | WS_TABSTOP | WS_GROUP | 0x0005, (10, 92 - i as i16 * 12, 220, 10), ID_OPTS + i as u16));
+        v.push(item(WC_BUTTON, t, WS_VISIBLE | WS_TABSTOP | WS_GROUP | BS_AUTOCHECKBOX, (10, 92 - i as i16 * 12, 220, 10), ID_OPTS + i as u16));
     }
     let tpl = template(book::page_frame(), v);
     let page = book::make_page(nb, page1_proc, &tpl, o);

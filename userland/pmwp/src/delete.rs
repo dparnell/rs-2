@@ -400,7 +400,7 @@ extern "C" fn dialog_proc(h: u32, msg: u32, a: u32, b: u32) -> u32 {
 /// The Delete Object(s) dialog; the confirmations the user leaves on,
 /// or None for Cancel.
 fn dialog(objs: &[usize], flags: u32) -> Option<u32> {
-    let check = |t: &[u8], y: i16, id: u16| item(WC_BUTTON, t, WS_VISIBLE | WS_TABSTOP | 0x0001, (10, y, 200, 10), id);
+    let check = |t: &[u8], y: i16, id: u16| item(WC_BUTTON, t, WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX, (10, y, 200, 10), id);
     let tpl = template(dialog_frame(b"Delete Object(s)", 240, 150), alloc::vec![
         // SS_GROUPBOX
         item(WC_STATIC, b"From", WS_VISIBLE | 0x0002, (4, 104, 232, 40), 0xffff),
