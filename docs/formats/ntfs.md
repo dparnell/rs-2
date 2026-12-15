@@ -139,8 +139,10 @@ EAUTIL), with $EA_INFORMATION's size as the file's EA size.
 
 ## Times
 
-Times are NT FILETIMEs: 100 ns units since 1601, in UTC. rs2 keeps local
-time and has no time zone setting, so they are shown as they are.
+Times are NT FILETIMEs: 100 ns units since 1601, in UTC. rs2
+shows and sets them in local time by the system's time zone
+(docs/ARCHITECTURE.md "Time zone"); without one they are shown as they
+are.
 
 ## Writing
 

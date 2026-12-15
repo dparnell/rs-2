@@ -694,6 +694,10 @@ What is already done, by milestone. What is still to do is in
   (Network folder, Printers with shell-side printer objects), objects'
   use lists; the Toolkit's wpstutor.dll registered in the running shell
   and working (docs/WPS.md)
+- done: time zones (ARCHITECTURE.md "Time zone"): `SET TZ=` is the
+  system's zone, daylight saving time changes by itself, `RTC=UTC`, file
+  systems that store UTC shown in local time, TIMEZONE and the System
+  Clock's Time Zone page
 - done: printing (docs/PRINTING.md): the spooler, the PostScript
   driver, printer objects
 - done: network groups, servers and shares, drives and printer ports

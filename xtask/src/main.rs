@@ -1114,6 +1114,7 @@ const USER_PROGRAMS: &[(&str, &str)] =
         ("hostname", "OS2\\HOSTNAME.EXE"),
         ("kmod", "OS2\\KMOD.EXE"),
         ("powercfg", "OS2\\POWERCFG.EXE"),
+        ("timezone", "OS2\\TIMEZONE.EXE"),
         ("host", "OS2\\HOST.EXE"),
         ("ftp", "OS2\\FTP.EXE"),
         ("ftpd", "OS2\\FTPD.EXE"),

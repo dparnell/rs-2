@@ -1,5 +1,8 @@
 //! <time.h>: time_t in seconds since 1970 (32- and 64-bit forms), struct
-//! tm, the time zone from Windows' bias, strftime, clock.
+//! tm, the time zone (TZ if the program has one, else the system's),
+//! strftime, clock.
+
+use timezone::Zone;
 
 use crate::{cstr, k};
 
@@ -57,7 +60,8 @@ pub unsafe extern "C" fn _get_timezone(p: *mut i32) -> i32 {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn _get_daylight(p: *mut i32) -> i32 {
-    unsafe { *p = 0 };
+    _tzset();
+    unsafe { *p = _daylight };
     0
 }
 
@@ -67,16 +71,27 @@ pub unsafe extern "C" fn _get_dstbias(p: *mut i32) -> i32 {
     0
 }
 
-/// Seconds to add to local time for UTC.
-fn bias_secs() -> i64 {
-    let mut tz = [0u8; 172];
-    unsafe { k::GetTimeZoneInformation(tz.as_mut_ptr()) };
-    i32::from_le_bytes([tz[0], tz[1], tz[2], tz[3]]) as i64 * 60
+/// The time zone's rules.
+fn zone() -> Zone {
+    let tz = crate::misc::env_value(b"TZ").and_then(|v| Zone::parse(core::str::from_utf8(&v).ok()?));
+    tz.unwrap_or_else(|| os2::zone::query().zone())
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn _tzset() {
-    unsafe { _timezone = bias_secs() as i32 };
+    let z = zone();
+    let dst = z.dst.as_ref().map_or("", |d| d.name.as_str());
+    let name = if z.name.as_str().is_empty() { "UTC" } else { z.name.as_str() };
+    unsafe {
+        _timezone = z.west;
+        _daylight = z.dst.is_some() as i32;
+        _dstbias = z.dst.map_or(0, |d| d.west - z.west);
+        for (to, s) in [(&raw mut TZNAME0, name), (&raw mut TZNAME1, dst)] {
+            let to = to as *mut u8;
+            core::ptr::copy_nonoverlapping(s.as_ptr(), to, s.len());
+            *to.add(s.len()) = 0;
+        }
+    }
 }
 
 pub fn now() -> i64 {
@@ -162,11 +177,23 @@ pub fn from_tm(tm: &mut Tm) -> i64 {
     m = m.rem_euclid(12);
     let days = days_from_civil(y, m + 1, 1) + tm.mday as i64 - 1;
     let t = days * 86400 + tm.hour as i64 * 3600 + tm.min as i64 * 60 + tm.sec as i64;
-    let isdst = tm.isdst;
     *tm = to_tm(t);
-    let _ = isdst;
-    tm.isdst = 0;
     t
+}
+
+/// mktime: local time, whose season `isdst` gives (negative: not known),
+/// to UTC.
+fn make(tm: &mut Tm) -> i64 {
+    let z = zone();
+    let isdst = tm.isdst;
+    let t = from_tm(tm);
+    let utc = match &z.dst {
+        Some(d) if isdst > 0 => t + d.west as i64,
+        Some(_) if isdst == 0 => t + z.west as i64,
+        _ => z.to_utc(t),
+    };
+    *tm = local_in(&z, utc);
+    utc
 }
 
 static mut TM: Tm = Tm { sec: 0, min: 0, hour: 0, mday: 0, mon: 0, year: 0, wday: 0, yday: 0, isdst: 0 };
@@ -187,7 +214,12 @@ unsafe fn read_t64(p: *const i64) -> i64 {
 }
 
 pub fn local(t: i64) -> Tm {
-    to_tm(t - bias_secs())
+    local_in(&zone(), t)
+}
+
+fn local_in(z: &Zone, t: i64) -> Tm {
+    let (west, dst) = z.offset(t);
+    Tm { isdst: dst as i32, ..to_tm(t - west as i64) }
 }
 
 #[unsafe(no_mangle)]
@@ -246,7 +278,7 @@ pub unsafe extern "C" fn _gmtime64_s(out: *mut Tm, p: *const i64) -> i32 {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn mktime(tm: *mut Tm) -> i32 {
-    (from_tm(unsafe { &mut *tm }) + bias_secs()) as i32
+    make(unsafe { &mut *tm }) as i32
 }
 
 #[unsafe(no_mangle)]
@@ -256,7 +288,7 @@ pub unsafe extern "C" fn _mktime32(tm: *mut Tm) -> i32 {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn _mktime64(tm: *mut Tm) -> i64 {
-    from_tm(unsafe { &mut *tm }) + bias_secs()
+    make(unsafe { &mut *tm })
 }
 
 #[unsafe(no_mangle)]
@@ -401,10 +433,15 @@ pub fn strftime_impl(fmt: &[u8], tm: &Tm) -> alloc::vec::Vec<u8> {
             b'Y' => format!("{}", tm.year + 1900),
             b'C' => num((tm.year + 1900) / 100, 2),
             b'z' => {
-                let b = -bias_secs() / 60;
+                let z = zone();
+                let b = -z.dst.filter(|_| tm.isdst > 0).map_or(z.west, |d| d.west) / 60;
                 format!("{}{:02}{:02}", if b < 0 { '-' } else { '+' }, b.abs() / 60, b.abs() % 60)
             }
-            b'Z' => "UTC".into(),
+            b'Z' => {
+                let z = zone();
+                let n = z.abbreviation(tm.isdst > 0);
+                if n.is_empty() { "UTC" } else { n }.into()
+            }
             b'%' => "%".into(),
             o => format!("%{}", o as char),
         };
@@ -453,11 +490,12 @@ pub unsafe extern "C" fn _strftime_l(buf: *mut u8, max: usize, fmt: *const u8, t
 pub unsafe extern "C" fn _ftime(tb: *mut u8) {
     let mut ft = 0u64;
     unsafe { k::GetSystemTimeAsFileTime(&mut ft) };
+    let z = zone();
     unsafe {
         (tb as *mut i32).write_unaligned(crate::fs::ft_to_time(ft) as i32);
         (tb.add(4) as *mut u16).write_unaligned(((ft / 10_000) % 1000) as u16);
-        (tb.add(6) as *mut i16).write_unaligned((bias_secs() / 60) as i16);
-        (tb.add(8) as *mut i16).write_unaligned(0);
+        (tb.add(6) as *mut i16).write_unaligned((z.west / 60) as i16);
+        (tb.add(8) as *mut i16).write_unaligned(z.offset(crate::fs::ft_to_time(ft)).1 as i16);
     }
 }
 
@@ -471,11 +509,12 @@ pub unsafe extern "C" fn _ftime32(tb: *mut u8) {
 pub unsafe extern "C" fn _ftime64(tb: *mut u8) {
     let mut ft = 0u64;
     unsafe { k::GetSystemTimeAsFileTime(&mut ft) };
+    let z = zone();
     unsafe {
         (tb as *mut i64).write_unaligned(crate::fs::ft_to_time(ft));
         (tb.add(8) as *mut u16).write_unaligned(((ft / 10_000) % 1000) as u16);
-        (tb.add(10) as *mut i16).write_unaligned((bias_secs() / 60) as i16);
-        (tb.add(12) as *mut i16).write_unaligned(0);
+        (tb.add(10) as *mut i16).write_unaligned((z.west / 60) as i16);
+        (tb.add(12) as *mut i16).write_unaligned(z.offset(crate::fs::ft_to_time(ft)).1 as i16);
     }
 }
 

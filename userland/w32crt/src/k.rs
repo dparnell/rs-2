@@ -77,8 +77,6 @@ unsafe extern "stdcall" {
     pub fn FindClose(h: u32) -> i32;
     #[link_name = "W32KERN.GetSystemTimeAsFileTime"]
     pub fn GetSystemTimeAsFileTime(ft: *mut u64);
-    #[link_name = "W32KERN.GetTimeZoneInformation"]
-    pub fn GetTimeZoneInformation(tz: *mut u8) -> u32;
     #[link_name = "W32KERN.GetTickCount"]
     pub fn GetTickCount() -> u32;
     #[link_name = "W32KERN.CreateProcessA"]

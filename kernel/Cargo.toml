@@ -28,6 +28,7 @@ fuse = { path = "../crates/fuse" }
 tcpip = { path = "../crates/tcpip" }
 wlan = { path = "../crates/wlan" }
 keychain = { path = "../crates/keychain" }
+timezone = { path = "../crates/timezone" }
 rs2crypto = { path = "../crates/rs2crypto" }
 smb = { path = "../crates/smb" }
 ieee1284 = { package = "parport", path = "../crates/parport" }

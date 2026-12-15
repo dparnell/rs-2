@@ -105,7 +105,34 @@ with the CMOS second edge (watched by the timer interrupt in the first
 second), plus TSC milliseconds; four times a second it is compared with
 the CMOS clock and moved forward if behind or held back if ahead, and
 the times handed out (DosGetDateTime, the infoseg, file stamps) never go
-backwards except through DosSetDateTime.
+backwards except through DosSetDateTime or a time zone change (below).
+
+**Time zone.** CONFIG.SYS's `SET TZ=` is the system's zone as well as the
+variable programs read. `crates/timezone` understands OS/2's form
+(`AEST-10AEDT,10,1,0,7200,4,1,0,10800,3600`) and POSIX's
+(`AEST-10AEDT,M10.1.0,M4.1.0/3`), and lists 99 zones by city
+(`tools/scripts/check_zones.py` compares them with the host's time zone
+database). `rtc.rs` keeps UTC and gives out local time: it changes to and
+from daylight saving time by itself, and DATETIME's and the infoseg's time
+zone fields hold the minutes west of UTC now. Without `TZ` they are -1
+(unknown) and nothing is converted.
+
+- `RTC=UTC` (rs2's own statement; `RTC=LOCAL` is the default, as OS/2
+  expects) says that the CMOS clock keeps UTC, as Linux and most virtual
+  machines have it. With a local CMOS clock rs2 rewrites it at each
+  change. If the machine is off over a change, nobody does, and the time
+  is an hour out until it is set. `RTC=UTC` avoids that.
+- `Rs2TimeZone` (RS2API 29, PM.md) changes both while running, for the
+  TIMEZONE command and the System Clock's Time Zone page. Going from one
+  zone to another keeps the moment and moves local time. Setting the first
+  zone, or changing `RTC=`, takes the CMOS clock's reading anew, as a
+  start with those settings would. Programs already running keep the `TZ`
+  they started with.
+- File systems that store UTC (NTFS, ext4, host folders, LAN shares, exFAT
+  with an offset) are shown in local time with the offset of the file's
+  own date. FAT, HPFS and JFS hold local time, as OS/2 writes them.
+- The C libraries, Win32 (WIN32.md), TCP/IP's gettimeofday and the guest
+  agent report UTC from the same offset.
 
 **Interrupts.** The LAPIC timer drives the scheduler tick on every
 CPU; legacy ISA interrupts (keyboard, mouse, serial, the parallel

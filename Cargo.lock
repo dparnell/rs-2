@@ -282,6 +282,7 @@ dependencies = [
  "rs2crypto",
  "smb",
  "tcpip",
+ "timezone",
  "wlan",
 ]
 
@@ -307,6 +308,10 @@ version = "0.1.0"
 
 [[package]]
 name = "tcpip"
+version = "0.1.0"
+
+[[package]]
+name = "timezone"
 version = "0.1.0"
 
 [[package]]

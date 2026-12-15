@@ -50,6 +50,8 @@ pub struct Config {
     /// POWERPLAN=PERFORMANCE|BALANCED|POWERSAVER (rs2): the power plan
     /// at boot (written by the Power object and POWERCFG /SAVE).
     pub powerplan: Option<u32>,
+    /// RTC=UTC|LOCAL (rs2): the hardware clock holds UTC, not local time.
+    pub rtc_utc: bool,
 }
 
 /// `IFS=...HPFS.IFS /CACHE:n /CRECL:n`: the size of the block cache and
@@ -138,6 +140,7 @@ pub fn parse(text: &str) -> Config {
             "PAUSEONERROR" => c.pause_on_error = val.eq_ignore_ascii_case("YES"),
             "PRIORITY" => c.priority_absolute = val.eq_ignore_ascii_case("ABSOLUTE"),
             "POWERPLAN" => c.powerplan = crate::cpupower::parse_plan(val),
+            "RTC" => c.rtc_utc = val.eq_ignore_ascii_case("UTC"),
             "MAXWAIT" => c.maxwait = val.parse().ok().filter(|&v| (1..=255).contains(&v)),
             "TIMESLICE" => c.timeslice = val.split(',').next().and_then(|v| v.trim().parse().ok()).filter(|&v: &u32| v >= 1),
             "NETWORK" => c.network = Some(val.to_string()),
@@ -206,6 +209,15 @@ pub fn apply_sched(c: &Config) {
 pub fn apply_power(c: &Config) {
     if let Some(p) = c.powerplan {
         crate::cpupower::set_plan(p);
+    }
+}
+
+/// Apply `SET TZ=` (the last one, as programs see it) and RTC=.
+pub fn apply_time(c: &Config) {
+    let tz = c.env.iter().rev().find_map(|e| e.strip_prefix("TZ=")).unwrap_or("");
+    if !crate::rtc::set_zone(tz, c.rtc_utc) {
+        crate::println!("CONFIG.SYS: SET TZ={tz}: not a time zone");
+        crate::rtc::set_zone("", c.rtc_utc);
     }
 }
 

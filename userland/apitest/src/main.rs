@@ -16,6 +16,7 @@ mod eas;
 mod highmem;
 mod klibc;
 mod t16;
+mod zone;
 
 os2::entry!(main);
 
@@ -47,6 +48,13 @@ fn main(s: &Startup) -> u32 {
     if core::str::from_utf8(s.args()).is_ok_and(|a| a.trim() == "debug") {
         // The DosDebug checks alone.
         debugging();
+        let n = FAILS.load(Ordering::Relaxed);
+        println!("apitest done: {n} failure(s)");
+        return n;
+    }
+    if s.args().trim_ascii() == b"zone" {
+        // The time zone checks alone.
+        zone::run();
         let n = FAILS.load(Ordering::Relaxed);
         println!("apitest done: {n} failure(s)");
         return n;
@@ -96,6 +104,7 @@ fn main(s: &Startup) -> u32 {
     perf_counters();
     shared_memory();
     highmem::run();
+    zone::run();
     queues();
     sessions();
     debugging();

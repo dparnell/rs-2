@@ -97,8 +97,13 @@ rs2's own DLLs (applications never import it):
   session started so, once. PMWIN applies it to the program's first main
   window (a shortcut's Run setting, WIN32.md); W32KERN makes it the
   STARTUPINFO show state.
+- `Rs2TimeZone(ulFunc, ulFlags, pBuf, cb)` (29): the system's time zone
+  (ARCHITECTURE.md "Time zone"). 0 queries: a ULONG of flags (1 a zone is
+  set, 2 daylight saving time now, 4 the hardware clock keeps UTC), a LONG
+  of minutes west of UTC now, the `TZ` string. 1 sets the zone from a
+  `TZ` string (empty: none), with flag 4 for the hardware clock.
 
-RS2API ordinals: 1-7 and 20-28 PM (above), 10-16 windowed VIO sessions
+RS2API ordinals: 1-7 and 20-29 PM (above), 10-16 windowed VIO sessions
 (see [Windowed VIO sessions](#windowed-vio-sessions-os2-window)), 100
 performance counters, 200-221 sockets (docs/NETWORK.md), 500-501 AVIO
 (see [AVIO](#avio-vio-presentation-spaces-in-windows)).

@@ -99,8 +99,11 @@ it return zeros without reading the disk. rs2 zero-fills the gap when a
 write starts past it.
 
 **Timestamps** are a DOS date (high 16 bits) and time (low 16 bits) in
-local time; rs2 keeps local time and ignores the UTC offset another
-system stored.
+local time, and a byte with that local time's offset from UTC: bit 7 set
+when it is known, bits 0-6 a signed count of quarter hours east. rs2
+writes its time zone's offset (docs/ARCHITECTURE.md "Time zone") and
+converts times another system stored with an offset. Without a time zone
+it writes none and shows the times as stored.
 
 The root directory has no set of its own. It holds three special
 entries: the **volume label** (0x83, up to 11 UTF-16 characters), the

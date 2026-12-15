@@ -8,6 +8,7 @@ version = "0.1.0"
 dependencies = [
  "os2",
  "thunk16",
+ "timezone",
 ]
 
 [[package]]
@@ -456,6 +457,9 @@ dependencies = [
 [[package]]
 name = "os2"
 version = "0.1.0"
+dependencies = [
+ "timezone",
+]
 
 [[package]]
 name = "os2-backup"
@@ -1005,6 +1009,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "timezone"
+version = "0.1.0"
+
+[[package]]
 name = "tnls16-dll"
 version = "0.1.0"
 dependencies = [
@@ -1046,6 +1054,7 @@ dependencies = [
  "os2-backup",
  "os2-pack",
  "os2-rc",
+ "timezone",
 ]
 
 [[package]]
@@ -1111,6 +1120,7 @@ name = "w32crt-dll"
 version = "0.1.0"
 dependencies = [
  "os2",
+ "timezone",
 ]
 
 [[package]]
@@ -1127,6 +1137,7 @@ version = "0.1.0"
 dependencies = [
  "os2",
  "szdd",
+ "timezone",
 ]
 
 [[package]]

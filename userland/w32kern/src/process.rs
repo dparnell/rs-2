@@ -19,6 +19,8 @@ struct Proc {
     /// VAR=VALUE strings.
     env: Vec<Vec<u8>>,
     /// The ANSI and UTF-16 environment blocks handed out last.
+    /// The system's TZ, taken out of `env`.
+    tz: Option<Vec<u8>>,
     env_block: Vec<u8>,
     env_block_w: Vec<u16>,
     pid: u32,
@@ -27,7 +29,7 @@ struct Proc {
     show: u32,
 }
 
-static P: Global<Proc> = Global::new(Proc { cmdline: Vec::new(), cmdline_w: Vec::new(), env: Vec::new(), env_block: Vec::new(), env_block_w: Vec::new(), pid: 0, show: 0 });
+static P: Global<Proc> = Global::new(Proc { cmdline: Vec::new(), cmdline_w: Vec::new(), env: Vec::new(), tz: None, env_block: Vec::new(), env_block_w: Vec::new(), pid: 0, show: 0 });
 
 /// Quote a program name for a command line if it needs it.
 fn quoted(p: &[u8]) -> Vec<u8> {
@@ -83,6 +85,11 @@ pub fn init() {
         let e = env.remove(i);
         e[SHOW_VAR.len() + 1..].iter().take_while(|c| c.is_ascii_digit()).fold(0u32, |n, &c| n * 10 + (c - b'0') as u32)
     });
+    // CONFIG.SYS's TZ is in OS/2's form, which Microsoft's C runtimes read
+    // as nonsense ("AEST-10..." as UTC). Windows sets none: they ask
+    // GetTimeZoneInformation then. OS/2 programs started from here get it.
+    let sys = os2::zone::query().tz;
+    let tz = env.iter().position(|e| key_of(e).eq_ignore_ascii_case(b"TZ") && !sys.is_empty() && e[3..].trim_ascii() == sys.as_bytes()).map(|i| env.remove(i));
     // A session started maximized or minimized (STARTDATA PgmControl:
     // the desktop starts shortcuts so) is SW_SHOWMAXIMIZED or
     // SW_SHOWMINNOACTIVE; taking it keeps PMWIN from applying it again.
@@ -101,6 +108,7 @@ pub fn init() {
         cl.push(0);
         x.cmdline = cl;
         x.env = env;
+        x.tz = tz;
         x.pid = pib.pid;
     });
 }
@@ -152,15 +160,20 @@ fn env_set(name: &[u8], value: Option<&[u8]>) {
     });
 }
 
-/// The environment as an OS/2 or Windows block: strings, then a NUL.
-pub fn env_block() -> Vec<u8> {
+/// The environment as an OS/2 or Windows block: strings, then a NUL. A
+/// child process (`child`) gets the system's TZ too.
+pub fn env_block(child: bool) -> Vec<u8> {
     P.with(|x| {
         let mut b = Vec::new();
+        if let Some(tz) = x.tz.as_ref().filter(|_| child && !x.env.iter().any(|e| key_of(e).eq_ignore_ascii_case(b"TZ"))) {
+            b.extend_from_slice(tz);
+            b.push(0);
+        }
         for e in &x.env {
             b.extend_from_slice(e);
             b.push(0);
         }
-        if x.env.is_empty() {
+        if b.is_empty() {
             b.push(0);
         }
         b.push(0);
@@ -207,7 +220,7 @@ pub unsafe extern "stdcall" fn SetEnvironmentVariableW(name: *const u16, value: 
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn GetEnvironmentStringsA() -> *const u8 {
-    let b = env_block();
+    let b = env_block(false);
     P.with(|x| {
         x.env_block = b;
         x.env_block.as_ptr()
@@ -221,7 +234,7 @@ pub extern "stdcall" fn GetEnvironmentStrings() -> *const u8 {
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn GetEnvironmentStringsW() -> *const u16 {
-    let b = to_wide(&env_block());
+    let b = to_wide(&env_block(false));
     P.with(|x| {
         x.env_block_w = b;
         x.env_block_w.as_ptr()
@@ -473,7 +486,7 @@ pub unsafe extern "stdcall" fn CreateProcessA(app: *const u8, cmdline: *const u8
     args.push(0);
     args.push(0);
     let env_b = if env.is_null() {
-        env_block()
+        env_block(true)
     } else {
         // A Windows block is an OS/2 block.
         let mut n = 0;

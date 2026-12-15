@@ -198,7 +198,7 @@ struct KEnv;
 
 impl smb::Env for KEnv {
     fn now(&self) -> u64 {
-        smb::FILETIME_1970 + crate::rtc::now_ms() * 10_000
+        smb::FILETIME_1970 + crate::rtc::utc_ms() * 10_000
     }
     fn random(&self, b: &mut [u8]) {
         let n = crate::chardev::random_fill(b);
@@ -522,28 +522,9 @@ pub fn split_unc(remote: &str) -> Option<(String, String)> {
 
 // ---- Time ----
 
-fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
-    let y = if m <= 2 { y - 1 } else { y };
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let mp = (m as i64 + 9) % 12;
-    let doy = (153 * mp + 2) / 5 + d as i64 - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
-}
-
-/// FILETIME to FDATE/FTIME (rs2 keeps local time as UTC).
+/// FILETIME (UTC) to FDATE/FTIME (local time).
 pub fn stamp(ft: u64) -> Stamp {
-    if ft <= smb::FILETIME_1970 {
-        return Stamp::default();
-    }
-    let secs = ((ft - smb::FILETIME_1970) / 10_000_000).min(u32::MAX as u64) as u32;
-    let t = crate::rtc::from_unix(secs);
-    if t.year < 1980 {
-        return Stamp::default();
-    }
-    let f = fat::Timestamp::new(t.year, t.month, t.day, t.hour, t.minute, t.second);
-    Stamp { date: f.date, time: f.time }
+    super::stamp_of_utc(ft.saturating_sub(smb::FILETIME_1970) / 10_000_000)
 }
 
 /// FDATE/FTIME to FILETIME (0 for an empty stamp).
@@ -551,9 +532,7 @@ pub fn filetime(s: Stamp) -> u64 {
     if s.date == 0 {
         return 0;
     }
-    let (y, m, d) = (1980 + (s.date >> 9) as i64, ((s.date >> 5) & 15) as u32, (s.date & 31) as u32);
-    let secs = days_from_civil(y, m.max(1), d.max(1)) * 86400 + (s.time >> 11) as i64 * 3600 + ((s.time >> 5) & 63) as i64 * 60 + (s.time & 31) as i64 * 2;
-    smb::FILETIME_1970 + secs.max(0) as u64 * 10_000_000
+    smb::FILETIME_1970 + super::utc_of_stamp(s) * 10_000_000
 }
 
 fn info_of(name: &str, a: &smb::FileAttrs) -> FileInfo {

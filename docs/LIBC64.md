@@ -169,8 +169,9 @@ written (DosOpenL, DosSetFilePtrL, DosSetFileSizeL). `char` is signed.
 - **Time.** DosGetDateTime gives local time. `TZ` says how far that is
   from UTC. Both POSIX rules (`EST5EDT,M3.2.0,M11.1.0`) and OS/2's
   (`EST5EDT,3,2,0,7200,11,1,0,7200,3600`) are understood. A DST name
-  without rules gets the US rules. With no TZ, DATETIME's time zone field
-  is used if it is set, and local time is UTC otherwise. `clock` counts
+  without rules gets the US rules. The time now
+  uses DATETIME's time zone field if it is set. With no TZ that offset is
+  used for other times too, and local time is UTC if it is not set. `clock` counts
   milliseconds from QSV_MS_COUNT since start-up.
 
 - **More of POSIX.** `mmap` gives memory above 4 GB; a file is read into

@@ -3,8 +3,8 @@
 //! Long names in UTF-16, compared case-insensitively through the
 //! volume's `$UpCase`; translated with code page 850 (`fs::unicode`).
 //! DOS 8.3 names are not listed but open the file. `$EA` attributes are
-//! the file's extended attributes. NT times are UTC; they are shown as
-//! they are (rs2 keeps local time). Encrypted files cannot be opened
+//! the file's extended attributes. NT times are UTC, shown as
+//! local time (`fs::stamp_of_utc`). Encrypted files cannot be opened
 //! (ERROR_ACCESS_DENIED).
 //!
 //! Volumes are written unless Windows left them dirty, unclean (its log
@@ -73,14 +73,12 @@ const NT_1970: u64 = 11_644_473_600;
 
 /// NT time (100 ns since 1601) to a DOS date and time.
 fn stamp(nt: u64) -> Stamp {
-    let secs = (nt / 10_000_000).saturating_sub(NT_1970);
-    let (date, time) = hpfs::time::to_dos(secs.min(u32::MAX as u64) as u32);
-    Stamp { date, time }
+    super::stamp_of_utc((nt / 10_000_000).saturating_sub(NT_1970))
 }
 
 /// A DOS date and time as NT time.
 fn nt(s: Stamp) -> u64 {
-    (hpfs::time::from_dos(s.date, s.time) as u64 + NT_1970) * 10_000_000
+    (super::utc_of_stamp(s) + NT_1970) * 10_000_000
 }
 
 fn now() -> u64 {

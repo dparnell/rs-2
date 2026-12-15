@@ -1594,6 +1594,7 @@ dependencies = [
  "dlmalloc",
  "libc",
  "libm",
+ "timezone",
  "unwinding",
 ]
 
@@ -2022,6 +2023,10 @@ dependencies = [
  "num-conv",
  "time-core",
 ]
+
+[[package]]
+name = "timezone"
+version = "0.1.0"
 
 [[package]]
 name = "tinystr"

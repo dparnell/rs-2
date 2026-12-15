@@ -7,7 +7,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::layout::*;
-use crate::{corrupt, BlockDevice, Chain, DirData, Entry, Error, Result, Slot, Volume, DIR_CACHE_BYTES};
+use crate::{corrupt, BlockDevice, Chain, DirData, Entry, Error, Result, Slot, Time, Volume, DIR_CACHE_BYTES};
 
 /// An entry set found in a directory's data.
 pub(crate) struct RawSet {
@@ -94,9 +94,9 @@ pub(crate) fn entry_of(set: &[u8], name: &[u16], dir: Chain, pos: u64) -> Entry 
         size,
         valid: rd64(s, stream::VALID).min(size),
         data: Chain { cluster, contiguous: flags & stream::NO_FAT_CHAIN != 0 && cluster != 0, size },
-        created: rd32(set, file::CREATED),
-        modified: rd32(set, file::MODIFIED),
-        accessed: rd32(set, file::ACCESSED),
+        created: Time { dos: rd32(set, file::CREATED), utc: set[file::CREATED_UTC] },
+        modified: Time { dos: rd32(set, file::MODIFIED), utc: set[file::MODIFIED_UTC] },
+        accessed: Time { dos: rd32(set, file::ACCESSED), utc: set[file::ACCESSED_UTC] },
         created_10ms: set[file::CREATED_10MS],
         modified_10ms: set[file::MODIFIED_10MS],
         slot: Some(Slot { dir, pos, entries: (set.len() / DENTRY) as u8 }),
@@ -270,9 +270,14 @@ impl<D: BlockDevice> Volume<D> {
     /// and stream extension entries (not the checksum).
     fn fill_set(&self, set: &mut [u8], e: &Entry) {
         wr16(set, file::ATTR, e.attr);
-        wr32(set, file::CREATED, e.created);
-        wr32(set, file::MODIFIED, e.modified);
-        wr32(set, file::ACCESSED, e.accessed);
+        for (t, at, utc) in [
+            (e.created, file::CREATED, file::CREATED_UTC),
+            (e.modified, file::MODIFIED, file::MODIFIED_UTC),
+            (e.accessed, file::ACCESSED, file::ACCESSED_UTC),
+        ] {
+            wr32(set, at, t.dos);
+            set[utc] = t.utc;
+        }
         set[file::CREATED_10MS] = e.created_10ms;
         set[file::MODIFIED_10MS] = e.modified_10ms;
         let s = &mut set[DENTRY..2 * DENTRY];

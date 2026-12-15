@@ -505,6 +505,14 @@ System Setup.
 or a digital one, showing the time, the date or both.
 :li.:hp2.Date/Time:ehp2.&colon. the computer's date and time. Changing
 them here sets the computer's clock.
+:li.:hp2.Time Zone:ehp2.&colon. where the computer is. With a time zone set,
+the clock goes forward and back by itself when daylight saving time starts
+and ends, and programs, networks and disks that count in UTC (Coordinated
+Universal Time) get the right time. Check :hp2.The computer's hardware clock
+is set to UTC:ehp2. if it is, as in many virtual machines and next to Linux;
+OS/2 and Windows set it to local time. The choice is used at once and kept
+in CONFIG.SYS (SET TZ= and RTC=); programs read SET TZ= after the next start
+of the system. The TIMEZONE command does the same.
 :eul.
 :p.Alarms are not available in rs2.
 .*

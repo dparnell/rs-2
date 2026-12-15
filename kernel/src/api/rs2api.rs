@@ -244,6 +244,40 @@ pub fn rs2_power_control(c: &mut Ctx) -> u32 {
     }
 }
 
+/// Rs2TimeZone(ulFunc, ulFlags, pBuf, cbBuf) (29): the time zone and the
+/// hardware clock ([`crate::rtc::set_zone`]).
+///
+/// | ulFunc | |
+/// |---|---|
+/// | 0 query | into pBuf: ULONG flags (1 the zone is known, 2 daylight saving time is in force, 4 the hardware clock holds UTC), LONG minutes west of UTC, then the `TZ` value (empty: none), NUL-terminated |
+/// | 1 set | pBuf the `TZ` value (empty: none), ulFlags 4 if the hardware clock holds UTC; takes effect at once (not saved: CONFIG.SYS's `SET TZ=` and `RTC=` are what the system starts with) |
+pub fn rs2_time_zone(c: &mut Ctx) -> u32 {
+    let (func, flags, buf, cb) = (c.arg(0), c.arg(1), c.arg(2), c.arg(3) as usize);
+    match func {
+        0 => {
+            let z = crate::rtc::zone_state();
+            let f = z.west.is_some() as u32 | (z.dst as u32) << 1 | (z.rtc_utc as u32) << 2;
+            let mut b = f.to_le_bytes().to_vec();
+            b.extend_from_slice(&z.west.unwrap_or(0).to_le_bytes());
+            b.extend_from_slice(&z.tz);
+            b.push(0);
+            if b.len() > cb {
+                return err::BUFFER_OVERFLOW;
+            }
+            if c.write(buf, &b) { 0 } else { err::INVALID_ADDRESS }
+        }
+        1 => {
+            let Some(tz) = c.read_str(buf, timezone::MAX_TZ + 1) else { return err::INVALID_ADDRESS };
+            if !crate::rtc::set_zone(&tz, flags & 4 != 0) {
+                return err::INVALID_PARAMETER;
+            }
+            crate::infoseg::update();
+            0
+        }
+        _ => err::INVALID_FUNCTION,
+    }
+}
+
 /// Rs2PowerOff(ulAction) (7): the end of a shutdown. 0 powers the
 /// machine off (ACPI S5) and returns ERROR_NOT_SUPPORTED if it is still
 /// running then; 1 restarts it. The disks' write caches are committed

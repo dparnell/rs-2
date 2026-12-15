@@ -10,10 +10,20 @@
 //! CMOS clock and moves the clock forward when it fell behind (lost timer
 //! ticks) or holds it back when it ran ahead; `LAST` keeps the times handed
 //! out from going backwards (only DosSetDateTime may move the clock back).
+//!
+//! The system clock is UTC; local time, which OS/2 programs are given, is
+//! [`WEST`] seconds behind it. That follows the time zone (CONFIG.SYS's
+//! `SET TZ=`, [`set_zone`]): the timer moves it when daylight saving time
+//! starts or ends ([`zone_tick`]). The CMOS clock holds local time, as
+//! OS/2 keeps it, and is put forward or back with it, or UTC with
+//! `RTC=UTC`. Without a time zone local time is taken as UTC.
 
-use core::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicU8, Ordering};
+
+use timezone::Zone;
 
 use crate::arch::{inb, outb};
+use crate::sync::{Mutex, SpinLock};
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct DateTime {
@@ -89,19 +99,19 @@ fn unlock_cmos() {
     }
 }
 
-/// Read the CMOS clock (to the second).
-fn read_cmos() -> DateTime {
+/// Read the CMOS clock (to the second): UTC, milliseconds since 1970.
+fn read_cmos() -> u64 {
     lock_cmos();
     read_locked()
 }
 
 /// Read the CMOS clock if nobody else is reading it (the timer interrupt
 /// may have interrupted a reader on this processor).
-fn try_read_cmos() -> Option<DateTime> {
+fn try_read_cmos() -> Option<u64> {
     try_lock_cmos().then(read_locked)
 }
 
-fn read_locked() -> DateTime {
+fn read_locked() -> u64 {
     // Read until two consecutive reads agree (avoid update tearing).
     let mut a = read_raw();
     loop {
@@ -112,6 +122,7 @@ fn read_locked() -> DateTime {
         a = b;
     }
     let status_b = cmos(0x0b);
+    let west = CMOS_WEST.load(Ordering::Relaxed);
     unlock_cmos();
     let bcd = status_b & 0x04 == 0;
     let conv = |v: u8| if bcd { (v & 0x0f) + (v >> 4) * 10 } else { v };
@@ -125,7 +136,7 @@ fn read_locked() -> DateTime {
     let year = century * 100 + conv(a[5]) as u16;
     let month = conv(a[4]);
     let day = conv(a[3]);
-    DateTime {
+    let t = DateTime {
         year,
         month,
         day,
@@ -133,7 +144,8 @@ fn read_locked() -> DateTime {
         minute: conv(a[1]),
         second: conv(a[0]),
         weekday: weekday(year, month, day),
-    }
+    };
+    (unix_time(&t) as i64 + west as i64).max(0) as u64 * 1000
 }
 
 static BASE: AtomicU64 = AtomicU64::new(0);
@@ -144,6 +156,24 @@ static STATE: AtomicU8 = AtomicU8::new(0);
 static BOOT_SECOND: AtomicU8 = AtomicU8::new(0xff);
 static STARTING: AtomicBool = AtomicBool::new(false);
 
+/// The time zone, if known, and the `TZ` value it came from (its length
+/// first; empty for one a program gave with DosSetDateTime).
+static ZONE: SpinLock<(Option<Zone>, usize, [u8; timezone::MAX_TZ])> = SpinLock::new((None, 0, [0; timezone::MAX_TZ]));
+/// Seconds local time is behind UTC now.
+static WEST: AtomicI32 = AtomicI32::new(0);
+/// Daylight saving time is in force.
+static DST: AtomicBool = AtomicBool::new(false);
+static ZONE_KNOWN: AtomicBool = AtomicBool::new(false);
+/// The CMOS clock holds UTC (`RTC=UTC`).
+static RTC_UTC: AtomicBool = AtomicBool::new(false);
+/// Seconds the CMOS clock's time is behind UTC. Changed with the CMOS
+/// lock held, together with the clock.
+static CMOS_WEST: AtomicI32 = AtomicI32::new(0);
+/// One setting of the clock or the zone at a time.
+static SET: Mutex<()> = Mutex::new(());
+/// The clock or the zone is being set: the timer leaves the CMOS clock.
+static SETTING: AtomicBool = AtomicBool::new(false);
+
 /// Read the CMOS clock to start the system clock (at boot).
 pub fn start() {
     if STATE.load(Ordering::Acquire) != 0 || STARTING.swap(true, Ordering::AcqRel) {
@@ -153,12 +183,12 @@ pub fn start() {
         }
         return;
     }
-    let t = read_cmos();
+    let cm = read_cmos();
     lock_cmos();
     BOOT_SECOND.store(cmos(0x00), Ordering::Relaxed);
     unlock_cmos();
     let up = mono_ms();
-    BASE.store((unix_time(&t) as u64 * 1000).saturating_sub(up), Ordering::Release);
+    BASE.store(cm.saturating_sub(up), Ordering::Release);
     STATE.store(1, Ordering::Release);
 }
 
@@ -192,8 +222,7 @@ pub fn resync() {
     if STATE.load(Ordering::Acquire) != 2 {
         return;
     }
-    let Some(t) = try_read_cmos() else { return };
-    let cm = unix_time(&t) as u64 * 1000;
+    let Some(cm) = try_read_cmos() else { return };
     let up = mono_ms();
     let base = BASE.load(Ordering::Relaxed);
     let now = base + up;
@@ -208,8 +237,137 @@ pub fn resync() {
     }
 }
 
-/// The time in milliseconds since 1970-01-01 00:00:00 (local time).
+/// Called by the timer four times a second: put local time forward or back
+/// when daylight saving time starts or ends, and the CMOS clock after it.
+pub fn zone_tick() {
+    if !ZONE_KNOWN.load(Ordering::Acquire) || STATE.load(Ordering::Acquire) != 2 || SETTING.load(Ordering::SeqCst) {
+        return;
+    }
+    let utc = ((BASE.load(Ordering::Acquire) + mono_ms()) / 1000) as i64;
+    adopt_offset(utc);
+    let want = cmos_west_wanted();
+    if CMOS_WEST.load(Ordering::Relaxed) == want || !try_lock_cmos() {
+        return;
+    }
+    // Early in a second only: the CMOS clock counts on from here, and
+    // would be late by the part of the second gone.
+    let now = BASE.load(Ordering::Acquire) + mono_ms();
+    if !SETTING.load(Ordering::SeqCst) && now % 1000 < 400 {
+        CMOS_WEST.store(want, Ordering::Relaxed);
+        write_locked(&from_unix(local_secs(now, want)));
+    }
+    unlock_cmos();
+}
+
+/// Set local time's offset to the one in force at `utc`.
+fn adopt_offset(utc: i64) {
+    let (west, dst) = ZONE.lock().0.map_or((0, false), |z| z.offset(utc));
+    WEST.store(west, Ordering::Release);
+    DST.store(dst, Ordering::Relaxed);
+}
+
+fn cmos_west_wanted() -> i32 {
+    if RTC_UTC.load(Ordering::Relaxed) { 0 } else { WEST.load(Ordering::Relaxed) }
+}
+
+fn local_secs(utc_ms: u64, west: i32) -> u32 {
+    (utc_ms as i64 / 1000 - west as i64).clamp(0, u32::MAX as i64) as u32
+}
+
+/// The time zone and what the CMOS clock holds, as Rs2TimeZone gives them.
+pub struct ZoneState {
+    /// Minutes west of UTC now; None: not known.
+    pub west: Option<i32>,
+    pub dst: bool,
+    pub rtc_utc: bool,
+    /// The `TZ` value (empty if there is none).
+    pub tz: alloc::vec::Vec<u8>,
+}
+
+pub fn zone_state() -> ZoneState {
+    let tz = {
+        let z = ZONE.lock();
+        (z.1, z.2)
+    };
+    ZoneState {
+        west: timezone_minutes().map(i32::from),
+        dst: DST.load(Ordering::Relaxed),
+        rtc_utc: RTC_UTC.load(Ordering::Relaxed),
+        tz: tz.1[..tz.0].to_vec(),
+    }
+}
+
+/// DATETIME's time zone: minutes west of UTC, None if not known.
+pub fn timezone_minutes() -> Option<i16> {
+    ZONE_KNOWN.load(Ordering::Acquire).then(|| (WEST.load(Ordering::Relaxed) / 60) as i16)
+}
+
+/// Set the time zone to the `TZ` value `tz` (empty: none) and say what the
+/// CMOS clock holds. False if it is not a time zone: nothing changes.
+///
+/// From one zone to another the clock stays right and local time moves.
+/// When there was no zone, or the CMOS clock is now said to hold the other
+/// kind of time, the CMOS clock is right and is read anew: the same as a
+/// start of the system with these settings.
+pub fn set_zone(tz: &str, rtc_utc: bool) -> bool {
+    let tz = tz.trim();
+    let zone = match Zone::parse(tz) {
+        Some(z) => Some(z),
+        None if tz.is_empty() => None,
+        None => return false,
+    };
+    let _g = SET.lock();
+    start();
+    SETTING.store(true, Ordering::SeqCst);
+    let keep = zone.is_some() && ZONE_KNOWN.load(Ordering::Relaxed) && rtc_utc == RTC_UTC.load(Ordering::Relaxed);
+    {
+        let mut z = ZONE.lock();
+        z.0 = zone;
+        z.1 = tz.len();
+        z.2[..tz.len()].copy_from_slice(tz.as_bytes());
+    }
+    RTC_UTC.store(rtc_utc, Ordering::Relaxed);
+    if keep {
+        // The timer sets the CMOS clock.
+        adopt_offset(((BASE.load(Ordering::Acquire) + mono_ms()) / 1000) as i64);
+    } else {
+        lock_cmos();
+        let up = mono_ms();
+        // What the CMOS clock shows, with milliseconds.
+        let shown = (BASE.load(Ordering::Acquire) + up) as i64 - CMOS_WEST.load(Ordering::Relaxed) as i64 * 1000;
+        let secs = shown.div_euclid(1000);
+        let utc = zone.filter(|_| !rtc_utc).map_or(secs, |z| z.to_utc(secs));
+        CMOS_WEST.store((utc - secs) as i32, Ordering::Relaxed);
+        BASE.store((utc * 1000 + shown.rem_euclid(1000) - up as i64).max(0) as u64, Ordering::Release);
+        unlock_cmos();
+        adopt_offset(utc);
+        LAST.store(0, Ordering::Release);
+    }
+    ZONE_KNOWN.store(zone.is_some(), Ordering::Release);
+    SETTING.store(false, Ordering::SeqCst);
+    true
+}
+
+/// Local time (seconds since 1970) at `utc`, with the offset of that day:
+/// file times of file systems that keep UTC.
+pub fn utc_to_local(utc: i64) -> i64 {
+    let z = ZONE.lock().0;
+    z.map_or(utc, |z| z.to_local(utc))
+}
+
+/// UTC for a local time (seconds since 1970).
+pub fn local_to_utc(local: i64) -> i64 {
+    let z = ZONE.lock().0;
+    z.map_or(local, |z| z.to_utc(local))
+}
+
+/// The time in milliseconds since 1970-01-01 00:00:00, local time.
 pub fn now_ms() -> u64 {
+    (utc_ms() as i64 - WEST.load(Ordering::Acquire) as i64 * 1000).max(0) as u64
+}
+
+/// The time in milliseconds since 1970-01-01 00:00:00 UTC.
+pub fn utc_ms() -> u64 {
     start();
     let t = BASE.load(Ordering::Acquire) + mono_ms();
     let last = LAST.fetch_max(t, Ordering::AcqRel);
@@ -259,9 +417,8 @@ fn cmos_write(reg: u8, v: u8) {
     }
 }
 
-/// Write the CMOS clock.
-fn write_cmos(t: &DateTime) {
-    lock_cmos();
+/// Write the CMOS clock (its lock held).
+fn write_locked(t: &DateTime) {
     let status_b = cmos(0x0b);
     let bcd = status_b & 0x04 == 0;
     let enc = |v: u8| if bcd { (v / 10) << 4 | (v % 10) } else { v };
@@ -287,23 +444,47 @@ fn write_cmos(t: &DateTime) {
     cmos_write(0x09, enc((t.year % 100) as u8));
     cmos_write(0x32, enc((t.year / 100) as u8));
     cmos_write(0x0b, status_b & !0x80);
-    unlock_cmos();
 }
 
 /// Set the clock (DosSetDateTime, CLOCK$): the CMOS clock and the system
-/// clock, which may go backwards here.
-pub fn set(t: &DateTime, hundredths: u8) {
+/// clock, which may go backwards here. `t` is local time; `west` is
+/// DATETIME's time zone, minutes west of UTC, if the caller gave one. With
+/// a `TZ` it only tells the two passes of autumn's repeated hour apart;
+/// without one it becomes the time zone (IBM's clock driver keeps it).
+pub fn set(t: &DateTime, hundredths: u8, west: Option<i16>) {
     // Two settings at once: the CMOS and the system clock end up with the
     // same one.
-    static SET: crate::sync::Mutex<()> = crate::sync::Mutex::new(());
     let _g = SET.lock();
     start();
-    write_cmos(t);
+    SETTING.store(true, Ordering::SeqCst);
+    let local = unix_time(t) as i64;
+    let west = west.map(|w| w as i32 * 60).filter(|w| w.abs() <= 15 * 3600);
+    let zone = {
+        let mut z = ZONE.lock();
+        if let (Some(w), 0) = (west, z.1) {
+            z.0 = Some(Zone::fixed(w));
+        }
+        z.0
+    };
+    ZONE_KNOWN.store(zone.is_some(), Ordering::Release);
+    let utc = match (zone, west) {
+        (Some(z), Some(w)) if z.offset(local + w as i64).0 == w => local + w as i64,
+        (Some(z), _) => z.to_utc(local),
+        (None, _) => local,
+    }
+    .max(0);
+    adopt_offset(utc);
+    lock_cmos();
+    let cw = cmos_west_wanted();
+    CMOS_WEST.store(cw, Ordering::Relaxed);
+    write_locked(&from_unix(local_secs(utc as u64 * 1000, cw)));
+    unlock_cmos();
     let up = mono_ms();
-    let ms = unix_time(t) as u64 * 1000 + hundredths.min(99) as u64 * 10;
+    let ms = utc as u64 * 1000 + hundredths.min(99) as u64 * 10;
     STATE.store(2, Ordering::Release);
     BASE.store(ms.saturating_sub(up), Ordering::Release);
     LAST.store(0, Ordering::Release);
+    SETTING.store(false, Ordering::SeqCst);
 }
 
 // The clock counts milliseconds with the processor's time-stamp counter

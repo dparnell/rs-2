@@ -76,7 +76,8 @@ The kernel's "LAN" file system, the role of IBM's NETWKSTA.200.
   (attributes and times), volume (FSALLOCATE from the share's size,
   scaled to 32-bit counts; the share name as label), and EAs (SMB2 full
   EA lists, SMB1 FEA lists; replacing a list removes names no longer in
-  it). FILETIMEs become FDATE/FTIME (rs2 keeps local time equal to UTC).
+  it). FILETIMEs (UTC) become FDATE/FTIME in local time by the system's
+  time zone (ARCHITECTURE.md "Time zone").
 * **UNC paths**: `path::canonical` maps `\\SERVER\SHARE\...` to a
   pseudo-drive from 32 up (one per share named), whose `FullPath`
   displays as the UNC name again; `fs::drive` makes a RedirFs for it. A
@@ -305,4 +306,5 @@ loopback, DHCP, ping and DNS checks) still pass with the requester in.
 * NETAPI: the server-side and domain administration calls are not there;
   IBM's NET.EXE (16-bit) needs NETAPI internals (NetIMakeLMFileName,
   NetISort, I_NetPathType) rs2 does not provide.
-* Times are passed as UTC without a time zone (rs2 has none).
+* Without a time zone (`SET TZ=` in CONFIG.SYS) servers' times are shown
+  in UTC.

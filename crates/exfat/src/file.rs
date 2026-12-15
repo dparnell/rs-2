@@ -5,7 +5,7 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::{attr, BlockDevice, Chain, Entry, Error, Result, Volume};
+use crate::{attr, BlockDevice, Chain, Entry, Error, Result, Time, Volume};
 
 /// Zeros written at once when a write starts past the valid data.
 const ZERO_CHUNK: usize = 64 * 1024;
@@ -79,7 +79,7 @@ impl<D: BlockDevice> Volume<D> {
 
     /// Write to a file at `offset` (growing it as needed); the number of
     /// bytes written.
-    pub fn write(&mut self, e: &mut Entry, offset: u64, data: &[u8], now: u32) -> Result<usize> {
+    pub fn write(&mut self, e: &mut Entry, offset: u64, data: &[u8], now: impl Into<Time>) -> Result<usize> {
         self.check_writable()?;
         if e.is_dir() {
             return Err(Error::IsADirectory);
@@ -107,7 +107,7 @@ impl<D: BlockDevice> Volume<D> {
             self.write_data(e.data, offset, data)?;
         }
         e.valid = e.valid.max(end);
-        e.modified = now;
+        e.modified = now.into();
         e.attr |= attr::ARCHIVE;
         self.write_set(e)?;
         self.flush()?;
@@ -115,7 +115,7 @@ impl<D: BlockDevice> Volume<D> {
     }
 
     /// Change a file's size; new bytes read as zeros.
-    pub fn set_size(&mut self, e: &mut Entry, len: u64, now: u32) -> Result<()> {
+    pub fn set_size(&mut self, e: &mut Entry, len: u64, now: impl Into<Time>) -> Result<()> {
         self.check_writable()?;
         if e.is_dir() {
             return Err(Error::IsADirectory);
@@ -125,7 +125,7 @@ impl<D: BlockDevice> Volume<D> {
             e.size = len;
             e.valid = e.valid.min(len);
         }
-        e.modified = now;
+        e.modified = now.into();
         e.attr |= attr::ARCHIVE;
         self.write_set(e)?;
         self.flush()

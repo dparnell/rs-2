@@ -50,8 +50,7 @@ What is still to do. Everything already finished is in
 - exFAT: TexFAT volumes (two FATs) for writing; an up-case table that
   matches Windows' exactly for newer Unicode characters
 - host folders: EAs as host xattrs, virtio-fs's DAX window, several
-  requests in flight, a time zone setting (host and NTFS times are UTC,
-  rs2 keeps local time)
+  requests in flight
 - names outside code page 850 on Unicode file systems (exFAT, NTFS, JFS,
   ext4, host folders): such files show `_` and cannot be opened by name
 

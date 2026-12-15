@@ -1,6 +1,11 @@
 //! Times and clocks. OS/2 keeps local time and the offset to UTC
 //! (DosGetDateTime's timezone, minutes west of UTC, -1 if unknown: then
-//! local time is taken as UTC). FILETIMEs are 100 ns units since 1601.
+//! local time is taken as UTC), and the time zone's rules (os2::zone). File
+//! times go to local time and back with the offset of their own day, not
+//! today's as on Windows, so that a file's time is the one DIR shows.
+//! FILETIMEs are 100 ns units since 1601.
+
+use os2::zone::Zone;
 
 use crate::{err, fail, FALSE, TRUE};
 
@@ -76,6 +81,24 @@ pub fn bias() -> i64 {
     let mut dt: os2::DateTime = unsafe { core::mem::zeroed() };
     unsafe { os2::DosGetDateTime(&mut dt) };
     if dt.timezone == -1 { 0 } else { dt.timezone as i64 }
+}
+
+/// The time zone's rules.
+fn zone() -> Zone {
+    os2::zone::query().zone()
+}
+
+/// 1970 in FILETIME's units.
+const FT_1970: i64 = 116_444_736_000_000_000;
+
+fn ft_to_local(z: &Zone, ft: u64) -> u64 {
+    let utc = (ft as i64 - FT_1970).div_euclid(10_000_000);
+    (ft as i64 - z.offset(utc).0 as i64 * 10_000_000).max(0) as u64
+}
+
+fn ft_to_utc(z: &Zone, local: u64) -> u64 {
+    let secs = (local as i64 - FT_1970).div_euclid(10_000_000);
+    (local as i64 + (z.to_utc(secs) - secs) * 10_000_000).max(0) as u64
 }
 
 pub(crate) fn local_now() -> SystemTime {
@@ -154,15 +177,15 @@ pub unsafe extern "stdcall" fn FileTimeToSystemTime(ft: *const u32, st: *mut Sys
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn FileTimeToLocalFileTime(ft: *const u32, local: *mut u32) -> i32 {
-    let v = unsafe { get_ft(ft) } as i64 - bias() * 600_000_000;
-    unsafe { put_ft(local, v as u64) };
+    let v = ft_to_local(&zone(), unsafe { get_ft(ft) });
+    unsafe { put_ft(local, v) };
     TRUE
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn LocalFileTimeToFileTime(local: *const u32, ft: *mut u32) -> i32 {
-    let v = unsafe { get_ft(local) } as i64 + bias() * 600_000_000;
-    unsafe { put_ft(ft, v as u64) };
+    let v = ft_to_utc(&zone(), unsafe { get_ft(local) });
+    unsafe { put_ft(ft, v) };
     TRUE
 }
 
@@ -186,12 +209,12 @@ pub fn ft_from_os2(date: u16, time: u16) -> u64 {
         second: (time & 31) * 2,
         ..Default::default()
     };
-    st_to_ft(&st).map_or(0, |l| (l as i64 + bias() * 600_000_000) as u64)
+    st_to_ft(&st).map_or(0, |l| ft_to_utc(&zone(), l))
 }
 
 /// OS/2's FDATE and FTIME (local) of a FILETIME (UTC).
 pub fn os2_from_ft(ft: u64) -> (u16, u16) {
-    let st = ft_to_st((ft as i64 - bias() * 600_000_000) as u64);
+    let st = ft_to_st(ft_to_local(&zone(), ft));
     let y = st.year.clamp(1980, 2107) - 1980;
     (y << 9 | st.month << 5 | st.day, st.hour << 11 | st.minute << 5 | st.second / 2)
 }
@@ -227,14 +250,104 @@ pub unsafe extern "stdcall" fn DosDateTimeToFileTime(date: u16, time: u16, ft: *
     }
 }
 
-/// TIME_ZONE_INFORMATION: Bias, then names and dates nobody here knows.
-#[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn GetTimeZoneInformation(tz: *mut u8) -> u32 {
-    unsafe {
-        core::ptr::write_bytes(tz, 0, 172);
-        (tz as *mut i32).write(bias() as i32);
+/// TIME_ZONE_INFORMATION.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct Tzi {
+    /// Minutes west of UTC; the season's bias is added to it.
+    bias: i32,
+    std_name: [u16; 32],
+    std_date: SystemTime,
+    std_bias: i32,
+    dst_name: [u16; 32],
+    dst_date: SystemTime,
+    dst_bias: i32,
+}
+
+/// A rule as Windows has it: the month, the weekday, the week (5: the last)
+/// in `day` and the time; what that cannot say is this year's date.
+fn rule_date(r: &timezone::Rule, year: i64) -> SystemTime {
+    let week = match r.week {
+        w @ 1..=5 => w as u16,
+        -1 => 5,
+        _ => 0,
+    };
+    if week != 0 && (0..86_400).contains(&r.secs) {
+        let s = r.secs as u16 / 60;
+        return SystemTime { month: r.month as u16, weekday: r.day as u16, day: week, hour: s / 60, minute: s % 60, ..Default::default() };
     }
-    0 // TIME_ZONE_ID_UNKNOWN
+    let t = timezone::days_from_civil(year, r.month as i64, r.month_day(year)) * 86_400 + r.secs as i64;
+    ft_to_st((t * 10_000_000 + FT_1970) as u64)
+}
+
+impl Tzi {
+    fn of(z: &Zone, year: i64) -> Tzi {
+        let name = |n: &str| {
+            let mut w = [0u16; 32];
+            for (d, c) in w.iter_mut().zip(n.bytes()) {
+                *d = c as u16;
+            }
+            w
+        };
+        let mut t = Tzi { bias: z.west / 60, std_name: name(z.name.as_str()), dst_name: name(z.name.as_str()), ..Default::default() };
+        if let Some(d) = &z.dst {
+            t.dst_name = name(d.name.as_str());
+            t.dst_bias = (d.west - z.west) / 60;
+            t.dst_date = rule_date(&d.start, year);
+            t.std_date = rule_date(&d.end, year);
+        }
+        t
+    }
+
+    /// Its rules.
+    fn zone(&self) -> Zone {
+        let rule = |d: &SystemTime| timezone::Rule {
+            month: d.month as u8,
+            week: if d.year == 0 { d.day.min(5) as i8 } else { 0 },
+            day: if d.year == 0 { d.weekday as u8 } else { d.day as u8 },
+            secs: d.hour as i32 * 3600 + d.minute as i32 * 60 + d.second as i32,
+        };
+        let mut z = Zone::fixed((self.bias + self.std_bias) * 60);
+        if (1..=12).contains(&self.std_date.month) && (1..=12).contains(&self.dst_date.month) {
+            z.dst = Some(timezone::Dst {
+                name: Default::default(),
+                west: (self.bias + self.dst_bias) * 60,
+                start: rule(&self.dst_date),
+                end: rule(&self.std_date),
+            });
+        } else {
+            // Without daylight saving time the season's bias does not count.
+            z.west = self.bias * 60;
+        }
+        z
+    }
+}
+
+/// TIME_ZONE_ID_UNKNOWN (no daylight saving time), _STANDARD or _DAYLIGHT.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn GetTimeZoneInformation(tz: *mut Tzi) -> u32 {
+    let s = os2::zone::query();
+    let z = s.zone();
+    unsafe { tz.write_unaligned(Tzi::of(&z, local_now().year as i64)) };
+    if z.dst.is_none() { 0 } else { 1 + s.dst as u32 }
+}
+
+unsafe fn zone_or_ours(tz: *const Tzi) -> Zone {
+    if tz.is_null() { zone() } else { unsafe { tz.read_unaligned() }.zone() }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn SystemTimeToTzSpecificLocalTime(tz: *const Tzi, utc: *const SystemTime, local: *mut SystemTime) -> i32 {
+    let Some(ft) = st_to_ft(unsafe { &*utc }) else { return fail(err::INVALID_PARAMETER, FALSE) };
+    unsafe { *local = ft_to_st(ft_to_local(&zone_or_ours(tz), ft)) };
+    TRUE
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn TzSpecificLocalTimeToSystemTime(tz: *const Tzi, local: *const SystemTime, utc: *mut SystemTime) -> i32 {
+    let Some(ft) = st_to_ft(unsafe { &*local }) else { return fail(err::INVALID_PARAMETER, FALSE) };
+    unsafe { *utc = ft_to_st(ft_to_utc(&zone_or_ours(tz), ft)) };
+    TRUE
 }
 
 #[unsafe(no_mangle)]

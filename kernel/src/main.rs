@@ -254,6 +254,7 @@ pub mod boot {
         crate::bootdiag::stage("CONFIG.SYS read");
         crate::config::apply_memory(&cfg);
         crate::config::apply_nls(&cfg);
+        crate::config::apply_time(&cfg);
         crate::config::apply_sched(&cfg);
         crate::config::apply_power(&cfg);
         crate::config::apply_cache(&cfg);
