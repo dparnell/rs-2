@@ -153,8 +153,87 @@ fn scroll_up(lines: u16) {
     unsafe { call16(entry(VIOSCROLLUP), &[0, 0, rows - 1, cols - 1, lines, pc[0], pc[1], 0]) };
 }
 
-/// ReadFile on the console's input: a line (DosRead's line editing).
+const ENABLE_PROCESSED_INPUT: u32 = 1;
+const ENABLE_LINE_INPUT: u32 = 2;
+const ENABLE_ECHO_INPUT: u32 = 4;
+
+/// What a read without echo or line input left for the next one.
+static TYPED: crate::Global<alloc::collections::VecDeque<u8>> = crate::Global::new(alloc::collections::VecDeque::new());
+
+/// The next character typed (WriteConsoleInput's first); None when the
+/// keyboard cannot be read.
+fn typed() -> Option<u8> {
+    loop {
+        if let Some(r) = INJECTED.with(|q| q.pop_front()) {
+            // A KEY_EVENT, the key going down.
+            if r[0] == 1 && r[4] != 0 && r[14] != 0 {
+                return Some(r[14]);
+            }
+            continue;
+        }
+        let k = key_in(true)?;
+        if k[0] != 0 && k[0] != 0xe0 {
+            return Some(k[0]);
+        }
+    }
+}
+
+/// Input without ENABLE_ECHO_INPUT: a line that does not show (a
+/// password), or without ENABLE_LINE_INPUT what is typed, from the first
+/// key on.
+fn read_silent(mode: u32) -> bool {
+    let mut line: Vec<u8> = Vec::new();
+    loop {
+        let Some(c) = typed() else { return false };
+        if mode & ENABLE_LINE_INPUT == 0 {
+            line.push(c);
+            break;
+        }
+        match c {
+            b'\r' | b'\n' => {
+                line.push(b'\r');
+                if mode & ENABLE_PROCESSED_INPUT != 0 {
+                    line.push(b'\n');
+                }
+                break;
+            }
+            8 if mode & ENABLE_PROCESSED_INPUT != 0 => {
+                line.pop();
+            }
+            _ => line.push(c),
+        }
+    }
+    TYPED.with(|q| q.extend(line.iter()));
+    // It may be a password.
+    line.fill(0);
+    core::hint::black_box(&line);
+    true
+}
+
+/// ReadFile and ReadConsole on the console's input: a line (DosRead's line
+/// editing), or as SetConsoleMode has it without echo or line input.
 pub unsafe fn read_line(buf: *mut u8, n: u32, read: *mut u32) -> i32 {
+    let mode = MODE_IN.load(Ordering::Relaxed);
+    let silent = mode & (ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT) != ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT;
+    if n > 0 && (silent || TYPED.with(|q| !q.is_empty())) {
+        if TYPED.with(|q| q.is_empty()) && !read_silent(mode) {
+            return fail(err::INVALID_HANDLE, FALSE);
+        }
+        let mut got = 0;
+        TYPED.with(|q| {
+            while got < n {
+                let Some(c) = q.front_mut() else { break };
+                unsafe { buf.add(got as usize).write(*c) };
+                *c = 0;
+                q.pop_front();
+                got += 1;
+            }
+        });
+        if !read.is_null() {
+            unsafe { *read = got };
+        }
+        return TRUE;
+    }
     let mut got = 0u32;
     let rc = unsafe { os2::DosRead(0, buf, n, &mut got) };
     if !read.is_null() {
@@ -653,6 +732,7 @@ pub extern "stdcall" fn FlushConsoleInputBuffer(h: u32) -> i32 {
         return fail(err::INVALID_HANDLE, FALSE);
     }
     INJECTED.with(|q| q.clear());
+    TYPED.with(|q| q.clear());
     unsafe { call16(entry(KBDFLUSHBUFFER), &[0]) };
     TRUE
 }
