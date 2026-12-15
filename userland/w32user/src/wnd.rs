@@ -311,6 +311,9 @@ struct User {
     no_activate: Option<u16>,
     /// The threads told that they are active (WM_ACTIVATEAPP).
     active_threads: Vec<u32>,
+    /// The thread active before this process' one (WM_ACTIVATEAPP's
+    /// lParam when it comes back).
+    was_active: u32,
 }
 
 static USER: Global<User> = Global::new(User {
@@ -323,6 +326,7 @@ static USER: Global<User> = Global::new(User {
     last: None,
     no_activate: None,
     active_threads: Vec::new(),
+    was_active: 0,
     chars: Vec::new(),
     timers: Vec::new(),
     next_timer: 0x7000,
@@ -409,10 +413,22 @@ pub fn owned_popups(h: u16) -> Vec<u16> {
     u().wnds.iter().filter(|w| w.parent == h && w.style & WS_CHILD == 0).map(|w| w.hwnd).collect()
 }
 
-/// Is input or a message waiting in the thread's queue?
+/// Is a message waiting in the thread's queue? (Messages sent to it are
+/// answered on the way.)
 pub fn input_waiting() -> bool {
     let mut q = QMsg::default();
     unsafe { WinPeekMsg(queue().hab, &mut q, 0, 0, 0, PM_NOREMOVE) != 0 }
+}
+
+/// GetQueueStatus's QS_* bits: the kinds of messages waiting. Only those:
+/// Word looks for QS_SENDMESSAGE before each PeekMessage and does not
+/// peek while it is set (a waiting key must not set it, or Word never
+/// gets the key).
+pub fn queue_status() -> u32 {
+    let pm = unsafe { WinQueryQueueStatus(HWND_DESKTOP) };
+    // PM's QS_KEY, _MOUSEMOVE, _MOUSEBUTTON, _POSTMSG, _TIMER, _PAINT and
+    // _SENDMSG; posted messages are QS_ALLPOSTMESSAGE too.
+    [(0x01, 0x01), (0x04, 0x02), (0x02, 0x04), (0x20, 0x108), (0x08, 0x10), (0x10, 0x20), (0x400, 0x40)].iter().filter(|b| pm & b.0 != 0).fold(0, |a, b| a | b.1)
 }
 
 pub fn top_levels() -> Vec<u16> {
@@ -1524,11 +1540,13 @@ fn activate_app(active: bool) {
             return;
         }
         u().active_threads.retain(|&x| x != t);
+        u().was_active = other;
     }
     if crate::tracing() {
         crate::trace(format_args!("W32 WM_ACTIVATEAPP {active} (thread {t}, active PM {a:#x} of {pid}/{other})"));
     }
-    let lp = if active { 0 } else { other };
+    // The thread that loses the activation, or gets it.
+    let lp = if active { u().was_active } else { other };
     for h in top_levels() {
         if wnd(h).is_some_and(|w| w.created && w.tid == t) {
             send(h, W_ACTIVATEAPP, active as u32, lp);

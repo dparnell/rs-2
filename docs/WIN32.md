@@ -1022,6 +1022,7 @@ Explorer-style hook flags, CHOOSEFONT, PRINTDLG, ...), on the core.
 | RICHED32, RICHED20 | W32RICH | the rich edit control (done, see "Rich edit") | |
 | MSXML, MSXML2, MSXML3 | W32XML | the XML DOM and XMLHTTP as an in-process COM server (done, see "MSXML") | |
 | MSI | W32MSI | Windows Installer: the database API, installing packages (MsiInstallProduct, MSIEXEC.EXE), custom actions, the installer's dialogs (see "Windows Installer") | crates/msi, crates/cab |
+| HLINK | W32HLINK | hyperlink objects and browse contexts (done, see "Hyperlinks") | |
 | IMM32, MSIMG32, others | | stubs as programs need them | |
 
 Programs that only check for a DLL or a function get a stub that fails
@@ -1044,6 +1045,7 @@ import.
 | SHELL32 (W32SHELL) | the namespace, file information, ShellExecute and the rest, see "SHELL32" below |
 | RICHED32, RICHED20 (W32RICH) | the rich edit control, 1.0 and 2.0, see "Rich edit" below |
 | MSXML 3 (W32XML) | the DOM, XPath, XSLT, late binding, XMLHTTP, see "MSXML" below |
+| HLINK (W32HLINK) | hyperlink objects and browse contexts, see "Hyperlinks" below |
 | WINSPOOL (in W32USER, spool.rs) | the printers as programs find them: EnumPrinters (levels 1, 2, 4, 5; PRINTER_ENUM_DEFAULT), OpenPrinter, ClosePrinter, GetPrinter, GetPrinterDriver (DRIVER_INFO_1 to 6: PSCRIPT, as NT's PSCRIPT5; QuickReport reads it), GetDefaultPrinter, DocumentProperties (the size, the defaults, DM_IN_BUFFER's changes, DM_IN_PROMPT's job properties dialog), DeviceCapabilities (rs2's PostScript driver's forms, bins, resolution), A and W. A printer is a spooler queue, as for printer DCs (print.rs). StartDocPrinter, WritePrinter and EndDocPrinter send raw jobs (PM_Q_RAW) through the queue manager, or to DOC_INFO_1's file; EnumJobs, GetJob and SetJob see and change the queue's jobs, SetPrinter holds, releases and purges it; EnumForms and GetForm give the driver's forms by the spooler's names (AddForm adds the process's own); EnumPorts and EnumPrintProcessors are PMSPL's; printer data is kept for the process; the administration calls (ports, monitors, drivers, providers) are refused (spool2.rs) Delphi's TPrinter finds the printers and prints (BeginDoc, its Canvas, EndDoc: the job is PostScript in C:\SPOOL\OUTPUT). GUI32 checks them |
 
 `ADV32.EXE` (`adv32.c`, MinGW) checks them: `adv32 done: 0 failure(s) in
@@ -1438,6 +1440,30 @@ Attributes and ChildValues, SaveToFile and LoadXMLDocument, the
 encoding, editing, IDOMNodeSelect.selectNode, FormatXMLData,
 EDOMParseError, TXMLNode.TransformNode with an XSLT 1.0 and an IE 5
 stylesheet, and an OleVariant DOM.
+
+### Hyperlinks
+
+W32HLINK.DLL is HLINK.DLL: hyperlink objects (IHlink) and the history of
+places visited (IHlinkBrowseContext). Office makes one for every jump;
+PowerPoint's slide show makes one for each slide it goes to, without a
+target: the link's site then names the target (IHlinkTarget), which is
+told to navigate to the location ("257,2,Things"). Programs ask for the
+functions by number, so exports.extra fixes the ordinals and HLINK cannot
+be one of W32STUB's DLLs.
+
+- The object keeps the target's moniker (W32OLE's file and URL ones), the
+  location, the friendly name, the frame and its parameters. Navigate asks
+  the browse context for a target already open, then binds the moniker,
+  and opens what is no IHlinkTarget with ShellExecute.
+- It saves as [MS-OSHARED]'s Hyperlink Object, version 2, with the target
+  as a string; loading also reads saved URL and file monikers.
+- The browse context's stack forgets what could be gone forward to when
+  the program goes elsewhere; going back and forward move in it.
+- Not here: aggregation, hyperlinks from the clipboard's data, Internet
+  shortcuts (.url files), extension services.
+
+HLINK32.EXE (hlink32.c) checks them: `hlink32 done: 0 failure(s) in 34
+checks`.
 
 ### Out-of-process COM
 
@@ -2023,16 +2049,22 @@ programs load, whatever files land in SYSTEM32.
 
 | Program | State |
 |---------|-------|
-| Word | starts, types; the Office Assistant (Clippit, its balloon, questions) and HTML Help topics work |
-| Excel | starts with Book1. Its windows are CS_OWNDC and it draws with the DCs it got while they were smaller: a window DC's client height follows the window's resizes (gdi::client_resized), else its sheets were drawn 194 pixels low |
-| PowerPoint | starts, with the Assistant's welcome |
+| Word | starts, types, automatic bullets and quotes; the Office Assistant (Clippit, its balloon, questions) and HTML Help topics work |
+| Excel | cells, formulas, save, close, reopen, the Chart Wizard and saved charts. Its windows are CS_OWNDC and it draws with the DCs it got while they were smaller: a window DC's client height follows the window's resizes (gdi::client_resized), else its sheets were drawn 194 pixels low |
+| PowerPoint | slides (title, bullets, outline, notes), save, close, reopen, and the slide show: forwards, back, to its end. The show needs HLINK (see "Hyperlinks") |
 | Access | starts at its startup dialog (needs IE's Version in the registry) |
-| Outlook | stops: "requires Microsoft Outlook Express 4.01 or greater". OE comes with IE 5's setup on the Office CD (F:\IE5\EN\IE5SETUP.EXE, run with `__COMPAT_LAYER=NT4SP5`). Its wizard runs on rs2's property sheets, downloads its cabinets through URLMON and extracts them with CABINET's Extract; the install is in progress |
+| Outlook | runs (Internet Mail Only) after IE 5's setup from the Office CD (F:\IE5\EN\IE5SETUP.EXE, run with `__COMPAT_LAYER=NT4SP5`) has installed Outlook Express: its account wizard, then the main window with the Inbox |
 | FrontPage | starts with a new page in its editor (Page view, views bar, toolbars, status bar). It needed structured storage (its toolbar state, CmdUI.PRF), WH_CBT hooks (MFC subclasses its windows in HCBT_CREATEWND), `__RTDynamicCast` (its editor FPEDITAX.DLL), and FormatMessage's va_list |
 
 Open: with FrontPage running, Word started next stays behind it
 (Word is activated, then loses activation to another window, likely
 the Assistant's).
+
+GetQueueStatus and MsgWaitForMultipleObjects answer only for the kinds
+of messages asked for (PM's WinQueryQueueStatus has them). Word looks for
+QS_SENDMESSAGE before each PeekMessage and does not peek while it is set:
+when any waiting message set it, a key pressed while Word was busy (after
+an automatic bullet, or while the grammar checker loaded) hung it.
 
 Office's first SetCursor comes before any window or WinInitialize:
 PMWIN maps the framebuffer in WinSetPointer, WinShowPointer,

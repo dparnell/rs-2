@@ -85,6 +85,8 @@ unsafe extern "C" {
     pub fn WinCreateWindow(parent: u32, class: *const u8, text: *const u8, style: u32, x: i32, y: i32, cx: i32, cy: i32, owner: u32, behind: u32, id: u32, ctl: *const u8, pres: *const u8) -> u32;
     #[link_name = "PMWIN.915"]
     pub fn WinGetMsg(hab: u32, q: *mut QMsg, h: u32, a: u32, b: u32) -> u32;
+    #[link_name = "PMWIN.825"]
+    pub fn WinQueryQueueStatus(desk: u32) -> u32;
     #[link_name = "PMWIN.918"]
     pub fn WinPeekMsg(hab: u32, q: *mut QMsg, h: u32, a: u32, b: u32, fl: u32) -> u32;
     #[link_name = "PMWIN.912"]

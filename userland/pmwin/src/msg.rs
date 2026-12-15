@@ -828,19 +828,25 @@ pub extern "C" fn WinPeekMsg(_hab: u32, pq: *mut QMsg, filter: u32, first: u32, 
 #[unsafe(no_mangle)]
 pub extern "C" fn WinQueryQueueStatus(_desk: u32) -> u32 {
     const QS_KEY: u32 = 0x0001;
-    const QS_MOUSE: u32 = 0x0006;
+    const QS_MOUSEBUTTON: u32 = 0x0002;
+    const QS_MOUSEMOVE: u32 = 0x0004;
     const QS_TIMER: u32 = 0x0008;
     const QS_PAINT: u32 = 0x0010;
     const QS_POSTMSG: u32 = 0x0020;
-    const QS_SENDMSG: u32 = 0x0040;
+    const QS_SENDMSG: u32 = 0x0400;
+    let q = st().my_queue();
+    if q != 0 {
+        // Timers that are due count, as they do for WinPeekMsg.
+        run_timers(q);
+    }
     let s = st();
-    let q = s.my_queue();
     let Some(queue) = s.queues.get(&q) else { return 0 };
     let mut fs = 0;
     for m in queue.msgs.iter() {
         fs |= match m.msg {
             WM_CHAR => QS_KEY,
-            0x70..=0x7f => QS_MOUSE,
+            0x70 => QS_MOUSEMOVE,
+            0x71..=0x7f => QS_MOUSEBUTTON,
             WM_TIMER => QS_TIMER,
             _ => QS_POSTMSG,
         };

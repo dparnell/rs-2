@@ -1067,6 +1067,8 @@ pub const WIN32_MODULES: &[(&str, &str)] = &[
     ("MSXML3", "W32XML"),
     // SHLWAPI's path and string calls (userland/w32shlw).
     ("SHLWAPI", "W32SHLW"),
+    // Hyperlink objects and browse contexts (userland/w32hlink).
+    ("HLINK", "W32HLINK"),
     // Windows Installer (userland/w32msi).
     ("MSI", "W32MSI"),
     // CABINET's FDI (userland/w32cab).
@@ -1103,7 +1105,6 @@ pub const WIN32_MODULES: &[(&str, &str)] = &[
     ("DBGHELP", STUB_DLL),
     ("MSVFW32", STUB_DLL),
     ("AVIFIL32", STUB_DLL),
-    ("HLINK", STUB_DLL),
     ("ODBC32", STUB_DLL),
     ("MAPI32", STUB_DLL),
     ("DDRAW", STUB_DLL),
