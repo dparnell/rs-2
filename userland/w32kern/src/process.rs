@@ -486,9 +486,19 @@ pub unsafe extern "stdcall" fn CreateProcessA(app: *const u8, cmdline: *const u8
             (Some(f), r)
         })
     };
-    let Some(path) = path else { return fail(err::FILE_NOT_FOUND, FALSE) };
+    let Some(mut path) = path else { return fail(err::FILE_NOT_FOUND, FALSE) };
+    // A batch file is CMD's to run, as on Windows.
+    let up = path.to_ascii_uppercase();
+    let mut rest = rest;
+    if up.ends_with(b".BAT") || up.ends_with(b".CMD") {
+        let Some(cmd) = find_program(b"CMD.EXE") else { return fail(err::FILE_NOT_FOUND, FALSE) };
+        rest = [b" /C \"\"", &path[..], b"\"", &rest[..], b"\""].concat();
+        prog = b"cmd.exe".to_vec();
+        path = cmd;
+    }
+    let is_cmd = path.to_ascii_uppercase().ends_with(b"\\CMD.EXE");
     // OS/2's arguments: the program as typed, NUL, the rest, NUL NUL.
-    let shown = if app.is_null() { prog.clone() } else { unsafe { cstr(app) }.to_vec() };
+    let shown = if app.is_null() || up.ends_with(b".BAT") || up.ends_with(b".CMD") { prog.clone() } else { unsafe { cstr(app) }.to_vec() };
     let mut args = quoted(&shown);
     args.push(0);
     args.extend_from_slice(&rest);
@@ -506,6 +516,11 @@ pub unsafe extern "stdcall" fn CreateProcessA(app: *const u8, cmdline: *const u8
     };
     // STARTF_USESHOWWINDOW: the child's show state (GetStartupInfoA).
     let mut env_b = env_b;
+    // CMD.EXE takes Windows' command language from a Win32 program.
+    if is_cmd {
+        let at = if env_b.len() >= 2 && env_b[0] == 0 { 0 } else { env_b.len() - 1 };
+        env_b.splice(at..at, *b"RS2_WINCMD=1\0");
+    }
     if !si.is_null() && unsafe { *si.add(11) } & 1 != 0 {
         let mut v = SHOW_VAR.to_vec();
         v.push(b'=');

@@ -1,6 +1,6 @@
 //! The registry: REGISTRY.DLL's calls as stdcall, and those it lacks.
 
-use crate::{cstr, err, to_wide, wstr};
+use crate::{cstr, err, wstr};
 
 
 const HKEY_CURRENT_USER: u32 = 0x8000_0001;
@@ -64,16 +64,28 @@ unsafe fn connect(machine_empty: bool, key: u32, out: *mut u32) -> u32 {
     err::SUCCESS
 }
 
+/// A machine name that is this computer: none, "." or its own, with or
+/// without the two backslashes (Oracle's installer reads \\\\RS2's PATH).
+fn this_computer(m: &[u8]) -> bool {
+    let m = m.strip_prefix(b"\\\\").unwrap_or(m);
+    if m.is_empty() || m == b"." || m.eq_ignore_ascii_case(b"localhost") || m == b"127.0.0.1" {
+        return true;
+    }
+    let mut b = [0u8; 64];
+    let mut n = 64u32;
+    unsafe { GetComputerNameA(b.as_mut_ptr(), &mut n) != 0 && m.eq_ignore_ascii_case(&b[..(n as usize).min(64)]) }
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn RegConnectRegistryA(machine: *const u8, key: u32, out: *mut u32) -> u32 {
     let m = unsafe { cstr(machine) };
-    unsafe { connect(m.is_empty() || m == b"." || m == b"\\\\.", key, out) }
+    unsafe { connect(this_computer(m), key, out) }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn RegConnectRegistryW(machine: *const u16, key: u32, out: *mut u32) -> u32 {
     let m = unsafe { wstr(machine) };
-    unsafe { connect(m.is_empty() || m == to_wide(b".") || m == to_wide(b"\\\\."), key, out) }
+    unsafe { connect(this_computer(&crate::from_wide(m)), key, out) }
 }
 
 #[unsafe(no_mangle)]
@@ -295,9 +307,66 @@ fn write_shell_folders() {
     write(HKEY_LOCAL_MACHINE, &COMMON_FOLDERS);
 }
 
+// ---- The system's environment ----
+//
+// Windows keeps the environment of all users in HKLM\...\Session
+// Manager\Environment; installers read its Path and add to it (Oracle's
+// refuses to go on without one). rs2 writes the values from the process'
+// environment the first time a process opens the key, those not there.
+
+const ENVIRONMENT: &[u8] = b"SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment";
+
+unsafe extern "stdcall" {
+    #[link_name = "W32KERN.GetComputerNameA"]
+    fn GetComputerNameA(buf: *mut u8, size: *mut u32) -> i32;
+    #[link_name = "W32KERN.GetEnvironmentVariableA"]
+    fn GetEnvironmentVariableA(name: *const u8, buf: *mut u8, size: u32) -> u32;
+}
+
+fn environment_key(sub: &[u8]) -> bool {
+    let tail = b"\\session manager\\environment";
+    let s = sub.strip_suffix(b"\\").unwrap_or(sub);
+    s.len() > tail.len() && s[s.len() - tail.len()..].eq_ignore_ascii_case(tail)
+}
+
+fn write_environment() {
+    static DONE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+    if DONE.swap(true, core::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    let mut k = 0u32;
+    let name = [ENVIRONMENT, b"\0"].concat();
+    if unsafe { r_RegCreateKeyExA(HKEY_LOCAL_MACHINE, name.as_ptr() as u32, 0, 0, 0, 0xf003f, 0, &mut k as *mut u32 as u32, 0) } != err::SUCCESS {
+        return;
+    }
+    // (value, its variable's value if there is none)
+    let list: [(&[u8], &[u8]); 8] = [
+        (b"Path\0", b""), (b"ComSpec\0", b""), (b"TEMP\0", b""), (b"TMP\0", b""), (b"windir\0", b""),
+        (b"OS\0", b"Windows_NT"), (b"PATHEXT\0", b".COM;.EXE;.BAT;.CMD"), (b"PROCESSOR_ARCHITECTURE\0", b"x86"),
+    ];
+    for (value, default) in list {
+        if unsafe { r_RegQueryValueExA(k, value.as_ptr() as u32, 0, 0, 0, 0) } == err::SUCCESS {
+            continue;
+        }
+        let mut buf = alloc::vec![0u8; 8192];
+        let n = unsafe { GetEnvironmentVariableA(value.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) } as usize;
+        let mut v = if n == 0 || n >= buf.len() { default.to_vec() } else { buf[..n].to_vec() };
+        if v.is_empty() {
+            continue;
+        }
+        v.push(0);
+        // REG_EXPAND_SZ
+        unsafe { r_RegSetValueExA(k, value.as_ptr() as u32, 0, 2, v.as_ptr() as u32, v.len() as u32) };
+    }
+    unsafe { r_RegCloseKey(k) };
+}
+
 fn before_open(sub: &[u8]) {
     if shell_folders_key(sub) {
         write_shell_folders();
+    }
+    if environment_key(sub) {
+        write_environment();
     }
 }
 

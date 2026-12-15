@@ -17,9 +17,12 @@ const NAMES: &[&str] = &[
     "MOVE", "CHCP", "ANSI", "EXTPROC", "KEYS",
 ];
 
-pub fn is_builtin(name: &str) -> bool {
+/// Windows' only (wincmd.rs).
+const WIN_NAMES: &[&str] = &["PUSHD", "POPD", "TITLE", "COLOR"];
+
+pub fn is_builtin(sh: &Shell, name: &str) -> bool {
     let up = name.to_ascii_uppercase();
-    NAMES.contains(&up.as_str()) || (up.len() == 2 && up.ends_with(':'))
+    (sh.win && WIN_NAMES.contains(&up.as_str())) || NAMES.contains(&up.as_str()) || (up.len() == 2 && up.ends_with(':'))
 }
 
 /// Run an internal command; None if `s` is not one.
@@ -35,6 +38,11 @@ pub fn run(sh: &mut Shell, s: &Simple) -> Option<u32> {
             sys_error(15);
         }
         return Some(rc);
+    }
+    if sh.win {
+        if let Some(rc) = crate::wincmd::builtin(sh, &up, &s.args) {
+            return Some(rc);
+        }
     }
     let rc = match up.as_str() {
         "CD" | "CHDIR" => cd(s),
@@ -103,14 +111,7 @@ pub fn run(sh: &mut Shell, s: &Simple) -> Option<u32> {
             0
         }
         "ENDLOCAL" => {
-            if let Some((env, dir)) = sh.locals.pop() {
-                sh.env = env;
-                let c = cstr(&dir);
-                unsafe {
-                    DosSetDefaultDisk((dir.as_bytes()[0] - b'A' + 1) as u32);
-                    DosSetCurrentDir(c.as_ptr());
-                }
-            }
+            end_local(sh);
             0
         }
         "CHCP" => chcp(s),
@@ -122,6 +123,18 @@ pub fn run(sh: &mut Shell, s: &Simple) -> Option<u32> {
         _ => return None,
     };
     Some(rc)
+}
+
+/// ENDLOCAL.
+pub fn end_local(sh: &mut Shell) {
+    if let Some((env, dir)) = sh.locals.pop() {
+        sh.env = env;
+        let c = cstr(&dir);
+        unsafe {
+            DosSetDefaultDisk((dir.as_bytes()[0] - b'A' + 1) as u32);
+            DosSetCurrentDir(c.as_ptr());
+        }
+    }
 }
 
 fn cd(s: &Simple) -> u32 {
