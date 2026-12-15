@@ -424,6 +424,20 @@ impl<D: BlockDevice> Volume<D> {
         Ok(())
     }
 
+    /// After a crash: each dmap's persistent map made equal to its
+    /// working map, which the caller then sets right (repair).
+    pub(crate) fn bmap_pmap_from_wmap(&mut self) -> Result<()> {
+        for d in 0..self.ndmaps() {
+            let pg = dmap_page(d);
+            let mut p = self.bmap_read_page(pg)?;
+            if p[dm::WMAP..dm::PMAP] != p[dm::PMAP..dm::PMAP + 1024] {
+                p.copy_within(dm::WMAP..dm::PMAP, dm::PMAP);
+                self.bmap_write_page(pg, &p)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Is block `b` allocated? (for checks)
     pub(crate) fn block_used(&mut self, b: u64) -> Result<bool> {
         let p = self.bmap_read_page(dmap_page(b >> L2BPERDMAP))?;

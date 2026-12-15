@@ -352,6 +352,150 @@ impl<D: BlockDevice> Volume<D> {
         Ok(())
     }
 
+    /// After log replay: every IAG's working map from its persistent
+    /// one, then the log's decisions (inodes in use or not, extents
+    /// freed), then the summaries, counts and lists rebuilt.
+    pub(crate) fn imap_redo(&mut self, r: &crate::logredo::ImapRedo) -> Result<()> {
+        let count = self.iag_count();
+        let mut iags: Vec<Vec<u8>> = Vec::with_capacity(count as usize);
+        for n in 0..count {
+            let mut p = self.iag_read(n)?;
+            p.copy_within(iag::PMAP..iag::PMAP + 512, iag::WMAP);
+            iags.push(p);
+        }
+        for &(n, e) in &r.freed_exts {
+            if let Some(p) = iags.get_mut(n as usize) {
+                if e < EXTSPERIAG {
+                    let e = e as usize;
+                    Pxd::default().write(p, iag::INOEXT + 8 * e);
+                    wr32(p, iag::WMAP + 4 * e, 0);
+                    wr32(p, iag::PMAP + 4 * e, 0);
+                }
+            }
+        }
+        let nb = (INODE_EXTENT_SIZE >> self.l2bsize) as u32;
+        let mut fresh: Vec<(u32, Pxd)> = Vec::new();
+        for (&ino, &(used, ext)) in &r.inodes {
+            let n = ino >> L2INOSPERIAG;
+            let Some(p) = iags.get_mut(n as usize) else { continue };
+            let e = ((ino >> 5) & (EXTSPERIAG - 1)) as usize;
+            let bit = 0x8000_0000u32 >> (ino & 31);
+            let at = iag::INOEXT + 8 * e;
+            if used {
+                if ext.len != nb || ext.addr == 0 || ext.end() > self.bmap.mapsize {
+                    continue;
+                }
+                if Pxd::read(p, at) != ext {
+                    // An extent the IAG had not been written with yet.
+                    ext.write(p, at);
+                    wr32(p, iag::WMAP + 4 * e, 0);
+                    wr32(p, iag::PMAP + 4 * e, 0);
+                    fresh.push((n * INOSPERIAG + e as u32 * INOSPEREXT, ext));
+                }
+            }
+            for m in [iag::WMAP, iag::PMAP] {
+                let w = rd32(p, m + 4 * e);
+                wr32(p, m + 4 * e, if used { w | bit } else { w & !bit });
+            }
+        }
+        // Inodes of new extents the log did not write: free inodes.
+        for (first, ext) in fresh {
+            let mut buf = self.read_blocks(ext.addr, nb)?;
+            for k in 0..INOSPEREXT as usize {
+                let b = &mut buf[k * DISIZE..(k + 1) * DISIZE];
+                if rd32(b, di::NUMBER) != first + k as u32 || rd32(b, di::FILESET) != FILESYSTEM_I {
+                    b.fill(0);
+                    wr32(b, di::INOSTAMP, self.inostamp);
+                    wr32(b, di::FILESET, FILESYSTEM_I);
+                    wr32(b, di::NUMBER, first + k as u32);
+                    ext.write(b, di::IXPXD);
+                }
+            }
+            self.write_blocks(ext.addr, &buf)?;
+        }
+        // Summaries, counts and lists.
+        for a in 0..MAXAG {
+            for f in [0, 4] {
+                self.set_agctl(a, f, NIL);
+            }
+            self.set_agctl(a, 8, 0);
+            self.set_agctl(a, 12, 0);
+        }
+        let (mut numinos, mut numfree) = (0u32, 0u32);
+        let mut free_iags = Vec::new();
+        for n in (0..count).rev() {
+            let p = &mut iags[n as usize];
+            let (mut nfi, mut nfe) = (0u32, 0u32);
+            let mut first_ext = None;
+            for e in 0..EXTSPERIAG as usize {
+                let x = Pxd::read(p, iag::INOEXT + 8 * e);
+                let w = rd32(p, iag::PMAP + 4 * e);
+                let s = 4 * (e / 32);
+                let bit = 0x8000_0000u32 >> (e % 32);
+                let (ext_set, ino_set) = if x.addr == 0 {
+                    nfe += 1;
+                    (false, true)
+                } else {
+                    first_ext.get_or_insert(x.addr);
+                    nfi += w.count_zeros();
+                    (true, w == u32::MAX)
+                };
+                for (m, on) in [(iag::EXTSMAP, ext_set), (iag::INOSMAP, ino_set)] {
+                    let v = rd32(p, m + s);
+                    wr32(p, m + s, if on { v | bit } else { v & !bit });
+                }
+            }
+            wr32(p, iag::NFREEINOS, nfi);
+            wr32(p, iag::NFREEEXTS, nfe);
+            for f in [iag::INOFREEFWD, iag::INOFREEBACK, iag::EXTFREEFWD, iag::EXTFREEBACK, iag::IAGFREE] {
+                wr32(p, f, NIL);
+            }
+            let Some(addr) = first_ext else {
+                free_iags.push(n);
+                continue;
+            };
+            let ag = self.ag_of(addr);
+            wr64(p, iag::AGSTART, (ag as u64) << self.bmap.agl2size);
+            let inos = (EXTSPERIAG - nfe) * INOSPEREXT;
+            numinos += inos;
+            numfree += nfi;
+            self.add_agctl(ag, 8, inos as i32);
+            self.add_agctl(ag, 12, nfi as i32);
+            // Pushed at the head, in falling order: lists end up rising.
+            if nfi > 0 {
+                let h = self.agctl(ag, 0);
+                wr32(p, iag::INOFREEFWD, h);
+                if h != NIL {
+                    wr32(&mut iags[h as usize], iag::INOFREEBACK, n);
+                }
+                self.set_agctl(ag, 0, n);
+            }
+            let p = &mut iags[n as usize];
+            if nfe > 0 {
+                let h = self.agctl(ag, 4);
+                wr32(p, iag::EXTFREEFWD, h);
+                if h != NIL {
+                    wr32(&mut iags[h as usize], iag::EXTFREEBACK, n);
+                }
+                self.set_agctl(ag, 4, n);
+            }
+        }
+        // The free IAG list, rising.
+        let mut head = NIL;
+        for &n in &free_iags {
+            wr32(&mut iags[n as usize], iag::IAGFREE, head);
+            head = n;
+        }
+        wr32(&mut self.imap.ctl, im::FREEIAG, head);
+        wr32(&mut self.imap.ctl, im::NUMINOS, numinos);
+        wr32(&mut self.imap.ctl, im::NUMFREE, numfree);
+        self.imap.dirty = true;
+        for (n, p) in iags.iter().enumerate() {
+            self.iag_write(n as u32, p)?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn imap_flush(&mut self) -> Result<()> {
         if !self.imap.dirty {
             return Ok(());

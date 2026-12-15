@@ -306,6 +306,75 @@ pub mod logsup {
     pub const END: usize = 32;
     pub const UUID: usize = 36;
     pub const LABEL: usize = 52;
+    /// File systems using the log: OS/2 keeps a 256-bit map here (Linux
+    /// UUIDs of an external log's users).
+    pub const ACTIVE: usize = 68;
+}
+
+/// Log page header and trailer: sequence number, end of the last record
+/// that ends in the page.
+pub mod logpg {
+    pub const H_PAGE: usize = 0;
+    pub const H_EOR: usize = 6;
+    pub const T_PAGE: usize = 4088;
+    pub const T_EOR: usize = 4094;
+    /// Record bytes run from here to `T_PAGE`.
+    pub const DATA_END: usize = 4088;
+}
+
+/// A log record descriptor (`lrd`, LOGRDSIZE bytes), written after the
+/// record's data.
+pub mod lrd {
+    pub const LOGTID: usize = 0;
+    pub const BACKCHAIN: usize = 4;
+    pub const TYPE: usize = 8;
+    /// Bytes of data before the descriptor.
+    pub const LENGTH: usize = 10;
+    pub const AGGREGATE: usize = 12;
+    pub const FILESET: usize = 16;
+    pub const INODE: usize = 20;
+    /// REDOPAGE / NOREDOPAGE: what the page is ([`super::logpt`]).
+    pub const PTYPE: usize = 24;
+    pub const L2LINESIZE: usize = 26;
+    pub const PXD: usize = 28;
+    /// SYNCPT: replay back to this address (0: the record itself).
+    pub const SYNC: usize = 16;
+    /// NOREDOINOEXT.
+    pub const IAGNUM: usize = 20;
+    pub const INOEXT_IDX: usize = 24;
+}
+
+/// Log record types.
+pub mod logrec {
+    pub const COMMIT: u16 = 0x8000;
+    pub const SYNCPT: u16 = 0x4000;
+    pub const MOUNT: u16 = 0x2000;
+    /// After-image of parts of a page.
+    pub const REDOPAGE: u16 = 0x0800;
+    /// The page was freed: older images of it are not replayed.
+    pub const NOREDOPAGE: u16 = 0x0080;
+    /// An inode extent was freed.
+    pub const NOREDOINOEXT: u16 = 0x0040;
+    pub const UPDATEMAP: u16 = 0x0008;
+    /// The file was deleted: older images of its pages are not replayed.
+    pub const NOREDOFILE: u16 = 0x0001;
+}
+
+/// REDOPAGE / NOREDOPAGE page types.
+pub mod logpt {
+    pub const INODE: u16 = 0x0001;
+    pub const XTREE: u16 = 0x0002;
+    pub const DTREE: u16 = 0x0004;
+    /// The tree root inside an inode (lines counted from the root).
+    pub const BTROOT: u16 = 0x0010;
+    pub const EA: u16 = 0x0020;
+    pub const ACL: u16 = 0x0040;
+    pub const DATA: u16 = 0x0080;
+    pub const NEW: u16 = 0x0100;
+    pub const EXTEND: u16 = 0x0200;
+    pub const RELOCATE: u16 = 0x0400;
+    /// The xtree of a directory's index table (root at `di::DIRTABLE`).
+    pub const DIR_XTREE: u16 = 0x0800;
 }
 /// Log states.
 pub const LOGMOUNT: u32 = 0;

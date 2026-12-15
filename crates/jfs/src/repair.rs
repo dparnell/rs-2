@@ -7,9 +7,9 @@
 //! - the block map is rewritten to the blocks something owns;
 //! - block counts, directory parents and link counts are corrected;
 //! - the inode map's free counts are recounted;
-//! - the inline log is reset (marked redone: rs2 cannot replay it, the
-//!   full check takes its place) and the volume marked clean, so a volume
-//!   another system left with its log in use can be written again.
+//! - the inline log, if it is still in use (its replay at mount failed),
+//!   is reset (marked redone: the full check takes its place) and the
+//!   volume marked clean, so it can be written again.
 
 use alloc::format;
 use alloc::string::String;
@@ -189,7 +189,7 @@ impl<D: BlockDevice> Volume<D> {
             self.imap.dirty = true;
         }
         self.flush()?;
-        // The log: nothing in it is replayed; mark it redone.
+        // A log still in use (replay failed): mark it redone.
         let lp = Pxd::read(&self.sb, sb::LOGPXD);
         if self.flags & flag::INLINELOG != 0 && lp.len != 0 {
             let off = (lp.addr << self.l2bsize) + LOGPSIZE as u64;

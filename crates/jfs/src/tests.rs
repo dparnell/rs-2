@@ -36,7 +36,7 @@ impl BlockDevice for Mem {
     }
 }
 
-const NOW: u32 = 1_760_000_000;
+pub(crate) const NOW: u32 = 1_760_000_000;
 
 fn fresh_bs(mb: usize, bs: u32) -> Volume<Mem> {
     let dev = Mem(RefCell::new(std::vec![0u8; mb << 20]));
@@ -52,21 +52,21 @@ fn remount(v: Volume<Mem>) -> Volume<Mem> {
     Volume::mount(v.unmount().unwrap()).unwrap()
 }
 
-fn ok(v: &mut Volume<Mem>) {
+pub(crate) fn ok(v: &mut Volume<Mem>) {
     let r = v.check().unwrap();
     assert!(r.ok(), "{:#?}", r.problems);
 }
 
-struct Lcg(u64);
+pub(crate) struct Lcg(pub u64);
 
 impl Lcg {
-    fn next(&mut self) -> u32 {
+    pub(crate) fn next(&mut self) -> u32 {
         self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
         (self.0 >> 33) as u32
     }
 }
 
-fn pattern(n: usize, seed: u64) -> Vec<u8> {
+pub(crate) fn pattern(n: usize, seed: u64) -> Vec<u8> {
     let mut r = Lcg(seed);
     (0..n).map(|_| r.next() as u8).collect()
 }
@@ -102,7 +102,7 @@ fn files_roundtrip() {
 
 /// Fill a volume with a bit of everything (used by the tests and by
 /// `make_image`, whose output is checked with Linux's jfs_fsck).
-fn populate(v: &mut Volume<Mem>) {
+pub(crate) fn populate(v: &mut Volume<Mem>) {
     let mut e = v.create_file("README.TXT", 0, NOW).unwrap();
     v.write(&mut e, 0, b"Hello from rs2\r\n", NOW).unwrap();
     v.create_file("EMPTY.DAT", 0, NOW).unwrap();
@@ -466,10 +466,20 @@ fn dirty_volume_is_read_only() {
     assert!(!v.is_readonly());
     v.create_file("Y", 0, NOW).unwrap();
     let dev = v.dev;
-    // Another system's log left in use: read-only.
+    // Another system's log left in use: replayed (nothing after its
+    // sync point here), then writable and clean.
     let lp = layout::Pxd::read(&dev.0.borrow()[0x8000..0x8100], layout::sb::LOGPXD);
     let o = (lp.addr * 4096 + 4096) as usize + layout::logsup::STATE;
     dev.0.borrow_mut()[o..o + 4].copy_from_slice(&layout::LOGMOUNT.to_le_bytes());
+    let mut v = Volume::mount(dev).unwrap();
+    assert!(v.replayed().is_some() && !v.is_readonly());
+    assert!(v.lookup("Y").is_ok());
+    ok(&mut v);
+    let dev = v.dev;
+    // Marked dirty (a check is due): read-only.
+    for sbo in [0x8000usize, 0xf000] {
+        dev.0.borrow_mut()[sbo + layout::sb::STATE..sbo + layout::sb::STATE + 4].copy_from_slice(&layout::state::DIRTY.to_le_bytes());
+    }
     let mut v = Volume::mount(dev).unwrap();
     assert!(v.is_readonly());
     assert_eq!(v.create_file("Z", 0, NOW).unwrap_err(), Error::ReadOnly);
@@ -606,8 +616,14 @@ fn repair_sets_maps_counts_and_log_right() {
     let lp = layout::Pxd::read(&dev.0.borrow()[0x8000..0x8100], layout::sb::LOGPXD);
     let o = (lp.addr * 4096 + 4096) as usize + layout::logsup::STATE;
     dev.0.borrow_mut()[o..o + 4].copy_from_slice(&layout::LOGMOUNT.to_le_bytes());
+    // A log that cannot be replayed (its one record of an unknown type):
+    // read-only until the repair.
+    let t = (lp.addr * 4096 + 2 * 4096) as usize + layout::LOGPHDRSIZE + layout::lrd::TYPE;
+    let saved = dev.0.borrow()[t..t + 2].to_vec();
+    dev.0.borrow_mut()[t..t + 2].copy_from_slice(&0x1234u16.to_le_bytes());
+    let image = dev.0.borrow().clone();
     let mut v = Volume::mount(dev).unwrap();
-    assert!(v.is_readonly());
+    assert!(v.is_readonly() && v.replayed().is_none());
     let (before, done) = v.repair(NOW).unwrap();
     assert!(!before.ok());
     assert!(done.log_reset && done.map_blocks > 0);
@@ -621,6 +637,16 @@ fn repair_sets_maps_counts_and_log_right() {
     let mut b = std::vec![0u8; 9000];
     v.read(&r, 0, &mut b).unwrap();
     assert_eq!(b, pattern(9000, 5));
+    // The same with a log that replays (nothing in it after its sync
+    // point): mounting replays it and repairs the rest.
+    let dev = Mem(RefCell::new(image));
+    dev.0.borrow_mut()[t..t + 2].copy_from_slice(&saved);
+    let mut v = Volume::mount(dev).unwrap();
+    assert!(!v.is_readonly());
+    let rp = v.replayed().unwrap().clone();
+    assert_eq!((rp.records, rp.applied), (1, 0));
+    ok(&mut v);
+    assert_eq!(v.lookup("FOUND.000\\FILE0001.CHK").unwrap().ino, e.ino);
 }
 
 /// Every change, and what the name cache answers against the disk.

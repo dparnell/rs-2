@@ -11,9 +11,10 @@
 //! each call, and writes no log records. A volume is marked mounted
 //! (`s_state` 1) at the first change and clean again by
 //! [`Volume::unmount`] / [`Volume::mark_clean`]. A volume whose log was
-//! left in use (another system crashed with transactions in it), or that
-//! is marked dirty, is opened read-only: its log is not replayed; run
-//! CHKDSK on OS/2 or jfs_fsck on Linux first.
+//! left in use (OS/2 or Linux stopped with transactions in it) has its
+//! log replayed when it is mounted (see `logredo.rs`; [`Volume::replayed`]
+//! tells what was done) and is then clean. If that fails, or the volume
+//! is marked dirty, it is opened read-only until CHKDSK /F repairs it.
 //!
 //! Paths are relative to the volume root, components separated by `\` or
 //! `/`. Name characters U+0000-U+00FF stand for code page bytes (see
@@ -45,6 +46,7 @@ mod file;
 mod format;
 mod imap;
 mod inode;
+mod logredo;
 #[allow(dead_code)] // documents the full on-disk layout
 pub mod layout;
 mod name;
@@ -54,6 +56,8 @@ mod xtree;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod redo_tests;
 
 use alloc::collections::BTreeMap;
 use alloc::string::String;
@@ -61,6 +65,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 pub use check::Report;
+pub use logredo::Replay;
 pub use repair::Repairs;
 pub use ea::{fea2_size, Ea};
 pub use format::{format, FormatParams, Geometry, MIN_BYTES};
@@ -193,9 +198,11 @@ pub struct Volume<D: BlockDevice> {
     pub serial: u32,
     /// Volume label (up to 11 characters, code page bytes).
     pub label: String,
-    readonly: bool,
+    pub(crate) readonly: bool,
     /// Superblock marked mounted by us (cleared by mark_clean).
-    marked: bool,
+    pub(crate) marked: bool,
+    /// What replaying the log did at mount.
+    replayed: Option<Replay>,
 }
 
 /// Name components of a path ("." skipped, ".." kept).
@@ -256,8 +263,19 @@ impl<D: BlockDevice> Volume<D> {
             label: String::new(),
             readonly: false,
             marked: false,
+            replayed: None,
         };
+        // A log left in use is replayed first (it may hold the map files'
+        // own pages). If that fails the volume stays read-only.
+        let redo = v.redo_pages().unwrap_or(None);
         v.mount_maps()?;
+        if let Some(r) = redo {
+            if let Ok(rp) = v.redo_finish(r) {
+                v.replayed = Some(rp);
+            }
+            v.cache.clear();
+            v.names.clear();
+        }
         v.readonly = !v.can_write()?;
         v.read_label()?;
         let root = v.read_inode(ROOT_I)?;
@@ -299,6 +317,12 @@ impl<D: BlockDevice> Volume<D> {
             rd32(&self.sb, sb::UUID) ^ rd32(&self.sb, sb::UUID + 4)
         };
         Ok(())
+    }
+
+    /// What replaying the log did when the volume was mounted, if it was
+    /// left in use.
+    pub fn replayed(&self) -> Option<&Replay> {
+        self.replayed.as_ref()
     }
 
     pub fn set_readonly(&mut self, ro: bool) {
