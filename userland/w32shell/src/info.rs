@@ -338,6 +338,7 @@ pub fn icon_index(full: &[Item], open: bool) -> i32 {
     match full.last() {
         None => ICON_DESKTOP,
         Some(Item::Computer) => ICON_COMPUTER,
+        Some(Item::Network) => ICON_NETDRIVE,
         Some(Item::Drive(d)) => match unsafe { GetDriveTypeA([*d, b':', b'\\', 0].as_ptr()) } {
             2 => ICON_FLOPPY,
             4 => ICON_NETDRIVE,

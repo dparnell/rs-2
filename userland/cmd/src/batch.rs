@@ -18,6 +18,12 @@ pub struct Batch {
     pub shift: usize,
     /// Echo state when the batch started (restored at the end).
     pub saved_echo: bool,
+    /// %*: the arguments as given.
+    pub rest: String,
+    /// The batch file.
+    pub path: String,
+    /// The SETLOCALs open when it started.
+    pub locals: usize,
 }
 
 impl Batch {
@@ -57,13 +63,45 @@ pub fn start(sh: &mut Shell, path: &str, args: &str) {
         sys_error(2);
         return;
     };
-    let mut a = alloc::vec![path.to_string()];
-    a.extend(crate::parse::split_words(args));
-    let saved_echo = sh.echo;
     // Running a batch file from a batch file (without CALL) ends the
     // first one.
-    sh.batch.pop();
-    sh.batch.push(Batch { lines, pc: 0, args: a, shift: 0, saved_echo });
+    if sh.win {
+        crate::wincmd::leave(sh);
+        sh.jumped = true;
+    } else {
+        sh.batch.pop();
+    }
+    push_lines(sh, lines, path, args, path);
+}
+
+fn push_lines(sh: &mut Shell, lines: Vec<String>, path: &str, args: &str, name: &str) {
+    let mut a = alloc::vec![name.to_string()];
+    a.extend(if sh.win { crate::wincmd::raw_words(args) } else { crate::parse::split_words(args) });
+    let (saved_echo, locals) = (sh.echo, sh.locals.len());
+    sh.batch.push(Batch { lines, pc: 0, args: a, shift: 0, saved_echo, rest: args.trim().to_string(), path: path.to_string(), locals });
+}
+
+/// CALL's batch file, started as `name`.
+pub fn push(sh: &mut Shell, path: &str, args: &str, name: &str) {
+    match load(path) {
+        Some(lines) => push_lines(sh, lines, path, args, name),
+        None => sys_error(2),
+    }
+}
+
+/// Run the batch files from the `depth`th one in to their end.
+pub fn run_from(sh: &mut Shell, depth: usize) {
+    while sh.exit.is_none() {
+        let Some(line) = next_line_from(sh, depth) else { break };
+        sh.run_line(&line);
+    }
+}
+
+/// A batch file of CMD's own: .CMD, and .BAT for a Win32 program (for
+/// OS/2 that is a DOS one, run in a DOS session).
+pub fn is_batch(sh: &Shell, path: &str) -> bool {
+    let up = path.to_ascii_uppercase();
+    up.ends_with(".CMD") || (sh.win && up.ends_with(".BAT"))
 }
 
 /// Next line of the innermost batch file, echoed if ECHO is on.
@@ -79,6 +117,10 @@ fn next_line_from(sh: &mut Shell, depth: usize) -> Option<String> {
             return None;
         }
         let b = sh.batch.last_mut()?;
+        if b.pc >= b.lines.len() && sh.win {
+            crate::wincmd::leave(sh);
+            continue;
+        }
         if b.pc >= b.lines.len() {
             let done = sh.batch.pop().unwrap();
             if sh.batch.is_empty() {
@@ -86,8 +128,16 @@ fn next_line_from(sh: &mut Shell, depth: usize) -> Option<String> {
             }
             continue;
         }
-        let line = b.lines[b.pc].clone();
+        let mut line = b.lines[b.pc].clone();
         b.pc += 1;
+        while sh.win && b.pc < b.lines.len() && !line.trim_start().starts_with(':') && crate::wincmd::unfinished(&line) {
+            // A label in a block is passed over.
+            if !b.lines[b.pc].trim_start().starts_with(':') {
+                line.push('\n');
+                line.push_str(&b.lines[b.pc]);
+            }
+            b.pc += 1;
+        }
         let t = line.trim();
         if t.is_empty() || t.starts_with(':') {
             continue;
@@ -137,17 +187,11 @@ pub fn call(sh: &mut Shell, s: &Simple) -> u32 {
                 return sh.rc;
             }
             let Some(lines) = load(&p) else { return 2 };
-            let mut a = alloc::vec![p];
-            a.extend(crate::parse::split_words(&rest));
-            let saved_echo = sh.echo;
-            sh.batch.push(Batch { lines, pc: 0, args: a, shift: 0, saved_echo });
+            push_lines(sh, lines, &p, &rest, &p);
             // It runs to its end before CALL returns, as OS/2's CMD does
             // (in FOR or after & the next command waits for it).
             let depth = sh.batch.len();
-            while sh.exit.is_none() {
-                let Some(line) = next_line_from(sh, depth) else { break };
-                sh.run_line(&line);
-            }
+            run_from(sh, depth);
             sh.rc
         }
         _ => {

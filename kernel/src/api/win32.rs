@@ -22,6 +22,8 @@
 //! | 435 | `Rs2W32DebugRaise(PEXCEPTION_RECORD)`: a debugger's first chance at a software exception (RaiseException, OutputDebugString), as Windows gives it one: 1 if the debugger handled it (the caller goes on after the raise), 0 if not or there is no debugger |
 //! | 436 | `Rs2W32ProcessMemory(ULONG pid, ULONG addr, PVOID pBuf, ULONG cb, ULONG fWrite, PULONG pcbDone)`: read (or write, `fWrite` 1) another process's memory, as Read/WriteProcessMemory: what its pages allow it to read (or to be written as a debugger writes, whatever their protection), up to the first page that is not there; 0, ERROR_PARTIAL_COPY (299) or ERROR_INVALID_PROCID |
 //! | 437 | `Rs2W32QueryMemEx(ULONG pid, ULONG addr, PULONG pcb, PULONG pFlag)`: DosQueryMem on another process's memory (VirtualQueryEx) |
+//! | 438 | `Rs2W32ModuleExports(ULONG hmte, PSZ pszPrefix, PBYTE pBuf, ULONG cb)`: the named exports of a module whose names start with the prefix (left out of them): for each the address (ULONG), the ordinal (USHORT), the name's length (BYTE) and the name; nothing is written when they take more than `cb` bytes. Returns the bytes they take |
+//! | 439 | `Rs2W32PeekPipe(HFILE hf, PVOID pBuf, ULONG cb, PULONG pcbRead, PULONG pcbAvail)`: PeekNamedPipe, for anonymous pipes too (npipe.rs): ERROR_BROKEN_PIPE when all is read and the other end is closed, ERROR_BAD_PIPE for a file |
 
 use alloc::sync::Arc;
 use alloc::vec::Vec;
@@ -381,6 +383,29 @@ pub fn query_modules(c: &mut Ctx) -> u32 {
         c.write_u32(buf + i as u32 * 8 + 4, m.hmte as u32);
     }
     ms.len() as u32
+}
+
+/// Rs2W32ModuleExports(hmte, pszPrefix, pBuf, cb)
+pub fn module_exports(c: &mut Ctx) -> u32 {
+    let (h, pfx, buf, cb) = (c.arg(0), c.arg(1), c.arg(2), c.arg(3));
+    let Some(m) = crate::loader::by_handle(h as u16) else { return 0 };
+    let prefix = if pfx == 0 { alloc::string::String::new() } else { c.read_str(pfx, 256).unwrap_or_default() };
+    let mut out: Vec<u8> = Vec::new();
+    for (name, &ord) in m.names.range(prefix.clone()..) {
+        let Some(rest) = name.strip_prefix(prefix.as_str()) else { break };
+        let Ok(t) = m.resolve_ordinal(ord as u32, 0) else { continue };
+        if t.is16 || rest.is_empty() || rest.len() > 255 {
+            continue;
+        }
+        out.extend_from_slice(&t.flat.to_le_bytes());
+        out.extend_from_slice(&ord.to_le_bytes());
+        out.push(rest.len() as u8);
+        out.extend_from_slice(rest.as_bytes());
+    }
+    if out.len() <= cb as usize && !c.write(buf, &out) {
+        return 0;
+    }
+    out.len() as u32
 }
 
 /// Rs2W32AllocAt(addr, cb, fl)

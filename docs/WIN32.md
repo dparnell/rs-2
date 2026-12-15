@@ -480,6 +480,9 @@ told otherwise); `cargo xtask build` puts them on drive C: as
   OLEAUT32 (with type libraries and out-of-process COM,
   `com/adv32com.c`: `ADV32 comserver` is its local server), and the
   polite stubs. See "Stage 3 as built" and "Out-of-process COM".
+- `ODBC32.EXE` (`odbc32.c`): the ODBC driver manager's checks, against
+  three builds of a test driver (`odbcdrv.c`); `ODBCAD32.EXE` is the data
+  source administrator. See "ODBC".
 - `KEYLOG32.EXE` (`keylog32.c`): an edit control that logs the keyboard
   messages it and its window get, with the edit's text and selection,
   to the kernel log (accelerators Ctrl+F12 and Ctrl+B). Drive it with
@@ -1014,7 +1017,7 @@ Explorer-style hook flags, CHOOSEFONT, PRINTDLG, ...), on the core.
 | SHELL32 | W32SHELL | ShellExecute(Ex) (rs2's associations, WPS's), SHGetFolderPath and SHGetSpecialFolderLocation (rs2's folders), SHBrowseForFolder, drag and drop of files (DragQueryFile, from PM's DM_DROP), Shell_NotifyIcon refused or a tray of rs2's own | WPS and PMSHAPI |
 | CABINET | W32CAB | FDI: FDICreate, FDIIsCabinet, FDICopy, FDIDestroy (ordinals 20-23), through the caller's own memory and file functions; Extract and DeleteExtractedFiles (the SESSION interface ADVPACK's ExtractFiles uses: list a cabinet's files, write them under Destination, a FilterList honoured) and DllGetVersion (5.0.2147: ADVPACK takes Extract from CABINET only with a build above 0); FCI (making cabinets) is W32STUB's (done; ADV32 tests them) | crates/cab |
 | SHLWAPI | W32SHLW | the path calls (PathAppend, PathCombine, PathCanonicalize, PathFileExists, PathRemoveFileSpec, ...), some string ones (StrCmpI, StrStrI, StrDup, ...) and the registry helpers (SHDeleteKey, SH(Reg)GetValue, SHSetValue), A and W (done; the rest W32STUB's; SHLW32 tests them) | W32ADV, W32KERN |
-| WINMM | W32MM | waveOut, midiOut, PlaySound, the mixer calls, MCI, timeGetTime and the multimedia timers, joystick refused | rs2's MMPM (docs/MMPM.md), as WIN16's MMSYSTEM will be |
+| WINMM | W32MM (the timers so far, in W32KERN) | waveOut, midiOut, PlaySound, the mixer calls, MCI, timeGetTime and the multimedia timers, joystick refused | rs2's MMPM (docs/MMPM.md), as WIN16's MMSYSTEM will be |
 | WSOCK32, WS2_32 | W32SOCK | Berkeley sockets with Windows' names and errors, WSAStartup, WSAAsyncSelect (window messages), WSAEventSelect, getaddrinfo (done, see "Winsock") | rs2's TCP/IP sockets (docs/NETWORK.md) |
 | OLE32, OLEAUT32 | W32OLE | CoInitialize, CoCreateInstance for in-process and local servers from the registry, the IMalloc allocator, BSTRs and VARIANTs, type libraries and IDispatch over them, out-of-process COM (done, see "Out-of-process COM") | |
 | VERSION | W32VER | GetFileVersionInfo, VerQueryValue | WIN16's VER code |
@@ -1023,6 +1026,7 @@ Explorer-style hook flags, CHOOSEFONT, PRINTDLG, ...), on the core.
 | MSXML, MSXML2, MSXML3 | W32XML | the XML DOM and XMLHTTP as an in-process COM server (done, see "MSXML") | |
 | MSI | W32MSI | Windows Installer: the database API, installing packages (MsiInstallProduct, MSIEXEC.EXE), custom actions, the installer's dialogs (see "Windows Installer") | crates/msi, crates/cab |
 | HLINK | W32HLINK | hyperlink objects and browse contexts (done, see "Hyperlinks") | |
+| ODBC32, ODBCCP32 | W32ODBC, W32ODBCP | the ODBC driver manager and installer (done, see "ODBC") | |
 | IMM32, MSIMG32, others | | stubs as programs need them | |
 
 Programs that only check for a DLL or a function get a stub that fails
@@ -1046,6 +1050,7 @@ import.
 | RICHED32, RICHED20 (W32RICH) | the rich edit control, 1.0 and 2.0, see "Rich edit" below |
 | MSXML 3 (W32XML) | the DOM, XPath, XSLT, late binding, XMLHTTP, see "MSXML" below |
 | HLINK (W32HLINK) | hyperlink objects and browse contexts, see "Hyperlinks" below |
+| ODBC32, ODBCCP32 (W32ODBC, W32ODBCP) | the driver manager, data sources and drivers in the registry, the administrator, see "ODBC" below |
 | WINSPOOL (in W32USER, spool.rs) | the printers as programs find them: EnumPrinters (levels 1, 2, 4, 5; PRINTER_ENUM_DEFAULT), OpenPrinter, ClosePrinter, GetPrinter, GetPrinterDriver (DRIVER_INFO_1 to 6: PSCRIPT, as NT's PSCRIPT5; QuickReport reads it), GetDefaultPrinter, DocumentProperties (the size, the defaults, DM_IN_BUFFER's changes, DM_IN_PROMPT's job properties dialog), DeviceCapabilities (rs2's PostScript driver's forms, bins, resolution), A and W. A printer is a spooler queue, as for printer DCs (print.rs). StartDocPrinter, WritePrinter and EndDocPrinter send raw jobs (PM_Q_RAW) through the queue manager, or to DOC_INFO_1's file; EnumJobs, GetJob and SetJob see and change the queue's jobs, SetPrinter holds, releases and purges it; EnumForms and GetForm give the driver's forms by the spooler's names (AddForm adds the process's own); EnumPorts and EnumPrintProcessors are PMSPL's; printer data is kept for the process; the administration calls (ports, monitors, drivers, providers) are refused (spool2.rs) Delphi's TPrinter finds the printers and prints (BeginDoc, its Canvas, EndDoc: the job is PostScript in C:\SPOOL\OUTPUT). GUI32 checks them |
 
 `ADV32.EXE` (`adv32.c`, MinGW) checks them: `adv32 done: 0 failure(s) in
@@ -1464,6 +1469,56 @@ be one of W32STUB's DLLs.
 
 HLINK32.EXE (hlink32.c) checks them: `hlink32 done: 0 failure(s) in 34
 checks`.
+
+### ODBC
+
+W32ODBC.DLL is ODBC32.DLL, the driver manager; W32ODBCP.DLL is
+ODBCCP32.DLL, the installer and the administrator's dialogs. They know
+no database: a data source names a driver, a Win32 DLL that the
+database's maker supplies.
+
+- Data sources and drivers are where Windows has them:
+  `Software\ODBC\ODBC.INI` (HKCU the user's, HKLM the system's) and
+  HKLM's `Software\ODBC\ODBCINST.INI`. File data sources (FILEDSN,
+  SAVEFILE) are text files.
+- SQLConnect, SQLDriverConnect and SQLBrowseConnect load the driver and
+  make its handles; every later call goes to it with the driver's own
+  handle. The program's handles are checked against a table, so a wrong
+  or freed one gives SQL_INVALID_HANDLE. Attributes set before connecting
+  are given to the driver when it connects.
+- A driver is called by its W functions if it exports SQLConnectW or the
+  like, and text is converted each way, so ANSI programs work with
+  Unicode drivers and the other way round. The ANSI code page is the
+  process's OS/2 one (437, 850), as everywhere in this layer.
+- ODBC 2 and 3: an old program's calls (SQLAllocEnv, SQLTransact,
+  SQLSetConnectOption, SQLExtendedFetch...) reach a new driver as the
+  new ones, a new program's an old driver as the old ones; date and time
+  types and SQLSTATEs (S1010, HY010) are those of the program's version.
+- SQLGetDiagRec and SQLGetDiagField give the driver's records with its
+  native errors; the manager's own start with
+  `[rs2][ODBC Driver Manager]`. It checks the order of calls itself
+  (HY010, 24000, 08003, IM001, IM002, IM003...).
+- Programs import by number as well: a function's ordinal is its old API
+  number, the W one's 100 more, the A one's 200 more (exports.extra).
+  ODBCCP32's are not checked against a Windows one.
+- SQLConfigDataSource calls ConfigDSN in the driver's setup DLL, always
+  with an attribute list: Oracle's reads it without looking for NULL.
+- `SET W32ODBC=1` logs every call and what it gave to the kernel log.
+- Not here: connection pooling (the attributes are accepted), the cursor
+  library (SQL_CUR_USE_ODBC gives the driver's cursors), the trace file,
+  translators' work on data, and SQL_C_WCHAR data from a driver that does
+  not know it.
+
+ODBC32.EXE installs the test driver as an ODBC 3 Unicode, an ODBC 3 ANSI
+and an ODBC 2 driver, makes data sources, and runs the same checks through
+each as a program of either version: `odbc32 done: 0 failure(s) in 688
+checks`. It ends by removing them. `ODBC32 LIST` shows the drivers and
+data sources, `ODBC32 CONNECT "DSN=..."` connects and prints the
+diagnostics. ODBCAD32.EXE adds, configures and removes data sources.
+
+Tried with real programs: Oracle's driver ("Oracle 11.2 client"), and the
+BDE ("Delphi 7"), an ODBC 2 program, reading the ODBC 3 test driver's rows
+in a TQuery.
 
 ### Out-of-process COM
 
@@ -2071,6 +2126,52 @@ PMWIN maps the framebuffer in WinSetPointer, WinShowPointer,
 WinGetPS, WinGetClipPS and WinGetScreenPS as well, else drawing the
 pointer faulted in a process that had not mapped it.
 
+### Oracle 11.2 client
+
+The 32-bit Windows client (win32_11gR2_client.zip, 11.2.0.1.0) installs
+with its own installer, Administrator type, and reports success; SQL*Plus
+and TNSPING run from the installed system after a restart. Checked against
+a real 11.2 database over TCP: SQL*Plus logs in with a user name and
+password, and numbers, dates, intervals, a CLOB, DESCRIBE, a 3,000 row
+fetch, PL/SQL with DBMS_OUTPUT and a server error (ORA-00942) come back
+right. Accented letters show as code page 1252 bytes in the OS/2 page
+("é" as "Ú" in 850), as SQL*Plus does in a Windows console unless
+NLS_LANG names the console's page.
+
+The installer runs on its own Java 1.5, starts a service on this computer
+for its checks and runs batch files. What it needed:
+
+- The loader binds a Win32 import to the DLL of that name **the process
+  itself** uses (`find_in_process`), else looks for one as Windows does.
+  It took any process's: the installed Java's ZIP.DLL got the JVM.DLL of
+  the installer's Java, which was running, and crashed in it.
+- CMD.EXE has Windows' command language (userland/cmd/src/wincmd.rs) when
+  a Win32 program starts it: W32KERN's CreateProcess sets RS2_WINCMD in
+  its environment, and runs .BAT and .CMD files through it. Blocks, ELSE,
+  IF DEFINED and EQU..GEQ, CALL :LABEL, GOTO :EOF, EXIT /B, %*, %~dp0,
+  %VAR:a=b%, %VAR:~n,m%, FOR /L and /D, PUSHD. Not: FOR /F and /R, SET /A
+  and /P, !VAR!. For OS/2 programs CMD and .BAT files are as before.
+- VirtualQuery reads a PE image's headers through the kernel (RS2API
+  436): another thread may free the block meanwhile.
+- PeekNamedPipe on anonymous pipes (RS2API 439), RemoveDirectory's
+  ERROR_DIR_NOT_EMPTY, volume names, the administrative shares
+  (\\HOST\D$), IPHLPAPI's tables, APCs, HKLM's Session
+  Manager\Environment.
+
+Its check of the PATH variable fails ("n/a"): tick Ignore All. The fault
+is the installer's: it puts its service's path in quotes, reads it back
+with them and looks for the folder \\HOST\"D$\....
+
+ODBC: its installer registers the driver (SQORA32.DLL) with ODBCINST.INI,
+and it loads under rs2's driver manager ("ODBC"): connecting to an address
+without a listener gives `HY000 12541 [Oracle][ODBC][Ora]ORA-12541:
+TNS:no listener` from SQLGetDiagRec, by a connection string and by a data
+source made in its own setup dialog. A login to a real database through
+ODBC has not been tried. The client's `bin` must be in the PATH of the
+program (the installer sets HKLM's Environment, which programs started by
+OS/2 ones do not get): without it the setup DLL finds no ORACLIENT11.DLL
+and crashes. The tabs' pages in its setup dialog stay empty.
+
 ### Polite stubs
 
 W32STUB.DLL exports a stub for each of 11,576 functions of the Windows
@@ -2391,9 +2492,9 @@ The database components work (test projects in `work/d7/TEST`):
 - The BDE (the CD's BDE files in `E:\BDE`, its registry keys in
   BDE.REG): a TTable on the Paradox `biolife.db` (with its pictures) and
   a TQuery's SQL on `customer.db` (`bdetest.dpr`). For it: LockFile/
-  LockFileEx (over DosSetFileLocksL), and LoadLibrary("ODBC32") fails as
-  on a Windows without ODBC (the BDE probes it; given the stubs it went on
-  to drive ODBC and corrupted its registers).
+  LockFileEx (over DosSetFileLocksL). The BDE loads ODBC32 if it is there
+  and lists ODBC's drivers as its own; a TQuery on an ODBC data source
+  works (with stubs for ODBC32 it corrupted its registers).
 - InterBase Express (IBX) on Firebird 1.5.6 (the Win32 zip kit unpacked
   at `E:\FB`, `fbclient.dll` copied to `gds32.dll`, `fbserver -a`
   started by FB.CMD): a TIBDatabase over TCP to `localhost`, a

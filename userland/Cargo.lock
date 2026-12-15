@@ -1165,6 +1165,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "w32odbc-dll"
+version = "0.1.0"
+dependencies = [
+ "os2",
+]
+
+[[package]]
+name = "w32odbcp-dll"
+version = "0.1.0"
+dependencies = [
+ "os2",
+]
+
+[[package]]
 name = "w32ole-dll"
 version = "0.1.0"
 dependencies = [

@@ -19,7 +19,16 @@ pub struct Shell {
     pub exit: Option<u32>,
     /// SETLOCAL saves: environment, drive, directory.
     pub locals: Vec<(Vec<(String, String)>, String)>,
+    /// Started by a Win32 program: Windows' command language (wincmd.rs).
+    pub win: bool,
+    /// (Windows) a GOTO or EXIT /B has left the line being run.
+    pub jumped: bool,
+    /// (Windows) PUSHD's directories.
+    pub dirs: Vec<String>,
 }
+
+/// Set by W32KERN in the environment of a CMD.EXE a Win32 program starts.
+const WINCMD: &str = "RS2_WINCMD";
 
 /// BEGINLIBPATH, ENDLIBPATH, LIBPATHSTRICT: DosSetExtLIBPATH's flag.
 pub fn ext_libpath(name: &str) -> Option<u32> {
@@ -68,6 +77,11 @@ impl Shell {
             b.push(b'=');
             b.extend_from_slice(&os2::text_bytes(v));
             b.push(0);
+        }
+        // For a CMD.EXE the batch file starts.
+        if self.win {
+            b.extend_from_slice(WINCMD.as_bytes());
+            b.extend_from_slice(b"=1\0");
         }
         b.push(0);
         b
@@ -165,6 +179,9 @@ impl Shell {
 
     /// Run one input line.
     pub fn run_line(&mut self, line: &str) {
+        if self.win {
+            return crate::wincmd::run(self, line);
+        }
         // "@" in front of a command only suppresses its echo.
         let line = line.trim_start().strip_prefix('@').unwrap_or(line);
         let line = self.expand(line);
@@ -189,7 +206,7 @@ impl Shell {
 }
 
 pub fn run(s: &os2::Startup) -> u32 {
-    let mut sh = Shell { env: Vec::new(), rc: 0, echo: true, batch: Vec::new(), exit: None, locals: Vec::new() };
+    let mut sh = Shell { env: Vec::new(), rc: 0, echo: true, batch: Vec::new(), exit: None, locals: Vec::new(), win: false, jumped: false, dirs: Vec::new() };
     // Inherit the environment.
     unsafe {
         let mut p = s.env;
@@ -204,8 +221,14 @@ pub fn run(s: &os2::Startup) -> u32 {
             }
         }
     }
+    let n = sh.env.len();
+    sh.env.retain(|(k, _)| k != WINCMD);
+    sh.win = sh.env.len() != n;
     let args: String = s.args().iter().map(|&b| b as char).collect();
     let args = args.trim();
+    let windows = if sh.win { crate::wincmd::command_line(args) } else { None };
+    let given = windows.map(|(c, t)| alloc::format!("/{c}{t}").replacen("/R", "/C", 1));
+    let args = given.as_deref().unwrap_or(args);
     let up = args.to_ascii_uppercase();
     if let Some(rest) = up.strip_prefix("/C").map(|_| &args[2..]) {
         sh.run_line(rest.trim());

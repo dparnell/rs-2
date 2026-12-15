@@ -77,6 +77,20 @@ fn apply(redirs: &[Redir]) -> Result<Saved, u32> {
     Ok(saved)
 }
 
+/// Run `f` with the standard handles redirected (a block's).
+pub fn redirected(sh: &mut Shell, redirs: &[Redir], f: impl FnOnce(&mut Shell)) {
+    match apply(redirs) {
+        Ok(saved) => {
+            f(sh);
+            saved.restore();
+        }
+        Err(rc) => {
+            sys_error(rc);
+            sh.rc = 1;
+        }
+    }
+}
+
 pub fn run_pipeline(sh: &mut Shell, p: &Pipeline) {
     if p.stages.len() == 1 {
         run_simple(sh, &p.stages[0], false);
@@ -106,7 +120,7 @@ pub fn run_pipeline(sh: &mut Shell, p: &Pipeline) {
         if i < n - 1 {
             st.redirs.insert(0, Redir { handle: 1, target: Target::Handle(pipes[i].1) });
         }
-        if crate::builtin::is_builtin(&st.name) {
+        if crate::builtin::is_builtin(sh, &st.name) {
             internal.push(st);
         } else if let Some(pid) = run_simple(sh, &st, true) {
             children.push(pid);
@@ -155,7 +169,13 @@ pub fn run_simple(sh: &mut Shell, s: &Simple, async_: bool) -> Option<u32> {
             sh.rc = rc;
         }
     } else {
-        match run_program(sh, &s.name, &s.args, async_) {
+        // C:\\BIN/PROG.EXE is a path; C:\\BIN\\PROG/Q a program and a switch.
+        let (mut name, mut args) = (s.name.clone(), s.args.clone());
+        if let Some(i) = name.find('/').filter(|_| find_program(sh, &name).is_none()) {
+            args = if args.is_empty() { name[i..].to_string() } else { alloc::format!("{} {args}", &name[i..]) };
+            name.truncate(i);
+        }
+        match run_program(sh, &name, &args, async_) {
             Ok(Some(p)) => pid = Some(p),
             Ok(None) => {}
             Err(rc) => {
@@ -170,7 +190,13 @@ pub fn run_simple(sh: &mut Shell, s: &Simple, async_: bool) -> Option<u32> {
 /// Locate a program: an explicit path, else the current directory and
 /// the PATH, trying .COM, .EXE, .CMD and .BAT.
 pub fn find_program(sh: &Shell, name: &str) -> Option<String> {
-    let exts: &[&str] = if name.contains('.') && !name.ends_with('.') { &[""] } else { &[".COM", ".EXE", ".CMD", ".BAT"] };
+    // (a dot in a directory's name is no extension: \11.2.0\BIN\JAVA)
+    let file = name.rsplit(['\\', '/', ':']).next().unwrap_or(name);
+    let exts: &[&str] = match file.contains('.') && !file.ends_with('.') {
+        true if sh.win => &["", ".COM", ".EXE", ".BAT", ".CMD"],
+        true => &[""],
+        false => &[".COM", ".EXE", ".CMD", ".BAT"],
+    };
     let try_dir = |dir: &str| -> Option<String> {
         for e in exts {
             let cand = if dir.is_empty() { alloc::format!("{name}{e}") } else { alloc::format!("{}\\{name}{e}", dir.trim_end_matches('\\')) };
@@ -202,7 +228,7 @@ fn run_program(sh: &mut Shell, name: &str, args: &str, async_: bool) -> Result<O
         sys_msg_err(1041, &[name], &alloc::format!("{name} is not a command, program or batch file."));
         return Err(1041);
     };
-    if path.to_ascii_uppercase().ends_with(".CMD") {
+    if crate::batch::is_batch(sh, &path) {
         if !crate::rexx::run(sh, &path, args) {
             crate::batch::start(sh, &path, args);
         }

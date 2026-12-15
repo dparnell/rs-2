@@ -13,6 +13,7 @@ mod parse;
 mod rexx;
 mod shell;
 mod util;
+mod wincmd;
 
 os2::entry!(main);
 

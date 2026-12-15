@@ -113,4 +113,16 @@ unsafe extern "stdcall" {
     pub fn OutputDebugStringA(s: *const u8);
     #[link_name = "W32KERN.GetLocalTime"]
     pub fn GetLocalTime(st: *mut u16);
+    #[link_name = "W32KERN.GetLogicalDrives"]
+    pub fn GetLogicalDrives() -> u32;
+    #[link_name = "W32KERN.CompareStringA"]
+    pub fn CompareStringA(lcid: u32, flags: u32, a: u32, na: i32, b: u32, nb: i32) -> i32;
+    #[link_name = "W32KERN.CompareStringW"]
+    pub fn CompareStringW(lcid: u32, flags: u32, a: u32, na: i32, b: u32, nb: i32) -> i32;
+    #[link_name = "W32KERN.LCMapStringA"]
+    pub fn LCMapStringA(lcid: u32, flags: u32, s: u32, n: i32, d: u32, size: i32) -> i32;
+    #[link_name = "W32KERN.LCMapStringW"]
+    pub fn LCMapStringW(lcid: u32, flags: u32, s: u32, n: i32, d: u32, size: i32) -> i32;
+    #[link_name = "W32KERN.GetStringTypeW"]
+    pub fn GetStringTypeW(ty: u32, s: u32, n: i32, out: u32) -> i32;
 }

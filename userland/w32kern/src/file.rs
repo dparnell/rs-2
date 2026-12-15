@@ -43,11 +43,42 @@ pub fn os2_path(p: &[u8]) -> Vec<u8> {
     if let Some(n) = crate::ipc::pipe_name(p) {
         return n;
     }
+    if let Some(l) = admin_share(p) {
+        return os2_path(&l);
+    }
+    if let Some((d, rest)) = crate::extra::volume_drive(p) {
+        let mut l = alloc::vec![d, b':'];
+        l.extend_from_slice(rest);
+        return os2_path(&l);
+    }
     let mut v: Vec<u8> = p.iter().map(|&c| if c == b'/' { b'\\' } else { c }).collect();
     while v.len() > 1 && v.ends_with(b"\\") && !(v.len() == 3 && v[1] == b':') {
         v.pop();
     }
     etc_alias(crate::shortname::expand(v))
+}
+
+/// The local path of one of this computer's administrative shares, which
+/// Windows always has: \\HOST\D$\DIR is D:\DIR and \\HOST\ADMIN$ the
+/// Windows directory (Oracle's installer copies its checks there).
+fn admin_share(p: &[u8]) -> Option<Vec<u8>> {
+    let s: Vec<u8> = p.iter().map(|&c| if c == b'/' { b'\\' } else { c }).collect();
+    let rest = s.strip_prefix(b"\\\\")?;
+    let i = rest.iter().position(|&c| c == b'\\')?;
+    let (host, tail) = (&rest[..i], &rest[i + 1..]);
+    let n = tail.iter().position(|&c| c == b'\\').unwrap_or(tail.len());
+    let (share, dir) = (&tail[..n], &tail[n..]);
+    let mut root = match share {
+        [d, b'$'] if d.is_ascii_alphabetic() => alloc::vec![d.to_ascii_uppercase(), b':'],
+        s if s.eq_ignore_ascii_case(b"ADMIN$") => crate::misc::windows_dir(),
+        _ => return None,
+    };
+    let me = crate::process::env_get(b"HOSTNAME").unwrap_or_else(|| b"RS2".to_vec());
+    if !host.eq_ignore_ascii_case(&me) && !host.eq_ignore_ascii_case(b"localhost") && host != b"127.0.0.1" {
+        return None;
+    }
+    root.extend_from_slice(if dir.is_empty() && root.len() == 2 { b"\\" } else { dir });
+    Some(root)
 }
 
 /// Windows' TCP/IP files (services, hosts, protocol, networks) are in
@@ -93,9 +124,10 @@ pub fn file_trace() -> bool {
     if v != 2 {
         return v == 1;
     }
-    let mut b = [0u8; 4];
-    let n = unsafe { crate::process::GetEnvironmentVariableA(b"W32FILE\0".as_ptr(), b.as_mut_ptr(), 4) };
-    let on = n != 0 && b[0] != b'0';
+    // (Not GetEnvironmentVariableA: it sets the last error, which the
+    // traced call has just set.)
+    let mut p: *const u8 = core::ptr::null();
+    let on = unsafe { os2::DosScanEnv(b"W32FILE\0".as_ptr(), &mut p) } == 0 && !p.is_null() && unsafe { *p } != b'0';
     ON.store(on as u8, core::sync::atomic::Ordering::Relaxed);
     on
 }
@@ -148,6 +180,12 @@ pub unsafe extern "stdcall" fn CreateFileA(name: *const u8, access: u32, share: 
     let path = z(&os2_path(n));
     let (mut hf, mut action) = (0u32, 0u32);
     let rc = unsafe { os2::DosOpen(path.as_ptr(), &mut hf, &mut action, 0, attr, open_flags, mode, core::ptr::null_mut()) };
+    // A directory opens with FILE_FLAG_BACKUP_SEMANTICS (for its times and
+    // attributes); OS/2 has no handles of directories.
+    if rc != 0 && flags & 0x0200_0000 != 0 && matches!(disposition, OPEN_EXISTING | OPEN_ALWAYS) && path_status(n).is_ok_and(|b| u32_at(&b, 20) & FILE_ATTRIBUTE_DIRECTORY != 0) {
+        set_error(0);
+        return handles::add(Obj::Dir(alloc::sync::Arc::new(full_path(&path[..path.len() - 1]))));
+    }
     if rc != 0 {
         let e = match (rc, disposition) {
             (ERROR_OPEN_FAILED, CREATE_NEW) => err::FILE_EXISTS,
@@ -208,6 +246,37 @@ pub unsafe extern "stdcall" fn WriteFile(h: u32, buf: *const u8, n: u32, written
     }
     unsafe { overlapped_done(ov, rc, done) };
     if rc != 0 { fail(win_error(rc), FALSE) } else { TRUE }
+}
+
+/// ReadFileEx and WriteFileEx: the transfer is done now, the completion
+/// routine called in the thread's next alertable wait. Their OVERLAPPED's
+/// hEvent is the program's own.
+unsafe fn with_completion(ov: *mut u32, done: u32, f: impl FnOnce(*mut u32) -> i32) -> i32 {
+    if ov.is_null() {
+        return fail(err::INVALID_PARAMETER, FALSE);
+    }
+    let mut n = 0;
+    unsafe {
+        let ev = ov.add(4).replace(0);
+        let r = f(&mut n);
+        ov.add(4).write(ev);
+        if r == FALSE {
+            return r;
+        }
+    }
+    crate::sync::queue_completion(done, 0, n, ov as u32);
+    crate::set_error(0);
+    TRUE
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn ReadFileEx(h: u32, buf: *mut u8, n: u32, ov: *mut u32, done: u32) -> i32 {
+    unsafe { with_completion(ov, done, |got| ReadFile(h, buf, n, got, ov as u32)) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn WriteFileEx(h: u32, buf: *const u8, n: u32, ov: *mut u32, done: u32) -> i32 {
+    unsafe { with_completion(ov, done, |got| WriteFile(h, buf, n, got, ov as u32)) }
 }
 
 unsafe extern "C" {
@@ -392,10 +461,18 @@ pub extern "stdcall" fn SetEndOfFile(h: u32) -> i32 {
     if rc != 0 { fail(win_error(rc), FALSE) } else { TRUE }
 }
 
+/// The level 1 information (DosQueryFileInfo's) of a file's or a
+/// directory's handle.
+fn handle_status(h: u32) -> Option<[u8; 24]> {
+    match handles::get(h)? {
+        Obj::Dir(p) => path_status(&p).ok(),
+        _ => file_status(handles::file(h)?),
+    }
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn GetFileTime(h: u32, created: *mut u32, accessed: *mut u32, written: *mut u32) -> i32 {
-    let Some(hf) = handles::file(h) else { return fail(err::INVALID_HANDLE, FALSE) };
-    let Some(b) = file_status(hf) else { return fail(err::INVALID_HANDLE, FALSE) };
+    let Some(b) = handle_status(h) else { return fail(err::INVALID_HANDLE, FALSE) };
     unsafe {
         put_ft(created, ft_from_os2(u16_at(&b, 0), u16_at(&b, 2)));
         put_ft(accessed, ft_from_os2(u16_at(&b, 4), u16_at(&b, 6)));
@@ -406,8 +483,7 @@ pub unsafe extern "stdcall" fn GetFileTime(h: u32, created: *mut u32, accessed: 
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn SetFileTime(h: u32, created: *const u32, accessed: *const u32, written: *const u32) -> i32 {
-    let Some(hf) = handles::file(h) else { return fail(err::INVALID_HANDLE, FALSE) };
-    let Some(mut b) = file_status(hf) else { return fail(err::INVALID_HANDLE, FALSE) };
+    let Some(mut b) = handle_status(h) else { return fail(err::INVALID_HANDLE, FALSE) };
     for (p, o) in [(created, 0), (accessed, 4), (written, 8)] {
         if !p.is_null() {
             let (d, t) = os2_from_ft(unsafe { get_ft(p) });
@@ -419,15 +495,19 @@ pub unsafe extern "stdcall" fn SetFileTime(h: u32, created: *const u32, accessed
         #[link_name = "DOSCALLS.218"]
         fn DosSetFileInfo(hf: u32, level: u32, buf: *const u8, cb: u32) -> u32;
     }
-    let rc = unsafe { DosSetFileInfo(hf, 1, b.as_ptr(), 24) };
+    let rc = match (handles::get(h), handles::file(h)) {
+        (Some(Obj::Dir(p)), _) => unsafe { os2::DosSetPathInfo(z(&p).as_ptr(), 1, b.as_ptr(), 24, 0) },
+        (_, Some(hf)) => unsafe { DosSetFileInfo(hf, 1, b.as_ptr(), 24) },
+        _ => return fail(err::INVALID_HANDLE, FALSE),
+    };
     if rc != 0 { fail(win_error(rc), FALSE) } else { TRUE }
 }
 
 /// BY_HANDLE_FILE_INFORMATION.
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn GetFileInformationByHandle(h: u32, info: *mut u32) -> i32 {
-    let Some(hf) = handles::file(h) else { return fail(err::INVALID_HANDLE, FALSE) };
-    let Some(b) = file_status(hf) else { return fail(err::INVALID_HANDLE, FALSE) };
+    let hf = handles::file(h).unwrap_or(0);
+    let Some(b) = handle_status(h) else { return fail(err::INVALID_HANDLE, FALSE) };
     unsafe {
         core::ptr::write_bytes(info, 0, 13);
         *info = win_attr(u32_at(&b, 20));
@@ -505,7 +585,12 @@ pub unsafe extern "stdcall" fn SetFileAttributesA(name: *const u8, attr: u32) ->
 
 fn path_call(name: *const u8, f: impl FnOnce(*const u8) -> u32) -> i32 {
     let p = z(&os2_path(unsafe { cstr(name) }));
-    match f(p.as_ptr()) {
+    let rc = f(p.as_ptr());
+    if file_trace() {
+        // (delete, make or remove a directory, move, set attributes)
+        crate::trace(alloc::format!("w32: change {} -> OS/2 {rc}", alloc::string::String::from_utf8_lossy(unsafe { cstr(name) })).as_bytes());
+    }
+    match rc {
         0 => TRUE,
         rc => fail(win_error(rc), FALSE),
     }
@@ -559,7 +644,52 @@ pub unsafe extern "stdcall" fn CreateDirectoryExW(_template: *const u16, name: *
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn RemoveDirectoryA(name: *const u8) -> i32 {
-    path_call(name, |p| unsafe { os2::DosDeleteDir(p) })
+    let r = path_call(name, |p| unsafe { os2::DosDeleteDir(p) });
+    // OS/2 says access denied for a directory with files in it, path not
+    // found for a file. (Oracle's installer empties the directory on the first.)
+    let e = crate::last_error();
+    if r == FALSE && (e == err::ACCESS_DENIED || e == err::PATH_NOT_FOUND) {
+        let n = unsafe { cstr(name) };
+        match path_status(n) {
+            Ok(b) if u32_at(&b, 20) & 0x10 == 0 => set_error(ERROR_DIRECTORY),
+            Ok(_) => {
+                let has_files = !dir_is_empty(n);
+                set_error(if has_files { ERROR_DIR_NOT_EMPTY } else { err::ACCESS_DENIED });
+            }
+            Err(_) => set_error(e),
+        }
+    }
+    r
+}
+
+const ERROR_DIR_NOT_EMPTY: u32 = 145;
+const ERROR_DIRECTORY: u32 = 267;
+
+fn dir_is_empty(dir: &[u8]) -> bool {
+    let mut spec = dir.to_vec();
+    if !dir.ends_with(b"\\") && !dir.ends_with(b"/") {
+        spec.push(b'\\');
+    }
+    spec.extend_from_slice(b"*\0");
+    // WIN32_FIND_DATAA: the name at 44.
+    let mut fd = [0u8; 320];
+    let h = unsafe { FindFirstFileA(spec.as_ptr(), fd.as_mut_ptr()) };
+    if h == u32::MAX {
+        return true;
+    }
+    let mut empty = true;
+    loop {
+        let n = unsafe { cstr(fd[44..].as_ptr()) };
+        if n != b"." && n != b".." {
+            empty = false;
+            break;
+        }
+        if unsafe { FindNextFileA(h, fd.as_mut_ptr()) } == FALSE {
+            break;
+        }
+    }
+    FindClose(h);
+    empty
 }
 
 #[unsafe(no_mangle)]
@@ -730,7 +860,11 @@ pub unsafe extern "stdcall" fn GetCurrentDirectoryW(size: u32, buf: *mut u16) ->
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn SetCurrentDirectoryA(path: *const u8) -> i32 {
-    let p = os2_path(unsafe { cstr(path) });
+    // Quotes are in no name: a service of Oracle's installer goes to the
+    // directory of its quoted command line, opening quote and all.
+    let p = unsafe { cstr(path) };
+    let p = p.strip_prefix(b"\"").unwrap_or(p);
+    let p = os2_path(p.strip_suffix(b"\"").unwrap_or(p));
     let mut rest = &p[..];
     if p.len() >= 2 && p[1] == b':' {
         let d = (p[0].to_ascii_uppercase().wrapping_sub(b'A')) as u32 + 1;
@@ -957,6 +1091,9 @@ pub unsafe extern "stdcall" fn GetLogicalDriveStringsA(size: u32, buf: *mut u8) 
 
 fn drive_of(root: *const u8) -> u32 {
     let r = unsafe { cstr(root) };
+    if let Some((d, _)) = crate::extra::volume_drive(r) {
+        return (d - b'A') as u32 + 1;
+    }
     if r.len() >= 2 && r[1] == b':' { (r[0].to_ascii_uppercase().wrapping_sub(b'A')) as u32 + 1 } else { current_drive() }
 }
 

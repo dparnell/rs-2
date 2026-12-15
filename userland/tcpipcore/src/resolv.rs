@@ -552,3 +552,16 @@ pub fn p_type(t: i32) -> &'static [u8] {
         _ => b"?\0",
     }
 }
+
+/// The name servers res_init finds.
+pub fn server_addrs() -> Vec<[u8; 4]> {
+    res_init();
+    let n = (rd32(O_NSCOUNT) as usize).min(MAXNS);
+    (0..n).map(|i| rd32(O_NSADDR + 16 * i + 4).to_le_bytes()).collect()
+}
+
+/// The domain res_init finds ("" without one).
+pub fn domain() -> Vec<u8> {
+    res_init();
+    res()[O_DEFDNAME..O_DEFDNAME + 256].iter().copied().take_while(|&c| c != 0).collect()
+}

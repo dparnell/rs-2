@@ -1,0 +1,14 @@
+[package]
+name = "w32odbc-dll"
+description = "W32ODBC.DLL: ODBC32 of rs2's Win32 layer: the ODBC driver manager (docs/WIN32.md, \"ODBC\")"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+autolib = false
+
+[[bin]]
+name = "w32odbc"
+path = "src/lib.rs"
+
+[dependencies]
+os2 = { path = "../os2" }

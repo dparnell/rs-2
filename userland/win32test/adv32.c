@@ -529,9 +529,15 @@ static void stubs(void)
     h = LoadLibraryA("COMCTL32.DLL");
     check("LoadLibraryA(COMCTL32)", h != NULL && GetProcAddress(h, "ImageList_Create") != NULL);
     check("GetProcAddress(COMCTL32) of a stub", GetProcAddress(h, "FlatSB_GetScrollPos") != NULL);
-    /* A program that loads ODBC32 itself checks for ODBC (the BDE): rs2
-     * has none, so it is not there, its stubs are for imports only. */
-    check("LoadLibraryA(ODBC32) fails", LoadLibraryA("ODBC32.DLL") == NULL && GetLastError() == ERROR_MOD_NOT_FOUND);
+    /* ODBC's driver manager (ODBC32.EXE tests it): its handles, not its
+     * stubs (the BDE asks for it this way and goes on to call it). */
+    h = LoadLibraryA("ODBC32.DLL");
+    {
+        short (WINAPI *alloc)(void **) = h ? (void *)GetProcAddress(h, "SQLAllocEnv") : NULL;
+        short (WINAPI *release)(void *) = h ? (void *)GetProcAddress(h, "SQLFreeEnv") : NULL;
+        void *env = NULL;
+        check("LoadLibraryA(ODBC32) is the driver manager", alloc && release && alloc(&env) == 0 && env && release(env) == 0);
+    }
 }
 
 /* Byte-range locks (LockFile, LockFileEx): another handle's lock keeps
@@ -5026,7 +5032,7 @@ static UINT CALLBACK setup_cb(PVOID ctx, UINT note, UINT_PTR p1, UINT_PTR p2)
 
 static void installers(void)
 {
-    typedef HANDLE (WINAPI *open_t)(DWORD);
+    typedef HANDLE (WINAPI *open_t)(void);
     typedef BOOL (WINAPI *queue_t)(HANDLE, PCSTR, PCSTR, PCSTR, PCSTR, PCSTR, PCSTR, PCSTR, DWORD);
     typedef BOOL (WINAPI *commit_t)(HWND, HANDLE, PVOID, PVOID);
     typedef BOOL (WINAPI *close_t)(HANDLE);
@@ -5080,7 +5086,7 @@ static void installers(void)
         f = CreateFileA("C:\\ADV32SQ.TMP", GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
         WriteFile(f, "queued", 6, &n, NULL);
         CloseHandle(f);
-        q = open(0);
+        q = open();
         check("SetupOpenFileQueue", q != INVALID_HANDLE_VALUE && q != NULL);
         check("SetupQueueCopyA", queue(q, "C:\\", NULL, "ADV32SQ.TMP", NULL, NULL, "C:\\ADV32SQ", "ADV32SQ.OUT", 0));
         check("SetupCommitFileQueueA", commit(NULL, q, (PVOID)setup_cb, NULL));
@@ -5952,6 +5958,116 @@ static void sqlstr_functions(void)
     }
 }
 
+static VOID CALLBACK apc(ULONG_PTR p) { *(int *)p += 1; }
+static void CALLBACK tick(UINT id, UINT m, DWORD_PTR user, DWORD_PTR a, DWORD_PTR c) { InterlockedIncrement((LONG *)user); }
+
+/* What Oracle 11.2's installer and client use. */
+static void *volatile churned;
+static volatile LONG churn_stop;
+
+static DWORD WINAPI alloc_free(void *unused)
+{
+    (void)unused;
+    while (!churn_stop) {
+        void *p = VirtualAlloc(NULL, 0x10000, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+        churned = p;
+        VirtualFree(p, 0, MEM_RELEASE);
+    }
+    return 0;
+}
+
+static void oracle_needs(void)
+{
+    HANDLE r, w, f;
+    DWORD n = 0, avail = 99;
+    char buf[300], vol[64];
+    int hits = 0, gone;
+    static volatile LONG ticks;
+    UINT t;
+    UINT (WINAPI *set)(UINT, UINT, LPTIMECALLBACK, DWORD_PTR, UINT);
+    UINT (WINAPI *kill)(UINT);
+    HMODULE mm;
+    HKEY k;
+
+    /* VirtualQuery while another thread frees what it looks at. */
+    {
+        HANDLE th = CreateThread(NULL, 0, alloc_free, NULL, 0, NULL);
+        MEMORY_BASIC_INFORMATION mi;
+        DWORD end = GetTickCount() + 1500;
+        int image;
+        while (GetTickCount() < end)
+            VirtualQuery(churned, &mi, sizeof mi);
+        churn_stop = 1;
+        WaitForSingleObject(th, 5000);
+        CloseHandle(th);
+        check("VirtualQuery of memory being freed", 1);
+        image = VirtualQuery(GetModuleHandleA(NULL), &mi, sizeof mi) && mi.Type == MEM_IMAGE;
+        check("VirtualQuery: the program is an image", image);
+    }
+    /* RemoveDirectory's errors: Oracle empties a directory on 145. */
+    CreateDirectoryA("ADV32RD", NULL);
+    CloseHandle(CreateFileA("ADV32RD\\F", GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL));
+    checkv("RemoveDirectory: files in it", !RemoveDirectoryA("ADV32RD") && GetLastError() == ERROR_DIR_NOT_EMPTY, GetLastError());
+    checkv("RemoveDirectory: a file", !RemoveDirectoryA("ADV32RD\\F") && GetLastError() == ERROR_DIRECTORY, GetLastError());
+    DeleteFileA("ADV32RD\\F");
+    check("RemoveDirectory: emptied", RemoveDirectoryA("ADV32RD"));
+
+    CreatePipe(&r, &w, NULL, 0);
+    check("PeekNamedPipe of an empty anonymous pipe", PeekNamedPipe(r, NULL, 0, NULL, &avail, NULL) && avail == 0);
+    WriteFile(w, "hello", 5, &n, NULL);
+    check("PeekNamedPipe says what it holds", PeekNamedPipe(r, buf, 2, &n, &avail, NULL) && n == 2 && avail == 5 && !memcmp(buf, "he", 2));
+    CloseHandle(w);
+    check("ReadFile after the peek", ReadFile(r, buf, 100, &n, NULL) && n == 5);
+    gone = !PeekNamedPipe(r, NULL, 0, NULL, &avail, NULL);
+    check("PeekNamedPipe of a closed pipe", gone && GetLastError() == ERROR_BROKEN_PIPE);
+    CloseHandle(r);
+
+    QueueUserAPC(apc, GetCurrentThread(), (ULONG_PTR)&hits);
+    check("SleepEx runs an APC", SleepEx(2000, TRUE) == WAIT_IO_COMPLETION && hits == 1);
+
+    check("GetVolumeNameForVolumeMountPointA", GetVolumeNameForVolumeMountPointA("C:\\", vol, sizeof vol) && !strncmp(vol, "\\\\?\\Volume{", 11));
+    check("a volume's name as a root", GetDiskFreeSpaceExA(vol, NULL, NULL, NULL));
+    f = FindFirstVolumeA(buf, sizeof buf);
+    check("FindFirstVolumeA", f != INVALID_HANDLE_VALUE && !strcmp(buf, vol));
+    FindVolumeClose(f);
+
+    mm = LoadLibraryA("winmm.dll");
+    set = (void *)GetProcAddress(mm, "timeSetEvent");
+    kill = (void *)GetProcAddress(mm, "timeKillEvent");
+    t = set ? set(20, 0, tick, (DWORD_PTR)&ticks, TIME_PERIODIC) : 0;
+    Sleep(400);
+    check("timeSetEvent ticks", t && ticks >= 3);
+    check("timeKillEvent", t && kill(t) == 0);
+
+    strcpy(buf, "\\\\");
+    n = 200;
+    GetComputerNameA(buf + 2, &n);
+    check("RegConnectRegistryA by this computer's name", RegConnectRegistryA(buf, HKEY_LOCAL_MACHINE, &k) == 0);
+    check("RegConnectRegistryA of another fails", RegConnectRegistryA("\\\\NOSUCHPC", HKEY_LOCAL_MACHINE, &k) != 0);
+    n = 0;
+    check("the system's environment key", RegOpenKeyExA(HKEY_LOCAL_MACHINE, "SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment", 0, KEY_READ, &k) == 0
+        && RegQueryValueExA(k, "Path", NULL, NULL, NULL, &n) == 0 && n > 1);
+    RegCloseKey(k);
+}
+
+/* Run a set of checks; the stack must come back as it was (a function
+ * that pops too few or too many arguments moves it). */
+static __attribute__((noinline)) void run(void (*f)(void), const char *name)
+{
+    static char *before, *after;
+
+    __asm__ volatile("movl %%esp, %0" : "=m"(before));
+    f();
+    __asm__ volatile("movl %%esp, %0" : "=m"(after));
+    if (before != after) {
+        printf("%s\n", name);
+        OutputDebugStringA(name);
+        checkv("the stack after these checks", 0, after - before);
+        __asm__ volatile("movl %0, %%esp" : : "m"(before));
+    }
+}
+#define RUN(f) run(f, #f)
+
 int main(int argc, char **argv)
 {
     char b[80];
@@ -5979,46 +6095,51 @@ int main(int argc, char **argv)
         return modchild();
     if (argc > 3 && strcmp(argv[1], "xwndchild") == 0)
         return xwndchild(argv[2], argv[3]);
-    registry();
-    old_files();
-    cabinets();
-    installers();
-    security();
-    crypto();
-    ole();
-    urlmon();
-    sqlstr_functions();
-    mstask_imports();
-    com_out_of_process();
-    stubs();
-    controls();
-    richedit();
-    key_state_flatsb();
-    shell();
-    kernel_more();
-    debugging();
-    hw_breakpoints();
-    attaching();
-    named_objects();
-    file_locks();
-    msvcrt_more();
-    suspended_thread();
-    stack_overflow();
-    module_scope();
-    cross_process_windows();
-    activate_app();
-    beyond_code_page();
-    ext_clip();
-    queue_status();
-    polygon_fill();
-    icon_sizes();
-    services();
-    logon();
-    msxml();
-    msxml_late();
-    msxml_xslt();
-    msxml_errors();
-    msxml_valid();
+    if (argc > 1 && strcmp(argv[1], "oracle") == 0) {
+        oracle_needs();
+        return failures;
+    }
+    RUN(registry);
+    RUN(old_files);
+    RUN(cabinets);
+    RUN(installers);
+    RUN(security);
+    RUN(crypto);
+    RUN(ole);
+    RUN(urlmon);
+    RUN(sqlstr_functions);
+    RUN(mstask_imports);
+    RUN(com_out_of_process);
+    RUN(stubs);
+    RUN(controls);
+    RUN(richedit);
+    RUN(key_state_flatsb);
+    RUN(shell);
+    RUN(kernel_more);
+    RUN(debugging);
+    RUN(hw_breakpoints);
+    RUN(attaching);
+    RUN(named_objects);
+    RUN(file_locks);
+    RUN(msvcrt_more);
+    RUN(suspended_thread);
+    RUN(stack_overflow);
+    RUN(module_scope);
+    RUN(cross_process_windows);
+    RUN(activate_app);
+    RUN(beyond_code_page);
+    RUN(ext_clip);
+    RUN(queue_status);
+    RUN(polygon_fill);
+    RUN(icon_sizes);
+    RUN(services);
+    RUN(logon);
+    RUN(msxml);
+    RUN(msxml_late);
+    RUN(msxml_xslt);
+    RUN(msxml_errors);
+    RUN(msxml_valid);
+    RUN(oracle_needs);
     snprintf(b, sizeof b, "adv32 done: %d failure(s) in %d checks", failures, checks);
     say(b);
     return failures;

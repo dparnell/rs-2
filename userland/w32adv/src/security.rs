@@ -1176,3 +1176,157 @@ pub unsafe extern "stdcall" fn GetCurrentHwProfileW(info: *mut u8) -> i32 {
     }
     TRUE
 }
+
+/// AccessCheck: granted, as everything is; MAXIMUM_ALLOWED is all the
+/// object's rights (its GENERIC_MAPPING's last).
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn AccessCheck(_sd: u32, _token: u32, desired: u32, map: *const u32, _privs: u32, _privs_len: u32, granted: *mut u32, status: *mut i32) -> i32 {
+    let d = if desired & 0x0200_0000 != 0 && !map.is_null() { unsafe { *map.add(3) } } else { desired };
+    unsafe { grant(d, granted, status, core::ptr::null_mut()) }
+}
+
+/// The client of a pipe is the one user there is.
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn ImpersonateNamedPipeClient(_pipe: u32) -> i32 {
+    TRUE
+}
+
+/// GetNamedSecurityInfo: GetFileSecurity's descriptor (LocalAlloc'd),
+/// with pointers to its parts; no ACLs.
+unsafe fn named_security(info: u32, owner: *mut u32, group: *mut u32, dacl: *mut u32, sacl: *mut u32, sd: *mut u32) -> u32 {
+    let mut n = 0;
+    unsafe { file_security(info, core::ptr::null_mut(), 0, &mut n) };
+    let p = unsafe { crate::LocalAlloc(0x40, n) } as *mut u8;
+    if p.is_null() {
+        return err::NOT_ENOUGH_MEMORY;
+    }
+    unsafe {
+        file_security(info, p, n, &mut n);
+        if !owner.is_null() {
+            *owner = if info & 1 != 0 { p as u32 + 20 } else { 0 };
+        }
+        for q in [group, dacl, sacl] {
+            if !q.is_null() {
+                *q = 0;
+            }
+        }
+        if sd.is_null() {
+            LocalFree(p as u32);
+        } else {
+            *sd = p as u32;
+        }
+    }
+    crate::set_error(0);
+    0
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn GetNamedSecurityInfoA(_name: u32, _ty: u32, info: u32, owner: *mut u32, group: *mut u32, dacl: *mut u32, sacl: *mut u32, sd: *mut u32) -> u32 {
+    unsafe { named_security(info, owner, group, dacl, sacl, sd) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn GetNamedSecurityInfoW(_name: u32, _ty: u32, info: u32, owner: *mut u32, group: *mut u32, dacl: *mut u32, sacl: *mut u32, sd: *mut u32) -> u32 {
+    unsafe { named_security(info, owner, group, dacl, sacl, sd) }
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn SetNamedSecurityInfoA(_name: u32, _ty: u32, _info: u32, _owner: u32, _group: u32, _dacl: u32, _sacl: u32) -> u32 {
+    0
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn SetNamedSecurityInfoW(_name: u32, _ty: u32, _info: u32, _owner: u32, _group: u32, _dacl: u32, _sacl: u32) -> u32 {
+    0
+}
+
+// ---- The local security authority ----
+
+const LSA_POLICY: u32 = 0x7ead_0002;
+const STATUS_INVALID_HANDLE: u32 = 0xc000_0008;
+const STATUS_INVALID_PARAMETER: u32 = 0xc000_000d;
+const STATUS_NO_MEMORY: u32 = 0xc000_0017;
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn LsaOpenPolicy(_system: u32, _attrs: u32, _access: u32, h: *mut u32) -> u32 {
+    if h.is_null() {
+        return STATUS_INVALID_PARAMETER;
+    }
+    unsafe { *h = LSA_POLICY };
+    0
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn LsaClose(h: u32) -> u32 {
+    if h == LSA_POLICY { 0 } else { STATUS_INVALID_HANDLE }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn LsaFreeMemory(p: u32) -> u32 {
+    unsafe { LocalFree(p) };
+    0
+}
+
+/// The computer is in no domain: PolicyPrimaryDomainInformation (3) is
+/// its workgroup, with no SID, PolicyDnsDomainInformation (12) the same
+/// with no DNS names, PolicyAccountDomainInformation (5) the computer's
+/// own accounts. The strings are in the same block.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn LsaQueryInformationPolicy(h: u32, class: u32, out: *mut u32) -> u32 {
+    if h != LSA_POLICY {
+        return STATUS_INVALID_HANDLE;
+    }
+    if out.is_null() {
+        return STATUS_INVALID_PARAMETER;
+    }
+    let (name, head, sid): (Vec<u8>, u32, &[u8]) = match class {
+        3 => (b"WORKGROUP".to_vec(), 12, &[]),
+        12 => (b"WORKGROUP".to_vec(), 44, &[]),
+        // The user's SID less the user: S-1-5-21-1-1-1.
+        5 => (computer_name(), 12, &SID_USER[..24]),
+        _ => return STATUS_INVALID_PARAMETER,
+    };
+    let w = to_wide(&name);
+    let n = w.len() as u32 * 2;
+    let p = unsafe { crate::LocalAlloc(0x40, head + sid.len() as u32 + n + 2) };
+    if p == 0 {
+        return STATUS_NO_MEMORY;
+    }
+    let at = p + head + sid.len() as u32;
+    unsafe {
+        (p as *mut u16).write(n as u16);
+        (p as *mut u16).add(1).write(n as u16 + 2);
+        (p as *mut u32).add(1).write(at);
+        core::ptr::copy_nonoverlapping(w.as_ptr() as *const u8, at as *mut u8, n as usize);
+        if !sid.is_empty() {
+            let s = (p + head) as *mut u8;
+            core::ptr::copy_nonoverlapping(sid.as_ptr(), s, sid.len());
+            s.add(1).write(4);
+            (p as *mut u32).add(2).write(s as u32);
+        }
+        *out = p;
+    }
+    0
+}
+
+fn computer_name() -> Vec<u8> {
+    let mut p = core::ptr::null();
+    if unsafe { os2::DosScanEnv(b"HOSTNAME\0".as_ptr(), &mut p) } == 0 && !p.is_null() {
+        return unsafe { crate::cstr(p) }.iter().take(15).map(|c| c.to_ascii_uppercase()).collect();
+    }
+    b"RS2".to_vec()
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn LsaNtStatusToWinError(s: u32) -> u32 {
+    match s {
+        0 => 0,
+        0xc000_0022 => 5,
+        STATUS_INVALID_HANDLE => 6,
+        STATUS_INVALID_PARAMETER => 87,
+        STATUS_NO_MEMORY => 1455,
+        0xc000_0034 => 2,
+        // ERROR_MR_MID_NOT_FOUND
+        _ => 317,
+    }
+}

@@ -21,7 +21,7 @@ wcl386 -q -bt=nt -bd -l=nt_dll -fe=W32DLL.DLL "$dir/w32dll.c"
 wlib -q -n w32dll.lib +W32DLL.DLL
 mv W32DLL.DLL "$dir/bin/"
 for src in "$dir"/*.c; do
-    case "$(basename "$src")" in mtest.c | gui32.c | adv32.c | regimp.c | regq.c | regbench.c | regsvr32.c | rundll32.c | control.c | tip32.c | gl32.c | msiexec.c | msi32.c | gdithr32.c | caps32.c | shlw32.c | mklnk.c | showwin.c | clip32.c | var32.c) continue ;; esac
+    case "$(basename "$src")" in mtest.c | gui32.c | adv32.c | regimp.c | regq.c | regbench.c | regsvr32.c | rundll32.c | control.c | tip32.c | gl32.c | msiexec.c | msi32.c | gdithr32.c | caps32.c | shlw32.c | mklnk.c | showwin.c | clip32.c | var32.c | odbc32.c | odbcad32.c | odbcdrv.c) continue ;; esac
     name=$(basename "$src" .c | tr a-z A-Z)
     imp=
     sys=nt
@@ -90,6 +90,14 @@ if command -v i686-w64-mingw32-gcc >/dev/null 2>&1; then
     i686-w64-mingw32-gcc -O1 -o "$dir/bin/MKLNK.EXE" "$dir/mklnk.c" -lole32 -luuid
     # SHOWWIN: a window shown as started (a shortcut's "Run" setting).
     i686-w64-mingw32-gcc -O1 -mwindows -o "$dir/bin/SHOWWIN.EXE" "$dir/showwin.c"
+    # ODBC32 (the driver manager's tests), its drivers: ODBC 3 with UTF-16
+    # strings, ODBC 3 with ANSI ones, ODBC 2; and ODBCAD32.
+    for d in "3 -DWIDE" "A" "2 -DV2"; do
+        set -- $d
+        i686-w64-mingw32-gcc -O1 -shared -Wl,--kill-at -o "$dir/bin/ODBCDRV$1.DLL" $2 "$dir/odbcdrv.c" -lodbccp32
+    done
+    i686-w64-mingw32-gcc -O1 -o "$dir/bin/ODBC32.EXE" "$dir/odbc32.c" -lodbc32 -lodbccp32
+    i686-w64-mingw32-gcc -O1 -mwindows -o "$dir/bin/ODBCAD32.EXE" "$dir/odbcad32.c" -lodbccp32
 else
     echo "win32test: MinGW-w64 (i686-w64-mingw32-gcc) not found: no MinGW programs"
 fi

@@ -75,6 +75,34 @@ pub fn dos_peek_npipe(c: &mut Ctx) -> u32 {
     })())
 }
 
+/// Rs2W32PeekPipe(hf, pBuf, cb, pcbRead, pcbAvail), RS2API 439:
+/// PeekNamedPipe for both kinds of pipe (DosPeekNPipe, as OS/2's, refuses
+/// anonymous ones).
+pub fn peek_pipe(c: &mut Ctx) -> u32 {
+    status((|| {
+        let n = c.arg(2) as usize;
+        let (data, avail) = match get(c, c.arg(0)) {
+            Some(Handle::Pipe(p)) => p.peek(n)?,
+            Some(Handle::NPipe(e)) => {
+                let (data, in_pipe, _, state) = e.peek(n);
+                // NP_STATE_CLOSING, all read
+                if in_pipe == 0 && state == 4 {
+                    return Err(err::BROKEN_PIPE);
+                }
+                (data, in_pipe as usize)
+            }
+            Some(_) => return Err(npipe::ERROR_BAD_PIPE),
+            None => return Err(err::INVALID_HANDLE),
+        };
+        if !data.is_empty() && !c.write(c.ptr(1), &data) {
+            return Err(err::INVALID_ADDRESS);
+        }
+        put(c, c.ptr(3), data.len() as u32);
+        put(c, c.ptr(4), avail as u32);
+        Ok(0)
+    })())
+}
+
 pub fn dos_query_nph_state(c: &mut Ctx) -> u32 {
     status(end(c, c.arg(0)).map(|e| {
         put(c, c.ptr(1), e.state_bits());

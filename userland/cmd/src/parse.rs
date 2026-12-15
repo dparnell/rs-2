@@ -191,7 +191,8 @@ pub fn parse(line: &str) -> Vec<(Pipeline, Sep)> {
 }
 
 /// Separate the command word from its arguments. Commands may be followed
-/// directly by `.`, `\` or `/` ("cd\", "echo.", "dir/w").
+/// directly by `.`, `\` or `/` ("cd\", "echo.", "dir/w"); a path (with a
+/// `\` or a drive) keeps its `/` (D:\APP/BIN/X.BAT, Oracle's installer).
 fn split_command(t: &str) -> (String, String) {
     let t = t.trim_start();
     if let Some(rest) = t.strip_prefix('"') {
@@ -199,9 +200,14 @@ fn split_command(t: &str) -> (String, String) {
             return (String::from(&rest[..end]), String::from(rest[end + 1..].trim_start()));
         }
     }
+    let is_path = |i: usize| {
+        let head = &t[..i];
+        let cd = head.get(..3).is_some_and(|h| h.eq_ignore_ascii_case("CD\\"));
+        !cd && (head.contains('\\') || head.as_bytes().get(1) == Some(&b':'))
+    };
     let end = t
         .char_indices()
-        .find(|&(i, ch)| ch == ' ' || ch == '\t' || (i > 0 && (ch == '/' || ch == '=' || ch == ',')))
+        .find(|&(i, ch)| ch == ' ' || ch == '\t' || (i > 0 && ((ch == '/' && !is_path(i)) || ch == '=' || ch == ',')))
         .map(|(i, _)| i)
         .unwrap_or(t.len());
     let mut name = String::from(&t[..end]);
