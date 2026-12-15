@@ -319,6 +319,7 @@ fn do_funcs(r: &R, blk: usize, first: usize, n: usize, names: usize, refs: &[u32
             nopt,
             doc: Vec::new(),
             helpctx: 0,
+            entry: None,
         });
         if next == 0xffff {
             break;

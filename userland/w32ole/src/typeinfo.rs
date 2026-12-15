@@ -84,7 +84,7 @@ pub fn typelib_vtbl() -> *const u32 {
     TYPELIB_VTBL.ptr()
 }
 
-fn eq_nocase(a: &[u16], b: &[u16]) -> bool {
+pub fn eq_nocase(a: &[u16], b: &[u16]) -> bool {
     let up = |c: u16| if (b'a' as u16..=b'z' as u16).contains(&c) { c - 32 } else { c };
     a.len() == b.len() && a.iter().zip(b).all(|(&x, &y)| up(x) == up(y))
 }
@@ -187,7 +187,7 @@ pub fn shown(f: &Func, disp: bool) -> (usize, TDesc, u32) {
     (n, ret, kind)
 }
 
-unsafe fn funcdesc(t: &TInfo, f: &Func) -> u32 {
+pub unsafe fn funcdesc(t: &TInfo, f: &Func) -> u32 {
     let disp = t.disp_view();
     let (n, ret, kind) = shown(f, disp);
     let mut size = 52 + 16 * n + tdesc_extra(&ret);
@@ -229,7 +229,7 @@ unsafe fn funcdesc(t: &TInfo, f: &Func) -> u32 {
     b as u32
 }
 
-unsafe fn vardesc(v: &Var) -> u32 {
+pub unsafe fn vardesc(v: &Var) -> u32 {
     let size = 36 + tdesc_extra(&v.ty) + if v.value.is_some() { 16 } else { 0 };
     let b = alloc_zeroed(size as u32);
     if b.is_null() {
@@ -258,8 +258,13 @@ unsafe fn vardesc(v: &Var) -> u32 {
 /// The type a view inherits from (its first implemented type), as a
 /// type info.
 fn base_of(t: &TInfo) -> Option<&'static TInfo> {
+    ref_info(t, 0)
+}
+
+/// The type a view implements or inherits from at `i`, as a type info.
+pub fn ref_info(t: &TInfo, i: u32) -> Option<&'static TInfo> {
     let mut h = 0;
-    if unsafe { ti_ref_impl(t, 0, &mut h) } != S_OK {
+    if unsafe { ti_ref_impl(t, i, &mut h) } != S_OK {
         return None;
     }
     let mut o = 0;
@@ -306,6 +311,8 @@ unsafe extern "stdcall" fn ti_query(this: u32, iid: *const Guid, out: *mut u32) 
     if *g == IID_IUNKNOWN || *g == IID_ITYPEINFO || *g == IID_ITYPEINFO2 {
         unsafe { *out = this };
         S_OK
+    } else if *g == crate::typecomp::IID_ITYPECOMP {
+        unsafe { ti_typecomp(&*(this as *const TInfo), out) }
     } else if let Some(c) = crate::create::query_info(t.lib, t.index, g) {
         unsafe { *out = c };
         S_OK
@@ -361,11 +368,20 @@ unsafe extern "stdcall" fn ti_attr(this: &TInfo, out: *mut u32) -> u32 {
     S_OK
 }
 
-unsafe extern "stdcall" fn ti_typecomp(_this: u32, out: *mut u32) -> u32 {
-    if !out.is_null() {
-        unsafe { *out = 0 };
+unsafe extern "stdcall" fn ti_typecomp(this: &'static TInfo, out: *mut u32) -> u32 {
+    if out.is_null() {
+        return E_INVALIDARG;
     }
-    E_NOTIMPL
+    unsafe { *out = crate::typecomp::object(this.lib, Some(this)) };
+    S_OK
+}
+
+unsafe extern "stdcall" fn tl_typecomp(this: &'static TypeLib, out: *mut u32) -> u32 {
+    if out.is_null() {
+        return E_INVALIDARG;
+    }
+    unsafe { *out = crate::typecomp::object(this, None) };
+    S_OK
 }
 
 unsafe extern "stdcall" fn ti_funcdesc(this: &TInfo, i: u32, out: *mut u32) -> u32 {
@@ -526,7 +542,17 @@ unsafe extern "stdcall" fn ti_doc(this: &'static TInfo, memid: i32, name: *mut *
     S_OK
 }
 
-unsafe extern "stdcall" fn ti_dllentry(this: &TInfo, _memid: i32, _kind: u32, dll: *mut *mut u16, name: *mut *mut u16, ord: *mut u16) -> u32 {
+/// A module's function, with its name or ordinal in the DLL.
+fn dll_func(this: &'static TInfo, memid: i32, inv: u32) -> Result<(&'static [u16], &'static Entry), u32> {
+    let info = this.info();
+    if info.kind != TKIND_MODULE {
+        return Err(TYPE_E_BADMODULEKIND);
+    }
+    let f = info.funcs.iter().find(|f| f.memid == memid && (inv == 0 || f.invkind & inv != 0)).ok_or(TYPE_E_ELEMENTNOTFOUND)?;
+    Ok((&info.dll, f.entry.as_ref().ok_or(TYPE_E_ELEMENTNOTFOUND)?))
+}
+
+unsafe extern "stdcall" fn ti_dllentry(this: &'static TInfo, memid: i32, kind: u32, dll: *mut *mut u16, name: *mut *mut u16, ord: *mut u16) -> u32 {
     for p in [dll, name] {
         if !p.is_null() {
             unsafe { *p = core::ptr::null_mut() };
@@ -535,7 +561,17 @@ unsafe extern "stdcall" fn ti_dllentry(this: &TInfo, _memid: i32, _kind: u32, dl
     if !ord.is_null() {
         unsafe { *ord = 0 };
     }
-    if this.kind() != TKIND_MODULE { TYPE_E_BADMODULEKIND } else { TYPE_E_ELEMENTNOTFOUND }
+    let (d, e) = match dll_func(this, memid, kind) {
+        Ok(x) => x,
+        Err(r) => return r,
+    };
+    out_bstr(dll, d);
+    match e {
+        Entry::Name(n) => out_bstr(name, n),
+        Entry::Ordinal(o) if !ord.is_null() => unsafe { *ord = *o },
+        _ => {}
+    }
+    S_OK
 }
 
 /// stdole2's IDispatch, for a dispinterface whose library names none.
@@ -564,11 +600,45 @@ unsafe extern "stdcall" fn ti_ref_info(this: &TInfo, h: u32, out: *mut u32) -> u
     S_OK
 }
 
-unsafe extern "stdcall" fn ti_address(_this: u32, _memid: i32, _kind: u32, out: *mut u32) -> u32 {
-    if !out.is_null() {
-        unsafe { *out = 0 };
+unsafe extern "stdcall" {
+    #[link_name = "W32KERN.LoadLibraryA"]
+    fn LoadLibraryA(name: *const u8) -> u32;
+    #[link_name = "W32KERN.GetProcAddress"]
+    fn GetProcAddress(h: u32, name: *const u8) -> u32;
+}
+
+/// AddressOfMember: a module's function, its DLL loaded (by its name, or
+/// from the library's own directory).
+unsafe extern "stdcall" fn ti_address(this: &'static TInfo, memid: i32, kind: u32, out: *mut u32) -> u32 {
+    if out.is_null() {
+        return E_INVALIDARG;
     }
-    TYPE_E_BADMODULEKIND
+    unsafe { *out = 0 };
+    let (d, e) = match dll_func(this, memid, kind) {
+        Ok(x) => x,
+        Err(r) => return r,
+    };
+    let z = |s: &[u16]| -> Vec<u8> { s.iter().map(|&c| c as u8).chain([0]).collect() };
+    let mut h = unsafe { LoadLibraryA(z(d).as_ptr()) };
+    if h == 0 {
+        let path = &this.lib.path;
+        let n = path.iter().rposition(|&c| c == b'\\' as u16).map_or(0, |i| i + 1);
+        let mut full = path[..n].to_vec();
+        full.extend_from_slice(d);
+        h = unsafe { LoadLibraryA(z(&full).as_ptr()) };
+    }
+    if h == 0 {
+        return 0x8002_9c4a; // TYPE_E_CANTLOADLIBRARY
+    }
+    let p = match e {
+        Entry::Ordinal(o) => unsafe { GetProcAddress(h, *o as usize as *const u8) },
+        Entry::Name(n) => unsafe { GetProcAddress(h, z(n).as_ptr()) },
+    };
+    if p == 0 {
+        return 0x8002_802f; // TYPE_E_DLLFUNCTIONNOTFOUND
+    }
+    unsafe { *out = p };
+    S_OK
 }
 
 unsafe extern "stdcall" fn ti_create(this: &TInfo, outer: u32, iid: *const Guid, out: *mut u32) -> u32 {
@@ -684,6 +754,7 @@ thunk!(__ti_addref, add_ref, 1);
 thunk!(__ti_release, release, 1);
 thunk!(__ti_attr, ti_attr, 2);
 thunk!(__ti_typecomp, ti_typecomp, 2);
+thunk!(__tl_typecomp, tl_typecomp, 2);
 thunk!(__ti_funcdesc, ti_funcdesc, 3);
 thunk!(__ti_vardesc, ti_vardesc, 3);
 thunk!(__ti_names, ti_names, 5);
@@ -770,7 +841,7 @@ static TYPELIB_VTBL: Vtbl<17> = Vtbl([
             __tl_info_type,
             __tl_info_guid,
             __tl_attr,
-            __ti_typecomp,
+            __tl_typecomp,
             __tl_doc,
             __tl_isname,
             __tl_findname,
@@ -791,6 +862,8 @@ unsafe extern "stdcall" fn tl_query(this: u32, iid: *const Guid, out: *mut u32) 
     if *g == IID_IUNKNOWN || *g == IID_ITYPELIB || *g == IID_ITYPELIB2 {
         unsafe { *out = this };
         S_OK
+    } else if *g == crate::typecomp::IID_ITYPECOMP {
+        unsafe { tl_typecomp(&*(this as *const TypeLib), out) }
     } else if let Some(c) = crate::create::query_lib(unsafe { &*(this as *const TypeLib) }, g) {
         unsafe { *out = c };
         S_OK

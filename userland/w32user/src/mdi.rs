@@ -41,6 +41,7 @@ const W_MDIGETACTIVE: u16 = 0x0229;
 const W_MDISETMENU: u16 = 0x0230;
 const W_MDIREFRESHMENU: u16 = 0x0234;
 const W_CREATE: u16 = 0x0001;
+const W_NCACTIVATE: u16 = 0x0086;
 const W_SIZE: u16 = 0x0005;
 const W_SETFOCUS: u16 = 0x0007;
 const W_SETTEXT: u16 = 0x000c;
@@ -776,6 +777,15 @@ pub fn def_frame_proc(h: u16, mc: u16, m: u16, wp: u32, lp: u32) -> u32 {
                 }
             }
             user::def_window_proc(h, m, wp, lp)
+        }
+        // The active child's title bar goes with the frame's (PM dims
+        // it for a dialog and does not light it again).
+        W_NCACTIVATE => {
+            let r = user::def_window_proc(h, m, wp, lp);
+            if let Some(a) = client(mc).map(|c| c.active).filter(|&a| a != 0) {
+                hilite(a, wp & 0xffff != 0);
+            }
+            r
         }
         // The client fills the frame's client area.
         W_SIZE => {
