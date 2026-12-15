@@ -3603,7 +3603,8 @@ pub fn class_value(h: u16, i: i32, set: Option<u32>, n: usize) -> u32 {
         if let Some(v) = set {
             *f = v;
         }
-        return old;
+        // A class with no small icon of its own has its icon's.
+        return if i == -34 && old == 0 { crate::icon::small(c.icon) } else { old };
     }
     match i {
         -20 => return c.cls_extra.len() as u32,

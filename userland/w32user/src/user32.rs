@@ -1805,6 +1805,9 @@ pub extern "stdcall" fn FillRect(hdc: u32, r: u32, br: u32) -> i32 {
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn FrameRect(hdc: u32, r: u32, br: u32) -> i32 {
+    if crate::tracing() {
+        crate::trace(format_args!("W32 FrameRect {hdc:#x} {:?}", read_rect(r)));
+    }
     if let Some(rc) = read_rect(r) { crate::emf::frame_rect(hdc as u16, rc, br as u16); }
     let hdc_ = hdc as u16;
     crate::gdi32::drawing(hdc_, hdc_, || {
@@ -1831,6 +1834,9 @@ pub extern "stdcall" fn InvertRect(hdc: u32, r: u32) -> i32 {
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn DrawFocusRect(hdc: u32, r: u32) -> i32 {
+    if crate::tracing() {
+        crate::trace(format_args!("W32 DrawFocusRect {hdc:#x} {:?}", read_rect(r)));
+    }
     let hdc_ = hdc as u16;
     crate::gdi32::drawing(hdc_, hdc_, || {
         if let Some(r) = read_rect(r) {
@@ -1950,10 +1956,24 @@ pub extern "stdcall" fn DrawIcon(hdc: u32, x: i32, y: i32, h: u32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DrawIconEx(hdc: u32, x: i32, y: i32, h: u32, _cx: i32, _cy: i32, _step: u32, _br: u32, _fl: u32) -> i32 {
+pub extern "stdcall" fn DrawIconEx(hdc: u32, x: i32, y: i32, h: u32, cx: i32, cy: i32, _step: u32, br: u32, fl: u32) -> i32 {
+    if crate::tracing() {
+        crate::trace(format_args!("W32 DrawIconEx {hdc:#x} {x},{y} {h:#x} {cx}x{cy} br {br:#x} fl {fl:#x}"));
+    }
     let hdc_ = hdc as u16;
+    // DI_DEFAULTSIZE (8): 32 x 32 where no size is given.
+    let size = |v: i32| if v == 0 && fl & 8 != 0 { 32 } else { v };
+    let (cx, cy) = (size(cx), size(cy));
+    // No flags draw it all: Office's menu bar passes 0 for the document's
+    // icon.
+    let fl = if fl & 3 == 0 { 3 } else { fl };
     crate::gdi32::drawing(hdc_, hdc_, || {
-        crate::icon::draw(hdc as u16, x, y, h) as i32
+        // The flicker-free brush: the background first.
+        if br != 0 && let Some((w, ih)) = crate::icon::get(h).map(|i| (i.w, i.h)) {
+            let (w, ih) = (if cx > 0 { cx } else { w }, if cy > 0 { cy } else { ih });
+            gdi::fill_rect(hdc_, [x, y, x + w, y + ih], br as u16);
+        }
+        crate::icon::draw_ex(hdc_, x, y, h, cx, cy, fl) as i32
     })
 }
 
@@ -2910,7 +2930,7 @@ fn load_icon(hi: u32, n: u32, cursor: bool, wide: bool) -> u32 {
         return n & 0xffff;
     }
     let Some(name) = (unsafe { Name::of(n, wide) }) else { return 0 };
-    match crate::icon::load(hi, &name, cursor) {
+    match crate::icon::load(hi, &name, cursor, 32) {
         0 if cursor => crate::fail(1814, 0),
         0 => crate::fail(1814, 0),
         h => h as u32,
@@ -2961,20 +2981,35 @@ pub extern "stdcall" fn LoadBitmapW(hi: u32, n: u32) -> u32 {
 /// LoadImage(hinst, name, type, cx, cy, flags): IMAGE_BITMAP 0,
 /// IMAGE_ICON 1, IMAGE_CURSOR 2, from the resources (LR_LOADFROMFILE
 /// 0x10: a .bmp file).
-fn load_image(hi: u32, n: u32, ty: u32, fl: u32, wide: bool) -> u32 {
+fn load_image(hi: u32, n: u32, ty: u32, size: (i32, i32), fl: u32, wide: bool) -> u32 {
     if fl & 0x10 != 0 && ty == 0 {
         let Some(path) = str_arg(n, wide) else { return 0 };
         return bmp_file(&path);
     }
     if fl & 0x10 != 0 {
         let Some(path) = str_arg(n, wide) else { return 0 };
-        return crate::emf::read_path(&path).map_or(0, |d| crate::icon::from_file(&d) as u32);
+        return crate::emf::read_path(&path).map_or(0, |d| sized(crate::icon::from_file(&d) as u32, size));
     }
     match ty {
         0 => load_bitmap(hi, n, wide),
-        1 => load_icon(hi, n, false, wide),
-        2 => load_icon(hi, n, true, wide),
+        1 | 2 => sized(load_icon(hi, n, ty == 2, wide), size),
         _ => 0,
+    }
+}
+
+/// LoadImage's icon or cursor at the size asked for (0: as loaded), from
+/// the nearest image of its group.
+fn sized(h: u32, (cx, cy): (i32, i32)) -> u32 {
+    let Some(i) = crate::icon::get(h) else { return h };
+    if (cx <= 0 || cx == i.w) && (cy <= 0 || cy == i.h) {
+        return h;
+    }
+    match crate::icon::resized(h, cx, cy, true) {
+        0 => h,
+        n => {
+            crate::icon::destroy(h);
+            n as u32
+        }
     }
 }
 
@@ -3003,19 +3038,34 @@ fn bmp_file(path: &[u8]) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn LoadImageA(hi: u32, n: u32, ty: u32, _cx: i32, _cy: i32, fl: u32) -> u32 {
-    load_image(hi, n, ty, fl, false)
+pub extern "stdcall" fn LoadImageA(hi: u32, n: u32, ty: u32, cx: i32, cy: i32, fl: u32) -> u32 {
+    load_image(hi, n, ty, (cx, cy), fl, false)
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn LoadImageW(hi: u32, n: u32, ty: u32, _cx: i32, _cy: i32, fl: u32) -> u32 {
-    load_image(hi, n, ty, fl, true)
+pub extern "stdcall" fn LoadImageW(hi: u32, n: u32, ty: u32, cx: i32, cy: i32, fl: u32) -> u32 {
+    load_image(hi, n, ty, (cx, cy), fl, true)
 }
 
-/// CopyImage: a bitmap is copied; icons and cursors are shared.
+/// CopyImage: a bitmap is copied at its own size, an icon or cursor at
+/// the size asked for (LR_COPYFROMRESOURCE 0x4000: from the nearest image
+/// of its group). LR_COPYRETURNORG 4: the original if it has the size;
+/// LR_COPYDELETEORG 8: the original goes.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn CopyImage(h: u32, ty: u32, _cx: i32, _cy: i32, _fl: u32) -> u32 {
-    if ty == 0 { crate::bitmap::copy_bitmap(h as u16) as u32 } else { h }
+pub extern "stdcall" fn CopyImage(h: u32, ty: u32, cx: i32, cy: i32, fl: u32) -> u32 {
+    if ty == 0 {
+        return crate::bitmap::copy_bitmap(h as u16) as u32;
+    }
+    // A built-in one's ID is its handle.
+    let Some(i) = crate::icon::get(h) else { return h };
+    if fl & 4 != 0 && (cx <= 0 || cx == i.w) && (cy <= 0 || cy == i.h) {
+        return h;
+    }
+    let n = crate::icon::resized(h, cx, cy, fl & 0x4000 != 0) as u32;
+    if n != 0 && fl & 8 != 0 {
+        crate::icon::destroy(h);
+    }
+    n
 }
 
 #[unsafe(no_mangle)]
@@ -3032,7 +3082,7 @@ pub extern "stdcall" fn DestroyCursor(h: u32) -> i32 {
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn CopyIcon(h: u32) -> u32 {
-    h
+    if crate::icon::get(h).is_none() { h } else { crate::icon::resized(h, 0, 0, false) as u32 }
 }
 
 #[unsafe(no_mangle)]
@@ -3061,7 +3111,7 @@ pub extern "stdcall" fn CreateIconIndirect(p: u32) -> u32 {
     };
     let cursor = rd32(p, 0) == 0;
     let hot = if cursor { (rd32(p, 4) as i32, rd32(p, 8) as i32) } else { (w / 2, hh / 2) };
-    crate::icon::add(crate::icon::Icon { w, h: hh, hot, and, xor, cursor, pm: 0 }) as u32
+    crate::icon::add(crate::icon::Icon { w, h: hh, hot, and, xor, cursor, pm: 0, res: None, small: 0 }) as u32
 }
 
 fn copy_part(from: u16, to: u16, y: i32, w: i32, h: i32) {
@@ -3098,7 +3148,7 @@ pub extern "stdcall" fn LookupIconIdFromDirectoryEx(p: u32, f: i32, _cx: i32, _c
     // A group's directory: 6 bytes, then 14-byte entries.
     let n = unsafe { (p as *const u16).add(2).read_unaligned() } as usize;
     let d = unsafe { core::slice::from_raw_parts(p as *const u8, 6 + 14 * n) };
-    crate::icon::pick(d, f == 0).map_or(0, |id| id as i32)
+    crate::icon::pick(d, f == 0, 32).map_or(0, |id| id as i32)
 }
 
 #[unsafe(no_mangle)]

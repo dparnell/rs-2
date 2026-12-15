@@ -2926,6 +2926,172 @@ static int actchild(void)
     return act_on;
 }
 
+/* ExtSelectClipRgn takes regions in device units, whatever the origin,
+   and not just their bounds; ExtTextOut's ETO_CLIPPED keeps the DC's
+   clip region. */
+static void ext_clip(void)
+{
+    HDC dc = CreateCompatibleDC(NULL);
+    HBITMAP bm = CreateBitmap(100, 100, 1, 1, NULL);
+    HRGN l = CreateRectRgn(20, 20, 60, 60), hole = CreateRectRgn(30, 30, 60, 60), got = CreateRectRgn(0, 0, 0, 0);
+    RECT all = { 0, 0, 100, 100 }, tr = { 0, 0, 5, 5 };
+
+    SelectObject(dc, bm);
+    FillRect(dc, &all, GetStockObject(WHITE_BRUSH));
+    SetViewportOrgEx(dc, 10, 10, NULL);
+    ExtSelectClipRgn(dc, l, RGN_COPY);
+    ExtSelectClipRgn(dc, hole, RGN_DIFF);
+    FillRect(dc, &all, GetStockObject(BLACK_BRUSH));
+    /* (logical: 10 less than the region's) */
+    check("ExtSelectClipRgn RGN_DIFF: an L is left", GetPixel(dc, 15, 15) == 0 && GetPixel(dc, 45, 15) == 0);
+    ExtTextOutA(dc, 0, 0, ETO_CLIPPED, &tr, "x", 1, NULL);
+    check("ExtTextOut ETO_CLIPPED keeps the clip region", GetClipRgn(dc, got) == 1);
+    CombineRgn(l, l, hole, RGN_DIFF);
+    check("...as it was", EqualRgn(got, l));
+    ExtSelectClipRgn(dc, NULL, RGN_COPY);
+    check("ExtSelectClipRgn RGN_DIFF: the hole", GetPixel(dc, 25, 25) == 0xffffff && GetPixel(dc, 45, 45) == 0xffffff);
+    ExtSelectClipRgn(dc, l, RGN_AND);
+    check("ExtSelectClipRgn RGN_AND without a clip: the region", GetClipRgn(dc, got) == 1 && EqualRgn(got, l));
+    DeleteDC(dc);
+    DeleteObject(bm);
+    DeleteObject(l);
+    DeleteObject(hole);
+    DeleteObject(got);
+}
+
+/* Icons are drawn at the size asked for, and come in other sizes. */
+static void icon_sizes(void)
+{
+    HDC dc = CreateCompatibleDC(NULL);
+    HBITMAP bm = CreateBitmap(64, 64, 1, 1, NULL), old;
+    RECT all = { 0, 0, 64, 64 };
+    BYTE and[128], xor[128];
+    HICON i, c;
+    ICONINFO ii;
+    BITMAP b;
+
+    memset(and, 0, sizeof and);
+    memset(xor, 0, sizeof xor);
+    i = CreateIcon(NULL, 32, 32, 1, 1, and, xor); /* all black */
+    old = SelectObject(dc, bm);
+    FillRect(dc, &all, GetStockObject(WHITE_BRUSH));
+    DrawIconEx(dc, 4, 4, i, 16, 16, 0, NULL, DI_NORMAL);
+    check("DrawIconEx 16 x 16: inside", GetPixel(dc, 4, 4) == 0 && GetPixel(dc, 19, 19) == 0);
+    check("...and no more", GetPixel(dc, 20, 10) == 0xffffff && GetPixel(dc, 10, 20) == 0xffffff);
+    FillRect(dc, &all, GetStockObject(WHITE_BRUSH));
+    DrawIconEx(dc, 4, 4, i, 0, 0, 0, NULL, DI_NORMAL);
+    check("DrawIconEx of no size: the icon's", GetPixel(dc, 35, 35) == 0 && GetPixel(dc, 36, 10) == 0xffffff);
+    c = CopyImage(i, IMAGE_ICON, 16, 16, 0);
+    memset(&ii, 0, sizeof ii);
+    check("CopyImage of an icon at 16 x 16", c && c != i && GetIconInfo(c, &ii));
+    check("...is that big", GetObjectA(ii.hbmMask, sizeof b, &b) && b.bmWidth == 16);
+    DeleteObject(ii.hbmMask);
+    if (ii.hbmColor)
+        DeleteObject(ii.hbmColor);
+    DestroyIcon(c);
+    DestroyIcon(i);
+    SelectObject(dc, old);
+    DeleteDC(dc);
+    DeleteObject(bm);
+}
+
+/* A polygon's fill has no right and bottom edge (the pen draws those). */
+static void polygon_fill(void)
+{
+    HDC dc = CreateCompatibleDC(NULL);
+    HBITMAP bm = CreateBitmap(64, 64, 1, 1, NULL);
+    RECT all = { 0, 0, 64, 64 };
+    POINT box[4] = { { 10, 10 }, { 20, 10 }, { 20, 20 }, { 10, 20 } };
+    POINT ring[8] = { { 10, 10 }, { 20, 10 }, { 20, 20 }, { 10, 20 }, { 11, 11 }, { 19, 11 }, { 19, 19 }, { 11, 19 } };
+    POINT tri[3] = { { 30, 30 }, { 36, 30 }, { 33, 33 } };
+    INT n[2] = { 4, 4 };
+
+    SelectObject(dc, bm);
+    FillRect(dc, &all, GetStockObject(WHITE_BRUSH));
+    SelectObject(dc, GetStockObject(BLACK_BRUSH));
+    SelectObject(dc, GetStockObject(NULL_PEN));
+    Polygon(dc, box, 4);
+    check("Polygon, no pen: left and top, not right and bottom", GetPixel(dc, 10, 10) == 0 && GetPixel(dc, 19, 19) == 0 && GetPixel(dc, 20, 15) == 0xffffff && GetPixel(dc, 15, 20) == 0xffffff);
+    Polygon(dc, tri, 3);
+    check("...a triangle", GetPixel(dc, 30, 30) == 0 && GetPixel(dc, 35, 30) == 0 && GetPixel(dc, 36, 30) == 0xffffff && GetPixel(dc, 32, 32) == 0 && GetPixel(dc, 33, 33) == 0xffffff);
+    FillRect(dc, &all, GetStockObject(WHITE_BRUSH));
+    PolyPolygon(dc, ring, n, 2);
+    check("PolyPolygon: a ring one pel wide", GetPixel(dc, 10, 15) == 0 && GetPixel(dc, 11, 15) == 0xffffff && GetPixel(dc, 18, 15) == 0xffffff && GetPixel(dc, 19, 15) == 0 && GetPixel(dc, 20, 15) == 0xffffff);
+    SelectObject(dc, GetStockObject(BLACK_PEN));
+    Polygon(dc, box, 4);
+    check("Polygon with a pen: all edges", GetPixel(dc, 20, 20) == 0 && GetPixel(dc, 20, 15) == 0 && GetPixel(dc, 21, 15) == 0xffffff);
+    DeleteDC(dc);
+    DeleteObject(bm);
+}
+
+/* The black pels of a text drawn with TextOutW on white. */
+static int beyond_ink(HDC dc, DWORD *bits, const WCHAR *t, int n, unsigned *hash)
+{
+    RECT r = { 0, 0, 200, 60 };
+    int i, ink = 0;
+    unsigned h = 0;
+    FillRect(dc, &r, GetStockObject(WHITE_BRUSH));
+    TextOutW(dc, 4, 4, t, n);
+    GdiFlush();
+    for (i = 0; i < 200 * 60; i++)
+        if ((bits[i] & 0xffffff) != 0xffffff) {
+            ink++;
+            h = h * 31 + i + (bits[i] & 0xff);
+        }
+    *hash = h;
+    return ink;
+}
+
+/* Characters the process's code page (850) lacks: W text draws them from
+   the outline fonts, conversions take the nearest. */
+static void beyond_code_page(void)
+{
+    static const WCHAR ch[] = { 0x2022, 0x201c, 0x2014, 0x20ac, 0x0416, 0x03a9 };
+    BITMAPINFO bi = { { sizeof(BITMAPINFOHEADER), 200, -60, 1, 32 } };
+    DWORD *bits;
+    HDC dc = CreateCompatibleDC(NULL);
+    HBITMAP bm = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, (void **)&bits, NULL, 0);
+    HFONT f = CreateFontA(-32, 0, 0, 0, 400, 0, 0, 0, 0, 0, 0, 0, 0, "Times New Roman");
+    unsigned q, h, seen[6];
+    int i, j, w, bad = 0, same = 0;
+    SIZE a, b, c;
+    WCHAR t[3];
+    char z[8];
+    BOOL used;
+
+    SelectObject(dc, bm);
+    SelectObject(dc, f);
+    SetTextColor(dc, 0);
+    SetBkMode(dc, TRANSPARENT);
+    beyond_ink(dc, bits, L"?", 1, &q);
+    for (i = 0; i < 6; i++) {
+        if (beyond_ink(dc, bits, ch + i, 1, &h) < 10 || h == q)
+            bad++;
+        seen[i] = h;
+        for (j = 0; j < i; j++)
+            same += seen[j] == h;
+    }
+    checkv("TextOutW beyond the code page: not '?'", bad == 0, bad);
+    checkv("TextOutW beyond the code page: each its own glyph", same == 0, same);
+    /* In the middle of a string: the widths add up. */
+    t[0] = 'a', t[1] = 0x2014, t[2] = 'b';
+    GetTextExtentPoint32W(dc, t, 3, &a);
+    GetTextExtentPoint32W(dc, t + 1, 1, &b);
+    GetTextExtentPoint32W(dc, L"ab", 2, &c);
+    checkv("GetTextExtentPoint32W: an em dash adds its width", a.cx == b.cx + c.cx, a.cx);
+    checkv("An em dash is an em wide", b.cx >= 30 && b.cx <= 34, b.cx);
+    GetCharWidth32W(dc, 0x2014, 0x2014, &w);
+    checkv("GetCharWidth32W agrees", w == b.cx, w);
+    used = TRUE;
+    i = WideCharToMultiByte(CP_ACP, 0, L"\x201c" L"a\x2014" L"b\x201d", 5, z, sizeof z, NULL, &used);
+    check("WideCharToMultiByte: best fit", i == 5 && !memcmp(z, "\"a-b\"", 5) && !used);
+    i = WideCharToMultiByte(CP_ACP, 0x400, L"\x201c", 1, z, sizeof z, NULL, &used);
+    check("WideCharToMultiByte: WC_NO_BEST_FIT_CHARS", i == 1 && z[0] == '?' && used);
+    DeleteDC(dc);
+    DeleteObject(bm);
+    DeleteObject(f);
+}
+
 static void activate_app(void)
 {
     char self[MAX_PATH], cmd[MAX_PATH + 20];
@@ -5802,6 +5968,10 @@ int main(int argc, char **argv)
     module_scope();
     cross_process_windows();
     activate_app();
+    beyond_code_page();
+    ext_clip();
+    polygon_fill();
+    icon_sizes();
     services();
     logon();
     msxml();

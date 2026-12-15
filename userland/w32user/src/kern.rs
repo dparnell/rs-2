@@ -303,30 +303,52 @@ fn to_pm_table() -> &'static [u8; 128] {
             if let Some(j) = pm.iter().position(|&x| x == c) {
                 return j as u8 + 0x80;
             }
-            let near = match c {
-                0x2018 | 0x2019 | 0x201a | 0x2039 | 0x203a => b'\'',
-                0x201c | 0x201d | 0x201e => b'"',
-                0x2013 | 0x2014 => b'-',
-                0x2026 => b'.',
-                0x2022 => return pm.iter().position(|&x| x == 0x00b7).map_or(b'*', |j| j as u8 + 0x80),
-                0x02c6 => b'^',
-                0x02dc => b'~',
-                0x2020 | 0x2021 => b'+',
-                0x2030 => b'%',
-                0x20ac => b'E',
-                0x2122 => b'T',
-                0x0160 => b'S',
-                0x0161 => b's',
-                0x017d => b'Z',
-                0x017e => b'z',
-                0x0152 => b'O',
-                0x0153 => b'o',
-                0x0178 => b'Y',
-                _ => b'?',
-            };
-            near
+            nearest(c)
         })
     })
+}
+
+/// The PM code page's nearest byte to a character it lacks; '?' where
+/// there is none.
+fn nearest(c: u16) -> u8 {
+    match c {
+        0x2018 | 0x2019 | 0x201a | 0x2032 | 0x2039 | 0x203a => b'\'',
+        0x201c | 0x201d | 0x201e | 0x2033 => b'"',
+        0x2010..=0x2015 | 0x2212 => b'-',
+        0x2026 => b'.',
+        0x2022 => table().iter().position(|&x| x == 0x00b7).map_or(b'*', |j| j as u8 + 0x80),
+        0x2002 | 0x2003 | 0x2009 => b' ',
+        0x02c6 => b'^',
+        0x02dc => b'~',
+        0x2020 | 0x2021 => b'+',
+        0x2030 => b'%',
+        0x20ac => b'E',
+        0x2122 => b'T',
+        0x0160 => b'S',
+        0x0161 => b's',
+        0x017d => b'Z',
+        0x017e => b'z',
+        0x0152 => b'O',
+        0x0153 => b'o',
+        0x0178 => b'Y',
+        _ => b'?',
+    }
+}
+
+/// The byte GPI's character strings draw nearest to a character the
+/// page lacks: PM's fonts have the bullet at BEL.
+pub fn nearest_glyph(c: u16) -> u8 {
+    if c == 0x2022 { 7 } else { nearest(c) }
+}
+
+/// A byte of the task's text that PM's code page lacks, as its
+/// character: a Windows 3.x task's quotes, dashes, bullet...
+pub fn not_pm(b: u8) -> Option<u16> {
+    if b < 0x80 || !ansi() {
+        return None;
+    }
+    let c = CP1252[(b - 0x80) as usize];
+    (c != 0xfffd && !table().contains(&c)).then_some(c)
 }
 
 /// A Windows 3.x task's text as PM draws it (the process's code page);
@@ -389,11 +411,17 @@ pub fn byte_to_wide(b: u8) -> u16 {
     if b < 0x80 { b as u16 } else { text_table()[(b - 0x80) as usize] }
 }
 
-pub fn wide_to_byte(c: u16) -> u8 {
+/// The task's byte for a character, if its code page has it.
+pub fn exact_byte(c: u16) -> Option<u8> {
     if c < 0x80 {
-        return c as u8;
+        return Some(c as u8);
     }
-    text_table().iter().position(|&x| x == c).map_or(b'?', |i| i as u8 + 0x80)
+    text_table().iter().position(|&x| x == c).map(|i| i as u8 + 0x80)
+}
+
+/// The task's byte for a character, or the nearest one's.
+pub fn wide_to_byte(c: u16) -> u8 {
+    exact_byte(c).unwrap_or_else(|| if ansi() { b'?' } else { nearest(c) })
 }
 
 // ---- The host's side of the message loop ----

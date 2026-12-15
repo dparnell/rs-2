@@ -131,11 +131,13 @@ struct Gdi {
     next_dc: u16,
     /// Character widths of each font (by handle).
     widths: BTreeMap<u16, [u16; 256]>,
+    /// And of characters beyond the code page.
+    extra_widths: BTreeMap<(u16, u16), i32>,
     /// Brushes of the system colours (GetSysColor index -> HBRUSH).
     sys_brushes: [u16; 21],
 }
 
-static GDI: Global<Gdi> = Global::new(Gdi { dcs: Vec::new(), objs: Vec::new(), next_dc: 0x8002, widths: BTreeMap::new(), sys_brushes: [0; 21] });
+static GDI: Global<Gdi> = Global::new(Gdi { dcs: Vec::new(), objs: Vec::new(), next_dc: 0x8002, widths: BTreeMap::new(), extra_widths: BTreeMap::new(), sys_brushes: [0; 21] });
 
 /// Object handles: 0x0100 + 2 * index; the stock objects come first
 /// (GetStockObject(i) is index i).
@@ -406,6 +408,7 @@ pub fn delete_object(o: u16) -> bool {
     }
     g().objs[i] = None;
     g().widths.remove(&o);
+    g().extra_widths.retain(|k, _| k.0 != o);
     true
 }
 
@@ -441,6 +444,7 @@ pub fn new_obj(o: Obj) -> u16 {
     let h = OBJ_BASE + 2 * i as u16;
     g.widths.remove(&h);
     g.widths.remove(&(h | 1));
+    g.extra_widths.retain(|k, _| k.0 & !1 != h);
     // A new font in a deleted one's slot: the DCs that had that one in
     // their PS make theirs again.
     for d in g.dcs.iter_mut().filter(|d| d.applied == h) {
@@ -707,14 +711,27 @@ pub fn poly_poly(hdc: u16, polys: &[Vec<(i32, i32)>]) -> bool {
     let Some(d) = dc(hdc) else { return false };
     let pm: Vec<Vec<PointL>> = polys.iter().filter(|p| p.len() >= 2).map(|p| p.iter().map(|&(x, y)| pm_pt(d, x, y)).collect()).collect();
     unsafe {
-        if set_area(d, d.s.brush) {
-            // BA_BOUNDARY | BA_ALTERNATE or BA_WINDING
-            GpiBeginArea(d.hps, if d.s.poly_fill == 2 { 2 } else { 0 });
-            for p in &pm {
-                GpiMove(d.hps, &p[0]);
-                GpiPolyLine(d.hps, p.len() as i32 - 1, p[1..].as_ptr());
+        if d.kind == DcKind::Printer {
+            if set_area(d, d.s.brush) {
+                // BA_BOUNDARY | BA_ALTERNATE or BA_WINDING
+                GpiBeginArea(d.hps, if d.s.poly_fill == 2 { 2 } else { 0 });
+                for p in &pm {
+                    GpiMove(d.hps, &p[0]);
+                    GpiPolyLine(d.hps, p.len() as i32 - 1, p[1..].as_ptr());
+                }
+                GpiEndArea(d.hps);
+                end_pattern(d);
             }
-            GpiEndArea(d.hps);
+        } else if set_area(d, d.s.brush) {
+            // Windows leaves the right and bottom edges to the pen; PM's
+            // areas have their boundary. (PowerPoint's outlines are the
+            // ring between two boxes one pel apart, with no pen.)
+            let dev: Vec<Vec<(i32, i32)>> = polys.iter().map(|p| p.iter().map(|&(x, y)| to_dev(d, x, y)).collect()).collect();
+            for q in crate::region::polygons_in(&dev, d.s.poly_fill, -0x1000, d.height + 0x1000) {
+                let rc = pm_rect_dev(d, q);
+                GpiMove(d.hps, &PointL { x: rc.l, y: rc.b });
+                GpiBox(d.hps, DRO_FILL, &PointL { x: rc.r - 1, y: rc.t - 1 }, 0, 0);
+            }
             end_pattern(d);
         }
         if let Some((c, w)) = pen_color(d) {
@@ -1148,6 +1165,72 @@ fn text_width_ps(hps: u32, s: &[u8]) -> i32 {
     pts[TXTBOX_CONCAT].x
 }
 
+/// A character of a W function's text that the code page lacks: its
+/// place in the text's bytes (which hold its nearest) and itself.
+pub type Beyond = (usize, u16);
+
+/// From this em on widths come from the outlines (PM makes no font of
+/// the size).
+const BIG_EM: f64 = 256.0;
+
+/// What a text byte draws that PM's code page lacks, and its nearest
+/// byte: the W text's own character `ex`, a Windows 3.x task's quotes
+/// and the like, or a character of an added symbol font (0xF000 + its
+/// code; Wingdings' likenesses are for where there is no such font).
+fn beyond(d: &Dc, b: u8, ex: Option<u16>) -> Option<(u16, u8)> {
+    if let Some(Obj::Font(f)) = obj(d.s.font) {
+        let w = wface_of(f.wface);
+        if w.charset == 2 {
+            return (f.face == 5 && b >= 0x20).then(|| (0xf000 | b as u16, symbol_glyph(w.name, b)));
+        }
+    }
+    ex.or_else(|| crate::kern::not_pm(b)).map(|c| (c, crate::kern::nearest_glyph(c)))
+}
+
+/// A UTF-16 character as the DC's text: its byte, and whether that is
+/// only the nearest. A symbol font's characters are its codes, alone or
+/// at 0xF000.
+pub fn wide_char(hdc: u16, c: u16) -> (u8, bool) {
+    if let Some(d) = dc(hdc)
+        && let Some(Obj::Font(f)) = obj(d.s.font)
+        && wface_of(f.wface).charset == 2
+        && (c < 0x100 || c & 0xff00 == 0xf000)
+    {
+        return (c as u8, false);
+    }
+    match crate::kern::exact_byte(c) {
+        Some(b) => (b, false),
+        None => (crate::kern::wide_to_byte(c), true),
+    }
+}
+
+/// The width of a character the code page lacks.
+fn beyond_width(hdc: u16, c: u16) -> i32 {
+    let Some(d) = dc(hdc) else { return 8 };
+    let key = (d.s.font | (d.kind == DcKind::Printer) as u16, c);
+    if let Some(&w) = g().extra_widths.get(&key) {
+        return w;
+    }
+    let w = crate::glyph::big_width(hdc, c, BIG_EM).unwrap_or_else(|| {
+        apply_font(d);
+        unsafe { Rs2GpiCharWidthU(d.hps, c as u32, crate::kern::nearest_glyph(c) as u32) }
+    });
+    g().extra_widths.insert(key, w);
+    w
+}
+
+/// Each character's width in the DC's font; `ex` as `wide_char` found.
+pub fn widths_of(hdc: u16, s: &[u8], ex: &[Beyond]) -> Vec<i32> {
+    let w = char_widths(hdc);
+    let mut v: Vec<i32> = s.iter().map(|&c| w[c as usize] as i32).collect();
+    for &(i, c) in ex {
+        if let Some(x) = v.get_mut(i) {
+            *x = beyond_width(hdc, c);
+        }
+    }
+    v
+}
+
 /// The width of each character of the DC's font (code page 1252).
 pub fn char_widths(hdc: u16) -> [u16; 256] {
     let Some(d) = dc(hdc) else { return [8; 256] };
@@ -1156,7 +1239,7 @@ pub fn char_widths(hdc: u16) -> [u16; 256] {
     if let Some(w) = g().widths.get(&key) {
         return *w;
     }
-    if let Some(w) = crate::glyph::big_widths(hdc, 256.0) {
+    if let Some(w) = crate::glyph::big_widths(hdc, BIG_EM) {
         g().widths.insert(key, w);
         return w;
     }
@@ -1164,7 +1247,11 @@ pub fn char_widths(hdc: u16) -> [u16; 256] {
     apply_font(d);
     let mut w = [0u16; 256];
     for (c, v) in w.iter_mut().enumerate() {
-        *v = text_width_ps(d.hps, &pm_text(d, &[c as u8])).clamp(0, 0xffff) as u16;
+        *v = match beyond(d, c as u8, None) {
+            Some((ch, near)) => unsafe { Rs2GpiCharWidthU(d.hps, ch as u32, near as u32) },
+            None => text_width_ps(d.hps, &pm_text(d, &[c as u8])),
+        }
+        .clamp(0, 0xffff) as u16;
     }
     w[0] = 0;
     g().widths.insert(key, w);
@@ -1173,14 +1260,16 @@ pub fn char_widths(hdc: u16) -> [u16; 256] {
 
 /// A character's width in the DC's font as text is drawn: an A
 /// function's byte, or a W function's UTF-16 code as the W text
-/// functions narrow it (the process code page; '?' for one it lacks), so
-/// that it agrees with GetTextExtentPoint32W. An A code past 255: the
-/// average.
+/// functions draw it, so that it agrees with GetTextExtentPoint32W. An A
+/// code past 255: the average.
 pub fn char_width_of(hdc: u16, c: u32, wide: bool) -> i32 {
     let w = char_widths(hdc);
     match (wide, c) {
         (false, 0..=0xff) => w[c as usize] as i32,
-        (true, 0..=0xffff) => w[crate::kern::wide_to_byte(c as u16) as usize] as i32,
+        (true, 0..=0xffff) => match wide_char(hdc, c as u16) {
+            (b, false) => w[b as usize] as i32,
+            _ => beyond_width(hdc, c as u16),
+        },
         (true, _) => w[b'?' as usize] as i32,
         _ => ave_width(hdc),
     }
@@ -1234,6 +1323,36 @@ pub fn select_font(hdc: u16, f: u16) -> u16 {
 /// Text with its top-left corner at (x, y), in the DC's colours and
 /// background mode.
 pub fn text_at(hdc: u16, x: i32, y: i32, s: &[u8]) {
+    text_at_u(hdc, x, y, s, &[]);
+}
+
+/// The same for W text: `ex` the characters the code page lacks.
+fn text_at_u(hdc: u16, x: i32, y: i32, s: &[u8], ex: &[Beyond]) {
+    let Some(d) = dc(hdc) else { return };
+    if s.is_empty() {
+        return;
+    }
+    let own = |i: usize| ex.iter().find(|e| e.0 == i).map(|e| e.1);
+    if !(0..s.len()).any(|i| beyond(d, s[i], own(i)).is_some()) {
+        return bytes_at(hdc, x, y, s);
+    }
+    let w = widths_of(hdc, s, ex);
+    let (asc, _, _, _) = metrics(d);
+    let (mut x, mut from) = (x, 0);
+    for i in 0..s.len() {
+        let Some((c, near)) = beyond(d, s[i], own(i)) else { continue };
+        bytes_at(hdc, x, y, &s[from..i]);
+        x += w[from..i].iter().sum::<i32>();
+        set_text_attrs(d);
+        let (px, py) = to_dev(d, x, y);
+        unsafe { Rs2GpiCharAtU(d.hps, &PointL { x: px, y: d.height - py - asc }, c as u32, near as u32) };
+        x += w[i];
+        from = i + 1;
+    }
+    bytes_at(hdc, x, y, &s[from..]);
+}
+
+fn bytes_at(hdc: u16, x: i32, y: i32, s: &[u8]) {
     let Some(d) = dc(hdc) else { return };
     if s.is_empty() {
         return;
@@ -1596,7 +1715,7 @@ pub fn text_metrics(hdc: u16) -> [u8; 31] {
 /// current position.
 /// ExtTextOut's lpDx: each character drawn at its own advance (logical
 /// units; ETO_PDY pairs give x and y), the run aligned by their sum.
-pub fn text_out_dx(h: u16, x: i32, y: i32, text: &[u8], dx: &[(i32, i32)]) {
+pub fn text_out_dx(h: u16, x: i32, y: i32, text: &[u8], ex: &[Beyond], dx: &[(i32, i32)]) {
     let Some(d) = dc(h) else { return };
     let (asc, desc, _, _) = metrics(d);
     let align = d.s.align;
@@ -1614,7 +1733,10 @@ pub fn text_out_dx(h: u16, x: i32, y: i32, text: &[u8], dx: &[(i32, i32)]) {
     };
     let (mut cx, mut cy) = (x0, y0);
     for (i, c) in text.iter().enumerate() {
-        text_at(h, cx, cy, core::slice::from_ref(c));
+        match ex.iter().find(|e| e.0 == i) {
+            Some(e) => text_at_u(h, cx, cy, &[*c], &[(0, e.1)]),
+            None => text_at(h, cx, cy, &[*c]),
+        }
         let (ax, ay) = dx.get(i).copied().unwrap_or((0, 0));
         cx += ax;
         cy -= ay;
@@ -1626,12 +1748,12 @@ pub fn text_out_dx(h: u16, x: i32, y: i32, text: &[u8], dx: &[(i32, i32)]) {
     }
 }
 
-pub fn text_out(h: u16, x: i32, y: i32, text: &[u8]) {
+pub fn text_out(h: u16, x: i32, y: i32, text: &[u8], ex: &[Beyond]) {
     let Some(d) = dc(h) else { return };
     let (asc, desc, _, _) = metrics(d);
     let align = d.s.align;
     let (x, y) = if align & 1 != 0 { d.s.pos } else { (x, y) };
-    let w = text_width(h, text);
+    let w: i32 = widths_of(h, text, ex).iter().sum();
     let x0 = match align & 6 {
         2 => x - w,
         6 => x - w / 2,
@@ -1642,7 +1764,7 @@ pub fn text_out(h: u16, x: i32, y: i32, text: &[u8]) {
         24 => y - asc,
         _ => y,
     };
-    text_at(h, x0, y0, text);
+    text_at_u(h, x0, y0, text, ex);
     if align & 1 != 0 {
         if let Some(d) = dc(h) {
             d.s.pos = (x + w, y);

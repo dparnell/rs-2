@@ -600,7 +600,7 @@ pub fn static_(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
                         None => None,
                     };
                     let img = match (name, k) {
-                        (Some(n), SS_ICON) => crate::icon::load(hinst, &n, false) as u32,
+                        (Some(n), SS_ICON) => crate::icon::load(hinst, &n, false, 32) as u32,
                         (Some(n), _) => crate::res::find(hinst, crate::res::RT_BITMAP, &n).map_or(0, |d| crate::bitmap::from_dib(d) as u32),
                         _ => 0,
                     };

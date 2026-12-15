@@ -52,6 +52,12 @@ pub struct Swp {
 unsafe extern "C" {
     #[link_name = "PMWIN.763"]
     pub fn WinInitialize(fl: u32) -> u32;
+    /// rs2's own: draw one Unicode character, its nearest byte where the
+    /// face lacks it (PMWIN 9040), and its advance (9041).
+    #[link_name = "PMWIN.9040"]
+    pub fn Rs2GpiCharAtU(hps: u32, p: *const PointL, ch: u32, near: u32) -> i32;
+    #[link_name = "PMWIN.9041"]
+    pub fn Rs2GpiCharWidthU(hps: u32, ch: u32, near: u32) -> i32;
     /// rs2's own: keep a window above the others (PMWIN 9039).
     #[link_name = "PMWIN.9039"]
     pub fn Rs2WinSetTopmost(h: u32, on: u32) -> u32;

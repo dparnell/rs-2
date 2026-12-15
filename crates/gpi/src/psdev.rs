@@ -217,6 +217,8 @@ pub fn ascii85(d: &[u8], out: &mut String) {
 
 struct FontState {
     key: usize,
+    /// A font of the one character `font::with_char` drew.
+    ch: Option<char>,
     id: u32,
     defined: [bool; 256],
 }
@@ -501,14 +503,15 @@ impl PsWriter {
     }
 
     /// The Type 3 font for a face (made on first use).
-    fn font_for(&mut self, face: &Face) -> usize {
+    fn font_for(&mut self, face: &Face, codes: &[u8]) -> usize {
         let key = face.key();
-        if let Some(i) = self.fonts.iter().position(|f| f.key == key) {
+        let ch = codes.first().and_then(|&b| crate::font::instead(b));
+        if let Some(i) = self.fonts.iter().position(|f| f.key == key && f.ch == ch) {
             return i;
         }
         let id = self.fonts.len() as u32 + 1;
         let _ = write!(self.out, "rs2dict begin /G{id} 256 dict def /F{id} G{id} mkfont end\n");
-        self.fonts.push(FontState { key, id, defined: [false; 256] });
+        self.fonts.push(FontState { key, ch, id, defined: [false; 256] });
         self.fonts.len() - 1
     }
 
@@ -522,7 +525,7 @@ impl PsWriter {
         let _ = write!(s, "G{id} /g{b} {{0 0 setcharwidth");
         match face {
             Face::Outline { outlines, bold } => {
-                let (ops, _) = outlines.outline(crate::font::cp850(b));
+                let (ops, _) = outlines.outline(crate::font::char_of(b, *outlines));
                 let mut cur = (0.0, 0.0);
                 let mut open = false;
                 for (i, o) in ops.iter().enumerate() {
@@ -702,7 +705,7 @@ impl Sink for PsWriter {
         if run.codes.is_empty() || !self.prepare(clip) {
             return;
         }
-        let fi = self.font_for(&run.face);
+        let fi = self.font_for(&run.face, run.codes);
         for &b in run.codes {
             self.define_glyph(fi, &run.face, b);
         }

@@ -35,6 +35,24 @@ pub fn text_arg(p: u32, n: i32, wide: bool) -> Vec<u8> {
     }
 }
 
+/// A W function's text for a DC: the bytes, and the characters the code
+/// page lacks (the bytes have their nearest).
+fn wide_arg(h: u32, p: u32, n: i32) -> (Vec<u8>, Vec<gdi::Beyond>) {
+    if p == 0 || n <= 0 {
+        return (Vec::new(), Vec::new());
+    }
+    let w = unsafe { core::slice::from_raw_parts(p as *const u16, n as usize) };
+    let mut ex = Vec::new();
+    let t = w.iter().enumerate().map(|(i, &c)| {
+        let (b, near) = gdi::wide_char(h16(h), c);
+        if near {
+            ex.push((i, c));
+        }
+        b
+    });
+    (t.collect(), ex)
+}
+
 fn h16(h: u32) -> u16 {
     if h > 0xffff { 0 } else { h as u16 }
 }
@@ -704,6 +722,9 @@ pub extern "stdcall" fn GetCurrentPositionEx(h: u32, p: u32) -> i32 {
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn LineTo(h: u32, x: i32, y: i32) -> i32 {
+    if crate::tracing() {
+        trace(format_args!("W32 LineTo {h:#x} {:?} -> {x},{y} pen {:?}", dc(h16(h)).map(|d| d.s.pos), dc(h16(h)).map(|d| (gdi::pen_color(d), d.s.rop2))));
+    }
     crate::emf::line_to(h16(h), x, y);
     let hdc = h16(h);
     if crate::path::lines_to(hdc, &[(x, y)]) {
@@ -728,6 +749,9 @@ pub extern "stdcall" fn LineTo(h: u32, x: i32, y: i32) -> i32 {
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn Rectangle(h: u32, l: i32, t: i32, r: i32, b: i32) -> i32 {
+    if crate::tracing() {
+        trace(format_args!("W32 Rectangle {h:#x} {l},{t},{r},{b} pen {:?}", dc(h16(h)).map(|d| (gdi::pen_color(d), d.s.rop2))));
+    }
     crate::emf::rect(h16(h), crate::emf::RECTANGLE, l, t, r, b);
     let hdc = h16(h);
     if crate::path::figure(hdc, &[(l, t), (l, b), (r, b), (r, t)], false, true) {
@@ -782,6 +806,9 @@ pub extern "stdcall" fn Polygon(h: u32, p: u32, n: i32) -> i32 {
     let hdc = h16(h);
     let pts = read_pts(p, n);
     crate::emf::poly(hdc, crate::emf::POLYGON, &pts);
+    if crate::tracing() {
+        trace(format_args!("W32 Polygon {h:#x} {pts:?}"));
+    }
     if crate::path::figure(hdc, &pts, false, true) {
         return 1;
     }
@@ -796,6 +823,9 @@ pub extern "stdcall" fn Polyline(h: u32, p: u32, n: i32) -> i32 {
     let hdc = h16(h);
     let pts = read_pts(p, n);
     crate::emf::poly(hdc, crate::emf::POLYLINE, &pts);
+    if crate::tracing() {
+        trace(format_args!("W32 Polyline {h:#x} {pts:?} pen {:?}", dc(hdc).map(|d| (gdi::pen_color(d), d.s.rop2))));
+    }
     if crate::path::figure(hdc, &pts, false, false) {
         return 1;
     }
@@ -841,6 +871,9 @@ pub extern "stdcall" fn PolyPolygon(h: u32, p: u32, c: u32, n: i32) -> i32 {
     let hdc = h16(h);
     let polys = poly_counts(p, c, n);
     crate::emf::poly_poly(hdc, crate::emf::POLYPOLYGON, &polys);
+    if crate::tracing() {
+        trace(format_args!("W32 PolyPolygon {h:#x} {polys:?}"));
+    }
     if crate::path::recording(hdc) {
         for p in &polys {
             crate::path::figure(hdc, p, false, true);
@@ -855,6 +888,9 @@ pub extern "stdcall" fn PolyPolyline(h: u32, p: u32, c: u32, n: u32) -> i32 {
     let hdc = h16(h);
     let polys = poly_counts(p, c, n as i32);
     crate::emf::poly_poly(hdc, crate::emf::POLYPOLYLINE, &polys);
+    if crate::tracing() {
+        trace(format_args!("W32 PolyPolyline {h:#x} {polys:?}"));
+    }
     if crate::path::recording(hdc) {
         for p in &polys {
             crate::path::figure(hdc, p, false, false);
@@ -1197,6 +1233,9 @@ pub extern "stdcall" fn CreateBrushIndirect(p: u32) -> u32 {
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn CreatePen(style: i32, width: i32, c: u32) -> u32 {
+    if crate::tracing() {
+        trace(format_args!("W32 CreatePen {style} {width} {c:#x}"));
+    }
     gdi::new_obj(Obj::Pen { style: (style & 0xf) as u16, width: width.max(0) as u16, color: c & 0xffffff }) as u32
 }
 
@@ -1213,6 +1252,10 @@ pub extern "stdcall" fn CreatePenIndirect(p: u32) -> u32 {
 /// colour from the brush.
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn ExtCreatePen(style: u32, width: u32, lb: u32, _n: u32, _s: u32) -> u32 {
+    if crate::tracing() {
+        let r = |o| if lb != 0 { crate::rd32(lb, o) } else { 0 };
+        trace(format_args!("W32 ExtCreatePen {style:#x} {width} brush {} {:#x} {:#x} styles {_n}", r(0), r(4), r(8)));
+    }
     let c = if lb != 0 { crate::rd32(lb, 4) } else { 0 };
     let s = if lb != 0 && crate::rd32(lb, 0) == 1 { 5 } else { style & 0xf };
     gdi::new_obj(Obj::Pen { style: s as u16, width: width as u16, color: c & 0xffffff }) as u32
@@ -1397,29 +1440,30 @@ pub extern "stdcall" fn UnrealizeObject(_o: u32) -> i32 {
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn TextOutA(h: u32, x: i32, y: i32, s: u32, n: i32) -> i32 {
     if crate::tracing() { trace(format_args!("W32 TextOutA {h:#x} {x},{y} {:?}", alloc::string::String::from_utf8_lossy(&text_arg(s, n.max(0), false)))); }
-    text_out(h, x, y, &text_arg(s, n.max(0), false))
+    text_out(h, x, y, &text_arg(s, n.max(0), false), &[])
 }
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn TextOutW(h: u32, x: i32, y: i32, s: u32, n: i32) -> i32 {
     if crate::tracing() { trace(format_args!("W32 TextOutW {h:#x} {x},{y} {:?}", alloc::string::String::from_utf8_lossy(&text_arg(s, n.max(0), true)))); }
-    text_out(h, x, y, &text_arg(s, n.max(0), true))
+    let (t, ex) = wide_arg(h, s, n);
+    text_out(h, x, y, &t, &ex)
 }
 
-fn text_out(h: u32, x: i32, y: i32, t: &[u8]) -> i32 {
-    crate::emf::text(h16(h), x, y, 0, None, t);
+fn text_out(h: u32, x: i32, y: i32, t: &[u8], ex: &[gdi::Beyond]) -> i32 {
+    crate::emf::text(h16(h), x, y, 0, None, t, ex);
     let hdc = h16(h);
     if dc(hdc).is_none() {
         return 0;
     }
-    drawing(hdc, hdc, || gdi::text_out(hdc, x, y, t));
+    drawing(hdc, hdc, || gdi::text_out(hdc, x, y, t, ex));
     1
 }
 
 /// ExtTextOut(hdc, x, y, options, rect, text, n, dx): ETO_OPAQUE 2,
 /// ETO_CLIPPED 4.
 fn ext_text_out(h: u32, x: i32, y: i32, opts: u32, r: u32, t: &[u8]) -> i32 {
-    ext_text_out_dx(h, x, y, opts, r, t, &[])
+    ext_text_out_dx(h, x, y, opts, r, t, &[], &[])
 }
 
 /// The lpDx advances of an ExtTextOut of `n` characters (pairs with
@@ -1435,8 +1479,8 @@ fn advances(dx: u32, n: u32, opts: u32, t: &[u8]) -> Vec<(i32, i32)> {
     }).collect()
 }
 
-fn ext_text_out_dx(h: u32, x: i32, y: i32, opts: u32, r: u32, t: &[u8], dx: &[(i32, i32)]) -> i32 {
-    crate::emf::text(h16(h), x, y, opts, crate::read_rect(r), t);
+fn ext_text_out_dx(h: u32, x: i32, y: i32, opts: u32, r: u32, t: &[u8], ex: &[gdi::Beyond], dx: &[(i32, i32)]) -> i32 {
+    crate::emf::text(h16(h), x, y, opts, crate::read_rect(r), t, ex);
     let hdc = h16(h);
     if dc(hdc).is_none() {
         return 0;
@@ -1447,19 +1491,19 @@ fn ext_text_out_dx(h: u32, x: i32, y: i32, opts: u32, r: u32, t: &[u8], dx: &[(i
             if opts & 2 != 0 {
                 gdi::fill(hdc, rc, gdi::bk_color(hdc));
             }
-            if opts & 4 != 0 {
-                gdi::clip(hdc, rc);
-            }
         }
-        if !t.is_empty() {
+        let draw = || {
             if dx.len() == t.len() {
-                gdi::text_out_dx(hdc, x, y, t, dx);
+                gdi::text_out_dx(hdc, x, y, t, ex, dx);
             } else {
-                gdi::text_out(hdc, x, y, t);
+                gdi::text_out(hdc, x, y, t, ex);
             }
-        }
-        if rect.is_some() && opts & 4 != 0 {
-            gdi::unclip(hdc);
+        };
+        match rect {
+            _ if t.is_empty() => {}
+            // Within the DC's own clip, which stays.
+            Some(rc) if opts & 4 != 0 => region::with_clip(hdc, rc, draw),
+            _ => draw(),
         }
     });
     1
@@ -1472,65 +1516,64 @@ pub extern "stdcall" fn ExtTextOutA(h: u32, x: i32, y: i32, o: u32, r: u32, s: u
         trace(format_args!("W32 ExtTextOutA {h:#x} {x},{y} {:?} dx {:?}", alloc::string::String::from_utf8_lossy(&t), advances(dx, n, o, &t)));
     }
     let a = advances(dx, n, o, &t);
-    ext_text_out_dx(h, x, y, o, r, &t, &a)
+    ext_text_out_dx(h, x, y, o, r, &t, &[], &a)
 }
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn ExtTextOutW(h: u32, x: i32, y: i32, o: u32, r: u32, s: u32, n: u32, dx: u32) -> i32 {
     // ETO_GLYPH_INDEX (0x10): glyph indexes are not characters here.
-    let t = if o & 0x10 != 0 { Vec::new() } else { text_arg(s, n as i32, true) };
+    let (t, ex) = if o & 0x10 != 0 { Default::default() } else { wide_arg(h, s, n as i32) };
     let a = advances(dx, n, o, &t);
     if crate::tracing() {
-        trace(format_args!("W32 ExtTextOutW {h:#x} {x},{y} {:?} dx {a:?}", alloc::string::String::from_utf8_lossy(&t)));
+        trace(format_args!("W32 ExtTextOutW {h:#x} {x},{y} {:?} beyond {ex:x?} dx {a:?}", alloc::string::String::from_utf8_lossy(&t)));
     }
-    ext_text_out_dx(h, x, y, o, r, &t, &a)
+    ext_text_out_dx(h, x, y, o, r, &t, &ex, &a)
 }
 
-fn extent(h: u32, t: &[u8], p: u32) -> i32 {
+fn extent(h: u32, (t, ex): (Vec<u8>, Vec<gdi::Beyond>), p: u32) -> i32 {
     let hdc = h16(h);
     if dc(hdc).is_none() {
         return 0;
     }
-    write_point(p, (gdi::text_width(hdc, t), gdi::line_height(hdc)));
+    write_point(p, (gdi::widths_of(hdc, &t, &ex).iter().sum(), gdi::line_height(hdc)));
     1
 }
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn GetTextExtentPoint32A(h: u32, s: u32, n: i32, p: u32) -> i32 {
-    let r = extent(h, &text_arg(s, n.max(0), false), p);
+    let r = extent(h, (text_arg(s, n.max(0), false), Vec::new()), p);
     if crate::tracing() && r != 0 { crate::trace(format_args!("W32 GetTextExtent {h:#x} n {n} -> {}x{}", crate::rd32(p, 0), crate::rd32(p, 4))); }
     r
 }
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn GetTextExtentPoint32W(h: u32, s: u32, n: i32, p: u32) -> i32 {
-    let r = extent(h, &text_arg(s, n.max(0), true), p);
+    let r = extent(h, wide_arg(h, s, n), p);
     if crate::tracing() && r != 0 { crate::trace(format_args!("W32 GetTextExtent {h:#x} n {n} -> {}x{}", crate::rd32(p, 0), crate::rd32(p, 4))); }
     r
 }
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn GetTextExtentPointA(h: u32, s: u32, n: i32, p: u32) -> i32 {
-    extent(h, &text_arg(s, n.max(0), false), p)
+    extent(h, (text_arg(s, n.max(0), false), Vec::new()), p)
 }
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn GetTextExtentPointW(h: u32, s: u32, n: i32, p: u32) -> i32 {
-    extent(h, &text_arg(s, n.max(0), true), p)
+    extent(h, wide_arg(h, s, n), p)
 }
 
 /// GetTextExtentExPoint(hdc, text, n, max, fit, dx, size): how many
 /// characters fit in `max`, and each one's end.
-fn extent_ex(h: u32, t: &[u8], max: i32, fit: u32, dx: u32, size: u32) -> i32 {
+fn extent_ex(h: u32, (t, ex): (Vec<u8>, Vec<gdi::Beyond>), max: i32, fit: u32, dx: u32, size: u32) -> i32 {
     let hdc = h16(h);
     if dc(hdc).is_none() {
         return 0;
     }
-    let w = gdi::char_widths(hdc);
     let mut x = 0;
     let mut k = 0;
-    for (i, &c) in t.iter().enumerate() {
-        x += w[c as usize] as i32;
+    for (i, w) in gdi::widths_of(hdc, &t, &ex).into_iter().enumerate() {
+        x += w;
         if dx != 0 {
             crate::wr32(dx, 4 * i as u32, x as u32);
         }
@@ -1547,12 +1590,12 @@ fn extent_ex(h: u32, t: &[u8], max: i32, fit: u32, dx: u32, size: u32) -> i32 {
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn GetTextExtentExPointA(h: u32, s: u32, n: i32, max: i32, fit: u32, dx: u32, size: u32) -> i32 {
-    extent_ex(h, &text_arg(s, n.max(0), false), max, fit, dx, size)
+    extent_ex(h, (text_arg(s, n.max(0), false), Vec::new()), max, fit, dx, size)
 }
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn GetTextExtentExPointW(h: u32, s: u32, n: i32, max: i32, fit: u32, dx: u32, size: u32) -> i32 {
-    extent_ex(h, &text_arg(s, n.max(0), true), max, fit, dx, size)
+    extent_ex(h, wide_arg(h, s, n), max, fit, dx, size)
 }
 
 /// TEXTMETRIC (A: 56 bytes, W: 60) from the DC's font.
@@ -2398,23 +2441,27 @@ pub extern "stdcall" fn SelectClipRgn(h: u32, r: u32) -> i32 {
     region::select_clip(h16(h), h16(r)) as i32
 }
 
-/// ExtSelectClipRgn(hdc, hrgn, mode): RGN_COPY (5) and NULL; the other
-/// modes combine with the region's bounding rectangle.
+/// ExtSelectClipRgn(hdc, hrgn, mode): the DC's clip region combined with
+/// a region in device units (RGN_AND 1, OR 2, XOR 3, DIFF 4, COPY 5); no
+/// region only with RGN_COPY.
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn ExtSelectClipRgn(h: u32, r: u32, mode: i32) -> i32 {
-    if crate::tracing() {
-        trace(format_args!("W32 ExtSelectClipRgn {h:#x} {r:#x} mode {mode}"));
-    }
-    if mode == 5 || r == 0 {
+    let hdc = h16(h);
+    if mode == 5 {
         return SelectClipRgn(h, r);
     }
-    let Some(rs) = region::rects(h16(r)) else { return 0 };
-    let b = region::bounds(&rs);
-    match mode {
-        1 => IntersectClipRect(h, b[0], b[1], b[2], b[3]),
-        4 => ExcludeClipRect(h, b[0], b[1], b[2], b[3]),
-        _ => SelectClipRgn(h, r),
+    let with = region::rects(h16(r));
+    if crate::tracing() {
+        trace(format_args!("W32 ExtSelectClipRgn {h:#x} {r:#x} {with:?} mode {mode}"));
     }
+    let Some(with) = with.filter(|_| dc(hdc).is_some() && (1..=4).contains(&mode)) else { return 0 };
+    crate::emf::select_clip_rgn(hdc, &with, mode);
+    // Without a clip region all of the DC's surface is the clip.
+    let cur = region::clip_of(hdc).unwrap_or_else(|| region::rect(-0x4000, -0x4000, 0x4000, 0x4000));
+    let n = region::new(region::combine(&cur, &with, mode as u16));
+    let k = region::select_clip(hdc, n);
+    gdi::delete_object(n);
+    k as i32
 }
 
 #[unsafe(no_mangle)]

@@ -121,45 +121,39 @@ fn sqrt(v: f32) -> f32 {
 }
 
 /// Polygons (even-odd, mode 1, or winding, mode 2), one rectangle per
-/// scan line.
+/// scan line, as GDI has them: a pel is inside by its point (x, y), with
+/// the left and top edges and without the right and bottom ones.
 pub fn polygons(polys: &[Vec<(i32, i32)>], mode: u16) -> Rects {
-    let (mut top, mut bottom) = (i32::MAX, i32::MIN);
-    for p in polys {
-        for &(_, y) in p {
-            top = top.min(y);
-            bottom = bottom.max(y);
-        }
-    }
+    polygons_in(polys, mode, i32::MIN, i32::MAX)
+}
+
+/// `polygons`' scan lines from `from` up to `to`.
+pub fn polygons_in(polys: &[Vec<(i32, i32)>], mode: u16, from: i32, to: i32) -> Rects {
+    let ys = || polys.iter().flatten().map(|p| p.1);
+    let (top, bottom) = (ys().min().unwrap_or(0).max(from), ys().max().unwrap_or(0).min(to));
     let mut v = Vec::new();
+    let mut xs: Vec<(i32, i32)> = Vec::new();
     for y in top..bottom {
-        let yc = y as f32 + 0.5;
-        let mut xs: Vec<(f32, i32)> = Vec::new();
+        xs.clear();
         for p in polys {
             for i in 0..p.len() {
                 let (a, b) = (p[i], p[(i + 1) % p.len()]);
-                if a.1 == b.1 {
-                    continue;
-                }
                 let (lo, hi) = if a.1 < b.1 { (a, b) } else { (b, a) };
-                if yc < lo.1 as f32 || yc >= hi.1 as f32 {
+                if y < lo.1 || y >= hi.1 {
                     continue;
                 }
-                let x = lo.0 as f32 + (yc - lo.1 as f32) * (hi.0 - lo.0) as f32 / (hi.1 - lo.1) as f32;
-                xs.push((x, if a.1 < b.1 { 1 } else { -1 }));
+                // The first pel at or right of the edge.
+                let (dy, w) = (hi.1 as i64 - lo.1 as i64, (y as i64 - lo.1 as i64) * (hi.0 as i64 - lo.0 as i64));
+                let x = lo.0 as i64 - (-w).div_euclid(dy);
+                xs.push((x as i32, if a.1 < b.1 { 1 } else { -1 }));
             }
         }
-        xs.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(core::cmp::Ordering::Equal));
+        xs.sort_unstable();
         let mut wind = 0;
-        for k in 0..xs.len() {
-            let was = if mode == 2 { wind != 0 } else { wind % 2 != 0 };
-            wind += if mode == 2 { xs[k].1 } else { 1 };
-            let _ = was;
-            let now = if mode == 2 { wind != 0 } else { wind % 2 != 0 };
-            if now && k + 1 < xs.len() {
-                let (x0, x1) = ((xs[k].0 + 0.5) as i32, (xs[k + 1].0 + 0.5) as i32);
-                if x1 > x0 {
-                    v.push([x0, y, x1, y + 1]);
-                }
+        for k in xs.windows(2) {
+            wind += if mode == 2 { k[0].1 } else { 1 };
+            if (if mode == 2 { wind != 0 } else { wind % 2 != 0 }) && k[1].0 > k[0].0 {
+                v.push([k[0].0, y, k[1].0, y + 1]);
             }
         }
     }

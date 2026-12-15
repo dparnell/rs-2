@@ -359,6 +359,8 @@ impl Ttf {
                 (0, _, 12) => 3,
                 (3, 1, 4) => 2,
                 (0, _, 4) => 1,
+                // A symbol font's own characters, at 0xF000 + code.
+                (3, 0, 4) => 1,
                 _ => 0,
             };
             if rank > 0 && best.is_none_or(|(r, _)| rank > r) {
@@ -545,8 +547,15 @@ impl Ttf {
     }
 
     /// The glyph of a character (0: .notdef).
+    /// (A symbol font's character by its code 0x20-0xFF too.)
     pub fn glyph_index(&self, ch: char) -> u16 {
-        let c = ch as u32;
+        match (self.lookup(ch as u32), ch as u32) {
+            (0, c @ 0x20..=0xff) => self.lookup(0xf000 + c),
+            (g, _) => g,
+        }
+    }
+
+    fn lookup(&self, c: u32) -> u16 {
         let d = self.data;
         let s = self.cmap;
         let r = || -> Option<u16> {

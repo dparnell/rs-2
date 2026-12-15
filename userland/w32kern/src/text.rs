@@ -64,6 +64,21 @@ pub fn from_wide(w: &[u16]) -> Vec<u8> {
     w.iter().map(|&c| wide_to_byte(0, c).unwrap_or(b'?')).collect()
 }
 
+/// WideCharToMultiByte's nearest character where the code page lacks one
+/// (Windows' best fit tables have more): typographic quotes, dashes...
+fn best_fit(page: u32, c: u16) -> Option<u8> {
+    Some(match c {
+        0x2018 | 0x2019 | 0x201a | 0x2032 | 0x2039 | 0x203a => b'\'',
+        0x201c | 0x201d | 0x201e | 0x2033 => b'"',
+        0x2010..=0x2015 | 0x2212 => b'-',
+        0x2002 | 0x2003 | 0x2009 => b' ',
+        0x2026 => b'.',
+        0x2022 => return wide_to_byte(page, 0xb7),
+        0x2122 => b'T',
+        _ => return None,
+    })
+}
+
 fn utf8_decode(b: &[u8]) -> Vec<u16> {
     let s = alloc::string::String::from_utf8_lossy(b);
     s.encode_utf16().collect()
@@ -97,7 +112,7 @@ pub unsafe extern "stdcall" fn MultiByteToWideChar(page: u32, _flags: u32, src: 
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn WideCharToMultiByte(page: u32, _flags: u32, src: *const u16, n: i32, dst: *mut u8, size: i32, default: *const u8, used: *mut i32) -> i32 {
+pub unsafe extern "stdcall" fn WideCharToMultiByte(page: u32, flags: u32, src: *const u16, n: i32, dst: *mut u8, size: i32, default: *const u8, used: *mut i32) -> i32 {
     if src.is_null() {
         return fail(err::INVALID_PARAMETER, 0);
     }
@@ -114,7 +129,9 @@ pub unsafe extern "stdcall" fn WideCharToMultiByte(page: u32, _flags: u32, src: 
     } else {
         s.iter()
             .map(|&c| {
-                wide_to_byte(page, c).unwrap_or_else(|| {
+                // WC_NO_BEST_FIT_CHARS 0x400
+                let fit = || if flags & 0x400 != 0 { None } else { best_fit(page, c) };
+                wide_to_byte(page, c).or_else(fit).unwrap_or_else(|| {
                     any_default = true;
                     dflt
                 })

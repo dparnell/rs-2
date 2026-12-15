@@ -452,7 +452,7 @@ pub const POLYPOLYLINE: u32 = EMR_POLYPOLYLINE;
 
 /// ExtTextOut (TextOut too): text in the process code page, as an
 /// EMR_EXTTEXTOUTW with the characters' advances.
-pub fn text(hdc: u16, x: i32, y: i32, opts: u32, rc: Option<[i32; 4]>, t: &[u8]) {
+pub fn text(hdc: u16, x: i32, y: i32, opts: u32, rc: Option<[i32; 4]>, t: &[u8], ex: &[gdi::Beyond]) {
     let Some(r) = rec(hdc) else { return };
     let w = gdi::text_width(hdc, t);
     let lh = gdi::line_height(hdc);
@@ -463,7 +463,10 @@ pub fn text(hdc: u16, x: i32, y: i32, opts: u32, rc: Option<[i32; 4]>, t: &[u8])
         }
     }
     r.bound(bb);
-    let wide = crate::to_wide(t);
+    let mut wide = crate::to_wide(t);
+    for &(i, c) in ex {
+        wide[i] = c;
+    }
     let n = wide.len();
     let str_bytes = (2 * n).next_multiple_of(4);
     let mut b = Vec::new();
@@ -665,7 +668,7 @@ pub fn draw_text(hdc: u16, t: &[u8], rc: [i32; 4], fmt: u16) {
             0x800 => bottom - lh,
             _ => top,
         };
-        text(hdc, x, y, 0, None, &vis);
+        text(hdc, x, y, 0, None, &vis, &[]);
     }
     if align != 0 {
         set_text_align(hdc, align as u32);

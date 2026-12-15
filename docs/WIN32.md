@@ -612,6 +612,20 @@ form of WM_SETTEXT, WM_GETTEXT, WM_CREATE's CREATESTRUCT, WM_CHAR...,
 converted in `wnd::call_conv`; SendMessageW to an A window converts the
 other way. GetMessageW gives WM_CHAR's character in UTF-16.
 
+Wide text drawn or measured (TextOutW, ExtTextOutW, GetTextExtent*W) keeps
+the characters the code page lacks: PowerPoint's bullets and Word's quotes
+under code page 850. They are drawn one by one from the font's outlines
+through PMWIN 9040 and 9041 (`Rs2GpiCharAtU`, `Rs2GpiCharWidthU`; `Beyond`
+in gdi.rs), with the nearest byte character where the font has no such
+glyph. Symbol fonts of programs draw U+F000 + code. WideCharToMultiByte
+gives the nearest character too, unless WC_NO_BEST_FIT_CHARS.
+
+**Polygons** are filled without their right and bottom edges, which are
+the pen's (PM's areas have their boundary): `region::polygons_in`, in
+device units; printers keep PM's areas. **Icons** are drawn at the size
+asked for, from the nearest image of their group (LoadImage, CopyImage);
+a class with no small icon has its icon at 16 x 16 as GCL_HICONSM.
+
 **Built-in procedures.** DefWindowProc, DefDlgProc and the controls'
 procedures are Rust functions; programs see the addresses of their
 exports (the realigning thunks: `Rs2ButtonProc`, `Rs2EditProc`...), so

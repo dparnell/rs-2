@@ -727,10 +727,25 @@ pub fn big_widths(hdc: u16, min_em: f64) -> Option<[u16; 256]> {
         let s = font.scale_for(em) * xr;
         let mut w = [0u16; 256];
         for (c, v) in w.iter_mut().enumerate().skip(1) {
-            let (_, adv) = font.outline(to_char(c as u32, false));
+            let ch = if gdi::wface_of(f.wface).charset == 2 { 0xf000 | c as u16 } else { crate::kern::byte_to_wide(c as u8) };
+            let (_, adv) = font.outline(to_char(ch as u32, true));
             *v = (adv * s + 0.5).clamp(0.0, 65535.0) as u16;
         }
         Some(w)
+    })
+}
+
+/// `big_widths` for one character beyond the code page (one the face
+/// lacks is as wide as its nearest).
+pub fn big_width(hdc: u16, c: u16, min_em: f64) -> Option<i32> {
+    crate::fpu_quiet("big_width", || {
+        let (f, em, xr, font, _) = dc_face(hdc)?;
+        if !gdi::wface_of(f.wface).tt || em < min_em {
+            return None;
+        }
+        let ch = to_char(c as u32, true);
+        let ch = if font.glyph(ch) != 0 { ch } else { gpi::font::cp850(crate::kern::nearest_glyph(c)) };
+        Some((font.outline(ch).1 * font.scale_for(em) * xr + 0.5) as i32)
     })
 }
 
