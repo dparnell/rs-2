@@ -718,12 +718,9 @@ pub(crate) fn win32_module(name: &[u8]) -> Option<&'static [u8]> {
 //
 // A program that imports COMCTL32 finds it loaded on Windows, and
 // GetModuleHandle and GetProcAddress of its functions work: here such a
-// DLL gets a pseudo handle (STUB_BASE + 16 * its number in W32STUB's
-// list) whose GetProcAddress gives the stub ("COMCTL32.Function"). The
+// DLL gets a handle of its own (facade.rs) whose GetProcAddress gives the stub ("COMCTL32.Function"). The
 // DLLs rs2 implements keep NULL for a function they lack, as programs
 // probe for optional calls that way.
-
-const STUB_BASE: u32 = 0xfff0_0000;
 
 /// W32STUB's module handle (loaded on first use).
 fn w32stub() -> u32 {
@@ -752,7 +749,7 @@ pub(crate) fn stub_dll(name: &[u8]) -> Option<u32> {
     let b = z(&base_name(name));
     match unsafe { f(b.as_ptr()) } {
         0 => None,
-        i => Some(STUB_BASE + 16 * i),
+        i => Some(crate::facade::handle(hm, i, &b[..b.len() - 1])),
     }
 }
 
@@ -764,7 +761,7 @@ fn stub_proc(h: u32, name: *const u8) -> u32 {
         return fail(err::PROC_NOT_FOUND, 0);
     }
     let f: unsafe extern "C" fn(u32) -> *const u8 = unsafe { core::mem::transmute(pfn) };
-    let dll = unsafe { f((h - STUB_BASE) / 16) };
+    let dll = unsafe { f(crate::facade::find(h).map_or(0, |x| x.stub)) };
     if dll.is_null() {
         return fail(err::PROC_NOT_FOUND, 0);
     }
@@ -795,7 +792,7 @@ fn is_module(hmte: u32, name: &[u8]) -> bool {
 }
 
 fn is_stub_handle(h: u32) -> bool {
-    h >= STUB_BASE && h - STUB_BASE < 16 * 256 && h % 16 == 0 && h != STUB_BASE
+    crate::facade::find(h).is_some_and(|x| x.stub != 0)
 }
 
 /// The PE modules of the process: (image base, OS/2 module handle).
@@ -833,6 +830,8 @@ fn hmte_of(h: u32) -> u32 {
         unsafe { crate::Rs2W32HmteOfBase(exe_base()) }
     } else if h < 0x10000 {
         h
+    } else if let Some(f) = crate::facade::find(h) {
+        f.hmte
     } else {
         unsafe { crate::Rs2W32HmteOfBase(h) }
     }
@@ -848,7 +847,7 @@ pub unsafe extern "stdcall" fn GetModuleHandleA(name: *const u8) -> u32 {
         let mut h = 0;
         let mz = z(m);
         if unsafe { os2::DosQueryModuleHandle(mz.as_ptr(), &mut h) } == 0 {
-            return h;
+            return crate::facade::handle(h, 0, &base_name(n));
         }
         return fail(err::MOD_NOT_FOUND, 0);
     }
@@ -925,7 +924,7 @@ pub fn load_library(name: &[u8]) -> u32 {
         if unsafe { os2::DosLoadModule(f.as_mut_ptr(), 64, mz.as_ptr(), &mut h) } != 0 {
             return fail(err::MOD_NOT_FOUND, 0);
         }
-        return h;
+        return crate::facade::handle(h, 0, &base_name(name));
     }
     // Stubs stand in for what a program imports; a program that loads one
     // of these itself checks whether the system has it, and goes on to use

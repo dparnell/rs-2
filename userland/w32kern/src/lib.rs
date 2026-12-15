@@ -42,6 +42,7 @@ mod datefmt;
 mod debug;
 mod dup;
 mod extra;
+mod facade;
 mod file;
 mod handles;
 mod ipc;

@@ -16,6 +16,9 @@ pub const CURRENT_THREAD: u32 = 0xffff_fffe;
 pub enum Obj {
     /// An OS/2 file handle (files, devices, pipes).
     File { hf: u32 },
+    /// A directory, by its full path (CreateFile with
+    /// FILE_FLAG_BACKUP_SEMANTICS).
+    Dir(Arc<Vec<u8>>),
     /// A directory search (FindFirstFile).
     Find { hdir: u32 },
     /// Events, mutexes, semaphores, threads, processes.
@@ -121,7 +124,7 @@ pub extern "stdcall" fn CloseHandle(h: u32) -> i32 {
             unsafe { os2::DosFindClose(hdir) };
             TRUE
         }
-        Some(Obj::Wait(_)) | Some(Obj::Mapping(_)) | Some(Obj::Snapshot(_)) => TRUE,
+        Some(Obj::Dir(_)) | Some(Obj::Wait(_)) | Some(Obj::Mapping(_)) | Some(Obj::Snapshot(_)) => TRUE,
         None => fail(err::INVALID_HANDLE, FALSE),
     }
 }

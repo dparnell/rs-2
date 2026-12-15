@@ -82,7 +82,7 @@ unsafe extern "stdcall" {
 
 /// Run the `__finally` blocks of registration `frame` from its try
 /// level out to (not including) `stop`.
-unsafe fn local_unwind(frame: *mut u32, stop: i32) {
+pub unsafe fn local_unwind(frame: *mut u32, stop: i32) {
     unsafe {
         let scope = frame.add(2).read() as *const u32;
         let ebp = frame as u32 + 0x10;

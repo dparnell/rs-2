@@ -148,6 +148,12 @@ pub unsafe extern "stdcall" fn CreateFileA(name: *const u8, access: u32, share: 
     let path = z(&os2_path(n));
     let (mut hf, mut action) = (0u32, 0u32);
     let rc = unsafe { os2::DosOpen(path.as_ptr(), &mut hf, &mut action, 0, attr, open_flags, mode, core::ptr::null_mut()) };
+    // A directory opens with FILE_FLAG_BACKUP_SEMANTICS (for its times and
+    // attributes); OS/2 has no handles of directories.
+    if rc != 0 && flags & 0x0200_0000 != 0 && matches!(disposition, OPEN_EXISTING | OPEN_ALWAYS) && path_status(n).is_ok_and(|b| u32_at(&b, 20) & FILE_ATTRIBUTE_DIRECTORY != 0) {
+        set_error(0);
+        return handles::add(Obj::Dir(alloc::sync::Arc::new(full_path(&path[..path.len() - 1]))));
+    }
     if rc != 0 {
         let e = match (rc, disposition) {
             (ERROR_OPEN_FAILED, CREATE_NEW) => err::FILE_EXISTS,
@@ -392,10 +398,18 @@ pub extern "stdcall" fn SetEndOfFile(h: u32) -> i32 {
     if rc != 0 { fail(win_error(rc), FALSE) } else { TRUE }
 }
 
+/// The level 1 information (DosQueryFileInfo's) of a file's or a
+/// directory's handle.
+fn handle_status(h: u32) -> Option<[u8; 24]> {
+    match handles::get(h)? {
+        Obj::Dir(p) => path_status(&p).ok(),
+        _ => file_status(handles::file(h)?),
+    }
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn GetFileTime(h: u32, created: *mut u32, accessed: *mut u32, written: *mut u32) -> i32 {
-    let Some(hf) = handles::file(h) else { return fail(err::INVALID_HANDLE, FALSE) };
-    let Some(b) = file_status(hf) else { return fail(err::INVALID_HANDLE, FALSE) };
+    let Some(b) = handle_status(h) else { return fail(err::INVALID_HANDLE, FALSE) };
     unsafe {
         put_ft(created, ft_from_os2(u16_at(&b, 0), u16_at(&b, 2)));
         put_ft(accessed, ft_from_os2(u16_at(&b, 4), u16_at(&b, 6)));
@@ -406,8 +420,7 @@ pub unsafe extern "stdcall" fn GetFileTime(h: u32, created: *mut u32, accessed: 
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn SetFileTime(h: u32, created: *const u32, accessed: *const u32, written: *const u32) -> i32 {
-    let Some(hf) = handles::file(h) else { return fail(err::INVALID_HANDLE, FALSE) };
-    let Some(mut b) = file_status(hf) else { return fail(err::INVALID_HANDLE, FALSE) };
+    let Some(mut b) = handle_status(h) else { return fail(err::INVALID_HANDLE, FALSE) };
     for (p, o) in [(created, 0), (accessed, 4), (written, 8)] {
         if !p.is_null() {
             let (d, t) = os2_from_ft(unsafe { get_ft(p) });
@@ -419,15 +432,19 @@ pub unsafe extern "stdcall" fn SetFileTime(h: u32, created: *const u32, accessed
         #[link_name = "DOSCALLS.218"]
         fn DosSetFileInfo(hf: u32, level: u32, buf: *const u8, cb: u32) -> u32;
     }
-    let rc = unsafe { DosSetFileInfo(hf, 1, b.as_ptr(), 24) };
+    let rc = match (handles::get(h), handles::file(h)) {
+        (Some(Obj::Dir(p)), _) => unsafe { os2::DosSetPathInfo(z(&p).as_ptr(), 1, b.as_ptr(), 24, 0) },
+        (_, Some(hf)) => unsafe { DosSetFileInfo(hf, 1, b.as_ptr(), 24) },
+        _ => return fail(err::INVALID_HANDLE, FALSE),
+    };
     if rc != 0 { fail(win_error(rc), FALSE) } else { TRUE }
 }
 
 /// BY_HANDLE_FILE_INFORMATION.
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn GetFileInformationByHandle(h: u32, info: *mut u32) -> i32 {
-    let Some(hf) = handles::file(h) else { return fail(err::INVALID_HANDLE, FALSE) };
-    let Some(b) = file_status(hf) else { return fail(err::INVALID_HANDLE, FALSE) };
+    let hf = handles::file(h).unwrap_or(0);
+    let Some(b) = handle_status(h) else { return fail(err::INVALID_HANDLE, FALSE) };
     unsafe {
         core::ptr::write_bytes(info, 0, 13);
         *info = win_attr(u32_at(&b, 20));
