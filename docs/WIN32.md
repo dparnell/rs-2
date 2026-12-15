@@ -943,7 +943,7 @@ small commits with W16TEST and the real programs in docs/WIN16.md
 - **Message packing.** WPARAM is 32 bits, so messages that packed a
   handle and a code into LPARAM move them: WM_COMMAND (notification code
   in WPARAM's high word, the control in LPARAM), WM_HSCROLL/WM_VSCROLL,
-  WM_MENUSELECT, WM_MENUCHAR, WM_PARENTNOTIFY, WM_ACTIVATE,
+  WM_MENUSELECT, WM_MENUCHAR, WM_PARENTNOTIFY, WM_ACTIVATE, WM_ACTIVATEAPP (per thread, also to its hidden top-level windows),
   WM_CHARTOITEM/VKEYTOITEM, WM_MDIACTIVATE, the WM_CTLCOLOR* messages
   (one message each, not WM_CTLCOLOR with a type). The facade translates
   between this and the core's form. WM_NOTIFY (COMCTL32) is new.

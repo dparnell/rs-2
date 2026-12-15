@@ -2872,6 +2872,96 @@ static LRESULT CALLBACK xwnd_proc(HWND h, UINT m, WPARAM wp, LPARAM lp)
     return DefWindowProcA(h, m, wp, lp);
 }
 
+/* WM_ACTIVATEAPP: to every top-level window of the thread when its first
+   window becomes active, and when another process's does (Excel edits
+   cells only in between). "ADV32 actchild" shows a window for a while. */
+static int act_on, act_off, act_hidden_on;
+
+static LRESULT CALLBACK act_proc(HWND h, UINT m, WPARAM wp, LPARAM lp)
+{
+    if (m == WM_ACTIVATEAPP) {
+        if (GetWindowLongA(h, GWL_STYLE) & WS_VISIBLE)
+            wp ? act_on++ : act_off++;
+        else if (wp)
+            act_hidden_on++;
+    }
+    return DefWindowProcA(h, m, wp, lp);
+}
+
+static void act_pump(HANDLE until, int ms)
+{
+    MSG msg;
+    int i;
+    for (i = 0; i < ms / 10; i++) {
+        while (PeekMessageA(&msg, NULL, 0, 0, PM_REMOVE))
+            DispatchMessageA(&msg);
+        if (until != NULL ? WaitForSingleObject(until, 10) != WAIT_TIMEOUT : (Sleep(10), 0))
+            break;
+    }
+}
+
+static HWND act_window(const char *title, int show)
+{
+    WNDCLASSA wc;
+    HWND h;
+    memset(&wc, 0, sizeof wc);
+    wc.lpfnWndProc = act_proc;
+    wc.hInstance = GetModuleHandleA(NULL);
+    wc.lpszClassName = "ADV32ACT";
+    RegisterClassA(&wc);
+    h = CreateWindowA("ADV32ACT", title, WS_OVERLAPPEDWINDOW, 0, 0, 200, 100, NULL, NULL, wc.hInstance, NULL);
+    if (show) {
+        ShowWindow(h, SW_SHOW);
+        SetForegroundWindow(h);
+    }
+    return h;
+}
+
+static int actchild(void)
+{
+    act_window("ADV32 actchild", 1);
+    act_pump(NULL, 1000);
+    return act_on;
+}
+
+static void activate_app(void)
+{
+    char self[MAX_PATH], cmd[MAX_PATH + 20];
+    STARTUPINFOA si;
+    PROCESS_INFORMATION pi;
+    DWORD code = 0;
+    HWND hidden = act_window("ADV32 hidden", 0), h = act_window("ADV32 act", 1), h2;
+    act_pump(NULL, 300);
+    checkv("WM_ACTIVATEAPP(TRUE) when the window becomes active", act_on == 1 && act_off == 0, act_on * 100 + act_off);
+    checkv("WM_ACTIVATEAPP goes to a hidden top-level window too", act_hidden_on == 1, act_hidden_on);
+    h2 = act_window("ADV32 act 2", 1);
+    act_pump(NULL, 300);
+    checkv("WM_ACTIVATEAPP: not between two windows of one thread", act_on == 1 && act_off == 0, act_on * 100 + act_off);
+    DestroyWindow(h2);
+    SetForegroundWindow(h);
+    act_pump(NULL, 300);
+    act_on = act_off = 0;
+    GetModuleFileNameA(NULL, self, sizeof self);
+    snprintf(cmd, sizeof cmd, "\"%s\" actchild", self);
+    memset(&si, 0, sizeof si);
+    si.cb = sizeof si;
+    if (CreateProcessA(NULL, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
+        act_pump(pi.hProcess, 20000);
+        GetExitCodeProcess(pi.hProcess, &code);
+        checkv("WM_ACTIVATEAPP(TRUE) in the other process", code == 1, (long)code);
+        checkv("WM_ACTIVATEAPP(FALSE) when another process's window becomes active", act_off == 1, act_on * 100 + act_off);
+        SetForegroundWindow(h);
+        act_pump(NULL, 300);
+        checkv("WM_ACTIVATEAPP(TRUE) when the window is active again", act_on == 1 && act_off == 1, act_on * 100 + act_off);
+        CloseHandle(pi.hProcess);
+        CloseHandle(pi.hThread);
+    } else {
+        check("CreateProcess(actchild)", 0);
+    }
+    DestroyWindow(h);
+    DestroyWindow(hidden);
+}
+
 static int xwndchild(const char *ppid, const char *phwnd)
 {
     HWND h = FindWindowA("ADV32XWND", "ADV32 cross-process");
@@ -5665,6 +5755,8 @@ int main(int argc, char **argv)
         return overchild(1);
     if (argc > 1 && strcmp(argv[1], "overchild2") == 0)
         return overchild(0);
+    if (argc > 1 && strcmp(argv[1], "actchild") == 0)
+        return actchild();
     if (argc > 1 && strcmp(argv[1], "modchild") == 0)
         return modchild();
     if (argc > 3 && strcmp(argv[1], "xwndchild") == 0)
@@ -5696,6 +5788,7 @@ int main(int argc, char **argv)
     stack_overflow();
     module_scope();
     cross_process_windows();
+    activate_app();
     services();
     logon();
     msxml();
