@@ -35,6 +35,7 @@ const DV_E_FORMATETC: u32 = 0x8004_0064;
 const DV_E_TYMED: u32 = 0x8004_0069;
 const OLE_E_ADVISENOTSUPPORTED: u32 = 0x8004_0003;
 const CLIPBRD_E_CANT_OPEN: u32 = 0x8004_01d0;
+const REGDB_E_CLASSNOTREG: u32 = 0x8004_0154;
 const OLE_S_STATIC: u32 = 0x0004_0001;
 const DATA_S_SAMEFORMATETC: u32 = 0x0004_0130;
 
@@ -92,7 +93,7 @@ unsafe extern "stdcall" {
 }
 
 /// A FORMATETC: the format, the target device, aspect, lindex, tymed.
-type Format = [u32; 5];
+pub type Format = [u32; 5];
 
 fn format(cf: u32, tymed: u32) -> Format {
     // DVASPECT_CONTENT, the whole of it.
@@ -109,7 +110,7 @@ unsafe fn read_format(p: *const u32) -> Format {
 
 // ---- Data ----
 
-fn block_bytes(g: u32) -> Vec<u8> {
+pub fn block_bytes(g: u32) -> Vec<u8> {
     unsafe {
         let n = GlobalSize(g) as usize;
         let p = GlobalLock(g);
@@ -122,7 +123,7 @@ fn block_bytes(g: u32) -> Vec<u8> {
     }
 }
 
-fn new_block(b: &[u8], flags: u32) -> u32 {
+pub fn new_block(b: &[u8], flags: u32) -> u32 {
     unsafe {
         let g = GlobalAlloc(flags, b.len().max(1) as u32);
         let p = GlobalLock(g);
@@ -172,7 +173,7 @@ pub extern "stdcall" fn OleDuplicateData(h: u32, cf: u32, flags: u32) -> u32 {
 }
 
 /// A stream's bytes, from its start.
-fn stream_bytes(s: u32) -> Vec<u8> {
+pub fn stream_bytes(s: u32) -> Vec<u8> {
     let mut v = Vec::new();
     let mut buf = alloc::vec![0u8; 16384];
     unsafe { call_method(s, 5, &[0, 0, 0, 0]) };
@@ -191,7 +192,7 @@ const STGM_RW: u32 = 0x12;
 
 /// A compound file in memory and the block it is in: (ILockBytes,
 /// IStorage), empty or with `b`.
-fn memory_storage(b: Option<&[u8]>) -> Option<(u32, u32)> {
+pub fn memory_storage(b: Option<&[u8]>) -> Option<(u32, u32)> {
     let (mut lb, mut stg) = (0u32, 0u32);
     let g = b.map_or(0, |b| new_block(b, GMEM_MOVEABLE_SHARE));
     unsafe {
@@ -448,7 +449,7 @@ struct EnumFmt {
     list: Vec<Format>,
 }
 
-fn new_enum(list: Vec<Format>, at: usize) -> u32 {
+pub fn new_enum(list: Vec<Format>, at: usize) -> u32 {
     Box::into_raw(Box::new(EnumFmt { vtbl: ENUM_VTBL.ptr(), refs: 1, at, list })) as u32
 }
 
@@ -884,7 +885,10 @@ pub unsafe extern "stdcall" fn OleLoad(stg: u32, iid: *const Guid, site: u32, o:
     if r != S_OK {
         return r;
     }
-    unsafe { on_storage(&clsid, iid, site, stg, false, o) }
+    // Without an in-process server, the default handler shows the pictures
+    // the object left.
+    let r = unsafe { on_storage(&clsid, iid, site, stg, false, o) };
+    if r != REGDB_E_CLASSNOTREG { r } else { unsafe { crate::handler::load(&clsid, iid, site, stg, o) } }
 }
 
 /// OleCreateFromData(data, iid, renderopt, format, site, storage, ppv)
@@ -915,9 +919,8 @@ pub unsafe extern "stdcall" fn OleCreateFromData(data: u32, iid: *const Guid, _o
     unsafe { OleLoad(stg, iid, site, o) }
 }
 
-// Links, static pictures and objects from files need OLE's own handler
-// objects, which rs2 does not have: these fail as Windows does when it
-// cannot make the object.
+// Links and objects from files need OLE's link object and the servers:
+// these fail as Windows does when it cannot make the object.
 
 const OLE_E_CANT_BINDTOSOURCE: u32 = 0x8004_000a;
 
@@ -926,11 +929,6 @@ unsafe fn none(o: *mut u32, r: u32) -> u32 {
         unsafe { *o = 0 };
     }
     r
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn OleCreateStaticFromData(_d: u32, _iid: u32, _opt: u32, _fmt: u32, _site: u32, _stg: u32, o: *mut u32) -> u32 {
-    unsafe { none(o, DV_E_FORMATETC) }
 }
 
 #[unsafe(no_mangle)]
@@ -958,18 +956,6 @@ pub unsafe extern "stdcall" fn OleCreateFromFile(_clsid: u32, _name: u32, _iid: 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn CoIsOle1Class(_clsid: u32) -> i32 {
     0
-}
-
-/// CONVERT10_E_OLESTREAM_FMT: OLE 1 objects are not converted.
-#[unsafe(no_mangle)]
-pub extern "stdcall" fn OleConvertOLESTREAMToIStorage(_stm: u32, _stg: u32, _ptd: u32) -> u32 {
-    0x8004_01c2
-}
-
-/// CONVERT10_E_STG_FMT
-#[unsafe(no_mangle)]
-pub extern "stdcall" fn OleConvertIStorageToOLESTREAM(_stg: u32, _stm: u32) -> u32 {
-    0x8004_01c4
 }
 
 /// OleDoAutoConvert(storage, pclsidNew): the class stays (no class here

@@ -2701,9 +2701,24 @@ pub extern "stdcall" fn FillRgn(h: u32, r: u32, br: u32) -> i32 {
     }
     let hdc = h16(h);
     let Some(rs) = region::region(h16(r)) else { return 0 };
+    // The DC's ROP2 combines brush and screen (Access highlights a field's
+    // selected text with two fills), as a pattern blit's code: ROP2's
+    // table is (pattern, destination), a ROP3's (pattern, source, dest.).
+    let rop = dc(hdc).map_or(12, |d| d.s.rop2.wrapping_sub(1) as u32 & 15);
     drawing(hdc, hdc, || {
-        for q in rs {
-            gdi::fill_rect(hdc, q, h16(br));
+        if rop == 12 {
+            for q in rs {
+                gdi::fill_rect(hdc, q, h16(br));
+            }
+        } else if let Some(d) = dc(hdc) {
+            let code = (rop & 3) * 0x05 | (rop >> 2) * 0x50;
+            let old = core::mem::replace(&mut d.s.brush, h16(br));
+            for q in rs {
+                bitmap::blit(hdc, q[0], q[1], q[2] - q[0], q[3] - q[1], 0, 0, 0, code << 16);
+            }
+            if let Some(d) = dc(hdc) {
+                d.s.brush = old;
+            }
         }
     });
     1

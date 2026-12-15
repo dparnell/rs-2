@@ -15,7 +15,7 @@ use alloc::vec::Vec;
 use crate::com::{Guid, IID_ITYPEINFO, IID_ITYPEINFO2, IID_ITYPELIB, IID_ITYPELIB2, IID_IUNKNOWN};
 use crate::typelib::*;
 use crate::variant::Variant;
-use crate::{alloc_zeroed, bstr, free, thunk, wstr, E_INVALIDARG, E_NOINTERFACE, E_NOTIMPL, E_OUTOFMEMORY, E_POINTER, S_OK};
+use crate::{alloc_zeroed, bstr, free, thunk, wstr, E_INVALIDARG, E_NOINTERFACE, E_OUTOFMEMORY, E_POINTER, S_OK};
 
 pub const MEMBERID_NIL: i32 = -1;
 

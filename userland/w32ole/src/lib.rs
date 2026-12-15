@@ -45,6 +45,7 @@ mod dataobj;
 mod oledate;
 mod errinfo;
 mod font;
+mod handler;
 mod invoke;
 mod moniker;
 mod msft;

@@ -1,0 +1,1439 @@
+//! OLE's default handler: the object a container gets for an embedded (or
+//! static) object whose program isn't running or isn't there. It keeps
+//! the object's storage and draws the pictures in it (the cache: streams
+//! "\2OlePres000"...). And OLE 1's object streams to storages and back,
+//! as Access keeps its OLE Object fields.
+//!
+//! The server is not started: a verb fails as it does on Windows when the
+//! class is not registered.
+
+use alloc::{boxed::Box, vec::Vec};
+
+use crate::com::{Guid, IID_IUNKNOWN};
+use crate::dataobj::{block_bytes, memory_storage, new_block, new_enum, stream_bytes, Format};
+use crate::typeinfo::Vtbl;
+use crate::{call_method, thunk, E_INVALIDARG, E_NOINTERFACE, E_NOTIMPL, E_OUTOFMEMORY, E_POINTER, S_FALSE, S_OK};
+
+const CF_METAFILEPICT: u32 = 3;
+const CF_DIB: u32 = 8;
+const CF_ENHMETAFILE: u32 = 14;
+
+const TYMED_HGLOBAL: u32 = 1;
+const TYMED_MFPICT: u32 = 32;
+const TYMED_ENHMF: u32 = 64;
+
+const DVASPECT_CONTENT: u32 = 1;
+const GMEM_MOVEABLE_SHARE: u32 = 0x2002;
+
+const OLE_E_BLANK: u32 = 0x8004_0007;
+const OLE_E_NOCONNECTION: u32 = 0x8004_0004;
+const OLE_E_ADVISENOTSUPPORTED: u32 = 0x8004_0003;
+const DV_E_FORMATETC: u32 = 0x8004_0064;
+const DV_E_CLIPFORMAT: u32 = 0x8004_006a;
+const REGDB_E_CLASSNOTREG: u32 = 0x8004_0154;
+const CONVERT10_E_OLESTREAM_GET: u32 = 0x8004_01c0;
+const CONVERT10_E_OLESTREAM_PUT: u32 = 0x8004_01c1;
+const CONVERT10_E_OLESTREAM_FMT: u32 = 0x8004_01c2;
+const CONVERT10_E_STG_FMT: u32 = 0x8004_01c4;
+
+const STGM_CREATE_EXCL: u32 = 0x1012;
+const STGM_READ_EXCL: u32 = 0x10;
+
+const IID_IPERSIST: Guid = Guid::ole(0x0000_010c);
+const IID_IPERSISTSTORAGE: Guid = Guid::ole(0x0000_010a);
+const IID_IOLEOBJECT: Guid = Guid::ole(0x0000_0112);
+const IID_IVIEWOBJECT: Guid = Guid::ole(0x0000_010d);
+const IID_IVIEWOBJECT2: Guid = Guid::ole(0x0000_0127);
+const IID_IDATAOBJECT: Guid = Guid::ole(0x0000_010e);
+const IID_IOLECACHE: Guid = Guid::ole(0x0000_011e);
+const IID_IOLECACHE2: Guid = Guid::ole(0x0000_0128);
+const IID_IRUNNABLEOBJECT: Guid = Guid::ole(0x0000_0126);
+
+/// The classes of static pictures, and OLE 1's Paintbrush and Package.
+const CLSID_STATIC_METAFILE: Guid = Guid::ole(0x0000_0315);
+const CLSID_STATIC_DIB: Guid = Guid::ole(0x0000_0316);
+const CLSID_PBRUSH: Guid = Guid::ole(0x0003_000a);
+const CLSID_PACKAGE: Guid = Guid::ole(0x0003_000c);
+/// What OLE gives an OLE 1 class it doesn't know (it hashes the name).
+const CLSID_OLE1: Guid = Guid::ole(0x0004_0000);
+
+unsafe extern "stdcall" {
+    #[link_name = "W32USER.SetMetaFileBitsEx"]
+    fn SetMetaFileBitsEx(n: u32, p: *const u8) -> u32;
+    #[link_name = "W32USER.GetMetaFileBitsEx"]
+    fn GetMetaFileBitsEx(h: u32, n: u32, p: *mut u8) -> u32;
+    #[link_name = "W32USER.PlayMetaFile"]
+    fn PlayMetaFile(dc: u32, h: u32) -> i32;
+    #[link_name = "W32USER.DeleteMetaFile"]
+    fn DeleteMetaFile(h: u32) -> i32;
+    #[link_name = "W32USER.SetEnhMetaFileBits"]
+    fn SetEnhMetaFileBits(n: u32, p: *const u8) -> u32;
+    #[link_name = "W32USER.GetEnhMetaFileBits"]
+    fn GetEnhMetaFileBits(h: u32, n: u32, p: *mut u8) -> u32;
+    #[link_name = "W32USER.PlayEnhMetaFile"]
+    fn PlayEnhMetaFile(dc: u32, h: u32, r: *const i32) -> i32;
+    #[link_name = "W32USER.DeleteEnhMetaFile"]
+    fn DeleteEnhMetaFile(h: u32) -> i32;
+    #[link_name = "W32USER.SaveDC"]
+    fn SaveDC(dc: u32) -> i32;
+    #[link_name = "W32USER.RestoreDC"]
+    fn RestoreDC(dc: u32, n: i32) -> i32;
+    #[link_name = "W32USER.SetMapMode"]
+    fn SetMapMode(dc: u32, m: i32) -> i32;
+    #[link_name = "W32USER.SetViewportOrgEx"]
+    fn SetViewportOrgEx(dc: u32, x: i32, y: i32, p: u32) -> i32;
+    #[link_name = "W32USER.SetViewportExtEx"]
+    fn SetViewportExtEx(dc: u32, x: i32, y: i32, p: u32) -> i32;
+    #[link_name = "W32USER.SetWindowOrgEx"]
+    fn SetWindowOrgEx(dc: u32, x: i32, y: i32, p: u32) -> i32;
+    #[link_name = "W32USER.SetWindowExtEx"]
+    fn SetWindowExtEx(dc: u32, x: i32, y: i32, p: u32) -> i32;
+    #[link_name = "W32USER.LPtoDP"]
+    fn LPtoDP(dc: u32, p: *mut i32, n: i32) -> i32;
+    #[link_name = "W32USER.IntersectClipRect"]
+    fn IntersectClipRect(dc: u32, l: i32, t: i32, r: i32, b: i32) -> i32;
+    #[link_name = "W32USER.SetStretchBltMode"]
+    fn SetStretchBltMode(dc: u32, m: i32) -> i32;
+    #[link_name = "W32USER.StretchDIBits"]
+    fn StretchDIBits(dc: u32, x: i32, y: i32, w: i32, h: i32, sx: i32, sy: i32, sw: i32, sh: i32, bits: *const u8, bmi: *const u8, usage: u32, rop: u32) -> i32;
+    #[link_name = "W32USER.RegisterClipboardFormatA"]
+    fn RegisterClipboardFormatA(name: *const u8) -> u32;
+}
+
+// ---- A cached picture ----
+
+/// One presentation: a format, its size in HIMETRIC and its data (a
+/// metafile's bits, a DIB).
+#[derive(Clone)]
+struct Pres {
+    cf: u32,
+    aspect: u32,
+    lindex: u32,
+    advf: u32,
+    w: i32,
+    h: i32,
+    data: Vec<u8>,
+}
+
+fn rd(b: &[u8], o: usize) -> Option<u32> {
+    b.get(o..o + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+}
+
+/// A stream's name: \1 or \2 and the rest.
+fn name(lead: u16, s: &str) -> Vec<u16> {
+    core::iter::once(lead).chain(s.encode_utf16()).chain([0]).collect()
+}
+
+fn pres_name(k: usize) -> Vec<u16> {
+    name(2, &alloc::format!("OlePres{k:03}"))
+}
+
+fn read_stream(stg: u32, name: &[u16]) -> Option<Vec<u8>> {
+    let mut s = 0u32;
+    let r = unsafe { call_method(stg, 4, &[name.as_ptr() as u32, 0, STGM_READ_EXCL, 0, &mut s as *mut u32 as u32]) };
+    if r != S_OK || s == 0 {
+        return None;
+    }
+    let b = stream_bytes(s);
+    unsafe { crate::release(s) };
+    Some(b)
+}
+
+fn write_stream(stg: u32, name: &[u16], b: &[u8]) -> u32 {
+    let mut s = 0u32;
+    let r = unsafe { call_method(stg, 3, &[name.as_ptr() as u32, STGM_CREATE_EXCL, 0, 0, &mut s as *mut u32 as u32]) };
+    if r != S_OK {
+        return r;
+    }
+    let mut done = 0u32;
+    let r = unsafe { call_method(s, 4, &[b.as_ptr() as u32, b.len() as u32, &mut done as *mut u32 as u32]) };
+    unsafe { crate::release(s) };
+    r
+}
+
+impl Pres {
+    /// From an OlePres stream (MS-OLEDS's OLEPresentationStream).
+    fn parse(b: &[u8]) -> Option<Pres> {
+        let n = rd(b, 0)?;
+        let (cf, mut o) = match n {
+            0 => (0, 4),
+            0xffff_ffff | 0xffff_fffe => (rd(b, 4)?, 8),
+            n => {
+                let mut s = b.get(4..4usize.checked_add(n as usize)?)?.to_vec();
+                s.push(0);
+                (unsafe { RegisterClipboardFormatA(s.as_ptr()) }, 4 + n as usize)
+            }
+        };
+        // The target device: its size, which counts itself.
+        o = o.checked_add((rd(b, o)? as usize).max(4))?;
+        let size = rd(b, o + 24)? as usize;
+        Some(Pres {
+            cf,
+            aspect: rd(b, o)?,
+            lindex: rd(b, o + 4)?,
+            advf: rd(b, o + 8)?,
+            w: rd(b, o + 16)? as i32,
+            h: rd(b, o + 20)? as i32,
+            data: b.get(o + 28..)?[..].iter().copied().take(size).collect(),
+        })
+    }
+
+    fn bytes(&self) -> Vec<u8> {
+        let mut v = Vec::with_capacity(self.data.len() + 40);
+        for x in [u32::MAX, self.cf, 4, self.aspect, self.lindex, self.advf, 0, self.w as u32, self.h as u32, self.data.len() as u32] {
+            v.extend_from_slice(&x.to_le_bytes());
+        }
+        v.extend_from_slice(&self.data);
+        v
+    }
+
+    /// A picture of a DIB, its size from its pels (at 96 a inch unless it
+    /// says).
+    fn dib(data: &[u8]) -> Option<Pres> {
+        let (w, h) = dib_size(data)?;
+        let ppm = |o: usize| match rd(data, o) {
+            Some(p) if rd(data, 0) >= Some(40) && (1000..100_000).contains(&p) => p as i64,
+            _ => 3780,
+        };
+        Some(Pres {
+            cf: CF_DIB,
+            aspect: DVASPECT_CONTENT,
+            lindex: u32::MAX,
+            advf: 0,
+            w: (w as i64 * 100_000 / ppm(24)) as i32,
+            h: (h as i64 * 100_000 / ppm(28)) as i32,
+            data: data.to_vec(),
+        })
+    }
+
+    /// The picture in a storage medium's handle.
+    fn of_handle(cf: u32, aspect: u32, h: u32) -> Option<Pres> {
+        if h == 0 {
+            return None;
+        }
+        let bits = |h: u32, f: unsafe extern "stdcall" fn(u32, u32, *mut u8) -> u32| {
+            let mut b = alloc::vec![0u8; unsafe { f(h, 0, core::ptr::null_mut()) } as usize];
+            unsafe { f(h, b.len() as u32, b.as_mut_ptr()) };
+            b
+        };
+        let mut p = match cf {
+            CF_METAFILEPICT => {
+                let m = block_bytes(h);
+                // METAFILEPICT: mode, extents, metafile.
+                Pres { cf, aspect, lindex: u32::MAX, advf: 0, w: rd(&m, 4)? as i32, h: rd(&m, 8)? as i32, data: bits(rd(&m, 12)?, GetMetaFileBitsEx) }
+            }
+            CF_ENHMETAFILE => {
+                let data = bits(h, GetEnhMetaFileBits);
+                let f = |o| rd(&data, o).map(|v| v as i32);
+                Pres { cf, aspect, lindex: u32::MAX, advf: 0, w: f(32)? - f(24)?, h: f(36)? - f(28)?, data }
+            }
+            CF_DIB => Pres::dib(&block_bytes(h))?,
+            _ => return None,
+        };
+        p.aspect = aspect;
+        (!p.data.is_empty()).then_some(p)
+    }
+
+    /// A handle with a copy of the picture: (tymed, handle).
+    fn handle(&self) -> Option<(u32, u32)> {
+        let (t, h) = match self.cf {
+            CF_METAFILEPICT => {
+                let mf = unsafe { SetMetaFileBitsEx(self.data.len() as u32, self.data.as_ptr()) };
+                if mf == 0 {
+                    return None;
+                }
+                let b: Vec<u8> = [8, self.w.unsigned_abs(), self.h.unsigned_abs(), mf].iter().flat_map(|v| v.to_le_bytes()).collect();
+                (TYMED_MFPICT, new_block(&b, GMEM_MOVEABLE_SHARE))
+            }
+            CF_ENHMETAFILE => (TYMED_ENHMF, unsafe { SetEnhMetaFileBits(self.data.len() as u32, self.data.as_ptr()) }),
+            _ => (TYMED_HGLOBAL, new_block(&self.data, GMEM_MOVEABLE_SHARE)),
+        };
+        (h != 0).then_some((t, h))
+    }
+
+    fn format(&self) -> Format {
+        let t = match self.cf {
+            CF_METAFILEPICT => TYMED_MFPICT,
+            CF_ENHMETAFILE => TYMED_ENHMF,
+            _ => TYMED_HGLOBAL,
+        };
+        [self.cf, 0, self.aspect, self.lindex, t]
+    }
+
+    fn drawable(&self) -> bool {
+        matches!(self.cf, CF_METAFILEPICT | CF_DIB | CF_ENHMETAFILE) && !self.data.is_empty()
+    }
+
+    /// Draw it into a rectangle (logical coordinates).
+    fn draw(&self, dc: u32, r: [i32; 4]) -> bool {
+        unsafe {
+            match self.cf {
+                CF_DIB => {
+                    let Some((w, h)) = dib_size(&self.data) else { return false };
+                    let Some(bits) = self.data.get(dib_bits(&self.data)..) else { return false };
+                    let old = SetStretchBltMode(dc, 3);
+                    let n = StretchDIBits(dc, r[0], r[1], r[2] - r[0], r[3] - r[1], 0, 0, w, h, bits.as_ptr(), self.data.as_ptr(), 0, 0x00cc_0020);
+                    SetStretchBltMode(dc, old);
+                    n > 0
+                }
+                CF_ENHMETAFILE => {
+                    let h = SetEnhMetaFileBits(self.data.len() as u32, self.data.as_ptr());
+                    let ok = h != 0 && PlayEnhMetaFile(dc, h, r.as_ptr()) != 0;
+                    DeleteEnhMetaFile(h);
+                    ok
+                }
+                _ => {
+                    let h = SetMetaFileBitsEx(self.data.len() as u32, self.data.as_ptr());
+                    if h == 0 {
+                        return false;
+                    }
+                    // The metafile's window (its own, or the picture's
+                    // size) fills the rectangle.
+                    let mut p = r;
+                    LPtoDP(dc, p.as_mut_ptr(), 2);
+                    let saved = SaveDC(dc);
+                    IntersectClipRect(dc, r[0], r[1], r[2], r[3]);
+                    SetMapMode(dc, 8);
+                    SetWindowOrgEx(dc, 0, 0, 0);
+                    SetWindowExtEx(dc, self.w.abs().max(1), self.h.abs().max(1), 0);
+                    SetViewportOrgEx(dc, p[0], p[1], 0);
+                    SetViewportExtEx(dc, p[2] - p[0], p[3] - p[1], 0);
+                    let ok = PlayMetaFile(dc, h) != 0;
+                    RestoreDC(dc, saved);
+                    DeleteMetaFile(h);
+                    ok
+                }
+            }
+        }
+    }
+}
+
+/// A DIB's width and height (unsigned).
+fn dib_size(b: &[u8]) -> Option<(i32, i32)> {
+    if rd(b, 0)? == 12 {
+        let v = rd(b, 4)?;
+        return Some(((v & 0xffff) as i32, (v >> 16) as i32));
+    }
+    Some((rd(b, 4)? as i32, (rd(b, 8)? as i32).abs()))
+}
+
+/// Where a packed DIB's pels begin.
+fn dib_bits(b: &[u8]) -> usize {
+    let head = rd(b, 0).unwrap_or(40) as usize;
+    let (bpp, entry, used, comp) = if head == 12 {
+        (rd(b, 8).unwrap_or(0) >> 16, 3, 0, 0)
+    } else {
+        (rd(b, 12).unwrap_or(0) >> 16, 4, rd(b, 32).unwrap_or(0) as usize, rd(b, 16).unwrap_or(0))
+    };
+    let colors = match (used, bpp) {
+        (0, 1 | 4 | 8) => 1 << bpp,
+        (n, _) => n.min(256),
+    };
+    head + colors * entry + if comp == 3 && head == 40 { 12 } else { 0 }
+}
+
+/// The cached pictures of a storage.
+fn load_pres(stg: u32) -> Vec<Pres> {
+    (0..).map_while(|k| read_stream(stg, &pres_name(k))).filter_map(|b| Pres::parse(&b)).collect()
+}
+
+// ---- The object ----
+
+/// One interface: its methods and its object.
+#[repr(C)]
+struct Face {
+    vtbl: *const u32,
+    obj: *mut Handler,
+}
+
+const FACES: usize = 7;
+
+#[repr(C)]
+struct Handler {
+    /// The (inner) IUnknown, IOleObject, IPersistStorage, IViewObject2,
+    /// IDataObject, IOleCache2, IRunnableObject.
+    faces: [Face; FACES],
+    refs: u32,
+    outer: u32,
+    clsid: Guid,
+    /// The storage (a reference), the client site (another).
+    stg: u32,
+    site: u32,
+    pres: Vec<Pres>,
+    extent: Option<[i32; 2]>,
+    dirty: bool,
+    /// The advise holder, the data advise holder, the view's sink.
+    advise: u32,
+    data_advise: u32,
+    view: (u32, u32, u32),
+}
+
+/// An object of a class (aggregated by `outer`, when there is one): its
+/// own IUnknown.
+fn new(clsid: Guid, outer: u32) -> u32 {
+    let vt = [U_VTBL.ptr(), O_VTBL.ptr(), P_VTBL.ptr(), V_VTBL.ptr(), D_VTBL.ptr(), C_VTBL.ptr(), R_VTBL.ptr()];
+    let b = Box::into_raw(Box::new(Handler {
+        faces: vt.map(|vtbl| Face { vtbl, obj: core::ptr::null_mut() }),
+        refs: 1,
+        outer,
+        clsid,
+        stg: 0,
+        site: 0,
+        pres: Vec::new(),
+        extent: None,
+        dirty: false,
+        advise: 0,
+        data_advise: 0,
+        view: (0, 0, 0),
+    }));
+    for f in unsafe { &mut (*b).faces } {
+        f.obj = b;
+    }
+    b as u32
+}
+
+impl Face {
+    #[allow(clippy::mut_from_ref)]
+    fn h(&self) -> &mut Handler {
+        unsafe { &mut *self.obj }
+    }
+}
+
+/// Replace a held interface pointer (the new one gets a reference).
+fn hold(slot: &mut u32, p: u32) {
+    if p != 0 {
+        unsafe { crate::add_ref(p) };
+    }
+    let old = core::mem::replace(slot, p);
+    if old != 0 {
+        unsafe { crate::release(old) };
+    }
+}
+
+impl Handler {
+    /// The picture for an aspect.
+    fn picture(&self, aspect: u32) -> Option<&Pres> {
+        self.pres.iter().find(|p| p.aspect == aspect && p.drawable())
+    }
+
+    fn cleanup(&mut self) {
+        for s in [&mut self.stg, &mut self.site, &mut self.advise, &mut self.data_advise, &mut self.view.2] {
+            hold(s, 0);
+        }
+    }
+}
+
+/// The inner IUnknown's QueryInterface.
+unsafe extern "stdcall" fn u_query(this: &Face, iid: *const Guid, o: *mut u32) -> u32 {
+    if o.is_null() || iid.is_null() {
+        return E_POINTER;
+    }
+    let g = unsafe { *iid };
+    let k = if g == IID_IUNKNOWN {
+        0
+    } else if g == IID_IOLEOBJECT {
+        1
+    } else if g == IID_IPERSISTSTORAGE || g == IID_IPERSIST {
+        2
+    } else if g == IID_IVIEWOBJECT || g == IID_IVIEWOBJECT2 {
+        3
+    } else if g == IID_IDATAOBJECT {
+        4
+    } else if g == IID_IOLECACHE || g == IID_IOLECACHE2 {
+        5
+    } else if g == IID_IRUNNABLEOBJECT {
+        6
+    } else {
+        unsafe { *o = 0 };
+        return E_NOINTERFACE;
+    };
+    let f = &this.h().faces[k] as *const Face as u32;
+    unsafe {
+        crate::add_ref(f);
+        *o = f;
+    }
+    S_OK
+}
+
+extern "stdcall" fn u_addref(this: &Face) -> u32 {
+    this.h().refs += 1;
+    this.h().refs
+}
+
+extern "stdcall" fn u_release(this: &Face) -> u32 {
+    let h = this.h();
+    h.refs -= 1;
+    if h.refs > 0 {
+        return h.refs;
+    }
+    // (The sinks may look at the object once more.)
+    h.refs = 0x4000_0000;
+    h.cleanup();
+    drop(unsafe { Box::from_raw(this.obj) });
+    0
+}
+
+/// The other interfaces' IUnknown methods: the controlling object's.
+unsafe extern "stdcall" fn f_query(this: &Face, iid: *const Guid, o: *mut u32) -> u32 {
+    let h = this.h();
+    if h.outer != 0 { unsafe { call_method(h.outer, 0, &[iid as u32, o as u32]) } } else { unsafe { u_query(this, iid, o) } }
+}
+
+unsafe extern "stdcall" fn f_addref(this: &Face) -> u32 {
+    let h = this.h();
+    if h.outer != 0 { unsafe { call_method(h.outer, 1, &[]) } } else { u_addref(this) }
+}
+
+unsafe extern "stdcall" fn f_release(this: &Face) -> u32 {
+    let h = this.h();
+    if h.outer != 0 { unsafe { call_method(h.outer, 2, &[]) } } else { u_release(this) }
+}
+
+fn put(o: *mut u32, v: u32) -> u32 {
+    if o.is_null() {
+        return E_POINTER;
+    }
+    unsafe { *o = v };
+    S_OK
+}
+
+// ---- IOleObject ----
+
+extern "stdcall" fn o_set_site(this: &Face, site: u32) -> u32 {
+    hold(&mut this.h().site, site);
+    S_OK
+}
+
+extern "stdcall" fn o_get_site(this: &Face, o: *mut u32) -> u32 {
+    let s = this.h().site;
+    if s != 0 && !o.is_null() {
+        unsafe { crate::add_ref(s) };
+    }
+    put(o, s)
+}
+
+extern "stdcall" fn o_names(_this: &Face, _app: u32, _obj: u32) -> u32 {
+    S_OK
+}
+
+/// Close: there's no server to close; what's dirty is saved.
+extern "stdcall" fn o_close(this: &Face, save: u32) -> u32 {
+    let h = this.h();
+    if h.dirty && save != 1 && h.site != 0 {
+        unsafe { call_method(h.site, 3, &[]) }; // IOleClientSite::SaveObject
+    }
+    S_OK
+}
+
+extern "stdcall" fn o_set_moniker(_this: &Face, _which: u32, _mk: u32) -> u32 {
+    S_OK
+}
+
+extern "stdcall" fn o_get_moniker(this: &Face, assign: u32, which: u32, o: *mut u32) -> u32 {
+    let s = this.h().site;
+    if s == 0 {
+        put(o, 0);
+        return 0x8000_4005;
+    }
+    unsafe { call_method(s, 4, &[assign, which, o as u32]) }
+}
+
+extern "stdcall" fn o_init_data(_this: &Face, _data: u32, _create: i32, _res: u32) -> u32 {
+    E_NOTIMPL
+}
+
+extern "stdcall" fn o_clip_data(_this: &Face, _res: u32, o: *mut u32) -> u32 {
+    put(o, 0);
+    E_NOTIMPL
+}
+
+/// DoVerb: needs the server.
+extern "stdcall" fn o_do_verb(this: &Face, verb: i32, _msg: u32, _site: u32, _lindex: i32, _parent: u32, _rc: u32) -> u32 {
+    if crate::tracing() {
+        crate::trace(format_args!("default handler: DoVerb {verb} (no server)"));
+    }
+    let _ = this;
+    // OLEIVERB_HIDE, _DISCARDUNDOSTATE: nothing to hide.
+    if verb == -3 || verb == -6 { S_OK } else { REGDB_E_CLASSNOTREG }
+}
+
+extern "stdcall" fn o_enum_verbs(this: &Face, o: *mut u32) -> u32 {
+    unsafe { crate::ole2::OleRegEnumVerbs(&this.h().clsid, o) }
+}
+
+extern "stdcall" fn o_ok(_this: &Face) -> u32 {
+    S_OK
+}
+
+extern "stdcall" fn o_user_class(this: &Face, o: *mut Guid) -> u32 {
+    if o.is_null() {
+        return E_POINTER;
+    }
+    unsafe { *o = this.h().clsid };
+    S_OK
+}
+
+/// GetUserType: the registry's name for the class, else the storage's.
+extern "stdcall" fn o_user_type(this: &Face, form: u32, o: *mut u32) -> u32 {
+    let h = this.h();
+    let r = unsafe { crate::ole2::OleRegGetUserType(&h.clsid, form, o) };
+    if r == S_OK || h.stg == 0 {
+        return r;
+    }
+    unsafe { crate::storage::ReadFmtUserTypeStg(h.stg, core::ptr::null_mut(), o) }
+}
+
+extern "stdcall" fn o_set_extent(this: &Face, aspect: u32, p: *const [i32; 2]) -> u32 {
+    if p.is_null() || aspect != DVASPECT_CONTENT {
+        return E_INVALIDARG;
+    }
+    // (Only a running object changes its size.)
+    let _ = this;
+    0x8004_000d // OLE_E_NOTRUNNING
+}
+
+extern "stdcall" fn o_get_extent(this: &Face, aspect: u32, o: *mut [i32; 2]) -> u32 {
+    if o.is_null() {
+        return E_POINTER;
+    }
+    let h = this.h();
+    match h.picture(aspect).map(|p| [p.w.abs(), p.h.abs()]).or(h.extent) {
+        Some(e) => {
+            unsafe { *o = e };
+            S_OK
+        }
+        None => {
+            unsafe { *o = [0, 0] };
+            OLE_E_BLANK
+        }
+    }
+}
+
+extern "stdcall" fn o_advise(this: &Face, sink: u32, conn: *mut u32) -> u32 {
+    let h = this.h();
+    if h.advise == 0 {
+        let r = unsafe { crate::ole2::CreateOleAdviseHolder(&mut h.advise) };
+        if r != S_OK {
+            return r;
+        }
+    }
+    unsafe { call_method(h.advise, 3, &[sink, conn as u32]) }
+}
+
+extern "stdcall" fn o_unadvise(this: &Face, conn: u32) -> u32 {
+    let a = this.h().advise;
+    if a == 0 { OLE_E_NOCONNECTION } else { unsafe { call_method(a, 4, &[conn]) } }
+}
+
+extern "stdcall" fn o_enum_advise(this: &Face, o: *mut u32) -> u32 {
+    put(o, 0);
+    let a = this.h().advise;
+    if a == 0 { S_OK } else { unsafe { call_method(a, 5, &[o as u32]) } }
+}
+
+extern "stdcall" fn o_misc(this: &Face, aspect: u32, o: *mut u32) -> u32 {
+    let g = this.h().clsid;
+    if g == CLSID_STATIC_METAFILE || g == CLSID_STATIC_DIB {
+        return put(o, 8 | 0x10); // STATIC, CANTLINKINSIDE
+    }
+    unsafe { crate::ole2::OleRegGetMiscStatus(&g, aspect, o) }
+}
+
+extern "stdcall" fn o_color_scheme(_this: &Face, _p: u32) -> u32 {
+    S_OK
+}
+
+// ---- IPersistStorage ----
+
+extern "stdcall" fn p_class(this: &Face, o: *mut Guid) -> u32 {
+    o_user_class(this, o)
+}
+
+extern "stdcall" fn p_dirty(this: &Face) -> u32 {
+    if this.h().dirty { S_OK } else { S_FALSE }
+}
+
+extern "stdcall" fn p_init_new(this: &Face, stg: u32) -> u32 {
+    let h = this.h();
+    hold(&mut h.stg, stg);
+    h.dirty = true;
+    S_OK
+}
+
+extern "stdcall" fn p_load(this: &Face, stg: u32) -> u32 {
+    if stg == 0 {
+        return E_INVALIDARG;
+    }
+    let h = this.h();
+    hold(&mut h.stg, stg);
+    h.pres = load_pres(stg);
+    h.dirty = false;
+    if crate::tracing() {
+        crate::trace(format_args!("default handler: {} pictures {:?}", h.pres.len(), h.pres.first().map(|p| (p.cf, p.aspect, p.w, p.h, p.data.len()))));
+    }
+    S_OK
+}
+
+/// Save: the object's own storage into another, and the cache.
+extern "stdcall" fn p_save(this: &Face, stg: u32, same: i32) -> u32 {
+    if stg == 0 {
+        return E_INVALIDARG;
+    }
+    let h = this.h();
+    if same == 0 && h.stg != 0 && h.stg != stg {
+        let r = unsafe { call_method(h.stg, 7, &[0, 0, 0, stg]) };
+        if r != S_OK {
+            return r;
+        }
+    }
+    if h.dirty {
+        for (k, p) in h.pres.iter().enumerate() {
+            let r = write_stream(stg, &pres_name(k), &p.bytes());
+            if r != S_OK {
+                return r;
+            }
+        }
+        if same != 0 {
+            h.dirty = false;
+        }
+    }
+    S_OK
+}
+
+extern "stdcall" fn p_completed(this: &Face, stg: u32) -> u32 {
+    if stg != 0 {
+        hold(&mut this.h().stg, stg);
+        this.h().dirty = false;
+    }
+    S_OK
+}
+
+extern "stdcall" fn p_hands_off(this: &Face) -> u32 {
+    hold(&mut this.h().stg, 0);
+    S_OK
+}
+
+// ---- IViewObject2 ----
+
+extern "stdcall" fn v_draw(this: &Face, aspect: u32, _lindex: i32, _pv: u32, _ptd: u32, _target: u32, dc: u32, rc: *const [i32; 4], _w: u32, _f: u32, _c: u32) -> u32 {
+    if rc.is_null() {
+        return E_INVALIDARG;
+    }
+    let Some(p) = this.h().picture(aspect).cloned() else { return OLE_E_BLANK };
+    let ok = p.draw(dc, unsafe { rc.read_unaligned() });
+    if !ok && crate::tracing() {
+        crate::trace(format_args!("default handler: the picture (format {}) wasn't drawn", p.cf));
+    }
+    S_OK
+}
+
+extern "stdcall" fn v_colors(_this: &Face, _a: u32, _l: i32, _pv: u32, _ptd: u32, _dc: u32, o: *mut u32) -> u32 {
+    put(o, 0);
+    S_FALSE
+}
+
+extern "stdcall" fn v_freeze(_this: &Face, _a: u32, _l: i32, _pv: u32, o: *mut u32) -> u32 {
+    put(o, 1);
+    S_OK
+}
+
+extern "stdcall" fn v_unfreeze(_this: &Face, _k: u32) -> u32 {
+    S_OK
+}
+
+extern "stdcall" fn v_set_advise(this: &Face, aspects: u32, advf: u32, sink: u32) -> u32 {
+    let v = &mut this.h().view;
+    v.0 = aspects;
+    v.1 = advf;
+    hold(&mut v.2, sink);
+    S_OK
+}
+
+extern "stdcall" fn v_get_advise(this: &Face, aspects: *mut u32, advf: *mut u32, sink: *mut u32) -> u32 {
+    let v = this.h().view;
+    put(aspects, v.0);
+    put(advf, v.1);
+    if !sink.is_null() {
+        if v.2 != 0 {
+            unsafe { crate::add_ref(v.2) };
+        }
+        put(sink, v.2);
+    }
+    S_OK
+}
+
+extern "stdcall" fn v_extent(this: &Face, aspect: u32, _l: i32, _ptd: u32, o: *mut [i32; 2]) -> u32 {
+    o_get_extent(this, aspect, o)
+}
+
+// ---- IDataObject ----
+
+/// The picture a FORMATETC asks for.
+fn wanted(h: &Handler, f: *const Format) -> Option<&Pres> {
+    let f = unsafe { f.read_unaligned() };
+    h.pres.iter().find(|p| p.cf == f[0] && p.aspect == f[2] && p.format()[4] & f[4] != 0 && p.drawable())
+}
+
+extern "stdcall" fn d_get(this: &Face, f: *const Format, m: *mut u32) -> u32 {
+    if f.is_null() || m.is_null() {
+        return E_INVALIDARG;
+    }
+    unsafe { core::ptr::write_bytes(m, 0, 3) };
+    let Some(p) = wanted(this.h(), f) else { return DV_E_FORMATETC };
+    let Some((t, h)) = p.handle() else { return E_OUTOFMEMORY };
+    unsafe {
+        *m = t;
+        *m.add(1) = h;
+    }
+    S_OK
+}
+
+extern "stdcall" fn d_get_here(_this: &Face, _f: u32, _m: u32) -> u32 {
+    DV_E_FORMATETC
+}
+
+extern "stdcall" fn d_query(this: &Face, f: *const Format) -> u32 {
+    if f.is_null() {
+        return E_INVALIDARG;
+    }
+    if wanted(this.h(), f).is_some() { S_OK } else { DV_E_FORMATETC }
+}
+
+extern "stdcall" fn d_canonical(_this: &Face, f: *const Format, o: *mut Format) -> u32 {
+    if f.is_null() || o.is_null() {
+        return E_INVALIDARG;
+    }
+    unsafe {
+        o.write_unaligned(f.read_unaligned());
+        (*o)[1] = 0;
+    }
+    0x0004_0130 // DATA_S_SAMEFORMATETC
+}
+
+extern "stdcall" fn d_set(this: &Face, f: *const Format, m: *mut u32, release: i32) -> u32 {
+    c_set(this, f, m, release)
+}
+
+extern "stdcall" fn d_enum(this: &Face, dir: u32, o: *mut u32) -> u32 {
+    if dir != 1 {
+        put(o, 0);
+        return E_NOTIMPL;
+    }
+    put(o, new_enum(this.h().pres.iter().filter(|p| p.drawable()).map(Pres::format).collect(), 0))
+}
+
+extern "stdcall" fn d_advise(this: &Face, f: u32, advf: u32, sink: u32, conn: *mut u32) -> u32 {
+    let h = this.h();
+    if h.data_advise == 0 {
+        let r = unsafe { crate::ole2::CreateDataAdviseHolder(&mut h.data_advise) };
+        if r != S_OK {
+            return r;
+        }
+    }
+    let me = &h.faces[4] as *const Face as u32;
+    unsafe { call_method(h.data_advise, 3, &[me, f, advf, sink, conn as u32]) }
+}
+
+extern "stdcall" fn d_unadvise(this: &Face, conn: u32) -> u32 {
+    let a = this.h().data_advise;
+    if a == 0 { OLE_E_NOCONNECTION } else { unsafe { call_method(a, 4, &[conn]) } }
+}
+
+extern "stdcall" fn d_enum_advise(this: &Face, o: *mut u32) -> u32 {
+    put(o, 0);
+    let a = this.h().data_advise;
+    if a == 0 { OLE_E_ADVISENOTSUPPORTED } else { unsafe { call_method(a, 5, &[o as u32]) } }
+}
+
+// ---- IOleCache2 ----
+
+/// Cache(format, advf, connection): a place for a picture; connections
+/// are the pictures' numbers from 1.
+extern "stdcall" fn c_cache(this: &Face, f: *const Format, advf: u32, conn: *mut u32) -> u32 {
+    if f.is_null() {
+        return E_INVALIDARG;
+    }
+    let f = unsafe { f.read_unaligned() };
+    let h = this.h();
+    if let Some(k) = h.pres.iter().position(|p| p.cf == f[0] && p.aspect == f[2]) {
+        if !conn.is_null() {
+            put(conn, k as u32 + 1);
+        }
+        return 0x0004_0170; // CACHE_S_SAMECACHE
+    }
+    h.pres.push(Pres { cf: f[0], aspect: f[2], lindex: f[3], advf, w: 0, h: 0, data: Vec::new() });
+    h.dirty = true;
+    if !conn.is_null() {
+        put(conn, h.pres.len() as u32);
+    }
+    S_OK
+}
+
+/// Uncache: the entry stays, empty (the others keep their numbers).
+extern "stdcall" fn c_uncache(this: &Face, conn: u32) -> u32 {
+    let h = this.h();
+    match h.pres.get_mut((conn as usize).wrapping_sub(1)) {
+        Some(p) => {
+            p.cf = 0;
+            p.data.clear();
+            h.dirty = true;
+            S_OK
+        }
+        None => OLE_E_NOCONNECTION,
+    }
+}
+
+extern "stdcall" fn c_enum(_this: &Face, o: *mut u32) -> u32 {
+    put(o, 0);
+    E_NOTIMPL
+}
+
+extern "stdcall" fn c_init(this: &Face, data: u32) -> u32 {
+    if data == 0 {
+        return E_INVALIDARG;
+    }
+    let h = this.h();
+    let mut any = false;
+    for p in &mut h.pres {
+        if let Some(mut n) = picture_of(data, p.cf, p.aspect) {
+            n.advf = p.advf;
+            n.lindex = p.lindex;
+            *p = n;
+            any = true;
+        }
+    }
+    if h.pres.is_empty() {
+        if let Some(p) = best_picture(data) {
+            h.pres.push(p);
+            any = true;
+        }
+    }
+    h.dirty |= any;
+    if any { S_OK } else { 0x8004_0170 } // CACHE_E_NOCACHE_UPDATED
+}
+
+extern "stdcall" fn c_set(this: &Face, f: *const Format, m: *mut u32, release: i32) -> u32 {
+    if f.is_null() || m.is_null() {
+        return E_INVALIDARG;
+    }
+    let f = unsafe { f.read_unaligned() };
+    let h = this.h();
+    let Some(n) = Pres::of_handle(f[0], f[2], unsafe { *m.add(1) }) else { return DV_E_CLIPFORMAT };
+    match h.pres.iter_mut().find(|p| p.cf == f[0] && p.aspect == f[2]) {
+        Some(p) => *p = n,
+        None => h.pres.push(n),
+    }
+    h.dirty = true;
+    if release != 0 {
+        unsafe { crate::ole2::ReleaseStgMedium(m) };
+    }
+    let (aspects, _, sink) = h.view;
+    if sink != 0 && aspects & f[2] != 0 {
+        unsafe { call_method(sink, 4, &[f[2], u32::MAX]) }; // OnViewChange
+    }
+    S_OK
+}
+
+extern "stdcall" fn c_update(this: &Face, data: u32, _flags: u32, _res: u32) -> u32 {
+    if data == 0 { S_OK } else { c_init(this, data) }
+}
+
+extern "stdcall" fn c_discard(this: &Face, _opts: u32) -> u32 {
+    for p in &mut this.h().pres {
+        p.data.clear();
+    }
+    S_OK
+}
+
+// ---- IRunnableObject ----
+
+extern "stdcall" fn r_run(_this: &Face, _bc: u32) -> u32 {
+    REGDB_E_CLASSNOTREG
+}
+
+extern "stdcall" fn r_running(_this: &Face) -> u32 {
+    0
+}
+
+extern "stdcall" fn r_lock(_this: &Face, _lock: i32, _close: i32) -> u32 {
+    S_OK
+}
+
+extern "stdcall" fn r_contained(_this: &Face, _c: i32) -> u32 {
+    S_OK
+}
+
+thunk!(__h_uq, u_query, 3);
+thunk!(__h_ua, u_addref, 1);
+thunk!(__h_ur, u_release, 1);
+thunk!(__h_q, f_query, 3);
+thunk!(__h_a, f_addref, 1);
+thunk!(__h_r, f_release, 1);
+thunk!(__ho_set_site, o_set_site, 2);
+thunk!(__ho_get_site, o_get_site, 2);
+thunk!(__ho_names, o_names, 3);
+thunk!(__ho_close, o_close, 2);
+thunk!(__ho_set_moniker, o_set_moniker, 3);
+thunk!(__ho_get_moniker, o_get_moniker, 4);
+thunk!(__ho_init_data, o_init_data, 4);
+thunk!(__ho_clip_data, o_clip_data, 3);
+thunk!(__ho_do_verb, o_do_verb, 7);
+thunk!(__ho_enum_verbs, o_enum_verbs, 2);
+thunk!(__ho_ok, o_ok, 1);
+thunk!(__ho_user_class, o_user_class, 2);
+thunk!(__ho_user_type, o_user_type, 3);
+thunk!(__ho_set_extent, o_set_extent, 3);
+thunk!(__ho_get_extent, o_get_extent, 3);
+thunk!(__ho_advise, o_advise, 3);
+thunk!(__ho_unadvise, o_unadvise, 2);
+thunk!(__ho_enum_advise, o_enum_advise, 2);
+thunk!(__ho_misc, o_misc, 3);
+thunk!(__ho_color_scheme, o_color_scheme, 2);
+thunk!(__hp_class, p_class, 2);
+thunk!(__hp_dirty, p_dirty, 1);
+thunk!(__hp_init_new, p_init_new, 2);
+thunk!(__hp_load, p_load, 2);
+thunk!(__hp_save, p_save, 3);
+thunk!(__hp_completed, p_completed, 2);
+thunk!(__hp_hands_off, p_hands_off, 1);
+thunk!(__hv_draw, v_draw, 11);
+thunk!(__hv_colors, v_colors, 7);
+thunk!(__hv_freeze, v_freeze, 5);
+thunk!(__hv_unfreeze, v_unfreeze, 2);
+thunk!(__hv_set_advise, v_set_advise, 4);
+thunk!(__hv_get_advise, v_get_advise, 4);
+thunk!(__hv_extent, v_extent, 5);
+thunk!(__hd_get, d_get, 3);
+thunk!(__hd_get_here, d_get_here, 3);
+thunk!(__hd_query, d_query, 2);
+thunk!(__hd_canonical, d_canonical, 3);
+thunk!(__hd_set, d_set, 4);
+thunk!(__hd_enum, d_enum, 3);
+thunk!(__hd_advise, d_advise, 5);
+thunk!(__hd_unadvise, d_unadvise, 2);
+thunk!(__hd_enum_advise, d_enum_advise, 2);
+thunk!(__hc_cache, c_cache, 4);
+thunk!(__hc_uncache, c_uncache, 2);
+thunk!(__hc_enum, c_enum, 2);
+thunk!(__hc_init, c_init, 2);
+thunk!(__hc_set, c_set, 4);
+thunk!(__hc_update, c_update, 4);
+thunk!(__hc_discard, c_discard, 2);
+thunk!(__hr_class, p_class, 2);
+thunk!(__hr_run, r_run, 2);
+thunk!(__hr_running, r_running, 1);
+thunk!(__hr_lock, r_lock, 3);
+thunk!(__hr_contained, r_contained, 2);
+
+static U_VTBL: Vtbl<3> = Vtbl([__h_uq, __h_ua, __h_ur]);
+static O_VTBL: Vtbl<24> = Vtbl([
+    __h_q, __h_a, __h_r, __ho_set_site, __ho_get_site, __ho_names, __ho_close, __ho_set_moniker, __ho_get_moniker, __ho_init_data,
+    __ho_clip_data, __ho_do_verb, __ho_enum_verbs, __ho_ok, __ho_ok, __ho_user_class, __ho_user_type, __ho_set_extent, __ho_get_extent,
+    __ho_advise, __ho_unadvise, __ho_enum_advise, __ho_misc, __ho_color_scheme,
+]);
+static P_VTBL: Vtbl<10> = Vtbl([__h_q, __h_a, __h_r, __hp_class, __hp_dirty, __hp_init_new, __hp_load, __hp_save, __hp_completed, __hp_hands_off]);
+static V_VTBL: Vtbl<10> = Vtbl([__h_q, __h_a, __h_r, __hv_draw, __hv_colors, __hv_freeze, __hv_unfreeze, __hv_set_advise, __hv_get_advise, __hv_extent]);
+static D_VTBL: Vtbl<12> = Vtbl([
+    __h_q, __h_a, __h_r, __hd_get, __hd_get_here, __hd_query, __hd_canonical, __hd_set, __hd_enum, __hd_advise, __hd_unadvise, __hd_enum_advise,
+]);
+static C_VTBL: Vtbl<10> = Vtbl([__h_q, __h_a, __h_r, __hc_cache, __hc_uncache, __hc_enum, __hc_init, __hc_set, __hc_update, __hc_discard]);
+static R_VTBL: Vtbl<8> = Vtbl([__h_q, __h_a, __h_r, __hr_class, __hr_run, __hr_running, __hr_lock, __hr_contained]);
+
+// ---- Making one ----
+
+/// OleCreateDefaultHandler(clsid, outer, iid, ppv)
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn OleCreateDefaultHandler(clsid: *const Guid, outer: u32, iid: *const Guid, o: *mut u32) -> u32 {
+    if clsid.is_null() || iid.is_null() || o.is_null() {
+        return E_INVALIDARG;
+    }
+    unsafe {
+        *o = 0;
+        if outer != 0 && *iid != IID_IUNKNOWN {
+            return 0x8004_0110; // CLASS_E_NOAGGREGATION
+        }
+        let unk = new(*clsid, outer);
+        let r = call_method(unk, 0, &[iid as u32, o as u32]);
+        crate::release(unk);
+        r
+    }
+}
+
+/// OleCreateEmbeddingHelper(clsid, outer, flags, factory, iid, ppv)
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn OleCreateEmbeddingHelper(clsid: *const Guid, outer: u32, _flags: u32, _cf: u32, iid: *const Guid, o: *mut u32) -> u32 {
+    unsafe { OleCreateDefaultHandler(clsid, outer, iid, o) }
+}
+
+/// CreateDataCache(outer, clsid, iid, ppv): the handler is its cache.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn CreateDataCache(outer: u32, clsid: *const Guid, iid: *const Guid, o: *mut u32) -> u32 {
+    unsafe { OleCreateDefaultHandler(clsid, outer, iid, o) }
+}
+
+/// A data object's picture in a format.
+fn picture_of(data: u32, cf: u32, aspect: u32) -> Option<Pres> {
+    let f: Format = [cf, 0, aspect, u32::MAX, match cf {
+        CF_METAFILEPICT => TYMED_MFPICT,
+        CF_ENHMETAFILE => TYMED_ENHMF,
+        CF_DIB => TYMED_HGLOBAL,
+        _ => return None,
+    }];
+    let mut m = [0u32; 3];
+    if unsafe { call_method(data, 3, &[f.as_ptr() as u32, m.as_mut_ptr() as u32]) } != S_OK {
+        return None;
+    }
+    let p = Pres::of_handle(cf, aspect, m[1]);
+    unsafe { crate::ole2::ReleaseStgMedium(m.as_mut_ptr()) };
+    p
+}
+
+fn best_picture(data: u32) -> Option<Pres> {
+    [CF_METAFILEPICT, CF_ENHMETAFILE, CF_DIB].iter().find_map(|&cf| picture_of(data, cf, DVASPECT_CONTENT))
+}
+
+/// OleCreateStaticFromData(data, iid, renderopt, format, site, storage,
+/// ppv): a picture of the data.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn OleCreateStaticFromData(data: u32, iid: *const Guid, _opt: u32, f: *const Format, site: u32, stg: u32, o: *mut u32) -> u32 {
+    if data == 0 || stg == 0 || iid.is_null() || o.is_null() {
+        return E_INVALIDARG;
+    }
+    unsafe { *o = 0 };
+    let p = if f.is_null() { None } else { picture_of(data, unsafe { (*f)[0] }, DVASPECT_CONTENT) };
+    let Some(p) = p.or_else(|| best_picture(data)) else { return DV_E_FORMATETC };
+    let clsid = if p.cf == CF_DIB { CLSID_STATIC_DIB } else { CLSID_STATIC_METAFILE };
+    unsafe {
+        crate::storage::WriteClassStg(stg, &clsid as *const Guid as *const u8);
+        let r = write_stream(stg, &pres_name(0), &p.bytes());
+        if r != S_OK {
+            return r;
+        }
+        load(&clsid, iid, site, stg, o)
+    }
+}
+
+/// The default handler on a storage that has an object of the class.
+pub unsafe fn load(clsid: &Guid, iid: *const Guid, site: u32, stg: u32, o: *mut u32) -> u32 {
+    unsafe {
+        let unk = new(*clsid, 0);
+        let h = &*(unk as *const Face);
+        hold(&mut h.h().site, site);
+        let mut r = p_load(h, stg);
+        if r == S_OK {
+            r = call_method(unk, 0, &[iid as u32, o as u32]);
+        }
+        crate::release(unk);
+        r
+    }
+}
+
+// ---- OLE 1 ----
+
+/// An OLESTREAM: its table has Get and Put.
+struct Stream(u32);
+
+impl Stream {
+    fn call(&self, k: usize, p: u32, n: usize) -> u32 {
+        unsafe {
+            let tbl = *(self.0 as *const *const u32);
+            crate::invoke::call_stdcall(*tbl.add(k), &[self.0, p, n as u32]).0
+        }
+    }
+
+    fn get(&self, n: usize) -> Option<Vec<u8>> {
+        // (A length from a damaged stream.)
+        if n > 0x1000_0000 {
+            return None;
+        }
+        let mut b = alloc::vec![0u8; n];
+        // Large objects come in pieces (Access' stream has 32 KB limits
+        // from Windows 3.1 days).
+        for c in b.chunks_mut(0x7ff0) {
+            if self.call(0, c.as_mut_ptr() as u32, c.len()) != c.len() as u32 {
+                return None;
+            }
+        }
+        Some(b)
+    }
+
+    fn u32(&self) -> Option<u32> {
+        rd(&self.get(4)?, 0)
+    }
+
+    /// A counted string, without its NUL.
+    fn str(&self) -> Option<Vec<u8>> {
+        let n = self.u32()? as usize;
+        let mut s = if n > 0x1_0000 { return None } else { self.get(n)? };
+        if let Some(z) = s.iter().position(|&c| c == 0) {
+            s.truncate(z);
+        }
+        Some(s)
+    }
+
+    fn put(&self, b: &[u8]) -> bool {
+        b.chunks(0x7ff0).all(|c| self.call(1, c.as_ptr() as u32, c.len()) == c.len() as u32)
+    }
+}
+
+/// OLE 1's picture: its class and what follows.
+fn ole1_picture(s: &Stream, class: &[u8]) -> Option<Option<Pres>> {
+    let (w, h) = (s.u32()? as i32, s.u32()? as i32);
+    let n = s.u32()? as usize;
+    let b = s.get(n)?;
+    Some(match class {
+        // A 16-bit METAFILEPICT, then the metafile.
+        b"METAFILEPICT" if b.len() > 8 => Some(Pres {
+            cf: CF_METAFILEPICT,
+            aspect: DVASPECT_CONTENT,
+            lindex: u32::MAX,
+            advf: 0,
+            w: w.abs(),
+            h: h.abs(),
+            data: b[8..].to_vec(),
+        }),
+        b"DIB" => Pres::dib(&b).map(|mut p| {
+            if w != 0 && h != 0 {
+                (p.w, p.h) = (w.abs(), h.abs());
+            }
+            p
+        }),
+        _ => {
+            if crate::tracing() {
+                crate::trace(format_args!("OLE 1 picture of class {:?}: not used", alloc::string::String::from_utf8_lossy(class)));
+            }
+            None
+        }
+    })
+}
+
+/// The class of an OLE 1 class name.
+fn ole1_class(n: &[u8]) -> Guid {
+    let w: Vec<u16> = n.iter().map(|&c| c as u16).chain([0]).collect();
+    let mut g = CLSID_OLE1;
+    if unsafe { crate::com::CLSIDFromProgID(w.as_ptr(), &mut g) } == S_OK {
+        return g;
+    }
+    match n {
+        b"PBrush" | b"Paint.Picture" => CLSID_PBRUSH,
+        b"Package" => CLSID_PACKAGE,
+        _ => CLSID_OLE1,
+    }
+}
+
+/// OleConvertOLESTREAMToIStorage(stream, storage, target device)
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn OleConvertOLESTREAMToIStorage(stm: u32, stg: u32, _ptd: u32) -> u32 {
+    if stm == 0 || stg == 0 {
+        return E_INVALIDARG;
+    }
+    let r = match from_ole1(&Stream(stm), stg) {
+        Ok(()) => S_OK,
+        Err(r) => r,
+    };
+    if crate::tracing() {
+        crate::trace(format_args!("OleConvertOLESTREAMToIStorage: {r:#x}"));
+    }
+    r
+}
+
+fn from_ole1(s: &Stream, stg: u32) -> Result<(), u32> {
+    const GET: u32 = CONVERT10_E_OLESTREAM_GET;
+    let _version = s.u32().ok_or(GET)?;
+    let kind = s.u32().ok_or(GET)?;
+    let class = s.str().ok_or(GET)?;
+    let ok = |r: u32| if r == S_OK { Ok(()) } else { Err(r) };
+    let (clsid, pres) = match kind {
+        // FMTID_EMBED
+        2 => {
+            s.str().ok_or(GET)?; // topic
+            s.str().ok_or(GET)?; // item
+            let n = s.u32().ok_or(GET)? as usize;
+            let native = s.get(n).ok_or(GET)?;
+            // Its picture (an object may end without one).
+            let mut pres = None;
+            if s.u32().is_some() && s.u32() == Some(5) {
+                let c = s.str().ok_or(GET)?;
+                pres = ole1_picture(s, &c).ok_or(GET)?;
+            }
+            if crate::tracing() {
+                crate::trace(format_args!("OLE 1 object {:?}: {n} bytes, picture {:?}", alloc::string::String::from_utf8_lossy(&class), pres.as_ref().map(|p| (p.cf, p.w, p.h, p.data.len()))));
+            }
+            if native.starts_with(&[0xd0, 0xcf, 0x11, 0xe0]) {
+                // An OLE 2 object kept for OLE 1: its whole storage.
+                let (lb, from) = memory_storage(Some(&native)).ok_or(E_OUTOFMEMORY)?;
+                let r = unsafe { call_method(from, 7, &[0, 0, 0, stg]) };
+                unsafe {
+                    crate::release(from);
+                    crate::release(lb);
+                }
+                ok(r)?;
+                if read_stream(stg, &pres_name(0)).is_none() {
+                    if let Some(p) = pres {
+                        ok(write_stream(stg, &pres_name(0), &p.bytes()))?;
+                    }
+                }
+                return Ok(());
+            }
+            // Paintbrush's data is a .BMP file, which does for a picture.
+            if pres.is_none() && native.starts_with(b"BM") {
+                pres = native.get(14..).and_then(Pres::dib);
+            }
+            let mut b = (native.len() as u32).to_le_bytes().to_vec();
+            b.extend_from_slice(&native);
+            ok(write_stream(stg, &name(1, "Ole10Native"), &b))?;
+            (ole1_class(&class), pres)
+        }
+        // FMTID_STATIC: the class is the picture's.
+        3 => {
+            let p = ole1_picture(s, &class).ok_or(GET)?.ok_or(CONVERT10_E_OLESTREAM_FMT)?;
+            (if p.cf == CF_DIB { CLSID_STATIC_DIB } else { CLSID_STATIC_METAFILE }, Some(p))
+        }
+        // (1, a link: no link objects.)
+        _ => return Err(CONVERT10_E_OLESTREAM_FMT),
+    };
+    ok(unsafe { crate::storage::WriteClassStg(stg, &clsid as *const Guid as *const u8) })?;
+    let w: Vec<u16> = class.iter().map(|&c| c as u16).chain([0]).collect();
+    let cf = match &pres {
+        Some(p) if kind == 3 => p.cf,
+        _ => {
+            let z: Vec<u8> = class.iter().copied().chain([0]).collect();
+            unsafe { RegisterClipboardFormatA(z.as_ptr()) }
+        }
+    };
+    ok(unsafe { crate::storage::WriteFmtUserTypeStg(stg, cf, w.as_ptr()) })?;
+    match pres {
+        Some(p) => ok(write_stream(stg, &pres_name(0), &p.bytes())),
+        None => Ok(()),
+    }
+}
+
+/// OleConvertIStorageToOLESTREAM(storage, stream)
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn OleConvertIStorageToOLESTREAM(stg: u32, stm: u32) -> u32 {
+    if stm == 0 || stg == 0 {
+        return E_INVALIDARG;
+    }
+    let r = to_ole1(stg).map_or_else(|r| r, |b| if Stream(stm).put(&b) { S_OK } else { CONVERT10_E_OLESTREAM_PUT });
+    if crate::tracing() {
+        crate::trace(format_args!("OleConvertIStorageToOLESTREAM: {r:#x}"));
+    }
+    r
+}
+
+fn to_ole1(stg: u32) -> Result<Vec<u8>, u32> {
+    let mut clsid = IID_IUNKNOWN;
+    if unsafe { crate::storage::ReadClassStg(stg, &mut clsid as *mut Guid as *mut u8) } != S_OK {
+        return Err(CONVERT10_E_STG_FMT);
+    }
+    let pres = load_pres(stg).into_iter().find(|p| p.aspect == DVASPECT_CONTENT && matches!(p.cf, CF_METAFILEPICT | CF_DIB) && p.drawable());
+    let mut v = Vec::new();
+    let word = |v: &mut Vec<u8>, x: u32| v.extend_from_slice(&x.to_le_bytes());
+    let text = |v: &mut Vec<u8>, s: &[u8]| {
+        word(v, if s.is_empty() { 0 } else { s.len() as u32 + 1 });
+        if !s.is_empty() {
+            v.extend_from_slice(s);
+            v.push(0);
+        }
+    };
+    let picture = |v: &mut Vec<u8>, p: &Pres| {
+        text(v, if p.cf == CF_DIB { b"DIB" } else { b"METAFILEPICT" });
+        word(v, p.w.unsigned_abs());
+        word(v, p.h.unsigned_abs().wrapping_neg());
+        if p.cf == CF_DIB {
+            word(v, p.data.len() as u32);
+        } else {
+            word(v, p.data.len() as u32 + 8);
+            for x in [8, p.w.abs(), p.h.abs(), 0] {
+                v.extend_from_slice(&(x as u16).to_le_bytes());
+            }
+        }
+        v.extend_from_slice(&p.data);
+    };
+    word(&mut v, 0x501);
+    if clsid == CLSID_STATIC_METAFILE || clsid == CLSID_STATIC_DIB {
+        word(&mut v, 3);
+        picture(&mut v, &pres.ok_or(CONVERT10_E_STG_FMT)?);
+        return Ok(v);
+    }
+    word(&mut v, 2);
+    let class: Vec<u8> = match clsid {
+        g if g == CLSID_PBRUSH => b"PBrush".to_vec(),
+        g if g == CLSID_PACKAGE => b"Package".to_vec(),
+        _ => {
+            let mut p = 0u32;
+            let r = unsafe { crate::com::ProgIDFromCLSID(&clsid, &mut p as *mut u32 as _) };
+            if r == S_OK && p != 0 {
+                let s = unsafe { crate::wstr(p as *const u16) }.iter().map(|&c| c as u8).collect();
+                unsafe { crate::com::CoTaskMemFree(p as *mut u8) };
+                s
+            } else {
+                user_type(stg)
+            }
+        }
+    };
+    text(&mut v, &class);
+    text(&mut v, b"");
+    text(&mut v, b"");
+    match read_stream(stg, &name(1, "Ole10Native")) {
+        Some(n) if n.len() >= 4 => v.extend_from_slice(&n),
+        _ => {
+            let (lb, to) = memory_storage(None).ok_or(E_OUTOFMEMORY)?;
+            let mut g = 0u32;
+            let b = unsafe {
+                let r = call_method(stg, 7, &[0, 0, 0, to]);
+                call_method(to, 9, &[0]);
+                crate::release(to);
+                crate::ole2::GetHGlobalFromILockBytes(lb, &mut g);
+                let b = if r == S_OK && g != 0 { block_bytes(g) } else { Vec::new() };
+                crate::release(lb);
+                b
+            };
+            if b.is_empty() {
+                return Err(CONVERT10_E_STG_FMT);
+            }
+            word(&mut v, b.len() as u32);
+            v.extend_from_slice(&b);
+        }
+    }
+    word(&mut v, 0x501);
+    match pres {
+        Some(p) => {
+            word(&mut v, 5);
+            picture(&mut v, &p);
+        }
+        None => word(&mut v, 0),
+    }
+    Ok(v)
+}
+
+/// The class name in a storage's CompObj stream.
+fn user_type(stg: u32) -> Vec<u8> {
+    let mut p = 0u32;
+    if unsafe { crate::storage::ReadFmtUserTypeStg(stg, core::ptr::null_mut(), &mut p) } != S_OK || p == 0 {
+        return Vec::new();
+    }
+    let s = unsafe { crate::wstr(p as *const u16) }.iter().map(|&c| c as u8).collect();
+    unsafe { crate::com::CoTaskMemFree(p as *mut u8) };
+    s
+}
+
+// ---- A picture of an icon ----
+
+/// OleMetafilePictFromIconAndLabel and OleGetIconOfClass/File make
+/// "display as icon" pictures; without one a container shows the object's
+/// own picture.
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn OleMetafilePictFromIconAndLabel(_icon: u32, _label: u32, _file: u32, _index: u32) -> u32 {
+    0
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn OleGetIconOfClass(_clsid: u32, _label: u32, _use: i32) -> u32 {
+    0
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn OleGetIconOfFile(_file: u32, _use: i32) -> u32 {
+    0
+}
