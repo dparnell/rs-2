@@ -573,6 +573,13 @@ pub fn to_dec(v: &Val) -> Result<(i128, u8), u32> {
 
 /// Convert `v` to type `vt`: the new variant (owning what it holds).
 pub fn convert(v: &Val, vt: u16) -> Result<Variant, u32> {
+    // A string's value ends at a NUL, whatever length it has (Access
+    // reads numbers out of buffers with old text behind them).
+    if let (Val::Str(s), true) = (v, vt != VT_BSTR) {
+        if let Some(n) = s.iter().position(|&c| c == 0) {
+            return convert(&Val::Str(s[..n].to_vec()), vt);
+        }
+    }
     let mut out = Variant { vt, r: [0; 3], val: 0 };
     let int = |lo: i128, hi: i128| to_int(v, lo, hi).map(|i| i as u64);
     out.val = match vt {

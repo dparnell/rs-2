@@ -474,10 +474,30 @@ static void bindings(void)
     ok("an inherited function", h == S_OK && k == DESCKIND_FUNCDESC, h);
 }
 
+/* Strings with a NUL inside, and VARIANTs of no type. */
+static void odd(void)
+{
+    VARIANT s = vi(VT_BSTR, 0), d = vi(VT_EMPTY, 0);
+    HRESULT h;
+    s.bstrVal = SysAllocStringLen(L"42\0x=?", 6);
+    h = VariantChangeTypeEx(&d, &s, 0x409, 0, VT_R8);
+    ok("a number ends at a NUL", h == S_OK && V_R8(&d) == 42.0, h);
+    h = VariantChangeType(&d, &s, 0, VT_BSTR);
+    ok("a copy doesn't", h == S_OK && SysStringLen(V_BSTR(&d)) == 6, h);
+    VariantClear(&d);
+    VariantClear(&s);
+    V_VT(&d) = 0x3456; /* VT_ARRAY of nothing */
+    V_I4(&d) = 8;
+    ok("VariantClear of no type", (h = VariantClear(&d)) == DISP_E_BADVARTYPE, h);
+    s = vi(VT_I4, 7);
+    ok("VariantChangeType onto no type", (h = VariantChangeType(&d, &s, 0, VT_R8)) == DISP_E_BADVARTYPE, h);
+}
+
 int main(void)
 {
     char b[80];
     CoInitialize(NULL);
+    odd();
     arithmetic();
     formats();
     dates();
