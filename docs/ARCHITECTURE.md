@@ -414,8 +414,7 @@ every DosFreeMem shoots down the other three CPUs' TLBs.
 
 Every volume on a fixed disk or USB stick reaches its device through
 `fs/cache.rs`, which `harderr::wrap` puts below the hard-error pop-ups, so
-HPFS, FAT, JFS, exFAT (docs/formats/exfat.md), NTFS (read-only,
-docs/formats/ntfs.md), ext2/3/4 (read-only, docs/formats/ext4.md) and DASD
+HPFS, FAT, JFS, exFAT (docs/formats/exfat.md), NTFS (docs/formats/ntfs.md), ext2/3/4 (read-only, docs/formats/ext4.md) and DASD
 handles all share it and see the same blocks.
 Blocks are 4 KB page frames with a bit per sector for valid and dirty. The
 frames are a budget shared by the volumes: an eighth of memory (at most

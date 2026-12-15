@@ -43,8 +43,10 @@ What is still to do. Everything already finished is in
 - writing ext4 (jbd2 journal, metadata_csum crc32c, flex_bg allocation),
   verifying its checksums when reading, replaying fast commits; until then
   Linux volumes are read-only and JFS is the format both systems write
-- writing NTFS (until then NTFS volumes are read-only); its named streams
-  and reparse points (symbolic links, junctions)
+- NTFS: changing compressed files and files with attribute lists (moving
+  attributes to extension records when one fills up); a journal in
+  $LogFile instead of emptying it; a check of rs2's images by Windows
+  CHKDSK; named streams and reparse points (symbolic links, junctions)
 - exFAT: TexFAT volumes (two FATs) for writing; an up-case table that
   matches Windows' exactly for newer Unicode characters
 - host folders: EAs as host xattrs, virtio-fs's DAX window, several

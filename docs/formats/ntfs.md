@@ -1,14 +1,17 @@
 # NTFS
 
-rs2 reads NTFS, the file system of Windows NT and its successors, so
-that OS/2 programs can read a Windows partition on a dual-boot machine or
-an external disk. It does not write it: every change fails with
-ERROR_WRITE_PROTECT (SYS0019).
+rs2 reads and writes NTFS, the file system of Windows NT and its
+successors, so that OS/2 programs can use a Windows partition on a
+dual-boot machine or an external disk. What it does not change (compressed
+files, files spread over several MFT records) and the volumes it leaves
+read-only are under "Writing".
 
-The reader is `crates/ntfs` (no_std), used by the kernel driver
+The code is `crates/ntfs` (no_std), used by the kernel driver
 `kernel/src/fs/ntfsfs.rs`. It was written from published descriptions
 of the on-disk format; no code of ntfs-3g or of the Linux drivers was
-used. Its tests read an image that Linux's ntfs-3g made (see "Tests").
+used. Its tests use an image that Linux's ntfs-3g made, and the images
+it writes are checked with ntfs-3g's tools and Linux's ntfs3 driver (see
+"Tests").
 
 The kernel calls the file system `NTFS` in DosQueryFSAttach. It is tried
 on MBR partitions of type 0x07 (after HPFS and exFAT, which share the
@@ -140,9 +143,87 @@ EAUTIL), with $EA_INFORMATION's size as the file's EA size.
 Times are NT FILETIMEs: 100 ns units since 1601, in UTC. rs2 keeps local
 time and has no time zone setting, so they are shown as they are.
 
+## Writing
+
+`Volume::enable_write` opens a volume for writing only if Windows left it
+in a state that is safe to change. Otherwise the volume stays read-only,
+and the kernel prints why when it mounts it (`ntfs: "LABEL" is read-only:
+...`). Changes then fail with ERROR_WRITE_PROTECT (SYS0019). It stays
+read-only when:
+- $VOLUME_INFORMATION has a version other than 3.x, or VOLUME_IS_DIRTY set;
+- $LogFile is in use: the newer of its two restart pages ("RSTR" or
+  "CHKD") has clients in use and lacks RESTART_VOLUME_IS_CLEAN, as after a
+  crash or Windows 8+ "fast startup". A log that is all 0xFF is clean;
+- hiberfil.sys in the root starts with "hibr" (Windows is hibernated).
+
+rs2 keeps no journal. The first change of a mount fills $LogFile with
+0xFF, which Windows reads as an empty log and starts afresh (ntfs-3g does
+the same). It then sets VOLUME_IS_DIRTY. DosShutdown clears the flag, so
+Windows only runs CHKDSK on a volume rs2 did not shut down.
+
+Records are written with new update sequence numbers. Records 0-3 go to
+$MFTMirr as well. Clusters come from $Bitmap, searched from just after
+the file's last cluster so growing files stay together. New files get a
+record from $MFT's $BITMAP from record 64 up (below that is kept for the
+system, as ntfs-3g and Windows do). When none is free, the MFT grows by
+64 records: the clusters after it are added to its runlist, and the new
+records are formatted. A freed record's sequence number moves on, so old
+file references to it no longer match.
+
+A new file has $STANDARD_INFORMATION (72 bytes, with the security id of
+its directory, so it gets the directory's access rights), one
+$FILE_NAME and an empty resident $DATA. A new directory has an empty
+$I30 $INDEX_ROOT instead of $DATA. A name that is a valid upper-case 8.3
+name goes in the Win32-and-DOS namespace; any other goes in Win32, with no
+separate DOS name, as on Windows with 8.3 names turned off. Names Windows
+refuses (`\ / : * ? " < > |`, control characters, a trailing dot or
+space) give ERROR_FILENAME_EXCED_RANGE.
+
+Data stays resident in the record while it fits, then moves to clusters.
+A write past the end zeroes the gap up to it on disk, because data past
+the valid data length (initialized size) reads as zeros, and so must
+everything below it. Writing into a sparse file's hole allocates
+clusters there and keeps the file sparse. A file shrinks by freeing its
+clusters past the new end. Times and sizes go into the record as the
+file changes; the copies in the directory's index entry are brought up to
+date when the file is closed (Windows also updates these lazily). The
+copies in $FILE_NAME change only when the file is renamed, as on Windows.
+
+Directories are changed as B-trees. An entry is added at a leaf. A node
+that is too full splits around its middle entry, which moves up into the
+parent. When the root no longer fits in its record, its entries move into
+a new INDX block and the root keeps a single entry that points to it.
+$INDEX_ALLOCATION and the $I30 $BITMAP grow as blocks are needed.
+Removing from a leaf that keeps other entries is done in place. Any
+other removal (an entry in an inner node, or a leaf left empty) builds
+the directory's tree again from its sorted entries.
+
+Deleting a file removes the name it was found by from the directory,
+together with its DOS name if it has one. When no names remain, the
+file's clusters and records are freed, and its entries in $Extend's
+$ObjId ($O) and $Reparse ($R) indexes are removed. Rename and move add
+the new name first, then remove the old one. A directory cannot be moved
+into itself. Extended attributes are written as $EA entries (names upper
+case, each entry padded to 4 bytes) with $EA_INFORMATION: the packed size
+as OS/2 counts it, the number of NEED_EA entries, and $EA's size. The
+label is $VOLUME_NAME in record 3.
+
+Not changed, ERROR_ACCESS_DENIED:
+- compressed and encrypted files;
+- a file whose $DATA, or a directory whose index, lies outside the base
+  record (files with an attribute list, which are rare);
+- deleting one of several hard links whose names lie in extension records;
+- growing an MFT that has an attribute list. With 64 more records at a
+  time, it fragments slowly.
+
+A file whose runlist outgrows its record gives ERROR_DISK_FULL: rs2 does
+not move attributes out into extension records. Quotas ($Quota) and the
+change journal ($UsnJrnl) are not updated; Windows tolerates both, as it
+does after ntfs-3g.
+
 ## Tests
 
-`cargo test -p ntfs` (5 tests) reads `testdata/linux.img.gz`, a 16 MB
+`cargo test -p ntfs` (10 tests) reads `testdata/linux.img.gz`, a 16 MB
 volume ntfs-3g made in an Alpine Linux VM (`testdata/mklinux.sh`): long,
 Unicode and hidden names with their DOS names, nested directories, a
 directory of 150 long names (index blocks), fragmented files, a sparse
@@ -151,13 +232,54 @@ attributes, and a file with 21 hard links (whose names make it need an
 attribute list). One test makes a file look encrypted and checks it is
 refused; one checks LZNT1 chunks by hand.
 
-In QEMU (`cargo xtask run --virtio-disk ntfs.img`): DIR (no DOS names or
-metafiles), TYPE, COPY of the compressed and the fragmented file to C:
-and COMP with no differences, VOL; a write gets SYS0019.
+The writing tests (`tests_write.rs`) change that image. Each scenario
+ends with a check of the whole volume: every cluster the records use is
+set in $Bitmap and every set bit is used; every record in use is set in
+the MFT bitmap; and every directory's B-tree is checked for key order,
+leaves all at one depth, file references whose sequence numbers match,
+and files that carry the name.
+- Write: a new file growing out of its record in odd-sized pieces, a write
+  past the end, an overwrite of ntfs-3g's data, cutting and growing, a
+  write into a sparse hole, and a compressed file refused.
+- Many files: 600 files with long names in a new directory and 100 more
+  in an existing one. This splits nodes over several levels and grows the
+  MFT. Then every other file is deleted (deletes from inner nodes rebuild
+  the tree), the rest are deleted, and RD.
+- Rename, attributes, EAs, label: moves between directories, a
+  case-only rename, renames that must fail, a Win32 name deleted with its
+  DOS name, READONLY and HIDDEN, EAs resident and then too big for the
+  record, and the label.
+- Dirty flag: the volume stays dirty until `mark_clean`, and another
+  mount of it in between stays read-only.
+
+With `NTFS_OUT=dir` the tests keep their images. In the Alpine VM, on
+every image, `ntfsfix -n` and `ntfsresize -i -f` (its consistency check
+and cluster accounting) find nothing wrong. Both ntfs-3g and the kernel's
+ntfs3 driver list and read everything back with the same contents: the
+600-file tree, md5s of the written files, attributes, EAs and the label.
+Windows CHKDSK has not been run on rs2's images.
+
+In QEMU, a REXX script on the NTFS disk runs the following, logging to a
+file on the same disk:
+- MD, then XCOPY of 107 EXEs. The 102 that have a host original to
+  compare with match it byte for byte; the other 5 were not compared.
+- COPY to C: and back into the directory with long names, REN, TYPE,
+  DEL, MD/RD and LABEL.
+- SysPutEA and SysGetEA.
+- CACHETEST MODEL: 3000 rounds of random reads and writes against a copy
+  in memory, with no failures.
+- CACHETEST SHUTDOWN.
+
+From Linux afterwards, the volume is clean (flags 0) and consistent, and
+reads back the same.
+
+Reading in QEMU (`cargo xtask run --virtio-disk ntfs.img`): DIR (no DOS
+names or metafiles), TYPE, COPY of the compressed and the fragmented file
+to C: and COMP with no differences, VOL.
 
 ## Limits
 
-Read-only. Names translate through code page 850: a character it lacks
+See "Writing" for what is not changed. Names translate through code page 850: a character it lacks
 (say `€`) shows as `_`, and the file cannot be opened by that name.
 Named streams are not shown. Reparse points (symbolic links, junctions,
 deduplicated files) are not followed.

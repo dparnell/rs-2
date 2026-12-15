@@ -355,6 +355,13 @@ What is already done, by milestone. What is still to do is in
   names with DOS names hidden, sparse and LZNT1-compressed files, $EA as
   OS/2 EAs; encrypted files refused (ERROR_ACCESS_DENIED); tested on an image
   ntfs-3g made, and in QEMU
+- done: NTFS writing: create, write, truncate, delete, MD/RD, rename,
+  attributes and times, EAs, the label. Directory B-trees split and are
+  rebuilt; the MFT grows; $MFTMirr is updated. The first change empties
+  $LogFile and marks the volume dirty until DosShutdown. Volumes Windows
+  left unclean or hibernated stay read-only. Images pass ntfsfix,
+  ntfsresize's check, ntfs-3g and Linux ntfs3; QEMU XCOPY/COPY/CACHETEST
+  MODEL on an NTFS disk
 - done: host folders as drives
   ([formats/host-folders.md](formats/host-folders.md)): virtio-9p
   (9P2000.L, `crates/ninep`, `cargo xtask run --virtfs DIR`) and virtio-fs
