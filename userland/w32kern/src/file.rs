@@ -43,11 +43,37 @@ pub fn os2_path(p: &[u8]) -> Vec<u8> {
     if let Some(n) = crate::ipc::pipe_name(p) {
         return n;
     }
+    if let Some(l) = admin_share(p) {
+        return os2_path(&l);
+    }
     let mut v: Vec<u8> = p.iter().map(|&c| if c == b'/' { b'\\' } else { c }).collect();
     while v.len() > 1 && v.ends_with(b"\\") && !(v.len() == 3 && v[1] == b':') {
         v.pop();
     }
     etc_alias(crate::shortname::expand(v))
+}
+
+/// The local path of one of this computer's administrative shares, which
+/// Windows always has: \\HOST\D$\DIR is D:\DIR and \\HOST\ADMIN$ the
+/// Windows directory (Oracle's installer copies its checks there).
+fn admin_share(p: &[u8]) -> Option<Vec<u8>> {
+    let s: Vec<u8> = p.iter().map(|&c| if c == b'/' { b'\\' } else { c }).collect();
+    let rest = s.strip_prefix(b"\\\\")?;
+    let i = rest.iter().position(|&c| c == b'\\')?;
+    let (host, tail) = (&rest[..i], &rest[i + 1..]);
+    let n = tail.iter().position(|&c| c == b'\\').unwrap_or(tail.len());
+    let (share, dir) = (&tail[..n], &tail[n..]);
+    let mut root = match share {
+        [d, b'$'] if d.is_ascii_alphabetic() => alloc::vec![d.to_ascii_uppercase(), b':'],
+        s if s.eq_ignore_ascii_case(b"ADMIN$") => crate::misc::windows_dir(),
+        _ => return None,
+    };
+    let me = crate::process::env_get(b"HOSTNAME").unwrap_or_else(|| b"RS2".to_vec());
+    if !host.eq_ignore_ascii_case(&me) && !host.eq_ignore_ascii_case(b"localhost") && host != b"127.0.0.1" {
+        return None;
+    }
+    root.extend_from_slice(if dir.is_empty() && root.len() == 2 { b"\\" } else { dir });
+    Some(root)
 }
 
 /// Windows' TCP/IP files (services, hosts, protocol, networks) are in

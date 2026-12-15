@@ -13,6 +13,7 @@
 //!   WSAAsyncGetXByY;
 //! - events.rs: WSAAsyncSelect (window messages) and WSAEventSelect
 //!   (events), seen to by a thread of the DLL's;
+//! - iphlp.rs: IPHLPAPI's interface, route and DNS tables;
 //! - ws2.rs: Winsock 2's WSA* calls (scatter/gather, events, WSAIoctl).
 //!
 //! Errors: Winsock's codes are 10000 plus the BSD errno, as tcpipcore
@@ -31,6 +32,7 @@ extern crate os2;
 mod api;
 mod db;
 mod events;
+mod iphlp;
 mod thunks;
 mod ws2;
 

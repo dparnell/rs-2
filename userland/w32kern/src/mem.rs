@@ -327,6 +327,10 @@ fn layout(n: usize) -> Layout {
 
 /// Allocate a block of heap `i`.
 fn heap_alloc(i: usize, n: usize, zero: bool) -> u32 {
+    // More than any block can be (a size that overflowed): no memory.
+    if n >= 0x7fff_0000 {
+        return 0;
+    }
     let lay = layout(n);
     let p = unsafe { if zero { alloc::alloc::alloc_zeroed(lay) } else { alloc::alloc::alloc(lay) } };
     if p.is_null() {

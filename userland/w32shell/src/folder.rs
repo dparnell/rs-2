@@ -44,6 +44,7 @@ pub const SFGAO_FILESYSTEM: u32 = 0x4000_0000;
 pub const SFGAO_HASSUBFOLDER: u32 = 0x8000_0000;
 
 const STRRET_CSTR: u32 = 2;
+const NETWORK_GUID: &[u8] = b"::{208D2C60-3AEA-1069-A2D7-08002B30309D}";
 const COMPUTER_GUID: &[u8] = b"::{20D04FE0-3AEA-1069-A2D8-08002B30309D}";
 
 // ---- The objects ----
@@ -180,6 +181,7 @@ pub fn children(items: &[Item], flags: u32) -> Option<Vec<Item>> {
                 }
             }
         }
+        [Item::Network] => {}
         _ => {
             let path = items_path(items)?;
             v = list_dir(&path, folders, others, hidden);
@@ -240,6 +242,7 @@ pub fn attributes(full: &[Item], want: u32) -> u32 {
     let Some(last) = full.last() else { return SFGAO_FOLDER | SFGAO_HASSUBFOLDER | SFGAO_FILESYSANCESTOR };
     match last {
         Item::Computer => SFGAO_FOLDER | SFGAO_HASSUBFOLDER | SFGAO_FILESYSANCESTOR,
+        Item::Network => SFGAO_FOLDER | SFGAO_FILESYSANCESTOR,
         Item::Drive(d) => {
             let t = drive_type(*d);
             let removable = t == 2 || t == 5;
@@ -300,6 +303,13 @@ pub fn display_name(full: &[Item], flags: u32) -> Vec<u8> {
                 b"My Computer".to_vec()
             }
         }
+        Some(Item::Network) => {
+            if parsing && !infolder {
+                NETWORK_GUID.to_vec()
+            } else {
+                b"My Network Places".to_vec()
+            }
+        }
         Some(Item::Drive(d)) => {
             if parsing {
                 alloc::vec![*d, b':', b'\\']
@@ -328,7 +338,7 @@ fn put_strret(p: u32, s: &[u8]) {
 /// The type shown for an item.
 pub fn type_name(it: &Item) -> Vec<u8> {
     match it {
-        Item::Computer => b"System Folder".to_vec(),
+        Item::Computer | Item::Network => b"System Folder".to_vec(),
         Item::Drive(d) => {
             let n = drive_name(*d);
             n[..n.iter().position(|&c| c == b'(').map_or(n.len(), |i| i.saturating_sub(1))].to_vec()
@@ -480,6 +490,8 @@ pub unsafe extern "stdcall" fn Rs2SfParseDisplayName(this: u32, _hwnd: u32, _bc:
     let n = narrow(&w);
     let full: Option<Vec<Item>> = if n.eq_ignore_ascii_case(COMPUTER_GUID) {
         Some(alloc::vec![Item::Computer])
+    } else if n.eq_ignore_ascii_case(NETWORK_GUID) {
+        Some(alloc::vec![Item::Network])
     } else if n.len() >= 2 && n[1] == b':' {
         path_items(&n)
     } else {
@@ -579,7 +591,7 @@ pub extern "stdcall" fn Rs2SfCompareIDs(this: u32, lparam: u32, a: *const u8, b:
 
 fn kind_rank(i: &Item) -> u8 {
     match i {
-        Item::Computer => 0,
+        Item::Computer | Item::Network => 0,
         Item::Drive(_) => 1,
         Item::Fs { dir: true, .. } => 2,
         Item::Fs { .. } => 3,

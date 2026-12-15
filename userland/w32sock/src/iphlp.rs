@@ -1,0 +1,493 @@
+//! IPHLPAPI: the interfaces, their addresses, the routes, the ARP cache
+//! and the resolver's settings, from rs2's TCP/IP stack. Java lists the
+//! network interfaces with these, Oracle's client reads the DNS servers.
+//!
+//! An interface's index is its place in the stack's list plus 1; the
+//! adapters are lan0, lan1... as OS/2 names them, the loopback "lo".
+
+use alloc::vec::Vec;
+
+use os2::net::{self, IfInfo, IF_LINK, IF_LOOPBACK, IF_UP};
+
+use crate::{wr16, wr32};
+
+const NO_ERROR: u32 = 0;
+const ERROR_INVALID_PARAMETER: u32 = 87;
+const ERROR_BUFFER_OVERFLOW: u32 = 111;
+const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
+const ERROR_INVALID_DATA: u32 = 13;
+const ERROR_NO_DATA: u32 = 232;
+
+const IF_TYPE_ETHERNET: u32 = 6;
+const IF_TYPE_LOOPBACK: u32 = 24;
+
+struct Iface {
+    index: u32,
+    name: Vec<u8>,
+    i: IfInfo,
+}
+
+impl Iface {
+    fn loopback(&self) -> bool {
+        self.i.flags & IF_LOOPBACK != 0
+    }
+
+    fn up(&self) -> bool {
+        self.i.flags & IF_UP != 0 && (self.loopback() || self.i.flags & IF_LINK != 0)
+    }
+
+    fn kind(&self) -> u32 {
+        if self.loopback() { IF_TYPE_LOOPBACK } else { IF_TYPE_ETHERNET }
+    }
+
+    fn descr(&self) -> Vec<u8> {
+        if self.loopback() { b"Loopback Interface".to_vec() } else { alloc::format!("rs2 Ethernet Adapter ({})", self.i.name()).into_bytes() }
+    }
+
+    fn addrs(&self) -> Vec<([u8; 4], [u8; 4])> {
+        net::if_addrs(self.index - 1)
+    }
+}
+
+fn ifaces() -> Vec<Iface> {
+    let mut lan = 0;
+    net::interfaces()
+        .into_iter()
+        .enumerate()
+        .map(|(k, i)| {
+            let name = if i.flags & IF_LOOPBACK != 0 {
+                b"lo".to_vec()
+            } else {
+                lan += 1;
+                alloc::format!("lan{}", lan - 1).into_bytes()
+            };
+            Iface { index: k as u32 + 1, name, i }
+        })
+        .collect()
+}
+
+fn ip(a: [u8; 4]) -> u32 {
+    u32::from_le_bytes(a)
+}
+
+fn put(p: u32, o: u32, b: &[u8]) {
+    unsafe { core::ptr::copy_nonoverlapping(b.as_ptr(), (p + o) as *mut u8, b.len()) };
+}
+
+fn put_w(p: u32, o: u32, b: &[u8]) {
+    for (i, &c) in b.iter().enumerate() {
+        wr16(p, o + 2 * i as u32, c as u16);
+    }
+}
+
+fn clear(p: u32, n: u32) {
+    unsafe { core::ptr::write_bytes(p as *mut u8, 0, n as usize) };
+}
+
+/// Whether the caller's buffer holds `need` bytes; `*size` becomes what
+/// it takes, as these calls answer.
+fn room(buf: u32, size: *mut u32, need: u32, short: u32) -> Result<(), u32> {
+    if size.is_null() {
+        return Err(ERROR_INVALID_PARAMETER);
+    }
+    let have = unsafe { *size };
+    unsafe { *size = need };
+    if buf == 0 || have < need { Err(short) } else { Ok(()) }
+}
+
+// ---- Interfaces ----
+
+const IFROW: u32 = 860;
+
+/// MIB_IFROW.
+fn ifrow(p: u32, f: &Iface) {
+    clear(p, IFROW);
+    put_w(p, 0, &f.name);
+    let d = f.descr();
+    let up = f.up();
+    let o: [(u32, u32); 17] = [
+        (512, f.index),
+        (516, f.kind()),
+        (520, f.i.mtu),
+        (524, if f.loopback() { 10_000_000 } else { 1_000_000_000 }),
+        (528, if f.loopback() { 0 } else { 6 }),
+        (540, 1),
+        // MIB_IF_OPER_STATUS_OPERATIONAL or _NON_OPERATIONAL.
+        (544, if up { 5 } else { 0 }),
+        (552, f.i.rx_bytes),
+        (556, f.i.rx_packets),
+        (564, f.i.rx_dropped),
+        (576, f.i.tx_bytes),
+        (580, f.i.tx_packets),
+        (548, 0),
+        (560, 0),
+        (568, 0),
+        (572, 0),
+        (600, d.len() as u32 + 1),
+    ];
+    for (at, v) in o {
+        wr32(p, at, v);
+    }
+    if !f.loopback() {
+        put(p, 532, &f.i.mac);
+    }
+    put(p, 604, &d);
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn GetNumberOfInterfaces(n: *mut u32) -> u32 {
+    if n.is_null() {
+        return ERROR_INVALID_PARAMETER;
+    }
+    unsafe { *n = ifaces().len() as u32 };
+    NO_ERROR
+}
+
+/// GetIfTable(table, &size, order): the rows are in the index's order.
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn GetIfTable(table: u32, size: *mut u32, _order: i32) -> u32 {
+    let v = ifaces();
+    if let Err(e) = room(table, size, 4 + IFROW * v.len() as u32, ERROR_INSUFFICIENT_BUFFER) {
+        return e;
+    }
+    wr32(table, 0, v.len() as u32);
+    for (k, f) in v.iter().enumerate() {
+        ifrow(table + 4 + IFROW * k as u32, f);
+    }
+    NO_ERROR
+}
+
+/// GetIfEntry(row): the interface whose dwIndex the row has.
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn GetIfEntry(row: u32) -> u32 {
+    if row == 0 {
+        return ERROR_INVALID_PARAMETER;
+    }
+    let want = crate::rd32(row, 512);
+    match ifaces().iter().find(|f| f.index == want) {
+        Some(f) => {
+            ifrow(row, f);
+            NO_ERROR
+        }
+        None => ERROR_INVALID_DATA,
+    }
+}
+
+/// GetIpAddrTable(table, &size, order): MIB_IPADDRROW per address.
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn GetIpAddrTable(table: u32, size: *mut u32, order: i32) -> u32 {
+    let mut v: Vec<(u32, [u8; 4], [u8; 4])> = ifaces().iter().flat_map(|f| f.addrs().into_iter().map(|(a, m)| (f.index, a, m)).collect::<Vec<_>>()).collect();
+    if order != 0 {
+        v.sort_by_key(|x| x.1);
+    }
+    if let Err(e) = room(table, size, 4 + 24 * v.len() as u32, ERROR_INSUFFICIENT_BUFFER) {
+        return e;
+    }
+    wr32(table, 0, v.len() as u32);
+    for (k, (index, a, m)) in v.iter().enumerate() {
+        let p = table + 4 + 24 * k as u32;
+        wr32(p, 0, ip(*a));
+        wr32(p, 4, *index);
+        wr32(p, 8, ip(*m));
+        // The broadcast address's host bit, as Windows gives it.
+        wr32(p, 12, 1);
+        wr32(p, 16, 65535);
+        wr16(p, 20, 0);
+        // MIB_IPADDR_PRIMARY
+        wr16(p, 22, 1);
+    }
+    NO_ERROR
+}
+
+// ---- Adapters ----
+
+/// IP_ADDR_STRING (40 bytes): the address and mask as text.
+fn addr_string(p: u32, a: [u8; 4], m: [u8; 4], next: u32) {
+    clear(p, 40);
+    wr32(p, 0, next);
+    put(p, 4, net::ip(a).as_bytes());
+    put(p, 20, net::ip(m).as_bytes());
+    wr32(p, 36, ip(a));
+}
+
+const ADAPTER_INFO: u32 = 640;
+
+/// GetAdaptersInfo(list, &size): IP_ADAPTER_INFO per adapter (not the
+/// loopback), each followed by its further addresses.
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn GetAdaptersInfo(buf: u32, size: *mut u32) -> u32 {
+    let v: Vec<(Iface, Vec<([u8; 4], [u8; 4])>)> = ifaces().into_iter().filter(|f| !f.loopback()).map(|f| { let a = f.addrs(); (f, a) }).collect();
+    if v.is_empty() {
+        return ERROR_NO_DATA;
+    }
+    let need: u32 = v.iter().map(|(_, a)| ADAPTER_INFO + 40 * a.len().saturating_sub(1) as u32).sum();
+    if let Err(e) = room(buf, size, need, ERROR_BUFFER_OVERFLOW) {
+        return e;
+    }
+    let mut p = buf;
+    let n = v.len();
+    for (k, (f, addrs)) in v.iter().enumerate() {
+        let len = ADAPTER_INFO + 40 * addrs.len().saturating_sub(1) as u32;
+        clear(p, len);
+        wr32(p, 0, if k + 1 < n { p + len } else { 0 });
+        wr32(p, 4, f.index);
+        put(p, 8, &f.name);
+        put(p, 268, &f.descr());
+        wr32(p, 400, 6);
+        put(p, 404, &f.i.mac);
+        wr32(p, 412, f.index);
+        wr32(p, 416, IF_TYPE_ETHERNET);
+        if addrs.is_empty() {
+            addr_string(p + 428, [0; 4], [0; 4], 0);
+        }
+        for (j, (a, m)) in addrs.iter().enumerate() {
+            let at = if j == 0 { p + 428 } else { p + ADAPTER_INFO + 40 * (j as u32 - 1) };
+            let next = if j + 1 < addrs.len() { p + ADAPTER_INFO + 40 * j as u32 } else { 0 };
+            addr_string(at, *a, *m, next);
+        }
+        addr_string(p + 468, f.i.gateway, if f.i.gateway == [0; 4] { [0; 4] } else { [255; 4] }, 0);
+        p += len;
+    }
+    NO_ERROR
+}
+
+/// The buffer of GetAdaptersAddresses as it fills: with no buffer, only
+/// counted.
+struct Out {
+    base: u32,
+    at: u32,
+}
+
+impl Out {
+    fn take(&mut self, n: u32) -> u32 {
+        let p = self.base + self.at;
+        self.at += (n + 7) & !7;
+        if self.base != 0 {
+            clear(p, n);
+        }
+        p
+    }
+
+    fn w32(&self, p: u32, o: u32, v: u32) {
+        if self.base != 0 {
+            wr32(p, o, v);
+        }
+    }
+
+    fn wide(&mut self, s: &[u8]) -> u32 {
+        let p = self.take(2 * s.len() as u32 + 2);
+        if self.base != 0 {
+            put_w(p, 0, s);
+        }
+        p
+    }
+
+    /// A SOCKET_ADDRESS (at `p` + 12) to a sockaddr_in.
+    fn sockaddr(&mut self, p: u32, a: [u8; 4]) {
+        let s = self.take(16);
+        if self.base != 0 {
+            wr16(s, 0, 2);
+            put(s, 4, &a);
+        }
+        self.w32(p, 12, s);
+        self.w32(p, 16, 16);
+    }
+}
+
+/// IP_ADAPTER_ADDRESSES as Windows XP has it (144 bytes), per interface.
+fn adapters(o: &mut Out, flags: u32) {
+    let dns = servers();
+    let suffix = domain();
+    let mut link = 0;
+    for f in ifaces() {
+        let p = o.take(144);
+        if link != 0 {
+            o.w32(link, 0, p);
+        }
+        link = p + 8;
+        o.w32(p, 0, 144);
+        o.w32(p, 4, f.index);
+        let name = o.take(f.name.len() as u32 + 1);
+        if o.base != 0 {
+            put(name, 0, &f.name);
+        }
+        o.w32(p, 12, name);
+        // GAA_FLAG_SKIP_UNICAST, GAA_FLAG_SKIP_DNS_SERVER.
+        if flags & 1 == 0 {
+            let mut at = p + 16;
+            for (a, _) in f.addrs() {
+                let u = o.take(48);
+                o.w32(at, 0, u);
+                at = u + 8;
+                o.w32(u, 0, 48);
+                // IP_ADAPTER_ADDRESS_DNS_ELIGIBLE
+                o.w32(u, 4, !f.loopback() as u32);
+                o.sockaddr(u, a);
+                o.w32(u, 20, 1);
+                o.w32(u, 24, 1);
+                // IpDadStatePreferred, for ever.
+                o.w32(u, 28, 4);
+                o.w32(u, 32, u32::MAX);
+                o.w32(u, 36, u32::MAX);
+                o.w32(u, 40, u32::MAX);
+            }
+        }
+        if flags & 8 == 0 && !f.loopback() {
+            let mut at = p + 28;
+            for a in &dns {
+                let d = o.take(24);
+                o.w32(at, 0, d);
+                at = d + 8;
+                o.w32(d, 0, 20);
+                o.sockaddr(d, *a);
+            }
+        }
+        let s = o.wide(if f.loopback() { b"" } else { &suffix });
+        o.w32(p, 32, s);
+        let s = o.wide(&f.descr());
+        o.w32(p, 36, s);
+        let s = o.wide(&f.name);
+        o.w32(p, 40, s);
+        if !f.loopback() {
+            if o.base != 0 {
+                put(p, 44, &f.i.mac);
+            }
+            o.w32(p, 52, 6);
+        }
+        o.w32(p, 60, f.i.mtu);
+        o.w32(p, 64, f.kind());
+        o.w32(p, 68, if f.up() { 1 } else { 2 });
+    }
+}
+
+/// GetAdaptersAddresses(family, flags, 0, list, &size): IPv4 only.
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn GetAdaptersAddresses(family: u32, flags: u32, _r: u32, buf: u32, size: *mut u32) -> u32 {
+    if family != 0 && family != 2 {
+        return ERROR_NO_DATA;
+    }
+    let mut o = Out { base: 0, at: 0 };
+    adapters(&mut o, flags);
+    if o.at == 0 {
+        return ERROR_NO_DATA;
+    }
+    // Some room in case an address comes up in between.
+    if let Err(e) = room(buf, size, o.at + 512, ERROR_BUFFER_OVERFLOW) {
+        return e;
+    }
+    adapters(&mut Out { base: buf, at: 0 }, flags);
+    NO_ERROR
+}
+
+// ---- The resolver ----
+
+fn servers() -> Vec<[u8; 4]> {
+    tcpipcore::resolv::server_addrs()
+}
+
+fn domain() -> Vec<u8> {
+    tcpipcore::resolv::domain()
+}
+
+/// GetNetworkParams(info, &size): FIXED_INFO, the host's name and
+/// domain and the DNS servers.
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn GetNetworkParams(buf: u32, size: *mut u32) -> u32 {
+    let dns = servers();
+    let need = 584 + 40 * dns.len().saturating_sub(1) as u32;
+    if let Err(e) = room(buf, size, need, ERROR_BUFFER_OVERFLOW) {
+        return e;
+    }
+    clear(buf, need);
+    let h = net::hostname();
+    put(buf, 0, &h.as_bytes()[..h.len().min(131)]);
+    let d = domain();
+    put(buf, 132, &d[..d.len().min(131)]);
+    for (k, a) in dns.iter().enumerate() {
+        let at = if k == 0 { buf + 268 } else { buf + 584 + 40 * (k as u32 - 1) };
+        let next = if k + 1 < dns.len() { buf + 584 + 40 * k as u32 } else { 0 };
+        addr_string(at, *a, [0; 4], next);
+    }
+    // BROADCAST_NODETYPE; DNS for NetBIOS names.
+    wr32(buf, 308, 1);
+    wr32(buf, 580, 1);
+    NO_ERROR
+}
+
+// ---- Routes and ARP ----
+
+/// GetIpForwardTable(table, &size, order): MIB_IPFORWARDROW per route.
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn GetIpForwardTable(table: u32, size: *mut u32, _order: i32) -> u32 {
+    let v = net::routes();
+    if let Err(e) = room(table, size, 4 + 56 * v.len() as u32, ERROR_INSUFFICIENT_BUFFER) {
+        return e;
+    }
+    wr32(table, 0, v.len() as u32);
+    for (k, r) in v.iter().enumerate() {
+        let p = table + 4 + 56 * k as u32;
+        clear(p, 56);
+        wr32(p, 0, ip(r.dest));
+        wr32(p, 4, ip(r.mask));
+        wr32(p, 12, ip(r.gateway));
+        wr32(p, 16, r.index + 1);
+        // Through a gateway (indirect 4) or not (direct 3); set up by
+        // the stack (local 2) or by ROUTE (netmgmt 3).
+        wr32(p, 20, if r.flags & 2 != 0 { 4 } else { 3 });
+        wr32(p, 24, if r.auto { 2 } else { 3 });
+        wr32(p, 36, r.metric.max(1));
+        for o in [40, 44, 48, 52] {
+            wr32(p, o, u32::MAX);
+        }
+    }
+    NO_ERROR
+}
+
+/// GetBestInterface(address, &index): the route with the longest mask.
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn GetBestInterface(addr: u32, index: *mut u32) -> u32 {
+    if index.is_null() {
+        return ERROR_INVALID_PARAMETER;
+    }
+    let best = if addr as u8 == 127 {
+        ifaces().iter().find(|f| f.loopback()).map(|f| f.index)
+    } else {
+        net::routes().iter().filter(|r| addr & ip(r.mask) == ip(r.dest)).max_by_key(|r| ip(r.mask).count_ones()).map(|r| r.index + 1)
+    };
+    match best {
+        Some(i) => {
+            unsafe { *index = i };
+            NO_ERROR
+        }
+        // ERROR_NETWORK_UNREACHABLE
+        None => 1231,
+    }
+}
+
+/// GetIpNetTable(table, &size, order): the ARP cache.
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn GetIpNetTable(table: u32, size: *mut u32, _order: i32) -> u32 {
+    let v: Vec<net::ArpEntry> = net::arp_table().into_iter().filter(|e| e.complete).collect();
+    if v.is_empty() {
+        return ERROR_NO_DATA;
+    }
+    if let Err(e) = room(table, size, 4 + 24 * v.len() as u32, ERROR_INSUFFICIENT_BUFFER) {
+        return e;
+    }
+    wr32(table, 0, v.len() as u32);
+    for (k, e) in v.iter().enumerate() {
+        let p = table + 4 + 24 * k as u32;
+        clear(p, 24);
+        wr32(p, 0, e.index + 1);
+        wr32(p, 4, 6);
+        put(p, 8, &e.mac);
+        wr32(p, 16, ip(e.ip));
+        wr32(p, 20, if e.permanent { 4 } else { 3 });
+    }
+    NO_ERROR
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn GetFriendlyIfIndex(index: u32) -> u32 {
+    index & 0x00ff_ffff
+}

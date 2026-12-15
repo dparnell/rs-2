@@ -699,7 +699,7 @@ pub(crate) fn win32_module(name: &[u8]) -> Option<&'static [u8]> {
         // IDispatch while converting an SLTG library here).
         b"OLE32" | b"OLEAUT32" | b"OLEPRO32" | b"32AUTOLE" | b"URLMON" | b"RPCRT4" => Some(b"W32OLE"),
         b"COMCTL32" => Some(b"W32CCTL"),
-        b"WSOCK32" | b"WS2_32" | b"MSWSOCK" => Some(b"W32SOCK"),
+        b"WSOCK32" | b"WS2_32" | b"MSWSOCK" | b"IPHLPAPI" => Some(b"W32SOCK"),
         b"SHLWAPI" => Some(b"W32SHLW"),
         b"MSI" => Some(b"W32MSI"),
         b"CABINET" | b"SETUPAPI" => Some(b"W32CAB"),
@@ -1124,7 +1124,8 @@ pub unsafe extern "stdcall" fn GetProcAddress(h: u32, name: *const u8) -> u32 {
         }
         if is_module(hmte, b"W32SOCK\0") {
             let p = stub_named(b"WS2_32", name);
-            return if p != 0 { p } else { stub_named(b"WSOCK32", name) };
+            let p = if p != 0 { p } else { stub_named(b"WSOCK32", name) };
+            return if p != 0 { p } else { stub_named(b"IPHLPAPI", name) };
         }
         return fail(err::PROC_NOT_FOUND, 0);
     }
