@@ -386,8 +386,8 @@ pub fn delete_object(o: u16) -> bool {
         return i < STOCK || g().sys_brushes.contains(&o);
     }
     if let Some(Obj::Bitmap { hbm, .. }) = obj(o) {
-        // Not while a DC has it selected.
-        if g().dcs.iter().any(|d| d.bitmap == o) {
+        // Not while a DC has it selected, nor the memory DCs' default.
+        if hbm == 0 || g().dcs.iter().any(|d| d.bitmap == o) {
             return false;
         }
         unsafe { GpiDeleteBitmap(hbm) };

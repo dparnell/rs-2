@@ -2841,10 +2841,11 @@ fn callers() -> alloc::string::String {
             }
         }
         let w = unsafe { *(a as *const u32) };
-        if (0x0040_1000..0x7000_0000).contains(&w) {
+        // (Not the stack's own addresses.)
+        if (0x0040_1000..0x7000_0000).contains(&w) && w.abs_diff(esp) > 0x10_0000 {
             out.push_str(&alloc::format!(" {w:08x}"));
             n += 1;
-            if n >= 40 {
+            if n >= 240 {
                 break;
             }
         }
@@ -2856,7 +2857,11 @@ fn message_box(h: u32, text: u32, cap: u32, ty: u32, wide: bool) -> i32 {
     let t = str_arg(text, wide).unwrap_or_default();
     let c = str_arg(cap, wide).unwrap_or_else(|| b"Error".to_vec());
     if crate::tracing() {
-        crate::trace(format_args!("W32 MessageBox {:?} from{}", alloc::string::String::from_utf8_lossy(&c), callers()));
+        crate::trace(format_args!("W32 MessageBox {:?}: {:?}", alloc::string::String::from_utf8_lossy(&c), alloc::string::String::from_utf8_lossy(&t)));
+        // (Nine characters a word; a line of the log holds 500.)
+        for l in callers().as_bytes().chunks(9 * 50) {
+            crate::trace(format_args!("  from{}", core::str::from_utf8(l).unwrap_or("")));
+        }
     }
     wnd::message_box(hw(h), &t, &c, ty) as i32
 }

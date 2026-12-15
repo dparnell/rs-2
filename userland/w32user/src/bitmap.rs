@@ -245,7 +245,7 @@ pub fn select(hdc: u16, h: u16) -> u16 {
 
 /// The handle SelectObject returns for a memory DC's default bitmap
 /// (selecting it back puts the default back).
-fn default_bitmap() -> u16 {
+pub fn default_bitmap() -> u16 {
     static DEF: Global<u16> = Global::new(0);
     let d = DEF.get();
     if *d == 0 {

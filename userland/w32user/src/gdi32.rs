@@ -1186,6 +1186,8 @@ pub extern "stdcall" fn GetCurrentObject(h: u32, ty: u32) -> u32 {
         2 => d.s.brush,
         5 => d.s.palette,
         6 => d.s.font,
+        // (A memory DC's own 1x1 one, as SelectObject gives it back.)
+        7 if d.bitmap == 0 && d.kind == DcKind::Memory => bitmap::default_bitmap(),
         7 => d.bitmap,
         _ => 0,
     }) as u32
