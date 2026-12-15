@@ -270,7 +270,8 @@ pub fn parse(data: &[u8]) -> Result<TypeLib, u32> {
     let c = Ctx { r, segs };
     let mut lib = TypeLib::new();
     lib.guid = c.guid(h(2)?);
-    lib.lcid = h(3)? as u32;
+    // (Word 3 is the language it was compiled in.)
+    lib.lcid = h(4)? as u32;
     lib.syskind = (varflags & 0xf) as u32;
     let ver = h(6)? as u32;
     lib.major = ver as u16;

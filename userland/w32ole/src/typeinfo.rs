@@ -187,6 +187,62 @@ pub fn shown(f: &Func, disp: bool) -> (usize, TDesc, u32) {
     (n, ret, kind)
 }
 
+/// The bits of an HREFTYPE that say how many bases up the type with the
+/// reference is: in the description of a function that a dual interface's
+/// dispatch view inherits.
+const HREF_LEVEL: u32 = 26;
+
+fn href_level(h: u32) -> u32 {
+    // (Bit 30 is HREF_EXTERNAL; 15 is HREF_STDOLE_DISPATCH's.)
+    let l = h >> HREF_LEVEL & 15;
+    if h >> 31 == 0 && l < 15 { l } else { 0 }
+}
+
+/// `t` with its references marked as `level` bases up.
+fn raised(t: &TDesc, level: u32) -> TDesc {
+    let b = |e: &TDesc| alloc::boxed::Box::new(raised(e, level));
+    match t {
+        TDesc::User(h) if h >> 31 == 0 && h >> HREF_LEVEL & 15 == 0 => TDesc::User(h | level << HREF_LEVEL),
+        TDesc::Ptr(e) => TDesc::Ptr(b(e)),
+        TDesc::SafeArray(e) => TDesc::SafeArray(b(e)),
+        TDesc::CArray(e, d) => TDesc::CArray(b(e), d.clone()),
+        _ => t.clone(),
+    }
+}
+
+/// How many functions a view has. A dual interface's dispatch view has
+/// all its vtable's, the inherited ones first (Access makes its forms'
+/// vtables as long as cFuncs says).
+fn func_count(t: &TInfo) -> usize {
+    if t.disp_view() { crate::create::vft_of(t.lib, t.index as usize, 0) as usize / 4 } else { t.info().funcs.len() }
+}
+
+/// A view's function `i`, and how many bases up it is.
+fn func_at(t: &TInfo, i: usize) -> Option<(u32, &'static Func)> {
+    let lib = t.lib;
+    let own = &lib.infos[t.index as usize].funcs;
+    if !t.disp_view() {
+        return own.get(i).map(|f| (0, f));
+    }
+    let mut end = func_count(t);
+    if i >= end {
+        return None;
+    }
+    // From the interface itself up to IUnknown.
+    let mut cur = unsafe { from_itypeinfo(object(lib, t.index as usize, true)) };
+    for level in 0..15 {
+        let ti = cur?;
+        let funcs = &ti.lib.infos[ti.index as usize].funcs;
+        let start = end.checked_sub(funcs.len())?;
+        if i >= start {
+            return funcs.get(i - start).map(|f| (level, f));
+        }
+        end = start;
+        cur = base_of(ti);
+    }
+    None
+}
+
 pub unsafe fn funcdesc(t: &TInfo, f: &Func) -> u32 {
     let disp = t.disp_view();
     let (n, ret, kind) = shown(f, disp);
@@ -351,7 +407,7 @@ unsafe extern "stdcall" fn ti_attr(this: &TInfo, out: *mut u32) -> u32 {
         let size = if matches!(kind, TKIND_INTERFACE | TKIND_DISPATCH | TKIND_COCLASS) { 4 } else { info.size };
         u(36, size);
         u(40, kind);
-        s(44, info.funcs.len() as u16);
+        s(44, func_count(this) as u16);
         s(46, info.vars.len() as u16);
         s(48, if kind == TKIND_DISPATCH { 1 } else { info.impls.len() as u16 });
         s(50, if kind == TKIND_DISPATCH { 28 } else { info.vft });
@@ -388,8 +444,18 @@ unsafe extern "stdcall" fn ti_funcdesc(this: &TInfo, i: u32, out: *mut u32) -> u
     if out.is_null() {
         return E_INVALIDARG;
     }
-    let Some(f) = this.info().funcs.get(i as usize) else { return nf("GetFuncDesc") };
-    let d = unsafe { funcdesc(this, f) };
+    let d = match func_at(this, i as usize) {
+        Some((0, f)) => unsafe { funcdesc(this, f) },
+        Some((level, f)) => {
+            let mut f = f.clone();
+            f.ret = raised(&f.ret, level);
+            for p in &mut f.params {
+                p.ty = raised(&p.ty, level);
+            }
+            unsafe { funcdesc(this, &f) }
+        }
+        None => return nf("GetFuncDesc"),
+    };
     unsafe { *out = d };
     if d == 0 { E_OUTOFMEMORY } else { S_OK }
 }
@@ -440,14 +506,19 @@ unsafe extern "stdcall" fn ti_ref_impl(this: &TInfo, i: u32, out: *mut u32) -> u
         if !info.dual() {
             return nf("GetRefTypeOfImplType(-1)");
         }
-        HREF_TWIN
+        // The other view: a dual's interface, or back its dispinterface.
+        if this.twin != 0 { HREF_DISPATCH_VIEW } else { HREF_TWIN }
     } else if this.kind() == TKIND_DISPATCH && i == 0 {
         if this.lib.dispatch == u32::MAX { HREF_STDOLE_DISPATCH } else { this.lib.dispatch }
     } else {
         match info.impls.get(i as usize) {
             // The interface view's base is a dual interface's interface
             // view too.
-            Some(&(h, _)) => h | if this.kind() == TKIND_INTERFACE && h != u32::MAX { 2 } else { 0 },
+            Some(&(h, _)) if h == u32::MAX => h,
+            Some(&(h, _)) if this.kind() == TKIND_INTERFACE => h | 2,
+            // A class's interfaces are their dispatch views.
+            Some(&(h, _)) if this.kind() == TKIND_COCLASS => h & !2,
+            Some(&(h, _)) => h,
             None => return nf("GetRefTypeOfImplType"),
         }
     };
@@ -583,6 +654,18 @@ unsafe extern "stdcall" fn ti_ref_info(this: &TInfo, h: u32, out: *mut u32) -> u
     }
     unsafe { *out = 0 };
     let info = this.info();
+    // An inherited function's reference: the base's own.
+    let level = href_level(h);
+    if level != 0 {
+        let mut cur = unsafe { from_itypeinfo(object(this.lib, this.index as usize, true)) };
+        for _ in 0..level {
+            cur = cur.and_then(base_of);
+        }
+        return match cur {
+            Some(t) => unsafe { ti_ref_info(t, h & !(15 << HREF_LEVEL), out) },
+            None => nf("GetRefTypeInfo"),
+        };
+    }
     let o = match h {
         HREF_TWIN | HREF_DISPATCH_VIEW if info.dual() => object(this.lib, this.index as usize, h == HREF_TWIN),
         HREF_STDOLE_DISPATCH => object(stdole(), 4, false),
@@ -691,7 +774,10 @@ unsafe extern "stdcall" fn ti_flags(this: &TInfo, out: *mut u32) -> u32 {
 }
 
 unsafe extern "stdcall" fn ti_func_index(this: &TInfo, memid: i32, inv: u32, out: *mut u32) -> u32 {
-    match this.info().funcs.iter().position(|f| f.memid == memid && f.invkind & inv != 0) {
+    // (The view's own function before an inherited one.)
+    let n = func_count(this);
+    let own = this.info().funcs.iter().position(|f| f.memid == memid && f.invkind & inv != 0);
+    match own.map(|i| n - this.info().funcs.len() + i).or_else(|| (0..n).rev().find(|&i| func_at(this, i).is_some_and(|(_, f)| f.memid == memid && f.invkind & inv != 0))) {
         Some(i) if !out.is_null() => {
             unsafe { *out = i as u32 };
             S_OK

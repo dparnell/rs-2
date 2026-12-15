@@ -258,6 +258,11 @@ static void dialog_checks(void)
     checkv("LB_GETCOUNT", SendMessageA(list, LB_GETCOUNT, 0, 0) == 3, (long)SendMessageA(list, LB_GETCOUNT, 0, 0));
     SendMessageA(list, LB_GETTEXT, 0, (LPARAM)t);
     check("LBS_SORT: LB_GETTEXT(0)", strcmp(t, "apple") == 0);
+    SendMessageA(list, LB_INSERTSTRING, 0, (LPARAM) "zebra");
+    SendMessageA(list, LB_GETTEXT, 0, (LPARAM) t);
+    check("LBS_SORT: LB_INSERTSTRING stays where it is put", strcmp(t, "zebra") == 0);
+    check("LB_INSERTSTRING past the end fails", SendMessageA(list, LB_INSERTSTRING, 99, (LPARAM) "far") == LB_ERR);
+    SendMessageA(list, LB_DELETESTRING, 0, 0);
     check("LB_FINDSTRINGEXACT", SendMessageA(list, LB_FINDSTRINGEXACT, (WPARAM)-1, (LPARAM) "fig") == 1);
     SendMessageA(list, LB_SETCURSEL, 2, 0);
     check("LB_SETCURSEL / LB_GETCURSEL", SendMessageA(list, LB_GETCURSEL, 0, 0) == 2);

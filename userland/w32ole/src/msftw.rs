@@ -545,7 +545,7 @@ pub fn build(lib: &TypeLib) -> Vec<u8> {
     out.i32(0x0001_0002);
     out.i32(libguid);
     out.i32(lib.lcid as i32);
-    out.i32(0); // lcid2
+    out.i32(lib.lcid as i32); // (the one it declares)
     // varflags: the system kind, and 0x40, which tells OLEAUT32 the type
     // infos are in this format (without it Microsoft's converts each as
     // an older one's, losing their members).

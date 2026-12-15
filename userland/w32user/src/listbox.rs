@@ -235,15 +235,20 @@ fn integral_height(h: u16) {
     set_window_pos(h, 0, 0, 0, r[2] - r[0], r[3] - r[1] - extra, 0x16);
 }
 
-/// Insert an item (sorted when LBS_SORT): its index.
-fn insert(h: u16, at: i32, text: Vec<u8>, data: u32) -> i32 {
-    let sort = style(h) & LBS_SORT != 0 && has_strings(h);
+/// Insert an item: its index. `None`: in its place when LBS_SORT, else
+/// at the end; `Some`: there, sorted or not (LB_INSERTSTRING; -1 the
+/// end).
+fn insert(h: u16, at: Option<i32>, text: Vec<u8>, data: u32) -> i32 {
+    let sort = at.is_none() && style(h) & LBS_SORT != 0 && has_strings(h);
+    let at = at.unwrap_or(-1);
     let Some(l) = lb(h) else { return -1 };
     let i = if sort {
         let key = text.to_ascii_lowercase();
         l.items.iter().position(|it| it.text.to_ascii_lowercase() > key).unwrap_or(l.items.len())
-    } else if at < 0 || at as usize > l.items.len() {
+    } else if at < 0 {
         l.items.len()
+    } else if at as usize > l.items.len() {
+        return -1;
     } else {
         at as usize
     };
@@ -636,7 +641,7 @@ pub fn proc_(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
             0
         }
         LB_ADDSTRING | LB_INSERTSTRING => {
-            let at = if m == LB_ADDSTRING { -1 } else { wp as i32 };
+            let at = (m != LB_ADDSTRING).then_some(wp as i32);
             let (text, data) = if has_strings(h) { (crate::far_str(lp).unwrap_or(b"").to_vec(), 0) } else { (Vec::new(), lp) };
             insert(h, at, text, data) as u32
         }
@@ -782,7 +787,7 @@ pub fn proc_(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
         }
         LB_DIR => {
             let spec = crate::far_str(lp).unwrap_or(b"*.*").to_vec();
-            crate::dirlist::fill(wp, &spec, |t| insert(h, -1, t[..t.len() - 1].to_vec(), 0) as u32)
+            crate::dirlist::fill(wp, &spec, |t| insert(h, None, t[..t.len() - 1].to_vec(), 0) as u32)
         }
         LB_GETTOPINDEX => lb(h).map_or(0, |l| l.top as u32),
         LB_SETTOPINDEX => {

@@ -489,13 +489,21 @@ unsafe fn read_elem(p: *const u8) -> (TDesc, u16, Option<Value>) {
     }
 }
 
+/// An ICreateTypeInfo call that fails: its error, traced with W32OLE=1.
+fn failed(what: &str, r: u32) -> u32 {
+    if crate::tracing() {
+        crate::trace(format_args!("ICreateTypeInfo {what}: {r:#x}"));
+    }
+    r
+}
+
 unsafe extern "stdcall" fn ci_add_func(this: &CInfo, index: u32, fd: *const u8) -> u32 {
     if fd.is_null() {
-        return E_INVALIDARG;
+        return failed("add_func", E_INVALIDARG);
     }
     let info = this.info();
     if index as usize > info.funcs.len() || matches!(info.kind, TKIND_ENUM | TKIND_RECORD | TKIND_UNION | TKIND_ALIAS | TKIND_COCLASS) {
-        return if index as usize > info.funcs.len() { TYPE_E_ELEMENTNOTFOUND } else { TYPE_E_WRONGTYPEKIND };
+        return failed("add_func", if index as usize > info.funcs.len() { TYPE_E_ELEMENTNOTFOUND } else { TYPE_E_WRONGTYPEKIND });
     }
     let f = unsafe {
         let r32 = |o: usize| (fd.add(o) as *const u32).read_unaligned();
@@ -534,10 +542,10 @@ unsafe extern "stdcall" fn ci_add_func(this: &CInfo, index: u32, fd: *const u8) 
 extern "stdcall" fn ci_add_impl(this: &CInfo, index: u32, href: u32) -> u32 {
     let info = this.info();
     if index as usize > info.impls.len() {
-        return TYPE_E_ELEMENTNOTFOUND;
+        return failed("add_impl", TYPE_E_ELEMENTNOTFOUND);
     }
     if info.kind != TKIND_COCLASS && index != 0 {
-        return TYPE_E_BADMODULEKIND; // (an interface has one base)
+        return failed("add_impl", TYPE_E_BADMODULEKIND); // (an interface has one base)
     }
     if info.kind != TKIND_COCLASS && !info.impls.is_empty() {
         info.impls[0] = (href, 0);
@@ -553,13 +561,13 @@ extern "stdcall" fn ci_set_impl_flags(this: &CInfo, index: u32, flags: i32) -> u
             e.1 = flags;
             S_OK
         }
-        None => TYPE_E_ELEMENTNOTFOUND,
+        None => failed("set_impl_flags", TYPE_E_ELEMENTNOTFOUND),
     }
 }
 
 extern "stdcall" fn ci_set_align(this: &CInfo, align: u32) -> u32 {
     if align == 0 || align > 16 {
-        return E_INVALIDARG;
+        return failed("set_align", E_INVALIDARG);
     }
     this.info().align = align as u16;
     S_OK
@@ -567,11 +575,11 @@ extern "stdcall" fn ci_set_align(this: &CInfo, align: u32) -> u32 {
 
 unsafe extern "stdcall" fn ci_add_var(this: &CInfo, index: u32, vd: *const u8) -> u32 {
     if vd.is_null() {
-        return E_INVALIDARG;
+        return failed("add_var", E_INVALIDARG);
     }
     let info = this.info();
     if index as usize > info.vars.len() {
-        return TYPE_E_ELEMENTNOTFOUND;
+        return failed("add_var", TYPE_E_ELEMENTNOTFOUND);
     }
     let v = unsafe {
         let r32 = |o: usize| (vd.add(o) as *const u32).read_unaligned();
@@ -597,7 +605,7 @@ unsafe extern "stdcall" fn ci_set_names(this: &CInfo, index: u32, names: *const 
     let info = this.info();
     let Some(f) = info.funcs.get_mut(index as usize) else { return TYPE_E_ELEMENTNOTFOUND };
     if names.is_null() || n == 0 || n as usize > f.params.len() + 1 {
-        return E_INVALIDARG;
+        return failed("set_names", E_INVALIDARG);
     }
     for k in 0..n as usize {
         let s = unsafe { opt(*names.add(k)) };
@@ -616,7 +624,7 @@ unsafe extern "stdcall" fn ci_set_var_name(this: &CInfo, index: u32, s: *const u
             v.name = unsafe { opt(s) };
             S_OK
         }
-        None => TYPE_E_ELEMENTNOTFOUND,
+        None => failed("set_var_name", TYPE_E_ELEMENTNOTFOUND),
     }
 }
 
@@ -779,7 +787,7 @@ fn size_of(lib: &'static TypeLib, t: &TDesc, depth: u32) -> (u32, u32) {
 }
 
 /// An interface's vtable size in bytes (with what it inherits).
-fn vft_of(lib: &'static TypeLib, index: usize, depth: u32) -> u16 {
+pub fn vft_of(lib: &'static TypeLib, index: usize, depth: u32) -> u16 {
     let info = &lib.infos[index];
     if lib.create.get() == 0 || depth > 16 {
         return info.vft;

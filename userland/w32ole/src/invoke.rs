@@ -493,6 +493,12 @@ pub unsafe fn invoke(t: &'static TInfo, inst: u32, memid: i32, flags: u16, param
     if !res.is_null() {
         unsafe { (*res).vt = VT_EMPTY };
     }
+    if crate::tracing() {
+        let vt = unsafe { *(inst as *const u32) };
+        let at = unsafe { *((vt + f.ovft as u32) as *const u32) };
+        let u = |s: &[u16]| alloc::string::String::from_utf16_lossy(s);
+        crate::trace(format_args!("Invoke {}.{} ({memid:#x}, kind {inv}) of {inst:#x}: vtable {vt:#x}+{:#x} = {at:#x}", u(&owner.info().name), u(&f.name), f.ovft));
+    }
     let mut direct = Variant { vt: VT_EMPTY, r: [0; 3], val: 0 };
     let r = unsafe { call_into(inst, f.ovft as u32, if hresult { VT_I4 } else { ret_vt }, args, &mut direct) };
     if hresult && r & 0x8000_0000 != 0 {
