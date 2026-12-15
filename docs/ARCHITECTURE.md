@@ -514,7 +514,7 @@ root does the same, so an inode reused as another directory starts empty
 directories read, which nothing ever invalidates: it writes nothing, and a
 journal left in use is replayed into memory once, at mount.
 
-Above the file systems, `fs::mount` wraps FAT, HPFS, JFS and ext volumes in
+Above the file systems, `fs::mount` wraps FAT, HPFS, JFS, ext, exFAT and NTFS volumes in
 `namecache::CachedFs` (`crates/pathcache`), which answers `stat` for directories
 and for names that do not exist. Files are left out: their size and times also
 change through handles, which it does not see. Every path operation forgets the
