@@ -43,6 +43,7 @@ const SWP_MOVE: u32 = 0x0002;
 const SWP_ZORDER: u32 = 0x0004;
 const SWP_SHOW: u32 = 0x0008;
 const SWP_HIDE: u32 = 0x0010;
+const SWP_NOREDRAW: u32 = 0x0020;
 const SWP_ACTIVATE: u32 = 0x0080;
 const HWND_TOP: u32 = 3;
 
@@ -584,12 +585,19 @@ pub extern "C" fn WinDestroyWindow(h: u32) -> u32 {
 // ---- Position, visibility, z-order, activation ----
 
 pub fn show(h: u32, on: bool) {
+    show_(h, on, false);
+}
+
+/// WinShowWindow; `quiet`: without painting (SWP_NOREDRAW).
+fn show_(h: u32, on: bool, quiet: bool) {
     if on {
         apply_shell_position(h);
     }
     let was = st().desk.get(h).is_some_and(|w| w.visible_style());
     if was != on {
+        st().desk.quiet = quiet;
         st().desk.set_visible(h, on);
+        st().desk.quiet = false;
         notify(h, WM_SHOW, on as u32, 0);
         // A hidden active window gives up the activation; the window
         // with the focus in it hears that it lost it (WM_SETFOCUS FALSE,
@@ -867,8 +875,15 @@ pub extern "C" fn WinSetWindowPos(h: u32, behind: u32, x: i32, y: i32, cx: i32, 
     }
     let (nx, ny) = if fl & SWP_MOVE != 0 { (x, y) } else { (ox, oy) };
     let (ncx, ncy) = if fl & SWP_SIZE != 0 { (cx, cy) } else { (ocx, ocy) };
+    // SWP_NOREDRAW: nothing is painted anew, neither the window nor what
+    // it uncovers (Access shows and hides its edit field so while it
+    // paints the grid below).
+    let quiet = fl & SWP_NOREDRAW != 0;
     if (nx, ny, ncx, ncy) != (ox, oy, ocx, ocy) {
-        if (ncx, ncy) == (ocx, ocy) {
+        s.desk.quiet = quiet;
+        if quiet {
+            s.desk.set_pos(h, nx, ny, ncx, ncy);
+        } else if (ncx, ncy) == (ocx, ocy) {
             // A move: what is on the screen of the window goes with it
             // (as IBM's PM copies the bits); only the rest paints.
             let (copy, dx, dy) = s.desk.move_keeping(h, nx, ny);
@@ -876,6 +891,7 @@ pub extern "C" fn WinSetWindowPos(h: u32, behind: u32, x: i32, y: i32, cx: i32, 
         } else {
             s.desk.set_pos(h, nx, ny, ncx, ncy);
         }
+        s.desk.quiet = false;
         // As IBM's frame (FrameSizeChanged): a frame formats its controls
         // when its size changes, not when it only moves. OWL's floating
         // palettes format their own tiny caption; moved by the PM server,
@@ -894,11 +910,12 @@ pub extern "C" fn WinSetWindowPos(h: u32, behind: u32, x: i32, y: i32, cx: i32, 
         }
     }
     if fl & SWP_SHOW != 0 {
-        show(h, true);
+        show_(h, true, quiet);
     }
     if fl & SWP_HIDE != 0 {
-        show(h, false);
+        show_(h, false, quiet);
     }
+    st().desk.quiet = quiet;
     if fl & SWP_ZORDER != 0 && behind == HWND_TOP {
         if st().frames.contains_key(&h) {
             st().desk.raise(h);
@@ -917,6 +934,7 @@ pub extern "C" fn WinSetWindowPos(h: u32, behind: u32, x: i32, y: i32, cx: i32, 
     if fl & SWP_ZORDER != 0 {
         ownees_follow(h);
     }
+    st().desk.quiet = false;
     if fl & SWP_ACTIVATE != 0 {
         // Activation brings the window to the top unless the request
         // asked for the z-order and the window changed that.

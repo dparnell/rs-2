@@ -444,7 +444,26 @@ pub fn all() -> Vec<u16> {
     u().wnds.iter().map(|w| w.hwnd).collect()
 }
 
-/// The child windows of a window, in Z order (the first created first).
+/// Put a child window in its place among its siblings after a change of
+/// its z-order: on top (0), at the bottom (1) or below `after`.
+pub fn restack(h: u16, after: u32) {
+    let v = &mut u().wnds;
+    let Some(i) = v.iter().position(|w| w.hwnd == h && w.style & WS_CHILD != 0) else { return };
+    if after == h as u32 {
+        return;
+    }
+    let w = v.remove(i);
+    let sibling = |x: &Box<Wnd>| x.parent == w.parent && x.style & WS_CHILD != 0;
+    let at = match after {
+        0 | 0xffff_ffff | 0xffff_fffe => v.iter().position(sibling),
+        1 => v.iter().rposition(sibling).map(|k| k + 1),
+        a => v.iter().position(|x| x.hwnd as u32 == a & 0xffff && sibling(x)).map(|k| k + 1),
+    };
+    v.insert(at.unwrap_or(i), w);
+}
+
+/// The child windows of a window, in z-order (a new one is the last, as
+/// on Windows).
 pub fn children(h: u16) -> Vec<u16> {
     u().wnds.iter().filter(|w| w.parent == h && w.style & WS_CHILD != 0).map(|w| w.hwnd).collect()
 }
@@ -1311,7 +1330,7 @@ pub fn create(c: &Create) -> u16 {
     }
     if crate::tracing() {
         let cname: alloc::string::String = u().classes[ci].name.iter().map(|&c| c as char).collect();
-        trace(format_args!("W32 CreateWindow -> {hwnd:#x} (PM {frame:#x}/{client:#x}) class {cname} parent {parent:#x} style {style:#x} {x},{y} {cx}x{cy}"));
+        trace(format_args!("W32 CreateWindow -> {hwnd:#x} (PM {frame:#x}/{client:#x}) class {cname} parent {parent:#x} style {style:#x} ex {:#x} {x},{y} {cx}x{cy}", c.exstyle));
     }
     if crate::stack_class().is_some_and(|c| c.eq_ignore_ascii_case(&u().classes[ci].name)) {
         crate::trace_stack("W32 CreateWindow stack");
@@ -1867,12 +1886,12 @@ fn send_size_move(h: u16) {
 static STARTUP_SHOWN: Global<bool> = Global::new(false);
 
 pub fn show_window(h: u16, cmd: u32) -> bool {
-    show_window_(h, cmd, true)
+    show_window_(h, cmd, true, 0)
 }
 
 /// ShowWindow; `notify`: send WM_WINDOWPOSCHANGING and CHANGED (not when
 /// SetWindowPos, which sends its own, shows or hides the window).
-pub fn show_window_(h: u16, cmd: u32, notify: bool) -> bool {
+pub fn show_window_(h: u16, cmd: u32, notify: bool, quiet: u32) -> bool {
     if crate::tracing() {
         trace(format_args!("W32 ShowWindow {h:#x} {cmd}"));
     }
@@ -1942,7 +1961,7 @@ pub fn show_window_(h: u16, cmd: u32, notify: bool) -> bool {
         let r = window_rect(h);
         let _ = pos_changing(h, 0, r[0], r[1], r[2] - r[0], r[3] - r[1], wfl | 3);
     }
-    unsafe { WinSetWindowPos(f, HWND_TOP, 0, 0, 0, 0, fl) };
+    unsafe { WinSetWindowPos(f, HWND_TOP, 0, 0, 0, 0, fl | quiet) };
     if cmd != 0 && wnd(h).is_some_and(|w| w.need_size) {
         send_size_move(h);
     }
@@ -2047,15 +2066,17 @@ fn set_window_pos_(h: u16, after: u32, x: i32, y: i32, cx: i32, cy: i32, fl: u32
     if fl & 0x14 == 0 && !is_child_style(h) {
         f |= SWP_ACTIVATE;
     }
-    let ok = if f & (SWP_SIZE | SWP_MOVE) != 0 { move_window(h, x, y, cx, cy, f & (SWP_SIZE | SWP_MOVE)) } else { wnd(h).is_some() };
+    // SWP_NOREDRAW (8): PM's.
+    let quiet = if fl & 8 != 0 { SWP_NOREDRAW } else { 0 };
+    let ok = if f & (SWP_SIZE | SWP_MOVE) != 0 { move_window(h, x, y, cx, cy, f & (SWP_SIZE | SWP_MOVE) | quiet) } else { wnd(h).is_some() };
     if fl & 0x20 != 0 {
         nc_calc_size(h);
     }
     if fl & 0x40 != 0 {
-        show_window_(h, if fl & 0x10 != 0 { 8 } else { 5 }, false);
+        show_window_(h, if fl & 0x10 != 0 { 8 } else { 5 }, false, quiet);
     }
     if fl & 0x80 != 0 {
-        show_window_(h, 0, false);
+        show_window_(h, 0, false, quiet);
     }
     // The Z order: HWND_TOP 0, HWND_BOTTOM 1, HWND_TOPMOST -1,
     // HWND_NOTOPMOST -2, or behind a window.
@@ -2075,8 +2096,9 @@ fn set_window_pos_(h: u16, after: u32, x: i32, y: i32, cx: i32, cy: i32, fl: u32
                 1 => HWND_BOTTOM,
                 a => wnd(hw(a)).map_or(HWND_TOP, |w| w.frame),
             };
-            unsafe { WinSetWindowPos(fr, behind, 0, 0, 0, 0, SWP_ZORDER) };
+            unsafe { WinSetWindowPos(fr, behind, 0, 0, 0, 0, SWP_ZORDER | quiet) };
         }
+        restack(h, after);
     }
     if f & SWP_ACTIVATE != 0 && fl & 0x80 == 0 {
         if let Some(fr) = wnd(h).filter(|w| w.style & WS_VISIBLE != 0).map(|w| w.frame) {
@@ -2110,6 +2132,7 @@ pub fn destroy_window(h: u16) -> bool {
     }
     crate::caret::window_gone(h);
     crate::clip::window_going(h);
+    crate::mdi::child_gone(h);
     // The window hears WM_DESTROY before its children (PM's destruction
     // tells them; a frame's client hears nothing from PM), WM_NCDESTROY
     // after them.

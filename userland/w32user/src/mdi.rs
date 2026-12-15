@@ -162,8 +162,31 @@ fn hilite(child: u16, on: bool) {
     }
 }
 
+/// A child the program made itself (CreateWindowEx with the client as its
+/// parent, as Access does, not WM_MDICREATE) is one of the client's from
+/// its first activation.
+fn adopt(h: u16, child: u16) {
+    if wnd(child).is_none_or(|w| w.parent != h || w.destroying) {
+        return;
+    }
+    if let Some(c) = client(h) {
+        if !c.children.contains(&child) {
+            c.children.push(child);
+        }
+    }
+}
+
+/// An MDI child window is going without WM_MDIDESTROY (DestroyWindow).
+pub fn child_gone(child: u16) {
+    let h = client_of(child);
+    if client(h).is_some_and(|c| c.children.contains(&child)) {
+        remove_child(h, child, false);
+    }
+}
+
 /// Make a child the active one (maximized if the active one was).
 pub fn activate(h: u16, child: u16) {
+    adopt(h, child);
     let Some(c) = client(h) else { return };
     let old = c.active;
     if !c.children.contains(&child) {
@@ -184,6 +207,7 @@ pub fn activate(h: u16, child: u16) {
     }
     if let Some(f) = wnd(child).map(|w| w.frame) {
         unsafe { WinSetWindowPos(f, HWND_TOP, 0, 0, 0, 0, SWP_ZORDER) };
+        user::restack(child, 0);
     }
     if !user::is_child(child, user::focus()) {
         user::set_focus(child);
@@ -234,7 +258,9 @@ pub fn create(h: u16, p: u32, wide: bool) -> u16 {
         return 0;
     }
     let max = client(h).map_or(0, |c| {
-        c.children.push(hwnd);
+        if !c.children.contains(&hwnd) {
+            c.children.push(hwnd);
+        }
         c.maximized
     });
     if style & WS_MINIMIZE != 0 {
@@ -258,6 +284,10 @@ fn cascade_step() -> i32 {
 /// A child is going: the next one becomes active (maximized if this one
 /// was).
 fn destroy(h: u16, child: u16) {
+    remove_child(h, child, true);
+}
+
+fn remove_child(h: u16, child: u16, destroy: bool) {
     let Some(c) = client(h) else { return };
     let Some(i) = c.children.iter().position(|&k| k == child) else { return };
     let was_active = c.active == child;
@@ -276,7 +306,9 @@ fn destroy(h: u16, child: u16) {
     if was_max {
         unmaximized(h);
     }
-    user::destroy_window(child);
+    if destroy {
+        user::destroy_window(child);
+    }
     if was_active {
         if let Some(&n) = client(h).and_then(|c| c.children.last()) {
             if was_max && !user::is_iconic(n) {
@@ -386,6 +418,7 @@ fn sys_popup() -> u16 {
 
 /// Maximize a child (a maximized one is restored first).
 pub fn maximize(h: u16, child: u16) {
+    adopt(h, child);
     let Some(c) = client(h) else { return };
     if !c.children.contains(&child) {
         return;

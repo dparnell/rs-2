@@ -443,6 +443,7 @@ pub const SWP_MOVE: u32 = 0x0002;
 pub const SWP_ZORDER: u32 = 0x0004;
 pub const SWP_SHOW: u32 = 0x0008;
 pub const SWP_HIDE: u32 = 0x0010;
+pub const SWP_NOREDRAW: u32 = 0x0020;
 pub const SWP_ACTIVATE: u32 = 0x0080;
 pub const SWP_MINIMIZE: u32 = 0x0400;
 pub const SWP_MAXIMIZE: u32 = 0x0800;

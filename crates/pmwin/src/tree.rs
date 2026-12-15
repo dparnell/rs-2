@@ -152,12 +152,14 @@ pub struct Desktop {
     /// is here; some here have none any more): what `painting` looks at,
     /// instead of every window (Delphi's IDE has thousands).
     to_paint: BTreeSet<Hwnd>,
+    /// While set, changes of windows invalidate nothing (SWP_NOREDRAW).
+    pub quiet: bool,
 }
 
 impl Desktop {
     /// A desktop of `w` x `h` pixels with the desktop and object windows.
     pub fn new(w: i32, h: i32) -> Desktop {
-        let mut d = Desktop { windows: BTreeMap::new(), next: 3, wake: BTreeSet::new(), generation: 0, pinned: 0, to_paint: BTreeSet::new() };
+        let mut d = Desktop { windows: BTreeMap::new(), next: 3, wake: BTreeSet::new(), generation: 0, pinned: 0, to_paint: BTreeSet::new(), quiet: false };
         d.to_paint.insert(HWND_DESKTOP);
         for (hwnd, style, cx, cy) in [(HWND_DESKTOP, ws::VISIBLE | ws::CLIPCHILDREN, w, h), (HWND_OBJECT, 0, 0, 0)] {
             d.windows.insert(hwnd, Window {
@@ -431,7 +433,7 @@ impl Desktop {
     /// Lite updates its terminal window in its WM_CREATE, inside a frame
     /// not shown yet, before it has stored its instance data.
     pub fn invalidate(&mut self, h: Hwnd, r: Option<Rect>, children: bool) {
-        if !self.is_showing(h) {
+        if self.quiet || !self.is_showing(h) {
             return;
         }
         let Some(w) = self.windows.get_mut(&h) else { return };
@@ -517,6 +519,9 @@ impl Desktop {
     /// invalidate_screen for a change of a window below the windows in
     /// `above` (Desktop::above of it): those are left alone.
     pub fn invalidate_screen_below(&mut self, r: Rect, above: &BTreeSet<Hwnd>) {
+        if self.quiet {
+            return;
+        }
         let hs: Vec<Hwnd> = self.windows.keys().copied().collect();
         for h in hs {
             if above.contains(&h) || !self.is_showing(h) {
@@ -1263,6 +1268,22 @@ mod tests {
         assert!(d.get(top).unwrap().update.is_empty());
         d.validate(p, None);
         assert_eq!(d.paint_pending(7), None);
+    }
+
+    #[test]
+    fn quiet_changes_invalidate_nothing() {
+        let mut d = desk();
+        let w = d.create(HWND_DESKTOP, 0, 0, ws::VISIBLE, Rect::new(10, 10, 30, 30), 0, 1, 0, 0).unwrap();
+        for h in [HWND_DESKTOP, w] {
+            d.get_mut(h).unwrap().update = Region::new();
+        }
+        d.quiet = true;
+        d.set_visible(w, false);
+        d.set_visible(w, true);
+        d.set_pos(w, 40, 40, 20, 20);
+        d.quiet = false;
+        assert!(d.get(HWND_DESKTOP).unwrap().update.is_empty());
+        assert!(d.get(w).unwrap().update.is_empty());
     }
 
     #[test]

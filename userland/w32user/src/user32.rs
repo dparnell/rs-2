@@ -367,6 +367,10 @@ pub fn create_window(ex: u32, class: u32, title: u32, style: u32, x: i32, y: i32
         return crate::fail(1407, 0); // ERROR_CANNOT_FIND_WND_CLASS
     };
     let text = str_arg(title, wide).unwrap_or_default();
+    // WS_EX_MDICHILD: lpCreateParams is an MDICREATESTRUCT with the
+    // caller's parameter in its lParam.
+    let mcs = [class, title, hi, x as u32, y as u32, cx as u32, cy as u32, style, param];
+    let param = if ex & 0x40 != 0 && crate::mdi::is_client(hw(parent)) { mcs.as_ptr() as u32 } else { param };
     // HWND_MESSAGE (-3): a message-only window, a hidden top-level one.
     let parent = if parent == 0xffff_fffd { 0 } else { hw(parent) };
     wnd::create(&wnd::Create {
@@ -623,6 +627,9 @@ pub extern "stdcall" fn SetParent(h: u32, p: u32) -> u32 {
     }
     if let Some(w) = wnd(h) {
         w.parent = p;
+    }
+    if old != p {
+        wnd::restack(h, 0);
     }
     if let Some(r) = at {
         wnd::move_window(h, r[0], r[1], r[2] - r[0], r[3] - r[1], crate::pm::SWP_MOVE);

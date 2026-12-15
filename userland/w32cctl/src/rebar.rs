@@ -12,7 +12,10 @@
 //! minimizes it when it is maximized already). Unless CCS_NORESIZE, the
 //! rebar sizes itself to its rows (and, unless CCS_NOPARENTALIGN, spans
 //! the top of its parent), telling the parent with RBN_HEIGHTCHANGE.
-//! CCS_VERT is laid out as a horizontal rebar.
+//! CCS_VERT is laid out as a horizontal rebar with x and y exchanged: a
+//! band's length goes down, its header (with horizontal text) is at its
+//! top, and the rows are columns. All the rectangles kept here are the
+//! horizontal ones; `flip` gives the window's.
 
 use alloc::vec::Vec;
 
@@ -94,6 +97,16 @@ const RBS_FIXEDORDER: u32 = 0x800;
 const RBS_DBLCLKTOGGLE: u32 = 0x8000;
 const CCS_NORESIZE: u32 = 0x4;
 const CCS_NOPARENTALIGN: u32 = 0x8;
+const CCS_VERT: u32 = 0x80;
+
+const NM_CUSTOMDRAW: i32 = -12;
+const CDDS_PREPAINT: u32 = 1;
+const CDDS_POSTPAINT: u32 = 2;
+const CDDS_ITEMPREPAINT: u32 = 0x10001;
+const CDDS_ITEMPOSTPAINT: u32 = 0x10002;
+const CDRF_SKIPDEFAULT: u32 = 4;
+const CDRF_NOTIFYPOSTPAINT: u32 = 0x10;
+const CDRF_NOTIFYITEMDRAW: u32 = 0x20;
 
 const RBHT_NOWHERE: u32 = 1;
 const RBHT_CAPTION: u32 = 2;
@@ -179,6 +192,19 @@ fn st(h: u32) -> Option<&'static mut Rebar> {
     state::<Rebar>(h)
 }
 
+fn vertical(h: u32) -> bool {
+    style(h) & CCS_VERT != 0
+}
+
+/// A rectangle between the layout's coordinates and the window's.
+fn flip(v: bool, r: Rect) -> Rect {
+    if v { Rect::new(r.t, r.l, r.b, r.r) } else { r }
+}
+
+fn flip_pt(v: bool, x: i32, y: i32) -> (i32, i32) {
+    if v { (y, x) } else { (x, y) }
+}
+
 fn visible(b: &Band) -> bool {
     b.style & RBBS_HIDDEN == 0
 }
@@ -236,6 +262,13 @@ fn header(h: u32, t: &Rebar, i: usize, nvisible: usize) -> (i32, bool) {
         return (w, grip);
     }
     let mut w = if grip { GRIP_PRE + GRIP_W + GRIP_POST } else { MARGIN };
+    if vertical(h) {
+        // The image and the title side by side.
+        let img = if b.image >= 0 { image_size(t).1 } else { 0 };
+        let txt = if shows_text(b) { font_height(h, t.font) } else { 0 };
+        let m = img.max(txt);
+        return (if m > 0 { w + m + 4 } else { w }, grip);
+    }
     if b.image >= 0 && t.iml != 0 {
         w += image_size(t).0 + 3;
     }
@@ -246,8 +279,18 @@ fn header(h: u32, t: &Rebar, i: usize, nvisible: usize) -> (i32, bool) {
     (w, grip)
 }
 
+/// The least height (a vertical bar's width) a band's header needs.
+fn header_cross(h: u32, t: &Rebar, b: &Band, text_h: i32) -> i32 {
+    let (iw, ih) = if b.image >= 0 { image_size(t) } else { (0, 0) };
+    if !vertical(h) {
+        return ih.max(if shows_text(b) { text_h } else { 0 });
+    }
+    let tw = if shows_text(b) { label_width(FontDc::new(h, t.font).hdc, &b.text) + 2 * MARGIN } else { 0 };
+    iw + tw
+}
+
 /// The height of a band's child (and so of the band, with margins).
-fn band_height(t: &Rebar, b: &Band, text_h: i32) -> i32 {
+fn band_height(h: u32, t: &Rebar, b: &Band, text_h: i32) -> i32 {
     let mut c = b.cy_min_child;
     if b.style & RBBS_VARIABLEHEIGHT != 0 && b.cy_child > 0 {
         c = b.cy_child.max(b.cy_min_child);
@@ -256,11 +299,9 @@ fn band_height(t: &Rebar, b: &Band, text_h: i32) -> i32 {
         }
     }
     let edge = if b.style & RBBS_CHILDEDGE != 0 { 2 } else { 0 };
-    let img = if b.image >= 0 { image_size(t).1 } else { 0 };
-    let txt = if shows_text(b) { text_h } else { 0 };
     // As Windows': only RBBS_CHILDEDGE puts space above and below the
     // child (VCL's TCoolBar sizes itself to its children alone).
-    (c + 2 * edge).max(img).max(txt)
+    (c + 2 * edge).max(header_cross(h, t, b, text_h))
 }
 
 fn child_height(b: &Band) -> i32 {
@@ -280,7 +321,8 @@ fn layout(h: u32) -> i32 {
     }
     t.in_layout = true;
     let s = style(h);
-    let width = client(h).w().max(0);
+    let v = s & CCS_VERT != 0;
+    let width = flip(v, client(h)).w().max(0);
     let borders = s & RBS_BANDBORDERS != 0;
     let text_h = font_height(h, t.font);
     let nvisible = t.bands.iter().filter(|b| visible(b)).count();
@@ -312,7 +354,7 @@ fn layout(h: u32) -> i32 {
         rows.last_mut().unwrap().push(i);
     }
     // Row heights.
-    let mut heights: Vec<i32> = rows.iter().map(|r| r.iter().map(|&i| band_height(t, &t.bands[i], text_h)).max().unwrap_or(0)).collect();
+    let mut heights: Vec<i32> = rows.iter().map(|r| r.iter().map(|&i| band_height(h, t, &t.bands[i], text_h)).max().unwrap_or(0)).collect();
     if s & RBS_VARHEIGHT == 0 {
         let m = heights.iter().copied().max().unwrap_or(0);
         heights.iter_mut().for_each(|x| *x = m);
@@ -376,12 +418,14 @@ fn layout(h: u32) -> i32 {
         let mut rc = Rect::new(l, top, r, top + ch);
         // RBN_CHILDSIZE: uBand, wID, rcChild, rcBand; the parent may
         // change rcChild.
+        rc = flip(v, rc);
+        let br = flip(v, b.rect);
         let mut e = Vec::new();
-        for v in [i as u32, b.id] {
-            e.extend_from_slice(&v.to_le_bytes());
+        for x in [i as u32, b.id] {
+            e.extend_from_slice(&x.to_le_bytes());
         }
-        for v in [rc.l, rc.t, rc.r, rc.b, b.rect.l, b.rect.t, b.rect.r, b.rect.b] {
-            e.extend_from_slice(&v.to_le_bytes());
+        for x in [rc.l, rc.t, rc.r, rc.b, br.l, br.t, br.r, br.b] {
+            e.extend_from_slice(&x.to_le_bytes());
         }
         let (_, out) = notify_to(h, RBN_CHILDSIZE, &e);
         let rd = |k: usize| i32::from_le_bytes(out[20 + 4 * k..24 + 4 * k].try_into().unwrap());
@@ -406,16 +450,27 @@ fn relayout(h: u32) {
         let parent = unsafe { GetParent(h) };
         if s & CCS_NOPARENTALIGN == 0 && parent != 0 {
             let pc = client(parent);
+            if s & CCS_VERT != 0 {
+                let x = if s & 3 == 3 { pc.r - height } else { 0 }; // CCS_RIGHT
+                unsafe { SetWindowPos(h, 0, x, 0, height, pc.b, 0x14) };
+                height = layout(h);
+                return tell_height(h, height);
+            }
             let y = if s & 3 == 3 { pc.b - height } else { 0 }; // CCS_BOTTOM
             unsafe { SetWindowPos(h, 0, 0, y, pc.r, height, 0x14) };
         } else {
             let mut wr = Rect::default();
             unsafe { GetWindowRect(h, &mut wr) };
-            unsafe { SetWindowPos(h, 0, 0, 0, wr.w(), height, 0x16) }; // SWP_NOMOVE
+            let (cx, cy) = if s & CCS_VERT != 0 { (height, wr.h()) } else { (wr.w(), height) };
+            unsafe { SetWindowPos(h, 0, 0, 0, cx, cy, 0x16) }; // SWP_NOMOVE
         }
         // A new width may make other rows.
         height = layout(h);
     }
+    tell_height(h, height);
+}
+
+fn tell_height(h: u32, height: i32) {
     let Some(t) = st(h) else { return };
     if t.told != Some(height) {
         let first = t.told.is_none();
@@ -543,6 +598,9 @@ fn adopt(h: u32, b: &mut Band, old_child: u32) {
         } else {
             b.prev_parent = 0;
         }
+        // The newest child is on top, as after Windows' SetParent (Access
+        // takes the children in z-order for the bands).
+        unsafe { SetWindowPos(b.child, 0, 0, 0, 0, 0, 0x13) }; // HWND_TOP, SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE
     }
 }
 
@@ -592,59 +650,90 @@ fn nm_rebar_gone(h: u32, i: usize, b: &Band) {
 
 // ---- Painting ----
 
+/// NM_CUSTOMDRAW for the bar or one of its bands: the parent's answer.
+fn custom_draw(h: u32, stage: u32, hdc: u32, r: &Rect, b: Option<&Band>) -> u32 {
+    let mut e = Vec::new();
+    for v in [stage, hdc, r.l as u32, r.t as u32, r.r as u32, r.b as u32, b.map_or(0, |b| b.id), 0, b.map_or(0, |b| b.lparam)] {
+        e.extend_from_slice(&v.to_le_bytes());
+    }
+    notify_to(h, NM_CUSTOMDRAW, &e).0
+}
+
 fn on_paint(h: u32) {
     let Some(t) = st(h) else { return };
     let c = client(h);
     let s = style(h);
+    let v = s & CCS_VERT != 0;
     let (iw, ih) = image_size(t);
     paint(h, t.font, |hdc| {
         let bk = if t.bk == CLR_DEFAULT { sys(COLOR_BTNFACE) } else { t.bk };
         fill_rgb(hdc, &c, bk);
+        let cd = custom_draw(h, CDDS_PREPAINT, hdc, &c, None);
+        if cd & CDRF_SKIPDEFAULT != 0 {
+            return;
+        }
         for (i, b) in t.bands.iter().enumerate() {
             if !visible(b) {
                 continue;
             }
             let r = b.rect;
+            let wr = flip(v, r);
             if b.back != CLR_DEFAULT && b.back != bk {
-                fill_rgb(hdc, &r, b.back);
+                fill_rgb(hdc, &wr, b.back);
             }
             if b.bmp != 0 {
-                tile(hdc, b.bmp, &r, if b.style & RBBS_FIXEDBMP != 0 { (r.l, r.t) } else { (0, 0) });
+                tile(hdc, b.bmp, &wr, if b.style & RBBS_FIXEDBMP != 0 { (wr.l, wr.t) } else { (0, 0) });
             }
-            let mut x = r.l;
-            if b.grip {
-                let mut g = Rect::new(r.l + GRIP_PRE, r.t + MARGIN, r.l + GRIP_PRE + GRIP_W, r.b - MARGIN);
-                unsafe { DrawEdge(hdc, &mut g, BDR_RAISEDINNER, BF_RECT) };
-                x += GRIP_PRE + GRIP_W + GRIP_POST;
-            } else {
-                x += MARGIN;
+            // (The rectangle is the header's: Access draws a button there.)
+            let hd = flip(v, Rect::new(r.l, r.t, r.l + b.header, r.b));
+            let icd = if cd & CDRF_NOTIFYITEMDRAW != 0 { custom_draw(h, CDDS_ITEMPREPAINT, hdc, &hd, Some(b)) } else { 0 };
+            if icd & CDRF_SKIPDEFAULT == 0 {
+                let mut x = r.l;
+                if b.grip {
+                    let mut g = flip(v, Rect::new(r.l + GRIP_PRE, r.t + MARGIN, r.l + GRIP_PRE + GRIP_W, r.b - MARGIN));
+                    unsafe { DrawEdge(hdc, &mut g, BDR_RAISEDINNER, BF_RECT) };
+                    x += GRIP_PRE + GRIP_W + GRIP_POST;
+                } else {
+                    x += MARGIN;
+                }
+                // What is left of the header, in the window's coordinates.
+                let mut hr = flip(v, Rect::new(x, r.t, r.l + b.header, r.b));
+                if v {
+                    hr.l += MARGIN;
+                }
+                if b.image >= 0 && t.iml != 0 {
+                    crate::imagelist::ImageList_Draw(t.iml, b.image, hdc, hr.l, hr.t + (hr.h() - ih) / 2, 1);
+                    hr.l += iw + 3;
+                }
+                if shows_text(b) {
+                    let fg = if b.fore != CLR_DEFAULT { b.fore } else if t.text != CLR_DEFAULT { t.text } else { sys(COLOR_BTNTEXT) };
+                    draw_text(hdc, &b.text, &hr, DT_LEFT | DT_VCENTER | DT_SINGLELINE, fg);
+                }
             }
-            if b.image >= 0 && t.iml != 0 {
-                crate::imagelist::ImageList_Draw(t.iml, b.image, hdc, x, r.t + (r.h() - ih) / 2, 1);
-                x += iw + 3;
-            }
-            if shows_text(b) {
-                let fg = if b.fore != CLR_DEFAULT { b.fore } else if t.text != CLR_DEFAULT { t.text } else { sys(COLOR_BTNTEXT) };
-                let tr = Rect::new(x, r.t, r.l + b.header, r.b);
-                draw_text(hdc, &b.text, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE, fg);
+            if icd & CDRF_NOTIFYPOSTPAINT != 0 {
+                custom_draw(h, CDDS_ITEMPOSTPAINT, hdc, &hd, Some(b));
             }
             if b.style & RBBS_CHILDEDGE != 0 && b.child != 0 {
-                let mut e = Rect::new(r.l + b.header, r.t + MARGIN, r.r, r.b - MARGIN);
+                let mut e = flip(v, Rect::new(r.l + b.header, r.t + MARGIN, r.r, r.b - MARGIN));
                 unsafe { DrawEdge(hdc, &mut e, EDGE_SUNKEN, BF_RECT) };
             }
             if s & RBS_BANDBORDERS != 0 {
                 // An etched line after the band (not the row's last), and
                 // under the row (not the last row).
+                let (after, under) = if v { (BF_TOP, BF_LEFT) } else { (BF_LEFT, BF_TOP) };
                 let last_in_row = t.bands.iter().skip(i + 1).find(|n| visible(n)).is_none_or(|n| n.row != b.row);
                 if !last_in_row {
-                    let mut e = Rect::new(r.r, r.t, r.r + BORDER, r.b);
-                    unsafe { DrawEdge(hdc, &mut e, EDGE_ETCHED, BF_LEFT) };
+                    let mut e = flip(v, Rect::new(r.r, r.t, r.r + BORDER, r.b));
+                    unsafe { DrawEdge(hdc, &mut e, EDGE_ETCHED, after) };
                 }
                 if b.row + 1 < t.rows.len() {
-                    let mut e = Rect::new(r.l, r.b, r.r + if last_in_row { 0 } else { BORDER }, r.b + BORDER);
-                    unsafe { DrawEdge(hdc, &mut e, EDGE_ETCHED, BF_TOP) };
+                    let mut e = flip(v, Rect::new(r.l, r.b, r.r + if last_in_row { 0 } else { BORDER }, r.b + BORDER));
+                    unsafe { DrawEdge(hdc, &mut e, EDGE_ETCHED, under) };
                 }
             }
+        }
+        if cd & CDRF_NOTIFYPOSTPAINT != 0 {
+            custom_draw(h, CDDS_POSTPAINT, hdc, &c, None);
         }
     });
 }
@@ -752,7 +841,7 @@ fn maximize(h: u32, i: usize, max: bool) {
                 t.bands[k].cx = min_width(&t.bands[k]);
             }
         }
-        let width = client(h).w();
+        let width = flip(vertical(h), client(h)).w();
         t.bands[i].cx = width;
     } else {
         t.bands[i].cx = min_width(&t.bands[i]);
@@ -825,15 +914,16 @@ pub extern "stdcall" fn Rs2CctlRebarProc(h: u32, m: u32, w: u32, l: u32) -> u32 
                 GetCursorPos(&mut p);
                 ScreenToClient(h, &mut p);
             }
-            let (i, part) = hit(t, p[0], p[1]);
+            let (hx, hy) = flip_pt(vertical(h), p[0], p[1]);
+            let (i, part) = hit(t, hx, hy);
             if part == RBHT_GRABBER && i >= 0 && prev_in_row(t, i as usize).is_some() && style(h) & RBS_FIXEDORDER == 0 {
-                unsafe { SetCursor(LoadCursorW(0, 32644)) }; // IDC_SIZEWE
+                unsafe { SetCursor(LoadCursorW(0, if vertical(h) { 32645 } else { 32644 })) }; // IDC_SIZENS, IDC_SIZEWE
                 return 1;
             }
             unsafe { DefWindowProcW(h, m, w, l) }
         }
         WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
-            let (x, y) = (lo(l), hi(l));
+            let (x, y) = flip_pt(vertical(h), lo(l), hi(l));
             let (i, part) = hit(t, x, y);
             if i < 0 || !(part == RBHT_GRABBER || part == RBHT_CAPTION) {
                 return 0;
@@ -861,7 +951,7 @@ pub extern "stdcall" fn Rs2CctlRebarProc(h: u32, m: u32, w: u32, l: u32) -> u32 
                     end_drag(h, false);
                     return 0;
                 }
-                let x = lo(l) - grab;
+                let x = flip_pt(vertical(h), lo(l), hi(l)).0 - grab;
                 if x != t.bands[i].rect.l {
                     t.drag = Some((i, grab, true));
                     if prev_in_row(t, i).is_some() {
@@ -946,14 +1036,15 @@ pub extern "stdcall" fn Rs2CctlRebarProc(h: u32, m: u32, w: u32, l: u32) -> u32 
             if l == 0 {
                 return u32::MAX;
             }
-            let (i, part) = hit(t, rd32(l, 0) as i32, rd32(l, 4) as i32);
+            let (x, y) = flip_pt(vertical(h), rd32(l, 0) as i32, rd32(l, 4) as i32);
+            let (i, part) = hit(t, x, y);
             wr32(l, 8, part);
             wr32(l, 12, i as u32);
             i as u32
         }
         RB_GETRECT => {
             let Some(b) = t.bands.get(w as usize) else { return 0 };
-            b.rect.write(l);
+            flip(vertical(h), b.rect).write(l);
             1
         }
         RB_GETBANDCOUNT => t.bands.len() as u32,
@@ -989,7 +1080,7 @@ pub extern "stdcall" fn Rs2CctlRebarProc(h: u32, m: u32, w: u32, l: u32) -> u32 
                     GetCursorPos(&mut p);
                     ScreenToClient(h, &mut p);
                 }
-                let x = if l == u32::MAX { p[0] } else { lo(l) };
+                let x = if l == u32::MAX { flip_pt(vertical(h), p[0], p[1]).0 } else { flip_pt(vertical(h), lo(l), hi(l)).0 };
                 t.drag = Some((i, x - t.bands[i].rect.l, false));
             }
             0
@@ -1001,7 +1092,7 @@ pub extern "stdcall" fn Rs2CctlRebarProc(h: u32, m: u32, w: u32, l: u32) -> u32 
                     GetCursorPos(&mut p);
                     ScreenToClient(h, &mut p);
                 }
-                let x = if l == u32::MAX { p[0] } else { lo(l) };
+                let x = if l == u32::MAX { flip_pt(vertical(h), p[0], p[1]).0 } else { flip_pt(vertical(h), lo(l), hi(l)).0 };
                 t.drag = Some((i, grab, true));
                 drag_to(h, i, x - grab);
             }
@@ -1025,7 +1116,7 @@ pub extern "stdcall" fn Rs2CctlRebarProc(h: u32, m: u32, w: u32, l: u32) -> u32 
             let edge = if b.style & RBBS_CHILDEDGE != 0 { 2 } else { 0 };
             let s = style(h);
             let bb = if s & RBS_BANDBORDERS != 0 { BORDER } else { 0 };
-            Rect::new(b.header + edge, edge, bb + edge, bb + edge).write(l);
+            flip(s & CCS_VERT != 0, Rect::new(b.header + edge, edge, bb + edge, bb + edge)).write(l);
             1
         }
         RB_SHOWBAND => {
