@@ -117,9 +117,24 @@ fn ready() -> bool {
         seed_windows_dirs();
         seed_windows_version();
         seed_shell_link();
+        seed_hlink(Hive::System);
         seed_html_help();
     }
     true
+}
+
+/// HLINK.DLL's classes (userland/w32hlink).
+fn seed_hlink(h: Hive) {
+    for (clsid, name) in [(&b"{79EAC9D0-BAF9-11CE-8C82-00AA004BA90B}"[..], &b"StdHlink"[..]), (b"{79EAC9D1-BAF9-11CE-8C82-00AA004BA90B}", b"StdHlinkBrowseContext")] {
+        let key = [b"SOFTWARE\\Classes\\CLSID\\", clsid].concat();
+        let inproc = [&key[..], b"\\InprocServer32"].concat();
+        if store::value(&join(b"HKLM", &inproc), b"").is_some() || !create(h, b"HKLM", &inproc) {
+            continue;
+        }
+        store::set_value(&join(b"HKLM", &key), b"", REG_SZ, &z(name));
+        store::set_value(&join(b"HKLM", &inproc), b"", REG_SZ, &z(b"hlink.dll"));
+        store::set_value(&join(b"HKLM", &inproc), b"ThreadingModel", REG_SZ, &z(b"Apartment"));
+    }
 }
 
 fn seed() {

@@ -1,0 +1,34 @@
+; HLINK's functions have fixed ordinals: Office asks GetProcAddress for
+; them by number.
+DllGetClassObject @1
+DllCanUnloadNow @2
+HlinkCreateFromMoniker @3
+HlinkCreateFromString @4
+HlinkCreateFromData @5
+HlinkCreateBrowseContext @6
+HlinkClone @7
+HlinkNavigateToStringReference @8
+HlinkOnNavigate @9
+HlinkNavigate @10
+HlinkUpdateStackItem @11
+HlinkOnRenameDocument @12
+DllRegisterServer @13
+HlinkResolveMonikerForData @14
+HlinkResolveStringForData @15
+OleSaveToStreamEx @16
+DllUnregisterServer @17
+HlinkParseDisplayName @18
+HlinkQueryCreateFromData @20
+HlinkSetSpecialReference @21
+HlinkGetSpecialReference @22
+HlinkCreateShortcut @23
+HlinkResolveShortcut @24
+HlinkIsShortcut @25
+HlinkResolveShortcutToString @26
+HlinkCreateShortcutFromString @27
+HlinkGetValueFromParams @28
+HlinkCreateShortcutFromMoniker @29
+HlinkResolveShortcutToMoniker @30
+HlinkTranslateURL @31
+HlinkCreateExtensionServices @32
+HlinkPreprocessMoniker @33

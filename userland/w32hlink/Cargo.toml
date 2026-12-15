@@ -1,0 +1,14 @@
+[package]
+name = "w32hlink-dll"
+description = "W32HLINK.DLL: HLINK of rs2's Win32 layer: hyperlink objects and browse contexts (docs/WIN32.md)"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+autolib = false
+
+[[bin]]
+name = "w32hlink"
+path = "src/lib.rs"
+
+[dependencies]
+os2 = { path = "../os2" }

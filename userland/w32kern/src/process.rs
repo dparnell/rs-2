@@ -714,6 +714,7 @@ pub(crate) fn win32_module(name: &[u8]) -> Option<&'static [u8]> {
         b"COMCTL32" => Some(b"W32CCTL"),
         b"WSOCK32" | b"WS2_32" | b"MSWSOCK" => Some(b"W32SOCK"),
         b"SHLWAPI" => Some(b"W32SHLW"),
+        b"HLINK" => Some(b"W32HLINK"),
         b"MSI" => Some(b"W32MSI"),
         b"CABINET" | b"SETUPAPI" => Some(b"W32CAB"),
         b"SHELL32" => Some(b"W32SHELL"),
