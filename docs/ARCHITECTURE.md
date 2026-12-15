@@ -414,7 +414,8 @@ every DosFreeMem shoots down the other three CPUs' TLBs.
 
 Every volume on a fixed disk or USB stick reaches its device through
 `fs/cache.rs`, which `harderr::wrap` puts below the hard-error pop-ups, so
-HPFS, FAT, JFS and DASD handles all share it and see the same blocks.
+HPFS, FAT, JFS, ext2/3/4 (read-only, docs/formats/ext4.md) and DASD
+handles all share it and see the same blocks.
 Blocks are 4 KB page frames with a bit per sector for valid and dirty. The
 frames are a budget shared by the volumes: an eighth of memory (at most
 256 MB), or `IFS=...HPFS.IFS /CACHE:n` in KB. IBM's limit of 2048 KB is not
@@ -506,7 +507,11 @@ name, upper-cased on OS/2 volumes): every dtree write goes through
 root does the same, so an inode reused as another directory starts empty
 (`name_cache_stays_true`).
 
-Above the file systems, `fs::mount` wraps FAT, HPFS and JFS volumes in
+`ext4::Volume` (Linux volumes, read-only) keeps the entries of the last 64
+directories read, which nothing ever invalidates: it writes nothing, and a
+journal left in use is replayed into memory once, at mount.
+
+Above the file systems, `fs::mount` wraps FAT, HPFS, JFS and ext volumes in
 `namecache::CachedFs` (`crates/pathcache`), which answers `stat` for directories
 and for names that do not exist. Files are left out: their size and times also
 change through handles, which it does not see. Every path operation forgets the

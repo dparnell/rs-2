@@ -336,6 +336,13 @@ What is already done, by milestone. What is still to do is in
 - done: OS/2 LVM drive letter tables (volumes get their LVM letters), CHKDSK
   /F for HPFS and JFS (a JFS log mount could not replay: the repair marks
   it redone)
+- done: ext2/ext3/ext4 read-only (`crates/ext4`, layout in
+  [formats/ext4.md](formats/ext4.md)): Linux partitions (MBR 0x83, GPT
+  Linux data) as drives EXT2/EXT3/EXT4; block maps and extents, htree and
+  inline directories, 32/64-bit descriptors and meta_bg, `user.*`
+  attributes as EAs, case-insensitive lookups; a journal left in use is
+  replayed into memory (the disk is not written); tested on images Linux's
+  mkfs made, and in QEMU
 
 ## Milestone 3: rs2 user space
 

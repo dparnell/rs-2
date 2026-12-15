@@ -40,6 +40,9 @@ What is still to do. Everything already finished is in
 - caching: giving cache memory back to programs, the cost left in
   DosFindFirst, lazy writing for JFS in the order its log needs
 - LVM volumes spanning partitions
+- writing ext4 (jbd2 journal, metadata_csum crc32c, flex_bg allocation),
+  verifying its checksums when reading, replaying fast commits; until then
+  Linux volumes are read-only and JFS is the format both systems write
 
 ## Milestone 3: rs2 user space
 
