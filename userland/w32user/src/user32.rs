@@ -1326,8 +1326,9 @@ pub extern "stdcall" fn WaitMessage() -> i32 {
 }
 
 /// MsgWaitForMultipleObjects(Ex): until a handle is signalled (the
-/// handle's index) or input comes (WAIT_OBJECT_0 + n), polling both.
-fn msg_wait(n: u32, hs: *const u32, all: bool, timeout: u32) -> u32 {
+/// handle's index) or a message of the mask's kinds (QS_*) waits
+/// (WAIT_OBJECT_0 + n), polling both.
+fn msg_wait(n: u32, hs: *const u32, all: bool, timeout: u32, mask: u32) -> u32 {
     let start = crate::kern::tick_count();
     loop {
         if n > 0 {
@@ -1336,8 +1337,14 @@ fn msg_wait(n: u32, hs: *const u32, all: bool, timeout: u32) -> u32 {
                 return r;
             }
         }
-        if wnd::input_waiting() {
+        let s = wnd::queue_status();
+        if s & mask != 0 {
             return n;
+        }
+        // Messages sent are answered here unless the caller asked to know
+        // of them.
+        if s & 0x40 != 0 {
+            wnd::input_waiting();
         }
         if timeout != 0xffff_ffff && crate::kern::tick_count().wrapping_sub(start) >= timeout {
             return 0x102;
@@ -1347,8 +1354,8 @@ fn msg_wait(n: u32, hs: *const u32, all: bool, timeout: u32) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn MsgWaitForMultipleObjects(n: u32, hs: *const u32, all: i32, timeout: u32, _mask: u32) -> u32 {
-    let r = msg_wait(n, hs, all != 0, timeout);
+pub extern "stdcall" fn MsgWaitForMultipleObjects(n: u32, hs: *const u32, all: i32, timeout: u32, mask: u32) -> u32 {
+    let r = msg_wait(n, hs, all != 0, timeout, mask);
     if crate::tracing() && n > 0 {
         crate::trace(format_args!("W32 MsgWaitForMultipleObjects {n} {:#x} timeout {timeout:#x} -> {r:#x}", unsafe { *hs }));
     }
@@ -1356,8 +1363,8 @@ pub extern "stdcall" fn MsgWaitForMultipleObjects(n: u32, hs: *const u32, all: i
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn MsgWaitForMultipleObjectsEx(n: u32, hs: *const u32, timeout: u32, _mask: u32, fl: u32) -> u32 {
-    msg_wait(n, hs, fl & 1 != 0, timeout)
+pub extern "stdcall" fn MsgWaitForMultipleObjectsEx(n: u32, hs: *const u32, timeout: u32, mask: u32, fl: u32) -> u32 {
+    msg_wait(n, hs, fl & 1 != 0, timeout, mask)
 }
 
 #[unsafe(no_mangle)]
@@ -1381,13 +1388,15 @@ pub extern "stdcall" fn SetMessageExtraInfo(_v: u32) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetQueueStatus(_f: u32) -> u32 {
-    if wnd::input_waiting() { 0x00ff_00ff } else { 0 }
+pub extern "stdcall" fn GetQueueStatus(f: u32) -> u32 {
+    let s = wnd::queue_status() & f;
+    s << 16 | s
 }
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn GetInputState() -> i32 {
-    wnd::input_waiting() as i32
+    // QS_KEY, QS_MOUSEBUTTON
+    (wnd::queue_status() & 5 != 0) as i32
 }
 
 #[unsafe(no_mangle)]

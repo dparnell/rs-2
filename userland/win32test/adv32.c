@@ -2929,6 +2929,45 @@ static int actchild(void)
 /* ExtSelectClipRgn takes regions in device units, whatever the origin,
    and not just their bounds; ExtTextOut's ETO_CLIPPED keeps the DC's
    clip region. */
+/* GetQueueStatus and MsgWaitForMultipleObjects: only the kinds of
+   messages asked for (Word peeks only while no sent message waits). */
+static DWORD WINAPI qs_sender(LPVOID h)
+{
+    return (DWORD)SendMessageA((HWND)h, WM_USER + 1, 0, 0);
+}
+
+static void queue_status(void)
+{
+    HWND h = CreateWindowExA(0, "STATIC", "", WS_POPUP, 0, 0, 10, 10, NULL, NULL, NULL, NULL);
+    HANDLE ev = CreateEventA(NULL, TRUE, FALSE, NULL), t;
+    DWORD s = 0, id, t0;
+    MSG m;
+
+    while (PeekMessageA(&m, NULL, 0, 0, PM_REMOVE))
+        DispatchMessageA(&m);
+    check("GetQueueStatus, an empty queue", HIWORD(GetQueueStatus(QS_ALLINPUT)) == 0);
+    PostMessageA(h, WM_USER, 0, 0);
+    check("GetQueueStatus, a posted message", HIWORD(GetQueueStatus(QS_ALLINPUT)) == QS_POSTMESSAGE);
+    check("...not a sent one, nor a key", GetQueueStatus(QS_SENDMESSAGE | QS_KEY) == 0 && !GetInputState());
+    check("MsgWaitForMultipleObjects, its kind", MsgWaitForMultipleObjects(1, &ev, FALSE, 50, QS_POSTMESSAGE) == WAIT_OBJECT_0 + 1);
+    check("...another kind: times out", MsgWaitForMultipleObjects(1, &ev, FALSE, 50, QS_KEY | QS_SENDMESSAGE) == WAIT_TIMEOUT);
+    PeekMessageA(&m, h, WM_USER, WM_USER, PM_REMOVE);
+    SetTimer(h, 1, 20, NULL);
+    check("...a timer", MsgWaitForMultipleObjects(1, &ev, FALSE, 2000, QS_TIMER) == WAIT_OBJECT_0 + 1 && HIWORD(GetQueueStatus(QS_ALLINPUT)) == QS_TIMER);
+    KillTimer(h, 1);
+    while (PeekMessageA(&m, NULL, 0, 0, PM_REMOVE))
+        ;
+    t = CreateThread(NULL, 0, qs_sender, h, 0, &id);
+    for (t0 = GetTickCount(); !s && GetTickCount() - t0 < 3000; Sleep(10))
+        s = HIWORD(GetQueueStatus(QS_SENDMESSAGE));
+    check("GetQueueStatus, a message sent by a thread", s == QS_SENDMESSAGE);
+    PeekMessageA(&m, NULL, 0, 0, PM_NOREMOVE);
+    check("...answered by PeekMessage", GetQueueStatus(QS_SENDMESSAGE) == 0 && WaitForSingleObject(t, 3000) == WAIT_OBJECT_0);
+    CloseHandle(t);
+    CloseHandle(ev);
+    DestroyWindow(h);
+}
+
 static void ext_clip(void)
 {
     HDC dc = CreateCompatibleDC(NULL);
@@ -5970,6 +6009,7 @@ int main(int argc, char **argv)
     activate_app();
     beyond_code_page();
     ext_clip();
+    queue_status();
     polygon_fill();
     icon_sizes();
     services();
