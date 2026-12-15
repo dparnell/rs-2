@@ -2,9 +2,9 @@
 
 rs2 reads and writes NTFS, the file system of Windows NT and its
 successors, so that OS/2 programs can use a Windows partition on a
-dual-boot machine or an external disk. What it does not change (compressed
-files, files spread over several MFT records) and the volumes it leaves
-read-only are under "Writing".
+dual-boot machine or an external disk. What it does not change (files
+spread over several MFT records) and the volumes it leaves read-only are
+under "Writing".
 
 The code is `crates/ntfs` (no_std), used by the kernel driver
 `kernel/src/fs/ntfsfs.rs`. It was written from published descriptions
@@ -189,6 +189,25 @@ file changes; the copies in the directory's index entry are brought up to
 date when the file is closed (Windows also updates these lazily). The
 copies in $FILE_NAME change only when the file is renamed, as on Windows.
 
+Compressed files are written compressed. A write reads each compression
+unit it touches (16 clusters), changes it and stores it again in one of
+three ways:
+- compressed with LZNT1, in fewer clusters than the unit, with the rest
+  of the unit a sparse run;
+- as it is, in all 16 clusters, when compressing saves no cluster;
+- not at all (a sparse run) when the unit is all zeros.
+
+Units past the initialized size that the write skips over are zeroed the
+same way. The compressor (`lznt1::compress`) was written from Microsoft's
+MS-XCA description. It uses hash chains over 3-byte sequences, and keeps a
+chunk as it is when compressing makes it no smaller. Truncating and
+growing keep whole units. The old clusters of a unit are freed only after
+the record has been written. A new file in a compressed directory is
+compressed, and a new directory there is marked compressed, as on
+Windows. As on Windows, this only applies to clusters of 4 KB or less.
+Every small write recompresses a 64 KB unit, so many small writes to a
+compressed file are slower than to a plain one.
+
 Directories are changed as B-trees. An entry is added at a leaf. A node
 that is too full splits around its middle entry, which moves up into the
 parent. When the root no longer fits in its record, its entries move into
@@ -209,7 +228,7 @@ as OS/2 counts it, the number of NEED_EA entries, and $EA's size. The
 label is $VOLUME_NAME in record 3.
 
 Not changed, ERROR_ACCESS_DENIED:
-- compressed and encrypted files;
+- encrypted files;
 - a file whose $DATA, or a directory whose index, lies outside the base
   record (files with an attribute list, which are rare);
 - deleting one of several hard links whose names lie in extension records;
@@ -223,7 +242,7 @@ does after ntfs-3g.
 
 ## Tests
 
-`cargo test -p ntfs` (10 tests) reads `testdata/linux.img.gz`, a 16 MB
+`cargo test -p ntfs` (12 tests) reads `testdata/linux.img.gz`, a 16 MB
 volume ntfs-3g made in an Alpine Linux VM (`testdata/mklinux.sh`): long,
 Unicode and hidden names with their DOS names, nested directories, a
 directory of 150 long names (index blocks), fragmented files, a sparse
@@ -249,6 +268,11 @@ and files that carry the name.
   case-only rename, renames that must fail, a Win32 name deleted with its
   DOS name, READONLY and HIDDEN, EAs resident and then too big for the
   record, and the label.
+- Compressed files: writes into ntfs-3g's compressed file (in the
+  middle, across a unit boundary, and past the end with a gap), cut and
+  grown again, all checked against a model. New files in the compressed
+  directory, both compressible and random data (stored as it is). Then an
+  LZNT1 round trip on text, noise, mixed data, runs and zeros.
 - Dirty flag: the volume stays dirty until `mark_clean`, and another
   mount of it in between stays read-only.
 
@@ -269,6 +293,11 @@ file on the same disk:
 - CACHETEST MODEL: 3000 rounds of random reads and writes against a copy
   in memory, with no failures.
 - CACHETEST SHUTDOWN.
+
+A second run does the same in the compressed directory: CACHETEST MODEL
+(3000 rounds, no failures), then COPY of a 300 KB file (76 KB on disk)
+and XCOPY of the 107 EXEs, all compressed. ntfs-3g and ntfs3 both
+decompress them to the same bytes as the originals.
 
 From Linux afterwards, the volume is clean (flags 0) and consistent, and
 reads back the same.

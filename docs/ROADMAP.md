@@ -43,7 +43,7 @@ What is still to do. Everything already finished is in
 - writing ext4 (jbd2 journal, metadata_csum crc32c, flex_bg allocation),
   verifying its checksums when reading, replaying fast commits; until then
   Linux volumes are read-only and JFS is the format both systems write
-- NTFS: changing compressed files and files with attribute lists (moving
+- NTFS: changing files with attribute lists (moving
   attributes to extension records when one fills up); a journal in
   $LogFile instead of emptying it; a check of rs2's images by Windows
   CHKDSK; named streams and reparse points (symbolic links, junctions)

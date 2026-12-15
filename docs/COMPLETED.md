@@ -362,6 +362,10 @@ What is already done, by milestone. What is still to do is in
   left unclean or hibernated stay read-only. Images pass ntfsfix,
   ntfsresize's check, ntfs-3g and Linux ntfs3; QEMU XCOPY/COPY/CACHETEST
   MODEL on an NTFS disk
+- done: NTFS compressed files written (an LZNT1 compressor; units stored
+  compressed, as they are, or sparse), and new files in compressed
+  directories compressed; ntfs-3g and ntfs3 decompress them to the same
+  bytes; CACHETEST MODEL in a compressed directory in QEMU
 - done: host folders as drives
   ([formats/host-folders.md](formats/host-folders.md)): virtio-9p
   (9P2000.L, `crates/ninep`, `cargo xtask run --virtfs DIR`) and virtio-fs
