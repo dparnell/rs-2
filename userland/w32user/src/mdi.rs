@@ -163,6 +163,21 @@ fn hilite(child: u16, on: bool) {
     }
 }
 
+/// Whether `h` is an MDI child. PM activates and deactivates its frame
+/// with the focus; in Windows its title bar follows the frame window and
+/// the client's active child, and it gets no WM_ACTIVATE: so set the
+/// title bar right again.
+pub fn frame_activated(h: u16) -> bool {
+    let Some(c) = client(client_of(h)).filter(|c| c.children.contains(&h)) else { return false };
+    let mut top = h;
+    while let Some(p) = wnd(top).filter(|w| w.style & user::WS_CHILD != 0).map(|w| w.parent).filter(|&p| p != 0) {
+        top = p;
+    }
+    let pm_active = unsafe { WinQueryActiveWindow(HWND_DESKTOP) };
+    hilite(h, c.active == h && wnd(top).is_some_and(|w| w.frame == pm_active));
+    true
+}
+
 /// A child the program made itself (CreateWindowEx with the client as its
 /// parent, as Access does, not WM_MDICREATE) is one of the client's from
 /// its first activation.
@@ -201,9 +216,11 @@ pub fn activate(h: u16, child: u16) {
     if old != child {
         if old != 0 && wnd(old).is_some() {
             hilite(old, false);
+            user::send(old, W_NCACTIVATE, 0, 0);
             user::send(old, W_MDIACTIVATE, old as u32, child as u32);
         }
         hilite(child, true);
+        user::send(child, W_NCACTIVATE, 1, 0);
         user::send(child, W_MDIACTIVATE, old as u32, child as u32);
     }
     if let Some(f) = wnd(child).map(|w| w.frame) {

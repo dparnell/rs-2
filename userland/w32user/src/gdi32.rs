@@ -258,6 +258,11 @@ fn read_dib(h: u16, bmi: *const u8, bits: *mut u8, start: i32, scans: i32) -> i3
     let got = bitmap::with_ps(h, |hps, _| unsafe { GpiQueryBitmapBits(hps, start, scans, buf.as_mut_ptr(), q.as_mut_ptr()) }).unwrap_or(0).max(0) as usize;
     // PM gives the colour table of 1, 4 and 8-bit bits: the caller's.
     if direct && bpp <= 8 && q.len() >= 40 + 4 * n {
+        // PM's light grey of 16 colours is 0xcccccc, Windows' 0xc0c0c0:
+        // Access knows the pels it takes as transparent by it.
+        if bpp == 4 && n == 16 && q[68..71] == [0xcc; 3] {
+            q[68..71].fill(0xc0);
+        }
         unsafe { core::ptr::copy_nonoverlapping(q.as_ptr().add(40), bmi.add(cb) as *mut u8, 4 * n) };
     }
     let dstride = (w * bpp as usize).div_ceil(32) * 4;
@@ -1049,7 +1054,7 @@ pub extern "stdcall" fn SaveDC(h: u32) -> i32 {
             }
         }
     }
-    d.saved.push((d.s, d.clipped, copy));
+    d.saved.push((d.s, d.clipped, copy, d.bitmap));
     d.saved.len() as i32
 }
 
@@ -1062,15 +1067,20 @@ pub extern "stdcall" fn RestoreDC(h: u32, lvl: i32) -> i32 {
     if keep < 0 || keep >= n {
         return 0;
     }
-    let (s, clipped, copy) = d.saved[keep as usize];
+    let (s, clipped, copy, bm) = d.saved[keep as usize];
     // The copies of the states dropped above this one go.
-    for &(_, _, c) in &d.saved[keep as usize + 1..] {
+    for &(_, _, c, _) in &d.saved[keep as usize + 1..] {
         if c != 0 {
             unsafe { GpiDestroyRegion(d.hps, c) };
         }
     }
     d.saved.truncate(keep as usize);
     d.s = s;
+    // A memory DC's bitmap is part of the state too.
+    if d.kind == DcKind::Memory && d.bitmap != bm {
+        SelectObject(h, if bm == 0 { bitmap::default_bitmap() } else { bm } as u32);
+    }
+    let Some(d) = dc(h16(h)) else { return 0 };
     let mut old = 0;
     if copy != 0 {
         // The clip region it had (the copy becomes the PS's).
@@ -1129,6 +1139,9 @@ pub extern "stdcall" fn SelectObject(h: u32, o: u32) -> u32 {
                 download(old);
             }
             let r = bitmap::select(hdc, o) as u32;
+            if crate::tracing() {
+                trace(format_args!("W32 SelectObject {hdc:#x} bitmap {o:#x} -> {r:#x}"));
+            }
             if section(o).is_some() {
                 upload(o);
             }
@@ -1147,7 +1160,11 @@ pub extern "stdcall" fn DeleteObject(o: u32) -> i32 {
         return 0;
     }
     let sec = section(o).is_some();
+    let bm = crate::tracing() && bitmap::bitmap_of(o).is_some();
     let ok = gdi::delete_object(o);
+    if bm {
+        trace(format_args!("W32 DeleteObject bitmap {o:#x} -> {ok}"));
+    }
     if ok && sec {
         section_deleted(o);
     }
@@ -2780,6 +2797,9 @@ pub extern "stdcall" fn SetDIBits(hdc: u32, hbm: u32, start: u32, scans: u32, bi
 /// header is filled in.
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn GetDIBits(_hdc: u32, hbm: u32, start: u32, scans: u32, bits: *mut u8, bmi: *mut u8, _usage: u32) -> i32 {
+    if crate::tracing() {
+        trace(format_args!("W32 GetDIBits {hbm:#x} {start}+{scans} bits {bits:p}"));
+    }
     let b = h16(hbm);
     let Some((_, w, bh, bpp)) = bitmap::bitmap_of(b) else { return 0 };
     if bmi.is_null() {

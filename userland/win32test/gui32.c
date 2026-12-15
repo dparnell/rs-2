@@ -710,6 +710,23 @@ static void gdi_checks(void)
         DeleteObject(mk);
     }
 
+    /* SaveDC and RestoreDC: a memory DC's bitmap is part of the state
+       (Access draws its record buttons so). */
+    {
+        HDC md = CreateCompatibleDC(screen);
+        HBITMAP b1 = CreateBitmap(4, 4, 1, 1, NULL), b2 = CreateBitmap(8, 8, 1, 1, NULL);
+        HGDIOBJ o = GetCurrentObject(md, OBJ_BITMAP);
+        SaveDC(md);
+        SelectObject(md, b1);
+        SaveDC(md);
+        SelectObject(md, b2);
+        check("RestoreDC selects the bitmap back", RestoreDC(md, -1) && GetCurrentObject(md, OBJ_BITMAP) == (HGDIOBJ)b1);
+        check("RestoreDC selects the default bitmap back", RestoreDC(md, -1) && GetCurrentObject(md, OBJ_BITMAP) == o);
+        DeleteDC(md);
+        DeleteObject(b1);
+        DeleteObject(b2);
+    }
+
     /* Text. */
     SelectObject(mem, GetStockObject(SYSTEM_FONT));
     check("GetTextExtentPoint32A", GetTextExtentPoint32A(mem, "Hello", 5, &sz) && sz.cx > 0 && sz.cy > 0);

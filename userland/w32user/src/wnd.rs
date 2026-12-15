@@ -1525,6 +1525,9 @@ fn min_max_info(h: u16, ti: u32) {
 /// WM_NCACTIVATE and WM_ACTIVATE (wParam WA_ACTIVE or WA_INACTIVE, the
 /// window minimized in the high word; lParam the other window).
 fn activate(h: u16, active: bool, other_pm: u32, q: QMsg) {
+    if crate::mdi::frame_activated(h) {
+        return;
+    }
     let other = hwnd_of(other_pm) as u32;
     let top = wnd(h).is_some_and(|w| w.style & WS_CHILD == 0);
     if active && top {

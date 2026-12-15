@@ -116,8 +116,8 @@ pub struct Dc {
     /// The font made current in the PS (0: none yet).
     pub applied: u16,
     /// SaveDC's states: the attributes, whether it was clipped and a copy
-    /// of its clip region then (0: none).
-    pub saved: Vec<(State, bool, u32)>,
+    /// of its clip region then (0: none), and a memory DC's bitmap.
+    pub saved: Vec<(State, bool, u32, u16)>,
     pub clipped: bool,
 }
 
