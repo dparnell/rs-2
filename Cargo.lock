@@ -61,6 +61,13 @@ name = "elf2lx"
 version = "0.1.0"
 
 [[package]]
+name = "exfat"
+version = "0.1.0"
+dependencies = [
+ "inflate",
+]
+
+[[package]]
 name = "fat"
 version = "0.1.0"
 
