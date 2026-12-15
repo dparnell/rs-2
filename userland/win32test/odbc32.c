@@ -7,6 +7,8 @@
  *   ODBC32 CONNECT STRING        SQLDriverConnect, the diagnostics; also
  *   ODBC32 CONNECT DSN USER      SQLConnect (no password: from the
  *                                environment's ODBCPWD)
+ *   ODBC32 LOGIN DSN USER        asks for the password (not shown), then
+ *                                checks an Oracle database, reading only
  *   ODBC32 MANAGE | PICK         the dialogs */
 #define SQL_NOUNICODEMAP
 #include <windows.h>
@@ -564,6 +566,205 @@ static int connect_to(int argc, char **argv)
     return r == SQL_SUCCESS || r == SQL_SUCCESS_WITH_INFO ? 0 : 1;
 }
 
+/* ---- A real Oracle database ---- */
+
+static const char *one(SQLHSTMT s, const char *sql)
+{
+    static char b[400];
+    SQLLEN ind = 0;
+    b[0] = 0;
+    if (!good(SQLExecDirect(s, CH(sql), SQL_NTS)) || !good(SQLFetch(s)) || !good(SQLGetData(s, 1, SQL_C_CHAR, b, sizeof b, &ind))) {
+        print_diag(SQL_HANDLE_STMT, s);
+        strcpy(b, "(failed)");
+    }
+    SQLFreeStmt(s, SQL_CLOSE);
+    return b;
+}
+
+static void got(const char *what, const char *v, const char *want)
+{
+    char b[700];
+    snprintf(b, sizeof b, "odbc32: %s: %s", what, v);
+    say(b);
+    if (want)
+        check(what, !strcmp(v, want));
+}
+
+static int count(SQLHSTMT s)
+{
+    int n = 0;
+    while (good(SQLFetch(s)))
+        n++;
+    SQLFreeStmt(s, SQL_CLOSE);
+    return n;
+}
+
+static int login(const char *dsn, const char *user)
+{
+    SQLHENV e;
+    SQLHDBC d;
+    SQLHSTMT s;
+    SQLRETURN r;
+    SQLSMALLINT n;
+    char pwd[100], b[600];
+    DWORD mode = 0, len = 0;
+    HANDLE in = GetStdHandle(STD_INPUT_HANDLE);
+    part = "oracle";
+    failures = checks = 0;
+    /* Only with the echo off. */
+    if (!GetConsoleMode(in, &mode) || !SetConsoleMode(in, ENABLE_PROCESSED_INPUT | ENABLE_LINE_INPUT)) {
+        say("odbc32: no console to ask for the password on");
+        return 1;
+    }
+    printf("Password for %s: ", user);
+    fflush(stdout);
+    ReadConsoleA(in, pwd, sizeof pwd - 1, &len, NULL);
+    SetConsoleMode(in, mode);
+    while (len && (pwd[len - 1] == '\r' || pwd[len - 1] == '\n'))
+        len--;
+    pwd[len] = 0;
+    printf("\n");
+    SQLAllocHandle(SQL_HANDLE_ENV, SQL_NULL_HANDLE, &e);
+    SQLSetEnvAttr(e, SQL_ATTR_ODBC_VERSION, (void *)SQL_OV_ODBC3, 0);
+    SQLAllocHandle(SQL_HANDLE_DBC, e, &d);
+    r = SQLConnect(d, CH(dsn), SQL_NTS, CH(user), SQL_NTS, CH(pwd), SQL_NTS);
+    SecureZeroMemory(pwd, sizeof pwd);
+    snprintf(b, sizeof b, "odbc32: connect = %d", r);
+    say(b);
+    print_diag(SQL_HANDLE_DBC, d);
+    if (!good(r)) {
+        SQLFreeHandle(SQL_HANDLE_DBC, d);
+        SQLFreeHandle(SQL_HANDLE_ENV, e);
+        return 1;
+    }
+    SQLGetInfo(d, SQL_DBMS_NAME, b, sizeof b, &n);
+    got("server", b, "Oracle");
+    SQLGetInfo(d, SQL_DBMS_VER, b, sizeof b, &n);
+    got("version", b, NULL);
+    SQLGetInfo(d, SQL_DRIVER_NAME, b, sizeof b, &n);
+    got("driver", b, NULL);
+    SQLAllocHandle(SQL_HANDLE_STMT, d, &s);
+    got("user", one(s, "SELECT USER FROM DUAL"), NULL);
+    got("number", one(s, "SELECT 12345678901234567890.5 FROM DUAL"), "12345678901234567890.5");
+    got("function", one(s, "SELECT {fn UCASE('abc')} FROM DUAL"), "ABC");
+    {
+        SQL_TIMESTAMP_STRUCT ts;
+        SQLLEN i1 = 0, i2 = 0, i3 = 0;
+        double f = 0;
+        WCHAR w[20] = { 0 };
+        memset(&ts, 0, sizeof ts);
+        r = SQLExecDirect(s, CH("SELECT TO_DATE('2026-12-16 13:14:15','YYYY-MM-DD HH24:MI:SS'), 2.5, UNISTR('caf\\00e9'), NULL FROM DUAL"), SQL_NTS);
+        print_diag(SQL_HANDLE_STMT, s);
+        check("types: the row", good(r) && good(SQLFetch(s)));
+        SQLGetData(s, 1, SQL_C_TYPE_TIMESTAMP, &ts, sizeof ts, &i1);
+        SQLGetData(s, 2, SQL_C_DOUBLE, &f, 0, &i2);
+        SQLGetData(s, 3, SQL_C_WCHAR, w, sizeof w, &i3);
+        check("a date", ts.year == 2026 && ts.month == 12 && ts.day == 16 && ts.hour == 13 && ts.minute == 14 && ts.second == 15);
+        check("a double", f == 2.5);
+        check("Unicode text", !wcscmp(w, L"caf\x00e9"));
+        SQLGetData(s, 4, SQL_C_CHAR, b, sizeof b, &i1);
+        check("NULL", i1 == SQL_NULL_DATA);
+        SQLFreeStmt(s, SQL_CLOSE);
+    }
+    {
+        /* A CLOB in pieces. */
+        SQLLEN ind;
+        int total = 0, bad = 0;
+        char piece[301];
+        r = SQLExecDirect(s, CH("SELECT TO_CLOB(RPAD('x',4000,'y')) FROM DUAL"), SQL_NTS);
+        if (good(r) && good(SQLFetch(s)))
+            while (good(r = SQLGetData(s, 1, SQL_C_CHAR, piece, sizeof piece, &ind))) {
+                int i, l = (int)strlen(piece);
+                for (i = 0; i < l; i++)
+                    bad += piece[i] != (total + i ? 'y' : 'x');
+                total += l;
+            }
+        print_diag(SQL_HANDLE_STMT, s);
+        checkv("a CLOB in pieces", total == 4000 && !bad, total);
+        SQLFreeStmt(s, SQL_CLOSE);
+    }
+    {
+        /* Parameters. */
+        SQLINTEGER v = 0, out = 0;
+        SQLLEN iv = 0, is = SQL_NTS, ind;
+        char in_s[20] = "o'clock", out_s[40] = "";
+        int i;
+        r = SQLPrepare(s, CH("SELECT ? * 2, UPPER(?) FROM DUAL"), SQL_NTS);
+        SQLBindParameter(s, 1, SQL_PARAM_INPUT, SQL_C_SLONG, SQL_INTEGER, 0, 0, &v, 0, &iv);
+        SQLBindParameter(s, 2, SQL_PARAM_INPUT, SQL_C_CHAR, SQL_VARCHAR, 20, 0, in_s, sizeof in_s, &is);
+        for (i = 1; i <= 3; i++) {
+            v = i * 7;
+            r = SQLExecute(s);
+            print_diag(SQL_HANDLE_STMT, s);
+            check("parameters", good(r) && good(SQLFetch(s)) && good(SQLGetData(s, 1, SQL_C_SLONG, &out, 0, &ind))
+                && good(SQLGetData(s, 2, SQL_C_CHAR, out_s, sizeof out_s, &ind)) && out == i * 14 && !strcmp(out_s, "O'CLOCK"));
+            SQLFreeStmt(s, SQL_CLOSE);
+        }
+        SQLFreeStmt(s, SQL_RESET_PARAMS);
+    }
+    {
+        /* Rows 100 at a time. */
+        static SQLINTEGER v[100];
+        static SQLLEN ind[100];
+        SQLULEN rows = 0;
+        int total = 0, bad = 0;
+        SQLSetStmtAttr(s, SQL_ATTR_ROW_ARRAY_SIZE, (void *)100, 0);
+        SQLSetStmtAttr(s, SQL_ATTR_ROWS_FETCHED_PTR, &rows, 0);
+        SQLBindCol(s, 1, SQL_C_SLONG, v, 0, ind);
+        r = SQLExecDirect(s, CH("SELECT LEVEL FROM DUAL CONNECT BY LEVEL <= 3050"), SQL_NTS);
+        print_diag(SQL_HANDLE_STMT, s);
+        while (good(r) && good(SQLFetch(s))) {
+            SQLULEN i;
+            for (i = 0; i < rows; i++)
+                bad += v[i] != ++total;
+        }
+        checkv("3050 rows, 100 at a time", total == 3050 && !bad, total);
+        SQLFreeStmt(s, SQL_CLOSE);
+        SQLFreeStmt(s, SQL_UNBIND);
+        SQLSetStmtAttr(s, SQL_ATTR_ROW_ARRAY_SIZE, (void *)1, 0);
+        SQLSetStmtAttr(s, SQL_ATTR_ROWS_FETCHED_PTR, NULL, 0);
+    }
+    r = SQLExecDirect(s, CH("SELECT * FROM no_such_table_rs2"), SQL_NTS);
+    check("a missing table", r == SQL_ERROR);
+    stated("a missing table", SQL_HANDLE_STMT, s, "42S02");
+    print_diag(SQL_HANDLE_STMT, s);
+    SQLFreeStmt(s, SQL_CLOSE);
+    /* The sample schema, if it is there: rows, the catalog. */
+    r = SQLExecDirect(s, CH("SELECT employee_id, last_name, salary, hire_date FROM hr.employees ORDER BY employee_id"), SQL_NTS);
+    if (good(r)) {
+        char id[20], name[60], pay[20], date[40];
+        SQLLEN ind;
+        int i;
+        for (i = 0; i < 3 && good(SQLFetch(s)); i++) {
+            SQLGetData(s, 1, SQL_C_CHAR, id, sizeof id, &ind);
+            SQLGetData(s, 2, SQL_C_CHAR, name, sizeof name, &ind);
+            SQLGetData(s, 3, SQL_C_CHAR, pay, sizeof pay, &ind);
+            SQLGetData(s, 4, SQL_C_CHAR, date, sizeof date, &ind);
+            snprintf(b, sizeof b, "%s %s %s %s", id, name, pay, date);
+            got("hr.employees", b, NULL);
+        }
+        snprintf(b, sizeof b, "%d", i + count(s));
+        got("hr.employees' rows", b, NULL);
+        say("odbc32: asking for HR's tables and EMPLOYEES' columns");
+        r = SQLTables(s, NULL, 0, CH("HR"), SQL_NTS, CH("%"), SQL_NTS, CH("TABLE"), SQL_NTS);
+        print_diag(SQL_HANDLE_STMT, s);
+        snprintf(b, sizeof b, "%d", good(r) ? count(s) : -1);
+        got("HR's tables", b, "7");
+        r = SQLColumns(s, NULL, 0, CH("HR"), SQL_NTS, CH("EMPLOYEES"), SQL_NTS, NULL, 0);
+        print_diag(SQL_HANDLE_STMT, s);
+        snprintf(b, sizeof b, "%d", good(r) ? count(s) : -1);
+        got("EMPLOYEES' columns", b, "11");
+    } else
+        say("odbc32: no HR.EMPLOYEES to read");
+    SQLFreeHandle(SQL_HANDLE_STMT, s);
+    check("disconnect", good(SQLDisconnect(d)));
+    SQLFreeHandle(SQL_HANDLE_DBC, d);
+    SQLFreeHandle(SQL_HANDLE_ENV, e);
+    snprintf(b, sizeof b, "odbc32 login done: %d failure(s) in %d checks", failures, checks);
+    say(b);
+    return failures;
+}
+
 static int pick(void)
 {
     SQLHENV e;
@@ -587,6 +788,8 @@ int main(int argc, char **argv)
         return list();
     if (argc > 2 && !_stricmp(argv[1], "connect"))
         return connect_to(argc, argv);
+    if (argc > 3 && !_stricmp(argv[1], "login"))
+        return login(argv[2], argv[3]);
     if (argc > 1 && !_stricmp(argv[1], "manage"))
         return !SQLManageDataSources(GetDesktopWindow());
     installer();
