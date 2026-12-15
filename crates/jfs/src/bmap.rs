@@ -438,6 +438,28 @@ impl<D: BlockDevice> Volume<D> {
         Ok(())
     }
 
+    /// Count free blocks again from the dmaps (the volume's and each
+    /// allocation group's), as the control page keeps them.
+    pub(crate) fn bmap_recount(&mut self) -> Result<()> {
+        let mut agfree = vec![0u64; MAXAG];
+        let mut total = 0u64;
+        for d in 0..self.ndmaps() {
+            let p = self.bmap_read_page(dmap_page(d))?;
+            let n = rd32(&p, dm::NFREE) as u64;
+            total += n;
+            let ag = ((d << L2BPERDMAP) >> self.bmap.agl2size) as usize;
+            if ag < MAXAG {
+                agfree[ag] += n;
+            }
+        }
+        if total != self.bmap.nfree || agfree != self.bmap.agfree {
+            self.bmap.nfree = total;
+            self.bmap.agfree = agfree;
+            self.bmap.dirty = true;
+        }
+        Ok(())
+    }
+
     /// Is block `b` allocated? (for checks)
     pub(crate) fn block_used(&mut self, b: u64) -> Result<bool> {
         let p = self.bmap_read_page(dmap_page(b >> L2BPERDMAP))?;

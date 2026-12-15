@@ -453,8 +453,18 @@ fn crashed(log_size: u64, many: bool, wrap: bool) -> Crashed {
 }
 
 /// Build the crashed image, mount it, compare with the expected tree.
+/// The primary and secondary aggregate inode tables of an image.
+fn aits(img: &[u8]) -> (Vec<u8>, Vec<u8>) {
+    let sb = &img[SUPER1_OFF as usize..SUPER1_OFF as usize + 4096];
+    let (w0, w1) = (rd32(sb, sb::AIT2), rd32(sb, sb::AIT2 + 4));
+    let at = ((((w0 >> 24) as u64) << 32 | w1 as u64) << rd16(sb, sb::L2BSIZE)) as usize;
+    let p = AITBL_OFF as usize;
+    (img[p..p + 32 * DISIZE].to_vec(), img[at..at + 32 * DISIZE].to_vec())
+}
+
 fn crash_and_replay(log_size: u64, many: bool, wrap: bool) {
     let (c, expect, deleted) = crashed(log_size, many, wrap);
+    let (_, ait2) = aits(&c);
     let mut v = Volume::mount(Mem(RefCell::new(c))).unwrap();
     let rp = v.replayed().expect("replayed").clone();
     std::println!("{rp:?}");
@@ -472,7 +482,19 @@ fn crash_and_replay(log_size: u64, many: bool, wrap: bool) {
     // Writable, and clean after another mount.
     let mut e = v.create_file("AFTER.TXT", 0, NOW).unwrap();
     v.write(&mut e, 0, b"after", NOW).unwrap();
-    let mut v = Volume::mount(v.unmount().unwrap()).unwrap();
+    // The secondary aggregate inode table: the same aggregate inodes,
+    // the aggregate inode map's own copy kept.
+    let m = v.unmount().unwrap();
+    let (p, s) = aits(&m.0.borrow());
+    let at = |t: &[u8], ino: usize| t[ino * DISIZE..(ino + 1) * DISIZE].to_vec();
+    assert_eq!(at(&s, AGGREGATE_I as usize), at(&ait2, AGGREGATE_I as usize));
+    for ino in [BMAP_I, LOG_I, BADBLOCK_I, FILESYSTEM_I] {
+        let (mut a, mut b) = (at(&p, ino as usize), at(&s, ino as usize));
+        a[di::IXPXD..di::IXPXD + 8].fill(0);
+        b[di::IXPXD..di::IXPXD + 8].fill(0);
+        assert!(a == b, "secondary aggregate inode {ino}");
+    }
+    let mut v = Volume::mount(m).unwrap();
     assert!(v.replayed().is_none() && !v.is_readonly());
     ok(&mut v);
 }
@@ -496,4 +518,38 @@ fn make_crashed_image() {
     let path = std::env::var("JFS_IMAGE").unwrap();
     std::fs::write(&path, c).unwrap();
     std::fs::write(format!("{path}.txt"), expect.join("\n")).unwrap();
+}
+
+/// Replay a volume another system left with its log in use, check it and
+/// copy its tree out:
+/// JFS_IN=img JFS_OUT=dir cargo test -p jfs replay_foreign -- --ignored --nocapture
+#[test]
+#[ignore]
+fn replay_foreign() {
+    let data = std::fs::read(std::env::var("JFS_IN").unwrap()).unwrap();
+    let mut v = Volume::mount(Mem(RefCell::new(data))).unwrap();
+    std::println!("replayed {:?} readonly {}", v.replayed(), v.is_readonly());
+    let r = v.check().unwrap();
+    std::println!("check: {} files {} dirs, problems {:#?}", r.files, r.dirs, r.problems);
+    let out = std::path::PathBuf::from(std::env::var("JFS_OUT").unwrap());
+    let mut stack = vec![(out.clone(), v.root_entry().unwrap())];
+    while let Some((dir, d)) = stack.pop() {
+        std::fs::create_dir_all(&dir).unwrap();
+        for e in v.read_dir(&d).unwrap() {
+            let p = dir.join(&e.name);
+            for ea in v.read_eas(&e).unwrap() {
+                std::println!("EA {:?} {} = {} bytes", p.strip_prefix(&out).unwrap(), String::from_utf8_lossy(&ea.name), ea.value.len());
+            }
+            if e.is_dir() {
+                stack.push((p, e));
+            } else {
+                let mut b = vec![0u8; e.size as usize];
+                v.read(&e, 0, &mut b).unwrap();
+                std::fs::write(&p, b).unwrap();
+            }
+        }
+    }
+    if let Ok(img) = std::env::var("JFS_IMG_OUT") {
+        std::fs::write(img, v.unmount().unwrap().0.into_inner()).unwrap();
+    }
 }

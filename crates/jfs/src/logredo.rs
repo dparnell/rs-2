@@ -542,8 +542,9 @@ impl<D: BlockDevice> Volume<D> {
     pub(crate) fn redo_finish(&mut self, r: Redo) -> Result<Replay> {
         self.readonly = false;
         self.imap_redo(&r.imap)?;
-        // Aggregate inodes into the secondary table too.
-        for ino in [AGGREGATE_I, BMAP_I, LOG_I, BADBLOCK_I, FILESYSTEM_I] {
+        // Aggregate inodes into the secondary table too, all but the
+        // aggregate inode map's, whose secondary copy maps a map of its own.
+        for ino in [BMAP_I, LOG_I, BADBLOCK_I, FILESYSTEM_I] {
             let i = self.read_ait(ino, false)?;
             self.write_ait(&i)?;
         }

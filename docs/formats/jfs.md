@@ -274,8 +274,25 @@ among overtaken older images, committed records before the sync point, an
 uncommitted transaction, freed pages reused for data and deleted files'
 roots; mounting must give the changed tree, consistent, with right free
 lists. `make_crashed_image` writes such a volume; rs2 in QEMU replays it at
-boot and CHKDSK finds it consistent. Logs written by IBM's JFS.IFS or
-Linux have not been replayed yet (no system running either was at hand).
+boot and CHKDSK finds it consistent.
+
+Logs written by Linux (7.3 kernel, Alpine 3.25 in QEMU) were replayed too:
+volumes made by the crate, by `mkfs.jfs -O` and by `mkfs.jfs`, mounted
+together, given a workload (creates, deletes, renames, xattrs, a 2000-entry
+directory thinned, fragmented and 1 MB files, round after round with whole
+directories removed) and the VM killed, twice in a row, with the 1 MB log
+wrapping. `replay_foreign` (JFS_IN, JFS_OUT, JFS_IMG_OUT) replays such an
+image and copies its tree out. Every replay came out consistent by the
+crate and by `jfs_fsck -n -f`, with the deletes and renames the log held
+applied and the changes it did not hold (never written before the kill)
+absent. jfs_fsck's own logredo fails on these logs (`doAfter: updatePage
+failed ... rc = 274`, on the records for aggregate inode 16), so its result
+is the volume without replay and cannot be compared; where it did replay
+(the crate's volume, first round), the trees matched file for file. What
+this found: the control page's free block counts must be recounted (Linux
+does not keep them current on disk), and the secondary aggregate inode
+map's inode must not be overwritten. Logs written by IBM's JFS.IFS have
+still not been replayed.
 
 Checked with jfs_fsck 1.1.15 (`-n`, read only, no messages) and the Linux
 6.18 kernel driver, in a Linux VM:

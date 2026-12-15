@@ -106,6 +106,9 @@ impl<D: BlockDevice> Volume<D> {
             self.mark_blocks(start, b - start, owned)?;
             done.map_blocks += b - start;
         }
+        // The control page's free counts, which another system may not
+        // have written.
+        self.bmap_recount()?;
         self.bmap_flush()?;
         // Inode fields.
         for &(ino, n) in &fx.nblocks {
