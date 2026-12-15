@@ -211,21 +211,71 @@ Formatting writes a sync point record in page 2 (numbered `pages − 3`) and
 numbers the following pages 0, 1, ... so the log's end is found as after a
 wrap.
 
+## Log records
+
+A record is its data followed by a 36-byte descriptor (`lrd`): transaction
+id (0), back chain (4), type (8), data length (10), aggregate (12), then
+by type: fileset (16), inode (20), page type (24), log2 line size (26),
+extent (28). Records run on from page to page over bytes 8..4088 of each
+page; a record's address is page × 4096 + the offset just past it. Types:
+COMMIT 0x8000, SYNCPT 0x4000 (at 16: the oldest address still needed, 0
+for the record itself), MOUNT 0x2000, REDOPAGE 0x0800, NOREDOPAGE 0x0080,
+NOREDOINOEXT 0x0040 (IAG at 20, extent index at 24), UPDATEMAP 0x0008,
+NOREDOFILE 0x0001. A REDOPAGE's data is vectors, each its bytes followed by
+offset and length in lines (two 16-bit words). Page types: inode 0x01
+(128-byte lines from the page; the record's inode is the inode map's,
+16), xtree 0x02 (16-byte lines), dtree 0x04 (32-byte lines), B+-tree root
+0x10 (lines from the root in the inode named by the record: offset 224 in
+the inode, or 128 for a directory index table's root, 0x800), EA 0x20,
+data 0x80 (directory index pages), new 0x100, extended 0x200.
+
 ## What rs2 does with the log
 
 rs2 writes metadata in place, synchronously at the end of each change, and
 writes no log records. It marks the superblock mounted (state 1) at the
 first change and clean again at DosShutdown (the kernel's
-`FileSystem::shutdown`) or `Volume::unmount`. On mount:
+`FileSystem::shutdown`) or `Volume::unmount`.
 
-- clean volumes, and volumes marked mounted whose log is clean (rs2's own,
-  after a power cut), are opened read/write;
-- volumes whose log is still in use (another system stopped without
-  shutting the log down) or that are marked dirty are opened read-only:
-  rs2 does not replay logs. Run CHKDSK on OS/2 (JFS autocheck) or jfs_fsck
-  on Linux first.
+A volume whose log is still in use (OS/2 or Linux stopped without shutting
+the log down) is replayed when it is mounted (`crates/jfs/src/logredo.rs`),
+as IBM's CHKDSK does (UJFS.DLL `jfs_logredo`, studied in Ghidra):
+
+- the end is the page with the highest sequence number (if no record ends
+  in it, the page before); records are read backwards from there until the
+  address the newest sync point names has been read, or a MOUNT record;
+- only transactions whose COMMIT was seen are applied; of each byte only
+  the newest image counts; NOREDOPAGE (a page freed; for a tree root, only
+  that root), NOREDOINOEXT (an inode extent freed), NOREDOFILE and an inode
+  image with no links keep older images of those pages and files away;
+- inode images decide the inode map (the newest image of each: links, and
+  the extent from `di_ixpxd`, which also puts an extent the IAG was not yet
+  written with back); xad flags (new, extended) are cleared;
+- directory pages and roots that were redone get their free lists rebuilt
+  from their entries;
+- then the inode map is rebuilt (working map from the persistent one, the
+  decisions, summaries, counts and lists), the aggregate inodes copied to
+  the secondary table, and CHKDSK's repair rebuilds the block map from
+  what the tree owns and sets counts right. The log superblock is marked
+  redone with the end found, the volume clean. UPDATEMAP records are not
+  needed for that and are not read.
+
+The kernel prints `jfs: log replayed (n records, m pages written)`; CHKDSK
+says so too. A log that cannot be replayed (unreadable, no sync point, a
+record of an unknown type) leaves the volume read-only, as does a volume
+marked dirty; CHKDSK /F then repairs it and marks the log redone.
 
 ## Verification
+
+Replay is checked by `crates/jfs/src/redo_tests.rs`: a volume changed by
+the crate, "crashed" with its old metadata and maps, its new file data and
+the changes as committed after-images in a log written as JFS's log
+manager writes it (records across pages, around the end of the ring),
+among overtaken older images, committed records before the sync point, an
+uncommitted transaction, freed pages reused for data and deleted files'
+roots; mounting must give the changed tree, consistent, with right free
+lists. `make_crashed_image` writes such a volume; rs2 in QEMU replays it at
+boot and CHKDSK finds it consistent. Logs written by IBM's JFS.IFS or
+Linux have not been replayed yet (no system running either was at hand).
 
 Checked with jfs_fsck 1.1.15 (`-n`, read only, no messages) and the Linux
 6.18 kernel driver, in a Linux VM:

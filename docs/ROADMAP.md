@@ -37,10 +37,9 @@ What is still to do. Everything already finished is in
 - several requests in flight per disk (the drivers still run one command
   at a time), interrupt coalescing, per-CPU queues, INTx for the other
   devices without MSI (done for the NICs: `msi::setup_intx`)
-- caching: giving cache memory back to programs, a name cache inside JFS,
-  the cost left in DosFindFirst, lazy writing for JFS in the order its log
-  needs
-- JFS log replay, LVM volumes spanning partitions
+- caching: giving cache memory back to programs, the cost left in
+  DosFindFirst, lazy writing for JFS in the order its log needs
+- LVM volumes spanning partitions
 
 ## Milestone 3: rs2 user space
 

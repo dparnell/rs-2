@@ -489,7 +489,8 @@ of a mount, cleared by DosShutdown after everything is out, and left alone if
 it was set at mount (CHKDSK /F clears it). FAT keeps the boot sector's flag
 the same way, on volumes that write lazily: bit 0 of byte 25h, where OS/2's
 kernel has it (FatDirtyBitToggle), byte 41h on FAT32. JFS mounts such a volume
-read-only.
+read-only. A JFS log another system left in use is replayed at mount
+(docs/formats/jfs.md).
 
 **Names.** kLIBC checks every component of every path, so installing 3,800
 files made 203,000 DosFindFirst calls, half of the time, and each took apart
@@ -499,7 +500,11 @@ where the name would be inserted. All DNODE writes go through `write_dnode`,
 which forgets what that DNODE decided, so nothing else has to know. The same
 install went from 62.8 to 40.3 seconds, and block requests from 5.0 million to
 410,000. `name_cache_stays_true` checks answers against the disk through random
-changes.
+changes. `jfs::Volume` keeps the same answers per directory (the inode and
+name, upper-cased on OS/2 volumes): every dtree write goes through
+`write_node`, which forgets that directory's names, and a new directory's
+root does the same, so an inode reused as another directory starts empty
+(`name_cache_stays_true`).
 
 Above the file systems, `fs::mount` wraps FAT, HPFS and JFS volumes in
 `namecache::CachedFs` (`crates/pathcache`), which answers `stat` for directories

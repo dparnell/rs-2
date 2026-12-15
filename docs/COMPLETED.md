@@ -330,10 +330,12 @@ What is already done, by milestone. What is still to do is in
 - done: JFS (read/write/format, `crates/jfs`, layout in
   [formats/jfs.md](formats/jfs.md)): OS/2 volumes (case-insensitive) and
   Linux ones (index tables), inline and extent EAs; MBR type 0x35, GPT and
-  `root=GUID` system volumes; checked with Linux jfs_fsck. No log replay:
-  volumes another system left with a busy log open read-only
+  `root=GUID` system volumes; checked with Linux jfs_fsck; logs another
+  system left in use replayed at mount (as IBM's logredo); a name cache
+  under the lookups
 - done: OS/2 LVM drive letter tables (volumes get their LVM letters), CHKDSK
-  /F for HPFS and JFS (no JFS log replay: the repair marks the log redone)
+  /F for HPFS and JFS (a JFS log mount could not replay: the repair marks
+  it redone)
 
 ## Milestone 3: rs2 user space
 
