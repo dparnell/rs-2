@@ -470,7 +470,14 @@ fn open(c: &Ctx, name: &str, size: u64, attrib: u32, flags: u32, omode: u32, eas
     if access > mode::READWRITE {
         return Err(err::INVALID_ACCESS);
     }
-    let new_eas = if eas.eaop != 0 { Some(eaop_changes(c, eas.eaop, eas.ptr16, eas.list16)?) } else { None };
+    // The EAs are read only when the file is created or replaced, before it
+    // is touched. A plain open ignores the EAOP: IBM's CMD.EXE (COPY) passes
+    // the still empty list it fills with DosQFileInfo level 4 afterwards.
+    let read_eas = || match eas.eaop {
+        0 => Ok(None),
+        a => eaop_changes(c, a, eas.ptr16, eas.list16).map(Some),
+    };
+    let mut new_eas = None;
     let (file, action) = match fsys.stat(&rel) {
         Ok(info) => {
             if info.is_dir() {
@@ -492,6 +499,7 @@ fn open(c: &Ctx, name: &str, size: u64, attrib: u32, flags: u32, omode: u32, eas
                     if crate::loader::image_in_use(&p.display()) {
                         return Err(err::SHARING_VIOLATION);
                     }
+                    new_eas = read_eas()?;
                     let f = fsys.open(&rel)?;
                     f.set_size(size)?;
                     f.set_info(&SetInfo { attr: Some(attrib | attr::ARCHIVED), ..Default::default() })?;
@@ -503,6 +511,7 @@ fn open(c: &Ctx, name: &str, size: u64, attrib: u32, flags: u32, omode: u32, eas
         Err(e) if e == err::FILE_NOT_FOUND => match flags & 0xf0 {
             0 => return Err(err::OPEN_FAILED),
             0x10 => {
+                new_eas = read_eas()?;
                 let f = fsys.create(&rel, attrib)?;
                 if size > 0 {
                     f.set_size(size)?;
@@ -515,7 +524,7 @@ fn open(c: &Ctx, name: &str, size: u64, attrib: u32, flags: u32, omode: u32, eas
     };
     // A created or replaced file gets the EAs passed (replacing any it
     // had); without a list a replaced file keeps its EAs.
-    if let Some(list) = new_eas.filter(|_| action != 1) {
+    if let Some(list) = new_eas {
         let r = ea::merge(Vec::new(), &list).and_then(|set| match file.write_eas(&set) {
             Err(e) if set.is_empty() && e == err::EAS_NOT_SUPPORTED => Ok(()),
             r => r,
