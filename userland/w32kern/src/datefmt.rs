@@ -484,12 +484,6 @@ pub extern "stdcall" fn EnumTimeFormatsW(f: usize, _lcid: u32, _flags: u32) -> i
     each(f, &TIMES, true)
 }
 
-/// ConvertDefaultLocale: the neutral and default ones are US English.
-#[unsafe(no_mangle)]
-pub extern "stdcall" fn ConvertDefaultLocale(lcid: u32) -> u32 {
-    if matches!(lcid, 0 | 0x400 | 0x800 | 0x9) { 0x409 } else { lcid }
-}
-
 /// SetThreadLocale: the one locale there is.
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn SetThreadLocale(lcid: u32) -> i32 {
