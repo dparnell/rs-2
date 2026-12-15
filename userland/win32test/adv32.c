@@ -293,7 +293,9 @@ static void ole(void)
     checkv("VariantChangeType overflow", hr == DISP_E_OVERFLOW, hr);
     v.vt = VT_BOOL;
     v.boolVal = VARIANT_TRUE;
-    check("VariantChangeType BOOL to BSTR", VariantChangeType(&v2, &v, 0, VT_BSTR) == S_OK && !wcscmp(v2.bstrVal, L"True"));
+    check("VariantChangeType BOOL to BSTR", VariantChangeType(&v2, &v, 0, VT_BSTR) == S_OK && !wcscmp(v2.bstrVal, L"-1"));
+    check("VariantChangeType BOOL to BSTR, VARIANT_ALPHABOOL", VariantChangeType(&v2, &v, VARIANT_ALPHABOOL, VT_BSTR) == S_OK
+        && !wcscmp(v2.bstrVal, L"True"));
     VariantClear(&v2);
     /* OLEAUT32 2.20's types: VT_I1, VT_UI2, VT_UI4 and VT_DECIMAL. */
     {
@@ -439,11 +441,11 @@ static void stubs(void)
         check("LogonUserA fails", !LogonUserA("user", ".", "x", LOGON32_LOGON_INTERACTIVE, LOGON32_PROVIDER_DEFAULT, &tok)
             && GetLastError() == ERROR_LOGON_FAILURE && tok == NULL);
     }
-    /* An OLE32 function W32OLE lacks: E_NOTIMPL. */
+    /* No moniker to bind. */
     {
         void *obj = NULL;
         hr = BindMoniker(NULL, 0, &IID_IUnknown, &obj);
-        checkv("BindMoniker: E_NOTIMPL", hr == E_NOTIMPL, hr);
+        checkv("BindMoniker of NULL: E_INVALIDARG", hr == E_INVALIDARG, hr);
     }
     /* Monikers: a bind context, the running object table, a file moniker
      * that binds to the object registered under its name. */
