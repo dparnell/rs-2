@@ -1402,6 +1402,7 @@ pub extern "stdcall" fn TextOutA(h: u32, x: i32, y: i32, s: u32, n: i32) -> i32 
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn TextOutW(h: u32, x: i32, y: i32, s: u32, n: i32) -> i32 {
+    if crate::tracing() { trace(format_args!("W32 TextOutW {h:#x} {x},{y} {:?}", alloc::string::String::from_utf8_lossy(&text_arg(s, n.max(0), true)))); }
     text_out(h, x, y, &text_arg(s, n.max(0), true))
 }
 
@@ -2391,7 +2392,7 @@ pub extern "stdcall" fn ExcludeClipRect(h: u32, l: i32, t: i32, r: i32, b: i32) 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn SelectClipRgn(h: u32, r: u32) -> i32 {
     if crate::tracing() {
-        trace(format_args!("W32 SelectClipRgn {h:#x} {r:#x}"));
+        trace(format_args!("W32 SelectClipRgn {h:#x} {r:#x} {:?}", region::rects(h16(r))));
     }
     crate::emf::select_clip_rgn(h16(h), &if r == 0 { Vec::new() } else { region::rects(h16(r)).unwrap_or_default() }, 5);
     region::select_clip(h16(h), h16(r)) as i32
@@ -2529,6 +2530,9 @@ pub extern "stdcall" fn CombineRgn(d: u32, s1: u32, s2: u32, m: i32) -> i32 {
         let Some(r2) = region::region(h16(s2)) else { return 0 };
         region::combine(&r1, &r2, m as u16)
     };
+    if crate::tracing() {
+        trace(format_args!("W32 CombineRgn {d:#x} {s1:#x} {s2:#x} mode {m} -> {r:?}"));
+    }
     region::set(h16(d), r) as i32
 }
 
@@ -2606,6 +2610,9 @@ pub extern "stdcall" fn ExtCreateRegion(_x: u32, _size: u32, p: u32) -> u32 {
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn FillRgn(h: u32, r: u32, br: u32) -> i32 {
+    if crate::tracing() {
+        trace(format_args!("W32 FillRgn {h:#x} {:?} brush {br:#x}", region::rects(h16(r))));
+    }
     let hdc = h16(h);
     let Some(rs) = region::region(h16(r)) else { return 0 };
     drawing(hdc, hdc, || {
@@ -2624,6 +2631,9 @@ pub extern "stdcall" fn PaintRgn(h: u32, r: u32) -> i32 {
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn InvertRgn(h: u32, r: u32) -> i32 {
+    if crate::tracing() {
+        trace(format_args!("W32 InvertRgn {h:#x} {:?}", region::rects(h16(r))));
+    }
     let hdc = h16(h);
     let Some(rs) = region::region(h16(r)) else { return 0 };
     drawing(hdc, hdc, || {

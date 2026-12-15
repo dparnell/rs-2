@@ -1541,7 +1541,11 @@ pub extern "stdcall" fn WaitForInputIdle(_p: u32, _t: u32) -> u32 {
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn BeginPaint(h: u32, ps: u32) -> u32 {
-    wnd::begin_paint(hw(h), ps) as u32
+    let dc = wnd::begin_paint(hw(h), ps) as u32;
+    if crate::tracing() {
+        crate::pm::trace(format_args!("W32 BeginPaint {h:#x} -> {dc:#x} {:?}", if ps != 0 { read_rect(ps + 8) } else { None }));
+    }
+    dc
 }
 
 #[unsafe(no_mangle)]
@@ -1589,6 +1593,9 @@ pub extern "stdcall" fn WindowFromDC(hdc: u32) -> u32 {
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn InvalidateRect(h: u32, r: u32, _erase: i32) -> i32 {
+    if crate::tracing() {
+        crate::pm::trace(format_args!("W32 InvalidateRect {h:#x} {:?}", read_rect(r)));
+    }
     if h == 0 {
         for t in wnd::top_levels() {
             wnd::invalidate(t, None);
@@ -1601,6 +1608,9 @@ pub extern "stdcall" fn InvalidateRect(h: u32, r: u32, _erase: i32) -> i32 {
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn ValidateRect(h: u32, r: u32) -> i32 {
+    if crate::tracing() {
+        crate::pm::trace(format_args!("W32 ValidateRect {h:#x} {:?}", read_rect(r)));
+    }
     wnd::validate(hw(h), read_rect(r));
     1
 }
@@ -1611,6 +1621,9 @@ fn region_rects(r: u32) -> Option<Vec<[i32; 4]>> {
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn InvalidateRgn(h: u32, r: u32, _erase: i32) -> i32 {
+    if crate::tracing() {
+        crate::pm::trace(format_args!("W32 InvalidateRgn {h:#x} {:?}", region_rects(r)));
+    }
     match region_rects(r) {
         Some(rs) => rs.into_iter().for_each(|q| wnd::invalidate(hw(h), Some(q))),
         None => wnd::invalidate(hw(h), None),
@@ -1644,6 +1657,9 @@ pub extern "stdcall" fn GetUpdateRect(h: u32, r: u32, _erase: i32) -> i32 {
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn GetUpdateRgn(h: u32, r: u32, _erase: i32) -> i32 {
     let u = wnd::update_rect(hw(h));
+    if crate::tracing() {
+        crate::pm::trace(format_args!("W32 GetUpdateRgn {h:#x} -> {u:?}"));
+    }
     crate::region::set(r as u16, u.map_or(Vec::new(), |q| alloc::vec![q])) as i32
 }
 
