@@ -10,9 +10,10 @@
 //! Volumes are written unless Windows left them dirty, unclean (its log
 //! in use) or hibernated: those stay read-only (ERROR_WRITE_PROTECT) and
 //! the reason is printed at mount. The first change marks the volume
-//! dirty; DosShutdown marks it clean. Compressed files and files whose
-//! attributes fill several MFT records are read but not changed
-//! (ERROR_ACCESS_DENIED).
+//! dirty; DosShutdown marks it clean. Compressed files are written
+//! compressed (LZNT1), and new files in a compressed directory are
+//! compressed. Files whose attributes fill several MFT records are read
+//! but not changed (ERROR_ACCESS_DENIED).
 
 use alloc::collections::BTreeMap;
 use alloc::sync::{Arc, Weak};

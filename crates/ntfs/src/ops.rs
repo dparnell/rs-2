@@ -175,9 +175,13 @@ impl<D: BlockDevice> Volume<D> {
         self.begin()?;
         let pref = self.file_ref(parent.mft)?;
         let psi = self.stream(parent.mft, atype::STANDARD_INFORMATION, &[])?.value.ok_or_else(|| corrupt!())?;
-        let fa = match attrs & 0x27 {
-            0 if !dir => 0x80,
-            a => a,
+        // In a compressed directory (a cluster of 4 KB or less), files
+        // are compressed and directories marked so, as on Windows.
+        let comp = psi.len() >= 36 && rd32(&psi, 32) & attr::COMPRESSED != 0 && self.csize as u64 <= write::MAX_COMPRESSED_CLUSTER;
+        let fa = match (attrs & 0x27, comp) {
+            (0, false) if !dir => 0x80,
+            (a, true) => a | attr::COMPRESSED,
+            (a, false) => a,
         };
         let mut si = vec![0u8; if psi.len() >= 72 { 72 } else { 48 }];
         for o in [0, 8, 16, 24] {
@@ -200,7 +204,11 @@ impl<D: BlockDevice> Volume<D> {
             if dir {
                 r.set(atype::INDEX_ROOT, &I30, Some(res_attr(atype::INDEX_ROOT, &I30, &self.empty_root(), false)))?;
             } else {
-                r.set(atype::DATA, &[], Some(res_attr(atype::DATA, &[], &[], false)))?;
+                let mut d = res_attr(atype::DATA, &[], &[], false);
+                if comp {
+                    wr16(&mut d, 12, aflag::COMPRESSED);
+                }
+                r.set(atype::DATA, &[], Some(d))?;
             }
             self.put(r)?;
             self.ix_insert(&mut ix, IEnt::file(n | (seq as u64) << 48, fnv.clone()))?;

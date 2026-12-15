@@ -172,9 +172,6 @@ fn create_write_truncate() {
     spw[100 * 4096..102 * 4096].copy_from_slice(&lines(1, 512));
     spw[50 * 4096 + 10..50 * 4096 + 21].copy_from_slice(b"in the hole");
     assert_eq!(read_all(&mut v, "sparse.bin"), spw);
-    // Compressed data is not changed.
-    let mut c = v.lookup("comp\\text.txt").unwrap();
-    assert_eq!(v.write(&mut c, 0, b"x").unwrap_err(), Error::Unsupported);
     check(&mut v);
     let mut v = remount(v);
     assert_eq!(read_all(&mut v, "new file.txt"), b"hello");
@@ -313,4 +310,104 @@ fn dirty_until_clean() {
     assert_eq!(w.create_file("y", 0, T).unwrap_err(), Error::ReadOnly);
     let mut v = remount(v);
     assert!(v.lookup("x").is_ok());
+}
+
+#[test]
+fn lznt1_round_trip() {
+    let mut seed = 12345u32;
+    let mut rnd = || {
+        seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
+        (seed >> 16) as u8
+    };
+    let text: Vec<u8> = b"compressible text line for the LZNT1 compressor test\n".iter().copied().cycle().take(65536).collect();
+    let noise: Vec<u8> = (0..65536).map(|_| rnd()).collect();
+    let mut mixed = text.clone();
+    mixed[20000..30000].copy_from_slice(&noise[..10000]);
+    let runs: Vec<u8> = (0..65536u32).map(|i| (i / 300) as u8).collect();
+    for (name, d) in [("text", &text), ("noise", &noise), ("mixed", &mixed), ("runs", &runs), ("zeros", &vec![0u8; 65536])] {
+        let c = lznt1::compress(d);
+        let mut out = vec![0xaau8; d.len()];
+        lznt1::decompress(&c, &mut out).unwrap();
+        assert!(out == *d, "{name}");
+        if name != "noise" {
+            assert!(c.len() < d.len() / 2, "{name}: {} bytes", c.len());
+        }
+    }
+}
+
+/// The compressed clusters of a file's data.
+fn stored(v: &mut Volume<Mem>, path: &str) -> u64 {
+    let e = v.lookup(path).unwrap();
+    let s = v.data(&e).unwrap();
+    assert!(s.is_compressed(), "{path} compressed");
+    s.runs.iter().filter(|r| r.lcn.is_some()).map(|r| r.len).sum()
+}
+
+#[test]
+fn compressed_writes() {
+    let mut v = mounted();
+    let mut model = read_all(&mut v, "comp\\text.txt");
+    let mut e = v.lookup("comp\\text.txt").unwrap();
+    // In the middle, across a unit boundary, and past the end with a gap.
+    for (off, d) in [(1000u64, &b"CHANGED"[..]), (65530, &b"across the unit boundary"[..]), (300_000, &b"after a gap"[..])] {
+        v.write(&mut e, off, d).unwrap();
+        let end = off as usize + d.len();
+        if model.len() < end {
+            model.resize(end, 0);
+        }
+        model[off as usize..end].copy_from_slice(d);
+        assert_eq!(read_all(&mut v, "comp\\text.txt"), model);
+    }
+    let before = stored(&mut v, "comp\\text.txt");
+    assert!(before * 4096 < model.len() as u64 / 2, "{before} clusters");
+    // Cut inside a unit, grow again: the cut part reads as zeros.
+    v.set_size(&mut e, 70_000).unwrap();
+    model.truncate(70_000);
+    assert_eq!(read_all(&mut v, "comp\\text.txt"), model);
+    v.set_size(&mut e, 200_000).unwrap();
+    model.resize(200_000, 0);
+    assert_eq!(read_all(&mut v, "comp\\text.txt"), model);
+    v.write(&mut e, 150_000, b"z").unwrap();
+    model[150_000] = b'z';
+    assert_eq!(read_all(&mut v, "comp\\text.txt"), model);
+    v.update_entry(&e, T).unwrap();
+    // New files in the compressed directory are compressed; in odd
+    // pieces, out of the record.
+    let text: Vec<u8> = (0..20000u32).flat_map(|i| format!("line {i} of a new compressed file\n").into_bytes()).collect();
+    let mut n = v.create_file("comp\\new.txt", 0, T).unwrap();
+    assert!(v.lookup("comp\\new.txt").unwrap().attr & attr::COMPRESSED != 0);
+    for (i, c) in text.chunks(5000).enumerate() {
+        v.write(&mut n, (i * 5000) as u64, c).unwrap();
+    }
+    v.update_entry(&n, T).unwrap();
+    assert_eq!(read_all(&mut v, "comp\\new.txt"), text);
+    assert!(stored(&mut v, "comp\\new.txt") * 4096 < text.len() as u64 / 2);
+    // Incompressible data is stored as it is, zeros not at all.
+    let mut seed = 7u32;
+    let noise: Vec<u8> = (0..100_000)
+        .map(|_| {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
+            (seed >> 16) as u8
+        })
+        .collect();
+    let mut z = v.create_file("comp\\noise.bin", 0, T).unwrap();
+    v.write(&mut z, 0, &noise).unwrap();
+    v.write(&mut z, 500_000, &[0u8; 70_000]).unwrap();
+    let mut nz = noise.clone();
+    nz.resize(570_000, 0);
+    assert_eq!(read_all(&mut v, "comp\\noise.bin"), nz);
+    // The first unit is all noise (16 clusters as they are); the second
+    // is noise then zeros (compressed); the one at 500000 is zeros.
+    let st = stored(&mut v, "comp\\noise.bin");
+    assert!(st > 16 && st < 32, "{st}");
+    v.mkdir("comp\\sub", T).unwrap();
+    assert!(v.lookup("comp\\sub").unwrap().attr & attr::COMPRESSED != 0);
+    v.delete("comp\\noise.bin").unwrap();
+    check(&mut v);
+    let mut v = remount(v);
+    assert_eq!(read_all(&mut v, "comp\\text.txt"), model);
+    assert_eq!(read_all(&mut v, "comp\\new.txt"), text);
+    check(&mut v);
+    v.mark_clean().unwrap();
+    keep(&v, "comp");
 }

@@ -84,3 +84,110 @@ fn chunk_decompress(src: &[u8], out: &mut [u8]) -> Result<usize> {
     }
     Ok(o)
 }
+
+/// Length bits of a back-reference made at chunk position `o` (> 0).
+fn len_bits(o: usize) -> u32 {
+    let mut lbits = 12u32;
+    let mut pos = o - 1;
+    while pos >= 0x10 {
+        lbits -= 1;
+        pos >>= 1;
+    }
+    lbits
+}
+
+/// Compress a compression unit: every 4096 bytes a chunk, compressed if
+/// that makes it smaller, else stored.
+pub fn compress(src: &[u8]) -> alloc::vec::Vec<u8> {
+    let mut out = alloc::vec::Vec::with_capacity(src.len() / 2);
+    for chunk in src.chunks(CHUNK) {
+        let c = chunk_compress(chunk);
+        match c {
+            Some(c) => {
+                out.extend_from_slice(&(0xb000 | (c.len() - 1) as u16).to_le_bytes());
+                out.extend_from_slice(&c);
+            }
+            None => {
+                out.extend_from_slice(&(0x3000 | (chunk.len() - 1) as u16).to_le_bytes());
+                out.extend_from_slice(chunk);
+            }
+        }
+    }
+    out
+}
+
+/// A chunk's compressed items, or None if they are no smaller.
+fn chunk_compress(src: &[u8]) -> Option<alloc::vec::Vec<u8>> {
+    const NONE: u16 = u16::MAX;
+    const DEPTH: usize = 48;
+    let n = src.len();
+    let hash = |i: usize| ((src[i] as usize) << 7 ^ (src[i + 1] as usize) << 3 ^ src[i + 2] as usize) & 0xfff;
+    let mut head = [NONE; 4096];
+    let mut prev = alloc::vec![NONE; n];
+    let insert = |i: usize, head: &mut [u16; 4096], prev: &mut [u16]| {
+        if i + 3 <= n {
+            let h = hash(i);
+            prev[i] = head[h];
+            head[h] = i as u16;
+        }
+    };
+    let mut out = alloc::vec::Vec::with_capacity(n);
+    let mut i = 0;
+    while i < n {
+        let fp = out.len();
+        out.push(0u8);
+        let mut flags = 0u8;
+        for bit in 0..8 {
+            if i >= n {
+                break;
+            }
+            let (mut best, mut boff) = (0usize, 0usize);
+            if i > 0 && i + 3 <= n {
+                let lbits = len_bits(i);
+                let max_off = 1usize << (16 - lbits);
+                let max_len = ((1usize << lbits) - 1 + 3).min(n - i);
+                let mut c = head[hash(i)];
+                for _ in 0..DEPTH {
+                    if c == NONE {
+                        break;
+                    }
+                    let j = c as usize;
+                    if i - j > max_off {
+                        break;
+                    }
+                    let mut l = 0;
+                    while l < max_len && src[j + l] == src[i + l] {
+                        l += 1;
+                    }
+                    if l > best {
+                        best = l;
+                        boff = i - j;
+                        if l == max_len {
+                            break;
+                        }
+                    }
+                    c = prev[j];
+                }
+            }
+            if best >= 3 {
+                let lbits = len_bits(i);
+                let t = ((boff - 1) << lbits | (best - 3)) as u16;
+                out.extend_from_slice(&t.to_le_bytes());
+                flags |= 1 << bit;
+                for k in i..i + best {
+                    insert(k, &mut head, &mut prev);
+                }
+                i += best;
+            } else {
+                out.push(src[i]);
+                insert(i, &mut head, &mut prev);
+                i += 1;
+            }
+        }
+        out[fp] = flags;
+        if out.len() >= n {
+            return None;
+        }
+    }
+    Some(out)
+}

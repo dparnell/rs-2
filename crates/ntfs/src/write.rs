@@ -20,6 +20,11 @@ const VOLUME_IS_DIRTY: u16 = 0x0001;
 /// put files above).
 const FIRST_FREE_RECORD: u64 = 64;
 
+/// Compression units of new compressed files: 16 clusters, as Windows
+/// makes them; only with clusters up to 4 KB, as on Windows.
+pub(crate) const COMPRESSION_UNIT: u8 = 4;
+pub(crate) const MAX_COMPRESSED_CLUSTER: u64 = 4096;
+
 /// MFT records added at a time when the MFT is full.
 const MFT_GROW_RECORDS: u64 = 64;
 
@@ -868,11 +873,9 @@ impl<D: BlockDevice> Volume<D> {
         if s.is_encrypted() {
             return Err(Error::Encrypted);
         }
-        if s.is_compressed() {
-            return Err(Error::Unsupported);
-        }
-        // Within what is written already: the record stays as it is.
-        if s.value.is_none() && end <= s.init && allocated(&s.runs, off / cs, (end - 1) / cs) {
+        // Within what is written already: the record stays as it is
+        // (not in compressed data, whose clusters hold units).
+        if s.value.is_none() && !s.is_compressed() && end <= s.init && allocated(&s.runs, off / cs, (end - 1) / cs) {
             self.write_runs(&s.runs, off, data)?;
             return Ok(data.len());
         }
@@ -887,6 +890,10 @@ impl<D: BlockDevice> Volume<D> {
             }
             nv[off as usize..end as usize].copy_from_slice(data);
             self.set_data_value(r, o, &a, &nv, e)?;
+            return Ok(data.len());
+        }
+        if a.flags & aflag::COMPRESSED != 0 {
+            self.write_compressed(r, &a, off, data, e)?;
             return Ok(data.len());
         }
         let mut runs = a.runs.clone();
@@ -930,6 +937,21 @@ impl<D: BlockDevice> Volume<D> {
             Err(Error::RecordFull) => {}
             Err(x) => return Err(x),
         }
+        if a.flags & aflag::COMPRESSED != 0 && cs <= MAX_COMPRESSED_CLUSTER {
+            let empty = Attr {
+                ty: atype::DATA,
+                name: Vec::new(),
+                flags: (a.flags | aflag::COMPRESSED) & !aflag::SPARSE,
+                value: None,
+                lowest_vcn: 0,
+                runs: Vec::new(),
+                cu: COMPRESSION_UNIT,
+                alloc: 0,
+                size: 0,
+                init: 0,
+            };
+            return self.write_compressed(r, &empty, 0, v, e);
+        }
         let clusters = (v.len() as u64).div_ceil(cs);
         let runs = self.resize_runs(&[], clusters)?;
         let mut d = v.to_vec();
@@ -946,6 +968,92 @@ impl<D: BlockDevice> Volume<D> {
         e.size = len;
         e.alloc = clusters * cs;
         Ok(())
+    }
+
+    /// Write to compressed data: each compression unit the write touches
+    /// (and any past the initialized size it skips over) is read, changed
+    /// and stored again: compressed (LZNT1) in fewer clusters than the
+    /// unit has, the rest sparse; as it is if that does not save a
+    /// cluster; not at all (sparse) if it is all zeros.
+    fn write_compressed(&mut self, mut r: Rec, a: &Attr, off: u64, data: &[u8], e: &mut Entry) -> Result<()> {
+        let cs = self.csize as u64;
+        if a.cu == 0 || a.cu > 8 {
+            return Err(Error::Unsupported);
+        }
+        let cuc = 1u64 << a.cu;
+        let cub = cuc * cs;
+        let end = off + data.len() as u64;
+        let o = r.find(atype::DATA, &[]).ok_or_else(|| corrupt!())?;
+        let old = Stream { size: u64::MAX, init: u64::MAX, flags: a.flags, cu: a.cu, value: None, runs: a.runs.clone() };
+        let mut runs = a.runs.clone();
+        let mut freed = Vec::new();
+        let mut fresh: Vec<Run> = Vec::new();
+        let done = (|| {
+            for u in off.min(a.init) / cub..=(end - 1) / cub {
+                let (v0, start) = (u * cuc, u * cub);
+                let stored = runs.iter().any(|x| x.lcn.is_some() && x.vcn < v0 + cuc && x.vcn + x.len > v0);
+                if !stored && (start >= end || start + cub <= off) {
+                    continue;
+                }
+                let mut buf = vec![0u8; cub as usize];
+                if stored {
+                    self.read_compressed(&old, start, &mut buf)?;
+                }
+                for (i, b) in buf.iter_mut().enumerate() {
+                    let p = start + i as u64;
+                    if p >= off && p < end {
+                        *b = data[(p - off) as usize];
+                    } else if p >= a.init {
+                        *b = 0;
+                    }
+                }
+                for x in runs.iter().filter(|x| x.vcn < v0 + cuc && x.vcn + x.len > v0) {
+                    if let Some(l) = x.lcn {
+                        let (s0, s1) = (x.vcn.max(v0), (x.vcn + x.len).min(v0 + cuc));
+                        freed.push(Run { vcn: s0, lcn: Some(l + s0 - x.vcn), len: s1 - s0 });
+                    }
+                }
+                splice(&mut runs, Run { vcn: v0, lcn: None, len: cuc });
+                if buf.iter().all(|&b| b == 0) {
+                    continue;
+                }
+                let c = lznt1::compress(&buf);
+                let k = (c.len() as u64).div_ceil(cs);
+                let mut d = if k < cuc { c } else { buf };
+                let k = k.min(cuc);
+                d.resize((k * cs) as usize, 0);
+                let hint = runs.iter().filter(|x| x.vcn < v0).rev().find_map(|x| x.lcn.map(|l| l + x.len)).unwrap_or(self.wr.next_lcn);
+                let mut vcn = v0;
+                for (l, n) in self.alloc_clusters(k, hint)? {
+                    let run = Run { vcn, lcn: Some(l), len: n };
+                    splice(&mut runs, run);
+                    fresh.push(run);
+                    vcn += n;
+                }
+                self.write_runs(&runs, start, &d)?;
+            }
+            fill_gaps(&mut runs);
+            runs = merge_runs(&runs);
+            let size = a.size.max(end);
+            let init = a.init.max(end);
+            let alloc = run_end(&runs) * cs;
+            let flags = (a.flags | aflag::COMPRESSED) & !aflag::SPARSE;
+            r.set_at(Some(o), Some(nonres_attr(atype::DATA, &[], flags, a.cu, &runs, cs, alloc, size, init)))?;
+            Ok((size, alloc))
+        })();
+        match done {
+            Ok((size, alloc)) => {
+                self.put(r)?;
+                self.free_runs(&freed)?;
+                e.size = size;
+                e.alloc = alloc;
+                Ok(())
+            }
+            Err(x) => {
+                self.free_runs(&fresh)?;
+                Err(x)
+            }
+        }
     }
 
     /// Allocate the clusters under bytes `off..end` of a stream that are
@@ -1023,9 +1131,6 @@ impl<D: BlockDevice> Volume<D> {
         if a.flags & aflag::ENCRYPTED != 0 {
             return Err(Error::Encrypted);
         }
-        if a.flags & aflag::COMPRESSED != 0 {
-            return Err(Error::Unsupported);
-        }
         if let Some(v) = &a.value {
             let mut nv = v.clone();
             nv.resize(size as usize, 0);
@@ -1035,7 +1140,23 @@ impl<D: BlockDevice> Volume<D> {
             return Ok(());
         }
         let clusters = size.div_ceil(cs);
-        let runs = if size < a.size || a.flags & aflag::SPARSE == 0 {
+        let runs = if a.flags & aflag::COMPRESSED != 0 {
+            // Whole compression units; what is past the end of the last
+            // one reads as zeros (past the initialized size).
+            if a.cu == 0 {
+                return Err(Error::Unsupported);
+            }
+            let cuc = 1u64 << a.cu;
+            let clusters = size.div_ceil(cuc * cs) * cuc;
+            let mut runs = a.runs.clone();
+            let have = run_end(&runs);
+            if clusters <= have {
+                self.resize_runs(&runs, clusters)?
+            } else {
+                runs.push(Run { vcn: have, lcn: None, len: clusters - have });
+                runs
+            }
+        } else if size < a.size || a.flags & aflag::SPARSE == 0 {
             self.resize_runs(&a.runs, clusters)?
         } else {
             let mut runs = a.runs.clone();
@@ -1053,6 +1174,21 @@ impl<D: BlockDevice> Volume<D> {
         e.alloc = alloc;
         Ok(())
     }
+}
+
+/// Sparse runs where a runlist skips clusters.
+fn fill_gaps(runs: &mut Vec<Run>) {
+    runs.sort_by_key(|r| r.vcn);
+    let mut out = Vec::new();
+    let mut v = 0;
+    for r in runs.iter() {
+        if r.vcn > v {
+            out.push(Run { vcn: v, lcn: None, len: r.vcn - v });
+        }
+        out.push(*r);
+        v = r.vcn + r.len;
+    }
+    *runs = out;
 }
 
 /// Are clusters `first..=last` all allocated?
