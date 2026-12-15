@@ -85,6 +85,7 @@ impl<D: BlockDevice> Volume<D> {
 
     /// An empty directory root.
     pub(crate) fn dt_init_root(&mut self, i: &mut Inode, parent: u32) {
+        self.names_forget(i.ino);
         let r = di::ROOT;
         i.b[r..r + DTROOTMAXSLOT * DTSLOTSIZE].fill(0);
         i.b[r + 16] = bt::DXD_INDEX | bt::ROOT | bt::LEAF;
@@ -267,6 +268,7 @@ impl<D: BlockDevice> Volume<D> {
 
     /// Write a node (the root into the inode, which the caller writes).
     fn write_node(&mut self, dir: &mut Inode, n: &Node) -> Result<()> {
+        self.names_forget(dir.ino);
         let heads = if n.is_root() {
             let mut r = dir.b[di::ROOT..di::ROOT + DTROOTMAXSLOT * DTSLOTSIZE].to_vec();
             let h = self.pack(n, &mut r);

@@ -622,3 +622,77 @@ fn repair_sets_maps_counts_and_log_right() {
     v.read(&r, 0, &mut b).unwrap();
     assert_eq!(b, pattern(9000, 5));
 }
+
+/// Every change, and what the name cache answers against the disk.
+#[test]
+fn name_cache_stays_true() {
+    for indexed in [false, true] {
+        let mut v = if indexed { fresh_indexed(16) } else { fresh(16) };
+        let mut seed = 12345u32;
+        let mut rnd = move |n: u32| {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            (seed >> 8) % n
+        };
+        v.mkdir("D0", NOW).unwrap();
+        v.mkdir("D1", NOW).unwrap();
+        v.mkdir("D1\\SUB", NOW).unwrap();
+        let dirs = ["", "D0\\", "D1\\", "D1\\SUB\\", "D2\\", "D2\\SUB\\"];
+        let name = |d: u32, n: u32| format!("{}File-With-A-Long-Name-{n}.txt", dirs[d as usize]);
+        let same = |a: &Result<Entry>, b: &Result<Entry>| match (a, b) {
+            (Ok(x), Ok(y)) => {
+                (x.name.as_str(), x.size, x.ino, x.parent, x.attr, x.modified) == (y.name.as_str(), y.size, y.ino, y.parent, y.attr, y.modified)
+            }
+            (Err(x), Err(y)) => x == y,
+            _ => false,
+        };
+        for step in 0..4000 {
+            let (d, n) = (rnd(6), rnd(300));
+            let p = name(d, n);
+            match rnd(8) {
+                0..=2 => {
+                    let _ = v.create_file(&p, 0, NOW + step);
+                }
+                3 => {
+                    let _ = v.delete(&p);
+                }
+                4 => {
+                    let _ = v.rename(&p, &name(rnd(6), rnd(300)));
+                }
+                5 => {
+                    // A change of case only.
+                    let _ = v.rename(&p, &p.to_ascii_uppercase());
+                }
+                6 => {
+                    // A whole directory goes elsewhere and comes back.
+                    let _ = if v.lookup("D1").is_ok() { v.rename("D1", "D2") } else { v.rename("D2", "D1") };
+                }
+                _ => {
+                    // A directory goes, and its inode comes back as another.
+                    let _ = v.mkdir("D0\\TMP", NOW);
+                    let _ = v.create_file("D0\\TMP\\A", 0, NOW);
+                    let _ = v.lookup("D0\\TMP\\B");
+                    let _ = v.delete("D0\\TMP\\A");
+                    let _ = v.rmdir("D0\\TMP");
+                    assert!(v.lookup("D0\\TMP\\A").is_err());
+                    let _ = v.mkdir("D0\\TMP2", NOW);
+                    assert!(v.lookup("D0\\TMP2\\A").is_err());
+                    let _ = v.rmdir("D0\\TMP2");
+                }
+            }
+            // Asked twice, so the cache has an answer to give.
+            let probes: Vec<_> = (0..6).map(|_| name(rnd(6), rnd(300))).chain([p.clone(), p.to_ascii_lowercase()]).collect();
+            let cached: Vec<_> = probes
+                .iter()
+                .map(|q| {
+                    let _ = v.lookup(q);
+                    v.lookup(q)
+                })
+                .collect();
+            v.names.clear();
+            for (q, c) in probes.iter().zip(&cached) {
+                assert!(same(c, &v.lookup(q)), "step {step}: {q}");
+            }
+        }
+        ok(&mut v);
+    }
+}

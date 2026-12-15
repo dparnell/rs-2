@@ -155,6 +155,13 @@ struct CBlock {
 /// Clean blocks kept after a flush.
 const CACHE_KEEP: usize = 4096;
 
+/// Names the name cache keeps before it starts again.
+const NAMES_KEPT: usize = 8192;
+
+/// A name cache key: the directory's inode and the name (upper-cased on
+/// case-insensitive volumes).
+type NameKey = (u32, Vec<u16>);
+
 pub struct Volume<D: BlockDevice> {
     pub dev: D,
     /// Device sector size.
@@ -171,6 +178,8 @@ pub struct Volume<D: BlockDevice> {
     /// Directories keep index tables (Linux).
     pub(crate) dir_index: bool,
     cache: BTreeMap<u64, CBlock>,
+    /// Lookups answered: the stored name and inode, or not there.
+    names: BTreeMap<NameKey, Option<(Vec<u16>, u32)>>,
     pub(crate) bmap: bmap::Bmap,
     pub(crate) imap: imap::Imap,
     /// The fileset inode map's inode (FILESYSTEM_I).
@@ -234,6 +243,7 @@ impl<D: BlockDevice> Volume<D> {
             ci: flags & flag::OS2 != 0,
             dir_index: flags & flag::DIR_INDEX != 0,
             cache: BTreeMap::new(),
+            names: BTreeMap::new(),
             bmap: bmap::Bmap::default(),
             imap: imap::Imap::default(),
             fsi: Inode::empty(),
@@ -560,14 +570,37 @@ impl<D: BlockDevice> Volume<D> {
             return Err(Error::NotADirectory);
         }
         let Ok(u) = self.encode(name) else { return Ok(None) };
-        let d = self.read_inode(dir.ino)?;
-        match self.dt_lookup(&d, &u)? {
+        match self.dt_find(dir.ino, &u)? {
             Some((stored, ino)) => {
                 let i = self.read_inode(ino)?;
                 let n = self.cp.decode(&stored);
                 Ok(Some(self.entry_of(&i, n, dir.ino)))
             }
             None => Ok(None),
+        }
+    }
+
+    /// `name` in directory `dir` (its stored name and inode), through
+    /// the name cache.
+    pub(crate) fn dt_find(&mut self, dir: u32, name: &[u16]) -> Result<Option<(Vec<u16>, u32)>> {
+        let key = (dir, if self.ci { name::to_upper(name) } else { name.to_vec() });
+        if let Some(hit) = self.names.get(&key) {
+            return Ok(hit.clone());
+        }
+        let d = self.read_inode(dir)?;
+        let r = self.dt_lookup(&d, name)?;
+        if self.names.len() >= NAMES_KEPT {
+            self.names.clear();
+        }
+        self.names.insert(key, r.clone());
+        Ok(r)
+    }
+
+    /// Forget the names cached for directory `dir` (its tree changes).
+    pub(crate) fn names_forget(&mut self, dir: u32) {
+        let keys: Vec<NameKey> = self.names.range((dir, Vec::new())..(dir + 1, Vec::new())).map(|(k, _)| k.clone()).collect();
+        for k in keys {
+            self.names.remove(&k);
         }
     }
 
@@ -647,10 +680,10 @@ impl<D: BlockDevice> Volume<D> {
     }
 
     fn create_in(&mut self, parent: &Entry, n: &[u16], a: u8, dir: bool, now: u32) -> Result<Entry> {
-        let mut pd = self.read_inode(parent.ino)?;
-        if self.dt_lookup(&pd, n)?.is_some() {
+        if self.dt_find(parent.ino, n)?.is_some() {
             return Err(Error::Exists);
         }
+        let mut pd = self.read_inode(parent.ino)?;
         let ino = self.ialloc(parent.ino, dir)?;
         let mut i = self.new_inode(ino, dir, a, parent.ino, now)?;
         if let Err(e) = self.dt_insert(&mut pd, n, ino) {
@@ -720,8 +753,7 @@ impl<D: BlockDevice> Volume<D> {
             return Err(Error::AccessDenied);
         }
         let (np, nn) = self.parent(to)?;
-        let npd = self.read_inode(np.ino)?;
-        if let Some((_, ino)) = self.dt_lookup(&npd, &nn)? {
+        if let Some((_, ino)) = self.dt_find(np.ino, &nn)? {
             if ino != e.ino {
                 return Err(Error::Exists);
             }
