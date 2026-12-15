@@ -56,6 +56,12 @@ const STC2: u16 = 0x441;
 const STC3: u16 = 0x442;
 const STC4: u16 = 0x443;
 const STC5: u16 = 0x444;
+/// The chosen printer's type, status, comment and place in a Print
+/// dialog of Windows 95's layout (PRNSETUP.DLG).
+const STC11: u16 = 0x44a;
+const STC12: u16 = 0x44b;
+const STC13: u16 = 0x44c;
+const STC14: u16 = 0x44d;
 const LST1: u16 = 0x460;
 const LST2: u16 = 0x461;
 const CMB1: u16 = 0x470;
@@ -2262,6 +2268,17 @@ fn printer_label(p: &crate::print::Printer) -> Vec<u8> {
     s
 }
 
+/// What a Print dialog of Windows 95's layout says of the printer chosen
+/// in its list (cmb4).
+fn printer_details(h: u16) {
+    let Some(p) = print(h) else { return };
+    let x = p.printers[p.sel].clone();
+    set_text(h, STC12, if x.default { b"Default printer; Ready" } else { b"Ready" });
+    set_text(h, STC11, &crate::print::device_name(&x));
+    set_text(h, STC14, &crate::print::port_name(&x));
+    set_text(h, STC13, b"");
+}
+
 fn print_init(h: u16) {
     let Some(st) = state(h).map(|s| s.st) else { return };
     let fl = rd32(st, PD_FLAGS);
@@ -2295,7 +2312,18 @@ fn print_init(h: u16) {
         return;
     }
     let copies = p.copies;
-    set_text(h, STC1, &label);
+    let list = get_item(h, CMB4);
+    if list != 0 {
+        // A program's own template in Windows 95's layout: the printers
+        // are a list in the dialog itself.
+        for x in &p.printers {
+            send_str(list, CB_ADDSTRING, 0, &crate::print::device_name(x));
+        }
+        send(list, CB_SETCURSEL, p.sel as u32, 0);
+        printer_details(h);
+    } else {
+        set_text(h, STC1, &label);
+    }
     let q = get_item(h, CMB1);
     send_str(q, CB_ADDSTRING, 0, b"300 dpi");
     send(q, CB_SETCURSEL, 0, 0);
@@ -2308,8 +2336,13 @@ fn print_init(h: u16) {
             enable(h, id, false);
         }
     } else {
-        set_text(h, EDT1, alloc::format!("{}", rd16(st, PD_FROMPAGE)).as_bytes());
-        set_text(h, EDT2, alloc::format!("{}", rd16(st, PD_TOPAGE)).as_bytes());
+        // (0xFFFF: no page yet.)
+        for (id, at) in [(EDT1, PD_FROMPAGE), (EDT2, PD_TOPAGE)] {
+            match rd16(st, at) {
+                0xffff => set_text(h, id, b""),
+                n => set_text(h, id, alloc::format!("{n}").as_bytes()),
+            };
+        }
     }
     check(h, if fl & PD_SELECTION != 0 { RAD2 } else if fl & PD_PAGENUMS != 0 { RAD3 } else { RAD1 }, true);
     check(h, CHX1, fl & PD_PRINTTOFILE != 0);
@@ -2416,6 +2449,27 @@ fn print_msg(h: u16, m: u16, wp: u32, _lp: u32) -> u32 {
                 check(h, RAD2, o == 2);
                 let k = PAPERS.iter().position(|x| x.1 == pa).unwrap_or(0);
                 send(get_item(h, CMB2), CB_SETCURSEL, k as u32, 0);
+            }
+            1
+        }
+        PSH2 if !setup => {
+            // Properties: the driver's job properties.
+            let Some(p) = print(h) else { return 1 };
+            let pr = p.printers[p.sel].clone();
+            if let Some((o, pa)) = crate::print::job_properties(&pr, p.orient, p.paper)
+                && let Some(p) = print(h)
+            {
+                (p.orient, p.paper) = (o, pa);
+            }
+            1
+        }
+        CMB4 if !setup && code == CBN_SELCHANGE => {
+            let i = send(get_item(h, CMB4), CB_GETCURSEL, 0, 0) as usize;
+            let Some(p) = print(h) else { return 1 };
+            if i < p.printers.len() && i != p.sel {
+                p.sel = i;
+                (p.orient, p.paper) = crate::print::defaults(&p.printers[i]);
+                printer_details(h);
             }
             1
         }

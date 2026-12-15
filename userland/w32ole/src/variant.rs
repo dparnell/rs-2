@@ -778,11 +778,9 @@ pub unsafe fn var_from(src: Variant, vt: u16, out: *mut u8, size: usize) -> u32 
     let r = unsafe { change_type(&mut d, &src, VARIANT_ALPHABOOL, vt) };
     if r == S_OK {
         if vt == VT_DECIMAL {
-            // A DECIMAL is the whole variant, its first word reserved.
-            unsafe {
-                core::ptr::copy_nonoverlapping(&d as *const Variant as *const u8, out, 16);
-                *(out as *mut u16) = 0;
-            }
+            // A DECIMAL is the whole variant, its first word reserved and
+            // left alone: Jet has the type in it already.
+            unsafe { core::ptr::copy_nonoverlapping((&d as *const Variant as *const u8).add(2), out.add(2), 14) };
         } else {
             // The value moves to `out` (a BSTR with it: not cleared here).
             unsafe { core::ptr::copy_nonoverlapping(&d.val as *const u64 as *const u8, out, size) };

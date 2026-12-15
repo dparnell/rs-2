@@ -313,6 +313,13 @@ static void ole(void)
             && VarUI4FromR8(2.5, &ul) == S_OK && ul == 2);
         check("VarDecFromStr, VarR8FromDec", VarDecFromStr(L"-12.75", 0, 0, &d) == S_OK && d.sign == DECIMAL_NEG
             && d.scale == 2 && d.Lo32 == 1275 && VarR8FromDec(&d, &r) == S_OK && r == -12.75);
+        /* Into a variant that is VT_DECIMAL already (as Jet does). */
+        {
+            VARIANT w;
+            V_VT(&w) = VT_DECIMAL;
+            check("VarDecFromStr leaves the reserved word", VarDecFromStr(L"1", 0x409, LOCALE_NOUSEROVERRIDE, &V_DECIMAL(&w)) == S_OK
+                && V_VT(&w) == VT_DECIMAL && V_DECIMAL(&w).Lo64 == 1);
+        }
         check("VarBstrFromDec", VarBstrFromDec(&d, 0, 0, &b) == S_OK && b && !wcscmp(b, L"-12.75"));
         SysFreeString(b);
         v.decVal = d; /* the whole VARIANT: its type goes in after */

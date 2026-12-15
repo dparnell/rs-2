@@ -924,8 +924,8 @@ unsafe fn put_dec(r: Result<(i128, u8), u32>, out: *mut u8) -> u32 {
     match r.and_then(|d| dec(Some(d))) {
         Ok(v) => {
             unsafe {
-                core::ptr::copy_nonoverlapping(&v as *const Variant as *const u8, out, 16);
-                (out as *mut u16).write_unaligned(0);
+                // (The reserved first word is left alone.)
+                core::ptr::copy_nonoverlapping((&v as *const Variant as *const u8).add(2), out.add(2), 14);
             }
             S_OK
         }

@@ -1647,7 +1647,7 @@ extern "C" fn frame_proc(pmh: u32, msg: u32, mp1: u32, mp2: u32) -> u32 {
                     let mut cr = RectL { l: r.l + l, b: r.t - l - cap, r: r.r - l, t: r.t - l };
                     WinFillRect(hps, &cr, gdi::rgb(bg));
                     cr.b += 1;
-                    let t = crate::kern::to_pm(&window_text(h));
+                    let t = crate::kern::to_pm(&caption_text(h));
                     WinDrawText(hps, t.len() as i32, t.as_ptr(), &mut cr, gdi::rgb(fg), 0, 0x0100 | 0x0400);
                 }
                 let both = wnd(h).is_some_and(|w| w.vsb.as_ref().is_some_and(|b| b.shown) && w.hsb.as_ref().is_some_and(|b| b.shown));
@@ -2301,6 +2301,18 @@ pub fn window_text(h: u16) -> Vec<u8> {
         return crate::kern::from_pm_str(&b[..n.max(0) as usize]);
     }
     w.text.clone()
+}
+
+/// A window's title as its caption shows it: what the window answers
+/// WM_GETTEXT with, as on NT (the table boxes of Access' query designer
+/// keep their own titles).
+fn caption_text(h: u16) -> Vec<u8> {
+    if !wnd(h).is_some_and(|w| w.created) {
+        return window_text(h);
+    }
+    let mut b = [0u8; 256];
+    let n = deliver(h, W_GETTEXT, 256, b.as_mut_ptr() as u32, false) as usize;
+    b[..n.min(255)].to_vec()
 }
 
 /// Set a window's text without telling the window.
