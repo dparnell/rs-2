@@ -529,9 +529,15 @@ static void stubs(void)
     h = LoadLibraryA("COMCTL32.DLL");
     check("LoadLibraryA(COMCTL32)", h != NULL && GetProcAddress(h, "ImageList_Create") != NULL);
     check("GetProcAddress(COMCTL32) of a stub", GetProcAddress(h, "FlatSB_GetScrollPos") != NULL);
-    /* A program that loads ODBC32 itself checks for ODBC (the BDE): rs2
-     * has none, so it is not there, its stubs are for imports only. */
-    check("LoadLibraryA(ODBC32) fails", LoadLibraryA("ODBC32.DLL") == NULL && GetLastError() == ERROR_MOD_NOT_FOUND);
+    /* ODBC's driver manager (ODBC32.EXE tests it): its handles, not its
+     * stubs (the BDE asks for it this way and goes on to call it). */
+    h = LoadLibraryA("ODBC32.DLL");
+    {
+        short (WINAPI *alloc)(void **) = h ? (void *)GetProcAddress(h, "SQLAllocEnv") : NULL;
+        short (WINAPI *release)(void *) = h ? (void *)GetProcAddress(h, "SQLFreeEnv") : NULL;
+        void *env = NULL;
+        check("LoadLibraryA(ODBC32) is the driver manager", alloc && release && alloc(&env) == 0 && env && release(env) == 0);
+    }
 }
 
 /* Byte-range locks (LockFile, LockFileEx): another handle's lock keeps

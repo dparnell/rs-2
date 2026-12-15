@@ -403,7 +403,8 @@ pub fn config_dsn(hwnd: u32, req: u16, driver: Option<W>, attrs: Vec<W>) -> i32 
     da.push(0);
     la.extend_from_slice(&[0, 0]);
     let (d, l) = if wide { (dw.as_ptr() as u32, lw.as_ptr() as u32) } else { (da.as_ptr() as u32, la.as_ptr() as u32) };
-    let args = [hwnd, (req as u32 - 1) % 3 + 1, d, if attrs.is_empty() { 0 } else { l }];
+    // Never NULL: Oracle's SQORAS32 reads the list without looking.
+    let args = [hwnd, (req as u32 - 1) % 3 + 1, d, l];
     let r = unsafe { odbcp_call(p, args.as_ptr(), 4) };
     set_mode(was);
     unsafe { FreeLibrary(h) };

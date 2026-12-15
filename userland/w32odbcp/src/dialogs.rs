@@ -172,6 +172,13 @@ pub unsafe extern "stdcall" fn Rs2OdbcDlgProc(h: u32, m: u32, wp: u32, lp: u32) 
         }
         REMOVE | CONFIGURE => {
             if let Some((name, drv, sys)) = sel.and_then(|i| d.dsns.get(i)).cloned() {
+                if id == REMOVE {
+                    let t = w(&alloc::format!("Remove the data source {}?", show(&name)));
+                    // MB_YESNO | MB_ICONQUESTION; IDYES
+                    if unsafe { MessageBoxW(h, z(&t).as_ptr(), z(&w("ODBC Data Sources")).as_ptr(), 0x24) } != 6 {
+                        return 1;
+                    }
+                }
                 let mut a = w("DSN=");
                 a.extend_from_slice(&name);
                 let req = if id == CONFIGURE { 2 } else { 3 } + if sys { 3 } else { 0 };
