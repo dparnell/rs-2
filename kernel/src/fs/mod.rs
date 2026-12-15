@@ -856,6 +856,8 @@ fn compact_pe(f: &dyn FsFile, h: &[u8]) -> Option<Arc<[u8]>> {
     if h.get(pe..pe + 4)? != b"PE\0\0" {
         return None;
     }
+    // IMAGE_FILE_DLL
+    let is_dll = u16_at(pe + 22)? & 0x2000 != 0;
     let nsec = u16_at(pe + 6)? as usize;
     let opt = pe + 24;
     let table = opt + u16_at(pe + 20)? as usize;
@@ -877,7 +879,9 @@ fn compact_pe(f: &dyn FsFile, h: &[u8]) -> Option<Arc<[u8]>> {
         let s = table + 40 * i;
         let (raw, at) = (u32_at(s + 16)?, u32_at(s + 20)?);
         let (va, vsize) = (u32_at(s + 12)?, u32_at(s + 8)?);
-        let holds_dir = dirs.iter().any(|&d| d >= va && d - va < vsize.max(raw));
+        // A DLL's stay too: only a program's are read when it is placed
+        // (ORAGENERIC11.DLL's 9 MB of code was zeros).
+        let holds_dir = is_dll || dirs.iter().any(|&d| d >= va && d - va < vsize.max(raw));
         let (new_raw, new_at) = if raw == 0 || at == 0 || (raw > HUGE_SECTION && !holds_dir) {
             (0u32, 0u32)
         } else {

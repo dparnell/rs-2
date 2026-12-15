@@ -1039,6 +1039,8 @@ pub const WIN32_MODULES: &[(&str, &str)] = &[
     ("SETUPAPI", "W32CAB"),
     ("VERSION", "W32KERN"),
     ("PSAPI", "W32KERN"),
+    // The time functions only (mmtime.rs); the rest are stubs.
+    ("WINMM", "W32KERN"),
     // LZ32's expansion of COMPRESS's files (userland/w32kern/src/lz.rs).
     ("LZ32", "W32KERN"),
     // The printers (userland/w32user/src/spool.rs).
@@ -1052,7 +1054,6 @@ pub const WIN32_MODULES: &[(&str, &str)] = &[
     ("OLEDLG", STUB_DLL),
     ("NDDEAPI", STUB_DLL),
     ("IMAGEHLP", STUB_DLL),
-    ("WINMM", STUB_DLL),
     ("MSACM32", STUB_DLL),
     ("MPR", STUB_DLL),
     ("IMM32", STUB_DLL),

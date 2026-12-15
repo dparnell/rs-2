@@ -589,3 +589,55 @@ core::arch::global_asm!(
     "mov eax, ecx",
     "ret 8",
 );
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn _strlwr_l(s: *mut u8, _loc: u32) -> *mut u8 {
+    unsafe { crate::string::_strlwr(s) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn _strupr_l(s: *mut u8, _loc: u32) -> *mut u8 {
+    unsafe { crate::string::_strupr(s) }
+}
+
+// std::_Lockit::_Lockit() and ~_Lockit (MSVCP60): the library's lock for
+// the object's life, recursive. W32KERN's critical section, made at the
+// first use.
+unsafe extern "stdcall" {
+    #[link_name = "W32KERN.InitializeCriticalSection"]
+    fn InitializeCriticalSection(cs: *mut u32);
+    #[link_name = "W32KERN.EnterCriticalSection"]
+    fn EnterCriticalSection(cs: *mut u32);
+    #[link_name = "W32KERN.LeaveCriticalSection"]
+    fn LeaveCriticalSection(cs: *mut u32);
+}
+
+struct Section(core::cell::UnsafeCell<[u32; 6]>);
+unsafe impl Sync for Section {}
+static LOCKIT: Section = Section(core::cell::UnsafeCell::new([0; 6]));
+static LOCKIT_STATE: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+#[unsafe(no_mangle)]
+extern "C" fn rs2_lockit_enter() {
+    use core::sync::atomic::Ordering::{AcqRel, Acquire, Release};
+    if LOCKIT_STATE.load(Acquire) != 2 {
+        if LOCKIT_STATE.compare_exchange(0, 1, AcqRel, Acquire).is_ok() {
+            unsafe { InitializeCriticalSection(LOCKIT.0.get() as *mut u32) };
+            LOCKIT_STATE.store(2, Release);
+        }
+        while LOCKIT_STATE.load(Acquire) != 2 {
+            unsafe { os2::DosSleep(1) };
+        }
+    }
+    unsafe { EnterCriticalSection(LOCKIT.0.get() as *mut u32) };
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn rs2_lockit_leave() {
+    unsafe { LeaveCriticalSection(LOCKIT.0.get() as *mut u32) };
+}
+
+core::arch::global_asm!(
+    ".globl rs2_lockit_new", "rs2_lockit_new:", "push ecx", "call rs2_lockit_enter", "pop eax", "ret",
+    ".globl rs2_lockit_del", "rs2_lockit_del:", "jmp rs2_lockit_leave",
+);

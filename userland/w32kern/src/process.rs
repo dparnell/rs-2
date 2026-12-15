@@ -713,7 +713,7 @@ pub(crate) fn win32_module(name: &[u8]) -> Option<&'static [u8]> {
         return Some(b"W32CRT");
     }
     match &b[..] {
-        b"KERNEL32" | b"VERSION" | b"PSAPI" | b"LZ32" => Some(b"W32KERN"),
+        b"KERNEL32" | b"VERSION" | b"PSAPI" | b"LZ32" | b"WINMM" => Some(b"W32KERN"),
         b"ADVAPI32" => Some(b"W32ADV"),
         // 32AUTOLE: the copy of Microsoft's OLEAUT32 that ACME setups
         // (Office 95/97) carry and load by that name to register type
@@ -1142,7 +1142,8 @@ pub unsafe extern "stdcall" fn GetProcAddress(h: u32, name: *const u8) -> u32 {
         }
         // PSAPI is W32KERN too: its functions not there are stubs.
         if is_module(hmte, b"W32KERN\0") {
-            return stub_named(b"PSAPI", name);
+            let p = stub_named(b"WINMM", name);
+            return if p != 0 { p } else { stub_named(b"PSAPI", name) };
         }
         if is_module(hmte, b"W32SOCK\0") {
             let p = stub_named(b"WS2_32", name);
