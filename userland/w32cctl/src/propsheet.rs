@@ -313,6 +313,10 @@ struct Sheet {
     wiz_buttons: u32,
     header_title: Vec<u16>,
     header_sub: Vec<u16>,
+    /// The caller's PROPSHEETHEADER, read until the sheet is made.
+    psh: u32,
+    wide: bool,
+    start: usize,
 }
 
 fn sheet(h: u32) -> Option<&'static mut Sheet> {
@@ -588,21 +592,30 @@ fn create_page(sh: &mut Sheet, i: usize) -> u32 {
     if let Some(s) = sh.pages.get_mut(i) {
         s.hwnd = h;
     }
-    place_page(sh, i);
     h
 }
 
-/// Put page `i` in its place (a Wizard 97 page with a header below it).
+/// Put page `i` in its place (a Wizard 97 page with a header below it),
+/// above the tab control and as large as that is now: a program that
+/// resizes it activates each page to have the pages follow (Oracle's
+/// ODBC setup, whose sheet is a part of its dialog).
 fn place_page(sh: &Sheet, i: usize) {
     let Some(s) = sh.pages.get(i) else { return };
     let mut r = sh.area;
+    if sh.tab != 0 {
+        unsafe {
+            GetWindowRect(sh.tab, &mut r);
+            MapWindowPoints(0, sh.hwnd, &mut r as *mut Rect as *mut _, 2);
+            SendMessageW(sh.tab, TCM_ADJUSTRECT, 0, &mut r as *mut Rect as u32);
+        }
+    }
     if sh.wizard97() && sh.flags & PSH_HEADER != 0 && sh.page(i).is_some_and(|p| p.flags() & PSP_HIDEHEADER == 0) {
         r.t += sh.header;
     }
     if sh.wizard97() && sh.page(i).is_some_and(|p| p.flags() & PSP_HIDEHEADER != 0) {
         r = Rect::new(0, 0, sh.area.r + sh.area.l, sh.area.b);
     }
-    unsafe { SetWindowPos(s.hwnd, 0, r.l, r.t, r.w(), r.h(), SWP_NOZORDER | SWP_NOACTIVATE) };
+    unsafe { SetWindowPos(s.hwnd, 0, r.l, r.t, r.w(), r.h(), SWP_NOACTIVATE) };
 }
 
 /// Show page `i` (PSN_SETACTIVE first; a wizard page that answers -1 is
@@ -646,6 +659,7 @@ fn activate(sh: &mut Sheet, mut i: usize, dir: i32) -> bool {
     let old = sh.cur_hwnd();
     sh.cur = Some(i);
     let h = sh.pages[i].hwnd;
+    place_page(sh, i);
     unsafe {
         ShowWindow(h, SW_SHOW);
         if old != 0 && old != h {
@@ -899,6 +913,8 @@ fn layout(sh: &mut Sheet) {
         x -= bw;
         button(sh, IDD_BACK, "< &Back", x, by, bw, bh, true);
     } else {
+        // Windows' property sheets have narrower margins than its wizards.
+        let (m, my) = dlu(sh.hwnd, 4, 4);
         let tc = wz("SysTabControl32");
         let e = wz("");
         sh.tab = unsafe { CreateWindowExW(0, tc.as_ptr(), e.as_ptr(), WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_CLIPSIBLINGS, m, my, pw + 8, ph + 30, sh.hwnd, IDD_TAB, sh.hinst, 0) };
@@ -992,6 +1008,9 @@ fn paint_header(sh: &Sheet) {
 pub extern "stdcall" fn Rs2CctlSheetProc(h: u32, m: u32, w: u32, l: u32) -> u32 {
     if m == WM_INITDIALOG {
         unsafe { SetPropW(h, PROP.as_ptr(), l) };
+        if let Some(sh) = sheet(h) {
+            init_sheet(sh, h);
+        }
         return 0;
     }
     let Some(sh) = sheet(h) else { return 0 };
@@ -1209,6 +1228,55 @@ fn frame_template(wizard: bool) -> Vec<u32> {
     out
 }
 
+/// The sheet's and the wizard's frames as COMCTL32's dialogs (Windows'
+/// IDs): MFC reads their font for the pages of its property sheets, and
+/// makes pages of no sensible size without them.
+const IDD_PROPSHEET: u32 = 1006;
+const IDD_WIZARD: u32 = 1020;
+
+/// The DLL's resources for its module image (W32KERN's facade.rs): type,
+/// ID, data and length of each, then zeros.
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn Rs2W32Resources() -> *const [u32; 4] {
+    const DIALOG: u32 = 5;
+    let mut list = Vec::new();
+    for (id, wizard) in [(IDD_PROPSHEET, false), (IDD_WIZARD, true)] {
+        let t = frame_template(wizard).leak();
+        list.push([DIALOG, id, t.as_ptr() as u32, size_of_val(t) as u32]);
+    }
+    list.push([0; 4]);
+    list.leak().as_ptr()
+}
+
+/// The sheet's PSCB_ callback, if it has one.
+fn sheet_callback(sh: &Sheet, h: u32, msg: u32, lp: u32) {
+    let cb = if sh.flags & PSH_USECALLBACK != 0 { rd32(sh.psh, 36) } else { 0 };
+    if cb != 0 {
+        let f: extern "stdcall" fn(u32, u32, u32) -> i32 = unsafe { core::mem::transmute(cb as usize) };
+        f(h, msg, lp);
+    }
+}
+
+/// The sheet's WM_INITDIALOG: its controls and its first page. All of it
+/// here, as on Windows: MFC's property sheets take the buttons off a
+/// sheet that is a child window once this message is answered, and make
+/// it as much smaller.
+fn init_sheet(sh: &mut Sheet, h: u32) {
+    sh.hwnd = h;
+    sh.font = unsafe { SendMessageW(h, WM_GETFONT, 0, 0) };
+    let cap = rd32(sh.psh, 20);
+    sh.caption = res_text(sh.hinst, cap, sh.wide);
+    if !sh.wizard() || !sh.caption.is_empty() {
+        set_title(sh, sh.flags, cap, sh.wide);
+    }
+    layout(sh);
+    sheet_callback(sh, h, PSCB_INITIALIZED, 0);
+    let first = sh.start.min(sh.pages.len().saturating_sub(1));
+    if !activate(sh, first, 1) && !sh.pages.is_empty() && !sh.ended {
+        activate(sh, 0, 1);
+    }
+}
+
 fn property_sheet(psh: u32, wide: bool) -> i32 {
     if psh == 0 {
         return -1;
@@ -1235,6 +1303,9 @@ fn property_sheet(psh: u32, wide: bool) -> i32 {
         wiz_buttons: 0,
         header_title: Vec::new(),
         header_sub: Vec::new(),
+        psh,
+        wide,
+        start: 0,
     });
     let mut pp = rd32(psh, 32);
     for _ in 0..n.min(100) {
@@ -1251,7 +1322,7 @@ fn property_sheet(psh: u32, wide: bool) -> i32 {
             sh.pages.push(Slot { hp, hwnd: 0 });
         }
     }
-    let start = if flags & PSH_USEPSTARTPAGE != 0 {
+    sh.start = if flags & PSH_USEPSTARTPAGE != 0 {
         let name = rd32(psh, 28);
         let t = res_text(hinst, name, wide);
         sh.pages.iter().position(|s| page_ref(s.hp).is_some_and(|p| page_title(p) == t)).unwrap_or(0)
@@ -1259,11 +1330,7 @@ fn property_sheet(psh: u32, wide: bool) -> i32 {
         rd32(psh, 28) as usize
     };
     let mut tmpl = frame_template(sh.wizard());
-    let cb = if flags & PSH_USECALLBACK != 0 { rd32(psh, 36) } else { 0 };
-    if cb != 0 {
-        let f: extern "stdcall" fn(u32, u32, u32) -> i32 = unsafe { core::mem::transmute(cb as usize) };
-        f(0, PSCB_PRECREATE, tmpl.as_mut_ptr() as u32);
-    }
+    sheet_callback(&sh, 0, PSCB_PRECREATE, tmpl.as_mut_ptr() as u32);
     let proc_ = __w32t_Rs2CctlSheetProc as usize as u32;
     let shp = &mut *sh as *mut Sheet as u32;
     let h = unsafe { CreateDialogIndirectParamW(hinst, tmpl.as_ptr() as *const u8, parent, proc_, shp) };
@@ -1272,21 +1339,6 @@ fn property_sheet(psh: u32, wide: bool) -> i32 {
             free_page(s.hp);
         }
         return -1;
-    }
-    sh.hwnd = h;
-    sh.font = unsafe { SendMessageW(h, WM_GETFONT, 0, 0) };
-    sh.caption = res_text(hinst, rd32(psh, 20), wide);
-    if !sh.wizard() || !sh.caption.is_empty() {
-        set_title(&sh, flags, rd32(psh, 20), wide);
-    }
-    layout(&mut sh);
-    if cb != 0 {
-        let f: extern "stdcall" fn(u32, u32, u32) -> i32 = unsafe { core::mem::transmute(cb as usize) };
-        f(h, PSCB_INITIALIZED, 0);
-    }
-    let first = start.min(sh.pages.len().saturating_sub(1));
-    if !activate(&mut sh, first, 1) && !sh.pages.is_empty() && !sh.ended {
-        activate(&mut sh, 0, 1);
     }
     unsafe { ShowWindow(h, SW_SHOW) };
     unsafe { SetForegroundWindow(h) };

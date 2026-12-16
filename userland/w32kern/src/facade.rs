@@ -8,6 +8,10 @@
 //! the MS-DOS and PE headers and an export directory (names sorted, as
 //! the linker leaves them) whose RVAs lead to the DLL's functions. The
 //! functions lie outside the image; RVAs are added modulo 2^32.
+//!
+//! A DLL with resources programs look for exports Rs2W32Resources, and
+//! its image gets a resource directory: MFC takes the font of its
+//! property pages from COMCTL32's dialogs (Oracle's ODBC setup).
 
 use alloc::vec::Vec;
 
@@ -76,6 +80,81 @@ fn exports(hmte: u32, prefix: &[u8]) -> Vec<(Vec<u8>, u32, u32)> {
     out
 }
 
+/// A resource of Rs2W32Resources' list (which ends with one of type 0):
+/// its type, ID and data. Sorted by type, then ID.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Res {
+    ty: u32,
+    id: u32,
+    data: *const u8,
+    len: u32,
+}
+
+/// DLL `hmte`'s resources as a PE resource section for address `rva` of
+/// its image; empty if it has none.
+fn resources(hmte: u32, rva: u32) -> Vec<u8> {
+    const SUBDIR: u32 = 0x8000_0000;
+    let mut pfn = 0;
+    if unsafe { os2::DosQueryProcAddr(hmte, 0, b"Rs2W32Resources\0".as_ptr(), &mut pfn) } != 0 || pfn == 0 {
+        return Vec::new();
+    }
+    let f: extern "stdcall" fn() -> *const Res = unsafe { core::mem::transmute(pfn as usize) };
+    let mut p = f();
+    let mut list: Vec<Res> = Vec::new();
+    while !p.is_null() && unsafe { (*p).ty } != 0 {
+        list.push(unsafe { *p });
+        p = unsafe { p.add(1) };
+    }
+    // Directories of (ID, offset) entries: the types, each type's IDs,
+    // each ID's one language; then the data's entries, then the data.
+    fn dir(b: &mut Vec<u8>, n: usize) {
+        b.extend_from_slice(&[0; 14]);
+        b.extend_from_slice(&(n as u16).to_le_bytes());
+    }
+    let types: Vec<&[Res]> = list.chunk_by(|a, b| a.ty == b.ty).collect();
+    let ids_at = 16 + 8 * types.len();
+    let langs_at = ids_at + 16 * types.len() + 8 * list.len();
+    let entries_at = langs_at + 24 * list.len();
+    let data_at = entries_at + 16 * list.len();
+    let mut b = Vec::new();
+    let put = |b: &mut Vec<u8>, v: u32| b.extend_from_slice(&v.to_le_bytes());
+    dir(&mut b, types.len());
+    let mut at = ids_at;
+    for t in &types {
+        put(&mut b, t[0].ty);
+        put(&mut b, at as u32 | SUBDIR);
+        at += 16 + 8 * t.len();
+    }
+    let mut i = 0;
+    for t in &types {
+        dir(&mut b, t.len());
+        for r in t.iter() {
+            put(&mut b, r.id);
+            put(&mut b, (langs_at + 24 * i) as u32 | SUBDIR);
+            i += 1;
+        }
+    }
+    for i in 0..list.len() {
+        dir(&mut b, 1);
+        put(&mut b, 0x409);
+        put(&mut b, (entries_at + 16 * i) as u32);
+    }
+    let mut at = data_at;
+    for r in &list {
+        put(&mut b, rva + at as u32);
+        put(&mut b, r.len);
+        put(&mut b, 0);
+        put(&mut b, 0);
+        at += (r.len as usize).next_multiple_of(4);
+    }
+    for r in &list {
+        b.extend_from_slice(unsafe { core::slice::from_raw_parts(r.data, r.len as usize) });
+        b.resize(b.len().next_multiple_of(4), 0);
+    }
+    b
+}
+
 fn build(hmte: u32, stub: u32, name: &[u8]) -> Option<u32> {
     const EXPORTS: usize = 0x200;
     let mut prefix = Vec::new();
@@ -93,7 +172,9 @@ fn build(hmte: u32, stub: u32, name: &[u8]) -> Option<u32> {
     let ords = names + ex.len() * 4;
     let dll = ords + ex.len() * 2;
     let total = dll + name.len() + 5 + ex.iter().map(|e| e.0.len() + 1).sum::<usize>();
-    let size = (total + 0xfff) & !0xfff;
+    let res_at = total.next_multiple_of(4);
+    let res = if stub == 0 { resources(hmte, res_at as u32) } else { Vec::new() };
+    let size = (res_at + res.len() + 0xfff) & !0xfff;
     let mut mem: *mut u8 = core::ptr::null_mut();
     // PAG_READ | PAG_WRITE | PAG_COMMIT: private, zeroed.
     if unsafe { os2::DosAllocMem(&mut mem, size as u32, 0x13) } != 0 {
@@ -128,6 +209,11 @@ fn build(hmte: u32, stub: u32, name: &[u8]) -> Option<u32> {
     w32(b, o + 92, 16);
     w32(b, o + 96, EXPORTS as u32);
     w32(b, o + 100, (total - EXPORTS) as u32);
+    if !res.is_empty() {
+        w32(b, o + 112, res_at as u32);
+        w32(b, o + 116, res.len() as u32);
+        b[res_at..res_at + res.len()].copy_from_slice(&res);
+    }
     // IMAGE_EXPORT_DIRECTORY.
     w32(b, EXPORTS + 12, dll as u32);
     w32(b, EXPORTS + 16, lo);

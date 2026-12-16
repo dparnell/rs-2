@@ -1747,9 +1747,6 @@ pub fn to_client(h: u16, x: i32, y: i32) -> (i32, i32) {
     (pt.x, ch - 1 - pt.y)
 }
 
-/// The window a mouse message goes to: `h`, or the first parent of it
-/// that does not answer WM_NCHITTEST with HTTRANSPARENT (-1); `lp` in
-/// that window's client coordinates.
 /// The first visible, enabled sibling below a child window in the Z order
 /// at a screen point.
 fn sibling_below(h: u16, sx: i32, sy: i32) -> Option<u16> {
@@ -1799,6 +1796,37 @@ fn top_level_below(h: u16, sx: i32, sy: i32) -> Option<u16> {
     None
 }
 
+/// The innermost visible, enabled child of `h` at a screen point (the
+/// topmost at each level), else `h`.
+fn deepest_at(h: u16, sx: i32, sy: i32) -> u16 {
+    let mut h = h;
+    for _ in 0..64 {
+        // A child shows only in its parent's client area.
+        let (x, y) = to_client(h, sx, sy);
+        let (cx, cy) = client_size(h);
+        if x < 0 || y < 0 || x >= cx || y >= cy {
+            return h;
+        }
+        let mut s = get_window(h, 5); // GW_CHILD
+        while s != 0 {
+            let ok = wnd(s).is_some_and(|w| w.style & (WS_DISABLED | WS_VISIBLE) == WS_VISIBLE);
+            let r = window_screen_rect(s);
+            if ok && sx >= r[0] && sx < r[2] && sy >= r[1] && sy < r[3] {
+                break;
+            }
+            s = get_window(s, 2);
+        }
+        if s == 0 {
+            return h;
+        }
+        h = s;
+    }
+    h
+}
+
+/// The window a mouse message goes to: `h`, or the first window under it
+/// or parent of it that does not answer WM_NCHITTEST with HTTRANSPARENT
+/// (-1); `lp` in that window's client coordinates.
 fn hit_target(h: u16, lp: u32) -> (u16, u32) {
     let (sx, sy) = to_screen(h, lp as i16 as i32, (lp >> 16) as i16 as i32);
     let mut t = enabled_ancestor(h).unwrap_or(h);
@@ -1810,7 +1838,7 @@ fn hit_target(h: u16, lp: u32) -> (u16, u32) {
         // HTTRANSPARENT: the window under it there, a sibling lower in
         // the Z order (BWCC's group panels lie over the controls they
         // hold: Resource Workshop's list boxes), else its parent.
-        if let Some(b) = sibling_below(t, sx, sy).or_else(|| top_level_below(t, sx, sy)) {
+        if let Some(b) = sibling_below(t, sx, sy).map(|b| deepest_at(b, sx, sy)).or_else(|| top_level_below(t, sx, sy)) {
             t = b;
             continue;
         }
