@@ -443,12 +443,26 @@ struct Handler {
     /// The advise holder, the data advise holder, the view's sink.
     advise: u32,
     data_advise: u32,
+    /// The data advise holder's connections, each also one on the running
+    /// server.
+    taps: Vec<Tap>,
     view: (u32, u32, u32),
     /// The storage is a new object's (InitNew).
     fresh: bool,
     /// SetHostNames' names.
     names: [Vec<u16>; 2],
     server: Server,
+}
+
+/// A client's connection to the data's changes: the holder's number, what
+/// it asked for, its sink (the holder's reference) and the number of the
+/// connection on the server (0: not running, or it refused).
+struct Tap {
+    conn: u32,
+    format: Format,
+    advf: u32,
+    sink: u32,
+    there: u32,
 }
 
 /// The running object in its server (zeros: it isn't running): its
@@ -478,6 +492,7 @@ fn new(clsid: Guid, outer: u32) -> u32 {
         dirty: false,
         advise: 0,
         data_advise: 0,
+        taps: Vec::new(),
         view: (0, 0, 0),
         fresh: false,
         names: [Vec::new(), Vec::new()],
@@ -566,7 +581,30 @@ impl Handler {
         for k in 0..self.pres.len() {
             self.watch(k);
         }
+        for k in 0..self.taps.len() {
+            self.tap(k);
+        }
         S_OK
+    }
+
+    /// Connect a client's sink to the running server itself: the server
+    /// says when its data changes, whatever the format, and gives the data
+    /// along if asked. (Word caches no picture here: it takes a new one
+    /// when this tells it.)
+    fn tap(&mut self, k: usize) {
+        let data = self.server.data;
+        if data == 0 {
+            return;
+        }
+        let Tap { format, advf, sink, .. } = self.taps[k];
+        let mut conn = 0u32;
+        let r = unsafe { call_method(data, 9, &[format.as_ptr() as u32, advf, sink, &mut conn as *mut u32 as u32]) };
+        if crate::tracing() {
+            crate::trace(format_args!("default handler: the client's DAdvise format {} {advf:#x}: {r:#x}", format[0]));
+        }
+        if let Some(t) = self.taps.get_mut(k).filter(|_| r == S_OK) {
+            t.there = conn;
+        }
     }
 
     /// Have the server tell when a picture's data changes.
@@ -629,10 +667,6 @@ impl Handler {
                 unsafe { call_method(sink, 4, &[f[2], u32::MAX]) }; // OnViewChange
             }
         }
-        if self.data_advise != 0 {
-            let me = &self.faces[4] as *const Face as u32;
-            unsafe { call_method(self.data_advise, 6, &[me, 0, 0]) }; // SendOnDataChange
-        }
     }
 
     /// The server's object is let go (its references and our sink).
@@ -644,6 +678,7 @@ impl Handler {
         if s.ole == 0 {
             return;
         }
+        self.taps.iter_mut().for_each(|t| t.there = 0);
         unsafe {
             (*(s.sink as *mut Sink)).obj = core::ptr::null_mut();
             for p in [s.data, s.persist, s.ole, s.sink] {
@@ -730,8 +765,7 @@ extern "stdcall" fn s_release(this: *mut Sink) -> u32 {
 
 extern "stdcall" fn s_data(this: &Sink, f: *const Format, m: *const u32) -> u32 {
     if !f.is_null() {
-        let mut f = unsafe { f.read_unaligned() };
-        f[0] &= 0xffff;
+        let f = read_format(f);
         this.with(|h| h.changed(f, m));
     }
     S_OK
@@ -1007,7 +1041,11 @@ extern "stdcall" fn o_advise(this: &Face, sink: u32, conn: *mut u32) -> u32 {
             return r;
         }
     }
-    unsafe { call_method(h.advise, 3, &[sink, conn as u32]) }
+    let r = unsafe { call_method(h.advise, 3, &[sink, conn as u32]) };
+    if crate::tracing() {
+        crate::trace(format_args!("default handler: Advise: {r:#x}"));
+    }
+    r
 }
 
 extern "stdcall" fn o_unadvise(this: &Face, conn: u32) -> u32 {
@@ -1166,6 +1204,9 @@ extern "stdcall" fn v_set_advise(this: &Face, aspects: u32, advf: u32, sink: u32
     v.0 = aspects;
     v.1 = advf;
     hold(&mut v.2, sink);
+    if crate::tracing() {
+        crate::trace(format_args!("default handler: SetAdvise {aspects:#x} {advf:#x} {}", sink != 0));
+    }
     S_OK
 }
 
@@ -1199,9 +1240,17 @@ extern "stdcall" fn v_extent(this: &Face, aspect: u32, _l: i32, _ptd: u32, o: *m
 
 // ---- IDataObject ----
 
+/// A caller's FORMATETC. Its cfFormat is 16 bits, and the two bytes after
+/// it whatever was there (Word's are not zeros).
+fn read_format(f: *const Format) -> Format {
+    let mut f = unsafe { f.read_unaligned() };
+    f[0] &= 0xffff;
+    f
+}
+
 /// The picture a FORMATETC asks for.
 fn wanted(h: &Handler, f: *const Format) -> Option<&Pres> {
-    let f = unsafe { f.read_unaligned() };
+    let f = read_format(f);
     h.pres.iter().find(|p| p.cf == f[0] && p.aspect == f[2] && p.format()[4] & f[4] != 0 && p.drawable())
 }
 
@@ -1212,7 +1261,7 @@ extern "stdcall" fn d_get(this: &Face, f: *const Format, m: *mut u32) -> u32 {
     unsafe { core::ptr::write_bytes(m, 0, 3) };
     let Some(p) = wanted(this.h(), f) else {
         // The picture's palette, for CF_PALETTE.
-        let f = unsafe { f.read_unaligned() };
+        let f = read_format(f);
         if f[0] == CF_PALETTE && f[4] & TYMED_GDI != 0 {
             if let Some(b) = this.h().picture(f[2]).and_then(Pres::palette) {
                 unsafe {
@@ -1286,6 +1335,9 @@ extern "stdcall" fn d_enum(this: &Face, dir: u32, o: *mut u32) -> u32 {
 
 extern "stdcall" fn d_advise(this: &Face, f: u32, advf: u32, sink: u32, conn: *mut u32) -> u32 {
     let h = this.h();
+    if f == 0 || conn.is_null() {
+        return E_INVALIDARG;
+    }
     if h.data_advise == 0 {
         let r = unsafe { crate::ole2::CreateDataAdviseHolder(&mut h.data_advise) };
         if r != S_OK {
@@ -1293,11 +1345,25 @@ extern "stdcall" fn d_advise(this: &Face, f: u32, advf: u32, sink: u32, conn: *m
         }
     }
     let me = &h.faces[4] as *const Face as u32;
-    unsafe { call_method(h.data_advise, 3, &[me, f, advf, sink, conn as u32]) }
+    // (A running server gives the first data itself.)
+    let here = if h.server.data != 0 { advf & !ADVF_PRIMEFIRST } else { advf };
+    let r = unsafe { call_method(h.data_advise, 3, &[me, f, here, sink, conn as u32]) };
+    if r == S_OK {
+        h.taps.push(Tap { conn: unsafe { *conn }, format: read_format(f as *const Format), advf, sink, there: 0 });
+        h.tap(h.taps.len() - 1);
+    }
+    r
 }
 
 extern "stdcall" fn d_unadvise(this: &Face, conn: u32) -> u32 {
-    let a = this.h().data_advise;
+    let h = this.h();
+    if let Some(k) = h.taps.iter().position(|t| t.conn == conn) {
+        let t = h.taps.remove(k);
+        if t.there != 0 && h.server.data != 0 {
+            unsafe { call_method(h.server.data, 10, &[t.there]) }; // DUnadvise
+        }
+    }
+    let a = h.data_advise;
     if a == 0 { OLE_E_NOCONNECTION } else { unsafe { call_method(a, 4, &[conn]) } }
 }
 
@@ -1315,7 +1381,7 @@ extern "stdcall" fn c_cache(this: &Face, f: *const Format, advf: u32, conn: *mut
     if f.is_null() {
         return E_INVALIDARG;
     }
-    let f = unsafe { f.read_unaligned() };
+    let f = read_format(f);
     let h = this.h();
     if let Some(k) = h.pres.iter().position(|p| p.cf == f[0] && p.aspect == f[2]) {
         if !conn.is_null() {
@@ -1379,7 +1445,7 @@ extern "stdcall" fn c_set(this: &Face, f: *const Format, m: *mut u32, release: i
     if f.is_null() || m.is_null() {
         return E_INVALIDARG;
     }
-    let f = unsafe { f.read_unaligned() };
+    let f = read_format(f);
     let h = this.h();
     let Some(n) = Pres::of_handle(f[0], f[2], unsafe { *m.add(1) }) else { return DV_E_CLIPFORMAT };
     match h.pres.iter_mut().find(|p| p.cf == f[0] && p.aspect == f[2]) {
