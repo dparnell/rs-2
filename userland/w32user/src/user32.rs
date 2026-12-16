@@ -2241,7 +2241,7 @@ pub extern "stdcall" fn GetKeyState(vk: i32) -> i16 {
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn GetAsyncKeyState(vk: i32) -> i16 {
-    wnd::key_state(vk as u16) as i16
+    wnd::async_key_state(vk as u16) as i16
 }
 
 #[unsafe(no_mangle)]

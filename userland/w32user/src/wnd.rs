@@ -2747,6 +2747,14 @@ pub fn key_state(vk: u16) -> u16 {
     (if s & 0x8000 != 0 { 0x8000 } else { 0 }) | (s & 1) as u16
 }
 
+/// The same as the keyboard has it now (GetAsyncKeyState), not as of the
+/// last message read.
+pub fn async_key_state(vk: u16) -> u16 {
+    let Some(pm) = pm_vk(vk) else { return 0 };
+    let s = unsafe { Rs2WinGetAsyncKeyState(pm as i32) };
+    (if s & 0x8000 != 0 { 0x8000 } else { 0 }) | (s & 1) as u16
+}
+
 /// SetKeyboardState: the 256 Windows key states (0x80 down, 0x01
 /// toggled) into PM's table, which GetKeyState reads and input updates.
 /// Delphi's TMaskEdit sends itself VK_LEFT with Shift set down this way.

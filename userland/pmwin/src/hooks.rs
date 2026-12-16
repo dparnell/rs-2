@@ -50,8 +50,11 @@ pub const QMSG_SYSQ: u32 = 0x4000_0000;
 /// QMSG.reserved of a WM_TIMER PMWIN made for a due timer (taken last, after
 /// WM_PAINT, as IBM's). Cleared like QMSG_INPUT.
 pub const QMSG_TIMER: u32 = 0x2000_0000;
+/// QMSG.reserved of a WM_CHAR of a key held down (it was down before:
+/// input.rs's key_state). Cleared like QMSG_INPUT.
+pub const QMSG_REPEAT: u32 = 0x1000_0000;
 /// The bits above.
-pub const QMSG_FLAGS: u32 = QMSG_INPUT | QMSG_SYSQ | QMSG_TIMER;
+pub const QMSG_FLAGS: u32 = QMSG_INPUT | QMSG_SYSQ | QMSG_TIMER | QMSG_REPEAT;
 
 /// WinGetMsg's order: posted messages (0), then keyboard and mouse input
 /// (1), then (after WM_PAINT) timers (2).

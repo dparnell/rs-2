@@ -55,11 +55,16 @@ pub static PLAYBACK: core::sync::atomic::AtomicBool = core::sync::atomic::Atomic
 /// as IBM's PM has them (mouse moves, buttons, WM_CHAR) are marked for
 /// the journal record hook.
 pub fn post_input(h: u32, msg: u32, mp1: u32, mp2: u32, time: u32) {
+    post_flagged(h, msg, mp1, mp2, time, 0);
+}
+
+/// The same, with more bits in QMSG.reserved (QMSG_REPEAT).
+fn post_flagged(h: u32, msg: u32, mp1: u32, mp2: u32, time: u32, flags: u32) {
     let s = st();
     let q = s.queue_of(h);
     let p = s.pointer;
     let raw = (WM_MOUSEMOVE..=WM_CHAR).contains(&msg) && !PLAYBACK.load(core::sync::atomic::Ordering::Relaxed);
-    let reserved = crate::hooks::QMSG_SYSQ | if raw { crate::hooks::QMSG_INPUT } else { 0 };
+    let reserved = flags | crate::hooks::QMSG_SYSQ | if raw { crate::hooks::QMSG_INPUT } else { 0 };
     post_queue(q, QMsg { hwnd: h, msg, mp1, mp2, time, x: p.x, y: p.y, reserved });
 }
 
@@ -564,6 +569,7 @@ fn key_now(ev: &Input) {
     let s = st();
     note_shift(s, shift);
     let k = &mut s.phys[scan as usize];
+    let repeat = if !up && *k & 0x80 != 0 { crate::hooks::QMSG_REPEAT } else { 0 };
     *k = if up { *k & 0x01 } else { 0x81 };
     // (The shift and lock keys' states are note_shift's.)
     if vkey != 0 && !matches!(vkey, 0x09..=0x0b | 0x0e | 0x1c | 0x1d) {
@@ -583,7 +589,7 @@ fn key_now(ev: &Input) {
         return;
     }
     if target != 0 && input_enabled(target) {
-        post_input(target, WM_CHAR, fs | 1 << 16 | scan << 24, (if fs & KC_CHAR != 0 { ch } else { 0 }) | vkey << 16, ev.time);
+        post_flagged(target, WM_CHAR, fs | 1 << 16 | scan << 24, (if fs & KC_CHAR != 0 { ch } else { 0 }) | vkey << 16, ev.time, repeat);
     }
 }
 
@@ -695,14 +701,46 @@ pub extern "C" fn Rs2QueryIdleTime() -> u32 {
     crate::state::now().wrapping_sub(s.last_input)
 }
 
-/// WinGetKeyState(hwndDesktop, vkey): 0x8000 (sign-extended, as IBM's
-/// PMWIN returns it) while the virtual key is down, | 1 when it is
-/// toggled. rs2 keeps one state, the input thread's, where PM has a
-/// synchronous one per message.
+/// The calling thread's state of a virtual key: as of the last message it
+/// took (PM's synchronous state), that is before the oldest keyboard
+/// message for it still in the queue; without one, as it is now. So Ctrl+N
+/// typed while a program is busy still has Ctrl down when it reads the N.
+/// Also whether such a message waits.
+fn key_state(vk: u32) -> (u8, bool) {
+    let s = st();
+    let Some(&live) = s.keys.get(vk as usize) else { return (0, false) };
+    let Some(queue) = s.queues.get(&s.my_queue()) else { return (live, false) };
+    let (mut down, mut toggles) = (None, 0);
+    for m in queue.msgs.iter().filter(|m| m.msg == WM_CHAR && m.reserved & crate::hooks::QMSG_INPUT != 0 && m.mp2 >> 16 == vk) {
+        let up = m.mp1 & 0x40 != 0; // KC_KEYUP
+        let repeat = m.reserved & crate::hooks::QMSG_REPEAT != 0;
+        down.get_or_insert(up || repeat);
+        toggles ^= (!up && !repeat) as u8;
+    }
+    match down {
+        None => (live, false),
+        Some(d) => ((if d { 0x80 } else { 0 }) | (live ^ toggles) & 0x01, true),
+    }
+}
+
+/// A key's state as WinGetKeyState returns it: 0x8000 (sign-extended, as
+/// IBM's PMWIN has it) while it is down, | 1 when it is toggled.
+fn state_word(k: u8) -> i32 {
+    (if k & 0x80 != 0 { 0xffff_8000u32 as i32 } else { 0 }) | (k & 1) as i32
+}
+
+/// WinGetKeyState(hwndDesktop, vkey): the key's state as of the last
+/// message the thread read.
 #[unsafe(no_mangle)]
 pub extern "C" fn WinGetKeyState(_desk: u32, vk: i32) -> i32 {
-    let Some(&k) = st().keys.get(vk as usize) else { return 0 };
-    (if k & 0x80 != 0 { 0xffff_8000u32 as i32 } else { 0 }) | (k & 1) as i32
+    state_word(key_state(vk as u32).0)
+}
+
+/// Rs2WinGetAsyncKeyState(vkey) (PMWIN 9042, rs2's own): the key's state
+/// now, whatever the thread has read (Windows' GetAsyncKeyState).
+#[unsafe(no_mangle)]
+pub extern "C" fn Rs2WinGetAsyncKeyState(vk: i32) -> i32 {
+    st().keys.get(vk as usize).map_or(0, |&k| state_word(k))
 }
 
 /// WinGetPhysKeyState(hwndDesktop, scan): the key with that scan code as
@@ -718,18 +756,21 @@ pub extern "C" fn WinGetPhysKeyState(_desk: u32, scan: i32) -> i32 {
 
 /// WinSetKeyboardStateTable(hwndDesktop, pKeyStateTable, fSet): the 256
 /// virtual key states (0x80 down, 0x01 toggled) set from the table or
-/// copied into it.
+/// copied into it. A key with messages not read yet isn't set: its state
+/// now comes from them (a table read and set back would leave it down).
 #[unsafe(no_mangle)]
 pub extern "C" fn WinSetKeyboardStateTable(_desk: u32, table: *mut u8, set: u32) -> u32 {
     if table.is_null() {
         return 0;
     }
-    let keys = &mut st().keys;
-    unsafe {
-        if set != 0 {
-            core::ptr::copy_nonoverlapping(table, keys.as_mut_ptr(), 256);
-        } else {
-            core::ptr::copy_nonoverlapping(keys.as_ptr(), table, 256);
+    for vk in 0..256 {
+        let (k, waits) = key_state(vk as u32);
+        unsafe {
+            if set == 0 {
+                *table.add(vk) = k;
+            } else if !waits {
+                st().keys[vk] = *table.add(vk);
+            }
         }
     }
     1

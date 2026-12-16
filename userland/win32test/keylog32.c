@@ -1,12 +1,16 @@
 /* KEYLOG32: logs the keyboard messages a window and an EDIT control get
  * (OutputDebugString, so they reach the kernel log), and the edit's text
  * and selection after each key. For finding lost keys and shortcuts:
- * type into it with QEMU's send-key. */
+ * type into it with QEMU's send-key. "KEYLOG32 busy" stalls for 1.5 s
+ * after Ctrl or Shift goes down: a key typed meanwhile must still have
+ * it (GetKeyState follows the messages), GetAsyncKeyState not. */
 #include <windows.h>
 #include <stdio.h>
+#include <string.h>
 
 static HWND edit;
 static WNDPROC edit_proc;
+static int busy;
 
 static void logmsg(const char *who, UINT m, WPARAM w, LPARAM l)
 {
@@ -15,9 +19,12 @@ static void logmsg(const char *who, UINT m, WPARAM w, LPARAM l)
     char b[200];
     if (!n)
         return;
-    snprintf(b, sizeof b, "keylog %s %s vk/ch=%02x lp=%08lx ctrl=%d shift=%d t=%lu", who, n, (unsigned)w, (unsigned long)l,
-        GetKeyState(VK_CONTROL) < 0, GetKeyState(VK_SHIFT) < 0, (unsigned long)GetMessageTime());
+    snprintf(b, sizeof b, "keylog %s %s vk/ch=%02x lp=%08lx ctrl=%d shift=%d (now %d %d) t=%lu", who, n, (unsigned)w, (unsigned long)l,
+        GetKeyState(VK_CONTROL) < 0, GetKeyState(VK_SHIFT) < 0,
+        GetAsyncKeyState(VK_CONTROL) < 0, GetAsyncKeyState(VK_SHIFT) < 0, (unsigned long)GetMessageTime());
     OutputDebugStringA(b);
+    if (busy && m == WM_KEYDOWN && (w == VK_CONTROL || w == VK_SHIFT))
+        Sleep(1500);
 }
 
 static LRESULT CALLBACK edit_sub(HWND h, UINT m, WPARAM w, LPARAM l)
@@ -52,6 +59,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
     HACCEL acc;
     ACCEL a[2] = {{FCONTROL | FVIRTKEY, VK_F12, 100}, {FCONTROL | FVIRTKEY, 'B', 101}};
 
+    busy = strstr(cmd, "busy") != NULL;
     wc.lpfnWndProc = wnd;
     wc.hInstance = inst;
     wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
