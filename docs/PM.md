@@ -1183,8 +1183,10 @@ The GPI covers:
   splits them, `DB_INTERIOR`, `DB_AREAATTRS`, `DB_STANDARD`,
   `DB_DLGBORDER`, Warp 4's raised/depressed/trough/fence/field
   borders), `WinGetSysBitmap` (the `SBMP_*` images drawn as rs2's
-  controls look), `WinGetKeyState` (virtual keys as the input thread saw
-  them), `WinBeginEnumWindows`/`WinGetNextWindow`/`WinEndEnumWindows`,
+  controls look), `WinGetKeyState` (virtual keys as of the last message the
+  thread read: Ctrl+N typed while a program is busy still has Ctrl down
+  when it reads the N; `Rs2WinGetAsyncKeyState`, PMWIN 9042, is the state
+  now), `WinBeginEnumWindows`/`WinGetNextWindow`/`WinEndEnumWindows`,
   `WinQueryClassName`. Timers run at most at the 31 ms clock rate.
 
 Not done: rotated or sheared text, real

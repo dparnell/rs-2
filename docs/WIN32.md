@@ -1137,8 +1137,10 @@ W32SHELL.DLL is SHELL32:
   (16 and 32 pels, COMCTL32 image lists of rs2's own icons: a document,
   folders, disks, a CD, the computer, the desktop, a program).
 - ShellExecute(Ex) runs programs, and a Control Panel applet (.cpl) in
-  `CONTROL.EXE`; there are no other file associations, so a document or
-  a URL is SE_ERR_NOASSOC. Control_RunDLL (cpl.rs) opens an applet as
+  `CONTROL.EXE`. A document opens in its class's program
+  (HKEY_CLASSES_ROOT: the extension's class, `shell\open\command` or the
+  verb asked for, the file for %1), plain text without one in E; anything
+  else and a URL is SE_ERR_NOASSOC. FindExecutable answers the same. Control_RunDLL (cpl.rs) opens an applet as
   `FILE.CPL[,@N | ,NAME][,EXTRA]` says: the DLL's CPlApplet gets
   CPL_INIT, CPL_GETCOUNT, CPL_INQUIRE (and CPL_NEWINQUIRE when picked by
   name), CPL_STARTWPARMS with the extra text or CPL_DBLCLK, then
@@ -1573,8 +1575,17 @@ the thread that made its apartment window), and proxies for
 interfaces that neither a type library nor oleproxy.rs describes
 (QueryInterface for them fails with E_NOINTERFACE): OLE's in-place
 activation is among them, so an embedded object opens in its server's
-own window. Objects made from a file and linked objects
-(OleCreateFromFile, OleCreateLink and its kin) are refused.
+own window. Linked objects (OleCreateLink and its kin) are refused.
+
+OleCreateFromFile (Word's Insert > Object > Create from File; package.rs):
+a file whose class has a server is loaded there (IPersistFile) and gives
+its data for the container's storage (GetDataHere of "Embed Source", else
+IPersistStorage's Save: Excel does only that). Any other file becomes a
+Package, as with Windows' packager: the file in a `\1Ole10Native` stream
+and a picture of an icon over its name. Opening a package copies the file
+to TEMP and opens that by ShellExecute (a program only after asking);
+changes to the copy don't come back, and the icon is always the standard
+application's.
 
 ### Windows Installer
 
@@ -2125,7 +2136,7 @@ programs load, whatever files land in SYSTEM32.
 
 | Program | State |
 |---------|-------|
-| Word | starts, types, automatic bullets and quotes; the Office Assistant (Clippit, its balloon, questions) and HTML Help topics work. Insert > Object makes Microsoft Graph charts and Excel worksheets: edited in their program's own window, returned, saved with the document, reopened and edited again. Not: Create from File |
+| Word | starts, types, automatic bullets and quotes; the Office Assistant (Clippit, its balloon, questions) and HTML Help topics work. Insert > Object makes Microsoft Graph charts and Excel worksheets: edited in their program's own window, returned, saved with the document, reopened and edited again. Create from File embeds an Excel workbook the same way and any file without a server as a package (an icon that opens it). Not: Link to file |
 | Excel | cells, formulas, save, close, reopen, the Chart Wizard and saved charts. Its windows are CS_OWNDC and it draws with the DCs it got while they were smaller: a window DC's client height follows the window's resizes (gdi::client_resized), else its sheets were drawn 194 pixels low |
 | PowerPoint | slides (title, bullets, outline, notes), save, close, reopen, and the slide show: forwards, back, to its end. The show needs HLINK (see "Hyperlinks") |
 | Access | databases: made, opened, closed and reopened; tables, queries, forms (subforms, combo boxes, pictures, tab pages, calculated fields), VBA and its debugger, record navigation, copy and paste, report previews, design and printing. The Northwind, Contacts, Address Book and Inventory samples work. Embedded objects run in their servers: the charts of Northwind's Sales by Category report are drawn by Microsoft Graph, page by page, and the Sales Analysis form's PivotTable opens in Excel, is changed there and comes back. Not: data access pages (they need IE 5's MSHTML). It needs IE's Version in the registry |
