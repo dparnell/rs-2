@@ -48,6 +48,7 @@ mod errinfo;
 mod font;
 mod handler;
 mod invoke;
+mod link;
 mod moniker;
 mod msft;
 mod msftw;

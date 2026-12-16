@@ -1702,6 +1702,12 @@ pub unsafe extern "stdcall" fn OleLoadFromStream(stm: u32, iid: *const Guid, o: 
     }
     let clsid = Guid::from_bytes(&g);
     let mut obj = 0u32;
+    if crate::moniker::is_ours(&clsid) {
+        let Some(mk) = crate::moniker::read_body(&clsid, &mut crate::moniker::stream_reader(stm)) else { return 0x8000_4005 };
+        let r = unsafe { call_method(mk, 0, &[iid as u32, o as u32]) };
+        unsafe { call_method(mk, 2, &[]) };
+        return r;
+    }
     let r = unsafe { crate::com::CoCreateInstance(&clsid, 0, 0x17, iid, &mut obj) };
     if r != S_OK {
         return r;

@@ -95,14 +95,14 @@ fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
 }
 
-fn ansi(s: &[u16]) -> Vec<u8> {
+pub fn ansi(s: &[u16]) -> Vec<u8> {
     let mut b = alloc::vec![0u8; s.len() * 2];
     let n = unsafe { WideCharToMultiByte(0, 0, s.as_ptr(), s.len() as i32, b.as_mut_ptr(), b.len() as i32, 0, 0) };
     b.truncate(n.max(0) as usize);
     b
 }
 
-fn unansi(s: &[u8]) -> Vec<u16> {
+pub fn unansi(s: &[u8]) -> Vec<u16> {
     let mut b = alloc::vec![0u16; s.len()];
     let n = unsafe { MultiByteToWideChar(0, 0, s.as_ptr(), s.len() as i32, b.as_mut_ptr(), b.len() as i32) };
     b.truncate(n.max(0) as usize);
@@ -234,7 +234,7 @@ pub unsafe extern "stdcall" fn OleCreateFromFile(_clsid: u32, file: *const u16, 
         crate::trace(format_args!("OleCreateFromFile {} render {render}: by its server {r:#x}", alloc::string::String::from_utf16_lossy(&path)));
     }
     if r != S_OK {
-        r = package(&path, stg);
+        r = package(&path, stg, false);
     }
     if r != S_OK {
         return r;
@@ -301,16 +301,17 @@ fn keep(stg: u32, h: u32) -> bool {
     Pres::of_handle(CF_METAFILEPICT, 1, h).is_some_and(|p| write_stream(stg, &crate::handler::pres_name(0), &p.bytes()) == S_OK)
 }
 
-/// The file as a package.
-fn package(path: &[u16], stg: u32) -> u32 {
+/// The file as a package (`link`: only its path).
+pub fn package(path: &[u16], stg: u32, link: bool) -> u32 {
     let Ok(data) = crate::storage::read_file(path) else { return MK_E_CANTOPENFILE };
+    let data = if link { Vec::new() } else { data };
     let (label, full) = (ansi(base(path)), ansi(path));
     let mut v = alloc::vec![2u8, 0];
     for s in [&label, &full] {
         v.extend_from_slice(s);
         v.push(0);
     }
-    v.extend_from_slice(&[0, 0, 3, 0]); // an embedded file
+    v.extend_from_slice(&[0, 0, if link { 1 } else { 3 }, 0]); // a link, an embedded file
     v.extend_from_slice(&(full.len() as u32 + 1).to_le_bytes());
     v.extend_from_slice(&full);
     v.push(0);
@@ -334,8 +335,8 @@ fn package(path: &[u16], stg: u32) -> u32 {
     unsafe { call_method(stg, 9, &[0]) }
 }
 
-/// A package's file name and contents.
-fn unpack(b: &[u8]) -> Option<(Vec<u16>, &[u8])> {
+/// A package's file name and contents, or a linked file's path.
+fn unpack(b: &[u8]) -> Option<(Vec<u16>, Option<&[u8]>)> {
     let u32_at = |o: usize| Some(u32::from_le_bytes(b.get(o..o.checked_add(4)?)?.try_into().ok()?) as usize);
     let text = |o: &mut usize| {
         let s = b.get(*o..)?;
@@ -347,8 +348,10 @@ fn unpack(b: &[u8]) -> Option<(Vec<u16>, &[u8])> {
     let label = text(&mut o)?;
     let full = text(&mut o)?;
     // (2 bytes, then 3: an embedded file; 1 is a link to one.)
-    if b.get(o + 2..o + 4)? != [3, 0] {
-        return None;
+    match b.get(o + 2..o + 4)? {
+        [1, 0] => return Some((unansi(full), None)),
+        [3, 0] => {}
+        _ => return None,
     }
     o += 4;
     o = o.checked_add(4)?.checked_add(u32_at(o)?)?;
@@ -357,7 +360,7 @@ fn unpack(b: &[u8]) -> Option<(Vec<u16>, &[u8])> {
     let n = unansi(full);
     let n = if base(&n).is_empty() { unansi(label) } else { n };
     let n = base(&n).to_vec();
-    (!n.is_empty()).then_some((n, data))
+    (!n.is_empty()).then_some((n, Some(data)))
 }
 
 /// Open a package: a copy of its file, in TEMP, in the file's program.
@@ -377,6 +380,7 @@ pub fn open(stg: u32, parent: u32) -> u32 {
             return E_ABORT;
         }
     }
+    let Some(data) = data else { return shell(&z(&file), parent) };
     let mut dir = alloc::vec![0u16; 300];
     let n = unsafe { GetTempPathW(300, dir.as_mut_ptr()) } as usize;
     if n == 0 || n > 290 {
@@ -403,17 +407,24 @@ pub fn open(stg: u32, parent: u32) -> u32 {
             if !ok {
                 return E_FAIL;
             }
-            let m = LoadLibraryA(c"SHELL32.DLL".as_ptr() as *const u8);
-            let f = GetProcAddress(m, c"ShellExecuteW".as_ptr() as *const u8);
-            if f == 0 {
-                return E_FAIL;
-            }
-            let r = crate::invoke::call_stdcall(f, &[parent, 0, p.as_ptr() as u32, 0, 0, 1]).0;
-            if crate::tracing() {
-                crate::trace(format_args!("package: opened {}: {r}", alloc::string::String::from_utf16_lossy(&p[..p.len() - 1])));
-            }
-            return if r > 32 { S_OK } else { E_FAIL };
+            return shell(&p, parent);
         }
     }
     E_FAIL
+}
+
+/// A file (with its NUL) in its program.
+fn shell(p: &[u16], parent: u32) -> u32 {
+    unsafe {
+        let m = LoadLibraryA(c"SHELL32.DLL".as_ptr() as *const u8);
+        let f = GetProcAddress(m, c"ShellExecuteW".as_ptr() as *const u8);
+        if f == 0 {
+            return E_FAIL;
+        }
+        let r = crate::invoke::call_stdcall(f, &[parent, 0, p.as_ptr() as u32, 0, 0, 1]).0;
+        if crate::tracing() {
+            crate::trace(format_args!("package: opened {}: {r}", alloc::string::String::from_utf16_lossy(&p[..p.len() - 1])));
+        }
+        if r > 32 { S_OK } else { E_FAIL }
+    }
 }

@@ -153,6 +153,8 @@ fn now() -> u64 {
 unsafe extern "stdcall" {
     #[link_name = "W32KERN.GetSystemTimeAsFileTime"]
     fn GetSystemTimeAsFileTime(ft: *mut u64);
+    #[link_name = "W32KERN.GetFileAttributesExW"]
+    fn GetFileAttributesExW(name: *const u16, level: u32, d: *mut u32) -> i32;
 }
 
 unsafe extern "stdcall" fn rot_query(this: u32, iid: *const Guid, o: *mut u32) -> u32 {
@@ -489,12 +491,157 @@ extern "stdcall" fn fm_dirty(_this: u32) -> u32 {
     S_FALSE
 }
 
-extern "stdcall" fn fm_load(_this: u32, _stm: u32) -> u32 {
-    E_NOTIMPL
+/// Load: what Save wrote (the class was read before).
+unsafe extern "stdcall" fn fm_load(this: &mut FileMk, stm: u32) -> u32 {
+    let mut clsid = IID_IUNKNOWN;
+    unsafe { fm_class(this, &mut clsid) };
+    let Some(mk) = read_body(&clsid, &mut stream_reader(stm)) else { return E_FAIL };
+    let new = unsafe { &mut *(mk as *mut FileMk) };
+    core::mem::swap(&mut this.path, &mut new.path);
+    core::mem::swap(&mut this.kind, &mut new.kind);
+    release(mk);
+    S_OK
 }
 
-extern "stdcall" fn fm_save(_this: u32, _stm: u32, _clear: u32) -> u32 {
-    E_NOTIMPL
+extern "stdcall" fn fm_save(this: u32, stm: u32, _clear: u32) -> u32 {
+    let Some(b) = to_bytes(this) else { return E_FAIL };
+    let mut done = 0u32;
+    // (OleSaveToStream has written the class.)
+    unsafe { call_method(stm, 4, &[b[16..].as_ptr() as u32, b.len() as u32 - 16, &mut done as *mut u32 as u32]) }
+}
+
+/// A moniker as Windows stores it (MS-OLEDS 2.3.3.1, MS-OSHARED
+/// 2.3.7.5 to 2.3.7.8): its class, then its data. None for one that isn't
+/// a file's, an item's or made of those.
+pub fn to_bytes(mk: u32) -> Option<Vec<u8>> {
+    if mk == 0 || unsafe { *(mk as *const *const u32) } != FILE_VTBL.ptr() {
+        return None;
+    }
+    let m = unsafe { &*(mk as *const FileMk) };
+    let mut clsid = IID_IUNKNOWN;
+    unsafe { fm_class(&mut *(mk as *mut FileMk), &mut clsid) };
+    let mut v = clsid.to_bytes().to_vec();
+    let word = |v: &mut Vec<u8>, n: usize| v.extend_from_slice(&(n as u32).to_le_bytes());
+    let wide = |s: &[u16]| s.iter().flat_map(|c| c.to_le_bytes()).collect::<Vec<u8>>();
+    match &m.kind {
+        Kind::File => {
+            let a = crate::package::ansi(&m.path);
+            v.extend_from_slice(&[0, 0]);
+            word(&mut v, a.len() + 1);
+            v.extend_from_slice(&a);
+            v.extend_from_slice(&[0, 0xff, 0xff, 0xad, 0xde]);
+            v.extend_from_slice(&[0; 20]);
+            let w = wide(&m.path);
+            word(&mut v, w.len() + 6);
+            word(&mut v, w.len());
+            v.extend_from_slice(&[3, 0]);
+            v.extend_from_slice(&w);
+        }
+        Kind::Item(d) => {
+            for part in [&m.path[..*d], &m.path[*d..]] {
+                let a = crate::package::ansi(part);
+                let w = if part.iter().any(|&c| c > 127) { wide(part) } else { Vec::new() };
+                word(&mut v, a.len() + 1 + w.len());
+                v.extend_from_slice(&a);
+                v.push(0);
+                v.extend_from_slice(&w);
+            }
+        }
+        Kind::Composite(parts) => {
+            word(&mut v, parts.len());
+            for &p in parts {
+                v.extend(to_bytes(p)?);
+            }
+        }
+    }
+    Some(v)
+}
+
+type Read<'a> = dyn FnMut(usize) -> Option<Vec<u8>> + 'a;
+
+/// Reads of exactly so many bytes from a stream.
+pub fn stream_reader(stm: u32) -> impl FnMut(usize) -> Option<Vec<u8>> {
+    move |n| {
+        let mut b = alloc::vec![0u8; n];
+        let mut got = 0u32;
+        if n > 0 {
+            unsafe { call_method(stm, 3, &[b.as_mut_ptr() as u32, n as u32, &mut got as *mut u32 as u32]) };
+        }
+        (got as usize == n).then_some(b)
+    }
+}
+
+/// A stored moniker (a new one), its class first.
+pub fn read(get: &mut Read) -> Option<u32> {
+    let c: [u8; 16] = get(16)?.try_into().ok()?;
+    read_body(&Guid::from_bytes(&c), get)
+}
+
+/// Whether `read_body` knows a class.
+pub fn is_ours(clsid: &Guid) -> bool {
+    *clsid == CLSID_FILEMONIKER || *clsid == CLSID_ITEMMONIKER || *clsid == CLSID_COMPOSITEMONIKER
+}
+
+pub fn read_body(clsid: &Guid, get: &mut Read) -> Option<u32> {
+    let mut word = |get: &mut Read| -> Option<usize> {
+        let n = u32::from_le_bytes(get(4)?.try_into().ok()?) as usize;
+        (n <= 0x1_0000).then_some(n)
+    };
+    let wide = |b: &[u8]| b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<u16>>();
+    if *clsid == CLSID_FILEMONIKER {
+        let up = u16::from_le_bytes(get(2)?.try_into().ok()?);
+        let n = word(get)?;
+        let a = get(n)?;
+        let a = &a[..a.iter().position(|&c| c == 0).unwrap_or(a.len())];
+        get(24)?;
+        let n = word(get)?;
+        let mut path = Vec::new();
+        if n > 0 {
+            let len = word(get)?;
+            get(2)?;
+            path = wide(&get(len)?);
+            get(n.checked_sub(len + 6)?)?;
+        }
+        if path.is_empty() {
+            // "..\" that many times before a relative one.
+            path = "..\\".repeat(up.min(64) as usize).encode_utf16().collect();
+            path.extend(crate::package::unansi(a));
+        }
+        Some(new_file(path))
+    } else if *clsid == CLSID_ITEMMONIKER {
+        let mut part = || {
+            let n = word(get)?;
+            let b = get(n)?;
+            let z = b.iter().position(|&c| c == 0)?;
+            // (Unicode, if it's there, follows the ANSI text.)
+            let w = wide(&b[z + 1..]);
+            Some(if w.is_empty() { crate::package::unansi(&b[..z]) } else { w })
+        };
+        let mut path = part()?;
+        let d = path.len();
+        path.extend(part()?);
+        Some(new_kind(path, Kind::Item(d)))
+    } else if *clsid == CLSID_COMPOSITEMONIKER {
+        let n = word(get)?;
+        let mut all = 0u32;
+        for _ in 0..n {
+            // (One inside another would be no composite of OLE's.)
+            let c: [u8; 16] = get(16)?.try_into().ok()?;
+            let c = Guid::from_bytes(&c);
+            let next = if c == CLSID_COMPOSITEMONIKER { None } else { read_body(&c, get) };
+            let Some(next) = next else {
+                release(all);
+                return None;
+            };
+            let mk = if all == 0 { new_join(&[next]) } else { compose(all, next) };
+            release(next);
+            release(all);
+            all = mk;
+        }
+        (all != 0).then_some(all)
+    } else {
+        None
+    }
 }
 
 unsafe extern "stdcall" fn fm_size(this: &mut FileMk, o: *mut u64) -> u32 {
@@ -630,8 +777,28 @@ extern "stdcall" fn fm_is_running(this: u32, _bc: u32, _left: u32, _newly: u32) 
     rot_is_running(0, this)
 }
 
-unsafe extern "stdcall" fn fm_time(this: u32, _bc: u32, _left: u32, ft: *mut u64) -> u32 {
-    unsafe { rot_time(0, this, ft) }
+/// GetTimeOfLastChange: the running object's, else the file's (of a
+/// composite, its first part's).
+unsafe extern "stdcall" fn fm_time(this: u32, bc: u32, _left: u32, ft: *mut u64) -> u32 {
+    let r = unsafe { rot_time(0, this, ft) };
+    if r != MK_E_UNAVAILABLE {
+        return r;
+    }
+    let m = unsafe { &*(this as *const FileMk) };
+    match &m.kind {
+        Kind::File => {
+            let z: Vec<u16> = m.path.iter().copied().chain([0]).collect();
+            // WIN32_FILE_ATTRIBUTE_DATA: the last write at 20.
+            let mut d = [0u32; 9];
+            if unsafe { GetFileAttributesExW(z.as_ptr(), 0, d.as_mut_ptr()) } == 0 {
+                return MK_E_NOOBJECT;
+            }
+            unsafe { ft.write_unaligned(d[5] as u64 | (d[6] as u64) << 32) };
+            S_OK
+        }
+        Kind::Composite(v) => unsafe { call_method(v[0], 16, &[bc, 0, ft as u32]) },
+        Kind::Item(_) => r,
+    }
 }
 
 unsafe extern "stdcall" fn fm_inverse(_this: u32, o: *mut u32) -> u32 {

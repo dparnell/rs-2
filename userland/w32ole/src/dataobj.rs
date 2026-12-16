@@ -832,7 +832,7 @@ pub extern "stdcall" fn OleQueryCreateFromData(data: u32) -> u32 {
     }
 }
 
-/// OleQueryLinkFromData: rs2 has no link objects, so no.
+/// OleQueryLinkFromData: links are made from files only, so no.
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn OleQueryLinkFromData(data: u32) -> u32 {
     if data == 0 { E_INVALIDARG } else { S_FALSE }
@@ -898,6 +898,9 @@ pub unsafe extern "stdcall" fn OleLoad(stg: u32, iid: *const Guid, site: u32, o:
     if r != S_OK {
         return r;
     }
+    if clsid == crate::link::CLSID_STDOLELINK {
+        return unsafe { crate::handler::load(&clsid, iid, site, stg, o) };
+    }
     // Without an in-process server, the default handler shows the pictures
     // the object left.
     let r = unsafe { on_storage(&clsid, iid, site, stg, false, o) };
@@ -932,7 +935,8 @@ pub unsafe extern "stdcall" fn OleCreateFromData(data: u32, iid: *const Guid, _o
     unsafe { OleLoad(stg, iid, site, o) }
 }
 
-// Links need OLE's link object: these fail as Windows does when it cannot make the object.
+// (OleCreateLink and OleCreateLinkToFile: link.rs.) The clipboard's "Link
+// Source" is not read: this fails as Windows does without one.
 
 const OLE_E_CANT_BINDTOSOURCE: u32 = 0x8004_000a;
 
@@ -945,16 +949,6 @@ unsafe fn none(o: *mut u32, r: u32) -> u32 {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn OleCreateLinkFromData(_d: u32, _iid: u32, _opt: u32, _fmt: u32, _site: u32, _stg: u32, o: *mut u32) -> u32 {
-    unsafe { none(o, OLE_E_CANT_BINDTOSOURCE) }
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn OleCreateLink(_mk: u32, _iid: u32, _opt: u32, _fmt: u32, _site: u32, _stg: u32, o: *mut u32) -> u32 {
-    unsafe { none(o, OLE_E_CANT_BINDTOSOURCE) }
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn OleCreateLinkToFile(_name: u32, _iid: u32, _opt: u32, _fmt: u32, _site: u32, _stg: u32, o: *mut u32) -> u32 {
     unsafe { none(o, OLE_E_CANT_BINDTOSOURCE) }
 }
 
