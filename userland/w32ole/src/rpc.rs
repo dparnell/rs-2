@@ -32,6 +32,7 @@ use crate::wire::{Rd, Res, W};
 use crate::{thunk, GetCurrentProcessId, GetCurrentThreadId, Global, Sleep, E_FAIL, E_INVALIDARG, E_OUTOFMEMORY, E_POINTER, S_OK};
 
 pub const WM_RS2OLE: u32 = 0x7f53;
+const WM_RS2OLE_NUDGE: u32 = 0x7f54;
 pub const OP_CALL: u32 = 1;
 pub const OP_QI: u32 = 2;
 pub const OP_RELEASE: u32 = 3;
@@ -114,6 +115,8 @@ pub fn pump() {
 
 /// Each thread's apartment window: (thread, window).
 static APTS: Global<Vec<(u32, u32)>> = Global::new(Vec::new());
+/// The apartment windows with a WM_RS2OLE_NUDGE posted.
+static NUDGED: Global<Vec<u32>> = Global::new(Vec::new());
 static CLASS: Global<bool> = Global::new(false);
 
 pub fn pid() -> u32 {
@@ -146,7 +149,20 @@ pub fn apartment() -> Res<u32> {
 
 unsafe extern "stdcall" fn apt_wndproc(h: u32, msg: u32, wp: u32, lp: u32) -> u32 {
     if msg == WM_RS2OLE {
-        return unsafe { serve(wp, lp) };
+        let r = unsafe { serve(wp, lp) };
+        // Windows' COM posts its calls: the server's own message loop
+        // dispatches them, then has its idle time (Graph draws its chart
+        // and tells its container there). A message sent doesn't wake the
+        // loop, so one posted follows.
+        if wp != OP_RELEASE && !NUDGED.with(|n| n.contains(&h)) {
+            NUDGED.with(|n| n.push(h));
+            call(user().map_or(0, |u| u.post), &[h, WM_RS2OLE_NUDGE, 0, 0]);
+        }
+        return r;
+    }
+    if msg == WM_RS2OLE_NUDGE {
+        NUDGED.with(|n| n.retain(|w| *w != h));
+        return 0;
     }
     let def = user().map_or(0, |u| u.def_proc);
     call(def, &[h, msg, wp, lp])

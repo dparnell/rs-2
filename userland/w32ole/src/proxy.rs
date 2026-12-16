@@ -13,7 +13,8 @@
 //! - ISupportErrorInfo (answered here: errors come with their info);
 //! - an interface a type library describes (HKCR\Interface\{iid}\TypeLib,
 //!   the universal marshaler's way): each vtable function's parameters by
-//!   their types; slots 3-6 of one derived from IDispatch are IDispatch's.
+//!   their types; slots 3-6 of one derived from IDispatch are IDispatch's;
+//! - OLE's own interfaces (oleproxy.rs's tables).
 
 use alloc::{boxed::Box, vec::Vec};
 
@@ -40,6 +41,8 @@ pub enum Shape {
     ClassFactory,
     SupportErrorInfo,
     Typed(&'static Desc),
+    /// One of OLE's own (oleproxy.rs).
+    Fixed(&'static crate::oleproxy::Fixed),
 }
 
 static SHAPES: Global<Vec<(Guid, Option<Shape>)>> = Global::new(Vec::new());
@@ -57,6 +60,9 @@ pub fn describe(iid: &Guid) -> Option<Shape> {
     }
     if *iid == IID_ISUPPORTERRORINFO {
         return Some(Shape::SupportErrorInfo);
+    }
+    if let Some(f) = crate::oleproxy::find(iid) {
+        return Some(Shape::Fixed(f));
     }
     if let Some(s) = SHAPES.with(|v| v.iter().find(|e| e.0 == *iid).map(|e| e.1)) {
         return s;
@@ -306,7 +312,7 @@ unsafe fn pm_query(p: &Proxy, iid: *const Guid, out: *mut u32) -> u32 {
         return S_OK;
     }
     // Interfaces of the marshaling machinery: none.
-    if g.d2 == 0 && g.d3 == 0 && g.d4 == [0xc0, 0, 0, 0, 0, 0, 0, 0x46] && g.d1 < 0x40 && g.d1 != 1 {
+    if g.d2 == 0 && g.d3 == 0 && g.d4 == [0xc0, 0, 0, 0, 0, 0, 0, 0x46] && g.d1 < 0x40 && g.d1 != 1 && describe(&g).is_none() {
         return E_NOINTERFACE;
     }
     match remote_query(unsafe { &(*m).r }, &g) {
@@ -366,6 +372,7 @@ extern "C" fn proxy_call(slot: u32, args: *const u32) -> u64 {
             Shape::Typed(d) if d.dispatch && (3..=6).contains(&slot) => dispatch(p, slot, &a),
             Shape::ClassFactory => class_factory(p, slot, &a),
             Shape::SupportErrorInfo if slot == 3 => (S_OK, 1),
+            Shape::Fixed(f) => crate::oleproxy::call(f, slot, &a, &|b| send_call(p, slot, b)),
             Shape::Typed(d) => match d.slots.iter().find(|s| s.0 as u32 == slot) {
                 Some(&(_, f)) => typed(p, d, f, slot, args),
                 None => (E_UNEXPECTED, 0),

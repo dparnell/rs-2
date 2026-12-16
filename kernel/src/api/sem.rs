@@ -32,11 +32,20 @@ const ERROR_EXCL_SEM_ALREADY_OWNED: u32 = 101;
 const DCE_POSTONE: u32 = 0x0800;
 const DCE_AUTORESET: u32 = 0x1000;
 
+/// Ticks a thread waits for a mutex before the others stand back for it.
+/// A released mutex goes to whoever asks first, which is fast, but a thread
+/// taking it again and again on another CPU wins every time against the
+/// ones the releases wake (Office's Assistant kept PM's lock from every
+/// other program that way).
+const HANDOFF: u64 = irq::HZ / 100;
+
 enum Kind {
     /// `mode`: DCE_POSTONE / DCE_AUTORESET; `round` counts auto-reset posts
     /// that released the threads waiting at the time.
     Event { posts: u32, mode: u32, round: u32 },
-    Mutex { owner: Option<(u32, u32)>, count: u32, died: bool },
+    /// `next`: a thread that has waited long ([`HANDOFF`]) gets the free
+    /// mutex before any other.
+    Mutex { owner: Option<(u32, u32)>, count: u32, died: bool, next: Option<(u32, u32)> },
     MuxWait { recs: Vec<(u32, u32)>, all: bool },
 }
 
@@ -395,7 +404,7 @@ pub fn dos_wait_event_sem(c: &mut Ctx) -> u32 {
 pub fn dos_create_mutex_sem(c: &mut Ctx) -> u32 {
     let owned = c.arg(3) != 0;
     let owner = owned.then(|| (c.process.pid, c.thread.tid));
-    create(c, Kind::Mutex { owner, count: owned as u32, died: false })
+    create(c, Kind::Mutex { owner, count: owned as u32, died: false, next: None })
 }
 
 pub fn dos_open_mutex_sem(c: &mut Ctx) -> u32 {
@@ -409,7 +418,7 @@ pub fn dos_close_mutex_sem(c: &mut Ctx) -> u32 {
 /// Try to take a mutex for (pid, tid). Some(result) when decided.
 fn try_mutex(s: &Sem, me: (u32, u32)) -> Option<u32> {
     let mut k = s.kind.lock();
-    let Kind::Mutex { owner, count, died } = &mut *k else { return Some(err::INVALID_HANDLE) };
+    let Kind::Mutex { owner, count, died, next } = &mut *k else { return Some(err::INVALID_HANDLE) };
     // An owner that no longer exists counts as died.
     if let Some((op, ot)) = *owner {
         let alive = crate::task::process::by_pid(op)
@@ -421,7 +430,9 @@ fn try_mutex(s: &Sem, me: (u32, u32)) -> Option<u32> {
         }
     }
     match *owner {
+        None if next.is_some_and(|n| n != me) => None,
         None => {
+            *next = None;
             *owner = Some(me);
             *count = 1;
             Some(if core::mem::take(died) { ERROR_SEM_OWNER_DIED } else { 0 })
@@ -448,15 +459,33 @@ pub fn dos_request_mutex_sem(c: &mut Ctx) -> u32 {
         return ERROR_TIMEOUT;
     }
     let mut result = None;
+    let since = irq::ticks();
     s.waiters.wait_until(deadline(ms), || {
         // A release that woke the thread hands it the mutex even if the
         // semaphore is closed before it runs (as an event's post, above).
         result = try_mutex(&s, me);
+        if result.is_none() && irq::ticks() >= since + HANDOFF {
+            if let Kind::Mutex { next: next @ None, .. } = &mut *s.kind.lock() {
+                *next = Some(me);
+            }
+        }
         if result.is_none() && s.closed.load(core::sync::atomic::Ordering::Acquire) {
             result = Some(err::INVALID_HANDLE);
         }
         result.is_some()
     });
+    // Given up: the mutex kept for this thread is anyone's again.
+    let kept = match &mut *s.kind.lock() {
+        Kind::Mutex { next, .. } if *next == Some(me) => {
+            *next = None;
+            true
+        }
+        _ => false,
+    };
+    if kept {
+        s.waiters.wake_all();
+        wake_muxwaits();
+    }
     match result {
         Some(r) => r,
         None if c.thread.exit_requested() || c.thread.interrupted() => err::INTERRUPT,
@@ -525,7 +554,7 @@ pub fn dos_release_mutex_sem(c: &mut Ctx) -> u32 {
 pub fn dos_query_mutex_sem(c: &mut Ctx) -> u32 {
     let Some(s) = get(c, c.arg(0)) else { return err::INVALID_HANDLE };
     let (pid, tid, n, died) = match &*s.kind.lock() {
-        Kind::Mutex { owner, count, died } => (owner.map_or(0, |o| o.0), owner.map_or(0, |o| o.1), *count, *died),
+        Kind::Mutex { owner, count, died, .. } => (owner.map_or(0, |o| o.0), owner.map_or(0, |o| o.1), *count, *died),
         _ => return err::INVALID_HANDLE,
     };
     c.write_u32(c.arg(1), pid);
@@ -734,7 +763,7 @@ pub fn thread_ended(pid: u32, tid: u32) {
     let mut any = false;
     for s in sems {
         let freed = match &mut *s.kind.lock() {
-            Kind::Mutex { owner, count, died } if *owner == Some((pid, tid)) => {
+            Kind::Mutex { owner, count, died, .. } if *owner == Some((pid, tid)) => {
                 *owner = None;
                 *count = 0;
                 *died = true;
@@ -788,7 +817,7 @@ pub fn snapshot32() -> Vec<Sem32Info> {
                 }
                 (*posts as u16, 0)
             }
-            Kind::Mutex { owner, count, died } => {
+            Kind::Mutex { owner, count, died, .. } => {
                 flags |= 0x0008;
                 if *died {
                     flags |= 0x0080;

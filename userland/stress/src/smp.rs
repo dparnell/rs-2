@@ -665,9 +665,61 @@ fn infoseg_time() {
     timed("infoseg time", t0);
 }
 
+static STOP: AtomicU32 = AtomicU32::new(0);
+
+/// Holds the mutex nearly all the time, letting go for an instant.
+unsafe extern "C" fn hog(_: u32) {
+    let m = MTX.load(Ordering::Relaxed);
+    while STOP.load(Ordering::Relaxed) == 0 {
+        unsafe { DosRequestMutexSem(m, SEM_INDEFINITE_WAIT) };
+        for i in 0..20_000u32 {
+            core::hint::black_box(i);
+        }
+        unsafe { DosReleaseMutexSem(m) };
+    }
+}
+
+/// A mutex one thread takes again as soon as it lets go still comes to
+/// the others (kernel/src/api/sem.rs's HANDOFF).
+fn mutex_fairness() {
+    let mut m = 0;
+    unsafe { DosCreateMutexSem(null(), &mut m, 0, 0) };
+    MTX.store(m, Ordering::Relaxed);
+    STOP.store(0, Ordering::Relaxed);
+    let t = thread(hog, 0);
+    unsafe { DosSleep(50) };
+    let (mut got, mut worst) = (0, 0);
+    for _ in 0..20 {
+        let t0 = ms();
+        if unsafe { DosRequestMutexSem(m, 2000) } == 0 {
+            got += 1;
+            unsafe { DosReleaseMutexSem(m) };
+        }
+        worst = worst.max(ms().wrapping_sub(t0));
+    }
+    STOP.store(1, Ordering::Relaxed);
+    join(t);
+    println!("  mutex against a thread that keeps taking it: {got} of 20, longest wait {worst} ms");
+    check("a mutex in constant use comes to its waiters", got == 20 && worst < 500);
+    // The place kept for a waiter that gives up is free again.
+    unsafe {
+        DosRequestMutexSem(m, 0);
+        let w = thread(giver_up, 0);
+        join(w);
+        DosReleaseMutexSem(m);
+    }
+    check("a waiter that gave up leaves the mutex free", unsafe { DosRequestMutexSem(m, 0) == 0 && DosReleaseMutexSem(m) == 0 });
+    unsafe { DosCloseMutexSem(m) };
+}
+
+unsafe extern "C" fn giver_up(_: u32) {
+    unsafe { DosRequestMutexSem(MTX.load(Ordering::Relaxed), 60) };
+}
+
 pub fn run() {
     let t0 = ms();
     dll_init_once();
+    mutex_fairness();
     named_create_race();
     mutex_exclusion();
     thread_ids();

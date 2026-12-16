@@ -4,8 +4,11 @@
 //! "\2OlePres000"...). And OLE 1's object streams to storages and back,
 //! as Access keeps its OLE Object fields.
 //!
-//! The server is not started: a verb fails as it does on Windows when the
-//! class is not registered.
+//! A verb, or IRunnableObject::Run, starts the class's local server
+//! (`Handler::start`): the server loads the object from the same storage,
+//! the calls go on to it (oleproxy.rs carries them), and what it says of
+//! its data (IAdviseSink, `Sink`) renews the pictures. When it closes the
+//! object, or the container lets go, the pictures remain.
 
 use alloc::{boxed::Box, vec::Vec};
 
@@ -51,6 +54,13 @@ const IID_IDATAOBJECT: Guid = Guid::ole(0x0000_010e);
 const IID_IOLECACHE: Guid = Guid::ole(0x0000_011e);
 const IID_IOLECACHE2: Guid = Guid::ole(0x0000_0128);
 const IID_IRUNNABLEOBJECT: Guid = Guid::ole(0x0000_0126);
+const IID_IADVISESINK: Guid = Guid::ole(0x0000_010f);
+
+const CLSCTX_LOCAL_SERVER: u32 = 4;
+const OLE_E_NOTRUNNING: u32 = 0x8004_0005;
+const ADVF_NODATA: u32 = 1;
+const ADVF_PRIMEFIRST: u32 = 2;
+const ADVF_DATAONSTOP: u32 = 64;
 
 /// The classes of static pictures, and OLE 1's Paintbrush and Package.
 const CLSID_STATIC_METAFILE: Guid = Guid::ole(0x0000_0315);
@@ -377,6 +387,29 @@ fn dib_bits(b: &[u8]) -> usize {
     head + colors * entry + if comp == 3 && head == 40 { 12 } else { 0 }
 }
 
+/// A TYMED_MFPICT or _ENHMF handle's contents: the METAFILEPICT's mode
+/// and extents, and the metafile's bits (oleproxy.rs).
+pub fn picture_bits(tymed: u32, h: u32) -> Option<([u32; 3], Vec<u8>)> {
+    let mode = if tymed == TYMED_MFPICT { rd(&block_bytes(h), 0)? } else { 0 };
+    let p = Pres::of_handle(if tymed == TYMED_MFPICT { CF_METAFILEPICT } else { CF_ENHMETAFILE }, 1, h)?;
+    Some(([mode, p.w as u32, p.h as u32], p.data))
+}
+
+/// A handle made from them.
+pub fn picture_handle(tymed: u32, head: [u32; 3], bits: &[u8]) -> u32 {
+    unsafe {
+        if tymed == TYMED_ENHMF {
+            return SetEnhMetaFileBits(bits.len() as u32, bits.as_ptr());
+        }
+        let mf = SetMetaFileBitsEx(bits.len() as u32, bits.as_ptr());
+        if mf == 0 {
+            return 0;
+        }
+        let b: Vec<u8> = [head[0], head[1], head[2], mf].iter().flat_map(|v| v.to_le_bytes()).collect();
+        new_block(&b, GMEM_MOVEABLE_SHARE)
+    }
+}
+
 /// The cached pictures of a storage.
 fn load_pres(stg: u32) -> Vec<Pres> {
     (0..).map_while(|k| read_stream(stg, &pres_name(k))).filter_map(|b| Pres::parse(&b)).collect()
@@ -411,6 +444,22 @@ struct Handler {
     advise: u32,
     data_advise: u32,
     view: (u32, u32, u32),
+    /// The storage is a new object's (InitNew).
+    fresh: bool,
+    /// SetHostNames' names.
+    names: [Vec<u16>; 2],
+    server: Server,
+}
+
+/// The running object in its server (zeros: it isn't running): its
+/// IOleObject, IDataObject and IPersistStorage, and our sink there.
+#[derive(Clone, Copy, Default)]
+struct Server {
+    ole: u32,
+    data: u32,
+    persist: u32,
+    sink: u32,
+    conn: u32,
 }
 
 /// An object of a class (aggregated by `outer`, when there is one): its
@@ -430,6 +479,9 @@ fn new(clsid: Guid, outer: u32) -> u32 {
         advise: 0,
         data_advise: 0,
         view: (0, 0, 0),
+        fresh: false,
+        names: [Vec::new(), Vec::new()],
+        server: Server::default(),
     }));
     for f in unsafe { &mut (*b).faces } {
         f.obj = b;
@@ -461,11 +513,263 @@ impl Handler {
         self.pres.iter().find(|p| p.aspect == aspect && p.drawable())
     }
 
+    /// Run the object in its class's server.
+    fn start(&mut self) -> u32 {
+        if self.server.ole != 0 {
+            return S_OK;
+        }
+        if self.clsid == CLSID_STATIC_METAFILE || self.clsid == CLSID_STATIC_DIB {
+            return REGDB_E_CLASSNOTREG;
+        }
+        let mut ole = 0u32;
+        let r = unsafe { crate::com::CoCreateInstance(&self.clsid, 0, CLSCTX_LOCAL_SERVER, &IID_IOLEOBJECT, &mut ole) };
+        if r != S_OK {
+            return r;
+        }
+        let persist = unsafe { crate::query(ole, &IID_IPERSISTSTORAGE) };
+        let mut misc = 0u32;
+        unsafe { crate::ole2::OleRegGetMiscStatus(&self.clsid, DVASPECT_CONTENT, &mut misc) };
+        let site_first = misc & 0x2_0000 != 0; // OLEMISC_SETCLIENTSITEFIRST
+        if site_first && self.site != 0 {
+            unsafe { call_method(ole, 3, &[self.site]) };
+        }
+        let mut r = S_OK;
+        if self.stg != 0 && persist != 0 {
+            r = unsafe { call_method(persist, if self.fresh { 5 } else { 6 }, &[self.stg]) };
+        }
+        if crate::tracing() {
+            crate::trace(format_args!("default handler: running, load {r:#x}"));
+        }
+        if r & 0x8000_0000 != 0 {
+            unsafe {
+                if persist != 0 {
+                    crate::release(persist);
+                }
+                call_method(ole, 6, &[1]); // Close(OLECLOSE_NOSAVE)
+                crate::release(ole);
+            }
+            return r;
+        }
+        let sink = Sink::make(self);
+        let mut conn = 0u32;
+        unsafe {
+            if !site_first && self.site != 0 {
+                call_method(ole, 3, &[self.site]);
+            }
+            if !self.names[0].is_empty() {
+                let [app, obj] = &self.names;
+                call_method(ole, 5, &[app.as_ptr() as u32, if obj.is_empty() { 0 } else { obj.as_ptr() as u32 }]);
+            }
+            call_method(ole, 19, &[sink, &mut conn as *mut u32 as u32]);
+        }
+        self.server = Server { ole, data: unsafe { crate::query(ole, &IID_IDATAOBJECT) }, persist, sink, conn };
+        for k in 0..self.pres.len() {
+            self.watch(k);
+        }
+        S_OK
+    }
+
+    /// Have the server tell when a picture's data changes.
+    fn watch(&mut self, k: usize) {
+        let Server { data, sink, .. } = self.server;
+        if data == 0 {
+            return;
+        }
+        // A place for any picture: the best format the server has.
+        if self.pres[k].cf == 0 && self.pres[k].data.is_empty() {
+            let aspect = self.pres[k].aspect;
+            for (cf, t) in [(CF_METAFILEPICT, TYMED_MFPICT), (CF_ENHMETAFILE, TYMED_ENHMF), (CF_DIB, TYMED_HGLOBAL)] {
+                let f: Format = [cf, 0, aspect, u32::MAX, t];
+                if unsafe { call_method(data, 5, &[f.as_ptr() as u32]) } == S_OK {
+                    self.pres[k].cf = cf;
+                    break;
+                }
+            }
+        }
+        let p = &self.pres[k];
+        if p.cf == 0 {
+            return;
+        }
+        let mut advf = p.advf & (ADVF_NODATA | ADVF_PRIMEFIRST | ADVF_DATAONSTOP);
+        if p.data.is_empty() {
+            advf |= ADVF_PRIMEFIRST;
+        } else {
+            advf &= !ADVF_PRIMEFIRST;
+        }
+        let (f, mut conn) = (p.format(), 0u32);
+        let r = unsafe { call_method(data, 9, &[f.as_ptr() as u32, advf, sink, &mut conn as *mut u32 as u32]) };
+        if crate::tracing() {
+            crate::trace(format_args!("default handler: DAdvise format {} {advf:#x}: {r:#x}", f[0]));
+        }
+    }
+
+    /// New data from the server (a medium, or none: asked for).
+    fn changed(&mut self, f: Format, m: *const u32) {
+        let mut own = [0u32; 3];
+        let mut h = if m.is_null() { 0 } else { unsafe { m.add(1).read_unaligned() } };
+        if h == 0 && self.server.data != 0 && self.pres.iter().any(|p| p.cf == f[0] && p.aspect == f[2]) {
+            if unsafe { call_method(self.server.data, 3, &[f.as_ptr() as u32, own.as_mut_ptr() as u32]) } == S_OK {
+                h = own[1];
+            }
+        }
+        let new = Pres::of_handle(f[0], f[2], h);
+        if own[0] != 0 {
+            unsafe { crate::ole2::ReleaseStgMedium(own.as_mut_ptr()) };
+        }
+        if crate::tracing() {
+            crate::trace(format_args!("default handler: new data, format {} {:?}", f[0], new.as_ref().map(|p| (p.w, p.h, p.data.len()))));
+        }
+        if let (Some(mut n), Some(p)) = (new, self.pres.iter_mut().find(|p| p.cf == f[0] && p.aspect == f[2])) {
+            n.advf = p.advf;
+            n.lindex = p.lindex;
+            *p = n;
+            self.dirty = true;
+            let (aspects, _, sink) = self.view;
+            if sink != 0 && aspects & f[2] != 0 {
+                unsafe { call_method(sink, 4, &[f[2], u32::MAX]) }; // OnViewChange
+            }
+        }
+        if self.data_advise != 0 {
+            let me = &self.faces[4] as *const Face as u32;
+            unsafe { call_method(self.data_advise, 6, &[me, 0, 0]) }; // SendOnDataChange
+        }
+    }
+
+    /// The server's object is let go (its references and our sink).
+    fn stop(&mut self) {
+        // (Volatile: the server may have closed, and come here, during a
+        // call whose caller still borrows the handler.)
+        let s = unsafe { core::ptr::read_volatile(&self.server) };
+        unsafe { core::ptr::write_volatile(&mut self.server, Server::default()) };
+        if s.ole == 0 {
+            return;
+        }
+        unsafe {
+            (*(s.sink as *mut Sink)).obj = core::ptr::null_mut();
+            for p in [s.data, s.persist, s.ole, s.sink] {
+                if p != 0 {
+                    crate::release(p);
+                }
+            }
+        }
+    }
+
     fn cleanup(&mut self) {
+        if self.server.ole != 0 && self.server.conn != 0 {
+            unsafe { call_method(self.server.ole, 20, &[self.server.conn]) }; // Unadvise
+        }
+        self.stop();
         for s in [&mut self.stg, &mut self.site, &mut self.advise, &mut self.data_advise, &mut self.view.2] {
             hold(s, 0);
         }
     }
+}
+
+/// The handler's IAdviseSink, which its server has: an object of its own
+/// that outlives the handler if the server keeps it.
+#[repr(C)]
+struct Sink {
+    vtbl: *const u32,
+    refs: u32,
+    obj: *mut Handler,
+}
+
+impl Sink {
+    fn make(h: *mut Handler) -> u32 {
+        Box::into_raw(Box::new(Sink { vtbl: S_VTBL.ptr(), refs: 1, obj: h })) as u32
+    }
+
+    /// The handler, kept alive for `f`.
+    fn with(&self, f: impl FnOnce(&mut Handler)) {
+        if !self.obj.is_null() {
+            busy(unsafe { &(*self.obj).faces[0] }, |h| {
+                f(h);
+                S_OK
+            });
+        }
+    }
+}
+
+/// `f` with one more reference on the object: what it calls may let the
+/// container release the object.
+fn busy(this: &Face, f: impl FnOnce(&mut Handler) -> u32) -> u32 {
+    let unk = &this.h().faces[0];
+    u_addref(unk);
+    let r = f(this.h());
+    u_release(unk);
+    r
+}
+
+unsafe extern "stdcall" fn s_query(this: &mut Sink, iid: *const Guid, o: *mut u32) -> u32 {
+    if iid.is_null() || o.is_null() {
+        return E_POINTER;
+    }
+    let g = unsafe { *iid };
+    if g != IID_IUNKNOWN && g != IID_IADVISESINK {
+        put(o, 0);
+        return E_NOINTERFACE;
+    }
+    this.refs += 1;
+    put(o, this as *mut Sink as u32)
+}
+
+extern "stdcall" fn s_addref(this: &mut Sink) -> u32 {
+    this.refs += 1;
+    this.refs
+}
+
+extern "stdcall" fn s_release(this: *mut Sink) -> u32 {
+    let s = unsafe { &mut *this };
+    s.refs -= 1;
+    if s.refs == 0 {
+        drop(unsafe { Box::from_raw(this) });
+        return 0;
+    }
+    s.refs
+}
+
+extern "stdcall" fn s_data(this: &Sink, f: *const Format, m: *const u32) -> u32 {
+    if !f.is_null() {
+        let mut f = unsafe { f.read_unaligned() };
+        f[0] &= 0xffff;
+        this.with(|h| h.changed(f, m));
+    }
+    S_OK
+}
+
+extern "stdcall" fn s_view(_this: &Sink, _aspect: u32, _lindex: i32) -> u32 {
+    S_OK
+}
+
+extern "stdcall" fn s_rename(this: &Sink, mk: u32) -> u32 {
+    this.with(|h| {
+        if h.advise != 0 {
+            unsafe { call_method(h.advise, 6, &[mk]) };
+        }
+    });
+    S_OK
+}
+
+extern "stdcall" fn s_save(this: &Sink) -> u32 {
+    this.with(|h| {
+        if h.advise != 0 {
+            unsafe { call_method(h.advise, 7, &[]) };
+        }
+    });
+    S_OK
+}
+
+extern "stdcall" fn s_close(this: &Sink) -> u32 {
+    if crate::tracing() {
+        crate::trace(format_args!("default handler: the server closed"));
+    }
+    this.with(|h| {
+        if h.advise != 0 {
+            unsafe { call_method(h.advise, 8, &[]) };
+        }
+        h.stop();
+    });
+    S_OK
 }
 
 /// The inner IUnknown's QueryInterface.
@@ -489,8 +793,13 @@ unsafe extern "stdcall" fn u_query(this: &Face, iid: *const Guid, o: *mut u32) -
     } else if g == IID_IRUNNABLEOBJECT {
         6
     } else {
+        // Its server's other interfaces, while it runs (IDispatch...).
         unsafe { *o = 0 };
-        return E_NOINTERFACE;
+        let s = this.h().server.ole;
+        if crate::tracing() {
+            crate::trace(format_args!("default handler: asked for {}", alloc::string::String::from_utf16_lossy(&crate::com::guid_string(&g))));
+        }
+        return if s == 0 { E_NOINTERFACE } else { unsafe { call_method(s, 0, &[iid as u32, o as u32]) } };
     };
     let f = &this.h().faces[k] as *const Face as u32;
     unsafe {
@@ -545,8 +854,9 @@ fn put(o: *mut u32, v: u32) -> u32 {
 // ---- IOleObject ----
 
 extern "stdcall" fn o_set_site(this: &Face, site: u32) -> u32 {
-    hold(&mut this.h().site, site);
-    S_OK
+    let h = this.h();
+    hold(&mut h.site, site);
+    if h.server.ole != 0 { unsafe { call_method(h.server.ole, 3, &[site]) } } else { S_OK }
 }
 
 extern "stdcall" fn o_get_site(this: &Face, o: *mut u32) -> u32 {
@@ -557,17 +867,29 @@ extern "stdcall" fn o_get_site(this: &Face, o: *mut u32) -> u32 {
     put(o, s)
 }
 
-extern "stdcall" fn o_names(_this: &Face, _app: u32, _obj: u32) -> u32 {
-    S_OK
+extern "stdcall" fn o_names(this: &Face, app: u32, obj: u32) -> u32 {
+    let h = this.h();
+    h.names = [app, obj].map(|p| match p {
+        0 => Vec::new(),
+        p => unsafe { crate::wstr(p as *const u16) }.iter().copied().chain([0]).collect(),
+    });
+    if h.server.ole != 0 { unsafe { call_method(h.server.ole, 5, &[app, obj]) } } else { S_OK }
 }
 
-/// Close: there's no server to close; what's dirty is saved.
+/// Close: the server's object closes (saving through the site as `save`
+/// says); without one, what's dirty is saved.
 extern "stdcall" fn o_close(this: &Face, save: u32) -> u32 {
-    let h = this.h();
-    if h.dirty && save != 1 && h.site != 0 {
-        unsafe { call_method(h.site, 3, &[]) }; // IOleClientSite::SaveObject
-    }
-    S_OK
+    busy(this, |h| {
+        if h.server.ole != 0 {
+            let r = unsafe { call_method(h.server.ole, 6, &[save]) };
+            h.stop();
+            return r;
+        }
+        if h.dirty && save != 1 && h.site != 0 {
+            unsafe { call_method(h.site, 3, &[]) }; // IOleClientSite::SaveObject
+        }
+        S_OK
+    })
 }
 
 extern "stdcall" fn o_set_moniker(_this: &Face, _which: u32, _mk: u32) -> u32 {
@@ -583,31 +905,52 @@ extern "stdcall" fn o_get_moniker(this: &Face, assign: u32, which: u32, o: *mut 
     unsafe { call_method(s, 4, &[assign, which, o as u32]) }
 }
 
-extern "stdcall" fn o_init_data(_this: &Face, _data: u32, _create: i32, _res: u32) -> u32 {
-    E_NOTIMPL
+extern "stdcall" fn o_init_data(this: &Face, data: u32, create: i32, res: u32) -> u32 {
+    running(this, |s| unsafe { call_method(s.ole, 9, &[data, create as u32, res]) })
 }
 
-extern "stdcall" fn o_clip_data(_this: &Face, _res: u32, o: *mut u32) -> u32 {
+extern "stdcall" fn o_clip_data(this: &Face, res: u32, o: *mut u32) -> u32 {
     put(o, 0);
-    E_NOTIMPL
+    running(this, |s| unsafe { call_method(s.ole, 10, &[res, o as u32]) })
 }
 
-/// DoVerb: needs the server.
-extern "stdcall" fn o_do_verb(this: &Face, verb: i32, _msg: u32, _site: u32, _lindex: i32, _parent: u32, _rc: u32) -> u32 {
-    if crate::tracing() {
-        crate::trace(format_args!("default handler: DoVerb {verb} (no server)"));
-    }
-    let _ = this;
-    // OLEIVERB_HIDE, _DISCARDUNDOSTATE: nothing to hide.
-    if verb == -3 || verb == -6 { S_OK } else { REGDB_E_CLASSNOTREG }
+/// A call to the server, if the object runs.
+fn running(this: &Face, f: impl FnOnce(Server) -> u32) -> u32 {
+    busy(this, |h| if h.server.ole == 0 { OLE_E_NOTRUNNING } else { f(h.server) })
+}
+
+/// Update: the object runs and renews what it has.
+extern "stdcall" fn o_update(this: &Face) -> u32 {
+    busy(this, |h| match h.start() {
+        S_OK => unsafe { call_method(h.server.ole, 13, &[]) },
+        r => r,
+    })
+}
+
+extern "stdcall" fn o_up_to_date(this: &Face) -> u32 {
+    running(this, |s| unsafe { call_method(s.ole, 14, &[]) })
+}
+
+/// DoVerb: the server does it.
+extern "stdcall" fn o_do_verb(this: &Face, verb: i32, msg: u32, site: u32, lindex: i32, parent: u32, rc: u32) -> u32 {
+    busy(this, |h| {
+        // OLEIVERB_HIDE, _DISCARDUNDOSTATE: nothing to hide.
+        if h.server.ole == 0 && (verb == -3 || verb == -6) {
+            return S_OK;
+        }
+        let mut r = h.start();
+        if r == S_OK {
+            r = unsafe { call_method(h.server.ole, 11, &[verb as u32, msg, site, lindex as u32, parent, rc]) };
+        }
+        if crate::tracing() {
+            crate::trace(format_args!("default handler: DoVerb {verb}: {r:#x}"));
+        }
+        r
+    })
 }
 
 extern "stdcall" fn o_enum_verbs(this: &Face, o: *mut u32) -> u32 {
     unsafe { crate::ole2::OleRegEnumVerbs(&this.h().clsid, o) }
-}
-
-extern "stdcall" fn o_ok(_this: &Face) -> u32 {
-    S_OK
 }
 
 extern "stdcall" fn o_user_class(this: &Face, o: *mut Guid) -> u32 {
@@ -633,8 +976,7 @@ extern "stdcall" fn o_set_extent(this: &Face, aspect: u32, p: *const [i32; 2]) -
         return E_INVALIDARG;
     }
     // (Only a running object changes its size.)
-    let _ = this;
-    0x8004_000d // OLE_E_NOTRUNNING
+    running(this, |s| unsafe { call_method(s.ole, 17, &[aspect, p as u32]) })
 }
 
 extern "stdcall" fn o_get_extent(this: &Face, aspect: u32, o: *mut [i32; 2]) -> u32 {
@@ -642,6 +984,9 @@ extern "stdcall" fn o_get_extent(this: &Face, aspect: u32, o: *mut [i32; 2]) -> 
         return E_POINTER;
     }
     let h = this.h();
+    if h.server.ole != 0 && unsafe { call_method(h.server.ole, 18, &[aspect, o as u32]) } == S_OK {
+        return S_OK;
+    }
     match h.picture(aspect).map(|p| [p.w.abs(), p.h.abs()]).or(h.extent) {
         Some(e) => {
             unsafe { *o = e };
@@ -695,13 +1040,16 @@ extern "stdcall" fn p_class(this: &Face, o: *mut Guid) -> u32 {
 }
 
 extern "stdcall" fn p_dirty(this: &Face) -> u32 {
-    if this.h().dirty { S_OK } else { S_FALSE }
+    let h = this.h();
+    let there = h.server.persist != 0 && unsafe { call_method(h.server.persist, 4, &[]) } == S_OK;
+    if h.dirty || there { S_OK } else { S_FALSE }
 }
 
 extern "stdcall" fn p_init_new(this: &Face, stg: u32) -> u32 {
     let h = this.h();
     hold(&mut h.stg, stg);
     h.dirty = true;
+    h.fresh = true;
     S_OK
 }
 
@@ -713,6 +1061,7 @@ extern "stdcall" fn p_load(this: &Face, stg: u32) -> u32 {
     hold(&mut h.stg, stg);
     h.pres = load_pres(stg);
     h.dirty = false;
+    h.fresh = false;
     if crate::tracing() {
         crate::trace(format_args!("default handler: {} pictures {:?}", h.pres.len(), h.pres.first().map(|p| (p.cf, p.aspect, p.w, p.h, p.data.len()))));
     }
@@ -725,13 +1074,19 @@ extern "stdcall" fn p_save(this: &Face, stg: u32, same: i32) -> u32 {
         return E_INVALIDARG;
     }
     let h = this.h();
-    if same == 0 && h.stg != 0 && h.stg != stg {
+    if h.server.persist != 0 {
+        let r = unsafe { call_method(h.server.persist, 7, &[stg, same as u32]) };
+        if r & 0x8000_0000 != 0 {
+            return r;
+        }
+        h.fresh = false;
+    } else if same == 0 && h.stg != 0 && h.stg != stg {
         let r = unsafe { call_method(h.stg, 7, &[0, 0, 0, stg]) };
         if r != S_OK {
             return r;
         }
     }
-    if h.dirty {
+    if h.dirty || (h.server.persist != 0 && same == 0) {
         for (k, p) in h.pres.iter().enumerate() {
             let r = write_stream(stg, &pres_name(k), &p.bytes());
             if r != S_OK {
@@ -746,6 +1101,10 @@ extern "stdcall" fn p_save(this: &Face, stg: u32, same: i32) -> u32 {
 }
 
 extern "stdcall" fn p_completed(this: &Face, stg: u32) -> u32 {
+    let s = this.h().server.persist;
+    if s != 0 {
+        unsafe { call_method(s, 8, &[stg]) };
+    }
     if stg != 0 {
         hold(&mut this.h().stg, stg);
         this.h().dirty = false;
@@ -754,6 +1113,10 @@ extern "stdcall" fn p_completed(this: &Face, stg: u32) -> u32 {
 }
 
 extern "stdcall" fn p_hands_off(this: &Face) -> u32 {
+    let s = this.h().server.persist;
+    if s != 0 {
+        unsafe { call_method(s, 9, &[]) };
+    }
     hold(&mut this.h().stg, 0);
     S_OK
 }
@@ -820,7 +1183,18 @@ extern "stdcall" fn v_get_advise(this: &Face, aspects: *mut u32, advf: *mut u32,
 }
 
 extern "stdcall" fn v_extent(this: &Face, aspect: u32, _l: i32, _ptd: u32, o: *mut [i32; 2]) -> u32 {
-    o_get_extent(this, aspect, o)
+    if o.is_null() {
+        return E_POINTER;
+    }
+    // The picture's that Draw draws; a running server may say another
+    // (Excel does), which IOleObject::GetExtent gives.
+    match this.h().picture(aspect).map(|p| [p.w.abs(), p.h.abs()]) {
+        Some(e) => {
+            unsafe { *o = e };
+            S_OK
+        }
+        None => o_get_extent(this, aspect, o),
+    }
 }
 
 // ---- IDataObject ----
@@ -848,7 +1222,8 @@ extern "stdcall" fn d_get(this: &Face, f: *const Format, m: *mut u32) -> u32 {
                 return S_OK;
             }
         }
-        return DV_E_FORMATETC;
+        let s = this.h().server.data;
+        return if s != 0 { unsafe { call_method(s, 3, &[f.as_ptr() as u32, m as u32]) } } else { DV_E_FORMATETC };
     };
     let Some((t, h)) = p.handle() else { return E_OUTOFMEMORY };
     unsafe {
@@ -858,15 +1233,23 @@ extern "stdcall" fn d_get(this: &Face, f: *const Format, m: *mut u32) -> u32 {
     S_OK
 }
 
-extern "stdcall" fn d_get_here(_this: &Face, _f: u32, _m: u32) -> u32 {
-    DV_E_FORMATETC
+extern "stdcall" fn d_get_here(this: &Face, f: u32, m: u32) -> u32 {
+    let s = this.h().server.data;
+    if s != 0 { unsafe { call_method(s, 4, &[f, m]) } } else { DV_E_FORMATETC }
 }
 
 extern "stdcall" fn d_query(this: &Face, f: *const Format) -> u32 {
     if f.is_null() {
         return E_INVALIDARG;
     }
-    if wanted(this.h(), f).is_some() { S_OK } else { DV_E_FORMATETC }
+    let s = this.h().server.data;
+    if wanted(this.h(), f).is_some() {
+        S_OK
+    } else if s != 0 {
+        unsafe { call_method(s, 5, &[f as u32]) }
+    } else {
+        DV_E_FORMATETC
+    }
 }
 
 extern "stdcall" fn d_canonical(_this: &Face, f: *const Format, o: *mut Format) -> u32 {
@@ -881,10 +1264,19 @@ extern "stdcall" fn d_canonical(_this: &Face, f: *const Format, o: *mut Format) 
 }
 
 extern "stdcall" fn d_set(this: &Face, f: *const Format, m: *mut u32, release: i32) -> u32 {
-    c_set(this, f, m, release)
+    let s = this.h().server.data;
+    if s != 0 {
+        return unsafe { call_method(s, 7, &[f as u32, m as u32, release as u32]) };
+    }
+    OLE_E_NOTRUNNING
 }
 
 extern "stdcall" fn d_enum(this: &Face, dir: u32, o: *mut u32) -> u32 {
+    let s = this.h().server.data;
+    if s != 0 {
+        put(o, 0);
+        return unsafe { call_method(s, 8, &[dir, o as u32]) };
+    }
     if dir != 1 {
         put(o, 0);
         return E_NOTIMPL;
@@ -936,6 +1328,7 @@ extern "stdcall" fn c_cache(this: &Face, f: *const Format, advf: u32, conn: *mut
     if !conn.is_null() {
         put(conn, h.pres.len() as u32);
     }
+    h.watch(h.pres.len() - 1);
     S_OK
 }
 
@@ -1017,12 +1410,12 @@ extern "stdcall" fn c_discard(this: &Face, _opts: u32) -> u32 {
 
 // ---- IRunnableObject ----
 
-extern "stdcall" fn r_run(_this: &Face, _bc: u32) -> u32 {
-    REGDB_E_CLASSNOTREG
+extern "stdcall" fn r_run(this: &Face, _bc: u32) -> u32 {
+    busy(this, Handler::start)
 }
 
-extern "stdcall" fn r_running(_this: &Face) -> u32 {
-    0
+extern "stdcall" fn r_running(this: &Face) -> u32 {
+    (this.h().server.ole != 0) as u32
 }
 
 extern "stdcall" fn r_lock(_this: &Face, _lock: i32, _close: i32) -> u32 {
@@ -1030,6 +1423,7 @@ extern "stdcall" fn r_lock(_this: &Face, _lock: i32, _close: i32) -> u32 {
 }
 
 extern "stdcall" fn r_contained(_this: &Face, _c: i32) -> u32 {
+    // (The server keeps its object for the references on it.)
     S_OK
 }
 
@@ -1049,7 +1443,16 @@ thunk!(__ho_init_data, o_init_data, 4);
 thunk!(__ho_clip_data, o_clip_data, 3);
 thunk!(__ho_do_verb, o_do_verb, 7);
 thunk!(__ho_enum_verbs, o_enum_verbs, 2);
-thunk!(__ho_ok, o_ok, 1);
+thunk!(__ho_update, o_update, 1);
+thunk!(__ho_up_to_date, o_up_to_date, 1);
+thunk!(__hs_q, s_query, 3);
+thunk!(__hs_a, s_addref, 1);
+thunk!(__hs_r, s_release, 1);
+thunk!(__hs_data, s_data, 3);
+thunk!(__hs_view, s_view, 3);
+thunk!(__hs_rename, s_rename, 2);
+thunk!(__hs_save, s_save, 1);
+thunk!(__hs_close, s_close, 1);
 thunk!(__ho_user_class, o_user_class, 2);
 thunk!(__ho_user_type, o_user_type, 3);
 thunk!(__ho_set_extent, o_set_extent, 3);
@@ -1095,10 +1498,11 @@ thunk!(__hr_running, r_running, 1);
 thunk!(__hr_lock, r_lock, 3);
 thunk!(__hr_contained, r_contained, 2);
 
+static S_VTBL: Vtbl<8> = Vtbl([__hs_q, __hs_a, __hs_r, __hs_data, __hs_view, __hs_rename, __hs_save, __hs_close]);
 static U_VTBL: Vtbl<3> = Vtbl([__h_uq, __h_ua, __h_ur]);
 static O_VTBL: Vtbl<24> = Vtbl([
     __h_q, __h_a, __h_r, __ho_set_site, __ho_get_site, __ho_names, __ho_close, __ho_set_moniker, __ho_get_moniker, __ho_init_data,
-    __ho_clip_data, __ho_do_verb, __ho_enum_verbs, __ho_ok, __ho_ok, __ho_user_class, __ho_user_type, __ho_set_extent, __ho_get_extent,
+    __ho_clip_data, __ho_do_verb, __ho_enum_verbs, __ho_update, __ho_up_to_date, __ho_user_class, __ho_user_type, __ho_set_extent, __ho_get_extent,
     __ho_advise, __ho_unadvise, __ho_enum_advise, __ho_misc, __ho_color_scheme,
 ]);
 static P_VTBL: Vtbl<10> = Vtbl([__h_q, __h_a, __h_r, __hp_class, __hp_dirty, __hp_init_new, __hp_load, __hp_save, __hp_completed, __hp_hands_off]);
@@ -1180,6 +1584,28 @@ pub unsafe extern "stdcall" fn OleCreateStaticFromData(data: u32, iid: *const Gu
             return r;
         }
         load(&clsid, iid, site, stg, o)
+    }
+}
+
+/// The default handler for a new object in a storage (OleCreate): its
+/// server runs; with `render`, a picture is cached (`fmt`: of a format,
+/// or any).
+pub unsafe fn create(clsid: &Guid, iid: *const Guid, render: u32, fmt: *const Format, site: u32, stg: u32, o: *mut u32) -> u32 {
+    unsafe {
+        let unk = new(*clsid, 0);
+        let f = &*(unk as *const Face);
+        hold(&mut f.h().site, site);
+        p_init_new(f, stg);
+        if render == 1 || render == 2 {
+            let any: Format = [0, 0, DVASPECT_CONTENT, u32::MAX, 0];
+            c_cache(f, if render == 2 && !fmt.is_null() { fmt } else { &any }, ADVF_PRIMEFIRST, core::ptr::null_mut());
+        }
+        let mut r = r_run(f, 0);
+        if r == S_OK {
+            r = call_method(unk, 0, &[iid as u32, o as u32]);
+        }
+        crate::release(unk);
+        r
     }
 }
 

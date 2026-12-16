@@ -15,7 +15,10 @@
 //! in named shared memory (`\SHAREMEM\W32\HWNDS`) that maps each HWND to
 //! its PM client window, so a handle passed to another process as a
 //! number (Firebird's client gives its server its event window's) is that
-//! window there too. WM_COPYDATA to another process's window copies its
+//! window there too. Beside each HWND the table has its class name and
+//! title (hashed), so FindWindow asks nobody: as on Windows, a program
+//! that does not answer messages (or waits for the one that looks) does
+//! not hold it up. WM_COPYDATA to another process's window copies its
 //! data into shared memory the receiver takes (XCOPY), as Windows does.
 
 use alloc::vec::Vec;
@@ -27,11 +30,6 @@ use crate::wnd::{self, ClassName, POSTED, XSEND_A, XSEND_W};
 /// The HWND of another process's window: its PM client window, tagged.
 pub const TAG: u32 = 0x4000_0000;
 
-/// PM message to a Win32 client window: whether its class and text are
-/// those named by the system atoms in mp1 and mp2 (0: any; EMPTY: none).
-pub const XQUERY: u32 = 0x0004_0000;
-const EMPTY: u32 = 1;
-
 /// PM message: WM_COPYDATA from another process (mp1 the sender's HWND,
 /// mp2 shared memory with the COPYDATASTRUCT and the data after it).
 pub const XCOPY: u32 = 0x0005_0000;
@@ -41,14 +39,6 @@ const FID_CLIENT: u32 = 0x8008;
 const HWND_DESKTOP: u32 = 1;
 
 unsafe extern "C" {
-    #[link_name = "PMWIN.830"]
-    fn WinQuerySystemAtomTable() -> u32;
-    #[link_name = "PMWIN.700"]
-    fn WinAddAtom(t: u32, name: *const u8) -> u32;
-    #[link_name = "PMWIN.721"]
-    fn WinDeleteAtom(t: u32, a: u32) -> u32;
-    #[link_name = "PMWIN.802"]
-    fn WinQueryAtomName(t: u32, a: u32, buf: *mut u8, cch: u32) -> u32;
     #[link_name = "PMWIN.702"]
     fn WinBeginEnumWindows(h: u32) -> u32;
     #[link_name = "PMWIN.756"]
@@ -71,7 +61,7 @@ pub fn pm(h: u32) -> Option<u32> {
     if h > 0xffff || crate::wnd::wnd(h as u16).is_some() {
         return None;
     }
-    let e = slot(h as u16)?.load(Ordering::Acquire);
+    let e = slot(h as u16)?.client.load(Ordering::Acquire);
     (e != 0 && unsafe { WinIsWindow(crate::hab(), e) } != 0).then_some(e)
 }
 
@@ -80,13 +70,27 @@ pub fn pm(h: u32) -> Option<u32> {
 const FIRST: u16 = 0x4004;
 const SLOTS: usize = (0xfffc - FIRST as usize) / 4 + 1;
 
-fn table() -> Option<&'static [AtomicU32]> {
+/// A window in the table: its PM client window (0: the HWND is free), and
+/// the [`hash`]es of its class name and title.
+struct Slot {
+    client: AtomicU32,
+    class: AtomicU32,
+    title: AtomicU32,
+}
+
+/// A name without regard to case (0 is nobody's).
+fn hash(name: &[u8]) -> u32 {
+    let h = name.iter().fold(0x811c_9dc5u32, |h, c| (h ^ c.to_ascii_lowercase() as u32).wrapping_mul(0x0100_0193));
+    h.max(1)
+}
+
+fn table() -> Option<&'static [Slot]> {
     static AT: AtomicU32 = AtomicU32::new(0);
     let mut p = AT.load(Ordering::Acquire);
     if p == 0 {
         let name = b"\\SHAREMEM\\W32\\HWNDS\0";
         let mut m: *mut u8 = core::ptr::null_mut();
-        let size = (SLOTS * 4) as u32;
+        let size = (SLOTS * size_of::<Slot>()) as u32;
         // Zeroed: every HWND free. ERROR_ALREADY_EXISTS: another process's.
         let rc = unsafe { os2::DosAllocSharedMem(&mut m, name.as_ptr(), size, os2::PAG_READ | os2::PAG_WRITE | os2::PAG_COMMIT) };
         if rc == 183 {
@@ -99,10 +103,10 @@ fn table() -> Option<&'static [AtomicU32]> {
         p = m as u32;
         AT.store(p, Ordering::Release);
     }
-    Some(unsafe { core::slice::from_raw_parts(p as *const AtomicU32, SLOTS) })
+    Some(unsafe { core::slice::from_raw_parts(p as *const Slot, SLOTS) })
 }
 
-fn slot(h: u16) -> Option<&'static AtomicU32> {
+fn slot(h: u16) -> Option<&'static Slot> {
     if h < FIRST || (h - FIRST) % 4 != 0 {
         return None;
     }
@@ -116,8 +120,10 @@ pub fn alloc_hwnd(client: u32, start: u16) -> Option<u16> {
     let first = if start < FIRST { 0 } else { ((start - FIRST) / 4) as usize % SLOTS };
     for k in 0..SLOTS {
         let i = (first + k) % SLOTS;
-        let e = t[i].load(Ordering::Acquire);
-        if (e == 0 || unsafe { WinIsWindow(crate::hab(), e) } == 0) && t[i].compare_exchange(e, client, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+        let e = t[i].client.load(Ordering::Acquire);
+        if (e == 0 || unsafe { WinIsWindow(crate::hab(), e) } == 0) && t[i].client.compare_exchange(e, client, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+            t[i].class.store(0, Ordering::Release);
+            t[i].title.store(0, Ordering::Release);
             return Some(FIRST + (i * 4) as u16);
         }
     }
@@ -127,14 +133,27 @@ pub fn alloc_hwnd(client: u32, start: u16) -> Option<u16> {
 /// A window's HWND is free again.
 pub fn free_hwnd(h: u16, client: u32) {
     if let Some(s) = slot(h) {
-        let _ = s.compare_exchange(client, 0, Ordering::AcqRel, Ordering::Acquire);
+        let _ = s.client.compare_exchange(client, 0, Ordering::AcqRel, Ordering::Acquire);
+    }
+}
+
+/// What FindWindow in other processes finds a window by.
+pub fn set_class(h: u16, name: &[u8]) {
+    if let Some(s) = slot(h) {
+        s.class.store(hash(name), Ordering::Release);
+    }
+}
+
+pub fn set_title(h: u16, title: &[u8]) {
+    if let Some(s) = slot(h) {
+        s.title.store(hash(title), Ordering::Release);
     }
 }
 
 /// The system's HWND of another process's PM client window, else tagged.
 pub fn hwnd_of_pm(client: u32) -> u32 {
     if let Some(t) = table() {
-        if let Some(i) = t.iter().position(|e| e.load(Ordering::Acquire) == client) {
+        if let Some(i) = t.iter().position(|e| e.client.load(Ordering::Acquire) == client) {
             return (FIRST + (i * 4) as u16) as u32;
         }
     }
@@ -153,24 +172,6 @@ fn pm_class(h: u32) -> Vec<u8> {
     b[..n.max(0) as usize].to_vec()
 }
 
-/// An atom for a name (0 for none), to be dropped with `unatom`.
-fn atom(name: &[u8]) -> u32 {
-    let z = crate::z(name);
-    unsafe { WinAddAtom(WinQuerySystemAtomTable(), z.as_ptr()) }
-}
-
-fn unatom(a: u32) {
-    if a > EMPTY {
-        unsafe { WinDeleteAtom(WinQuerySystemAtomTable(), a) };
-    }
-}
-
-fn atom_name(a: u32) -> Vec<u8> {
-    let mut b = [0u8; 256];
-    let n = unsafe { WinQueryAtomName(WinQuerySystemAtomTable(), a, b.as_mut_ptr(), b.len() as u32) };
-    b[..(n as usize).min(b.len())].to_vec()
-}
-
 /// FindWindow among other processes' top-level windows: the class by its
 /// name (an atom is our own class's, by its name), the text if given.
 pub fn find(class: Option<&ClassName>, title: Option<&[u8]>, after: u32) -> u32 {
@@ -182,12 +183,7 @@ pub fn find(class: Option<&ClassName>, title: Option<&[u8]>, after: u32) -> u32 
             None => return 0,
         },
     };
-    let ca = class_name.as_deref().map_or(0, atom);
-    let ta = match title {
-        None => 0,
-        Some(t) if t.is_empty() => EMPTY,
-        Some(t) => atom(t),
-    };
+    let (class, title) = (class_name.as_deref().map(hash), title.map(hash));
     let me = this_pid();
     let mut skipping = after != 0;
     let mut found = 0;
@@ -208,33 +204,15 @@ pub fn find(class: Option<&ClassName>, title: Option<&[u8]>, after: u32) -> u32 
             skipping = TAG | client != after && hwnd_of_pm(client) != after;
             continue;
         }
-        if unsafe { WinSendMsg(client, XQUERY, ca, ta) } == 1 {
-            found = hwnd_of_pm(client);
+        let h = hwnd_of_pm(client);
+        let Some(s) = (h <= 0xffff).then(|| slot(h as u16)).flatten() else { continue };
+        if class.is_none_or(|c| c == s.class.load(Ordering::Acquire)) && title.is_none_or(|t| t == s.title.load(Ordering::Acquire)) {
+            found = h;
             break;
         }
     }
     unsafe { WinEndEnumWindows(e) };
-    unatom(ca);
-    unatom(ta);
     found
-}
-
-/// The owner's answer to XQUERY for its window `h`.
-pub fn answer(h: u16, class: u32, title: u32) -> u32 {
-    if class != 0 {
-        let want = atom_name(class);
-        let have = wnd::wnd(h).and_then(|w| wnd::class_name(w.class)).unwrap_or_default();
-        if want.is_empty() || !want.eq_ignore_ascii_case(&have) {
-            return 0;
-        }
-    }
-    if title != 0 {
-        let want = if title == EMPTY { Vec::new() } else { atom_name(title) };
-        if !wnd::window_text(h).eq_ignore_ascii_case(&want) {
-            return 0;
-        }
-    }
-    1
 }
 
 /// SendMessage to another process's window: its thread runs the procedure.

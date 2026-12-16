@@ -50,8 +50,32 @@ pub unsafe fn export(p: u32, apt: u32) -> Res<u32> {
     });
     if extra {
         unsafe { crate::release(unk) };
+    } else {
+        connection(unk, true, true);
     }
     Ok(oid)
+}
+
+/// Tell an object that has IExternalConnection of its references from
+/// outside: Office's servers end when the last one is gone.
+pub fn connection(unk: u32, add: bool, last_closes: bool) {
+    const IID_IEXTERNALCONNECTION: Guid = Guid::ole(0x19);
+    const EXTCONN_STRONG: u32 = 1;
+    let c = unsafe { query(unk, &IID_IEXTERNALCONNECTION) };
+    if c == 0 {
+        return;
+    }
+    unsafe {
+        if add {
+            call_method(c, 3, &[EXTCONN_STRONG, 0]);
+        } else {
+            let left = call_method(c, 4, &[EXTCONN_STRONG, 0, last_closes as u32]);
+            if crate::tracing() {
+                crate::trace(format_args!("external connection released: {left} left"));
+            }
+        }
+        crate::release(c);
+    }
 }
 
 /// A stub's object as interface `iid` (a new reference).
@@ -66,9 +90,13 @@ pub unsafe fn release(oid: u32, n: u32) {
     let gone = STUBS.with(|s| {
         let i = s.iter().position(|st| st.oid == oid)?;
         s[i].refs = s[i].refs.saturating_sub(n);
+        if crate::tracing() {
+            crate::trace(format_args!("stub {oid} ({:#x}): {n} references back, {} left", s[i].unk, s[i].refs));
+        }
         (s[i].refs == 0).then(|| s.swap_remove(i).unk)
     });
     if let Some(unk) = gone {
+        connection(unk, false, true);
         unsafe { crate::release(unk) };
     }
 }
@@ -83,6 +111,7 @@ pub unsafe fn disconnect(p: u32) {
     let gone = STUBS.with(|s| s.iter().position(|st| st.unk == unk).map(|i| s.swap_remove(i).unk));
     unsafe { crate::release(unk) };
     if let Some(u) = gone {
+        connection(u, false, true);
         unsafe { crate::release(u) };
     }
 }
@@ -175,6 +204,9 @@ unsafe fn call(obj: u32, iid: &Guid, slot: u32, r: &mut Rd, w: &mut W) -> Res<()
     }
     if dispatch && (3..=6).contains(&slot) {
         return unsafe { dispatch_call(obj, slot, r, w) };
+    }
+    if let Some(Shape::Fixed(f)) = shape {
+        return unsafe { crate::oleproxy::serve(f, obj, slot, r, w) };
     }
     let Some(Shape::Typed(d)) = shape else { return Err(E_NOTIMPL) };
     let Some(&(_, f)) = d.slots.iter().find(|s| s.0 as u32 == slot) else { return Err(E_NOTIMPL) };

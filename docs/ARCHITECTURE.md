@@ -183,6 +183,8 @@ ordinals 200-219, OS/2 programs through rs2's TCPIP32/SO32DLL/TCP32DLL
 OS/2: PMWIN.DLL keeps the window tree, queues and input state in one
 named shared memory object (same address in every process) behind one
 named mutex semaphore that is never held while application code runs.
+A released mutex semaphore goes to whoever asks first, until a thread has
+waited 10 ms for it: then the others stand back for that one (api/sem.rs).
 A PM server process (PMSRV.EXE, started with the first PM program) owns
 the desktop and a time-critical input thread that posts every key and
 mouse event to the queue of the target window's thread at once, so a

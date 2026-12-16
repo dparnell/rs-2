@@ -69,7 +69,7 @@ impl<'a> Rd<'a> {
     pub fn new(b: &'a [u8]) -> Self {
         Rd { b, p: 0 }
     }
-    fn take(&mut self, n: usize) -> Res<&'a [u8]> {
+    pub fn take(&mut self, n: usize) -> Res<&'a [u8]> {
         let s = self.b.get(self.p..self.p + n).ok_or(RPC_E_INVALID_DATA)?;
         self.p += n;
         Ok(s)

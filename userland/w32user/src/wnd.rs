@@ -1188,6 +1188,8 @@ pub fn create(c: &Create) -> u16 {
         }
     };
     s.next_hwnd = hwnd.wrapping_add(4).max(0x4004);
+    crate::foreign::set_class(hwnd, &s.classes[ci].name);
+    crate::foreign::set_title(hwnd, &c.title);
     s.wnds.push(Box::new(Wnd {
         hwnd,
         frame,
@@ -2357,6 +2359,7 @@ pub fn set_text_raw(h: u16, t: &[u8]) {
         unsafe { WinSetWindowText(w.frame, s.as_ptr()) };
     }
     w.text = t.to_vec();
+    crate::foreign::set_title(h, t);
 }
 
 /// GetWindow(hwnd, GW_*).
@@ -3226,10 +3229,6 @@ extern "C" fn pm_wndproc(pmh: u32, msg: u32, mp1: u32, mp2: u32) -> u32 {
     let Some(h) = by_client(pmh).filter(|w| w.created).map(|w| w.hwnd) else {
         return unsafe { WinDefWindowProc(pmh, msg, mp1, mp2) };
     };
-    // Another process's FindWindow asking whether this is the window.
-    if msg & 0xffff_0000 == crate::foreign::XQUERY {
-        return crate::foreign::answer(h, mp1, mp2);
-    }
     // A PM program's DDE client looking for servers.
     if msg == 0x00a0 {
         return crate::dde::pm_initiate(h, pmh, mp1, mp2);
@@ -3353,6 +3352,7 @@ pub fn def_window_proc(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
             if let (Some(w), Some(t)) = (wnd(h), far_str(name)) {
                 if !t.starts_with(&[0xff]) {
                     w.text = t.to_vec();
+                    crate::foreign::set_title(h, t);
                 }
             }
             return 1;
@@ -3438,6 +3438,7 @@ pub fn def_window_proc(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
                 let s = z(&crate::kern::to_pm(&t));
                 unsafe { WinSetWindowText(w.frame, s.as_ptr()) };
             }
+            crate::foreign::set_title(h, &t);
             w.text = t;
             if w.nc & WS_CAPTION == WS_CAPTION && !w.framed {
                 unsafe { WinInvalidateRect(w.frame, core::ptr::null(), 0) };

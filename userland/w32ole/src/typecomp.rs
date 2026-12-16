@@ -120,7 +120,7 @@ unsafe extern "stdcall" fn bind(this: &'static TComp, name: *const u16, _hash: u
             return r;
         }
     } else {
-        for (i, info) in this.lib.infos.iter().enumerate() {
+        for (i, info) in this.lib.infos.iter().enumerate().filter(|e| !e.1.dead) {
             let app = info.flags & TYPEFLAG_FAPPOBJECT != 0 && info.kind == TKIND_COCLASS;
             if !app && !matches!(info.kind, TKIND_ENUM | TKIND_MODULE) {
                 continue;
@@ -171,7 +171,7 @@ unsafe extern "stdcall" fn bind_type_name(this: &'static TComp, name: *const u16
     }
     if this.info.is_none() {
         let n = unsafe { wstr(name) };
-        if let Some(i) = this.lib.infos.iter().position(|x| eq_nocase(&x.name, n)) {
+        if let Some(i) = this.lib.infos.iter().position(|x| !x.dead && eq_nocase(&x.name, n)) {
             unsafe { *out_ti = crate::typeinfo::object(this.lib, i, false) };
         }
     }

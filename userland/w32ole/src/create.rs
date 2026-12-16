@@ -156,7 +156,7 @@ unsafe extern "stdcall" fn cl_create_info(this: &CLib, name: *const u16, kind: u
     }
     let lib = this.lib();
     let n = unsafe { wstr(name) };
-    if lib.infos.iter().any(|i| eq_nocase(&i.name, n)) {
+    if lib.infos.iter().any(|i| !i.dead && eq_nocase(&i.name, n)) {
         return TYPE_E_NAMECONFLICT;
     }
     let mut info = Info::new(kind);
@@ -223,7 +223,10 @@ extern "stdcall" fn cl_save(this: &CLib) -> u32 {
         layout(this.lib, i);
     }
     let lib = this.lib();
-    let r = crate::msftw::save(lib);
+    let r = match lib.compact() {
+        Some(l) => crate::msftw::save(&l),
+        None => crate::msftw::save(lib),
+    };
     if crate::tracing() {
         crate::trace(format_args!(
             "SaveAllChanges {} ({} types): {r:#x}",
@@ -240,21 +243,8 @@ unsafe extern "stdcall" fn cl_delete_info(this: &CLib, name: *const u16) -> u32 
     }
     let lib = this.lib();
     let n = unsafe { wstr(name) };
-    let Some(k) = lib.infos.iter().position(|i| eq_nocase(&i.name, n)) else { return TYPE_E_ELEMENTNOTFOUND };
-    lib.infos.remove(k);
-    // Renumber the objects over the types after it (TInfo and CInfo both
-    // keep the index at +8); the deleted type's objects are left dead.
-    lib.objs.with(|v| {
-        v.retain(|e| (e.0 & 0x7fff_ffff) >> (if e.0 & 0x8000_0000 != 0 { 0 } else { 1 }) != k as u32);
-        for e in v.iter_mut() {
-            let cre = e.0 & 0x8000_0000 != 0;
-            let idx = if cre { e.0 & 0x7fff_ffff } else { e.0 >> 1 };
-            if idx > k as u32 {
-                e.0 = if cre { 0x8000_0000 | (idx - 1) } else { (idx - 1) << 1 | (e.0 & 1) };
-                unsafe { *((e.1 + 8) as *mut u32) = idx - 1 };
-            }
-        }
-    });
+    let Some(k) = lib.infos.iter().position(|i| !i.dead && eq_nocase(&i.name, n)) else { return TYPE_E_ELEMENTNOTFOUND };
+    lib.infos[k].dead = true;
     S_OK
 }
 

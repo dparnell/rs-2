@@ -164,6 +164,10 @@ pub struct Info {
     pub impls: Vec<(u32, i32)>,
     pub alias: Option<TDesc>,
     pub dll: Vec<u16>,
+    /// Deleted from a library being made (ICreateTypeLib2::DeleteTypeInfo):
+    /// it stays in `infos`, as its objects go on working and the others'
+    /// HREFTYPEs are indexes, but the library no longer shows it.
+    pub dead: bool,
 }
 
 impl Info {
@@ -185,6 +189,7 @@ impl Info {
             impls: Vec::new(),
             alias: None,
             dll: Vec::new(),
+            dead: false,
         }
     }
 
@@ -271,7 +276,68 @@ impl TypeLib {
     }
 
     pub fn find_guid(&self, g: &Guid) -> Option<usize> {
-        self.infos.iter().position(|i| i.guid == *g)
+        self.infos.iter().position(|i| !i.dead && i.guid == *g)
+    }
+
+    /// The types it shows: their indexes in `infos`.
+    pub fn live(&self) -> impl Iterator<Item = usize> + '_ {
+        (0..self.infos.len()).filter(|&i| !self.infos[i].dead)
+    }
+
+    /// The number programs know type `i` of `infos` by.
+    pub fn number(&self, i: usize) -> u32 {
+        self.infos.iter().take(i).filter(|x| !x.dead).count() as u32
+    }
+
+    /// The library without its deleted types, if it has any (to save).
+    pub fn compact(&self) -> Option<TypeLib> {
+        if !self.infos.iter().any(|i| i.dead) {
+            return None;
+        }
+        let href = |h: u32| if h & 1 == 0 && ((h >> 2) as usize) < self.infos.len() { self.number((h >> 2) as usize) << 2 | h & 3 } else { h };
+        fn tdesc(t: &mut TDesc, href: &dyn Fn(u32) -> u32) {
+            match t {
+                TDesc::Vt(_) => {}
+                TDesc::Ptr(e) | TDesc::SafeArray(e) | TDesc::CArray(e, _) => tdesc(e, href),
+                TDesc::User(h) => *h = href(*h),
+            }
+        }
+        let mut l = TypeLib::new();
+        l.guid = self.guid;
+        l.lcid = self.lcid;
+        l.syskind = self.syskind;
+        l.major = self.major;
+        l.minor = self.minor;
+        l.flags = self.flags;
+        l.name = self.name.clone();
+        l.doc = self.doc.clone();
+        l.helpfile = self.helpfile.clone();
+        l.helpctx = self.helpctx;
+        l.imports = self.imports.clone();
+        l.refs = self.refs.clone();
+        l.dispatch = href(self.dispatch);
+        l.path = self.path.clone();
+        l.import_paths = self.import_paths.clone();
+        for k in self.live() {
+            let mut i = self.infos[k].clone();
+            for f in &mut i.funcs {
+                tdesc(&mut f.ret, &href);
+                for p in &mut f.params {
+                    tdesc(&mut p.ty, &href);
+                }
+            }
+            for v in &mut i.vars {
+                tdesc(&mut v.ty, &href);
+            }
+            for (h, _) in &mut i.impls {
+                *h = href(*h);
+            }
+            if let Some(a) = &mut i.alias {
+                tdesc(a, &href);
+            }
+            l.infos.push(i);
+        }
+        Some(l)
     }
 
     /// The type an HREFTYPE of this library names: (library, index,
@@ -1028,7 +1094,7 @@ pub fn register(lib: &TypeLib, path: &[u16], helpdir: &[u16]) -> u32 {
     if !ok {
         return TYPE_E_REGISTRYACCESS;
     }
-    for info in &lib.infos {
+    for info in lib.infos.iter().filter(|i| !i.dead) {
         let marshaled = match info.kind {
             TKIND_DISPATCH => true,
             TKIND_INTERFACE => info.flags & (TYPEFLAG_FOLEAUTOMATION | TYPEFLAG_FDUAL) != 0,
@@ -1240,7 +1306,7 @@ pub unsafe extern "stdcall" fn UnRegisterTypeLib(g: *const Guid, major: u32, min
     }
     let g = unsafe { &*g };
     if let Ok(lib) = load_reg(g, major as u16, minor as u16) {
-        for info in &lib.infos {
+        for info in lib.infos.iter().filter(|i| !i.dead) {
             if matches!(info.kind, TKIND_INTERFACE | TKIND_DISPATCH) {
                 let mut k = w("Interface\\");
                 k.extend_from_slice(&guid_string(&info.guid));
