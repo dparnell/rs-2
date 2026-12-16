@@ -1183,7 +1183,18 @@ extern "stdcall" fn v_get_advise(this: &Face, aspects: *mut u32, advf: *mut u32,
 }
 
 extern "stdcall" fn v_extent(this: &Face, aspect: u32, _l: i32, _ptd: u32, o: *mut [i32; 2]) -> u32 {
-    o_get_extent(this, aspect, o)
+    if o.is_null() {
+        return E_POINTER;
+    }
+    // The picture's that Draw draws; a running server may say another
+    // (Excel does), which IOleObject::GetExtent gives.
+    match this.h().picture(aspect).map(|p| [p.w.abs(), p.h.abs()]) {
+        Some(e) => {
+            unsafe { *o = e };
+            S_OK
+        }
+        None => o_get_extent(this, aspect, o),
+    }
 }
 
 // ---- IDataObject ----
