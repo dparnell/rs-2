@@ -348,22 +348,37 @@ fn remove_child(h: u16, child: u16, destroy: bool) {
             x.id = (first + k as u16) as u32;
         }
     }
-    if was_active {
-        c.active = 0;
-    }
     if was_max {
         unmaximized(h);
     }
+    // The child loses its activation before it is destroyed, to the next
+    // one or to none (Access would go on using a closing window's data).
+    if was_active {
+        match client(h).and_then(|c| c.children.last().copied()) {
+            Some(n) => {
+                if was_max && !user::is_iconic(n) {
+                    maximize(h, n);
+                }
+                activate(h, n);
+            }
+            None => {
+                if let Some(c) = client(h) {
+                    c.active = 0;
+                }
+                if destroy && wnd(child).is_some() {
+                    user::show_window(child, 0);
+                    hilite(child, false);
+                    user::send(child, W_NCACTIVATE, 0, 0);
+                    user::send(child, W_MDIACTIVATE, child as u32, 0);
+                    if user::is_child(child, user::focus()) || user::focus() == child {
+                        user::set_focus(h);
+                    }
+                }
+            }
+        }
+    }
     if destroy {
         user::destroy_window(child);
-    }
-    if was_active {
-        if let Some(&n) = client(h).and_then(|c| c.children.last()) {
-            if was_max && !user::is_iconic(n) {
-                maximize(h, n);
-            }
-            activate(h, n);
-        }
     }
     update_menu(h);
 }

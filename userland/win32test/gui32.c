@@ -1508,6 +1508,10 @@ static void hook_checks(void)
 
 static HWND mdi_client;
 static int mdi_activations;
+/* The child that lost its activation last, and whether it had by its
+   WM_DESTROY (and wasn't the active one any more). */
+static HWND mdi_lost;
+static int mdi_order;
 
 static LRESULT CALLBACK mdi_frame_proc(HWND h, UINT m, WPARAM wp, LPARAM lp)
 {
@@ -1525,6 +1529,12 @@ static LRESULT CALLBACK mdi_child_proc(HWND h, UINT m, WPARAM wp, LPARAM lp)
 {
     if (m == WM_MDIACTIVATE && (HWND)lp == h)
         mdi_activations++;
+    if (m == WM_MDIACTIVATE && (HWND)wp == h)
+        mdi_lost = h;
+    if (m == WM_DESTROY)
+        mdi_order = mdi_lost == h && (HWND)SendMessageA(mdi_client, WM_MDIGETACTIVE, 0, 0) != h;
+    if (m == WM_ACTIVATE)
+        mdi_order = -100;
     return DefMDIChildProcA(h, m, wp, lp);
 }
 
@@ -1581,10 +1591,16 @@ static void mdi_checks(void)
     SendMessageA(mdi_client, WM_MDIGETACTIVE, 0, (LPARAM)&max);
     check("WM_MDIRESTORE", !max && !IsZoomed(c));
     check("WM_MDITILE", SendMessageA(mdi_client, WM_MDITILE, MDITILE_VERTICAL, 0) != 0);
+    mdi_order = 0;
     SendMessageA(mdi_client, WM_MDIDESTROY, (WPARAM)c, 0);
+    check("a child is deactivated, then destroyed", mdi_order == 1);
     check("WM_MDIDESTROY", !IsWindow(c) && GetMenuItemCount(win) == 4);
     check("the next child is active", (HWND)SendMessageA(mdi_client, WM_MDIGETACTIVE, 0, 0) != NULL);
     pump(200);
+    SendMessageA(mdi_client, WM_MDIDESTROY, (WPARAM)a, 0);
+    mdi_order = 0;
+    SendMessageA(mdi_client, WM_MDIDESTROY, (WPARAM)b, 0);
+    check("the last child too", mdi_order == 1 && !SendMessageA(mdi_client, WM_MDIGETACTIVE, 0, 0));
     DestroyWindow(frame);
     check("DestroyWindow (MDI frame)", !IsWindow(a) && !IsWindow(mdi_client));
 }
