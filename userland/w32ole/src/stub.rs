@@ -176,6 +176,9 @@ unsafe fn call(obj: u32, iid: &Guid, slot: u32, r: &mut Rd, w: &mut W) -> Res<()
     if dispatch && (3..=6).contains(&slot) {
         return unsafe { dispatch_call(obj, slot, r, w) };
     }
+    if let Some(Shape::Fixed(f)) = shape {
+        return unsafe { crate::oleproxy::serve(f, obj, slot, r, w) };
+    }
     let Some(Shape::Typed(d)) = shape else { return Err(E_NOTIMPL) };
     let Some(&(_, f)) = d.slots.iter().find(|s| s.0 as u32 == slot) else { return Err(E_NOTIMPL) };
     let lib = d.lib;

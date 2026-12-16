@@ -123,6 +123,18 @@ pub fn block_bytes(g: u32) -> Vec<u8> {
     }
 }
 
+/// Bytes into a block there is (as many as it has room for).
+pub fn fill_block(g: u32, b: &[u8]) {
+    unsafe {
+        let n = b.len().min(GlobalSize(g) as usize);
+        let p = GlobalLock(g);
+        if p != 0 {
+            core::ptr::copy_nonoverlapping(b.as_ptr(), p as *mut u8, n);
+            GlobalUnlock(g);
+        }
+    }
+}
+
 pub fn new_block(b: &[u8], flags: u32) -> u32 {
     unsafe {
         let g = GlobalAlloc(flags, b.len().max(1) as u32);
@@ -864,14 +876,15 @@ unsafe fn on_storage(clsid: *const Guid, iid: *const Guid, site: u32, stg: u32, 
 
 /// OleCreate(clsid, iid, renderopt, format, site, storage, ppv)
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn OleCreate(clsid: *const Guid, iid: *const Guid, _opt: u32, _fmt: u32, site: u32, stg: u32, o: *mut u32) -> u32 {
+pub unsafe extern "stdcall" fn OleCreate(clsid: *const Guid, iid: *const Guid, opt: u32, fmt: u32, site: u32, stg: u32, o: *mut u32) -> u32 {
     if clsid.is_null() {
         return E_INVALIDARG;
     }
     if stg != 0 {
         unsafe { crate::storage::WriteClassStg(stg, clsid as *const u8) };
     }
-    unsafe { on_storage(clsid, iid, site, stg, true, o) }
+    let r = unsafe { on_storage(clsid, iid, site, stg, true, o) };
+    if r != REGDB_E_CLASSNOTREG { r } else { unsafe { crate::handler::create(&*clsid, iid, opt, fmt as *const Format, site, stg, o) } }
 }
 
 /// OleLoad(storage, iid, site, ppv): the object a storage holds.

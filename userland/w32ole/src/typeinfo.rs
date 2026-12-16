@@ -753,7 +753,7 @@ unsafe extern "stdcall" fn ti_lib(this: &TInfo, out: *mut u32, index: *mut u32) 
         unsafe { *out = this.lib as *const TypeLib as u32 };
     }
     if !index.is_null() {
-        unsafe { *index = this.index };
+        unsafe { *index = this.lib.number(this.index as usize) };
     }
     S_OK
 }
@@ -966,18 +966,18 @@ unsafe extern "stdcall" fn tl_query(this: u32, iid: *const Guid, out: *mut u32) 
 }
 
 extern "stdcall" fn tl_count(this: &TypeLib) -> u32 {
-    this.infos.len() as u32
+    this.live().count() as u32
 }
 
 unsafe extern "stdcall" fn tl_info(this: &'static TypeLib, i: u32, out: *mut u32) -> u32 {
     if out.is_null() {
         return E_INVALIDARG;
     }
-    if i as usize >= this.infos.len() {
+    let Some(i) = this.live().nth(i as usize) else {
         unsafe { *out = 0 };
-        return nf("ITypeLib::GetDocumentation");
-    }
-    unsafe { *out = object(this, i as usize, false) };
+        return nf("ITypeLib::GetTypeInfo");
+    };
+    unsafe { *out = object(this, i, false) };
     S_OK
 }
 
@@ -985,9 +985,9 @@ unsafe extern "stdcall" fn tl_info_type(this: &TypeLib, i: u32, out: *mut u32) -
     if out.is_null() {
         return E_INVALIDARG;
     }
-    match this.infos.get(i as usize) {
-        Some(info) => {
-            unsafe { *out = info.kind };
+    match this.live().nth(i as usize) {
+        Some(k) => {
+            unsafe { *out = this.infos[k].kind };
             S_OK
         }
         None => nf("GetTypeInfoType"),
@@ -1040,17 +1040,17 @@ unsafe extern "stdcall" fn tl_doc(this: &'static TypeLib, i: i32, name: *mut *mu
         }
         return S_OK;
     }
-    if i < 0 || i as usize >= this.infos.len() {
-        return nf("GetTypeInfo");
-    }
-    let t = unsafe { &*(object(this, i as usize, false) as *const TInfo) };
+    let Some(i) = (i >= 0).then(|| this.live().nth(i as usize)).flatten() else {
+        return nf("ITypeLib::GetDocumentation");
+    };
+    let t = unsafe { &*(object(this, i, false) as *const TInfo) };
     unsafe { ti_doc(t, MEMBERID_NIL, name, doc, ctx, file) }
 }
 
 /// The library's names (types and their members) that match `n`.
 fn names_matching(lib: &'static TypeLib, n: &[u16]) -> Vec<(usize, i32, &'static [u16])> {
     let mut out = Vec::new();
-    for (i, info) in lib.infos.iter().enumerate() {
+    for (i, info) in lib.infos.iter().enumerate().filter(|e| !e.1.dead) {
         if eq_nocase(&info.name, n) {
             out.push((i, MEMBERID_NIL, &info.name[..]));
         }
@@ -1103,7 +1103,7 @@ unsafe extern "stdcall" fn tl_findname(this: &'static TypeLib, name: *mut u16, _
 
 unsafe extern "stdcall" fn tl_stats(this: &TypeLib, unique: *mut u32, chars: *mut u32) -> u32 {
     if !unique.is_null() {
-        unsafe { *unique = this.infos.len() as u32 };
+        unsafe { *unique = this.live().count() as u32 };
     }
     if !chars.is_null() {
         unsafe { *chars = this.infos.iter().map(|i| i.name.len() as u32).sum() };

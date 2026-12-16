@@ -51,6 +51,7 @@ mod moniker;
 mod msft;
 mod msftw;
 mod ole2;
+mod oleproxy;
 mod propvar;
 mod proxy;
 mod recinfo;

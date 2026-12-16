@@ -1054,9 +1054,6 @@ pub extern "stdcall" fn ExtFloodFill(h: u32, x: i32, y: i32, c: u32, t: u32) -> 
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn SaveDC(h: u32) -> i32 {
-    if crate::tracing() {
-        trace(format_args!("W32 SaveDC {h:#x}"));
-    }
     crate::emf::save_dc(h16(h));
     let Some(d) = dc(h16(h)) else { return 0 };
     // A copy of the clip region, for RestoreDC to put back.
@@ -1072,6 +1069,9 @@ pub extern "stdcall" fn SaveDC(h: u32) -> i32 {
         }
     }
     d.saved.push((d.s, d.clipped, copy, d.bitmap));
+    if crate::tracing() {
+        trace(format_args!("W32 SaveDC {h:#x} -> {}", d.saved.len()));
+    }
     d.saved.len() as i32
 }
 
@@ -1080,13 +1080,16 @@ pub extern "stdcall" fn RestoreDC(h: u32, lvl: i32) -> i32 {
     if crate::tracing() {
         trace(format_args!("W32 RestoreDC {h:#x} {lvl}"));
     }
-    crate::emf::restore_dc(h16(h), lvl);
     let Some(d) = dc(h16(h)) else { return 0 };
     let n = d.saved.len() as i32;
     let keep = if lvl < 0 { n + lvl } else { lvl - 1 };
     if keep < 0 || keep >= n {
         return 0;
     }
+    // (A metafile has the level as a relative one: it may be played on a
+    // DC with states of its own saved.)
+    crate::emf::restore_dc(h16(h), keep - n);
+    let Some(d) = dc(h16(h)) else { return 0 };
     let (s, clipped, copy, bm) = d.saved[keep as usize];
     // The copies of the states dropped above this one go.
     for &(_, _, c, _) in &d.saved[keep as usize + 1..] {
