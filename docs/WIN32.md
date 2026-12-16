@@ -480,6 +480,9 @@ told otherwise); `cargo xtask build` puts them on drive C: as
   OLEAUT32 (with type libraries and out-of-process COM,
   `com/adv32com.c`: `ADV32 comserver` is its local server), and the
   polite stubs. See "Stage 3 as built" and "Out-of-process COM".
+- `CLIP32.EXE` (`clip32.c`): the clipboard, OLE's clipboard and OLE 1
+  objects, monikers, number formats. `VAR32.EXE` (`var32.c`): OLEAUT32's
+  VARIANT operators and conversions, VarFormat, records.
 - `ODBC32.EXE` (`odbc32.c`): the ODBC driver manager's checks, against
   three builds of a test driver (`odbcdrv.c`); `ODBCAD32.EXE` is the data
   source administrator. See "ODBC".
@@ -576,7 +579,7 @@ the program's OS/2 calls, among them W32KERN's on its behalf.
 | GDI32: DCs, objects, text, shapes, bitmaps, DIBs, DIB sections, regions, palettes, fonts | done (no paths or world transforms) |
 | Menus and accelerators (PE resources, MENUEX, MENUITEMINFO) | done |
 | Dialogs (DLGTEMPLATE, DLGTEMPLATEEX) and BUTTON, STATIC, EDIT, LISTBOX, COMBOBOX, SCROLLBAR | done. Owner-drawn items come with the DC clipped to the item and the clip put back after, as Windows does; GetClipRgn gives a DC's clip region back (VCL's TCheckListBox saves it, clips its check box and selects it back: without a clip to save, the rest of each item was clipped away, so D7's Install Packages list showed only check boxes) |
-| The clipboard (text), the caret, icons and cursors from resources | done |
+| The clipboard (every format; clip.rs), the caret, icons and cursors from resources | done |
 | MSIMG32 (AlphaBlend, TransparentBlt, GradientFill) | done, on the pels |
 | WIN16 as a facade over the 32-bit core | done (docs/WIN16.md, "One window manager") |
 | MDI (MDICLIENT, DefFrameProc, DefMDIChildProc, CreateMDIWindow) | done |
@@ -686,7 +689,11 @@ messages only WIN16 knows. Without a host W32USER looks up W32KERN's
 calls when first used, so it needs no W32KERN in a Win16 task.
 
 **MDI** is WIN16's in Win32's message forms (MDI children are PM frames
-inside the client); **hooks** are chains per kind called by the window
+inside the client). A press on a child brings it up. A child that closes
+loses its activation first (WM_NCACTIVATE, WM_MDIACTIVATE; the last one
+is also hidden) and is destroyed then, and no child window gets
+WM_ACTIVATE: Access frees a window's data in WM_DESTROY and crashed on
+either. **Hooks** are chains per kind called by the window
 manager (WH_CALLWNDPROC as a message is sent, WH_KEYBOARD and
 WH_GETMESSAGE in GetMessage, WH_MSGFILTER in the dialog loop);
 **printing** is WIN16's on rs2's spooler, with PrintDlg's hDevMode and
@@ -1538,6 +1545,9 @@ MemoEdit). Its parts:
 | URLMON (urlmon.rs) | URL monikers for files: CreateURLMoniker(Ex) (relative to a context URL), RegisterBindStatusCallback (the bind context's "_BSCB_Holder_" object parameter), CreateAsyncBindCtx(Ex), BindToStorage reading a file: URL or path into a stream and telling the callback as Windows' file protocol does (OnStartBinding, OnProgress with BINDSTATUS_CACHEFILENAMEAVAILABLE naming the file itself, OnDataAvailable with all of it, OnStopBinding; MK_S_ASYNCHRONOUS for BINDF_ASYNCHRONOUS, the callbacks done by then), URLDownloadToFile, URLDownloadToCacheFile, URLOpen(Blocking)Stream, IsValidURL. Other schemes fail (INET_E_RESOURCE_NOT_FOUND). Imports of URLMON's other functions are stubs. IE 5's setup engine fetches its cabinets so |
 | Making type libraries (create.rs, msftw.rs) | CreateTypeLib and CreateTypeLib2: ICreateTypeLib2 and ICreateTypeInfo2 over the same model (a library being made is also an ITypeLib, each of its types an ITypeInfo; an interface made TYPEFLAG_FDUAL becomes a dual, its ICreateTypeInfo its TKIND_INTERFACE view). AddRefTypeInfo to another library's types makes imports; LayOut works out vtable offsets, member IDs and structure layouts; SaveAllChanges writes an MSFT file (both functions write MSFT) and LoadTypeLib reads the new file afterwards. Custom data, SetMops and the like are accepted and dropped; the name and GUID hash tables are left empty (rs2's reader does not use them). Delphi's IDE writes a project's .tlb this way when it compiles one |
 | Calling through types (invoke.rs) | ITypeInfo::Invoke: DISPPARAMS' arguments (by position, named, DISPID_PROPERTYPUT; optional ones, defaults) changed to the vtable function's parameter types and the function called; [retval] into the result; a failed HRESULT is DISP_E_EXCEPTION with EXCEPINFO from the thread's error info. DispCallFunc, DispInvoke, DispGetIDsOfNames, DispGetParam, CreateStdDispatch. CreateDispTypeInfo is refused |
+| The default handler (handler.rs) | the object a container gets for an embedded or static object: it keeps the object's storage and draws the pictures cached in it ("\2OlePres000"), with GetColorSet, GetData and the cache's interfaces. OleConvertOLESTREAMToIStorage and back, for OLE 1's objects (Access' OLE Object fields). It does not start the object's server: a verb, or running the object, fails as for a class that is not registered |
+| Names for compilers (typecomp.rs) | ITypeComp: VBA and Jet bind a library's functions, constants and application object's members with it |
+| What Access relies on | a pointer to a coclass in a type library is its default interface; a dual's dispatch view counts and finds inherited members; arguments given to a property without parameters go to the DISPID 0 of the object it returns (`Form!Subform.Form!Total`); VariantClear and VariantCopy refuse a VARIANT of no known type (Jet clears uninitialised ones); a number in a string ends at a NUL |
 | Error info (errinfo.rs) | CreateErrorInfo's object, SetErrorInfo/GetErrorInfo per thread (Delphi's safecall exceptions travel this way) |
 | Classes and activation (rpc.rs) | CoRegisterClassObject/CoRevokeClassObject (REGCLS_SINGLEUSE, MULTIPLEUSE, SUSPENDED; CoResumeClassObjects, CoSuspendClassObjects, CoAddRefServerProcess, CoReleaseServerProcess). Local servers' classes are in a table in named shared memory (\SHAREMEM\W32\COMCLASS under \SEM32\W32\COMCLASS); CoGetClassObject/CoCreateInstance(Ex) with CLSCTX_LOCAL_SERVER finds the class there or starts HKCR\CLSID\{clsid}\LocalServer32's command with ` -Embedding` and waits (up to two minutes, answering messages sent to it) for it to register. RegisterActiveObject/GetActiveObject/RevokeActiveObject (the running object table, the same table). CoDisconnectObject, CoLockObjectExternal |
 | The channel (rpc.rs, wire.rs) | each thread with objects other processes use has a message-only window ("Rs2OleApartment"); a call is a SendMessage to the object's apartment window with its request in shared memory given to that process (DosGiveSharedMem), so it runs on the server's thread from its message loop, as in a single-threaded apartment, and the caller answers calls back to it while it waits; the reply comes back the same way. Releases are posted. Values travel as bytes: numbers, BSTRs, VARIANTs (by-reference ones with their values, copied back), SAFEARRAYs, interface pointers as object references (apartment, stub number, process, IID) |
@@ -1558,9 +1568,11 @@ W32OLE's activations and failed calls to the kernel log.
 
 Not done: cross-machine COM (CoCreateInstanceEx's server info is
 ignored), free-threaded apartments (calls to an object always run on
-the thread that made its apartment window), ITypeComp, and proxies for
+the thread that made its apartment window), and proxies for
 interfaces no type library describes (QueryInterface for them fails
-with E_NOINTERFACE).
+with E_NOINTERFACE): OLE's own (IOleObject, IDataObject,
+IPersistStorage, IStorage...) are among them, so embedded objects
+cannot run in their server yet.
 
 ### Windows Installer
 
@@ -2108,7 +2120,7 @@ programs load, whatever files land in SYSTEM32.
 | Word | starts, types, automatic bullets and quotes; the Office Assistant (Clippit, its balloon, questions) and HTML Help topics work |
 | Excel | cells, formulas, save, close, reopen, the Chart Wizard and saved charts. Its windows are CS_OWNDC and it draws with the DCs it got while they were smaller: a window DC's client height follows the window's resizes (gdi::client_resized), else its sheets were drawn 194 pixels low |
 | PowerPoint | slides (title, bullets, outline, notes), save, close, reopen, and the slide show: forwards, back, to its end. The show needs HLINK (see "Hyperlinks") |
-| Access | starts at its startup dialog (needs IE's Version in the registry) |
+| Access | databases: made, opened, closed and reopened; tables, queries, forms (subforms, combo boxes, pictures, tab pages, calculated fields), VBA and its debugger, record navigation, copy and paste, report previews, design and printing. The Northwind, Contacts, Address Book and Inventory samples work. Not: charts and other embedded objects that must run (Northwind's Sales by Category report says the OLE object cannot be read), data access pages (they need IE 5's MSHTML). It needs IE's Version in the registry |
 | Outlook | runs (Internet Mail Only) after IE 5's setup from the Office CD (F:\IE5\EN\IE5SETUP.EXE, run with `__COMPAT_LAYER=NT4SP5`) has installed Outlook Express: its account wizard, then the main window with the Inbox |
 | FrontPage | starts with a new page in its editor (Page view, views bar, toolbars, status bar). It needed structured storage (its toolbar state, CmdUI.PRF), WH_CBT hooks (MFC subclasses its windows in HCBT_CREATEWND), `__RTDynamicCast` (its editor FPEDITAX.DLL), and FormatMessage's va_list |
 
