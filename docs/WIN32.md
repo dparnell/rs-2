@@ -1936,11 +1936,11 @@ the row's title, or the font's full name plus " (TrueType)" when the
 title is empty. A file in the Fonts folder is stored by its bare name.
 Windows loads every font listed there at startup. W32USER instead adds
 a listed font, as AddFontResource would, the first time a program asks
-for its family. EnumFonts adds them all. PMWIN keeps one copy of a font
-file for all programs (unless the file changes), and W32USER reads only
-the tables that name a font, not the whole file: Office's fonts are 53 MB,
-and a copy for each program filled PMWIN's shared memory. Word 2000 needs this: it
-refuses to start without Tahoma, which its setup installs.
+for its family. EnumFonts adds them all. Word 2000 needs this: it
+refuses to start without Tahoma, which its setup installs. PMWIN keeps
+one copy of a font file for all programs (unless the file changes), and
+W32USER reads only the tables that name a font: Office's fonts are
+53 MB, and a copy for each program filled PMWIN's shared memory.
 
 PublishComponents records the PublishComponent table's qualified
 components under `...\Installer\QualifiedComponents\<category>`. Each
