@@ -567,6 +567,112 @@ static COLORREF drawn(IStorage *stg, SIZEL *size)
     return c;
 }
 
+/* A moniker to a stream and back. */
+static void stored(const char *what, IMoniker *mk, const WCHAR *want)
+{
+    IStream *st = 0;
+    IMoniker *p = 0;
+    LARGE_INTEGER z = { 0 };
+    HRESULT r;
+    CreateStreamOnHGlobal(0, TRUE, &st);
+    r = OleSaveToStream((IPersistStream *)mk, st);
+    if (r == S_OK) {
+        IStream_Seek(st, z, STREAM_SEEK_SET, 0);
+        r = OleLoadFromStream(st, &IID_IMoniker, (void **)&p);
+    }
+    checkv(what, r == S_OK && p && name_is(p, want) && IMoniker_IsEqual(p, mk) == S_OK, r);
+    if (p)
+        IMoniker_Release(p);
+    IStream_Release(st);
+}
+
+/* Links: OLE's link object, without running the source. */
+static void links(void)
+{
+    static const WCHAR path[] = L"C:\\CLIPLNK.ZZ2";
+    IMoniker *mk = 0, *item = 0, *both = 0, *got;
+    IStorage *stg = new_storage(), *copy = new_storage();
+    IOleLink *l = 0;
+    IOleObject *o;
+    IPersistStorage *ps;
+    IStream *s1 = 0;
+    LPOLESTR name = 0;
+    CLSID id;
+    DWORD v = 0, n = 0, head[4] = { 0 };
+    FILETIME ft = { 0 };
+    HANDLE f;
+    HRESULT r;
+
+    f = CreateFileW(path, GENERIC_WRITE, 0, 0, CREATE_ALWAYS, 0, 0);
+    CloseHandle(f);
+    CreateFileMoniker(path, &mk);
+    CreateItemMoniker(L"!", L"R1C1", &item);
+    CreateGenericComposite(mk, item, &both);
+    stored("a file moniker stored", mk, path);
+    stored("an item moniker stored", item, L"!R1C1");
+    stored("a composite moniker stored", both, L"C:\\CLIPLNK.ZZ2!R1C1");
+    {
+        IBindCtx *bc;
+        CreateBindCtx(0, &bc);
+        r = IMoniker_GetTimeOfLastChange(mk, bc, 0, &ft);
+        checkv("a file moniker's time of last change", r == S_OK && ft.dwHighDateTime, r);
+        IBindCtx_Release(bc);
+    }
+
+    r = OleCreateLink(mk, &IID_IOleLink, OLERENDER_NONE, 0, 0, stg, (void **)&l);
+    checkv("OleCreateLink", r == S_OK && l, r);
+    if (!l)
+        return;
+    check("link: the storage's class", ReadClassStg(stg, &id) == S_OK && id.Data1 == 0x300);
+    if (IStorage_OpenStream(stg, L"\1Ole", 0, STGM_READ | STGM_SHARE_EXCLUSIVE, 0, &s1) == S_OK) {
+        IStream_Read(s1, head, sizeof head, &n);
+        IStream_Release(s1);
+    }
+    check("link: its stream", n == 16 && head[0] == 0x02000001 && (head[1] & 1) && head[2] == OLEUPDATE_ALWAYS);
+    r = IOleLink_GetSourceDisplayName(l, &name);
+    checkv("link: the source's name", r == S_OK && name && !lstrcmpiW(name, path), r);
+    CoTaskMemFree(name);
+    check("link: the source's moniker", IOleLink_GetSourceMoniker(l, &got) == S_OK && IMoniker_IsEqual(got, mk) == S_OK);
+    IMoniker_Release(got);
+    r = IOleLink_BindIfRunning(l);
+    checkv("link: not running", FAILED(r), r);
+    r = IOleLink_BindToSource(l, 0, 0);
+    checkv("link: a source without a server", FAILED(r), r);
+    check("link: for updates on call", IOleLink_SetUpdateOptions(l, OLEUPDATE_ONCALL) == S_OK && IOleLink_GetUpdateOptions(l, &v) == S_OK && v == OLEUPDATE_ONCALL);
+    check("link: another source", IOleLink_SetSourceMoniker(l, both, 0) == S_OK);
+    IOleLink_QueryInterface(l, &IID_IOleObject, (void **)&o);
+    v = 0;
+    IOleObject_GetMiscStatus(o, DVASPECT_CONTENT, &v);
+    checkv("link: OLEMISC_ISLINKOBJECT", v & OLEMISC_ISLINKOBJECT, v);
+    r = IOleObject_IsUpToDate(o);
+    checkv("link: not up to date", r == S_FALSE, r);
+    IOleObject_QueryInterface(o, &IID_IPersistStorage, (void **)&ps);
+    r = OleSave(ps, copy, FALSE);
+    checkv("link: OleSave", r == S_OK, r);
+    IPersistStorage_SaveCompleted(ps, 0);
+    IPersistStorage_Release(ps);
+    IOleObject_Release(o);
+    check("link: the last reference", IOleLink_Release(l) == 0);
+
+    l = 0;
+    r = OleLoad(copy, &IID_IOleLink, 0, (void **)&l);
+    checkv("link: OleLoad", r == S_OK && l, r);
+    if (l) {
+        name = 0;
+        IOleLink_GetSourceDisplayName(l, &name);
+        check("link: loaded, the source", name && !lstrcmpiW(name, L"C:\\CLIPLNK.ZZ2!R1C1"));
+        CoTaskMemFree(name);
+        check("link: loaded, the options", IOleLink_GetUpdateOptions(l, &v) == S_OK && v == OLEUPDATE_ONCALL);
+        IOleLink_Release(l);
+    }
+    IStorage_Release(copy);
+    IStorage_Release(stg);
+    IMoniker_Release(both);
+    IMoniker_Release(item);
+    IMoniker_Release(mk);
+    DeleteFileW(path);
+}
+
 /* OLE 1 objects to storages and back, shown by the default handler. */
 static void ole1(void)
 {
@@ -635,6 +741,26 @@ static void ole1(void)
         r = OleCreateFromFile(&CLSID_NULL, name, &IID_IDataObject, OLERENDER_NONE, 0, 0, st, (void **)&d);
         checkv("OleCreateFromFile: no file", r == MK_E_CANTOPENFILE && !d, r);
         IStorage_Release(st);
+        /* Linked: the package has only the path. */
+        f = CreateFileW(name, GENERIC_WRITE, 0, 0, CREATE_ALWAYS, 0, 0);
+        WriteFile(f, "packed text", 11, &got, 0);
+        CloseHandle(f);
+        st = new_storage();
+        d = 0;
+        r = OleCreateLinkToFile(name, &IID_IDataObject, OLERENDER_NONE, 0, 0, st, (void **)&d);
+        checkv("OleCreateLinkToFile: a package", r == S_OK && d, r);
+        if (d)
+            IDataObject_Release(d);
+        s1 = 0;
+        got = 0;
+        memset(b, 0, sizeof b);
+        if (IStorage_OpenStream(st, L"\1Ole10Native", 0, STGM_READ | STGM_SHARE_EXCLUSIVE, 0, &s1) == S_OK) {
+            IStream_Read(s1, b, sizeof b, &got);
+            IStream_Release(s1);
+        }
+        check("linked package: the path, not the contents", got > 30 && !strcmp(b + 6, "CLIPPKG.ZZ1") && memcmp(b + got - 11, "packed text", 11));
+        IStorage_Release(st);
+        DeleteFileW(name);
         h = OleMetafilePictFromIconAndLabel(LoadIcon(0, IDI_APPLICATION), (LPOLESTR)L"Label", (LPOLESTR)L"", 0);
         check("OleMetafilePictFromIconAndLabel", h != 0);
     }
@@ -709,6 +835,7 @@ int main(int argc, char **argv)
     ole();
     ole1();
     monikers();
+    links();
     numbers();
     OleUninitialize();
     snprintf(b, sizeof b, "clip32 done: %d failure(s) in %d checks", failures, checks);

@@ -1190,8 +1190,10 @@ extern "stdcall" fn o_misc(this: &Face, aspect: u32, o: *mut u32) -> u32 {
         return put(o, 8 | 0x10); // STATIC, CANTLINKINSIDE
     }
     let r = unsafe { crate::ole2::OleRegGetMiscStatus(&g, aspect, o) };
-    if r == S_OK && this.h().link.is_some() && !o.is_null() {
-        unsafe { *o |= 0x40 }; // OLEMISC_ISLINKOBJECT
+    if this.h().link.is_some() && !o.is_null() {
+        // (Also of a source whose class is not registered.)
+        unsafe { *o = 0x40 | if r == S_OK { *o } else { 0 } }; // OLEMISC_ISLINKOBJECT
+        return S_OK;
     }
     r
 }

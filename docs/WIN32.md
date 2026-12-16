@@ -1575,7 +1575,22 @@ the thread that made its apartment window), and proxies for
 interfaces that neither a type library nor oleproxy.rs describes
 (QueryInterface for them fails with E_NOINTERFACE): OLE's in-place
 activation is among them, so an embedded object opens in its server's
-own window. Linked objects (OleCreateLink and its kin) are refused.
+own window.
+
+Linked objects (link.rs; Word's Create from File with "Link to file"):
+OleCreateLink and OleCreateLinkToFile make OLE's link object, which is
+the default handler with a source moniker in place of a storage of its
+own, and IOleLink. Running it binds the moniker (a file is loaded by its
+class's server); closing it lets the source go without closing or saving
+it. Its storage has the class StdOleLink, the pictures and the "\1Ole"
+stream (MS-OLEDS): the moniker, when to update, the source's class and
+its time of last change, which IsUpToDate compares with the file's (any
+other time counts as changed, also an older one). File, item and
+composite monikers load and save as Windows' do. A file without a server
+is linked as a package holding its path, which opens the original. Not
+done: links from the clipboard (OleCreateLinkFromData: Paste Link), the
+moniker relative to the container, and finding a source that is already
+open in another process (the running object table is per process).
 
 OleCreateFromFile (Word's Insert > Object > Create from File; package.rs):
 a file whose class has a server is loaded there (IPersistFile) and gives
@@ -2136,7 +2151,7 @@ programs load, whatever files land in SYSTEM32.
 
 | Program | State |
 |---------|-------|
-| Word | starts, types, automatic bullets and quotes; the Office Assistant (Clippit, its balloon, questions) and HTML Help topics work. Insert > Object makes Microsoft Graph charts and Excel worksheets: edited in their program's own window, returned, saved with the document, reopened and edited again. Create from File embeds an Excel workbook the same way and any file without a server as a package (an icon that opens it). Not: Link to file |
+| Word | starts, types, automatic bullets and quotes; the Office Assistant (Clippit, its balloon, questions) and HTML Help topics work. Insert > Object makes Microsoft Graph charts and Excel worksheets: edited in their program's own window, returned, saved with the document, reopened and edited again. Create from File embeds an Excel workbook the same way and any file without a server as a package (an icon that opens it). Link to file works for both: Word follows edits saved in Excel, updates the link when the document is opened and the file has changed, and lists it in Edit > Links (Update Now works; Change Source, Break Link and Locked are untried) |
 | Excel | cells, formulas, save, close, reopen, the Chart Wizard and saved charts. Its windows are CS_OWNDC and it draws with the DCs it got while they were smaller: a window DC's client height follows the window's resizes (gdi::client_resized), else its sheets were drawn 194 pixels low |
 | PowerPoint | slides (title, bullets, outline, notes), save, close, reopen, and the slide show: forwards, back, to its end. The show needs HLINK (see "Hyperlinks") |
 | Access | databases: made, opened, closed and reopened; tables, queries, forms (subforms, combo boxes, pictures, tab pages, calculated fields), VBA and its debugger, record navigation, copy and paste, report previews, design and printing. The Northwind, Contacts, Address Book and Inventory samples work. Embedded objects run in their servers: the charts of Northwind's Sales by Category report are drawn by Microsoft Graph, page by page, and the Sales Analysis form's PivotTable opens in Excel, is changed there and comes back. Not: data access pages (they need IE 5's MSHTML). It needs IE's Version in the registry |
