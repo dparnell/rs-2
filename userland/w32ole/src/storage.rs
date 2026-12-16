@@ -300,7 +300,7 @@ fn write_file(path: &[u16], bytes: &[u8]) -> u32 {
 }
 
 /// A file's bytes, or the error opening it.
-fn read_file(path: &[u16]) -> Result<Vec<u8>, u32> {
+pub fn read_file(path: &[u16]) -> Result<Vec<u8>, u32> {
     let h = unsafe { CreateFileW(zero(path).as_ptr(), GENERIC_READ, 3, 0, OPEN_EXISTING, 0x80, 0) };
     if h == INVALID_HANDLE {
         return Err(win_error(unsafe { GetLastError() }));

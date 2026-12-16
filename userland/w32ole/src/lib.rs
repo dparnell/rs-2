@@ -43,6 +43,7 @@ mod com;
 mod create;
 mod dataobj;
 mod oledate;
+mod package;
 mod errinfo;
 mod font;
 mod handler;

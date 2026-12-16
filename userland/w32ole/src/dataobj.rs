@@ -932,8 +932,7 @@ pub unsafe extern "stdcall" fn OleCreateFromData(data: u32, iid: *const Guid, _o
     unsafe { OleLoad(stg, iid, site, o) }
 }
 
-// Links and objects from files need OLE's link object and the servers:
-// these fail as Windows does when it cannot make the object.
+// Links need OLE's link object: these fail as Windows does when it cannot make the object.
 
 const OLE_E_CANT_BINDTOSOURCE: u32 = 0x8004_000a;
 
@@ -956,11 +955,6 @@ pub unsafe extern "stdcall" fn OleCreateLink(_mk: u32, _iid: u32, _opt: u32, _fm
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn OleCreateLinkToFile(_name: u32, _iid: u32, _opt: u32, _fmt: u32, _site: u32, _stg: u32, o: *mut u32) -> u32 {
-    unsafe { none(o, OLE_E_CANT_BINDTOSOURCE) }
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn OleCreateFromFile(_clsid: u32, _name: u32, _iid: u32, _opt: u32, _fmt: u32, _site: u32, _stg: u32, o: *mut u32) -> u32 {
     unsafe { none(o, OLE_E_CANT_BINDTOSOURCE) }
 }
 

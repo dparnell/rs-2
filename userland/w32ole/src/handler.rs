@@ -17,7 +17,7 @@ use crate::dataobj::{block_bytes, memory_storage, new_block, new_enum, stream_by
 use crate::typeinfo::Vtbl;
 use crate::{call_method, thunk, E_INVALIDARG, E_NOINTERFACE, E_NOTIMPL, E_OUTOFMEMORY, E_POINTER, S_FALSE, S_OK};
 
-const CF_METAFILEPICT: u32 = 3;
+pub const CF_METAFILEPICT: u32 = 3;
 const CF_DIB: u32 = 8;
 const CF_ENHMETAFILE: u32 = 14;
 
@@ -66,7 +66,7 @@ const ADVF_DATAONSTOP: u32 = 64;
 const CLSID_STATIC_METAFILE: Guid = Guid::ole(0x0000_0315);
 const CLSID_STATIC_DIB: Guid = Guid::ole(0x0000_0316);
 const CLSID_PBRUSH: Guid = Guid::ole(0x0003_000a);
-const CLSID_PACKAGE: Guid = Guid::ole(0x0003_000c);
+pub const CLSID_PACKAGE: Guid = Guid::ole(0x0003_000c);
 /// What OLE gives an OLE 1 class it doesn't know (it hashes the name).
 const CLSID_OLE1: Guid = Guid::ole(0x0004_0000);
 
@@ -120,7 +120,7 @@ unsafe extern "stdcall" {
 /// One presentation: a format, its size in HIMETRIC and its data (a
 /// metafile's bits, a DIB).
 #[derive(Clone)]
-struct Pres {
+pub struct Pres {
     cf: u32,
     aspect: u32,
     lindex: u32,
@@ -135,15 +135,15 @@ fn rd(b: &[u8], o: usize) -> Option<u32> {
 }
 
 /// A stream's name: \1 or \2 and the rest.
-fn name(lead: u16, s: &str) -> Vec<u16> {
+pub fn name(lead: u16, s: &str) -> Vec<u16> {
     core::iter::once(lead).chain(s.encode_utf16()).chain([0]).collect()
 }
 
-fn pres_name(k: usize) -> Vec<u16> {
+pub fn pres_name(k: usize) -> Vec<u16> {
     name(2, &alloc::format!("OlePres{k:03}"))
 }
 
-fn read_stream(stg: u32, name: &[u16]) -> Option<Vec<u8>> {
+pub fn read_stream(stg: u32, name: &[u16]) -> Option<Vec<u8>> {
     let mut s = 0u32;
     let r = unsafe { call_method(stg, 4, &[name.as_ptr() as u32, 0, STGM_READ_EXCL, 0, &mut s as *mut u32 as u32]) };
     if r != S_OK || s == 0 {
@@ -154,7 +154,7 @@ fn read_stream(stg: u32, name: &[u16]) -> Option<Vec<u8>> {
     Some(b)
 }
 
-fn write_stream(stg: u32, name: &[u16], b: &[u8]) -> u32 {
+pub fn write_stream(stg: u32, name: &[u16], b: &[u8]) -> u32 {
     let mut s = 0u32;
     let r = unsafe { call_method(stg, 3, &[name.as_ptr() as u32, STGM_CREATE_EXCL, 0, 0, &mut s as *mut u32 as u32]) };
     if r != S_OK {
@@ -193,7 +193,7 @@ impl Pres {
         })
     }
 
-    fn bytes(&self) -> Vec<u8> {
+    pub fn bytes(&self) -> Vec<u8> {
         let mut v = Vec::with_capacity(self.data.len() + 40);
         for x in [u32::MAX, self.cf, 4, self.aspect, self.lindex, self.advf, 0, self.w as u32, self.h as u32, self.data.len() as u32] {
             v.extend_from_slice(&x.to_le_bytes());
@@ -222,7 +222,7 @@ impl Pres {
     }
 
     /// The picture in a storage medium's handle.
-    fn of_handle(cf: u32, aspect: u32, h: u32) -> Option<Pres> {
+    pub fn of_handle(cf: u32, aspect: u32, h: u32) -> Option<Pres> {
         if h == 0 {
             return None;
         }
@@ -539,7 +539,8 @@ impl Handler {
         let mut ole = 0u32;
         let r = unsafe { crate::com::CoCreateInstance(&self.clsid, 0, CLSCTX_LOCAL_SERVER, &IID_IOLEOBJECT, &mut ole) };
         if r != S_OK {
-            return r;
+            // (A package needs no server: package.rs.)
+            return if self.clsid == CLSID_PACKAGE { S_OK } else { r };
         }
         let persist = unsafe { crate::query(ole, &IID_IPERSISTSTORAGE) };
         let mut misc = 0u32;
@@ -956,6 +957,7 @@ fn running(this: &Face, f: impl FnOnce(Server) -> u32) -> u32 {
 /// Update: the object runs and renews what it has.
 extern "stdcall" fn o_update(this: &Face) -> u32 {
     busy(this, |h| match h.start() {
+        S_OK if h.server.ole == 0 => S_OK, // a package
         S_OK => unsafe { call_method(h.server.ole, 13, &[]) },
         r => r,
     })
@@ -973,7 +975,9 @@ extern "stdcall" fn o_do_verb(this: &Face, verb: i32, msg: u32, site: u32, linde
             return S_OK;
         }
         let mut r = h.start();
-        if r == S_OK {
+        if r == S_OK && h.server.ole == 0 {
+            r = crate::package::open(h.stg, parent);
+        } else if r == S_OK {
             r = unsafe { call_method(h.server.ole, 11, &[verb as u32, msg, site, lindex as u32, parent, rc]) };
         }
         if crate::tracing() {
@@ -1981,24 +1985,4 @@ fn user_type(stg: u32) -> Vec<u8> {
     let s = unsafe { crate::wstr(p as *const u16) }.iter().map(|&c| c as u8).collect();
     unsafe { crate::com::CoTaskMemFree(p as *mut u8) };
     s
-}
-
-// ---- A picture of an icon ----
-
-/// OleMetafilePictFromIconAndLabel and OleGetIconOfClass/File make
-/// "display as icon" pictures; without one a container shows the object's
-/// own picture.
-#[unsafe(no_mangle)]
-pub extern "stdcall" fn OleMetafilePictFromIconAndLabel(_icon: u32, _label: u32, _file: u32, _index: u32) -> u32 {
-    0
-}
-
-#[unsafe(no_mangle)]
-pub extern "stdcall" fn OleGetIconOfClass(_clsid: u32, _label: u32, _use: i32) -> u32 {
-    0
-}
-
-#[unsafe(no_mangle)]
-pub extern "stdcall" fn OleGetIconOfFile(_file: u32, _use: i32) -> u32 {
-    0
 }

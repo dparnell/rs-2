@@ -598,6 +598,47 @@ static void ole1(void)
     checkv("OLE 1: a bitmap is drawn", c == RGB(255, 0, 0), c);
     checkv("OLE 1: its size", sz.cx == 2 * 2540 / 96 && sz.cy == sz.cx, sz.cx);
     {
+        /* A file without a server becomes a package. */
+        static const WCHAR name[] = L"CLIPPKG.ZZ1";
+        HANDLE f = CreateFileW(name, GENERIC_WRITE, 0, 0, CREATE_ALWAYS, 0, 0);
+        DWORD got = 0;
+        IStorage *st = new_storage();
+        IStream *s1 = 0;
+        IDataObject *d = 0;
+        char b[200] = "";
+        FORMATETC fe = { CF_METAFILEPICT, 0, DVASPECT_CONTENT, -1, TYMED_MFPICT };
+        STGMEDIUM m = { 0 };
+        HRESULT r;
+        HGLOBAL h;
+        WriteFile(f, "packed text", 11, &got, 0);
+        CloseHandle(f);
+        r = OleCreateFromFile(&CLSID_NULL, name, &IID_IDataObject, OLERENDER_NONE, 0, 0, st, (void **)&d);
+        checkv("OleCreateFromFile: a package", r == S_OK && d, r);
+        check("package: the class", ReadClassStg(st, &id) == S_OK && id.Data1 == 0x3000c);
+        if (d) {
+            r = IDataObject_GetData(d, &fe, &m);
+            checkv("package: its picture", r == S_OK && m.hMetaFilePict, r);
+            if (r == S_OK)
+                ReleaseStgMedium(&m);
+            IDataObject_Release(d);
+        }
+        r = IStorage_OpenStream(st, L"\1Ole10Native", 0, STGM_READ | STGM_SHARE_EXCLUSIVE, 0, &s1);
+        got = 0;
+        if (r == S_OK) {
+            IStream_Read(s1, b, sizeof b, &got);
+            IStream_Release(s1);
+        }
+        check("package: the file's name and contents", got > 30 && !strcmp(b + 6, "CLIPPKG.ZZ1") && !memcmp(b + got - 11, "packed text", 11));
+        IStorage_Release(st);
+        DeleteFileW(name);
+        st = new_storage();
+        r = OleCreateFromFile(&CLSID_NULL, name, &IID_IDataObject, OLERENDER_NONE, 0, 0, st, (void **)&d);
+        checkv("OleCreateFromFile: no file", r == MK_E_CANTOPENFILE && !d, r);
+        IStorage_Release(st);
+        h = OleMetafilePictFromIconAndLabel(LoadIcon(0, IDI_APPLICATION), (LPOLESTR)L"Label", (LPOLESTR)L"", 0);
+        check("OleMetafilePictFromIconAndLabel", h != 0);
+    }
+    {
         /* OleSave to another storage: the class and the object's data. */
         IPersistStorage *ps = 0;
         HRESULT r = OleLoad(stg, &IID_IPersistStorage, 0, (void **)&ps);
