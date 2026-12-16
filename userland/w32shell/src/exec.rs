@@ -1,6 +1,7 @@
-//! ShellExecute(Ex) (programs, and Control Panel applets through
-//! CONTROL.EXE: there are no other file associations here, so a
-//! document or a URL is SE_ERR_NOASSOC), SHFileOperation (copy, move,
+//! ShellExecute(Ex) and FindExecutable (programs; Control Panel applets
+//! through CONTROL.EXE; documents by the registry's associations, plain
+//! text without one in OS/2's System Editor; anything else is
+//! SE_ERR_NOASSOC), SHFileOperation (copy, move,
 //! delete and rename, folders too, wildcards; no confirmations and no
 //! recycle bin), CommandLineToArgvW, and the calls that have nothing to
 //! do here: drag and drop from other programs (none comes), the
@@ -26,8 +27,103 @@ fn is_program(path: &[u8]) -> bool {
     l.ends_with(b".exe") || l.ends_with(b".com") || l.ends_with(b".bat") || l.ends_with(b".cmd")
 }
 
-/// Run a program: its process (and thread) handles, or an SE_ERR_*.
-fn run(file: &[u8], params: &[u8], dir: &[u8], show: u32) -> Result<(u32, u32), u32> {
+// (OS/2's convention: the caller cleans up.)
+unsafe extern "C" {
+    #[link_name = "REGISTRY.RegOpenKeyExW"]
+    fn RegOpenKeyExW(key: u32, sub: *const u16, opt: u32, sam: u32, out: *mut u32) -> u32;
+    #[link_name = "REGISTRY.RegQueryValueExW"]
+    fn RegQueryValueExW(key: u32, name: *const u16, res: u32, ty: *mut u32, data: *mut u8, n: *mut u32) -> u32;
+    #[link_name = "REGISTRY.RegCloseKey"]
+    fn RegCloseKey(key: u32) -> u32;
+}
+
+unsafe extern "stdcall" {
+    #[link_name = "W32KERN.ExpandEnvironmentStringsA"]
+    fn ExpandEnvironmentStringsA(src: *const u8, dst: *mut u8, n: u32) -> u32;
+}
+
+/// The default value (a string) of a key under HKEY_CLASSES_ROOT.
+fn class_value(path: &[u8]) -> Option<Vec<u8>> {
+    let k: Vec<u16> = path.iter().map(|&c| c as u16).chain([0]).collect();
+    let mut key = 0;
+    if unsafe { RegOpenKeyExW(0x8000_0000, k.as_ptr(), 0, 0x2_0019, &mut key) } != 0 {
+        return None;
+    }
+    let (mut buf, mut ty) = ([0u16; 600], 0);
+    let mut n = 1198u32;
+    let r = unsafe { RegQueryValueExW(key, [0u16].as_ptr(), 0, &mut ty, buf.as_mut_ptr() as *mut u8, &mut n) };
+    unsafe { RegCloseKey(key) };
+    if r != 0 || !matches!(ty, 1 | 2) {
+        return None;
+    }
+    let mut v = narrow(&wstr(buf.as_ptr()));
+    if ty == 2 {
+        let mut out = [0u8; 600];
+        let m = unsafe { ExpandEnvironmentStringsA(z(&v).as_ptr(), out.as_mut_ptr(), 600) };
+        if m == 0 || m > 600 {
+            return None;
+        }
+        v = unsafe { cstr(out.as_ptr()) }.to_vec();
+    }
+    (!v.is_empty()).then_some(v)
+}
+
+/// The command that opens a document (`verb`: "open" when empty): its
+/// extension's class's shell\<verb>\command, with the file for %1 (or at
+/// its end: what a DDE conversation would tell the program). Plain text
+/// without one opens in OS/2's System Editor.
+fn association(file: &[u8], verb: &[u8]) -> Option<Vec<u8>> {
+    let name = base(file);
+    let ext = &name[name.iter().rposition(|&c| c == b'.')?..];
+    let verb = if verb.is_empty() { b"open" } else { verb };
+    let command = |class: &[u8]| class_value(&[class, b"\\shell\\", verb, b"\\command"].concat());
+    let found = class_value(ext).and_then(|c| command(&c)).or_else(|| command(ext));
+    let Some(c) = found else {
+        let text = [&b".txt"[..], b".log", b".ini", b".inf"].contains(&&ext.to_ascii_lowercase()[..]);
+        return (text && verb.eq_ignore_ascii_case(b"open")).then(|| [b"E.EXE \"", file, b"\""].concat());
+    };
+    let (mut out, mut given, mut i) = (Vec::new(), false, 0);
+    while i < c.len() {
+        if c[i] == b'%' && i + 1 < c.len() {
+            match c[i + 1] {
+                b'1' | b'l' | b'L' => {
+                    out.extend_from_slice(file);
+                    given = true;
+                }
+                b'%' => out.push(b'%'),
+                // (%2 and up, %*: there are no more.)
+                _ => {}
+            }
+            i += 2;
+        } else {
+            out.push(c[i]);
+            i += 1;
+        }
+    }
+    if !given {
+        out.extend_from_slice(b" \"");
+        out.extend_from_slice(file);
+        out.push(b'"');
+    }
+    Some(out)
+}
+
+/// The program of a command line.
+fn program_of(cmd: &[u8]) -> Vec<u8> {
+    match cmd.strip_prefix(b"\"") {
+        Some(q) => q.split(|&c| c == b'"').next().unwrap_or(q).to_vec(),
+        None => {
+            // Without quotes, a path with blanks ends at its .EXE.
+            let l = cmd.to_ascii_lowercase();
+            let n = l.windows(4).position(|w| w == b".exe").map(|i| i + 4);
+            cmd[..n.unwrap_or_else(|| cmd.iter().position(|&c| c == b' ').unwrap_or(cmd.len()))].to_vec()
+        }
+    }
+}
+
+/// Run a program, or a document's: its process (and thread) handles, or
+/// an SE_ERR_*.
+fn run(verb: &[u8], file: &[u8], params: &[u8], dir: &[u8], show: u32) -> Result<(u32, u32), u32> {
     let mut file = file.to_vec();
     if !exists(&file) && !is_program(&file) {
         let mut e = file.clone();
@@ -50,15 +146,18 @@ fn run(file: &[u8], params: &[u8], dir: &[u8], show: u32) -> Result<(u32, u32), 
             p.push(b',');
             p.extend_from_slice(params);
         }
-        return run(b"CONTROL.EXE", &p, dir, show);
-    }
-    if !is_program(&file) {
-        return Err(SE_ERR_NOASSOC);
+        return run(b"", b"CONTROL.EXE", &p, dir, show);
     }
     let mut cmd = Vec::new();
-    cmd.push(b'"');
-    cmd.extend_from_slice(&file);
-    cmd.push(b'"');
+    if is_program(&file) {
+        cmd.push(b'"');
+        cmd.extend_from_slice(&file);
+        cmd.push(b'"');
+    } else if !exists(&file) {
+        return Err(SE_ERR_NOASSOC);
+    } else {
+        cmd = association(&file, verb).ok_or(SE_ERR_NOASSOC)?;
+    }
     if !params.is_empty() {
         cmd.push(b' ');
         cmd.extend_from_slice(params);
@@ -79,8 +178,8 @@ fn run(file: &[u8], params: &[u8], dir: &[u8], show: u32) -> Result<(u32, u32), 
     Ok((pi[0], pi[1]))
 }
 
-fn execute(file: &[u8], params: &[u8], dir: &[u8], show: u32) -> Result<u32, u32> {
-    let (p, t) = run(file, params, dir, show)?;
+fn execute(verb: &[u8], file: &[u8], params: &[u8], dir: &[u8], show: u32) -> Result<u32, u32> {
+    let (p, t) = run(verb, file, params, dir, show)?;
     unsafe { CloseHandle(t) };
     Ok(p)
 }
@@ -88,8 +187,8 @@ fn execute(file: &[u8], params: &[u8], dir: &[u8], show: u32) -> Result<u32, u32
 /// ShellExecuteA(hwnd, verb, file, parameters, directory, show): above
 /// 32 when it ran.
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn ShellExecuteA(_h: u32, _verb: *const u8, file: *const u8, params: *const u8, dir: *const u8, show: u32) -> u32 {
-    match execute(unsafe { cstr(file) }, unsafe { cstr(params) }, unsafe { cstr(dir) }, show) {
+pub unsafe extern "stdcall" fn ShellExecuteA(_h: u32, verb: *const u8, file: *const u8, params: *const u8, dir: *const u8, show: u32) -> u32 {
+    match execute(unsafe { cstr(verb) }, unsafe { cstr(file) }, unsafe { cstr(params) }, unsafe { cstr(dir) }, show) {
         Ok(p) => {
             unsafe { CloseHandle(p) };
             42
@@ -99,8 +198,8 @@ pub unsafe extern "stdcall" fn ShellExecuteA(_h: u32, _verb: *const u8, file: *c
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn ShellExecuteW(_h: u32, _verb: *const u16, file: *const u16, params: *const u16, dir: *const u16, show: u32) -> u32 {
-    match execute(&narrow(&wstr(file)), &narrow(&wstr(params)), &narrow(&wstr(dir)), show) {
+pub unsafe extern "stdcall" fn ShellExecuteW(_h: u32, verb: *const u16, file: *const u16, params: *const u16, dir: *const u16, show: u32) -> u32 {
+    match execute(&narrow(&wstr(verb)), &narrow(&wstr(file)), &narrow(&wstr(params)), &narrow(&wstr(dir)), show) {
         Ok(p) => {
             unsafe { CloseHandle(p) };
             42
@@ -126,7 +225,7 @@ unsafe fn execute_ex(p: u32, wide: bool) -> i32 {
     if file.is_empty() && mask & SEE_MASK_IDLIST != 0 {
         file = items_path(&unsafe { decode(rd32(p, 36) as *const u8) }).unwrap_or_default();
     }
-    match execute(&file, &s(20), &s(24), rd32(p, 28)) {
+    match execute(&s(12), &file, &s(20), &s(24), rd32(p, 28)) {
         Ok(h) => {
             wr32(p, 32, 42);
             if mask & SEE_MASK_NOCLOSEPROCESS != 0 {
@@ -155,12 +254,17 @@ pub unsafe extern "stdcall" fn ShellExecuteExW(p: u32) -> i32 {
     unsafe { execute_ex(p, true) }
 }
 
-/// FindExecutable: a program is its own; nothing else has one.
+/// FindExecutable: a program is its own, a document's is its
+/// association's.
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn FindExecutableA(file: *const u8, _dir: *const u8, out: *mut u8) -> u32 {
     let f = unsafe { cstr(file) };
     if is_program(f) && exists(f) {
         put_a(f, out, 260);
+        return 42;
+    }
+    if exists(f) && let Some(c) = association(f, b"") {
+        put_a(&program_of(&c), out, 260);
         return 42;
     }
     put_a(b"", out, 1);
@@ -172,6 +276,10 @@ pub unsafe extern "stdcall" fn FindExecutableW(file: *const u16, _dir: *const u1
     let f = narrow(&wstr(file));
     if is_program(&f) && exists(&f) {
         put_w(&f, out, 260);
+        return 42;
+    }
+    if exists(&f) && let Some(c) = association(&f, b"") {
+        put_w(&program_of(&c), out, 260);
         return 42;
     }
     put_w(b"", out, 1);

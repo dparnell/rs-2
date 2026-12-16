@@ -1696,6 +1696,34 @@ static void shell(void)
     LocalFree(argv);
     browse();
     check("ShellExecute of a document: SE_ERR_NOASSOC", (INT_PTR)ShellExecuteA(NULL, "open", "C:\\CONFIG.SYS", NULL, NULL, SW_SHOW) == SE_ERR_NOASSOC);
+    {
+        /* A document of a class the registry knows, and a text file. */
+        static const char cmd[] = "C:\\OS2\\CMD.EXE /C COPY \"%1\" C:\\SHASSOC.OUT";
+        SHELLEXECUTEINFOA se = { sizeof se, SEE_MASK_NOCLOSEPROCESS | SEE_MASK_FLAG_NO_UI };
+        char exe[MAX_PATH] = "";
+        HANDLE f = CreateFileA("C:\\SHASSOC.ZZ9", GENERIC_WRITE, 0, 0, CREATE_ALWAYS, 0, 0);
+        DWORD n;
+        WriteFile(f, "assoc", 5, &n, 0);
+        CloseHandle(f);
+        RegSetValueA(HKEY_CLASSES_ROOT, ".ZZ9", REG_SZ, "rs2test.zz9", 11);
+        RegSetValueA(HKEY_CLASSES_ROOT, "rs2test.zz9\\shell\\open\\command", REG_SZ, cmd, sizeof cmd - 1);
+        check("FindExecutable: the association's", (INT_PTR)FindExecutableA("C:\\SHASSOC.ZZ9", NULL, exe) > 32 && !lstrcmpiA(exe, "C:\\OS2\\CMD.EXE"));
+        se.lpFile = "C:\\SHASSOC.ZZ9";
+        se.nShow = SW_SHOW;
+        check("ShellExecuteEx of a document runs its program", ShellExecuteExA(&se) && se.hProcess && WaitForSingleObject(se.hProcess, 20000) == WAIT_OBJECT_0);
+        check("ShellExecuteEx: with the document", GetFileAttributesA("C:\\SHASSOC.OUT") != INVALID_FILE_ATTRIBUTES);
+        CloseHandle(se.hProcess);
+        check("ShellExecute: a verb the class lacks", (INT_PTR)ShellExecuteA(NULL, "print", "C:\\SHASSOC.ZZ9", NULL, NULL, SW_SHOW) == SE_ERR_NOASSOC);
+        MoveFileA("C:\\SHASSOC.ZZ9", "C:\\SHASSOC.TXT");
+        check("FindExecutable: text", (INT_PTR)FindExecutableA("C:\\SHASSOC.TXT", NULL, exe) > 32 && !lstrcmpiA(exe, "E.EXE"));
+        DeleteFileA("C:\\SHASSOC.TXT");
+        DeleteFileA("C:\\SHASSOC.OUT");
+        RegDeleteKeyA(HKEY_CLASSES_ROOT, "rs2test.zz9\\shell\\open\\command");
+        RegDeleteKeyA(HKEY_CLASSES_ROOT, "rs2test.zz9\\shell\\open");
+        RegDeleteKeyA(HKEY_CLASSES_ROOT, "rs2test.zz9\\shell");
+        RegDeleteKeyA(HKEY_CLASSES_ROOT, "rs2test.zz9");
+        RegDeleteKeyA(HKEY_CLASSES_ROOT, ".ZZ9");
+    }
 }
 
 /* KERNEL32: INI files, file mappings, a program loaded as a data file. */
