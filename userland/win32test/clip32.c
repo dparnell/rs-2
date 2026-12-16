@@ -597,6 +597,22 @@ static void ole1(void)
     c = drawn(stg, &sz);
     checkv("OLE 1: a bitmap is drawn", c == RGB(255, 0, 0), c);
     checkv("OLE 1: its size", sz.cx == 2 * 2540 / 96 && sz.cy == sz.cx, sz.cx);
+    {
+        /* OleSave to another storage: the class and the object's data. */
+        IPersistStorage *ps = 0;
+        HRESULT r = OleLoad(stg, &IID_IPersistStorage, 0, (void **)&ps);
+        IStorage *copy = new_storage();
+        if (r == S_OK) {
+            r = OleSave(ps, copy, FALSE);
+            IPersistStorage_SaveCompleted(ps, 0);
+            IPersistStorage_Release(ps);
+        }
+        checkv("OleSave", r == S_OK, r);
+        check("OleSave: the class", ReadClassStg(copy, &id) == S_OK && id.Data1 != 0);
+        c = drawn(copy, &sz);
+        checkv("OleSave: the copy is drawn", c == RGB(255, 0, 0), c);
+        IStorage_Release(copy);
+    }
 
     /* Back, and again a storage. */
     check("OleConvertIStorageToOLESTREAM", OleConvertIStorageToOLESTREAM(stg, (LPOLESTREAM)&b) == S_OK);

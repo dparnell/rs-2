@@ -1852,6 +1852,18 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE prev, LPSTR cmd, int show)
     ShowWindow(main_wnd, show);
     UpdateWindow(main_wnd);
     check("IsWindowVisible", IsWindowVisible(main_wnd));
+    {
+        /* WM_SETREDRAW TRUE shows a hidden window; a list box keeps it. */
+        HWND k = CreateWindowExA(0, "GUI32Child", "", WS_CHILD, 0, 0, 20, 20, main_wnd, NULL, hi, NULL);
+        HWND l = CreateWindowExA(0, "LISTBOX", "", WS_CHILD, 0, 0, 20, 20, main_wnd, NULL, hi, NULL);
+        BOOL was = IsWindowVisible(k);
+        SendMessageA(k, WM_SETREDRAW, TRUE, 0);
+        SendMessageA(l, WM_SETREDRAW, TRUE, 0);
+        check("WM_SETREDRAW shows a hidden window", !was && IsWindowVisible(k));
+        check("WM_SETREDRAW: not a list box", !IsWindowVisible(l));
+        DestroyWindow(k);
+        DestroyWindow(l);
+    }
     user_checks();
     nc_checks();
     gdi_checks();

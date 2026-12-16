@@ -1545,7 +1545,7 @@ MemoEdit). Its parts:
 | URLMON (urlmon.rs) | URL monikers for files: CreateURLMoniker(Ex) (relative to a context URL), RegisterBindStatusCallback (the bind context's "_BSCB_Holder_" object parameter), CreateAsyncBindCtx(Ex), BindToStorage reading a file: URL or path into a stream and telling the callback as Windows' file protocol does (OnStartBinding, OnProgress with BINDSTATUS_CACHEFILENAMEAVAILABLE naming the file itself, OnDataAvailable with all of it, OnStopBinding; MK_S_ASYNCHRONOUS for BINDF_ASYNCHRONOUS, the callbacks done by then), URLDownloadToFile, URLDownloadToCacheFile, URLOpen(Blocking)Stream, IsValidURL. Other schemes fail (INET_E_RESOURCE_NOT_FOUND). Imports of URLMON's other functions are stubs. IE 5's setup engine fetches its cabinets so |
 | Making type libraries (create.rs, msftw.rs) | CreateTypeLib and CreateTypeLib2: ICreateTypeLib2 and ICreateTypeInfo2 over the same model (a library being made is also an ITypeLib, each of its types an ITypeInfo; an interface made TYPEFLAG_FDUAL becomes a dual, its ICreateTypeInfo its TKIND_INTERFACE view). AddRefTypeInfo to another library's types makes imports; LayOut works out vtable offsets, member IDs and structure layouts; SaveAllChanges writes an MSFT file (both functions write MSFT) and LoadTypeLib reads the new file afterwards. Custom data, SetMops and the like are accepted and dropped; the name and GUID hash tables are left empty (rs2's reader does not use them). Delphi's IDE writes a project's .tlb this way when it compiles one |
 | Calling through types (invoke.rs) | ITypeInfo::Invoke: DISPPARAMS' arguments (by position, named, DISPID_PROPERTYPUT; optional ones, defaults) changed to the vtable function's parameter types and the function called; [retval] into the result; a failed HRESULT is DISP_E_EXCEPTION with EXCEPINFO from the thread's error info. DispCallFunc, DispInvoke, DispGetIDsOfNames, DispGetParam, CreateStdDispatch. CreateDispTypeInfo is refused |
-| The default handler (handler.rs) | the object a container gets for an embedded or static object: it keeps the object's storage and draws the pictures cached in it ("\2OlePres000"), with GetColorSet, GetData and the cache's interfaces. OleConvertOLESTREAMToIStorage and back, for OLE 1's objects (Access' OLE Object fields). Running the object, or a verb, starts its class's local server: the handler loads the storage there, passes the object's calls on to it, has it tell (IAdviseSink) when its data changes, and renews the cached pictures, until the server closes it. IViewObject2's extent is the cached picture's, IOleObject's the server's. Static pictures have no server |
+| The default handler (handler.rs) | the object a container gets for an embedded or static object: it keeps the object's storage and draws the pictures cached in it ("\2OlePres000"), with GetColorSet, GetData and the cache's interfaces. OleConvertOLESTREAMToIStorage and back, for OLE 1's objects (Access' OLE Object fields). Running the object, or a verb, starts its class's local server: the handler loads the storage there, passes the object's calls on to it, has it tell (IAdviseSink) when its data changes, and renews the cached pictures, until the server closes it. A client's own data sink (DAdvise) is connected to the server itself: Word caches no picture, and takes a new one when the server tells it. IViewObject2's extent is the cached picture's, IOleObject's the server's. Static pictures have no server |
 | OLE's own interfaces (oleproxy.rs) | proxies and stubs from a table of each method's parameters: IPersist, IPersistStorage, IPersistFile, IPersistStream, ILockBytes, IStorage, IStream, ISequentialStream, IEnumSTATSTG, IEnumFORMATETC, IEnumOLEVERB, IDataObject, IAdviseSink, IOleObject, IOleClientSite, IOleContainer, IRunnableObject. An STGMEDIUM travels by its content (memory, metafile pictures, streams and storages as references). In-place activation's interfaces (IOleInPlaceSite and the like) are not among them |
 | Names for compilers (typecomp.rs) | ITypeComp: VBA and Jet bind a library's functions, constants and application object's members with it |
 | What Access relies on | a pointer to a coclass in a type library is its default interface; a dual's dispatch view counts and finds inherited members; arguments given to a property without parameters go to the DISPID 0 of the object it returns (`Form!Subform.Form!Total`); VariantClear and VariantCopy refuse a VARIANT of no known type (Jet clears uninitialised ones); a number in a string ends at a NUL |
@@ -1573,7 +1573,8 @@ the thread that made its apartment window), and proxies for
 interfaces that neither a type library nor oleproxy.rs describes
 (QueryInterface for them fails with E_NOINTERFACE): OLE's in-place
 activation is among them, so an embedded object opens in its server's
-own window.
+own window. Objects made from a file and linked objects
+(OleCreateFromFile, OleCreateLink and its kin) are refused.
 
 ### Windows Installer
 
@@ -1935,7 +1936,10 @@ the row's title, or the font's full name plus " (TrueType)" when the
 title is empty. A file in the Fonts folder is stored by its bare name.
 Windows loads every font listed there at startup. W32USER instead adds
 a listed font, as AddFontResource would, the first time a program asks
-for its family. EnumFonts adds them all. Word 2000 needs this: it
+for its family. EnumFonts adds them all. PMWIN keeps one copy of a font
+file for all programs (unless the file changes), and W32USER reads only
+the tables that name a font, not the whole file: Office's fonts are 53 MB,
+and a copy for each program filled PMWIN's shared memory. Word 2000 needs this: it
 refuses to start without Tahoma, which its setup installs.
 
 PublishComponents records the PublishComponent table's qualified
@@ -1957,6 +1961,9 @@ balloon manager (BlnMgr.BlnMgr.1) is registered only this way.
 
 Word 2000's window needed these fixes. Each matches how Windows behaves:
 
+- WM_SETREDRAW TRUE shows a hidden window (DefWindowProc), without
+  WM_SHOWWINDOW: Excel shows an embedded workbook's window so. List and
+  combo boxes, list views, trees and toolbars keep the message.
 - SystemParametersInfo(SPI_GETICONMETRICS) fills ICONMETRICS, including
   the icon title font. Office's command bars build a font from it. When
   the LOGFONT was left unfilled, they computed toolbar rows 12,000
@@ -2118,7 +2125,7 @@ programs load, whatever files land in SYSTEM32.
 
 | Program | State |
 |---------|-------|
-| Word | starts, types, automatic bullets and quotes; the Office Assistant (Clippit, its balloon, questions) and HTML Help topics work |
+| Word | starts, types, automatic bullets and quotes; the Office Assistant (Clippit, its balloon, questions) and HTML Help topics work. Insert > Object makes Microsoft Graph charts and Excel worksheets: edited in their program's own window, returned, saved with the document, reopened and edited again. Not: Create from File |
 | Excel | cells, formulas, save, close, reopen, the Chart Wizard and saved charts. Its windows are CS_OWNDC and it draws with the DCs it got while they were smaller: a window DC's client height follows the window's resizes (gdi::client_resized), else its sheets were drawn 194 pixels low |
 | PowerPoint | slides (title, bullets, outline, notes), save, close, reopen, and the slide show: forwards, back, to its end. The show needs HLINK (see "Hyperlinks") |
 | Access | databases: made, opened, closed and reopened; tables, queries, forms (subforms, combo boxes, pictures, tab pages, calculated fields), VBA and its debugger, record navigation, copy and paste, report previews, design and printing. The Northwind, Contacts, Address Book and Inventory samples work. Embedded objects run in their servers: the charts of Northwind's Sales by Category report are drawn by Microsoft Graph, page by page, and the Sales Analysis form's PivotTable opens in Excel, is changed there and comes back. Not: data access pages (they need IE 5's MSHTML). It needs IE's Version in the registry |
