@@ -1768,12 +1768,79 @@ static INT_PTR CALLBACK ps_proc(HWND h, UINT m, WPARAM wp, LPARAM lp)
     return FALSE;
 }
 
+/* A modeless sheet made as MFC does: a WH_CBT hook subclasses it before its
+ * WM_INITDIALOG, whose answer must leave its buttons and first page made. */
+static HHOOK mfc_hook;
+static HWND mfc_sheet;
+static WNDPROC mfc_old;
+static int mfc_ready;
+
+static INT_PTR CALLBACK mfc_page_proc(HWND h, UINT m, WPARAM wp, LPARAM lp)
+{
+    (void)h, (void)wp, (void)lp;
+    return m == WM_INITDIALOG;
+}
+
+static LRESULT CALLBACK mfc_sheet_proc(HWND h, UINT m, WPARAM wp, LPARAM lp)
+{
+    LRESULT r = CallWindowProcA(mfc_old, h, m, wp, lp);
+    if (m == WM_INITDIALOG)
+        mfc_ready = (GetDlgItem(h, IDOK) && GetDlgItem(h, IDCANCEL)) | (PropSheet_GetCurrentPageHwnd(h) != NULL) << 1;
+    return r;
+}
+
+static LRESULT CALLBACK mfc_cbt(int code, WPARAM wp, LPARAM lp)
+{
+    if (code == HCBT_CREATEWND && !mfc_sheet) {
+        mfc_sheet = (HWND)wp;
+        mfc_old = (WNDPROC)SetWindowLongPtrA(mfc_sheet, GWLP_WNDPROC, (LONG_PTR)mfc_sheet_proc);
+    }
+    return CallNextHookEx(mfc_hook, code, wp, lp);
+}
+
+static void mfc_sheet_checks(PROPSHEETHEADERA *s, PROPSHEETPAGEA *p)
+{
+    HWND h, tab, page, w;
+    RECT a, r;
+    int k, above = 0;
+    for (k = 0; k < 2; k++)
+        p[k].pfnDlgProc = mfc_page_proc;
+    s->dwFlags = PSH_PROPSHEETPAGE | PSH_MODELESS;
+    mfc_hook = SetWindowsHookExA(WH_CBT, mfc_cbt, NULL, GetCurrentThreadId());
+    h = (HWND)PropertySheetA(s);
+    UnhookWindowsHookEx(mfc_hook);
+    checkv("a sheet's buttons and first page are there after WM_INITDIALOG", h == mfc_sheet && mfc_ready == 3, mfc_ready);
+    tab = PropSheet_GetTabControl(h);
+    page = PropSheet_GetCurrentPageHwnd(h);
+    for (w = GetWindow(h, GW_CHILD); w && w != tab; w = GetWindow(w, GW_HWNDNEXT))
+        above |= w == page;
+    check("a sheet's page is above its tab control", tab && page && above);
+    GetWindowRect(tab, &r);
+    SetWindowPos(tab, NULL, 0, 0, r.right - r.left - 20, r.bottom - r.top - 10, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    GetWindowRect(tab, &a);
+    TabCtrl_AdjustRect(tab, FALSE, &a);
+    PropSheet_SetCurSel(h, NULL, 1);
+    GetWindowRect(PropSheet_GetCurrentPageHwnd(h), &r);
+    checkv("a page shown takes the tab control's present size", PropSheet_GetCurrentPageHwnd(h) != page && EqualRect(&a, &r), r.right - a.right);
+    DestroyWindow(h);
+}
+
 static void propsheet_checks(void)
 {
     PROPSHEETPAGEA p[2];
     PROPSHEETHEADERA s;
     INT_PTR r;
     int k;
+    /* MFC takes its property pages' font from these dialogs: style, menu,
+       class and title, then the size (a sane one) and the face. */
+    for (k = 0; k < 2; k++) {
+        HMODULE c = GetModuleHandleA("COMCTL32.DLL");
+        HRSRC r = FindResourceA(c, MAKEINTRESOURCEA(k ? 1020 : 1006), (LPCSTR)RT_DIALOG);
+        const WORD *t = r ? (const WORD *)LockResource(LoadResource(c, r)) : NULL;
+        checkv(k ? "COMCTL32's wizard dialog and its font" : "COMCTL32's property sheet dialog and its font",
+               t && SizeofResource(c, r) >= 26 && (*(const DWORD *)t & DS_SETFONT) && !t[9] && !t[10] && !t[11] && t[12] == 8 &&
+               lstrcmpW((LPCWSTR)t + 13, L"MS Sans Serif") == 0, t ? t[12] : -1);
+    }
     for (k = 0; k < 2; k++) {
         memset(&p[k], 0, sizeof p[k]);
         p[k].dwSize = sizeof p[k];
@@ -1819,6 +1886,7 @@ static void propsheet_checks(void)
     check("PSM_SETCURSEL shows the second page", ps_init[1] == 1 && ps_active[1] == 1 && ps_kill >= 1);
     check("PSN_APPLY to both pages on OK", ps_apply[0] == 1 && ps_apply[1] == 1);
     check("the pages are destroyed with the sheet", !IsWindow(ps_page[0]) && !IsWindow(ps_page[1]));
+    mfc_sheet_checks(&s, p);
 }
 
 int WINAPI WinMain(HINSTANCE hi, HINSTANCE prev, LPSTR cmd, int show)
