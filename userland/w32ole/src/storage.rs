@@ -1659,7 +1659,7 @@ pub unsafe extern "stdcall" fn OleSave(ps: u32, stg: u32, same: i32) -> u32 {
     if r != S_OK {
         return r;
     }
-    let r = unsafe { call_method(ps, 6, &[stg, same as u32]) };
+    let r = unsafe { call_method(ps, 7, &[stg, same as u32]) };
     if r == S_OK {
         unsafe { call_method(stg, 9, &[0]) };
     }
