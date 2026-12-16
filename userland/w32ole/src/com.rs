@@ -337,14 +337,19 @@ pub unsafe extern "stdcall" fn CoDisconnectObject(unk: u32, _res: u32) -> u32 {
 
 /// CoLockObjectExternal: a reference the object keeps while locked.
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CoLockObjectExternal(unk: u32, lock: i32, _last: i32) -> u32 {
+pub unsafe extern "stdcall" fn CoLockObjectExternal(unk: u32, lock: i32, last: i32) -> u32 {
     if unk == 0 {
         return E_INVALIDARG;
+    }
+    if crate::tracing() {
+        crate::trace(format_args!("CoLockObjectExternal {unk:#x} {lock} {last}"));
     }
     unsafe {
         if lock != 0 {
             crate::add_ref(unk);
+            crate::stub::connection(unk, true, true);
         } else {
+            crate::stub::connection(unk, false, last != 0);
             crate::release(unk);
         }
     }

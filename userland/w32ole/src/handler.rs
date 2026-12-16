@@ -1075,7 +1075,7 @@ extern "stdcall" fn p_save(this: &Face, stg: u32, same: i32) -> u32 {
     }
     let h = this.h();
     if h.server.persist != 0 {
-        let r = unsafe { call_method(h.server.persist, 6, &[stg, same as u32]) };
+        let r = unsafe { call_method(h.server.persist, 7, &[stg, same as u32]) };
         if r & 0x8000_0000 != 0 {
             return r;
         }
