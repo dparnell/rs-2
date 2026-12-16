@@ -6,6 +6,7 @@
 //! PMWIN installs the system font (`set_system`); until then it is
 //! unscii.
 
+use alloc::boxed::Box;
 use alloc::vec::Vec;
 
 /// Records of 20 bytes: Unicode code point (u32 LE) and 16 rows.
@@ -26,7 +27,7 @@ pub struct Font {
     glyphs: [[u8; 16]; 256],
     loaded: Option<Vec<Glyph>>,
     /// An outline font's glyphs at this size (coverage maps).
-    rendered: Option<Vec<crate::ttf::Rendered>>,
+    rendered: Option<Box<[core::cell::UnsafeCell<crate::ttf::Rendered>]>>,
     /// The characters drawn by `with_char` so far (code page 850 lacks
     /// them), in order; touched only with PM's lock held.
     extra: core::cell::UnsafeCell<Vec<(char, &'static crate::ttf::Rendered)>>,
@@ -140,6 +141,8 @@ pub struct Source {
     pub outlines: &'static dyn Outlines,
     pub bold: f64,
     sizes: core::cell::UnsafeCell<Vec<(i32, &'static Font)>>,
+    /// Bytes of coverage the large sizes hold.
+    drawn: core::cell::UnsafeCell<usize>,
 }
 
 unsafe impl Sync for Source {}
@@ -147,9 +150,18 @@ unsafe impl Sync for Source {}
 /// At most this many sizes of a face are kept; others are scaled.
 const MAX_SIZES: usize = 32;
 
+/// Above this many pels to the em a character is drawn when it is first
+/// used (Access lays reports out with fonts of 200 pels and more, all
+/// characters of one taking megabytes of the heap PM's processes share).
+const LAZY: i32 = 32;
+
+/// The most coverage the large sizes of a face hold; then all of it is
+/// dropped, and drawn again as used.
+const MAX_DRAWN: usize = 8 << 20;
+
 impl Source {
     pub fn new(name: &'static str, outlines: &'static dyn Outlines, bold: f64) -> Source {
-        Source { name, outlines, bold, sizes: core::cell::UnsafeCell::new(Vec::new()) }
+        Source { name, outlines, bold, sizes: core::cell::UnsafeCell::new(Vec::new()), drawn: core::cell::UnsafeCell::new(0) }
     }
 
     /// The face at an em of `px` pels (made once, then kept).
@@ -164,7 +176,7 @@ impl Source {
         if sizes.len() >= MAX_SIZES {
             return None;
         }
-        let f: &'static Font = alloc::boxed::Box::leak(alloc::boxed::Box::new(self.make(px)));
+        let f: &'static Font = Box::leak(Box::new(self.make(px)));
         sizes.push((px, f));
         Some(f)
     }
@@ -174,10 +186,34 @@ impl Source {
         let (a, d, w) = self.outlines.metrics();
         let up = |v: i32| crate::math::ceil(v as f64 * s) as i32;
         let bold = self.bold * px as f64;
-        let mut f = Font::from_outline(self.name, up(a), up(d), crate::math::round(w as f64 * s + bold), &|c| self.outlines.render(c, s, bold));
+        let mut f = Font::from_outline(self.name, up(a), up(d), crate::math::round(w as f64 * s + bold), &|c| if px > LAZY { self.measure(c, s, bold) } else { self.outlines.render(c, s, bold) });
         f.source = Some(self);
         f.em = px;
         f
+    }
+
+    /// The pen's move for a character at `scale`.
+    fn measure(&self, c: char, scale: f64, bold: f64) -> crate::ttf::Rendered {
+        let (o, adv) = self.outlines.outline(c);
+        crate::ttf::measure(&o, scale, crate::math::floor(adv * scale + bold + 0.5) as i32, bold)
+    }
+
+    /// Draw a measured glyph of the size `px`, dropping the others' when
+    /// there is too much of them. (PM's lock is held.)
+    fn draw(&self, c: char, px: i32, g: &core::cell::UnsafeCell<crate::ttf::Rendered>) {
+        let drawn = unsafe { &mut *self.drawn.get() };
+        let need = unsafe { ((*g.get()).w * (*g.get()).h) as usize };
+        if *drawn + need > MAX_DRAWN {
+            for (_, f) in unsafe { &*self.sizes.get() }.iter().filter(|(p, _)| *p > LAZY) {
+                for g in f.rendered.iter().flat_map(|v| v.iter()) {
+                    unsafe { (*g.get()).cov = Vec::new() };
+                }
+            }
+            *drawn = 0;
+        }
+        *drawn += need;
+        let em = px as f64;
+        crate::ttf::draw(&self.outlines.outline(c).0, self.outlines.scale_for(em), self.bold * em, unsafe { &mut *g.get() });
     }
 }
 
@@ -460,13 +496,13 @@ impl Font {
             // (BEL..CR draw blank but for GPI's character strings: `blank`.)
             v.push(if b == 0 { crate::ttf::Rendered::default() } else { render(cp850(b)) });
         }
-        Font { name, width: avg.max(1), height: ascender + descender, descender, glyphs: [[0; 16]; 256], loaded: None, rendered: Some(v), extra: Default::default(), source: None, em: 0 }
+        Font { name, width: avg.max(1), height: ascender + descender, descender, glyphs: [[0; 16]; 256], loaded: None, rendered: Some(v.into_iter().map(core::cell::UnsafeCell::new).collect()), extra: Default::default(), source: None, em: 0 }
     }
 
     /// An outline font's glyph for byte `b`.
     fn glyph(&self, b: u8) -> Option<&crate::ttf::Rendered> {
         let g = self.rendered.as_ref()?;
-        Some(instead(b).and_then(|c| self.other(c)).unwrap_or(&g[b as usize]))
+        Some(instead(b).and_then(|c| self.other(c)).unwrap_or_else(|| unsafe { &*g[b as usize].get() }))
     }
 
     /// A character that has no byte, rendered on first use; None if the
@@ -479,7 +515,7 @@ impl Font {
                 let src = self.source.filter(|s| s.outlines.glyph(c) != 0)?;
                 let px = self.em as f64;
                 let g = src.outlines.render(c, src.outlines.scale_for(px), src.bold * px);
-                let g: &'static crate::ttf::Rendered = alloc::boxed::Box::leak(alloc::boxed::Box::new(g));
+                let g: &'static crate::ttf::Rendered = Box::leak(Box::new(g));
                 v.insert(i, (c, g));
                 Some(g)
             }
@@ -507,6 +543,11 @@ impl Font {
         }
         match self.glyph(b) {
             Some(g) => {
+                if g.cov.is_empty() && g.w > 0 {
+                    if let (Some(s), Some(v)) = (self.source, &self.rendered) {
+                        s.draw(cp850(b), self.em, &v[b as usize]);
+                    }
+                }
                 // The glyph's top row in cell rows.
                 let x = col - g.left;
                 let y = r - (self.height - self.descender - g.top);
@@ -650,6 +691,36 @@ mod tests {
         // Column bytes 0-7 (empty), then 8-15 (bit 6 = column 9).
         b.extend_from_slice(&[0, 0, 0, 0, 0x40, 0x40, 0x40, 0x40]);
         b
+    }
+
+    #[test]
+    fn large_sizes_are_drawn_as_used() {
+        extern crate std;
+        let p = concat!(env!("CARGO_MANIFEST_DIR"), "/../../dist/fonts/LIBSANS.TTF");
+        let Ok(data) = std::fs::read(p) else { return };
+        let t = crate::ttf::Ttf::parse(Box::leak(data.into_boxed_slice())).expect("parses");
+        let t: &'static crate::ttf::Ttf = Box::leak(Box::new(t));
+        let s: &'static Source = Box::leak(Box::new(Source::new("Sans", t, 0.0)));
+        let drawn = |f: &Font| f.rendered.as_ref().unwrap().iter().filter(|g| unsafe { !(*g.get()).cov.is_empty() }).count();
+        let f = s.at(200).unwrap();
+        let all = t.render('H', t.scale_for(200.0), 0.0);
+        assert_eq!((f.char_width(b'H'), f.ink(b'H')), (all.advance, (all.left, all.w)));
+        assert_eq!(drawn(f), 0);
+        let y = f.height - f.descender - all.top;
+        for k in 0..all.w * all.h {
+            assert_eq!(f.coverage(b'H', y + k / all.w, all.left + k % all.w), all.cov[k as usize]);
+        }
+        assert_eq!(drawn(f), 1);
+        // No more than a limit in all.
+        for px in (380..400).step_by(2) {
+            let f = s.at(px).unwrap();
+            for b in b'A'..=b'z' {
+                f.coverage(b, 100, 20);
+            }
+            assert!(unsafe { *s.drawn.get() } <= MAX_DRAWN);
+        }
+        assert_eq!(f.coverage(b'H', y + all.h / 2, all.left + all.w / 2), all.cov[(all.h / 2 * all.w + all.w / 2) as usize]);
+        assert_eq!(s.at(20).map(drawn), Some(s.at(20).unwrap().rendered.as_ref().unwrap().iter().filter(|g| unsafe { (*g.get()).w } > 0).count()));
     }
 
     #[test]

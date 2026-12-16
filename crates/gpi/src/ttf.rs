@@ -182,6 +182,13 @@ fn op_points(o: &Op) -> &[Pf] {
 /// Render an outline (font units, y up) at `scale` pels per unit;
 /// `bold` > 0 emboldens by that many pels.
 pub fn render(outline: &Outline, scale: f64, advance: i32, bold: f64) -> Rendered {
+    let mut r = measure(outline, scale, advance, bold);
+    draw(outline, scale, bold, &mut r);
+    r
+}
+
+/// A glyph's box and advance alone, its coverage left empty for `draw`.
+pub fn measure(outline: &Outline, scale: f64, advance: i32, bold: f64) -> Rendered {
     let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
     let mut see = |&(x, y): &Pf| {
         x0 = x0.min(x);
@@ -207,7 +214,16 @@ pub fn render(outline: &Outline, scale: f64, advance: i32, bold: f64) -> Rendere
     let top = ceil(y1 * scale) as i32 + 1;
     let w = (ceil(x1 * scale + bold) as i32 + 2 - left).max(1);
     let h = (top - floor(y0 * scale) as i32 + 2).max(1);
-    let mut cov = Coverage::new(w as usize, h as usize);
+    Rendered { advance, left, top, w, h, cov: Vec::new() }
+}
+
+/// Fill in a measured glyph's coverage.
+pub fn draw(outline: &Outline, scale: f64, bold: f64, r: &mut Rendered) {
+    let (left, top) = (r.left, r.top);
+    if r.w == 0 || r.h == 0 {
+        return;
+    }
+    let mut cov = Coverage::new(r.w as usize, r.h as usize);
     // Emboldening: the outline drawn again a little to the right (the
     // coverage clamps at 1).
     let passes: &[f64] = if bold > 0.0 { &[0.0, 0.5, 1.0] } else { &[0.0] };
@@ -247,7 +263,7 @@ pub fn render(outline: &Outline, scale: f64, advance: i32, bold: f64) -> Rendere
             cov.line(cur, start);
         }
     }
-    Rendered { advance, left, top, w, h, cov: cov.finish() }
+    r.cov = cov.finish();
 }
 
 /// A TrueType contour as path operations: off-curve points are

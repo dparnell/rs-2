@@ -1533,16 +1533,22 @@ fn activate(h: u16, active: bool, other_pm: u32, q: QMsg) {
     if active && top {
         activate_app(true);
     }
+    // A child window has only its title drawn, never WM_ACTIVATE; being
+    // destroyed, it hears no more (Access has freed a report's data).
+    if !top && wnd(h).is_none_or(|w| w.destroying) {
+        return;
+    }
     send(h, W_NCACTIVATE, active as u32, 0);
+    if !top {
+        return;
+    }
     let min = if is_iconic(h) { 0x1_0000 } else { 0 };
     send_inflight(h, W_ACTIVATE, active as u32 | min, other, q);
-    if top {
-        crate::mdi::top_activated(h, active);
-    }
-    if !active && top {
+    crate::mdi::top_activated(h, active);
+    if !active {
         activate_app(false);
     }
-    if active && crate::bitmap::display_bits() == 8 && wnd(h).is_some_and(|w| w.style & WS_CHILD == 0) {
+    if active && crate::bitmap::display_bits() == 8 {
         send(h, W_QUERYNEWPALETTE, 0, 0);
     }
 }
