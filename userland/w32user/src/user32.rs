@@ -1081,7 +1081,9 @@ pub extern "stdcall" fn SetWindowPlacement(h: u32, p: u32) -> i32 {
 
 fn adjust(r: u32, style: u32, menu: i32, ex: u32) -> i32 {
     let Some(rc) = read_rect(r) else { return 0 };
-    let style = if style & (wnd::WS_CHILD | wnd::WS_POPUP) == 0 { style | wnd::WS_CAPTION } else { style };
+    // (By the style's bits alone: WS_OVERLAPPED, which is 0, adds no caption
+    // here, though CreateWindow gives such a window one. Office's docks and
+    // status bars are measured so.)
     let (l, t, rr, b) = wnd::frame_insets(style & !(wnd::WS_VSCROLL | wnd::WS_HSCROLL), ex, menu != 0);
     write_rect(r, [rc[0] - l, rc[1] - t, rc[2] + rr, rc[3] + b]);
     1

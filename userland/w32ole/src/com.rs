@@ -614,12 +614,18 @@ pub unsafe extern "stdcall" fn CLSIDFromString(s: *const u16, out: *mut Guid) ->
             unsafe { *out = g };
             S_OK
         }
+        // (Word gives MSGraph.Chart.8.)
+        None if w[0] != b'{' as u16 => unsafe { CLSIDFromProgID(s, out) },
         None => CO_E_CLASSSTRING,
     }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn IIDFromString(s: *const u16, out: *mut Guid) -> u32 {
+    let w = unsafe { wstr(s) };
+    if !w.is_empty() && w[0] != b'{' as u16 {
+        return E_INVALIDARG;
+    }
     match unsafe { CLSIDFromString(s, out) } {
         CO_E_CLASSSTRING => E_INVALIDARG,
         r => r,
@@ -687,6 +693,21 @@ pub unsafe extern "stdcall" fn CoTreatAsClass(old: *const Guid, new: *const Guid
     let k = alloc::string::String::from_utf16_lossy(&guid_string(&o));
     let v = if n == o { alloc::vec::Vec::new() } else { guid_string(&n).to_vec() };
     if crate::typelib::reg_set(&alloc::format!("CLSID\\{k}\\TreatAs"), "", &v) { S_OK } else { 0x8004_0151 }
+}
+
+/// CoGetTreatAsClass(clsid, pclsidNew): the class CoTreatAsClass named;
+/// S_FALSE and the class itself when none.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn CoGetTreatAsClass(old: *const Guid, new: *mut Guid) -> u32 {
+    if old.is_null() || new.is_null() {
+        return E_INVALIDARG;
+    }
+    let o = unsafe { *old };
+    let k = alloc::string::String::from_utf16_lossy(&guid_string(&o));
+    let k: alloc::vec::Vec<u16> = alloc::format!("CLSID\\{k}\\TreatAs").encode_utf16().collect();
+    let found = class_value(&k).and_then(|v| parse_guid(&v[..v.len() - 1]));
+    unsafe { *new = found.unwrap_or(o) };
+    if found.is_some() { S_OK } else { crate::S_FALSE }
 }
 
 #[unsafe(no_mangle)]

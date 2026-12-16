@@ -82,7 +82,7 @@ unsafe extern "stdcall" {
     #[link_name = "W32USER.GetClipboardFormatNameA"]
     fn GetClipboardFormatNameA(cf: u32, buf: *mut u8, n: i32) -> i32;
     #[link_name = "W32USER.RegisterClipboardFormatA"]
-    fn RegisterClipboardFormatA(name: *const u8) -> u32;
+    pub fn RegisterClipboardFormatA(name: *const u8) -> u32;
 }
 
 fn now() -> u64 {

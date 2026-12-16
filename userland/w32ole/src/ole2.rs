@@ -936,6 +936,46 @@ pub unsafe extern "stdcall" fn OleRegEnumVerbs(g: *const Guid, o: *mut u32) -> u
     unsafe { out(o, new_verbs(verbs, 0)) }
 }
 
+/// OleRegEnumFormatEtc(clsid, direction, ppenum): the formats of the
+/// class's DataFormats\GetSet subkeys ("format,aspect,media,direction").
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn OleRegEnumFormatEtc(g: *const Guid, dir: u32, o: *mut u32) -> u32 {
+    if g.is_null() || o.is_null() || !(1..=2).contains(&dir) {
+        return E_INVALIDARG;
+    }
+    unsafe { *o = 0 };
+    if !registered(unsafe { &*g }) {
+        return REGDB_E_CLASSNOTREG;
+    }
+    let k = sub(&clsid_key(unsafe { &*g }), "DataFormats\\GetSet");
+    let mut list = Vec::new();
+    for name in crate::typelib::reg_subkeys(&k) {
+        let Some(id) = number(&name) else { continue };
+        let mut key = k.clone();
+        key.push(b'\\' as u16);
+        key.extend_from_slice(&name);
+        let Some(v) = crate::typelib::reg_get(&key, "") else { continue };
+        let parts: Vec<&[u16]> = v.split(|&c| c == b',' as u16).collect();
+        let num = |i: usize, d: i32| parts.get(i).and_then(|p| number(p)).unwrap_or(d) as u32;
+        if num(3, 3) & dir == 0 {
+            continue;
+        }
+        let cf = number(parts[0]).map(|n| n as u32).unwrap_or_else(|| {
+            let z: Vec<u8> = parts[0].iter().map(|&c| c as u8).filter(|&c| c != 0).chain([0]).collect();
+            unsafe { crate::storage::RegisterClipboardFormatA(z.as_ptr()) }
+        });
+        // (-1: every aspect; the content is the one servers have.)
+        let aspect = match num(1, 1) {
+            u32::MAX => 1,
+            a => a,
+        };
+        list.push((id, [cf & 0xffff, 0, aspect, u32::MAX, num(2, 1)]));
+    }
+    list.sort_by_key(|e| e.0);
+    unsafe { *o = crate::dataobj::new_enum(list.into_iter().map(|e| e.1).collect(), 0) };
+    S_OK
+}
+
 // ---- Running, drawing, containing ----
 
 /// Call IRunnableObject's method `slot` with `args`, if the object has
