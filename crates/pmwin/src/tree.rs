@@ -375,9 +375,7 @@ impl Desktop {
             let above = p.children.iter().skip_while(|&&c| c != cur).skip(1);
             for &s in above {
                 if self.get(s).is_some_and(|x| x.visible_style() && x.style & crate::ws::TRANSPARENT == 0) {
-                    for r in self.cover(s).rects {
-                        g.subtract(&r);
-                    }
+                    g.subtract_region(&self.cover(s));
                 }
             }
             cur = w.parent;
@@ -385,9 +383,7 @@ impl Desktop {
         if clip_children {
             for &c in &self.get(h).map_or(Vec::new(), |w| w.children.clone()) {
                 if self.get(c).is_some_and(|x| x.visible_style() && x.style & crate::ws::TRANSPARENT == 0) {
-                    for r in self.cover(c).rects {
-                        g.subtract(&r);
-                    }
+                    g.subtract_region(&self.cover(c));
                 }
             }
         }

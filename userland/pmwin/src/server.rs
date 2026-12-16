@@ -471,9 +471,7 @@ fn ghost(h: u32) {
     let Some(w) = s.desk.get(h) else { return };
     // What needs painting and has not been painted yet.
     let mut need = w.update.clone();
-    for g in &w.ghost.rects {
-        need.subtract(g);
-    }
+    need.subtract_region(&w.ghost);
     if need.is_empty() {
         return;
     }

@@ -1532,9 +1532,7 @@ pub extern "C" fn WinBeginPaint(h: u32, hps: u32, prcl: *mut RectL) -> u32 {
     let ghost = crate::server::ghost_painting();
     let update = if ghost {
         let mut u = w.update.clone();
-        for g in &w.ghost.rects {
-            u.subtract(g);
-        }
+        u.subtract_region(&w.ghost);
         w.ghost = w.update.clone();
         u
     } else {
