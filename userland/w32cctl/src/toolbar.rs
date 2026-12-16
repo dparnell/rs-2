@@ -1341,6 +1341,8 @@ pub extern "stdcall" fn Rs2CctlToolbarProc(h: u32, m: u32, w: u32, l: u32) -> u3
         TB_GETINSERTMARK | TB_SETINSERTMARK | TB_INSERTMARKHITTEST | TB_SETINSERTMARKCOLOR | TB_GETINSERTMARKCOLOR => 0,
         CCM_SETUNICODEFORMAT => core::mem::replace(&mut t.unicode, w != 0) as u32,
         CCM_GETUNICODEFORMAT => t.unicode as u32,
+        // WM_SETREDRAW, the control's own: it does not show a hidden one.
+        0x000b => 0,
         _ => unsafe { DefWindowProcW(h, m, w, l) },
     }
 }

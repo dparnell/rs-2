@@ -929,6 +929,8 @@ pub fn proc_(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
         }
         // LB_GETLISTBOXINFO: the items per column.
         0x01b2 => visible(h) as u32,
+        // (The control's own: it does not show a hidden one.)
+        W_SETREDRAW => 0,
         _ => def_window_proc(h, m, wp, lp),
     }
 }
@@ -1617,6 +1619,8 @@ pub fn combo_proc(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
         CB_GETEXTENDEDUI => cb(h).is_some_and(|c| c.ext_ui) as u32,
         CB_GETDROPPEDSTATE => cb(h).is_some_and(|c| c.dropped) as u32,
         CB_DIR => send(list_of(h), LB_DIR, wp, lp),
+        // (The control's own: it does not show a hidden one.)
+        W_SETREDRAW => 0,
         _ => def_window_proc(h, m, wp, lp),
     }
 }

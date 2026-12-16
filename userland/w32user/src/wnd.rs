@@ -3403,6 +3403,20 @@ pub fn def_window_proc(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
             return 1;
         }
         W_QUERYENDSESSION => return 1,
+        // Redrawing on again makes a hidden window visible, without
+        // WM_SHOWWINDOW (Excel shows an embedded workbook's window so).
+        // Off, the window goes on drawing: the screen is right later too.
+        W_SETREDRAW => {
+            if let Some(w) = wnd(h).filter(|w| wp != 0 && w.style & WS_VISIBLE == 0) {
+                w.style |= WS_VISIBLE;
+                let f = w.frame;
+                unsafe { WinShowWindow(f, 1) };
+                if wnd(h).is_some_and(|w| w.need_size) {
+                    send_size_move(h);
+                }
+            }
+            return 0;
+        }
         W_SETTEXT => {
             let t = far_str(lp).unwrap_or(b"").to_vec();
             let Some(w) = wnd(h) else { return 0 };
