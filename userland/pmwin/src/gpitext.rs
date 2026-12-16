@@ -831,6 +831,9 @@ pub extern "C" fn GpiLoadFonts(_hab: u32, file: *const u8) -> u32 {
     }
     let name: Vec<u8> = (0..).map(|i| unsafe { *file.add(i) }).take_while(|&b| b != 0).collect();
     let key = name.to_ascii_uppercase();
+    if crate::fonts::reload_outline_file(&key) {
+        return 1;
+    }
     if let Some(r) = crate::gpiseg::read_file(&name).and_then(|d| load_font_data(&key, d)) {
         return r;
     }

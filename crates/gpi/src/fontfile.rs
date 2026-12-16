@@ -71,6 +71,47 @@ pub fn parse(d: &[u8]) -> Option<FontFile> {
     }
 }
 
+/// A TrueType file cut down to what `parse` looks at (the names, the
+/// weight, the pitch, which cmaps), given pieces of it by `read(offset,
+/// length)`: naming the fonts of a machine with 15 MB Chinese, Japanese
+/// and Korean ones takes a few KB of each. None: not a plain TrueType
+/// file, or one that ends early.
+pub fn head(read: &mut dyn FnMut(usize, usize) -> Option<Vec<u8>>) -> Option<Vec<u8>> {
+    let start = read(0, 12)?;
+    if !matches!(be32(&start, 0)?, 0x0001_0000 | 0x7472_7565) {
+        return None;
+    }
+    let n = be16(&start, 4)? as usize;
+    let dir = read(12, 16 * n)?;
+    let mut out = start[..4].to_vec();
+    let mut tables = Vec::new();
+    for r in dir.chunks_exact(16) {
+        let (at, len) = (be32(r, 8)? as usize, be32(r, 12)? as usize);
+        // (Of post and cmap, the header and the list of subtables.)
+        let want = match &r[..4] {
+            b"name" | b"OS/2" | b"head" => len,
+            b"post" => len.min(32),
+            b"cmap" => len.min(4 + 8 * 64),
+            _ => continue,
+        };
+        tables.push((&r[..4], read(at, want)?));
+    }
+    out.extend_from_slice(&(tables.len() as u16).to_be_bytes());
+    out.extend_from_slice(&[0; 6]);
+    let mut at = 12 + 16 * tables.len();
+    for (tag, t) in &tables {
+        out.extend_from_slice(tag);
+        out.extend_from_slice(&[0; 4]);
+        out.extend_from_slice(&(at as u32).to_be_bytes());
+        out.extend_from_slice(&(t.len() as u32).to_be_bytes());
+        at += t.len();
+    }
+    for (_, t) in tables {
+        out.extend_from_slice(&t);
+    }
+    Some(out)
+}
+
 fn truetype(faces: Vec<Face>) -> FontFile {
     let mut description = Vec::new();
     for (i, f) in faces.iter().enumerate() {
@@ -248,6 +289,19 @@ mod tests {
         if let Ok(d) = std::fs::read(p) {
             assert_eq!(parse(&d).unwrap().faces[0].pitch_family, 0x31);
         }
+    }
+
+    /// The cut-down file says the same as the whole.
+    #[test]
+    fn heads() {
+        for n in ["LIBSANSB.TTF", "LIBMONO.TTF", "LIBSANS.TTF"] {
+            let p = std::format!("{}/../../dist/fonts/{n}", env!("CARGO_MANIFEST_DIR"));
+            let Ok(d) = std::fs::read(p) else { return };
+            let h = head(&mut |at, len| d.get(at..at + len).map(|s| s.to_vec())).expect("a TrueType file");
+            assert!(h.len() < d.len() / 8, "{} of {}", h.len(), d.len());
+            assert_eq!(parse(&h), parse(&d));
+        }
+        assert_eq!(head(&mut |_, _| Some(b"MZ\0\0\0\0\0\0\0\0\0\0".to_vec())), None);
     }
 
     /// A collection: two sfnts over the same tables.

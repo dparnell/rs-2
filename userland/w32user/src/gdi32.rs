@@ -2018,7 +2018,7 @@ fn add_faces(src: gdi::FontSrc, file: &gpi::fontfile::FontFile, listed: bool) ->
 /// cannot draw (a collection, CFF outlines).
 fn add_font_resource(name: &[u8], fl: u32) -> i32 {
     const FR_NOT_ENUM: u32 = 0x20;
-    let Some((data, path)) = font_file(name) else { return 0 };
+    let Some((data, path)) = font_head(name) else { return 0 };
     let Some(file) = gpi::fontfile::parse(&data) else { return 0 };
     if file.truetype && file.faces.len() != 1 || unsafe { crate::pm::GpiLoadFonts(crate::hab(), crate::z(&path).as_ptr()) } == 0 {
         return 0;
@@ -2130,7 +2130,7 @@ pub fn load_installed(family: Option<&[u8]>) -> bool {
 
 /// RemoveFontResource(Ex): the file's faces go.
 fn remove_font_resource(name: &[u8]) -> i32 {
-    match font_file(name) {
+    match font_head(name) {
         Some((_, path)) => remove_faces(&path),
         None => 0,
     }
@@ -2222,9 +2222,18 @@ pub extern "stdcall" fn RemoveFontResourceExW(f: u32, _fl: u32, _r: u32) -> i32 
 /// A font file named as Windows names one (a bare name also looked for
 /// in PSFONTS): its bytes and OS/2 path.
 fn font_file(name: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
+    font_read(name, crate::emf::read_path)
+}
+
+/// As font_file, but of a TrueType file only what names its font.
+fn font_head(name: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
+    font_read(name, |p| crate::emf::read_parts(p, gpi::fontfile::head).or_else(|| crate::emf::read_path(p)))
+}
+
+fn font_read(name: &[u8], read: impl Fn(&[u8]) -> Option<Vec<u8>>) -> Option<(Vec<u8>, Vec<u8>)> {
     let path: Vec<u8> = name.iter().map(|&c| if c == b'/' { b'\\' } else { c }).collect();
     let bare = !path.iter().any(|&c| c == b'\\' || c == b':');
-    crate::emf::read_path(&path).map(|d| (d, path.clone())).or_else(|| {
+    read(&path).map(|d| (d, path.clone())).or_else(|| {
         if !bare {
             return None;
         }
@@ -2236,11 +2245,11 @@ fn font_file(name: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
             w.extend_from_slice(&path);
             w
         });
-        if let Some(d) = fonts.as_ref().and_then(|f| crate::emf::read_path(f)) {
+        if let Some(d) = fonts.as_ref().and_then(|f| read(f)) {
             return Some((d, fonts.unwrap()));
         }
         let ps = crate::glyph::psfonts_path(&path);
-        crate::emf::read_path(&ps).map(|d| (d, ps))
+        read(&ps).map(|d| (d, ps))
     })
 }
 

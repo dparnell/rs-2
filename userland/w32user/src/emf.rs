@@ -742,6 +742,29 @@ pub fn read_path(name: &[u8]) -> Option<Vec<u8>> {
     Some(data)
 }
 
+/// What `f` makes of a file, given a way to read pieces of it (offset,
+/// length).
+pub fn read_parts<T>(name: &[u8], f: impl Fn(&mut dyn FnMut(usize, usize) -> Option<Vec<u8>>) -> Option<T>) -> Option<T> {
+    let path = crate::z(name);
+    let (mut h, mut action) = (0u32, 0u32);
+    if unsafe { os2::DosOpen(path.as_ptr(), &mut h, &mut action, 0, 0, 0x0001, 0x0040, core::ptr::null_mut()) } != 0 {
+        return None;
+    }
+    let r = f(&mut |at, len| {
+        let (mut pos, mut n) = (0u32, 0u32);
+        let mut v = Vec::new();
+        // (A length from a damaged file.)
+        if len > 1 << 20 || v.try_reserve_exact(len).is_err() {
+            return None;
+        }
+        v.resize(len, 0u8);
+        let ok = unsafe { os2::DosSetFilePtr(h, at as i32, 0, &mut pos) == 0 && os2::DosRead(h, v.as_mut_ptr(), len as u32, &mut n) == 0 };
+        (ok && n as usize == len).then_some(v)
+    });
+    unsafe { os2::DosClose(h) };
+    r
+}
+
 pub fn write_path(name: &[u8], data: &[u8]) -> bool {
     let path = crate::z(name);
     let (mut f, mut action) = (0u32, 0u32);

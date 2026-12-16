@@ -1398,9 +1398,13 @@ pub(crate) fn read_file(name: &[u8]) -> Option<Vec<u8>> {
     unsafe { os2::DosSetFilePtr(hf, 0, 2, &mut size) };
     let mut pos = 0u32;
     unsafe { os2::DosSetFilePtr(hf, 0, 0, &mut pos) };
-    let mut v = vec![0u8; size as usize];
+    let mut v = Vec::new();
+    let room = size <= 64 << 20 && v.try_reserve_exact(size as usize).is_ok();
+    if room {
+        v.resize(size as usize, 0u8);
+    }
     let mut got = 0u32;
-    let ok = size <= 64 << 20 && unsafe { os2::DosRead(hf, v.as_mut_ptr(), size, &mut got) } == 0 && got == size;
+    let ok = room && unsafe { os2::DosRead(hf, v.as_mut_ptr(), size, &mut got) } == 0 && got == size;
     unsafe { os2::DosClose(hf) };
     ok.then_some(v)
 }

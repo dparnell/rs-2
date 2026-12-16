@@ -77,6 +77,8 @@ pub struct Fonts {
     /// Faces from loaded TrueType files (face FACES.len() + k): (face
     /// name, the file, upper case, its outlines, offered).
     added: Vec<(&'static [u8], Vec<u8>, &'static dyn Outlines, bool)>,
+    /// The files read for them, with their time and size.
+    loaded: Vec<(Vec<u8>, [u8; 8])>,
 }
 
 fn boot_drive() -> u8 {
@@ -117,6 +119,29 @@ pub fn face_index(face: &[u8]) -> Option<usize> {
     })
 }
 
+/// A file's write time and size (zeros when there is none).
+fn stamp(file: &[u8]) -> [u8; 8] {
+    let mut z = file.to_vec();
+    z.push(0);
+    let mut info = [0u8; 24];
+    if unsafe { os2::DosQueryPathInfo(z.as_ptr(), 1, info.as_mut_ptr(), 24) } != 0 {
+        return [0; 8];
+    }
+    core::array::from_fn(|i| info[8 + i])
+}
+
+/// Offer the faces of a file read before (and not changed since) again,
+/// without another copy of it: every program that lists the fonts loads
+/// them, and the faces are there for all of them.
+pub fn reload_outline_file(file: &[u8]) -> bool {
+    let s = stamp(file);
+    if !st().fonts.loaded.iter().any(|l| l.0 == file && l.1 == s) {
+        return false;
+    }
+    st().fonts.added.iter_mut().filter(|a| a.1 == file).for_each(|a| a.3 = true);
+    true
+}
+
 /// Offer a TrueType file's faces (`file` upper case): its family with
 /// " Bold" and " Italic" as it is styled, its full name, and the family
 /// itself if no face has that name. False if it is not one.
@@ -138,10 +163,16 @@ pub fn load_outline_file(file: &[u8], data: Vec<u8>) -> bool {
         }
         let added = &mut st().fonts.added;
         if let Some(a) = added.iter_mut().find(|a| a.0.eq_ignore_ascii_case(&name) && a.1 == file) {
-            a.3 = true;
+            (a.2, a.3) = (t, true);
         } else {
             added.push((Box::leak(name.into_boxed_slice()), file.to_vec(), t, true));
         }
+    }
+    let s = stamp(file);
+    let loaded = &mut st().fonts.loaded;
+    loaded.retain(|l| l.0 != file);
+    if s != [0; 8] {
+        loaded.push((file.to_vec(), s));
     }
     true
 }
