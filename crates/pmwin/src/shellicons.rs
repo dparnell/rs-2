@@ -71,7 +71,10 @@ pub const PLUG: u32 = 34;
 pub const MAIL: u32 = 35;
 /// New mail delivered: an envelope with a stamp and an address.
 pub const MAIL_NEW: u32 = 36;
-pub const LAST: u32 = 36;
+/// The Command Prompts and Printers folders with a view open.
+pub const PROMPTS_OPEN: u32 = 37;
+pub const PRINTERS_OPEN: u32 = 38;
+pub const LAST: u32 = 38;
 
 const SILVER: u32 = 0xffe0_e0e8;
 
@@ -174,6 +177,15 @@ fn draw(id: u32, size: i32) -> Option<Image> {
             folder(&mut p);
             window(&mut p, 9.0, 5.0, 25.0, 19.0, BLACK);
             p.glyph(b'>', 13.0, 10.5, 5.0, rgb(0xd0d0d0));
+        }
+        PROMPTS_OPEN => {
+            sysptr::open_folder(&mut p);
+            window(&mut p, 10.0, 3.0, 25.0, 16.0, BLACK);
+            p.glyph(b'>', 14.0, 7.5, 5.0, rgb(0xd0d0d0));
+        }
+        PRINTERS_OPEN => {
+            sysptr::open_folder(&mut p);
+            printer(&mut p, 8.0, 1.0, 0.55);
         }
         MINIMIZED => {
             window(&mut p, 2.0, 4.0, 30.0, 28.0, WHITE);

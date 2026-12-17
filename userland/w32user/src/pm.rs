@@ -71,6 +71,8 @@ unsafe extern "C" {
     pub fn WinSubclassWindow(h: u32, proc_: WndProc) -> usize;
     #[link_name = "PMWIN.716"]
     pub fn WinCreateMsgQueue(hab: u32, n: i32) -> u32;
+    #[link_name = "PMWIN.9045"]
+    pub fn Rs2MenuHover(on: u32) -> u32;
     #[link_name = "PMWIN.726"]
     pub fn WinDestroyMsgQueue(hmq: u32) -> u32;
     #[link_name = "PMWIN.888"]
@@ -234,6 +236,8 @@ unsafe extern "C" {
     pub fn GpiSetBackMix(hps: u32, m: i32) -> u32;
     #[link_name = "PMGPI.537"]
     pub fn GpiSetMix(hps: u32, m: i32) -> u32;
+    #[link_name = "PMGPI.430"]
+    pub fn GpiQueryCharBox(hps: u32, size: *mut i32) -> u32;
     #[link_name = "PMGPI.453"]
     pub fn GpiQueryFontMetrics(hps: u32, cb: i32, fm: *mut u8) -> u32;
     #[link_name = "PMGPI.359"]

@@ -31,6 +31,12 @@ pub const SPTR_PROGRAM: u32 = 22;
 pub const SPTR_CPTR: u32 = 39;
 /// rs2's own: the pointer of a drag that copies.
 pub const SPTR_RS2_COPY: u32 = 40;
+/// rs2's own: a folder with a view open (the Workplace Shell's).
+pub const SPTR_RS2_FOLDER_OPEN: u32 = 41;
+
+/// rs2's own: the case shown beside the pointer while objects are picked
+/// up; its hot spot is the pointer's.
+pub const SPTR_RS2_PICKED: u32 = 42;
 
 /// A system pointer or icon.
 pub struct SysPointer {
@@ -195,6 +201,14 @@ fn strs(v: &[alloc::string::String]) -> Vec<&str> {
 }
 
 // ---- Shapes for icons, drawn at any size (coordinates in 1/32 of it) ----
+
+/// An open folder: the back with its tab, a sheet, and the front leaning
+/// out.
+pub(crate) fn open_folder(p: &mut Pen) {
+    p.polygon(&[(2.0, 4.0), (25.0, 4.0), (25.0, 24.0), (13.0, 24.0), (11.0, 27.0), (3.0, 27.0), (2.0, 25.0)], rgb(0xc09030), rgb(0x806020));
+    p.polygon(&[(5.0, 8.0), (23.0, 8.0), (23.0, 22.0), (5.0, 22.0)], WHITE, GREY);
+    p.polygon(&[(2.0, 4.0), (25.0, 4.0), (31.0, 18.0), (8.0, 18.0)], rgb(0xf0c040), rgb(0x806020));
+}
 
 pub(crate) struct Pen {
     pub(crate) img: Image,
@@ -387,6 +401,9 @@ pub(crate) fn icon(id: u32, size: i32) -> Option<Image> {
             p.polygon(&[(2.0, 4.0), (30.0, 4.0), (30.0, 24.0), (14.0, 24.0), (12.0, 27.0), (3.0, 27.0), (2.0, 25.0)], rgb(0xf0c040), rgb(0x806020));
             p.rect(3.0, 21.5, 29.0, 22.5, rgb(0xc09030));
         }
+        SPTR_RS2_FOLDER_OPEN => {
+            open_folder(&mut p);
+        }
         SPTR_ILLEGAL => {
             p.disc(16.0, 16.0, 11.0, rgb(0xd02020), DARK);
             p.disc(16.0, 16.0, 7.5, WHITE, WHITE);
@@ -415,6 +432,22 @@ pub fn system(id: u32) -> Option<SysPointer> {
                         img.set(x, y, front.at(x, y));
                     }
                 }
+            }
+            pointer(img, Point::new(0, SIZE - 1))
+        }
+        SPTR_RS2_PICKED => {
+            let mut img = Image::new(SIZE, SIZE);
+            // The case, 14 by 9 pels, and its handle.
+            let (x0, y0) = (9, SIZE - 22);
+            for y in 0..9 {
+                for x in 0..14 {
+                    let edge = x == 0 || x == 13 || y == 0 || y == 8;
+                    let lock = y == 5 && (x == 4 || x == 9);
+                    img.set(x0 + x, y0 + y, if edge || lock { BLACK } else { rgb(0xc0a070) });
+                }
+            }
+            for (x, y) in [(4, 9), (4, 10), (5, 11), (6, 11), (7, 11), (8, 11), (9, 10), (9, 9)] {
+                img.set(x0 + x, y0 + y, BLACK);
             }
             pointer(img, Point::new(0, SIZE - 1))
         }
@@ -463,7 +496,7 @@ mod tests {
 
     #[test]
     fn all_defined() {
-        for id in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 18, 19, 20, 21, 22, 40] {
+        for id in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 18, 19, 20, 21, 22, 40, 41, 42] {
             let p = system(id).unwrap_or_else(|| panic!("SPTR {id}"));
             assert_eq!((p.image.w, p.image.h), (SIZE, SIZE));
             assert_eq!((p.mini.w, p.mini.h), (MINI, MINI));

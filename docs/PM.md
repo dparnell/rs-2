@@ -947,6 +947,14 @@ mouse and keyboard. What PMWIN has:
   window keeps the focus during menu mode (it gets no `WM_SETFOCUS`);
   the queue's keys go to the menu, also keys typed before the menu
   opened.
+- Conditional cascades (a submenu of style `MS_CONDITIONALCASCADE` with a
+  default from `MM_SETDEFAULTITEMID`): the item's arrow is drawn as a
+  button. A click on the arrow, or Right, shows the submenu, its default
+  marked with a diamond; a click on the text, Enter or the item's letter
+  chooses the default. As Warp 4's, a menu follows the pointer only while
+  a button is down. Windows' menus follow a passing pointer, so W32USER
+  asks for that for its queues with the private `Rs2MenuHover` (PMWIN
+  9045). SHELLTST checks these.
 - Accelerators: tables of frames and of the queue are applied to WM_CHAR
   as the message loop takes it (`WinLoadAccelTable`,
   `WinCreateAccelTable`, `WinSetAccelTable`, `WinTranslateAccel`, ...),
@@ -1440,14 +1448,25 @@ what can be tested on the host is in `crates/pmwin`.
   the whole container over empty space;
   `DM_DRAGLEAVE`, `DM_DROP` (the record at the drop position) and
   `DM_DROPHELP` become `CN_DRAGLEAVE`, `CN_DROP` and `CN_DROPHELP`.
+  In the name, text and details views with `CA_ORDEREDTARGETEMPH` or
+  `CA_MIXEDTARGETEMPH` the outer halves or quarters of a record mean
+  between the records (IBM's CnrQueryRecordTargetEmphPos): a line shows
+  there and the owner gets `CN_DRAGAFTER` with the record above
+  (`CMA_FIRST`: none), as does `CN_DROP`. Alt and button 2
+  (`WM_PICKUP`) is `CN_PICKUP`; `CRA_PICKED` puts sparse dots over the
+  text. In the icon view a record selected or moved (`CM_ERASERECORD`)
+  comes to the top and stays there, and titles cover what is under them.
+  A character typed selects the next record whose text starts with it
+  (in the details view, in any column). `CM_SETANIMATIONICON` shows
+  another icon for a record (the first of those given; not animated).
   `CA_OWNERDRAW`: after drawing a record's text (icon, name, text and
   tree views) the container sends the owner `WM_DRAWITEM` (OWNERITEM
   with `idItem` `CMA_TEXT`, hItem a CNRDRAWITEMINFO), which may paint
-  over it. Not done: owner draw of icons and detail cells
+  over it. What is drawn over that text by records in front of it
+  is clipped out. Not done: owner draw of icons and detail cells
   (`CRA_OWNERDRAW`), bitmaps instead of icons (`CA_DRAWBITMAP`),
   separately scrolled split windows, the grid (`CM_SETGRIDINFO` ...),
-  `CM_MOVETREE`, `CN_DRAGAFTER` (ordered views), lazy drag
-  (`CN_PICKUP`).
+  `CM_MOVETREE`.
 
 ## Pointers and icons
 
@@ -2748,8 +2767,9 @@ folder (`<WP_GAMES>`) with Klondike Solitaire (`<WP_KLDK>`), OS/2 Chess
 (`<WP_CHESS>`) and the Mahjongg Solitaire folder (`<MAH_FOLDER>`:
 Mahjongg, `<MAH_EXE>`, `*.MAH`, and shadows of the layouts); Locale
 (`<WP_LOCALE>`) in System Setup. A drive's pop-up menu has Check
-disk... and Format disk... (IBM's ids 128 and 124; not for CD drives),
-which start `\OS2\PMCHKDSK.EXE X:` and `\OS2\PMFORMAT.EXE X:`.
+disk... and Format disk... (IBM's ids 128 and 124), which start
+`\OS2\PMCHKDSK.EXE X:` and `\OS2\PMFORMAT.EXE X:`; a CD drive's has Lock
+disk and Eject disk instead.
 
 ### Clipboard Viewer (CLIPOS2.EXE)
 

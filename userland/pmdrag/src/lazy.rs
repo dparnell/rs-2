@@ -142,6 +142,7 @@ pub fn init_term(hmod: u32, flag: u32) {
         unsafe { SHARED = p as *mut Lazy };
     } else if let Some(l) = running().filter(|l| l.pid == my_pid()) {
         l.active = 0;
+        unsafe { Rs2LazyPointer(0) };
     }
 }
 
@@ -204,6 +205,7 @@ pub extern "C" fn DrgLazyDrag(src: u32, pdinfo: u32, pdimg: u32, cdimg: u32, _rs
         unsafe { WinDestroyWindow(l.obj) };
         return 0;
     }
+    unsafe { Rs2LazyPointer(1) };
     show_pointer(l);
     1
 }
@@ -447,9 +449,16 @@ fn send_dragover(l: &mut Lazy) {
     }
 }
 
+/// While keys say what dropping would do, the pointer shows it, never the
+/// images (as in IBM's); otherwise the pointer just has a case beside it
+/// (Rs2LazyPointer).
 fn show_pointer(l: &mut Lazy) {
+    if l.keys == 0 {
+        shape().end();
+        return;
+    }
     let bad = l.keys != 0 && l.flags & F_DROP == 0;
-    shape().show(0, images(), !bad, rd16(l.pdinfo, DI_OP), l.reply_op);
+    shape().show(0, &Vec::new(), !bad, rd16(l.pdinfo, DI_OP), l.reply_op);
 }
 
 /// The end: DM_DROP (or DM_DRAGLEAVE) to the target when dropping, then
@@ -474,6 +483,7 @@ fn term(l: &mut Lazy, dropping: bool) {
     }
     let (obj, source) = (l.obj, rd(di, DI_SOURCE));
     l.active = 0;
+    unsafe { Rs2LazyPointer(0) };
     l.target = 0;
     l.pressed = 0;
     unsafe { WinSendMsg(source, DM_DROPNOTIFY, di, target) };

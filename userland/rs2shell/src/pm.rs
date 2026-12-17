@@ -395,6 +395,7 @@ pub const WM_SIZE: u32 = 0x0007;
 pub const WM_ADJUSTWINDOWPOS: u32 = 0x0008;
 pub const WM_COMMAND: u32 = 0x0020;
 pub const WM_SYSCOMMAND: u32 = 0x0021;
+pub const SC_CLOSE: u32 = 0x8004;
 pub const WM_PAINT: u32 = 0x0023;
 pub const WM_TIMER: u32 = 0x0024;
 pub const WM_CLOSE: u32 = 0x0029;
@@ -495,6 +496,7 @@ pub const PU_KEYBOARD: u32 = 0x0200;
 pub const PU_MOUSEBUTTON1: u32 = 0x0040;
 pub const PU_MOUSEBUTTON2: u32 = 0x0080;
 pub const PU_HCONSTRAIN: u32 = 0x2000;
+pub const PU_SELECTITEM: u32 = 0x0020;
 pub const PU_VCONSTRAIN: u32 = 0x4000;
 
 // Dialogs and controls.
@@ -517,6 +519,7 @@ pub const CM_ARRANGE: u32 = 0x0332;
 pub const CM_FREERECORD: u32 = 0x0336;
 pub const CM_INSERTDETAILFIELDINFO: u32 = 0x0338;
 pub const CM_INSERTRECORD: u32 = 0x0339;
+pub const CM_ERASERECORD: u32 = 0x0333;
 pub const CM_INVALIDATERECORD: u32 = 0x033b;
 pub const CM_QUERYCNRINFO: u32 = 0x033d;
 pub const CM_QUERYRECORD: u32 = 0x0340;
@@ -748,12 +751,39 @@ pub enum Menu<'a> {
     Sub(&'a [u8], Vec<Menu<'a>>),
     /// A submenu with an id of its own (the Workplace Shell's Open is 1).
     SubId(u16, &'a [u8], Vec<Menu<'a>>),
+    /// A conditional cascade: the item's text stands for the submenu's
+    /// default item (the second id); its arrow shows the submenu.
+    Cond(u16, &'a [u8], u16, Vec<Menu<'a>>),
 }
 
 /// A pop-up menu window (on the desktop, hidden) from items.
 pub fn popup_menu(items: &[Menu]) -> u32 {
     let tpl = menu_template(items);
-    unsafe { WinCreateMenu(HWND_DESKTOP, tpl.as_ptr()) }
+    let h = unsafe { WinCreateMenu(HWND_DESKTOP, tpl.as_ptr()) };
+    set_defaults(h, items);
+    h
+}
+
+/// The conditional cascades of a menu made from `items`
+/// (MS_CONDITIONALCASCADE and the default item, which no template has).
+pub fn set_defaults(h: u32, items: &[Menu]) {
+    for it in items {
+        let (id, s, default) = match it {
+            Menu::SubId(id, _, s) => (*id, s, None),
+            Menu::Cond(id, _, d, s) => (*id, s, Some(*d)),
+            _ => continue,
+        };
+        // MM_QUERYITEM: MENUITEM, the submenu at +8.
+        let mut mi = [0u32; 4];
+        if send(h, 0x0182, mp(id as u32, 0), mi.as_mut_ptr() as u32) == 0 || mi[2] == 0 {
+            continue;
+        }
+        if let Some(d) = default {
+            unsafe { WinSetWindowULong(mi[2], -2, WinQueryWindowULong(mi[2], -2) | 0x0040) };
+            send(mi[2], 0x0432, d as u32, 0);
+        }
+        set_defaults(mi[2], s);
+    }
 }
 
 /// A menu template (the RT_MENU layout): cb, version, codepage, offset of
@@ -772,7 +802,7 @@ pub fn menu_template(items: &[Menu]) -> Vec<u8> {
             Menu::Check(id, t, on) => (MIS_TEXT, if *on { MIA_CHECKED } else { 0 }, *id, t, None),
             Menu::Sep => (MIS_SEPARATOR, 0, 0xffff, b"", None),
             Menu::Sub(t, s) => (MIS_TEXT | MIS_SUBMENU, 0, 0xfff0, t, Some(s)),
-            Menu::SubId(id, t, s) => (MIS_TEXT | MIS_SUBMENU, 0, *id, t, Some(s)),
+            Menu::SubId(id, t, s) | Menu::Cond(id, t, _, s) => (MIS_TEXT | MIS_SUBMENU, 0, *id, t, Some(s)),
         };
         out.extend_from_slice(&style.to_le_bytes());
         out.extend_from_slice(&attr.to_le_bytes());

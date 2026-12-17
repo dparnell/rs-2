@@ -133,11 +133,14 @@ struct Gdi {
     widths: BTreeMap<u16, [u16; 256]>,
     /// And of characters beyond the code page.
     extra_widths: BTreeMap<(u16, u16), i32>,
+    /// Outline faces' average character widths by PM face, Windows
+    /// face, bold and em.
+    averages: BTreeMap<(u8, u8, bool, i32), i32>,
     /// Brushes of the system colours (GetSysColor index -> HBRUSH).
     sys_brushes: [u16; 21],
 }
 
-static GDI: Global<Gdi> = Global::new(Gdi { dcs: Vec::new(), objs: Vec::new(), next_dc: 0x8002, widths: BTreeMap::new(), extra_widths: BTreeMap::new(), sys_brushes: [0; 21] });
+static GDI: Global<Gdi> = Global::new(Gdi { dcs: Vec::new(), objs: Vec::new(), next_dc: 0x8002, widths: BTreeMap::new(), extra_widths: BTreeMap::new(), averages: BTreeMap::new(), sys_brushes: [0; 21] });
 
 /// Object handles: 0x0100 + 2 * index; the stock objects come first
 /// (GetStockObject(i) is index i).
@@ -182,6 +185,38 @@ pub const FACES: &[WFace] = &[
     WFace { name: b"Wingdings", pm: 2, family: 0x02, tt: true, charset: 2, sizes: &[] },
     WFace { name: b"Marlett", pm: 2, family: 0x02, tt: true, charset: 2, sizes: &[] },
 ];
+
+/// A raster font's cell: height, ascent, internal leading, average and
+/// widest character (TEXTMETRIC's, of Windows' own fonts at 96 dpi).
+type Cell = (i32, i32, i32, i32, i32);
+
+const SANS_CELLS: &[Cell] = &[(13, 11, 2, 5, 11), (16, 13, 3, 7, 14), (20, 16, 4, 8, 16), (24, 19, 6, 9, 19), (29, 23, 5, 12, 24), (37, 29, 5, 16, 32)];
+const SERIF_CELLS: &[Cell] = &[(13, 11, 2, 5, 11), (16, 13, 3, 6, 14), (19, 15, 3, 8, 18), (21, 16, 3, 9, 17), (27, 21, 3, 12, 23), (35, 27, 3, 16, 33)];
+
+/// The em heights the sizes are asked for by (a negative lfHeight: 8, 10,
+/// 12, 14, 18 and 24 points).
+const CELL_EMS: [i32; 6] = [11, 13, 16, 19, 24, 32];
+
+/// The cell of MS Sans Serif or MS Serif at one of its sizes, and the em
+/// it is drawn at. They are drawn with outlines like Arial's and Times
+/// New Roman's, whose cells are a pel higher at 8 points, and VCL scales
+/// a form by its font's height (13 at design time): its controls ran out
+/// of its window. Between the sizes the outline's own metrics serve.
+fn raster_cell(f: &Font) -> Option<(Cell, i32)> {
+    let cells = match f.wface {
+        3 => SANS_CELLS,
+        4 => SERIF_CELLS,
+        _ => return None,
+    };
+    let i = cells.iter().zip(CELL_EMS).position(|(c, em)| f.height == -em || f.height == c.0)?;
+    let mut c = cells[i];
+    if f.weight >= 600 {
+        // GDI's own bold is a pel wider.
+        c.3 += 1;
+        c.4 += 1;
+    }
+    Some((c, CELL_EMS[i]))
+}
 
 /// Wingdings' and Marlett's characters as code page 850's graphic ones
 /// that PM's fonts draw (its control positions hold arrows, bullets,
@@ -1135,17 +1170,50 @@ pub fn apply_font(d: &mut Dc) {
         }
         GpiSetCharSet(d.hps, 1);
         if outline {
-            GpiSetCharBox(d.hps, char_box(&f).as_ptr());
+            GpiSetCharBox(d.hps, char_box(d, &f).as_ptr());
         }
     }
 }
 
 /// An outline font's character box (16.16) for its LOGFONT's sizes as
-/// pels. The em height: a cell height (positive) is about 1.2 em.
-fn char_box(f: &Font) -> [i32; 2] {
-    let h = if f.height < 0 { -f.height } else if f.height > 0 { f.height * 5 / 6 } else { 13 };
-    let w = if f.width > 0 { f.width * 2 } else { h };
+/// pels. The em height: a cell height (positive) is about 1.2 em. A
+/// width is an average character width: the em is as much wider than high
+/// as it is wider than the face's own (programs give the one
+/// GetTextMetrics told them, for the same font). The DC has the font.
+pub fn char_box(d: &Dc, f: &Font) -> [i32; 2] {
+    let h = if let Some((_, em)) = raster_cell(f) { em } else if f.height < 0 { -f.height } else if f.height > 0 { f.height * 5 / 6 } else { 13 };
+    let w = if f.width > 0 { (f.width as i64 * h as i64 / average(d, f, h) as i64) as i32 } else { h };
     [w.max(1) << 16, h.max(1) << 16]
+}
+
+/// Added faces may take the place of others.
+pub fn forget_averages() {
+    g().averages.clear();
+}
+
+/// The average character width of the DC's outline font `f` at an em of
+/// `h`, in its own proportions.
+fn average(d: &Dc, f: &Font, h: i32) -> i32 {
+    if let Some((c, _)) = raster_cell(f) {
+        return c.3;
+    }
+    let key = (f.face as u8, f.wface as u8, f.weight >= 600, h);
+    if let Some(&w) = g().averages.get(&key) {
+        return w;
+    }
+    // (PM makes no font of the biggest sizes.)
+    let em = h.clamp(1, 255);
+    let mut old = [0i32; 2];
+    let mut fm = [0u8; 256];
+    unsafe {
+        GpiQueryCharBox(d.hps, old.as_mut_ptr());
+        GpiSetCharBox(d.hps, [em << 16, em << 16].as_ptr());
+        GpiQueryFontMetrics(d.hps, 208, fm.as_mut_ptr());
+        GpiSetCharBox(d.hps, old.as_ptr());
+    }
+    let w = (i32::from_le_bytes(fm[100..104].try_into().unwrap()) * h / em).max(1);
+    g().averages.insert(key, w);
+    w
 }
 
 /// How many device pels a logical unit is, across and down, when the
@@ -1173,7 +1241,7 @@ fn at_device_size(d: &mut Dc, f: impl FnOnce(&mut Dc, i32)) {
     };
     let outline = font.face >= 2 && (font.face != 5 || wface_of(font.wface).tt);
     let Some((sx, sy)) = map_scale(d).filter(|_| outline) else { return f(d, asc) };
-    let full = char_box(&font);
+    let full = char_box(d, &font);
     let bx = [((full[0] as f64 * sx) as i32).max(1 << 16), ((full[1] as f64 * sy) as i32).max(1 << 16)];
     unsafe { GpiSetCharBox(d.hps, bx.as_ptr()) };
     let mut fm = [0u8; 256];
@@ -1199,10 +1267,20 @@ fn font_metrics(d: &mut Dc) -> [u8; 256] {
         _ => sys_font(),
     };
     let outline = font.face >= 2 && (font.face != 5 || wface_of(font.wface).tt);
-    let full = char_box(&font);
+    let full = char_box(d, &font);
     let n = ((full[1] >> 16) + 255) / 256;
     if !outline || n < 2 {
         unsafe { GpiQueryFontMetrics(d.hps, 208, fm.as_mut_ptr()) };
+        if let Some(((high, asc, lead, ave, max), _)) = raster_cell(&font) {
+            // lEmHeight, lMaxAscender, lMaxDescender, lInternalLeading,
+            // lExternalLeading, lAveCharWidth, lMaxCharInc.
+            for (o, v) in [(68, high - lead), (76, asc), (80, high - asc), (92, lead), (96, 0), (100, ave), (104, max)] {
+                // (A width asked for is the outline's matter.)
+                if o < 100 || font.width <= 0 || font.width == ave {
+                    fm[o..o + 4].copy_from_slice(&i32::to_le_bytes(v));
+                }
+            }
+        }
         return fm;
     }
     unsafe {
@@ -1437,6 +1515,18 @@ fn bytes_at(hdc: u16, x: i32, y: i32, s: &[u8]) {
     let (x, y) = to_dev(d, x, y);
     let p = PointL { x, y: d.height - y - asc };
     let s = pm_text(d, s);
+    // A raster face's background is its cell, not its outline's.
+    let cell = match obj(d.s.font) {
+        Some(Obj::Font(f)) if d.s.bk_mode == OPAQUE => raster_cell(&f).map(|c| c.0),
+        _ => None,
+    };
+    if let Some((high, ..)) = cell {
+        let rc = RectL { l: x, r: x + text_width_ps(d.hps, &s), b: d.height - y - high, t: d.height - y };
+        unsafe {
+            WinFillRect(d.hps, &rc, rgb(d.s.bk));
+            GpiSetBackMix(d.hps, BM_LEAVEALONE);
+        }
+    }
     unsafe { GpiCharStringAt(d.hps, &p, s.len() as i32, s.as_ptr()) };
 }
 

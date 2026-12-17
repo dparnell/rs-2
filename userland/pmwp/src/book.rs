@@ -24,6 +24,7 @@ const BKA_STATUSTEXTON: u16 = 0x0001;
 
 const ID_TITLE: u16 = 501;
 const ID_TEMPLATE: u16 = 509;
+const ID_LOCKPOS: u16 = 510;
 const ID_EXE: u16 = 511;
 const ID_PARAMS: u16 = 512;
 const ID_DIR: u16 = 513;
@@ -176,15 +177,18 @@ extern "C" fn general_proc(h: u32, msg: u32, a: u32, b: u32) -> u32 {
             set_item_text(h, ID_TITLE as u32, &t);
             let tpl = obj::call(m::WPObject::wpQueryStyle, &[b as usize]) as u32 & obj::OBJSTYLE_TEMPLATE != 0;
             unsafe { WinSendDlgItemMsg(h, ID_TEMPLATE as u32, BM_SETCHECK, tpl as u32, 0) };
+            let locked = obj::call(m::WPObject::wpQueryStyle, &[b as usize]) as u32 & obj::OBJSTYLE_LOCKEDINPLACE != 0;
+            unsafe { WinSendDlgItemMsg(h, ID_LOCKPOS as u32, BM_SETCHECK, locked as u32, 0) };
             0
         }
-        WM_CONTROL if a & 0xffff == ID_TEMPLATE as u32 && (a >> 16) == 1 => {
-            // BN_CLICKED: the Template check box.
+        WM_CONTROL if [ID_TEMPLATE as u32, ID_LOCKPOS as u32].contains(&(a & 0xffff)) && (a >> 16) == 1 => {
+            // BN_CLICKED: the Template and Lock position check boxes.
+            let bit = if a & 0xffff == ID_TEMPLATE as u32 { obj::OBJSTYLE_TEMPLATE } else { obj::OBJSTYLE_LOCKEDINPLACE };
             let o = unsafe { WinQueryWindowULong(h, QWL_USER) } as usize;
             if o != 0 {
-                let on = unsafe { WinSendDlgItemMsg(h, ID_TEMPLATE as u32, BM_QUERYCHECK, 0, 0) } != 0;
+                let on = unsafe { WinSendDlgItemMsg(h, a & 0xffff, BM_QUERYCHECK, 0, 0) } != 0;
                 let s = obj::call(m::WPObject::wpQueryStyle, &[o]) as u32;
-                let s = if on { s | obj::OBJSTYLE_TEMPLATE } else { s & !obj::OBJSTYLE_TEMPLATE };
+                let s = if on { s | bit } else { s & !bit };
                 obj::call(m::WPObject::wpSetStyle, &[o, s as usize]);
             }
             0
@@ -210,6 +214,7 @@ extern "C" fn wpAddObjectGeneralPage(o: usize, nb: u32) -> u32 {
     if obj::call(m::WPObject::wpQueryStyle, &[o]) as u32 & obj::OBJSTYLE_NOCOPY == 0 {
         items.push(item(WC_BUTTON, b"~Template (opening or dragging it makes a new object)", WS_VISIBLE | WS_TABSTOP | WS_GROUP | BS_AUTOCHECKBOX, (8, 70, 220, 10), ID_TEMPLATE));
     }
+    items.push(item(WC_BUTTON, b"~Lock position", WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX, (8, 56, 220, 10), ID_LOCKPOS));
     let tpl = template(page_frame(), items);
     let page = make_page(nb, general_proc, &tpl, o);
     if page == 0 {

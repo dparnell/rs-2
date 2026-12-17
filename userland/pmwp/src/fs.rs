@@ -345,6 +345,46 @@ fn associations(name: &[u8]) -> Vec<u32> {
     out
 }
 
+/// The program objects that open a file, the default one first: those for
+/// its types, then those for its name.
+pub fn programs_for(obj: usize) -> Vec<usize> {
+    let mut out: Vec<usize> = Vec::new();
+    let by_type = crate::pages::types_of(obj).iter().flat_map(|t| crate::pages::programs_for_type(t)).collect::<Vec<u32>>();
+    for h in by_type.into_iter().chain(associations(&split_path(&path(obj)).1)) {
+        let prog = wps::object_from_handle(h);
+        if prog != 0 && wps::is(prog, "WPProgram") && !out.contains(&prog) {
+            out.push(prog);
+        }
+    }
+    out
+}
+
+/// Open a file with a program object (its PROGDETAILS, the file's path
+/// after its parameters).
+pub fn open_with(obj: usize, prog: usize) -> bool {
+    let p = path(obj);
+    let mut buf = alloc::vec![0u8; 1024];
+    let mut cb = buf.len() as u32;
+    if wps::call("WPProgram", m::WPProgram::wpQueryProgDetails, &[prog, buf.as_mut_ptr() as usize, &mut cb as *mut u32 as usize]) == 0 {
+        return false;
+    }
+    let w = buf.as_ptr() as *const u32;
+    let s = |i: usize| unsafe { cstr(*w.add(i) as *const u8).to_vec() };
+    let mut params = s(5);
+    if !params.is_empty() {
+        params.push(b' ');
+    }
+    params.extend_from_slice(&p);
+    let env = unsafe { launch::env_strings(*w.add(8) as *const u8) };
+    launch::run_for(obj, || launch::start_env(&s(4), &params, &s(6), &s(3), unsafe { *w.add(1) }, &env));
+    true
+}
+
+/// Open a file with the System Editor.
+pub fn open_in_editor(obj: usize) {
+    launch::run_for(obj, || launch::start(b"E.EXE", &path(obj), b"", b"", launch::PROG_PM));
+}
+
 extern "C" fn df_open(obj: usize, cnr: u32, view: u32, param: u32) -> u32 {
     if view == OPEN_RUNNING || view == OPEN_DEFAULT {
         let p = path(obj);
@@ -353,31 +393,10 @@ extern "C" fn df_open(obj: usize, cnr: u32, view: u32, param: u32) -> u32 {
             crate::lnk::open(obj, &p);
             return 0;
         }
-        // The programs for its types first, then those for its name.
-        let by_type = crate::pages::types_of(obj).iter().flat_map(|t| crate::pages::programs_for_type(t)).collect::<Vec<u32>>();
-        for h in by_type.into_iter().chain(associations(&split_path(&p).1)) {
-            let prog = wps::object_from_handle(h);
-            if prog != 0 && wps::is(prog, "WPProgram") {
-                let mut buf = alloc::vec![0u8; 1024];
-                let mut cb = buf.len() as u32;
-                if wps::call("WPProgram", m::WPProgram::wpQueryProgDetails, &[prog, buf.as_mut_ptr() as usize, &mut cb as *mut u32 as usize])
-                    != 0
-                {
-                    let w = buf.as_ptr() as *const u32;
-                    let s = |i: usize| unsafe { cstr(*w.add(i) as *const u8).to_vec() };
-                    let mut params = s(5);
-                    if !params.is_empty() {
-                        params.push(b' ');
-                    }
-                    params.extend_from_slice(&p);
-                    let env = unsafe { launch::env_strings(*w.add(8) as *const u8) };
-                    launch::run_for(obj, || launch::start_env(&s(4), &params, &s(6), &s(3), unsafe { *w.add(1) }, &env));
-                    return 0;
-                }
-            }
-        }
         // No association: the System Editor.
-        launch::run_for(obj, || launch::start(b"E.EXE", &p, b"", b"", launch::PROG_PM));
+        if !programs_for(obj).into_iter().any(|prog| open_with(obj, prog)) {
+            open_in_editor(obj);
+        }
         return 0;
     }
     som::call_parent(wps::ccd("WPDataFile"), wps::cd("WPObject"), m::WPObject::wpOpen, &[obj, cnr as usize, view as usize, param as usize])
@@ -491,6 +510,9 @@ extern "C" fn folder_setup(obj: usize, setup: *const u8) -> u32 {
     for (k, v) in setup_pairs(cstr(setup)) {
         if k == b"SHOWALLINTREEVIEW" {
             fo(obj).show_all = v.eq_ignore_ascii_case(b"YES") as u32;
+        }
+        if k == b"ICONNFILE" || k == b"ICONNRESOURCE" {
+            set_open_icon(obj, k == b"ICONNRESOURCE", &v);
         }
         if k == b"ALWAYSSORT" {
             let on = v.eq_ignore_ascii_case(b"YES");
@@ -770,6 +792,24 @@ extern "C" fn folder_open(obj: usize, cnr: u32, view: u32, param: u32) -> u32 {
 
 // ---- WPDrives ----
 
+/// Manage volumes...: rs2's LVM, where IBM's shell starts its volume
+/// manager.
+const MENUID_VOLUMES: u32 = 0x6438;
+
+extern "C" fn drives_modify_menu(o: usize, menu: u32, cnr: u32, pos: u32) -> u32 {
+    som::call_parent(wps::ccd("WPDrives"), wps::cd("WPObject"), m::WPObject::wpModifyPopupMenu, &[o, menu as usize, cnr as usize, pos as usize]);
+    crate::abs::add_menu_item(menu, MENUID_VOLUMES, b"Manage ~volumes...\0");
+    1
+}
+
+extern "C" fn drives_menu_selected(o: usize, frame: u32, id: u32) -> u32 {
+    if id != MENUID_VOLUMES {
+        return som::call_parent(wps::ccd("WPDrives"), wps::cd("WPObject"), m::WPObject::wpMenuItemSelected, &[o, frame as usize, id as usize]) as u32;
+    }
+    crate::abs::start_os2(b"LVM.EXE", b"", b"Manage Volumes", crate::launch::PROG_WINDOWABLEVIO);
+    1
+}
+
 /// The drives: a WPDisk for each drive there is (made when missing).
 extern "C" fn drives_populate(obj: usize, r: u32, p: *const u8, folders_only: u32) -> u32 {
     som::call_parent(wps::ccd("WPDrives"), wps::cd("WPFolder"), m::WPFolder::wpPopulate, &[obj, r as usize, p as usize, folders_only as usize]);
@@ -871,8 +911,12 @@ methods! {
     __m_folder_query_default_view => folder_query_default_view, 1;
     __m_folder_open => folder_open, 4;
     __m_drives_populate => drives_populate, 4;
+    __m_drives_modify_menu => drives_modify_menu, 4;
+    __m_drives_menu_selected => drives_menu_selected, 3;
     __m_folder_save_state => folder_save_state, 1;
     __m_folder_setup => folder_setup, 2;
+    __m_folder_cls_icon_n => folder_cls_icon_n, 2;
+    __m_folder_cls_icon_data_n => folder_cls_icon_data_n, 3;
     __m_folder_restore_state => folder_restore_state, 2;
 }
 
@@ -1035,8 +1079,123 @@ pub fn impl_folder() -> Impl {
     }
 }
 
+// ---- Open folders' icons ----
+
+const SPTR_FOLDER: i32 = 20;
+/// rs2's own (pmwin::sysptr).
+const SPTR_RS2_FOLDER_OPEN: i32 = 41;
+const EAT_ICON: u16 = 0xfff9;
+
+unsafe extern "C" {
+    #[link_name = "PMWIN.828"]
+    fn WinQuerySysPointer(hwnd: u32, id: i32, load: u32) -> u32;
+    #[link_name = "PMWIN.964"]
+    fn WinBuildPtrHandle(data: *const u8) -> u32;
+    #[link_name = "DOSCALLS.352"]
+    fn DosGetResource(hmod: u32, ty: u32, id: u32, pp: *mut *const u8) -> u32;
+    #[link_name = "DOSCALLS.572"]
+    fn DosQueryResourceSize(hmod: u32, ty: u32, id: u32, size: *mut u32) -> u32;
+}
+
+/// wpclsQueryIconN(ulIconIndex): 0 the class's icon, 1 its open folder's:
+/// a class with an icon of its own shows that too.
+extern "C" fn folder_cls_icon_n(cls: usize, n: u32) -> u32 {
+    let own = wps::call("M_WPObject", m::M_WPObject::wpclsQueryIcon, &[cls]) as u32;
+    if n == 1 && own == unsafe { WinQuerySysPointer(1, SPTR_FOLDER, 0) } {
+        return unsafe { WinQuerySysPointer(1, SPTR_RS2_FOLDER_OPEN, 0) };
+    }
+    own
+}
+
+/// wpclsQueryIconDataN(pIconInfo, ulIconIndex): as wpclsQueryIconData for
+/// the class's icon; none for its open folder's.
+extern "C" fn folder_cls_icon_data_n(cls: usize, info: u32, n: u32) -> u32 {
+    if n != 0 {
+        return 0;
+    }
+    wps::call("M_WPObject", m::M_WPObject::wpclsQueryIconData, &[cls, info as usize]) as u32
+}
+
+pub fn impl_m_folder() -> Impl {
+    Impl {
+        data: 0,
+        methods: alloc::vec![("wpclsQueryIconN", __m_folder_cls_icon_n as usize), ("wpclsQueryIconDataN", __m_folder_cls_icon_data_n as usize)],
+        overrides: Vec::new(),
+    }
+}
+
+/// Folders' open icons from their .ICON1 EAs: (the folder, pointer).
+static mut OPEN_ICONS: Vec<(usize, u32)> = Vec::new();
+
+fn forget_open_icon(f: usize) {
+    unsafe { (*&raw mut OPEN_ICONS).retain(|e| e.0 != f) };
+}
+
+/// What a folder shows while a view of it is open, when that is another
+/// icon than its own (0: the same): its .ICON1, what goes with the icon
+/// INI.RC gives it, or its class's when it has no icon of its own.
+pub fn open_icon(f: usize) -> u32 {
+    if !wps::is(f, "WPFolder") {
+        return 0;
+    }
+    if let Some(&(_, h)) = unsafe { (*&raw const OPEN_ICONS).iter().find(|e| e.0 == f) } {
+        return h;
+    }
+    if let Some((_, v)) = ea_read(&path(f), b".ICON1").filter(|e| e.0 == EAT_ICON) {
+        let h = unsafe { WinBuildPtrHandle(v.as_ptr()) };
+        if h != 0 {
+            unsafe { (*&raw mut OPEN_ICONS).push((f, h)) };
+            return h;
+        }
+    }
+    let shown = obj::call(m::WPObject::wpQueryIcon, &[f]) as u32;
+    let id = obj::object_id(f);
+    let of_id = crate::icons::of_object_id(&id);
+    if of_id != 0 && shown == of_id {
+        return crate::icons::open_of_object_id(&id);
+    }
+    let cls = som::class_of(f);
+    if shown != wps::call("M_WPObject", m::M_WPObject::wpclsQueryIcon, &[cls]) as u32 {
+        return 0;
+    }
+    let h = wps::call("M_WPFolder", m::M_WPFolder::wpclsQueryIconN, &[cls, 1]) as u32;
+    if h == shown { 0 } else { h }
+}
+
+/// ICONNFILE=1,file or ICONNRESOURCE=1,id,module: the open folder's icon,
+/// kept in its .ICON1.
+fn set_open_icon(f: usize, resource: bool, v: &[u8]) {
+    let mut it = v.splitn(2, |&c| c == b',' || c == b' ');
+    let (Some(b"1"), Some(v)) = (it.next(), it.next()) else { return };
+    let data: Option<Vec<u8>> = if resource {
+        let mut it = v.split(|&c| c == b',' || c == b' ').filter(|s| !s.is_empty());
+        let (Some(id), Some(module)) = (it.next().and_then(crate::util::parse_dec), it.next()) else { return };
+        let (mut h, mut p, mut n) = (0u32, core::ptr::null(), 0u32);
+        let mut fail = [0u8; 16];
+        let name = z(module);
+        unsafe {
+            if os2::DosLoadModule(fail.as_mut_ptr(), 16, name.as_ptr(), &mut h) == 0 && DosQueryResourceSize(h, 1, id, &mut n) == 0 && DosGetResource(h, 1, id, &mut p) == 0 {
+                Some(core::slice::from_raw_parts(p, n as usize).to_vec())
+            } else {
+                None
+            }
+        }
+    } else {
+        crate::wincfg::read_file(v)
+    };
+    if let Some(d) = data.filter(|d| d.len() < 0xf000) {
+        ea_write(&path(f), b".ICON1", Some((EAT_ICON, &d)));
+        forget_open_icon(f);
+        crate::view::update_use(f);
+    }
+}
+
 pub fn impl_drives() -> Impl {
-    Impl { data: 0, methods: Vec::new(), overrides: alloc::vec![("wpPopulate", __m_drives_populate as usize)] }
+    Impl { data: 0, methods: Vec::new(), overrides: alloc::vec![
+        ("wpPopulate", __m_drives_populate as usize),
+        ("wpModifyPopupMenu", __m_drives_modify_menu as usize),
+        ("wpMenuItemSelected", __m_drives_menu_selected as usize),
+    ] }
 }
 
 pub fn _setup_unused() -> usize {

@@ -117,7 +117,7 @@ pub fn session_env(progc: u32, env: &[u8]) -> Vec<u8> {
 
 // ---- WIN.INI [intl] ----
 
-fn read_file(path: &[u8]) -> Option<Vec<u8>> {
+pub fn read_file(path: &[u8]) -> Option<Vec<u8>> {
     let p = z(path);
     let (mut hf, mut act) = (0u32, 0u32);
     // OPEN_ACTION_OPEN_IF_EXISTS; OPEN_SHARE_DENYWRITE | read only.

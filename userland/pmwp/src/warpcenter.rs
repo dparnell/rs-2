@@ -394,6 +394,8 @@ struct Bar {
     switch: Vec<u32>,
     /// A pop-up menu of the bar is up.
     menu_up: bool,
+    /// The object whose menu is up (0: one of the bar's own menus).
+    menu_obj: usize,
     hidden: bool,
     idle: u32,
     /// Bubble help: the item the pointer rests on, since when (ms), and
@@ -458,25 +460,27 @@ const PALEGRAY: u32 = 0xcccccc;
 const DARKBLUE: u32 = 0x000080;
 
 // Menu commands.
-const CMD_OPEN: u32 = 1;
-const CMD_REMOVE: u32 = 2;
-const CMD_SETTINGS: u32 = 3;
-const CMD_CLOSE: u32 = 4;
-const CMD_ADDTRAY: u32 = 5;
-const CMD_RENAMETRAY: u32 = 6;
-const CMD_DELETETRAY: u32 = 7;
-const CMD_MONITOR: u32 = 8;
+// On the WarpCenter's object menu too: clear of the shell's own ids,
+// below the user's items'.
+const CMD_REMOVE: u32 = 0x6480;
+const CMD_CLOSE: u32 = 0x6481;
+const CMD_ADDTRAY: u32 = 0x6482;
+const CMD_RENAMETRAY: u32 = 0x6483;
+const CMD_DELETETRAY: u32 = 0x6484;
+const CMD_MONITOR: u32 = 0x6485;
 // IBM's ids for the timer's menu.
 const CMD_TSTART: u32 = 0x23;
 const CMD_TSTOP: u32 = 0x24;
 const CMD_TRESET: u32 = 0x25;
 const CMD_TRAY: u32 = 0x100; // + tray
-const CMD_MON: u32 = 0x180; // + mode
+const CMD_MON: u32 = 0x64a0; // + mode
 const CMD_LIST: u32 = 0x1000; // + object
 const CMD_SWITCH: u32 = 0x3000; // + switch entry
 const CMD_KILL: u32 = 0x4000; // + process
 
 unsafe extern "C" {
+    #[link_name = "PMWIN.9045"]
+    fn Rs2MenuHover(on: u32) -> u32;
     #[link_name = "PMWIN.800"]
     fn WinQueryAnchorBlock(h: u32) -> u32;
     #[link_name = "PMWIN.732"]
@@ -500,7 +504,6 @@ unsafe extern "C" {
     #[link_name = "DOSCALLS.275"]
     fn DosQueryCurrentDisk(disk: *mut u32, map: *mut u32) -> u32;
     #[link_name = "DOSCALLS.209"]
-    fn DosError(fl: u32) -> u32;
     #[link_name = "DOSCALLS.368"]
     fn DosQuerySysState(list: u32, level: u32, pid: u32, tid: u32, buf: *mut u8, cb: u32) -> u32;
 }
@@ -653,6 +656,7 @@ fn open_bar(o: usize) -> u32 {
         list: Vec::new(),
         switch: Vec::new(),
         menu_up: false,
+        menu_obj: 0,
         hidden: false,
         idle: 0,
         rest: None,
@@ -867,11 +871,9 @@ fn cpu_sample(mon: &mut Monitor) {
 /// Drive `d`'s label, free and total megabytes.
 fn disk_info(d: u32) -> Option<(u32, Vec<u8>, u32, u32)> {
     let mut a = [0u8; 18];
-    unsafe { DosError(0) };
     let rc = unsafe { DosQueryFSInfo(d, 1, a.as_mut_ptr(), 18) };
     let mut l = [0u8; 20];
     let rc2 = unsafe { DosQueryFSInfo(d, 2, l.as_mut_ptr(), 20) };
-    unsafe { DosError(1) };
     if rc != 0 {
         return None;
     }
@@ -1471,42 +1473,15 @@ fn folder_menu(b: usize, f: usize, it: Hit) {
     popup(b, &items, it);
 }
 
-/// The pop-up menu up and its window procedure before `track`.
-static mut MENU_PROC: (u32, u32) = (0, 0);
-
 /// IBM's MENUSFOLLOWPOINTER: with it set the bar's menus highlight the
 /// item under the pointer as it moves (and back across a parent menu,
 /// closing the submenu); without it they track the pointer only while a
-/// mouse button is down (IBM's TMenu::MouseMove). rs2's PM menus always
-/// follow it, so without the variable the bar's menus are subclassed to
-/// drop the moves made with no button down. The root menu holds the
-/// capture: its submenus' moves come to it as well.
-fn track(menu: u32) {
+/// mouse button is down (IBM's TMenu::MouseMove), as PM's menus do. The
+/// shell's queue follows it while one of the bar's menus is up.
+fn follow_pointer(on: bool) {
     if env_set(b"MENUSFOLLOWPOINTER\0") {
-        return;
+        unsafe { Rs2MenuHover(on as u32) };
     }
-    let old = unsafe { WinSubclassWindow(menu, menu_proc) };
-    unsafe { MENU_PROC = (menu, old) };
-}
-
-extern "C" fn menu_proc(h: u32, msg: u32, a: u32, b: u32) -> u32 {
-    let (m, old) = unsafe { MENU_PROC };
-    if m != h || old == 0 {
-        return unsafe { WinDefWindowProc(h, msg, a, b) };
-    }
-    // WM_MOUSEMOVE with neither button down: the highlight stays.
-    if msg == 0x0070 {
-        let down = |vk: i32| unsafe { WinGetKeyState(HWND_DESKTOP, vk) } & 0x8000 != 0;
-        // VK_BUTTON1, VK_BUTTON2
-        if !down(1) && !down(2) {
-            return 1;
-        }
-    }
-    if msg == WM_DESTROY {
-        unsafe { MENU_PROC = (0, 0) };
-    }
-    let f: WndProc = unsafe { core::mem::transmute(old as usize) };
-    f(h, msg, a, b)
 }
 
 /// Pop up `items` at item `it`'s edge away from the screen's.
@@ -1515,6 +1490,7 @@ fn popup(b: usize, items: &[Menu], it: Hit) {
     if menu == 0 {
         return;
     }
+    bars()[b].menu_obj = 0;
     let o = bars()[b].obj;
     let r = item_rect(b, it);
     let mut p = [PointL { x: r.l, y: if wd(o).flags & F_BOTTOM != 0 { r.t } else { r.b } }];
@@ -1526,7 +1502,7 @@ fn popup(b: usize, items: &[Menu], it: Hit) {
     }
     hide_bubble(b);
     bars()[b].menu_up = true;
-    track(menu);
+    follow_pointer(true);
     unsafe { WinPopupMenu(HWND_DESKTOP, bars()[b].hwnd, menu, p[0].x, p[0].y.max(0), 0, PU_HCONSTRAIN | PU_VCONSTRAIN | PU_KEYBOARD | PU_MOUSEBUTTON1 | PU_MOUSEBUTTON2) };
     roll(menu, wd(o).flags & F_BOTTOM != 0);
 }
@@ -1716,36 +1692,34 @@ fn context_menu(b: usize, x: i32, y: i32) {
         Some(Hit::Tray(i)) => Some(i),
         _ => None,
     };
+    // As IBM's: an object's menu on its button in the tray, else the
+    // WarpCenter's own, with its class's tray items; rs2 adds the way to
+    // take an object off the tray and the list of monitors.
+    let x = bars()[b].menu_on.and_then(|i| tray_objects(o).get(i).copied()).unwrap_or(0);
     let names: Vec<Vec<u8>> = (0..26).map(mode_name).collect();
-    let mut items: Vec<Menu> = Vec::new();
-    if bars()[b].menu_on.is_some() {
-        items.push(Menu::Item(CMD_OPEN as u16, b"~Open", true));
-        items.push(Menu::Item(CMD_REMOVE as u16, b"Remove from ~tray", true));
-        items.push(Menu::Sep);
-    }
-    if h == Some(Hit::Monitor) {
+    let mut extra: Vec<Menu> = Vec::new();
+    let mut kind = crate::menu::MENU_OBJECTPOPUP;
+    if x != 0 {
+        kind = crate::menu::MENU_LINKPOPUP;
+        extra.push(Menu::Item(CMD_REMOVE as u16, b"Remove ~from tray", true));
+    } else if h == Some(Hit::Monitor) {
         let mut mons = Vec::new();
         for m in 0..26 {
             if available(b, m) {
                 mons.push(Menu::Check((CMD_MON + m) as u16, &names[m as usize], m == wd(o).mode));
             }
         }
-        items.push(Menu::SubId(CMD_MONITOR as u16, b"~Monitor", mons));
-        items.push(Menu::Sep);
+        extra.push(Menu::SubId(CMD_MONITOR as u16, b"Mo~nitor", mons));
     }
-    items.push(Menu::Item(CMD_ADDTRAY as u16, b"~Add tray", trays(o).len() < MAX_TRAYS));
-    items.push(Menu::Item(CMD_RENAMETRAY as u16, b"~Rename tray...", true));
-    items.push(Menu::Item(CMD_DELETETRAY as u16, b"~Delete tray", trays(o).len() > 1));
-    items.push(Menu::Sep);
-    items.push(Menu::Item(CMD_SETTINGS as u16, b"~Properties", true));
-    items.push(Menu::Item(CMD_CLOSE as u16, b"~Close WarpCenter", true));
-    let menu = popup_menu(&items);
-    if menu != 0 {
-        hide_bubble(b);
-        bars()[b].menu_up = true;
-        let p = pointer_pos();
-        track(menu);
-        unsafe { WinPopupMenu(HWND_DESKTOP, bars()[b].hwnd, menu, p.x, p.y, 0, PU_HCONSTRAIN | PU_VCONSTRAIN | PU_KEYBOARD | PU_MOUSEBUTTON1 | PU_MOUSEBUTTON2) };
+    let x = if x != 0 { x } else { o };
+    hide_bubble(b);
+    bars()[b].menu_up = true;
+    follow_pointer(true);
+    let hwnd = bars()[b].hwnd;
+    if crate::menu::show_in(x, hwnd, 0, kind, &extra) != 0 {
+        bars()[b].menu_obj = x;
+    } else {
+        bars()[b].menu_up = false;
     }
 }
 
@@ -1898,24 +1872,28 @@ fn rename_tray(o: usize, n: usize) {
     }
 }
 
-fn command(b: usize, id: u32) {
-    let o = bars()[b].obj;
+/// The WarpCenter's menu ends with its trays' items and Close.
+extern "C" fn wc_modify_menu(o: usize, menu: u32, cnr: u32, pos: u32) -> u32 {
+    som::call_parent(wps::ccd("SmartCenter"), wps::cd("WPObject"), m::WPObject::wpModifyPopupMenu, &[o, menu as usize, cnr as usize, pos as usize]);
+    crate::menu::append(menu, &[
+        Menu::Item(CMD_RENAMETRAY as u16, b"~Rename tray", true),
+        Menu::Item(CMD_ADDTRAY as u16, b"~Add tray", trays(o).len() < MAX_TRAYS),
+        Menu::Item(CMD_DELETETRAY as u16, b"Delete ~tray", trays(o).len() > 1),
+        Menu::Item(CMD_CLOSE as u16, b"Clos~e", bars().iter().any(|b| b.obj == o)),
+    ]);
+    1
+}
+
+extern "C" fn wc_menu_selected(o: usize, frame: u32, id: u32) -> u32 {
+    if !object_command(o, id) {
+        return som::call_parent(wps::ccd("SmartCenter"), wps::cd("WPObject"), m::WPObject::wpMenuItemSelected, &[o, frame as usize, id as usize]) as u32;
+    }
+    1
+}
+
+/// The commands about the trays and the bar itself.
+fn object_command(o: usize, id: u32) -> bool {
     match id {
-        CMD_OPEN => {
-            if let Some(i) = bars()[b].menu_on {
-                if let Some(&x) = tray_objects(o).get(i) {
-                    obj::call(m::WPObject::wpViewObject, &[x, 0, OPEN_DEFAULT as usize, 0]);
-                }
-            }
-        }
-        CMD_REMOVE => {
-            if let Some(i) = bars()[b].menu_on {
-                remove_tray_object(o, i);
-            }
-        }
-        CMD_SETTINGS => {
-            obj::call(m::WPObject::wpViewObject, &[o, 0, OPEN_SETTINGS as usize, 0]);
-        }
         CMD_CLOSE => {
             close_bar(o);
             set_closed(true);
@@ -1924,6 +1902,24 @@ fn command(b: usize, id: u32) {
             let name = tray_name(trays(o).len());
             if let Some(n) = add_tray(o, &name) {
                 select_tray(o, n);
+            }
+        }
+        CMD_RENAMETRAY => rename_tray(o, current(o)),
+        CMD_DELETETRAY => delete_tray(o, current(o)),
+        _ => return false,
+    }
+    true
+}
+
+fn command(b: usize, id: u32) {
+    let o = bars()[b].obj;
+    if object_command(o, id) {
+        return;
+    }
+    match id {
+        CMD_REMOVE => {
+            if let Some(i) = bars()[b].menu_on {
+                remove_tray_object(o, i);
             }
         }
         CMD_TSTART => {
@@ -1940,8 +1936,6 @@ fn command(b: usize, id: u32) {
             bars()[b].mon.clock = clock_now(b);
             invalidate_item(b, Hit::Clock);
         }
-        CMD_RENAMETRAY => rename_tray(o, current(o)),
-        CMD_DELETETRAY => delete_tray(o, current(o)),
         id if (CMD_TRAY..CMD_TRAY + MAX_TRAYS as u32).contains(&id) => select_tray(o, (id - CMD_TRAY) as usize),
         id if (CMD_MON..CMD_MON + 26).contains(&id) => set_mode(b, id - CMD_MON),
         id if (CMD_LIST..CMD_SWITCH).contains(&id) => {
@@ -2030,11 +2024,18 @@ extern "C" fn wc_proc(h: u32, msg: u32, a: u32, b: u32) -> u32 {
         }
         WM_MENUEND => {
             bars()[w].menu_up = false;
+            follow_pointer(false);
             unsafe { WinDefWindowProc(h, msg, a, b) }
         }
         WM_COMMAND => {
             bars()[w].menu_up = false;
-            command(w, a & 0xffff);
+            let (id, x) = (a & 0xffff, core::mem::take(&mut bars()[w].menu_obj));
+            let own = id == CMD_REMOVE || (CMD_MON..CMD_MON + 26).contains(&id);
+            if x != 0 && !own {
+                obj::call(m::WPObject::wpMenuItemSelected, &[x, 0, id as usize]);
+            } else {
+                command(w, id);
+            }
             0
         }
         WM_TIMER if a == TID_TICK => {
@@ -2426,6 +2427,8 @@ methods! {
     __m_wc_uninit => wc_uninit, 1;
     __m_wc_open => wc_open, 4;
     __m_wc_add_pages => wc_add_pages, 2;
+    __m_wc_modify_menu => wc_modify_menu, 4;
+    __m_wc_menu_selected => wc_menu_selected, 3;
 }
 
 pub fn impl_warpcenter() -> Impl {
@@ -2439,6 +2442,8 @@ pub fn impl_warpcenter() -> Impl {
             ("wpUnInitData", __m_wc_uninit as usize),
             ("wpOpen", __m_wc_open as usize),
             ("wpAddSettingsPages", __m_wc_add_pages as usize),
+            ("wpModifyPopupMenu", __m_wc_modify_menu as usize),
+            ("wpMenuItemSelected", __m_wc_menu_selected as usize),
         ],
     }
 }

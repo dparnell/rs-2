@@ -27,6 +27,8 @@
 #include <olectl.h>
 #include <urlmon.h>
 #include <msxml2.h>
+#include <tom.h>
+#include <richole.h>
 #include <fdi.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -703,6 +705,11 @@ static LRESULT CALLBACK parent_proc(HWND h, UINT m, WPARAM w, LPARAM l)
             tips_created++;
         if (n->code == UDN_DELTAPOS && veto)
             return 1;
+        if (n->code == LVN_GETDISPINFOA) {
+            NMLVDISPINFOA *d = (NMLVDISPINFOA *)l;
+            if (d->item.iSubItem == 1 && (d->item.mask & LVIF_TEXT))
+                lstrcpynA(d->item.pszText, "asked", d->item.cchTextMax);
+        }
         if (n->code == TTN_GETDISPINFOA) {
             NMTTDISPINFOA *d = (NMTTDISPINFOA *)l;
             snprintf(d->szText, sizeof d->szText, "callback %u", (unsigned)n->idFrom);
@@ -1135,6 +1142,25 @@ static void controls(void)
         /* An icon view's items placed by LVM_SETITEMPOSITION(32), as the
            Outlook Bar lays out its shortcuts: the point is the icon's top
            left, and other items keep their places. */
+        {
+            LVCOLUMNA lc = {0};
+            LVITEMA li = {0};
+            char got[16] = "";
+            HWND lr = CreateWindowExA(0, WC_LISTVIEWA, "", WS_CHILD | LVS_REPORT, 10, 100, 100, 100, parent, (HMENU)9, wc.hInstance, NULL);
+            lc.mask = LVCF_WIDTH;
+            lc.cx = 50;
+            SendMessageA(lr, LVM_INSERTCOLUMNA, 0, (LPARAM)&lc);
+            SendMessageA(lr, LVM_INSERTCOLUMNA, 1, (LPARAM)&lc);
+            li.mask = LVIF_TEXT;
+            li.pszText = "item";
+            SendMessageA(lr, LVM_INSERTITEMA, 0, (LPARAM)&li);
+            li.iSubItem = 1;
+            li.pszText = got;
+            li.cchTextMax = sizeof got;
+            SendMessageA(lr, LVM_GETITEMTEXTA, 0, (LPARAM)&li);
+            check("a sub-item never set is asked for", strcmp(got, "asked") == 0);
+            DestroyWindow(lr);
+        }
         HWND lv = CreateWindowExA(0, WC_LISTVIEWA, "", WS_CHILD | WS_VISIBLE | LVS_ICON | LVS_NOSCROLL, 10, 100, 100, 400, parent, (HMENU)9, wc.hInstance, NULL);
         LVITEMA li;
         POINT p1 = {0, 0}, p2 = {0, 0}, at = {12, 150};
@@ -1223,6 +1249,9 @@ static void controls(void)
 
     /* Tooltips: tools with text and with a callback, a tracking tip. */
     check("DefWindowProc: WM_NOTIFYFORMAT NF_QUERY, NFR_ANSI", DefWindowProcA(parent, WM_NOTIFYFORMAT, (WPARAM)parent, NF_QUERY) == NFR_ANSI);
+    tt = CreateWindowExA(0, TOOLTIPS_CLASSA, NULL, WS_POPUP | WS_VISIBLE, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, parent, NULL, wc.hInstance, NULL);
+    check("a tooltip is not shown without a tip, WS_VISIBLE or not", tt && !IsWindowVisible(tt));
+    DestroyWindow(tt);
     tt = CreateWindowExA(WS_EX_TOPMOST, TOOLTIPS_CLASSA, NULL, WS_POPUP | TTS_ALWAYSTIP, 0, 0, 0, 0, parent, NULL, wc.hInstance, NULL);
     check("tooltip created", tt != NULL);
     memset(&ti, 0, sizeof ti);
@@ -1469,6 +1498,11 @@ static void controls(void)
     cbi.cchTextMax = sizeof buf;
     check("CBEM_GETITEM", SendMessageA(cbx, CBEM_GETITEMA, 0, (LPARAM)&cbi) && strcmp(buf, "Second") == 0 && cbi.iImage == 1 && cbi.iIndent == 2 && cbi.lParam == 222);
     SendMessageA(cbx, CB_SETCURSEL, 1, 0);
+    check("CB_GETITEMDATA is the lParam", SendMessageA(cbx, CB_GETITEMDATA, 0, 0) == 111 && SendMessageA(cbx, CB_GETITEMDATA, 1, 0) == 222 && SendMessageA(cbx, CB_GETITEMDATA, 2, 0) == CB_ERR);
+    SendMessageA(cbx, CB_SETITEMDATA, 0, 333);
+    cbi.mask = CBEIF_LPARAM;
+    cbi.iItem = 0;
+    check("CB_SETITEMDATA sets it", SendMessageA(cbx, CBEM_GETITEMA, 0, (LPARAM)&cbi) && cbi.lParam == 333);
     check("CB_GETCURSEL through", SendMessageA(cbx, CB_GETCURSEL, 0, 0) == 1);
     check("CBEM_DELETEITEM", SendMessageA(cbx, CBEM_DELETEITEM, 0, 0) == 1 && SendMessageA(cbx, CB_GETCOUNT, 0, 0) == 1);
     DestroyWindow(cbx);
@@ -2475,6 +2509,162 @@ static LONG re_stream_out(HWND re, WPARAM how)
     return es.dwError ? -1 : r.n;
 }
 
+/* The Text Object Model of a RichEdit20W. */
+static int range_is(ITextRange *r, const WCHAR *want, long a, long b)
+{
+    BSTR t = 0;
+    long x = -1, y = -1;
+    int ok;
+    ITextRange_GetText(r, &t);
+    ITextRange_GetStart(r, &x);
+    ITextRange_GetEnd(r, &y);
+    ok = !wcscmp(t ? t : L"", want) && x == a && y == b;
+    if (!ok) {
+        char m[200];
+        snprintf(m, sizeof m, "  \"%ls\" %ld-%ld", t ? t : L"", x, y);
+        say(m);
+    }
+    SysFreeString(t);
+    return ok;
+}
+
+static void text_objects(HWND h)
+{
+    static const IID docid = { 0x8cc497c0, 0xa1df, 0x11ce, { 0x80, 0x98, 0, 0xaa, 0, 0x47, 0xbe, 0x5d } };
+    IRichEditOle *ole = 0;
+    ITextDocument *d = 0;
+    ITextRange *r = 0, *q = 0;
+    ITextSelection *sel = 0;
+    ITextFont *f = 0, *g = 0;
+    ITextPara *p = 0;
+    IUnknown *u = 0, *v = 0;
+    BSTR b;
+    WCHAR w[128];
+    VARIANT var;
+    CHARRANGE cr;
+    CHARFORMAT2W cf;
+    float fl = 0;
+    long n = 0;
+    int k;
+
+    SetWindowTextW(h, L"One two. Three\rfour five\rsix");
+    check("EM_GETOLEINTERFACE", SendMessageW(h, EM_GETOLEINTERFACE, 0, (LPARAM)&ole) && ole);
+    if (!ole)
+        return;
+    check("IRichEditOle: no objects", ole->lpVtbl->GetObjectCount(ole) == 0);
+    check("ITextDocument", ole->lpVtbl->QueryInterface(ole, &docid, (void **)&d) == S_OK && d);
+    if (!d)
+        return;
+    ITextDocument_QueryInterface(d, &IID_IUnknown, (void **)&u);
+    ole->lpVtbl->QueryInterface(ole, &IID_IUnknown, (void **)&v);
+    check("one object", u && u == v);
+    IUnknown_Release(u);
+    IUnknown_Release(v);
+    ole->lpVtbl->Release(ole);
+
+    check("Range of it all, the last mark too", ITextDocument_Range(d, 0, tomForward, &r) == S_OK && range_is(r, L"One two. Three\rfour five\rsix\r", 0, 29));
+    ITextRange_GetStoryLength(r, &n);
+    check("GetStoryLength", n == 29);
+    ITextRange_SetRange(r, 4, 7);
+    check("SetRange", range_is(r, L"two", 4, 7));
+    ITextDocument_Range(d, 9, 14, &q);
+    b = SysAllocString(L"2 and 3");
+    check("SetText", ITextRange_SetText(r, b) == S_OK && range_is(r, L"2 and 3", 4, 11));
+    SysFreeString(b);
+    check("a range after it follows", range_is(q, L"Three", 13, 18));
+    ITextDocument_Undo(d, 1, &n);
+    check("Undo", n == 1 && range_is(q, L"Three", 9, 14));
+
+    /* Units. */
+    ITextRange_SetRange(r, 5, 5);
+    check("Expand(tomWord)", ITextRange_Expand(r, tomWord, &n) == S_OK && n == 3 && range_is(r, L"two", 4, 7));
+    ITextRange_SetRange(r, 17, 17);
+    check("Expand(tomParagraph)", ITextRange_Expand(r, tomParagraph, &n) == S_OK && range_is(r, L"four five\r", 15, 25));
+    check("GetIndex(tomParagraph)", ITextRange_GetIndex(r, tomParagraph, &n) == S_OK && n == 2);
+    check("SetIndex(tomParagraph)", ITextRange_SetIndex(r, tomParagraph, 3, 1) == S_OK && range_is(r, L"six\r", 25, 29));
+    ITextRange_SetRange(r, 0, 0);
+    check("Move(tomWord)", ITextRange_Move(r, tomWord, 1, &n) == S_OK && n == 1 && range_is(r, L"", 4, 4));
+    check("MoveEnd(tomCharacter)", ITextRange_MoveEnd(r, tomCharacter, 3, &n) == S_OK && n == 3 && range_is(r, L"two", 4, 7));
+    check("EndOf(tomStory)", ITextRange_EndOf(r, tomStory, tomExtend, &n) == S_OK && n == 22 && range_is(r, L"two. Three\rfour five\rsix\r", 4, 29));
+    ITextRange_SetRange(r, 0, 0);
+    VariantInit(&var);
+    V_VT(&var) = VT_BSTR;
+    V_BSTR(&var) = SysAllocString(L".!");
+    check("MoveEndUntil", ITextRange_MoveEndUntil(r, &var, tomForward, &n) == S_OK && range_is(r, L"One two.", 0, n) && n == 8);
+    VariantClear(&var);
+    b = SysAllocString(L"FIVE");
+    ITextRange_SetRange(r, 0, 0);
+    check("FindText with the case", ITextRange_FindText(r, b, tomForward, tomMatchCase, &n) == S_FALSE && n == 0);
+    check("FindText", ITextRange_FindText(r, b, tomForward, 0, &n) == S_OK && n == 4 && range_is(r, L"five", 20, 24));
+    check("FindText finds no other", ITextRange_FindText(r, b, tomForward, 0, &n) == S_FALSE);
+    SysFreeString(b);
+    check("ChangeCase", ITextRange_ChangeCase(r, tomUpperCase) == S_OK && range_is(r, L"FIVE", 20, 24));
+    check("InRange", ITextRange_InRange(q, r, &n) == S_FALSE && ITextRange_InRange(q, q, &n) == S_OK && n == tomTrue);
+
+    /* Formats: without moving the selection. */
+    cr.cpMin = 1;
+    cr.cpMax = 2;
+    SendMessageW(h, EM_EXSETSEL, 0, (LPARAM)&cr);
+    check("GetFont", ITextRange_GetFont(r, &f) == S_OK && f);
+    ITextFont_SetBold(f, tomTrue);
+    ITextFont_SetForeColor(f, RGB(255, 0, 0));
+    ITextFont_SetSize(f, 20);
+    check("SetBold, SetForeColor, SetSize", ITextFont_GetBold(f, &n) == S_OK && n == tomTrue && ITextFont_GetForeColor(f, &n) == S_OK && n == 255
+        && ITextFont_GetSize(f, &fl) == S_OK && fl == 20);
+    ITextRange_SetRange(r, 0, 3);
+    check("a font follows its range", ITextFont_GetBold(f, &n) == S_OK && n == tomFalse);
+    ITextRange_SetRange(r, 20, 24);
+    check("and back", ITextFont_GetBold(f, &n) == S_OK && n == tomTrue);
+    check("GetDuplicate (a font)", ITextFont_GetDuplicate(f, &g) == S_OK && ITextFont_IsEqual(f, g, &n) == S_OK);
+    ITextFont_SetItalic(g, tomTrue);
+    check("a copy changes no text", ITextFont_GetItalic(f, &n) == S_OK && n == tomFalse);
+    check("SetFont", ITextRange_SetFont(q, g) == S_OK);
+    ITextFont_Release(g);
+    ITextFont_Release(f);
+    SendMessageW(h, EM_EXGETSEL, 0, (LPARAM)&cr);
+    check("the selection stays", cr.cpMin == 1 && cr.cpMax == 2);
+    cr.cpMin = 9;
+    cr.cpMax = 14;
+    SendMessageW(h, EM_EXSETSEL, 0, (LPARAM)&cr);
+    memset(&cf, 0, sizeof cf);
+    cf.cbSize = sizeof cf;
+    SendMessageW(h, EM_GETCHARFORMAT, SCF_SELECTION, (LPARAM)&cf);
+    check("EM_GETCHARFORMAT agrees", (cf.dwEffects & (CFE_BOLD | CFE_ITALIC)) == (CFE_BOLD | CFE_ITALIC) && cf.yHeight == 400 && cf.crTextColor == 255);
+    ITextRange_SetRange(r, 0, 20);
+    ITextRange_GetFont(r, &f);
+    check("mixed: tomUndefined", ITextFont_GetBold(f, &n) == S_OK && n == tomUndefined);
+    ITextFont_Release(f);
+    ITextRange_SetRange(r, 16, 16);
+    check("GetPara", ITextRange_GetPara(r, &p) == S_OK && ITextPara_SetAlignment(p, tomAlignCenter) == S_OK && ITextPara_GetAlignment(p, &n) == S_OK && n == tomAlignCenter);
+    ITextPara_Release(p);
+
+    /* The selection, and many edits undone as one. */
+    check("GetSelection", ITextDocument_GetSelection(d, &sel) == S_OK && range_is((ITextRange *)sel, L"Three", 9, 14));
+    b = SysAllocString(L"3");
+    ITextDocument_BeginEditCollection(d);
+    ITextSelection_TypeText(sel, b);
+    ITextSelection_TypeText(sel, b);
+    ITextDocument_EndEditCollection(d);
+    SysFreeString(b);
+    GetWindowTextW(h, w, 128);
+    check("TypeText", !wcsncmp(w, L"One two. 33\r\nfour FIVE", 22));
+    ITextDocument_Undo(d, 1, NULL);
+    GetWindowTextW(h, w, 128);
+    check("BeginEditCollection: one Undo", !wcsncmp(w, L"One two. Three\r\nfour", 20));
+    check("EndKey", ITextSelection_HomeKey(sel, tomStory, 0, &n) == S_OK && ITextSelection_EndKey(sel, tomLine, 0, &n) == S_OK && n == 14);
+    check("MoveDown", ITextSelection_MoveDown(sel, tomLine, 1, tomExtend, &n) == S_OK && n == 1);
+    k = ITextDocument_Freeze(d, &n) == S_OK && n == 1;
+    check("Freeze, Unfreeze", k && ITextDocument_Unfreeze(d, &n) == S_OK && n == 0);
+
+    /* Objects outlive the window. */
+    DestroyWindow(h);
+    check("a range whose control is gone", ITextRange_GetStart(r, &n) == CO_E_RELEASED);
+    ITextSelection_Release(sel);
+    ITextRange_Release(q);
+    ITextRange_Release(r);
+    check("the last reference", ITextDocument_Release(d) == 0);
+}
+
 static void richedit(void)
 {
     WNDCLASSA wc = { 0 };
@@ -2713,6 +2903,8 @@ static void richedit(void)
     check("RichEdit20W keeps Unicode", !wcscmp(wbuf, L"\x3b1\x3b2\x3b3 = abc"));
     n = re_stream_out(re2, SF_RTF);
     check("RTF out: \\u for Greek", strstr(re_rtf, "\\u945?") != NULL);
+
+    text_objects(re2);
 
     /* EM_FORMATRANGE on a memory DC: measures, then draws, page by page. */
     SetWindowTextA(re, "Page one text that goes on for a while.\r\nAnd a second paragraph.");

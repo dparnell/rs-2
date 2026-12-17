@@ -2004,7 +2004,23 @@ pub fn show_window_(h: u16, cmd: u32, notify: bool, quiet: u32) -> bool {
     let changes = notify && (cmd == 0 && was || cmd != 0 && !was || resize);
     if changes {
         let r = window_rect(h);
-        let _ = pos_changing(h, 0, r[0], r[1], r[2] - r[0], r[3] - r[1], wfl | 3);
+        let said = pos_changing(h, 0, r[0], r[1], r[2] - r[0], r[3] - r[1], wfl | 3);
+        // It may take the showing out (a tooltip without a tip).
+        if cmd != 0 && !was && said.is_some_and(|s| s.4 & 0x40 == 0) {
+            if let Some(w) = wnd(h) {
+                w.style &= !WS_VISIBLE;
+            }
+            return was;
+        }
+    }
+    // A modal dialog hidden before its owner is enabled again (FrontPage):
+    // PM passes the activation to enabled windows only, so to another
+    // program or to none. It goes to the owner.
+    if cmd == 0 && !child && unsafe { WinQueryActiveWindow(HWND_DESKTOP) } == f {
+        let owner = wnd(h).map_or(0, |w| w.parent);
+        if let Some(o) = wnd(owner).filter(|o| o.style & (WS_CHILD | WS_VISIBLE | WS_DISABLED) == WS_VISIBLE | WS_DISABLED) {
+            unsafe { WinSetActiveWindow(HWND_DESKTOP, o.frame) };
+        }
     }
     unsafe { WinSetWindowPos(f, HWND_TOP, 0, 0, 0, 0, fl | quiet) };
     if cmd != 0 && wnd(h).is_some_and(|w| w.need_size) {
@@ -2169,7 +2185,8 @@ pub fn destroy_window(h: u16) -> bool {
     for o in owned_popups(h) {
         destroy_window(o);
     }
-    if wnd(h).is_none() {
+    // (Gone, or called again for it while it goes.)
+    if wnd(h).is_none_or(|w| w.destroying) {
         return true;
     }
     if crate::hook::has(crate::hook::WH_CBT) && wnd(h).is_some_and(|w| w.created) {
@@ -2186,15 +2203,43 @@ pub fn destroy_window(h: u16) -> bool {
     }
     send(h, W_DESTROY, 0, 0);
     unsafe { WinDestroyWindow(f) };
-    if wnd(h).is_some() {
-        send(h, W_NCDESTROY, 0, 0);
-    }
-    forget(h);
+    nc_destroy(h);
     // (PM does not tell a destroyed window that another is active.)
     if top {
         activate_app(false);
     }
     true
+}
+
+/// Is a window above `h` being destroyed by this thread's DestroyWindow?
+fn going_with_parent(h: u16) -> bool {
+    let me = crate::tid();
+    let mut h = h;
+    for _ in 0..64 {
+        match wnd(h) {
+            Some(w) if w.style & WS_CHILD != 0 && w.parent != 0 => h = w.parent,
+            _ => return false,
+        }
+        if wnd(h).is_some_and(|w| w.destroying && w.tid == me) {
+            return true;
+        }
+    }
+    false
+}
+
+/// WM_NCDESTROY, to the children that got WM_DESTROY with the window and
+/// then to it: all of them still find each other until then (MFC's views
+/// ask for their frame in WM_DESTROY).
+fn nc_destroy(h: u16) {
+    for c in children(h) {
+        if wnd(c).is_some_and(|w| w.destroying) {
+            nc_destroy(c);
+        }
+    }
+    if wnd(h).is_some() {
+        send(h, W_NCDESTROY, 0, 0);
+    }
+    forget(h);
 }
 
 /// Remove a window from the table (its data is freed later).
@@ -2623,8 +2668,9 @@ pub fn get_dc(h: u16) -> u16 {
 /// SetCursor: the previous cursor.
 pub fn set_cursor(c: u32) -> u32 {
     let prev = core::mem::replace(CURSOR.get(), c);
-    if crate::icon::get(c).is_some() {
-        let p = crate::icon::pm_pointer(c);
+    let own = crate::icon::drawn_cursor(c);
+    if crate::icon::get(own).is_some() {
+        let p = crate::icon::pm_pointer(own);
         if p != 0 {
             unsafe { WinSetPointer(HWND_DESKTOP, p) };
             return prev;
@@ -2642,7 +2688,7 @@ pub fn cursor() -> u32 {
     *CURSOR.get()
 }
 
-static CURSOR: Global<u32> = Global::new(32512);
+static CURSOR: Global<u32> = Global::new(crate::icon::cursor_handle(32512));
 
 // ---- Timers ----
 
@@ -3193,7 +3239,10 @@ pub fn get_message(h: u16, lo: u32, hi: u32, peek: Option<u32>) -> Option<Msg> {
         }
         if matches!(msg, W_LBUTTONDOWN | W_RBUTTONDOWN | W_MBUTTONDOWN) && peek.is_none_or(|fl| fl & 1 != 0) {
             // WM_MOUSEACTIVATE (the top-level window, HTCLIENT and the
-            // message) when the click is in a window not active: a window
+            // message) when the click is in any window but the active one,
+            // so in a child of the active one too (MFC makes the view
+            // clicked its frame's active view then, which commands go to:
+            // FrontPage's folder list). Of an inactive one, a window
             // that answers MA_NOACTIVATE(ANDEAT) is not activated
             // (Delphi's menus), "and eat" drops the click.
             let top = top_level(hwnd);
@@ -3213,6 +3262,8 @@ pub fn get_message(h: u16, lo: u32, hi: u32, peek: Option<u32>) -> Option<Msg> {
                 if r == 2 || r == 4 {
                     continue;
                 }
+            } else if top == active && hwnd != top && top != 0 && matches!(send(hwnd, W_MOUSEACTIVATE, top as u32, (msg as u32) << 16 | 1), 2 | 4) {
+                continue;
             }
             parent_notify_click(hwnd, msg, lp);
         }
@@ -3446,7 +3497,14 @@ extern "C" fn pm_wndproc(pmh: u32, msg: u32, mp1: u32, mp2: u32) -> u32 {
         // A child window of one being destroyed (DestroyWindow tells the
         // window itself).
         WM_DESTROY => {
-            if !wnd(h).is_some_and(|w| w.destroying) {
+            if wnd(h).is_some_and(|w| w.destroying) {
+            } else if going_with_parent(h) {
+                // (WM_NCDESTROY comes from there, children first.)
+                if let Some(w) = wnd(h) {
+                    w.destroying = true;
+                }
+                send_inflight(h, W_DESTROY, 0, 0, q);
+            } else {
                 send_inflight(h, W_DESTROY, 0, 0, q);
                 send(h, W_NCDESTROY, 0, 0);
                 forget(h);
@@ -3540,7 +3598,7 @@ pub fn def_window_proc(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
         }
         W_SETCURSOR => {
             if lp & 0xffff == 1 {
-                let cur = wnd(h).and_then(|w| u().classes.get(w.class)).map_or(32512, |c| c.cursor);
+                let cur = wnd(h).and_then(|w| u().classes.get(w.class)).map_or(crate::icon::cursor_handle(32512), |c| c.cursor);
                 if cur != 0 {
                     set_cursor(cur);
                     return 1;

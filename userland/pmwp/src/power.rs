@@ -482,7 +482,6 @@ fn add_item(menu: u32, id: u32, t: &[u8]) {
 
 extern "C" fn power_modify_menu(o: usize, menu: u32, cnr: u32, pos: u32) -> u32 {
     som::call_parent(wps::ccd("WPPower"), wps::cd("WPObject"), m::WPObject::wpModifyPopupMenu, &[o, menu as usize, cnr as usize, pos as usize]);
-    add_item(menu, IDM_STATUS, b"~Status");
     if pd(o).os2_pm != 0 {
         add_item(menu, IDM_SUSPEND, b"S~uspend");
         add_item(menu, IDM_POWEROFF, b"~Power off");
@@ -492,7 +491,8 @@ extern "C" fn power_modify_menu(o: usize, menu: u32, cnr: u32, pos: u32) -> u32 
 
 extern "C" fn power_menu_selected(o: usize, frame: u32, id: u32) -> u32 {
     match id {
-        IDM_STATUS => {
+        // Open as, Full status (menu.rs).
+        IDM_STATUS | crate::menu::MENUID_FULLSTATUS => {
             open_status(o);
         }
         IDM_POWEROFF => {

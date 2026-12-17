@@ -7,7 +7,8 @@
 //!   and drawing, for the screen and for EM_FORMATRANGE's printer DC;
 //! - rtf.rs: the RTF reader and writer (EM_STREAMIN, EM_STREAMOUT);
 //! - edit.rs: the window procedure, its messages, keys, mouse, the
-//!   clipboard and undo.
+//!   clipboard and undo;
+//! - tom.rs: IRichEditOle and the Text Object Model.
 //!
 //! The classes: RICHEDIT (RichEdit 1.0, ANSI: a paragraph break is
 //! CR LF, two character positions, as Delphi's TRichEdit expects),

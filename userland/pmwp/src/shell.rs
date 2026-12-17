@@ -177,6 +177,9 @@ pub extern "C" fn ShlStartWorkplace(hab: u32, _hmq: u32) -> u32 {
     if ipc::shell_running() {
         return 0;
     }
+    // The shell says itself what is wrong with a drive: a hard-error
+    // pop-up would cover the whole desktop (an empty CD drive opened).
+    unsafe { os2::DosError(0) };
     if !wps::start() {
         return 0;
     }

@@ -41,11 +41,14 @@ pub fn hidden_columns(f: u32) -> u32 {
     (f >> 8) & 0xff
 }
 
+/// What is dragged goes onto the rows and between them.
+const CA_MIXEDTARGETEMPH: u32 = 0x0020_0000;
+
 /// The container's window attributes for a view of a folder.
 pub fn attr(folder: usize, view: u32, desktop: bool) -> u32 {
     let f = crate::fs::view_flags(folder);
     match view {
-        OPEN_DETAILS => CV_DETAIL | CV_MINI | CA_DETAILSVIEWTITLES,
+        OPEN_DETAILS => CV_DETAIL | CV_MINI | CA_DETAILSVIEWTITLES | CA_MIXEDTARGETEMPH,
         OPEN_TREE => {
             let icons = match tree_icons(f) {
                 1 => CV_ICON,

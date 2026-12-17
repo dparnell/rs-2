@@ -112,6 +112,16 @@ const BS_USERBUTTON: u32 = 8;
 const BS_AUTORADIOBUTTON: u32 = 9;
 const BS_OWNERDRAW: u32 = 0xb;
 const BS_LEFTTEXT: u32 = 0x20;
+// Win32's:
+const BS_ICON: u32 = 0x40;
+const BS_BITMAP: u32 = 0x80;
+const BS_LEFT: u32 = 0x100;
+const BS_RIGHT: u32 = 0x200;
+const BS_TOP: u32 = 0x400;
+const BS_BOTTOM: u32 = 0x800;
+const BS_PUSHLIKE: u32 = 0x1000;
+const BS_MULTILINE: u32 = 0x2000;
+const BS_NOTIFY: u32 = 0x4000;
 
 const BM_GETCHECK: u16 = 0x00f0;
 const BM_SETCHECK: u16 = 0x00f0 + 1;
@@ -129,6 +139,8 @@ struct Button {
     focus: bool,
     captured: bool,
     font: u16,
+    /// BM_SETIMAGE's bitmap or icon (shown with BS_BITMAP, BS_ICON).
+    image: u32,
 }
 
 fn btn(h: u16) -> Option<&'static mut Button> {
@@ -294,6 +306,9 @@ pub fn button(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
                 b.focus = true;
             }
             invalidate(h, None);
+            if style(h) & BS_NOTIFY != 0 {
+                notify(h, 6); // BN_SETFOCUS
+            }
             let parent = wnd(h).map_or(0, |w| w.parent);
             if is_dialog(parent) {
                 check_default(parent, h);
@@ -312,6 +327,9 @@ pub fn button(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
                 }
             }
             invalidate(h, None);
+            if style(h) & BS_NOTIFY != 0 {
+                notify(h, 7); // BN_KILLFOCUS
+            }
             let parent = wnd(h).map_or(0, |w| w.parent);
             if is_dialog(parent) && wp != 0 {
                 check_default(parent, wp as u16);
@@ -406,17 +424,87 @@ pub fn button(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
             click(h);
             0
         }
+        // The kind only, as Windows (the dialog manager makes a picture
+        // button the default one).
         BM_SETSTYLE => {
             if let Some(w) = wnd(h) {
-                w.style = (w.style & !0xffff) | wp & 0xffff;
+                w.style = (w.style & !0x0f) | wp & 0x0f;
             }
             if lp & 0xffff != 0 {
                 invalidate(h, None);
             }
             0
         }
+        // BM_GETIMAGE, BM_SETIMAGE (type, image)
+        0x00f6 => btn(h).map_or(0, |b| b.image),
+        0x00f7 => {
+            let old = btn(h).map_or(0, |b| core::mem::replace(&mut b.image, lp));
+            invalidate(h, None);
+            old
+        }
         _ => def_window_proc(h, m, wp, lp),
     }
+}
+
+/// A BS_BITMAP or BS_ICON button's picture: its size, if it has one.
+fn image_size(st: u32, image: u32) -> Option<(i32, i32)> {
+    if image == 0 {
+        None
+    } else if st & BS_BITMAP != 0 {
+        crate::bitmap::bitmap_of(image as u16).map(|b| (b.1, b.2))
+    } else if st & BS_ICON != 0 {
+        Some(crate::icon::get(image).map_or((32, 32), |i| (i.w, i.h)))
+    } else {
+        None
+    }
+}
+
+/// A push button's face: picture or text, placed by BS_LEFT, BS_RIGHT,
+/// BS_TOP and BS_BOTTOM, else in the middle; what it covers.
+fn push_face(hdc: u16, st: u32, image: u32, text: &[u8], size: (i32, i32), off: i32) -> [i32; 4] {
+    let (cx, cy) = size;
+    let place = |w: i32, hh: i32| {
+        let x = match st & (BS_LEFT | BS_RIGHT) {
+            BS_LEFT => 4,
+            BS_RIGHT => cx - w - 4,
+            _ => (cx - w) / 2,
+        };
+        let y = match st & (BS_TOP | BS_BOTTOM) {
+            BS_TOP => 3,
+            BS_BOTTOM => cy - hh - 3,
+            _ => (cy - hh) / 2,
+        };
+        (x + off, y + off)
+    };
+    if let Some((w, hh)) = image_size(st, image) {
+        let (x, y) = place(w, hh);
+        gdi::clip(hdc, [2, 2, cx - 2, cy - 2]);
+        // DST_BITMAP or DST_ICON, DSS_DISABLED
+        let fl = if st & BS_BITMAP != 0 { 4 } else { 3 } | if st & WS_DISABLED != 0 { 0x20 } else { 0 };
+        crate::user32::draw_state(hdc as u32, 0, image, 0, x, y, w, hh, fl, false);
+        gdi::unclip(hdc);
+        return [x, y, x + w, y + hh];
+    }
+    if st & (BS_BITMAP | BS_ICON) != 0 {
+        return [4, 4, cx - 4, cy - 4];
+    }
+    if st & BS_MULTILINE != 0 {
+        let fmt = gdi::DT_WORDBREAK
+            | match st & (BS_LEFT | BS_RIGHT) {
+                BS_LEFT => 0,
+                BS_RIGHT => gdi::DT_RIGHT,
+                _ => gdi::DT_CENTER,
+            };
+        let (hh, _) = gdi::draw_text_bytes(hdc, text, [4, 0, cx - 4, cy], fmt | gdi::DT_CALCRECT);
+        let (_, y) = place(0, hh);
+        let r = [4 + off, y, cx - 4 + off, y + hh];
+        gdi::draw_text_bytes(hdc, text, r, fmt);
+        return r;
+    }
+    let (tw, lh) = (label_width(hdc, text), gdi::line_height(hdc));
+    let (x, y) = place(tw, lh);
+    label(hdc, x, y, text, true);
+    [x, y, x + tw, y + lh]
 }
 
 fn inside(h: u16, lp: u32) -> bool {
@@ -433,7 +521,7 @@ fn paint_button(h: u16, hdc: u16) {
     let k = kind(h);
     let st = style(h);
     let (cx, cy) = client_size(h);
-    let Some((check, pushed, focus, font)) = btn(h).map(|b| (b.check, b.pushed, b.focus, b.font)) else { return };
+    let Some((check, pushed, focus, font, image)) = btn(h).map(|b| (b.check, b.pushed, b.focus, b.font, b.image)) else { return };
     gdi::select_font(hdc, font);
     let enabled = st & WS_DISABLED == 0;
     let text = window_text(h);
@@ -443,7 +531,11 @@ fn paint_button(h: u16, hdc: u16) {
         return;
     }
     let lh = gdi::line_height(hdc);
-    if is_push(k) {
+    // A check box or radio button that looks like a push button, down
+    // while it is checked.
+    let like = !is_push(k) && k != BS_GROUPBOX && st & BS_PUSHLIKE != 0;
+    let pushed = pushed || like && check != 0;
+    if is_push(k) || like {
         // Windows 3.1: a black outline with its corners cut, a thicker
         // one for the default button, a raised face (sunken when
         // pushed).
@@ -474,14 +566,11 @@ fn paint_button(h: u16, hdc: u16) {
             gdi::fill(hdc, [inner[0], inner[3] - 2, inner[2], inner[3]], shadow);
             gdi::fill(hdc, [inner[2] - 2, inner[1], inner[2], inner[3]], shadow);
         }
-        let tw = label_width(hdc, &text);
-        let off = pushed as i32;
-        let (tx, ty) = ((cx - tw) / 2 + off, (cy - lh) / 2 + off);
         gdi::set_bk_mode(hdc, gdi::TRANSPARENT);
         gdi::set_text_color(hdc, gdi::sys_color(if enabled { gdi::COLOR_BTNTEXT } else { gdi::COLOR_GRAYTEXT }));
-        label(hdc, tx, ty, &text, true);
+        let t = push_face(hdc, st, image, &text, (cx, cy), pushed as i32);
         if focus {
-            gdi::focus_rect(hdc, [tx - 2, ty - 1, tx + tw + 2, ty + lh + 1].map(|v| v.max(0)));
+            gdi::focus_rect(hdc, [t[0] - 2, t[1] - 1, t[2] + 2, t[3] + 1].map(|v| v.max(0)));
         }
         return;
     }

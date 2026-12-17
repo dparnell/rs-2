@@ -369,6 +369,8 @@ extern "C" fn wpSetProgDetails(obj: usize, det: *const u32) -> u32 {
 #[repr(C)]
 pub struct ShadowData {
     pub link: u32,
+    /// It has a title of its own (wpSetShadowTitle), not its object's.
+    pub own_title: u32,
 }
 
 fn sd<'a>(obj: usize) -> &'a mut ShadowData {
@@ -409,6 +411,9 @@ extern "C" fn shadow_setup(obj: usize, setup: *const u8) -> u32 {
 extern "C" fn shadow_save_state(obj: usize) -> u32 {
     som::call_parent(wps::ccd("WPShadow"), wps::cd("WPObject"), m::WPObject::wpSaveState, &[obj]);
     obj::wpSaveLong(obj, b"WPShadow\0".as_ptr(), 1, sd(obj).link);
+    if sd(obj).own_title != 0 {
+        obj::wpSaveLong(obj, b"WPShadow\0".as_ptr(), 2, 1);
+    }
     1
 }
 
@@ -417,12 +422,33 @@ extern "C" fn shadow_restore_state(obj: usize, r: u32) -> u32 {
     if let Some(v) = restored_long(obj, b"WPShadow", 1) {
         sd(obj).link = v;
     }
+    if let Some(v) = restored_long(obj, b"WPShadow", 2) {
+        sd(obj).own_title = v;
+    }
     1
+}
+
+/// Renaming a shadow renames its object, unless it has a title of its own
+/// (PMWP's shd_wpSetTitle).
+extern "C" fn shadow_set_title(obj: usize, title: *const u8) -> u32 {
+    let l = linked(obj);
+    if l != 0 && sd(obj).own_title == 0 && !obj::restoring(obj) {
+        let r = obj::call(m::WPObject::wpSetTitle, &[l, title as usize]) as u32;
+        obj::call(m::WPObject::wpSaveDeferred, &[l]);
+        return r;
+    }
+    som::call_parent(wps::ccd("WPShadow"), wps::cd("WPObject"), m::WPObject::wpSetTitle, &[obj, title as usize]) as u32
+}
+
+/// wpSetShadowTitle(pszTitle): a title of the shadow's own.
+extern "C" fn shadow_set_own_title(obj: usize, title: *const u8) -> u32 {
+    sd(obj).own_title = 1;
+    obj::call(m::WPObject::wpSetTitle, &[obj, title as usize]) as u32
 }
 
 /// A shadow shows its object's title and icon, and opens it.
 extern "C" fn shadow_title(obj: usize) -> *const u8 {
-    let l = linked(obj);
+    let l = if sd(obj).own_title != 0 { 0 } else { linked(obj) };
     if l != 0 {
         return obj::call(m::WPObject::wpQueryTitle, &[l]) as *const u8;
     }
@@ -511,11 +537,28 @@ extern "C" fn disk_restore_state(obj: usize, r: u32) -> u32 {
     1
 }
 
+/// Is there no disk in the drive (ERROR_NOT_READY)?
+fn not_ready(drive: u32) -> bool {
+    let mut a = [0u8; 18];
+    (unsafe { os2::DosQueryFSInfo(drive, 1, a.as_mut_ptr(), 18) }) == 21
+}
+
 /// A drive's settings are its own; its other views are its root
 /// folder's (icon, tree or details view).
 extern "C" fn disk_open(obj: usize, cnr: u32, view: u32, param: u32) -> u32 {
     if view == obj::OPEN_SETTINGS {
         return som::call_parent(wps::ccd("WPDisk"), wps::cd("WPObject"), m::WPObject::wpOpen, &[obj, cnr as usize, view as usize, param as usize]) as u32;
+    }
+    // An empty drive: say so, rather than open an empty window.
+    const MB_RETRYCANCEL: u32 = 0x0002;
+    const MB_ERROR: u32 = 0x0040;
+    const MBID_RETRY: u32 = 4;
+    let drive = dd(obj).drive;
+    while drive != 0 && drive <= 26 && not_ready(drive) {
+        let t = alloc::format!("The disk drive {}: is not ready. Put a disk in the drive, or choose Cancel.", (b'@' + drive as u8) as char);
+        if crate::pm::message(0, t.as_bytes(), &obj::title(obj), MB_RETRYCANCEL | MB_ERROR) != MBID_RETRY {
+            return 0;
+        }
     }
     let root = root_of(obj);
     if root == 0 {
@@ -524,10 +567,15 @@ extern "C" fn disk_open(obj: usize, cnr: u32, view: u32, param: u32) -> u32 {
     obj::call(m::WPObject::wpViewObject, &[root, cnr as usize, view as usize, param as usize]) as u32
 }
 
-// A drive's Check disk... and Format disk... items (IBM's ids), which
-// start rs2's PMCHKDSK and PMFORMAT for the drive, as IBM's shell does.
+// A drive's own items: Check disk..., Format disk... (IBM's ids), which
+// start rs2's PMCHKDSK and PMFORMAT for the drive as IBM's shell does,
+// Copy disk... for diskettes, and Lock disk (or Unlock disk) and Eject
+// disk for CD drives. The root folder's windows have them too.
 const WPMENUID_FORMAT: u32 = 124;
 const WPMENUID_CHKDSK: u32 = 128;
+const MENUID_COPYDISK: u32 = 0x6439;
+const MENUID_LOCKDISK: u32 = 0x643a;
+const MENUID_EJECTDISK: u32 = 0x643b;
 
 #[repr(C)]
 struct DiskMenuItem {
@@ -539,30 +587,131 @@ struct DiskMenuItem {
     item: u32,
 }
 
+/// A text item at the end of a menu (`t` ends in a NUL).
+pub fn add_menu_item(menu: u32, id: u32, t: &[u8]) {
+    let mi = DiskMenuItem { pos: -1, style: 0x0001, attr: 0, id: id as u16, sub: 0, item: 0 };
+    crate::pm::send(menu, 0x0180, &mi as *const DiskMenuItem as u32, t.as_ptr() as u32);
+}
+
+/// Start a program of the boot drive's \OS2.
+pub fn start_os2(prog: &[u8], params: &[u8], title: &[u8], kind: u32) {
+    let boot = crate::install::boot_drive();
+    let exe = [&[boot][..], b":\\OS2\\", prog].concat();
+    launch::start(&exe, params, &[boot, b':', b'\\'], title, kind);
+}
+
+/// The drives (bit 0: A) whose medium this shell locked in.
+static mut LOCKED: u32 = 0;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Medium {
+    Unlock,
+    Lock,
+    Eject,
+}
+
+/// Lock, unlock or eject a CD drive's disc (the CD-ROM category's IOCtls).
+fn medium(drive: u32, what: Medium) -> u32 {
+    let name = [b'@' + drive as u8, b':', 0];
+    let (mut hf, mut act) = (0, 0);
+    // OPEN_FLAGS_DASD | OPEN_FLAGS_FAIL_ON_ERROR | OPEN_SHARE_DENYNONE
+    let rc = unsafe { os2::DosOpen(name.as_ptr(), &mut hf, &mut act, 0, 0, 1, 0x8000 | 0x2000 | 0x0040, core::ptr::null_mut()) };
+    if rc != 0 {
+        return rc;
+    }
+    let (mut pl, mut dl) = (0u32, 0u32);
+    let mut ioctl = |cat: u32, f: u32, p: &mut [u8]| unsafe { os2::DosDevIOCtl(hf, cat, f, p.as_mut_ptr(), p.len() as u32, &mut pl, core::ptr::null_mut(), 0, &mut dl) };
+    let rc = match what {
+        Medium::Eject => ioctl(0x80, 0x44, &mut *b"CD01".to_vec()),
+        _ => ioctl(0x80, 0x46, &mut [b'C', b'D', b'0', b'1', (what == Medium::Lock) as u8]),
+    };
+    unsafe { os2::DosClose(hf) };
+    rc
+}
+
+fn disk_items(menu: u32, drive: u32) {
+    if drive == 0 || drive > 26 {
+        return;
+    }
+    let cd = crate::icons::is_cd(drive);
+    if !cd {
+        add_menu_item(menu, WPMENUID_CHKDSK, b"Chec~k disk...\0");
+        add_menu_item(menu, WPMENUID_FORMAT, b"F~ormat disk...\0");
+    }
+    if drive <= 2 {
+        add_menu_item(menu, MENUID_COPYDISK, b"Cop~y disk...\0");
+    } else if cd {
+        let on = unsafe { LOCKED } & 1 << (drive - 1) != 0;
+        add_menu_item(menu, MENUID_LOCKDISK, if on { b"Unloc~k disk\0" } else { b"Loc~k disk\0" });
+        add_menu_item(menu, MENUID_EJECTDISK, b"E~ject disk\0");
+    }
+}
+
+fn disk_item_selected(drive: u32, id: u32) -> bool {
+    if drive == 0 || drive > 26 {
+        return false;
+    }
+    let d = [b'@' + drive as u8, b':'];
+    match id {
+        WPMENUID_CHKDSK => start_os2(b"PMCHKDSK.EXE", &d, b"", launch::PROG_PM),
+        WPMENUID_FORMAT => start_os2(b"PMFORMAT.EXE", &d, b"", launch::PROG_PM),
+        MENUID_COPYDISK => start_os2(b"DISKCOPY.EXE", &[&d[..], b" ", &d].concat(), b"Copy Disk", launch::PROG_WINDOWABLEVIO),
+        MENUID_LOCKDISK | MENUID_EJECTDISK => {
+            let bit = 1 << (drive - 1);
+            let locked = unsafe { LOCKED } & bit != 0;
+            let what = match id {
+                MENUID_EJECTDISK => Medium::Eject,
+                _ if locked => Medium::Unlock,
+                _ => Medium::Lock,
+            };
+            let rc = medium(drive, what);
+            if rc == 0 {
+                unsafe { LOCKED = if what == Medium::Lock { LOCKED | bit } else { LOCKED & !bit } };
+            } else {
+                let (verb, title): (&str, &[u8]) = match what {
+                    Medium::Eject => ("ejected", b"Eject Disk"),
+                    Medium::Lock => ("locked", b"Lock Disk"),
+                    Medium::Unlock => ("unlocked", b"Unlock Disk"),
+                };
+                let t = alloc::format!("The disk in drive {}: could not be {verb} (error {rc}).", d[0] as char);
+                // MB_OK | MB_ERROR | MB_MOVEABLE
+                crate::pm::message(0, t.as_bytes(), title, 0x4040);
+            }
+        }
+        _ => return false,
+    }
+    true
+}
+
+/// A root folder's drive (1: A).
+fn root_drive(o: usize) -> u32 {
+    wps::path_of(o).and_then(|p| p.first().map(|c| c.to_ascii_uppercase().wrapping_sub(b'@') as u32)).unwrap_or(0)
+}
+
 extern "C" fn disk_modify_menu(o: usize, menu: u32, cnr: u32, pos: u32) -> u32 {
     som::call_parent(wps::ccd("WPDisk"), wps::cd("WPObject"), m::WPObject::wpModifyPopupMenu, &[o, menu as usize, cnr as usize, pos as usize]);
-    // MIS_TEXT; not offered for a CD.
-    if !crate::icons::is_cd(dd(o).drive) {
-        for (id, t) in [(WPMENUID_CHKDSK, &b"Check disk...\0"[..]), (WPMENUID_FORMAT, b"Format disk...\0")] {
-            let mi = DiskMenuItem { pos: -1, style: 0x0001, attr: 0, id: id as u16, sub: 0, item: 0 };
-            crate::pm::send(menu, 0x0180, &mi as *const DiskMenuItem as u32, t.as_ptr() as u32);
-        }
-    }
+    disk_items(menu, dd(o).drive);
     1
 }
 
 extern "C" fn disk_menu_selected(o: usize, frame: u32, id: u32) -> u32 {
-    let prog: &[u8] = match id {
-        WPMENUID_CHKDSK => b"PMCHKDSK.EXE",
-        WPMENUID_FORMAT => b"PMFORMAT.EXE",
-        _ => return som::call_parent(wps::ccd("WPDisk"), wps::cd("WPObject"), m::WPObject::wpMenuItemSelected, &[o, frame as usize, id as usize]) as u32,
-    };
-    let boot = crate::install::boot_drive();
-    let exe = [&[boot][..], b":\\OS2\\", prog].concat();
-    let drive = [b'@' + dd(o).drive as u8, b':'];
-    let dir = [boot, b':', b'\\'];
-    launch::start(&exe, &drive, &dir, b"", launch::PROG_PM);
+    if disk_item_selected(dd(o).drive, id) {
+        return 1;
+    }
+    som::call_parent(wps::ccd("WPDisk"), wps::cd("WPObject"), m::WPObject::wpMenuItemSelected, &[o, frame as usize, id as usize]) as u32
+}
+
+extern "C" fn root_modify_menu(o: usize, menu: u32, cnr: u32, pos: u32) -> u32 {
+    som::call_parent(wps::ccd("WPRootFolder"), wps::cd("WPObject"), m::WPObject::wpModifyPopupMenu, &[o, menu as usize, cnr as usize, pos as usize]);
+    disk_items(menu, root_drive(o));
     1
+}
+
+extern "C" fn root_menu_selected(o: usize, frame: u32, id: u32) -> u32 {
+    if disk_item_selected(root_drive(o), id) {
+        return 1;
+    }
+    som::call_parent(wps::ccd("WPRootFolder"), wps::cd("WPObject"), m::WPObject::wpMenuItemSelected, &[o, frame as usize, id as usize]) as u32
 }
 
 /// A CD drive shows a CD.
@@ -610,6 +759,8 @@ methods! {
     __m_shadow_save_state => shadow_save_state, 1;
     __m_shadow_restore_state => shadow_restore_state, 2;
     __m_shadow_title => shadow_title, 1;
+    __m_shadow_set_title => shadow_set_title, 2;
+    __m_shadow_set_own_title => shadow_set_own_title, 2;
     __m_shadow_icon => shadow_icon, 1;
     __m_shadow_open => shadow_open, 4;
     __m_shadow_default_view => shadow_default_view, 1;
@@ -620,6 +771,8 @@ methods! {
     __m_disk_restore_state => disk_restore_state, 2;
     __m_disk_open => disk_open, 4;
     __m_disk_modify_menu => disk_modify_menu, 4;
+    __m_root_modify_menu => root_modify_menu, 4;
+    __m_root_menu_selected => root_menu_selected, 3;
     __m_disk_menu_selected => disk_menu_selected, 3;
 }
 
@@ -653,6 +806,7 @@ pub fn impl_shadow() -> Impl {
         data: core::mem::size_of::<ShadowData>() as u32,
         methods: alloc::vec![
             ("wpSetLinkToObject", __m_wpSetLinkToObject as usize),
+            ("wpSetShadowTitle", __m_shadow_set_own_title as usize),
             ("wpQueryShadowedObject", __m_wpQueryShadowedObject as usize),
         ],
         overrides: alloc::vec![
@@ -660,6 +814,7 @@ pub fn impl_shadow() -> Impl {
             ("wpSaveState", __m_shadow_save_state as usize),
             ("wpRestoreState", __m_shadow_restore_state as usize),
             ("wpQueryTitle", __m_shadow_title as usize),
+            ("wpSetTitle", __m_shadow_set_title as usize),
             ("wpQueryIcon", __m_shadow_icon as usize),
             ("wpOpen", __m_shadow_open as usize),
             ("wpQueryDefaultView", __m_shadow_default_view as usize),
@@ -668,6 +823,14 @@ pub fn impl_shadow() -> Impl {
         .chain(crate::dnd::overrides("WPShadow"))
         .chain(crate::delete::shadow_overrides())
         .collect(),
+    }
+}
+
+pub fn impl_root() -> Impl {
+    Impl {
+        data: 0,
+        methods: Vec::new(),
+        overrides: alloc::vec![("wpModifyPopupMenu", __m_root_modify_menu as usize), ("wpMenuItemSelected", __m_root_menu_selected as usize)],
     }
 }
 

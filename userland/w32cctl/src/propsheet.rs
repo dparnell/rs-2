@@ -847,12 +847,27 @@ fn page_index(sh: &Sheet, idx: u32, hp: u32) -> Option<usize> {
 }
 
 fn button(sh: &Sheet, id: u32, text: &str, x: i32, y: i32, w: i32, h: i32, visible: bool) -> u32 {
+    // A tabbed sheet's are in its template.
+    let b = unsafe { GetDlgItem(sh.hwnd, id as i32) };
+    if b != 0 {
+        unsafe { SetWindowPos(b, 0, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE) };
+        return b;
+    }
     let class = wz("Button");
     let t = wz(text);
     let style = WS_CHILD | WS_TABSTOP | if visible { WS_VISIBLE } else { 0 } | if id == IDD_BACK || id == IDOK { WS_GROUP } else { 0 };
     let b = unsafe { CreateWindowExW(0, class.as_ptr(), t.as_ptr(), style, x, y, w, h, sh.hwnd, id, sh.hinst, 0) };
     unsafe { SendMessageW(b, WM_SETFONT, sh.font, 0) };
     b
+}
+
+/// A button of the template that this sheet does without.
+fn take_away(sh: &Sheet, id: u32) {
+    let b = unsafe { GetDlgItem(sh.hwnd, id as i32) };
+    unsafe {
+        ShowWindow(b, 0);
+        EnableWindow(b, 0);
+    }
 }
 
 /// Lay the sheet out around its largest page and make its controls.
@@ -915,10 +930,10 @@ fn layout(sh: &mut Sheet) {
     } else {
         // Windows' property sheets have narrower margins than its wizards.
         let (m, my) = dlu(sh.hwnd, 4, 4);
-        let tc = wz("SysTabControl32");
-        let e = wz("");
-        sh.tab = unsafe { CreateWindowExW(0, tc.as_ptr(), e.as_ptr(), WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_CLIPSIBLINGS, m, my, pw + 8, ph + 30, sh.hwnd, IDD_TAB, sh.hinst, 0) };
-        unsafe { SendMessageW(sh.tab, WM_SETFONT, sh.font, 0) };
+        // (The template's, and perhaps made smaller by MFC, which does so
+        // before it lets this run.)
+        sh.tab = unsafe { GetDlgItem(sh.hwnd, IDD_TAB as i32) };
+        unsafe { SetWindowPos(sh.tab, 0, m, my, pw + 8, ph + 30, SWP_NOZORDER | SWP_NOACTIVATE) };
         for i in 0..sh.pages.len() {
             add_tab(sh, i, sh.pages[i].hp);
         }
@@ -937,11 +952,15 @@ fn layout(sh: &mut Sheet) {
         if sh.flags & PSH_HASHELP != 0 {
             button(sh, IDHELP, "&Help", x, by, bw, bh, true);
             x -= bw + gap;
+        } else {
+            take_away(sh, IDHELP);
         }
         if sh.flags & PSH_NOAPPLYNOW == 0 {
             let a = button(sh, IDD_APPLY, "&Apply", x, by, bw, bh, true);
             unsafe { EnableWindow(a, 0) };
             x -= bw + gap;
+        } else {
+            take_away(sh, IDD_APPLY);
         }
         button(sh, IDCANCEL, "Cancel", x, by, bw, bh, true);
         x -= bw + gap;
@@ -1211,18 +1230,42 @@ pub extern "stdcall" fn Rs2CctlSheetProc(h: u32, m: u32, w: u32, l: u32) -> u32 
     }
 }
 
-/// The sheet's frame: a dialog template with no controls, in the
-/// dialog font (MS Sans Serif 8).
+/// The sheet's frame: a dialog template in the dialog font (MS Sans
+/// Serif 8). A tabbed sheet's has its controls, as Windows': MFC makes the
+/// tab control lower, the buttons and the sheet with it, before COMCTL32
+/// gets the WM_INITDIALOG (FrontPage's New dialog). A wizard's are made
+/// when it is laid out.
 fn frame_template(wizard: bool) -> Vec<u32> {
     let mut b: Vec<u16> = Vec::new();
     let style = WS_POPUP | WS_CAPTION | WS_SYSMENU | DS_MODALFRAME | DS_3DLOOK | DS_SETFONT | if wizard { 0 } else { DS_CONTEXTHELP };
     let ex = WS_EX_DLGMODALFRAME | WS_EX_CONTROLPARENT;
     b.extend_from_slice(&[style as u16, (style >> 16) as u16, ex as u16, (ex >> 16) as u16]);
-    b.extend_from_slice(&[0, 0, 0, 212, 188]); // no items, x, y, cx, cy
+    // Items, x, y, cx, cy
+    b.extend_from_slice(&if wizard { [0, 0, 0, 212, 188] } else { [5, 0, 0, 227, 215] });
     b.extend_from_slice(&[0, 0, 0]); // menu, class, title
     b.push(8);
     b.extend("MS Sans Serif".bytes().map(u16::from));
     b.push(0);
+    if !wizard {
+        let first = WS_TABSTOP | WS_GROUP;
+        let mut item = |style: u32, r: [u16; 4], id: u32, class: &str, text: &str| {
+            b.resize(b.len().next_multiple_of(2), 0);
+            let style = style | WS_CHILD | WS_VISIBLE;
+            b.extend_from_slice(&[style as u16, (style >> 16) as u16, 0, 0]);
+            b.extend_from_slice(&r);
+            b.push(id as u16);
+            b.extend(class.bytes().map(u16::from));
+            b.push(0);
+            b.extend(text.bytes().map(u16::from));
+            b.extend_from_slice(&[0, 0]); // the text's end, no data
+        };
+        item(first | WS_CLIPSIBLINGS, [4, 4, 219, 188], IDD_TAB, "SysTabControl32", "");
+        // BS_DEFPUSHBUTTON
+        item(first | 1, [7, 197, 50, 14], IDOK, "Button", "OK");
+        item(WS_TABSTOP, [61, 197, 50, 14], IDCANCEL, "Button", "Cancel");
+        item(WS_TABSTOP, [115, 197, 50, 14], IDD_APPLY, "Button", "&Apply");
+        item(WS_TABSTOP, [169, 197, 50, 14], IDHELP, "Button", "&Help");
+    }
     let mut out = alloc::vec![0u32; b.len().div_ceil(2) + 1];
     unsafe { core::ptr::copy_nonoverlapping(b.as_ptr(), out.as_mut_ptr() as *mut u16, b.len()) };
     out

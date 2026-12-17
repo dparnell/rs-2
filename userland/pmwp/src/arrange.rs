@@ -52,8 +52,23 @@ pub fn set_menu_client(client: u32) {
     unsafe { MENU_CLIENT = client };
 }
 
+pub fn menu_client() -> u32 {
+    unsafe { MENU_CLIENT }
+}
+
+/// The frame of a window that is no view of this file's (the LaunchPad)
+/// while a menu for it is made.
+static mut OWN_FRAME: u32 = 0;
+
+pub fn set_own_frame(frame: u32) {
+    unsafe { OWN_FRAME = frame };
+}
+
 /// The frame of the view whose menu is being made (0: none known).
 pub fn menu_frame() -> u32 {
+    if unsafe { OWN_FRAME } != 0 {
+        return unsafe { OWN_FRAME };
+    }
     view::find_client(unsafe { MENU_CLIENT }).map_or(0, |w| wins()[w].frame)
 }
 
@@ -71,11 +86,13 @@ fn pending(folder: usize) -> Option<bool> {
 }
 
 /// The Arrange submenu and the undo item, for a folder's view menu
-/// (`icon`: the view is an icon view, where they act).
-pub fn menu_items(folder: usize, icon: bool) -> Vec<Menu<'static>> {
-    let mut v = alloc::vec![Menu::SubId(
+/// (`icon`: the view is an icon view, where they act; `always`: the undo
+/// item is there, greyed, with nothing to undo).
+pub fn menu_items(folder: usize, icon: bool, always: bool) -> Vec<Menu<'static>> {
+    let mut v = alloc::vec![Menu::Cond(
         crate::menu::WPMENUID_ARRANGE as u16,
         b"~Arrange",
+        WPMENUID_STANDARD as u16,
         alloc::vec![
             Menu::Item(WPMENUID_STANDARD as u16, b"~Standard", icon),
             Menu::Item(WPMENUID_ARRANGETOP as u16, b"From ~top", icon),
@@ -90,6 +107,7 @@ pub fn menu_items(folder: usize, icon: bool) -> Vec<Menu<'static>> {
     match pending(folder) {
         Some(true) => v.push(Menu::Item(WPMENUID_UNDOSORT as u16, b"~Undo sort", true)),
         Some(false) => v.push(Menu::Item(WPMENUID_UNDOARRANGE as u16, b"~Undo arrange", true)),
+        None if always => v.push(Menu::Item(WPMENUID_UNDOARRANGE as u16, b"~Undo arrange", false)),
         None => {}
     }
     v

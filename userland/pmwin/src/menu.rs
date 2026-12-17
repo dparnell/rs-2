@@ -31,6 +31,7 @@ const WM_DESTROY: u32 = 0x0002;
 
 pub const MS_ACTIONBAR: u32 = 0x0001;
 pub const MS_TITLEBUTTON: u32 = 0x0002;
+pub const MS_CONDITIONALCASCADE: u32 = 0x0040;
 
 const MIS_TEXT: u16 = 0x0001;
 const MIS_BITMAP: u16 = 0x0002;
@@ -447,6 +448,8 @@ fn paint(h: u32) {
     let Some(m) = data(h) else { return };
     let sel = if tracking { m.sel } else { None };
     let items: Vec<(u16, u16, u16, Vec<u8>, bool, u32)> = m.items.iter().map(|i| (i.style, i.attr, i.id, i.text.clone(), i.sub != 0, i.handle)).collect();
+    let cond: Vec<bool> = m.items.iter().map(|i| conditional(i.sub).is_some()).collect();
+    let default = conditional(h);
     let maximized = ctl::style(ctl::parent(h)) & ws::MAXIMIZED != 0;
     let icon = if k == MS_TITLEBUTTON { frame::icon(ctl::parent(h)) } else { 0 };
     let hps = win::WinBeginPaint(h, 0, core::ptr::null_mut());
@@ -473,7 +476,26 @@ fn paint(h: u32) {
                 _ if style & MIS_OWNERDRAW != 0 => {
                     owner.push((*r, *style, if hilite { attr | MIA_HILITED } else { *attr }, *id, *handle));
                 }
-                _ => item(c, *r, k, *attr, text, *has_sub, hilite, &col),
+                _ => {
+                    item(c, *r, k, *attr, text, *has_sub, hilite, &col);
+                    if k == 0 && cond[i] {
+                        // The arrow on a button of its own.
+                        let b = arrow_button(*r);
+                        c.fill(b, col.bg);
+                        c.raised(b);
+                        arrow(c, *r, if attr & MIA_DISABLED != 0 { col.disabled } else { col.fg });
+                    }
+                    if default == Some(i) && attr & MIA_CHECKED == 0 {
+                        // The default item: a diamond.
+                        let n = crate::scale::px(3);
+                        let (x, y) = (r.left + crate::scale::px(10), r.bottom + r.height() / 2);
+                        let fg = if hilite { col.hilite_fg } else { col.fg };
+                        for d in -n..=n {
+                            let w = n - d.abs();
+                            c.fill(Rect::new(x - w, y + d, x + w + 1, y + d + 1), fg);
+                        }
+                    }
+                }
             }
         }
     });
@@ -553,12 +575,16 @@ fn item(c: &mut Canvas, r: Rect, k: u32, attr: u16, text: &[u8], has_sub: bool, 
         crate::sysdraw::check_mark(c, r.left + px(3), r.bottom + r.height() / 2 - px(6), fg);
     }
     if has_sub {
-        // A small triangle pointing right.
-        let (x, cy) = (r.right - px(12), r.bottom + r.height() / 2);
-        let n = px(4);
-        for i in 0..n {
-            c.fill(Rect::new(x + i, cy - n + 1 + i, x + i + 1, cy + n - i), fg);
-        }
+        arrow(c, r, fg);
+    }
+}
+
+/// A submenu's small triangle pointing right.
+fn arrow(c: &mut Canvas, r: Rect, fg: u32) {
+    let n = crate::scale::px(4);
+    let (x, cy) = (r.right - crate::scale::px(12), r.bottom + r.height() / 2);
+    for i in 0..n {
+        c.fill(Rect::new(x + i, cy - n + 1 + i, x + i + 1, cy + n - i), fg);
     }
 }
 
@@ -737,6 +763,51 @@ fn chain() -> Vec<u32> {
         cur = data(cur).map_or(0, |m| m.open);
     }
     v
+}
+
+/// Rs2MenuHover(fOn) (private, for W32USER): menus of the calling thread's
+/// queue follow the pointer, as Windows' do. OS/2's do only while a mouse
+/// button is down.
+#[unsafe(no_mangle)]
+pub extern "C" fn Rs2MenuHover(on: u32) -> u32 {
+    match st().my_queue_mut() {
+        Some(q) => {
+            q.menu_hover = on != 0;
+            1
+        }
+        None => 0,
+    }
+}
+
+fn hover() -> bool {
+    st().my_queue_mut().is_some_and(|q| q.menu_hover)
+}
+
+/// The default item of a conditional cascade (a submenu of style
+/// MS_CONDITIONALCASCADE that was given one by MM_SETDEFAULTITEMID).
+/// Such a submenu shows when its item's arrow, drawn as a button, is
+/// pressed; the item's text stands for the default item.
+fn conditional(sub: u32) -> Option<usize> {
+    if sub == 0 || ctl::style(sub) & MS_CONDITIONALCASCADE == 0 {
+        return None;
+    }
+    let m = data(sub)?;
+    m.items.iter().position(|it| it.style & MIS_SEPARATOR == 0 && it.id as u32 == m.default_id)
+}
+
+/// The arrow's button in the rectangle of a conditional cascade's item.
+fn arrow_button(r: Rect) -> Rect {
+    Rect::new(r.right - r.height(), r.bottom + 1, r.right - 1, r.top - 1)
+}
+
+/// Does a press at screen point `p` on item `i` of `h` show its submenu?
+fn drops_at(h: u32, i: usize, p: Point) -> bool {
+    let Some(it) = item_ref(h, i) else { return false };
+    if conditional(it.sub).is_none() || horizontal(h) {
+        return true;
+    }
+    let o = st().desk.screen_rect(h);
+    rects(h).get(i).is_some_and(|&r| p.x - o.left >= arrow_button(r).left)
 }
 
 /// Enter menu mode on `h` with item `sel` highlighted (and its submenu
@@ -951,6 +1022,9 @@ fn choose(h: u32, i: usize, pointer: bool) {
     if !selectable(it) || it.attr & MIA_DISABLED != 0 {
         return;
     }
+    if let Some(d) = conditional(it.sub) {
+        return choose(it.sub, d, pointer);
+    }
     if it.sub != 0 && open_sub(h, i, !pointer) {
         return;
     }
@@ -1003,7 +1077,9 @@ fn button_down(h: u32, mp1: u32, dbl: bool) {
                 return;
             }
             select(m, i);
-            open_sub(m, i, false);
+            if drops_at(m, i, p) {
+                open_sub(m, i, false);
+            }
         }
         Some((_, None)) => {}
     }
@@ -1017,8 +1093,18 @@ fn button_up(h: u32, mp1: u32) {
     if let Some((m, Some(i))) = hit(p) {
         // An item whose submenu is not down (an empty one) is chosen.
         let (sub, enabled) = item_ref(m, i).map_or((0, false), |it| (it.sub, it.attr & MIA_DISABLED == 0));
+        let down = data(m).is_some_and(|d| d.open == sub);
         if sub == 0 {
             choose(m, i, true);
+        } else if let (Some(d), true, false) = (conditional(sub), enabled, down) {
+            if data(m).is_some_and(|x| x.sel == Some(i)) {
+                choose(sub, d, true);
+            }
+        } else if down && !hover() {
+            // The submenu stays, its first item highlighted.
+            if data(sub).is_some_and(|d| d.sel.is_none()) {
+                select_first(sub);
+            }
         } else if enabled && data(m).is_some_and(|d| d.open != sub) && item_count(sub) == 0 {
             end(Some((m, i)), true);
         }
@@ -1030,6 +1116,9 @@ fn mouse_move(h: u32, mp1: u32) {
     if r == 0 {
         return;
     }
+    if st().buttons & 3 == 0 && !hover() {
+        return;
+    }
     let p = screen_point(h, mp1);
     let Some((m, Some(i))) = hit(p) else { return };
     let dropped = data(r).is_some_and(|d| d.open != 0);
@@ -1037,7 +1126,7 @@ fn mouse_move(h: u32, mp1: u32) {
         return;
     }
     select(m, i);
-    if !horizontal(m) || dropped || st().buttons & 1 != 0 {
+    if (!horizontal(m) || dropped || st().buttons & 1 != 0) && drops_at(m, i, p) {
         open_sub(m, i, false);
     }
 }

@@ -1976,6 +1976,7 @@ fn file_arg(p: u32, wide: bool) -> Vec<u8> {
 /// family named as one of the built-in faces stays the built-in one.
 /// Returns the number of fonts.
 fn add_faces(src: gdi::FontSrc, file: &gpi::fontfile::FontFile, listed: bool) -> i32 {
+    gdi::forget_averages();
     let added = gdi::added();
     let mut touched = Vec::new();
     for face in &file.faces {

@@ -67,13 +67,13 @@ pub fn register_builtin() {
     wnd::add_native(crate::comdlg::proc_addr(), crate::comdlg::dlg_proc);
     // DDEML's windows (ddeml.rs).
     wnd::add_native(thunk(__w32t_Rs2DdemlProc), crate::ddeml::wnd_proc);
-    wnd::register_system(crate::ddeml::CLASS, 0x8090, 0, thunk(__w32t_Rs2DdemlProc), 0, 32512, 0);
+    wnd::register_system(crate::ddeml::CLASS, 0x8090, 0, thunk(__w32t_Rs2DdemlProc), 0, crate::icon::cursor_handle(32512), 0);
     wnd::add_native(thunk(__w32t_Rs2ProgmanProc), crate::progman::wnd_proc);
-    wnd::register_system(crate::progman::CLASS, 0x8091, 0, thunk(__w32t_Rs2ProgmanProc), 0, 32512, 0);
+    wnd::register_system(crate::progman::CLASS, 0x8091, 0, thunk(__w32t_Rs2ProgmanProc), 0, crate::icon::cursor_handle(32512), 0);
     wnd::add_native(thunk(__w32t_Rs2DefFrameNative), def_frame_native);
     for (name, atom, entry, f, style, extra, brush) in classes {
         wnd::add_native(thunk(entry), f);
-        let cursor = if name == b"EDIT" { 32513 } else { 32512 };
+        let cursor = crate::icon::cursor_handle(if name == b"EDIT" { 32513 } else { 32512 });
         wnd::register_system(name, atom, style, thunk(entry), extra, cursor, brush);
     }
 }
@@ -2032,7 +2032,50 @@ pub extern "stdcall" fn GrayStringW(hdc: u32, _br: u32, p: u32, d: u32, n: i32, 
 /// DrawState(hdc, hbr, proc, data, wData, x, y, cx, cy, flags):
 /// DST_TEXT 1, DST_PREFIXTEXT 2, DST_ICON 3, DST_BITMAP 4; DSS_DISABLED
 /// 0x20 grays it.
-fn draw_state(hdc: u32, p: u32, data: u32, wd: u32, x: i32, y: i32, cx: i32, cy: i32, fl: u32, wide: bool) -> i32 {
+/// A picture as Windows draws it disabled: its dark pels in the shadow
+/// colour, with a highlight down and to the right.
+fn draw_embossed(h: u16, x: i32, y: i32, icon: bool, image: u32) {
+    let Some((w, hh)) = (if icon { crate::icon::get(image).map(|i| (i.w, i.h)) } else { crate::bitmap::bitmap_of(image as u16).map(|b| (b.1, b.2)) }) else { return };
+    let mem = crate::bitmap::create_memory_dc();
+    let tmp = if icon { crate::gdi32::CreateCompatibleBitmap(h as u32, w, hh) as u16 } else { image as u16 };
+    let old = crate::bitmap::select(mem, tmp);
+    if icon {
+        gdi::fill(mem, [0, 0, w, hh], 0xffffff);
+        crate::icon::draw(mem, 0, 0, image);
+    }
+    let dark = |i: i32, j: i32| {
+        let c = crate::gdi32::GetPixel(mem as u32, i, j);
+        (c & 0xff) * 3 + (c >> 8 & 0xff) * 6 + (c >> 16 & 0xff) < 0xa0 * 10
+    };
+    // Runs of dark pels per row.
+    let mut runs: Vec<(i32, i32, i32)> = Vec::new();
+    for j in 0..hh {
+        let mut i = 0;
+        while i < w {
+            let a = i;
+            while i < w && dark(i, j) {
+                i += 1;
+            }
+            if i > a {
+                runs.push((a, i, j));
+            }
+            i += 1;
+        }
+    }
+    for (o, c) in [(1, 0xffffff), (0, gdi::sys_color(gdi::COLOR_BTNSHADOW))] {
+        for &(a, b, j) in &runs {
+            gdi::fill(h, [x + a + o, y + j + o, x + b + o, y + j + o + 1], c);
+        }
+    }
+    crate::bitmap::select(mem, old);
+    crate::bitmap::deselect(mem);
+    gdi::release_dc(mem);
+    if icon {
+        gdi::delete_object(tmp);
+    }
+}
+
+pub fn draw_state(hdc: u32, p: u32, data: u32, wd: u32, x: i32, y: i32, cx: i32, cy: i32, fl: u32, wide: bool) -> i32 {
     let h = hdc as u16;
     let old = if fl & 0x20 != 0 { Some(gdi::set_text_color(h, gdi::sys_color(gdi::COLOR_GRAYTEXT))) } else { None };
     match fl & 0xf {
@@ -2041,6 +2084,7 @@ fn draw_state(hdc: u32, p: u32, data: u32, wd: u32, x: i32, y: i32, cx: i32, cy:
             let f = if fl & 0xf == 1 { gdi::DT_NOPREFIX } else { 0 };
             gdi::draw_text_bytes(h, &s, [x, y, x + cx.max(1000), y + cy.max(100)], f | gdi::DT_SINGLELINE);
         }
+        3 | 4 if fl & 0x20 != 0 => draw_embossed(h, x, y, fl & 0xf == 3, data),
         3 => {
             crate::icon::draw(h, x, y, data);
         }
@@ -2970,10 +3014,11 @@ pub extern "stdcall" fn LoadStringW(hi: u32, id: u32, b: u32, m: i32) -> i32 {
 }
 
 /// LoadIcon / LoadCursor: the program's resources, or the built-in
-/// ones (IDI_*, IDC_*: their IDs are their handles).
+/// ones (IDI_*: their IDs are their handles; IDC_*: icon.rs).
 fn load_icon(hi: u32, n: u32, cursor: bool, wide: bool) -> u32 {
     if n >> 16 == 0 && (hi == 0 || (32512..=32651).contains(&n)) {
-        return n & 0xffff;
+        let n = n & 0xffff;
+        return if cursor && (32512..=32651).contains(&n) { crate::icon::cursor_handle(n) } else { n };
     }
     let Some(name) = (unsafe { Name::of(n, wide) }) else { return 0 };
     match crate::icon::load(hi, &name, cursor, 32) {

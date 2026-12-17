@@ -74,6 +74,15 @@ impl Dirent {
         }
         let len = rd16(b, de::LEN) as usize;
         let flags = b[de::FLAGS];
+        // IBM's HPFS.IFS leaves whatever was there in an END entry: only
+        // its length, flags and down pointer count.
+        if flags & de::END != 0 {
+            let down_bytes = if flags & de::DOWN != 0 { 4 } else { 0 };
+            if len < de::FNODE + down_bytes || len > b.len() || !len.is_multiple_of(4) {
+                return Err(Error::Corrupt);
+            }
+            return Ok((Dirent::end((down_bytes != 0).then(|| rd32(b, len - 4))), len));
+        }
         let nlen = b[de::NAME_LEN] as usize;
         let down_bytes = if flags & de::DOWN != 0 { 4 } else { 0 };
         let name_end = de::NAME + nlen;
@@ -265,10 +274,12 @@ impl<D: BlockDevice> Volume<D> {
         if f[fnode::FLAGS] & fnode::DIR == 0 {
             return Err(Error::NotADirectory);
         }
-        if f[fnode::BTREE + bt::USED] == 0 {
-            return Err(Error::Corrupt);
+        // (The b-tree header's count is 0 in directories IBM's HPFS.IFS
+        // made; FORMAT's root has 1.)
+        match rd32(&f, fnode::BTREE + bt::ENTRIES + 8) {
+            0 => Err(Error::Corrupt),
+            dn => Ok(dn),
         }
-        Ok(rd32(&f, fnode::BTREE + bt::ENTRIES + 8))
     }
 
     fn set_dir_root(&mut self, dir: u32, dnode: u32) -> Result<()> {

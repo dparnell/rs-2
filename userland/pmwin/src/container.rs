@@ -34,6 +34,7 @@ const WM_DESTROY: u32 = 0x0002;
 const WM_BUTTON2DOWN: u32 = 0x0074;
 const WM_BUTTON2UP: u32 = 0x0075;
 const WM_CONTEXTMENU: u32 = 0x0424;
+const WM_PICKUP: u32 = 0x0429;
 
 const CM_ALLOCDETAILFIELDINFO: u32 = 0x0330;
 const CM_ALLOCRECORD: u32 = 0x0331;
@@ -68,11 +69,19 @@ const CM_COLLAPSETREE: u32 = 0x034e;
 const CM_EXPANDTREE: u32 = 0x034f;
 const CM_QUERYRECORDINFO: u32 = 0x0350;
 const CM_INSERTRECORDARRAY: u32 = 0x0351;
+/// PMCTLS's private message: the icon shown in place of the record's own.
+const CM_SETANIMATIONICON: u32 = 0x0365;
 const CM_MOVETREE: u32 = 0x0352;
 const CM_SETTEXTVISIBILITY: u32 = 0x0353;
 
 const CN_DRAGLEAVE: u32 = 102;
+const CN_DRAGAFTER: u32 = 101;
 const CN_DRAGOVER: u32 = 103;
+/// Container attributes: what is dragged goes between the records, or
+/// onto them and between them (not in the icon and tree views).
+const CA_ORDEREDTARGETEMPH: u32 = 0x0001_0000;
+const CA_MIXEDTARGETEMPH: u32 = 0x0020_0000;
+const CN_PICKUP: u32 = 135;
 const CN_DROP: u32 = 104;
 const CN_DROPHELP: u32 = 105;
 const CN_ENTER: u32 = 106;
@@ -245,11 +254,17 @@ struct Cnr {
     edit: (u32, u32, u32),
     /// The record with target emphasis while something is dragged over.
     drop_on: u32,
+    /// The record whose lower edge is marked (CMA_FIRST: the first one's
+    /// upper edge): what is dragged goes after it.
+    drop_after: u32,
     /// Something is dragged over the empty space: the background has
     /// target emphasis. And it has source emphasis (CRA_SOURCE with no
     /// record: its pop-up menu is up, or it is dragged).
     over_space: bool,
     space_source: bool,
+    /// CM_SETANIMATIONICON: icons shown in place of the records' own (an
+    /// open folder's).
+    other_icon: BTreeMap<u32, u32>,
     /// Button 1 is down: what moving the mouse selects.
     track: Option<Track>,
 }
@@ -390,7 +405,9 @@ fn record_text(h: u32, c: &Cnr, r: u32) -> Vec<u8> {
 }
 
 fn record_icon(h: u32, c: &Cnr, r: u32) -> u32 {
-    if mini(c) && full(h, r) && rd(r, R_HPTRMINI) != 0 {
+    if let Some(&i) = c.other_icon.get(&r) {
+        i
+    } else if mini(c) && full(h, r) && rd(r, R_HPTRMINI) != 0 {
         rd(r, R_HPTRMINI)
     } else {
         rd(r, R_HPTRICON)
@@ -675,6 +692,16 @@ fn hatch(cv: &mut Canvas, r: Rect, col: u32) {
     }
 }
 
+/// Picked up for a lazy drag (IBM's IcnDrawPickedEmphasis): the text under
+/// sparse black dots.
+fn picked(cv: &mut Canvas, r: Rect) {
+    for y in (0..r.height()).step_by(2) {
+        for x in (y & 2..r.width()).step_by(4) {
+            cv.fill(Rect::new(r.left + x, r.top - 1 - y, r.left + x + 1, r.top - y), draw::DARK);
+        }
+    }
+}
+
 /// The pels of a rectangle's outline in order (inside `r`), its corners
 /// rounded with radius `rad`.
 fn outline(r: Rect, rad: i32) -> Vec<(i32, i32)> {
@@ -779,13 +806,22 @@ fn paint(h: u32) {
     let owner_all = c.attr & CA_OWNERDRAW != 0;
     // CA_OWNERDRAW: the owner may draw the records' text over the
     // container's (those wholly in the item area).
-    let mut owner_rows: Vec<(u32, Rect, u32)> = Vec::new();
-    for p in &l.placed {
+    let mut owner_rows: Vec<OwnerRow> = Vec::new();
+    for (k, p) in l.placed.iter().enumerate() {
         if c.attr & CA_OWNERDRAW != 0 && l.view != View::Detail {
             let t = to_window(c, l.parts.area, l.view, p.text);
             if !t.is_empty() && t.intersect(&l.parts.area) == t {
                 let r = l.recs[p.index];
-                owner_rows.push((r, t, attr(r)));
+                // What the records drawn later cover of it stays theirs.
+                let mut over = Vec::new();
+                if l.view == View::Icon {
+                    for q in &l.placed[k + 1..] {
+                        let part = |r: Rect| to_window(c, l.parts.area, l.view, r);
+                        let icon = if q.icon.is_empty() { q.icon } else { grow(part(q.icon), 2) };
+                        over.extend([icon, part(q.text)].into_iter().filter(|o| !o.intersect(&t).is_empty()));
+                    }
+                }
+                owner_rows.push(OwnerRow { rec: r, text: t, attr: attr(r), over });
             }
         }
         let r = l.recs[p.index];
@@ -815,6 +851,7 @@ fn paint(h: u32) {
     let inset = layout::column_margin(&l.m);
     let item_area = parts.area;
     let (over_space, space_source) = (c.over_space, c.space_source);
+    let line = drop_line(h);
     let marquee = marquee_rect(c, parts.area, v);
     let f = draw::font_of(h);
     // Presentation parameter colours (a desktop's background).
@@ -865,8 +902,7 @@ fn paint(h: u32) {
                 continue;
             }
             let sel = row.attr & CRA_SELECTED != 0;
-            // Picked up for a lazy drag (CRA_PICKED): the icon halftoned.
-            let disabled = row.attr & (CRA_DISABLED | CRA_PICKED) != 0 || !enabled;
+            let disabled = row.attr & CRA_DISABLED != 0 || !enabled;
             let fg = if disabled { draw::GRAY_TEXT } else if sel { draw::hilite_text() } else { text };
             if v == View::Detail {
                 if sel {
@@ -913,6 +949,9 @@ fn paint(h: u32) {
                     }
                     x += w;
                 }
+                if row.attr & CRA_PICKED != 0 {
+                    picked(cv, row.rect);
+                }
                 if focus && row.attr & CRA_CURSORED != 0 {
                     cv.focus_rect(row.rect);
                 }
@@ -949,6 +988,9 @@ fn paint(h: u32) {
                     cv.fill(mark, draw::hilite());
                 }
                 cv.fill(row.text_r, draw::hilite());
+            } else if v == View::Icon && has_icon {
+                // A title covers the icons and titles it is over.
+                cv.fill(row.text_r, bg.unwrap_or(draw::window()));
             }
             if row.attr & CRA_INUSE != 0 {
                 hatch(cv, mark, if sel { draw::hilite_text() } else { text });
@@ -962,6 +1004,9 @@ fn paint(h: u32) {
                 let x = if v == View::Icon { row.text_r.left + (row.text_r.width() - tw) / 2 } else { row.text_r.left + 2 };
                 cv.text(x, y - f.height + f.descender, ln, fg, row.text_r);
                 y -= f.height;
+            }
+            if row.attr & CRA_PICKED != 0 {
+                picked(cv, row.text_r);
             }
             // The icon view marks the icon, the others the text.
             let on_icon = has_icon && v == View::Icon;
@@ -979,6 +1024,9 @@ fn paint(h: u32) {
         if over_space {
             inverted_box(cv, grow(area, -1));
         }
+        if let Some(l) = line {
+            inverted_box(cv, l);
+        }
         if space_source {
             source_box(cv, grow(area, -1), space_radius(area));
         }
@@ -989,6 +1037,14 @@ fn paint(h: u32) {
     });
     owner_draw(h, owner_rows);
     owner_draw_cells(h, item_area, owner_cells);
+}
+
+/// A record's text the owner draws, and what lies over it.
+struct OwnerRow {
+    rec: u32,
+    text: Rect,
+    attr: u32,
+    over: Vec<Rect>,
 }
 
 /// A details view cell the owner draws.
@@ -1054,17 +1110,25 @@ fn owner_draw_cells(h: u32, area: Rect, cells: Vec<OwnerCell>) {
 /// hps, fsState, fsAttribute, fsStateOld, fsAttributeOld, rclItem,
 /// idItem CMA_TEXT, hItem the CNRDRAWITEMINFO: pRecord, pFieldInfo).
 /// The container drew the text already; an owner that draws returns
-/// TRUE and paints over it.
-fn owner_draw(h: u32, rows: Vec<(u32, Rect, u32)>) {
+/// TRUE and paints over it, except where records above it are.
+fn owner_draw(h: u32, rows: Vec<OwnerRow>) {
     if rows.is_empty() {
         return;
     }
     let (owner, id) = (ctl::owner(h), ctl::id(h));
     let hps = win::WinGetPS(h);
-    for (r, t, a) in rows {
+    for OwnerRow { rec: r, text: t, attr: a, over } in rows {
+        let saved = if over.is_empty() { 0 } else { crate::gpiapi::GpiSavePS(hps) };
+        for o in over {
+            let o = crate::gpiapi::RectL { left: o.left, bottom: o.bottom, right: o.right, top: o.top };
+            crate::gpiobj::GpiExcludeClipRectangle(hps, &o);
+        }
         let info: [u32; 2] = [r, 0];
         let oi: [u32; 12] = [h, hps, a, a, a, a, t.left as u32, t.bottom as u32, t.right as u32, t.top as u32, CMA_TEXT, info.as_ptr() as u32];
         send(owner, WM_DRAWITEM, id, oi.as_ptr() as u32);
+        if saved > 0 {
+            crate::gpiapi::GpiRestorePS(hps, saved);
+        }
     }
     win::WinReleasePS(hps);
 }
@@ -1078,21 +1142,38 @@ fn owner_draw(h: u32, rows: Vec<(u32, Rect, u32)>) {
 /// CN_DRAGLEAVE, DM_DROP as CN_DROP (the record at the drop position),
 /// DM_DROPHELP as CN_DROPHELP. The record under the pointer has target
 /// emphasis while it is.
+///
+/// With CA_ORDEREDTARGETEMPH or CA_MIXEDTARGETEMPH (as IBM's
+/// CnrProcessDragOver and CnrQueryRecordTargetEmphPos): near a record's
+/// edge, half of its height or a quarter, what is dragged goes between
+/// the records; a line shows there and the owner hears CN_DRAGAFTER with
+/// the record above it (CMA_FIRST: none).
 fn drag_msg(h: u32, msg: u32, pdinfo: u32, mp2: u32) -> u32 {
     // The DRAGINFO is shared memory the owner's process may not have yet
     // (what DrgAccessDraginfo does).
     if pdinfo > 0x2c {
         unsafe { DosGetSharedMem((pdinfo - 0x2c) as *mut u8, 3) };
     }
+    let mut after = None;
     let rec = if msg == DM_DRAGLEAVE || pdinfo == 0 {
         0
     } else {
         let pos = if msg == DM_DRAGOVER { mp2 } else { rd(pdinfo, 12) };
         let o = st().desk.origin(h);
         let p = Point { x: pos as i16 as i32 - o.x, y: (pos >> 16) as i16 as i32 - o.y };
-        record_at(h, p).filter(|x| !x.1).map_or(0, |x| x.0)
+        match record_at(h, p).filter(|x| !x.1) {
+            Some((r, _, at)) => {
+                after = between(h, r, at, p.y);
+                r
+            }
+            None => {
+                after = if ordered(h) == Some(2) { data(h).and_then(|c| item_order(c).last().copied()) } else { None };
+                0
+            }
+        }
     };
-    let new = if msg == DM_DRAGOVER { rec } else { 0 };
+    set_drop_after(h, if msg == DM_DRAGOVER && rec != 0 { after.unwrap_or(0) } else { 0 });
+    let new = if msg == DM_DRAGOVER && after.is_none() { rec } else { 0 };
     let old = data(h).map_or(0, |c| core::mem::replace(&mut c.drop_on, new));
     show_over_space(h, msg == DM_DRAGOVER && rec == 0);
     if old != new {
@@ -1104,14 +1185,85 @@ fn drag_msg(h: u32, msg: u32, pdinfo: u32, mp2: u32) -> u32 {
         }
     }
     let code = match msg {
+        DM_DRAGOVER if after.is_some() => CN_DRAGAFTER,
         DM_DRAGOVER => CN_DRAGOVER,
         DM_DRAGLEAVE => CN_DRAGLEAVE,
         DM_DROP => CN_DROP,
         _ => CN_DROPHELP,
     };
-    let cdi: [u32; 2] = [pdinfo, rec];
+    let cdi: [u32; 2] = [pdinfo, after.filter(|_| rec != 0).unwrap_or(rec)];
     let r = send(ctl::owner(h), WM_CONTROL, mp(ctl::id(h), code), cdi.as_ptr() as u32);
     if msg == DM_DRAGOVER { r } else { 0 }
+}
+
+/// Whether what is dragged can go between the records, and the part of a
+/// record at each edge that means so (a half or a quarter).
+fn ordered(h: u32) -> Option<i32> {
+    let c = data(h)?;
+    if matches!(view(c), View::Icon | View::Tree) {
+        None
+    } else if c.attr & CA_MIXEDTARGETEMPH != 0 {
+        Some(4)
+    } else if c.attr & CA_ORDEREDTARGETEMPH != 0 {
+        Some(2)
+    } else {
+        None
+    }
+}
+
+/// At height `y` over record `r` (at `at`): the record what is dragged
+/// goes after (CMA_FIRST: before all), or none (onto `r`).
+fn between(h: u32, r: u32, at: Rect, y: i32) -> Option<u32> {
+    let (part, d) = (ordered(h)?, at.height());
+    let up = y - at.bottom;
+    if up <= d / part {
+        Some(r)
+    } else if up < (part - 1) * d / part {
+        None
+    } else {
+        let v = item_order(data(h)?);
+        let i = v.iter().position(|&x| x == r)?;
+        Some(if i == 0 { CMA_FIRST } else { v[i - 1] })
+    }
+}
+
+/// The line for `c.drop_after`, in the window.
+fn drop_line(h: u32) -> Option<Rect> {
+    let after = data(h)?.drop_after;
+    if after == 0 {
+        return None;
+    }
+    let l = compute(h)?;
+    let c = data(h)?;
+    let first = after == CMA_FIRST;
+    let p = if first { l.placed.first() } else { l.placed.iter().find(|p| l.recs[p.index] == after) }?;
+    let r = to_window(c, l.parts.area, l.view, p.rect);
+    let a = l.parts.area;
+    let y = (if first { r.top - 1 } else { r.bottom - 1 }).clamp(a.bottom, (a.top - 1).max(a.bottom));
+    let (x0, x1) = if l.view == View::Detail { (a.left, a.right) } else { (r.left, r.right) };
+    Some(Rect::new(x0, y, x1, y + 1).intersect(&a))
+}
+
+fn set_drop_after(h: u32, after: u32) {
+    if data(h).is_none_or(|c| c.drop_after == after) {
+        return;
+    }
+    let old = drop_line(h);
+    data(h).unwrap().drop_after = after;
+    for r in old.into_iter().chain(drop_line(h)) {
+        st().desk.invalidate(h, Some(r), false);
+    }
+}
+
+/// Record `r` comes before the others in the icon view.
+fn raise(h: u32, r: u32) {
+    let Some(c) = data(h) else { return };
+    if c.z.last() != Some(&r) {
+        if let Some(i) = c.z.iter().position(|&x| x == r) {
+            c.z.remove(i);
+            c.z.push(r);
+        }
+    }
 }
 
 /// Target emphasis on the background: something is over the empty space.
@@ -1173,6 +1325,10 @@ fn emphasize(h: u32, r: u32, bits: u32, on: bool) {
         return;
     }
     set_attr(r, n);
+    // Selecting an icon brings it to the top, for good.
+    if on && bits & CRA_SELECTED != 0 {
+        raise(h, r);
+    }
     invalidate_record(h, r);
     if bits & (CRA_TARGET | CRA_FILTERED) == 0 {
         notify_emphasis(h, r, (a ^ n) & 0xffff);
@@ -1334,6 +1490,10 @@ fn remove_one(h: u32, r: u32, free: bool) {
     let c = data(h).unwrap();
     c.top.retain(|&x| x != r);
     c.z.retain(|&x| x != r);
+    c.other_icon.remove(&r);
+    if c.drop_after == r {
+        c.drop_after = 0;
+    }
     if let Some(p) = c.parent.remove(&r) {
         if let Some(v) = c.kids.get_mut(&p) {
             v.retain(|&x| x != r);
@@ -1918,8 +2078,36 @@ fn key(h: u32, mp1: u32, mp2: u32) -> bool {
                 }
                 return true;
             }
+            if k.ch > b' ' && !k.alt() && !k.ctrl() {
+                type_ahead(h, k.ch, cur, &order, mode);
+                return true;
+            }
             false
         }
+    }
+}
+
+/// A character typed: the cursor goes to the next record (after the
+/// cursor, around) whose text begins with it. The details view looks at
+/// every column.
+fn type_ahead(h: u32, ch: u8, cur: u32, order: &[u32], mode: SelMode) {
+    let Some(c) = data(h) else { return };
+    let want = crate::misc::upper850(ch);
+    let hit = |r: u32| {
+        let begins = |t: &[u8]| t.first().is_some_and(|&b| crate::misc::upper850(b) == want);
+        if view(c) == View::Detail && !c.fields.is_empty() {
+            columns(c).iter().any(|&f| begins(&cell_text(r, f)))
+        } else {
+            begins(&record_text(h, c, r))
+        }
+    };
+    let at = order.iter().position(|&x| x == cur).map_or(0, |i| i + 1);
+    let Some(&r) = order[at..].iter().chain(&order[..at]).find(|&&r| hit(r)) else { return };
+    if mode == SelMode::Multiple {
+        set_cursor(h, r);
+        reveal(h, r);
+    } else {
+        pick(h, r, Pick::Move { shift: false, ctrl: false });
     }
 }
 
@@ -2184,6 +2372,8 @@ pub extern "C" fn container_proc(h: u32, msg: u32, mp1: u32, mp2: u32) -> u32 {
                 over_space: false,
                 space_source: false,
                 track: None,
+                other_icon: BTreeMap::new(),
+                drop_after: 0,
             });
             sync_scroll(h);
             0
@@ -2245,6 +2435,22 @@ pub extern "C" fn container_proc(h: u32, msg: u32, mp1: u32, mp2: u32) -> u32 {
         DM_DRAGOVER | DM_DRAGLEAVE | DM_DROP | DM_DROPHELP => drag_msg(h, msg, mp1, mp2),
         // From the pointer (button 2 clicked): the record under it, or the
         // container itself over empty space.
+        WM_PICKUP => {
+            // Alt and button 2: no drag, no menu (CNRDRAGINIT, as for
+            // CN_INITDRAG; no record over the empty space).
+            let p = ctl::mouse_pos(mp1);
+            let r = record_at(h, p).filter(|x| !x.1).map_or(0, |x| x.0);
+            let (o, (ox, oy)) = (st().desk.origin(h), if r != 0 { record_offset(h, r, p) } else { (0, 0) });
+            let init: [u32; 6] = [h, r, (p.x + o.x) as u32, (p.y + o.y) as u32, ox as u32, oy as u32];
+            if let Some(c) = data(h) {
+                c.b2 = None;
+            }
+            if st().capture == h {
+                st().capture = 0;
+            }
+            send(ctl::owner(h), WM_CONTROL, mp(ctl::id(h), CN_PICKUP), init.as_ptr() as u32);
+            1
+        }
         WM_CONTEXTMENU => {
             let r = record_at(h, ctl::mouse_pos(mp1)).filter(|x| !x.1).map_or(0, |x| x.0);
             notify_rec(h, CN_CONTEXTMENU, r);
@@ -2395,6 +2601,20 @@ pub extern "C" fn container_proc(h: u32, msg: u32, mp1: u32, mp2: u32) -> u32 {
             arrange(h);
             1
         }
+        CM_SETANIMATIONICON => {
+            // {cb, count, HPOINTER list, fRedraw}: the icon shown in place
+            // of the record's own, until it is set again with none.
+            let Some(c) = data(h) else { return 0 };
+            if !contains(c, mp1) || mp2 == 0 {
+                return 0;
+            }
+            let (n, list, redraw) = (rd(mp2, 4), rd(mp2, 8), rd(mp2, 12));
+            let old = if n == 0 || list == 0 { c.other_icon.remove(&mp1) } else { c.other_icon.insert(mp1, rd(list, 0)) };
+            if redraw != 0 && old != c.other_icon.get(&mp1).copied() {
+                invalidate_record(h, mp1);
+            }
+            1
+        }
         CM_INVALIDATERECORD => {
             let (n, fl) = (lo(mp2) as usize, hi(mp2));
             let _ = (n, fl & (CMA_REPOSITION | CMA_TEXTCHANGED));
@@ -2402,7 +2622,14 @@ pub extern "C" fn container_proc(h: u32, msg: u32, mp1: u32, mp2: u32) -> u32 {
             sync_scroll(h);
             1
         }
-        CM_ERASERECORD | CM_INVALIDATEDETAILFIELDINFO | CM_QUERYRECORDINFO => {
+        CM_ERASERECORD => {
+            // A record about to move is drawn last where it goes: it is
+            // on top of those there.
+            raise(h, mp1);
+            ctl::invalidate(h);
+            1
+        }
+        CM_INVALIDATEDETAILFIELDINFO | CM_QUERYRECORDINFO => {
             ctl::invalidate(h);
             1
         }

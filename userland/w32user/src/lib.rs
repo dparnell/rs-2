@@ -163,6 +163,8 @@ pub fn queue() -> Queue {
     }
     let hab = unsafe { pm::WinInitialize(0) };
     let hmq = unsafe { pm::WinCreateMsgQueue(hab, 0) };
+    // Windows' menus follow the pointer.
+    unsafe { pm::Rs2MenuHover(1) };
     let q = Queue { tid: t, hab, hmq };
     QLOCK.with(|| QUEUES.get().push(q));
     if hmq != 0 {

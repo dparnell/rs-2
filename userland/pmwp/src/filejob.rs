@@ -513,6 +513,53 @@ fn collision(owner: u32, dir: &[u8], name: &[u8], dir_obj: bool) -> Answer {
     }
 }
 
+/// What becomes of an object whose title another one in its new folder
+/// has already.
+pub enum Clash {
+    Rename(Vec<u8>),
+    Replace,
+    Cancel,
+}
+
+/// An object titled `title` comes to a folder that has one (the title
+/// given back is `NAME:1`, or the next number `taken` does not know, unless
+/// the user enters another). `replace`: the one there can go. As the
+/// System object's Title page says: without asking, or with a dialog.
+pub fn title_clash(title: &[u8], folder: &[u8], replace: bool, taken: impl Fn(&[u8]) -> bool) -> Clash {
+    let free = (1..10000).map(|n| [title, alloc::format!(":{n}").as_bytes()].concat()).find(|t| !taken(t)).unwrap_or_else(|| title.to_vec());
+    match crate::system::name_clash() {
+        crate::system::NAMECLASH_REPLACE if replace => return Clash::Replace,
+        crate::system::NAMECLASH_PROMPT => {}
+        _ => return Clash::Rename(free),
+    }
+    let mut text = b"An object with the title \"".to_vec();
+    text.extend_from_slice(title);
+    text.extend_from_slice(b"\" is already in ");
+    text.extend_from_slice(folder);
+    text.extend_from_slice(if replace { b". Give this one another title, or replace the one there." } else { b". Give this one another title." });
+    let tpl = template(dialog_frame(b"Name Collision", 250, 100), alloc::vec![
+        // SS_TEXT | DT_WORDBREAK
+        item(WC_STATIC, &text, WS_VISIBLE | 0x0001 | 0x4000, (6, 50, 238, 44), ID_CTEXT),
+        label(b"New title:", (6, 38, 60), 0xffff),
+        item(WC_ENTRYFIELD, b"", WS_VISIBLE | WS_TABSTOP | WS_GROUP | 0x0004 | 0x0008, (8, 26, 234, 8), ID_CNAME),
+        item(WC_BUTTON, b"~Rename", WS_VISIBLE | WS_TABSTOP | WS_GROUP | 0x0400, (6, 4, 54, 14), DID_OK as u16),
+        item(WC_BUTTON, b"Re~place", WS_VISIBLE | WS_TABSTOP | if replace { 0 } else { WS_DISABLED }, (64, 4, 54, 14), ID_REPLACE),
+        item(WC_BUTTON, b"Cancel", WS_VISIBLE | WS_TABSTOP, (122, 4, 54, 14), DID_CANCEL as u16),
+    ]);
+    unsafe { *core::ptr::addr_of_mut!(COLLISION_NAME) = free };
+    let dlg = unsafe { WinCreateDlg(HWND_DESKTOP, HWND_DESKTOP, collision_proc as *const () as u32, tpl.as_ptr(), 0) };
+    if dlg == 0 {
+        return Clash::Cancel;
+    }
+    let r = unsafe { WinProcessDlg(dlg) };
+    unsafe { WinDestroyWindow(dlg) };
+    match r {
+        DID_OK => Clash::Rename(unsafe { (*core::ptr::addr_of!(COLLISION_NAME)).clone() }),
+        x if x == ID_REPLACE as u32 => Clash::Replace,
+        _ => Clash::Cancel,
+    }
+}
+
 // ---- The target folder dialog ----
 
 /// What the target folder dialog lists.
@@ -754,6 +801,16 @@ pub fn transfer(op: Op, objs: &[usize], folder: usize, name: Option<&[u8]>) {
                 items.push(JobItem { obj: o, src, folder, dir: dir.clone(), name: n });
             }
             _ => {
+                // An object with that title is there already.
+                let title = name.map(|n| n.to_vec()).unwrap_or_else(|| crate::obj::title(o));
+                let mut name = name.map(|n| n.to_vec());
+                if op == Op::Copy || crate::obj::folder_of(o) != folder {
+                    match crate::dnd::ask_clash(o, folder, &title, true) {
+                        Some(Some(t)) => name = Some(t),
+                        Some(None) => {}
+                        None => continue,
+                    }
+                }
                 let made = match op {
                     Op::Copy => crate::obj::call(m::WPObject::wpCopyObject, &[o, folder, 0]),
                     Op::Move => {
@@ -761,7 +818,7 @@ pub fn transfer(op: Op, objs: &[usize], folder: usize, name: Option<&[u8]>) {
                     }
                 };
                 if let (Some(n), true) = (name, made != 0) {
-                    let t = z(n);
+                    let t = z(&n);
                     crate::obj::call(m::WPObject::wpSetTitle, &[made, t.as_ptr() as usize]);
                 }
             }

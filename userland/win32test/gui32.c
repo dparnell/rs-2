@@ -985,6 +985,182 @@ static void system_icon_checks(void)
     ReleaseDC(NULL, screen);
 }
 
+/* CBN_EDITCHANGE is for what the user types. */
+static int combo_notes;
+
+static LRESULT CALLBACK combo_owner(HWND h, UINT m, WPARAM w, LPARAM l)
+{
+    if (m == WM_COMMAND && LOWORD(w) == 78 && (HIWORD(w) == CBN_EDITCHANGE || HIWORD(w) == CBN_EDITUPDATE))
+        combo_notes++;
+    return DefWindowProcA(h, m, w, l);
+}
+
+static void combo_edit_notes(void)
+{
+    WNDCLASSA wc = {0};
+    HWND p, c;
+    char t[16];
+    wc.lpfnWndProc = combo_owner;
+    wc.hInstance = GetModuleHandleA(NULL);
+    wc.lpszClassName = "Gui32ComboOwner";
+    RegisterClassA(&wc);
+    p = CreateWindowA("Gui32ComboOwner", "", WS_POPUP, 0, 0, 200, 100, main_wnd, NULL, wc.hInstance, NULL);
+    c = CreateWindowA("COMBOBOX", "", WS_CHILD | WS_VISIBLE | CBS_DROPDOWN, 0, 0, 100, 90, p, (HMENU)78, wc.hInstance, NULL);
+    SendMessageA(c, CB_ADDSTRING, 0, (LPARAM)"first");
+    SetWindowTextA(c, "text");
+    SendMessageA(c, CB_SETCURSEL, 0, 0);
+    check("no CBN_EDITCHANGE for the program's text", combo_notes == 0 && GetWindowTextA(c, t, sizeof t) == 5);
+    SendMessageA(GetWindow(c, GW_CHILD), WM_CHAR, 'x', 1);
+    check("but for a typed letter", combo_notes == 2 && GetWindowTextA(c, t, sizeof t) == 1);
+    DestroyWindow(p);
+}
+
+/* Buttons with a picture, push-like check boxes. */
+/* The built-in cursors are not the built-in icons, though IDC_IBEAM and
+   IDI_HAND, IDC_CROSS and IDI_EXCLAMATION... have the same numbers. */
+static void system_cursors(void)
+{
+    static const struct { int id, x, y; } c[] = {{32512, 0, 0}, {32513, -1, -1}, {32514, -1, -1}, {32515, 10, 10}, {32516, 4, 0}, {32649, 5, 0}, {32651, 0, 0}, {32648, -1, -1}};
+    HDC dc = GetDC(main_wnd);
+    ICONINFO ii;
+    HCURSOR was;
+    int i;
+    for (i = 0; i < 8; i++) {
+        HCURSOR h = LoadCursorA(NULL, MAKEINTRESOURCEA(c[i].id));
+        BOOL ok = h && GetIconInfo(h, &ii);
+        check("GetIconInfo of a built-in cursor", ok && !ii.fIcon && (c[i].x < 0 || ((int)ii.xHotspot == c[i].x && (int)ii.yHotspot == c[i].y)));
+        if (ok) {
+            DeleteObject(ii.hbmMask);
+            DeleteObject(ii.hbmColor);
+        }
+    }
+    check("a cursor is not the icon of its number", (HANDLE)LoadCursorA(NULL, MAKEINTRESOURCEA(32515)) != (HANDLE)LoadIconA(NULL, MAKEINTRESOURCEA(32515)));
+    check("GetIconInfo of a built-in icon", GetIconInfo(LoadIconA(NULL, MAKEINTRESOURCEA(32515)), &ii) && ii.fIcon);
+    was = SetCursor(LoadCursorA(NULL, MAKEINTRESOURCEA(32515)));
+    check("SetCursor gives the cursor back", SetCursor(was) == LoadCursorA(NULL, MAKEINTRESOURCEA(32515)));
+    /* The cross inverts: a white line on black, nothing beside it. */
+    {
+        RECT r = {0, 0, 32, 32};
+        HDC mem = CreateCompatibleDC(dc);
+        HBITMAP bm = CreateCompatibleBitmap(dc, 32, 32);
+        HGDIOBJ old = SelectObject(mem, bm);
+        FillRect(mem, &r, GetStockObject(BLACK_BRUSH));
+        DrawIconEx(mem, 0, 0, LoadCursorA(NULL, MAKEINTRESOURCEA(32515)), 32, 32, 0, NULL, DI_NORMAL);
+        check("DrawIconEx draws the cross", GetPixel(mem, 10, 3) == RGB(255, 255, 255) && GetPixel(mem, 3, 10) == RGB(255, 255, 255) && GetPixel(mem, 3, 3) == 0);
+        SelectObject(mem, old);
+        DeleteObject(bm);
+        DeleteDC(mem);
+    }
+    ReleaseDC(main_wnd, dc);
+}
+
+/* A LOGFONT's width is the average character width: the face's own gives
+   the face as it is, twice it characters twice as wide and as high. */
+/* The raster fonts' cells are Windows' own (VCL scales its forms by
+   them), and their opaque background is the cell. */
+static void raster_cells(void)
+{
+    static const struct { const char *face; int size, h, asc, lead, ave; } w[] = {
+        {"MS Sans Serif", -11, 13, 11, 2, 5}, {"MS Sans Serif", 13, 13, 11, 2, 5}, {"MS Sans Serif", -13, 16, 13, 3, 7},
+        {"MS Sans Serif", -16, 20, 16, 4, 8}, {"MS Sans Serif", -32, 37, 29, 5, 16}, {"MS Serif", -11, 13, 11, 2, 5}, {"MS Serif", -19, 21, 16, 3, 9},
+    };
+    HDC dc = GetDC(main_wnd), mem = CreateCompatibleDC(dc);
+    HBITMAP bm = CreateCompatibleBitmap(dc, 100, 40), obm = SelectObject(mem, bm);
+    RECT all = {0, 0, 100, 40};
+    int i;
+    for (i = 0; i < 7; i++) {
+        HFONT f = CreateFontA(w[i].size, 0, 0, 0, 400, 0, 0, 0, 0, 0, 0, 0, 0, w[i].face), old = SelectObject(mem, f);
+        TEXTMETRICA t;
+        SIZE s;
+        GetTextMetricsA(mem, &t);
+        GetTextExtentPoint32A(mem, "0", 1, &s);
+        checkv(w[i].face, t.tmHeight == w[i].h && t.tmAscent == w[i].asc && t.tmInternalLeading == w[i].lead && t.tmAveCharWidth == w[i].ave && s.cy == w[i].h, t.tmHeight);
+        FillRect(mem, &all, GetStockObject(WHITE_BRUSH));
+        SetBkColor(mem, RGB(255, 0, 0));
+        TextOutA(mem, 2, 0, "iii", 3);
+        checkv("a raster font's background is its cell", GetPixel(mem, 2, w[i].h - 1) == RGB(255, 0, 0) && GetPixel(mem, 2, w[i].h) == RGB(255, 255, 255), i);
+        DeleteObject(SelectObject(mem, old));
+    }
+    SelectObject(mem, obm);
+    DeleteObject(bm);
+    DeleteDC(mem);
+    ReleaseDC(main_wnd, dc);
+}
+
+static void font_widths(void)
+{
+    static const char *faces[] = {"Arial", "Times New Roman", "Courier New"};
+    static const int sizes[] = {-16, -42, -300};
+    HDC dc = GetDC(main_wnd);
+    int i, k;
+    for (i = 0; i < 3; i++)
+        for (k = 0; k < 3; k++) {
+            HFONT f = CreateFontA(sizes[k], 0, 0, 0, 400, 0, 0, 0, 0, 0, 0, 0, 0, faces[i]), f1, f2, old;
+            TEXTMETRICA t, t1, t2;
+            SIZE s, s1, s2;
+            old = SelectObject(dc, f);
+            GetTextMetricsA(dc, &t);
+            GetTextExtentPoint32A(dc, "Home page", 9, &s);
+            f1 = CreateFontA(sizes[k], t.tmAveCharWidth, 0, 0, 400, 0, 0, 0, 0, 0, 0, 0, 0, faces[i]);
+            f2 = CreateFontA(sizes[k], 2 * t.tmAveCharWidth, 0, 0, 400, 0, 0, 0, 0, 0, 0, 0, 0, faces[i]);
+            SelectObject(dc, f1);
+            GetTextMetricsA(dc, &t1);
+            GetTextExtentPoint32A(dc, "Home page", 9, &s1);
+            SelectObject(dc, f2);
+            GetTextMetricsA(dc, &t2);
+            GetTextExtentPoint32A(dc, "Home page", 9, &s2);
+            SelectObject(dc, old);
+            check("a font of its own average width is itself", s1.cx == s.cx && t1.tmAveCharWidth == t.tmAveCharWidth && t1.tmHeight == t.tmHeight);
+            check("a font twice as wide", abs(s2.cx - 2 * s.cx) <= 12 && abs(t2.tmAveCharWidth - 2 * t.tmAveCharWidth) <= 2 && abs(t2.tmHeight - t.tmHeight) <= 2);
+            if (abs(s2.cx - 2 * s.cx) > 12 || abs(t2.tmHeight - t.tmHeight) > 2 || s1.cx != s.cx)
+                printf("%s %d: %ld %ld %ld ave %ld %ld %ld high %ld %ld %ld\n", faces[i], sizes[k], s.cx, s1.cx, s2.cx, t.tmAveCharWidth, t1.tmAveCharWidth, t2.tmAveCharWidth, t.tmHeight, t1.tmHeight, t2.tmHeight);
+            DeleteObject(f);
+            DeleteObject(f1);
+            DeleteObject(f2);
+        }
+    ReleaseDC(main_wnd, dc);
+}
+
+static void button_styles(void)
+{
+    HWND b = CreateWindowA("BUTTON", "", WS_CHILD | WS_VISIBLE | BS_BITMAP, 0, 0, 40, 30, main_wnd, (HMENU)77, NULL, NULL);
+    HDC dc = GetDC(b), mem;
+    HBITMAP bm = CreateCompatibleBitmap(dc, 10, 10);
+    RECT r = {0, 0, 10, 10};
+    HBRUSH red = CreateSolidBrush(RGB(255, 0, 0));
+    HGDIOBJ old;
+    mem = CreateCompatibleDC(dc);
+    old = SelectObject(mem, bm);
+    FillRect(mem, &r, red);
+    SelectObject(mem, old);
+    DeleteDC(mem);
+    DeleteObject(red);
+    check("BM_SETIMAGE", SendMessageA(b, BM_SETIMAGE, IMAGE_BITMAP, (LPARAM)bm) == 0 && SendMessageA(b, BM_GETIMAGE, IMAGE_BITMAP, 0) == (LRESULT)bm);
+    UpdateWindow(b);
+    check("a picture button shows it in the middle", GetPixel(dc, 20, 15) == RGB(255, 0, 0) && GetPixel(dc, 10, 15) != RGB(255, 0, 0));
+    SendMessageA(b, BM_SETSTYLE, BS_DEFPUSHBUTTON, TRUE);
+    UpdateWindow(b);
+    check("BM_SETSTYLE leaves BS_BITMAP", (GetWindowLongA(b, GWL_STYLE) & 0xffff) == (BS_BITMAP | BS_DEFPUSHBUTTON) && GetPixel(dc, 20, 15) == RGB(255, 0, 0));
+    EnableWindow(b, FALSE);
+    UpdateWindow(b);
+    check("a disabled one is grey", GetPixel(dc, 20, 15) == GetSysColor(COLOR_BTNSHADOW));
+    ReleaseDC(b, dc);
+    DestroyWindow(b);
+    DeleteObject(bm);
+    b = CreateWindowA("BUTTON", "", WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX | BS_PUSHLIKE, 0, 0, 40, 30, main_wnd, (HMENU)77, NULL, NULL);
+    dc = GetDC(b);
+    UpdateWindow(b);
+    {
+        COLORREF up = GetPixel(dc, 10, 1), down;
+        SendMessageA(b, BM_CLICK, 0, 0);
+        UpdateWindow(b);
+        down = GetPixel(dc, 10, 1);
+        check("a push-like check box is down while checked", up == RGB(255, 255, 255) && down == GetSysColor(COLOR_BTNSHADOW) && SendMessageA(b, BM_GETCHECK, 0, 0) == 1);
+    }
+    ReleaseDC(b, dc);
+    DestroyWindow(b);
+}
+
 /* A checked check box shows a tick, not an X: the tick's first column
  * is low in the box, where an X's arm is high. */
 static void tick_checks(void)
@@ -1022,6 +1198,11 @@ static void user_checks(void)
     ownerdraw_clip_checks();
     system_icon_checks();
     tick_checks();
+    button_styles();
+    font_widths();
+    raster_cells();
+    system_cursors();
+    combo_edit_notes();
     check("WM_CREATE", got_create == 1);
     check("CREATESTRUCT lpCreateParams", create_param == 0x5150);
     check("CREATESTRUCT lpszName", got_create_param);
@@ -1478,8 +1659,65 @@ static LRESULT CALLBACK gm_proc(int code, WPARAM wp, LPARAM lp)
     return CallNextHookEx(gm_hook, code, wp, lp);
 }
 
+/* What windows hear when their parent goes: "a" to "c" for WM_DESTROY of
+   the frame, the view and the view's child, "A" to "C" for WM_NCDESTROY. */
+static char going[16];
+static LRESULT CALLBACK going_proc(HWND h, UINT m, WPARAM wp, LPARAM lp)
+{
+    if (m == WM_DESTROY || m == WM_NCDESTROY) {
+        char s[2] = { (char)((m == WM_DESTROY ? 'a' : 'A') + GetWindowLongA(h, GWL_ID)), 0 };
+        if (m == WM_DESTROY && GetWindowLongA(h, GWL_ID) && !GetWindowLongA(GetParent(h), GWL_WNDPROC))
+            s[0] = '?';
+        lstrcatA(going, s);
+        if (m == WM_DESTROY)
+            DestroyWindow(h); /* (under way already) */
+    }
+    return DefWindowProcA(h, m, wp, lp);
+}
+
+static void going_checks(void)
+{
+    WNDCLASSA wc = {0};
+    HWND a, b, s;
+    RECT r;
+    wc.lpfnWndProc = going_proc;
+    wc.hInstance = GetModuleHandleA(NULL);
+    wc.lpszClassName = "Gui32Going";
+    RegisterClassA(&wc);
+    a = CreateWindowA("Gui32Going", "", WS_CHILD | WS_VISIBLE, 0, 0, 100, 100, main_wnd, (HMENU)0, wc.hInstance, NULL);
+    b = CreateWindowA("Gui32Going", "", WS_CHILD | WS_VISIBLE, 0, 0, 90, 90, a, (HMENU)1, wc.hInstance, NULL);
+    CreateWindowA("Gui32Going", "", WS_CHILD | WS_VISIBLE, 0, 0, 80, 80, b, (HMENU)2, wc.hInstance, NULL);
+    s = CreateWindowA("SCROLLBAR", "", WS_CHILD | SBS_VERT | SBS_RIGHTALIGN, 0, 0, 80, 90, a, (HMENU)9, wc.hInstance, NULL);
+    GetWindowRect(s, &r);
+    MapWindowPoints(NULL, a, (POINT *)&r, 2);
+    if (r.right != 80 || r.bottom != 90)
+        printf("  %ld,%ld-%ld,%ld\n", r.left, r.top, r.right, r.bottom);
+    check("SBS_RIGHTALIGN: the standard width at the right", r.right == 80 && r.right - r.left == GetSystemMetrics(SM_CXVSCROLL) && r.bottom == 90);
+    DestroyWindow(a);
+    check("WM_DESTROY from the parent down, then WM_NCDESTROY from the children up", !lstrcmpA(going, "abcCBA"));
+    check("... all gone", !IsWindow(a) && !IsWindow(b) && !IsWindow(s));
+}
+
+/* A dialog hidden while its owner is still disabled (FrontPage). */
+static void hidden_dialog(void)
+{
+    HWND d;
+    SetActiveWindow(main_wnd);
+    d = CreateWindowA("Gui32Going", "dialog", WS_POPUP | WS_CAPTION | WS_VISIBLE, 50, 50, 200, 100, main_wnd, NULL, GetModuleHandleA(NULL), NULL);
+    SetActiveWindow(d);
+    EnableWindow(main_wnd, FALSE);
+    ShowWindow(d, SW_HIDE);
+    EnableWindow(main_wnd, TRUE);
+    if (GetActiveWindow() == d)
+        SetActiveWindow(main_wnd);
+    DestroyWindow(d);
+    check("the owner is active after a dialog", GetActiveWindow() == main_wnd);
+}
+
 static void hook_checks(void)
 {
+    going_checks();
+    hidden_dialog();
     MSG m;
     cwp_hook = SetWindowsHookExA(WH_CALLWNDPROC, cwp_proc, NULL, GetCurrentThreadId());
     cwp_hook2 = SetWindowsHookExA(WH_CALLWNDPROC, cwp_proc2, NULL, GetCurrentThreadId());

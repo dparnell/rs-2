@@ -108,8 +108,6 @@ forward! {
     WinIsChild = "PMWIN.768";
     WinIsRectEmpty = "PMWIN.770";
     WinIsThreadActive = "PMWIN.771";
-    WinSetDesktopWorkArea = "PMWIN.1068";
-    WinQueryDesktopWorkArea = "PMWIN.1069";
     WinIsWindow = "PMWIN.772";
     WinIsWindowEnabled = "PMWIN.773";
     WinIsWindowShowing = "PMWIN.774";
@@ -269,5 +267,7 @@ forward! {
     WinWindowFromPoint = "PMWIN.900";
     WinSetClipRegion = "PMWIN.1043";
     WinQueryClipRegion = "PMWIN.1044";
+    WinSetDesktopWorkArea = "PMWIN.1068";
+    WinQueryDesktopWorkArea = "PMWIN.1069";
     WinXxCreateHeap2 = "PMWIN.1072";
 }

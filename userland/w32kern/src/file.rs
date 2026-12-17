@@ -199,7 +199,7 @@ pub unsafe extern "stdcall" fn CreateFileA(name: *const u8, access: u32, share: 
         let e = match (rc, disposition) {
             (ERROR_OPEN_FAILED, CREATE_NEW) => err::FILE_EXISTS,
             (ERROR_OPEN_FAILED, _) => err::FILE_NOT_FOUND,
-            (r, _) => win_error(r),
+            (r, d) => path_error(&path, r, matches!(d, CREATE_NEW | CREATE_ALWAYS | OPEN_ALWAYS)),
         };
         if file_trace() {
             crate::trace(alloc::format!("w32: CreateFile {} (access {access:#x}, disposition {disposition}) failed: OS/2 {rc}, error {e}", core::str::from_utf8(n).unwrap_or("?")).as_bytes());
@@ -570,7 +570,7 @@ pub fn path_status(path: &[u8]) -> Result<[u8; 24], u32> {
     let mut b = [0u8; 24];
     match unsafe { os2::DosQueryPathInfo(p.as_ptr(), 1, b.as_mut_ptr(), 24) } {
         0 => Ok(b),
-        rc => Err(win_error(rc)),
+        rc => Err(path_error(&p, rc, false)),
     }
 }
 
@@ -625,7 +625,38 @@ pub unsafe extern "stdcall" fn SetFileAttributesA(name: *const u8, attr: u32) ->
     if rc != 0 { fail(win_error(rc), FALSE) } else { TRUE }
 }
 
+/// What an OS/2 error for the OS/2 path `p` is on Windows. FAT refuses a
+/// name that is not 8.3 with ERROR_FILENAME_EXCED_RANGE before it looks
+/// for it; on Windows such a name is just not there: a directory of the
+/// path gives ERROR_PATH_NOT_FOUND, the last name ERROR_FILE_NOT_FOUND.
+/// Only a name to be made (`making`) is still too long.
+fn path_error(p: &[u8], rc: u32, making: bool) -> u32 {
+    let p = p.strip_suffix(b"\0").unwrap_or(p);
+    if rc != 206 || p.len() >= 260 {
+        return win_error(rc);
+    }
+    let dir_there = match p.iter().rposition(|&c| c == b'\\') {
+        None | Some(0) => true,
+        Some(2) if p[1] == b':' => true,
+        Some(i) => {
+            let d = z(&p[..i]);
+            let mut b = [0u8; 24];
+            unsafe { os2::DosQueryPathInfo(d.as_ptr(), 1, b.as_mut_ptr(), 24) == 0 && u32_at(&b, 20) & 0x10 != 0 }
+        }
+    };
+    match (dir_there, making) {
+        (false, _) => err::PATH_NOT_FOUND,
+        (true, false) => err::FILE_NOT_FOUND,
+        (true, true) => 206,
+    }
+}
+
 fn path_call(name: *const u8, f: impl FnOnce(*const u8) -> u32) -> i32 {
+    path_call_to(name, None, f)
+}
+
+/// path_call for a function that makes `to` (from `name`, or itself).
+fn path_call_to(name: *const u8, to: Option<&[u8]>, f: impl FnOnce(*const u8) -> u32) -> i32 {
     let p = z(&os2_path(unsafe { cstr(name) }));
     let rc = f(p.as_ptr());
     if file_trace() {
@@ -634,7 +665,13 @@ fn path_call(name: *const u8, f: impl FnOnce(*const u8) -> u32) -> i32 {
     }
     match rc {
         0 => TRUE,
-        rc => fail(win_error(rc), FALSE),
+        rc => {
+            let e = match to {
+                Some(t) if &p[..] == t || path_status(unsafe { cstr(name) }).is_ok() => path_error(t, rc, true),
+                _ => path_error(&p, rc, false),
+            };
+            fail(e, FALSE)
+        }
     }
 }
 
@@ -651,7 +688,7 @@ pub unsafe extern "stdcall" fn DeleteFileW(name: *const u16) -> i32 {
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn CreateDirectoryA(name: *const u8, _sa: u32) -> i32 {
-    let r = path_call(name, |p| unsafe { os2::DosCreateDir(p, core::ptr::null_mut()) });
+    let r = path_call_to(name, Some(&z(&os2_path(unsafe { cstr(name) }))), |p| unsafe { os2::DosCreateDir(p, core::ptr::null_mut()) });
     // An existing directory: ERROR_ALREADY_EXISTS (OS/2 says access denied).
     if r == FALSE && crate::last_error() == err::ACCESS_DENIED {
         if let Ok(b) = path_status(unsafe { cstr(name) }) {
@@ -737,7 +774,7 @@ fn dir_is_empty(dir: &[u8]) -> bool {
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MoveFileA(from: *const u8, to: *const u8) -> i32 {
     let t = z(&os2_path(unsafe { cstr(to) }));
-    path_call(from, |p| unsafe { os2::DosMove(p, t.as_ptr()) })
+    path_call_to(from, Some(&t), |p| unsafe { os2::DosMove(p, t.as_ptr()) })
 }
 
 #[unsafe(no_mangle)]
@@ -766,7 +803,7 @@ pub unsafe extern "stdcall" fn CopyFileA(from: *const u8, to: *const u8, fail_if
         return fail(err::FILE_EXISTS, FALSE);
     }
     // DCPY_EXISTING
-    path_call(from, |p| unsafe { os2::DosCopy(p, t.as_ptr(), 1) })
+    path_call_to(from, Some(&t), |p| unsafe { os2::DosCopy(p, t.as_ptr(), 1) })
 }
 
 // ---- Searches ----
@@ -818,7 +855,7 @@ pub unsafe extern "stdcall" fn FindFirstFileA(spec: *const u8, fd: *mut u8) -> u
     let mut count = 1u32;
     let rc = unsafe { os2::DosFindFirst(s.as_ptr(), &mut hdir, 0x37, buf.as_mut_ptr(), buf.len() as u32, &mut count, 1) };
     if rc != 0 {
-        return fail(if rc == err::NO_MORE_FILES { err::FILE_NOT_FOUND } else { win_error(rc) }, INVALID_HANDLE_VALUE);
+        return fail(if rc == err::NO_MORE_FILES { err::FILE_NOT_FOUND } else { path_error(&s, rc, false) }, INVALID_HANDLE_VALUE);
     }
     unsafe { find_data(&buf, fd) };
     handles::add(Obj::Find { hdir })
@@ -921,7 +958,7 @@ pub unsafe extern "stdcall" fn SetCurrentDirectoryA(path: *const u8) -> i32 {
     }
     let r = z(rest);
     let rc = unsafe { os2::DosSetCurrentDir(r.as_ptr()) };
-    if rc != 0 { fail(win_error(rc), FALSE) } else { TRUE }
+    if rc != 0 { fail(path_error(&p, rc, false), FALSE) } else { TRUE }
 }
 
 #[unsafe(no_mangle)]
