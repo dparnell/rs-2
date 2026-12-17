@@ -1003,6 +1003,15 @@ small commits with W16TEST and the real programs in docs/WIN16.md
   items), menus the UTF-16 layout (and MENUEX), string tables UTF-16 in
   blocks of 16, icons and cursors the same groups as Win16. The core
   takes resources already decoded, so only the decoding is per facade.
+- **MS Sans Serif and MS Serif** are drawn with the outlines like
+  Arial's and Times New Roman's, but at their own sizes (8, 10, 12, 14,
+  18, 24 points) they have the cells of Windows' raster fonts (read from
+  Win-OS/2's SSERIFE.FON and SERIFE.FON; gdi.rs raster_cell): 8 points is
+  13 high, average width 5, where the outline's cell is 14 and 7. VCL
+  scales a form by its font's height, so controls ran past the edge of
+  every Delphi form. Between these sizes, and for Arial and the other
+  TrueType faces, the outline's own metrics serve; its average widths are
+  larger than Windows' Arial's (7 for 5 at 8 points).
 - **The built-in cursors** (IDC_ARROW ... IDC_HELP) have handles of their
   own: their numbers are partly those of the built-in icons (32513 is
   IDC_IBEAM and IDI_HAND), and one handle for both drew message icons in
