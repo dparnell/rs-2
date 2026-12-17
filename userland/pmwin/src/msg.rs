@@ -415,6 +415,7 @@ pub extern "C" fn WinCreateMsgQueue(_hab: u32, _cmsg: i32) -> u32 {
         msgs: Default::default(),
         sent: Default::default(),
         menu_mode: None,
+        menu_hover: false,
         accel: 0,
         msg_pos: s.pointer,
         msg_time: now(),

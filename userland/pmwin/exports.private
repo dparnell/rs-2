@@ -49,3 +49,4 @@ Rs2GpiCharWidthU 9041
 Rs2WinGetAsyncKeyState 9042
 Rs2SwitchToProcess 9043
 Rs2LazyPointer 9044
+Rs2MenuHover 9045

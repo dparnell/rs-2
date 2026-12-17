@@ -126,7 +126,7 @@ pub fn menu_items(target: usize, pickup: bool, frame: u32) -> Vec<Menu<'static>>
         let ours = picked().as_ref().map(|p| p.0);
         let here = view_for(target, frame).map(|w| wins()[w].client);
         let ok = pdinfo == 0 || (ours.is_some() && ours == here);
-        v.push(Menu::Item(WPMENUID_PICKUP as u16, b"P~ick up", ok));
+        v.push(Menu::Item(WPMENUID_PICKUP as u16, b"P~ickup", ok));
     }
     if pdinfo != 0 {
         let cnr = view_for(target, frame).map_or(0, |w| wins()[w].child);

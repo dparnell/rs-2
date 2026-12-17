@@ -333,6 +333,7 @@ WinSetKeyboardStateTable=__a_WinSetKeyboardStateTable @921
 WinLoadMenu=__a_WinLoadMenu @778
 WinCreateMenu=__a_WinCreateMenu @907
 WinPopupMenu=__a_WinPopupMenu @937
+Rs2MenuHover=__a_Rs2MenuHover @9045
 WinInitialize=__a_WinInitialize @763
 WinTerminate=__a_WinTerminate @888
 WinQueryAnchorBlock=__a_WinQueryAnchorBlock @800

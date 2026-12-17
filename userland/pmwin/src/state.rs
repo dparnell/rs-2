@@ -42,6 +42,8 @@ pub struct Queue {
     pub sent: VecDeque<Sent>,
     /// Menu tracking state (the queue's menu window has the capture).
     pub menu_mode: Option<crate::menu::Mode>,
+    /// Its menus follow the pointer without a button down (Rs2MenuHover).
+    pub menu_hover: bool,
     /// The queue's accelerator table.
     pub accel: u32,
     /// Position and time of the message last taken off the queue.

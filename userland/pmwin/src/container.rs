@@ -806,13 +806,22 @@ fn paint(h: u32) {
     let owner_all = c.attr & CA_OWNERDRAW != 0;
     // CA_OWNERDRAW: the owner may draw the records' text over the
     // container's (those wholly in the item area).
-    let mut owner_rows: Vec<(u32, Rect, u32)> = Vec::new();
-    for p in &l.placed {
+    let mut owner_rows: Vec<OwnerRow> = Vec::new();
+    for (k, p) in l.placed.iter().enumerate() {
         if c.attr & CA_OWNERDRAW != 0 && l.view != View::Detail {
             let t = to_window(c, l.parts.area, l.view, p.text);
             if !t.is_empty() && t.intersect(&l.parts.area) == t {
                 let r = l.recs[p.index];
-                owner_rows.push((r, t, attr(r)));
+                // What the records drawn later cover of it stays theirs.
+                let mut over = Vec::new();
+                if l.view == View::Icon {
+                    for q in &l.placed[k + 1..] {
+                        let part = |r: Rect| to_window(c, l.parts.area, l.view, r);
+                        let icon = if q.icon.is_empty() { q.icon } else { grow(part(q.icon), 2) };
+                        over.extend([icon, part(q.text)].into_iter().filter(|o| !o.intersect(&t).is_empty()));
+                    }
+                }
+                owner_rows.push(OwnerRow { rec: r, text: t, attr: attr(r), over });
             }
         }
         let r = l.recs[p.index];
@@ -1030,6 +1039,14 @@ fn paint(h: u32) {
     owner_draw_cells(h, item_area, owner_cells);
 }
 
+/// A record's text the owner draws, and what lies over it.
+struct OwnerRow {
+    rec: u32,
+    text: Rect,
+    attr: u32,
+    over: Vec<Rect>,
+}
+
 /// A details view cell the owner draws.
 struct OwnerCell {
     rec: u32,
@@ -1093,17 +1110,25 @@ fn owner_draw_cells(h: u32, area: Rect, cells: Vec<OwnerCell>) {
 /// hps, fsState, fsAttribute, fsStateOld, fsAttributeOld, rclItem,
 /// idItem CMA_TEXT, hItem the CNRDRAWITEMINFO: pRecord, pFieldInfo).
 /// The container drew the text already; an owner that draws returns
-/// TRUE and paints over it.
-fn owner_draw(h: u32, rows: Vec<(u32, Rect, u32)>) {
+/// TRUE and paints over it, except where records above it are.
+fn owner_draw(h: u32, rows: Vec<OwnerRow>) {
     if rows.is_empty() {
         return;
     }
     let (owner, id) = (ctl::owner(h), ctl::id(h));
     let hps = win::WinGetPS(h);
-    for (r, t, a) in rows {
+    for OwnerRow { rec: r, text: t, attr: a, over } in rows {
+        let saved = if over.is_empty() { 0 } else { crate::gpiapi::GpiSavePS(hps) };
+        for o in over {
+            let o = crate::gpiapi::RectL { left: o.left, bottom: o.bottom, right: o.right, top: o.top };
+            crate::gpiobj::GpiExcludeClipRectangle(hps, &o);
+        }
         let info: [u32; 2] = [r, 0];
         let oi: [u32; 12] = [h, hps, a, a, a, a, t.left as u32, t.bottom as u32, t.right as u32, t.top as u32, CMA_TEXT, info.as_ptr() as u32];
         send(owner, WM_DRAWITEM, id, oi.as_ptr() as u32);
+        if saved > 0 {
+            crate::gpiapi::GpiRestorePS(hps, saved);
+        }
     }
     win::WinReleasePS(hps);
 }

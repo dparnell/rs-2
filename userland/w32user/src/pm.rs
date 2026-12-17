@@ -71,6 +71,8 @@ unsafe extern "C" {
     pub fn WinSubclassWindow(h: u32, proc_: WndProc) -> usize;
     #[link_name = "PMWIN.716"]
     pub fn WinCreateMsgQueue(hab: u32, n: i32) -> u32;
+    #[link_name = "PMWIN.9045"]
+    pub fn Rs2MenuHover(on: u32) -> u32;
     #[link_name = "PMWIN.726"]
     pub fn WinDestroyMsgQueue(hmq: u32) -> u32;
     #[link_name = "PMWIN.888"]

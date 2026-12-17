@@ -1511,6 +1511,11 @@ fn change_view(w: usize, view: u32) {
     if wins()[w].view == view {
         return;
     }
+    // The desktop stays; the view gets a window of its own.
+    if wins()[w].desktop {
+        obj::call(m::WPObject::wpViewObject, &[wins()[w].obj, 0, view as usize, 0]);
+        return;
+    }
     let (folder, old) = (wins()[w].obj, wins()[w].frame);
     let mut swp = Swp::default();
     unsafe { WinQueryWindowPos(old, &mut swp) };
@@ -1528,6 +1533,43 @@ fn select_all(w: usize, on: bool) {
     }
 }
 
+/// Commands of a folder's view, from its menu bar or its pop-up menu.
+fn view_command(w: usize, id: u32) -> bool {
+    use crate::menu::*;
+    match id {
+        WPMENUID_SELALL => select_all(w, true),
+        WPMENUID_DESELALL => select_all(w, false),
+        WPMENUID_CHANGETOICON => change_view(w, OPEN_CONTENTS),
+        WPMENUID_CHANGETOTREE => change_view(w, OPEN_TREE),
+        WPMENUID_CHANGETODETAILS => change_view(w, OPEN_DETAILS),
+        WPMENUID_OPENPARENT => {
+            let p = obj::folder_of(wins()[w].obj);
+            if p != 0 {
+                obj::call(m::WPObject::wpViewObject, &[p, 0, OPEN_DEFAULT as usize, 0]);
+            }
+        }
+        _ => return false,
+    }
+    true
+}
+
+/// A shadow's Original, Locate: the object's folder opens with the object
+/// selected.
+pub fn locate(o: usize) {
+    let f = obj::folder_of(o);
+    if f == 0 {
+        return;
+    }
+    obj::call(m::WPObject::wpViewObject, &[f, 0, OPEN_DEFAULT as usize, 0]);
+    let Some(w) = wins().iter().position(|w| w.obj == f && w.view != OPEN_SETTINGS) else { return };
+    let r = record_of(w, o);
+    if r != 0 {
+        let cnr = wins()[w].child;
+        select_all(w, false);
+        send(cnr, CM_SETRECORDEMPHASIS, r, mp(1, CRA_SELECTED as u32 | CRA_CURSORED as u32));
+    }
+}
+
 /// A command from the menu bar.
 fn bar_command(w: usize, id: u32) {
     use crate::menu::*;
@@ -1538,22 +1580,7 @@ fn bar_command(w: usize, id: u32) {
         (bar.1, core::mem::take(&mut bar.2))
     };
     match id {
-        WPMENUID_SELALL => select_all(w, true),
-        WPMENUID_DESELALL => select_all(w, false),
-        WPMENUID_CHANGETOICON => change_view(w, OPEN_CONTENTS),
-        WPMENUID_CHANGETOTREE => change_view(w, OPEN_TREE),
-        WPMENUID_CHANGETODETAILS => change_view(w, OPEN_DETAILS),
-        WPMENUID_OPENPARENT => {
-            let p = obj::folder_of(folder);
-            if p != 0 {
-                obj::call(m::WPObject::wpViewObject, &[p, 0, OPEN_DEFAULT as usize, 0]);
-            }
-        }
-        MENUID_RENAME => {
-            if let Some(&o) = sel.first() {
-                rename(w, o);
-            }
-        }
+        _ if view_command(w, id) => {}
         _ => {
             let on_selection = matches!(pulldown, WPMENUID_EDITPULLDOWN | WPMENUID_SELECTEDPULLDOWN) && id != WPMENUID_FIND && id != WPMENUID_PASTE;
             if !on_selection {
@@ -1719,10 +1746,7 @@ extern "C" fn client_proc(h: u32, msg: u32, a: u32, b: u32) -> u32 {
             }
             if o != 0 {
                 let w = find_client(h);
-                if a & 0xffff == crate::menu::MENUID_RENAME {
-                    if let Some(w) = w {
-                        rename(w, o);
-                    }
+                if w.is_some_and(|w| wins()[w].obj == o && view_command(w, a & 0xffff)) {
                     return 0;
                 }
                 let frame = w.map_or(0, |w| wins()[w].frame);

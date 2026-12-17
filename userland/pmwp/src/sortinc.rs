@@ -26,14 +26,18 @@ pub const SORT_TYPE: u32 = 2;
 pub const SORT_REALNAME: u32 = 3;
 pub const SORT_SIZE: u32 = 4;
 pub const SORT_DATE: u32 = 5;
+pub const SORT_ACCESS: u32 = 6;
+pub const SORT_CREATION: u32 = 7;
 
 /// The sort attributes: (value, menu and page text).
-pub const ATTRIBUTES: [(u32, &[u8]); 5] = [
+pub const ATTRIBUTES: [(u32, &[u8]); 7] = [
     (SORT_NAME, b"~Name"),
     (SORT_TYPE, b"~Type"),
     (SORT_REALNAME, b"~Real name"),
     (SORT_SIZE, b"~Size"),
     (SORT_DATE, b"Last ~write date"),
+    (SORT_ACCESS, b"Last ~access date"),
+    (SORT_CREATION, b"~Creation date"),
 ];
 
 /// The Sort submenu's items: SORT_MENU + the attribute (rs2's ids).
@@ -86,15 +90,21 @@ pub fn included(folder: usize, o: usize) -> bool {
         .any(|p| wildcard(p, &t) || (!r.is_empty() && wildcard(p, &r)))
 }
 
-/// (size, write date and time) of a file system object.
-fn file_info(o: usize) -> (u32, u32) {
-    let Some(p) = wps::path_of(o) else { return (0, 0) };
+/// A file system object's size (SORT_SIZE) or one of its dates and times.
+fn file_info(o: usize, by: u32) -> u32 {
+    let Some(p) = wps::path_of(o) else { return 0 };
     let c = z(&p);
     let mut st = os2::FileStatus3::default();
     if unsafe { os2::DosQueryPathInfo(c.as_ptr(), 1, &mut st as *mut _ as *mut u8, core::mem::size_of::<os2::FileStatus3>() as u32) } != 0 {
-        return (0, 0);
+        return 0;
     }
-    (st.cb_file, (st.fdate_write as u32) << 16 | st.ftime_write as u32)
+    let at = |d: u16, t: u16| (d as u32) << 16 | t as u32;
+    match by {
+        SORT_SIZE => st.cb_file,
+        SORT_ACCESS => at(st.fdate_access, st.ftime_access),
+        SORT_CREATION => at(st.fdate_creation, st.ftime_creation),
+        _ => at(st.fdate_write, st.ftime_write),
+    }
 }
 
 fn upper(v: Vec<u8>) -> Vec<u8> {
@@ -113,8 +123,7 @@ pub fn order(by: u32, objs: &mut [usize]) {
             match by {
                 SORT_TYPE => (upper(som_class_title(o)), 0, name, o),
                 SORT_REALNAME => (upper(real_name(o)), 0, name, o),
-                SORT_SIZE => (Vec::new(), file_info(o).0, name, o),
-                SORT_DATE => (Vec::new(), file_info(o).1, name, o),
+                SORT_SIZE | SORT_DATE | SORT_ACCESS | SORT_CREATION => (Vec::new(), file_info(o, by), name, o),
                 _ => (name.clone(), 0, name, o),
             }
         })
@@ -139,8 +148,9 @@ fn som_class_title(o: usize) -> Vec<u8> {
 /// The Sort submenu of a folder's view.
 pub fn menu(folder: usize) -> Menu<'static> {
     let (by, _) = crate::fs::sort_of(folder);
-    let items = ATTRIBUTES.iter().map(|&(v, t)| Menu::Check((SORT_MENU + v) as u16, t, by == v)).collect();
-    Menu::SubId(crate::menu::WPMENUID_SORT as u16, b"S~ort", items)
+    let items = ATTRIBUTES.iter().map(|&(v, t)| Menu::Item((SORT_MENU + v) as u16, t, true)).collect();
+    let default = if by == SORT_NONE { SORT_NAME } else { by };
+    Menu::Cond(crate::menu::WPMENUID_SORT as u16, b"Sor~t", (SORT_MENU + default) as u16, items)
 }
 
 /// A Sort menu item: sort by it now (and from now on).
@@ -205,9 +215,9 @@ extern "C" fn wpAddFolderSortPage(o: usize, nb: u32) -> u32 {
     let radio = |t: &[u8], y: i16, id: u16, first: bool| item(WC_BUTTON, t, WS_VISIBLE | WS_TABSTOP | if first { WS_GROUP } else { 0 } | 0x0004, (10, y, 200, 10), id);
     let mut v = alloc::vec![book::label(b"Sort the folder's objects by:", (6, 108, 220)), radio(b"~Where they were placed", 94, ID_NONE, true)];
     for (i, &(val, t)) in ATTRIBUTES.iter().enumerate() {
-        v.push(radio(t, 82 - 12 * i as i16, ID_NONE + val as u16, false));
+        v.push(radio(t, 84 - 10 * i as i16, ID_NONE + val as u16, false));
     }
-    v.push(item(WC_BUTTON, b"~Always maintain sort order", WS_VISIBLE | WS_TABSTOP | WS_GROUP | BS_AUTOCHECKBOX, (10, 12, 210, 10), ID_ALWAYS));
+    v.push(item(WC_BUTTON, b"~Always maintain sort order", WS_VISIBLE | WS_TABSTOP | WS_GROUP | BS_AUTOCHECKBOX, (10, 8, 210, 10), ID_ALWAYS));
     let tpl = template(book::page_frame(), v);
     let page = book::make_page(nb, sort_page_proc, &tpl, o);
     if page == 0 {

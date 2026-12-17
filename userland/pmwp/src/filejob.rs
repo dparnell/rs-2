@@ -801,6 +801,16 @@ pub fn transfer(op: Op, objs: &[usize], folder: usize, name: Option<&[u8]>) {
                 items.push(JobItem { obj: o, src, folder, dir: dir.clone(), name: n });
             }
             _ => {
+                // An object with that title is there already.
+                let title = name.map(|n| n.to_vec()).unwrap_or_else(|| crate::obj::title(o));
+                let mut name = name.map(|n| n.to_vec());
+                if op == Op::Copy || crate::obj::folder_of(o) != folder {
+                    match crate::dnd::ask_clash(o, folder, &title, true) {
+                        Some(Some(t)) => name = Some(t),
+                        Some(None) => {}
+                        None => continue,
+                    }
+                }
                 let made = match op {
                     Op::Copy => crate::obj::call(m::WPObject::wpCopyObject, &[o, folder, 0]),
                     Op::Move => {
@@ -808,7 +818,7 @@ pub fn transfer(op: Op, objs: &[usize], folder: usize, name: Option<&[u8]>) {
                     }
                 };
                 if let (Some(n), true) = (name, made != 0) {
-                    let t = z(n);
+                    let t = z(&n);
                     crate::obj::call(m::WPObject::wpSetTitle, &[made, t.as_ptr() as usize]);
                 }
             }
