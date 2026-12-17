@@ -315,11 +315,14 @@ const HEAP_NO_SERIALIZE: u32 = 0x01;
 const HEAP_GENERATE_EXCEPTIONS: u32 = 0x04;
 const HEAP_ZERO_MEMORY: u32 = 0x08;
 const HEAP_REALLOC_IN_PLACE_ONLY: u32 = 0x10;
+const HEAP_CREATE_ENABLE_EXECUTE: u32 = 0x4_0000;
 const HDR: usize = 16;
 const HEAP_MAGIC: u32 = 0x5048_3257; // "W2HP"
 
 /// A heap: its blocks (for HeapDestroy). Heap handles are 1-based
 /// indexes with a tag, the process heap is the first.
+/// (Those made with HEAP_CREATE_ENABLE_EXECUTE are in EXEC_HEAPS too.)
+static EXEC_HEAPS: Global<Vec<usize>> = Global::new(Vec::new());
 static HEAPS: Global<Vec<Option<Vec<u32>>>> = Global::new(Vec::new());
 
 fn heap_handle(i: usize) -> u32 {
@@ -353,6 +356,11 @@ fn heap_alloc(i: usize, n: usize, zero: bool) -> u32 {
         (p as *mut u32).add(3).write(n as u32);
     }
     let user = p as u32 + HDR as u32;
+    if EXEC_HEAPS.with(|e| e.contains(&i)) {
+        // The CLR's debugger steps over its breakpoints in such blocks.
+        let start = p as u32 & !0xfff;
+        unsafe { os2::DosSetMem(start as *mut u8, (user + n as u32 - start + 0xfff) & !0xfff, PAG_READ | PAG_WRITE | PAG_EXECUTE) };
+    }
     HEAPS.with(|hs| {
         if let Some(Some(b)) = hs.get_mut(i) {
             b.push(user);
@@ -417,8 +425,8 @@ pub extern "stdcall" fn GetProcessHeaps(n: u32, out: *mut u32) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn HeapCreate(_flags: u32, _initial: u32, _max: u32) -> u32 {
-    HEAPS.with(|hs| {
+pub extern "stdcall" fn HeapCreate(flags: u32, _initial: u32, _max: u32) -> u32 {
+    let h = HEAPS.with(|hs| {
         let i = match hs.iter().position(|x| x.is_none()) {
             Some(i) => {
                 hs[i] = Some(Vec::new());
@@ -430,7 +438,11 @@ pub extern "stdcall" fn HeapCreate(_flags: u32, _initial: u32, _max: u32) -> u32
             }
         };
         heap_handle(i)
-    })
+    });
+    if flags & HEAP_CREATE_ENABLE_EXECUTE != 0 {
+        EXEC_HEAPS.with(|e| e.extend(heap_index(h)));
+    }
+    h
 }
 
 #[unsafe(no_mangle)]
@@ -441,6 +453,7 @@ pub extern "stdcall" fn HeapDestroy(h: u32) -> i32 {
     }
     let blocks = HEAPS.with(|hs| hs.get_mut(i).and_then(|x| x.take()));
     let Some(blocks) = blocks else { return fail(err::INVALID_HANDLE, FALSE) };
+    EXEC_HEAPS.with(|e| e.retain(|&x| x != i));
     for p in blocks {
         if block(p).is_some() {
             let n = capacity(p);

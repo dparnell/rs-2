@@ -613,7 +613,7 @@ fn open_session(pid: u32, process: Arc<Waitable>, attached: Option<os2::UDb>) {
 /// Queue an event and wait for its ContinueDebugEvent: the status.
 fn deliver(pid: u32, ev: DebugEvent) -> u32 {
     if tracing() {
-        crate::trace(alloc::format!("w32dbg: process {pid} thread {} event {} ({:X} {:X} {:X} {:X})", ev[2], ev[0], ev[3], ev[4], ev[5], ev[6]).as_bytes());
+        crate::trace(alloc::format!("w32dbg: process {pid} thread {} event {} ({:X?})", ev[2], ev[0], &ev[3..11]).as_bytes());
     }
     let sem = session(pid, |s| {
         s.queue.push_back(ev);

@@ -235,6 +235,10 @@ fn deliver_code(f: &mut TrapFrame, p: &Arc<Process>, t: &Arc<Thread>, code: u32,
         address = address.wrapping_sub(1);
         cf.rip = address as u64;
     }
+    if f.vector == 1 {
+        // A single step is over once it is reported, as on Windows.
+        cf.rflags &= !0x100;
+    }
     if super::tracing() {
         crate::trace!("    win32 exception {code:x} {info:x?} at {address:x} esp {:x}", f.rsp);
     }
@@ -361,7 +365,8 @@ fn load_context(b: &[u8], f: &mut TrapFrame) {
         f.cs = user_sel(get(b, ctx::CS), USER_CS);
         // User code may not set IOPL, VM or other system flags.
         let fl = get(b, ctx::EFLAGS) as u64;
-        f.rflags = (f.rflags & !0xcd5) | (fl & 0xcd5) | 0x202;
+        // TF and RF it may: the CLR's debugger single-steps its own code.
+        f.rflags = (f.rflags & !0x1_0dd5) | (fl & 0x1_0dd5) | 0x202;
         f.rsp = get(b, ctx::ESP) as u64;
         f.ss = user_sel(get(b, ctx::SS), USER_DS);
     }
