@@ -30,6 +30,7 @@ extern crate os2;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
+mod ldr;
 pub mod pe;
 mod rtl;
 mod security;

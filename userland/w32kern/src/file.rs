@@ -556,7 +556,7 @@ pub unsafe extern "stdcall" fn GetFileInformationByHandle(h: u32, info: *mut u32
 
 // ---- Paths ----
 
-fn path_status(path: &[u8]) -> Result<[u8; 24], u32> {
+pub fn path_status(path: &[u8]) -> Result<[u8; 24], u32> {
     let p = z(&os2_path(path));
     let mut b = [0u8; 24];
     match unsafe { os2::DosQueryPathInfo(p.as_ptr(), 1, b.as_mut_ptr(), 24) } {

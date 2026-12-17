@@ -4,9 +4,10 @@
 //! write, writes it back whole; section and key names compare without
 //! case, as on Windows.
 
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-use crate::{cstr, put_str, z, FALSE, TRUE};
+use crate::{Global, cstr, put_str, z, FALSE, TRUE};
 
 fn path_of(file: &[u8]) -> Vec<u8> {
     if file.iter().any(|&c| c == b'\\' || c == b'/' || c == b':') {
@@ -32,6 +33,40 @@ fn read_file(path: &[u8]) -> Vec<u8> {
     b.truncate(got as usize);
     crate::handles::CloseHandle(h);
     b
+}
+
+/// The text of a file of UTF-16 (with its mark), which Windows NT reads
+/// as well; none for another.
+fn utf16(data: &[u8]) -> Option<Vec<u8>> {
+    let t = data.strip_prefix(b"\xff\xfe")?;
+    let w: Vec<u16> = t.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+    Some(crate::text::from_wide(&w))
+}
+
+/// The lines of a file, and whether it is UTF-16. The last big one read
+/// is kept while its time and size stay (Visual Studio's setup asks
+/// thousands of times for values of one of 170 KB).
+fn lines_of(path: &[u8]) -> (Arc<Vec<Line>>, bool) {
+    struct Last {
+        path: Vec<u8>,
+        status: [u8; 16],
+        lines: Arc<Vec<Line>>,
+        wide: bool,
+    }
+    static LAST: Global<Option<Last>> = Global::new(None);
+    let now = crate::file::path_status(path).map_or([0; 16], |b| b[8..].try_into().unwrap());
+    let big = u32::from_le_bytes([now[4], now[5], now[6], now[7]]) >= 0x4000;
+    if big && let Some(r) = LAST.with(|l| l.as_ref().filter(|l| l.path == path && l.status == now).map(|l| (l.lines.clone(), l.wide))) {
+        return r;
+    }
+    let data = read_file(path);
+    let text = utf16(&data);
+    let wide = text.is_some();
+    let lines = Arc::new(parse(text.as_deref().unwrap_or(&data)));
+    if big {
+        LAST.with(|l| *l = Some(Last { path: path.to_vec(), status: now, lines: lines.clone(), wide }));
+    }
+    (lines, wide)
 }
 
 fn write_file(path: &[u8], data: &[u8]) -> bool {
@@ -184,7 +219,7 @@ pub unsafe extern "stdcall" fn GetPrivateProfileStringA(app: *const u8, key: *co
 }
 
 unsafe fn profile_string(app: *const u8, key: *const u8, def: *const u8, buf: *mut u8, size: u32, file: *const u8) -> u32 {
-    let lines = parse(&read_file(&path_of(unsafe { cstr(file) })));
+    let (lines, _) = lines_of(&path_of(unsafe { cstr(file) }));
     if app.is_null() {
         let names: Vec<Vec<u8>> = lines.iter().filter_map(|l| if let Line::Section(s) = l { Some(s.clone()) } else { None }).collect();
         return unsafe { put_list(&names, buf, size) };
@@ -239,7 +274,7 @@ pub unsafe extern "stdcall" fn GetPrivateProfileIntA(app: *const u8, key: *const
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn GetPrivateProfileSectionA(app: *const u8, buf: *mut u8, size: u32, file: *const u8) -> u32 {
-    let lines = parse(&read_file(&path_of(unsafe { cstr(file) })));
+    let (lines, _) = lines_of(&path_of(unsafe { cstr(file) }));
     let items: Vec<Vec<u8>> = section(&lines, unsafe { cstr(app) })
         .unwrap_or_default()
         .into_iter()
@@ -264,7 +299,9 @@ pub unsafe extern "stdcall" fn GetPrivateProfileSectionNamesA(buf: *mut u8, size
 /// section deleted (key None).
 fn modify(file: &[u8], app: &[u8], key: Option<&[u8]>, value: Option<&[u8]>) -> bool {
     let path = path_of(file);
-    let mut lines = parse(&read_file(&path));
+    let data = read_file(&path);
+    let text = utf16(&data);
+    let mut lines = parse(text.as_deref().unwrap_or(&data));
     let start = lines.iter().position(|l| matches!(l, Line::Section(s) if eq(s, app)));
     match (start, key) {
         (None, None) => return true,
@@ -300,7 +337,11 @@ fn modify(file: &[u8], app: &[u8], key: Option<&[u8]>, value: Option<&[u8]>) -> 
             }
         }
     }
-    write_file(&path, &unparse(&lines))
+    let mut out = unparse(&lines);
+    if text.is_some() {
+        out = [0xfeff].into_iter().chain(crate::text::to_wide(&out)).flat_map(u16::to_le_bytes).collect();
+    }
+    write_file(&path, &out)
 }
 
 #[unsafe(no_mangle)]

@@ -135,6 +135,19 @@ pub struct Counted {
     text: u32,
 }
 
+impl Counted {
+    /// The text of a UNICODE_STRING, with a NUL after it.
+    pub unsafe fn wide(&self) -> alloc::vec::Vec<u16> {
+        let p = self.text as *const u16;
+        (0..self.len as usize / 2).map(|i| unsafe { p.add(i).read_unaligned() }).chain([0]).collect()
+    }
+    /// An ANSI_STRING's.
+    pub unsafe fn bytes(&self) -> alloc::vec::Vec<u8> {
+        let p = self.text as *const u8;
+        (0..self.len as usize).map(|i| unsafe { p.add(i).read() }).chain([0]).collect()
+    }
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn RtlInitUnicodeString(s: *mut Counted, text: *const u16) {
     let mut n = 0usize;
