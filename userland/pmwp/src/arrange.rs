@@ -56,8 +56,19 @@ pub fn menu_client() -> u32 {
     unsafe { MENU_CLIENT }
 }
 
+/// The frame of a window that is no view of this file's (the LaunchPad)
+/// while a menu for it is made.
+static mut OWN_FRAME: u32 = 0;
+
+pub fn set_own_frame(frame: u32) {
+    unsafe { OWN_FRAME = frame };
+}
+
 /// The frame of the view whose menu is being made (0: none known).
 pub fn menu_frame() -> u32 {
+    if unsafe { OWN_FRAME } != 0 {
+        return unsafe { OWN_FRAME };
+    }
     view::find_client(unsafe { MENU_CLIENT }).map_or(0, |w| wins()[w].frame)
 }
 

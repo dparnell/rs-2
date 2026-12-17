@@ -50,6 +50,7 @@ fn implementation(name: &str) -> Impl {
         "WPProgram" => crate::abs::impl_program(),
         "WPShadow" => crate::abs::impl_shadow(),
         "WPDisk" => crate::abs::impl_disk(),
+        "WPRootFolder" => crate::abs::impl_root(),
         "WPFileSystem" => crate::fs::impl_file_system(),
         "M_WPFileSystem" => crate::fs::impl_m_file_system(),
         "WPDataFile" => crate::fs::impl_data_file(),

@@ -242,6 +242,8 @@ struct LpWin {
     pressed: Option<Hit>,
     /// The object the pop-up menu is about.
     menu_on: Option<usize>,
+    /// The object whose menu is up.
+    menu_obj: usize,
     /// Hidden at the screen edge (auto-hide): where it was shown.
     hidden: Option<(i32, i32)>,
     /// How long the pointer has been off the bar (ms).
@@ -276,10 +278,8 @@ const DT_CENTER: u32 = 0x0100;
 const DT_VCENTER: u32 = 0x0400;
 const ARROW: i32 = 10;
 const ACTIONS: [&[u8]; 3] = [b"Window list", b"Find", b"Shut down"];
-const CMD_OPEN: u32 = 1;
-const CMD_REMOVE: u32 = 2;
-const CMD_SETTINGS: u32 = 3;
-const CMD_CLOSE: u32 = 4;
+/// Its own menu item, below the user's items' ids.
+const CMD_REMOVE: u32 = 0x6480;
 
 unsafe extern "C" {
     #[link_name = "PMWIN.800"]
@@ -465,7 +465,7 @@ fn open_bar(o: usize) -> u32 {
         return 0;
     }
     let s = window_pos(frame);
-    wins().push(LpWin { obj: o, frame, client, drawer: 0, items, pressed: None, menu_on: None, hidden: None, idle: 0, screen: screen(), at: (s.x, s.y), anchor: None });
+    wins().push(LpWin { obj: o, frame, client, drawer: 0, items, pressed: None, menu_on: None, menu_obj: 0, hidden: None, idle: 0, screen: screen(), at: (s.x, s.y), anchor: None });
     if ld(o).flags & F_NOFLOAT == 0 {
         unsafe { WinStartTimer(hab(), client, TID_FLOAT, 1000) };
     }
@@ -612,7 +612,7 @@ fn toggle_drawer(o: usize, bar: usize, n: usize, at: RectL) {
     title.extend_from_slice(b" - drawer");
     let (frame, client) = new_frame(o, &title, w, h, x, y);
     if frame != 0 {
-        wins().push(LpWin { obj: o, frame, client, drawer: n, items, pressed: None, menu_on: None, hidden: None, idle: 0, screen: screen(), at: (0, 0), anchor: None });
+        wins().push(LpWin { obj: o, frame, client, drawer: n, items, pressed: None, menu_on: None, menu_obj: 0, hidden: None, idle: 0, screen: screen(), at: (0, 0), anchor: None });
     }
 }
 
@@ -797,18 +797,16 @@ fn context_menu(w: usize, x: i32, y: i32) {
         _ => None,
     };
     wins()[w].menu_on = on;
-    let mut items: Vec<Menu> = Vec::new();
-    if on.is_some() {
-        items.push(Menu::Item(CMD_OPEN as u16, b"~Open", true));
-        items.push(Menu::Item(CMD_REMOVE as u16, b"~Remove from LaunchPad", true));
-        items.push(Menu::Sep);
-    }
-    items.push(Menu::Item(CMD_SETTINGS as u16, b"LaunchPad ~settings", true));
-    items.push(Menu::Item(CMD_CLOSE as u16, b"~Close LaunchPad", true));
-    let menu = popup_menu(&items);
-    if menu != 0 {
-        let p = pointer_pos();
-        unsafe { WinPopupMenu(HWND_DESKTOP, wins()[w].client, menu, p.x, p.y, 0, PU_HCONSTRAIN | PU_VCONSTRAIN | PU_KEYBOARD | PU_MOUSEBUTTON1 | PU_MOUSEBUTTON2) };
+    // As IBM's: an object's menu on its button, the LaunchPad's own
+    // elsewhere; rs2 adds the way to take an object off.
+    let x = on.map_or(0, |i| item_obj(w, Hit::Object(i)));
+    let (client, frame) = (wins()[w].client, wins()[w].frame);
+    let o = wins()[w].obj;
+    wins()[w].menu_obj = if x != 0 { x } else { o };
+    if x != 0 {
+        crate::menu::show_in(x, client, 0, crate::menu::MENU_LINKPOPUP, &[Menu::Item(CMD_REMOVE as u16, b"Remove ~from LaunchPad", true)]);
+    } else {
+        crate::menu::show_in(o, client, frame, crate::menu::MENU_OPENVIEWPOPUP, &[]);
     }
 }
 
@@ -877,27 +875,20 @@ extern "C" fn lp_proc(h: u32, msg: u32, a: u32, b: u32) -> u32 {
             1
         }
         WM_COMMAND => {
-            let o = wins()[w].obj;
+            let (o, x) = (wins()[w].obj, wins()[w].menu_obj);
             match a & 0xffff {
-                CMD_OPEN => {
-                    if let Some(i) = wins()[w].menu_on {
-                        let x = item_obj(w, Hit::Object(i));
-                        if x != 0 {
-                            obj::call(m::WPObject::wpViewObject, &[x, 0, OPEN_DEFAULT as usize, 0]);
-                        }
-                    }
-                }
                 CMD_REMOVE => {
                     if let Some(i) = wins()[w].menu_on {
                         remove(w, i);
                     }
                 }
-                CMD_SETTINGS => {
-                    obj::call(m::WPObject::wpViewObject, &[o, 0, OPEN_SETTINGS as usize, 0]);
-                }
-                CMD_CLOSE => {
+                crate::menu::WPMENUID_CLOSE if x == o => {
                     close_all(o);
                     set_closed(true);
+                }
+                id if x != 0 => {
+                    let frame = if x == o { wins()[w].frame } else { 0 };
+                    obj::call(m::WPObject::wpMenuItemSelected, &[x, frame as usize, id as usize]);
                 }
                 _ => {}
             }

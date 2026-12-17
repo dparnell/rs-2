@@ -460,6 +460,13 @@ fn dec(n: u32) -> Vec<u8> {
 /// Queue held  Job(s) 2").
 fn view_title(o: usize) -> Vec<u8> {
     let mut t = one_line(&obj::title(o));
+    if wps::is(o, "WPSpool") {
+        let n: u32 = queues().iter().map(|q| q.jobs as u32).sum();
+        t.extend_from_slice(b" - All Jobs (");
+        t.extend_from_slice(&dec(n));
+        t.extend_from_slice(b" Job(s))");
+        return t;
+    }
     match queue_info(&queue_of(o)) {
         Some(i) => {
             t.extend_from_slice(b" (");
@@ -477,28 +484,34 @@ fn view_title(o: usize) -> Vec<u8> {
 /// The printer's job objects brought up to date with its queue's jobs:
 /// (objects, whether some came or went).
 fn job_objects(o: usize) -> (Vec<usize>, bool) {
-    let q = queue_of(o);
-    let mut js = crate::printobj::jobs(&q);
-    if pd(o).own_jobs != 0 && wps::is(o, "WPRPrinter") {
-        let me = own_user();
-        js.retain(|j| j.user.eq_ignore_ascii_case(&me));
+    // Each job with its queue: the Spooler's view has every queue's.
+    let spooler = wps::is(o, "WPSpool");
+    let qs: Vec<Vec<u8>> = if spooler { queues().into_iter().map(|q| q.name).collect() } else { alloc::vec![queue_of(o)] };
+    let mut js: Vec<(&[u8], crate::printobj::JobInfo)> = Vec::new();
+    for q in &qs {
+        js.extend(crate::printobj::jobs(q).into_iter().map(|j| (&q[..], j)));
     }
+    if !spooler && pd(o).own_jobs != 0 && wps::is(o, "WPRPrinter") {
+        let me = own_user();
+        js.retain(|j| j.1.user.eq_ignore_ascii_case(&me));
+    }
+    let same = |e: &(usize, u32, usize, Vec<u8>), q: &[u8], id: u32| e.0 == o && e.1 == id && (!spooler || crate::printobj::job_queue(e.2).is_some_and(|x| x == q));
     let objs = unsafe { &mut JOB_OBJS };
     let mut changed = false;
     // Jobs that are gone.
-    let gone: Vec<usize> = objs.iter().filter(|e| e.0 == o && !js.iter().any(|j| j.id == e.1)).map(|e| e.2).collect();
+    let gone: Vec<usize> = objs.iter().filter(|e| e.0 == o && !js.iter().any(|j| same(e, j.0, j.1.id))).map(|e| e.2).collect();
     if !gone.is_empty() {
         changed = true;
         objs.retain(|e| !gone.contains(&e.2));
     }
     let mut list = Vec::new();
-    for j in &js {
+    for (q, j) in &js {
         let mut title = crate::printobj::job_title(j);
         if j.status & 3 != 0 {
             title.push(b'\n');
             title.extend_from_slice(crate::printobj::job_status(j.status));
         }
-        match objs.iter_mut().find(|e| e.0 == o && e.1 == j.id) {
+        match objs.iter_mut().find(|e| same(e, q, j.id)) {
             Some(e) => {
                 if e.3 != title {
                     let t = z(&title);
@@ -508,7 +521,7 @@ fn job_objects(o: usize) -> (Vec<usize>, bool) {
                 list.push(e.2);
             }
             None => {
-                let x = crate::printobj::make_job(o, &q, j);
+                let x = crate::printobj::make_job(if spooler { printer_of(q) } else { o }, q, j);
                 if x != 0 {
                     if title != crate::printobj::job_title(j) {
                         let t = z(&title);
@@ -534,6 +547,11 @@ fn job_objects(o: usize) -> (Vec<usize>, bool) {
     (list, changed)
 }
 
+/// The printer object of a queue (0: none).
+fn printer_of(q: &[u8]) -> usize {
+    wps::object_from_location(&[b"<RS2_PRINTER_", q, b">"].concat())
+}
+
 fn view_of(o: usize) -> Option<usize> {
     let frame = unsafe { JOB_VIEWS.iter().find(|v| v.0 == o) }?.1;
     crate::view::wins().iter().position(|w| w.frame == frame)
@@ -543,6 +561,11 @@ fn view_of(o: usize) -> Option<usize> {
 pub fn jobs_changed(o: usize) {
     if o != 0 && view_of(o).is_some() {
         refresh(o);
+    }
+    // The Spooler's view of all jobs.
+    let all: Vec<usize> = unsafe { JOB_VIEWS.iter().map(|v| v.0).filter(|&v| v != o && wps::is(v, "WPSpool")).collect() };
+    for v in all {
+        refresh(v);
     }
 }
 
@@ -564,7 +587,7 @@ pub fn tick() {
     let now = ms_now();
     for (o, frame, last) in views {
         if crate::view::wins().iter().any(|w| w.frame == frame) {
-            if now.wrapping_sub(last) + 500 >= view_settings(o).1 * 1000 {
+            if now.wrapping_sub(last) + 500 >= if wps::is(o, "WPSpool") { 2000 } else { view_settings(o).1 * 1000 } {
                 unsafe {
                     if let Some(v) = JOB_VIEWS.iter_mut().find(|v| v.1 == frame) {
                         v.2 = now;
@@ -589,14 +612,14 @@ pub fn tick() {
 
 /// The job view: the queue's jobs as job objects (IBM's job icon view),
 /// in a view window whose own pop-up menu is the printer's.
-fn open_jobs(o: usize) -> u32 {
+pub fn open_jobs(o: usize) -> u32 {
     if let Some(w) = view_of(o) {
         let f = crate::view::wins()[w].frame;
         crate::view::activate(f);
         return f;
     }
     let (objs, _) = job_objects(o);
-    let view = if view_settings(o).0 { obj::OPEN_DETAILS } else { obj::OPEN_CONTENTS };
+    let view = if !wps::is(o, "WPSpool") && view_settings(o).0 { obj::OPEN_DETAILS } else { obj::OPEN_CONTENTS };
     let w = crate::view::open_owned(&view_title(o), objs, o, view);
     let frame = crate::view::wins()[w].frame;
     unsafe { JOB_VIEWS.push((o, frame, ms_now())) };

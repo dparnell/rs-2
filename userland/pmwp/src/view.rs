@@ -1494,10 +1494,7 @@ fn init_pulldown(w: usize, id: u32, menu: u32) {
     let o = sel.first().copied().unwrap_or(0);
     if id == crate::menu::WPMENUID_SELECTEDPULLDOWN && o != 0 {
         // The class's own items and the user's, as on its pop-up menu.
-        obj::call(m::WPObject::wpModifyPopupMenu, &[o, menu as usize, 0, 0xffff]);
-        if wps::is(o, "WPFileSystem") {
-            wps::call("WPFileSystem", m::WPFileSystem::wpAddUserItemsToPopupMenu, &[o, menu as usize, 0, 0xffff]);
-        }
+        crate::menu::add_class_items(o, menu);
     }
     unsafe {
         BAR = (wins()[w].client, id, sel);
@@ -1593,7 +1590,7 @@ fn bar_command(w: usize, id: u32) {
             // Copy, move, shadows and delete take the window's selection
             // themselves (menu.rs); opening and the rest go to each
             // selected object.
-            if matches!(id, WPMENUID_COPY | WPMENUID_MOVE | WPMENUID_CREATESHADOW | WPMENUID_DELETE | WPMENUID_CREATEANOTHER) || (crate::lazy::WPMENUID_PICKUP..=crate::lazy::WPMENUID_PUTDOWN_CANCEL).contains(&id) {
+            if matches!(id, WPMENUID_COPY | WPMENUID_MOVE | WPMENUID_CREATESHADOW | WPMENUID_DELETE | WPMENUID_CREATEANOTHER | MENUID_RENAME) || (crate::lazy::WPMENUID_PICKUP..=crate::lazy::WPMENUID_PUTDOWN_CANCEL).contains(&id) {
                 obj::call(m::WPObject::wpMenuItemSelected, &[first, frame as usize, id as usize]);
             } else {
                 for o in sel {

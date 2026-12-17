@@ -1141,8 +1141,15 @@ extern "C" fn wpclsQueryIcon(cls: usize) -> u32 {
     unsafe { WinQuerySysPointer(1, id, 0) }
 }
 
-extern "C" fn wpclsQueryStyle(_cls: usize) -> u32 {
-    0
+/// The objects there is one of, which IBM's shell neither copies nor
+/// deletes.
+extern "C" fn wpclsQueryStyle(cls: usize) -> u32 {
+    let one = ancestors_of(cls).into_iter().any(|c| matches!(som::class_name(c), b"WPMinWinViewer" | b"WPClock" | b"SmartCenter"));
+    if one {
+        return OBJSTYLE_NOCOPY | OBJSTYLE_NODELETE;
+    }
+    // A drive's root directory stays where it is.
+    if som::class_name(cls) == b"WPRootFolder" { OBJSTYLE_NOMOVE | OBJSTYLE_NOCOPY | OBJSTYLE_NODELETE | OBJSTYLE_NORENAME } else { 0 }
 }
 
 extern "C" fn wpclsQueryDefaultView(cls: usize) -> u32 {

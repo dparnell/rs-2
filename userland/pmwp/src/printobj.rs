@@ -1549,9 +1549,54 @@ extern "C" fn spool_menu_selected(o: usize, frame: u32, id: u32) -> u32 {
     match id {
         WPPOIDM_SPOOL_ENABLE => set_sys_str(b"PM_SPOOLER", b"SPOOL", b"1;"),
         WPPOIDM_SPOOL_DISABLE => set_sys_str(b"PM_SPOOLER", b"SPOOL", b"0;"),
+        // Open as: the printers (the Printers folder's views), the ports
+        // and every queue's jobs.
+        crate::menu::WPMENUID_ICON | crate::menu::WPMENUID_DETAILS => {
+            let f = wps::object_from_location(b"<WP_PRINTERSFOLDER>");
+            if f != 0 {
+                let v = if id == crate::menu::WPMENUID_ICON { obj::OPEN_CONTENTS } else { obj::OPEN_DETAILS };
+                obj::call(m::WPObject::wpViewObject, &[f, 0, v as usize, 0]);
+            }
+        }
+        crate::menu::MENUID_PORTVIEW => open_ports(o),
+        crate::menu::MENUID_ALLJOBSVIEW => {
+            printer::open_jobs(o);
+        }
         _ => return som::call_parent(wps::ccd("WPSpool"), wps::cd("WPObject"), m::WPObject::wpMenuItemSelected, &[o, frame as usize, id as usize]) as u32,
     }
     1
+}
+
+/// The port view's window and its objects, kept for the next time.
+static mut PORT_VIEW: (u32, Vec<(Vec<u8>, usize)>) = (0, Vec::new());
+
+/// The Spooler's Port view: an object for every port.
+#[allow(static_mut_refs)]
+fn open_ports(o: usize) {
+    let v = unsafe { &mut PORT_VIEW };
+    if crate::view::wins().iter().any(|w| w.frame == v.0) {
+        crate::view::activate(v.0);
+        return;
+    }
+    let mut objs = Vec::new();
+    for p in printer::port_names() {
+        let x = match v.1.iter().find(|e| e.0 == p) {
+            Some(e) => e.1,
+            None => {
+                let x = make_port(&p);
+                if x != 0 {
+                    v.1.push((p, x));
+                }
+                x
+            }
+        };
+        if x != 0 {
+            objs.push(x);
+        }
+    }
+    let title = [&obj::title(o)[..], b" - Ports"].concat();
+    let w = crate::view::open_owned(&title, objs, o, obj::OPEN_CONTENTS);
+    v.0 = crate::view::wins()[w].frame;
 }
 
 /// The Spooler opens its settings.

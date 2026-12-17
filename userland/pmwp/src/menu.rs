@@ -22,6 +22,10 @@ unsafe extern "C" {
 
 pub const MENU_OBJECTPOPUP: u32 = 1;
 pub const MENU_OPENVIEWPOPUP: u32 = 2;
+/// rs2's own: an object the LaunchPad or the WarpCenter holds. They keep
+/// handles where IBM's keep shadows: the menu is as a shadow's, and no
+/// item in it but Original's moves or deletes the object itself.
+pub const MENU_LINKPOPUP: u32 = 0x100;
 
 pub const CTXT_NEW: u32 = 0x0001;
 pub const CTXT_OPEN: u32 = 0x0002;
@@ -68,12 +72,23 @@ pub const WPMENUID_SYSTEMSETUP: u32 = 713;
 pub const WPMENUID_LOCKEDINPLACE: u32 = 730;
 pub const WPMENUID_LOCKEDINPLACEYES: u32 = 731;
 pub const WPMENUID_LOCKEDINPLACENO: u32 = 732;
+pub const WPMENUID_WINDOWLIST: u32 = 728;
 // rs2's own ids, below the user's items'.
 const WPMENUID_PRODINFO: u32 = 0x6430;
 const MENUID_ORIGINAL: u32 = 0x6431;
 const MENUID_LOCATE: u32 = 0x6432;
 const MENUID_COPYORIGINAL: u32 = 0x6433;
 const MENUID_DELETEORIGINAL: u32 = 0x6434;
+/// Rename: the title's entry field opens (F2 and Alt+click do it too).
+pub const MENUID_RENAME: u32 = 0x6400;
+/// Open as: the Power object's and the Spooler's own views.
+pub const MENUID_FULLSTATUS: u32 = 0x6435;
+pub const MENUID_PORTVIEW: u32 = 0x6436;
+pub const MENUID_ALLJOBSVIEW: u32 = 0x6437;
+/// Open as: a file's associated programs, and the System Editor.
+const MENUID_OPENWITH: u32 = 0x64c0;
+const OPENWITH_MAX: u32 = 24;
+const MENUID_OPENEDITOR: u32 = MENUID_OPENWITH + OPENWITH_MAX;
 /// Create another's Default, and from the class's templates.
 const MENUID_CREATEDEFAULT: u32 = 0x6440;
 const MENUID_CREATEFROM: u32 = 0x6441;
@@ -170,9 +185,40 @@ fn filter_flags(o: usize) -> u32 {
     obj::call(m::WPObject::wpFilterPopupMenu, &[o, all as usize, 0, 0]) as u32
 }
 
-/// wpDisplayMenu(hwndOwner, hwndClient, pptl, ulMenuType, ulReserved).
-extern "C" fn wpDisplayMenu(o: usize, _owner: u32, client: u32, ptl: *const PointL, kind: u32, _res: u32) -> u32 {
-    crate::arrange::set_menu_client(client);
+/// The items the object's class adds (wpModifyPopupMenu) and the user's
+/// (the Menu page), after a separator. A shadow has its object's as well.
+pub fn add_class_items(o: usize, menu: u32) {
+    const MM_ITEMPOSITIONFROMID: u32 = 0x018f;
+    let n = send(menu, MM_QUERYITEMCOUNT, 0, 0);
+    let last = if n == 0 { 0 } else { send(menu, MM_ITEMIDFROMPOSITION, n - 1, 0) & 0xffff };
+    obj::call(m::WPObject::wpModifyPopupMenu, &[o, menu as usize, 0, 0xffff]);
+    let t = behind(o);
+    if t != o {
+        obj::call(m::WPObject::wpModifyPopupMenu, &[t, menu as usize, 0, 0xffff]);
+    }
+    if is(o, "WPFileSystem") {
+        wps::call("WPFileSystem", m::WPFileSystem::wpAddUserItemsToPopupMenu, &[o, menu as usize, 0, 0xffff]);
+    }
+    if n == 0 {
+        return;
+    }
+    let at = (send(menu, MM_ITEMPOSITIONFROMID, mp(last, 0), 0) & 0xffff) + 1;
+    if at > 0xffff || at >= send(menu, MM_QUERYITEMCOUNT, 0, 0) {
+        return;
+    }
+    // The class's own may start with one.
+    let mut mi = MenuItem::default();
+    let id = send(menu, MM_ITEMIDFROMPOSITION, at, 0) & 0xffff;
+    send(menu, MM_QUERYITEM, mp(id, 0), &mut mi as *mut MenuItem as u32);
+    if mi.style & MIS_SEPARATOR == 0 {
+        let sep = MenuItem { pos: at as i16, style: MIS_SEPARATOR, id: 0xffff, ..Default::default() };
+        send(menu, MM_INSERTITEM, &sep as *const MenuItem as u32, b"\0".as_ptr() as u32);
+    }
+}
+
+/// An object's whole pop-up menu: (menu, its first item that can be
+/// chosen).
+fn build(o: usize, kind: u32) -> Option<(u32, Option<u32>)> {
     let items = popup_items(o, kind);
     let first = items.iter().find_map(|i| match i {
         Menu::Item(id, _, true) | Menu::SubId(id, _, _) | Menu::Cond(id, _, _, _) => Some(*id as u32),
@@ -180,13 +226,42 @@ extern "C" fn wpDisplayMenu(o: usize, _owner: u32, client: u32, ptl: *const Poin
     });
     let menu = popup_menu(&items);
     if menu == 0 {
-        return 0;
+        return None;
     }
-    obj::call(m::WPObject::wpModifyPopupMenu, &[o, menu as usize, 0, 0xffff]);
-    // The user's items (the Menu page).
-    if is(o, "WPFileSystem") {
-        wps::call("WPFileSystem", m::WPFileSystem::wpAddUserItemsToPopupMenu, &[o, menu as usize, 0, 0xffff]);
+    add_class_items(o, menu);
+    // The window's own commands come last.
+    let frame = crate::arrange::menu_frame();
+    if kind == MENU_OPENVIEWPOPUP && frame != 0 && !is(o, "WPDesktop") {
+        append(menu, &[Menu::Sep, window_menu(frame), Menu::Sep, Menu::Item(WPMENUID_CLOSE as u16, b"Clos~e", true)]);
     }
+    Some((menu, first))
+}
+
+fn pop_up(menu: u32, first: Option<u32>, client: u32, p: PointL) {
+    unsafe { WinPopupMenu(HWND_DESKTOP, client, menu, p.x, p.y, first.unwrap_or(0), if first.is_some() { PU_SELECTITEM } else { 0 } | PU_HCONSTRAIN | PU_VCONSTRAIN | PU_KEYBOARD | PU_MOUSEBUTTON1 | PU_MOUSEBUTTON2) };
+}
+
+/// An object's pop-up menu in a window that is no folder view (the
+/// LaunchPad, the WarpCenter), with `extra` items of the window's own.
+/// The choice comes to `client` as WM_COMMAND; `selected` takes it.
+pub fn show_in(o: usize, client: u32, frame: u32, kind: u32, extra: &[Menu]) -> u32 {
+    crate::arrange::set_menu_client(client);
+    crate::arrange::set_own_frame(frame);
+    let made = build(o, kind);
+    crate::arrange::set_own_frame(0);
+    let Some((menu, first)) = made else { return 0 };
+    if !extra.is_empty() {
+        append(menu, &[Menu::Sep]);
+        append(menu, extra);
+    }
+    pop_up(menu, first, client, pointer_pos());
+    menu
+}
+
+/// wpDisplayMenu(hwndOwner, hwndClient, pptl, ulMenuType, ulReserved).
+extern "C" fn wpDisplayMenu(o: usize, _owner: u32, client: u32, ptl: *const PointL, kind: u32, _res: u32) -> u32 {
+    crate::arrange::set_menu_client(client);
+    let Some((menu, first)) = build(o, kind) else { return 0 };
     let old = unsafe { view::POPUP.0 };
     if old != 0 {
         unsafe { WinDestroyWindow(old) };
@@ -194,7 +269,7 @@ extern "C" fn wpDisplayMenu(o: usize, _owner: u32, client: u32, ptl: *const Poin
     unsafe { view::POPUP = (menu, o) };
     let p = if ptl.is_null() { pointer_pos() } else { unsafe { *ptl } };
     view::menu_up(client, o, kind == MENU_OPENVIEWPOPUP, menu);
-    unsafe { WinPopupMenu(HWND_DESKTOP, client, menu, p.x, p.y, first.unwrap_or(0), if first.is_some() { PU_SELECTITEM } else { 0 } | PU_HCONSTRAIN | PU_VCONSTRAIN | PU_KEYBOARD | PU_MOUSEBUTTON1 | PU_MOUSEBUTTON2) };
+    pop_up(menu, first, client, p);
     menu
 }
 
@@ -202,6 +277,35 @@ extern "C" fn wpDisplayMenu(o: usize, _owner: u32, client: u32, ptl: *const Poin
 fn behind(o: usize) -> usize {
     let t = if is(o, "WPShadow") { crate::abs::linked(o) } else { 0 };
     if t != 0 { t } else { o }
+}
+
+/// The titles of a file's programs, in the Open as submenu being shown.
+static mut PROGRAMS: Vec<Vec<u8>> = Vec::new();
+
+/// Open as, for files: the programs associated with them; a command file
+/// can be edited too.
+#[allow(static_mut_refs)]
+fn file_items(t: usize) -> Vec<Menu<'static>> {
+    let mut v = Vec::new();
+    if !is(t, "WPDataFile") {
+        return v;
+    }
+    let p = wps::path_of(t).unwrap_or_default();
+    if crate::lnk::is_shortcut(&p) {
+        v.push(Menu::Item(WPMENUID_PROGRAM as u16, &b"~Program"[..], true));
+        return v;
+    }
+    let mut progs = crate::fs::programs_for(t);
+    progs.truncate(OPENWITH_MAX as usize);
+    unsafe { PROGRAMS = progs.iter().map(|&x| obj::title(x).into_iter().map(|c| if c == b'\n' { b' ' } else { c }).collect()).collect() };
+    for (i, name) in unsafe { PROGRAMS.iter() }.enumerate() {
+        v.push(Menu::Item((MENUID_OPENWITH + i as u32) as u16, name.as_slice(), true));
+    }
+    let up = p.to_ascii_uppercase();
+    if v.is_empty() && (!is(t, "WPProgramFile") || up.ends_with(b".CMD") || up.ends_with(b".BAT")) {
+        v.push(Menu::Item(MENUID_OPENEDITOR as u16, b"OS/2 System ~Editor", true));
+    }
+    v
 }
 
 /// Open as: the views an object has, the default one for the item itself.
@@ -238,16 +342,34 @@ fn open_menu(o: usize, flags: u32) -> Option<Menu<'static>> {
         Some(b"~WarpCenter")
     } else if is(t, "WPLaunchPad") {
         Some(b"~LaunchPad")
+    } else if is(t, "WPClock") {
+        Some(b"Date/~Time")
+    } else if is(t, "WPPalette") {
+        Some(b"~Palette")
     } else {
         None
     };
     if let Some(text) = action {
         open.push(Menu::Item(WPMENUID_PROGRAM as u16, text, true));
     }
+    if is(t, "WPPower") {
+        open.push(Menu::Item(MENUID_FULLSTATUS as u16, b"~Full status", true));
+    }
+    if is(t, "WPSpool") {
+        for (id, text) in [
+            (WPMENUID_ICON, &b"~Icon view"[..]),
+            (WPMENUID_DETAILS, b"~Details view"),
+            (MENUID_PORTVIEW, b"~Port view"),
+            (MENUID_ALLJOBSVIEW, b"~All jobs view"),
+        ] {
+            open.push(Menu::Item(id as u16, text, true));
+        }
+    }
     // A multimedia data file's Player (or Viewer) and a sound's Editor.
     for (id, text) in crate::mm::open_items(t) {
         open.push(Menu::Item(id, text, true));
     }
+    open.extend(file_items(t));
     let ids: Vec<u16> = open.iter().filter_map(|i| if let Menu::Item(id, _, _) = i { Some(*id) } else { None }).collect();
     let &first = ids.first()?;
     let view = match obj::call(m::WPObject::wpQueryDefaultView, &[t]) as u32 {
@@ -357,6 +479,7 @@ pub fn popup_items(o: usize, kind: u32) -> Vec<Menu<'static>> {
     let views = folder || is(t, "WPDisk");
     let desktop = is(o, "WPDesktop");
     let in_view = kind == MENU_OPENVIEWPOPUP;
+    let link = kind == MENU_LINKPOPUP;
     let mut groups: Vec<Vec<Menu>> = Vec::new();
 
     let mut first = Vec::new();
@@ -383,7 +506,10 @@ pub fn popup_items(o: usize, kind: u32) -> Vec<Menu<'static>> {
     let f = obj::folder_of(o);
     let short = f != 0 && crate::usermenu::menu_style(f) == crate::usermenu::MENUS_SHORT;
     let mut of = if short { flags & !(CTXT_COPY | CTXT_MOVE | CTXT_NEW | CTXT_SHADOW) } else { flags };
-    if in_view {
+    if link {
+        of &= !(CTXT_DELETE | CTXT_MOVE | CTXT_NEW);
+    }
+    if in_view && views {
         // Not the object whose window the menu is in.
         of &= !CTXT_DELETE;
     }
@@ -395,11 +521,17 @@ pub fn popup_items(o: usize, kind: u32) -> Vec<Menu<'static>> {
     if !in_view && flags & CTXT_PRINT != 0 && is(o, "WPDataFile") && !folder {
         own.push(Menu::Item(WPMENUID_PRINT as u16, b"P~rint", true));
     }
+    // rs2's own: Rename, as F2 (IBM's menus have none).
+    let style = obj::call(m::WPObject::wpQueryStyle, &[o]) as u32;
+    if !in_view && !link && !short && style & obj::OBJSTYLE_NORENAME == 0 && view::find_client(crate::arrange::menu_client()).is_some_and(|w| view::record_of(w, o) != 0) {
+        own.push(Menu::Item(MENUID_RENAME as u16, b"R~ename", true));
+    }
     groups.push(own);
 
     // Pickup and Drop (lazy.rs).
     if !desktop || in_view {
-        groups.push(crate::lazy::menu_items(o, !desktop, crate::arrange::menu_frame()));
+        let frame = crate::arrange::menu_frame();
+        groups.push(crate::lazy::menu_items(o, !desktop && !link && crate::lazy::view_for(o, frame).is_some(), frame));
     }
 
     let mut look = Vec::new();
@@ -446,16 +578,12 @@ pub fn popup_items(o: usize, kind: u32) -> Vec<Menu<'static>> {
             if wps::object_from_location(b"<WP_CONFIG>") != 0 {
                 v.push(Menu::Item(WPMENUID_SYSTEMSETUP as u16, b"S~ystem setup", true));
             }
+            // rs2's own (IBM's menu has none).
+            v.push(Menu::Item(WPMENUID_WINDOWLIST as u16, b"~Window list", true));
             groups.push(v);
-        } else {
-            let frame = crate::arrange::menu_frame();
-            if frame != 0 {
-                groups.push(alloc::vec![window_menu(frame)]);
-                groups.push(alloc::vec![Menu::Item(WPMENUID_CLOSE as u16, b"Clos~e", true)]);
-            }
         }
     } else {
-        if t != o {
+        if t != o || link {
             // A shadow's object.
             let style = obj::call(m::WPObject::wpQueryStyle, &[t]) as u32;
             let mut v = alloc::vec![Menu::Item(MENUID_LOCATE as u16, &b"~Locate"[..], obj::folder_of(t) != 0)];
@@ -467,7 +595,7 @@ pub fn popup_items(o: usize, kind: u32) -> Vec<Menu<'static>> {
             }
             groups.push(alloc::vec![Menu::SubId(MENUID_ORIGINAL as u16, b"Ori~ginal", v)]);
         }
-        if f != 0 && !is(o, "WPMinWindow") {
+        if f != 0 && !link && !is(o, "WPMinWindow") {
             let on = obj::call(m::WPObject::wpQueryStyle, &[o]) as u32 & obj::OBJSTYLE_LOCKEDINPLACE != 0;
             groups.push(alloc::vec![Menu::SubId(
                 WPMENUID_LOCKEDINPLACE as u16,
@@ -658,6 +786,11 @@ pub fn fill_menu(menu: u32, items: &[Menu]) {
             break;
         }
     }
+    append(menu, items);
+}
+
+/// Put `items` at the end of a menu.
+pub fn append(menu: u32, items: &[Menu]) {
     for it in items {
         match it {
             Menu::Item(id, t, on) => insert_item(menu, MIS_TEXT, if *on { 0 } else { MIA_DISABLED }, *id, 0, t),
@@ -688,6 +821,13 @@ extern "C" fn wpMenuItemSelected(o: usize, frame: u32, id: u32) -> u32 {
         WPMENUID_TREE => view_of(o, OPEN_TREE),
         WPMENUID_DETAILS => view_of(o, OPEN_DETAILS),
         WPMENUID_PROGRAM => view_of(o, OPEN_RUNNING),
+        MENUID_OPENEDITOR => crate::fs::open_in_editor(behind(o)),
+        _ if (MENUID_OPENWITH..MENUID_OPENEDITOR).contains(&id) => {
+            let t = behind(o);
+            if let Some(&prog) = crate::fs::programs_for(t).get((id - MENUID_OPENWITH) as usize) {
+                crate::fs::open_with(t, prog);
+            }
+        }
         WPMENUID_REFRESH => view::refresh(o),
         WPMENUID_PRINT => {
             crate::printer::print_object(o);
@@ -703,6 +843,14 @@ extern "C" fn wpMenuItemSelected(o: usize, frame: u32, id: u32) -> u32 {
             obj::call(m::WPObject::wpDisplayHelp, &[o, crate::help::PANEL_KEYS as usize, crate::help::LIBRARY.as_ptr() as usize]);
         }
         WPMENUID_SHUTDOWN => crate::shutdown::ask(),
+        WPMENUID_WINDOWLIST => {
+            post(HWND_DESKTOP, WM_RS2_WINLIST, 0, 0);
+        }
+        MENUID_RENAME => {
+            if let Some(w) = view::wins().iter().position(|w| w.frame == frame && frame != 0) {
+                view::rename(w, o);
+            }
+        }
         WPMENUID_LOCKUP => {
             crate::desktop::lock_now();
         }
@@ -804,6 +952,8 @@ extern "C" fn wpMenuItemSelected(o: usize, frame: u32, id: u32) -> u32 {
             crate::sortinc::menu_selected(o, id);
         }
         _ if crate::usermenu::selected(o, id) => {}
+        // A shadow's menu has the items of its object's class.
+        _ if behind(o) != o => return obj::call(m::WPObject::wpMenuItemSelected, &[behind(o), frame as usize, id as usize]) as u32,
         _ => return 0,
     }
     1
