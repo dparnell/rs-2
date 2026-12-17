@@ -244,8 +244,42 @@ unsafe fn log_raise(code: u32, eip: u32, info: &[u32; 15], n: u32, ebp: u32) {
         }
         b.push(0);
         Rs2DebugTrace(b.as_ptr());
+        if code == 0xe043_4352 && ON == 4 && ok(ebp) {
+            log_stack(ebp & !3);
+        }
         EXC_VERBOSE = match ON { 3 => 1, 4 => 3, _ => 0 };
     }
+}
+
+/// W32EXC=3: where the code on the stack above `from` was called from (the
+/// values there that follow a call instruction), ten to a line.
+unsafe fn log_stack(from: u32) {
+    let (mut b, mut n) = (alloc::vec::Vec::new(), 0);
+    for i in 0..0x1800 {
+        let p = from + i * 4;
+        if p & 0xfff < 4 && !unsafe { readable(p) } {
+            break;
+        }
+        let v = unsafe { (p as *const u32).read() };
+        if v < 0x10_0000 || v >= 0xc000_0000 || !unsafe { readable(v - 8) } {
+            continue;
+        }
+        let c = |k: u32| unsafe { ((v - k) as *const u8).read() };
+        let after_call = c(5) == 0xe8 || [2, 3, 6, 7].iter().any(|&k| c(k) == 0xff && c(k - 1) >> 3 & 7 == 2);
+        if !after_call {
+            continue;
+        }
+        b.extend_from_slice(alloc::format!(" {v:X}").as_bytes());
+        unsafe { where_is(&mut b, v) };
+        n += 1;
+        if n % 10 == 0 {
+            b.push(0);
+            unsafe { Rs2DebugTrace(b.as_ptr()) };
+            b.clear();
+        }
+    }
+    b.push(0);
+    unsafe { Rs2DebugTrace(b.as_ptr()) };
 }
 
 /// A .NET 4 exception's HRESULT and message, and those of the exceptions

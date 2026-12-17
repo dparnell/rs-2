@@ -87,7 +87,7 @@ const NAMES: [&[u8]; 18] = [
     b"SizeofResource\0",
     b"GlobalAlloc\0",
     b"GlobalSize\0",
-    b"WaitForMultipleObjects\0",
+    b"WaitForMultipleObjectsEx\0",
     b"GetModuleFileNameA\0",
     b"GlobalLock\0",
     b"GlobalReAlloc\0",
@@ -257,9 +257,9 @@ pub fn startup_show() -> Option<u32> {
     (si[11] & 1 != 0).then_some(si[12] & 0xffff)
 }
 
-/// WaitForMultipleObjects; WAIT_TIMEOUT without W32KERN.
-pub fn wait_objects(n: u32, hs: *const u32, all: i32, timeout: u32) -> u32 {
-    kern!(7, fn(u32, *const u32, i32, u32) -> u32).map_or(0x102, |f| unsafe { f(n, hs, all, timeout) })
+/// WaitForMultipleObjectsEx; WAIT_TIMEOUT without W32KERN.
+pub fn wait_objects(n: u32, hs: *const u32, all: i32, timeout: u32, alertable: i32) -> u32 {
+    kern!(7, fn(u32, *const u32, i32, u32, i32) -> u32).map_or(0x102, |f| unsafe { f(n, hs, all, timeout, alertable) })
 }
 
 pub fn module_file_name(h: u32, b: u32, n: u32) -> u32 {

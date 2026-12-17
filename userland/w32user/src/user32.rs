@@ -1336,15 +1336,19 @@ pub extern "stdcall" fn WaitMessage() -> i32 {
 
 /// MsgWaitForMultipleObjects(Ex): until a handle is signalled (the
 /// handle's index) or a message of the mask's kinds (QS_*) waits
-/// (WAIT_OBJECT_0 + n), polling both.
-fn msg_wait(n: u32, hs: *const u32, all: bool, timeout: u32, mask: u32) -> u32 {
+/// (WAIT_OBJECT_0 + n): waiting for the handles, and looking for messages
+/// every 10 ms.
+fn msg_wait(n: u32, hs: *const u32, all: bool, timeout: u32, mask: u32, alertable: bool) -> u32 {
     let start = crate::kern::tick_count();
+    let mut ms = 0;
     loop {
         if n > 0 {
-            let r = crate::kern::wait_objects(n, hs, all as i32, 0);
+            let r = crate::kern::wait_objects(n, hs, all as i32, ms, alertable as i32);
             if r != 0x102 {
                 return r;
             }
+        } else if ms != 0 {
+            unsafe { os2::DosSleep(ms) };
         }
         let s = wnd::queue_status();
         if s & mask != 0 {
@@ -1358,13 +1362,13 @@ fn msg_wait(n: u32, hs: *const u32, all: bool, timeout: u32, mask: u32) -> u32 {
         if timeout != 0xffff_ffff && crate::kern::tick_count().wrapping_sub(start) >= timeout {
             return 0x102;
         }
-        unsafe { os2::DosSleep(10) };
+        ms = 10;
     }
 }
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn MsgWaitForMultipleObjects(n: u32, hs: *const u32, all: i32, timeout: u32, mask: u32) -> u32 {
-    let r = msg_wait(n, hs, all != 0, timeout, mask);
+    let r = msg_wait(n, hs, all != 0, timeout, mask, false);
     if crate::tracing() && n > 0 {
         crate::trace(format_args!("W32 MsgWaitForMultipleObjects {n} {:#x} timeout {timeout:#x} -> {r:#x}", unsafe { *hs }));
     }
@@ -1373,7 +1377,7 @@ pub extern "stdcall" fn MsgWaitForMultipleObjects(n: u32, hs: *const u32, all: i
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn MsgWaitForMultipleObjectsEx(n: u32, hs: *const u32, timeout: u32, mask: u32, fl: u32) -> u32 {
-    msg_wait(n, hs, fl & 1 != 0, timeout, mask)
+    msg_wait(n, hs, fl & 1 != 0, timeout, mask, fl & 2 != 0)
 }
 
 #[unsafe(no_mangle)]

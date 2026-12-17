@@ -28,8 +28,6 @@ unsafe extern "stdcall" {
     fn MsgWaitForMultipleObjectsEx(n: u32, h: *const u32, ms: u32, mask: u32, flags: u32) -> u32;
     #[link_name = "W32USER.PeekMessageW"]
     fn PeekMessageW(msg: *mut [u32; 7], hwnd: u32, a: u32, b: u32, remove: u32) -> i32;
-    #[link_name = "W32USER.TranslateMessage"]
-    fn TranslateMessage(msg: *const [u32; 7]) -> i32;
     #[link_name = "W32USER.DispatchMessageW"]
     fn DispatchMessageW(msg: *const [u32; 7]) -> i32;
     #[link_name = "W32USER.PostQuitMessage"]
@@ -302,7 +300,7 @@ static CALLBACK: Vtbl<4> = Vtbl([__cx_query, __cx_one, __cx_one, __cx_callback])
 
 // ---- Waiting ----
 
-/// CoWaitForMultipleHandles: an STA's thread handles its messages
+/// CoWaitForMultipleHandles: an STA's thread handles COM's messages
 /// meanwhile.
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn CoWaitForMultipleHandles(flags: u32, ms: u32, n: u32, h: *const u32, index: *mut u32) -> u32 {
@@ -324,26 +322,31 @@ pub unsafe extern "stdcall" fn CoWaitForMultipleHandles(flags: u32, ms: u32, n: 
     if !thread().is_some_and(|t| t.single) {
         return give(unsafe { WaitForMultipleObjectsEx(n, h, all, ms, alertable) });
     }
+    // Not any message: calls from other apartments (sent, and the posts to
+    // COM's window), DDE's and WM_PAINT. .NET waits for its locks this way,
+    // and WPF does not expect its posted work to run in one.
+    let com = crate::rpc::apartment_window();
     let start = unsafe { GetTickCount() };
     let mut quit = None;
     let r = loop {
+        let mut m = [0u32; 7];
+        // (Looking answers the messages sent, too.)
+        for (wnd, lo, hi) in [(com, 0, 0), (0, 0x3e0, 0x3e8), (0, 0xf, 0xf)] {
+            if (wnd != 0 || lo != 0) && unsafe { PeekMessageW(&mut m, wnd, lo, hi, 1) } != 0 {
+                if m[1] == WM_QUIT {
+                    // (Whatever was asked for.) For the program's own loop.
+                    quit = Some(m[2] as i32);
+                } else {
+                    unsafe { DispatchMessageW(&m) };
+                }
+            }
+        }
         let gone = unsafe { GetTickCount() }.wrapping_sub(start);
         let left = if ms == u32::MAX { ms } else { ms.saturating_sub(gone) };
-        // QS_ALLINPUT; MWMO_WAITALL, ALERTABLE, INPUTAVAILABLE
-        let r = unsafe { MsgWaitForMultipleObjectsEx(n, h, left, 0x4ff, (all | alertable << 1 | 4) as u32) };
-        if r != n {
+        // QS_SENDMESSAGE; MWMO_WAITALL, ALERTABLE
+        let r = unsafe { MsgWaitForMultipleObjectsEx(n, h, left.min(50), 0x40, (all | alertable << 1) as u32) };
+        if r != n && (r != TIMEOUT || left <= 50) {
             break r;
-        }
-        let mut m = [0u32; 7];
-        while unsafe { PeekMessageW(&mut m, 0, 0, 0, 1) } != 0 {
-            if m[1] == WM_QUIT {
-                quit = Some(m[2] as i32);
-                continue;
-            }
-            unsafe {
-                TranslateMessage(&m);
-                DispatchMessageW(&m);
-            }
         }
     };
     if let Some(code) = quit {

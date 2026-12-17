@@ -123,6 +123,12 @@ pub fn pid() -> u32 {
     unsafe { GetCurrentProcessId() }
 }
 
+/// The calling thread's apartment window, 0 if it has none yet.
+pub fn apartment_window() -> u32 {
+    let tid = unsafe { GetCurrentThreadId() };
+    APTS.with(|a| a.iter().find(|e| e.0 == tid).map_or(0, |e| e.1))
+}
+
 /// The calling thread's apartment window (made on first use).
 pub fn apartment() -> Res<u32> {
     let tid = unsafe { GetCurrentThreadId() };
