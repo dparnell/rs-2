@@ -33,8 +33,11 @@ if [ "$(cat "$src/.rs2-patched" 2> /dev/null)" != "$patch" ]; then
     (cd "$dir" && tar xf rustc-$ver-src.tar.xz)
     (cd "$src" && patch -p1 < "$here/rs2.patch" && echo "$patch" > .rs2-patched)
 fi
-# rustc-main depends on it as ../../../rs2libc.
-ln -sfn "$std/rs2libc" "$dir/rs2libc"
+# rustc-main depends on rs2libc as ../../../rs2/userland-std/rs2libc:
+# through the whole checkout, so that rs2libc's own ../../crates paths
+# work too (Cargo takes .. before following links).
+rm -f "$dir/rs2libc"
+ln -sfn "$root" "$dir/rs2"
 "$here/llvm.sh"
 
 # The compiler's crates. What bootstrap sets:

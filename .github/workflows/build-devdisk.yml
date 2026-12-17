@@ -53,7 +53,7 @@ jobs:
         run: |
           {
             echo "llvm=${{ hashFiles('userland64/llvm/**', 'userland64/cmake/**', 'userland64/c/cc64.sh', 'userland64/libc/**', 'userland64/include/**', 'userland64/cxx/**', 'userland64/link64.ld', 'tools/cc64/**') }}"
-            echo "rust=${{ hashFiles('userland64/rustc/**', 'userland64/cargo/**', 'userland64/cmake/**', 'userland64/c/cc64.sh', 'userland64/libc/**', 'userland64/include/**', 'userland64/cxx/**', 'userland64/link64.ld', 'tools/cc64/**', 'userland-std/*.sh', 'userland-std/*.rs', 'userland-std/link64.ld', 'userland-std/.cargo/**', 'userland-std/include/**', 'userland-std/syslib/**', 'userland-std/rs2libc/**', 'userland64/os2/**') }}"
+            echo "rust=${{ hashFiles('userland64/rustc/**', 'userland64/cargo/**', 'userland64/cmake/**', 'userland64/c/cc64.sh', 'userland64/libc/**', 'userland64/include/**', 'userland64/cxx/**', 'userland64/link64.ld', 'tools/cc64/**', 'userland-std/*.sh', 'userland-std/*.rs', 'userland-std/link64.ld', 'userland-std/.cargo/**', 'userland-std/include/**', 'userland-std/syslib/**', 'userland-std/rs2libc/**', 'crates/timezone/**', 'userland64/os2/**') }}"
           } >> "$GITHUB_OUTPUT"
 
       - id: built

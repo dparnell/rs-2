@@ -35,7 +35,9 @@ EOF
 fi
 mkdir -p "$c/.cargo"
 printf '[source.crates-io]\nreplace-with = "v"\n[source.v]\ndirectory = "../rustc-1.100.1-src/vendor"\n' > "$c/.cargo/config.toml"
-ln -sfn "$std/rs2libc" "$dir/rs2libc"
+# (rs2libc as ../../rs2/userland-std/rs2libc, as in rustc/build.sh.)
+rm -f "$dir/rs2libc"
+ln -sfn "$root" "$dir/rs2"
 export CC_x86_64_unknown_linux_gnu="$std/cc64.sh" AR_x86_64_unknown_linux_gnu="$std/ar.sh" CARGO_TARGET_DIR="$dir/cargo-build"
 export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER="$std/linker64.sh"
 CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=$(sed -n '/^\[target.x86_64/,/^\]/p' "$std/.cargo/config.toml" |

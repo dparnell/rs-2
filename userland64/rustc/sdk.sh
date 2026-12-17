@@ -34,7 +34,7 @@ trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$r"
 cp "$std"/syslib/*.a "$r/"
 rm "$r/libc.a"
-for c in rs2libc libc libm dlmalloc unwinding gimli cfg_if; do
+for c in rs2libc timezone libc libm dlmalloc unwinding gimli cfg_if; do
     f=$(find "$std/target/$t/release" -name "lib$c-*.rlib" | xargs ls -t | head -1)
     mkdir "$tmp/$c"
     (cd "$tmp/$c" && "$bin/llvm-ar" x "$f" && rm -f lib.rmeta)

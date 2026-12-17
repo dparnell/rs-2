@@ -4,7 +4,7 @@
  # crate is intended to be used by codegen backends, which may not be in-tree.
  rustc_codegen_ssa = { path = "../rustc_codegen_ssa" }
  
-+rs2libc = { path = "../../../rs2libc" }
++rs2libc = { path = "../../../rs2/userland-std/rs2libc" }
  rustc_driver = { path = "../rustc_driver" }
  rustc_driver_impl = { path = "../rustc_driver_impl" }
  

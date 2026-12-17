@@ -219,7 +219,7 @@
  
  [target.'cfg(unix)'.dependencies]
  libc.workspace = true
-+rs2libc = { path = "../../rs2libc" }
++rs2libc = { path = "../../rs2/userland-std/rs2libc" }
  
  [target.'cfg(target_os = "linux")'.dependencies]
  cargo-credential-libsecret.workspace = true
