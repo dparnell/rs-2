@@ -172,6 +172,7 @@ extern "C" fn wpDisplayMenu(o: usize, _owner: u32, client: u32, ptl: *const Poin
     }
     unsafe { view::POPUP = (menu, o) };
     let p = if ptl.is_null() { pointer_pos() } else { unsafe { *ptl } };
+    view::menu_up(client, o, kind == MENU_OPENVIEWPOPUP, menu);
     unsafe { WinPopupMenu(HWND_DESKTOP, client, menu, p.x, p.y, 0, PU_HCONSTRAIN | PU_VCONSTRAIN | PU_KEYBOARD | PU_MOUSEBUTTON1 | PU_MOUSEBUTTON2) };
     menu
 }

@@ -294,6 +294,13 @@ fn use_items(obj: usize) -> Vec<usize> {
     v
 }
 
+/// A class's own view came or went: the object's in-use emphasis.
+fn view_item_changed(obj: usize, item: usize) {
+    if unsafe { *(item as *const u32) } == USAGE_OPENVIEW {
+        crate::view::update_use(obj);
+    }
+}
+
 extern "C" fn wpAddToObjUseList(obj: usize, item: usize) -> u32 {
     if item == 0 {
         return 0;
@@ -304,6 +311,7 @@ extern "C" fn wpAddToObjUseList(obj: usize, item: usize) -> u32 {
         Some(&l) => unsafe { *((l + 4) as *mut usize) = item },
         None => d(obj).use_list = item,
     }
+    view_item_changed(obj, item);
     1
 }
 
@@ -311,11 +319,13 @@ extern "C" fn wpDeleteFromObjUseList(obj: usize, item: usize) -> u32 {
     let next = |p: usize| unsafe { *((p + 4) as *const usize) };
     if d(obj).use_list == item {
         d(obj).use_list = next(item);
+        view_item_changed(obj, item);
         return 1;
     }
     for p in use_items(obj) {
         if next(p) == item {
             unsafe { *((p + 4) as *mut usize) = next(item) };
+            view_item_changed(obj, item);
             return 1;
         }
     }

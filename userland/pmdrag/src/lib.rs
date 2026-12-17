@@ -21,13 +21,13 @@
 //!   the operation DO_COPY, DO_MOVE and DO_LINK (at the start, and as
 //!   they change).
 //! - The drag images (icons, bitmaps, polygons; stretched, transparent;
-//!   halftoned for DO_COPY) go with the pointer: PMWIN makes them and the
-//!   pointer one shape (`Rs2DragPointer`, at most 64 pixels square; IBM
-//!   draws the images on the screen next to the pointer) and holds it
-//!   while the drag runs (`Rs2HoldPointer`). The pointer in it is the
-//!   arrow over windows that take the drop, the "illegal" pointer
-//!   elsewhere; DrgSetDragPointer replaces it while the pointer stays over
-//!   the same window.
+//!   halftoned for DO_COPY) go with the pointer: PMWIN draws them on the
+//!   screen under it (`Rs2DragImages`), and for DO_LINK an inverted line
+//!   with a ball at each end from where the drag started to the pointer.
+//!   The pointer, held while the drag runs (`Rs2HoldPointer`), is the
+//!   arrow over windows that take the drop, two arrows for a copy, and
+//!   the "illegal" pointer elsewhere; DrgSetDragPointer replaces it while
+//!   the pointer stays over the same window.
 //! - Lazy drag (pick up and drop) and DrgDragFiles/DrgAcceptDroppedFiles:
 //!   lazy.rs and files.rs.
 
@@ -96,11 +96,11 @@ unsafe extern "C" {
     #[link_name = "DOSCALLS.302"]
     fn DosGetSharedMem(pb: *mut u8, flags: u32) -> u32;
     #[link_name = "PMWIN.9009"]
-    fn Rs2DragPointer(base: u32, pdimg: *const u8, n: u32, fl: u32) -> u32;
+    fn Rs2DragImages(link: *const [i32; 2], pdimg: *const u8, n: u32, fl: u32) -> u32;
     #[link_name = "PMWIN.9017"]
     fn Rs2HoldPointer(h: u32) -> u32;
-    #[link_name = "PMWIN.727"]
-    fn WinDestroyPointer(h: u32) -> u32;
+    #[link_name = "PMWIN.818"]
+    fn WinQueryMsgPos(hab: u32, p: *mut [i32; 2]) -> u32;
     #[link_name = "DOSCALLS.303"]
     fn DosGiveSharedMem(pb: *mut u8, pid: u32, flags: u32) -> u32;
 }
@@ -162,6 +162,8 @@ const KC_PREVDOWN: u32 = 0x0080;
 
 const SPTR_ILLEGAL: i32 = 18;
 const SPTR_ARROW: i32 = 1;
+/// rs2's pointer for a drag that copies.
+const SPTR_RS2_COPY: i32 = 40;
 
 const DOR_NODROP: u16 = 0;
 const DOR_DROP: u16 = 1;
@@ -755,6 +757,8 @@ pub extern "C" fn DrgVerifyTypeSet(pditem: u32, ty: u32, cb: u32, out: *mut u8) 
 /// The drag this process (its one window thread doing DrgDrag) runs.
 struct Drag {
     pdinfo: u32,
+    /// The operation without Ctrl and Shift.
+    preset: u16,
     target: u32,
     /// What ends it: VK_BUTTONn or VK_ENDDRAG.
     term: u32,
@@ -772,13 +776,20 @@ struct Drag {
     done: bool,
 }
 
-/// The pointer and the images shown together (a PMWIN pointer).
+/// The pointer and the images shown.
 #[derive(Default)]
 struct Shape {
-    hptr: u32,
-    made_of: (u32, bool, u32),
+    /// The drag's start: a link's line comes from there.
+    start: [i32; 2],
+    /// What is shown: the images' generation and the Rs2DragImages flags.
+    shown: Option<(u32, u32)>,
+    pointer: u32,
     generation: u32,
 }
+
+/// Rs2DragImages flags.
+const IMG_HALFTONE: u32 = 1;
+const IMG_LINK: u32 = 2;
 
 const DRAGIMAGE: usize = 0x18;
 
@@ -791,19 +802,32 @@ fn copy_images(pdimg: u32, n: u32) -> Vec<u8> {
 }
 
 impl Shape {
-    /// Show `base` with `images` (halftoned for a copy), made again only
-    /// when something changed.
-    fn show(&mut self, base: u32, images: &[u8], halftone: bool) {
-        let key = (base, halftone, self.generation);
-        if self.hptr != 0 && self.made_of == key {
-            return;
+    fn start(&mut self, at: [i32; 2]) {
+        self.start = at;
+    }
+
+    /// Show the images as the operation wants them, and `pointer` (0: the
+    /// system's for what a drop does now).
+    fn show(&mut self, pointer: u32, images: &[u8], droppable: bool, op: u16, reply_op: u16) {
+        let op = effective(op, reply_op);
+        let link = matches!(op, rmf::DO_LINK | DO_CREATEPROGRAMOBJECT);
+        let fl = if op == rmf::DO_COPY { IMG_HALFTONE } else { 0 } | if link { IMG_LINK } else { 0 };
+        let key = (self.generation, fl);
+        if self.shown != Some(key) {
+            unsafe { Rs2DragImages(&self.start, images.as_ptr(), (images.len() / DRAGIMAGE) as u32, fl) };
+            self.shown = Some(key);
         }
-        let old = self.hptr;
-        self.hptr = unsafe { Rs2DragPointer(base, images.as_ptr(), (images.len() / DRAGIMAGE) as u32, halftone as u32) };
-        self.made_of = key;
-        unsafe { Rs2HoldPointer(if self.hptr != 0 { self.hptr } else { base }) };
-        if old != 0 {
-            unsafe { WinDestroyPointer(old) };
+        let id = if !droppable {
+            SPTR_ILLEGAL
+        } else if op == rmf::DO_COPY {
+            SPTR_RS2_COPY
+        } else {
+            SPTR_ARROW
+        };
+        let h = if pointer != 0 { pointer } else { unsafe { WinQuerySysPointer(HWND_DESKTOP, id, 0) } };
+        if self.pointer != h {
+            unsafe { Rs2HoldPointer(h) };
+            self.pointer = h;
         }
     }
 
@@ -812,17 +836,21 @@ impl Shape {
     }
 
     fn end(&mut self) {
-        unsafe { Rs2HoldPointer(0) };
-        if self.hptr != 0 {
-            unsafe { WinDestroyPointer(self.hptr) };
+        unsafe {
+            Rs2DragImages(core::ptr::null(), core::ptr::null(), 0, 0);
+            Rs2HoldPointer(0);
         }
-        self.hptr = 0;
+        self.shown = None;
+        self.pointer = 0;
     }
 }
 
-/// The images are drawn halftoned for a copy (IBM's vfDrawHalftone).
-fn halftone(op: u16, reply_op: u16) -> bool {
-    op == rmf::DO_COPY || (op == rmf::DO_DEFAULT && reply_op == rmf::DO_COPY)
+const DO_CREATEPROGRAMOBJECT: u16 = 0x80;
+
+/// What a drop would do: the user's operation, or with the default one
+/// the target's answer.
+fn effective(op: u16, reply_op: u16) -> u16 {
+    if op == rmf::DO_DEFAULT { reply_op } else { op }
 }
 
 static mut DRAG: Option<Drag> = None;
@@ -837,7 +865,7 @@ fn key_down(vk: i32) -> bool {
 
 /// The operation from the keys down now (`changed`: a key going down or
 /// up that the key state may not show yet).
-fn keys_operation(changed: Option<(u32, bool)>) -> u16 {
+fn keys_operation(changed: Option<(u32, bool)>, preset: u16) -> u16 {
     let mut ctrl = key_down(VK_CTRL);
     let mut shift = key_down(VK_SHIFT);
     let mut alt = key_down(VK_ALT) || key_down(VK_ALTGRAF);
@@ -849,7 +877,8 @@ fn keys_operation(changed: Option<(u32, bool)>) -> u16 {
             _ => {}
         }
     }
-    rmf::operation(ctrl, shift, alt)
+    let op = rmf::operation(ctrl, shift, alt);
+    if op == rmf::DO_DEFAULT { preset } else { op }
 }
 
 fn send_dragover() {
@@ -881,13 +910,13 @@ fn send_dragover() {
 
 fn show_pointer() {
     let Some(d) = drag() else { return };
-    let base = if d.pointer != 0 {
-        d.pointer
-    } else {
-        unsafe { WinQuerySysPointer(HWND_DESKTOP, if d.droppable { SPTR_ARROW } else { SPTR_ILLEGAL }, 0) }
-    };
-    let ht = halftone(rd16(d.pdinfo, DI_OP), d.reply_op);
-    d.shape.show(base, &d.images, ht);
+    d.shape.show(d.pointer, &d.images, d.droppable, rd16(d.pdinfo, DI_OP), d.reply_op);
+}
+
+/// Where the pointer was for the message that started the drag.
+fn message_pos(hab: u32) -> Option<[i32; 2]> {
+    let mut p = [0i32; 2];
+    (unsafe { WinQueryMsgPos(hab, &mut p) } != 0).then_some(p)
 }
 
 fn mouse_move() {
@@ -901,6 +930,7 @@ fn mouse_move() {
         d.target = under;
         d.never = false;
         d.droppable = false;
+        d.reply_op = 0;
         d.pointer = 0;
         if old != 0 {
             unsafe { WinSendMsg(old, DM_DRAGLEAVE, di, 0) };
@@ -932,7 +962,7 @@ fn char_msg(mp1: u32, mp2: u32) {
         return;
     }
     let changed = (fs & KC_VIRTUALKEY != 0).then_some((vk, fs & KC_KEYUP == 0));
-    let op = keys_operation(changed);
+    let op = keys_operation(changed, d.preset);
     if op != rd16(d.pdinfo, DI_OP) {
         wr16(d.pdinfo, DI_OP, op);
         if !d.never {
@@ -954,6 +984,21 @@ fn button_up(msg: u32) {
     };
     if ends {
         d.done = true;
+    }
+}
+
+/// Each item's cxOffset and cyOffset are its image's (the last one's for
+/// the items without one), so that a target knows where what it gets was
+/// shown.
+pub(crate) fn set_offsets(pdinfo: u32, images: &[u8]) {
+    let n = images.len() / DRAGIMAGE;
+    if n == 0 {
+        return;
+    }
+    for i in 0..count(pdinfo) {
+        let at = (i as usize).min(n - 1) * DRAGIMAGE + 20;
+        let it = items(pdinfo) + i * DRAGITEM;
+        unsafe { core::ptr::copy_nonoverlapping(images[at..].as_ptr(), (it + 28) as *mut u8, 4) };
     }
 }
 
@@ -979,13 +1024,19 @@ pub extern "C" fn DrgDrag(src: u32, pdinfo: u32, pdimg: u32, cdimg: u32, vk: u32
         wr(pdinfo, DI_SOURCE, src);
     }
     let images = copy_images(pdimg, cdimg);
+    set_offsets(pdinfo, &images);
     let p = pointer_pos();
     wr16(pdinfo, DI_X, p[0] as u16);
     wr16(pdinfo, DI_Y, p[1] as u16);
-    wr16(pdinfo, DI_OP, keys_operation(None));
+    // An operation the source set (creating from templates) is what the
+    // keys say when none is held.
+    let preset = rd16(pdinfo, DI_OP);
+    let preset = if preset == 0 { rmf::DO_DEFAULT } else { preset };
+    wr16(pdinfo, DI_OP, keys_operation(None, preset));
     let target = unsafe { WinWindowFromPoint(HWND_DESKTOP, &p, 1) };
     unsafe {
-        DRAG = Some(Drag { pdinfo, target, term: vk, droppable: false, reply_op: 0, never: false, images, pointer: 0, shape: Shape::default(), done: false });
+        let shape = Shape { start: message_pos(hab).unwrap_or(p), ..Shape::default() };
+        DRAG = Some(Drag { pdinfo, preset, target, term: vk, droppable: false, reply_op: 0, never: false, images, pointer: 0, shape, done: false });
         WinSetCapture(HWND_DESKTOP, src);
     }
     send_dragover();

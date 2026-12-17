@@ -173,6 +173,8 @@ pub struct State {
     pub buttons: u8,
     /// Pointer image save-under: position and pixels, when drawn.
     pub ptr_saved: Option<(Point, i32, i32, Vec<u32>)>,
+    /// What a drag shows under the pointer (Rs2DragImages).
+    pub drag_layer: Option<crate::pointer::DragLayer>,
     /// Pointer and icon objects (HPOINTER, see pointer.rs).
     pub ptrs: Vec<Option<crate::pointer::PtrObj>>,
     /// Handles of the system pointers by SPTR_* id (0: not made yet).
@@ -333,6 +335,7 @@ pub fn init(surface: Surface, colors256: bool) {
         pointer: Point::new(surface.width / 2, surface.height / 2),
         buttons: 0,
         ptr_saved: None,
+        drag_layer: None,
         ptrs: Vec::new(),
         sys_ptrs: Vec::new(),
         cur_ptr: 0,
@@ -403,7 +406,7 @@ pub fn to_shadow() {
     if s.shadow.is_empty() {
         s.shadow = alloc::vec![0; (s.surface.stride * s.surface.height) as usize];
     }
-    s.ptr_saved = None;
+    crate::pointer::forget(s);
     let p = s.shadow.as_mut_ptr();
     unsafe { s.surface.set_pixels(p) };
 }

@@ -670,7 +670,7 @@ pub fn event(ev: &Input) {
             crate::state::to_screen();
             let s = st();
             let all = s.desk.get(HWND_DESKTOP).map_or(gpi::Rect::default(), |w| w.rect());
-            s.ptr_saved = None;
+            pointer::forget(s);
             s.desk.invalidate_screen(all);
             for w in s.desk.all_mut() {
                 w.ghost = pmwin::Region::new();

@@ -29,6 +29,8 @@ pub const SPTR_MULTFILE: u32 = 21;
 pub const SPTR_PROGRAM: u32 = 22;
 /// Last system pointer id (SPTR_CPTR).
 pub const SPTR_CPTR: u32 = 39;
+/// rs2's own: the pointer of a drag that copies.
+pub const SPTR_RS2_COPY: u32 = 40;
 
 /// A system pointer or icon.
 pub struct SysPointer {
@@ -403,6 +405,19 @@ pub fn system(id: u32) -> Option<SysPointer> {
     };
     match id {
         SPTR_ARROW => pointer(art(&ARROW, (0, 0), false), Point::new(0, SIZE - 1)),
+        SPTR_RS2_COPY => {
+            // Two arrows: the second behind the first.
+            let mut img = art(&ARROW, (9, 6), false);
+            let front = art(&ARROW, (0, 0), false);
+            for y in 0..SIZE {
+                for x in 0..SIZE {
+                    if front.at(x, y) != TRANSPARENT {
+                        img.set(x, y, front.at(x, y));
+                    }
+                }
+            }
+            pointer(img, Point::new(0, SIZE - 1))
+        }
         SPTR_TEXT => {
             let (i, h) = centred(&TEXT);
             pointer(i, h)
@@ -448,7 +463,7 @@ mod tests {
 
     #[test]
     fn all_defined() {
-        for id in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 18, 19, 20, 21, 22] {
+        for id in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 18, 19, 20, 21, 22, 40] {
             let p = system(id).unwrap_or_else(|| panic!("SPTR {id}"));
             assert_eq!((p.image.w, p.image.h), (SIZE, SIZE));
             assert_eq!((p.mini.w, p.mini.h), (MINI, MINI));
@@ -491,7 +506,7 @@ mod tests {
     #[ignore]
     fn write_sheet() {
         extern crate std;
-        let ids = [1u32, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 18, 19, 20, 21, 22];
+        let ids = [1u32, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 18, 19, 20, 21, 22, 40];
         let z = 3;
         let cell = 34 * z + 18 * z;
         let (w, h) = (cell * ids.len() as i32, 36 * z);

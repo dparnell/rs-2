@@ -98,7 +98,7 @@ static mut HMOD: u32 = 0;
 
 /// In the source's process: the images and the pointer shown.
 static mut IMAGES: Vec<u8> = Vec::new();
-static mut SHAPE: Shape = Shape { hptr: 0, made_of: (0, false, 0), generation: 0 };
+static mut SHAPE: Shape = Shape { start: [0; 2], shown: None, pointer: 0, generation: 0 };
 
 fn images() -> &'static mut Vec<u8> {
     unsafe { &mut *core::ptr::addr_of_mut!(IMAGES) }
@@ -190,7 +190,9 @@ pub extern "C" fn DrgLazyDrag(src: u32, pdinfo: u32, pdimg: u32, cdimg: u32, _rs
     wr16(pdinfo, DI_X, p[0] as u16);
     wr16(pdinfo, DI_Y, p[1] as u16);
     *images() = copy_images(pdimg, cdimg);
+    set_offsets(pdinfo, images());
     shape().changed();
+    shape().start(p);
     init_operation(l);
     l.target = unsafe { WinWindowFromPoint(HWND_DESKTOP, &p, 1) };
     l.flags = 0;
@@ -447,8 +449,7 @@ fn send_dragover(l: &mut Lazy) {
 
 fn show_pointer(l: &mut Lazy) {
     let bad = l.keys != 0 && l.flags & F_DROP == 0;
-    let base = unsafe { WinQuerySysPointer(HWND_DESKTOP, if bad { SPTR_ILLEGAL } else { SPTR_ARROW }, 0) };
-    shape().show(base, images(), halftone(rd16(l.pdinfo, DI_OP), l.reply_op));
+    shape().show(0, images(), !bad, rd16(l.pdinfo, DI_OP), l.reply_op);
 }
 
 /// The end: DM_DROP (or DM_DRAGLEAVE) to the target when dropping, then

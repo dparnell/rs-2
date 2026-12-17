@@ -10,15 +10,22 @@
 //!   else the view's folder, decides (wpDragOver) and takes each item
 //!   (wpDrop). Folders move, copy or make shadows of the objects (Ctrl
 //!   copies, Shift moves, Ctrl+Shift links; by default objects move, and
-//!   files are copied to another drive); program objects and program
-//!   files start with the dropped files; shadows and drives pass drops on
-//!   to their objects. Icons dragged within their own icon view move.
+//!   files are copied to another drive; on the desktop they make what its
+//!   "Default drop operation" says; program files make a program object);
+//!   program objects and program files start with the dropped files;
+//!   shadows and drives pass drops on to their objects. What comes to the
+//!   background of an icon view lands at the pointer. Icons dragged
+//!   within their own icon view move (not those locked in place).
+//!
+//! The images are the first three objects' icons, each a step up and to
+//! the right of the one before, and one that stands for the rest; the
+//! first is where it was grabbed (PMWP's CnrOwner_InitDrag).
 
 use alloc::vec::Vec;
 
 use crate::classes_gen::m;
 use crate::methods;
-use crate::obj::{self, OBJSTYLE_NOCOPY, OBJSTYLE_NOLINK, OBJSTYLE_NOMOVE};
+use crate::obj::{self, OBJSTYLE_LOCKEDINPLACE, OBJSTYLE_NOCOPY, OBJSTYLE_NODRAG, OBJSTYLE_NOLINK, OBJSTYLE_NOMOVE};
 use crate::pm::*;
 use crate::util;
 use crate::view::{self, wins};
@@ -27,7 +34,6 @@ use crate::{abs, som, wps};
 struct Source {
     client: u32,
     objs: Vec<usize>,
-    start: PointL,
 }
 
 static mut SOURCE: Option<Source> = None;
@@ -38,6 +44,12 @@ fn source() -> Option<&'static Source> {
 }
 
 const DC_CONTAINER: u16 = 0x0002;
+const DRG_MINIBITMAP: u32 = 0x40;
+/// Templates dragged: a drop makes new objects.
+const DO_CREATE: u32 = 0x40;
+/// Program files dropped on a folder: program objects for them.
+const DO_CREATEPROGRAMOBJECT: u32 = 0x80;
+const CV_MINI: u32 = 0x0020;
 
 // ---- The source ----
 
@@ -87,31 +99,59 @@ pub fn make_draginfo(w: usize, list: &[usize]) -> u32 {
     pdinfo
 }
 
+/// The DRAGIMAGEs for objects of a view, the first one's icon at (x, y)
+/// from the pointer.
+pub fn images(w: usize, list: &[usize], x: i32, y: i32) -> Vec<u8> {
+    const STEP: i32 = 10;
+    let win = &wins()[w];
+    let mini = crate::viewset::attr(win.obj, win.view, win.desktop) & CV_MINI != 0;
+    let fl = DRG_ICON | if mini { DRG_MINIBITMAP } else { 0 };
+    let mut out = Vec::new();
+    for (k, &o) in list.iter().take(4).enumerate() {
+        let icon = if k == 3 { unsafe { WinQuerySysPointer(HWND_DESKTOP, SPTR_MULTFILE, 0) } } else { crate::templates::view_icon(o) };
+        // DRAGIMAGE: cb, cptl, hImage, sizlStretch, fl, cxOffset, cyOffset.
+        let mut img = [0u8; 24];
+        img[0..2].copy_from_slice(&24u16.to_le_bytes());
+        img[4..8].copy_from_slice(&icon.to_le_bytes());
+        img[16..20].copy_from_slice(&fl.to_le_bytes());
+        img[20..22].copy_from_slice(&((x + k as i32 * STEP) as i16).to_le_bytes());
+        img[22..24].copy_from_slice(&((y + k as i32 * STEP) as i16).to_le_bytes());
+        out.extend_from_slice(&img);
+    }
+    out
+}
+
+/// A template, or a shadow of one.
+fn makes_new(o: usize) -> bool {
+    crate::templates::is_template(o) || wps::is(o, "WPShadow") && crate::templates::is_template(abs::linked(o))
+}
+
 pub fn begin(w: usize, cdi: u32) -> u32 {
     let o = view::obj_of_rec(w, rd(cdi, 4));
     if o == 0 {
         return 0;
     }
-    let list = view::selected(w, o);
+    let mut list = view::selected(w, o);
+    // The one under the pointer first: its icon is the one grabbed.
+    list.retain(|&x| x != o);
+    list.insert(0, o);
+    if list.iter().any(|&o| obj::call(m::WPObject::wpQueryStyle, &[o]) as u32 & OBJSTYLE_NODRAG != 0) {
+        return 1;
+    }
     let pdinfo = make_draginfo(w, &list);
     if pdinfo == 0 {
         return 0;
+    }
+    if list.iter().all(|&o| makes_new(o)) {
+        unsafe { core::ptr::write_unaligned((pdinfo + 6) as *mut u16, DO_CREATE as u16) };
     }
     let (client, cnr) = (wins()[w].client, wins()[w].child);
     for &o in &list {
         send(cnr, CM_SETRECORDEMPHASIS, view::record_of(w, o), mp(1, CRA_SOURCE));
     }
-    let icon = if list.len() > 1 {
-        unsafe { WinQuerySysPointer(HWND_DESKTOP, SPTR_MULTFILE, 0) }
-    } else {
-        crate::templates::view_icon(list[0])
-    };
-    let mut img = [0u8; 24];
-    img[0..2].copy_from_slice(&24u16.to_le_bytes());
-    img[4..8].copy_from_slice(&icon.to_le_bytes());
-    img[16..20].copy_from_slice(&DRG_ICON.to_le_bytes());
-    unsafe { SOURCE = Some(Source { client, objs: list.clone(), start: PointL { x: rd(cdi, 8) as i32, y: rd(cdi, 12) as i32 } }) };
-    let target = unsafe { DrgDrag(client, pdinfo, img.as_ptr(), 1, VK_ENDDRAG, 0) };
+    let img = images(w, &list, rd(cdi, 16) as i32, rd(cdi, 20) as i32);
+    unsafe { SOURCE = Some(Source { client, objs: list.clone() }) };
+    let target = unsafe { DrgDrag(client, pdinfo, img.as_ptr(), (img.len() / 24) as u32, VK_ENDDRAG, 0) };
     unsafe { SOURCE = None };
     if target == 0 {
         unsafe { DrgDeleteDraginfoStrHandles(pdinfo) };
@@ -156,10 +196,10 @@ fn user_op(pdinfo: u32) -> u32 {
 }
 
 /// The object a drop goes to: the record under the pointer (unless it
-/// is being dragged), else the view's folder.
+/// is the one being dragged), else the view's folder.
 fn target(w: usize, rec: u32) -> usize {
     let o = view::obj_of_rec(w, rec);
-    let dragged = source().is_some_and(|s| s.client == wins()[w].client && s.objs.contains(&o));
+    let dragged = source().is_some_and(|s| s.client == wins()[w].client && s.objs == [o]);
     if o != 0 && !dragged { o } else { wins()[w].obj }
 }
 
@@ -178,7 +218,8 @@ pub fn drag_over(w: usize, cdi: u32) -> u32 {
     }
     let to = target(w, rec);
     let r = if repositioning(w, pdinfo, to) {
-        mp(DOR_DROP, DO_MOVE)
+        let locked = source().is_some_and(|s| locked(s.objs[0]));
+        mp(if locked { DOR_NODROP } else { DOR_DROP }, DO_MOVE)
     } else if to == 0 {
         // Find Results' background takes nothing.
         mp(DOR_NEVERDROP, 0)
@@ -195,7 +236,30 @@ pub fn drop(w: usize, cdi: u32) {
         return;
     }
     let to = target(w, rec);
+    // What comes to the background of the view lands at the pointer.
+    if to == wins()[w].obj {
+        view::land_at(w, drop_place(w, pdinfo), items(pdinfo).len());
+    }
     drop_to(w, to, pdinfo);
+}
+
+fn locked(o: usize) -> bool {
+    obj::call(m::WPObject::wpQueryStyle, &[o]) as u32 & OBJSTYLE_LOCKEDINPLACE != 0
+}
+
+/// Where the first dropped item's icon goes: where its image was, from
+/// the container's corner.
+fn drop_place(w: usize, pdinfo: u32) -> PointL {
+    let pos = rd(pdinfo, 12);
+    let mut p = [PointL { x: pos as u16 as i16 as i32, y: (pos >> 16) as i16 as i32 }];
+    if let Some(&it) = items(pdinfo).first() {
+        let off = rd(it, 28);
+        p[0].x += off as u16 as i16 as i32;
+        p[0].y += (off >> 16) as i16 as i32;
+    }
+    unsafe { WinMapWindowPoints(HWND_DESKTOP, wins()[w].child, p.as_mut_ptr(), 1) };
+    let [p] = p;
+    p
 }
 
 /// A drop on an object (or the view's folder) of a view: the DRAGINFO
@@ -205,15 +269,11 @@ pub fn drop_to(w: usize, to: usize, pdinfo: u32) {
     let mut ok = true;
     if repositioning(w, pdinfo, to) {
         let s = source().unwrap();
-        let at = PointL { x: (rd(pdinfo, 12) & 0xffff) as i16 as i32, y: (rd(pdinfo, 12) >> 16) as i16 as i32 };
-        let (dx, dy) = (at.x - s.start.x, at.y - s.start.y);
-        for &o in &s.objs {
-            let r = view::record_of(w, o);
-            if r != 0 {
-                wr(r, R_X, (rd(r, R_X) as i32 + dx).max(0) as u32);
-                wr(r, R_Y, (rd(r, R_Y) as i32 + dy).max(0) as u32);
-            }
-        }
+        // The first icon where its image was, the others in a row beside
+        // it.
+        let recs: Vec<u32> = s.objs.iter().map(|&o| view::record_of(w, o)).filter(|&r| r != 0).collect();
+        view::land_at(w, drop_place(w, pdinfo), recs.len());
+        view::land(w, &recs);
         send(wins()[w].child, CM_INVALIDATERECORD, 0, mp(0, CMA_REPOSITION));
         view::save_positions(w);
     } else {
@@ -282,14 +342,43 @@ fn drive_of(o: usize) -> u8 {
 }
 
 /// The operation for an item dropped into a folder by default.
-fn default_op(src: usize, folder: usize) -> u32 {
+fn default_op(pdinfo: u32, src: usize, folder: usize) -> u32 {
     if wps::is(src, "WPFileSystem") && drive_of(src) != drive_of(folder) {
         return DO_COPY;
     }
     // Objects that cannot move but can be copied (a server's network
     // printers) are copied.
     let style = obj::d(src).style;
-    if style & OBJSTYLE_NOMOVE != 0 && style & OBJSTYLE_NOCOPY == 0 { DO_COPY } else { DO_MOVE }
+    if style & OBJSTYLE_NOMOVE != 0 {
+        return if style & OBJSTYLE_NOCOPY == 0 { DO_COPY } else { DO_MOVE };
+    }
+    if obj::folder_of(src) == folder {
+        return DO_MOVE;
+    }
+    // Program files alone: program objects for them.
+    if items(pdinfo).iter().all(|&it| program_file(item_object(it))) {
+        return DO_CREATEPROGRAMOBJECT;
+    }
+    // The desktop's "Default drop operation".
+    if style & OBJSTYLE_NOLINK == 0 && wps::is(folder, "WPDesktop") && wps::call("WPDesktop", m::WPDesktop::wpQueryDefaultDropOp, &[folder]) as u32 == DO_LINK {
+        return DO_LINK;
+    }
+    DO_MOVE
+}
+
+fn program_file(o: usize) -> bool {
+    o != 0 && wps::is(o, "WPProgramFile")
+}
+
+/// A program object for a program file.
+fn create_program(src: usize, folder: usize) {
+    let Some(path) = wps::path_of(src) else { return };
+    let cls = som::find_class(b"WPProgram");
+    if cls == 0 {
+        return;
+    }
+    let (title, setup) = (crate::util::z(&obj::title(src)), crate::util::z(&[&b"EXENAME="[..], &path].concat()));
+    wps::call("M_WPObject", m::M_WPObject::wpclsNew, &[cls, title.as_ptr() as usize, setup.as_ptr() as usize, folder, 0]);
 }
 
 fn allowed(it: u32, op: u32) -> bool {
@@ -298,6 +387,7 @@ fn allowed(it: u32, op: u32) -> bool {
         DO_COPY => ops & DO_COPYABLE as u32 != 0,
         DO_MOVE => ops & DO_MOVEABLE as u32 != 0,
         DO_LINK => ops & DO_LINKABLE as u32 != 0,
+        DO_CREATE | DO_CREATEPROGRAMOBJECT => true,
         _ => false,
     }
 }
@@ -317,9 +407,12 @@ extern "C" fn folder_drag_over(f: usize, _cnr: u32, pdinfo: u32) -> u32 {
         if within(f, src) {
             return mp(DOR_NODROP, 0);
         }
-        let o = if user == DO_DEFAULT { default_op(src, f) } else { user };
+        let o = if user == DO_DEFAULT { default_op(pdinfo, src, f) } else { user };
         // A template dropped makes a new object (a copy).
-        let o = if crate::templates::is_template(src) && o != DO_LINK { DO_COPY } else { o };
+        let o = if crate::templates::is_template(src) && !matches!(o, DO_LINK | DO_CREATE) { DO_COPY } else { o };
+        if o == DO_MOVE && locked(src) {
+            return mp(DOR_NODROP, 0);
+        }
         // Moving an object to where it is does nothing.
         if o == DO_MOVE && obj::folder_of(src) == f {
             return mp(DOR_NODROP, 0);
@@ -357,7 +450,8 @@ extern "C" fn folder_drop(f: usize, _cnr: u32, pdinfo: u32, it: u32) -> u32 {
         return 0;
     }
     let user = user_op(pdinfo);
-    let op = if user == DO_DEFAULT { default_op(src, f) } else { user };
+    let op = if user == DO_DEFAULT { default_op(pdinfo, src, f) } else { user };
+    let src = if op == DO_CREATE && wps::is(src, "WPShadow") { abs::linked(src) } else { src };
     if crate::templates::is_template(src) && op != DO_LINK {
         crate::templates::create_from(src, f, None);
         return 1;
@@ -376,6 +470,10 @@ extern "C" fn folder_drop(f: usize, _cnr: u32, pdinfo: u32, it: u32) -> u32 {
         DO_MOVE => obj::call(m::WPObject::wpMoveObject, &[src, f]),
         DO_COPY => obj::call(m::WPObject::wpCopyObject, &[src, f, 0]),
         DO_LINK => obj::call(m::WPObject::wpCreateShadowObject, &[src, f, 0]),
+        DO_CREATEPROGRAMOBJECT => {
+            create_program(src, f);
+            1
+        }
         _ => 0,
     };
     1

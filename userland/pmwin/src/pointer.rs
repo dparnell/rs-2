@@ -81,7 +81,7 @@ fn hot_scaled(v: i32, from: i32, to: i32) -> i32 {
 
 /// System pointer `id`, created on first use.
 pub fn system(id: u32) -> u32 {
-    if id == 0 || id > sysptr::SPTR_CPTR {
+    if id == 0 || id > sysptr::SPTR_RS2_COPY {
         return 0;
     }
     let s = st();
@@ -125,6 +125,11 @@ pub fn from_data(b: &[u8], owner: u32) -> u32 {
 /// Pointers of a process that ended (or let go of PM).
 pub fn process_gone(p: u32) {
     let s = st();
+    if s.drag_layer.as_ref().is_some_and(|d| d.pid == p) {
+        erase(s);
+        s.drag_layer = None;
+        draw(s);
+    }
     for slot in s.ptrs.iter_mut() {
         if slot.as_ref().is_some_and(|x| x.pid == p) {
             *slot = None;
@@ -471,10 +476,28 @@ const DRG_STRETCH: u32 = 0x08;
 const DRG_TRANSPARENT: u32 = 0x10;
 const DRG_CLOSED: u32 = 0x20;
 const DRG_MINIBITMAP: u32 = 0x40;
-/// Rs2DragPointer: draw the images halftoned (a copy).
+/// Rs2DragImages: draw the images halftoned (a copy).
 const DRAG_HALFTONE: u32 = 1;
-/// The largest pointer (a hardware cursor's).
-const DRAG_MAX: i32 = 64;
+/// Rs2DragImages: the link line, from its first argument to the pointer.
+const DRAG_LINK: u32 = 2;
+/// The largest side of the drag images together.
+const DRAG_MAX: i32 = 1024;
+/// The balls at the link line's ends.
+const BALL: i32 = 4;
+
+/// What a drag shows on the screen, under the pointer: its images, and
+/// the line of a link.
+pub struct DragLayer {
+    pid: u32,
+    /// The images' bottom-left corner from the hot spot.
+    at: Point,
+    img: Image,
+    /// Where a link's line starts (the drag's start).
+    link: Option<Point>,
+    /// The pels behind, while it is on the screen: the images' corner and
+    /// pels, then the line's.
+    saved: Option<(Point, Vec<u32>, Vec<(i32, i32, u32)>)>,
+}
 
 /// One drag image as pixels, its bottom-left corner relative to the hot
 /// spot.
@@ -511,7 +534,7 @@ fn drag_image(d: &DragImage) -> Option<(Point, Image)> {
         let pts: Vec<Point> = (0..n).map(|i| unsafe { *((d.h_image as *const i32).add(2 * i)) }).zip((0..n).map(|i| unsafe { *((d.h_image as *const i32).add(2 * i + 1)) })).map(|(x, y)| Point::new(x, y)).collect();
         let (x0, y0) = (pts.iter().map(|p| p.x).min()?, pts.iter().map(|p| p.y).min()?);
         let (x1, y1) = (pts.iter().map(|p| p.x).max()?, pts.iter().map(|p| p.y).max()?);
-        let mut img = Image::new((x1 - x0 + 1).min(DRAG_MAX * 2), (y1 - y0 + 1).min(DRAG_MAX * 2));
+        let mut img = Image::new((x1 - x0 + 1).min(DRAG_MAX), (y1 - y0 + 1).min(DRAG_MAX));
         let mut segs: Vec<(Point, Point)> = pts.windows(2).map(|w| (w[0], w[1])).collect();
         if d.fl & DRG_CLOSED != 0 && n > 2 {
             segs.push((pts[n - 1], pts[0]));
@@ -529,57 +552,33 @@ fn drag_image(d: &DragImage) -> Option<(Point, Image)> {
         return None;
     };
     if d.fl & DRG_STRETCH != 0 && d.stretch.0 > 0 && d.stretch.1 > 0 {
-        img = img.scaled(d.stretch.0.min(DRAG_MAX * 2), d.stretch.1.min(DRAG_MAX * 2));
+        img = img.scaled(d.stretch.0.min(DRAG_MAX), d.stretch.1.min(DRAG_MAX));
     }
     Some((at, img))
 }
 
-/// Rs2DragPointer(hptrBase, pdimg, cdimg, fl) (private, for PMDRAG): a
-/// pointer of the caller showing the drag images beside pointer
-/// `hptrBase` (IBM draws them on the screen next to the pointer), at most
-/// 64 pixels square (a hardware cursor's size), halftoned with
-/// DRAG_HALFTONE.
+/// Rs2DragImages(pptlLink, pdimg, cdimg, fl) (private, for PMDRAG): what
+/// a drag shows moves with the pointer, drawn on the screen under it, as
+/// IBM's does: the drag images at their offsets (the first on top),
+/// halftoned with DRAG_HALFTONE, and with DRAG_LINK the inverted line
+/// from `pptlLink` to the pointer, a ball at each end. No images and no
+/// line: nothing (the drag ended).
 #[unsafe(no_mangle)]
-pub extern "C" fn Rs2DragPointer(base: u32, pdimg: *const DragImage, n: u32, fl: u32) -> u32 {
+pub extern "C" fn Rs2DragImages(link: *const Point, pdimg: *const DragImage, n: u32, fl: u32) -> u32 {
     let mut parts: Vec<(Point, Image)> = Vec::new();
-    for i in 0..n.min(64) as usize {
-        if pdimg.is_null() {
-            break;
-        }
-        let d = unsafe { pdimg.add(i).read_unaligned() };
-        if let Some((at, mut img)) = drag_image(&d) {
-            if fl & DRAG_HALFTONE != 0 {
-                for y in 0..img.h {
-                    for x in 0..img.w {
-                        if (x + y) % 2 == 1 {
-                            img.set(x, y, icon::TRANSPARENT);
-                        }
-                    }
-                }
-            }
-            parts.push((at, img));
+    if !pdimg.is_null() {
+        for i in 0..n.min(64) as usize {
+            let d = unsafe { pdimg.add(i).read_unaligned() };
+            parts.extend(drag_image(&d));
         }
     }
-    let (hot, arrow) = match get(base) {
-        Some(p) => (p.hot, Some(p.img.clone())),
-        None => (Point::new(0, 0), None),
-    };
-    // The bounding box around the hot spot (0, 0), within the limit and
-    // keeping the base pointer whole.
-    let mut l = -hot.x;
-    let mut b = -hot.y;
-    let (mut r, mut t) = (arrow.as_ref().map_or(1, |a| a.w) - hot.x, arrow.as_ref().map_or(1, |a| a.h) - hot.y);
-    for (at, img) in &parts {
-        l = l.min(at.x);
-        b = b.min(at.y);
-        r = r.max(at.x + img.w);
-        t = t.max(at.y + img.h);
-    }
-    l = l.max(r.min(-hot.x + DRAG_MAX) - DRAG_MAX).max(-DRAG_MAX + 1);
-    b = b.max(t.min(-hot.y + DRAG_MAX) - DRAG_MAX).max(-DRAG_MAX + 1);
-    let (w, h) = ((r - l).min(DRAG_MAX), (t - b).min(DRAG_MAX));
-    let mut out = Image::new(w, h);
-    let mut put = |at: Point, img: &Image| {
+    let link = if fl & DRAG_LINK != 0 && !link.is_null() { Some(unsafe { link.read_unaligned() }) } else { None };
+    let l = parts.iter().map(|p| p.0.x).min().unwrap_or(0).max(-DRAG_MAX);
+    let b = parts.iter().map(|p| p.0.y).min().unwrap_or(0).max(-DRAG_MAX);
+    let r = parts.iter().map(|p| p.0.x + p.1.w).max().unwrap_or(0).min(l + DRAG_MAX);
+    let t = parts.iter().map(|p| p.0.y + p.1.h).max().unwrap_or(0).min(b + DRAG_MAX);
+    let mut out = Image::new((r - l).max(0), (t - b).max(0));
+    for (at, img) in parts.iter().rev() {
         for y in 0..img.h {
             for x in 0..img.w {
                 let v = img.at(x, y);
@@ -588,15 +587,19 @@ pub extern "C" fn Rs2DragPointer(base: u32, pdimg: *const DragImage, n: u32, fl:
                 }
             }
         }
-    };
-    // The images under the pointer.
-    for (at, img) in &parts {
-        put(*at, img);
     }
-    if let Some(a) = &arrow {
-        put(Point::new(-hot.x, -hot.y), a);
+    if fl & DRAG_HALFTONE != 0 {
+        for y in 0..out.h {
+            for x in (y & 1..out.w).step_by(2) {
+                out.set(x, y, icon::TRANSPARENT);
+            }
+        }
     }
-    add(PtrObj { pid: pid(), hot: Point::new(-l, -b), pointer: true, mini: out.scaled(mini_size(), mini_size()), img: out, mono: false })
+    let s = st();
+    erase(s);
+    s.drag_layer = (!out.px.is_empty() || link.is_some()).then(|| DragLayer { pid: pid(), at: Point::new(l, b), img: out, link, saved: None });
+    draw(s);
+    1
 }
 
 /// Rs2HoldPointer(hptr) (private, for PMDRAG): show `hptr` as the
@@ -674,7 +677,6 @@ fn hardware_shape(p: &PtrObj) -> bool {
 /// drawn here in software.
 pub fn init(s: &mut State) {
     erase(s);
-    s.ptr_saved = None;
     s.ptr_hidden = 0;
     let arrow = system(sysptr::SPTR_ARROW);
     let s = st();
@@ -725,31 +727,100 @@ fn screen(s: &State) -> gpi::Surface {
 }
 
 pub fn draw(s: &mut State) {
-    if s.ptr_hardware || s.ptr_hidden > 0 || s.ptr_level < 0 || s.ptr_saved.is_some() {
+    if s.ptr_hidden > 0 {
+        return;
+    }
+    draw_layer(s);
+    if s.ptr_hardware || s.ptr_level < 0 || s.ptr_saved.is_some() {
         return;
     }
     let Some((at, img)) = placed(s, s.pointer) else { return };
     let mut surface = screen(s);
+    let saved = save(&surface, at, img);
+    let all = surface.bounds();
+    icon::draw(&mut surface, &[all], at.x, at.y, img, false);
+    s.ptr_saved = Some((at, img.w, img.h, saved));
+}
+
+/// The screen's pels where `img` goes.
+fn save(surface: &gpi::Surface, at: Point, img: &Image) -> Vec<u32> {
     let mut saved = Vec::with_capacity((img.w * img.h) as usize);
     for y in 0..img.h {
         for x in 0..img.w {
             saved.push(surface.get(at.x + x, at.y + y).unwrap_or(0));
         }
     }
-    let all = surface.bounds();
-    icon::draw(&mut surface, &[all], at.x, at.y, img, false);
-    s.ptr_saved = Some((at, img.w, img.h, saved));
+    saved
 }
 
-pub fn erase(s: &mut State) {
-    let Some((at, w, h, saved)) = s.ptr_saved.take() else { return };
-    let mut surface = screen(s);
+fn restore(surface: &mut gpi::Surface, at: Point, w: i32, h: i32, saved: &[u32]) {
     let mut i = 0;
     for y in 0..h {
         for x in 0..w {
             surface.set(at.x + x, at.y + y, saved[i]);
             i += 1;
         }
+    }
+}
+
+/// Draw what a drag shows. (Only where the pointer is not drawn yet: it
+/// goes on top.)
+fn draw_layer(s: &mut State) {
+    let (surface, p) = (screen(s), s.pointer);
+    let Some(d) = s.drag_layer.as_mut().filter(|d| d.saved.is_none()) else { return };
+    let mut surface = surface;
+    let at = Point::new(p.x + d.at.x, p.y + d.at.y);
+    let saved = save(&surface, at, &d.img);
+    let all = surface.bounds();
+    icon::draw(&mut surface, &[all], at.x, at.y, &d.img, false);
+    let mut line = Vec::new();
+    if let Some(from) = d.link {
+        // Each pel once, so that the balls do not undo the line.
+        let mut pels = Vec::new();
+        for c in [from, p] {
+            for y in -BALL..=BALL {
+                for x in -BALL..=BALL {
+                    if x * x + y * y <= BALL * BALL + 1 {
+                        pels.push((c.y + y, c.x + x));
+                    }
+                }
+            }
+        }
+        let (dx, dy) = (p.x - from.x, p.y - from.y);
+        let n = dx.abs().max(dy.abs()).max(1);
+        pels.extend((0..=n).map(|i| (from.y + dy * i / n, from.x + dx * i / n)));
+        pels.sort_unstable();
+        pels.dedup();
+        for (y, x) in pels {
+            if let Some(v) = surface.get(x, y) {
+                surface.set(x, y, !v & 0xff_ffff);
+                line.push((x, y, v));
+            }
+        }
+    }
+    d.saved = Some((at, saved, line));
+}
+
+pub fn erase(s: &mut State) {
+    let mut surface = screen(s);
+    if let Some((at, w, h, saved)) = s.ptr_saved.take() {
+        restore(&mut surface, at, w, h, &saved);
+    }
+    let Some(d) = s.drag_layer.as_mut() else { return };
+    if let Some((at, saved, line)) = d.saved.take() {
+        for (x, y, v) in line {
+            surface.set(x, y, v);
+        }
+        restore(&mut surface, at, d.img.w, d.img.h, &saved);
+    }
+}
+
+/// What was saved behind the pointer is no longer the screen's (it is
+/// painted again, or elsewhere).
+pub fn forget(s: &mut State) {
+    s.ptr_saved = None;
+    if let Some(d) = s.drag_layer.as_mut() {
+        d.saved = None;
     }
 }
 

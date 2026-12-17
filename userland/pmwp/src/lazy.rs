@@ -176,13 +176,8 @@ fn pickup(w: usize, o: usize) {
     if pdinfo == 0 {
         return;
     }
-    let icon = if list.len() > 1 { unsafe { WinQuerySysPointer(HWND_DESKTOP, SPTR_MULTFILE, 0) } } else { crate::templates::view_icon(list[0]) };
-    // DRAGIMAGE: cb, cptl, hImage, sizlStretch, fl, cxOffset, cyOffset.
-    let mut img = [0u8; 24];
-    img[0..2].copy_from_slice(&24u16.to_le_bytes());
-    img[4..8].copy_from_slice(&icon.to_le_bytes());
-    img[16..20].copy_from_slice(&DRG_ICON.to_le_bytes());
-    if unsafe { DrgLazyDrag(client, pdinfo, img.as_ptr(), 1, 0) } == 0 {
+    let img = crate::dnd::images(w, &list, 0, -32);
+    if unsafe { DrgLazyDrag(client, pdinfo, img.as_ptr(), (img.len() / 24) as u32, 0) } == 0 {
         unsafe {
             DrgDeleteDraginfoStrHandles(pdinfo);
             DrgFreeDraginfo(pdinfo);

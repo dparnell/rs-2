@@ -245,6 +245,23 @@ struct Cnr {
     edit: (u32, u32, u32),
     /// The record with target emphasis while something is dragged over.
     drop_on: u32,
+    /// Something is dragged over the empty space: the background has
+    /// target emphasis. And it has source emphasis (CRA_SOURCE with no
+    /// record: its pop-up menu is up, or it is dragged).
+    over_space: bool,
+    space_source: bool,
+    /// Button 1 is down: what moving the mouse selects.
+    track: Option<Track>,
+}
+
+/// Selecting with button 1 held down.
+enum Track {
+    /// From empty space: a box (workspace corners) that selects the
+    /// records it encloses, of those that could be seen; those selected
+    /// before stay so.
+    Box { from: Point, to: Point, seen: Vec<u32>, before: Vec<u32>, captured: bool },
+    /// From a record: those the pointer passes over get its state.
+    Swipe { first: u32, last: u32, ctrl: bool, captured: bool },
 }
 
 fn data(h: u32) -> Option<&'static mut Cnr> {
@@ -646,26 +663,92 @@ fn reveal(h: u32, r: u32) {
 
 // ---- Painting ----
 
+/// How far a record's emphasis goes beyond its icon and text.
+const EMPHASIS: i32 = 5;
+
+/// In-use hatching: diagonal lines.
 fn hatch(cv: &mut Canvas, r: Rect, col: u32) {
-    for k in (-r.height()..r.width()).step_by(4) {
-        for y in 0..r.height() {
-            let x = k + y;
-            if x >= 0 && x < r.width() {
-                cv.fill(Rect::new(r.left + x, r.bottom + y, r.left + x + 1, r.bottom + y + 1), col);
-            }
+    for y in 0..r.height() {
+        for x in (y & 7..r.width()).step_by(8) {
+            cv.fill(Rect::new(r.left + x, r.top - 1 - y, r.left + x + 1, r.top - y), col);
         }
     }
 }
 
-fn dashed(cv: &mut Canvas, r: Rect) {
-    for x in (r.left..r.right).step_by(3) {
-        cv.fill(Rect::new(x, r.bottom, x + 2, r.bottom + 1), draw::text());
-        cv.fill(Rect::new(x, r.top - 1, x + 2, r.top), draw::text());
+/// The pels of a rectangle's outline in order (inside `r`), its corners
+/// rounded with radius `rad`.
+fn outline(r: Rect, rad: i32) -> Vec<(i32, i32)> {
+    let (x0, y0, x1, y1) = (r.left, r.bottom, r.right - 1, r.top - 1);
+    let rad = rad.min((x1 - x0) / 2).min((y1 - y0) / 2).max(0);
+    let mut v = Vec::new();
+    // One corner's arc, from its horizontal end to its vertical one.
+    let mut arc = Vec::new();
+    let (mut x, mut y) = (0, rad);
+    while y > 0 {
+        arc.push((x, y));
+        // The next pel nearest the circle: right, down or both.
+        let next = [(x + 1, y), (x, y - 1), (x + 1, y - 1)];
+        (x, y) = *next.iter().min_by_key(|p| (p.0 * p.0 + p.1 * p.1 - rad * rad).abs()).unwrap();
     }
-    for y in (r.bottom..r.top).step_by(3) {
-        cv.fill(Rect::new(r.left, y, r.left + 1, y + 2), draw::text());
-        cv.fill(Rect::new(r.right - 1, y, r.right, y + 2), draw::text());
+    v.extend((x0 + rad..x1 - rad).map(|x| (x, y1)));
+    v.extend(arc.iter().map(|&(a, b)| (x1 - rad + a, y1 - rad + b)));
+    v.extend((y0 + rad + 1..=y1 - rad).rev().map(|y| (x1, y)));
+    v.extend(arc.iter().map(|&(a, b)| (x1 - rad + b, y0 + rad - a)));
+    v.extend((x0 + rad + 1..=x1 - rad).rev().map(|x| (x, y0)));
+    v.extend(arc.iter().map(|&(a, b)| (x0 + rad - a, y0 + rad - b)));
+    v.extend((y0 + rad..y1 - rad).map(|y| (x0, y)));
+    v.extend(arc.iter().map(|&(a, b)| (x0 + rad - b, y1 - rad + a)));
+    v
+}
+
+/// Source emphasis: an inverted dotted box with rounded corners.
+fn source_box(cv: &mut Canvas, r: Rect, rad: i32) {
+    for (x, y) in outline(r, rad).into_iter().step_by(2) {
+        cv.invert(Rect::new(x, y, x + 1, y + 1));
     }
+}
+
+/// Cursor emphasis: a dotted box.
+fn cursor_box(cv: &mut Canvas, r: Rect, col: u32) {
+    for (x, y) in outline(r, 0).into_iter().step_by(2) {
+        cv.fill(Rect::new(x, y, x + 1, y + 1), col);
+    }
+}
+
+/// Target emphasis and the selection box: an inverted outline.
+fn inverted_box(cv: &mut Canvas, r: Rect) {
+    for e in edges(r, 1) {
+        cv.invert(e);
+    }
+}
+
+/// The four sides of `r`, `n` pels wide inside it, without overlap.
+fn edges(r: Rect, n: i32) -> [Rect; 4] {
+    let n = n.min((r.height() + 1) / 2).max(0);
+    let m = n.min((r.width() + 1) / 2).max(0);
+    let top = (r.top - n).max(r.bottom + n);
+    [
+        Rect::new(r.left, top, r.right, r.top),
+        Rect::new(r.left, r.bottom, r.right, (r.bottom + n).min(r.top)),
+        Rect::new(r.left, r.bottom + n, r.left + m, top),
+        Rect::new((r.right - m).max(r.left + m), r.bottom + n, r.right, top),
+    ]
+}
+
+fn grow(r: Rect, n: i32) -> Rect {
+    Rect::new(r.left - n, r.bottom - n, r.right + n, r.top + n)
+}
+
+/// A box `n` pels around an icon, which does not reach into the title
+/// under it.
+fn around(icon: Rect, n: i32, text: Rect) -> Rect {
+    let r = grow(icon, n);
+    if text.is_empty() { r } else { Rect::new(r.left, r.bottom.max(text.top - 2), r.right, r.top) }
+}
+
+/// The corners' radius of the background's source emphasis.
+fn space_radius(area: Rect) -> i32 {
+    area.width().min(area.height()) / 6
 }
 
 fn paint(h: u32) {
@@ -731,6 +814,8 @@ fn paint(h: u32) {
     let (widths, parts, v, mini_icons) = (l.widths, l.parts, l.view, l.m.icon <= crate::pointer::mini_size());
     let inset = layout::column_margin(&l.m);
     let item_area = parts.area;
+    let (over_space, space_source) = (c.over_space, c.space_source);
+    let marquee = marquee_rect(c, parts.area, v);
     let f = draw::font_of(h);
     // Presentation parameter colours (a desktop's background).
     let bg = crate::pp::color_set(h, crate::pp::PP_BACKGROUNDCOLOR);
@@ -776,7 +861,7 @@ fn paint(h: u32) {
         let dev = area.offset(o.x, o.y);
         cv.ps.clip = saved.iter().map(|r| r.intersect(&dev)).filter(|r| !r.is_empty()).collect();
         for row in &rows {
-            if row.rect.intersect(&area).is_empty() {
+            if grow(row.rect, EMPHASIS).intersect(&area).is_empty() {
                 continue;
             }
             let sel = row.attr & CRA_SELECTED != 0;
@@ -831,8 +916,11 @@ fn paint(h: u32) {
                 if focus && row.attr & CRA_CURSORED != 0 {
                     cv.focus_rect(row.rect);
                 }
-                if row.attr & (CRA_SOURCE | CRA_TARGET) != 0 {
-                    dashed(cv, row.rect);
+                if row.attr & CRA_SOURCE != 0 {
+                    source_box(cv, row.rect, row.rect.height() / 3);
+                }
+                if row.attr & CRA_TARGET != 0 {
+                    inverted_box(cv, row.rect);
                 }
                 continue;
             }
@@ -852,15 +940,21 @@ fn paint(h: u32) {
                 let x = row.icon_r.left.min(row.text_r.left) - 9;
                 cv.hline(x, x + 7, y, draw::shadow());
             }
-            if row.attr & CRA_INUSE != 0 {
-                let r = if row.icon_r.is_empty() { row.text_r } else { row.icon_r };
-                hatch(cv, r, draw::shadow());
-            }
-            if row.icon != 0 && !row.icon_r.is_empty() {
-                crate::pointer::draw_in(cv, row.icon_r, row.icon, mini_icons, disabled);
-            }
+            // Selected: the highlight behind the icon and the text. In
+            // use: hatched under the icon.
+            let has_icon = !row.icon_r.is_empty();
+            let mark = if has_icon { grow(row.icon_r, 2) } else { row.text_r };
             if sel {
+                if has_icon {
+                    cv.fill(mark, draw::hilite());
+                }
                 cv.fill(row.text_r, draw::hilite());
+            }
+            if row.attr & CRA_INUSE != 0 {
+                hatch(cv, mark, if sel { draw::hilite_text() } else { text });
+            }
+            if row.icon != 0 && has_icon {
+                crate::pointer::draw_in(cv, row.icon_r, row.icon, mini_icons, disabled);
             }
             let mut y = row.text_r.top;
             for ln in &row.lines {
@@ -869,13 +963,27 @@ fn paint(h: u32) {
                 cv.text(x, y - f.height + f.descender, ln, fg, row.text_r);
                 y -= f.height;
             }
+            // The icon view marks the icon, the others the text.
+            let on_icon = has_icon && v == View::Icon;
             if focus && row.attr & CRA_CURSORED != 0 {
-                cv.focus_rect(row.text_r);
+                cursor_box(cv, if on_icon { around(row.icon_r, 4, row.text_r) } else { row.text_r }, text);
             }
-            if row.attr & (CRA_SOURCE | CRA_TARGET) != 0 {
-                let r = Rect::new(row.rect.left - 2, row.rect.bottom - 2, row.rect.right + 2, row.rect.top + 2);
-                dashed(cv, r);
+            if row.attr & CRA_SOURCE != 0 {
+                let r = if on_icon { around(row.icon_r, EMPHASIS, row.text_r) } else { grow(if has_icon { row.icon_r } else { row.text_r }, 2) };
+                source_box(cv, r, r.width().min(r.height()) / 3);
             }
+            if row.attr & CRA_TARGET != 0 {
+                inverted_box(cv, if on_icon { around(row.icon_r, 3, row.text_r) } else { row.text_r });
+            }
+        }
+        if over_space {
+            inverted_box(cv, grow(area, -1));
+        }
+        if space_source {
+            source_box(cv, grow(area, -1), space_radius(area));
+        }
+        if let Some(m) = marquee {
+            inverted_box(cv, m);
         }
         cv.ps.clip = saved;
     });
@@ -986,6 +1094,7 @@ fn drag_msg(h: u32, msg: u32, pdinfo: u32, mp2: u32) -> u32 {
     };
     let new = if msg == DM_DRAGOVER { rec } else { 0 };
     let old = data(h).map_or(0, |c| core::mem::replace(&mut c.drop_on, new));
+    show_over_space(h, msg == DM_DRAGOVER && rec == 0);
     if old != new {
         if old != 0 && data(h).is_some_and(|c| contains(c, old)) {
             emphasize(h, old, CRA_TARGET, false);
@@ -1003,6 +1112,33 @@ fn drag_msg(h: u32, msg: u32, pdinfo: u32, mp2: u32) -> u32 {
     let cdi: [u32; 2] = [pdinfo, rec];
     let r = send(ctl::owner(h), WM_CONTROL, mp(ctl::id(h), code), cdi.as_ptr() as u32);
     if msg == DM_DRAGOVER { r } else { 0 }
+}
+
+/// Target emphasis on the background: something is over the empty space.
+fn show_over_space(h: u32, on: bool) {
+    let Some(c) = data(h) else { return };
+    if c.over_space != on {
+        c.over_space = on;
+        for e in edges(parts(h).area, 2) {
+            st().desk.invalidate(h, Some(e), false);
+        }
+    }
+}
+
+/// Source emphasis on the background.
+fn show_space_source(h: u32, on: bool) {
+    let Some(c) = data(h) else { return };
+    if c.space_source != on {
+        c.space_source = on;
+        let a = parts(h).area;
+        for e in edges(a, 2) {
+            st().desk.invalidate(h, Some(e), false);
+        }
+        let n = space_radius(a) + 2;
+        for (x, y) in [(a.left, a.bottom), (a.right - n, a.bottom), (a.left, a.top - n), (a.right - n, a.top - n)] {
+            st().desk.invalidate(h, Some(Rect::new(x, y, x + n, y + n)), false);
+        }
+    }
 }
 
 unsafe extern "C" {
@@ -1053,9 +1189,8 @@ fn invalidate_record(h: u32, r: u32) {
         }
         let c = data(h)?;
         let p = l.placed.iter().find(|p| l.recs[p.index] == r)?;
-        // With the dashed cursor frame around it.
-        let w = to_window(c, l.parts.area, l.view, p.rect);
-        Some(Rect::new(w.left - 2, w.bottom - 2, w.right + 2, w.top + 2).intersect(&l.parts.area))
+        // With the emphasis around it.
+        Some(grow(to_window(c, l.parts.area, l.view, p.rect), EMPHASIS).intersect(&l.parts.area))
     });
     match area {
         Some(a) if a.is_empty() => {}
@@ -1428,6 +1563,11 @@ fn button1(h: u32, mp1: u32, mp2: u32, dbl: bool) {
                 notify_enter(h, r, false);
             } else {
                 pick(h, r, Pick::Click { ctrl, shift });
+                // Held down and moved: an extended selection swipes over
+                // others.
+                if SelMode::from_style(ctl::style(h)) == SelMode::Extended {
+                    start_track(h, Track::Swipe { first: r, last: r, ctrl, captured: false });
+                }
             }
         }
         None => {
@@ -1437,10 +1577,145 @@ fn button1(h: u32, mp1: u32, mp2: u32, dbl: bool) {
             }
             if dbl {
                 notify_enter(h, 0, false);
-            } else if SelMode::from_style(ctl::style(h)) != SelMode::Multiple && !ctrl {
+                return;
+            }
+            let single = SelMode::from_style(ctl::style(h)) == SelMode::Single;
+            if !ctrl {
                 deselect_all(h);
             }
+            if !single && data(h).is_some_and(|c| view(c) == View::Icon) {
+                start_box(h, p);
+            }
         }
+    }
+}
+
+fn start_track(h: u32, mut t: Track) {
+    // (Only while the button is really down: a program may send the
+    // message alone.)
+    let held = st().buttons & 1 != 0 && st().capture == 0;
+    if held {
+        st().capture = h;
+    }
+    let (Track::Box { captured, .. } | Track::Swipe { captured, .. }) = &mut t;
+    *captured = held;
+    if let Some(c) = data(h) {
+        c.track = Some(t);
+    }
+}
+
+/// Button 1 down on empty space: a selection box starts.
+fn start_box(h: u32, p: Point) {
+    let Some(l) = compute(h) else { return };
+    let Some(c) = data(h) else { return };
+    if !l.parts.area.contains(p) {
+        return;
+    }
+    let at = to_work(c, l.parts.area, l.view, p);
+    let vp = viewport(c, l.parts.area, l.view);
+    let seen = l.placed.iter().filter(|x| !x.rect.intersect(&vp).is_empty()).map(|x| l.recs[x.index]).collect();
+    let before = all(c).into_iter().filter(|&r| attr(r) & CRA_SELECTED != 0).collect();
+    start_track(h, Track::Box { from: at, to: at, seen, before, captured: false });
+}
+
+/// The selection box, in window coordinates.
+fn marquee_rect(c: &Cnr, area: Rect, v: View) -> Option<Rect> {
+    let Some(Track::Box { from, to, .. }) = &c.track else { return None };
+    if from == to {
+        return None;
+    }
+    Some(to_window(c, area, v, box_of(*from, *to)))
+}
+
+fn box_of(a: Point, b: Point) -> Rect {
+    Rect::new(a.x.min(b.x), a.y.min(b.y), a.x.max(b.x) + 1, a.y.max(b.y) + 1)
+}
+
+/// The mouse moved with button 1 down.
+fn button1_move(h: u32, mp1: u32) {
+    let Some(c) = data(h) else { return };
+    let Some(Track::Box { captured, .. } | Track::Swipe { captured, .. }) = &c.track else { return };
+    if *captured && st().capture != h {
+        // Something else took the mouse.
+        end_track(h);
+        return;
+    }
+    let p = ctl::mouse_pos(mp1);
+    if matches!(c.track, Some(Track::Box { .. })) {
+        box_move(h, p);
+    } else {
+        swipe_move(h, p);
+    }
+}
+
+fn box_move(h: u32, p: Point) {
+    let Some(l) = compute(h) else { return };
+    let Some(c) = data(h) else { return };
+    let a = l.parts.area;
+    let p = Point::new(p.x.clamp(a.left, (a.right - 1).max(a.left)), p.y.clamp(a.bottom, (a.top - 1).max(a.bottom)));
+    let at = to_work(c, a, l.view, p);
+    let old = marquee_rect(c, a, l.view);
+    let Some(Track::Box { from, to, seen, before, .. }) = &mut c.track else { return };
+    if *to == at {
+        return;
+    }
+    *to = at;
+    let r = box_of(*from, at);
+    // What it encloses wholly (the icon) is selected.
+    let mut change = Vec::new();
+    for x in &l.placed {
+        let rec = l.recs[x.index];
+        if !seen.contains(&rec) || attr(rec) & CRA_DISABLED != 0 {
+            continue;
+        }
+        let i = if x.icon.is_empty() { x.rect } else { x.icon };
+        let on = before.contains(&rec) || i.intersect(&r) == i;
+        if on != (attr(rec) & CRA_SELECTED != 0) {
+            change.push((rec, on));
+        }
+    }
+    let new = marquee_rect(c, a, l.view);
+    for e in old.into_iter().chain(new).flat_map(|r| edges(r, 1)) {
+        st().desk.invalidate(h, Some(e), false);
+    }
+    for (rec, on) in change {
+        if data(h).is_some_and(|c| contains(c, rec)) {
+            emphasize(h, rec, CRA_SELECTED, on);
+        }
+    }
+}
+
+fn swipe_move(h: u32, p: Point) {
+    let Some((r, false, _)) = record_at(h, p) else { return };
+    let Some(c) = data(h) else { return };
+    let icons = view(c) == View::Icon;
+    let Some(Track::Swipe { first, last, ctrl, .. }) = &mut c.track else { return };
+    if *last == r || attr(r) & CRA_DISABLED != 0 {
+        return;
+    }
+    *last = r;
+    let (first, ctrl) = (*first, *ctrl);
+    if icons || ctrl {
+        let on = attr(first) & CRA_SELECTED != 0;
+        set_cursor(h, r);
+        emphasize(h, r, CRA_SELECTED, on);
+    } else {
+        // The other views have an order: everything from the first on.
+        pick(h, r, Pick::Click { ctrl: false, shift: true });
+    }
+}
+
+/// Button 1 released.
+fn end_track(h: u32) {
+    let Some(c) = data(h) else { return };
+    let area = compute(h).map(|l| (l.parts.area, l.view));
+    let old = area.and_then(|(a, v)| marquee_rect(c, a, v));
+    let Some(Track::Box { captured, .. } | Track::Swipe { captured, .. }) = c.track.take() else { return };
+    if captured && st().capture == h {
+        st().capture = 0;
+    }
+    for e in old.into_iter().flat_map(|r| edges(r, 1)) {
+        st().desk.invalidate(h, Some(e), false);
     }
 }
 
@@ -1468,6 +1743,17 @@ fn button2_down(h: u32, mp1: u32) {
     st().capture = h;
 }
 
+/// CNRDRAGINIT's cxOffset and cyOffset: from the pointer to the record
+/// (its icon's lower left corner; its text's without one).
+fn record_offset(h: u32, r: u32, p: Point) -> (i32, i32) {
+    let at = compute(h).and_then(|l| {
+        let c = data(h)?;
+        let x = l.placed.iter().find(|x| l.recs[x.index] == r)?;
+        Some(to_window(c, l.parts.area, l.view, if x.icon.is_empty() { x.rect } else { x.icon }))
+    });
+    at.map_or((0, 0), |a| (a.left - p.x, a.bottom - p.y))
+}
+
 /// Button 2 held and moved over a record: a drag. The owner hears
 /// CN_INITDRAG; if it does not take the drag (returns 0) the icon view
 /// moves the record (and the other selected ones) itself.
@@ -1486,7 +1772,10 @@ fn button2_move(h: u32, mp1: u32) {
     }
     if !moved {
         let o = st().desk.origin(h);
-        let init: [u32; 6] = [h, r, (start.x + o.x) as u32, (start.y + o.y) as u32, 0, 0];
+        // Where the record is from the pointer: the drag's image starts
+        // over it.
+        let (ox, oy) = record_offset(h, r, start);
+        let init: [u32; 6] = [h, r, (start.x + o.x) as u32, (start.y + o.y) as u32, ox as u32, oy as u32];
         let taken = send(ctl::owner(h), WM_CONTROL, mp(ctl::id(h), CN_INITDRAG), init.as_ptr() as u32);
         let Some(c) = data(h) else { return };
         if taken != 0 || view(c) != View::Icon {
@@ -1892,6 +2181,9 @@ pub extern "C" fn container_proc(h: u32, msg: u32, mp1: u32, mp2: u32) -> u32 {
                 b2: None,
                 edit: (0, 0, 0),
                 drop_on: 0,
+                over_space: false,
+                space_source: false,
+                track: None,
             });
             sync_scroll(h);
             0
@@ -1927,7 +2219,10 @@ pub extern "C" fn container_proc(h: u32, msg: u32, mp1: u32, mp2: u32) -> u32 {
             }
             1
         }
-        WM_BUTTON1UP => 1,
+        WM_BUTTON1UP => {
+            end_track(h);
+            1
+        }
         WM_BUTTON2DOWN => {
             if ctl::enabled(h) {
                 button2_down(h, mp1);
@@ -1941,6 +2236,8 @@ pub extern "C" fn container_proc(h: u32, msg: u32, mp1: u32, mp2: u32) -> u32 {
         WM_MOUSEMOVE => {
             if data(h).is_some_and(|c| c.b2.is_some()) {
                 button2_move(h, mp1);
+            } else {
+                button1_move(h, mp1);
             }
             crate::pointer::set_system(pmwin::sysptr::SPTR_ARROW);
             1
@@ -2068,7 +2365,9 @@ pub extern "C" fn container_proc(h: u32, msg: u32, mp1: u32, mp2: u32) -> u32 {
             }
             if mp1 == 0 {
                 // The container itself (source emphasis on the background).
-                ctl::invalidate(h);
+                if bits & CRA_SOURCE != 0 {
+                    show_space_source(h, on);
+                }
                 return 1;
             }
             if bits & CRA_CURSORED != 0 && on {

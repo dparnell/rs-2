@@ -189,7 +189,7 @@ fn apply(info: DisplayInfo) {
     s.shadow = alloc::vec::Vec::new();
     s.surface = surface;
     s.damage.clear();
-    s.ptr_saved = None;
+    crate::pointer::forget(s);
     if shadowed {
         // A text session has the screen: keep drawing into memory.
         crate::state::to_shadow();

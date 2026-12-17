@@ -443,7 +443,7 @@ aligned! {
     __a_WinSetPointer => crate::pointer::WinSetPointer, 2, 414;
     __a_WinSetPointerPos => crate::pointer::WinSetPointerPos, 3, 415;
     __a_WinQuerySysPointerData => crate::pointer::WinQuerySysPointerData, 3, 416;
-    __a_Rs2DragPointer => crate::pointer::Rs2DragPointer, 4, 417;
+    __a_Rs2DragImages => crate::pointer::Rs2DragImages, 4, 417;
     __a_Rs2HoldPointer => crate::pointer::Rs2HoldPointer, 1, 418;
     __a_WinShowPointer => crate::pointer::WinShowPointer, 2, 419;
     __a_WinSetPresParam => crate::pp::WinSetPresParam, 4, 420;
@@ -952,7 +952,7 @@ pub static NAMES: [(&str, u8); 505] = [
     ("WinSetPointer", 2),
     ("WinSetPointerPos", 3),
     ("WinQuerySysPointerData", 3),
-    ("Rs2DragPointer", 4),
+    ("Rs2DragImages", 4),
     ("Rs2HoldPointer", 1),
     ("WinShowPointer", 2),
     ("WinSetPresParam", 4),

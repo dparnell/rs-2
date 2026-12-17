@@ -87,6 +87,7 @@ const CLASS: &[u8] = b"WPS_View\0";
 pub const ID_CHILD: u32 = 100;
 const CN_EXPANDTREE_: u32 = 117;
 const CN_HELP: u32 = 118;
+const CMA_ICON: u32 = 0x0800;
 const VK_F2: u32 = 0x21;
 const VK_F5: u32 = 0x24;
 const VK_F10: u32 = 0x29;
@@ -397,6 +398,7 @@ fn make_view(folder: usize, view: u32, title: &[u8], desktop: bool, found: Optio
     }
     size_child(w);
     fill(w);
+    update_use(folder);
     if !desktop {
         activate(frame);
     }
@@ -595,6 +597,9 @@ fn insert_recs(w: usize, list: &[(usize, u32)]) -> Vec<u32> {
         }
         let icon = if o == 0 { 0 } else { crate::templates::view_icon(o) };
         set_rec(r, &rec, icon);
+        if o != 0 && in_use(if wps::is(o, "WPShadow") { abs::linked(o) } else { o }) {
+            wr(r, R_ATTR, rd(r, R_ATTR) | CRA_INUSE);
+        }
         wins()[w].recs.push(rec);
         made.push(r);
         let ri: [u32; 6] = [24, CMA_END, parent, 0, 1, 1];
@@ -614,6 +619,71 @@ fn insert(w: usize, objs: &[usize]) {
     let made = insert_recs(w, &list);
     if wins()[w].view == OPEN_CONTENTS {
         place_icons(w, &made);
+    }
+}
+
+// ---- Emphasis ----
+
+/// Whether an object is in use: a view of it is open.
+fn in_use(o: usize) -> bool {
+    wins().iter().any(|w| w.obj == o && !w.desktop) || obj::call(m::WPObject::wpFindUseItem, &[o, obj::USAGE_OPENVIEW as usize, 0]) != 0
+}
+
+/// An object's view opened or closed: its records, and its shadows', are
+/// hatched while one is open (wpCnrSetEmphasis with CRA_INUSE).
+pub fn update_use(o: usize) {
+    let mut on = None;
+    for w in 0..wins().len() {
+        if wins()[w].view == OPEN_SETTINGS {
+            continue;
+        }
+        for i in 0..wins()[w].recs.len() {
+            let (x, rec) = (wins()[w].recs[i].obj, wins()[w].recs[i].rec);
+            if x == 0 || x != o && !(wps::is(x, "WPShadow") && abs::linked(x) == o) {
+                continue;
+            }
+            let on = *on.get_or_insert_with(|| in_use(o));
+            if on != (rd(rec, R_ATTR) & CRA_INUSE != 0) {
+                send(wins()[w].child, CM_SETRECORDEMPHASIS, rec, mp(on as u32, CRA_INUSE));
+            }
+        }
+    }
+}
+
+/// What a pop-up menu on show is for: its view's client, the objects
+/// (none: the view itself) and the menu.
+static mut MENU_FOR: Option<(u32, Vec<usize>, u32)> = None;
+
+/// A pop-up menu comes up in a view for `o`: it and, when it is
+/// selected, the others selected have source emphasis meanwhile; the
+/// background, when it is the view's own menu.
+pub fn menu_up(client: u32, o: usize, whole: bool, menu: u32) {
+    menu_down(0);
+    let Some(w) = find_client(client).filter(|&w| wins()[w].view != OPEN_SETTINGS) else { return };
+    let objs = if whole || record_of(w, o) == 0 { Vec::new() } else { selected(w, o) };
+    menu_emphasis(w, &objs, true);
+    unsafe { MENU_FOR = Some((client, objs, menu)) };
+}
+
+/// The menu (0: any) is gone.
+fn menu_down(menu: u32) {
+    #[allow(static_mut_refs)]
+    let Some((client, objs, _)) = (unsafe { MENU_FOR.take_if(|f| menu == 0 || f.2 == menu) }) else { return };
+    if let Some(w) = find_client(client) {
+        menu_emphasis(w, &objs, false);
+    }
+}
+
+fn menu_emphasis(w: usize, objs: &[usize], on: bool) {
+    let cnr = wins()[w].child;
+    if objs.is_empty() {
+        send(cnr, CM_SETRECORDEMPHASIS, 0, mp(on as u32, CRA_SOURCE));
+    }
+    for &o in objs {
+        let r = record_of(w, o);
+        if r != 0 {
+            send(cnr, CM_SETRECORDEMPHASIS, r, mp(on as u32, CRA_SOURCE));
+        }
     }
 }
 
@@ -814,8 +884,85 @@ fn slot(w: usize, i: i32, cell: (i32, i32)) -> (i32, i32) {
     }
 }
 
-/// Place records: where the folder keeps them, else on free grid places.
+/// Where the next icons come to in a view: something is dropped there.
+struct Landing {
+    client: u32,
+    /// The first icon's place, from the container's corner; then the left
+    /// edge of the next one's.
+    first: bool,
+    x: i32,
+    y: i32,
+    /// How many are still to come, and since when nothing came (ms).
+    left: usize,
+    since: u32,
+}
+
+static mut LANDING: Option<Landing> = None;
+
+fn ms() -> u32 {
+    let mut ms = 0u32;
+    unsafe { DosQuerySysInfo(14, 14, &mut ms, 4) };
+    ms
+}
+
+unsafe extern "C" {
+    #[link_name = "DOSCALLS.348"]
+    fn DosQuerySysInfo(from: u32, to: u32, buf: *mut u32, cb: u32) -> u32;
+}
+
+/// The next `n` objects that come to a view land at `p` (from the
+/// container's corner).
+pub fn land_at(w: usize, p: PointL, n: usize) {
+    let l = (wins()[w].view == OPEN_CONTENTS && n > 0).then(|| Landing { client: wins()[w].client, first: true, x: p.x.max(0), y: p.y.max(0), left: n, since: ms() });
+    unsafe { LANDING = l };
+}
+
+/// Put icons where something was dropped, as the Workplace Shell does
+/// (PMWP's ShlCalcIconPosition): the first there, the others in a row to
+/// the right, each IconTextWidth wide, in further rows below when the
+/// window is full. Returns how many there was a place for.
+pub fn land(w: usize, recs: &[u32]) -> usize {
+    #[allow(static_mut_refs)]
+    let Some(l) = (unsafe { LANDING.as_mut() }).filter(|l| l.client == wins()[w].client && ms().wrapping_sub(l.since) < 60_000) else { return 0 };
+    let cnr = wins()[w].child;
+    let mut r = RectL::default();
+    unsafe { WinQueryWindowRect(cnr, &mut r) };
+    let (width, icon) = (r.r, ui(32));
+    let n = recs.len().min(l.left);
+    for &rec in &recs[..n] {
+        // The workspace from the icon (CMA_ICON) as it is now.
+        let q: [u32; 4] = [16, rec, 0, CMA_ICON];
+        let mut at = RectL::default();
+        send(cnr, CM_QUERYRECORDRECT, &mut at as *mut RectL as u32, q.as_ptr() as u32);
+        let (ox, oy) = (rd(rec, R_X) as i32 - at.l, rd(rec, R_Y) as i32 - at.b);
+        let iw = extent(w, rec).0;
+        let x = if l.first {
+            l.first = false;
+            l.x
+        } else {
+            if l.x + iw > width {
+                l.x = icon / 8;
+                l.y -= 2 * icon;
+            }
+            l.x + (iw - icon) / 2
+        };
+        wr(rec, R_X, (x + ox) as u32);
+        wr(rec, R_Y, (l.y + oy) as u32);
+        l.x = x + iw - (iw - 10 - icon) / 2;
+    }
+    l.left -= n;
+    l.since = ms();
+    if l.left == 0 {
+        unsafe { LANDING = None };
+    }
+    n
+}
+
+/// Place records: where something was just dropped, where the folder
+/// keeps them, else on free grid places.
 fn place_icons(w: usize, recs: &[u32]) {
+    let landed = land(w, recs);
+    let recs = &recs[landed..];
     let kept = positions(wins()[w].obj);
     let dy = kept.iter().find(|p| p.0 == b"@").map_or(0, |p| cnr_height(w) - p.2);
     let (cw, ch) = cell(w);
@@ -836,7 +983,7 @@ fn place_icons(w: usize, recs: &[u32]) {
             None => unplaced.push(r),
         }
     }
-    let placed_new = !unplaced.is_empty();
+    let placed_new = !unplaced.is_empty() || landed > 0;
     for r in unplaced {
         // The first grid place where the icon and its title meet nothing
         // (an icon kept from a narrower grid can be next to it).
@@ -995,6 +1142,7 @@ pub fn close_frame(frame: u32) {
             send(w.child, CM_REMOVERECORD, 0, mp(0, CMA_FREE));
         }
         unsafe { WinDestroyWindow(w.frame) };
+        update_use(w.obj);
     }
 }
 
@@ -1047,6 +1195,7 @@ pub fn open_settings(o: usize) -> u32 {
     if first != 0 {
         send(nb, 0x0357, first, 0);
     }
+    update_use(o);
     activate(frame);
     frame
 }
@@ -1175,6 +1324,7 @@ extern "C" fn cnr_proc(h: u32, msg: u32, a: u32, b: u32) -> u32 {
 /// client, the pull-down's id and the objects selected then.
 static mut BAR: (u32, u32, Vec<usize>) = (0, 0, Vec::new());
 const WM_INITMENU: u32 = 0x0033;
+const WM_MENUEND: u32 = 0x0035;
 const WS_MAXIMIZED: u32 = 0x0080_0000;
 
 fn add_menu_bar(frame: u32) {
@@ -1343,6 +1493,10 @@ fn select_keys(w: usize, a: u32, b: u32) -> bool {
 
 extern "C" fn client_proc(h: u32, msg: u32, a: u32, b: u32) -> u32 {
     match msg {
+        WM_MENUEND => {
+            menu_down(b);
+            0
+        }
         WM_INITMENU if (crate::menu::WPMENUID_FOLDERPULLDOWN..=crate::menu::WPMENUID_HELPPULLDOWN).contains(&(a & 0xffff)) => {
             if let Some(w) = find_client(h) {
                 init_pulldown(w, a & 0xffff, b);
