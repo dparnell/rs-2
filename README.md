@@ -12,8 +12,8 @@ programs unmodified, natively, on 64-bit PCs.
   semaphores, exceptions, timers, queues, shared memory, pipes, modules,
   resources, signals) plus VIO, KBD, MSG and NLS.
 - UEFI or BIOS boot from CD, USB stick or hard disk; IDE, AHCI, NVMe, USB keyboard/mouse (xHCI),
-  partitions (MBR/GPT), FAT, exFAT, HPFS, JFS, ISO 9660, NTFS and read-only Linux
-  ext2/3/4, and host folders under QEMU (virtio-9p, virtio-fs).
+  partitions (MBR/GPT), FAT, exFAT, HPFS, JFS, ISO 9660, UDF (read-only), NTFS and
+  read-only Linux ext2/3/4, and host folders under QEMU (virtio-9p, virtio-fs).
 - Runs as a guest in VMware (and QEMU's VMware device models): VMware
   absolute pointer (no mouse capture), PVSCSI and LSI Logic (MPT Fusion)
   SCSI disks and CD-ROMs, SVGA II resolutions (`video=WxH`); see

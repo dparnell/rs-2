@@ -2257,7 +2257,7 @@ disc's UDF volume is taken first.
 | .NET Framework 4 (its own setup, Client Profile and Extended) | installs; console, Windows Forms, GDI+ and WPF programs run on Microsoft's runtime (clr.dll) |
 | Visual Studio's setup, unattended | installs the IDE, Visual C++, C#, Visual Basic, the Windows SDK. It ends with 1603 for the optional parts that fail: Web Deploy, Crystal Reports' templates, SQL Server Compact's and Express's setup, SqlPubWiz, the Help Viewer |
 | cl, link, rc, mt, lib, csc, vbc, vcvars32.bat, MSBuild | C and C++ with the CRT, MFC 10, precompiled headers, /Zi (MSPDBSRV), debug and release; C# projects |
-| The IDE | first start's settings, New Project (C#), the Windows Forms designer, the editor with colours and IntelliSense, F5 |
+| The IDE | first start's settings, New Project (C#), the Windows Forms designer, the editor with colours and IntelliSense, building; debugging C#: breakpoints, stepping (F10, F11), Locals, the call stack, continue and stop |
 | Not working | the C++ wizards (they are HTML and JScript: MSHTML); F#'s and Team Foundation's packages, whose own installers (WCU\FSharp, WCU\TFS) the unattended setup leaves out |
 
 What had to be there, beyond single functions:
@@ -2353,19 +2353,25 @@ COINIT_MULTITHREADED share the multi-threaded apartment, which serves
 other processes on a window and worker threads of its own: its threads
 need not read messages.
 
-Between the apartments of one process interface pointers
-must be marshaled, and what comes out is a proxy (inproc.rs). Its calls
-are copied as they are on the stack (the number of bytes is what the
-method pops, found by making the call) and sent to the object's thread,
-or made by one of the multi-threaded apartment's workers;
-only the interface pointers among the arguments are changed, to proxies
-or back to objects. What they are is taken from, in this order: a table
+A class whose ThreadingModel is Free is made in the multi-threaded
+apartment, also for a single-threaded one, which gets a proxy. (Visual
+Studio makes its debug engine through a helper class registered so.) The
+other way round nothing is done: an Apartment class that a
+multi-threaded thread makes lives where it was made.
+
+Between the apartments of one process interface pointers must be
+marshaled, and what comes out is a proxy (inproc.rs). Its calls are
+copied as they are on the stack (the number of bytes is what the method
+pops, found by making the call) and sent to the object's thread, or made
+by one of the multi-threaded apartment's workers; only the interface
+pointers among the arguments are changed, to proxies or back to objects. What they are is taken from, in this order: a table
 of COM's own interfaces, oleproxy.rs, the interface's registered type
 library, or the MIDL proxy DLL registered for it, whose format strings
 NdrDllGetClassObject gives. The registration may be in the registry, made
-by CoRegisterPSClsid, or in a manifest. An interface nobody describes is refused with
-E_NOINTERFACE, as on Windows (Visual Studio asks for private interfaces
-to find out whether it holds an object or a proxy). Every proxy has the
+by CoRegisterPSClsid, or in a manifest. A proxy asked for an interface
+nobody describes answers E_NOINTERFACE, as on Windows (Visual Studio asks
+for private interfaces to find out whether it holds an object or a
+proxy); as an argument such a pointer goes as it is. Every proxy has the
 standard marshaler's IMarshal. Objects with the free-threaded marshaler,
 W32OLE's own and proxies for other processes' go as they are. The global
 interface table, CoMarshalInterThreadInterfaceInStream and
@@ -2387,7 +2393,16 @@ its helper thread and mscordbi share handles and memory. DuplicateHandle
 therefore takes handles from and gives them to another process (events,
 mutexes, semaphores, files, processes), and a debuggee's process handle
 is signalled only after its exit event was continued. `SET W32DBG=1`
-traces debug events. A breakpoint, the call stack and Locals work.
+traces debug events.
+
+Tried with a C# Windows Forms project: stopping at a breakpoint, F10 and
+F11, Locals and the call stack, F5, closing the form, Shift+F5, a second
+session. Not tried: Watch and evaluation, attaching, exceptions, native
+C++ debugging in the IDE.
+
+F10 and Alt+F5, F9, F10 and F11 are PM's keys for the menu and the
+window; a Windows program gets them itself (WM_SYSKEYDOWN), and F10 opens
+its menu only when DefWindowProc sees it.
 
 #### Finding out why a program stops
 

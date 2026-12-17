@@ -136,6 +136,8 @@ What is already done, by milestone. What is still to do is in
 ## Milestone 2: storage and installed systems
 
 - done: PCI, AHCI (SATA disks, ATAPI drives), MBR/GPT, FAT, ISO 9660
+- done: UDF discs (crates/udf: 1.02 to 2.60, read-only), taken before the
+  ISO 9660 volume of a disc that has both
 - done: PCI IDE (PIIX: ATA disks and ATAPI CD drives, PIO, legacy and
   native channels; Proxmox's and VMware's IDE CD drives); CD drives keep
   their letter without a disc and mount the one inserted or changed later;
@@ -837,6 +839,13 @@ file (docs/WIN32.md).
   task's side); MDI, hooks, printing and PrintDlg moved to W32USER for
   both. WIN16 shrank from 30,900 lines to 17,800. W16TEST (0 failures),
   GUI32 (163 checks) and W32TEST pass.
+- done: .NET Framework 4 and Visual Studio 2010 (docs/WIN32.md ".NET 4 and
+  Visual Studio 2010"): setup, the compilers, MSBuild and the IDE with its
+  managed debugger. For it: GDIPLUS (W32GDIP), WINDOWSCODECS (W32WIC),
+  Authenticode (crates/authenticode), ncalrpc RPC with MIDL's format
+  strings, proxies between a process's apartments, registration-free COM,
+  MSI's assembly cache, MSXML 6 and SAX.
+
 ## Milestone 5: install media
 
 - done: hybrid ISO/USB image (El Torito EFI + MBR ESP), live session

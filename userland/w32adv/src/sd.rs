@@ -666,7 +666,10 @@ pub extern "stdcall" fn RegSetKeySecurity(_h: u32, _info: u32, _sd: u32) -> u32 
 // ---- Tokens ----
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn ImpersonateLoggedOnUser(_token: u32) -> i32 {
+pub extern "stdcall" fn ImpersonateLoggedOnUser(token: u32) -> i32 {
+    if token == 0 {
+        return fail(6, FALSE); // ERROR_INVALID_HANDLE
+    }
     crate::security::impersonate(true)
 }
 

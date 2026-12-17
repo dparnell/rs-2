@@ -438,9 +438,8 @@ static void stubs(void)
     SetLastError(0);
     r = GetNumaHighestNodeNumber(&node);
     check("a missing KERNEL32 function fails", !r && GetLastError() == ERROR_CALL_NOT_IMPLEMENTED && node == 7);
-    /* A missing ADVAPI32 function: impersonating another user. */
     SetLastError(0);
-    check("ImpersonateLoggedOnUser fails", !ImpersonateLoggedOnUser(NULL) && GetLastError() == ERROR_CALL_NOT_IMPLEMENTED);
+    check("ImpersonateLoggedOnUser of no token fails", !ImpersonateLoggedOnUser(NULL) && GetLastError() == ERROR_INVALID_HANDLE);
     /* LogonUser: rs2 has one user (ERROR_LOGON_FAILURE). */
     {
         HANDLE tok = NULL;
