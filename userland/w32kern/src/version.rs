@@ -485,3 +485,68 @@ fn file_version(data: &[u8]) -> Option<(u32, u32)> {
     let r = |o: usize| data.get(i + o..i + o + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
     Some((r(8)?, r(12)?))
 }
+
+/// VerLanguageName: a LANGID in words.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VerLanguageNameA(lang: u32, buf: *mut u8, n: u32) -> u32 {
+    const NAMES: &[(u32, &[u8])] = &[
+        (0x0000, b"Language Neutral"),
+        (0x0400, b"Process Default Language"),
+        (0x0401, b"Arabic (Saudi Arabia)"),
+        (0x0404, b"Chinese (Taiwan)"),
+        (0x0405, b"Czech (Czech Republic)"),
+        (0x0406, b"Danish (Denmark)"),
+        (0x0407, b"German (Germany)"),
+        (0x0408, b"Greek (Greece)"),
+        (0x0409, b"English (United States)"),
+        (0x040a, b"Spanish (Spain, Traditional Sort)"),
+        (0x040b, b"Finnish (Finland)"),
+        (0x040c, b"French (France)"),
+        (0x040d, b"Hebrew (Israel)"),
+        (0x040e, b"Hungarian (Hungary)"),
+        (0x0410, b"Italian (Italy)"),
+        (0x0411, b"Japanese (Japan)"),
+        (0x0412, b"Korean (Korea)"),
+        (0x0413, b"Dutch (Netherlands)"),
+        (0x0414, b"Norwegian (Bokmal) (Norway)"),
+        (0x0415, b"Polish (Poland)"),
+        (0x0416, b"Portuguese (Brazil)"),
+        (0x0419, b"Russian (Russia)"),
+        (0x041d, b"Swedish (Sweden)"),
+        (0x041f, b"Turkish (Turkey)"),
+        (0x0804, b"Chinese (PRC)"),
+        (0x0807, b"German (Switzerland)"),
+        (0x0809, b"English (United Kingdom)"),
+        (0x080c, b"French (Belgium)"),
+        (0x0816, b"Portuguese (Portugal)"),
+        (0x0c04, b"Chinese (Hong Kong S.A.R.)"),
+        (0x0c09, b"English (Australia)"),
+        (0x0c0a, b"Spanish (Spain, International Sort)"),
+        (0x0c0c, b"French (Canada)"),
+        (0x1009, b"English (Canada)"),
+        (0x1409, b"English (New Zealand)"),
+    ];
+    let t = NAMES.iter().find(|x| x.0 == lang & 0xffff).map_or(&b"Language Neutral"[..], |x| x.1);
+    if !buf.is_null() && n != 0 {
+        let k = t.len().min(n as usize - 1);
+        unsafe {
+            core::ptr::copy_nonoverlapping(t.as_ptr(), buf, k);
+            *buf.add(k) = 0;
+        }
+    }
+    t.len() as u32
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn VerLanguageNameW(lang: u32, buf: *mut u16, n: u32) -> u32 {
+    let mut b = [0u8; 64];
+    let len = unsafe { VerLanguageNameA(lang, b.as_mut_ptr(), 64) };
+    if !buf.is_null() && n != 0 {
+        let k = len.min(n - 1) as usize;
+        unsafe {
+            (0..k).for_each(|i| *buf.add(i) = b[i] as u16);
+            *buf.add(k) = 0;
+        }
+    }
+    len
+}

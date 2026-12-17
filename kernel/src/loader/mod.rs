@@ -1077,6 +1077,8 @@ pub const WIN32_MODULES: &[(&str, &str)] = &[
     // The interfaces and the resolver (userland/w32sock/src/iphlp.rs).
     ("IPHLPAPI", "W32SOCK"),
     ("SHELL32", "W32SHELL"),
+    // SHGetFolderPath's own DLL from before SHELL32 had it (.NET uses it).
+    ("SHFOLDER", "W32SHELL"),
     // The rich edit control, 1.0 and 2.0 (userland/w32rich).
     ("RICHED32", "W32RICH"),
     ("RICHED20", "W32RICH"),

@@ -107,7 +107,11 @@ pub fn run(sh: &mut Shell, s: &Simple) -> Option<u32> {
         "START" => start_session(sh, s),
         "DETACH" => start(sh, s),
         "SETLOCAL" => {
-            sh.locals.push((sh.env.clone(), current_dir(0)));
+            sh.locals.push((sh.env.clone(), current_dir(0), sh.delayed));
+            let up = s.args.to_ascii_uppercase();
+            if sh.win && up.contains("DELAYEDEXPANSION") {
+                sh.delayed = up.contains("ENABLEDELAYEDEXPANSION");
+            }
             0
         }
         "ENDLOCAL" => {
@@ -127,8 +131,9 @@ pub fn run(sh: &mut Shell, s: &Simple) -> Option<u32> {
 
 /// ENDLOCAL.
 pub fn end_local(sh: &mut Shell) {
-    if let Some((env, dir)) = sh.locals.pop() {
+    if let Some((env, dir, delayed)) = sh.locals.pop() {
         sh.env = env;
+        sh.delayed = delayed;
         let c = cstr(&dir);
         unsafe {
             DosSetDefaultDisk((dir.as_bytes()[0] - b'A' + 1) as u32);

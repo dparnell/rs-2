@@ -18,7 +18,12 @@ pub struct Shell {
     pub batch: Vec<Batch>,
     pub exit: Option<u32>,
     /// SETLOCAL saves: environment, drive, directory.
-    pub locals: Vec<(Vec<(String, String)>, String)>,
+    pub locals: Vec<(Vec<(String, String)>, String, bool)>,
+    /// Windows': !VAR! is looked up when a command runs (SETLOCAL
+    /// ENABLEDELAYEDEXPANSION).
+    pub delayed: bool,
+    /// The variables of the FORs running (Windows').
+    pub vars: Vec<(char, String)>,
     /// Started by a Win32 program: Windows' command language (wincmd.rs).
     pub win: bool,
     /// (Windows) a GOTO or EXIT /B has left the line being run.
@@ -206,7 +211,7 @@ impl Shell {
 }
 
 pub fn run(s: &os2::Startup) -> u32 {
-    let mut sh = Shell { env: Vec::new(), rc: 0, echo: true, batch: Vec::new(), exit: None, locals: Vec::new(), win: false, jumped: false, dirs: Vec::new() };
+    let mut sh = Shell { env: Vec::new(), rc: 0, echo: true, batch: Vec::new(), exit: None, locals: Vec::new(), delayed: false, vars: Vec::new(), win: false, jumped: false, dirs: Vec::new() };
     // Inherit the environment.
     unsafe {
         let mut p = s.env;
@@ -226,6 +231,14 @@ pub fn run(s: &os2::Startup) -> u32 {
     sh.win = sh.env.len() != n;
     let args: String = s.args().iter().map(|&b| b as char).collect();
     let args = args.trim();
+    // CMD /WIN ...: Windows' command language, for its batch files.
+    let args = match args.get(..4) {
+        Some(w) if w.eq_ignore_ascii_case("/WIN") && !args[4..].starts_with(|c: char| c.is_ascii_alphanumeric()) => {
+            sh.win = true;
+            args[4..].trim_start()
+        }
+        _ => args,
+    };
     let windows = if sh.win { crate::wincmd::command_line(args) } else { None };
     let given = windows.map(|(c, t)| alloc::format!("/{c}{t}").replacen("/R", "/C", 1));
     let args = given.as_deref().unwrap_or(args);

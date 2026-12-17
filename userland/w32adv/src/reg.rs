@@ -250,6 +250,47 @@ unsafe extern "C" {
     fn r_RegQueryInfoKeyW(a0: u32, a1: u32, a2: u32, a3: u32, a4: u32, a5: u32, a6: u32, a7: u32, a8: u32, a9: u32, a10: u32, a11: u32) -> u32;
 }
 
+/// Control Panel\International's sShortDate, sLongDate and sTimeFormat are
+/// in OS/2's form in REGISTRY ("%m/%d/%y"); .NET reads them there and
+/// takes pictures ("M/d/yyyy"): those, unless a Windows program has set
+/// one.
+unsafe fn picture<C: Copy + PartialEq + From<u8> + Into<u32>>(key: u32, name: u32, ty: u32, data: u32, len: u32) -> Option<u32> {
+    if name < 0x10000 || len == 0 {
+        return None;
+    }
+    let is = |t: &[u8]| t.iter().chain(&[0]).enumerate().all(|(i, &c)| unsafe { (name as *const C).add(i).read_unaligned() } == C::from(c));
+    let text: &[u8] = if is(b"sShortDate") {
+        b"M/d/yyyy\0"
+    } else if is(b"sLongDate") {
+        b"dddd, MMMM dd, yyyy\0"
+    } else if is(b"sTimeFormat") {
+        b"h:mm:ss tt\0"
+    } else {
+        return None;
+    };
+    let (mut b, mut n) = ([0u8; 128], 128u32);
+    let name: alloc::vec::Vec<u8> = (0..16).map(|i| unsafe { (name as *const C).add(i).read_unaligned() }.into() as u8).take_while(|&c| c != 0).chain([0]).collect();
+    if unsafe { r_RegQueryValueExA(key, name.as_ptr() as u32, 0, 0, b.as_mut_ptr() as u32, &mut n as *mut u32 as u32) } != err::SUCCESS || !b.contains(&b'%') {
+        return None;
+    }
+    let need = (text.len() * size_of::<C>()) as u32;
+    unsafe {
+        let room = *(len as *const u32);
+        *(len as *mut u32) = need;
+        if ty != 0 {
+            *(ty as *mut u32) = 1;
+        }
+        if data == 0 {
+            return Some(err::SUCCESS);
+        }
+        if room < need {
+            return Some(err::MORE_DATA);
+        }
+        text.iter().enumerate().for_each(|(i, &c)| (data as *mut C).add(i).write_unaligned(C::from(c)));
+    }
+    Some(err::SUCCESS)
+}
+
 // ---- Explorer's Shell Folders ----
 //
 // Windows' shell keeps the special folders' paths in HKCU and HKLM
@@ -457,6 +498,9 @@ pub unsafe extern "stdcall" fn RegEnumValueA(a0: u32, a1: u32, a2: u32, a3: u32,
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn RegQueryValueExA(a0: u32, a1: u32, a2: u32, a3: u32, a4: u32, a5: u32) -> u32 {
+    if let Some(r) = unsafe { picture::<u8>(a0, a1, a3, a4, a5) } {
+        return r;
+    }
     let r = unsafe { r_RegQueryValueExA(a0, a1, a2, a3, a4, a5) };
     log("query", a0, &name_a(a1), r);
     r
@@ -535,6 +579,9 @@ pub unsafe extern "stdcall" fn RegEnumValueW(a0: u32, a1: u32, a2: u32, a3: u32,
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn RegQueryValueExW(a0: u32, a1: u32, a2: u32, a3: u32, a4: u32, a5: u32) -> u32 {
+    if let Some(r) = unsafe { picture::<u16>(a0, a1, a3, a4, a5) } {
+        return r;
+    }
     let r = unsafe { r_RegQueryValueExW(a0, a1, a2, a3, a4, a5) };
     log("query", a0, &name_w(a1), r);
     r

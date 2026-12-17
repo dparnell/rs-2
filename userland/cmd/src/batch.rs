@@ -34,6 +34,11 @@ impl Batch {
 }
 
 fn load(path: &str) -> Option<Vec<String>> {
+    Some(read_text(path)?.lines().map(|l| l.trim_end_matches('\r').to_string()).collect())
+}
+
+/// A text file, up to its end mark.
+pub fn read_text(path: &str) -> Option<String> {
     let c = cstr(path);
     let (mut hf, mut act) = (0, 0);
     let rc = unsafe {
@@ -53,8 +58,7 @@ fn load(path: &str) -> Option<Vec<String>> {
         data.extend_from_slice(&buf[..n as usize]);
     }
     unsafe { DosClose(hf) };
-    let text: String = data.iter().take_while(|&&b| b != 0x1a).map(|&b| b as char).collect();
-    Some(text.lines().map(|l| l.trim_end_matches('\r').to_string()).collect())
+    Some(data.iter().take_while(|&&b| b != 0x1a).map(|&b| b as char).collect())
 }
 
 /// Start running a batch file (replaces the current one unless CALLed).

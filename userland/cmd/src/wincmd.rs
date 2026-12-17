@@ -6,8 +6,9 @@
 //! parentheses over several lines and ELSE, IF DEFINED, /I and EQU..GEQ,
 //! CALL :LABEL, GOTO :EOF, EXIT /B, %*, %~dp0, %VAR:a=b% and
 //! %VAR:~n,m%, FOR /L and /D, SET "A=b", CD /D, PUSHD and POPD, and a
-//! SETLOCAL that ends with its batch file. Not: FOR /F and /R, SET /A and
-//! /P, delayed expansion (!VAR!).
+//! SETLOCAL that ends with its batch file, FOR /F (files, texts, commands'
+//! output) and /R, SET /A and /P, delayed expansion (!VAR!). Also the
+//! language of `CMD /WIN`.
 
 use alloc::boxed::Box;
 use alloc::string::{String, ToString};
@@ -27,7 +28,7 @@ enum Node {
     Block(Box<Node>, String),
     If { not: bool, cond: Cond, then: Box<Node>, other: Option<Box<Node>> },
     /// FOR: the switch, the variable, the set and the command's text.
-    For { how: char, var: char, set: String, body: String },
+    For { how: char, opts: String, var: char, set: String, body: Box<Node> },
     /// Something this CMD does not know.
     Bad,
 }
@@ -262,13 +263,19 @@ impl Parser {
             self.i += 2;
             self.blanks();
         }
+        // FOR /F "options", FOR /R directory.
+        let mut opts = String::new();
+        if matches!(how, 'F' | 'R') && self.at(0) != Some('%') {
+            opts = self.operand();
+            self.blanks();
+        }
         while self.at(0) == Some('%') {
             self.i += 1;
         }
         let var = self.at(0).unwrap_or(' ');
         self.i += 1;
         self.blanks();
-        if !matches!(how, ' ' | 'L' | 'D') || !self.keyword("IN") {
+        if !matches!(how, ' ' | 'L' | 'D' | 'F' | 'R') || !self.keyword("IN") {
             self.i = self.s.len();
             return Node::Bad;
         }
@@ -279,7 +286,9 @@ impl Parser {
         }
         self.i += 1;
         let from = self.i;
-        while self.at(0).is_some_and(|c| c != ')') {
+        let mut quoted = false;
+        while self.at(0).is_some_and(|c| c != ')' || quoted) {
+            quoted ^= self.at(0) == Some('"');
             self.i += 1;
         }
         let set: String = self.s[from..self.i.min(self.s.len())].iter().map(|&c| if c == '\n' { ' ' } else { c }).collect();
@@ -293,9 +302,8 @@ impl Parser {
             self.i = self.s.len();
             return Node::Bad;
         }
-        let from = self.i;
-        self.body(depth);
-        Node::For { how, var, set, body: self.s[from..self.i].iter().collect() }
+        let body = Box::new(self.body(depth));
+        Node::For { how, opts, var, set, body }
     }
 }
 
@@ -340,7 +348,7 @@ fn exec(sh: &mut Shell, node: &Node) {
             }
         }
         Node::Cmd(t) => {
-            for (p, _) in crate::parse::parse(t) {
+            for (p, _) in crate::parse::parse(&replaced(sh, t, true)) {
                 crate::exec::run_pipeline(sh, &p);
             }
         }
@@ -351,10 +359,10 @@ fn exec(sh: &mut Shell, node: &Node) {
         }
         Node::If { not, cond, then, other } => {
             let yes = match cond {
-                Cond::Defined(n) => dynamic(sh, n).is_some(),
+                Cond::Defined(n) => dynamic(sh, &replaced(sh, n, false)).is_some(),
                 Cond::ErrorLevel(n) => sh.rc as i32 as i64 >= *n,
                 Cond::Exist(f) => {
-                    let f = f.replace('"', "").replace('/', "\\");
+                    let f = replaced(sh, f, false).replace('"', "").replace('/', "\\");
                     let d = f.trim_end_matches('\\');
                     if has_wildcards(&f) {
                         find(&f, 0x10).is_ok()
@@ -364,7 +372,7 @@ fn exec(sh: &mut Shell, node: &Node) {
                         exists(&f)
                     }
                 }
-                Cond::Compare { a, op, b, fold } => compare(a, op, b, *fold),
+                Cond::Compare { a, op, b, fold } => compare(&replaced(sh, a, false), op, &replaced(sh, b, false), *fold),
             };
             if yes != *not {
                 exec(sh, then);
@@ -372,11 +380,19 @@ fn exec(sh: &mut Shell, node: &Node) {
                 exec(sh, n);
             }
         }
-        Node::For { how, var, set, body } => {
-            for item in items(*how, set) {
-                let text = for_variable(body, *var, &item);
-                let node = Parser::new(&text).seq(0, false);
-                exec(sh, &node);
+        Node::For { how, opts, var, set, body } => {
+            let (opts, set) = (&replaced(sh, opts, false), replaced(sh, set, false));
+            let all: Vec<Vec<(char, String)>> = match how {
+                'F' => fields(sh, opts, *var, &set),
+                'R' => below(opts, &set).into_iter().map(|i| alloc::vec![(*var, i)]).collect(),
+                _ => items(*how, &set).into_iter().map(|i| alloc::vec![(*var, i)]).collect(),
+            };
+            // (The values are not read as commands: a & in one is only that.)
+            let n = sh.vars.len();
+            for item in all {
+                sh.vars.extend(item);
+                exec(sh, body);
+                sh.vars.truncate(n);
                 if sh.exit.is_some() || sh.jumped {
                     return;
                 }
@@ -466,32 +482,348 @@ pub fn raw_words(s: &str) -> Vec<String> {
     v
 }
 
-/// `%v` and `%~dpv` in a FOR's command.
-fn for_variable(body: &str, var: char, value: &str) -> String {
-    let s: Vec<char> = body.chars().collect();
-    let mut out = String::new();
+/// Text with values put in, the characters of which that mean something
+/// to the parser escaped (a command's text: not in quotes).
+struct Put {
+    out: String,
+    quoted: bool,
+    escape: bool,
+}
+
+impl Put {
+    fn own(&mut self, c: char) {
+        self.quoted ^= c == '"';
+        self.out.push(c);
+    }
+    fn value(&mut self, v: &str) {
+        for c in v.chars() {
+            if self.escape && !self.quoted && matches!(c, '&' | '|' | '<' | '>' | '^') {
+                self.out.push('^');
+            }
+            self.own(c);
+        }
+    }
+}
+
+/// `%v` and `%~dpv` of the FORs a command is in, and !VAR!.
+fn replaced(sh: &Shell, t: &str, escape: bool) -> String {
+    if !(t.contains('%') && !sh.vars.is_empty()) && !(sh.delayed && t.contains('!')) {
+        return t.to_string();
+    }
+    let s: Vec<char> = t.chars().collect();
+    // (The innermost FOR's first.)
+    let value = |c: char| sh.vars.iter().rev().find(|v| v.0 == c).map(|v| v.1.as_str());
+    let mut p = Put { out: String::new(), quoted: false, escape };
     let mut i = 0;
     while i < s.len() {
         if s[i] == '%' {
-            if s.get(i + 1) == Some(&var) {
-                out.push_str(value);
+            if let Some(v) = s.get(i + 1).and_then(|&c| value(c)) {
+                p.value(v);
                 i += 2;
                 continue;
             }
             if s.get(i + 1) == Some(&'~') {
-                let mods: String = s[i + 2..].iter().take_while(|c| c.is_ascii_alphabetic()).collect();
+                let mods: Vec<char> = s[i + 2..].iter().copied().take_while(|c| c.is_ascii_alphabetic()).collect();
                 // The variable is the last letter of the modifiers' run.
-                if let Some(k) = mods.rfind(var) {
-                    out.push_str(&modified(value, &mods[..k]));
+                if let Some(k) = (0..mods.len()).rev().find(|&k| value(mods[k]).is_some()) {
+                    let m: String = mods[..k].iter().collect();
+                    p.value(&modified(value(mods[k]).unwrap_or(""), &m));
                     i += 2 + k + 1;
                     continue;
                 }
             }
         }
-        out.push(s[i]);
+        if s[i] == '!' && sh.delayed {
+            let Some(e) = s[i + 1..].iter().position(|&c| c == '!') else {
+                i += 1;
+                continue;
+            };
+            let name: String = s[i + 1..i + 1 + e].iter().collect();
+            let (var, edit) = name.split_once(':').map_or((name.as_str(), None), |(v, e)| (v, Some(e)));
+            if let Some(v) = dynamic(sh, var) {
+                p.value(&edit.map_or(v.clone(), |e| edited(&v, e)));
+            }
+            i += e + 2;
+            continue;
+        }
+        p.own(s[i]);
         i += 1;
     }
-    out
+    p.out
+}
+
+/// FOR /R: the set's names in a directory and all below it.
+fn below(dir: &str, set: &str) -> Vec<String> {
+    let dir = dir.replace('"', "");
+    let mut dirs = alloc::vec![if dir.is_empty() { current_dir(0) } else { full_path(&dir) }];
+    let (words, mut v) = (raw_words(set), Vec::new());
+    while let Some(d) = dirs.pop() {
+        let d = d.trim_end_matches('\\');
+        for w in &words {
+            let w = w.replace('"', "");
+            if !has_wildcards(&w) {
+                v.push(alloc::format!("{d}\\{w}"));
+                continue;
+            }
+            find(&alloc::format!("{d}\\{w}"), 0).unwrap_or_default().iter().for_each(|f| v.push(alloc::format!("{d}\\{}", f.name)));
+        }
+        let mut subs: Vec<String> = find(&alloc::format!("{d}\\*"), 0x1010).unwrap_or_default().into_iter().map(|f| f.name).filter(|n| n != "." && n != "..").collect();
+        subs.reverse();
+        dirs.extend(subs.iter().map(|n| alloc::format!("{d}\\{n}")));
+    }
+    v
+}
+
+/// What a command writes.
+fn output(sh: &mut Shell, command: &str) -> String {
+    // (A ^ outside quotes was for the FOR's own line.)
+    let (mut c, mut quoted) = (String::new(), false);
+    let mut it = command.chars();
+    while let Some(x) = it.next() {
+        quoted ^= x == '"';
+        if x == '^' && !quoted {
+            c.extend(it.next());
+        } else {
+            c.push(x);
+        }
+    }
+    let mut t = 0u64;
+    unsafe { os2::DosTmrQueryTime(&mut t) };
+    let dir = ["TMP", "TEMP"].iter().find_map(|v| sh.get(v)).unwrap_or(".").trim_end_matches('\\').to_string();
+    let path = alloc::format!("{dir}\\{:08x}.for", t as u32);
+    // As in a CMD of its own: what it sets is not kept.
+    let (env, was) = (sh.env.clone(), sh.jumped);
+    let to = crate::parse::Redir { handle: 1, target: crate::parse::Target::File { path: path.clone(), append: false } };
+    let node = Parser::new(&c).seq(0, false);
+    crate::exec::redirected(sh, &[to], |sh| exec(sh, &node));
+    (sh.env, sh.jumped) = (env, was);
+    let text = crate::batch::read_text(&path).unwrap_or_default();
+    unsafe { os2::DosDelete(os2::path::cstr(&path).as_ptr()) };
+    text
+}
+
+/// FOR /F: the variables for each line.
+fn fields(sh: &mut Shell, opts: &str, var: char, set: &str) -> Vec<Vec<(char, String)>> {
+    let opts = opts.trim_matches('"');
+    let (mut eol, mut skip, mut delims, mut back) = (Some(';'), 0usize, String::from(" \t"), false);
+    // The numbers of tokens, and whether the rest follows the last.
+    let (mut tokens, mut star) = (alloc::vec![1usize], false);
+    let mut o = opts;
+    while !o.trim_start().is_empty() {
+        o = o.trim_start();
+        let low = o.to_ascii_lowercase();
+        // A blank is a delimiter when it is the options' last character.
+        let word = |from: usize| o[from..].find(' ').map_or(o.len(), |i| from + i);
+        if low.starts_with("usebackq") {
+            back = true;
+            o = &o[8..];
+        } else if low.starts_with("eol=") {
+            eol = o[4..].chars().next();
+            o = o.get(4 + eol.map_or(0, char::len_utf8)..).unwrap_or("");
+        } else if low.starts_with("skip=") {
+            let e = word(5);
+            skip = o[5..e].parse().unwrap_or(0);
+            o = &o[e..];
+        } else if low.starts_with("delims=") {
+            let mut e = word(7);
+            if o[e..].trim().is_empty() {
+                e = o.len();
+            }
+            delims = o[7..e].to_string();
+            o = &o[e..];
+        } else if low.starts_with("tokens=") {
+            let e = word(7);
+            let mut t = &o[7..e];
+            o = &o[e..];
+            tokens.clear();
+            if let Some(r) = t.strip_suffix('*') {
+                (star, t) = (true, r);
+            }
+            for p in t.split(',').filter(|p| !p.is_empty()) {
+                let (a, b) = p.split_once('-').unwrap_or((p, p));
+                let (a, b) = (a.parse().unwrap_or(0), b.parse().unwrap_or(0));
+                tokens.extend((a..=b).filter(|&n| n > 0).take(32));
+            }
+        } else {
+            sys_msg_err(1003, &[], "Incorrect command syntax.");
+            return Vec::new();
+        }
+    }
+    let s = set.trim();
+    let within = |q: char| s.len() >= 2 && s.starts_with(q) && s.ends_with(q);
+    let inner = || s[1..s.len() - 1].to_string();
+    let mut lines: Vec<String> = Vec::new();
+    let split = |t: &str, lines: &mut Vec<String>| lines.extend(t.lines().skip(skip).map(|l| l.trim_end_matches('\r').to_string()));
+    if within(if back { '`' } else { '\'' }) {
+        split(&output(sh, &inner()), &mut lines);
+    } else if within(if back { '\'' } else { '"' }) {
+        lines.push(inner());
+    } else {
+        for f in raw_words(s) {
+            let f = f.replace('"', "");
+            match crate::batch::read_text(&f) {
+                Some(t) => split(&t, &mut lines),
+                None => sys_error(2),
+            }
+        }
+    }
+    let mut all = Vec::new();
+    for l in lines {
+        if l.is_empty() || eol.is_some_and(|e| l.starts_with(e)) {
+            continue;
+        }
+        let mut words: Vec<&str> = Vec::new();
+        // Where the text after word n (counted from 1) starts.
+        let mut after = alloc::vec![0usize];
+        let is = |c: char| delims.contains(c);
+        let mut at = l.len() - l.trim_start_matches(is).len();
+        after[0] = at;
+        while at < l.len() {
+            let e = l[at..].find(is).map_or(l.len(), |i| at + i);
+            words.push(&l[at..e]);
+            at = e + l[e..].len() - l[e..].trim_start_matches(is).len();
+            after.push(at);
+        }
+        let Some(_) = words.first() else { continue };
+        let most = tokens.iter().copied().max().unwrap_or(0);
+        if tokens.iter().all(|&n| n > words.len()) && !(star && tokens.is_empty()) {
+            continue;
+        }
+        let mut v = Vec::new();
+        let mut c = var as u32;
+        let mut give = |t: &str| {
+            v.extend(char::from_u32(c).map(|c| (c, t.to_string())));
+            c += 1;
+        };
+        tokens.iter().for_each(|&n| give(words.get(n - 1).copied().unwrap_or("")));
+        if star {
+            give(after.get(most).map_or("", |&a| &l[a..]));
+        }
+        all.push(v);
+    }
+    all
+}
+
+/// SET /A's sums.
+struct Sum<'a> {
+    s: Vec<char>,
+    i: usize,
+    sh: &'a mut Shell,
+    bad: bool,
+}
+
+impl Sum<'_> {
+    fn blanks(&mut self) {
+        while self.s.get(self.i).is_some_and(|c| matches!(c, ' ' | '\t' | '"')) {
+            self.i += 1;
+        }
+    }
+    fn is(&mut self, op: &str) -> bool {
+        self.blanks();
+        let y = op.chars().enumerate().all(|(k, c)| self.s.get(self.i + k) == Some(&c));
+        self.i += if y { op.len() } else { 0 };
+        y
+    }
+    fn all(&mut self) -> i32 {
+        loop {
+            let v = self.assign();
+            if !self.is(",") {
+                return v;
+            }
+        }
+    }
+    fn assign(&mut self) -> i32 {
+        self.blanks();
+        let from = self.i;
+        let n = self.s[from..].iter().take_while(|c| word_char(**c)).count();
+        if n > 0 && !self.s[from].is_ascii_digit() {
+            let name: String = self.s[from..from + n].iter().collect();
+            self.i += n;
+            let op = ["=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>="].into_iter().find(|o| self.is(o));
+            if let Some(op) = op {
+                let v = self.assign();
+                let was = self.var(&name);
+                let v = if op == "=" { v } else { self.apply(&op[..op.len() - 1], was, v) };
+                self.sh.set(&name, &v.to_string());
+                return v;
+            }
+            self.i = from;
+        }
+        self.level(0)
+    }
+    fn var(&self, n: &str) -> i32 {
+        self.sh.get(n).map_or(0, number)
+    }
+    fn apply(&mut self, op: &str, a: i32, b: i32) -> i32 {
+        match op {
+            "|" => a | b,
+            "^" => a ^ b,
+            "&" => a & b,
+            "<<" => a.wrapping_shl(b as u32),
+            ">>" => a.wrapping_shr(b as u32),
+            "+" => a.wrapping_add(b),
+            "-" => a.wrapping_sub(b),
+            "*" => a.wrapping_mul(b),
+            _ if b == 0 => {
+                self.bad = true;
+                0
+            }
+            "/" => a.wrapping_div(b),
+            _ => a.wrapping_rem(b),
+        }
+    }
+    fn level(&mut self, n: usize) -> i32 {
+        const OPS: [&[&str]; 6] = [&["|"], &["^"], &["&"], &["<<", ">>"], &["+", "-"], &["*", "/", "%"]];
+        let Some(ops) = OPS.get(n) else { return self.unary() };
+        let mut a = self.level(n + 1);
+        while let Some(op) = ops.iter().find(|o| self.is(o)) {
+            let b = self.level(n + 1);
+            a = self.apply(op, a, b);
+        }
+        a
+    }
+    fn unary(&mut self) -> i32 {
+        if self.is("-") {
+            return self.unary().wrapping_neg();
+        }
+        if self.is("+") {
+            return self.unary();
+        }
+        if self.is("~") {
+            return !self.unary();
+        }
+        if self.is("!") {
+            return (self.unary() == 0) as i32;
+        }
+        if self.is("(") {
+            let v = self.all();
+            self.bad |= !self.is(")");
+            return v;
+        }
+        self.blanks();
+        let w: String = self.s[self.i..].iter().take_while(|c| word_char(**c)).collect();
+        self.i += w.chars().count();
+        match w.chars().next() {
+            None => {
+                self.bad = true;
+                0
+            }
+            Some(c) if c.is_ascii_digit() => number(&w),
+            _ => self.var(&w),
+        }
+    }
+}
+
+fn number(s: &str) -> i32 {
+    let s = s.trim();
+    let (neg, s) = s.strip_prefix('-').map_or((false, s), |s| (true, s));
+    let v = match s.strip_prefix("0x").or(s.strip_prefix("0X")) {
+        Some(h) => i64::from_str_radix(h, 16),
+        None if s.len() > 1 && s.starts_with('0') => i64::from_str_radix(s, 8),
+        None => s.parse(),
+    };
+    let v = v.unwrap_or(0) as i32;
+    if neg { v.wrapping_neg() } else { v }
 }
 
 /// %~MODSn: without quotes; f, d, p, n, x and s of the full path.
@@ -730,9 +1062,32 @@ pub fn builtin(sh: &mut Shell, name: &str, args: &str) -> Option<u32> {
                 Some(r) => r.rfind('"').map_or(r, |i| &r[..i]),
                 None => args.trim_start(),
             };
-            if up.starts_with("/A") || up.starts_with("/P") {
-                sys_msg_err(1003, &[], "Incorrect command syntax.");
-                return Some(1);
+            if up.starts_with("/A") {
+                let batch = !sh.batch.is_empty();
+                let mut sum = Sum { s: a[2..].chars().collect(), i: 0, sh, bad: false };
+                let v = sum.all();
+                sum.blanks();
+                if sum.bad || sum.i < sum.s.len() {
+                    sys_msg_err(1003, &[], "Incorrect command syntax.");
+                    return Some(1);
+                }
+                if !batch {
+                    out(&v.to_string());
+                }
+                return Some(0);
+            }
+            if up.starts_with("/P") {
+                let t = a[2..].trim_start();
+                let t = t.strip_prefix('"').map_or(t, |r| r.rfind('"').map_or(r, |i| &r[..i]));
+                let Some((k, prompt)) = t.split_once('=') else { return Some(1) };
+                out(prompt.trim_matches('"'));
+                return Some(match read_line() {
+                    Some(v) if !v.is_empty() => {
+                        sh.set(k.trim(), &v);
+                        0
+                    }
+                    _ => 1,
+                });
             }
             let (k, v) = a.split_once('=')?;
             sh.set(k, v);
