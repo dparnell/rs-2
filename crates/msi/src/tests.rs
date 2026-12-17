@@ -94,6 +94,40 @@ impl format::Lookup for E {
     }
 }
 
+/// Joins: the rows of the cross product where the condition holds, in its
+/// order, and quickly enough for a package of tens of thousands of files.
+#[test]
+fn joins() {
+    let mut db = Database::default();
+    let col = |n: &str, ty| crate::db::Column { name: n.into(), ty };
+    let s = |v: String| Value::Str(v);
+    let mut add = |n: &str, cols: Vec<crate::db::Column>, rows: Vec<Vec<Value>>| {
+        db.tables.insert(n.into(), crate::db::Table { cols, rows, temporary: false, hold: 0 });
+    };
+    use crate::db::{T_KEY, T_STRING};
+    let n = 20_000;
+    add("Comp", vec![col("Comp", T_STRING | T_KEY | 38), col("Dir", T_STRING | 38)], (0..n / 4).map(|i| vec![s(format!("c{i}")), s(format!("d{}", i % 7))]).collect());
+    add("File", vec![col("File", T_STRING | T_KEY | 38), col("Comp_", T_STRING | 38), col("Size", 4)], (0..n).map(|i| vec![s(format!("f{i}")), s(format!("c{}", i / 4)), Value::Int(i)]).collect());
+    add("Pick", vec![col("File_", T_STRING | T_KEY | 38), col("P", 2)], vec![vec![s("f9".into()), Value::Int(1)], vec![s("f17".into()), Value::Int(17)], vec![s("none".into()), Value::Int(3)], vec![Value::Null, Value::Int(4)]]);
+    let q = |db: &mut Database, s: &str, p: &[Value]| {
+        let mut v = View::open(db, s).unwrap_or_else(|e| panic!("{s}: {e}"));
+        v.execute(db, p).unwrap();
+        let mut out = Vec::new();
+        while let Ok(r) = v.fetch(db) {
+            out.push(r.fields[1..].iter().map(|f| f.to_text()).collect::<Vec<_>>().join("|"));
+        }
+        out
+    };
+    let j = "SELECT `Pick`.`File_`, `Comp`.`Dir`, `File`.`Size` FROM `Pick`, `File`, `Comp` WHERE `Pick`.`File_` = `File`.`File` AND `File`.`Comp_` = `Comp`.`Comp`";
+    assert_eq!(q(&mut db, j, &[]), ["f9|d2|9", "f17|d4|17"]);
+    assert_eq!(q(&mut db, &format!("{j} AND `P` = ?"), &[Value::Int(17)]), ["f17|d4|17"]);
+    // The big table first, an integer against an integer, and one or the
+    // other.
+    assert_eq!(q(&mut db, "SELECT `File` FROM `File`, `Pick` WHERE `Size` = `P`", &[]), ["f1", "f3", "f4", "f17"]);
+    assert_eq!(q(&mut db, "SELECT `P`, `File` FROM `Pick`, `File` WHERE (`Size` = `P` OR `Size` = 2) AND `P` < 4", &[]), ["1|f1", "1|f2", "3|f2", "3|f3"]);
+    assert_eq!(q(&mut db, "SELECT `P` FROM `Pick` WHERE `File_` IS NULL", &[]), ["4"]);
+}
+
 #[test]
 fn conditions_and_format() {
     use cond::{evaluate, Cond};

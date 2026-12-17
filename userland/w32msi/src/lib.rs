@@ -276,7 +276,7 @@ pub extern "C" fn _start(hmod: u32, flag: u32) -> u32 {
     1
 }
 
-/// DllGetVersion: Windows Installer 3.1.
+/// DllGetVersion: Windows Installer 4.5, as its update for XP.
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn DllGetVersion(info: *mut u32) -> u32 {
     if info.is_null() {
@@ -286,9 +286,9 @@ pub extern "stdcall" fn DllGetVersion(info: *mut u32) -> u32 {
         if *info < 20 {
             return 0x8007_0057;
         }
-        *info.add(1) = 3;
-        *info.add(2) = 1;
-        *info.add(3) = 4001;
+        *info.add(1) = 4;
+        *info.add(2) = 5;
+        *info.add(3) = 6001;
         *info.add(4) = 1; // DLLVER_PLATFORM_WINDOWS
     }
     0

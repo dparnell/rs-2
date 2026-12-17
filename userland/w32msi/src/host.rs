@@ -594,7 +594,7 @@ pub fn system_props() -> Vec<(String, String)> {
     add("ServicePackLevel", "3".into());
     add("ServicePackLevelMinor", "0".into());
     add("MsiNTProductType", "1".into());
-    add("VersionMsi", "3.01".into());
+    add("VersionMsi", "4.50".into());
     add("VersionDatabase", "301".into());
     add("Intel", "6".into());
     add("Privileged", "1".into());

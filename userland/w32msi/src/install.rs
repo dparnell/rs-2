@@ -941,6 +941,40 @@ pub unsafe extern "stdcall" fn MsiEnumClientsA(id: *const u8, i: u32, buf: *mut 
     }
 }
 
+// ---- Transactions (4.5) ----
+//
+// Several packages installed as one. Each package here is installed, or
+// undone, by itself, so a transaction only says yes: ending one with a
+// rollback leaves the packages that had succeeded.
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn MsiBeginTransactionW(_name: *const u16, _attributes: u32, trans: *mut u32, event: *mut u32) -> u32 {
+    unsafe extern "stdcall" {
+        #[link_name = "W32KERN.CreateEventW"]
+        fn CreateEventW(sa: u32, manual: i32, set: i32, name: *const u16) -> u32;
+    }
+    if trans.is_null() || event.is_null() {
+        return ERROR_INVALID_PARAMETER;
+    }
+    unsafe {
+        *trans = crate::api::MsiCreateRecord(0);
+        *event = CreateEventW(0, 1, 0, core::ptr::null());
+    }
+    ERROR_SUCCESS
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn MsiBeginTransactionA(_name: *const u8, attributes: u32, trans: *mut u32, event: *mut u32) -> u32 {
+    unsafe { MsiBeginTransactionW(core::ptr::null(), attributes, trans, event) }
+}
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn MsiJoinTransaction(_trans: u32, _attributes: u32, _event: *mut u32) -> u32 {
+    ERROR_SUCCESS
+}
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn MsiEndTransaction(_state: u32) -> u32 {
+    ERROR_SUCCESS
+}
+
 // ---- The UI ----
 
 #[unsafe(no_mangle)]

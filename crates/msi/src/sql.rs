@@ -7,6 +7,7 @@
 //! `?` (the next field of the execute record), columns.
 
 use alloc::boxed::Box;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
@@ -486,19 +487,6 @@ fn table<'a>(db: &'a Database, pseudo: &'a [Option<Table>], names: &[String], i:
     }
 }
 
-/// The value of an operand in a row (a row number per table).
-fn value(db: &Database, ps: &[Option<Table>], tables: &[String], o: &Operand, row: &[usize], params: &mut core::slice::Iter<Value>) -> Option<Value> {
-    Some(match o {
-        Operand::Int(n) => Value::Int(*n),
-        Operand::Str(s) => Value::Str(s.clone()),
-        Operand::Param => params.next().cloned().unwrap_or(Value::Null),
-        Operand::Col(c) => {
-            let (ti, ci) = resolve(db, ps, tables, c)?;
-            table(db, ps, tables, ti).rows[row[ti]][ci].clone()
-        }
-    })
-}
-
 fn resolve(db: &Database, ps: &[Option<Table>], tables: &[String], c: &ColRef) -> Option<(usize, usize)> {
     for (ti, tn) in tables.iter().enumerate() {
         if let Some(t) = &c.table {
@@ -513,52 +501,107 @@ fn resolve(db: &Database, ps: &[Option<Table>], tables: &[String], c: &ColRef) -
     None
 }
 
-fn eval(db: &Database, ps: &[Option<Table>], tables: &[String], e: &Expr, row: &[usize], params: &[Value]) -> Option<bool> {
-    // Parameters are taken in the order they appear in the expression.
-    fn go(db: &Database, ps: &[Option<Table>], tables: &[String], e: &Expr, row: &[usize], params: &mut core::slice::Iter<Value>) -> Option<bool> {
+/// A condition ready to be evaluated: columns found, parameters filled
+/// in.
+enum Term<'a> {
+    Val(Value),
+    Col(usize, usize, &'a Table),
+}
+
+enum Test<'a> {
+    And(Box<Test<'a>>, Box<Test<'a>>),
+    Or(Box<Test<'a>>, Box<Test<'a>>),
+    Cmp(Term<'a>, &'static str, Term<'a>),
+    IsNull(Term<'a>, bool),
+}
+
+impl Term<'_> {
+    fn get(&self, row: &[usize]) -> &Value {
+        match self {
+            Term::Val(v) => v,
+            Term::Col(ti, ci, t) => &t.rows[row[*ti]][*ci],
+        }
+    }
+    /// The last table it needs a row of, plus one.
+    fn needs(&self) -> usize {
+        match self {
+            Term::Val(_) => 0,
+            Term::Col(ti, ..) => ti + 1,
+        }
+    }
+}
+
+impl<'a> Test<'a> {
+    /// None: a column is not there.
+    fn new(db: &'a Database, ps: &'a [Option<Table>], tables: &[String], e: &Expr, params: &mut core::slice::Iter<Value>) -> Option<Test<'a>> {
+        // Parameters are taken in the order they appear in the expression.
+        let mut term = |o: &Operand| -> Option<Term<'a>> {
+            Some(match o {
+                Operand::Int(n) => Term::Val(Value::Int(*n)),
+                Operand::Str(s) => Term::Val(Value::Str(s.clone())),
+                Operand::Param => Term::Val(params.next().cloned().unwrap_or(Value::Null)),
+                Operand::Col(c) => {
+                    let (ti, ci) = resolve(db, ps, tables, c)?;
+                    Term::Col(ti, ci, table(db, ps, tables, ti))
+                }
+            })
+        };
         Some(match e {
-            Expr::And(a, b) => {
-                let x = go(db, ps, tables, a, row, params)?;
-                let y = go(db, ps, tables, b, row, params)?;
-                x && y
+            Expr::Cmp(a, op, b) => Test::Cmp(term(a)?, op, term(b)?),
+            Expr::IsNull(a, is) => Test::IsNull(term(a)?, *is),
+            Expr::And(a, b) => Test::And(Box::new(Test::new(db, ps, tables, a, params)?), Box::new(Test::new(db, ps, tables, b, params)?)),
+            Expr::Or(a, b) => Test::Or(Box::new(Test::new(db, ps, tables, a, params)?), Box::new(Test::new(db, ps, tables, b, params)?)),
+        })
+    }
+
+    fn needs(&self) -> usize {
+        match self {
+            Test::And(a, b) | Test::Or(a, b) => a.needs().max(b.needs()),
+            Test::Cmp(a, _, b) => a.needs().max(b.needs()),
+            Test::IsNull(a, _) => a.needs(),
+        }
+    }
+
+    /// The conditions that must all hold.
+    fn split(self, out: &mut Vec<Test<'a>>) {
+        match self {
+            Test::And(a, b) => {
+                a.split(out);
+                b.split(out);
             }
-            Expr::Or(a, b) => {
-                let x = go(db, ps, tables, a, row, params)?;
-                let y = go(db, ps, tables, b, row, params)?;
-                x || y
-            }
-            Expr::IsNull(a, is) => {
-                let v = value(db, ps, tables, a, row, params)?;
-                let null = v.is_null() || matches!(&v, Value::Str(s) if s.is_empty());
+            t => out.push(t),
+        }
+    }
+
+    /// Does it hold in a row (a row number per table)?
+    fn holds(&self, row: &[usize]) -> bool {
+        match self {
+            Test::And(a, b) => a.holds(row) && b.holds(row),
+            Test::Or(a, b) => a.holds(row) || b.holds(row),
+            Test::IsNull(a, is) => {
+                let v = a.get(row);
+                let null = v.is_null() || matches!(v, Value::Str(s) if s.is_empty());
                 null == *is
             }
-            Expr::Cmp(a, op, b) => {
-                let x = value(db, ps, tables, a, row, params)?;
-                let y = value(db, ps, tables, b, row, params)?;
-                match (&x, &y) {
-                    (Value::Int(p), Value::Int(q)) => match *op {
-                        "=" => p == q,
-                        "<>" => p != q,
-                        "<" => p < q,
-                        ">" => p > q,
-                        "<=" => p <= q,
-                        _ => p >= q,
-                    },
-                    (Value::Str(p), Value::Str(q)) => match *op {
-                        "=" => p == q,
-                        "<>" => p != q,
-                        "<" => p < q,
-                        ">" => p > q,
-                        "<=" => p <= q,
-                        _ => p >= q,
-                    },
+            Test::Cmp(a, op, b) => {
+                let by = |o: core::cmp::Ordering| match *op {
+                    "=" => o.is_eq(),
+                    "<>" => o.is_ne(),
+                    "<" => o.is_lt(),
+                    ">" => o.is_gt(),
+                    "<=" => o.is_le(),
+                    _ => o.is_ge(),
+                };
+                match (a.get(row), b.get(row)) {
+                    (Value::Int(p), Value::Int(q)) => by(p.cmp(q)),
+                    (Value::Str(p), Value::Str(q)) => by(p.cmp(q)),
                     // A string column against an integer parameter or the
                     // like: compare as text.
                     (Value::Str(p), Value::Int(q)) | (Value::Int(q), Value::Str(p)) => {
-                        let q = q.to_string();
+                        let same = *p == q.to_string();
                         match *op {
-                            "=" => *p == q,
-                            "<>" => *p != q,
+                            "=" => same,
+                            "<>" => !same,
                             _ => false,
                         }
                     }
@@ -567,9 +610,81 @@ fn eval(db: &Database, ps: &[Option<Table>], tables: &[String], e: &Expr, row: &
                     _ => false,
                 }
             }
-        })
+        }
     }
-    go(db, ps, tables, e, row, &mut params.iter())
+}
+
+/// What values that compare equal share.
+fn key(v: &Value) -> Option<String> {
+    match v {
+        Value::Null => None,
+        Value::Int(n) => Some(n.to_string()),
+        Value::Str(s) | Value::Stream(s) => Some(s.clone()),
+    }
+}
+
+/// One table of a join: the conditions to check once it has a row, and
+/// where one makes a column of it equal to something known by then, the
+/// rows by that column's value.
+struct Level<'a> {
+    count: usize,
+    tests: Vec<Test<'a>>,
+    index: Option<(usize, BTreeMap<Option<String>, Vec<usize>>)>,
+}
+
+/// The rows of `tables` joined where `cond` holds, the last table's
+/// changing fastest.
+fn select(db: &Database, ps: &[Option<Table>], tables: &[String], cond: Option<&Expr>, params: &[Value]) -> Vec<Vec<usize>> {
+    let mut tests = Vec::new();
+    if let Some(e) = cond {
+        match Test::new(db, ps, tables, e, &mut params.iter()) {
+            Some(t) => t.split(&mut tests),
+            None => return Vec::new(),
+        }
+    }
+    let mut levels: Vec<Level> = (0..tables.len()).map(|i| Level { count: table(db, ps, tables, i).rows.len(), tests: Vec::new(), index: None }).collect();
+    for t in tests {
+        let l = t.needs().max(1) - 1;
+        levels[l].tests.push(t);
+    }
+    for (i, l) in levels.iter_mut().enumerate() {
+        // (The first table is gone through once only.)
+        l.index = (i > 0).then(|| l.tests.iter().enumerate().find_map(|(n, t)| match t {
+            Test::Cmp(Term::Col(ti, ci, t), "=", o) | Test::Cmp(o, "=", Term::Col(ti, ci, t)) if *ti == i && o.needs() <= i => {
+                let mut m: BTreeMap<Option<String>, Vec<usize>> = BTreeMap::new();
+                for (r, row) in t.rows.iter().enumerate() {
+                    m.entry(key(&row[*ci])).or_default().push(r);
+                }
+                Some((n, m))
+            }
+            _ => None,
+        })).flatten();
+    }
+    fn go(levels: &[Level], i: usize, row: &mut Vec<usize>, out: &mut Vec<Vec<usize>>) {
+        let Some(l) = levels.get(i) else {
+            out.push(row.clone());
+            return;
+        };
+        let mut one = |r: usize, row: &mut Vec<usize>| {
+            row[i] = r;
+            if l.tests.iter().all(|t| t.holds(row)) {
+                go(levels, i + 1, row, out);
+            }
+        };
+        match &l.index {
+            Some((n, m)) => {
+                let Test::Cmp(a, _, b) = &l.tests[*n] else { return };
+                let other = if a.needs() == i + 1 { b } else { a };
+                for &r in m.get(&key(other.get(row))).into_iter().flatten() {
+                    one(r, row);
+                }
+            }
+            None => (0..l.count).for_each(|r| one(r, row)),
+        }
+    }
+    let mut out = Vec::new();
+    go(&levels, 0, &mut vec![0; tables.len()], &mut out);
+    out
 }
 
 fn coerce(c: &Column, v: Value) -> Value {
@@ -654,32 +769,7 @@ impl View {
                     }
                 }
                 let ps = &self.pseudo;
-                let counts: Vec<usize> = (0..tables.len()).map(|i| table(db, ps, &tables, i).rows.len()).collect();
-                let mut row = vec![0usize; tables.len()];
-                if counts.iter().all(|&c| c > 0) {
-                    'outer: loop {
-                        let ok = match &cond {
-                            Some(e) => eval(db, ps, &tables, e, &row, params).unwrap_or(false),
-                            None => true,
-                        };
-                        if ok {
-                            self.rows.push(row.clone());
-                        }
-                        // The next combination, the last table fastest.
-                        let mut k = tables.len();
-                        loop {
-                            if k == 0 {
-                                break 'outer;
-                            }
-                            k -= 1;
-                            row[k] += 1;
-                            if row[k] < counts[k] {
-                                break;
-                            }
-                            row[k] = 0;
-                        }
-                    }
-                }
+                self.rows = select(db, ps, &tables, cond.as_ref(), params);
                 if !order.is_empty() {
                     let keys: Vec<(usize, usize)> = order.iter().filter_map(|c| resolve(db, ps, &tables, c)).collect();
                     self.rows.sort_by(|a, b| {
@@ -695,15 +785,10 @@ impl View {
                 }
                 if distinct {
                     let cols = self.cols.clone();
-                    let mut seen: Vec<Vec<Value>> = Vec::new();
+                    let mut seen: BTreeSet<Vec<Value>> = BTreeSet::new();
                     self.rows.retain(|r| {
                         let vals: Vec<Value> = cols.iter().map(|&(ti, ci)| table(db, ps, &tables, ti).rows[r[ti]][ci].clone()).collect();
-                        if seen.contains(&vals) {
-                            false
-                        } else {
-                            seen.push(vals);
-                            true
-                        }
+                        seen.insert(vals)
                     });
                 }
                 Ok(())
@@ -726,20 +811,11 @@ impl View {
                 insert(db, &tn, row)
             }
             Query::Update { table: tn, set, cond } => {
-                let t = db.tables.get(&tn).ok_or(ERROR_INVALID_TABLE)?;
+                db.tables.get(&tn).ok_or(ERROR_INVALID_TABLE)?;
                 let names = vec![tn.clone()];
                 let nset = set.iter().filter(|(_, o)| matches!(o, Operand::Param)).count();
                 let (sp, wp) = params.split_at(nset.min(params.len()));
-                let mut hits = Vec::new();
-                for r in 0..t.rows.len() {
-                    let ok = match &cond {
-                        Some(e) => eval(db, &[None], &names, e, &[r], wp).unwrap_or(false),
-                        None => true,
-                    };
-                    if ok {
-                        hits.push(r);
-                    }
-                }
+                let hits: Vec<usize> = select(db, &[None], &names, cond.as_ref(), wp).into_iter().map(|r| r[0]).collect();
                 let t = db.tables.get_mut(&tn).unwrap();
                 for r in hits {
                     let mut it = sp.iter();
@@ -759,13 +835,10 @@ impl View {
             }
             Query::Delete { table: tn, cond } => {
                 let t = db.tables.get(&tn).ok_or(ERROR_INVALID_TABLE)?;
-                let names = vec![tn.clone()];
-                let keep: Vec<bool> = (0..t.rows.len())
-                    .map(|r| match &cond {
-                        Some(e) => !eval(db, &[None], &names, e, &[r], params).unwrap_or(false),
-                        None => false,
-                    })
-                    .collect();
+                let mut keep = vec![true; t.rows.len()];
+                for r in select(db, &[None], &[tn.clone()], cond.as_ref(), params) {
+                    keep[r[0]] = false;
+                }
                 let t = db.tables.get_mut(&tn).unwrap();
                 let mut i = 0;
                 t.rows.retain(|_| {

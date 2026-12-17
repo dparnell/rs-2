@@ -691,26 +691,6 @@ pub extern "stdcall" fn MsiGetPatchFileListW(a0: u32, a1: u32, a2: u32, a3: u32)
     120
 }
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn MsiBeginTransactionA(a0: u32, a1: u32, a2: u32, a3: u32) -> u32 {
-    trace("MsiBeginTransactionA: not implemented");
-    120
-}
-#[unsafe(no_mangle)]
-pub extern "stdcall" fn MsiBeginTransactionW(a0: u32, a1: u32, a2: u32, a3: u32) -> u32 {
-    trace("MsiBeginTransactionW: not implemented");
-    120
-}
-#[unsafe(no_mangle)]
-pub extern "stdcall" fn MsiEndTransaction(a0: u32) -> u32 {
-    trace("MsiEndTransaction: not implemented");
-    120
-}
-#[unsafe(no_mangle)]
-pub extern "stdcall" fn MsiJoinTransaction(a0: u32, a1: u32, a2: u32) -> u32 {
-    trace("MsiJoinTransaction: not implemented");
-    120
-}
-#[unsafe(no_mangle)]
 pub extern "stdcall" fn MsiSetOfflineContextW(a0: u32, a1: u32) -> u32 {
     trace("MsiSetOfflineContextW: not implemented");
     120
