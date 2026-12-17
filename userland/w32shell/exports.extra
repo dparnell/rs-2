@@ -19,12 +19,15 @@ ILGetSize @152
 ILGetNext @153
 ILAppendID @154
 ILFree @155
+SHSimpleIDListFromPath @162
+SHCreateDirectory @165
 SHCreateShellFolderViewEx @174
 ILCreateFromPathA @189
 ILCreateFromPathW @190
 SHFree @195
 SHAlloc @196
 SHGetMalloc @500
+IsUserAnAdmin @680
 ; ShellLink's IShellLinkA/W methods (link.rs), made by a macro
 Rs2LkQueryA stdcall 12
 Rs2LkAddRefA stdcall 4

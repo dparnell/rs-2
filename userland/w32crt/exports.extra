@@ -41,6 +41,8 @@ _setjmp
 setjmp
 longjmp
 _ftol
+_ftol2
+_ftol2_sse
 ; In assembly (src/mbs.rs).
 _EH_prolog
 ; In assembly (src/cxxeh.rs): Visual C++'s C++ exceptions, MSVCRT's.
@@ -120,6 +122,9 @@ _snwprintf_s=va _vsnwprintf_s 4
 swprintf_s=va vswprintf_s 3
 _scprintf=va _vscprintf 1
 wprintf=va vwprintf 1
+wprintf_s=va vwprintf 1
+printf_s=va vprintf 1
+fwprintf_s=va vfwprintf 2
 fwprintf=va vfwprintf 2
 swprintf=va vswprintf 2
 _swprintf=va vswprintf 2

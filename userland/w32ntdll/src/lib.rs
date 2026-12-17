@@ -1300,7 +1300,12 @@ pub extern "stdcall" fn RtlGetVersion(info: *mut u32) -> u32 {
         let csd = info.add(5) as *mut u16;
         let n = ((size as usize).saturating_sub(20) / 2).min(128);
         for i in 0..n {
-            csd.add(i).write(0);
+            csd.add(i).write(b"Service Pack 3".get(i).map_or(0, |&c| c as u16));
+        }
+        // RTL_OSVERSIONINFOEXW: the pack, 3.0, and a workstation.
+        if size >= 284 {
+            info.add(69).write(3);
+            info.add(70).write(1 << 16);
         }
     }
     0

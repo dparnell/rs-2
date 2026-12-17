@@ -1273,3 +1273,60 @@ pub extern "stdcall" fn FlsGetValue(i: u32) -> u32 {
 pub extern "stdcall" fn FlsSetValue(i: u32, v: u32) -> i32 {
     TlsSetValue(i, v)
 }
+
+// ---- Slim reader/writer locks (Windows Vista's) ----
+//
+// The lock's one word: bit 0 an owner that writes, the rest the number of
+// readers times two. A thread that has to wait gives way, then sleeps: it
+// is for short stretches.
+
+const SRW_WRITER: u32 = 1;
+
+fn srw<'a>(p: *mut u32) -> &'a core::sync::atomic::AtomicU32 {
+    unsafe { core::sync::atomic::AtomicU32::from_ptr(p) }
+}
+
+fn srw_wait(mut take: impl FnMut() -> bool) {
+    let mut n = 0u32;
+    while !take() {
+        n += 1;
+        unsafe { os2::DosSleep((n > 50) as u32) };
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn InitializeSRWLock(p: *mut u32) {
+    srw(p).store(0, core::sync::atomic::Ordering::Release);
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn TryAcquireSRWLockExclusive(p: *mut u32) -> i32 {
+    use core::sync::atomic::Ordering::{Acquire, Relaxed};
+    srw(p).compare_exchange(0, SRW_WRITER, Acquire, Relaxed).is_ok() as i32
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn TryAcquireSRWLockShared(p: *mut u32) -> i32 {
+    use core::sync::atomic::Ordering::{Acquire, Relaxed};
+    srw(p).try_update(Acquire, Relaxed, |v| (v & SRW_WRITER == 0).then(|| v + 2)).is_ok() as i32
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn AcquireSRWLockExclusive(p: *mut u32) {
+    srw_wait(|| TryAcquireSRWLockExclusive(p) != 0);
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn AcquireSRWLockShared(p: *mut u32) {
+    srw_wait(|| TryAcquireSRWLockShared(p) != 0);
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn ReleaseSRWLockExclusive(p: *mut u32) {
+    srw(p).fetch_and(!SRW_WRITER, core::sync::atomic::Ordering::Release);
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn ReleaseSRWLockShared(p: *mut u32) {
+    srw(p).fetch_sub(2, core::sync::atomic::Ordering::Release);
+}

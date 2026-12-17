@@ -16,7 +16,7 @@ pub extern "stdcall" fn SetLastError(e: u32) {
     set_error(e);
 }
 
-/// The Windows rs2 reports: Windows XP (5.1, build 2600), unless the
+/// The Windows rs2 reports: Windows XP (5.1, build 2600, Service Pack 3), unless the
 /// environment's `__COMPAT_LAYER` (Windows' own compatibility modes,
 /// which child processes inherit) names an older one: WIN95, WIN98,
 /// NT4SP5, WIN2000 or WINXPSP2. IE 5's setup, for one, offers nothing
@@ -28,21 +28,20 @@ pub struct WinVer {
     /// VER_PLATFORM_WIN32_WINDOWS (1) or VER_PLATFORM_WIN32_NT (2).
     pub platform: u32,
     pub csd: &'static str,
-    /// The service pack GetVersionEx reports, and the one
-    /// VerifyVersionInfo compares with (XP's SP3 with no layer).
+    /// The service pack (.NET 4's setup takes GetVersionEx and
+    /// VerifyVersionInfo saying different ones for a compatibility mode).
     pub sp: (u32, u32),
-    pub verify_sp: (u32, u32),
 }
 
 const LAYERS: &[(&str, WinVer)] = &[
-    ("WIN95", WinVer { major: 4, minor: 0, build: 950, platform: 1, csd: "", sp: (0, 0), verify_sp: (0, 0) }),
-    ("WIN98", WinVer { major: 4, minor: 10, build: 1998, platform: 1, csd: "", sp: (0, 0), verify_sp: (0, 0) }),
-    ("NT4SP5", WinVer { major: 4, minor: 0, build: 1381, platform: 2, csd: "Service Pack 5", sp: (5, 0), verify_sp: (5, 0) }),
-    ("WIN2000", WinVer { major: 5, minor: 0, build: 2195, platform: 2, csd: "Service Pack 3", sp: (3, 0), verify_sp: (3, 0) }),
-    ("WINXPSP2", WinVer { major: 5, minor: 1, build: 2600, platform: 2, csd: "Service Pack 2", sp: (2, 0), verify_sp: (2, 0) }),
+    ("WIN95", WinVer { major: 4, minor: 0, build: 950, platform: 1, csd: "", sp: (0, 0) }),
+    ("WIN98", WinVer { major: 4, minor: 10, build: 1998, platform: 1, csd: "", sp: (0, 0) }),
+    ("NT4SP5", WinVer { major: 4, minor: 0, build: 1381, platform: 2, csd: "Service Pack 5", sp: (5, 0) }),
+    ("WIN2000", WinVer { major: 5, minor: 0, build: 2195, platform: 2, csd: "Service Pack 3", sp: (3, 0) }),
+    ("WINXPSP2", WinVer { major: 5, minor: 1, build: 2600, platform: 2, csd: "Service Pack 2", sp: (2, 0) }),
 ];
 
-const XP: WinVer = WinVer { major: 5, minor: 1, build: 2600, platform: 2, csd: "", sp: (0, 0), verify_sp: (3, 0) };
+const XP: WinVer = WinVer { major: 5, minor: 1, build: 2600, platform: 2, csd: "Service Pack 3", sp: (3, 0) };
 
 /// The layer chosen (LAYERS' index + 1; 0 none), read once.
 static LAYER: AtomicU32 = AtomicU32::new(u32::MAX);

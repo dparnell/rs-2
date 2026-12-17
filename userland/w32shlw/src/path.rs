@@ -24,7 +24,7 @@ fn is_unc<T: Ch>(p: &[T]) -> bool {
 
 /// The length of the root: `X:\` 3, `X:` 2, `\` 1, `\\server\share\` up
 /// to the share's end (and its separator); 0 for a relative path.
-fn root_len<T: Ch>(p: &[T]) -> usize {
+pub fn root_len<T: Ch>(p: &[T]) -> usize {
     if is_unc(p) {
         let mut i = 2;
         let mut parts = 0;

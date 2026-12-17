@@ -649,3 +649,113 @@ pub unsafe extern "stdcall" fn SHGetSettings(state: *mut u32, _mask: u32) {
         unsafe { state.write(0) };
     }
 }
+
+// ---- Directories and names (Visual Studio's setup) ----
+
+const ERROR_FILE_NOT_FOUND: u32 = 2;
+const ERROR_PATH_NOT_FOUND: u32 = 3;
+const ERROR_ALREADY_EXISTS: u32 = 183;
+
+/// SHCreateDirectoryEx: the directory and those above it; Win32's error.
+fn create_directory(path: &[u8]) -> u32 {
+    if path.len() < 3 || path[1] != b':' && !path.starts_with(b"\\\\") {
+        return 161; // ERROR_BAD_PATHNAME
+    }
+    if exists(path) {
+        return ERROR_ALREADY_EXISTS;
+    }
+    make_dirs(path);
+    if exists(path) { 0 } else { ERROR_PATH_NOT_FOUND }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn SHCreateDirectoryExA(_hwnd: u32, path: *const u8, _sa: u32) -> i32 {
+    if path.is_null() {
+        return ERROR_FILE_NOT_FOUND as i32;
+    }
+    create_directory(unsafe { core::ffi::CStr::from_ptr(path as *const _) }.to_bytes()) as i32
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn SHCreateDirectoryExW(_hwnd: u32, path: *const u16, _sa: u32) -> i32 {
+    if path.is_null() {
+        return ERROR_FILE_NOT_FOUND as i32;
+    }
+    create_directory(&narrow(&wstr(path))) as i32
+}
+
+/// Ordinal 165.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn SHCreateDirectory(hwnd: u32, path: *const u16) -> i32 {
+    unsafe { SHCreateDirectoryExW(hwnd, path, 0) }
+}
+
+/// Ordinal 680 (and by name).
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn IsUserAnAdmin() -> i32 {
+    1
+}
+
+fn folder_and_sub(csidl: u32, sub: &[u8]) -> Result<Vec<u8>, u32> {
+    let p = special_for(csidl, false).ok_or(E_FILE_NOT_FOUND)?;
+    let p = if sub.is_empty() { p } else { join(&p, sub) };
+    if csidl & 0x8000 != 0 && !exists(&p) {
+        make_dirs(&p);
+    }
+    if csidl & 0x4000 == 0 && !exists(&p) { Err(0x8007_0003) } else { Ok(p) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn SHGetFolderPathAndSubDirA(_h: u32, csidl: u32, _token: u32, _flags: u32, sub: *const u8, buf: *mut u8) -> u32 {
+    let sub = if sub.is_null() { &[][..] } else { unsafe { core::ffi::CStr::from_ptr(sub as *const _) }.to_bytes() };
+    match folder_and_sub(csidl, sub) {
+        Ok(p) => {
+            put_a(&p, buf, 260);
+            S_OK
+        }
+        Err(e) => e,
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn SHGetFolderPathAndSubDirW(_h: u32, csidl: u32, _token: u32, _flags: u32, sub: *const u16, buf: *mut u16) -> u32 {
+    let sub = if sub.is_null() { Vec::new() } else { narrow(&wstr(sub)) };
+    match folder_and_sub(csidl, &sub) {
+        Ok(p) => {
+            put_w(&p, buf, 260);
+            S_OK
+        }
+        Err(e) => e,
+    }
+}
+
+/// SHParseDisplayName(name, bind context, ppidl, attributes wanted, out).
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn SHParseDisplayName(name: *const u16, bc: u32, out: *mut *mut u8, want: u32, got: *mut u32) -> u32 {
+    let mut desk = 0u32;
+    unsafe { crate::folder::SHGetDesktopFolder(&mut desk) };
+    let mut a = want;
+    let r = unsafe { crate::folder::Rs2SfParseDisplayName(desk, 0, bc, name, core::ptr::null_mut(), out, &mut a) };
+    if !got.is_null() {
+        unsafe { *got = if r == S_OK { a } else { 0 } };
+    }
+    r
+}
+
+/// SHBindToParent(pidl, riid, out, last): the folder the item is in, and
+/// the item within it.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn SHBindToParent(p: *const u8, riid: u32, out: *mut u32, last: *mut *const u8) -> u32 {
+    if p.is_null() || out.is_null() {
+        return E_INVALIDARG;
+    }
+    let mut items = unsafe { decode(p) };
+    items.pop();
+    if !last.is_null() {
+        unsafe { *last = ILFindLastID(p) };
+    }
+    let f = crate::folder::new_folder(items);
+    let r = unsafe { crate::folder::Rs2SfQuery(f, riid, out) };
+    crate::folder::Rs2SfRelease(f);
+    r
+}

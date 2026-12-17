@@ -373,3 +373,21 @@ pub unsafe extern "stdcall" fn TransmitFile(s: u32, file: u32, bytes: u32, _per_
     }
     1
 }
+
+/// AcceptEx: overlapped accepts are not done; the caller uses accept.
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn AcceptEx(_listen: u32, _s: u32, _buf: u32, _n: u32, _local: u32, _remote: u32, _got: u32, _ov: u32) -> i32 {
+    crate::set_error(10045); // WSAEOPNOTSUPP
+    0
+}
+
+/// GetAcceptExSockaddrs, of an AcceptEx that never was: none.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn GetAcceptExSockaddrs(_buf: u32, _n: u32, _local: u32, _remote: u32, l: *mut u32, ln: *mut i32, r: *mut u32, rn: *mut i32) {
+    unsafe {
+        *l = 0;
+        *ln = 0;
+        *r = 0;
+        *rn = 0;
+    }
+}

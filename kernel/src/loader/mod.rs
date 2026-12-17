@@ -1100,6 +1100,19 @@ pub const WIN32_MODULES: &[(&str, &str)] = &[
     ("CLUSAPI", STUB_DLL),
     ("WTSAPI32", STUB_DLL),
     ("OLEACC", STUB_DLL),
+    ("WINDOWSCODECS", STUB_DLL),
+    ("POWRPROF", STUB_DLL),
+    ("WLDAP32", STUB_DLL),
+    ("CRYPTUI", STUB_DLL),
+    ("CREDUI", STUB_DLL),
+    ("NTDSAPI", STUB_DLL),
+    ("ACTIVEDS", STUB_DLL),
+    ("NEWDEV", STUB_DLL),
+    ("PDH", STUB_DLL),
+    ("RESUTILS", STUB_DLL),
+    ("HTTPAPI", STUB_DLL),
+    ("LOADPERF", STUB_DLL),
+    ("AVIFIL32", STUB_DLL),
     ("NDDEAPI", STUB_DLL),
     ("IMAGEHLP", STUB_DLL),
     ("MSACM32", STUB_DLL),
@@ -1112,7 +1125,6 @@ pub const WIN32_MODULES: &[(&str, &str)] = &[
     ("SECUR32", STUB_DLL),
     ("DBGHELP", STUB_DLL),
     ("MSVFW32", STUB_DLL),
-    ("AVIFIL32", STUB_DLL),
     ("MAPI32", STUB_DLL),
     ("DDRAW", STUB_DLL),
     ("DSOUND", STUB_DLL),
@@ -1123,14 +1135,21 @@ pub const WIN32_MODULES: &[(&str, &str)] = &[
 /// function of the system DLLs, which pops its arguments and fails.
 pub const STUB_DLL: &str = "W32STUB";
 
-/// Whether `name` is a Windows system DLL (one rs2's Win32 layer stands
-/// in for), whose missing functions are W32STUB's stubs.
-/// System DLLs that programs install (MAPI32.DLL comes with a mail
-/// client): the installed DLL is loaded when there is one, else W32STUB.
-pub fn prefer_installed(name: &str) -> bool {
-    module_name(name) == "MAPI32"
+/// System DLLs that programs install: the installed DLL is loaded when
+/// there is one, else rs2's module named here. MAPI32.DLL comes with a
+/// mail client; MSVCR100.DLL with Visual C++ 2010's programs, whose
+/// MSVCP100 and MFC100 use its Concurrency runtime and share their heap
+/// and files with it (W32CRT has only its C part).
+pub fn prefer_installed(name: &str) -> Option<&'static str> {
+    match module_name(name).as_str() {
+        "MAPI32" => Some(STUB_DLL),
+        "MSVCR100" => Some("W32CRT"),
+        _ => None,
+    }
 }
 
+/// Whether `name` is a Windows system DLL (one rs2's Win32 layer stands
+/// in for), whose missing functions are W32STUB's stubs.
 pub fn win32_system(name: &str) -> bool {
     let m = module_name(name);
     m.starts_with("API-MS-WIN-CRT-") || WIN32_MODULES.iter().any(|(n, _)| *n == m)

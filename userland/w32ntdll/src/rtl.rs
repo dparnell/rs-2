@@ -325,3 +325,52 @@ pub extern "C" fn DbgPrintEx(_component: u32, _level: u32, format: *const u8) ->
 pub extern "stdcall" fn DbgPrompt(_prompt: *const u8, _response: *mut u8, _n: u32) -> u32 {
     0
 }
+
+// ---- The heap (KERNEL32's) ----
+
+unsafe extern "stdcall" {
+    #[link_name = "W32KERN.HeapAlloc"]
+    fn HeapAlloc(heap: u32, flags: u32, n: u32) -> u32;
+    #[link_name = "W32KERN.HeapReAlloc"]
+    fn HeapReAlloc(heap: u32, flags: u32, p: u32, n: u32) -> u32;
+    #[link_name = "W32KERN.HeapFree"]
+    fn HeapFree(heap: u32, flags: u32, p: u32) -> i32;
+    #[link_name = "W32KERN.HeapSize"]
+    fn HeapSize(heap: u32, flags: u32, p: u32) -> u32;
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn RtlAllocateHeap(heap: u32, flags: u32, n: u32) -> u32 {
+    unsafe { HeapAlloc(heap, flags, n) }
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn RtlReAllocateHeap(heap: u32, flags: u32, p: u32, n: u32) -> u32 {
+    unsafe { HeapReAlloc(heap, flags, p, n) }
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn RtlFreeHeap(heap: u32, flags: u32, p: u32) -> i32 {
+    unsafe { HeapFree(heap, flags, p) }
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn RtlSizeHeap(heap: u32, flags: u32, p: u32) -> u32 {
+    unsafe { HeapSize(heap, flags, p) }
+}
+
+// ---- Calls for the system's shutdown (setup engines): not done here ----
+
+const STATUS_ACCESS_DENIED: u32 = 0xC000_0022;
+
+/// Programs do not shut rs2 down so.
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn NtShutdownSystem(_action: u32) -> u32 {
+    STATUS_ACCESS_DENIED
+}
+
+/// The one user has every privilege.
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn NtAdjustPrivilegesToken(_token: u32, _all: u32, _new: u32, _n: u32, _old: u32, _need: u32) -> u32 {
+    0
+}

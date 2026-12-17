@@ -40,8 +40,9 @@ fn load_name(path: &str, dll: &str) -> String {
     let mut mapped = super::win32_import(dll);
     // A system DLL that a program installs, when it is there (MAPI32:
     // Outlook's NEWPROF.EXE imports Office's MAPI32.DLL by ordinal), else
-    // W32STUB.
-    let installed = super::prefer_installed(dll);
+    // rs2's.
+    let fallback = super::prefer_installed(dll);
+    let installed = fallback.is_some();
     if installed {
         mapped = super::module_name(dll);
     }
@@ -56,7 +57,8 @@ fn load_name(path: &str, dll: &str) -> String {
     // SYSTEM32\MAPI32.DLL) is not found by name, and the LIBPATH's "."
     // gave NEWPROF Office 97's from the Windows directory. A load by path
     // shares the module of the same file.
-    if !installed {
+    // (A C runtime must be the process's one, though.)
+    if !installed || mapped.starts_with("MSVC") {
         // The process's own one, wherever it came from.
         if let Some(m) = super::find_in_process(&mapped) {
             return if m.specific { m.path.clone() } else { mapped };
@@ -94,10 +96,7 @@ fn load_name(path: &str, dll: &str) -> String {
             }
         }
     }
-    if installed {
-        return String::from(super::STUB_DLL);
-    }
-    mapped
+    fallback.map_or(mapped, String::from)
 }
 
 pub fn load(
@@ -475,6 +474,14 @@ fn oleaut32_name(dll: &str, o: u32) -> Option<&'static str> {
         201 => "SetErrorInfo",
         202 => "CreateErrorInfo",
         411 => "SafeArrayCreateVector",
+        417 => "OleCreatePropertyFrame",
+        418 => "OleLoadPicture",
+        419 => "OleCreatePictureIndirect",
+        420 => "OleCreateFontIndirect",
+        421 => "OleTranslateColor",
+        422 => "OleLoadPictureFile",
+        423 => "OleSavePictureFile",
+        424 => "OleLoadPicturePath",
         _ => return None,
     })
 }

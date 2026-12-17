@@ -375,7 +375,7 @@ fn compare(have: u32, want: u32, cond: u64) -> bool {
 fn verify(major: u32, minor: u32, build: u32, platform: u32, spmaj: u32, spmin: u32, suite: u32, product: u32, ty: u32, mask: u64) -> i32 {
     let cond = |bit: u32| (mask >> (bit * 3)) & 7;
     let v = crate::misc::winver();
-    let have = [v.major, v.minor, v.verify_sp.0, v.verify_sp.1];
+    let have = [v.major, v.minor, v.sp.0, v.sp.1];
     let want = [major, minor, spmaj, spmin];
     let bits = [1u32, 0, 5, 4]; // MAJOR (2), MINOR (1), SPMAJOR (0x20), SPMINOR (0x10)
     let mut ok = true;
@@ -717,5 +717,124 @@ pub extern "stdcall" fn FindVolumeClose(h: u32) -> i32 {
         return fail(err::INVALID_HANDLE, FALSE);
     }
     drop(unsafe { alloc::boxed::Box::from_raw(h as *mut u32) });
+    TRUE
+}
+
+// ---- Odds and ends Visual Studio 2010 and .NET ask for ----
+
+/// EnumUILanguages(callback, flags, parameter): the one there is, as a
+/// number ("0409") or its name ("en-US", MUI_LANGUAGE_NAME 8).
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn EnumUILanguagesW(f: usize, flags: u32, param: u32) -> i32 {
+    if f == 0 {
+        return fail(err::INVALID_PARAMETER, FALSE);
+    }
+    let f: unsafe extern "stdcall" fn(*const u16, u32) -> i32 = unsafe { core::mem::transmute(f) };
+    let mut s = to_wide(if flags & 8 != 0 { b"en-US" } else { b"0409" });
+    s.push(0);
+    unsafe { f(s.as_ptr(), param) };
+    TRUE
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn EnumUILanguagesA(f: usize, flags: u32, param: u32) -> i32 {
+    if f == 0 {
+        return fail(err::INVALID_PARAMETER, FALSE);
+    }
+    let f: unsafe extern "stdcall" fn(*const u8, u32) -> i32 = unsafe { core::mem::transmute(f) };
+    unsafe { f(if flags & 8 != 0 { b"en-US\0".as_ptr() } else { b"0409\0".as_ptr() }, param) };
+    TRUE
+}
+
+/// SetThreadUILanguage: the one there is stays.
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn SetThreadUILanguage(_lang: u32) -> u16 {
+    GetUserDefaultUILanguage()
+}
+
+/// Every process is in the one session, 0.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn ProcessIdToSessionId(_pid: u32, session: *mut u32) -> i32 {
+    if session.is_null() {
+        return fail(err::INVALID_PARAMETER, FALSE);
+    }
+    unsafe { *session = 0 };
+    TRUE
+}
+
+/// VirtualAllocEx in the process itself (memory of another is not given).
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn VirtualAllocEx(h: u32, addr: u32, size: u32, ty: u32, prot: u32) -> u32 {
+    match crate::debug::process_of(h) {
+        Some(0) => crate::mem::VirtualAlloc(addr, size, ty, prot),
+        Some(_) => fail(5, 0),
+        None => fail(err::INVALID_HANDLE, 0),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn VirtualFreeEx(h: u32, addr: u32, size: u32, ty: u32) -> i32 {
+    match crate::debug::process_of(h) {
+        Some(0) => crate::mem::VirtualFree(addr, size, ty),
+        Some(_) => fail(5, FALSE),
+        None => fail(err::INVALID_HANDLE, FALSE),
+    }
+}
+
+/// ReplaceFile(replaced, replacement, backup or NULL, flags...): the
+/// replacement takes the other's name, which is kept as the backup.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn ReplaceFileA(to: *const u8, from: *const u8, backup: *const u8, _flags: u32, _a: u32, _b: u32) -> i32 {
+    if to.is_null() || from.is_null() {
+        return fail(err::INVALID_PARAMETER, FALSE);
+    }
+    const REPLACE: u32 = 1;
+    unsafe {
+        if crate::file::GetFileAttributesA(from) == u32::MAX || crate::file::GetFileAttributesA(to) == u32::MAX {
+            return fail(err::FILE_NOT_FOUND, FALSE);
+        }
+        if !backup.is_null() && crate::file::MoveFileExA(to, backup, REPLACE) == 0 {
+            return FALSE;
+        }
+        crate::file::MoveFileExA(from, to, REPLACE)
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn ReplaceFileW(to: *const u16, from: *const u16, backup: *const u16, flags: u32, a: u32, b: u32) -> i32 {
+    let n = |p: *const u16| (!p.is_null()).then(|| crate::z(&from_wide(unsafe { crate::wstr(p) })));
+    let (to, from, backup) = (n(to), n(from), n(backup));
+    let p = |v: &Option<Vec<u8>>| v.as_ref().map_or(core::ptr::null(), |v| v.as_ptr());
+    unsafe { ReplaceFileA(p(&to), p(&from), p(&backup), flags, a, b) }
+}
+
+/// GetSystemTimeAdjustment: the clock is not adjusted by a program; its
+/// step is 31.25 ms (32 ticks a second, in 100 ns).
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn GetSystemTimeAdjustment(adjust: *mut u32, step: *mut u32, off: *mut i32) -> i32 {
+    unsafe {
+        *adjust = 312_500;
+        *step = 312_500;
+        *off = TRUE;
+    }
+    TRUE
+}
+
+/// SetProcessDEPPolicy: rs2's data pages stay as they are.
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn SetProcessDEPPolicy(_flags: u32) -> i32 {
+    TRUE
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn GetVolumePathNamesForVolumeNameW(_volume: *const u16, buf: *mut u16, n: u32, need: *mut u32) -> i32 {
+    unsafe {
+        if !need.is_null() {
+            *need = 1;
+        }
+        if !buf.is_null() && n > 0 {
+            *buf = 0;
+        }
+    }
     TRUE
 }

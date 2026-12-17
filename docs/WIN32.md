@@ -134,7 +134,7 @@ NumberOfProcessors (0x64) and the version (0xA4: 5.1, build 2600,
 VER_PLATFORM_WIN32_NT).
 
 **Compatibility layers.** GetVersion, GetVersionEx and
-VerifyVersionInfo report Windows XP (5.1.2600) unless the environment's
+VerifyVersionInfo report Windows XP (5.1.2600, Service Pack 3) unless the environment's
 `__COMPAT_LAYER`, Windows' own variable for its compatibility modes,
 names another: `WIN95` (4.0.950, VER_PLATFORM_WIN32_WINDOWS), `WIN98`
 (4.10.1998), `NT4SP5` (4.0.1381, Service Pack 5), `WIN2000` (5.0.2195,

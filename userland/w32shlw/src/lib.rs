@@ -14,6 +14,7 @@
 extern crate alloc;
 extern crate os2;
 
+mod more;
 mod path;
 mod reg;
 mod string;

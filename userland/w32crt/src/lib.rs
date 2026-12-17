@@ -50,6 +50,7 @@ mod thunks;
 mod time;
 mod vc10;
 mod vc8;
+mod vc9;
 
 #[unsafe(no_mangle)]
 #[unsafe(link_section = ".text.start")]

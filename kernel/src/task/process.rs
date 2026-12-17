@@ -338,8 +338,9 @@ pub fn exec(p: ExecParams<'_>) -> Result<Arc<Process>, u32> {
         let cpus = crate::smp::online_count();
         write_u32s(&mut space, w32 + peb::IMAGE_BASE, &[base]);
         write_u32s(&mut space, w32 + peb::NUMBER_OF_PROCESSORS, &[cpus]);
-        // Windows XP (5.1, build 2600, VER_PLATFORM_WIN32_NT).
-        write_u32s(&mut space, w32 + peb::OS_MAJOR, &[5, 1, 2600, 2]);
+        // Windows XP (5.1, build 2600 and, in the high word, Service
+        // Pack 3, VER_PLATFORM_WIN32_NT).
+        write_u32s(&mut space, w32 + peb::OS_MAJOR, &[5, 1, 0x300 << 16 | 2600, 2]);
         // BeingDebugged (a byte at 2): a program started under a debugger.
         write_u32s(&mut space, w32, &[(p.traced as u32) << 16]);
         if let Some((reserve, commit)) = exe.image.as_deref().and_then(loader::peload::stack_sizes) {

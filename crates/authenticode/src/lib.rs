@@ -21,6 +21,11 @@ use der::{Der, read};
 /// end at (both are in many programs of Microsoft's).
 pub const ROOTS: [&[u8]; 2] = [include_bytes!("../roots/microsoft-root-authority.cer"), include_bytes!("../roots/microsoft-root-certificate-authority.cer")];
 
+/// Who is believed about the time of a signature besides those, and only
+/// about that: VeriSign's time stamping service up to 2008 (its own root,
+/// Thawte's, is in no signature).
+const TIME_ROOTS: [&[u8]; 1] = [include_bytes!("../roots/verisign-time-stamping-services-ca.cer")];
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Hash {
     Md5,
@@ -247,7 +252,9 @@ pub fn key_blob(rsa: &[u8]) -> Option<Vec<u8>> {
 fn check(cert: &Cert, hash: Hash, digest: &[u8], signature: &[u8]) -> bool {
     let Some(k) = cert.key() else { return false };
     let s: Vec<u8> = signature.iter().rev().copied().collect();
-    k.verify(hash.prefix(), digest, &s)
+    // (VeriSign's time stamps of the time sign the bare MD5 hash, without
+    // naming it.)
+    k.verify(hash.prefix(), digest, &s) || hash == Hash::Md5 && k.verify(&[], digest, &s)
 }
 
 /// One signer of signed data.
@@ -450,9 +457,10 @@ pub fn trusted(s: &Signed, roots: &[Cert], now: u64) -> Result<Verified, Trust> 
     }
     let cert = signer.cert(&s.certs).ok_or(Trust::BadSignature)?;
     let mut time = None;
+    let clocks: Vec<Cert> = roots.iter().cloned().chain(TIME_ROOTS.iter().filter_map(|r| Cert::parse(r))).collect();
     if let Some((by, t)) = signer.time_stamp(&s.certs)
         && let Some(c) = by.cert(&s.certs)
-        && chain(c, &s.certs, roots, t, Some(TIME_STAMPING)).1 == Trust::Ok
+        && chain(c, &s.certs, &clocks, t, Some(TIME_STAMPING)).1 == Trust::Ok
     {
         time = Some(t);
     }
