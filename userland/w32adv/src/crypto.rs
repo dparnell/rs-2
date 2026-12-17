@@ -421,7 +421,7 @@ pub unsafe extern "stdcall" fn SystemFunction036(buf: *mut u8, len: u32) -> u8 {
 /// fixed ones where another process is to read it (`flags` 1 and 2).
 /// .NET's SecureString keeps its text so.
 unsafe fn hide_memory(p: *mut u8, n: u32, flags: u32) -> u32 {
-    static KEY: crate::Global<Option<[u8; 64]>> = crate::Global::new(None);
+    static KEY: crate::svc::Global<Option<[u8; 64]>> = crate::svc::Global::new(None);
     if p.is_null() || n % 8 != 0 || flags > 2 {
         return 0xc000_000d; // STATUS_INVALID_PARAMETER
     }

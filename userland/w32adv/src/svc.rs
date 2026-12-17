@@ -187,7 +187,7 @@ unsafe fn multi(p: *const u16) -> Vec<u16> {
 // ---- Handles ----
 
 /// Process-wide data behind a spin lock.
-struct Global<T> {
+pub struct Global<T> {
     busy: AtomicBool,
     v: core::cell::UnsafeCell<T>,
 }
@@ -195,11 +195,11 @@ struct Global<T> {
 unsafe impl<T> Sync for Global<T> {}
 
 impl<T> Global<T> {
-    const fn new(v: T) -> Self {
+    pub const fn new(v: T) -> Self {
         Global { busy: AtomicBool::new(false), v: core::cell::UnsafeCell::new(v) }
     }
 
-    fn with<R>(&self, f: impl FnOnce(&mut T) -> R) -> R {
+    pub fn with<R>(&self, f: impl FnOnce(&mut T) -> R) -> R {
         while self.busy.compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed).is_err() {
             unsafe { Sleep(0) };
         }

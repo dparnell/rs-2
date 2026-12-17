@@ -95,9 +95,11 @@ fn table() -> Option<(*mut Entry, u32)> {
 /// Run `f` on the table under its mutex.
 pub fn locked<R>(f: impl FnOnce(&mut [Entry]) -> R) -> Option<R> {
     let (t, m) = table()?;
+    crate::busy(1);
     unsafe { os2::DosRequestMutexSem(m, 0xffff_ffff) };
     let r = f(unsafe { core::slice::from_raw_parts_mut(t, SLOTS) });
     unsafe { os2::DosReleaseMutexSem(m) };
+    crate::busy(-1);
     Some(r)
 }
 

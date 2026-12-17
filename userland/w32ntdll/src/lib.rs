@@ -39,6 +39,7 @@ mod thunks;
 #[unsafe(no_mangle)]
 #[unsafe(link_section = ".text.start")]
 pub extern "C" fn _start(_hmod: u32, _flag: u32) -> u32 {
+    os2::heap::HOOK.store(busy as fn(i32) as usize, Ordering::Relaxed);
     1
 }
 
@@ -238,9 +239,43 @@ unsafe fn log_raise(code: u32, eip: u32, info: &[u32; 15], n: u32, ebp: u32) {
                 }
             }
         }
+        if code == 0xe043_4352 && ok(ebp) {
+            log_clr(&mut b, ebp);
+        }
         b.push(0);
         Rs2DebugTrace(b.as_ptr());
         EXC_VERBOSE = match ON { 3 => 1, 4 => 3, _ => 0 };
+    }
+}
+
+/// A .NET 4 exception's HRESULT and message, and those of the exceptions
+/// in it: the object is on the stack of the code that raises it, and has
+/// 0xE0434352 in itself (System.Exception's _xcode, its last field, 8 after
+/// _HResult; _message is at 0x10, _innerException at 0x18).
+unsafe fn log_clr(b: &mut alloc::vec::Vec<u8>, from: u32) {
+    let rd = |p: u32| if p & 3 == 0 && unsafe { readable(p) } { unsafe { (p as *const u32).read() } } else { 0 };
+    let xcode = |v: u32| (0x30..0x60).step_by(4).find(|&o| rd(v + o) == 0xe043_4352);
+    let mut obj = 0;
+    for i in 0..0x800 {
+        let v = rd(from + i * 4);
+        if v > 0x1_0000 && v & 3 == 0 && v < 0xc000_0000 && (v < from || v > from + 0x1_0000) && rd(v) > 0x1_0000 && xcode(v).is_some() {
+            obj = v;
+            break;
+        }
+    }
+    for _ in 0..4 {
+        if obj == 0 {
+            break;
+        }
+        b.extend_from_slice(alloc::format!(" [{:08X} ", xcode(obj).map_or(0, |o| rd(obj + o - 8))).as_bytes());
+        // A String: its method table, length, characters.
+        let msg = rd(obj + 0x10);
+        for i in 0..rd(msg + 4).min(400) {
+            let c = (rd((msg + 8 + i * 2) & !3) >> ((msg + 8 + i * 2) & 2) * 8) as u16;
+            b.push(if (0x20..0x7f).contains(&c) { c as u8 } else { b'.' });
+        }
+        b.push(b']');
+        obj = rd(obj + 0x18);
     }
 }
 
@@ -404,6 +439,12 @@ pub fn teb() -> *mut u8 {
     let t: u32;
     unsafe { core::arch::asm!("mov {}, fs:[0x18]", out(reg) t, options(nostack, readonly, preserves_flags)) };
     t as *mut u8
+}
+
+/// As W32KERN's: the locks the thread is in, which it is not suspended in.
+fn busy(n: i32) {
+    const TEB_BUSY: usize = 0x1e4;
+    unsafe { set_teb_u32(TEB_BUSY, teb_u32(TEB_BUSY).wrapping_add(n as u32)) };
 }
 
 unsafe fn teb_u32(off: usize) -> u32 {
@@ -614,6 +655,7 @@ impl Lock {
     }
 
     pub fn lock(&self) -> LockGuard<'_> {
+        busy(1);
         while self.0.compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed).is_err() {
             unsafe { os2::DosSleep(0) };
         }
@@ -626,6 +668,7 @@ pub struct LockGuard<'a>(&'a Lock);
 impl Drop for LockGuard<'_> {
     fn drop(&mut self) {
         (self.0).0.store(false, Ordering::Release);
+        busy(-1);
     }
 }
 
@@ -1180,12 +1223,14 @@ impl Vectored {
     }
 
     fn with<R>(&self, f: impl FnOnce(&mut Vec<(u32, u32)>) -> R) -> R {
+        busy(1);
         while self.lock.swap(true, Ordering::Acquire) {
             unsafe { os2::DosSleep(0) };
         }
         let r = f(unsafe { &mut *self.list.get() });
         self.count.store(unsafe { (*self.list.get()).len() } as u32, Ordering::Release);
         self.lock.store(false, Ordering::Release);
+        busy(-1);
         r
     }
 

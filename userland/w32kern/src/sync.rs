@@ -1183,7 +1183,23 @@ pub extern "stdcall" fn SuspendThread(h: u32) -> u32 {
         return prev;
     }
     let Some((t, _)) = thread_tid(h) else { return fail(err::INVALID_HANDLE, 0xffff_ffff) };
-    suspend_count(t, 0)
+    if t == tid() {
+        return suspend_count(t, 0);
+    }
+    // Not in one of this DLL's locks, which the caller may need before it
+    // resumes the thread (.NET's garbage collector stops threads anywhere;
+    // Windows has those locks in its kernel).
+    let held = (teb_get(crate::TEB_PEB) + t * 0x1000 + crate::TEB_BUSY as u32) as *const u32;
+    let mut tries = 0;
+    loop {
+        let prev = suspend_count(t, 0);
+        if prev != 0 || tries > 2000 || unsafe { held.read_volatile() } == 0 {
+            return prev;
+        }
+        suspend_count(t, 1);
+        unsafe { os2::DosSleep((tries > 20) as u32) };
+        tries += 1;
+    }
 }
 
 #[unsafe(no_mangle)]

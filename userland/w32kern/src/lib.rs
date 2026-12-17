@@ -74,6 +74,7 @@ mod pe;
 #[unsafe(link_section = ".text.start")]
 pub extern "C" fn _start(_hmod: u32, flag: u32) -> u32 {
     if flag == 0 {
+        os2::heap::HOOK.store(busy as fn(i32) as usize, Ordering::Relaxed);
         process::init();
         handles::init();
         console::init();
@@ -119,6 +120,17 @@ pub const TEB_TID: usize = 0x24;
 pub const TEB_PID: usize = 0x20;
 pub const TEB_PEB: usize = 0x30;
 pub const TEB_TLS_SLOTS: usize = 0xe10;
+
+/// rs2's own (in GdiTebBatch, which nothing here has): how many of
+/// W32KERN's and W32NTDLL's locks the thread holds or waits for.
+pub const TEB_BUSY: usize = 0x1e4;
+
+/// Count a lock entered (1) or left (-1): SuspendThread lets a thread get
+/// out of them all first.
+#[inline]
+pub fn busy(n: i32) {
+    teb_set(TEB_BUSY, teb_get(TEB_BUSY).wrapping_add(n as u32));
+}
 
 #[inline]
 pub fn teb() -> *mut u8 {
@@ -299,6 +311,7 @@ impl Lock {
 
     pub fn lock(&self) -> LockGuard<'_> {
         let mut spins = 0;
+        busy(1);
         while self.0.compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed).is_err() {
             spins += 1;
             if spins > 64 {
@@ -315,6 +328,7 @@ pub struct LockGuard<'a>(&'a Lock);
 impl Drop for LockGuard<'_> {
     fn drop(&mut self) {
         (self.0).0.store(false, Ordering::Release);
+        busy(-1);
     }
 }
 

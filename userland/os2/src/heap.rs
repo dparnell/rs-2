@@ -33,7 +33,21 @@ struct Heap {
 static LOCK: AtomicBool = AtomicBool::new(false);
 static mut HEAP: Heap = Heap { head: null_mut(), bins: [null_mut(); BINS] };
 
+/// `fn(i32)`, if set: called with 1 before the heap is locked and -1
+/// after it is unlocked. W32KERN's thread suspension waits for a thread to
+/// leave such places (a thread stopped in one would hold up the others).
+pub static HOOK: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+#[inline]
+fn hook(n: i32) {
+    let f = HOOK.load(Ordering::Relaxed);
+    if f != 0 {
+        unsafe { core::mem::transmute::<usize, fn(i32)>(f)(n) };
+    }
+}
+
 fn lock() {
+    hook(1);
     while LOCK.compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed).is_err() {
         unsafe { DosSleep(0) };
     }
@@ -41,6 +55,7 @@ fn lock() {
 
 fn unlock() {
     LOCK.store(false, Ordering::Release);
+    hook(-1);
 }
 
 /// The size a block of `size` bytes takes.
