@@ -90,6 +90,7 @@ const CN_HELP: u32 = 118;
 const CMA_ICON: u32 = 0x0800;
 const CM_SETANIMATIONICON: u32 = 0x0365;
 const CN_DRAGAFTER: u32 = 101;
+const CN_PICKUP: u32 = 135;
 const VK_F2: u32 = 0x21;
 const VK_F5: u32 = 0x24;
 const VK_F10: u32 = 0x29;
@@ -1286,7 +1287,8 @@ fn draw_item(w: usize, oi: u32) -> u32 {
     if info != 0 && rd(oi, 40) == 0 && rd(info, 4) != 0 {
         return draw_cell(w, hps, attr, rect, rd(info, 0), rd(info, 4));
     }
-    if info == 0 || rd(oi, 40) != CMA_TEXT || attr & CRA_SELECTED != 0 {
+    const CRA_PICKED: u32 = 0x0200;
+    if info == 0 || rd(oi, 40) != CMA_TEXT || attr & (CRA_SELECTED | CRA_PICKED) != 0 {
         return 0;
     }
     let rec = rd(info, 0);
@@ -1666,6 +1668,10 @@ extern "C" fn client_proc(h: u32, msg: u32, a: u32, b: u32) -> u32 {
                     0
                 }
                 CN_INITDRAG => crate::dnd::begin(w, b),
+                CN_PICKUP => {
+                    crate::lazy::pick(w, obj_of_rec(w, rd(b, 4)));
+                    1
+                }
                 CN_DRAGOVER | CN_DRAGAFTER => crate::dnd::drag_over(w, b, a >> 16 == CN_DRAGAFTER),
                 CN_DROP => {
                     crate::dnd::drop(w, b);

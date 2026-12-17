@@ -625,7 +625,7 @@ The rest comes from the class modules:
 | `setup.rs` | WPCONFIG's settings objects: WPMouse (Timing: the double-click time, the tracking speed as IBM's sets it (the PM session's MOUSE$ scale factors, MOU_SETSCALEFACTORS) and the pointer acceleration of relative devices (off/low/medium/high, rs2's MOUSE$ IOCtl 7/0x5F, queried with 0x7C; the curve is in kernel/src/mouse.rs); Setup: right- or left-handed), WPKeyboard (Timing: the repeat rate and delay through KBD$'s KBD_SETTYPAMATICRATE, the cursor blink rate), WPSound (Warning beep), WPColorPalette (colours dragged onto a folder become its background, with Shift its text; onto other windows PP_BACKGROUNDCOLOR or PP_FOREGROUNDCOLOR) WPSchemePalette (a scheme dropped on any window becomes the system's colours, WinSetSysColors) and WPFontPalette (a font dropped on a folder becomes its font, kept as WPFolder key 6 and set on its views as PP_FONTNAMESIZE; on another window, that window's PP_FONTNAMESIZE). The settings are kept in OS2.INI as IBM's PM keeps them (`PM_ControlPanel` DoubleClickSpeed, SwapMouseButton, MouseTrackingSpeed, MouseAcceleration, CursorBlinkRate, KeyRepeatRate, KeyRepeatDelay, Beep; `PM_Colors` "R G B" by colour name) and applied when the shell starts |
 | `viewset.rs` | A folder's View tab, IBM's three pages: wpAddFolderView1Page (the view it opens in, the icon view's format: as placed, flowed, non-flowed; icon size: normal, small, invisible; the folder's font: Font... opens the Font Palette, whose fonts dropped on the folder set it, as on IBM's page, and System font drops it), wpAddFolderView2Page (tree view lines and icon size), wpAddFolderView3Page (the details view's columns: Icon, Title, Object class, Real name, Size, Last write date and time) |
 | `arrange.rs` | The View menu's Arrange submenu (IBM's ProcessCnrViewMenuItems, CnrViewSetupUndoData and PMWPMRI's menu 101, studied with Ghidra): Standard (733, as Arrange, 309), From top, left, right and bottom (734-737: the view's grid filled from that edge), Perimeter (739: round the edges, then inwards), Selected horizontally and vertically (740, 741: the selected icons in a row or column from the first); before an arrange or a sort each view keeps where its icons were (one undo per view, as IBM's), and its menus offer Undo arrange (310) or Undo sort (319) |
-| `lazy.rs` | Pickup and Drop (IBM's ModifyLazyDragMenuItems, CnrOwner_InitPickup, QueryDropOps, CnrOwner_DropNotify): Pick up (188) on an object's menu picks it (with the others selected) up with PMDRAG's DrgLazyDrag, its records halftoned (CRA_PICKED); menus of targets that take them then have Drop (189) with the operations the target's wpDragOver allows (Copy 190, Move 191, Create shadow 192; the default checked) and Cancel drag (193), or Cancel drag alone; a Drop calls DrgLazyDrop and the view's DM_DROP runs wpDragOver/wpDrop as a mouse drop; DM_DROPNOTIFY puts the objects down; a source view that closes cancels the drag. The Folder pull-down has Pick up and Drop for the folder itself |
+| `lazy.rs` | Pickup and Drop (IBM's ModifyLazyDragMenuItems, CnrOwner_InitPickup, QueryDropOps, CnrOwner_DropNotify): Pick up (188) on an object's menu picks it (with the others selected) up with PMDRAG's DrgLazyDrag, as Alt and button 2 on it does (CN_PICKUP), its records' titles dotted (CRA_PICKED) and a case beside the pointer (PMWIN's private Rs2LazyPointer); menus of targets that take them then have Drop (189) with the operations the target's wpDragOver allows (Copy 190, Move 191, Create shadow 192; the default checked) and Cancel drag (193), or Cancel drag alone; a Drop calls DrgLazyDrop and the view's DM_DROP runs wpDragOver/wpDrop as a mouse drop; DM_DROPNOTIFY puts the objects down; a source view that closes cancels the drag. The Folder pull-down has Pick up and Drop for the folder itself |
 | `clip.rs` | Paste (IBM's fdr_wpFilterMenu, PasteToFolderDlgProc, EnumerateObjectClasses, df_wpRenderFromClipboard, ClipboardAddClassAssoc/EnumClassAssoc): Paste... (715) is offered by folders whenever the clipboard holds data; its dialog takes the new object's name, the clipboard format and a class associated with the format (M_WPDataFile's wpclsAddClipboardAssoc and wpclsEnumClipboardClasses, class names as system atoms; text with WPDataFile, bitmaps with WPBitmap, metafiles with WPMet), makes the object (wpclsNew) and fills it (wpRenderFromClipboard, which hands the clipboard's data to wpSetContentsFromHandle: the text, a 24-bit .BMP, the saved metafile). rs2's own object clipboard (IBM's shell has none): Ctrl+C and Ctrl+X (Ctrl+Insert, Shift+Delete) in a folder window put the selected objects on the clipboard (format `RS2_WPSObjects`: the operation and their handles; CF_TEXT: their paths, for programs that paste text), Ctrl+V (Shift+Insert) or Paste copies or moves them into the folder |
 | `image.rs` | Pictures through MMIO for the lockup: any file an installed image I/O procedure knows, opened with translation and read as an OS/2 bitmap (the MMIMAGEHEADER, then the rows); MMIO.DLL is loaded when first needed |
 | `filejob.rs` | Copying and moving file system objects as the user asks (drops, Copy..., Move...): a worker thread with a progress window and the name collision dialog (Rename with a free name, Replace, Skip, Cancel), ported from RS2SHELL; the target folder dialog of Copy..., Move..., Create shadow... and Create another...; the objects follow on the shell's thread when a job ends (paths, handles, folders; a moved or renamed folder's objects too; copies lose the original's object ID) |
@@ -750,6 +750,9 @@ shell's process, on its PM thread.
     its image was, the others in a row beside it, each as wide as its
     title, in further rows when the window is full (ShlCalcIconPosition).
     Objects locked in place (LOCKEDINPLACE) do not.
+  - In a details view what is dragged goes onto a row or between two
+    (a line shows where): rows of the view itself change places until it
+    is filled again, what comes from elsewhere is inserted there.
   - What comes from elsewhere to a view's background lands at the pointer
     the same way (`view.rs`'s Landing), also what a copy job brings later.
   - By default (no key held) objects move and files for another drive are
@@ -763,6 +766,10 @@ shell's process, on its PM thread.
   desktop's 2 s timer notices its end). A pop-up menu marks what it is
   for: the object, all selected ones when it is one of them, or the
   view's background.
+- **Open folders** show another icon while a view of them is open
+  (`fs.rs`'s open_icon): their `.ICON1` EA (`ICONNFILE=1,file` and
+  `ICONNRESOURCE=1,id,module` set it), else an open folder
+  (`wpclsQueryIconN`). Folders whose own icon has no open one keep it.
 - **Opening a running program again** brings it to the front
   (PMWIN's private `Rs2SwitchToProcess`) unless the object or the System
   object says "Create new window".
@@ -778,8 +785,15 @@ shell's process, on its PM thread.
 - **Tree views** show the folder's folders (and drives' root folders,
   and the folders shadows point to). Each folder opens on demand, in
   place of a placeholder record.
-- **Shadows' titles** are owner-drawn in the shadow colour: blue, light
-  blue on dark backgrounds, grey when the original is gone.
+- **Shadows' titles** are grey on light backgrounds (in the details view
+  their class too) and as any other's on dark ones. A shadow shows its
+  object's title, and renaming it renames the object, unless it has one
+  of its own (`wpSetShadowTitle`).
+- **Titles already there:** a shadow or abstract object dropped in a
+  folder that has an object of its title is given another (`NAME:1`, or
+  what the user enters), replaces that one if it is of the same class,
+  or is not dropped (`filejob.rs`'s title_clash; the System object's
+  Title page says when to ask).
 - **Folder settings** add the View tab's three pages (`viewset.rs`)
   and a Background page (a colour with presets,
   `wpAddFolderBackgroundPage`). The colour is the folder's own state

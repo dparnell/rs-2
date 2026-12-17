@@ -3,9 +3,10 @@
 //! QueryDropOps, CnrOwner_DropNotify, CancelLazyDragIfSourceClosing; the
 //! items of PMWPMRI's menus 101, 719 and 924).
 //!
-//! An object's pop-up menu has Pickup (188): the object (with the others
+//! An object's pop-up menu has Pickup (188; Alt and button 2 on it does
+//! the same): the object (with the others
 //! selected, when it is one of them) is picked up with PMDRAG's
-//! DrgLazyDrag. Its records show halftoned (CRA_PICKED) and the user goes
+//! DrgLazyDrag. Its records' titles are dotted (CRA_PICKED) and the user goes
 //! on working. While objects are picked up, menus of objects and folders
 //! that take them have Drop (189), a submenu with the operations the
 //! target allows (Copy 190, Move 191, Create shadow 192; the default one
@@ -148,6 +149,18 @@ pub fn menu_items(target: usize, pickup: bool, frame: u32) -> Vec<Menu<'static>>
         }
     }
     v
+}
+
+/// Alt and button 2 in a view (CN_PICKUP): the object there is picked up;
+/// over the empty space those picked up are put down.
+pub fn pick(w: usize, o: usize) {
+    if o != 0 {
+        if !picked().as_ref().is_some_and(|p| p.1.contains(&o)) {
+            pickup(w, o);
+        }
+    } else if pending() != 0 {
+        unsafe { DrgCancelLazyDrag() };
+    }
 }
 
 /// The objects to pick up from a view: `o` and, when it is selected,

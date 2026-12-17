@@ -184,6 +184,10 @@ pub struct State {
     /// A drag holds the pointer's shape (Rs2HoldPointer): what windows
     /// set meanwhile is not shown.
     pub held_ptr: u32,
+    /// Objects are picked up (Rs2LazyPointer): the pointer has a case
+    /// beside it, as in this shape made of `cur_ptr`'s.
+    pub lazy_ptr: bool,
+    pub lazy_shape: u32,
     /// A window that takes minimized frames over (Rs2SetMinimizeViewer):
     /// they are hidden and it is told; 0: they become desktop icons.
     pub min_viewer: u32,
@@ -340,6 +344,8 @@ pub fn init(surface: Surface, colors256: bool) {
         sys_ptrs: Vec::new(),
         cur_ptr: 0,
         held_ptr: 0,
+        lazy_ptr: false,
+        lazy_shape: 0,
         ptr_window: 0,
         min_viewer: 0,
         hide_buttons: false,

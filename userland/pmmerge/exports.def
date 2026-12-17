@@ -120,8 +120,6 @@ WinInvertRect @5206
 WinIsChild @5207
 WinIsRectEmpty @5209
 WinIsThreadActive @5210
-WinSetDesktopWorkArea @5468
-WinQueryDesktopWorkArea @5469
 WinIsWindow @5211
 WinIsWindowEnabled @5212
 WinIsWindowShowing @5213
@@ -281,6 +279,8 @@ WinWindowFromID @5414
 WinWindowFromPoint @5415
 WinSetClipRegion @5440
 WinQueryClipRegion @5441
+WinSetDesktopWorkArea @5468
+WinQueryDesktopWorkArea @5469
 WinXxCreateHeap2 @5475
 WINQUERYPROFILEINT=PMSHAPI.2 @2001
 WINQUERYPROFILESTRING=PMSHAPI.3 @2002

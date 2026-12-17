@@ -99,6 +99,8 @@ unsafe extern "C" {
     fn Rs2DragImages(link: *const [i32; 2], pdimg: *const u8, n: u32, fl: u32) -> u32;
     #[link_name = "PMWIN.9017"]
     fn Rs2HoldPointer(h: u32) -> u32;
+    #[link_name = "PMWIN.9044"]
+    fn Rs2LazyPointer(on: u32) -> u32;
     #[link_name = "PMWIN.818"]
     fn WinQueryMsgPos(hab: u32, p: *mut [i32; 2]) -> u32;
     #[link_name = "DOSCALLS.303"]

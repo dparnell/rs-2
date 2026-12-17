@@ -1440,14 +1440,24 @@ what can be tested on the host is in `crates/pmwin`.
   the whole container over empty space;
   `DM_DRAGLEAVE`, `DM_DROP` (the record at the drop position) and
   `DM_DROPHELP` become `CN_DRAGLEAVE`, `CN_DROP` and `CN_DROPHELP`.
+  In the name, text and details views with `CA_ORDEREDTARGETEMPH` or
+  `CA_MIXEDTARGETEMPH` the outer halves or quarters of a record mean
+  between the records (IBM's CnrQueryRecordTargetEmphPos): a line shows
+  there and the owner gets `CN_DRAGAFTER` with the record above
+  (`CMA_FIRST`: none), as does `CN_DROP`. Alt and button 2
+  (`WM_PICKUP`) is `CN_PICKUP`; `CRA_PICKED` puts sparse dots over the
+  text. In the icon view a record selected or moved (`CM_ERASERECORD`)
+  comes to the top and stays there, and titles cover what is under them.
+  A character typed selects the next record whose text starts with it
+  (in the details view, in any column). `CM_SETANIMATIONICON` shows
+  another icon for a record (the first of those given; not animated).
   `CA_OWNERDRAW`: after drawing a record's text (icon, name, text and
   tree views) the container sends the owner `WM_DRAWITEM` (OWNERITEM
   with `idItem` `CMA_TEXT`, hItem a CNRDRAWITEMINFO), which may paint
   over it. Not done: owner draw of icons and detail cells
   (`CRA_OWNERDRAW`), bitmaps instead of icons (`CA_DRAWBITMAP`),
   separately scrolled split windows, the grid (`CM_SETGRIDINFO` ...),
-  `CM_MOVETREE`, `CN_DRAGAFTER` (ordered views), lazy drag
-  (`CN_PICKUP`).
+  `CM_MOVETREE`.
 
 ## Pointers and icons
 

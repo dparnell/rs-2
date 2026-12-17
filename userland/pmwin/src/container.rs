@@ -34,6 +34,7 @@ const WM_DESTROY: u32 = 0x0002;
 const WM_BUTTON2DOWN: u32 = 0x0074;
 const WM_BUTTON2UP: u32 = 0x0075;
 const WM_CONTEXTMENU: u32 = 0x0424;
+const WM_PICKUP: u32 = 0x0429;
 
 const CM_ALLOCDETAILFIELDINFO: u32 = 0x0330;
 const CM_ALLOCRECORD: u32 = 0x0331;
@@ -80,6 +81,7 @@ const CN_DRAGOVER: u32 = 103;
 /// onto them and between them (not in the icon and tree views).
 const CA_ORDEREDTARGETEMPH: u32 = 0x0001_0000;
 const CA_MIXEDTARGETEMPH: u32 = 0x0020_0000;
+const CN_PICKUP: u32 = 135;
 const CN_DROP: u32 = 104;
 const CN_DROPHELP: u32 = 105;
 const CN_ENTER: u32 = 106;
@@ -690,6 +692,16 @@ fn hatch(cv: &mut Canvas, r: Rect, col: u32) {
     }
 }
 
+/// Picked up for a lazy drag (IBM's IcnDrawPickedEmphasis): the text under
+/// sparse black dots.
+fn picked(cv: &mut Canvas, r: Rect) {
+    for y in (0..r.height()).step_by(2) {
+        for x in (y & 2..r.width()).step_by(4) {
+            cv.fill(Rect::new(r.left + x, r.top - 1 - y, r.left + x + 1, r.top - y), draw::DARK);
+        }
+    }
+}
+
 /// The pels of a rectangle's outline in order (inside `r`), its corners
 /// rounded with radius `rad`.
 fn outline(r: Rect, rad: i32) -> Vec<(i32, i32)> {
@@ -881,8 +893,7 @@ fn paint(h: u32) {
                 continue;
             }
             let sel = row.attr & CRA_SELECTED != 0;
-            // Picked up for a lazy drag (CRA_PICKED): the icon halftoned.
-            let disabled = row.attr & (CRA_DISABLED | CRA_PICKED) != 0 || !enabled;
+            let disabled = row.attr & CRA_DISABLED != 0 || !enabled;
             let fg = if disabled { draw::GRAY_TEXT } else if sel { draw::hilite_text() } else { text };
             if v == View::Detail {
                 if sel {
@@ -928,6 +939,9 @@ fn paint(h: u32) {
                         cv.fill(Rect::new(r.right - 2, r.bottom, r.right + 1, r.top), draw::DARK);
                     }
                     x += w;
+                }
+                if row.attr & CRA_PICKED != 0 {
+                    picked(cv, row.rect);
                 }
                 if focus && row.attr & CRA_CURSORED != 0 {
                     cv.focus_rect(row.rect);
@@ -981,6 +995,9 @@ fn paint(h: u32) {
                 let x = if v == View::Icon { row.text_r.left + (row.text_r.width() - tw) / 2 } else { row.text_r.left + 2 };
                 cv.text(x, y - f.height + f.descender, ln, fg, row.text_r);
                 y -= f.height;
+            }
+            if row.attr & CRA_PICKED != 0 {
+                picked(cv, row.text_r);
             }
             // The icon view marks the icon, the others the text.
             let on_icon = has_icon && v == View::Icon;
@@ -2393,6 +2410,22 @@ pub extern "C" fn container_proc(h: u32, msg: u32, mp1: u32, mp2: u32) -> u32 {
         DM_DRAGOVER | DM_DRAGLEAVE | DM_DROP | DM_DROPHELP => drag_msg(h, msg, mp1, mp2),
         // From the pointer (button 2 clicked): the record under it, or the
         // container itself over empty space.
+        WM_PICKUP => {
+            // Alt and button 2: no drag, no menu (CNRDRAGINIT, as for
+            // CN_INITDRAG; no record over the empty space).
+            let p = ctl::mouse_pos(mp1);
+            let r = record_at(h, p).filter(|x| !x.1).map_or(0, |x| x.0);
+            let (o, (ox, oy)) = (st().desk.origin(h), if r != 0 { record_offset(h, r, p) } else { (0, 0) });
+            let init: [u32; 6] = [h, r, (p.x + o.x) as u32, (p.y + o.y) as u32, ox as u32, oy as u32];
+            if let Some(c) = data(h) {
+                c.b2 = None;
+            }
+            if st().capture == h {
+                st().capture = 0;
+            }
+            send(ctl::owner(h), WM_CONTROL, mp(ctl::id(h), CN_PICKUP), init.as_ptr() as u32);
+            1
+        }
         WM_CONTEXTMENU => {
             let r = record_at(h, ctl::mouse_pos(mp1)).filter(|x| !x.1).map_or(0, |x| x.0);
             notify_rec(h, CN_CONTEXTMENU, r);

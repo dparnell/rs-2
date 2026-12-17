@@ -34,6 +34,10 @@ pub const SPTR_RS2_COPY: u32 = 40;
 /// rs2's own: a folder with a view open (the Workplace Shell's).
 pub const SPTR_RS2_FOLDER_OPEN: u32 = 41;
 
+/// rs2's own: the case shown beside the pointer while objects are picked
+/// up; its hot spot is the pointer's.
+pub const SPTR_RS2_PICKED: u32 = 42;
+
 /// A system pointer or icon.
 pub struct SysPointer {
     pub image: Image,
@@ -431,6 +435,22 @@ pub fn system(id: u32) -> Option<SysPointer> {
             }
             pointer(img, Point::new(0, SIZE - 1))
         }
+        SPTR_RS2_PICKED => {
+            let mut img = Image::new(SIZE, SIZE);
+            // The case, 14 by 9 pels, and its handle.
+            let (x0, y0) = (9, SIZE - 22);
+            for y in 0..9 {
+                for x in 0..14 {
+                    let edge = x == 0 || x == 13 || y == 0 || y == 8;
+                    let lock = y == 5 && (x == 4 || x == 9);
+                    img.set(x0 + x, y0 + y, if edge || lock { BLACK } else { rgb(0xc0a070) });
+                }
+            }
+            for (x, y) in [(4, 9), (4, 10), (5, 11), (6, 11), (7, 11), (8, 11), (9, 10), (9, 9)] {
+                img.set(x0 + x, y0 + y, BLACK);
+            }
+            pointer(img, Point::new(0, SIZE - 1))
+        }
         SPTR_TEXT => {
             let (i, h) = centred(&TEXT);
             pointer(i, h)
@@ -476,7 +496,7 @@ mod tests {
 
     #[test]
     fn all_defined() {
-        for id in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 18, 19, 20, 21, 22, 40, 41] {
+        for id in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 18, 19, 20, 21, 22, 40, 41, 42] {
             let p = system(id).unwrap_or_else(|| panic!("SPTR {id}"));
             assert_eq!((p.image.w, p.image.h), (SIZE, SIZE));
             assert_eq!((p.mini.w, p.mini.h), (MINI, MINI));

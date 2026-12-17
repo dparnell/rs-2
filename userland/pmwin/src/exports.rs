@@ -445,97 +445,98 @@ aligned! {
     __a_WinQuerySysPointerData => crate::pointer::WinQuerySysPointerData, 3, 416;
     __a_Rs2DragImages => crate::pointer::Rs2DragImages, 4, 417;
     __a_Rs2HoldPointer => crate::pointer::Rs2HoldPointer, 1, 418;
-    __a_WinShowPointer => crate::pointer::WinShowPointer, 2, 419;
-    __a_WinSetPresParam => crate::pp::WinSetPresParam, 4, 420;
-    __a_WinQueryPresParam => crate::pp::WinQueryPresParam, 7, 421;
-    __a_WinRemovePresParam => crate::pp::WinRemovePresParam, 2, 422;
-    __a_WinGetFrameTreePPSize => crate::pp::WinGetFrameTreePPSize, 1, 423;
-    __a_WinGetFrameTreePPs => crate::pp::WinGetFrameTreePPs, 3, 424;
-    __a_WinSetRect => crate::rect::WinSetRect, 6, 425;
-    __a_WinSetRectEmpty => crate::rect::WinSetRectEmpty, 2, 426;
-    __a_WinCopyRect => crate::rect::WinCopyRect, 3, 427;
-    __a_WinIsRectEmpty => crate::rect::WinIsRectEmpty, 2, 428;
-    __a_WinEqualRect => crate::rect::WinEqualRect, 3, 429;
-    __a_WinOffsetRect => crate::rect::WinOffsetRect, 4, 430;
-    __a_WinInflateRect => crate::rect::WinInflateRect, 4, 431;
-    __a_WinPtInRect => crate::rect::WinPtInRect, 3, 432;
-    __a_WinIntersectRect => crate::rect::WinIntersectRect, 4, 433;
-    __a_WinUnionRect => crate::rect::WinUnionRect, 4, 434;
-    __a_WinSubtractRect => crate::rect::WinSubtractRect, 4, 435;
-    __a_Rs2PmServer => crate::server::Rs2PmServer, 0, 436;
-    __a_WinAddSwitchEntry => crate::switch::WinAddSwitchEntry, 1, 437;
-    __a_WinChangeSwitchEntry => crate::switch::WinChangeSwitchEntry, 2, 438;
-    __a_WinQuerySwitchEntry => crate::switch::WinQuerySwitchEntry, 2, 439;
-    __a_WinRemoveSwitchEntry => crate::switch::WinRemoveSwitchEntry, 1, 440;
-    __a_WinQuerySwitchHandle => crate::switch::WinQuerySwitchHandle, 2, 441;
-    __a_WinQuerySwitchList => crate::switch::WinQuerySwitchList, 3, 442;
-    __a_WinSwitchToProgram => crate::switch::WinSwitchToProgram, 1, 443;
-    __a_WinDrawBorder => crate::sysdraw::WinDrawBorder, 7, 444;
-    __a_WinGetSysBitmap => crate::sysdraw::WinGetSysBitmap, 2, 445;
-    __a_Rs2PmVioWindow => crate::viowin::Rs2PmVioWindow, 3, 446;
-    __a_WinRegisterClass => crate::win::WinRegisterClass, 5, 447;
-    __a_WinCreateWindow => crate::win::WinCreateWindow, 13, 448;
-    __a_WinCreateStdWindow => crate::win::WinCreateStdWindow, 9, 449;
-    __a_Rs2SetMinimizeViewer => crate::win::Rs2SetMinimizeViewer, 1, 450;
-    __a_Rs2SetDesktopWindow => crate::win::Rs2SetDesktopWindow, 1, 451;
-    __a_WinWindowFromPoint => crate::win::WinWindowFromPoint, 3, 452;
-    __a_WinQueryWindowProcess => crate::win::WinQueryWindowProcess, 3, 453;
-    __a_Rs2ShellPosition => crate::win::Rs2ShellPosition, 1, 454;
-    __a_WinDestroyWindow => crate::win::WinDestroyWindow, 1, 455;
-    __a_WinSetWindowPos => crate::win::WinSetWindowPos, 7, 456;
-    __a_WinShowWindow => crate::win::WinShowWindow, 2, 457;
-    __a_WinSetActiveWindow => crate::win::WinSetActiveWindow, 2, 458;
-    __a_WinQueryActiveWindow => crate::win::WinQueryActiveWindow, 1, 459;
-    __a_WinIsThreadActive => crate::win::WinIsThreadActive, 1, 460;
-    __a_WinSetFocus => crate::win::WinSetFocus, 2, 461;
-    __a_WinFocusChange => crate::win::WinFocusChange, 3, 462;
-    __a_WinQueryFocus => crate::win::WinQueryFocus, 1, 463;
-    __a_WinQueryWindowRect => crate::win::WinQueryWindowRect, 2, 464;
-    __a_WinQueryWindowPos => crate::win::WinQueryWindowPos, 2, 465;
-    __a_WinSetMultWindowPos => crate::win::WinSetMultWindowPos, 3, 466;
-    __a_WinIsWindow => crate::win::WinIsWindow, 2, 467;
-    __a_WinIsWindowVisible => crate::win::WinIsWindowVisible, 1, 468;
-    __a_WinEnableWindow => crate::win::WinEnableWindow, 2, 469;
-    __a_WinIsWindowEnabled => crate::win::WinIsWindowEnabled, 1, 470;
-    __a_WinIsChild => crate::win::WinIsChild, 2, 471;
-    __a_WinWindowFromID => crate::win::WinWindowFromID, 2, 472;
-    __a_WinQueryWindow => crate::win::WinQueryWindow, 2, 473;
-    __a_WinBeginEnumWindows => crate::win::WinBeginEnumWindows, 1, 474;
-    __a_WinGetNextWindow => crate::win::WinGetNextWindow, 1, 475;
-    __a_WinEndEnumWindows => crate::win::WinEndEnumWindows, 1, 476;
-    __a_WinQueryClassName => crate::win::WinQueryClassName, 3, 477;
-    __a_WinQueryDesktopWindow => crate::win::WinQueryDesktopWindow, 2, 478;
-    __a_WinSetParent => crate::win::WinSetParent, 3, 479;
-    __a_WinMapWindowPoints => crate::win::WinMapWindowPoints, 4, 480;
-    __a_WinSetWindowText => crate::win::WinSetWindowText, 2, 481;
-    __a_WinQueryWindowText => crate::win::WinQueryWindowText, 3, 482;
-    __a_WinQueryWindowTextLength => crate::win::WinQueryWindowTextLength, 1, 483;
-    __a_WinQueryWindowULong => crate::win::WinQueryWindowULong, 2, 484;
-    __a_WinSetWindowULong => crate::win::WinSetWindowULong, 3, 485;
-    __a_WinSetWindowBits => crate::win::WinSetWindowBits, 4, 486;
-    __a_WinQueryWindowPtr => crate::win::WinQueryWindowPtr, 2, 487;
-    __a_WinSetWindowPtr => crate::win::WinSetWindowPtr, 3, 488;
-    __a_WinQueryWindowUShort => crate::win::WinQueryWindowUShort, 2, 489;
-    __a_WinSetWindowUShort => crate::win::WinSetWindowUShort, 3, 490;
-    __a_WinBeginPaint => crate::win::WinBeginPaint, 3, 491;
-    __a_WinEndPaint => crate::win::WinEndPaint, 1, 492;
-    __a_WinSetSysModalWindow => crate::win::WinSetSysModalWindow, 2, 493;
-    __a_WinQuerySysModalWindow => crate::win::WinQuerySysModalWindow, 1, 494;
-    __a_WinGetPS => crate::win::WinGetPS, 1, 495;
-    __a_WinGetClipPS => crate::win::WinGetClipPS, 3, 496;
-    __a_WinReleasePS => crate::win::WinReleasePS, 1, 497;
-    __a_WinFillRect => crate::win::WinFillRect, 3, 498;
-    __a_WinInvalidateRect => crate::win::WinInvalidateRect, 3, 499;
-    __a_WinInvalidateRegion => crate::win::WinInvalidateRegion, 3, 500;
-    __a_WinValidateRect => crate::win::WinValidateRect, 3, 501;
-    __a_WinUpdateWindow => crate::win::WinUpdateWindow, 1, 502;
-    __a_WinDrawText => crate::win::WinDrawText, 7, 503;
-    __a_Rs2WinSetTopmost => crate::win::Rs2WinSetTopmost, 2, 504;
-    __a_Rs2SwitchToProcess => crate::server::Rs2SwitchToProcess, 1, 505;
+    __a_Rs2LazyPointer => crate::pointer::Rs2LazyPointer, 1, 419;
+    __a_WinShowPointer => crate::pointer::WinShowPointer, 2, 420;
+    __a_WinSetPresParam => crate::pp::WinSetPresParam, 4, 421;
+    __a_WinQueryPresParam => crate::pp::WinQueryPresParam, 7, 422;
+    __a_WinRemovePresParam => crate::pp::WinRemovePresParam, 2, 423;
+    __a_WinGetFrameTreePPSize => crate::pp::WinGetFrameTreePPSize, 1, 424;
+    __a_WinGetFrameTreePPs => crate::pp::WinGetFrameTreePPs, 3, 425;
+    __a_WinSetRect => crate::rect::WinSetRect, 6, 426;
+    __a_WinSetRectEmpty => crate::rect::WinSetRectEmpty, 2, 427;
+    __a_WinCopyRect => crate::rect::WinCopyRect, 3, 428;
+    __a_WinIsRectEmpty => crate::rect::WinIsRectEmpty, 2, 429;
+    __a_WinEqualRect => crate::rect::WinEqualRect, 3, 430;
+    __a_WinOffsetRect => crate::rect::WinOffsetRect, 4, 431;
+    __a_WinInflateRect => crate::rect::WinInflateRect, 4, 432;
+    __a_WinPtInRect => crate::rect::WinPtInRect, 3, 433;
+    __a_WinIntersectRect => crate::rect::WinIntersectRect, 4, 434;
+    __a_WinUnionRect => crate::rect::WinUnionRect, 4, 435;
+    __a_WinSubtractRect => crate::rect::WinSubtractRect, 4, 436;
+    __a_Rs2PmServer => crate::server::Rs2PmServer, 0, 437;
+    __a_Rs2SwitchToProcess => crate::server::Rs2SwitchToProcess, 1, 438;
+    __a_WinAddSwitchEntry => crate::switch::WinAddSwitchEntry, 1, 439;
+    __a_WinChangeSwitchEntry => crate::switch::WinChangeSwitchEntry, 2, 440;
+    __a_WinQuerySwitchEntry => crate::switch::WinQuerySwitchEntry, 2, 441;
+    __a_WinRemoveSwitchEntry => crate::switch::WinRemoveSwitchEntry, 1, 442;
+    __a_WinQuerySwitchHandle => crate::switch::WinQuerySwitchHandle, 2, 443;
+    __a_WinQuerySwitchList => crate::switch::WinQuerySwitchList, 3, 444;
+    __a_WinSwitchToProgram => crate::switch::WinSwitchToProgram, 1, 445;
+    __a_WinDrawBorder => crate::sysdraw::WinDrawBorder, 7, 446;
+    __a_WinGetSysBitmap => crate::sysdraw::WinGetSysBitmap, 2, 447;
+    __a_Rs2PmVioWindow => crate::viowin::Rs2PmVioWindow, 3, 448;
+    __a_WinRegisterClass => crate::win::WinRegisterClass, 5, 449;
+    __a_WinCreateWindow => crate::win::WinCreateWindow, 13, 450;
+    __a_WinCreateStdWindow => crate::win::WinCreateStdWindow, 9, 451;
+    __a_Rs2SetMinimizeViewer => crate::win::Rs2SetMinimizeViewer, 1, 452;
+    __a_Rs2SetDesktopWindow => crate::win::Rs2SetDesktopWindow, 1, 453;
+    __a_WinWindowFromPoint => crate::win::WinWindowFromPoint, 3, 454;
+    __a_WinQueryWindowProcess => crate::win::WinQueryWindowProcess, 3, 455;
+    __a_Rs2ShellPosition => crate::win::Rs2ShellPosition, 1, 456;
+    __a_WinDestroyWindow => crate::win::WinDestroyWindow, 1, 457;
+    __a_WinSetWindowPos => crate::win::WinSetWindowPos, 7, 458;
+    __a_WinShowWindow => crate::win::WinShowWindow, 2, 459;
+    __a_WinSetActiveWindow => crate::win::WinSetActiveWindow, 2, 460;
+    __a_WinQueryActiveWindow => crate::win::WinQueryActiveWindow, 1, 461;
+    __a_WinIsThreadActive => crate::win::WinIsThreadActive, 1, 462;
+    __a_WinSetFocus => crate::win::WinSetFocus, 2, 463;
+    __a_WinFocusChange => crate::win::WinFocusChange, 3, 464;
+    __a_WinQueryFocus => crate::win::WinQueryFocus, 1, 465;
+    __a_WinQueryWindowRect => crate::win::WinQueryWindowRect, 2, 466;
+    __a_WinQueryWindowPos => crate::win::WinQueryWindowPos, 2, 467;
+    __a_WinSetMultWindowPos => crate::win::WinSetMultWindowPos, 3, 468;
+    __a_WinIsWindow => crate::win::WinIsWindow, 2, 469;
+    __a_WinIsWindowVisible => crate::win::WinIsWindowVisible, 1, 470;
+    __a_WinEnableWindow => crate::win::WinEnableWindow, 2, 471;
+    __a_WinIsWindowEnabled => crate::win::WinIsWindowEnabled, 1, 472;
+    __a_WinIsChild => crate::win::WinIsChild, 2, 473;
+    __a_WinWindowFromID => crate::win::WinWindowFromID, 2, 474;
+    __a_WinQueryWindow => crate::win::WinQueryWindow, 2, 475;
+    __a_WinBeginEnumWindows => crate::win::WinBeginEnumWindows, 1, 476;
+    __a_WinGetNextWindow => crate::win::WinGetNextWindow, 1, 477;
+    __a_WinEndEnumWindows => crate::win::WinEndEnumWindows, 1, 478;
+    __a_WinQueryClassName => crate::win::WinQueryClassName, 3, 479;
+    __a_WinQueryDesktopWindow => crate::win::WinQueryDesktopWindow, 2, 480;
+    __a_WinSetParent => crate::win::WinSetParent, 3, 481;
+    __a_WinMapWindowPoints => crate::win::WinMapWindowPoints, 4, 482;
+    __a_WinSetWindowText => crate::win::WinSetWindowText, 2, 483;
+    __a_WinQueryWindowText => crate::win::WinQueryWindowText, 3, 484;
+    __a_WinQueryWindowTextLength => crate::win::WinQueryWindowTextLength, 1, 485;
+    __a_WinQueryWindowULong => crate::win::WinQueryWindowULong, 2, 486;
+    __a_WinSetWindowULong => crate::win::WinSetWindowULong, 3, 487;
+    __a_WinSetWindowBits => crate::win::WinSetWindowBits, 4, 488;
+    __a_WinQueryWindowPtr => crate::win::WinQueryWindowPtr, 2, 489;
+    __a_WinSetWindowPtr => crate::win::WinSetWindowPtr, 3, 490;
+    __a_WinQueryWindowUShort => crate::win::WinQueryWindowUShort, 2, 491;
+    __a_WinSetWindowUShort => crate::win::WinSetWindowUShort, 3, 492;
+    __a_WinBeginPaint => crate::win::WinBeginPaint, 3, 493;
+    __a_WinEndPaint => crate::win::WinEndPaint, 1, 494;
+    __a_WinSetSysModalWindow => crate::win::WinSetSysModalWindow, 2, 495;
+    __a_WinQuerySysModalWindow => crate::win::WinQuerySysModalWindow, 1, 496;
+    __a_WinGetPS => crate::win::WinGetPS, 1, 497;
+    __a_WinGetClipPS => crate::win::WinGetClipPS, 3, 498;
+    __a_WinReleasePS => crate::win::WinReleasePS, 1, 499;
+    __a_WinFillRect => crate::win::WinFillRect, 3, 500;
+    __a_WinInvalidateRect => crate::win::WinInvalidateRect, 3, 501;
+    __a_WinInvalidateRegion => crate::win::WinInvalidateRegion, 3, 502;
+    __a_WinValidateRect => crate::win::WinValidateRect, 3, 503;
+    __a_WinUpdateWindow => crate::win::WinUpdateWindow, 1, 504;
+    __a_WinDrawText => crate::win::WinDrawText, 7, 505;
+    __a_Rs2WinSetTopmost => crate::win::Rs2WinSetTopmost, 2, 506;
 }
 
 /// Export names and argument counts by trampoline index.
-pub static NAMES: [(&str, u8); 506] = [
+pub static NAMES: [(&str, u8); 507] = [
     ("WinLoadAccelTable", 3),
     ("WinCreateAccelTable", 2),
     ("WinDestroyAccelTable", 1),
@@ -955,6 +956,7 @@ pub static NAMES: [(&str, u8); 506] = [
     ("WinQuerySysPointerData", 3),
     ("Rs2DragImages", 4),
     ("Rs2HoldPointer", 1),
+    ("Rs2LazyPointer", 1),
     ("WinShowPointer", 2),
     ("WinSetPresParam", 4),
     ("WinQueryPresParam", 7),
@@ -973,6 +975,7 @@ pub static NAMES: [(&str, u8); 506] = [
     ("WinUnionRect", 4),
     ("WinSubtractRect", 4),
     ("Rs2PmServer", 0),
+    ("Rs2SwitchToProcess", 1),
     ("WinAddSwitchEntry", 1),
     ("WinChangeSwitchEntry", 2),
     ("WinQuerySwitchEntry", 2),
@@ -1041,5 +1044,4 @@ pub static NAMES: [(&str, u8); 506] = [
     ("WinUpdateWindow", 1),
     ("WinDrawText", 7),
     ("Rs2WinSetTopmost", 2),
-    ("Rs2SwitchToProcess", 1),
 ];

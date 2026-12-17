@@ -210,6 +210,14 @@ static OWNER_FIELD: AtomicU32 = AtomicU32::new(0);
 static OWNER_RGB: AtomicU32 = AtomicU32::new(0);
 static MOVES: AtomicU32 = AtomicU32::new(0);
 
+static DRAG_CODE: AtomicU32 = AtomicU32::new(0);
+static DRAG_REC: AtomicU32 = AtomicU32::new(0);
+
+unsafe extern "C" {
+    #[link_name = "PMWIN.788"]
+    fn WinMapWindowPoints(from: u32, to: u32, p: *mut i32, n: i32) -> u32;
+}
+
 fn check(name: &str, ok: bool) {
     if ok {
         println!("PASS {name}");
@@ -265,6 +273,12 @@ extern "C" fn client_proc(h: u32, m: u32, a: u32, b: u32) -> u32 {
             match a >> 16 {
                 CN_ENTER => ENTERS.fetch_add(1, Ordering::Relaxed),
                 CN_EMPHASIS => EMPHASIS.fetch_add(1, Ordering::Relaxed),
+                // CN_DRAGOVER, CN_DRAGAFTER: CNRDRAGINFO's record.
+                101 | 103 => {
+                    DRAG_CODE.store(a >> 16, Ordering::Relaxed);
+                    DRAG_REC.store(rd(b, 4), Ordering::Relaxed);
+                    0
+                }
                 CN_EXPANDTREE => EXPANDS.fetch_add(1, Ordering::Relaxed),
                 _ => 0,
             };
@@ -731,6 +745,18 @@ fn container(hab: u32, client: u32) -> u32 {
     check("arrow key: cursor and selection moved", rd(recs[1], R_ATTR) & (CRA_SELECTED | CRA_CURSORED) == CRA_SELECTED | CRA_CURSORED && rd(recs[2], R_ATTR) & CRA_SELECTED == 0);
     send(cnr, WM_CHAR, 0x2 | 0x4 | 1 << 16, 0x08 << 16);
     check("Enter: CN_ENTER", ENTERS.load(Ordering::Relaxed) == 1);
+    // A character: the next record whose text starts with it, in the
+    // icon view; none changes nothing. Selected, it comes to the top.
+    let ch = |c: u8| send(cnr, WM_CHAR, 0x1 | 1 << 16, c as u32);
+    let cursor = || send(cnr, CM_QUERYRECORDEMPHASIS, CMA_FIRST, CRA_CURSORED);
+    send(cnr, CM_SETRECORDEMPHASIS, recs[0], mp(1, CRA_CURSORED));
+    let initial = NAMES[2][0];
+    ch(initial.to_ascii_lowercase());
+    check("a letter moves the cursor and selection to the record it starts", cursor() == recs[2] && rd(recs[2], R_ATTR) & CRA_SELECTED != 0);
+    ch(b'#');
+    check("a character no record starts with changes nothing", cursor() == recs[2]);
+    // CMA_ZORDER: the last one is drawn last.
+    check("a selected record is on top", send(cnr, CM_QUERYRECORD, 0, mp(CMA_LAST, 8)) == recs[2]);
     // Sorting.
     check("CM_SORTRECORD", send(cnr, CM_SORTRECORD, by_size_desc as *const () as u32, 0) != 0);
     let order: Vec<u32> = {
@@ -767,6 +793,28 @@ fn container(hab: u32, client: u32) -> u32 {
     check("detail view: cFields 2", q[21] == 2 && q[5] & CV_DETAIL != 0);
     check("detail view: a CFA_OWNER column's cells go to the owner (WM_DRAWITEM, CNRDRAWITEMINFO)", OWNER_FIELD.load(Ordering::Relaxed) == f2);
     check("detail view: the owner's hps is in RGB mode (LCOLF_RGB)", OWNER_RGB.load(Ordering::Relaxed) == 1);
+    // Dragged over it: onto a row, or with CA_MIXEDTARGETEMPH between two
+    // in their outer quarters (CN_DRAGAFTER, the row above).
+    let rows = [send(cnr, CM_QUERYRECORD, 0, mp(CMA_FIRST, 1)), send(cnr, CM_QUERYRECORD, send(cnr, CM_QUERYRECORD, 0, mp(CMA_FIRST, 1)), mp(CMA_NEXT, 1))];
+    let over = |r: u32, quarter: i32| {
+        let mut t = [0i32; 4];
+        let q: [u32; 4] = [16, r, 0, 0x1000];
+        send(cnr, CM_QUERYRECORDRECT, t.as_mut_ptr() as u32, q.as_ptr() as u32);
+        let mut p = [t[0] + 4, t[1] + (t[3] - t[1]) * (2 * quarter + 1) / 8];
+        unsafe { WinMapWindowPoints(cnr, 1, p.as_mut_ptr(), 1) };
+        let di = [0u32; 11];
+        // DM_DRAGOVER
+        send(cnr, 0x032e, di.as_ptr() as u32, mp(p[0] as u32, p[1] as u32));
+        (DRAG_CODE.load(Ordering::Relaxed), DRAG_REC.load(Ordering::Relaxed))
+    };
+    check("DM_DRAGOVER on a row's edge: CN_DRAGOVER without CA_MIXEDTARGETEMPH", over(rows[1], 0) == (103, rows[1]));
+    ci[5] |= 0x0020_0000;
+    send(cnr, CM_SETCNRINFO, ci.as_ptr() as u32, CMA_FLWINDOWATTR);
+    check("with it: CN_DRAGOVER in the middle", over(rows[1], 1) == (103, rows[1]));
+    check("CN_DRAGAFTER at the lower edge: after the row", over(rows[1], 0) == (101, rows[1]));
+    check("CN_DRAGAFTER at the upper edge: after the row above, or CMA_FIRST", over(rows[1], 3) == (101, rows[0]) && over(rows[0], 3) == (101, CMA_FIRST));
+    // DM_DRAGLEAVE
+    send(cnr, 0x032d, 0, 0);
     // A tree: a child record under the first one.
     let child = send(cnr, CM_ALLOCRECORD, 4, 1);
     wr(child, R_PSZTREE, b"Child\0".as_ptr() as u32);

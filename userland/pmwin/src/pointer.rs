@@ -81,7 +81,7 @@ fn hot_scaled(v: i32, from: i32, to: i32) -> i32 {
 
 /// System pointer `id`, created on first use.
 pub fn system(id: u32) -> u32 {
-    if id == 0 || id > sysptr::SPTR_RS2_FOLDER_OPEN {
+    if id == 0 || id > sysptr::SPTR_RS2_PICKED {
         return 0;
     }
     let s = st();
@@ -617,6 +617,64 @@ pub extern "C" fn Rs2HoldPointer(h: u32) -> u32 {
     1
 }
 
+/// Rs2LazyPointer(fOn) (private, for PMDRAG): objects are picked up, or
+/// down again: the pointer, whatever its shape, has a case beside it
+/// meanwhile.
+#[unsafe(no_mangle)]
+pub extern "C" fn Rs2LazyPointer(on: u32) -> u32 {
+    let s = st();
+    if s.lazy_ptr != (on != 0) {
+        erase(s);
+        s.lazy_ptr = on != 0;
+        with_case();
+        let s = st();
+        if s.ptr_hardware {
+            upload(s);
+        }
+        draw(s);
+    }
+    1
+}
+
+/// Make the shape for the current pointer while objects are picked up: it
+/// and the case, right of and below the hot spot.
+fn with_case() {
+    let old = core::mem::replace(&mut st().lazy_shape, 0);
+    if old != 0 {
+        st().ptrs[(old - BASE) as usize] = None;
+    }
+    if !st().lazy_ptr {
+        return;
+    }
+    let case = system(sysptr::SPTR_RS2_PICKED);
+    let (Some(p), Some(c)) = (get(st().cur_ptr), get(case)) else { return };
+    // Both hot spots at the same place of a picture that holds both.
+    let left = p.hot.x.max(c.hot.x);
+    let below = p.hot.y.max(c.hot.y);
+    let w = left + (p.img.w - p.hot.x).max(c.img.w - c.hot.x);
+    let h = below + (p.img.h - p.hot.y).max(c.img.h - c.hot.y);
+    let mut img = Image::new(w, h);
+    for o in [p, c] {
+        let (dx, dy) = (left - o.hot.x, below - o.hot.y);
+        for y in 0..o.img.h {
+            for x in 0..o.img.w {
+                let v = o.img.at(x, y);
+                if v != icon::TRANSPARENT {
+                    img.set(x + dx, y + dy, v);
+                }
+            }
+        }
+    }
+    let mini = p.mini.clone();
+    let shape = add(PtrObj { pid: 0, hot: Point::new(left, below), pointer: true, img, mini, mono: false });
+    st().lazy_shape = shape;
+}
+
+/// The pointer on the screen: the current one, or it with the case.
+fn shown(s: &State) -> u32 {
+    if s.lazy_shape != 0 { s.lazy_shape } else { s.cur_ptr }
+}
+
 // ---- The mouse pointer ----
 
 /// Show system pointer `id`.
@@ -641,6 +699,10 @@ pub fn set_shape(h: u32) {
     }
     erase(s);
     s.cur_ptr = h;
+    if s.lazy_ptr {
+        with_case();
+    }
+    let s = st();
     if s.ptr_hardware {
         upload(s);
     }
@@ -649,7 +711,7 @@ pub fn set_shape(h: u32) {
 
 /// Give the shape to the hardware cursor.
 fn upload(s: &mut State) {
-    let Some(p) = get(s.cur_ptr) else {
+    let Some(p) = get(shown(s)) else {
         let none = [0u32; 1];
         unsafe { Rs2SetPointerShape(1, 1, 0, 0, none.as_ptr()) };
         return;
@@ -711,7 +773,7 @@ pub extern "C" fn WinShowPointer(_desk: u32, show: u32) -> u32 {
 /// Where the current shape goes with the hot spot at `p`: its bottom-left
 /// corner, and the image.
 fn placed(s: &State, p: Point) -> Option<(Point, &'static Image)> {
-    let o = get(s.cur_ptr)?;
+    let o = get(shown(s))?;
     Some((Point::new(p.x - o.hot.x, p.y - o.hot.y), &o.img))
 }
 
