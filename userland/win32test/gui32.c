@@ -985,6 +985,47 @@ static void system_icon_checks(void)
     ReleaseDC(NULL, screen);
 }
 
+/* Buttons with a picture, push-like check boxes. */
+static void button_styles(void)
+{
+    HWND b = CreateWindowA("BUTTON", "", WS_CHILD | WS_VISIBLE | BS_BITMAP, 0, 0, 40, 30, main_wnd, (HMENU)77, NULL, NULL);
+    HDC dc = GetDC(b), mem;
+    HBITMAP bm = CreateCompatibleBitmap(dc, 10, 10);
+    RECT r = {0, 0, 10, 10};
+    HBRUSH red = CreateSolidBrush(RGB(255, 0, 0));
+    HGDIOBJ old;
+    mem = CreateCompatibleDC(dc);
+    old = SelectObject(mem, bm);
+    FillRect(mem, &r, red);
+    SelectObject(mem, old);
+    DeleteDC(mem);
+    DeleteObject(red);
+    check("BM_SETIMAGE", SendMessageA(b, BM_SETIMAGE, IMAGE_BITMAP, (LPARAM)bm) == 0 && SendMessageA(b, BM_GETIMAGE, IMAGE_BITMAP, 0) == (LRESULT)bm);
+    UpdateWindow(b);
+    check("a picture button shows it in the middle", GetPixel(dc, 20, 15) == RGB(255, 0, 0) && GetPixel(dc, 10, 15) != RGB(255, 0, 0));
+    SendMessageA(b, BM_SETSTYLE, BS_DEFPUSHBUTTON, TRUE);
+    UpdateWindow(b);
+    check("BM_SETSTYLE leaves BS_BITMAP", (GetWindowLongA(b, GWL_STYLE) & 0xffff) == (BS_BITMAP | BS_DEFPUSHBUTTON) && GetPixel(dc, 20, 15) == RGB(255, 0, 0));
+    EnableWindow(b, FALSE);
+    UpdateWindow(b);
+    check("a disabled one is grey", GetPixel(dc, 20, 15) == GetSysColor(COLOR_BTNSHADOW));
+    ReleaseDC(b, dc);
+    DestroyWindow(b);
+    DeleteObject(bm);
+    b = CreateWindowA("BUTTON", "", WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX | BS_PUSHLIKE, 0, 0, 40, 30, main_wnd, (HMENU)77, NULL, NULL);
+    dc = GetDC(b);
+    UpdateWindow(b);
+    {
+        COLORREF up = GetPixel(dc, 10, 1), down;
+        SendMessageA(b, BM_CLICK, 0, 0);
+        UpdateWindow(b);
+        down = GetPixel(dc, 10, 1);
+        check("a push-like check box is down while checked", up == RGB(255, 255, 255) && down == GetSysColor(COLOR_BTNSHADOW) && SendMessageA(b, BM_GETCHECK, 0, 0) == 1);
+    }
+    ReleaseDC(b, dc);
+    DestroyWindow(b);
+}
+
 /* A checked check box shows a tick, not an X: the tick's first column
  * is low in the box, where an X's arm is high. */
 static void tick_checks(void)
@@ -1022,6 +1063,7 @@ static void user_checks(void)
     ownerdraw_clip_checks();
     system_icon_checks();
     tick_checks();
+    button_styles();
     check("WM_CREATE", got_create == 1);
     check("CREATESTRUCT lpCreateParams", create_param == 0x5150);
     check("CREATESTRUCT lpszName", got_create_param);
