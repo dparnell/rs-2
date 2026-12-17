@@ -56,6 +56,7 @@ impl<D: BlockDevice> Volume<D> {
             if free {
                 *byte |= mask;
                 self.free += 1;
+                self.freed(s);
             } else {
                 *byte &= !mask;
                 self.free -= 1;
@@ -93,6 +94,7 @@ impl<D: BlockDevice> Volume<D> {
             if free {
                 *byte |= mask;
                 self.free += 1;
+                self.freed(s);
             } else {
                 *byte &= !mask;
                 self.free -= 1;
@@ -111,22 +113,52 @@ impl<D: BlockDevice> Volume<D> {
         self.set_bits(start, n, true)
     }
 
-    /// First free sector at or after `from`.
+    /// First free sector at or after `from`. The last long stretch found
+    /// to be in use is remembered (`used`): on a full volume a search
+    /// from a directory or file near the front would read through it for
+    /// each sector.
     fn find_free(&self, from: u32) -> Option<u32> {
-        let mut s = from;
-        while s < self.total {
-            let bit = (s % BAND) as usize;
-            let byte = self.bitmaps[(s / BAND) as usize][bit / 8];
-            if byte == 0 && bit.is_multiple_of(8) {
-                s += 8;
+        let (lo, hi) = self.used.get();
+        let known = (lo..hi).contains(&from);
+        let mut s = if known { hi } else { from };
+        let found = loop {
+            if s >= self.total {
+                break None;
+            }
+            if !known && (lo..hi).contains(&s) {
+                s = hi;
                 continue;
             }
-            if byte & (1 << (bit % 8)) != 0 {
-                return Some(s);
+            let bit = (s % BAND) as usize;
+            let bits = &self.bitmaps[(s / BAND) as usize];
+            if bit.is_multiple_of(64)
+                && let Some(w) = bits.get(bit / 8..bit / 8 + 8)
+            {
+                let w = u64::from_le_bytes([w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]]);
+                s += w.trailing_zeros();
+                if w != 0 {
+                    break (s < self.total).then_some(s);
+                }
+                continue;
+            }
+            if bits[bit / 8] & (1 << (bit % 8)) != 0 {
+                break Some(s);
             }
             s += 1;
+        };
+        let (start, end) = (if known { lo } else { from }, found.unwrap_or(self.total));
+        if end - start.min(end) >= hi - lo {
+            self.used.set((start, end));
         }
-        None
+        found
+    }
+
+    /// Sector `s` is free again.
+    fn freed(&self, s: u32) {
+        let (lo, hi) = self.used.get();
+        if (lo..hi).contains(&s) {
+            self.used.set(if s - lo >= hi - s { (lo, s) } else { (s + 1, hi) });
+        }
     }
 
     /// Take up to `max` free sectors starting exactly at `s`; returns how

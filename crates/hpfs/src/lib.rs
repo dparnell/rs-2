@@ -192,6 +192,8 @@ pub struct Volume<D: BlockDevice> {
     pub(crate) bitmap_secs: Vec<u32>,
     pub(crate) bitmaps: Vec<Vec<u8>>,
     pub(crate) free: u32,
+    /// A stretch (from, to) without a free sector.
+    pub(crate) used: core::cell::Cell<(u32, u32)>,
     pub(crate) band: DirBand,
     /// Hot-fixed sectors: (bad sector, replacement).
     pub(crate) hotfix: Vec<(u32, u32)>,
@@ -252,6 +254,7 @@ impl<D: BlockDevice> Volume<D> {
             root: rd32(&s, sb::ROOT),
             bitmap_secs: Vec::new(),
             bitmaps: Vec::new(),
+            used: core::cell::Cell::new((0, 0)),
             free: 0,
             band: DirBand {
                 start: rd32(&s, sb::DIR_BAND_START),

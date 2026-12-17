@@ -13,6 +13,7 @@ ILIsParent=__w32t_ILIsParent @23
 ILFindChild=__w32t_ILFindChild @24
 ILCombine=__w32t_ILCombine @25
 SHILCreateFromPath=__w32t_SHILCreateFromPath @28
+GetFileNameFromBrowse=__w32t_GetFileNameFromBrowse @51
 Shell_MergeMenus=__w32t_Shell_MergeMenus @67
 SHShellFolderView_Message=__w32t_SHShellFolderView_Message @73
 SHCreateStdEnumFmtEtc=__w32t_SHCreateStdEnumFmtEtc @74

@@ -33,6 +33,7 @@ mod map;
 mod spool;
 mod sqlite;
 mod stack;
+mod lazy;
 mod store;
 mod wide;
 
@@ -748,9 +749,10 @@ pub extern "C" fn RegCloseKey(h: u32) -> u32 {
     }
 }
 
-/// RegFlushKey(hKey): the profiles are written through already.
+/// RegFlushKey(hKey): what was written is on the disk.
 #[unsafe(no_mangle)]
 pub extern "C" fn RegFlushKey(h: u32) -> u32 {
+    store::flush(u32::MAX);
     if key_of(h).is_some() { ERROR_SUCCESS } else { ERROR_BADKEY }
 }
 

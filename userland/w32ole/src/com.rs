@@ -775,3 +775,57 @@ pub unsafe extern "stdcall" fn CoUnmarshalHresult(stm: u32, out: *mut u32) -> u3
     }
     r
 }
+
+// ---- Security between apartments: there is none ----
+
+static PROXY_CLASSES: crate::Global<alloc::vec::Vec<([u32; 4], [u32; 4])>> = crate::Global::new(alloc::vec::Vec::new());
+
+/// CoRegisterPSClsid: this process's proxy class of an interface.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn CoRegisterPSClsid(iid: *const [u32; 4], class: *const [u32; 4]) -> u32 {
+    if iid.is_null() || class.is_null() {
+        return crate::E_INVALIDARG;
+    }
+    let (i, c) = unsafe { (iid.read_unaligned(), class.read_unaligned()) };
+    PROXY_CLASSES.with(|v| {
+        v.retain(|e| e.0 != i);
+        v.push((i, c));
+    });
+    crate::S_OK
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn CoSetProxyBlanket(_p: u32, _authn: u32, _authz: u32, _name: u32, _level: u32, _imp: u32, _id: u32, _caps: u32) -> u32 {
+    crate::S_OK
+}
+
+/// What every call has: no authentication, the caller is impersonated.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn CoQueryProxyBlanket(_p: u32, authn: *mut u32, authz: *mut u32, name: *mut u32, level: *mut u32, imp: *mut u32, id: *mut u32, caps: *mut u32) -> u32 {
+    for (p, v) in [(authn, 10), (authz, 0), (name, 0), (level, 2), (imp, 3), (id, 0), (caps, 0)] {
+        if !p.is_null() {
+            unsafe { p.write_unaligned(v) };
+        }
+    }
+    crate::S_OK
+}
+
+/// The caller is the same user.
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn CoImpersonateClient() -> u32 {
+    crate::S_OK
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn CoRevertToSelf() -> u32 {
+    crate::S_OK
+}
+
+/// CoGetCallerTID: S_FALSE, the caller is of another process (or none).
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn CoGetCallerTID(o: *mut u32) -> u32 {
+    if !o.is_null() {
+        unsafe { *o = 0 };
+    }
+    1
+}

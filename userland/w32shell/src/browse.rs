@@ -449,3 +449,22 @@ pub unsafe extern "stdcall" fn SHBrowseForFolderW(bi: u32) -> *mut u8 {
     wr32(bi, 28, crate::info::icon_index(&items, false) as u32);
     alloc_list(&items)
 }
+
+unsafe extern "stdcall" {
+    #[link_name = "W32USER.GetOpenFileNameW"]
+    fn GetOpenFileNameW(st: *mut u32) -> i32;
+}
+
+/// #51: choose a file ("Browse..."). `filters` are pairs of strings; the
+/// name there is, then the one chosen, is in `path` (`n` characters).
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn GetFileNameFromBrowse(owner: u32, path: u32, n: u32, dir: u32, ext: u32, filters: u32, title: u32) -> i32 {
+    // OPENFILENAMEW (76 bytes): hWnd, lpstrFilter, nFilterIndex,
+    // lpstrFile, nMaxFile, lpstrInitialDir, lpstrTitle, Flags
+    // (EXPLORER, PATHMUSTEXIST, FILEMUSTEXIST, HIDEREADONLY,
+    // NOCHANGEDIR), lpstrDefExt.
+    let mut o = [0u32; 19];
+    (o[0], o[1], o[3], o[6], o[7], o[8]) = (76, owner, filters, 1, path, n);
+    (o[11], o[12], o[13], o[15]) = (dir, title, 0x8_180c, ext);
+    unsafe { GetOpenFileNameW(o.as_mut_ptr()) }
+}

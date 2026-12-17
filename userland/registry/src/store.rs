@@ -1,8 +1,8 @@
 //! Where the keys and values are kept: an SQLite database,
 //! \OS2\SYSTEM\REGISTRY.DB on the boot drive, shared by every process
 //! (SQLite's locking, sqlite/rs2.c). Each call is a transaction of its
-//! own, committed when it returns, so another process sees it at once;
-//! RegFlushKey has nothing left to do. A key that exists already and a
+//! own, committed when it returns, or part of one with those before and
+//! after it (lazy.rs); another process sees it at once either way. A key that exists already and a
 //! value set to what it holds need no write transaction (Delphi 7's IDE
 //! opens and sets thousands on its first start).
 //!
@@ -50,6 +50,7 @@ fn sem() -> u32 {
 fn with<R>(f: impl FnOnce(&mut Db) -> R) -> Option<R> {
     let s = sem();
     unsafe { os2::DosRequestMutexSem(s, u32::MAX) };
+    crate::lazy::settle();
     let db = unsafe { &mut *core::ptr::addr_of_mut!(DB) };
     let tried = unsafe { &mut *core::ptr::addr_of_mut!(TRIED) };
     if db.is_none() && !*tried {
@@ -198,16 +199,36 @@ fn put_value(db: &mut Db, key: i64, uname: &[u8], name: &[u8], ty: u32, data: &[
 /// batch's transaction it is part of that.
 fn write(db: &mut Db, f: impl FnOnce(&mut Db) -> bool) -> bool {
     if db.in_transaction() {
+        crate::lazy::wrote();
         return f(db);
     }
     if !db.exec(b"BEGIN IMMEDIATE\0") {
         return false;
     }
     if f(db) {
-        db.exec(b"COMMIT\0")
+        crate::lazy::leave() || db.exec(b"COMMIT\0")
     } else {
         db.exec(b"ROLLBACK\0");
         false
+    }
+}
+
+/// Commit the transaction left open (lazy.rs), if there is one.
+pub fn flush(wait: u32) {
+    let s = sem();
+    if unsafe { os2::DosRequestMutexSem(s, wait) } != 0 {
+        return;
+    }
+    if let Some(db) = unsafe { &mut *core::ptr::addr_of_mut!(DB) } {
+        commit_open(db);
+    }
+    unsafe { os2::DosReleaseMutexSem(s) };
+}
+
+fn commit_open(db: &mut Db) {
+    if crate::lazy::open() {
+        crate::stack::deep(|| db.exec(b"COMMIT\0"));
+        crate::lazy::closed();
     }
 }
 
@@ -218,13 +239,14 @@ pub fn batch(f: impl FnOnce()) {
     let own = with(|db| !db.in_transaction() && db.exec(b"BEGIN IMMEDIATE\0")).unwrap_or(false);
     f();
     if own {
-        with(|db| db.exec(b"COMMIT\0"));
+        with(|db| crate::lazy::leave() || db.exec(b"COMMIT\0"));
     }
 }
 
 /// End the transaction going on, if any, and begin another if `on`.
 pub fn transaction(on: bool) {
     with(|db| {
+        commit_open(db);
         if db.in_transaction() {
             db.exec(b"COMMIT\0");
         }
@@ -396,7 +418,7 @@ pub fn set_value(path: &[u8], name: &[u8], ty: u32, data: &[u8]) -> bool {
     with(|db| match id_of(db, path) {
         // The same value again: nothing to write.
         Some(id) if same_value(db, id, &uname, name, ty, data) => true,
-        Some(id) => put_value(db, id, &uname, name, ty, data),
+        Some(id) => write(db, |db| put_value(db, id, &uname, name, ty, data)),
         None => false,
     })
     .unwrap_or(false)
@@ -404,6 +426,13 @@ pub fn set_value(path: &[u8], name: &[u8], ty: u32, data: &[u8]) -> bool {
 
 /// Delete a value; false when there was none.
 pub fn delete_value(path: &[u8], uname: &[u8]) -> bool {
-    with(|db| db.run(b"DELETE FROM vals WHERE key=(SELECT id FROM keys WHERE path=?1) AND uname=?2", &[Arg::B(path), Arg::B(uname)]) && db.changes() > 0)
-        .unwrap_or(false)
+    with(|db| {
+        let mut gone = false;
+        write(db, |db| {
+            let ok = db.run(b"DELETE FROM vals WHERE key=(SELECT id FROM keys WHERE path=?1) AND uname=?2", &[Arg::B(path), Arg::B(uname)]);
+            gone = ok && db.changes() > 0;
+            ok
+        }) && gone
+    })
+    .unwrap_or(false)
 }

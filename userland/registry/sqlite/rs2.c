@@ -293,21 +293,31 @@ static int x_open(sqlite3_vfs *vfs, sqlite3_filename zName, sqlite3_file *p, int
     return SQLITE_OK;
 }
 
-static int x_delete(sqlite3_vfs *vfs, const char *z, int sync) {
-    char name[MAXNAME];
-    ULONG r;
-    (void)vfs, (void)sync;
-    if (!os2_name(z, name)) return SQLITE_IOERR_DELETE;
-    r = DosDelete(name);
-    if (r == ERROR_FILE_NOT_FOUND || r == ERROR_PATH_NOT_FOUND) return SQLITE_IOERR_DELETE_NOENT;
-    return r ? SQLITE_IOERR_DELETE : SQLITE_OK;
-}
-
 /* A journal SQLite asks about before every transaction: kept open once
    found (journal_mode=TRUNCATE leaves it there, empty), so the question
    is its size, not a search of its directory. */
 static char jnl_name[MAXNAME];
 static ULONG jnl_hf;
+
+static int x_delete(sqlite3_vfs *vfs, const char *z, int sync) {
+    char name[MAXNAME];
+    ULONG r, hf, action;
+    (void)vfs, (void)sync;
+    if (!os2_name(z, name)) return SQLITE_IOERR_DELETE;
+    if (jnl_hf && strcmp(jnl_name, name) == 0) {
+        DosClose(jnl_hf);
+        jnl_hf = 0;
+    }
+    r = DosDelete(name);
+    if (r == ERROR_FILE_NOT_FOUND || r == ERROR_PATH_NOT_FOUND) return SQLITE_IOERR_DELETE_NOENT;
+    /* Other processes have the journal open (as this one had, x_access):
+       empty it is as good as gone. */
+    if (r && DosOpen(name, &hf, &action, 0, 0, 0x01, 0x40 | 0x80 | 0x2000 | 2, 0) == 0) {
+        r = DosSetFileSize(hf, 0);
+        DosClose(hf);
+    }
+    return r ? SQLITE_IOERR_DELETE : SQLITE_OK;
+}
 
 static int x_access(sqlite3_vfs *vfs, const char *z, int what, int *out) {
     char name[MAXNAME];
