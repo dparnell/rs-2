@@ -89,7 +89,7 @@ const CONTAINER: Guid = Guid::ole(0x11b);
 const BINDCTX: Guid = Guid::ole(0x0e);
 const ENUMUNKNOWN: Guid = Guid::ole(0x100);
 
-static TABLE: [Fixed; 18] = [
+static TABLE: [Fixed; 19] = [
     Fixed { iid: PERSIST, void: false, methods: &[&[OutGuid]] },
     Fixed {
         iid: PERSISTSTORAGE,
@@ -190,6 +190,8 @@ static TABLE: [Fixed; 18] = [
     },
     Fixed { iid: CLIENTSITE, void: false, methods: &[&[], &[D, D, OutIf(MONIKER)], &[OutIf(CONTAINER)], &[], &[D], &[]] },
     Fixed { iid: CONTAINER, void: false, methods: &[&[If(BINDCTX), Str, Out(1), OutIf(MONIKER)], &[D, OutIf(ENUMUNKNOWN)], &[D]] },
+    // IParseDisplayName.
+    Fixed { iid: Guid::ole(0x11a), void: false, methods: &[&[If(BINDCTX), Str, Out(1), OutIf(MONIKER)]] },
     // IOleItemContainer.
     Fixed {
         iid: Guid::ole(0x11c),
