@@ -283,6 +283,7 @@ dependencies = [
  "smb",
  "tcpip",
  "timezone",
+ "udf",
  "wlan",
 ]
 
@@ -313,6 +314,13 @@ version = "0.1.0"
 [[package]]
 name = "timezone"
 version = "0.1.0"
+
+[[package]]
+name = "udf"
+version = "0.1.0"
+dependencies = [
+ "inflate",
+]
 
 [[package]]
 name = "uls"

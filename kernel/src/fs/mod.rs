@@ -16,6 +16,7 @@ pub mod fatfs;
 pub mod hostfs;
 pub mod hpfsfs;
 pub mod iso9660;
+pub mod udffs;
 pub mod jfsfs;
 pub mod ntfsfs;
 pub mod path;

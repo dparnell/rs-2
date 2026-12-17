@@ -1,0 +1,10 @@
+[package]
+name = "udf"
+description = "no_std UDF (ECMA-167, OSTA UDF 1.02 to 2.60) file system reader for DVDs"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+
+[dev-dependencies]
+inflate = { path = "../inflate" }

@@ -37,7 +37,7 @@ pub fn start() {
 /// Recognise and mount one volume; returns its drive letter.
 fn mount_volume(dev: Arc<dyn BlockDev>, optical: bool) -> Option<u8> {
     let fs: Arc<dyn FileSystem> = if optical {
-        crate::fs::iso9660::Iso9660::mount(dev).ok()?
+        crate::fs::cdrom::mount_disc(dev).ok()?
     } else if crate::fs::hpfsfs::probe(&dev) {
         crate::fs::hpfsfs::HpfsFs::mount(dev).ok()?
     } else {

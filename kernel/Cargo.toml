@@ -21,6 +21,7 @@ hpfs = { path = "../crates/hpfs" }
 pathcache = { path = "../crates/pathcache" }
 jfs = { path = "../crates/jfs" }
 ext4 = { path = "../crates/ext4" }
+udf = { path = "../crates/udf" }
 exfat = { path = "../crates/exfat" }
 ntfs = { path = "../crates/ntfs" }
 ninep = { path = "../crates/ninep" }

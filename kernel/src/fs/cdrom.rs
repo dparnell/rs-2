@@ -1,5 +1,5 @@
 //! A CD drive's file system: the drive has its letter from boot, with or
-//! without a disc; the disc's ISO 9660 volume is mounted when the drive is
+//! without a disc; the disc's UDF or ISO 9660 volume is mounted when the drive is
 //! first used, and again after a failed access (the disc was taken out or
 //! changed), so a disc put in later, or a different one, is found.
 
@@ -18,12 +18,18 @@ pub struct CdDrive {
     volume: SpinLock<Option<Arc<dyn FileSystem>>>,
 }
 
+/// The UDF volume of a disc that has one (a DVD's ISO 9660 half may only
+/// hold a README), else its ISO 9660 one.
+pub fn mount_disc(dev: Arc<dyn BlockDev>) -> Result<Arc<dyn FileSystem>, u32> {
+    super::udffs::UdfFs::mount(dev.clone()).or_else(|_| super::iso9660::Iso9660::mount(dev))
+}
+
 impl CdDrive {
     /// A disc there at boot is mounted at once (an empty drive is not
     /// touched until it is used).
     pub fn new(raw: Arc<dyn BlockDev>, has_disc: bool) -> Arc<dyn FileSystem> {
         let dev = crate::api::harderr::wrap(raw.clone());
-        let volume = if has_disc { super::iso9660::Iso9660::mount(dev.clone()).ok() } else { None };
+        let volume = if has_disc { mount_disc(dev.clone()).ok() } else { None };
         Arc::new(CdDrive { raw, dev, volume: SpinLock::new(volume) })
     }
 
@@ -49,7 +55,7 @@ impl CdDrive {
         if !ok && quiet {
             return Err(err::NOT_READY);
         }
-        let v = super::iso9660::Iso9660::mount(self.dev.clone()).map_err(|_| err::NOT_READY)?;
+        let v = mount_disc(self.dev.clone()).map_err(|_| err::NOT_READY)?;
         *self.volume.lock() = Some(v.clone());
         Ok(v)
     }
@@ -90,7 +96,7 @@ fn is_device_error(e: u32) -> bool {
 
 impl FileSystem for CdDrive {
     fn name(&self) -> &'static str {
-        "CDFS"
+        self.volume.lock().as_ref().map_or("CDFS", |v| v.name())
     }
     fn stat(&self, path: &str) -> Result<FileInfo, u32> {
         self.with(|v| v.stat(path))
