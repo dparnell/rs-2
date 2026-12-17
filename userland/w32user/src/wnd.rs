@@ -2166,7 +2166,8 @@ pub fn destroy_window(h: u16) -> bool {
     for o in owned_popups(h) {
         destroy_window(o);
     }
-    if wnd(h).is_none() {
+    // (Gone, or called again for it while it goes.)
+    if wnd(h).is_none_or(|w| w.destroying) {
         return true;
     }
     if crate::hook::has(crate::hook::WH_CBT) && wnd(h).is_some_and(|w| w.created) {
@@ -2183,15 +2184,43 @@ pub fn destroy_window(h: u16) -> bool {
     }
     send(h, W_DESTROY, 0, 0);
     unsafe { WinDestroyWindow(f) };
-    if wnd(h).is_some() {
-        send(h, W_NCDESTROY, 0, 0);
-    }
-    forget(h);
+    nc_destroy(h);
     // (PM does not tell a destroyed window that another is active.)
     if top {
         activate_app(false);
     }
     true
+}
+
+/// Is a window above `h` being destroyed by this thread's DestroyWindow?
+fn going_with_parent(h: u16) -> bool {
+    let me = crate::tid();
+    let mut h = h;
+    for _ in 0..64 {
+        match wnd(h) {
+            Some(w) if w.style & WS_CHILD != 0 && w.parent != 0 => h = w.parent,
+            _ => return false,
+        }
+        if wnd(h).is_some_and(|w| w.destroying && w.tid == me) {
+            return true;
+        }
+    }
+    false
+}
+
+/// WM_NCDESTROY, to the children that got WM_DESTROY with the window and
+/// then to it: all of them still find each other until then (MFC's views
+/// ask for their frame in WM_DESTROY).
+fn nc_destroy(h: u16) {
+    for c in children(h) {
+        if wnd(c).is_some_and(|w| w.destroying) {
+            nc_destroy(c);
+        }
+    }
+    if wnd(h).is_some() {
+        send(h, W_NCDESTROY, 0, 0);
+    }
+    forget(h);
 }
 
 /// Remove a window from the table (its data is freed later).
@@ -3322,7 +3351,14 @@ extern "C" fn pm_wndproc(pmh: u32, msg: u32, mp1: u32, mp2: u32) -> u32 {
         // A child window of one being destroyed (DestroyWindow tells the
         // window itself).
         WM_DESTROY => {
-            if !wnd(h).is_some_and(|w| w.destroying) {
+            if wnd(h).is_some_and(|w| w.destroying) {
+            } else if going_with_parent(h) {
+                // (WM_NCDESTROY comes from there, children first.)
+                if let Some(w) = wnd(h) {
+                    w.destroying = true;
+                }
+                send_inflight(h, W_DESTROY, 0, 0, q);
+            } else {
                 send_inflight(h, W_DESTROY, 0, 0, q);
                 send(h, W_NCDESTROY, 0, 0);
                 forget(h);

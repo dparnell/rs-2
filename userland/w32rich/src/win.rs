@@ -127,6 +127,12 @@ unsafe extern "stdcall" {
     pub fn IsClipboardFormatAvailable(f: u32) -> i32;
     #[link_name = "W32USER.GetCursorPos"]
     pub fn GetCursorPos(p: *mut [i32; 2]) -> i32;
+    #[link_name = "W32USER.ClientToScreen"]
+    pub fn ClientToScreen(h: u32, p: *mut [i32; 2]) -> i32;
+    #[link_name = "W32KERN.LoadLibraryA"]
+    pub fn LoadLibraryA(s: *const u8) -> u32;
+    #[link_name = "W32KERN.GetProcAddress"]
+    pub fn GetProcAddress(m: u32, s: *const u8) -> u32;
     #[link_name = "W32USER.ScreenToClient"]
     pub fn ScreenToClient(h: u32, p: *mut [i32; 2]) -> i32;
     #[link_name = "W32USER.MessageBeep"]

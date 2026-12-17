@@ -496,6 +496,24 @@ pub fn control_proc(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
             if let Some(w) = wnd(h) {
                 w.data = Some(alloc::boxed::Box::new(new_bar(pm, style & SBS_VERT != 0, 0, 0)));
             }
+            // SBS_LEFTALIGN (SBS_TOPALIGN) and SBS_RIGHTALIGN
+            // (SBS_BOTTOMALIGN): of the standard width, at that edge of
+            // the rectangle given.
+            if lp != 0 && style & 0x18 == 0 && style & 6 != 0 {
+                let cs = |k: u32| unsafe { ((lp + 4 * k) as *const i32).read_unaligned() };
+                let (mut cy, mut cx, mut y, mut x) = (cs(4), cs(5), cs(6), cs(7));
+                let far = style & 4 != 0;
+                if style & SBS_VERT != 0 {
+                    let n = crate::user32::GetSystemMetrics(2);
+                    x += if far { cx - n } else { 0 };
+                    cx = n;
+                } else {
+                    let n = crate::user32::GetSystemMetrics(3);
+                    y += if far { cy - n } else { 0 };
+                    cy = n;
+                }
+                move_window(h, x, y, cx, cy, 3); // SWP_SIZE, SWP_MOVE
+            }
             0
         }
         W_ERASEBKGND => 1,
