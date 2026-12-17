@@ -121,6 +121,7 @@ fn ready() -> bool {
         seed_hlink(Hive::System);
         seed_wic(Hive::System);
         seed_msxml(Hive::System);
+        seed_classes(Hive::System, &[(b"{00BB2763-6A77-11D0-A535-00C04FD7D062}", b"Microsoft AutoComplete")], b"shell32.dll", b"Apartment");
         seed_fonts();
         seed_no_ie_check();
         seed_html_help();

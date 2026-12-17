@@ -23,6 +23,7 @@
 extern crate alloc;
 extern crate os2;
 
+mod autocomp;
 mod browse;
 mod cpl;
 mod exec;

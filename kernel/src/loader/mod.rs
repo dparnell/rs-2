@@ -1050,6 +1050,7 @@ pub const WIN32_MODULES: &[(&str, &str)] = &[
     ("CTL3D32", "W32USER"),
     ("COMDLG32", "W32USER"),
     ("USP10", "W32USER"),
+    ("MSCTF", "W32USER"),
     // The C runtimes: Windows' own MSVCRT.DLL, Visual C++'s and the UCRT.
     ("MSVCRT", "W32CRT"),
     // Visual C++ 6's C++ library: the few calls programs import (cxx.rs).

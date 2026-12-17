@@ -49,7 +49,7 @@ struct Link {
 
 type Fp = unsafe extern "C" fn();
 #[repr(C)]
-struct Vtbl<const N: usize>([Fp; N]);
+pub struct Vtbl<const N: usize>(pub [Fp; N]);
 unsafe impl<const N: usize> Sync for Vtbl<N> {}
 
 macro_rules! thunks {
@@ -98,6 +98,8 @@ struct Factory {
 }
 unsafe impl Sync for Factory {}
 static FACTORY: Factory = Factory { vtbl: VTBL_CF.0.as_ptr() as *const u32 };
+/// AutoComplete's.
+static AC_FACTORY: Factory = Factory { vtbl: VTBL_CF.0.as_ptr() as *const u32 };
 
 fn new_link() -> *mut Link {
     Box::into_raw(Box::new(Link {
@@ -379,13 +381,16 @@ pub extern "stdcall" fn Rs2CfRelease(_this: u32) -> u32 {
     1
 }
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn Rs2CfCreateInstance(_this: u32, outer: u32, riid: u32, out: *mut u32) -> u32 {
+pub extern "stdcall" fn Rs2CfCreateInstance(this: u32, outer: u32, riid: u32, out: *mut u32) -> u32 {
     if out.is_null() {
         return E_POINTER;
     }
     unsafe { *out = 0 };
     if outer != 0 {
         return CLASS_E_NOAGGREGATION;
+    }
+    if this == &AC_FACTORY as *const Factory as u32 {
+        return crate::autocomp::Rs2AcQuery(&crate::autocomp::OBJECT as *const _ as u32, riid, out);
     }
     let l = new_link() as u32;
     let r = query(l, riid, out);
@@ -397,17 +402,19 @@ pub extern "stdcall" fn Rs2CfLockServer(_this: u32, _lock: i32) -> u32 {
     S_OK
 }
 
-/// DllGetClassObject: the ShellLink class's factory.
+/// DllGetClassObject: the ShellLink and AutoComplete classes' factories.
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn DllGetClassObject(clsid: u32, riid: u32, out: *mut u32) -> u32 {
     if out.is_null() {
         return E_POINTER;
     }
     unsafe { *out = 0 };
-    if guid(clsid) != CLSID_SHELLLINK {
-        return CLASS_E_CLASSNOTAVAILABLE;
-    }
-    Rs2CfQuery(&FACTORY as *const Factory as u32, riid, out)
+    let f = match guid(clsid) {
+        CLSID_SHELLLINK => &FACTORY,
+        crate::autocomp::CLSID_AUTOCOMPLETE => &AC_FACTORY,
+        _ => return CLASS_E_CLASSNOTAVAILABLE,
+    };
+    Rs2CfQuery(f as *const Factory as u32, riid, out)
 }
 
 /// DllCanUnloadNow: W32SHELL stays.

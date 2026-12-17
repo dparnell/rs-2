@@ -58,6 +58,7 @@ mod edit;
 mod emf;
 mod foreign;
 mod gdi;
+mod msctf;
 mod gdi2;
 mod gdi32;
 mod glyph;

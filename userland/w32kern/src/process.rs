@@ -798,7 +798,7 @@ pub(crate) fn win32_module(name: &[u8]) -> Option<&'static [u8]> {
         b"MSXML" | b"MSXML2" | b"MSXML3" | b"MSXML6" => Some(b"W32XML"),
         b"OPENGL32" | b"GLU32" => Some(b"W32GL"),
         b"NTDLL" => Some(b"W32NTDLL"),
-        b"USER32" | b"GDI32" | b"MSIMG32" | b"COMDLG32" | b"WINSPOOL" | b"CTL3D32" | b"HHCTRL" | b"USP10" => Some(b"W32USER"),
+        b"USER32" | b"GDI32" | b"MSIMG32" | b"COMDLG32" | b"WINSPOOL" | b"CTL3D32" | b"HHCTRL" | b"USP10" | b"MSCTF" => Some(b"W32USER"),
         b"MSVCRT" | b"MSVCP60" | b"MSVCR70" | b"MSVCR71" | b"MSVCR80" | b"MSVCR90" | b"MSVCR110" | b"MSVCR120" | b"UCRTBASE" => Some(b"W32CRT"),
         // Visual C++ 2010's own when a program has it (the loader's
         // prefer_installed).
