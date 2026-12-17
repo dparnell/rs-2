@@ -123,8 +123,8 @@ fn wtext(s: &str) -> Vec<u8> {
 fn made_version(base: &[u8], ext: &str) -> Vec<u8> {
     let (ms, ls, text) = match base {
         b"COMCTL32" => (5 << 16 | 81, 4704 << 16 | 1100, "5.81.4704.1100"),
-        // Windows Installer 3.1, as W32MSI's DllGetVersion says.
-        b"MSI" | b"MSIEXEC" => (3 << 16 | 1, 4000 << 16, "3.1.4000.0"),
+        // Windows Installer 3.1 as XP SP3 has it (W32MSI's DllGetVersion).
+        b"MSI" | b"MSIEXEC" => (3 << 16 | 1, 4001 << 16 | 5512, "3.1.4001.5512"),
         // The Windows Imaging Component as Windows XP gets it (.NET 4's
         // setup looks at it).
         b"WINDOWSCODECS" | b"WINDOWSCODECSEXT" => (6 << 16, 6001 << 16 | 17009, "6.0.6001.17009"),

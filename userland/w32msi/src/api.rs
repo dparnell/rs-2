@@ -89,6 +89,7 @@ unsafe fn persist_arg_a(p: *const u8) -> (usize, Option<Vec<u16>>) {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MsiOpenDatabaseW(path: *const u16, persist: *const u16, out: *mut u32) -> u32 {
+    crate::clear(out);
     crate::api("MsiOpenDatabaseW", format_args!("{:x} {:x} {:x}", path as usize, persist as usize, out as usize));
     if out.is_null() {
         return ERROR_INVALID_PARAMETER;
@@ -104,6 +105,7 @@ pub unsafe extern "stdcall" fn MsiOpenDatabaseW(path: *const u16, persist: *cons
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MsiOpenDatabaseA(path: *const u8, persist: *const u8, out: *mut u32) -> u32 {
+    crate::clear(out);
     crate::api("MsiOpenDatabaseA", format_args!("{:x} {:x} {:x}", path as usize, persist as usize, out as usize));
     let w = wz(&unsafe { from_a(path) }.unwrap_or_default());
     let (n, p) = unsafe { persist_arg_a(persist) };
@@ -155,6 +157,7 @@ pub extern "stdcall" fn MsiGetDatabaseState(h: u32) -> i32 {
 }
 
 fn open_view(h: u32, q: Option<String>, out: *mut u32) -> u32 {
+    crate::clear(out);
     let Some(q) = q else { return ERROR_INVALID_PARAMETER };
     if out.is_null() {
         return ERROR_INVALID_PARAMETER;
@@ -207,6 +210,7 @@ pub extern "stdcall" fn MsiViewExecute(hv: u32, hrec: u32) -> u32 {
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn MsiViewFetch(hv: u32, out: *mut u32) -> u32 {
+    crate::clear(out);
     crate::api("MsiViewFetch", format_args!("{:x} {:x}", hv as usize, out as usize));
     if out.is_null() {
         return ERROR_INVALID_PARAMETER;
@@ -301,6 +305,7 @@ pub extern "stdcall" fn MsiViewModify(hv: u32, mode: i32, hrec: u32) -> u32 {
 /// MSICOLINFO_NAMES 0, MSICOLINFO_TYPES 1.
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn MsiViewGetColumnInfo(hv: u32, kind: u32, out: *mut u32) -> u32 {
+    crate::clear(out);
     crate::api("MsiViewGetColumnInfo", format_args!("{:x} {:x} {:x}", hv as usize, kind as usize, out as usize));
     if out.is_null() || kind > 1 {
         return ERROR_INVALID_PARAMETER;
@@ -359,6 +364,7 @@ pub unsafe extern "stdcall" fn MsiViewGetErrorA(hv: u32, buf: *mut u8, pcch: *mu
 }
 
 fn primary_keys(h: u32, table: Option<String>, out: *mut u32) -> u32 {
+    crate::clear(out);
     let Some(t) = table else { return ERROR_INVALID_PARAMETER };
     if out.is_null() {
         return ERROR_INVALID_PARAMETER;
@@ -649,6 +655,7 @@ pub extern "stdcall" fn MsiGetLastErrorRecord() -> u32 {
 // ---- Summary information ----
 
 fn summary(hdb: u32, path: Option<String>, _updates: u32, out: *mut u32) -> u32 {
+    crate::clear(out);
     if out.is_null() {
         return ERROR_INVALID_PARAMETER;
     }

@@ -1,5 +1,8 @@
-//! The program heap: an address-ordered free list over memory obtained with
-//! DosAllocMem. Large requests get their own memory object.
+//! The program heap. Small blocks (up to [`SMALL`] bytes) come from a
+//! free list for each size, filled a few KB at a time, and go back to it,
+//! so taking and freeing one is quick however many there are; others from
+//! an address-ordered free list over memory obtained with DosAllocMem.
+//! Large requests get their own memory object.
 
 use core::alloc::{GlobalAlloc, Layout};
 use core::ptr::{self, null_mut};
@@ -10,6 +13,10 @@ use crate::dos::*;
 const CHUNK: usize = 1 << 20;
 const LARGE: usize = 256 * 1024;
 const MIN: usize = 16;
+const SMALL: usize = 1024;
+const BINS: usize = SMALL / MIN;
+/// What a bin takes from the general list at once, at least.
+const FILL: usize = 4096;
 
 #[repr(C)]
 struct Free {
@@ -19,10 +26,12 @@ struct Free {
 
 struct Heap {
     head: *mut Free,
+    /// Free blocks of MIN, 2 * MIN... bytes, linked by their first word.
+    bins: [*mut *mut u8; BINS],
 }
 
 static LOCK: AtomicBool = AtomicBool::new(false);
-static mut HEAP: Heap = Heap { head: null_mut() };
+static mut HEAP: Heap = Heap { head: null_mut(), bins: [null_mut(); BINS] };
 
 fn lock() {
     while LOCK.compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed).is_err() {
@@ -34,7 +43,45 @@ fn unlock() {
     LOCK.store(false, Ordering::Release);
 }
 
+/// The size a block of `size` bytes takes.
+fn round(size: usize) -> usize {
+    size.max(MIN).next_multiple_of(MIN)
+}
+
 impl Heap {
+    unsafe fn take(&mut self, size: usize, align: usize) -> *mut u8 {
+        let n = round(size);
+        if n > SMALL || align > MIN {
+            return unsafe { self.alloc(n, align) };
+        }
+        let bin = n / MIN - 1;
+        if self.bins[bin].is_null() {
+            let count = (FILL / n).max(4);
+            let p = unsafe { self.alloc(n * count, MIN) };
+            if p.is_null() {
+                return p;
+            }
+            for i in (0..count).rev() {
+                let b = unsafe { p.add(i * n) } as *mut *mut u8;
+                unsafe { *b = self.bins[bin] as *mut u8 };
+                self.bins[bin] = b;
+            }
+        }
+        let b = self.bins[bin];
+        self.bins[bin] = unsafe { *b } as *mut *mut u8;
+        b as *mut u8
+    }
+
+    unsafe fn give(&mut self, p: *mut u8, size: usize, align: usize) {
+        let n = round(size);
+        if n > SMALL || align > MIN {
+            return unsafe { self.insert(p as usize, n) };
+        }
+        let b = p as *mut *mut u8;
+        unsafe { *b = self.bins[n / MIN - 1] as *mut u8 };
+        self.bins[n / MIN - 1] = b;
+    }
+
     unsafe fn insert(&mut self, addr: usize, size: usize) {
         unsafe {
             let mut prev: *mut Free = null_mut();
@@ -133,7 +180,7 @@ pub unsafe fn alloc_private(size: usize) -> *mut u8 {
         return if rc == 0 { p } else { null_mut() };
     }
     lock();
-    let p = unsafe { (*ptr::addr_of_mut!(HEAP)).alloc(size, 16) };
+    let p = unsafe { (*ptr::addr_of_mut!(HEAP)).take(size, 16) };
     unlock();
     p
 }
@@ -146,7 +193,7 @@ pub unsafe fn free_private(p: *mut u8, size: usize) {
         return;
     }
     lock();
-    unsafe { (*ptr::addr_of_mut!(HEAP)).insert(p as usize, size.max(MIN).next_multiple_of(MIN)) };
+    unsafe { (*ptr::addr_of_mut!(HEAP)).give(p, size, 16) };
     unlock();
 }
 
@@ -164,7 +211,7 @@ unsafe impl GlobalAlloc for Os2Heap {
             return if rc == 0 { p } else { null_mut() };
         }
         lock();
-        let p = unsafe { (*ptr::addr_of_mut!(HEAP)).alloc(l.size(), l.align()) };
+        let p = unsafe { (*ptr::addr_of_mut!(HEAP)).take(l.size(), l.align()) };
         unlock();
         p
     }
@@ -179,12 +226,12 @@ unsafe impl GlobalAlloc for Os2Heap {
             return;
         }
         lock();
-        unsafe { (*ptr::addr_of_mut!(HEAP)).insert(p as usize, l.size().max(MIN).next_multiple_of(MIN)) };
+        unsafe { (*ptr::addr_of_mut!(HEAP)).give(p, l.size(), l.align()) };
         unlock();
     }
 }
 
-/// Walk the free list (debugging): false if a node is not where a heap
+/// Walk the general free list (debugging): false if a node is not where a heap
 /// node can be (unaligned, or its size or next pointer broken).
 pub fn check() -> bool {
     lock();

@@ -429,6 +429,7 @@ pub unsafe extern "stdcall" fn MsiReinstallProductA(pc: *const u8, _mode: u32) -
 // ---- Sessions ----
 
 fn open_package_handle(p: Option<String>, out: *mut u32) -> u32 {
+    crate::clear(out);
     let Some(p) = p else { return ERROR_INVALID_PARAMETER };
     if out.is_null() {
         return ERROR_INVALID_PARAMETER;
@@ -476,6 +477,7 @@ pub unsafe extern "stdcall" fn MsiOpenPackageExA(p: *const u8, _opt: u32, out: *
 }
 
 fn open_product(pc: Option<String>, out: *mut u32) -> u32 {
+    crate::clear(out);
     let Some(pc) = pc else { return ERROR_INVALID_PARAMETER };
     if !product_registered(&pc) {
         return ERROR_UNKNOWN_PRODUCT;

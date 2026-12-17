@@ -252,6 +252,14 @@ pub fn api(name: &str, args: core::fmt::Arguments) {
     }
 }
 
+/// A handle to be given: 0 until then, and when the call fails or a view
+/// has no more rows (Visual Studio's setup closes what it finds there).
+pub fn clear(out: *mut u32) {
+    if !out.is_null() {
+        unsafe { *out = 0 };
+    }
+}
+
 /// A line in the kernel log (debugging).
 pub fn trace(s: &str) {
     let mut v: Vec<u8> = alloc::format!("w32msi: {}\n", s).into_bytes();
@@ -280,7 +288,7 @@ pub extern "stdcall" fn DllGetVersion(info: *mut u32) -> u32 {
         }
         *info.add(1) = 3;
         *info.add(2) = 1;
-        *info.add(3) = 4000;
+        *info.add(3) = 4001;
         *info.add(4) = 1; // DLLVER_PLATFORM_WINDOWS
     }
     0
