@@ -413,7 +413,7 @@ fn view_suffix(view: u32) -> &'static [u8] {
     match view {
         OPEN_DETAILS => b" - Details View",
         OPEN_TREE => b" - Tree View",
-        OPEN_SETTINGS => b" - Settings",
+        OPEN_SETTINGS => b" - Properties",
         _ => b" - Icon View",
     }
 }
@@ -994,6 +994,8 @@ pub fn land(w: usize, recs: &[u32]) -> usize {
     let (width, icon) = (r.r, ui(32));
     let n = recs.len().min(l.left);
     for &rec in &recs[..n] {
+        // What moves comes to the top.
+        send(cnr, CM_ERASERECORD, rec, 0);
         // The workspace from the icon (CMA_ICON) as it is now.
         let q: [u32; 4] = [16, rec, 0, CMA_ICON];
         let mut at = RectL::default();
@@ -1246,7 +1248,7 @@ pub fn open_settings(o: usize) -> u32 {
         return wins()[i].frame;
     }
     let mut title = obj::title(o);
-    title.extend_from_slice(b" - Settings");
+    title.extend_from_slice(b" - Properties");
     let (frame, client) = new_frame(&title, false);
     if frame == 0 {
         return 0;

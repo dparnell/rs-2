@@ -519,6 +519,7 @@ pub const CM_ARRANGE: u32 = 0x0332;
 pub const CM_FREERECORD: u32 = 0x0336;
 pub const CM_INSERTDETAILFIELDINFO: u32 = 0x0338;
 pub const CM_INSERTRECORD: u32 = 0x0339;
+pub const CM_ERASERECORD: u32 = 0x0333;
 pub const CM_INVALIDATERECORD: u32 = 0x033b;
 pub const CM_QUERYCNRINFO: u32 = 0x033d;
 pub const CM_QUERYRECORD: u32 = 0x0340;

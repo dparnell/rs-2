@@ -204,6 +204,7 @@ static OLD_FRAME: AtomicU32 = AtomicU32::new(0);
 static VIEWER_MSGS: AtomicU32 = AtomicU32::new(0);
 static ENTERS: AtomicU32 = AtomicU32::new(0);
 static EMPHASIS: AtomicU32 = AtomicU32::new(0);
+static COMMAND: AtomicU32 = AtomicU32::new(0);
 static EXPANDS: AtomicU32 = AtomicU32::new(0);
 /// The FIELDINFO of the last details view cell the owner was asked to draw.
 static OWNER_FIELD: AtomicU32 = AtomicU32::new(0);
@@ -214,6 +215,8 @@ static DRAG_CODE: AtomicU32 = AtomicU32::new(0);
 static DRAG_REC: AtomicU32 = AtomicU32::new(0);
 
 unsafe extern "C" {
+    #[link_name = "PMWIN.937"]
+    fn WinPopupMenu(parent: u32, owner: u32, menu: u32, x: i32, y: i32, id: u32, fs: u32) -> u32;
     #[link_name = "PMWIN.788"]
     fn WinMapWindowPoints(from: u32, to: u32, p: *mut i32, n: i32) -> u32;
 }
@@ -282,6 +285,11 @@ extern "C" fn client_proc(h: u32, m: u32, a: u32, b: u32) -> u32 {
                 CN_EXPANDTREE => EXPANDS.fetch_add(1, Ordering::Relaxed),
                 _ => 0,
             };
+            0
+        }
+        // WM_COMMAND from the menus.
+        0x0020 => {
+            COMMAND.store(a & 0xffff, Ordering::Relaxed);
             0
         }
         WM_RS2_MINWINDOW => {
@@ -850,6 +858,64 @@ fn container(hab: u32, client: u32) -> u32 {
     cnr
 }
 
+/// Conditional cascades (MS_CONDITIONALCASCADE): the item's text stands
+/// for the default item, its arrow shows the submenu; and a menu does not
+/// follow a pointer that only passes over it.
+fn menus(hab: u32, client: u32) {
+    const MS_CONDITIONALCASCADE: u32 = 0x0040;
+    const MM_INSERTITEM: u32 = 0x0180;
+    const MM_QUERYSELITEMID: u32 = 0x018a;
+    const MM_QUERYITEMRECT: u32 = 0x0194;
+    const MM_QUERYDEFAULTITEMID: u32 = 0x0431;
+    const MM_SETDEFAULTITEMID: u32 = 0x0432;
+    let make = |style: u32| unsafe { WinCreateWindow(client, 0xffff_0004, b"\0".as_ptr(), style, 0, 0, 0, 0, client, 3, 0, null(), 0) };
+    // MENUITEM: iPosition, afStyle, afAttribute, id, hwndSubMenu, hItem.
+    let add = |m: u32, id: u32, sub: u32, text: &[u8]| {
+        let mi: [u32; 4] = [mp(0xffff, if sub != 0 { 0x11 } else { 1 }), mp(0, id), sub, 0];
+        send(m, MM_INSERTITEM, mi.as_ptr() as u32, text.as_ptr() as u32);
+    };
+    let (menu, sub) = (make(0), make(MS_CONDITIONALCASCADE));
+    add(sub, 201, 0, b"~First\0");
+    add(sub, 202, 0, b"~Second\0");
+    send(sub, MM_SETDEFAULTITEMID, 202, 0);
+    add(menu, 200, sub, b"~Open as\0");
+    add(menu, 203, 0, b"~Other\0");
+    check("MM_QUERYDEFAULTITEMID", send(sub, MM_QUERYDEFAULTITEMID, 0, 0) == 202);
+    let up = || {
+        COMMAND.store(0, Ordering::Relaxed);
+        let ok = unsafe { WinPopupMenu(1, client, menu, 300, 400, 0, 1) } != 0;
+        pump(hab);
+        ok
+    };
+    let shown = |h: u32| unsafe { WinIsWindowVisible(h) } != 0;
+    let click = |m: u32, x: i32, y: i32| {
+        send(m, 0x0071, mp(x as u32, y as u32), 0);
+        send(m, 0x0072, mp(x as u32, y as u32), 0);
+        pump(hab);
+    };
+    let rect = |m: u32, id: u32| {
+        let mut r = [0i32; 4];
+        send(m, MM_QUERYITEMRECT, mp(id, 1), r.as_mut_ptr() as u32);
+        r
+    };
+    check("WinPopupMenu", up() && shown(menu) && !shown(sub));
+    let (r, other) = (rect(menu, 200), rect(menu, 203));
+    let y = (r[1] + r[3]) / 2;
+    let before = send(menu, MM_QUERYSELITEMID, 0, 0);
+    // WM_MOUSEMOVE, no button down.
+    send(menu, 0x0070, mp(other[0] as u32 + 10, (other[1] as u32 + other[3] as u32) / 2), 0);
+    check("a menu does not follow a passing pointer", send(menu, MM_QUERYSELITEMID, 0, 0) == before);
+    click(menu, r[0] + 10, y);
+    check("conditional cascade: its text chooses the default", COMMAND.load(Ordering::Relaxed) == 202 && !shown(menu));
+    up();
+    click(menu, r[2] - 6, y);
+    check("conditional cascade: its arrow shows the submenu", shown(menu) && shown(sub) && COMMAND.load(Ordering::Relaxed) == 0);
+    let f = rect(sub, 201);
+    click(sub, f[0] + 10, (f[1] + f[3]) / 2);
+    check("conditional cascade: an item of the submenu", COMMAND.load(Ordering::Relaxed) == 201 && !shown(menu) && !shown(sub));
+    unsafe { WinDestroyWindow(menu) };
+}
+
 fn main(s: &Startup) -> u32 {
     let hab = unsafe { WinInitialize(0) };
     let hmq = unsafe { WinCreateMsgQueue(hab, 0) };
@@ -869,6 +935,7 @@ fn main(s: &Startup) -> u32 {
     windows_icon(client);
     frames(hab, client);
     moves(hab);
+    menus(hab, client);
     let cnr = container(hab, client);
     let f = FAILS.load(Ordering::Relaxed);
     println!("shelltest done: {f} failure(s)");
