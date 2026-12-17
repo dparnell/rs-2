@@ -9,30 +9,6 @@ const CO_E_CLASSSTRING: u32 = 0x8004_01f3;
 const CO_E_DLLNOTFOUND: u32 = 0x8004_01f8;
 const CO_E_ERRORINDLL: u32 = 0x8004_01f9;
 
-#[unsafe(no_mangle)]
-pub extern "stdcall" fn CoInitialize(_res: u32) -> u32 {
-    crate::msftw::write_stdole_files();
-    S_OK
-}
-
-#[unsafe(no_mangle)]
-pub extern "stdcall" fn CoInitializeEx(_res: u32, _model: u32) -> u32 {
-    crate::msftw::write_stdole_files();
-    S_OK
-}
-
-#[unsafe(no_mangle)]
-pub extern "stdcall" fn CoUninitialize() {}
-
-#[unsafe(no_mangle)]
-pub extern "stdcall" fn OleInitialize(_res: u32) -> u32 {
-    crate::msftw::write_stdole_files();
-    S_OK
-}
-
-#[unsafe(no_mangle)]
-pub extern "stdcall" fn OleUninitialize() {}
-
 /// OLEAUT32's self-registration (ACME setups call their 32AUTOLE's, which
 /// is this DLL here): stdole's files are in place, and rs2 answers its
 /// type library from the registry without an entry.

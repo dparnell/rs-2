@@ -6,7 +6,9 @@
 //! - variant.rs: VARIANTs (VariantInit, VariantClear, VariantCopy,
 //!   VariantChangeType);
 //! - safearray.rs: SAFEARRAYs;
-//! - com.rs: CoTaskMem, GUIDs and their strings, CoInitialize (it
+//! - context.rs: CoInitialize, apartments, contexts, the free-threaded
+//!   marshaler.
+//! - com.rs: CoTaskMem, GUIDs and their strings (CoInitialize
 //!   succeeds; CoCreateInstance then says the class is not registered, as
 //!   on a Windows without it), the error info calls.
 //!
@@ -40,6 +42,7 @@ extern crate os2;
 
 mod bstr;
 mod com;
+mod context;
 mod create;
 mod dataobj;
 mod oledate;
