@@ -437,6 +437,22 @@ static void monikers(void)
     CreateFileMoniker(L"C:\\no.doc", &f);
     check("CreateGenericComposite", CreateGenericComposite(f, i, &c) == S_OK && name_is(c, L"C:\\no.doc!part"));
     check("a composite's class", IMoniker_GetClassID(c, &id) == S_OK && id.Data1 == 0x309);
+    {
+        IEnumMoniker *e = 0;
+        IMoniker *one = 0;
+        r = IMoniker_Enum(c, TRUE, &e);
+        check("a composite's parts", r == S_OK && e && IEnumMoniker_Next(e, 1, &one, 0) == S_OK && name_is(one, L"C:\\no.doc"));
+        if (one)
+            IMoniker_Release(one);
+        one = 0;
+        check("then its item", e && IEnumMoniker_Next(e, 1, &one, 0) == S_OK && name_is(one, L"!part"));
+        if (one)
+            IMoniker_Release(one);
+        check("and no more", e && IEnumMoniker_Next(e, 1, &one, 0) == S_FALSE);
+        if (e)
+            IEnumMoniker_Release(e);
+        check("a file moniker has none", IMoniker_Enum(f, TRUE, &e) == S_OK && !e);
+    }
     IMoniker_Release(c);
     check("ComposeWith", IMoniker_ComposeWith(f, i, FALSE, &c) == S_OK && name_is(c, L"C:\\no.doc!part"));
     IMoniker_Release(c);

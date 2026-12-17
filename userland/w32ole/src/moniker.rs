@@ -808,8 +808,21 @@ unsafe extern "stdcall" fn fm_compose(this: u32, right: u32, only: u32, o: *mut 
     unsafe { out(o, n) }
 }
 
-unsafe extern "stdcall" fn fm_enum(_this: u32, _fwd: u32, o: *mut u32) -> u32 {
-    unsafe { out(o, 0) }
+/// Enum: a composite's parts, left to right or back (none: no
+/// enumerator).
+unsafe extern "stdcall" fn fm_enum(this: &FileMk, fwd: u32, o: *mut u32) -> u32 {
+    let e = match &this.kind {
+        Kind::Composite(v) => {
+            let mut v = v.clone();
+            if fwd == 0 {
+                v.reverse();
+            }
+            v.iter().for_each(|&m| add_ref(m));
+            new_enum(v)
+        }
+        _ => 0,
+    };
+    unsafe { out(o, e) }
 }
 
 extern "stdcall" fn fm_is_equal(this: u32, other: u32) -> u32 {
