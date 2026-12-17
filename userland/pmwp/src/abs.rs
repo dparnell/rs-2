@@ -369,6 +369,8 @@ extern "C" fn wpSetProgDetails(obj: usize, det: *const u32) -> u32 {
 #[repr(C)]
 pub struct ShadowData {
     pub link: u32,
+    /// It has a title of its own (wpSetShadowTitle), not its object's.
+    pub own_title: u32,
 }
 
 fn sd<'a>(obj: usize) -> &'a mut ShadowData {
@@ -409,6 +411,9 @@ extern "C" fn shadow_setup(obj: usize, setup: *const u8) -> u32 {
 extern "C" fn shadow_save_state(obj: usize) -> u32 {
     som::call_parent(wps::ccd("WPShadow"), wps::cd("WPObject"), m::WPObject::wpSaveState, &[obj]);
     obj::wpSaveLong(obj, b"WPShadow\0".as_ptr(), 1, sd(obj).link);
+    if sd(obj).own_title != 0 {
+        obj::wpSaveLong(obj, b"WPShadow\0".as_ptr(), 2, 1);
+    }
     1
 }
 
@@ -417,12 +422,33 @@ extern "C" fn shadow_restore_state(obj: usize, r: u32) -> u32 {
     if let Some(v) = restored_long(obj, b"WPShadow", 1) {
         sd(obj).link = v;
     }
+    if let Some(v) = restored_long(obj, b"WPShadow", 2) {
+        sd(obj).own_title = v;
+    }
     1
+}
+
+/// Renaming a shadow renames its object, unless it has a title of its own
+/// (PMWP's shd_wpSetTitle).
+extern "C" fn shadow_set_title(obj: usize, title: *const u8) -> u32 {
+    let l = linked(obj);
+    if l != 0 && sd(obj).own_title == 0 && !obj::restoring(obj) {
+        let r = obj::call(m::WPObject::wpSetTitle, &[l, title as usize]) as u32;
+        obj::call(m::WPObject::wpSaveDeferred, &[l]);
+        return r;
+    }
+    som::call_parent(wps::ccd("WPShadow"), wps::cd("WPObject"), m::WPObject::wpSetTitle, &[obj, title as usize]) as u32
+}
+
+/// wpSetShadowTitle(pszTitle): a title of the shadow's own.
+extern "C" fn shadow_set_own_title(obj: usize, title: *const u8) -> u32 {
+    sd(obj).own_title = 1;
+    obj::call(m::WPObject::wpSetTitle, &[obj, title as usize]) as u32
 }
 
 /// A shadow shows its object's title and icon, and opens it.
 extern "C" fn shadow_title(obj: usize) -> *const u8 {
-    let l = linked(obj);
+    let l = if sd(obj).own_title != 0 { 0 } else { linked(obj) };
     if l != 0 {
         return obj::call(m::WPObject::wpQueryTitle, &[l]) as *const u8;
     }
@@ -610,6 +636,8 @@ methods! {
     __m_shadow_save_state => shadow_save_state, 1;
     __m_shadow_restore_state => shadow_restore_state, 2;
     __m_shadow_title => shadow_title, 1;
+    __m_shadow_set_title => shadow_set_title, 2;
+    __m_shadow_set_own_title => shadow_set_own_title, 2;
     __m_shadow_icon => shadow_icon, 1;
     __m_shadow_open => shadow_open, 4;
     __m_shadow_default_view => shadow_default_view, 1;
@@ -653,6 +681,7 @@ pub fn impl_shadow() -> Impl {
         data: core::mem::size_of::<ShadowData>() as u32,
         methods: alloc::vec![
             ("wpSetLinkToObject", __m_wpSetLinkToObject as usize),
+            ("wpSetShadowTitle", __m_shadow_set_own_title as usize),
             ("wpQueryShadowedObject", __m_wpQueryShadowedObject as usize),
         ],
         overrides: alloc::vec![
@@ -660,6 +689,7 @@ pub fn impl_shadow() -> Impl {
             ("wpSaveState", __m_shadow_save_state as usize),
             ("wpRestoreState", __m_shadow_restore_state as usize),
             ("wpQueryTitle", __m_shadow_title as usize),
+            ("wpSetTitle", __m_shadow_set_title as usize),
             ("wpQueryIcon", __m_shadow_icon as usize),
             ("wpOpen", __m_shadow_open as usize),
             ("wpQueryDefaultView", __m_shadow_default_view as usize),

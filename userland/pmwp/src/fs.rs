@@ -492,6 +492,9 @@ extern "C" fn folder_setup(obj: usize, setup: *const u8) -> u32 {
         if k == b"SHOWALLINTREEVIEW" {
             fo(obj).show_all = v.eq_ignore_ascii_case(b"YES") as u32;
         }
+        if k == b"ICONNFILE" || k == b"ICONNRESOURCE" {
+            set_open_icon(obj, k == b"ICONNRESOURCE", &v);
+        }
         if k == b"ALWAYSSORT" {
             let on = v.eq_ignore_ascii_case(b"YES");
             let f = fo(obj);
@@ -873,6 +876,8 @@ methods! {
     __m_drives_populate => drives_populate, 4;
     __m_folder_save_state => folder_save_state, 1;
     __m_folder_setup => folder_setup, 2;
+    __m_folder_cls_icon_n => folder_cls_icon_n, 2;
+    __m_folder_cls_icon_data_n => folder_cls_icon_data_n, 3;
     __m_folder_restore_state => folder_restore_state, 2;
 }
 
@@ -1032,6 +1037,117 @@ pub fn impl_folder() -> Impl {
         .chain(crate::book::folder_overrides())
         .chain(crate::delete::folder_overrides())
         .collect(),
+    }
+}
+
+// ---- Open folders' icons ----
+
+const SPTR_FOLDER: i32 = 20;
+/// rs2's own (pmwin::sysptr).
+const SPTR_RS2_FOLDER_OPEN: i32 = 41;
+const EAT_ICON: u16 = 0xfff9;
+
+unsafe extern "C" {
+    #[link_name = "PMWIN.828"]
+    fn WinQuerySysPointer(hwnd: u32, id: i32, load: u32) -> u32;
+    #[link_name = "PMWIN.964"]
+    fn WinBuildPtrHandle(data: *const u8) -> u32;
+    #[link_name = "DOSCALLS.352"]
+    fn DosGetResource(hmod: u32, ty: u32, id: u32, pp: *mut *const u8) -> u32;
+    #[link_name = "DOSCALLS.572"]
+    fn DosQueryResourceSize(hmod: u32, ty: u32, id: u32, size: *mut u32) -> u32;
+}
+
+/// wpclsQueryIconN(ulIconIndex): 0 the class's icon, 1 its open folder's:
+/// a class with an icon of its own shows that too.
+extern "C" fn folder_cls_icon_n(cls: usize, n: u32) -> u32 {
+    let own = wps::call("M_WPObject", m::M_WPObject::wpclsQueryIcon, &[cls]) as u32;
+    if n == 1 && own == unsafe { WinQuerySysPointer(1, SPTR_FOLDER, 0) } {
+        return unsafe { WinQuerySysPointer(1, SPTR_RS2_FOLDER_OPEN, 0) };
+    }
+    own
+}
+
+/// wpclsQueryIconDataN(pIconInfo, ulIconIndex): as wpclsQueryIconData for
+/// the class's icon; none for its open folder's.
+extern "C" fn folder_cls_icon_data_n(cls: usize, info: u32, n: u32) -> u32 {
+    if n != 0 {
+        return 0;
+    }
+    wps::call("M_WPObject", m::M_WPObject::wpclsQueryIconData, &[cls, info as usize]) as u32
+}
+
+pub fn impl_m_folder() -> Impl {
+    Impl {
+        data: 0,
+        methods: alloc::vec![("wpclsQueryIconN", __m_folder_cls_icon_n as usize), ("wpclsQueryIconDataN", __m_folder_cls_icon_data_n as usize)],
+        overrides: Vec::new(),
+    }
+}
+
+/// Folders' open icons from their .ICON1 EAs: (the folder, pointer).
+static mut OPEN_ICONS: Vec<(usize, u32)> = Vec::new();
+
+fn forget_open_icon(f: usize) {
+    unsafe { (*&raw mut OPEN_ICONS).retain(|e| e.0 != f) };
+}
+
+/// What a folder shows while a view of it is open, when that is another
+/// icon than its own (0: the same): its .ICON1, what goes with the icon
+/// INI.RC gives it, or its class's when it has no icon of its own.
+pub fn open_icon(f: usize) -> u32 {
+    if !wps::is(f, "WPFolder") {
+        return 0;
+    }
+    if let Some(&(_, h)) = unsafe { (*&raw const OPEN_ICONS).iter().find(|e| e.0 == f) } {
+        return h;
+    }
+    if let Some((_, v)) = ea_read(&path(f), b".ICON1").filter(|e| e.0 == EAT_ICON) {
+        let h = unsafe { WinBuildPtrHandle(v.as_ptr()) };
+        if h != 0 {
+            unsafe { (*&raw mut OPEN_ICONS).push((f, h)) };
+            return h;
+        }
+    }
+    let shown = obj::call(m::WPObject::wpQueryIcon, &[f]) as u32;
+    let id = obj::object_id(f);
+    let of_id = crate::icons::of_object_id(&id);
+    if of_id != 0 && shown == of_id {
+        return crate::icons::open_of_object_id(&id);
+    }
+    let cls = som::class_of(f);
+    if shown != wps::call("M_WPObject", m::M_WPObject::wpclsQueryIcon, &[cls]) as u32 {
+        return 0;
+    }
+    let h = wps::call("M_WPFolder", m::M_WPFolder::wpclsQueryIconN, &[cls, 1]) as u32;
+    if h == shown { 0 } else { h }
+}
+
+/// ICONNFILE=1,file or ICONNRESOURCE=1,id,module: the open folder's icon,
+/// kept in its .ICON1.
+fn set_open_icon(f: usize, resource: bool, v: &[u8]) {
+    let mut it = v.splitn(2, |&c| c == b',' || c == b' ');
+    let (Some(b"1"), Some(v)) = (it.next(), it.next()) else { return };
+    let data: Option<Vec<u8>> = if resource {
+        let mut it = v.split(|&c| c == b',' || c == b' ').filter(|s| !s.is_empty());
+        let (Some(id), Some(module)) = (it.next().and_then(crate::util::parse_dec), it.next()) else { return };
+        let (mut h, mut p, mut n) = (0u32, core::ptr::null(), 0u32);
+        let mut fail = [0u8; 16];
+        let name = z(module);
+        unsafe {
+            if os2::DosLoadModule(fail.as_mut_ptr(), 16, name.as_ptr(), &mut h) == 0 && DosQueryResourceSize(h, 1, id, &mut n) == 0 && DosGetResource(h, 1, id, &mut p) == 0 {
+                Some(core::slice::from_raw_parts(p, n as usize).to_vec())
+            } else {
+                None
+            }
+        }
+    } else {
+        crate::wincfg::read_file(v)
+    };
+    if let Some(d) = data.filter(|d| d.len() < 0xf000) {
+        ea_write(&path(f), b".ICON1", Some((EAT_ICON, &d)));
+        forget_open_icon(f);
+        crate::view::update_use(f);
     }
 }
 

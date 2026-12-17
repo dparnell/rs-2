@@ -58,6 +58,7 @@ fn implementation(name: &str) -> Impl {
         "WPMet" => crate::clip::impl_met(),
         "WPProgramFile" => crate::fs::impl_program_file(),
         "WPFolder" => crate::fs::impl_folder(),
+        "M_WPFolder" => crate::fs::impl_m_folder(),
         "WPDrives" => crate::fs::impl_drives(),
         "WPClassManager" => crate::clsmgr::impl_class_manager(),
         "WPMinWindow" => crate::minwin::impl_min_window(),

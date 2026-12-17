@@ -195,23 +195,36 @@ fn user_op(pdinfo: u32) -> u32 {
     rd(pdinfo, 4) >> 16
 }
 
+/// The pointer is between two rows of a details view (CN_DRAGAFTER): the
+/// record a drop notification gives is the one above.
+static mut AFTER: bool = false;
+
+fn after() -> bool {
+    unsafe { AFTER }
+}
+
 /// The object a drop goes to: the record under the pointer (unless it
 /// is the one being dragged), else the view's folder.
 fn target(w: usize, rec: u32) -> usize {
+    if after() {
+        return wins()[w].obj;
+    }
     let o = view::obj_of_rec(w, rec);
     let dragged = source().is_some_and(|s| s.client == wins()[w].client && s.objs == [o]);
     if o != 0 && !dragged { o } else { wins()[w].obj }
 }
 
-/// Icons moved within their own icon view.
+/// Icons moved within their own icon view, or rows to another place in
+/// their own details view.
 fn repositioning(w: usize, pdinfo: u32, to: usize) -> bool {
     to == wins()[w].obj
-        && wins()[w].view == obj::OPEN_CONTENTS
+        && (wins()[w].view == obj::OPEN_CONTENTS || wins()[w].view == obj::OPEN_DETAILS && after())
         && source().is_some_and(|s| s.client == wins()[w].client)
         && matches!(user_op(pdinfo), DO_DEFAULT | DO_MOVE)
 }
 
-pub fn drag_over(w: usize, cdi: u32) -> u32 {
+pub fn drag_over(w: usize, cdi: u32, between: bool) -> u32 {
+    unsafe { AFTER = between };
     let (pdinfo, rec) = (rd(cdi, 0), rd(cdi, 4));
     if pdinfo == 0 || unsafe { DrgAccessDraginfo(pdinfo) } == 0 {
         return DOR_NEVERDROP;
@@ -236,6 +249,18 @@ pub fn drop(w: usize, cdi: u32) {
         return;
     }
     let to = target(w, rec);
+    if after() {
+        let n = items(pdinfo).len();
+        if repositioning(w, pdinfo, to) {
+            let recs: Vec<u32> = source().unwrap().objs.iter().map(|&o| view::record_of(w, o)).filter(|&r| r != 0).collect();
+            view::reorder(w, &recs, rec);
+            unsafe { AFTER = false };
+            finish_drop(pdinfo, &items(pdinfo), true);
+            return;
+        }
+        view::land_after(w, rec, n);
+        unsafe { AFTER = false };
+    }
     // What comes to the background of the view lands at the pointer.
     if to == wins()[w].obj {
         view::land_at(w, drop_place(w, pdinfo), items(pdinfo).len());
@@ -469,17 +494,53 @@ extern "C" fn folder_drop(f: usize, _cnr: u32, pdinfo: u32, it: u32) -> u32 {
             return 1;
         }
     }
-    match op {
-        DO_MOVE => obj::call(m::WPObject::wpMoveObject, &[src, f]),
+    // An object with that title is there already.
+    let mut renamed = None;
+    if op == DO_LINK || op == DO_COPY || op == DO_MOVE && obj::folder_of(src) != f {
+        let title = obj::title(src);
+        if let Some(there) = titled(f, &title) {
+            let replace = there != src && som::class_of(there) == som::class_of(src) && op != DO_LINK && !wps::is(there, "WPFileSystem");
+            match crate::filejob::title_clash(&title, &obj::title(f), replace, |t| titled(f, t).is_some()) {
+                crate::filejob::Clash::Rename(t) => renamed = Some(t),
+                crate::filejob::Clash::Replace => {
+                    obj::call(m::WPObject::wpFree, &[there]);
+                }
+                crate::filejob::Clash::Cancel => return 1,
+            }
+        }
+    }
+    let made = match op {
+        DO_MOVE => if obj::call(m::WPObject::wpMoveObject, &[src, f]) != 0 { src } else { 0 },
         DO_COPY => obj::call(m::WPObject::wpCopyObject, &[src, f, 0]),
         DO_LINK => obj::call(m::WPObject::wpCreateShadowObject, &[src, f, 0]),
         DO_CREATEPROGRAMOBJECT => {
             create_program(src, f);
-            1
+            0
         }
         _ => 0,
     };
+    if let (Some(t), true) = (renamed.filter(|t| !t.is_empty()), made != 0) {
+        let t = util::z(&t);
+        if op == DO_LINK {
+            wps::call("WPShadow", m::WPShadow::wpSetShadowTitle, &[made, t.as_ptr() as usize]);
+        } else {
+            obj::call(m::WPObject::wpSetTitle, &[made, t.as_ptr() as usize]);
+        }
+        obj::call(m::WPObject::wpSaveDeferred, &[made]);
+    }
     1
+}
+
+/// The object titled `title` (upper and lower case alike) in a folder.
+fn titled(f: usize, title: &[u8]) -> Option<usize> {
+    let mut o = wps::call("WPFolder", m::WPFolder::wpQueryContent, &[f, 0, 0]);
+    while o != 0 {
+        if obj::title(o).eq_ignore_ascii_case(title) {
+            return Some(o);
+        }
+        o = wps::call("WPFolder", m::WPFolder::wpQueryContent, &[f, o, 1]);
+    }
+    None
 }
 
 /// The files dropped (paths).

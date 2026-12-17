@@ -88,6 +88,8 @@ pub const ID_CHILD: u32 = 100;
 const CN_EXPANDTREE_: u32 = 117;
 const CN_HELP: u32 = 118;
 const CMA_ICON: u32 = 0x0800;
+const CM_SETANIMATIONICON: u32 = 0x0365;
+const CN_DRAGAFTER: u32 = 101;
 const VK_F2: u32 = 0x21;
 const VK_F5: u32 = 0x24;
 const VK_F10: u32 = 0x29;
@@ -599,10 +601,11 @@ fn insert_recs(w: usize, list: &[(usize, u32)]) -> Vec<u32> {
         set_rec(r, &rec, icon);
         if o != 0 && in_use(if wps::is(o, "WPShadow") { abs::linked(o) } else { o }) {
             wr(r, R_ATTR, rd(r, R_ATTR) | CRA_INUSE);
+            show_open(cnr, r, o, true);
         }
         wins()[w].recs.push(rec);
         made.push(r);
-        let ri: [u32; 6] = [24, CMA_END, parent, 0, 1, 1];
+        let ri: [u32; 6] = [24, if parent == 0 { next_after(w, r) } else { CMA_END }, parent, 0, 1, 1];
         send(cnr, CM_INSERTRECORD, r, ri.as_ptr() as u32);
     }
     unsafe { WinInvalidateRect(cnr, core::ptr::null(), 1) };
@@ -630,10 +633,21 @@ fn in_use(o: usize) -> bool {
     wins().iter().any(|w| w.obj == o && !w.desktop) || crate::launch::is_running(o) || obj::call(m::WPObject::wpFindUseItem, &[o, obj::USAGE_OPENVIEW as usize, 0]) != 0
 }
 
+/// A folder's record shows its open icon while a view of it is open, its
+/// shadows' too (IBM's CM_SETANIMATIONICON).
+fn show_open(cnr: u32, rec: u32, o: usize, on: bool) {
+    let f = if wps::is(o, "WPShadow") { abs::linked(o) } else { o };
+    let icon = if on && f != 0 && !crate::templates::is_template(o) { crate::fs::open_icon(f) } else { 0 };
+    let list = [icon];
+    let set: [u32; 4] = [16, (icon != 0) as u32, list.as_ptr() as u32, 1];
+    send(cnr, CM_SETANIMATIONICON, rec, set.as_ptr() as u32);
+}
+
 /// An object's view opened or closed: its records, and its shadows', are
 /// hatched while one is open (wpCnrSetEmphasis with CRA_INUSE).
 pub fn update_use(o: usize) {
     let mut on = None;
+    let folder = wps::is(o, "WPFolder");
     for w in 0..wins().len() {
         if wins()[w].view == OPEN_SETTINGS {
             continue;
@@ -646,6 +660,9 @@ pub fn update_use(o: usize) {
             let on = *on.get_or_insert_with(|| in_use(o));
             if on != (rd(rec, R_ATTR) & CRA_INUSE != 0) {
                 send(wins()[w].child, CM_SETRECORDEMPHASIS, rec, mp(on as u32, CRA_INUSE));
+            }
+            if folder {
+                show_open(wins()[w].child, rec, x, on);
             }
         }
     }
@@ -918,6 +935,51 @@ pub fn land_at(w: usize, p: PointL, n: usize) {
     unsafe { LANDING = l };
 }
 
+/// The next `n` objects that come to a details view go after record
+/// `after` (CMA_FIRST: before the others).
+pub fn land_after(w: usize, after: u32, n: usize) {
+    unsafe { AFTER = (n > 0).then(|| (wins()[w].client, after, n, ms())) };
+}
+
+static mut AFTER: Option<(u32, u32, usize, u32)> = None;
+
+/// Where record `r`, new in a view, goes: after what something was just
+/// dropped after, else last.
+fn next_after(w: usize, r: u32) -> u32 {
+    let a = unsafe { &mut *(&raw mut AFTER) };
+    let Some((client, after, n, since)) = *a else { return CMA_END };
+    if client != wins()[w].client {
+        return CMA_END;
+    }
+    *a = (n > 1).then(|| (client, r, n - 1, ms()));
+    let there = after == CMA_FIRST || wins()[w].recs.iter().any(|x| x.rec == after);
+    if there && ms().wrapping_sub(since) < 60_000 { after } else { CMA_END }
+}
+
+/// Records of a details view go after `after` (CMA_FIRST: before the
+/// others), until it is filled again.
+pub fn reorder(w: usize, recs: &[u32], mut after: u32) {
+    if recs.contains(&after) {
+        return;
+    }
+    let cnr = wins()[w].child;
+    for &r in recs {
+        let attr = rd(r, R_ATTR);
+        let list = [r];
+        send(cnr, CM_REMOVERECORD, list.as_ptr() as u32, mp(1, 0));
+        let ri: [u32; 6] = [24, after, 0, 0, 1, 1];
+        send(cnr, CM_INSERTRECORD, r, ri.as_ptr() as u32);
+        if attr & CRA_INUSE != 0 {
+            show_open(cnr, r, rd(r, R_KEY) as usize, true);
+        }
+        if attr & CRA_CURSORED != 0 {
+            send(cnr, CM_SETRECORDEMPHASIS, r, mp(1, CRA_CURSORED));
+        }
+        after = r;
+    }
+    unsafe { WinInvalidateRect(cnr, core::ptr::null(), 1) };
+}
+
 /// Put icons where something was dropped, as the Workplace Shell does
 /// (PMWP's ShlCalcIconPosition): the first there, the others in a row to
 /// the right, each IconTextWidth wide, in further rows below when the
@@ -1107,14 +1169,19 @@ fn parent_obj(w: usize, parent: u32) -> usize {
 pub fn changed(o: usize) {
     for w in 0..wins().len() {
         let cnr = wins()[w].child;
-        let icon = crate::templates::view_icon(o);
         for i in 0..wins()[w].recs.len() {
-            if wins()[w].recs[i].obj != o {
+            let x = wins()[w].recs[i].obj;
+            // Its shadows show its title and icon.
+            if x == 0 || x != o && !(wps::is(x, "WPShadow") && abs::linked(x) == o) {
                 continue;
             }
-            wins()[w].recs[i].title = title_bytes(o);
+            let icon = crate::templates::view_icon(x);
+            wins()[w].recs[i].title = title_bytes(x);
             let rec = &wins()[w].recs[i];
             set_rec(rec.rec, rec, icon);
+            if rd(rec.rec, R_ATTR) & CRA_INUSE != 0 {
+                show_open(cnr, rec.rec, x, true);
+            }
             let list = [rec.rec];
             send(cnr, CM_INVALIDATERECORD, list.as_ptr() as u32, mp(1, CMA_TEXTCHANGED));
         }
@@ -1206,16 +1273,19 @@ pub fn open_settings(o: usize) -> u32 {
 
 // ---- Shadows' titles ----
 
-/// WM_DRAWITEM from a container: shadows' titles in the shadow colour
-/// (blue; light blue on dark backgrounds; grey if their object is
-/// gone), as the Workplace Shell shows them. Other records keep the
-/// container's drawing.
+/// WM_DRAWITEM from a container, as the Workplace Shell shows them:
+/// shadows' titles (in a details view their class too) are grey on a
+/// light background, and an object that is no file has no size, date or
+/// time. Other records keep the container's drawing.
 fn draw_item(w: usize, oi: u32) -> u32 {
     // OWNERITEM: hwnd, hps, fsState, fsAttribute, .., rclItem, idItem,
     // hItem (CNRDRAWITEMINFO: pRecord, pFieldInfo).
     let (hps, attr) = (rd(oi, 4), rd(oi, 12));
     let rect = RectL { l: rd(oi, 24) as i32, b: rd(oi, 28) as i32, r: rd(oi, 32) as i32, t: rd(oi, 36) as i32 };
     let info = rd(oi, 44);
+    if info != 0 && rd(oi, 40) == 0 && rd(info, 4) != 0 {
+        return draw_cell(w, hps, attr, rect, rd(info, 0), rd(info, 4));
+    }
     if info == 0 || rd(oi, 40) != CMA_TEXT || attr & CRA_SELECTED != 0 {
         return 0;
     }
@@ -1228,9 +1298,8 @@ fn draw_item(w: usize, oi: u32) -> u32 {
     let bg = background_of(w);
     let fg: u32 = match (broken, dark(bg)) {
         (true, true) => 0xa0a0a0,
-        (true, false) => 0x808080,
-        (false, true) => 0x9cd8ff,
-        (false, false) => 0x0000c0,
+        (false, true) => return 0,
+        (_, false) => SHADOW_TEXT,
     };
     let name = r.title[..r.title.len().saturating_sub(1)].to_vec();
     let icon_view = wins()[w].view == OPEN_CONTENTS;
@@ -1258,6 +1327,34 @@ fn draw_item(w: usize, oi: u32) -> u32 {
             WinDrawText(hps, part.len() as i32, part.as_ptr(), &mut lr, fg as i32, bg as i32, 0x0100);
             top -= LINE;
         }
+    }
+    1
+}
+
+const SHADOW_TEXT: u32 = 0x808080;
+
+/// A cell of a details view (1: nothing left for the container to draw).
+fn draw_cell(w: usize, hps: u32, attr: u32, cell: RectL, rec: u32, field: u32) -> u32 {
+    let off = rd(field, 16) as usize;
+    let Some(r) = wins()[w].recs.iter().find(|r| r.rec == rec && r.obj != 0) else { return 0 };
+    if matches!(off, R_SIZE | R_DATE | R_TIME) {
+        return (rd(rec, off) == 0 && !wps::is(r.obj, "WPFileSystem")) as u32;
+    }
+    let text = match off {
+        R_PSZNAME => &r.title,
+        R_CLASS => &r.class,
+        _ => return 0,
+    };
+    let bg = background_of(w);
+    if attr & CRA_SELECTED != 0 || !wps::is(r.obj, "WPShadow") || dark(bg) {
+        return 0;
+    }
+    // Where the container puts it: 12 pels in (pmwin's column_margin).
+    let mut at = RectL { l: cell.l + ui(12), r: cell.r - ui(12), ..cell };
+    unsafe {
+        // LCOLF_RGB; DT_VCENTER.
+        GpiCreateLogColorTable(hps, 0, 3, 0, 0, core::ptr::null());
+        WinDrawText(hps, text.len().saturating_sub(1) as i32, text.as_ptr(), &mut at, SHADOW_TEXT as i32, bg as i32, 0x0400);
     }
     1
 }
@@ -1569,7 +1666,7 @@ extern "C" fn client_proc(h: u32, msg: u32, a: u32, b: u32) -> u32 {
                     0
                 }
                 CN_INITDRAG => crate::dnd::begin(w, b),
-                CN_DRAGOVER => crate::dnd::drag_over(w, b),
+                CN_DRAGOVER | CN_DRAGAFTER => crate::dnd::drag_over(w, b, a >> 16 == CN_DRAGAFTER),
                 CN_DROP => {
                     crate::dnd::drop(w, b);
                     0
