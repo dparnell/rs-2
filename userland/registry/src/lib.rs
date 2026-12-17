@@ -118,6 +118,8 @@ fn ready() -> bool {
         seed_windows_version();
         seed_shell_link();
         seed_hlink(Hive::System);
+        seed_wic(Hive::System);
+        seed_fonts();
         seed_html_help();
     }
     true
@@ -125,15 +127,47 @@ fn ready() -> bool {
 
 /// HLINK.DLL's classes (userland/w32hlink).
 fn seed_hlink(h: Hive) {
-    for (clsid, name) in [(&b"{79EAC9D0-BAF9-11CE-8C82-00AA004BA90B}"[..], &b"StdHlink"[..]), (b"{79EAC9D1-BAF9-11CE-8C82-00AA004BA90B}", b"StdHlinkBrowseContext")] {
+    let c = [(&b"{79EAC9D0-BAF9-11CE-8C82-00AA004BA90B}"[..], &b"StdHlink"[..]), (b"{79EAC9D1-BAF9-11CE-8C82-00AA004BA90B}", b"StdHlinkBrowseContext")];
+    seed_classes(h, &c, b"hlink.dll", b"Apartment");
+}
+
+/// WINDOWSCODECS.DLL's (userland/w32wic).
+fn seed_wic(h: Hive) {
+    seed_classes(h, &[(b"{CACAF262-9370-4615-A13B-9F5539DA4C0A}", b"WIC Imaging Factory")], b"windowscodecs.dll", b"Both");
+}
+
+/// Windows' font list, with the fonts W32KERN makes in the Fonts folder
+/// (userland/w32kern/src/fonts.rs). "(rs2)" tells the GDI to pass them
+/// over.
+fn seed_fonts() {
+    const KEY: &[u8] = b"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Fonts";
+    let path = join(b"HKLM", KEY);
+    if store::value(&path, b"ARIAL (RS2)").is_some() {
+        return;
+    }
+    store::batch(|| {
+        if !create(Hive::System, b"HKLM", KEY) {
+            return;
+        }
+        for (family, file) in [(&b"Arial"[..], &b"arial"[..]), (b"Times New Roman", b"times"), (b"Courier New", b"cour")] {
+            for (style, end) in [(&b""[..], &b""[..]), (b" Bold", b"bd"), (b" Italic", b"i"), (b" Bold Italic", b"bi")] {
+                store::set_value(&path, &[family, style, b" (rs2)"].concat(), REG_SZ, &z(&[file, end, b".ttf"].concat()));
+            }
+        }
+    });
+}
+
+/// Classes of one of rs2's DLLs, where there are none yet.
+fn seed_classes(h: Hive, classes: &[(&[u8], &[u8])], dll: &[u8], model: &[u8]) {
+    for &(clsid, name) in classes {
         let key = [b"SOFTWARE\\Classes\\CLSID\\", clsid].concat();
         let inproc = [&key[..], b"\\InprocServer32"].concat();
         if store::value(&join(b"HKLM", &inproc), b"").is_some() || !create(h, b"HKLM", &inproc) {
             continue;
         }
         store::set_value(&join(b"HKLM", &key), b"", REG_SZ, &z(name));
-        store::set_value(&join(b"HKLM", &inproc), b"", REG_SZ, &z(b"hlink.dll"));
-        store::set_value(&join(b"HKLM", &inproc), b"ThreadingModel", REG_SZ, &z(b"Apartment"));
+        store::set_value(&join(b"HKLM", &inproc), b"", REG_SZ, &z(dll));
+        store::set_value(&join(b"HKLM", &inproc), b"ThreadingModel", REG_SZ, &z(model));
     }
 }
 

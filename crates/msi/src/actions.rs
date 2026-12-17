@@ -297,6 +297,14 @@ fn find_below(se: &Session, host: &mut dyn Host, sig: &str, dir: &str, depth: u3
                         return Some(p);
                     }
                 }
+                // A system DLL the host has without a file (.NET 4's
+                // package looks for WINDOWSCODECS.DLL): its version alone.
+                if lvl == 0 && d.eq_ignore_ascii_case(&se.get("SystemFolder")) {
+                    let p = format!("{}{}", d, f);
+                    if host.file_version(&p).is_some() && matches(se, host, sig, &p, None) {
+                        return Some(p);
+                    }
+                }
                 // Without a listing (a host that has none): the file itself.
                 if entries.is_empty() && lvl == 0 {
                     let p = format!("{}{}", d, f);

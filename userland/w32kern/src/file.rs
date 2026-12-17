@@ -55,7 +55,9 @@ pub fn os2_path(p: &[u8]) -> Vec<u8> {
     while v.len() > 1 && v.ends_with(b"\\") && !(v.len() == 3 && v[1] == b':') {
         v.pop();
     }
-    etc_alias(crate::shortname::expand(v))
+    let v = etc_alias(crate::shortname::expand(v));
+    crate::fonts::wanted(&v);
+    v
 }
 
 /// The local path of one of this computer's administrative shares, which
@@ -519,17 +521,35 @@ pub unsafe extern "stdcall" fn SetFileTime(h: u32, created: *const u32, accessed
 /// BY_HANDLE_FILE_INFORMATION.
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn GetFileInformationByHandle(h: u32, info: *mut u32) -> i32 {
-    let hf = handles::file(h).unwrap_or(0);
+    unsafe extern "C" {
+        #[link_name = "RS2API.442"]
+        fn Rs2W32FileId(hf: u32, id: *mut u32) -> u32;
+    }
     let Some(b) = handle_status(h) else { return fail(err::INVALID_HANDLE, FALSE) };
+    // The drive and the file's index, by which programs tell whether two
+    // handles are of one file (WPF does with each font it opens).
+    let mut id = [0u32; 3];
+    if let Some(Obj::Dir(p)) = handles::get(h) {
+        id = [p.first().map_or(0, |c| (c.to_ascii_uppercase() as u32).wrapping_sub(65)), 0x811c_9dc5, 0];
+        for c in p.iter() {
+            id[1] = (id[1] ^ c.to_ascii_uppercase() as u32).wrapping_mul(0x0100_0193);
+        }
+    } else if let Some(hf) = handles::file(h) {
+        unsafe { Rs2W32FileId(hf, id.as_mut_ptr()) };
+    }
+    let mut fs = [0u8; 18];
+    unsafe { os2::DosQueryFSInfo(id[0] + 1, 2, fs.as_mut_ptr(), 18) };
     unsafe {
         core::ptr::write_bytes(info, 0, 13);
+        *info.add(7) = u32_at(&fs, 0);
         *info = win_attr(u32_at(&b, 20));
         put_ft(info.add(1), ft_from_os2(u16_at(&b, 0), u16_at(&b, 2)));
         put_ft(info.add(3), ft_from_os2(u16_at(&b, 4), u16_at(&b, 6)));
         put_ft(info.add(5), ft_from_os2(u16_at(&b, 8), u16_at(&b, 10)));
-        *info.add(8) = u32_at(&b, 12);
-        *info.add(9) = 1;
-        *info.add(11) = hf;
+        *info.add(9) = u32_at(&b, 12);
+        *info.add(10) = 1;
+        *info.add(11) = id[2];
+        *info.add(12) = id[1];
     }
     TRUE
 }

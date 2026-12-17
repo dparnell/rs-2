@@ -1,0 +1,9 @@
+[package]
+name = "sfntname"
+description = "no_std: a TrueType font under another family name (for the Win32 layer's Fonts folder, docs/WIN32.md)"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[lib]
+doctest = false

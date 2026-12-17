@@ -1,5 +1,5 @@
 //! Deflate (RFC 1951), decompressed in pieces for files too large to hold,
-//! and zip's CRC-32. Table-driven, and works on any input: damaged data
+//! data made (simply), and zip's CRC-32. Table-driven, and works on any input: damaged data
 //! gives an error.
 
 #![cfg_attr(not(test), no_std)]
@@ -7,6 +7,9 @@
 extern crate alloc;
 
 use alloc::vec::Vec;
+
+mod compress;
+pub use compress::{adler32, deflate};
 
 const WINDOW: usize = 32 * 1024;
 /// What is handed on at once, about.

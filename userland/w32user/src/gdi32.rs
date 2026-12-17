@@ -2101,7 +2101,8 @@ fn installed() -> &'static mut Vec<Installed> {
                 }
                 let file = &data[..(dl as usize).min(300)];
                 let file = &file[..file.iter().position(|&c| c == 0).unwrap_or(file.len())];
-                if (ty == 1 || ty == 2) && !file.is_empty() && !v.iter().any(|e| e.file.eq_ignore_ascii_case(file)) {
+                // (Those named "(rs2)" are PM's own faces.)
+                if (ty == 1 || ty == 2) && !file.is_empty() && !name[..nl as usize].ends_with(b"(rs2)") && !v.iter().any(|e| e.file.eq_ignore_ascii_case(file)) {
                     v.push(Installed { family: family_of(&name[..nl as usize]), file: file.to_vec(), added: false });
                 }
             }

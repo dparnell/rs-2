@@ -13,4 +13,5 @@ path = "src/lib.rs"
 [dependencies]
 os2 = { path = "../os2" }
 timezone = { path = "../../crates/timezone" }
+sfntname = { path = "../../crates/sfntname" }
 szdd = { path = "../../crates/szdd" }

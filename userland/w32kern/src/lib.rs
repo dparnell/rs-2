@@ -46,6 +46,7 @@ mod extra;
 mod facade;
 mod fiber;
 mod file;
+mod fonts;
 mod handles;
 mod ipc;
 mod lz;

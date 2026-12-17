@@ -444,6 +444,22 @@ pub fn thread_context(c: &mut Ctx) -> u32 {
     if c.write(pctx, &b[..n]) { 0 } else { super::err::INVALID_ADDRESS }
 }
 
+/// Rs2W32FileId(hf, pid): what file a handle is of, for
+/// GetFileInformationByHandle: its drive (0 = A:) and 64 bits that are
+/// the same for every open of the file (made from its path, as rs2's
+/// file systems have no common number).
+pub fn file_id(c: &mut Ctx) -> u32 {
+    let (hf, p) = (c.arg(0), c.arg(1));
+    let h = c.process.handles.lock().get(hf as usize).cloned().flatten();
+    let Some(crate::fs::Handle::File(f)) = h else { return super::err::INVALID_HANDLE };
+    let mut id = 0xcbf2_9ce4_8422_2325u64;
+    for b in f.path.rel().chars().flat_map(char::to_uppercase) {
+        id = (id ^ b as u64).wrapping_mul(0x100_0000_01b3);
+    }
+    let ok = c.write_u32(p, f.path.drive as u32) && c.write_u32(p + 4, id as u32) && c.write_u32(p + 8, (id >> 32) as u32);
+    if ok { 0 } else { super::err::INVALID_ADDRESS }
+}
+
 /// Rs2W32SuspendThread(tid, fResume, pcPrev)
 pub fn suspend_thread(c: &mut Ctx) -> u32 {
     let (tid, resume, pprev) = (c.arg(0), c.arg(1) != 0, c.arg(2));

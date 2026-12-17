@@ -125,7 +125,7 @@ fn skip_blocks(d: &[u8], mut at: usize) -> Result<usize, Error> {
 
 /// Decodes GIF LZW data to at most `max` indexes; a stream that stops
 /// early gives what it has (zeros after it).
-fn lzw_decode(src: &[u8], min: u8, max: usize) -> Result<Vec<u8>, Error> {
+pub fn lzw_decode(src: &[u8], min: u8, max: usize) -> Result<Vec<u8>, Error> {
     let clear = 1u16 << min;
     let mut out = Vec::with_capacity(max);
     let mut prefix = [0u16; 4096];

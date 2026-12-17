@@ -312,6 +312,10 @@ name = "setupinf"
 version = "0.1.0"
 
 [[package]]
+name = "sfntname"
+version = "0.1.0"
+
+[[package]]
 name = "shlink"
 version = "0.1.0"
 
@@ -356,6 +360,15 @@ version = "0.1.0"
 [[package]]
 name = "vt100"
 version = "0.1.0"
+
+[[package]]
+name = "wic"
+version = "0.1.0"
+dependencies = [
+ "inflate",
+ "libm",
+ "mmimage",
+]
 
 [[package]]
 name = "win16drv"

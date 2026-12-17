@@ -884,6 +884,10 @@ name = "setupinf"
 version = "0.1.0"
 
 [[package]]
+name = "sfntname"
+version = "0.1.0"
+
+[[package]]
 name = "shelltest"
 version = "0.1.0"
 dependencies = [
@@ -1161,6 +1165,7 @@ name = "w32kern-dll"
 version = "0.1.0"
 dependencies = [
  "os2",
+ "sfntname",
  "szdd",
  "timezone",
 ]
@@ -1252,10 +1257,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "w32wic-dll"
+version = "0.1.0"
+dependencies = [
+ "os2",
+ "wic",
+]
+
+[[package]]
 name = "w32xml-dll"
 version = "0.1.0"
 dependencies = [
  "os2",
+]
+
+[[package]]
+name = "wic"
+version = "0.1.0"
+dependencies = [
+ "inflate",
+ "libm",
+ "mmimage",
 ]
 
 [[package]]

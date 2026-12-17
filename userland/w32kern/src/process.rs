@@ -752,6 +752,7 @@ pub(crate) fn win32_module(name: &[u8]) -> Option<&'static [u8]> {
         b"WSOCK32" | b"WS2_32" | b"MSWSOCK" | b"IPHLPAPI" => Some(b"W32SOCK"),
         b"SHLWAPI" => Some(b"W32SHLW"),
         b"HLINK" => Some(b"W32HLINK"),
+        b"WINDOWSCODECS" | b"WINDOWSCODECSEXT" => Some(b"W32WIC"),
         b"ODBC32" => Some(b"W32ODBC"),
         b"ODBCCP32" => Some(b"W32ODBCP"),
         b"MSI" => Some(b"W32MSI"),

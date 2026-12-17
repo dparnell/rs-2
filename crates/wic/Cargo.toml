@@ -1,0 +1,11 @@
+[package]
+name = "wic"
+description = "no_std image codecs and pixel formats for W32WIC.DLL, rs2's Windows Imaging Component (docs/WIN32.md)"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+inflate = { path = "../inflate" }
+mmimage = { path = "../mmimage" }
+libm = "0.2"
