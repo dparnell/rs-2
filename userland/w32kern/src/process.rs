@@ -658,6 +658,7 @@ pub unsafe extern "stdcall" fn GetExitCodeProcess(h: u32, code: *mut u32) -> i32
 pub extern "stdcall" fn ExitProcess(code: u32) -> ! {
     unsafe {
         crate::Rs2W32ProcessDetach();
+        crate::mapping::write_all_back();
         os2::DosExit(1, code);
     }
     loop {}
@@ -666,6 +667,7 @@ pub extern "stdcall" fn ExitProcess(code: u32) -> ! {
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn TerminateProcess(h: u32, code: u32) -> i32 {
     if h == CURRENT_PROCESS {
+        crate::mapping::write_all_back();
         unsafe { os2::DosExit(1, code) };
     }
     let Some(o) = handles::waitable(h) else { return fail(err::INVALID_HANDLE, FALSE) };

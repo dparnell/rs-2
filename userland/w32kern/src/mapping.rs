@@ -76,7 +76,6 @@ struct View {
 
 static VIEWS: Global<Vec<View>> = Global::new(Vec::new());
 
-const FILE_MAP_COPY: u32 = 1;
 const FILE_MAP_WRITE: u32 = 2;
 const ERROR_ALREADY_EXISTS: u32 = 183;
 const SEC_IMAGE: u32 = 0x100_0000;
@@ -142,7 +141,13 @@ pub unsafe extern "stdcall" fn CreateFileMappingA(h: u32, _sa: u32, prot: u32, s
     if unsafe { os2::DosDupHandle(hf, &mut dup) } != 0 {
         return fail(err::INVALID_HANDLE, 0);
     }
-    let size = if size_lo != 0 { size_lo } else { file_size(dup) };
+    let has = file_size(dup);
+    let size = if size_lo != 0 { size_lo } else { has };
+    // PAGE_READWRITE, PAGE_EXECUTE_READWRITE: the file grows to the
+    // mapping's size.
+    if size > has && prot & 0x44 != 0 {
+        unsafe { os2::DosSetFileSize(dup, size) };
+    }
     if size == 0 {
         unsafe { os2::DosClose(dup) };
         // ERROR_FILE_INVALID: an empty file cannot be mapped.
@@ -199,7 +204,9 @@ pub unsafe extern "stdcall" fn MapViewOfFileEx(h: u32, access: u32, off_hi: u32,
         return addr;
     }
     let len = if n == 0 { m.size - off_lo } else { n.min(m.size - off_lo) };
-    let write = access & FILE_MAP_WRITE != 0 && access & FILE_MAP_COPY == 0;
+    // (FILE_MAP_ALL_ACCESS has FILE_MAP_COPY's bit too: only that alone
+    // is a copy.)
+    let write = access & FILE_MAP_WRITE != 0;
     let addr = match m.hf {
         None => m.shared + off_lo,
         Some(hf) => {
@@ -251,6 +258,14 @@ fn write_back(v: &View, from: u32, n: u32) {
         os2::DosSetFilePtr(hf, (v.offset + start - v.addr) as i32, 0, &mut x);
         os2::DosWrite(hf, start as *const u8, end - start, &mut done);
         os2::DosSetFilePtr(hf, cur as i32, 0, &mut x);
+    }
+}
+
+/// The process ends: what it wrote to views still mapped goes to their
+/// files.
+pub(crate) fn write_all_back() {
+    for v in VIEWS.with(core::mem::take) {
+        write_back(&v, v.addr, v.len);
     }
 }
 

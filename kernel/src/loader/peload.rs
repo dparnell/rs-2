@@ -76,15 +76,18 @@ fn load_name(path: &str, dll: &str) -> String {
     // RTL70.BPL, which its installer puts in the system directory;
     // QTINTF70.DLL, the BPLs in Projects\Bpl). The Windows directory is
     // the one WINDIR or SystemRoot names, else C:\WIN32 (as W32KERN's
-    // GetSystemDirectory). The environment is the caller's: the
-    // program's for LoadLibrary, the parent's at exec (whose environment
-    // the child mostly inherits).
+    // GetSystemDirectory). The environment is the program's: at exec the
+    // one it is given (VCVARS32.BAT's PATH is where CL.EXE's
+    // MSPDB100.DLL is).
     // (A system DLL that is installed goes by Windows' order alone: the
     // LIBPATH's "." found Office 97's MAPI32 in the Windows directory,
     // NEWPROF's current one, before Office 2000's in SYSTEM32.)
     if installed || !crate::fs::on_libpath(&file) {
         let p = crate::task::sched::current_opt().and_then(|t| t.process());
-        let var = |n: &str| p.as_ref().and_then(|p| p.env_var(n));
+        let var = |n: &str| match super::exec_env_var(n) {
+            Some(v) => v,
+            None => p.as_ref().and_then(|p| p.env_var(n)),
+        };
         let windir = var("WINDIR").or_else(|| var("SystemRoot")).filter(|w| w.as_bytes().get(1) == Some(&b':')).unwrap_or_else(|| "C:\\WIN32".into());
         let path = var("PATH");
         let sysdir = alloc::format!("{}\\SYSTEM32", windir.trim_end_matches('\\'));

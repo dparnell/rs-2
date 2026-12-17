@@ -765,6 +765,27 @@ pub fn attach(m: &Arc<Module>, space: &mut AddressSpace) -> Result<(), u32> {
     Ok(())
 }
 
+/// The environment of the program being loaded (set with the loader's lock
+/// held, by load_exe_with).
+static EXEC_ENV: SpinLock<Option<Vec<String>>> = SpinLock::new(None);
+
+/// While a program is loaded: the value `name` has in the environment it
+/// will have.
+fn exec_env_var(name: &str) -> Option<Option<String>> {
+    let e = EXEC_ENV.lock();
+    let e = e.as_ref()?;
+    Some(e.iter().filter_map(|v| v.split_once('=')).find(|v| v.0.eq_ignore_ascii_case(name)).map(|v| String::from(v.1)))
+}
+
+/// load_exe for a program that gets the environment `env`.
+pub fn load_exe_with(env: &[String], path: &str, data: Arc<[u8]>, space: &mut AddressSpace) -> Result<Arc<Module>, u32> {
+    let _l = lock();
+    *EXEC_ENV.lock() = Some(env.to_vec());
+    let r = load_exe(path, data, space);
+    *EXEC_ENV.lock() = None;
+    r
+}
+
 /// Load an executable into a fresh process address space.
 pub fn load_exe(path: &str, data: Arc<[u8]>, space: &mut AddressSpace) -> Result<Arc<Module>, u32> {
     let m = {
