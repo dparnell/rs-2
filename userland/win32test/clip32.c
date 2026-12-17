@@ -880,6 +880,16 @@ static int paste_link(void)
     IOleLink_UnbindSource(l);
     if (IOleLink_BindIfRunning(l) != S_OK)
         bad |= 64;
+    /* Windows binds to a running source when the source is set. */
+    IOleLink_UnbindSource(l);
+    IOleLink_GetSourceMoniker(l, &mk);
+    IOleLink_SetSourceMoniker(l, mk, &src_class);
+    IMoniker_Release(mk);
+    mk = 0;
+    if (IOleLink_GetBoundSource(l, &u) != S_OK)
+        bad |= 4096;
+    else
+        IUnknown_Release(u);
     IOleObject_Release(o);
     IOleLink_Release(l);
     if (drawn(stg, &z) != RGB(0, 0, 255) || z.cx != 1000)

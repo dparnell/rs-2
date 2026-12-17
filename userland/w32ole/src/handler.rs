@@ -1676,6 +1676,8 @@ extern "stdcall" fn l_set_moniker(this: &Face, mk: u32, class: *const Guid) -> u
         if h.advise != 0 {
             unsafe { call_method(h.advise, 6, &[mk]) }; // SendOnRename
         }
+        // As Windows does: a source that is open is bound to now.
+        l_bind_running(this);
         S_OK
     })
 }
@@ -1985,6 +1987,10 @@ pub unsafe fn create_link(mk: u32, class: Option<Guid>, iid: *const Guid, render
             let any: Format = [0, 0, DVASPECT_CONTENT, u32::MAX, 0];
             c_cache(f, if render == 2 && !fmt.is_null() { fmt } else { &any }, ADVF_PRIMEFIRST, core::ptr::null_mut());
             r = r_run(f, 0);
+        } else {
+            // A source that is open is bound to now (Word lets go of a link
+            // it finds not running, and never hears of changes).
+            l_bind_running(f);
         }
         if r == S_OK {
             crate::storage::WriteClassStg(stg, &CLSID_STDOLELINK as *const Guid as *const u8);
@@ -2006,6 +2012,10 @@ pub unsafe fn load(clsid: &Guid, iid: *const Guid, site: u32, stg: u32, o: *mut 
         hold(&mut h.h().site, site);
         let mut r = p_load(h, stg);
         if r == S_OK {
+            // (As Windows' OleLoad.)
+            if h.h().link.is_some() && site != 0 {
+                l_bind_running(h);
+            }
             r = call_method(unk, 0, &[iid as u32, o as u32]);
         }
         crate::release(unk);
