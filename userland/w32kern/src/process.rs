@@ -1077,48 +1077,63 @@ fn load_library_ex(name: &[u8], flags: u32) -> u32 {
     if h == handles::INVALID_HANDLE_VALUE {
         return fail(err::MOD_NOT_FOUND, 0);
     }
-    let n = unsafe { crate::file::GetFileSize(h, core::ptr::null_mut()) };
-    let mut data = alloc::vec![0u8; n as usize];
-    let mut got = 0u32;
-    unsafe { crate::file::ReadFile(h, data.as_mut_ptr(), n, &mut got, 0) };
+    let image = handles::file(h).map_or(Err(err::INVALID_HANDLE), |hf| lay_out(hf, |dll| flags & 0x62 == 0 && dll));
     crate::handles::CloseHandle(h);
-    data.truncate(got as usize);
-    let rd16 = |o: usize| data.get(o..o + 2).map_or(0, |b| u16::from_le_bytes([b[0], b[1]]) as usize);
-    let rd32 = |o: usize| data.get(o..o + 4).map_or(0, |b| u32::from_le_bytes(b.try_into().unwrap()) as usize);
-    let pe = rd32(0x3c);
-    if rd16(0) != 0x5a4d || rd32(pe) != 0x4550 {
-        // ERROR_BAD_EXE_FORMAT
-        return fail(193, 0);
-    }
-    let dll = rd16(pe + 22) & 0x2000 != 0;
-    if flags & 0x62 == 0 && dll {
+    let (base, image) = match image {
+        Ok(Some(x)) => x,
         // DONT_RESOLVE_DLL_REFERENCES for a DLL: loaded as usual.
-        return load_library(name);
+        Ok(None) => return load_library(name),
+        Err(e) => return fail(e, 0),
+    };
+    DATAFILES.with(|d| d.push((base, image)));
+    if crate::file::file_trace() {
+        crate::trace(alloc::format!("w32: data file {} at {base:#x} + {image:#x}", alloc::string::String::from_utf8_lossy(&path)).as_bytes());
+    }
+    base
+}
+
+/// The PE file open as `hf` laid out as its image, its headers and
+/// sections where they go, nothing else done: (base, size). None when
+/// `skip` says so (told whether it is a DLL).
+pub fn lay_out(hf: u32, skip: impl FnOnce(bool) -> bool) -> Result<Option<(u32, u32)>, u32> {
+    const BAD_EXE_FORMAT: u32 = 193;
+    let read = |at: u32, p: *mut u8, n: u32| {
+        let (mut x, mut got) = (0u32, 0u32);
+        unsafe {
+            os2::DosSetFilePtr(hf, at as i32, 0, &mut x);
+            os2::DosRead(hf, p, n, &mut got);
+        }
+        got
+    };
+    let mut head = alloc::vec![0u8; 0x1000];
+    let got = read(0, head.as_mut_ptr(), 0x1000);
+    head.truncate(got as usize);
+    let rd16 = |o: usize| head.get(o..o + 2).map_or(0, |b| u16::from_le_bytes([b[0], b[1]]) as u32);
+    let rd32 = |o: usize| head.get(o..o + 4).map_or(0, |b| u32::from_le_bytes(b.try_into().unwrap()));
+    let pe = rd32(0x3c) as usize;
+    if rd16(0) != 0x5a4d || rd32(pe) != 0x4550 {
+        return Err(BAD_EXE_FORMAT);
+    }
+    if skip(rd16(pe + 22) & 0x2000 != 0) {
+        return Ok(None);
     }
     let opt = pe + 24;
     let (image, headers) = (rd32(opt + 56), rd32(opt + 60));
     let mut base: *mut u8 = core::ptr::null_mut();
-    if image == 0 || unsafe { os2::DosAllocMem(&mut base, image as u32, os2::PAG_READ | os2::PAG_WRITE | os2::PAG_COMMIT) } != 0 {
-        return fail(err::NOT_ENOUGH_MEMORY, 0);
+    if image == 0 || unsafe { os2::DosAllocMem(&mut base, image, os2::PAG_READ | os2::PAG_WRITE | os2::PAG_EXECUTE | os2::PAG_COMMIT) } != 0 {
+        return Err(err::NOT_ENOUGH_MEMORY);
     }
-    let copy = |dst: usize, src: usize, len: usize| {
-        let len = len.min(data.len().saturating_sub(src)).min(image.saturating_sub(dst));
-        if len > 0 {
-            unsafe { core::ptr::copy_nonoverlapping(data.as_ptr().add(src), base.add(dst), len) };
-        }
-    };
-    copy(0, 0, headers.min(data.len()));
-    let sections = opt + rd16(pe + 20);
-    for i in 0..rd16(pe + 6) {
+    read(0, base, headers.min(image));
+    let sections = opt + rd16(pe + 20) as usize;
+    for i in 0..rd16(pe + 6) as usize {
         let s = sections + i * 40;
         let (vsize, va, raw, at) = (rd32(s + 8), rd32(s + 12), rd32(s + 16), rd32(s + 20));
-        copy(va, at, raw.min(if vsize != 0 { vsize } else { raw }));
+        let n = raw.min(if vsize != 0 { vsize.next_multiple_of(0x1000) } else { raw }).min(image.saturating_sub(va));
+        if n > 0 {
+            read(at, unsafe { base.add(va as usize) }, n);
+        }
     }
-    DATAFILES.with(|d| d.push((base as u32, image as u32)));
-    if crate::file::file_trace() {
-        crate::trace(alloc::format!("w32: data file {} at {base:p} + {image:#x}", alloc::string::String::from_utf8_lossy(&path)).as_bytes());
-    }
-    base as u32
+    Ok(Some((base as u32, image)))
 }
 
 /// FreeLibrary: modules stay loaded (their DLL_PROCESS_DETACH comes at

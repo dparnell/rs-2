@@ -7,7 +7,8 @@
 //! is written back to the file by FlushViewOfFile and UnmapViewOfFile;
 //! views do not see each other's changes before that. A SEC_RESERVE
 //! mapping's pages are reserved until VirtualAlloc commits them (in any
-//! process: OS/2 keeps shared pages' state with the memory).
+//! process: OS/2 keeps shared pages' state with the memory). A SEC_IMAGE
+//! mapping's view is the PE file laid out as its image (not relocated).
 
 use alloc::sync::Arc;
 use alloc::vec::Vec;
@@ -21,6 +22,8 @@ pub struct Mapping {
     size: u32,
     /// The shared memory of a paging file mapping.
     shared: u32,
+    /// SEC_IMAGE.
+    image: bool,
 }
 
 /// This process' shared memory: (address, the mappings of it). Memory
@@ -36,7 +39,7 @@ fn shared_mapping(p: *mut u8, size: u32) -> Mapping {
         Some(e) => e.1 += 1,
         None => v.push((a, 1)),
     });
-    Mapping { hf: None, size, shared: a }
+    Mapping { hf: None, size, shared: a, image: false }
 }
 
 /// A mapping goes: whether it was the last of its memory.
@@ -76,6 +79,7 @@ static VIEWS: Global<Vec<View>> = Global::new(Vec::new());
 const FILE_MAP_COPY: u32 = 1;
 const FILE_MAP_WRITE: u32 = 2;
 const ERROR_ALREADY_EXISTS: u32 = 183;
+const SEC_IMAGE: u32 = 0x100_0000;
 const SEC_RESERVE: u32 = 0x400_0000;
 const OBJ_GETTABLE: u32 = 0x100;
 const OBJ_GIVEABLE: u32 = 0x200;
@@ -144,7 +148,7 @@ pub unsafe extern "stdcall" fn CreateFileMappingA(h: u32, _sa: u32, prot: u32, s
         // ERROR_FILE_INVALID: an empty file cannot be mapped.
         return fail(1006, 0);
     }
-    handles::add(Obj::Mapping(Arc::new(Mapping { hf: Some(dup), size, shared: 0 })))
+    handles::add(Obj::Mapping(Arc::new(Mapping { hf: Some(dup), size, shared: 0, image: prot & SEC_IMAGE != 0 })))
 }
 
 #[unsafe(no_mangle)]
@@ -184,6 +188,15 @@ pub unsafe extern "stdcall" fn MapViewOfFileEx(h: u32, access: u32, off_hi: u32,
     let Some(Obj::Mapping(m)) = handles::get(h) else { return fail(err::INVALID_HANDLE, 0) };
     if off_hi != 0 || off_lo >= m.size {
         return fail(err::INVALID_PARAMETER, 0);
+    }
+    if let (true, Some(hf)) = (m.image, m.hf) {
+        let (addr, len) = match crate::process::lay_out(hf, |_| false) {
+            Ok(Some(x)) => x,
+            Ok(None) => return 0,
+            Err(e) => return fail(e, 0),
+        };
+        VIEWS.with(|v| v.push(View { addr, map: m, offset: 0, len, write: false }));
+        return addr;
     }
     let len = if n == 0 { m.size - off_lo } else { n.min(m.size - off_lo) };
     let write = access & FILE_MAP_WRITE != 0 && access & FILE_MAP_COPY == 0;

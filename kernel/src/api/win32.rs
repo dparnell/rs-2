@@ -453,7 +453,11 @@ pub fn suspend_thread(c: &mut Ctx) -> u32 {
         c.process.thread_waiters.wake_all();
         n
     } else {
-        t.suspend.fetch_add(1, Ordering::AcqRel)
+        let n = t.suspend.fetch_add(1, Ordering::AcqRel);
+        // It has stopped when this returns, as a program that looks at
+        // its memory next expects.
+        settle(&t);
+        n
     };
     c.write_u32(pprev, prev);
     0

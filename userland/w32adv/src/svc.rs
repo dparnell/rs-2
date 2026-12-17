@@ -1011,3 +1011,50 @@ pub unsafe extern "stdcall" fn SetServiceStatus(h: u32, status: *const u32) -> i
     crate::set_error(0);
     TRUE
 }
+
+/// ChangeServiceConfig2: the description (level 1) kept, the failure
+/// actions accepted.
+unsafe fn config2(h: u32, level: u32, info: *const u32, wide: bool) -> i32 {
+    let Some(name) = service(h) else { return fail(ERROR_INVALID_HANDLE, FALSE) };
+    if level == 1 && !info.is_null() && unsafe { *info } != 0 {
+        let p = unsafe { *info };
+        let mut w = if wide { unsafe { crate::wstr(p as *const u16) }.to_vec() } else { to_wide(unsafe { crate::cstr(p as *const u8) }) };
+        w.push(0);
+        if let Some(k) = key(&name, true) {
+            let b: Vec<u8> = w.iter().flat_map(|c| c.to_le_bytes()).collect();
+            set(k, "Description", 1, &b);
+            close(k);
+        }
+    }
+    TRUE
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn ChangeServiceConfig2W(h: u32, level: u32, info: *const u32) -> i32 {
+    unsafe { config2(h, level, info, true) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn ChangeServiceConfig2A(h: u32, level: u32, info: *const u32) -> i32 {
+    unsafe { config2(h, level, info, false) }
+}
+
+/// QueryServiceConfig2: no description, no failure actions.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn QueryServiceConfig2W(h: u32, level: u32, buf: *mut u8, size: u32, needed: *mut u32) -> i32 {
+    if service(h).is_none() {
+        return fail(ERROR_INVALID_HANDLE, FALSE);
+    }
+    let n = if level == 2 { 20 } else { 4 };
+    unsafe { *needed = n };
+    if size < n || buf.is_null() {
+        return fail(crate::err::INSUFFICIENT_BUFFER, FALSE);
+    }
+    unsafe { core::ptr::write_bytes(buf, 0, n as usize) };
+    TRUE
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn QueryServiceConfig2A(h: u32, level: u32, buf: *mut u8, size: u32, needed: *mut u32) -> i32 {
+    unsafe { QueryServiceConfig2W(h, level, buf, size, needed) }
+}

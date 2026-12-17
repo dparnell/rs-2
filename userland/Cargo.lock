@@ -72,6 +72,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "cryptoapi"
+version = "0.1.0"
+dependencies = [
+ "rs2crypto",
+]
+
+[[package]]
 name = "ctltest"
 version = "0.1.0"
 dependencies = [
@@ -1095,6 +1102,7 @@ version = "0.1.0"
 name = "w32adv-dll"
 version = "0.1.0"
 dependencies = [
+ "cryptoapi",
  "os2",
  "rs2crypto",
 ]

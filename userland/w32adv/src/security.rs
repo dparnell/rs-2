@@ -16,16 +16,16 @@ unsafe extern "stdcall" {
 /// quietly, as nobody checks).
 const TOKEN: u32 = 0x7ead_0001;
 
-const SID_USER: [u8; 28] = [1, 5, 0, 0, 0, 0, 0, 5, 21, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0xe8, 3, 0, 0];
-const SID_ADMINS: [u8; 16] = [1, 2, 0, 0, 0, 0, 0, 5, 32, 0, 0, 0, 0x20, 2, 0, 0];
-const SID_EVERYONE: [u8; 12] = [1, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0];
+pub const SID_USER: [u8; 28] = [1, 5, 0, 0, 0, 0, 0, 5, 21, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0xe8, 3, 0, 0];
+pub const SID_ADMINS: [u8; 16] = [1, 2, 0, 0, 0, 0, 0, 5, 32, 0, 0, 0, 0x20, 2, 0, 0];
+pub const SID_EVERYONE: [u8; 12] = [1, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0];
 // NT AUTHORITY\INTERACTIVE (S-1-5-4) and Authenticated Users (S-1-5-11):
 // the user logged on at the screen.
 const SID_INTERACTIVE: [u8; 12] = [1, 1, 0, 0, 0, 0, 0, 5, 4, 0, 0, 0];
 const SID_AUTH_USERS: [u8; 12] = [1, 1, 0, 0, 0, 0, 0, 5, 11, 0, 0, 0];
 
 /// The user's name: USERNAME, else USER, else "User".
-fn user_name() -> Vec<u8> {
+pub fn user_name() -> Vec<u8> {
     for v in [b"USERNAME\0".as_ptr(), b"USER\0".as_ptr()] {
         let mut p = core::ptr::null();
         if unsafe { os2::DosScanEnv(v, &mut p) } == 0 && !p.is_null() {
@@ -437,65 +437,6 @@ pub unsafe extern "stdcall" fn LookupAccountSidW(_system: *const u16, sid: *cons
 // ---- Security descriptors and ACLs (accepted, not enforced) ----
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn InitializeSecurityDescriptor(sd: *mut u8, _rev: u32) -> i32 {
-    if sd.is_null() {
-        return fail(err::INVALID_PARAMETER, FALSE);
-    }
-    unsafe {
-        core::ptr::write_bytes(sd, 0, 20);
-        *sd = 1;
-    }
-    TRUE
-}
-
-#[unsafe(no_mangle)]
-pub extern "stdcall" fn SetSecurityDescriptorDacl(_sd: u32, _present: i32, _acl: u32, _defaulted: i32) -> i32 {
-    TRUE
-}
-
-#[unsafe(no_mangle)]
-pub extern "stdcall" fn SetSecurityDescriptorSacl(_sd: u32, _present: i32, _acl: u32, _defaulted: i32) -> i32 {
-    TRUE
-}
-
-#[unsafe(no_mangle)]
-pub extern "stdcall" fn SetSecurityDescriptorOwner(_sd: u32, _sid: u32, _defaulted: i32) -> i32 {
-    TRUE
-}
-
-#[unsafe(no_mangle)]
-pub extern "stdcall" fn SetSecurityDescriptorGroup(_sd: u32, _sid: u32, _defaulted: i32) -> i32 {
-    TRUE
-}
-
-/// No DACL: everyone has access.
-#[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn GetSecurityDescriptorDacl(_sd: u32, present: *mut i32, acl: *mut u32, defaulted: *mut i32) -> i32 {
-    unsafe {
-        if !present.is_null() {
-            *present = FALSE;
-        }
-        if !acl.is_null() {
-            *acl = 0;
-        }
-        if !defaulted.is_null() {
-            *defaulted = FALSE;
-        }
-    }
-    TRUE
-}
-
-#[unsafe(no_mangle)]
-pub extern "stdcall" fn IsValidSecurityDescriptor(sd: u32) -> i32 {
-    (sd != 0) as i32
-}
-
-#[unsafe(no_mangle)]
-pub extern "stdcall" fn GetSecurityDescriptorLength(_sd: u32) -> u32 {
-    20
-}
-
-#[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn InitializeAcl(acl: *mut u8, len: u32, rev: u32) -> i32 {
     if acl.is_null() || len < 8 {
         return fail(err::INSUFFICIENT_BUFFER, FALSE);
@@ -710,38 +651,6 @@ pub extern "stdcall" fn SetKernelObjectSecurity(_h: u32, _info: u32, _sd: u32) -
     TRUE
 }
 
-/// An SDDL string as a security descriptor: rs2 enforces none, so any
-/// string gives an empty self-relative one (revision 1, SE_SELF_RELATIVE,
-/// no owner, group or ACLs) in LocalAlloc memory.
-unsafe fn sddl_sd(s: *const u8, out: *mut u32, len: *mut u32) -> i32 {
-    if s.is_null() || out.is_null() {
-        return fail(err::INVALID_PARAMETER, FALSE);
-    }
-    let p = unsafe { crate::LocalAlloc(0x40, 20) } as *mut u8;
-    if p.is_null() {
-        return fail(8, FALSE);
-    }
-    unsafe {
-        *p = 1;
-        *(p.add(2) as *mut u16) = 0x8000;
-        *out = p as u32;
-        if !len.is_null() {
-            *len = 20;
-        }
-    }
-    TRUE
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn ConvertStringSecurityDescriptorToSecurityDescriptorA(s: *const u8, _rev: u32, out: *mut u32, len: *mut u32) -> i32 {
-    unsafe { sddl_sd(s, out, len) }
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn ConvertStringSecurityDescriptorToSecurityDescriptorW(s: *const u16, _rev: u32, out: *mut u32, len: *mut u32) -> i32 {
-    unsafe { sddl_sd(s as *const u8, out, len) }
-}
-
 // ---- Account names, privilege names, file security (SQLSTR.DLL, Office
 // 2000's Unicode layer, looks every W form up and stops without one) ----
 
@@ -891,37 +800,16 @@ pub unsafe extern "stdcall" fn LookupPrivilegeDisplayNameW(_system: *const u16, 
     r
 }
 
-/// GetFileSecurity: rs2 enforces none, so every file has a descriptor
-/// with no DACL (everyone has all access), owned by Administrators when
-/// the owner is asked for (OWNER_SECURITY_INFORMATION).
-unsafe fn file_security(info: u32, sd: *mut u8, len: u32, needed: *mut u32) -> i32 {
-    let owner = info & 1 != 0;
-    let size = 20 + if owner { SID_ADMINS.len() } else { 0 };
-    if !needed.is_null() {
-        unsafe { *needed = size as u32 };
-    }
-    if sd.is_null() || (len as usize) < size {
-        return fail(err::INSUFFICIENT_BUFFER, FALSE);
-    }
-    let mut b = alloc::vec![0u8; size];
-    b[0] = 1; // revision
-    b[2..4].copy_from_slice(&0x8000u16.to_le_bytes()); // SE_SELF_RELATIVE
-    if owner {
-        b[4..8].copy_from_slice(&20u32.to_le_bytes());
-        b[20..].copy_from_slice(&SID_ADMINS);
-    }
-    unsafe { core::ptr::copy_nonoverlapping(b.as_ptr(), sd, size) };
-    TRUE
-}
+// Files' descriptors are every object's (sd.rs).
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn GetFileSecurityA(_file: *const u8, info: u32, sd: *mut u8, len: u32, needed: *mut u32) -> i32 {
-    unsafe { file_security(info, sd, len, needed) }
+    unsafe { crate::sd::GetKernelObjectSecurity(0, info, sd, len, needed) }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn GetFileSecurityW(_file: *const u16, info: u32, sd: *mut u8, len: u32, needed: *mut u32) -> i32 {
-    unsafe { file_security(info, sd, len, needed) }
+    unsafe { crate::sd::GetKernelObjectSecurity(0, info, sd, len, needed) }
 }
 
 // ---- Audit alarms: access is granted, nothing is audited ----
@@ -1191,43 +1079,14 @@ pub extern "stdcall" fn ImpersonateNamedPipeClient(_pipe: u32) -> i32 {
     TRUE
 }
 
-/// GetNamedSecurityInfo: GetFileSecurity's descriptor (LocalAlloc'd),
-/// with pointers to its parts; no ACLs.
-unsafe fn named_security(info: u32, owner: *mut u32, group: *mut u32, dacl: *mut u32, sacl: *mut u32, sd: *mut u32) -> u32 {
-    let mut n = 0;
-    unsafe { file_security(info, core::ptr::null_mut(), 0, &mut n) };
-    let p = unsafe { crate::LocalAlloc(0x40, n) } as *mut u8;
-    if p.is_null() {
-        return err::NOT_ENOUGH_MEMORY;
-    }
-    unsafe {
-        file_security(info, p, n, &mut n);
-        if !owner.is_null() {
-            *owner = if info & 1 != 0 { p as u32 + 20 } else { 0 };
-        }
-        for q in [group, dacl, sacl] {
-            if !q.is_null() {
-                *q = 0;
-            }
-        }
-        if sd.is_null() {
-            LocalFree(p as u32);
-        } else {
-            *sd = p as u32;
-        }
-    }
-    crate::set_error(0);
-    0
-}
-
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn GetNamedSecurityInfoA(_name: u32, _ty: u32, info: u32, owner: *mut u32, group: *mut u32, dacl: *mut u32, sacl: *mut u32, sd: *mut u32) -> u32 {
-    unsafe { named_security(info, owner, group, dacl, sacl, sd) }
+    unsafe { crate::sd::GetSecurityInfo(0, 0, info, owner, group, dacl, sacl, sd) }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn GetNamedSecurityInfoW(_name: u32, _ty: u32, info: u32, owner: *mut u32, group: *mut u32, dacl: *mut u32, sacl: *mut u32, sd: *mut u32) -> u32 {
-    unsafe { named_security(info, owner, group, dacl, sacl, sd) }
+    unsafe { crate::sd::GetSecurityInfo(0, 0, info, owner, group, dacl, sacl, sd) }
 }
 
 #[unsafe(no_mangle)]

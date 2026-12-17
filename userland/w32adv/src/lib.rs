@@ -8,8 +8,10 @@
 //!   security descriptors and privileges succeed without doing anything;
 //!   GetUserName says USERNAME (or USER, else "User").
 //! - eventlog.rs: an event source's reports go to the kernel log.
-//! - crypto.rs: CryptAcquireContext, CryptGenRandom (RANDOM$),
-//!   MD5 and SHA-1 hashes; RtlGenRandom (SystemFunction036).
+//! - sd.rs: security descriptors, SDDL.
+//! - crypto.rs: CryptoAPI (crates/cryptoapi); RtlGenRandom
+//!   (SystemFunction036).
+//! - etw.rs: event tracing, which no session listens to.
 //!
 //! - svc.rs: the service control manager, with no services.
 //!
@@ -28,9 +30,11 @@ extern crate alloc;
 extern crate os2;
 
 mod crypto;
+mod etw;
 mod eventlog;
 mod logon;
 mod reg;
+mod sd;
 mod security;
 mod svc;
 mod thunks;

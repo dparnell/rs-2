@@ -226,6 +226,11 @@ pub unsafe extern "stdcall" fn ReadFile(h: u32, buf: *mut u8, n: u32, read: *mut
     if !read.is_null() {
         unsafe { *read = got };
     }
+    // With an OVERLAPPED the end of a file is an error, not 0 bytes.
+    if ov != 0 && rc == 0 && got == 0 && n != 0 && GetFileType(h) == 1 {
+        unsafe { overlapped_done(hf, ov, err::HANDLE_EOF, 0) };
+        return fail(err::HANDLE_EOF, FALSE);
+    }
     unsafe { overlapped_done(hf, ov, rc, got) };
     // A broken pipe is the end of the data (ERROR_BROKEN_PIPE 109).
     if rc == 109 {
@@ -317,13 +322,20 @@ unsafe fn overlapped_done(hf: u32, ov: u32, rc: u32, n: u32) {
     }
     let p = ov as *mut u32;
     unsafe {
-        p.write(if rc == 0 { 0 } else { 0xC000_0001 });
+        p.write(match rc {
+            0 => 0,
+            err::HANDLE_EOF => 0xC000_0011,
+            _ => 0xC000_0001,
+        });
         p.add(1).write(n);
         let ev = p.add(4).read();
         if ev & !1 != 0 {
             crate::sync::SetEvent(ev & !1);
         }
-        crate::pool::transferred(hf, ov, ev, n, if rc == 0 { 0 } else { win_error(rc) });
+        // (One that fails at once has no packet.)
+        if rc == 0 {
+            crate::pool::transferred(hf, ov, ev, n);
+        }
     }
 }
 

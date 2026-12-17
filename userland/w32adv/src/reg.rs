@@ -106,6 +106,13 @@ pub extern "stdcall" fn RegNotifyChangeKeyValue(_key: u32, _subtree: i32, _filte
     err::SUCCESS
 }
 
+/// RegOpenUserClassesRoot: the one user's view is HKEY_CLASSES_ROOT.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn RegOpenUserClassesRoot(_token: u32, _options: u32, _sam: u32, out: *mut u32) -> u32 {
+    unsafe { *out = 0x8000_0000 };
+    err::SUCCESS
+}
+
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn RegDisablePredefinedCache() -> u32 {
     err::SUCCESS

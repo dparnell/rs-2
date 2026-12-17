@@ -13,3 +13,4 @@ path = "src/lib.rs"
 [dependencies]
 os2 = { path = "../os2" }
 rs2crypto = { path = "../../crates/rs2crypto" }
+cryptoapi = { path = "../../crates/cryptoapi" }

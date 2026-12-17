@@ -191,6 +191,7 @@ pub const TRUE: i32 = 1;
 pub const FALSE: i32 = 0;
 
 pub mod err {
+    pub const HANDLE_EOF: u32 = 38;
     pub const SUCCESS: u32 = 0;
     pub const FILE_NOT_FOUND: u32 = 2;
     pub const PATH_NOT_FOUND: u32 = 3;

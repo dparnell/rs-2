@@ -1,0 +1,9 @@
+[package]
+name = "cryptoapi"
+description = "What CryptoAPI's software providers compute (docs/WIN32.md): RSA, SHA-2, AES, DES, RC2, RC4 and the key blobs' formats"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+rs2crypto = { path = "../rs2crypto" }

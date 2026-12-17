@@ -40,6 +40,13 @@ name = "crashqr"
 version = "0.1.0"
 
 [[package]]
+name = "cryptoapi"
+version = "0.1.0"
+dependencies = [
+ "rs2crypto",
+]
+
+[[package]]
 name = "dos"
 version = "0.1.0"
 dependencies = [

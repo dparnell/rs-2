@@ -105,6 +105,8 @@ pub unsafe extern "stdcall" fn MultiByteToWideChar(page: u32, _flags: u32, src: 
         return w.len() as i32;
     }
     if (size as usize) < w.len() {
+        // What fits is written all the same (csc.exe counts on it).
+        unsafe { core::ptr::copy_nonoverlapping(w.as_ptr(), dst, size.max(0) as usize) };
         return fail(err::INSUFFICIENT_BUFFER, 0);
     }
     unsafe { core::ptr::copy_nonoverlapping(w.as_ptr(), dst, w.len()) };
@@ -145,6 +147,7 @@ pub unsafe extern "stdcall" fn WideCharToMultiByte(page: u32, flags: u32, src: *
         return b.len() as i32;
     }
     if (size as usize) < b.len() {
+        unsafe { core::ptr::copy_nonoverlapping(b.as_ptr(), dst, size.max(0) as usize) };
         return fail(err::INSUFFICIENT_BUFFER, 0);
     }
     unsafe { core::ptr::copy_nonoverlapping(b.as_ptr(), dst, b.len()) };
