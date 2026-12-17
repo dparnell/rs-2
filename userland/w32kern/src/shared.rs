@@ -12,6 +12,7 @@
 //! as is a mutex's owner that ended (the mutex is abandoned).
 
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicU32, Ordering};
 
 use crate::{err, fail, Global};
 
@@ -185,7 +186,25 @@ fn add_opener(e: &mut Entry, me: u32) -> bool {
 /// slot, given back when the last reference goes (CloseHandle).
 pub struct Shared {
     pub slot: usize,
-    pub sem: u32,
+    /// 0 until it is first used.
+    sem: AtomicU32,
+}
+
+impl Shared {
+    pub fn sem(&self) -> u32 {
+        let s = self.sem.load(Ordering::Acquire);
+        if s != 0 {
+            return s;
+        }
+        let new = change_sem(self.slot);
+        match self.sem.compare_exchange(0, new, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => new,
+            Err(s) => {
+                unsafe { os2::DosCloseEventSem(new) };
+                s
+            }
+        }
+    }
 }
 
 impl Drop for Shared {
@@ -203,7 +222,10 @@ impl Drop for Shared {
                 e.kind = 0;
             }
         });
-        unsafe { os2::DosCloseEventSem(self.sem) };
+        let s = *self.sem.get_mut();
+        if s != 0 {
+            unsafe { os2::DosCloseEventSem(s) };
+        }
     }
 }
 
@@ -256,13 +278,46 @@ pub fn open(name: &[u8], kind: u32, init: Option<impl FnOnce(&mut Entry)>) -> Re
     })
     .ok_or(err::NOT_ENOUGH_MEMORY)?;
     let (slot, existed) = r?;
-    Ok((Shared { slot, sem: change_sem(slot) }, existed))
+    Ok((Shared { slot, sem: AtomicU32::new(change_sem(slot)) }, existed))
+}
+
+/// A slot for an object without a name that gets shared (dup.rs), opened
+/// by process `owner`.
+pub fn anonymous(kind: u32, owner: u32, init: impl FnOnce(&mut Entry)) -> Option<usize> {
+    locked(|t| {
+        let i = (0..SLOTS).find(|&i| t[i].kind == 0).or_else(|| {
+            (0..SLOTS).find(|&i| {
+                prune(&mut t[i]);
+                t[i].kind == 0
+            })
+        })?;
+        let e = &mut t[i];
+        *e = unsafe { core::mem::zeroed() };
+        e.kind = kind;
+        // (A name nobody can ask for.)
+        let name = alloc::format!("\x01{i}");
+        e.name[..name.len()].copy_from_slice(name.as_bytes());
+        init(e);
+        add_opener(e, owner);
+        Some(i)
+    })
+    .flatten()
+}
+
+/// One more handle to a slot, for process `who`.
+pub fn hold(slot: usize, who: u32) -> bool {
+    slot < SLOTS && locked(|t| t[slot].kind != 0 && add_opener(&mut t[slot], who)).unwrap_or(false)
+}
+
+/// This process's hold on a slot that counts it already.
+pub fn held(slot: usize) -> Shared {
+    Shared { slot, sem: AtomicU32::new(0) }
 }
 
 /// Change a slot under the table's mutex and post its waiters.
 pub fn update<R>(s: &Shared, f: impl FnOnce(&mut Entry) -> R) -> R {
     let r = locked(|t| f(&mut t[s.slot])).unwrap_or_else(|| unreachable!());
-    unsafe { os2::DosPostEventSem(s.sem) };
+    unsafe { os2::DosPostEventSem(s.sem()) };
     r
 }
 

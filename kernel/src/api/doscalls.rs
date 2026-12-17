@@ -316,6 +316,7 @@ pub fn handler(module: u8, ordinal: u16) -> Option<Handler> {
         (8, 444) => super::win32::alloc_mem_ex,
         (8, 445) => super::win32::kill_process,
         (8, 446) => super::win32::stacks,
+        (8, 447) => super::win32::post_sem,
         (8, 407) => super::vdm::request,
         (8, 100) => super::sysctl::rs2_query_counters,
         (8, 200) => super::sockets::query_iface,

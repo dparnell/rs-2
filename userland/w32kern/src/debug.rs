@@ -481,6 +481,29 @@ fn module_file(hmte: u32) -> u32 {
     if h == handles::INVALID_HANDLE_VALUE { 0 } else { h }
 }
 
+/// W32DBG=1 in the environment: the debug events and what is done about
+/// them, on the serial log.
+pub fn tracing() -> bool {
+    use core::sync::atomic::{AtomicU8, Ordering::Relaxed};
+    static ON: AtomicU8 = AtomicU8::new(2);
+    if ON.load(Relaxed) == 2 {
+        let mut p: *const u8 = core::ptr::null();
+        let on = unsafe { os2::DosScanEnv(c"W32DBG".as_ptr() as *const u8, &mut p) } == 0 && !p.is_null() && unsafe { *p } != b'0';
+        ON.store(on as u8, Relaxed);
+    }
+    ON.load(Relaxed) == 1
+}
+
+/// A debuggee's thread as an object, if the process is one.
+pub fn thread_object(pid: u32, tid: u32) -> Option<Arc<Waitable>> {
+    session(pid, |_| ())?;
+    let h = thread_handle(pid, tid);
+    match handles::remove(h) {
+        Some(Obj::Wait(w)) => Some(w),
+        _ => None,
+    }
+}
+
 /// The handle of a debuggee's thread (a new one each time), its object
 /// made on first use.
 fn thread_handle(pid: u32, tid: u32) -> u32 {
@@ -589,6 +612,9 @@ fn open_session(pid: u32, process: Arc<Waitable>, attached: Option<os2::UDb>) {
 
 /// Queue an event and wait for its ContinueDebugEvent: the status.
 fn deliver(pid: u32, ev: DebugEvent) -> u32 {
+    if tracing() {
+        crate::trace(alloc::format!("w32dbg: process {pid} thread {} event {} ({:X} {:X} {:X} {:X})", ev[2], ev[0], ev[3], ev[4], ev[5], ev[6]).as_bytes());
+    }
     let sem = session(pid, |s| {
         s.queue.push_back(ev);
         s.delivered = true;
@@ -1111,6 +1137,9 @@ pub unsafe extern "stdcall" fn WaitForDebugEvent(ev: *mut DebugEvent, ms: u32) -
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn ContinueDebugEvent(pid: u32, _tid: u32, status: u32) -> i32 {
+    if tracing() {
+        crate::trace(alloc::format!("w32dbg: continue process {pid}, {status:X}").as_bytes());
+    }
     let sem = session(pid, |s| {
         if !s.delivered || !s.queue.is_empty() {
             return None;
@@ -1147,6 +1176,9 @@ pub extern "stdcall" fn DebugActiveProcess(pid: u32) -> i32 {
         return fail(if u.value == 0 { err::INVALID_PARAMETER } else { u.value }, FALSE);
     }
     let process = Waitable::new(Kind::Process { pid, done: false, code: STILL_ACTIVE });
+    if tracing() {
+        crate::trace(alloc::format!("w32dbg: attached to process {pid}").as_bytes());
+    }
     open_session(pid, process, Some(u));
     TRUE
 }
@@ -1155,6 +1187,9 @@ pub extern "stdcall" fn DebugActiveProcess(pid: u32) -> i32 {
 /// session ends without an EXIT_PROCESS_DEBUG_EVENT.
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn DebugActiveProcessStop(pid: u32) -> i32 {
+    if tracing() {
+        crate::trace(alloc::format!("w32dbg: detach from process {pid}").as_bytes());
+    }
     let sem = session(pid, |s| {
         s.detached = true;
         s.queue.clear();

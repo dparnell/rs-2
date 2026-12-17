@@ -31,9 +31,9 @@ pub enum Obj {
     Port(Arc<crate::pool::Port>),
 }
 
-static TABLE: Global<Vec<Option<Obj>>> = Global::new(Vec::new());
+pub static TABLE: Global<Vec<Option<Obj>>> = Global::new(Vec::new());
 /// Handles another process made for this one (dup.rs), by value.
-static GIVEN: Global<Vec<(u32, Obj)>> = Global::new(Vec::new());
+pub static GIVEN: Global<Vec<(u32, Obj)>> = Global::new(Vec::new());
 /// The standard handles (STD_INPUT, STD_OUTPUT, STD_ERROR).
 static STD: Global<[u32; 3]> = Global::new([0; 3]);
 
@@ -133,13 +133,28 @@ pub extern "stdcall" fn CloseHandle(h: u32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn DuplicateHandle(_sp: u32, h: u32, tp: u32, out: *mut u32, _access: u32, _inherit: i32, options: u32) -> i32 {
+pub extern "stdcall" fn DuplicateHandle(sp: u32, h: u32, tp: u32, out: *mut u32, _access: u32, _inherit: i32, options: u32) -> i32 {
     // For another process: its handle, by way of dup.rs.
     let me = crate::shared::pid();
-    let target = match waitable(tp).and_then(|w| w.read(|k| if let crate::sync::Kind::Process { pid, .. } = k { Some(*pid) } else { None })) {
+    let other = |p: u32| match waitable(p).and_then(|w| w.read(|k| if let crate::sync::Kind::Process { pid, .. } = k { Some(*pid) } else { None })) {
         Some(p) if p != 0 && p != me => p,
         _ => 0,
     };
+    let (source, target) = (other(sp), other(tp));
+    if source != 0 {
+        // Another process's handle (a debugger takes the CLR's events so).
+        let o = crate::dup::from_other(source, h);
+        if crate::debug::tracing() {
+            crate::trace(alloc::format!("DuplicateHandle {h:#x} of process {source}: {}", if o.is_some() { "ok" } else { "failed" }).as_bytes());
+        }
+        let Some(o) = o else { return fail(err::INVALID_HANDLE, FALSE) };
+        let v = if target == 0 { Some(add(o)) } else { crate::dup::give(&o, target) };
+        let Some(v) = v else { return fail(err::NOT_SUPPORTED, FALSE) };
+        if !out.is_null() {
+            unsafe { *out = v };
+        }
+        return TRUE;
+    }
     if target != 0 {
         let o = match h {
             CURRENT_PROCESS => Some(Obj::Wait(crate::process::current_process_object())),

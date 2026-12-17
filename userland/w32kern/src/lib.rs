@@ -305,6 +305,10 @@ pub unsafe fn put_wstr(s: &[u16], buf: *mut u16, size: u32) -> u32 {
 pub struct Lock(AtomicBool);
 
 impl Lock {
+    pub fn addr(&self) -> u32 {
+        self.0.as_ptr() as u32
+    }
+
     pub const fn new() -> Lock {
         Lock(AtomicBool::new(false))
     }
@@ -343,6 +347,11 @@ unsafe impl<T> Sync for Global<T> {}
 impl<T> Global<T> {
     pub const fn new(v: T) -> Self {
         Global { lock: Lock::new(), v: core::cell::UnsafeCell::new(v) }
+    }
+
+    /// Where the data is (and is in other processes: dup.rs).
+    pub fn addr(&self) -> u32 {
+        self.v.get() as u32
     }
 
     pub fn with<R>(&self, f: impl FnOnce(&mut T) -> R) -> R {

@@ -31,6 +31,7 @@
 //! | 444 | `Rs2W32AllocMemEx(ULONG pid, ULONG addr, ULONG cb, ULONG fl, PULONG pBase)`: VirtualAllocEx with MEM_RESERVE in another process (PAG_ flags; `addr` 0 for anywhere); `cb` 0: the object at `addr` is freed |
 //! | 445 | `Rs2W32KillProcess(ULONG pid, ULONG code)`: TerminateProcess of another Win32 process, whosever child it is, with its exit code |
 //! | 446 | `Rs2W32Stacks(ULONG pid)`: to the serial log, where each thread of a process is and the calls that led there (what a program that stands still waits for) |
+//! | 447 | `Rs2W32PostSem(ULONG pid, HEV hev)`: post an event semaphore of another Win32 process (W32KERN's DuplicateHandle wakes the waiters of an object it has made a shared one) |
 
 use alloc::boxed::Box;
 use alloc::sync::Arc;
@@ -655,6 +656,19 @@ pub fn kill_process(c: &mut Ctx) -> u32 {
     }
     p.exit(0, code); // TC_EXIT
     0
+}
+
+/// Rs2W32PostSem(pid, hev).
+pub fn post_sem(c: &mut Ctx) -> u32 {
+    let (pid, hev) = (c.arg(0), c.arg(1));
+    match crate::task::process::by_pid(pid).filter(|p| p.exit_info().is_none()) {
+        Some(p) if is_w32(&p) => {
+            super::sem::post_event_handle(pid, hev);
+            0
+        }
+        Some(_) => super::err::NOT_DESCENDANT,
+        None => super::err::INVALID_PROCID,
+    }
 }
 
 /// Rs2W32Stacks(pid): each thread's user registers, and the addresses on

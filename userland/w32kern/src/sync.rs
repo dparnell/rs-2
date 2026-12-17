@@ -40,14 +40,14 @@ pub enum Kind {
 
 pub struct Waitable {
     pub kind: UnsafeCell<Kind>,
-    waiters: UnsafeCell<Vec<u32>>,
+    pub waiters: UnsafeCell<Vec<u32>>,
 }
 
 unsafe impl Sync for Waitable {}
 unsafe impl Send for Waitable {}
 
 /// The lock over every Waitable's state.
-static SYNC: Lock = Lock::new();
+pub static SYNC: Lock = Lock::new();
 
 impl Waitable {
     pub fn new(k: Kind) -> Arc<Waitable> {
@@ -187,7 +187,6 @@ fn wait_for(objs: &[Arc<Waitable>], all: bool, timeout: u32, alertable: bool) ->
     let me = tid();
     let start = now_ms();
     let has_process = objs.iter().any(|o| o.read(|k| matches!(k, Kind::Process { .. })));
-    let has_shared = objs.iter().any(|o| o.read(|k| matches!(k, Kind::Shared(_))));
     let me_pid = crate::shared::pid();
     loop {
         if has_process {
@@ -200,6 +199,8 @@ fn wait_for(objs: &[Arc<Waitable>], all: bool, timeout: u32, alertable: bool) ->
         let mut foreign_owner = false;
         {
             let _g = SYNC.lock();
+            // (An object can become a shared one meanwhile: dup.rs.)
+            let has_shared = objs.iter().any(|o| matches!(unsafe { &*o.kind.get() }, Kind::Shared(_)));
             let mut check = |mut t: Option<&mut [crate::shared::Entry]>| -> Option<u32> {
                 let shared = |o: &Arc<Waitable>| match unsafe { &*o.kind.get() } {
                     Kind::Shared(s) => Some(s.slot),
@@ -250,8 +251,8 @@ fn wait_for(objs: &[Arc<Waitable>], all: bool, timeout: u32, alertable: bool) ->
                 for o in objs {
                     if let (Some(i), Kind::Shared(s)) = (shared(o), unsafe { &*o.kind.get() }) {
                         let mut n = 0;
-                        unsafe { os2::DosResetEventSem(s.sem, &mut n) };
-                        sems.push(s.sem);
+                        unsafe { os2::DosResetEventSem(s.sem(), &mut n) };
+                        sems.push(s.sem());
                         if let Some(t) = t.as_deref() {
                             foreign_owner |= t[i].kind == crate::shared::MUTEX && t[i].owner_pid != 0 && t[i].owner_pid != me_pid;
                         }
