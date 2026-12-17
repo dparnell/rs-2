@@ -742,7 +742,30 @@ shell's process, on its PM thread.
     programs' DRM_OS2FILE files.
   - Programs start with the dropped files.
   - Shadows and drives pass drops on to their objects.
-  - Icons dragged within their own view move.
+  - The images are the first three objects' icons, each 10 pels up and to
+    the right of the one before, and a "many" icon for the rest, the
+    first staying where it was grabbed (IBM's CnrOwner_InitDrag).
+    Objects with NODRAG are not dragged.
+  - Icons dragged within their own icon view move: the first to where
+    its image was, the others in a row beside it, each as wide as its
+    title, in further rows when the window is full (ShlCalcIconPosition).
+    Objects locked in place (LOCKEDINPLACE) do not.
+  - What comes from elsewhere to a view's background lands at the pointer
+    the same way (`view.rs`'s Landing), also what a copy job brings later.
+  - By default (no key held) objects move and files for another drive are
+    copied; what is dropped on the desktop does what its "Default drop
+    operation" says (IBM's default: a shadow); program files alone make
+    program objects for them; templates make new objects (DO_CREATE),
+    also within their own folder (Shift moves them).
+- **Emphasis:** an object is hatched (CRA_INUSE) while one of its views
+  is open (its shadows' icons too) or, for programs and data files,
+  while the program it started runs (`launch.rs` keeps the process; the
+  desktop's 2 s timer notices its end). A pop-up menu marks what it is
+  for: the object, all selected ones when it is one of them, or the
+  view's background.
+- **Opening a running program again** brings it to the front
+  (PMWIN's private `Rs2SwitchToProcess`) unless the object or the System
+  object says "Create new window".
 - Open views follow changes: `wpAddToContent` and `wpDeleteFromContent`
   add and remove records, and `wpSetTitle` and `wpSetIcon` update them.
 - **Icon positions** are kept in the folder's `.ICONPOS` EA (rs2's

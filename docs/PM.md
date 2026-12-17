@@ -1396,16 +1396,25 @@ what can be tested on the host is in `crates/pmwin`.
   `pFieldInfoLast` but both sides scroll together) and tree (indent,
   expand/collapse buttons, `CA_TREELINE`, text/name/icon variants);
   `CV_MINI` for 16 x 16 icons; the container title with
-  `CA_CONTAINERTITLE`, separator and alignment. Emphasis: selected
-  (highlighted text, or row in the detail view), cursored (focus
-  rectangle), in-use (hatched), source and target (dotted frame),
-  disabled. Selection by the style: single, extended (click, Ctrl+click,
-  Shift+click and Shift+arrows) and multiple (clicks toggle); the
+  `CA_CONTAINERTITLE`, separator and alignment. Emphasis, as PMCTLS
+  draws it: selected (the highlight behind the icon and the text, or the
+  row in the detail view), cursored (a dotted box, around the icon in
+  the icon view, else the text), in-use (diagonal lines under the icon),
+  source (an inverted dotted box with round corners), target (an
+  inverted box), picked and disabled. `CM_SETRECORDEMPHASIS` with no
+  record and `CRA_SOURCE` marks the whole container. Selection by the style: single, extended (click, Ctrl+click,
+  Shift+click and Shift+arrows) and multiple (clicks toggle). In the
+  icon view button 1 dragged from empty space draws a box that selects
+  the records whose icons it encloses (with Ctrl those selected before
+  stay so); dragged from a record of an extended selection it takes the
+  records it passes over (in the other views, everything from the first
+  one on). The
   keyboard (arrows by geometry in every view, Home, End, PgUp, PgDn,
   Space, Enter, Ctrl+/ and Ctrl+\, + and - and left/right in the tree,
   Shift+F10, F1); scroll bars as needed (`CID_VSCROLL`/`CID_HSCROLL`).
   A double click or Enter is `CN_ENTER`; button 2 is `CN_CONTEXTMENU`
-  (also `WM_CONTEXTMENU`), or, dragged over a record, `CN_INITDRAG`: if
+  (also `WM_CONTEXTMENU`), or, dragged over a record, `CN_INITDRAG`
+  (`cxOffset` and `cyOffset` lead from the pointer to the icon's corner): if
   the owner does not take the drag (returns 0) the icon view moves the
   record, and the other selected ones, itself. Alt+click opens direct
   editing (`CN_BEGINEDIT`, `CN_REALLOCPSZ`, `CN_ENDEDIT`; an entry
@@ -1427,7 +1436,8 @@ what can be tested on the host is in `crates/pmwin`.
   Direct manipulation as IBM's container does it: `DM_DRAGOVER` becomes
   `CN_DRAGOVER` to the owner (CNRDRAGINFO: the DRAGINFO and the record
   under the pointer, or none over empty space; the owner's answer is
-  the container's), with target emphasis on that record meanwhile;
+  the container's), with target emphasis on that record meanwhile, or on
+  the whole container over empty space;
   `DM_DRAGLEAVE`, `DM_DROP` (the record at the drop position) and
   `DM_DROPHELP` become `CN_DRAGLEAVE`, `CN_DROP` and `CN_DROPHELP`.
   `CA_OWNERDRAW`: after drawing a record's text (icon, name, text and
@@ -1436,9 +1446,8 @@ what can be tested on the host is in `crates/pmwin`.
   over it. Not done: owner draw of icons and detail cells
   (`CRA_OWNERDRAW`), bitmaps instead of icons (`CA_DRAWBITMAP`),
   separately scrolled split windows, the grid (`CM_SETGRIDINFO` ...),
-  `CM_MOVETREE`, `CN_DRAGAFTER` (ordered views), emphasis of the whole
-  container as a target, lazy drag (`CN_PICKUP`), rubber-band
-  selection.
+  `CM_MOVETREE`, `CN_DRAGAFTER` (ordered views), lazy drag
+  (`CN_PICKUP`).
 
 ## Pointers and icons
 
@@ -2537,15 +2546,20 @@ symbols):
   icon with `DRG_MINIBITMAP`), bitmaps (`DRG_BITMAP`, `DRG_TRANSPARENT`:
   the bottom-left pel's colour is not drawn), polygons (`DRG_POLYGON`,
   `DRG_CLOSED`), stretched to `sizlStretch` (`DRG_STRETCH`), at their
-  offsets, halftoned for `DO_COPY` (as IBM's `vfDrawHalftone`). IBM
-  draws them on the screen next to the pointer; rs2's PMWIN makes them
-  and the pointer one pointer (`Rs2DragPointer`, PMWIN 9009, at most 64
-  pixels square, a hardware cursor's size) and holds it while the drag
-  runs (`Rs2HoldPointer`, 9017: what windows set meanwhile is not
-  shown). The pointer in it is the arrow over windows that take the drop
-  and `SPTR_ILLEGAL` elsewhere; `DrgSetDragPointer` replaces it while
-  the pointer is over the same window, `DrgSetDragImage` changes the
-  images.
+  offsets, the first on top, halftoned for `DO_COPY` (as IBM's
+  `vfDrawHalftone`). For `DO_LINK` (and program objects made of program
+  files) an inverted line with a ball at each end goes from where the
+  drag started to the pointer (`vfDrawLink`). PMWIN draws both on the
+  screen under the pointer, hardware cursor or not (`Rs2DragImages`,
+  PMWIN 9009; `pointer.rs`'s DragLayer, hidden with the pointer around
+  all drawing), and holds the pointer while the drag runs
+  (`Rs2HoldPointer`, 9017: what windows set meanwhile is not shown): the
+  arrow over windows that take the drop, two arrows for a copy,
+  `SPTR_ILLEGAL` elsewhere. `DrgSetDragPointer` replaces it while the
+  pointer is over the same window, `DrgSetDragImage` changes the images.
+  Each DRAGITEM's `cxOffset` and `cyOffset` are its image's. An operation
+  the source set in the DRAGINFO (`DO_CREATE`) stands while no key is
+  held.
 - Lazy drag (pick up and drop), as IBM's DRGLAZY: `DrgLazyDrag` returns
   at once and sets a system input hook that passes the drag button
   (`SV_BEGINDRAG`) going down and up, and, while it is down, mouse

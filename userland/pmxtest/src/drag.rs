@@ -176,8 +176,9 @@ pub fn drag_checks(hab: u32, client: u32) {
     let ok = unsafe { DrgLazyDrag(src, di, img.as_ptr(), 1, 0) } != 0;
     check("DrgLazyDrag returns at once, DGS_LAZYDRAGINPROGRESS", ok && unsafe { DrgQueryDragStatus() } == 2 && unsafe { DrgQueryDraginfoPtr(0) } == di);
     let held = unsafe { WinQueryPointer(HWND_DESKTOP) };
-    unsafe { WinSetPointer(HWND_DESKTOP, arrow) };
-    check("the drag images go with the pointer, kept while the drag runs", held != 0 && held != arrow && unsafe { WinQueryPointer(HWND_DESKTOP) } == held);
+    // SPTR_WAIT; the images are on the screen, under the pointer.
+    unsafe { WinSetPointer(HWND_DESKTOP, WinQuerySysPointer(HWND_DESKTOP, 3, 0)) };
+    check("the arrow, kept while the drag runs", held == arrow && unsafe { WinQueryPointer(HWND_DESKTOP) } == arrow);
     set_ctrl(true);
     unsafe {
         WinPostMsg(tgt, WM_BUTTON2DOWN, 0, 0);

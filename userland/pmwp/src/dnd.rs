@@ -410,6 +410,9 @@ extern "C" fn folder_drag_over(f: usize, _cnr: u32, pdinfo: u32) -> u32 {
         let o = if user == DO_DEFAULT { default_op(pdinfo, src, f) } else { user };
         // A template dropped makes a new object (a copy).
         let o = if crate::templates::is_template(src) && !matches!(o, DO_LINK | DO_CREATE) { DO_COPY } else { o };
+        if o == DO_CREATEPROGRAMOBJECT && !program_file(src) {
+            return mp(DOR_NODROPOP, 0);
+        }
         if o == DO_MOVE && locked(src) {
             return mp(DOR_NODROP, 0);
         }
