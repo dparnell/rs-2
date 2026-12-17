@@ -518,3 +518,146 @@ pub unsafe extern "stdcall" fn IsAsyncMoniker(m: u32) -> u32 {
     unsafe { crate::call_method(p, 2, &[]) };
     S_OK
 }
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn CoInternetIsFeatureZoneElevationEnabled(_from: u32, _to: u32, _mgr: u32, _flags: u32) -> u32 {
+    S_FALSE
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn ObtainUserAgentString(_opt: u32, buf: *mut u8, n: *mut u32) -> u32 {
+    const UA: &[u8] = b"Mozilla/4.0 (compatible; MSIE 6.0; Windows NT 5.1)\0";
+    if n.is_null() {
+        return E_INVALIDARG;
+    }
+    unsafe {
+        let room = *n as usize;
+        *n = UA.len() as u32;
+        if buf.is_null() || room < UA.len() {
+            return crate::E_OUTOFMEMORY;
+        }
+        core::ptr::copy_nonoverlapping(UA.as_ptr(), buf, UA.len());
+    }
+    S_OK
+}
+
+// ---- What a file is ----
+
+/// The types Windows' urlmon tells by a file's first bytes.
+fn sniff(d: &[u8]) -> Option<&'static str> {
+    let at = |s: &[u8]| d.starts_with(s);
+    if at(b"GIF87a") || at(b"GIF89a") {
+        return Some("image/gif");
+    }
+    if at(&[0xff, 0xd8]) {
+        return Some("image/pjpeg");
+    }
+    if at(b"\x89PNG\r\n\x1a\n") {
+        return Some("image/x-png");
+    }
+    if at(b"BM") && d.len() > 14 {
+        return Some("image/bmp");
+    }
+    if at(b"II*\0") || at(b"MM\0*") {
+        return Some("image/tiff");
+    }
+    if at(&[0xd7, 0xcd, 0xc6, 0x9a]) {
+        return Some("image/x-wmf");
+    }
+    if at(b"%PDF") {
+        return Some("application/pdf");
+    }
+    if at(b"PK\x03\x04") {
+        return Some("application/x-zip-compressed");
+    }
+    if at(&[0x1f, 0x8b]) {
+        return Some("application/x-gzip-compressed");
+    }
+    if at(b"MZ") {
+        return Some("application/x-msdownload");
+    }
+    if at(b"RIFF") && d.get(8..12) == Some(b"WAVE") {
+        return Some("audio/wav");
+    }
+    if at(b"{\\rtf") {
+        return Some("text/richtext");
+    }
+    if at(b"%!") {
+        return Some("application/postscript");
+    }
+    let low: Vec<u8> = d.iter().take(256).map(|c| c.to_ascii_lowercase()).collect();
+    if low.starts_with(b"<?xml") {
+        return Some("text/xml");
+    }
+    [&b"<html"[..], b"<head", b"<body", b"<title", b"<script", b"<!doctype html"].iter().any(|t| low.windows(t.len()).any(|w| w == *t)).then_some("text/html")
+}
+
+/// The types of well-known extensions (Windows reads them from HKCR).
+const BY_EXT: [(&str, &str); 24] = [
+    ("xaml", "application/xaml+xml"),
+    ("baml", "application/baml+xml"),
+    ("htm", "text/html"),
+    ("html", "text/html"),
+    ("txt", "text/plain"),
+    ("css", "text/css"),
+    ("js", "application/x-javascript"),
+    ("xml", "text/xml"),
+    ("xsl", "text/xml"),
+    ("gif", "image/gif"),
+    ("jpg", "image/jpeg"),
+    ("jpeg", "image/jpeg"),
+    ("jpe", "image/jpeg"),
+    ("png", "image/png"),
+    ("bmp", "image/bmp"),
+    ("tif", "image/tiff"),
+    ("tiff", "image/tiff"),
+    ("ico", "image/x-icon"),
+    ("cur", "image/x-icon"),
+    ("wav", "audio/wav"),
+    ("pdf", "application/pdf"),
+    ("zip", "application/x-zip-compressed"),
+    ("exe", "application/x-msdownload"),
+    ("dll", "application/x-msdownload"),
+];
+
+/// FindMimeFromData(context, url, data, size, proposed, flags, type,
+/// reserved): by its bytes, else as proposed, else by its extension, else
+/// text or not.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "stdcall" fn FindMimeFromData(_bc: u32, url: *const u16, data: *const u8, n: u32, proposed: *const u16, _flags: u32, o: *mut u32, _r: u32) -> u32 {
+    if o.is_null() || (url.is_null() && data.is_null()) {
+        return E_INVALIDARG;
+    }
+    unsafe { *o = 0 };
+    let d = if data.is_null() { &[][..] } else { unsafe { core::slice::from_raw_parts(data, n as usize) } };
+    let says = unsafe { wstr(proposed) };
+    let vague = says.is_empty() || ["text/plain", "application/octet-stream", "unknown/unknown"].iter().any(|t| eq_ci(&says, t));
+    let found: Vec<u16> = if let Some(t) = vague.then(|| sniff(d)).flatten() {
+        t.encode_utf16().collect()
+    } else if !vague {
+        says
+    } else {
+        let u = unsafe { wstr(url) };
+        let end = u.iter().position(|&c| c == b'?' as u16 || c == b'#' as u16).unwrap_or(u.len());
+        let ext = u[..end].iter().rposition(|&c| c == b'.' as u16).map(|i| &u[i + 1..end]);
+        match ext.and_then(|e| BY_EXT.iter().find(|t| eq_ci(e, t.0))) {
+            Some(t) => t.1.encode_utf16().collect(),
+            None if !says.is_empty() => says,
+            None if d.is_empty() => return 0x8007_0002,
+            None => {
+                let binary = d.iter().take(256).any(|&c| c < 0x20 && !matches!(c, 7..=13 | 0x1b));
+                if binary { "application/octet-stream" } else { "text/plain" }.encode_utf16().collect()
+            }
+        }
+    };
+    let p = crate::com::CoTaskMemAlloc((found.len() as u32 + 1) * 2) as *mut u16;
+    if p.is_null() {
+        return crate::E_OUTOFMEMORY;
+    }
+    unsafe {
+        put(&found, p, found.len() as u32 + 1, core::ptr::null_mut());
+        *o = p as u32;
+    }
+    S_OK
+}

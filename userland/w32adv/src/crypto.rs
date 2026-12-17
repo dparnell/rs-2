@@ -416,6 +416,44 @@ pub unsafe extern "stdcall" fn SystemFunction036(buf: *mut u8, len: u32) -> u8 {
     unsafe { CryptGenRandom(0, len, buf) as u8 }
 }
 
+/// The memory RtlEncryptMemory hides from a casual look (a dump, a page
+/// written out): exclusive or with bytes random for each process, or
+/// fixed ones where another process is to read it (`flags` 1 and 2).
+/// .NET's SecureString keeps its text so.
+unsafe fn hide_memory(p: *mut u8, n: u32, flags: u32) -> u32 {
+    static KEY: crate::Global<Option<[u8; 64]>> = crate::Global::new(None);
+    if p.is_null() || n % 8 != 0 || flags > 2 {
+        return 0xc000_000d; // STATUS_INVALID_PARAMETER
+    }
+    let key = if flags == 0 {
+        KEY.with(|k| {
+            *k.get_or_insert_with(|| {
+                let mut b = [0u8; 64];
+                unsafe { CryptGenRandom(0, 64, b.as_mut_ptr()) };
+                b
+            })
+        })
+    } else {
+        core::array::from_fn(|i| (i as u8).wrapping_mul(0x9d) ^ 0x5a)
+    };
+    for i in 0..n as usize {
+        unsafe { *p.add(i) ^= key[i % 64] };
+    }
+    0
+}
+
+/// RtlEncryptMemory.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn SystemFunction040(p: *mut u8, n: u32, flags: u32) -> u32 {
+    unsafe { hide_memory(p, n, flags) }
+}
+
+/// RtlDecryptMemory.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn SystemFunction041(p: *mut u8, n: u32, flags: u32) -> u32 {
+    unsafe { hide_memory(p, n, flags) }
+}
+
 // ---- Hashes ----
 
 #[derive(Clone)]

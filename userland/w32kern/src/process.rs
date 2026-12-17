@@ -704,7 +704,15 @@ pub extern "stdcall" fn TerminateProcess(h: u32, code: u32) -> i32 {
     if crate::debug::terminate(pid, code) {
         return TRUE;
     }
-    let rc = unsafe { os2::DosKillProcess(1, pid) };
+    unsafe extern "stdcall" {
+        #[link_name = "RS2API.445"]
+        fn Rs2W32KillProcess(pid: u32, code: u32) -> u32;
+    }
+    let mut rc = unsafe { Rs2W32KillProcess(pid, code) };
+    if rc == 303 || rc != 0 && unsafe { os2::DosKillProcess(1, pid) } == 0 {
+        // Already ended, or an OS/2 program's child.
+        rc = 0;
+    }
     if rc != 0 { fail(win_error(rc), FALSE) } else { TRUE }
 }
 

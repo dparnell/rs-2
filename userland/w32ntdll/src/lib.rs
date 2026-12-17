@@ -263,8 +263,13 @@ unsafe fn log_regs(rec: &ExceptionRecord, c: &Context) {
         let (mut p, mut n) = (c.esp & !3, 0);
         while n < 32 && p < c.esp.saturating_add(0x2000) && unsafe { readable(p) } {
             let v = unsafe { (p as *const u32).read() };
-            if (0x0040_0000..0x2000_0000).contains(&v) {
-                out.push_str(&alloc::format!(" {v:08X}"));
+            // In a PE module, or where rs2's own DLLs are.
+            let mut name = alloc::vec::Vec::new();
+            if v >= 0x40_0000 {
+                unsafe { where_is(&mut name, v) };
+            }
+            if !name.is_empty() || (0x1000_0000..0x2000_0000).contains(&v) {
+                out.push_str(&alloc::format!(" {v:08X}{}", alloc::string::String::from_utf8_lossy(&name)));
                 n += 1;
             }
             p += 4;
@@ -972,7 +977,7 @@ fn frame_ok(frame: u32) -> bool {
 #[unsafe(no_mangle)]
 extern "C" fn rs2_w32_dispatch(rec: *mut ExceptionRecord, ctx: *mut Context) -> ! {
     // A CPU exception: logged as a raise is (W32EXC).
-    unsafe { log_raise((*rec).code, (*rec).address, &(*rec).info, (*rec).nparams, 0) };
+    unsafe { log_raise((*rec).code, (*rec).address, &(*rec).info, (*rec).nparams, (*ctx).ebp) };
     unsafe { log_regs(&*rec, &*ctx) };
     unsafe { dispatch(rec, ctx) }
 }

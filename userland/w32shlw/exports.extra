@@ -4,6 +4,7 @@ ParseURLA @1
 ParseURLW @2
 GetStringTypeExWrapW @88
 MLGetUILanguage @376
+IsOS @437
 wnsprintfA=va Rs2WnsprintfA 3
 wnsprintfW=va Rs2WnsprintfW 3
 ; SHLWAPI's functions are exported by name; what W32SHLW lacks is W32STUB's

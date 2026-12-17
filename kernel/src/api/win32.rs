@@ -26,8 +26,10 @@
 //! | 439 | `Rs2W32PeekPipe(HFILE hf, PVOID pBuf, ULONG cb, PULONG pcbRead, PULONG pcbAvail)`: PeekNamedPipe, for anonymous pipes too (npipe.rs): ERROR_BROKEN_PIPE when all is read and the other end is closed, ERROR_BAD_PIPE for a file |
 //! | 440 | `Rs2W32ThreadContext(ULONG tid, PCONTEXT pctx, ULONG fSet)`: Get/SetThreadContext (its ContextFlags say what) of another thread of the process, stopped first if it runs (the caller has suspended it) |
 //! | 441 | `Rs2W32SuspendThread(ULONG tid, ULONG fResume, PULONG pcPrev)`: SuspendThread and ResumeThread with the suspend count there was |
+//! | 442 | `Rs2W32FileId(HFILE hf, PULONG pid)`: the drive and 64 bits that tell the file a handle is of, for GetFileInformationByHandle |
 //! | 443 | `Rs2W32PatchCode(ULONG addr, ULONG cb, ULONG fWrite)`: pages of a system DLL's code become the process's own and writable (`fWrite` 1), or read-only again (0), for VirtualProtect; ERROR_INVALID_ADDRESS if they are no such code |
 //! | 444 | `Rs2W32AllocMemEx(ULONG pid, ULONG addr, ULONG cb, ULONG fl, PULONG pBase)`: VirtualAllocEx with MEM_RESERVE in another process (PAG_ flags; `addr` 0 for anywhere); `cb` 0: the object at `addr` is freed |
+//! | 445 | `Rs2W32KillProcess(ULONG pid, ULONG code)`: TerminateProcess of another Win32 process, whosever child it is, with its exit code |
 
 use alloc::boxed::Box;
 use alloc::sync::Arc;
@@ -638,6 +640,20 @@ pub fn process_memory(c: &mut Ctx) -> u32 {
 pub fn patch_code(c: &mut Ctx) -> u32 {
     let (addr, size, write) = (c.arg(0), c.arg(1), c.arg(2) != 0);
     if c.space().patch_code(addr, size, Some(write)) { 0 } else { super::err::INVALID_ADDRESS }
+}
+
+/// Rs2W32KillProcess(pid, code): DosKillProcess only ends a program's
+/// own children.
+pub fn kill_process(c: &mut Ctx) -> u32 {
+    let (pid, code) = (c.arg(0), c.arg(1));
+    let Some(p) = crate::task::process::by_pid(pid).filter(|p| p.exit_info().is_none()) else {
+        return super::err::INVALID_PROCID;
+    };
+    if !is_w32(&p) {
+        return super::err::NOT_DESCENDANT;
+    }
+    p.exit(0, code); // TC_EXIT
+    0
 }
 
 /// Rs2W32AllocMemEx(pid, addr, cb, fl, pBase).

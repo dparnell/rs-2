@@ -122,3 +122,11 @@ pub unsafe fn put<T: Ch>(s: &[T], out: *mut T, cap: usize) -> bool {
     }
     true
 }
+
+/// #437 (OS_ number): Windows XP Professional, in no domain, no server
+/// and not under another Windows.
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn IsOS(os: u32) -> i32 {
+    // NT, NT4 or later, 2000 or later, XP or later, XP Professional.
+    matches!(os, 1 | 3 | 7 | 18 | 20) as i32
+}

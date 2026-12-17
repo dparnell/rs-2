@@ -1045,6 +1045,17 @@ pub unsafe extern "stdcall" fn CreateWellKnownSid(ty: u32, _domain: *const u8, s
     TRUE
 }
 
+/// IsWellKnownSid: is it WELL_KNOWN_SID_TYPE `ty`?
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn IsWellKnownSid(p: *const u8, ty: u32) -> i32 {
+    if p.is_null() || unsafe { IsValidSid(p) } == 0 {
+        return FALSE;
+    }
+    let mut b = [0u8; 68];
+    let mut n = 68;
+    (unsafe { CreateWellKnownSid(ty, core::ptr::null(), b.as_mut_ptr(), &mut n) } != 0 && unsafe { sid(p) == sid(b.as_ptr()) }) as i32
+}
+
 /// GetCurrentHwProfile: one hardware profile, undocked
 /// (DOCKINFO_UNDOCKED), with a fixed GUID. HW_PROFILE_INFO: dwDockInfo,
 /// szHwProfileGuid[39], szHwProfileName[80].
