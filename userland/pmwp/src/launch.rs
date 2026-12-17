@@ -219,5 +219,70 @@ pub fn start_session(exe: &[u8], params: &[u8], dir: &[u8], title: &[u8], progc:
     let sd = StartDataCtl { sd, icon_file: core::ptr::null(), pgm_handle: 0, pgm_control: control, init: [0; 4] };
     let rc = unsafe { os2::DosStartSession(&sd.sd, &mut sid, &mut pid) };
     // ERROR_SMG_START_IN_BACKGROUND is not an error.
-    if rc == 457 { 0 } else { rc }
+    let rc = if rc == 457 { 0 } else { rc };
+    unsafe { LAST_PID = if rc == 0 { pid } else { 0 } };
+    rc
+}
+
+// ---- Programs that run ----
+
+unsafe extern "C" {
+    #[link_name = "DOSCALLS.460"]
+    fn DosVerifyPidTid(pid: u32, tid: u32) -> u32;
+    #[link_name = "PMWIN.9043"]
+    fn Rs2SwitchToProcess(pid: u32) -> u32;
+}
+
+/// The process the last start made.
+static mut LAST_PID: u32 = 0;
+/// The objects whose programs run, with their processes.
+static mut RUNNING: Vec<(usize, u32)> = Vec::new();
+
+#[allow(static_mut_refs)]
+fn list() -> &'static mut Vec<(usize, u32)> {
+    unsafe { &mut RUNNING }
+}
+
+/// `start` (a call of start_ctl and the like) starts the program of
+/// `obj`: the object is in use while it runs.
+pub fn run_for(obj: usize, start: impl FnOnce() -> u32) -> u32 {
+    unsafe { LAST_PID = 0 };
+    let rc = start();
+    let pid = unsafe { LAST_PID };
+    if rc == 0 && pid != 0 {
+        list().push((obj, pid));
+        crate::view::update_use(obj);
+    }
+    rc
+}
+
+pub fn is_running(obj: usize) -> bool {
+    list().iter().any(|r| r.0 == obj)
+}
+
+fn alive(pid: u32) -> bool {
+    unsafe { DosVerifyPidTid(pid, 1) == 0 }
+}
+
+/// Programs that ended (the desktop's timer).
+pub fn tick() {
+    let gone: Vec<usize> = list().iter().filter(|r| !alive(r.1)).map(|r| r.0).collect();
+    if gone.is_empty() {
+        return;
+    }
+    list().retain(|r| alive(r.1));
+    for o in gone {
+        crate::view::update_use(o);
+    }
+}
+
+/// An object went: its program is nobody's.
+pub fn forget(obj: usize) {
+    list().retain(|r| r.0 != obj);
+}
+
+/// Bring the program of `obj` to the front, if it runs and has a
+/// window or a session.
+pub fn switch_to(obj: usize) -> bool {
+    list().iter().rev().filter(|r| r.0 == obj && alive(r.1)).any(|r| unsafe { Rs2SwitchToProcess(r.1) != 0 })
 }

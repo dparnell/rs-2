@@ -799,6 +799,36 @@ pub fn switch_to_window(h: u32) {
     win::activate(f);
 }
 
+/// Rs2SwitchToProcess(pid) (private, for the Workplace Shell): bring the
+/// program a process runs to the front: its session (in a window or on
+/// the full screen) or its window in the window list. FALSE: it has none.
+#[unsafe(no_mangle)]
+pub extern "C" fn Rs2SwitchToProcess(p: u32) -> u32 {
+    let mut sessions = [VioSession { sid: 0, flags: 0, changes: 0, leader: 0, title: [0; 64] }; 32];
+    let mut found = 0;
+    unsafe { Rs2VioQuerySessions(sessions.as_mut_ptr(), 32, &mut found, 1) };
+    let s = st();
+    let session = sessions.iter().take(found.min(32) as usize).find(|v| v.leader == p && v.flags & VS_PM == 0);
+    if let Some(v) = session {
+        let window = s.vio.iter().find(|w| w.1 == v.sid && w.2 & crate::viowin::VW_FULLSCREEN == 0).map(|w| w.0);
+        match window {
+            Some(h) => switch_to_window(h),
+            None => {
+                let sid = v.sid;
+                lock::unlocked(|| unsafe { Rs2VioControl(sid, 4, 0) });
+            }
+        }
+        return 1;
+    }
+    match s.switch.entries.iter().find(|e| e.ctl.pid == p).map(|e| e.ctl.hwnd) {
+        Some(h) => {
+            switch_to_window(h);
+            1
+        }
+        None => 0,
+    }
+}
+
 fn switch_to(e: Option<Entry>) {
     match e {
         Some(Entry::Frame(f)) => switch_to_window(f),

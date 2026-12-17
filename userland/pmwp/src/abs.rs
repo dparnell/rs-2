@@ -259,7 +259,7 @@ extern "C" fn prog_open(obj: usize, cnr: u32, view: u32, param: u32) -> u32 {
         let p = pd(obj);
         let (e, a, d) = (str_bytes(&p.exe).to_vec(), str_bytes(&p.params).to_vec(), str_bytes(&p.dir).to_vec());
         let t = obj::title(obj);
-        launch::start_ctl(&e, &a, &d, &t, p.progc, &prog_env(obj), p.control as u16);
+        launch::run_for(obj, || launch::start_ctl(&e, &a, &d, &t, p.progc, &prog_env(obj), p.control as u16));
         return 0;
     }
     som::call_parent(wps::ccd("WPProgram"), wps::cd("WPObject"), m::WPObject::wpOpen, &[obj, cnr as usize, view as usize, param as usize])

@@ -624,9 +624,10 @@ fn insert(w: usize, objs: &[usize]) {
 
 // ---- Emphasis ----
 
-/// Whether an object is in use: a view of it is open.
+/// Whether an object is in use: a view of it is open, or its program
+/// runs.
 fn in_use(o: usize) -> bool {
-    wins().iter().any(|w| w.obj == o && !w.desktop) || obj::call(m::WPObject::wpFindUseItem, &[o, obj::USAGE_OPENVIEW as usize, 0]) != 0
+    wins().iter().any(|w| w.obj == o && !w.desktop) || crate::launch::is_running(o) || obj::call(m::WPObject::wpFindUseItem, &[o, obj::USAGE_OPENVIEW as usize, 0]) != 0
 }
 
 /// An object's view opened or closed: its records, and its shadows', are
@@ -1055,6 +1056,9 @@ pub fn added(folder: usize, o: usize) {
 
 /// An object left a folder (or went).
 pub fn removed(folder: usize, o: usize) {
+    if folder == 0 {
+        crate::launch::forget(o);
+    }
     for w in 0..wins().len() {
         if wins()[w].view == OPEN_SETTINGS {
             continue;
@@ -1645,6 +1649,7 @@ extern "C" fn client_proc(h: u32, msg: u32, a: u32, b: u32) -> u32 {
         }
         WM_TIMER if a == crate::fs::TID_SYNC => {
             crate::fs::sync_open_folders();
+            crate::launch::tick();
             0
         }
         WM_TIMER if a == crate::hwmgr::TID_HWMGR => {

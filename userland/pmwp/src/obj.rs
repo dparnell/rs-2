@@ -892,6 +892,10 @@ extern "C" fn wpViewObject(obj: usize, hwnd_cnr: u32, view: u32, param: u32) -> 
         crate::view::activate(f);
         return f;
     }
+    // A program that runs comes to the front.
+    if view == OPEN_RUNNING && !concurrent(obj) && crate::launch::switch_to(obj) {
+        return 0;
+    }
     call(m::WPObject::wpOpen, &[obj, hwnd_cnr as usize, view as usize, param as usize]) as u32
 }
 

@@ -371,13 +371,13 @@ extern "C" fn df_open(obj: usize, cnr: u32, view: u32, param: u32) -> u32 {
                     }
                     params.extend_from_slice(&p);
                     let env = unsafe { launch::env_strings(*w.add(8) as *const u8) };
-                    launch::start_env(&s(4), &params, &s(6), &s(3), unsafe { *w.add(1) }, &env);
+                    launch::run_for(obj, || launch::start_env(&s(4), &params, &s(6), &s(3), unsafe { *w.add(1) }, &env));
                     return 0;
                 }
             }
         }
         // No association: the System Editor.
-        launch::start(b"E.EXE", &p, b"", b"", launch::PROG_PM);
+        launch::run_for(obj, || launch::start(b"E.EXE", &p, b"", b"", launch::PROG_PM));
         return 0;
     }
     som::call_parent(wps::ccd("WPDataFile"), wps::cd("WPObject"), m::WPObject::wpOpen, &[obj, cnr as usize, view as usize, param as usize])
@@ -389,7 +389,7 @@ extern "C" fn df_open(obj: usize, cnr: u32, view: u32, param: u32) -> u32 {
 extern "C" fn pf_open(obj: usize, cnr: u32, view: u32, param: u32) -> u32 {
     if view == OPEN_RUNNING || view == OPEN_DEFAULT {
         let p = path(obj);
-        launch::start(&p, b"", &split_path(&p).0, b"", launch::PROG_DEFAULT);
+        launch::run_for(obj, || launch::start(&p, b"", &split_path(&p).0, b"", launch::PROG_DEFAULT));
         return 0;
     }
     som::call_parent(wps::ccd("WPProgramFile"), wps::cd("WPObject"), m::WPObject::wpOpen, &[obj, cnr as usize, view as usize, param as usize])
