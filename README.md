@@ -168,7 +168,7 @@ Every program, with notes:
 | ![Word 2000 with the Office Assistant and a help topic](docs/images/rs2-win32-word.png)<br>*Word 2000, its help and the Office Assistant* | ![An Excel 2000 sheet with a bar chart](docs/images/rs2-win32-excel.png)<br>*Excel 2000* |
 | ![PowerPoint 2000 editing a slide](docs/images/rs2-win32-powerpoint.png)<br>*PowerPoint 2000* | ![Access 2000 with a PivotTable form of the Northwind database](docs/images/rs2-win32-access.png)<br>*Access 2000, Northwind's Sales Analysis form* |
 | ![FrontPage 2000 with a page holding a picture](docs/images/rs2-win32-frontpage.png)<br>*FrontPage 2000* | ![The Delphi 7 IDE with the Object Inspector and code editor](docs/images/rs2-win32-delphi7.png)<br>*Delphi 7* |
-| ![Oracle's client installer: the installation was successful](docs/images/rs2-win32-oracle.png)<br>*The Oracle 11.2 client's installer* | |
+| ![Oracle's client installer: the installation was successful](docs/images/rs2-win32-oracle.png)<br>*The Oracle 11.2 client's installer* | ![A Java Swing window with a text area, list, button, check box, combo box and progress bar](docs/images/rs2-win32-java-swing.png)<br>*A Swing (Metal) window, Oracle JDK 8u191* |
 
 Every program, with notes: [docs/WIN32.md](docs/WIN32.md#office-2000).
 Which Windows functions are there: [Windows programs](#windows-programs).
