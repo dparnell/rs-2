@@ -312,6 +312,8 @@ pub fn handler(module: u8, ordinal: u16) -> Option<Handler> {
         (8, 440) => super::win32::thread_context,
         (8, 441) => super::win32::suspend_thread,
         (8, 442) => super::win32::file_id,
+        (8, 443) => super::win32::patch_code,
+        (8, 444) => super::win32::alloc_mem_ex,
         (8, 407) => super::vdm::request,
         (8, 100) => super::sysctl::rs2_query_counters,
         (8, 200) => super::sockets::query_iface,

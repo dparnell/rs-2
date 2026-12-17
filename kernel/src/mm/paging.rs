@@ -13,6 +13,7 @@ pub const DIRTY: u64 = 1 << 6;
 pub const HUGE: u64 = 1 << 7;
 pub const GLOBAL: u64 = 1 << 8;
 /// Software bits (ignored by the CPU).
+/// A process's own copy of a page of a shared object (patched code).
 pub const SW_COW: u64 = 1 << 9;
 pub const SW_SHARED: u64 = 1 << 10;
 pub const NO_EXEC: u64 = 1 << 63;

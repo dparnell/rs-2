@@ -762,12 +762,27 @@ pub unsafe extern "stdcall" fn ProcessIdToSessionId(_pid: u32, session: *mut u32
     TRUE
 }
 
-/// VirtualAllocEx in the process itself (memory of another is not given).
+unsafe extern "C" {
+    #[link_name = "RS2API.444"]
+    fn Rs2W32AllocMemEx(pid: u32, addr: u32, size: u32, flags: u32, base: *mut u32) -> u32;
+}
+
+/// VirtualAllocEx: in another process reservations only (a commit of
+/// pages already reserved there, with its protection, does nothing: they
+/// are committed from the start).
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn VirtualAllocEx(h: u32, addr: u32, size: u32, ty: u32, prot: u32) -> u32 {
     match crate::debug::process_of(h) {
         Some(0) => crate::mem::VirtualAlloc(addr, size, ty, prot),
-        Some(_) => fail(5, 0),
+        Some(_) if ty & 0x2000 == 0 && addr != 0 => addr,
+        Some(pid) => {
+            let mut base = 0;
+            let size = (addr % 0x10000 + size).next_multiple_of(0x1000);
+            match unsafe { Rs2W32AllocMemEx(pid, addr & !0xffff, size, crate::mem::os2_prot(prot) | os2::PAG_COMMIT, &mut base) } {
+                0 => base,
+                _ => fail(err::INVALID_ADDRESS, 0),
+            }
+        }
         None => fail(err::INVALID_HANDLE, 0),
     }
 }
@@ -776,7 +791,11 @@ pub extern "stdcall" fn VirtualAllocEx(h: u32, addr: u32, size: u32, ty: u32, pr
 pub extern "stdcall" fn VirtualFreeEx(h: u32, addr: u32, size: u32, ty: u32) -> i32 {
     match crate::debug::process_of(h) {
         Some(0) => crate::mem::VirtualFree(addr, size, ty),
-        Some(_) => fail(5, FALSE),
+        Some(_) if ty & 0x8000 == 0 => TRUE,
+        Some(pid) => match unsafe { Rs2W32AllocMemEx(pid, addr, 0, 0, core::ptr::null_mut()) } {
+            0 => TRUE,
+            _ => fail(err::INVALID_ADDRESS, FALSE),
+        },
         None => fail(err::INVALID_HANDLE, FALSE),
     }
 }

@@ -1217,10 +1217,22 @@ pub unsafe extern "stdcall" fn GetVolumeInformationA(root: *const u8, name: *mut
 pub unsafe extern "stdcall" fn SearchPathA(path: *const u8, file: *const u8, ext: *const u8, size: u32, buf: *mut u8, file_part: *mut *mut u8) -> u32 {
     let f = unsafe { cstr(file) };
     let mut names = alloc::vec![f.to_vec()];
-    if !ext.is_null() && !f.contains(&b'.') {
+    let last = f.iter().rposition(|c| matches!(c, b'\\' | b'/' | b':')).map_or(0, |i| i + 1);
+    if !ext.is_null() && !f[last..].contains(&b'.') {
         let mut n = f.to_vec();
         n.extend_from_slice(unsafe { cstr(ext) });
         names.insert(0, n);
+    }
+    // A name with its directory is looked for only there (Visual C++'s
+    // TRACKER.EXE).
+    if last != 0 {
+        for n in &names {
+            if path_status(n).is_ok() {
+                let full = full_path(n);
+                return unsafe { GetFullPathNameA(z(&full).as_ptr(), size, buf, file_part) };
+            }
+        }
+        return fail(err::FILE_NOT_FOUND, 0);
     }
     let dirs: Vec<Vec<u8>> = if path.is_null() {
         crate::process::search_dirs()

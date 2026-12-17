@@ -34,7 +34,7 @@ pub const PAGE_GUARD: u32 = 0x100;
 
 /// Windows page protection to OS/2's PAG_ flags. OS/2 has no "no access"
 /// for allocated memory: PAGE_NOACCESS is readable.
-fn os2_prot(p: u32) -> u32 {
+pub fn os2_prot(p: u32) -> u32 {
     let mut f = match p & 0xff {
         PAGE_READONLY => PAG_READ,
         PAGE_READWRITE | PAGE_WRITECOPY => PAG_READ | PAG_WRITE,
@@ -232,10 +232,19 @@ pub unsafe extern "stdcall" fn VirtualProtect(addr: u32, size: u32, prot: u32, o
     if !old.is_null() {
         unsafe { *old = win_prot(f) };
     }
+    // A system DLL's code: the process gets its own copy to patch.
+    if f & (PAG_WRITE | PAG_EXECUTE) == PAG_EXECUTE && unsafe { Rs2W32PatchCode(start, end - start, (os2_prot(prot) & PAG_WRITE != 0) as u32) } == 0 {
+        return TRUE;
+    }
     if unsafe { os2::DosSetMem(start as *mut u8, end - start, os2_prot(prot)) } != 0 {
         return fail(err::INVALID_ADDRESS, FALSE);
     }
     TRUE
+}
+
+unsafe extern "C" {
+    #[link_name = "RS2API.443"]
+    fn Rs2W32PatchCode(addr: u32, size: u32, write: u32) -> u32;
 }
 
 #[unsafe(no_mangle)]

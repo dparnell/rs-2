@@ -754,7 +754,7 @@ impl AddressSpace {
             let va = (r.base + i * PAGE) as u64;
             if let Some(old) = paging::unmap(self.root, va) {
                 unmapped = true;
-                if matches!(r.backing, Backing::Private) {
+                if matches!(r.backing, Backing::Private) || old & paging::SW_COW != 0 {
                     frames.push(old & paging::ADDR_MASK);
                 }
             }
@@ -788,7 +788,7 @@ impl AddressSpace {
                 r.set_page_state(i as usize, PageState::Reserved);
                 if let Some(old) = paging::unmap(root, va) {
                     changed = true;
-                    if matches!(r.backing, Backing::Private) {
+                    if matches!(r.backing, Backing::Private) || old & paging::SW_COW != 0 {
                         frames.push(old & paging::ADDR_MASK);
                     }
                 }
@@ -1001,7 +1001,47 @@ impl AddressSpace {
     /// A debugger's write (DosDebug): committed pages, whatever their
     /// protection (breakpoints go into code).
     pub fn debug_write(&mut self, addr: u32, data: &[u8]) -> bool {
+        // (Into a system DLL's code: this process's copy of it.)
+        self.patch_code(addr, data.len() as u32, None);
         self.check(addr, data.len() as u32, false) && self.copy_in(addr, data)
+    }
+
+    /// The pages [addr, addr + size) of a DLL's shared code become this
+    /// process's own, for it to patch (Windows' copy on write: Detours
+    /// puts jumps into KERNEL32's functions), and may be written (`write`)
+    /// or not. False if it is not such code.
+    pub fn patch_code(&mut self, addr: u32, size: u32, write: Option<bool>) -> bool {
+        let root = self.root;
+        let Some(r) = self.region(addr) else { return false };
+        let code = match &r.backing {
+            Backing::Shared(s) => !s.device && s.name.is_none() && r.flags & (pag::EXECUTE | pag::WRITE) == pag::EXECUTE,
+            _ => false,
+        };
+        let first = addr & !(PAGE - 1);
+        let Some(end) = addr.checked_add(size.max(1)).filter(|&e| code && e <= r.end()) else { return false };
+        if !self.populate(first, end - first) {
+            return false;
+        }
+        for va in (first..end).step_by(PAGE as usize).map(|v| v as u64) {
+            let Some(old) = paging::entry(root, va) else { return false };
+            let mut e = old;
+            if old & paging::SW_COW == 0 {
+                if write == Some(false) {
+                    continue;
+                }
+                let Some(new) = phys::alloc_user() else { return false };
+                unsafe { core::ptr::copy_nonoverlapping(phys::phys_to_virt(old & paging::ADDR_MASK) as *const u8, phys::phys_to_virt(new), PAGE as usize) };
+                e = old & !paging::ADDR_MASK | new | paging::SW_COW;
+            }
+            match write {
+                Some(true) => e |= WRITABLE,
+                Some(false) => e &= !WRITABLE,
+                None => {}
+            }
+            paging::set_entry(root, va, e);
+        }
+        self.shootdown();
+        true
     }
 
     /// Copy into pages that are present.

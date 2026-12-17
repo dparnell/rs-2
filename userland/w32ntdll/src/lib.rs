@@ -875,10 +875,46 @@ pub extern "C" fn Rs2W32ModuleOfAddress(addr: u32) -> u32 {
     0
 }
 
+/// DLLs that whoever started the program (suspended) has put into its
+/// import table, as Detours does (Visual C++'s TRACKER.EXE, for
+/// FILETRACKER.DLL): the table is then outside the image. The kernel has
+/// bound the program's own.
+unsafe fn added_imports(base: u32) {
+    let size = unsafe { pe::image_size(base) };
+    let Some((at, _)) = (unsafe { pe::dir(base, 1) }).filter(|d| d.0 >= size) else { return };
+    let g = |a: u32| unsafe { (a as *const u32).read_unaligned() };
+    for d in (base.wrapping_add(at)..).step_by(20) {
+        let (names, name, iat) = (g(d), g(d + 12), g(d + 16));
+        if name == 0 {
+            break;
+        }
+        if iat < size {
+            continue;
+        }
+        let (mut h, mut f) = (0, [0u8; 260]);
+        if unsafe { os2::DosLoadModule(f.as_mut_ptr(), 260, base.wrapping_add(name) as *const u8, &mut h) } != 0 {
+            continue;
+        }
+        for i in (0..).step_by(4) {
+            let t = g(base.wrapping_add(if names != 0 { names } else { iat }) + i);
+            if t == 0 {
+                break;
+            }
+            let mut p = 0usize;
+            let (ord, s) = if t >> 31 != 0 { (t & 0xffff, core::ptr::null()) } else { (0, base.wrapping_add(t + 2) as *const u8) };
+            unsafe {
+                os2::DosQueryProcAddr(h, ord, s, &mut p);
+                ((base.wrapping_add(iat) + i) as *mut u32).write_unaligned(p as u32);
+            }
+        }
+    }
+}
+
 #[unsafe(no_mangle)]
 extern "C" fn rs2_w32_start(entry: u32, base: u32, _peb: u32) -> ! {
     EXE_BASE.store(base, Ordering::Relaxed);
     unsafe { Rs2W32Init(rs2_w32_kidispatch as *const () as u32) };
+    unsafe { added_imports(base) };
     if !attach_new(1) {
         // A DLL refused to start: as Windows, the program does not run
         // (STATUS_DLL_INIT_FAILED).

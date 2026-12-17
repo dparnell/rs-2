@@ -82,9 +82,15 @@ pub fn standard(se: &mut Session, host: &mut dyn Host, name: &str) -> Option<Ste
             ERROR_SUCCESS
         }
         "CreateFolders" => create_folders(se, host),
-        "InstallFiles" => install_files(se, host),
+        "InstallFiles" => match install_files(se, host) {
+            ERROR_SUCCESS => publish_assemblies(se, host),
+            e => e,
+        },
         "DuplicateFiles" => duplicate_files(se, host),
-        "RemoveFiles" => remove_files(se, host),
+        "RemoveFiles" => {
+            unpublish_assemblies(se, host);
+            remove_files(se, host)
+        }
         "RemoveFolders" => remove_folders(se, host),
         "WriteRegistryValues" => batched(se, host, |se, host| write_registry(se, host, true)),
         "RemoveRegistryValues" => batched(se, host, |se, host| write_registry(se, host, false)),
@@ -637,12 +643,18 @@ pub struct FileJob {
 fn files_to_install(se: &Session) -> Vec<FileJob> {
     let mut v = Vec::new();
     let short_s = se.short_source();
+    let global = global_assemblies(se);
     for r in se.db.rows("File") {
         let comp = r.s("Component_");
         if se.components.get(comp).map(|x| x.action) != Some(ST_LOCAL) {
             continue;
         }
-        let Some(target) = se.file_target(r.s("File")) else { continue };
+        let Some(mut target) = se.file_target(r.s("File")) else { continue };
+        // A file of the global assembly cache: publish_assemblies puts it
+        // there.
+        if let Some(a) = global.get(comp) {
+            target = format!("{}{}", a.staged(se), long_name(r.s("FileName")));
+        }
         let c = &se.components[comp];
         let src_dir = se.dirs.get(&c.directory).map(|d| d.1.clone()).unwrap_or_default();
         let n = r.s("FileName");
@@ -658,6 +670,104 @@ fn files_to_install(se: &Session) -> Vec<FileJob> {
     }
     v.sort_by_key(|f| f.sequence);
     v
+}
+
+/// An assembly for .NET's global assembly cache: a component that
+/// MsiAssembly lists without an application's file.
+struct Assembly {
+    /// Its number, for the directory its files are unpacked into.
+    n: usize,
+    /// MsiAssemblyName, names in small letters.
+    name: BTreeMap<String, String>,
+}
+
+impl Assembly {
+    fn staged(&self, se: &Session) -> String {
+        format!("{}assembly\\tmp\\{:04}\\", se.get("WindowsFolder"), self.n)
+    }
+    /// Its directory, for a CLR ("v4.0.30319").
+    fn dir(&self, se: &Session, clr: &str) -> String {
+        let get = |k: &str| self.name.get(k).map_or("", |v| v.as_str());
+        let culture = if get("culture").eq_ignore_ascii_case("neutral") { "" } else { get("culture") };
+        let (root, prefix) = if clr.starts_with("v4") { ("Microsoft.NET\\assembly", "v4.0_") } else { ("assembly", "") };
+        let kind = match get("processorarchitecture").to_ascii_lowercase().as_str() {
+            "x86" => "GAC_32",
+            "amd64" | "ia64" => "GAC_64",
+            _ if clr.starts_with("v1") => "GAC",
+            _ => "GAC_MSIL",
+        };
+        format!("{}{root}\\{kind}\\{}\\{prefix}{}_{culture}_{}\\", se.get("WindowsFolder"), get("name"), get("version"), get("publickeytoken").to_ascii_lowercase())
+    }
+}
+
+fn global_assemblies(se: &Session) -> BTreeMap<String, Assembly> {
+    let mut v = BTreeMap::new();
+    for (n, r) in se.db.rows("MsiAssembly").enumerate() {
+        // (Attributes 1: Windows' own side-by-side ones.)
+        if r.s("File_Application").is_empty() && r.int("Attributes").unwrap_or(0) == 0 {
+            v.insert(r.s("Component_").to_string(), Assembly { n, name: BTreeMap::new() });
+        }
+    }
+    if !v.is_empty() {
+        for r in se.db.rows("MsiAssemblyName") {
+            if let Some(a) = v.get_mut(r.s("Component_")) {
+                a.name.insert(r.s("Name").to_ascii_lowercase(), r.s("Value").to_string());
+            }
+        }
+    }
+    v
+}
+
+/// The CLR an assembly was made for, from its metadata.
+fn clr_version(d: &[u8]) -> Option<String> {
+    let i = d.windows(4).position(|w| w == b"BSJB")?;
+    let t: Vec<u8> = d.get(i + 16..)?.iter().copied().take_while(|&c| c != 0).take(32).collect();
+    String::from_utf8(t).ok()
+}
+
+/// Files of assemblies for the global cache, by component.
+fn assembly_files(se: &Session, action: i32) -> Vec<(Assembly, Vec<String>)> {
+    let all = global_assemblies(se);
+    if all.is_empty() {
+        return Vec::new();
+    }
+    let mut files: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for r in se.db.rows("File") {
+        files.entry(r.s("Component_").to_string()).or_default().push(long_name(r.s("FileName")).to_string());
+    }
+    all.into_iter().filter(|(c, _)| se.components.get(c).map(|x| x.action) == Some(action)).filter_map(|(c, a)| Some((a, files.remove(&c)?))).collect()
+}
+
+fn publish_assemblies(se: &mut Session, host: &mut dyn Host) -> u32 {
+    for (a, files) in assembly_files(se, ST_LOCAL) {
+        let from = a.staged(se);
+        let clr = files.iter().filter_map(|f| clr_version(&host.read_file(&format!("{from}{f}"))?)).next().unwrap_or_else(|| "v2".into());
+        let to = a.dir(se, &clr);
+        host.log(&format!("Assembly {} to {to}", a.name.get("name").map_or("", |n| n.as_str())));
+        host.create_dir(&to);
+        for f in &files {
+            let (x, y) = (format!("{from}{f}"), format!("{to}{f}"));
+            if !host.copy_file(&x, &y) {
+                se.error(host, MSG_ERROR | 0x10, 1304, &[&y]);
+                return ERROR_INSTALL_FAILURE;
+            }
+            host.delete_file(&x);
+        }
+        host.remove_dir(from.trim_end_matches('\\'));
+    }
+    ERROR_SUCCESS
+}
+
+fn unpublish_assemblies(se: &mut Session, host: &mut dyn Host) {
+    for (a, files) in assembly_files(se, ST_ABSENT) {
+        for clr in ["v4", "v2", "v1"] {
+            let dir = a.dir(se, clr);
+            for f in &files {
+                host.delete_file(&format!("{dir}{f}"));
+            }
+            host.remove_dir(dir.trim_end_matches('\\'));
+        }
+    }
 }
 
 fn tick(se: &mut Session, host: &mut dyn Host, n: u64) {

@@ -1373,7 +1373,12 @@ pub unsafe extern "stdcall" fn VirtualProtectEx(h: u32, addr: u32, size: u32, pr
     u.len = size;
     u.value = (prot & 0xff != PAGE_NOACCESS) as u32;
     if dos_debug(&mut u) != DBG_N_SUCCESS {
-        return fail(err::INVALID_ADDRESS, FALSE);
+        // Not debugged: WriteProcessMemory writes there as it is.
+        let (mut n, mut f) = (u32::MAX, 0);
+        if unsafe { Rs2W32QueryMemEx(pid, addr, &mut n, &mut f) } != 0 || f & 0x10 == 0 {
+            return fail(err::INVALID_ADDRESS, FALSE);
+        }
+        u.value = f;
     }
     // DosQueryMem's flags: PAG_READ 1, PAG_WRITE 2, PAG_EXECUTE 4.
     let f = u.value;
