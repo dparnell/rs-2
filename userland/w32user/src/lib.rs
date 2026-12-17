@@ -61,6 +61,7 @@ mod gdi;
 mod gdi2;
 mod gdi32;
 mod glyph;
+mod uniscribe;
 mod hook;
 mod icon;
 mod kern;

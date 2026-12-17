@@ -67,12 +67,16 @@ const fn http_g(d1: u32) -> Guid {
     guid(d1, 0x4349, 0x11D2, [0x91, 0xA4, 0x00, 0xC0, 0x4F, 0x79, 0x69, 0xE8])
 }
 
+const fn v6(n: u32) -> Guid {
+    guid(0x88D9_6A00 | n, 0xF192, 0x11D4, [0xA6, 0x5F, 0x00, 0x40, 0x96, 0x32, 0x51, 0xE5])
+}
+
 const DOC: u8 = 0;
 const HTTP: u8 = 1;
 const CACHE: u8 = 2;
 
 /// (CLSID, its name, ProgID, version-independent ProgID, what it makes).
-pub const CLASSES: [(Guid, &str, &str, &str, u8); 11] = [
+pub const CLASSES: [(Guid, &str, &str, &str, u8); 15] = [
     (dom_iid(0x2933_BF90), "XML DOM Document", "Microsoft.XMLDOM", "Microsoft.XMLDOM", DOC),
     (dom_iid(0x2933_BF91), "Free Threaded XML DOM Document", "Microsoft.FreeThreadedXMLDOM", "Microsoft.FreeThreadedXMLDOM", DOC),
     (v3(0xF507_8F1B), "XML DOM Document 2.6", "Msxml2.DOMDocument.2.6", "Msxml2.DOMDocument", DOC),
@@ -84,6 +88,12 @@ pub const CLASSES: [(Guid, &str, &str, &str, u8); 11] = [
     (v3(0xF507_8F35), "XML HTTP 3.0", "Msxml2.XMLHTTP.3.0", "Msxml2.XMLHTTP", HTTP),
     (v3(0xF507_8F1D), "XML Schema Cache 2.6", "Msxml2.XMLSchemaCache.2.6", "Msxml2.XMLSchemaCache", CACHE),
     (v3(0xF507_8F34), "XML Schema Cache 3.0", "Msxml2.XMLSchemaCache.3.0", "Msxml2.XMLSchemaCache", CACHE),
+    // MSXML6.DLL's (Windows XP SP3 has it): the same DOM. They have no
+    // version-independent ProgID.
+    (v6(0x05), "XML DOM Document 6.0", "Msxml2.DOMDocument.6.0", "Msxml2.DOMDocument.6.0", DOC),
+    (v6(0x06), "Free Threaded XML DOM Document 6.0", "Msxml2.FreeThreadedDOMDocument.6.0", "Msxml2.FreeThreadedDOMDocument.6.0", DOC),
+    (v6(0x0A), "XML HTTP 6.0", "Msxml2.XMLHTTP.6.0", "Msxml2.XMLHTTP.6.0", HTTP),
+    (v6(0x07), "XML Schema Cache 6.0", "Msxml2.XMLSchemaCache.6.0", "Msxml2.XMLSchemaCache.6.0", CACHE),
 ];
 
 /// CLSID_XMLSchemaCache (msxml2.h's, unversioned): made, not registered.
@@ -207,7 +217,7 @@ pub extern "stdcall" fn DllRegisterServer() -> u32 {
     for (g, name, progid, indep, _) in CLASSES {
         let c = alloc::format!("CLSID\\{}", guid_str(&g));
         ok &= set_key(&c, "", name);
-        ok &= set_key(&alloc::format!("{c}\\InprocServer32"), "", "msxml3.dll");
+        ok &= set_key(&alloc::format!("{c}\\InprocServer32"), "", if progid.ends_with("6.0") { "msxml6.dll" } else { "msxml3.dll" });
         ok &= set_key(&alloc::format!("{c}\\InprocServer32"), "ThreadingModel", "Both");
         ok &= set_key(&alloc::format!("{c}\\ProgID"), "", progid);
         ok &= set_key(&alloc::format!("{c}\\VersionIndependentProgID"), "", indep);

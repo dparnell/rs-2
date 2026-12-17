@@ -61,7 +61,7 @@ const IID_IASYNCMONIKER: Guid = urlmon_guid(0x79ea_c9d3);
 /// {79EAC9E0-...}
 const CLSID_STDURLMONIKER: Guid = urlmon_guid(0x79ea_c9e0);
 
-const fn urlmon_guid(d1: u32) -> Guid {
+pub(crate) const fn urlmon_guid(d1: u32) -> Guid {
     Guid { d1, d2: 0xbaf9, d3: 0x11ce, d4: [0x8c, 0x82, 0x00, 0xaa, 0x00, 0x4b, 0xa9, 0x0b] }
 }
 
@@ -117,7 +117,7 @@ unsafe fn out(p: *mut u32, v: u32) -> u32 {
     S_OK
 }
 
-unsafe fn wstr(p: *const u16) -> Vec<u16> {
+pub(crate) unsafe fn wstr(p: *const u16) -> Vec<u16> {
     let mut v = Vec::new();
     if p.is_null() {
         return v;
@@ -159,13 +159,13 @@ fn task_wstr(s: &[u16]) -> u32 {
     p as u32
 }
 
-fn eq_ci(a: &[u16], b: &str) -> bool {
+pub(crate) fn eq_ci(a: &[u16], b: &str) -> bool {
     a.len() == b.len() && a.iter().zip(b.bytes()).all(|(&x, y)| (x as u8).eq_ignore_ascii_case(&y) && x < 128)
 }
 
 /// The scheme of a URL ("file", "http"...), if it has one (a drive
 /// letter is not a scheme).
-fn scheme(url: &[u16]) -> Option<&[u16]> {
+pub(crate) fn scheme(url: &[u16]) -> Option<&[u16]> {
     let i = url.iter().position(|&c| c == b':' as u16)?;
     if i < 2 {
         return None;
@@ -175,7 +175,7 @@ fn scheme(url: &[u16]) -> Option<&[u16]> {
 
 /// The local path a URL names: a file: URL (its %XX escapes decoded) or
 /// a path. None for other schemes.
-fn local_path(url: &[u16]) -> Option<Vec<u16>> {
+pub(crate) fn local_path(url: &[u16]) -> Option<Vec<u16>> {
     let rest: &[u16] = match scheme(url) {
         None => return Some(url.iter().map(|&c| if c == b'/' as u16 { b'\\' as u16 } else { c }).collect()),
         Some(s) if eq_ci(s, "file") => &url[5..],
@@ -215,7 +215,7 @@ fn local_path(url: &[u16]) -> Option<Vec<u16>> {
 }
 
 /// `rel` against the base URL `base` (its folder).
-fn combine(base: &[u16], rel: &[u16]) -> Vec<u16> {
+pub(crate) fn combine(base: &[u16], rel: &[u16]) -> Vec<u16> {
     if scheme(rel).is_some() || rel.first() == Some(&(b'\\' as u16)) || rel.get(1) == Some(&(b':' as u16)) {
         return rel.to_vec();
     }

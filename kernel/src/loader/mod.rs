@@ -1049,6 +1049,7 @@ pub const WIN32_MODULES: &[(&str, &str)] = &[
     // CTL3D32: Windows NT's copy in its system directory (ctl3d.rs).
     ("CTL3D32", "W32USER"),
     ("COMDLG32", "W32USER"),
+    ("USP10", "W32USER"),
     // The C runtimes: Windows' own MSVCRT.DLL, Visual C++'s and the UCRT.
     ("MSVCRT", "W32CRT"),
     // Visual C++ 6's C++ library: the few calls programs import (cxx.rs).
@@ -1082,12 +1083,14 @@ pub const WIN32_MODULES: &[(&str, &str)] = &[
     // The rich edit control, 1.0 and 2.0 (userland/w32rich).
     ("RICHED32", "W32RICH"),
     ("RICHED20", "W32RICH"),
+    ("MSFTEDIT", "W32RICH"),
     // HTML Help: shown by the help manager (userland/w32user/src/winhelp.rs).
     ("HHCTRL", "W32USER"),
     // MSXML: the XML DOM and XMLHTTP (userland/w32xml).
     ("MSXML", "W32XML"),
     ("MSXML2", "W32XML"),
     ("MSXML3", "W32XML"),
+    ("MSXML6", "W32XML"),
     // SHLWAPI's path and string calls (userland/w32shlw).
     ("SHLWAPI", "W32SHLW"),
     // Hyperlink objects and browse contexts (userland/w32hlink).

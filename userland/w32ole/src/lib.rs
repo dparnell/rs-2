@@ -73,6 +73,7 @@ mod typeinfo;
 mod typelib;
 mod uuid;
 mod urlmon;
+mod urlsec;
 mod varfmt;
 mod variant;
 mod varmath;

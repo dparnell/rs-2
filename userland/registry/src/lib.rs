@@ -121,7 +121,8 @@ fn ready() -> bool {
         seed_hlink(Hive::System);
         seed_wic(Hive::System);
         seed_fonts();
-        seed_html_help();
+        seed_no_ie_check();
+    seed_html_help();
     }
     true
 }
@@ -280,6 +281,16 @@ fn seed_html_help() {
     });
 }
 
+/// Visual Studio 2010's devenv refuses to start unless IE's Version is 6
+/// or more, which Office 2000 must not see (above); it does not look if
+/// there is this key of its own.
+fn seed_no_ie_check() {
+    const KEY: &[u8] = b"SOFTWARE\\Microsoft\\VisualStudio\\10.0\\DisableIECheck";
+    if !store::exists(&join(b"HKLM", KEY)) {
+        create(Hive::System, b"HKLM", KEY);
+    }
+}
+
 /// SHELL32's ShellLink class (W32SHELL's link.rs), which every Windows
 /// has: installers make their shortcuts with it. Made when missing.
 fn seed_shell_link() {
@@ -303,7 +314,7 @@ fn seed_shell_link() {
 /// MSXML 3's classes (W32XML.DLL is msxml3.dll, userland/w32xml):
 /// registered from the start, as Windows has them. (CLSID, name, ProgID,
 /// version-independent ProgID); W32XML's DllRegisterServer writes the same.
-const MSXML: [(&[u8], &[u8], &[u8], &[u8]); 11] = [
+const MSXML: [(&[u8], &[u8], &[u8], &[u8]); 15] = [
     (b"{2933BF90-7B36-11D2-B20E-00C04F983E60}", b"XML DOM Document", b"Microsoft.XMLDOM", b"Microsoft.XMLDOM"),
     (b"{2933BF91-7B36-11D2-B20E-00C04F983E60}", b"Free Threaded XML DOM Document", b"Microsoft.FreeThreadedXMLDOM", b"Microsoft.FreeThreadedXMLDOM"),
     (b"{F5078F1B-C551-11D3-89B9-0000F81FE221}", b"XML DOM Document 2.6", b"Msxml2.DOMDocument.2.6", b"Msxml2.DOMDocument"),
@@ -315,6 +326,11 @@ const MSXML: [(&[u8], &[u8], &[u8], &[u8]); 11] = [
     (b"{F5078F35-C551-11D3-89B9-0000F81FE221}", b"XML HTTP 3.0", b"Msxml2.XMLHTTP.3.0", b"Msxml2.XMLHTTP"),
     (b"{F5078F1D-C551-11D3-89B9-0000F81FE221}", b"XML Schema Cache 2.6", b"Msxml2.XMLSchemaCache.2.6", b"Msxml2.XMLSchemaCache"),
     (b"{F5078F34-C551-11D3-89B9-0000F81FE221}", b"XML Schema Cache 3.0", b"Msxml2.XMLSchemaCache.3.0", b"Msxml2.XMLSchemaCache"),
+    // MSXML6.DLL's, which Windows XP SP3 has.
+    (b"{88D96A05-F192-11D4-A65F-0040963251E5}", b"XML DOM Document 6.0", b"Msxml2.DOMDocument.6.0", b"Msxml2.DOMDocument.6.0"),
+    (b"{88D96A06-F192-11D4-A65F-0040963251E5}", b"Free Threaded XML DOM Document 6.0", b"Msxml2.FreeThreadedDOMDocument.6.0", b"Msxml2.FreeThreadedDOMDocument.6.0"),
+    (b"{88D96A0A-F192-11D4-A65F-0040963251E5}", b"XML HTTP 6.0", b"Msxml2.XMLHTTP.6.0", b"Msxml2.XMLHTTP.6.0"),
+    (b"{88D96A07-F192-11D4-A65F-0040963251E5}", b"XML Schema Cache 6.0", b"Msxml2.XMLSchemaCache.6.0", b"Msxml2.XMLSchemaCache.6.0"),
 ];
 
 fn seed_msxml(h: Hive) {
@@ -337,7 +353,7 @@ fn seed_msxml(h: Hive) {
     };
     for (clsid, name, progid, indep) in MSXML {
         set(&classes(&[b"CLSID", clsid]), b"", name);
-        set(&classes(&[b"CLSID", clsid, b"InprocServer32"]), b"", b"msxml3.dll");
+        set(&classes(&[b"CLSID", clsid, b"InprocServer32"]), b"", if progid.ends_with(b"6.0") { b"msxml6.dll" } else { b"msxml3.dll" });
         set(&classes(&[b"CLSID", clsid, b"InprocServer32"]), b"ThreadingModel", b"Both");
         set(&classes(&[b"CLSID", clsid, b"ProgID"]), b"", progid);
         set(&classes(&[b"CLSID", clsid, b"VersionIndependentProgID"]), b"", indep);

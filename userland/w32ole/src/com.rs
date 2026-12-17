@@ -216,6 +216,9 @@ pub unsafe extern "stdcall" fn CoGetClassObject(clsid: *const Guid, ctx: u32, _i
     }
     let mut r = REGDB_E_CLASSNOTREG;
     if crate::rpc::wants_inproc(ctx) {
+        if let Some(cf) = crate::urlsec::class(g) {
+            return unsafe { crate::call_method(cf, 0, &[iid as u32, out as u32]) };
+        }
         if let Some(path) = class_value(&class_key(g, "\\InprocServer32")) {
             let h = unsafe { LoadLibraryW(path.as_ptr()) };
             if h == 0 {

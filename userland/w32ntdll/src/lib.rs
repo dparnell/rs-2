@@ -182,10 +182,14 @@ unsafe fn log_raise(code: u32, eip: u32, info: &[u32; 15], n: u32, ebp: u32) {
                 hex(&mut b, proc);
             }
         }
-        if code == 0xe06d_7363 && ok(ebp) && ebp & 3 == 0 {
-            // _CxxThrowException's frame: where it was called from.
+        if (code == 0xe06d_7363 || code == 0xc000_0005) && ok(ebp) && ebp & 3 == 0 {
+            // The frames: where _CxxThrowException, or the code that
+            // faulted, was called from.
             b.extend_from_slice(b" from ");
             hex(&mut b, ((ebp + 4) as *const u32).read());
+            if code == 0xc000_0005 {
+                where_is(&mut b, ((ebp + 4) as *const u32).read());
+            }
             // And the frames above that one, while EBP chains go up.
             let mut f = ebp;
             for _ in 0..6 {
@@ -198,6 +202,9 @@ unsafe fn log_raise(code: u32, eip: u32, info: &[u32; 15], n: u32, ebp: u32) {
                 f = next;
                 b.push(b'<');
                 hex(&mut b, ((f + 4) as *const u32).read());
+                if code == 0xc000_0005 {
+                    where_is(&mut b, ((f + 4) as *const u32).read());
+                }
             }
         }
         if code == 0xe06d_7363 && n >= 3 && ok(info[2]) {

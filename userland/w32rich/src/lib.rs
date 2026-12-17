@@ -52,7 +52,9 @@ fn register() {
     let hinst = HMOD.load(Ordering::Relaxed);
     let cursor = unsafe { LoadCursorW(0, 32513) }; // IDC_IBEAM
     let procs = [__w32t_Rs2RichProc10 as *const () as usize as u32, __w32t_Rs2RichProcA as *const () as usize as u32, __w32t_Rs2RichProcW as *const () as usize as u32];
-    for ((name, wide), proc_) in [("RICHEDIT", false), ("RichEdit20A", false), ("RichEdit20W", true)].into_iter().zip(procs) {
+    // MSFTEDIT (4.1) is RichEdit20W by its own name.
+    let procs = procs.into_iter().chain([procs[2]]);
+    for ((name, wide), proc_) in [("RICHEDIT", false), ("RichEdit20A", false), ("RichEdit20W", true), ("RICHEDIT50W", true)].into_iter().zip(procs) {
         let mut wc = WndClass {
             style: CS_GLOBALCLASS | CS_DBLCLKS,
             proc_,

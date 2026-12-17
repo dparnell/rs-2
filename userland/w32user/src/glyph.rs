@@ -654,7 +654,7 @@ pub extern "stdcall" fn GetKerningPairsW(h: u32, n: u32, p: u32) -> u32 {
 }
 
 /// A character code as the A form (code page 1252) or W form takes it.
-fn to_char(c: u32, wide: bool) -> char {
+pub(crate) fn to_char(c: u32, wide: bool) -> char {
     let u = if wide || c < 0x80 {
         c & 0xffff
     } else if c < 0x100 {

@@ -130,6 +130,7 @@ fn made_version(base: &[u8], ext: &str) -> Vec<u8> {
         // The Windows Imaging Component as Windows XP gets it (.NET 4's
         // setup looks at it).
         b"WINDOWSCODECS" | b"WINDOWSCODECSEXT" => (6 << 16, 6001 << 16 | 17009, "6.0.6001.17009"),
+        b"MSXML6" => (6 << 16 | 20, 1103 << 16, "6.20.1103.0"),
         b"GDIPLUS" => (5 << 16 | 1, 3102 << 16 | 5512, "5.1.3102.5512"),
         _ => (5 << 16 | 1, 2600 << 16, "5.1.2600.0"),
     };
