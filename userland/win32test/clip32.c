@@ -706,7 +706,7 @@ static void links(void)
 #define SM STDMETHODCALLTYPE
 static const WCHAR doc[] = L"C:\\CLIPROT.DOC";
 static UINT cf_link;
-static long src_refs = 1, conns, conns_max, advised;
+static long src_refs = 1, conns, conns_max, advised, watched;
 static const CLSID src_class = { 0x4c495053, 1, 2, { 3, 4, 5, 6, 7, 8, 9, 10 } };
 static IOleObject so;
 static IDataObject sd;
@@ -821,9 +821,10 @@ static HRESULT SM sd_adv(IDataObject *t, FORMATETC *f, DWORD a, IAdviseSink *s, 
         ReleaseStgMedium(&m);
     }
     *c = 9;
+    watched++;
     return S_OK;
 }
-static HRESULT SM sd_unadv(IDataObject *t, DWORD c) { return S_OK; }
+static HRESULT SM sd_unadv(IDataObject *t, DWORD c) { watched--; return S_OK; }
 static HRESULT SM sd_enadv(IDataObject *t, IEnumSTATDATA **e) { return E_NOTIMPL; }
 static IDataObjectVtbl sdv = { sd_qi, sd_add, sd_rel, sd_get, sd_here, sd_query, sd_canon, sd_set, sd_enum, sd_adv, sd_unadv, sd_enadv };
 
@@ -915,6 +916,13 @@ static int paste_link(void)
             IUnknown_Release(u);
         CoTaskMemFree(name);
     }
+    /* A manual link doesn't watch its source's data (seen from the source's process). */
+    if (watched) {
+        if (IOleLink_SetUpdateOptions(l, OLEUPDATE_ONCALL) != S_OK || watched)
+            bad |= 16384;
+        if (IOleLink_SetUpdateOptions(l, OLEUPDATE_ALWAYS) != S_OK || watched != 1)
+            bad |= 32768;
+    }
     IOleObject_Release(o);
     IOleLink_Release(l);
     if (drawn(stg, &z) != RGB(0, 0, 255) || z.cx != 1000)
@@ -961,6 +969,7 @@ static void pasted(void)
     n = paste_link();
     checkv("Paste Link here", n == 0, n);
     checkv("no connection from outside for that", conns_max == 0, conns_max);
+    checkv("the link's data sinks are gone", watched == 0, watched);
     n = child("link");
     checkv("Paste Link in another process", n == 0, n);
     while (PeekMessageA(&m, 0, 0, 0, PM_REMOVE))

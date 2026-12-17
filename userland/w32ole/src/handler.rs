@@ -619,13 +619,22 @@ impl Handler {
         let (sink, mut conn) = (Sink::make(self), 0u32);
         unsafe { call_method(ole, 19, &[sink, &mut conn as *mut u32 as u32]) };
         self.server = Server { ole, data: unsafe { crate::query(ole, &IID_IDATAOBJECT) }, persist: 0, sink, conn };
-        for k in 0..self.pres.len() {
-            self.watch(k);
+        // (As Windows does: a manual link's pictures wait for Update; a
+        // client's own sinks are told of changes all the same.)
+        if self.automatic() {
+            for k in 0..self.pres.len() {
+                self.watch(k);
+            }
         }
         for k in 0..self.taps.len() {
             self.tap(k);
         }
         S_OK
+    }
+
+    /// Not a link updated by hand.
+    fn automatic(&self) -> bool {
+        self.link.as_ref().is_none_or(|l| l.options == OLEUPDATE_ALWAYS)
     }
 
     /// Let a link's source go: it stays open if someone else has it.
@@ -889,8 +898,9 @@ extern "stdcall" fn s_rename(this: &Sink, mk: u32) -> u32 {
 
 extern "stdcall" fn s_save(this: &Sink) -> u32 {
     this.with(|h| {
-        // A link's pictures are those of what was saved now.
-        if let Some(l) = &mut h.link {
+        // An automatic link's pictures are those of what was saved now.
+        let automatic = h.automatic();
+        if let Some(l) = h.link.as_mut().filter(|_| automatic) {
             l.time = link::source_time(l.mk);
             h.dirty = true;
         }
@@ -1654,8 +1664,21 @@ extern "stdcall" fn l_set_options(this: &Face, o: u32) -> u32 {
     if o != OLEUPDATE_ALWAYS && o != OLEUPDATE_ONCALL {
         return E_INVALIDARG;
     }
-    l.options = o;
+    let was = core::mem::replace(&mut l.options, o);
     h.dirty = true;
+    if o == OLEUPDATE_ALWAYS {
+        l_bind_running(this);
+        if was != o && h.server.ole != 0 && h.watched.is_empty() {
+            for k in 0..h.pres.len() {
+                h.watch(k);
+            }
+        }
+    } else {
+        let (data, conns) = (h.server.data, core::mem::take(&mut h.watched));
+        for c in conns {
+            unsafe { call_method(data, 10, &[c]) }; // DUnadvise
+        }
+    }
     S_OK
 }
 

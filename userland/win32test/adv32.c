@@ -2517,6 +2517,13 @@ static void richedit(void)
             HWND l = CreateWindowExW(0, names[k], L"", WS_CHILD | (k ? CBS_DROPDOWNLIST : 0), 0, 0, 80, 80, parent, (HMENU)9, wc.hInstance, NULL);
             check("rich edit's list", l && SendMessageW(l, msgs[k][0], 0, (LPARAM)L"a\u00e9") == 0
                   && SendMessageW(l, msgs[k][1], 0, (LPARAM)got) == 2 && got[0] == 'a' && got[1] == 0xe9);
+            if (!k) {
+                PARAFORMAT pf = { sizeof pf };
+                pf.dwMask = PFM_TABSTOPS;
+                pf.cTabCount = 1;
+                pf.rgxTabs[0] = 1440;
+                check("its tab stops", SendMessageW(l, EM_SETPARAFORMAT, 4, (LPARAM)&pf) == 1);
+            }
             DestroyWindow(l);
         }
     }
