@@ -1253,3 +1253,14 @@ pub unsafe extern "stdcall" fn GetProcAddress(h: u32, name: *const u8) -> u32 {
     }
     pfn as u32
 }
+
+/// Rs2W32Stacks(pid), rs2's own: where a process's threads are, on the
+/// serial log (RS2API.446; for debugging a program that stands still).
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn Rs2W32Stacks(pid: u32) -> u32 {
+    unsafe extern "C" {
+        #[link_name = "RS2API.446"]
+        fn Rs2Stacks(pid: u32) -> u32;
+    }
+    unsafe { Rs2Stacks(pid) }
+}

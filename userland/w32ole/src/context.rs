@@ -145,6 +145,15 @@ pub extern "stdcall" fn OleUninitialize() {
     CoUninitialize();
 }
 
+/// Whether the thread is in the multi-threaded apartment (one that has
+/// not called CoInitialize is too, if there is one).
+pub fn in_mta() -> bool {
+    match thread() {
+        Some(t) => !t.single,
+        None => MTA.load(Ordering::Acquire) > 0,
+    }
+}
+
 /// The thread's context: its own, or the MTA's if there is an MTA.
 fn current() -> Option<*const Context> {
     match thread() {
@@ -304,6 +313,11 @@ static CALLBACK: Vtbl<4> = Vtbl([__cx_query, __cx_one, __cx_one, __cx_callback])
 /// meanwhile.
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn CoWaitForMultipleHandles(flags: u32, ms: u32, n: u32, h: *const u32, index: *mut u32) -> u32 {
+    unsafe { wait_for_handles(thread().is_some_and(|t| t.single), flags, ms, n, h, index) }
+}
+
+/// The same; `serve`: handle COM's messages.
+pub unsafe fn wait_for_handles(serve: bool, flags: u32, ms: u32, n: u32, h: *const u32, index: *mut u32) -> u32 {
     const TIMEOUT: u32 = 258;
     const WM_QUIT: u32 = 0x12;
     let (all, alertable) = ((flags & 1) as i32, (flags >> 1 & 1) as i32);
@@ -319,7 +333,7 @@ pub unsafe extern "stdcall" fn CoWaitForMultipleHandles(flags: u32, ms: u32, n: 
         }
         S_OK
     };
-    if !thread().is_some_and(|t| t.single) {
+    if !serve {
         return give(unsafe { WaitForMultipleObjectsEx(n, h, all, ms, alertable) });
     }
     // Not any message: calls from other apartments (sent, and the posts to

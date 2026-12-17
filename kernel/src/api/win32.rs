@@ -30,6 +30,7 @@
 //! | 443 | `Rs2W32PatchCode(ULONG addr, ULONG cb, ULONG fWrite)`: pages of a system DLL's code become the process's own and writable (`fWrite` 1), or read-only again (0), for VirtualProtect; ERROR_INVALID_ADDRESS if they are no such code |
 //! | 444 | `Rs2W32AllocMemEx(ULONG pid, ULONG addr, ULONG cb, ULONG fl, PULONG pBase)`: VirtualAllocEx with MEM_RESERVE in another process (PAG_ flags; `addr` 0 for anywhere); `cb` 0: the object at `addr` is freed |
 //! | 445 | `Rs2W32KillProcess(ULONG pid, ULONG code)`: TerminateProcess of another Win32 process, whosever child it is, with its exit code |
+//! | 446 | `Rs2W32Stacks(ULONG pid)`: to the serial log, where each thread of a process is and the calls that led there (what a program that stands still waits for) |
 
 use alloc::boxed::Box;
 use alloc::sync::Arc;
@@ -653,6 +654,65 @@ pub fn kill_process(c: &mut Ctx) -> u32 {
         return super::err::NOT_DESCENDANT;
     }
     p.exit(0, code); // TC_EXIT
+    0
+}
+
+/// Rs2W32Stacks(pid): each thread's user registers, and the addresses on
+/// its stack that follow a call instruction, with their modules.
+pub fn stacks(c: &mut Ctx) -> u32 {
+    let Some(p) = crate::task::process::by_pid(c.arg(0)) else { return super::err::INVALID_PROCID };
+    let mut map: Vec<(u32, u32, alloc::string::String)> = Vec::new();
+    let mut seen = alloc::collections::BTreeSet::new();
+    let mut todo = alloc::vec![p.exe.clone()];
+    todo.extend(p.loaded.lock().iter().map(|(m, _)| m.clone()));
+    while let Some(m) = todo.pop() {
+        if !seen.insert(m.hmte) {
+            continue;
+        }
+        for o in &m.objects {
+            map.push((o.base, o.size, m.name.clone()));
+        }
+        todo.extend(m.deps());
+    }
+    map.sort();
+    let name = |a: u32| {
+        let i = map.partition_point(|m| m.0 <= a);
+        map[..i].last().filter(|m| a - m.0 < m.1).map_or("", |m| m.2.as_str())
+    };
+    let threads: Vec<Arc<Thread>> = p.threads.lock().iter().filter(|t| t.state() != State::Dead).cloned().collect();
+    for t in threads {
+        let f = *t.user_frame();
+        crate::trace!("thread {} {:?} at {:X} {} ebp {:X} esp {:X}", t.tid, t.state(), f.rip, name(f.rip as u32), f.rbp, f.rsp);
+        let mut line = alloc::string::String::new();
+        let mut n = 0;
+        for i in 0..0x800u32 {
+            let mut b = [0u8; 4];
+            let mut sp = p.space.lock();
+            if !sp.read_bytes(f.rsp as u32 + i * 4, &mut b) {
+                break;
+            }
+            let v = u32::from_le_bytes(b);
+            let mut k = [0u8; 7];
+            if !(0x1_0000..0xc000_0000).contains(&v) || !sp.read_bytes(v - 7, &mut k) {
+                continue;
+            }
+            drop(sp);
+            let call = k[2] == 0xe8 || [2usize, 3, 6, 7].iter().any(|&d| k[7 - d] == 0xff && k[8 - d] >> 3 & 7 == 2);
+            if !call {
+                continue;
+            }
+            line.push_str(&alloc::format!(" {v:X} {}", name(v)));
+            n += 1;
+            if n % 12 == 0 {
+                crate::trace!("  {line}");
+                line.clear();
+            }
+            if n == 96 {
+                break;
+            }
+        }
+        crate::trace!("  {line}");
+    }
     0
 }
 

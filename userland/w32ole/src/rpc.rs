@@ -10,6 +10,12 @@
 //! sends) while it waits. The reply comes back the same way: shared
 //! memory given to the caller, its address the message's result.
 //!
+//! The multi-threaded apartment's window has a thread of its own, which
+//! gives the calls to worker threads (mta_window), as the MTA's threads
+//! need read no messages: the window answers PENDING, and the worker
+//! sends the reply to the caller's window (WM_RS2OLE_REPLY). The caller
+//! waits for it as CoWaitForMultipleHandles does.
+//!
 //! An object reference names an object's stub (stub.rs): the apartment's
 //! window, the stub's number, the process and the interface. Each
 //! reference sent carries one reference on the stub, which the receiving
@@ -24,6 +30,7 @@
 //! class there, or starts the program HKCR\CLSID\{clsid}\LocalServer32
 //! names with "-Embedding" and waits for it to register the class.
 
+use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 
 use crate::com::{class_key, guid_string, Guid, IID_IUNKNOWN};
@@ -33,6 +40,11 @@ use crate::{thunk, GetCurrentProcessId, GetCurrentThreadId, Global, Sleep, E_FAI
 
 pub const WM_RS2OLE: u32 = 0x7f53;
 const WM_RS2OLE_NUDGE: u32 = 0x7f54;
+/// A worker's reply: the request's number, the reply's address.
+const WM_RS2OLE_REPLY: u32 = 0x7f55;
+/// The answer to a request a worker thread has taken.
+const PENDING: u32 = 1;
+const INFINITE: u32 = u32::MAX;
 pub const OP_CALL: u32 = 1;
 pub const OP_QI: u32 = 2;
 pub const OP_RELEASE: u32 = 3;
@@ -55,6 +67,9 @@ struct User {
     send: u32,
     post: u32,
     peek: u32,
+    get: u32,
+    dispatch: u32,
+    is_window: u32,
 }
 
 static USER: Global<Option<User>> = Global::new(None);
@@ -72,6 +87,16 @@ unsafe extern "stdcall" {
     fn WaitForSingleObject(h: u32, ms: u32) -> u32;
     #[link_name = "W32KERN.CloseHandle"]
     fn CloseHandle(h: u32) -> i32;
+    #[link_name = "W32KERN.CreateThread"]
+    fn CreateThread(sa: u32, stack: u32, f: u32, arg: u32, flags: u32, tid: *mut u32) -> u32;
+    #[link_name = "W32KERN.CreateEventW"]
+    fn CreateEventW(sa: u32, manual: i32, set: i32, name: *const u16) -> u32;
+    #[link_name = "W32KERN.SetEvent"]
+    fn SetEvent(h: u32) -> i32;
+    #[link_name = "W32KERN.CreateSemaphoreW"]
+    fn CreateSemaphoreW(sa: u32, n: i32, max: i32, name: *const u16) -> u32;
+    #[link_name = "W32KERN.ReleaseSemaphore"]
+    fn ReleaseSemaphore(h: u32, n: i32, prev: *mut i32) -> i32;
 }
 
 fn user() -> Option<User> {
@@ -90,6 +115,9 @@ fn user() -> Option<User> {
         send: f(c"SendMessageW"),
         post: f(c"PostMessageW"),
         peek: f(c"PeekMessageW"),
+        get: f(c"GetMessageW"),
+        dispatch: f(c"DispatchMessageW"),
+        is_window: f(c"IsWindow"),
     };
     USER.with(|x| *x = Some(u));
     Some(u)
@@ -129,13 +157,23 @@ pub fn apartment_window() -> u32 {
     APTS.with(|a| a.iter().find(|e| e.0 == tid).map_or(0, |e| e.1))
 }
 
-/// The calling thread's apartment window (made on first use).
+/// The window calls to the calling thread's objects go to: its own (made
+/// on first use), or the multi-threaded apartment's.
 pub fn apartment() -> Res<u32> {
+    if crate::context::in_mta() { mta_window() } else { own_window() }
+}
+
+/// The calling thread's own window.
+fn own_window() -> Res<u32> {
     let tid = unsafe { GetCurrentThreadId() };
-    if let Some(h) = APTS.with(|a| a.iter().find(|e| e.0 == tid).map(|e| e.1)) {
-        return Ok(h);
-    }
     let u = user().ok_or(E_FAIL)?;
+    if let Some(h) = APTS.with(|a| a.iter().find(|e| e.0 == tid).map(|e| e.1)) {
+        if call(u.is_window, &[h]) != 0 {
+            return Ok(h);
+        }
+        // (An ended thread's, whose number this one has got.)
+        APTS.with(|a| a.retain(|e| e.1 != h));
+    }
     let name: Vec<u16> = "Rs2OleApartment\0".encode_utf16().collect();
     let hinst = unsafe { GetModuleHandleW(core::ptr::null()) };
     if !CLASS.with(|c| core::mem::replace(c, true)) {
@@ -154,6 +192,27 @@ pub fn apartment() -> Res<u32> {
 }
 
 unsafe extern "stdcall" fn apt_wndproc(h: u32, msg: u32, wp: u32, lp: u32) -> u32 {
+    if msg == WM_RS2OLE_REPLY {
+        let waits = REPLIES.with(|r| {
+            r.iter_mut().find(|e| e.0 == wp).map(|e| {
+                e.1 = Some(lp);
+                e.2
+            })
+        });
+        match waits {
+            Some(ev) => unsafe { SetEvent(ev) },
+            None => {
+                if lp != 0 {
+                    take(lp);
+                }
+                0
+            }
+        };
+        return 1;
+    }
+    if msg == WM_RS2OLE && MTA_WINDOW.with(|m| *m == h) {
+        return to_worker(wp, lp);
+    }
     if msg == WM_RS2OLE {
         let r = unsafe { serve(wp, lp) };
         // Windows' COM posts its calls: the server's own message loop
@@ -175,6 +234,131 @@ unsafe extern "stdcall" fn apt_wndproc(h: u32, msg: u32, wp: u32, lp: u32) -> u3
 }
 
 thunk!(__apt_wndproc, apt_wndproc, 4);
+
+// ---- The multi-threaded apartment ----
+
+/// Its window, 0 until an object of it goes to another process.
+static MTA_WINDOW: Global<u32> = Global::new(0);
+
+/// Requests for its worker threads: (operation, address); how many
+/// workers wait for one, and the semaphore that counts the requests.
+struct Work {
+    queue: VecDeque<(u32, u32)>,
+    idle: u32,
+    sem: u32,
+}
+
+static WORK: Global<Work> = Global::new(Work { queue: VecDeque::new(), idle: 0, sem: 0 });
+
+fn mta_window() -> Res<u32> {
+    let h = MTA_WINDOW.with(|m| *m);
+    if h != 0 {
+        return Ok(h);
+    }
+    user().ok_or(E_FAIL)?;
+    unsafe {
+        let sem = CreateSemaphoreW(0, 0, 0x7fff_ffff, core::ptr::null());
+        if WORK.with(|w| w.sem == 0 && core::mem::replace(&mut w.sem, sem) == 0) {
+            let ready = CreateEventW(0, 1, 0, core::ptr::null());
+            let t = CreateThread(0, 0, __mta_listen as unsafe extern "C" fn() as usize as u32, ready, 0, core::ptr::null_mut());
+            if t != 0 {
+                CloseHandle(t);
+                WaitForSingleObject(ready, INFINITE);
+            }
+            CloseHandle(ready);
+        } else {
+            // Another thread is making it.
+            CloseHandle(sem);
+            for _ in 0..500 {
+                if MTA_WINDOW.with(|m| *m) != 0 {
+                    break;
+                }
+                Sleep(10);
+            }
+        }
+    }
+    let h = MTA_WINDOW.with(|m| *m);
+    if h != 0 { Ok(h) } else { Err(E_FAIL) }
+}
+
+unsafe extern "stdcall" fn mta_listen(ready: u32) -> u32 {
+    crate::context::CoInitializeEx(0, 0);
+    let h = own_window().unwrap_or(0);
+    MTA_WINDOW.with(|m| *m = h);
+    unsafe { SetEvent(ready) };
+    let Some(u) = user().filter(|_| h != 0) else { return 1 };
+    let mut msg = [0u32; 7];
+    while call(u.get, &[msg.as_mut_ptr() as u32, 0, 0, 0]) as i32 > 0 {
+        call(u.dispatch, &[msg.as_ptr() as u32]);
+    }
+    0
+}
+
+thunk!(__mta_listen, mta_listen, 1);
+
+/// Have a worker thread serve a request: a waiting one or a new one, so
+/// that a call that takes long holds up no other.
+fn to_worker(op: u32, p: u32) -> u32 {
+    let (sem, new) = WORK.with(|w| {
+        w.queue.push_back((op, p));
+        (w.sem, w.idle < w.queue.len() as u32)
+    });
+    unsafe {
+        ReleaseSemaphore(sem, 1, core::ptr::null_mut());
+        if new {
+            let t = CreateThread(0, 0, __mta_worker as unsafe extern "C" fn() as usize as u32, sem, 0, core::ptr::null_mut());
+            CloseHandle(t);
+        }
+    }
+    PENDING
+}
+
+unsafe extern "stdcall" fn mta_worker(sem: u32) -> u32 {
+    crate::context::CoInitializeEx(0, 0);
+    loop {
+        WORK.with(|w| w.idle += 1);
+        // (One that has had nothing to do for a minute ends.)
+        let r = unsafe { WaitForSingleObject(sem, 60_000) };
+        let job = WORK.with(|w| {
+            w.idle -= 1;
+            if r == 0 { w.queue.pop_front() } else { None }
+        });
+        let Some((op, p)) = job else {
+            if r == 0 {
+                continue;
+            }
+            break;
+        };
+        let (apt, id) = unsafe { origin(p) };
+        let reply = unsafe { serve(op, p) };
+        if op != OP_RELEASE {
+            call(user().map_or(0, |u| u.send), &[apt, WM_RS2OLE_REPLY, id, reply]);
+        }
+    }
+    crate::context::CoUninitialize();
+    0
+}
+
+thunk!(__mta_worker, mta_worker, 1);
+
+/// Requests whose reply a worker sends: (number, the reply's address
+/// once it is here, the event that tells).
+static REPLIES: Global<Vec<(u32, Option<u32>, u32)>> = Global::new(Vec::new());
+static REQUESTS: Global<u32> = Global::new(0);
+
+/// The reply to request `id`, once a worker of process `to` has it.
+fn wait_reply(id: u32, ev: u32, to: u32) -> u32 {
+    loop {
+        if let Some(p) = REPLIES.with(|r| r.iter().find(|e| e.0 == id).and_then(|e| e.1)) {
+            return p;
+        }
+        let mut i = 0;
+        let r = unsafe { crate::context::wait_for_handles(true, 0, 1000, 1, &ev, &mut i) };
+        if r != S_OK && !alive(to) {
+            return 0;
+        }
+    }
+}
 
 // ---- Messages in shared memory ----
 
@@ -221,11 +405,24 @@ fn take(p: u32) -> Vec<u8> {
 pub fn request(apt: u32, to: u32, op: u32, body: &[u8]) -> Res<Vec<u8>> {
     let u = user().ok_or(E_FAIL)?;
     let mut w = W::default();
+    let id = REQUESTS.with(|n| {
+        *n = n.wrapping_add(1);
+        *n
+    });
     w.u32(pid());
-    w.u32(APTS.with(|a| a.iter().find(|e| e.0 == unsafe { GetCurrentThreadId() }).map_or(0, |e| e.1)));
+    w.u32(own_window()?);
+    w.u32(id);
     w.0.extend_from_slice(body);
     let p = give(&w.0, to).ok_or(E_OUTOFMEMORY)?;
-    let r = call(u.send, &[apt, WM_RS2OLE, op, p]);
+    // (The worker's reply may be here before the answer that there is one.)
+    let ev = unsafe { CreateEventW(0, 1, 0, core::ptr::null()) };
+    REPLIES.with(|r| r.push((id, None, ev)));
+    let mut r = call(u.send, &[apt, WM_RS2OLE, op, p]);
+    if r == PENDING {
+        r = wait_reply(id, ev, to);
+    }
+    REPLIES.with(|r| r.retain(|e| e.0 != id));
+    unsafe { CloseHandle(ev) };
     if r == 0 {
         if crate::tracing() {
             crate::trace(format_args!("request op {op} to {apt:#x} (process {to}): no reply"));
@@ -241,6 +438,7 @@ pub fn post(apt: u32, to: u32, op: u32, body: &[u8]) {
     let mut w = W::default();
     w.u32(pid());
     w.u32(0);
+    w.u32(0);
     w.0.extend_from_slice(body);
     if let Some(p) = give(&w.0, to) {
         if call(u.post, &[apt, WM_RS2OLE, op, p]) == 0 && to != pid() {
@@ -248,6 +446,12 @@ pub fn post(apt: u32, to: u32, op: u32, body: &[u8]) {
             // gone with it.
         }
     }
+}
+
+/// A request's caller: its window and its number for it.
+unsafe fn origin(p: u32) -> (u32, u32) {
+    let p = p as *const u32;
+    unsafe { (p.add(2).read(), p.add(3).read()) }
 }
 
 /// A request arriving at this apartment: the reply's address (0 for
@@ -258,7 +462,7 @@ unsafe fn serve(op: u32, p: u32) -> u32 {
     }
     let data = take(p);
     let mut r = Rd::new(&data);
-    let (Ok(from), Ok(_from_apt)) = (r.u32(), r.u32()) else { return 0 };
+    let (Ok(from), Ok(_), Ok(_)) = (r.u32(), r.u32(), r.u32()) else { return 0 };
     let reply = unsafe { crate::stub::handle(op, &mut r) };
     if op == OP_RELEASE {
         return 0;
