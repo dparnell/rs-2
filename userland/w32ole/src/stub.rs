@@ -24,6 +24,9 @@ struct Stub {
     oid: u32,
     unk: u32,
     refs: u32,
+    /// Those of `refs` that are the running object table's: they are no
+    /// connections to the object.
+    weak: u32,
     apt: u32,
 }
 
@@ -32,26 +35,35 @@ static NEXT: Global<u32> = Global::new(0);
 
 /// A stub for an object (one more reference on it): its oid.
 pub unsafe fn export(p: u32, apt: u32) -> Res<u32> {
+    unsafe { export_as(p, apt, 0) }
+}
+
+/// The same for the running object table (`weak` 1): an object nobody
+/// but the table refers to has no connection from outside.
+pub unsafe fn export_as(p: u32, apt: u32, weak: u32) -> Res<u32> {
     let unk = unsafe { query(p, &IID_IUNKNOWN) };
     if unk == 0 {
         return Err(E_NOINTERFACE);
     }
-    let (oid, extra) = STUBS.with(|s| {
+    let (oid, extra, first) = STUBS.with(|s| {
         if let Some(st) = s.iter_mut().find(|st| st.unk == unk) {
+            let first = weak == 0 && st.refs == st.weak;
             st.refs += 1;
-            return (st.oid, true);
+            st.weak += weak;
+            return (st.oid, true, first);
         }
         let oid = NEXT.with(|n| {
             *n += 1;
             *n
         });
-        s.push(Stub { oid, unk, refs: 1, apt });
-        (oid, false)
+        s.push(Stub { oid, unk, refs: 1, weak, apt });
+        (oid, false, weak == 0)
     });
+    if first {
+        connection(unk, true, true);
+    }
     if extra {
         unsafe { crate::release(unk) };
-    } else {
-        connection(unk, true, true);
     }
     Ok(oid)
 }
@@ -87,16 +99,33 @@ pub unsafe fn local(oid: u32, iid: &Guid) -> Option<u32> {
 
 /// Give back `n` references on a stub (at none it lets its object go).
 pub unsafe fn release(oid: u32, n: u32) {
+    unsafe { release_as(oid, n, 0) }
+}
+
+/// Give back `n` references, `weak` of them the running object table's.
+pub unsafe fn release_as(oid: u32, n: u32, weak: u32) {
     let gone = STUBS.with(|s| {
         let i = s.iter().position(|st| st.oid == oid)?;
-        s[i].refs = s[i].refs.saturating_sub(n);
+        let had = s[i].refs > s[i].weak;
+        s[i].weak = s[i].weak.saturating_sub(weak);
+        s[i].refs = s[i].refs.saturating_sub(n).max(s[i].weak);
         if crate::tracing() {
             crate::trace(format_args!("stub {oid} ({:#x}): {n} references back, {} left", s[i].unk, s[i].refs));
         }
-        (s[i].refs == 0).then(|| s.swap_remove(i).unk)
+        let last = had && s[i].refs == s[i].weak;
+        if s[i].refs == 0 {
+            return Some((s.swap_remove(i).unk, last));
+        }
+        if last {
+            unsafe { crate::add_ref(s[i].unk) };
+            return Some((s[i].unk, true));
+        }
+        None
     });
-    if let Some(unk) = gone {
-        connection(unk, false, true);
+    if let Some((unk, last)) = gone {
+        if last {
+            connection(unk, false, true);
+        }
         unsafe { crate::release(unk) };
     }
 }
@@ -108,10 +137,12 @@ pub unsafe fn disconnect(p: u32) {
     if unk == 0 {
         return;
     }
-    let gone = STUBS.with(|s| s.iter().position(|st| st.unk == unk).map(|i| s.swap_remove(i).unk));
+    let gone = STUBS.with(|s| s.iter().position(|st| st.unk == unk).map(|i| s.swap_remove(i)));
     unsafe { crate::release(unk) };
-    if let Some(u) = gone {
-        connection(u, false, true);
+    if let Some(Stub { unk: u, refs, weak, .. }) = gone {
+        if refs > weak {
+            connection(u, false, true);
+        }
         unsafe { crate::release(u) };
     }
 }

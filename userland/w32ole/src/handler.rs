@@ -1729,7 +1729,7 @@ extern "stdcall" fn l_bind(this: &Face, _flags: u32, _bc: u32) -> u32 {
     busy(this, Handler::start)
 }
 
-/// BindIfRunning: only to a source this process has open.
+/// BindIfRunning: only to a source that is open.
 extern "stdcall" fn l_bind_running(this: &Face) -> u32 {
     busy(this, |h| {
         if h.server.ole != 0 {
@@ -1960,7 +1960,7 @@ pub unsafe fn create(clsid: &Guid, iid: *const Guid, render: u32, fmt: *const Fo
 /// A linked object to a moniker in a storage (OleCreateLink). With
 /// `render` it is bound for its picture; without, only when something
 /// runs it.
-pub unsafe fn create_link(mk: u32, iid: *const Guid, render: u32, fmt: *const Format, site: u32, stg: u32, o: *mut u32) -> u32 {
+pub unsafe fn create_link(mk: u32, class: Option<Guid>, iid: *const Guid, render: u32, fmt: *const Format, site: u32, stg: u32, o: *mut u32) -> u32 {
     unsafe {
         let unk = new(CLSID_STDOLELINK, 0);
         let f = &*(unk as *const Face);
@@ -1968,9 +1968,11 @@ pub unsafe fn create_link(mk: u32, iid: *const Guid, render: u32, fmt: *const Fo
         hold(&mut h.site, site);
         crate::add_ref(mk);
         h.link = Some(Link { mk, options: OLEUPDATE_ALWAYS, time: 0 });
-        // The source's class: a file's without binding.
+        // The source's class, if not given: a file's without binding.
         let mut n = 0u32;
-        if l_get_name(f, &mut n) == S_OK {
+        if let Some(c) = class {
+            h.clsid = c;
+        } else if l_get_name(f, &mut n) == S_OK {
             let mut class = IID_IUNKNOWN;
             if crate::storage::GetClassFile(n as *const u16, &mut class as *mut Guid as *mut u8) == S_OK {
                 h.clsid = class;

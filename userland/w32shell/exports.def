@@ -15,6 +15,7 @@ ILCombine=__w32t_ILCombine @25
 SHILCreateFromPath=__w32t_SHILCreateFromPath @28
 Shell_MergeMenus=__w32t_Shell_MergeMenus @67
 SHShellFolderView_Message=__w32t_SHShellFolderView_Message @73
+SHCreateStdEnumFmtEtc=__w32t_SHCreateStdEnumFmtEtc @74
 ILGetSize=__w32t_ILGetSize @152
 ILGetNext=__w32t_ILGetNext @153
 ILAppendID=__w32t_ILAppendID @154

@@ -51,6 +51,8 @@ unsafe extern "stdcall" {
     pub fn CoTaskMemAlloc(n: u32) -> *mut u8;
     #[link_name = "W32OLE.CoTaskMemFree"]
     pub fn CoTaskMemFree(p: *mut u8);
+    #[link_name = "W32OLE.CreateFormatEnumerator"]
+    fn CreateFormatEnumerator(n: u32, list: *const u32, out: *mut u32) -> u32;
     #[link_name = "W32OLE.CoGetMalloc"]
     pub fn CoGetMalloc(ctx: u32, out: *mut u32) -> u32;
     #[link_name = "W32KERN.FindFirstFileA"]
@@ -233,4 +235,10 @@ pub const fn mkguid(a: u32, b: u16, c: u16, d: [u8; 8]) -> [u8; 16] {
     let b = b.to_le_bytes();
     let c = c.to_le_bytes();
     [a[0], a[1], a[2], a[3], b[0], b[1], c[0], c[1], d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7]]
+}
+
+/// SHCreateStdEnumFmtEtc(n, formats, ppenum): URLMON's enumerator.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn SHCreateStdEnumFmtEtc(n: u32, list: *const u32, out: *mut u32) -> u32 {
+    unsafe { CreateFormatEnumerator(n, list, out) }
 }

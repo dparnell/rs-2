@@ -123,7 +123,7 @@ pub unsafe extern "stdcall" fn OleCreateLink(mk: u32, iid: *const Guid, render: 
     }
     unsafe {
         *o = 0;
-        crate::handler::create_link(mk, iid, render, fmt, site, stg, o)
+        crate::handler::create_link(mk, None, iid, render, fmt, site, stg, o)
     }
 }
 
@@ -152,7 +152,53 @@ pub unsafe extern "stdcall" fn OleCreateLinkToFile(file: *const u16, iid: *const
         }
         let mut mk = 0u32;
         crate::moniker::CreateFileMoniker(full.as_ptr(), &mut mk);
-        let r = crate::handler::create_link(mk, iid, render, fmt, site, stg, o);
+        let r = crate::handler::create_link(mk, None, iid, render, fmt, site, stg, o);
+        crate::release(mk);
+        r
+    }
+}
+
+/// "Link Source" from a data object: the moniker, then its object's class
+/// (which may be left out).
+fn source(data: u32) -> Option<(u32, Option<Guid>)> {
+    let b = crate::dataobj::stream_format(data, crate::dataobj::named(c"Link Source"))?;
+    let mut rest = &b[..];
+    let mk = crate::moniker::read(&mut |n| {
+        let (a, z) = (rest.get(..n)?, rest.get(n..)?);
+        rest = z;
+        Some(a.to_vec())
+    })?;
+    Some((mk, rest.get(..16).map(Guid::from_bytes).filter(|g| *g != Guid::from_bytes(&[0; 16]))))
+}
+
+/// OleQueryLinkFromData: whether a link can be made from the data.
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn OleQueryLinkFromData(data: u32) -> u32 {
+    if data == 0 {
+        E_INVALIDARG
+    } else if crate::dataobj::has_stream(data, crate::dataobj::named(c"Link Source")) {
+        S_OK
+    } else {
+        crate::S_FALSE
+    }
+}
+
+/// OleCreateLinkFromData(data, iid, renderopt, format, site, storage,
+/// ppv): a link to what was copied (Paste Link).
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn OleCreateLinkFromData(data: u32, iid: *const Guid, render: u32, fmt: *const Format, site: u32, stg: u32, o: *mut u32) -> u32 {
+    if data == 0 || iid.is_null() || o.is_null() || stg == 0 {
+        return E_INVALIDARG;
+    }
+    unsafe {
+        *o = 0;
+        let Some((mk, class)) = source(data) else {
+            return 0x8004_000a; // OLE_E_CANT_BINDTOSOURCE
+        };
+        let r = crate::handler::create_link(mk, class, iid, render, fmt, site, stg, o);
+        if crate::tracing() {
+            crate::trace(format_args!("OleCreateLinkFromData render {render}: {r:#x}"));
+        }
         crate::release(mk);
         r
     }

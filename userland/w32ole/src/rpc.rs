@@ -315,6 +315,9 @@ pub unsafe fn import(o: &ObjRef) -> Res<u32> {
 const SLOTS: usize = 128;
 const KIND_CLASS: u32 = 1;
 const KIND_RUNNING: u32 = 2;
+/// What is registered in the running object table (moniker.rs): `clsid`
+/// is a hash of the moniker's name, `time` the last change.
+const KIND_MONIKER: u32 = 3;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -329,6 +332,7 @@ struct Entry {
     /// A REGCLS_SINGLEUSE class handed out, or one suspended.
     used: u32,
     suspended: u32,
+    time: [u32; 2],
 }
 
 static TABLE: Global<(u32, u32)> = Global::new((0, 0));
@@ -410,7 +414,8 @@ fn add_entry(kind: u32, clsid: &Guid, r: &ObjRef, flags: u32) -> Option<u32> {
             flags,
             cookie,
             used: 0,
-            suspended: (flags & 4 != 0) as u32,
+            suspended: (kind == KIND_CLASS && flags & 4 != 0) as u32,
+            time: [0; 2],
         };
         Some(cookie)
     })
@@ -654,6 +659,49 @@ pub unsafe extern "stdcall" fn GetActiveObject(clsid: *const Guid, _res: u32, ou
         }
         Err(r) => r,
     }
+}
+
+// ---- The running object table's entries for other processes ----
+
+fn words(t: u64) -> [u32; 2] {
+    [t as u32, (t >> 32) as u32]
+}
+
+/// Let other processes find a running object: the entry's cookie.
+pub fn share_moniker(unk: u32, key: &Guid, time: u64) -> Option<u32> {
+    let oid = unsafe { crate::stub::export_as(unk, apartment().ok()?, 1) }.ok()?;
+    let r = ObjRef { apt: apartment().ok()?, oid, pid: pid(), iid: IID_IUNKNOWN };
+    let c = add_entry(KIND_MONIKER, key, &r, 0);
+    match c {
+        Some(c) => note_moniker(c, time),
+        None => unsafe { crate::stub::release_as(oid, 1, 1) },
+    }
+    c
+}
+
+pub fn unshare_moniker(cookie: u32) {
+    if let Some(oid) = remove_entry(KIND_MONIKER, cookie) {
+        unsafe { crate::stub::release_as(oid, 1, 1) };
+    }
+}
+
+pub fn note_moniker(cookie: u32, time: u64) {
+    let me = pid();
+    locked(|t| {
+        if let Some(e) = t.iter_mut().find(|e| e.kind == KIND_MONIKER && e.cookie == cookie && e.pid == me) {
+            e.time = words(time);
+        }
+    });
+}
+
+/// Whether another process has the object, and when it changed.
+pub fn shared_time(key: &Guid) -> Option<u64> {
+    find_entry(KIND_MONIKER, key).map(|e| e.time[0] as u64 | (e.time[1] as u64) << 32)
+}
+
+/// Another process's running object (its IUnknown, a new reference).
+pub fn shared_object(key: &Guid) -> Option<u32> {
+    entry_object(&find_entry(KIND_MONIKER, key)?, &IID_IUNKNOWN).ok()
 }
 
 /// The CLSCTX a class context asks for in another process.

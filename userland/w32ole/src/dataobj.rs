@@ -252,7 +252,16 @@ fn render(data: u32, f: &Format) -> u32 {
     let mut ff = *f;
     ff[4] &= !TYMED_ISTORAGE;
     if unsafe { call_method(data, 3, &[ff.as_ptr() as u32, med.as_mut_ptr() as u32]) } != S_OK {
-        return 0;
+        // Some give a stream (a link source) only into one they are handed.
+        if ff[4] & TYMED_ISTREAM == 0 || unsafe { crate::ole2::CreateStreamOnHGlobal(0, 1, &mut med[1]) } != S_OK {
+            return 0;
+        }
+        (ff[4], med[0], med[2]) = (TYMED_ISTREAM, TYMED_ISTREAM, 0);
+        let r = unsafe { call_method(data, 4, &[ff.as_ptr() as u32, med.as_mut_ptr() as u32]) };
+        if r != S_OK {
+            unsafe { crate::ole2::ReleaseStgMedium(med.as_mut_ptr()) };
+            return 0;
+        }
     }
     let h = match med[0] {
         TYMED_ISTREAM => new_block(&stream_bytes(med[1]), GMEM_MOVEABLE_SHARE),
@@ -567,7 +576,7 @@ fn tymeds(cf: u32) -> u32 {
     }
 }
 
-fn named(n: &core::ffi::CStr) -> u32 {
+pub fn named(n: &core::ffi::CStr) -> u32 {
     unsafe { RegisterClipboardFormatA(n.as_ptr() as *const u8) }
 }
 
@@ -832,10 +841,21 @@ pub extern "stdcall" fn OleQueryCreateFromData(data: u32) -> u32 {
     }
 }
 
-/// OleQueryLinkFromData: links are made from files only, so no.
-#[unsafe(no_mangle)]
-pub extern "stdcall" fn OleQueryLinkFromData(data: u32) -> u32 {
-    if data == 0 { E_INVALIDARG } else { S_FALSE }
+/// Whether a data object gives a format as a stream.
+pub fn has_stream(data: u32, cf: u32) -> bool {
+    has(data, cf, TYMED_ISTREAM)
+}
+
+/// A format's bytes that a data object gives as a stream: its own, or
+/// written into ours.
+pub fn stream_format(data: u32, cf: u32) -> Option<Vec<u8>> {
+    let h = render(data, &format(cf, TYMED_ISTREAM));
+    if h == 0 {
+        return None;
+    }
+    let b = block_bytes(h);
+    unsafe { crate::ole2::ReleaseStgMedium([TYMED_HGLOBAL, h, 0].as_mut_ptr()) };
+    Some(b)
 }
 
 const IID_IPERSISTSTORAGE: Guid = Guid::ole(0x0000_010a);
@@ -935,22 +955,7 @@ pub unsafe extern "stdcall" fn OleCreateFromData(data: u32, iid: *const Guid, _o
     unsafe { OleLoad(stg, iid, site, o) }
 }
 
-// (OleCreateLink and OleCreateLinkToFile: link.rs.) The clipboard's "Link
-// Source" is not read: this fails as Windows does without one.
-
-const OLE_E_CANT_BINDTOSOURCE: u32 = 0x8004_000a;
-
-unsafe fn none(o: *mut u32, r: u32) -> u32 {
-    if !o.is_null() {
-        unsafe { *o = 0 };
-    }
-    r
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn OleCreateLinkFromData(_d: u32, _iid: u32, _opt: u32, _fmt: u32, _site: u32, _stg: u32, o: *mut u32) -> u32 {
-    unsafe { none(o, OLE_E_CANT_BINDTOSOURCE) }
-}
+// (Links: link.rs.)
 
 // ---- OLE 1 ----
 
@@ -968,4 +973,16 @@ pub unsafe extern "stdcall" fn OleDoAutoConvert(stg: u32, o: *mut u8) -> u32 {
     }
     let r = unsafe { crate::storage::ReadClassStg(stg, o) };
     if r != S_OK { r } else { 0x8004_0152 }
+}
+
+/// CreateFormatEnumerator(n, formats, ppenum): URLMON's, and SHELL32's
+/// SHCreateStdEnumFmtEtc.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn CreateFormatEnumerator(n: u32, list: *const u32, o: *mut u32) -> u32 {
+    if o.is_null() || (list.is_null() && n != 0) {
+        return E_INVALIDARG;
+    }
+    let v = (0..n as usize).map(|k| unsafe { read_format(list.add(5 * k)) }).collect();
+    unsafe { *o = new_enum(v, 0) };
+    S_OK
 }

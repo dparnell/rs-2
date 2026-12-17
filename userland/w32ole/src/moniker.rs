@@ -3,9 +3,10 @@
 //! its open documents with (Excel registers each workbook under a file
 //! moniker when it starts) and finds them by.
 //!
-//! The table is the process's own: a document registered in another
-//! process is not found. Monikers are matched by their display names,
-//! case ignored (any program's moniker: its `GetDisplayName`).
+//! Monikers are matched by their display names, case ignored (any
+//! program's moniker: its `GetDisplayName`). What a process registers,
+//! others find too (rpc.rs's shared table has a hash of the name); only
+//! EnumRunning lists just the process's own.
 
 use alloc::{boxed::Box, vec::Vec};
 
@@ -117,6 +118,8 @@ struct Entry {
     key: Vec<u16>,
     /// FILETIME of the last change.
     time: u64,
+    /// The entry other processes find (rpc.rs), if it could be made.
+    shared: Option<u32>,
 }
 
 struct Table {
@@ -186,11 +189,14 @@ unsafe extern "stdcall" fn rot_register(_this: u32, _flags: u32, unk: u32, mk: u
     add_ref(unk);
     add_ref(mk);
     let time = now();
+    let id = hash(&key);
+    let there = crate::rpc::shared_time(&id).is_some();
+    let shared = crate::rpc::share_moniker(unk, &id, time);
     let (c, dup) = TABLE.with(|t| {
-        let dup = t.entries.iter().any(|e| e.key == key);
+        let dup = there || t.entries.iter().any(|e| e.key == key);
         let c = t.next;
         t.next += 1;
-        t.entries.push(Entry { cookie: c, unk, mk, key, time });
+        t.entries.push(Entry { cookie: c, unk, mk, key, time, shared });
         (c, dup)
     });
     if crate::tracing() {
@@ -205,6 +211,9 @@ extern "stdcall" fn rot_revoke(_this: u32, cookie: u32) -> u32 {
     let e = TABLE.with(|t| t.entries.iter().position(|e| e.cookie == cookie).map(|i| t.entries.remove(i)));
     match e {
         Some(e) => {
+            if let Some(s) = e.shared {
+                crate::rpc::unshare_moniker(s);
+            }
             release(e.unk);
             release(e.mk);
             S_OK
@@ -218,8 +227,36 @@ fn find<R>(mk: u32, f: impl FnOnce(&Entry) -> R) -> Option<R> {
     TABLE.with(|t| t.entries.iter().find(|e| e.key == key).map(f))
 }
 
+/// A name's key in the table all processes share.
+fn hash(key: &[u16]) -> Guid {
+    let mut h = [0xcbf2_9ce4_8422_2325u64, 0x6c62_272e_07bb_0142];
+    for &c in key {
+        for (k, x) in h.iter_mut().enumerate() {
+            *x = (*x ^ (c as u64 + k as u64)).wrapping_mul(0x100_0000_01b3).rotate_left(5);
+        }
+    }
+    let mut b = [0u8; 16];
+    b[..8].copy_from_slice(&h[0].to_le_bytes());
+    b[8..].copy_from_slice(&h[1].to_le_bytes());
+    Guid::from_bytes(&b)
+}
+
+/// The object running under a moniker's name, here or in another
+/// process (a new reference).
+fn running(mk: u32) -> Option<u32> {
+    if let Some(unk) = find(mk, |e| e.unk) {
+        add_ref(unk);
+        return Some(unk);
+    }
+    crate::rpc::shared_object(&hash(&key_of(mk)?))
+}
+
+fn is_running(mk: u32) -> bool {
+    find(mk, |_| ()).is_some() || key_of(mk).is_some_and(|k| crate::rpc::shared_time(&hash(&k)).is_some())
+}
+
 extern "stdcall" fn rot_is_running(_this: u32, mk: u32) -> u32 {
-    if find(mk, |_| ()).is_some() { S_OK } else { S_FALSE }
+    if is_running(mk) { S_OK } else { S_FALSE }
 }
 
 unsafe extern "stdcall" fn rot_get_object(_this: u32, mk: u32, o: *mut u32) -> u32 {
@@ -227,11 +264,8 @@ unsafe extern "stdcall" fn rot_get_object(_this: u32, mk: u32, o: *mut u32) -> u
         return E_POINTER;
     }
     unsafe { *o = 0 };
-    match find(mk, |e| e.unk) {
-        Some(unk) => {
-            add_ref(unk);
-            unsafe { out(o, unk) }
-        }
+    match running(mk) {
+        Some(unk) => unsafe { out(o, unk) },
         None => MK_E_UNAVAILABLE,
     }
 }
@@ -241,14 +275,23 @@ unsafe extern "stdcall" fn rot_note_change(_this: u32, cookie: u32, ft: *const u
         return E_INVALIDARG;
     }
     let t = unsafe { ft.read_unaligned() };
-    if TABLE.with(|tb| tb.entries.iter_mut().find(|e| e.cookie == cookie).map(|e| e.time = t)).is_some() { S_OK } else { E_INVALIDARG }
+    let shared = TABLE.with(|tb| {
+        tb.entries.iter_mut().find(|e| e.cookie == cookie).map(|e| {
+            e.time = t;
+            e.shared
+        })
+    });
+    if let Some(Some(s)) = shared {
+        crate::rpc::note_moniker(s, t);
+    }
+    if shared.is_some() { S_OK } else { E_INVALIDARG }
 }
 
 unsafe extern "stdcall" fn rot_time(_this: u32, mk: u32, ft: *mut u64) -> u32 {
     if ft.is_null() {
         return E_POINTER;
     }
-    match find(mk, |e| e.time) {
+    match find(mk, |e| e.time).or_else(|| crate::rpc::shared_time(&hash(&key_of(mk)?))) {
         Some(t) => {
             unsafe { ft.write_unaligned(t) };
             S_OK
@@ -660,8 +703,10 @@ unsafe extern "stdcall" fn fm_bind(this: u32, bc: u32, left: u32, iid: *const Gu
         return E_POINTER;
     }
     unsafe { *o = 0 };
-    if let Some(unk) = find(this, |e| e.unk) {
-        return unsafe { call_method(unk, 0, &[iid as u32, o as u32]) };
+    if let Some(unk) = running(this) {
+        let r = unsafe { call_method(unk, 0, &[iid as u32, o as u32]) };
+        release(unk);
+        return r;
     }
     let m = unsafe { &*(this as *const FileMk) };
     match &m.kind {
@@ -705,17 +750,23 @@ unsafe extern "stdcall" fn fm_bind(this: u32, bc: u32, left: u32, iid: *const Gu
         }
         Kind::Composite(v) => {
             let Some((&last, rest)) = v.split_last() else { return MK_E_NOOBJECT };
-            let mut to_left = 0;
-            for &p in rest {
-                let n = if to_left == 0 { new_join(&[p]) } else { compose(to_left, p) };
-                release(to_left);
-                to_left = n;
-            }
+            let to_left = join(rest);
             let r = unsafe { call_method(last, 8, &[bc, to_left, iid as u32, o as u32]) };
             release(to_left);
             r
         }
     }
+}
+
+/// The composite of monikers (one: itself; none: 0).
+fn join(v: &[u32]) -> u32 {
+    let mut all = 0;
+    for &p in v {
+        let n = if all == 0 { new_join(&[p]) } else { compose(all, p) };
+        release(all);
+        all = n;
+    }
+    all
 }
 
 /// One moniker alone is itself.
@@ -773,8 +824,35 @@ unsafe extern "stdcall" fn fm_hash(this: &mut FileMk, o: *mut u32) -> u32 {
     unsafe { out(o, h) }
 }
 
-extern "stdcall" fn fm_is_running(this: u32, _bc: u32, _left: u32, _newly: u32) -> u32 {
-    rot_is_running(0, this)
+/// IsRunning: registered; or an item its running container says runs.
+extern "stdcall" fn fm_is_running(this: u32, bc: u32, left: u32, _newly: u32) -> u32 {
+    if left == 0 && is_running(this) {
+        return S_OK;
+    }
+    let m = unsafe { &*(this as *const FileMk) };
+    match &m.kind {
+        Kind::Composite(v) => {
+            let Some((&last, rest)) = v.split_last() else { return S_FALSE };
+            let to_left = join(rest);
+            let r = unsafe { call_method(last, 15, &[bc, to_left, 0]) };
+            release(to_left);
+            r
+        }
+        Kind::Item(d) if left != 0 => {
+            if unsafe { call_method(left, 15, &[bc, 0, 0]) } != S_OK {
+                return S_FALSE;
+            }
+            let mut c = 0u32;
+            if unsafe { BindMoniker(left, 0, &IID_IOLEITEMCONTAINER, &mut c) } != S_OK {
+                return S_FALSE;
+            }
+            let z: Vec<u16> = m.path[*d..].iter().copied().chain([0]).collect();
+            let r = unsafe { call_method(c, 8, &[z.as_ptr() as u32]) };
+            release(c);
+            if r == S_OK { S_OK } else { S_FALSE }
+        }
+        _ => S_FALSE,
+    }
 }
 
 /// GetTimeOfLastChange: the running object's, else the file's (of a
@@ -1004,7 +1082,7 @@ pub unsafe extern "stdcall" fn MkParseDisplayName(bc: u32, name: *const u16, eat
         let f = new_file(n[..e].to_vec());
         let mut z = n[..e].to_vec();
         z.push(0);
-        if find(f, |_| ()).is_none() && !crate::storage::file_exists(&z) {
+        if !is_running(f) && !crate::storage::file_exists(&z) {
             release(f);
             continue;
         }

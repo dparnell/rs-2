@@ -9,6 +9,7 @@
 #include <windows.h>
 #include <ole2.h>
 #include <shlwapi.h>
+#include <shlobj.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -244,12 +245,18 @@ static int read_ole(void)
     return bad;
 }
 
+static int paste_link(void);
+
 static int in_child(const char *what)
 {
     int r = 0;
     if (!strcmp(what, "ole")) {
         OleInitialize(0);
         return read_ole();
+    }
+    if (!strcmp(what, "link")) {
+        OleInitialize(0);
+        return paste_link();
     }
     if (!OpenClipboard(0))
         return 50;
@@ -673,6 +680,255 @@ static void links(void)
     DeleteFileW(path);
 }
 
+/* ---- Paste Link: a document registered as running, its item copied ---- */
+
+#define SM STDMETHODCALLTYPE
+static const WCHAR doc[] = L"C:\\CLIPROT.DOC";
+static UINT cf_link;
+static long src_refs = 1, conns, conns_max, advised;
+static const CLSID src_class = { 0x4c495053, 1, 2, { 3, 4, 5, 6, 7, 8, 9, 10 } };
+static IOleObject so;
+static IDataObject sd;
+static IOleItemContainer sc;
+static IExternalConnection sx;
+
+static HRESULT src_qi(REFIID iid, void **o)
+{
+    *o = IsEqualGUID(iid, &IID_IUnknown) || IsEqualGUID(iid, &IID_IOleObject) ? (void *)&so
+       : IsEqualGUID(iid, &IID_IDataObject) ? (void *)&sd
+       : IsEqualGUID(iid, &IID_IOleItemContainer) ? (void *)&sc
+       : IsEqualGUID(iid, &IID_IExternalConnection) ? (void *)&sx : 0;
+    if (*o)
+        src_refs++;
+    return *o ? S_OK : E_NOINTERFACE;
+}
+#define UNK(p, T) \
+    static HRESULT SM p##_qi(T *t, REFIID i, void **o) { return src_qi(i, o); } \
+    static ULONG SM p##_add(T *t) { return ++src_refs; } \
+    static ULONG SM p##_rel(T *t) { return --src_refs; }
+UNK(so, IOleObject)
+UNK(sd, IDataObject)
+UNK(sc, IOleItemContainer)
+UNK(sx, IExternalConnection)
+
+static DWORD SM sx_on(IExternalConnection *t, DWORD k, DWORD r) { if (++conns > conns_max) conns_max = conns; return conns; }
+static DWORD SM sx_off(IExternalConnection *t, DWORD k, DWORD r, BOOL last) { return --conns; }
+static IExternalConnectionVtbl sxv = { sx_qi, sx_add, sx_rel, sx_on, sx_off };
+
+static HRESULT SM so_site(IOleObject *t, IOleClientSite *s) { return S_OK; }
+static HRESULT SM so_getsite(IOleObject *t, IOleClientSite **s) { *s = 0; return S_OK; }
+static HRESULT SM so_names(IOleObject *t, LPCOLESTR a, LPCOLESTR b) { return S_OK; }
+static HRESULT SM so_close(IOleObject *t, DWORD s) { return S_OK; }
+static HRESULT SM so_setmk(IOleObject *t, DWORD w, IMoniker *m) { return S_OK; }
+static HRESULT SM so_getmk(IOleObject *t, DWORD a, DWORD w, IMoniker **m) { return CreateFileMoniker(doc, m); }
+static HRESULT SM so_init(IOleObject *t, IDataObject *d, BOOL c, DWORD r) { return E_NOTIMPL; }
+static HRESULT SM so_clip(IOleObject *t, DWORD r, IDataObject **d) { return E_NOTIMPL; }
+static HRESULT SM so_verb(IOleObject *t, LONG v, LPMSG m, IOleClientSite *s, LONG l, HWND h, LPCRECT r) { return S_OK; }
+static HRESULT SM so_verbs(IOleObject *t, IEnumOLEVERB **e) { return OLE_E_NOCONNECTION; }
+static HRESULT SM so_ok(IOleObject *t) { return S_OK; }
+static HRESULT SM so_class(IOleObject *t, CLSID *c) { *c = src_class; return S_OK; }
+static HRESULT SM so_type(IOleObject *t, DWORD f, LPOLESTR *s) { return E_NOTIMPL; }
+static HRESULT SM so_setext(IOleObject *t, DWORD a, SIZEL *s) { return S_OK; }
+static HRESULT SM so_ext(IOleObject *t, DWORD a, SIZEL *s) { s->cx = 1000; s->cy = 500; return S_OK; }
+static HRESULT SM so_adv(IOleObject *t, IAdviseSink *s, DWORD *c) { *c = 7; advised++; return S_OK; }
+static HRESULT SM so_unadv(IOleObject *t, DWORD c) { advised--; return S_OK; }
+static HRESULT SM so_enadv(IOleObject *t, IEnumSTATDATA **e) { return E_NOTIMPL; }
+static HRESULT SM so_misc(IOleObject *t, DWORD a, DWORD *m) { *m = 0; return S_OK; }
+static HRESULT SM so_pal(IOleObject *t, LOGPALETTE *p) { return E_NOTIMPL; }
+static IOleObjectVtbl sov = { so_qi, so_add, so_rel, so_site, so_getsite, so_names, so_close, so_setmk, so_getmk, so_init, so_clip, so_verb, so_verbs,
+    so_ok, so_ok, so_class, so_type, so_setext, so_ext, so_adv, so_unadv, so_enadv, so_misc, so_pal };
+
+/* A blue picture; and, only into the caller's stream, where it is. */
+static HRESULT SM sd_get(IDataObject *t, FORMATETC *f, STGMEDIUM *m)
+{
+    METAFILEPICT *p;
+    HDC dc;
+    HBRUSH b;
+    RECT r = { 0, 0, 100, 50 };
+    memset(m, 0, sizeof *m);
+    if (f->cfFormat != CF_METAFILEPICT || !(f->tymed & TYMED_MFPICT))
+        return DV_E_FORMATETC;
+    dc = CreateMetaFileA(0);
+    SetMapMode(dc, MM_ANISOTROPIC);
+    SetWindowExtEx(dc, 100, 50, 0);
+    b = CreateSolidBrush(RGB(0, 0, 255));
+    FillRect(dc, &r, b);
+    m->tymed = TYMED_MFPICT;
+    m->hGlobal = GlobalAlloc(GMEM_MOVEABLE, sizeof *p);
+    p = GlobalLock(m->hGlobal);
+    p->mm = MM_ANISOTROPIC;
+    p->xExt = 1000;
+    p->yExt = 500;
+    p->hMF = CloseMetaFile(dc);
+    GlobalUnlock(m->hGlobal);
+    DeleteObject(b);
+    return S_OK;
+}
+static HRESULT SM sd_here(IDataObject *t, FORMATETC *f, STGMEDIUM *m)
+{
+    IMoniker *d = 0, *i = 0, *c = 0;
+    HRESULT r;
+    if (f->cfFormat != cf_link || m->tymed != TYMED_ISTREAM)
+        return DV_E_FORMATETC;
+    CreateFileMoniker(doc, &d);
+    CreateItemMoniker(L"!", L"part", &i);
+    CreateGenericComposite(d, i, &c);
+    r = OleSaveToStream((IPersistStream *)c, m->pstm);
+    if (r == S_OK)
+        r = WriteClassStm(m->pstm, &src_class);
+    IMoniker_Release(c);
+    IMoniker_Release(i);
+    IMoniker_Release(d);
+    return r;
+}
+static HRESULT SM sd_query(IDataObject *t, FORMATETC *f)
+{
+    return (f->cfFormat == CF_METAFILEPICT && f->tymed & TYMED_MFPICT) || (f->cfFormat == cf_link && f->tymed & TYMED_ISTREAM) ? S_OK : DV_E_FORMATETC;
+}
+static HRESULT SM sd_canon(IDataObject *t, FORMATETC *f, FORMATETC *o) { return E_NOTIMPL; }
+static HRESULT SM sd_set(IDataObject *t, FORMATETC *f, STGMEDIUM *m, BOOL r) { return E_NOTIMPL; }
+static HRESULT SM sd_enum(IDataObject *t, DWORD d, IEnumFORMATETC **e)
+{
+    FORMATETC f[2] = { { cf_link, 0, DVASPECT_CONTENT, -1, TYMED_ISTREAM }, { CF_METAFILEPICT, 0, DVASPECT_CONTENT, -1, TYMED_MFPICT } };
+    return SHCreateStdEnumFmtEtc(2, f, e);
+}
+static HRESULT SM sd_adv(IDataObject *t, FORMATETC *f, DWORD a, IAdviseSink *s, DWORD *c)
+{
+    STGMEDIUM m;
+    if (a & ADVF_PRIMEFIRST && sd_get(t, f, &m) == S_OK) {
+        IAdviseSink_OnDataChange(s, f, &m);
+        ReleaseStgMedium(&m);
+    }
+    *c = 9;
+    return S_OK;
+}
+static HRESULT SM sd_unadv(IDataObject *t, DWORD c) { return S_OK; }
+static HRESULT SM sd_enadv(IDataObject *t, IEnumSTATDATA **e) { return E_NOTIMPL; }
+static IDataObjectVtbl sdv = { sd_qi, sd_add, sd_rel, sd_get, sd_here, sd_query, sd_canon, sd_set, sd_enum, sd_adv, sd_unadv, sd_enadv };
+
+static HRESULT SM sc_parse(IOleItemContainer *t, IBindCtx *b, LPOLESTR n, ULONG *e, IMoniker **m) { return E_NOTIMPL; }
+static HRESULT SM sc_enum(IOleItemContainer *t, DWORD f, IEnumUnknown **e) { return E_NOTIMPL; }
+static HRESULT SM sc_lock(IOleItemContainer *t, BOOL l) { return S_OK; }
+static HRESULT SM sc_get(IOleItemContainer *t, LPOLESTR n, DWORD speed, IBindCtx *bc, REFIID iid, void **o)
+{
+    *o = 0;
+    return lstrcmpW(n, L"part") ? MK_E_NOOBJECT : !bc ? E_INVALIDARG : src_qi(iid, o);
+}
+static HRESULT SM sc_stg(IOleItemContainer *t, LPOLESTR n, IBindCtx *bc, REFIID iid, void **o) { return MK_E_NOSTORAGE; }
+static HRESULT SM sc_running(IOleItemContainer *t, LPOLESTR n) { return lstrcmpW(n, L"part") ? MK_E_NOOBJECT : S_OK; }
+static IOleItemContainerVtbl scv = { sc_qi, sc_add, sc_rel, sc_parse, sc_enum, sc_lock, sc_get, sc_stg, sc_running };
+
+static IOleObject so = { &sov };
+static IDataObject sd = { &sdv };
+static IOleItemContainer sc = { &scv };
+static IExternalConnection sx = { &sxv };
+
+/* Paste Link what is on the clipboard: what went wrong. */
+static int paste_link(void)
+{
+    IDataObject *d = 0;
+    IOleLink *l = 0;
+    IOleObject *o;
+    IMoniker *mk = 0, *f, *i;
+    IPersistStorage *ps;
+    IRunningObjectTable *rot = 0;
+    IUnknown *u = 0;
+    IStorage *stg = new_storage();
+    LPOLESTR n = 0;
+    CLSID id = { 0 };
+    FILETIME t = { 0 };
+    SIZEL z = { 0 };
+    int bad = 0;
+    cf_link = RegisterClipboardFormatA("Link Source");
+    OleGetClipboard(&d);
+    if (OleQueryLinkFromData(d) != S_OK)
+        bad |= 1;
+    if (OleCreateLinkFromData(d, &IID_IOleLink, OLERENDER_DRAW, 0, 0, stg, (void **)&l) != S_OK || !l)
+        return bad | 2;
+    IDataObject_Release(d);
+    if (IOleLink_GetSourceDisplayName(l, &n) != S_OK || lstrcmpiW(n, L"C:\\CLIPROT.DOC!part"))
+        bad |= 4;
+    CoTaskMemFree(n);
+    if (IOleLink_GetBoundSource(l, &u) != S_OK)
+        bad |= 8;
+    else
+        IUnknown_Release(u);
+    IOleLink_QueryInterface(l, &IID_IOleObject, (void **)&o);
+    if (IOleObject_GetUserClassID(o, &id) != S_OK || !IsEqualGUID(&id, &src_class))
+        bad |= 16;
+    IOleObject_QueryInterface(o, &IID_IPersistStorage, (void **)&ps);
+    if (OleSave(ps, stg, TRUE) != S_OK)
+        bad |= 32;
+    IPersistStorage_SaveCompleted(ps, 0);
+    IPersistStorage_Release(ps);
+    IOleLink_UnbindSource(l);
+    if (IOleLink_BindIfRunning(l) != S_OK)
+        bad |= 64;
+    IOleObject_Release(o);
+    IOleLink_Release(l);
+    if (drawn(stg, &z) != RGB(0, 0, 255) || z.cx != 1000)
+        bad |= 128;
+    IStorage_Release(stg);
+    /* The table itself. */
+    GetRunningObjectTable(0, &rot);
+    CreateFileMoniker(doc, &mk);
+    if (IRunningObjectTable_IsRunning(rot, mk) != S_OK)
+        bad |= 256;
+    if (IRunningObjectTable_GetTimeOfLastChange(rot, mk, &t) != S_OK || t.dwHighDateTime != 0x1234567 || t.dwLowDateTime != 89)
+        bad |= 512;
+    if (IRunningObjectTable_GetObject(rot, mk, &u) != S_OK)
+        bad |= 1024;
+    else
+        IUnknown_Release(u);
+    CreateFileMoniker(L"C:\\CLIPROT.DOX", &f);
+    CreateItemMoniker(L"!", L"part", &i);
+    if (IRunningObjectTable_IsRunning(rot, f) == S_OK || IRunningObjectTable_GetObject(rot, f, &u) == S_OK)
+        bad |= 2048;
+    IMoniker_Release(f);
+    IMoniker_Release(i);
+    IMoniker_Release(mk);
+    return bad;
+}
+
+static void pasted(void)
+{
+    IRunningObjectTable *rot = 0;
+    IMoniker *mk = 0;
+    FILETIME t = { 89, 0x1234567 };
+    DWORD c = 0, n;
+    MSG m;
+    HRESULT r;
+    cf_link = RegisterClipboardFormatA("Link Source");
+    GetRunningObjectTable(0, &rot);
+    CreateFileMoniker(doc, &mk);
+    r = IRunningObjectTable_Register(rot, 0, (IUnknown *)&so, mk, &c);
+    checkv("ROT: Register", r == S_OK, r);
+    checkv("ROT: being registered is no connection", conns == 0, conns);
+    check("ROT: NoteChangeTime", IRunningObjectTable_NoteChangeTime(rot, c, &t) == S_OK);
+    check("ROT: nothing under another name", OleSetClipboard(&obj) == S_OK && OleQueryLinkFromData(&obj) == S_FALSE);
+    checkv("OleSetClipboard with a link source", (r = OleSetClipboard(&sd)) == S_OK, r);
+    n = paste_link();
+    checkv("Paste Link here", n == 0, n);
+    checkv("no connection from outside for that", conns_max == 0, conns_max);
+    n = child("link");
+    checkv("Paste Link in another process", n == 0, n);
+    while (PeekMessageA(&m, 0, 0, 0, PM_REMOVE))
+        DispatchMessageA(&m);
+    checkv("that was a connection", conns_max == 1, conns_max);
+    checkv("and it is gone", conns == 0, conns);
+    checkv("the links' sinks are gone", advised == 0, advised);
+    check("OleFlushClipboard with a link source", OleFlushClipboard() == S_OK);
+    n = child("link");
+    checkv("Paste Link of what was flushed", n == 0, n);
+    while (PeekMessageA(&m, 0, 0, 0, PM_REMOVE))
+        DispatchMessageA(&m);
+    check("ROT: Revoke", IRunningObjectTable_Revoke(rot, c) == S_OK);
+    checkv("ROT: nothing kept", src_refs == 1, src_refs);
+    check("ROT: not running now", IRunningObjectTable_IsRunning(rot, mk) == S_FALSE);
+    IMoniker_Release(mk);
+    OleSetClipboard(0);
+}
+
 /* OLE 1 objects to storages and back, shown by the default handler. */
 static void ole1(void)
 {
@@ -836,6 +1092,7 @@ int main(int argc, char **argv)
     ole1();
     monikers();
     links();
+    pasted();
     numbers();
     OleUninitialize();
     snprintf(b, sizeof b, "clip32 done: %d failure(s) in %d checks", failures, checks);

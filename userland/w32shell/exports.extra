@@ -14,6 +14,7 @@ ILCombine @25
 SHILCreateFromPath @28
 Shell_MergeMenus @67
 SHShellFolderView_Message @73
+SHCreateStdEnumFmtEtc @74
 ILGetSize @152
 ILGetNext @153
 ILAppendID @154

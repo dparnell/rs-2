@@ -4,8 +4,8 @@
 //! is a table here, a method a list of parameters, read the same way by
 //! the proxy (`call`) and the stub (`serve`).
 //!
-//! Interface pointers no table describes (monikers, in-place activation's
-//! windows) go as NULL; an [out] one makes the call fail. A FORMATETC
+//! Monikers (OLE's own) go by value, a bind context as a new one. Interface
+//! pointers no table describes (in-place activation's windows) go as NULL; an [out] one makes the call fail. A FORMATETC
 //! loses its target device.
 
 use alloc::{boxed::Box, vec::Vec};
@@ -33,6 +33,8 @@ pub enum P {
     OutGuid,
     If(Guid),
     OutIf(Guid),
+    /// An interface pointer of the IID parameter `.0` says.
+    OutAny(usize),
     Format,
     OutFormat,
     /// STGMEDIUMs: read; made by the method; filled in by it. (For SetData,
@@ -87,7 +89,7 @@ const CONTAINER: Guid = Guid::ole(0x11b);
 const BINDCTX: Guid = Guid::ole(0x0e);
 const ENUMUNKNOWN: Guid = Guid::ole(0x100);
 
-static TABLE: [Fixed; 17] = [
+static TABLE: [Fixed; 18] = [
     Fixed { iid: PERSIST, void: false, methods: &[&[OutGuid]] },
     Fixed {
         iid: PERSISTSTORAGE,
@@ -188,6 +190,19 @@ static TABLE: [Fixed; 17] = [
     },
     Fixed { iid: CLIENTSITE, void: false, methods: &[&[], &[D, D, OutIf(MONIKER)], &[OutIf(CONTAINER)], &[], &[D], &[]] },
     Fixed { iid: CONTAINER, void: false, methods: &[&[If(BINDCTX), Str, Out(1), OutIf(MONIKER)], &[D, OutIf(ENUMUNKNOWN)], &[D]] },
+    // IOleItemContainer.
+    Fixed {
+        iid: Guid::ole(0x11c),
+        void: false,
+        methods: &[
+            &[If(BINDCTX), Str, Out(1), OutIf(MONIKER)],
+            &[D, OutIf(ENUMUNKNOWN)],
+            &[D],
+            &[Str, D, If(BINDCTX), P::Guid, OutAny(3)],
+            &[Str, If(BINDCTX), P::Guid, OutAny(2)],
+            &[Str],
+        ],
+    },
     Fixed { iid: Guid::ole(0x126), void: false, methods: &[&[OutGuid], &[If(BINDCTX)], &[], &[D, D], &[D]] },
 ];
 
@@ -214,6 +229,17 @@ unsafe fn poke(p: u32, b: &[u8]) {
 /// An interface pointer, NULL if it cannot be sent: whether it was.
 unsafe fn put_if(w: &mut W, p: u32, iid: &Guid) -> bool {
     let at = w.0.len();
+    if p != 0 && *iid == MONIKER {
+        if let Some(b) = crate::moniker::to_bytes(p) {
+            w.u8(3);
+            w.bytes(&b);
+            return true;
+        }
+    }
+    if p != 0 && *iid == BINDCTX {
+        w.u8(4);
+        return true;
+    }
     if p != 0 && crate::proxy::describe(iid).is_some() && unsafe { wire::put_iface(w, p, iid) }.is_ok() {
         return true;
     }
@@ -387,7 +413,7 @@ unsafe fn call_(f: &Fixed, m: &[P], a: &dyn Fn(usize) -> u32, hi: &dyn Fn(usize)
                 Palette => w.bytes(raw(v, if v == 0 { 0 } else { 4 + 4 * (rd(v, 0) >> 16) as usize })),
                 InArr(n, size) => w.bytes(raw(v, a(n) as usize * size)),
                 // What comes back starts empty.
-                OutIf(_) | OutStr => {
+                OutIf(_) | OutAny(_) | OutStr => {
                     if v == 0 {
                         return Err(E_INVALIDARG);
                     }
@@ -426,7 +452,7 @@ unsafe fn call_(f: &Fixed, m: &[P], a: &dyn Fn(usize) -> u32, hi: &dyn Fn(usize)
                     let s = r.wstr()?;
                     (v as *mut u32).write_unaligned(s.map_or(0, |s| task_wstr(&s)));
                 }
-                OutIf(_) => {
+                OutIf(_) | OutAny(_) => {
                     let p = wire::get_iface(&mut r)?;
                     (v as *mut u32).write_unaligned(p);
                 }
@@ -520,7 +546,7 @@ pub unsafe fn serve(f: &Fixed, obj: u32, slot: u32, r: &mut Rd, w: &mut W) -> Re
             }
             Out(n) => mem = Some(alloc::vec![0; 4 * n]),
             OutGuid => mem = Some(alloc::vec![0; 16]),
-            OutStr | OutIf(_) => mem = Some(alloc::vec![0; 4]),
+            OutStr | OutIf(_) | OutAny(_) => mem = Some(alloc::vec![0; 4]),
             OutFormat => mem = Some(alloc::vec![0; 20]),
             OutMedium => mem = Some(alloc::vec![0; 12]),
             OutStat => mem = Some(alloc::vec![0; STAT]),
@@ -587,7 +613,12 @@ pub unsafe fn serve(f: &Fixed, obj: u32, slot: u32, r: &mut Rd, w: &mut W) -> Re
                     out.wstr(if s == 0 { None } else { Some(crate::wstr(s as *const u16)) });
                     CoTaskMemFree(s as *mut u8);
                 }
-                OutIf(g) if ok => {
+                OutIf(_) | OutAny(_) if ok => {
+                    let g = match *p {
+                        OutIf(g) => g,
+                        OutAny(n) if vals[n][0] != 0 => (vals[n][0] as *const Guid).read_unaligned(),
+                        _ => crate::com::IID_IUNKNOWN,
+                    };
                     let i = rd(v, 0);
                     if !put_if(&mut out, i, &g) {
                         hr = E_FAIL;

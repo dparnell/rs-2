@@ -153,6 +153,21 @@ pub unsafe fn get_iface(r: &mut Rd) -> Res<u32> {
             let data = r.bytes()?;
             unsafe { custom_unmarshal(&clsid, data, &iid) }
         }
+        // A moniker by value, and a bind context (a new one): oleproxy.rs.
+        3 => {
+            let mut b = r.bytes()?;
+            let mk = crate::moniker::read(&mut |n| {
+                let (a, z) = (b.get(..n)?, b.get(n..)?);
+                b = z;
+                Some(a.to_vec())
+            });
+            mk.ok_or(crate::E_FAIL)
+        }
+        4 => {
+            let mut bc = 0u32;
+            unsafe { crate::moniker::CreateBindCtx(0, &mut bc) };
+            Ok(bc)
+        }
         _ => {
             let o = crate::rpc::ObjRef::read(r)?;
             unsafe { crate::rpc::import(&o) }
