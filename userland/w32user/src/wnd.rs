@@ -2001,7 +2001,14 @@ pub fn show_window_(h: u16, cmd: u32, notify: bool, quiet: u32) -> bool {
     let changes = notify && (cmd == 0 && was || cmd != 0 && !was || resize);
     if changes {
         let r = window_rect(h);
-        let _ = pos_changing(h, 0, r[0], r[1], r[2] - r[0], r[3] - r[1], wfl | 3);
+        let said = pos_changing(h, 0, r[0], r[1], r[2] - r[0], r[3] - r[1], wfl | 3);
+        // It may take the showing out (a tooltip without a tip).
+        if cmd != 0 && !was && said.is_some_and(|s| s.4 & 0x40 == 0) {
+            if let Some(w) = wnd(h) {
+                w.style &= !WS_VISIBLE;
+            }
+            return was;
+        }
     }
     // A modal dialog hidden before its owner is enabled again (FrontPage):
     // PM passes the activation to enabled windows only, so to another

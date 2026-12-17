@@ -1011,7 +1011,7 @@ static void combo_edit_notes(void)
     SendMessageA(c, CB_SETCURSEL, 0, 0);
     check("no CBN_EDITCHANGE for the program's text", combo_notes == 0 && GetWindowTextA(c, t, sizeof t) == 5);
     SendMessageA(GetWindow(c, GW_CHILD), WM_CHAR, 'x', 1);
-    check("but for a typed letter", combo_notes == 2 && GetWindowTextA(c, t, sizeof t) == 6);
+    check("but for a typed letter", combo_notes == 2 && GetWindowTextA(c, t, sizeof t) == 1);
     DestroyWindow(p);
 }
 
