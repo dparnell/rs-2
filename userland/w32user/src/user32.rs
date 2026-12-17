@@ -67,13 +67,13 @@ pub fn register_builtin() {
     wnd::add_native(crate::comdlg::proc_addr(), crate::comdlg::dlg_proc);
     // DDEML's windows (ddeml.rs).
     wnd::add_native(thunk(__w32t_Rs2DdemlProc), crate::ddeml::wnd_proc);
-    wnd::register_system(crate::ddeml::CLASS, 0x8090, 0, thunk(__w32t_Rs2DdemlProc), 0, 32512, 0);
+    wnd::register_system(crate::ddeml::CLASS, 0x8090, 0, thunk(__w32t_Rs2DdemlProc), 0, crate::icon::cursor_handle(32512), 0);
     wnd::add_native(thunk(__w32t_Rs2ProgmanProc), crate::progman::wnd_proc);
-    wnd::register_system(crate::progman::CLASS, 0x8091, 0, thunk(__w32t_Rs2ProgmanProc), 0, 32512, 0);
+    wnd::register_system(crate::progman::CLASS, 0x8091, 0, thunk(__w32t_Rs2ProgmanProc), 0, crate::icon::cursor_handle(32512), 0);
     wnd::add_native(thunk(__w32t_Rs2DefFrameNative), def_frame_native);
     for (name, atom, entry, f, style, extra, brush) in classes {
         wnd::add_native(thunk(entry), f);
-        let cursor = if name == b"EDIT" { 32513 } else { 32512 };
+        let cursor = crate::icon::cursor_handle(if name == b"EDIT" { 32513 } else { 32512 });
         wnd::register_system(name, atom, style, thunk(entry), extra, cursor, brush);
     }
 }
@@ -2991,10 +2991,11 @@ pub extern "stdcall" fn LoadStringW(hi: u32, id: u32, b: u32, m: i32) -> i32 {
 }
 
 /// LoadIcon / LoadCursor: the program's resources, or the built-in
-/// ones (IDI_*, IDC_*: their IDs are their handles).
+/// ones (IDI_*: their IDs are their handles; IDC_*: icon.rs).
 fn load_icon(hi: u32, n: u32, cursor: bool, wide: bool) -> u32 {
     if n >> 16 == 0 && (hi == 0 || (32512..=32651).contains(&n)) {
-        return n & 0xffff;
+        let n = n & 0xffff;
+        return if cursor && (32512..=32651).contains(&n) { crate::icon::cursor_handle(n) } else { n };
     }
     let Some(name) = (unsafe { Name::of(n, wide) }) else { return 0 };
     match crate::icon::load(hi, &name, cursor, 32) {

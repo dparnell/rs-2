@@ -94,6 +94,14 @@ static void t_file(void)
     check(h == INVALID_HANDLE_VALUE && GetLastError() == ERROR_FILE_EXISTS, "CREATE_NEW of an existing file");
     h = CreateFileA("NOSUCH.TMP", GENERIC_READ, 0, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
     check(h == INVALID_HANDLE_VALUE && GetLastError() == ERROR_FILE_NOT_FOUND, "OPEN_EXISTING of a missing file");
+    // Names FAT would refuse as too long are only missing.
+    h = CreateFileA("C:\\no such directory\\settings.dat", GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    check(h == INVALID_HANDLE_VALUE && GetLastError() == ERROR_PATH_NOT_FOUND, "CREATE_ALWAYS in a missing directory with a long name");
+    h = CreateFileA("C:\\no such file here.dat", GENERIC_READ, 0, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    check(h == INVALID_HANDLE_VALUE && GetLastError() == ERROR_FILE_NOT_FOUND, "OPEN_EXISTING of a missing file with a long name");
+    check(GetFileAttributesA("C:\\no such file here.dat") == INVALID_FILE_ATTRIBUTES && GetLastError() == ERROR_FILE_NOT_FOUND, "GetFileAttributesA of a missing file with a long name");
+    check(!DeleteFileA("C:\\no such directory\\x.dat") && GetLastError() == ERROR_PATH_NOT_FOUND, "DeleteFileA in a missing directory with a long name");
+    check(!CreateDirectoryA("C:\\no such directory\\x", NULL) && GetLastError() == ERROR_PATH_NOT_FOUND, "CreateDirectoryA in a missing directory with a long name");
     attr = GetFileAttributesA("W32T.TMP");
     check(attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY), "GetFileAttributesA");
     check(MoveFileA("W32T.TMP", "W32T2.TMP"), "MoveFileA");

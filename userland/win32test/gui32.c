@@ -1016,8 +1016,77 @@ static void combo_edit_notes(void)
 }
 
 /* Buttons with a picture, push-like check boxes. */
+/* The built-in cursors are not the built-in icons, though IDC_IBEAM and
+   IDI_HAND, IDC_CROSS and IDI_EXCLAMATION... have the same numbers. */
+static void system_cursors(void)
+{
+    static const struct { int id, x, y; } c[] = {{32512, 0, 0}, {32513, -1, -1}, {32514, -1, -1}, {32515, 10, 10}, {32516, 4, 0}, {32649, 5, 0}, {32651, 0, 0}, {32648, -1, -1}};
+    HDC dc = GetDC(main_wnd);
+    ICONINFO ii;
+    HCURSOR was;
+    int i;
+    for (i = 0; i < 8; i++) {
+        HCURSOR h = LoadCursorA(NULL, MAKEINTRESOURCEA(c[i].id));
+        BOOL ok = h && GetIconInfo(h, &ii);
+        check("GetIconInfo of a built-in cursor", ok && !ii.fIcon && (c[i].x < 0 || ((int)ii.xHotspot == c[i].x && (int)ii.yHotspot == c[i].y)));
+        if (ok) {
+            DeleteObject(ii.hbmMask);
+            DeleteObject(ii.hbmColor);
+        }
+    }
+    check("a cursor is not the icon of its number", (HANDLE)LoadCursorA(NULL, MAKEINTRESOURCEA(32515)) != (HANDLE)LoadIconA(NULL, MAKEINTRESOURCEA(32515)));
+    check("GetIconInfo of a built-in icon", GetIconInfo(LoadIconA(NULL, MAKEINTRESOURCEA(32515)), &ii) && ii.fIcon);
+    was = SetCursor(LoadCursorA(NULL, MAKEINTRESOURCEA(32515)));
+    check("SetCursor gives the cursor back", SetCursor(was) == LoadCursorA(NULL, MAKEINTRESOURCEA(32515)));
+    /* The cross inverts: a white line on black, nothing beside it. */
+    {
+        RECT r = {0, 0, 32, 32};
+        HDC mem = CreateCompatibleDC(dc);
+        HBITMAP bm = CreateCompatibleBitmap(dc, 32, 32);
+        HGDIOBJ old = SelectObject(mem, bm);
+        FillRect(mem, &r, GetStockObject(BLACK_BRUSH));
+        DrawIconEx(mem, 0, 0, LoadCursorA(NULL, MAKEINTRESOURCEA(32515)), 32, 32, 0, NULL, DI_NORMAL);
+        check("DrawIconEx draws the cross", GetPixel(mem, 10, 3) == RGB(255, 255, 255) && GetPixel(mem, 3, 10) == RGB(255, 255, 255) && GetPixel(mem, 3, 3) == 0);
+        SelectObject(mem, old);
+        DeleteObject(bm);
+        DeleteDC(mem);
+    }
+    ReleaseDC(main_wnd, dc);
+}
+
 /* A LOGFONT's width is the average character width: the face's own gives
    the face as it is, twice it characters twice as wide and as high. */
+/* The raster fonts' cells are Windows' own (VCL scales its forms by
+   them), and their opaque background is the cell. */
+static void raster_cells(void)
+{
+    static const struct { const char *face; int size, h, asc, lead, ave; } w[] = {
+        {"MS Sans Serif", -11, 13, 11, 2, 5}, {"MS Sans Serif", 13, 13, 11, 2, 5}, {"MS Sans Serif", -13, 16, 13, 3, 7},
+        {"MS Sans Serif", -16, 20, 16, 4, 8}, {"MS Sans Serif", -32, 37, 29, 5, 16}, {"MS Serif", -11, 13, 11, 2, 5}, {"MS Serif", -19, 21, 16, 3, 9},
+    };
+    HDC dc = GetDC(main_wnd), mem = CreateCompatibleDC(dc);
+    HBITMAP bm = CreateCompatibleBitmap(dc, 100, 40), obm = SelectObject(mem, bm);
+    RECT all = {0, 0, 100, 40};
+    int i;
+    for (i = 0; i < 7; i++) {
+        HFONT f = CreateFontA(w[i].size, 0, 0, 0, 400, 0, 0, 0, 0, 0, 0, 0, 0, w[i].face), old = SelectObject(mem, f);
+        TEXTMETRICA t;
+        SIZE s;
+        GetTextMetricsA(mem, &t);
+        GetTextExtentPoint32A(mem, "0", 1, &s);
+        checkv(w[i].face, t.tmHeight == w[i].h && t.tmAscent == w[i].asc && t.tmInternalLeading == w[i].lead && t.tmAveCharWidth == w[i].ave && s.cy == w[i].h, t.tmHeight);
+        FillRect(mem, &all, GetStockObject(WHITE_BRUSH));
+        SetBkColor(mem, RGB(255, 0, 0));
+        TextOutA(mem, 2, 0, "iii", 3);
+        checkv("a raster font's background is its cell", GetPixel(mem, 2, w[i].h - 1) == RGB(255, 0, 0) && GetPixel(mem, 2, w[i].h) == RGB(255, 255, 255), i);
+        DeleteObject(SelectObject(mem, old));
+    }
+    SelectObject(mem, obm);
+    DeleteObject(bm);
+    DeleteDC(mem);
+    ReleaseDC(main_wnd, dc);
+}
+
 static void font_widths(void)
 {
     static const char *faces[] = {"Arial", "Times New Roman", "Courier New"};
@@ -1131,6 +1200,8 @@ static void user_checks(void)
     tick_checks();
     button_styles();
     font_widths();
+    raster_cells();
+    system_cursors();
     combo_edit_notes();
     check("WM_CREATE", got_create == 1);
     check("CREATESTRUCT lpCreateParams", create_param == 0x5150);

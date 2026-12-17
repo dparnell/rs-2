@@ -3,9 +3,11 @@
 //! ExtractIcon) or made with CreateIcon. An icon is a monochrome AND mask
 //! and a colour XOR image (GDI bitmaps, bitmap.rs), drawn by DrawIcon as
 //! Windows draws them (the mask with SRCAND, the image with SRCINVERT).
-//! The system icons and cursors (IDI_*, IDC_*) keep their IDs as handles
-//! and are rs2's own art: the cursors PM's system pointers, the icons
-//! made from PM's message box and program icons (`system`).
+//! The system icons (IDI_*) keep their IDs as handles; the system cursors
+//! (IDC_*), whose IDs are partly the same numbers, have theirs less
+//! `CURSORS`. They are rs2's own art: the cursors PM's system pointers and
+//! those PM lacks (`ART`), the icons made from PM's message box and
+//! program icons (`system`).
 
 use alloc::vec::Vec;
 
@@ -316,9 +318,30 @@ pub fn draw_ex(hdc: u16, x: i32, y: i32, h: u32, cx: i32, cy: i32, fl: u32) -> b
     true
 }
 
-/// The PM system pointer of a built-in cursor (IDC_*).
+/// What a built-in cursor's handle is less than its ID (IDC_*).
+pub const CURSORS: u32 = 0x200;
+
+/// The handle of a built-in cursor.
+pub const fn cursor_handle(id: u32) -> u32 {
+    id - CURSORS
+}
+
+/// The ID of a built-in cursor's handle (or of a bare ID, which programs
+/// may put in a class).
+fn cursor_id(h: u32) -> u32 {
+    if (32512 - CURSORS..=32651 - CURSORS).contains(&h) { h + CURSORS } else { h }
+}
+
+/// The cursor SetCursor shows for `c`: a built-in one PM has no pointer
+/// for is an image of ours.
+pub fn drawn_cursor(c: u32) -> u32 {
+    let id = cursor_id(c);
+    if ART.iter().any(|a| a.0 == id) { system(cursor_handle(id)).map_or(c, |s| s as u32) } else { c }
+}
+
+/// The PM system pointer of a built-in cursor.
 pub fn system_pointer(c: u32) -> u32 {
-    match c {
+    match cursor_id(c) {
         32513 => 2,         // IDC_IBEAM: SPTR_TEXT
         32514 | 32650 => 3, // IDC_WAIT, IDC_APPSTARTING
         32640 | 32646 => 5, // IDC_SIZE, IDC_SIZEALL: SPTR_MOVE
@@ -326,22 +349,38 @@ pub fn system_pointer(c: u32) -> u32 {
         32643 => 7,         // IDC_SIZENESW
         32644 => 8,         // IDC_SIZEWE
         32645 => 9,         // IDC_SIZENS
-        32648 => 10,        // IDC_NO: SPTR_ILLEGAL
+        32648 => 18,        // IDC_NO: SPTR_ILLEGAL
         _ => 1,             // IDC_ARROW and the rest
     }
 }
 
 /// The built-in icons (IDI_APPLICATION .. IDI_SHIELD) as icons: PM's
 /// own message box and program icons (crates/pmwin sysptr), made when
-/// first drawn. Their IDs stay their handles; IDC_* share the numbers, so
-/// only the icon calls (DrawIcon, DrawIconEx, GetIconInfo) look here.
-static SYSTEM: Global<[u16; 7]> = Global::new([0; 7]);
+/// first drawn, and the built-in cursors by their handles.
+static SYSTEM: Global<Vec<(u32, u16)>> = Global::new(Vec::new());
 
 pub fn system(h: u32) -> Option<u16> {
     use pmwin::sysptr::*;
-    let k = h.checked_sub(32512).filter(|k| *k < 7)? as usize;
-    if SYSTEM.get()[k] != 0 {
-        return Some(SYSTEM.get()[k]);
+    if let Some(x) = SYSTEM.get().iter().find(|x| x.0 == h) {
+        return Some(x.1);
+    }
+    let id = cursor_id(h);
+    if id != h {
+        let (img, hot) = match ART.iter().find(|a| a.0 == id) {
+            Some(&(_, hot, rows)) => (art(rows), hot),
+            None => {
+                let p = pmwin::sysptr::system(system_pointer(h))?;
+                (p.image.clone(), (p.hot.x, p.image.h - 1 - p.hot.y))
+            }
+        };
+        let ic = from_pointer(&img, hot, true);
+        if ic != 0 {
+            SYSTEM.get().push((h, ic));
+        }
+        return (ic != 0).then_some(ic);
+    }
+    if !(32512..32519).contains(&h) {
+        return None;
     }
     let sp = match h {
         32513 => SPTR_ICONERROR,       // IDI_HAND
@@ -351,6 +390,55 @@ pub fn system(h: u32) -> Option<u16> {
         _ => SPTR_APPICON,             // IDI_APPLICATION, IDI_WINLOGO, IDI_SHIELD
     };
     let img = pmwin::sysptr::system(sp)?.image;
+    let ic = from_pointer(&img, (img.w / 2, img.h / 2), false);
+    if ic != 0 {
+        SYSTEM.get().push((h, ic));
+    }
+    (ic != 0).then_some(ic)
+}
+
+/// The cursors PM has no pointer for: ID, hot spot and rows ('#' black,
+/// '.' white, 'x' the screen inverted).
+#[rustfmt::skip]
+static ART: [(u32, (i32, i32), &[&str]); 4] = [
+    (32515, (10, 10), &[ // IDC_CROSS
+        "          x", "          x", "          x", "          x", "          x", "          x", "          x", "          x", "          x", "          x",
+        "xxxxxxxxxxxxxxxxxxxxx",
+        "          x", "          x", "          x", "          x", "          x", "          x", "          x", "          x", "          x", "          x",
+    ]),
+    (32516, (4, 0), &[ // IDC_UPARROW
+        "    #", "   #.#", "  #...#", " #.....#", "#.......#", "####.####",
+        "   #.#", "   #.#", "   #.#", "   #.#", "   #.#", "   #.#", "   #.#", "   #.#", "   #.#", "   #.#", "   #.#", "   #.#", "   ###",
+    ]),
+    (32649, (5, 0), &[ // IDC_HAND
+        "     ##", "    #..#", "    #..#", "    #..#", "    #..#", "    #..###", "    #..#..###", "    #..#..#..##", "    #..#..#..#.#",
+        "### #..#..#..#..#", "#..##........#..#", "#...#...........#", " #..#...........#", "  #.#...........#", "  #.............#",
+        "   #............#", "   #...........#", "    #..........#", "    #..........#", "     #........#", "     #........#", "     ##########",
+    ]),
+    (32651, (0, 0), &[ // IDC_HELP
+        "#", "##           ####", "#.#         #....#", "#..#       #..##..#", "#...#      #..##..#", "#....#      ## #..#", "#.....#       #..#",
+        "#......#     #..#", "#.......#    #..#", "#........#    ##", "#.....#####   ##", "#..#..#      #..#", "#.# #..#     #..#", "##  #..#      ##",
+        "#    #..#", "     #..#", "      ##",
+    ]),
+];
+
+fn art(rows: &[&str]) -> gpi::icon::Image {
+    let mut img = gpi::icon::Image::new(32, 32);
+    for (y, r) in rows.iter().enumerate() {
+        for (x, c) in r.bytes().enumerate() {
+            img.px[y * 32 + x] = match c {
+                b'#' => gpi::icon::OPAQUE,
+                b'.' => gpi::icon::OPAQUE | 0xff_ffff,
+                b'x' => gpi::icon::INVERT,
+                _ => gpi::icon::TRANSPARENT,
+            };
+        }
+    }
+    img
+}
+
+/// A PM pointer's image as an icon or cursor.
+fn from_pointer(img: &gpi::icon::Image, hot: (i32, i32), cursor: bool) -> u16 {
     let (w, ih) = (img.w, img.h);
     // An icon image: a 32 bpp DIB (bottom-up), then its AND mask.
     let and_stride = (w as usize).div_ceil(32) * 4;
@@ -377,11 +465,7 @@ pub fn system(h: u32) -> Option<u16> {
         }
     }
     d.extend_from_slice(&mask);
-    let ic = from_image(&d, (w / 2, ih / 2), false);
-    if ic != 0 {
-        SYSTEM.get()[k] = ic;
-    }
-    (ic != 0).then_some(ic)
+    from_image(&d, hot, cursor)
 }
 
 /// The built-in icons that could not be made: a plain frame.
