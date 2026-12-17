@@ -161,12 +161,16 @@ unsafe extern "C" {
 
 static VTBL: Global<u32> = Global::new(0);
 
+/// A vtable of the slots' thunks (inproc.rs has one of its own).
+pub fn slots() -> Vec<u32> {
+    let base = rs2_proxy_slots as unsafe extern "C" fn() as usize as u32;
+    (0..NSLOTS as u32).map(|k| base + 16 * k).collect()
+}
+
 fn vtbl() -> *const u32 {
     VTBL.with(|v| {
         if *v == 0 {
-            let base = rs2_proxy_slots as unsafe extern "C" fn() as usize as u32;
-            let t: Vec<u32> = (0..NSLOTS as u32).map(|k| base + 16 * k).collect();
-            *v = Box::leak(t.into_boxed_slice()).as_ptr() as u32;
+            *v = Box::leak(slots().into_boxed_slice()).as_ptr() as u32;
         }
         *v as *const u32
     })
@@ -311,7 +315,11 @@ unsafe fn pm_query(p: &Proxy, iid: *const Guid, out: *mut u32) -> u32 {
         unsafe { *out = proxy_for(m, &g, describe(&g).unwrap_or(Shape::Unknown)) };
         return S_OK;
     }
-    // Interfaces of the marshaling machinery: none.
+    if g == crate::inproc::IID_IMARSHAL {
+        unsafe { *out = crate::inproc::std_marshal(p as *const Proxy as u32) };
+        return S_OK;
+    }
+    // The marshaling machinery's other interfaces: none.
     if g.d2 == 0 && g.d3 == 0 && g.d4 == [0xc0, 0, 0, 0, 0, 0, 0, 0x46] && g.d1 < 0x40 && g.d1 != 1 && describe(&g).is_none() {
         return E_NOINTERFACE;
     }
@@ -360,6 +368,10 @@ fn send_call(p: &Proxy, slot: u32, body: &[u8]) -> Res<Vec<u8>> {
 
 /// A proxy's method: (result, bytes of arguments to pop).
 extern "C" fn proxy_call(slot: u32, args: *const u32) -> u64 {
+    if unsafe { crate::inproc::is_proxy(*args) } {
+        let (r, n) = unsafe { crate::inproc::call(slot, args) };
+        return (r as u64) | (((n as u64 + 1) * 4) << 32);
+    }
     let this = unsafe { *args } as *mut Proxy;
     let a = |i: usize| unsafe { *args.add(i + 1) };
     let p = unsafe { &*this };

@@ -339,7 +339,7 @@ pub fn class(g: &Guid) -> Option<u32> {
     } else if *g == CLSID_ZONEMANAGER {
         Some(&ZM_CLASS as *const _ as u32)
     } else {
-        None
+        crate::inproc::class(g)
     }
 }
 

@@ -24,6 +24,8 @@
 //!   servers (CoRegisterClassObject, CoCreateInstance with
 //!   CLSCTX_LOCAL_SERVER), proxies and stubs for IUnknown, IDispatch,
 //!   IClassFactory and type library interfaces, the running object table.
+//! - inproc.rs: proxies between the apartments of one process, the global
+//!   interface table, MIDL's proxy DLLs.
 //!
 //! The rest of OLE32 and OLEAUT32 (monikers, OLE's drag and drop...) are
 //! W32STUB's polite stubs: the kernel binds an import W32OLE lacks to
@@ -51,6 +53,7 @@ mod package;
 mod errinfo;
 mod font;
 mod handler;
+mod inproc;
 mod invoke;
 mod link;
 mod moniker;
@@ -67,6 +70,7 @@ mod safearray;
 mod sltg;
 mod storage;
 mod stub;
+mod sxs;
 mod thunks;
 mod typecomp;
 mod typeinfo;
@@ -173,7 +177,7 @@ pub const E_UNEXPECTED: u32 = 0x8000_ffff;
 
 /// A line in the kernel's log (OutputDebugString), for tracing.
 pub fn trace(args: core::fmt::Arguments) {
-    let mut s = alloc::format!("w32ole: {args}");
+    let mut s = alloc::format!("w32ole t{}: {args}", unsafe { GetCurrentThreadId() });
     s.push('\0');
     unsafe { OutputDebugStringA(s.as_ptr()) };
 }

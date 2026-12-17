@@ -196,10 +196,19 @@ pub fn class_key(g: &Guid, tail: &str) -> alloc::vec::Vec<u16> {
     p
 }
 
+/// Whether a class's ThreadingModel is Free: its objects live in the
+/// multi-threaded apartment, whoever makes them.
+fn free_threaded(g: &Guid) -> bool {
+    crate::sxs::model(g)
+        .or_else(|| crate::typelib::reg_get(&class_key(g, "\\InprocServer32"), "ThreadingModel").map(|s| alloc::string::String::from_utf16_lossy(&s)))
+        .is_some_and(|m| m.trim_end_matches('\0').eq_ignore_ascii_case("free"))
+}
+
 /// CoGetClassObject: a class object registered in this process
 /// (CoRegisterClassObject); an in-process server's, from the DLL that
 /// HKCR\CLSID\{clsid}\InprocServer32 names (LoadLibrary, then its
-/// DllGetClassObject; the DLL stays loaded); a local server's, another
+/// DllGetClassObject; the DLL stays loaded), made in the multi-threaded
+/// apartment if its threading model is Free; a local server's, another
 /// process's (rpc.rs: registered there, or its program started).
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn CoGetClassObject(clsid: *const Guid, ctx: u32, _info: u32, iid: *const Guid, out: *mut u32) -> u32 {
@@ -219,7 +228,7 @@ pub unsafe extern "stdcall" fn CoGetClassObject(clsid: *const Guid, ctx: u32, _i
         if let Some(cf) = crate::urlsec::class(g) {
             return unsafe { crate::call_method(cf, 0, &[iid as u32, out as u32]) };
         }
-        if let Some(path) = class_value(&class_key(g, "\\InprocServer32")) {
+        if let Some(path) = crate::sxs::class(g).or_else(|| class_value(&class_key(g, "\\InprocServer32"))) {
             let h = unsafe { LoadLibraryW(path.as_ptr()) };
             if h == 0 {
                 r = CO_E_DLLNOTFOUND;
@@ -228,8 +237,12 @@ pub unsafe extern "stdcall" fn CoGetClassObject(clsid: *const Guid, ctx: u32, _i
                 if f == 0 {
                     r = CO_E_ERRORINDLL;
                 } else {
-                    let f: unsafe extern "stdcall" fn(*const Guid, *const Guid, *mut u32) -> u32 = unsafe { core::mem::transmute(f) };
-                    r = unsafe { f(clsid, iid, out) };
+                    r = if free_threaded(g) && crate::context::sta().is_some() {
+                        unsafe { crate::inproc::class_in_mta(f, clsid, iid, out) }
+                    } else {
+                        let f: unsafe extern "stdcall" fn(*const Guid, *const Guid, *mut u32) -> u32 = unsafe { core::mem::transmute(f) };
+                        unsafe { f(clsid, iid, out) }
+                    };
                     if r == S_OK {
                         return r;
                     }
@@ -782,6 +795,13 @@ pub unsafe extern "stdcall" fn CoUnmarshalHresult(stm: u32, out: *mut u32) -> u3
 // ---- Security between apartments: there is none ----
 
 static PROXY_CLASSES: crate::Global<alloc::vec::Vec<([u32; 4], [u32; 4])>> = crate::Global::new(alloc::vec::Vec::new());
+
+/// An interface's proxy class as this process registered it.
+pub fn own_proxy_class(iid: &Guid) -> Option<Guid> {
+    let i = unsafe { (iid as *const Guid as *const [u32; 4]).read_unaligned() };
+    let c = PROXY_CLASSES.with(|v| v.iter().find(|e| e.0 == i).map(|e| e.1))?;
+    Some(unsafe { (&raw const c as *const Guid).read_unaligned() })
+}
 
 /// CoRegisterPSClsid: this process's proxy class of an interface.
 #[unsafe(no_mangle)]

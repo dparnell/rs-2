@@ -481,26 +481,26 @@ fn call(b: &Global<Binding>, number: u32, spec: u32, body: &[u8]) -> Res<Vec<u8>
 }
 
 /// A procedure's description, at `p` in its format string.
-struct Proc {
+pub struct Proc {
     handle: u8,
     flags: u8,
     number: u32,
-    stack: u32,
+    pub stack: u32,
     /// The explicit binding handle's description.
     binding: u32,
-    robust: bool,
+    pub robust: bool,
     params: u32,
-    count: u32,
+    pub count: u32,
 }
 
-const PF_IN: u32 = 8;
-const PF_OUT: u32 = 0x10;
-const PF_RETURN: u32 = 0x20;
+pub const PF_IN: u32 = 8;
+pub const PF_OUT: u32 = 0x10;
+pub const PF_RETURN: u32 = 0x20;
 const PF_BASE: u32 = 0x40;
 const PF_VALUE: u32 = 0x80;
 const PF_SIMPLE_REF: u32 = 0x100;
 
-unsafe fn proc_at(p: u32) -> Proc {
+pub unsafe fn proc_at(p: u32) -> Proc {
     unsafe {
         let (handle, flags) = (u8at(p), u8at(p + 1));
         let mut q = p + if flags & 8 != 0 { 6 } else { 2 };
@@ -524,7 +524,7 @@ unsafe fn proc_at(p: u32) -> Proc {
 
 /// A parameter: (flags, type, place on the stack, whether what the stack
 /// has there is its address).
-unsafe fn param(p: &Proc, i: u32, types: u32, stack: u32) -> (u32, u32, u32, bool) {
+pub unsafe fn param(p: &Proc, i: u32, types: u32, stack: u32) -> (u32, u32, u32, bool) {
     unsafe {
         let d = p.params + 6 * i;
         let (flags, at) = (u16at(d), stack + u16at(d + 2));
@@ -681,7 +681,7 @@ unsafe fn client_call(stub: u32, p: &Proc, stack: u32) -> Res<u64> {
         let b = binding_of(stub, p, stack)?;
         let mut contexts = ClientContexts { b: b.as_ref().map(clone) };
         let mut w = W::default();
-        let mut c = Call { stub, stack, robust: p.robust, server: false, arena: Vec::new(), fresh: false, ctx: &mut contexts };
+        let mut c = Call { stub, stack, robust: p.robust, server: false, arena: Vec::new(), fresh: false, ctx: &mut contexts, visit: None };
         let place = |at: u32, by_ref: bool| match by_ref {
             true if u32at(at) == 0 => Err(RPC_X_NULL_REF_POINTER),
             true => Ok(u32at(at)),
@@ -835,7 +835,7 @@ unsafe fn server_call(spec: u32, epv: u32, number: u32, data: &[u8]) -> Res<Vec<
         let mut args = alloc::vec![0u32; p.stack as usize / 4 + 2];
         let stack = args.as_mut_ptr() as u32;
         let mut contexts = ServerContexts { assoc: serving().map_or(0, |s| s.2), stub, read: Vec::new() };
-        let mut c = Call { stub, stack, robust: p.robust, server: true, arena: Vec::new(), fresh: false, ctx: &mut contexts };
+        let mut c = Call { stub, stack, robust: p.robust, server: true, arena: Vec::new(), fresh: false, ctx: &mut contexts, visit: None };
         if p.handle == 0 && u8at(p.binding) == 0x32 {
             put32(stack + u16at(p.binding + 2), call_handle());
         }

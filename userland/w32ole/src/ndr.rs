@@ -72,6 +72,9 @@ pub struct Call<'a> {
     /// Pointers found in memory are garbage ([out] only parameters).
     pub fresh: bool,
     pub ctx: &'a mut dyn Contexts,
+    /// Nothing is sent: each variable with an interface pointer is only
+    /// told of (its address, the interface), for inproc.rs.
+    pub visit: Option<&'a mut dyn FnMut(u32, &Guid)>,
 }
 
 /// A simple type's size in memory (None: not a simple type).
@@ -83,6 +86,21 @@ pub fn simple(t: u8) -> Option<u32> {
         0x0b | 0x0c => 8,
         _ => return None,
     })
+}
+
+/// May an object of type `t` have interface pointers in it (or behind
+/// its pointers)? Strings and simple things do not.
+pub unsafe fn has_pointers(t: u32) -> bool {
+    unsafe {
+        match u8at(t) {
+            0x11..=0x14 if u8at(t + 1) & 8 != 0 => false,
+            0x11..=0x14 => has_pointers(rel(t + 2)),
+            // BSTRs and the like: VARIANTs are 16 bytes.
+            0xb4 => u16at(t + 4) == 16,
+            0x15 | 0x1d | 0x1e | 0x22..=0x29 | 0x30 | 0xb7 => false,
+            k => simple(k).is_none(),
+        }
+    }
 }
 
 /// An integer of the simple type `t`, sign extended if signed.
@@ -292,9 +310,9 @@ impl Call<'_> {
     }
 
     /// Each pointer of the pointer layout at `p` (if it is one), for the
-    /// object at `at` (`count` elements in its array): its place and
-    /// its type.
-    unsafe fn layout(p: u32, at: u32, count: u32, f: &mut dyn FnMut(u32, u32) -> Res<()>) -> Res<()> {
+    /// object at `at` (`count` elements in its array): its place, its
+    /// type, and the structure it is in (the array's element).
+    unsafe fn layout(p: u32, at: u32, count: u32, f: &mut dyn FnMut(u32, u32, u32) -> Res<()>) -> Res<()> {
         unsafe {
             if u8at(p) != 0x4b {
                 return Ok(());
@@ -303,16 +321,16 @@ impl Call<'_> {
             loop {
                 match u8at(q) {
                     0x46 => {
-                        f(at + u16at(q + 2), q + 6)?;
+                        f(at + u16at(q + 2), q + 6, at)?;
                         q += 10;
                     }
                     k @ (0x47 | 0x48) => {
                         let (n, h) = if k == 0x47 { (u16at(q + 2), q + 4) } else { (count, q + 2) };
-                        let (inc, np) = (u16at(h), u16at(h + 4));
+                        let (inc, array, np) = (u16at(h), at + u16at(h + 2), u16at(h + 4));
                         for i in 0..n {
                             for j in 0..np {
                                 let d = h + 6 + 8 * j;
-                                f(at + i * inc + u16at(d), d + 4)?;
+                                f(at + i * inc + u16at(d), d + 4, array + i * inc)?;
                             }
                         }
                         q = h + 6 + 8 * np;
@@ -363,9 +381,11 @@ impl Call<'_> {
                     }
                     let to = Self::pointee(t);
                     w.u8(1);
-                    let n = self.size(to, p, p)?;
+                    // (An array's count may be in the structure that has
+                    // the pointer.)
+                    let n = self.size(to, p, st)?;
                     w.u32(n);
-                    self.put(to, p, p, w)?;
+                    self.put(to, p, st, w)?;
                     // What the server's routine allocated goes now.
                     if self.server && u8at(t + 1) & 2 == 0 && !self.own(p) {
                         call_stdcall(u32at(self.stub + 8), &[p]);
@@ -374,7 +394,7 @@ impl Call<'_> {
                 0x15 | 0x16 => {
                     flat(w, at, u16at(t + 2));
                     if k == 0x16 {
-                        Self::layout(t + 4, at, 0, &mut |p, d| self.put(d, p, at, w))?;
+                        Self::layout(t + 4, at, 0, &mut |p, d, e| self.put(d, p, e, w))?;
                     }
                 }
                 0x17..=0x19 => {
@@ -382,7 +402,7 @@ impl Call<'_> {
                     flat(w, at, n);
                     let a = rel(t + 4);
                     if k == 0x18 {
-                        Self::layout(t + 6, at, 0, &mut |p, d| self.put(d, p, at, w))?;
+                        Self::layout(t + 6, at, 0, &mut |p, d, e| self.put(d, p, e, w))?;
                     }
                     self.put(a, at + n, at, w)?;
                 }
@@ -408,7 +428,7 @@ impl Call<'_> {
                     let from = at + first * es;
                     if simple(u8at(Self::element(tail))).is_some() || u8at(tail) == 0x4b || matches!(u8at(Self::element(tail)), 0x15 | 0x1d) {
                         flat(w, from, n * es);
-                        Self::layout(tail, from, n, &mut |p, d| self.put(d, p, at, w))?;
+                        Self::layout(tail, from, n, &mut |p, d, e| self.put(d, p, e, w))?;
                     } else {
                         let e = Self::element(tail);
                         for i in 0..n {
@@ -419,7 +439,7 @@ impl Call<'_> {
                 0x1d..=0x20 => {
                     flat(w, at, self.size(t, at, st)?);
                     let p = t + [4, 6, 8 + c, 12 + c][(k - 0x1d) as usize];
-                    Self::layout(p, at, 0, &mut |p, d| self.put(d, p, at, w))?;
+                    Self::layout(p, at, 0, &mut |p, d, e| self.put(d, p, e, w))?;
                 }
                 0x21 => {
                     let m = t + 4 + 2 * c;
@@ -463,12 +483,24 @@ impl Call<'_> {
                 0x2f => {
                     let p = u32at(at);
                     let iid = if p != 0 { self.iid(t, st, at)? } else { Guid::NULL };
+                    if let Some(f) = &mut self.visit {
+                        f(at, &iid);
+                        return Ok(());
+                    }
                     crate::wire::put_iface(w, p, &iid)?;
                     if self.server && p != 0 {
                         crate::release(p);
                     }
                 }
                 0x30 => self.ctx.put(at, t, w)?,
+                0xb4 if self.visit.is_some() => {
+                    // A VARIANT may have one (VT_DISPATCH, VT_UNKNOWN).
+                    if let (Some(f), 16, vt @ (9 | 13)) = (&mut self.visit, u16at(t + 4), u16at(at)) {
+                        if u32at(at + 8) != 0 {
+                            f(at + 8, &if vt == 9 { crate::com::IID_IDISPATCH } else { crate::com::IID_IUNKNOWN });
+                        }
+                    }
+                }
                 0xb4 => {
                     let q = u32at(self.stub + 0x38) + 16 * u16at(t + 2);
                     let mut cb = self.user_cb();
@@ -692,7 +724,7 @@ impl Call<'_> {
 
     unsafe fn get_layout(&mut self, p: u32, at: u32, count: u32, _st: u32, old: &[u8], r: &mut Rd) -> Res<()> {
         unsafe {
-            Self::layout(p, at, count, &mut |place, d| {
+            Self::layout(p, at, count, &mut |place, d, _| {
                 let o = (place - at) as usize;
                 let was = old.get(o..o + 4).map_or(0, |b| u32::from_le_bytes(b.try_into().unwrap()));
                 // (The old flat bytes may be garbage only for [out] ones,

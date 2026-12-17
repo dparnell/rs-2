@@ -1575,8 +1575,7 @@ calls through it. `SET W32OLE=1` traces
 W32OLE's activations and failed calls to the kernel log.
 
 Not done: cross-machine COM (CoCreateInstanceEx's server info is
-ignored), free-threaded apartments (calls to an object always run on
-the thread that made its apartment window), and proxies for
+ignored), and proxies to other processes for
 interfaces that neither a type library nor oleproxy.rs describes
 (QueryInterface for them fails with E_NOINTERFACE): OLE's in-place
 activation is among them, so an embedded object opens in its server's
@@ -2218,8 +2217,8 @@ for its checks and runs batch files. What it needed:
   a Win32 program starts it: W32KERN's CreateProcess sets RS2_WINCMD in
   its environment, and runs .BAT and .CMD files through it. Blocks, ELSE,
   IF DEFINED and EQU..GEQ, CALL :LABEL, GOTO :EOF, EXIT /B, %*, %~dp0,
-  %VAR:a=b%, %VAR:~n,m%, FOR /L and /D, PUSHD. Not: FOR /F and /R, SET /A
-  and /P, !VAR!. For OS/2 programs CMD and .BAT files are as before.
+  %VAR:a=b%, %VAR:~n,m%, FOR /L, /D, /F and /R, SET /A
+  and /P, !VAR!, PUSHD. For OS/2 programs CMD and .BAT files are as before.
 - VirtualQuery reads a PE image's headers through the kernel (RS2API
   436): another thread may free the block meanwhile.
 - PeekNamedPipe on anonymous pipes (RS2API 439), RemoveDirectory's
@@ -2244,6 +2243,163 @@ program (the installer sets HKLM's Environment, which programs started by
 OS/2 ones do not get): without it the setup DLL finds no ORACLIENT11.DLL
 and crashes. Its setup dialog works: its options are a child property
 sheet of MFC's ("Property sheets and wizards").
+
+### .NET 4 and Visual Studio 2010
+
+Visual Studio 2010 Professional installs from its DVD and runs: the
+compilers and MSBuild from the command line, and the IDE (a WPF program,
+so the .NET Framework 4 with it). The DVD is a UDF disc (crates/udf,
+kernel/src/fs/udffs.rs): its ISO 9660 half only holds a README, so a
+disc's UDF volume is taken first.
+
+| What | State |
+|------|-------|
+| .NET Framework 4 (its own setup, Client Profile and Extended) | installs; console, Windows Forms, GDI+ and WPF programs run on Microsoft's runtime (clr.dll) |
+| Visual Studio's setup, unattended | installs the IDE, Visual C++, C#, Visual Basic, the Windows SDK. It ends with 1603 for the optional parts that fail: Web Deploy, Crystal Reports' templates, SQL Server Compact's and Express's setup, SqlPubWiz, the Help Viewer |
+| cl, link, rc, mt, lib, csc, vbc, vcvars32.bat, MSBuild | C and C++ with the CRT, MFC 10, precompiled headers, /Zi (MSPDBSRV), debug and release; C# projects |
+| The IDE | first start's settings, New Project (C#), the Windows Forms designer, the editor with colours and IntelliSense, F5 |
+| Not working | the C++ wizards (they are HTML and JScript: MSHTML); F#'s and Team Foundation's packages, whose own installers (WCU\FSharp, WCU\TFS) the unattended setup leaves out |
+
+What had to be there, beyond single functions:
+
+- **The CLR and threads**: a collection suspends the other threads, so a
+  thread suspended inside W32KERN's or W32NTDLL's locks leaves them first
+  (the TEB has a busy word; SuspendThread waits for it). SetThreadContext
+  and GetThreadContext on one's own process's threads, also the trap flag
+  (the CLR steps over its breakpoints with it). HEAP_CREATE_ENABLE_EXECUTE
+  heaps are executable. Vectored handlers, fibers, the thread pool, timer
+  queues and completion ports (pool.rs), interlocked lists, SRW locks and
+  condition variables, activation contexts (which say nothing: rs2 binds
+  by name).
+- **Waiting** in a single-threaded apartment: CoWaitForMultipleHandles
+  dispatches only COM's, DDE's and paint messages, leaving the rest in the
+  queue; MsgWaitForMultipleObjects wakes when a handle is signalled as
+  well as for input.
+- **Versions**: every Win32 program sees Windows XP SP3.
+- **Signatures**: the setups check their packages. CRYPT32 and WINTRUST
+  (crates/authenticode) verify Authenticode on programs, cabinets and MSI
+  files against Microsoft's two roots and whatever is in the registry's
+  stores; revocation is not looked at. ADVAPI32's CryptoAPI is
+  crates/cryptoapi (RSA, SHA-2, AES, DES, 3DES, RC2, RC4).
+- **Security descriptors** (sd.rs) are kept and given back, absolute,
+  self-relative and as SDDL; nothing enforces them. ImpersonateSelf,
+  token statistics and IsWellKnownSid answer for the one user.
+- **Detours**: the C++ compiler's drivers patch system functions. A page
+  of an rs2 DLL's code that a process writes to becomes its own copy, and
+  a suspended program's import table may be rewritten to name one more
+  DLL (VirtualAllocEx and WriteProcessMemory in it).
+- **RPC** (rpcrt.rs, ndr.rs): MSPDBSRV, which the compilers share a
+  program database through, is an ncalrpc server. An endpoint is the pipe
+  \PIPE\RPC\{endpoint}; MIDL's -Oicf format strings drive the marshaling;
+  context handles and callbacks work. No network, no security, no
+  asynchronous calls.
+- **Memory-mapped files**: every view of a file that may be written is
+  written back, also when the process just ends; mapping beyond the end
+  makes the file grow (the linker writes its output so). SEC_IMAGE
+  mappings lay a PE file out. GetFileInformationByHandle's index is the
+  file's own.
+- **UpdateResource** (crates/peres): mt.exe embeds manifests with it.
+- **The global assembly cache** in Windows Installer packages
+  (MsiAssembly), feature costs, transactions (MSI 4.5) and joins that
+  look rows up: vs_setup.msi has tens of thousands of rows. Its registry
+  writes are batched (Rs2RegBatch), and the registry itself puts runs of
+  writes in one transaction (userland/registry/src/lazy.rs).
+- **Batch files**: Win32 programs' CMD has FOR /F and /R, SET /A and /P,
+  delayed expansion (wincmd.rs); `CMD /WIN` starts it by hand. REG.EXE is
+  rs2's (QUERY, ADD, DELETE).
+
+#### The Windows Imaging Component and fonts
+
+W32WIC.DLL (WINDOWSCODECS; crates/wic) decodes PNG, BMP, ICO, GIF, JPEG
+and TIFF and encodes all but ICO; format converters, scalers, flips and
+palettes; no metadata, no colour management. WPF loads every picture
+through it. `SET W32WIC=1` traces it.
+
+WPF reads font files itself and needs Arial, Times New Roman and Courier
+New in the Fonts folder. rs2 has the Liberation fonts, which measure the
+same: the first look into %WINDIR%\Fonts makes files of them with those
+names (crates/sfntname, w32kern's fonts.rs). The registry lists them as
+"Arial (rs2)" and so on, which GDI passes over.
+
+#### GDI+
+
+W32GDIP.DLL (GDIPLUS; crates/gdip) is GDI+'s flat API: System.Drawing,
+and so Windows Forms' designer. Shapes with anti-aliasing, all the
+brushes, pens with dashes, caps and joins, paths, regions, transforms,
+text by the faces' own outlines, pictures (crates/wic), colour matrices,
+EMF and WMF through GDI. Not there: effects, EMF+ records (a metafile
+holds what GDI can say). `SET W32GDIP=1` traces it.
+
+#### USP10, MSCTF, URLMON, MSXML 6
+
+- USP10 (Uniscribe) is part of W32USER (uniscribe.rs): Latin, Greek and
+  Cyrillic text in one run per script, without reordering or shaping.
+  Visual C++'s and Visual Studio's native dialogs draw with ScriptString.
+- MSCTF's objects cannot be made: there are no text services, as on a
+  Windows where they are turned off. The shell's AutoComplete class exists
+  and suggests nothing.
+- URLMON has the security and zone managers (.NET asks for the zone of
+  every assembly it loads by path: drives are zone 0, \\server\share 1,
+  the rest 3; all is allowed) and the URL functions.
+- MSXML6.DLL is W32XML with MSXML 6's classes; there is also SAX
+  (SAXXMLReader 3.0 to 6.0: ISAXXMLReader with content, error, lexical
+  and declaration handlers; not the IVBSAX forms or MXXMLWriter).
+- MSFTEDIT is W32RICH.
+
+#### Apartments in one process
+
+A thread's apartment is kept in its TEB (context.rs). Threads that say
+COINIT_MULTITHREADED share the multi-threaded apartment, which serves
+other processes on a window and worker threads of its own: its threads
+need not read messages.
+
+Between the apartments of one process interface pointers
+must be marshaled, and what comes out is a proxy (inproc.rs). Its calls
+are copied as they are on the stack (the number of bytes is what the
+method pops, found by making the call) and sent to the object's thread,
+or made by one of the multi-threaded apartment's workers;
+only the interface pointers among the arguments are changed, to proxies
+or back to objects. What they are is taken from, in this order: a table
+of COM's own interfaces, oleproxy.rs, the interface's registered type
+library, or the MIDL proxy DLL registered for it, whose format strings
+NdrDllGetClassObject gives. The registration may be in the registry, made
+by CoRegisterPSClsid, or in a manifest. An interface nobody describes is refused with
+E_NOINTERFACE, as on Windows (Visual Studio asks for private interfaces
+to find out whether it holds an object or a proxy). Every proxy has the
+standard marshaler's IMarshal. Objects with the free-threaded marshaler,
+W32OLE's own and proxies for other processes' go as they are. The global
+interface table, CoMarshalInterThreadInterfaceInStream and
+IContextCallback::ContextCallback use this.
+
+**Registration-free COM** (sxs.rs): the program's manifest and those of
+the private assemblies it depends on may declare classes (comClass) and
+proxies (comInterfaceExternalProxyStub, comInterfaceProxyStub); they go
+before the registry. Visual Studio's debugger has DebuggerProxy.dll so.
+Not: contexts made by CreateActCtx, WinSxS, type libraries there.
+
+To another process an interface described only by a proxy DLL does not go
+yet.
+
+#### Debugging managed programs
+
+Visual Studio's managed debugger is in the debuggee as much as outside:
+its helper thread and mscordbi share handles and memory. DuplicateHandle
+therefore takes handles from and gives them to another process (events,
+mutexes, semaphores, files, processes), and a debuggee's process handle
+is signalled only after its exit event was continued. `SET W32DBG=1`
+traces debug events. A breakpoint, the call stack and Locals work.
+
+#### Finding out why a program stops
+
+| Switch | Traces (to the kernel log) |
+|--------|--------|
+| `W32EXC=1` | exceptions raised, with a .NET exception's message; faults with the calls that led there; 2 and 3 say more |
+| `W32OLE=1` | activations, marshaling, calls between apartments |
+| `W32FILE=1`, `W32WAIT=1`, `W32DBG=1` | files opened, waits, debug events |
+| `W32WIC=1`, `W32GDIP=1`, `REGTRACE=1`, `MSITRACE=1` | those parts |
+
+`Rs2W32Stacks(pid)` (RS2API 446) writes where every thread of a process
+is, with the return addresses on its stack.
 
 ### Polite stubs
 
@@ -2743,7 +2899,8 @@ now has Windows-style regions, `Rs2WinSetWindowRgn`) and a real MaskBlt.
   manager.
 - **DirectX and OpenGL** at first; DirectDraw on rs2's display surfaces
   is a later possibility.
-- **.NET** (managed programs need Microsoft's runtime or Mono).
+- **A .NET runtime of rs2's own**: managed programs run on Microsoft's
+  (see ".NET 4 and Visual Studio 2010").
 - **Programs that need Windows' own files** (Microsoft's DLLs beyond the
   C runtime, Internet Explorer's components).
 - **Copy protection and anti-cheat** that inspect the system.

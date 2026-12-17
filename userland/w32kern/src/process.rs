@@ -961,10 +961,20 @@ pub unsafe extern "stdcall" fn GetModuleHandleA(name: *const u8) -> u32 {
         return h;
     }
     let want = base_name(n);
+    // With an extension the whole name counts: COLOADER80.TLB is not the
+    // COLOADER80.DLL beside it, nor A.B.DLL a loaded A.C.DLL.
+    let (file, full) = (file_name(n), extension(n).is_some());
+    let mut other = false;
     for (base, hmte) in pe_modules() {
         if pe_base_name(base, hmte).is_some_and(|b| b == want) {
-            return base;
+            if !full || module_path(hmte).is_none_or(|p| file_name(&p).eq_ignore_ascii_case(file)) {
+                return base;
+            }
+            other = true;
         }
+    }
+    if other {
+        return fail(err::MOD_NOT_FOUND, 0);
     }
     // An OS/2 DLL this process uses, by its name. Not DosQueryModuleHandle:
     // it finds a module any process loaded and loads it here, and a PE
@@ -976,6 +986,19 @@ pub unsafe extern "stdcall" fn GetModuleHandleA(name: *const u8) -> u32 {
         return h;
     }
     fail(err::MOD_NOT_FOUND, 0)
+}
+
+/// A path's last part.
+fn file_name(path: &[u8]) -> &[u8] {
+    path.rsplit(|&c| c == b'\\' || c == b'/' || c == b':').next().unwrap_or(path)
+}
+
+/// A file name's extension, without the dot (None: no dot, or an empty
+/// one, which says that there is none).
+fn extension(path: &[u8]) -> Option<&[u8]> {
+    let file = file_name(path);
+    let dot = file.iter().rposition(|&c| c == b'.')?;
+    Some(&file[dot + 1..]).filter(|e| !e.is_empty())
 }
 
 #[unsafe(no_mangle)]

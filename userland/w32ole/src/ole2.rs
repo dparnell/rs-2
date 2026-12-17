@@ -1095,6 +1095,29 @@ pub unsafe extern "stdcall" fn IsAccelerator(table: u32, n: i32, msg: *const u32
 /// interface pointer as calls between processes carry one (wire.rs: an
 /// object reference, or an object's own marshal data).
 const MARSHAL_TAG: u32 = 0x4d32_5352;
+/// What follows is for this process (CoMarshalInterface).
+const HERE: u8 = 5;
+
+/// The interface pointer marshaled data stands for; `last`: the data is
+/// done with (CoReleaseMarshalData).
+unsafe fn unmarshal(b: &[u8], last: bool) -> Result<u32, u32> {
+    let mut r = crate::wire::Rd::new(b);
+    if b.first() != Some(&HERE) {
+        return unsafe { crate::wire::get_iface(&mut r) };
+    }
+    r.u8()?;
+    let (q, table) = (r.u32()?, r.u32()? != 0);
+    unsafe {
+        if table && !last {
+            call_method(q, 1, &[]);
+        }
+        let p = crate::inproc::unwrap(q);
+        if crate::tracing() {
+            crate::trace(format_args!("{:x} unmarshals {q:#x}: {p:#x}", crate::context::here() as u32));
+        }
+        Ok(p)
+    }
+}
 /// A standard reference's size: tag, length, kind, ObjRef.
 const MARSHAL_STD: u32 = 4 + 4 + 1 + 12 + 16;
 
@@ -1123,7 +1146,7 @@ const IID_IMARSHAL: Guid = Guid { d1: 3, d2: 0, d3: 0, d4: [0xc0, 0, 0, 0, 0, 0,
 /// CoMarshalInterface: the interface (for this process or another one)
 /// written to a stream.
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CoMarshalInterface(s: u32, iid: *const Guid, unk: u32, ctx: u32, _pv: u32, _flags: u32) -> u32 {
+pub unsafe extern "stdcall" fn CoMarshalInterface(s: u32, iid: *const Guid, unk: u32, ctx: u32, _pv: u32, flags: u32) -> u32 {
     if s == 0 || iid.is_null() || unk == 0 {
         return E_INVALIDARG;
     }
@@ -1132,8 +1155,19 @@ pub unsafe extern "stdcall" fn CoMarshalInterface(s: u32, iid: *const Guid, unk:
     let mut body = crate::wire::W::default();
     // MSHCTX_INPROC (3), another thread here: an object that marshals
     // itself is asked so (Microsoft Agent's proxies make one for the
-    // thread); others unmarshal to the object itself.
-    let r = unsafe { crate::wire::put_iface_ctx(&mut body, p, &iid, ctx) };
+    // thread); for others it is the pointer inproc.rs makes for other
+    // apartments, with its reference, and whether the data may be read
+    // more than once (MSHLFLAGS_TABLESTRONG).
+    let r = match unsafe { if ctx == 3 { crate::wire::custom_marshal(p, &iid, ctx).map(|c| c.is_none()) } else { Ok(false) } } {
+        Ok(true) => {
+            body.u8(HERE);
+            body.u32(unsafe { crate::inproc::wrap(p, &iid) });
+            body.u32(flags & 3);
+            Ok(())
+        }
+        Ok(false) => unsafe { crate::wire::put_iface_ctx(&mut body, p, &iid, ctx) },
+        Err(e) => Err(e),
+    };
     unsafe { call_method(p, 2, &[]) };
     if let Err(e) = r {
         return e;
@@ -1179,7 +1213,7 @@ pub unsafe extern "stdcall" fn CoUnmarshalInterface(s: u32, iid: *const Guid, o:
         Ok(b) => b,
         Err(e) => return e,
     };
-    let got = unsafe { crate::wire::get_iface(&mut crate::wire::Rd::new(&b)) };
+    let got = unsafe { unmarshal(&b, false) };
     if crate::tracing() {
         crate::trace(format_args!("CoUnmarshalInterface: {got:x?}"));
     }
@@ -1212,7 +1246,7 @@ pub unsafe extern "stdcall" fn CoReleaseMarshalData(s: u32) -> u32 {
     }
     match unsafe { read_marshaled(s) } {
         Ok(b) => {
-            if let Ok(p) = unsafe { crate::wire::get_iface(&mut crate::wire::Rd::new(&b)) } {
+            if let Ok(p) = unsafe { unmarshal(&b, true) } {
                 if p != 0 {
                     unsafe { call_method(p, 2, &[]) };
                 }

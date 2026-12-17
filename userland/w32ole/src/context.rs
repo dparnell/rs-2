@@ -2,9 +2,8 @@
 //! they are in, their contexts (CoGetObjectContext, CoGetContextToken),
 //! and the free-threaded marshaler.
 //!
-//! rs2 calls an object on whatever thread its caller is, so an apartment
-//! is only what a thread asked for and is told again; .NET keeps its
-//! objects apart by it. A thread's is kept in its TEB (ReservedForOle).
+//! A thread's is kept in its TEB (ReservedForOle). What one apartment
+//! gets of another's objects are proxies: inproc.rs.
 
 use alloc::boxed::Box;
 use core::sync::atomic::{AtomicU32, Ordering};
@@ -38,12 +37,16 @@ unsafe extern "stdcall" {
 /// and IContextCallback of it. It lives as long as the process: tokens
 /// are its address.
 #[repr(C)]
-struct Context {
+pub struct Context {
     object: *const u32,
     threading: *const u32,
     callback: *const u32,
     /// APTTYPE: an STA 0, the MTA 1, the first STA 3.
     kind: u32,
+    /// An STA's window for calls from other apartments, once one is
+    /// needed, and whether its thread has left it.
+    window: AtomicU32,
+    gone: AtomicU32,
 }
 
 /// What a thread's ReservedForOle points to. (Windows' has more, which
@@ -76,10 +79,10 @@ static MTA_CONTEXT: AtomicU32 = AtomicU32::new(0);
 static FIRST_STA: AtomicU32 = AtomicU32::new(0);
 
 fn new_context(kind: u32) -> *const Context {
-    Box::leak(Box::new(Context { object: OBJECT.ptr(), threading: THREADING.ptr(), callback: CALLBACK.ptr(), kind }))
+    Box::leak(Box::new(Context { object: OBJECT.ptr(), threading: THREADING.ptr(), callback: CALLBACK.ptr(), kind, window: AtomicU32::new(0), gone: AtomicU32::new(0) }))
 }
 
-fn mta_context() -> *const Context {
+pub fn mta_context() -> *const Context {
     let have = MTA_CONTEXT.load(Ordering::Acquire);
     if have != 0 {
         return have as *const Context;
@@ -132,6 +135,9 @@ pub extern "stdcall" fn CoUninitialize() {
         if t.count == 0 && !t.single {
             MTA.fetch_sub(1, Ordering::AcqRel);
         }
+        if t.count == 0 && t.single {
+            unsafe { &*t.context }.gone.store(1, Ordering::Release);
+        }
     }
 }
 
@@ -154,6 +160,40 @@ pub fn in_mta() -> bool {
     }
 }
 
+/// The context the thread is in (null for none): which apartment it is.
+pub fn here() -> *const Context {
+    current().unwrap_or(core::ptr::null())
+}
+
+/// The thread's context if it is a single-threaded apartment, ready for
+/// calls from other threads.
+pub fn sta() -> Option<*const Context> {
+    let t = thread().filter(|t| t.single)?;
+    let c = unsafe { &*t.context };
+    if c.window.load(Ordering::Acquire) == 0 {
+        c.window.store(crate::rpc::own_window().ok()?, Ordering::Release);
+    }
+    Some(t.context)
+}
+
+/// The thread's apartment, ready for calls from others: the STA, or the
+/// MTA; none for a thread in no apartment.
+pub fn apartment() -> Option<*const Context> {
+    if in_mta() { Some(mta_context()) } else { sta() }
+}
+
+/// Whether it is the multi-threaded apartment's.
+pub fn is_mta(c: *const Context) -> bool {
+    unsafe { (*c).kind == 1 }
+}
+
+/// The window of an STA, while its thread is in it.
+pub fn window_of(c: *const Context) -> Option<u32> {
+    let c = unsafe { &*c };
+    let w = c.window.load(Ordering::Acquire);
+    (w != 0 && c.gone.load(Ordering::Acquire) == 0).then_some(w)
+}
+
 /// The thread's context: its own, or the MTA's if there is an MTA.
 fn current() -> Option<*const Context> {
     match thread() {
@@ -168,6 +208,7 @@ pub unsafe extern "stdcall" fn CoGetContextToken(token: *mut u32) -> u32 {
         return E_POINTER;
     }
     let Some(c) = current() else { return CO_E_NOTINITIALIZED };
+    sta();
     unsafe { *token = c as u32 };
     S_OK
 }
@@ -178,6 +219,7 @@ pub unsafe extern "stdcall" fn CoGetObjectContext(iid: *const Guid, out: *mut u3
         return E_POINTER;
     }
     unsafe { *out = 0 };
+    sta();
     match current() {
         Some(c) => unsafe { query(c as u32, iid, out) },
         None => CO_E_NOTINITIALIZED,
@@ -270,9 +312,13 @@ pub unsafe extern "stdcall" fn CoGetCurrentLogicalThreadId(out: *mut Guid) -> u3
     S_OK
 }
 
-/// IContextCallback::ContextCallback(function, its data, ...): objects
-/// are called on any thread here, so at once.
-unsafe extern "stdcall" fn context_callback(_p: u32, f: u32, data: u32, _iid: u32, _method: u32, _unk: u32) -> u32 {
+/// IContextCallback::ContextCallback(function, its data, ...): called in
+/// the context, on an STA's own thread.
+unsafe extern "stdcall" fn context_callback(p: u32, f: u32, data: u32, _iid: u32, _method: u32, _unk: u32) -> u32 {
+    let c = unsafe { base(p) } as *const Context;
+    if unsafe { (*c).kind } != 1 && c != here() {
+        return crate::inproc::call_in(c, f, data);
+    }
     let f: unsafe extern "stdcall" fn(u32) -> u32 = unsafe { core::mem::transmute(f) };
     unsafe { f(data) }
 }

@@ -42,6 +42,10 @@ pub const WM_RS2OLE: u32 = 0x7f53;
 const WM_RS2OLE_NUDGE: u32 = 0x7f54;
 /// A worker's reply: the request's number, the reply's address.
 const WM_RS2OLE_REPLY: u32 = 0x7f55;
+/// Calls from this process's other apartments (inproc.rs): one to make,
+/// an object's references to give back.
+pub const WM_RS2OLE_HERE: u32 = 0x7f56;
+pub const WM_RS2OLE_DROP: u32 = 0x7f57;
 /// The answer to a request a worker thread has taken.
 const PENDING: u32 = 1;
 const INFINITE: u32 = u32::MAX;
@@ -130,6 +134,15 @@ fn call(f: u32, args: &[u32]) -> u32 {
     unsafe { call_stdcall(f, args).0 }
 }
 
+/// SendMessage, PostMessage to an apartment's window.
+pub fn send_message(h: u32, msg: u32, wp: u32, lp: u32) -> u32 {
+    call(user().map_or(0, |u| u.send), &[h, msg, wp, lp])
+}
+
+pub fn post_message(h: u32, msg: u32, wp: u32, lp: u32) -> u32 {
+    call(user().map_or(0, |u| u.post), &[h, msg, wp, lp])
+}
+
 /// Answer other processes' sends to this thread (while it waits).
 pub fn pump() {
     if let Some(u) = user() {
@@ -164,7 +177,7 @@ pub fn apartment() -> Res<u32> {
 }
 
 /// The calling thread's own window.
-fn own_window() -> Res<u32> {
+pub fn own_window() -> Res<u32> {
     let tid = unsafe { GetCurrentThreadId() };
     let u = user().ok_or(E_FAIL)?;
     if let Some(h) = APTS.with(|a| a.iter().find(|e| e.0 == tid).map(|e| e.1)) {
@@ -208,6 +221,10 @@ unsafe extern "stdcall" fn apt_wndproc(h: u32, msg: u32, wp: u32, lp: u32) -> u3
                 0
             }
         };
+        return 1;
+    }
+    if msg == WM_RS2OLE_HERE || msg == WM_RS2OLE_DROP {
+        unsafe { if msg == WM_RS2OLE_HERE { crate::inproc::serve(lp) } else { crate::inproc::drop_manager(lp) } };
         return 1;
     }
     if msg == WM_RS2OLE && MTA_WINDOW.with(|m| *m == h) {
@@ -296,6 +313,33 @@ unsafe extern "stdcall" fn mta_listen(ready: u32) -> u32 {
 
 thunk!(__mta_listen, mta_listen, 1);
 
+/// Have the MTA serve a call of this process (inproc.rs: WM_RS2OLE_HERE
+/// or WM_RS2OLE_DROP); false if there are no workers.
+pub fn in_process(op: u32, p: u32) -> bool {
+    mta_window().is_ok() && to_worker(op, p) == PENDING
+}
+
+/// Wait for an event, answering calls meanwhile.
+pub fn wait_event(ev: u32) {
+    let mut i = 0;
+    while unsafe { crate::context::wait_for_handles(true, 0, INFINITE, 1, &ev, &mut i) } != S_OK {
+        unsafe { Sleep(1) };
+    }
+}
+
+/// An event for `wait_event`.
+pub fn new_event() -> u32 {
+    unsafe { CreateEventW(0, 1, 0, core::ptr::null()) }
+}
+
+pub fn signal(ev: u32) {
+    unsafe { SetEvent(ev) };
+}
+
+pub fn close_event(ev: u32) {
+    unsafe { CloseHandle(ev) };
+}
+
 /// Have a worker thread serve a request: a waiting one or a new one, so
 /// that a call that takes long holds up no other.
 fn to_worker(op: u32, p: u32) -> u32 {
@@ -329,6 +373,14 @@ unsafe extern "stdcall" fn mta_worker(sem: u32) -> u32 {
             }
             break;
         };
+        if op == WM_RS2OLE_HERE {
+            unsafe { crate::inproc::serve_mta(p) };
+            continue;
+        }
+        if op == WM_RS2OLE_DROP {
+            unsafe { crate::inproc::drop_manager(p) };
+            continue;
+        }
         let (apt, id) = unsafe { origin(p) };
         let reply = unsafe { serve(op, p) };
         if op != OP_RELEASE {
