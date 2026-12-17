@@ -119,6 +119,12 @@ pub struct Dc {
     /// of its clip region then (0: none), and a memory DC's bitmap.
     pub saved: Vec<(State, bool, u32, u16)>,
     pub clipped: bool,
+    /// A CS_OWNDC window's own DC (`own_dc`): there until the window is
+    /// destroyed, with what the program selected into it.
+    pub own: bool,
+    /// While such a window paints, its DC draws on BeginPaint's PS: its
+    /// own one, and the font made current in that.
+    pub outer: Option<(u32, u16)>,
 }
 
 /// The DCs and objects are boxed: the `&'static mut` that `dc` and
@@ -532,6 +538,10 @@ pub fn new_dc(hps: u32, pm: u32, height: i32, kind: DcKind) -> u16 {
     }
     unsafe { GpiCreateLogColorTable(hps, 0, LCOLF_RGB, 0, 0, core::ptr::null()) };
     let g = g();
+    // (Some are kept for long: a CS_OWNDC window's.)
+    while g.dcs.iter().any(|d| d.hdc == g.next_dc) {
+        g.next_dc = g.next_dc.wrapping_add(2).max(0x8002);
+    }
     let hdc = g.next_dc;
     g.next_dc = g.next_dc.wrapping_add(2).max(0x8002);
     g.dcs.push(alloc::boxed::Box::new(Dc {
@@ -565,8 +575,88 @@ pub fn new_dc(hps: u32, pm: u32, height: i32, kind: DcKind) -> u16 {
         applied: 0,
         saved: Vec::new(),
         clipped: false,
+        own: false,
+        outer: None,
     }));
     hdc
+}
+
+/// The DC of a CS_OWNDC window (its PM window `pm`, if it has one yet):
+/// every GetDC and BeginPaint gives it, with the attributes it was left
+/// with (Word's dialogs select their font once, when they are made, and
+/// draw all their labels in it).
+pub fn own_dc(pm: u32) -> Option<u16> {
+    g().dcs.iter().find(|d| d.own && d.pmwnd == pm).map(|d| d.hdc)
+}
+
+/// A new DC becomes its window's own.
+pub fn make_own(hdc: u16) {
+    if let Some(d) = dc(hdc) {
+        d.own = true;
+    }
+}
+
+/// The window is gone: so is its own DC.
+pub fn drop_own(pm: u32) {
+    while let Some(h) = own_dc(pm) {
+        end_paint(h);
+        if let Some(d) = dc(h) {
+            d.own = false;
+        }
+        release_dc(h);
+    }
+}
+
+/// Put a clip region `region::clip_of` gave back into the DC.
+fn put_clip(hdc: u16, clip: Option<crate::region::Rects>) {
+    if let Some(rs) = clip {
+        let h = crate::region::new(rs);
+        crate::region::select_clip(hdc, h);
+        delete_object(h);
+    }
+}
+
+/// BeginPaint on a CS_OWNDC window: its own DC draws on the PS
+/// WinBeginPaint gave until `end_paint`. False if it does already.
+pub fn begin_own_paint(hdc: u16, hps: u32) -> bool {
+    let clip = crate::region::clip_of(hdc);
+    let Some(d) = dc(hdc).filter(|d| d.outer.is_none()) else { return false };
+    unsafe { GpiCreateLogColorTable(hps, 0, LCOLF_RGB, 0, 0, core::ptr::null()) };
+    d.outer = Some((d.hps, d.applied));
+    (d.hps, d.applied, d.kind, d.clipped) = (hps, 0, DcKind::Paint, false);
+    put_clip(hdc, clip);
+    true
+}
+
+/// EndPaint: a window's own DC goes back to its PS, any other DC goes.
+pub fn end_paint(hdc: u16) -> bool {
+    let clip = crate::region::clip_of(hdc);
+    let Some(d) = dc(hdc) else { return false };
+    if !d.own {
+        return release_dc(hdc);
+    }
+    let Some((hps, applied)) = d.outer.take() else { return true };
+    clean_ps(d);
+    unsafe { WinEndPaint(d.hps) };
+    (d.hps, d.applied, d.kind) = (hps, applied, DcKind::Window);
+    // (The PS has the clip region of before.)
+    crate::region::select_clip(hdc, 0);
+    put_clip(hdc, clip);
+    true
+}
+
+/// Take the DC's clip region and font out of its PS.
+fn clean_ps(d: &Dc) {
+    unsafe {
+        if d.clipped {
+            let mut old = 0;
+            GpiSetClipRegion(d.hps, 0, &mut old);
+        }
+        if d.applied != 0 && d.applied != SYSTEM_FONT {
+            GpiSetCharSet(d.hps, 0);
+            GpiDeleteSetId(d.hps, 1);
+        }
+    }
 }
 
 /// SetPolyFillMode: ALTERNATE 1, WINDING 2.
@@ -586,10 +676,13 @@ pub fn poly_fill_mode(hdc: u16) -> u16 {
 /// top. A program may keep one for good (CS_OWNDC: Excel draws its
 /// sheets with the DC it got when the window was smaller).
 pub fn client_resized(pm: u32, height: i32) {
-    for d in g().dcs.iter_mut() {
-        if d.pmwnd == pm && matches!(d.kind, DcKind::Window | DcKind::Paint) && d.height != height {
+    let moved: Vec<u16> = g().dcs.iter().filter(|d| d.pmwnd == pm && matches!(d.kind, DcKind::Window | DcKind::Paint) && d.height != height).map(|d| d.hdc).collect();
+    for h in moved {
+        let clip = crate::region::clip_of(h);
+        if let Some(d) = dc(h) {
             d.height = height;
         }
+        put_clip(h, clip);
     }
 }
 
@@ -857,6 +950,10 @@ pub fn palette_colors(hdc: u16) -> Vec<u32> {
 pub static BORROWED_DC: crate::Global<u16> = crate::Global::new(0);
 
 pub fn release_dc(hdc: u16) -> bool {
+    // A window's own DC stays as it is.
+    if *BORROWED_DC.get() != hdc && dc(hdc).is_some_and(|d| d.own) {
+        return true;
+    }
     crate::path::forget(hdc);
     crate::gdi2::forget(hdc);
     if hdc != 0 && *BORROWED_DC.get() == hdc {
@@ -867,15 +964,8 @@ pub fn release_dc(hdc: u16) -> bool {
     let g = g();
     let Some(i) = g.dcs.iter().position(|d| d.hdc == hdc) else { return false };
     let d = g.dcs.remove(i);
+    clean_ps(&d);
     unsafe {
-        if d.clipped {
-            let mut old = 0;
-            GpiSetClipRegion(d.hps, 0, &mut old);
-        }
-        if d.applied != 0 && d.applied != SYSTEM_FONT {
-            GpiSetCharSet(d.hps, 0);
-            GpiDeleteSetId(d.hps, 1);
-        }
         match d.kind {
             DcKind::Paint => WinEndPaint(d.hps),
             DcKind::Window => WinReleasePS(d.hps),

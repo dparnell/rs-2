@@ -2248,6 +2248,7 @@ fn forget(h: u16) {
         let w = u().wnds.remove(i);
         crate::foreign::free_hwnd(h, w.client);
         u().timers.retain(|t| t.hwnd != h);
+        gdi::drop_own(w.client);
         u().gone.push(w);
     }
 }
@@ -2655,8 +2656,33 @@ pub fn set_window_rgn(h: u16, r: u16, _redraw: bool) -> bool {
     ok
 }
 
-/// GetDC: a DC on the window's client area (0: the screen).
+/// Whether a window's class has CS_OWNDC.
+fn owns_dc(h: u16) -> bool {
+    wnd(h).and_then(|w| u().classes.get(w.class)).is_some_and(|c| c.style & CS_OWNDC != 0)
+}
+
+/// A CS_OWNDC window's own DC, made when first asked for; None for
+/// other windows.
+fn own_dc(h: u16) -> Option<u16> {
+    if !owns_dc(h) {
+        return None;
+    }
+    let c = wnd(h)?.client;
+    if let Some(hdc) = gdi::own_dc(c) {
+        return Some(hdc);
+    }
+    let hdc = cache_dc(h);
+    gdi::make_own(hdc);
+    Some(hdc).filter(|&d| d != 0)
+}
+
+/// GetDC: the window's own DC for a CS_OWNDC class, else a new one.
 pub fn get_dc(h: u16) -> u16 {
+    own_dc(h).unwrap_or_else(|| cache_dc(h))
+}
+
+/// A new DC on the window's client area (0: the screen).
+pub fn cache_dc(h: u16) -> u16 {
     let pm = if h == 0 { HWND_DESKTOP } else { wnd(h).map_or(0, |w| w.client) };
     if pm == 0 {
         return 0;
@@ -3565,7 +3591,7 @@ pub fn def_window_proc(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
         }
         W_PAINT => {
             let hdc = begin_paint(h, 0);
-            gdi::release_dc(hdc);
+            gdi::end_paint(hdc);
             return 0;
         }
         W_ERASEBKGND => {
@@ -3759,7 +3785,7 @@ pub fn begin_paint(h: u16, ps: u32) -> u16 {
         }
     }
     let ch = client_height(c);
-    let hdc = gdi::new_dc(hps, c, ch, gdi::DcKind::Paint);
+    let hdc = own_dc(h).filter(|&d| gdi::begin_own_paint(d, hps)).unwrap_or_else(|| gdi::new_dc(hps, c, ch, gdi::DcKind::Paint));
     crate::caret::hide_for_paint(h);
     let erased = send(h, W_ERASEBKGND, hdc as u32, 0) != 0;
     let mut more = RectL::default();

@@ -1579,7 +1579,7 @@ pub extern "stdcall" fn BeginPaint(h: u32, ps: u32) -> u32 {
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn EndPaint(_h: u32, ps: u32) -> i32 {
     if ps != 0 {
-        gdi::release_dc(rd32(ps, 0) as u16);
+        gdi::end_paint(rd32(ps, 0) as u16);
     }
     1
 }
@@ -1594,7 +1594,11 @@ pub extern "stdcall" fn GetDC(h: u32) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn GetDCEx(h: u32, _r: u32, _fl: u32) -> u32 {
+pub extern "stdcall" fn GetDCEx(h: u32, _r: u32, fl: u32) -> u32 {
+    // DCX_CACHE: not the window's own DC.
+    if fl & 2 != 0 && h != 0 && h != DESKTOP {
+        return wnd::cache_dc(hw(h)) as u32;
+    }
     GetDC(h)
 }
 
