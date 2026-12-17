@@ -17,6 +17,7 @@ extern crate os2;
 mod more;
 mod path;
 mod reg;
+mod stream;
 mod string;
 mod thunks;
 mod url;

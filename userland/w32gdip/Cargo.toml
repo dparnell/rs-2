@@ -1,0 +1,17 @@
+[package]
+name = "w32gdip-dll"
+description = "W32GDIP.DLL: GDIPLUS of rs2's Win32 layer: GDI+ (docs/WIN32.md)"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+autolib = false
+
+[[bin]]
+name = "w32gdip"
+path = "src/lib.rs"
+
+[dependencies]
+os2 = { path = "../os2" }
+wic = { path = "../../crates/wic" }
+gdip = { path = "../../crates/gdip" }
+libm = "0.2"

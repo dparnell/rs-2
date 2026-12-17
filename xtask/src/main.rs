@@ -1173,6 +1173,7 @@ const USER_PROGRAMS: &[(&str, &str)] =
         ("w32hlink", "OS2\\DLL\\W32HLINK.DLL"),
         // WINDOWSCODECS: the Windows Imaging Component.
         ("w32wic", "OS2\\DLL\\W32WIC.DLL"),
+        ("w32gdip", "OS2\\DLL\\W32GDIP.DLL"),
         // ODBC32 and ODBCCP32: the ODBC driver manager and installer.
         ("w32odbc", "OS2\\DLL\\W32ODBC.DLL"),
         ("w32odbcp", "OS2\\DLL\\W32ODBCP.DLL"),

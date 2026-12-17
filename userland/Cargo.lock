@@ -146,6 +146,14 @@ name = "fat"
 version = "0.1.0"
 
 [[package]]
+name = "gdip"
+version = "0.1.0"
+dependencies = [
+ "gpi",
+ "libm",
+]
+
+[[package]]
 name = "glocale"
 version = "0.1.0"
 dependencies = [
@@ -503,6 +511,10 @@ dependencies = [
  "os2",
  "pmkit",
 ]
+
+[[package]]
+name = "peres"
+version = "0.1.0"
 
 [[package]]
 name = "pgltest"
@@ -1146,6 +1158,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "w32gdip-dll"
+version = "0.1.0"
+dependencies = [
+ "gdip",
+ "libm",
+ "os2",
+ "wic",
+]
+
+[[package]]
 name = "w32gl-dll"
 version = "0.1.0"
 dependencies = [
@@ -1165,6 +1187,7 @@ name = "w32kern-dll"
 version = "0.1.0"
 dependencies = [
  "os2",
+ "peres",
  "sfntname",
  "szdd",
  "timezone",

@@ -1094,6 +1094,8 @@ pub const WIN32_MODULES: &[(&str, &str)] = &[
     ("HLINK", "W32HLINK"),
     // The Windows Imaging Component (userland/w32wic).
     ("WINDOWSCODECS", "W32WIC"),
+    // GDI+ (userland/w32gdip).
+    ("GDIPLUS", "W32GDIP"),
     ("WINDOWSCODECSEXT", "W32WIC"),
     // The ODBC driver manager and installer (userland/w32odbc, w32odbcp).
     ("ODBC32", "W32ODBC"),
