@@ -494,6 +494,11 @@ pub fn tracing() -> bool {
     ON.load(Relaxed) == 1
 }
 
+/// Is the process debugged by this one (its exit event not yet taken)?
+pub fn debuggee(pid: u32) -> bool {
+    session(pid, |_| ()).is_some()
+}
+
 /// A debuggee's thread as an object, if the process is one.
 pub fn thread_object(pid: u32, tid: u32) -> Option<Arc<Waitable>> {
     session(pid, |_| ())?;
@@ -970,6 +975,9 @@ fn end_session(pid: u32, code: u32, gone: bool) {
     // TerminateProcess's code, if it ended so.
     let code = session(pid, |s| s.killed).flatten().unwrap_or(code);
     thread_ended(pid, 0, code);
+    deliver(pid, event(EXIT_PROCESS_DEBUG_EVENT, pid, 1, &[code]));
+    // Its handle is signalled once the debugger has continued that, as on
+    // Windows: .NET's debugger stops taking events when it is.
     session(pid, |s| {
         s.process.update(|k| {
             if let Kind::Process { done, code: c, .. } = k {
@@ -978,7 +986,6 @@ fn end_session(pid: u32, code: u32, gone: bool) {
             }
         });
     });
-    deliver(pid, event(EXIT_PROCESS_DEBUG_EVENT, pid, 1, &[code]));
     let sem = SESSIONS.with(|s| {
         let i = s.iter().position(|x| x.pid == pid)?;
         Some(s.remove(i).cont)

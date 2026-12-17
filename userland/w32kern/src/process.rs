@@ -315,7 +315,8 @@ pub fn current_process_object() -> Arc<Waitable> {
 /// The exit code of child `pid` if it has ended (collected once: the
 /// object keeps it).
 pub fn child_ended(pid: u32) -> Option<u32> {
-    if pid == 0 {
+    // (A debuggee's end is its exit event's, debug.rs.)
+    if pid == 0 || crate::debug::debuggee(pid) {
         return None;
     }
     let mut res = os2::ResultCodes { code_terminate: 0, code_result: 0 };

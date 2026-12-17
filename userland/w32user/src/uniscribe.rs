@@ -472,9 +472,9 @@ struct Line {
     size: [i32; 2],
 }
 
+/// A SCRIPT_STRING_ANALYSIS: given by value, but to ScriptStringFree.
 fn line<'a>(p: u32) -> Option<&'a Line> {
-    let l = if p == 0 { 0 } else { rd32(p, 0) } as *const Line;
-    unsafe { l.as_ref() }
+    unsafe { (p as *const Line).as_ref() }
 }
 
 #[unsafe(no_mangle)]
