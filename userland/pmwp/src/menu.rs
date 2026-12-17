@@ -355,6 +355,11 @@ fn open_menu(o: usize, flags: u32) -> Option<Menu<'static>> {
     if is(t, "WPPower") {
         open.push(Menu::Item(MENUID_FULLSTATUS as u16, b"~Full status", true));
     }
+    // A printer's views list its jobs (a template has none).
+    if is(t, "WPPrinter") && obj::call(m::WPObject::wpQueryStyle, &[t]) as u32 & obj::OBJSTYLE_TEMPLATE == 0 {
+        open.push(Menu::Item(WPMENUID_ICON as u16, b"~Icon view", true));
+        open.push(Menu::Item(WPMENUID_DETAILS as u16, b"~Details view", true));
+    }
     if is(t, "WPSpool") {
         for (id, text) in [
             (WPMENUID_ICON, &b"~Icon view"[..]),
@@ -579,7 +584,7 @@ pub fn popup_items(o: usize, kind: u32) -> Vec<Menu<'static>> {
                 v.push(Menu::Item(WPMENUID_SYSTEMSETUP as u16, b"S~ystem setup", true));
             }
             // rs2's own (IBM's menu has none).
-            v.push(Menu::Item(WPMENUID_WINDOWLIST as u16, b"~Window list", true));
+            v.push(Menu::Item(WPMENUID_WINDOWLIST as u16, b"Wi~ndow list", true));
             groups.push(v);
         }
     } else {

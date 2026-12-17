@@ -2767,8 +2767,9 @@ folder (`<WP_GAMES>`) with Klondike Solitaire (`<WP_KLDK>`), OS/2 Chess
 (`<WP_CHESS>`) and the Mahjongg Solitaire folder (`<MAH_FOLDER>`:
 Mahjongg, `<MAH_EXE>`, `*.MAH`, and shadows of the layouts); Locale
 (`<WP_LOCALE>`) in System Setup. A drive's pop-up menu has Check
-disk... and Format disk... (IBM's ids 128 and 124; not for CD drives),
-which start `\OS2\PMCHKDSK.EXE X:` and `\OS2\PMFORMAT.EXE X:`.
+disk... and Format disk... (IBM's ids 128 and 124), which start
+`\OS2\PMCHKDSK.EXE X:` and `\OS2\PMFORMAT.EXE X:`; a CD drive's has Lock
+disk and Eject disk instead.
 
 ### Clipboard Viewer (CLIPOS2.EXE)
 

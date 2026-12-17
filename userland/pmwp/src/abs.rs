@@ -537,11 +537,28 @@ extern "C" fn disk_restore_state(obj: usize, r: u32) -> u32 {
     1
 }
 
+/// Is there no disk in the drive (ERROR_NOT_READY)?
+fn not_ready(drive: u32) -> bool {
+    let mut a = [0u8; 18];
+    (unsafe { os2::DosQueryFSInfo(drive, 1, a.as_mut_ptr(), 18) }) == 21
+}
+
 /// A drive's settings are its own; its other views are its root
 /// folder's (icon, tree or details view).
 extern "C" fn disk_open(obj: usize, cnr: u32, view: u32, param: u32) -> u32 {
     if view == obj::OPEN_SETTINGS {
         return som::call_parent(wps::ccd("WPDisk"), wps::cd("WPObject"), m::WPObject::wpOpen, &[obj, cnr as usize, view as usize, param as usize]) as u32;
+    }
+    // An empty drive: say so, rather than open an empty window.
+    const MB_RETRYCANCEL: u32 = 0x0002;
+    const MB_ERROR: u32 = 0x0040;
+    const MBID_RETRY: u32 = 4;
+    let drive = dd(obj).drive;
+    while drive != 0 && drive <= 26 && not_ready(drive) {
+        let t = alloc::format!("The disk drive {}: is not ready. Put a disk in the drive, or choose Cancel.", (b'@' + drive as u8) as char);
+        if crate::pm::message(0, t.as_bytes(), &obj::title(obj), MB_RETRYCANCEL | MB_ERROR) != MBID_RETRY {
+            return 0;
+        }
     }
     let root = root_of(obj);
     if root == 0 {
@@ -553,8 +570,7 @@ extern "C" fn disk_open(obj: usize, cnr: u32, view: u32, param: u32) -> u32 {
 // A drive's own items: Check disk..., Format disk... (IBM's ids), which
 // start rs2's PMCHKDSK and PMFORMAT for the drive as IBM's shell does,
 // Copy disk... for diskettes, and Lock disk (or Unlock disk) and Eject
-// disk for CD drives. The root folder's windows have
-// them too.
+// disk for CD drives. The root folder's windows have them too.
 const WPMENUID_FORMAT: u32 = 124;
 const WPMENUID_CHKDSK: u32 = 128;
 const MENUID_COPYDISK: u32 = 0x6439;

@@ -504,7 +504,6 @@ unsafe extern "C" {
     #[link_name = "DOSCALLS.275"]
     fn DosQueryCurrentDisk(disk: *mut u32, map: *mut u32) -> u32;
     #[link_name = "DOSCALLS.209"]
-    fn DosError(fl: u32) -> u32;
     #[link_name = "DOSCALLS.368"]
     fn DosQuerySysState(list: u32, level: u32, pid: u32, tid: u32, buf: *mut u8, cb: u32) -> u32;
 }
@@ -872,11 +871,9 @@ fn cpu_sample(mon: &mut Monitor) {
 /// Drive `d`'s label, free and total megabytes.
 fn disk_info(d: u32) -> Option<(u32, Vec<u8>, u32, u32)> {
     let mut a = [0u8; 18];
-    unsafe { DosError(0) };
     let rc = unsafe { DosQueryFSInfo(d, 1, a.as_mut_ptr(), 18) };
     let mut l = [0u8; 20];
     let rc2 = unsafe { DosQueryFSInfo(d, 2, l.as_mut_ptr(), 20) };
-    unsafe { DosError(1) };
     if rc != 0 {
         return None;
     }

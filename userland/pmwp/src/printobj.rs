@@ -1560,7 +1560,7 @@ extern "C" fn spool_menu_selected(o: usize, frame: u32, id: u32) -> u32 {
         }
         crate::menu::MENUID_PORTVIEW => open_ports(o),
         crate::menu::MENUID_ALLJOBSVIEW => {
-            printer::open_jobs(o);
+            printer::open_jobs(o, false);
         }
         _ => return som::call_parent(wps::ccd("WPSpool"), wps::cd("WPObject"), m::WPObject::wpMenuItemSelected, &[o, frame as usize, id as usize]) as u32,
     }

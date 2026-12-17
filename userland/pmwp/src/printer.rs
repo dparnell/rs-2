@@ -612,14 +612,14 @@ pub fn tick() {
 
 /// The job view: the queue's jobs as job objects (IBM's job icon view),
 /// in a view window whose own pop-up menu is the printer's.
-pub fn open_jobs(o: usize) -> u32 {
+pub fn open_jobs(o: usize, details: bool) -> u32 {
     if let Some(w) = view_of(o) {
         let f = crate::view::wins()[w].frame;
         crate::view::activate(f);
         return f;
     }
     let (objs, _) = job_objects(o);
-    let view = if !wps::is(o, "WPSpool") && view_settings(o).0 { obj::OPEN_DETAILS } else { obj::OPEN_CONTENTS };
+    let view = if details { obj::OPEN_DETAILS } else { obj::OPEN_CONTENTS };
     let w = crate::view::open_owned(&view_title(o), objs, o, view);
     let frame = crate::view::wins()[w].frame;
     unsafe { JOB_VIEWS.push((o, frame, ms_now())) };
@@ -630,12 +630,11 @@ pub fn open_jobs(o: usize) -> u32 {
     frame
 }
 
-
 /// A printer opens on its jobs (IBM's job icon view) unless its setup
 /// says otherwise.
 extern "C" fn printer_default_view(o: usize) -> u32 {
     if obj::d(o).default_view == obj::OPEN_DEFAULT {
-        return obj::OPEN_CONTENTS;
+        return if view_settings(o).0 { obj::OPEN_DETAILS } else { obj::OPEN_CONTENTS };
     }
     som::call_parent(wps::ccd("WPPrinter"), wps::cd("WPObject"), m::WPObject::wpQueryDefaultView, &[o]) as u32
 }
@@ -644,7 +643,8 @@ extern "C" fn printer_open(o: usize, cnr: u32, view: u32, param: u32) -> u32 {
     if view == OPEN_SETTINGS {
         return som::call_parent(wps::ccd("WPPrinter"), wps::cd("WPObject"), m::WPObject::wpOpen, &[o, cnr as usize, view as usize, param as usize]) as u32;
     }
-    open_jobs(o)
+    let details = if view == obj::OPEN_DEFAULT { view_settings(o).0 } else { view == obj::OPEN_DETAILS };
+    open_jobs(o, details)
 }
 
 /// A name for a new queue or printer: letters and digits of `title`
@@ -1007,13 +1007,13 @@ extern "C" fn printer_modify_menu(o: usize, menu: u32, _cnr: u32, _pos: u32) -> 
         send(menu, 0x0180, &mi as *const MenuItem as u32, t.as_ptr() as u32);
     };
     if info.held {
-        add(ID_MRELEASE, b"~Release");
+        add(ID_MRELEASE, b"~Release printer");
     } else {
-        add(ID_MHOLD, b"~Hold");
+        add(ID_MHOLD, b"Hold ~printer");
     }
     add(ID_MPURGE, b"Delete ~all jobs...");
     if info.flags & 4 == 0 {
-        add(ID_MDEFAULT, b"Set ~default");
+        add(ID_MDEFAULT, b"Set de~fault");
     }
     1
 }
