@@ -10,6 +10,7 @@
 //!   datatypes) and XMLSchemaCache;
 //! - com.rs: the objects' plumbing (IUnknown, BSTRs, VARIANTs, thunks);
 //! - node.rs, docm.rs, lists.rs: the DOM's interfaces;
+//! - sax.rs: SAXXMLReader;
 //! - disp.rs: IDispatch (late binding: OleVariant, scripts);
 //! - http.rs: XMLHTTP over W32SOCK.
 
@@ -32,6 +33,7 @@ mod http;
 mod lists;
 mod node;
 mod parse;
+mod sax;
 mod schema;
 mod scoll;
 mod ser;
@@ -74,9 +76,10 @@ const fn v6(n: u32) -> Guid {
 const DOC: u8 = 0;
 const HTTP: u8 = 1;
 const CACHE: u8 = 2;
+const SAX: u8 = 3;
 
 /// (CLSID, its name, ProgID, version-independent ProgID, what it makes).
-pub const CLASSES: [(Guid, &str, &str, &str, u8); 15] = [
+pub const CLASSES: [(Guid, &str, &str, &str, u8); 19] = [
     (dom_iid(0x2933_BF90), "XML DOM Document", "Microsoft.XMLDOM", "Microsoft.XMLDOM", DOC),
     (dom_iid(0x2933_BF91), "Free Threaded XML DOM Document", "Microsoft.FreeThreadedXMLDOM", "Microsoft.FreeThreadedXMLDOM", DOC),
     (v3(0xF507_8F1B), "XML DOM Document 2.6", "Msxml2.DOMDocument.2.6", "Msxml2.DOMDocument", DOC),
@@ -94,7 +97,14 @@ pub const CLASSES: [(Guid, &str, &str, &str, u8); 15] = [
     (v6(0x06), "Free Threaded XML DOM Document 6.0", "Msxml2.FreeThreadedDOMDocument.6.0", "Msxml2.FreeThreadedDOMDocument.6.0", DOC),
     (v6(0x0A), "XML HTTP 6.0", "Msxml2.XMLHTTP.6.0", "Msxml2.XMLHTTP.6.0", HTTP),
     (v6(0x07), "XML Schema Cache 6.0", "Msxml2.XMLSchemaCache.6.0", "Msxml2.XMLSchemaCache.6.0", CACHE),
+    (v6(0x0C), "SAX XML Reader 6.0", "Msxml2.SAXXMLReader.6.0", "Msxml2.SAXXMLReader.6.0", SAX),
+    (SAX_CLSID, "SAX XML Reader", "Msxml2.SAXXMLReader", "Msxml2.SAXXMLReader", SAX),
+    (guid(0x3124_C396, 0xFB13, 0x4836, [0xA6, 0xAD, 0x13, 0x17, 0xF1, 0x71, 0x36, 0x88]), "SAX XML Reader 3.0", "Msxml2.SAXXMLReader.3.0", "Msxml2.SAXXMLReader", SAX),
+    (guid(0x7C6E_29BC, 0x8B8B, 0x4C3D, [0x85, 0x9E, 0xAF, 0x6C, 0xD1, 0x58, 0xBE, 0x0F]), "SAX XML Reader 4.0", "Msxml2.SAXXMLReader.4.0", "Msxml2.SAXXMLReader", SAX),
 ];
+
+/// CLSID_SAXXMLReader (msxml2.h's, unversioned).
+const SAX_CLSID: Guid = guid(0x079A_A557, 0x4A18, 0x424A, [0x8E, 0xEE, 0xE3, 0x9F, 0x0A, 0x8D, 0x41, 0xB9]);
 
 /// CLSID_XMLSchemaCache (msxml2.h's, unversioned): made, not registered.
 const CACHE_CLSID: Guid = guid(0x3739_84C9, 0xB845, 0x449B, [0x91, 0xE7, 0x45, 0xAC, 0x83, 0x03, 0x6A, 0xDE]);
@@ -109,6 +119,7 @@ unsafe impl Sync for Factory {}
 static DOC_FACTORY: Factory = Factory { h: Hdr { vtbl: FACTORY_VTBL.0.as_ptr(), refs: 1, tag: T_FACTORY }, what: DOC };
 static HTTP_FACTORY: Factory = Factory { h: Hdr { vtbl: FACTORY_VTBL.0.as_ptr(), refs: 1, tag: T_FACTORY }, what: HTTP };
 static CACHE_FACTORY: Factory = Factory { h: Hdr { vtbl: FACTORY_VTBL.0.as_ptr(), refs: 1, tag: T_FACTORY }, what: CACHE };
+static SAX_FACTORY: Factory = Factory { h: Hdr { vtbl: FACTORY_VTBL.0.as_ptr(), refs: 1, tag: T_FACTORY }, what: SAX };
 
 /// A new DOMDocument (referenced once).
 pub fn new_document() -> u32 {
@@ -126,6 +137,7 @@ unsafe extern "C" fn create_instance(this: *const Factory, outer: u32, iid: *con
     let o = match unsafe { (*this).what } {
         HTTP => http::new(),
         CACHE => scoll::new(Vec::new()),
+        SAX => sax::new(),
         _ => new_document(),
     };
     let r = unsafe { unk_qi(o as *mut Hdr, iid, out) };
@@ -164,6 +176,7 @@ pub unsafe extern "stdcall" fn DllGetClassObject(clsid: *const Guid, iid: *const
     let f = match what {
         HTTP => &HTTP_FACTORY,
         CACHE => &CACHE_FACTORY,
+        SAX => &SAX_FACTORY,
         _ => &DOC_FACTORY,
     };
     unsafe { unk_qi(f as *const Factory as *mut Hdr, iid, out) }

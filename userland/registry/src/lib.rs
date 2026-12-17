@@ -120,9 +120,10 @@ fn ready() -> bool {
         seed_shell_link();
         seed_hlink(Hive::System);
         seed_wic(Hive::System);
+        seed_msxml(Hive::System);
         seed_fonts();
         seed_no_ie_check();
-    seed_html_help();
+        seed_html_help();
     }
     true
 }
@@ -185,7 +186,6 @@ fn seed() {
     create(h, b"HKLM", b"SOFTWARE\\Classes\\CLSID");
     create(h, b"HKLM", b"SOFTWARE\\Classes\\Interface");
     create(h, b"HKLM", b"SOFTWARE\\Classes\\TypeLib");
-    seed_msxml(h);
     create(h, b"HKLM", b"CONFIG\\0001");
     create(h, b"HKLM", b"System\\CurrentControlSet\\Control");
     create_mapping(h, b"HKLM", b"SOFTWARE\\MICROSOFT\\WINDOWS\\CURRENTVERSION\\FONTS", fonts);
@@ -314,7 +314,7 @@ fn seed_shell_link() {
 /// MSXML 3's classes (W32XML.DLL is msxml3.dll, userland/w32xml):
 /// registered from the start, as Windows has them. (CLSID, name, ProgID,
 /// version-independent ProgID); W32XML's DllRegisterServer writes the same.
-const MSXML: [(&[u8], &[u8], &[u8], &[u8]); 15] = [
+const MSXML: [(&[u8], &[u8], &[u8], &[u8]); 19] = [
     (b"{2933BF90-7B36-11D2-B20E-00C04F983E60}", b"XML DOM Document", b"Microsoft.XMLDOM", b"Microsoft.XMLDOM"),
     (b"{2933BF91-7B36-11D2-B20E-00C04F983E60}", b"Free Threaded XML DOM Document", b"Microsoft.FreeThreadedXMLDOM", b"Microsoft.FreeThreadedXMLDOM"),
     (b"{F5078F1B-C551-11D3-89B9-0000F81FE221}", b"XML DOM Document 2.6", b"Msxml2.DOMDocument.2.6", b"Msxml2.DOMDocument"),
@@ -331,6 +331,10 @@ const MSXML: [(&[u8], &[u8], &[u8], &[u8]); 15] = [
     (b"{88D96A06-F192-11D4-A65F-0040963251E5}", b"Free Threaded XML DOM Document 6.0", b"Msxml2.FreeThreadedDOMDocument.6.0", b"Msxml2.FreeThreadedDOMDocument.6.0"),
     (b"{88D96A0A-F192-11D4-A65F-0040963251E5}", b"XML HTTP 6.0", b"Msxml2.XMLHTTP.6.0", b"Msxml2.XMLHTTP.6.0"),
     (b"{88D96A07-F192-11D4-A65F-0040963251E5}", b"XML Schema Cache 6.0", b"Msxml2.XMLSchemaCache.6.0", b"Msxml2.XMLSchemaCache.6.0"),
+    (b"{88D96A0C-F192-11D4-A65F-0040963251E5}", b"SAX XML Reader 6.0", b"Msxml2.SAXXMLReader.6.0", b"Msxml2.SAXXMLReader.6.0"),
+    (b"{079AA557-4A18-424A-8EEE-E39F0A8D41B9}", b"SAX XML Reader", b"Msxml2.SAXXMLReader", b"Msxml2.SAXXMLReader"),
+    (b"{3124C396-FB13-4836-A6AD-1317F1713688}", b"SAX XML Reader 3.0", b"Msxml2.SAXXMLReader.3.0", b"Msxml2.SAXXMLReader"),
+    (b"{7C6E29BC-8B8B-4C3D-859E-AF6CD158BE0F}", b"SAX XML Reader 4.0", b"Msxml2.SAXXMLReader.4.0", b"Msxml2.SAXXMLReader"),
 ];
 
 fn seed_msxml(h: Hive) {
@@ -351,7 +355,11 @@ fn seed_msxml(h: Hive) {
             store::set_value(&join(b"HKLM", sub), name, REG_SZ, &z(v));
         }
     };
-    for (clsid, name, progid, indep) in MSXML {
+    store::batch(|| for (clsid, name, progid, indep) in MSXML {
+        // (A registry from before a class was here lacks only that one.)
+        if store::exists(&join(b"HKLM", &classes(&[b"CLSID", clsid]))) {
+            continue;
+        }
         set(&classes(&[b"CLSID", clsid]), b"", name);
         set(&classes(&[b"CLSID", clsid, b"InprocServer32"]), b"", if progid.ends_with(b"6.0") { b"msxml6.dll" } else { b"msxml3.dll" });
         set(&classes(&[b"CLSID", clsid, b"InprocServer32"]), b"ThreadingModel", b"Both");
@@ -361,7 +369,7 @@ fn seed_msxml(h: Hive) {
             set(&classes(&[p]), b"", name);
             set(&classes(&[p, b"CLSID"]), b"", clsid);
         }
-    }
+    });
 }
 
 pub(crate) fn upper(s: &[u8]) -> Vec<u8> {

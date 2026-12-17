@@ -485,6 +485,9 @@ pub const T_FACTORY: u32 = 6;
 pub const T_HTTP: u32 = 7;
 pub const T_ENUM: u32 = 8;
 pub const T_SCOLL: u32 = 9;
+pub const T_SAX: u32 = 10;
+pub const T_SAX_LOC: u32 = 11;
+pub const T_SAX_ATTRS: u32 = 12;
 
 /// Every object of ours starts so.
 #[repr(C)]
@@ -585,6 +588,9 @@ pub(crate) unsafe extern "C" fn unk_qi(this: *mut Hdr, iid: *const Guid, out: *m
             T_HTTP => g == IID_IDISPATCH || g == IID_XMLHTTP,
             T_ENUM => g == IID_ENUMVARIANT,
             T_SCOLL => g == IID_IDISPATCH || g == crate::scoll::IID_SCHEMACOLL,
+            T_SAX => g == crate::sax::IID_SAXXMLREADER,
+            T_SAX_LOC => g == crate::sax::IID_SAXLOCATOR,
+            T_SAX_ATTRS => g == crate::sax::IID_SAXATTRIBUTES,
             _ => false,
         };
     if !ok {
@@ -633,6 +639,7 @@ pub(crate) unsafe extern "C" fn unk_release(this: *mut Hdr) -> u32 {
             T_HTTP => crate::http::free(this),
             T_ENUM => crate::lists::free_enum(this),
             T_SCOLL => crate::scoll::free(this),
+            T_SAX | T_SAX_LOC | T_SAX_ATTRS => crate::sax::free(this),
             _ => {}
         }
     }

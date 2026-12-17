@@ -46,6 +46,18 @@ impl Src {
             None => ParseErr { code, reason: format!("{reason}\r\n"), url: url.into(), ..Default::default() },
         }
     }
+
+    /// From `at`, at this line and column (from 1), to `to` after it.
+    pub fn step(&self, at: usize, mut line: i32, mut col: i32, to: usize) -> (usize, i32, i32) {
+        let to = to.min(self.s.len());
+        if to <= at {
+            return (at, line, col);
+        }
+        for &c in &self.s[at..to] {
+            (line, col) = if c == '\n' { (line + 1, 1) } else { (line, col + 1) };
+        }
+        (to, line, col)
+    }
 }
 
 fn locate(s: &[char], pos: usize, code: u32, reason: &str, url: &str) -> ParseErr {

@@ -204,20 +204,16 @@ fn load_fail(dp: *mut Doc, code: u32, reason: &str, url: &str) -> bool {
     false
 }
 
-/// load's source: a file or URL, a stream, bytes, a document.
-pub fn load_var(dp: *mut Doc, src: &Variant) -> bool {
+/// What load's (and the SAX reader's) argument names: a file or URL, a
+/// stream, bytes, a document. Its text and URL, or an error's code and
+/// text (and URL).
+pub fn source(src: &Variant) -> Result<(String, String), (u32, String, String)> {
     let v = src.deref();
     if v.vt == VT_BSTR {
         let url = from_bstr(v.lo);
-        let lower = url.to_ascii_lowercase();
-        let bytes = if lower.starts_with("http://") || lower.starts_with("https://") {
-            crate::http::fetch(&url)
-        } else {
-            read_file(&url)
-        };
-        return match bytes {
-            Some(b) => load_text(dp, &crate::enc::decode(&b), &url),
-            None => load_fail(dp, 0x800C_0006, "The system cannot locate the object specified.", &url),
+        return match fetch_text(&url) {
+            Some(t) => Ok((t, url)),
+            None => Err((0x800C_0006, "The system cannot locate the object specified.".into(), url)),
         };
     }
     if v.vt == VT_ARRAY | VT_UI1 && v.lo != 0 {
@@ -225,21 +221,28 @@ pub fn load_var(dp: *mut Doc, src: &Variant) -> bool {
         let sa = v.lo as *const u32;
         let (data, count) = unsafe { (*sa.add(3), *sa.add(4)) };
         let b = unsafe { core::slice::from_raw_parts(data as *const u8, count as usize) };
-        return load_text(dp, &crate::enc::decode(b), "");
+        return Ok((crate::enc::decode(b), String::new()));
     }
     let unk = v.unk();
     if unk != 0 {
         if let Some((sd, si)) = node_of(unk) {
             if unsafe { (*sd).kind(si) } == DOCUMENT {
-                let text = crate::ser::xml(unsafe { &*sd }, si, true);
-                return load_text(dp, &text, "");
+                return Ok((crate::ser::xml(unsafe { &*sd }, si, true), String::new()));
             }
         }
         if let Some(b) = read_stream(unk) {
-            return load_text(dp, &crate::enc::decode(&b), "");
+            return Ok((crate::enc::decode(&b), String::new()));
         }
     }
-    load_fail(dp, 0x8007_0057, "The parameter is incorrect.", "")
+    Err((0x8007_0057, "The parameter is incorrect.".into(), String::new()))
+}
+
+/// load.
+pub fn load_var(dp: *mut Doc, src: &Variant) -> bool {
+    match source(src) {
+        Ok((text, url)) => load_text(dp, &text, &url),
+        Err((code, why, url)) => load_fail(dp, code, &why, &url),
+    }
 }
 
 /// The bytes `save` writes.
