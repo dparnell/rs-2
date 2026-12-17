@@ -825,19 +825,120 @@ pub unsafe extern "stdcall" fn MsiSetComponentStateA(h: u32, f: *const u8, s: i3
     crate::api("MsiSetComponentStateA", format_args!("{:x} {:x} {:x}", h as usize, f as usize, s as usize));
     set_state(h, unsafe { from_a(f) }, s, true)
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn MsiGetFeatureCostW(h: u32, _f: *const u16, _t: i32, _s: i32, cost: *mut i32) -> u32 {
-    crate::api("MsiGetFeatureCostW", format_args!("{:x} {:x} {:x} {:x} {:x}", h as usize, _f as usize, _t as usize, _s as usize, cost as usize));
-    if !cost.is_null() {
-        unsafe { *cost = 0 };
+fn feature_cost(h: u32, f: Option<String>, tree: i32, state: i32, cost: *mut i32) -> u32 {
+    let Some(f) = f else { return ERROR_INVALID_PARAMETER };
+    let r = STATE.with(|st| {
+        let Some(se) = st.session(h) else { return Err(ERROR_INVALID_HANDLE) };
+        if !se.features.contains_key(&f) { Err(ERROR_UNKNOWN_FEATURE) } else { Ok(se.feature_cost(&f, tree, state)) }
+    });
+    match r {
+        Ok(_) if cost.is_null() => ERROR_INVALID_PARAMETER,
+        Ok(n) => {
+            unsafe { *cost = n };
+            ERROR_SUCCESS
+        }
+        Err(e) => e,
     }
-    if STATE.with(|st| st.session_of(h).is_some()) { ERROR_SUCCESS } else { ERROR_INVALID_HANDLE }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn MsiGetFeatureCostW(h: u32, f: *const u16, t: i32, s: i32, cost: *mut i32) -> u32 {
+    crate::api("MsiGetFeatureCostW", format_args!("{:x} {:x} {:x} {:x} {:x}", h, f as usize, t, s, cost as usize));
+    feature_cost(h, unsafe { from_w(f) }, t, s, cost)
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MsiGetFeatureCostA(h: u32, f: *const u8, t: i32, s: i32, cost: *mut i32) -> u32 {
-    crate::api("MsiGetFeatureCostA", format_args!("{:x} {:x} {:x} {:x} {:x}", h as usize, f as usize, t as usize, s as usize, cost as usize));
-    let _ = f;
-    unsafe { MsiGetFeatureCostW(h, core::ptr::null(), t, s, cost) }
+    crate::api("MsiGetFeatureCostA", format_args!("{:x} {:x} {:x} {:x} {:x}", h, f as usize, t, s, cost as usize));
+    feature_cost(h, unsafe { from_a(f) }, t, s, cost)
+}
+
+fn valid_states(h: u32, f: Option<String>, out: *mut u32) -> u32 {
+    let Some(f) = f else { return ERROR_INVALID_PARAMETER };
+    if out.is_null() {
+        return ERROR_INVALID_PARAMETER;
+    }
+    STATE.with(|st| {
+        let Some(se) = st.session(h) else { return ERROR_INVALID_HANDLE };
+        let Some(v) = se.valid_states(&f) else { return ERROR_UNKNOWN_FEATURE };
+        unsafe { *out = v };
+        ERROR_SUCCESS
+    })
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn MsiGetFeatureValidStatesW(h: u32, f: *const u16, out: *mut u32) -> u32 {
+    crate::api("MsiGetFeatureValidStatesW", format_args!("{:x} {:x} {:x}", h, f as usize, out as usize));
+    valid_states(h, unsafe { from_w(f) }, out)
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn MsiGetFeatureValidStatesA(h: u32, f: *const u8, out: *mut u32) -> u32 {
+    crate::api("MsiGetFeatureValidStatesA", format_args!("{:x} {:x} {:x}", h, f as usize, out as usize));
+    valid_states(h, unsafe { from_a(f) }, out)
+}
+
+/// What component `c` in `state` costs on its drive (the only one it has
+/// costs on): the drive and 512-byte units. Without a component, the
+/// installer's own costs, on the system drive: its copy of the package.
+fn component_costs(h: u32, c: Option<String>, i: u32, state: i32) -> Result<(String, i32), u32> {
+    STATE.with(|st| {
+        let Some(se) = st.session(h) else { return Err(ERROR_INVALID_HANDLE) };
+        if i > 0 {
+            return Err(ERROR_NO_MORE_ITEMS);
+        }
+        let Some(c) = c.filter(|c| !c.is_empty()) else {
+            return Ok((se.get("WindowsVolume").chars().take(2).collect(), 0x4000));
+        };
+        let Some(dir) = se.components.get(&c).map(|x| x.directory.clone()) else { return Err(ERROR_UNKNOWN_COMPONENT) };
+        let drive = se.dirs.get(&dir).map_or(String::new(), |d| d.0.chars().take(2).collect());
+        Ok((drive, se.component_cost(&c, state)))
+    })
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn MsiEnumComponentCostsW(h: u32, c: *const u16, i: u32, s: i32, drive: *mut u16, pcch: *mut u32, cost: *mut i32, temp: *mut i32) -> u32 {
+    crate::api("MsiEnumComponentCostsW", format_args!("{:x} {:x} {} {}", h, c as usize, i, s));
+    match component_costs(h, unsafe { from_w(c) }, i, s) {
+        Ok((d, n)) => unsafe {
+            (*cost, *temp) = (n, 0);
+            out_w(&d, drive, pcch)
+        },
+        Err(e) => e,
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn MsiEnumComponentCostsA(h: u32, c: *const u8, i: u32, s: i32, drive: *mut u8, pcch: *mut u32, cost: *mut i32, temp: *mut i32) -> u32 {
+    crate::api("MsiEnumComponentCostsA", format_args!("{:x} {:x} {} {}", h, c as usize, i, s));
+    match component_costs(h, unsafe { from_a(c) }, i, s) {
+        Ok((d, n)) => unsafe {
+            (*cost, *temp) = (n, 0);
+            out_a(&d, drive, pcch)
+        },
+        Err(e) => e,
+    }
+}
+
+/// The products a component was installed by, one at a time.
+fn client(id: Option<String>, i: u32) -> Result<String, u32> {
+    let Some(id) = id else { return Err(ERROR_INVALID_PARAMETER) };
+    let mut l = products().into_iter().filter(|p| reg_get(HKLM, &format!("{}\\{}\\ComponentIds", PRODUCTS, p), &id).is_some());
+    match l.nth(i as usize) {
+        Some(p) => Ok(p),
+        None if i == 0 => Err(ERROR_UNKNOWN_COMPONENT),
+        None => Err(ERROR_NO_MORE_ITEMS),
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn MsiEnumClientsW(id: *const u16, i: u32, buf: *mut u16) -> u32 {
+    crate::api("MsiEnumClientsW", format_args!("{:x} {}", id as usize, i));
+    match client(unsafe { from_w(id) }, i) {
+        Ok(p) => unsafe { guid_out_w(&p, buf) },
+        Err(e) => e,
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn MsiEnumClientsA(id: *const u8, i: u32, buf: *mut u8) -> u32 {
+    crate::api("MsiEnumClientsA", format_args!("{:x} {}", id as usize, i));
+    match client(unsafe { from_a(id) }, i) {
+        Ok(p) => unsafe { guid_out_a(&p, buf) },
+        Err(e) => e,
+    }
 }
 
 // ---- The UI ----

@@ -555,9 +555,13 @@ fn cost_finalize(se: &mut Session, host: &mut dyn Host) -> u32 {
     // Components: local if a feature of theirs is going local, absent if
     // all their features are going away.
     let fc: Vec<(String, String)> = se.db.rows("FeatureComponents").map(|r| (r.s("Feature_").to_string(), r.s("Component_").to_string())).collect();
+    let mut of: BTreeMap<&str, Vec<&String>> = BTreeMap::new();
+    for (f, c) in &fc {
+        of.entry(c).or_default().push(f);
+    }
     let cnames: Vec<String> = se.components.keys().cloned().collect();
     for c in &cnames {
-        let feats: Vec<&String> = fc.iter().filter(|(_, x)| x == c).map(|(f, _)| f).collect();
+        let feats: Vec<&String> = of.remove(c.as_str()).unwrap_or_default();
         let st = host.reg_get(HKLM, &format!("{}\\{}\\Components", PRODUCTS, pc), c).map(|v| v.text());
         let inst = if st.is_some() { ST_LOCAL } else if installed { ST_ABSENT } else { ST_UNKNOWN };
         let going = feats.iter().any(|f| se.features.get(*f).is_some_and(|x| x.action == ST_LOCAL || (x.action == ST_UNKNOWN && x.installed == ST_LOCAL)));

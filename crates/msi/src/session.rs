@@ -149,6 +149,9 @@ pub struct Session {
     pub scheduled: bool,
     pub costed: bool,
     pub package_path: String,
+    /// What each component's files take on disk, in 512-byte units (made
+    /// when first asked for), and each feature's components.
+    costs: Option<(BTreeMap<String, i32>, BTreeMap<String, Vec<String>>)>,
 }
 
 /// Environment access for conditions and formatting, with the host.
@@ -217,6 +220,72 @@ pub fn dir_path(s: &str) -> String {
 }
 
 impl Session {
+    fn costs(&mut self) -> &(BTreeMap<String, i32>, BTreeMap<String, Vec<String>>) {
+        if self.costs.is_none() {
+            let mut c: BTreeMap<String, i32> = BTreeMap::new();
+            for r in self.db.rows("File") {
+                // Whole clusters of 4 KB.
+                let n = (r.int("FileSize").unwrap_or(0).max(0) as u32).div_ceil(4096) as i32 * 8;
+                *c.entry(r.s("Component_").to_string()).or_default() += n;
+            }
+            for r in self.db.rows("ReserveCost") {
+                *c.entry(r.s("Component_").to_string()).or_default() += r.int("ReserveLocal").unwrap_or(0) / 512;
+            }
+            let mut f: BTreeMap<String, Vec<String>> = BTreeMap::new();
+            for r in self.db.rows("FeatureComponents") {
+                f.entry(r.s("Feature_").to_string()).or_default().push(r.s("Component_").to_string());
+            }
+            self.costs = Some((c, f));
+        }
+        self.costs.as_ref().unwrap()
+    }
+
+    /// What component `c` takes in `state`, in 512-byte units.
+    pub fn component_cost(&mut self, c: &str, state: i32) -> i32 {
+        if state == ST_LOCAL { self.costs().0.get(c).copied().unwrap_or(0) } else { 0 }
+    }
+
+    /// The same of a feature: its own components' (tree 0), with its
+    /// features' (1) or its parents' (2).
+    pub fn feature_cost(&mut self, f: &str, tree: i32, state: i32) -> i32 {
+        let mut names = alloc::vec![f.to_string()];
+        let mut i = 0;
+        while i < names.len() && tree != 0 {
+            let n = names[i].clone();
+            i += 1;
+            if tree == 1 {
+                names.extend(self.features.iter().filter(|(k, x)| x.parent == n && **k != n).map(|(k, _)| k.clone()));
+            } else if let Some(p) = self.features.get(&n).map(|x| x.parent.clone()).filter(|p| !p.is_empty() && !names.contains(p)) {
+                names.push(p);
+            }
+        }
+        if state != ST_LOCAL {
+            return 0;
+        }
+        let holds: Vec<String> = {
+            let fc = &self.costs().1;
+            names.iter().filter_map(|n| fc.get(n)).flatten().cloned().collect()
+        };
+        // A component whose condition is false is not installed.
+        holds.iter().filter(|c| self.components.get(*c).is_some_and(|x| x.condition.is_empty() || self.holds(None, &x.condition))).cloned().collect::<Vec<_>>().iter().fold(0i32, |a, c| a.saturating_add(self.component_cost(c, state)))
+    }
+
+    /// The states feature `f` can be put in, a bit for each INSTALLSTATE.
+    pub fn valid_states(&self, f: &str) -> Option<u32> {
+        let x = self.features.get(f)?;
+        let a = x.attributes;
+        // Local and (unless the feature says no) absent and advertised;
+        // rs2 runs nothing from the source.
+        let mut s = 1 << ST_LOCAL;
+        if a & 0x10 == 0 {
+            s |= 1 << ST_ABSENT;
+        }
+        if a & 8 == 0 {
+            s |= 1 << ST_ADVERTISED;
+        }
+        Some(s)
+    }
+
     /// A session for a package. `props` are the command line's
     /// (PROPERTY=VALUE pairs), `system` the machine's (VersionNT,
     /// ProgramFilesFolder, ...), from the host.
@@ -235,6 +304,7 @@ impl Session {
             scheduled: false,
             costed: false,
             package_path: package_path.to_string(),
+            costs: None,
         };
         for (k, v) in system {
             s.props.insert(k.clone(), v.clone());

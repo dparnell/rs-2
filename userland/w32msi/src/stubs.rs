@@ -81,16 +81,6 @@ pub extern "stdcall" fn MsiEnableUIPreview(a0: u32, a1: u32) -> u32 {
     120
 }
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn MsiEnumClientsA(a0: u32, a1: u32, a2: u32) -> u32 {
-    trace("MsiEnumClientsA: not implemented");
-    120
-}
-#[unsafe(no_mangle)]
-pub extern "stdcall" fn MsiEnumClientsW(a0: u32, a1: u32, a2: u32) -> u32 {
-    trace("MsiEnumClientsW: not implemented");
-    120
-}
-#[unsafe(no_mangle)]
 pub extern "stdcall" fn MsiEnumComponentsA(a0: u32, a1: u32) -> u32 {
     trace("MsiEnumComponentsA: not implemented");
     120
@@ -118,16 +108,6 @@ pub extern "stdcall" fn MsiGetFeatureUsageA(a0: u32, a1: u32, a2: u32, a3: u32) 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn MsiGetFeatureUsageW(a0: u32, a1: u32, a2: u32, a3: u32) -> u32 {
     trace("MsiGetFeatureUsageW: not implemented");
-    120
-}
-#[unsafe(no_mangle)]
-pub extern "stdcall" fn MsiGetFeatureValidStatesA(a0: u32, a1: u32, a2: u32) -> u32 {
-    trace("MsiGetFeatureValidStatesA: not implemented");
-    120
-}
-#[unsafe(no_mangle)]
-pub extern "stdcall" fn MsiGetFeatureValidStatesW(a0: u32, a1: u32, a2: u32) -> u32 {
-    trace("MsiGetFeatureValidStatesW: not implemented");
     120
 }
 #[unsafe(no_mangle)]
@@ -423,16 +403,6 @@ pub extern "stdcall" fn MsiGetFileHashA(a0: u32, a1: u32, a2: u32) -> u32 {
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn MsiGetFileHashW(a0: u32, a1: u32, a2: u32) -> u32 {
     trace("MsiGetFileHashW: not implemented");
-    120
-}
-#[unsafe(no_mangle)]
-pub extern "stdcall" fn MsiEnumComponentCostsA(a0: u32, a1: u32, a2: u32, a3: u32, a4: u32, a5: u32, a6: u32, a7: u32) -> u32 {
-    trace("MsiEnumComponentCostsA: not implemented");
-    120
-}
-#[unsafe(no_mangle)]
-pub extern "stdcall" fn MsiEnumComponentCostsW(a0: u32, a1: u32, a2: u32, a3: u32, a4: u32, a5: u32, a6: u32, a7: u32) -> u32 {
-    trace("MsiEnumComponentCostsW: not implemented");
     120
 }
 #[unsafe(no_mangle)]
