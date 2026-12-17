@@ -252,7 +252,17 @@ pub struct Rich {
     changed: bool,
     /// EM_REPLACESEL with wParam FALSE: no undo step.
     no_undo: bool,
+    /// The Text Object Model (tom.rs): its objects, where its ranges are,
+    /// Freeze's count, edits undone in one go and undo turned off.
+    tom: *mut tom::Shared,
+    ranges: Vec<Option<(usize, usize)>>,
+    freeze: i32,
+    undo_group: u32,
+    undo_off: bool,
 }
+
+#[path = "tom.rs"]
+mod tom;
 
 /// The process's last copy: the plain text put on the clipboard and the
 /// RTF it came from (rs2's clipboard holds text only), for a paste.
@@ -387,6 +397,7 @@ impl Rich {
     }
 
     fn restore(&mut self, s: Snap) {
+        self.edited_to(&s.text);
         self.doc.text = s.text;
         self.doc.cf = s.cf;
         self.doc.pf = s.pf;
@@ -398,7 +409,7 @@ impl Rich {
 
     /// Note an undo step (typing continues the last one).
     fn checkpoint(&mut self, typing: bool) {
-        if self.no_undo {
+        if self.no_undo || self.undo_off || self.undo_group > 0 {
             return;
         }
         if typing && self.typing && !self.undo.is_empty() {
@@ -586,9 +597,16 @@ fn place_caret(h: u32) {
 
 /// Scroll so the caret shows.
 fn scroll_caret(h: u32) {
+    if let Some(t) = st(h) {
+        scroll_to(h, t.active);
+    }
+}
+
+/// Scroll so a position shows.
+fn scroll_to(h: u32, i: usize) {
     let Some(t) = st(h) else { return };
     let r = format_rect(h, t);
-    let k = t.line_of(t.active);
+    let k = t.line_of(i);
     let Some(l) = t.lines.get(k).copied() else { return };
     let (oy, ox) = (t.yscroll, t.xscroll);
     let ht = r.b - r.t;
@@ -598,7 +616,7 @@ fn scroll_caret(h: u32) {
         t.yscroll = (l.y + l.h - ht).max(0);
     }
     if wraps(h, t).is_none() {
-        let (x, _, _) = pos_xy(h, t.active);
+        let (x, _, _) = pos_xy(h, i);
         let Some(t) = st(h) else { return };
         let cx = x - r.l + t.xscroll;
         let w = r.r - r.l;
@@ -765,6 +783,7 @@ fn replace_sel_text(h: u32, s: &[u16], typing: bool, limit: bool) -> bool {
     t.checkpoint(typing);
     t.doc.delete(a, b);
     t.doc.insert(a, &s, cf);
+    t.edited(a, b, s.len());
     if t.doc.len() == 0 {
         t.doc.end_cf = cf;
     }
@@ -783,6 +802,7 @@ fn replace_doc(h: u32, a: usize, b: usize, d: &Doc) {
     t.checkpoint(false);
     t.doc.delete(a, b);
     t.doc.insert_doc(a, d);
+    t.edited(a, b, d.len());
     let p = a + d.len();
     t.anchor = p;
     t.active = p;
@@ -807,6 +827,7 @@ fn set_all(h: u32, mut d: Doc, keep_undo: bool) {
         d.delete(n - 1, n);
     }
     let cfs = d.cfs.clone();
+    t.edited(0, t.len(), d.len());
     t.doc.text.clear();
     t.doc.cf.clear();
     t.doc.pf.clear();
@@ -837,6 +858,7 @@ fn delete_range(h: u32, a: usize, b: usize, m: u32) -> bool {
     let cf = t.doc.cf[a];
     t.checkpoint(false);
     t.doc.delete(a, b);
+    t.edited(a, b, 0);
     if t.doc.len() == 0 {
         t.doc.end_cf = cf;
     }
@@ -1150,6 +1172,12 @@ fn get_char_format(h: u32, w: u32, l: u32) -> u32 {
         let f = t.doc.cfs[t.insert_cf(a, b) as usize].clone();
         return write_cf(l, &f, CFM_ALL2);
     }
+    let (f, mask) = char_format_of(t, a, b);
+    write_cf(l, &f, mask)
+}
+
+/// The format of [a, b)'s first character and what all agree on.
+fn char_format_of(t: &Rich, a: usize, b: usize) -> (CharFmt, u32) {
     let f = t.doc.cfs[t.doc.cf[a] as usize].clone();
     let mut mask = CFM_ALL2;
     let mut seen: Vec<u16> = Vec::new();
@@ -1160,7 +1188,7 @@ fn get_char_format(h: u32, w: u32, l: u32) -> u32 {
             mask &= f.agree(&t.doc.cfs[id as usize]);
         }
     }
-    write_cf(l, &f, mask)
+    (f, mask)
 }
 
 fn set_char_format(h: u32, w: u32, l: u32) -> u32 {
@@ -1237,6 +1265,12 @@ fn set_char_format(h: u32, w: u32, l: u32) -> u32 {
 fn get_para_format(h: u32, l: u32) -> u32 {
     let Some(t) = st(h) else { return 0 };
     let (a, b) = t.sel();
+    let (f, mask) = para_format_of(t, a, b);
+    write_pf(l, &f, mask)
+}
+
+/// The same for the paragraphs [a, b) touches.
+fn para_format_of(t: &Rich, a: usize, b: usize) -> (ParaFmt, u32) {
     let f = t.doc.pfs[t.doc.pf_at(a) as usize].clone();
     let mut mask = PFM_ALL2;
     let mut i = t.doc.para_start(a);
@@ -1248,7 +1282,7 @@ fn get_para_format(h: u32, l: u32) -> u32 {
         }
         i = e + 1;
     }
-    write_pf(l, &f, mask)
+    (f, mask)
 }
 
 fn set_para_format(h: u32, l: u32) -> u32 {
@@ -1691,21 +1725,8 @@ fn put_str(buf: u32, max: usize, s: &[u16], wide: bool, nul: bool) -> u32 {
     n as u32
 }
 
-fn find_text(h: u32, flags: u32, p: u32, wide: bool, ex: bool) -> u32 {
-    let Some(t) = st(h) else { return u32::MAX };
-    if p == 0 {
-        return u32::MAX;
-    }
-    let (cmin, cmax) = (rd32(p, 0) as i32, rd32(p, 4) as i32);
-    let pat = plain_in(&read_str(rd32(p, 8), wide), true);
-    if pat.is_empty() {
-        return u32::MAX;
-    }
-    let down = t.v1 || flags & FR_DOWN != 0;
-    let lo_e = if down { cmin } else if cmax < 0 { 0 } else { cmax.min(cmin) };
-    let hi_e = if down { cmax } else { cmin };
-    let lo = t.int(lo_e.max(0));
-    let hi = if hi_e < 0 { t.len() } else { t.int(hi_e) }.max(lo);
+/// The first (or, upwards, the last) place of `pat` inside [lo, hi).
+fn find_in(t: &Rich, pat: &[u16], lo: usize, hi: usize, flags: u32, down: bool) -> Option<usize> {
     let fold = |c: u16| -> u16 {
         if flags & FR_MATCHCASE != 0 {
             c
@@ -1730,7 +1751,25 @@ fn find_text(h: u32, flags: u32, p: u32, wide: bool, ex: bool) -> u32 {
         }
         true
     };
-    let found = if down { (lo..hi.saturating_sub(pat.len() - 1).max(lo)).find(|&i| is_at(i)) } else { (lo..hi.saturating_sub(pat.len() - 1).max(lo)).rev().find(|&i| is_at(i)) };
+    if down { (lo..hi.saturating_sub(pat.len() - 1).max(lo)).find(|&i| is_at(i)) } else { (lo..hi.saturating_sub(pat.len() - 1).max(lo)).rev().find(|&i| is_at(i)) }
+}
+
+fn find_text(h: u32, flags: u32, p: u32, wide: bool, ex: bool) -> u32 {
+    let Some(t) = st(h) else { return u32::MAX };
+    if p == 0 {
+        return u32::MAX;
+    }
+    let (cmin, cmax) = (rd32(p, 0) as i32, rd32(p, 4) as i32);
+    let pat = plain_in(&read_str(rd32(p, 8), wide), true);
+    if pat.is_empty() {
+        return u32::MAX;
+    }
+    let down = t.v1 || flags & FR_DOWN != 0;
+    let lo_e = if down { cmin } else if cmax < 0 { 0 } else { cmax.min(cmin) };
+    let hi_e = if down { cmax } else { cmin };
+    let lo = t.int(lo_e.max(0));
+    let hi = if hi_e < 0 { t.len() } else { t.int(hi_e) }.max(lo);
+    let found = find_in(t, &pat, lo, hi, flags, down);
     let Some(i) = found else {
         if ex {
             wr32(p, 12, u32::MAX);
@@ -1826,6 +1865,11 @@ fn new_state(h: u32, v1: bool) -> Rich {
         sel_was: (0, 0),
         changed: false,
         no_undo: false,
+        tom: core::ptr::null_mut(),
+        ranges: Vec::new(),
+        freeze: 0,
+        undo_group: 0,
+        undo_off: false,
     }
 }
 
@@ -1861,6 +1905,7 @@ fn proc_(h: u32, m: u32, w: u32, l: u32, v1: bool, wide: bool) -> u32 {
     if m == WM_NCDESTROY {
         let p = unsafe { SetWindowLongW(h, 0, 0) } as *mut Rich;
         if !p.is_null() {
+            tom::gone(unsafe { (*p).tom });
             drop(unsafe { Box::from_raw(p) });
         }
         return def(h, m, w, l, wide);
@@ -2460,10 +2505,12 @@ fn handle(h: u32, m: u32, w: u32, l: u32, wide: bool) -> u32 {
         }
         EM_CANPASTE => (unsafe { IsClipboardFormatAvailable(1) } != 0 || unsafe { IsClipboardFormatAvailable(13) } != 0) as u32,
         EM_GETOLEINTERFACE => {
+            // (RichEdit 1.0 has no Text Object Model.)
+            let p = if l == 0 || t.v1 { 0 } else { tom::interface(h) };
             if l != 0 {
-                wr32(l, 0, 0);
+                wr32(l, 0, p);
             }
-            0
+            (p != 0) as u32
         }
         EM_SETOLECALLBACK => 0,
         EM_GETSCROLLPOS => {

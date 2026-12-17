@@ -1478,8 +1478,48 @@ static LRESULT CALLBACK gm_proc(int code, WPARAM wp, LPARAM lp)
     return CallNextHookEx(gm_hook, code, wp, lp);
 }
 
+/* What windows hear when their parent goes: "a" to "c" for WM_DESTROY of
+   the frame, the view and the view's child, "A" to "C" for WM_NCDESTROY. */
+static char going[16];
+static LRESULT CALLBACK going_proc(HWND h, UINT m, WPARAM wp, LPARAM lp)
+{
+    if (m == WM_DESTROY || m == WM_NCDESTROY) {
+        char s[2] = { (char)((m == WM_DESTROY ? 'a' : 'A') + GetWindowLongA(h, GWL_ID)), 0 };
+        if (m == WM_DESTROY && GetWindowLongA(h, GWL_ID) && !GetWindowLongA(GetParent(h), GWL_WNDPROC))
+            s[0] = '?';
+        lstrcatA(going, s);
+        if (m == WM_DESTROY)
+            DestroyWindow(h); /* (under way already) */
+    }
+    return DefWindowProcA(h, m, wp, lp);
+}
+
+static void going_checks(void)
+{
+    WNDCLASSA wc = {0};
+    HWND a, b, s;
+    RECT r;
+    wc.lpfnWndProc = going_proc;
+    wc.hInstance = GetModuleHandleA(NULL);
+    wc.lpszClassName = "Gui32Going";
+    RegisterClassA(&wc);
+    a = CreateWindowA("Gui32Going", "", WS_CHILD | WS_VISIBLE, 0, 0, 100, 100, main_wnd, (HMENU)0, wc.hInstance, NULL);
+    b = CreateWindowA("Gui32Going", "", WS_CHILD | WS_VISIBLE, 0, 0, 90, 90, a, (HMENU)1, wc.hInstance, NULL);
+    CreateWindowA("Gui32Going", "", WS_CHILD | WS_VISIBLE, 0, 0, 80, 80, b, (HMENU)2, wc.hInstance, NULL);
+    s = CreateWindowA("SCROLLBAR", "", WS_CHILD | SBS_VERT | SBS_RIGHTALIGN, 0, 0, 80, 90, a, (HMENU)9, wc.hInstance, NULL);
+    GetWindowRect(s, &r);
+    MapWindowPoints(NULL, a, (POINT *)&r, 2);
+    if (r.right != 80 || r.bottom != 90)
+        printf("  %ld,%ld-%ld,%ld\n", r.left, r.top, r.right, r.bottom);
+    check("SBS_RIGHTALIGN: the standard width at the right", r.right == 80 && r.right - r.left == GetSystemMetrics(SM_CXVSCROLL) && r.bottom == 90);
+    DestroyWindow(a);
+    check("WM_DESTROY from the parent down, then WM_NCDESTROY from the children up", !lstrcmpA(going, "abcCBA"));
+    check("... all gone", !IsWindow(a) && !IsWindow(b) && !IsWindow(s));
+}
+
 static void hook_checks(void)
 {
+    going_checks();
     MSG m;
     cwp_hook = SetWindowsHookExA(WH_CALLWNDPROC, cwp_proc, NULL, GetCurrentThreadId());
     cwp_hook2 = SetWindowsHookExA(WH_CALLWNDPROC, cwp_proc2, NULL, GetCurrentThreadId());
