@@ -1087,6 +1087,93 @@ static void raster_cells(void)
     ReleaseDC(main_wnd, dc);
 }
 
+/* A CS_OWNDC window has one DC, which keeps what was selected into it
+   (Word's dialogs select their font when they are made); other windows
+   get a fresh one each time. */
+static HDC own_erase, own_paint;
+static HFONT own_font, own_seen;
+static int own_clipped;
+
+static LRESULT CALLBACK own_proc(HWND h, UINT m, WPARAM w, LPARAM l)
+{
+    if (m == WM_ERASEBKGND)
+        own_erase = (HDC)w;
+    if (m == WM_PAINT) {
+        PAINTSTRUCT ps;
+        RECT all;
+        own_paint = BeginPaint(h, &ps);
+        own_seen = GetCurrentObject(own_paint, OBJ_FONT);
+        GetClientRect(h, &all);
+        FillRect(ps.hdc, &all, GetStockObject(BLACK_BRUSH));
+        SetTextColor(ps.hdc, RGB(1, 2, 3));
+        own_clipped = GetDC(h) == ps.hdc && ReleaseDC(h, ps.hdc);
+        EndPaint(h, &ps);
+        return 0;
+    }
+    return DefWindowProcA(h, m, w, l);
+}
+
+static void own_dcs(void)
+{
+    WNDCLASSA wc = {0};
+    HWND h, k;
+    HDC dc, dc2;
+    HRGN rgn;
+    RECT part = {0, 0, 20, 20}, box;
+    HFONT old;
+    wc.lpfnWndProc = own_proc;
+    wc.hInstance = GetModuleHandleA(NULL);
+    wc.lpszClassName = "Gui32Own";
+    wc.style = CS_OWNDC;
+    RegisterClassA(&wc);
+    wc.lpfnWndProc = DefWindowProcA;
+    wc.lpszClassName = "Gui32NotOwn";
+    wc.style = 0;
+    RegisterClassA(&wc);
+    h = CreateWindowExA(WS_EX_TOPMOST, "Gui32Own", "", WS_POPUP | WS_VISIBLE, 0, 0, 60, 60, NULL, NULL, wc.hInstance, NULL);
+    k = CreateWindowA("Gui32NotOwn", "", WS_POPUP, 0, 0, 60, 60, NULL, NULL, wc.hInstance, NULL);
+    own_font = CreateFontA(-11, 0, 0, 0, 400, 0, 0, 0, 0, 0, 0, 0, 0, "Arial");
+    dc = GetDC(h);
+    old = SelectObject(dc, own_font);
+    SetTextColor(dc, RGB(9, 8, 7));
+    check("ReleaseDC of a CS_OWNDC window's DC", ReleaseDC(h, dc) == 1);
+    dc2 = GetDC(h);
+    check("a CS_OWNDC window keeps its DC", dc2 == dc && GetCurrentObject(dc2, OBJ_FONT) == own_font && GetTextColor(dc2) == RGB(9, 8, 7));
+    check("with DCX_CACHE it gives another", (dc2 = GetDCEx(h, NULL, DCX_CACHE)) != dc && GetCurrentObject(dc2, OBJ_FONT) != own_font);
+    ReleaseDC(h, dc2);
+    UpdateWindow(h);
+    own_erase = own_paint = NULL;
+    InvalidateRect(h, &part, TRUE);
+    SetPixel(dc, 40, 40, RGB(255, 255, 255));
+    UpdateWindow(h);
+    check("BeginPaint gives it too", own_paint == dc && own_erase == dc && own_seen == own_font && own_clipped);
+    check("within the update region", GetPixel(dc, 5, 5) == 0 && GetPixel(dc, 40, 40) == RGB(255, 255, 255));
+    check("and keeps what painting set", GetTextColor(dc) == RGB(1, 2, 3) && GetCurrentObject(dc, OBJ_FONT) == own_font);
+    rgn = CreateRectRgn(10, 10, 30, 30);
+    SelectClipRgn(dc, rgn);
+    DeleteObject(rgn);
+    InvalidateRect(h, NULL, TRUE);
+    SetPixel(dc, 15, 15, RGB(255, 0, 0));
+    UpdateWindow(h);
+    check("its clip region lasts", GetClipBox(dc, &box) == SIMPLEREGION && box.left == 10 && box.top == 10 && box.right == 30 && box.bottom == 30);
+    check("while painting too", GetPixel(dc, 15, 15) == 0);
+    SelectClipRgn(dc, NULL);
+    SetWindowPos(h, NULL, 0, 0, 80, 90, SWP_NOMOVE | SWP_NOZORDER);
+    SetPixel(dc, 70, 80, RGB(0, 255, 0));
+    check("and it follows the window's size", GetPixel(dc, 70, 80) == RGB(0, 255, 0));
+    SelectObject(dc, old);
+    dc2 = GetDC(k);
+    SelectObject(dc2, own_font);
+    ReleaseDC(k, dc2);
+    dc2 = GetDC(k);
+    check("other windows' DCs start afresh", GetCurrentObject(dc2, OBJ_FONT) != own_font);
+    ReleaseDC(k, dc2);
+    DestroyWindow(h);
+    check("it goes with its window", GetCurrentObject(dc, OBJ_FONT) == NULL);
+    DestroyWindow(k);
+    DeleteObject(own_font);
+}
+
 static void font_widths(void)
 {
     static const char *faces[] = {"Arial", "Times New Roman", "Courier New"};
@@ -1201,6 +1288,7 @@ static void user_checks(void)
     button_styles();
     font_widths();
     raster_cells();
+    own_dcs();
     system_cursors();
     combo_edit_notes();
     check("WM_CREATE", got_create == 1);

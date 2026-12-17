@@ -1156,7 +1156,13 @@ pub extern "stdcall" fn SelectObject(h: u32, o: u32) -> u32 {
     match obj(o) {
         Some(Obj::Brush { .. }) => core::mem::replace(&mut d.s.brush, o) as u32,
         Some(Obj::Pen { .. }) => core::mem::replace(&mut d.s.pen, o) as u32,
-        Some(Obj::Font(_)) => core::mem::replace(&mut d.s.font, o) as u32,
+        Some(Obj::Font(_)) => {
+            let old = core::mem::replace(&mut d.s.font, o) as u32;
+            if crate::tracing() {
+                trace(format_args!("W32 SelectObject {hdc:#x} {old:#x} -> {}", traced_font(h)));
+            }
+            old
+        }
         Some(Obj::Bitmap { .. }) => {
             if let Some(old) = dc_section(hdc) {
                 download(old);
@@ -1367,6 +1373,15 @@ pub extern "stdcall" fn CreateFontIndirectExA(p: u32) -> u32 {
     font_indirect(p, false)
 }
 
+/// The font a DC has, for the trace: handle, face, height, weight.
+fn traced_font(h: u32) -> alloc::string::String {
+    let Some(d) = dc(h16(h)) else { return "no DC".into() };
+    match obj(d.s.font) {
+        Some(Obj::Font(f)) => alloc::format!("[{:#x} {} {} {}]", d.s.font, alloc::string::String::from_utf8_lossy(face_name(&f)), f.height, f.weight),
+        _ => alloc::format!("[{:#x} gone]", d.s.font),
+    }
+}
+
 /// The face name of a font.
 fn face_name(f: &Font) -> &'static [u8] {
     gdi::wface_of(f.wface).name
@@ -1555,7 +1570,7 @@ fn ext_text_out_dx(h: u32, x: i32, y: i32, opts: u32, r: u32, t: &[u8], ex: &[gd
 pub extern "stdcall" fn ExtTextOutA(h: u32, x: i32, y: i32, o: u32, r: u32, s: u32, n: u32, dx: u32) -> i32 {
     let t = text_arg(s, n as i32, false);
     if crate::tracing() {
-        trace(format_args!("W32 ExtTextOutA {h:#x} {x},{y} {:?} dx {:?}", alloc::string::String::from_utf8_lossy(&t), advances(dx, n, o, &t)));
+        trace(format_args!("W32 ExtTextOutA {h:#x} {} {x},{y} {:?} dx {:?}", traced_font(h), alloc::string::String::from_utf8_lossy(&t), advances(dx, n, o, &t)));
     }
     let a = advances(dx, n, o, &t);
     ext_text_out_dx(h, x, y, o, r, &t, &[], &a)
@@ -1567,7 +1582,7 @@ pub extern "stdcall" fn ExtTextOutW(h: u32, x: i32, y: i32, o: u32, r: u32, s: u
     let (t, ex) = if o & 0x10 != 0 { Default::default() } else { wide_arg(h, s, n as i32) };
     let a = advances(dx, n, o, &t);
     if crate::tracing() {
-        trace(format_args!("W32 ExtTextOutW {h:#x} {x},{y} {:?} beyond {ex:x?} dx {a:?}", alloc::string::String::from_utf8_lossy(&t)));
+        trace(format_args!("W32 ExtTextOutW {h:#x} {} {x},{y} {:?} beyond {ex:x?} dx {a:?}", traced_font(h), alloc::string::String::from_utf8_lossy(&t)));
     }
     ext_text_out_dx(h, x, y, o, r, &t, &ex, &a)
 }
@@ -1584,14 +1599,14 @@ fn extent(h: u32, (t, ex): (Vec<u8>, Vec<gdi::Beyond>), p: u32) -> i32 {
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn GetTextExtentPoint32A(h: u32, s: u32, n: i32, p: u32) -> i32 {
     let r = extent(h, (text_arg(s, n.max(0), false), Vec::new()), p);
-    if crate::tracing() && r != 0 { crate::trace(format_args!("W32 GetTextExtent {h:#x} n {n} -> {}x{}", crate::rd32(p, 0), crate::rd32(p, 4))); }
+    if crate::tracing() && r != 0 { crate::trace(format_args!("W32 GetTextExtent {h:#x} {} n {n} -> {}x{}", traced_font(h), crate::rd32(p, 0), crate::rd32(p, 4))); }
     r
 }
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn GetTextExtentPoint32W(h: u32, s: u32, n: i32, p: u32) -> i32 {
     let r = extent(h, wide_arg(h, s, n), p);
-    if crate::tracing() && r != 0 { crate::trace(format_args!("W32 GetTextExtent {h:#x} n {n} -> {}x{}", crate::rd32(p, 0), crate::rd32(p, 4))); }
+    if crate::tracing() && r != 0 { crate::trace(format_args!("W32 GetTextExtent {h:#x} {} n {n} -> {}x{}", traced_font(h), crate::rd32(p, 0), crate::rd32(p, 4))); }
     r
 }
 
