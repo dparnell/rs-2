@@ -700,6 +700,42 @@ pub fn dc_size(hdc: u16) -> (i32, i32) {
     (r.r - r.l, d.height)
 }
 
+/// The part of a window DC's window that can be seen, in device units
+/// (None: not a window's DC, all of it can).
+pub fn visible(hdc: u16) -> Option<crate::region::Rects> {
+    let d = dc(hdc).filter(|d| matches!(d.kind, DcKind::Window | DcKind::Paint) && d.pmwnd != HWND_DESKTOP)?;
+    let hps = crate::bitmap::scratch_ps();
+    let rgn = unsafe { GpiCreateRegion(hps, 0, core::ptr::null()) };
+    if rgn == 0 {
+        return None;
+    }
+    let got = unsafe { WinQueryVisibleRegion(d.pmwnd, rgn) };
+    let v = (got != 0).then(|| crate::region::pm_rects(hps, rgn)).flatten();
+    unsafe { GpiDestroyRegion(hps, rgn) };
+    // (Desktop coordinates.)
+    let mut o = PointL { x: 0, y: 0 };
+    unsafe { WinMapWindowPoints(d.pmwnd, HWND_DESKTOP, &mut o, 1) };
+    v.map(|v| v.iter().map(|q| [q.l - o.x, d.height - (q.t - o.y), q.r - o.x, d.height - (q.b - o.y)]).collect())
+}
+
+/// The part of a window DC's window whose pels are its own: seen, and
+/// not waiting to be painted (where a window above has just gone its
+/// pels are still there).
+pub fn painted(hdc: u16) -> Option<crate::region::Rects> {
+    let v = visible(hdc)?;
+    let d = dc(hdc)?;
+    let hps = crate::bitmap::scratch_ps();
+    let rgn = unsafe { GpiCreateRegion(hps, 0, core::ptr::null()) };
+    if rgn == 0 {
+        return Some(v);
+    }
+    let got = unsafe { WinQueryUpdateRegion(d.pmwnd, rgn) };
+    let u = (got != 0).then(|| crate::region::pm_rects(hps, rgn)).flatten().unwrap_or_default();
+    unsafe { GpiDestroyRegion(hps, rgn) };
+    let u: crate::region::Rects = u.iter().map(|q| [q.l, d.height - q.t, q.r, d.height - q.b]).collect();
+    Some(if u.is_empty() { v } else { crate::region::combine(&v, &u, 4) })
+}
+
 /// Fill a device rectangle with a brush.
 pub fn fill_rect_dev(hdc: u16, r: [i32; 4], br: u16) {
     let Some(d) = dc(hdc) else { return };

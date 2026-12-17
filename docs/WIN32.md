@@ -2198,7 +2198,7 @@ programs load, whatever files land in SYSTEM32.
 | Program | State |
 |---------|-------|
 | Word | starts, types, automatic bullets and quotes; the Office Assistant (Clippit, its balloon, questions) and HTML Help topics work. Insert > Object makes Microsoft Graph charts and Excel worksheets: edited in their program's own window, returned, saved with the document, reopened and edited again. Create from File embeds an Excel workbook the same way and any file without a server as a package (an icon that opens it). Link to file works for both: Word follows edits saved in Excel, updates the link when the document is opened and the file has changed, and lists it in Edit > Links (Update Now, Open Source, Change Source, Automatic/Manual, Locked and Break Link all work). Paste Special > Paste link works for cells copied in Excel, as a worksheet object and as text: Word follows each change in Excel at once, and double-clicking the object opens the workbook with the cells selected. In a document opened again, the object follows Excel after Update Now |
-| Excel | cells, formulas, save, close, reopen, the Chart Wizard and saved charts. Its windows are CS_OWNDC and it draws with the DCs it got while they were smaller: a window DC's client height follows the window's resizes (gdi::client_resized), else its sheets were drawn 194 pixels low. Known fault: where the Office Assistant stands over the sheet, scrolling copies a piece of it along |
+| Excel | cells, formulas, save, close, reopen, the Chart Wizard and saved charts. Its windows are CS_OWNDC and it draws with the DCs it got while they were smaller: a window DC's client height follows the window's resizes (gdi::client_resized), else its sheets were drawn 194 pixels low. |
 | PowerPoint | slides (title, bullets, outline, notes), save, close, reopen, and the slide show: forwards, back, to its end; Excel cells by Paste Link (followed live, updated when the file is opened, double-click to edit, the Links dialog; drawn in Times New Roman where Word uses a sans serif: PowerPoint picks the font, why is not known). The show needs HLINK (see "Hyperlinks") |
 | Access | databases: made, opened, closed and reopened; tables, queries, forms (subforms, combo boxes, pictures, tab pages, calculated fields), VBA and its debugger, record navigation, copy and paste, report previews, design and printing. The Northwind, Contacts, Address Book and Inventory samples work. Embedded objects run in their servers: the charts of Northwind's Sales by Category report are drawn by Microsoft Graph, page by page, and the Sales Analysis form's PivotTable opens in Excel, is changed there and comes back. Not: data access pages (they need IE 5's MSHTML). It needs IE's Version in the registry |
 | Outlook | runs (Internet Mail Only) after IE 5's setup from the Office CD (F:\IE5\EN\IE5SETUP.EXE, run with `__COMPAT_LAYER=NT4SP5`) has installed Outlook Express: its account wizard, then the main window with the Inbox |
@@ -2213,6 +2213,13 @@ one. Word's dialogs (class style 0x828) select Tahoma once, when they
 are made, and measure and draw their labels in it: with a fresh DC each
 time those were in the system font, and Word cut the ones that did not
 fit ("Double strikethro"). CS_CLASSDC gives fresh DCs still.
+
+ScrollDC moves only what can be seen of its window and is painted: where
+the pels would come from under another window (the Office Assistant over
+Excel's sheet) or from a part still to be painted (the Assistant's shape
+changes with each of its pictures), nothing is copied, and the update
+region it gives has that part too (`gdi::painted`). It looks again after
+the copy, for a window that moved meanwhile.
 
 What FrontPage needed, beyond its start (structured storage, WH_CBT
 hooks, `__RTDynamicCast` and FormatMessage's va_list):

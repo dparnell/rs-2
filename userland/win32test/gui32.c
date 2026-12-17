@@ -1174,6 +1174,63 @@ static void own_dcs(void)
     DeleteObject(own_font);
 }
 
+/* ScrollDC copies only what can be seen: what a window above covers is
+   not moved and is in the update region (the Office Assistant over
+   Excel's sheet). */
+static void scroll_dc(void)
+{
+    WNDCLASSA wc = {0};
+    HWND h, top;
+    HDC dc;
+    HRGN upd = CreateRectRgn(0, 0, 0, 0);
+    RECT r = {0, 0, 100, 100}, u, c;
+    HBRUSH red = CreateSolidBrush(RGB(255, 0, 0)), blue = CreateSolidBrush(RGB(0, 0, 255));
+    wc.lpfnWndProc = DefWindowProcA;
+    wc.hInstance = GetModuleHandleA(NULL);
+    wc.lpszClassName = "Gui32Scroll";
+    RegisterClassA(&wc);
+    h = CreateWindowExA(WS_EX_TOPMOST, "Gui32Scroll", "", WS_POPUP | WS_VISIBLE, 0, 0, 100, 100, NULL, NULL, wc.hInstance, NULL);
+    UpdateWindow(h);
+    dc = GetDC(h);
+    FillRect(dc, &r, red);
+    SetPixel(dc, 5, 50, RGB(0, 255, 0));
+    ScrollDC(dc, 0, -20, &r, &r, upd, &u);
+    check("ScrollDC moves the pels", GetPixel(dc, 5, 30) == RGB(0, 255, 0));
+    check("and tells what is uncovered", u.left == 0 && u.top == 80 && u.right == 100 && u.bottom == 100 && PtInRegion(upd, 50, 90) && !PtInRegion(upd, 50, 70));
+    FillRect(dc, &r, red);
+    top = CreateWindowExA(WS_EX_TOPMOST, "Gui32Scroll", "", WS_POPUP | WS_VISIBLE, 60, 60, 20, 20, NULL, NULL, wc.hInstance, NULL);
+    UpdateWindow(top);
+    {
+        HDC t = GetDC(top);
+        FillRect(t, &r, blue);
+        ReleaseDC(top, t);
+    }
+    UpdateWindow(h);
+    ScrollDC(dc, 0, -30, &r, &r, upd, &u);
+    check("ScrollDC leaves a window above out", GetPixel(dc, 65, 35) == RGB(255, 0, 0));
+    check("and has its place in the update region", PtInRegion(upd, 65, 35) && PtInRegion(upd, 50, 90) && !PtInRegion(upd, 50, 35) && !PtInRegion(upd, 65, 65) && u.top == 30);
+    ValidateRect(h, NULL);
+    c.left = 20, c.top = 50, c.right = 30, c.bottom = 60;
+    InvalidateRect(h, &c, FALSE);
+    ScrollDC(dc, 0, -30, &r, &r, upd, &u);
+    check("ScrollDC leaves out what is to be painted", PtInRegion(upd, 25, 25) && !PtInRegion(upd, 35, 25));
+    ValidateRect(h, NULL);
+    c.left = 0, c.top = 0, c.right = 100, c.bottom = 20;
+    ScrollDC(dc, 0, 5, &r, &c, upd, &u);
+    check("ScrollDC within a clip rectangle", u.left == 0 && u.top == 0 && u.right == 100 && u.bottom == 5);
+    SetViewportOrgEx(dc, 10, 10, NULL);
+    SetPixel(dc, 0, 0, RGB(0, 255, 0));
+    c.left = -10, c.top = -10, c.right = 40, c.bottom = 40;
+    ScrollDC(dc, 3, 4, &c, &c, upd, &u);
+    check("ScrollDC in logical units", GetPixel(dc, 3, 4) == RGB(0, 255, 0) && u.left == -10 && u.top == -10 && PtInRegion(upd, 1, 1));
+    ReleaseDC(h, dc);
+    DestroyWindow(top);
+    DestroyWindow(h);
+    DeleteObject(upd);
+    DeleteObject(red);
+    DeleteObject(blue);
+}
+
 static void font_widths(void)
 {
     static const char *faces[] = {"Arial", "Times New Roman", "Courier New"};
@@ -1289,6 +1346,7 @@ static void user_checks(void)
     font_widths();
     raster_cells();
     own_dcs();
+    scroll_dc();
     system_cursors();
     combo_edit_notes();
     check("WM_CREATE", got_create == 1);

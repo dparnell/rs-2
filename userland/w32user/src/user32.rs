@@ -1754,26 +1754,82 @@ pub extern "stdcall" fn ScrollWindowEx(h: u32, dx: i32, dy: i32, r: u32, c: u32,
     2
 }
 
-/// ScrollDC(hdc, dx, dy, scroll, clip, hrgnUpdate, lprcUpdate).
+/// ScrollDC(hdc, dx, dy, scroll, clip, hrgnUpdate, lprcUpdate): only
+/// what can be seen moves. Where the pels would come from under another
+/// window (the Office Assistant over Excel's sheet), or from a part not
+/// painted yet, nothing is copied, and the update region has that too.
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn ScrollDC(hdc: u32, dx: i32, dy: i32, sr: u32, cr: u32, rgn: u32, up: u32) -> i32 {
+    use crate::region::{combine, rect};
+    const AND: u16 = 1;
+    const OR: u16 = 2;
+    const DIFF: u16 = 4;
+    if crate::tracing() {
+        crate::pm::trace(format_args!("W32 ScrollDC {hdc:#x} {dx},{dy} {:?} in {:?} rgn {rgn:#x} rect {up:#x}", read_rect(sr), read_rect(cr)));
+    }
     let h = hdc as u16;
-    let r = read_rect(sr).unwrap_or_else(|| {
-        let (w, hh) = gdi::dc_size(h);
-        [0, 0, w, hh]
+    let Some(d) = gdi::dc(h) else { return 0 };
+    // All in device units.
+    let (a, b) = (gdi::to_dev(d, 0, 0), gdi::to_dev(d, dx, dy));
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let (w, hh) = gdi::dc_size(h);
+    let all = [0, 0, w, hh];
+    let r = read_rect(sr).map_or(all, |r| gdi::dev_rect(d, r));
+    let mut seen = read_rect(cr).map_or_else(|| rect(0, 0, w, hh), |c| {
+        let c = gdi::dev_rect(d, c);
+        rect(c[0], c[1], c[2], c[3])
     });
-    let clip = read_rect(cr).unwrap_or(r);
-    let src = [r[0].max(clip[0] - dx), r[1].max(clip[1] - dy), r[2].min(clip[2] - dx), r[3].min(clip[3] - dy)];
-    if src[2] > src[0] && src[3] > src[1] {
-        crate::bitmap::blit(h, src[0] + dx, src[1] + dy, src[2] - src[0], src[3] - src[1], h, src[0], src[1], 0x00cc_0020);
+    if cr == 0 && sr != 0 {
+        seen = rect(r[0], r[1], r[2], r[3]);
     }
-    let moved = [r[0] + dx, r[1] + dy, r[2] + dx, r[3] + dy];
-    let mut upd = crate::region::combine(&alloc::vec![r], &alloc::vec![moved], 4);
-    upd = crate::region::combine(&upd, &alloc::vec![clip], 1);
+    if let Some(v) = gdi::visible(h) {
+        seen = combine(&seen, &v, AND);
+    }
+    let own = crate::region::clip_of(h);
+    if let Some(c) = &own {
+        seen = combine(&seen, c, AND);
+    }
+    let by = |v: &crate::region::Rects| -> crate::region::Rects { v.iter().map(|q| [q[0] + dx, q[1] + dy, q[2] + dx, q[3] + dy]).collect() };
+    // What is seen of the source (the clip rectangle is the target's).
+    let mut src = rect(r[0], r[1], r[2], r[3]);
+    if let Some(v) = gdi::painted(h) {
+        src = combine(&src, &v, AND);
+    } else {
+        src = combine(&src, &rect(0, 0, w, hh), AND);
+    }
+    let mut copy = combine(&by(&src), &seen, AND);
+    if !copy.is_empty() && (dx, dy) != (0, 0) {
+        let b = crate::region::bounds(&copy);
+        let set = |v: Option<crate::region::Rects>| {
+            let g = v.map_or(0, crate::region::new);
+            crate::region::select_clip(h, g);
+            if g != 0 {
+                gdi::delete_object(g);
+            }
+        };
+        set(Some(copy.clone()));
+        // (One copy, clipped: the pieces may overlap each other's source.)
+        let (p, q) = (gdi::to_log(d, b[0], b[1]), gdi::to_log(d, b[2], b[3]));
+        let s = gdi::to_log(d, b[0] - dx, b[1] - dy);
+        crate::gdi32::BitBlt(hdc, p.0, p.1, q.0 - p.0, q.1 - p.1, hdc, s.0, s.1, 0x00cc_0020);
+        set(own);
+        // A window above may have moved or changed its shape meanwhile
+        // (the Assistant does with each picture): what came from there
+        // is not good either.
+        if let Some(v) = gdi::painted(h) {
+            copy = combine(&copy, &by(&v), AND);
+        }
+    }
+    let whole = rect(r[0], r[1], r[2], r[3]);
+    let upd = combine(&combine(&combine(&whole, &by(&whole), OR), &seen, AND), &copy, DIFF);
+    if up != 0 {
+        let b = crate::region::bounds(&upd);
+        let (p, q) = (gdi::to_log(d, b[0], b[1]), gdi::to_log(d, b[2], b[3]));
+        write_rect(up, if upd.is_empty() { [0; 4] } else { [p.0, p.1, q.0, q.1] });
+    }
     if rgn != 0 {
-        crate::region::set(rgn as u16, upd.clone());
+        crate::region::set(rgn as u16, upd);
     }
-    write_rect(up, crate::region::bounds(&upd));
     1
 }
 

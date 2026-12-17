@@ -220,6 +220,21 @@ pub fn select_clip(hdc: u16, h: u16) -> u32 {
     kind(&r)
 }
 
+/// A PM region's rectangles.
+pub fn pm_rects(hps: u32, rgn: u32) -> Option<Vec<RectL>> {
+    // RGNRECT: ircStart, crc, crcReturned, ulDirection (top-down).
+    let mut ctl = [1u32, 0, 0, 1];
+    unsafe { GpiQueryRegionRects(hps, rgn, core::ptr::null(), ctl.as_mut_ptr(), core::ptr::null_mut()) };
+    let n = ctl[2] as usize;
+    let mut v = alloc::vec![RectL::default(); n];
+    ctl = [1, n as u32, 0, 1];
+    if n > 0 && unsafe { GpiQueryRegionRects(hps, rgn, core::ptr::null(), ctl.as_mut_ptr(), v.as_mut_ptr()) } == 0 {
+        return None;
+    }
+    v.truncate(ctl[2] as usize);
+    Some(v)
+}
+
 /// The DC's clip region (device units) as GetClipRgn gives it: None
 /// when the DC has none.
 pub fn clip_of(hdc: u16) -> Option<Rects> {
@@ -231,16 +246,7 @@ pub fn clip_of(hdc: u16) -> Option<Rects> {
     if cur == 0 {
         return None;
     }
-    // RGNRECT: ircStart, crc, crcReturned, ulDirection (top-down).
-    let mut ctl = [1u32, 0, 0, 1];
-    unsafe { GpiQueryRegionRects(d.hps, cur, core::ptr::null(), ctl.as_mut_ptr(), core::ptr::null_mut()) };
-    let n = ctl[2] as usize;
-    let mut v = alloc::vec![RectL::default(); n];
-    ctl = [1, n as u32, 0, 1];
-    if n > 0 && unsafe { GpiQueryRegionRects(d.hps, cur, core::ptr::null(), ctl.as_mut_ptr(), v.as_mut_ptr()) } == 0 {
-        return None;
-    }
-    v.truncate(ctl[2] as usize);
+    let v = pm_rects(d.hps, cur)?;
     Some(v.iter().map(|q| [q.l, d.height - q.t, q.r, d.height - q.b]).filter(|q| q[0] < q[2] && q[1] < q[3]).collect())
 }
 

@@ -308,6 +308,10 @@ unsafe extern "C" {
     pub fn WinSetCapture(desk: u32, h: u32) -> u32;
     #[link_name = "PMWIN.804"]
     pub fn WinQueryCapture(desk: u32) -> u32;
+    #[link_name = "PMWIN.832"]
+    pub fn WinQueryUpdateRegion(h: u32, hrgn: u32) -> i32;
+    #[link_name = "PMWIN.1000"]
+    pub fn WinQueryVisibleRegion(h: u32, hrgn: u32) -> i32;
     #[link_name = "PMWIN.849"]
     pub fn WinScrollWindow(h: u32, dx: i32, dy: i32, scroll: *const RectL, clip: *const RectL, rgn: u32, upd: *mut RectL, fl: u32) -> i32;
     #[link_name = "PMWIN.864"]
