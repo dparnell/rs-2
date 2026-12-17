@@ -702,18 +702,24 @@ pub extern "C" fn Rs2QueryIdleTime() -> u32 {
 }
 
 /// The calling thread's state of a virtual key: as of the last message it
-/// took (PM's synchronous state), that is before the oldest keyboard
-/// message for it still in the queue; without one, as it is now. So Ctrl+N
+/// took (PM's synchronous state), that is before the oldest keyboard or
+/// button message for it still in the queue; without one, as it is now. So Ctrl+N
 /// typed while a program is busy still has Ctrl down when it reads the N.
+/// A click's button is down for who handles its WM_BUTTON1DOWN (WPF asks).
 /// Also whether such a message waits.
 fn key_state(vk: u32) -> (u8, bool) {
     let s = st();
     let Some(&live) = s.keys.get(vk as usize) else { return (0, false) };
     let Some(queue) = s.queues.get(&s.my_queue()) else { return (live, false) };
     let (mut down, mut toggles) = (None, 0);
-    for m in queue.msgs.iter().filter(|m| m.msg == WM_CHAR && m.reserved & crate::hooks::QMSG_INPUT != 0 && m.mp2 >> 16 == vk) {
-        let up = m.mp1 & 0x40 != 0; // KC_KEYUP
-        let repeat = m.reserved & crate::hooks::QMSG_REPEAT != 0;
+    for m in queue.msgs.iter().filter(|m| m.reserved & crate::hooks::QMSG_INPUT != 0) {
+        // VK_BUTTON1..3 in their buttons' messages (down, up, double click).
+        let up = match m.msg {
+            WM_CHAR if m.mp2 >> 16 == vk => m.mp1 & 0x40 != 0, // KC_KEYUP
+            WM_BUTTON1DOWN..=WM_BUTTON3DBLCLK if (m.msg - WM_BUTTON1DOWN) / 3 + 1 == vk => (m.msg - WM_BUTTON1DOWN) % 3 == 1,
+            _ => continue,
+        };
+        let repeat = m.msg == WM_CHAR && m.reserved & crate::hooks::QMSG_REPEAT != 0;
         down.get_or_insert(up || repeat);
         toggles ^= (!up && !repeat) as u8;
     }

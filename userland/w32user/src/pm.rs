@@ -298,6 +298,8 @@ unsafe extern "C" {
     pub fn GpiEndArea(hps: u32) -> i32;
     #[link_name = "PMWIN.767"]
     pub fn WinInvertRect(hps: u32, r: *const RectL) -> u32;
+    #[link_name = "PMWIN.1005"]
+    pub fn WinJiggleMouse() -> u32;
     #[link_name = "PMWIN.852"]
     pub fn WinSetCapture(desk: u32, h: u32) -> u32;
     #[link_name = "PMWIN.804"]

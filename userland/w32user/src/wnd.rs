@@ -309,6 +309,8 @@ struct User {
     /// The window of a button press that said MA_NOACTIVATE (its
     /// DefWindowProc of the press then does not activate it).
     no_activate: Option<u16>,
+    /// What TrackMouseEvent follows.
+    tracks: Vec<Track>,
     /// The threads told that they are active (WM_ACTIVATEAPP).
     active_threads: Vec<u32>,
     /// The thread active before this process' one (WM_ACTIVATEAPP's
@@ -325,6 +327,7 @@ static USER: Global<User> = Global::new(User {
     inflight: Vec::new(),
     last: None,
     no_activate: None,
+    tracks: Vec::new(),
     active_threads: Vec::new(),
     was_active: 0,
     chars: Vec::new(),
@@ -2279,10 +2282,118 @@ pub fn set_capture(h: u16) -> u16 {
     let old = hwnd_above(unsafe { WinQueryCapture(HWND_DESKTOP) });
     if let Some(c) = wnd(h).map(|w| w.client) {
         unsafe { WinSetCapture(HWND_DESKTOP, c) };
+        capture_changed(old, h);
     } else if h == 0 {
         unsafe { WinSetCapture(HWND_DESKTOP, 0) };
+        capture_changed(old, 0);
     }
     old
+}
+
+/// ReleaseCapture. The window under the pointer gets a WM_MOUSEMOVE, as
+/// on Windows.
+pub fn release_capture() {
+    let old = unsafe { WinQueryCapture(HWND_DESKTOP) };
+    unsafe { WinSetCapture(HWND_DESKTOP, 0) };
+    if old != 0 {
+        capture_changed(hwnd_above(old), 0);
+        unsafe { WinJiggleMouse() };
+    }
+}
+
+/// WM_CAPTURECHANGED to the window that lost the capture (also when it
+/// released it itself): WPF lets go of the mouse then.
+fn capture_changed(old: u16, new: u16) {
+    if old != 0 && old != new && wnd(old).is_some_and(|w| w.tid == tid()) {
+        send(old, W_CAPTURECHANGED, 0, new as u32);
+    }
+}
+
+// ---- TrackMouseEvent ----
+
+const TME_HOVER: u32 = 1;
+const TME_LEAVE: u32 = 2;
+const TME_CANCEL: u32 = 0x8000_0000;
+const W_MOUSEHOVER: u16 = 0x02a1;
+const W_MOUSELEAVE: u16 = 0x02a3;
+/// The thread's PM timer that looks where the pointer is meanwhile.
+const TRACK_TIMER: u32 = 0x5ffe;
+
+/// A thread's window followed by TrackMouseEvent.
+pub struct Track {
+    tid: u32,
+    hwnd: u16,
+    /// TME_HOVER, TME_LEAVE
+    flags: u32,
+    hover: u32,
+    /// Where the pointer has been since when.
+    at: (i32, i32),
+    since: u32,
+}
+
+/// The flags, window and hover time in force for the thread.
+pub fn mouse_tracking() -> (u32, u16, u32) {
+    let t = tid();
+    u().tracks.iter().find(|x| x.tid == t).map_or((0, 0, 0), |x| (x.flags, x.hwnd, x.hover))
+}
+
+pub fn track_mouse(h: u16, fl: u32, hover: u32) {
+    let t = tid();
+    let i = u().tracks.iter().position(|x| x.tid == t);
+    let flags = fl & (TME_HOVER | TME_LEAVE);
+    if fl & TME_CANCEL != 0 {
+        if let Some(i) = i.filter(|&i| u().tracks[i].hwnd == h) {
+            u().tracks[i].flags &= !flags;
+        }
+        return;
+    }
+    // HOVER_DEFAULT (and 0): 400 ms.
+    let hover = if hover == 0 || hover == u32::MAX { 400 } else { hover };
+    let old = i.map(|i| u().tracks.remove(i)).filter(|o| o.hwnd == h).map_or(0, |o| o.flags);
+    let at = pointer();
+    u().tracks.push(Track { tid: t, hwnd: h, flags: flags | old, hover, at, since: crate::kern::tick_count() });
+    if i.is_none() {
+        unsafe { WinStartTimer(queue().hab, 0, TRACK_TIMER, 50) };
+    }
+}
+
+/// The pointer, in Windows' screen coordinates.
+fn pointer() -> (i32, i32) {
+    let mut p = PointL { x: 0, y: 0 };
+    unsafe { WinQueryPointerPos(HWND_DESKTOP, &mut p) };
+    (p.x, screen_size().1 - 1 - p.y)
+}
+
+/// The tracking timer: has the pointer left, or rested?
+fn track_tick() {
+    let t = tid();
+    let i = u().tracks.iter().position(|x| x.tid == t && x.flags != 0 && wnd(x.hwnd).is_some());
+    let Some(i) = i else {
+        u().tracks.retain(|x| x.tid != t);
+        unsafe { WinStopTimer(queue().hab, 0, TRACK_TIMER) };
+        return;
+    };
+    let (x, y) = pointer();
+    let h = u().tracks[i].hwnd;
+    let cap = by_client(unsafe { WinQueryCapture(HWND_DESKTOP) }).map_or(0, |w| w.hwnd);
+    let pm = PointL { x, y: screen_size().1 - 1 - y };
+    let over = hwnd_above(unsafe { WinWindowFromPoint(HWND_DESKTOP, &pm, 1) });
+    let ((cx, cy), (w, ht)) = (to_client(h, x, y), client_size(h));
+    if cap != h && (over != h || cx < 0 || cy < 0 || cx >= w || cy >= ht) {
+        if u().tracks[i].flags & TME_LEAVE != 0 {
+            post(h, W_MOUSELEAVE, 0, 0);
+        }
+        u().tracks[i].flags = 0;
+        return;
+    }
+    let k = &mut u().tracks[i];
+    let now = crate::kern::tick_count();
+    if (x - k.at.0).abs() > 2 || (y - k.at.1).abs() > 2 {
+        (k.at, k.since) = ((x, y), now);
+    } else if k.flags & TME_HOVER != 0 && now.wrapping_sub(k.since) >= k.hover {
+        k.flags &= !TME_HOVER;
+        post(h, W_MOUSEHOVER, mouse_keys(0), (cy as u32 & 0xffff) << 16 | cx as u32 & 0xffff);
+    }
 }
 
 /// Is `h` below `p` (a child, grandchild...)?
@@ -3034,6 +3145,10 @@ pub fn get_message(h: u16, lo: u32, hi: u32, peek: Option<u32>) -> Option<Msg> {
         }
         let Some((mut hwnd, msg, wp, mut lp)) = win_message(&q) else {
             if crate::kern::foreign(&q) {
+                continue;
+            }
+            if q.msg == WM_TIMER && q.hwnd == 0 && q.mp1 & 0xffff == TRACK_TIMER {
+                track_tick();
                 continue;
             }
             if q.msg == WM_REALIZEPALETTE && q.hwnd == 0 {

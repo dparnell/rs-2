@@ -1016,7 +1016,7 @@ pub extern "stdcall" fn SetCapture(h: u32) -> u32 {
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn ReleaseCapture() -> i32 {
-    unsafe { WinSetCapture(HWND_DESKTOP, 0) };
+    wnd::release_capture();
     1
 }
 
@@ -2616,15 +2616,34 @@ pub extern "stdcall" fn SwapMouseButton(_s: i32) -> i32 {
     0
 }
 
-/// TrackMouseEvent: accepted (WM_MOUSELEAVE is not sent).
+/// TrackMouseEvent(TRACKMOUSEEVENT: size, TME_* flags, window, hover
+/// time): WM_MOUSELEAVE when the pointer leaves the window's client area,
+/// WM_MOUSEHOVER when it rests there.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn TrackMouseEvent(_p: u32) -> i32 {
+pub extern "stdcall" fn TrackMouseEvent(p: u32) -> i32 {
+    const TME_QUERY: u32 = 0x4000_0000;
+    if p == 0 || crate::rd32(p, 0) < 16 {
+        return crate::fail(87, 0);
+    }
+    let fl = crate::rd32(p, 4);
+    if fl & TME_QUERY != 0 {
+        let (fl, h, ms) = wnd::mouse_tracking();
+        for (i, v) in [fl, h as u32, ms].into_iter().enumerate() {
+            crate::wr32(p, 4 + 4 * i as u32, v);
+        }
+        return 1;
+    }
+    let h = hw(crate::rd32(p, 8));
+    if wnd(h).is_none() {
+        return crate::fail(1400, 0);
+    }
+    wnd::track_mouse(h, fl, crate::rd32(p, 12));
     1
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn _TrackMouseEvent(_p: u32) -> i32 {
-    1
+pub extern "stdcall" fn _TrackMouseEvent(p: u32) -> i32 {
+    TrackMouseEvent(p)
 }
 
 #[unsafe(no_mangle)]
