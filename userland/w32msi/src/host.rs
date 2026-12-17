@@ -17,6 +17,12 @@ use crate::*;
 const INVALID: u32 = 0xFFFF_FFFF;
 
 /// A file read in pieces (cabinets).
+unsafe extern "C" {
+    /// One transaction for what follows (userland/registry).
+    #[link_name = "REGISTRY.Rs2RegBatch"]
+    fn Rs2RegBatch(on: u32) -> u32;
+}
+
 struct WinFile(u32);
 
 impl cab::Source for WinFile {
@@ -43,6 +49,8 @@ impl Drop for WinFile {
 }
 
 pub struct Win32Host {
+    /// Registry writes left until the batch is committed (0: no batch).
+    batch: u32,
     files: BTreeMap<FileId, u32>,
     next: FileId,
     log: u32,
@@ -58,7 +66,7 @@ pub struct Win32Host {
 impl Win32Host {
     pub fn new() -> Win32Host {
         let (ext, ext_rec, ui_level, log) = STATE.with(|st| (st.ext_ui, st.ext_ui_record, st.ui_level, st.log.clone()));
-        let mut h = Win32Host { files: BTreeMap::new(), next: 1, log: INVALID, ui_level, ext, ext_rec, cancelled: false, ui: Default::default() };
+        let mut h = Win32Host { batch: 0, files: BTreeMap::new(), next: 1, log: INVALID, ui_level, ext, ext_rec, cancelled: false, ui: Default::default() };
         if let Some((path, _mode, append)) = log {
             let w = wz(&path);
             // The install truncated it (unless appending); nested
@@ -305,7 +313,19 @@ impl Host for Win32Host {
         reg_enum(root, key, subkeys)
     }
 
+    fn reg_batch(&mut self, on: bool) {
+        self.batch = if on { 400 } else { 0 };
+        unsafe { Rs2RegBatch(on as u32) };
+    }
+
     fn reg_set(&mut self, root: u32, key: &str, name: &str, val: Option<&RegVal>) -> bool {
+        // Other processes get their turn now and then.
+        if self.batch > 0 {
+            self.batch -= 1;
+            if self.batch == 0 {
+                self.reg_batch(true);
+            }
+        }
         let mut k = 0u32;
         let mut disp = 0u32;
         if unsafe { RegCreateKeyExW(root, wz(key).as_ptr(), 0, 0, 0, 0xF003F, 0, &mut k, &mut disp) } != 0 {

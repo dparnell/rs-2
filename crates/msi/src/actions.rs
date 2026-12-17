@@ -86,8 +86,8 @@ pub fn standard(se: &mut Session, host: &mut dyn Host, name: &str) -> Option<Ste
         "DuplicateFiles" => duplicate_files(se, host),
         "RemoveFiles" => remove_files(se, host),
         "RemoveFolders" => remove_folders(se, host),
-        "WriteRegistryValues" => write_registry(se, host, true),
-        "RemoveRegistryValues" => write_registry(se, host, false),
+        "WriteRegistryValues" => batched(se, host, |se, host| write_registry(se, host, true)),
+        "RemoveRegistryValues" => batched(se, host, |se, host| write_registry(se, host, false)),
         "WriteIniValues" => write_ini(se, host, true),
         "RemoveIniValues" => write_ini(se, host, false),
         "WriteEnvironmentStrings" => environment(se, host, true),
@@ -96,13 +96,13 @@ pub fn standard(se: &mut Session, host: &mut dyn Host, name: &str) -> Option<Ste
         "RemoveShortcuts" => shortcuts(se, host, false),
         "SelfRegModules" => self_reg(se, host, true),
         "RegisterFonts" => register_fonts(se, host, true),
-        "PublishComponents" => publish_components(se, host, true),
-        "UnpublishComponents" => publish_components(se, host, false),
+        "PublishComponents" => batched(se, host, |se, host| publish_components(se, host, true)),
+        "UnpublishComponents" => batched(se, host, |se, host| publish_components(se, host, false)),
         "UnregisterFonts" => register_fonts(se, host, false),
         "SelfUnregModules" => self_reg(se, host, false),
-        "RegisterProduct" | "PublishProduct" => register_product(se, host),
-        "PublishFeatures" => publish_features(se, host),
-        "ProcessComponents" => process_components(se, host),
+        "RegisterProduct" | "PublishProduct" => batched(se, host, |se, host| register_product(se, host)),
+        "PublishFeatures" => batched(se, host, |se, host| publish_features(se, host)),
+        "ProcessComponents" => batched(se, host, |se, host| process_components(se, host)),
         "RemoveExistingProducts" => remove_existing(se, host),
         "ValidateProductID" => {
             if se.prop("ProductID").is_none() {
@@ -125,17 +125,17 @@ pub fn standard(se: &mut Session, host: &mut dyn Host, name: &str) -> Option<Ste
         "StopServices" => control_services(se, host, 2),
         "DeleteServices" => control_services(se, host, 8),
         "StartServices" => control_services(se, host, 1),
-        "RegisterClassInfo" => class_info(se, host, true),
-        "UnregisterClassInfo" => class_info(se, host, false),
-        "RegisterProgIdInfo" => progid_info(se, host, true),
-        "UnregisterProgIdInfo" => progid_info(se, host, false),
-        "RegisterExtensionInfo" => extension_info(se, host, true),
-        "UnregisterExtensionInfo" => extension_info(se, host, false),
-        "RegisterMIMEInfo" => mime_info(se, host, true),
-        "UnregisterMIMEInfo" => mime_info(se, host, false),
+        "RegisterClassInfo" => batched(se, host, |se, host| class_info(se, host, true)),
+        "UnregisterClassInfo" => batched(se, host, |se, host| class_info(se, host, false)),
+        "RegisterProgIdInfo" => batched(se, host, |se, host| progid_info(se, host, true)),
+        "UnregisterProgIdInfo" => batched(se, host, |se, host| progid_info(se, host, false)),
+        "RegisterExtensionInfo" => batched(se, host, |se, host| extension_info(se, host, true)),
+        "UnregisterExtensionInfo" => batched(se, host, |se, host| extension_info(se, host, false)),
+        "RegisterMIMEInfo" => batched(se, host, |se, host| mime_info(se, host, true)),
+        "UnregisterMIMEInfo" => batched(se, host, |se, host| mime_info(se, host, false)),
         "RegisterTypeLibraries" => type_libraries(se, host, true),
         "UnregisterTypeLibraries" => type_libraries(se, host, false),
-        "UnregisterProduct" => unregister_product(se, host),
+        "UnregisterProduct" => batched(se, host, |se, host| unregister_product(se, host)),
         "CCPSearch" => ccp_search(se, host, false),
         "RMCCPSearch" => ccp_search(se, host, true),
         _ => {
@@ -144,6 +144,14 @@ pub fn standard(se: &mut Session, host: &mut dyn Host, name: &str) -> Option<Ste
         }
     };
     Some(Step::Done(r))
+}
+
+/// An action that writes much to the registry.
+fn batched(se: &mut Session, host: &mut dyn Host, f: impl FnOnce(&mut Session, &mut dyn Host) -> u32) -> u32 {
+    host.reg_batch(true);
+    let r = f(se, host);
+    host.reg_batch(false);
+    r
 }
 
 /// The top-level INSTALL: the UI sequence (if the UI is full or reduced),

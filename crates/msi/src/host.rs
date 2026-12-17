@@ -97,6 +97,8 @@ pub trait Host {
     fn reg_get(&mut self, root: u32, key: &str, name: &str) -> Option<RegVal>;
     /// Value names, or (subkeys = true) subkey names, of a key.
     fn reg_enum(&mut self, root: u32, key: &str, subkeys: bool) -> Vec<String>;
+    /// Many registry writes follow (until called with false).
+    fn reg_batch(&mut self, _on: bool) {}
     /// Set a value (name "" is the default); create the key alone if
     /// `val` is None.
     fn reg_set(&mut self, root: u32, key: &str, name: &str, val: Option<&RegVal>) -> bool;

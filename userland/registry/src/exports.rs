@@ -38,6 +38,7 @@ aligned! {
     __a_RegQueryInfoKeyA => crate::RegQueryInfoKeyA, 12;
     __a_KRegInit => crate::KRegInit, 0;
     __a_KRegTerm => crate::KRegTerm, 0;
+    __a_Rs2RegBatch => crate::Rs2RegBatch, 1;
     __a_RegOpenKeyExW => crate::wide::RegOpenKeyExW, 5;
     __a_RegOpenKeyW => crate::wide::RegOpenKeyW, 3;
     __a_RegCreateKeyExW => crate::wide::RegCreateKeyExW, 9;

@@ -214,9 +214,24 @@ fn write(db: &mut Db, f: impl FnOnce(&mut Db) -> bool) -> bool {
 /// Run `f` (store calls) as one transaction: one commit for all it
 /// writes.
 pub fn batch(f: impl FnOnce()) {
-    with(|db| db.exec(b"BEGIN IMMEDIATE\0"));
+    // (Part of the program's own batch if one is going on.)
+    let own = with(|db| !db.in_transaction() && db.exec(b"BEGIN IMMEDIATE\0")).unwrap_or(false);
     f();
-    with(|db| db.exec(b"COMMIT\0"));
+    if own {
+        with(|db| db.exec(b"COMMIT\0"));
+    }
+}
+
+/// End the transaction going on, if any, and begin another if `on`.
+pub fn transaction(on: bool) {
+    with(|db| {
+        if db.in_transaction() {
+            db.exec(b"COMMIT\0");
+        }
+        if on {
+            db.exec(b"BEGIN IMMEDIATE\0");
+        }
+    });
 }
 
 /// Whether the database can be used.

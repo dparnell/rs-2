@@ -934,6 +934,16 @@ pub extern "C" fn KRegInit() -> u32 {
     ERROR_SUCCESS
 }
 
+/// Rs2RegBatch(on): from 1 to 0 what this process writes is one
+/// transaction, committed at the end (another 1 commits and goes on).
+/// Other processes wait to write meanwhile, so commit often. An
+/// installer's 27,000 values take a tenth of the time so.
+#[unsafe(no_mangle)]
+pub extern "C" fn Rs2RegBatch(on: u32) -> u32 {
+    store::transaction(on != 0);
+    ERROR_SUCCESS
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn KRegTerm() -> u32 {
     ERROR_SUCCESS

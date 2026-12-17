@@ -17,6 +17,7 @@ RegSetValueA=__a_RegSetValueA @42
 RegQueryInfoKeyA=__a_RegQueryInfoKeyA @26
 KRegInit=__a_KRegInit @50
 KRegTerm=__a_KRegTerm @51
+Rs2RegBatch=__a_Rs2RegBatch @52
 RegOpenKeyExW=__a_RegOpenKeyExW @24
 RegOpenKeyW=__a_RegOpenKeyW @25
 RegCreateKeyExW=__a_RegCreateKeyExW @5
