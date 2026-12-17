@@ -929,14 +929,48 @@ unsafe extern "stdcall" fn fm_name(this: &mut FileMk, _bc: u32, _left: u32, o: *
     }
 }
 
-unsafe extern "stdcall" fn fm_parse(_this: u32, _bc: u32, _left: u32, _name: u32, eaten: *mut u32, o: *mut u32) -> u32 {
-    if !eaten.is_null() {
-        unsafe { *eaten = 0 };
+/// ParseDisplayName(bc, left, rest of a name, &eaten, &moniker): the object
+/// named so far makes the moniker, as only it knows its items' names
+/// (Excel's "!Quick Tour!R15C1:R19C6" is one item). A file's class may do
+/// it without the file being loaded.
+unsafe extern "stdcall" fn fm_parse(this: u32, bc: u32, left: u32, name: *const u16, eaten: *mut u32, o: *mut u32) -> u32 {
+    if eaten.is_null() || o.is_null() || name.is_null() || bc == 0 {
+        return E_INVALIDARG;
     }
-    if !o.is_null() {
-        unsafe { *o = 0 };
+    unsafe {
+        *eaten = 0;
+        *o = 0;
     }
-    E_NOTIMPL
+    let iid = &IID_IPARSEDISPLAYNAME as *const Guid;
+    let mut p = 0u32;
+    let m = unsafe { &*(this as *const FileMk) };
+    if let Kind::File = m.kind {
+        if left != 0 {
+            return MK_E_SYNTAX;
+        }
+        let mut z = m.path.clone();
+        z.push(0);
+        let mut clsid = IID_IUNKNOWN;
+        // CLSCTX_INPROC_SERVER | CLSCTX_INPROC_HANDLER
+        if unsafe { crate::storage::GetClassFile(z.as_ptr(), &mut clsid as *mut Guid as *mut u8) } != S_OK
+            || unsafe { crate::com::CoGetClassObject(&clsid, 3, 0, iid, &mut p) } != S_OK
+        {
+            p = 0;
+        }
+    }
+    if p == 0 {
+        let r = unsafe { fm_bind(this, bc, left, iid, &mut p) };
+        if r != S_OK {
+            return r;
+        }
+    }
+    let r = unsafe {
+        // RegisterObjectBound: it stays open while the context lives.
+        call_method(bc, 3, &[p]);
+        call_method(p, 3, &[bc, name as u32, eaten as u32, o as u32])
+    };
+    release(p);
+    r
 }
 
 unsafe extern "stdcall" fn fm_is_system(this: &mut FileMk, o: *mut u32) -> u32 {
@@ -1055,8 +1089,8 @@ pub unsafe extern "stdcall" fn BindMoniker(mk: u32, _opts: u32, iid: *const Guid
 }
 
 /// MkParseDisplayName(bc, name, &eaten, &moniker): "ProgID:..." is the
-/// class's to parse (IParseDisplayName); a file's path with "!item"s
-/// after it is a file moniker and item monikers.
+/// class's to parse (IParseDisplayName); a file's path is a file moniker,
+/// and what follows it ("!item") is the object's in the file to parse.
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn MkParseDisplayName(bc: u32, name: *const u16, eaten: *mut u32, o: *mut u32) -> u32 {
     if name.is_null() || eaten.is_null() || o.is_null() {
@@ -1099,17 +1133,30 @@ pub unsafe extern "stdcall" fn MkParseDisplayName(bc: u32, name: *const u16, eat
             release(f);
             continue;
         }
-        let mut mk = f;
-        for item in n[e..].split(|&c| c == b'!' as u16).filter(|i| !i.is_empty()) {
-            let mut p = alloc::vec![b'!' as u16];
-            p.extend_from_slice(item);
-            let it = new_kind(p, Kind::Item(1));
-            let c = compose(mk, it);
-            release(mk);
-            release(it);
-            mk = c;
+        // Each object named parses what follows its name.
+        let (mut mk, mut at) = (f, e);
+        unsafe { *eaten = at as u32 };
+        while at < n.len() {
+            let (mut ate, mut it) = (0u32, 0u32);
+            let r = unsafe { call_method(mk, 21, &[bc, 0, name.add(at) as u32, &mut ate as *mut u32 as u32, &mut it as *mut u32 as u32]) };
+            if crate::tracing() {
+                let rest = alloc::string::String::from_utf16_lossy(&n[at..]);
+                crate::trace(format_args!("MkParseDisplayName: \"{rest}\": {r:#x}, {ate} read"));
+            }
+            if r != S_OK || ate == 0 {
+                release(it);
+                release(mk);
+                return if r != S_OK { r } else { MK_E_SYNTAX };
+            }
+            at += ate as usize;
+            unsafe { *eaten = at as u32 };
+            if it != 0 {
+                let c = compose(mk, it);
+                release(mk);
+                release(it);
+                mk = c;
+            }
         }
-        unsafe { *eaten = n.len() as u32 };
         return unsafe { out(o, mk) };
     }
     MK_E_SYNTAX

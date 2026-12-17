@@ -461,8 +461,13 @@ static void monikers(void)
     h = CreateFileA("C:\\CLIP32.TMP", GENERIC_WRITE, 0, 0, CREATE_ALWAYS, 0, 0);
     CloseHandle(h);
     CreateBindCtx(0, &bc);
+    r = MkParseDisplayName(bc, L"C:\\CLIP32.TMP", &eaten, &p);
+    checkv("MkParseDisplayName", r == S_OK && eaten == 13 && name_is(p, L"C:\\CLIP32.TMP"), r);
+    if (p)
+        IMoniker_Release(p);
+    /* (The file's object parses items; this one has no program.) */
     r = MkParseDisplayName(bc, L"C:\\CLIP32.TMP!a!b", &eaten, &p);
-    checkv("MkParseDisplayName", r == S_OK && eaten == 17 && name_is(p, L"C:\\CLIP32.TMP!a!b"), r);
+    checkv("MkParseDisplayName: an item nobody can parse", r != S_OK && eaten == 13 && !p, r);
     if (p)
         IMoniker_Release(p);
     r = MkParseDisplayName(bc, L"C:\\nothing.here", &eaten, &p);
@@ -701,7 +706,7 @@ static void links(void)
 #define SM STDMETHODCALLTYPE
 static const WCHAR doc[] = L"C:\\CLIPROT.DOC";
 static UINT cf_link;
-static long src_refs = 1, conns, conns_max, advised;
+static long src_refs = 1, conns, conns_max, advised, watched;
 static const CLSID src_class = { 0x4c495053, 1, 2, { 3, 4, 5, 6, 7, 8, 9, 10 } };
 static IOleObject so;
 static IDataObject sd;
@@ -712,7 +717,7 @@ static HRESULT src_qi(REFIID iid, void **o)
 {
     *o = IsEqualGUID(iid, &IID_IUnknown) || IsEqualGUID(iid, &IID_IOleObject) ? (void *)&so
        : IsEqualGUID(iid, &IID_IDataObject) ? (void *)&sd
-       : IsEqualGUID(iid, &IID_IOleItemContainer) ? (void *)&sc
+       : IsEqualGUID(iid, &IID_IOleItemContainer) || IsEqualGUID(iid, &IID_IParseDisplayName) ? (void *)&sc
        : IsEqualGUID(iid, &IID_IExternalConnection) ? (void *)&sx : 0;
     if (*o)
         src_refs++;
@@ -816,13 +821,23 @@ static HRESULT SM sd_adv(IDataObject *t, FORMATETC *f, DWORD a, IAdviseSink *s, 
         ReleaseStgMedium(&m);
     }
     *c = 9;
+    watched++;
     return S_OK;
 }
-static HRESULT SM sd_unadv(IDataObject *t, DWORD c) { return S_OK; }
+static HRESULT SM sd_unadv(IDataObject *t, DWORD c) { watched--; return S_OK; }
 static HRESULT SM sd_enadv(IDataObject *t, IEnumSTATDATA **e) { return E_NOTIMPL; }
 static IDataObjectVtbl sdv = { sd_qi, sd_add, sd_rel, sd_get, sd_here, sd_query, sd_canon, sd_set, sd_enum, sd_adv, sd_unadv, sd_enadv };
 
-static HRESULT SM sc_parse(IOleItemContainer *t, IBindCtx *b, LPOLESTR n, ULONG *e, IMoniker **m) { return E_NOTIMPL; }
+static HRESULT SM sc_parse(IOleItemContainer *t, IBindCtx *b, LPOLESTR n, ULONG *e, IMoniker **m)
+{
+    /* All of "!part" is one item, as Excel's "!Sheet!R1C1" is. */
+    *m = 0;
+    *e = 0;
+    if (lstrcmpW(n, L"!part"))
+        return MK_E_SYNTAX;
+    *e = 5;
+    return CreateItemMoniker(L"!", L"part", m);
+}
 static HRESULT SM sc_enum(IOleItemContainer *t, DWORD f, IEnumUnknown **e) { return E_NOTIMPL; }
 static HRESULT SM sc_lock(IOleItemContainer *t, BOOL l) { return S_OK; }
 static HRESULT SM sc_get(IOleItemContainer *t, LPOLESTR n, DWORD speed, IBindCtx *bc, REFIID iid, void **o)
@@ -890,6 +905,24 @@ static int paste_link(void)
         bad |= 4096;
     else
         IUnknown_Release(u);
+    /* By its name (Word's Change Source): the source parses the item. */
+    {
+        LPOLESTR name = 0;
+        IOleLink_UnbindSource(l);
+        if (IOleLink_GetSourceDisplayName(l, &name) != S_OK || IOleLink_SetSourceDisplayName(l, name) != S_OK
+            || IOleLink_GetBoundSource(l, &u) != S_OK)
+            bad |= 8192;
+        else
+            IUnknown_Release(u);
+        CoTaskMemFree(name);
+    }
+    /* A manual link doesn't watch its source's data (seen from the source's process). */
+    if (watched) {
+        if (IOleLink_SetUpdateOptions(l, OLEUPDATE_ONCALL) != S_OK || watched)
+            bad |= 16384;
+        if (IOleLink_SetUpdateOptions(l, OLEUPDATE_ALWAYS) != S_OK || watched != 1)
+            bad |= 32768;
+    }
     IOleObject_Release(o);
     IOleLink_Release(l);
     if (drawn(stg, &z) != RGB(0, 0, 255) || z.cx != 1000)
@@ -936,6 +969,7 @@ static void pasted(void)
     n = paste_link();
     checkv("Paste Link here", n == 0, n);
     checkv("no connection from outside for that", conns_max == 0, conns_max);
+    checkv("the link's data sinks are gone", watched == 0, watched);
     n = child("link");
     checkv("Paste Link in another process", n == 0, n);
     while (PeekMessageA(&m, 0, 0, 0, PM_REMOVE))

@@ -602,6 +602,7 @@ static int black_rows(HDC dc, int size)
 
 static HFONT rec_font;
 static int rec_seen;
+static int helv_seen;
 
 static int CALLBACK own_font_rec(HDC dc, HANDLETABLE *t, const ENHMETARECORD *r, int n, LPARAM lp)
 {
@@ -611,6 +612,8 @@ static int CALLBACK own_font_rec(HDC dc, HANDLETABLE *t, const ENHMETARECORD *r,
         rec_seen = p[1].x - p[0].x > 80 && p[1].x - p[0].x < 110 && p[1].y - p[0].y > 80 && p[1].y - p[0].y < 110;
         SelectObject(dc, rec_font);
     }
+    if (r->iType == EMR_EXTCREATEFONTINDIRECTW && !lstrcmpW(((const EMREXTCREATEFONTINDIRECTW *)r)->elfw.elfLogFont.lfFaceName, L"Helv"))
+        helv_seen = 1;
     return PlayEnhMetaFileRecord(dc, t, r, n);
 }
 
@@ -774,12 +777,18 @@ static void gdi_checks(void)
         SetBkMode(me, TRANSPARENT);
         Rectangle(me, 0, 0, 2900, 2900);
         TextOutA(me, 200, 200, "H", 1);
-        he = CloseEnhMetaFile(me);
+        {
+            HFONT helv = CreateFontA(-11, 0, 0, 0, 400, 0, 0, 0, 0, 0, 0, 0, 0, "Helv");
+            SelectObject(me, SelectObject(me, helv));
+            he = CloseEnhMetaFile(me);
+            DeleteObject(helv);
+        }
         PatBlt(md, 0, 0, 200, 200, WHITENESS);
         rec_font = big;
         rec_seen = 0;
         EnumEnhMetaFile(md, he, own_font_rec, NULL, &all);
         checkv("EnumEnhMetaFile: the DC has the metafile's mapping", rec_seen == 1, rec_seen);
+        check("a metafile's font has the face asked for", helv_seen);
         BitBlt(md, 0, 0, 200, 4, NULL, 0, 0, WHITENESS);
         BitBlt(md, 0, 190, 200, 10, NULL, 0, 0, WHITENESS);
         BitBlt(md, 0, 0, 4, 200, NULL, 0, 0, WHITENESS);
