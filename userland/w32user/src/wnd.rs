@@ -2557,8 +2557,9 @@ pub fn get_dc(h: u16) -> u16 {
 /// SetCursor: the previous cursor.
 pub fn set_cursor(c: u32) -> u32 {
     let prev = core::mem::replace(CURSOR.get(), c);
-    if crate::icon::get(c).is_some() {
-        let p = crate::icon::pm_pointer(c);
+    let own = crate::icon::drawn_cursor(c);
+    if crate::icon::get(own).is_some() {
+        let p = crate::icon::pm_pointer(own);
         if p != 0 {
             unsafe { WinSetPointer(HWND_DESKTOP, p) };
             return prev;
@@ -2576,7 +2577,7 @@ pub fn cursor() -> u32 {
     *CURSOR.get()
 }
 
-static CURSOR: Global<u32> = Global::new(32512);
+static CURSOR: Global<u32> = Global::new(crate::icon::cursor_handle(32512));
 
 // ---- Timers ----
 
@@ -3473,7 +3474,7 @@ pub fn def_window_proc(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
         }
         W_SETCURSOR => {
             if lp & 0xffff == 1 {
-                let cur = wnd(h).and_then(|w| u().classes.get(w.class)).map_or(32512, |c| c.cursor);
+                let cur = wnd(h).and_then(|w| u().classes.get(w.class)).map_or(crate::icon::cursor_handle(32512), |c| c.cursor);
                 if cur != 0 {
                     set_cursor(cur);
                     return 1;
