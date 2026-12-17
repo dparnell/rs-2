@@ -100,6 +100,14 @@ name = "fuse"
 version = "0.1.0"
 
 [[package]]
+name = "gdip"
+version = "0.1.0"
+dependencies = [
+ "gpi",
+ "libm",
+]
+
+[[package]]
 name = "gpi"
 version = "0.1.0"
 
@@ -244,6 +252,10 @@ version = "0.1.0"
 
 [[package]]
 name = "pathcache"
+version = "0.1.0"
+
+[[package]]
+name = "peres"
 version = "0.1.0"
 
 [[package]]

@@ -326,35 +326,104 @@ pub extern "stdcall" fn EnumResourceTypesW(h: u32, f: u32, lp: u32) -> i32 {
     enum_types(h, f, lp, true)
 }
 
-// ---- Updating a file's resources: not done; Begin fails, so callers
-// stop before changing anything (ERROR_CALL_NOT_IMPLEMENTED) ----
+// ---- Updating a file's resources (peres does the work) ----
+
+struct Update {
+    path: Vec<u8>,
+    file: Vec<u8>,
+    list: Vec<peres::Resource>,
+}
+
+static UPDATES: crate::Global<Vec<Option<Update>>> = crate::Global::new(Vec::new());
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn BeginUpdateResourceA(_file: *const u8, _delete: i32) -> u32 {
-    fail(err::CALL_NOT_IMPLEMENTED, 0)
+pub unsafe extern "stdcall" fn BeginUpdateResourceA(file: *const u8, delete: i32) -> u32 {
+    let path = crate::file::full_path(unsafe { cstr(file) });
+    let Some(b) = whole_file(&path) else { return 0 };
+    let Some(list) = peres::read(&b) else { return fail(193, 0) };
+    let u = Update { path, file: b, list: if delete != 0 { Vec::new() } else { list } };
+    UPDATES.with(|l| {
+        l.push(Some(u));
+        0x5500_0000 + l.len() as u32
+    })
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn BeginUpdateResourceW(_file: *const u16, _delete: i32) -> u32 {
-    fail(err::CALL_NOT_IMPLEMENTED, 0)
+pub unsafe extern "stdcall" fn BeginUpdateResourceW(file: *const u16, delete: i32) -> u32 {
+    let mut f = crate::text::from_wide(unsafe { wstr(file) });
+    f.push(0);
+    unsafe { BeginUpdateResourceA(f.as_ptr(), delete) }
+}
+
+fn whole_file(path: &[u8]) -> Option<Vec<u8>> {
+    let mut p = path.to_vec();
+    p.push(0);
+    let h = unsafe { crate::file::CreateFileA(p.as_ptr(), 0x8000_0000, 3, core::ptr::null(), 3, 0, 0) };
+    if h == crate::handles::INVALID_HANDLE_VALUE {
+        return None;
+    }
+    let n = unsafe { crate::file::GetFileSize(h, core::ptr::null_mut()) };
+    let mut b = alloc::vec![0u8; n as usize];
+    let mut got = 0;
+    let ok = unsafe { crate::file::ReadFile(h, b.as_mut_ptr(), n, &mut got, 0) };
+    crate::handles::CloseHandle(h);
+    (ok != 0 && got == n).then_some(b)
+}
+
+fn update(h: u32, ty: Name, name: Name, lang: u16, data: u32, size: u32) -> i32 {
+    let id = |n: Name| match n {
+        Name::Id(i) => peres::Id::Number(i),
+        Name::Str(s) => peres::Id::Name(s),
+    };
+    let (ty, name) = (id(ty), id(name));
+    let done = UPDATES.with(|l| {
+        let Some(Some(u)) = l.get_mut(h.wrapping_sub(0x5500_0001) as usize) else { return false };
+        // No data: the resource goes.
+        u.list.retain(|r| !(r.ty == ty && r.name == name && r.lang == lang));
+        if data != 0 && size != 0 {
+            let data = unsafe { core::slice::from_raw_parts(data as *const u8, size as usize) }.to_vec();
+            u.list.push(peres::Resource { ty, name, lang, codepage: 0, data });
+        }
+        true
+    });
+    if done { TRUE } else { fail(err::INVALID_HANDLE, FALSE) }
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn UpdateResourceA(_h: u32, _ty: *const u8, _name: *const u8, _lang: u16, _data: u32, _size: u32) -> i32 {
-    fail(err::INVALID_HANDLE, FALSE)
+pub unsafe extern "stdcall" fn UpdateResourceA(h: u32, ty: *const u8, name: *const u8, lang: u16, data: u32, size: u32) -> i32 {
+    unsafe { update(h, Name::a(ty), Name::a(name), lang, data, size) }
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn UpdateResourceW(_h: u32, _ty: *const u16, _name: *const u16, _lang: u16, _data: u32, _size: u32) -> i32 {
-    fail(err::INVALID_HANDLE, FALSE)
+pub unsafe extern "stdcall" fn UpdateResourceW(h: u32, ty: *const u16, name: *const u16, lang: u16, data: u32, size: u32) -> i32 {
+    unsafe { update(h, Name::w(ty), Name::w(name), lang, data, size) }
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn EndUpdateResourceA(_h: u32, _discard: i32) -> i32 {
-    fail(err::INVALID_HANDLE, FALSE)
+pub unsafe extern "stdcall" fn EndUpdateResourceA(h: u32, discard: i32) -> i32 {
+    let Some(u) = UPDATES.with(|l| l.get_mut(h.wrapping_sub(0x5500_0001) as usize).and_then(Option::take)) else {
+        return fail(err::INVALID_HANDLE, FALSE);
+    };
+    if discard != 0 {
+        return TRUE;
+    }
+    let Some(b) = peres::write(&u.file, &u.list) else { return fail(193, FALSE) };
+    let mut p = u.path;
+    p.push(0);
+    unsafe {
+        // (TRUNCATE_EXISTING keeps the file's attributes.)
+        let f = crate::file::CreateFileA(p.as_ptr(), 0x4000_0000, 0, core::ptr::null(), 5, 0, 0);
+        if f == crate::handles::INVALID_HANDLE_VALUE {
+            return FALSE;
+        }
+        let mut done = 0;
+        let ok = crate::file::WriteFile(f, b.as_ptr(), b.len() as u32, &mut done, 0);
+        crate::handles::CloseHandle(f);
+        if ok != 0 && done == b.len() as u32 { TRUE } else { fail(112, FALSE) }
+    }
 }
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn EndUpdateResourceW(_h: u32, _discard: i32) -> i32 {
-    fail(err::INVALID_HANDLE, FALSE)
+pub unsafe extern "stdcall" fn EndUpdateResourceW(h: u32, discard: i32) -> i32 {
+    unsafe { EndUpdateResourceA(h, discard) }
 }

@@ -1,0 +1,6 @@
+[package]
+name = "peres"
+description = "no_std: the resources of a PE file read and replaced (UpdateResource of W32KERN.DLL)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true

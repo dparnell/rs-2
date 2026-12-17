@@ -1,0 +1,10 @@
+[package]
+name = "gdip"
+description = "no_std 2D graphics for W32GDIP.DLL, rs2's GDI+ (docs/WIN32.md): paths, strokes, regions, brushes, blending"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+gpi = { path = "../gpi" }
+libm = "0.2"
