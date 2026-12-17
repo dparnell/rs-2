@@ -60,6 +60,10 @@ pub(super) fn parent_env(c: &Ctx) -> Vec<String> {
     read_block(c, c.process.env, 4096).unwrap_or_default()
 }
 
+/// rs2's own: the child inherits handles 0 to 2 and no others (Windows'
+/// CreateProcess without bInheritHandles).
+const EXEC_RS2_STDONLY: u32 = 0x100;
+
 fn exec(c: &mut Ctx) -> u32 {
     let (fail, cbfail, flags, pargs, penv, pres, pname) = if c.is16 {
         (c.ptr(0), c.arg(1) & 0xffff, c.arg(2), c.ptr(3), c.ptr(4), c.ptr(5), c.ptr(6))
@@ -119,6 +123,10 @@ fn exec(c: &mut Ctx) -> u32 {
             Err(e) => e,
         };
     }
+    let mut handles = inherited_handles(&c.process);
+    if flags & EXEC_RS2_STDONLY != 0 {
+        handles.truncate(3);
+    }
     let _ = crate::loader::take_fail();
     let r = process::exec(process::ExecParams {
         path: &path.display(),
@@ -126,7 +134,7 @@ fn exec(c: &mut Ctx) -> u32 {
         args: &args,
         env,
         parent: Some(c.process.clone()),
-        handles: inherited_handles(&c.process),
+        handles,
         detached: mode == EXEC_ASYNC || mode == EXEC_BACKGROUND,
         session: c.process.session.load(core::sync::atomic::Ordering::Relaxed),
         traced: mode == EXEC_TRACE || mode == EXEC_ASYNCRESULTDB,

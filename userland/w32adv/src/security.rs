@@ -59,16 +59,30 @@ pub unsafe extern "stdcall" fn OpenProcessToken(_process: u32, _access: u32, h: 
     TRUE
 }
 
-/// A thread has no token of its own (it is not impersonating).
+/// Whether the thread impersonates (the TEB's IsImpersonating; RPCRT4's
+/// RpcImpersonateClient in W32OLE sets it too): it is all there is to
+/// it, with one user.
+pub fn impersonate(on: bool) -> i32 {
+    unsafe { core::arch::asm!("mov fs:[0xf9c], {}", in(reg) on as u32, options(nostack, preserves_flags)) };
+    TRUE
+}
+
+/// A thread has a token of its own while it impersonates.
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn OpenThreadToken(_thread: u32, _access: u32, _self: i32, _h: *mut u32) -> i32 {
-    fail(err::NO_TOKEN, FALSE)
+pub unsafe extern "stdcall" fn OpenThreadToken(_thread: u32, _access: u32, _self: i32, h: *mut u32) -> i32 {
+    let on: u32;
+    unsafe { core::arch::asm!("mov {}, fs:[0xf9c]", out(reg) on, options(nostack, readonly, preserves_flags)) };
+    if on == 0 {
+        return fail(err::NO_TOKEN, FALSE);
+    }
+    unsafe { OpenProcessToken(0, 0, h) }
 }
 
 /// SetThreadToken: one user, so every token is the thread's already.
+/// (Of another thread nothing is kept.)
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn SetThreadToken(_thread: u32, _token: u32) -> i32 {
-    TRUE
+pub extern "stdcall" fn SetThreadToken(thread: u32, token: u32) -> i32 {
+    if thread == 0 { impersonate(token != 0) } else { TRUE }
 }
 
 #[unsafe(no_mangle)]
@@ -83,12 +97,12 @@ pub unsafe extern "stdcall" fn DuplicateTokenEx(_token: u32, _access: u32, _attr
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn ImpersonateSelf(_level: u32) -> i32 {
-    TRUE
+    impersonate(true)
 }
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn RevertToSelf() -> i32 {
-    TRUE
+    impersonate(false)
 }
 
 #[unsafe(no_mangle)]
@@ -146,6 +160,12 @@ pub unsafe extern "stdcall" fn GetTokenInformation(_token: u32, class: u32, buf:
             5 => with_sids(buf, len, ret, &[SID0], &[&SID_ADMINS]),
             // TokenType: TokenPrimary.
             8 => with_sids(buf, len, ret, &[1], &[]),
+            // TokenStatistics: its id, the logon's (the interactive
+            // user's), no expiration, TokenPrimary, the charges, the
+            // groups and privileges, when last changed.
+            10 => with_sids(buf, len, ret, &[1, 0, 0x1_0000, 0, u32::MAX - 100, 0x7fff_ffff, 1, 0, 0, 0, 4, 0, 1, 0], &[]),
+            // TokenRestrictedSids: none; TokenSessionId.
+            11 | 12 => with_sids(buf, len, ret, &[0], &[]),
             // TokenElevationType: TokenElevationTypeDefault; TokenElevation: yes.
             18 => with_sids(buf, len, ret, &[1], &[]),
             20 => with_sids(buf, len, ret, &[1], &[]),
@@ -1076,7 +1096,7 @@ pub unsafe extern "stdcall" fn AccessCheck(_sd: u32, _token: u32, desired: u32, 
 /// The client of a pipe is the one user there is.
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn ImpersonateNamedPipeClient(_pipe: u32) -> i32 {
-    TRUE
+    impersonate(true)
 }
 
 #[unsafe(no_mangle)]

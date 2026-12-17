@@ -485,7 +485,7 @@ pub unsafe extern "stdcall" fn WinExec(cmdline: *const u8, show: u32) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "stdcall" fn CreateProcessA(app: *const u8, cmdline: *const u8, _psa: u32, _tsa: u32, _inherit: i32, flags: u32, env: *const u8, cwd: *const u8, si: *const u32, pi: *mut ProcessInformation) -> i32 {
+pub unsafe extern "stdcall" fn CreateProcessA(app: *const u8, cmdline: *const u8, _psa: u32, _tsa: u32, inherit: i32, flags: u32, env: *const u8, cwd: *const u8, si: *const u32, pi: *mut ProcessInformation) -> i32 {
     let cl = unsafe { cstr(cmdline) }.to_vec();
     let (mut prog, rest) = split_cmdline(&cl);
     let (path, rest) = if !app.is_null() {
@@ -560,6 +560,30 @@ pub unsafe extern "stdcall" fn CreateProcessA(app: *const u8, cmdline: *const u8
             }
         }
     }
+    // A child with a console of its own (or none: DETACHED_PROCESS,
+    // CREATE_NEW_CONSOLE, CREATE_NO_WINDOW) does not get the parent's
+    // standard handles. Where those are pipes, whoever reads them waits
+    // for their end until the child is gone, which for MSPDBSRV.EXE
+    // would be minutes after the compiler's: it gets NUL.
+    let uses_std = !si.is_null() && unsafe { *si.add(11) } & 0x100 != 0;
+    if flags & 0x0800_0018 != 0 && !uses_std {
+        for (i, save) in saved.iter_mut().enumerate() {
+            let (mut ty, mut attr) = (0, 0);
+            if unsafe { os2::DosQueryHType(i as u32, &mut ty, &mut attr) } != 0 || ty & 0xff != 2 {
+                continue;
+            }
+            let (mut nul, mut action, mut keep, mut target) = (0, 0, 0xffff_ffffu32, i as u32);
+            unsafe {
+                if os2::DosOpen(b"NUL\0".as_ptr(), &mut nul, &mut action, 0, 0, 1, 0xc2, core::ptr::null_mut()) != 0 {
+                    continue;
+                }
+                os2::DosDupHandle(i as u32, &mut keep);
+                os2::DosDupHandle(nul, &mut target);
+                os2::DosClose(nul);
+            }
+            *save = Some(keep);
+        }
+    }
     // The child starts in the directory asked for (OS/2 children inherit
     // the parent's): the parent goes there for the moment.
     let old_dir = (!cwd.is_null()).then(|| crate::file::current_dir(crate::file::current_drive()));
@@ -572,7 +596,8 @@ pub unsafe extern "stdcall" fn CreateProcessA(app: *const u8, cmdline: *const u8
     // DEBUG_PROCESS, DEBUG_ONLY_THIS_PROCESS: traced (EXEC_TRACE), for
     // DosDebug (debug.rs).
     let debug = flags & 3 != 0;
-    let mode = if debug { 3 } else { os2::EXEC_ASYNCRESULT };
+    // (0x100, rs2's: only handles 0 to 2 are inherited.)
+    let mode = if debug { 3 } else { os2::EXEC_ASYNCRESULT } | if inherit == 0 { 0x100 } else { 0 };
     let rc = unsafe { os2::DosExecPgm(fail_name.as_mut_ptr(), 260, mode, args.as_ptr(), env_b.as_ptr(), &mut res, p.as_ptr()) };
     if let Some(d) = old_dir {
         unsafe { crate::file::SetCurrentDirectoryA(z(&d).as_ptr()) };

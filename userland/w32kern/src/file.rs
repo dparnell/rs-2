@@ -188,6 +188,13 @@ pub unsafe extern "stdcall" fn CreateFileA(name: *const u8, access: u32, share: 
         set_error(0);
         return handles::add(Obj::Dir(alloc::sync::Arc::new(full_path(&path[..path.len() - 1]))));
     }
+    // Without any access a file opens whoever has it open and however
+    // they share it, for its times, size and index (MSPDBSRV.EXE tells
+    // program databases apart by that).
+    if rc == 32 && access & 0xf000_0003 == 0 && disposition == OPEN_EXISTING && path_status(n).is_ok() {
+        set_error(0);
+        return handles::add(Obj::Dir(alloc::sync::Arc::new(full_path(&path[..path.len() - 1]))));
+    }
     if rc != 0 {
         let e = match (rc, disposition) {
             (ERROR_OPEN_FAILED, CREATE_NEW) => err::FILE_EXISTS,
@@ -530,10 +537,12 @@ pub unsafe extern "stdcall" fn GetFileInformationByHandle(h: u32, info: *mut u32
     // handles are of one file (WPF does with each font it opens).
     let mut id = [0u32; 3];
     if let Some(Obj::Dir(p)) = handles::get(h) {
-        id = [p.first().map_or(0, |c| (c.to_ascii_uppercase() as u32).wrapping_sub(65)), 0x811c_9dc5, 0];
-        for c in p.iter() {
-            id[1] = (id[1] ^ c.to_ascii_uppercase() as u32).wrapping_mul(0x0100_0193);
+        // (As the kernel makes it.)
+        let mut x = 0xcbf2_9ce4_8422_2325u64;
+        for c in p.get(3..).unwrap_or(&[]).iter() {
+            x = (x ^ c.to_ascii_uppercase() as u64).wrapping_mul(0x100_0000_01b3);
         }
+        id = [p.first().map_or(0, |c| (c.to_ascii_uppercase() as u32).wrapping_sub(65)), x as u32, (x >> 32) as u32];
     } else if let Some(hf) = handles::file(h) {
         unsafe { Rs2W32FileId(hf, id.as_mut_ptr()) };
     }

@@ -1,5 +1,5 @@
-//! RPCRT4's UUID calls (RPCRT4 is W32OLE; its other functions are
-//! W32STUB's stubs): UuidCreate and UuidCreateSequential (CoCreateGuid's
+//! RPCRT4's UUID calls (RPCRT4 is W32OLE; its remote calls are
+//! in rpcrt.rs, the COM proxies' functions W32STUB's stubs): UuidCreate and UuidCreateSequential (CoCreateGuid's
 //! random UUIDs), UuidCreateNil, UuidToString and UuidFromString (the
 //! form without braces, as RPC writes it: lower case), RpcStringFree,
 //! UuidCompare, UuidEqual, UuidIsNil and UuidHash. (MAPI names a new
