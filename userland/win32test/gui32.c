@@ -985,6 +985,36 @@ static void system_icon_checks(void)
     ReleaseDC(NULL, screen);
 }
 
+/* CBN_EDITCHANGE is for what the user types. */
+static int combo_notes;
+
+static LRESULT CALLBACK combo_owner(HWND h, UINT m, WPARAM w, LPARAM l)
+{
+    if (m == WM_COMMAND && LOWORD(w) == 78 && (HIWORD(w) == CBN_EDITCHANGE || HIWORD(w) == CBN_EDITUPDATE))
+        combo_notes++;
+    return DefWindowProcA(h, m, w, l);
+}
+
+static void combo_edit_notes(void)
+{
+    WNDCLASSA wc = {0};
+    HWND p, c;
+    char t[16];
+    wc.lpfnWndProc = combo_owner;
+    wc.hInstance = GetModuleHandleA(NULL);
+    wc.lpszClassName = "Gui32ComboOwner";
+    RegisterClassA(&wc);
+    p = CreateWindowA("Gui32ComboOwner", "", WS_POPUP, 0, 0, 200, 100, main_wnd, NULL, wc.hInstance, NULL);
+    c = CreateWindowA("COMBOBOX", "", WS_CHILD | WS_VISIBLE | CBS_DROPDOWN, 0, 0, 100, 90, p, (HMENU)78, wc.hInstance, NULL);
+    SendMessageA(c, CB_ADDSTRING, 0, (LPARAM)"first");
+    SetWindowTextA(c, "text");
+    SendMessageA(c, CB_SETCURSEL, 0, 0);
+    check("no CBN_EDITCHANGE for the program's text", combo_notes == 0 && GetWindowTextA(c, t, sizeof t) == 5);
+    SendMessageA(GetWindow(c, GW_CHILD), WM_CHAR, 'x', 1);
+    check("but for a typed letter", combo_notes == 2 && GetWindowTextA(c, t, sizeof t) == 6);
+    DestroyWindow(p);
+}
+
 /* Buttons with a picture, push-like check boxes. */
 static void button_styles(void)
 {
@@ -1064,6 +1094,7 @@ static void user_checks(void)
     system_icon_checks();
     tick_checks();
     button_styles();
+    combo_edit_notes();
     check("WM_CREATE", got_create == 1);
     check("CREATESTRUCT lpCreateParams", create_param == 0x5150);
     check("CREATESTRUCT lpszName", got_create_param);
