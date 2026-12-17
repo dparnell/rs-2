@@ -96,9 +96,29 @@ pub extern "stdcall" fn CreateTextServices(_outer: u32, _host: u32, pp: *mut u32
     0x8000_4001 // E_NOTIMPL
 }
 
-/// REExtendedRegisterClass: the classes are registered already.
+/// REExtendedRegisterClass: rich edit's list box and combo box
+/// (PowerPoint's dialogs), which take the standard ones' messages. Here
+/// they are USER32's list box and combo box under these names.
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn REExtendedRegisterClass() -> i32 {
     register();
+    static LISTS: AtomicBool = AtomicBool::new(false);
+    if LISTS.swap(true, Ordering::Relaxed) {
+        return 1;
+    }
+    let wide = |s: &str| -> alloc::vec::Vec<u16> { s.encode_utf16().chain(core::iter::once(0)).collect() };
+    for (base, name) in [("ListBox", "REListBox20W"), ("ComboBox", "REComboBox20W")] {
+        let (base, name) = (wide(base), wide(name));
+        let mut wc = WndClass { style: 0, proc_: 0, cls_extra: 0, wnd_extra: 0, hinst: 0, icon: 0, cursor: 0, background: 0, menu: 0, name: 0 };
+        if unsafe { GetClassInfoW(0, base.as_ptr(), &mut wc) } == 0 {
+            return 0;
+        }
+        wc.style |= CS_GLOBALCLASS;
+        wc.hinst = HMOD.load(Ordering::Relaxed);
+        wc.name = name.as_ptr() as u32;
+        if unsafe { RegisterClassW(&wc) } == 0 {
+            return 0;
+        }
+    }
     1
 }

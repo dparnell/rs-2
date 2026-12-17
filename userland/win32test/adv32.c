@@ -2505,6 +2505,21 @@ static void richedit(void)
     wc.lpszClassName = "Adv32ReParent";
     RegisterClassA(&wc);
     parent = CreateWindowA("Adv32ReParent", "adv32 rich edit", WS_OVERLAPPEDWINDOW, 0, 0, 500, 300, NULL, NULL, wc.hInstance, NULL);
+    {
+        /* PowerPoint's dialogs: the lists that REExtendedRegisterClass adds. */
+        BOOL (WINAPI *ext)(void) = (BOOL (WINAPI *)(void))GetProcAddress(m20, "REExtendedRegisterClass");
+        static const WCHAR *const names[] = { L"REListBox20W", L"REComboBox20W" };
+        static const UINT msgs[][2] = { { LB_ADDSTRING, LB_GETTEXT }, { CB_ADDSTRING, CB_GETLBTEXT } };
+        int k;
+        check("REExtendedRegisterClass", ext && ext() && ext());
+        for (k = 0; k < 2; k++) {
+            WCHAR got[8] = { 0 };
+            HWND l = CreateWindowExW(0, names[k], L"", WS_CHILD | (k ? CBS_DROPDOWNLIST : 0), 0, 0, 80, 80, parent, (HMENU)9, wc.hInstance, NULL);
+            check("rich edit's list", l && SendMessageW(l, msgs[k][0], 0, (LPARAM)L"a\u00e9") == 0
+                  && SendMessageW(l, msgs[k][1], 0, (LPARAM)got) == 2 && got[0] == 'a' && got[1] == 0xe9);
+            DestroyWindow(l);
+        }
+    }
     re = CreateWindowExA(WS_EX_CLIENTEDGE, "RICHEDIT", "", WS_CHILD | WS_VISIBLE | ES_MULTILINE | WS_VSCROLL, 5, 5, 400, 200, parent, (HMENU)7, wc.hInstance, NULL);
     check("RICHEDIT created", re != NULL);
     if (!re)

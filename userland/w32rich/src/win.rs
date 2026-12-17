@@ -5,6 +5,8 @@ unsafe extern "stdcall" {
     pub fn RegisterClassA(wc: *const WndClass) -> u16;
     #[link_name = "W32USER.RegisterClassW"]
     pub fn RegisterClassW(wc: *const WndClass) -> u16;
+    #[link_name = "W32USER.GetClassInfoW"]
+    pub fn GetClassInfoW(hinst: u32, name: *const u16, wc: *mut WndClass) -> i32;
     #[link_name = "W32USER.LoadCursorW"]
     pub fn LoadCursorW(hinst: u32, n: u32) -> u32;
     #[link_name = "W32USER.SetCursor"]

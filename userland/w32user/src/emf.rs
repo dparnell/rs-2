@@ -231,7 +231,16 @@ impl Recorder {
                 self.emit(EMR_CREATEBRUSHINDIRECT, &b);
             }
             Obj::Font(f) => {
-                b.extend_from_slice(&gdi32::logfont(&f, true));
+                let mut lf = gdi32::logfont(&f, true);
+                // The face asked for, not the one it is drawn with ("Helv").
+                if let Some(face) = crate::gdi2::alias(h) {
+                    let face = crate::to_wide(&face);
+                    for k in 0..32 {
+                        let c = if k < 31 { face.get(k).copied().unwrap_or(0) } else { 0 };
+                        lf[28 + 2 * k..30 + 2 * k].copy_from_slice(&c.to_le_bytes());
+                    }
+                }
+                b.extend_from_slice(&lf);
                 self.emit(EMR_EXTCREATEFONTINDIRECTW, &b);
             }
             _ => return None,
