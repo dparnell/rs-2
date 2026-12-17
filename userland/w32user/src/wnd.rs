@@ -3382,11 +3382,20 @@ extern "C" fn pm_wndproc(pmh: u32, msg: u32, mp1: u32, mp2: u32) -> u32 {
         }
     }
     match msg {
-        // PM's accelerators make F1 WM_HELP; Windows programs get the key.
+        // PM's accelerators make F1 WM_HELP, F10 the menu's key and
+        // Alt+F5, F9, F10 and F11 the window's; Windows programs get the
+        // keys (F10 steps in Visual Studio, Alt+F11 is Office's Visual
+        // Basic), and DefWindowProc then sees to F10.
         0x004b if mp1 != 0 => {
             let m = unsafe { core::slice::from_raw_parts(mp1 as *const u32, 4) };
-            if m[1] == 0x7a && m[2] & 0x0002 != 0 && (m[3] >> 16) & 0xffff == 0x20 {
-                return 0;
+            let (alt, ctrl) = (m[2] & 0x0020 != 0, m[2] & 0x0010 != 0);
+            if m[1] == 0x7a && m[2] & 0x0002 != 0 {
+                match (m[3] >> 16) & 0xffff {
+                    0x20 => return 0,
+                    0x29 if !ctrl => return 0,
+                    0x24 | 0x28 | 0x2a if alt && !ctrl => return 0,
+                    _ => {}
+                }
             }
             unsafe { WinDefWindowProc(pmh, msg, mp1, mp2) }
         }
@@ -3624,6 +3633,10 @@ pub fn def_window_proc(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
         W_SYSKEYDOWN | W_SYSKEYUP => {
             if let Some(f) = inflight.filter(|f| f.q.msg == WM_CHAR) {
                 let tf = wnd(top_level(h)).filter(|w| w.framed).map_or(0, |w| w.frame);
+                // F10 alone: the menu bar (SC_APPMENU, from the keyboard).
+                if tf != 0 && m == W_SYSKEYDOWN && wp == 0x79 && f.q.mp1 & 0x0038 == 0 {
+                    return unsafe { WinSendMsg(tf, WM_SYSCOMMAND, 0x8006, 3) };
+                }
                 if tf != 0 {
                     return unsafe { WinSendMsg(tf, WM_CHAR, f.q.mp1, f.q.mp2) };
                 }

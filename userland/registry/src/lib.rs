@@ -124,6 +124,7 @@ fn ready() -> bool {
         seed_classes(Hive::System, &[(b"{00BB2763-6A77-11D0-A535-00C04FD7D062}", b"Microsoft AutoComplete")], b"shell32.dll", b"Apartment");
         seed_fonts();
         seed_no_ie_check();
+        seed_protocols();
         seed_html_help();
     }
     true
@@ -290,6 +291,22 @@ fn seed_no_ie_check() {
     if !store::exists(&join(b"HKLM", KEY)) {
         create(Hive::System, b"HKLM", KEY);
     }
+}
+
+/// HKCR\PROTOCOLS\Handler: the URL protocols URLMON knows, as every
+/// Windows has them (the editor of Visual Studio 2010 takes the key to be
+/// there: it marks URLs in the text). Without the handlers' CLSIDs, as
+/// rs2 has no such classes to make. Made when missing.
+fn seed_protocols() {
+    const KEY: &[u8] = b"SOFTWARE\\Classes\\PROTOCOLS\\Handler";
+    if store::exists(&join(b"HKLM", KEY)) {
+        return;
+    }
+    store::batch(|| {
+        for name in [&b"file"[..], b"ftp", b"gopher", b"http", b"https", b"local", b"mailto", b"mk"] {
+            create(Hive::System, b"HKLM", &[KEY, b"\\", name].concat());
+        }
+    });
 }
 
 /// SHELL32's ShellLink class (W32SHELL's link.rs), which every Windows
