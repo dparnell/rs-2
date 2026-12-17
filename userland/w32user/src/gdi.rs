@@ -133,11 +133,14 @@ struct Gdi {
     widths: BTreeMap<u16, [u16; 256]>,
     /// And of characters beyond the code page.
     extra_widths: BTreeMap<(u16, u16), i32>,
+    /// Outline faces' average character widths by PM face, Windows
+    /// face, bold and em.
+    averages: BTreeMap<(u8, u8, bool, i32), i32>,
     /// Brushes of the system colours (GetSysColor index -> HBRUSH).
     sys_brushes: [u16; 21],
 }
 
-static GDI: Global<Gdi> = Global::new(Gdi { dcs: Vec::new(), objs: Vec::new(), next_dc: 0x8002, widths: BTreeMap::new(), extra_widths: BTreeMap::new(), sys_brushes: [0; 21] });
+static GDI: Global<Gdi> = Global::new(Gdi { dcs: Vec::new(), objs: Vec::new(), next_dc: 0x8002, widths: BTreeMap::new(), extra_widths: BTreeMap::new(), averages: BTreeMap::new(), sys_brushes: [0; 21] });
 
 /// Object handles: 0x0100 + 2 * index; the stock objects come first
 /// (GetStockObject(i) is index i).
@@ -1135,17 +1138,47 @@ pub fn apply_font(d: &mut Dc) {
         }
         GpiSetCharSet(d.hps, 1);
         if outline {
-            GpiSetCharBox(d.hps, char_box(&f).as_ptr());
+            GpiSetCharBox(d.hps, char_box(d, &f).as_ptr());
         }
     }
 }
 
 /// An outline font's character box (16.16) for its LOGFONT's sizes as
-/// pels. The em height: a cell height (positive) is about 1.2 em.
-fn char_box(f: &Font) -> [i32; 2] {
+/// pels. The em height: a cell height (positive) is about 1.2 em. A
+/// width is an average character width: the em is as much wider than high
+/// as it is wider than the face's own (programs give the one
+/// GetTextMetrics told them, for the same font). The DC has the font.
+pub fn char_box(d: &Dc, f: &Font) -> [i32; 2] {
     let h = if f.height < 0 { -f.height } else if f.height > 0 { f.height * 5 / 6 } else { 13 };
-    let w = if f.width > 0 { f.width * 2 } else { h };
+    let w = if f.width > 0 { (f.width as i64 * h as i64 / average(d, f, h) as i64) as i32 } else { h };
     [w.max(1) << 16, h.max(1) << 16]
+}
+
+/// Added faces may take the place of others.
+pub fn forget_averages() {
+    g().averages.clear();
+}
+
+/// The average character width of the DC's outline font `f` at an em of
+/// `h`, in its own proportions.
+fn average(d: &Dc, f: &Font, h: i32) -> i32 {
+    let key = (f.face as u8, f.wface as u8, f.weight >= 600, h);
+    if let Some(&w) = g().averages.get(&key) {
+        return w;
+    }
+    // (PM makes no font of the biggest sizes.)
+    let em = h.clamp(1, 255);
+    let mut old = [0i32; 2];
+    let mut fm = [0u8; 256];
+    unsafe {
+        GpiQueryCharBox(d.hps, old.as_mut_ptr());
+        GpiSetCharBox(d.hps, [em << 16, em << 16].as_ptr());
+        GpiQueryFontMetrics(d.hps, 208, fm.as_mut_ptr());
+        GpiSetCharBox(d.hps, old.as_ptr());
+    }
+    let w = (i32::from_le_bytes(fm[100..104].try_into().unwrap()) * h / em).max(1);
+    g().averages.insert(key, w);
+    w
 }
 
 /// How many device pels a logical unit is, across and down, when the
@@ -1173,7 +1206,7 @@ fn at_device_size(d: &mut Dc, f: impl FnOnce(&mut Dc, i32)) {
     };
     let outline = font.face >= 2 && (font.face != 5 || wface_of(font.wface).tt);
     let Some((sx, sy)) = map_scale(d).filter(|_| outline) else { return f(d, asc) };
-    let full = char_box(&font);
+    let full = char_box(d, &font);
     let bx = [((full[0] as f64 * sx) as i32).max(1 << 16), ((full[1] as f64 * sy) as i32).max(1 << 16)];
     unsafe { GpiSetCharBox(d.hps, bx.as_ptr()) };
     let mut fm = [0u8; 256];
@@ -1199,7 +1232,7 @@ fn font_metrics(d: &mut Dc) -> [u8; 256] {
         _ => sys_font(),
     };
     let outline = font.face >= 2 && (font.face != 5 || wface_of(font.wface).tt);
-    let full = char_box(&font);
+    let full = char_box(d, &font);
     let n = ((full[1] >> 16) + 255) / 256;
     if !outline || n < 2 {
         unsafe { GpiQueryFontMetrics(d.hps, 208, fm.as_mut_ptr()) };

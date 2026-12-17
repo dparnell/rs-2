@@ -1001,6 +1001,22 @@ pub struct Combo {
     ext_ui: bool,
     /// The selection when the list dropped (for CBN_SELENDCANCEL).
     before: i32,
+    /// The edit control gets its text from the program or the list, which
+    /// the owner does not hear of.
+    setting: bool,
+}
+
+/// Set the edit control's text: CBN_EDITUPDATE and CBN_EDITCHANGE are for
+/// what the user types only (FrontPage takes one for a new bookmark and
+/// writes its URL box anew, the caret at the start).
+fn set_edit(h: u16, wp: u32, lp: u32) -> u32 {
+    let Some(c) = cb(h) else { return 0 };
+    c.setting = true;
+    let r = send(c.edit, W_SETTEXT, wp, lp);
+    if let Some(c) = cb(h) {
+        c.setting = false;
+    }
+    r
 }
 
 fn cb(h: u16) -> Option<&'static mut Combo> {
@@ -1043,7 +1059,7 @@ fn combo_create(h: u16, total: i32) {
     let cx = r[2] - r[0];
     let lh = base_units().1;
     let field_h = field_height();
-    w.data = Some(alloc::boxed::Box::new(Combo { kind, edit: 0, list: 0, dropped: false, tracking: false, font: 0, field_h, list_h: (total - field_h).max(lh * 3 + 2), focus: false, ext_ui: false, before: -1 }));
+    w.data = Some(alloc::boxed::Box::new(Combo { kind, edit: 0, list: 0, dropped: false, tracking: false, font: 0, field_h, list_h: (total - field_h).max(lh * 3 + 2), focus: false, ext_ui: false, before: -1, setting: false }));
     let bw = button_w();
     if kind != CBS_DROPDOWNLIST {
         let ew = if kind == CBS_SIMPLE { cx } else { cx - bw };
@@ -1105,7 +1121,7 @@ fn sync_text(h: u16) {
     let edit = cb(h).map_or(0, |c| c.edit);
     if edit != 0 {
         let z = crate::z(&t);
-        send(edit, W_SETTEXT, 0, z.as_ptr() as u32);
+        set_edit(h, 0, z.as_ptr() as u32);
         send(edit, 0x00b1, 0, 0xffff_ffff);
     }
     invalidate(h, None);
@@ -1440,6 +1456,7 @@ pub fn combo_proc(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
                     combo_close(h, true);
                     notify(h, CBN_KILLFOCUS);
                 }
+                0x0300 | 0x0400 if cb(h).is_some_and(|c| c.setting) => {}
                 0x0300 => notify(h, CBN_EDITCHANGE),
                 0x0400 => notify(h, CBN_EDITUPDATE),
                 _ => {}
@@ -1515,7 +1532,7 @@ pub fn combo_proc(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
         W_SETTEXT => {
             let e = cb(h).map_or(0, |c| c.edit);
             if e != 0 {
-                return send(e, W_SETTEXT, wp, lp);
+                return set_edit(h, wp, lp);
             }
             let s = crate::far_str(lp).unwrap_or(b"").to_vec();
             let i = find(list_of(h), -1, &s, true);
@@ -1555,7 +1572,7 @@ pub fn combo_proc(h: u16, m: u16, wp: u32, lp: u32) -> u32 {
             send(list_of(h), LB_RESETCONTENT, 0, 0);
             let e = cb(h).map_or(0, |c| c.edit);
             if e != 0 {
-                send(e, W_SETTEXT, 0, b"\0".as_ptr() as u32);
+                set_edit(h, 0, b"\0".as_ptr() as u32);
             }
             invalidate(h, None);
             0

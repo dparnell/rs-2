@@ -24,6 +24,7 @@ pub const WM_ERASEBKGND: u32 = 0x14;
 pub const WM_SHOWWINDOW: u32 = 0x18;
 pub const WM_SETFONT: u32 = 0x30;
 pub const WM_GETFONT: u32 = 0x31;
+pub const WM_WINDOWPOSCHANGING: u32 = 0x46;
 pub const WM_WINDOWPOSCHANGED: u32 = 0x47;
 pub const WM_NOTIFY: u32 = 0x4e;
 pub const WM_NOTIFYFORMAT: u32 = 0x55;

@@ -748,6 +748,14 @@ pub extern "stdcall" fn Rs2CctlTooltipProc(h: u32, m: u32, w: u32, l: u32) -> u3
             }
             0
         }
+        // Shown with a tip only, whoever asks (FrontPage creates its with
+        // WS_VISIBLE): no SWP_SHOWWINDOW.
+        WM_WINDOWPOSCHANGING => {
+            if !matches!(t.state, State::Shown(_)) && l != 0 {
+                unsafe { *((l + 24) as *mut u32) &= !0x40 };
+            }
+            0
+        }
         WM_WINDOWPOSCHANGED => unsafe { DefWindowProcW(h, m, w, l) },
         WM_NOTIFYFORMAT => 2, // NFR_UNICODE
         TTM_ACTIVATE => {

@@ -236,6 +236,8 @@ unsafe extern "C" {
     pub fn GpiSetBackMix(hps: u32, m: i32) -> u32;
     #[link_name = "PMGPI.537"]
     pub fn GpiSetMix(hps: u32, m: i32) -> u32;
+    #[link_name = "PMGPI.430"]
+    pub fn GpiQueryCharBox(hps: u32, size: *mut i32) -> u32;
     #[link_name = "PMGPI.453"]
     pub fn GpiQueryFontMetrics(hps: u32, cb: i32, fm: *mut u8) -> u32;
     #[link_name = "PMGPI.359"]

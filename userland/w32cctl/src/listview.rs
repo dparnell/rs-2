@@ -342,13 +342,12 @@ fn count(h: u32, t: &Lv) -> usize {
 /// The text of an item or sub-item (asking the parent for a callback's).
 fn text_of(h: u32, t: &Lv, i: usize, sub: usize) -> Vec<u16> {
     let Some(it) = t.items.get(i) else { return Vec::new() };
-    // Some(None): a callback (LPSTR_TEXTCALLBACK); None: never set.
+    // Some(None): a callback (LPSTR_TEXTCALLBACK); None: a sub-item never
+    // set, which Windows asks for too (FrontPage's reports).
     let given: Option<Option<Vec<u16>>> = if sub == 0 { Some(it.text.clone()) } else { it.subs.get(sub - 1).cloned() };
     match given {
         Some(Some(s)) => s,
-        Some(None) => dispinfo(h, t, i, sub, LVIF_TEXT).0,
-        None if owner_data(h) => dispinfo(h, t, i, sub, LVIF_TEXT).0,
-        None => Vec::new(),
+        Some(None) | None => dispinfo(h, t, i, sub, LVIF_TEXT).0,
     }
 }
 
@@ -368,7 +367,7 @@ fn dispinfo(h: u32, t: &Lv, i: usize, sub: usize, mask: u32) -> (Vec<u16>, i32) 
     let wide = t.unicode_notify;
     let mut buf = alloc::vec![0u16; 264];
     let it = t.items.get(i).cloned().unwrap_or_default();
-    let v = [mask, i as u32, sub as u32, it.state, 0xffff, buf.as_mut_ptr() as u32, 260, it.image as u32, it.param, it.indent as u32];
+    let v = [mask, i as u32, sub as u32, it.state, 0xffff, buf.as_mut_ptr() as u32, 260, if sub == 0 { it.image } else { I_IMAGECALLBACK } as u32, it.param, it.indent as u32];
     let bytes: Vec<u8> = v.iter().flat_map(|x| x.to_le_bytes()).collect();
     let (_, out) = notify_with(h, LVN_GETDISPINFO[wide as usize], &bytes);
     let rd = |k: usize| u32::from_le_bytes(out[12 + 4 * k..16 + 4 * k].try_into().unwrap());

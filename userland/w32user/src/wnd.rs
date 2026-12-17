@@ -2001,7 +2001,14 @@ pub fn show_window_(h: u16, cmd: u32, notify: bool, quiet: u32) -> bool {
     let changes = notify && (cmd == 0 && was || cmd != 0 && !was || resize);
     if changes {
         let r = window_rect(h);
-        let _ = pos_changing(h, 0, r[0], r[1], r[2] - r[0], r[3] - r[1], wfl | 3);
+        let said = pos_changing(h, 0, r[0], r[1], r[2] - r[0], r[3] - r[1], wfl | 3);
+        // It may take the showing out (a tooltip without a tip).
+        if cmd != 0 && !was && said.is_some_and(|s| s.4 & 0x40 == 0) {
+            if let Some(w) = wnd(h) {
+                w.style &= !WS_VISIBLE;
+            }
+            return was;
+        }
     }
     // A modal dialog hidden before its owner is enabled again (FrontPage):
     // PM passes the activation to enabled windows only, so to another
@@ -3116,7 +3123,10 @@ pub fn get_message(h: u16, lo: u32, hi: u32, peek: Option<u32>) -> Option<Msg> {
         }
         if matches!(msg, W_LBUTTONDOWN | W_RBUTTONDOWN | W_MBUTTONDOWN) && peek.is_none_or(|fl| fl & 1 != 0) {
             // WM_MOUSEACTIVATE (the top-level window, HTCLIENT and the
-            // message) when the click is in a window not active: a window
+            // message) when the click is in any window but the active one,
+            // so in a child of the active one too (MFC makes the view
+            // clicked its frame's active view then, which commands go to:
+            // FrontPage's folder list). Of an inactive one, a window
             // that answers MA_NOACTIVATE(ANDEAT) is not activated
             // (Delphi's menus), "and eat" drops the click.
             let top = top_level(hwnd);
@@ -3136,6 +3146,8 @@ pub fn get_message(h: u16, lo: u32, hi: u32, peek: Option<u32>) -> Option<Msg> {
                 if r == 2 || r == 4 {
                     continue;
                 }
+            } else if top == active && hwnd != top && top != 0 && matches!(send(hwnd, W_MOUSEACTIVATE, top as u32, (msg as u32) << 16 | 1), 2 | 4) {
+                continue;
             }
             parent_notify_click(hwnd, msg, lp);
         }
