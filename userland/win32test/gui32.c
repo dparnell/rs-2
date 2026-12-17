@@ -1016,6 +1016,42 @@ static void combo_edit_notes(void)
 }
 
 /* Buttons with a picture, push-like check boxes. */
+/* A LOGFONT's width is the average character width: the face's own gives
+   the face as it is, twice it characters twice as wide and as high. */
+static void font_widths(void)
+{
+    static const char *faces[] = {"Arial", "Times New Roman", "Courier New"};
+    static const int sizes[] = {-16, -42, -300};
+    HDC dc = GetDC(main_wnd);
+    int i, k;
+    for (i = 0; i < 3; i++)
+        for (k = 0; k < 3; k++) {
+            HFONT f = CreateFontA(sizes[k], 0, 0, 0, 400, 0, 0, 0, 0, 0, 0, 0, 0, faces[i]), f1, f2, old;
+            TEXTMETRICA t, t1, t2;
+            SIZE s, s1, s2;
+            old = SelectObject(dc, f);
+            GetTextMetricsA(dc, &t);
+            GetTextExtentPoint32A(dc, "Home page", 9, &s);
+            f1 = CreateFontA(sizes[k], t.tmAveCharWidth, 0, 0, 400, 0, 0, 0, 0, 0, 0, 0, 0, faces[i]);
+            f2 = CreateFontA(sizes[k], 2 * t.tmAveCharWidth, 0, 0, 400, 0, 0, 0, 0, 0, 0, 0, 0, faces[i]);
+            SelectObject(dc, f1);
+            GetTextMetricsA(dc, &t1);
+            GetTextExtentPoint32A(dc, "Home page", 9, &s1);
+            SelectObject(dc, f2);
+            GetTextMetricsA(dc, &t2);
+            GetTextExtentPoint32A(dc, "Home page", 9, &s2);
+            SelectObject(dc, old);
+            check("a font of its own average width is itself", s1.cx == s.cx && t1.tmAveCharWidth == t.tmAveCharWidth && t1.tmHeight == t.tmHeight);
+            check("a font twice as wide", abs(s2.cx - 2 * s.cx) <= 12 && abs(t2.tmAveCharWidth - 2 * t.tmAveCharWidth) <= 2 && abs(t2.tmHeight - t.tmHeight) <= 2);
+            if (abs(s2.cx - 2 * s.cx) > 12 || abs(t2.tmHeight - t.tmHeight) > 2 || s1.cx != s.cx)
+                printf("%s %d: %ld %ld %ld ave %ld %ld %ld high %ld %ld %ld\n", faces[i], sizes[k], s.cx, s1.cx, s2.cx, t.tmAveCharWidth, t1.tmAveCharWidth, t2.tmAveCharWidth, t.tmHeight, t1.tmHeight, t2.tmHeight);
+            DeleteObject(f);
+            DeleteObject(f1);
+            DeleteObject(f2);
+        }
+    ReleaseDC(main_wnd, dc);
+}
+
 static void button_styles(void)
 {
     HWND b = CreateWindowA("BUTTON", "", WS_CHILD | WS_VISIBLE | BS_BITMAP, 0, 0, 40, 30, main_wnd, (HMENU)77, NULL, NULL);
@@ -1094,6 +1130,7 @@ static void user_checks(void)
     system_icon_checks();
     tick_checks();
     button_styles();
+    font_widths();
     combo_edit_notes();
     check("WM_CREATE", got_create == 1);
     check("CREATESTRUCT lpCreateParams", create_param == 0x5150);

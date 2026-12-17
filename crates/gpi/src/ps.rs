@@ -1601,6 +1601,13 @@ impl Ps {
             {
                 return (f, 1.0, 1.0);
             }
+            // Wider or narrower characters, or more than a face is made
+            // at: the box is the em all the same.
+            if bw > 0.0 && bh > 0.0 {
+                let f = src.at(px.clamp(4, 400)).unwrap_or(self.font);
+                let em = if f.em > 0 { f.em } else { f.height } as f64;
+                return (f, bw / em, bh / em);
+            }
         }
         (self.font, sx, sy)
     }

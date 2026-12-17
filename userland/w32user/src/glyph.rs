@@ -176,9 +176,14 @@ fn dc_face(hdc: u16) -> Option<(gdi::Font, f64, f64, &'static dyn Outlines, (usi
         unsafe { GpiQueryFontMetrics(d.hps, 208, fm.as_mut_ptr()) };
         i32::from_le_bytes([fm[68], fm[69], fm[70], fm[71]]).max(1) as f64
     };
-    // The x em: a LOGFONT width is an average character width, PM's
-    // character box twice it (apply_font).
-    let xr = if f.width > 0 && hpx > 0 { (f.width * 2) as f64 / hpx as f64 } else { 1.0 };
+    // The x em: wider by a LOGFONT width, as apply_font has it.
+    let xr = if f.width > 0 && hpx > 0 {
+        gdi::apply_font(d);
+        let b = gdi::char_box(d, &f);
+        b[0] as f64 / b[1] as f64
+    } else {
+        1.0
+    };
     let family = match f.face {
         5 => 3 + f.wface as usize - gdi::FACES.len(),
         3 => 1,
