@@ -832,3 +832,27 @@ fn name_cache_stays_true() {
     }
     assert!(v.check(false).unwrap().ok());
 }
+
+/// Directories as IBM's HPFS.IFS writes them: no count in the F-node's
+/// b-tree header, leftovers in the END entry (Warp 4.52's setup).
+#[test]
+fn ibm_directory_leftovers() {
+    let mut v = fresh(8);
+    v.mkdir("OS2", NOW).unwrap();
+    v.create_file("OS2\\A.TXT", 0x20, NOW).unwrap();
+    let d = v.lookup("OS2").unwrap();
+    let mut f = v.read_fnode(d.fnode).unwrap();
+    f[layout::fnode::BTREE + layout::bt::USED] = 0;
+    v.write_secs(d.fnode, &f).unwrap();
+    let top = v.dir_root(d.fnode).unwrap();
+    let mut b = std::vec![0u8; 2048];
+    v.read_secs(top, &mut b).unwrap();
+    let end = rd32(&b, 4) as usize - 32;
+    b[end + 3..end + 32].fill(0x6c);
+    v.write_secs(top, &b).unwrap();
+    let mut v = remount(v);
+    assert_eq!(ls(&mut v, "OS2").len(), 1);
+    v.create_file("OS2\\B.TXT", 0x20, NOW).unwrap();
+    let mut v = remount(v);
+    assert_eq!(ls(&mut v, "OS2").len(), 2);
+}
