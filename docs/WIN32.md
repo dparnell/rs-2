@@ -1003,6 +1003,12 @@ small commits with W16TEST and the real programs in docs/WIN16.md
   items), menus the UTF-16 layout (and MENUEX), string tables UTF-16 in
   blocks of 16, icons and cursors the same groups as Win16. The core
   takes resources already decoded, so only the decoding is per facade.
+- **The built-in cursors** (IDC_ARROW ... IDC_HELP) have handles of their
+  own: their numbers are partly those of the built-in icons (32513 is
+  IDC_IBEAM and IDI_HAND), and one handle for both drew message icons in
+  Delphi's Cursor list. PM's pointers give their images; IDC_CROSS,
+  IDC_UPARROW, IDC_HAND and IDC_HELP, which PM lacks, are drawn in
+  icon.rs.
 - **GDI**: 32-bit coordinates (GPI's are 32 bits too; the 16-bit limits
   go), world transforms on NT (SetWorldTransform, GPI's model transform),
   paths (BeginPath ... StrokeAndFillPath, GPI's paths), DIB sections
@@ -1982,6 +1988,12 @@ back into the long one (shortname.rs). Programs from the 8.3 days
 depend on this: Office 2000's OPC custom action hex-encodes a file name
 from GetShortPathNameA into a 36-byte buffer.
 
+FAT refuses a name that is not 8.3 with ERROR_FILENAME_EXCED_RANGE
+before it looks for it. To a Win32 program it is a name that is not
+there: a directory of the path gives ERROR_PATH_NOT_FOUND, the last name
+ERROR_FILE_NOT_FOUND (file.rs path_error). Only making such a file or
+directory gives error 206.
+
 RegisterFonts lists the Font table's files in HKLM
 `SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts`. The value name is
 the row's title, or the font's full name plus " (TrueType)" when the
@@ -2692,7 +2704,15 @@ entry that is, and its pixels of 0xFF (not checked against Windows).
 SQL Explorer (dbexplor.exe) makes a BDE alias (writing IDAPI32.CFG),
 lists its tables, shows a table's data and runs SQL. The CD's
 IDAPI32.CFG has no aliases (Delphi's installer adds DBDEMOS and the
-rest).
+rest). An alias written by hand needs a PATH entry in its DB INFO, empty
+for a server's: without it DbiOpenDatabaseList fails for all aliases
+("Could not find object").
+
+MastApp (Demos\Db\MastApp) may stop at its start with "Invalid floating
+point operation" in QEMU: its QuickReport reads an 80-bit number that
+crosses a page, which QEMU's TCG reads wrongly
+(target/i386/tcg/access.c). It depends on where the heap puts the
+report.
 
 F1 in the editor works: the IDE asks WinHelp for
 `IE(AL("ShowMessage",4),...,"JK(\"E:\D7\Help\d7.hlp\",\"ShowMessage\")")`
