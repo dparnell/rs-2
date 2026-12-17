@@ -2580,6 +2580,10 @@ static void text_objects(HWND h)
     ITextFont_SetSize(f, 20);
     check("SetBold, SetForeColor, SetSize", ITextFont_GetBold(f, &n) == S_OK && n == tomTrue && ITextFont_GetForeColor(f, &n) == S_OK && n == 255
         && ITextFont_GetSize(f, &fl) == S_OK && fl == 20);
+    ITextRange_SetRange(r, 0, 3);
+    check("a font follows its range", ITextFont_GetBold(f, &n) == S_OK && n == tomFalse);
+    ITextRange_SetRange(r, 20, 24);
+    check("and back", ITextFont_GetBold(f, &n) == S_OK && n == tomTrue);
     check("GetDuplicate (a font)", ITextFont_GetDuplicate(f, &g) == S_OK && ITextFont_IsEqual(f, g, &n) == S_OK);
     ITextFont_SetItalic(g, tomTrue);
     check("a copy changes no text", ITextFont_GetItalic(f, &n) == S_OK && n == tomFalse);

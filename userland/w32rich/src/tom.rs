@@ -190,19 +190,34 @@ fn new_slot(h: u32, r: (usize, usize)) -> usize {
     match t.ranges.iter().position(|x| x.is_none()) {
         Some(i) => {
             t.ranges[i] = Some(r);
+            t.range_uses[i] = 1;
             i
         }
         None => {
             t.ranges.push(Some(r));
+            t.range_uses.push(1);
             t.ranges.len() - 1
         }
     }
 }
 
 fn free_slot(h: u32, slot: usize) {
-    if let Some(r) = st(h).and_then(|t| t.ranges.get_mut(slot)) {
-        *r = None;
+    if let Some(t) = st(h).filter(|t| slot < t.ranges.len()) {
+        t.range_uses[slot] -= 1;
+        if t.range_uses[slot] == 0 {
+            t.ranges[slot] = None;
+        }
     }
+}
+
+/// A range's font or paragraph format has the range's own place: it
+/// follows where the range moves, and the place stays when the range
+/// goes first (FrontPage colours all tags through one range's font).
+fn share_slot(h: u32, slot: usize) -> usize {
+    if let Some(n) = st(h).and_then(|t| t.range_uses.get_mut(slot)) {
+        *n += 1;
+    }
+    slot
 }
 
 fn head(s: *mut Shared, kind: u32) -> Head {
@@ -884,7 +899,7 @@ fn range(this: *mut Head, s: *mut Shared, h: u32, place: usize, slot: u32, a: &[
             done(get(h, place) != (x, y))
         }
         18 | 20 => {
-            let of = if place == SEL { SEL } else { new_slot(h, (x, y)) };
+            let of = share_slot(h, place);
             out_object(a[1], new_format(s, if slot == 18 { K_FONT } else { K_PARA }, of, CharFmt::default(), ParaFmt::default(), 0))
         }
         19 => match own(a[1], &[K_FONT]) {

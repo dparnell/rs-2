@@ -256,6 +256,8 @@ pub struct Rich {
     /// Freeze's count, edits undone in one go and undo turned off.
     tom: *mut tom::Shared,
     ranges: Vec<Option<(usize, usize)>>,
+    /// How many objects have each place.
+    range_uses: Vec<u32>,
     freeze: i32,
     undo_group: u32,
     undo_off: bool,
@@ -1867,6 +1869,7 @@ fn new_state(h: u32, v1: bool) -> Rich {
         no_undo: false,
         tom: core::ptr::null_mut(),
         ranges: Vec::new(),
+        range_uses: Vec::new(),
         freeze: 0,
         undo_group: 0,
         undo_off: false,

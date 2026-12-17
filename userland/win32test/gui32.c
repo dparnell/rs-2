@@ -1517,9 +1517,26 @@ static void going_checks(void)
     check("... all gone", !IsWindow(a) && !IsWindow(b) && !IsWindow(s));
 }
 
+/* A dialog hidden while its owner is still disabled (FrontPage). */
+static void hidden_dialog(void)
+{
+    HWND d;
+    SetActiveWindow(main_wnd);
+    d = CreateWindowA("Gui32Going", "dialog", WS_POPUP | WS_CAPTION | WS_VISIBLE, 50, 50, 200, 100, main_wnd, NULL, GetModuleHandleA(NULL), NULL);
+    SetActiveWindow(d);
+    EnableWindow(main_wnd, FALSE);
+    ShowWindow(d, SW_HIDE);
+    EnableWindow(main_wnd, TRUE);
+    if (GetActiveWindow() == d)
+        SetActiveWindow(main_wnd);
+    DestroyWindow(d);
+    check("the owner is active after a dialog", GetActiveWindow() == main_wnd);
+}
+
 static void hook_checks(void)
 {
     going_checks();
+    hidden_dialog();
     MSG m;
     cwp_hook = SetWindowsHookExA(WH_CALLWNDPROC, cwp_proc, NULL, GetCurrentThreadId());
     cwp_hook2 = SetWindowsHookExA(WH_CALLWNDPROC, cwp_proc2, NULL, GetCurrentThreadId());

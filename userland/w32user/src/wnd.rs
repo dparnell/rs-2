@@ -2003,6 +2003,15 @@ pub fn show_window_(h: u16, cmd: u32, notify: bool, quiet: u32) -> bool {
         let r = window_rect(h);
         let _ = pos_changing(h, 0, r[0], r[1], r[2] - r[0], r[3] - r[1], wfl | 3);
     }
+    // A modal dialog hidden before its owner is enabled again (FrontPage):
+    // PM passes the activation to enabled windows only, so to another
+    // program or to none. It goes to the owner.
+    if cmd == 0 && !child && unsafe { WinQueryActiveWindow(HWND_DESKTOP) } == f {
+        let owner = wnd(h).map_or(0, |w| w.parent);
+        if let Some(o) = wnd(owner).filter(|o| o.style & (WS_CHILD | WS_VISIBLE | WS_DISABLED) == WS_VISIBLE | WS_DISABLED) {
+            unsafe { WinSetActiveWindow(HWND_DESKTOP, o.frame) };
+        }
+    }
     unsafe { WinSetWindowPos(f, HWND_TOP, 0, 0, 0, 0, fl | quiet) };
     if cmd != 0 && wnd(h).is_some_and(|w| w.need_size) {
         send_size_move(h);
