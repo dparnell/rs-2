@@ -43,8 +43,9 @@ programs unmodified, natively, on 64-bit PCs.
   and Rust; see [docs/API64.md](docs/API64.md).
 - Windows programs without Windows: 16-bit Windows 3.x programs (NE) and
   32-bit Windows programs (PE) run natively as OS/2 processes on rs2's
-  own Windows DLLs, written in Rust; Delphi 1.0 and the Delphi 7 IDE run,
-  compile and debug. See [Windows programs](#windows-programs).
+  own Windows DLLs, written in Rust: Delphi 1.0 and 7, Office 2000 and
+  Visual Studio 2010 among them. See [Tested programs](#tested-programs)
+  and [Windows programs](#windows-programs).
 - Self-hosting: clang, lld, rustc and cargo run on rs2, and rs2 builds
   its own live ISO there, which boots; see
   [Building rs2 on rs2](#building-rs2-on-rs2).
@@ -63,8 +64,114 @@ programs unmodified, natively, on 64-bit PCs.
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the design,
 [docs/COMPLETED.md](docs/COMPLETED.md) for what is done, [docs/ROADMAP.md](docs/ROADMAP.md) for what is next, and
-[docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) for the original OS/2
-programs tested so far.
+[Tested programs](#tested-programs) for the OS/2 and Windows programs
+tried so far.
+
+## Tested programs
+
+These are programs that were installed or copied onto rs2 unmodified and
+used there. The lists are a summary; the linked documents say what was
+tried in each, what is missing and how it was installed. Nothing here
+comes with rs2: the programs are from the testers' own media or their
+authors' downloads. Most of the testing is done in QEMU.
+
+**works** = what was tested behaves as it should; **partly** = it runs
+and is of use, but something tested is missing or wrong.
+
+### OS/2 programs
+
+![IBM Works' word processor on the rs2 desktop](docs/images/rs2-ibmworks-wp.png)
+
+*IBM Works 3.0, from the Warp 4 BonusPak.*
+
+| Program | State | What was tested |
+|---------|-------|-----------------|
+| IBM Works 3.0 (Warp 4 BonusPak) | works | Word processor, spreadsheet, appointments, file dialogs, its Workplace Shell objects |
+| UltiMail Lite (Warp 4) | works | Fetching letters over POP3, reading them, the In-basket and Mail Cabinet |
+| HyperACCESS Lite (Warp 4 BonusPak) | starts | The main window and the Phonebook |
+| Firefox 45.9 ESR (bitwiseworks) | works | HTTP and HTTPS pages, CSS, JavaScript; slow to start in an emulator |
+| Borland C++ 2.0 for OS/2 | works | The installer, the IDE and its debugger, Turbo Debugger, Resource Workshop, all 123 example makefiles |
+| Open Watcom C/C++ and FORTRAN 77 1.9 | works | The installer, compilers, IDE, debuggers, profiler, help books; DOS, Windows 3.x and Win32 targets |
+| Open Watcom 2.0 | partly | As 1.9; the debuggers and the profiler have gaps, some from bugs of its own ([list](docs/OPENWATCOM-BUGS.md)) |
+| IBM VisualAge Smalltalk Enterprise 6.0 | works | Both installers and the development environment, on a 256-colour display |
+| OS/2's own applets | works | Solitaire, Chess, Mahjongg, Icon Editor, Pulse, EPM, PMREXX, Clipboard Viewer, Registry Editor and more |
+| IBM's CMD.EXE, the System Editor, VIEW | works | Batch files, editing, the OS/2 books |
+| IBM's TCP/IP programs: FTP, TELNET, TFTP, INETD, SYSLOGD | works | Transfers checked byte for byte; LPR, LPD and BOOTP fail (rs2 has its own LPR and LPD) |
+| OS/2 Toolkit 4.5: ALP, LINK386, NMAKE, the PM, SOM and socket samples | works | A few samples only partly |
+| bash, coreutils, git, wget, Python 2.7, RPM and yum (kLIBC ports) | works | Installing packages from the network inside rs2 |
+| WarpIN 1.0.19, ANPM 1.1.2 | works | Installing packages from their windows |
+| Qt 5.15 Designer, Dooble | fails | Qt stops on its second thread; Dooble's libraries do not resolve |
+
+| | |
+|---|---|
+| ![Firefox 45.9 for OS/2 showing a test page](docs/images/rs2-os2-firefox.png)<br>*Firefox 45.9 for OS/2* | ![Open Watcom's debugger stopped in a C program](docs/images/rs2-os2-watcom-debugger.png)<br>*Open Watcom 1.9's windowed debugger* |
+| ![Borland C++'s clock example and its help](docs/images/rs2-bcos2-clock.png)<br>*Borland C++'s clock example, built on rs2, and its help* | ![UltiMail Lite's In-basket](docs/images/rs2-ultimail-inbasket.png)<br>*UltiMail Lite with a letter fetched over POP3* |
+| ![OS/2 Chess with its Rotate Board dialog](docs/images/rs2-os2-chess.png)<br>*OS/2 Chess* | ![IBM's CMD.EXE next to the System Editor](docs/images/rs2-pm-cmd.png)<br>*IBM's CMD.EXE and System Editor* |
+
+Every program, with notes: [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md)
+(DOS programs too).
+
+### Win16 programs (Windows 3.x)
+
+![Delphi 1.0 stopped at a breakpoint on rs2](docs/images/rs2-win16-delphi-step.png)
+
+*Delphi 1.0 stepping through a program in its integrated debugger.*
+
+| Program | State | What was tested |
+|---------|-------|-----------------|
+| Delphi 1.0, and its 1.01 patch | works | Installing from the CD, designing forms, compiling, running, debugging, help |
+| Delphi RAD Pack: Resource Workshop 4.5, Visual Solutions Pack, VCL source | works | Their installers, editing a dialog, a VBX control in a compiled program |
+| Turbo Debugger for Windows 4.6 | starts | Stops in its display DLL, which uses the VGA directly |
+| Open Watcom's Windows tools: editor, image, resource and dialog editors, Zoom, Spy, DDE Spy, Heap Walker | works | Opening, editing and saving; Dr. Watcom only partly |
+| Programmer's File Editor 1.01 | works | Several documents, File Open, printing |
+| Calmira 2.2 | works | The desktop, the Computer window |
+| GNU Chess 3.21, KLOTZ, BoxWorld, Columns, Hextris, Mines, WinTrek, Euchre, Cribbage | works | |
+| Multipad, WinASCII, Magic, WinCode, PEGIF, WinPong, FSR | works | |
+| ProShape 1.1 (Windows 2.x), Neko, Jewels, Notebook, MegaEdit and others | starts | Not checked in depth |
+| Hyperoid, LIFEAPP | partly | Hyperoid's title bar is misplaced; LIFEAPP cannot load a snapshot |
+| Visual Basic 1 programs | fails | They need Microsoft's VBRUN100.DLL |
+| IBM's Win-OS/2 (the real Windows 3.1) | works | Full screen, in a window and seamless: Program Manager, Clock, Notepad. No clipboard or DDE with OS/2 programs yet |
+
+| | |
+|---|---|
+| ![Programmer's File Editor with its Window menu open](docs/images/rs2-win16-pfe.png)<br>*Programmer's File Editor* | ![GNU Chess for Windows](docs/images/rs2-win16-gnuchess.png)<br>*GNU Chess* |
+| ![Calmira's Computer window and task bar](docs/images/rs2-win16-calmira.png)<br>*Calmira* | ![Win-OS/2's Program Manager, Notepad and Clock as windows on the rs2 desktop](docs/images/rs2-winos2-seamless.png)<br>*Win-OS/2, seamless* |
+
+Every program, with notes:
+[docs/WIN16.md](docs/WIN16.md#compatibility) and, for Win-OS/2,
+[docs/WINOS2.md](docs/WINOS2.md).
+
+### Win32 programs
+
+![Visual Studio 2010 on rs2, stopped at a breakpoint in a C# program](docs/images/rs2-win32-vs2010.png)
+
+*Visual Studio 2010 debugging a C# program on rs2.*
+
+| Program | State | What was tested |
+|---------|-------|-----------------|
+| Visual Studio 2010 Professional | partly | Command-line C++, C#, Visual Basic and MSBuild; in the IDE, C# projects, the forms designer, IntelliSense and debugging. The C++ wizards do not work, and some optional parts of setup fail |
+| .NET Framework 4 | works | Console, Windows Forms, GDI+ and WPF programs, on Microsoft's runtime |
+| Delphi 7 | works | The form designer, compiling, the debugger, help, most of its demos; databases through the BDE, dbExpress and InterBase Express |
+| Firebird 1.5 | works | The server, with Delphi 7's database programs as its clients |
+| Word 2000 | works | Typing, tables, print preview, the Office Assistant and help, embedded and linked Excel sheets and charts |
+| Excel 2000 | works | Formulas, charts, saving and opening again |
+| PowerPoint 2000 | works | Slides, the slide show, linked Excel cells |
+| Access 2000 | works | Tables, queries, forms, reports, VBA, the Northwind sample. No data access pages |
+| FrontPage 2000 | partly | Pages, pictures, themes, webs. No Preview tab |
+| Outlook 2000 | partly | Setup in Internet Mail Only mode and the Inbox |
+| Office 97 | partly | Installs (as the qualifying product for Office 2000) |
+| Oracle 11.2 client | works | Its installer, SQL*Plus, TNSPING and ODBC against a real database |
+| Oracle JDK 8u191 | works | Both installers, `java`, `javac`, AWT and Swing windows |
+
+| | |
+|---|---|
+| ![Word 2000 with the Office Assistant and a help topic](docs/images/rs2-win32-word.png)<br>*Word 2000, its help and the Office Assistant* | ![An Excel 2000 sheet with a bar chart](docs/images/rs2-win32-excel.png)<br>*Excel 2000* |
+| ![PowerPoint 2000 editing a slide](docs/images/rs2-win32-powerpoint.png)<br>*PowerPoint 2000* | ![Access 2000 with a PivotTable form of the Northwind database](docs/images/rs2-win32-access.png)<br>*Access 2000, Northwind's Sales Analysis form* |
+| ![FrontPage 2000 with a page holding a picture](docs/images/rs2-win32-frontpage.png)<br>*FrontPage 2000* | ![The Delphi 7 IDE with the Object Inspector and code editor](docs/images/rs2-win32-delphi7.png)<br>*Delphi 7* |
+| ![Oracle's client installer: the installation was successful](docs/images/rs2-win32-oracle.png)<br>*The Oracle 11.2 client's installer* | |
+
+Every program, with notes: [docs/WIN32.md](docs/WIN32.md#office-2000).
+Which Windows functions are there: [Windows programs](#windows-programs).
 
 ## Building
 
@@ -257,7 +364,7 @@ OLE 2. IBM's Win-OS/2 also runs, from the user's own OS/2 CD
 | RICHED32, RICHED20 | W32RICH | the rich edit control (TRichEdit): formatted text, RTF in and out, printing |
 | MSXML, MSXML2, MSXML3 | W32XML | the XML DOM (TXMLDocument), XPath, XSLT, late binding and XMLHTTP, as a COM server |
 | ADVAPI32 | W32ADV | the registry (on rs2's REGISTRY.DLL), security calls, crypto |
-| OLE32, OLEAUT32 | W32OLE | COM with in-process servers (REGSVR32), IMalloc, BSTRs, VARIANTs, SAFEARRAYs |
+| OLE32, OLEAUT32 | W32OLE | COM with in-process (REGSVR32) and local servers, type libraries, IMalloc, BSTRs, VARIANTs, SAFEARRAYs |
 | SHELL32 | W32SHELL | the shell namespace (IShellFolder), SHGetFileInfo and system image lists, SHBrowseForFolder, SHFileOperation, ShellExecute |
 | WSOCK32, WS2_32 | W32SOCK | Winsock 1.1 and 2 on rs2's TCP/IP (async select, events) |
 | MSVCRT, MSVCR70-120, UCRTBASE, MSVCP60 | W32CRT | the C runtimes (MinGW-w64 C and C++ programs; Visual C++'s SEH and C++ exceptions) |
@@ -269,8 +376,10 @@ debugger (breakpoints, stepping, data breakpoints, Program Pause, Attach
 to Process, Evaluate/Modify with function calls, watches, the CPU view)
 and its help (F1, Help Topics) on rs2's WinHelp, and its database
 components: ClientDataSet (MIDAS), the BDE (Paradox tables, SQL
-queries) and InterBase Express on a Firebird 1.5 server running on rs2. Not yet: DirectX, OpenGL, multimedia (WINMM), printing from
-Win32 programs, the rest of the long tail. The test programs W32TEST,
+queries) and InterBase Express on a Firebird 1.5 server running on rs2.
+OpenGL programs (OPENGL32, WGL) draw through Mesa
+([docs/GPU.md](docs/GPU.md)). Not yet: DirectX, multimedia (WINMM beyond
+its timers), the rest of the long tail. The test programs W32TEST,
 GUI32, ADV32, MTEST and W16TEST check it on every change.
 
 ## Using the desktop
