@@ -706,6 +706,11 @@ static LRESULT CALLBACK parent_proc(HWND h, UINT m, WPARAM w, LPARAM l)
             tips_created++;
         if (n->code == UDN_DELTAPOS && veto)
             return 1;
+        if (n->code == LVN_GETDISPINFOA) {
+            NMLVDISPINFOA *d = (NMLVDISPINFOA *)l;
+            if (d->item.iSubItem == 1 && (d->item.mask & LVIF_TEXT))
+                lstrcpynA(d->item.pszText, "asked", d->item.cchTextMax);
+        }
         if (n->code == TTN_GETDISPINFOA) {
             NMTTDISPINFOA *d = (NMTTDISPINFOA *)l;
             snprintf(d->szText, sizeof d->szText, "callback %u", (unsigned)n->idFrom);
@@ -1138,6 +1143,25 @@ static void controls(void)
         /* An icon view's items placed by LVM_SETITEMPOSITION(32), as the
            Outlook Bar lays out its shortcuts: the point is the icon's top
            left, and other items keep their places. */
+        {
+            LVCOLUMNA lc = {0};
+            LVITEMA li = {0};
+            char got[16] = "";
+            HWND lr = CreateWindowExA(0, WC_LISTVIEWA, "", WS_CHILD | LVS_REPORT, 10, 100, 100, 100, parent, (HMENU)9, wc.hInstance, NULL);
+            lc.mask = LVCF_WIDTH;
+            lc.cx = 50;
+            SendMessageA(lr, LVM_INSERTCOLUMNA, 0, (LPARAM)&lc);
+            SendMessageA(lr, LVM_INSERTCOLUMNA, 1, (LPARAM)&lc);
+            li.mask = LVIF_TEXT;
+            li.pszText = "item";
+            SendMessageA(lr, LVM_INSERTITEMA, 0, (LPARAM)&li);
+            li.iSubItem = 1;
+            li.pszText = got;
+            li.cchTextMax = sizeof got;
+            SendMessageA(lr, LVM_GETITEMTEXTA, 0, (LPARAM)&li);
+            check("a sub-item never set is asked for", strcmp(got, "asked") == 0);
+            DestroyWindow(lr);
+        }
         HWND lv = CreateWindowExA(0, WC_LISTVIEWA, "", WS_CHILD | WS_VISIBLE | LVS_ICON | LVS_NOSCROLL, 10, 100, 100, 400, parent, (HMENU)9, wc.hInstance, NULL);
         LVITEMA li;
         POINT p1 = {0, 0}, p2 = {0, 0}, at = {12, 150};
@@ -1226,6 +1250,9 @@ static void controls(void)
 
     /* Tooltips: tools with text and with a callback, a tracking tip. */
     check("DefWindowProc: WM_NOTIFYFORMAT NF_QUERY, NFR_ANSI", DefWindowProcA(parent, WM_NOTIFYFORMAT, (WPARAM)parent, NF_QUERY) == NFR_ANSI);
+    tt = CreateWindowExA(0, TOOLTIPS_CLASSA, NULL, WS_POPUP | WS_VISIBLE, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, parent, NULL, wc.hInstance, NULL);
+    check("a tooltip is not shown without a tip, WS_VISIBLE or not", tt && !IsWindowVisible(tt));
+    DestroyWindow(tt);
     tt = CreateWindowExA(WS_EX_TOPMOST, TOOLTIPS_CLASSA, NULL, WS_POPUP | TTS_ALWAYSTIP, 0, 0, 0, 0, parent, NULL, wc.hInstance, NULL);
     check("tooltip created", tt != NULL);
     memset(&ti, 0, sizeof ti);
@@ -1472,6 +1499,11 @@ static void controls(void)
     cbi.cchTextMax = sizeof buf;
     check("CBEM_GETITEM", SendMessageA(cbx, CBEM_GETITEMA, 0, (LPARAM)&cbi) && strcmp(buf, "Second") == 0 && cbi.iImage == 1 && cbi.iIndent == 2 && cbi.lParam == 222);
     SendMessageA(cbx, CB_SETCURSEL, 1, 0);
+    check("CB_GETITEMDATA is the lParam", SendMessageA(cbx, CB_GETITEMDATA, 0, 0) == 111 && SendMessageA(cbx, CB_GETITEMDATA, 1, 0) == 222 && SendMessageA(cbx, CB_GETITEMDATA, 2, 0) == CB_ERR);
+    SendMessageA(cbx, CB_SETITEMDATA, 0, 333);
+    cbi.mask = CBEIF_LPARAM;
+    cbi.iItem = 0;
+    check("CB_SETITEMDATA sets it", SendMessageA(cbx, CBEM_GETITEMA, 0, (LPARAM)&cbi) && cbi.lParam == 333);
     check("CB_GETCURSEL through", SendMessageA(cbx, CB_GETCURSEL, 0, 0) == 1);
     check("CBEM_DELETEITEM", SendMessageA(cbx, CBEM_DELETEITEM, 0, 0) == 1 && SendMessageA(cbx, CB_GETCOUNT, 0, 0) == 1);
     DestroyWindow(cbx);

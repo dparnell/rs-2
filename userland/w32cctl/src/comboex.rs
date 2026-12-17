@@ -460,6 +460,18 @@ pub extern "stdcall" fn Rs2CctlComboExProc(h: u32, m: u32, w: u32, l: u32) -> u3
         CBEM_GETEXSTYLE => t.ex,
         CBEM_HASEDITCHANGED => 0,
         CCM_SETUNICODEFORMAT | CCM_GETUNICODEFORMAT => 1,
+        // CB_GETITEMDATA, CB_SETITEMDATA: an item's lParam (-1 is the
+        // selected one, as CBEM_GETITEM's).
+        0x150 | 0x151 => {
+            let i = if w as i32 == -1 { unsafe { SendMessageW(t.combo, CB_GETCURSEL, 0, 0) } } else { w };
+            let Some(it) = st(h).and_then(|t| t.items.get_mut(i as usize)) else { return u32::MAX }; // CB_ERR
+            if m == 0x150 {
+                it.lparam
+            } else {
+                it.lparam = l;
+                0
+            }
+        }
         // The rest of the combo box's messages are the combo box's.
         0x140..=0x165 => {
             let combo = t.combo;

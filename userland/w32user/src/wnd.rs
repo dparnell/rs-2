@@ -3123,7 +3123,10 @@ pub fn get_message(h: u16, lo: u32, hi: u32, peek: Option<u32>) -> Option<Msg> {
         }
         if matches!(msg, W_LBUTTONDOWN | W_RBUTTONDOWN | W_MBUTTONDOWN) && peek.is_none_or(|fl| fl & 1 != 0) {
             // WM_MOUSEACTIVATE (the top-level window, HTCLIENT and the
-            // message) when the click is in a window not active: a window
+            // message) when the click is in any window but the active one,
+            // so in a child of the active one too (MFC makes the view
+            // clicked its frame's active view then, which commands go to:
+            // FrontPage's folder list). Of an inactive one, a window
             // that answers MA_NOACTIVATE(ANDEAT) is not activated
             // (Delphi's menus), "and eat" drops the click.
             let top = top_level(hwnd);
@@ -3143,6 +3146,8 @@ pub fn get_message(h: u16, lo: u32, hi: u32, peek: Option<u32>) -> Option<Msg> {
                 if r == 2 || r == 4 {
                     continue;
                 }
+            } else if top == active && hwnd != top && top != 0 && matches!(send(hwnd, W_MOUSEACTIVATE, top as u32, (msg as u32) << 16 | 1), 2 | 4) {
+                continue;
             }
             parent_notify_click(hwnd, msg, lp);
         }
