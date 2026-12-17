@@ -374,7 +374,7 @@ pub unsafe extern "stdcall" fn CryptGetDefaultProviderW(ty: u32, _res: u32, _fla
 
 /// Fill `buf` with random bytes: RANDOM$, else the time stamp counter
 /// stirred through SHA-1.
-fn random(buf: &mut [u8]) {
+pub fn random(buf: &mut [u8]) {
     let mut hf = 0;
     let mut action = 0;
     // OPEN_ACTION_OPEN_IF_EXISTS, OPEN_ACCESS_READONLY | OPEN_SHARE_DENYNONE

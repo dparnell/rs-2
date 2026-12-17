@@ -55,6 +55,7 @@ DLLS = [
     ("HLINK", "hlink"), ("ODBC32", "odbc32"), ("MAPI32", "mapi32"),
     ("OPENGL32", "opengl32"), ("GLU32", "glu32"), ("DDRAW", "ddraw"),
     ("DSOUND", "dsound"), ("DINPUT", "dinput"),
+    ("WINHTTP", "winhttp"), ("CLUSAPI", "clusapi"), ("WTSAPI32", "wtsapi32"), ("OLEACC", "oleacc"),
     ("OLEPRO32", "olepro32"), ("IMAGEHLP", "imagehlp"),
     # Network DDE (Office 2000's SQLSTR.DLL refuses to load without it).
     ("NDDEAPI", "nddeapi"),

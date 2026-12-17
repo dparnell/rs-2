@@ -406,6 +406,18 @@ impl Host for Win32Host {
         ok
     }
 
+    fn control_service(&mut self, name: &str, _args: &str, start: bool) -> bool {
+        unsafe {
+            let scm = OpenSCManagerW(0, 0, 0xf003f);
+            let h = OpenServiceW(scm, wz(name).as_ptr(), 0xf01ff);
+            let mut status = [0u32; 7];
+            let ok = h != 0 && if start { StartServiceW(h, 0, 0) != 0 } else { ControlService(h, 1, status.as_mut_ptr()) != 0 };
+            CloseServiceHandle(h);
+            CloseServiceHandle(scm);
+            ok
+        }
+    }
+
     /// LoadTypeLibEx with REGKIND_REGISTER (OLEAUT32's, loaded here:
     /// RegisterTypeLib registers the library and its interfaces).
     /// Unregistering is left to the TypeLib table's keys.

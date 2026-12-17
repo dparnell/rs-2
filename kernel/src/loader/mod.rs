@@ -1086,6 +1086,9 @@ pub const WIN32_MODULES: &[(&str, &str)] = &[
     ("LZ32", "W32KERN"),
     // The printers (userland/w32user/src/spool.rs).
     ("WINSPOOL", "W32USER"),
+    // Certificates and signatures (userland/w32adv/src/crypt32.rs).
+    ("CRYPT32", "W32ADV"),
+    ("WINTRUST", "W32ADV"),
     // OpenGL (docs/GPU.md, "OPENGL32").
     ("OPENGL32", "W32GL"),
     ("GLU32", "W32GL"),
@@ -1093,6 +1096,10 @@ pub const WIN32_MODULES: &[(&str, &str)] = &[
     // W32STUB's polite stubs (docs/WIN32.md, "Polite stubs"). The list is
     // tools/scripts/gen_w32_stubs.py's, less the DLLs above.
     ("OLEDLG", STUB_DLL),
+    ("WINHTTP", STUB_DLL),
+    ("CLUSAPI", STUB_DLL),
+    ("WTSAPI32", STUB_DLL),
+    ("OLEACC", STUB_DLL),
     ("NDDEAPI", STUB_DLL),
     ("IMAGEHLP", STUB_DLL),
     ("MSACM32", STUB_DLL),
@@ -1102,8 +1109,6 @@ pub const WIN32_MODULES: &[(&str, &str)] = &[
     ("UXTHEME", STUB_DLL),
     ("NETAPI32", STUB_DLL),
     ("USERENV", STUB_DLL),
-    ("CRYPT32", STUB_DLL),
-    ("WINTRUST", STUB_DLL),
     ("SECUR32", STUB_DLL),
     ("DBGHELP", STUB_DLL),
     ("MSVFW32", STUB_DLL),

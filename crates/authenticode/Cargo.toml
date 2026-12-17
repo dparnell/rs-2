@@ -1,0 +1,11 @@
+[package]
+name = "authenticode"
+description = "X.509 certificates, PKCS #7 signed data and Authenticode signatures of programs, cabinets and installer packages, for CRYPT32 and WINTRUST (docs/WIN32.md)"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+cryptoapi = { path = "../cryptoapi" }
+rs2crypto = { path = "../rs2crypto" }
+cfb = { path = "../cfb" }

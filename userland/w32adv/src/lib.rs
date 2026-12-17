@@ -11,6 +11,7 @@
 //! - sd.rs: security descriptors, SDDL.
 //! - crypto.rs: CryptoAPI (crates/cryptoapi); RtlGenRandom
 //!   (SystemFunction036).
+//! - crypt32.rs: CRYPT32 and WINTRUST (the kernel maps them here).
 //! - etw.rs: event tracing, which no session listens to.
 //!
 //! - svc.rs: the service control manager, with no services.
@@ -29,6 +30,7 @@
 extern crate alloc;
 extern crate os2;
 
+mod crypt32;
 mod crypto;
 mod etw;
 mod eventlog;

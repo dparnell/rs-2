@@ -28,6 +28,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "authenticode"
+version = "0.1.0"
+dependencies = [
+ "cfb",
+ "cryptoapi",
+ "rs2crypto",
+]
+
+[[package]]
 name = "bonuspak"
 version = "0.1.0"
 dependencies = [
@@ -1102,6 +1111,7 @@ version = "0.1.0"
 name = "w32adv-dll"
 version = "0.1.0"
 dependencies = [
+ "authenticode",
  "cryptoapi",
  "os2",
  "rs2crypto",

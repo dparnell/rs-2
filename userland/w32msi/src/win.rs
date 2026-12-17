@@ -87,6 +87,16 @@ unsafe extern "stdcall" {
     #[link_name = "W32KERN.GetFullPathNameW"]
     pub fn GetFullPathNameW(name: *const u16, n: u32, buf: *mut u16, part: *mut *mut u16) -> u32;
 
+    #[link_name = "W32ADV.OpenSCManagerW"]
+    pub fn OpenSCManagerW(machine: u32, db: u32, access: u32) -> u32;
+    #[link_name = "W32ADV.OpenServiceW"]
+    pub fn OpenServiceW(scm: u32, name: *const u16, access: u32) -> u32;
+    #[link_name = "W32ADV.StartServiceW"]
+    pub fn StartServiceW(h: u32, n: u32, args: u32) -> i32;
+    #[link_name = "W32ADV.ControlService"]
+    pub fn ControlService(h: u32, control: u32, status: *mut u32) -> i32;
+    #[link_name = "W32ADV.CloseServiceHandle"]
+    pub fn CloseServiceHandle(h: u32) -> i32;
     #[link_name = "W32ADV.RegCreateKeyExW"]
     pub fn RegCreateKeyExW(root: u32, sub: *const u16, res: u32, class: u32, opts: u32, sam: u32, sa: u32, out: *mut u32, disp: *mut u32) -> u32;
     #[link_name = "W32ADV.RegOpenKeyExW"]

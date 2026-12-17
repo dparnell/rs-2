@@ -117,10 +117,14 @@ pub fn standard(se: &mut Session, host: &mut dyn Host, name: &str) -> Option<Ste
         | "DisableRollback" | "InstallAdminPackage" | "InstallSFPCatalogFile" | "InstallExecute" | "InstallExecuteAgain" | "BindImage" | "PatchFiles"
         | "MoveFiles" | "RemoveDuplicateFiles" | "RegisterUser" | "UnpublishFeatures" | "MsiPublishAssemblies"
         | "MsiUnpublishAssemblies" | "RegisterComPlus"
-        | "UnregisterComPlus" | "InstallODBC" | "RemoveODBC" | "InstallServices" | "StartServices" | "StopServices" | "DeleteServices" | "SetAllUsers" | "MsiConfigureServices" | "MsiInstallDRM" | "MsiUnpublishAssembly" | "CreateUserAccounts" => {
+        | "UnregisterComPlus" | "InstallODBC" | "RemoveODBC" | "SetAllUsers" | "MsiConfigureServices" | "MsiInstallDRM" | "MsiUnpublishAssembly" | "CreateUserAccounts" => {
             host.log(&format!("{}: nothing to do on rs2", name));
             ERROR_SUCCESS
         }
+        "InstallServices" => install_services(se, host),
+        "StopServices" => control_services(se, host, 2),
+        "DeleteServices" => control_services(se, host, 8),
+        "StartServices" => control_services(se, host, 1),
         "RegisterClassInfo" => class_info(se, host, true),
         "UnregisterClassInfo" => class_info(se, host, false),
         "RegisterProgIdInfo" => progid_info(se, host, true),
@@ -1119,6 +1123,91 @@ fn self_reg(se: &mut Session, host: &mut dyn Host, register: bool) -> u32 {
         if (register && a == ST_LOCAL) || (!register && a == ST_ABSENT) {
             if let Some(p) = se.file_target(&f) {
                 host.self_register(&p, register);
+            }
+        }
+    }
+    ERROR_SUCCESS
+}
+
+/// What CreateService writes for a service: its key here.
+const SERVICES: &str = "System\\CurrentControlSet\\Services\\";
+
+/// InstallServices: the ServiceInstall table's services of the components
+/// installed, each run from its component's key file.
+fn install_services(se: &mut Session, host: &mut dyn Host) -> u32 {
+    let cols = ["Name", "DisplayName", "LoadOrderGroup", "Dependencies", "StartName", "Arguments", "Component_", "Description"];
+    let rows: Vec<(Vec<String>, [i32; 3])> = se
+        .db
+        .rows("ServiceInstall")
+        .map(|r| (cols.iter().map(|c| r.s(c).to_string()).collect(), ["ServiceType", "StartType", "ErrorControl"].map(|c| r.int(c).unwrap_or(0))))
+        .collect();
+    for (t, n) in rows {
+        let comp = &t[6];
+        if se.components.get(comp).map(|x| x.action) != Some(ST_LOCAL) {
+            continue;
+        }
+        let file = se.db.rows("Component").find(|r| r.s("Component") == comp.as_str()).map(|r| r.s("KeyPath").to_string()).unwrap_or_default();
+        let Some(path) = se.file_target(&file) else { continue };
+        let f: Vec<String> = t.iter().map(|x| se.format(Some(&*host), x)).collect();
+        let key = format!("{SERVICES}{}", f[0]);
+        let mut image = if path.contains(' ') { format!("\"{path}\"") } else { path };
+        if !f[5].is_empty() {
+            image = format!("{image} {}", f[5]);
+        }
+        host.log(&format!("Installing service {} ({})", f[0], image));
+        let sz = |s: &str| Some(RegVal::Sz(s.to_string())).filter(|_| !s.is_empty());
+        let deps: Vec<String> = f[3].split('\0').filter(|d| !d.is_empty()).map(|d| d.to_string()).collect();
+        let vals = [
+            ("Type", Some(RegVal::Dword(n[0] as u32))),
+            ("Start", Some(RegVal::Dword(n[1] as u32))),
+            // (0x8000: the installation fails without it.)
+            ("ErrorControl", Some(RegVal::Dword(n[2] as u32 & 0x7fff))),
+            ("ImagePath", Some(RegVal::ExpandSz(image))),
+            ("DisplayName", sz(if f[1].is_empty() { &f[0] } else { &f[1] })),
+            ("Group", sz(&f[2])),
+            ("DependOnService", Some(RegVal::MultiSz(deps)).filter(|v| !matches!(v, RegVal::MultiSz(d) if d.is_empty()))),
+            ("ObjectName", sz(if f[4].is_empty() { "LocalSystem" } else { &f[4] })),
+            ("Description", sz(&f[7])),
+        ];
+        for (name, v) in vals {
+            if let Some(v) = v
+                && !host.reg_set(HKLM, &key, name, Some(&v))
+            {
+                // "Service could not be installed"
+                se.error(host, MSG_ERROR | 0x10, 1923, &[&f[1], &f[0]]);
+                return ERROR_INSTALL_FAILURE;
+            }
+        }
+    }
+    ERROR_SUCCESS
+}
+
+/// StartServices (1), StopServices (2), DeleteServices (8): what the
+/// ServiceControl table asks for when a component is installed, or, four
+/// bits up, removed.
+fn control_services(se: &mut Session, host: &mut dyn Host, what: i32) -> u32 {
+    let rows: Vec<(String, String, i32, String)> =
+        se.db.rows("ServiceControl").map(|r| (r.s("Name").to_string(), r.s("Arguments").to_string(), r.int("Event").unwrap_or(0), r.s("Component_").to_string())).collect();
+    for (name, args, event, comp) in rows {
+        let wanted = match se.components.get(&comp).map(|x| x.action) {
+            Some(ST_LOCAL) => event & what != 0,
+            Some(ST_ABSENT) => event & what << 4 != 0,
+            _ => false,
+        };
+        let name = se.format(Some(&*host), &name);
+        let key = format!("{SERVICES}{name}");
+        if !wanted || name.is_empty() || host.reg_get(HKLM, &key, "ImagePath").is_none() {
+            continue;
+        }
+        match what {
+            8 => {
+                host.log(&format!("Deleting service {name}"));
+                host.reg_delete_key(HKLM, &key);
+            }
+            _ => {
+                let args = se.format(Some(&*host), &args);
+                let ok = host.control_service(&name, &args, what == 1);
+                host.log(&format!("{} service {name}: {}", if what == 1 { "Starting" } else { "Stopping" }, if ok { "done" } else { "it did not" }));
             }
         }
     }

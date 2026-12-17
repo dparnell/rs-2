@@ -21,7 +21,7 @@ wcl386 -q -bt=nt -bd -l=nt_dll -fe=W32DLL.DLL "$dir/w32dll.c"
 wlib -q -n w32dll.lib +W32DLL.DLL
 mv W32DLL.DLL "$dir/bin/"
 for src in "$dir"/*.c; do
-    case "$(basename "$src")" in mtest.c | gui32.c | adv32.c | regimp.c | regq.c | regbench.c | regsvr32.c | rundll32.c | control.c | tip32.c | gl32.c | msiexec.c | msi32.c | gdithr32.c | caps32.c | shlw32.c | mklnk.c | showwin.c | clip32.c | var32.c | odbc32.c | odbcad32.c | odbcdrv.c | pool32.c) continue ;; esac
+    case "$(basename "$src")" in mtest.c | gui32.c | adv32.c | regimp.c | regq.c | regbench.c | regsvr32.c | rundll32.c | control.c | tip32.c | gl32.c | msiexec.c | msi32.c | gdithr32.c | caps32.c | shlw32.c | mklnk.c | showwin.c | clip32.c | var32.c | odbc32.c | odbcad32.c | odbcdrv.c | pool32.c | sig32.c) continue ;; esac
     name=$(basename "$src" .c | tr a-z A-Z)
     imp=
     sys=nt
@@ -88,6 +88,8 @@ if command -v i686-w64-mingw32-gcc >/dev/null 2>&1; then
     i686-w64-mingw32-gcc -O1 -o "$dir/bin/SHLW32.EXE" "$dir/shlw32.c" -lshlwapi
     # POOL32: the thread pool, completion ports, fibers, thread contexts.
     i686-w64-mingw32-gcc -O1 -o "$dir/bin/POOL32.EXE" "$dir/pool32.c"
+    # SIG32: CRYPT32 and WINTRUST; with files, their signatures.
+    i686-w64-mingw32-gcc -O1 -o "$dir/bin/SIG32.EXE" "$dir/sig32.c" -lcrypt32 -lwintrust
     # MKLNK: makes a .lnk through ShellLink (the desktop's shortcuts).
     i686-w64-mingw32-gcc -O1 -o "$dir/bin/MKLNK.EXE" "$dir/mklnk.c" -lole32 -luuid
     # SHOWWIN: a window shown as started (a shortcut's "Run" setting).

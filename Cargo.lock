@@ -7,6 +7,15 @@ name = "aml"
 version = "0.1.0"
 
 [[package]]
+name = "authenticode"
+version = "0.1.0"
+dependencies = [
+ "cfb",
+ "cryptoapi",
+ "rs2crypto",
+]
+
+[[package]]
 name = "bootinfo"
 version = "0.1.0"
 
