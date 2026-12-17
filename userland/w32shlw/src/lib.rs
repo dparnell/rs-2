@@ -1,6 +1,6 @@
 //! W32SHLW.DLL: SHLWAPI of rs2's Win32 layer (docs/WIN32.md): the path
-//! calls (Path*) and some of the string ones (Str*), each as A (the code
-//! page's bytes) and W (UTF-16). What W32SHLW lacks is W32STUB's polite
+//! calls (Path*), some of the string ones (Str*), and the URL ones (Url*,
+//! crates/winurl), each as A (the code page's bytes) and W (UTF-16). What W32SHLW lacks is W32STUB's polite
 //! stubs.
 //!
 //! Paths are Windows paths: `\` (or `/`) separates, `X:` names a drive,
@@ -18,6 +18,7 @@ mod path;
 mod reg;
 mod string;
 mod thunks;
+mod url;
 
 unsafe extern "stdcall" {
     #[link_name = "W32KERN.GetFileAttributesA"]

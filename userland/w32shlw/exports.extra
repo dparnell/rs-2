@@ -1,5 +1,7 @@
 ; SHLWAPI's unnamed exports keep their ordinals (programs import them by
 ; number); the names after them are numbered on from there.
+ParseURLA @1
+ParseURLW @2
 GetStringTypeExWrapW @88
 MLGetUILanguage @376
 ; SHLWAPI's functions are exported by name; what W32SHLW lacks is W32STUB's
@@ -107,3 +109,14 @@ SHSetValueA stdcall 24
 SHSetValueW stdcall 24
 PathRelativePathToA stdcall 20
 PathRelativePathToW stdcall 20
+UrlCanonicalizeA stdcall 16
+UrlCanonicalizeW stdcall 16
+UrlCombineA stdcall 20
+UrlCombineW stdcall 20
+UrlEscapeA stdcall 16
+UrlEscapeW stdcall 16
+PathCreateFromUrlA stdcall 16
+PathCreateFromUrlW stdcall 16
+UrlGetPartA stdcall 20
+UrlGetPartW stdcall 20
+UrlCreateFromPathA stdcall 16

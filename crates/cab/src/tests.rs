@@ -109,3 +109,46 @@ fn fixed_block() -> Vec<u8> {
     }
     v
 }
+
+/// Files that share their data, as Microsoft's cabinets keep equal ones.
+#[test]
+fn shared_data() {
+    let data = b"0123456789abcdef";
+    let files: [(&str, u32, u32); 5] = [("a", 0, 10), ("b", 0, 10), ("c", 4, 12), ("d", 10, 0), ("e", 12, 4)];
+    let at = 36 + 8 + files.len() * 18;
+    let mut v = b"MSCF".to_vec();
+    v.extend([0; 12]);
+    v.extend(44u32.to_le_bytes());
+    v.extend([0; 4]);
+    v.extend([3, 1, 1, 0, files.len() as u8, 0, 0, 0, 0, 0, 0, 0]);
+    v.extend((at as u32).to_le_bytes());
+    v.extend([4, 0, 0, 0]); // four blocks, stored
+    for (n, off, size) in files {
+        v.extend(size.to_le_bytes());
+        v.extend(off.to_le_bytes());
+        v.extend([0; 8]);
+        v.extend(n.as_bytes());
+        v.push(0);
+    }
+    for b in data.chunks(4) {
+        v.extend([0, 0, 0, 0, 4, 0, 4, 0]);
+        v.extend(b);
+    }
+    let mut s: &[u8] = &v;
+    let c = Cabinet::open::<()>(&mut s).unwrap();
+    let mut out: Vec<(usize, Vec<u8>)> = vec![];
+    c.extract::<()>(&mut s, &mut |i, d| {
+        if out.last().is_none_or(|o| o.0 != i) {
+            out.push((i, vec![]));
+        }
+        out.last_mut().unwrap().1.extend_from_slice(d);
+        Ok(())
+    })
+    .unwrap();
+    // Each file once, whole.
+    assert_eq!(out.len(), files.len());
+    for (i, d) in out {
+        let (_, off, size) = files[i];
+        assert_eq!(d, &data[off as usize..(off + size) as usize], "file {i}");
+    }
+}

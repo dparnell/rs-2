@@ -1,0 +1,6 @@
+[package]
+name = "winurl"
+description = "URLs as Windows' SHLWAPI handles them (docs/WIN32.md): canonical forms, combining, escapes, parts, file paths"
+edition.workspace = true
+version.workspace = true
+license.workspace = true

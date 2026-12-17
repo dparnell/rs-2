@@ -9,6 +9,7 @@ extern crate alloc;
 
 pub mod lzx;
 
+use alloc::collections::VecDeque;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -274,8 +275,10 @@ impl Cabinet {
     }
 
     /// Every file's data, in pieces: `sink(file index, piece)`, the files
-    /// of a folder in the order of their offsets. A file of size 0 gets
-    /// one empty piece.
+    /// of a folder in the order of their offsets, each whole before the
+    /// next. A file of size 0 gets one empty piece. Files may share data
+    /// (Microsoft's cabinets keep equal files once): what a file has in
+    /// common with one that is not done yet waits in memory.
     pub fn extract<E>(&self, src: &mut dyn Source, sink: &mut dyn FnMut(usize, &[u8]) -> Result<(), E>) -> Result<(), Error<E>> {
         for folder in 0..self.folders.len() {
             let mut list: Vec<usize> = (0..self.files.len()).filter(|&i| self.files[i].folder as usize == folder).collect();
@@ -283,37 +286,49 @@ impl Cabinet {
                 continue;
             }
             list.sort_by_key(|&i| self.files[i].offset);
-            let mut at = 0u64;
-            let mut k = 0;
             let files = &self.files;
-            let mut emit = |data: &[u8], at: &mut u64, k: &mut usize| -> Result<(), E> {
-                let end = *at + data.len() as u64;
-                while *k < list.len() {
-                    let f = &files[list[*k]];
-                    let (fs, fe) = (f.offset as u64, f.offset as u64 + f.size as u64);
-                    if fe <= *at && !(f.size == 0 && fs == *at) {
-                        *k += 1;
-                        continue;
-                    }
-                    if fs >= end && !(f.size == 0 && fs == end && data.is_empty()) {
-                        break;
-                    }
-                    let s = fs.max(*at) - *at;
-                    let e = fe.min(end) - *at;
-                    if f.size == 0 || e > s {
-                        sink(list[*k], &data[s as usize..e as usize])?;
-                    }
-                    if fe <= end {
-                        *k += 1;
-                    } else {
-                        break;
+            let span = |i: usize| (files[i].offset as u64, files[i].offset as u64 + files[i].size as u64);
+            let mut at = 0u64;
+            let mut next = 0;
+            // The files begun and not finished: the first's data goes
+            // straight out, the others' is kept.
+            let mut open: VecDeque<(usize, Vec<u8>)> = VecDeque::new();
+            let mut emit = |data: &[u8]| -> Result<(), E> {
+                let end = at + data.len() as u64;
+                while next < list.len() && (span(list[next]).0 < end || files[list[next]].size == 0 && span(list[next]).0 <= end) {
+                    open.push_back((list[next], vec![]));
+                    next += 1;
+                }
+                for (k, (i, kept)) in open.iter_mut().enumerate() {
+                    let (fs, fe) = span(*i);
+                    let (s, e) = (fs.max(at), fe.min(end));
+                    if s < e {
+                        let d = &data[(s - at) as usize..(e - at) as usize];
+                        if k == 0 {
+                            sink(*i, d)?;
+                        } else {
+                            kept.extend_from_slice(d);
+                        }
                     }
                 }
-                *at = end;
+                at = end;
+                while let Some(&(i, _)) = open.front()
+                    && span(i).1 <= end
+                {
+                    if files[i].size == 0 {
+                        sink(i, &[])?;
+                    }
+                    open.pop_front();
+                    if let Some((i, kept)) = open.front_mut()
+                        && !kept.is_empty()
+                    {
+                        sink(*i, &core::mem::take(kept))?;
+                    }
+                }
                 Ok(())
             };
-            self.extract_folder(src, folder, &mut |d| emit(d, &mut at, &mut k))?;
-            emit(&[], &mut at, &mut k).map_err(Error::Sink)?;
+            self.extract_folder(src, folder, &mut |d| emit(d))?;
+            emit(&[]).map_err(Error::Sink)?;
         }
         Ok(())
     }

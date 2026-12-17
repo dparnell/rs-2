@@ -360,6 +360,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "winurl"
+version = "0.1.0"
+
+[[package]]
 name = "wlan"
 version = "0.1.0"
 dependencies = [

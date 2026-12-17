@@ -1214,6 +1214,7 @@ name = "w32shlw-dll"
 version = "0.1.0"
 dependencies = [
  "os2",
+ "winurl",
 ]
 
 [[package]]
@@ -1290,6 +1291,10 @@ version = "0.1.0"
 dependencies = [
  "ipf",
 ]
+
+[[package]]
+name = "winurl"
+version = "0.1.0"
 
 [[package]]
 name = "wlan"
