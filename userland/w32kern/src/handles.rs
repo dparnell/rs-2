@@ -27,6 +27,8 @@ pub enum Obj {
     Mapping(Arc<crate::mapping::Mapping>),
     /// A Toolhelp32 snapshot (toolhelp.rs).
     Snapshot(Arc<crate::toolhelp::Snapshot>),
+    /// An I/O completion port (pool.rs).
+    Port(Arc<crate::pool::Port>),
 }
 
 static TABLE: Global<Vec<Option<Obj>>> = Global::new(Vec::new());
@@ -116,6 +118,7 @@ pub extern "stdcall" fn CloseHandle(h: u32) -> i32 {
             // The standard handles stay open (programs close them at
             // their end; their OS/2 handles belong to the session).
             if hf > 2 {
+                crate::pool::file_closed(hf);
                 unsafe { os2::DosClose(hf) };
             }
             TRUE
@@ -124,7 +127,7 @@ pub extern "stdcall" fn CloseHandle(h: u32) -> i32 {
             unsafe { os2::DosFindClose(hdir) };
             TRUE
         }
-        Some(Obj::Dir(_)) | Some(Obj::Wait(_)) | Some(Obj::Mapping(_)) | Some(Obj::Snapshot(_)) => TRUE,
+        Some(Obj::Dir(_)) | Some(Obj::Wait(_)) | Some(Obj::Mapping(_)) | Some(Obj::Snapshot(_)) | Some(Obj::Port(_)) => TRUE,
         None => fail(err::INVALID_HANDLE, FALSE),
     }
 }

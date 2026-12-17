@@ -226,7 +226,7 @@ pub unsafe extern "stdcall" fn ReadFile(h: u32, buf: *mut u8, n: u32, read: *mut
     if !read.is_null() {
         unsafe { *read = got };
     }
-    unsafe { overlapped_done(ov, rc, got) };
+    unsafe { overlapped_done(hf, ov, rc, got) };
     // A broken pipe is the end of the data (ERROR_BROKEN_PIPE 109).
     if rc == 109 {
         return fail(109, FALSE);
@@ -244,7 +244,7 @@ pub unsafe extern "stdcall" fn WriteFile(h: u32, buf: *const u8, n: u32, written
     if !written.is_null() {
         unsafe { *written = done };
     }
-    unsafe { overlapped_done(ov, rc, done) };
+    unsafe { overlapped_done(hf, ov, rc, done) };
     if rc != 0 { fail(win_error(rc), FALSE) } else { TRUE }
 }
 
@@ -311,7 +311,7 @@ static POSITIONED: crate::Lock = crate::Lock::new();
 
 /// The OVERLAPPED's result (Internal: the status, InternalHigh: the bytes)
 /// and its event (+16) signalled, as for an I/O that completed at once.
-unsafe fn overlapped_done(ov: u32, rc: u32, n: u32) {
+unsafe fn overlapped_done(hf: u32, ov: u32, rc: u32, n: u32) {
     if ov == 0 {
         return;
     }
@@ -320,9 +320,10 @@ unsafe fn overlapped_done(ov: u32, rc: u32, n: u32) {
         p.write(if rc == 0 { 0 } else { 0xC000_0001 });
         p.add(1).write(n);
         let ev = p.add(4).read();
-        if ev != 0 {
-            crate::sync::SetEvent(ev);
+        if ev & !1 != 0 {
+            crate::sync::SetEvent(ev & !1);
         }
+        crate::pool::transferred(hf, ov, ev, n, if rc == 0 { 0 } else { win_error(rc) });
     }
 }
 

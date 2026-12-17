@@ -18,3 +18,14 @@ RtlFillMemory @24
 NtCurrentTeb @25
 RtlGetVersion @26
 RtlCaptureContext @27
+RtlInitializeSListHead @28
+RtlInterlockedPushEntrySList @29
+RtlInterlockedPopEntrySList @30
+RtlInterlockedFlushSList @31
+RtlQueryDepthSList @32
+RtlCaptureStackBackTrace @33
+VerSetConditionMask @34
+RtlAddVectoredExceptionHandler @35
+RtlRemoveVectoredExceptionHandler @36
+RtlAddVectoredContinueHandler @37
+RtlRemoveVectoredContinueHandler @38

@@ -75,10 +75,23 @@ CREATE INDEX IF NOT EXISTS keys_parent ON keys(parent, path);\
 CREATE TABLE IF NOT EXISTS vals(id INTEGER PRIMARY KEY, key INTEGER NOT NULL, uname BLOB NOT NULL, name BLOB NOT NULL, type INTEGER NOT NULL, data BLOB NOT NULL, UNIQUE(key, uname));\
 INSERT OR IGNORE INTO keys(path, parent, name) VALUES(CAST('HKLM' AS BLOB), NULL, CAST('HKLM' AS BLOB)), (CAST('HKU' AS BLOB), NULL, CAST('HKU' AS BLOB)), (CAST('DYN' AS BLOB), NULL, CAST('DYN' AS BLOB));\0";
 
-fn open() -> Option<Db> {
+/// %RS2REGISTRY% if set (a test disk's own registry, when the boot drive
+/// is made anew each time), else the boot drive's.
+fn path() -> alloc::vec::Vec<u8> {
+    let mut p: *const u8 = core::ptr::null();
+    if unsafe { os2::DosScanEnv(c"RS2REGISTRY".as_ptr() as _, &mut p) } == 0 && !p.is_null() {
+        let v = unsafe { core::ffi::CStr::from_ptr(p as _) };
+        if !v.is_empty() {
+            return v.to_bytes_with_nul().to_vec();
+        }
+    }
     let mut name = alloc::vec![boot_drive()];
     name.extend_from_slice(b":\\OS2\\SYSTEM\\REGISTRY.DB\0");
-    let mut db = Db::open(&name)?;
+    name
+}
+
+fn open() -> Option<Db> {
+    let mut db = Db::open(&path())?;
     if !db.exec(PRAGMAS) || !db.exec(b"BEGIN IMMEDIATE\0") {
         return None;
     }

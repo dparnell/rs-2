@@ -1047,7 +1047,7 @@ fn write_regs(p: &Process, t: &Thread, u: &Udb) -> Result<(), u32> {
 }
 
 /// FXSAVE image to the 108-byte FSAVE format (32-bit protected mode).
-fn fsave_from_fxsave(fx: &[u8; 512]) -> [u8; 108] {
+pub fn fsave_from_fxsave(fx: &[u8; 512]) -> [u8; 108] {
     let mut o = [0u8; 108];
     let w = |o: &mut [u8; 108], at: usize, v: u32| o[at..at + 4].copy_from_slice(&v.to_le_bytes());
     let fcw = u16::from_le_bytes([fx[0], fx[1]]);
@@ -1086,7 +1086,7 @@ fn fsave_from_fxsave(fx: &[u8; 512]) -> [u8; 108] {
     o
 }
 
-fn fxsave_from_fsave(fx: &mut [u8; 512], s: &[u8]) {
+pub fn fxsave_from_fsave(fx: &mut [u8; 512], s: &[u8]) {
     let r = |at: usize| u32::from_le_bytes(s[at..at + 4].try_into().unwrap());
     fx[0..2].copy_from_slice(&(r(0) as u16).to_le_bytes());
     fx[2..4].copy_from_slice(&(r(4) as u16).to_le_bytes());

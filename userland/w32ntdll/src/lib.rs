@@ -31,6 +31,7 @@ use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 pub mod pe;
+mod rtl;
 mod security;
 mod thunks;
 
@@ -1031,6 +1032,9 @@ unsafe extern "stdcall" {
 /// Walk the frames; resume or end.
 unsafe fn dispatch(rec: *mut ExceptionRecord, ctx: *mut Context) -> ! {
     unsafe {
+        if vectored(&HANDLERS, rec, ctx) {
+            resume(rec, ctx);
+        }
         let mut frame = teb_u32(teb::EXCEPTION_LIST);
         let mut dc: u32 = 0;
         let mut nested: u32 = 0;
@@ -1063,7 +1067,7 @@ unsafe fn dispatch(rec: *mut ExceptionRecord, ctx: *mut Context) -> ! {
                         log_bad_handler(handler, frame, (*rec).code);
                         raise_nested(rec, STATUS_NONCONTINUABLE_EXCEPTION);
                     }
-                    Rs2W32Continue(ctx);
+                    resume(rec, ctx);
                 }
                 DISPOSITION_CONTINUE_SEARCH => {}
                 DISPOSITION_NESTED_EXCEPTION => {
@@ -1091,7 +1095,7 @@ unsafe fn dispatch(rec: *mut ExceptionRecord, ctx: *mut Context) -> ! {
             let mut ep = ExceptionPointers { record: rec, context: ctx };
             match call(f, &mut ep as *mut ExceptionPointers as u32, 0, 0, 0) as i32 {
                 EXCEPTION_CONTINUE_EXECUTION => {
-                    Rs2W32Continue(ctx);
+                    resume(rec, ctx);
                 }
                 EXCEPTION_EXECUTE_HANDLER => {
                     // The process ends with the exception code.
@@ -1104,6 +1108,93 @@ unsafe fn dispatch(rec: *mut ExceptionRecord, ctx: *mut Context) -> ! {
         Rs2W32Unhandled(rec, ctx);
         loop {}
     }
+}
+
+// ---- Vectored handlers ----
+
+/// The handlers AddVectoredExceptionHandler (called before the frames')
+/// and AddVectoredContinueHandler (before execution goes on) were given.
+static HANDLERS: Vectored = Vectored::new();
+static CONTINUE_HANDLERS: Vectored = Vectored::new();
+
+struct Vectored {
+    lock: AtomicBool,
+    list: core::cell::UnsafeCell<Vec<(u32, u32)>>,
+    count: AtomicU32,
+}
+
+unsafe impl Sync for Vectored {}
+
+impl Vectored {
+    const fn new() -> Vectored {
+        Vectored { lock: AtomicBool::new(false), list: core::cell::UnsafeCell::new(Vec::new()), count: AtomicU32::new(0) }
+    }
+
+    fn with<R>(&self, f: impl FnOnce(&mut Vec<(u32, u32)>) -> R) -> R {
+        while self.lock.swap(true, Ordering::Acquire) {
+            unsafe { os2::DosSleep(0) };
+        }
+        let r = f(unsafe { &mut *self.list.get() });
+        self.count.store(unsafe { (*self.list.get()).len() } as u32, Ordering::Release);
+        self.lock.store(false, Ordering::Release);
+        r
+    }
+
+    fn add(&self, first: u32, f: u32) -> u32 {
+        static NEXT: AtomicU32 = AtomicU32::new(0x5645_0000);
+        let h = NEXT.fetch_add(4, Ordering::Relaxed);
+        self.with(|l| l.insert(if first != 0 { 0 } else { l.len() }, (h, f)));
+        h
+    }
+
+    fn remove(&self, h: u32) -> u32 {
+        self.with(|l| match l.iter().position(|x| x.0 == h) {
+            Some(i) => {
+                l.remove(i);
+                1
+            }
+            None => 0,
+        })
+    }
+}
+
+/// Call a list's handlers until one says the execution is to go on.
+unsafe fn vectored(v: &Vectored, rec: *mut ExceptionRecord, ctx: *mut Context) -> bool {
+    if v.count.load(Ordering::Acquire) == 0 {
+        return false;
+    }
+    let mut ep = ExceptionPointers { record: rec, context: ctx };
+    v.with(|l| l.clone())
+        .iter()
+        .any(|&(_, f)| unsafe { call(f, &mut ep as *mut ExceptionPointers as u32, 0, 0, 0) } as i32 == EXCEPTION_CONTINUE_EXECUTION)
+}
+
+/// Go on where the context says.
+unsafe fn resume(rec: *mut ExceptionRecord, ctx: *mut Context) {
+    unsafe {
+        vectored(&CONTINUE_HANDLERS, rec, ctx);
+        Rs2W32Continue(ctx);
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn RtlAddVectoredExceptionHandler(first: u32, f: u32) -> u32 {
+    HANDLERS.add(first, f)
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn RtlRemoveVectoredExceptionHandler(h: u32) -> u32 {
+    HANDLERS.remove(h)
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn RtlAddVectoredContinueHandler(first: u32, f: u32) -> u32 {
+    CONTINUE_HANDLERS.add(first, f)
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn RtlRemoveVectoredContinueHandler(h: u32) -> u32 {
+    CONTINUE_HANDLERS.remove(h)
 }
 
 /// The registration rs2_exec_handler puts in front of a handler called

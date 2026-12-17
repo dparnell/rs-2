@@ -192,23 +192,6 @@ pub extern "stdcall" fn DeviceIoControl(_h: u32, _code: u32, _inb: u32, _inn: u3
     fail(err::NOT_SUPPORTED, FALSE)
 }
 
-// ---- I/O completion ports: none ----
-
-#[unsafe(no_mangle)]
-pub extern "stdcall" fn CreateIoCompletionPort(_h: u32, _port: u32, _key: u32, _threads: u32) -> u32 {
-    fail(err::NOT_SUPPORTED, 0)
-}
-
-#[unsafe(no_mangle)]
-pub extern "stdcall" fn GetQueuedCompletionStatus(_port: u32, _n: *mut u32, _key: *mut u32, _ov: *mut u32, _ms: u32) -> i32 {
-    fail(err::INVALID_HANDLE, FALSE)
-}
-
-#[unsafe(no_mangle)]
-pub extern "stdcall" fn PostQueuedCompletionStatus(_port: u32, _n: u32, _key: u32, _ov: u32) -> i32 {
-    fail(err::INVALID_HANDLE, FALSE)
-}
-
 // ---- Pipes ----
 
 #[unsafe(no_mangle)]
@@ -374,18 +357,6 @@ pub unsafe extern "stdcall" fn GlobalMemoryStatusEx(m: *mut u32) -> i32 {
 }
 
 // ---- Versions, languages, the console ----
-
-/// VerSetConditionMask: three bits of condition per type bit.
-#[unsafe(no_mangle)]
-pub extern "stdcall" fn VerSetConditionMask(mask: u64, ty: u32, cond: u32) -> u64 {
-    let mut m = mask;
-    for i in 0..8 {
-        if ty & (1 << i) != 0 {
-            m = (m & !(7u64 << (i * 3))) | (((cond & 7) as u64) << (i * 3));
-        }
-    }
-    m
-}
 
 fn compare(have: u32, want: u32, cond: u64) -> bool {
     match cond {

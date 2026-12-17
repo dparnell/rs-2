@@ -755,15 +755,16 @@ pub extern "stdcall" fn SetThreadAffinityMask(_h: u32, m: u32) -> u32 {
     sys
 }
 
-/// A thread's registers: a debuggee's (debug.rs); not our own threads'.
+/// A thread's registers: a debuggee's (debug.rs), or another of our own
+/// threads', which the caller has suspended.
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn GetThreadContext(h: u32, ctx: *mut u8) -> i32 {
-    unsafe { crate::debug::get_context(h, ctx) }.unwrap_or_else(|| fail(err::CALL_NOT_IMPLEMENTED, FALSE))
+    unsafe { crate::debug::get_context(h, ctx) }.unwrap_or_else(|| crate::sync::thread_context(h, ctx, false))
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn SetThreadContext(h: u32, ctx: *const u8) -> i32 {
-    unsafe { crate::debug::set_context(h, ctx) }.unwrap_or_else(|| fail(err::CALL_NOT_IMPLEMENTED, FALSE))
+    unsafe { crate::debug::set_context(h, ctx) }.unwrap_or_else(|| crate::sync::thread_context(h, ctx as *mut u8, true))
 }
 
 /// MulDiv: a * b / c rounded half away from zero, -1 on overflow or for
@@ -910,4 +911,62 @@ pub unsafe extern "stdcall" fn FatalAppExitW(_action: u32, msg: *const u16) {
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn GetSystemWindowsDirectoryW(buf: *mut u16, size: u32) -> u32 {
     unsafe { GetWindowsDirectoryW(buf, size) }
+}
+
+/// SetThreadIdealProcessor: rs2 picks the processor; the first was ideal.
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn SetThreadIdealProcessor(_h: u32, _n: u32) -> u32 {
+    0
+}
+
+/// SetThreadStackGuarantee(size): STACK_OVERFLOW's handlers have the
+/// kernel's four pages (api/win32.rs) whatever is asked.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn SetThreadStackGuarantee(size: *mut u32) -> i32 {
+    unsafe { *size = 0x4000 };
+    TRUE
+}
+
+/// SYSTEM_POWER_STATUS: on the mains, no battery known.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn GetSystemPowerStatus(s: *mut u32) -> i32 {
+    unsafe {
+        (s as *mut [u8; 4]).write([1, 128, 255, 0]);
+        s.add(1).write(u32::MAX);
+        s.add(2).write(u32::MAX);
+    }
+    TRUE
+}
+
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn SetProcessShutdownParameters(_level: u32, _flags: u32) -> i32 {
+    TRUE
+}
+
+/// HeapQueryInformation(HeapCompatibilityInformation): an ordinary heap.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn HeapQueryInformation(_h: u32, class: u32, buf: *mut u32, n: u32, ret: *mut u32) -> i32 {
+    if class != 0 {
+        return fail(err::INVALID_PARAMETER, FALSE);
+    }
+    if !ret.is_null() {
+        unsafe { *ret = 4 };
+    }
+    if n < 4 {
+        return fail(err::INSUFFICIENT_BUFFER, FALSE);
+    }
+    unsafe { *buf = 0 };
+    TRUE
+}
+
+/// DelayLoadFailureHook: Windows's own DLLs call it when a delay-loaded
+/// function is not there; it raises what the delay-load helper would.
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn DelayLoadFailureHook(_dll: *const u8, _function: *const u8) -> u32 {
+    unsafe extern "stdcall" {
+        #[link_name = "W32NTDLL.8"]
+        fn RaiseException(code: u32, flags: u32, n: u32, args: *const u32);
+    }
+    unsafe { RaiseException(0xc06d_007f, 0, 0, core::ptr::null()) };
+    0
 }

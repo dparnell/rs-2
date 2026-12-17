@@ -24,7 +24,10 @@
 //! | 437 | `Rs2W32QueryMemEx(ULONG pid, ULONG addr, PULONG pcb, PULONG pFlag)`: DosQueryMem on another process's memory (VirtualQueryEx) |
 //! | 438 | `Rs2W32ModuleExports(ULONG hmte, PSZ pszPrefix, PBYTE pBuf, ULONG cb)`: the named exports of a module whose names start with the prefix (left out of them): for each the address (ULONG), the ordinal (USHORT), the name's length (BYTE) and the name; nothing is written when they take more than `cb` bytes. Returns the bytes they take |
 //! | 439 | `Rs2W32PeekPipe(HFILE hf, PVOID pBuf, ULONG cb, PULONG pcbRead, PULONG pcbAvail)`: PeekNamedPipe, for anonymous pipes too (npipe.rs): ERROR_BROKEN_PIPE when all is read and the other end is closed, ERROR_BAD_PIPE for a file |
+//! | 440 | `Rs2W32ThreadContext(ULONG tid, PCONTEXT pctx, ULONG fSet)`: Get/SetThreadContext (its ContextFlags say what) of another thread of the process, stopped first if it runs (the caller has suspended it) |
+//! | 441 | `Rs2W32SuspendThread(ULONG tid, ULONG fResume, PULONG pcPrev)`: SuspendThread and ResumeThread with the suspend count there was |
 
+use alloc::boxed::Box;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::sync::atomic::Ordering;
@@ -35,7 +38,7 @@ use crate::arch::gdt::{TIB_SEL, USER_CS, USER_DS};
 use crate::arch::idt::TrapFrame;
 use crate::loader::{Format, Module};
 use crate::task::process::{teb, Process};
-use crate::task::thread::Thread;
+use crate::task::thread::{FpuState, State, Thread};
 use crate::vm;
 
 /// NT status codes the kernel raises.
@@ -86,6 +89,12 @@ mod ctx {
     pub const CONTROL: u32 = 0x01;
     pub const INTEGER: u32 = 0x02;
     pub const SEGMENTS: u32 = 0x04;
+    pub const FLOATING_POINT: u32 = 0x08;
+    pub const EXTENDED: u32 = 0x20;
+    /// FLOATING_SAVE_AREA (FSAVE's 108 bytes and Cr0NpxState).
+    pub const FLOAT: usize = 0x1c;
+    /// ExtendedRegisters (FXSAVE's 512 bytes).
+    pub const FX: usize = 0xcc;
 }
 
 fn is_w32(p: &Process) -> bool {
@@ -235,7 +244,8 @@ fn deliver_code(f: &mut TrapFrame, p: &Arc<Process>, t: &Arc<Thread>, code: u32,
     for (i, v) in info.iter().take(15).enumerate() {
         put(&mut r, 20 + i as u32 * 4, *v);
     }
-    let cx = save_context(&cf);
+    let mut cx = save_context(&cf);
+    save_float(&mut cx, &live_fpu());
     let sp = record.wrapping_sub(12);
     let mut args = alloc::vec![0u8; 12];
     put(&mut args, 4, record);
@@ -281,6 +291,41 @@ fn save_context(f: &TrapFrame) -> Vec<u8> {
     b
 }
 
+/// The current thread's FPU and SSE registers (the kernel uses neither).
+fn live_fpu() -> Box<FpuState> {
+    let mut fx = Box::new(FpuState([0; 512]));
+    unsafe { core::arch::asm!("fxsave64 [{}]", in(reg) fx.0.as_mut_ptr(), options(nostack)) };
+    fx
+}
+
+/// Put the FPU and SSE registers in a CONTEXT.
+fn save_float(b: &mut [u8], fx: &FpuState) {
+    b[ctx::FLOAT..ctx::FLOAT + 108].copy_from_slice(&super::debug::fsave_from_fxsave(&fx.0));
+    b[ctx::FX..ctx::FX + 512].copy_from_slice(&fx.0);
+    let flags = get(b, ctx::FLAGS);
+    put(b, ctx::FLAGS, flags | ctx::I386 | ctx::FLOATING_POINT | ctx::EXTENDED);
+}
+
+/// The FPU and SSE registers of a CONTEXT into `fx`: false if its flags
+/// name neither part. Both named, the x87 part is FloatSave's, as on
+/// Windows (handlers change its control and status words).
+fn load_float(b: &[u8], fx: &mut FpuState) -> bool {
+    let flags = get(b, ctx::FLAGS);
+    if flags & (ctx::FLOATING_POINT | ctx::EXTENDED) == 0 {
+        return false;
+    }
+    if flags & ctx::EXTENDED != 0 {
+        fx.0.copy_from_slice(&b[ctx::FX..ctx::FX + 512]);
+        // Reserved MXCSR bits make FXRSTOR fault.
+        fx.0[26] = 0;
+        fx.0[27] = 0;
+    }
+    if flags & ctx::FLOATING_POINT != 0 {
+        super::debug::fxsave_from_fsave(&mut fx.0, &b[ctx::FLOAT..ctx::FLOAT + 108]);
+    }
+    true
+}
+
 /// A user-mode selector, or `dflt` for one that is not (a context must
 /// not make the kernel's IRET fault).
 fn user_sel(v: u32, dflt: u16) -> u64 {
@@ -323,7 +368,94 @@ pub fn cont(c: &mut Ctx) -> u32 {
         return super::err::INVALID_ADDRESS;
     }
     load_context(&b, c.f);
+    let mut fx = live_fpu();
+    if load_float(&b, &mut fx) {
+        unsafe { core::arch::asm!("fxrstor64 [{}]", in(reg) fx.0.as_ptr(), options(nostack)) };
+    }
     c.no_return = true;
+    0
+}
+
+fn other_thread(c: &Ctx, tid: u32) -> Option<Arc<Thread>> {
+    c.process.threads.lock().iter().find(|t| t.tid == tid && t.state() != State::Dead).cloned()
+}
+
+/// Wait until `t`, which has been suspended, is off its CPU: it enters the
+/// kernel (made to, if it runs user code) and is held there.
+fn settle(t: &Thread) -> bool {
+    let running = || t.state() == State::Running && t.on_cpu.load(Ordering::Acquire);
+    for i in 0..1000 {
+        if !running() {
+            return true;
+        }
+        if i % 10 == 0 {
+            let me = crate::smp::this().bit();
+            for cpu in crate::smp::online().filter(|cpu| cpu.bit() != me) {
+                crate::smp::kick(cpu);
+            }
+        }
+        // It is usually a matter of microseconds.
+        for _ in 0..2000 {
+            if !running() {
+                return true;
+            }
+            core::hint::spin_loop();
+        }
+        crate::task::sched::sleep_ms(1);
+    }
+    false
+}
+
+/// Rs2W32ThreadContext(tid, pctx, fSet)
+pub fn thread_context(c: &mut Ctx) -> u32 {
+    let (tid, pctx, set) = (c.arg(0), c.arg(1), c.arg(2) != 0);
+    let Some(t) = other_thread(c, tid).filter(|t| !Arc::ptr_eq(t, &c.thread)) else {
+        return super::err::INVALID_THREADID;
+    };
+    let mut b = alloc::vec![0u8; CONTEXT_SIZE as usize];
+    // A caller that asks for no extended registers may pass the CONTEXT
+    // of before them.
+    let want = c.read_u32(pctx).unwrap_or(0);
+    let n = if want & ctx::EXTENDED != 0 { CONTEXT_SIZE as usize } else { ctx::FX };
+    if !c.read(pctx, &mut b[..n]) {
+        return super::err::INVALID_ADDRESS;
+    }
+    if !settle(&t) {
+        return super::err::TIMEOUT;
+    }
+    if set {
+        load_context(&b, t.user_frame());
+        load_float(&b, unsafe { &mut *t.fpu.get() });
+        return 0;
+    }
+    let f = *t.user_frame();
+    let mut full = save_context(&f);
+    save_float(&mut full, unsafe { &*t.fpu.get() });
+    let mut part = |flag: u32, from: usize, to: usize| {
+        if want & flag != 0 {
+            b[from..to].copy_from_slice(&full[from..to]);
+        }
+    };
+    part(ctx::FLOATING_POINT, ctx::FLOAT, ctx::GS as usize);
+    part(ctx::SEGMENTS, ctx::GS as usize, ctx::EDI as usize);
+    part(ctx::INTEGER, ctx::EDI as usize, ctx::EBP as usize);
+    part(ctx::CONTROL, ctx::EBP as usize, ctx::FX);
+    part(ctx::EXTENDED, ctx::FX, CONTEXT_SIZE as usize);
+    if c.write(pctx, &b[..n]) { 0 } else { super::err::INVALID_ADDRESS }
+}
+
+/// Rs2W32SuspendThread(tid, fResume, pcPrev)
+pub fn suspend_thread(c: &mut Ctx) -> u32 {
+    let (tid, resume, pprev) = (c.arg(0), c.arg(1) != 0, c.arg(2));
+    let Some(t) = other_thread(c, tid) else { return super::err::INVALID_THREADID };
+    let prev = if resume {
+        let n = t.suspend.try_update(Ordering::AcqRel, Ordering::Relaxed, |n| n.checked_sub(1)).unwrap_or(0);
+        c.process.thread_waiters.wake_all();
+        n
+    } else {
+        t.suspend.fetch_add(1, Ordering::AcqRel)
+    };
+    c.write_u32(pprev, prev);
     0
 }
 

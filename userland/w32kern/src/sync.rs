@@ -432,6 +432,27 @@ fn trace_wait(what: &str, a: u32) {
     crate::trace(line.as_bytes());
 }
 
+/// [`wait`] for one object, alertable.
+pub fn wait_alertable(o: &Arc<Waitable>, timeout: u32) -> u32 {
+    wait_for(core::slice::from_ref(o), false, timeout, true)
+}
+
+/// What a handle (or pseudo handle) to wait on is.
+pub fn object(h: u32) -> Option<Arc<Waitable>> {
+    objects(&[h])?.pop()
+}
+
+/// SignalObjectAndWait(signal, wait, ms, alertable).
+#[unsafe(no_mangle)]
+pub extern "stdcall" fn SignalObjectAndWait(signal: u32, h: u32, ms: u32, alertable: i32) -> u32 {
+    let saved = crate::misc::GetLastError();
+    if SetEvent(signal) == FALSE && ReleaseMutex(signal) == FALSE && ReleaseSemaphore(signal, 1, core::ptr::null_mut()) == FALSE {
+        return WAIT_FAILED;
+    }
+    crate::set_error(saved);
+    WaitForSingleObjectEx(h, ms, alertable)
+}
+
 fn objects(hs: &[u32]) -> Option<Vec<Arc<Waitable>>> {
     hs.iter()
         .map(|&h| match h {
@@ -1073,6 +1094,7 @@ pub extern "stdcall" fn CreateRemoteThread(process: u32, sa: u32, stack: u32, fu
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn ExitThread(code: u32) -> ! {
+    fls_detach();
     unsafe { crate::Rs2W32ThreadDetach() };
     {
         // Thread IDs are used again.
@@ -1123,12 +1145,27 @@ pub unsafe extern "stdcall" fn GetExitCodeThread(h: u32, code: *mut u32) -> i32 
 }
 
 unsafe extern "C" {
-    #[link_name = "DOSCALLS.237"]
-    fn DosResumeThread(tid: u32) -> u32;
-    #[link_name = "DOSCALLS.238"]
-    fn DosSuspendThread(tid: u32) -> u32;
     #[link_name = "DOSCALLS.111"]
     fn DosKillThread(tid: u32) -> u32;
+    #[link_name = "RS2API.441"]
+    fn Rs2W32SuspendThread(tid: u32, resume: u32, prev: *mut u32) -> u32;
+    #[link_name = "RS2API.440"]
+    fn Rs2W32ThreadContext(tid: u32, ctx: *mut u8, set: u32) -> u32;
+}
+
+/// Suspend (or resume) a thread: the suspend count there was.
+fn suspend_count(t: u32, resume: u32) -> u32 {
+    let mut prev = 0;
+    if unsafe { Rs2W32SuspendThread(t, resume, &mut prev) } == 0 { prev } else { fail(err::INVALID_HANDLE, 0xffff_ffff) }
+}
+
+/// Get/SetThreadContext for a thread of this process, not the caller.
+pub fn thread_context(h: u32, ctx: *mut u8, set: bool) -> i32 {
+    let Some((t, _)) = thread_tid(h) else { return fail(err::INVALID_HANDLE, FALSE) };
+    match unsafe { Rs2W32ThreadContext(t, ctx, set as u32) } {
+        0 => TRUE,
+        rc => fail(crate::win_error(rc), FALSE),
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -1137,7 +1174,7 @@ pub extern "stdcall" fn ResumeThread(h: u32) -> u32 {
         return prev;
     }
     let Some((t, _)) = thread_tid(h) else { return fail(err::INVALID_HANDLE, 0xffff_ffff) };
-    if unsafe { DosResumeThread(t) } == 0 { 1 } else { 0 }
+    suspend_count(t, 1)
 }
 
 #[unsafe(no_mangle)]
@@ -1146,7 +1183,7 @@ pub extern "stdcall" fn SuspendThread(h: u32) -> u32 {
         return prev;
     }
     let Some((t, _)) = thread_tid(h) else { return fail(err::INVALID_HANDLE, 0xffff_ffff) };
-    if unsafe { DosSuspendThread(t) } == 0 { 0 } else { fail(err::INVALID_HANDLE, 0xffff_ffff) }
+    suspend_count(t, 0)
 }
 
 #[unsafe(no_mangle)]
@@ -1196,16 +1233,34 @@ pub extern "stdcall" fn SetThreadDescription(_h: u32, _name: *const u16) -> u32 
     0
 }
 
-// Fiber-local storage: rs2 has no fibers, so a thread's FLS is its TLS
-// (the slot's callback is not run when the thread ends).
+// Fiber-local storage: a thread's FLS is its TLS (a fiber's own it is
+// not), with the slots' callbacks run for the values a thread ends with.
+
+static FLS_CALLBACKS: Global<Vec<(u32, u32)>> = Global::new(Vec::new());
+
+/// The callbacks of the ending thread's values.
+fn fls_detach() {
+    for (i, f) in FLS_CALLBACKS.with(|v| v.clone()) {
+        let v = TlsGetValue(i);
+        if v != 0 {
+            TlsSetValue(i, 0);
+            crate::call(f, v, 0, 0, 0);
+        }
+    }
+}
 
 #[unsafe(no_mangle)]
-pub extern "stdcall" fn FlsAlloc(_callback: u32) -> u32 {
-    TlsAlloc()
+pub extern "stdcall" fn FlsAlloc(callback: u32) -> u32 {
+    let i = TlsAlloc();
+    if i != 0xffff_ffff && callback != 0 {
+        FLS_CALLBACKS.with(|v| v.push((i, callback)));
+    }
+    i
 }
 
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn FlsFree(i: u32) -> i32 {
+    FLS_CALLBACKS.with(|v| v.retain(|x| x.0 != i));
     TlsFree(i)
 }
 

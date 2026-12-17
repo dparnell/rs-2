@@ -4,3 +4,15 @@ RtlUnwind=W32NTDLL.20 @2
 RtlZeroMemory=W32NTDLL.22 @3
 RtlMoveMemory=W32NTDLL.23 @4
 RtlFillMemory=W32NTDLL.24 @5
+
+InitializeSListHead=W32NTDLL.28 @6
+InterlockedPushEntrySList=W32NTDLL.29 @7
+InterlockedPopEntrySList=W32NTDLL.30 @8
+InterlockedFlushSList=W32NTDLL.31 @9
+QueryDepthSList=W32NTDLL.32 @10
+RtlCaptureStackBackTrace=W32NTDLL.33 @11
+VerSetConditionMask=W32NTDLL.34 @12
+AddVectoredExceptionHandler=W32NTDLL.35 @13
+RemoveVectoredExceptionHandler=W32NTDLL.36 @14
+AddVectoredContinueHandler=W32NTDLL.37 @15
+RemoveVectoredContinueHandler=W32NTDLL.38 @16
