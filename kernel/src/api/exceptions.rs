@@ -710,6 +710,33 @@ fn dump_stack(f: &TrapFrame, p: &Arc<Process>) {
             ebp = next;
         }
         crate::trace!("callers: {:08x?}", &chain[..n]);
+        // Code without frame pointers (rs2's own DLLs, GCC's -O2) leaves
+        // no EBP chain: the words of the next 16 KB of stack that point
+        // into a module's code, as exceptq's "labels on the stack" (a
+        // recursion that overflowed the stack shows as its cycle).
+        if n < 2 && f.cs == 0x5b {
+            let mut words = alloc::vec::Vec::new();
+            for i in 16..(1u32 << 20) {
+                let at = esp.wrapping_add(4 * i);
+                let Some(w) = rd(&mut sp, at) else { break };
+                words.push((at, w));
+            }
+            drop(sp);
+            let mods = crate::loader::all_modules();
+            let mut shown = 0;
+            for (at, w) in words {
+                let hit = core::iter::once(&p.exe).chain(mods.iter().filter(|m| m.is_dll)).find_map(|m| {
+                    m.objects.first().filter(|o| w >= o.base && w < o.base + o.size).map(|o| (m, w - o.base))
+                });
+                if let Some((m, off)) = hit {
+                    crate::trace!("  label {at:08x}: {w:08x} {} object 1 + {off:x}", m.name);
+                    shown += 1;
+                    if shown == 400 {
+                        break;
+                    }
+                }
+            }
+        }
     }
     // Which modules those are (the fault's address also on a 16-bit
     // stack, flat code only).
