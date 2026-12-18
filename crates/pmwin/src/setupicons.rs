@@ -1,6 +1,6 @@
 //! rs2's own icons for the System Setup objects that IBM keeps in
 //! WPCONFIG.DLL and WINCFG.DLL: Country, Power, Special Needs and
-//! WIN-OS/2 Setup. Drawn from simple shapes in the style of `shellicons`,
+//! WIN-OS/2 Setup, and for TCP.DLL's Touch object. Drawn from simple shapes in the style of `shellicons`,
 //! at 32 x 32 and 16 x 16; nothing here is copied from IBM's.
 
 use gpi::icon::{rgb, Image};
@@ -11,7 +11,8 @@ pub const COUNTRY: u32 = 1;
 pub const POWER: u32 = 2;
 pub const SPECIAL_NEEDS: u32 = 3;
 pub const WINOS2: u32 = 4;
-pub const LAST: u32 = 4;
+pub const TOUCH: u32 = 5;
+pub const LAST: u32 = 5;
 
 fn draw(id: u32, size: i32) -> Option<Image> {
     let mut p = Pen::new(size);
@@ -67,6 +68,20 @@ fn draw(id: u32, size: i32) -> Option<Image> {
             p.frame(8.0, 7.0, 27.0, 22.0, DARK);
             p.rect(9.0, 19.0, 26.0, 21.5, rgb(0x0000a8));
             p.glyph(b'W', 17.5, 13.0, 8.0, rgb(0x0000a8));
+        }
+        TOUCH => {
+            // A display, and a finger touching its screen.
+            p.rect(2.0, 9.0, 28.0, 30.0, FACE);
+            p.frame(2.0, 9.0, 28.0, 30.0, DARK);
+            p.rect(4.5, 12.0, 25.5, 27.5, rgb(0x2e6e8e));
+            p.rect(11.0, 5.0, 19.0, 9.0, GREY);
+            p.rect(7.0, 2.0, 23.0, 5.0, FACE);
+            p.frame(7.0, 2.0, 23.0, 5.0, DARK);
+            // Where the finger touches.
+            p.disc(12.0, 20.0, 3.5, rgb(0x80c8e8), rgb(0xd8f0ff));
+            let skin = rgb(0xf0c8a0);
+            let edge = rgb(0x906040);
+            p.polygon(&[(10.5, 19.0), (13.5, 21.5), (23.0, 12.0), (30.0, 8.0), (30.0, 1.0), (22.0, 1.0), (20.0, 8.0)], skin, edge);
         }
         _ => return None,
     }

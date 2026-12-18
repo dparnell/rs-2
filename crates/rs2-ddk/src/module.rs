@@ -1881,7 +1881,7 @@ pub mod input {
     use alloc::boxed::Box;
     use core::ffi::c_void;
 
-    pub use crate::{AUX_TAKEN, BUTTON_LEFT, BUTTON_MIDDLE, BUTTON_RIGHT, INPUT_KEYBOARD, INPUT_POINTER};
+    pub use crate::{AUX_TAKEN, BUTTON_LEFT, BUTTON_MIDDLE, BUTTON_RIGHT, INPUT_KEYBOARD, INPUT_POINTER, INPUT_TOUCH, TOUCH_FULL_PRESSURE};
     use crate::{sys, InputOps};
 
     /// What the kernel asks of an input device.
@@ -1934,6 +1934,14 @@ pub mod input {
         /// right (negative left). DDK 1.4.
         pub fn wheel(&self, v: i32, h: i32) {
             unsafe { sys::ddk_input_wheel(self.0, v, h) }
+        }
+        /// A touch screen's report (DDK 2.3): a finger on the panel or
+        /// not, its raw position (`x` in 0..=`max_x`, `y` in 0..=`max_y`)
+        /// and pressure `z` (0..=255, [`TOUCH_FULL_PRESSURE`] when not
+        /// measured).
+        #[allow(clippy::too_many_arguments)]
+        pub fn touch(&self, contact: bool, x: u32, y: u32, max_x: u32, max_y: u32, z: u32) {
+            unsafe { sys::ddk_input_touch(self.0, contact as u32, x, y, max_x, max_y, z) }
         }
     }
 

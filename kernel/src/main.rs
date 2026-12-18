@@ -59,6 +59,7 @@ mod session;
 mod smp;
 mod sync;
 mod task;
+mod touch;
 mod trap;
 mod vdm;
 mod vm;

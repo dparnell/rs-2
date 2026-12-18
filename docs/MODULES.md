@@ -30,6 +30,9 @@ virtio-gpu, with virgl, is `VIOGPU.KMD` ([below](#virtio-gpu)). DDK
 ports' hardware, `PARPORT.KMD` ([Parallel ports](#parallel-ports)). With
 DDK 2.2's PS/2 port hook VMware's backdoor (absolute pointer and
 `\DEV\VMWARE$`) is `VMWARE.KMD` ([VMware backdoor](#vmware-backdoor)).
+DDK 2.3 adds touch screens to the input class ([Touch
+screens](#touch-screens)); VIOINPUT drives QEMU's virtio multitouch
+device with it.
 December 2026.
 
 Before this work every hardware driver was compiled into the kernel (`kernel/src/drivers/`,
@@ -471,6 +474,30 @@ and, with `nomsi`, INTx; typed commands reach CMD through the virtio
 keyboard and tablet positions arrive; `KMOD UNLOAD VIOINPUT.KMD` stops
 the three devices (QEMU then sends keys to the PS/2 keyboard) and `KMOD
 LOAD` starts them again on new vectors.
+
+### Touch screens
+
+DDK 2.3 (one export more) lets an input driver report a touch screen: a
+device registered with `INPUT_TOUCH` (and `INPUT_POINTER`, so that it is
+a pointer too) calls `ddk_input_touch(handle, contact, x, y, max_x,
+max_y, z)` for each report, with the raw panel position and the pressure
+(`TOUCH_FULL_PRESSURE` from panels that measure none). The kernel's
+touch layer (`kernel/src/touch.rs`) does what IBM's TOUCH.SYS does with
+the Touch object's settings: calibration, XY offset, the On Screen /
+Button Down / Button Up thresholds, click and double click locking,
+filters, report rate, mouse emulation and sound feedback; it moves the
+pointer and presses button 1. `\DEV\TOUCH$` (category 0x81, functions
+0x40-0x45) reads and sets the settings and the calibration and gives
+CALIBRAT.EXE the raw reports ([WPS.md](WPS.md), Touch).
+
+VIOINPUT takes a virtio-input device with `ABS_MT_POSITION_X/Y` (QEMU's
+`virtio-multitouch-pci`) as a touch screen: slot 0's contact goes to
+`ddk_input_touch`, other buttons pass through as pointer buttons.
+`cargo xtask run --touch` adds the device; `{touch x y}` and
+`{touch_up}` in `--keys` scripts (QMP `input-send-event` with
+`mtt` events) touch it. Tested under QEMU: touches move the pointer and
+click, calibration and the XY offset change where they land, mouse
+emulation off stops them. Not tried on real touch hardware.
 
 ### Entropy sources
 
@@ -1184,7 +1211,7 @@ built-in ones did (DHCP, AUDTEST, audcheck).
 | virtio-9p, virtio-fs (host folders) | built in | File systems, which the DDK has no class for (see *File systems as modules* below); they use the kernel's virtio transport |
 | virtio-gpu | `VIOGPU.KMD` | The display class for 2D and the 3D class of DDK 2.0 for virgl ([virtio-gpu](#virtio-gpu)); the firmware's framebuffer remains under `rs2nomod` (none with `virtio-gpu-pci`) |
 | virtio-net | `VIONET.KMD` | The network class ([virtio-net](#virtio-net)) |
-| virtio-input | `VIOINPUT.KMD` | The input class, with the DDK's module-side virtio transport ([virtio-input](#virtio-input)); PS/2 remains under `rs2nomod` |
+| virtio-input | `VIOINPUT.KMD` | The input class, with the DDK's module-side virtio transport ([virtio-input](#virtio-input)), and DDK 2.3's touch screens ([Touch screens](#touch-screens)); PS/2 remains under `rs2nomod` |
 | virtio-rng | `VIORNG.KMD` | The entropy class of DDK 1.10 ([Entropy sources](#entropy-sources)); RDRAND remains under `rs2nomod` |
 | virtio-console | `VIOCON.KMD` | The character device class serves `\DEV\VIOCON$`, `\DEV\VDAGENT$` and `\DEV\QEMUGA$` ([virtio-console](#virtio-console)); under `rs2nomod` the guest agents have no port |
 | Floppy | built in | Not a PCI function (the registry offers only those), and tied into the diskette `DosDevIOCtl`s and removable-media file system |

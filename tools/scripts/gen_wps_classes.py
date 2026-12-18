@@ -104,6 +104,10 @@ EXTRA = {
     'WPCountry': ['WPAbstract'],
     'WPPower': ['WPAbstract'],
     'WPSpecialNeeds': ['WPAbstract'],
+    # TCP.DLL's Touch object (IBM's touch display support; no IDL: it
+    # introduces no methods) and its metaclass.
+    'M_WPTouch': ['M_WPAbstract'],
+    'WPTouch': ['WPAbstract'],
     # WINCFG.DLL's WIN-OS/2 Setup object (the IDL describes it).
     'WPWinConfig': ['WPAbstract'],
     # WPPRINT.DLL's print destination, its job, printer driver, queue
@@ -171,7 +175,7 @@ EXTRA = {
     'M_WPDevCDRom': ['M_WPDevice'],
     'WPDevCDRom': ['WPDevice'],
 }
-EXTRA_META = {'MMDataFile': 'M_MMDataFile', 'WPDevCDRom': 'M_WPDevCDRom'}
+EXTRA_META = {'MMDataFile': 'M_MMDataFile', 'WPDevCDRom': 'M_WPDevCDRom', 'WPTouch': 'M_WPTouch'}
 for n, parents in EXTRA.items():
     classes.setdefault(n, dict(parents=parents, methods=[], meta=EXTRA_META.get(n), major=1, minor=1, overrides=[], dll='pmwp', file=''))
 

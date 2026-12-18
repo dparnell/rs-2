@@ -539,6 +539,8 @@ pub enum CharDev {
     Random,
     /// RESMGR$: the resource manager (crate::resmgr).
     ResMgr,
+    /// TOUCH$: the touch screen's settings and calibration (crate::touch).
+    Touch,
     /// A module's device (crate::ddk::chardev): its name's slot and the
     /// registration it was opened under.
     Module { slot: u8, epoch: u32 },
@@ -560,6 +562,7 @@ impl CharDev {
             CharDev::Pointer => String::from("\\DEV\\POINTER$"),
             CharDev::Random => String::from("\\DEV\\RANDOM$"),
             CharDev::ResMgr => String::from("\\DEV\\RESMGR$"),
+            CharDev::Touch => String::from("\\DEV\\TOUCH$"),
             CharDev::Module { slot, .. } => crate::ddk::chardev::name(*slot),
             CharDev::OemHlp => String::from("\\DEV\\OEMHLP$"),
             CharDev::TestCfg => String::from("\\DEV\\TESTCFG$"),
@@ -588,6 +591,7 @@ pub fn device_name(path: &str) -> Option<Device> {
         "POINTER$" => Device::Char(CharDev::Pointer),
         "RANDOM$" => Device::Char(CharDev::Random),
         "RESMGR$" => Device::Char(CharDev::ResMgr),
+        "TOUCH$" => Device::Char(CharDev::Touch),
         "OEMHLP$" => Device::Char(CharDev::OemHlp),
         "TESTCFG$" => Device::Char(CharDev::TestCfg),
         "APM$" => Device::Char(CharDev::Apm),

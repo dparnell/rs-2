@@ -772,6 +772,9 @@ want the LaunchPad.
 :link reftype=hd res=0x17a6.Scheme Palette:elink. and
 :link reftype=hd res=0x1f82.Font Palette:elink.
 :li.Display, rs2's program for the screen resolution and colours
+:li.:link reftype=hd res=0x1f3f.Touch:elink., for touch screens
+:li.Install/Remove&colon. :link reftype=hd res=12220.Selective Install:elink.
+and :link reftype=hd res=32162.Selective Uninstall:elink.
 :esl.
 :p.The settings are kept in OS2.INI and used again at each start.
 .*
@@ -1172,6 +1175,107 @@ selects a range.
 :edl.
 :p.In a book, Ctrl+I shows the index, Ctrl+B sets a bookmark and F3
 closes the book.
+.*
+.* ==== Touch (TCP.DLL's panels, rs2's text) ====
+:h1 res=0x1f3f id=touch.Touch
+:i1.Touch
+:i1.touch screen
+:p.The Touch object in System Setup sets up a touch screen&colon. how a
+touch moves the pointer and clicks. Its pages are
+:link reftype=hd res=0x1fa4.Main:elink.,
+:link reftype=hd res=0x1fa8.Advanced:elink. and
+:link reftype=hd res=0x1fab.Hardware:elink.. Each page has
+:hp2.Apply:ehp2. (use the settings now and keep them),
+:hp2.Defaults:ehp2. (show the original settings; choose Apply to use
+them) and :hp2.Reset:ehp2. (show the settings the notebook opened with).
+:p.Choose :hp2.Calibrate:ehp2. in the object's pop-up menu to match the
+touch screen to the display&colon. touch the centre of each target as it
+appears. Calibrate again whenever the pointer does not land under your
+finger.
+:p.rs2 finds touch screens through its drivers (QEMU's virtio
+multitouch device, VIOINPUT.KMD). Without one, the settings are kept for
+when one is connected.
+.*
+:h1 res=0x1fa4 id=touchmain.Touch - Main page
+:i1.Touch, Main page
+:p.:hp2.Touch thresholds:ehp2. set how hard you must press, on screens
+that measure pressure&colon.
+:dl tsize=16.
+:dt.On screen
+:dd.Above it the pointer follows your finger.
+:dt.Button down
+:dd.Above it the touch presses the mouse button.
+:dt.Button up
+:dd.Below it the button is let go again.
+:edl.
+:p.Each stays above the one before it; moving one moves the others when
+needed. Screens that measure no pressure press the button as soon as they
+are touched.
+:p.:hp2.Sound feedback:ehp2. clicks the speaker at each press.
+:p.:hp2.XY offset:ehp2. puts the pointer away from your finger, so that
+your finger does not hide what you point at. The arrow in the box is the
+pointer; click in the box where your finger should be.
+.*
+:h1 res=0x1fa8 id=touchadv.Touch - Advanced page
+:i1.Touch, Advanced page
+:p.:hp2.Click locking:ehp2. keeps a click from becoming a drag&colon.
+:dl tsize=24.
+:dt.No click locking
+:dd.The pointer follows every movement while the button is down.
+:dt.Single click locking
+:dd.After a press the pointer stays where it went down until your finger
+leaves the click lock area.
+:dt.Double click locking
+:dd.As single click locking, and a second press within the click lock
+time and area lands on the first one's point, so double clicks hit one
+spot.
+:edl.
+:p.:hp2.Click lock area:ehp2. is the side of that area, in hundredths
+of the screen; :hp2.Click lock time:ehp2. is in milliseconds.
+:p.Without :hp2.Mouse emulation:ehp2. touches do not move the pointer
+or click; programs that read the touch screen themselves still see
+them.
+.*
+:h1 res=0x1fab id=touchhw.Touch - Hardware page
+:i1.Touch, Hardware page
+:p.:hp2.Report rate:ehp2. sets how often the pointer moves while you
+drag&colon. Slow, Medium and Fast at most 25, 50 and 100 times a second,
+Rapid as often as the screen reports.
+:p.:hp2.Filters:ehp2. steady a pointer that shakes&colon. Slow averages
+the most, Fast not at all; Default and Medium a little.
+.*
+.* ==== Selective Install and Uninstall (rs2's text, IBM's panel numbers) ====
+:h1 res=12220 id=selinst.Selective Install
+:i1.Selective Install
+:i1.components, adding
+:p.:hp2.Selective Install:ehp2., in System Setup's Install/Remove folder,
+adds the parts of rs2 that can be left out&colon. tools and games,
+multimedia applications, optional system utilities, TCP/IP servers and
+books.
+:p.Check each feature you want; :hp2.More...:ehp2. lists its parts, so
+that you can choose among them. Parts already installed are marked; check
+them to copy them again as they came. The disk space box shows what is
+free on the boot drive and what the choice needs.
+:p.:hp2.Install...:ehp2. asks for the source&colon. rs2's CD or USB stick
+(found by itself when it is in a drive) or a directory with an rs2
+system's files. The files are copied to where rs2 keeps them and the
+parts' objects are made again in their folders.
+:p.Parts you remove come back this way&colon. see
+:link reftype=hd res=32162.Selective Uninstall:elink..
+.*
+:h1 res=32162 id=seluninst.Selective Uninstall
+:i1.Selective Uninstall
+:i1.components, removing
+:p.:hp2.Selective Uninstall:ehp2., in System Setup's Install/Remove
+folder, removes parts of rs2 to free disk space. A feature shows what of
+it is installed; one with nothing installed cannot be checked.
+:p.Check each feature to remove, or choose its parts with
+:hp2.More...:ehp2.. :hp2.Selected for deletion:ehp2. counts the bytes that
+will be freed. :hp2.Uninstall:ehp2. asks, then deletes the parts' objects
+and files. A program that is running cannot be deleted&colon. close it
+first.
+:p.Put a part back with
+:link reftype=hd res=12220.Selective Install:elink..
 .*
 .* ==== Installing applications (rs2's own panel) ====
 :h1 res=0x9002 id=appinst.Install OS/2 Applications

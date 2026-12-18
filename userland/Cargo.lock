@@ -52,6 +52,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "calibrat"
+version = "0.1.0"
+dependencies = [
+ "os2",
+]
+
+[[package]]
 name = "cfb"
 version = "0.1.0"
 
@@ -889,6 +896,15 @@ name = "rxsom"
 version = "0.1.0"
 dependencies = [
  "somsup",
+]
+
+[[package]]
+name = "selinst"
+version = "0.1.0"
+dependencies = [
+ "fat",
+ "os2",
+ "pmkit",
 ]
 
 [[package]]

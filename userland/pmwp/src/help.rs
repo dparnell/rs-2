@@ -43,6 +43,7 @@ const PANEL_OBJECT: u32 = 0x7d7d;
 /// object is an instance of wins).
 const CLASS_PANELS: &[(&str, u32)] = &[
     ("WPDesktop", 0xfa0),
+    ("WPTouch", crate::touch::PANEL_TOUCH),
     ("WPDrives", 0x1f4d),
     ("WPTemplates", 0x3d40),
     ("WPStartup", 0x1f42),

@@ -210,6 +210,8 @@ struct Opts {
     virtio_kbd: bool,
     virtio_mouse: bool,
     virtio_tablet: bool,
+    /// A touch screen: QEMU's virtio-multitouch-pci (`{touch x y}`).
+    touch: bool,
     virtio_rng: bool,
     virtio_console: Option<PathBuf>,
     /// `run`: the guest agent's virtio-serial port (qemu-vdagent).
@@ -289,6 +291,7 @@ fn parse(args: &[String]) -> Opts {
         virtio_kbd: false,
         virtio_mouse: false,
         virtio_tablet: false,
+        touch: false,
         virtio_rng: false,
         virtio_console: None,
         agent: false,
@@ -399,6 +402,7 @@ fn parse(args: &[String]) -> Opts {
             "--virtio-kbd" => o.virtio_kbd = true,
             "--virtio-mouse" => o.virtio_mouse = true,
             "--virtio-tablet" => o.virtio_tablet = true,
+            "--touch" => o.touch = true,
             "--virtio-rng" => o.virtio_rng = true,
             "--virtio-console" => {
                 i += 1;
@@ -960,6 +964,10 @@ fn boot_volume(o: &Opts, esp: &Path) -> Option<Option<image::FileList>> {
     if !o.dist {
         files.extend(dos_tests());
     }
+    // Selective Install's list of optional components, with their sizes.
+    let comp = root().join("target/RS2COMP.LST");
+    std::fs::write(&comp, components_list(&files)).unwrap();
+    files.push((comp, "OS2\\INSTALL\\RS2COMP.LST".to_string()));
     // The version the installer shows (and an update compares).
     let version = root().join("target/rs2-version.txt");
     std::fs::write(&version, version_text()).unwrap();
@@ -981,6 +989,50 @@ fn boot_volume(o: &Opts, esp: &Path) -> Option<Option<image::FileList>> {
         }
     }
     Some(Some(files))
+}
+
+/// dist/components.txt as `OS2\INSTALL\RS2COMP.LST` (Selective Install and
+/// Selective Uninstall): comments dropped, each FILE line given the file's
+/// size, files the volume does not have left out (and parts with no files
+/// left, and features with no parts).
+fn components_list(files: &[(PathBuf, String)]) -> String {
+    let text = std::fs::read_to_string(root().join("dist/components.txt")).expect("dist/components.txt");
+    let sizes: std::collections::HashMap<String, u64> =
+        files.iter().filter_map(|(src, dest)| std::fs::metadata(src).ok().map(|m| (dest.to_ascii_uppercase(), m.len()))).collect();
+    // (feature, [(item, lines)])
+    let mut features: Vec<(String, Vec<(String, Vec<String>)>)> = Vec::new();
+    for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
+        let (kw, rest) = line.split_once(' ').unwrap_or((line, ""));
+        match kw {
+            "FEATURE" => features.push((rest.to_string(), Vec::new())),
+            "ITEM" => features.last_mut().expect("ITEM before FEATURE").1.push((rest.to_string(), Vec::new())),
+            "FILE" => {
+                let item = features.last_mut().and_then(|f| f.1.last_mut()).expect("FILE before ITEM");
+                match sizes.get(&rest.to_ascii_uppercase()) {
+                    Some(n) => item.1.push(format!("FILE {rest} {n}")),
+                    None => eprintln!("components.txt: {rest} is not on the boot volume"),
+                }
+            }
+            "OBJECT" => features.last_mut().and_then(|f| f.1.last_mut()).expect("OBJECT before ITEM").1.push(line.to_string()),
+            _ => panic!("components.txt: {line}"),
+        }
+    }
+    let mut out = String::new();
+    for (f, items) in features {
+        let items: Vec<_> = items.into_iter().filter(|(_, l)| l.iter().any(|l| l.starts_with("FILE "))).collect();
+        if items.is_empty() {
+            continue;
+        }
+        out.push_str(&format!("FEATURE {f}\r\n"));
+        for (i, lines) in items {
+            out.push_str(&format!("ITEM {i}\r\n"));
+            for l in lines {
+                out.push_str(&l);
+                out.push_str("\r\n");
+            }
+        }
+    }
+    out
 }
 
 /// rs2's interface repositories (`\OS2\ETC\SOM.IR`, `WPSH.IR`, ...),
@@ -1058,6 +1110,10 @@ const USER_PROGRAMS: &[(&str, &str)] =
         ("install", "OS2\\INSTALL.EXE"),
         ("pminstal", "OS2\\PMINSTAL.EXE"),
         ("display", "OS2\\DISPLAY.EXE"),
+        ("calibrat", "OS2\\CALIBRAT.EXE"),
+        // Selective Install and Selective Uninstall: one program, two names.
+        ("selinst", "OS2\\INSTALL\\INSTALL.EXE"),
+        ("selinst", "OS2\\INSTALL\\UNINSTAL.EXE"),
         ("pmwin", "OS2\\DLL\\PMWIN.DLL"),
         ("pmgpi", "OS2\\DLL\\PMGPI.DLL"),
         ("pmsrv", "OS2\\PMSRV.EXE"),
@@ -1342,7 +1398,7 @@ const APP_DATA: &[(&str, &str)] = &[
 ];
 
 /// Programs marked as PM applications (WINDOWAPI).
-const PM_PROGRAMS: &[&str] = &["mppm", "wepm", "cdpm", "mmvolume", "stpm", "pmsrv", "pmhang", "pmbusy", "pmslow", "pmbench", "pmviowin", "rs2shell", "e", "view", "winhelp", "appinst", "bonuspak", "pminstal", "hmtest", "display", "wpshell", "pmshell", "pmspool", "tcpcfg2", "clipos2", "mpcpumon", "vmagent", "pmchkdsk", "pmformat", "iconedit", "glocale", "picview", "pmseek", "pkgmgr", "klondike", "mahjongg", "os2chess", "pmrexx", "odshell", "wifipm"];
+const PM_PROGRAMS: &[&str] = &["mppm", "wepm", "cdpm", "mmvolume", "stpm", "pmsrv", "pmhang", "pmbusy", "pmslow", "pmbench", "pmviowin", "rs2shell", "e", "view", "winhelp", "appinst", "bonuspak", "pminstal", "hmtest", "display", "calibrat", "selinst", "wpshell", "pmshell", "pmspool", "tcpcfg2", "clipos2", "mpcpumon", "vmagent", "pmchkdsk", "pmformat", "iconedit", "glocale", "picview", "pmseek", "pkgmgr", "klondike", "mahjongg", "os2chess", "pmrexx", "odshell", "wifipm"];
 
 /// Build the userland workspace and convert each program to LX.
 fn build_userland() -> Option<image::FileList> {
@@ -2288,6 +2344,9 @@ fn virtio_devices(o: &Opts, c: &mut Command) {
     if o.virtio_tablet {
         c.args(["-device", "virtio-tablet-pci,id=vtablet"]);
     }
+    if o.touch {
+        c.args(["-device", "virtio-multitouch-pci,id=vtouch"]);
+    }
     if o.virtio_kbd {
         c.args(["-device", "virtio-keyboard-pci,id=vkbd"]);
     }
@@ -2573,6 +2632,24 @@ fn run(o: &Opts) -> bool {
                     std::thread::sleep(Duration::from_millis(100));
                     continue;
                 }
+                // The touch screen (--touch): {touch x y} puts a finger
+                // down or moves it (0..32767 across and down the panel),
+                // {touch_up} lifts it. (Without "device": naming one
+                // makes QEMU 11 abort looking for its console; only the
+                // multitouch device takes these events anyway.)
+                if key == "touch_up" || key.starts_with("touch ") {
+                    let mtt = |t: &str, id: i32, axis: &str, val: &str| format!(r#"{{"type":"mtt","data":{{"type":"{t}","slot":0,"tracking-id":{id},"axis":"{axis}","value":{val}}}}}"#);
+                    let events = match key.strip_prefix("touch ") {
+                        Some(xy) => {
+                            let v: Vec<&str> = xy.split_whitespace().collect();
+                            format!("[{},{},{}]", mtt("begin", 1, "x", "0"), mtt("data", 1, "x", v[0]), mtt("data", 1, "y", v[1]))
+                        }
+                        None => format!("[{}]", mtt("end", -1, "x", "0")),
+                    };
+                    qmp(&qmp_sock, &format!(r#"{{"execute":"input-send-event","arguments":{{"events":{events}}}}}"#));
+                    std::thread::sleep(Duration::from_millis(100));
+                    continue;
+                }
                 // The mouse wheel: {wheel up}, {wheel down}, {wheel left},
                 // {wheel right}, a notch.
                 if let Some(dir) = key.strip_prefix("wheel ") {
@@ -2654,6 +2731,7 @@ fn run(o: &Opts) -> bool {
 /// ("{sleep N}" N seconds),
 /// "{mouse_move dx dy}" / "{mouse_button n}" QEMU mouse commands,
 /// "{mouse_abs x y}" an absolute pointer position (0..32767, via QMP),
+/// "{touch x y}" / "{touch_up}" a finger on the touch screen (`--touch`),
 /// "{wheel up|down|left|right}" a notch of the mouse wheel (via QMP),
 /// "{shot NAME}" a screenshot as work/NAME.png.
 fn keys(s: &str) -> Vec<String> {

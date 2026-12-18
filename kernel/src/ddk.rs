@@ -124,6 +124,7 @@ exports! {
     ddk_isa_irq_setup,
     ddk_may_sleep,
     ddk_thread_interrupted,
+    ddk_input_touch,
 }
 
 /// The address of export `name`, for the module loader.
@@ -960,7 +961,7 @@ unsafe extern "C" fn ddk_input_register(ops: *const InputOps, ctx: *mut c_void) 
         crate::println!("ddk: input_register: the table is not a module's");
         return 0;
     };
-    let kinds = ops.kinds & (rs2_ddk::INPUT_KEYBOARD | rs2_ddk::INPUT_POINTER);
+    let kinds = ops.kinds & (rs2_ddk::INPUT_KEYBOARD | rs2_ddk::INPUT_POINTER | rs2_ddk::INPUT_TOUCH);
     let handle = NEXT_INPUT.fetch_add(1, Ordering::Relaxed);
     let aux = match (ops.aux_ready, ops.aux_interrupt) {
         (Some(ready), Some(interrupt)) => {
@@ -1063,6 +1064,12 @@ extern "C" fn ddk_input_pointer_abs(handle: u32, buttons: u8, x: u32, y: u32, ma
     }
 }
 
+extern "C" fn ddk_input_touch(handle: u32, contact: u32, x: u32, y: u32, max_x: u32, max_y: u32, z: u32) {
+    if input_live(handle, rs2_ddk::INPUT_TOUCH) && max_x > 0 && max_y > 0 {
+        crate::touch::report(handle, contact != 0, x.min(max_x), y.min(max_y), max_x, max_y, z.min(255));
+    }
+}
+
 extern "C" fn ddk_input_wheel(handle: u32, v: i32, h: i32) {
     if input_live(handle, rs2_ddk::INPUT_POINTER) {
         crate::mouse::wheel(v, h);
@@ -1072,6 +1079,11 @@ extern "C" fn ddk_input_wheel(handle: u32, v: i32, h: i32) {
 /// Whether a module's pointing device is registered (`mouse::present`).
 pub fn input_pointer_present() -> bool {
     INPUTS.lock().iter().any(|i| i.kinds & rs2_ddk::INPUT_POINTER != 0)
+}
+
+/// How many touch screens modules registered (`TOUCH$`).
+pub fn input_touch_count() -> u32 {
+    INPUTS.lock().iter().filter(|i| i.kinds & rs2_ddk::INPUT_TOUCH != 0 && i.gate.is_open()).count() as u32
 }
 
 /// Timer tick: keyboards follow the lock keys.

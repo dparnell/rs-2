@@ -1,0 +1,15 @@
+[package]
+name = "selinst"
+description = "Selective Install and Selective Uninstall (OS2\\INSTALL\\INSTALL.EXE, UNINSTAL.EXE): rs2's optional components"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "selinst"
+path = "src/main.rs"
+
+[dependencies]
+os2 = { path = "../os2" }
+pmkit = { path = "../pmkit" }
+fat = { path = "../../crates/fat" }

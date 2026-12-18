@@ -568,7 +568,7 @@ the Toolkit does not describe), classes IBM keeps in other DLLs (WPUrl
 and WPUrlFolder from WPINET.DLL, Mindex from MINXOBJ.DLL, WPCONFIG.DLL's
 WPMouse, WPKeyboard, WPSound, WPPalette, WPColorPalette,
 WPSchemePalette, WPFontPalette, WPSystem, WPClock, WPCountry, WPPower and
-WPSpecialNeeds, WINCFG.DLL's WPWinConfig, WPPRINT.DLL's
+WPSpecialNeeds, TCP.DLL's WPTouch, WINCFG.DLL's WPWinConfig, WPPRINT.DLL's
 WPPrinter, WPRPrinter, WPJob, WPPdr, WPQdr, WPPort and WPSpool, and PNP.DLL's
 WPHwManager and WPDevice classes) and rs2's own
 RS2Shutdown and RS2WindowList (and RS2System,
@@ -605,6 +605,7 @@ The rest comes from the class modules:
 | `country.rs` | WPCountry (studied with Ghidra: cou_wpAddSettingsPages, CountryDlg, SetCountryData, WriteIntlWin): the Country page (the countries of rs2's NLS table by name; choosing one takes its conventions from DosQueryCtryInfo, as IBM's SetCountryData), Time (12- or 24-hour, separator, AM and PM strings), Date (order, separator) and Numbers (thousands and decimal separators, decimal places, list separator, leading zero, currency symbol and where it goes), with samples; Undo (as when the notebook opened) and Default (the country's own) on each; every change is written at once to OS2.INI `PM_National` (IBM's keys iCountry, iDate, iCurrency, iDigits, iTime, iLzero, s1159, s2359, sCurrency, sThousand, sDecimal, sDate, sTime, sList) and, with WIN-OS/2 installed, to WIN.INI's `[intl]` |
 | `power.rs` | WPPower (the IDL's 33 methods in IBM's release order and its instance data first, as IBM lays it out): IBM's drives APM; rs2 has ACPI, which can turn the computer off but not suspend it. The Power page (power management on or off, wpSet/QueryPowerManagement, also `PM_ControlPanel` APM_BIOS_Enabled; confirm power state changes), the View page (refresh the status view automatically, every N seconds); the status view (OPEN_STATUS, its default view: power source and battery from `APM$` 0x60 as IBM's reads them, so the ACPI battery's charge, charging or time left; power management, what it can do) and the menu's Open as > Full status, Suspend and Power off (wpPowerOff asks when confirmations are on, then the shell shuts down and turns the computer off; wpSuspend says it cannot); wpChangePowerState with APM's states (3 off, 2 suspend); POWER= and CONFIRM= setup strings; the Resume and Geyserville pages are left out (APM wake-up events and SpeedStep) |
 | `spneeds.rs` | Special Needs (WPSpecialNeeds, which IBM's Warp 4 no longer places, and the Keyboard object's Special Needs page, wpAddKeyboardSpecialNeedsPage; after IBM's SpecialDlgProc): on or off, the time-out after which it turns itself off without key presses, the acceptance delay, and the key repeat rate and delay while on. IBM's gives these to the keyboard driver (IMP32SetAIMProfile); rs2's to PMWIN as rs2-private system values 4000-4002 (its input thread ignores keys let go before the acceptance delay, see below) and the repeat to KBD$; kept in `PM_ControlPanel` (SpecialNeeds, SpecialNeedsTimeOut, SpecialNeedsAccept, SpecialNeedsRepeatRate, SpecialNeedsRepeatDelay) and applied when the shell starts |
+| `touch.rs` | Touch (WPTouch, which IBM keeps in TCP.DLL; [Touch](#touch)): the Main, Advanced and Hardware pages, Calibrate, `<WP_TOUCH>` in System Setup (`PM_Workplace` Rs2TouchSetup) and the saved settings given to `\DEV\TOUCH$` when the shell starts |
 | `wincfg.rs` | WIN-OS/2 Setup (WPWinConfig, studied with Ghidra in WINCFG.DLL: win_wpAddSettingsPages, WinDDEDlgProc, WinSessionDlgProc, ProgCatFromSessionButtons), only where WIN-OS/2 is installed (`PM_INSTALL` WINOS2_LOCATION): the Data Exchange page (DDE and clipboard public or private, OS2.INI `WINOS2` PM_DDESupport and PM_ClipboardSupport; kept: rs2's Win-OS/2 has no clipboard or DDE bridge yet, WINOS2.md) and the WIN-OS/2 Session page (the session type of WIN-OS/2 programs that do not choose one, PM_Global31SessionType: full screen PROG_31_ENH, a window in the common session PROG_31_ENHSEAMLESSCOMMON or in one of its own PROG_31_ENHSEAMLESSVDM; fast load, PM_Global31FastLoad, kept; WIN-OS/2 settings..., the DOS Properties dialog on PM_GlobalWindows31Settings, which rs2's launcher gives every Win-OS/2 session under the program's own settings); IBM's Session page for WIN-OS/2 3.0 shows the 3.1 page |
 | `screen.rs` | The System object's Screen pages and Fonts page (see `system.rs`) |
 | `connections.rs` | The LAN requester's objects ([LAN.md](LAN.md)): WPNetwork (`<WP_NETWORK>`: starts the requester, holds a WPNetgrp per workgroup; its Network page shows the requester's state), WPNetgrp (`\\GROUP`: the group's servers), WPServer (`\\SERVER`: its disk shares, and its print queues as network printers), WPSharedDir (`\\SERVER\SHARE`: a folder on the UNC name, which shows the share's files; Assign drive / Assign port and Unassign in its menu, the Drives folder refreshed); wpQueryNetIdentity, wpSetNetIdentity and wpQuerySrvrIdentity as the IDL has them (PSZ results); the groups, servers and shares have no File pages (as IBM's overrides); rs2's own icons for groups, servers, shared directories and network printers (pmwin::neticons) |
@@ -1346,6 +1347,81 @@ on the desktop and a program object in it, retitles and sets them up and
 deletes them, all from a CMD process. WPREXX.IMP's wpOpen of WPZORXINIT
 reports `Could not find routine "WPUSER"` in the shell (not found yet).
 
+## Touch
+
+IBM's Touch object (WPTouch, a WPAbstract in TCP.DLL, studied with
+Ghidra with its .sym file) set up the touch displays its TOUCH.SYS
+drove. rs2's (`userland/pmwp/src/touch.rs`) has IBM's class, title,
+object ID (`<WP_TOUCH>`, in System Setup) and help panels, opens its
+settings as its default view and cannot be copied, as IBM's, and has
+IBM's pages (rs2's own layout and words):
+- **Main**: the On Screen, Button Down and Button Up pressure thresholds
+  (scroll bars, 0-255), Sound feedback (a click at each press) and the
+  XY offset: a box for the screen, where a click puts the pointer
+  relative to the finger (the red cross); Apply, Defaults, Reset, Help;
+  "No touch screen is connected." when there is none.
+- **Advanced**: click locking (none, single, double), the click-lock
+  area and time, and mouse emulation on or off.
+- **Hardware**: the report rate (Slow, Medium, Fast, Rapid) and the
+  vibration filter (Default, Slow, Medium, Fast).
+- The menu's **Calibrate** starts `\OS2\CALIBRAT.EXE -u` ("Touch
+  Calibration"), as IBM's: three targets, one at a time, on a full
+  screen; the touches' raw positions give an affine map (16.16 fixed
+  point) that is tried at once and kept if you are satisfied with it
+  (Yes), measured again (No) or dropped (Quit, Esc).
+
+Apply gives the settings to the kernel's touch layer (`\DEV\TOUCH$`,
+[MODULES.md](MODULES.md#touch-screens)) and keeps them, IBM's 26-byte
+structure, in OS2.INI (`PM_Touch` Settings; the calibration in
+Calibration); the shell gives both back to the kernel when it starts.
+
+**Tested** under QEMU with `cargo xtask run --desktop --touch` (QEMU's
+virtio multitouch device, driven over QMP): touches open objects;
+the pages, help and Calibrate; a calibration against a simulated panel
+whose raw position is 0.8 of the screen's plus 0.1 makes touches land
+where computed; an XY offset of (+40, -20) pixels moves the pointer
+that far from the finger; mouse emulation off stops touches moving the
+pointer. **Not tested**: real touch hardware; the settings coming back
+after a restart; the thresholds (QEMU's device reports no pressure, so
+every touch is pressed fully); the effect of filters, report rates and
+sound feedback.
+
+## Selective Install and Selective Uninstall
+
+Warp 4's System Setup has an Install/Remove folder (`<WP_INSTREMFOLDER>`)
+with IBM's installer as Selective Install (`\OS2\INSTALL\INSTALL.EXE`,
+`<WP_INST>`, help panel 12220) and Selective Uninstall
+(`\OS2\INSTALL\UNINSTAL.EXE`, `<WP_UNINST>`, 32162). rs2's
+(`userland/selinst`, one program under both names, `/U` also removes)
+has the same folder, objects, IDs and help panels (`PM_Workplace`
+Rs2InstallRemove) and IBM's windows, with rs2's components:
+- `dist/components.txt` lists the features (Tools and Games, Multimedia
+  Applications, Optional System Utilities, TCP/IP Services,
+  Documentation), their parts, each part's files and its objects
+  (WinCreateObject's arguments, as INI.RC). The build copies it to
+  `\OS2\INSTALL\RS2COMP.LST` with each file's size, leaving out what it
+  did not build.
+- The first window: a check box per feature with its size and More...
+  (its parts, each checked separately; enabled while the feature is
+  checked). Selective Install shows the free space on the boot drive and
+  what the choice needs, and marks what is installed in More...;
+  Selective Uninstall shows only what is there and "Selected for deletion
+  (bytes)".
+- **Install...** asks for the source (Source Directory): rs2's CD or USB
+  stick, found by itself in a drive (its boot volume image, `C.IMG`, read
+  through rs2's FAT code: the image's files are not on a drive of their
+  own), or a directory holding an rs2 system's files. The files are
+  copied and the objects made again in their folders.
+- **Uninstall** asks, destroys the parts' objects and deletes their
+  files; a running program's file cannot be deleted, which is reported.
+
+**Tested** under QEMU (`--desktop --virtfs DIR` with a copy of the
+build's C.IMG in DIR): Klondike and Mahjongg removed (their objects
+leave Games), then added back from the image (objects back, Klondike
+runs). **Not tested**: a real CD or USB stick as the source; a directory
+as the source; removing a feature whose program is running; DBCS or
+national versions of the texts.
+
 ## What is not there
 
 Compared with IBM's System Setup (INI.RC's `<WP_CONFIG>`) and its other
@@ -1358,8 +1434,8 @@ WPCONFIG and WPPRINT objects, rs2 leaves out, for now:
 - Power cannot suspend (rs2's ACPI only turns the computer off); WIN-OS/2 Setup's data exchange and fast load are
   kept but have nothing to act on yet (WINOS2.md); Special Needs has no
   sticky keys (IBM's has none either in Warp 4's page) and its time-out
-  only applies when the next key comes; Touch and
-  Selective Install (IBM's installer's);
+  only applies when the next key comes; Selective Install adds only
+  rs2's own components, not IBM's installer's features;
 - printing: the Spooler's Print priority is kept but not used; a network
   printer's job view shows its local alias's jobs (those waiting to be
   sent), not the server's queue (SMB servers' print queues are not
