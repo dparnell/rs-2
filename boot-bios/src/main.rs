@@ -13,10 +13,17 @@
 //! - take the memory map from INT 15h E820, a VBE linear framebuffer and
 //!   the ACPI RSDP from the BIOS areas,
 //! and hands the kernel the same `BootInfo` the UEFI loader does.
+//!
+//! Started from a Boot Manager partition's boot sector it is rs2's Boot
+//! Manager first (`bootmgr.rs`): the menu, then rs2 from the partition
+//! chosen, or another system's boot sector.
 
 #![no_std]
 #![no_main]
 
+extern crate alloc;
+
+mod bootmgr;
 mod fat;
 
 use core::fmt::{self, Write};
@@ -47,6 +54,11 @@ pub struct Regs {
 unsafe extern "C" {
     static mut REGS: Regs;
     fn bios_call(n: u32);
+    /// Back to real mode for good: the boot sector at 0x7C00 with DL =
+    /// `drive` and DS:SI = the partition table entry at 0x7BE.
+    fn chain_boot(drive: u32) -> !;
+    /// The loader's first sector on the disk (stage 1, byte 8).
+    static self_lba: u64;
 }
 
 /// INT `n` in real mode with `r`; the registers after it.
@@ -291,6 +303,33 @@ fn alloc_pages(count: usize) -> u64 {
     addr
 }
 
+/// The heap (the Boot Manager's partition tables and names): pages from
+/// `alloc_pages`, never given back.
+struct Heap;
+
+static mut HEAP: (u64, u64) = (0, 0);
+
+unsafe impl core::alloc::GlobalAlloc for Heap {
+    unsafe fn alloc(&self, l: core::alloc::Layout) -> *mut u8 {
+        unsafe {
+            let (mut at, mut end) = HEAP;
+            at = at.next_multiple_of(l.align() as u64);
+            if at + l.size() as u64 > end {
+                let pages = (l.size() + l.align()).div_ceil(4096).max(16);
+                at = alloc_pages(pages);
+                end = at + pages as u64 * 4096;
+                at = at.next_multiple_of(l.align() as u64);
+            }
+            HEAP = (at + l.size() as u64, end);
+            at as *mut u8
+        }
+    }
+    unsafe fn dealloc(&self, _: *mut u8, _: core::alloc::Layout) {}
+}
+
+#[global_allocator]
+static ALLOC: Heap = Heap;
+
 // ---- Disk ----
 
 pub struct Disk {
@@ -319,6 +358,63 @@ impl Disk {
             int(0x13, Regs { eax: 0, edx: self.drive as u32, ..Default::default() });
         }
         panic!("disk {:#x}: cannot read sector {lba}", self.drive);
+    }
+
+    /// 512-byte sectors from `lba` into `buf`; false on errors.
+    pub fn try_read(&self, lba: u64, buf: &mut [u8]) -> bool {
+        let n = (buf.len() / 512).min(BOUNCE_LEN / 512);
+        if n == 0 || !self.transfer(lba, n as u64, 0x4200) {
+            return false;
+        }
+        unsafe { ptr::copy_nonoverlapping(BOUNCE as *const u8, buf.as_mut_ptr(), n * 512) };
+        n * 512 == buf.len() || self.try_read(lba + n as u64, &mut buf[n * 512..])
+    }
+
+    /// 512-byte sectors from `buf` to `lba`; false on errors.
+    pub fn write(&self, lba: u64, buf: &[u8]) -> bool {
+        let n = (buf.len() / 512).min(BOUNCE_LEN / 512);
+        unsafe { ptr::copy_nonoverlapping(buf.as_ptr(), BOUNCE as *mut u8, n * 512) };
+        if n == 0 || !self.transfer(lba, n as u64, 0x4300) {
+            return false;
+        }
+        n * 512 == buf.len() || self.write(lba + n as u64, &buf[n * 512..])
+    }
+
+    /// INT 13h function `ax` (42h read, 43h write) on the bounce buffer.
+    fn transfer(&self, lba: u64, count: u64, ax: u32) -> bool {
+        for _ in 0..3 {
+            unsafe {
+                let d = DAP as *mut u8;
+                d.write_volatile(16);
+                d.add(1).write_volatile(0);
+                (d.add(2) as *mut u16).write_volatile(count as u16);
+                (d.add(4) as *mut u16).write_volatile((BOUNCE & 0xf) as u16);
+                (d.add(6) as *mut u16).write_volatile((BOUNCE >> 4) as u16);
+                (d.add(8) as *mut u64).write_volatile(lba);
+            }
+            let r = int(0x13, Regs { eax: ax, edx: self.drive as u32, esi: DAP as u32, ..Default::default() });
+            if r.flags & CARRY == 0 {
+                return true;
+            }
+            int(0x13, Regs { eax: 0, edx: self.drive as u32, ..Default::default() });
+        }
+        false
+    }
+
+    /// The disk's size in 512-byte sectors (EDD), None if there is no
+    /// such disk.
+    pub fn sectors(&self) -> Option<u64> {
+        let buf = 0x500 as *mut u8;
+        unsafe {
+            ptr::write_bytes(buf, 0, 0x1e);
+            (buf as *mut u16).write_volatile(0x1e);
+        }
+        let r = int(0x13, Regs { eax: 0x4800, edx: self.drive as u32, esi: 0x500, ..Default::default() });
+        if r.flags & CARRY != 0 {
+            return None;
+        }
+        let (n, ss) = unsafe { ((buf.add(0x10) as *const u64).read_unaligned(), (buf.add(0x18) as *const u16).read_unaligned()) };
+        (ss == 512 && n > 0).then_some(n)
     }
 
     /// `len` bytes from byte `off` of the disk to `dst`.
@@ -704,14 +800,24 @@ fn load_far_modules(fs: &fat::Fat, disk: &Disk, info: &mut BootInfo) {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn rust_main(drive: u32, sector_size: u32, from_cd: u32) -> ! {
+pub extern "C" fn rust_main(drive: u32, sector_size: u32, from_cd: u32, from_bm: u32) -> ! {
     println!("rs2 loader (BIOS), drive {drive:#x}, {sector_size}-byte sectors{}", if from_cd != 0 { ", CD" } else { "" });
     read_e820();
     init_free();
-    let disk = Disk { drive: drive as u8, ss: sector_size as u64 };
+    // The Boot Manager: the menu, then rs2 from the partition chosen (it
+    // starts other systems itself).
+    let chosen = (from_bm != 0).then(|| bootmgr::run(drive as u8, unsafe { self_lba } - lvm::bootmgr::LOADER_SECTOR));
+    let drive = chosen.map_or(drive, |c| c.0 as u32);
+    let disk = Disk { drive: drive as u8, ss: if chosen.is_some() { 512 } else { sector_size as u64 } };
 
     let mut parts = [Part::default(); 16];
-    let n = partitions(&disk, &mut parts);
+    let n = match chosen {
+        Some((_, p)) => {
+            parts[0] = p;
+            1
+        }
+        None => partitions(&disk, &mut parts),
+    };
     let Some((part, fs)) = parts[..n].iter().find_map(|p| {
         let fs = fat::Fat::open(&disk, p.start * 512)?;
         fs.find("RS2\\KERNEL").map(|_| (*p, fs))

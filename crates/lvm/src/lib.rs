@@ -78,6 +78,8 @@ pub enum Error {
 
 pub type Result<T> = core::result::Result<T, Error>;
 
+pub mod bootmgr;
+
 /// Sector access to one whole disk (512-byte sectors).
 pub trait Disk {
     fn sectors(&self) -> u64;

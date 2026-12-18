@@ -154,3 +154,34 @@ pub fn disk(files: &FileList, label: &str, size_mb: u64, fat_type: Option<fat::F
     img[511] = 0xaa;
     img
 }
+
+/// A FAT volume of `bytes` holding `files`, for a partition starting at
+/// sector `hidden`: (the volume, its FAT type).
+pub fn fat_volume(files: &FileList, label: &str, bytes: usize, hidden: u32, fat_type: Option<fat::FatType>) -> (Vec<u8>, fat::FatType) {
+    let part = MemDisk(RefCell::new(vec![0u8; bytes]));
+    fat::format(&part, &fat::FormatParams { label, serial: 0x2026_1218 ^ hidden, fat_type, hidden_sectors: hidden }).expect("format");
+    let mut vol = fat::Volume::mount(part).expect("mount");
+    let ts = now();
+    for (i, (src, dest)) in files.iter().enumerate() {
+        let dest = dest.replace('/', "\\").to_ascii_uppercase();
+        if files[i + 1..].iter().any(|(_, d)| d.replace('/', "\\").eq_ignore_ascii_case(&dest)) {
+            continue;
+        }
+        let data = std::fs::read(src).unwrap_or_else(|e| panic!("{}: {e}", src.display()));
+        let parts: Vec<&str> = dest.split('\\').filter(|s| !s.is_empty()).collect();
+        let mut p = String::new();
+        for d in &parts[..parts.len() - 1] {
+            if !p.is_empty() {
+                p.push('\\');
+            }
+            p.push_str(d);
+            if vol.lookup(&p).is_err() {
+                vol.mkdir(&p, ts).unwrap();
+            }
+        }
+        let mut e = vol.create_file(&dest, 0, ts).unwrap();
+        vol.write(&mut e, 0, &data, ts).unwrap();
+    }
+    let t = vol.fat_type;
+    (vol.dev.0.into_inner(), t)
+}
