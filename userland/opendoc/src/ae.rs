@@ -606,10 +606,39 @@ pub fn deliver(event: usize, reply: usize, mode: u32) -> i32 {
         if let Some(h) = handlers().iter().find(|x| x.class == code(b"aevt") && x.id == code(b"rcer")) {
             let f: extern "C" fn(usize, usize, usize) -> i32 = unsafe { core::mem::transmute(h.proc_) };
             let mut none = Desc { ty: T_NULL, h: 0 };
-            f(event, &mut none as *mut Desc as usize, h.refcon);
+            let mut copy = numbers_as_text(&e);
+            f(&mut copy as *mut Desc as usize, &mut none as *mut Desc as usize, h.refcon);
+            dispose(&mut copy);
         }
     }
     rc
+}
+
+/// The event as the recorder gets it: a copy whose integers ('long',
+/// 'shor', in its parameters and object specifiers) hold their decimal
+/// text, type kept. OREXXSC's recorder copies a value's data as text
+/// (parm2String, and CreateString for an index), so a number would be
+/// written as its raw bytes.
+fn numbers_as_text(d: &Desc) -> Desc {
+    let c = dup(d);
+    fn fix(d: &mut Desc) {
+        let Some(x) = data(d) else { return };
+        if (d.ty == T_LONG || d.ty == T_SHORT) && x.items.is_empty() {
+            let v = match x.bytes.len() {
+                4 => i32::from_le_bytes([x.bytes[0], x.bytes[1], x.bytes[2], x.bytes[3]]),
+                2 => i16::from_le_bytes([x.bytes[0], x.bytes[1]]) as i32,
+                _ => return,
+            };
+            x.bytes = alloc::format!("{v}").into_bytes();
+            return;
+        }
+        for (_, i) in x.items.iter_mut() {
+            fix(i);
+        }
+    }
+    let mut c = c;
+    fix(&mut c);
+    c
 }
 
 fn dispatch(event: usize, reply: usize, mode: u32, class: u32, id: u32) -> i32 {

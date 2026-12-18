@@ -39,6 +39,10 @@ unsafe extern "C" {
     fn AECreateAppleEvent(class: u32, id: u32, target: *const Desc, rid: i32, tid: i32, r: *mut Desc) -> i32;
     #[link_name = "OPENDOC.61"]
     fn AESend(e: *const Desc, reply: *mut Desc, mode: u32, prio: i32, timeout: i32, idle: usize, filter: usize) -> i32;
+    #[link_name = "OPENDOC.52"]
+    fn AEPutParamPtr(e: *const Desc, key: u32, ty: u32, p: *const u8, n: usize) -> i32;
+    #[link_name = "OPENDOC.11"]
+    fn CreateObjSpecifier(class: u32, container: *mut Desc, form: u32, key: *mut Desc, dispose: u32, r: *mut Desc) -> i32;
     #[link_name = "OPENDOC.51"]
     fn AEPutParamDesc(e: *const Desc, key: u32, d: *const Desc) -> i32;
     #[link_name = "OPENDOC.528"]
@@ -152,7 +156,7 @@ fn u32le(v: &mut Vec<u8>, x: u32) {
 
 /// An event of the terminology: name, class, ID, reply type, direct
 /// parameter type ('null': none), other parameters (name, keyword, type).
-fn aete_event(v: &mut Vec<u8>, name: &[u8], class: u32, id: u32, reply: u32, direct: u32, params: &[(&[u8], u32, u32)]) {
+fn aete_event(v: &mut Vec<u8>, name: &[u8], class: u32, id: u32, reply: u32, direct: u32, params: &[(&[u8], u32, u32, u16)]) {
     pstr(v, name);
     pstr(v, b"");
     align(v);
@@ -167,14 +171,14 @@ fn aete_event(v: &mut Vec<u8>, name: &[u8], class: u32, id: u32, reply: u32, dir
     align(v);
     u16le(v, 0);
     u16le(v, params.len() as u16);
-    for &(n, k, t) in params {
+    for &(n, k, t, f) in params {
         pstr(v, n);
         align(v);
         u32le(v, k);
         u32le(v, t);
         pstr(v, b"");
         align(v);
-        u16le(v, 0);
+        u16le(v, f);
     }
 }
 
@@ -192,11 +196,13 @@ fn aete() -> Vec<u8> {
     u32le(&mut v, c(b"RS2T"));
     u16le(&mut v, 1);
     u16le(&mut v, 1);
-    u16le(&mut v, 4); // events
+    u16le(&mut v, 5); // events
     aete_event(&mut v, b"hello", c(b"RS2T"), c(b"hllo"), c(b"TEXT"), c(b"null"), &[]);
     aete_event(&mut v, b"twice", c(b"RS2T"), c(b"dubl"), c(b"long"), c(b"long"), &[]);
     aete_event(&mut v, b"get", c(b"core"), c(b"getd"), c(b"****"), c(b"obj "), &[]);
-    aete_event(&mut v, b"set", c(b"core"), c(b"setd"), c(b"null"), c(b"obj "), &[(b"to", c(b"data"), c(b"****"))]);
+    aete_event(&mut v, b"set", c(b"core"), c(b"setd"), c(b"null"), c(b"obj "), &[(b"to", c(b"data"), c(b"****"), 0)]);
+    // "paint": an object, a colour (enumerated: flags 0x20) and a count
+    aete_event(&mut v, b"paint", c(b"RS2T"), c(b"pant"), c(b"null"), c(b"obj "), &[(b"colour", c(b"colr"), c(b"eclr"), 0x20), (b"times", c(b"tims"), c(b"long"), 0)]);
     u16le(&mut v, 1); // classes
     pstr(&mut v, b"part");
     align(&mut v);
@@ -215,7 +221,16 @@ fn aete() -> Vec<u8> {
     }
     u16le(&mut v, 0); // elements
     u16le(&mut v, 0); // comparisons
-    u16le(&mut v, 0); // enumerations
+    u16le(&mut v, 1); // enumerations
+    u32le(&mut v, c(b"eclr"));
+    u16le(&mut v, 2);
+    for (n, code) in [(&b"red"[..], c(b"red ")), (&b"blue"[..], c(b"blue"))] {
+        pstr(&mut v, n);
+        align(&mut v);
+        u32le(&mut v, code);
+        pstr(&mut v, b"");
+        align(&mut v);
+    }
     v
 }
 
@@ -355,6 +370,7 @@ fn scriptable_app(sc: usize) {
     unsafe {
         AEInstallEventHandler(c(b"ascr"), c(b"gdte"), get_aete as usize, 0, 0);
         AEInstallEventHandler(c(b"RS2T"), c(b"hllo"), hello as usize, 0, 0);
+        AEInstallEventHandler(c(b"RS2T"), c(b"pant"), painted as usize, 0, 0);
         AEInstallEventHandler(c(b"RS2T"), c(b"dubl"), twice as usize, 0, 0);
         AEInstallEventHandler(c(b"core"), c(b"getd"), get_data as usize, 0, 0);
         AEInstallEventHandler(c(b"core"), c(b"setd"), set_data as usize, 0, 0);
@@ -380,6 +396,11 @@ fn scriptable_app(sc: usize) {
 }
 
 static mut RECORDED: Vec<u8> = Vec::new();
+
+/// 'RS2T'/'pant' ("paint"): nothing to do.
+extern "C" fn painted(_event: *const Desc, _reply: *mut Desc, _r: usize) -> i32 {
+    0
+}
 
 /// 'ascr'/'recd': a recorded script line.
 extern "C" fn recorded(event: *const Desc, _reply: *mut Desc, _r: usize) -> i32 {
@@ -413,12 +434,37 @@ fn recording(sc: usize) {
         AESend(&ev1, &mut reply, 0x23, 0, -1, 0, 0);
         AEDisposeDesc(&mut ev1);
         AEDisposeDesc(&mut reply);
+        // "paint" with parameters: the direct parameter "text of part 2",
+        // colour blue (an enumerator), times 3
+        AECreateAppleEvent(c(b"RS2T"), c(b"pant"), &target, -1, 0, &mut ev1);
+        let mut app = Desc::default();
+        let mut key = Desc::default();
+        let mut part2 = Desc::default();
+        let mut spec = Desc::default();
+        AECreateDesc(c(b"null"), core::ptr::null(), 0, &mut app); // the application
+        let two = 2i32;
+        AECreateDesc(c(b"long"), &two as *const i32 as *const u8, 4, &mut key);
+        CreateObjSpecifier(c(b"cpar"), &mut app, c(b"indx"), &mut key, 1, &mut part2);
+        let ctxt = c(b"ctxt");
+        AECreateDesc(c(b"type"), &ctxt as *const u32 as *const u8, 4, &mut key);
+        CreateObjSpecifier(c(b"prop"), &mut part2, c(b"prop"), &mut key, 1, &mut spec);
+        AEPutParamDesc(&ev1, c(b"----"), &spec);
+        let blue = c(b"blue");
+        AEPutParamPtr(&ev1, c(b"colr"), c(b"enum"), &blue as *const u32 as *const u8, 4);
+        let three = 3i32;
+        AEPutParamPtr(&ev1, c(b"tims"), c(b"long"), &three as *const i32 as *const u8, 4);
+        AESend(&ev1, &mut reply, 0x23, 0, -1, 0, 0);
+        for d in [&mut ev1, &mut reply, &mut spec] {
+            AEDisposeDesc(d);
+        }
         AEDisposeDesc(&mut target);
     }
     let r2 = osa(37, &[sc, e, id]);
     let text = unsafe { (*(&raw const RECORDED)).clone() };
     os2::println!("recorded: {}", alloc::string::String::from_utf8_lossy(&text));
     check("OSA recording: an event this program sends itself is recorded as REXX (OSAStart/StopRecording)", r1 == 0 && r2 == 0 && text.windows(5).any(|w| w.eq_ignore_ascii_case(b"hello")));
+    let has = |s: &[u8]| text.windows(s.len()).any(|w| w.eq_ignore_ascii_case(s));
+    check("OSA recording: an event with parameters: its object specifier (class, property), an enumerator by name, a number", has(b"paint") && has(b"part [2]text") && has(b"(colour, blue)") && has(b"(times, 3)"));
 }
 
 pub fn orexxsc() {

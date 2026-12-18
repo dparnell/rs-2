@@ -14,12 +14,27 @@
 //!   'aete'; 9 `SuiteCursor(*cursor)`; 12 `FindEvent(name, *event)`;
 //!   14 `FindClass(name, *class)` (names in any case).
 //! - **ODAETESuite** (1046), an ODAETEList: 7 `ClassCursor(*cursor)`;
-//!   19 `FindEventByID(id, *event)` (OSA recording).
+//!   19 `FindEventByID(id, *event)`, 21 `FindClassByID(code, *class)`,
+//!   24 `FindEnumeration(type, *enumeration)` (OSA recording; a class or
+//!   enumeration of another suite of the dictionary is found too).
 //! - **ODAETEClass** (1004): 3 `GetInfo(*info)` (name[256] at 0, code at
-//!   0x100, description[256] at 0x104); 10 `FindProperty(name, *prop)`.
+//!   0x100, description[256] at 0x104); 10 `FindProperty(name, *prop)`;
+//!   11 `FindPropertyByID(code, *prop)`.
+//! - **ODAETEEnumeration** (1013): 7 `FindEnumeratorByID(code,
+//!   *enumerator)`.
+//! - **ODAETEEnumerator** (1016): 0 `GetInfo(*info)` (name[256] at 0, code
+//!   at 0x100, description[256] at 0x104).
+//!
+//! OSA recording (OREXXSC's OSAEventToRexxCode, GetAdditionalParms,
+//! parm2String and CreateString; its symbols call the C++ types TermSuite
+//! and TermEvent) writes a parameter whose flags have 0x20 (enumerated) by
+//! the name of its enumerator (suite 24, then 1013's 7, then 1016's 0),
+//! and an object specifier by its class (suite 21) and, for a property,
+//! the property's name (class 11).
 //! - **ODAETEProperty** (1043): 0 `GetInfo(*info)` (name[256], code at
 //!   0x100, type at 0x104, description[256] at 0x108, flags at 0x208).
-//! - **ODAETEEvent** (1019): 2 `GetInfo(*info)` (name[256] at 0,
+//! - **ODAETEEvent** (1019), an ODAETEList (OREXXSC calls First/Next on
+//!   the event over its ParamCursor): 2 `GetInfo(*info)` (name[256] at 0,
 //!   description[256] at 0x100, class 0x200, ID 0x204, reply type 0x208,
 //!   reply description[256] 0x20C, reply flags 0x30C, direct parameter
 //!   type 0x310, its description[256] 0x314, flags 0x414, the number of
@@ -27,8 +42,9 @@
 //!   `FindParameter(name, *param)`.
 //! - **ODAETEParameter** (1040): 1 `GetInfo(*info)` (name[256], keyword
 //!   0x100, type 0x104, description[256] 0x108, flags 0x208).
-//! - The class data of 1013, 1016, 1021 and 1030 belong to classes whose
-//!   methods fail (they serve OSA recording's event-to-REXX text).
+//! - The class data of 1021 and 1030 belong to classes OREXXSC only
+//!   compares with (the dictionary's parents in IBM's, as its inlined
+//!   constructor shows); their methods fail.
 //!
 //! The 'aete' is Apple's layout, little-endian, with OS/2 OpenDoc's
 //! four-character codes; every Pascal string that a number follows is
@@ -132,6 +148,20 @@ struct Dict {
 struct Suite {
     events: Vec<usize>,
     classes: Vec<usize>,
+    enums: Vec<usize>,
+    /// The dictionary's suites (this one among them).
+    peers: Vec<usize>,
+    /// Class 'prop' ("property") when the terminology has none: every
+    /// class's properties, for a property's object specifier (recording
+    /// looks the property up in the specifier's class, which is 'prop').
+    prop_class: usize,
+}
+
+/// An enumeration: its type and its enumerators.
+#[derive(Default)]
+struct Enumeration {
+    ty: u32,
+    items: Vec<usize>,
 }
 
 #[derive(Default)]
@@ -159,6 +189,8 @@ st!(event, EventState, ODAETEEventCClassData);
 st!(param, Option<Box<ParamInfo>>, ODAETEParameterCClassData);
 st!(prop, Option<Box<ParamInfo>>, ODAETEPropertyCClassData);
 st!(cursor, Cursor, ODAETECursorCClassData);
+st!(enumeration, Enumeration, ODAETETerm1013CClassData);
+st!(enumerator, Option<Box<ClassInfo>>, ODAETETerm1016CClassData);
 
 fn fill(dst: &mut [u8; 256], s: &[u8]) {
     let n = s.len().min(255);
@@ -315,18 +347,63 @@ fn parse(b: &[u8]) -> Option<Vec<usize>> {
             r.pstr_a()?;
         }
         for _ in 0..r.u16()? {
-            r.u32()?;
+            let mut en = Enumeration { ty: r.u32()?, items: Vec::new() };
             for _ in 0..r.u16()? {
-                r.pstr_a()?;
-                r.u32()?;
-                r.pstr_a()?;
+                let mut ci: Box<ClassInfo> = Box::new(unsafe { core::mem::zeroed() });
+                let n = r.pstr_a()?;
+                fill(&mut ci.name, &n);
+                ci.code = r.u32()?;
+                let d = r.pstr_a()?;
+                fill(&mut ci.desc, &d);
+                let eo = new_of(p!(ODAETETerm1016ClassData));
+                *enumerator(eo) = Some(ci);
+                en.items.push(eo);
             }
+            let o = new_of(p!(ODAETETerm1013ClassData));
+            *enumeration(o) = en;
+            s.enums.push(o);
         }
         let so = new_of(p!(ODAETESuiteClassData));
         *suite(so) = s;
         suites.push(so);
     }
+    let prop = ae::code(b"prop");
+    let has_prop = suites.iter().any(|&so| suite(so).classes.iter().any(|&c| class(c).info.as_ref().is_some_and(|i| i.code == prop)));
+    let pc = if has_prop {
+        0
+    } else {
+        let mut ci: Box<ClassInfo> = Box::new(unsafe { core::mem::zeroed() });
+        fill(&mut ci.name, b"property");
+        ci.code = prop;
+        let props = suites.iter().flat_map(|&so| suite(so).classes.clone()).flat_map(|c| class(c).props.clone()).collect();
+        let co = new_of(p!(ODAETEClassClassData));
+        *class(co) = Class { info: Some(ci), props };
+        co
+    };
+    for &so in &suites {
+        suite(so).peers = suites.clone();
+        suite(so).prop_class = pc;
+    }
     Some(suites)
+}
+
+/// Write a found object (or fail with errAENoSuchObject-like -1701).
+fn found(out: usize, x: Option<usize>) -> usize {
+    match x {
+        Some(x) => {
+            write::<usize>(out, x);
+            0
+        }
+        None => {
+            write::<usize>(out, 0);
+            ERR_NOT_FOUND as usize
+        }
+    }
+}
+
+/// Look in a suite first, then in the dictionary's other suites.
+fn in_suites(this: usize, f: impl Fn(usize) -> Option<usize>) -> Option<usize> {
+    f(this).or_else(|| suite(this).peers.clone().into_iter().filter(|&s| s != this).find_map(&f))
 }
 
 fn make_cursor(items: Vec<usize>, out: usize) {
@@ -440,6 +517,29 @@ methods! {
             None => ERR_NOT_FOUND as usize,
         }
     }
+    // ODAETESuite::FindClassByID(code, *class) (method 21)
+    fn SuiteFindClassID(this: usize, ev: usize, code: usize, out: usize) -> usize {
+        let hit = |c: &usize| class(*c).info.as_ref().is_some_and(|i| i.code == code as u32);
+        let pc = suite(this).prop_class;
+        let pc = if pc != 0 && code as u32 == ae::code(b"prop") { Some(pc) } else { None };
+        found(out, in_suites(this, |s| suite(s).classes.iter().copied().find(hit)).or(pc))
+    }
+    // ODAETESuite::FindEnumeration(type, *enumeration) (method 24)
+    fn SuiteFindEnum(this: usize, ev: usize, ty: usize, out: usize) -> usize {
+        found(out, in_suites(this, |s| suite(s).enums.iter().copied().find(|&e| enumeration(e).ty == ty as u32)))
+    }
+    // ODAETEEnumeration::FindEnumeratorByID(code, *enumerator) (method 7)
+    fn EnumFindID(this: usize, ev: usize, code: usize, out: usize) -> usize {
+        found(out, enumeration(this).items.iter().copied().find(|&e| enumerator(e).as_ref().is_some_and(|i| i.code == code as u32)))
+    }
+    // ODAETEEnumerator::GetInfo(*info) (method 0)
+    fn EnumeratorGetInfo(this: usize, ev: usize, out: usize) -> usize {
+        found(out, enumerator(this).as_ref().map(|i| &**i as *const ClassInfo as usize))
+    }
+    // ODAETEClass::FindPropertyByID(code, *property) (method 11)
+    fn ClassFindPropertyID(this: usize, ev: usize, code: usize, out: usize) -> usize {
+        found(out, class(this).props.iter().copied().find(|&p| prop(p).as_ref().is_some_and(|i| i.keyword == code as u32)))
+    }
     // ODAETESuite::ClassCursor(*cursor)
     fn SuiteClassCursor(this: usize, ev: usize, out: usize) -> usize {
         make_cursor(suite(this).classes.clone(), out);
@@ -511,8 +611,7 @@ methods! {
             }
             None => ERR_NOT_FOUND as usize,
         }
-    }
-    fn NotFound3(this: usize, ev: usize, a: usize, b: usize, c: usize) -> usize { ERR_NOT_FOUND as usize }
+    }    fn NotFound3(this: usize, ev: usize, a: usize, b: usize, c: usize) -> usize { ERR_NOT_FOUND as usize }
 }
 
 /// The methods of a class, in release order: each name is the class's
@@ -556,12 +655,19 @@ pub extern "C" fn dictionary_new_class(_major: i32, _minor: i32) -> usize {
     build("ODAETEList", MC, 4, &[(2, ListFirst::t), (3, ListNext::t)], p!(ODAETEListClassData), p!(ODAETEListCClassData));
     build("ODAETEParameter", MC, 4, &[(1, ParamGetInfo::t)], p!(ODAETEParameterClassData), p!(ODAETEParameterCClassData));
     build("ODAETEProperty", MC, 4, &[(0, PropGetInfo::t)], p!(ODAETEPropertyClassData), p!(ODAETEPropertyCClassData));
-    build("ODAETEEvent", MC, 8, &[(2, EventGetInfo::t), (3, EventParamCursor::t), (6, EventFindParam::t)], p!(ODAETEEventClassData), p!(ODAETEEventCClassData));
-    build("ODAETEClass", MC, 12, &[(3, ClassGetInfo::t), (10, ClassFindProperty::t)], p!(ODAETEClassClassData), p!(ODAETEClassCClassData));
-    build("ODAETESuite", "ODAETEList", 26, &[(7, SuiteClassCursor::t), (19, SuiteFindEventID::t)], p!(ODAETESuiteClassData), p!(ODAETESuiteCClassData));
+    build("ODAETEEvent", "ODAETEList", 8, &[(2, EventGetInfo::t), (3, EventParamCursor::t), (6, EventFindParam::t)], p!(ODAETEEventClassData), p!(ODAETEEventCClassData));
+    build("ODAETEClass", MC, 12, &[(3, ClassGetInfo::t), (10, ClassFindProperty::t), (11, ClassFindPropertyID::t)], p!(ODAETEClassClassData), p!(ODAETEClassCClassData));
+    build(
+        "ODAETESuite",
+        "ODAETEList",
+        26,
+        &[(7, SuiteClassCursor::t), (19, SuiteFindEventID::t), (21, SuiteFindClassID::t), (24, SuiteFindEnum::t)],
+        p!(ODAETESuiteClassData),
+        p!(ODAETESuiteCClassData),
+    );
+    build("ODAETEEnumeration", MC, 12, &[(7, EnumFindID::t)], p!(ODAETETerm1013ClassData), p!(ODAETETerm1013CClassData));
+    build("ODAETEEnumerator", MC, 12, &[(0, EnumeratorGetInfo::t)], p!(ODAETETerm1016ClassData), p!(ODAETETerm1016CClassData));
     for (name, cd, ccd) in [
-        ("ODAETETerm1013", p!(ODAETETerm1013ClassData), p!(ODAETETerm1013CClassData)),
-        ("ODAETETerm1016", p!(ODAETETerm1016ClassData), p!(ODAETETerm1016CClassData)),
         ("ODAETETerm1021", p!(ODAETETerm1021ClassData), p!(ODAETETerm1021CClassData)),
         ("ODAETETerm1030", p!(ODAETETerm1030ClassData), p!(ODAETETerm1030CClassData)),
     ] {
