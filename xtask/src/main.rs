@@ -210,6 +210,8 @@ struct Opts {
     virtio_kbd: bool,
     virtio_mouse: bool,
     virtio_tablet: bool,
+    /// A touch screen: QEMU's virtio-multitouch-pci (`{touch x y}`).
+    touch: bool,
     virtio_rng: bool,
     virtio_console: Option<PathBuf>,
     /// `run`: the guest agent's virtio-serial port (qemu-vdagent).
@@ -289,6 +291,7 @@ fn parse(args: &[String]) -> Opts {
         virtio_kbd: false,
         virtio_mouse: false,
         virtio_tablet: false,
+        touch: false,
         virtio_rng: false,
         virtio_console: None,
         agent: false,
@@ -399,6 +402,7 @@ fn parse(args: &[String]) -> Opts {
             "--virtio-kbd" => o.virtio_kbd = true,
             "--virtio-mouse" => o.virtio_mouse = true,
             "--virtio-tablet" => o.virtio_tablet = true,
+            "--touch" => o.touch = true,
             "--virtio-rng" => o.virtio_rng = true,
             "--virtio-console" => {
                 i += 1;
@@ -2288,6 +2292,9 @@ fn virtio_devices(o: &Opts, c: &mut Command) {
     if o.virtio_tablet {
         c.args(["-device", "virtio-tablet-pci,id=vtablet"]);
     }
+    if o.touch {
+        c.args(["-device", "virtio-multitouch-pci,id=vtouch"]);
+    }
     if o.virtio_kbd {
         c.args(["-device", "virtio-keyboard-pci,id=vkbd"]);
     }
@@ -2573,6 +2580,24 @@ fn run(o: &Opts) -> bool {
                     std::thread::sleep(Duration::from_millis(100));
                     continue;
                 }
+                // The touch screen (--touch): {touch x y} puts a finger
+                // down or moves it (0..32767 across and down the panel),
+                // {touch_up} lifts it. (Without "device": naming one
+                // makes QEMU 11 abort looking for its console; only the
+                // multitouch device takes these events anyway.)
+                if key == "touch_up" || key.starts_with("touch ") {
+                    let mtt = |t: &str, id: i32, axis: &str, val: &str| format!(r#"{{"type":"mtt","data":{{"type":"{t}","slot":0,"tracking-id":{id},"axis":"{axis}","value":{val}}}}}"#);
+                    let events = match key.strip_prefix("touch ") {
+                        Some(xy) => {
+                            let v: Vec<&str> = xy.split_whitespace().collect();
+                            format!("[{},{},{}]", mtt("begin", 1, "x", "0"), mtt("data", 1, "x", v[0]), mtt("data", 1, "y", v[1]))
+                        }
+                        None => format!("[{}]", mtt("end", -1, "x", "0")),
+                    };
+                    qmp(&qmp_sock, &format!(r#"{{"execute":"input-send-event","arguments":{{"events":{events}}}}}"#));
+                    std::thread::sleep(Duration::from_millis(100));
+                    continue;
+                }
                 // The mouse wheel: {wheel up}, {wheel down}, {wheel left},
                 // {wheel right}, a notch.
                 if let Some(dir) = key.strip_prefix("wheel ") {
@@ -2654,6 +2679,7 @@ fn run(o: &Opts) -> bool {
 /// ("{sleep N}" N seconds),
 /// "{mouse_move dx dy}" / "{mouse_button n}" QEMU mouse commands,
 /// "{mouse_abs x y}" an absolute pointer position (0..32767, via QMP),
+/// "{touch x y}" / "{touch_up}" a finger on the touch screen (`--touch`),
 /// "{wheel up|down|left|right}" a notch of the mouse wheel (via QMP),
 /// "{shot NAME}" a screenshot as work/NAME.png.
 fn keys(s: &str) -> Vec<String> {

@@ -1,5 +1,6 @@
 //! virtio-input as a loadable module, `VIOINPUT.KMD` (docs/MODULES.md):
-//! keyboards, mice and tablets (absolute pointing devices), PCI 1af4:1052.
+//! keyboards, mice, tablets (absolute pointing devices) and touch screens
+//! (multitouch devices: QEMU's virtio-multitouch-pci), PCI 1af4:1052.
 //!
 //! The device sends Linux evdev events (type, code, value) on its event
 //! queue, which is kept full of 8-byte buffers and drained from its
@@ -11,6 +12,12 @@
 //! input class, scaled by the axis ranges the device reports (ABS_INFO).
 //! Motion and buttons are collected until SYN_REPORT, so one report is one
 //! pointer event. The status queue (LEDs) is not used.
+//!
+//! A touch screen's first contact (slot 0: ABS_MT_SLOT, ABS_MT_TRACKING_ID
+//! -1 when the finger lifts, ABS_MT_POSITION_X/Y, ABS_MT_PRESSURE or
+//! ABS_PRESSURE when the device measures it; BTN_TOUCH for single-touch
+//! panels) goes to the kernel's touch layer (`ddk_input_touch`, DDK 2.3),
+//! which calibrates it and makes pointer motion and button 1 of it.
 //!
 //! A device is started (DRIVER_OK) by the module's thread, which runs once
 //! the kernel starts module threads, after the PS/2 devices are enabled:
@@ -64,6 +71,13 @@ const REL_HWHEEL: u16 = 6;
 const REL_WHEEL: u16 = 8;
 const ABS_X: u16 = 0;
 const ABS_Y: u16 = 1;
+const ABS_PRESSURE: u16 = 0x18;
+const ABS_MT_SLOT: u16 = 0x2f;
+const ABS_MT_POSITION_X: u16 = 0x35;
+const ABS_MT_POSITION_Y: u16 = 0x36;
+const ABS_MT_TRACKING_ID: u16 = 0x39;
+const ABS_MT_PRESSURE: u16 = 0x3a;
+const BTN_TOUCH: u16 = 0x14a;
 const BTN_LEFT: u16 = 0x110;
 const BTN_RIGHT: u16 = 0x111;
 const BTN_MIDDLE: u16 = 0x112;
@@ -80,6 +94,7 @@ pub enum Kind {
     Keyboard,
     Mouse,
     Tablet,
+    Touch,
 }
 
 struct Dev {
@@ -99,6 +114,13 @@ struct Dev {
     y: i32,
     rel: bool,
     abs: bool,
+    /// Touch screens: the slot the events are for, whether slot 0 has a
+    /// finger, its pressure (None: not measured) and the pressure range.
+    slot: i32,
+    contact: bool,
+    pressure: Option<i32>,
+    prange: (i32, i32),
+    touch_changed: bool,
     buttons_changed: bool,
     /// Ctrl keys held (bit 0 left, bit 1 right), for Ctrl+Pause.
     ctrl: u8,
@@ -122,6 +144,7 @@ enum Action {
     Rel(Handle, u8, i32, i32),
     Abs(Handle, u8, u32, u32, u32, u32),
     Wheel(Handle, i32, i32),
+    Touch(Handle, bool, u32, u32, u32, u32, u32),
 }
 
 struct Actions {
@@ -148,6 +171,7 @@ impl Actions {
                 Action::Rel(h, b, dx, dy) => h.pointer(b, dx, dy),
                 Action::Abs(h, b, x, y, mx, my) => h.pointer_abs(b, x, y, mx, my),
                 Action::Wheel(h, v, w) => h.wheel(v, w),
+                Action::Touch(h, c, x, y, mx, my, z) => h.touch(c, x, y, mx, my, z),
             }
         }
     }
@@ -187,6 +211,24 @@ fn key_scancode(code: u16) -> Option<u16> {
 impl Dev {
     fn event(&mut self, typ: u16, code: u16, value: i32, acts: &mut Actions) {
         match typ {
+            EV_KEY if self.kind == Kind::Touch => {
+                if code == BTN_TOUCH {
+                    self.contact = value != 0;
+                    self.touch_changed = true;
+                }
+            }
+            EV_ABS if self.kind == Kind::Touch => {
+                match code {
+                    ABS_MT_SLOT => self.slot = value,
+                    _ if self.slot != 0 && code >= ABS_MT_SLOT => return,
+                    ABS_MT_TRACKING_ID => self.contact = value >= 0,
+                    ABS_MT_POSITION_X | ABS_X => self.x = value,
+                    ABS_MT_POSITION_Y | ABS_Y => self.y = value,
+                    ABS_MT_PRESSURE | ABS_PRESSURE => self.pressure = Some(value),
+                    _ => return,
+                }
+                self.touch_changed = true;
+            }
             EV_KEY => match code {
                 BTN_LEFT | BTN_RIGHT | BTN_MIDDLE => {
                     let bit = match code {
@@ -248,6 +290,22 @@ impl Dev {
 
     /// End of a report: one pointer event for its motion and buttons.
     fn report(&mut self, acts: &mut Actions) {
+        if self.kind == Kind::Touch {
+            if core::mem::replace(&mut self.touch_changed, false) {
+                let axis = |v: i32, (min, max): (i32, i32)| ((v.clamp(min, max) - min) as u32, (max - min).max(1) as u32);
+                let (x, mx) = axis(self.x, self.range[0]);
+                let (y, my) = axis(self.y, self.range[1]);
+                let z = match self.pressure {
+                    Some(p) => {
+                        let (lo, hi) = self.prange;
+                        ((p.clamp(lo, hi) - lo) as u64 * 255 / (hi - lo).max(1) as u64) as u32
+                    }
+                    None => input::TOUCH_FULL_PRESSURE,
+                };
+                acts.push(Action::Touch(self.handle, self.contact, x, y, mx, my, z));
+            }
+            return;
+        }
         if self.abs || (self.buttons_changed && self.kind == Kind::Tablet) {
             let axis = |v: i32, (min, max): (i32, i32)| ((v.clamp(min, max) - min) as u32, (max - min).max(1) as u32);
             let (x, mx) = axis(self.x, self.range[0]);
@@ -359,7 +417,11 @@ fn probe(d: &pci::Device) -> bool {
         return false;
     }
     let name: String = config(&dev, CFG_ID_NAME, 0).iter().take_while(|&&c| c != 0).map(|&c| c as char).collect();
-    let kind = if has_bit(&config(&dev, CFG_EV_BITS, EV_ABS as u8), ABS_X) {
+    let abs_bits = config(&dev, CFG_EV_BITS, EV_ABS as u8);
+    let mt = has_bit(&abs_bits, ABS_MT_POSITION_X);
+    let kind = if mt || has_bit(&config(&dev, CFG_EV_BITS, EV_KEY as u8), BTN_TOUCH) && has_bit(&abs_bits, ABS_X) {
+        Kind::Touch
+    } else if has_bit(&abs_bits, ABS_X) {
         Kind::Tablet
     } else if has_bit(&config(&dev, CFG_EV_BITS, EV_REL as u8), REL_X) {
         Kind::Mouse
@@ -370,7 +432,20 @@ fn probe(d: &pci::Device) -> bool {
         dev.fail();
         return false;
     };
-    let range = if kind == Kind::Tablet { [abs_range(&dev, ABS_X as u8), abs_range(&dev, ABS_Y as u8)] } else { [(0, 0x7fff); 2] };
+    let range = match kind {
+        Kind::Tablet => [abs_range(&dev, ABS_X as u8), abs_range(&dev, ABS_Y as u8)],
+        Kind::Touch if mt => [abs_range(&dev, ABS_MT_POSITION_X as u8), abs_range(&dev, ABS_MT_POSITION_Y as u8)],
+        Kind::Touch => [abs_range(&dev, ABS_X as u8), abs_range(&dev, ABS_Y as u8)],
+        _ => [(0, 0x7fff); 2],
+    };
+    let pressure_axis = if mt && has_bit(&abs_bits, ABS_MT_PRESSURE) {
+        Some(ABS_MT_PRESSURE)
+    } else if has_bit(&abs_bits, ABS_PRESSURE) {
+        Some(ABS_PRESSURE)
+    } else {
+        None
+    };
+    let prange = pressure_axis.map_or((0, 255), |a| abs_range(&dev, a as u8));
     // Kept for good: an interrupt vector stays assigned after unloading.
     let ctx = Box::leak(Box::new(IrqCtx { isr: dev.isr(), intx: AtomicBool::new(false) }));
     let irq = dev.irq(on_irq, ctx as *const IrqCtx as usize);
@@ -387,7 +462,11 @@ fn probe(d: &pci::Device) -> bool {
     for i in 0..q.size() as usize {
         let _ = q.add(&[Buf::into(mem.addr(i * 8), 8)]);
     }
-    let kinds = if kind == Kind::Keyboard { input::INPUT_KEYBOARD } else { input::INPUT_POINTER };
+    let kinds = match kind {
+        Kind::Keyboard => input::INPUT_KEYBOARD,
+        Kind::Touch => input::INPUT_POINTER | input::INPUT_TOUCH,
+        _ => input::INPUT_POINTER,
+    };
     let Some(handle) = input::register(Input, kinds) else {
         log!("virtio-input {}: the input class refused it", dev.name());
         dev.fail();
@@ -410,6 +489,15 @@ fn probe(d: &pci::Device) -> bool {
             range[1].0,
             range[1].1
         ),
+        Kind::Touch => log!(
+            "virtio-input {}: {name}, touch screen (x {}..{}, y {}..{}, {}), {how}",
+            dev.name(),
+            range[0].0,
+            range[0].1,
+            range[1].0,
+            range[1].1,
+            if pressure_axis.is_some() { "pressure" } else { "no pressure" }
+        ),
         _ => log!("virtio-input {}: {name}, {kind:?}, {how}", dev.name()),
     }
     DEVS.lock().push(Dev {
@@ -427,6 +515,11 @@ fn probe(d: &pci::Device) -> bool {
         y: 0,
         rel: false,
         abs: false,
+        slot: 0,
+        contact: false,
+        pressure: None,
+        prange,
+        touch_changed: false,
         buttons_changed: false,
         ctrl: 0,
         seen: false,

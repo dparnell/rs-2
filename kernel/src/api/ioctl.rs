@@ -260,6 +260,7 @@ fn dispatch(c: &mut Ctx, r: &Req) -> u32 {
         (Handle::Spool(n, conn), 5) => printer(c, r, n as usize, Some(&conn)),
         (Handle::Char(CharDev::Mouse | CharDev::Pointer), 7) => mouse(c, r),
         (Handle::Char(CharDev::ResMgr), 0x80) => crate::resmgr::ioctl(c, r),
+        (Handle::Char(CharDev::Touch), 0x81) => crate::touch::ioctl(c, r),
         // The kernel's own functions (category 0xB's flushes) stay here.
         (Handle::Char(CharDev::Module { slot, epoch }), cat) if cat >= 0x80 || r.function & 0x40 != 0 => module_dev(c, r, slot, epoch),
         (Handle::Screen, 3) => screen(c, r),

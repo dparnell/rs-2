@@ -33,7 +33,7 @@ extern crate alloc;
 /// Interface version: incompatible changes.
 pub const DDK_MAJOR: u16 = 2;
 /// Interface version: additions.
-pub const DDK_MINOR: u16 = 2;
+pub const DDK_MINOR: u16 = 3;
 
 /// Both version numbers in one word, as [`sig::ddk_version`] returns them.
 pub const fn version_word(major: u16, minor: u16) -> u32 {
@@ -710,6 +710,13 @@ pub const AUX_TAKEN: u32 = 0x100;
 
 pub const INPUT_KEYBOARD: u32 = 1;
 pub const INPUT_POINTER: u32 = 2;
+/// DDK 2.3. A touch screen: its contacts go to [`sig::ddk_input_touch`]
+/// (registered with [`INPUT_POINTER`] too, so that there is a pointer).
+pub const INPUT_TOUCH: u32 = 4;
+
+/// [`sig::ddk_input_touch`]'s pressure for devices that report none: a
+/// contact is pressed as hard as can be.
+pub const TOUCH_FULL_PRESSURE: u32 = 255;
 
 /// Pointer buttons ([`sig::ddk_input_pointer`]).
 pub const BUTTON_LEFT: u8 = 1;
@@ -1400,6 +1407,14 @@ api! {
     /// DDK 2.1. Whether the calling thread was asked to end (its process
     /// is ending, or Ctrl+Break): long waits stop.
     fn ddk_thread_interrupted() -> bool;
+    /// DDK 2.3. A touch screen's report (a device registered with
+    /// [`INPUT_TOUCH`]): whether a finger is on the screen, where (`x` in
+    /// 0..=`max_x` across, `y` in 0..=`max_y` down the raw panel, before
+    /// calibration) and how hard (`z` 0..=255; [`TOUCH_FULL_PRESSURE`]
+    /// when the device does not measure it). The kernel's touch layer
+    /// (calibration, thresholds, click locking; `\DEV\TOUCH$`) turns it
+    /// into pointer motion and button 1. Also from interrupt context.
+    fn ddk_input_touch(handle: u32, contact: u32, x: u32, y: u32, max_x: u32, max_y: u32, z: u32);
 }
 
 #[cfg(all(feature = "module", target_os = "none"))]
