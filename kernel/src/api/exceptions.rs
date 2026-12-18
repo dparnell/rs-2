@@ -408,7 +408,22 @@ pub fn handler_returned(f: &mut TrapFrame, p: &Arc<Process>, t: &Arc<Thread>) {
     if result == xcpt::CONTINUE_EXECUTION {
         let flags = rd(&mut sp, d.report as u32 + 4).unwrap_or(0);
         if flags & xcpt::EH_NONCONTINUABLE == 0 {
+            // A handler that continued a signal is done with it: the next
+            // of its kind may come (libcx continues XCPT_SIGNAL_KILLPROC
+            // without DosAcknowledgeSignalException and is interrupted
+            // again for the next request). The signal numbers are
+            // XCPT_SIGNAL_INTR/KILLPROC/BREAK's.
+            if d.code == xcpt::SIGNAL {
+                let which = rd(&mut sp, d.report as u32 + 20).unwrap_or(0);
+                if which < 32 {
+                    p.sig_held.fetch_and(!(1 << which), core::sync::atomic::Ordering::Relaxed);
+                }
+            }
             load_context(&mut sp, d.context as u32, f);
+            drop(sp);
+            if d.code == xcpt::SIGNAL {
+                super::signal::release(p);
+            }
             return;
         }
     }

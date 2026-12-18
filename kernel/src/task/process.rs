@@ -605,6 +605,11 @@ fn write_linfoseg(
 }
 
 impl Process {
+    /// Some thread of the process is still alive (to take a signal).
+    pub fn has_live_thread(&self) -> bool {
+        self.threads.lock().iter().any(|t| t.state() != super::thread::State::Dead)
+    }
+
     /// Create a thread (not yet started).
     pub fn new_thread(self: &Arc<Self>, frame: TrapFrame, stack_bottom: u32, stack_top: u32) -> Result<Arc<Thread>, u32> {
         // Thread IDs are reused as on OS/2: the lowest one not in the list

@@ -249,17 +249,14 @@ pub fn dos_kill_process(c: &mut Ctx) -> u32 {
     if p.exit_info().is_some() {
         return err::INVALID_PROCID;
     }
-    // The PM window list (the PM server) ends PM programs that are not
-    // its children.
-    let pm = crate::display::is_pm(c.process.pid) && crate::display::is_pm(p.pid);
-    if p.pid != c.process.pid && p.ppid != c.process.pid && !pm {
-        return err::NOT_DESCENDANT;
-    }
+    // Any process may be the target, not only descendants: libcx (Qt
+    // WebEngine, Firefox) interrupts its parent this way to pass it
+    // shared memory and sockets, as it does on OS/2.
     // DKP_PROCESSTREE (0, Toolkit bsedos.h): the descendants too, deepest
     // first; DKP_PROCESS (1) the process alone. rs2 had them the other way
     // round (its own callers too), so killing a program ended its children.
+    let mut tree = alloc::vec![p.pid];
     if scope & 1 == 0 {
-        let mut tree = alloc::vec![p.pid];
         let mut i = 0;
         while i < tree.len() {
             let parent = tree[i];
@@ -270,13 +267,19 @@ pub fn dos_kill_process(c: &mut Ctx) -> u32 {
             }
             i += 1;
         }
-        for &d in tree.iter().skip(1).rev() {
-            if let Some(q) = process::by_pid(d) {
-                q.exit(3, 0);
-            }
+    }
+    // Each process gets XCPT_SIGNAL with XCPT_SIGNAL_KILLPROC (16-bit
+    // programs SIG_KILLPROCESS): it ends unless a handler continues (libcx
+    // serves its interrupt requests so, kLIBC turns it into SIGTERM). The
+    // caller itself ends at once, as kLIBC's signalTerminate expects.
+    for &d in tree.iter().rev() {
+        let Some(q) = process::by_pid(d) else { continue };
+        if q.pid == c.process.pid || !q.has_live_thread() {
+            q.exit(3, 0); // TC_KILLPROCESS
+        } else {
+            super::signal::post(&q, super::signal::SIG_KILLPROCESS);
         }
     }
-    p.exit(3, 0); // TC_KILLPROCESS
     0
 }
 
