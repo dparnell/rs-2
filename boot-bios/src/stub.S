@@ -160,7 +160,7 @@ std_entry:
  * Sector 0 of a Boot Manager partition (type 0x0A; see crates/lvm
  * bootmgr.rs for the layout IBM's LVM and SETBOOT share). LVM sets the
  * hidden sectors (the partition's start) and the drive and CHS address at
- * 0x4B. Started at 0x7C00, it moves itself to 0x8000 (where it is
+ * 0x4B (of the data sector). Started at 0x7C00, it moves itself to 0x8000 (where it is
  * linked), loads the loader's first 2048 bytes from the partition's
  * sector 2 and starts it at bm_entry, which shows the menu. */
     .section .bm_boot, "awx"
@@ -181,7 +181,7 @@ bm_boot:
     .long 0                     /* +0x1C hidden sectors: the partition's start */
     .long 0                     /* +0x20 sectors */
     .org 0x4B
-    .byte 0x80, 0, 0, 0         /* +0x4B drive and CHS of the partition (LVM) */
+    .byte 0x80, 0, 0, 0         /* +0x4B drive and CHS of the data sector (LVM) */
     .p2align 2
 bm_dap:
     .byte 16, 0

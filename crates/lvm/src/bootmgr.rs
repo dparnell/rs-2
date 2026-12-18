@@ -11,7 +11,8 @@
 //!   +0x03  "APJ&WN"        the OEM name, which SETBOOT checks
 //!   +0x1C  u32             hidden sectors: the partition's start (rs2)
 //!   +0x4B  u8 drive (0x80 + disk), u8 head, u8 sector | cylinder bits
-//!          8-9 << 6, u8 cylinder: where the partition starts
+//!          8-9 << 6, u8 cylinder: where the data sector is (IBM's
+//!          SETBOOT reads and writes it there)
 //! sector 1  data sector (settings)
 //!   +0x00  the same drive and CHS address
 //!   +0x06  u16 timeout in timer ticks (seconds * 18), 0xFFFF none
@@ -168,7 +169,7 @@ impl BmData {
         self.name(self.index())
     }
 
-    /// Where the Boot Manager is: BIOS drive and first sector.
+    /// Where the data sector is: BIOS drive and CHS.
     pub fn set_location(&mut self, drive: u8, lba: u64) {
         self.0[0] = drive;
         self.0[1..4].copy_from_slice(&chs(lba));
@@ -295,14 +296,17 @@ pub fn write_boot_manager(d: &dyn Disk, p: &Partition, drive: u8, image: &[u8], 
         None => read_data(d, p).unwrap_or_default(),
     };
     let mut data = data;
-    data.set_location(drive, p.start);
+    // Boot sector +0x4B and data sector +0: drive and CHS of the data
+    // sector (sector 1), as in IBM's image; IBM's SETBOOT reads and
+    // writes the data sector there.
+    data.set_location(drive, p.start + 1);
     let mut boot = image[IMG_BM_BOOT..IMG_BM_BOOT + SECTOR].to_vec();
     boot[0x18..0x1a].copy_from_slice(&(SPT as u16).to_le_bytes());
     boot[0x1a..0x1c].copy_from_slice(&(HEADS as u16).to_le_bytes());
     put32(&mut boot, 0x1c, p.start as u32);
     put32(&mut boot, 0x20, p.count as u32);
     boot[0x4b] = drive;
-    boot[0x4c..0x4f].copy_from_slice(&chs(p.start));
+    boot[0x4c..0x4f].copy_from_slice(&chs(p.start + 1));
     put64(&mut loader, 8, p.start + LOADER_SECTOR);
     d.write(p.start + LOADER_SECTOR, &loader).map_err(Error::Io)?;
     d.write(p.start + 1, &data.0).map_err(Error::Io)?;

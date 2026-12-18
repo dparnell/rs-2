@@ -250,11 +250,12 @@ fn installs_boot_manager_and_menu() {
     bootmgr::write_boot_manager(&d, &l.parts[i], 0x80, &img, None).unwrap();
     let data = bootmgr::read_data(&d, &l.parts[i]).unwrap();
     assert_eq!(data.timeout(), Some(30));
-    assert_eq!(&data.0[0..4], &[0x80, 1, 1, 0]);
+    assert_eq!(&data.0[0..4], &[0x80, 1, 2, 0]);
     let mut s = [0u8; 512];
     d.read(SPT, &mut s).unwrap();
     assert_eq!(le32(&s, 0x1c), SPT as u32);
-    assert_eq!(&s[0x4b..0x4f], &[0x80, 1, 1, 0]);
+    // As in IBM's image: drive, head 1, sector 2 (the data sector).
+    assert_eq!(&s[0x4b..0x4f], &[0x80, 1, 2, 0]);
     d.read(SPT + 2, &mut s).unwrap();
     assert_eq!(s[0], 0xeb);
     assert_eq!(le64(&s, 8), SPT + 2);

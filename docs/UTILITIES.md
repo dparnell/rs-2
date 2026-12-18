@@ -23,7 +23,7 @@ both ways.
 | FORMAT | (earlier) | /P for PMFORMAT (below); also installed as FORMAT.COM; `/FS:EXFAT` (cluster size by volume size, as Windows: 4 KB to 256 MB, 32 KB to 32 GB, 128 KB above; [formats/exfat.md](formats/exfat.md)) |
 | HELPMSG | HELP's message help under IBM's name | (HELP.CMD calls it) |
 | LINK, LINK386 | The OMF linkers: LINK makes 16-bit segmented (NE) programs and DLLs, LINK386 32-bit linear (LX) ones | IBM's command line, prompts, response files and options, .DEF files, map files; output laid out as IBM's (below) |
-| LVM, FDISK | Partitions and volumes | IBM's LVM command line (/QUERY, /CREATE:PARTITION and COMPATIBILITY volumes, /DELETE, /SETNAME, /SETSTARTABLE, /HIDE, /NEWMBR) plus `/SETLETTER`, and an `LVM>` prompt without arguments. MBR disks with OS/2 LVM drive letter tables, GPT disks (no letters). IBM's LVM reads what rs2's writes. |
+| LVM, FDISK | Partitions and volumes | IBM's LVM command line (/QUERY, /CREATE:PARTITION (BOOTABLE) and COMPATIBILITY volumes (BOOTOS2/BOOTDOS), /DELETE, /SETNAME, /SETSTARTABLE, /HIDE, /NEWMBR, /BOOTMGR) plus `/SETLETTER`, `/ADDBOOTMENU`, `/REMOVEBOOTMENU`, `/DELETE:BOOTMGR`, and an `LVM>` prompt without arguments. MBR disks with OS/2 LVM drive letter tables, GPT disks (no letters). IBM's LVM reads what rs2's writes. Boot Manager below. |
 | PACK, PACK2, UNPACK, UNPACK2 | FTCOMP packed files (the installation media format) | PACK writes LZ-coded blocks without the entropy stage (IBM's UNPACK reads them); /H /D /T /C /A /R /L; UNPACK /SHOW /N /F, EAs restored |
 | PATCH | Patches files | Interactive, or /A with a control file (`FILE`, `VER`, `CHA` lines) |
 | POWERCFG | The processor power plan, idle states, speed control and power readings, the power source and battery (rs2's own) | `Rs2PowerControl` and `APM$` 0x60 (ARCHITECTURE.md "Power management"); `/SET:PERFORMANCE\|BALANCED\|POWERSAVER` changes the plan now, `/SAVE` writes `POWERPLAN=` to CONFIG.SYS, `/WATCH[:n]` shows the readings every second |
@@ -34,7 +34,7 @@ both ways.
 | RC | The resource compiler: `.RC` scripts to `.RES` files, resources bound into LX and NE modules | `crates/os2-rc`, below. `rc file.rc [module]`, `rc -r file.rc [file.res]`, `rc file.res [module]` (no module: the `.RES` name with `.EXE`); -d, -i, -r, -p, -x[1\|2], -cp, -cc, -n, -w2, -h; INCLUDE. The return code is the number of errors. |
 | RECOVER | Saves the readable part of a damaged file | Whole-drive recovery is CHKDSK /F's |
 | REPLACE | Replaces or adds files | /A /P /R /S /U /W /F, DosCopy (EAs kept) |
-| SETBOOT | Start-up settings and restart | rs2's UEFI loader: `/T:x` sets `bootwait` in `\RS2\CMDLINE`, `/Q` shows it, `/B` and `/IBD:d` restart; Boot Manager options answer as IBM's SETBOOT without Boot Manager |
+| SETBOOT | Start-up settings and restart | With Boot Manager (below): IBM's `/T:x`, `/T:NO`, `/M:N|A`, `/X:x`, `/n:name`, `/IBA:name`, `/IBD:d`, `/B` and `/Q` on its data sector. Without: rs2's UEFI loader, `/T:x` sets `bootwait` in `\RS2\CMDLINE`, `/Q` shows it, `/B` and `/IBD:d` restart |
 | SYSLEVEL | Lists SYSLEVEL.xxx files | Searches the hard disks (or a directory) |
 | UNDELETE | Deleted files kept by DELDIR | rs2's file systems keep no deleted files yet: reports the missing DELDIR (SYS3194) or that there is nothing to undelete |
 
@@ -155,6 +155,52 @@ Boot Manager and installable flags, drive letter, volume and partition
 names). Volumes whose entry has a letter get that letter when rs2 starts
 (`kernel/src/drivers`): also unformatted ones, so FORMAT can format a
 new volume; letters no entry asks for go to the other volumes in order.
+
+## Boot Manager (`crates/lvm` bootmgr.rs, `boot-bios`)
+
+IBM's Boot Manager layout, read from LVM.DLL's built-in image and
+SETBOOT.EXE in Ghidra, kept so that IBM's LVM and SETBOOT and rs2's work
+on each other's disks: a one-cylinder primary partition of type 0x0A,
+active, below cylinder 1024 and named `[ BOOT MANAGER ]`. Its sector 0
+is a boot sector with `APJ&WN` at offset 3 (SETBOOT looks for it) and
+the drive and CHS of the partition at 0x4B. Sector 1 is the data sector:
+drive and CHS at 0, timeout in 1/18 s at 6 (0xFFFF none), system index
+(`/X`) at 8, mode at 9 (1 advanced), `/IBD`'s drive letter at 0x0A, and
+six name slots, each an 8-character name at 0x14 + 12*i and a 20-character
+one at 0x5C + 24*i (length 0x14 at 0x58 + 24*i). Slot 0 is LVM's default
+and SETBOOT's system 0, slots 1-3 systems 1-3, slot 4 holds `/IBA`'s
+name, slot 5 is system 4. Which volumes and partitions are on the menu
+is the "on Boot Manager menu" flag of their drive letter table entries;
+the menu shows the volume name, else the partition name.
+
+The Boot Manager in the partition is rs2's own, not IBM's: `/BOOTMGR`
+copies `\RS2\BOOT\BIOSBOOT.BIN` from the boot drive (bytes 1024-1535 a
+boot sector with IBM's marks and data positions, from byte 2048 the BIOS
+loader `boot-bios`), and puts a standard MBR (active partition, from
+byte 512) into the MBR if that held none or rs2's GPT loader. At start
+the boot sector loads the loader from sector 2 of the partition, which
+reads every BIOS disk's partition tables and drive letter tables, the
+data sector and shows the menu (normal: names; advanced: also the type
+and size), starting the default (slot at the system index) when the
+timeout runs out; `/IBA` and `/IBD` choices are taken once and cleared.
+A FAT volume holding `\RS2\KERNEL` is started directly by the loader (as
+it starts rs2 from an ESP), anything else by loading its boot sector to
+0:7C00 (hidden sectors in its BPB set to where it starts) with DL the
+BIOS drive and SI on its partition entry.
+
+Not done: starting systems on a second disk that expect to be drive
+0x80 (IBM swaps the drives); FDISK-era data sectors are read for names
+only; rs2 has no boot sector of its own for a FAT volume, so an IBM Boot
+Manager cannot start rs2. UEFI machines do not use it: rs2's UEFI loader
+has its own wait (`bootwait`), and the firmware's boot menu chooses
+between systems.
+
+`cargo xtask bmdisk [-o work/bm.img]` builds a test disk: Boot Manager,
+two rs2 copies (a primary and a logical FAT32 volume, each with
+`\RS2\WHICH` naming it) and a small test system whose boot sector
+(`tests/bootmgr/testvbr.S`) prints its drive, entry and hidden sectors,
+all on the menu. Run it with SeaBIOS:
+`RS2_RUN_DIR=work/run-bm cargo xtask run --bios --boot-hdd --hdd work/bm.img`.
 
 ## FORMAT /P and CHKDSK /P
 
