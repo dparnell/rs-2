@@ -31,6 +31,7 @@ pub fn child(args: &[String]) -> u32 {
         "holdmutex" => crate::sems::child_holdmutex(),
         "sig" => crate::signals::child_sig(rest),
         "sigsem" => crate::signals::child_sigsem(),
+        "killcont" => crate::signals::child_killcont(),
         "crash" => crate::xcpt::child_crash(),
         "raise" => crate::xcpt::child_raise(),
         "block" => block(rest.first().map(String::as_str).unwrap_or("")),

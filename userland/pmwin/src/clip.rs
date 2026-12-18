@@ -68,6 +68,8 @@ pub struct Clipboard {
     pub given: Vec<(u32, u32)>,
     /// Counts changes of the contents (Rs2QueryClipbrdSeq).
     pub seq: u32,
+    /// WM_DRAWCLIPBOARD is being sent (IBM's fDrawingClipboard).
+    pub drawing: bool,
 }
 
 unsafe extern "C" {
@@ -231,11 +233,27 @@ pub extern "C" fn WinCloseClipbrd(_hab: u32) -> u32 {
     if changed {
         c.seq = c.seq.wrapping_add(1);
     }
-    if changed && viewer != 0 && st().desk.exists(viewer) {
-        let owner = st().clip.owner;
-        crate::msg::notify(viewer, WM_DRAWCLIPBOARD, owner, 0);
+    if changed {
+        draw_clipboard(viewer);
     }
     1
+}
+
+/// WM_DRAWCLIPBOARD (mp1 the clipboard owner) to the viewer, as IBM's
+/// DrawClipboard (PMMERGE, studied with Ghidra): not while it is already
+/// being sent, so a viewer that sets itself as the viewer again while it
+/// draws (Qt's OS/2 plugin, from Qt Linguist) gets no second message.
+/// The flag is cleared on the way out also by such a nested call, as
+/// IBM's is.
+fn draw_clipboard(viewer: u32) {
+    if !clip().drawing {
+        clip().drawing = true;
+        if viewer != 0 && st().desk.exists(viewer) {
+            let owner = st().clip.owner;
+            crate::msg::notify(viewer, WM_DRAWCLIPBOARD, owner, 0);
+        }
+    }
+    clip().drawing = false;
 }
 
 #[unsafe(no_mangle)]
@@ -365,12 +383,8 @@ pub extern "C" fn WinQueryClipbrdOwner(_hab: u32) -> u32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn WinSetClipbrdViewer(_hab: u32, h: u32) -> u32 {
     clip().viewer = h;
-    // As on OS/2 the new viewer draws what is there at once
-    // (WM_DRAWCLIPBOARD, mp1 = the clipboard owner).
-    if h != 0 && st().desk.exists(h) {
-        let owner = st().clip.owner;
-        crate::msg::notify(h, WM_DRAWCLIPBOARD, owner, 0);
-    }
+    // As on OS/2 the new viewer draws what is there at once.
+    draw_clipboard(h);
     1
 }
 

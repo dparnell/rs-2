@@ -66,8 +66,56 @@ pub fn child_sigsem() -> u32 {
     }
 }
 
+static KILLS: AtomicU32 = AtomicU32::new(0);
+
+/// Continues XCPT_SIGNAL_KILLPROC without acknowledging it, as libcx's
+/// interrupt service does.
+unsafe extern "C" fn kill_continue(
+    rep: *mut ExceptionReportRecord,
+    _reg: *mut ExceptionRegistrationRecord,
+    _ctx: *mut ContextRecord,
+    _d: *mut u8,
+) -> u32 {
+    unsafe {
+        if (*rep).num == XCPT_SIGNAL && (*rep).info[0] == 3 {
+            KILLS.fetch_add(1, Ordering::Relaxed);
+            return XCPT_CONTINUE_EXECUTION;
+        }
+    }
+    XCPT_CONTINUE_SEARCH
+}
+
+/// Child: survive DosKillProcess twice (the handler continues), then end
+/// with the number of kills seen.
+pub fn child_killcont() -> u32 {
+    let mut rec = ExceptionRegistrationRecord { prev: null_mut(), handler: kill_continue };
+    unsafe {
+        DosSetExceptionHandler(&mut rec);
+        let mut ev = 0;
+        DosCreateEventSem(null(), &mut ev, 0, 0);
+        for _ in 0..100 {
+            if KILLS.load(Ordering::Relaxed) >= 2 {
+                break;
+            }
+            DosWaitEventSem(ev, 100);
+        }
+        DosUnsetExceptionHandler(&mut rec);
+        KILLS.load(Ordering::Relaxed)
+    }
+}
+
 pub fn run() {
     unsafe {
+        // DosKillProcess raises XCPT_SIGNAL_KILLPROC: a handler that
+        // continues keeps the process, and the next kill comes too.
+        let pid = start_child("killcont");
+        DosSleep(300);
+        let rc1 = DosKillProcess(1, pid);
+        DosSleep(300);
+        let rc2 = DosKillProcess(1, pid);
+        let (_, cause, code, _) = wait_child(pid);
+        check("DosKillProcess continued by a handler, twice", rc1 == 0 && rc2 == 0 && cause == 0 && code == 2);
+
         let (mut r, mut w) = (0, 0);
         DosCreatePipe(&mut r, &mut w, 512);
         let pid = start_child(&alloc::format!("sig {r}"));
