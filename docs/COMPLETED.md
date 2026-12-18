@@ -436,6 +436,58 @@ What is already done, by milestone. What is still to do is in
 - done: PKGSETUP and the installer's option: RPM and yum downloaded and set
   up on the first start (docs/PACKAGES.md)
 - done: PKGMGR.EXE, rs2's Package Manager window over yum and RPM
+- done (2026-12-18): UNDELETE with deleted-file tracking (DELDIR), as
+  OS/2 does it: DosDelete moves deleted files into the drive's
+  `SET DELDIR=d:\path,KB` directory (named by the time of the delete,
+  hidden and system, recorded in IBM's `CONTROL.DEL` format) and purges
+  the oldest past the size limit. It is done above the file systems, so
+  FAT, HPFS, JFS and the others behave the same; DosForceDelete and
+  `DEL /F` bypass it. UNDELETE /L /S /A /F; DEL /P /N /F; CMD's SET
+  writes back to its own environment. IBM's UNDELETE.COM and rs2's share
+  one CONTROL.DEL. UTILTEST's DELDIR checks pass on FAT, HPFS and JFS
+  (docs/UTILITIES.md)
+- done (2026-12-18): Boot Manager: rs2's own (no IBM code) in IBM's
+  on-disk layout, a one-cylinder type 0x0A partition with a normal and
+  advanced menu, timeout, default and one-time choices. LVM installs and
+  removes it and puts volumes on its menu (/BOOTMGR, BOOTOS2/BOOTDOS,
+  BOOTABLE, /ADDBOOTMENU); SETBOOT /T /M /X /n /IBA /IBD /B /Q work
+  against it, and IBM's SETBOOT reads rs2's settings. BIOS machines start
+  rs2 from primary or logical volumes or chain-load any other system.
+  Verified in QEMU/SeaBIOS (`cargo xtask bmdisk`; docs/UTILITIES.md)
+- done (2026-12-18): Cyrillic, Greek and Hebrew keyboards: KEYB/DEVINFO
+  layouts RU (RU441), RU443, UA (UA465), BY (BY463), BG (BG442),
+  MK (MK449), SR (SR450), GK (GK319), GK459 (EL459) and HE (HE212), code
+  page 1131, missing text-mode glyphs, a Latin/national group switch
+  (Right Ctrl / Left Ctrl, AltGr held); PM message queues follow the
+  process code page (WinSetCp, WinQueryCpList, WM_CHAR converted); 0xE0
+  is a grey-key prefix only with the extended bit (р and Ó were lost).
+  Typed in QEMU in CMD and a PM entry field
+- done (2026-12-18): browser: scripts keep running after a page loads
+  (DOM events with capture and bubbling, real-time timers,
+  XMLHttpRequest and fetch, the page restyled and repainted as scripts
+  change it, default actions after the handlers); CSS background images
+  (repeat, position, size with cover/contain); `position: fixed`; HTTP
+  keep-alive for HTTP and HTTPS and an HTTP cache in memory and on disk
+  (Cache-Control, Expires, ETag and Last-Modified with conditional
+  requests). WEBTEXT runs scripts at load and shares the cache. Tested
+  with `tools/scripts/webtest2.sh`, example.com and Wikipedia
+- done (2026-12-18): Qt 5.15 programs from the netlabs repository:
+  Designer, Assistant, Linguist and the widget examples, and QtWebEngine
+  (Chromium 83): the minimal and simplebrowser examples and Dooble show
+  HTTPS pages. Needed: a DLL that cannot keep its bases moves as one
+  block, rs2's DLLs keep their GOT in a section of its own,
+  WM_DRAWCLIPBOARD is not re-sent while being sent, and DosKillProcess
+  interrupts any process with XCPT_SIGNAL_KILLPROC that a handler may
+  continue (libcx passes shared memory and sockets so). PTHR01.DLL's
+  functions come from pthread-0.2.6 (BROWSER.md, COMPATIBILITY.md)
+- done (2026-12-18): Object REXX: the hang of IBM's OREXX.DLL running
+  ORXTEST, ORXSOM and ORXTEST in one CMD traced to IBM's own code (a dead
+  SOM server activity left in the free table, found again only for
+  process ids below 10; reproduced on Warp 4.52), not rs2's; rs2's
+  Object REXX passes at any id. `.Stream` objects open their own
+  handles, apart from the stream functions, with IBM's sharing and
+  errors, and UNINIT closes them; ORXLANG passes 125 of 125 on IBM's and
+  rs2's REXX (REXX.md)
 
 ## Milestone 4: Presentation Manager
 

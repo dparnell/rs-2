@@ -56,15 +56,28 @@ What is still to do. Everything already finished is in
 
 ## Milestone 3: rs2 user space
 
-- UNDELETE with deleted-file tracking (DELDIR), Boot Manager;
-  Cyrillic/Greek/Hebrew keyboard layouts
-- web browsers: scripts after loading (events, XMLHttpRequest),
-  background images, position: fixed, HTTP keep-alive and a cache
-- Qt 5 programs (Designer dies in QtCore; QtWebEngine waits for PTHR01
-  functions)
-- open problems: IBM's Object REXX hangs when ORXTEST, ORXSOM and ORXTEST
-  run in one CMD (a race in IBM's interpreter restart, REXX.md); rs2's
-  .Stream objects share the stream functions' handles (no UNINIT close)
+All of the milestone's planned work is done (COMPLETED.md). Left are
+checks and follow-ups:
+
+- UNDELETE: deletes from DOS sessions (INT 21h) and Win32 `DeleteFile`
+  through DELDIR, NTFS and exFAT, 64-bit programs that change DELDIR
+  while running, concurrent deletes under load
+- Boot Manager: real BIOS hardware and VMware's BIOS firmware, IBM's LVM
+  on an rs2 Boot Manager disk, drive swapping for systems on a second
+  disk, a "last booted" default, rs2's own FAT boot sector (so IBM's Boot
+  Manager or a plain MBR can start rs2), a boot menu for UEFI machines
+- keyboards: BG241 and GK220, IBM's own Latin/national toggle keys (rs2
+  uses Right/Left Ctrl), right-to-left display for Hebrew, OS/2 bitmap
+  fonts from disk following the code page in PM, MK and SR typed in a VM
+- web browsers (BROWSER.md, "Not done"): layout sizes for scripts
+  (offsetWidth, getBoundingClientRect, getComputedStyle), MutationObserver,
+  CORS, mouse-move and wheel events, module scripts, gradients and several
+  background layers, box-shadow, transforms, web fonts, :hover,
+  persistent cookies; WEBTEXT's size with Boa (16 MB)
+- Qt 5: fonts for non-Latin scripts, QtWebEngine on script-heavy sites,
+  typing into pages and video; sound (uniaud)
+- a PM program started as the init program gets no keys until its window
+  is clicked (seen while testing keyboards, not yet checked on main)
 
 ## Milestone 4: Presentation Manager
 
@@ -116,7 +129,8 @@ WIN16's USER and GDI core (plan: docs/WIN32.md).
 ## Milestone 5: install media
 
 - installing beside other partitions (the installer erases the whole
-  disk; FAT32, HPFS or JFS is chosen), a boot manager
+  disk; FAT32, HPFS or JFS is chosen), with the installer setting up
+  Boot Manager (done in Milestone 3) for the other systems
 - BIOS boot on real hardware and VMware (only QEMU's SeaBIOS so far)
 
 ## Later
