@@ -36,10 +36,12 @@ both ways.
 | REPLACE | Replaces or adds files | /A /P /R /S /U /W /F, DosCopy (EAs kept) |
 | SETBOOT | Start-up settings and restart | rs2's UEFI loader: `/T:x` sets `bootwait` in `\RS2\CMDLINE`, `/Q` shows it, `/B` and `/IBD:d` restart; Boot Manager options answer as IBM's SETBOOT without Boot Manager |
 | SYSLEVEL | Lists SYSLEVEL.xxx files | Searches the hard disks (or a directory) |
-| UNDELETE | Deleted files kept by DELDIR | rs2's file systems keep no deleted files yet: reports the missing DELDIR (SYS3194) or that there is nothing to undelete |
+| UNDELETE | Lists, restores or purges deleted files kept by DELDIR | IBM's `CONTROL.DEL` (below); `[d:][path][name] [/L \| /S] [/A] [/F]` (also /LIST, /ALL, /FORCE): /L lists, /S takes in the directories below, /A restores without asking, /F purges for good. A missing directory is created again; a file of the same name asks for another name (SYS3207/3208). Without a DELDIR entry for the drive SYS3194. CMD's DEL /F (DosForceDelete) bypasses DELDIR. |
 
 `RS2\UTILTEST.EXE` runs the utilities as child programs and checks their
-results (31 checks); boot it with a test drive from `cargo xtask disk`:
+results (61 checks with a separate test drive; the DELDIR checks run on
+the boot drive and on the test drive); boot it with a test drive from
+`cargo xtask disk`:
 
 ```text
 cargo xtask disk -o work/t1.img
@@ -48,6 +50,33 @@ cargo xtask run --headless --hdd work/t1.img --init "RS2\UTILTEST.EXE"
 
 Host tests cover the formats: `cargo test -p os2-backup -p os2-pack -p lvm
 -p hpfs -p jfs -p os2-rc`.
+
+## Deleted files (DELDIR)
+
+As in OS/2, keeping deleted files is DosDelete's work, above the file
+systems (`kernel/src/api/deldir.rs`, from IBM's `W_DOSDELETE` and its
+helpers in OS2KRNL), so FAT, HPFS, JFS and the others behave the same.
+DosDelete reads `DELDIR` from the environment of the program that
+deletes (through its PIB, so `SET DELDIR=` typed in CMD counts: rs2's CMD
+writes SET's changes back to its environment block) and takes the entry
+for the file's drive, `d:\path,KB` (entries separated by `;`; one without
+a size does not count). A file that is not read-only, hidden or system,
+on a local drive, is then moved into that directory as `DDHHMMSS.hh`
+(day, time and hundredths of the delete; a letter A-Z is added when the
+name is taken), made hidden and system, and recorded at the front of the
+directory's hidden `CONTROL.DEL`. Before the record is written, the
+oldest kept files are purged while the kept files and the control file
+together would be over the limit (the file just deleted always stays).
+When the file cannot be stored (CONTROL.DEL held open by UNDELETE, an
+error), it is deleted as before. DosForceDelete always frees the file.
+
+`CONTROL.DEL` is an array of 277-byte (0x115) records, newest first:
+the original path without the drive (`\DIR\FILE.TXT`, NUL-ended, 260
+bytes), the name in the storage directory (13 bytes) and the allocated
+size (u32). UNDELETE opens it deny-read-write while it works and writes
+it back without the records of the files it restored or purged, as IBM's
+does; IBM's UNDELETE.COM works on the files rs2 keeps and the other way
+round.
 
 ## Backup sets (`crates/os2-backup`)
 

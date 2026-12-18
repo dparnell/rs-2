@@ -133,6 +133,7 @@ pub fn run(sh: &mut Shell, s: &Simple) -> Option<u32> {
 pub fn end_local(sh: &mut Shell) {
     if let Some((env, dir, delayed)) = sh.locals.pop() {
         sh.env = env;
+        crate::rexx::env_to_block(sh);
         sh.delayed = delayed;
         let c = cstr(&dir);
         unsafe {

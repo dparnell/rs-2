@@ -87,7 +87,7 @@ level 4.
 | TEDIT.EXE | works | Opens, edits (cursor keys, typing in the file and on the command line) and redraws through VIO and KBD. Also in a PM window (it is WINDOWCOMPAT) and switched to the full screen and back with Alt+Home. |
 | SYSLEVEL.EXE | works | Finds `SYSLEVEL.OS2` and lists the component, version and CSD levels. |
 | TREE.COM | works | `TREE [d:] [/F]`. |
-| UNDELETE.COM | works | Reports the missing `DELDIR` setting. |
+| UNDELETE.COM | works | Lists (`/L`, `/S`), restores (`/A`) and purges (`/F`) the files rs2's DosDelete keeps in `DELDIR`: rs2 writes IBM's `CONTROL.DEL` format, and IBM's and rs2's UNDELETE can take turns on it (checked in QEMU). |
 | UNPACK.EXE, UNPACK2.EXE | works | Unpack IBM packed files (UNPACK hands newer files to UNPACK2). |
 | XCOPY.EXE | works | Including `/S /E`, wildcard targets. |
 | XDFCOPY.EXE | works | Reports that XDFLOPPY.FLT is not loaded. |

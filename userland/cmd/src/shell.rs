@@ -72,6 +72,7 @@ impl Shell {
         if !value.is_empty() {
             self.env.push((name, value.to_string()));
         }
+        crate::rexx::env_to_block(self);
     }
 
     /// The environment block for DosExecPgm.

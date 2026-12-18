@@ -154,8 +154,10 @@ fn main(s: &os2::Startup) -> u32 {
         err(3192, &[], "The path or a parameter is not valid.\r\n");
         return 1;
     }
-    // A directory stands for every file in it.
-    if spec.is_some() && is_dir(&target) {
+    // A directory (a drive's root too) stands for every file in it.
+    if target.ends_with('\\') {
+        target.push('*');
+    } else if spec.is_some() && is_dir(&target) {
         target = utils::files::join(&target, "*");
     }
     let drive = target.chars().next().map_or('C', |c| c.to_ascii_uppercase());

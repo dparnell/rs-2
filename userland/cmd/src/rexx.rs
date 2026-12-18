@@ -78,8 +78,10 @@ fn env_from_block(sh: &mut Shell) {
 
 /// Write the shell's variables into the process's environment block (in
 /// place when they fit, else in a new block the PIB points to); the
-/// program name and arguments after the variables are kept.
-fn env_to_block(sh: &Shell) {
+/// program name and arguments after the variables are kept. SET does this
+/// too, so that what the system reads from CMD's own environment (DELDIR
+/// for DosDelete) follows SET, as with IBM's CMD.
+pub fn env_to_block(sh: &Shell) {
     let p = pib();
     if p.is_null() || unsafe { (*p).pchenv }.is_null() {
         return;

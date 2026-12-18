@@ -352,6 +352,13 @@ fn deldir(d: char) {
     let left = find_all(&join(&store, "*"), FILE_HIDDEN | FILE_SYSTEM).len();
     check(&alloc::format!("{tag} the size limit purges the oldest"), records() == 1 && newest.ends_with("\\B.TXT") && left == 2);
 
+    // SET in CMD reaches what DosDelete reads from CMD's environment.
+    put(&a, "set in CMD\r\n");
+    run_env(&cmd, &alloc::format!("/C SET DELDIR={store},512& DEL {a}"), "", Some(&["X=1"]));
+    check(&alloc::format!("{tag} SET DELDIR in CMD applies to DEL"), !exists(&a) && records() == 2);
+    let (rc, _) = undel(&alloc::format!("{a} /A /F"), "");
+    check(&alloc::format!("{tag} UNDELETE /A /F purges one file"), rc == 0 && records() == 1);
+
     // Without DELDIR for the drive, nothing is kept.
     put(&a, "x\r\n");
     run_env(&cmd, &alloc::format!("/C DEL {a}"), "", Some(&["DELDIR=Q:\\DELETE,100"]));

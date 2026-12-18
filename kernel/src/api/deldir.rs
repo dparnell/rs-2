@@ -68,7 +68,7 @@ pub fn keep(c: &Ctx, f: &dyn FileSystem, p: &FullPath) -> Option<Result<(), u32>
     if p.is_unc() || f.remote_name().is_some() {
         return None;
     }
-    let value = super::doscalls::env_value(c, "DELDIR")?;
+    let value = env_var(c, "DELDIR")?;
     let (dir, max) = entry_for(&value, p.drive)?;
     let dir = super::file::resolve(c, &dir).ok()?;
     if dir.drive != p.drive || dir.parts.is_empty() {
@@ -101,6 +101,27 @@ pub fn keep(c: &Ctx, f: &dyn FileSystem, p: &FullPath) -> Option<Result<(), u32>
     }
     let _ = f.set_info(&kept, &SetInfo { attr: Some(attr::HIDDEN | attr::SYSTEM), ..Default::default() });
     Some(Ok(()))
+}
+
+/// A variable of the caller's environment, read where its PIB points
+/// (CMD moves its environment there when SET makes it grow), as OS/2
+/// reads the environment of the program that deletes.
+fn env_var(c: &Ctx, name: &str) -> Option<String> {
+    let pib = c.process.info + crate::task::process::info::PIB;
+    let mut a = c.read_u32(pib + 16).filter(|&a| a != 0).unwrap_or(c.process.env);
+    for _ in 0..4096 {
+        let s = c.read_str(a, 4096)?;
+        if s.is_empty() {
+            return None;
+        }
+        if let Some((k, v)) = s.split_once('=') {
+            if k.eq_ignore_ascii_case(name) {
+                return Some(String::from(v));
+            }
+        }
+        a += s.chars().count() as u32 + 1;
+    }
+    None
 }
 
 /// Create the storage directory and the directories above it.
