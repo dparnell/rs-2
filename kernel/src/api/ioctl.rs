@@ -882,8 +882,8 @@ fn dos_dev(_c: &Ctx, r: &Req) -> u32 {
 ///
 /// | function | parameters | data |
 /// |----------|------------|------|
-/// | 0x5F set layout   | char id[4] ("GR"), USHORT code page (0 = keep) | — |
-/// | 0x7C query layout | — | char id[4], USHORT code page |
+/// | 0x5F set layout   | char id[4] ("GR"), USHORT code page (0 = keep), or char id[8] ("RU443"), USHORT code page | — |
+/// | 0x7C query layout | — | char id[4], USHORT code page; with 12 bytes of data: char id[8], USHORT code page, USHORT 1 = national group |
 fn kbd(c: &Ctx, r: &Req) -> u32 {
     use crate::conkbd;
     use crate::kbd::layout;
@@ -893,23 +893,45 @@ fn kbd(c: &Ctx, r: &Req) -> u32 {
     match r.function {
         // rs2: set and query the keyboard layout.
         0x5f => {
-            let Some(p) = c.read_vec(r.params, 6) else { return err::INVALID_ADDRESS };
-            let id: alloc::string::String = p[..4].iter().take_while(|&&b| b != 0).map(|&b| b as char).collect();
-            let cp = u16::from_le_bytes([p[4], p[5]]);
+            let n: usize = if r.params_len >= 10 { 8 } else { 4 };
+            let Some(p) = c.read_vec(r.params, n as u32 + 2) else { return err::INVALID_ADDRESS };
+            let id: alloc::string::String = p[..n].iter().take_while(|&&b| b != 0).map(|&b| b as char).collect();
+            let cp = u16::from_le_bytes([p[n], p[n + 1]]);
             if cp != 0 {
                 match crate::nls::keyboard_cp(cp) {
                     Ok(cp) => layout::set_codepage(cp),
                     Err(e) => return e,
                 }
             }
-            if layout::set_layout(&id) { 0 } else { err::INVALID_PARAMETER }
+            if !layout::set_layout(&id) {
+                return err::INVALID_PARAMETER;
+            }
+            // A national layout without a code page given types in its own
+            // code page when that is prepared (CODEPAGE=).
+            if cp == 0 && layout::has_national() {
+                if let Some(lcp) = layout::layout_codepage(&id).filter(|&c| crate::nls::is_prepared(c)) {
+                    if let Ok(k) = crate::nls::keyboard_cp(lcp) {
+                        layout::set_codepage(k);
+                    }
+                }
+            }
+            0
         }
         0x7c => {
-            let mut b = [0u8; 6];
             let id = layout::layout_id().as_bytes();
-            b[..id.len().min(4)].copy_from_slice(&id[..id.len().min(4)]);
-            b[4..].copy_from_slice(&layout::codepage().to_le_bytes());
-            if c.write(r.data, &b) { 0 } else { err::INVALID_ADDRESS }
+            let ok = if r.data_len >= 12 {
+                let mut b = [0u8; 12];
+                b[..id.len().min(8)].copy_from_slice(&id[..id.len().min(8)]);
+                b[8..10].copy_from_slice(&layout::codepage().to_le_bytes());
+                b[10] = layout::national() as u8;
+                c.write(r.data, &b)
+            } else {
+                let mut b = [0u8; 6];
+                b[..id.len().min(4)].copy_from_slice(&id[..id.len().min(4)]);
+                b[4..].copy_from_slice(&layout::codepage().to_le_bytes());
+                c.write(r.data, &b)
+            };
+            if ok { 0 } else { err::INVALID_ADDRESS }
         }
         // KBD_SETTRANSTABLE (a translation table: the layout tables belong
         // to the keyboard layer), KBD_SETFGNDSCREENGRP,

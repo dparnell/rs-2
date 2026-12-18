@@ -54,7 +54,8 @@ fn key_bytes(k: &KeyInfo) -> [u8; 10] {
     b[0] = k.ch;
     b[1] = k.scan;
     b[2] = k.status;
-    b[3] = 0;
+    // bNlsShift: the national group of a two-group layout is selected.
+    b[3] = crate::kbd::layout::national() as u8;
     b[4..6].copy_from_slice(&k.shift.to_le_bytes());
     b[6..10].copy_from_slice(&k.time.to_le_bytes());
     b
