@@ -110,7 +110,7 @@ receives, its ancestors' CClassData are 1021, 1030 and 1033).
 | 510 | ODWindowState | 0 RegisterWindow, 1 RegisterWindowForFrame, 2 AcquireWindow(id), 16 CopyBaseMenuBar, 29 CopyBasePopup | MM |
 | 528 | OSAScriptingComponent | 7-39 (17 OSA methods: OSACompile, OSAExecute, OSALoad, OSAStore, OSADisplay, OSAScriptError, ...: REXXScriptingComponent overrides them) | OREXXSC |
 | 1001 | AETE dictionary class (name unknown) | 2, 6, 9, 12, 14 | OREXXSC |
-| 1004, 1013, 1016, 1019, 1034, 1040, 1043, 1046 | further dictionary classes (names unknown) | a few each | OREXXSC |
+| 1004, 1013, 1016, 1019, 1034, 1040, 1043, 1046 | further dictionary classes (IBM's names unknown; rs2's in `aete.rs`) | a few each | OREXXSC |
 
 CClassData-only imports (C++ `new` ancestry checks): 203, 266, 272, 323,
 392, 443, 452, 455, 485, 1000, 1021, 1030, 1033. NewClass imports: 205,
@@ -185,12 +185,13 @@ Real behaviour (milestone 1):
   (rectangles, fixed point), ODTransform (offset and scale: TransformPoint,
   InvertPoint, compose, copy, GetMATRIXLF), ODCanvas.
 
-Stubs (they exist with the right tokens and return defaults): the
-arbitrator's focus model is a simple owner table; menus, help, status
-line, settings, clipboard, drag and drop, links, undo, translation, the
-dispatcher and the docshell's event loop; the Apple Event Manager
-functions (they fail with `errAEEventNotHandled`) and the OSA/AETE
-classes.
+Stubs in milestone 1 (they existed with the right tokens and returned
+defaults): the arbitrator's focus model was a simple owner table; menus,
+help, status line, settings, clipboard, drag and drop, links, undo,
+translation, the dispatcher and the docshell's event loop; the Apple
+Event Manager functions and the OSA/AETE classes. Later milestones made
+all of these real except translation and name spaces (see the sections
+below).
 
 ### Container file format (rs2's own)
 
@@ -202,6 +203,16 @@ Storage unit 1 is the draft properties (the root part's storage unit
 reference is its `OpenDoc:Draft:RootPart` property). A storage unit
 reference inside a value is the 4-byte ID of the storage unit it names
 (strong references with the top bit clear, weak ones with it set).
+
+A document with more than one draft is written as `RS2ODOC2`: the 8-byte
+magic, a u32 draft count, then per draft (the base draft first) its u32
+ID, a u32 length and its units encoded as an `RS2ODOC1` file (magic
+included). A document with only its base draft is still written as
+`RS2ODOC1`; both are read.
+
+A link's content goes to a link file beside the document (`X.OD` ->
+`X.L<id>`, the link source's ID): u32 update ID, u32 change time, then
+the content's unit encoded as above.
 
 ## Events, focus and menus (milestone 2)
 
@@ -458,17 +469,15 @@ Milestone 3 tests:
   - dnd-part-moved.png, dnd-wav-dropped-mmaudiopart.png
   - statusline-mmaudiopart-menu-hint.png, help-mmparts-index.png
 
-Still stubs or missing:
+Still stubs or missing (links, undo, nested drafts and rendering for
+other programs came in milestone 4, below):
 
-- links, undo, translation and name spaces
+- translation and name spaces
 - polygons as shapes
-- nested drafts and draft history
+- draft history beyond the stack of drafts
 - the window state's own persistence
-- **Drag and drop:**
-  - the drag image is the system's file pointer, not a picture of the
-    part
-  - rendering exchange (DM_RENDER) for parts dragged to other programs
-    is not done
+- **Drag and drop:** the drag image is the system's file pointer, not a
+  picture of the part
 - **Status line:** it stays until the next text (IBM clears it when the
   `Statusline` focus moves); it overlaps the bottom of the root facet.
 - **Selected menu:** IBM's "View as" items live in a submenu 0x501b that
@@ -481,8 +490,201 @@ directly, not through `somsup::call`.
 Next steps:
 
 - the "View as" submenu (0x501b) as IBM's base menu has it
-- rendering exchange for parts dropped on other programs
 - MMVideoPart with an AVI file
+
+## Undo, nested drafts, links, rendering for other programs (milestone 4)
+
+No program on the Warp 4.52 CDs uses these: IBM's multimedia parts leave
+UndoAction, RedoAction, CreateLink, LinkUpdated, LinkStatusChanged and
+FulfillPromise empty or only render their own files. So the ordinals of
+the classes no client imports are assumed: the alphabetical export order
+puts them in the gaps, and their release orders follow OpenDoc's
+published IDL (declaration order, private methods last). ODTEST M4 and
+ODSHELL are the clients.
+
+| Class | Ordinals (assumed) |
+|---|---|
+| ODBaseLink | 236-238 |
+| ODBaseLinkSource | 239-241 |
+| ODLink | 356-358 |
+| ODLinkSource | 365-367 |
+| ODLinkSpec | 371-373 |
+| ODUndo | 497-499 |
+
+### Undo (`undo.rs`)
+
+ODUndo is the session's action history (`GetUndo` on the session):
+
+| Index | Method |
+|---|---|
+| 0 | AddActionToHistory(part, actionData*, actionType, undoLabel*, redoLabel*) |
+| 1 | Undo() |
+| 2 | Redo() |
+| 3 | MarkActionHistory() |
+| 4 | ClearActionHistory(respectMarks) |
+| 5 | ClearRedoHistory() |
+| 6 | PeekUndoHistory(*part, *actionData, *actionType, *label) |
+| 7 | PeekRedoHistory(*part, *actionData, *actionType, *label) |
+| 8 | AbortCurrentTransaction() |
+| 9 | InitUndo() |
+
+- An action is a part, a copy of its action data, a type and two labels
+  (ODIText). kODBeginAction ... kODEndAction make one transaction that
+  undoes and redoes as a whole, across parts.
+- Undo calls the parts' UndoAction (newest first), Redo their RedoAction
+  (oldest first). A new action clears the redo history.
+- An action that leaves the history goes to its part's
+  DisposeActionState (kODDone from the undo side, kODUndone from the redo
+  side).
+- Marks fence the history: Undo stops at a mark; ClearActionHistory with
+  kODRespectMarks clears back to the latest mark.
+- The standard dispatcher handles Edit/Undo (0x5000) and Edit/Redo
+  (0x5002) when the part does not, and labels them from the history
+  ("Undo Typing").
+
+### Nested drafts (`storage.rs`)
+
+- A document holds a stack of drafts, the base draft first.
+- CreateDraft(below, releaseBelow) on the top draft: the open parts,
+  frames, links and link sources move to the new draft; the one below
+  keeps a snapshot and becomes read-only.
+- AcquireDraft by ID or position (kODPosFirstBelow, kODPosLastAbove, the
+  top or the base draft); Exists; GetPermissions.
+- A read-only draft refuses changes with kODErrInvalidPermissions.
+- SaveToAPrevious, CollapseDrafts, RemoveChanges, RemoveFromDocument,
+  IsNewDraft.
+- The file format is `RS2ODOC2` (above).
+
+### Links (`link.rs`)
+
+OpenDoc's flow:
+
+1. On Copy, the source part writes a link spec into the clipboard
+   (CreateLinkSpec, WriteLinkSpec into `OpenDoc:Property:LinkSpec`).
+2. Paste Link: the destination reads it (ReadLinkSpec) and calls
+   AcquireLink(0, spec). The draft asks the source part for a link source
+   (ODPart::CreateLink with the spec's part data); the part makes one
+   (CreateLinkSource), writes the content and calls ContentUpdated.
+3. The destination registers (RegisterDependent). It gets
+   ODPart::LinkUpdated(link, updateID) when the content changes, then
+   locks the link, reads its content unit and unlocks it.
+4. The source changes the content with Lock, Clear, writes, ContentUpdated
+   and Unlock. With auto-export on (the default) the content goes to the
+   links at once; otherwise at Export.
+5. ODFrame::ChangeLinkStatus tells the frame's part (LinkStatusChanged).
+
+Release orders:
+
+- ODBaseLinkSource: Lock, Unlock, GetContentStorageUnit, ContentUpdated,
+  Clear, GetUpdateID, GetChangeTime, SetAutoExport, IsAutoExport,
+  Export, ShowLinkSourceInfo, InitBaseLinkSource, then rs2's
+  GetSourcePart.
+- ODBaseLink: Lock, Unlock, GetContentStorageUnit, RegisterDependent,
+  UnregisterDependent, GetUpdateID, GetChangeTime, ShowSourceContent,
+  ShowLinkDestinationInfo, InitBaseLink, then rs2's GetLinkSource.
+- ODLinkSpec: WriteLinkSpec, ReadLinkSpec, InitLinkSpec, GetPart,
+  GetPartData, FromThisDraft.
+- ODDraft's CreateLinkSpec, CreateLinkSource, AcquireLinkSource,
+  AcquireLink, RemoveLink and RemoveLinkSource.
+
+Between processes:
+
+- A spec names its process (PID), draft and part.
+- When the source is in another process, AcquireLink sends it the Apple
+  event `rs2l`/`crea` (params drft, part, data, from; the reply has the
+  link source's ID and its link file).
+- The source writes the link file after each update and sends
+  `rs2l`/`updt` (file, doc, lsid, updt, time) to each process holding a
+  link. There the links read the file and tell their dependents.
+- The handlers are installed with the session's SetHAB.
+
+Links and link sources are persistent objects with units of their own in
+the draft; a link keeps its source (a local link source's ID, or the
+source document's file and link source ID). Dependents are not saved:
+parts register again when they are read back, as in OpenDoc.
+
+ShowLinkSourceInfo, ShowLinkDestinationInfo and ShowSourceContent (the
+link dialogs) do nothing.
+
+### Rendering for programs that are not OpenDoc's (`dnd.rs`)
+
+A part dragged out of a document window offers renderings that any PM
+program can ask for with DM_RENDER and a file name:
+
+- **A part's own offer**, as IBM's MMBasePart sets it up before
+  StartDrag: a DRAGITEM in the drag-and-drop content unit
+  (`Contents`/`OS2:Type:Dragitem`: its types, RMF and file names), and a
+  promise for each rendering (SetPromiseValue, with the RMF as the value
+  type). For DM_RENDER, OPENDOC.DLL puts the name to render to in
+  `Contents`/`OS2:Type:FileType` (260 bytes) and the operation in
+  `OS2:Type:DragOperation`, as MMBasePart reads them. Then it calls the
+  promising part's FulfillPromise, which writes the file.
+- **Any other part:** OPENDOC.DLL renders:
+  - `<DRM_OS2FILE,DRF_TEXT>`, the text value of the part's unit, if it
+    has one;
+  - `<DRM_OS2FILE,DRF_BITMAP>`, an OS/2 1.x 24-bit .BMP of the frame,
+    drawn into a memory presentation space;
+  - `<DRM_OS2FILE,DRF_METAFILE>`, a .MET of the frame's drawing (in
+    window coordinates).
+- The source answers DM_RENDERPREPARE and posts DM_RENDERCOMPLETE
+  (DMFL_RENDEROK or DMFL_RENDERFAIL). It keeps the DRAGINFO until
+  DM_ENDCONVERSATION or the next drag, so a target can render after the
+  drop has returned.
+
+Promises are kept in the storage unit:
+
+- SetPromiseValue records the promising part.
+- GetPromiseValue gives the value as it is, and the part.
+- IsPromiseValue and ClearAllPromises.
+- ResolveAllPromises calls FulfillPromise for each.
+- Reading a promised value (GetValue, GetSize) fulfils it first.
+
+### ODSHELL
+
+- **Edit menu:** Undo and Redo, labelled from the history. RS2TextPart's
+  typing, Cut, Paste and Clear can be undone (Clear is a two-action
+  transaction).
+- **Document/Create draft:** saves and freezes the draft; the title shows
+  "(draft N)". ODSHELL opens a document's top draft.
+- **Links:** Copy also puts a link spec on the clipboard. Edit/Paste link
+  makes a link to the copied part. RS2TextPart shows the linked text in
+  blue under its own and updates it when the source changes.
+  RS2TextPart is a link source, and its text is published on every
+  change. Links and link sources are saved with the part.
+
+### Tests
+
+**`ODTEST M4`: all checks pass.**
+
+| Area | Checks |
+|---|---|
+| undo | 19 |
+| nested drafts | 14 |
+| links (same process, another document) | 15 |
+| links between processes (`ODTEST LINKSRC`, a child process holds the source) | 5 |
+| rendering for another program (`ODTEST DROPTGT`, a plain PM window in a child process) | 8 |
+
+The rendering checks cover text, a bitmap (its size and colour checked),
+a metafile, a promised rendering through FulfillPromise, GetPromiseValue
+and ResolveAllPromises.
+
+ODTEST (116), ODTEST MMODPTS (12) and ODTEST OREXXSC (19) still pass.
+
+Screenshots in work/progress/opendoc/:
+
+- m4-undo-redo-menu.png, m4-after-undo2-redo1.png
+- m4-drafts-menu.png, m4-draft2-undo-typing.png
+- m4-paste-link-menu.png, m4-link-updated.png
+
+### Not done
+
+- **ODTranslation** (488-490 by the export order) and translation
+  between kinds. No translators.
+- The clipboard still exports only CF_TEXT: no CF_BITMAP or CF_METAFILE.
+- The link info dialogs, and links to parts of documents that are not
+  open.
+- Rendering with IBM's MMAudioPart as the dragged part (its
+  FulfillPromise) is not checked. ODTEST's own part plays its role.
 
 ## OREXXSC: Object REXX scripting (milestone 4)
 
@@ -706,9 +908,16 @@ numbers from its disassembly):
   (ODAETECursor objects, which the caller frees with somDestruct). The
   dictionary and the suites are ODAETELists.
 - The dictionary: SuiteCursor (9), FindClass(name) (14), EventCursor (6).
-- A suite: ClassCursor (7), FindEventByID (19).
-- ODAETEClass (1004): GetInfo (3) and FindProperty(name) (10).
+- A suite: ClassCursor (7), FindEventByID (19), FindClassByID(code)
+  (21), FindEnumeration(type) (24). The last two also look in the
+  dictionary's other suites.
+- ODAETEClass (1004): GetInfo (3), FindProperty(name) (10) and
+  FindPropertyByID(code) (11).
 - ODAETEProperty (1043): GetInfo (0).
+- ODAETEEvent (1019) is an ODAETEList too: OREXXSC walks its parameters
+  with First/Next over its ParamCursor (3).
+- ODAETEEnumeration (1013): FindEnumeratorByID(code) (7).
+  ODAETEEnumerator (1016): GetInfo (0), name at 0, code at 0x100.
 - An event's record also gives its parameter count (at 0x416).
 - The 'aete' gives each suite its classes (properties, elements),
   comparisons and enumerations.
@@ -788,6 +997,27 @@ AEResolve works like this:
   process).
 - An event without a direct parameter must have 0x6E756C6C in its
   record there, where OREXXSC's other checks use 0x6C6C756E.
+- **Parameters and object specifiers** (OREXXSC's OSAEventToRexxCode,
+  GetAdditionalParms, parm2String and CreateString, read in Ghidra with
+  orexxsc.sym):
+  - Named parameters become `AdditionalParms~setentry(name, value)`
+    lines, and the event line passes `AdditionalParms`.
+  - A parameter whose flags have 0x20 is an enumerator: it is written by
+    name (suite 24, enumeration 7, enumerator 0).
+  - An object specifier is written container first, by class name (suite
+    21) and key ("part [2]"), and a property by its name (class 11).
+  - For a property, OREXXSC looks up class 'prop'. When the terminology
+    has none, each suite has a hidden class "property" that finds any
+    class's property by code.
+  - OREXXSC copies every other value's data as text, so the recorder is
+    handed a copy of the event whose integers ('long', 'shor') hold their
+    decimal text.
+  - Example (ODTEST): `AdditionalParms~setentry(colour, blue)`,
+    `AdditionalParms~setentry(times, 3)`,
+    `theapp part [2]text~paint(AdditionalParms)`.
+  - IBM's format strings write `/n` where a line break is meant, and put
+    no separator between a container and what it contains. rs2 keeps
+    both.
 - ODSHELL's Document/Record script starts and stops recording, and
   writes the result to `C:\RECORDED.CMD` and the status line.
   Document/Play sound is an event ODSHELL sends itself.
@@ -798,15 +1028,15 @@ AEResolve works like this:
 - `ODTEST`: 116 checks pass. Among them are AEResolve (2) and
   cross-process events (3: `ODTEST AERECV`, a second ODTEST that
   receives them).
-- `ODTEST OREXXSC`: 18 checks pass, adding NOVALUE, get with an object
+- `ODTEST OREXXSC`: 19 checks pass, adding NOVALUE, get with an object
   specifier, set with a named parameter, an object that is not there,
-  and recording.
+  recording, and recording an event with an object specifier, an
+  enumerated parameter and a number.
 
 **Not yet:**
 
-- Recording events that have parameters or object specifiers. OREXXSC
-  writes those through further terminology methods (1004 m11, 1013 m7,
-  1016 m0, 1046 m21/m24) that still fail.
+- Recording ranges, lists and 'whose' tests in object specifiers: OREXXSC
+  has code for them, but nothing here sends them.
 - Comparisons and enumerations as REXX values; 'whose' tests and
   ranges in AEResolve (accessors get the key data as it is).
 - IBM's REXX.IMG classes themselves.

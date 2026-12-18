@@ -100,10 +100,20 @@ unsafe extern "C" {
     static ODObjectClassData: [usize; 8];
     #[link_name = "OPENDOC.219"]
     static ODArbitratorClassData: [usize; 15];
+    #[link_name = "OPENDOC.498"]
+    static ODUndoClassData: [usize; 12];
+    #[link_name = "OPENDOC.237"]
+    static ODBaseLinkClassData: [usize; 13];
+    #[link_name = "OPENDOC.240"]
+    static ODBaseLinkSourceClassData: [usize; 15];
+    #[link_name = "OPENDOC.372"]
+    static ODLinkSpecClassData: [usize; 8];
     #[link_name = "OPENDOC.291"]
     static ODClipboardClassData: [usize; 13];
     #[link_name = "PMWIN.919"]
     fn WinPostMsg(hwnd: u32, msg: u32, mp1: usize, mp2: usize) -> u32;
+    #[link_name = "PMWIN.765"]
+    fn WinInvalidateRect(hwnd: u32, rect: usize, children: u32) -> u32;
     #[link_name = "PMWIN.877"]
     fn WinSetWindowText(hwnd: u32, text: *const u8) -> u32;
     #[link_name = "PMGPI.592"]
@@ -207,6 +217,105 @@ struct TextPart {
     /// The embedded frame's ID (0: none).
     child: usize,
     color: i32,
+    /// Its link source (made when another part pastes a link to it).
+    source: usize,
+    /// The link it shows (Edit/Paste link) and the text it brought.
+    link: usize,
+    linked: Vec<u8>,
+}
+
+const PROP_LINK: &[u8] = b"rs2:TextPart:Link\0";
+const PROP_LINK_SOURCE: &[u8] = b"rs2:TextPart:LinkSource\0";
+const TYPE_ID: &[u8] = b"rs2:Type:ID\0";
+const CMD_PASTE_LINK: u32 = 0x5112;
+
+fn part_draft(this: usize, ev: usize) -> usize {
+    let su = m(cd!(ODPersistentObjectClassData), 4, &[this, ev]);
+    if su == 0 { 0 } else { m(cd!(ODStorageUnitClassData), 1, &[su, ev]) }
+}
+
+/// The part's text into its link source (which passes it on to the links).
+fn publish(this: usize, ev: usize) {
+    let ls = tp(this).source;
+    if ls == 0 {
+        return;
+    }
+    let c = unsafe { cd!(ODBaseLinkSourceClassData) };
+    let mut key = 0u32;
+    if m(c, 0, &[ls, ev, 0, &mut key as *mut u32 as usize]) & 0xff == 0 {
+        return;
+    }
+    let su = m(c, 2, &[ls, ev, key as usize]);
+    let t = tp(this).text.clone();
+    su_set(su, PROP_TEXT, TYPE_TEXT, &t);
+    m(c, 3, &[ls, ev, 0, key as usize]); // ContentUpdated
+    m(c, 1, &[ls, ev, key as usize]);
+}
+
+/// ODPart::CreateLink: the part's text is the link's content.
+extern "C" fn part_create_link(this: usize, ev: usize, _data: usize) -> usize {
+    if tp(this).source == 0 {
+        let dr = part_draft(this, ev);
+        tp(this).source = m(cd!(ODDraftClassData), 27, &[dr, ev, this]); // CreateLinkSource
+        publish(this, ev);
+    }
+    let ls = tp(this).source;
+    if ls != 0 {
+        unsafe { m(cd!(ODRefCntObjectClassData), 1, &[ls, ev]) }; // the caller's reference
+    }
+    ls
+}
+
+/// ODPart::LinkUpdated: show the link's new text.
+extern "C" fn part_link_updated(this: usize, ev: usize, link: usize, _id: usize) -> usize {
+    let c = unsafe { cd!(ODBaseLinkClassData) };
+    let mut key = 0u32;
+    if m(c, 0, &[link, ev, 0, &mut key as *mut u32 as usize]) & 0xff != 0 {
+        let su = m(c, 2, &[link, ev, key as usize]);
+        tp(this).linked = su_get(su, PROP_TEXT, TYPE_TEXT).unwrap_or_default();
+        m(c, 1, &[link, ev, key as usize]);
+    }
+    redraw();
+    0
+}
+
+/// Edit/Paste link: the link spec on the clipboard becomes a link whose
+/// text the part shows under its own.
+fn paste_link(this: usize, ev: usize) -> bool {
+    let dr = part_draft(this, ev);
+    unsafe {
+        let clip = m(cd!(ODBaseSessionClassData), 2, &[SESSION, ev]);
+        let csu = m(cd!(ODClipboardClassData), 2, &[clip, ev]);
+        let sp = m(cd!(ODDraftClassData), 26, &[dr, ev, 0, 0]); // CreateLinkSpec
+        m(cd!(ODLinkSpecClassData), 1, &[sp, ev, csu]); // ReadLinkSpec
+        let link = if EV.major == 0 { m(cd!(ODDraftClassData), 29, &[dr, ev, 0, sp]) } else { 0 }; // AcquireLink
+        somsup::free_object(sp);
+        if EV.major != 0 || link == 0 {
+            somsup::somExceptionFree(&raw mut EV);
+            EV.major = 0;
+            println!("odshell: no link to paste");
+            return false;
+        }
+        if tp(this).link != 0 && tp(this).link != link {
+            m(cd!(ODBaseLinkClassData), 4, &[tp(this).link, ev, this]); // UnregisterDependent
+            release(tp(this).link);
+        }
+        tp(this).link = link;
+        m(cd!(ODBaseLinkClassData), 3, &[link, ev, this, 0]); // RegisterDependent
+        println!("odshell: link pasted");
+    }
+    true
+}
+
+fn redraw() {
+    unsafe {
+        if WINDOW != 0 {
+            m(cd!(ODWindowClassData), 23, &[WINDOW, ev()]);
+        }
+        if FRAME_HWND != 0 {
+            WinInvalidateRect(FRAME_HWND, 0, 1);
+        }
+    }
 }
 
 fn ccd() -> *const usize {
@@ -244,6 +353,24 @@ extern "C" fn part_init_storage(this: usize, ev: usize, su: usize, w: usize) -> 
             tp(this).child = m(cd!(ODStorageUnitClassData), 37, &[su, ev, r.as_ptr() as usize]);
         }
     }
+    // Its links, as they were saved: the part registers again.
+    let dr = part_draft(this, ev);
+    if let Some(id) = su_get(su, PROP_LINK_SOURCE, TYPE_ID).filter(|v| v.len() == 4) {
+        tp(this).source = m(cd!(ODDraftClassData), 28, &[dr, ev, u32::from_le_bytes([id[0], id[1], id[2], id[3]]) as usize]);
+    }
+    if let Some(id) = su_get(su, PROP_LINK, TYPE_ID).filter(|v| v.len() == 4) {
+        let link = m(cd!(ODDraftClassData), 29, &[dr, ev, u32::from_le_bytes([id[0], id[1], id[2], id[3]]) as usize, 0]);
+        if link != 0 {
+            tp(this).link = link;
+            unsafe { m(cd!(ODBaseLinkClassData), 3, &[link, ev, this, 0]) };
+        }
+    }
+    unsafe {
+        if EV.major != 0 {
+            somsup::somExceptionFree(&raw mut EV);
+            EV.major = 0;
+        }
+    }
     0
 }
 
@@ -259,6 +386,12 @@ extern "C" fn part_externalize(this: usize, ev: usize) -> usize {
         let mut r = [0u8; 4];
         m(cd!(ODStorageUnitClassData), 32, &[su, ev, tp(this).child, r.as_mut_ptr() as usize]);
         su_set(su, PROP_CHILD, TYPE_REF, &r);
+    }
+    for (prop, o) in [(PROP_LINK, tp(this).link), (PROP_LINK_SOURCE, tp(this).source)] {
+        if o != 0 {
+            let id = m(cd!(ODPersistentObjectClassData), 5, &[o, ev]) as u32;
+            su_set(su, prop, TYPE_ID, &id.to_le_bytes());
+        }
     }
     0
 }
@@ -316,6 +449,13 @@ extern "C" fn part_draw(this: usize, ev: usize, facet: usize, shape: usize) -> u
         GpiBox(hps, 2, &[rt, tp_], 0, 0); // DRO_OUTLINE
         let t = &tp(this).text;
         GpiCharStringAt(hps, &[l + 6, tp_ - 18], t.len() as i32, t.as_ptr());
+        if tp(this).link != 0 {
+            // The linked text, in blue under a line.
+            let mut lt = b"Linked: ".to_vec();
+            lt.extend_from_slice(&tp(this).linked);
+            GpiSetColor(hps, 0x0000c0);
+            GpiCharStringAt(hps, &[l + 6, tp_ - 40], lt.len() as i32, lt.as_ptr());
+        }
     }
     0
 }
@@ -327,6 +467,7 @@ const CMD_CLOSE: u32 = 0x5101;
 const CMD_RUN_SCRIPT: u32 = 0x5102;
 const CMD_RECORD: u32 = 0x5103;
 const CMD_PLAY_SOUND: u32 = 0x5104;
+const CMD_CREATE_DRAFT: u32 = 0x5105;
 // IBM's OpenDoc command IDs (MMODPTS's EventMenuCommand handles these).
 const CMD_CUT: u32 = 0x5001;
 const CMD_COPY: u32 = 0x5003;
@@ -345,12 +486,16 @@ fn menu_hint(id: u32) -> &'static [u8] {
         CMD_SAVE => b"Saves the document",
         CMD_CLOSE => b"Closes the document window",
         CMD_RECORD => b"Starts or stops recording what you do as a REXX script (C:\\RECORDED.CMD)",
+        CMD_CREATE_DRAFT => b"Saves the document and starts a new draft on top of it (the earlier draft is kept, read-only)",
         CMD_PLAY_SOUND => b"Plays the embedded sound (an Apple event to ODSHELL itself)",
         CMD_RUN_SCRIPT => b"Runs C:\\ODSCRIPT.CMD (Object REXX, through OpenDoc's scripting component)",
         CMD_CUT => b"Moves the selected part's text to the clipboard",
         CMD_COPY => b"Copies the selected part's text to the clipboard",
         CMD_PASTE => b"Inserts the clipboard's text",
-        CMD_DELETE => b"Deletes the selection",
+        CMD_PASTE_LINK => b"Shows the copied part's text here, kept up to date (an OpenDoc link)",
+        CMD_DELETE => b"Clears the part's text and colour (one undoable action)",
+        0x5000 => b"Undoes the last action",
+        0x5002 => b"Redoes the action last undone",
         CMD_COPY_PART => b"Copies the selected part to the clipboard",
         CMD_PASTE_PART => b"Embeds the part on the clipboard",
         CMD_OPEN => b"Opens the selected part in a window of its own",
@@ -396,12 +541,27 @@ extern "C" fn part_handle_event(this: usize, ev: usize, event: usize, frame: usi
                 return 1;
             }
             let c = (mp2 & 0xff) as u8;
+            let before = tp(this).text.clone();
             let t = &mut tp(this).text;
             if c == 8 {
                 t.pop();
             } else if c >= 0x20 {
                 t.push(c);
             }
+            let after = tp(this).text.clone();
+            if after != before {
+                record_text(this, ev, &before, &after, b"Typing", undo::SINGLE);
+            }
+        }
+        WM_COMMAND if mp1 & 0xffff == CMD_DELETE => {
+            // Clear: the text and the colour, one undoable transaction of
+            // two actions (kODBeginAction, kODEndAction).
+            let before = tp(this).text.clone();
+            let c0 = tp(this).color;
+            tp(this).text.clear();
+            record_text(this, ev, &before, &[], b"Clear", undo::BEGIN);
+            tp(this).color = 0xffffff;
+            record_color(this, ev, c0, 0xffffff, b"Clear", undo::END);
         }
         WM_COMMAND if matches!(mp1 & 0xffff, CMD_CUT | CMD_COPY) => {
             // The text to PM's clipboard (through the OpenDoc clipboard).
@@ -411,10 +571,25 @@ extern "C" fn part_handle_event(this: usize, ev: usize, event: usize, frame: usi
                 m(cd!(ODClipboardClassData), 1, &[clip, ev]);
                 let su = m(cd!(ODClipboardClassData), 2, &[clip, ev]);
                 su_set(su, PROP_CONTENTS, TYPE_CLIP_TEXT, &t);
+                // A link spec, so the text can be pasted as a link.
+                if mp1 & 0xffff == CMD_COPY {
+                    let sp = m(cd!(ODDraftClassData), 26, &[part_draft(this, ev), ev, this, 0]);
+                    if sp != 0 {
+                        m(cd!(ODLinkSpecClassData), 0, &[sp, ev, su]); // WriteLinkSpec
+                        somsup::free_object(sp);
+                    }
+                }
                 m(cd!(ODClipboardClassData), 7, &[clip, ev]);
             }
             if mp1 & 0xffff == CMD_CUT {
+                let before = tp(this).text.clone();
                 tp(this).text.clear();
+                record_text(this, ev, &before, &[], b"Cut", undo::SINGLE);
+            }
+        }
+        WM_COMMAND if mp1 & 0xffff == CMD_PASTE_LINK => {
+            if !paste_link(this, ev) {
+                return 0;
             }
         }
         WM_COMMAND if mp1 & 0xffff == CMD_PASTE => {
@@ -424,7 +599,12 @@ extern "C" fn part_handle_event(this: usize, ev: usize, event: usize, frame: usi
                 su_get(su, PROP_CONTENTS, TYPE_CLIP_TEXT)
             };
             match got {
-                Some(t) => tp(this).text.extend(t.iter().copied().take_while(|&b| b != 0)),
+                Some(t) => {
+                    let before = tp(this).text.clone();
+                    tp(this).text.extend(t.iter().copied().take_while(|&b| b != 0));
+                    let after = tp(this).text.clone();
+                    record_text(this, ev, &before, &after, b"Paste", undo::SINGLE);
+                }
                 None => return 0,
             }
         }
@@ -437,13 +617,111 @@ extern "C" fn part_handle_event(this: usize, ev: usize, event: usize, frame: usi
         }
         _ => return 0,
     }
+    publish(this, ev);
     if frame != 0 {
         m(cd!(ODFrameClassData), 50, &[frame, ev, 0, 0]); // Invalidate
     }
     1
 }
 
+// ---- Undo: RS2TextPart's actions in the session's history ----
+
+mod undo {
+    pub const SINGLE: usize = 0;
+    pub const BEGIN: usize = 1;
+    pub const END: usize = 2;
+}
+
+/// An ODIText (format, then OpenDoc's ODTradITextData: script and
+/// language codes before the characters).
+#[repr(C)]
+struct IText {
+    format: u32,
+    text: ByteArray,
+    _data: Vec<u8>,
+}
+
+fn itext(s: &[u8]) -> Box<IText> {
+    let mut d = alloc::vec![0u8; 4];
+    d.extend_from_slice(s);
+    let mut t = Box::new(IText { format: 0, text: ByteArray { maximum: 0, length: 0, buffer: core::ptr::null_mut() }, _data: d });
+    t.text = ByteArray { maximum: t._data.len() as u32, length: t._data.len() as u32, buffer: t._data.as_mut_ptr() };
+    t
+}
+
+fn session_undo(ev: usize) -> usize {
+    unsafe { m(cd!(ODBaseSessionClassData), 18, &[SESSION, ev]) }
+}
+
+/// An action: kind 0 text (before, after), kind 1 colour.
+fn record(this: usize, ev: usize, data: &[u8], label: &[u8], ty: usize) {
+    let u = session_undo(ev);
+    if u == 0 {
+        return;
+    }
+    let mut ul = b"".to_vec();
+    ul.extend_from_slice(label);
+    let (un, re) = (itext(&ul), itext(&ul));
+    let b = ba(data);
+    m(cd!(ODUndoClassData), 0, &[u, ev, this, &b as *const ByteArray as usize, ty,
+        &*un as *const IText as usize, &*re as *const IText as usize]);
+}
+
+fn record_text(this: usize, ev: usize, before: &[u8], after: &[u8], label: &[u8], ty: usize) {
+    let mut d = alloc::vec![0u8];
+    d.extend_from_slice(&(before.len() as u32).to_le_bytes());
+    d.extend_from_slice(before);
+    d.extend_from_slice(after);
+    record(this, ev, &d, label, ty);
+}
+
+fn record_color(this: usize, ev: usize, before: i32, after: i32, label: &[u8], ty: usize) {
+    let mut d = alloc::vec![1u8];
+    d.extend_from_slice(&before.to_le_bytes());
+    d.extend_from_slice(&after.to_le_bytes());
+    record(this, ev, &d, label, ty);
+}
+
+/// UndoAction/RedoAction: put the state before (or after) back.
+fn apply_action(this: usize, data: usize, redo: bool) {
+    if data == 0 {
+        return;
+    }
+    let b = unsafe { &*(data as *const ByteArray) };
+    if b.buffer.is_null() || b.length < 1 {
+        return;
+    }
+    let d = unsafe { core::slice::from_raw_parts(b.buffer, b.length as usize) };
+    match d[0] {
+        0 if d.len() >= 5 => {
+            let n = u32::from_le_bytes([d[1], d[2], d[3], d[4]]) as usize;
+            let (before, after) = (&d[5..5 + n.min(d.len() - 5)], d.get(5 + n..).unwrap_or(&[]));
+            tp(this).text = if redo { after.to_vec() } else { before.to_vec() };
+        }
+        1 if d.len() >= 9 => {
+            let before = i32::from_le_bytes([d[1], d[2], d[3], d[4]]);
+            let after = i32::from_le_bytes([d[5], d[6], d[7], d[8]]);
+            tp(this).color = if redo { after } else { before };
+        }
+        _ => {}
+    }
+    publish(this, ev());
+    redraw();
+}
+
+extern "C" fn part_undo(this: usize, ev: usize, data: usize) -> usize {
+    apply_action(this, data, false);
+    0
+}
+
+extern "C" fn part_redo(this: usize, ev: usize, data: usize) -> usize {
+    apply_action(this, data, true);
+    0
+}
+
 static mut DRAFT: usize = 0;
+static mut DOC: usize = 0;
+static mut TITLE_FILE: Vec<u8> = Vec::new();
 static mut SESSION: usize = 0;
 static mut FRAME_HWND: u32 = 0;
 static mut WINDOW: usize = 0;
@@ -521,6 +799,39 @@ fn paste_part(ev: usize) {
     }
 }
 
+/// The window title: the file and, once there is more than one, the draft.
+fn set_title() {
+    let e = ev();
+    let n = m(cd!(ODDraftClassData), 1, &[unsafe { DRAFT }, e]);
+    let mut title = Vec::from(&b"OpenDoc - "[..]);
+    title.extend_from_slice(unsafe { &(*(&raw const TITLE_FILE)) });
+    if n > 1 {
+        title.extend_from_slice(alloc::format!(" (draft {})", n).as_bytes());
+    }
+    title.push(0);
+    unsafe { WinSetWindowText(FRAME_HWND, title.as_ptr()) };
+}
+
+/// Document/Create draft: the open draft is saved and kept as it is
+/// (read-only from now on), and the parts go on in a new draft above it.
+fn create_draft(ev: usize) {
+    unsafe {
+        m(cd!(ODDraftClassData), 4, &[DRAFT, ev]); // Externalize
+        let d = m(cd!(ODDocumentClassData), 8, &[DOC, ev, DRAFT, 0]);
+        if EV.major != 0 || d == 0 {
+            somsup::somExceptionFree(&raw mut EV);
+            EV.major = 0;
+            println!("odshell: CreateDraft failed");
+            return;
+        }
+        m(cd!(ODDraftClassData), 4, &[d, ev]);
+        release(DRAFT);
+        DRAFT = d;
+        println!("odshell: draft {} created", m(cd!(ODDraftClassData), 1, &[d, ev]));
+    }
+    set_title();
+}
+
 /// The shell's dispatch module: the Document menu's commands that the
 /// active part did not take.
 extern "C" fn shell_dispatch(this: usize, ev: usize, event: usize, info: usize) -> usize {
@@ -532,6 +843,10 @@ extern "C" fn shell_dispatch(this: usize, ev: usize, event: usize, info: usize) 
         CMD_SAVE => {
             m(cd!(ODDraftClassData), 4, &[unsafe { DRAFT }, ev]);
             println!("odshell: saved");
+            1
+        }
+        CMD_CREATE_DRAFT => {
+            create_draft(ev);
             1
         }
         CMD_CLOSE => {
@@ -606,15 +921,18 @@ fn base_menu_bar(ws: usize) {
     };
     m(c, 2, &[mb, e, 0x0c, b"~Document\0".as_ptr() as usize, 0]);
     item(mb, 0x0c, CMD_SAVE, b"~Save\0", false);
+    item(mb, 0x0c, CMD_CREATE_DRAFT, b"Create ~draft\0", false);
     item(mb, 0x0c, CMD_RUN_SCRIPT, b"~Run script\0", false);
     item(mb, 0x0c, CMD_RECORD, b"Rec~ord script\0", false);
     item(mb, 0x0c, CMD_PLAY_SOUND, b"~Play sound\0", false);
     item(mb, 0x0c, CMD_CLOSE, b"~Close\0", false);
     m(c, 2, &[mb, e, 0x0e, b"~Edit\0".as_ptr() as usize, 0]);
     item(mb, 0x0e, 0x5000, b"~Undo\0", true);
+    item(mb, 0x0e, 0x5002, b"~Redo\0", true);
     item(mb, 0x0e, CMD_CUT, b"Cu~t\0", false);
     item(mb, 0x0e, CMD_COPY, b"~Copy\0", false);
     item(mb, 0x0e, CMD_PASTE, b"~Paste\0", false);
+    item(mb, 0x0e, CMD_PASTE_LINK, b"Paste ~link\0", false);
     item(mb, 0x0e, CMD_DELETE, b"~Delete\0", false);
     item(mb, 0x0e, CMD_COPY_PART, b"Copy p~art\0", false);
     item(mb, 0x0e, CMD_PASTE_PART, b"Paste pa~rt\0", false);
@@ -689,6 +1007,10 @@ somsup::methods! {
     t_handle => part_handle_event, 6;
     t_module => shell_dispatch, 4;
     t_uninit => part_uninit, 1;
+    t_undo => part_undo, 3;
+    t_redo => part_redo, 3;
+    t_create_link => part_create_link, 3;
+    t_link_updated => part_link_updated, 4;
 }
 
 fn text_part_class() -> usize {
@@ -709,6 +1031,10 @@ fn text_part_class() -> usize {
             ("ODPart::FacetAdded", t_facet_added as usize),
             ("ODPart::Draw", t_draw as usize),
             ("ODPart::HandleEvent", t_handle as usize),
+            ("ODPart::UndoAction", t_undo as usize),
+            ("ODPart::RedoAction", t_redo as usize),
+            ("ODPart::CreateLink", t_create_link as usize),
+            ("ODPart::LinkUpdated", t_link_updated as usize),
             ("SOMObject::somUninit", t_uninit as usize),
         ],
         cd: unsafe { (&raw mut RS2TextPartClassData) as *mut usize },
@@ -763,7 +1089,9 @@ fn main(st: &Startup) -> u32 {
         cont = m(cd!(ODStorageSystemClassData), 2, &[sys, e, ty.as_ptr() as usize, &id as *const ByteArray as usize]);
     }
     let doc = m(cd!(ODContainerClassData), 4, &[cont, e, 1]);
-    let draft = m(cd!(ODDocumentClassData), 7, &[doc, e, 4]);
+    // The newest draft, which is the one that can be changed.
+    let draft = m(cd!(ODDocumentClassData), 5, &[doc, e, 4, 0, 0, 10, 0]);
+    unsafe { DOC = doc };
     let view = m(cd!(ODBaseSessionClassData), 30, &[session, e, VIEW_FRAME.as_ptr() as usize]);
     let pres = m(cd!(ODBaseSessionClassData), 30, &[session, e, PRES_NORMAL.as_ptr() as usize]);
     unsafe { DRAFT = draft };
@@ -830,11 +1158,9 @@ fn main(st: &Startup) -> u32 {
             release(child);
         }
     }
-    let mut title = Vec::from(&b"OpenDoc - "[..]);
-    title.extend_from_slice(&file[..file.len() - 1]);
-    title.push(0);
-    unsafe { WinSetWindowText(hwnd as u32, title.as_ptr()) };
+    unsafe { TITLE_FILE = file[..file.len() - 1].to_vec() };
     unsafe { FRAME_HWND = hwnd as u32 };
+    set_title();
     m(cd!(ODWindowClassData), 6, &[win, e]); // Open: the root facet
     m(cd!(ODWindowClassData), 9, &[win, e]); // Show
     m(cd!(ODWindowClassData), 22, &[win, e]); // Select
@@ -844,7 +1170,7 @@ fn main(st: &Startup) -> u32 {
     while unsafe { WinGetMsg(hab, &mut q, 0, 0, 0) } != 0 {
         unsafe { WinDispatchMsg(hab, &q) };
     }
-    m(cd!(ODDraftClassData), 4, &[draft, e]); // save
+    m(cd!(ODDraftClassData), 4, &[unsafe { DRAFT }, e]); // save
     release(rf);
     release(root);
     0

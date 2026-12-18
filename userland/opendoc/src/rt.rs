@@ -41,7 +41,8 @@ macro_rules! one {
 /// with a trampoline `Name::t` for the method table.
 #[macro_export]
 macro_rules! methods {
-    ($(fn $name:ident($($a:ident: $t:ty),* $(,)?) -> usize $body:block)*) => {$(
+    ($($(#[doc = $doc:literal])* fn $name:ident($($a:ident: $t:ty),* $(,)?) -> usize $body:block)*) => {$(
+        $(#[doc = $doc])*
         #[allow(non_snake_case, unused_variables, clippy::all)]
         pub extern "C" fn $name($($a: $t),*) -> usize $body
         #[allow(non_snake_case)]
@@ -151,6 +152,11 @@ pub mod err {
     pub const CONTAINER_DOES_NOT_EXIST: i32 = -29640;
     pub const CANNOT_OPEN_CONTAINER: i32 = -29641;
     pub const INVALID_TOKEN: i32 = -29650;
+    /// A change to a read-only draft, or a write draft that is not the
+    /// top one (rs2's code for kODErrInvalidPermissions).
+    pub const INVALID_PERMISSIONS: i32 = -29660;
+    /// kODErrCannotCreateLink (rs2's code).
+    pub const CANNOT_CREATE_LINK: i32 = -29632;
     pub const NOT_IMPLEMENTED: i32 = -29690;
 }
 

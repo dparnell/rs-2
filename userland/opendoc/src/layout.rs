@@ -794,7 +794,7 @@ pub fn frame_close(f: usize) {
     s.containing = 0;
 }
 
-fn frame_part(this: usize, ev: usize) -> usize {
+pub fn frame_part(this: usize, ev: usize) -> usize {
     let s = frame(this);
     if s.part == 0 && s.part_id != 0 {
         let p = call(cd!(ODDraftClassData), storage::draft_ix::ACQUIRE_PART, &[s.draft, ev, s.part_id as usize]);
@@ -983,8 +983,13 @@ methods! {
         0
     }
     fn ContentUpdated(this: usize, ev: usize, id: usize) -> usize { 0 }
+    /// ChangeLinkStatus: the part hears of a change (LinkStatusChanged).
     fn ChangeLinkStatus(this: usize, ev: usize, s: usize) -> usize {
-        frame(this).link_status = s as u32;
+        let f = frame(this);
+        if f.link_status != s as u32 {
+            f.link_status = s as u32;
+            crate::link::link_status_changed(f.part, ev, this);
+        }
         0
     }
     fn GetLinkStatus(this: usize, ev: usize) -> usize { frame(this).link_status as usize }
