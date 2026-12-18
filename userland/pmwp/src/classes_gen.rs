@@ -925,6 +925,15 @@ pub static CLASSES: &[ClassDef] = &[
         ords: (320, 319, 321),
     },
     ClassDef {
+        name: "M_WPTouch",
+        parents: &["M_WPAbstract"],
+        meta: None,
+        major: 1,
+        minor: 1,
+        methods: &[],
+        ords: (0, 0, 0),
+    },
+    ClassDef {
         name: "M_WPUrl",
         parents: &["M_WPDataFile"],
         meta: None,
@@ -1553,6 +1562,15 @@ pub static CLASSES: &[ClassDef] = &[
         minor: 2,
         methods: &[],
         ords: (29, 28, 30),
+    },
+    ClassDef {
+        name: "WPTouch",
+        parents: &["WPAbstract"],
+        meta: Some("M_WPTouch"),
+        major: 1,
+        minor: 1,
+        methods: &[],
+        ords: (0, 0, 0),
     },
     ClassDef {
         name: "WPUrl",
@@ -2205,6 +2223,8 @@ pub mod m {
     }
     pub mod M_WPTemplates {
     }
+    pub mod M_WPTouch {
+    }
     pub mod M_WPUrl {
     }
     pub mod M_WPUrlFolder {
@@ -2813,6 +2833,8 @@ pub mod m {
         pub const wpAddSystemFontSettingPages: usize = 12;
     }
     pub mod WPTemplates {
+    }
+    pub mod WPTouch {
     }
     pub mod WPUrl {
         pub const WPUrlPrivate1: usize = 0;

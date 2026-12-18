@@ -423,8 +423,11 @@ pub(crate) fn ioctl(c: &mut Ctx, r: &Req) -> u32 {
             b[6..8].copy_from_slice(&s.raw_z.to_le_bytes());
             b[8..10].copy_from_slice(&(s.raw.0 as u16).to_le_bytes());
             b[10..12].copy_from_slice(&(s.raw.1 as u16).to_le_bytes());
-            b[12..16].copy_from_slice(&s.devices.to_le_bytes());
+            let devices = s.devices;
             drop(s);
+            // The touch screens registered, reported or not.
+            let devices = crate::ddk::input_touch_count().max(devices);
+            b[12..16].copy_from_slice(&devices.to_le_bytes());
             put_data(c, r, 0, &b)
         }
         0x45 => {

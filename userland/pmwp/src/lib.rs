@@ -68,6 +68,7 @@ mod rs2obj;
 mod screen;
 mod setup;
 mod country;
+mod touch;
 mod power;
 mod spneeds;
 mod syssetup;

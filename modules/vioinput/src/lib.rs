@@ -211,12 +211,12 @@ fn key_scancode(code: u16) -> Option<u16> {
 impl Dev {
     fn event(&mut self, typ: u16, code: u16, value: i32, acts: &mut Actions) {
         match typ {
-            EV_KEY if self.kind == Kind::Touch => {
-                if code == BTN_TOUCH {
-                    self.contact = value != 0;
-                    self.touch_changed = true;
-                }
+            EV_KEY if self.kind == Kind::Touch && code == BTN_TOUCH => {
+                self.contact = value != 0;
+                self.touch_changed = true;
             }
+            // QEMU's multitouch device also takes the mouse buttons of
+            // its window (the tablet keeps the motion): buttons below.
             EV_ABS if self.kind == Kind::Touch => {
                 match code {
                     ABS_MT_SLOT => self.slot = value,
@@ -303,6 +303,10 @@ impl Dev {
                     None => input::TOUCH_FULL_PRESSURE,
                 };
                 acts.push(Action::Touch(self.handle, self.contact, x, y, mx, my, z));
+            }
+            // Mouse buttons where the pointer is.
+            if core::mem::replace(&mut self.buttons_changed, false) {
+                acts.push(Action::Rel(self.handle, self.buttons, 0, 0));
             }
             return;
         }

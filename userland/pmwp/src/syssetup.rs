@@ -1,8 +1,8 @@
 //! The System Setup objects IBM keeps in WPCONFIG.DLL and WINCFG.DLL
 //! that the other modules do not provide: WPCountry (country.rs),
 //! WPPower (power.rs), WPSpecialNeeds (spneeds.rs) and WPWinConfig, the
-//! WIN-OS/2 Setup object (wincfg.rs). This module gives wps.rs their
-//! implementations, their metaclasses' titles and icons (rs2's own, from
+//! WIN-OS/2 Setup object (wincfg.rs), and TCP.DLL's WPTouch (touch.rs).
+//! This module gives wps.rs their implementations, their metaclasses' titles and icons (rs2's own, from
 //! pmwin::setupicons) and the entries that put them in System Setup.
 
 use alloc::vec::Vec;
@@ -18,7 +18,8 @@ pub use pmwin::setupicons as si;
 pub fn has(name: &str) -> bool {
     matches!(
         name,
-        "WPCountry" | "M_WPCountry" | "WPPower" | "M_WPPower" | "WPSpecialNeeds" | "M_WPSpecialNeeds" | "WPWinConfig" | "M_WPWinConfig"
+        "WPCountry" | "M_WPCountry" | "WPPower" | "M_WPPower" | "WPSpecialNeeds" | "M_WPSpecialNeeds" | "WPWinConfig" | "M_WPWinConfig" | "WPTouch"
+            | "M_WPTouch"
     )
 }
 
@@ -29,6 +30,8 @@ pub fn implementation(name: &str) -> Impl {
         "M_WPPower" => crate::power::impl_m_power(),
         "WPSpecialNeeds" => crate::spneeds::impl_special_needs(),
         "WPWinConfig" => crate::wincfg::impl_win_config(),
+        "WPTouch" => crate::touch::impl_touch(),
+        "M_WPTouch" => crate::touch::impl_m_touch(),
         _ => impl_meta(),
     }
 }
@@ -42,6 +45,7 @@ fn title_of(class: &[u8]) -> Option<&'static [u8]> {
         b"WPPower" => b"Power\0",
         b"WPSpecialNeeds" => b"Special Needs\0",
         b"WPWinConfig" => b"WIN-OS/2 Setup\0",
+        b"WPTouch" => b"Touch\0",
         _ => return None,
     })
 }
@@ -52,6 +56,7 @@ fn icon_id(class: &[u8]) -> u32 {
         b"WPPower" => si::POWER,
         b"WPSpecialNeeds" => si::SPECIAL_NEEDS,
         b"WPWinConfig" => si::WINOS2,
+        b"WPTouch" => si::TOUCH,
         _ => 0,
     }
 }
@@ -121,6 +126,7 @@ fn impl_meta() -> Impl {
 /// Setup when WIN-OS/2 is installed later).
 const INSTALLED_KEY: &[u8] = b"Rs2SystemSetup2";
 const WINCFG_KEY: &[u8] = b"Rs2WinOS2Setup";
+const TOUCH_KEY: &[u8] = b"Rs2TouchSetup";
 
 /// The objects still to make, as IBM's INI.RC places Power and WIN-OS/2
 /// Setup (and Warp 3's placed Country) in System Setup:
@@ -138,6 +144,12 @@ pub fn install_entries() -> Vec<(Vec<u8>, Vec<u8>)> {
     if crate::wincfg::installed() && prf_read(HINI_USER, b"PM_Workplace", WINCFG_KEY).is_none() {
         v.push((b"WIN-OS/2 Setup;WPWinConfig;<WP_CONFIG>;PRESERVEOLD", b"NOCOPY=YES;NODELETE=YES;OBJECTID=<WP_WINCFG>"));
         prf_write(HINI_USER, b"PM_Workplace", WINCFG_KEY, Some(b"1\0"));
+    }
+    // Touch (TCP.DLL's object, RELOCATE in IBM's INI.RC): on every
+    // desktop, touch screen or not, as IBM's Warp 4 install makes it.
+    if prf_read(HINI_USER, b"PM_Workplace", TOUCH_KEY).is_none() {
+        v.push((b"Touch;WPTouch;<WP_CONFIG>;PRESERVEOLD", b"OBJECTID=<WP_TOUCH>"));
+        prf_write(HINI_USER, b"PM_Workplace", TOUCH_KEY, Some(b"1\0"));
     }
     v.into_iter().map(|(k, s)| (k.to_vec(), s.to_vec())).collect()
 }

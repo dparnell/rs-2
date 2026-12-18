@@ -1081,6 +1081,11 @@ pub fn input_pointer_present() -> bool {
     INPUTS.lock().iter().any(|i| i.kinds & rs2_ddk::INPUT_POINTER != 0)
 }
 
+/// How many touch screens modules registered (`TOUCH$`).
+pub fn input_touch_count() -> u32 {
+    INPUTS.lock().iter().filter(|i| i.kinds & rs2_ddk::INPUT_TOUCH != 0 && i.gate.is_open()).count() as u32
+}
+
 /// Timer tick: keyboards follow the lock keys.
 pub fn input_tick(ticks: u64) {
     if ticks % 8 != 0 || crate::smp::this().index() != 0 {

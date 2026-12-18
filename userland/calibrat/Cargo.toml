@@ -1,0 +1,9 @@
+[package]
+name = "calibrat"
+description = "CALIBRAT.EXE: touch screen calibration (the Touch object's Calibrate)"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+os2 = { path = "../os2" }
