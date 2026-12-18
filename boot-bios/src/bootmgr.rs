@@ -233,7 +233,7 @@ pub fn run(bm_drive: u8, bm_lba: u64) -> (u8, Part) {
         // Wait a second (or for a key).
         let t0 = ticks();
         let mut k = None;
-        while k.is_none() && ticks().wrapping_sub(t0) < 18 {
+        while left != Some(0) && k.is_none() && ticks().wrapping_sub(t0) < 18 {
             k = key();
         }
         let pick = match k {

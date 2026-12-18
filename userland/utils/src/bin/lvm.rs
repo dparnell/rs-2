@@ -16,7 +16,18 @@
 //! /HIDE:VOLUME,name           (takes the volume's drive letter away)
 //! /SETLETTER:VOLUME,name,letter   (rs2: change a volume's drive letter)
 //! /NEWMBR:drive               (an empty partition table: everything is lost)
+//! /BOOTMGR:drive              (install Boot Manager on that drive)
+//! /ADDBOOTMENU:VOLUME,name    /ADDBOOTMENU:PARTITION,drive,name     (rs2)
+//! /REMOVEBOOTMENU:VOLUME,name /REMOVEBOOTMENU:PARTITION,drive,name  (rs2)
+//! /DELETE:BOOTMGR             (rs2: remove Boot Manager)
 //! ```
+//!
+//! Boot Manager (crates/lvm bootmgr.rs, boot-bios): /BOOTMGR puts rs2's
+//! own Boot Manager (from `\RS2\BOOT\BIOSBOOT.BIN` on the boot drive) into
+//! a one-cylinder primary partition, as IBM's LVM puts IBM's. Volumes
+//! created BOOTOS2 or BOOTDOS and partitions created BOOTABLE go on its
+//! menu while it is installed (without it they are made startable);
+//! SETBOOT sets its timeout, mode and default.
 //!
 //! Drives are numbers from 1 or their names (`[ D1 ]`), sizes megabytes
 //! (0 or ALL: all of the free space). New partitions get type 06 (FAT;
@@ -28,6 +39,7 @@
 extern crate alloc;
 use alloc::string::String;
 use alloc::vec::Vec;
+use lvm::bootmgr;
 use lvm::{Error, Free, Kind, Layout, Scheme};
 use utils::phys::{self, PhysDisk};
 use utils::*;
@@ -78,6 +90,19 @@ fn drive_name(n: u32, l: &Layout) -> String {
     if l.dla.disk_name.is_empty() { alloc::format!("[ D{n} ]") } else { l.dla.disk_name.clone() }
 }
 
+/// rs2's BIOS loader image, which holds the Boot Manager.
+fn bios_image() -> Option<Vec<u8>> {
+    let mut d = 3u32;
+    unsafe { os2::DosQuerySysInfo(5, 5, &mut d, 4) };
+    let path = alloc::format!("{}:\\RS2\\BOOT\\BIOSBOOT.BIN", (b'A' + d as u8 - 1) as char);
+    files::read_file(&path).ok().filter(|i| bootmgr::image_ok(i))
+}
+
+/// The drive holding Boot Manager.
+fn boot_manager_drive() -> Option<u32> {
+    (1..=phys::count()).find(|&n| open(n).is_ok_and(|(_, l)| l.boot_manager().is_some()))
+}
+
 fn letter_text(l: u8) -> String {
     match l {
         0 => String::from("--"),
@@ -99,14 +124,14 @@ fn show(n: u32, l: &Layout, what: &str) {
         }
         return;
     }
-    outln("  Volume                Letter  Partition             Type          Kind      Start MB   Size MB");
+    outln("  Volume                Letter  Partition             Type          Kind       Start MB   Size MB");
     for p in &l.parts {
         let keep = match what {
             "PRIMARY" => p.kind != Kind::Logical,
             "LOGICAL" => p.kind == Kind::Logical,
             "VOLUMES" | "COMPATIBILITY" => p.volume().is_some(),
             "LVM" => p.mbr_type == 0x35,
-            "BOOTABLE" => p.active,
+            "BOOTABLE" => p.active || p.dla.as_ref().is_some_and(|d| d.on_boot_menu),
             _ => true,
         };
         if !keep {
@@ -122,10 +147,12 @@ fn show(n: u32, l: &Layout, what: &str) {
             Kind::Gpt => "GPT",
         };
         let pname = if p.name.is_empty() { String::from("-") } else { p.name.clone() };
+        let menu = p.dla.as_ref().is_some_and(|d| d.on_boot_menu);
         outln(&alloc::format!(
-            "  {vname:<20}  {letter:<6}  {pname:<20}  {:<12}  {kind:<8}{} {:>8}  {:>8}",
+            "  {vname:<20}  {letter:<6}  {pname:<20}  {:<12}  {kind:<8}{}{} {:>8}  {:>8}",
             p.type_name(),
             if p.active { "*" } else { " " },
+            if menu { "B" } else { " " },
             p.start / 2048,
             p.count / 2048
         ));
@@ -208,8 +235,15 @@ fn command(c: &mut Ctx, cmd: &str) -> u32 {
                     Err(_) => return fail("Expected a size in megabytes."),
                 }
             };
-            let from_end = up(5) == "FROMEND";
-            let alg = if up(5) == "FROMEND" || up(5) == "FROMSTART" { up(6) } else { up(5) };
+            // IBM's BOOTABLE | NONBOOTABLE after PRIMARY or LOGICAL.
+            let mut rest: Vec<String> = (5..a.len()).map(up).collect();
+            let bootable = rest.first().is_some_and(|w| w == "BOOTABLE");
+            if rest.first().is_some_and(|w| w == "BOOTABLE" || w == "NONBOOTABLE" || w == "NOTBOOTABLE") {
+                rest.remove(0);
+            }
+            let word = |i: usize| rest.get(i).cloned().unwrap_or_default();
+            let from_end = word(0) == "FROMEND";
+            let alg = if word(0) == "FROMEND" || word(0) == "FROMSTART" { word(1) } else { word(0) };
             let Ok((d, mut l)) = open(n) else { return 1 };
             if l.partition_index(&name).is_some() {
                 return lvm_err(Error::InUse);
@@ -232,7 +266,15 @@ fn command(c: &mut Ctx, cmd: &str) -> u32 {
             };
             let Some(f) = pick else { return lvm_err(Error::NoSpace) };
             match l.create(f, mb, logical, from_end, 0x06, &name, &mut c.seed) {
-                Ok(_) => save(c, &d, &l),
+                Ok(i) => {
+                    if bootable {
+                        let r = if boot_manager_drive().is_some() { l.set_on_menu(i, true) } else { l.set_active(i) };
+                        if let Err(e) = r {
+                            return lvm_err(e);
+                        }
+                    }
+                    save(c, &d, &l)
+                }
                 Err(e) => lvm_err(e),
             }
         }
@@ -260,7 +302,15 @@ fn command(c: &mut Ctx, cmd: &str) -> u32 {
                 if let Some(v) = l.parts[i].dla.as_mut() {
                     v.installable = up(2) == "BOOTOS2";
                 }
-                let _ = l.set_active(i);
+                // On Boot Manager's menu when it is installed; else the
+                // partition the MBR code starts.
+                if boot_manager_drive().is_some() {
+                    if let Err(e) = l.set_on_menu(i, true) {
+                        return lvm_err(e);
+                    }
+                } else {
+                    let _ = l.set_active(i);
+                }
             }
             save(c, &d, &l)
         }
@@ -273,6 +323,18 @@ fn command(c: &mut Ctx, cmd: &str) -> u32 {
                 save(c, &d, &l)
             }
             "VOLUME" => with_volume(c, a.get(1).map(String::as_str).unwrap_or(""), |l, i, _| l.delete_volume(i)),
+            "BOOTMGR" => {
+                let Some(n) = boot_manager_drive() else { return fail("Boot Manager is not installed.") };
+                let Ok((d, mut l)) = open(n) else { return 1 };
+                if let Err(e) = bootmgr::remove_boot_manager(&d, &mut l) {
+                    return lvm_err(e);
+                }
+                let rc = save(c, &d, &l);
+                if rc == 0 {
+                    outln("Boot Manager was removed. Use /SETSTARTABLE to choose the partition the computer starts.");
+                }
+                rc
+            }
             "ALL" => {
                 let Some(n) = a.get(2).and_then(|d| drive_no(d)) else { return fail("There is no such drive.") };
                 let Ok((d, mut l)) = open(n) else { return 1 };
@@ -288,7 +350,7 @@ fn command(c: &mut Ctx, cmd: &str) -> u32 {
                 }
                 save(c, &d, &l)
             }
-            _ => fail("Expected ALL, PARTITION or VOLUME."),
+            _ => fail("Expected ALL, PARTITION, VOLUME or BOOTMGR."),
         },
         "SETNAME" => match up(0).as_str() {
             "VOLUME" => {
@@ -358,9 +420,54 @@ fn command(c: &mut Ctx, cmd: &str) -> u32 {
                 Err(e) => lvm_err(e),
             }
         }
-        "BOOTMGR" => fail("rs2 starts from its own UEFI loader; Boot Manager cannot be installed."),
+        "BOOTMGR" => {
+            let Some(n) = a.first().and_then(|d| drive_no(d)) else { return fail("Must specify the physical drive to install boot manager.") };
+            if n > 2 {
+                return fail("Install boot manager command must specify a physical drive in the range of 1 to 2.");
+            }
+            if boot_manager_drive().is_some() {
+                return fail("A Boot Manager partition already exists.");
+            }
+            let Some(img) = bios_image() else { return fail("The Boot Manager (\\RS2\\BOOT\\BIOSBOOT.BIN on the boot drive) is missing.") };
+            let Ok((d, mut l)) = open(n) else { return 1 };
+            if let Err(e) = l.install_boot_manager(&mut c.seed) {
+                return lvm_err(e);
+            }
+            let rc = save(c, &d, &l);
+            if rc != 0 {
+                return rc;
+            }
+            let Ok((d, l)) = open(n) else { return 1 };
+            let Some(i) = l.boot_manager() else { return lvm_err(Error::NotFound) };
+            match bootmgr::write_boot_manager(&d, &l.parts[i], 0x80 + n as u8 - 1, &img, None) {
+                Ok(()) => {
+                    outln(&alloc::format!("Boot Manager was installed on drive {n}. Add volumes to its menu (/ADDBOOTMENU) and set its values with SETBOOT."));
+                    0
+                }
+                Err(e) => lvm_err(e),
+            }
+        }
+        "ADDBOOTMENU" | "REMOVEBOOTMENU" => {
+            let on = verb.eq_ignore_ascii_case("ADDBOOTMENU");
+            if on && boot_manager_drive().is_none() {
+                return fail("Boot Manager is not installed.");
+            }
+            match up(0).as_str() {
+                "VOLUME" => with_volume(c, a.get(1).map(String::as_str).unwrap_or(""), |l, i, _| l.set_on_menu(i, on)),
+                "PARTITION" => {
+                    let Some(n) = a.get(1).and_then(|d| drive_no(d)) else { return fail("There is no such drive.") };
+                    let Ok((d, mut l)) = open(n) else { return 1 };
+                    let Some(i) = a.get(2).and_then(|p| l.partition_index(p)) else { return lvm_err(Error::NotFound) };
+                    if let Err(e) = l.set_on_menu(i, on) {
+                        return lvm_err(e);
+                    }
+                    save(c, &d, &l)
+                }
+                _ => fail("Expected VOLUME or PARTITION."),
+            }
+        }
         "STARTLOG" | "FILE" | "SI" => fail("That command is not supported by this LVM."),
-        _ => fail("Expected an LVM command: /QUERY, /CREATE, /DELETE, /SETNAME, /SETSTARTABLE, /HIDE, /SETLETTER or /NEWMBR."),
+        _ => fail("Expected an LVM command: /BOOTMGR, /CREATE, /DELETE, /QUERY, /SETNAME, /SETSTARTABLE, /HIDE, /SETLETTER, /NEWMBR, /ADDBOOTMENU or /REMOVEBOOTMENU."),
     }
 }
 
@@ -394,7 +501,8 @@ fn main(s: &os2::Startup) -> u32 {
             }
             if u == "HELP" || u == "?" {
                 outln("Commands: QUERY[:what], CREATE:PARTITION,..., CREATE:VOLUME,..., DELETE:..., SETNAME:...,");
-                outln("SETSTARTABLE:..., HIDE:VOLUME,name, SETLETTER:VOLUME,name,letter, NEWMBR:drive, EXIT");
+                outln("SETSTARTABLE:..., HIDE:VOLUME,name, SETLETTER:VOLUME,name,letter, NEWMBR:drive, BOOTMGR:drive,");
+                outln("ADDBOOTMENU:..., REMOVEBOOTMENU:..., DELETE:BOOTMGR, EXIT");
                 continue;
             }
             for cmd in l.split(';') {

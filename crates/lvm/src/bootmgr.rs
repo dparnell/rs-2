@@ -278,8 +278,9 @@ impl Layout {
 /// Write the Boot Manager into partition `p` of disk `d` (BIOS drive
 /// `drive`) from rs2's loader image: its boot sector, the data sector
 /// (`data`, or the one already there if it is a Boot Manager's, else
-/// the defaults) and the loader. An MBR without boot code gets the
-/// standard one (which starts the active partition).
+/// the defaults) and the loader. An MBR without boot code (or with rs2's
+/// GPT loader code) gets the standard one, which starts the active
+/// partition.
 pub fn write_boot_manager(d: &dyn Disk, p: &Partition, drive: u8, image: &[u8], data: Option<&BmData>) -> Result<()> {
     if !image_ok(image) || p.mbr_type != BM_TYPE {
         return Err(Error::NotSupported);
@@ -306,8 +307,10 @@ pub fn write_boot_manager(d: &dyn Disk, p: &Partition, drive: u8, image: &[u8], 
     d.write(p.start + LOADER_SECTOR, &loader).map_err(Error::Io)?;
     d.write(p.start + 1, &data.0).map_err(Error::Io)?;
     d.write(p.start, &boot).map_err(Error::Io)?;
+    // No boot code, or rs2's GPT one (which loads the loader from the
+    // sector at byte 432): the standard MBR code instead.
     let mut mbr = rd(d, 0)?;
-    if mbr[..440].iter().all(|&b| b == 0) {
+    if mbr[..440].iter().all(|&b| b == 0) || mbr[..432] == image[..432] {
         mbr[..440].copy_from_slice(&image[IMG_STD_MBR..IMG_STD_MBR + 440]);
         d.write(0, &mbr).map_err(Error::Io)?;
     }
@@ -326,4 +329,12 @@ pub fn read_data(d: &dyn Disk, p: &Partition) -> Result<BmData> {
 
 pub fn write_data(d: &dyn Disk, p: &Partition, data: &BmData) -> Result<()> {
     d.write(p.start + 1, &data.0).map_err(Error::Io)
+}
+
+/// Take the Boot Manager off disk `d`: its boot sector cleared (so no
+/// SETBOOT finds it), the partition deleted. Then [`Layout::write`].
+pub fn remove_boot_manager(d: &dyn Disk, l: &mut Layout) -> Result<()> {
+    let i = l.boot_manager().ok_or(Error::NotFound)?;
+    d.write(l.parts[i].start, &[0u8; SECTOR]).map_err(Error::Io)?;
+    l.delete(i)
 }
