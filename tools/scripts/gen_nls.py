@@ -29,7 +29,14 @@ SBCS = {
     860: 'cp860', 861: 'cp861', 862: 'cp862', 863: 'cp863', 864: 'cp864',
     865: 'cp865', 866: 'cp866', 869: 'cp869', 874: 'cp874', 1125: 'cp1125',
     813: 'iso8859_7', 819: 'latin_1', 912: 'iso8859_2', 915: 'iso8859_5',
-    921: 'iso8859_13', 1004: 'cp1252',
+    921: 'iso8859_13', 1004: 'cp1252', 1131: 'cp866',
+}
+
+# Code pages Python has no codec for: a base codec and the bytes that
+# differ. 1131 (Belarus) is 866 with its own 0xF0-0xFF, as IBM's
+# "Keyboards and Codepages" lists them.
+SBCS_PATCH = {
+    1131: dict(zip(range(0xf0, 0x100), 'ЁёЄєЇїЎўІі·¤Ґґ∙\xa0')),
 }
 
 # Lead byte ranges of the double-byte code pages.
@@ -91,7 +98,7 @@ CYRILLIC = ['А', 'Б', 'В', 'Г', 'Ґ', 'Д', 'Ђ', 'Ѓ', 'Е', 'Ё', 'Є', '�
 GREEK = ['ΑΆ', 'Β', 'Γ', 'Δ', 'ΕΈ', 'Ζ', 'ΗΉ', 'Θ', 'ΙΊΪ', 'Κ', 'Λ', 'Μ', 'Ν', 'Ξ', 'ΟΌ', 'Π', 'Ρ',
          'Σ', 'Τ', 'ΥΎΫ', 'Φ', 'Χ', 'Ψ', 'ΩΏ']
 ALPHABET_FROM_A = {852: CENTRAL, 912: CENTRAL, 857: TURKISH}
-ALPHABET_AFTER_LATIN = {855: CYRILLIC, 866: CYRILLIC, 1125: CYRILLIC, 915: CYRILLIC,
+ALPHABET_AFTER_LATIN = {855: CYRILLIC, 866: CYRILLIC, 1125: CYRILLIC, 1131: CYRILLIC, 915: CYRILLIC,
                         869: GREEK, 813: GREEK}
 
 # Countries: code, date order (0 MDY, 1 DMY, 2 YMD), currency (preferred,
@@ -152,11 +159,11 @@ COUNTRIES = [
     (354, 1, 'kr', 'kr', '.', ',', '-', ':', 3, 2, 1, ',', 861, 850),    # Iceland
     (355, 2, 'Lek', 'Lek', '.', ',', '-', ':', 0, 2, 1, ';', 850, 437),  # Albania
     (358, 1, 'mk', 'mk', ' ', ',', '.', '.', 3, 2, 1, ';', 437, 850),    # Finland
-    (359, 1, 'Лв.', 'Lv.', ' ', ',', '.', ':', 3, 2, 1, ',', 855, 850),  # Bulgaria
+    (359, 1, 'Лв.', 'Lv.', ' ', ',', '.', ':', 3, 2, 1, ',', 915, 850),  # Bulgaria
     (370, 2, 'Lt', 'Lt', '.', ',', '.', ':', 3, 2, 1, ';', 921, 850),    # Lithuania
     (371, 3, 'Ls', 'Ls', ' ', ',', '.', ':', 3, 2, 1, ';', 921, 850),    # Latvia
     (372, 1, 'kr', 'kr', ' ', ',', '-', ':', 3, 2, 1, ';', 922, 850),    # Estonia
-    (375, 1, 'р.', 'rub', ' ', ',', '.', ':', 3, 2, 1, ';', 866, 850),   # Belarus
+    (375, 1, 'р.', 'rub', ' ', ',', '.', ':', 3, 2, 1, ';', 1131, 866),   # Belarus
     (380, 1, 'грн.', 'UAH.', ' ', ',', '.', ':', 3, 2, 1, ';', 1125, 866),  # Ukraine
     (381, 1, 'Дин', 'Din', '.', ',', '.', ':', 3, 2, 1, ';', 855, 850),  # Serbia
     (385, 1, 'Kn', 'Kn', '.', ',', '.', ':', 0, 2, 1, ',', 852, 850),    # Croatia
@@ -197,6 +204,7 @@ def to_unicode(cp):
             ch = bytes([b]).decode(SBCS[cp])
         except UnicodeDecodeError:
             ch = '�'
+        ch = SBCS_PATCH.get(cp, {}).get(b, ch)
         t.append(ch)
     return t
 
@@ -464,7 +472,9 @@ KEY_SCANS = ([0x29] + list(range(0x02, 0x0e)) + list(range(0x10, 0x1c)) + list(r
              + [0x2b, 0x56] + list(range(0x2c, 0x36)))
 
 DEAD = {'´': '́', '`': '̀', '^': '̂', '¨': '̈', '~': '̃', 'ˇ': '̌',
-        '°': '̊', '¸': '̧', '˛': '̨', '˝': '̋', '˘': '̆', '˙': '̇'}
+        '°': '̊', '¸': '̧', '˛': '̨', '˝': '̋', '˘': '̆', '˙': '̇',
+        # Greek tonos and dialytika with tonos (NFC makes U+0341 an acute).
+        '΄': '\u0341', '΅': '\u0344'}
 
 # id, default code page, decimal key on the keypad, normal, shift, AltGr
 LAYOUTS = [
@@ -551,6 +561,132 @@ LAYOUTS = [
 ]
 
 
+# ---- National (two-group) layouts ----
+#
+# Cyrillic, Greek and Hebrew keyboards have two groups: Latin (the keys'
+# left legends) and national (the right legends), as IBM's "Keyboards
+# and Codepages" book draws them. Right Ctrl pressed and released alone
+# selects the national group, Left Ctrl alone the Latin group (layout.rs);
+# on layouts with no AltGr characters, AltGr held types the other group.
+#
+# The national group is given per key, by the key's US legend (2b: the
+# key left of Enter on the A row, 56: the extra ISO key). A token is a
+# letter (lower and upper case), another character (Shift gives the
+# Latin group's), "a‖b" for normal and Shift ("∅" on a side: the Latin
+# group's), or "d" + an accent for a dead key. Keys left out are the
+# Latin group's.
+KEY_NAMES = (['`'] + list('1234567890-=') + list('qwertyuiop[]') + list("asdfghjkl;'")
+             + ['2b', '56'] + list('zxcvbnm,./'))
+assert len(KEY_NAMES) == 48 and KEY_NAMES[37] == '56'
+
+US_N = "` 1 2 3 4 5 6 7 8 9 0 - = q w e r t y u i o p [ ] a s d f g h j k l ; ' \\ \\ z x c v b n m , . /"
+US_S = '~ ! @ # $ % ^ & * ( ) _ + Q W E R T Y U I O P { } A S D F G H J K L : " | | Z X C V B N M < > ?'
+
+
+def keys(**kw):
+    """A national table from keyword arguments and a string of letters
+    laid out from 'q' (q w e ... then a s d ... then z x c ...)."""
+    return kw
+
+
+def letters(q, a, z):
+    """The letter keys' national letters: Q row (12 keys), A row (11) and
+    Z row (10 keys); "∅" keeps a key Latin."""
+    d = {}
+    for names, row in ((list('qwertyuiop[]'), q), (list("asdfghjkl;'"), a), (list('zxcvbnm,./'), z)):
+        for n, c in zip(names, row.split(' ')):
+            if c != '∅':
+                d[n] = c
+    return d
+
+
+RU_NUM443 = {'1': '№‖1', '2': '-‖2', '3': '/‖3', '4': '"‖4', '5': ':‖5', '6': ',‖6', '7': '.‖7',
+             '8': '_‖8', '9': '?‖9', '0': '%‖0', '-': '!‖=', '=': ';‖\\', '2b': ')‖(', '56': ')‖('}
+
+GK_LATIN_N = "\\ 1 2 3 4 5 6 7 8 9 0 ' + q w e r t y u i o p [ ] a s d f g h j k l d´ d^ d` < z x c v b n m , . -"
+GK_LATIN_S = '| ! " # $ % & / ( ) = ? * Q W E R T Y U I O P { } A S D F G H J K L d¨ d~ @ > Z X C V B N M ; : _'
+YU_LATIN_N = "\\ 1 2 3 4 5 6 7 8 9 0 ' + q w e r t z u i o p [ ] a s d f g h j k l ^ § @ < y x c v b n m , . -"
+YU_LATIN_S = '| ! " # $ % & / ( ) = ? * Q W E R T Z U I O P { } A S D F G H J K L ^ § @ > Y X C V B N M ; : _'
+GREEK_LETTERS = letters('∅ ς ε ρ τ υ θ ι ο π ∅ ∅', 'α σ δ φ γ η ξ κ λ ∅ ∅', 'ζ χ ψ ω β ν μ ∅ ∅ ∅')
+
+# id, other names, code page, keypad decimal, Latin normal, Shift, AltGr
+# (by key name), national group, national AltGr (by key name), whether
+# AltGr types the other group.
+NATIONAL = [
+    ('RU', ['RU441'], 866, '.', US_N, US_S, {},
+     dict(letters('й ц у к е н г ш щ з х ъ', 'ф ы в а п р о л д ж э', 'я ч с м и т ь б ю .‖,'),
+          **{'`': 'ё', '2': '2‖"', '3': '3‖№', '4': '4‖;', '6': '6‖:', '7': '7‖?'}), {}, True),
+    ('RU443', [], 866, '.', US_N, US_S, {},
+     dict(letters('й ц у к е н г ш щ з х ъ', 'ф ы в а п р о л д ж э', 'я ч с м и т ь б ю ё'),
+          **RU_NUM443, **{'`': '|‖+'}), {}, True),
+    ('UA', ['UA465'], 1125, '.', US_N, US_S, {},
+     dict(letters('й ц у к е н г ш щ з х ґ', 'ф и в а п р о л д ж є', 'я ч с м і т ь б ю ї'),
+          **RU_NUM443, **{'`': '∅‖+'}), {}, True),
+    ('BY', ['BY463'], 1131, '.', US_N, US_S, {},
+     dict(letters("й ц у к е н г ш ў з х '", 'ф ы в а п р о л д ж э', 'я ч с м і т ь б ю .‖,'),
+          **{'`': 'ё', '2': '2‖"', '3': '3‖№', '4': '4‖;', '5': '5‖,', '6': '6‖:', '7': '7‖?', '2b': '∅‖/'}),
+     {'2': '@', '3': '#', '4': '€', '6': '^', '7': '&', '8': '$', '9': '«', '0': '»', 't': 'є', 'u': 'ґ',
+      'i': 'щ', '[': '[', ']': ']', 's': 'ъ', "'": 'і', 'b': 'и', ',': '<', '.': '>'}, False),
+    ('BG', ['BG442'], 915, ',', US_N, US_S, {},
+     dict(letters('∅ у е и ш щ к с д з ц ;‖§', 'ь я а о ж г т н в м ч', 'ю й ъ э ф х п р л б'),
+          **{'q': ',‖ы', '2': '2‖?', '3': '3‖+', '4': '4‖"', '6': '6‖=', '7': '7‖:', '8': '8‖/',
+             '9': '9‖_', '0': '0‖№', '-': '-‖І', '=': '.‖V', '2b': '(‖)'}), {}, True),
+    ('MK', ['MK449'], 855, ',', YU_LATIN_N, YU_LATIN_S,
+     {'1': '~', '3': '^', '7': '`', 'q': '\\', 'w': '|', 'f': '[', 'g': ']', 'v': '@', 'b': '{', 'n': '}', 'm': '§'},
+     dict(letters('љ њ е р т з у и о п ш ѓ', 'а с д ф г х ј к л ч ќ', 'ѕ џ ц в б н м ∅ ∅ ∅'), **{'2b': 'ж'}),
+     {'[': 'ђ', ';': 'ћ'}, False),
+    ('SR', ['SR450'], 855, ',', YU_LATIN_N, YU_LATIN_S,
+     {'1': '~', '3': '^', '7': '`', 'q': '\\', 'w': '|', 'f': '[', 'g': ']', 'v': '@', 'b': '{', 'n': '}', 'm': '§'},
+     dict(letters('љ њ е р т з у и о п ш ђ', 'а с д ф г х ј к л ч ћ', 'ѕ џ ц в б н м ∅ ∅ ∅'), **{'2b': 'ж'}),
+     {'[': 'ѓ', "'": 'ќ'}, False),
+    ('GK', ['GK319'], 869, ',', GK_LATIN_N, GK_LATIN_S, {'e': '€', ',': '<', '.': '>'},
+     dict(GREEK_LETTERS, **{'`': '½‖±', '3': '∅‖£', '6': '∅‖¬', '-': '∅‖°', 'q': '·‖¯', 'w': 'ς‖¦',
+                            '[': '∅‖«', ']': '∅‖»', ';': 'd΄‖d΅', "'": ';‖‘', '2b': '²‖³', '56': '§‖©'}),
+     {}, False),
+    ('GK459', ['EL459'], 869, ',', US_N, US_S, {'e': '€'},
+     dict(GREEK_LETTERS, **{'w': 'ς', ';': 'd΄‖d¨'}), {}, False),
+    ('HE', ['HE212'], 862, '.', US_N, US_S, {},
+     dict(letters("/ ' ק ר א ט ו ן ם פ ∅ ∅", 'ש ד ג כ ע י ח ל ך ף ,', 'ז ס ב ה נ מ צ ת ץ .'), **{'`': ';'}),
+     {}, True),
+]
+
+
+def national_keys(nat, nat_alt):
+    """(scan, normal, Shift, AltGr, AltGr+Shift) of the national group;
+    0 = the Latin group's."""
+    def one(t):
+        if t == '∅':
+            return 0
+        if len(t) == 2 and t[0] == 'd' and t[1] in DEAD:
+            return 0x80000000 | ord(DEAD[t[1]])
+        assert len(t) == 1, t
+        return ord(t)
+    out = []
+    for name, scan in zip(KEY_NAMES, KEY_SCANS):
+        n = sh = a = sa = 0
+        t = nat.get(name)
+        if t is not None:
+            if '‖' in t:
+                l, r = t.split('‖')
+                n, sh = one(l), one(r)
+            elif len(t) == 1 and t.isalpha() and t.upper() != t and len(t.upper()) == 1:
+                n, sh = ord(t), ord(t.upper())
+            else:
+                n = one(t)
+        t = nat_alt.get(name)
+        if t is not None:
+            a = one(t)
+            if t.isalpha() and len(t.upper()) == 1 and t.upper() != t:
+                sa = ord(t.upper())
+        if n or sh or a or sa:
+            out.append((scan, n, sh, a, sa))
+    return out
+
+
+def altgr_row(d):
+    return ' '.join(d.get(n, '_') for n in KEY_NAMES)
+
+
 def layout_keys(norm, shift, alt):
     # "_" is an empty key in the AltGr row, the underscore itself in the
     # normal and Shift rows (where "-" alone stands for an empty key).
@@ -582,7 +718,7 @@ def layout_keys(norm, shift, alt):
 def compose_table():
     out = []
     for comb in sorted(set(DEAD.values())):
-        for base in [chr(c) for c in range(0x20, 0x7f)] + ['ı']:
+        for base in [chr(c) for c in range(0x20, 0x7f)] + ['ı'] + [chr(c) for c in range(0x391, 0x3ca)]:
             r = unicodedata.normalize('NFC', base + comb)
             if len(r) == 1 and r != base:
                 out.append((ord(comb), ord(base), ord(r)))
@@ -593,21 +729,36 @@ def generate_layouts(path):
     o = ['//! Generated by tools/scripts/gen_nls.py: do not edit.', '//!',
          '//! Keyboard layouts: per key (scan code set 1) the characters for',
          '//! normal, Shift, AltGr and AltGr+Shift; 0x8000_0000 | combining',
-         '//! accent marks a dead key.', '',
+         '//! accent marks a dead key. Cyrillic, Greek and Hebrew layouts also',
+         '//! have a national group (0 = the Latin group\'s character).', '',
          'pub struct Layout {', "    pub id: &'static str,", '    pub codepage: u16,',
-         '    pub decimal: u8,', '    pub altgr: bool,', "    pub keys: &'static [(u8, u32, u32, u32, u32)],", '}', '']
+         '    pub decimal: u8,', '    pub altgr: bool,', "    pub keys: &'static [(u8, u32, u32, u32, u32)],",
+         "    pub national: &'static [(u8, u32, u32, u32, u32)],",
+         '    /// AltGr held types the other group (the layout has no AltGr characters).',
+         '    pub group_altgr: bool,', '}', '']
     o.append('pub static LAYOUTS: &[Layout] = &[')
-    for (lid, cp, dec, n, sh, a) in LAYOUTS:
+    rows = [(lid, cp, dec, n, sh, a, {}, {}, False) for (lid, cp, dec, n, sh, a) in LAYOUTS]
+    for (lid, _al, cp, dec, n, sh, la, nat, na, ga) in NATIONAL:
+        rows.append((lid, cp, dec, n, sh, altgr_row(la) if la else None, nat, na, ga))
+    for (lid, cp, dec, n, sh, a, nat, na, ga) in rows:
         keys = layout_keys(n, sh, a)
         o.append('    Layout {')
         o.append('        id: "%s",' % lid)
         o.append('        codepage: %d,' % cp)
         o.append("        decimal: b'%s'," % dec)
-        o.append('        altgr: %s,' % ('true' if a else 'false'))
+        o.append('        altgr: %s,' % ('true' if a or na else 'false'))
         o.append('        keys: &[')
         for k in keys:
             o.append('            (0x%02x, 0x%x, 0x%x, 0x%x, 0x%x),' % k)
         o.append('        ],')
+        if nat:
+            o.append('        national: &[')
+            for k in national_keys(nat, na):
+                o.append('            (0x%02x, 0x%x, 0x%x, 0x%x, 0x%x),' % k)
+            o.append('        ],')
+        else:
+            o.append('        national: &[],')
+        o.append('        group_altgr: %s,' % ('true' if ga else 'false'))
         o.append('    },')
     o.append('];')
     o.append('')
@@ -616,6 +767,13 @@ def generate_layouts(path):
     t = compose_table()
     for i in range(0, len(t), 6):
         o.append('    ' + ' '.join('(0x%04x, 0x%04x, 0x%04x),' % e for e in t[i:i + 6]))
+    o.append('];')
+    o.append('')
+    o.append('/// Other names of layouts (IBM\'s numbered ids).')
+    o.append("pub static ALIASES: &[(&str, &str)] = &[")
+    for (lid, al, *_rest) in NATIONAL:
+        for a in al:
+            o.append('    ("%s", "%s"),' % (a, lid))
     o.append('];')
     o.append('')
     o.append('/// (combining accent, the spacing character typed for it alone).')

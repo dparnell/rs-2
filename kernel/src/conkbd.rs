@@ -577,7 +577,9 @@ pub fn read_line(sid: u32, max: usize, echo: bool, turnaround: u8, history: bool
     let mut ed = Editor { buf: Vec::new(), pos: 0, start: cursor(), echo };
     loop {
         let k = kbd::get_key_from(sid, true)?;
-        let ext = k.ch == 0 || k.ch == 0xe0;
+        // 0xE0 is a grey key only with the extended bit: it is also a
+        // character (р in code page 866, Ó in 850).
+        let ext = k.ch == 0 || k.ch == 0xe0 && k.status & 0x02 != 0;
         match (k.ch, k.scan) {
             (c, _) if c == turnaround && !(ext && turnaround == 0) => break,
             (8, _) => ed.backspace(),

@@ -330,7 +330,7 @@ pub extern "C" fn GpiSetCp(hps: u32, cp: u32) -> u32 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn GpiQueryCp(hps: u32) -> u32 {
-    entry(st(), hps).map_or(0, |_| 850)
+    entry(st(), hps).map_or(0, |_| gpi::font::codepage() as u32)
 }
 
 // ---- Fonts ----

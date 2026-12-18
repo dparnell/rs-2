@@ -596,8 +596,8 @@ fn key_in(wait: bool) -> Option<[u8; 10]> {
 }
 
 /// The virtual key code of a key.
-fn vk(ch: u8, scan: u8) -> u16 {
-    if ch != 0 && ch != 0xe0 {
+fn vk(ch: u8, scan: u8, ext: bool) -> u16 {
+    if ch != 0 && !(ch == 0xe0 && ext) {
         return match ch {
             b'a'..=b'z' => (ch - 32) as u16,
             b'A'..=b'Z' | b'0'..=b'9' | b' ' => ch as u16,
@@ -630,6 +630,8 @@ fn vk(ch: u8, scan: u8) -> u16 {
 /// An INPUT_RECORD (KEY_EVENT) of a key.
 unsafe fn key_record(k: &[u8; 10], rec: *mut u8) {
     let (ch, scan) = (k[0], k[1]);
+    // fbStatus 0x02: 0xE0 marks a grey key, not the character 0xE0.
+    let ext = ch == 0 || ch == 0xe0 && k[2] & 0x02 != 0;
     let state = u16::from_le_bytes([k[4], k[5]]);
     let mut ctrl = 0u32;
     if state & 3 != 0 {
@@ -641,7 +643,7 @@ unsafe fn key_record(k: &[u8; 10], rec: *mut u8) {
     if state & 8 != 0 {
         ctrl |= 0x02; // LEFT_ALT_PRESSED
     }
-    if ch == 0 || ch == 0xe0 {
+    if ext {
         ctrl |= 0x100; // ENHANCED_KEY
     }
     unsafe {
@@ -649,9 +651,9 @@ unsafe fn key_record(k: &[u8; 10], rec: *mut u8) {
         (rec as *mut u16).write(1); // KEY_EVENT
         (rec.add(4) as *mut u32).write(1); // bKeyDown
         (rec.add(8) as *mut u16).write(1); // wRepeatCount
-        (rec.add(10) as *mut u16).write(vk(ch, scan));
+        (rec.add(10) as *mut u16).write(vk(ch, scan, ext));
         (rec.add(12) as *mut u16).write(scan as u16);
-        (rec.add(14) as *mut u16).write(if ch == 0xe0 { 0 } else { ch as u16 });
+        (rec.add(14) as *mut u16).write(if ext { 0 } else { ch as u16 });
         (rec.add(16) as *mut u32).write(ctrl);
     }
 }

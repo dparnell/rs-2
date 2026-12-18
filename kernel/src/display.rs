@@ -365,10 +365,11 @@ pub fn reset_input() {
     QUEUE.lock().clear();
 }
 
-/// A key event while the PM session is in the foreground.
+/// A key event while the PM session is in the foreground; `b` is the
+/// keyboard code page the character is in.
 pub fn key(k: &crate::kbd::KeyInfo, up: bool) {
     let a = k.ch as u32 | (k.scan as u32) << 8 | (k.status as u32) << 16 | (up as u32) << 24;
-    push(Input { kind: EV_KEY, flags: k.shift, a, b: 0, time: k.time });
+    push(Input { kind: EV_KEY, flags: k.shift, a, b: crate::kbd::layout::codepage() as u32, time: k.time });
 }
 
 /// Mouse motion while the PM session is in the foreground (y grows

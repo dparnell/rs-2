@@ -547,7 +547,9 @@ fn key_now(ev: &Input) {
         ch
     };
     let mut fs = KC_SCANCODE;
-    if ch != 0 && ch != 0xe0 {
+    // 0xE0 with the extended bit is a grey key; without it, a character.
+    let extended = (ev.a >> 16) & 0x02 != 0;
+    if ch != 0 && !(ch == 0xe0 && extended) {
         fs |= KC_CHAR;
     }
     if shift & 0x3 != 0 {
@@ -589,6 +591,15 @@ fn key_now(ev: &Input) {
         return;
     }
     if target != 0 && input_enabled(target) {
+        // The character in the code page of the window's queue (the
+        // keyboard's may differ: WinSetCp).
+        let kcp = ev.b as u16;
+        let qcp = s.queues.get(&s.queue_of(target)).map_or(850, |q| q.cp) as u16;
+        let ch = if fs & KC_CHAR != 0 && ch >= 0x80 && kcp != 0 && kcp != qcp {
+            uls::ucs_to_cp(qcp, uls::cp_to_ucs(kcp, ch as u8)).map_or(ch, |b| b as u32)
+        } else {
+            ch
+        };
         post_flagged(target, WM_CHAR, fs | 1 << 16 | scan << 24, (if fs & KC_CHAR != 0 { ch } else { 0 }) | vkey << 16, ev.time, repeat);
     }
 }

@@ -5,8 +5,13 @@
 //! The layout is chosen by CONFIG.SYS `DEVINFO=KBD,xx,...` and by KEYB
 //! (category 4 IOCtl, see api/ioctl.rs); the code page follows KbdSetCp /
 //! DosSetCp and the primary CODEPAGE.
+//!
+//! Cyrillic, Greek and Hebrew layouts have two groups, Latin and
+//! national: Right Ctrl pressed and released alone selects the national
+//! group, Left Ctrl alone the Latin one (kbd.rs sees the taps), and on
+//! layouts without AltGr characters AltGr held types the other group.
 
-use super::layouts::{Layout, COMPOSE, LAYOUTS, SPACING};
+use super::layouts::{Layout, ALIASES, COMPOSE, LAYOUTS, SPACING};
 use super::shift::*;
 use crate::codepage::CodePage;
 use crate::sync::SpinLock;
@@ -18,11 +23,15 @@ struct State {
     codepage: u16,
     /// Combining accent of a dead key waiting for the next key.
     pending: Option<u16>,
+    /// The national group is selected (layouts that have one).
+    national: bool,
 }
 
-static STATE: SpinLock<State> = SpinLock::new(State { layout: 0, codepage: 850, pending: None });
+static STATE: SpinLock<State> = SpinLock::new(State { layout: 0, codepage: 850, pending: None, national: false });
 
+/// A layout by id or by one of IBM's numbered names (RU441, GK319, ...).
 fn find(id: &str) -> Option<usize> {
+    let id = ALIASES.iter().find(|a| a.0.eq_ignore_ascii_case(id)).map_or(id, |a| a.1);
     LAYOUTS.iter().position(|l| l.id.eq_ignore_ascii_case(id))
 }
 
@@ -33,6 +42,7 @@ pub fn set_layout(id: &str) -> bool {
             let mut s = STATE.lock();
             s.layout = i;
             s.pending = None;
+            s.national = false;
             true
         }
         None => false,
@@ -50,6 +60,26 @@ pub fn layout_codepage(id: &str) -> Option<u16> {
 
 pub fn layouts() -> impl Iterator<Item = &'static Layout> {
     LAYOUTS.iter()
+}
+
+/// Whether the current layout has a national group.
+pub fn has_national() -> bool {
+    !LAYOUTS[STATE.lock().layout].national.is_empty()
+}
+
+/// Whether the national group is selected.
+pub fn national() -> bool {
+    STATE.lock().national
+}
+
+/// Select the national (`true`) or Latin group; no effect on layouts
+/// with one group.
+pub fn select_group(national: bool) {
+    let mut s = STATE.lock();
+    if !LAYOUTS[s.layout].national.is_empty() && s.national != national {
+        s.national = national;
+        s.pending = None;
+    }
 }
 
 pub fn set_codepage(cp: u16) {
@@ -94,14 +124,28 @@ pub enum Key {
 pub fn key(code: u8, shift: u16) -> Key {
     let mut s = STATE.lock();
     let layout = &LAYOUTS[s.layout];
-    let Some(&(_, normal, shifted, altgr, altgr_shift)) = layout.keys.iter().find(|k| k.0 == code) else {
+    let Some(&(_, latin, l_shifted, l_altgr, l_altgr_shift)) = layout.keys.iter().find(|k| k.0 == code) else {
         return Key::Other;
     };
     let shifted_on = shift & (LEFTSHIFT | RIGHTSHIFT) != 0;
     let ctrl = shift & CONTROL != 0;
     let alt = shift & ALT != 0;
-    // AltGr: the right Alt key, or Ctrl+Alt, on layouts that have it.
-    let altgr_on = layout.altgr && (shift & RIGHTALT != 0 || (ctrl && alt));
+    let right_alt = shift & RIGHTALT != 0 || (ctrl && alt);
+    // AltGr: the right Alt key, or Ctrl+Alt, on layouts that have it; on
+    // two-group layouts without AltGr characters it types the other group.
+    let altgr_on = layout.altgr && right_alt;
+    let mut national = s.national && !layout.national.is_empty();
+    if layout.group_altgr && right_alt && !layout.national.is_empty() {
+        national = !national;
+    }
+    // The national group's character where it has one, else the Latin one.
+    let (normal, shifted, altgr, altgr_shift) = match layout.national.iter().find(|k| k.0 == code).filter(|_| national) {
+        Some(&(_, n, sh, a, sa)) => {
+            let or = |v: u32, l: u32| if v != 0 { v } else { l };
+            (or(n, latin), or(sh, l_shifted), or(a, l_altgr), or(sa, if a != 0 { 0 } else { l_altgr_shift }))
+        }
+        None => (latin, l_shifted, l_altgr, l_altgr_shift),
+    };
     let page = CodePage::from_number(s.codepage).unwrap_or(CodePage::Cp850);
     let enc = |ch: char| page.from_char(ch).unwrap_or(0);
     if altgr_on {
@@ -111,7 +155,7 @@ pub fn key(code: u8, shift: u16) -> Key {
         }
         return emit(&mut s, v, &enc);
     }
-    if alt {
+    if alt && !(layout.group_altgr && right_alt) {
         // Alt+key: no character, the scan code identifies the key.
         s.pending = None;
         return Key::Chars(0, None);
@@ -124,7 +168,8 @@ pub fn key(code: u8, shift: u16) -> Key {
     let v = if use_shift { shifted } else { normal };
     if ctrl {
         s.pending = None;
-        let c = char::from_u32(normal & !DEAD).unwrap_or('\0');
+        // Control characters come from the Latin group.
+        let c = char::from_u32(latin & !DEAD).unwrap_or('\0');
         let b = match c {
             'a'..='z' => c as u8 & 0x1f,
             '[' => 0x1b,

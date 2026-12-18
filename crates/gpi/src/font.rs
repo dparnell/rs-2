@@ -296,10 +296,50 @@ pub fn with_char<T>(b: u8, ch: char, f: impl FnOnce() -> T) -> T {
     r
 }
 
-/// The character `with_char` has byte `b` stand for now.
+/// The code page text is drawn in (0: 850, the fonts' own layout), and
+/// the characters of its bytes 0x80-0xFF that differ from 850's (0: the
+/// same). Set by PMWIN, with its lock held, to the code page of the
+/// thread's message queue (WinSetCp).
+static CODEPAGE: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+static CP_HIGH: [core::sync::atomic::AtomicU32; 128] = [const { core::sync::atomic::AtomicU32::new(0) }; 128];
+
+/// Draw text in code page `cp`, given as its table (Unicode of bytes
+/// 0-255); None or code page 850: 850.
+pub fn set_codepage(cp: u16, table: Option<&[u16; 256]>) {
+    use core::sync::atomic::Ordering;
+    let cp = if table.is_none() { 850 } else { cp };
+    if CODEPAGE.swap(cp as u32, Ordering::Relaxed) == cp as u32 {
+        return;
+    }
+    for (i, e) in CP_HIGH.iter().enumerate() {
+        let b = 0x80 + i as u8;
+        let c = table.map_or(0, |t| t[b as usize] as u32);
+        e.store(if c == cp850(b) as u32 || c == 0xfffd { 0 } else { c }, Ordering::Relaxed);
+    }
+}
+
+/// The code page text is drawn in.
+pub fn codepage() -> u16 {
+    match CODEPAGE.load(core::sync::atomic::Ordering::Relaxed) {
+        0 => 850,
+        cp => cp as u16,
+    }
+}
+
+/// The character `with_char` has byte `b` stand for now, or the one it
+/// is in the code page text is drawn in, when that is not 850's.
 pub(crate) fn instead(b: u8) -> Option<char> {
     let v = CHAR.load(core::sync::atomic::Ordering::Relaxed);
-    if v == 0 || (v >> 24) as u8 != b { None } else { char::from_u32(v & 0xff_ffff) }
+    if v != 0 && (v >> 24) as u8 == b {
+        return char::from_u32(v & 0xff_ffff);
+    }
+    if b >= 0x80 {
+        let c = CP_HIGH[(b - 0x80) as usize].load(core::sync::atomic::Ordering::Relaxed);
+        if c != 0 {
+            return char::from_u32(c);
+        }
+    }
+    None
 }
 
 /// The character byte `b` draws in a face: code page 850's, or the one
@@ -578,7 +618,7 @@ impl Font {
         }
         match &self.loaded {
             Some(g) => g[b as usize].rows.get(r * ((g[b as usize].width + 7) / 8) as usize).copied().unwrap_or(0),
-            None => self.glyphs[b as usize][r],
+            None => self.builtin_row(b, r),
         }
     }
 
@@ -611,8 +651,19 @@ impl Font {
                 let stride = (g.width + 7) / 8;
                 col < g.width && g.rows.get((r * stride + col / 8) as usize).is_some_and(|&x| x & (0x80 >> (col % 8)) != 0)
             }
-            None => col < 8 && self.glyphs[b as usize][r as usize] & (0x80 >> col) != 0,
+            None => col < 8 && self.builtin_row(b, r as usize) & (0x80 >> col) != 0,
         }
+    }
+
+    /// Row `r` of the built-in font's glyph for byte `b`, in the code
+    /// page text is drawn in.
+    fn builtin_row(&self, b: u8, r: usize) -> u8 {
+        if b >= 0x80 {
+            if let Some(g) = instead(b).and_then(lookup) {
+                return g[r];
+            }
+        }
+        self.glyphs[b as usize][r]
     }
 
     pub fn text_width(&self, s: &[u8]) -> i32 {

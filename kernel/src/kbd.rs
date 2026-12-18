@@ -49,9 +49,12 @@ struct State {
     /// A second character produced by the last key (a dead key that did
     /// not combine).
     extra: Option<KeyInfo>,
+    /// A Ctrl key went down with no other key since (1 left, 2 right):
+    /// released so, it selects a layout group (layout.rs).
+    ctrl_tap: u8,
 }
 
-static STATE: SpinLock<State> = SpinLock::new(State { queues: BTreeMap::new(), shift: 0, extra: None });
+static STATE: SpinLock<State> = SpinLock::new(State { queues: BTreeMap::new(), shift: 0, extra: None, ctrl_tap: 0 });
 static WAITERS: WaitQueue = WaitQueue::new();
 
 // Keys outside the layout tables (Esc, Backspace, Tab, Enter, keypad *,
@@ -167,7 +170,7 @@ pub fn unget(sid: u32, k: KeyInfo) {
 /// Translate a scan code in a given shift state without side effects
 /// (KbdXlate); `ext` for E0-prefixed keys.
 pub fn xlate(scan: u8, shift: u16, ext: bool) -> Option<KeyInfo> {
-    let mut s = State { queues: BTreeMap::new(), shift, extra: None };
+    let mut s = State { queues: BTreeMap::new(), shift, extra: None, ctrl_tap: 0 };
     translate(&mut s, scan & 0x7f, ext)
 }
 
@@ -190,6 +193,19 @@ fn translate(s: &mut State, sc: u8, ext: bool) -> Option<KeyInfo> {
         (0x38, true) => RIGHTALT | ALT,
         _ => 0,
     };
+    // Left or Right Ctrl pressed and released alone: the Latin or the
+    // national group of a two-group layout.
+    if code == 0x1d {
+        let side = if ext { 2 } else { 1 };
+        if !release {
+            s.ctrl_tap = if s.shift & (CONTROL | ALT | LEFTSHIFT | RIGHTSHIFT) == 0 { side } else { 0 };
+        } else if s.ctrl_tap == side {
+            s.ctrl_tap = 0;
+            layout::select_group(side == 2);
+        }
+    } else if !release {
+        s.ctrl_tap = 0;
+    }
     if m != 0 {
         if release {
             s.shift &= !m;

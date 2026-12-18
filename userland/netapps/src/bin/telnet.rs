@@ -91,7 +91,7 @@ unsafe extern "C" fn keyboard(_: u32) {
             continue;
         };
         let mut out: Vec<u8> = Vec::new();
-        let ext = k.ch == 0 || (k.ch == 0xe0 && k.scan != 0);
+        let ext = k.ch == 0 || (k.ch == 0xe0 && k.status & 0x02 != 0);
         if ext {
             let key = match k.scan {
                 0x48 => Some(Key::Up),
