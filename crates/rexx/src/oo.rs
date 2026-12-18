@@ -225,7 +225,7 @@ impl World {
         let monitor = w.classes[Builtin::Monitor as usize].clone();
         let mut entries = Vec::new();
         for (name, mon) in [(&b"STDIN"[..], &b"INPUT"[..]), (b"STDOUT", b"OUTPUT"), (b"STDERR", b"ERROR")] {
-            let s = w.new_obj(&stream, Data::Stream(StreamData { name: name.to_vec() }));
+            let s = w.new_obj(&stream, Data::Stream(StreamData { name: name.to_vec(), id: 0 }));
             let m = w.new_obj(&monitor, Data::Monitor(alloc::vec![Value::O(s.clone())]));
             entries.push((name.to_vec(), Value::O(s)));
             entries.push((mon.to_vec(), Value::O(m)));

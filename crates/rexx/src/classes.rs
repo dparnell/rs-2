@@ -64,7 +64,7 @@ const METHOD_M: &[&[u8]] = &[b"INIT", b"SETGUARDED", b"SETPRIVATE", b"SETPROTECT
 const MONITOR_M: &[&[u8]] = &[b"INIT", b"CURRENT", b"DESTINATION", b"UNKNOWN"];
 const STREAM_M: &[&[u8]] = &[
     b"INIT", b"ARRAYIN", b"ARRAYOUT", b"CHARIN", b"CHAROUT", b"CHARS", b"CLOSE", b"COMMAND", b"DESCRIPTION", b"FLUSH", b"LINEIN",
-    b"LINEOUT", b"LINES", b"MAKEARRAY", b"OPEN", b"POSITION", b"QUALIFY", b"QUERY", b"SAY", b"SEEK", b"STATE", b"SUPPLIER",
+    b"LINEOUT", b"LINES", b"MAKEARRAY", b"OPEN", b"POSITION", b"QUALIFY", b"QUERY", b"SAY", b"SEEK", b"STATE", b"SUPPLIER", b"UNINIT",
 ];
 const ALARM_M: &[&[u8]] = &[b"INIT", b"CANCEL"];
 
@@ -482,7 +482,7 @@ fn copy_data(d: &Data) -> Data {
         Data::Supplier(s) => Data::Supplier(SupplierData { items: s.items.clone(), indexes: s.indexes.clone(), pos: s.pos }),
         Data::Method(m) => Data::Method(m.clone()),
         Data::Monitor(v) => Data::Monitor(v.clone()),
-        Data::Stream(s) => Data::Stream(StreamData { name: s.name.clone() }),
+        Data::Stream(s) => Data::Stream(StreamData { name: s.name.clone(), id: 0 }),
         Data::Ext(k, h) => Data::Ext(*k, *h),
         _ => Data::Plain,
     }
@@ -1970,20 +1970,46 @@ fn monitor_m(it: &mut Interp, f: &mut Frame, recv: &Value, name: &[u8], args: Ar
 
 // ---- .Stream ----
 
+/// A stream object's methods work on streams of its own, apart from the
+/// stream functions' and other objects' (IBM's OREXX gives each its own
+/// handle); UNINIT closes them.
 fn stream_m(it: &mut Interp, f: &mut Frame, recv: &Value, name: &[u8], args: Args) -> RV {
-    let w = it.w.clone().unwrap();
     let Some(o) = obj_of(recv).cloned() else { return Ok(None) };
-    let sname = match &*o.data.borrow() {
-        Data::Stream(s) => s.name.clone(),
+    let id = match &mut *o.data.borrow_mut() {
+        Data::Stream(s) if s.id == 0 && name != b"UNINIT" => {
+            s.id = it.st.streams.new_id();
+            s.id
+        }
+        Data::Stream(s) => s.id,
         _ => return Ok(None),
     };
-    let mut sargs: Vec<Option<Val>> = alloc::vec![Some(sname.clone())];
+    if name == b"UNINIT" {
+        if id != 0 {
+            it.st.streams.close_owner(&mut *it.host, id);
+        }
+        return Ok(None);
+    }
+    let mut sargs: Vec<Option<Val>> = Vec::new();
     for a in &args {
         sargs.push(match a {
             Some(v) => Some(it.to_str(f, v)?),
             None => None,
         });
     }
+    let prev = core::mem::replace(&mut it.st.streams.cur, id);
+    let r = stream_body(it, f, &o, name, args, sargs);
+    it.st.streams.cur = prev;
+    r
+}
+
+fn stream_body(it: &mut Interp, f: &mut Frame, o: &ObjRef, name: &[u8], args: Args, more: Vec<Option<Val>>) -> RV {
+    let w = it.w.clone().unwrap();
+    let sname = match &*o.data.borrow() {
+        Data::Stream(s) => s.name.clone(),
+        _ => return Ok(None),
+    };
+    let mut sargs: Vec<Option<Val>> = alloc::vec![Some(sname.clone())];
+    sargs.extend(more);
     let cmd = |it: &mut Interp, f: &mut Frame, c: &[u8]| -> R<Val> { crate::stream::stream_fn(it, f, &[Some(sname.clone()), Some(b"C".to_vec()), Some(c.to_vec())]) };
     let s = |v: Val| Ok(Some(Value::S(v)));
     match name {
@@ -2002,10 +2028,8 @@ fn stream_m(it: &mut Interp, f: &mut Frame, recv: &Value, name: &[u8], args: Arg
             }
             s(cmd(it, f, &c)?)
         }
-        b"CLOSE" => {
-            let r = cmd(it, f, b"CLOSE")?;
-            s(if r.is_empty() { b"READY:".to_vec() } else { r })
-        }
+        // as IBM's: empty when the object had no stream open
+        b"CLOSE" => s(cmd(it, f, b"CLOSE")?),
         b"FLUSH" => s(b"READY:".to_vec()),
         b"COMMAND" => {
             let c = sargs.get(1).cloned().flatten().unwrap_or_default();

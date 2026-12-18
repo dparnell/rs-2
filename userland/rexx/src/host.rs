@@ -8,7 +8,7 @@ use alloc::vec::Vec;
 use core::ptr::{copy_nonoverlapping, null, null_mut};
 
 use os2::*;
-use rexx::{CmdResult, External, FileInfo, Host, Now, OpenMode, State};
+use rexx::{CmdResult, External, FileInfo, Host, Now, OpenMode, Share, State};
 
 use crate::RxString;
 use crate::api::*;
@@ -1026,6 +1026,31 @@ impl Host for OsHost {
         };
         let (mut hf, mut act) = (0u32, 0u32);
         let rc = unsafe { DosOpen(z.as_ptr(), &mut hf, &mut act, 0, 0, action, access | OPEN_FLAGS_NOINHERIT, null_mut()) };
+        if rc != 0 { Err(rc) } else { Ok(hf) }
+    }
+
+    fn f_open_oo(&mut self, name: &[u8], mode: OpenMode, share: Share, existing: bool) -> Result<u32, u32> {
+        let mut n = name.to_vec();
+        if n.len() > 2 && n.ends_with(b":") {
+            n.pop();
+        }
+        let z = cz(&n);
+        // IBM's OREXX: OPEN READ is read-only, everything else read and
+        // write; no sharing unless asked for (DosOpen mode 0x2012/0x2010)
+        let access = if mode == OpenMode::Read { OPEN_ACCESS_READONLY } else { OPEN_ACCESS_READWRITE };
+        let share = match share {
+            Share::DenyAll => OPEN_SHARE_DENYREADWRITE,
+            Share::DenyWrite => OPEN_SHARE_DENYWRITE,
+            Share::DenyRead => OPEN_SHARE_DENYREAD,
+            Share::DenyNone => OPEN_SHARE_DENYNONE,
+        };
+        let action = match mode {
+            OpenMode::Replace => OPEN_ACTION_CREATE_IF_NEW | OPEN_ACTION_REPLACE_IF_EXISTS,
+            _ if existing || mode == OpenMode::Read => OPEN_ACTION_FAIL_IF_NEW | OPEN_ACTION_OPEN_IF_EXISTS,
+            _ => OPEN_ACTION_CREATE_IF_NEW | OPEN_ACTION_OPEN_IF_EXISTS,
+        };
+        let (mut hf, mut act) = (0u32, 0u32);
+        let rc = unsafe { DosOpen(z.as_ptr(), &mut hf, &mut act, 0, 0, action, access | share | OPEN_FLAGS_FAIL_ON_ERROR | OPEN_FLAGS_NOINHERIT, null_mut()) };
         if rc != 0 { Err(rc) } else { Ok(hf) }
     }
 
