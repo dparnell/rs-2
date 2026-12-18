@@ -288,6 +288,41 @@ pub fn reserve_shared_high(size: u32) -> Option<u32> {
     reserve_shared_in(size, None, true)
 }
 
+/// Reserve a DLL's objects (preferred base, size) in the low shared arena
+/// as one block, each at its preferred base moved by the same amount: the
+/// objects keep their distances from each other. rs2's own DLLs need that
+/// (elf2lx: their code reaches their data GOT-relative, without fixups).
+/// Returns the amount added to every base; None when there is no room
+/// for the block or the bases are not 64 KB aligned.
+pub fn reserve_shared_group(objs: &[(u32, u32)]) -> Option<u32> {
+    if objs.iter().any(|&(b, _)| b % TILE != 0) {
+        return None;
+    }
+    let lo = objs.iter().map(|&(b, _)| b).min()?;
+    let hi = objs.iter().map(|&(b, s)| b as u64 + s.max(1).next_multiple_of(TILE) as u64).max()?;
+    let span = u32::try_from(hi - lo as u64).ok()?;
+    let mut a = shared_arena().lock();
+    let keep = (DLL_WINDOW.0, DLL_WINDOW.1);
+    for avoid in [Some(keep), None] {
+        let mut top = GATE_BASE;
+        loop {
+            let Some(base) = top.checked_sub(span).filter(|&b| b >= SHARED_FLOOR) else { break };
+            let taken = a.iter().map(|(&b, &s)| (b, s)).chain(avoid.map(|(lo, hi)| (lo, hi - lo)));
+            match taken.filter(|&(b, s)| base < b + s && b < base + span).map(|(b, _)| b).min() {
+                Some(b) => top = b,
+                None => {
+                    let delta = base.wrapping_sub(lo);
+                    for &(b, s) in objs {
+                        a.insert(b.wrapping_add(delta), s.max(1).next_multiple_of(TILE));
+                    }
+                    return Some(delta);
+                }
+            }
+        }
+    }
+    None
+}
+
 fn reserve_shared_in(size: u32, at: Option<u32>, high: bool) -> Option<u32> {
     let size = size.next_multiple_of(TILE);
     let mut a = shared_arena().lock();

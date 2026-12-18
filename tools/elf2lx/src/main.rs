@@ -342,8 +342,9 @@ fn main() -> ExitCode {
                     }
                 }
                 // GOT-relative forms produced by position-independent
-                // library code: constants once the image sits at its
-                // linked base, which is where executables are loaded.
+                // library code: constants as long as the objects keep
+                // their distances, which the loader keeps when it has to
+                // move a DLL (kernel loader/lxload.rs).
                 3 | 9 | 10 | 43 => {}
                 // Thread-local storage: the linker has relaxed every access
                 // to the local-exec form (offsets from GS's base), which

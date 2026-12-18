@@ -49,6 +49,7 @@ pub fn load(
     let no_fixups = fixups_stripped
         && lxobjs.iter().all(|o| (0..o.page_count).all(|i| m.fixups(o.page_index + i).is_ok_and(|f| f.is_empty())));
     let mut bases = Vec::with_capacity(lxobjs.len());
+    let mut placed_high = Vec::with_capacity(lxobjs.len());
     for o in &lxobjs {
         let size = o.virtual_size.max(1);
         // Objects marked for high memory (OBJHIGHMEM) go to the high shared
@@ -100,6 +101,35 @@ pub fn load(
             }
         };
         bases.push((base, size));
+        placed_high.push(high && base >= vm::HIGH_BASE);
+    }
+    // A DLL whose objects could not all have their own bases moves as one
+    // block: every object by the same amount, so that they keep their
+    // distances. rs2's own DLLs (elf2lx) reach their data from their code
+    // GOT-relative, which no fixup corrects; Qt's hundred DLLs fill the
+    // shared arena before kLIBC loads UCONV.DLL, whose code and data then
+    // went to unrelated places.
+    if dll {
+        let group: Vec<usize> =
+            (0..lxobjs.len()).filter(|&i| !placed_high[i] && lxobjs[i].flags & oflags::RESOURCE == 0).collect();
+        if group.len() > 1 && group.iter().any(|&i| bases[i].0 != lxobjs[i].base) {
+            let objs: Vec<(u32, u32)> = group.iter().map(|&i| (lxobjs[i].base, bases[i].1)).collect();
+            for &i in &group {
+                vm::release_shared(bases[i].0);
+            }
+            if let Some(d) = vm::reserve_shared_group(&objs) {
+                for &i in &group {
+                    bases[i].0 = lxobjs[i].base.wrapping_add(d);
+                }
+            } else {
+                for &i in &group {
+                    let (b, size) = bases[i];
+                    bases[i].0 = vm::reserve_shared(size, Some(b))
+                        .or_else(|| vm::reserve_shared(size, None))
+                        .ok_or(err::NOT_ENOUGH_MEMORY)?;
+                }
+            }
+        }
     }
     if crate::api::tracing() {
         crate::trace!("    {path}: objects at {:x?}", bases);
