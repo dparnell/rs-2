@@ -102,6 +102,12 @@ unsafe extern "C" {
     static ODArbitratorClassData: [usize; 15];
     #[link_name = "OPENDOC.498"]
     static ODUndoClassData: [usize; 12];
+    #[link_name = "OPENDOC.237"]
+    static ODBaseLinkClassData: [usize; 13];
+    #[link_name = "OPENDOC.240"]
+    static ODBaseLinkSourceClassData: [usize; 15];
+    #[link_name = "OPENDOC.372"]
+    static ODLinkSpecClassData: [usize; 8];
     #[link_name = "OPENDOC.291"]
     static ODClipboardClassData: [usize; 13];
     #[link_name = "PMWIN.919"]
@@ -211,6 +217,105 @@ struct TextPart {
     /// The embedded frame's ID (0: none).
     child: usize,
     color: i32,
+    /// Its link source (made when another part pastes a link to it).
+    source: usize,
+    /// The link it shows (Edit/Paste link) and the text it brought.
+    link: usize,
+    linked: Vec<u8>,
+}
+
+const PROP_LINK: &[u8] = b"rs2:TextPart:Link\0";
+const PROP_LINK_SOURCE: &[u8] = b"rs2:TextPart:LinkSource\0";
+const TYPE_ID: &[u8] = b"rs2:Type:ID\0";
+const CMD_PASTE_LINK: u32 = 0x5112;
+
+fn part_draft(this: usize, ev: usize) -> usize {
+    let su = m(cd!(ODPersistentObjectClassData), 4, &[this, ev]);
+    if su == 0 { 0 } else { m(cd!(ODStorageUnitClassData), 1, &[su, ev]) }
+}
+
+/// The part's text into its link source (which passes it on to the links).
+fn publish(this: usize, ev: usize) {
+    let ls = tp(this).source;
+    if ls == 0 {
+        return;
+    }
+    let c = unsafe { cd!(ODBaseLinkSourceClassData) };
+    let mut key = 0u32;
+    if m(c, 0, &[ls, ev, 0, &mut key as *mut u32 as usize]) & 0xff == 0 {
+        return;
+    }
+    let su = m(c, 2, &[ls, ev, key as usize]);
+    let t = tp(this).text.clone();
+    su_set(su, PROP_TEXT, TYPE_TEXT, &t);
+    m(c, 3, &[ls, ev, 0, key as usize]); // ContentUpdated
+    m(c, 1, &[ls, ev, key as usize]);
+}
+
+/// ODPart::CreateLink: the part's text is the link's content.
+extern "C" fn part_create_link(this: usize, ev: usize, _data: usize) -> usize {
+    if tp(this).source == 0 {
+        let dr = part_draft(this, ev);
+        tp(this).source = m(cd!(ODDraftClassData), 27, &[dr, ev, this]); // CreateLinkSource
+        publish(this, ev);
+    }
+    let ls = tp(this).source;
+    if ls != 0 {
+        unsafe { m(cd!(ODRefCntObjectClassData), 1, &[ls, ev]) }; // the caller's reference
+    }
+    ls
+}
+
+/// ODPart::LinkUpdated: show the link's new text.
+extern "C" fn part_link_updated(this: usize, ev: usize, link: usize, _id: usize) -> usize {
+    let c = unsafe { cd!(ODBaseLinkClassData) };
+    let mut key = 0u32;
+    if m(c, 0, &[link, ev, 0, &mut key as *mut u32 as usize]) & 0xff != 0 {
+        let su = m(c, 2, &[link, ev, key as usize]);
+        tp(this).linked = su_get(su, PROP_TEXT, TYPE_TEXT).unwrap_or_default();
+        m(c, 1, &[link, ev, key as usize]);
+    }
+    redraw();
+    0
+}
+
+/// Edit/Paste link: the link spec on the clipboard becomes a link whose
+/// text the part shows under its own.
+fn paste_link(this: usize, ev: usize) -> bool {
+    let dr = part_draft(this, ev);
+    unsafe {
+        let clip = m(cd!(ODBaseSessionClassData), 2, &[SESSION, ev]);
+        let csu = m(cd!(ODClipboardClassData), 2, &[clip, ev]);
+        let sp = m(cd!(ODDraftClassData), 26, &[dr, ev, 0, 0]); // CreateLinkSpec
+        m(cd!(ODLinkSpecClassData), 1, &[sp, ev, csu]); // ReadLinkSpec
+        let link = if EV.major == 0 { m(cd!(ODDraftClassData), 29, &[dr, ev, 0, sp]) } else { 0 }; // AcquireLink
+        somsup::free_object(sp);
+        if EV.major != 0 || link == 0 {
+            somsup::somExceptionFree(&raw mut EV);
+            EV.major = 0;
+            println!("odshell: no link to paste");
+            return false;
+        }
+        if tp(this).link != 0 && tp(this).link != link {
+            m(cd!(ODBaseLinkClassData), 4, &[tp(this).link, ev, this]); // UnregisterDependent
+            release(tp(this).link);
+        }
+        tp(this).link = link;
+        m(cd!(ODBaseLinkClassData), 3, &[link, ev, this, 0]); // RegisterDependent
+        println!("odshell: link pasted");
+    }
+    true
+}
+
+fn redraw() {
+    unsafe {
+        if WINDOW != 0 {
+            m(cd!(ODWindowClassData), 23, &[WINDOW, ev()]);
+        }
+        if FRAME_HWND != 0 {
+            WinInvalidateRect(FRAME_HWND, 0, 1);
+        }
+    }
 }
 
 fn ccd() -> *const usize {
@@ -248,6 +353,24 @@ extern "C" fn part_init_storage(this: usize, ev: usize, su: usize, w: usize) -> 
             tp(this).child = m(cd!(ODStorageUnitClassData), 37, &[su, ev, r.as_ptr() as usize]);
         }
     }
+    // Its links, as they were saved: the part registers again.
+    let dr = part_draft(this, ev);
+    if let Some(id) = su_get(su, PROP_LINK_SOURCE, TYPE_ID).filter(|v| v.len() == 4) {
+        tp(this).source = m(cd!(ODDraftClassData), 28, &[dr, ev, u32::from_le_bytes([id[0], id[1], id[2], id[3]]) as usize]);
+    }
+    if let Some(id) = su_get(su, PROP_LINK, TYPE_ID).filter(|v| v.len() == 4) {
+        let link = m(cd!(ODDraftClassData), 29, &[dr, ev, u32::from_le_bytes([id[0], id[1], id[2], id[3]]) as usize, 0]);
+        if link != 0 {
+            tp(this).link = link;
+            unsafe { m(cd!(ODBaseLinkClassData), 3, &[link, ev, this, 0]) };
+        }
+    }
+    unsafe {
+        if EV.major != 0 {
+            somsup::somExceptionFree(&raw mut EV);
+            EV.major = 0;
+        }
+    }
     0
 }
 
@@ -263,6 +386,12 @@ extern "C" fn part_externalize(this: usize, ev: usize) -> usize {
         let mut r = [0u8; 4];
         m(cd!(ODStorageUnitClassData), 32, &[su, ev, tp(this).child, r.as_mut_ptr() as usize]);
         su_set(su, PROP_CHILD, TYPE_REF, &r);
+    }
+    for (prop, o) in [(PROP_LINK, tp(this).link), (PROP_LINK_SOURCE, tp(this).source)] {
+        if o != 0 {
+            let id = m(cd!(ODPersistentObjectClassData), 5, &[o, ev]) as u32;
+            su_set(su, prop, TYPE_ID, &id.to_le_bytes());
+        }
     }
     0
 }
@@ -320,6 +449,13 @@ extern "C" fn part_draw(this: usize, ev: usize, facet: usize, shape: usize) -> u
         GpiBox(hps, 2, &[rt, tp_], 0, 0); // DRO_OUTLINE
         let t = &tp(this).text;
         GpiCharStringAt(hps, &[l + 6, tp_ - 18], t.len() as i32, t.as_ptr());
+        if tp(this).link != 0 {
+            // The linked text, in blue under a line.
+            let mut lt = b"Linked: ".to_vec();
+            lt.extend_from_slice(&tp(this).linked);
+            GpiSetColor(hps, 0x0000c0);
+            GpiCharStringAt(hps, &[l + 6, tp_ - 40], lt.len() as i32, lt.as_ptr());
+        }
     }
     0
 }
@@ -356,6 +492,7 @@ fn menu_hint(id: u32) -> &'static [u8] {
         CMD_CUT => b"Moves the selected part's text to the clipboard",
         CMD_COPY => b"Copies the selected part's text to the clipboard",
         CMD_PASTE => b"Inserts the clipboard's text",
+        CMD_PASTE_LINK => b"Shows the copied part's text here, kept up to date (an OpenDoc link)",
         CMD_DELETE => b"Clears the part's text and colour (one undoable action)",
         0x5000 => b"Undoes the last action",
         0x5002 => b"Redoes the action last undone",
@@ -434,12 +571,25 @@ extern "C" fn part_handle_event(this: usize, ev: usize, event: usize, frame: usi
                 m(cd!(ODClipboardClassData), 1, &[clip, ev]);
                 let su = m(cd!(ODClipboardClassData), 2, &[clip, ev]);
                 su_set(su, PROP_CONTENTS, TYPE_CLIP_TEXT, &t);
+                // A link spec, so the text can be pasted as a link.
+                if mp1 & 0xffff == CMD_COPY {
+                    let sp = m(cd!(ODDraftClassData), 26, &[part_draft(this, ev), ev, this, 0]);
+                    if sp != 0 {
+                        m(cd!(ODLinkSpecClassData), 0, &[sp, ev, su]); // WriteLinkSpec
+                        somsup::free_object(sp);
+                    }
+                }
                 m(cd!(ODClipboardClassData), 7, &[clip, ev]);
             }
             if mp1 & 0xffff == CMD_CUT {
                 let before = tp(this).text.clone();
                 tp(this).text.clear();
                 record_text(this, ev, &before, &[], b"Cut", undo::SINGLE);
+            }
+        }
+        WM_COMMAND if mp1 & 0xffff == CMD_PASTE_LINK => {
+            if !paste_link(this, ev) {
+                return 0;
             }
         }
         WM_COMMAND if mp1 & 0xffff == CMD_PASTE => {
@@ -467,6 +617,7 @@ extern "C" fn part_handle_event(this: usize, ev: usize, event: usize, frame: usi
         }
         _ => return 0,
     }
+    publish(this, ev);
     if frame != 0 {
         m(cd!(ODFrameClassData), 50, &[frame, ev, 0, 0]); // Invalidate
     }
@@ -554,14 +705,8 @@ fn apply_action(this: usize, data: usize, redo: bool) {
         }
         _ => {}
     }
-    unsafe {
-        if WINDOW != 0 {
-            m(cd!(ODWindowClassData), 23, &[WINDOW, ev()]);
-        }
-        if FRAME_HWND != 0 {
-            WinInvalidateRect(FRAME_HWND, 0, 1);
-        }
-    }
+    publish(this, ev());
+    redraw();
 }
 
 extern "C" fn part_undo(this: usize, ev: usize, data: usize) -> usize {
@@ -787,6 +932,7 @@ fn base_menu_bar(ws: usize) {
     item(mb, 0x0e, CMD_CUT, b"Cu~t\0", false);
     item(mb, 0x0e, CMD_COPY, b"~Copy\0", false);
     item(mb, 0x0e, CMD_PASTE, b"~Paste\0", false);
+    item(mb, 0x0e, CMD_PASTE_LINK, b"Paste ~link\0", false);
     item(mb, 0x0e, CMD_DELETE, b"~Delete\0", false);
     item(mb, 0x0e, CMD_COPY_PART, b"Copy p~art\0", false);
     item(mb, 0x0e, CMD_PASTE_PART, b"Paste pa~rt\0", false);
@@ -863,6 +1009,8 @@ somsup::methods! {
     t_uninit => part_uninit, 1;
     t_undo => part_undo, 3;
     t_redo => part_redo, 3;
+    t_create_link => part_create_link, 3;
+    t_link_updated => part_link_updated, 4;
 }
 
 fn text_part_class() -> usize {
@@ -885,6 +1033,8 @@ fn text_part_class() -> usize {
             ("ODPart::HandleEvent", t_handle as usize),
             ("ODPart::UndoAction", t_undo as usize),
             ("ODPart::RedoAction", t_redo as usize),
+            ("ODPart::CreateLink", t_create_link as usize),
+            ("ODPart::LinkUpdated", t_link_updated as usize),
             ("SOMObject::somUninit", t_uninit as usize),
         ],
         cd: unsafe { (&raw mut RS2TextPartClassData) as *mut usize },
