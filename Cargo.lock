@@ -281,6 +281,7 @@ name = "rs2-bootbios"
 version = "0.1.0"
 dependencies = [
  "bootinfo",
+ "lvm",
 ]
 
 [[package]]
@@ -421,6 +422,7 @@ dependencies = [
  "hpfs",
  "inifile",
  "ipf",
+ "lvm",
  "msgf",
  "pmwin",
  "rs2-ddk",

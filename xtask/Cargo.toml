@@ -11,6 +11,7 @@ rs2-ddk = { path = "../crates/rs2-ddk" }
 rs2crypto = { path = "../crates/rs2crypto" }
 dos = { path = "../crates/dos" }
 fat = { path = "../crates/fat" }
+lvm = { path = "../crates/lvm" }
 ipf = { path = "../crates/ipf" }
 gpi = { path = "../crates/gpi" }
 pmwin = { path = "../crates/pmwin" }

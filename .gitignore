@@ -3,3 +3,4 @@ target/
 .DS_Store
 /iso
 tests/dos/bin/
+tests/bootmgr/bin/

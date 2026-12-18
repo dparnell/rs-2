@@ -12,3 +12,4 @@ bench = false
 
 [dependencies]
 bootinfo = { path = "../crates/bootinfo" }
+lvm = { path = "../crates/lvm" }

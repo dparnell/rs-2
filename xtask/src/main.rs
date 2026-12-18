@@ -118,6 +118,7 @@
 //! tools/scripts/soundin.py through the QMP socket (no window; with
 //! `--sound-wav` the script writes what is played).
 
+mod bmdisk;
 mod elf;
 mod hpfsimg;
 mod image;
@@ -535,6 +536,21 @@ fn main() -> ExitCode {
         "ir" => !interface_repositories().is_empty(),
         "run" => build(&o).is_some_and(|_| run(&o)),
         "iso" => build(&o).is_some_and(|esp| iso(&o, &esp)),
+        "bmdisk" => {
+            let Some(esp) = build(&o) else { return ExitCode::FAILURE };
+            let _ = Command::new("sh").arg(root().join("tests/bootmgr/build.sh")).status();
+            let out = o.output.clone().unwrap_or_else(|| root().join("work/bm.img"));
+            match bmdisk::make(&esp, &bios_image(), &root().join("tests/bootmgr/bin/TESTVBR.BIN"), o.disk_mb, &out) {
+                Ok(()) => {
+                    println!("wrote {}", out.display());
+                    true
+                }
+                Err(e) => {
+                    eprintln!("bmdisk: {e}");
+                    false
+                }
+            }
+        }
         "disk" => {
             // A test hard disk from work/disk.txt (same manifest format);
             // with --system, an installed system: the ESP tree plus the
