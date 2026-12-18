@@ -251,6 +251,34 @@ fn draw(name: &str, size: i32) -> Option<Image> {
             let c = if name == "APPINST" { GREEN } else { BLUE };
             p.polygon(&[(12.0, 31.0), (20.0, 31.0), (20.0, 23.0), (25.0, 23.0), (16.0, 14.0), (7.0, 23.0), (12.0, 23.0)], c, DARK);
         }
+        // Selective Install and Selective Uninstall: a list of parts with
+        // check boxes, and a green plus or a red minus.
+        "INSTALL" | "UNINSTAL" => {
+            page(&mut p);
+            for (i, y) in [24.0, 17.0, 10.0].into_iter().enumerate() {
+                p.rect(8.0, y - 4.0, 12.0, y, WHITE);
+                p.frame(8.0, y - 4.0, 12.0, y, DARK);
+                if i != 1 {
+                    p.line((8.8, y - 2.2), (9.8, y - 3.4), 1.0, DARK);
+                    p.line((9.8, y - 3.4), (11.6, y - 0.4), 1.0, DARK);
+                }
+                p.rect(14.0, y - 2.6, 22.0, y - 1.2, GREY);
+            }
+            let c = if name == "INSTALL" { GREEN } else { RED };
+            p.disc(24.0, 8.0, 6.5, c, DARK);
+            p.rect(20.0, 7.0, 28.0, 9.0, WHITE);
+            if name == "INSTALL" {
+                p.rect(23.0, 4.0, 25.0, 12.0, WHITE);
+            }
+        }
+        // Touch Calibration: a target on a screen, a finger's mark on it.
+        "CALIBRAT" => {
+            monitor(&mut p, WHITE);
+            p.disc(16.0, 18.0, 6.0, WHITE, RED);
+            p.disc(16.0, 18.0, 2.5, RED, RED);
+            p.line((8.0, 18.0), (24.0, 18.0), 1.0, DARK);
+            p.line((16.0, 10.5), (16.0, 25.5), 1.0, DARK);
+        }
         // Install BonusPak: a wrapped present, its ribbon and bow.
         "BONUSPAK" => {
             p.rect(4.0, 2.0, 28.0, 19.0, RED);
@@ -305,6 +333,7 @@ fn draw(name: &str, size: i32) -> Option<Image> {
 pub const PROGRAMS: &[&str] = &[
     "CLIPOS2", "MPCPUMON", "PMCHKDSK", "PMFORMAT", "PICVIEW", "PMSEEK", "PKGMGR", "ICONEDIT", "GLOCALE", "KLONDIKE", "MAHJONGG", "OS2CHESS", "MPPM", "WEPM",
     "CDPM", "MMVOLUME", "STPM", "TCPCFG2", "E", "VIEW", "APPINST", "PMINSTAL", "BONUSPAK", "DISPLAY", "WEB", "WEBTEXT", "WIFIPM", "HOOPFLY",
+    "INSTALL", "UNINSTAL", "CALIBRAT",
 ];
 
 /// Program `name`'s icon as an OS/2 icon file (32 x 32 and 16 x 16).

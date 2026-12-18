@@ -964,6 +964,10 @@ fn boot_volume(o: &Opts, esp: &Path) -> Option<Option<image::FileList>> {
     if !o.dist {
         files.extend(dos_tests());
     }
+    // Selective Install's list of optional components, with their sizes.
+    let comp = root().join("target/RS2COMP.LST");
+    std::fs::write(&comp, components_list(&files)).unwrap();
+    files.push((comp, "OS2\\INSTALL\\RS2COMP.LST".to_string()));
     // The version the installer shows (and an update compares).
     let version = root().join("target/rs2-version.txt");
     std::fs::write(&version, version_text()).unwrap();
@@ -985,6 +989,50 @@ fn boot_volume(o: &Opts, esp: &Path) -> Option<Option<image::FileList>> {
         }
     }
     Some(Some(files))
+}
+
+/// dist/components.txt as `OS2\INSTALL\RS2COMP.LST` (Selective Install and
+/// Selective Uninstall): comments dropped, each FILE line given the file's
+/// size, files the volume does not have left out (and parts with no files
+/// left, and features with no parts).
+fn components_list(files: &[(PathBuf, String)]) -> String {
+    let text = std::fs::read_to_string(root().join("dist/components.txt")).expect("dist/components.txt");
+    let sizes: std::collections::HashMap<String, u64> =
+        files.iter().filter_map(|(src, dest)| std::fs::metadata(src).ok().map(|m| (dest.to_ascii_uppercase(), m.len()))).collect();
+    // (feature, [(item, lines)])
+    let mut features: Vec<(String, Vec<(String, Vec<String>)>)> = Vec::new();
+    for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
+        let (kw, rest) = line.split_once(' ').unwrap_or((line, ""));
+        match kw {
+            "FEATURE" => features.push((rest.to_string(), Vec::new())),
+            "ITEM" => features.last_mut().expect("ITEM before FEATURE").1.push((rest.to_string(), Vec::new())),
+            "FILE" => {
+                let item = features.last_mut().and_then(|f| f.1.last_mut()).expect("FILE before ITEM");
+                match sizes.get(&rest.to_ascii_uppercase()) {
+                    Some(n) => item.1.push(format!("FILE {rest} {n}")),
+                    None => eprintln!("components.txt: {rest} is not on the boot volume"),
+                }
+            }
+            "OBJECT" => features.last_mut().and_then(|f| f.1.last_mut()).expect("OBJECT before ITEM").1.push(line.to_string()),
+            _ => panic!("components.txt: {line}"),
+        }
+    }
+    let mut out = String::new();
+    for (f, items) in features {
+        let items: Vec<_> = items.into_iter().filter(|(_, l)| l.iter().any(|l| l.starts_with("FILE "))).collect();
+        if items.is_empty() {
+            continue;
+        }
+        out.push_str(&format!("FEATURE {f}\r\n"));
+        for (i, lines) in items {
+            out.push_str(&format!("ITEM {i}\r\n"));
+            for l in lines {
+                out.push_str(&l);
+                out.push_str("\r\n");
+            }
+        }
+    }
+    out
 }
 
 /// rs2's interface repositories (`\OS2\ETC\SOM.IR`, `WPSH.IR`, ...),
@@ -1063,6 +1111,9 @@ const USER_PROGRAMS: &[(&str, &str)] =
         ("pminstal", "OS2\\PMINSTAL.EXE"),
         ("display", "OS2\\DISPLAY.EXE"),
         ("calibrat", "OS2\\CALIBRAT.EXE"),
+        // Selective Install and Selective Uninstall: one program, two names.
+        ("selinst", "OS2\\INSTALL\\INSTALL.EXE"),
+        ("selinst", "OS2\\INSTALL\\UNINSTAL.EXE"),
         ("pmwin", "OS2\\DLL\\PMWIN.DLL"),
         ("pmgpi", "OS2\\DLL\\PMGPI.DLL"),
         ("pmsrv", "OS2\\PMSRV.EXE"),
@@ -1347,7 +1398,7 @@ const APP_DATA: &[(&str, &str)] = &[
 ];
 
 /// Programs marked as PM applications (WINDOWAPI).
-const PM_PROGRAMS: &[&str] = &["mppm", "wepm", "cdpm", "mmvolume", "stpm", "pmsrv", "pmhang", "pmbusy", "pmslow", "pmbench", "pmviowin", "rs2shell", "e", "view", "winhelp", "appinst", "bonuspak", "pminstal", "hmtest", "display", "calibrat", "wpshell", "pmshell", "pmspool", "tcpcfg2", "clipos2", "mpcpumon", "vmagent", "pmchkdsk", "pmformat", "iconedit", "glocale", "picview", "pmseek", "pkgmgr", "klondike", "mahjongg", "os2chess", "pmrexx", "odshell", "wifipm"];
+const PM_PROGRAMS: &[&str] = &["mppm", "wepm", "cdpm", "mmvolume", "stpm", "pmsrv", "pmhang", "pmbusy", "pmslow", "pmbench", "pmviowin", "rs2shell", "e", "view", "winhelp", "appinst", "bonuspak", "pminstal", "hmtest", "display", "calibrat", "selinst", "wpshell", "pmshell", "pmspool", "tcpcfg2", "clipos2", "mpcpumon", "vmagent", "pmchkdsk", "pmformat", "iconedit", "glocale", "picview", "pmseek", "pkgmgr", "klondike", "mahjongg", "os2chess", "pmrexx", "odshell", "wifipm"];
 
 /// Build the userland workspace and convert each program to LX.
 fn build_userland() -> Option<image::FileList> {

@@ -899,6 +899,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "selinst"
+version = "0.1.0"
+dependencies = [
+ "fat",
+ "os2",
+ "pmkit",
+]
+
+[[package]]
 name = "setupinf"
 version = "0.1.0"
 

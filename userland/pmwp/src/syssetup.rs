@@ -127,6 +127,7 @@ fn impl_meta() -> Impl {
 const INSTALLED_KEY: &[u8] = b"Rs2SystemSetup2";
 const WINCFG_KEY: &[u8] = b"Rs2WinOS2Setup";
 const TOUCH_KEY: &[u8] = b"Rs2TouchSetup";
+const INSTREM_KEY: &[u8] = b"Rs2InstallRemove";
 
 /// The objects still to make, as IBM's INI.RC places Power and WIN-OS/2
 /// Setup (and Warp 3's placed Country) in System Setup:
@@ -150,6 +151,16 @@ pub fn install_entries() -> Vec<(Vec<u8>, Vec<u8>)> {
     if prf_read(HINI_USER, b"PM_Workplace", TOUCH_KEY).is_none() {
         v.push((b"Touch;WPTouch;<WP_CONFIG>;PRESERVEOLD", b"OBJECTID=<WP_TOUCH>"));
         prf_write(HINI_USER, b"PM_Workplace", TOUCH_KEY, Some(b"1\0"));
+    }
+    // Install/Remove with Selective Install and Selective Uninstall, as
+    // IBM's INI.RC (rs2's programs, IBM's paths, object IDs and help
+    // panels).
+    let sel = [crate::install::boot_drive(), b':'].iter().copied().chain(b"\\OS2\\INSTALL\\INSTALL.EXE".iter().copied()).collect::<Vec<u8>>();
+    if crate::util::file_exists(&sel) && prf_read(HINI_USER, b"PM_Workplace", INSTREM_KEY).is_none() {
+        v.push((b"Install/Remove;WPFolder;<WP_CONFIG>;PRESERVEOLD", b"OBJECTID=<WP_INSTREMFOLDER>"));
+        v.push((b"Selective Install;WPProgram;<WP_INSTREMFOLDER>;PRESERVEOLD", b"EXENAME=?:\\OS2\\INSTALL\\INSTALL.EXE;PROGTYPE=PM;HELPPANEL=12220;OBJECTID=<WP_INST>"));
+        v.push((b"Selective Uninstall;WPProgram;<WP_INSTREMFOLDER>;PRESERVEOLD", b"EXENAME=?:\\OS2\\INSTALL\\UNINSTAL.EXE;PROGTYPE=PM;HELPPANEL=32162;OBJECTID=<WP_UNINST>"));
+        prf_write(HINI_USER, b"PM_Workplace", INSTREM_KEY, Some(b"1\0"));
     }
     v.into_iter().map(|(k, s)| (k.to_vec(), s.to_vec())).collect()
 }

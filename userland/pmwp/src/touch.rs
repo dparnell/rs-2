@@ -40,6 +40,8 @@ use crate::util::{prf_read, prf_write, HINI_USER};
 use crate::wps::{self, Impl};
 
 unsafe extern "C" {
+    #[link_name = "PMWIN.822"]
+    fn WinQueryPointerInfo(h: u32, pi: *mut u32) -> u32;
     #[link_name = "PMWIN.732"]
     fn WinDrawPointer(hps: u32, x: i32, y: i32, h: u32, fs: u32) -> u32;
     #[link_name = "PMGPI.517"]
@@ -331,8 +333,10 @@ extern "C" fn xy_proc(h: u32, msg: u32, a: u32, b: u32) -> u32 {
                 // The pointer, its tip (the arrow's hot spot, top left)
                 // at the centre.
                 let ptr = WinQuerySysPointer(HWND_DESKTOP, 1, 0);
-                let ph = WinQuerySysValue(HWND_DESKTOP, 18).max(16);
-                WinDrawPointer(hps, cx, cy - ph + 1, ptr, 0);
+                // POINTERINFO: fPointer, xHotspot, yHotspot, ...
+                let mut pi = [0u32; 7];
+                WinQueryPointerInfo(ptr, pi.as_mut_ptr());
+                WinDrawPointer(hps, cx - pi[1] as i32, cy - pi[2] as i32, ptr, 0);
                 WinEndPaint(hps);
             }
             0
