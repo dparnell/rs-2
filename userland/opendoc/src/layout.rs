@@ -983,8 +983,13 @@ methods! {
         0
     }
     fn ContentUpdated(this: usize, ev: usize, id: usize) -> usize { 0 }
+    /// ChangeLinkStatus: the part hears of a change (LinkStatusChanged).
     fn ChangeLinkStatus(this: usize, ev: usize, s: usize) -> usize {
-        frame(this).link_status = s as u32;
+        let f = frame(this);
+        if f.link_status != s as u32 {
+            f.link_status = s as u32;
+            crate::link::link_status_changed(f.part, ev, this);
+        }
         0
     }
     fn GetLinkStatus(this: usize, ev: usize) -> usize { frame(this).link_status as usize }

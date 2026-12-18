@@ -239,6 +239,7 @@ methods! {
     fn GetHAB(this: usize, ev: usize) -> usize { sess(this).hab as usize }
     fn SetHAB(this: usize, ev: usize, hab: usize) -> usize {
         sess(this).hab = hab as u32;
+        crate::link::install_handlers();
         crate::ae::listen();
         0
     }

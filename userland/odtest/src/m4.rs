@@ -14,7 +14,38 @@ use crate::*;
 unsafe extern "C" {
     #[link_name = "OPENDOC.498"]
     static ODUndoClassData: [usize; 12];
+    #[link_name = "OPENDOC.237"]
+    static ODBaseLinkClassData: [usize; 13];
+    #[link_name = "OPENDOC.240"]
+    static ODBaseLinkSourceClassData: [usize; 15];
+    #[link_name = "OPENDOC.372"]
+    static ODLinkSpecClassData: [usize; 8];
 }
+
+// ODBaseLinkSource / ODBaseLink / ODLinkSpec (release order, link.rs)
+const LS_LOCK: usize = 0;
+const LS_UNLOCK: usize = 1;
+const LS_GET_CONTENT: usize = 2;
+const LS_CONTENT_UPDATED: usize = 3;
+const LS_GET_UPDATE_ID: usize = 5;
+const LS_SET_AUTO_EXPORT: usize = 7;
+const LS_EXPORT: usize = 9;
+const LS_GET_SOURCE_PART: usize = 12;
+const L_LOCK: usize = 0;
+const L_UNLOCK: usize = 1;
+const L_GET_CONTENT: usize = 2;
+const L_REGISTER: usize = 3;
+const L_UNREGISTER: usize = 4;
+const L_GET_UPDATE_ID: usize = 5;
+const L_GET_CHANGE_TIME: usize = 6;
+const SPEC_WRITE: usize = 0;
+const SPEC_READ: usize = 1;
+const SPEC_GET_PART: usize = 3;
+const SPEC_GET_PART_DATA: usize = 4;
+const SPEC_FROM_THIS_DRAFT: usize = 5;
+const DR_CREATE_LINK_SPEC: usize = 26;
+const DR_ACQUIRE_LINK: usize = 29;
+const FR_CHANGE_LINK_STATUS: usize = 47;
 
 const UNDO_ADD: usize = 0;
 const UNDO_UNDO: usize = 1;
@@ -47,6 +78,9 @@ pub struct M4Part {
     pub link_status: u32,
     pub promises: u32,
     pub link_source: usize,
+    /// The value its link last brought.
+    pub linked: i32,
+    pub link_data: Vec<u8>,
 }
 
 fn ccd() -> *const usize {
@@ -119,6 +153,65 @@ extern "C" fn p_init_storage(this: usize, ev: usize, su: usize, w: usize) -> usi
     0
 }
 
+fn draft_of(part: usize, ev: usize) -> usize {
+    let su = m(cd!(ODPersistentObjectClassData), PO_GET_STORAGE_UNIT, &[part, ev]);
+    if su == 0 { 0 } else { m(cd!(ODStorageUnitClassData), 1, &[su, ev]) }
+}
+
+/// The part's value into its link source's content.
+fn publish(this: usize, ev: usize) {
+    let ls = mp(this).link_source;
+    if ls == 0 {
+        return;
+    }
+    let mut key = 0u32;
+    if m(cd!(ODBaseLinkSourceClassData), LS_LOCK, &[ls, ev, 0, &mut key as *mut u32 as usize]) & 0xff == 0 {
+        return;
+    }
+    let su = m(cd!(ODBaseLinkSourceClassData), LS_GET_CONTENT, &[ls, ev, key as usize]);
+    su_set(su, PROP_VALUE, TYPE_VALUE, &mp(this).value.to_le_bytes());
+    m(cd!(ODBaseLinkSourceClassData), LS_CONTENT_UPDATED, &[ls, ev, 0, key as usize]);
+    m(cd!(ODBaseLinkSourceClassData), LS_UNLOCK, &[ls, ev, key as usize]);
+}
+
+/// Set a part's value; a link source gets it too.
+pub fn set_linked_value(part: usize, v: i32) {
+    mp(part).value = v;
+    publish(part, ev());
+}
+
+extern "C" fn p_create_link(this: usize, ev: usize, data: usize) -> usize {
+    mp(this).link_data = bytes(data);
+    if mp(this).link_source == 0 {
+        let dr = draft_of(this, ev);
+        mp(this).link_source = m(cd!(ODDraftClassData), 27, &[dr, ev, this]); // CreateLinkSource
+        publish(this, ev);
+    }
+    let ls = mp(this).link_source;
+    if ls != 0 {
+        m(cd!(ODRefCntObjectClassData), 1, &[ls, ev]); // Acquire: the caller's
+    }
+    ls
+}
+
+extern "C" fn p_link_updated(this: usize, ev: usize, link: usize, id: usize) -> usize {
+    let mut key = 0u32;
+    if m(cd!(ODBaseLinkClassData), L_LOCK, &[link, ev, 0, &mut key as *mut u32 as usize]) & 0xff != 0 {
+        let su = m(cd!(ODBaseLinkClassData), L_GET_CONTENT, &[link, ev, key as usize]);
+        if let Some(v) = su_text(su, PROP_VALUE, TYPE_VALUE).filter(|v| v.len() == 4) {
+            mp(this).linked = i32::from_le_bytes([v[0], v[1], v[2], v[3]]);
+        }
+        m(cd!(ODBaseLinkClassData), L_UNLOCK, &[link, ev, key as usize]);
+    }
+    mp(this).link_updates += 1;
+    0
+}
+
+extern "C" fn p_link_status(this: usize, ev: usize, frame: usize) -> usize {
+    mp(this).link_status += 1;
+    0
+}
+
 extern "C" fn p_uninit(this: usize) -> usize {
     let slot: &mut usize = somsup::data(ccd(), this);
     if *slot != 0 {
@@ -136,6 +229,9 @@ somsup::methods! {
     t_uninit => p_uninit, 1;
     t_externalize => p_externalize, 2;
     t_init_storage => p_init_storage, 4;
+    t_create_link => p_create_link, 3;
+    t_link_updated => p_link_updated, 4;
+    t_link_status => p_link_status, 3;
 }
 
 fn part_class() -> usize {
@@ -161,6 +257,9 @@ fn part_class() -> usize {
             ("SOMObject::somUninit", t_uninit as usize),
             ("ODPersistentObject::Externalize", t_externalize as usize),
             ("ODPart::InitPartFromStorage", t_init_storage as usize),
+            ("ODPart::CreateLink", t_create_link as usize),
+            ("ODPart::LinkUpdated", t_link_updated as usize),
+            ("ODPart::LinkStatusChanged", t_link_status as usize),
         ],
         cd: unsafe { (&raw mut RS2M4PartClassData) as *mut usize },
         ccd: unsafe { (&raw mut RS2M4PartCClassData) as *mut usize },
@@ -390,6 +489,151 @@ pub fn drafts_test(session: usize) {
     release(cont);
 }
 
+// ---- Links ----
+
+fn new_part(draft: usize) -> usize {
+    m(cd!(ODDraftClassData), DR_CREATE_PART, &[draft, ev(), 0, b"RS2M4Part\0".as_ptr() as usize])
+}
+
+fn part_id(p: usize) -> usize {
+    m(cd!(ODPersistentObjectClassData), PO_GET_ID, &[p, ev()])
+}
+
+/// The link spec a part would put on the clipboard, read back from a
+/// unit as the destination would.
+fn spec_via_unit(draft: usize, src: usize) -> usize {
+    let e = ev();
+    let data = ba(b"whole");
+    let sp = m(cd!(ODDraftClassData), DR_CREATE_LINK_SPEC, &[draft, e, src, &data as *const ByteArray as usize]);
+    let su = m(cd!(ODDraftClassData), DR_CREATE_STORAGE_UNIT, &[draft, e]);
+    m(cd!(ODLinkSpecClassData), SPEC_WRITE, &[sp, e, su]);
+    let sp2 = m(cd!(ODDraftClassData), DR_CREATE_LINK_SPEC, &[draft, e, 0, 0]);
+    m(cd!(ODLinkSpecClassData), SPEC_READ, &[sp2, e, su]);
+    release(su);
+    somsup::free_object(sp);
+    sp2
+}
+
+pub fn links_test(session: usize) {
+    let e = ev();
+    part_class();
+    let file = b"C:\\ODLINK.OD\0";
+    let (cont, doc) = open_doc(session, file, true);
+    let draft = m(cd!(ODDocumentClassData), DOC_ACQUIRE_BASE_DRAFT, &[doc, e, DP_EXCLUSIVE_WRITE]);
+    let a = new_part(draft);
+    let b = new_part(draft);
+    ok_ev("links: document and parts");
+    set_linked_value(a, 10);
+    // The spec
+    let data = ba(b"whole");
+    let sp = m(cd!(ODDraftClassData), DR_CREATE_LINK_SPEC, &[draft, e, a, &data as *const ByteArray as usize]);
+    let mut pd = ByteArray { maximum: 0, length: 0, buffer: core::ptr::null_mut() };
+    m(cd!(ODLinkSpecClassData), SPEC_GET_PART_DATA, &[sp, e, &mut pd as *mut ByteArray as usize]);
+    check("CreateLinkSpec: GetPart, GetPartData, FromThisDraft", sp != 0
+        && m(cd!(ODLinkSpecClassData), SPEC_GET_PART, &[sp, e]) == a
+        && bytes(&pd as *const ByteArray as usize) == b"whole"
+        && m(cd!(ODLinkSpecClassData), SPEC_FROM_THIS_DRAFT, &[sp, e]) & 0xff != 0);
+    somsup::free_object(sp);
+    let sp2 = spec_via_unit(draft, a);
+    ok_ev("links: WriteLinkSpec/ReadLinkSpec");
+    // Paste Link
+    let link = m(cd!(ODDraftClassData), DR_ACQUIRE_LINK, &[draft, e, 0, sp2]);
+    ok_ev("AcquireLink(spec)");
+    let ls = mp(a).link_source;
+    check("AcquireLink asks the source part for a link source (CreateLink, with the spec's part data)",
+        link != 0 && ls != 0 && mp(a).link_data == b"whole" && m(cd!(ODBaseLinkSourceClassData), LS_GET_SOURCE_PART, &[ls, e]) == a);
+    check("the link has the source's update ID", link != 0 && m(cd!(ODBaseLinkClassData), L_GET_UPDATE_ID, &[link, e]) == m(cd!(ODBaseLinkSourceClassData), LS_GET_UPDATE_ID, &[ls, e])
+        && m(cd!(ODBaseLinkClassData), L_GET_UPDATE_ID, &[link, e]) != 0);
+    check("and a change time", m(cd!(ODBaseLinkClassData), L_GET_CHANGE_TIME, &[link, e]) > 1_000_000_000);
+    let again = m(cd!(ODDraftClassData), DR_ACQUIRE_LINK, &[draft, e, 0, sp2]);
+    check("a second Paste Link of the same source gives the same link", again == link);
+    release(again);
+    somsup::free_object(sp2);
+    m(cd!(ODBaseLinkClassData), L_REGISTER, &[link, e, b, 0]);
+    check("RegisterDependent with another update ID: LinkUpdated at once, with the content", mp(b).link_updates == 1 && mp(b).linked == 10);
+    let id = m(cd!(ODBaseLinkClassData), L_GET_UPDATE_ID, &[link, e]);
+    let c = new_part(draft);
+    m(cd!(ODBaseLinkClassData), L_REGISTER, &[link, e, c, id]);
+    check("RegisterDependent with the link's own update ID: no call", mp(c).link_updates == 0);
+    set_linked_value(a, 20);
+    check("ContentUpdated (auto-export): the dependents get LinkUpdated with the new content",
+        mp(b).linked == 20 && mp(c).linked == 20 && mp(b).link_updates == 2 && m(cd!(ODBaseLinkClassData), L_GET_UPDATE_ID, &[link, e]) != id);
+    let mut k1 = 0u32;
+    let mut k2 = 0u32;
+    let l1 = m(cd!(ODBaseLinkClassData), L_LOCK, &[link, e, 0, &mut k1 as *mut u32 as usize]) & 0xff != 0;
+    let l2 = m(cd!(ODBaseLinkClassData), L_LOCK, &[link, e, 0, &mut k2 as *mut u32 as usize]) & 0xff != 0;
+    m(cd!(ODBaseLinkClassData), L_UNLOCK, &[link, e, k1 as usize]);
+    let l3 = m(cd!(ODBaseLinkClassData), L_LOCK, &[link, e, 0, &mut k2 as *mut u32 as usize]) & 0xff != 0;
+    m(cd!(ODBaseLinkClassData), L_UNLOCK, &[link, e, k2 as usize]);
+    check("Lock: one holder at a time; Unlock frees it", l1 && !l2 && l3);
+    m(cd!(ODBaseLinkSourceClassData), LS_SET_AUTO_EXPORT, &[ls, e, 0]);
+    set_linked_value(a, 30);
+    let held = mp(b).linked == 20;
+    m(cd!(ODBaseLinkSourceClassData), LS_EXPORT, &[ls, e]);
+    check("auto-export off: the content waits for Export", held && mp(b).linked == 30);
+    m(cd!(ODBaseLinkSourceClassData), LS_SET_AUTO_EXPORT, &[ls, e, 1]);
+    m(cd!(ODBaseLinkClassData), L_UNREGISTER, &[link, e, c]);
+    set_linked_value(a, 40);
+    check("UnregisterDependent: no more calls", mp(b).linked == 40 && mp(c).linked == 30);
+    // LinkStatusChanged through the frame
+    let sc = unsafe { ODShapeNewClass(1, 0) };
+    let shp = somsup::new_object(sc);
+    let r = rect(0, 0, 50, 40);
+    m(cd!(ODBaseShapeClassData), SH_SET_RECTANGLE, &[shp, e, &r as *const Rect as usize]);
+    let (view, pres) = (tok(session, VIEW_FRAME), tok(session, PRES_NORMAL));
+    let f = m(cd!(ODDraftClassData), DR_CREATE_FRAME, &[draft, e, FRAME_TYPE.as_ptr() as usize, 0, shp, 0, b, view, pres, 0, 0]);
+    let before = mp(b).link_status;
+    m(cd!(ODFrameClassData), FR_CHANGE_LINK_STATUS, &[f, e, 2]); // ChangeLinkStatus(kODInLinkDestination)
+    m(cd!(ODFrameClassData), FR_CHANGE_LINK_STATUS, &[f, e, 2]);
+    check("ODFrame::ChangeLinkStatus tells the part (LinkStatusChanged), once per change", mp(b).link_status == before + 1);
+    release(shp);
+    // Another document in this process
+    let (cont2, doc2) = open_doc(session, b"C:\\ODLINK2.OD\0", true);
+    let draft2 = m(cd!(ODDocumentClassData), DOC_ACQUIRE_BASE_DRAFT, &[doc2, e, DP_EXCLUSIVE_WRITE]);
+    let d = new_part(draft2);
+    let sp3 = spec_via_unit(draft, a);
+    let link2 = m(cd!(ODDraftClassData), DR_ACQUIRE_LINK, &[draft2, e, 0, sp3]);
+    ok_ev("links: another document");
+    somsup::free_object(sp3);
+    m(cd!(ODBaseLinkClassData), L_REGISTER, &[link2, e, d, 0]);
+    set_linked_value(a, 50);
+    check("a link in another document gets the updates too", link2 != 0 && link2 != link && mp(d).linked == 50 && mp(b).linked == 50);
+    let (lid, aid, bid) = (part_id(link), part_id(a), part_id(b));
+    m(cd!(ODDraftClassData), DR_EXTERNALIZE, &[draft, e]);
+    m(cd!(ODDraftClassData), DR_EXTERNALIZE, &[draft2, e]);
+    ok_ev("links: save");
+    release(f);
+    release(link);
+    release(link2);
+    for p in [a, b, c, d] {
+        release(p);
+    }
+    release(draft2);
+    release(doc2);
+    release(cont2);
+    release(draft);
+    release(doc);
+    release(cont);
+    ok_ev("links: close");
+    // Read back
+    let (cont, doc) = open_doc(session, file, false);
+    let draft = m(cd!(ODDocumentClassData), DOC_ACQUIRE_DRAFT, &[doc, e, DP_EXCLUSIVE_WRITE, 0, 0, POS_LAST_ABOVE, 0]);
+    let link = m(cd!(ODDraftClassData), DR_ACQUIRE_LINK, &[draft, e, lid, 0]);
+    ok_ev("links: reopen");
+    let b = m(cd!(ODDraftClassData), DR_ACQUIRE_PART, &[draft, e, bid]);
+    m(cd!(ODBaseLinkClassData), L_REGISTER, &[link, e, b, 0]);
+    check("a saved link is read back (AcquireLink by ID) with its content", link != 0 && mp(b).linked == 50);
+    let a = m(cd!(ODDraftClassData), DR_ACQUIRE_PART, &[draft, e, aid]);
+    check("and with its link source", link != 0 && mp(a).value == 50);
+    ok_ev("links: reread");
+    release(link);
+    release(a);
+    release(b);
+    release(draft);
+    release(doc);
+    release(cont);
+}
+
 pub fn run() {
     let e = ev();
     let session = new_session();
@@ -406,4 +650,5 @@ pub fn run() {
     }
     undo_test(session, draft);
     drafts_test(session);
+    links_test(session);
 }

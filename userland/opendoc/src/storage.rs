@@ -504,6 +504,10 @@ fn externalize_objects(dr: usize, ev: usize) {
     for p in parts {
         call(cd!(ODPersistentObjectClassData), crate::obj::ix::EXTERNALIZE, &[p, ev]);
     }
+    let links: Vec<usize> = draft(dr).sources.values().chain(draft(dr).links.values()).copied().collect();
+    for l in links {
+        call(cd!(ODPersistentObjectClassData), crate::obj::ix::EXTERNALIZE, &[l, ev]);
+    }
 }
 
 /// Drop a draft from the list (its object, if open, stays until released,
@@ -581,6 +585,8 @@ methods! {
             t.stored = core::mem::take(&mut b.stored);
             t.parts = core::mem::take(&mut b.parts);
             t.frames = core::mem::take(&mut b.frames);
+            t.sources = core::mem::take(&mut b.sources);
+            t.links = core::mem::take(&mut b.links);
             t.next_id = b.next_id;
             t.key = b.key;
             t.new = true;
@@ -593,6 +599,12 @@ methods! {
         }
         for &f in draft(nd).frames.values() {
             crate::layout::frame(f).draft = nd;
+        }
+        for &l in draft(nd).sources.values() {
+            crate::link::src(l).draft = nd;
+        }
+        for &l in draft(nd).links.values() {
+            crate::link::lnk(l).draft = nd;
         }
         // The units below keeps must be objects of its own when used again.
         draft(below).next_id = draft(nd).next_id;
@@ -737,6 +749,9 @@ pub struct DraftState {
     pub new: bool,
     /// Taken out of its document (RemoveFromDocument, CollapseDrafts).
     pub removed: bool,
+    /// Link sources and links opened in this session, by ID (link.rs).
+    pub sources: BTreeMap<u32, usize>,
+    pub links: BTreeMap<u32, usize>,
 }
 
 /// Whether a draft may change (its permissions are not read-only, and it
@@ -777,6 +792,19 @@ pub mod draft_ix {
     pub const ACQUIRE_PART: usize = 24;
     pub const RELEASE_PART: usize = 34;
     pub const RELEASE_FRAME: usize = 35;
+}
+
+pub fn new_su_pub(dr: usize, ev: usize) -> usize {
+    new_su(dr, ev)
+}
+
+pub fn release_pub(obj: usize, ev: usize) {
+    release(obj, ev);
+}
+
+/// ODDraft's release order (the indices other modules call).
+pub mod dix {
+    pub const ACQUIRE_PART: usize = 24;
 }
 
 fn new_su(dr: usize, ev: usize) -> usize {
@@ -830,7 +858,14 @@ pub fn draft_units(dr: usize) -> BTreeMap<u32, Vec<Prop>> {
 
 /// Free everything a draft made (parts, frames, storage units).
 pub fn close_draft(dr: usize, ev: usize) {
+    crate::link::forget_draft(dr);
     let d = draft(dr);
+    let links: Vec<usize> = d.links.values().chain(d.sources.values()).copied().collect();
+    d.links.clear();
+    d.sources.clear();
+    for l in links {
+        som_free(l);
+    }
     let parts: Vec<usize> = d.parts.values().copied().collect();
     d.parts.clear();
     for p in parts {
@@ -1061,12 +1096,45 @@ methods! {
         draft(this).parts.retain(|_, &mut x| x != p);
         0
     }
-    fn CreateLinkSpec(this: usize, ev: usize, part: usize, data: usize) -> usize { 0 }
-    fn CreateLinkSource(this: usize, ev: usize, part: usize) -> usize { 0 }
-    fn AcquireLinkSource(this: usize, ev: usize, id: usize) -> usize { 0 }
-    fn AcquireLink(this: usize, ev: usize, id: usize, spec: usize) -> usize { 0 }
-    fn RemoveLink(this: usize, ev: usize, l: usize) -> usize { 0 }
-    fn RemoveLinkSource(this: usize, ev: usize, l: usize) -> usize { 0 }
+    fn CreateLinkSpec(this: usize, ev: usize, part: usize, data: usize) -> usize {
+        crate::link::create_spec(this, ev, part, data)
+    }
+    fn CreateLinkSource(this: usize, ev: usize, part: usize) -> usize {
+        if !check_writable(this, ev) {
+            return 0;
+        }
+        crate::link::create_source(this, ev, part)
+    }
+    fn AcquireLinkSource(this: usize, ev: usize, id: usize) -> usize {
+        crate::link::load_source(this, ev, id as u32)
+    }
+    /// AcquireLink(id, spec): a link by ID, or (ID 0) the link for a
+    /// link spec.
+    fn AcquireLink(this: usize, ev: usize, id: usize, spec: usize) -> usize {
+        if id != 0 {
+            return crate::link::load_link(this, ev, id as u32);
+        }
+        if spec == 0 {
+            od_error(ev, err::ILLEGAL_NULL_INPUT);
+            return 0;
+        }
+        if !check_writable(this, ev) {
+            return 0;
+        }
+        crate::link::acquire_link(this, ev, spec)
+    }
+    fn RemoveLink(this: usize, ev: usize, l: usize) -> usize {
+        if l != 0 && check_writable(this, ev) {
+            crate::link::remove_link(this, ev, l);
+        }
+        0
+    }
+    fn RemoveLinkSource(this: usize, ev: usize, l: usize) -> usize {
+        if l != 0 && check_writable(this, ev) {
+            crate::link::remove_source(this, ev, l);
+        }
+        0
+    }
     fn GetPersistentObjectID(this: usize, ev: usize, obj: usize, ty: usize) -> usize {
         call(cd!(ODPersistentObjectClassData), crate::obj::ix::GET_ID, &[obj, ev])
     }

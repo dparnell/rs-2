@@ -41,6 +41,7 @@ pub mod services;
 pub mod settings;
 pub mod storage;
 pub mod undo;
+pub mod link;
 
 use rt::Def;
 use somsup::{ClassSpec, build_class};
@@ -109,6 +110,11 @@ class_data! {
     ODTransformClassData, ODTransformCClassData, 8;
     ODTypeListClassData, ODTypeListCClassData, 8;
     ODUndoClassData, ODUndoCClassData, 12;
+    ODBaseLinkSourceClassData, ODBaseLinkSourceCClassData, 15;
+    ODLinkSourceClassData, ODLinkSourceCClassData, 2;
+    ODBaseLinkClassData, ODBaseLinkCClassData, 13;
+    ODLinkClassData, ODLinkCClassData, 2;
+    ODLinkSpecClassData, ODLinkSpecCClassData, 8;
     ODWindowClassData, ODWindowCClassData, 28;
     ODWindowIteratorClassData, ODWindowIteratorCClassData, 8;
     ODWindowStateClassData, ODWindowStateCClassData, 32;
@@ -162,6 +168,11 @@ pub static CLASSES: &[(&str, fn() -> Def)] = &[
     ("ODNameSpaceManager", || Def { name: "ODNameSpaceManager", parents: &["ODObject"], meta: None, data: 0, methods: services::NAME_SPACE_MANAGER_M, overrides: &[], cd: p!(ODNameSpaceManagerClassData), ccd: p!(ODNameSpaceManagerCClassData) }),
     ("ODTypeList", || Def { name: "ODTypeList", parents: &["ODObject"], meta: None, data: 0, methods: services::TYPE_LIST_M, overrides: &[], cd: p!(ODTypeListClassData), ccd: p!(ODTypeListCClassData) }),
     ("ODUndo", || Def { name: "ODUndo", parents: &["ODObject"], meta: None, data: 4, methods: undo::UNDO_M, overrides: undo::UNDO_O, cd: p!(ODUndoClassData), ccd: p!(ODUndoCClassData) }),
+    ("ODBaseLinkSource", || Def { name: "ODBaseLinkSource", parents: &["ODPersistentObject"], meta: None, data: 4, methods: link::SOURCE_M, overrides: link::SOURCE_O, cd: p!(ODBaseLinkSourceClassData), ccd: p!(ODBaseLinkSourceCClassData) }),
+    ("ODLinkSource", || Def { name: "ODLinkSource", parents: &["ODBaseLinkSource"], meta: None, data: 0, methods: &[], overrides: &[], cd: p!(ODLinkSourceClassData), ccd: p!(ODLinkSourceCClassData) }),
+    ("ODBaseLink", || Def { name: "ODBaseLink", parents: &["ODPersistentObject"], meta: None, data: 4, methods: link::LINK_M, overrides: link::LINK_O, cd: p!(ODBaseLinkClassData), ccd: p!(ODBaseLinkCClassData) }),
+    ("ODLink", || Def { name: "ODLink", parents: &["ODBaseLink"], meta: None, data: 0, methods: &[], overrides: &[], cd: p!(ODLinkClassData), ccd: p!(ODLinkCClassData) }),
+    ("ODLinkSpec", || Def { name: "ODLinkSpec", parents: &["ODObject"], meta: None, data: 4, methods: link::SPEC_M, overrides: link::SPEC_O, cd: p!(ODLinkSpecClassData), ccd: p!(ODLinkSpecCClassData) }),
     ("OSAScriptingComponent", || Def { name: "OSAScriptingComponent", parents: &["SOMObject"], meta: None, data: 0, methods: osa::OSA_M, overrides: &[], cd: p!(OSAScriptingComponentClassData), ccd: p!(OSAScriptingComponentCClassData) }),
 ];
 
@@ -258,6 +269,11 @@ new_class_fns! {
     ODTransformNewClass, __a_ODTransformNewClass => "ODTransform";
     ODTypeListNewClass, __a_ODTypeListNewClass => "ODTypeList";
     ODUndoNewClass, __a_ODUndoNewClass => "ODUndo";
+    ODBaseLinkSourceNewClass, __a_ODBaseLinkSourceNewClass => "ODBaseLinkSource";
+    ODLinkSourceNewClass, __a_ODLinkSourceNewClass => "ODLinkSource";
+    ODBaseLinkNewClass, __a_ODBaseLinkNewClass => "ODBaseLink";
+    ODLinkNewClass, __a_ODLinkNewClass => "ODLink";
+    ODLinkSpecNewClass, __a_ODLinkSpecNewClass => "ODLinkSpec";
     ODWindowNewClass, __a_ODWindowNewClass => "ODWindow";
     ODWindowIteratorNewClass, __a_ODWindowIteratorNewClass => "ODWindowIterator";
     ODWindowStateNewClass, __a_ODWindowStateNewClass => "ODWindowState";

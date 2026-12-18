@@ -155,6 +155,8 @@ pub mod err {
     /// A change to a read-only draft, or a write draft that is not the
     /// top one (rs2's code for kODErrInvalidPermissions).
     pub const INVALID_PERMISSIONS: i32 = -29660;
+    /// kODErrCannotCreateLink (rs2's code).
+    pub const CANNOT_CREATE_LINK: i32 = -29632;
     pub const NOT_IMPLEMENTED: i32 = -29690;
 }
 
