@@ -32,6 +32,8 @@ unsafe extern "C" {
     fn DosRequestMutexSem(hmtx: u32, ms: u32) -> u32;
     #[link_name = "DOSCALLS.286"]
     fn DosBeep(freq: u32, ms: u32) -> u32;
+    #[link_name = "DOSCALLS.291"]
+    fn DosQueryCp(cb: u32, cps: *mut u32, pcb: *mut u32) -> u32;
 }
 
 const HAB: u32 = 1;
@@ -452,11 +454,43 @@ pub extern "C" fn WinQueryCp(hmq: u32) -> u32 {
     s.queues.get(&q).map_or(850, |x| x.cp)
 }
 
-/// WinSetCp(hmq, idCodePage): one of the system's code pages; the code
-/// page changed hooks are told.
+/// The process code page and the prepared code pages (DosQueryCp).
+fn dos_cps() -> (u16, [u16; 2]) {
+    let mut v = [0u32; 3];
+    let mut n = 0;
+    if unsafe { DosQueryCp(12, v.as_mut_ptr(), &mut n) } != 0 || n < 4 || v[0] == 0 {
+        return (850, [850, 437]);
+    }
+    (v[0] as u16, [v[1] as u16, if n >= 12 { v[2] as u16 } else { 0 }])
+}
+
+/// A code page PM draws and types in: a single-byte one rs2 has a table
+/// for (the fonts are Unicode ones).
+fn pm_cp(cp: u32) -> bool {
+    cp <= 0xffff && uls::codepage(cp as u16).is_some()
+}
+
+/// A new message queue's code page: the process's.
+pub fn queue_cp() -> u32 {
+    let cp = dos_cps().0 as u32;
+    if pm_cp(cp) { cp } else { 850 }
+}
+
+/// Make text drawn from now on (with the PM lock held) take the code page
+/// of the calling thread's message queue.
+pub fn own_codepage() {
+    let Some(s) = state::get() else { return };
+    let q = s.my_queue();
+    let cp = s.queues.get(&q).map_or(850, |x| x.cp) as u16;
+    gpi::font::set_codepage(cp, if cp == 850 { None } else { uls::codepage(cp) });
+}
+
+/// WinSetCp(hmq, idCodePage): a code page PM has (the prepared ones,
+/// 850 and 437, and the other single-byte code pages rs2 knows); the
+/// code page changed hooks are told.
 #[unsafe(no_mangle)]
 pub extern "C" fn WinSetCp(hmq: u32, cp: u32) -> u32 {
-    if cp != 850 && cp != 437 {
+    if !pm_cp(cp) {
         return 0;
     }
     let s = st();
@@ -466,6 +500,7 @@ pub extern "C" fn WinSetCp(hmq: u32, cp: u32) -> u32 {
     if old != cp {
         crate::hooks::codepage_changed(q, old, cp);
     }
+    own_codepage();
     1
 }
 
@@ -507,10 +542,17 @@ pub extern "C" fn WinCpTranslateString(_hab: u32, from: u32, src: *const u8, to:
     1
 }
 
-/// WinQueryCpList(hab, ccpMax, prgcp): the code pages PM can use.
+/// WinQueryCpList(hab, ccpMax, prgcp): the code pages PM can use: the
+/// prepared ones (CODEPAGE=), then 850 and 437.
 #[unsafe(no_mangle)]
 pub extern "C" fn WinQueryCpList(_hab: u32, max: u32, list: *mut u32) -> u32 {
-    let cps = [850u32, 437];
+    let (_, prepared) = dos_cps();
+    let mut cps: Vec<u32> = Vec::new();
+    for cp in prepared.iter().map(|&c| c as u32).chain([850, 437]) {
+        if pm_cp(cp) && !cps.contains(&cp) {
+            cps.push(cp);
+        }
+    }
     if !list.is_null() {
         for (i, cp) in cps.iter().take(max as usize).enumerate() {
             unsafe { list.add(i).write_unaligned(*cp) };

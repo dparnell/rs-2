@@ -422,7 +422,7 @@ pub extern "C" fn WinCreateMsgQueue(_hab: u32, _cmsg: i32) -> u32 {
         hung: false,
         modal: alloc::vec::Vec::new(),
         awaiting: None,
-        cp: 850,
+        cp: crate::misc::queue_cp(),
         read: false,
     };
     s.queues.insert(h, q);

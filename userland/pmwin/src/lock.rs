@@ -108,6 +108,8 @@ fn acquire(t: u32, depth: u32) {
     // What this process draws on the screen takes the colours of the
     // display it sees (RS2COLORS=256: a 256-colour one).
     crate::gpiobj::own_palette();
+    // Text is drawn in the code page of the thread's queue (WinSetCp).
+    crate::misc::own_codepage();
 }
 
 fn release() {
