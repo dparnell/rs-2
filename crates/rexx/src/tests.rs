@@ -16,6 +16,8 @@ pub struct MemHost {
     pub files: BTreeMap<Vec<u8>, Vec<u8>>,
     pub handles: BTreeMap<u32, (Vec<u8>, u64)>,
     pub next_h: u32,
+    /// Per handle: opened for writing, and the sharing it allows.
+    pub shares: BTreeMap<u32, (bool, Share)>,
     pub env: BTreeMap<Vec<u8>, Vec<u8>>,
     pub cmds: Vec<String>,
     /// Object REXX activities on threads (one runs at a time).
@@ -56,6 +58,35 @@ impl<T> Pass<T> {
 }
 
 impl MemHost {
+    pub fn open_shared(&mut self, name: &[u8], mode: OpenMode, share: Share, existing: bool) -> Result<u32, u32> {
+        let key = name.to_ascii_uppercase();
+        let write = mode != OpenMode::Read;
+        let denies = |s: Share, w: bool| match s {
+            Share::DenyAll => true,
+            Share::DenyWrite => w,
+            Share::DenyRead => !w,
+            Share::DenyNone => false,
+        };
+        for (h, (w, s)) in &self.shares {
+            if self.handles.get(h).map(|x| &x.0) == Some(&key) && (denies(*s, write) || denies(share, *w)) {
+                return Err(32);
+            }
+        }
+        if existing && !self.files.contains_key(&key) {
+            return Err(2);
+        }
+        if !self.files.contains_key(&key) || mode == OpenMode::Replace {
+            if mode == OpenMode::Read {
+                return Err(2);
+            }
+            self.files.insert(key.clone(), Vec::new());
+        }
+        self.next_h += 1;
+        let h = self.next_h + 10;
+        self.handles.insert(h, (key, 0));
+        self.shares.insert(h, (write, share));
+        Ok(h)
+    }
     fn line(&mut self, s: &[u8]) {
         let l = String::from_utf8_lossy(s).into_owned();
         match &self.shared {
@@ -153,17 +184,10 @@ impl Host for MemHost {
         self.line(s.as_bytes());
     }
     fn f_open(&mut self, name: &[u8], mode: OpenMode) -> Result<u32, u32> {
-        let key = name.to_ascii_uppercase();
-        if !self.files.contains_key(&key) || mode == OpenMode::Replace {
-            if mode == OpenMode::Read {
-                return Err(2);
-            }
-            self.files.insert(key.clone(), Vec::new());
-        }
-        self.next_h += 1;
-        let h = self.next_h + 10;
-        self.handles.insert(h, (key, 0));
-        Ok(h)
+        self.open_shared(name, mode, Share::DenyNone, false)
+    }
+    fn f_open_oo(&mut self, name: &[u8], mode: OpenMode, share: Share, existing: bool) -> Result<u32, u32> {
+        self.open_shared(name, mode, share, existing)
     }
     fn f_read(&mut self, h: u32, buf: &mut [u8]) -> Result<usize, u32> {
         let (k, pos) = self.handles.get(&h).cloned().ok_or(6u32)?;
@@ -199,6 +223,7 @@ impl Host for MemHost {
     }
     fn f_close(&mut self, h: u32) {
         self.handles.remove(&h);
+        self.shares.remove(&h);
     }
     fn f_exists(&mut self, name: &[u8]) -> Option<Vec<u8>> {
         let k = name.to_ascii_uppercase();
