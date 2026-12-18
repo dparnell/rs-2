@@ -351,3 +351,103 @@ fn rounded_boxes() {
     layout::round_spans(r, [0.0; 4], 1.0, |_, _, w, h| ring += w * h);
     assert_eq!(ring, 76.0);
 }
+
+/// A one-thread HTTP/1.1 server for the tests: keeps connections open and
+/// answers `/fresh` (max-age), `/etag` (ETag, 304 when it matches),
+/// `/nostore`, `/chunked` and `/close` (Connection: close). Returns its port
+/// and a log of (connection number, request line, If-None-Match).
+fn test_server() -> (u16, std::sync::Arc<std::sync::Mutex<Vec<(usize, String, String)>>>) {
+    use std::io::{BufRead, BufReader, Write};
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log2 = log.clone();
+    std::thread::spawn(move || {
+        for (cn, s) in l.incoming().enumerate() {
+            let Ok(s) = s else { continue };
+            let log = log2.clone();
+            std::thread::spawn(move || {
+                let mut w = s.try_clone().unwrap();
+                let mut r = BufReader::new(s);
+                loop {
+                    let mut line = String::new();
+                    if r.read_line(&mut line).unwrap_or(0) == 0 {
+                        return;
+                    }
+                    let mut inm = String::new();
+                    loop {
+                        let mut h = String::new();
+                        r.read_line(&mut h).unwrap();
+                        if h.trim().is_empty() {
+                            break;
+                        }
+                        if let Some(v) = h.strip_prefix("If-None-Match: ") {
+                            inm = v.trim().to_string();
+                        }
+                    }
+                    let path = line.split(' ').nth(1).unwrap_or("").to_string();
+                    log.lock().unwrap().push((cn, line.trim().to_string(), inm.clone()));
+                    let resp = match path.as_str() {
+                        "/fresh" => "HTTP/1.1 200 OK\r\nCache-Control: max-age=600\r\nContent-Length: 5\r\n\r\nfresh".to_string(),
+                        "/etag" if inm == "\"v1\"" => "HTTP/1.1 304 Not Modified\r\nETag: \"v1\"\r\n\r\n".to_string(),
+                        "/etag" => "HTTP/1.1 200 OK\r\nETag: \"v1\"\r\nCache-Control: no-cache\r\nContent-Length: 4\r\n\r\netag".to_string(),
+                        "/nostore" => "HTTP/1.1 200 OK\r\nCache-Control: no-store\r\nContent-Length: 2\r\n\r\nns".to_string(),
+                        "/chunked" => "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n2\r\nde\r\n0\r\n\r\n".to_string(),
+                        _ => "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 5\r\n\r\nclose".to_string(),
+                    };
+                    w.write_all(resp.as_bytes()).unwrap();
+                    if path == "/close" {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    (port, log)
+}
+
+#[test]
+fn keep_alive_and_cache() {
+    use crate::http;
+    let (port, log) = test_server();
+    let u = |p: &str| Url::parse(&format!("http://127.0.0.1:{port}{p}")).unwrap();
+    // Kept connection: three requests, one connection.
+    assert_eq!(http::get(&u("/chunked")).unwrap().body, b"abcde");
+    assert_eq!(http::get(&u("/nostore")).unwrap().body, b"ns");
+    assert_eq!(http::get(&u("/nostore")).unwrap().body, b"ns");
+    // Fresh: the second comes from the cache.
+    assert_eq!(http::get(&u("/fresh")).unwrap().body, b"fresh");
+    let r = http::get(&u("/fresh")).unwrap();
+    assert_eq!(r.body, b"fresh");
+    assert_eq!(r.header("x-rs2-cache"), Some("hit"));
+    // no-cache with an ETag: asked again, 304, the body from the cache.
+    assert_eq!(http::get(&u("/etag")).unwrap().body, b"etag");
+    let r = http::get(&u("/etag")).unwrap();
+    assert_eq!((r.status, &r.body[..]), (200, &b"etag"[..]));
+    // Reload revalidates even a fresh response.
+    let r = http::fetch_mode(&u("/fresh"), None, http::CacheMode::Revalidate).unwrap();
+    assert_eq!(r.body, b"fresh");
+    // A closed connection is not reused; the next request opens another.
+    assert_eq!(http::get(&u("/close")).unwrap().body, b"close");
+    assert_eq!(http::get(&u("/chunked")).unwrap().body, b"abcde");
+    let log = log.lock().unwrap().clone();
+    let lines: Vec<&str> = log.iter().map(|(_, l, _)| l.as_str()).collect();
+    assert_eq!(lines.iter().filter(|l| l.contains("/fresh")).count(), 2, "{log:?}");
+    assert_eq!(lines.iter().filter(|l| l.contains("/nostore")).count(), 2, "{log:?}");
+    let etag: Vec<&(usize, String, String)> = log.iter().filter(|(_, l, _)| l.contains("/etag")).collect();
+    assert_eq!(etag.len(), 2);
+    assert_eq!(etag[1].2, "\"v1\"");
+    // All on connection 0 up to /close; the last on a new one.
+    let close = log.iter().position(|(_, l, _)| l.contains("/close")).unwrap();
+    assert!(log[..=close].iter().all(|(c, _, _)| *c == log[0].0), "{log:?}");
+    assert_ne!(log.last().unwrap().0, log[0].0);
+}
+
+#[test]
+fn http_dates() {
+    use crate::cache::{format_date, parse_date};
+    assert_eq!(parse_date("Sun, 06 Nov 1994 08:49:37 GMT"), Some(784111777));
+    assert_eq!(parse_date("Sunday, 06-Nov-94 08:49:37 GMT"), Some(784111777));
+    assert_eq!(parse_date("Sun Nov  6 08:49:37 1994"), Some(784111777));
+    assert_eq!(format_date(784111777), "Sun, 06 Nov 1994 08:49:37 GMT");
+}

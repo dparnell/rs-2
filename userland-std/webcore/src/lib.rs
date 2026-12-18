@@ -8,6 +8,7 @@
 //! - [`codepage`]: Unicode to the PC code pages of OS/2 text
 
 pub mod about;
+pub mod cache;
 pub mod codepage;
 pub mod dom;
 pub mod http;
