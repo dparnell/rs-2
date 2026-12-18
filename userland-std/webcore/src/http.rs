@@ -157,7 +157,8 @@ pub fn connect(url: &Url) -> Result<Conn, Error> {
 /// Cookies by host: name -> value.
 static COOKIES: Mutex<Option<HashMap<String, Vec<(String, String)>>>> = Mutex::new(None);
 
-fn cookie_header(url: &Url) -> Option<String> {
+/// The cookies sent to `url`, as a Cookie header has them.
+pub fn cookie_header(url: &Url) -> Option<String> {
     let host = url.host_str()?.to_ascii_lowercase();
     let jar = COOKIES.lock().unwrap();
     let jar = jar.as_ref()?;
@@ -172,7 +173,8 @@ fn cookie_header(url: &Url) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join("; "))
 }
 
-fn store_cookie(url: &Url, set: &str) {
+/// Keep a cookie as a Set-Cookie header (or `document.cookie`) gives it.
+pub fn store_cookie(url: &Url, set: &str) {
     let Some(host) = url.host_str() else { return };
     let mut fields = set.split(';');
     let Some((name, value)) = fields.next().and_then(|nv| nv.split_once('=')) else { return };
