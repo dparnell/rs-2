@@ -34,6 +34,20 @@ fn check(name: &str, ok: bool) {
 /// Run `prog args` with `input` on its standard input; returns its exit
 /// code and everything it wrote to standard output and error.
 fn run(prog: &str, args: &str, input: &str) -> (u32, String) {
+    run_env(prog, args, input, None)
+}
+
+/// `run` with an environment of its own for the child (`K=V` strings).
+fn run_env(prog: &str, args: &str, input: &str, env: Option<&[&str]>) -> (u32, String) {
+    let envb: Option<Vec<u8>> = env.map(|e| {
+        let mut v = Vec::new();
+        for s in e {
+            v.extend(os2::text_bytes(s).iter());
+            v.push(0);
+        }
+        v.push(0);
+        v
+    });
     let (mut ir, mut iw, mut or, mut ow) = (0u32, 0u32, 0u32, 0u32);
     unsafe {
         DosCreatePipe(&mut ir, &mut iw, 4096);
@@ -68,7 +82,7 @@ fn run(prog: &str, args: &str, input: &str) -> (u32, String) {
     let mut res = ResultCodes { code_terminate: 0, code_result: 0 };
     let mut fail = [0u8; 64];
     // EXEC_ASYNCRESULT: read the output while the child runs.
-    let rc = unsafe { DosExecPgm(fail.as_mut_ptr(), fail.len() as u32, 2, argv.as_ptr(), core::ptr::null(), &mut res, name.as_ptr()) };
+    let rc = unsafe { DosExecPgm(fail.as_mut_ptr(), fail.len() as u32, 2, argv.as_ptr(), envb.as_ref().map_or(core::ptr::null(), |e| e.as_ptr()), &mut res, name.as_ptr()) };
     let child = res.code_terminate;
     for (i, s) in saved.iter().enumerate() {
         let mut t = i as u32;
@@ -266,6 +280,86 @@ fn system() {
     check("UNDELETE without DELDIR", rc == 1);
 }
 
+/// Deleted-file tracking on drive `d`: DosDelete keeps files in DELDIR,
+/// DosForceDelete (DEL /F) does not, UNDELETE lists, restores and purges
+/// them, and the size limit purges the oldest.
+fn deldir(d: char) {
+    let dir = alloc::format!("{d}:\\UTUD");
+    let store = alloc::format!("{d}:\\UTDELETE");
+    let ctl = join(&store, "CONTROL.DEL");
+    rmtree(&dir);
+    rmtree(&store);
+    make_dirs(&join(&dir, "SUB"));
+    let cmd = alloc::format!("{}:\\OS2\\CMD.EXE", boot_drive());
+    let setting = alloc::format!("DELDIR={store},512;");
+    let env: &[&str] = &[&setting];
+    let del = |args: &str| run_env(&cmd, &alloc::format!("/C DEL {args}"), "", Some(env));
+    let undel = |args: &str, input: &str| run_env(&util("UNDELETE"), args, input, Some(env));
+    let records = || status(&ctl).map_or(u32::MAX, |s| s.cb_file / 0x115);
+    let (a, b, c) = (join(&dir, "A.TXT"), join(&dir, "B.TXT"), join(&dir, "SUB\\C.TXT"));
+    put(&a, "deleted file A\r\n");
+    put(&b, "deleted file B\r\n");
+    put(&c, "deleted file C\r\n");
+    let tag = alloc::format!("DELDIR {d}:");
+
+    del(&a);
+    let kept: Vec<Found> = find_all(&join(&store, "*"), FILE_HIDDEN | FILE_SYSTEM).into_iter().filter(|f| !f.name.eq_ignore_ascii_case("CONTROL.DEL")).collect();
+    check(&alloc::format!("{tag} DosDelete keeps the file"), !exists(&a) && records() == 1 && kept.len() == 1);
+    check(&alloc::format!("{tag} kept file hidden and system"), kept.first().is_some_and(|f| f.attr & 6 == 6));
+    del(&alloc::format!("/F {b}"));
+    check(&alloc::format!("{tag} DEL /F frees the file"), !exists(&b) && records() == 1);
+    let (rc, o) = undel(&alloc::format!("{dir}\\* /L"), "");
+    check(&alloc::format!("{tag} UNDELETE /L lists"), rc == 0 && o.contains("UTUD\\A.TXT") && records() == 1);
+    let (rc, _) = undel(&alloc::format!("{dir}\\*.DOC /L"), "");
+    check(&alloc::format!("{tag} UNDELETE with no match"), rc == 1);
+    let (rc, _) = undel(&a, "Y\r\n");
+    check(&alloc::format!("{tag} UNDELETE restores after Y"), rc == 0 && read_file(&a).is_ok_and(|t| t == b"deleted file A\r\n") && records() == 0);
+    check(&alloc::format!("{tag} CONTROL.DEL stays hidden"), status(&ctl).is_some_and(|s| s.attr & 6 == 6));
+
+    // A deleted directory comes back with its file; /S looks below.
+    del(&c);
+    let cd = alloc::format!("{dir}\\SUB");
+    let cc = cstr(&cd);
+    unsafe { DosDeleteDir(cc.as_ptr()) };
+    let (rc, o) = undel(&alloc::format!("{dir} /S /A"), "");
+    check(&alloc::format!("{tag} UNDELETE /S /A recreates the directory"), rc == 0 && exists(&c) && o.contains("SUB\\C.TXT") && records() == 0);
+
+    // A file of that name exists again: UNDELETE asks for another name.
+    del(&a);
+    put(&a, "new A\r\n");
+    let (rc, _) = undel(&alloc::format!("{a} /A"), "A2.TXT\r\n");
+    let a2 = join(&dir, "A2.TXT");
+    check(&alloc::format!("{tag} UNDELETE renames on a clash"), rc == 0 && read_file(&a2).is_ok_and(|t| t == b"deleted file A\r\n") && read_file(&a).is_ok_and(|t| t == b"new A\r\n"));
+
+    // N keeps the record; /F /A purges.
+    del(&a);
+    del(&c);
+    let (_, _) = undel(&alloc::format!("{a}"), "N\r\n");
+    check(&alloc::format!("{tag} UNDELETE N leaves the file"), !exists(&a) && records() == 2);
+    let (rc, _) = undel(&alloc::format!("{dir} /S /A /F"), "");
+    let left = find_all(&join(&store, "*"), FILE_HIDDEN | FILE_SYSTEM).len();
+    check(&alloc::format!("{tag} UNDELETE /F purges"), rc == 0 && records() == 0 && left == 1 && !exists(&a) && !exists(&c));
+
+    // The limit: 1 KB holds only the newest file.
+    let small = alloc::format!("DELDIR={store},1");
+    let env1: &[&str] = &[&small];
+    put(&a, "first\r\n");
+    put(&b, "second\r\n");
+    run_env(&cmd, &alloc::format!("/C DEL {a}"), "", Some(env1));
+    run_env(&cmd, &alloc::format!("/C DEL {b}"), "", Some(env1));
+    let ctlb = read_file(&ctl).unwrap_or_default();
+    let newest: String = ctlb.iter().take_while(|&&x| x != 0).map(|&x| x as char).collect();
+    let left = find_all(&join(&store, "*"), FILE_HIDDEN | FILE_SYSTEM).len();
+    check(&alloc::format!("{tag} the size limit purges the oldest"), records() == 1 && newest.ends_with("\\B.TXT") && left == 2);
+
+    // Without DELDIR for the drive, nothing is kept.
+    put(&a, "x\r\n");
+    run_env(&cmd, &alloc::format!("/C DEL {a}"), "", Some(&["DELDIR=Q:\\DELETE,100"]));
+    check(&alloc::format!("{tag} other drives' entries do not apply"), !exists(&a) && records() == 1);
+    rmtree(&dir);
+    rmtree(&store);
+}
+
 fn diskettes(root: &str) {
     // A 1.44 MB diskette image with a boot sector BPB.
     let mut img = alloc::vec![0u8; 1440 * 1024];
@@ -318,6 +412,10 @@ fn main(s: &os2::Startup) -> u32 {
     patch(&root);
     levels(&root);
     system();
+    deldir(boot_drive());
+    if target != boot_drive() {
+        deldir(target);
+    }
     diskettes(&root);
     let (p, f) = (PASSED.load(Ordering::Relaxed), FAILED.load(Ordering::Relaxed));
     outln(&alloc::format!("UTILTEST: {p} passed, {f} failed"));

@@ -490,11 +490,17 @@ fn copy(s: &Simple) -> u32 {
     0
 }
 
+/// DEL/ERASE [/P] [/N] [/F]: /P asks about each file, /N does not ask
+/// before removing every file of a directory, /F frees the files at once
+/// (DosForceDelete) instead of keeping them for UNDELETE in DELDIR.
 fn del(s: &Simple) -> u32 {
     let mut rc = 0;
-    for w in s.words().into_iter().filter(|w| !w.starts_with('/')) {
+    let words = s.words();
+    let sw = |c: char| words.iter().any(|w| w.starts_with('/') && w[1..].chars().any(|x| x.eq_ignore_ascii_case(&c)));
+    let (ask_each, no_ask, force) = (sw('P'), sw('N'), sw('F'));
+    for w in words.iter().filter(|w| !w.starts_with('/')).cloned() {
         let spec = if is_dir(&w) { alloc::format!("{}\\*", w.trim_end_matches('\\')) } else { w.clone() };
-        if spec.ends_with("\\*") || spec == "*" || spec == "*.*" {
+        if !no_ask && !ask_each && (spec.ends_with("\\*") || spec == "*" || spec == "*.*") {
             out("Are you sure (Y/N)? ");
             let ans = read_line().unwrap_or_default();
             if !ans.trim().eq_ignore_ascii_case("y") {
@@ -505,8 +511,16 @@ fn del(s: &Simple) -> u32 {
         match find(&spec, 0) {
             Ok(files) => {
                 for f in files {
-                    let c = cstr(&alloc::format!("{dir}{}", f.name));
-                    let r = unsafe { DosDelete(c.as_ptr()) };
+                    let path = alloc::format!("{dir}{}", f.name);
+                    if ask_each {
+                        out(&alloc::format!("{path}, Delete (Y/N)? "));
+                        let ans = read_line().unwrap_or_default();
+                        if !ans.trim().eq_ignore_ascii_case("y") {
+                            continue;
+                        }
+                    }
+                    let c = cstr(&path);
+                    let r = unsafe { if force { DosForceDelete(c.as_ptr()) } else { DosDelete(c.as_ptr()) } };
                     if r != 0 {
                         sys_error(r);
                         rc = r;
