@@ -10,6 +10,7 @@ use html5ever::{Attribute, ExpandedName, LocalName, QualName, local_name, ns};
 
 pub type NodeId = usize;
 
+#[derive(Clone)]
 pub struct Element {
     /// Boxed: [`Sink::elem_name`] hands out references to it.
     pub name: Box<QualName>,
@@ -29,6 +30,7 @@ impl Element {
     }
 }
 
+#[derive(Clone)]
 pub enum NodeData {
     Document,
     Doctype,
@@ -37,12 +39,14 @@ pub enum NodeData {
     Comment,
 }
 
+#[derive(Clone)]
 pub struct Node {
     pub parent: Option<NodeId>,
     pub children: Vec<NodeId>,
     pub data: NodeData,
 }
 
+#[derive(Clone)]
 pub struct Dom {
     pub nodes: Vec<Node>,
     pub quirks: bool,

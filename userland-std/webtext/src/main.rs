@@ -1,18 +1,27 @@
 //! WEBTEXT: rs2's text-mode web browser.
 //!
 //! ```text
-//! WEBTEXT [-dump] [-width N] [URL]
+//! WEBTEXT [-dump] [-width N] [-nojs] [URL]
 //! ```
 //!
 //! Shows a page a screen at a time. At the prompt: Enter for the next
 //! screen, a link number to follow it, `g URL` to go somewhere, `b` back,
 //! `r` reload, `l` the list of links, `t` back to the top, `q` to quit.
-//! `-dump` prints the whole page and its links and exits.
+//! `-dump` prints the whole page and its links and exits. A page's scripts
+//! run once when it loads (timers and requests up to ten seconds, see
+//! `webjs::run`), and the text is made of the document they leave; `-nojs`
+//! turns that off. Pages go through webcore's HTTP cache, kept on disk in
+//! `WEBCACHE` beside WEBTEXT.EXE (or where `SET WEBCACHE=` points); `r`
+//! asks the server whether the page changed.
 
 use std::io::{BufRead, Write};
 
 use rs2libc as _;
+use std::sync::atomic::{AtomicBool, Ordering};
+use webcore::http::CacheMode;
 use webcore::{Content, Url, codepage, text};
+
+static NO_JS: AtomicBool = AtomicBool::new(false);
 
 struct Page {
     url: Url,
@@ -22,10 +31,27 @@ struct Page {
 }
 
 fn load(url: &Url, width: usize) -> Page {
-    match webcore::load(url) {
+    load_mode(url, width, CacheMode::Normal)
+}
+
+fn load_mode(url: &Url, width: usize, mode: CacheMode) -> Page {
+    match webcore::load_mode(url, mode) {
         Ok(l) => {
             let (title, lines, links) = match l.content {
                 Content::Html(dom) => {
+                    let dom = if NO_JS.load(Ordering::Relaxed) || !webjs::has_scripts(&dom) {
+                        dom
+                    } else {
+                        let fetch = |s: &Url| -> Option<String> {
+                            let r = webcore::http::get(s).ok()?;
+                            (r.status < 400).then(|| webcore::http::decode_text(&r))
+                        };
+                        let base = l.url.clone();
+                        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| webjs::run(dom.clone(), &base, &fetch).0)) {
+                            Ok(d) => d,
+                            Err(_) => dom,
+                        }
+                    };
                     let t = text::render(&dom, &l.url, width);
                     (t.title.unwrap_or_else(|| l.url.to_string()), t.lines, t.links)
                 }
@@ -61,6 +87,7 @@ fn main() {
         match args[i].to_ascii_lowercase().as_str() {
             "-dump" | "/dump" => dump = true,
             "-retry" => retry = true,
+            "-nojs" | "/nojs" => NO_JS.store(true, Ordering::Relaxed),
             "-width" | "/width" => {
                 i += 1;
                 width = args.get(i).and_then(|w| w.parse().ok()).unwrap_or(79);
@@ -68,6 +95,9 @@ fn main() {
             _ => start = Some(args[i].clone()),
         }
         i += 1;
+    }
+    if let Some(dir) = std::env::var_os("WEBCACHE").map(std::path::PathBuf::from).or_else(|| std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("WEBCACHE")))) {
+        webcore::cache::set_dir(dir);
     }
     let cp = codepage::current();
     let url = start.as_deref().and_then(webcore::parse_user_url).unwrap_or_else(|| Url::parse("about:home").unwrap());
@@ -135,7 +165,7 @@ fn main() {
             "q" | "Q" => break,
             "t" => top = 0,
             "r" => {
-                page = load(&page.url.clone(), width);
+                page = load_mode(&page.url.clone(), width, CacheMode::Revalidate);
                 top = 0;
             }
             "b" => {

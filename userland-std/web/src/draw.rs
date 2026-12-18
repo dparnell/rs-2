@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 
 use webcore::css::Color;
-use webcore::layout::{ControlKind, FontKey, Fonts, Item, Laid};
+use webcore::layout::{ControlKind, FontKey, Fonts, Item};
 use webcore::style::{Family, ListStyle};
 
 use crate::pm::*;
@@ -259,18 +259,21 @@ impl Painter<'_> {
     }
 
     /// Paint the items that meet the page band [top, bottom).
-    pub fn paint(
+    #[allow(clippy::too_many_arguments)]
+    pub fn paint_items(
         &mut self,
-        laid: &Laid,
+        items: &[Item],
+        bg: Color,
         top: f32,
         bottom: f32,
         images: &HashMap<usize, Bitmap>,
+        bg_images: &HashMap<(webcore::Url, Color), Bitmap>,
+        bg_raw: &HashMap<webcore::Url, std::sync::Arc<webcore::image::Image>>,
         controls: &HashMap<usize, ControlState>,
         dom: &webcore::dom::Dom,
     ) {
-        let bg = laid.background;
         let mut clips: Vec<RectL> = Vec::new();
-        for it in &laid.items {
+        for it in items {
             match it {
                 Item::PushClip { r } => {
                     let pr = RectL::new(r.x.round() as i32 + self.x_off, self.y(r.y + r.h), (r.x + r.w).round() as i32 + self.x_off, self.y(r.y));
@@ -293,6 +296,31 @@ impl Painter<'_> {
                 Item::Fill { r, color } => {
                     if r.y < bottom && r.y + r.h > top {
                         self.fill(r.x, r.y, r.w, r.h, rgb(*color, bg));
+                    }
+                }
+                Item::BgImage { area, clip, url, repeat, pos, size, under } => {
+                    if clip.y >= bottom || clip.y + clip.h <= top {
+                        continue;
+                    }
+                    let (Some(b), Some(raw)) = (bg_images.get(&(url.clone(), *under)), bg_raw.get(url)) else { continue };
+                    let tiles = webcore::layout::bg_tiles(*area, *clip, (raw.w as f32, raw.h as f32), *repeat, *pos, *size, top, bottom);
+                    if tiles.is_empty() {
+                        continue;
+                    }
+                    let pr = RectL::new(clip.x.round() as i32 + self.x_off, self.y(clip.y + clip.h), (clip.x + clip.w).round() as i32 + self.x_off, self.y(clip.y));
+                    unsafe { GpiIntersectClipRectangle(self.hps, &pr) };
+                    for t in tiles {
+                        self.bitmap(b, t.x, t.y, t.w, t.h);
+                    }
+                    let mut old = 0;
+                    unsafe {
+                        GpiSetClipRegion(self.hps, 0, &mut old);
+                        if old != 0 {
+                            GpiDestroyRegion(self.hps, old);
+                        }
+                    }
+                    for c in &clips {
+                        unsafe { GpiIntersectClipRectangle(self.hps, c) };
                     }
                 }
                 Item::Text { x, y, w, text, font, color, decoration } => {
@@ -340,15 +368,7 @@ impl Painter<'_> {
                         continue;
                     }
                     match images.get(node) {
-                        Some(b) => {
-                            let bih = BitmapInfoHeader2::new(b.w, b.h, 24);
-                            let (x0, yb) = (r.x.round() as i32 + self.x_off, self.y(r.y + r.h));
-                            let (x1, yt) = ((r.x + r.w).round() as i32 + self.x_off, self.y(r.y));
-                            let p = [pt(x0, yb), pt(x1 - 1, yt - 1), pt(0, 0), pt(b.w as i32, b.h as i32)];
-                            unsafe {
-                                GpiDrawBits(self.hps, b.bits.as_ptr(), &bih as *const BitmapInfoHeader2 as *const u8, 4, p.as_ptr(), ROP_SRCCOPY, BBO_IGNORE);
-                            }
-                        }
+                        Some(b) => self.bitmap(b, r.x, r.y, r.w, r.h),
                         None if matches!(it, Item::Image { .. }) => self.frame(r.x, r.y, r.w, r.h, 0xc0c0c0, 0x808080),
                         None => {}
                     }
@@ -370,6 +390,20 @@ impl Painter<'_> {
                     GpiDestroyRegion(self.hps, old);
                 }
             }
+        }
+    }
+
+    /// A bitmap stretched over a rectangle of the page.
+    fn bitmap(&self, b: &Bitmap, x: f32, y: f32, w: f32, h: f32) {
+        let bih = BitmapInfoHeader2::new(b.w, b.h, 24);
+        let (x0, yb) = (x.round() as i32 + self.x_off, self.y(y + h));
+        let (x1, yt) = ((x + w).round() as i32 + self.x_off, self.y(y));
+        if x1 <= x0 || yt <= yb {
+            return;
+        }
+        let p = [pt(x0, yb), pt(x1 - 1, yt - 1), pt(0, 0), pt(b.w as i32, b.h as i32)];
+        unsafe {
+            GpiDrawBits(self.hps, b.bits.as_ptr(), &bih as *const BitmapInfoHeader2 as *const u8, 4, p.as_ptr(), ROP_SRCCOPY, BBO_IGNORE);
         }
     }
 

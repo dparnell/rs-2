@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html><head><title>Live scripts</title>
+<style>
+body { font-family: Helvetica, sans-serif; margin: 0 16px; font-size: 14px; }
+h1 { font-size: 20px; margin: 8px 0; }
+.row { display: flex; gap: 12px; margin: 6px 0; align-items: center; }
+.panel { border: 1px solid #99b; background: #f4f6ff; padding: 6px 10px; flex: 1; }
+.panel h2 { font-size: 14px; margin: 0 0 4px; color: #336; }
+#count { font-weight: bold; color: #a00; }
+#arena { position: relative; height: 34px; background: #eef; border: 1px solid #aac; }
+#mover { position: absolute; left: 0; top: 7px; width: 20px; height: 20px; background: #c33; }
+#swatch { display: inline-block; width: 40px; height: 16px; border: 1px solid #000; background: red; vertical-align: middle; }
+.ok { color: #060; font-weight: bold; }
+ul { margin: 2px 0; }
+</style></head>
+<body>
+<h1 id="title">Live scripts on WebRS2</h1>
+<div class="row">
+ <div class="panel"><h2>Timers</h2>Clock: <span id="clock">-</span> (<span id="ticks">0</span> ticks)<br><span id="later">Waiting for a timeout...</span></div>
+ <div class="panel"><h2>Click events</h2><button id="add">Add one</button> <button id="reset" onclick="document.getElementById('count').textContent = 0">Reset</button> Count: <span id="count">0</span><br>
+  <a href="/second.html" id="caught">A link a script catches</a> <span id="linkres"></span></div>
+</div>
+<div class="row">
+ <div class="panel"><h2>Typing (input, change)</h2><input id="typing" type="text" value="" placeholder="Type here"><br>You typed: <span id="echo"></span> (<span id="len">0</span> characters)<br><span id="changed"></span></div>
+ <div class="panel"><h2>Checkbox and select</h2><label><input id="details" type="checkbox"> Show details</label>
+  <div id="more" style="display:none" class="ok">Details are shown.</div>
+  Colour: <select id="colour"><option value="red">Red</option><option value="green">Green</option><option value="blue">Blue</option></select> <span id="swatch"></span></div>
+</div>
+<div class="row">
+ <div class="panel"><h2>Form submit</h2><form id="hello" action="/second.html"><input id="name" name="name" value="OS/2"> <input type="submit" value="Greet"></form><span id="greeting"></span></div>
+ <div class="panel"><h2>Keys</h2>Last key: <span id="key">none</span><div id="arena"><div id="mover"></div></div></div>
+</div>
+<div class="row">
+ <div class="panel"><h2>XMLHttpRequest</h2><span id="xhrtitle">Loading data.json...</span><ul id="planets"></ul></div>
+ <div class="panel"><h2>fetch()</h2><button id="fetch">Ask the server</button> <span id="time"></span><br><span id="echoed"></span></div>
+</div>
+<script>
+var $ = function (id) { return document.getElementById(id); };
+var ticks = 0;
+setInterval(function () { var d = new Date(); ticks++; $('clock').textContent = d.toTimeString().slice(0, 8); $('ticks').textContent = ticks; }, 1000);
+setTimeout(function () { $('later').innerHTML = '<span class="ok">Timeout fired after 2 s</span>'; }, 2000);
+$('add').addEventListener('click', function () { $('count').textContent = +$('count').textContent + 1; });
+$('caught').addEventListener('click', function (e) { e.preventDefault(); $('linkres').textContent = 'caught, not followed'; });
+$('typing').addEventListener('input', function () { $('echo').textContent = this.value; $('len').textContent = this.value.length; });
+$('typing').addEventListener('change', function () { $('changed').textContent = 'change event: "' + this.value + '"'; });
+$('details').addEventListener('change', function () { $('more').style.display = this.checked ? 'block' : 'none'; });
+$('colour').onchange = function () { $('swatch').style.background = this.value; };
+$('hello').addEventListener('submit', function (e) { e.preventDefault(); $('greeting').innerHTML = 'Hello, <b>' + $('name').value + '</b>! (submit handled by a script)'; });
+var x = 0;
+document.addEventListener('keydown', function (e) {
+  $('key').textContent = e.key + ' (' + e.keyCode + ')';
+  if (e.key === 'ArrowRight') x += 20;
+  if (e.key === 'ArrowLeft') x -= 20;
+  x = Math.max(0, Math.min(x, 300));
+  $('mover').style.left = x + 'px';
+});
+document.addEventListener('DOMContentLoaded', function () {
+  var r = new XMLHttpRequest();
+  r.open('GET', 'data.json');
+  r.onload = function () {
+    var d = JSON.parse(r.responseText);
+    $('xhrtitle').textContent = d.title + ' (status ' + r.status + ')';
+    d.items.forEach(function (p) { var li = document.createElement('li'); li.textContent = p; $('planets').appendChild(li); });
+  };
+  r.send();
+});
+$('fetch').addEventListener('click', function () {
+  fetch('/api/time?from=fetch').then(function (r) { return r.json(); }).then(function (j) {
+    $('time').textContent = 'server time ' + j.time + ' on connection ' + j.connection;
+    return fetch('/api/echo', { method: 'POST', body: 'posted by fetch' });
+  }).then(function (r) { return r.json(); }).then(function (j) { $('echoed').textContent = 'echo: ' + j.got + ' (connection ' + j.connection + ')'; });
+});
+</script>
+</body></html>

@@ -1,10 +1,13 @@
 //! HTTP/1.1 client over TCP and TLS (rustls with the ring provider and
 //! Mozilla's root certificates from webpki-roots).
 //!
-//! One connection per request (`Connection: close`); chunked and
-//! length-delimited bodies; gzip and deflate content encodings; redirects;
-//! a cookie jar; `file:` URLs read local files and `data:` URLs decode
-//! their contents.
+//! Connections are kept open between requests to the same server
+//! (keep-alive, HTTP and HTTPS alike); a request on a kept connection the
+//! server has meanwhile closed is sent again on a new one. Responses to GET
+//! go through the cache (`cache`). Chunked and length-delimited bodies;
+//! gzip and deflate content encodings; redirects; a cookie jar; any method
+//! and request headers (for scripts); `file:` URLs read local files and
+//! `data:` URLs decode their contents.
 
 use std::collections::HashMap;
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -154,7 +157,8 @@ pub fn connect(url: &Url) -> Result<Conn, Error> {
 /// Cookies by host: name -> value.
 static COOKIES: Mutex<Option<HashMap<String, Vec<(String, String)>>>> = Mutex::new(None);
 
-fn cookie_header(url: &Url) -> Option<String> {
+/// The cookies sent to `url`, as a Cookie header has them.
+pub fn cookie_header(url: &Url) -> Option<String> {
     let host = url.host_str()?.to_ascii_lowercase();
     let jar = COOKIES.lock().unwrap();
     let jar = jar.as_ref()?;
@@ -169,7 +173,8 @@ fn cookie_header(url: &Url) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join("; "))
 }
 
-fn store_cookie(url: &Url, set: &str) {
+/// Keep a cookie as a Set-Cookie header (or `document.cookie`) gives it.
+pub fn store_cookie(url: &Url, set: &str) {
     let Some(host) = url.host_str() else { return };
     let mut fields = set.split(';');
     let Some((name, value)) = fields.next().and_then(|nv| nv.split_once('=')) else { return };
@@ -197,20 +202,46 @@ pub struct Body<'a> {
     pub data: &'a [u8],
 }
 
+/// How a request uses the cache.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CacheMode {
+    /// Fresh responses from the cache; stale ones revalidated.
+    Normal,
+    /// Ask the server even if fresh (conditionally when we can): Reload.
+    Revalidate,
+    /// Neither read nor write the cache.
+    NoStore,
+}
+
 /// Fetch `url`, following redirects.
 pub fn get(url: &Url) -> Result<Response, Error> {
     fetch(url, None)
 }
 
-pub fn fetch(url: &Url, mut body: Option<Body>) -> Result<Response, Error> {
+pub fn fetch(url: &Url, body: Option<Body>) -> Result<Response, Error> {
+    fetch_mode(url, body, CacheMode::Normal)
+}
+
+pub fn fetch_mode(url: &Url, body: Option<Body>, mode: CacheMode) -> Result<Response, Error> {
+    let method = if body.is_some() { "POST" } else { "GET" };
+    request(method, url, &[], body, mode)
+}
+
+/// Any request (XMLHttpRequest and fetch()), following redirects: 303,
+/// and 301/302 after POST, become GET without a body.
+pub fn request(method: &str, url: &Url, headers: &[(String, String)], mut body: Option<Body>, mode: CacheMode) -> Result<Response, Error> {
     let mut url = url.clone();
+    let mut method = method.to_ascii_uppercase();
     for _ in 0..10 {
-        let r = fetch_once(&url, body.as_ref())?;
+        let r = send(&method, &url, headers, body.as_ref(), mode)?;
         if matches!(r.status, 301 | 302 | 303 | 307 | 308) {
             if let Some(loc) = r.header("location") {
                 url = url.join(loc).map_err(|e| Error::Url(e.to_string()))?;
-                if r.status != 307 && r.status != 308 {
+                if r.status == 303 || (matches!(r.status, 301 | 302) && method == "POST") {
                     body = None;
+                    if method != "HEAD" {
+                        method = "GET".into();
+                    }
                 }
                 continue;
             }
@@ -222,6 +253,11 @@ pub fn fetch(url: &Url, mut body: Option<Body>) -> Result<Response, Error> {
 
 /// One request, no redirects followed.
 pub fn fetch_once(url: &Url, body: Option<&Body>) -> Result<Response, Error> {
+    send(if body.is_some() { "POST" } else { "GET" }, url, &[], body, CacheMode::Normal)
+}
+
+/// One request through the cache.
+fn send(method: &str, url: &Url, headers: &[(String, String)], body: Option<&Body>, mode: CacheMode) -> Result<Response, Error> {
     match url.scheme() {
         "file" => return file(url),
         "data" => return data(url),
@@ -236,7 +272,107 @@ pub fn fetch_once(url: &Url, body: Option<&Body>) -> Result<Response, Error> {
         }
         _ => {}
     }
-    let mut conn = connect(url)?;
+    let cacheable = method == "GET" && body.is_none() && mode != CacheMode::NoStore && !headers.iter().any(|(n, _)| n.eq_ignore_ascii_case("authorization"));
+    let cached = if cacheable { crate::cache::lookup(url) } else { None };
+    let mut extra: Vec<(String, String)> = headers.to_vec();
+    if let Some(e) = &cached {
+        if mode == CacheMode::Normal && e.fresh(crate::cache::now()) {
+            crate::cache::note_hit();
+            return Ok(e.response(url));
+        }
+        if let Some(t) = e.etag() {
+            extra.push(("If-None-Match".into(), t.to_string()));
+        }
+        if let Some(t) = e.last_modified() {
+            extra.push(("If-Modified-Since".into(), t.to_string()));
+        }
+    }
+    let r = exchange(method, url, &extra, body)?;
+    if r.status == 304 {
+        if let Some(e) = cached {
+            let e = crate::cache::revalidated(url, &e, &r.headers);
+            return Ok(e.response(url));
+        }
+    }
+    if cacheable {
+        crate::cache::store(url, &r);
+    }
+    Ok(r)
+}
+
+// ---- Connections kept open (HTTP/1.1 keep-alive) ----
+
+struct Idle {
+    key: String,
+    conn: Conn,
+    since: std::time::Instant,
+}
+
+static POOL: Mutex<Vec<Idle>> = Mutex::new(Vec::new());
+static OPENED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static REUSED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Seconds an idle connection is kept; servers close theirs after 5 to 60.
+const IDLE_SECS: u64 = 30;
+const POOL_MAX: usize = 16;
+
+fn pool_key(url: &Url) -> String {
+    format!("{}://{}:{}", url.scheme(), url.host_str().unwrap_or(""), url.port_or_known_default().unwrap_or(0))
+}
+
+fn take_idle(key: &str) -> Option<Conn> {
+    let mut p = POOL.lock().unwrap_or_else(|e| e.into_inner());
+    p.retain(|i| i.since.elapsed().as_secs() < IDLE_SECS);
+    let i = p.iter().rposition(|i| i.key == key)?;
+    Some(p.remove(i).conn)
+}
+
+fn put_idle(key: String, conn: Conn) {
+    let mut p = POOL.lock().unwrap_or_else(|e| e.into_inner());
+    p.push(Idle { key, conn, since: std::time::Instant::now() });
+    if p.len() > POOL_MAX {
+        p.remove(0);
+    }
+}
+
+/// Connections opened and requests sent on a kept connection since the
+/// program started.
+pub fn connection_stats() -> (u64, u64) {
+    use std::sync::atomic::Ordering::Relaxed;
+    (OPENED.load(Relaxed), REUSED.load(Relaxed))
+}
+
+/// Close the idle connections.
+pub fn close_idle() {
+    POOL.lock().unwrap_or_else(|e| e.into_inner()).clear();
+}
+
+enum Failure {
+    /// Nothing came back on a kept connection: the server had closed it.
+    Stale(Error),
+    Other(Error),
+}
+
+/// A request on a kept connection if there is one, else on a new one.
+fn exchange(method: &str, url: &Url, headers: &[(String, String)], body: Option<&Body>) -> Result<Response, Error> {
+    use std::sync::atomic::Ordering::Relaxed;
+    let key = pool_key(url);
+    while let Some(conn) = take_idle(&key) {
+        REUSED.fetch_add(1, Relaxed);
+        match exchange_on(conn, &key, method, url, headers, body) {
+            Ok(r) => return Ok(r),
+            Err(Failure::Other(e)) => return Err(e),
+            Err(Failure::Stale(_)) => REUSED.fetch_sub(1, Relaxed),
+        };
+    }
+    OPENED.fetch_add(1, Relaxed);
+    let conn = connect(url)?;
+    exchange_on(conn, &key, method, url, headers, body).map_err(|f| match f {
+        Failure::Stale(e) | Failure::Other(e) => e,
+    })
+}
+
+fn exchange_on(mut conn: Conn, key: &str, method: &str, url: &Url, headers: &[(String, String)], body: Option<&Body>) -> Result<Response, Failure> {
     let mut path = url.path().to_string();
     if let Some(q) = url.query() {
         path.push('?');
@@ -246,37 +382,76 @@ pub fn fetch_once(url: &Url, body: Option<&Body>) -> Result<Response, Error> {
         Some(p) => format!("{}:{p}", url.host_str().unwrap_or("")),
         None => url.host_str().unwrap_or("").to_string(),
     };
-    let method = if body.is_some() { "POST" } else { "GET" };
-    let mut req = format!(
-        "{method} {path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: {USER_AGENT}\r\nAccept: text/html,application/xhtml+xml,*/*;q=0.8\r\nAccept-Encoding: gzip, deflate\r\nAccept-Language: en\r\nConnection: close\r\n"
-    );
+    let has = |name: &str| headers.iter().any(|(n, _)| n.eq_ignore_ascii_case(name));
+    let mut req = format!("{method} {path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: {USER_AGENT}\r\n");
+    if !has("accept") {
+        req.push_str("Accept: text/html,application/xhtml+xml,*/*;q=0.8\r\n");
+    }
+    req.push_str("Accept-Encoding: gzip, deflate\r\n");
+    if !has("accept-language") {
+        req.push_str("Accept-Language: en\r\n");
+    }
+    req.push_str("Connection: keep-alive\r\n");
+    for (n, v) in headers {
+        // What the browser sets itself.
+        if matches!(n.to_ascii_lowercase().as_str(), "host" | "connection" | "content-length" | "accept-encoding" | "user-agent" | "cookie" | "transfer-encoding") {
+            continue;
+        }
+        req.push_str(&format!("{n}: {v}\r\n"));
+    }
     if let Some(c) = cookie_header(url) {
         req.push_str(&format!("Cookie: {c}\r\n"));
     }
     if let Some(b) = body {
-        req.push_str(&format!("Content-Type: {}\r\nContent-Length: {}\r\n", b.content_type, b.data.len()));
+        if !has("content-type") {
+            req.push_str(&format!("Content-Type: {}\r\n", b.content_type));
+        }
+        req.push_str(&format!("Content-Length: {}\r\n", b.data.len()));
+    } else if matches!(method, "POST" | "PUT" | "PATCH") {
+        req.push_str("Content-Length: 0\r\n");
     }
     req.push_str("\r\n");
     let mut out = req.into_bytes();
     if let Some(b) = body {
         out.extend_from_slice(b.data);
     }
-    conn.write_all(&out)?;
-    conn.flush()?;
+    if let Err(e) = conn.write_all(&out).and_then(|_| conn.flush()) {
+        return Err(Failure::Stale(e.into()));
+    }
     let mut r = BufReader::with_capacity(16384, conn);
     let mut line = String::new();
-    r.read_line(&mut line)?;
-    let mut it = line.trim_end().splitn(3, ' ');
-    let proto = it.next().unwrap_or("");
-    if !proto.starts_with("HTTP/") {
-        return Err(Error::Protocol(format!("status line {:?}", line.trim_end())));
-    }
-    let status: u16 = it.next().and_then(|s| s.parse().ok()).ok_or_else(|| Error::Protocol(line.clone()))?;
-    let reason = it.next().unwrap_or("").to_string();
+    // The status line, after any 100 Continue.
+    let (proto, status, reason) = loop {
+        line.clear();
+        match r.read_line(&mut line) {
+            Ok(0) => return Err(Failure::Stale(Error::Protocol("the server closed the connection".into()))),
+            Ok(_) => {}
+            Err(e) => return Err(Failure::Stale(e.into())),
+        }
+        let mut it = line.trim_end().splitn(3, ' ');
+        let proto = it.next().unwrap_or("").to_string();
+        if !proto.starts_with("HTTP/") {
+            return Err(Failure::Other(Error::Protocol(format!("status line {:?}", line.trim_end()))));
+        }
+        let status: u16 = it.next().and_then(|s| s.parse().ok()).ok_or_else(|| Failure::Other(Error::Protocol(line.clone())))?;
+        let reason = it.next().unwrap_or("").to_string();
+        if (100..200).contains(&status) && status != 101 {
+            // Skip its headers.
+            loop {
+                line.clear();
+                if r.read_line(&mut line).map_err(|e| Failure::Other(e.into()))? == 0 || line.trim_end().is_empty() {
+                    break;
+                }
+            }
+            continue;
+        }
+        break (proto, status, reason);
+    };
+    let other = |e: io::Error| Failure::Other(e.into());
     let mut headers = Vec::new();
     loop {
         line.clear();
-        if r.read_line(&mut line)? == 0 {
+        if r.read_line(&mut line).map_err(other)? == 0 {
             break;
         }
         let l = line.trim_end();
@@ -294,35 +469,53 @@ pub fn fetch_once(url: &Url, body: Option<&Body>) -> Result<Response, Error> {
     }
     let hdr = |name: &str| headers.iter().find(|(n, _)| n == name).map(|(_, v)| v.clone());
     let mut raw = Vec::new();
-    if !(status == 204 || status == 304 || (100..200).contains(&status)) {
+    // Whether the connection can carry another request afterwards.
+    let mut reusable = proto == "HTTP/1.1" && !hdr("connection").is_some_and(|c| c.to_ascii_lowercase().contains("close"));
+    if !(method == "HEAD" || status == 204 || status == 304) {
         if hdr("transfer-encoding").is_some_and(|t| t.to_ascii_lowercase().contains("chunked")) {
             loop {
                 line.clear();
-                r.read_line(&mut line)?;
+                r.read_line(&mut line).map_err(other)?;
                 let size = usize::from_str_radix(line.trim().split(';').next().unwrap_or("0").trim(), 16).unwrap_or(0);
                 if size == 0 {
                     break;
                 }
                 let start = raw.len();
                 raw.resize(start + size, 0);
-                r.read_exact(&mut raw[start..])?;
+                r.read_exact(&mut raw[start..]).map_err(other)?;
                 line.clear();
-                r.read_line(&mut line)?;
+                r.read_line(&mut line).map_err(other)?;
             }
-        } else if let Some(len) = hdr("content-length").and_then(|l| l.parse::<usize>().ok()) {
+            // Trailers, up to the empty line.
+            loop {
+                line.clear();
+                if r.read_line(&mut line).map_err(other)? == 0 {
+                    reusable = false;
+                    break;
+                }
+                if line.trim_end().is_empty() {
+                    break;
+                }
+            }
+        } else if let Some(len) = hdr("content-length").and_then(|l| l.trim().parse::<usize>().ok()) {
             raw.resize(len, 0);
             let mut got = 0;
             while got < len {
-                let n = r.read(&mut raw[got..])?;
+                let n = r.read(&mut raw[got..]).map_err(other)?;
                 if n == 0 {
+                    reusable = false;
                     break;
                 }
                 got += n;
             }
             raw.truncate(got);
         } else {
-            r.read_to_end(&mut raw)?;
+            r.read_to_end(&mut raw).map_err(other)?;
+            reusable = false;
         }
+    }
+    if reusable && r.buffer().is_empty() {
+        put_idle(key.to_string(), r.into_inner());
     }
     let body = match hdr("content-encoding").map(|e| e.to_ascii_lowercase()) {
         Some(e) if e.contains("gzip") => {
