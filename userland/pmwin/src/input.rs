@@ -547,7 +547,9 @@ fn key_now(ev: &Input) {
         ch
     };
     let mut fs = KC_SCANCODE;
-    if ch != 0 && ch != 0xe0 {
+    // 0xE0 with the extended bit is a grey key; without it, a character.
+    let extended = (ev.a >> 16) & 0x02 != 0;
+    if ch != 0 && !(ch == 0xe0 && extended) {
         fs |= KC_CHAR;
     }
     if shift & 0x3 != 0 {
