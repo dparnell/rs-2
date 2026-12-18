@@ -81,10 +81,18 @@ checks and follow-ups:
 
 ## Milestone 4: Presentation Manager
 
-- OpenDoc's links, undo, nested drafts, rendering exchange for parts
-  dropped on other programs; recording events with parameters
-- the Workplace Shell's Touch and Selective Install (docs/WPS.md, "What
-  is not there")
+All of the milestone's planned work is done (COMPLETED.md). Left are
+checks and follow-ups:
+
+- OpenDoc (OPENDOC.md, "Not done"): ODTranslation and translators,
+  CF_BITMAP and CF_METAFILE on the clipboard, the link info dialogs and
+  links to parts of documents that are not open, IBM's MMAudioPart
+  dragged onto another program; the link and ODUndo ordinals are guessed
+  (no program on the CDs imports them)
+- Touch on real touch hardware (pressure thresholds, filters, report
+  rate, sound feedback), touch settings kept across a restart
+- Selective Install from a real CD, USB stick or plain directory;
+  removing a program while it runs
 
 ## Printing
 

@@ -766,6 +766,30 @@ What is already done, by milestone. What is still to do is in
   their IRQ, DMA, I/O and memory, the USB devices under their xHCI
   controller and hubs (kept up to date as they come and go while it is
   open) (docs/WPS.md)
+- done (2026-12-19): OpenDoc: undo and redo (ODUndo: the session's
+  action history, multi-part actions, marks; the Edit menu's Undo/Redo
+  labelled from it); nested drafts (a stack of drafts in one document,
+  read-only drafts below the top, CreateDraft, SaveToAPrevious,
+  CollapseDrafts, RemoveChanges; file format RS2ODOC2); links
+  (ODLinkSpec, ODLinkSource, ODLink; Paste Link with live updates and
+  LinkStatusChanged/LinkUpdated, within a document, between documents
+  and between processes, kept when saved); parts dropped on programs that
+  are not OpenDoc's rendered as text, a bitmap or a metafile, or in the
+  part's own formats; events recorded with parameters by IBM's Object REXX
+  scripting component (OREXXSC). ODTEST M4 passes in QEMU (OPENDOC.md)
+- done (2026-12-19): Touch (System Setup): the Touch object with IBM's
+  Main, Advanced and Hardware pages (pressure thresholds, sound feedback,
+  XY offset, click locking, mouse emulation, report rate, filters) and
+  Calibrate (CALIBRAT.EXE, three-target calibration), on a kernel touch
+  layer (`\DEV\TOUCH$`) fed by DDK 2.3's `ddk_input_touch`; VIOINPUT
+  drives QEMU's virtio multitouch device (`cargo xtask run --touch`)
+  (WPS.md, MODULES.md)
+- done (2026-12-19): Selective Install and Selective Uninstall (System
+  Setup's Install/Remove folder, IBM's object IDs and help panels): rs2's
+  optional components (`dist/components.txt`) with IBM's feature and
+  More... windows; parts removed (objects and files) and added back from
+  rs2's CD or USB stick (its C.IMG) or a directory. Removing and adding
+  back checked in QEMU (WPS.md)
 
 ## Printing
 
