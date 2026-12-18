@@ -100,10 +100,14 @@ unsafe extern "C" {
     static ODObjectClassData: [usize; 8];
     #[link_name = "OPENDOC.219"]
     static ODArbitratorClassData: [usize; 15];
+    #[link_name = "OPENDOC.498"]
+    static ODUndoClassData: [usize; 12];
     #[link_name = "OPENDOC.291"]
     static ODClipboardClassData: [usize; 13];
     #[link_name = "PMWIN.919"]
     fn WinPostMsg(hwnd: u32, msg: u32, mp1: usize, mp2: usize) -> u32;
+    #[link_name = "PMWIN.765"]
+    fn WinInvalidateRect(hwnd: u32, rect: usize, children: u32) -> u32;
     #[link_name = "PMWIN.877"]
     fn WinSetWindowText(hwnd: u32, text: *const u8) -> u32;
     #[link_name = "PMGPI.592"]
@@ -350,7 +354,9 @@ fn menu_hint(id: u32) -> &'static [u8] {
         CMD_CUT => b"Moves the selected part's text to the clipboard",
         CMD_COPY => b"Copies the selected part's text to the clipboard",
         CMD_PASTE => b"Inserts the clipboard's text",
-        CMD_DELETE => b"Deletes the selection",
+        CMD_DELETE => b"Clears the part's text and colour (one undoable action)",
+        0x5000 => b"Undoes the last action",
+        0x5002 => b"Redoes the action last undone",
         CMD_COPY_PART => b"Copies the selected part to the clipboard",
         CMD_PASTE_PART => b"Embeds the part on the clipboard",
         CMD_OPEN => b"Opens the selected part in a window of its own",
@@ -396,12 +402,27 @@ extern "C" fn part_handle_event(this: usize, ev: usize, event: usize, frame: usi
                 return 1;
             }
             let c = (mp2 & 0xff) as u8;
+            let before = tp(this).text.clone();
             let t = &mut tp(this).text;
             if c == 8 {
                 t.pop();
             } else if c >= 0x20 {
                 t.push(c);
             }
+            let after = tp(this).text.clone();
+            if after != before {
+                record_text(this, ev, &before, &after, b"Typing", undo::SINGLE);
+            }
+        }
+        WM_COMMAND if mp1 & 0xffff == CMD_DELETE => {
+            // Clear: the text and the colour, one undoable transaction of
+            // two actions (kODBeginAction, kODEndAction).
+            let before = tp(this).text.clone();
+            let c0 = tp(this).color;
+            tp(this).text.clear();
+            record_text(this, ev, &before, &[], b"Clear", undo::BEGIN);
+            tp(this).color = 0xffffff;
+            record_color(this, ev, c0, 0xffffff, b"Clear", undo::END);
         }
         WM_COMMAND if matches!(mp1 & 0xffff, CMD_CUT | CMD_COPY) => {
             // The text to PM's clipboard (through the OpenDoc clipboard).
@@ -414,7 +435,9 @@ extern "C" fn part_handle_event(this: usize, ev: usize, event: usize, frame: usi
                 m(cd!(ODClipboardClassData), 7, &[clip, ev]);
             }
             if mp1 & 0xffff == CMD_CUT {
+                let before = tp(this).text.clone();
                 tp(this).text.clear();
+                record_text(this, ev, &before, &[], b"Cut", undo::SINGLE);
             }
         }
         WM_COMMAND if mp1 & 0xffff == CMD_PASTE => {
@@ -424,7 +447,12 @@ extern "C" fn part_handle_event(this: usize, ev: usize, event: usize, frame: usi
                 su_get(su, PROP_CONTENTS, TYPE_CLIP_TEXT)
             };
             match got {
-                Some(t) => tp(this).text.extend(t.iter().copied().take_while(|&b| b != 0)),
+                Some(t) => {
+                    let before = tp(this).text.clone();
+                    tp(this).text.extend(t.iter().copied().take_while(|&b| b != 0));
+                    let after = tp(this).text.clone();
+                    record_text(this, ev, &before, &after, b"Paste", undo::SINGLE);
+                }
                 None => return 0,
             }
         }
@@ -441,6 +469,106 @@ extern "C" fn part_handle_event(this: usize, ev: usize, event: usize, frame: usi
         m(cd!(ODFrameClassData), 50, &[frame, ev, 0, 0]); // Invalidate
     }
     1
+}
+
+// ---- Undo: RS2TextPart's actions in the session's history ----
+
+mod undo {
+    pub const SINGLE: usize = 0;
+    pub const BEGIN: usize = 1;
+    pub const END: usize = 2;
+}
+
+/// An ODIText (format, then OpenDoc's ODTradITextData: script and
+/// language codes before the characters).
+struct IText {
+    format: u32,
+    text: ByteArray,
+    _data: Vec<u8>,
+}
+
+fn itext(s: &[u8]) -> Box<IText> {
+    let mut d = alloc::vec![0u8; 4];
+    d.extend_from_slice(s);
+    let mut t = Box::new(IText { format: 0, text: ByteArray { maximum: 0, length: 0, buffer: core::ptr::null_mut() }, _data: d });
+    t.text = ByteArray { maximum: t._data.len() as u32, length: t._data.len() as u32, buffer: t._data.as_mut_ptr() };
+    t
+}
+
+fn session_undo(ev: usize) -> usize {
+    unsafe { m(cd!(ODBaseSessionClassData), 18, &[SESSION, ev]) }
+}
+
+/// An action: kind 0 text (before, after), kind 1 colour.
+fn record(this: usize, ev: usize, data: &[u8], label: &[u8], ty: usize) {
+    let u = session_undo(ev);
+    if u == 0 {
+        return;
+    }
+    let mut ul = b"".to_vec();
+    ul.extend_from_slice(label);
+    let (un, re) = (itext(&ul), itext(&ul));
+    let b = ba(data);
+    m(cd!(ODUndoClassData), 0, &[u, ev, this, &b as *const ByteArray as usize, ty,
+        &*un as *const IText as usize, &*re as *const IText as usize]);
+}
+
+fn record_text(this: usize, ev: usize, before: &[u8], after: &[u8], label: &[u8], ty: usize) {
+    let mut d = alloc::vec![0u8];
+    d.extend_from_slice(&(before.len() as u32).to_le_bytes());
+    d.extend_from_slice(before);
+    d.extend_from_slice(after);
+    record(this, ev, &d, label, ty);
+}
+
+fn record_color(this: usize, ev: usize, before: i32, after: i32, label: &[u8], ty: usize) {
+    let mut d = alloc::vec![1u8];
+    d.extend_from_slice(&before.to_le_bytes());
+    d.extend_from_slice(&after.to_le_bytes());
+    record(this, ev, &d, label, ty);
+}
+
+/// UndoAction/RedoAction: put the state before (or after) back.
+fn apply_action(this: usize, data: usize, redo: bool) {
+    if data == 0 {
+        return;
+    }
+    let b = unsafe { &*(data as *const ByteArray) };
+    if b.buffer.is_null() || b.length < 1 {
+        return;
+    }
+    let d = unsafe { core::slice::from_raw_parts(b.buffer, b.length as usize) };
+    match d[0] {
+        0 if d.len() >= 5 => {
+            let n = u32::from_le_bytes([d[1], d[2], d[3], d[4]]) as usize;
+            let (before, after) = (&d[5..5 + n.min(d.len() - 5)], d.get(5 + n..).unwrap_or(&[]));
+            tp(this).text = if redo { after.to_vec() } else { before.to_vec() };
+        }
+        1 if d.len() >= 9 => {
+            let before = i32::from_le_bytes([d[1], d[2], d[3], d[4]]);
+            let after = i32::from_le_bytes([d[5], d[6], d[7], d[8]]);
+            tp(this).color = if redo { after } else { before };
+        }
+        _ => {}
+    }
+    unsafe {
+        if WINDOW != 0 {
+            m(cd!(ODWindowClassData), 23, &[WINDOW, ev()]);
+        }
+        if FRAME_HWND != 0 {
+            WinInvalidateRect(FRAME_HWND, 0, 1);
+        }
+    }
+}
+
+extern "C" fn part_undo(this: usize, ev: usize, data: usize) -> usize {
+    apply_action(this, data, false);
+    0
+}
+
+extern "C" fn part_redo(this: usize, ev: usize, data: usize) -> usize {
+    apply_action(this, data, true);
+    0
 }
 
 static mut DRAFT: usize = 0;
@@ -612,6 +740,7 @@ fn base_menu_bar(ws: usize) {
     item(mb, 0x0c, CMD_CLOSE, b"~Close\0", false);
     m(c, 2, &[mb, e, 0x0e, b"~Edit\0".as_ptr() as usize, 0]);
     item(mb, 0x0e, 0x5000, b"~Undo\0", true);
+    item(mb, 0x0e, 0x5002, b"~Redo\0", true);
     item(mb, 0x0e, CMD_CUT, b"Cu~t\0", false);
     item(mb, 0x0e, CMD_COPY, b"~Copy\0", false);
     item(mb, 0x0e, CMD_PASTE, b"~Paste\0", false);
@@ -689,6 +818,8 @@ somsup::methods! {
     t_handle => part_handle_event, 6;
     t_module => shell_dispatch, 4;
     t_uninit => part_uninit, 1;
+    t_undo => part_undo, 3;
+    t_redo => part_redo, 3;
 }
 
 fn text_part_class() -> usize {
@@ -709,6 +840,8 @@ fn text_part_class() -> usize {
             ("ODPart::FacetAdded", t_facet_added as usize),
             ("ODPart::Draw", t_draw as usize),
             ("ODPart::HandleEvent", t_handle as usize),
+            ("ODPart::UndoAction", t_undo as usize),
+            ("ODPart::RedoAction", t_redo as usize),
             ("SOMObject::somUninit", t_uninit as usize),
         ],
         cd: unsafe { (&raw mut RS2TextPartClassData) as *mut usize },

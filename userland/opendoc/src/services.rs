@@ -187,6 +187,9 @@ fn make_services(this: usize) {
     if s.help == 0 {
         s.help = new_of(cd!(ODHelpClassData), "ODHelp");
     }
+    if s.undo == 0 {
+        s.undo = new_of(cd!(ODUndoClassData), "ODUndo");
+    }
 }
 
 methods! {

@@ -1021,6 +1021,8 @@ fn main(st: &Startup) -> u32 {
     } else if args.len() >= 6 && args[..6].eq_ignore_ascii_case(b"AERECV") {
         osl::receiver();
         return 0;
+    } else if args.len() >= 2 && args[..2].eq_ignore_ascii_case(b"M4") {
+        m4::run();
     } else if args.len() >= 7 && args[..7].eq_ignore_ascii_case(b"OREXXSC") {
         orexxsc::orexxsc();
     } else {
@@ -1325,3 +1327,6 @@ fn mmodpts() {
     let rc = unsafe { ODDeregisterPartHandlerClass(b"MMAudioPart\0".as_ptr()) };
     check_eq("ODDeregisterPartHandlerClass", rc as i64, 0);
 }
+
+// OpenDoc milestone 4: undo, nested drafts, links, rendering exchange.
+mod m4;

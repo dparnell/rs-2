@@ -40,6 +40,7 @@ pub mod part;
 pub mod services;
 pub mod settings;
 pub mod storage;
+pub mod undo;
 
 use rt::Def;
 use somsup::{ClassSpec, build_class};
@@ -107,6 +108,7 @@ class_data! {
     ODStorageUnitViewClassData, ODStorageUnitViewCClassData, 40;
     ODTransformClassData, ODTransformCClassData, 8;
     ODTypeListClassData, ODTypeListCClassData, 8;
+    ODUndoClassData, ODUndoCClassData, 12;
     ODWindowClassData, ODWindowCClassData, 28;
     ODWindowIteratorClassData, ODWindowIteratorCClassData, 8;
     ODWindowStateClassData, ODWindowStateCClassData, 32;
@@ -159,6 +161,7 @@ pub static CLASSES: &[(&str, fn() -> Def)] = &[
     ("ODDispatchModule", || Def { name: "ODDispatchModule", parents: &["ODObject"], meta: None, data: 4, methods: events::DISPATCH_MODULE_M, overrides: &[], cd: p!(ODDispatchModuleClassData), ccd: p!(ODDispatchModuleCClassData) }),
     ("ODNameSpaceManager", || Def { name: "ODNameSpaceManager", parents: &["ODObject"], meta: None, data: 0, methods: services::NAME_SPACE_MANAGER_M, overrides: &[], cd: p!(ODNameSpaceManagerClassData), ccd: p!(ODNameSpaceManagerCClassData) }),
     ("ODTypeList", || Def { name: "ODTypeList", parents: &["ODObject"], meta: None, data: 0, methods: services::TYPE_LIST_M, overrides: &[], cd: p!(ODTypeListClassData), ccd: p!(ODTypeListCClassData) }),
+    ("ODUndo", || Def { name: "ODUndo", parents: &["ODObject"], meta: None, data: 4, methods: undo::UNDO_M, overrides: undo::UNDO_O, cd: p!(ODUndoClassData), ccd: p!(ODUndoCClassData) }),
     ("OSAScriptingComponent", || Def { name: "OSAScriptingComponent", parents: &["SOMObject"], meta: None, data: 0, methods: osa::OSA_M, overrides: &[], cd: p!(OSAScriptingComponentClassData), ccd: p!(OSAScriptingComponentCClassData) }),
 ];
 
@@ -254,6 +257,7 @@ new_class_fns! {
     ODStorageUnitViewNewClass, __a_ODStorageUnitViewNewClass => "ODStorageUnitView";
     ODTransformNewClass, __a_ODTransformNewClass => "ODTransform";
     ODTypeListNewClass, __a_ODTypeListNewClass => "ODTypeList";
+    ODUndoNewClass, __a_ODUndoNewClass => "ODUndo";
     ODWindowNewClass, __a_ODWindowNewClass => "ODWindow";
     ODWindowIteratorNewClass, __a_ODWindowIteratorNewClass => "ODWindowIterator";
     ODWindowStateNewClass, __a_ODWindowStateNewClass => "ODWindowState";

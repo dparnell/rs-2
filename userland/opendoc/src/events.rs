@@ -52,6 +52,34 @@ unsafe extern "C" {
 pub const WM_ACTIVATE: u32 = 0x0d;
 pub const WM_COMMAND: u32 = 0x20;
 pub const WM_INITMENU: u32 = 0x33;
+/// The Edit menu's Undo and Redo (IBM's OpenDoc command IDs: MMODPTS
+/// removes 0x5000 from its Edit menu; Redo 0x5002 assumed).
+pub const CMD_UNDO: u32 = 0x5000;
+pub const CMD_REDO: u32 = 0x5002;
+
+/// The shown menu bar's Undo and Redo items: enabled while the session's
+/// history has an action, labelled with it ("~Undo Typing").
+pub fn adjust_undo_items() {
+    let mb = shown_menu_bar();
+    let s = session();
+    if mb == 0 || s == 0 {
+        return;
+    }
+    let u = sess(s).undo;
+    for (id, can, word) in [(CMD_UNDO, u != 0 && crate::undo::can_undo(u), &b"~Undo"[..]), (CMD_REDO, u != 0 && crate::undo::can_redo(u), &b"~Redo"[..])] {
+        let label = if u == 0 { Vec::new() } else { crate::undo::label(u, id == CMD_UNDO) };
+        let mut t = word.to_vec();
+        if can && !label.is_empty() {
+            t.push(b' ');
+            t.extend_from_slice(&label);
+        }
+        if let Some(x) = find_item(mb, 0x0e, id as usize) {
+            x.text = t;
+            x.disabled = !can;
+        }
+    }
+    refresh(mb);
+}
 pub const WM_MENUSELECT: u32 = 0x34;
 pub const WM_MOUSEMOVE: u32 = 0x70;
 pub const WM_BUTTON1DOWN: u32 = 0x71;
@@ -349,13 +377,31 @@ pub fn std_dispatch(ev: usize, event: usize, info: usize) -> bool {
                 f => f,
             };
             if msg == WM_INITMENU {
+                // The docshell's items first (Undo/Redo from the session's
+                // history), then the part's AdjustMenus.
+                adjust_undo_items();
                 let part = layout::FAcquirePart(f, ev);
                 if part != 0 {
                     call(cd!(ODPartClassData), 33, &[part, ev, f]);
                     release(part, ev);
                 }
             }
-            send(ev, f, first_facet(f), event, info)
+            let handled = send(ev, f, first_facet(f), event, info);
+            if !handled && msg == WM_COMMAND {
+                let u = sess(session()).undo;
+                match (mp1 & 0xffff) as u32 {
+                    CMD_UNDO if u != 0 => {
+                        crate::undo::Undo(u, ev);
+                        return true;
+                    }
+                    CMD_REDO if u != 0 => {
+                        crate::undo::Redo(u, ev);
+                        return true;
+                    }
+                    _ => {}
+                }
+            }
+            handled
         }
         WM_ACTIVATE => {
             if mp1 & 0xffff != 0 && owner(b"Selection") == 0 {
