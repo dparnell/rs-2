@@ -1360,9 +1360,10 @@ IBM's pages (rs2's own layout and words):
   XY offset: a box for the screen, where a click puts the pointer
   relative to the finger (the red cross); Apply, Defaults, Reset, Help.
 - **Advanced**: click locking (none, single, double), the click-lock
-  area and time, the vibration filter (Default, Slow, Medium, Fast) and
-  the report rate (Slow, Medium, Fast, Rapid).
-- **Hardware**: mouse emulation on or off, and the touch screens found.
+  area and time, and mouse emulation on or off.
+- **Hardware**: the report rate (Slow, Medium, Fast, Rapid) and the
+  vibration filter (Default, Slow, Medium, Fast); "No touch screen is
+  connected." when there is none.
 - The menu's **Calibrate** starts `\OS2\CALIBRAT.EXE -u` ("Touch
   Calibration"), as IBM's: three targets, one at a time, on a full
   screen; the touches' raw positions give an affine map (16.16 fixed
@@ -1433,9 +1434,8 @@ WPCONFIG and WPPRINT objects, rs2 leaves out, for now:
 - Power cannot suspend (rs2's ACPI only turns the computer off); WIN-OS/2 Setup's data exchange and fast load are
   kept but have nothing to act on yet (WINOS2.md); Special Needs has no
   sticky keys (IBM's has none either in Warp 4's page) and its time-out
-  only applies when the next key comes; Touch cannot be checked
-  without real touch hardware, and Selective Install adds only rs2's
-  own components (not IBM's installer's features);
+  only applies when the next key comes; Selective Install adds only
+  rs2's own components, not IBM's installer's features;
 - printing: the Spooler's Print priority is kept but not used; a network
   printer's job view shows its local alias's jobs (those waiting to be
   sent), not the server's queue (SMB servers' print queues are not
