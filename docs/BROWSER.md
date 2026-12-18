@@ -124,20 +124,34 @@ cargo xtask run --headless --net --timeout 200 \
 
 `userland-std/webcore` is the engine both browsers share:
 
-- `http`: HTTP/1.1 (one connection per request; chunked and length bodies;
-  gzip and deflate; redirects; a cookie jar; POST), HTTPS through
+- `http`: HTTP/1.1 (connections kept open per host and scheme, up to 16
+  for 30 s, and a request on one the server closed meanwhile retried on a
+  new one; chunked and length bodies; gzip and deflate; redirects; a
+  cookie jar; any method and request headers), HTTPS through
   **rustls** with the **ring** crypto provider (its C and assembly build
   for i686 with clang) and Mozilla's root certificates (`webpki-roots`);
   `file:` (directories get an index page), `data:` and `about:` URLs;
   charsets from the header, `<meta>` or a guess (`encoding_rs`).
+- `cache`: an HTTP cache of 200 responses, 32 MB in memory and 64 MB on
+  disk (a file per URL, the oldest pruned first). A response is fresh for
+  its `max-age`, or `Expires` minus `Date`, or a tenth of its age since
+  `Last-Modified` (at most a day); `no-cache` makes it always stale,
+  `no-store` and `Vary: *` keep it out. Stale ones are asked for again
+  with `If-None-Match`/`If-Modified-Since` and a 304 refreshes them; a
+  reload asks even when they are fresh.
 - `dom`: html5ever builds an arena tree (`TreeSink` of its own).
 - `text`: a document as wrapped text with numbered links.
 - `codepage`: Unicode to code pages 437/850 (with look-alikes for quotes,
   dashes and the like).
 
-`WEBTEXT [-dump] [-width N] URL` pages a document on the console: Enter for
-more, a number to follow a link, `g URL`, `b` back, `r` reload, `l` links,
-`q`. `-dump` prints the page and its links. Verified under QEMU with a
+`WEBTEXT [-dump] [-width N] [-nojs] URL` pages a document on the console:
+Enter for more, a number to follow a link, `g URL`, `b` back, `r` reload
+(revalidating), `l` links, `q`. `-dump` prints the page and its links. A
+page's scripts run once as it loads (`webjs::run`: timers and requests in
+virtual time, up to ten seconds of requests), and the text is made of the
+document they leave; `-nojs` skips them (Boa makes WEBTEXT.EXE 16 MB
+instead of 4). Both browsers keep the disk cache in `WEBCACHE` beside
+their EXE, or where `SET WEBCACHE=` points. Verified under QEMU with a
 host page, https://example.com and https://en.wikipedia.org/wiki/OS/2
 (certificate checked; 3900 lines, 1068 links).
 
@@ -234,6 +248,24 @@ come from `GpiQueryTextBox`, a table of 256 per font. Rounded corners are
 `GpiBox` rows from `layout::round_spans`, not antialiased; rounded images
 have the corners painted over in the colour behind them.
 
+**Background images:** `background-image: url()` (and the `background`
+shorthand's first layer with a url; style sheets' urls are made absolute
+when they are read), `background-repeat` (`repeat`, `repeat-x`/`-y`,
+`no-repeat`; `space` and `round` repeat), `background-position` (keywords,
+lengths and percentages, the edge-offset form `right 10px top 20px`) and
+`background-size` (`cover`, `contain`, lengths, percentages, `auto`) over
+the padding box, clipped to the border box. The image thread fetches them
+like `<img>`s; the window keeps a bitmap per image and background colour
+(GpiDrawBits has no alpha) and paints the tiles that meet the exposed
+rows. The root's and body's background covers the whole canvas.
+Gradients are not drawn (their fallback colour is).
+
+**`position: fixed`** boxes are laid out against the viewport (an
+absolute box in a viewport-sized container, laid out again when the
+window is resized) into a display list of their own, painted after the
+page without the scroll offset; their links, controls and elements are hit
+first.
+
 **SVG** (`webcore/src/svg.rs`): inline `<svg>` is drawn to an RGBA bitmap at
 its laid out size: paths (all commands), rectangles, circles, ellipses,
 lines, polylines and polygons in groups with `transform`, `viewBox`, flat
@@ -263,7 +295,34 @@ typed into the form's field and Enter (the server sees
 `GET /second.html?q=hello`), Ctrl+L and an address. Screenshots
 `work/webtest1.png`...
 
-Under QEMU (screenshots in `work/progress/browser-rust/`):
+`tools/scripts/webtest2.sh` serves `tools/webtest` with
+`tools/webtest/server.py` (keep-alive, ETag and Last-Modified with 304s,
+`max-age` for images and `no-cache` for the rest, `/api/time` and a POST
+echo, each request logged with its connection's number) and drives WEB
+through `live.html` and `bg.html`, then example.com and Wikipedia.
+Checked under QEMU (TCG) on 2026-12-18:
+
+- `live.html`: a `setInterval` clock (ten ticks in ten seconds) and a
+  `setTimeout`; a button's click listener counting; a link whose click is
+  prevented (not followed); `input` echoing what is typed and `change`
+  when the field is left; a select's `onchange` recolouring a box; a
+  checkbox's `change` showing a hidden box; a form's submit prevented and
+  answered by the script; Right arrows moving a box through `keydown` on
+  the document; an XMLHttpRequest at DOMContentLoaded filling a list; a
+  button whose `fetch()` of `/api/time` is followed by a POST, both on one
+  kept connection;
+- `bg.html`: a tiled body, a `repeat-x` stripe in a fixed header, a
+  `cover` hero, an icon placed once at `right 8px top 8px`, `repeat-y` and
+  `repeat-x` boxes, a fixed footer; Page Down scrolls the page under the
+  header and footer; F5 sends one conditional GET (304) and no image
+  requests (fresh in the cache); the page and its four images came over
+  one connection;
+- WEBTEXT on `live.html`: the scripts' text (timer, list from the XHR) and
+  `r` answered by 304s for the page and the XHR;
+- https://example.com/ and https://en.wikipedia.org/wiki/OS/2 (18 s with
+  images and scripts).
+
+Earlier, under QEMU (screenshots in `work/progress/browser-rust/`):
 
 - the host test site (flexbox header, a three-column grid, a sidebar,
   borders, an alpha PNG, a form);
@@ -298,36 +357,88 @@ WEBSHOT_ITEMS=1 ...     # print the display list
 ## Stage 4: JavaScript
 
 `userland-std/webjs` runs a page's scripts with **Boa** (a JavaScript
-engine in Rust) after the page is parsed and before it is styled, so what
-they change is what is shown. Scripts run in document order (inline and
-`src`; not modules or JSON), then DOMContentLoaded and load listeners,
-then the timers they set (in time order, a timer's own timers too). The
-DOM is JavaScript (`webjs/src/prelude.js`) over about thirty native
-functions on webcore's node ids: `document.getElementById`,
+engine in Rust). The DOM is JavaScript (`webjs/src/prelude.js`) over
+native functions on webcore's node ids: `document.getElementById`,
 `querySelector(All)` (Servo's selectors), `getElementsByTagName/ClassName`,
 `createElement`, `createTextNode`, `textContent`, `innerHTML` and
 `insertAdjacentHTML` (parsed by html5ever), `outerHTML`, attributes, `id`,
 `className`, `classList`, `dataset`, `style` (a proxy writing the `style`
 attribute), `appendChild`/`insertBefore`/`removeChild`/`remove`/`append`,
 the tree's links, `document.title`, `document.write` (appends to the
-body), `console` (to `WEB.LOG` with the scripts' errors), `location`,
-`navigator`, `localStorage` (per page), `setTimeout`. Events after loading
-(clicks, input) run nothing, there is no XMLHttpRequest or fetch, and
-`<noscript>` content goes. A loop iteration limit (1 million), a recursion
-limit and 2 MB of script per page keep pages from hanging the browser;
-`WEB -nojs` runs no scripts. The host tests (`cargo test -p webjs --target
-aarch64-apple-darwin`) change a document through most of the DOM and
-check errors and limits.
+body), `document.cookie` (webcore's jar), `console` (to `WEB.LOG` with the
+scripts' errors), `location` (its setters, `assign` and `reload`
+navigate), `history.back/forward/go`, `navigator`, `localStorage` (per
+page), `URL` and `URLSearchParams`, `FormData`, `alert` (to the status
+line). A loop iteration limit (1 million), a recursion limit and 2 MB of
+script per page keep pages from hanging the browser; `WEB -nojs` runs no
+scripts.
+
+**The page's life.** Scripts run in document order (inline and `src`; not
+modules or JSON) after the page is parsed and before it is first styled,
+so what they change is what is first shown; scripts they insert run when
+inserted. Then DOMContentLoaded (at the document) and load (at the
+window, and `<body onload>`). After that the page keeps its runtime: in
+WEB a script thread per page owns it (Boa's context is not `Send`) and
+waits for events from the window, timers and finished requests. When
+something changed the document, the thread restyles a copy of it (style
+sheets are not fetched again and the rules are shared) and posts the page
+to the window, which lays it out again keeping the scroll position (one
+update in flight: the thread waits for the window's acknowledgement and
+coalesces what changes meanwhile). A new page, Back or Forward ends the
+thread.
+
+- **Events:** `addEventListener`/`removeEventListener` (capture, once,
+  `{passive}` taken), `on*` properties and attributes (compiled as
+  functions of `event`), dispatched through capture, target and bubble
+  phases with `stopPropagation`, `stopImmediatePropagation` and
+  `preventDefault`; `Event`, `CustomEvent`, `MouseEvent`, `KeyboardEvent`,
+  `InputEvent`, `FocusEvent` and `dispatchEvent`; `element.click()`
+  (toggles checkboxes, follows links, submits). The window sends
+  mousedown, mouseup and click (with the position, at the element under
+  the pointer, found by hit testing the layout's boxes), keydown,
+  keypress and keyup (`key`, `code`, `keyCode`, modifiers) to the focused
+  element or the body, focus and blur, input (as an entry field changes),
+  change (when it is left, or a checkbox or select changes) and submit.
+  Default actions — following a link, submitting a form, toggling a
+  checkbox, Enter in a field — wait for the script thread's answer and
+  are skipped when a handler called `preventDefault()`.
+- **Timers:** `setTimeout`, `setInterval` (at least 10 ms),
+  `clearTimeout`/`clearInterval`, `requestAnimationFrame` (16 ms),
+  `queueMicrotask`, `performance.now()`, all in real time.
+- **Form controls:** `value`, `checked`, `selectedIndex`, `options`,
+  `form`, `elements`, `focus()`/`blur()`, `document.activeElement`;
+  what the user typed is sent to the runtime before an event, and values
+  scripts set are put back into the controls.
+- **Requests:** `XMLHttpRequest` (asynchronous on a thread of its own, or
+  synchronous; `open`, `setRequestHeader`, `send` with a string or
+  `FormData`, `readyState`, `status`, `statusText`, `responseText`,
+  `response`/`responseType = "json"`, `getResponseHeader`,
+  `getAllResponseHeaders`, `onload`/`onerror`/`onreadystatechange`/
+  `onloadend` and their listeners) and `fetch()` (`Request`, `Response`,
+  `Headers`, `text()`, `json()`, `ok`, methods, headers and bodies) over
+  webcore's HTTP, with its cookies, keep-alive connections and cache.
+  No CORS checks.
+
+WEBTEXT runs scripts once at load with `webjs::run` (virtual time: timers
+fire at once in time order, at most 200 of them; requests are waited for
+up to ten seconds). `<noscript>` content goes when scripts ran. The host
+tests (`cargo test -p webjs --target aarch64-apple-darwin`) change a
+document through most of the DOM, dispatch events after loading (capture
+and bubbling, `preventDefault`, `on*` attributes), run real-time timers,
+XMLHttpRequest and fetch against a local server, and inserted scripts.
 
 ### Not done
 
-Scripts after loading (events, XMLHttpRequest/fetch), `position: fixed` (laid out as absolute),
-background images and gradients, named grid lines (areas work), boxes
+Gradients, multiple background layers, `background-attachment: fixed`
+(scrolls), layout properties for scripts (`offsetWidth`,
+`getBoundingClientRect` and `getComputedStyle` answer 0 or the style
+attribute), `MutationObserver` (never called), CORS, `:hover`, mouse
+move and wheel events, `<script type=module>`, named grid lines (areas work), boxes
 avoiding floats (only lines do), CSS counters, `::placeholder`, containers'
 real sizes, `object-fit`, video, canvas, `box-shadow`,
 web fonts, borders' styles (all are solid), transforms, ellipses for
 `text-overflow`, positioned boxes' containing blocks past their parent,
-`:hover`, HTTP keep-alive and caching, persistent cookies, IPv6, frames.
+persistent cookies, IPv6, frames, HTTP/2.
 Italic GPI faces look smaller than the upright ones at the same size (an
 rs2 font issue).
 

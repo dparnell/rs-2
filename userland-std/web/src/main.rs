@@ -984,6 +984,11 @@ fn click(mp1: u32) {
     finish_edit();
     let at = Some((x, vy));
     let target = a.laid.as_ref().and_then(|l| l.element_at(x, y, vy)).unwrap_or(usize::MAX);
+    // The press and release come before the click (one message each: the
+    // window has no separate button-down handling for scripts).
+    let pressed = control_at(x, y, vy).map(|c| c.0).unwrap_or(target);
+    fire_with("mousedown", pressed, Then::None, None, None, at);
+    fire_with("mouseup", pressed, Then::None, None, None, at);
     if let Some((node, kind, r, fixed)) = control_at(x, y, vy) {
         match kind {
             ControlKind::Text | ControlKind::Password | ControlKind::TextArea => {
