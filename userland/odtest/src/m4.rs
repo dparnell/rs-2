@@ -22,6 +22,30 @@ unsafe extern "C" {
     static ODLinkSpecClassData: [usize; 8];
 }
 
+unsafe extern "C" {
+    #[link_name = "PMWIN.918"]
+    fn WinPeekMsg(hab: u32, q: *mut [u32; 8], h: u32, a: u32, b: u32, fl: u32) -> u32;
+    #[link_name = "PMWIN.912"]
+    fn WinDispatchMsg(hab: u32, q: *const [u32; 8]) -> u32;
+}
+
+/// Run PM's messages for `ms` milliseconds, or until `done`.
+fn pump(hab: u32, ms: u32, done: &dyn Fn() -> bool) -> bool {
+    let mut q = [0u32; 8];
+    let mut t = 0;
+    while t < ms {
+        if done() {
+            return true;
+        }
+        while unsafe { WinPeekMsg(hab, &mut q, 0, 0, 0, 1) } != 0 {
+            unsafe { WinDispatchMsg(hab, &q) };
+        }
+        unsafe { os2::DosSleep(50) };
+        t += 50;
+    }
+    done()
+}
+
 // ODBaseLinkSource / ODBaseLink / ODLinkSpec (release order, link.rs)
 const LS_LOCK: usize = 0;
 const LS_UNLOCK: usize = 1;
@@ -634,6 +658,115 @@ pub fn links_test(session: usize) {
     release(cont);
 }
 
+// ---- Links between processes ----
+
+const SPEC_FILE: &[u8] = b"C:\\ODLSPEC.BIN\0";
+const PROP_LINK_SPEC: &[u8] = b"+//ISO 9070/ANSI::113722::US::CI LABS::OpenDoc:Property:LinkSpec\0";
+const TYPE_LINK_SPEC: &[u8] = b"+//ISO 9070/ANSI::113722::US::CI LABS::OpenDoc:Type:LinkSpec\0";
+
+fn read_all(name: &[u8]) -> Option<Vec<u8>> {
+    let (mut hf, mut action) = (0u32, 0u32);
+    if unsafe { os2::DosOpen(name.as_ptr(), &mut hf, &mut action, 0, 0, 0x01, 0x40, core::ptr::null_mut()) } != 0 {
+        return None;
+    }
+    let mut b = alloc::vec![0u8; 4096];
+    let mut n = 0u32;
+    unsafe { os2::DosRead(hf, b.as_mut_ptr(), b.len() as u32, &mut n) };
+    unsafe { os2::DosClose(hf) };
+    b.truncate(n as usize);
+    Some(b)
+}
+
+/// `ODTEST LINKSRC`: a document of another process with a part whose
+/// value is linked to: its link spec goes to C:\ODLSPEC.BIN; once a link
+/// is made to it, the value changes from 100 to 200.
+pub fn link_source_child() {
+    let e = ev();
+    let hab = unsafe { WinInitialize(0) };
+    unsafe { WinCreateMsgQueue(hab, 0) };
+    let session = new_session();
+    m(session_cd(), 2, &[session, e, hab as usize]); // SetHAB
+    part_class();
+    let (cont, doc) = open_doc(session, b"C:\\ODLSRC.OD\0", true);
+    let draft = m(cd!(ODDocumentClassData), DOC_ACQUIRE_BASE_DRAFT, &[doc, e, DP_EXCLUSIVE_WRITE]);
+    let a = new_part(draft);
+    set_linked_value(a, 100);
+    let data = ba(b"remote");
+    let sp = m(cd!(ODDraftClassData), DR_CREATE_LINK_SPEC, &[draft, e, a, &data as *const ByteArray as usize]);
+    let su = m(cd!(ODDraftClassData), DR_CREATE_STORAGE_UNIT, &[draft, e]);
+    m(cd!(ODLinkSpecClassData), SPEC_WRITE, &[sp, e, su]);
+    let raw = su_text(su, PROP_LINK_SPEC, TYPE_LINK_SPEC).unwrap_or_default();
+    write_file(SPEC_FILE, &raw);
+    println!("linksrc: spec written ({} bytes)", raw.len());
+    let linked = pump(hab, 20000, &|| mp(a).link_source != 0);
+    println!("linksrc: linked {}", linked);
+    pump(hab, 1000, &|| false);
+    set_linked_value(a, 200);
+    println!("linksrc: value 200");
+    pump(hab, 2000, &|| false);
+    let _ = (cont, sp);
+}
+
+pub fn cross_process_links(session: usize) {
+    let e = ev();
+    let hab = unsafe { WinInitialize(0) };
+    unsafe { WinCreateMsgQueue(hab, 0) };
+    m(session_cd(), 2, &[session, e, hab as usize]); // SetHAB: receive rs2l/updt
+    let mut res = os2::ResultCodes { code_terminate: 0, code_result: 0 };
+    let mut fail = [0u8; 64];
+    let args = b"ODTEST.EXE\0LINKSRC\0\0";
+    let r = unsafe { os2::DosExecPgm(fail.as_mut_ptr(), fail.len() as u32, 2, args.as_ptr(), core::ptr::null(), &mut res, b"C:\\RS2\\ODTEST.EXE\0".as_ptr()) };
+    let mut raw = None;
+    for _ in 0..100 {
+        raw = read_all(SPEC_FILE).filter(|b| b.len() >= 16);
+        if raw.is_some() {
+            break;
+        }
+        unsafe { os2::DosSleep(100) };
+    }
+    check("ODTEST LINKSRC (another process) wrote its link spec", r == 0 && raw.is_some());
+    let Some(raw) = raw else { return };
+    let (cont, doc) = open_doc(session, b"C:\\ODLDST.OD\0", true);
+    let draft = m(cd!(ODDocumentClassData), DOC_ACQUIRE_BASE_DRAFT, &[doc, e, DP_EXCLUSIVE_WRITE]);
+    let b = new_part(draft);
+    let su = m(cd!(ODDraftClassData), DR_CREATE_STORAGE_UNIT, &[draft, e]);
+    su_set(su, PROP_LINK_SPEC, TYPE_LINK_SPEC, &raw);
+    let sp = m(cd!(ODDraftClassData), DR_CREATE_LINK_SPEC, &[draft, e, 0, 0]);
+    m(cd!(ODLinkSpecClassData), SPEC_READ, &[sp, e, su]);
+    check("its spec is not from this draft", m(cd!(ODLinkSpecClassData), SPEC_FROM_THIS_DRAFT, &[sp, e]) & 0xff == 0);
+    let link = m(cd!(ODDraftClassData), DR_ACQUIRE_LINK, &[draft, e, 0, sp]);
+    ok_ev("AcquireLink to another process's part");
+    if link != 0 {
+        m(cd!(ODBaseLinkClassData), L_REGISTER, &[link, e, b, 0]);
+    }
+    check("Paste Link across processes: the other process's part made the link source; the content came (rs2l/crea, link file)", link != 0 && mp(b).linked == 100);
+    let got = pump(hab, 15000, &|| mp(b).linked == 200);
+    check("its update arrives (rs2l/updt): LinkUpdated with the new content", got);
+    let lid = if link != 0 { part_id(link) } else { 0 };
+    let bid = part_id(b);
+    m(cd!(ODDraftClassData), DR_EXTERNALIZE, &[draft, e]);
+    release(link);
+    release(b);
+    release(draft);
+    release(doc);
+    release(cont);
+    let (cont, doc) = open_doc(session, b"C:\\ODLDST.OD\0", false);
+    let draft = m(cd!(ODDocumentClassData), DOC_ACQUIRE_DRAFT, &[doc, e, DP_EXCLUSIVE_WRITE, 0, 0, POS_LAST_ABOVE, 0]);
+    let link = m(cd!(ODDraftClassData), DR_ACQUIRE_LINK, &[draft, e, lid, 0]);
+    let b = m(cd!(ODDraftClassData), DR_ACQUIRE_PART, &[draft, e, bid]);
+    if link != 0 && b != 0 {
+        mp(b).linked = 0;
+        m(cd!(ODBaseLinkClassData), L_REGISTER, &[link, e, b, 0]);
+    }
+    check("the link to the other document is read back, with the content of its link file", link != 0 && mp(b).linked == 200);
+    ok_ev("cross-process links: reopen");
+    release(link);
+    release(b);
+    release(draft);
+    release(doc);
+    release(cont);
+}
+
 pub fn run() {
     let e = ev();
     let session = new_session();
@@ -651,4 +784,5 @@ pub fn run() {
     undo_test(session, draft);
     drafts_test(session);
     links_test(session);
+    cross_process_links(session);
 }

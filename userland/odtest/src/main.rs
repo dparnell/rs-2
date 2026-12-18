@@ -1021,6 +1021,9 @@ fn main(st: &Startup) -> u32 {
     } else if args.len() >= 6 && args[..6].eq_ignore_ascii_case(b"AERECV") {
         osl::receiver();
         return 0;
+    } else if args.len() >= 7 && args[..7].eq_ignore_ascii_case(b"LINKSRC") {
+        m4::link_source_child();
+        return 0;
     } else if args.len() >= 2 && args[..2].eq_ignore_ascii_case(b"M4") {
         m4::run();
     } else if args.len() >= 7 && args[..7].eq_ignore_ascii_case(b"OREXXSC") {
