@@ -368,6 +368,21 @@ the version, and Object REXX's one-blank `QUERY DATETIME`).
   standard stream objects themselves, the host does the I/O directly
   (RXSIO exits and PMREXX keep working). Error reports go to standard
   error.
+- **Stream objects.** As IBM's (checked side by side with probes on
+  IBM's OREXX.DLL): a .Stream object opens a handle of its own, apart
+  from the stream functions' (LINEIN/CHAROUT/STREAM on the same name) and
+  from other objects on the same file, each with its own read and write
+  positions. It opens without sharing unless OPEN says SHARED, SHAREREAD
+  or SHAREWRITE; an implicit open (the first LINEIN, CHAROUT...) opens
+  for reading and writing and falls back to reading only, OPEN READ opens
+  for reading only. A failed open is `ERROR:nn` (23 for a missing file or
+  path, 24 for one in use), and DESCRIPTION/STATE say ERROR until the
+  next open. QUERY HANDLE and QUERY POSITION|SEEK [READ|WRITE] [CHAR|LINE]
+  answer for the object's own handle; CLOSE of a stream that is not open
+  returns ''. The object's UNINIT closes its handle, so a stream object
+  dropped (or never stored) frees the file as soon as its last reference
+  goes. The standard stream objects (.STDIN, .STDOUT, .STDERR) keep the
+  process's handles.
 - **Activities.** START, REPLY (the rest of the method on a new
   activity), alarms and the waits of GUARD WHEN and Message~RESULT go
   through the host: OREXX.DLL runs activities on threads that take turns
@@ -454,32 +469,40 @@ as REXX code in REXX.IMG and a tokenized image of each program in its
 extended attributes; rs2's needs neither (and does not read IBM's REXXC
 output). OREXX.DLL's native-method API is the part IBM's OREXXSC.DLL
 uses (no RexxSendMessage...). SOM method signatures
-come from rs2's tables, not the interface repository. A stream object
-shares the open stream of its name with the stream functions (and has no
-UNINIT of its own). Objects are collected by reference counting: cycles
+come from rs2's tables, not the interface repository. Objects are collected by reference counting: cycles
 are kept (and get UNINIT) until the program ends.
 
-**IBM's Object REXX on rs2: the second program in a process.** With IBM's
-OREXX.DLL, CMD running ORXTEST, ORXSOM and ORXTEST again in one process
-hangs at the second ORXTEST's START (and earlier runs saw ORXSOM report
-`.!SOM` not understanding MAKE_PROXY after ORXTEST, about one run in
-four); any command between the programs (`ver`), or a separate `CMD /C`
-for each, avoids it, and rs2's own Object REXX passes the same sequence
-(10 rounds). Studied in Ghidra with `orexx.sym`: when a program ends with
-activity threads still alive, IBM's RexxTerminate (`kernelTerminate`)
-only marks the interpreter as ending, wakes the free activities and
-returns; the last activity thread to finish runs `kernelShutdown`
-itself, and the next RexxStart re-initialises the interpreter
-(`restoreImage`, `RexxActivityClass::init`). The SOM server's activity
-(ORXSOM's `.!SOM`, waiting in `RexxServer::messageWait`) is woken after
-the free activities were terminated, puts itself back in the free table
-and exits; the next program's START then takes a free activity whose
-thread is gone and waits for it for ever. The API trace shows rs2 doing
-what the calls ask in that order (mutexes, event semaphores and thread
-exit), so it looks like a race in IBM's code that rs2's timing exposes;
-it is not a kernel or SOM fault as far as the evidence goes. The kernel
-did have a real problem nearby (deleting an open file, now refused) and
-the clock jumps fixed in this round.
+**IBM's Object REXX: the second program in a process with a low pid.**
+With IBM's OREXX.DLL, CMD running ORXTEST, ORXSOM and ORXTEST in one
+process (or `ORXSEQ.CMD`: ORXSTART, ORXSRV, ORXSTART) hangs at the third
+program's first START when the process id is below 10. It is IBM's bug,
+not a race and not rs2's: the original Warp 4.52 does the same (a CMD
+started by DETACH from CONFIG.SYS's CALL= gets pid 9 and hangs after
+ORXSRV; a desktop CMD window, pid 17 there, passes), and on rs2 the
+same sequence hangs at pids 2, 4 and 9 and passes at pids 10 and 11
+(nested `CMD /C` to raise the pid), every time. Found in Ghidra with
+`orexx.sym`, API traces and hardware breakpoints (lldb on QEMU's gdb
+stub):
+- A program that used SOM (ORXSRV/ORXSOM: `.!SOM`, a SOM server
+  activity waiting in `RexxServer::messageWait`) ends:
+  `kernelTerminate` marks the interpreter as ending, ends the free
+  activities (`terminateFreeActs`) and then posts the server's semaphore.
+  The server activity wakes, its thread puts the activity back in the
+  free-activity table and leaves its loop because the interpreter is
+  ending: the table keeps an activity whose thread is gone.
+- The next RexxStart in the same process does not rebuild the table:
+  `SysAccessPool`'s DosAllocSharedMem of `\SHAREMEM\OBJECTREXX` fails
+  (the process still has it), so the image is not restored and
+  `RexxActivityClass::init` does not run again.
+- The free table is keyed by `SysProcessName()`, the pid as a REXX
+  integer. For pids 0-9 that is one of the cached integer objects
+  (IntegerZero...IntegerNine), the same object as before; for pid 10 and
+  up it is a new object, so the stale entry is never found. Below 10, the
+  next START (`newActivity`) takes the dead activity and waits for its
+  thread for ever.
+A command between the programs (`ver`) does not help. rs2's own Object
+REXX passes these sequences at any pid. Programs that never start a SOM
+server activity are not affected.
 
 **Switching.** rs2 installs classic REXX as the system's REXX and Object
 REXX beside it. `SWITCHRX.CMD` (rs2's own; `SWITCHRX Y` without asking)
@@ -511,14 +534,16 @@ interpreter's own tests on the host.
 Object REXX: `tests/rexx/ORXTEST.CMD` (52 checks, with `ORXREQ.CMD`),
 `ORXSOM.CMD` (14, SOM), `ORXWPS.CMD` (8, the Workplace Shell: run with
 `RS2\WPSTEST.EXE SHELL RUN C:\OS2\CMD.EXE /C ORXWPS.CMD`) and rs2's own
-`ORXLANG.CMD` (118: message syntax, classes and mixins, private methods,
+`ORXLANG.CMD` (125: message syntax, classes and mixins, private methods,
 SETMETHOD, DEFINE, ENHANCED, UNKNOWN and NOMETHOD, the collections,
-conditions and RAISE, messages and activities, the environment, streams,
-UNINIT (in a program run by `CMD /C`), SAY/LINEOUT/trace/PULL through
+conditions and RAISE, messages and activities, the environment, streams
+and stream objects' own handles, UNINIT (in a program run by `CMD /C`), SAY/LINEOUT/trace/PULL through
 redirected .OUTPUT, .ERROR and .INPUT, monitors, .RX_QUEUE, .STDQUE,
 .SYSTEM, .Stream_Supplier)
 pass on rs2's Object REXX with no IBM REXX files; ORXLANG passes on
-IBM's too. The host tests (`crates/rexx/src/tests_oo.rs`) run ORXTEST's
+IBM's too. `ORXSEQ.CMD` runs `ORXSTART.CMD` (an activity), `ORXSRV.CMD`
+(a SOM server activity) and ORXSTART again in one process: rs2's passes
+at any pid, IBM's hangs below pid 10 (above). The host tests (`crates/rexx/src/tests_oo.rs`) run ORXTEST's
 language checks, ORXLANG (activities on threads), UNINIT, redirected
 .OUTPUT/.INPUT/.ERROR, the REXX.IMG classes, IBM's tokenized form, and
 `crates/rexx/testdata/probe2.cmd`, whose output is compared with IBM's

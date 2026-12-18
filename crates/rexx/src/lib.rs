@@ -171,6 +171,16 @@ pub enum OpenMode {
     Replace,
 }
 
+/// What other opens of a file an Object REXX stream allows (IBM's
+/// OREXX: none, unless OPEN names SHARED, SHAREREAD or SHAREWRITE).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Share {
+    DenyAll,
+    DenyWrite,
+    DenyRead,
+    DenyNone,
+}
+
 /// Information about a file for STREAM's QUERY commands.
 pub struct FileInfo {
     pub size: u64,
@@ -284,6 +294,13 @@ pub trait Host {
     // ---- files (stream I/O) ----
     /// Open a file or device; handles 0, 1 and 2 are the standard streams.
     fn f_open(&mut self, name: &[u8], mode: OpenMode) -> Result<u32, u32>;
+    /// Object REXX's open, as IBM's OREXX opens: read and write access
+    /// unless `mode` is Read, other opens allowed as `share` says, and with
+    /// `existing` failing when the file does not exist.
+    fn f_open_oo(&mut self, name: &[u8], mode: OpenMode, share: Share, existing: bool) -> Result<u32, u32> {
+        let _ = (share, existing);
+        self.f_open(name, mode)
+    }
     fn f_read(&mut self, h: u32, buf: &mut [u8]) -> Result<usize, u32>;
     fn f_write(&mut self, h: u32, data: &[u8]) -> Result<usize, u32>;
     /// Seek to an absolute position.

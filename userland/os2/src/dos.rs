@@ -55,6 +55,7 @@ pub const OPEN_ACCESS_READONLY: u32 = 0x0000;
 pub const OPEN_ACCESS_READWRITE: u32 = 0x0002;
 pub const OPEN_SHARE_DENYNONE: u32 = 0x0040;
 pub const OPEN_SHARE_DENYWRITE: u32 = 0x0020;
+pub const OPEN_SHARE_DENYREAD: u32 = 0x0030;
 pub const FILE_NORMAL: u32 = 0;
 pub const FILE_DIRECTORY: u32 = 0x10;
 pub const HDIR_CREATE: u32 = 0xffff_ffff;

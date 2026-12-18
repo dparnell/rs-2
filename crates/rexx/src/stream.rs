@@ -3,12 +3,19 @@
 //! and stay open until closed or the program ends. STDIN, STDOUT and
 //! STDERR (with or without a colon) are the standard handles; "QUEUE:"
 //! reads the external data queue.
+//!
+//! Object REXX: every .Stream object has streams of its own (`owner`, the
+//! object's number), apart from the stream functions' (owner 0) and from
+//! other objects' on the same file, as IBM's OREXX keeps them; the object
+//! closes its stream at UNINIT. IBM's opens allow no other open of the
+//! file unless OPEN asks for sharing, so a file one of them has open
+//! cannot be opened by another meanwhile.
 
 use alloc::vec::Vec;
 
 use crate::exec::{Frame, Interp, R, Val};
 use crate::parse::Cond;
-use crate::{Err, Host, OpenMode};
+use crate::{Err, Host, OpenMode, Share};
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum SState {
@@ -36,15 +43,61 @@ pub struct Stream {
     /// Read buffer (persistent streams): data starting at buf_pos.
     pub buf: Vec<u8>,
     pub buf_pos: u64,
+    /// Whose stream it is: 0 the stream functions', else the number of the
+    /// .Stream object that opened it.
+    pub owner: u64,
 }
 
 #[derive(Default)]
 pub struct Streams {
     pub list: Vec<Stream>,
+    /// The owner the stream calls act for (a .Stream method sets it).
+    pub cur: u64,
+    /// The last number given to a .Stream object.
+    pub last_id: u64,
+    /// Object REXX: streams (owner, name) whose open failed, which STREAM
+    /// reports as ERROR (with IBM's number) until opened or closed.
+    pub failed: Vec<(u64, Val, u32)>,
+}
+
+/// The number IBM's OREXX gives a failed open in a stream's description
+/// (`ERROR:23`): its C library's, 23 for a file or path not found, 24 for
+/// a sharing violation (and, as rs2 takes it, any other failure).
+fn oo_error(rc: u32) -> u32 {
+    match rc {
+        2 | 3 | 15 | 110 => 23,
+        _ => 24,
+    }
 }
 
 impl Streams {
+    /// The stream of this upper-cased name the current owner has open.
+    pub fn find(&self, key: &[u8]) -> Option<usize> {
+        self.list.iter().position(|s| s.key == key && s.owner == self.cur)
+    }
+
+    /// A .Stream object's number for its own streams.
+    pub fn new_id(&mut self) -> u64 {
+        self.last_id += 1;
+        self.last_id
+    }
+
+    /// Close the streams a .Stream object opened (its UNINIT).
+    pub fn close_owner(&mut self, host: &mut dyn Host, owner: u64) {
+        self.failed.retain(|(o, _, _)| *o != owner);
+        self.list.retain(|s| {
+            if s.owner != owner {
+                return true;
+            }
+            if !s.std {
+                host.f_close(s.h);
+            }
+            false
+        });
+    }
+
     pub fn close_all(&mut self, host: &mut dyn Host) {
+        self.failed.clear();
         for s in self.list.drain(..) {
             if !s.std {
                 host.f_close(s.h);
@@ -70,9 +123,9 @@ impl Interp<'_> {
     /// Find or open a stream. `write`: the operation writes.
     fn stream(&mut self, name: &[u8], write: bool) -> Result<usize, u32> {
         let key = upper(name);
-        if let Some(i) = self.st.streams.list.iter().position(|s| s.key == key) {
+        if let Some(i) = self.st.streams.find(&key) {
             let s = &self.st.streams.list[i];
-            if write && s.mode == OpenMode::Read && !s.std {
+            if write && s.mode == OpenMode::Read && !s.std && !self.oo() {
                 // reopen for writing too
                 let (rpos, h) = (s.rpos, s.h);
                 self.host.f_close(h);
@@ -94,14 +147,47 @@ impl Interp<'_> {
             }
             return Ok(i);
         }
+        if self.oo() {
+            // IBM's OREXX opens for reading and writing, a read falling back
+            // to read only (a read-only file, or one shared for reading)
+            let r = match self.open_stream_oo(name, OpenMode::Both, Share::DenyAll, !write) {
+                Err(e) if !write => self.open_stream_oo(name, OpenMode::Read, Share::DenyAll, true).map_err(|_| e),
+                r => r,
+            };
+            if let Err(e) = r {
+                self.oo_failed(&key, e);
+            }
+            return r;
+        }
         let mode = if write { OpenMode::Both } else { OpenMode::Read };
         self.open_stream(name, mode)
     }
 
+    /// Object REXX: remember a failed open (STREAM then says ERROR).
+    fn oo_failed(&mut self, key: &[u8], rc: u32) {
+        let cur = self.st.streams.cur;
+        self.st.streams.failed.retain(|(o, k, _)| !(*o == cur && *k == key));
+        self.st.streams.failed.push((cur, key.to_vec(), oo_error(rc)));
+    }
+
+    /// Object REXX: open a stream as IBM's OREXX does (`existing`: the file
+    /// must exist). OPEN READ is read only, the other modes read and write.
+    fn open_stream_oo(&mut self, name: &[u8], mode: OpenMode, share: Share, existing: bool) -> Result<usize, u32> {
+        self.open_with(name, mode, Some((share, existing)))
+    }
+
     fn open_stream(&mut self, name: &[u8], mode: OpenMode) -> Result<usize, u32> {
+        self.open_with(name, mode, None)
+    }
+
+    fn open_with(&mut self, name: &[u8], mode: OpenMode, oo: Option<(Share, bool)>) -> Result<usize, u32> {
         let key = upper(name);
         let (h, std) = match std_handle(&key) {
             Some(h) => (h, true),
+            None if oo.is_some() => {
+                let (share, existing) = oo.unwrap();
+                (self.host.f_open_oo(name, mode, share, existing)?, false)
+            }
             None => {
                 let h = match self.host.f_open(name, mode) {
                     Ok(h) => h,
@@ -130,14 +216,19 @@ impl Interp<'_> {
             ahead: None,
             buf: Vec::new(),
             buf_pos: 0,
+            owner: self.st.streams.cur,
         };
+        let cur = self.st.streams.cur;
+        self.st.streams.failed.retain(|(o, k, _)| !(*o == cur && *k == s.key));
         self.st.streams.list.push(s);
         Ok(self.st.streams.list.len() - 1)
     }
 
     fn close_stream(&mut self, name: &[u8]) -> bool {
         let key = upper(name);
-        if let Some(i) = self.st.streams.list.iter().position(|s| s.key == key) {
+        let cur = self.st.streams.cur;
+        self.st.streams.failed.retain(|(o, k, _)| !(*o == cur && *k == key));
+        if let Some(i) = self.st.streams.find(&key) {
             let s = self.st.streams.list.remove(i);
             if !s.std {
                 self.host.f_close(s.h);
@@ -525,13 +616,17 @@ pub fn stream_fn(it: &mut Interp, f: &mut Frame, a: &[Option<Val>]) -> R<Val> {
         _ => b'S',
     };
     let key = upper(&name);
-    let state = |it: &Interp| it.st.streams.list.iter().find(|s| s.key == key).map(|s| (s.state, s.desc.clone()));
+    let state = |it: &Interp| it.st.streams.find(&key).map(|i| &it.st.streams.list[i]).map(|s| (s.state, s.desc.clone()));
     match op {
         b'S' | b'D' => {
             if a.len() > 2 {
                 return Err(Err::new(40));
             }
-            let (s, d) = state(it).unwrap_or((SState::Unknown, Vec::new()));
+            let failed = |it: &Interp| it.st.streams.failed.iter().find(|(o, k, _)| *o == it.st.streams.cur && *k == key).map(|f| f.2);
+            let (s, d) = state(it).unwrap_or(match failed(it) {
+                Some(n) => (SState::Error, crate::num::int_str(n as i64)),
+                None => (SState::Unknown, Vec::new()),
+            });
             let mut v = match s {
                 SState::Ready => b"READY".to_vec(),
                 SState::NotReady => b"NOTREADY".to_vec(),
@@ -559,12 +654,16 @@ pub fn stream_fn(it: &mut Interp, f: &mut Frame, a: &[Option<Val>]) -> R<Val> {
                         _ if it.oo() => OpenMode::Both,
                         _ => return Err(Err::new(40)),
                     };
+                    let mut share = Share::DenyAll;
                     if it.oo() {
                         // Object REXX: READ|WRITE|BOTH [APPEND|REPLACE] and
                         // sharing and buffering options
                         for o in &w[1..] {
                             match *o {
-                                b"READ" | b"WRITE" | b"BOTH" | b"APPEND" | b"SHARED" | b"SHAREREAD" | b"SHAREWRITE" | b"NOBUFFER" | b"BINARY" | b"SHARE" => {}
+                                b"SHARED" => share = Share::DenyNone,
+                                b"SHAREREAD" => share = Share::DenyWrite,
+                                b"SHAREWRITE" => share = Share::DenyRead,
+                                b"READ" | b"WRITE" | b"BOTH" | b"APPEND" | b"NOBUFFER" | b"BINARY" | b"SHARE" => {}
                                 b"REPLACE" => {
                                     if mode != OpenMode::Read {
                                         mode = OpenMode::Replace;
@@ -579,8 +678,13 @@ pub fn stream_fn(it: &mut Interp, f: &mut Frame, a: &[Option<Val>]) -> R<Val> {
                         return Err(Err::new(40));
                     }
                     it.close_stream(&name);
-                    match it.open_stream(&name, mode) {
+                    let r = if it.oo() { it.open_stream_oo(&name, mode, share, false) } else { it.open_stream(&name, mode) };
+                    match r {
                         Ok(_) => Ok(b"READY:".to_vec()),
+                        Err(e) if it.oo() => {
+                            it.oo_failed(&key, e);
+                            Ok(alloc::format!("ERROR:{}", oo_error(e)).into_bytes())
+                        }
                         Err(e) => Ok(alloc::format!("NOTREADY:{e}").into_bytes()),
                     }
                 }
@@ -594,7 +698,7 @@ pub fn stream_fn(it: &mut Interp, f: &mut Frame, a: &[Option<Val>]) -> R<Val> {
                         _ => (b'=', &rest[..]),
                     };
                     let n = crate::exec::whole(crate::exec::strip_blanks(num), f.numeric.digits).map_err(|_| Err::new(40))?;
-                    let Some(i) = it.st.streams.list.iter().position(|s| s.key == key) else {
+                    let Some(i) = it.st.streams.find(&key) else {
                         return Ok(b"ERROR:".to_vec());
                     };
                     let size = it.size_of(i).unwrap_or(0) as i64;
@@ -622,6 +726,48 @@ pub fn stream_fn(it: &mut Interp, f: &mut Frame, a: &[Option<Val>]) -> R<Val> {
                     match q {
                         b"EXISTS" => Ok(it.host.f_exists(&name).unwrap_or_default()),
                         b"EXIST" if it.oo() => Ok(it.host.f_exists(&name).unwrap_or_default()),
+                        // Object REXX: the handle the stream has open (none: empty)
+                        b"HANDLE" if it.oo() => Ok(it.st.streams.find(&key).map(|i| crate::num::int_str(it.st.streams.list[i].h as i64)).unwrap_or_default()),
+                        // Object REXX: POSITION [READ|WRITE] [CHAR|LINE] of an
+                        // open stream (none: empty)
+                        b"POSITION" | b"SEEK" if it.oo() => {
+                            let Some(i) = it.st.streams.find(&key) else { return Ok(Vec::new()) };
+                            let mut write = false;
+                            let mut lines = false;
+                            for o in &w[2..] {
+                                match *o {
+                                    b"READ" => write = false,
+                                    b"WRITE" => write = true,
+                                    b"CHAR" => lines = false,
+                                    b"LINE" => lines = true,
+                                    _ => return Err(Err::new(40)),
+                                }
+                            }
+                            let s = &it.st.streams.list[i];
+                            if !s.persistent {
+                                return Ok(Vec::new());
+                            }
+                            let pos = if write { s.wpos } else { s.rpos };
+                            if !lines {
+                                return Ok(crate::num::int_str(pos as i64 + 1));
+                            }
+                            // the line: line ends before the position, plus one
+                            let h = s.h;
+                            let mut n = 1i64;
+                            let mut at = 0u64;
+                            let mut b = alloc::vec![0u8; 4096];
+                            while at < pos && it.host.f_seek(h, at).is_ok() {
+                                let got = it.host.f_read(h, &mut b).unwrap_or(0);
+                                if got == 0 {
+                                    break;
+                                }
+                                let take = ((pos - at) as usize).min(got);
+                                n += b[..take].iter().filter(|&&c| c == b'\n').count() as i64;
+                                at += got as u64;
+                            }
+                            it.st.streams.list[i].buf.clear();
+                            Ok(crate::num::int_str(n))
+                        }
                         b"SIZE" => Ok(it.host.f_info(&name).map(|i| crate::num::int_str(i.size as i64)).unwrap_or_default()),
                         b"DATETIME" => {
                             let d = it.host.f_info(&name).map(|i| i.datetime).unwrap_or_default();

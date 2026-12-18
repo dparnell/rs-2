@@ -271,6 +271,9 @@ pub struct MsgData {
 #[derive(Default)]
 pub struct StreamData {
     pub name: Vec<u8>,
+    /// The number of the object's own streams (crate::stream::Streams;
+    /// 0 until the object first uses its stream).
+    pub id: u64,
 }
 
 pub struct AlarmData {

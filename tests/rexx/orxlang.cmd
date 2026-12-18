@@ -236,6 +236,24 @@ call check f~query('exists') \= '' & f~query('size') > 0, 'stream query'
 sm = .stream~new('ORXLANG.TMP')
 call check sm~makearray~items = 3, 'stream makearray'
 call check sm~close = 'READY:', 'stream close after makearray'
+/* a stream object has streams of its own (IBM's: its own handle, opened
+   without sharing unless OPEN says SHARED), closed at its UNINIT */
+s = .stream~new('ORXLANG.TMP')
+call check s~linein = 'one' & linein('ORXLANG.TMP') = '' & stream('ORXLANG.TMP', 'S') = 'ERROR', 'stream object and functions: separate handles, no sharing'
+call check s~close = 'READY:' & linein('ORXLANG.TMP') = 'one' & stream('ORXLANG.TMP', 'S') = 'READY', 'the functions read from the start once the object closed'
+call stream 'ORXLANG.TMP', 'c', 'close'
+a = .stream~new('ORXLANG.TMP')
+b = .stream~new('ORXLANG.TMP')
+call check a~open('read shared') = 'READY:' & b~open('read shared') = 'READY:' & a~query('handle') \= b~query('handle'), 'two stream objects, two handles'
+call check a~linein = 'one' & b~linein = 'one' & a~linein = 'two' & b~query('position read line') = 2, 'two stream objects, two positions'
+call check a~close = 'READY:' & a~close = '' & b~description = 'READY:', 'closing one stream object leaves the other open'
+b~close
+x = .stream~new('ORXLANG.TMP')
+call check x~open = 'READY:' & .stream~new('ORXLANG.TMP')~open = 'ERROR:24', 'a stream opened without sharing'
+drop x
+y = .stream~new('ORXLANG.TMP')
+call check y~linein = 'one', 'a dropped stream object closes its stream (UNINIT)'
+y~close
 '@del ORXLANG.TMP'
 
 
