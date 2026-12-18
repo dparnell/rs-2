@@ -1228,6 +1228,74 @@ pub struct SuState {
     pub name: Vec<u8>,
     pub generation: u32,
     pub lock: u32,
+    /// Promised values: (property, value type, the part that fulfils it).
+    pub promises: Vec<(Vec<u8>, Vec<u8>, usize)>,
+}
+
+/// The promise on the focused value (its index in `promises`).
+fn focused_promise(s: &SuState) -> Option<usize> {
+    let (p, v) = (s.prop?, s.val?);
+    let (name, ty) = (&s.props.get(p)?.name, &s.props[p].vals.get(v)?.ty);
+    s.promises.iter().position(|(n, t, _)| n == name && t == ty)
+}
+
+/// ODPart::FulfillPromise (release order 40).
+const FULFILL_PROMISE: usize = 40;
+
+/// Keep a promise: the part is given a view of the unit focused on the
+/// value (FulfillPromise) and writes the real data; the unit's focus is
+/// put back afterwards.
+fn fulfill(su: usize, ev: usize, i: usize) {
+    let s = sus(su);
+    let (name, ty, part) = s.promises.remove(i);
+    let (fp, fv, fo) = (s.prop, s.val, s.offset);
+    let Some(p) = s.props.iter().position(|x| x.name == name) else { return };
+    let Some(v) = s.props[p].vals.iter().position(|x| x.ty == ty) else { return };
+    s.prop = Some(p);
+    s.val = Some(v);
+    s.offset = 0;
+    let view = CreateView(su, ev);
+    if part != 0 && view != 0 {
+        call(cd!(ODPartClassData), FULFILL_PROMISE, &[part, ev, view]);
+    }
+    if view != 0 {
+        som_free(view);
+    }
+    let s = sus(su);
+    s.prop = fp;
+    s.val = fv;
+    s.offset = fo;
+}
+
+/// Fulfil the promise on the focused value, if there is one (reading a
+/// promised value gets the real one, as in OpenDoc).
+fn fulfill_focused(su: usize, ev: usize) {
+    if let Some(i) = focused_promise(sus(su)) {
+        fulfill(su, ev, i);
+    }
+}
+
+/// Fulfil every promise of a unit (ResolveAllPromises).
+pub fn resolve_promises(su: usize, ev: usize) {
+    while !sus(su).promises.is_empty() {
+        fulfill(su, ev, 0);
+    }
+}
+
+/// The promise for a value type in the unit's property, and its part.
+pub fn promise_for(su: usize, prop: &[u8], ty: &[u8]) -> Option<usize> {
+    sus(su).promises.iter().find(|(n, t, _)| n == prop && t == ty).map(|x| x.2)
+}
+
+/// Fulfil one promise by property and type: true if there was one.
+pub fn fulfill_one(su: usize, ev: usize, prop: &[u8], ty: &[u8]) -> bool {
+    match sus(su).promises.iter().position(|(n, t, _)| n == prop && t == ty) {
+        Some(i) => {
+            fulfill(su, ev, i);
+            true
+        }
+        None => false,
+    }
 }
 
 pub fn sus(this: usize) -> &'static mut SuState {
@@ -1379,6 +1447,25 @@ pub fn get_value(su: usize, prop: &[u8]) -> Option<Vec<u8>> {
     let p = s.props.iter().find(|p| p.name == prop)?;
     let v = p.vals.first()?;
     Some(v.data.iter().copied().take_while(|&b| b != 0).collect())
+}
+
+/// Set one value of a property (by type), leaving its other values.
+pub fn put_value(su: usize, prop: &[u8], ty: &[u8], data: &[u8]) {
+    let s = sus(su);
+    let v = Value { ty: ty.to_vec(), data: data.to_vec() };
+    match s.props.iter_mut().find(|p| p.name == prop) {
+        Some(p) => match p.vals.iter_mut().find(|x| x.ty == ty) {
+            Some(x) => *x = v,
+            None => p.vals.push(v),
+        },
+        None => s.props.push(Prop { name: prop.to_vec(), vals: alloc::vec![v] }),
+    }
+}
+
+/// The bytes of a value of a property, by type.
+pub fn value_of(su: usize, prop: &[u8], ty: &[u8]) -> Option<Vec<u8>> {
+    let s = sus(su);
+    s.props.iter().find(|p| p.name == prop)?.vals.iter().find(|v| v.ty == ty).map(|v| v.data.clone())
 }
 
 /// Set a property to a single value (a string gets its NUL).
@@ -1674,6 +1761,7 @@ methods! {
     }
     fn GetOffset(this: usize, ev: usize) -> usize { sus(this).offset }
     fn GetValue(this: usize, ev: usize, len: usize, ba: usize) -> usize {
+        fulfill_focused(this, ev);
         let s = sus(this);
         let off = s.offset;
         let Some(v) = s.cur_val() else {
@@ -1738,6 +1826,7 @@ methods! {
         0
     }
     fn GetSize(this: usize, ev: usize) -> usize {
+        fulfill_focused(this, ev);
         let s = sus(this);
         match (s.prop, s.val) {
             (Some(p), Some(v)) => s.props[p].vals[v].data.len(),
@@ -1788,10 +1877,16 @@ methods! {
         sus(this).generation += 1;
         sus(this).generation as usize
     }
-    fn IsPromiseValue(this: usize, ev: usize) -> usize { 0 }
-    fn ClearAllPromises(this: usize, ev: usize) -> usize { 0 }
+    fn IsPromiseValue(this: usize, ev: usize) -> usize { focused_promise(sus(this)).is_some() as usize }
+    /// ClearAllPromises: the promises are forgotten (their values stay as
+    /// they were set).
+    fn ClearAllPromises(this: usize, ev: usize) -> usize {
+        sus(this).promises.clear();
+        0
+    }
+    /// SetPromiseValue(type, offset, data, part): the value is set to the
+    /// data (usually empty) and the part promises the real one.
     fn SetPromiseValue(this: usize, ev: usize, ty: usize, off: usize, ba: usize, part: usize) -> usize {
-        // Promises are kept as their data.
         let s = sus(this);
         if let Some(p) = s.prop {
             let t = cstr(ty).to_vec();
@@ -1805,16 +1900,48 @@ methods! {
             };
             s.val = Some(i);
             s.offset = off;
+            let name = s.props[p].name.clone();
+            let t = s.props[p].vals[i].ty.clone();
             SetValue(this, ev, ba);
+            let s = sus(this);
+            s.promises.retain(|(n, ty, _)| !(n == &name && ty == &t));
+            s.promises.push((name, t, part));
         }
         0
     }
+    /// GetPromiseValue(type, offset, length, out data, out part): the
+    /// value as it is, without fulfilling it, and the promising part.
     fn GetPromiseValue(this: usize, ev: usize, ty: usize, off: usize, len: usize, ba: usize, part: usize) -> usize {
-        write::<usize>(part, 0);
-        SetOffset(this, ev, off);
-        GetValue(this, ev, len, ba)
+        let s = sus(this);
+        let t = cstr(ty).to_vec();
+        let who = match s.prop {
+            Some(p) => {
+                if let Some(i) = s.props[p].vals.iter().position(|v| v.ty == t) {
+                    s.val = Some(i);
+                }
+                let name = s.props[p].name.clone();
+                s.promises.iter().find(|(n, x, _)| *n == name && *x == t).map_or(0, |x| x.2)
+            }
+            None => 0,
+        };
+        if part != 0 {
+            write::<usize>(part, who);
+        }
+        let s = sus(this);
+        s.offset = off;
+        let Some(v) = s.cur_val() else {
+            ba_fill(ba, &[]);
+            return 0;
+        };
+        let end = (off + len).min(v.data.len());
+        let d = v.data.get(off.min(end)..end).unwrap_or(&[]).to_vec();
+        ba_fill(ba, &d);
+        0
     }
-    fn ResolveAllPromises(this: usize, ev: usize) -> usize { 0 }
+    fn ResolveAllPromises(this: usize, ev: usize) -> usize {
+        resolve_promises(this, ev);
+        0
+    }
     fn GetHeap(this: usize, ev: usize) -> usize { 0 }
     fn Lock(this: usize, ev: usize, key: usize) -> usize {
         let s = sus(this);

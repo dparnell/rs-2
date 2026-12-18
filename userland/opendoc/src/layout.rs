@@ -794,7 +794,7 @@ pub fn frame_close(f: usize) {
     s.containing = 0;
 }
 
-fn frame_part(this: usize, ev: usize) -> usize {
+pub fn frame_part(this: usize, ev: usize) -> usize {
     let s = frame(this);
     if s.part == 0 && s.part_id != 0 {
         let p = call(cd!(ODDraftClassData), storage::draft_ix::ACQUIRE_PART, &[s.draft, ev, s.part_id as usize]);

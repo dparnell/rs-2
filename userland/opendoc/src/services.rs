@@ -981,7 +981,9 @@ methods! {
         // The source frame dragged on PM's (ODDropResult: 0 failed, 1 copy, 2 move).
         let w = crate::dnd::window_of_frame(src);
         let client = if w != 0 { win(w).client } else { 0 };
-        let target = crate::dnd::drag_frame(src, client);
+        // The part's offers (a DRAGITEM, promises) are in the content unit.
+        let su = dnd(this).su;
+        let target = crate::dnd::drag_frame_with(src, client, su);
         write::<usize>(result, if target == 0 { 0 } else if target == client { 2 } else { 1 });
         0
     }

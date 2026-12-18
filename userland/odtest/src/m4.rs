@@ -23,6 +23,50 @@ unsafe extern "C" {
 }
 
 unsafe extern "C" {
+    #[link_name = "OPENDOC.231"]
+    static ODBaseDragAndDropClassData: [usize; 9];
+    #[link_name = "OPENDOC.222"]
+    static ODBaseCanvasClassData: [usize; 17];
+    #[link_name = "OPENDOC.426"]
+    static ODPlatformCanvasClassData: [usize; 5];
+    #[link_name = "PMGPI.356"]
+    fn GpiBox(hps: u32, ctl: i32, pt: *const [i32; 2], h: i32, v: i32) -> i32;
+    #[link_name = "PMGPI.404"]
+    fn GpiMove(hps: u32, pt: *const [i32; 2]) -> u32;
+    #[link_name = "PMGPI.517"]
+    fn GpiSetColor(hps: u32, color: i32) -> u32;
+    #[link_name = "PMGPI.592"]
+    fn GpiCreateLogColorTable(hps: u32, opts: u32, fmt: i32, start: i32, n: i32, table: *const i32) -> u32;
+    #[link_name = "PMWIN.919"]
+    fn WinPostMsg(hwnd: u32, msg: u32, mp1: usize, mp2: usize) -> u32;
+    #[link_name = "PMWIN.867"]
+    fn WinSetPointerPos(desk: u32, x: i32, y: i32) -> u32;
+    #[link_name = "PMWIN.875"]
+    fn WinSetWindowPos(h: u32, behind: u32, x: i32, y: i32, cx: i32, cy: i32, fl: u32) -> u32;
+    #[link_name = "PMWIN.908"]
+    fn WinCreateStdWindow(parent: u32, style: u32, fcf: *mut u32, class: *const u8, title: *const u8, cstyle: u32, hmod: u32, id: u32, client: *mut u32) -> u32;
+    #[link_name = "PMWIN.911"]
+    fn WinDefWindowProc(h: u32, m: u32, a: usize, b: usize) -> usize;
+    #[link_name = "PMWIN.926"]
+    fn WinRegisterClass(hab: u32, name: *const u8, proc_: usize, style: u32, words: u32) -> u32;
+    #[link_name = "PMWIN.915"]
+    fn WinGetMsg(hab: u32, qmsg: *mut [u32; 8], hwnd: u32, first: u32, last: u32) -> u32;
+    #[link_name = "PMDRAG.32"]
+    fn DrgAccessDraginfo(p: usize) -> u32;
+    #[link_name = "PMDRAG.39"]
+    fn DrgFreeDraginfo(p: usize) -> u32;
+    #[link_name = "PMDRAG.46"]
+    fn DrgQueryDragitemPtr(p: usize, i: u32) -> usize;
+    #[link_name = "PMDRAG.49"]
+    fn DrgQueryStrName(h: u32, cb: u32, buf: *mut u8) -> u32;
+    #[link_name = "PMDRAG.35"]
+    fn DrgAllocDragtransfer(n: u32) -> usize;
+    #[link_name = "PMDRAG.40"]
+    fn DrgFreeDragtransfer(p: usize) -> u32;
+    #[link_name = "PMDRAG.54"]
+    fn DrgSendTransferMsg(h: u32, msg: u32, mp1: usize, mp2: usize) -> usize;
+    #[link_name = "DOSCALLS.325"]
+    fn DosOpenEventSem(name: *const u8, phev: *mut u32) -> u32;
     #[link_name = "PMWIN.918"]
     fn WinPeekMsg(hab: u32, q: *mut [u32; 8], h: u32, a: u32, b: u32, fl: u32) -> u32;
     #[link_name = "PMWIN.912"]
@@ -105,6 +149,8 @@ pub struct M4Part {
     /// The value its link last brought.
     pub linked: i32,
     pub link_data: Vec<u8>,
+    /// Its colour (Draw fills its frame with it).
+    pub color: i32,
 }
 
 fn ccd() -> *const usize {
@@ -159,13 +205,63 @@ extern "C" fn p_dispose(this: usize, ev: usize, data: usize, done: usize) -> usi
 const PROP_VALUE: &[u8] = b"rs2:M4:Value\0";
 const TYPE_VALUE: &[u8] = b"rs2:Type:Long\0";
 
+const PROP_M4_TEXT: &[u8] = b"rs2:M4:Text\0";
+const TYPE_TEXT: &[u8] = b"rs2:Type:Text\0";
+
 extern "C" fn p_externalize(this: usize, ev: usize) -> usize {
     let su = m(cd!(ODPersistentObjectClassData), PO_GET_STORAGE_UNIT, &[this, ev]);
     if su != 0 {
         su_set(su, PROP_VALUE, TYPE_VALUE, &mp(this).value.to_le_bytes());
+        su_set(su, PROP_M4_TEXT, TYPE_TEXT, alloc::format!("value {}", mp(this).value).as_bytes());
     }
     0
 }
+
+/// Draw: the frame filled with the part's colour.
+extern "C" fn p_draw(this: usize, ev: usize, facet: usize, _shape: usize) -> usize {
+    let canvas = m(cd!(ODFacetClassData), 22, &[facet, ev]);
+    let pc = if canvas != 0 { m(cd!(ODBaseCanvasClassData), 1, &[canvas, ev, 3]) } else { 0 };
+    let hps = if pc != 0 { m(cd!(ODPlatformCanvasClassData), 1, &[pc, ev, facet]) as u32 } else { 0 };
+    if hps == 0 {
+        return 0;
+    }
+    let frame = m(cd!(ODFacetClassData), 0, &[facet, ev]);
+    let fs = m(cd!(ODFrameClassData), 32, &[frame, ev, 0]);
+    let mut r = [0i32; 4];
+    m(cd!(ODBaseShapeClassData), 2, &[fs, ev, r.as_mut_ptr() as usize]);
+    release(fs);
+    let xf = m(cd!(ODFacetClassData), 18, &[facet, ev, 0]);
+    let mut a = [r[0], r[3]];
+    let mut b = [r[2], r[1]];
+    m(cd!(ODBaseTransformClassData), 18, &[xf, ev, a.as_mut_ptr() as usize]);
+    m(cd!(ODBaseTransformClassData), 18, &[xf, ev, b.as_mut_ptr() as usize]);
+    release(xf);
+    unsafe {
+        GpiCreateLogColorTable(hps, 0, 3, 0, 0, core::ptr::null());
+        GpiSetColor(hps, mp(this).color);
+        GpiMove(hps, &[a[0] >> 16, a[1] >> 16]);
+        GpiBox(hps, 1, &[(b[0] >> 16) - 1, (b[1] >> 16) - 1], 0, 0);
+    }
+    0
+}
+
+/// FulfillPromise(view): the promised rendering written to the file named
+/// in the unit's Contents/OS2:Type:FileType, as IBM's MMBasePart does.
+extern "C" fn p_fulfill(this: usize, ev: usize, view: usize) -> usize {
+    let su = m(cd!(ODStorageUnitViewClassData), 1, &[view, ev]); // GetStorageUnit
+    let name = su_text(su, PROP_CONTENTS_Z, TYPE_FILETYPE_Z).unwrap_or_default();
+    let name: Vec<u8> = name.into_iter().take_while(|&c| c != 0).collect();
+    if !name.is_empty() {
+        let mut n = name.clone();
+        n.push(0);
+        write_file(&n, alloc::format!("promised {}", mp(this).value).as_bytes());
+    }
+    mp(this).promises += 1;
+    0
+}
+
+const PROP_CONTENTS_Z: &[u8] = b"+//ISO 9070/ANSI::113722::US::CI LABS::OpenDoc:Property:Contents\0";
+const TYPE_FILETYPE_Z: &[u8] = b"+//ISO 9070/ANSI::113722::US::CI LABS::OS2:Type:FileType\0";
 
 extern "C" fn p_init_storage(this: usize, ev: usize, su: usize, w: usize) -> usize {
     somsup::call_parent(ccd(), cd!(ODPartClassData), PART_INIT_PART_FROM_STORAGE, &[this, ev, su, w]);
@@ -256,6 +352,8 @@ somsup::methods! {
     t_create_link => p_create_link, 3;
     t_link_updated => p_link_updated, 4;
     t_link_status => p_link_status, 3;
+    t_draw => p_draw, 4;
+    t_fulfill => p_fulfill, 3;
 }
 
 fn part_class() -> usize {
@@ -284,6 +382,8 @@ fn part_class() -> usize {
             ("ODPart::CreateLink", t_create_link as usize),
             ("ODPart::LinkUpdated", t_link_updated as usize),
             ("ODPart::LinkStatusChanged", t_link_status as usize),
+            ("ODPart::Draw", t_draw as usize),
+            ("ODPart::FulfillPromise", t_fulfill as usize),
         ],
         cd: unsafe { (&raw mut RS2M4PartClassData) as *mut usize },
         ccd: unsafe { (&raw mut RS2M4PartCClassData) as *mut usize },
@@ -767,6 +867,239 @@ pub fn cross_process_links(session: usize) {
     release(cont);
 }
 
+// ---- Rendering for a program that is not OpenDoc's ----
+
+const DROP_WANT: &[u8] = b"C:\\DROPWANT.TXT\0";
+const DROP_LOG: &[u8] = b"C:\\DROPTGT.LOG\0";
+const DROP_READY: &[u8] = b"\\SEM32\\ODTEST\\DROPREADY\0";
+const DM_DRAGOVER: u32 = 0x032e;
+const DM_DROP: u32 = 0x032f;
+const DM_RENDER: u32 = 0x0329;
+const DM_RENDERCOMPLETE: u32 = 0x0328;
+const DM_ENDCONVERSATION: u32 = 0x032b;
+const WM_RENDER_ITEM: u32 = 0x1000 + 5;
+
+fn str_of(h: u32) -> Vec<u8> {
+    let mut b = [0u8; 260];
+    let n = unsafe { DrgQueryStrName(h, b.len() as u32, b.as_mut_ptr()) } as usize;
+    b[..n.min(b.len())].iter().copied().take_while(|&x| x != 0).collect()
+}
+
+fn rd(p: usize, off: usize) -> u32 {
+    unsafe { ((p + off) as *const u32).read_unaligned() }
+}
+
+/// What the target asks for: (RMF, file to render to), from C:\DROPWANT.TXT.
+fn want() -> (Vec<u8>, Vec<u8>) {
+    let w = read_all(DROP_WANT).unwrap_or_default();
+    let mut l = w.split(|&c| c == b'\n');
+    (l.next().unwrap_or(&[]).to_vec(), l.next().unwrap_or(&[]).to_vec())
+}
+
+fn log(line: &[u8]) {
+    let mut d = read_all(DROP_LOG).unwrap_or_default();
+    d.extend_from_slice(line);
+    d.push(b'\n');
+    write_file(DROP_LOG, &d);
+}
+
+static mut DROP_PD: usize = 0;
+
+/// The target's window: it knows nothing of OpenDoc. An item whose RMF
+/// has the one it wants is dropped; it asks the source to render it.
+extern "C" fn target_proc(h: u32, msg: u32, a: usize, b: usize) -> usize {
+    match msg {
+        DM_DRAGOVER => {
+            if unsafe { DrgAccessDraginfo(a) } == 0 {
+                return 0;
+            }
+            let it = unsafe { DrgQueryDragitemPtr(a, 0) };
+            let (rmf, _) = want();
+            let ok = it != 0 && str_of(rd(it, 12)).windows(rmf.len().max(1)).any(|w| w == &rmf[..]);
+            unsafe { DrgFreeDraginfo(a) };
+            if ok { 1 | (0x10 << 16) } else { 0 } // DOR_DROP, DO_COPY
+        }
+        DM_DROP => {
+            unsafe {
+                DrgAccessDraginfo(a);
+                DROP_PD = a;
+                WinPostMsg(h, WM_RENDER_ITEM, a, 0);
+            }
+            0
+        }
+        WM_RENDER_ITEM => {
+            let it = unsafe { DrgQueryDragitemPtr(a, 0) };
+            let (rmf, dest) = want();
+            let x = unsafe { DrgAllocDragtransfer(1) };
+            let mut z1 = rmf.clone();
+            z1.push(0);
+            let mut z2 = dest.clone();
+            z2.push(0);
+            unsafe {
+                let w = |off: usize, v: u32| ((x + off) as *mut u32).write_unaligned(v);
+                w(0, 28);
+                w(4, h);
+                w(8, it as u32);
+                w(12, DrgAddStrHandle(z1.as_ptr()));
+                w(16, DrgAddStrHandle(z2.as_ptr()));
+                w(20, 0);
+                w(24, 0x10); // DO_COPY
+                if DrgSendTransferMsg(rd(it, 0), DM_RENDER, x, 0) == 0 {
+                    log(b"render refused");
+                }
+            }
+            0
+        }
+        DM_RENDERCOMPLETE => {
+            let it = rd(a, 8) as usize;
+            let line = alloc::format!("{} {}", if b & 0x10 != 0 { "ok" } else { "fail" }, file_size(&{
+                let mut d = want().1;
+                d.push(0);
+                d
+            }));
+            log(line.as_bytes());
+            unsafe {
+                WinPostMsg(rd(it, 0), DM_ENDCONVERSATION, rd(it, 4) as usize, 1);
+                DrgFreeDragtransfer(a);
+                if DROP_PD != 0 {
+                    DrgFreeDraginfo(DROP_PD);
+                    DROP_PD = 0;
+                }
+            }
+            0
+        }
+        _ => unsafe { WinDefWindowProc(h, msg, a, b) },
+    }
+}
+
+/// `ODTEST DROPTGT`: the target, a window at 500,300 (300 x 200).
+pub fn drop_target() {
+    let hab = unsafe { WinInitialize(0) };
+    unsafe { WinCreateMsgQueue(hab, 0) };
+    unsafe { WinRegisterClass(hab, b"RS2DropTarget\0".as_ptr(), target_proc as usize, 0, 0) };
+    let mut fcf = 1u32; // FCF_TITLEBAR
+    let mut client = 0u32;
+    let frame = unsafe { WinCreateStdWindow(1, 0, &mut fcf, b"RS2DropTarget\0".as_ptr(), b"Drop target (not OpenDoc)\0".as_ptr(), 0, 0, 1, &mut client) };
+    unsafe { WinSetWindowPos(frame, 3, 500, 300, 300, 200, 0x1 | 0x2 | 0x8 | 0x4) }; // SIZE MOVE SHOW ZORDER (HWND_TOP)
+    let mut sem = 0u32;
+    if unsafe { DosOpenEventSem(DROP_READY.as_ptr(), &mut sem) } == 0 {
+        unsafe { os2::DosPostEventSem(sem) };
+    }
+    let mut q = [0u32; 8];
+    while unsafe { WinGetMsg(hab, &mut q, 0, 0, 0) } != 0 {
+        unsafe { WinDispatchMsg(hab, &q) };
+    }
+}
+
+fn file_bytes(name: &[u8]) -> Vec<u8> {
+    let mut n = name.to_vec();
+    n.push(0);
+    read_all(&n).unwrap_or_default()
+}
+
+pub fn render_test(session: usize) {
+    let e = ev();
+    let hab = unsafe { WinInitialize(0) };
+    // The target, in another process.
+    let mut sem = 0u32;
+    unsafe { os2::DosCreateEventSem(DROP_READY.as_ptr(), &mut sem, 0, 0) };
+    let mut res = os2::ResultCodes { code_terminate: 0, code_result: 0 };
+    let mut fail = [0u8; 64];
+    let args = b"ODTEST.EXE\0DROPTGT\0\0";
+    let r = unsafe { os2::DosExecPgm(fail.as_mut_ptr(), fail.len() as u32, 2, args.as_ptr(), core::ptr::null(), &mut res, b"C:\\RS2\\ODTEST.EXE\0".as_ptr()) };
+    let up = r == 0 && unsafe { os2::DosWaitEventSem(sem, 15000) } == 0;
+    check("ODTEST DROPTGT (a PM program that is not OpenDoc's) is up", up);
+    if !up {
+        return;
+    }
+    // A document window with a part.
+    let (cont, doc) = open_doc(session, b"C:\\ODDRAG.OD\0", true);
+    let draft = m(cd!(ODDocumentClassData), DOC_ACQUIRE_BASE_DRAFT, &[doc, e, DP_EXCLUSIVE_WRITE]);
+    let part = new_part(draft);
+    mp(part).value = 77;
+    mp(part).color = 0xff0000;
+    let sc = unsafe { ODShapeNewClass(1, 0) };
+    let shp = somsup::new_object(sc);
+    let rc = rect(0, 0, 120, 80);
+    m(cd!(ODBaseShapeClassData), SH_SET_RECTANGLE, &[shp, e, &rc as *const Rect as usize]);
+    let (view, pres) = (tok(session, VIEW_FRAME), tok(session, PRES_NORMAL));
+    let rf = m(cd!(ODDraftClassData), DR_CREATE_FRAME, &[draft, e, FRAME_TYPE.as_ptr() as usize, 0, shp, 0, part, view, pres, 0, 0]);
+    release(shp);
+    let ws = m(cd!(ODBaseSessionClassData), BS_GET_WINDOW_STATE, &[session, e]);
+    let hwnd = m(cd!(ODSessionClassData), 3, &[session, e, 0]);
+    let w = m(cd!(ODWindowStateClassData), 1, &[ws, e, hwnd, rf, 1, 1, 0, 1, 1, 0]);
+    m(cd!(ODWindowClassData), 6, &[w, e]); // Open
+    let client = unsafe { WinWindowFromID(hwnd as u32, 0x8008) };
+    unsafe { WinSetWindowPos(hwnd as u32, 3, 20, 20, 240, 160, 0x1 | 0x2 | 0x8 | 0x4) };
+    ok_ev("render: a document window");
+    let dnd = m(cd!(ODBaseSessionClassData), 4, &[session, e]); // GetDragAndDrop
+    let drag = |rmf: &[u8], dest: &[u8]| -> Vec<u8> {
+        let mut wnt = rmf.to_vec();
+        wnt.push(b'\n');
+        wnt.extend_from_slice(dest);
+        write_file(DROP_WANT, &wnt);
+        write_file(DROP_LOG, b"");
+        unsafe {
+            WinSetPointerPos(1, 650, 380);
+            WinPostMsg(client, 0x70, 130 | (60 << 16), 0); // WM_MOUSEMOVE
+            WinPostMsg(client, 0x75, 130 | (60 << 16), 0); // WM_BUTTON2UP
+        }
+        let mut result = 0usize;
+        let img = [0u8; 24];
+        let attrs = ba(b"");
+        m(cd!(ODBaseDragAndDropClassData), 2, &[dnd, e, rf, 0, img.as_ptr() as usize, &mut result as *mut usize as usize, &attrs as *const ByteArray as usize]);
+        pump(hab, 8000, &|| !read_all(DROP_LOG).unwrap_or_default().is_empty());
+        read_all(DROP_LOG).unwrap_or_default()
+    };
+    // Renderings OPENDOC.DLL makes for any part.
+    m(cd!(ODBaseDragAndDropClassData), 0, &[dnd, e]); // Clear
+    let got = drag(b"<DRM_OS2FILE,DRF_TEXT>", b"C:\\DROPPED.TXT");
+    check("a part dropped on another program: DRF_TEXT rendered (DM_RENDER, DM_RENDERCOMPLETE)", got.starts_with(b"ok") && file_bytes(b"C:\\DROPPED.TXT") == b"value 77");
+    let got = drag(b"<DRM_OS2FILE,DRF_BITMAP>", b"C:\\DROPPED.BMP");
+    let bmp = file_bytes(b"C:\\DROPPED.BMP");
+    let px = |x: usize, y: usize| -> Option<u32> {
+        let (cx, off) = (u16::from_le_bytes([*bmp.get(18)?, *bmp.get(19)?]) as usize, 26usize);
+        let stride = (cx * 3 + 3) & !3;
+        let p = off + y * stride + x * 3;
+        Some(u32::from_le_bytes([*bmp.get(p)?, *bmp.get(p + 1)?, *bmp.get(p + 2)?, 0]))
+    };
+    // The root frame fills the window's client: a bitmap that size, red as
+    // the part fills it (the reader here sees the first 4 KB).
+    let dims = if bmp.len() > 26 { (u16::from_le_bytes([bmp[18], bmp[19]]) as u32, u16::from_le_bytes([bmp[20], bmp[21]]) as u32) } else { (0, 0) };
+    let whole = 26 + ((dims.0 * 3 + 3) & !3) * dims.1;
+    check("DRF_BITMAP: an OS/2 .BMP of the frame, as the part drew it", got.starts_with(b"ok") && bmp.starts_with(b"BM")
+        && dims.0 > 100 && dims.1 > 60 && file_size(b"C:\\DROPPED.BMP\0") == whole && px(2, 2) == Some(0xff0000));
+    let got = drag(b"<DRM_OS2FILE,DRF_METAFILE>", b"C:\\DROPPED.MET");
+    let met = file_bytes(b"C:\\DROPPED.MET");
+    check("DRF_METAFILE: a metafile of its drawing", got.starts_with(b"ok") && met.len() > 16 && met[2..5] == [0xd3, 0xa8, 0xa8]);
+    // A part's own offer: a DRAGITEM and a promise, as IBM's MMBasePart
+    // sets them up before StartDrag.
+    m(cd!(ODBaseDragAndDropClassData), 0, &[dnd, e]); // Clear
+    let su = m(cd!(ODBaseDragAndDropClassData), 1, &[dnd, e]); // GetContentStorageUnit
+    let di: [u32; 9] = unsafe { [0, 0, DrgAddStrHandle(b"Plain Text\0".as_ptr()), DrgAddStrHandle(b"<DRM_OS2FILE,DRF_UNKNOWN>\0".as_ptr()), 0, 0, 0, 0, 0x0003_0000] };
+    let dib: Vec<u8> = di.iter().flat_map(|v| v.to_le_bytes()).collect();
+    su_set(su, PROP_CONTENTS_Z, b"+//ISO 9070/ANSI::113722::US::CI LABS::OS2:Type:Dragitem\0", &dib);
+    let empty = ba(b"");
+    m(cd!(ODStorageUnitClassData), 15, &[su, e, b"<DRM_OS2FILE,DRF_OEMTEXT>\0".as_ptr() as usize]); // AddValue
+    m(cd!(ODStorageUnitClassData), 43, &[su, e, b"<DRM_OS2FILE,DRF_OEMTEXT>\0".as_ptr() as usize, 0, &empty as *const ByteArray as usize, part]);
+    check("SetPromiseValue: IsPromiseValue", m(cd!(ODStorageUnitClassData), 41, &[su, e]) & 0xff != 0);
+    let before = mp(part).promises;
+    let got = drag(b"<DRM_OS2FILE,DRF_OEMTEXT>", b"C:\\DROPPED.PRM");
+    check("a promised rendering: DM_RENDER puts the name in Contents/FileType and the part's FulfillPromise writes it",
+        got.starts_with(b"ok") && mp(part).promises == before + 1 && file_bytes(b"C:\\DROPPED.PRM") == b"promised 77");
+    // A promise read through the unit is fulfilled first.
+    m(cd!(ODStorageUnitClassData), 43, &[su, e, b"rs2:Type:Later\0".as_ptr() as usize, 0, &empty as *const ByteArray as usize, part]);
+    let mut who = 0usize;
+    let mut out = ByteArray { maximum: 0, length: 0, buffer: core::ptr::null_mut() };
+    m(cd!(ODStorageUnitClassData), 44, &[su, e, b"rs2:Type:Later\0".as_ptr() as usize, 0, 16, &mut out as *mut ByteArray as usize, &mut who as *mut usize as usize]);
+    check("GetPromiseValue gives the promising part", who == part);
+    let n = mp(part).promises;
+    m(cd!(ODStorageUnitClassData), 45, &[su, e]); // ResolveAllPromises
+    check("ResolveAllPromises calls FulfillPromise", mp(part).promises == n + 1 && m(cd!(ODStorageUnitClassData), 41, &[su, e]) & 0xff == 0);
+    ok_ev("rendering for other programs");
+    let _ = (cont, w);
+}
+
 pub fn run() {
     let e = ev();
     let session = new_session();
@@ -785,4 +1118,5 @@ pub fn run() {
     drafts_test(session);
     links_test(session);
     cross_process_links(session);
+    render_test(session);
 }
