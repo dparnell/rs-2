@@ -1358,12 +1358,12 @@ IBM's pages (rs2's own layout and words):
 - **Main**: the On Screen, Button Down and Button Up pressure thresholds
   (scroll bars, 0-255), Sound feedback (a click at each press) and the
   XY offset: a box for the screen, where a click puts the pointer
-  relative to the finger (the red cross); Apply, Defaults, Reset, Help.
+  relative to the finger (the red cross); Apply, Defaults, Reset, Help;
+  "No touch screen is connected." when there is none.
 - **Advanced**: click locking (none, single, double), the click-lock
   area and time, and mouse emulation on or off.
 - **Hardware**: the report rate (Slow, Medium, Fast, Rapid) and the
-  vibration filter (Default, Slow, Medium, Fast); "No touch screen is
-  connected." when there is none.
+  vibration filter (Default, Slow, Medium, Fast).
 - The menu's **Calibrate** starts `\OS2\CALIBRAT.EXE -u` ("Touch
   Calibration"), as IBM's: three targets, one at a time, on a full
   screen; the touches' raw positions give an affine map (16.16 fixed
