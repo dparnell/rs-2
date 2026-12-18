@@ -116,6 +116,47 @@ pub fn decode(b: &[u8]) -> Option<BTreeMap<u32, Vec<Prop>>> {
     Some(units)
 }
 
+/// A document: its drafts, bottom (the base draft) first.
+pub type Drafts = Vec<(u32, BTreeMap<u32, Vec<Prop>>)>;
+
+const MAGIC2: &[u8; 8] = b"RS2ODOC2";
+
+/// The container file with every draft: `RS2ODOC2`, u32 drafts, per
+/// draft its u32 ID and its units as in `RS2ODOC1` (magic included).
+/// A one-draft document is written as `RS2ODOC1`, as before.
+pub fn encode_doc(drafts: &Drafts) -> Vec<u8> {
+    if drafts.len() == 1 && drafts[0].0 == 1 {
+        return encode(&drafts[0].1);
+    }
+    let mut o = Vec::new();
+    o.extend_from_slice(MAGIC2);
+    o.extend_from_slice(&(drafts.len() as u32).to_le_bytes());
+    for (id, units) in drafts {
+        let e = encode(units);
+        o.extend_from_slice(&id.to_le_bytes());
+        o.extend_from_slice(&(e.len() as u32).to_le_bytes());
+        o.extend_from_slice(&e);
+    }
+    o
+}
+
+pub fn decode_doc(b: &[u8]) -> Option<Drafts> {
+    if b.get(..8)? == MAGIC {
+        return Some(alloc::vec![(1, decode(b)?)]);
+    }
+    if b.get(..8)? != MAGIC2 {
+        return None;
+    }
+    let mut r = Rd { b, i: 8 };
+    let mut out = Vec::new();
+    for _ in 0..r.u32()? {
+        let id = r.u32()?;
+        let n = r.u32()? as usize;
+        out.push((id, decode(r.take(n)?)?));
+    }
+    if out.is_empty() { None } else { Some(out) }
+}
+
 pub fn read_file(name: &[u8]) -> Option<Vec<u8>> {
     let n = z(name);
     let (mut hf, mut action) = (0u32, 0u32);
@@ -162,7 +203,7 @@ fn sys(this: usize) -> &'static mut SystemState {
     state(cd!(ODStorageSystemCClassData), this)
 }
 
-fn new_container(this: usize, ev: usize, id: &[u8], units: Option<BTreeMap<u32, Vec<Prop>>>) -> usize {
+fn new_container(this: usize, ev: usize, id: &[u8], units: Option<Drafts>) -> usize {
     let c = new_of(cd!(ODContainerClassData), "ODContainer");
     if c == 0 {
         return 0;
@@ -171,7 +212,7 @@ fn new_container(this: usize, ev: usize, id: &[u8], units: Option<BTreeMap<u32, 
     cs.system = this;
     cs.file = id.to_vec();
     cs.exists = units.is_some();
-    cs.units = units.unwrap_or_default();
+    cs.drafts = units.unwrap_or_default();
     sys(this).containers.push((id.to_vec(), c));
     c
 }
@@ -184,7 +225,7 @@ methods! {
         if let Some(&(_, c)) = sys(this).containers.iter().find(|(n, _)| somsup::eq_nocase(n, &name)) {
             return acquire(c, ev);
         }
-        match read_file(&name).as_deref().map(decode) {
+        match read_file(&name).as_deref().map(decode_doc) {
             Some(Some(units)) => new_container(this, ev, &name, Some(units)),
             Some(None) => {
                 od_error(ev, err::CANNOT_OPEN_CONTAINER);
@@ -240,8 +281,8 @@ pub struct ContainerState {
     pub system: usize,
     pub file: Vec<u8>,
     pub exists: bool,
-    /// The storage units as last read or written.
-    pub units: BTreeMap<u32, Vec<Prop>>,
+    /// The drafts' storage units as last read or written.
+    pub drafts: Drafts,
     pub document: usize,
 }
 
@@ -307,7 +348,10 @@ pub static CONTAINER_O: &[(&str, M)] =
 #[derive(Default)]
 pub struct DocumentState {
     pub container: usize,
-    pub draft: usize,
+    /// The drafts, bottom (the base draft, the oldest) to top: ID and the
+    /// draft object once opened.
+    pub drafts: Vec<(u32, usize)>,
+    pub loaded: bool,
     pub name: Vec<u8>,
 }
 
@@ -315,29 +359,161 @@ pub fn doc(this: usize) -> &'static mut DocumentState {
     state(cd!(ODDocumentCClassData), this)
 }
 
-fn base_draft(this: usize, ev: usize) -> usize {
+/// ODDraftPermissions.
+pub mod dp {
+    pub const NONE: usize = 0;
+    pub const TRANSIENT: usize = 1;
+    pub const READ_ONLY: usize = 2;
+    pub const SHARED_WRITE: usize = 3;
+    pub const EXCLUSIVE_WRITE: usize = 4;
+}
+
+/// The document's draft list, from its container (a new document has one
+/// draft, made now with its draft properties unit).
+fn drafts_of(this: usize, ev: usize) -> &'static mut Vec<(u32, usize)> {
     let d = doc(this);
-    if d.draft != 0 {
-        return d.draft;
+    if !d.loaded {
+        d.loaded = true;
+        let c = cont(d.container);
+        if c.exists && !c.drafts.is_empty() {
+            d.drafts = c.drafts.iter().map(|(id, _)| (*id, 0)).collect();
+        } else {
+            let dr = new_draft_obj(this, 1, dp::EXCLUSIVE_WRITE as u32);
+            draft(dr).next_id = 1;
+            draft(dr).new = true;
+            // Storage unit 1: the draft's properties.
+            let su = new_su(dr, ev);
+            release(su, ev);
+            d.drafts = alloc::vec![(1, dr)];
+        }
     }
+    &mut doc(this).drafts
+}
+
+fn new_draft_obj(document: usize, id: u32, perms: u32) -> usize {
     let dr = new_of(cd!(ODDraftClassData), "ODDraft");
+    if dr != 0 {
+        let ds = draft(dr);
+        ds.document = document;
+        ds.id = id;
+        ds.perms = perms;
+    }
+    dr
+}
+
+/// The draft at `index` (made from the container's copy on first use).
+fn open_index(this: usize, ev: usize, index: usize, perms: usize) -> usize {
+    let list = drafts_of(this, ev);
+    let Some(&(id, obj)) = list.get(index) else {
+        od_error(ev, err::INVALID_ID);
+        return 0;
+    };
+    let top = index + 1 == list.len();
+    let writing = perms == dp::SHARED_WRITE || perms == dp::EXCLUSIVE_WRITE;
+    if writing && !top {
+        // Only the newest draft can change.
+        od_error(ev, err::INVALID_PERMISSIONS);
+        return 0;
+    }
+    if obj != 0 {
+        if perms != dp::NONE {
+            draft(obj).perms = perms as u32;
+        }
+        return acquire(obj, ev);
+    }
+    let dr = new_draft_obj(this, id, if perms == dp::NONE { dp::READ_ONLY as u32 } else { perms as u32 });
     if dr == 0 {
         return 0;
     }
-    let ds = draft(dr);
-    ds.document = this;
-    let c = cont(d.container);
-    if c.exists {
-        ds.stored = c.units.clone();
-        ds.next_id = c.units.keys().max().copied().unwrap_or(0) + 1;
+    let c = cont(doc(this).container);
+    if let Some((_, units)) = c.drafts.iter().find(|(i, _)| *i == id) {
+        draft(dr).stored = units.clone();
+        draft(dr).next_id = units.keys().max().copied().unwrap_or(0) + 1;
     } else {
-        ds.next_id = 1;
-        // Storage unit 1: the draft's properties.
-        let su = new_su(dr, ev);
-        release(su, ev);
+        draft(dr).next_id = 1;
     }
-    d.draft = dr;
-    dr
+    doc(this).drafts[index].1 = dr;
+    acquire(dr, ev)
+}
+
+fn index_of(this: usize, ev: usize, id: usize, dr: usize) -> Option<usize> {
+    let list = drafts_of(this, ev);
+    if dr != 0 {
+        list.iter().position(|&(_, o)| o == dr)
+    } else if id != 0 {
+        list.iter().position(|&(i, _)| i as usize == id)
+    } else {
+        None
+    }
+}
+
+/// The draft a position code names from a draft (or from none: the
+/// bottom and top).
+fn resolve(this: usize, ev: usize, id: usize, dr: usize, posc: usize) -> Option<usize> {
+    let n = drafts_of(this, ev).len();
+    let base = index_of(this, ev, id, dr);
+    let i = match (posc, base) {
+        (pos::LAST_BELOW, _) => Some(0),
+        (pos::LAST_ABOVE, _) => Some(n - 1),
+        (pos::UNDEFINED | pos::SAME, b) => b,
+        (pos::FIRST_BELOW | pos::PREV_SIB, Some(b)) => b.checked_sub(1),
+        (pos::FIRST_ABOVE | pos::NEXT_SIB, Some(b)) => Some(b + 1),
+        _ => None,
+    }?;
+    if i < n { Some(i) } else { None }
+}
+
+/// A draft's units as they stand: externalized from the objects when the
+/// draft is open and can change, else as stored.
+fn content_of(this: usize, index: usize) -> BTreeMap<u32, Vec<Prop>> {
+    let (id, obj) = doc(this).drafts[index];
+    if obj != 0 {
+        return draft_units(obj);
+    }
+    let c = cont(doc(this).container);
+    c.drafts.iter().find(|(i, _)| *i == id).map(|(_, u)| u.clone()).unwrap_or_default()
+}
+
+/// Write every draft of the document to its container file.
+fn save_document(this: usize, ev: usize) -> bool {
+    let n = drafts_of(this, ev).len();
+    let all: Drafts = (0..n).map(|i| (doc(this).drafts[i].0, content_of(this, i))).collect();
+    let c = cont(doc(this).container);
+    if write_file(&c.file, &encode_doc(&all)) {
+        c.drafts = all;
+        c.exists = true;
+        for &(_, o) in doc(this).drafts.iter() {
+            if o != 0 {
+                draft(o).new = false;
+            }
+        }
+        true
+    } else {
+        od_error(ev, err::CANNOT_OPEN_CONTAINER);
+        false
+    }
+}
+
+/// Externalize a draft's open parts and frames into its storage units.
+fn externalize_objects(dr: usize, ev: usize) {
+    let frames: Vec<usize> = draft(dr).frames.values().copied().collect();
+    for f in frames {
+        call(cd!(ODPersistentObjectClassData), crate::obj::ix::EXTERNALIZE, &[f, ev]);
+    }
+    let parts: Vec<usize> = draft(dr).parts.values().copied().collect();
+    for p in parts {
+        call(cd!(ODPersistentObjectClassData), crate::obj::ix::EXTERNALIZE, &[p, ev]);
+    }
+}
+
+/// Drop a draft from the list (its object, if open, stays until released,
+/// with no permissions left).
+fn remove_index(this: usize, index: usize) {
+    let (_, obj) = doc(this).drafts.remove(index);
+    if obj != 0 {
+        draft(obj).perms = dp::NONE as u32;
+        draft(obj).removed = true;
+    }
 }
 
 methods! {
@@ -348,23 +524,137 @@ methods! {
         doc(this).name = cstr(name).to_vec();
         0
     }
-    fn CollapseDrafts(this: usize, ev: usize, from: usize, to: usize) -> usize { this }
-    fn AcquireDraft(this: usize, ev: usize, perms: usize, id: usize, d: usize, posc: usize, rel: usize) -> usize {
-        acquire(base_draft(this, ev), ev)
-    }
-    fn DocExists(this: usize, ev: usize, id: usize, d: usize, posc: usize) -> usize { (id == 1 || d != 0) as usize }
-    fn AcquireBaseDraft(this: usize, ev: usize, perms: usize) -> usize {
-        let d = base_draft(this, ev);
-        if d != 0 {
-            draft(d).perms = perms as u32;
+    /// The drafts from `from` up to `to` become one: `to` keeps its
+    /// content and the drafts below it down to `from` go.
+    fn CollapseDrafts(this: usize, ev: usize, from: usize, to: usize) -> usize {
+        let (Some(a), Some(b)) = (index_of(this, ev, 0, from), index_of(this, ev, 0, to)) else {
+            od_error(ev, err::INVALID_ID);
+            return this;
+        };
+        let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+        for i in (lo..hi).rev() {
+            remove_index(this, i);
         }
-        acquire(d, ev)
+        this
     }
+    fn AcquireDraft(this: usize, ev: usize, perms: usize, id: usize, d: usize, posc: usize, rel: usize) -> usize {
+        let Some(i) = resolve(this, ev, id, d, posc) else {
+            od_error(ev, err::INVALID_ID);
+            return 0;
+        };
+        let r = open_index(this, ev, i, perms);
+        if rel & 0xff != 0 && d != 0 {
+            release(d, ev);
+        }
+        r
+    }
+    fn DocExists(this: usize, ev: usize, id: usize, d: usize, posc: usize) -> usize {
+        resolve(this, ev, id, d, posc).is_some() as usize
+    }
+    fn AcquireBaseDraft(this: usize, ev: usize, perms: usize) -> usize { open_index(this, ev, 0, perms) }
+    /// A new draft on top of `below` (which must be the top one). It takes
+    /// over `below`'s open parts, frames and storage units, which go on
+    /// editing it; `below` keeps a copy of its content and is read-only
+    /// from now on.
     fn CreateDraft(this: usize, ev: usize, below: usize, release_below: usize) -> usize {
-        acquire(base_draft(this, ev), ev)
+        let n = drafts_of(this, ev).len();
+        let Some(bi) = index_of(this, ev, 0, below) else {
+            od_error(ev, err::INVALID_ID);
+            return 0;
+        };
+        if bi + 1 != n {
+            od_error(ev, err::INVALID_PERMISSIONS);
+            return 0;
+        }
+        externalize_objects(below, ev);
+        let snapshot = draft_units(below);
+        let id = doc(this).drafts.iter().map(|d| d.0).max().unwrap_or(0) + 1;
+        let perms = draft(below).perms.max(dp::SHARED_WRITE as u32);
+        let nd = new_draft_obj(this, id, perms);
+        if nd == 0 {
+            return 0;
+        }
+        {
+            let b = draft(below);
+            let t = draft(nd);
+            t.sus = core::mem::take(&mut b.sus);
+            t.stored = core::mem::take(&mut b.stored);
+            t.parts = core::mem::take(&mut b.parts);
+            t.frames = core::mem::take(&mut b.frames);
+            t.next_id = b.next_id;
+            t.key = b.key;
+            t.new = true;
+            t.changed = false;
+            b.stored = snapshot;
+            b.perms = dp::READ_ONLY as u32;
+        }
+        for &su in draft(nd).sus.values() {
+            sus(su).draft = nd;
+        }
+        for &f in draft(nd).frames.values() {
+            crate::layout::frame(f).draft = nd;
+        }
+        // The units below keeps must be objects of its own when used again.
+        draft(below).next_id = draft(nd).next_id;
+        doc(this).drafts.push((id, nd));
+        if release_below & 0xff != 0 {
+            release(below, ev);
+        }
+        acquire(nd, ev)
     }
-    fn SaveToAPrevious(this: usize, ev: usize, from: usize, to: usize) -> usize { 0 }
-    fn SetBaseDraftFromForeignDraft(this: usize, ev: usize, d: usize) -> usize { 0 }
+    /// `to` (a draft below `from`) gets `from`'s content; the drafts
+    /// between them go.
+    fn SaveToAPrevious(this: usize, ev: usize, from: usize, to: usize) -> usize {
+        let (Some(a), Some(b)) = (index_of(this, ev, 0, from), index_of(this, ev, 0, to)) else {
+            od_error(ev, err::INVALID_ID);
+            return 0;
+        };
+        if b >= a {
+            od_error(ev, err::INVALID_ID);
+            return 0;
+        }
+        if draft(from).perms != dp::READ_ONLY as u32 {
+            externalize_objects(from, ev);
+        }
+        let content = content_of(this, a);
+        let (tid, tobj) = doc(this).drafts[b];
+        if tobj != 0 {
+            let t = draft(tobj);
+            close_draft(tobj, ev);
+            t.stored = content.clone();
+            t.next_id = content.keys().max().copied().unwrap_or(0) + 1;
+        }
+        let c = cont(doc(this).container);
+        match c.drafts.iter_mut().find(|(i, _)| *i == tid) {
+            Some(x) => x.1 = content,
+            None => c.drafts.push((tid, content)),
+        }
+        for i in (b + 1..a).rev() {
+            remove_index(this, i);
+        }
+        save_document(this, ev);
+        0
+    }
+    fn SetBaseDraftFromForeignDraft(this: usize, ev: usize, d: usize) -> usize {
+        // The base draft's content from another document's draft.
+        if d == 0 {
+            return 0;
+        }
+        let content = draft_units(d);
+        drafts_of(this, ev);
+        let (id, obj) = doc(this).drafts[0];
+        if obj != 0 {
+            close_draft(obj, ev);
+            draft(obj).stored = content.clone();
+            draft(obj).next_id = content.keys().max().copied().unwrap_or(0) + 1;
+        }
+        let c = cont(doc(this).container);
+        match c.drafts.iter_mut().find(|(i, _)| *i == id) {
+            Some(x) => x.1 = content,
+            None => c.drafts.insert(0, (id, content)),
+        }
+        0
+    }
     fn InitDocument(this: usize, ev: usize, container: usize, id: usize) -> usize {
         doc(this).container = container;
         0
@@ -373,11 +663,13 @@ methods! {
     fn DocRelease(this: usize, ev: usize) -> usize {
         if crate::obj::ref_count(this) <= 1 {
             let d = doc(this);
-            if d.draft != 0 {
-                close_draft(d.draft, ev);
-                som_free(d.draft);
-                d.draft = 0;
+            for (_, o) in core::mem::take(&mut d.drafts) {
+                if o != 0 {
+                    close_draft(o, ev);
+                    som_free(o);
+                }
             }
+            d.loaded = false;
             let c = d.container;
             if c != 0 {
                 cont(c).document = 0;
@@ -393,6 +685,17 @@ methods! {
         call_parent(cd!(ODDocumentCClassData), somsup::so(), somsup::om::SOM_UNINIT, &[this]);
         0
     }
+}
+
+/// The number of drafts in a document and the index of a draft (for
+/// shells showing "draft 2 of 3").
+pub fn draft_position(dr: usize) -> (usize, usize) {
+    let d = draft(dr).document;
+    if d == 0 {
+        return (0, 0);
+    }
+    let list = &doc(d).drafts;
+    (list.iter().position(|&(_, o)| o == dr).map_or(0, |i| i + 1), list.len())
 }
 
 pub static DOCUMENT_M: &[(&str, M)] = &[
@@ -428,6 +731,34 @@ pub struct DraftState {
     pub key: u32,
     pub perms: u32,
     pub changed: bool,
+    /// The draft's ID in its document (1 is the base draft).
+    pub id: u32,
+    /// Made in this session and not yet saved.
+    pub new: bool,
+    /// Taken out of its document (RemoveFromDocument, CollapseDrafts).
+    pub removed: bool,
+}
+
+/// Whether a draft may change (its permissions are not read-only, and it
+/// is still in its document).
+pub fn writable(dr: usize) -> bool {
+    dr == 0 || {
+        let d = draft(dr);
+        !d.removed && d.perms != dp::READ_ONLY as u32
+    }
+}
+
+/// Raise kODErrInvalidPermissions for a change to a read-only draft.
+fn check_writable(dr: usize, ev: usize) -> bool {
+    if writable(dr) {
+        if dr != 0 {
+            draft(dr).changed = true;
+        }
+        true
+    } else {
+        od_error(ev, err::INVALID_PERMISSIONS);
+        false
+    }
 }
 
 pub fn draft(this: usize) -> &'static mut DraftState {
@@ -562,35 +893,36 @@ fn make_part(dr: usize, ev: usize, su: usize, cls_name: &[u8], from_storage: boo
 
 methods! {
     fn GetDocument(this: usize, ev: usize) -> usize { draft(this).document }
-    fn DraftGetID(this: usize, ev: usize) -> usize { 1 }
+    fn DraftGetID(this: usize, ev: usize) -> usize { draft(this).id.max(1) as usize }
     fn AcquireDraftProperties(this: usize, ev: usize) -> usize { draft_su(this, ev, 1) }
     fn GetPermissions(this: usize, ev: usize) -> usize { draft(this).perms as usize }
     fn DraftExternalize(this: usize, ev: usize) -> usize {
-        let d = draft(this);
-        let frames: Vec<usize> = d.frames.values().copied().collect();
-        for f in frames {
-            call(cd!(ODPersistentObjectClassData), crate::obj::ix::EXTERNALIZE, &[f, ev]);
+        if !writable(this) {
+            od_error(ev, err::INVALID_PERMISSIONS);
+            return this;
         }
-        let parts: Vec<usize> = draft(this).parts.values().copied().collect();
-        for p in parts {
-            call(cd!(ODPersistentObjectClassData), crate::obj::ix::EXTERNALIZE, &[p, ev]);
-        }
-        let units = draft_units(this);
-        let c = doc(draft(this).document).container;
-        let cs = cont(c);
-        if write_file(&cs.file, &encode(&units)) {
-            cs.units = units;
-            cs.exists = true;
+        externalize_objects(this, ev);
+        let d = draft(this).document;
+        if d != 0 && save_document(d, ev) {
             draft(this).changed = false;
-        } else {
-            od_error(ev, err::CANNOT_OPEN_CONTAINER);
         }
         this
     }
-    fn SaveToAPreviousDraft(this: usize, ev: usize, to: usize) -> usize { 0 }
-    fn CreateStorageUnit(this: usize, ev: usize) -> usize { new_su(this, ev) }
+    fn SaveToAPreviousDraft(this: usize, ev: usize, to: usize) -> usize {
+        let d = draft(this).document;
+        if d != 0 { SaveToAPrevious(d, ev, this, to) } else { 0 }
+    }
+    fn CreateStorageUnit(this: usize, ev: usize) -> usize {
+        if !check_writable(this, ev) {
+            return 0;
+        }
+        new_su(this, ev)
+    }
     fn AcquireStorageUnit(this: usize, ev: usize, id: usize) -> usize { draft_su(this, ev, id as u32) }
     fn RemoveStorageUnit(this: usize, ev: usize, su: usize) -> usize {
+        if !check_writable(this, ev) {
+            return 0;
+        }
         let id = su_id(su);
         draft(this).sus.remove(&id);
         draft(this).stored.remove(&id);
@@ -615,9 +947,45 @@ methods! {
         draft(this).changed = true;
         0
     }
-    fn RemoveFromDocument(this: usize, ev: usize) -> usize { 0 }
-    fn RemoveChanges(this: usize, ev: usize) -> usize { this }
-    fn IsNewDraft(this: usize, ev: usize) -> usize { 0 }
+    /// The draft leaves its document (not the only one).
+    fn RemoveFromDocument(this: usize, ev: usize) -> usize {
+        let d = draft(this).document;
+        if d == 0 {
+            return 0;
+        }
+        let Some(i) = index_of(d, ev, 0, this) else { return 0 };
+        if doc(d).drafts.len() <= 1 {
+            od_error(ev, err::INVALID_PERMISSIONS);
+            return 0;
+        }
+        remove_index(d, i);
+        0
+    }
+    /// The draft's content back to the draft's below it (or to an empty
+    /// draft). Its open parts, frames and units are closed: a shell closes
+    /// the draft's windows first and opens them again after.
+    fn RemoveChanges(this: usize, ev: usize) -> usize {
+        if !check_writable(this, ev) {
+            return this;
+        }
+        let d = draft(this).document;
+        let below = if d == 0 { None } else { index_of(d, ev, 0, this).and_then(|i| i.checked_sub(1)) };
+        let content = match below {
+            Some(b) => content_of(d, b),
+            None => BTreeMap::new(),
+        };
+        close_draft(this, ev);
+        let t = draft(this);
+        t.stored = content;
+        t.next_id = t.stored.keys().max().copied().unwrap_or(0) + 1;
+        t.changed = false;
+        if below.is_none() {
+            let su = new_su(this, ev);
+            release(su, ev);
+        }
+        this
+    }
+    fn IsNewDraft(this: usize, ev: usize) -> usize { draft(this).new as usize }
     fn InitDraft(this: usize, ev: usize, document: usize, id: usize, perms: usize) -> usize {
         draft(this).document = document;
         draft(this).perms = perms as u32;
@@ -625,6 +993,9 @@ methods! {
     }
     fn CreateFrame(this: usize, ev: usize, frame_type: usize, containing: usize, shape: usize, bias: usize, part: usize,
                    view: usize, pres: usize, sub: usize, overlaid: usize) -> usize {
+        if !check_writable(this, ev) {
+            return 0;
+        }
         let su = new_su(this, ev);
         let f = crate::layout::new_frame(this, ev, su, containing, shape, part, view, pres, sub & 0xff != 0, overlaid & 0xff != 0);
         release(su, ev);
@@ -648,6 +1019,9 @@ methods! {
         0
     }
     fn CreatePart(this: usize, ev: usize, kind: usize, editor: usize) -> usize {
+        if !check_writable(this, ev) {
+            return 0;
+        }
         let cls_name: Vec<u8> = if editor != 0 && !cstr(editor).is_empty() {
             cstr(editor).to_vec()
         } else {
@@ -1099,6 +1473,9 @@ methods! {
         0
     }
     fn AddProperty(this: usize, ev: usize, name: usize) -> usize {
+        if !check_writable(sus(this).draft, ev) {
+            return this;
+        }
         let s = sus(this);
         let n = cstr(name);
         let p = match s.find_prop(n) {
@@ -1114,6 +1491,9 @@ methods! {
         this
     }
     fn AddValue(this: usize, ev: usize, ty: usize) -> usize {
+        if !check_writable(sus(this).draft, ev) {
+            return this;
+        }
         let s = sus(this);
         let Some(p) = s.prop else {
             od_error(ev, err::UNFOCUSED_STORAGE_UNIT);
@@ -1133,6 +1513,9 @@ methods! {
         this
     }
     fn Remove(this: usize, ev: usize) -> usize {
+        if !check_writable(sus(this).draft, ev) {
+            return this;
+        }
         let s = sus(this);
         match (s.prop, s.val) {
             (Some(p), Some(v)) => {
@@ -1208,6 +1591,9 @@ methods! {
         }
     }
     fn SetType(this: usize, ev: usize, ty: usize) -> usize {
+        if !check_writable(sus(this).draft, ev) {
+            return 0;
+        }
         match sus(this).cur_val() {
             Some(v) => v.ty = cstr(ty).to_vec(),
             None => od_error(ev, err::UNFOCUSED_STORAGE_UNIT),
@@ -1234,6 +1620,9 @@ methods! {
         bytes.len()
     }
     fn SetValue(this: usize, ev: usize, ba: usize) -> usize {
+        if !check_writable(sus(this).draft, ev) {
+            return 0;
+        }
         let data = unsafe { ba_bytes(ba) }.to_vec();
         let s = sus(this);
         let off = s.offset;
@@ -1249,6 +1638,9 @@ methods! {
         0
     }
     fn InsertValue(this: usize, ev: usize, ba: usize) -> usize {
+        if !check_writable(sus(this).draft, ev) {
+            return 0;
+        }
         let data = unsafe { ba_bytes(ba) }.to_vec();
         let s = sus(this);
         let off = s.offset;
@@ -1264,6 +1656,9 @@ methods! {
         0
     }
     fn DeleteValue(this: usize, ev: usize, len: usize) -> usize {
+        if !check_writable(sus(this).draft, ev) {
+            return 0;
+        }
         let s = sus(this);
         let off = s.offset;
         if let Some(v) = s.cur_val() {

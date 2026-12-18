@@ -331,6 +331,7 @@ const CMD_CLOSE: u32 = 0x5101;
 const CMD_RUN_SCRIPT: u32 = 0x5102;
 const CMD_RECORD: u32 = 0x5103;
 const CMD_PLAY_SOUND: u32 = 0x5104;
+const CMD_CREATE_DRAFT: u32 = 0x5105;
 // IBM's OpenDoc command IDs (MMODPTS's EventMenuCommand handles these).
 const CMD_CUT: u32 = 0x5001;
 const CMD_COPY: u32 = 0x5003;
@@ -349,6 +350,7 @@ fn menu_hint(id: u32) -> &'static [u8] {
         CMD_SAVE => b"Saves the document",
         CMD_CLOSE => b"Closes the document window",
         CMD_RECORD => b"Starts or stops recording what you do as a REXX script (C:\\RECORDED.CMD)",
+        CMD_CREATE_DRAFT => b"Saves the document and starts a new draft on top of it (the earlier draft is kept, read-only)",
         CMD_PLAY_SOUND => b"Plays the embedded sound (an Apple event to ODSHELL itself)",
         CMD_RUN_SCRIPT => b"Runs C:\\ODSCRIPT.CMD (Object REXX, through OpenDoc's scripting component)",
         CMD_CUT => b"Moves the selected part's text to the clipboard",
@@ -481,6 +483,7 @@ mod undo {
 
 /// An ODIText (format, then OpenDoc's ODTradITextData: script and
 /// language codes before the characters).
+#[repr(C)]
 struct IText {
     format: u32,
     text: ByteArray,
@@ -572,6 +575,8 @@ extern "C" fn part_redo(this: usize, ev: usize, data: usize) -> usize {
 }
 
 static mut DRAFT: usize = 0;
+static mut DOC: usize = 0;
+static mut TITLE_FILE: Vec<u8> = Vec::new();
 static mut SESSION: usize = 0;
 static mut FRAME_HWND: u32 = 0;
 static mut WINDOW: usize = 0;
@@ -649,6 +654,39 @@ fn paste_part(ev: usize) {
     }
 }
 
+/// The window title: the file and, once there is more than one, the draft.
+fn set_title() {
+    let e = ev();
+    let n = m(cd!(ODDraftClassData), 1, &[unsafe { DRAFT }, e]);
+    let mut title = Vec::from(&b"OpenDoc - "[..]);
+    title.extend_from_slice(unsafe { &(*(&raw const TITLE_FILE)) });
+    if n > 1 {
+        title.extend_from_slice(alloc::format!(" (draft {})", n).as_bytes());
+    }
+    title.push(0);
+    unsafe { WinSetWindowText(FRAME_HWND, title.as_ptr()) };
+}
+
+/// Document/Create draft: the open draft is saved and kept as it is
+/// (read-only from now on), and the parts go on in a new draft above it.
+fn create_draft(ev: usize) {
+    unsafe {
+        m(cd!(ODDraftClassData), 4, &[DRAFT, ev]); // Externalize
+        let d = m(cd!(ODDocumentClassData), 8, &[DOC, ev, DRAFT, 0]);
+        if EV.major != 0 || d == 0 {
+            somsup::somExceptionFree(&raw mut EV);
+            EV.major = 0;
+            println!("odshell: CreateDraft failed");
+            return;
+        }
+        m(cd!(ODDraftClassData), 4, &[d, ev]);
+        release(DRAFT);
+        DRAFT = d;
+        println!("odshell: draft {} created", m(cd!(ODDraftClassData), 1, &[d, ev]));
+    }
+    set_title();
+}
+
 /// The shell's dispatch module: the Document menu's commands that the
 /// active part did not take.
 extern "C" fn shell_dispatch(this: usize, ev: usize, event: usize, info: usize) -> usize {
@@ -660,6 +698,10 @@ extern "C" fn shell_dispatch(this: usize, ev: usize, event: usize, info: usize) 
         CMD_SAVE => {
             m(cd!(ODDraftClassData), 4, &[unsafe { DRAFT }, ev]);
             println!("odshell: saved");
+            1
+        }
+        CMD_CREATE_DRAFT => {
+            create_draft(ev);
             1
         }
         CMD_CLOSE => {
@@ -734,6 +776,7 @@ fn base_menu_bar(ws: usize) {
     };
     m(c, 2, &[mb, e, 0x0c, b"~Document\0".as_ptr() as usize, 0]);
     item(mb, 0x0c, CMD_SAVE, b"~Save\0", false);
+    item(mb, 0x0c, CMD_CREATE_DRAFT, b"Create ~draft\0", false);
     item(mb, 0x0c, CMD_RUN_SCRIPT, b"~Run script\0", false);
     item(mb, 0x0c, CMD_RECORD, b"Rec~ord script\0", false);
     item(mb, 0x0c, CMD_PLAY_SOUND, b"~Play sound\0", false);
@@ -896,7 +939,9 @@ fn main(st: &Startup) -> u32 {
         cont = m(cd!(ODStorageSystemClassData), 2, &[sys, e, ty.as_ptr() as usize, &id as *const ByteArray as usize]);
     }
     let doc = m(cd!(ODContainerClassData), 4, &[cont, e, 1]);
-    let draft = m(cd!(ODDocumentClassData), 7, &[doc, e, 4]);
+    // The newest draft, which is the one that can be changed.
+    let draft = m(cd!(ODDocumentClassData), 5, &[doc, e, 4, 0, 0, 10, 0]);
+    unsafe { DOC = doc };
     let view = m(cd!(ODBaseSessionClassData), 30, &[session, e, VIEW_FRAME.as_ptr() as usize]);
     let pres = m(cd!(ODBaseSessionClassData), 30, &[session, e, PRES_NORMAL.as_ptr() as usize]);
     unsafe { DRAFT = draft };
@@ -963,11 +1008,9 @@ fn main(st: &Startup) -> u32 {
             release(child);
         }
     }
-    let mut title = Vec::from(&b"OpenDoc - "[..]);
-    title.extend_from_slice(&file[..file.len() - 1]);
-    title.push(0);
-    unsafe { WinSetWindowText(hwnd as u32, title.as_ptr()) };
+    unsafe { TITLE_FILE = file[..file.len() - 1].to_vec() };
     unsafe { FRAME_HWND = hwnd as u32 };
+    set_title();
     m(cd!(ODWindowClassData), 6, &[win, e]); // Open: the root facet
     m(cd!(ODWindowClassData), 9, &[win, e]); // Show
     m(cd!(ODWindowClassData), 22, &[win, e]); // Select
@@ -977,7 +1020,7 @@ fn main(st: &Startup) -> u32 {
     while unsafe { WinGetMsg(hab, &mut q, 0, 0, 0) } != 0 {
         unsafe { WinDispatchMsg(hab, &q) };
     }
-    m(cd!(ODDraftClassData), 4, &[draft, e]); // save
+    m(cd!(ODDraftClassData), 4, &[unsafe { DRAFT }, e]); // save
     release(rf);
     release(root);
     0
