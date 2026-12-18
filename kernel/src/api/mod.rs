@@ -14,6 +14,7 @@
 pub mod api64;
 pub mod audio;
 pub mod debug;
+pub mod deldir;
 pub mod doscalls;
 pub mod exceptions;
 pub mod exceptions64;

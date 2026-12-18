@@ -905,13 +905,29 @@ fn path_op(c: &Ctx, arg: usize, op: impl FnOnce(&dyn fs::FileSystem, &FullPath) 
     op(fsys.as_ref(), &p).err().unwrap_or(0)
 }
 
+/// DosDelete: with DELDIR set for the drive the file is kept for UNDELETE
+/// (api::deldir) instead of freed.
 pub fn dos_delete(c: &mut Ctx) -> u32 {
+    delete(c, true)
+}
+
+/// DosForceDelete: the file is freed, whatever DELDIR says.
+pub fn dos_force_delete(c: &mut Ctx) -> u32 {
+    delete(c, false)
+}
+
+fn delete(c: &Ctx, keep: bool) -> u32 {
     path_op(c, 0, |f, p| {
         if path::has_wildcards(p.file_name()) {
             return Err(err::FILE_NOT_FOUND);
         }
         if crate::fs::is_open(p) || crate::loader::image_in_use(&p.display()) {
             return Err(err::SHARING_VIOLATION);
+        }
+        if keep {
+            if let Some(r) = super::deldir::keep(c, f, p) {
+                return r;
+            }
         }
         f.delete(&p.rel())
     })
