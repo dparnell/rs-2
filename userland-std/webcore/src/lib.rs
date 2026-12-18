@@ -39,7 +39,12 @@ pub struct Loaded {
 
 /// Fetch a URL and parse what came back.
 pub fn load(url: &Url) -> Result<Loaded, http::Error> {
-    let r = http::get(url)?;
+    load_mode(url, http::CacheMode::Normal)
+}
+
+/// [`load`] with a cache mode: `Revalidate` for a reload.
+pub fn load_mode(url: &Url, mode: http::CacheMode) -> Result<Loaded, http::Error> {
+    let r = http::fetch_mode(url, None, mode)?;
     let mime = r.mime();
     let content = if mime == "text/html" || mime == "application/xhtml+xml" || (mime.is_empty() && looks_like_html(&r.body)) {
         Content::Html(dom::parse(&http::decode_text(&r)))
