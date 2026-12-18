@@ -15,7 +15,7 @@ use url::Url;
 
 use crate::css::{Color, TRANSPARENT};
 use crate::dom::{Dom, NodeData, NodeId as DomId};
-use crate::style::{self, Align, Display as D, Family, Len, ListStyle, Position as P, Style, Styles, Track, WhiteSpace};
+use crate::style::{self, Align, BgSize, Display as D, Family, Len, ListStyle, Position as P, Style, Styles, Track, WhiteSpace};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct FontKey {
@@ -81,6 +81,9 @@ pub enum Item {
     /// A form control; its box has been painted. `pad` is the room left of
     /// its text.
     Control { r: Rect, node: DomId, kind: ControlKind, font: FontKey, color: Color, pad: f32 },
+    /// A background image: positioned in `area` (the padding box), drawn
+    /// within `clip` (the border box); `under` is the colour behind it.
+    BgImage { area: Rect, clip: Rect, url: Url, repeat: (bool, bool), pos: [Len; 2], size: BgSize, under: Color },
     /// Items up to the matching PopClip are clipped to `r`.
     PushClip { r: Rect },
     PopClip,
@@ -156,6 +159,129 @@ pub struct Laid {
     pub background: Color,
     /// Element positions (for #fragment scrolling): (id attribute, y).
     pub anchors: Vec<(String, f32)>,
+    /// Where elements are, in paint order (boxes, then the text and
+    /// replaced elements in them): what a click lands on is the last that
+    /// contains the point.
+    pub boxes: Vec<(Rect, DomId)>,
+    /// `position: fixed` boxes: their display list, links and boxes in
+    /// viewport coordinates, painted over the page wherever it is scrolled.
+    pub fixed_items: Vec<Item>,
+    pub fixed_links: Vec<(Rect, usize)>,
+    pub fixed_boxes: Vec<(Rect, DomId)>,
+}
+
+impl Laid {
+    /// The element at a point: `vy` is the viewport's y, `y` the page's.
+    pub fn element_at(&self, x: f32, y: f32, vy: f32) -> Option<DomId> {
+        if let Some((_, n)) = self.fixed_boxes.iter().rev().find(|(r, _)| r.contains(x, vy)) {
+            return Some(*n);
+        }
+        self.boxes.iter().rev().find(|(r, _)| r.contains(x, y)).map(|(_, n)| *n)
+    }
+
+    /// The link at a point (as [`Laid::element_at`]).
+    pub fn link_at(&self, x: f32, y: f32, vy: f32) -> Option<usize> {
+        if let Some((_, i)) = self.fixed_links.iter().rev().find(|(r, _)| r.contains(x, vy)) {
+            return Some(*i);
+        }
+        if self.fixed_boxes.iter().any(|(r, _)| r.contains(x, vy)) {
+            return None;
+        }
+        self.link_rects.iter().rev().find(|(r, _)| r.contains(x, y)).map(|(_, i)| *i)
+    }
+
+    /// The URLs of the background images (to fetch).
+    pub fn background_urls(&self) -> Vec<Url> {
+        let mut v: Vec<Url> = Vec::new();
+        for it in self.items.iter().chain(&self.fixed_items) {
+            if let Item::BgImage { url, .. } = it {
+                if !v.contains(url) {
+                    v.push(url.clone());
+                }
+            }
+        }
+        v
+    }
+}
+
+/// Where the tiles of a background image go: rectangles (scaled to its
+/// size) that meet `clip` and the band [top, bottom) of y.
+#[allow(clippy::too_many_arguments)]
+pub fn bg_tiles(area: Rect, clip: Rect, natural: (f32, f32), repeat: (bool, bool), pos: [Len; 2], size: BgSize, top: f32, bottom: f32) -> Vec<Rect> {
+    let (nw, nh) = (natural.0.max(1.0), natural.1.max(1.0));
+    let (tw, th) = match size {
+        BgSize::Auto => (nw, nh),
+        BgSize::Cover => {
+            let k = (area.w / nw).max(area.h / nh);
+            (nw * k, nh * k)
+        }
+        BgSize::Contain => {
+            let k = (area.w / nw).min(area.h / nh);
+            (nw * k, nh * k)
+        }
+        BgSize::Size(w, h) => {
+            let w = if w == Len::Auto { None } else { Some(w.px(area.w)) };
+            let h = if h == Len::Auto { None } else { Some(h.px(area.h)) };
+            match (w, h) {
+                (Some(w), Some(h)) => (w, h),
+                (Some(w), None) => (w, w * nh / nw),
+                (None, Some(h)) => (h * nw / nh, h),
+                (None, None) => (nw, nh),
+            }
+        }
+    };
+    if tw < 1.0 || th < 1.0 {
+        return Vec::new();
+    }
+    let off = |l: Len, room: f32| match l {
+        Len::Pct(p) => room * p / 100.0,
+        l => l.px(0.0),
+    };
+    let ox = area.x + off(pos[0], area.w - tw);
+    let oy = area.y + off(pos[1], area.h - th);
+    let (y0, y1) = (clip.y.max(top), (clip.y + clip.h).min(bottom));
+    let (x0, x1) = (clip.x, clip.x + clip.w);
+    if y1 <= y0 || x1 <= x0 {
+        return Vec::new();
+    }
+    let xs: Vec<f32> = if repeat.0 {
+        let mut x = ox - ((ox - x0) / tw).ceil() * tw;
+        let mut v = Vec::new();
+        while x < x1 && v.len() < 400 {
+            v.push(x);
+            x += tw;
+        }
+        v
+    } else {
+        vec![ox]
+    };
+    let ys: Vec<f32> = if repeat.1 {
+        let mut y = oy - ((oy - y0) / th).ceil() * th;
+        let mut v = Vec::new();
+        while y < y1 && v.len() < 400 {
+            v.push(y);
+            y += th;
+        }
+        v
+    } else {
+        vec![oy]
+    };
+    let mut out = Vec::new();
+    for &y in &ys {
+        if y + th <= y0 || y >= y1 {
+            continue;
+        }
+        for &x in &xs {
+            if x + tw <= x0 || x >= x1 {
+                continue;
+            }
+            out.push(Rect { x, y, w: tw, h: th });
+            if out.len() >= 4000 {
+                return out;
+            }
+        }
+    }
+    out
 }
 
 /// Natural sizes of images (by element), once known.
@@ -196,7 +322,11 @@ struct Piece {
     link: Option<usize>,
     bg: Color,
     wrap: bool,
+    /// The element the text is in (for hit testing), or NO_NODE.
+    owner: DomId,
 }
+
+const NO_NODE: DomId = usize::MAX;
 
 struct Ifc {
     pieces: Vec<Piece>,
@@ -237,7 +367,7 @@ struct IfcBuilder {
 }
 
 enum Raw {
-    Text(String, Arc<Style>, Option<usize>, Color),
+    Text(String, Arc<Style>, Option<usize>, Color, DomId),
     Break(Arc<Style>),
     Atomic(Atom, f32, f32, f32, f32, Arc<Style>, Option<usize>),
     /// Horizontal space of an inline box's edge; `true` on its left.
@@ -314,13 +444,13 @@ fn build_ifc(b: IfcBuilder, block: &Style, fonts: &mut dyn Fonts, cw: f32) -> If
             None => (String::new(), st.font_size * 0.9),
         };
         if *kind != ListStyle::None {
-            pieces.push(Piece { kind: Kind::Marker(*kind), text, w, style: st.clone(), font: f, link: None, bg: TRANSPARENT, wrap: false });
+            pieces.push(Piece { kind: Kind::Marker(*kind), text, w, style: st.clone(), font: f, link: None, bg: TRANSPARENT, wrap: false, owner: NO_NODE });
         }
     }
     let mut last_space = true;
     for r in b.raw {
         match r {
-            Raw::Text(t, st, link, bg) => {
+            Raw::Text(t, st, link, bg, owner) => {
                 let f = font_of(&st);
                 let t = transform(&t, st.text_transform);
                 let pre = matches!(st.white_space, WhiteSpace::Pre | WhiteSpace::PreWrap);
@@ -330,14 +460,14 @@ fn build_ifc(b: IfcBuilder, block: &Style, fonts: &mut dyn Fonts, cw: f32) -> If
                 let push_word = |word: &mut String, pieces: &mut Vec<Piece>, fonts: &mut dyn Fonts| {
                     if !word.is_empty() {
                         let w = fonts.width(f, word);
-                        pieces.push(Piece { kind: Kind::Word, text: std::mem::take(word), w, style: st.clone(), font: f, link, bg, wrap });
+                        pieces.push(Piece { kind: Kind::Word, text: std::mem::take(word), w, style: st.clone(), font: f, link, bg, wrap, owner });
                     }
                 };
                 for c in t.chars() {
                     match c {
                         '\n' if keep_breaks => {
                             push_word(&mut word, &mut pieces, fonts);
-                            pieces.push(Piece { kind: Kind::Break, text: String::new(), w: 0.0, style: st.clone(), font: f, link, bg, wrap });
+                            pieces.push(Piece { kind: Kind::Break, text: String::new(), w: 0.0, style: st.clone(), font: f, link, bg, wrap, owner });
                             last_space = true;
                         }
                         ' ' | '\t' | '\n' | '\r' | '\u{c}' => {
@@ -347,11 +477,11 @@ fn build_ifc(b: IfcBuilder, block: &Style, fonts: &mut dyn Fonts, cw: f32) -> If
                                 push_word(&mut word, &mut pieces, fonts);
                                 let sp = " ".repeat(n);
                                 let w = fonts.width(f, &sp);
-                                pieces.push(Piece { kind: if wrap { Kind::Space } else { Kind::Word }, text: sp, w, style: st.clone(), font: f, link, bg, wrap });
+                                pieces.push(Piece { kind: if wrap { Kind::Space } else { Kind::Word }, text: sp, w, style: st.clone(), font: f, link, bg, wrap, owner });
                             } else if !last_space {
                                 push_word(&mut word, &mut pieces, fonts);
                                 let w = fonts.width(f, " ");
-                                pieces.push(Piece { kind: Kind::Space, text: " ".into(), w, style: st.clone(), font: f, link, bg, wrap });
+                                pieces.push(Piece { kind: Kind::Space, text: " ".into(), w, style: st.clone(), font: f, link, bg, wrap, owner });
                                 last_space = true;
                             }
                         }
@@ -368,17 +498,17 @@ fn build_ifc(b: IfcBuilder, block: &Style, fonts: &mut dyn Fonts, cw: f32) -> If
                 push_word(&mut word, &mut pieces, fonts);
             }
             Raw::Break(st) => {
-                pieces.push(Piece { kind: Kind::Break, text: String::new(), w: 0.0, font: font_of(&st), style: st, link: None, bg: TRANSPARENT, wrap: true });
+                pieces.push(Piece { kind: Kind::Break, text: String::new(), w: 0.0, font: font_of(&st), style: st, link: None, bg: TRANSPARENT, wrap: true, owner: NO_NODE });
                 last_space = true;
             }
             Raw::Gap(w, st, left) => {
-                pieces.push(Piece { kind: Kind::Gap, text: String::new(), w, font: font_of(&st), style: st, link: None, bg: TRANSPARENT, wrap: left });
+                pieces.push(Piece { kind: Kind::Gap, text: String::new(), w, font: font_of(&st), style: st, link: None, bg: TRANSPARENT, wrap: left, owner: NO_NODE });
                 if left {
                     last_space = false;
                 }
             }
             Raw::Atomic(atom, w, h, base, pct, st, link) => {
-                pieces.push(Piece { kind: Kind::Atomic(atom, w, h, base, pct), text: String::new(), w, font: font_of(&st), style: st, link, bg: TRANSPARENT, wrap: true });
+                pieces.push(Piece { kind: Kind::Atomic(atom, w, h, base, pct), text: String::new(), w, font: font_of(&st), style: st, link, bg: TRANSPARENT, wrap: true, owner: NO_NODE });
                 last_space = false;
             }
         }
@@ -517,7 +647,7 @@ fn lay_lines(ifc: &Ifc, width_all: Option<f32>, fonts: &mut dyn Fonts) -> Lines 
                     let lp = &pieces[last.0];
                     if matches!(lp.kind, Kind::Word) && matches!(p.kind, Kind::Word) && lp.font == p.font && lp.link == p.link
                         && lp.bg == p.bg && lp.style.color == p.style.color && lp.style.decoration == p.style.decoration
-                        && lp.style.vertical_align == p.style.vertical_align
+                        && lp.style.vertical_align == p.style.vertical_align && lp.owner == p.owner
                     {
                         let gap = x - (last.1 + last.3);
                         if gap.abs() < 0.01 || gap > 0.0 {
@@ -642,6 +772,8 @@ struct Builder<'a> {
     viewport: f32,
     pending_marker: Option<(ListStyle, usize, Arc<Style>)>,
     depth: u32,
+    /// `position: fixed` boxes, laid out against the viewport.
+    fixed: Vec<NodeId>,
 }
 
 fn len_dim(l: Len) -> Dimension {
@@ -964,7 +1096,7 @@ impl Builder<'_> {
                 NodeData::Text(t) => {
                     let st = self.style(c);
                     if !st.hidden {
-                        b.raw.push(Raw::Text(t.clone(), st, link, bg));
+                        b.raw.push(Raw::Text(t.clone(), st, link, bg, id));
                     }
                 }
                 NodeData::Element(e) => {
@@ -996,7 +1128,11 @@ impl Builder<'_> {
                         let saved = self.pending_marker.take();
                         let n = self.block(c);
                         self.pending_marker = saved;
-                        kids.push(n);
+                        if st.position == P::Fixed {
+                            self.fixed.push(n);
+                        } else {
+                            kids.push(n);
+                        }
                         continue;
                     }
                     // An inline-block as wide as its line might as well be a block
@@ -1025,7 +1161,7 @@ impl Builder<'_> {
                                 };
                                 b.raw.push(Raw::Atomic(Atom::Image(c), w, h, h, pct, st, link));
                             } else if let Some(alt) = e.attr("alt").filter(|a| !a.trim().is_empty()) {
-                                b.raw.push(Raw::Text(alt.to_string(), st, link, bg));
+                                b.raw.push(Raw::Text(alt.to_string(), st, link, bg, c));
                             }
                         }
                         "svg" => {
@@ -1085,12 +1221,12 @@ impl Builder<'_> {
         let inline = st.display == D::Inline;
         if inline {
             let bg = if st.background >> 24 != 0 { st.background } else { bg };
-            b.raw.push(Raw::Text(text, st, link, bg));
+            b.raw.push(Raw::Text(text, st, link, bg, id));
             return;
         }
         // A box with the text in it.
         let mut ib = IfcBuilder::default();
-        ib.raw.push(Raw::Text(text, st.clone(), None, TRANSPARENT));
+        ib.raw.push(Raw::Text(text, st.clone(), None, TRANSPARENT, id));
         let t = taffy_style(&st);
         let n = if ib.has_content() {
             let i = self.make_ifc(ib, &st);
@@ -1373,8 +1509,15 @@ fn measure<'a>(
     }
 }
 
-/// Lay out a document at `width` pels.
+/// Lay out a document at `width` pels (for a viewport 3/4 as high).
 pub fn layout(dom: &Dom, styles: &Styles, base: &Url, width: f32, fonts: &mut dyn Fonts, images: &ImageSizes) -> Laid {
+    layout_viewport(dom, styles, base, (width, (width * 0.75).round()), fonts, images)
+}
+
+/// Lay out a document for a viewport of `size` pels (its height places
+/// `position: fixed` boxes).
+pub fn layout_viewport(dom: &Dom, styles: &Styles, base: &Url, size: (f32, f32), fonts: &mut dyn Fonts, images: &ImageSizes) -> Laid {
+    let (width, vh) = size;
     let mut b = Builder {
         dom,
         styles,
@@ -1388,6 +1531,7 @@ pub fn layout(dom: &Dom, styles: &Styles, base: &Url, width: f32, fonts: &mut dy
         viewport: width,
         pending_marker: None,
         depth: 0,
+        fixed: Vec::new(),
     };
     if let Some(h) = dom.find("base").and_then(|n| dom.element(n)).and_then(|e| e.attr("href")) {
         if let Ok(u) = base.join(h) {
@@ -1395,7 +1539,19 @@ pub fn layout(dom: &Dom, styles: &Styles, base: &Url, width: f32, fonts: &mut dy
         }
     }
     let html = dom.nodes[Dom::DOCUMENT].children.iter().copied().find(|&c| dom.element(c).is_some());
-    let mut laid = Laid { items: Vec::new(), link_rects: Vec::new(), links: Vec::new(), width, height: 0.0, background: 0xffff_ffff, anchors: Vec::new() };
+    let mut laid = Laid {
+        items: Vec::new(),
+        link_rects: Vec::new(),
+        links: Vec::new(),
+        width,
+        height: 0.0,
+        background: 0xffff_ffff,
+        anchors: Vec::new(),
+        boxes: Vec::new(),
+        fixed_items: Vec::new(),
+        fixed_links: Vec::new(),
+        fixed_boxes: Vec::new(),
+    };
     let Some(html) = html else { return laid };
     let root = b.block(html);
     let mut rs = b.tree.style(root).unwrap().clone();
@@ -1450,10 +1606,35 @@ pub fn layout(dom: &Dom, styles: &Styles, base: &Url, width: f32, fonts: &mut dy
         bodys.as_ref().map(|s| s.background).filter(|c| c >> 24 != 0).unwrap_or(0xffff_ffff)
     };
     let page_bg = laid.background;
-    let mut p = Painter { bg: page_bg, b: &mut b, laid: &mut laid, skip_bg: [Some(html), if hs.background >> 24 != 0 { None } else { body }] };
+    let canvas_h = b.tree.layout(root).map_or(0.0, |l| l.size.height).max(vh);
+    let canvas = Rect { x: 0.0, y: 0.0, w: width, h: canvas_h };
+    let skip_bg = [Some(html), if hs.background >> 24 != 0 { None } else { body }];
+    let mut p = Painter { bg: page_bg, b: &mut b, laid: &mut laid, skip_bg, canvas };
     p.paint(root, 0.0, 0.0, 0);
     let rl = b.tree.layout(root).unwrap();
     laid.height = laid.height.max(rl.size.height);
+    // Fixed boxes: each laid out in a box the size of the viewport and
+    // painted to a list of its own.
+    let fixed = std::mem::take(&mut b.fixed);
+    if !fixed.is_empty() {
+        let vp = taffy::Style { size: Size { width: Dimension::length(width), height: Dimension::length(vh) }, ..Default::default() };
+        let height = laid.height;
+        let items = std::mem::take(&mut laid.items);
+        let links = std::mem::take(&mut laid.link_rects);
+        let boxes = std::mem::take(&mut laid.boxes);
+        for f in fixed {
+            let Ok(wrapper) = b.tree.new_with_children(vp.clone(), &[f]) else { continue };
+            b.tree
+                .compute_layout_with_measure(wrapper, Size { width: AvailableSpace::Definite(width), height: AvailableSpace::Definite(vh) }, measure(&mut b.ifcs, b.fonts))
+                .ok();
+            let mut p = Painter { bg: page_bg, b: &mut b, laid: &mut laid, skip_bg, canvas };
+            p.paint(wrapper, 0.0, 0.0, 1);
+        }
+        laid.fixed_items = std::mem::replace(&mut laid.items, items);
+        laid.fixed_links = std::mem::replace(&mut laid.link_rects, links);
+        laid.fixed_boxes = std::mem::replace(&mut laid.boxes, boxes);
+        laid.height = height;
+    }
     laid.links = b.links;
     laid
 }
@@ -1492,6 +1673,8 @@ struct Painter<'a, 'b> {
     skip_bg: [Option<DomId>; 2],
     /// The colour behind what is being painted.
     bg: Color,
+    /// The page's canvas (where the root's background image goes).
+    canvas: Rect,
 }
 
 fn blend(c: Color) -> Option<Color> {
@@ -1524,6 +1707,9 @@ impl Painter<'_, '_> {
                 }
             }
             let visible = !st.hidden;
+            if let (Some(id), true) = (node, visible) {
+                self.laid.boxes.push((Rect { x, y, w, h }, *id));
+            }
             if visible {
                 let skip = node.is_some() && self.skip_bg.contains(node);
                 let bg = blend(st.background).or(blend(*bgo));
@@ -1535,6 +1721,16 @@ impl Painter<'_, '_> {
                         self.bg = c;
                     }
                     self.laid.items.push(if round { Item::RoundRect { r: rect, color: c, radii, ring: 0.0 } } else { Item::Fill { r: rect, color: c } });
+                }
+                if let Some(url) = st.background_image.as_deref().and_then(|u| self.b.base.join(u.trim()).ok()) {
+                    let (area, clip) = if skip {
+                        (self.canvas, self.canvas)
+                    } else {
+                        let pad = Rect { x: x + l.border.left, y: y + l.border.top, w: (w - l.border.left - l.border.right).max(0.0), h: (h - l.border.top - l.border.bottom).max(0.0) };
+                        (pad, rect)
+                    };
+                    let under = if skip { self.laid.background } else { bg.filter(|c| c >> 24 >= 200).unwrap_or(self.bg) };
+                    self.laid.items.push(Item::BgImage { area, clip, url, repeat: st.bg_repeat, pos: st.bg_pos, size: st.bg_size, under });
                 }
                 // Borders as four rectangles, or one ring if alike.
                 let bw = [st.border(style::TOP), st.border(style::RIGHT), st.border(style::BOTTOM), st.border(style::LEFT)];
@@ -1657,6 +1853,9 @@ impl Painter<'_, '_> {
                         self.laid.items.push(Item::Fill { r: Rect { x: fx, y: base - a, w: f.w, h: a + d }, color: c });
                     }
                     self.laid.items.push(Item::Text { x: fx, y: base, w: f.w, text: f.text.clone(), font: p.font, color: p.style.color, decoration: p.style.decoration });
+                    if p.owner != NO_NODE {
+                        self.laid.boxes.push((Rect { x: fx, y: cy + f.top, w: f.w, h: f.line_h }, p.owner));
+                    }
                     if let Some(li) = p.link {
                         self.laid.link_rects.push((Rect { x: fx, y: cy + f.top, w: f.w, h: f.line_h }, li));
                     }
@@ -1685,6 +1884,9 @@ impl Painter<'_, '_> {
                     };
                     let r = Rect { x: fx, y: top, w: *w, h: *h };
                     let st = p.style.clone();
+                    if let Atom::Image(n) | Atom::Control(n, _) | Atom::Svg(n) = atom {
+                        self.laid.boxes.push((r, *n));
+                    }
                     match atom {
                         Atom::Control(..) => {
                             self.control_box(r, &st);

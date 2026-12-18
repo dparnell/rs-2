@@ -90,7 +90,7 @@ pub fn from_dom(url: Url, dom: Dom, size: (f32, f32), progress: &dyn Fn(&str)) -
         let Some(e) = dom.element(n) else { continue };
         if e.is("style") {
             if e.attr("media").is_none_or(|m| crate::css::media_applies(m, media)) {
-                sheets.push((dom.text_content(n), base.clone()));
+                sheets.push((crate::css::absolutize_urls(&dom.text_content(n), &base), base.clone()));
             }
         } else if e.is("link") {
             let rel = e.attr("rel").unwrap_or("").to_ascii_lowercase();
@@ -146,7 +146,7 @@ fn fetch_sheet(u: &Url, sheets: &mut Vec<(String, Url)>, fetched: &mut HashMap<U
             fetch_sheet(&iu, sheets, fetched, media, progress, depth + 1);
         }
     }
-    sheets.push((css, r.url.clone()));
+    sheets.push((crate::css::absolutize_urls(&css, &r.url), r.url.clone()));
 }
 
 impl Page {

@@ -451,3 +451,39 @@ fn http_dates() {
     assert_eq!(parse_date("Sun Nov  6 08:49:37 1994"), Some(784111777));
     assert_eq!(format_date(784111777), "Sun, 06 Nov 1994 08:49:37 GMT");
 }
+
+#[test]
+fn background_images_and_fixed() {
+    let html = "<style>body{margin:0} #a{width:100px;height:50px;background:#eee url(img/dot.png) no-repeat right 10px top / 20px auto}\
+                #b{background-image:url('x.png');background-repeat:repeat-x;background-position:center}\
+                #f{position:fixed;top:0;left:0;width:100%;height:30px;background:red}</style>\
+                <div id=a>x</div><div id=b>y</div><div id=f><a href=/top>top</a></div><p id=p>words <span id=s>here</span></p>";
+    let (d, s) = styled(html, 400.0);
+    let a = style_of(&d, &s, "a");
+    assert_eq!(a.background_image.as_deref(), Some("img/dot.png"));
+    assert_eq!(a.bg_repeat, (false, false));
+    assert_eq!(a.bg_pos, [style::Len::Pct(100.0), style::Len::Pct(0.0)]);
+    assert_eq!(a.bg_size, style::BgSize::Size(style::Len::Px(20.0), style::Len::Auto));
+    let b = style_of(&d, &s, "b");
+    assert_eq!(b.bg_repeat, (true, false));
+    assert_eq!(b.bg_pos, [style::Len::Pct(50.0), style::Len::Pct(50.0)]);
+    let base = Url::parse("http://h/dir/page.html").unwrap();
+    let laid = layout::layout_viewport(&d, &s, &base, (400.0, 300.0), &mut Fixed, &Default::default());
+    let bgs: Vec<_> = laid.items.iter().filter_map(|i| if let Item::BgImage { url, area, .. } = i { Some((url.to_string(), *area)) } else { None }).collect();
+    assert_eq!(bgs[0].0, "http://h/dir/img/dot.png");
+    assert_eq!(bgs[0].1.w, 100.0);
+    // The fixed box is in the viewport's list, at the top, not in the page's.
+    assert!(laid.fixed_items.iter().any(|i| matches!(i, Item::Fill { r, color } if *color == 0xffff0000 && r.y == 0.0 && r.w == 400.0)));
+    assert!(!laid.items.iter().any(|i| matches!(i, Item::Fill { color, .. } if *color == 0xffff0000)));
+    assert_eq!(laid.link_at(5.0, 1000.0, 10.0).map(|i| laid.links[i].as_str()), Some("http://h/top"));
+    // Hit testing finds the span's text.
+    let sp = d.descendants(dom::Dom::DOCUMENT).find(|&n| d.element(n).and_then(|e| e.attr("id")) == Some("s")).unwrap();
+    let (r, _) = laid.boxes.iter().find(|(_, n)| *n == sp).unwrap_or_else(|| panic!("span box {sp} {:?}", laid.boxes));
+    assert_eq!(laid.element_at(r.x + 1.0, r.y + 1.0, 200.0), Some(sp));
+    // Tiles: repeat-x across a 400-wide box of a 30x10 image.
+    let t = layout::bg_tiles(layout::Rect { x: 0.0, y: 0.0, w: 400.0, h: 20.0 }, layout::Rect { x: 0.0, y: 0.0, w: 400.0, h: 20.0 }, (30.0, 10.0), (true, false), [style::Len::Pct(50.0), style::Len::Pct(50.0)], style::BgSize::Auto, 0.0, 1000.0);
+    assert_eq!(t.len(), 15);
+    assert!(t.iter().all(|r| r.y == 5.0));
+    let sheet = css::absolutize_urls("a{background:url(i.png)} b{background:url(\"/j.png\")} c{x:url(data:image/png;base64,AA)}", &Url::parse("http://h/css/s.css").unwrap());
+    assert!(sheet.contains("url(\"http://h/css/i.png\")") && sheet.contains("url(\"http://h/j.png\")") && sheet.contains("url(data:"), "{sheet}");
+}

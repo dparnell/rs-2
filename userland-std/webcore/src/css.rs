@@ -520,6 +520,36 @@ fn container_applies(q: &str, m: Media) -> bool {
     })
 }
 
+/// A style sheet with its `url()`s made absolute against `base` (the
+/// sheet's own URL), so that they mean the same wherever the rules apply.
+pub fn absolutize_urls(css: &str, base: &url::Url) -> String {
+    let lower = css.to_ascii_lowercase();
+    let mut out = String::with_capacity(css.len());
+    let mut i = 0;
+    while let Some(off) = lower[i..].find("url(") {
+        let start = i + off + 4;
+        out.push_str(&css[i..start]);
+        let rest = &css[start..];
+        let Some(end) = rest.find(')') else {
+            i = start;
+            break;
+        };
+        let inner = rest[..end].trim();
+        let unq = inner.trim_matches(|c| c == '"' || c == '\'');
+        if !unq.is_empty() && !unq.starts_with("data:") && !unq.starts_with('#') && !unq.contains('"') {
+            match base.join(unq) {
+                Ok(u) => out.push_str(&format!("\"{}\"", u.as_str())),
+                Err(_) => out.push_str(&rest[..end]),
+            }
+        } else {
+            out.push_str(&rest[..end]);
+        }
+        i = start + end;
+    }
+    out.push_str(&css[i..]);
+    out
+}
+
 /// The declarations of a block (also a `style` attribute's text).
 pub fn parse_decls(p: &mut Parser) -> Vec<Decl> {
     let mut out = Vec::new();

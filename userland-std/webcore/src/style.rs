@@ -82,6 +82,16 @@ pub enum WhiteSpace {
     PreLine,
 }
 
+/// background-size.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum BgSize {
+    Auto,
+    Cover,
+    Contain,
+    /// Width and height; Auto keeps the image's proportions.
+    Size(Len, Len),
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Position {
     Static,
@@ -150,6 +160,11 @@ pub struct Style {
     pub color: Color,
     pub background: Color,
     pub background_image: Option<String>,
+    /// background-repeat in x and y.
+    pub bg_repeat: (bool, bool),
+    /// background-position x and y (keywords as percentages).
+    pub bg_pos: [Len; 2],
+    pub bg_size: BgSize,
     pub family: Family,
     pub font_size: f32,
     pub bold: bool,
@@ -255,6 +270,9 @@ impl Default for Style {
             color: BLACK,
             background: TRANSPARENT,
             background_image: None,
+            bg_repeat: (true, true),
+            bg_pos: [Len::Pct(0.0), Len::Pct(0.0)],
+            bg_size: BgSize::Auto,
             family: Family::Serif,
             font_size: 16.0,
             bold: false,
@@ -1142,6 +1160,81 @@ fn tracks(t: &[Tok], cx: &Cx, out: &mut Vec<Track>) {
     }
 }
 
+fn bg_pos_value(t: &Tok, cx: &Cx) -> Option<Len> {
+    match t {
+        Tok::Ident(k) => match k.as_str() {
+            "left" | "top" => Some(Len::Pct(0.0)),
+            "center" => Some(Len::Pct(50.0)),
+            "right" | "bottom" => Some(Len::Pct(100.0)),
+            _ => None,
+        },
+        _ => length(t, cx),
+    }
+}
+
+/// background-position: one or two values (keywords in either order);
+/// offsets after an edge keyword ("right 10px") are approximated by the
+/// keyword.
+fn bg_position(s: &mut Style, t: &[Tok], cx: &Cx) {
+    let vals: Vec<(&Tok, Len)> = t.iter().filter_map(|x| bg_pos_value(x, cx).map(|l| (x, l))).collect();
+    let is = |x: &Tok, a: &str, b: &str| matches!(x, Tok::Ident(k) if k == a || k == b);
+    match vals.as_slice() {
+        [] => {}
+        [(x, l)] => {
+            if is(x, "top", "bottom") {
+                s.bg_pos = [Len::Pct(50.0), *l];
+            } else {
+                s.bg_pos = [*l, Len::Pct(50.0)];
+            }
+        }
+        [_, _, _, ..] => {
+            // Edges with offsets: the edges.
+            for (x, l) in &vals {
+                if is(x, "left", "right") {
+                    s.bg_pos[0] = *l;
+                } else if is(x, "top", "bottom") {
+                    s.bg_pos[1] = *l;
+                }
+            }
+        }
+        [(a, la), (b, lb)] => {
+            if is(a, "top", "bottom") || is(b, "left", "right") {
+                s.bg_pos = [*lb, *la];
+            } else {
+                s.bg_pos = [*la, *lb];
+            }
+        }
+    }
+}
+
+fn bg_repeat(s: &mut Style, t: &[Tok]) {
+    let words: Vec<&str> = t.iter().filter_map(|x| if let Tok::Ident(k) = x { Some(k.as_str()) } else { None }).collect();
+    let r = |w: &str| !matches!(w, "no-repeat");
+    for (i, w) in words.iter().enumerate() {
+        match *w {
+            "repeat-x" => s.bg_repeat = (true, false),
+            "repeat-y" => s.bg_repeat = (false, true),
+            "repeat" | "no-repeat" | "space" | "round" => {
+                let y = words.get(i + 1).filter(|n| matches!(**n, "repeat" | "no-repeat" | "space" | "round")).copied().unwrap_or(w);
+                s.bg_repeat = (r(w), r(y));
+                return;
+            }
+            _ => continue,
+        }
+        return;
+    }
+}
+
+fn bg_size(s: &mut Style, t: &[Tok], cx: &Cx) {
+    match t {
+        [Tok::Ident(k), ..] if k == "cover" => s.bg_size = BgSize::Cover,
+        [Tok::Ident(k), ..] if k == "contain" => s.bg_size = BgSize::Contain,
+        [a] => s.bg_size = BgSize::Size(length(a, cx).unwrap_or(Len::Auto), Len::Auto),
+        [a, b, ..] => s.bg_size = BgSize::Size(length(a, cx).unwrap_or(Len::Auto), length(b, cx).unwrap_or(Len::Auto)),
+        [] => {}
+    }
+}
+
 fn apply(s: &mut Style, name: &str, t: &[Tok], cx: &Cx) {
     let Some(first) = t.first() else { return };
     let p = cx.parent;
@@ -1245,23 +1338,59 @@ fn apply(s: &mut Style, name: &str, t: &[Tok], cx: &Cx) {
             }
         }
         "background" => {
-            // The shorthand resets what it does not name. The colour is the last layer's.
+            // The shorthand resets what it does not name. The colour is the
+            // last layer's; the image, its repeat, position and size are
+            // the first layer's that has an image.
             s.background = TRANSPARENT;
             s.background_image = None;
+            s.bg_repeat = (true, true);
+            s.bg_pos = [Len::Pct(0.0), Len::Pct(0.0)];
+            s.bg_size = BgSize::Auto;
             let last = t.rsplit(|x| *x == Tok::Comma).next().unwrap_or(t);
             for x in last {
                 if let Some(c) = css::parse_color(std::slice::from_ref(x), s.color) {
                     s.background = c;
                 }
             }
-            if let Some(u) = t.iter().find_map(|x| if let Tok::Url(u) = x { Some(u.clone()) } else { None }) {
+            let layer = t.split(|x| *x == Tok::Comma).find(|l| l.iter().any(|x| matches!(x, Tok::Url(_)))).unwrap_or(&[]);
+            if let Some(u) = layer.iter().find_map(|x| if let Tok::Url(u) = x { Some(u.clone()) } else { None }) {
                 s.background_image = Some(u);
-            } else if t.iter().any(|x| matches!(x, Tok::Ident(k) if k == "none")) {
-                s.background_image = None;
+                // Position [/ size], then repeat keywords.
+                let (pos, size) = match layer.iter().position(|x| *x == Tok::Slash) {
+                    Some(i) => (&layer[..i], &layer[i + 1..]),
+                    None => (layer, &[][..]),
+                };
+                let pos: Vec<Tok> = pos.iter().filter(|x| !matches!(x, Tok::Url(_))).cloned().collect();
+                bg_position(s, &pos, cx);
+                bg_repeat(s, &pos);
+                if !size.is_empty() {
+                    bg_size(s, size, cx);
+                }
             }
         }
         "background-image" => {
-            s.background_image = t.iter().find_map(|x| if let Tok::Url(u) = x { Some(u.clone()) } else { None });
+            let first = t.split(|x| *x == Tok::Comma).find(|l| l.iter().any(|x| matches!(x, Tok::Url(_)))).unwrap_or(&[]);
+            s.background_image = first.iter().find_map(|x| if let Tok::Url(u) = x { Some(u.clone()) } else { None });
+        }
+        "background-repeat" => {
+            let first = t.split(|x| *x == Tok::Comma).next().unwrap_or(&[]);
+            bg_repeat(s, first);
+        }
+        "background-position" => {
+            let first = t.split(|x| *x == Tok::Comma).next().unwrap_or(&[]).to_vec();
+            s.bg_pos = [Len::Pct(0.0), Len::Pct(0.0)];
+            bg_position(s, &first, cx);
+        }
+        "background-position-x" | "background-position-y" => {
+            let first = t.split(|x| *x == Tok::Comma).next().unwrap_or(&[]);
+            let i = if name.ends_with('x') { 0 } else { 1 };
+            if let Some(l) = first.iter().find_map(|x| bg_pos_value(x, cx)) {
+                s.bg_pos[i] = l;
+            }
+        }
+        "background-size" => {
+            let first = t.split(|x| *x == Tok::Comma).next().unwrap_or(&[]);
+            bg_size(s, first, cx);
         }
         "font-family" => {
             if let Some(f) = family(t) {
