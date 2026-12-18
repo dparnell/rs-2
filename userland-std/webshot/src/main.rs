@@ -112,44 +112,33 @@ fn text(c: &mut Canvas, fonts: &HostFonts, x: f32, y: f32, s: &str, font: FontKe
     }
 }
 
-fn main() {
-    let args: Vec<String> = std::env::args().collect();
-    let url = webcore::parse_user_url(&args[1]).expect("url");
-    let out = &args[2];
-    let width: f32 = args.get(3).and_then(|w| w.parse().ok()).unwrap_or(800.0);
-    let height: usize = args.get(4).and_then(|w| w.parse().ok()).unwrap_or(2000);
-    let fontdir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../dist/fonts");
-    let mut fonts = HostFonts::new(fontdir);
-    let t0 = std::time::Instant::now();
-    let page = webcore::page::load(&url, (width, height as f32), &|s| eprintln!("{s}")).expect("load");
-    eprintln!("loaded and styled in {:?}: {} nodes, {} rules ({} universal, {} ids, {} classes, {} tags)", t0.elapsed(), page.dom.nodes.len(), page.rules.rules.len(), page.rules.universal.len(), page.rules.by_id.len(), page.rules.by_class.len(), page.rules.by_tag.len());
-    let mut page = page;
-    let t = std::time::Instant::now();
-    page.restyle((width, height as f32));
-    eprintln!("restyle {:?}", t.elapsed());
-    let mut sizes = layout::ImageSizes::new();
-    let mut decoded = HashMap::new();
-    for (n, u) in &page.images {
-        if let Ok(r) = webcore::http::get(u) {
-            if let Some(img) = webcore::image::decode(&r.body) {
-                sizes.insert(*n, (img.w, img.h));
-                decoded.insert(*n, img);
+fn blit(c: &mut Canvas, img: &webcore::image::Image, r: layout::Rect) {
+    for yy in 0..r.h.max(0.0) as usize {
+        for xx in 0..r.w.max(0.0) as usize {
+            let sx = (xx as f32 * img.w as f32 / r.w) as usize;
+            let sy = (yy as f32 * img.h as f32 / r.h) as usize;
+            let s = (sy * img.w as usize + sx) * 4;
+            let (px, py) = (r.x.round() as i64 + xx as i64, r.y.round() as i64 + yy as i64);
+            if s + 3 < img.rgba.len() && px >= 0 && py >= 0 {
+                let p = &img.rgba[s..s + 4];
+                c.blend(px as usize, py as usize, (p[0] as u32) << 16 | (p[1] as u32) << 8 | p[2] as u32, p[3] as u32);
             }
         }
     }
-    let t1 = std::time::Instant::now();
-    let laid = layout::layout(&page.dom, &page.styles, &page.url, width, &mut fonts, &sizes);
-    eprintln!("laid out in {:?}: {} items, height {}", t1.elapsed(), laid.items.len(), laid.height);
-    if std::env::var("WEBSHOT_ITEMS").is_ok() {
-        for it in &laid.items {
-            eprintln!("{it:?}");
-        }
-    }
-    let h = height.min(laid.height.ceil() as usize + 1).max(1);
-    let mut c = Canvas { w: width as usize, h, px: vec![laid.background & 0xffffff; width as usize * h], clips: Vec::new() };
-    for it in &laid.items {
+}
+
+fn paint_list(c: &mut Canvas, items: &[Item], page: &webcore::page::Page, fonts: &mut HostFonts, decoded: &HashMap<usize, webcore::image::Image>, bgs: &HashMap<webcore::Url, webcore::image::Image>) {
+    for it in items {
         match it {
             Item::Fill { r, color } => c.fill(r.x, r.y, r.w, r.h, *color),
+            Item::BgImage { area, clip, url, repeat, pos, size, .. } => {
+                let Some(img) = bgs.get(url) else { continue };
+                c.clips.push((clip.x.round(), clip.y.round(), (clip.x + clip.w).round(), (clip.y + clip.h).round()));
+                for t in layout::bg_tiles(*area, *clip, (img.w as f32, img.h as f32), *repeat, *pos, *size, 0.0, f32::MAX) {
+                    blit(c, img, t);
+                }
+                c.clips.pop();
+            }
             Item::PushClip { r } => c.clips.push((r.x.round(), r.y.round(), (r.x + r.w).round(), (r.y + r.h).round())),
             Item::PopClip => {
                 c.clips.pop();
@@ -199,25 +188,15 @@ fn main() {
                 let base = r.y + (r.h + a - d) / 2.0;
                 let tw = fonts.width(*font, value);
                 let x = if matches!(kind, K::Submit | K::Button) { r.x + (r.w - tw) / 2.0 } else { r.x + pad };
-                text(&mut c, &fonts, x, base, value, *font, col);
+                text(c, fonts, x, base, value, *font, col);
             }
             Item::Image { r, node } => {
                 if let Some(img) = decoded.get(node) {
-                    for yy in 0..r.h as usize {
-                        for xx in 0..r.w as usize {
-                            let sx = (xx as f32 * img.w as f32 / r.w) as usize;
-                            let sy = (yy as f32 * img.h as f32 / r.h) as usize;
-                            let s = (sy * img.w as usize + sx) * 4;
-                            if s + 3 < img.rgba.len() {
-                                let p = &img.rgba[s..s + 4];
-                                c.blend(r.x as usize + xx, r.y as usize + yy, (p[0] as u32) << 16 | (p[1] as u32) << 8 | p[2] as u32, p[3] as u32);
-                            }
-                        }
-                    }
+                    blit(c, img, *r);
                 }
             }
             Item::Text { x, y, text: text_s, font, color, decoration, w } => {
-                text(&mut c, &fonts, *x, *y, text_s, *font, *color);
+                text(c, fonts, *x, *y, text_s, *font, *color);
                 if decoration & 1 != 0 {
                     c.fill(*x, y + 1.0, *w, 1.0, *color);
                 }
@@ -227,6 +206,52 @@ fn main() {
             }
         }
     }
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let url = webcore::parse_user_url(&args[1]).expect("url");
+    let out = &args[2];
+    let width: f32 = args.get(3).and_then(|w| w.parse().ok()).unwrap_or(800.0);
+    let height: usize = args.get(4).and_then(|w| w.parse().ok()).unwrap_or(2000);
+    let fontdir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../dist/fonts");
+    let mut fonts = HostFonts::new(fontdir);
+    let t0 = std::time::Instant::now();
+    let page = webcore::page::load(&url, (width, height as f32), &|s| eprintln!("{s}")).expect("load");
+    eprintln!("loaded and styled in {:?}: {} nodes, {} rules ({} universal, {} ids, {} classes, {} tags)", t0.elapsed(), page.dom.nodes.len(), page.rules.rules.len(), page.rules.universal.len(), page.rules.by_id.len(), page.rules.by_class.len(), page.rules.by_tag.len());
+    let mut page = page;
+    let t = std::time::Instant::now();
+    page.restyle((width, height as f32));
+    eprintln!("restyle {:?}", t.elapsed());
+    let mut sizes = layout::ImageSizes::new();
+    let mut decoded = HashMap::new();
+    for (n, u) in &page.images {
+        if let Ok(r) = webcore::http::get(u) {
+            if let Some(img) = webcore::image::decode(&r.body) {
+                sizes.insert(*n, (img.w, img.h));
+                decoded.insert(*n, img);
+            }
+        }
+    }
+    let t1 = std::time::Instant::now();
+    let laid = layout::layout_viewport(&page.dom, &page.styles, &page.url, (width, 600.0), &mut fonts, &sizes);
+    eprintln!("laid out in {:?}: {} items, height {}", t1.elapsed(), laid.items.len(), laid.height);
+    if std::env::var("WEBSHOT_ITEMS").is_ok() {
+        for it in &laid.items {
+            eprintln!("{it:?}");
+        }
+    }
+    let h = height.min(laid.height.ceil() as usize + 1).max(1);
+    let mut c = Canvas { w: width as usize, h, px: vec![laid.background & 0xffffff; width as usize * h], clips: Vec::new() };
+    let mut bgs = HashMap::new();
+    for u in laid.background_urls() {
+        if let Some(img) = webcore::http::get(&u).ok().and_then(|r| webcore::image::decode(&r.body)) {
+            bgs.insert(u, img);
+        }
+    }
+    paint_list(&mut c, &laid.items, &page, &mut fonts, &decoded, &bgs);
+    // Fixed boxes where the viewport is: at the top.
+    paint_list(&mut c, &laid.fixed_items, &page, &mut fonts, &decoded, &bgs);
     let file = std::fs::File::create(out).unwrap();
     let mut enc = png::Encoder::new(std::io::BufWriter::new(file), c.w as u32, c.h as u32);
     enc.set_color(png::ColorType::Rgb);

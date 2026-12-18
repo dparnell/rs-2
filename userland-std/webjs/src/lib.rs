@@ -420,9 +420,15 @@ impl<'a> Runtime<'a> {
         with(|s| std::mem::take(&mut s.dirty))
     }
 
-    /// A copy of the document as the scripts have left it.
+    /// A copy of the document as the scripts have left it (without what
+    /// is for browsers without scripts).
     pub fn snapshot(&self) -> Dom {
-        with(|s| s.dom.clone())
+        let mut dom = with(|s| s.dom.clone());
+        let noscript: Vec<NodeId> = dom.descendants(Dom::DOCUMENT).filter(|&n| dom.element(n).is_some_and(|e| e.is("noscript"))).collect();
+        for n in noscript {
+            detach(&mut dom, n);
+        }
+        dom
     }
 
     pub fn take_actions(&mut self) -> Vec<Action> {
