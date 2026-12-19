@@ -155,12 +155,12 @@ typedef struct _EXCEPTIONREPORTRECORD {           /* 64 bytes */
     ULONG_PTR ExceptionInfo[4];                   /* 64 bits each */
 } EXCEPTIONREPORTRECORD;
 typedef struct _CONTEXT {                         /* 704 bytes, aligned 16 */
-    ULONG ContextFlags, reserved;                 /* 7: control, integer, segments */
+    ULONG ContextFlags, reserved;                 /* 15: control, integer, segments, floating point */
     ULONG64 rax, rbx, rcx, rdx, rsi, rdi, rbp, rsp, r8 ... r15;   /* at 8 */
     ULONG64 rip, rflags;                          /* at 136 */
     ULONG cs, ss, ds, es, fs, gs;                 /* at 152 */
     ULONG reserved2[4];
-    BYTE fxsave[512];                             /* at 192: not filled yet */
+    BYTE fxsave[512];                             /* at 192: FXSAVE64's, loaded again if flag 8 is set */
 } CONTEXTRECORD;
 ULONG handler(PEXCEPTIONREPORTRECORD, PEXCEPTIONREGISTRATIONRECORD,
               PCONTEXTRECORD, PVOID);             /* System V */
@@ -178,7 +178,7 @@ XCPT_ASYNC_PROCESS_TERMINATE, unwinding the whole chain) reach 64-bit
 handlers the same way. An access violation's ExceptionInfo[1] is the full
 fault address. Registration records and the reports passed to
 DosRaiseException and DosUnwindException may be above 4 GB (the kernel
-reaches them with `read_bytes64`/`write_bytes64`). Not yet: the floating point state in the context, guard
+reaches them with `read_bytes64`/`write_bytes64`). Not yet: guard
 page exceptions (the stack grows without asking the handlers), DosDebug
 of 64-bit code. 32-bit code running in a 64-bit process (the PM thunks)
 keeps the 32-bit chain in its 32-bit TIB.

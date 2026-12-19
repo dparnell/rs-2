@@ -6,7 +6,9 @@ version.workspace = true
 license.workspace = true
 
 [features]
-# Machine code for JavaScript; without it everything is interpreted.
+default = ["jit"]
+# Machine code for JavaScript, and WebAssembly; without it
+# (--no-default-features) everything is interpreted.
 jit = ["mozjs/jit"]
 
 [dependencies]

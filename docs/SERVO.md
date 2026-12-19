@@ -55,7 +55,7 @@ others are libstdc++'s, wanted by the prebuilt SpiderMonkey.
 
 Found by reading rs2's source; these are the real work:
 
-1. **One C library.** Done (stage 2), but for SpiderMonkey itself. rs2libc
+1. **One C library.** Done (stages 2 and 3). rs2libc
    has glibc's structure layouts and LIBC64 its own, and both define
    `malloc` and `open`. C and C++ in std programs now have headers with
    rs2libc's layouts, the functions it lacked, and a libc++ built on it
@@ -87,16 +87,61 @@ Each ends in something that can be checked under QEMU.
 2. **C++ in std programs** (done): item 1, checked by STDCXX64: C++ throws
    and catches, exceptions pass through Rust's frames and panics through
    C++'s, and libc++'s tests run in a std program.
-3. **SpiderMonkey alone**: built from source with the JIT off, evaluating
-   scripts in a console program; then the JIT on.
+3. **SpiderMonkey alone** (done): built from source, with the JIT and
+   without, running scripts in a console program, JS64; see below.
 4. **Servo without a window**: the embedder above writes the PNG of a local
    page, then of an HTTPS one.
 5. **The browser**: a PM program with an address bar, tabs, input, clipboard
    and downloads, as a WPUrl object's browser on 64-bit machines. WebRS2
    stays for 32-bit ones.
 
-The riskiest left is 3. If SpiderMonkey cannot be made to run, the plan
-stops there, with stages 1 and 2 still of use.
+Stage 3 was the riskiest; what is left is larger but better known.
+
+## SpiderMonkey
+
+`userland-std/servo` is a cargo workspace of its own (its ICU crates are
+other versions than WebRS2's). It builds the `mozjs` crate that Servo 0.9.0
+uses, from its own copy of Mozilla's source, with no change to it:
+
+```text
+userland-std/servo/cargo.sh build --release -p js64
+userland-std/servo/cargo.sh build --release -p js64 --no-default-features   (no JIT)
+```
+
+It needs clang, python3 (3.14 was used; 3.15 is not tried) and rustup's
+llvm-tools. `cargo.sh` gives bindgen our headers, `userland-std/bin` has the
+`ld.lld`, `readelf` and `objcopy` that SpiderMonkey's configure looks for,
+and `rustc.sh` keeps our linker flags away from tools built for the Mac.
+
+JS64 is a JavaScript shell: `JS64` alone has a prompt, `JS64 file.js
+[arguments]` and `JS64 -e code` run scripts. It is 42 MB (33 MB without the
+JIT), so it is not on rs2's images; a folder of the Mac serves:
+
+```text
+cargo xtask run --headless --mem 6G --virtfs FOLDER --init "F:\JS64.EXE --test"
+```
+
+`--test` makes 60 checks (56 without the JIT): the language, Unicode and
+`Intl`, promises, garbage collection, errors and stack overflow, stopping a
+script that runs forever, runtimes in several threads, and WebAssembly with
+its traps. All pass, also four runs one after another with 4 processors.
+`--bench`, in milliseconds, in QEMU:
+
+| | no JIT | JIT |
+| --- | --- | --- |
+| integers, 10 million rounds | 8560 | 84 |
+| floating point, 10 million | 3072 | 91 |
+| `fib(27)` | 723 | 32 |
+| objects, 1 million | 1110 | 49 |
+| strings, 1 million | 1249 | 563 |
+| sort, 200,000 | 388 | 119 |
+| regular expression | 344 | 96 |
+| JSON | 291 | 152 |
+
+What it needed besides headers: faults as signals (WebAssembly finds
+accesses outside its memory by them; docs/STD64.md, "Signals"), the floating
+point registers in 64-bit exception contexts, and a random value for
+`-fstack-protector`. WebAssembly does not work without the JIT.
 
 The test's files are in `work/servo` (not in git): `probe/` the embedder,
 `probe-cc.sh`, `probe-cxx.sh` and `ld/ld.lld` the tools, `miss.sh` the symbol

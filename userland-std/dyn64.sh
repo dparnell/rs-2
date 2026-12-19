@@ -12,11 +12,15 @@ t=x86_64-unknown-linux-gnu
 from=$(rustc --print sysroot)/lib/rustlib/$t/lib
 sys=$dir/target/sysroot64
 to=$sys/lib/rustlib/$t/lib
-rm -rf "$sys"
-mkdir -p "$to"
-for f in "$from"/*.rlib "$from"/*.rmeta; do
-    ln -s "$f" "$to/"
-done
+# (Kept while it is this toolchain's: builds may run at the same time.)
+if [ "$(cat "$sys/from" 2>/dev/null)" != "$from $(rustc -V)" ]; then
+    rm -rf "$sys"
+    mkdir -p "$to"
+    for f in "$from"/*.rlib "$from"/*.rmeta; do
+        ln -s "$f" "$to/"
+    done
+    echo "$from $(rustc -V)" > "$sys/from"
+fi
 cd "$dir"
 exec cargo rustc --release --target $t --target-dir target/dyn64 -p "$1" \
     --config "target.$t.rustflags=['--sysroot', '$sys']" -- -C prefer-dynamic

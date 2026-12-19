@@ -10,6 +10,7 @@
 #include <pthread.h>
 #include <pwd.h>
 #include <semaphore.h>
+#include <setjmp.h>
 #include <signal.h>
 #include <spawn.h>
 #include <stddef.h>
@@ -42,7 +43,7 @@ const struct entry stdcxx_layout[] = {
     S(struct statvfs), O(struct statvfs, f_bavail), O(struct statvfs, f_namemax),
     S(struct rusage), O(struct rusage, ru_maxrss), O(struct rusage, ru_nivcsw), S(struct rlimit),
     S(struct utsname), O(struct utsname, machine), S(struct passwd), O(struct passwd, pw_dir),
-    S(struct sigaction), O(struct sigaction, sa_flags), S(siginfo_t), S(sigset_t), S(stack_t),
+    S(struct sigaction), O(struct sigaction, sa_flags), S(siginfo_t), S(ucontext_t), O(ucontext_t, uc_mcontext), O(ucontext_t, uc_sigmask), C(REG_RIP), C(REG_CR2), S(sigset_t), S(stack_t),
     S(struct pollfd), S(struct sockaddr_in), S(struct sockaddr_in6), S(struct sockaddr_storage), S(struct addrinfo),
     O(struct addrinfo, ai_addr), O(struct addrinfo, ai_next), S(struct msghdr), O(struct msghdr, msg_flags), S(struct flock), O(struct flock, l_pid),
     S(pthread_mutex_t), S(pthread_cond_t), S(pthread_rwlock_t), S(pthread_attr_t), S(pthread_once_t),
@@ -224,3 +225,86 @@ int stdcxx_locks(void) {
 }
 
 void stdcxx_leave_in_buffer(void) { printf("buffered by C"); }
+
+/* ---- Faults as signals (rs2libc's signal.rs) ---- */
+
+static volatile int seen, seen_code;
+static void *volatile seen_addr;
+
+/* Goes on at the address in r11, with 1234 in rax. */
+static void on_fault(int sig, siginfo_t *info, void *context) {
+    ucontext_t *u = context;
+    seen = sig;
+    seen_code = info->si_code;
+    seen_addr = info->si_addr;
+    errno = EPERM;
+    __asm__ volatile("pxor %%xmm7, %%xmm7; fninit" ::: "xmm7");
+    if (u->uc_mcontext.fpregs->_xmm[7].element[0] != 77)
+        seen = -1;
+    u->uc_mcontext.fpregs->_xmm[7].element[1] = 88;
+    u->uc_mcontext.gregs[REG_RAX] = 1234;
+    u->uc_mcontext.gregs[REG_RIP] = u->uc_mcontext.gregs[REG_R11];
+}
+
+#define FAULT(instruction, p) ({ \
+    long rax = 0, xmm = 77; \
+    __asm__ volatile("lea 1f(%%rip), %%r11; movq %1, %%xmm7; " instruction "; 1: movq %%xmm7, %1" \
+                     : "+a"(rax), "+r"(xmm) : "r"(p) : "r11", "rdx", "xmm7", "cc", "memory"); \
+    rax == 1234 && xmm == (88L << 32 | 77); })
+
+static void *faults_in_thread(void *unused) {
+    (void)unused;
+    for (int i = 0; i < 1000; i++) {
+        seen = 0;
+        if (!FAULT("mov (%2), %%rax", (void *)16) || seen != SIGSEGV)
+            return (void *)1;
+    }
+    return 0;
+}
+
+static sigjmp_buf out;
+static volatile int raised;
+static void jump(int sig) { siglongjmp(out, sig); }
+static void count_raise(int sig) { raised += sig; }
+
+int stdcxx_signals(void) {
+    struct sigaction act = {0}, old;
+    act.sa_sigaction = on_fault;
+    act.sa_flags = SA_SIGINFO | SA_NODEFER | SA_ONSTACK;
+    sigemptyset(&act.sa_mask);
+    int sigs[] = {SIGSEGV, SIGILL, SIGFPE, SIGTRAP};
+    for (int i = 0; i < 4; i++)
+        WANT(!sigaction(sigs[i], &act, i ? 0 : &old));
+    errno = 0;
+    WANT(FAULT("mov (%2), %%rax", (void *)0x123456789000) && seen == SIGSEGV && seen_addr == (void *)0x123456789000);
+    WANT(FAULT("movl $1, (%2)", (void *)16) && seen == SIGSEGV && seen_addr == (void *)16);
+    WANT(FAULT("ud2", 0) && seen == SIGILL);
+    WANT(FAULT("xor %%edx, %%edx; div %%rdx", 0) && seen == SIGFPE);
+    WANT(FAULT("int3", 0) && seen == SIGTRAP);
+    WANT(errno == 0);
+    void *r;
+    pthread_t t;
+    WANT(!pthread_create(&t, 0, faults_in_thread, 0) && !pthread_join(t, &r) && !r);
+    WANT(!sigaction(SIGSEGV, 0, &act) && act.sa_sigaction == on_fault && act.sa_flags & SA_NODEFER);
+    /* Out of the function instead of back. */
+    signal(SIGSEGV, jump);
+    for (volatile int i = 0; i < 100; i++)
+        if (!sigsetjmp(out, 1)) {
+            *(volatile int *)8 = 1;
+            return __LINE__;
+        }
+    WANT(signal(SIGUSR1, count_raise) == SIG_DFL && !raise(SIGUSR1) && raised == SIGUSR1);
+    WANT(!sigaction(SIGSEGV, &old, 0));
+    for (int i = 1; i < 4; i++)
+        signal(sigs[i], SIG_DFL);
+    return 0;
+}
+
+/* Compiled with -fstack-protector-all (build.rs). */
+__attribute__((noinline)) void stdcxx_smash(volatile char *s, int n) {
+    char b[16];
+    if (!s)
+        s = b;
+    for (int i = 0; i < n; i++)
+        s[i] = 'x';
+}

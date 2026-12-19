@@ -45,7 +45,7 @@ typedef void (*__sighandler_t)(int);
 #define _NSIG 65
 #define SIGSTKSZ 8192
 #define MINSIGSTKSZ 2048
-/* rs2libc accepts handlers and never calls them (docs/STD64.md). */
+/* rs2libc calls handlers for faults and raise only (docs/STD64.md). */
 __sighandler_t signal(int, __sighandler_t);
 int raise(int);
 int kill(pid_t, int);
@@ -97,4 +97,5 @@ int sigismember(const sigset_t *, int);
 int sigprocmask(int, const sigset_t *__restrict, sigset_t *__restrict);
 int pthread_sigmask(int, const sigset_t *__restrict, sigset_t *__restrict);
 _RS2_END
+#include <sys/ucontext.h>
 #endif

@@ -25,7 +25,7 @@
 //!     ULONG64 rip, rflags;
 //!     ULONG cs, ss, ds, es, fs, gs;
 //!     ULONG reserved2[4];
-//!     BYTE fxsave[512];   /* 16-byte aligned; not filled yet */
+//!     BYTE fxsave[512];   /* FXSAVE64's, 16-byte aligned */
 //! } CONTEXTRECORD;
 //! ```
 //!
@@ -44,7 +44,7 @@ use crate::arch::gdt::{TIB_SEL, USER_CS, USER_CS64, USER_DS};
 use crate::arch::idt::TrapFrame;
 use crate::loader::gate;
 use crate::task::process::{info, info64_base, TIB64_0};
-use crate::task::thread::Thread;
+use crate::task::thread::{FpuState, Thread};
 use crate::task::Process;
 use crate::vm::AddressSpace;
 
@@ -65,11 +65,14 @@ mod ctx {
     pub const ES: u32 = 164;
     pub const FS: u32 = 168;
     pub const GS: u32 = 172;
+    pub const FXSAVE: u32 = 192;
 }
 
-/// CONTEXT_CONTROL | CONTEXT_INTEGER | CONTEXT_SEGMENTS (no floating
-/// point state yet).
-const CONTEXT_FULL: u32 = 7;
+/// CONTEXT_CONTROL | CONTEXT_INTEGER | CONTEXT_SEGMENTS |
+/// CONTEXT_FLOATING_POINT.
+const CONTEXT_FULL: u32 = 15;
+const CONTEXT_FLOATING_POINT: u32 = 8;
+
 
 fn rd64(sp: &mut AddressSpace, a: u64) -> Option<u64> {
     let mut b = [0u8; 8];
@@ -116,7 +119,8 @@ fn regs(f: &TrapFrame) -> [u64; 16] {
     [f.rax, f.rbx, f.rcx, f.rdx, f.rsi, f.rdi, f.rbp, f.rsp, f.r8, f.r9, f.r10, f.r11, f.r12, f.r13, f.r14, f.r15]
 }
 
-/// Fill a context record from a trap frame.
+/// Fill a context record from a trap frame of the current thread, whose x87
+/// and SSE registers are live (the kernel uses neither).
 pub fn save_context(sp: &mut AddressSpace, at: u64, f: &TrapFrame) {
     let mut b = alloc::vec![0u8; CONTEXT_SIZE as usize];
     let put32 = |b: &mut Vec<u8>, o: u32, v: u32| b[o as usize..o as usize + 4].copy_from_slice(&v.to_le_bytes());
@@ -130,12 +134,15 @@ pub fn save_context(sp: &mut AddressSpace, at: u64, f: &TrapFrame) {
     for (o, v) in [(ctx::CS, f.cs), (ctx::SS, f.ss), (ctx::DS, f.ds), (ctx::ES, f.es), (ctx::FS, f.fs), (ctx::GS, f.gs)] {
         put32(&mut b, o, v as u32);
     }
+    let mut fx = alloc::boxed::Box::new(FpuState([0; 512]));
+    unsafe { core::arch::asm!("fxsave64 [{}]", in(reg) fx.0.as_mut_ptr(), options(nostack)) };
+    b[ctx::FXSAVE as usize..].copy_from_slice(&fx.0);
     sp.write_bytes64(at, &b);
 }
 
 /// Load a (possibly handler-modified) context record into a trap frame.
 fn load_context(sp: &mut AddressSpace, at: u64, f: &mut TrapFrame) {
-    let mut b = alloc::vec![0u8; ctx::GS as usize + 4];
+    let mut b = alloc::vec![0u8; CONTEXT_SIZE as usize];
     if !sp.read_bytes64(at, &mut b) {
         return;
     }
@@ -153,6 +160,14 @@ fn load_context(sp: &mut AddressSpace, at: u64, f: &mut TrapFrame) {
     f.cs = if cs == USER_CS as u64 { cs } else { USER_CS64 as u64 };
     for (o, s) in [(ctx::SS, &mut f.ss), (ctx::DS, &mut f.ds), (ctx::ES, &mut f.es), (ctx::FS, &mut f.fs), (ctx::GS, &mut f.gs)] {
         *s = g32(o) & 0xffff;
+    }
+    if g32(ctx::FLAGS) as u32 & CONTEXT_FLOATING_POINT != 0 {
+        let mut fx = alloc::boxed::Box::new(FpuState([0; 512]));
+        fx.0.copy_from_slice(&b[ctx::FXSAVE as usize..]);
+        // Reserved MXCSR bits make FXRSTOR fault.
+        fx.0[26] = 0;
+        fx.0[27] = 0;
+        unsafe { core::arch::asm!("fxrstor64 [{}]", in(reg) fx.0.as_ptr(), options(nostack)) };
     }
 }
 

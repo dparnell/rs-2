@@ -147,6 +147,12 @@ unsafe extern "C" {
     pub fn DosError(fl: u32) -> APIRET;
     #[link_name = "DOSCALLS.263"]
     pub fn DosFindClose(hdir: u32) -> APIRET;
+    #[cfg(target_arch = "x86_64")]
+    #[link_name = "DOSCALLS.354"]
+    pub fn DosSetExceptionHandler(reg: *mut crate::signal::Registration) -> APIRET;
+    #[cfg(target_arch = "x86_64")]
+    #[link_name = "DOSCALLS.355"]
+    pub fn DosUnsetExceptionHandler(reg: *mut crate::signal::Registration) -> APIRET;
     #[link_name = "DOSCALLS.312"]
     pub fn DosGetInfoBlocks(tib: *mut *mut Tib, pib: *mut *mut Pib) -> APIRET;
     #[link_name = "DOSCALLS.299"]

@@ -175,12 +175,34 @@ library, one heap and one unwinder with Rust:
   unloaded its static destructors run.
 
 What to know: streams are binary (a program that wants CR LF in a file
-writes it); signal handlers are never called; `abort` ends the program with
+writes it); `abort` ends the program with
 code 255; `__attribute__((destructor))` functions are not called (C++'s
 static destructors are). Linking fails for functions nobody has:
 `inet_pton`, `select`, `spawnv`, the `__*_chk` ones of `_FORTIFY_SOURCE`.
 A DLL and a program that each link C code have a `stdout` buffer each. The
 linker on rs2 itself (SDK64's rs2ld) does not know these libraries yet.
+
+`-fstack-protector` works: each thread has a random value at FS:28h, and
+overwriting it ends the program with a message. A program may define its own
+`abort`.
+
+## Signals
+
+In 64-bit programs faults are signals for who asks: each thread starts with
+an OS/2 exception handler (rs2libc's signal.rs) that calls the function
+`sigaction` or `signal` set for SIGSEGV, SIGBUS, SIGILL, SIGFPE or SIGTRAP,
+with glibc's `siginfo_t` (`si_addr`) and `ucontext_t`. What the function
+changes in the registers there, floating point ones included, holds when it
+returns; it may also leave with `siglongjmp`. Without a function set, OS/2's
+handling goes on as always: the next handler, then the SYS317x message.
+`raise` calls functions too.
+
+Not there: signals between processes or to a thread, Ctrl+C as SIGINT,
+signal masks, and `sigaltstack`: functions run on the stack that faulted,
+so none runs when that stack is full. For SIGSEGV and SIGBUS `sigaction`
+reports SIG_IGN where SIG_DFL is meant, to keep std from setting up its own.
+Threads that rs2libc did not start (a DLL called from another program's
+thread) have no such handler.
 
 ## Memory mappings
 
@@ -205,7 +227,7 @@ always readable and writable.
   `Path` does not split at `\` or know drives. `dir/C:/x`, from joining, is
   taken as `C:\x`.
 - `fork`, symbolic and hard links, Unix sockets, `socketpair`, signals
-  (Ctrl+C ends the process), IPv6, `epoll` and `eventfd` (`poll` takes
+  other than faults (Ctrl+C ends the process), IPv6, `epoll` and `eventfd` (`poll` takes
   pipes and sockets together).
 - `mmap` of a file reads it into memory: writes do not reach the file, and
   what others write to it later is not seen.
@@ -227,8 +249,9 @@ STDTRLIB.DLL), `poll` on pipes and sockets and non-blocking pipes
 (`pipes`), mappings (`mapping`; three of its child processes end with an
 access violation, as they should); its `mem64` section works with data above 4 GB
 (it needs `--mem 6G`). STDCXX64 (userland-std/stdcxx) tests C and C++ in a
-std program: 104 sizes, offsets and constants of the headers against the
-`libc` crate's, C functions, pthread locks, exceptions and panics through
+std program: 109 sizes, offsets and constants of the headers against the
+`libc` crate's, C functions, pthread locks, faults as
+signals, the stack protector, exceptions and panics through
 each other's frames, the order at exit, and the 93 checks of
 `userland64/c/samples/cxxtest.cpp` that do not need LIBC64. PMSTD64 (userland-std/pmstd64) is a PM program: a
 std thread walks a directory and the window shows the totals; with

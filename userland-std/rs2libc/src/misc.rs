@@ -1,5 +1,5 @@
 //! The rest: environment, process ids, `syscall`, signals (accepted and
-//! ignored: OS/2 reports faults as exceptions), memory mappings
+//! ignored in 32-bit programs; signal.rs has the 64-bit ones), memory mappings
 //! (anonymous ones are DosAllocMem objects), random numbers, and the
 //! dynamic-linker queries std makes (there is no dynamic linker: answers
 //! are "not found").
@@ -247,7 +247,9 @@ pub unsafe extern "C" fn syscall(nr: c_long, a1: usize, a2: usize, a3: usize, a4
 }
 
 // ---- Signals ----
+// (64-bit programs: those of faults are real, in signal.rs)
 
+#[cfg(target_arch = "x86")]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sigaction(sig: c_int, _act: *const libc::sigaction, old: *mut libc::sigaction) -> c_int {
     if !old.is_null() {
@@ -263,6 +265,7 @@ pub unsafe extern "C" fn sigaction(sig: c_int, _act: *const libc::sigaction, old
     0
 }
 
+#[cfg(target_arch = "x86")]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn signal(_sig: c_int, _h: libc::sighandler_t) -> libc::sighandler_t {
     libc::SIG_DFL
@@ -314,6 +317,7 @@ pub unsafe extern "C" fn pthread_sigmask(how: c_int, set: *const libc::sigset_t,
     unsafe { sigprocmask(how, set, old) }
 }
 
+#[cfg(target_arch = "x86")]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn raise(sig: c_int) -> c_int {
     unsafe { crate::start::_exit(128 + sig) }

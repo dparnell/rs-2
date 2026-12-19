@@ -72,6 +72,8 @@ pub unsafe extern "C" fn __rs2_exe_start(m: *mut crate::tls::Module, hmod: u32, 
         crate::frames::add(m);
         crate::thread::init_main();
         init_process(env, cmdline);
+        let mut faults = crate::signal::Registration::new();
+        faults.install();
         run_init(&*m);
         exit(main(ARGC, ARGV, crate::misc::environ as *const *const c_char))
     }
@@ -84,9 +86,12 @@ pub unsafe extern "C" fn __rs2_exe_start(m: *mut crate::tls::Module, hmod: u32, 
 pub unsafe extern "C" fn __rs2_thread_start(_m: *mut crate::tls::Module, param: usize, f: unsafe extern "C" fn(usize)) {
     unsafe {
         crate::tls::setup(null_mut());
+        let mut faults = crate::signal::Registration::new();
+        faults.install();
         f(param);
         // (pthreads do not come back.)
         crate::thread::run_tls_dtors();
+        faults.remove();
         crate::tls::teardown();
     }
 }

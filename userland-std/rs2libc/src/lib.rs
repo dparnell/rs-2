@@ -43,6 +43,8 @@ pub mod start;
 pub mod sync;
 #[cfg(target_arch = "x86_64")]
 pub mod posix;
+#[cfg(target_arch = "x86_64")]
+pub mod signal;
 pub mod malloc;
 pub mod math;
 pub mod string;

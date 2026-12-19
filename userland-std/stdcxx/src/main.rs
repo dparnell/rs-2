@@ -21,6 +21,8 @@ unsafe extern "C" {
     fn stdcxx_stdio() -> c_int;
     fn stdcxx_functions() -> c_int;
     fn stdcxx_locks() -> c_int;
+    fn stdcxx_signals() -> c_int;
+    fn stdcxx_smash(s: *mut c_char, n: c_int);
     fn stdcxx_leave_in_buffer();
     fn cxxtest_main(argc: c_int, argv: *const *const c_char) -> c_int;
     fn cxx_catches(n: c_int) -> c_int;
@@ -97,7 +99,7 @@ fn layouts(t: &mut T) {
     macro_rules! konst { ($($c:ident)*) => { $(want.push((stringify!($c), libc::$c as i64));)* } }
     size!("struct stat" libc::stat, "struct timespec" libc::timespec, "struct timeval" libc::timeval, "struct tm" libc::tm,
         "struct dirent" libc::dirent, "struct statvfs" libc::statvfs, "struct rusage" libc::rusage, "struct rlimit" libc::rlimit,
-        "struct utsname" libc::utsname, "struct passwd" libc::passwd, "struct sigaction" libc::sigaction, "siginfo_t" libc::siginfo_t,
+        "struct utsname" libc::utsname, "struct passwd" libc::passwd, "struct sigaction" libc::sigaction, "siginfo_t" libc::siginfo_t, "ucontext_t" libc::ucontext_t,
         "sigset_t" libc::sigset_t, "stack_t" libc::stack_t, "struct pollfd" libc::pollfd, "struct sockaddr_in" libc::sockaddr_in,
         "struct sockaddr_in6" libc::sockaddr_in6, "struct sockaddr_storage" libc::sockaddr_storage, "struct addrinfo" libc::addrinfo,
         "struct msghdr" libc::msghdr, "struct flock" libc::flock, "pthread_mutex_t" libc::pthread_mutex_t,
@@ -111,14 +113,14 @@ fn layouts(t: &mut T) {
         "struct dirent" dirent d_type, "struct dirent" dirent d_name, "struct statvfs" statvfs f_bavail, "struct statvfs" statvfs f_namemax,
         "struct rusage" rusage ru_maxrss, "struct rusage" rusage ru_nivcsw, "struct utsname" utsname machine, "struct passwd" passwd pw_dir,
         "struct sigaction" sigaction sa_flags, "struct addrinfo" addrinfo ai_addr, "struct addrinfo" addrinfo ai_next,
-        "struct msghdr" msghdr msg_flags, "struct flock" flock l_pid);
+        "struct msghdr" msghdr msg_flags, "struct flock" flock l_pid, "ucontext_t" ucontext_t uc_mcontext, "ucontext_t" ucontext_t uc_sigmask);
     want.push(("struct stat.st_mtim", std::mem::offset_of!(libc::stat, st_mtime) as i64));
     want.push(("CLOCKS_PER_SEC", 1_000_000));
     want.push(("BUFSIZ > 0", 1));
     konst!(O_CREAT O_EXCL O_TRUNC O_APPEND O_NONBLOCK O_CLOEXEC O_DIRECTORY F_SETFL F_DUPFD_CLOEXEC EAGAIN ENOTEMPTY ETIMEDOUT
         EINPROGRESS EOVERFLOW EILSEQ S_IFMT S_IFDIR S_IFREG MAP_PRIVATE MAP_ANONYMOUS MAP_FIXED MAP_NORESERVE PROT_EXEC MADV_DONTNEED
         SIGSEGV SIGCHLD SIGTERM SA_SIGINFO CLOCK_MONOTONIC _SC_PAGESIZE _SC_NPROCESSORS_ONLN LC_ALL LC_CTYPE POLLIN POLLOUT POLLHUP
-        SOL_SOCKET SO_REUSEADDR AF_INET6 EAI_NONAME RLIMIT_NOFILE RLIMIT_STACK PTHREAD_MUTEX_RECURSIVE WNOHANG);
+        SOL_SOCKET SO_REUSEADDR AF_INET6 EAI_NONAME RLIMIT_NOFILE RLIMIT_STACK PTHREAD_MUTEX_RECURSIVE WNOHANG REG_RIP REG_CR2);
     let mut bad = Vec::new();
     let mut n = 0;
     let mut e = (&raw const stdcxx_layout).cast::<Entry>();
@@ -166,6 +168,9 @@ fn mixed(t: &mut T) {
     let o = std::process::Command::new(&me).arg("child-exit-order").output().unwrap();
     let text = String::from_utf8_lossy(&o.stdout).replace('\r', "");
     t.check("exit: thread_local, then static destructors, C's buffers", text == "thread_local destructor\nstatic destructor\nbuffered by C", &text);
+    let o = std::process::Command::new(&me).arg("child-smash").output().unwrap();
+    let text = String::from_utf8_lossy(&o.stderr);
+    t.check("-fstack-protector", text.contains("stack smashing") && !o.status.success(), (&text, o.status));
 }
 
 fn main() {
@@ -180,13 +185,14 @@ fn main() {
             stdcxx_leave_in_buffer();
             std::process::exit(0);
         },
+        Some("child-smash") => unsafe { stdcxx_smash(std::ptr::null_mut(), 64) },
         Some(a) if a.starts_with("child") => std::process::exit(cxxtest()),
         _ => {}
     }
     println!("STDCXX64: C and C++ in a program with Rust's std");
     let mut t = T { pass: 0, fail: 0 };
     layouts(&mut t);
-    for (name, f) in [("stdio", stdcxx_stdio as unsafe extern "C" fn() -> c_int), ("C functions", stdcxx_functions), ("pthread locks", stdcxx_locks)] {
+    for (name, f) in [("stdio", stdcxx_stdio as unsafe extern "C" fn() -> c_int), ("C functions", stdcxx_functions), ("pthread locks", stdcxx_locks), ("faults as signals", stdcxx_signals)] {
         let line = unsafe { f() };
         t.check(name, line == 0, format!("layout.c:{line}, {}", std::io::Error::last_os_error()));
     }
