@@ -43,6 +43,10 @@ fn mount_volume(dev: Arc<dyn BlockDev>, optical: bool) -> Option<u8> {
     } else {
         crate::fs::fatfs::FatFs::mount(dev).ok()?
     };
+    mount_fs(fs)
+}
+
+fn mount_fs(fs: Arc<dyn FileSystem>) -> Option<u8> {
     // The letter is picked and taken under one lock (NET USE picks too).
     let _m = crate::fs::MOUNTING.lock();
     let d = super::next_letter()?;
@@ -83,8 +87,13 @@ pub fn mount_units(name: &str, units: Vec<(Arc<dyn BlockDev>, bool)>) -> (Vec<u8
         if parts.is_empty() {
             letters.extend(mount_volume(dev.clone(), false));
         }
+        let ends = parts.iter().map(|p| p.start + p.count).max();
         for p in parts {
             letters.extend(mount_volume(Arc::new(p), false));
+        }
+        // rs2's live ISO on a stick: the disc too.
+        if let Some(fs) = ends.and_then(|e| crate::fs::iso9660::mount_hybrid(&dev, e)) {
+            letters.extend(mount_fs(fs));
         }
         super::DISKS.lock().push(dev);
     }

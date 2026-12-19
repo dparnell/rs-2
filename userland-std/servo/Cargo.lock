@@ -6161,8 +6161,6 @@ dependencies = [
 [[package]]
 name = "servo-storage"
 version = "0.9.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2fc6c232d334f194f9f0bfbea355182a8c0b38348feee0ffdf6f526aeb8982df"
 dependencies = [
  "libc",
  "log",

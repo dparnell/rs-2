@@ -24,7 +24,7 @@ use crate::{clsmgr, obj, wps};
 const APP_OBJECTS: &[u8] = b"PM_InstallObject";
 const APP_CLASSES: &[u8] = b"PM_InstallClass";
 /// `PM_Workplace` `Rs2Desktop`: the version of rs2's desktop made.
-const DESKTOP_VERSION: &[u8] = b"20";
+const DESKTOP_VERSION: &[u8] = b"21";
 
 pub fn boot_drive() -> u8 {
     let mut d = 3u32;
@@ -102,6 +102,8 @@ fn defaults() -> Vec<(Vec<u8>, Vec<u8>)> {
         (b"Start Here;WPProgram;<WP_INFO>;PRESERVEOLD", b"EXENAME=?:\\OS2\\VIEW.EXE;PARAMETERS=START.INF;PROGTYPE=PM;OBJECTID=<WP_STARTHERE>"),
         (b"Start Here;WPShadow;<WP_ASSISTANCE>;PRESERVEOLD", b"SHADOWID=<WP_STARTHERE>;OBJECTID=<RS2_STARTHERESHADOW>"),
         (b"rs2 on^the Internet;WPUrl;<WP_ASSISTANCE>;PRESERVEOLD", b"URL=https://github.com/dparnell/rs-2;OBJECTID=<RS2_URL>"),
+        // Version 21: the browser (url.rs picks the program), on its home page.
+        (b"Web Browser;WPUrl;<WP_DESKTOP>;PRESERVEOLD", b"OBJECTID=<RS2_BROWSER>"),
         (b"OS/2 Window;WPProgram;<WP_PROMPTS>;PRESERVEOLD", b"EXENAME=*;PROGTYPE=WINDOWABLEVIO;OBJECTID=<WP_OS2WIN>"),
         (b"OS/2 Full Screen;WPProgram;<WP_PROMPTS>;PRESERVEOLD", b"EXENAME=*;PROGTYPE=FULLSCREEN;OBJECTID=<WP_OS2FS>"),
         // DOS sessions' prompts (version 9), as IBM's INI.RC has them.

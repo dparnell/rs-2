@@ -1,0 +1,71 @@
+Without a folder for temporary files (a live system's C: takes no long
+names), the storage of web pages is in memory, and they get no databases.
+sha256: 2fc6c232d334f194f9f0bfbea355182a8c0b38348feee0ffdf6f526aeb8982df
+
+--- a/client_storage.rs
++++ b/client_storage.rs
+@@ -429,6 +429,10 @@
+         bottle_id: i64,
+         name: String,
+     ) -> Result<(PathBuf, bool), ClientStorageErrorr<Self::Error>> {
++        // In memory: no folder for databases.
++        if self.base_dir.as_os_str().is_empty() {
++            return Err(ClientStorageErrorr::DirectoryCreationFailed);
++        }
+         let tx = self.connection.transaction()?;
+ 
+         // TODO: combine this into a single query (utilizing WITH and a join).
+@@ -674,13 +678,15 @@
+         let (generic_sender, generic_receiver) = generic_channel::channel().unwrap();
+         let mut temp_dir: Option<tempfile::TempDir> = None;
+         let has_config_dir = config_dir.is_some();
++        // (Where no folder for temporary files takes long names, everything
++        // is in memory.)
++        let in_memory = !has_config_dir && {
++            temp_dir = tempfile::tempdir().ok();
++            temp_dir.is_none()
++        };
+         let base_dir = config_dir
+-            .unwrap_or_else(|| {
+-                let tmp_dir = tempfile::tempdir().unwrap();
+-                let path = tmp_dir.path().to_path_buf();
+-                temp_dir = Some(tmp_dir);
+-                path
+-            })
++            .or_else(|| temp_dir.as_ref().map(|t| t.path().to_path_buf()))
++            .unwrap_or_default()
+             .join("clientstorage");
+         let storage_dir = match (has_config_dir, temporary_storage) {
+             (true, true) => {
+@@ -697,18 +703,26 @@
+             },
+             (_, false) => base_dir.join("default_v1"),
+         };
+-        std::fs::create_dir_all(&storage_dir)
+-            .expect("Failed to create ClientStorage storage directory");
++        if !in_memory {
++            std::fs::create_dir_all(&storage_dir)
++                .expect("Failed to create ClientStorage storage directory");
++        }
+         let sender_clone = generic_sender.clone();
+         thread::Builder::new()
+             .name("ClientStorageThread".to_owned())
+             .spawn(move || {
+                 // Keep temp_dir alive while the thread runs.
+                 let _ = temp_dir;
+-                let engine = SqliteEngine::new(storage_dir).unwrap_or_else(|error| {
+-                    warn!("Failed to initialize ClientStorage engine into storage dir: {error:?}");
++                let engine = if in_memory {
+                     SqliteEngine::memory().unwrap()
+-                });
++                } else {
++                    SqliteEngine::new(storage_dir).unwrap_or_else(|error| {
++                        warn!(
++                            "Failed to initialize ClientStorage engine into storage dir: {error:?}"
++                        );
++                        SqliteEngine::memory().unwrap()
++                    })
++                };
+                 ClientStorageThread::new(sender_clone, generic_receiver, engine).start();
+             })
+             .expect("Thread spawning failed");

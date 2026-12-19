@@ -1530,6 +1530,13 @@ fn options() -> Result<Options, String> {
     Ok(o)
 }
 
+/// `\OS2\SYSTEM` on the boot drive.
+fn system_folder() -> PathBuf {
+    let mut drive: ULONG = 0;
+    unsafe { DosQuerySysInfo(QSV_BOOT_DRIVE, QSV_BOOT_DRIVE, (&raw mut drive).cast(), 4) };
+    format!("{}:/OS2/SYSTEM", (b'@' + drive as u8) as char).into()
+}
+
 /// Where cookies, storage and settings are kept: a folder that takes long
 /// file names, beside the program.
 fn profile() -> Option<PathBuf> {
@@ -1572,10 +1579,16 @@ fn run(hab: HAB) -> Result<(), String> {
     let pem = match (&o.ca, &profile) {
         (Some(ca), _) => ca.clone(),
         (None, p) => {
-            let dir = p.clone().unwrap_or_else(std::env::temp_dir);
-            let f = dir.join("roots.pem");
-            std::fs::write(&f, embed::roots::pem()).map_err(|e| format!("{}: {e}", f.display()))?;
-            f.display().to_string()
+            // (On a live system no drive takes long names, so there is no
+            // profile; the system's folder there is in memory.)
+            let set = ["TEMP", "TMP"].iter().filter_map(std::env::var_os).map(PathBuf::from);
+            let mut dirs = p.iter().cloned().chain(set).chain([std::env::temp_dir(), system_folder()]);
+            dirs.find_map(|d| {
+                let f = d.join("roots.pem");
+                std::fs::write(&f, embed::roots::pem()).ok()?;
+                Some(f.display().to_string())
+            })
+            .ok_or("no folder for the certificates: set TEMP to one")?
         }
     };
 

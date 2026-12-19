@@ -17,3 +17,4 @@ debug = false
 # Made from the registry's by cargo.sh.
 [patch.crates-io]
 servo-script = { path = "target/patched/servo-script-0.9.0" }
+servo-storage = { path = "target/patched/servo-storage-0.9.0" }

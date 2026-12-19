@@ -69,6 +69,28 @@ extern "C" fn url_setup(obj: usize, setup: *const u8) -> u32 {
     1
 }
 
+/// rs2's own browser: WEB64 (docs/SERVO.md) from the boot drive, or from
+/// the live disc (the installer copies it from there); on machines with
+/// too little memory for it, or without it, WebRS2 (docs/BROWSER.md).
+fn own_browser() -> Vec<u8> {
+    // QSV_TOTPHYSMEM
+    let mut memory = 0u32;
+    unsafe { os2::DosQuerySysInfo(17, 17, &mut memory, 4) };
+    let boot = crate::desktop::boot_drive();
+    let big = (memory >= WEB64_MEMORY)
+        .then(|| alloc::format!("{}:\\OS2\\APPS\\WEB64.EXE", boot as char))
+        .into_iter()
+        .chain((memory >= WEB64_MEMORY).then(|| (b'C'..=b'Z').map(|d| alloc::format!("{}:\\WEB64.EXE", d as char))).into_iter().flatten());
+    big.chain([alloc::format!("{}:\\OS2\\APPS\\WEB.EXE", boot as char)])
+        .map(|p| p.into_bytes())
+        .find(|p| crate::util::file_exists(p))
+        .unwrap_or_default()
+}
+
+/// What WEB64 needs, a machine with 1 GB (C: in memory on a live system
+/// is not counted: 731 MB are left then).
+const WEB64_MEMORY: u32 = 600 << 20;
+
 extern "C" fn url_open(obj: usize, cnr: u32, view: u32, param: u32) -> u32 {
     if view == OPEN_SETTINGS {
         return som::call_parent(wps::ccd("WPUrl"), wps::cd("WPDataFile"), m::WPObject::wpOpen, &[obj, cnr as usize, view as usize, param as usize]) as u32;
@@ -76,11 +98,7 @@ extern "C" fn url_open(obj: usize, cnr: u32, view: u32, param: u32) -> u32 {
     let url = url_of(obj);
     let mut exe = setting(b"DefaultBrowserExe");
     if exe.is_empty() {
-        // None set up: rs2's own browser, WebRS2 (userland-std/web).
-        let own = alloc::format!("{}:\\OS2\\APPS\\WEB.EXE", crate::desktop::boot_drive() as char).into_bytes();
-        if crate::util::file_exists(&own) {
-            exe = own;
-        }
+        exe = own_browser();
     }
     if exe.is_empty() {
         let mut t = b"No web browser is set up (OS2.INI's WPURLDEFAULTSETTINGS DefaultBrowserExe).\n\nThe URL is:\n".to_vec();

@@ -5,7 +5,7 @@ use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use super::block::BlockDev;
+use super::block::{BlockDev, CacheKind};
 use super::{attr, FileInfo, FileSystem, FsFile, SetInfo, Stamp, VolumeInfo};
 use crate::api::err;
 
@@ -34,6 +34,60 @@ fn stamp(d: &[u8]) -> Stamp {
     let y = 1900 + d[0] as u16;
     let f = fat::Timestamp::new(y, d[1], d[2], d[3], d[4], d[5]);
     Stamp { date: f.date, time: f.time }
+}
+
+/// A disk read as a disc: sectors of 2048 bytes.
+struct AsDisc(Arc<dyn BlockDev>);
+
+impl BlockDev for AsDisc {
+    fn sector_size(&self) -> usize {
+        SECTOR
+    }
+    fn sector_count(&self) -> u64 {
+        self.0.sector_count() / self.each()
+    }
+    fn read(&self, lba: u64, buf: &mut [u8]) -> Result<(), u32> {
+        self.0.read(lba * self.each(), buf)
+    }
+    fn write(&self, _lba: u64, _buf: &[u8]) -> Result<(), u32> {
+        Err(err::WRITE_PROTECT)
+    }
+    fn cache_kind(&self) -> CacheKind {
+        self.0.cache_kind()
+    }
+    fn cache(&self) -> Option<&super::cache::Cache> {
+        self.0.cache()
+    }
+    fn usb_device(&self) -> Option<crate::drivers::xhci::Handle> {
+        self.0.usb_device()
+    }
+}
+
+impl AsDisc {
+    fn each(&self) -> u64 {
+        (SECTOR / self.0.sector_size()) as u64
+    }
+}
+
+/// The disc on a stick (or disk) a hybrid ISO image was written to, as
+/// rs2's own live ISO is: partitions, and an ISO 9660 volume that holds
+/// them all (`ends`: where the last one ends, in the disk's sectors). An
+/// old image's remains on a disk partitioned anew do not hold them.
+pub fn mount_hybrid(disk: &Arc<dyn BlockDev>, ends: u64) -> Option<Arc<dyn FileSystem>> {
+    if !matches!(disk.sector_size(), 512 | 1024 | 2048) {
+        return None;
+    }
+    let disc = AsDisc(disk.clone());
+    let mut s = vec![0u8; SECTOR];
+    disc.read(16, &mut s).ok()?;
+    if s[0] != 1 || &s[1..6] != b"CD001" {
+        return None;
+    }
+    let blocks = u32::from_le_bytes([s[80], s[81], s[82], s[83]]) as u64;
+    if ends > blocks * disc.each() {
+        return None;
+    }
+    Iso9660::mount(Arc::new(disc)).ok()
 }
 
 impl Iso9660 {

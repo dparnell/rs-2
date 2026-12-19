@@ -222,8 +222,12 @@ pub fn init() {
     disks.append(&mut usb_disks);
     optical.append(&mut usb_optical);
     let mut parts: Vec<part::Partition> = Vec::new();
+    let mut hybrids = Vec::new();
     for disk in &disks {
         let found = part::scan(disk);
+        if let Some(e) = found.iter().map(|p| p.start + p.count).max() {
+            hybrids.extend(crate::fs::iso9660::mount_hybrid(disk, e));
+        }
         if found.is_empty() {
             // Unpartitioned ("superfloppy") volume.
             if !try_mount_fat(disk.clone(), "disk: unpartitioned FAT volume")
@@ -399,6 +403,13 @@ pub fn init() {
         }
     }
     WANT.store(0, core::sync::atomic::Ordering::Relaxed);
+    // rs2's live ISO on a stick: the disc's own volume, after the boot one.
+    for fs in hybrids {
+        if let Some(d) = next_letter() {
+            crate::println!("disk: ISO 9660 volume beside the partitions");
+            crate::fs::mount(d, fs);
+        }
+    }
     // Every CD drive gets a letter, with or without a disc: the disc is
     // mounted when it is used (fs/cdrom.rs). Hard errors (medium removed)
     // go through the pop-up.

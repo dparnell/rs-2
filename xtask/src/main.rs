@@ -569,6 +569,7 @@ fn main() -> ExitCode {
                 files.clear();
                 walk(&esp, "", &mut files);
                 files.retain(|(_, d)| !d.ends_with("C.IMG"));
+                files.extend(web64().map(|p| (p, "OS2\\APPS\\WEB64.EXE".to_string())));
                 match boot_volume(&o, &esp) {
                     Some(Some(v)) => files.extend(v),
                     Some(None) => return ExitCode::FAILURE,
@@ -2882,6 +2883,18 @@ fn walk(dir: &Path, rel: &str, out: &mut image::FileList) {
     }
 }
 
+/// The web browser (docs/SERVO.md), when userland-std/servo/web64.sh has
+/// built it. On the ISO it is a file of the disc, which costs a live system
+/// no memory; C.IMG would.
+fn web64() -> Option<PathBuf> {
+    let p = root().join("target/web64/WEB64.EXE");
+    if p.exists() {
+        return Some(p);
+    }
+    eprintln!("no web browser: userland-std/servo/web64.sh builds it");
+    None
+}
+
 fn iso(o: &Opts, esp: &Path) -> bool {
     let mut files = Vec::new();
     walk(esp, "", &mut files);
@@ -2916,13 +2929,18 @@ Boot this disc (or a USB stick it was written to) on a UEFI or BIOS machine.\r\n
         let name = dest.rsplit(['/', '\\']).next().unwrap_or(dest).to_ascii_uppercase();
         extra.push((name, std::fs::read(src).expect("read a module")));
     }
+    // After the modules: files the loader leaves alone.
+    let modules = extra.len() - 1;
+    if let Some(p) = web64() {
+        extra.push(("WEB64.EXE".to_string(), std::fs::read(p).expect("read WEB64.EXE")));
+    }
     // MODULES.LOC at a fixed size, so that the boot volume can be built,
     // measured, and built again with the offsets in it at the same size.
     let loc_path = out.with_extension("loc.tmp");
     let bios = std::fs::read(bios_image()).ok();
     let loc_text = |offsets: &[u64]| {
         let mut t = String::new();
-        for (i, (name, data)) in extra.iter().enumerate().skip(1) {
+        for (i, (name, data)) in extra.iter().enumerate().skip(1).take(modules) {
             t.push_str(&format!("{name} {} {}\r\n", offsets[i], data.len()));
         }
         let mut b = t.into_bytes();
