@@ -71,7 +71,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y clang-19 libclang-19-dev libclang-cpp19-dev llvm-19-dev \
-            libllvmspirvlib-19-dev llvm-spirv-19 spirv-tools libspirv-tools-dev glslang-tools \
+            libllvmspirvlib-19-dev llvm-spirv-19 spirv-tools glslang-tools \
             cmake ninja-build ccache bison flex pkgconf python3-venv
           mkdir -p ~/ccache-bin
           for c in cc c++ gcc g++ clang-19; do ln -sf "$(command -v ccache)" ~/ccache-bin/$c; done
