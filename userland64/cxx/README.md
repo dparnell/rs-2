@@ -16,4 +16,6 @@ paths with drive letters and backslashes (`__filesystem/path.h`,
 `atomic::wait` on `__rs2_wait` (`atomic.cpp`), `getentropy` for
 `random_device` (`__config`) and the "C" locale functions
 (`locale_base_api.h`), type comparison (`typeinfo`) and finding unwind
-tables (libunwind's `AddressSpace.hpp`).
+tables (libunwind's `AddressSpace.hpp`). `_RS2_STD` marks what differs in
+the build for programs with Rust's std (docs/STD64.md): waits on the steady
+clock (`__config`).

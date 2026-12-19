@@ -44,6 +44,10 @@ Compared with what rs2libc defines, the program lacks 105 C functions:
 | `epoll_*`, `eventfd` | 4 | mio has build switches for `poll` and a pipe |
 | the rest (`prctl`, `mallinfo`, `sched_setaffinity`...) | 12 | small; some are weak and optional |
 
+(Counted before stage 2. After it 22 are missing besides fontconfig's: the
+checked calls, `epoll_*` and `eventfd`, and a few like `statx`, `mallinfo`,
+`pidfd_*` and names only the probe's headers used.)
+
 It also lacks 52 C++ runtime symbols. 29 are in rs2's libc++; most of the
 others are libstdc++'s, wanted by the prebuilt SpiderMonkey.
 
@@ -51,11 +55,11 @@ others are libstdc++'s, wanted by the prebuilt SpiderMonkey.
 
 Found by reading rs2's source; these are the real work:
 
-1. **One C library.** rs2libc has glibc's structure layouts and LIBC64 its
-   own, and both define `malloc` and `open`. C++ linked into a std program
-   has to use rs2libc: its missing functions, and headers that describe *its*
-   layouts (`struct stat`, `pthread_mutex_t`, `FILE`), then libc++ and
-   SpiderMonkey built against those.
+1. **One C library.** Done (stage 2), but for SpiderMonkey itself. rs2libc
+   has glibc's structure layouts and LIBC64 its own, and both define
+   `malloc` and `open`. C and C++ in std programs now have headers with
+   rs2libc's layouts, the functions it lacked, and a libc++ built on it
+   (docs/STD64.md, "C and C++").
 2. **mmap.** Done (stage 1). SpiderMonkey reserves address space (2044 MB
    for the JIT), commits parts of it with `MAP_FIXED`, and unmaps the ends
    of a mapping to align it; rs2libc's `mmap`, `munmap`, `mprotect` and
@@ -80,8 +84,9 @@ Each ends in something that can be checked under QEMU.
 
 1. **Memory and polling** (done): items 2-4, checked by STDTST64's sections
    `mapping` and `pipes`. Useful to every std program.
-2. **C++ in std programs**: item 1. Done when a std program calls a C++
-   function that throws and catches.
+2. **C++ in std programs** (done): item 1, checked by STDCXX64: C++ throws
+   and catches, exceptions pass through Rust's frames and panics through
+   C++'s, and libc++'s tests run in a std program.
 3. **SpiderMonkey alone**: built from source with the JIT off, evaluating
    scripts in a console program; then the JIT on.
 4. **Servo without a window**: the embedder above writes the PNG of a local
@@ -90,7 +95,7 @@ Each ends in something that can be checked under QEMU.
    and downloads, as a WPUrl object's browser on 64-bit machines. WebRS2
    stays for 32-bit ones.
 
-The riskiest are 2 and 3. If SpiderMonkey cannot be made to run, the plan
+The riskiest left is 3. If SpiderMonkey cannot be made to run, the plan
 stops there, with stages 1 and 2 still of use.
 
 The test's files are in `work/servo` (not in git): `probe/` the embedder,

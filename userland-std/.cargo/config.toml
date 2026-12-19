@@ -40,6 +40,7 @@ rustflags = [
 
 [env]
 CC_x86_64_unknown_linux_gnu = { value = "cc64.sh", relative = true }
+CXX_x86_64_unknown_linux_gnu = { value = "cxx64.sh", relative = true }
 AR_x86_64_unknown_linux_gnu = { value = "ar.sh", relative = true }
 # C code (ring) is compiled by clang with rs2libc's headers.
 CC_i686_unknown_linux_gnu = { value = "cc.sh", relative = true }

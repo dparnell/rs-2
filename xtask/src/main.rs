@@ -1838,6 +1838,7 @@ const STD_PROGRAMS: &[(&str, &str, bool)] = &[
 /// destination. They stay ELF.
 const STD_PROGRAMS64: &[(&str, &str)] = &[
     ("stdtest", "RS2\\STDTST64.EXE"),
+    ("stdcxx", "RS2\\STDCXX64.EXE"),
     ("pmstd64", "RS2\\PMSTD64.EXE"),
     ("stdtdll", "RS2\\DLL64\\STDTDLL.DLL"),
     (DYN_PROGRAM64, "RS2\\STDTRUST.EXE"),
@@ -1856,6 +1857,10 @@ const DYN_PROGRAM64: &str = "stdtrust";
 fn build_userland_std64() -> Option<image::FileList> {
     const TARGET: &str = "x86_64-unknown-linux-gnu";
     let dir = root().join("userland-std");
+    // Their C and C++ libraries (target/std64).
+    if !Command::new("sh").arg(root().join("userland64/c/cc64.sh")).arg("--std").status().ok()?.success() {
+        return None;
+    }
     let mut cmd = Command::new(std::env::var("CARGO").unwrap_or("cargo".into()));
     cmd.current_dir(&dir).args(["build", "--release", "--target", TARGET]).env_remove("CARGO_TARGET_DIR");
     let dynamic = |pkg: &str| pkg == DYN_PROGRAM64 || pkg == "stdtrlib";

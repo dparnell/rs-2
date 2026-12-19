@@ -1,0 +1,13 @@
+[package]
+name = "stdcxx"
+description = "Tests of C and C++ in a program with Rust's std on rs2 (64-bit)"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+rs2libc = { path = "../rs2libc" }
+libc = "0.2"
+
+[build-dependencies]
+cc = "1.1"

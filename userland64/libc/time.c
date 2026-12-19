@@ -11,7 +11,9 @@
 #include <sys/time.h>
 #include <unistd.h>
 
+#ifndef _RS2_STD
 ULONG _rs2_start_ms;
+#endif
 long timezone;
 int daylight;
 static char std_name[16] = "UTC", dst_name[16] = "";
@@ -26,6 +28,7 @@ long long _rs2_days_from_civil(long long y, unsigned m, unsigned d) {
     return era * 146097 + (long long)doe - 719468;
 }
 
+#ifndef _RS2_STD
 static void civil_from_days(long long z, int *y, int *m, int *d) {
     z += 719468;
     long long era = (z >= 0 ? z : z - 146096) / 146097;
@@ -38,16 +41,20 @@ static void civil_from_days(long long z, int *y, int *m, int *d) {
     *m = (int)(mp < 10 ? mp + 3 : mp - 9);
     *y = (int)(yy + (*m <= 2));
 }
+#endif
 
 static int is_leap(long long y) {
     return (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
 }
 
+#ifndef _RS2_STD
 static int days_in_month(long long y, int m) {
     static const char dm[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
     return m == 2 && is_leap(y) ? 29 : dm[m - 1];
 }
+#endif
 
+#ifndef _RS2_STD
 /* ---- time zones ---- */
 
 typedef struct {
@@ -332,6 +339,73 @@ struct tm *localtime_r(const time_t *__restrict t, struct tm *__restrict tm) {
     tm->tm_isdst = dst;
     return tm;
 }
+
+#else
+/* rs2libc has the clock and the time zone; what is the offset it finds? */
+long _rs2_tz_offset(time_t utc, int *isdst) {
+    struct tm tm;
+    localtime_r(&utc, &tm);
+    *isdst = tm.tm_isdst;
+    return -tm.tm_gmtoff;
+}
+
+static long std_off, dst_off;
+static int has_dst;
+
+/* The zone's two offsets: those of this year's months. */
+static void zone(void) {
+    struct timespec now;
+    clock_gettime(CLOCK_REALTIME, &now);
+    int dst;
+    std_off = dst_off = _rs2_tz_offset(now.tv_sec, &dst);
+    has_dst = 0;
+    for (int i = 0; i < 12; i++) {
+        long off = _rs2_tz_offset(now.tv_sec + i * 30 * 86400L, &dst);
+        if (dst)
+            has_dst = 1, dst_off = off;
+        else
+            std_off = off;
+    }
+    if (!has_dst)
+        dst_off = std_off;
+    timezone = std_off;
+    daylight = has_dst;
+    const char *tz = getenv("TZ");
+    char *out = std_name;
+    for (int part = 0; tz && part < 2; part++, out = dst_name) {
+        int n = 0;
+        while (n < 15 && isalpha((unsigned char)tz[n]))
+            out[n] = tz[n], n++;
+        out[n] = 0;
+        tz += n;
+        while (*tz && *tz != ',' && !isalpha((unsigned char)*tz))
+            tz++;
+    }
+    if (!std_name[0])
+        strcpy(std_name, "UTC");
+}
+#define tzset zone
+
+int timespec_get(struct timespec *ts, int base) {
+    return base == TIME_UTC && !clock_gettime(CLOCK_REALTIME, ts) ? base : 0;
+}
+
+double difftime(time_t a, time_t b) {
+    return (double)(a - b);
+}
+
+time_t timegm(struct tm *tm) {
+    long long y = tm->tm_year + 1900LL, mon = tm->tm_mon;
+    y += mon / 12;
+    mon %= 12;
+    if (mon < 0)
+        mon += 12, y--;
+    time_t t = (_rs2_days_from_civil(y, (unsigned)mon + 1, 1) + tm->tm_mday - 1) * 86400LL + tm->tm_hour * 3600LL +
+               tm->tm_min * 60LL + tm->tm_sec;
+    gmtime_r(&t, tm);
+    return t;
+}
+#endif
 
 struct tm *gmtime(const time_t *t) {
     return gmtime_r(t, &_rs2_self()->tm);

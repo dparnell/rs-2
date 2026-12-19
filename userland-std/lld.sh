@@ -39,6 +39,8 @@ if [ -n "$m64" ]; then
     trap 'rm -rf "$tmp"' EXIT
     env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS rustc --edition 2024 --target x86_64-unknown-linux-gnu -O -C panic=abort -C relocation-model=pic \
         ${shared:+--cfg dll} --check-cfg 'cfg(dll)' --emit=obj -o "$tmp/crt.o" "$dir/crt64.rs" || exit
+    # The C and C++ libraries for what rs2libc does not have (-lc, -lstdc++).
+    [ -f "$dir/../target/std64/libstdc++.a" ] || env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS "$dir/../userland64/c/cc64.sh" --std || exit
     # A DLL's name is its file's: libfoo.so or libfoo-HASH.so is FOO.
     name=$(basename "$out" | sed 's/^lib//; s/\.so$//; s/-[0-9a-f]\{8,\}$//' | tr '[:lower:]' '[:upper:]')
     n=$#
@@ -62,7 +64,7 @@ if [ -n "$m64" ]; then
         esac
         n=$((n - 1))
     done
-    "$lld" -flavor "$flavor" -L "$dir/syslib" -T "$dir/link64.ld" ${shared:+-soname=$name -Bsymbolic -u _DLL_InitTerm} "$tmp/crt.o" "$@" || exit
+    "$lld" -flavor "$flavor" -L "$dir/../target/std64" -L "$dir/syslib" -T "$dir/link64.ld" ${shared:+-soname=$name -Bsymbolic -u _DLL_InitTerm} "$tmp/crt.o" "$@" || exit
     nm=$(dirname "$lld")/llvm-nm
     [ -x "$nm" ] || nm=llvm-nm
     bad=$( { for l in $libs; do "$nm" -D --defined-only "$l" | awk '{ print "+", $NF }'; done

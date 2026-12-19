@@ -90,3 +90,13 @@ pub extern "C" fn dll_env() -> u32 {
         && std::env::var("PATH").is_ok()
         && std::fs::read(&exe).is_ok_and(|b| b.starts_with(b"\x7fELF"))) as u32
 }
+
+unsafe extern "C" {
+    fn inside_cxx(flag: *mut i32) -> i32;
+}
+
+/// C++ in the DLL: see inside.cpp.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dll_cxx(flag: *mut i32) -> i32 {
+    unsafe { inside_cxx(flag) }
+}

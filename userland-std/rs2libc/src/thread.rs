@@ -302,6 +302,15 @@ pub unsafe extern "C" fn sched_getaffinity(_pid: c_int, _size: size_t, _set: *mu
     crate::errno::fail(libc::ENOSYS)
 }
 
+pub fn gettid_u32() -> u32 {
+    unsafe { gettid() as u32 }
+}
+
+/// The size of the first thread's stack.
+pub fn main_stack() -> usize {
+    unsafe { (*&raw const MAIN).stack_hi - (*&raw const MAIN).stack_lo }
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gettid() -> c_int {
     let (tib, _) = info_blocks();
@@ -374,8 +383,8 @@ pub unsafe extern "C" fn __cxa_thread_atexit_impl(
     0
 }
 
-/// Run the calling thread's TLS destructors, then its key destructors.
-pub fn run_tls_dtors() {
+/// Run the calling thread's thread-local variables' destructors.
+pub fn run_variable_dtors() {
     let tcb = tls::tcb();
     unsafe {
         while !(*tcb).dtors.is_null() {
@@ -383,6 +392,14 @@ pub fn run_tls_dtors() {
             (*tcb).dtors = d.next;
             (d.f)(d.arg);
         }
+    }
+}
+
+/// Run the calling thread's TLS destructors, then its key destructors.
+pub fn run_tls_dtors() {
+    run_variable_dtors();
+    let tcb = tls::tcb();
+    unsafe {
         for _round in 0..4 {
             let mut any = false;
             for i in 1..KEYS {
@@ -402,48 +419,4 @@ pub fn run_tls_dtors() {
             }
         }
     }
-}
-
-// pthread mutexes and condition variables for C code (std uses futexes):
-// a mutex is a futex word (0 free, 1 locked, 2 contended).
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn pthread_mutex_init(m: *mut libc::pthread_mutex_t, _a: *const c_void) -> c_int {
-    unsafe { core::ptr::write_bytes(m, 0, 1) };
-    0
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn pthread_mutex_destroy(_m: *mut libc::pthread_mutex_t) -> c_int {
-    0
-}
-
-fn word(m: *mut libc::pthread_mutex_t) -> &'static AtomicU32 {
-    unsafe { &*(m as *const AtomicU32) }
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn pthread_mutex_lock(m: *mut libc::pthread_mutex_t) -> c_int {
-    let w = word(m);
-    if w.compare_exchange(0, 1, Ordering::Acquire, Ordering::Relaxed).is_ok() {
-        return 0;
-    }
-    while w.swap(2, Ordering::Acquire) != 0 {
-        crate::futex::wait(w, 2, None);
-    }
-    0
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn pthread_mutex_trylock(m: *mut libc::pthread_mutex_t) -> c_int {
-    if word(m).compare_exchange(0, 1, Ordering::Acquire, Ordering::Relaxed).is_ok() { 0 } else { libc::EBUSY }
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn pthread_mutex_unlock(m: *mut libc::pthread_mutex_t) -> c_int {
-    let w = word(m);
-    if w.swap(0, Ordering::Release) == 2 {
-        crate::futex::wake(w, 1);
-    }
-    0
 }

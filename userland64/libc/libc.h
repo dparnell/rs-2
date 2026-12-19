@@ -25,6 +25,17 @@
 /* Each thread's own state, found through one dword of thread-local
  * memory (DosAllocThreadLocalMemory). */
 #define _RS2_CACHE_BINS 63
+#ifdef _RS2_STD
+struct _rs2_thread {
+    char *strtok_next;
+    struct tm tm;
+    char asctime[32];
+    char tmpnam[32];
+    char strerror[48];
+};
+int __rs2_wait(const volatile void *addr, unsigned long long expected, int size, long ms);
+int __rs2_wake(const volatile void *addr, int n);
+#else
 struct _rs2_thread {
     int err;
     int sigdepth;
@@ -49,6 +60,7 @@ struct _rs2_thread {
     void *cache[_RS2_CACHE_BINS];
     unsigned char cached[_RS2_CACHE_BINS];
 };
+#endif
 HIDDEN void _rs2_cache_done(struct _rs2_thread *);
 HIDDEN struct _rs2_thread *_rs2_self(void);
 HIDDEN void _rs2_thread_done(void);

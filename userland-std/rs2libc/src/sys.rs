@@ -225,6 +225,8 @@ unsafe extern "C" {
     pub fn DosFreeModule(hmod: u32) -> APIRET;
     #[link_name = "DOSCALLS.454"]
     pub fn DosAllocThreadLocalMemory(cb: u32, p: *mut *mut u32) -> APIRET;
+    #[link_name = "DOSCALLS.278"]
+    pub fn DosQueryFSInfo(disk: u32, level: u32, buf: *mut u32, cb: u32) -> APIRET;
     #[link_name = "DOSCALLS.232"]
     pub fn DosEnterCritSec() -> APIRET;
     #[link_name = "DOSCALLS.233"]

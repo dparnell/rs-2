@@ -208,3 +208,16 @@ pub unsafe extern "C" fn memalign(align: size_t, size: size_t) -> *mut c_void {
 pub unsafe extern "C" fn aligned_alloc(align: size_t, size: size_t) -> *mut c_void {
     unsafe { memalign(align, size) }
 }
+
+/// What `malloc` really gave: dlmalloc's chunk header is the word before
+/// the block (its size, with flags in the low three bits; a block with
+/// neither "in use" flag is an object of its own, with a footer word).
+#[cfg(target_arch = "x86_64")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn malloc_usable_size(p: *const c_void) -> size_t {
+    if p.is_null() {
+        return 0;
+    }
+    let head = unsafe { *(p as *const usize).sub(1) };
+    (head & !7) - if head & 3 == 0 { 16 } else { 8 }
+}

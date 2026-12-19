@@ -46,13 +46,17 @@ fn my_sem() -> u32 {
 /// Wait while `*f == expected`, at most `ms` milliseconds. Returns false
 /// on a time-out, true when woken (or the value differed).
 pub fn wait(f: &AtomicU32, expected: u32, ms: Option<u32>) -> bool {
-    let addr = f as *const AtomicU32 as usize;
+    wait_while(f as *const AtomicU32 as usize, || f.load(Ordering::SeqCst) == expected, ms)
+}
+
+/// The same with any condition on what is at `addr`.
+pub fn wait_while(addr: usize, same: impl Fn() -> bool, ms: Option<u32>) -> bool {
     let sem = my_sem();
     let mut w = Waiter { addr, sem, woken: false, next: null_mut() };
     let wp = &mut w as *mut Waiter;
     {
         let mut b = bucket(addr).lock();
-        if f.load(Ordering::SeqCst) != expected {
+        if !same() {
             return true;
         }
         unsafe { (*wp).next = b.head };

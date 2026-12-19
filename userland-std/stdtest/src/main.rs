@@ -586,7 +586,12 @@ fn dlls(t: &mut T) {
         let rc = unsafe { DosCreateThread(&mut tid, foreign, &raw const arg as usize, 0, 65536) };
         unsafe { DosWaitThread(&mut tid, 0) };
         t.check("a DosCreateThread thread", rc == 0 && arg.1.load(Ordering::SeqCst) == 2, arg.1.load(Ordering::SeqCst));
+        let mut gone = 0;
+        let n = f!(c"dll_cxx", extern "C" fn(*mut i32) -> i32)(&raw mut gone);
+        t.check("a C++ exception in the DLL", n == 35, n);
         t.check("unload", unsafe { dlclose(h) } == 0, "");
+        let gone = unsafe { (&raw const gone).read_volatile() };
+        t.check("C++'s static destructor then", gone == 35, gone);
     }
     let out = std::process::Command::new("STDTRUST.EXE").arg("one two").output();
     let text = out.as_ref().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();

@@ -53,6 +53,8 @@ with `--static`.
   are `char`. There are no links.
 - **Locales**: only "C"; multibyte text is single bytes, so wide
   characters above 255 cannot be written to narrow streams.
+- **Programs with Rust's std** have a build of their own, on rs2libc:
+  [STD64.md](STD64.md), "C and C++".
 - **Compiler target**: `x86_64-unknown-none-elf` with `__RS2__` and
   `__OS2__` defined. (`__linux__` is not, for C either: it was while C
   programs were built for the Linux target, and would have misled

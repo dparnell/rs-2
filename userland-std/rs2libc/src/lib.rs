@@ -22,6 +22,7 @@
 //! - `file`: descriptors, files and directories over Dos* file calls.
 //! - `net`: BSD sockets over RS2API 201-218, getaddrinfo, poll.
 //! - `time`, `misc` (environment, signals as no-ops, random numbers...),
+//! - `sync`, `posix`: what C and C++ in a program call besides.
 //!   `string` (mem*/str*), `unwind` (the `unwinding` crate provides the
 //!   `_Unwind_*` functions std's panics use).
 
@@ -39,6 +40,9 @@ pub mod tls;
 #[cfg(target_arch = "x86_64")]
 pub mod frames;
 pub mod start;
+pub mod sync;
+#[cfg(target_arch = "x86_64")]
+pub mod posix;
 pub mod malloc;
 pub mod math;
 pub mod string;

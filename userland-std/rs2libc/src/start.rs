@@ -121,6 +121,9 @@ pub unsafe extern "C" fn __rs2_dll_init(m: *mut crate::tls::Module, _hmod: u32, 
         } else {
             if HOST.load(Ordering::Relaxed) == m {
                 run_atexit();
+            } else {
+                // C++ destructors of the DLL that goes.
+                run_atexit_in((*m).text());
             }
             crate::frames::remove(m);
         }
@@ -238,14 +241,24 @@ pub unsafe extern "C" fn __cxa_atexit(f: extern "C" fn(*mut c_void), arg: *mut c
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn exit(code: c_int) -> ! {
+    crate::thread::run_variable_dtors();
     run_atexit();
     crate::thread::run_tls_dtors();
     unsafe { _exit(code) }
 }
 
 fn run_atexit() {
+    run_atexit_in(0..usize::MAX);
+}
+
+/// Those of the functions in `text`, the last one first.
+fn run_atexit_in(text: core::ops::Range<usize>) {
     loop {
-        let Some((f, arg)) = ATEXIT.lock().pop() else { break };
+        let next = {
+            let mut l = ATEXIT.lock();
+            l.iter().rposition(|(f, _)| text.contains(f)).map(|i| l.remove(i))
+        };
+        let Some((f, arg)) = next else { break };
         unsafe {
             if let Some(arg) = arg {
                 let f: extern "C" fn(*mut c_void) = core::mem::transmute(f);

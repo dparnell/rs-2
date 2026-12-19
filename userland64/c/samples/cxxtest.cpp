@@ -17,6 +17,7 @@
 #include <cstring>
 #include <cwchar>
 #include <deque>
+#include <exception>
 #include <filesystem>
 #include <format>
 #include <fstream>
@@ -50,7 +51,12 @@
 #include <vector>
 #include <cfenv>
 #include <fcntl.h>
+#ifdef _RS2_STD   // in a program with Rust's std: userland-std/stdcxx
+#include <spawn.h>
+#include <sys/wait.h>
+#else
 #include <process.h>
+#endif
 #include <setjmp.h>
 #include <signal.h>
 #include <unistd.h>
@@ -185,7 +191,9 @@ static void test_exceptions() {
 }
 
 static jmp_buf jb;
+#ifndef _RS2_STD   // rs2libc calls no signal handlers
 static void on_segv(int) { longjmp(jb, 1); }
+#endif
 static void test_rtti() {
     Both b;
     Base *p = &b;
@@ -194,15 +202,23 @@ static void test_rtti() {
     check("type name", "4Both"s == typeid(*p).name());
     int (Base::*mf)() const = &Base::id;
     check("pointer to virtual member", (p->*mf)() == 4);
+#ifdef _RS2_STD
+    volatile bool hit = false;
+    if (setjmp(jb) == 0)
+        longjmp(jb, 1);
+    else
+        hit = true;
+#else
     // A signal handler's longjmp, then exceptions still work.
     signal(SIGSEGV, on_segv);
     bool hit = setjmp(jb) != 0;
     if (!hit)
         *(volatile int *)16 = 1;
     signal(SIGSEGV, SIG_DFL);
+#endif
     int got = 0;
     try { throw 9; } catch (int i) { got = i; }
-    check("throw after a caught SIGSEGV", hit && got == 9);
+    check("throw after longjmp", hit && got == 9);
 }
 
 static void test_static() {
@@ -407,10 +423,12 @@ static void test_threads() {
     ts.clear();
     check("thread_local", distinct == 4 && tl_counter == 100);
     check("thread_local destructors", tl_destroyed == 4);
+#ifndef _RS2_STD
     _beginthread([](void *) { tl.v = 1; }, 0, 0, 0);
     for (int i = 0; i < 100 && tl_destroyed < 5; i++)
         std::this_thread::sleep_for(10ms);
     check("thread_local in _beginthread", tl_destroyed == 5);
+#endif
     std::condition_variable cv;
     std::queue<int> q;
     int sum = 0;
@@ -552,10 +570,21 @@ static void test_modules() {}
 static void test_processes(const char *self) {
     auto run = [&](const char *what) {
         const char *argv[] = {self, what, nullptr};
+#ifdef _RS2_STD
+        pid_t pid;
+        int st = -1;
+        if (posix_spawn(&pid, self, nullptr, nullptr, (char *const *)argv, environ) || waitpid(pid, &st, 0) != pid)
+            return -1;
+        return WEXITSTATUS(st);
+    };
+    const int aborted = 255;
+#else
         return spawnv(P_WAIT, self, (char *const *)argv);
     };
-    check("uncaught exception: terminate", run("child-throw") == 3);
-    check("throw in noexcept: terminate", run("child-noexcept") == 3);
+    const int aborted = 3;
+#endif
+    check("uncaught exception: terminate", run("child-throw") == aborted);
+    check("throw in noexcept: terminate", run("child-noexcept") == aborted);
     check("exit code through exit()", run("child-exit") == 9);
     setenv("CXXTEST_EXIT", "1", 1);
     FILE *p = popen((std::string(self) + " child-exit").c_str(), "r");
@@ -566,6 +595,7 @@ static void test_processes(const char *self) {
     }
     unsetenv("CXXTEST_EXIT");
     check("static destructor at exit, cout flushed", "static destructor\n"s == b);
+#ifndef _RS2_STD
     std::remove("CXXTDLL.FIN");
     HMODULE h = 0;
     char failed[64];
@@ -583,9 +613,14 @@ static void test_processes(const char *self) {
     std::ifstream("CXXTDLL.FIN") >> fin;
     check("DLL's static destructor at DosFreeModule", fin == "destroyed");
     std::remove("CXXTDLL.FIN");
+#endif
 }
 
+#ifdef _RS2_STD
+extern "C" int cxxtest_main(int argc, char **argv) {
+#else
 int main(int argc, char **argv) {
+#endif
     if (argc > 1 && !std::strncmp(argv[1], "child", 5)) {
         if (!std::strcmp(argv[1], "child-throw"))
             throw MyError(99);

@@ -8,13 +8,26 @@
 #include <string.h>
 #include <fcntl.h>
 #include <unistd.h>
+#ifdef _RS2_STD
+/* With rs2libc (userland-std/libc): its descriptors have no text mode, so
+ * streams have none either. */
+#include <sys/wait.h>
+#define _rs2_rawread read
+#define _rs2_rawwrite write
+#define cwait(st, pid, opt) waitpid(pid, st, opt)
+#else
 #include <process.h>
+#endif
 
 #define F_READ 1
 #define F_WRITE 2
 #define F_EOF 4
 #define F_ERR 8
+#ifdef _RS2_STD
+#define F_TEXT 0
+#else
 #define F_TEXT 16
+#endif
 #define F_LBF 32
 #define F_NBF 64
 #define F_MYBUF 128
@@ -832,6 +845,30 @@ int mkstemps(char *t, int suffix) {
 
 /* popen: the command runs under the shell with one end of a pipe as its
  * standard input or output. */
+#ifdef _RS2_STD
+int _rs2_spawn_shell(const char *cmd, int theirs, int target);
+
+FILE *popen(const char *cmd, const char *mode) {
+    int reading = *mode == 'r', fds[2];
+    if (!reading && *mode != 'w') {
+        errno = EINVAL;
+        return 0;
+    }
+    if (pipe2(fds, O_CLOEXEC))
+        return 0;
+    int theirs = reading ? fds[1] : fds[0], mine = reading ? fds[0] : fds[1];
+    fflush(0);
+    int pid = _rs2_spawn_shell(cmd, theirs, reading ? 1 : 0);
+    close(theirs);
+    FILE *f = pid < 0 ? 0 : make(mine, reading ? F_READ : F_WRITE);
+    if (!f) {
+        close(mine);
+        return 0;
+    }
+    f->pid = pid;
+    return f;
+}
+#else
 FILE *popen(const char *cmd, const char *mode) {
     int reading = *mode == 'r';
     if (!reading && *mode != 'w') {
@@ -891,6 +928,8 @@ FILE *popen(const char *cmd, const char *mode) {
     return f;
 }
 
+#endif
+
 int pclose(FILE *f) {
     int pid = f->pid;
     fclose(f);
@@ -901,6 +940,14 @@ int pclose(FILE *f) {
         return -1;
     return st;
 }
+
+#ifdef _RS2_STD
+/* rs2libc's exit does not know of streams: the first on its list, so the
+ * last it calls. */
+__attribute__((constructor(101))) static void at_exit(void) {
+    atexit(_rs2_stdio_exit);
+}
+#endif
 
 /* <syslog.h>: to standard error, with the openlog identity. */
 static const char *log_ident;

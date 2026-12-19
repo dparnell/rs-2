@@ -7,6 +7,8 @@
 //! cc64 --libc            (just build the C library)
 //! cc64 --libcxx          (just build the C++ library)
 //! cc64 --flags C|CXX     (print clang's flags: userland64/cmake)
+//! cc64 --std             (build the C and C++ libraries of programs with Rust's std:
+//!                        target/std64, docs/STD64.md)
 //! ```
 //!
 //! When linking, `-Wl,A,B` passes A and B to the linker, and --export-libs
@@ -124,6 +126,9 @@ struct Tools {
     clang: Vec<String>,
     tmp: PathBuf,
     sysroot_bin: std::sync::OnceLock<Option<PathBuf>>,
+    /// Compiling for programs with Rust's std: rs2libc is the C library
+    /// (userland-std/include64 has its layouts).
+    std: bool,
 }
 
 /// Run a program; one that PATH only has as NAME.exe (rs2, Windows) too.
@@ -205,11 +210,18 @@ impl Tools {
     }
 
     fn ar(&self, lib: &Path, objs: &[PathBuf]) {
-        let _ = fs::remove_file(lib);
+        // Whole or not there: others may be waiting for it (lld.sh).
+        let new = lib.with_extension("a.new");
+        let _ = fs::remove_file(&new);
         let mut c = Command::new(self.tool("LLVM_AR", "llvm-ar"));
-        c.arg("rcs").arg(lib);
+        c.arg("rcs").arg(&new);
         self.args(&mut c, objs.iter().map(|o| s(o)).collect());
         run(c);
+        let _ = fs::remove_file(lib);
+        if let Err(e) = fs::rename(&new, lib) {
+            eprintln!("cc64: {}: {e}", lib.display());
+            exit(1);
+        }
     }
 
     /// Arguments, in a response file if they are long (rs2's command lines
@@ -230,6 +242,11 @@ impl Tools {
     /// Stacks grow over a guard page, so frames of a page or more must
     /// touch every page (clang's stack-clash protection).
     fn common(&self) -> Vec<String> {
+        if self.std {
+            let f = "--target=x86_64-unknown-linux-gnu -D__RS2__ -D__OS2__ -D_RS2_STD -nostdinc -fno-stack-protector -fPIC -fvisibility=hidden \
+                     -fno-plt -Xclang -fstack-clash-protection -O2 -ffunction-sections -fdata-sections";
+            return f.split_whitespace().map(String::from).collect();
+        }
         let t = format!("--target={TARGET}");
         let mut v = vec![t.as_str()];
         v.extend("-D__RS2__ -D__OS2__ -nostdinc -fno-stack-protector -fPIC -fvisibility=hidden -fno-plt".split(' '));
@@ -243,8 +260,15 @@ impl Tools {
         }
     }
 
-    fn cxx_dirs(&self) -> [PathBuf; 4] {
-        [self.ul.join("cxx/config"), self.llvm.join("libcxx/include"), self.llvm.join("libcxxabi/include"), self.ul.join("include")]
+    /// The C library's headers.
+    fn c_dirs(&self) -> Vec<PathBuf> {
+        let std = self.std.then(|| self.root.join("userland-std/include64"));
+        std.into_iter().chain([self.ul.join("include")]).collect()
+    }
+
+    fn cxx_dirs(&self) -> Vec<PathBuf> {
+        let cxx = [self.ul.join("cxx/config"), self.llvm.join("libcxx/include"), self.llvm.join("libcxxabi/include")];
+        cxx.into_iter().chain(self.c_dirs()).collect()
     }
 
     fn clang(&self) -> Command {
@@ -255,7 +279,7 @@ impl Tools {
 
     fn cc(&self, flags: &[String]) -> Command {
         let mut v = self.common();
-        self.isystem(&mut v, &[self.ul.join("include")]);
+        self.isystem(&mut v, &self.c_dirs());
         v.extend("-fexceptions -fasynchronous-unwind-tables -std=gnu11 -Wall -Wno-pointer-sign".split(' ').map(String::from));
         let mut c = self.clang();
         c.args(v).args(flags);
@@ -400,13 +424,46 @@ impl Tools {
         self.ar(&lib, &files(&obj, &["o"]));
     }
 
+    /// The C functions rs2libc does not have, for programs with Rust's std:
+    /// libc.a, which std's link line names.
+    fn build_std_libc(&self) {
+        let lib = self.lib("libc.a");
+        if self.current(std::slice::from_ref(&lib), &["libc", "include", "../userland-std/include64", "../userland-std/libc"]) {
+            return;
+        }
+        let o = self.lib("obj");
+        let _ = fs::remove_dir_all(&o);
+        make_dir(&o);
+        const FILES: [&str; 13] =
+            ["builtins.c", "ctype.c", "errno.c", "fenv.c", "math.c", "printf.c", "scanf.c", "setjmp.S", "stdio.c", "stdlib.c", "string.c", "strtod.c", "time.c"];
+        let own = self.root.join("userland-std/libc");
+        let mut jobs: Vec<PathBuf> = FILES.iter().chain(&["wide.c"]).map(|f| self.ul.join("libc").join(f)).collect();
+        jobs.extend(files(&own, &["c"]));
+        parallel(&jobs, |f| {
+            let stem = f.file_stem().unwrap_or_default();
+            let mut c = self.cc(&["-ffreestanding", "-fno-builtin", "-Werror"].map(String::from));
+            c.arg(format!("-D_RS2_FILE_{}", stem.to_string_lossy())).arg("-include").arg(own.join("weak.h")).arg("-I").arg(self.ul.join("libc")).arg("-c").arg(f);
+            c.arg("-o").arg(o.join(stem).with_extension("o"));
+            status(c, "clang").success()
+        });
+        self.ar(&lib, &files(&o, &["o"]));
+    }
+
     /// The C++ library, for programs that use LIBC64.DLL or (static) libc.a:
     /// the two differ in how the C library's data is declared.
     ///   LIBCXX64.DLL    libc++, libc++abi and libunwind (C:\RS2\DLL64)
     ///   libcxx64s.a     the same, to link in
+    /// With `std`: the same without libunwind (rs2libc has Rust's unwinder),
+    /// as the libstdc++.a that the cc crate has programs linked to.
     fn build_libcxx(&self, is_static: bool) -> PathBuf {
-        let out = self.lib(if is_static { "libcxx64s.a" } else { "LIBCXX64.DLL" });
-        if self.current(std::slice::from_ref(&out), &["cxx", "include", "link64.ld"]) {
+        let out = self.lib(if self.std {
+            "libstdc++.a"
+        } else if is_static {
+            "libcxx64s.a"
+        } else {
+            "LIBCXX64.DLL"
+        });
+        if self.current(std::slice::from_ref(&out), &["cxx", "include", "link64.ld", "../userland-std/include64"]) {
             return out;
         }
         let o = self.lib(if is_static { "cxxobjs" } else { "cxxobj" });
@@ -431,7 +488,11 @@ impl Tools {
             &["libcxx/src", "libc"],
         );
         let abi = flags(
-            "-std=c++23 -D_LIBCXXABI_BUILDING_LIBRARY -D_LIBCPP_BUILDING_LIBRARY -DLIBCXXABI_USE_LLVM_UNWINDER",
+            if self.std {
+                "-std=c++23 -D_LIBCXXABI_BUILDING_LIBRARY -D_LIBCPP_BUILDING_LIBRARY -DHAVE___CXA_THREAD_ATEXIT_IMPL"
+            } else {
+                "-std=c++23 -D_LIBCXXABI_BUILDING_LIBRARY -D_LIBCPP_BUILDING_LIBRARY -DLIBCXXABI_USE_LLVM_UNWINDER"
+            },
             &["libcxxabi/src", "libcxx/src", "libunwind/include"],
         );
         let (u, ud) = ("-D_LIBUNWIND_IS_BAREMETAL", ["libunwind/include", "libunwind/src"]);
@@ -444,7 +505,7 @@ impl Tools {
             }
         }
         for f in files(&l.join("libcxxabi/src"), &["cpp"]) {
-            if !["cxa_noexception", "cxa_thread_atexit"].contains(&stem(&f).as_str()) {
+            if stem(&f) != "cxa_noexception" && (self.std || stem(&f) != "cxa_thread_atexit") {
                 jobs.push((f.clone(), format!("abi-{}.o", stem(&f)), abi.clone()));
             }
         }
@@ -457,6 +518,9 @@ impl Tools {
             let p = l.join("libunwind/src").join(n);
             jobs.push((p.clone(), format!("unw-{}.o", stem(&p)), f.clone()));
         }
+        if self.std {
+            jobs.retain(|j| !j.1.starts_with("unw-"));
+        }
         parallel(&jobs, |(src, name, flags)| {
             let mut c = if is_cxx(&s(src)) { self.cxxc(flags) } else { self.cc(flags) };
             c.arg("-c").arg(src).arg("-o").arg(o.join(name));
@@ -464,6 +528,10 @@ impl Tools {
         });
         let objs = files(&o, &["o"]);
         if is_static {
+            if self.std {
+                // Its other name.
+                self.ar(&self.lib("libc++.a"), &objs);
+            }
             self.ar(&out, &objs);
         } else {
             let _ = fs::remove_file(&out);
@@ -561,6 +629,7 @@ fn build() -> i32 {
     let mut args = std::env::args().skip(1);
     let (mut flags, mut out, mut rc) = (None, None, None);
     let (mut pm, mut dll, mut compile_only, mut libc_only, mut libcxx_only, mut is_static, mut cxx) = (false, false, false, false, false, false, false);
+    let mut for_std = false;
     let (mut cflags, mut inputs): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
     let (mut ldflags, mut export_libs) = (Vec::<String>::new(), false);
     while let Some(a) = args.next() {
@@ -575,6 +644,7 @@ fn build() -> i32 {
             "--libc" => libc_only = true,
             "--libcxx" => libcxx_only = true,
             "--cxx" => cxx = true,
+            "--std" => for_std = true,
             "--static" => is_static = true,
             "--export-libs" => export_libs = true,
             f if f.starts_with("-Wl,") => ldflags.extend(f[4..].split(',').map(String::from)),
@@ -604,7 +674,21 @@ fn build() -> i32 {
         clang: env("CLANG").unwrap_or("clang".into()).split_whitespace().map(String::from).collect(),
         tmp: tmp.0.clone(),
         sysroot_bin: Default::default(),
+        std: for_std,
     };
+    if for_std {
+        let t = Tools { libdir: t.root.join("target/std64"), ..t };
+        make_dir(&tmp.0);
+        make_dir(&t.libdir);
+        // cargo links programs side by side, and each link may come here.
+        let lock = fs::File::create(t.libdir.join("lock"));
+        if let Ok(l) = &lock {
+            let _ = l.lock();
+        }
+        t.build_std_libc();
+        t.build_libcxx(true);
+        return 0;
+    }
     if let Some(f) = flags {
         let mut v = t.common();
         if f == "C" {

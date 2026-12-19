@@ -5,7 +5,7 @@
 ENTRY(_start)
 SECTIONS {
     . = 0x10000;
-    .text : { PROVIDE_HIDDEN(__text_start = .); *(.text.start) *(.text .text.*) PROVIDE_HIDDEN(__text_end = .); }
+    .text : { PROVIDE_HIDDEN(__text_start = .); *(.text.start) *(.text .text.*) }
     .rodata : { *(.rodata .rodata.*) }
     .gcc_except_table : { *(.gcc_except_table .gcc_except_table.*) }
     .eh_frame_hdr : { PROVIDE_HIDDEN(__eh_frame_hdr_start = .); *(.eh_frame_hdr) }
@@ -14,7 +14,10 @@ SECTIONS {
     .dynstr : { *(.dynstr) }
     .hash : { *(.hash) }
     .rela.dyn : { *(.rela.dyn) *(.rela.plt) }
+    /* Code can be in sections of other names too (libc++ has operator new
+       in __lcxx_override): all of the first segment is the module's. */
     . = ALIGN(0x10000);
+    PROVIDE_HIDDEN(__text_end = .);
     .data : { *(.data .data.*) }
     .init_array : {
         PROVIDE_HIDDEN(__init_array_start = .);

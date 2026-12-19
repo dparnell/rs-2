@@ -1,0 +1,91 @@
+/* Functions userland64/libc's files define that rs2libc has too: rs2libc's
+ * are used (cc64 --std puts this before each file, with the file's name). */
+#if defined(_RS2_FILE_errno)
+#pragma weak strerror
+#endif
+#if defined(_RS2_FILE_math)
+#pragma weak acos
+#pragma weak acosf
+#pragma weak acosh
+#pragma weak acoshf
+#pragma weak asin
+#pragma weak asinf
+#pragma weak asinh
+#pragma weak asinhf
+#pragma weak atan
+#pragma weak atan2
+#pragma weak atan2f
+#pragma weak atanf
+#pragma weak atanh
+#pragma weak atanhf
+#pragma weak cbrt
+#pragma weak cbrtf
+#pragma weak ceil
+#pragma weak ceilf
+#pragma weak cos
+#pragma weak cosf
+#pragma weak cosh
+#pragma weak coshf
+#pragma weak exp
+#pragma weak exp2
+#pragma weak exp2f
+#pragma weak expf
+#pragma weak expm1
+#pragma weak expm1f
+#pragma weak fabs
+#pragma weak fabsf
+#pragma weak fdim
+#pragma weak fdimf
+#pragma weak floor
+#pragma weak floorf
+#pragma weak fma
+#pragma weak fmaf
+#pragma weak fmax
+#pragma weak fmaxf
+#pragma weak fmin
+#pragma weak fminf
+#pragma weak fmod
+#pragma weak fmodf
+#pragma weak hypot
+#pragma weak hypotf
+#pragma weak log
+#pragma weak log10
+#pragma weak log10f
+#pragma weak log1p
+#pragma weak log1pf
+#pragma weak log2
+#pragma weak log2f
+#pragma weak logf
+#pragma weak pow
+#pragma weak powf
+#pragma weak round
+#pragma weak roundf
+#pragma weak sin
+#pragma weak sinf
+#pragma weak sinh
+#pragma weak sinhf
+#pragma weak sqrt
+#pragma weak sqrtf
+#pragma weak tan
+#pragma weak tanf
+#pragma weak tanh
+#pragma weak tanhf
+#pragma weak trunc
+#pragma weak truncf
+#endif
+#if defined(_RS2_FILE_string)
+#pragma weak bcmp
+#pragma weak memchr
+#pragma weak memcmp
+#pragma weak memcpy
+#pragma weak memmove
+#pragma weak memset
+#pragma weak strchr
+#pragma weak strcmp
+#pragma weak strcpy
+#pragma weak strdup
+#pragma weak strlen
+#pragma weak strncmp
+#pragma weak strnlen
+#pragma weak strrchr
+#endif

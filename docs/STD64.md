@@ -145,6 +145,43 @@ not dropped when those threads end, and their memory is freed with the
 process. rs2libc copies in one process each remember what kind of file a
 handle is: a handle should be closed by the module that opened it.
 
+## C and C++
+
+A std program can have C and C++ in it, compiled by its build script with
+the `cc` crate (`cpp(true)` for C++) or by crates it uses. They share one C
+library, one heap and one unwinder with Rust:
+
+- `cc64.sh` and `cxx64.sh` are the compilers (`.cargo/config.toml` names
+  them to the `cc` crate): clang with the headers in `include64`, which
+  have rs2libc's layouts and constants (glibc's: `struct stat`, `struct
+  tm`, `O_CREAT`...), and LIBC64's headers for the rest. `__linux__`,
+  `__RS2__` and `__OS2__` are defined, `__GLIBC__` is not.
+- **C functions.** rs2libc has files, memory, threads, processes and the
+  like, the pthread locks among them (sync.rs). What else C has, stdio,
+  `printf`, `qsort`, `strtod`, `setjmp`, `mktime`, is LIBC64's source
+  (userland64/libc) compiled on top of it: `target/std64/libc.a`, with the
+  glue in `userland-std/libc`. The linker takes from it only what rs2libc
+  does not define.
+- **C++.** `target/std64/libstdc++.a` (also `libc++.a`) is the libc++ and
+  libc++abi of CXX64.md built the same way, without LLVM's unwinder: they
+  use the one Rust's panics use. An exception can pass through Rust frames
+  declared `extern "C-unwind"`, running their destructors, and a panic
+  through C++ frames; `catch (...)` sees a panic and has to rethrow it.
+  Rust cannot catch an exception (`catch_unwind` ends the process).
+- `cc64.sh --std` (userland64/c) builds both libraries; `cargo xtask` runs
+  it, and `lld.sh` when they are missing.
+- **Exit** runs thread 1's `thread_local` destructors, then `atexit`
+  functions and static destructors, then flushes C's streams. When a DLL is
+  unloaded its static destructors run.
+
+What to know: streams are binary (a program that wants CR LF in a file
+writes it); signal handlers are never called; `abort` ends the program with
+code 255; `__attribute__((destructor))` functions are not called (C++'s
+static destructors are). Linking fails for functions nobody has:
+`inet_pton`, `select`, `spawnv`, the `__*_chk` ones of `_FORTIFY_SOURCE`.
+A DLL and a program that each link C code have a `stdout` buffer each. The
+linker on rs2 itself (SDK64's rs2ld) does not know these libraries yet.
+
 ## Memory mappings
 
 `mmap`, `munmap`, `mprotect` and `madvise` work on ranges of pages in the
@@ -159,9 +196,9 @@ always readable and writable.
 
 ## Not there yet
 
-- Linking with C code that uses LIBC64.DLL: both define `malloc`, `open`
-  and the rest. Through a DLL with a C interface it works, since each
-  module has its own.
+- Linking with C code that was compiled for LIBC64.DLL: the two libraries
+  have different layouts. Compile it as above, or put it in a DLL with a C
+  interface.
 - A target of its own: to the compiler it is Linux (`cfg!(unix)`,
   `target_os = "linux"`), `std::path` uses `/`: rs2libc takes both `/` and
   `\` and gives `/` (`current_dir`, `current_exe`, `canonicalize`), but
@@ -178,16 +215,21 @@ always readable and writable.
 
 ```text
 cargo xtask run --headless --timeout 150 --mem 6G --init "RS2\STDTST64.EXE"
+cargo xtask run --headless --timeout 150 --mem 6G --init "RS2\STDCXX64.EXE"
 cargo xtask run --headless --timeout 60 --init "RS2\PMSTD64.EXE /SELFTEST C:\OS2"
 ```
 
-STDTST64 (userland-std/stdtest, also built as the 32-bit STDTEST) makes 158
+STDTST64 (userland-std/stdtest, also built as the 32-bit STDTEST) makes 162
 checks: threads, synchronisation, thread-locals and their destructors,
 files, directories, locks, times, the environment, panics, TCP and UDP,
 child processes, memory, DLLs (STDTDLL.DLL, and STDTRUST.EXE on
 STDTRLIB.DLL), `poll` on pipes and sockets and non-blocking pipes
 (`pipes`), mappings (`mapping`; three of its child processes end with an
 access violation, as they should); its `mem64` section works with data above 4 GB
-(it needs `--mem 6G`). PMSTD64 (userland-std/pmstd64) is a PM program: a
+(it needs `--mem 6G`). STDCXX64 (userland-std/stdcxx) tests C and C++ in a
+std program: 104 sizes, offsets and constants of the headers against the
+`libc` crate's, C functions, pthread locks, exceptions and panics through
+each other's frames, the order at exit, and the 93 checks of
+`userland64/c/samples/cxxtest.cpp` that do not need LIBC64. PMSTD64 (userland-std/pmstd64) is a PM program: a
 std thread walks a directory and the window shows the totals; with
 `/SELFTEST` it checks std and PM together.

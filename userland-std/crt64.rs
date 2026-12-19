@@ -13,6 +13,10 @@ unsafe extern "C" {
     static mut RS2_MODULE: Module;
 }
 
+/// What C++ gives `__cxa_atexit` for "this module".
+#[unsafe(no_mangle)]
+pub static __dso_handle: usize = 0;
+
 #[cfg(not(dll))]
 mod exe {
     use super::*;

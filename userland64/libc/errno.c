@@ -128,7 +128,9 @@ char *strsignal(int sig) {
     case SIGKILL: return "Killed";
     case SIGSEGV: return "Access violation";
     case SIGTERM: return "Terminated";
+#ifdef SIGBREAK
     case SIGBREAK: return "Break";
+#endif
     default: return "Unknown signal";
     }
 }
