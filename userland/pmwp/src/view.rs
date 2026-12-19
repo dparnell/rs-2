@@ -191,6 +191,11 @@ pub fn reserve_desktop(bottom: i32, top: i32) {
     }
 }
 
+/// Is `frame` the desktop's window?
+pub fn is_desktop(frame: u32) -> bool {
+    wins().iter().any(|w| w.desktop && w.frame == frame)
+}
+
 fn size_child(w: usize) {
     let (client, child) = (wins()[w].client, wins()[w].child);
     let (b, t) = if wins()[w].desktop { unsafe { DESK_RESERVE } } else { (0, 0) };

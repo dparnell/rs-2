@@ -38,6 +38,9 @@ pub const SPTR_RS2_FOLDER_OPEN: u32 = 41;
 /// up; its hot spot is the pointer's.
 pub const SPTR_RS2_PICKED: u32 = 42;
 
+/// rs2's own: the hand over a link (OS/2 has none).
+pub const SPTR_RS2_HAND: u32 = 43;
+
 /// A system pointer or icon.
 pub struct SysPointer {
     pub image: Image,
@@ -94,6 +97,31 @@ fn centred(rows: &[&str]) -> (Image, Point) {
     let at = ((SIZE - w) / 2, (SIZE - h) / 2);
     (art(rows, at, true), Point::new(at.0 + w / 2, SIZE - 1 - (at.1 + h / 2)))
 }
+
+const HAND: [&str; 22] = [
+    "     ##          ",
+    "    #..#         ",
+    "    #..#         ",
+    "    #..#         ",
+    "    #..#         ",
+    "    #..#         ",
+    "    #..###       ",
+    "    #..#..###    ",
+    "    #..#..#..##  ",
+    "    #..#..#..#.# ",
+    "### #..#..#..#..#",
+    "#..##........#..#",
+    "#...#...........#",
+    " #..#...........#",
+    "  #.#...........#",
+    "  #.............#",
+    "   #............#",
+    "   #...........# ",
+    "    #..........# ",
+    "    #..........# ",
+    "     #........#  ",
+    "     ##########  ",
+];
 
 const ARROW: [&str; 19] = [
     "#           ",
@@ -451,6 +479,7 @@ pub fn system(id: u32) -> Option<SysPointer> {
             }
             pointer(img, Point::new(0, SIZE - 1))
         }
+        SPTR_RS2_HAND => pointer(art(&HAND, (7, 4), false), Point::new(12, SIZE - 5)),
         SPTR_TEXT => {
             let (i, h) = centred(&TEXT);
             pointer(i, h)

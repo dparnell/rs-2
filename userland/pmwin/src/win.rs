@@ -711,11 +711,15 @@ pub fn set_focus(h: u32) {
     }
     // The frames around it remember it (QWL_HWNDFOCUSSAVE): a frame
     // inside another window (an MDI document) as well as the top-level
-    // one; a frame that has the focus itself (no client to pass it to)
-    // remembers itself. Borland's OWL walks up the parents from a frame's
+    // one. A frame that gets the focus itself still knows the window in it
+    // that had it last (it passes the focus on to that: a dialog's first
+    // field, an editor's text); one without such a window remembers
+    // itself. Borland's OWL walks up the parents from a frame's
     // QWL_HWNDFOCUSSAVE to the frame and looped for ever from 0 (PRNTPREV
     // as soon as its menu was used).
-    let mut p = if st().frames.contains_key(&h) { h } else { st().desk.get(h).map_or(0, |w| w.parent) };
+    let own = st().frames.get(&h).map(|f| f.focus_save);
+    let keeps = own.is_some_and(|s| s != h && s != 0 && st().desk.is_ancestor(h, s));
+    let mut p = if own.is_some() && !keeps { h } else { st().desk.get(h).map_or(0, |w| w.parent) };
     while p != 0 && p != HWND_DESKTOP {
         if let Some(f) = st().frames.get_mut(&p) {
             f.focus_save = h;

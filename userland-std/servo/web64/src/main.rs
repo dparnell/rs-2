@@ -1,0 +1,1713 @@
+//! WEB64.EXE: rs2's web browser for 64-bit machines: Servo in a
+//! Presentation Manager window (docs/SERVO.md).
+//!
+//!   WEB64 [URL-or-file] [options]
+//!
+//!   --profile DIR    keep cookies, storage and settings there
+//!   --ca FILE        trust the certificates in this PEM file, not Mozilla's
+//!   --log            write Servo's log to the standard output (RS2_LOG=debug,
+//!                    info, warn)
+//!
+//! The window's thread runs Servo's embedding side too: Servo's threads wake
+//! it with WMU_WAKE, and `App::spin` lets Servo work. What Servo asks for
+//! meanwhile (dialogs, new tabs...) is only noted ([`Action`]) and done after
+//! it has returned, since a dialog runs the message loop, and so Servo, again.
+//!
+//! Keys: Ctrl+T new tab, Ctrl+W close it, Ctrl+Tab the next one, Ctrl+L or F6
+//! the address, Alt+Left and Alt+Right back and forward, F5 or Ctrl+R reload,
+//! Ctrl with + - 0 the size of things, F11 the whole screen.
+
+mod download;
+mod keys;
+mod pm;
+
+use std::cell::{Cell, OnceCell, RefCell};
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+use std::ptr::null_mut;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+
+use dpi::PhysicalSize;
+use os2::*;
+use rs2libc as _;
+use servo::*;
+use std::println;
+use url::Url;
+
+use download::Download;
+use embed::gl;
+use pm::{Item, Low, high16, low16, send, z};
+
+os2::app_type!(PM);
+os2::resources!();
+
+const NAME: &str = "Web Browser";
+
+const ID_BACK: u16 = 101;
+const ID_FORWARD: u16 = 102;
+const ID_RELOAD: u16 = 103;
+const ID_HOME: u16 = 104;
+const ID_MENU: u16 = 105;
+const ID_URL: u16 = 106;
+const ID_VIEW: u16 = 107;
+const ID_TABS: u16 = 108;
+const ID_LIST: u16 = 109;
+const ID_TIP: u16 = 110;
+
+const IDM_NEW_TAB: u16 = 201;
+const IDM_CLOSE_TAB: u16 = 202;
+const IDM_SET_HOME: u16 = 203;
+const IDM_DOWNLOADS: u16 = 204;
+const IDM_CANCEL_DOWNLOADS: u16 = 205;
+const IDM_LARGER: u16 = 206;
+const IDM_SMALLER: u16 = 207;
+const IDM_NORMAL: u16 = 208;
+const IDM_CLEAR: u16 = 209;
+const IDM_ABOUT: u16 = 210;
+const IDM_FULL: u16 = 211;
+const IDM_SAVE_PAGE: u16 = 212;
+/// The items of a page's context menu.
+const IDM_CONTEXT: u16 = 1000;
+const IDM_SAVE_LINK: u16 = 1900;
+const IDM_SAVE_IMAGE: u16 = 1901;
+
+const WMU_WAKE: ULONG = WM_USER + 1;
+/// A drop-down list closes (mp1: its choice counts).
+const WMU_LIST: ULONG = WM_USER + 2;
+/// A download has news.
+const WMU_DOWNLOAD: ULONG = WM_USER + 3;
+/// Another start of the program left an address in the `Letterbox`.
+const WMU_OPEN: ULONG = WM_USER + 4;
+
+const WM_RS2_WHEEL: ULONG = 0x0ff9;
+const WM_RS2_HWHEEL: ULONG = 0x0ffa;
+
+/// rs2's own system pointer, for links.
+const SPTR_RS2_HAND: ULONG = 43;
+
+const TIMER_MENU: ULONG = 1;
+
+const TABS_H: i32 = 26;
+const TOOLBAR_H: i32 = 34;
+const STATUS_H: i32 = 20;
+
+/// What Servo asked for while it ran.
+enum Action {
+    NewView(WebView, CreateNewWebViewRequest),
+    Control(WebView, EmbedderControl),
+    HideControl(EmbedderControlId),
+    Permission(WebView, PermissionRequest),
+    Login(AuthenticationRequest),
+    Closed(WebView),
+    Crashed(WebView, String),
+    Fullscreen(bool),
+    Loaded(WebView),
+    Download(Url),
+    /// The page is Servo's notice that it cannot show this.
+    Unshowable(WebView, Url),
+}
+
+struct App {
+    hab: HAB,
+    frame: HWND,
+    client: HWND,
+    view: HWND,
+    strip: HWND,
+    address: HWND,
+    buttons: [HWND; 5],
+    tip: HWND,
+    servo: RefCell<Option<Servo>>,
+    context: OnceCell<Rc<gl::Context>>,
+    tabs: RefCell<Vec<WebView>>,
+    current: Cell<usize>,
+    actions: RefCell<VecDeque<Action>>,
+    /// Inside Servo: PM messages must not call it again.
+    spinning: Cell<bool>,
+    /// A dialog is open: the next one waits.
+    modal: Cell<bool>,
+    /// There is a new frame.
+    dirty: Cell<bool>,
+    chrome: Cell<bool>,
+    shown: RefCell<Shown>,
+    cursor: Cell<HPOINTER>,
+    buttons_down: Cell<u32>,
+    inside: Cell<bool>,
+    menu: RefCell<Option<(ContextMenu, HWND)>>,
+    list: RefCell<Option<(SelectElement, HWND, Vec<Option<usize>>)>>,
+    tooltip: Cell<Option<EmbedderControlId>>,
+    downloads: RefCell<Vec<Arc<Download>>>,
+    full: Cell<Option<SWP>>,
+    letters: Option<Letterbox>,
+    settings: RefCell<Settings>,
+    ca: Option<String>,
+}
+
+/// What the window says now (what is the same is not set again).
+#[derive(Default, PartialEq, Clone)]
+struct Shown {
+    title: String,
+    url: String,
+    status: String,
+    back: bool,
+    forward: bool,
+    loading: bool,
+    tabs: Vec<(String, bool)>,
+    current: usize,
+}
+
+#[derive(Default)]
+struct Settings {
+    file: Option<PathBuf>,
+    home: Option<String>,
+    search: Option<String>,
+}
+
+impl Settings {
+    fn load(profile: Option<&Path>) -> Settings {
+        let file = profile.map(|p| p.join("settings.txt"));
+        let text = file.as_ref().and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default();
+        let get = |k: &str| text.lines().find_map(|l| l.split_once('=').filter(|(n, _)| n.trim() == k).map(|(_, v)| v.trim().to_string())).filter(|v| !v.is_empty());
+        Settings { home: get("home"), search: get("search"), file }
+    }
+    fn save(&self) -> std::io::Result<()> {
+        let Some(f) = &self.file else { return Ok(()) };
+        let mut t = String::new();
+        for (k, v) in [("home", &self.home), ("search", &self.search)] {
+            if let Some(v) = v {
+                t += &format!("{k}={v}\n");
+            }
+        }
+        std::fs::write(f, t)
+    }
+}
+
+thread_local! {
+    static APP: OnceCell<&'static App> = const { OnceCell::new() };
+    static ADDRESS_PROC: Cell<PFNWP> = const { Cell::new(None) };
+    static LIST_PROC: Cell<PFNWP> = const { Cell::new(None) };
+}
+
+fn app() -> Option<&'static App> {
+    APP.with(|a| a.get().copied())
+}
+
+// ---- Waking the window's thread ----
+
+static WINDOW: AtomicU32 = AtomicU32::new(0);
+static WOKEN: AtomicBool = AtomicBool::new(false);
+
+#[derive(Clone)]
+struct Waker;
+
+impl EventLoopWaker for Waker {
+    fn clone_box(&self) -> Box<dyn EventLoopWaker> {
+        Box::new(Waker)
+    }
+    fn wake(&self) {
+        // One message at a time; if the queue is full a later wake tries
+        // again.
+        if !WOKEN.swap(true, Ordering::SeqCst) && unsafe { WinPostMsg(WINDOW.load(Ordering::Relaxed), WMU_WAKE, MPVOID, MPVOID) } == 0 {
+            WOKEN.store(false, Ordering::SeqCst);
+        }
+    }
+}
+
+// ---- What Servo tells and asks ----
+
+struct Delegate;
+
+fn note(a: Action) {
+    if let Some(app) = app() {
+        app.actions.borrow_mut().push_back(a);
+    }
+}
+
+fn chrome_changed() {
+    if let Some(app) = app() {
+        app.chrome.set(true);
+    }
+}
+
+impl WebViewDelegate for Delegate {
+    fn notify_new_frame_ready(&self, _: WebView) {
+        if let Some(a) = app() {
+            a.dirty.set(true);
+        }
+    }
+    fn notify_url_changed(&self, _: WebView, _: Url) {
+        chrome_changed();
+    }
+    fn notify_page_title_changed(&self, _: WebView, _: Option<String>) {
+        chrome_changed();
+    }
+    fn notify_status_text_changed(&self, _: WebView, _: Option<String>) {
+        chrome_changed();
+    }
+    fn notify_history_changed(&self, _: WebView, _: Vec<Url>, _: usize) {
+        chrome_changed();
+    }
+    fn notify_load_status_changed(&self, v: WebView, status: LoadStatus) {
+        chrome_changed();
+        if matches!(status, LoadStatus::Complete) {
+            note(Action::Loaded(v));
+        }
+    }
+    fn notify_cursor_changed(&self, v: WebView, c: Cursor) {
+        if let Some(a) = app()
+            && a.tab().is_some_and(|t| t == v)
+        {
+            a.cursor.set(pointer(c));
+            if a.inside.get() {
+                unsafe { WinSetPointer(HWND_DESKTOP, a.cursor.get()) };
+            }
+        }
+    }
+    fn notify_closed(&self, v: WebView) {
+        note(Action::Closed(v));
+    }
+    fn notify_crashed(&self, v: WebView, reason: String, trace: Option<String>) {
+        println!("a page crashed: {reason} {}", trace.unwrap_or_default());
+        note(Action::Crashed(v, reason));
+    }
+    fn notify_fullscreen_state_changed(&self, _: WebView, on: bool) {
+        note(Action::Fullscreen(on));
+    }
+    fn request_navigation(&self, _: WebView, r: NavigationRequest) {
+        if download::is_file(&r.url) {
+            note(Action::Download(r.url.clone()));
+            r.deny();
+        } else {
+            r.allow();
+        }
+    }
+    fn request_create_new(&self, parent: WebView, r: CreateNewWebViewRequest) {
+        note(Action::NewView(parent, r));
+    }
+    fn request_permission(&self, v: WebView, r: PermissionRequest) {
+        note(Action::Permission(v, r));
+    }
+    fn request_authentication(&self, _: WebView, r: AuthenticationRequest) {
+        note(Action::Login(r));
+    }
+    fn show_embedder_control(&self, v: WebView, c: EmbedderControl) {
+        note(Action::Control(v, c));
+    }
+    fn hide_embedder_control(&self, _: WebView, id: EmbedderControlId) {
+        note(Action::HideControl(id));
+    }
+    fn show_console_message(&self, _: WebView, level: ConsoleLogLevel, message: String) {
+        log::info!("console {level:?}: {message}");
+    }
+}
+
+impl ClipboardDelegate for Delegate {
+    fn clear(&self, _: WebView) {
+        if let Some(a) = app() {
+            pm::set_clipboard(a.hab, None);
+        }
+    }
+    fn get_text(&self, _: WebView, r: StringRequest) {
+        match app().and_then(|a| pm::clipboard_text(a.hab)) {
+            Some(t) => r.success(t),
+            None => r.failure("no text on the clipboard".into()),
+        }
+    }
+    fn set_text(&self, _: WebView, t: String) {
+        if let Some(a) = app() {
+            pm::set_clipboard(a.hab, Some(&t));
+        }
+    }
+}
+
+fn pointer(c: Cursor) -> HPOINTER {
+    let id = match c {
+        Cursor::Text | Cursor::VerticalText => SPTR_TEXT,
+        Cursor::Wait | Cursor::Progress => SPTR_WAIT,
+        Cursor::Move | Cursor::AllScroll | Cursor::Grab | Cursor::Grabbing => SPTR_MOVE,
+        Cursor::NotAllowed | Cursor::NoDrop => SPTR_ILLEGAL,
+        Cursor::EResize | Cursor::WResize | Cursor::EwResize | Cursor::ColResize => SPTR_SIZEWE,
+        Cursor::NResize | Cursor::SResize | Cursor::NsResize | Cursor::RowResize => SPTR_SIZENS,
+        Cursor::NeResize | Cursor::SwResize | Cursor::NeswResize => SPTR_SIZENESW,
+        Cursor::NwResize | Cursor::SeResize | Cursor::NwseResize => SPTR_SIZENWSE,
+        Cursor::Pointer => SPTR_RS2_HAND,
+        _ => SPTR_ARROW,
+    };
+    unsafe { WinQuerySysPointer(HWND_DESKTOP, id as LONG, 0) }
+}
+
+// ---- Addresses ----
+
+const SEARCH: &str = "https://duckduckgo.com/?q=";
+
+/// What was typed, as a URL: an address, a file or words to look for.
+fn parse_address(t: &str, search: &str) -> Option<Url> {
+    let t = t.trim();
+    if t.is_empty() {
+        return None;
+    }
+    let b = t.as_bytes();
+    if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' || b[0] == b'\\' {
+        let p = std::fs::canonicalize(t).map(|p| p.display().to_string()).unwrap_or(t.into());
+        let mut u = Url::parse("file:///").unwrap();
+        u.set_path(&p.replace('\\', "/"));
+        return Some(u);
+    }
+    if let Ok(u) = Url::parse(t)
+        && (matches!(u.scheme(), "about" | "data" | "file" | "blob") || t.contains("://"))
+    {
+        return Some(u);
+    }
+    let host = t.split(['/', '?', '#']).next().unwrap_or("");
+    let name = host.rsplit_once(':').filter(|(_, p)| p.parse::<u16>().is_ok()).map_or(host, |(h, _)| h);
+    let here = name == "localhost" || name.parse::<std::net::IpAddr>().is_ok() || host.starts_with('[');
+    if !t.contains(char::is_whitespace) && (here || name.contains('.') && !name.ends_with('.')) {
+        return Url::parse(&format!("{}://{t}", if here { "http" } else { "https" })).ok();
+    }
+    let words: String = url::form_urlencoded::byte_serialize(t.as_bytes()).collect();
+    Url::parse(&format!("{search}{words}")).ok()
+}
+
+fn escape(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
+
+/// A page of ours.
+fn page(title: &str, body: &str) -> Url {
+    let html = format!(
+        "<!DOCTYPE html><meta charset=utf-8><title>{}</title><style>body{{font:16px sans-serif;max-width:44em;margin:3em auto;padding:0 1em;color:#222;background:#f4f7fb}}h1{{color:#0b5cad;font-size:1.7em}}\
+         input{{font:inherit;width:70%;padding:.5em;border:1px solid #99a;border-radius:6px}}button{{font:inherit;padding:.5em 1em}}a{{color:#0b5cad}}li{{margin:.4em 0}}kbd{{background:#fff;border:1px solid #bbc;border-radius:3px;padding:0 .3em}}</style>{body}",
+        escape(title)
+    );
+    let mut s = String::from("data:text/html;charset=utf-8,");
+    for b in html.bytes() {
+        match b {
+            b'%' | b'#' | b'&' | b'"' | b'+' | b'\\' | 0..=0x20 | 0x7f.. => s += &format!("%{b:02X}"),
+            _ => s.push(b as char),
+        }
+    }
+    Url::parse(&s).unwrap()
+}
+
+const START: &str = "Start";
+
+fn start_page(search: &str) -> Url {
+    // The search address as a form, if it is one with a query.
+    let form = Url::parse(search)
+        .ok()
+        .and_then(|u| {
+            let (name, _) = u.query_pairs().last()?;
+            let name = escape(&name);
+            let mut action = u.clone();
+            action.set_query(None);
+            Some(format!("<form action=\"{}\"><input name=\"{name}\" autofocus aria-label=Search> <button>Search</button></form>", escape(action.as_str())))
+        })
+        .unwrap_or_default();
+    page(
+        START,
+        &format!(
+            "<h1>Welcome to the web on rs2</h1>{form}<p>Type an address, a file name or words to look for in the field above.\
+             <ul><li><kbd>Ctrl+T</kbd> opens a tab, <kbd>Ctrl+W</kbd> closes it, <kbd>Ctrl+Tab</kbd> goes to the next<li><kbd>Ctrl+L</kbd> goes to the address, <kbd>F5</kbd> loads the page again\
+             <li><kbd>Alt+Left</kbd> and <kbd>Alt+Right</kbd> go back and forward<li><kbd>Ctrl</kbd> with <kbd>+</kbd>, <kbd>-</kbd> or <kbd>0</kbd> changes the size</ul>\
+             <p><small>Pages are shown by <a href=\"https://servo.org/\">Servo</a>.</small>"
+        ),
+    )
+}
+
+impl App {
+    fn servo(&self) -> Servo {
+        self.servo.borrow().clone().unwrap()
+    }
+    fn context(&self) -> Rc<gl::Context> {
+        self.context.get().unwrap().clone()
+    }
+
+    fn tab(&self) -> Option<WebView> {
+        self.tabs.borrow().get(self.current.get()).cloned()
+    }
+
+    fn search(&self) -> String {
+        self.settings.borrow().search.clone().unwrap_or(SEARCH.into())
+    }
+
+    fn home(&self) -> Url {
+        let home = self.settings.borrow().home.clone();
+        home.and_then(|h| Url::parse(&h).ok()).unwrap_or_else(|| start_page(&self.search()))
+    }
+
+    fn view_size(&self) -> PhysicalSize<u32> {
+        let (w, h) = pm::size(self.view);
+        PhysicalSize { width: w.max(1) as u32, height: h.max(1) as u32 }
+    }
+
+    // ---- Servo's turn ----
+
+    fn spin(&self) {
+        if self.spinning.replace(true) {
+            return;
+        }
+        self.servo().spin_event_loop();
+        self.spinning.set(false);
+        // Dialogs among these run the message loop and come here again.
+        while !self.modal.get() {
+            let Some(a) = self.actions.borrow_mut().pop_front() else { break };
+            self.act(a);
+        }
+        if self.dirty.replace(false) {
+            self.paint();
+        }
+        if self.chrome.replace(false) {
+            self.show_chrome();
+        }
+    }
+
+    fn paint(&self) {
+        if let Some(t) = self.tab() {
+            self.spinning.set(true);
+            t.paint();
+            self.spinning.set(false);
+            self.context().present();
+        }
+    }
+
+    /// Run a dialog: others wait until it is done.
+    fn modal<T>(&self, f: impl FnOnce() -> T) -> T {
+        self.modal.set(true);
+        let r = f();
+        self.modal.set(false);
+        Waker.wake();
+        r
+    }
+
+    fn act(&self, a: Action) {
+        match a {
+            Action::NewView(parent, r) => {
+                let ctx = self.context();
+                let v = r.builder(ctx).delegate(Rc::new(Delegate)).clipboard_delegate(Rc::new(Delegate)).build();
+                let at = self.tabs.borrow().iter().position(|t| *t == parent).map_or(0, |i| i + 1);
+                self.tabs.borrow_mut().insert(at, v);
+                if at <= self.current.get() {
+                    self.current.set(self.current.get() + 1);
+                }
+                self.select(at);
+            }
+            Action::Control(v, c) => self.control(v, c),
+            Action::HideControl(id) => {
+                log::info!("hide control {id:?}");
+                if self.list.borrow().as_ref().is_some_and(|l| l.0.id() == id) {
+                    self.close_list(false);
+                }
+                if self.tooltip.get() == Some(id) {
+                    self.tooltip.set(None);
+                    pm::show(self.tip, false);
+                }
+                let gone = self.menu.borrow().as_ref().is_some_and(|m| m.0.id() == id);
+                if gone {
+                    self.drop_menu();
+                }
+            }
+            Action::Permission(v, r) => {
+                let what = match r.feature() {
+                    PermissionFeature::Geolocation => "know where you are",
+                    PermissionFeature::Notifications | PermissionFeature::Push => "show you notifications",
+                    PermissionFeature::Camera => "use the camera",
+                    PermissionFeature::Microphone => "use the microphone",
+                    PermissionFeature::PersistentStorage => "keep data on this computer for good",
+                    _ => return r.deny(),
+                };
+                let text = format!("{} wants to {what}.\n\nAllow it?", site(&v));
+                if self.modal(|| pm::message(self.frame, NAME, &text, MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION)) { r.allow() } else { r.deny() }
+            }
+            Action::Login(r) => {
+                let host = r.url().host_str().unwrap_or("").to_string();
+                let who = if r.for_proxy() { "The proxy server" } else { "The site" };
+                let clear = if r.url().scheme() == "http" { "\nThe password will be sent without encryption." } else { "" };
+                let text = format!("{who} {host} asks for a user name and a password.{clear}");
+                if let Some(v) = self.modal(|| pm::ask(self.hab, self.frame, "Log in", &text, &[("User name:", "", false), ("Password:", "", true)])) {
+                    r.authenticate(v[0].clone(), v[1].clone());
+                }
+            }
+            Action::Closed(v) => {
+                let at = self.tabs.borrow().iter().position(|t| *t == v);
+                if let Some(i) = at {
+                    self.forget(i);
+                }
+            }
+            Action::Crashed(v, reason) => v.load(page("The page has crashed", &format!("<h1>The page has crashed</h1><p>{}<p>Reload it or go to another one.", escape(&reason)))),
+            Action::Fullscreen(on) => self.fullscreen(on),
+            Action::Loaded(v) => {
+                // Servo shows a notice in place of what it cannot show.
+                let Some(url) = v.url().filter(|u| matches!(u.scheme(), "http" | "https")) else { return };
+                let view = v.clone();
+                v.evaluate_javascript("document.body && document.body.children.length == 1 ? document.body.textContent : ''", move |r| {
+                    if matches!(&r, Ok(JSValue::String(t)) if t.starts_with("Unknown content type (")) {
+                        note(Action::Unshowable(view, url));
+                        Waker.wake();
+                    }
+                });
+            }
+            Action::Unshowable(v, url) => {
+                if v.can_go_back() {
+                    v.go_back(1);
+                }
+                self.download(url, None);
+            }
+            Action::Download(url) => self.download(url, None),
+        }
+    }
+
+    fn control(&self, v: WebView, c: EmbedderControl) {
+        log::info!("control {:?}", c.id());
+        match c {
+            EmbedderControl::SimpleDialog(d) => {
+                let title = format!("{} says", site(&v));
+                let text = d.message().to_string();
+                match d {
+                    SimpleDialog::Alert(d) => {
+                        self.modal(|| pm::message(self.frame, &title, &text, MB_OK));
+                        d.confirm();
+                    }
+                    SimpleDialog::Confirm(d) => {
+                        if self.modal(|| pm::message(self.frame, &title, &text, MB_OKCANCEL | MB_ICONQUESTION)) { d.confirm() } else { d.dismiss() }
+                    }
+                    SimpleDialog::Prompt(mut d) => {
+                        let value = d.current_value().to_string();
+                        match self.modal(|| pm::ask(self.hab, self.frame, &title, &text, &[("", &value, false)])) {
+                            Some(v) => {
+                                d.set_current_value(&v[0]);
+                                d.confirm();
+                            }
+                            None => d.dismiss(),
+                        }
+                    }
+                }
+            }
+            EmbedderControl::FilePicker(mut p) => {
+                let name = match p.filter_patterns() {
+                    [one] => format!("*.{}", one.0.trim_start_matches('.')),
+                    _ => "*".into(),
+                };
+                match self.modal(|| pm::file_dialog(self.frame, "Choose a file", &name, false)) {
+                    Some(f) => {
+                        p.select(&[PathBuf::from(f.replace('\\', "/"))]);
+                        p.submit();
+                    }
+                    None => p.dismiss(),
+                }
+            }
+            EmbedderControl::ColorPicker(mut p) => {
+                let old = p.current_color().map_or("#000000".into(), |c| format!("#{:02x}{:02x}{:02x}", c.red, c.green, c.blue));
+                let new = self.modal(|| pm::ask(self.hab, self.frame, "Choose a colour", "Red, green and blue, two digits each (00 to ff).", &[("Colour:", &old, false)]));
+                if let Some(n) = new.and_then(|v| u32::from_str_radix(v[0].trim().trim_start_matches('#'), 16).ok()).filter(|n| *n <= 0xff_ffff) {
+                    p.select(Some(RgbColor { red: (n >> 16) as u8, green: (n >> 8) as u8, blue: n as u8 }));
+                }
+                p.submit();
+            }
+            EmbedderControl::SelectElement(s) => self.open_list(s),
+            EmbedderControl::ContextMenu(m) => self.open_menu(m),
+            EmbedderControl::Tooltip(t) => {
+                pm::set_text(self.tip, &t.text.replace('\n', " "));
+                let p = pm::pointer_in(self.client);
+                let (w, _) = pm::size(self.client);
+                let wide = (t.text.chars().count() as i32 * 8 + 10).min(w);
+                pm::place(self.tip, p.x.min(w - wide).max(0), (p.y - 40).max(STATUS_H), wide, 20);
+                unsafe { WinSetWindowPos(self.tip, HWND_TOP, 0, 0, 0, 0, SWP_ZORDER | SWP_SHOW) };
+                self.tooltip.set(Some(t.id));
+            }
+            EmbedderControl::InputMethod(_) => {}
+        }
+    }
+
+    // ---- The drop-down list of a <select> ----
+
+    fn open_list(&self, s: SelectElement) {
+        self.close_list(false);
+        let multiple = s.allow_select_multiple();
+        let style = if multiple { LS_MULTIPLESEL } else { 0 } | LS_NOADJUSTPOS;
+        let list = pm::child(self.client, WC_LISTBOX, "", style, ID_LIST as ULONG);
+        let mut rows = Vec::new();
+        let add = |label: &str| drop(send(list, LM_INSERTITEM, mpfromshort(LIT_END as u16), z(label).ptr()));
+        for o in s.options() {
+            match o {
+                SelectElementOptionOrOptgroup::Option(o) => {
+                    add(&o.label);
+                    rows.push((!o.is_disabled).then_some(o.id));
+                }
+                SelectElementOptionOrOptgroup::Optgroup { label, options, .. } => {
+                    add(label);
+                    rows.push(None);
+                    for o in options {
+                        add(&format!("   {}", o.label));
+                        rows.push((!o.is_disabled).then_some(o.id));
+                    }
+                }
+            }
+        }
+        let chosen = s.selected_options();
+        for (i, r) in rows.iter().enumerate() {
+            if r.is_some_and(|r| chosen.contains(&r)) {
+                send(list, LM_SELECTITEM, mpfromshort(i as u16), mpfromshort(1));
+                send(list, LM_SETTOPINDEX, mpfromshort(i as u16), MPVOID);
+            }
+        }
+        // Below the field, or above it where there is more room.
+        let r = s.position();
+        let (cw, _) = pm::size(self.client);
+        let vh = pm::size(self.view).1;
+        let below = vh - r.max.y;
+        let up = below < 100 && r.min.y > below;
+        let h = (rows.len() as i32 * 18 + 6).clamp(60, 300).min(if up { r.min.y } else { below.max(60) });
+        let y = if up { vh - r.min.y } else { vh - r.max.y - h };
+        let w = r.width().max(120).min(cw);
+        pm::place(list, r.min.x.min(cw - w).max(0), self.status_height() + y, w, h);
+        LIST_PROC.set(unsafe { WinSubclassWindow(list, Some(list_proc)) });
+        unsafe { WinSetWindowPos(list, HWND_TOP, 0, 0, 0, 0, SWP_ZORDER | SWP_SHOW) };
+        *self.list.borrow_mut() = Some((s, list, rows));
+        unsafe { WinSetFocus(HWND_DESKTOP, list) };
+    }
+
+    fn close_list(&self, choose: bool) {
+        let Some((mut s, list, rows)) = self.list.borrow_mut().take() else { return };
+        log::info!("list closed, {choose}");
+        if choose {
+            let mut chosen = Vec::new();
+            let mut at = LIT_FIRST as i32;
+            loop {
+                at = send(list, LM_QUERYSELECTION, mpfromshort(at as u16), MPVOID) as usize as u16 as i16 as i32;
+                if at < 0 {
+                    break;
+                }
+                chosen.extend(rows.get(at as usize).copied().flatten());
+                if !s.allow_select_multiple() {
+                    break;
+                }
+            }
+            if !chosen.is_empty() || s.allow_select_multiple() {
+                s.select(chosen);
+            }
+        }
+        unsafe {
+            if WinQueryFocus(HWND_DESKTOP) == list {
+                WinSetFocus(HWND_DESKTOP, self.view);
+            }
+            WinDestroyWindow(list);
+        }
+        s.submit();
+    }
+
+    // ---- Menus ----
+
+    fn open_menu(&self, m: ContextMenu) {
+        self.drop_menu();
+        let mut items: Vec<Item> = m
+            .items()
+            .iter()
+            .enumerate()
+            .map(|(i, it)| match it {
+                ContextMenuItem::Item { label, enabled, .. } => Item::Text(IDM_CONTEXT + i as u16, label, *enabled),
+                ContextMenuItem::Separator => Item::Separator,
+            })
+            .collect();
+        let e = m.element_info();
+        if e.link_url.is_some() || e.image_url.is_some() {
+            items.push(Item::Separator);
+        }
+        if e.link_url.is_some() {
+            items.push(Item::Text(IDM_SAVE_LINK, "Save link as...", true));
+        }
+        if e.image_url.is_some() {
+            items.push(Item::Text(IDM_SAVE_IMAGE, "Save picture as...", true));
+        }
+        let menu = pm::popup(self.client, pm::pointer_in(self.client), &items);
+        drop(items);
+        *self.menu.borrow_mut() = Some((m, menu));
+    }
+
+    fn drop_menu(&self) {
+        if let Some((m, w)) = self.menu.borrow_mut().take() {
+            m.dismiss();
+            unsafe { WinDestroyWindow(w) };
+        }
+    }
+
+    fn menu_chosen(&self, id: u16) {
+        let Some((m, w)) = self.menu.borrow_mut().take() else { return };
+        let e = m.element_info().clone();
+        match id {
+            IDM_SAVE_LINK | IDM_SAVE_IMAGE => {
+                m.dismiss();
+                if let Some(u) = if id == IDM_SAVE_LINK { e.link_url } else { e.image_url } {
+                    self.download(u, None);
+                }
+            }
+            _ => match m.items().get((id - IDM_CONTEXT) as usize) {
+                Some(ContextMenuItem::Item { action, .. }) => {
+                    let a = *action;
+                    m.select(a);
+                }
+                _ => m.dismiss(),
+            },
+        }
+        unsafe { WinDestroyWindow(w) };
+    }
+
+    fn main_menu(&self) {
+        let running = self.downloads.borrow().iter().any(|d| d.running());
+        let many = self.tabs.borrow().len() > 1;
+        let items = [
+            Item::Text(IDM_NEW_TAB, "New tab\tCtrl+T", true),
+            Item::Text(IDM_CLOSE_TAB, "Close tab\tCtrl+W", many),
+            Item::Separator,
+            Item::Text(IDM_SAVE_PAGE, "Save page as...", self.tab().and_then(|t| t.url()).is_some_and(|u| matches!(u.scheme(), "http" | "https"))),
+            Item::Text(IDM_DOWNLOADS, "Downloads", !self.downloads.borrow().is_empty()),
+            Item::Text(IDM_CANCEL_DOWNLOADS, "Cancel downloads", running),
+            Item::Separator,
+            Item::Text(IDM_LARGER, "Larger\tCtrl+Plus", true),
+            Item::Text(IDM_SMALLER, "Smaller\tCtrl+Minus", true),
+            Item::Text(IDM_NORMAL, "Normal size\tCtrl+0", true),
+            Item::Text(IDM_FULL, "Whole screen\tF11", true),
+            Item::Separator,
+            Item::Text(IDM_SET_HOME, "Make this the home page", true),
+            Item::Text(IDM_CLEAR, "Clear browsing data...", true),
+            Item::Separator,
+            Item::Text(IDM_ABOUT, "About", true),
+        ];
+        thread_local!(static OLD: Cell<HWND> = const { Cell::new(0) });
+        let mut at = RECTL::default();
+        unsafe {
+            WinQueryWindowRect(self.buttons[4], &mut at);
+            WinMapWindowPoints(self.buttons[4], self.client, (&raw mut at).cast(), 2);
+        }
+        let menu = pm::popup(self.client, POINTL { x: at.xLeft, y: at.yBottom }, &items);
+        let old = OLD.replace(menu);
+        if old != 0 {
+            unsafe { WinDestroyWindow(old) };
+        }
+    }
+
+    // ---- Tabs ----
+
+    fn open_tab(&self, url: Url) {
+        let v = WebViewBuilder::new(&self.servo(), self.context()).url(url).delegate(Rc::new(Delegate)).clipboard_delegate(Rc::new(Delegate)).build();
+        let at = if self.tabs.borrow().is_empty() { 0 } else { self.current.get() + 1 };
+        self.tabs.borrow_mut().insert(at, v);
+        self.select(at);
+    }
+
+    fn select(&self, i: usize) {
+        self.close_list(false);
+        let tabs = self.tabs.borrow().clone();
+        let Some(new) = tabs.get(i) else { return };
+        for t in tabs.iter().filter(|t| *t != new) {
+            t.set_focused(false);
+            t.hide();
+        }
+        self.current.set(i);
+        new.show();
+        new.resize(self.view_size());
+        new.set_focused(true);
+        self.cursor.set(pointer(new.cursor()));
+        self.dirty.set(true);
+        self.show_chrome();
+        Waker.wake();
+    }
+
+    /// The tab's page is gone (or going).
+    fn forget(&self, i: usize) {
+        let v = self.tabs.borrow_mut().remove(i);
+        drop(v);
+        let left = self.tabs.borrow().len();
+        if left == 0 {
+            return self.open_tab(self.home());
+        }
+        let c = self.current.get();
+        self.select(if i < c || c >= left { c - 1 } else { c });
+    }
+
+    fn go(&self, url: Url) {
+        if download::is_file(&url) {
+            return self.download(url, None);
+        }
+        if let Some(t) = self.tab() {
+            t.load(url);
+        }
+        unsafe { WinSetFocus(HWND_DESKTOP, self.view) };
+    }
+
+    // ---- Downloads ----
+
+    fn download(&self, url: Url, file: Option<PathBuf>) {
+        if !matches!(url.scheme(), "http" | "https") {
+            self.modal(|| pm::message(self.frame, NAME, &format!("Only files from the web can be saved, not from {}:", url.scheme()), MB_OK | MB_ICONEXCLAMATION));
+            return;
+        }
+        let name = download::file_name(&url);
+        let dir = self.downloads.borrow().last().and_then(|d| d.file.parent().map(|p| p.display().to_string()));
+        let suggestion = dir.map_or(name.clone(), |d| format!("{}/{name}", d.trim_end_matches('/')));
+        let host = url.host_str().unwrap_or("").to_string();
+        let Some(file) = file.or_else(|| self.modal(|| pm::file_dialog(self.frame, &format!("Save from {host}"), &suggestion, true)).map(|f| PathBuf::from(f.replace('\\', "/")))) else { return };
+        let cookies: Vec<String> = self.servo().site_data_manager().cookies_for_url(url.clone(), CookieSource::HTTP).iter().map(|c| format!("{}={}", c.name(), c.value())).collect();
+        let agent = pref!(user_agent);
+        let d = download::start(url, file, cookies.join("; "), agent, self.ca.clone(), || {
+            unsafe { WinPostMsg(WINDOW.load(Ordering::Relaxed), WMU_DOWNLOAD, MPVOID, MPVOID) };
+        });
+        self.downloads.borrow_mut().push(d);
+        self.show_chrome();
+    }
+
+    fn downloads_page(&self) -> Url {
+        let rows: String = self.downloads.borrow().iter().rev().map(|d| format!("<li><b>{}</b><br>{}<br><small>from {}</small>", escape(&d.describe()), escape(&d.file.display().to_string().replace('/', "\\")), escape(&d.url))).collect();
+        page("Downloads", &format!("<h1>Downloads</h1><ul>{rows}</ul>"))
+    }
+
+    // ---- The window around the page ----
+
+    fn status_height(&self) -> i32 {
+        if self.full.get().is_some() { 0 } else { STATUS_H }
+    }
+
+    fn layout(&self) {
+        let (w, h) = pm::size(self.client);
+        if w <= 0 || h <= 0 {
+            return;
+        }
+        let full = self.full.get().is_some();
+        let top = if full { h } else { h - TABS_H - TOOLBAR_H };
+        if !full {
+            pm::place(self.strip, 0, h - TABS_H, w, TABS_H);
+            let mut x = 4;
+            for (i, &b) in self.buttons[..4].iter().enumerate() {
+                let bw = if i < 2 { 30 } else { 64 };
+                pm::place(b, x, top + 4, bw, TOOLBAR_H - 8);
+                x += bw + 4;
+            }
+            pm::place(self.buttons[4], w - 60, top + 4, 56, TOOLBAR_H - 8);
+            pm::place(self.address, x + 6, top + 8, w - x - 78, TOOLBAR_H - 16);
+        }
+        for &c in self.buttons.iter().chain([&self.strip, &self.address]) {
+            pm::show(c, !full);
+        }
+        self.close_list(false);
+        pm::place(self.view, 0, self.status_height(), w, top - self.status_height());
+        if let Some(t) = self.tab() {
+            t.resize(self.view_size());
+            Waker.wake();
+        }
+        pm::invalidate(self.client);
+    }
+
+    fn fullscreen(&self, on: bool) {
+        match self.full.get() {
+            None if on => unsafe {
+                let mut old: SWP = std::mem::zeroed();
+                WinQueryWindowPos(self.frame, &mut old);
+                self.full.set(Some(old));
+                let (w, h) = pm::size(HWND_DESKTOP);
+                let mut r = RECTL { xLeft: 0, yBottom: 0, xRight: w, yTop: h };
+                WinCalcFrameRect(self.frame, &mut r, 0);
+                WinSetWindowPos(self.frame, HWND_TOP, r.xLeft, r.yBottom, r.xRight - r.xLeft, r.yTop - r.yBottom, SWP_MOVE | SWP_SIZE | SWP_ZORDER | SWP_ACTIVATE);
+            },
+            Some(old) if !on => {
+                self.full.set(None);
+                unsafe { WinSetWindowPos(self.frame, HWND_TOP, old.x, old.y, old.cx, old.cy, SWP_MOVE | SWP_SIZE) };
+                if let Some(t) = self.tab() {
+                    t.exit_fullscreen();
+                }
+            }
+            _ => return,
+        }
+        self.layout();
+    }
+
+    fn now(&self) -> Shown {
+        let tabs = self.tabs.borrow().clone();
+        let name = |t: &WebView| t.page_title().filter(|s| !s.trim().is_empty()).or_else(|| t.url().map(|u| if u.scheme() == "data" { String::new() } else { plain(&u) })).unwrap_or_default();
+        let busy = |t: &WebView| !matches!(t.load_status(), LoadStatus::Complete | LoadStatus::Stopped);
+        let mut s = Shown { tabs: tabs.iter().map(|t| (name(t), busy(t))).collect(), current: self.current.get(), ..Default::default() };
+        if let Some(t) = tabs.get(s.current) {
+            let title = name(t);
+            s.title = if title.is_empty() { NAME.into() } else { format!("{title} - {NAME}") };
+            s.url = t.url().map(|u| plain(&u)).unwrap_or_default();
+            if s.url.starts_with("data:") {
+                s.url.clear();
+            }
+            s.back = t.can_go_back();
+            s.forward = t.can_go_forward();
+            s.loading = busy(t);
+            let running: Vec<String> = self.downloads.borrow().iter().filter(|d| d.running()).map(|d| d.describe()).collect();
+            let last = || self.downloads.borrow().last().map(|d| d.describe());
+            s.status = t.status_text().filter(|s| !s.is_empty()).unwrap_or_else(|| {
+                if s.loading {
+                    format!("Loading {}...", s.url.chars().take(100).collect::<String>())
+                } else if !running.is_empty() {
+                    running.join("   ")
+                } else {
+                    last().unwrap_or_default()
+                }
+            });
+        }
+        s
+    }
+
+    fn show_chrome(&self) {
+        let new = self.now();
+        let old = self.shown.replace(new.clone());
+        if new.title != old.title {
+            pm::set_text(self.frame, &new.title);
+        }
+        // (Not what is being typed.)
+        let typing = unsafe { WinQueryFocus(HWND_DESKTOP) } == self.address && pm::text(self.address) != old.url;
+        if new.current != old.current || new.url != old.url && !typing {
+            pm::set_text(self.address, &new.url);
+        }
+        if new.status != old.status {
+            let mut r = RECTL { xLeft: 0, yBottom: 0, xRight: pm::size(self.client).0, yTop: STATUS_H };
+            unsafe { WinInvalidateRect(self.client, &mut r, 0) };
+        }
+        if new.loading != old.loading {
+            pm::set_text(self.buttons[2], if new.loading { "Stop" } else { "Reload" });
+        }
+        pm::enable(self.buttons[0], new.back);
+        pm::enable(self.buttons[1], new.forward);
+        if new.tabs != old.tabs || new.current != old.current {
+            pm::invalidate(self.strip);
+        }
+    }
+
+    // ---- Commands ----
+
+    fn zoom(&self, by: Option<f32>) {
+        if let Some(t) = self.tab() {
+            t.set_page_zoom(by.map_or(1.0, |b| (t.page_zoom() * b).clamp(0.3, 5.0)));
+        }
+    }
+
+    fn command(&self, id: u16) {
+        let tab = self.tab();
+        match (id, tab) {
+            (ID_BACK, Some(t)) if t.can_go_back() => drop(t.go_back(1)),
+            (ID_FORWARD, Some(t)) if t.can_go_forward() => drop(t.go_forward(1)),
+            (ID_RELOAD, Some(t)) => {
+                if self.shown.borrow().loading {
+                    t.evaluate_javascript("window.stop()", |_| {});
+                } else {
+                    t.reload();
+                }
+            }
+            (ID_HOME, _) => self.go(self.home()),
+            (ID_URL, _) => match parse_address(&pm::text(self.address), &self.search()) {
+                Some(u) => self.go(u),
+                None => return,
+            },
+            (ID_MENU, _) => self.main_menu(),
+            (IDM_NEW_TAB, _) => {
+                self.open_tab(self.home());
+                unsafe { WinSetFocus(HWND_DESKTOP, self.address) };
+            }
+            (IDM_CLOSE_TAB, _) => self.forget(self.current.get()),
+            (IDM_SET_HOME, Some(t)) => {
+                self.settings.borrow_mut().home = t.url().filter(|u| u.scheme() != "data").map(|u| plain(&u));
+                if let Err(e) = self.settings.borrow().save() {
+                    println!("settings: {e}");
+                }
+            }
+            (IDM_SAVE_PAGE, Some(t)) => {
+                if let Some(u) = t.url() {
+                    self.download(u, None);
+                }
+            }
+            (IDM_DOWNLOADS, _) => self.open_tab(self.downloads_page()),
+            (IDM_CANCEL_DOWNLOADS, _) => self.downloads.borrow().iter().for_each(|d| d.cancelled.store(true, Ordering::Relaxed)),
+            (IDM_LARGER, _) => self.zoom(Some(1.1)),
+            (IDM_SMALLER, _) => self.zoom(Some(1.0 / 1.1)),
+            (IDM_NORMAL, _) => self.zoom(None),
+            (IDM_FULL, _) => self.fullscreen(self.full.get().is_none()),
+            (IDM_CLEAR, _) => {
+                if self.modal(|| pm::message(self.frame, NAME, "Clear all cookies, stored data of sites and the cache?", MB_OKCANCEL | MB_ICONQUESTION)) {
+                    let servo = self.servo();
+                    let sites = servo.site_data_manager();
+                    let all = StorageType::all();
+                    let names: Vec<String> = sites.site_data(all).iter().map(|s| s.name()).collect();
+                    sites.clear_site_data(&names.iter().map(String::as_str).collect::<Vec<_>>(), all);
+                    sites.clear_cookies(None);
+                    self.servo().network_manager().clear_cache();
+                }
+            }
+            (IDM_ABOUT, _) => {
+                let text = format!("{NAME} for rs2, {}\n\nPages are shown by Servo 0.9.0 (servo.org), scripts run in SpiderMonkey.\n\n{}", env!("CARGO_PKG_VERSION"), self.context().describe());
+                self.modal(|| pm::message(self.frame, &format!("About {NAME}"), &text, MB_OK));
+            }
+            (IDM_CONTEXT.., _) => self.menu_chosen(id),
+            _ => return,
+        }
+        Waker.wake();
+    }
+
+    /// The browser's own keys. True: it was one.
+    fn shortcut(&self, mp1: MPARAM, mp2: MPARAM) -> bool {
+        let (fl, vk) = (low16(mp1), high16(mp2));
+        // (Digits and signs with Ctrl have no character: by the key then,
+        // of the US keyboard and the number pad.)
+        let ch = match ((low16(mp2) as u8 as char).to_ascii_lowercase(), (mp1 as usize >> 24) as u8) {
+            ('\0', 0x0d | 0x4e) => '+',
+            ('\0', 0x0c | 0x4a) => '-',
+            ('\0', 0x0b | 0x52) => '0',
+            (c, _) => c,
+        };
+        let (ctrl, alt, shift) = (fl & KC_CTRL != 0, fl & KC_ALT != 0, fl & KC_SHIFT != 0);
+        let key = if fl & KC_VIRTUALKEY != 0 { vk } else { 0 };
+        let edit = |a| if let Some(t) = self.tab() { drop(t.notify_input_event(InputEvent::EditingAction(a))) };
+        let in_page = unsafe { WinQueryFocus(HWND_DESKTOP) } == self.view;
+        let n = self.tabs.borrow().len();
+        let id = match (key, ch) {
+            (VK_F5, _) => ID_RELOAD,
+            (VK_F11, _) => IDM_FULL,
+            (VK_ESC, _) if self.full.get().is_some() => IDM_FULL,
+            (VK_F6, _) => 0,
+            (VK_LEFT, _) if alt => ID_BACK,
+            (VK_RIGHT, _) if alt => ID_FORWARD,
+            (VK_HOME, _) if alt => ID_HOME,
+            (VK_TAB | VK_BACKTAB, _) if ctrl => {
+                if fl & KC_KEYUP == 0 {
+                    self.select((self.current.get() + if shift { n - 1 } else { 1 }) % n);
+                }
+                return true;
+            }
+            (VK_INSERT, _) if in_page && (ctrl || shift) => {
+                if fl & KC_KEYUP == 0 {
+                    edit(if ctrl { ClipboardAction::Copy } else { ClipboardAction::Paste });
+                    Waker.wake();
+                }
+                return true;
+            }
+            (VK_F4, _) if ctrl => IDM_CLOSE_TAB,
+            (0, 'c' | 'x' | 'v') if in_page && ctrl && !alt => {
+                if fl & KC_KEYUP == 0 {
+                    edit(match ch {
+                        'c' => ClipboardAction::Copy,
+                        'x' => ClipboardAction::Cut,
+                        _ => ClipboardAction::Paste,
+                    });
+                    Waker.wake();
+                }
+                return true;
+            }
+            (0, 't') if ctrl => IDM_NEW_TAB,
+            (0, 'w') if ctrl => IDM_CLOSE_TAB,
+            (0, 'r') if ctrl => ID_RELOAD,
+            (0, 'l') if ctrl => 0,
+            (0, '+' | '=') if ctrl => IDM_LARGER,
+            (0, '-') if ctrl => IDM_SMALLER,
+            (0, '0') if ctrl => IDM_NORMAL,
+            _ => return false,
+        };
+        if fl & KC_KEYUP == 0 {
+            if id == 0 {
+                unsafe { WinSetFocus(HWND_DESKTOP, self.address) };
+                send(self.address, EM_SETSEL, mpfrom2short(0, 2000), MPVOID);
+            } else {
+                // (Not at once: the window may go while its key is handled.)
+                unsafe { WinPostMsg(self.client, WM_COMMAND, mpfromshort(id), MPVOID) };
+            }
+        }
+        true
+    }
+
+    fn input(&self, e: InputEvent) {
+        if let Some(t) = self.tab() {
+            t.notify_input_event(e);
+            // Not through a message: the page should answer first.
+            self.spin();
+        }
+    }
+
+    fn leave(&self) {
+        if self.inside.replace(false) {
+            self.input(InputEvent::MouseLeftViewport(MouseLeftViewportEvent::default()));
+        }
+    }
+}
+
+/// Whose page it is, for dialogs.
+fn site(v: &WebView) -> String {
+    match v.url() {
+        Some(u) => match u.host_str() {
+            Some(h) if !h.is_empty() => h.to_string(),
+            _ => "The page".into(),
+        },
+        None => "The page".into(),
+    }
+}
+
+// ---- Window procedures ----
+
+unsafe extern "C" fn client_proc(h: HWND, m: ULONG, a: MPARAM, b: MPARAM) -> MRESULT {
+    let def = || unsafe { WinDefWindowProc(h, m, a, b) };
+    let Some(app) = app() else { return def() };
+    match m {
+        WMU_WAKE => {
+            WOKEN.store(false, Ordering::SeqCst);
+            app.spin();
+        }
+        WMU_LIST => {
+            app.close_list(low16(a) != 0);
+            Waker.wake();
+        }
+        WMU_DOWNLOAD => app.show_chrome(),
+        WMU_OPEN => {
+            if let Some(u) = app.letters.as_ref().and_then(|l| l.take()) {
+                unsafe {
+                    let mut p: SWP = std::mem::zeroed();
+                    WinQueryWindowPos(app.frame, &mut p);
+                    let back = if p.fl & SWP_MINIMIZE != 0 { SWP_RESTORE } else { 0 };
+                    WinSetWindowPos(app.frame, HWND_TOP, 0, 0, 0, 0, SWP_ACTIVATE | SWP_ZORDER | SWP_SHOW | back);
+                }
+                let u = parse_address(&u, &app.search()).unwrap_or_else(|| app.home());
+                if download::is_file(&u) { note(Action::Download(u)) } else { app.open_tab(u) }
+                Waker.wake();
+            }
+        }
+        WM_SIZE => app.layout(),
+        WM_SETFOCUS if low16(b) != 0 => unsafe {
+            WinSetFocus(HWND_DESKTOP, app.view);
+        },
+        WM_COMMAND => app.command(low16(a) as u16),
+        WM_MENUEND if app.menu.borrow().is_some() => {
+            // Its WM_COMMAND, if something was chosen, is still to come.
+            unsafe { WinStartTimer(app.hab, h, TIMER_MENU, 300) };
+        }
+        WM_TIMER if low16(a) == TIMER_MENU => {
+            unsafe { WinStopTimer(app.hab, h, TIMER_MENU) };
+            app.drop_menu();
+            Waker.wake();
+        }
+        WM_MOUSEMOVE => {
+            app.leave();
+            return def();
+        }
+        WM_CLOSE => {
+            let running = app.downloads.borrow().iter().any(|d| d.running());
+            if !running || app.modal(|| pm::message(app.frame, NAME, "Files are still being saved. Stop that and end the browser?", MB_YESNO | MB_ICONQUESTION)) {
+                unsafe { WinPostMsg(h, WM_QUIT, MPVOID, MPVOID) };
+            }
+        }
+        WM_ERASEBACKGROUND => {}
+        WM_PAINT => unsafe {
+            let hps = WinBeginPaint(h, 0, null_mut());
+            let (w, hh) = pm::size(h);
+            let mut r = RECTL { xLeft: 0, yBottom: 0, xRight: w, yTop: hh };
+            WinFillRect(hps, &mut r, CLR_PALEGRAY);
+            let t = pm::encode(&app.shown.borrow().status);
+            let mut r = RECTL { xLeft: 6, yBottom: 0, xRight: w - 6, yTop: STATUS_H };
+            WinDrawText(hps, t.len() as LONG, Low::new(&t).ptr(), &mut r, CLR_BLACK, CLR_PALEGRAY, (DT_LEFT | DT_VCENTER) as ULONG);
+            WinEndPaint(hps);
+        },
+        _ => return def(),
+    }
+    MPVOID
+}
+
+unsafe extern "C" fn view_proc(h: HWND, m: ULONG, a: MPARAM, b: MPARAM) -> MRESULT {
+    let def = || unsafe { WinDefWindowProc(h, m, a, b) };
+    let Some(app) = app().filter(|a| a.servo.borrow().is_some()) else { return def() };
+    let point = || {
+        let (x, y) = pm::position(h, a);
+        WebViewPoint::from(DevicePoint::new(x as f32, y as f32))
+    };
+    let done = 1 as MRESULT;
+    let button = |n: u32, b: MouseButton, down: bool| {
+        let held = app.buttons_down.get();
+        if down {
+            app.buttons_down.set(held | n);
+            unsafe {
+                WinSetFocus(HWND_DESKTOP, h);
+                WinSetCapture(HWND_DESKTOP, h);
+            }
+        } else if held & n == 0 {
+            return done;
+        } else {
+            app.buttons_down.set(held & !n);
+            if held & !n == 0 {
+                unsafe { WinSetCapture(HWND_DESKTOP, 0) };
+            }
+        }
+        app.input(InputEvent::MouseButton(MouseButtonEvent::new(if down { MouseButtonAction::Down } else { MouseButtonAction::Up }, b, point())));
+        done
+    };
+    match m {
+        WM_PAINT => unsafe {
+            WinEndPaint(WinBeginPaint(h, 0, null_mut()));
+            app.context().present();
+            MPVOID
+        },
+        WM_ERASEBACKGROUND => MPVOID,
+        WM_MOUSEMOVE => {
+            app.inside.set(true);
+            unsafe { WinSetPointer(HWND_DESKTOP, app.cursor.get()) };
+            app.input(InputEvent::MouseMove(MouseMoveEvent::new(point())));
+            done
+        }
+        WM_BUTTON1DOWN | WM_BUTTON1DBLCLK => button(1, MouseButton::Primary, true),
+        WM_BUTTON1UP => button(1, MouseButton::Primary, false),
+        WM_BUTTON2DOWN | WM_BUTTON2DBLCLK => button(2, MouseButton::Secondary, true),
+        WM_BUTTON2UP => button(2, MouseButton::Secondary, false),
+        WM_BUTTON3DOWN | WM_BUTTON3DBLCLK => button(4, MouseButton::Auxiliary, true),
+        WM_BUTTON3UP => button(4, MouseButton::Auxiliary, false),
+        // (What PM makes of a click of button 2; Servo has made its own.)
+        WM_CONTEXTMENU => done,
+        WM_RS2_WHEEL | WM_RS2_HWHEEL => {
+            let notches = low16(b) as i16 as f64 / 120.0;
+            if high16(b) & KC_CTRL != 0 {
+                app.zoom(Some(if notches > 0.0 { 1.1 } else { 1.0 / 1.1 }));
+                Waker.wake();
+                return done;
+            }
+            let p = pm::pointer_in(h);
+            let at = DevicePoint::new(p.x as f32, (pm::size(h).1 - 1 - p.y) as f32);
+            let (x, y) = if m == WM_RS2_WHEEL { (0.0, notches * 76.0) } else { (-notches * 76.0, 0.0) };
+            let delta = WheelDelta { x, y, z: 0.0, mode: WheelMode::DeltaPixel };
+            app.input(InputEvent::Wheel(WheelEvent::new(delta, at.into(), keys::modifiers(high16(b)))));
+            done
+        }
+        WM_CHAR => {
+            if !app.shortcut(a, b)
+                && let Some(e) = keys::event(a, b)
+            {
+                app.input(InputEvent::Keyboard(e));
+            }
+            done
+        }
+        WM_SETFOCUS => {
+            // (A page without the focus closes its drop-down list.)
+            let list = app.list.borrow().as_ref().map(|l| l.1);
+            let on = low16(b) != 0;
+            if let Some(t) = app.tab()
+                && (on || list != Some(a as usize as HWND))
+            {
+                t.set_focused(on);
+                Waker.wake();
+            }
+            MPVOID
+        }
+        _ => def(),
+    }
+}
+
+/// One browser runs per profile: a later start leaves its address here, in
+/// shared memory (the running window, the address's length, the address),
+/// and ends.
+struct Letterbox(*mut u32);
+
+impl Letterbox {
+    const NAME: &std::ffi::CStr = c"\\SHAREMEM\\WEB64.BOX";
+    const SIZE: usize = 0x1000;
+
+    fn open() -> Option<Letterbox> {
+        let mut p: PVOID = null_mut();
+        let name = Low::new(Self::NAME.to_bytes());
+        unsafe {
+            if DosAllocSharedMem(&mut p, name.ptr(), Self::SIZE as ULONG, PAG_COMMIT | PAG_READ | PAG_WRITE) != 0
+                && DosGetNamedSharedMem(&mut p, name.ptr(), PAG_READ | PAG_WRITE) != 0
+            {
+                return None;
+            }
+        }
+        Some(Letterbox(p.cast()))
+    }
+
+    fn word(&self, i: usize) -> &AtomicU32 {
+        unsafe { AtomicU32::from_ptr(self.0.add(i)) }
+    }
+
+    fn text(&self) -> *mut u8 {
+        unsafe { self.0.add(2).cast() }
+    }
+
+    /// This window takes the addresses from now on (0: none does).
+    fn own(&self, client: HWND) {
+        self.word(1).store(0, Ordering::SeqCst);
+        self.word(0).store(client, Ordering::SeqCst);
+    }
+
+    /// The address left here.
+    fn take(&self) -> Option<String> {
+        let n = self.word(1).load(Ordering::SeqCst) as usize;
+        let t = (1..=Self::SIZE - 8).contains(&n).then(|| unsafe { std::slice::from_raw_parts(self.text(), n) }.to_vec());
+        self.word(1).store(0, Ordering::SeqCst);
+        String::from_utf8(t?).ok()
+    }
+
+    /// Give the running browser an address. False: none runs, or it does
+    /// not answer.
+    fn send(&self, hab: HAB, u: &str) -> bool {
+        let w = self.word(0).load(Ordering::SeqCst);
+        if w == 0 || unsafe { WinIsWindow(hab, w) } == 0 || u.is_empty() || u.len() > Self::SIZE - 8 {
+            return false;
+        }
+        unsafe { std::ptr::copy_nonoverlapping(u.as_ptr(), self.text(), u.len()) };
+        self.word(1).store(u.len() as u32, Ordering::SeqCst);
+        if unsafe { WinPostMsg(w, WMU_OPEN, MPVOID, MPVOID) } == 0 {
+            return false;
+        }
+        for _ in 0..150 {
+            if self.word(1).load(Ordering::SeqCst) == 0 {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        false
+    }
+}
+
+/// Servo keeps the names and passwords of HTTP logins in a file, as plain
+/// text: they are for one session only.
+fn forget_logins(profile: &Option<PathBuf>) {
+    if let Some(p) = profile {
+        let _ = std::fs::remove_file(p.join("auth_cache.json"));
+    }
+}
+
+/// An address to show: Servo puts the name and password of a login in it.
+fn plain(u: &Url) -> String {
+    let mut u = u.clone();
+    let _ = u.set_username("");
+    let _ = u.set_password(None);
+    u.to_string()
+}
+
+unsafe extern "C" fn address_proc(h: HWND, m: ULONG, a: MPARAM, b: MPARAM) -> MRESULT {
+    if m == WM_CHAR
+        && let Some(app) = app()
+    {
+        let (fl, vk) = (low16(a), high16(b));
+        if fl & KC_VIRTUALKEY != 0 && matches!(vk, VK_ENTER | VK_NEWLINE | VK_ESC) {
+            if fl & KC_KEYUP == 0 {
+                if vk == VK_ESC {
+                    pm::set_text(h, &app.shown.borrow().url);
+                    unsafe { WinSetFocus(HWND_DESKTOP, app.view) };
+                } else {
+                    unsafe { WinPostMsg(app.client, WM_COMMAND, mpfromshort(ID_URL), MPVOID) };
+                }
+            }
+            return 1 as MRESULT;
+        }
+        if app.shortcut(a, b) {
+            return 1 as MRESULT;
+        }
+    }
+    unsafe { ADDRESS_PROC.get().unwrap()(h, m, a, b) }
+}
+
+unsafe extern "C" fn list_proc(h: HWND, m: ULONG, a: MPARAM, b: MPARAM) -> MRESULT {
+    let Some(app) = app() else { return MPVOID };
+    let close = |choose: bool| unsafe { drop(WinPostMsg(app.client, WMU_LIST, mpfromshort(choose as u16), MPVOID)) };
+    let multiple = app.list.borrow().as_ref().is_some_and(|l| l.0.allow_select_multiple());
+    if m == WM_CHAR && low16(a) & KC_VIRTUALKEY != 0 && matches!(high16(b), VK_ENTER | VK_NEWLINE | VK_ESC | VK_TAB) {
+        if low16(a) & KC_KEYUP == 0 {
+            close(high16(b) != VK_ESC);
+        }
+        return 1 as MRESULT;
+    }
+    let r = unsafe { LIST_PROC.get().unwrap()(h, m, a, b) };
+    match m {
+        // (Not after a click on its scroll bar, whose messages go there.)
+        WM_BUTTON1UP if !multiple => close(true),
+        WM_SETFOCUS if low16(b) == 0 && app.list.borrow().as_ref().is_some_and(|l| l.1 == h) => close(multiple),
+        _ => {}
+    }
+    r
+}
+
+/// The tabs' places: x and width of each, and x of the [+].
+fn tab_places(w: i32, n: usize) -> (i32, i32) {
+    let each = ((w - 34) / n.max(1) as i32).clamp(24, 200);
+    (each, each * n as i32)
+}
+
+unsafe extern "C" fn tabs_proc(h: HWND, m: ULONG, a: MPARAM, b: MPARAM) -> MRESULT {
+    let def = || unsafe { WinDefWindowProc(h, m, a, b) };
+    let Some(app) = app() else { return def() };
+    let n = app.shown.borrow().tabs.len();
+    let (w, hh) = pm::size(h);
+    let (each, end) = tab_places(w, n);
+    match m {
+        WM_BUTTON1DOWN | WM_BUTTON1DBLCLK | WM_BUTTON3DOWN => {
+            unsafe { WinSetActiveWindow(HWND_DESKTOP, app.frame) };
+            let x = low16(a) as i16 as i32;
+            let i = (x / each) as usize;
+            if x >= end {
+                if x < end + 30 {
+                    app.command(IDM_NEW_TAB);
+                }
+            } else if i < app.tabs.borrow().len() {
+                if m == WM_BUTTON3DOWN || n > 1 && each > 60 && x % each > each - 20 {
+                    app.forget(i);
+                } else {
+                    app.select(i);
+                }
+            }
+            1 as MRESULT
+        }
+        WM_MOUSEMOVE => {
+            app.leave();
+            def()
+        }
+        WM_ERASEBACKGROUND => MPVOID,
+        WM_PAINT => unsafe {
+            let hps = WinBeginPaint(h, 0, null_mut());
+            let mut all = RECTL { xLeft: 0, yBottom: 0, xRight: w, yTop: hh };
+            WinFillRect(hps, &mut all, CLR_DARKGRAY);
+            let s = app.shown.borrow();
+            let draw = |x: i32, cx: i32, t: &str, back: LONG, fl: ULONG| {
+                let mut r = RECTL { xLeft: x + 1, yBottom: 0, xRight: x + cx - 1, yTop: hh - 3 };
+                WinFillRect(hps, &mut r, back);
+                r.xLeft += 6;
+                r.xRight -= 4;
+                let t = pm::encode(t);
+                WinDrawText(hps, t.len() as LONG, Low::new(&t).ptr(), &mut r, CLR_BLACK, back, (fl | DT_VCENTER) as ULONG);
+            };
+            for (i, (title, busy)) in s.tabs.iter().enumerate() {
+                let x = i as i32 * each;
+                let back = if i == s.current { CLR_WHITE } else { CLR_PALEGRAY };
+                let close = n > 1 && each > 60;
+                let room = ((each - if close { 34 } else { 14 }) / 8).max(1) as usize;
+                let name = if *busy && title.is_empty() { "Loading..." } else { title };
+                let name: String = if name.chars().count() > room { name.chars().take(room.saturating_sub(2)).chain("..".chars()).collect() } else { name.into() };
+                draw(x, each, &name, back, DT_LEFT);
+                if close {
+                    let mut r = RECTL { xLeft: x + each - 20, yBottom: 0, xRight: x + each - 4, yTop: hh - 3 };
+                    WinDrawText(hps, 1, Low::new(b"x").ptr(), &mut r, CLR_DARKGRAY, back, (DT_CENTER | DT_VCENTER) as ULONG);
+                }
+            }
+            draw(end, 30, "+", CLR_PALEGRAY, DT_CENTER);
+            WinEndPaint(hps);
+            MPVOID
+        },
+        _ => def(),
+    }
+}
+
+// ---- Starting ----
+
+struct Log;
+
+impl log::Log for Log {
+    fn enabled(&self, _: &log::Metadata) -> bool {
+        true
+    }
+    fn log(&self, r: &log::Record) {
+        println!("{:5} {}: {}", r.level(), r.target(), r.args());
+    }
+    fn flush(&self) {}
+}
+
+#[derive(Default)]
+struct Options {
+    page: Option<String>,
+    profile: Option<PathBuf>,
+    ca: Option<String>,
+}
+
+fn options() -> Result<Options, String> {
+    let mut o = Options::default();
+    let mut args = std::env::args().skip(1);
+    while let Some(a) = args.next() {
+        let mut value = || args.next().ok_or(format!("{a} needs a value"));
+        match a.as_str() {
+            "--profile" => o.profile = Some(value()?.replace('\\', "/").into()),
+            "--ca" => o.ca = Some(value()?),
+            "--log" => {
+                let level = std::env::var("RS2_LOG").ok().and_then(|l| l.trim().parse().ok()).unwrap_or(log::LevelFilter::Warn);
+                log::set_logger(&Log).unwrap();
+                log::set_max_level(level);
+            }
+            _ if a.starts_with("--") => return Err(format!("{a}: no such option")),
+            // A file's name, with its folder (of this start).
+            _ => o.page = Some(std::fs::canonicalize(&a).map(|p| p.display().to_string()).unwrap_or(a)),
+        }
+    }
+    Ok(o)
+}
+
+/// Where cookies, storage and settings are kept: a folder that takes long
+/// file names, beside the program.
+fn profile() -> Option<PathBuf> {
+    let set = std::env::var_os("WEB64PROFILE").map(PathBuf::from);
+    let beside = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("WEB64")));
+    set.into_iter().chain(beside).find(|d| {
+        let test = d.join("long file name.test");
+        let ok = std::fs::create_dir_all(d).is_ok() && std::fs::write(&test, "").is_ok();
+        let _ = std::fs::remove_file(test);
+        ok
+    })
+}
+
+fn run(hab: HAB) -> Result<(), String> {
+    let o = options()?;
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let mut temporary = None;
+    let profile = match o.profile.clone().or_else(profile) {
+        Some(p) => {
+            std::fs::create_dir_all(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+            Some(p)
+        }
+        None => {
+            // Nothing is kept: no drive here takes the files' names.
+            let exe = std::env::current_exe().unwrap_or_default();
+            temporary = embed::temporary_folder(exe.parent()).ok();
+            temporary.as_ref().map(|t| t.path().to_path_buf())
+        }
+    };
+    // (A profile named for this start is its own browser.)
+    let letters = if o.profile.is_none() { Letterbox::open() } else { None };
+    if let Some(l) = &letters {
+        // (A space: the home page.)
+        if l.send(hab, o.page.as_deref().unwrap_or(" ")) {
+            return Ok(());
+        }
+    }
+    let logins = profile.clone();
+    forget_logins(&logins);
+    let pem = match (&o.ca, &profile) {
+        (Some(ca), _) => ca.clone(),
+        (None, p) => {
+            let dir = p.clone().unwrap_or_else(std::env::temp_dir);
+            let f = dir.join("roots.pem");
+            std::fs::write(&f, embed::roots::pem()).map_err(|e| format!("{}: {e}", f.display()))?;
+            f.display().to_string()
+        }
+    };
+
+    let classes: [(&std::ffi::CStr, PFNWP, ULONG); 3] =
+        [(c"Web64", Some(client_proc), CS_SIZEREDRAW | CS_CLIPCHILDREN), (c"Web64.View", Some(view_proc), CS_CLIPSIBLINGS), (c"Web64.Tabs", Some(tabs_proc), CS_SIZEREDRAW)];
+    let name = |i: usize| Low::new(classes[i].0.to_bytes());
+    for (i, c) in classes.iter().enumerate() {
+        unsafe { WinRegisterClass(hab, name(i).ptr(), c.1, c.2, 0) };
+    }
+    let mut fl = FCF_TITLEBAR | FCF_SYSMENU | FCF_SIZEBORDER | FCF_MINMAX | FCF_TASKLIST | FCF_NOBYTEALIGN;
+    let mut client = 0;
+    let frame = unsafe { WinCreateStdWindow(HWND_DESKTOP, 0, &mut fl, name(0).ptr(), z(NAME).ptr(), WS_CLIPCHILDREN, 0, 1, &mut client) };
+    if frame == 0 {
+        return Err("no window".into());
+    }
+    WINDOW.store(client, Ordering::Relaxed);
+    let icon = unsafe { WinLoadPointer(HWND_DESKTOP, 0, 1) };
+    if icon != 0 {
+        send(frame, WM_SETICON, mpfromlong(icon), MPVOID);
+    }
+    let button = |t: &str, id: u16| pm::child(client, WC_BUTTON, t, BS_PUSHBUTTON | BS_NOPOINTERFOCUS | WS_VISIBLE, id as ULONG);
+    let a: &'static App = Box::leak(Box::new(App {
+        hab,
+        frame,
+        client,
+        view: pm::child(client, name(1).ptr(), "", WS_VISIBLE | WS_CLIPSIBLINGS, ID_VIEW as ULONG),
+        strip: pm::child(client, name(2).ptr(), "", WS_VISIBLE, ID_TABS as ULONG),
+        address: pm::child(client, WC_ENTRYFIELD, "", ES_MARGIN | ES_AUTOSCROLL | WS_VISIBLE, ID_URL as ULONG),
+        buttons: [button("<", ID_BACK), button(">", ID_FORWARD), button("Reload", ID_RELOAD), button("Home", ID_HOME), button("Menu", ID_MENU)],
+        tip: pm::child(client, WC_STATIC, "", SS_TEXT | (DT_CENTER | DT_VCENTER) as ULONG, ID_TIP as ULONG),
+        servo: RefCell::default(),
+        context: OnceCell::new(),
+        tabs: RefCell::default(),
+        current: Cell::new(0),
+        actions: RefCell::default(),
+        spinning: Cell::new(false),
+        modal: Cell::new(false),
+        dirty: Cell::new(false),
+        chrome: Cell::new(false),
+        shown: RefCell::default(),
+        cursor: Cell::new(pointer(Cursor::Default)),
+        buttons_down: Cell::new(0),
+        inside: Cell::new(false),
+        menu: RefCell::default(),
+        list: RefCell::default(),
+        tooltip: Cell::new(None),
+        downloads: RefCell::default(),
+        full: Cell::new(None),
+        letters,
+        settings: RefCell::new(Settings::load(profile.as_deref())),
+        ca: o.ca.clone(),
+    }));
+    send(a.address, EM_SETTEXTLIMIT, mpfromlong(2000), MPVOID);
+    ADDRESS_PROC.set(unsafe { WinSubclassWindow(a.address, Some(address_proc)) });
+    let mut colour = CLR_YELLOW;
+    let c = Low::new(&colour.to_le_bytes());
+    colour = 4;
+    unsafe { WinSetPresParam(a.tip, PP_BACKGROUNDCOLORINDEX, colour as ULONG, c.ptr()) };
+    let _ = APP.with(|x| x.set(a));
+    // Most of the screen.
+    let (sw, sh) = pm::size(HWND_DESKTOP);
+    let (w, h) = ((sw * 9 / 10).min(1280), (sh * 9 / 10).min(1000));
+    unsafe { WinSetWindowPos(frame, HWND_TOP, (sw - w) / 2, (sh - h) / 2, w, h, SWP_MOVE | SWP_SIZE | SWP_SHOW | SWP_ACTIVATE | SWP_ZORDER) };
+    a.layout();
+    unsafe {
+        WinUpdateWindow(frame);
+        // The page's part is Servo's, which paints first some time later.
+        let hps = WinGetPS(a.view);
+        let (w, h) = pm::size(a.view);
+        WinFillRect(hps, &mut RECTL { xLeft: 0, yBottom: 0, xRight: w, yTop: h }, CLR_WHITE);
+        WinReleasePS(hps);
+    }
+
+    let context = gl::Context::new(a.view_size(), Some(a.view))?;
+    log::info!("{}", context.describe());
+    let _ = a.context.set(Rc::new(context));
+    let opts = Opts { certificate_path: Some(pem), config_dir: profile, ..Default::default() };
+    let servo = ServoBuilder::default().opts(opts).event_loop_waker(Box::new(Waker)).build();
+    *a.servo.borrow_mut() = Some(servo);
+    let first = match &o.page {
+        Some(p) => parse_address(p, &a.search()).unwrap_or_else(|| a.home()),
+        None => a.home(),
+    };
+    a.open_tab(if download::is_file(&first) { a.home() } else { first.clone() });
+    if download::is_file(&first) {
+        note(Action::Download(first));
+    }
+    unsafe { WinSetFocus(HWND_DESKTOP, a.view) };
+    if let Some(l) = &a.letters {
+        l.own(client);
+    }
+
+    let mut q = QMSG::default();
+    while unsafe { WinGetMsg(hab, &mut q, 0, 0, 0) } != 0 {
+        unsafe { WinDispatchMsg(hab, &mut q) };
+    }
+    if let Some(l) = &a.letters {
+        l.own(0);
+    }
+    // Servo writes cookies and storage to the disk as it ends.
+    unsafe { WinShowWindow(frame, 0) };
+    a.downloads.borrow().iter().for_each(|d| d.cancelled.store(true, Ordering::Relaxed));
+    a.drop_menu();
+    a.actions.borrow_mut().clear();
+    a.spinning.set(true);
+    a.tabs.borrow_mut().clear();
+    // (Not inside the borrow: Servo calls our delegates until it has ended.)
+    let servo = a.servo.take();
+    drop(servo);
+    forget_logins(&logins);
+    drop(temporary);
+    unsafe { WinDestroyWindow(frame) };
+    Ok(())
+}
+
+fn main() {
+    let (hab, hmq) = unsafe {
+        let hab = WinInitialize(0);
+        (hab, WinCreateMsgQueue(hab, 0))
+    };
+    if hmq == 0 {
+        println!("WEB64 needs the Presentation Manager");
+        std::process::exit(1);
+    }
+    let r = run(hab);
+    if let Err(e) = &r {
+        println!("WEB64: {e}");
+        pm::message(HWND_DESKTOP, NAME, &format!("The browser cannot start:\n\n{e}"), MB_OK | MB_ICONHAND);
+    }
+    unsafe {
+        WinDestroyMsgQueue(hmq);
+        WinTerminate(hab);
+    }
+    std::process::exit(r.is_err() as i32);
+}

@@ -471,13 +471,6 @@ HPS APIENTRY WinBeginPaint(HWND hwnd, HPS hps, PRECTL prclPaint) __asm__("PMWIN.
 BOOL APIENTRY WinEndPaint(HPS hps) __asm__("PMWIN.WinEndPaint");
 HPS APIENTRY WinGetPS(HWND hwnd) __asm__("PMWIN.WinGetPS");
 BOOL APIENTRY WinReleasePS(HPS hps) __asm__("PMWIN.WinReleasePS");
-/* rs2: write a window's pels into the screen's back buffer directly (the
- * host GPU copies frames there: docs/GPU.md). TRUE with pInfo[8] = { x, y
- * from the top, cx, cy, bytes per row, byte offset of the top-left pel,
- * screen width, screen height } and the PM lock held until
- * Rs2WinDirectEnd; FALSE when it cannot be done (draw with GpiDrawBits). */
-BOOL APIENTRY Rs2WinDirectBegin(HWND hwnd, PULONG pInfo) __asm__("PMWIN.Rs2WinDirectBegin");
-BOOL APIENTRY Rs2WinDirectEnd(HWND hwnd, BOOL fDrew) __asm__("PMWIN.Rs2WinDirectEnd");
 HPS APIENTRY WinGetScreenPS(HWND hwndDesktop) __asm__("PMWIN.WinGetScreenPS");
 BOOL APIENTRY WinInvalidateRect(HWND hwnd, PRECTL pwrc, BOOL fIncludeChildren) __asm__("PMWIN.WinInvalidateRect");
 BOOL APIENTRY WinValidateRect(HWND hwnd, PRECTL prcl, BOOL fIncludeChildren) __asm__("PMWIN.WinValidateRect");
@@ -887,5 +880,42 @@ ATOM APIENTRY WinAddAtom(HATOMTBL hAtomTbl, PCSZ pszAtomName) __asm__("PMWIN.Win
 ATOM APIENTRY WinFindAtom(HATOMTBL hAtomTbl, PCSZ pszAtomName) __asm__("PMWIN.WinFindAtom");
 ATOM APIENTRY WinDeleteAtom(HATOMTBL hAtomTbl, ATOM atom) __asm__("PMWIN.WinDeleteAtom");
 ULONG APIENTRY WinQueryAtomName(HATOMTBL hAtomTbl, ATOM atom, PSZ pchBuffer, ULONG cchBufferMax) __asm__("PMWIN.WinQueryAtomName");
+#define FDS_CENTER 0x00000001
+#define FDS_CUSTOM 0x00000002
+#define FDS_FILTERUNION 0x00000004
+#define FDS_HELPBUTTON 0x00000008
+#define FDS_APPLYBUTTON 0x00000010
+#define FDS_PRELOAD_VOLINFO 0x00000020
+#define FDS_INCLUDE_EAS 0x00000080
+#define FDS_OPEN_DIALOG 0x00000100
+#define FDS_SAVEAS_DIALOG 0x00000200
+#define FDS_ENABLEFILELB 0x00000800
+typedef struct _FILEDLG {
+    ULONG cbSize;
+    ULONG fl;
+    ULONG ulUser;
+    LONG lReturn;
+    LONG lSRC;
+    PCSZ pszTitle;
+    PCSZ pszOKButton;
+    PFNWP pfnDlgProc;
+    PCSZ pszIType;
+    PVOID papszITypeList;
+    PCSZ pszIDrive;
+    PVOID papszIDriveList;
+    ULONG hMod;
+    UCHAR szFullFile[260];
+    PVOID papszFQFilename;
+    ULONG ulFQFCount;
+    USHORT usDlgId;
+    SHORT x;
+    SHORT y;
+    SHORT sEAType;
+} FILEDLG;
+typedef FILEDLG *PFILEDLG;
+
+HWND APIENTRY WinFileDlg(HWND hwndP, HWND hwndO, PVOID pfild) __asm__("PMWIN.WinFileDlg");
+BOOL APIENTRY Rs2WinDirectBegin(HWND hwnd, PULONG pInfo) __asm__("PMWIN.Rs2WinDirectBegin");
+BOOL APIENTRY Rs2WinDirectEnd(HWND hwnd, BOOL fDrew) __asm__("PMWIN.Rs2WinDirectEnd");
 
 #endif /* RS2_PMWIN_H */

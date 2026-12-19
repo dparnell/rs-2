@@ -81,7 +81,7 @@ fn hot_scaled(v: i32, from: i32, to: i32) -> i32 {
 
 /// System pointer `id`, created on first use.
 pub fn system(id: u32) -> u32 {
-    if id == 0 || id > sysptr::SPTR_RS2_PICKED {
+    if id == 0 || id > sysptr::SPTR_RS2_HAND {
         return 0;
     }
     let s = st();

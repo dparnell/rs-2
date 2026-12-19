@@ -9,7 +9,6 @@
 //!   --profile DIR    keep cookies, local storage and the like there
 //!   --log            print Servo's log (RS2_LOG=debug, info, warn)
 
-extern crate fontconfig as _;
 extern crate rs2libc as _;
 
 use std::cell::{Cell, RefCell};
@@ -20,8 +19,6 @@ use std::time::{Duration, Instant};
 
 use servo::*;
 
-mod gl;
-mod roots;
 
 /// Set when Servo wants spin_event_loop called.
 #[derive(Clone, Default)]
@@ -132,19 +129,6 @@ fn options() -> Result<Options, String> {
     Ok(o)
 }
 
-/// A folder for Servo's files while it runs. Their names are long, which FAT
-/// drives do not take: TEMP, TMP, /tmp or else beside the picture.
-fn temporary_folder(out: &str) -> Result<tempfile::TempDir, String> {
-    let beside = match Path::new(&out.replace('\\', "/")).parent() {
-        Some(p) if !p.as_os_str().is_empty() => p.into(),
-        _ => PathBuf::from("."),
-    };
-    let set = ["TEMP", "TMP"].iter().filter_map(std::env::var_os).map(PathBuf::from);
-    set.chain([std::env::temp_dir(), beside])
-        .find_map(|d| tempfile::Builder::new().prefix("page64-").tempdir_in(d).ok())
-        .ok_or("no folder for temporary files with long names: set TEMP to one, or use --profile".into())
-}
-
 fn run(o: Options) -> Result<(), String> {
     let start = Instant::now();
     let took = |what: &str| println!("{what}: {} ms", start.elapsed().as_millis());
@@ -152,15 +136,15 @@ fn run(o: Options) -> Result<(), String> {
     #[allow(deprecated)]
     rustls::crypto::ring::default_provider().install_default().map_err(|_| "no TLS provider")?;
     let size = dpi::PhysicalSize { width: o.size.0, height: o.size.1 };
-    let context = Rc::new(gl::Context::new(size)?);
+    let context = Rc::new(embed::gl::Context::new(size, None)?);
     took(&context.describe());
     let waker = Waker::default();
-    let temporary = if o.profile.is_none() { Some(temporary_folder(&o.out)?) } else { None };
+    let temporary = if o.profile.is_none() { Some(embed::temporary_folder(Path::new(&o.out.replace('\\', "/")).parent())?) } else { None };
     let profile = o.profile.or(temporary.as_ref().map(|t| t.path().into()));
     let ca = match (o.ca, &profile) {
         (None, Some(p)) => {
             let file = p.join("roots.pem");
-            std::fs::write(&file, roots::pem()).map_err(|e| format!("{}: {e}", file.display()))?;
+            std::fs::write(&file, embed::roots::pem()).map_err(|e| format!("{}: {e}", file.display()))?;
             file.to_str().map(String::from)
         }
         (ca, _) => ca,

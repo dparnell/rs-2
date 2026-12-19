@@ -143,7 +143,7 @@ options="-Dbuildtype=release -Dplatforms=rs2 -Degl-native-platform=rs2 -Degl=ena
     -Dgbm=disabled -Dgles1=disabled -Dgles2=enabled -Dgallium-drivers=llvmpipe,softpipe,virgl,svga,iris
     -Dvulkan-drivers=swrast,virtio,intel -Dmesa-clc=system -Dprecomp-compiler=system -Dintel-rt=disabled
     -Dllvm=enabled -Dshared-llvm=disabled -Dcpp_rtti=false -Dzstd=disabled -Dzlib=disabled -Dexpat=disabled
-    -Dvalgrind=disabled -Dlibunwind=disabled -Dxmlconfig=disabled -Dshader-cache=disabled -Dvideo-codecs=
+    -Dvalgrind=disabled -Dlibunwind=disabled -Dxmlconfig=disabled -Dshader-cache=enabled -Dvideo-codecs=
     -Dbuild-tests=false"
 # A new set of options is a new build directory.
 if [ "$(cat "$build/.rs2-options" 2> /dev/null)" != "$options" ]; then

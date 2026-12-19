@@ -116,7 +116,7 @@ index 0000000..25f0ebc
 +
 +#endif
 diff --git a/meson.build b/meson.build
-index 59d30c8..71107ef 100644
+index 59d30c8..1ad8bb0 100644
 --- a/meson.build
 +++ b/meson.build
 @@ -484,6 +484,8 @@ if _platforms.contains('auto')
@@ -177,7 +177,17 @@ index 59d30c8..71107ef 100644
  if dep_libdrm.found()
    pre_args += '-DHAVE_LIBDRM'
    if with_dri_platform == 'drm' and with_dri
-@@ -1932,7 +1942,7 @@ endif
+@@ -1879,7 +1889,8 @@ if dep_zstd.found()
+   pre_args += '-DHAVE_ZSTD'
+ endif
+ 
+-with_compression = dep_zlib.found() or dep_zstd.found()
++# rs2 keeps the shader cache uncompressed (util/compress.c).
++with_compression = dep_zlib.found() or dep_zstd.found() or host_machine.system() == 'rs2'
+ if with_compression
+   pre_args += '-DHAVE_COMPRESSION'
+ elif with_shader_cache
+@@ -1932,7 +1943,7 @@ endif
  # it's not linux and wont
  dep_m = cc.find_library('m', required : false)
  
@@ -1009,6 +1019,32 @@ index 7e738bb..b980983 100644
           assert(iter_bufmgr->bo_reuse == bo_reuse);
           bufmgr = iris_bufmgr_ref(iter_bufmgr);
           goto unlock;
+diff --git a/src/gallium/drivers/iris/iris_disk_cache.c b/src/gallium/drivers/iris/iris_disk_cache.c
+index 134e619..ed16a2e 100644
+--- a/src/gallium/drivers/iris/iris_disk_cache.c
++++ b/src/gallium/drivers/iris/iris_disk_cache.c
+@@ -453,6 +453,11 @@ iris_disk_cache_init(struct iris_screen *screen)
+       assert(len < ARRAY_SIZE(renderer) - 1);
+    }
+ 
++   char timestamp[BLAKE3_HEX_LEN];
++#if DETECT_OS_RS2
++   if (!rs2_build_id(timestamp))
++      return;
++#else
+    const struct build_id_note *note =
+       build_id_find_nhdr_for_addr(iris_disk_cache_init);
+    assert(note && build_id_length(note) == BUILD_ID_EXPECTED_HASH_LENGTH); /* sha1 */
+@@ -460,8 +465,8 @@ iris_disk_cache_init(struct iris_screen *screen)
+    const uint8_t *id_sha1 = build_id_data(note);
+    assert(id_sha1);
+ 
+-   char timestamp[BLAKE3_HEX_LEN];
+    _mesa_sha1_format(timestamp, id_sha1);
++#endif
+ 
+    const uint64_t driver_flags =
+ #ifdef INTEL_USE_ELK
 diff --git a/src/gallium/drivers/iris/iris_screen.c b/src/gallium/drivers/iris/iris_screen.c
 index 534d1f2..0f88c36 100644
 --- a/src/gallium/drivers/iris/iris_screen.c
@@ -1137,6 +1173,20 @@ index ef501e8..b31dbd3 100644
  #include <libsync.h>
  #endif
  
+diff --git a/src/gallium/drivers/virgl/virgl_screen.c b/src/gallium/drivers/virgl/virgl_screen.c
+index 95450ce..8e4a535 100644
+--- a/src/gallium/drivers/virgl/virgl_screen.c
++++ b/src/gallium/drivers/virgl/virgl_screen.c
+@@ -913,6 +913,9 @@ static void virgl_disk_cache_create(struct virgl_screen *screen)
+    assert(id_sha1);
+ 
+    _mesa_blake3_update(&blake3_ctx, id_sha1, build_id_len);
++#elif DETECT_OS_RS2
++   if (!disk_cache_get_function_identifier(virgl_disk_cache_create, &blake3_ctx))
++      return;
+ #endif
+ 
+    /* When we switch the host the caps might change and then we might have to
 diff --git a/src/gallium/frontends/hgl/hgl.c b/src/gallium/frontends/hgl/hgl.c
 index e9af7b6..31547d6 100644
 --- a/src/gallium/frontends/hgl/hgl.c
@@ -5231,6 +5281,51 @@ index 0000000..a9fe8d6
 +   (void)flags;
 +   return -ENOSYS;
 +}
+diff --git a/src/util/compress.c b/src/util/compress.c
+index 1f4b429..488f38b 100644
+--- a/src/util/compress.c
++++ b/src/util/compress.c
+@@ -21,7 +21,39 @@
+  * IN THE SOFTWARE.
+  */
+ 
+-#ifdef HAVE_COMPRESSION
++#if defined(HAVE_COMPRESSION) && !defined(HAVE_ZSTD) && !defined(HAVE_ZLIB)
++
++/* rs2: "compressed" data is the data itself. */
++#include <string.h>
++#include "compress.h"
++
++size_t
++util_compress_max_compressed_len(size_t in_data_size)
++{
++   return in_data_size;
++}
++
++size_t
++util_compress_deflate(const uint8_t *in_data, size_t in_data_size,
++                      uint8_t *out_data, size_t out_buff_size)
++{
++   if (in_data_size > out_buff_size)
++      return 0;
++   memcpy(out_data, in_data, in_data_size);
++   return in_data_size;
++}
++
++bool
++util_compress_inflate(const uint8_t *in_data, size_t in_data_size,
++                      uint8_t *out_data, size_t out_data_size)
++{
++   if (in_data_size != out_data_size)
++      return false;
++   memcpy(out_data, in_data, in_data_size);
++   return true;
++}
++
++#elif defined(HAVE_COMPRESSION)
+ 
+ #include <assert.h>
+ 
 diff --git a/src/util/detect_os.h b/src/util/detect_os.h
 index 7403724..369c66d 100644
 --- a/src/util/detect_os.h
@@ -5257,6 +5352,203 @@ index 7403724..369c66d 100644
  #ifndef DETECT_OS_MANAGARM
  #define DETECT_OS_MANAGARM 0
  #endif
+diff --git a/src/util/disk_cache.c b/src/util/disk_cache.c
+index 3aaa4a8..62994c3 100644
+--- a/src/util/disk_cache.c
++++ b/src/util/disk_cache.c
+@@ -24,7 +24,7 @@
+ #ifdef ENABLE_SHADER_CACHE
+ 
+ #include <ctype.h>
+-#include <ftw.h>
++#include <sys/types.h>
+ #include <string.h>
+ #include <stdlib.h>
+ #include <stdio.h>
+@@ -158,6 +158,9 @@ disk_cache_type_create(const char *gpu_name,
+    if (!disk_cache_mmap_cache_index(local, cache))
+       goto path_fail;
+ 
++#if DETECT_OS_RS2
++   max_size = rs2_cache_limit(cache->path, max_size);
++#endif
+    cache->max_size = max_size;
+ 
+    if (cache->type == DISK_CACHE_DATABASE)
+@@ -227,12 +230,12 @@ disk_cache_create(const char *gpu_name, const char *driver_id,
+ 
+    if (debug_get_bool_option("MESA_DISK_CACHE_SINGLE_FILE", false)) {
+       cache_type = DISK_CACHE_SINGLE_FILE;
+-   } else if (debug_get_bool_option("MESA_DISK_CACHE_DATABASE", false)) {
++   } else if (debug_get_bool_option("MESA_DISK_CACHE_DATABASE", DETECT_OS_RS2)) {
+       cache_type = DISK_CACHE_DATABASE;
+       /* Since switching the default cache to <mesa_shader_cache_db>, remove the
+        * old cache folder if it hasn't been modified for more than 7 days.
+        */
+-      if (!os_get_option("MESA_SHADER_CACHE_DIR") && !os_get_option("MESA_GLSL_CACHE_DIR") &&
++      if (!DETECT_OS_RS2 && !os_get_option("MESA_SHADER_CACHE_DIR") && !os_get_option("MESA_GLSL_CACHE_DIR") &&
+           disk_cache_enabled())
+          disk_cache_delete_old_cache();
+    } else if (debug_get_bool_option("MESA_DISK_CACHE_MULTI_FILE", true)) {
+@@ -284,7 +287,7 @@ disk_cache_create(const char *gpu_name, const char *driver_id,
+ 
+    /* Default to 1GB for maximum cache size. */
+    if (max_size == 0) {
+-      max_size = 1024*1024*1024;
++      max_size = DETECT_OS_RS2 ? 64*1024*1024 : 1024*1024*1024;
+    }
+ 
+    /* Create main writable cache. */
+diff --git a/src/util/disk_cache.h b/src/util/disk_cache.h
+index 94681b7..688d275 100644
+--- a/src/util/disk_cache.h
++++ b/src/util/disk_cache.h
+@@ -123,6 +123,14 @@ disk_cache_get_function_identifier(void *ptr, blake3_hasher *ctx)
+ #elif DETECT_OS_WINDOWS
+ bool
+ disk_cache_get_function_identifier(void *ptr, blake3_hasher *ctx);
++#elif DETECT_OS_RS2 && defined(ENABLE_SHADER_CACHE)
++/* The DLL's file: its time and size (disk_cache_os.c). */
++bool
++rs2_build_id(char id[BLAKE3_HEX_LEN]);
++uint64_t
++rs2_cache_limit(const char *path, uint64_t max_size);
++bool
++disk_cache_get_function_identifier(void *ptr, blake3_hasher *ctx);
+ #else
+ static inline bool
+ disk_cache_get_function_identifier(void *ptr, blake3_hasher *ctx)
+diff --git a/src/util/disk_cache_os.c b/src/util/disk_cache_os.c
+index 15b6a81..4685004 100644
+--- a/src/util/disk_cache_os.c
++++ b/src/util/disk_cache_os.c
+@@ -81,6 +81,61 @@ disk_cache_get_function_identifier(void *ptr, blake3_hasher *ctx)
+ 
+ #ifdef ENABLE_SHADER_CACHE
+ 
++#if DETECT_OS_RS2
++#include <os2.h>
++#include <sys/stat.h>
++#include <sys/statvfs.h>
++#include "util/macros.h"
++
++extern __attribute__((visibility("hidden"))) unsigned long _rs2_dll_hmod;
++
++bool
++disk_cache_get_function_identifier(void *ptr, blake3_hasher *ctx)
++{
++   char name[260];
++   struct stat st;
++   if (DosQueryModuleName(_rs2_dll_hmod, sizeof(name), (PCHAR)name) || stat(name, &st))
++      return false;
++   uint64_t id[2] = { st.st_mtime, st.st_size };
++   _mesa_blake3_update(ctx, id, sizeof(id));
++   return true;
++}
++
++/* The same as text, for drivers that use a build id. */
++bool
++rs2_build_id(char id[BLAKE3_HEX_LEN])
++{
++   blake3_hasher ctx;
++   unsigned char hash[BLAKE3_KEY_LEN];
++   _mesa_blake3_init(&ctx);
++   if (!disk_cache_get_function_identifier(NULL, &ctx))
++      return false;
++   _mesa_blake3_final(&ctx, hash);
++   _mesa_blake3_format(id, hash);
++   return true;
++}
++
++/* At most a quarter of what is free: live media have little. */
++uint64_t
++rs2_cache_limit(const char *path, uint64_t max_size)
++{
++   struct statvfs vfs;
++   if (statvfs(path, &vfs))
++      return max_size;
++   return MIN2(max_size, MAX2((uint64_t)vfs.f_bavail * vfs.f_frsize / 4, 1024 * 1024));
++}
++
++/* \\OS2\\SYSTEM\\GLCACHE on the boot drive. */
++static char *
++rs2_cache_dir(void *mem_ctx)
++{
++   ULONG drive = 0;
++   if (DosQuerySysInfo(QSV_BOOT_DRIVE, QSV_BOOT_DRIVE, &drive, sizeof(drive)))
++      return NULL;
++   return ralloc_asprintf(mem_ctx, "%c:/OS2/SYSTEM", (char)('@' + drive));
++}
++#endif
++
+ #if DETECT_OS_WINDOWS
+ /* TODO: implement disk cache support on windows */
+ 
+@@ -97,7 +152,17 @@ disk_cache_get_function_identifier(void *ptr, blake3_hasher *ctx)
+ #include <sys/stat.h>
+ #include <sys/statvfs.h>
+ #include <unistd.h>
++#if DETECT_OS_RS2
++#include <sys/time.h>
++#define utime(path, times) utimes(path, times)
++/* Only the cache with many files, not used here, evicts files this way. */
++#define dirfd(dir) (-1)
++#define fstatat(fd, name, st, flags) (-1)
++#define unlinkat(fd, name, flags) (-1)
++#define getpwuid_r(uid, pwd, buf, size, result) (*(result) = NULL, errno = ENOENT)
++#else
+ #include "utime.h"
++#endif
+ 
+ #include "util/blob.h"
+ #include "util/crc32.h"
+@@ -984,7 +1049,7 @@ disk_cache_generate_cache_dir(void *mem_ctx, const char *gpu_name,
+       if (cache_type == DISK_CACHE_SINGLE_FILE)
+          cache_dir_name = CACHE_DIR_NAME_SF;
+       else if (cache_type == DISK_CACHE_DATABASE)
+-         cache_dir_name = CACHE_DIR_NAME_DB;
++         cache_dir_name = DETECT_OS_RS2 ? "GLCACHE" : CACHE_DIR_NAME_DB;
+    }
+ 
+    const char *path = os_get_option_secure("MESA_SHADER_CACHE_DIR");
+@@ -1014,6 +1079,16 @@ disk_cache_generate_cache_dir(void *mem_ctx, const char *gpu_name,
+       }
+    }
+ 
++#if DETECT_OS_RS2
++   if (!path) {
++      path = rs2_cache_dir(mem_ctx);
++      if (path)
++         path = concatenate_and_mkdir(mem_ctx, path, "GLCACHE", mkdir);
++      if (!path)
++         return NULL;
++   }
++#endif
++
+    if (!path) {
+       const char *home = os_get_option("HOME");
+ 
+@@ -1181,6 +1256,20 @@ disk_cache_touch_cache_user_marker(char *path)
+ bool
+ disk_cache_mmap_cache_index(void *mem_ctx, struct disk_cache *cache)
+ {
++#if DETECT_OS_RS2
++   /* No files shared as memory: the list of keys (a hint for drivers that
++    * ask before they compile) is this process's own. */
++   size_t rs2_size = sizeof(*cache->size) + CACHE_INDEX_MAX_KEYS * CACHE_KEY_SIZE;
++   void *keys = mmap(NULL, rs2_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
++   if (keys == MAP_FAILED)
++      return false;
++   cache->index_reserve = keys;
++   cache->index_reserve_size = rs2_size;
++   cache->index_mmap = keys;
++   cache->size = (p_atomic_uint64_t *) keys;
++   cache->stored_keys = (uint8_t *) keys + sizeof(uint64_t);
++   return true;
++#endif
+    int fd = -1;
+    bool mapped = false;
+ 
 diff --git a/src/util/futex.c b/src/util/futex.c
 index df3e949..5c46ffe 100644
 --- a/src/util/futex.c
@@ -5362,6 +5654,47 @@ index b7ce088..b889a2d 100644
  int futex_wake(uint32_t *addr, int32_t count);
  int futex_wait(uint32_t *addr, int32_t value, const struct timespec *timeout);
  #endif
+diff --git a/src/util/mesa_cache_db.c b/src/util/mesa_cache_db.c
+index 0daac81..79a4287 100644
+--- a/src/util/mesa_cache_db.c
++++ b/src/util/mesa_cache_db.c
+@@ -685,10 +685,10 @@ cleanup:
+ bool
+ mesa_cache_db_open(struct mesa_cache_db *db, const char *cache_path)
+ {
+-   if (!mesa_db_open_file(&db->cache, cache_path, "mesa_cache.db"))
++   if (!mesa_db_open_file(&db->cache, cache_path, DETECT_OS_RS2 ? "MESA.DB" : "mesa_cache.db"))
+       return false;
+ 
+-   if (!mesa_db_open_file(&db->index, cache_path, "mesa_cache.idx"))
++   if (!mesa_db_open_file(&db->index, cache_path, DETECT_OS_RS2 ? "MESA.IDX" : "mesa_cache.idx"))
+       goto close_cache;
+ 
+    db->mem_ctx = ralloc_context(NULL);
+@@ -726,8 +726,8 @@ mesa_db_wipe_path(const char *cache_path)
+    struct mesa_cache_db db = {0};
+    bool success = true;
+ 
+-   if (!mesa_db_remove_file(&db.cache, cache_path, "mesa_cache.db") ||
+-       !mesa_db_remove_file(&db.index, cache_path, "mesa_cache.idx"))
++   if (!mesa_db_remove_file(&db.cache, cache_path, DETECT_OS_RS2 ? "MESA.DB" : "mesa_cache.db") ||
++       !mesa_db_remove_file(&db.index, cache_path, DETECT_OS_RS2 ? "MESA.IDX" : "mesa_cache.idx"))
+       success = false;
+ 
+    free(db.cache.path);
+diff --git a/src/util/mesa_cache_db_multipart.c b/src/util/mesa_cache_db_multipart.c
+index d6cc5ab..4c2780f 100644
+--- a/src/util/mesa_cache_db_multipart.c
++++ b/src/util/mesa_cache_db_multipart.c
+@@ -18,7 +18,7 @@ mesa_cache_db_multipart_open(struct mesa_cache_db_multipart *db,
+ #if DETECT_OS_WINDOWS
+    return false;
+ #else
+-   db->num_parts = debug_get_num_option("MESA_DISK_CACHE_DATABASE_NUM_PARTS", 50);
++   db->num_parts = debug_get_num_option("MESA_DISK_CACHE_DATABASE_NUM_PARTS", DETECT_OS_RS2 ? 1 : 50);
+    db->cache_path = cache_path;
+    db->parts = calloc(db->num_parts, sizeof(*db->parts));
+    if (!db->parts)
 diff --git a/src/util/os_misc.c b/src/util/os_misc.c
 index ea73839..6710701 100644
 --- a/src/util/os_misc.c

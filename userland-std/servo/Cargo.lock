@@ -1206,6 +1206,25 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
 
 [[package]]
+name = "embed"
+version = "0.1.0"
+dependencies = [
+ "dpi",
+ "fontconfig",
+ "gleam",
+ "glow",
+ "image",
+ "ipc-channel",
+ "libc",
+ "rustls",
+ "servo",
+ "servo-fonts",
+ "surfman",
+ "tempfile",
+ "webpki-roots",
+]
+
+[[package]]
 name = "embedded-io"
 version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1779,6 +1798,10 @@ checksum = "a9c406272113953698f579ad93ec5e909eae0b5f84f6839238b185081d0df04d"
 dependencies = [
  "cc",
 ]
+
+[[package]]
+name = "gpi"
+version = "0.1.0"
 
 [[package]]
 name = "guillotiere"
@@ -3738,25 +3761,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "os2"
+version = "0.1.0"
+
+[[package]]
+name = "os2-exe"
+version = "0.1.0"
+
+[[package]]
+name = "os2-rc"
+version = "0.1.0"
+dependencies = [
+ "os2-exe",
+]
+
+[[package]]
 name = "page64"
 version = "0.1.0"
 dependencies = [
  "dpi",
- "fontconfig",
- "gleam",
- "glow",
+ "embed",
  "image",
- "ipc-channel",
- "libc",
  "log",
  "rs2libc",
  "rustls",
  "servo",
- "servo-fonts",
- "surfman",
- "tempfile",
  "url",
- "webpki-roots",
 ]
 
 [[package]]
@@ -3947,6 +3977,13 @@ dependencies = [
  "euclid",
  "log",
  "smallvec",
+]
+
+[[package]]
+name = "pmwin"
+version = "0.1.0"
+dependencies = [
+ "gpi",
 ]
 
 [[package]]
@@ -5914,8 +5951,6 @@ dependencies = [
 [[package]]
 name = "servo-script"
 version = "0.9.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3fc8f877264cb7ff9371003223bbca36fee826d06a0c5937c930af57f3c95208"
 dependencies = [
  "accesskit",
  "app_units",
@@ -7672,6 +7707,23 @@ checksum = "d7d179596ff5ec0f6de4db64d54011bde6289cc49603d3a6e4ce3f329207ab88"
 dependencies = [
  "js-sys",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "web64"
+version = "0.1.0"
+dependencies = [
+ "dpi",
+ "embed",
+ "log",
+ "os2",
+ "os2-rc",
+ "pmwin",
+ "rs2libc",
+ "rustls",
+ "servo",
+ "url",
+ "webpki-roots",
 ]
 
 [[package]]

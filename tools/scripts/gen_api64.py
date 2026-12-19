@@ -47,6 +47,9 @@ dos_ok = set(int(n) for n in re.findall(r'\b(\d{2,4})\b', api64))
 # The 32-bit PMWIN's exports: name -> argument count.
 pm_args = {n: int(a) for n, a in re.findall(r'__a_(\w+) => [\w:]+, (\d+), \d+;', open(os.path.join(root, 'userland/pmwin/src/exports.rs')).read())}
 
+# The 64-bit PMWIN has WinFileDlg too (the 32-bit one is in PMCTLS).
+pm_args['WinFileDlg'] = 3
+
 errors = []
 prims = {}      # name -> rust type
 

@@ -3,7 +3,7 @@
 # crates. The compilers and the linker are ../.cargo/config.toml's.
 [workspace]
 resolver = "3"
-members = ["fontconfig", "js64", "page64"]
+members = ["embed", "fontconfig", "js64", "page64", "web64"]
 
 [workspace.package]
 edition = "2024"
@@ -13,3 +13,7 @@ license = "MIT OR Apache-2.0"
 [profile.release]
 opt-level = 2
 debug = false
+
+# Made from the registry's by cargo.sh.
+[patch.crates-io]
+servo-script = { path = "target/patched/servo-script-0.9.0" }

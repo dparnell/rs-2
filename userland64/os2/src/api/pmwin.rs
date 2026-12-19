@@ -790,6 +790,47 @@ pub const CFI_OWNERFREE: ULONG = 0x0001;
 pub const CFI_OWNERDISPLAY: ULONG = 0x0002;
 pub const CFI_POINTER: ULONG = 0x0400;
 pub const CFI_HANDLE: ULONG = 0x0200;
+pub const FDS_CENTER: ULONG = 0x00000001;
+pub const FDS_CUSTOM: ULONG = 0x00000002;
+pub const FDS_FILTERUNION: ULONG = 0x00000004;
+pub const FDS_HELPBUTTON: ULONG = 0x00000008;
+pub const FDS_APPLYBUTTON: ULONG = 0x00000010;
+pub const FDS_PRELOAD_VOLINFO: ULONG = 0x00000020;
+pub const FDS_INCLUDE_EAS: ULONG = 0x00000080;
+pub const FDS_OPEN_DIALOG: ULONG = 0x00000100;
+pub const FDS_SAVEAS_DIALOG: ULONG = 0x00000200;
+pub const FDS_ENABLEFILELB: ULONG = 0x00000800;
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct FILEDLG {
+    pub cbSize: ULONG,
+    pub fl: ULONG,
+    pub ulUser: ULONG,
+    pub lReturn: LONG,
+    pub lSRC: LONG,
+    pub pszTitle: PCSZ,
+    pub pszOKButton: PCSZ,
+    pub pfnDlgProc: PFNWP,
+    pub pszIType: PCSZ,
+    pub papszITypeList: PVOID,
+    pub pszIDrive: PCSZ,
+    pub papszIDriveList: PVOID,
+    pub hMod: ULONG,
+    pub szFullFile: [UCHAR; 260],
+    pub papszFQFilename: PVOID,
+    pub ulFQFCount: ULONG,
+    pub usDlgId: USHORT,
+    pub x: SHORT,
+    pub y: SHORT,
+    pub sEAType: SHORT,
+}
+impl Default for FILEDLG {
+    fn default() -> Self {
+        unsafe { core::mem::zeroed() }
+    }
+}
+pub type PFILEDLG = *mut FILEDLG;
+
 unsafe extern "C" {
     #[link_name = "PMWIN.WinInitialize"]
     pub fn WinInitialize(flOptions: ULONG) -> HAB;
@@ -1085,4 +1126,10 @@ unsafe extern "C" {
     pub fn WinDeleteAtom(hAtomTbl: HATOMTBL, atom: ATOM) -> ATOM;
     #[link_name = "PMWIN.WinQueryAtomName"]
     pub fn WinQueryAtomName(hAtomTbl: HATOMTBL, atom: ATOM, pchBuffer: PSZ, cchBufferMax: ULONG) -> ULONG;
+    #[link_name = "PMWIN.WinFileDlg"]
+    pub fn WinFileDlg(hwndP: HWND, hwndO: HWND, pfild: PVOID) -> HWND;
+    #[link_name = "PMWIN.Rs2WinDirectBegin"]
+    pub fn Rs2WinDirectBegin(hwnd: HWND, pInfo: PULONG) -> BOOL;
+    #[link_name = "PMWIN.Rs2WinDirectEnd"]
+    pub fn Rs2WinDirectEnd(hwnd: HWND, fDrew: BOOL) -> BOOL;
 }

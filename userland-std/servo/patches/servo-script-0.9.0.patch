@@ -1,0 +1,11 @@
+A <select>'s list must go when the element loses the focus, not when it
+gets it (a click opens the list, then gives the focus).
+sha256: 3fc8f877264cb7ff9371003223bbca36fee826d06a0c5937c930af57f3c95208
+
+--- a/dom/html/form_controls/htmlselectelement.rs
++++ b/dom/html/form_controls/htmlselectelement.rs
+@@ -1028,3 +1028,3 @@
+         if let Some(event) = event.downcast::<FocusEvent>() &&
+-            *event.upcast::<Event>().type_() != *"blur"
++            *event.upcast::<Event>().type_() == *"blur"
+         {

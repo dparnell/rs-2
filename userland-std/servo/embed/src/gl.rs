@@ -1,5 +1,6 @@
-//! An OpenGL context without a window for Servo to draw with: a framebuffer
-//! object in a context of rs2's EGL.DLL (Mesa). Servo's own
+//! An OpenGL context for Servo to draw with, in a PM window or without one:
+//! a framebuffer object in a context of rs2's EGL.DLL (Mesa), which keeps
+//! the last picture for when the window is uncovered. Servo's own
 //! SoftwareRenderingContext goes through surfman, which looks for Wayland
 //! and X11 first and does not go on without them. WebGL would need surfman.
 
@@ -28,6 +29,10 @@ struct Egl {
     create_context: unsafe extern "C" fn(Handle, Handle, Handle, *const i32) -> Handle,
     destroy_context: unsafe extern "C" fn(Handle, Handle) -> u32,
     make_current: unsafe extern "C" fn(Handle, Handle, Handle, Handle) -> u32,
+    create_window_surface: unsafe extern "C" fn(Handle, Handle, usize, *const i32) -> Handle,
+    destroy_surface: unsafe extern "C" fn(Handle, Handle) -> u32,
+    swap_interval: unsafe extern "C" fn(Handle, i32) -> u32,
+    swap_buffers: unsafe extern "C" fn(Handle, Handle) -> u32,
     get_error: unsafe extern "C" fn() -> i32,
 }
 
@@ -56,6 +61,10 @@ impl Egl {
                 create_context: transmute(f(c"eglCreateContext")?),
                 destroy_context: transmute(f(c"eglDestroyContext")?),
                 make_current: transmute(f(c"eglMakeCurrent")?),
+                create_window_surface: transmute(f(c"eglCreateWindowSurface")?),
+                destroy_surface: transmute(f(c"eglDestroySurface")?),
+                swap_interval: transmute(f(c"eglSwapInterval")?),
+                swap_buffers: transmute(f(c"eglSwapBuffers")?),
                 get_error: transmute(f(c"eglGetError")?),
             })
         }
@@ -98,6 +107,9 @@ impl Target {
         gl.renderbuffer_storage(gl::RENDERBUFFER, gl::DEPTH24_STENCIL8, w, h);
         gl.framebuffer_renderbuffer(gl::FRAMEBUFFER, gl::DEPTH_STENCIL_ATTACHMENT, gl::RENDERBUFFER, t.depth);
         gl.bind_renderbuffer(gl::RENDERBUFFER, 0);
+        gl.disable(gl::SCISSOR_TEST);
+        gl.clear_color(1.0, 1.0, 1.0, 1.0);
+        gl.clear(gl::COLOR_BUFFER_BIT);
         t
     }
 
@@ -112,6 +124,8 @@ pub struct Context {
     egl: Egl,
     display: Handle,
     context: Handle,
+    /// The window's, or null.
+    surface: Handle,
     gleam: Rc<dyn gl::Gl>,
     glow: Arc<glow::Context>,
     size: Cell<PhysicalSize<u32>>,
@@ -119,22 +133,29 @@ pub struct Context {
 }
 
 impl Context {
-    pub fn new(size: PhysicalSize<u32>) -> Result<Context, String> {
+    /// `window`: the PM window that `present` draws in, if any.
+    pub fn new(size: PhysicalSize<u32>, window: Option<u32>) -> Result<Context, String> {
         let egl = Egl::load()?;
         unsafe {
             let display = (egl.get_display)(null_mut());
             let (mut major, mut minor) = (0, 0);
             egl.check("eglInitialize", !display.is_null() && (egl.initialize)(display, &mut major, &mut minor) != 0)?;
             egl.check("eglBindAPI", (egl.bind_api)(EGL_OPENGL_API) != 0)?;
-            // EGL_SURFACE_TYPE: pbuffer, EGL_RENDERABLE_TYPE: OpenGL, 8 bits each.
-            let wanted = [0x3033, 1, 0x3040, 8, 0x3024, 8, 0x3023, 8, 0x3022, 8, 0x3021, 8, EGL_NONE];
+            // EGL_SURFACE_TYPE: window or pbuffer, EGL_RENDERABLE_TYPE: OpenGL, 8 bits each.
+            let wanted = [0x3033, if window.is_some() { 4 } else { 1 }, 0x3040, 8, 0x3024, 8, 0x3023, 8, 0x3022, 8, 0x3021, 8, EGL_NONE];
             let (mut config, mut n) = (null_mut(), 0);
             egl.check("eglChooseConfig", (egl.choose_config)(display, wanted.as_ptr(), &mut config, 1, &mut n) != 0 && n > 0)?;
             // OpenGL 3.2 core.
             let version = [0x3098, 3, 0x30fb, 2, 0x30fd, 1, EGL_NONE];
             let context = (egl.create_context)(display, config, null_mut(), version.as_ptr());
             egl.check("eglCreateContext", !context.is_null())?;
-            egl.check("eglMakeCurrent", (egl.make_current)(display, null_mut(), null_mut(), context) != 0)?;
+            let mut surface = null_mut();
+            if let Some(w) = window {
+                surface = (egl.create_window_surface)(display, config, w as usize, null_mut());
+                egl.check("eglCreateWindowSurface", !surface.is_null())?;
+            }
+            egl.check("eglMakeCurrent", (egl.make_current)(display, surface, surface, context) != 0)?;
+            (egl.swap_interval)(display, 0);
             let gleam = gl::GlFns::load_with(|name| egl.address(name));
             let glow = Arc::new(glow::Context::from_loader_function(|name| egl.address(name)));
             let target = Target::new(&*gleam, size);
@@ -142,7 +163,7 @@ impl Context {
             if status != gl::FRAMEBUFFER_COMPLETE {
                 return Err(format!("incomplete framebuffer: {status:#x}"));
             }
-            Ok(Context { egl, display, context, gleam, glow, size: Cell::new(size), target: RefCell::new(target) })
+            Ok(Context { egl, display, context, surface, gleam, glow, size: Cell::new(size), target: RefCell::new(target) })
         }
     }
 
@@ -159,6 +180,9 @@ impl Drop for Context {
         }
         unsafe {
             (self.egl.make_current)(self.display, null_mut(), null_mut(), null_mut());
+            if !self.surface.is_null() {
+                (self.egl.destroy_surface)(self.display, self.surface);
+            }
             (self.egl.destroy_context)(self.display, self.context);
         }
     }
@@ -193,10 +217,22 @@ impl RenderingContext for Context {
         }
     }
 
-    fn present(&self) {}
+    fn present(&self) {
+        if self.surface.is_null() || self.make_current().is_err() {
+            return;
+        }
+        let gl = &self.gleam;
+        let (w, h) = (self.size.get().width as i32, self.size.get().height as i32);
+        gl.disable(gl::SCISSOR_TEST);
+        gl.bind_framebuffer(gl::READ_FRAMEBUFFER, self.target.borrow().framebuffer);
+        gl.bind_framebuffer(gl::DRAW_FRAMEBUFFER, 0);
+        gl.blit_framebuffer(0, 0, w, h, 0, 0, w, h, gl::COLOR_BUFFER_BIT, gl::NEAREST);
+        unsafe { (self.egl.swap_buffers)(self.display, self.surface) };
+        self.prepare_for_rendering();
+    }
 
     fn make_current(&self) -> Result<(), Error> {
-        match unsafe { (self.egl.make_current)(self.display, null_mut(), null_mut(), self.context) } {
+        match unsafe { (self.egl.make_current)(self.display, self.surface, self.surface, self.context) } {
             0 => Err(Error::MakeCurrentFailed(WindowingApiError::Failed)),
             _ => Ok(()),
         }

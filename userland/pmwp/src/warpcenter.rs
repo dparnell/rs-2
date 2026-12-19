@@ -420,6 +420,8 @@ struct Bar {
     screen: (i32, i32),
     /// Found somewhere else than its place (logged once).
     stray: bool,
+    /// Behind a window that fills the screen.
+    behind: bool,
 }
 
 #[derive(Default)]
@@ -489,6 +491,10 @@ unsafe extern "C" {
     fn WinQueryCapture(desk: u32) -> u32;
     #[link_name = "PMWIN.892"]
     fn WinUpdateWindow(h: u32) -> u32;
+    #[link_name = "PMWIN.799"]
+    fn WinQueryActiveWindow(desk: u32) -> u32;
+    #[link_name = "PMWIN.837"]
+    fn WinQueryWindowPos(h: u32, swp: *mut Swp) -> u32;
     #[link_name = "PMWIN.1068"]
     fn WinSetDesktopWorkArea(desk: u32, r: *const RectL) -> u32;
     #[link_name = "PMSHAPI.126"]
@@ -673,6 +679,7 @@ fn open_bar(o: usize) -> u32 {
         mail_mem: 0,
         screen: screen(),
         stray: false,
+        behind: false,
     });
     let b = bars().len() - 1;
     // The monitor starts on one there is.
@@ -1252,6 +1259,24 @@ fn tick(b: usize) {
                 unsafe { WinSetWindowPos(h, 0, 0, hidden_y, 0, 0, SWP_MOVE) };
             }
         }
+    }
+    // Behind an active window that fills the screen (a program showing
+    // something on the whole screen; maximized ones leave the bar free).
+    if wd(o).flags & (F_NOTONTOP | F_AUTOHIDE) == 0 && !busy {
+        let a = unsafe { WinQueryActiveWindow(HWND_DESKTOP) };
+        let fills = a != 0 && a != h && !crate::view::is_desktop(a) && {
+            let mut w = Swp::default();
+            let ((sw, sh), q) = (screen(), unsafe { WinQueryWindowPos(a, &mut w) });
+            q != 0 && w.x <= 0 && w.y <= 0 && w.x + w.cx >= sw && w.y + w.cy >= sh
+        };
+        if fills {
+            if !bars()[b].behind {
+                bars()[b].behind = true;
+                unsafe { WinSetWindowPos(h, a, 0, 0, 0, 0, SWP_ZORDER) };
+            }
+            return;
+        }
+        bars()[b].behind = false;
     }
     // On top of the other windows (not over its own menus or the lockup).
     if wd(o).flags & F_NOTONTOP == 0 && !busy && unsafe { WinQueryWindow(HWND_DESKTOP, QW_TOP) } != h {

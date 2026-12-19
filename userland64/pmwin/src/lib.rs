@@ -26,7 +26,7 @@ use os2::*;
 // special: WinRegisterClass WinSubclassWindow WinDlgBox WinLoadDlg WinCreateDlg
 // special: WinGetMsg WinPeekMsg WinDispatchMsg WinTranslateAccel WinCallMsgFilter
 // special: WinQueryClassInfo WinQueryWindowPtr WinSetWindowPtr WinSetHook WinReleaseHook
-// special: DevOpenDC WinDefWindowProc WinDefDlgProc
+// special: DevOpenDC WinDefWindowProc WinDefDlgProc WinFileDlg
 
 macro_rules! thunks {
     ($($name:ident [$ptr:literal, $mp:literal] ($($a:ident)*);)*) => {$(
@@ -500,6 +500,85 @@ pub unsafe extern "C" fn WinRegisterClass(hab: u64, class: u64, pfn: u64, style:
         return refuse();
     }
     call32(target!("WinRegisterClass"), &[hab as u32, class as u32, to32(pfn), style as u32, cb as u32]) as u64
+}
+
+/// WinFileDlg (32-bit PMCTLS's) with a FILEDLG of 64-bit pointers: one
+/// name, modal, no dialog procedure of the program's.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn WinFileDlg(parent: u64, owner: u64, pfild: u64) -> u64 {
+    const FDS_MULTIPLESEL: u32 = 0x40;
+    const FDS_MODELESS: u32 = 0x400;
+    const SIZE: usize = 328;
+    if pfild == 0 || !low(pfild) {
+        return refuse();
+    }
+    let f = unsafe { &mut *(pfild as *mut FILEDLG) };
+    let lists = [f.papszITypeList as u64, f.papszIDriveList as u64];
+    let plain = [f.pszTitle as u64, f.pszOKButton as u64, f.pszIType as u64, f.pszIDrive as u64];
+    if f.cbSize as usize != core::mem::size_of::<FILEDLG>()
+        || f.fl & (FDS_MULTIPLESEL | FDS_MODELESS) != 0
+        || f.pfnDlgProc.is_some()
+        || !plain.iter().chain(&lists).all(|&p| low(p))
+    {
+        return refuse();
+    }
+    // The lists are arrays of pointers, up to a null one.
+    let mut l32 = [[0u32; 64]; 2];
+    for (l, to) in lists.iter().zip(&mut l32) {
+        if *l != 0 {
+            for i in 0..63 {
+                let p = unsafe { *(*l as *const u64).add(i) };
+                if p == 0 {
+                    break;
+                }
+                if !low(p) {
+                    return refuse();
+                }
+                to[i] = p as u32;
+            }
+        }
+    }
+    let list = |i: usize| if lists[i] == 0 { 0 } else { l32[i].as_ptr() as u32 };
+    let mut d = [0u32; SIZE / 4];
+    let words = [
+        SIZE as u32,
+        f.fl,
+        f.ulUser,
+        0,
+        0,
+        plain[0] as u32,
+        plain[1] as u32,
+        0,
+        plain[2] as u32,
+        list(0),
+        plain[3] as u32,
+        list(1),
+        f.hMod,
+    ];
+    d[..words.len()].copy_from_slice(&words);
+    let b = d.as_mut_ptr() as *mut u8;
+    const NAME: usize = 52;
+    unsafe {
+        core::ptr::copy_nonoverlapping(f.szFullFile.as_ptr(), b.add(NAME), 260);
+        let tail = b.add(NAME + 260 + 8) as *mut u16;
+        *tail = f.usDlgId;
+        *tail.add(1) = f.x as u16;
+        *tail.add(2) = f.y as u16;
+        *tail.add(3) = f.sEAType as u16;
+        let mut h = 0u32;
+        let mut fail = [0u8; 16];
+        let mut pfn = 0usize;
+        if Dos64LoadModule32(fail.as_mut_ptr(), 16, c"PMCTLS".as_ptr().cast(), &mut h) != 0 || DosQueryProcAddr(h, 4, core::ptr::null(), (&raw mut pfn).cast()) != 0 {
+            return 0;
+        }
+        let r = call32(pfn as u32, &[parent as u32, owner as u32, d.as_ptr() as u32]);
+        f.lReturn = d[3] as i32;
+        f.lSRC = d[4] as i32;
+        f.ulFQFCount = d[(NAME + 260 + 4) / 4];
+        core::ptr::copy_nonoverlapping(b.add(NAME), f.szFullFile.as_mut_ptr(), 260);
+        f.sEAType = *tail.add(3) as i16;
+        r as u64
+    }
 }
 
 #[unsafe(no_mangle)]

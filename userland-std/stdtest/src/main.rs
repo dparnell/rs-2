@@ -350,6 +350,8 @@ fn fs(t: &mut T, root: &str) {
     t.ok("File::lock, try_lock in another process", r);
     #[cfg(target_pointer_width = "64")]
     t.ok("fcntl record locks", record_locks(&pos));
+    #[cfg(target_pointer_width = "64")]
+    t.ok("150 threads with 8 MB stacks at once", big_stacks());
     let r = (|| -> std::io::Result<bool> {
         let f = std::fs::OpenOptions::new().write(true).open(&pos)?;
         let when = SystemTime::UNIX_EPOCH + Duration::from_secs(1_500_000_000);
@@ -638,6 +640,24 @@ fn record_lock(f: &std::fs::File, cmd: i32, kind: i16, start: i64, len: i64) -> 
         }),
         _ => Err(std::io::Error::last_os_error()),
     }
+}
+
+/// More stacks than the memory below 512 MB holds.
+#[cfg(target_pointer_width = "64")]
+fn big_stacks() -> std::io::Result<bool> {
+    let gate = std::sync::Arc::new(std::sync::Barrier::new(151));
+    let mut all = Vec::new();
+    for i in 0..150u32 {
+        let gate = gate.clone();
+        let t = std::thread::Builder::new().stack_size(8 << 20).spawn(move || {
+            let big = std::hint::black_box([i; 4096]);
+            gate.wait();
+            big[4095]
+        });
+        all.push(t?);
+    }
+    gate.wait();
+    Ok(all.into_iter().enumerate().all(|(i, t)| t.join().is_ok_and(|r| r == i as u32)))
 }
 
 /// What another process sees of our record locks on a file's ten bytes.

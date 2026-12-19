@@ -227,6 +227,20 @@ fn main(s: &Startup) -> u32 {
         }
         let cl = unsafe { WinQueryWindowULong(frame, 0x18) };
         check("QWL_HWNDFOCUSSAVE: a frame without a client that has the focus is its own; a frame's focused client", f2 != 0 && own == (f2, f2) && cl == client);
+        // A frame that gets the focus back gives it to the window in it
+        // that had it last, not to its client (a dialog's first field).
+        let inner = unsafe { WinCreateWindow(client, 0xffff_0006 as *const u8, b"\0".as_ptr(), 0x8000_0000, 0, 0, 50, 20, client, 3, 77, core::ptr::null(), core::ptr::null()) };
+        unsafe {
+            WinSetFocus(HWND_DESKTOP, inner);
+            WinSetFocus(HWND_DESKTOP, frame);
+        }
+        pump(hab);
+        let back = unsafe { WinQueryFocus(HWND_DESKTOP) };
+        unsafe {
+            WinDestroyWindow(inner);
+            WinSetFocus(HWND_DESKTOP, client);
+        }
+        check("a frame given the focus passes it to the window that had it last", inner != 0 && back == inner);
         // A click on an inactive frame's scroll bar activates the frame,
         // also when it has nothing to scroll (a VIO window's).
         unsafe extern "C" {
