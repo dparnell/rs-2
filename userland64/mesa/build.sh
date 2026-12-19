@@ -74,7 +74,7 @@ for b in "$BISON" /opt/homebrew/opt/bison/bin/bison /usr/local/opt/bison/bin/bis
     esac
 done
 [ -n "$bisondir" ] || { echo "build.sh: needs bison 3 or later" >&2; exit 1; }
-PATH=$bisondir:$dir/venv/bin:$PATH
+PATH=$dir/venv/bin:$bisondir:$PATH
 export PATH
 
 sysroot=$(rustc --print sysroot)
