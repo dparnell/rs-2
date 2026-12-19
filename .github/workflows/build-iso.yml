@@ -4,7 +4,7 @@
 # ISO is kept for a week as the run's artifact "rs2-live".
 #
 # Mesa (EGL.DLL, VULKAN.DLL) and the browser WEB64 (docs/SERVO.md) are jobs
-# of their own, as they take an hour or more. Their results are cached by
+# of their own, as they take long. Their results are cached by
 # what goes into them, so most runs only look them up; the C and C++ objects
 # are cached by ccache for the others.
 #
@@ -36,6 +36,7 @@ env:
   CCACHE_COMPILERCHECK: content
 
 jobs:
+  # On an ARM machine as the browser, where both have been tried.
   mesa:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-24.04-arm
