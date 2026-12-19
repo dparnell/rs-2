@@ -4,4 +4,4 @@
 # (include64, then LIBC64's). The functions are in rs2libc and, what it does
 # not have, in target/std64/libc.a. (docs/STD64.md, "C and C++")
 dir=$(cd "$(dirname "$0")" && pwd)
-exec clang $(sh "$dir/cflags64.sh") "$@"
+exec ${CLANG:-clang} $(sh "$dir/cflags64.sh") "$@"

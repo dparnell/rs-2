@@ -176,6 +176,8 @@ struct Opts {
     boot_usb: bool,
     /// Build the distributable system (no development files).
     dist: bool,
+    /// `iso`: fail without the parts that are built on their own (`parts`).
+    complete: bool,
     /// `disk`: an HPFS partition instead of FAT.
     hpfs: bool,
     /// The directory with what to use instead of building it:
@@ -269,6 +271,7 @@ fn parse(args: &[String]) -> Opts {
         boot_hdd: false,
         boot_usb: false,
         dist: false,
+        complete: false,
         hpfs: false,
         prebuilt: None,
         fat32: false,
@@ -350,6 +353,7 @@ fn parse(args: &[String]) -> Opts {
             "--boot-hdd" => o.boot_hdd = true,
             "--boot-usb" => o.boot_usb = true,
             "--dist" => o.dist = true,
+            "--complete" => o.complete = true,
             "--hpfs" => o.hpfs = true,
             "--prebuilt" => {
                 i += 1;
@@ -539,7 +543,7 @@ fn main() -> ExitCode {
         "build" => build(&o).is_some(),
         "ir" => !interface_repositories().is_empty(),
         "run" => build(&o).is_some_and(|_| run(&o)),
-        "iso" => build(&o).is_some_and(|esp| iso(&o, &esp)),
+        "iso" => (parts() || !o.complete) && build(&o).is_some_and(|esp| iso(&o, &esp)),
         "bmdisk" => {
             let Some(esp) = build(&o) else { return ExitCode::FAILURE };
             let _ = Command::new("sh").arg(root().join("tests/bootmgr/build.sh")).status();
@@ -2900,6 +2904,24 @@ fn web64() -> Option<PathBuf> {
     }
     eprintln!("no web browser: userland-std/servo/web64.sh builds it");
     None
+}
+
+/// Are the parts of the system there that take too long to be built with the
+/// rest? An ISO can do without them (WebRS2 is the browser then), but one
+/// for others must not lack them by accident: `iso --complete` fails.
+fn parts() -> bool {
+    let missing: Vec<_> = [
+        ("target/mesa64/EGL.DLL", "userland64/mesa/build.sh"),
+        ("target/mesa64/VULKAN.DLL", "userland64/mesa/build.sh"),
+        ("target/web64/WEB64.EXE", "userland-std/servo/web64.sh"),
+    ]
+    .into_iter()
+    .filter(|(f, _)| !root().join(f).exists())
+    .collect();
+    for (file, script) in &missing {
+        eprintln!("the ISO lacks {file}: {script} builds it");
+    }
+    missing.is_empty()
 }
 
 fn iso(o: &Opts, esp: &Path) -> bool {

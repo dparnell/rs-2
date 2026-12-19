@@ -3,4 +3,4 @@
 # libc++'s headers; target/std64/libstdc++.a (the name the cc crate links) is
 # libc++ and libc++abi, on Rust's unwinder.
 dir=$(cd "$(dirname "$0")" && pwd)
-exec clang++ $(sh "$dir/cflags64.sh" c++) "$@"
+exec ${CLANG:-clang} --driver-mode=g++ $(sh "$dir/cflags64.sh" c++) "$@"
