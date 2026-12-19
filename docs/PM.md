@@ -1583,8 +1583,12 @@ the part of the screen that maximized frames fill, and NULL gives the
 whole screen back. Frames that are maximized when it changes take the
 new area, and `WinGetMaxPosition` gives it; `WinQueryDesktopWorkArea`
 (1069, 5469) reports it. It lives in the shared PM state. The WarpCenter
-keeps its bar out of it, as IBM's SCENTER.DLL does (docs/WPS.md).
-PMXTEST checks it.
+keeps its bar out of it, as IBM's SCENTER.DLL does (docs/WPS.md), and goes
+behind an active window that fills the whole screen. PMXTEST checks the area
+(run without the desktop: the WarpCenter's own area gets in the way).
+
+A frame given the focus passes it to the child that had it last (PMXTEST).
+`SPTR_RS2_HAND` (43) is rs2's own system pointer, the hand over links.
 
 **System values and colours.** `WinSetSysValue` sets the values a user
 changes: SV_SWAPBUTTON (the right button becomes button 1), SV_DBLCLKTIME

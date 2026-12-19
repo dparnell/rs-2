@@ -424,7 +424,10 @@ its done count catches up. A CPU spinning for a lock has interrupts off
 (API calls run with IF=0) and may be spinning for a lock the initiator
 holds, so every spin loop (`SpinLock::lock`, the shootdown wait itself,
 the CMOS lock) does the flush asked of it (`smp::service_tlb`); several
-CPUs may shoot down at once. A CPU leaves an address space's CPU mask
+CPUs may shoot down at once. The done count only goes up, as the IPI can
+come while a spin loop answers, and an IPI's two ICR writes are made with
+interrupts off: a handler's own IPI in between sent the first one to the
+wrong CPU, whose request was then never answered. A CPU leaves an address space's CPU mask
 only after CR3 has moved on, and freeing an address space waits until no
 other CPU has it loaded.
 
@@ -640,7 +643,8 @@ kept; the value is rounded up to a multiple of 64 MB, and
 DosQuerySysInfo(QSV_VIRTUALADDRESSLIMIT) returns the rounded value. IBM
 accepts up to 3072, because its own system arena lies above the limit;
 rs2's kernel needs no room there, so rs2 accepts up to 4032 (the top
-64 MB stay unused so that no object's end wraps to 0). Programs that
+64 MB stay unused so that no object's end wraps to 0). Above the limit are
+only thread stacks of 1 MB and more of 64-bit programs. Programs that
 treat addresses above 2 GB as negative fail on IBM's kernel with 3072 as
 well.
 

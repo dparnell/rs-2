@@ -1,9 +1,8 @@
 # A modern 64-bit browser: Servo
 
 An investigation (2026-12-19) into running a current web engine as a native
-64-bit rs2 program. **Recommendation: port Servo.** Stages 1 to 4 are done:
-Servo loads local and HTTPS pages on rs2 and saves pictures of them
-("PAGE64" below). It has no window yet.
+64-bit rs2 program. **Recommendation: port Servo.** Stages 1 to 5 are done:
+WEB64 ("WEB64" below) is a PM browser on Servo, and rs2's standard browser.
 
 Where rs2 is today: WebRS2 ([BROWSER.md](BROWSER.md)) is our own 32-bit
 engine and lacks much of the web platform. QtWebEngine runs as a 32-bit OS/2
@@ -72,8 +71,9 @@ Found by reading rs2's source; these are the real work:
    and pipes can be non-blocking, which is what mio's `poll` and pipe waker
    need. mio runs so.
 5. **The window.** Servo's GL layer (surfman) wants Wayland here, so PAGE64
-   brings its own rendering context on rs2's EGL.DLL (stage 4). A PM shell has to show the frames and
-   pass on mouse, keyboard, clipboard and cursor.
+   brings its own rendering context on rs2's EGL.DLL (stage 4), and WEB64
+   shows the frames and passes on mouse, keyboard, clipboard and cursor
+   (stage 5).
 
 Not looked into: speed under llvmpipe (no measurements exist), and sound and
 video (Servo uses GStreamer). Servo's project measured about 1.1 GB on
@@ -92,15 +92,11 @@ Each ends in something that can be checked under QEMU.
    without, running scripts in a console program, JS64; see below.
 4. **Servo without a window** (done): PAGE64 writes the PNG of a local page
    and of HTTPS ones; see below.
-5. **The browser**: a PM program with an address bar, tabs, input, clipboard
-   and downloads, as a WPUrl object's browser on 64-bit machines. WebRS2
-   stays for 32-bit ones. **It ships with rs2** as the standard browser on
-   64-bit machines (decided 2026-12-19): on the live ISO and put there by the
-   installer, not only on the developer disk. PAGE64, which has all of Servo
-   in it, is 149 MB (110 MB without its symbols), so this stage has to settle where it lives: the boot
-   image that El Torito loads is limited to 128 MB, so probably in the ISO's
-   own file system beside it, opened from there by the live system; and what
-   stripping and compressing save.
+5. **The browser** (done): WEB64, a PM program with an address bar, tabs,
+   input, clipboard and downloads, and a WPUrl object's browser. It ships
+   with rs2 as the standard browser (decided 2026-12-19): in the ISO's own
+   file system beside the boot image, and put on the disk by the installer;
+   see below. WebRS2 stays for machines with little memory.
 6. **JavaScript as a part of the system** (asked for on 2026-12-19; after
    the browser works). SpiderMonkey as a 64-bit system DLL that ships with
    rs2, for any 64-bit program to run scripts with, and a script host,
@@ -215,9 +211,65 @@ Times, in QEMU with 2 processors, which emulates the processor in software
 (real machines have not been tried): Servo has started after 1.0 s and the
 local page is loaded after 1.6 s; the first real frame takes 9 to 11 s, nearly
 all of it probably llvmpipe compiling WebRender's shaders; after that an
-animated page of 1024x768 takes 310 ms a frame. For stage 5: keep compiled
-shaders (WebRender's `ProgramCache` or Mesa's disk cache), and measure frames
-on a real machine.
+animated page of 1024x768 takes 310 ms a frame. Since stage 5 Mesa keeps
+compiled shaders on disk (GPU.md, "Shader cache").
+
+## WEB64
+
+`userland-std/servo/web64` is the browser: address bar, tabs, menus, logins,
+downloads and the clipboard on PM, Servo in the page's part. `embed/` holds
+what it shares with PAGE64 (the GL context, root certificates, the folder for
+temporary files).
+
+```text
+userland-std/servo/web64.sh [--offline]     builds target/web64/WEB64.EXE
+WEB64 [URL-or-file] [--profile DIR] [--ca FILE] [--log]
+```
+
+**Shipping.** xtask puts `target/web64/WEB64.EXE`, if it is there, on the live
+ISO as `\WEB64.EXE` beside C.IMG (C:, a disk in memory, has no room for its
+110 MB) and on disks of `disk --system` as `OS2\APPS\WEB64.EXE`. The installer
+copies it to `OS2\APPS` from the disc, also when it updates. An ISO built
+without it (GitHub's build has neither Mesa nor Servo) has WebRS2 alone.
+
+**As the desktop's browser.** A WPUrl object opens, if it names no browser of
+its own, `OS2\APPS\WEB64.EXE` on the boot drive, else `\WEB64.EXE` of a disc
+or stick if the machine has 1 GB of memory, else WebRS2 (`OS2\APPS\WEB.EXE`).
+The desktop has a Web Browser object. With less than 1 GB the installer leaves
+WEB64 out. WEB64 running already opens the address in a new tab.
+
+**What it keeps** (cookies, stores of sites, settings, the cache) is in the
+folder `WEB64` beside the program, or the one `WEB64PROFILE` names. The names
+in it are long, so on a live system, where C: is FAT, nothing is kept: the
+stores are in memory. Servo would write logins down as plain text; WEB64
+deletes that file at its start and end.
+
+**Changes to Servo** (`userland-std/servo/patches`, applied by `cargo.sh`):
+a drop-down list closes when it loses the focus; tooltips show `title`, not
+only images' `alt`; without a folder for long names stores are in memory.
+
+**What it needed of rs2**: thread stacks of 64-bit programs above
+VIRTUALADDRESSLIMIT (a hundred threads with 8 MB each), Mesa's shader cache,
+WinFileDlg and Rs2WinDirectBegin/End for 64-bit programs, `SPTR_RS2_HAND`, a
+frame that gives the focus back to the child that had it, and the WarpCenter
+behind windows that fill the screen.
+
+Checked in QEMU: from the live CD (1 GB) and from a stick, on an installed
+HPFS system and after an update of it; example.com and Wikipedia over HTTPS;
+downloads (redirected, chunked, cut off, cancelled, "Save link as"), logins,
+tabs, window.open, full screen, zoom, Stop, tooltips, the home page, clearing
+the data, cookies and localStorage over a restart. The first start paints
+after 14 s, the next after 6 s (the processor is emulated).
+
+Not done:
+
+- no real machine has been tried, and no 3D hardware under the browser
+- Arabic, Chinese, Japanese and Korean text shows boxes: rs2 has no fonts
+  for them
+- IndexedDB (off in Servo 0.9.0), WebGL, video and sound, printing,
+  bookmarks and a list of past pages
+- Servo itself does not do CSS masks: Wikipedia's icons are black squares
+- logins and passwords are asked for again at each start
 
 ## Sources
 

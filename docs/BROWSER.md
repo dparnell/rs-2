@@ -19,8 +19,9 @@ usable on its own:
 
 Porting Servo whole was ruled out for this 32-bit program: it needs
 SpiderMonkey (C++), WebRender on OpenGL and a 64-bit address space. rs2 has
-since gained 64-bit programs and Mesa: [SERVO.md](SERVO.md) is the plan for
-a 64-bit browser on it.
+since gained 64-bit programs and Mesa, and with them WEB64, a browser on
+Servo ([SERVO.md](SERVO.md)): it is the standard browser, and WebRS2 the one
+for machines with less than 1 GB of memory.
 
 ## Stage 1: std for rs2
 

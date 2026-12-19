@@ -141,6 +141,12 @@ screen; an rs2 DIVE.DLL would use the same path.
   1.4 and the GL 4.6 / GLES 3.2 entry points (extensions through
   eglGetProcAddress). Contexts: OpenGL ES 2 to 3.1, desktop OpenGL 4.6
   compatibility (and core when asked for).
+- **Shader cache**: EGL.DLL keeps compiled shaders in
+  `OS2\SYSTEM\GLCACHE` on the boot drive (Mesa's database format, 8.3
+  names; `MESA_SHADER_CACHE_DIR` names another folder,
+  `MESA_SHADER_CACHE_DISABLE=1` turns it off). It takes at most a quarter of
+  the drive's free space. The browser's second start paints in 6 s in QEMU
+  instead of 14.
 - **VULKAN.DLL**: lavapipe, **Vulkan 1.4** on llvmpipe. There is no
   loader: the DLL exports every `vk*` command itself (trampolines
   generated from vk.xml that look each one up once through lavapipe's
