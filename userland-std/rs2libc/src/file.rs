@@ -35,6 +35,7 @@ const F_CHECKED: u8 = 1;
 const F_CHARDEV: u8 = 2;
 const F_APPEND: u8 = 4;
 const F_PIPE: u8 = 8;
+const F_NONBLOCK: u8 = 16;
 
 static DIRS: SpinLock<Vec<Option<Vec<u8>>>> = SpinLock::new(Vec::new());
 
@@ -324,6 +325,9 @@ pub unsafe extern "C" fn read(fd: c_int, buf: *mut c_void, n: size_t) -> ssize_t
             let rc = unsafe { DosRead(h, buf as *mut u8, n.min(MAX_IO) as u32, &mut got) };
             if rc == 109 {
                 return 0; // broken pipe: end of file
+            }
+            if rc == 232 {
+                return fail(libc::EAGAIN) as ssize_t;
             }
             if rc != 0 {
                 return fail_os2(rc) as ssize_t;
@@ -1035,9 +1039,7 @@ pub unsafe extern "C" fn dup(fd: c_int) -> c_int {
                 return fail_os2(rc);
             }
             forget(new);
-            if flags(h) & F_APPEND != 0 {
-                set_flag(new, F_APPEND, true);
-            }
+            set_flag(new, flags(h) & (F_APPEND | F_NONBLOCK), true);
             new as c_int
         }
         Some(Fd::Socket(s)) => crate::net::dup_socket(s),
@@ -1058,6 +1060,7 @@ pub unsafe extern "C" fn dup2(old: c_int, new: c_int) -> c_int {
         return fail_os2(rc);
     }
     forget(n2);
+    set_flag(n2, flags(h) & (F_APPEND | F_NONBLOCK), true);
     n2 as c_int
 }
 
@@ -1094,11 +1097,13 @@ pub unsafe extern "C" fn fcntl(fd: c_int, cmd: c_int, arg: usize) -> c_int {
         (Some(Fd::File(h)), libc::F_GETFL) => {
             let mut st = 0;
             unsafe { DosQueryFHState(h, &mut st) };
-            (st & 3) as c_int | if flags(h) & F_APPEND != 0 { libc::O_APPEND } else { 0 }
+            (st & 3) as c_int
+                | if flags(h) & F_APPEND != 0 { libc::O_APPEND } else { 0 }
+                | if flags(h) & F_NONBLOCK != 0 { libc::O_NONBLOCK } else { 0 }
         }
         (Some(Fd::File(h)), libc::F_SETFL) => {
             set_flag(h, F_APPEND, arg as c_int & libc::O_APPEND != 0);
-            0
+            set_nonblocking(h, arg as c_int & libc::O_NONBLOCK != 0)
         }
         (Some(Fd::Socket(s)), libc::F_GETFL) => libc::O_RDWR | if crate::net::is_nonblocking(s) { libc::O_NONBLOCK } else { 0 },
         (Some(Fd::Socket(s)), libc::F_SETFL) => crate::net::set_nonblocking(s, arg as c_int & libc::O_NONBLOCK != 0),
@@ -1120,9 +1125,7 @@ pub unsafe extern "C" fn ioctl(fd: c_int, req: core::ffi::c_ulong, arg: *mut c_v
         (None, _) => fail(libc::EBADF),
         (Some(Fd::Socket(s)), libc::FIONBIO) => crate::net::set_nonblocking(s, unsafe { *(arg as *const c_int) } != 0),
         (Some(Fd::Socket(s)), libc::FIONREAD) => crate::net::nread(s, arg as *mut c_int),
-        // Anonymous pipes cannot be non-blocking: reads block (std's
-        // Command::output then reads standard output to its end first).
-        (Some(Fd::File(_)), libc::FIONBIO) => 0,
+        (Some(Fd::File(h)), libc::FIONBIO) => set_nonblocking(h, unsafe { *(arg as *const c_int) } != 0),
         (Some(_), libc::FIOCLEX) => unsafe { fcntl(fd, libc::F_SETFD, 1) },
         (Some(_), libc::FIONCLEX) => unsafe { fcntl(fd, libc::F_SETFD, 0) },
         (Some(Fd::File(h)), libc::TCGETS) if flags(h) & F_CHARDEV != 0 => 0,
@@ -1149,10 +1152,13 @@ pub unsafe extern "C" fn isatty(fd: c_int) -> c_int {
     }
 }
 
-/// True if `fd` is an open OS/2 file handle (poll's POLLNVAL check).
-pub fn handle_valid(h: u32) -> bool {
-    let mut st = 0;
-    unsafe { DosQueryFHState(h, &mut st) == 0 }
+/// O_NONBLOCK: for pipes, reads and writes that would wait fail with
+/// EAGAIN. Files never wait, and consoles always do.
+fn set_nonblocking(h: u32, on: bool) -> c_int {
+    if flags(h) & F_PIPE != 0 && unsafe { Rs2PipeNowait(h, on as u32) } == 0 {
+        set_flag(h, F_NONBLOCK, on);
+    }
+    0
 }
 
 #[unsafe(no_mangle)]
@@ -1164,6 +1170,10 @@ pub unsafe extern "C" fn pipe2(fds: *mut c_int, flags: c_int) -> c_int {
     }
     forget(r);
     forget(w);
+    if flags & libc::O_NONBLOCK != 0 {
+        set_nonblocking(r, true);
+        set_nonblocking(w, true);
+    }
     if flags & libc::O_CLOEXEC != 0 {
         unsafe {
             fcntl(r as c_int, libc::F_SETFD, 1);

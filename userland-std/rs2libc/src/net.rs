@@ -439,71 +439,57 @@ pub unsafe extern "C" fn getsockopt(fd: c_int, level: c_int, opt: c_int, val: *m
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn poll(fds: *mut libc::pollfd, n: libc::nfds_t, timeout: c_int) -> c_int {
-    let fds = unsafe { core::slice::from_raw_parts_mut(fds, n as usize) };
-    let mut ready = 0;
-    let mut reads: Vec<u32> = Vec::new();
-    let mut writes: Vec<u32> = Vec::new();
+    let fds: &mut [libc::pollfd] = if n == 0 { &mut [] } else { unsafe { core::slice::from_raw_parts_mut(fds, n as usize) } };
+    // Directories (never waited for) and closed descriptors are settled
+    // here, files, pipes and sockets in the kernel.
+    let mut items: Vec<PollItem> = Vec::new();
+    let mut bad = 0;
     for p in fds.iter_mut() {
         p.revents = 0;
-        match classify(p.fd) {
-            _ if p.fd < 0 => {}
-            Some(Fd::File(h)) => {
-                if !crate::file::handle_valid(h) {
-                    p.revents = libc::POLLNVAL;
-                } else {
-                    p.revents = p.events & (libc::POLLIN | libc::POLLOUT);
-                }
-                if p.revents != 0 {
-                    ready += 1;
-                }
-            }
-            Some(Fd::Dir(_)) => {
+        let (kind, handle) = match classify(p.fd) {
+            _ if p.fd < 0 => continue,
+            Some(Fd::File(h)) => (0, h),
+            Some(Fd::Socket(s)) => (1, s),
+            _ => {
                 p.revents = libc::POLLNVAL;
-                ready += 1;
+                bad += 1;
+                continue;
             }
-            Some(Fd::Socket(s)) => {
-                if p.events & (libc::POLLIN | libc::POLLPRI) != 0 {
-                    reads.push(s);
-                }
-                if p.events & libc::POLLOUT != 0 {
-                    writes.push(s);
-                }
-            }
-            None => {}
+        };
+        let mut want = 0;
+        if p.events & (libc::POLLIN | libc::POLLPRI | libc::POLLRDNORM) != 0 {
+            want |= POLL_READ;
         }
-    }
-    if reads.is_empty() && writes.is_empty() {
-        if ready == 0 && timeout != 0 {
-            let ms = if timeout < 0 { u32::MAX } else { timeout as u32 };
-            unsafe { DosSleep(ms) };
+        if p.events & (libc::POLLOUT | libc::POLLWRNORM) != 0 {
+            want |= POLL_WRITE;
         }
-        return ready;
+        items.push(PollItem { handle, kind, want, got: 0, zero: 0 });
     }
-    let nr = reads.len();
-    let nw = writes.len();
-    let mut socks = reads;
-    socks.extend_from_slice(&writes);
-    let ms = if ready > 0 { 0 } else { timeout };
-    let mut count = 0;
-    let rc = unsafe { Rs2SockSelect(socks.as_mut_ptr(), nr as u32, nw as u32, 0, ms, &mut count) };
+    let mut ready = 0;
+    let rc = unsafe { Rs2Poll(items.as_mut_ptr(), items.len() as u32, if bad > 0 { 0 } else { timeout }, &mut ready) };
     if rc != 0 {
         return fail_bsd(rc);
     }
-    let (rs, ws) = socks.split_at(nr);
+    let mut it = items.iter();
+    let mut ready = 0;
     for p in fds.iter_mut() {
-        if let Some(Fd::Socket(s)) = classify(p.fd) {
-            if p.events & (libc::POLLIN | libc::POLLPRI) != 0 && rs.contains(&s) {
-                p.revents |= libc::POLLIN;
+        if p.fd >= 0 && p.revents == 0 {
+            let Some(i) = it.next() else { break };
+            if i.got & POLL_READ != 0 {
+                p.revents |= p.events & (libc::POLLIN | libc::POLLRDNORM);
             }
-            if p.events & libc::POLLOUT != 0 && ws.contains(&s) {
-                p.revents |= libc::POLLOUT;
+            if i.got & POLL_WRITE != 0 {
+                p.revents |= p.events & (libc::POLLOUT | libc::POLLWRNORM);
             }
-            if p.revents != 0 {
-                ready += 1;
+            if i.got & POLL_CLOSED != 0 {
+                p.revents |= if i.want & POLL_WRITE != 0 { libc::POLLERR } else { libc::POLLHUP };
+            }
+            if i.got & POLL_INVALID != 0 {
+                p.revents |= libc::POLLNVAL;
             }
         }
+        ready += (p.revents != 0) as c_int;
     }
-    let _ = nw;
     ready
 }
 

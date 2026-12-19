@@ -52,7 +52,7 @@ profile with `panic = "unwind"` and link script) next to `userland/`:
 
 | Piece | What it does |
 |-------|--------------|
-| `rs2libc` | The C library: `start` (LX entry point, argv from the command line as OS/2 C runtimes split it, `environ` from the environment block, `.init_array` called with argc/argv/envp as glibc does: std's `env::args` gets them that way), `tls`, `malloc` (dlmalloc over DosAllocMem in 1 MB steps), `thread` (pthreads over DosCreateThread; keys; `__cxa_thread_atexit_impl`; pthread mutexes for C), `futex` (std's Mutex, Condvar, RwLock, Once and parking are `syscall(SYS_futex)`: wait queues hashed by address, each thread sleeping on its own event semaphore), `file` (descriptors, files, directories, `openat`/`unlinkat` family, pipes), `net` (BSD sockets over RS2API 201-218, `poll`, `getaddrinfo` over Rs2NetResolve), `time`, `process` (`posix_spawn` over DosExecPgm, `waitpid`, `kill`), `misc` (environment, `sysconf`, signals as no-ops, anonymous `mmap`, a ChaCha20 `getrandom` seeded from RDRAND, the timers and the TSC), `math` (libm's functions under C names), `string` |
+| `rs2libc` | The C library: `start` (LX entry point, argv from the command line as OS/2 C runtimes split it, `environ` from the environment block, `.init_array` called with argc/argv/envp as glibc does: std's `env::args` gets them that way), `tls`, `malloc` (dlmalloc over DosAllocMem in 1 MB steps), `thread` (pthreads over DosCreateThread; keys; `__cxa_thread_atexit_impl`; pthread mutexes for C), `futex` (std's Mutex, Condvar, RwLock, Once and parking are `syscall(SYS_futex)`: wait queues hashed by address, each thread sleeping on its own event semaphore), `file` (descriptors, files, directories, `openat`/`unlinkat` family, pipes), `net` (BSD sockets over RS2API 201-218, `poll` on sockets and pipes over RS2API 720, `getaddrinfo` over Rs2NetResolve), `time`, `process` (`posix_spawn` over DosExecPgm, `waitpid`, `kill`), `misc` (environment, `sysconf`, signals as no-ops, anonymous `mmap`, a ChaCha20 `getrandom` seeded from RDRAND, the timers and the TSC), `math` (libm's functions under C names), `string` |
 | `lld.sh` | The linker: rustup's rust-lld with `link.ld` and `syslib/`, paths found from the script's own directory (rustc links crates.io crates' cdylibs in their own directories; those are not used on rs2 and come out empty) |
 | `link.ld` | Code, read-only data and the unwind tables (`.eh_frame` found through `.eh_frame_hdr`) at 64 KB; data, `.init_array` and the TLS template in the next object |
 | `syslib/` | Empty `libc.a`, `libpthread.a`... for the `-l` options std's link line carries |
@@ -92,9 +92,7 @@ of the low private arena (less the program and the shared DLLs).
 `posix_spawn`, which works, with redirections, a working directory and an
 environment), signals (accepted and ignored; faults are OS/2 exceptions:
 std's stack overflow message does not appear, the process ends with the
-trap), non-blocking anonymous pipes (`Command::output` reads standard
-output to its end before standard error, so a child writing more than a
-pipe's worth to standard error first can block), IPv6, `select()`,
+trap), IPv6, `select()`,
 symbolic links, `mmap` of files (a private copy is read), file sizes over
 2 GB. Paths may use `/` or `\`; `/dev/null` is `NUL`. Console output gets
 `\r\n` for `\n`, console input the reverse.
@@ -112,9 +110,10 @@ relative paths, remove_dir_all on C:), `panic`, `net` (loopback TCP with 1
 MB echoed through `try_clone`, refused connections, `connect_timeout`, read
 timeouts, non-blocking reads and accepts, UDP, name lookup), `process`
 (`Command` output through a pipe, exit codes, piped standard input and
-output, a missing program), `mem` (a 1M-entry HashMap, a 100 MB Vec, the
+output, a missing program), `pipes` (`poll` on pipes alone and with
+sockets, `O_NONBLOCK`, a child that fills standard error first), `mem` (a 1M-entry HashMap, a 100 MB Vec, the
 address space limit), `host HOST:PORT` (an HTTP GET from a server on the
-host). 69 checks, all passing:
+host). 89 checks, all passing:
 
 ```
 cd /tmp/www && python3 -m http.server 8471 --bind 127.0.0.1 &

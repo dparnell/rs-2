@@ -468,6 +468,106 @@ pub fn select(pid: u32, socks: &mut [u32], nread: usize, nwrite: usize, timeout_
     Ok(n)
 }
 
+/// What Rs2Poll waits for.
+pub enum PollItem {
+    /// A socket of the process.
+    Socket(u32),
+    Pipe(alloc::sync::Arc<crate::pipe::PipeEnd>),
+    /// A named pipe: looked at every few milliseconds.
+    NPipe(alloc::sync::Arc<crate::npipe::End>),
+    /// Files and devices: always ready.
+    Always,
+    /// Not an open handle.
+    Bad,
+}
+
+pub const POLL_READ: u8 = 1;
+pub const POLL_WRITE: u8 = 2;
+/// The other end of a pipe is closed (reported unasked).
+pub const POLL_CLOSED: u8 = 4;
+/// Not an open handle (reported unasked).
+pub const POLL_INVALID: u8 = 8;
+
+/// poll() on sockets and pipes together: the events of each item (asked
+/// for in `want`) that hold, once there are any or `timeout_ms` (< 0:
+/// forever) have passed.
+pub fn poll(pid: u32, items: &[(PollItem, u8)], timeout_ms: i32) -> Result<Vec<u8>> {
+    let mut socks = Vec::new(); // (item, stack id, serial)
+    for (i, (it, _)) in items.iter().enumerate() {
+        if let PollItem::Socket(s) = it {
+            if let Ok(h) = get(pid, *s) {
+                socks.push((i, h.id, h.serial));
+            }
+        }
+    }
+    let mut ids: Vec<usize> = socks.iter().map(|s| s.1).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    let look = || -> Result<Vec<u8>> {
+        let mut out = alloc::vec![0u8; items.len()];
+        for (o, (it, want)) in out.iter_mut().zip(items) {
+            *o = match it {
+                PollItem::Socket(_) => POLL_INVALID, // unless found below
+                PollItem::Bad => POLL_INVALID,
+                PollItem::Always => want & (POLL_READ | POLL_WRITE),
+                PollItem::Pipe(p) => {
+                    let (ready, closed) = p.ready();
+                    let it = if p.is_write() { POLL_WRITE } else { POLL_READ };
+                    (if ready { want & it } else { 0 }) | if closed { POLL_CLOSED } else { 0 }
+                }
+                PollItem::NPipe(e) => {
+                    let (_, n, _, state) = e.peek(0);
+                    // NP_STATE_CONNECTED is 3.
+                    let closed = state != 3;
+                    (if n != 0 || closed { want & POLL_READ } else { 0 }) | want & POLL_WRITE | if closed { POLL_CLOSED } else { 0 }
+                }
+            };
+        }
+        if !socks.is_empty() {
+            // As select: looked at with the stack locked, while open.
+            stack(|st, _| {
+                for &(i, id, serial) in &socks {
+                    if !live(serial) {
+                        continue;
+                    }
+                    if let Ok(r) = st.ready(id) {
+                        let ok = if r.read { POLL_READ } else { 0 } | if r.write { POLL_WRITE } else { 0 };
+                        out[i] = ok & items[i].1;
+                    }
+                }
+            })?;
+        }
+        Ok(out)
+    };
+    let step = if items.iter().any(|i| matches!(i.0, PollItem::NPipe(_))) { 5 } else { RECHECK_MS };
+    let ticks = |ms: u64| crate::irq::ticks() + ms * crate::irq::HZ / 1000;
+    let deadline = (timeout_ms >= 0).then(|| ticks(timeout_ms as u64));
+    let w = super::Waiter::new();
+    super::subscribe(&ids, &w);
+    let pipes = || items.iter().filter_map(|i| if let PollItem::Pipe(p) = &i.0 { Some(p) } else { None });
+    pipes().for_each(|p| p.watch(&w));
+    let r = loop {
+        w.arm();
+        let v = match look() {
+            Ok(v) => v,
+            Err(e) => break Err(e),
+        };
+        if v.iter().any(|&e| e != 0) || deadline.is_some_and(|d| crate::irq::ticks() >= d) {
+            break Ok(v);
+        }
+        let again = ticks(step);
+        if !w.wait(Some(deadline.map_or(again, |d| d.min(again)))) {
+            let t = crate::task::sched::current();
+            if t.exit_requested() || t.interrupted() {
+                break Err(EINTR);
+            }
+        }
+    };
+    pipes().for_each(|p| p.unwatch(&w));
+    super::unsubscribe(&ids, &w);
+    r
+}
+
 // ioctl commands.
 pub const FIONBIO: u32 = 0x8004_667e;
 pub const FIONREAD: u32 = 0x4004_667f;

@@ -210,6 +210,21 @@ private arena) and, above it, the **64-bit arena**:
   page (the default action: 64-bit code has no exception handlers yet);
   an access to a reserved page or outside any object ends the process
   (SYS3175). Everything there goes when the process ends.
+- Access is kept per page: DosSetMem changes the pages it is given and no
+  others, whether they have been touched or not.
+- **Ranges of pages.** For mmap (rs2libc) there are calls of rs2's own
+  that do not deal in whole objects. Addresses and sizes are 64 bits,
+  `prot` is PAG_READ, PAG_WRITE, PAG_EXECUTE or 0 for no access:
+
+  | RS2API | Call |
+  |---|---|
+  | 722 | `Rs2VmMap(void **p, void *hint, size_t cb, ULONG prot, ULONG fixed)`: zeroed memory that comes in on first touch, at `hint` if that is free or (`fixed`) in place of what is there. No 4 GB limit; memory without access costs a byte a page |
+  | 723 | `Rs2VmUnmap(void *p, size_t cb)`: frees those pages, of any objects; the rest of an object stays as objects of their own |
+  | 724 | `Rs2VmProtect(void *p, size_t cb, ULONG prot)`: the pages keep their contents; ERROR_INVALID_ADDRESS if some are free |
+  | 725 | `Rs2VmDiscard(void *p, size_t cb)`: gives the frames back; the pages are zero when next touched |
+
+  User pages can always be executed (PAG_EXECUTE is kept but not
+  enforced).
 - 32-bit processes and 32-bit code never get addresses above 4 GB;
   nothing below 4 GB changed.
 - The `os2` crate's heap takes memory below 4 GB while there is room and

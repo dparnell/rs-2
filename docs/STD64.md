@@ -145,6 +145,18 @@ not dropped when those threads end, and their memory is freed with the
 process. rs2libc copies in one process each remember what kind of file a
 handle is: a handle should be closed by the module that opened it.
 
+## Memory mappings
+
+`mmap`, `munmap`, `mprotect` and `madvise` work on ranges of pages in the
+64-bit arena, through RS2API 722-725 (docs/API64.md): reservations without
+access (`PROT_NONE`), `MAP_FIXED` over parts of them, unmapping any part,
+access per page, `MADV_DONTNEED`. One kind of mapping is below 4 GB:
+anonymous `PROT_NONE` ones of up to 256 MB without `MAP_NORESERVE`, which
+become stacks (the `stacker` crate; most OS/2 calls take what is on the
+stack only there). In those a page cannot lose all access once it had some:
+it becomes read-only. 32-bit programs' `mmap` is as before: whole objects,
+always readable and writable.
+
 ## Not there yet
 
 - Linking with C code that uses LIBC64.DLL: both define `malloc`, `open`
@@ -156,7 +168,10 @@ handle is: a handle should be closed by the module that opened it.
   `Path` does not split at `\` or know drives. `dir/C:/x`, from joining, is
   taken as `C:\x`.
 - `fork`, symbolic and hard links, Unix sockets, `socketpair`, signals
-  (Ctrl+C ends the process), IPv6, non-blocking pipes.
+  (Ctrl+C ends the process), IPv6, `epoll` and `eventfd` (`poll` takes
+  pipes and sockets together).
+- `mmap` of a file reads it into memory: writes do not reach the file, and
+  what others write to it later is not seen.
 - Backtraces show no function names (`dl_iterate_phdr` finds nothing).
 
 ## Tests
@@ -166,11 +181,13 @@ cargo xtask run --headless --timeout 150 --mem 6G --init "RS2\STDTST64.EXE"
 cargo xtask run --headless --timeout 60 --init "RS2\PMSTD64.EXE /SELFTEST C:\OS2"
 ```
 
-STDTST64 (userland-std/stdtest, also built as the 32-bit STDTEST) makes 111
+STDTST64 (userland-std/stdtest, also built as the 32-bit STDTEST) makes 158
 checks: threads, synchronisation, thread-locals and their destructors,
 files, directories, locks, times, the environment, panics, TCP and UDP,
 child processes, memory, DLLs (STDTDLL.DLL, and STDTRUST.EXE on
-STDTRLIB.DLL); its `mem64` section works with data above 4 GB
+STDTRLIB.DLL), `poll` on pipes and sockets and non-blocking pipes
+(`pipes`), mappings (`mapping`; three of its child processes end with an
+access violation, as they should); its `mem64` section works with data above 4 GB
 (it needs `--mem 6G`). PMSTD64 (userland-std/pmstd64) is a PM program: a
 std thread walks a directory and the window shows the totals; with
 `/SELFTEST` it checks std and PM together.

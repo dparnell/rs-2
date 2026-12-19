@@ -56,18 +56,16 @@ Found by reading rs2's source; these are the real work:
    has to use rs2libc: its missing functions, and headers that describe *its*
    layouts (`struct stat`, `pthread_mutex_t`, `FILE`), then libc++ and
    SpiderMonkey built against those.
-2. **mmap.** SpiderMonkey reserves address space, commits parts of it with
-   `MAP_FIXED`, and unmaps the ends of a mapping to align it. rs2libc's
-   `mmap` ignores the address and commits everything, `munmap` of the start
-   of a mapping frees all of it, and `mprotect` does nothing. A `PROT_NONE`
-   reservation is even committed below 4 GB; the JIT asks for 2044 MB.
-3. **Page protection in the kernel.** `set_mem64` (kernel/src/vm64.rs) keeps
-   one set of access flags per object: changing some pages changes what every
-   page not yet touched will get. JIT code and guard pages need flags per
-   page.
-4. **Waiting on pipes.** rs2libc's `poll` calls every file and pipe ready, so
-   tokio's wake-up pipe would spin. Pipes need real readiness and
-   non-blocking reads, or a loopback socket can stand in.
+2. **mmap.** Done (stage 1). SpiderMonkey reserves address space (2044 MB
+   for the JIT), commits parts of it with `MAP_FIXED`, and unmaps the ends
+   of a mapping to align it; rs2libc's `mmap`, `munmap`, `mprotect` and
+   `madvise` now work on any range of pages above 4 GB, through kernel
+   calls of their own (docs/API64.md, "Ranges of pages").
+3. **Page protection in the kernel.** Done: access is kept per page in the
+   64-bit arena, "none" included.
+4. **Waiting on pipes.** Done: `poll` waits for pipes and sockets together,
+   and pipes can be non-blocking, which is what mio's `poll` and pipe waker
+   need. mio itself has not been run.
 5. **The window.** Servo's GL layer (surfman) has a Mesa surfaceless backend,
    which rs2's EGL.DLL may serve. A PM shell has to show the frames and
    pass on mouse, keyboard, clipboard and cursor.
@@ -80,8 +78,8 @@ average, 1.3 GB at peak, for Speedometer 3.1 on a laptop.
 
 Each ends in something that can be checked under QEMU.
 
-1. **Memory and polling**: items 2-4, with STDTST64 checks. Useful to every
-   std program.
+1. **Memory and polling** (done): items 2-4, checked by STDTST64's sections
+   `mapping` and `pipes`. Useful to every std program.
 2. **C++ in std programs**: item 1. Done when a std program calls a C++
    function that throws and catches.
 3. **SpiderMonkey alone**: built from source with the JIT off, evaluating

@@ -48,6 +48,7 @@ pub mod file;
 pub mod net;
 pub mod time;
 pub mod misc;
+pub mod mman;
 pub mod process;
 pub mod spin;
 

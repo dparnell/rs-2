@@ -39,12 +39,13 @@ pub fn from_os2(rc: u32) -> c_int {
         80 | 183 => EEXIST,
         87 => EINVAL,
         95 => EINTR,
-        109 | 230 | 232 => EPIPE,
+        109 | 230 => EPIPE,
         112 | 39 => ENOSPC,
         123 => ENOENT,
         145 => ENOTEMPTY,
         206 => ENAMETOOLONG,
-        231 => EAGAIN,
+        // ERROR_PIPE_BUSY, ERROR_NO_DATA (a pipe that does not wait).
+        231 | 232 => EAGAIN,
         640 => ETIMEDOUT,
         _ => EIO,
     }

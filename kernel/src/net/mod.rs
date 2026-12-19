@@ -95,7 +95,7 @@ impl Waiter {
         self.fired.store(false, Ordering::Release);
     }
 
-    fn fire(&self) {
+    pub fn fire(&self) {
         self.fired.store(true, Ordering::Release);
         self.queue.wake_all();
     }

@@ -259,9 +259,44 @@ unsafe extern "C" {
     pub fn Rs2SockClose(s: u32) -> u32;
     #[link_name = "RS2API.213"]
     pub fn Rs2SockIoctl(s: u32, cmd: u32, arg: *mut u32) -> u32;
+    /// poll on sockets and pipes (kernel/src/api/sockets.rs).
+    #[link_name = "RS2API.720"]
+    pub fn Rs2Poll(items: *mut PollItem, n: u32, ms: i32, ready: *mut u32) -> u32;
+    #[link_name = "RS2API.721"]
+    pub fn Rs2PipeNowait(hf: u32, on: u32) -> APIRET;
     #[link_name = "RS2API.216"]
     pub fn Rs2SockGetName(s: u32, peer: u32, addr: *mut SockAddrIn) -> u32;
 }
+
+// Ranges of pages in the 64-bit arena (kernel/src/vm64.rs).
+#[cfg(target_arch = "x86_64")]
+unsafe extern "C" {
+    #[link_name = "RS2API.722"]
+    pub fn Rs2VmMap(p: *mut usize, hint: usize, cb: usize, prot: u32, fixed: u32) -> APIRET;
+    #[link_name = "RS2API.723"]
+    pub fn Rs2VmUnmap(p: usize, cb: usize) -> APIRET;
+    #[link_name = "RS2API.724"]
+    pub fn Rs2VmProtect(p: usize, cb: usize, prot: u32) -> APIRET;
+    #[link_name = "RS2API.725"]
+    pub fn Rs2VmDiscard(p: usize, cb: usize) -> APIRET;
+}
+
+/// Rs2Poll's item.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct PollItem {
+    pub handle: u32,
+    /// 0 a file handle, 1 a socket.
+    pub kind: u8,
+    /// `POLL_*` wanted, and found.
+    pub want: u8,
+    pub got: u8,
+    pub zero: u8,
+}
+pub const POLL_READ: u8 = 1;
+pub const POLL_WRITE: u8 = 2;
+pub const POLL_CLOSED: u8 = 4;
+pub const POLL_INVALID: u8 = 8;
 
 /// The current thread's TIB and the process's PIB.
 pub fn info_blocks() -> (&'static Tib, &'static Pib) {

@@ -10,6 +10,10 @@
 //! - `mem`: a large HashMap and Vec, then the address space limit (how many
 //!   MB can be allocated in 16 MB pieces; more than 512 with high memory)
 //! - `dll` (64-bit): DLLs with std
+//! - `pipes`: poll on pipes (and sockets with them), O_NONBLOCK, a child
+//!   that fills standard error before standard output
+//! - `mapping` (64-bit): mmap, munmap, mprotect and madvise on ranges of
+//!   pages, and the faults of memory without access
 //! - `mem64` (64-bit): memory above 4 GB and calls with data there
 //! - `net`: loopback TCP (1 MB echoed), UDP, a refused connection, timeouts,
 //!   name lookup
@@ -691,6 +695,355 @@ fn host(t: &mut T, target: &str) {
     t.check("HTTP GET from the host", matches!(&r, Ok(b) if b.starts_with("HTTP/1.")), format!("{:?}", r.map(|b| b.chars().take(80).collect::<String>())));
 }
 
+unsafe extern "C" {
+    fn poll(fds: *mut PollFd, n: usize, ms: i32) -> i32;
+    fn pipe2(fds: *mut i32, flags: i32) -> i32;
+    fn fcntl(fd: i32, cmd: i32, arg: usize) -> i32;
+}
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+struct PollFd {
+    fd: i32,
+    events: i16,
+    revents: i16,
+}
+const POLLIN: i16 = 1;
+const POLLOUT: i16 = 4;
+const POLLERR: i16 = 8;
+const POLLHUP: i16 = 16;
+const POLLNVAL: i16 = 32;
+const O_NONBLOCK: i32 = 0o4000;
+
+/// poll(): (the result, what each descriptor has, how long it took).
+fn polled(fds: &[(i32, i16)], ms: i32) -> (i32, Vec<i16>, std::time::Duration) {
+    let mut p: Vec<PollFd> = fds.iter().map(|&(fd, events)| PollFd { fd, events, revents: -1 }).collect();
+    let t0 = std::time::Instant::now();
+    let r = unsafe { poll(p.as_mut_ptr(), p.len(), ms) };
+    (r, p.iter().map(|p| p.revents).collect(), t0.elapsed())
+}
+
+/// Pipes: poll and O_NONBLOCK.
+fn pipes(t: &mut T) {
+    use std::fs::File;
+    use std::os::fd::{AsRawFd, FromRawFd};
+    use std::time::Duration;
+    let pipe = |flags: i32| {
+        let mut p = [0; 2];
+        assert_eq!(unsafe { pipe2(p.as_mut_ptr(), flags) }, 0);
+        unsafe { (File::from_raw_fd(p[0]), File::from_raw_fd(p[1])) }
+    };
+    let (mut r, mut w) = pipe(0);
+    let (rf, wf) = (r.as_raw_fd(), w.as_raw_fd());
+    let v = polled(&[(rf, POLLIN)], 200);
+    t.check("poll an empty pipe: times out", v.0 == 0 && v.1 == [0] && v.2 >= Duration::from_millis(190), format!("{v:?}"));
+    let v = polled(&[(wf, POLLOUT), (rf, POLLIN)], -1);
+    t.check("poll: an empty pipe can be written", v.0 == 1 && v.1 == [POLLOUT, 0], format!("{v:?}"));
+    let (v, w2) = std::thread::scope(|s| {
+        let h = s.spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            w.write_all(b"abc").unwrap();
+            w
+        });
+        (polled(&[(rf, POLLIN)], 5000), h.join().unwrap())
+    });
+    w = w2;
+    t.check("poll: woken by a write", v.0 == 1 && v.1 == [POLLIN] && v.2 < Duration::from_millis(700), format!("{v:?}"));
+    let mut b = [0; 16];
+    let n = r.read(&mut b);
+    t.check("read what woke it", matches!(n, Ok(3)) && &b[..3] == b"abc", format!("{n:?}"));
+    let (v, ()) = std::thread::scope(|s| {
+        let h = s.spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            drop(w);
+        });
+        (polled(&[(rf, POLLIN)], 5000), h.join().unwrap())
+    });
+    t.check("poll: woken by the writer's close", v.0 == 1 && v.1[0] & POLLHUP != 0 && v.2 < Duration::from_millis(700), format!("{v:?}"));
+    t.ok("then end of file", r.read(&mut b).map(|n| n == 0));
+    drop(r);
+    let v = polled(&[(rf, POLLIN), (-1, POLLIN)], 1000);
+    t.check("poll a closed descriptor", v.0 == 1 && v.1 == [POLLNVAL, 0], format!("{v:?}"));
+
+    let (mut r, mut w) = pipe(O_NONBLOCK);
+    let (rf, wf) = (r.as_raw_fd(), w.as_raw_fd());
+    let would = |r: &std::io::Result<usize>| matches!(r, Err(e) if e.kind() == std::io::ErrorKind::WouldBlock);
+    let n = r.read(&mut b);
+    t.check("non-blocking read of an empty pipe", would(&n), format!("{n:?}"));
+    let mut full = 0;
+    let end = loop {
+        match w.write(&[7; 10_000]) {
+            Ok(n) if n > 0 && full < 10 << 20 => full += n,
+            e => break e,
+        }
+    };
+    t.check("non-blocking writes until it is full", would(&end) && full >= 32768, format!("{full} {end:?}"));
+    let v = polled(&[(wf, POLLOUT)], 100);
+    t.check("poll a full pipe: times out", v.0 == 0 && v.2 >= Duration::from_millis(90), format!("{v:?}"));
+    let (v, got) = std::thread::scope(|s| {
+        let h = s.spawn(|| {
+            std::thread::sleep(Duration::from_millis(200));
+            let (mut n, mut b) = (0, [0; 8192]);
+            while let Ok(k) = r.read(&mut b) {
+                n += k;
+            }
+            n
+        });
+        (polled(&[(wf, POLLOUT)], 5000), h.join().unwrap())
+    });
+    t.check("poll: woken by a read", v.0 == 1 && v.1 == [POLLOUT] && v.2 < Duration::from_millis(700) && got == full, format!("{v:?} {got}"));
+    let fl = unsafe { fcntl(rf, 3, 0) };
+    let off = unsafe { fcntl(rf, 4, (fl & !O_NONBLOCK) as usize) };
+    let after = unsafe { fcntl(rf, 3, 0) };
+    t.check("fcntl: O_NONBLOCK", fl & O_NONBLOCK != 0 && off == 0 && after & O_NONBLOCK == 0, format!("{fl:o} {after:o}"));
+    drop(r);
+    let v = polled(&[(wf, POLLOUT)], 1000);
+    let e = w.write(b"x");
+    t.check("no reader", v.1[0] & POLLERR != 0 && matches!(&e, Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe), format!("{v:?} {e:?}"));
+
+    // A pipe and sockets in one poll, woken by either.
+    let (mut r, mut w) = pipe(0);
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut a = std::net::TcpStream::connect(l.local_addr().unwrap()).unwrap();
+    let mut s = l.accept().unwrap().0;
+    let set = [(r.as_raw_fd(), POLLIN), (s.as_raw_fd(), POLLIN)];
+    let v = polled(&set, 100);
+    t.check("pipe and socket: times out", v.0 == 0 && v.2 >= Duration::from_millis(90), format!("{v:?}"));
+    let (v, v2) = std::thread::scope(|sc| {
+        sc.spawn(|| {
+            std::thread::sleep(Duration::from_millis(200));
+            a.write_all(b"s").unwrap();
+        });
+        let v = polled(&set, 5000);
+        s.read_exact(&mut b[..1]).unwrap();
+        sc.spawn(|| {
+            std::thread::sleep(Duration::from_millis(200));
+            w.write_all(b"p").unwrap();
+        });
+        (v, polled(&set, 5000))
+    });
+    t.check("woken by the socket", v.0 == 1 && v.1 == [0, POLLIN] && v.2 < Duration::from_millis(700), format!("{v:?}"));
+    t.check("woken by the pipe", v2.0 == 1 && v2.1 == [POLLIN, 0] && v2.2 < Duration::from_millis(700), format!("{v2:?}"));
+    let _ = r.read(&mut b);
+
+    // std reads both pipes of a child at once; one after the other this
+    // would never end.
+    let out = std::process::Command::new(std::env::current_exe().unwrap()).arg("child-noisy").output();
+    t.check(
+        "Command::output with much on both",
+        matches!(&out, Ok(o) if o.status.success() && o.stderr.len() == 300_000 && o.stdout.len() == 200_000),
+        format!("{:?}", out.as_ref().map(|o| (o.status, o.stdout.len(), o.stderr.len()))),
+    );
+}
+
+#[cfg(target_pointer_width = "64")]
+unsafe extern "C" {
+    fn mmap(addr: *mut u8, len: usize, prot: i32, flags: i32, fd: i32, off: i64) -> *mut u8;
+    fn munmap(addr: *mut u8, len: usize) -> i32;
+    fn mprotect(addr: *mut u8, len: usize, prot: i32) -> i32;
+    fn madvise(addr: *mut u8, len: usize, advice: i32) -> i32;
+}
+#[cfg(target_pointer_width = "64")]
+mod map {
+    pub const NONE: i32 = 0;
+    pub const R: i32 = 1;
+    pub const RW: i32 = 3;
+    pub const RX: i32 = 5;
+    /// MAP_PRIVATE | MAP_ANONYMOUS, and with MAP_NORESERVE, MAP_FIXED.
+    pub const ANON: i32 = 0x22;
+    pub const RESERVE: i32 = 0x4022;
+    pub const FIXED: i32 = 0x32;
+    pub const PRIVATE: i32 = 2;
+    pub const FAILED: *mut u8 = !0usize as *mut u8;
+}
+
+/// A child process that touches memory it may not.
+#[cfg(target_pointer_width = "64")]
+fn child_fault(how: &str) -> ! {
+    unsafe {
+        let p = mmap(std::ptr::null_mut(), 8192, map::RW, map::ANON, -1, 0);
+        p.write_volatile(1);
+        match how {
+            "read" => {
+                mprotect(p, 4096, map::NONE);
+                p.read_volatile();
+            }
+            "write" => {
+                mprotect(p, 4096, map::R);
+                p.read_volatile();
+                p.write_volatile(2);
+            }
+            "unmapped" => {
+                munmap(p, 4096);
+                p.read_volatile();
+            }
+            // Allowed: the neighbour of a protected page.
+            _ => {
+                mprotect(p, 4096, map::NONE);
+                p.add(4096).write_volatile(2);
+            }
+        }
+    }
+    std::process::exit(77)
+}
+
+/// mmap and its family on ranges of pages.
+#[cfg(target_pointer_width = "64")]
+fn mapping(t: &mut T) {
+    use map::*;
+    use std::ptr::null_mut;
+    const K: usize = 1024;
+    const M: usize = K * K;
+    // Whether the kernel may read / write a byte there: the access a
+    // program has, without the fault.
+    let path = "C:/STDMAP.TMP";
+    std::fs::write(path, b"0123456789").unwrap();
+    let f = std::fs::File::options().read(true).write(true).open(path).unwrap();
+    let access = |p: *mut u8| unsafe {
+        use std::os::unix::fs::FileExt;
+        let can_read = f.write_at(std::slice::from_raw_parts(p, 1), 9).is_ok();
+        let old = if can_read { *p } else { 0 };
+        let can_write = f.read_at(std::slice::from_raw_parts_mut(p, 1), 0).is_ok();
+        if can_write {
+            *p = old;
+        }
+        (can_read, can_write)
+    };
+    unsafe {
+        // A JIT's address space: reserve, commit parts, give them back.
+        let len = 2044 * M;
+        let p = mmap(null_mut(), len, NONE, RESERVE, -1, 0);
+        t.check("reserve 2044 MB", p != FAILED && p as usize >= 1 << 32, format!("{p:p}"));
+        if p == FAILED {
+            return;
+        }
+        t.check("no access there", access(p.add(M)) == (false, false), String::new());
+        let c = mmap(p.add(M), 64 * K, RW, FIXED, -1, 0);
+        t.check("commit 64 KB of it", c == p.add(M) && access(c) == (true, true), format!("{c:p}"));
+        let s = std::slice::from_raw_parts_mut(c, 64 * K);
+        let zero = s.iter().all(|&b| b == 0);
+        s.fill(0xc3); // ret
+        t.check("zeroed", zero, String::new());
+        t.check("the pages around it stay closed", access(c.sub(1)) == (false, false) && access(c.add(64 * K)) == (false, false), String::new());
+        let r = mprotect(c, 4 * K, RX);
+        std::mem::transmute::<*mut u8, extern "C" fn()>(c)();
+        t.check("code there, read and execute only", r == 0 && access(c) == (true, false) && access(c.add(4 * K)) == (true, true), format!("{r}"));
+        let d = mmap(c, 64 * K, NONE, FIXED | 0x4000, -1, 0);
+        t.check("decommit", d == c && access(c) == (false, false), format!("{d:p}"));
+        let d = mmap(c, 8 * K, RW, FIXED, -1, 0);
+        t.check("committed again: zero", d == c && *c == 0, String::new());
+        let r = munmap(p, len);
+        t.check("release it all", r == 0 && access(c) == (false, false), format!("{r}"));
+
+        // A collector's aligned chunk: map more, cut off both ends.
+        let p = mmap(null_mut(), 2 * M, RW, ANON, -1, 0);
+        let a = p.add(p.align_offset(M));
+        let a = if a == p { p.add(64 * K) } else { a };
+        a.write(5);
+        a.add(M - 1).write(6);
+        let (before, after) = (a.offset_from(p) as usize, p.add(2 * M).offset_from(a.add(M)) as usize);
+        let r = (munmap(p, before), munmap(a.add(M), after));
+        t.check(
+            "unmap the ends",
+            r == (0, 0) && *a == 5 && a.add(M - 1).read() == 6 && access(p) == (false, false) && access(a.add(M)) == (false, false),
+            format!("{r:?} {p:p} {a:p}"),
+        );
+        let r = munmap(a.add(256 * K), 256 * K);
+        t.check("unmap the middle", r == 0 && *a == 5 && a.add(M - 1).read() == 6 && access(a.add(256 * K)) == (false, false), format!("{r}"));
+        let r = mprotect(a, M, R);
+        t.check("mprotect across the hole fails", r == -1, format!("{r}"));
+        let q = mmap(a.add(256 * K), 4 * K, RW, ANON, -1, 0);
+        t.check("a free address hint is taken", q == a.add(256 * K), format!("{q:p}"));
+        let q2 = mmap(a, 4 * K, RW, ANON, -1, 0);
+        t.check("a taken one is not", q2 != FAILED && q2 != a && *a == 5, format!("{q2:p}"));
+        munmap(q2, 4 * K);
+        // Over two pieces and the hole between them.
+        let r = mmap(a, M, RW, FIXED, -1, 0);
+        t.check("MAP_FIXED over pieces", r == a && std::slice::from_raw_parts(a, M).iter().all(|&b| b == 0), format!("{r:p}"));
+
+        a.write(1);
+        a.add(4 * K).write(2);
+        a.add(8 * K).write(3);
+        let r = (mprotect(a.add(4 * K), 4 * K, NONE), access(a.add(4 * K)));
+        let n = (access(a), access(a.add(8 * K)));
+        let b = (mprotect(a.add(4 * K), 4 * K, R), access(a.add(4 * K)));
+        t.check(
+            "mprotect one page, what is in it stays",
+            r == (0, (false, false)) && n == ((true, true), (true, true)) && b == (0, (true, false)) && a.add(4 * K).read() == 2,
+            format!("{r:?} {n:?} {b:?}"),
+        );
+        mprotect(a, M, RW);
+        a.write(1);
+        let r = madvise(a, 8 * K, 4);
+        t.check("MADV_DONTNEED", r == 0 && *a == 0 && a.add(4 * K).read() == 0 && a.add(8 * K).read() == 3, format!("{r}"));
+        munmap(a, M);
+
+        // Many times over: nothing may be lost.
+        let mut ok = true;
+        for i in 0..2000 {
+            let p = mmap(null_mut(), 8 * M, RW, ANON, -1, 0);
+            ok &= p != FAILED;
+            if !ok {
+                break;
+            }
+            for o in (0..8 * M).step_by(M / 2) {
+                ok &= *p.add(o) == 0;
+                p.add(o).write(i as u8 | 1);
+            }
+            ok &= munmap(p, 4 * M) == 0 && munmap(p.add(4 * M), 4 * M) == 0;
+        }
+        t.check("2000 times 8 MB", ok, String::new());
+
+        // Threads mapping, protecting and unmapping at once.
+        let ok = std::thread::scope(|s| {
+            let h: Vec<_> = (0..4u8)
+                .map(|k| {
+                    s.spawn(move || {
+                        (0..500).all(|_| {
+                            let p = mmap(null_mut(), 256 * K, RW, ANON, -1, 0);
+                            p.write(k);
+                            p.add(128 * K).write(k + 1);
+                            let r = mprotect(p, 4 * K, R) == 0 && *p == k && mprotect(p, 4 * K, RW) == 0;
+                            p.write(k);
+                            r && p.add(128 * K).read() == k + 1 && munmap(p, 256 * K) == 0
+                        })
+                    })
+                })
+                .collect();
+            h.into_iter().all(|h| h.join().unwrap())
+        });
+        t.check("four threads", ok, String::new());
+
+        // A stack (the stacker crate): below 4 GB, with a guard page.
+        let p = mmap(null_mut(), M, NONE, ANON, -1, 0);
+        let r = mprotect(p.add(4 * K), M - 4 * K, RW);
+        p.add(M - 1).write(9);
+        t.check("a stack below 4 GB", (p as usize) < (1 << 32) - M && r == 0 && p.add(M - 1).read() == 9 && access(p) == (false, false), format!("{p:p} {r}"));
+        let r = (mprotect(p, 4 * K, NONE), mprotect(p.add(4 * K), 4 * K, NONE), access(p), access(p.add(4 * K)).1);
+        t.check("closing pages of it", r == (0, 0, (false, false), false), format!("{r:?}"));
+        let r = (munmap(p, 64 * K), p.add(M - 1).read(), munmap(p.add(64 * K), M - 64 * K));
+        t.check("unmapped in two parts", r == (0, 9, 0), format!("{r:?}"));
+
+        // A file.
+        std::fs::write(path, b"0123456789").unwrap();
+        let fd = std::os::fd::AsRawFd::as_raw_fd(&f);
+        let p = mmap(null_mut(), 10, R, PRIVATE, fd, 0);
+        t.check("map a file", p != FAILED && std::slice::from_raw_parts(p, 12) == b"0123456789\0\0", format!("{p:p}"));
+        t.check("read-only", access(p) == (true, false), String::new());
+        let r = madvise(p, 10, 4);
+        t.check("MADV_DONTNEED leaves a file", r == 0 && *p == b'0', format!("{r}"));
+        munmap(p, 10);
+        let e = (mmap(null_mut(), 0, RW, ANON, -1, 0), mmap(8 as *mut u8, 4096, RW, FIXED, -1, 0), munmap(null_mut(), 0));
+        t.check("what is refused", e.0 == FAILED && e.1 == FAILED && e.2 == -1, format!("{e:?}"));
+    }
+    drop(f);
+    let _ = std::fs::remove_file(path);
+    for (how, want) in [("neighbour", true), ("read", false), ("write", false), ("unmapped", false)] {
+        let out = std::process::Command::new(std::env::current_exe().unwrap()).args(["child-fault", how]).output();
+        let code = out.as_ref().ok().and_then(|o| o.status.code());
+        t.check(&format!("access fault: {how}"), out.is_ok() && (code == Some(77)) == want, format!("{out:?}"));
+    }
+}
+
 fn process(t: &mut T) {
     let out = std::process::Command::new("CMD.EXE").args(["/C", "ECHO", "hello"]).output();
     t.check(
@@ -734,6 +1087,14 @@ fn main() {
             let f = std::fs::OpenOptions::new().read(true).write(true).open(want[1]).unwrap();
             std::process::exit(f.try_lock().is_err() as i32);
         }
+        Some(&"child-noisy") => {
+            // More standard error than a pipe holds, before any output.
+            std::io::stderr().write_all(&vec![b'e'; 300_000]).unwrap();
+            print!("{}", "o".repeat(200_000));
+            return;
+        }
+        #[cfg(target_pointer_width = "64")]
+        Some(&"child-fault") => child_fault(want.get(1).copied().unwrap_or("")),
         Some(&"child-echo") => {
             let mut line = String::new();
             std::io::stdin().read_line(&mut line).unwrap();
@@ -766,12 +1127,19 @@ fn main() {
     if on("process") {
         process(&mut t);
     }
+    if on("pipes") {
+        pipes(&mut t);
+    }
     if on("mem") {
         mem(&mut t);
     }
     #[cfg(target_pointer_width = "64")]
     if on("dll") {
         dlls(&mut t);
+    }
+    #[cfg(target_pointer_width = "64")]
+    if on("mapping") {
+        mapping(&mut t);
     }
     #[cfg(target_pointer_width = "64")]
     if on("mem64") {

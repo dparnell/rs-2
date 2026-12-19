@@ -142,6 +142,7 @@ pub mod err {
     pub const META_EXPANSION_TOO_LONG: u32 = 208;
     pub const INVALID_SIGNAL_NUMBER: u32 = 209;
     pub const THREAD_1_INACTIVE: u32 = 210;
+    pub const NO_DATA: u32 = 232;
     pub const INVALID_EA_NAME: u32 = 254;
     pub const EA_LIST_INCONSISTENT: u32 = 255;
     pub const EA_LIST_TOO_LONG: u32 = 256;

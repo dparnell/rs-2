@@ -37,6 +37,9 @@
 //! | 221 | Rs2SockRelease(ULONG s) |
 //! | 240 | Rs2NetControl(ULONG func, PVOID in, ULONG cbIn, PVOID out, PULONG pcbOut) |
 //!
+//! 720 is Rs2Poll(PVOID items, ULONG count, LONG ms, PULONG nready), poll()
+//! on sockets and pipes together; 721 is Rs2PipeNowait(HFILE hf, ULONG on).
+//!
 //! Rs2SockSelect has OS/2's `select()` semantics: `socks` lists the read,
 //! write and exception sockets in that order, entries that are not ready
 //! are set to -1, `ms` < 0 waits forever. Rs2NetResolve returns 0 or an
@@ -328,6 +331,68 @@ pub fn select(c: &mut Ctx) -> u32 {
             0
         }
         Err(e) => e,
+    }
+}
+
+/// Rs2Poll(pitems, count, ms, pready), RS2API 720: items of 8 bytes, ULONG
+/// handle, then bytes: kind (0 a file handle, 1 a socket), the events
+/// wanted (`so::POLL_*`), the events found (set on return), 0.
+pub fn poll(c: &mut Ctx) -> u32 {
+    let (at, n, ms, out) = (c.uptr(0), c.arg(1), c.arg(2) as i32, c.uptr(3));
+    if n > 4096 {
+        return EINVAL;
+    }
+    let mut buf = if n == 0 {
+        alloc::vec::Vec::new()
+    } else {
+        match c.uread_vec(at, n * 8) {
+            Some(b) => b,
+            None => return EFAULT,
+        }
+    };
+    let items: alloc::vec::Vec<_> = buf
+        .chunks_exact(8)
+        .map(|b| {
+            let h = u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+            use crate::fs::Handle;
+            let it = if b[4] == 1 {
+                so::PollItem::Socket(h)
+            } else {
+                match super::file::get(c, h) {
+                    Some(Handle::Pipe(p)) => so::PollItem::Pipe(p),
+                    Some(Handle::NPipe(e)) => so::PollItem::NPipe(e),
+                    Some(_) => so::PollItem::Always,
+                    None => so::PollItem::Bad,
+                }
+            };
+            (it, b[5])
+        })
+        .collect();
+    match so::poll(pid(c), &items, ms) {
+        Ok(v) => {
+            for (b, e) in buf.chunks_exact_mut(8).zip(&v) {
+                b[6] = *e;
+            }
+            let k = v.iter().filter(|&&e| e != 0).count() as u32;
+            if !buf.is_empty() && !c.uwrite(at, &buf) || !c.uwrite_u32(out, k) {
+                return EFAULT;
+            }
+            0
+        }
+        Err(e) => e,
+    }
+}
+
+/// Rs2PipeNowait(hf, on), RS2API 721: reads and writes of an anonymous
+/// pipe's end that would wait fail with ERROR_NO_DATA.
+pub fn pipe_nowait(c: &mut Ctx) -> u32 {
+    match super::file::get(c, c.arg(0)) {
+        Some(crate::fs::Handle::Pipe(p)) => {
+            p.set_nowait(c.arg(1) != 0);
+            0
+        }
+        Some(_) => super::err::INVALID_PARAMETER,
+        None => super::err::INVALID_HANDLE,
     }
 }
 

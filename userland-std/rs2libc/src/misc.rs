@@ -10,7 +10,7 @@ use core::ptr::null_mut;
 
 use libc::size_t;
 
-use crate::errno::{fail, fail_os2};
+use crate::errno::fail;
 use crate::spin::SpinLock;
 use crate::string::cstr;
 use crate::sys::*;
@@ -324,71 +324,6 @@ pub unsafe extern "C" fn pause() -> c_int {
     loop {
         unsafe { DosSleep(u32::MAX) };
     }
-}
-
-// ---- Memory mappings ----
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn mmap64(addr: *mut c_void, len: size_t, prot: c_int, flags: c_int, fd: c_int, off: i64) -> *mut c_void {
-    let _ = addr;
-    if len == 0 {
-        fail(libc::EINVAL);
-        return libc::MAP_FAILED;
-    }
-    let mut p = null_mut();
-    // Memory reserved without access becomes a stack (the stacker crate):
-    // the OS/2 API takes what is on the stack only below 4 GB.
-    let rc = unsafe {
-        if cfg!(target_arch = "x86_64") && prot == libc::PROT_NONE && flags & libc::MAP_ANONYMOUS != 0 {
-            DosAllocMem(&mut p, len as u32, PAG_READ | PAG_WRITE | PAG_COMMIT)
-        } else {
-            alloc_any(&mut p, len as u32)
-        }
-    };
-    if rc != 0 {
-        fail_os2(rc);
-        return libc::MAP_FAILED;
-    }
-    if flags & libc::MAP_ANONYMOUS == 0 {
-        // A private copy of the file's contents.
-        unsafe {
-            if crate::file::lseek64(fd, off, 0) < 0 {
-                DosFreeMem(p);
-                return libc::MAP_FAILED;
-            }
-            let mut done = 0;
-            while done < len {
-                let n = crate::file::read(fd, p.add(done) as *mut c_void, len - done);
-                if n <= 0 {
-                    break;
-                }
-                done += n as usize;
-            }
-        }
-    }
-    p as *mut c_void
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn mmap(addr: *mut c_void, len: size_t, prot: c_int, flags: c_int, fd: c_int, off: libc::off_t) -> *mut c_void {
-    unsafe { mmap64(addr, len, prot, flags, fd, off as i64) }
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn munmap(addr: *mut c_void, _len: size_t) -> c_int {
-    // Only whole mappings can be released (DosFreeMem takes the base).
-    unsafe { DosFreeMem(addr as *mut u8) };
-    0
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn mprotect(_addr: *mut c_void, _len: size_t, _prot: c_int) -> c_int {
-    0
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn madvise(_addr: *mut c_void, _len: size_t, _advice: c_int) -> c_int {
-    0
 }
 
 // ---- The dynamic linker that is not there ----

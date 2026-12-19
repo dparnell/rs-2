@@ -82,6 +82,12 @@ const RS2API_PTR_ARGS: &[(u16, u16)] = &[
     (713, 0),          // Rs2SvgaOpen(phsvga) (api/svga.rs: any address)
     (714, 0),          // Rs2SvgaClose(hsvga)
     (715, 0),          // Rs2SvgaIoctl(hsvga, request, arg)
+    (720, 0),          // Rs2Poll(items, count, ms, pready): any address
+    (721, 0),          // Rs2PipeNowait(hf, on)
+    (722, 0),          // Rs2VmMap(ppv, hint, cb, prot, fixed): any address
+    (723, 0),          // Rs2VmUnmap(pv, cb)
+    (724, 0),          // Rs2VmProtect(pv, cb, prot)
+    (725, 0),          // Rs2VmDiscard(pv, cb)
 ];
 
 /// Entries that return a pointer through argument `n`: the 32-bit
@@ -527,6 +533,47 @@ fn dos_set_mem64(c: &mut Ctx) -> u32 {
         Ok(a) => c.space().set_mem(a, n, f),
         Err(_) => c.space().set_mem64(a, n as u64, f),
     };
+    r.map_or_else(|e| e.code(), |()| 0)
+}
+
+/// Rs2VmMap(ppv, hint, cb, prot, fixed), RS2API 722: mmap in the 64-bit
+/// arena (`AddressSpace::map64`). Sizes are 64 bits here and in the next
+/// three; `prot` is PAG_READ | PAG_WRITE | PAG_EXECUTE or 0.
+pub fn vm_map(c: &mut Ctx) -> u32 {
+    if !c.process.is64() || c.arg(3) & !7 != 0 {
+        return err::INVALID_PARAMETER;
+    }
+    let r = c.space().map64(c.arg64(1), c.arg64(2), c.arg(3), c.arg(4) != 0);
+    match r {
+        Ok(at) => {
+            if !c.uwrite(c.uptr(0), &at.to_le_bytes()) {
+                let _ = c.space().unmap64(at, c.arg64(2));
+                return err::INVALID_ADDRESS;
+            }
+            0
+        }
+        Err(e) => e.code(),
+    }
+}
+
+/// Rs2VmUnmap(pv, cb), RS2API 723: munmap.
+pub fn vm_unmap(c: &mut Ctx) -> u32 {
+    let r = c.space().unmap64(c.arg64(0), c.arg64(1));
+    r.map_or_else(|e| e.code(), |()| 0)
+}
+
+/// Rs2VmProtect(pv, cb, prot), RS2API 724: mprotect.
+pub fn vm_protect(c: &mut Ctx) -> u32 {
+    if c.arg(2) & !7 != 0 {
+        return err::INVALID_PARAMETER;
+    }
+    let r = c.space().protect64(c.arg64(0), c.arg64(1), c.arg(2));
+    r.map_or_else(|e| e.code(), |()| 0)
+}
+
+/// Rs2VmDiscard(pv, cb), RS2API 725: madvise(MADV_DONTNEED).
+pub fn vm_discard(c: &mut Ctx) -> u32 {
+    let r = c.space().discard64(c.arg64(0), c.arg64(1));
     r.map_or_else(|e| e.code(), |()| 0)
 }
 

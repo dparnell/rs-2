@@ -8,6 +8,12 @@
 //! memory's per-CPU copies of the top table levels (mm::tlm) cover it as
 //! they cover high memory. 32-bit code never sees it: nothing below 4 GB
 //! changes, and only 64-bit callers get addresses here.
+//!
+//! Access (read, write, execute) is kept per page. Besides the DosAllocMem
+//! family there are calls on ranges, as mmap needs them (rs2libc, RS2API
+//! 722-725): `map64` at a given address, `unmap64` of any part of one or
+//! more objects (what is left stays, as objects of their own),
+//! `protect64`, also to no access at all, and `discard64`.
 
 use alloc::vec::Vec;
 
@@ -23,15 +29,66 @@ pub const MAX_OBJECT: u64 = 0xffff_f000;
 const PAGE64: u64 = PAGE as u64;
 const TILE64: u64 = TILE as u64;
 
+/// A page's state and access: the state in bits 0-2, `pag::READ | WRITE |
+/// EXECUTE` in bits 4-6.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Page64(u8);
+
+impl Page64 {
+    fn new(state: PageState, prot: u32) -> Page64 {
+        Page64(state as u8 | ((prot & 7) as u8) << 4)
+    }
+    pub fn state(self) -> PageState {
+        match self.0 & 7 {
+            0 => PageState::Reserved,
+            1 => PageState::Committed,
+            2 => PageState::Guard,
+            _ => PageState::NoAccess,
+        }
+    }
+    pub fn prot(self) -> u32 {
+        (self.0 >> 4) as u32
+    }
+    fn set_state(&mut self, s: PageState) {
+        *self = Page64::new(s, self.prot());
+    }
+    fn set_prot(&mut self, p: u32) {
+        *self = Page64::new(self.state(), p);
+    }
+    /// The page table bits of a mapped page: the user's only if the page
+    /// may be touched, writable only if it may be written.
+    fn bits(self) -> u64 {
+        if self.state() != PageState::Committed || self.prot() == 0 {
+            0
+        } else if self.prot() & pag::WRITE != 0 {
+            USER | WRITABLE
+        } else {
+            USER
+        }
+    }
+}
+
+/// Give the mapped page at `va` the access `p` has. True if access was
+/// taken away: other CPUs' TLBs have to be flushed.
+fn apply(root: u64, va: u64, p: Page64) -> bool {
+    let Some(old) = paging::entry(root, va) else { return false };
+    if old & PRESENT == 0 {
+        return false;
+    }
+    let new = old & !(USER | WRITABLE) | p.bits();
+    if new != old {
+        paging::set_entry(root, va, new);
+    }
+    old & !new & (USER | WRITABLE) != 0
+}
+
 /// A private object in the 64-bit arena.
 #[derive(Clone)]
 pub struct Region64 {
     pub base: u64,
     /// Bytes, rounded up to pages.
     pub size: u64,
-    /// `pag::READ | WRITE | EXECUTE` and allocation flags.
-    pub flags: u32,
-    pub pages: Vec<PageState>,
+    pub pages: Vec<Page64>,
 }
 
 impl Region64 {
@@ -66,29 +123,194 @@ impl AddressSpace {
         }
         let size = size.next_multiple_of(PAGE64);
         let span = size.next_multiple_of(TILE64);
-        let mut base = ARENA64_BASE;
-        for r in self.high64.values() {
-            if r.base >= base + span {
-                break;
-            }
-            base = base.max(r.reserved_end());
-        }
-        if base + span > ARENA64_TOP {
-            return Err(VmError::NoMemory);
-        }
+        let base = self.find64(span).ok_or(VmError::NoMemory)?;
         let state = if flags & pag::COMMIT != 0 {
             if flags & pag::GUARD != 0 { PageState::Guard } else { PageState::Committed }
         } else {
             PageState::Reserved
         };
+        self.insert64(base, size, Page64::new(state, flags))?;
+        Ok(base)
+    }
+
+    /// First fit from 4 GB up for `span` bytes (whole tiles).
+    fn find64(&self, span: u64) -> Option<u64> {
+        let mut base = ARENA64_BASE;
+        for r in self.high64.values() {
+            if r.base >= base.checked_add(span)? {
+                break;
+            }
+            base = base.max(r.reserved_end());
+        }
+        (base.checked_add(span)? <= ARENA64_TOP).then_some(base)
+    }
+
+    fn insert64(&mut self, base: u64, size: u64, page: Page64) -> Result<(), VmError> {
         let n = (size / PAGE64) as usize;
         let mut pages = Vec::new();
-        if pages.try_reserve_exact(n).is_err() {
-            return Err(VmError::NoMemory);
+        pages.try_reserve_exact(n).map_err(|_| VmError::NoMemory)?;
+        pages.resize(n, page);
+        self.high64.insert(base, Region64 { base, size, pages });
+        Ok(())
+    }
+
+    /// The page range `[addr, addr+size)` in the arena, checked.
+    fn range64(addr: u64, size: u64) -> Result<(u64, u64), VmError> {
+        let end = addr.checked_add(size).and_then(|e| e.checked_next_multiple_of(PAGE64)).ok_or(VmError::InvalidParameter)?;
+        if size == 0 || addr % PAGE64 != 0 || addr < ARENA64_BASE || end > ARENA64_TOP {
+            return Err(VmError::InvalidParameter);
         }
-        pages.resize(n, state);
-        self.high64.insert(base, Region64 { base, size, flags: flags & !(pag::COMMIT | pag::GUARD), pages });
-        Ok(base)
+        Ok((addr, end))
+    }
+
+    /// mmap: zeroed memory with access `prot` (0: none), taken in as it is
+    /// touched. `fixed`: at `hint`, in place of what is there; otherwise at
+    /// `hint` if that is free, else where there is room. No size limit but
+    /// the arena's.
+    pub fn map64(&mut self, hint: u64, size: u64, prot: u32, fixed: bool) -> Result<u64, VmError> {
+        if size == 0 || size > ARENA64_TOP - ARENA64_BASE {
+            return Err(VmError::InvalidParameter);
+        }
+        let size = size.next_multiple_of(PAGE64);
+        let page = Page64::new(PageState::Committed, prot);
+        let wanted = Self::range64(hint, size);
+        if fixed {
+            let (at, end) = wanted?;
+            // Inside one object (committing part of a reservation): the
+            // object stays in one piece.
+            if self.region64(at).is_some_and(|r| end <= r.end()) {
+                self.drop_frames64(at, end);
+                let r = self.region64_mut(at).unwrap();
+                let first = ((at - r.base) / PAGE64) as usize;
+                r.pages[first..first + (size / PAGE64) as usize].fill(page);
+                return Ok(at);
+            }
+            self.unmap64(at, size)?;
+            self.insert64(at, size, page)?;
+            return Ok(at);
+        }
+        let at = match wanted {
+            Ok((at, end)) if self.high64.range(..end).next_back().is_none_or(|(_, r)| r.end() <= at) => at,
+            _ => self.find64(size.next_multiple_of(TILE64)).ok_or(VmError::NoMemory)?,
+        };
+        self.insert64(at, size, page)?;
+        Ok(at)
+    }
+
+    /// munmap: free the pages of `[addr, addr+size)`, whatever objects they
+    /// belong to (holes are fine). What is left of an object before and
+    /// after the range stays.
+    pub fn unmap64(&mut self, addr: u64, size: u64) -> Result<(), VmError> {
+        let (addr, end) = Self::range64(addr, size)?;
+        // Room for the pieces first, so that running out of memory leaves
+        // everything as it is.
+        let hit: Vec<u64> = self.overlapping64(addr, end);
+        let mut tails: Vec<(u64, Vec<Page64>)> = Vec::new();
+        for b in &hit {
+            let r = &self.high64[b];
+            if r.end() > end {
+                let from = ((end - r.base) / PAGE64) as usize;
+                let mut t = Vec::new();
+                t.try_reserve_exact(r.pages.len() - from).map_err(|_| VmError::NoMemory)?;
+                t.extend_from_slice(&r.pages[from..]);
+                tails.push((r.end() - end, t));
+            }
+        }
+        self.drop_frames64(addr, end);
+        for b in hit {
+            if b >= addr {
+                self.high64.remove(&b);
+            } else if let Some(r) = self.high64.get_mut(&b) {
+                r.size = addr - b;
+                r.pages.truncate((r.size / PAGE64) as usize);
+                r.pages.shrink_to_fit();
+            }
+        }
+        for (size, pages) in tails {
+            self.high64.insert(end, Region64 { base: end, size, pages });
+        }
+        Ok(())
+    }
+
+    /// The bases of the objects with pages in `[addr, end)`.
+    fn overlapping64(&self, addr: u64, end: u64) -> Vec<u64> {
+        let mut v: Vec<u64> = self.high64.range(..end).rev().take_while(|(_, r)| r.end() > addr).map(|(&b, _)| b).collect();
+        v.reverse();
+        v
+    }
+
+    /// Whether every page of `[addr, end)` belongs to an object.
+    fn covered64(&self, addr: u64, end: u64) -> bool {
+        let mut at = addr;
+        while at < end {
+            match self.region64(at) {
+                Some(r) => at = r.end(),
+                None => return false,
+            }
+        }
+        true
+    }
+
+    /// Unmap and free the frames of `[addr, end)`.
+    fn drop_frames64(&mut self, addr: u64, end: u64) {
+        let mut frames = Vec::new();
+        for b in self.overlapping64(addr, end) {
+            let r = &self.high64[&b];
+            let mut va = addr.max(r.base);
+            let stop = end.min(r.end());
+            while va < stop {
+                if r.pages[((va - r.base) / PAGE64) as usize].state() != PageState::Reserved {
+                    if let Some(old) = paging::unmap(self.root, va) {
+                        frames.push(old & paging::ADDR_MASK);
+                    }
+                }
+                va += PAGE64;
+            }
+        }
+        if !frames.is_empty() {
+            self.shootdown();
+        }
+        for f in frames {
+            phys::free(f);
+        }
+    }
+
+    /// mprotect: the pages of `[addr, addr+size)` get access `prot` (0:
+    /// none; what is in them stays). All of them must be in objects.
+    /// Reserved pages stay reserved, with that access once committed.
+    pub fn protect64(&mut self, addr: u64, size: u64, prot: u32) -> Result<(), VmError> {
+        let (addr, end) = Self::range64(addr, size)?;
+        if !self.covered64(addr, end) {
+            return Err(VmError::InvalidAddress);
+        }
+        let root = self.root;
+        let mut changed = false;
+        for b in self.overlapping64(addr, end) {
+            let r = self.high64.get_mut(&b).unwrap();
+            let (base, stop) = (r.base, end.min(r.end()));
+            let mut va = addr.max(base);
+            while va < stop {
+                let p = &mut r.pages[((va - base) / PAGE64) as usize];
+                p.set_prot(prot);
+                changed |= apply(root, va, *p);
+                va += PAGE64;
+            }
+        }
+        if changed {
+            self.shootdown();
+        }
+        Ok(())
+    }
+
+    /// madvise(MADV_DONTNEED): give back the frames of `[addr, addr+size)`;
+    /// the pages stay and are zero when they are next touched.
+    pub fn discard64(&mut self, addr: u64, size: u64) -> Result<(), VmError> {
+        let (addr, end) = Self::range64(addr, size)?;
+        if !self.covered64(addr, end) {
+            return Err(VmError::InvalidAddress);
+        }
+        self.drop_frames64(addr, end);
+        Ok(())
     }
 
     /// DosFreeMem of an object in the 64-bit arena.
@@ -96,7 +318,7 @@ impl AddressSpace {
         let r = self.high64.remove(&base).ok_or(VmError::InvalidAddress)?;
         let mut frames = Vec::new();
         for i in 0..r.size / PAGE64 {
-            if r.pages[i as usize] == PageState::Reserved {
+            if r.pages[i as usize].state() == PageState::Reserved {
                 // Never mapped while reserved (set_mem64 unmaps on decommit).
                 continue;
             }
@@ -129,47 +351,24 @@ impl AddressSpace {
         let mut changed = false;
         for i in first..=last {
             let va = r.base + i * PAGE64;
-            let st = &mut r.pages[i as usize];
+            let p = &mut r.pages[i as usize];
             if flags & pag::DECOMMIT != 0 {
-                *st = PageState::Reserved;
+                p.set_state(PageState::Reserved);
                 if let Some(old) = paging::unmap(root, va) {
                     changed = true;
                     frames.push(old & paging::ADDR_MASK);
                 }
-            } else if flags & pag::COMMIT != 0 {
-                *st = if flags & pag::GUARD != 0 { PageState::Guard } else { PageState::Committed };
-                if *st == PageState::Guard {
-                    if let Some(old) = paging::entry(root, va) {
-                        if old & PRESENT != 0 && old & USER != 0 {
-                            paging::set_entry(root, va, old & !USER);
-                            changed = true;
-                        }
-                    }
-                }
-            } else if flags & pag::GUARD != 0 && *st == PageState::Committed {
-                *st = PageState::Guard;
-                if let Some(old) = paging::entry(root, va) {
-                    if old & PRESENT != 0 && old & USER != 0 {
-                        paging::set_entry(root, va, old & !USER);
-                        changed = true;
-                    }
-                }
+                continue;
             }
-        }
-        if flags & (pag::READ | pag::WRITE | pag::EXECUTE) != 0 && flags & pag::DECOMMIT == 0 {
-            r.flags = (r.flags & !7) | (flags & 7);
-            for i in first..=last {
-                let va = r.base + i * PAGE64;
-                if let Some(old) = paging::entry(root, va) {
-                    if old & PRESENT != 0 {
-                        let e = if flags & pag::WRITE != 0 { old | WRITABLE } else { old & !WRITABLE };
-                        paging::set_entry(root, va, e);
-                        if old & WRITABLE != 0 && e & WRITABLE == 0 {
-                            changed = true;
-                        }
-                    }
-                }
+            if flags & pag::COMMIT != 0 {
+                p.set_state(if flags & pag::GUARD != 0 { PageState::Guard } else { PageState::Committed });
+            } else if flags & pag::GUARD != 0 && p.state() == PageState::Committed {
+                p.set_state(PageState::Guard);
             }
+            if flags & (pag::READ | pag::WRITE | pag::EXECUTE) != 0 {
+                p.set_prot(flags);
+            }
+            changed |= apply(root, va, *p);
         }
         if changed {
             self.shootdown();
@@ -193,14 +392,14 @@ impl AddressSpace {
             return Some(((next - addr).min(max.max(PAGE64)), pag::FREE));
         };
         let first = ((addr - r.base) / PAGE64) as usize;
-        let st = r.pages[first];
+        let page = r.pages[first];
         let total = r.pages.len();
         let mut n = 1;
-        while first + n < total && r.pages[first + n] == st && (n as u64 + 1) * PAGE64 <= max {
+        while first + n < total && r.pages[first + n] == page && (n as u64 + 1) * PAGE64 <= max {
             n += 1;
         }
-        let mut flags = r.flags & (pag::READ | pag::WRITE | pag::EXECUTE);
-        match st {
+        let mut flags = page.prot();
+        match page.state() {
             PageState::Committed => flags |= pag::COMMIT,
             PageState::Guard => flags |= pag::COMMIT | pag::GUARD,
             PageState::NoAccess => flags = pag::COMMIT,
@@ -222,21 +421,18 @@ impl AddressSpace {
         let Some(r) = self.region64_mut(addr) else { return Fault::Invalid };
         let i = ((addr - r.base) / PAGE64) as usize;
         let va = r.base + i as u64 * PAGE64;
-        match r.pages[i] {
+        let page = r.pages[i];
+        match page.state() {
             PageState::Reserved => return Fault::Invalid,
             PageState::Guard => {
-                r.pages[i] = PageState::Committed;
-                if let Some(e) = paging::entry(root, va) {
-                    if e & PRESENT != 0 && e & USER == 0 {
-                        paging::set_entry(root, va, e | USER);
-                    }
-                }
+                r.pages[i].set_state(PageState::Committed);
+                apply(root, va, r.pages[i]);
                 return Fault::Guard;
             }
             PageState::NoAccess => return Fault::Protection,
             PageState::Committed => {}
         }
-        if (write && r.flags & pag::WRITE == 0) || r.flags & (pag::READ | pag::WRITE | pag::EXECUTE) == 0 {
+        if (write && page.prot() & pag::WRITE == 0) || page.prot() == 0 {
             return Fault::Protection;
         }
         if let Some(e) = paging::entry(root, va) {
@@ -245,8 +441,7 @@ impl AddressSpace {
             }
         }
         let Some(frame) = phys::alloc_user() else { return Fault::NoMemory };
-        let flags = if r.flags & pag::WRITE != 0 { USER | WRITABLE } else { USER };
-        if !paging::map(root, va, frame, flags) {
+        if !paging::map(root, va, frame, page.bits()) {
             phys::free(frame);
             return Fault::NoMemory;
         }
@@ -262,8 +457,8 @@ impl AddressSpace {
         let below = page - PAGE64;
         let Some(r) = self.region64_mut(below) else { return };
         let i = ((below - r.base) / PAGE64) as usize;
-        if r.pages[i] == PageState::Reserved {
-            r.pages[i] = PageState::Guard;
+        if r.pages[i].state() == PageState::Reserved {
+            r.pages[i].set_state(PageState::Guard);
         }
     }
 
@@ -346,6 +541,6 @@ impl AddressSpace {
 
     /// Bytes committed in the 64-bit arena (for the log and tests).
     pub fn committed64(&self) -> u64 {
-        self.high64.values().map(|r| r.pages.iter().filter(|&&s| s != PageState::Reserved).count() as u64 * PAGE64).sum()
+        self.high64.values().map(|r| r.pages.iter().filter(|p| p.state() != PageState::Reserved && p.prot() != 0).count() as u64 * PAGE64).sum()
     }
 }
