@@ -1016,7 +1016,7 @@ pub fn find_module(name: &str) -> Result<(String, Arc<[u8]>), u32> {
 /// Find a 64-bit DLL (docs/API64.md): `\RS2\DLL64` of the boot drive
 /// first, then the directories `find_module` searches; only ELF64 files
 /// count (a 32-bit DLL of the same name is passed over).
-pub fn find_module64(name: &str) -> Result<(String, Arc<[u8]>), u32> {
+pub fn find_module64(name: &str, beside: Option<&str>) -> Result<(String, Arc<[u8]>), u32> {
     const NOT_FOUND: u32 = 2;
     if name.contains(['\\', '/', ':']) {
         return find_module(name);
@@ -1024,7 +1024,8 @@ pub fn find_module64(name: &str) -> Result<(String, Arc<[u8]>), u32> {
     let file = if name.contains('.') { name.to_string() } else { alloc::format!("{name}.DLL") };
     // The system drive, as QSV_BOOT_DRIVE reports it.
     let boot = 'C';
-    let mut dirs = alloc::vec![alloc::format!("{boot}:\\RS2\\DLL64")];
+    let mut dirs: Vec<String> = beside.map(String::from).into_iter().collect();
+    dirs.push(alloc::format!("{boot}:\\RS2\\DLL64"));
     dirs.extend(search_dirs());
     for dir in dirs {
         let full = alloc::format!("{}\\{}", dir.trim_end_matches('\\'), file);

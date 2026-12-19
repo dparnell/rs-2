@@ -383,6 +383,10 @@ impl Default for COUNTRYCODE {
 }
 pub type PCOUNTRYCODE = *mut COUNTRYCODE;
 
+pub const FERR_DISABLEHARDERR: ULONG = 0;
+pub const FERR_ENABLEHARDERR: ULONG = 1;
+pub const FERR_ENABLEEXCEPTION: ULONG = 0;
+pub const FERR_DISABLEEXCEPTION: ULONG = 2;
 unsafe extern "C" {
     #[link_name = "DOSCALLS.234"]
     pub fn DosExit(action: ULONG, result: ULONG);

@@ -1,0 +1,97 @@
+# JavaScript for 64-bit programs: JSENGINE.DLL, SpiderMonkey with a small C
+# interface (docs/JAVASCRIPT.md). C: #include <jsengine.h>.
+#
+# An HJS is an engine with a global object of its own. It belongs to the
+# thread that made it, which can have one at a time; only JsInterrupt may be
+# called from others. Text is UTF-8, unlike the rest of the API's.
+#
+# A JSVAL is a reference to a value, which lives until JsFree (or
+# JsDestroy). 0 stands for undefined where a value is given. Functions with
+# an APIRET give 0 or one of JSERR_*; after JSERR_EXCEPTION JsError has the
+# message.
+
+include os2def
+
+prim DOUBLE "double" f64
+ptr PDOUBLE DOUBLE
+ptr HJS VOID
+ptr PHJS HJS
+ptr JSVAL VOID
+ptr PJSVAL JSVAL
+cptr PCJSVAL JSVAL
+ptr PPCSZ PCSZ
+
+const JSERR_EXCEPTION 1
+const JSERR_HANDLE 2
+const JSERR_THREAD 3
+const JSERR_BUSY 4
+const JSERR_MEMORY 5
+const JSERR_TYPE 6
+const JSERR_FILE 7
+const JSERR_STOPPED 8
+
+# JsCreate: what scripts get besides the language. Without flags they can
+# compute and nothing else.
+# JSF_HOST: print, console, files, timers, import of files...
+const JSF_HOST 1
+# JSF_DLLS: the modules ffi and os2, which call any function of any DLL: only
+# for scripts that are trusted as programs are.
+const JSF_DLLS 2
+
+# JsEval: a module (import, export, await) instead of a script.
+const JSE_MODULE 1
+
+const JST_UNDEFINED 0
+const JST_NULL 1
+const JST_BOOLEAN 2
+const JST_NUMBER 3
+const JST_STRING 4
+const JST_OBJECT 5
+const JST_FUNCTION 6
+const JST_BIGINT 7
+const JST_SYMBOL 8
+
+# A function for scripts: its arguments are freed by the caller, its result
+# by the engine (0: undefined). JsThrow makes the call throw.
+fnptr PFNJS JSVAL (HJS, JSVAL, ULONG, PCJSVAL, PVOID)
+
+fn JSENGINE APIRET JsCreate(ULONG flags, PHJS phjs)
+fn JSENGINE APIRET JsDestroy(HJS hjs)
+fn JSENGINE PCSZ JsError(HJS hjs)
+fn JSENGINE APIRET JsSetArgs(HJS hjs, ULONG argc, PPCSZ argv)
+fn JSENGINE APIRET JsEval(HJS hjs, PCSZ source, ULONG_PTR cb, PCSZ name, ULONG flags, PJSVAL result)
+# Run a file as a module; then JsRunLoop.
+fn JSENGINE APIRET JsRunFile(HJS hjs, PCSZ file)
+# Promises' jobs and timers that are due; *next: milliseconds to the next
+# timer, or -1.
+fn JSENGINE APIRET JsRunJobs(HJS hjs, PLONG next)
+# The same until there is nothing left to wait for.
+fn JSENGINE APIRET JsRunLoop(HJS hjs)
+fn JSENGINE APIRET JsInterrupt(HJS hjs)
+fn JSENGINE APIRET JsCollect(HJS hjs)
+
+fn JSENGINE JSVAL JsGlobal(HJS hjs)
+fn JSENGINE JSVAL JsNull(HJS hjs)
+fn JSENGINE JSVAL JsBool(HJS hjs, BOOL value)
+fn JSENGINE JSVAL JsNumber(HJS hjs, DOUBLE value)
+fn JSENGINE JSVAL JsString(HJS hjs, PCSZ text, ULONG_PTR cb)
+fn JSENGINE JSVAL JsObject(HJS hjs)
+fn JSENGINE JSVAL JsArray(HJS hjs)
+fn JSENGINE JSVAL JsBuffer(HJS hjs, PCVOID data, ULONG_PTR cb)
+fn JSENGINE JSVAL JsFunction(HJS hjs, PCSZ name, PFNJS pfn, PVOID user)
+fn JSENGINE APIRET JsFree(HJS hjs, JSVAL value)
+
+fn JSENGINE ULONG JsTypeOf(HJS hjs, JSVAL value)
+fn JSENGINE BOOL JsToBool(HJS hjs, JSVAL value)
+fn JSENGINE APIRET JsToNumber(HJS hjs, JSVAL value, PDOUBLE result)
+# The text and a NUL in `text` (cb bytes), cut off if it is longer; *needed:
+# its whole length without the NUL.
+fn JSENGINE APIRET JsToString(HJS hjs, JSVAL value, PSZ text, ULONG_PTR cb, PULONG_PTR needed)
+# The bytes of an ArrayBuffer or a view of one, copied.
+fn JSENGINE APIRET JsToBytes(HJS hjs, JSVAL value, PVOID data, ULONG_PTR cb, PULONG_PTR needed)
+fn JSENGINE APIRET JsGet(HJS hjs, JSVAL object, PCSZ name, PJSVAL result)
+fn JSENGINE APIRET JsSet(HJS hjs, JSVAL object, PCSZ name, JSVAL value)
+fn JSENGINE APIRET JsGetAt(HJS hjs, JSVAL object, ULONG index, PJSVAL result)
+fn JSENGINE APIRET JsSetAt(HJS hjs, JSVAL object, ULONG index, JSVAL value)
+fn JSENGINE APIRET JsCall(HJS hjs, JSVAL function, JSVAL object, ULONG argc, PCJSVAL argv, PJSVAL result)
+fn JSENGINE APIRET JsThrow(HJS hjs, PCSZ message)

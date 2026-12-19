@@ -422,7 +422,7 @@ pub fn load(path: &str, data: Arc<[u8]>, dll: bool, specific: bool, mut space: O
     }
     let mut imports: Vec<Arc<Module>> = Vec::new();
     for n in &import_names {
-        match super::load_global64(n) {
+        match super::load_for64(n, Some(path)) {
             Ok(m) => imports.push(m),
             Err(e) => {
                 crate::trace!("loader: {path}: 64-bit module {n} not found (error {e})");

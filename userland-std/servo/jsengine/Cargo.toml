@@ -1,0 +1,17 @@
+[package]
+name = "jsengine"
+description = "JSENGINE.DLL: SpiderMonkey for every 64-bit program, the web browser included (docs/JAVASCRIPT.md)"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[lib]
+# For Rust programs built with it (WEB64: they share its std, C library and
+# SpiderMonkey), and with a C interface for all others.
+crate-type = ["dylib"]
+
+[dependencies]
+rs2libc = { path = "../../rs2libc" }
+os2 = { path = "../../../userland64/os2", default-features = false }
+# The features are those Servo asks for: one build serves both.
+mozjs = { version = "=0.28.0", features = ["jit", "libz-sys", "intl"], default-features = false }

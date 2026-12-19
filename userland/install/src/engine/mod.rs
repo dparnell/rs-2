@@ -372,32 +372,40 @@ fn copy_tree(vol: &mut Vol, src: &str, dest: &str, files: &mut u32, update: bool
     Ok(())
 }
 
-/// The 64-bit web browser lies on the live disc itself, not in the system
-/// copied from C: (which a live system holds in memory). It needs about
-/// 1 GB of memory, as does reading it here: machines with less keep WebRS2.
-const BROWSER: &str = "OS2\\APPS\\WEB64.EXE";
+/// The JavaScript engine and the 64-bit web browser, which uses it, lie on
+/// the live disc itself, not in the system copied from C: (which a live
+/// system holds in memory). With the memory each needs, as does reading it
+/// here: the file, where it goes, megabytes, what is said without them.
+const ON_DISC: [(&str, &str, u32, &str); 2] = [
+    ("JSENGINE.DLL", "RS2\\DLL64\\JSENGINE.DLL", 230, "JavaScript programs need 256 MB of memory: their engine was left out."),
+    ("WEB64.EXE", "OS2\\APPS\\WEB64.EXE", 600, "The 64-bit web browser needs 1 GB of memory: it was left out (WebRS2 is there)."),
+];
 
-fn browser(vol: &mut Vol, files: &mut u32, p: &mut dyn Progress) {
-    if read_size(&alloc::format!("C:\\{BROWSER}")).is_some() {
-        return; // copied already
-    }
-    let Some(src) = (b'C'..=b'Z').map(|d| alloc::format!("{}:\\WEB64.EXE", d as char)).find(|s| read_size(s).is_some()) else { return };
+fn on_disc(vol: &mut Vol, files: &mut u32, p: &mut dyn Progress) {
     // QSV_TOTPHYSMEM
     let mut memory = 0u32;
     unsafe { os2::DosQuerySysInfo(17, 17, &mut memory, 4) };
-    if memory < 600 << 20 {
-        p.note("The 64-bit web browser needs 1 GB of memory: it was left out (WebRS2 is there).");
-        return;
-    }
-    let done = read_file(&src).filter(|d| Some(d.len()) == read_size(&src)).ok_or_else(|| alloc::format!("cannot read {src}")).and_then(|d| vol.put(BROWSER, &d));
-    match done {
-        Ok(()) => {
-            *files += 1;
-            p.file(*files, BROWSER);
+    for (name, dest, needs, without) in ON_DISC {
+        if read_size(&alloc::format!("C:\\{dest}")).is_some() {
+            continue; // copied already
         }
-        Err(e) => {
-            let _ = vol.delete(BROWSER);
-            p.note(&alloc::format!("The 64-bit web browser was left out: {e}"));
+        let Some(src) = (b'C'..=b'Z').map(|d| alloc::format!("{}:\\{name}", d as char)).find(|s| read_size(s).is_some()) else { continue };
+        if memory < needs << 20 {
+            p.note(without);
+            continue;
+        }
+        let done = read_file(&src).filter(|d| Some(d.len()) == read_size(&src)).ok_or_else(|| alloc::format!("cannot read {src}")).and_then(|d| vol.put(dest, &d));
+        match done {
+            Ok(()) => {
+                *files += 1;
+                p.file(*files, dest);
+            }
+            Err(e) => {
+                let _ = vol.delete(dest);
+                p.note(&alloc::format!("{name} was left out: {e}"));
+                // (The browser is no use without its engine.)
+                break;
+            }
         }
     }
 }
@@ -544,7 +552,7 @@ pub fn install_fresh(d: &Disk, fs: Fs, packages: bool, p: &mut dyn Progress) -> 
     p.step("Copying the system");
     let mut files = 0;
     copy_tree(sys.as_mut().unwrap_or(&mut esp), "C:", "", &mut files, false, p)?;
-    browser(sys.as_mut().unwrap_or(&mut esp), &mut files, p);
+    on_disc(sys.as_mut().unwrap_or(&mut esp), &mut files, p);
     if packages && fs != Fs::Fat {
         let target = sys.as_mut().unwrap_or(&mut esp);
         let mut config = target.get("CONFIG.SYS").ok_or("CONFIG.SYS was not copied.")?;
@@ -581,7 +589,7 @@ pub fn update(f: &Found, p: &mut dyn Progress) -> Result<(), String> {
     let mut files = 0;
     let target = sys.as_mut().unwrap_or(&mut esp);
     copy_tree(target, "C:", "", &mut files, true, p)?;
-    browser(target, &mut files, p);
+    on_disc(target, &mut files, p);
     // CONFIG.SYS: the user's, with what the new version adds.
     if let (Some(old), Some(new)) = (target.get("CONFIG.SYS"), read_file("C:\\CONFIG.SYS")) {
         let (merged, notes) = merge_config(&old, &new);

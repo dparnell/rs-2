@@ -572,6 +572,13 @@ pub fn load_global(name: &str) -> Result<Arc<Module>, u32> {
 /// and then along the LIBPATH (files that are not 64-bit are passed over).
 /// 64-bit and 32-bit modules of one name are different modules.
 pub fn load_global64(name: &str) -> Result<Arc<Module>, u32> {
+    load_for64(name, None)
+}
+
+/// The same for a module that the file `of` imports: one beside it comes
+/// first. The web browser and the JavaScript engine it was built with are
+/// together on the CD, and an older engine may be installed.
+pub fn load_for64(name: &str, of: Option<&str>) -> Result<Arc<Module>, u32> {
     let _l = lock();
     let mname = module_name(name);
     let by_path = name.contains(['\\', '/', ':']);
@@ -590,7 +597,7 @@ pub fn load_global64(name: &str) -> Result<Arc<Module>, u32> {
     if let Some(m) = found {
         return Ok(m);
     }
-    let (path, data) = crate::fs::find_module64(name).map_err(|e| {
+    let (path, data) = crate::fs::find_module64(name, of.and_then(|f| f.rfind('\\').map(|i| &f[..i]))).map_err(|e| {
         set_fail(name);
         if e == err::FILE_NOT_FOUND { err::MOD_NOT_FOUND } else { e }
     })?;

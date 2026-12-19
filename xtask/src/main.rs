@@ -576,7 +576,9 @@ fn main() -> ExitCode {
                 files.clear();
                 walk(&esp, "", &mut files);
                 files.retain(|(_, d)| !d.ends_with("C.IMG"));
-                files.extend(web64().map(|p| (p, "OS2\\APPS\\WEB64.EXE".to_string())));
+                for (name, p) in web64() {
+                    files.push((p, format!("{}\\{name}", if name.ends_with(".DLL") { "RS2\\DLL64" } else { "OS2\\APPS" })));
+                }
                 match boot_volume(&o, &esp) {
                     Some(Some(v)) => files.extend(v),
                     Some(None) => return ExitCode::FAILURE,
@@ -1858,6 +1860,8 @@ const STD_PROGRAMS64: &[(&str, &str)] = &[
     ("stdtdll", "RS2\\DLL64\\STDTDLL.DLL"),
     (DYN_PROGRAM64, "RS2\\STDTRUST.EXE"),
     ("stdtrlib", "RS2\\DLL64\\STDTRLIB.DLL"),
+    ("js64", "OS2\\APPS\\JS64.EXE"),
+    ("pmjs64", "OS2\\APPS\\PMJS64.EXE"),
 ];
 
 /// WGPUTEST (WebGPU on VULKAN.DLL), built when userland64/mesa/build.sh has
@@ -2897,16 +2901,17 @@ fn walk(dir: &Path, rel: &str, out: &mut image::FileList) {
     }
 }
 
-/// The web browser (docs/SERVO.md), when userland-std/servo/web64.sh has
-/// built it. On the ISO it is a file of the disc, which costs a live system
-/// no memory; C.IMG would.
-fn web64() -> Option<PathBuf> {
-    let p = root().join("target/web64/WEB64.EXE");
-    if p.exists() {
-        return Some(p);
+/// The web browser (docs/SERVO.md) and the JavaScript engine it shares with
+/// other programs (docs/JAVASCRIPT.md), when userland-std/servo/web64.sh has
+/// built them. On the ISO they are files of the disc, which costs a live
+/// system no memory; C.IMG would.
+fn web64() -> Vec<(&'static str, PathBuf)> {
+    let list: Vec<_> = ["JSENGINE.DLL", "WEB64.EXE"].map(|f| (f, root().join("target/web64").join(f))).into();
+    if list.iter().all(|(_, p)| p.exists()) {
+        return list;
     }
-    eprintln!("no web browser: userland-std/servo/web64.sh builds it");
-    None
+    eprintln!("no web browser and no JavaScript: userland-std/servo/web64.sh builds them");
+    Vec::new()
 }
 
 /// Are the parts of the system there that take too long to be built with the
@@ -2917,6 +2922,7 @@ fn parts() -> bool {
         ("target/mesa64/EGL.DLL", "userland64/mesa/build.sh"),
         ("target/mesa64/VULKAN.DLL", "userland64/mesa/build.sh"),
         ("target/web64/WEB64.EXE", "userland-std/servo/web64.sh"),
+        ("target/web64/JSENGINE.DLL", "userland-std/servo/web64.sh"),
     ]
     .into_iter()
     .filter(|(f, _)| !root().join(f).exists())
@@ -2963,8 +2969,8 @@ Boot this disc (or a USB stick it was written to) on a UEFI or BIOS machine.\r\n
     }
     // After the modules: files the loader leaves alone.
     let modules = extra.len() - 1;
-    if let Some(p) = web64() {
-        extra.push(("WEB64.EXE".to_string(), std::fs::read(p).expect("read WEB64.EXE")));
+    for (name, p) in web64() {
+        extra.push((name.to_string(), std::fs::read(p).expect(name)));
     }
     // MODULES.LOC at a fixed size, so that the boot volume can be built,
     // measured, and built again with the offsets in it at the same size.

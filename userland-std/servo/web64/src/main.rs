@@ -31,6 +31,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use dpi::PhysicalSize;
 use os2::*;
+use ::jsengine as _;
 use rs2libc as _;
 use servo::*;
 use std::println;

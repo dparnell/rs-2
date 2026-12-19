@@ -43,6 +43,11 @@ if [ -n "$m64" ]; then
     [ -f "$dir/../target/std64/libstdc++.a" ] || env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS "$dir/../userland64/c/cc64.sh" --std || exit
     # A DLL's name is its file's: libfoo.so or libfoo-HASH.so is FOO.
     name=$(basename "$out" | sed 's/^lib//; s/\.so$//; s/-[0-9a-f]\{8,\}$//' | tr '[:lower:]' '[:upper:]')
+    # C and C++ functions that a Rust DLL offers besides what rustc exports:
+    # exports/NAME.txt. They are linked in though nothing here calls them.
+    more=$dir/exports/$name.txt
+    { [ -n "$shared" ] && [ -f "$more" ]; } || more=
+    [ -z "$more" ] || { echo "EXTERN("; cat "$more"; echo ")"; } > "$tmp/extern.ld"
     # rs2libc comes first: its functions win over a crate's own of the same
     # name (SpiderMonkey has a getenv that calls the C library's).
     n=$#
@@ -56,17 +61,27 @@ if [ -n "$m64" ]; then
                 if [ -n "$shared" ]; then
                     # What rustc exports, and what the loader looks for.
                     sed 's/^\( *\)global:/\1global: _DLL_InitTerm; RS2_MODULE; RS2_RESOURCES;/' "${a#*=}" > "$tmp/exports"
+                    [ -z "$more" ] || sed "s|$|;|" "$more" > "$tmp/more"
+                    [ -z "$more" ] || sed -i.old -e "/global:/r $tmp/more" "$tmp/exports"
                     set -- "$@" "--version-script=$tmp/exports" --undefined-version
                 else
                     set -- "$@" "$a"
                 fi
                 ;;
             --no-undefined-version) ;;
+            # (Compiled with hidden visibility, which no export can undo.)
+            *.rlib | *.a)
+                if [ -n "$more" ] && { echo "!"; "$(dirname "$lld")/llvm-nm" --defined-only --extern-only -j "$a" 2>/dev/null; cat "$more" "$more"; } | sort | uniq -c | grep -q '^ *[3-9] '; then
+                    "$(dirname "$lld")/llvm-objcopy" --set-symbols-visibility="$more=default" "$a" "$tmp/$(basename "$a")" || exit
+                    a=$tmp/$(basename "$a")
+                fi
+                set -- "$@" "$a"
+                ;;
             *) set -- "$@" "$a" ;;
         esac
         n=$((n - 1))
     done
-    "$lld" -flavor "$flavor" -L "$dir/../target/std64" -L "$dir/syslib" -T "$dir/link64.ld" ${shared:+-soname=$name -Bsymbolic -u _DLL_InitTerm} "$tmp/crt.o" ${first:+"$first"} "$@" || exit
+    "$lld" -flavor "$flavor" -L "$dir/../target/std64" -L "$dir/syslib" -T "$dir/link64.ld" ${shared:+-soname=$name -Bsymbolic -u _DLL_InitTerm} "$tmp/crt.o" ${more:+"$tmp/extern.ld"} ${first:+"$first"} "$@" || exit
     nm=$(dirname "$lld")/llvm-nm
     [ -x "$nm" ] || nm=llvm-nm
     bad=$( { for l in $libs; do "$nm" -D --defined-only "$l" | awk '{ print "+", $NF }'; done

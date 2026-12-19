@@ -2872,10 +2872,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "js64"
+name = "jsengine"
 version = "0.1.0"
 dependencies = [
  "mozjs",
+ "os2",
  "rs2libc",
 ]
 
@@ -7713,6 +7714,7 @@ version = "0.1.0"
 dependencies = [
  "dpi",
  "embed",
+ "jsengine",
  "log",
  "os2",
  "os2-rc",

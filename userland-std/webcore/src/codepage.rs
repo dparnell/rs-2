@@ -21,6 +21,11 @@ pub fn current() -> u32 {
     850
 }
 
+/// The characters 80h to FFh of code page `cp` (850's if it is not 437).
+pub fn table(cp: u32) -> &'static str {
+    if cp == 437 { CP437 } else { CP850 }
+}
+
 /// One character in code page `cp` (437 or 850; others use 850's table),
 /// or a look-alike string.
 pub fn encode_char(c: char, cp: u32, out: &mut Vec<u8>) {
@@ -28,8 +33,7 @@ pub fn encode_char(c: char, cp: u32, out: &mut Vec<u8>) {
         out.push(c as u8);
         return;
     }
-    let table = if cp == 437 { CP437 } else { CP850 };
-    if let Some(i) = table.chars().position(|t| t == c) {
+    if let Some(i) = table(cp).chars().position(|t| t == c) {
         out.push(0x80 + i as u8);
         return;
     }
@@ -58,4 +62,12 @@ pub fn encode(s: &str, cp: u32) -> Vec<u8> {
         encode_char(c, cp, &mut out);
     }
     out
+}
+
+pub fn decode(b: &[u8], cp: u32) -> String {
+    if b.is_ascii() {
+        return b.iter().map(|&c| c as char).collect();
+    }
+    let high: Vec<char> = table(cp).chars().collect();
+    b.iter().map(|&c| if c < 0x80 { c as char } else { high.get(c as usize - 0x80).copied().unwrap_or('?') }).collect()
 }

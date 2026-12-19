@@ -1,0 +1,11 @@
+[package]
+name = "pmjs64"
+description = "PMJS64.EXE: runs JavaScript programs with windows with JSENGINE.DLL (docs/JAVASCRIPT.md)"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+js64 = { path = "../js64" }
+rs2libc = { path = "../rs2libc" }
+os2 = { path = "../../userland64/os2", default-features = false }

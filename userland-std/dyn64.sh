@@ -2,6 +2,7 @@
 # Programs that share a Rust DLL's std (docs/STD64.md):
 #
 #   dyn64.sh PACKAGE        (a program; built in target/dyn64)
+#   dyn64.sh --sysroot      (only make the sysroot, and print its path)
 #
 # rustc takes std from a dylib the program uses only if std itself has no
 # dylib: rustup's sysroot has a libstd.so (Linux's). This makes a sysroot
@@ -20,6 +21,10 @@ if [ "$(cat "$sys/from" 2>/dev/null)" != "$from $(rustc -V)" ]; then
         ln -s "$f" "$to/"
     done
     echo "$from $(rustc -V)" > "$sys/from"
+fi
+if [ "$1" = --sysroot ]; then
+    echo "$sys"
+    exit
 fi
 cd "$dir"
 exec cargo rustc --release --target $t --target-dir target/dyn64 -p "$1" \

@@ -112,7 +112,8 @@ Each ends in something that can be checked under QEMU.
      object, the browser's does not have them. Checked by a test;
    - size: about 42 MB with the JIT, 33 MB without. The live ISO, the
      installer and El Torito's 128 MB limit have to be measured with it;
-   - whether the browser uses the same DLL or keeps its own copy.
+   - the browser uses the same DLL instead of a copy of its own (asked for
+     on 2026-12-19).
 
    Checked by scripts that write a file through DOSCALLS and that show a PM
    window with a window procedure in JavaScript.
