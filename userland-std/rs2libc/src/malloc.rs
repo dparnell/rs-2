@@ -221,3 +221,10 @@ pub unsafe extern "C" fn malloc_usable_size(p: *const c_void) -> size_t {
     let head = unsafe { *(p as *const usize).sub(1) };
     (head & !7) - if head & 3 == 0 { 16 } else { 8 }
 }
+
+/// No numbers are kept: all zero.
+#[cfg(target_arch = "x86_64")]
+#[unsafe(no_mangle)]
+pub extern "C" fn mallinfo() -> libc::mallinfo {
+    unsafe { core::mem::zeroed() }
+}

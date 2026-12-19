@@ -74,7 +74,9 @@ checks and follow-ups:
   CORS, mouse-move and wheel events, module scripts, gradients and several
   background layers, box-shadow, transforms, web fonts, :hover,
   persistent cookies; WEBTEXT's size with Boa (16 MB)
-- a modern 64-bit browser: Servo, stages 1 to 3 of 5 done (SERVO.md)
+- a modern 64-bit browser: Servo, stages 1 to 4 of 6 done (SERVO.md); it is
+  to ship with rs2 as the standard browser on 64-bit machines, and
+  SpiderMonkey as a system DLL whose scripts can call DLLs
 - Qt 5: fonts for non-Latin scripts, QtWebEngine on script-heavy sites,
   typing into pages and video; sound (uniaud)
 - a PM program started as the init program gets no keys until its window

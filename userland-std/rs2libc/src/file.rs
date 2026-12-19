@@ -93,9 +93,15 @@ fn set_flag(h: u32, bit: u8, on: bool) {
 static OPEN: [core::sync::atomic::AtomicU64; MAX_HANDLES] = [const { core::sync::atomic::AtomicU64::new(0) }; MAX_HANDLES];
 static UNLINKED: SpinLock<Vec<Vec<u8>>> = SpinLock::new(Vec::new());
 
+fn name_hash(p: &[u8]) -> u64 {
+    p.iter().fold(0xcbf2_9ce4_8422_2325, |h, c| (h ^ c.to_ascii_uppercase() as u64).wrapping_mul(0x100_0000_01b3))
+}
+
+/// A number for a file: its path's hash, with the drive letter as the low
+/// byte (never 0). It is the st_ino `stat` and `fstat` give.
 fn path_hash(p: &[u8]) -> u64 {
-    let h = full_path(p).iter().fold(0xcbf2_9ce4_8422_2325u64, |h, c| (h ^ c.to_ascii_uppercase() as u64).wrapping_mul(0x100_0000_01b3));
-    h | 1
+    let p = full_path(p);
+    name_hash(&p) << 8 | p.first().map_or(1, |c| c.to_ascii_uppercase() as u64)
 }
 
 /// After a handle was closed: the deletions that waited.
@@ -103,6 +109,13 @@ fn unlink_waiting() {
     let mut l = UNLINKED.lock();
     if !l.is_empty() {
         l.retain(|p| !matches!(unsafe { DosDelete(p.as_ptr()) }, 0 | 2 | 3));
+    }
+}
+
+/// Handle `new` is a duplicate of `h`.
+fn opened_as(new: u32, h: u32) {
+    if let (Some(n), Some(o)) = (OPEN.get(new as usize), OPEN.get(h as usize)) {
+        n.store(o.load(Ordering::Relaxed), Ordering::Relaxed);
     }
 }
 
@@ -297,6 +310,8 @@ pub unsafe extern "C" fn creat(path: *const c_char, mode: mode_t) -> c_int {
 pub unsafe extern "C" fn close(fd: c_int) -> c_int {
     match classify(fd) {
         Some(Fd::File(h)) => {
+            #[cfg(target_arch = "x86_64")]
+            crate::lock::closing(fd, h);
             forget(h);
             let rc = unsafe { DosClose(h) };
             unlink_waiting();
@@ -614,15 +629,7 @@ pub unsafe extern "C" fn flock(fd: c_int, op: c_int) -> c_int {
     }
 }
 
-fn hash_path(p: &[u8]) -> u64 {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for &c in p {
-        h = (h ^ c.to_ascii_uppercase() as u64).wrapping_mul(0x100_0000_01b3);
-    }
-    h
-}
-
-fn fill_stat(buf: *mut stat64, s: &FileStatus3, path: &[u8]) {
+fn fill_stat(buf: *mut stat64, s: &FileStatus3, id: u64) {
     unsafe {
         core::ptr::write_bytes(buf, 0, 1);
         let b = &mut *buf;
@@ -636,8 +643,8 @@ fn fill_stat(buf: *mut stat64, s: &FileStatus3, path: &[u8]) {
         b.st_mtime = file_time(s.wdate, s.wtime) as _;
         b.st_atime = if s.adate != 0 { file_time(s.adate, s.atime) as _ } else { b.st_mtime };
         b.st_ctime = if s.cdate != 0 { file_time(s.cdate, s.ctime) as _ } else { b.st_mtime };
-        b.st_ino = hash_path(path);
-        b.st_dev = path.first().map_or(0, |c| c.to_ascii_uppercase() as u64);
+        b.st_ino = id;
+        b.st_dev = id & 0xff;
     }
 }
 
@@ -657,7 +664,7 @@ fn stat_os2(p: &[u8], buf: *mut stat64) -> c_int {
     }
     match query_path(p) {
         Ok(s) => {
-            fill_stat(buf, &s, &full_path(p));
+            fill_stat(buf, &s, path_hash(p));
             0
         }
         Err(rc) => fail_os2(rc),
@@ -704,9 +711,12 @@ pub unsafe extern "C" fn fstat64(fd: c_int, buf: *mut stat64) -> c_int {
             if rc != 0 {
                 return fail_os2(rc);
             }
-            let mut id = [0u8; 4];
-            id.copy_from_slice(&h.to_le_bytes());
-            fill_stat(buf, &s, &id);
+            // (Inherited handles: which file it is nobody knows.)
+            let id = match OPEN.get(h as usize).map_or(0, |e| e.load(Ordering::Relaxed)) {
+                0 => ((h as u64) << 8) | 1,
+                id => id,
+            };
+            fill_stat(buf, &s, id);
             0
         }
         Some(Fd::Socket(_)) => {
@@ -1040,6 +1050,7 @@ pub unsafe extern "C" fn dup(fd: c_int) -> c_int {
             }
             forget(new);
             set_flag(new, flags(h) & (F_APPEND | F_NONBLOCK), true);
+            opened_as(new, h);
             new as c_int
         }
         Some(Fd::Socket(s)) => crate::net::dup_socket(s),
@@ -1061,6 +1072,7 @@ pub unsafe extern "C" fn dup2(old: c_int, new: c_int) -> c_int {
     }
     forget(n2);
     set_flag(n2, flags(h) & (F_APPEND | F_NONBLOCK), true);
+    opened_as(n2, h);
     n2 as c_int
 }
 
@@ -1105,6 +1117,8 @@ pub unsafe extern "C" fn fcntl(fd: c_int, cmd: c_int, arg: usize) -> c_int {
             set_flag(h, F_APPEND, arg as c_int & libc::O_APPEND != 0);
             set_nonblocking(h, arg as c_int & libc::O_NONBLOCK != 0)
         }
+        #[cfg(target_arch = "x86_64")]
+        (Some(Fd::File(h)), libc::F_SETLK | libc::F_SETLKW | libc::F_GETLK) => unsafe { crate::lock::fcntl(fd, h, cmd, arg as *mut libc::flock) },
         (Some(Fd::Socket(s)), libc::F_GETFL) => libc::O_RDWR | if crate::net::is_nonblocking(s) { libc::O_NONBLOCK } else { 0 },
         (Some(Fd::Socket(s)), libc::F_SETFL) => crate::net::set_nonblocking(s, arg as c_int & libc::O_NONBLOCK != 0),
         (Some(_), libc::F_GETFD | libc::F_SETFD) => 0,
@@ -1282,7 +1296,7 @@ pub unsafe extern "C" fn readdir64(d: *mut Dir) -> *mut libc::dirent64 {
         let n = (d.buf.cch_name as usize).min(255);
         let name = &d.buf.name[..n];
         let e = &mut d.ent;
-        e.d_ino = hash_path(name) | 1;
+        e.d_ino = name_hash(name) | 1;
         e.d_off = 0;
         e.d_reclen = core::mem::size_of::<libc::dirent64>() as u16;
         e.d_type = if d.buf.st.attr & 0x10 != 0 { libc::DT_DIR } else { libc::DT_REG };

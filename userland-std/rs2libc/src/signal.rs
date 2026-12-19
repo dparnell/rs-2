@@ -99,6 +99,17 @@ pub unsafe extern "C" fn raise(sig: c_int) -> c_int {
     }
 }
 
+/// libc's SIGRTMIN() and SIGRTMAX().
+#[unsafe(no_mangle)]
+pub extern "C" fn __libc_current_sigrtmin() -> c_int {
+    34
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn __libc_current_sigrtmax() -> c_int {
+    SIGNALS as c_int - 1
+}
+
 // ---- OS/2 exceptions (docs/API64.md, "Exceptions") ----
 
 #[repr(C)]

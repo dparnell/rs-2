@@ -3,6 +3,10 @@
 target = "x86_64-unknown-linux-gnu"
 rustc-wrapper = "./rustc.sh"
 
+[target.x86_64-unknown-linux-gnu]
+# mio (tokio's event loop) with poll and a pipe: there is no epoll.
+rustflags = ["--cfg", "mio_unsupported_force_poll_poll", "--cfg", "mio_unsupported_force_waker_pipe"]
+
 [env]
 # SpiderMonkey is compiled with our headers, not downloaded ready-made.
 MOZJS_FROM_SOURCE = "1"
@@ -11,3 +15,7 @@ HOST_CC = "clang"
 HOST_CXX = "clang++"
 READELF_x86_64_unknown_linux_gnu = { value = "../bin/readelf", relative = true }
 OBJCOPY_x86_64_unknown_linux_gnu = { value = "../bin/objcopy", relative = true }
+# Servo's other C parts.
+PKG_CONFIG_ALLOW_CROSS = "1"
+PKG_CONFIG = { value = "../bin/pkg-config", relative = true }
+LIBSQLITE3_FLAGS = "-DHAVE_MREMAP=0 -DSQLITE_OMIT_LOAD_EXTENSION"

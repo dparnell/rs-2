@@ -1,0 +1,16 @@
+#!/bin/sh
+# pkg-config for build scripts of 64-bit programs (servo/.cargo/config.toml).
+# fontconfig is servo/fontconfig, a crate, so nothing to link. Otherwise the
+# real pkg-config, without the build machine's own libraries: SpiderMonkey
+# gives it PKG_CONFIG_PATH with the zlib built before it.
+case "$*" in
+*fontconfig*)
+    case "$*" in *--modversion*) echo 2.15.0 ;; esac
+    exit 0
+    ;;
+esac
+me=$(cd "$(dirname "$0")" && pwd)
+PATH=$(echo ":$PATH:" | sed "s|:$me:|:|g; s/^://; s/:\$//")
+PKG_CONFIG_LIBDIR=/nonexistent
+export PATH PKG_CONFIG_LIBDIR
+exec pkg-config "$@"

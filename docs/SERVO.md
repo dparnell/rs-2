@@ -1,8 +1,9 @@
 # A modern 64-bit browser: Servo
 
 An investigation (2026-12-19) into running a current web engine as a native
-64-bit rs2 program. **Recommendation: port Servo.** Nothing has run on rs2
-yet; what was tested is below, apart from what was only read.
+64-bit rs2 program. **Recommendation: port Servo.** Stages 1 to 4 are done:
+Servo loads local and HTTPS pages on rs2 and saves pictures of them
+("PAGE64" below). It has no window yet.
 
 Where rs2 is today: WebRS2 ([BROWSER.md](BROWSER.md)) is our own 32-bit
 engine and lacks much of the web platform. QtWebEngine runs as a 32-bit OS/2
@@ -19,7 +20,7 @@ program, but is Chromium 83, from 2020.
 Servo is not finished either. Its 0.9.0 notes say Google Docs loads only with
 experimental features switched on, and Cloudflare's challenge does not pass.
 
-## What was tested
+## What was tested first, on the Mac
 
 A small embedder (load a URL, draw with `SoftwareRenderingContext`, save a
 PNG) was built on the Mac for `x86_64-unknown-linux-gnu` with rs2's 64-bit C
@@ -69,9 +70,9 @@ Found by reading rs2's source; these are the real work:
    64-bit arena, "none" included.
 4. **Waiting on pipes.** Done: `poll` waits for pipes and sockets together,
    and pipes can be non-blocking, which is what mio's `poll` and pipe waker
-   need. mio itself has not been run.
-5. **The window.** Servo's GL layer (surfman) has a Mesa surfaceless backend,
-   which rs2's EGL.DLL may serve. A PM shell has to show the frames and
+   need. mio runs so.
+5. **The window.** Servo's GL layer (surfman) wants Wayland here, so PAGE64
+   brings its own rendering context on rs2's EGL.DLL (stage 4). A PM shell has to show the frames and
    pass on mouse, keyboard, clipboard and cursor.
 
 Not looked into: speed under llvmpipe (no measurements exist), and sound and
@@ -89,13 +90,36 @@ Each ends in something that can be checked under QEMU.
    C++'s, and libc++'s tests run in a std program.
 3. **SpiderMonkey alone** (done): built from source, with the JIT and
    without, running scripts in a console program, JS64; see below.
-4. **Servo without a window**: the embedder above writes the PNG of a local
-   page, then of an HTTPS one.
+4. **Servo without a window** (done): PAGE64 writes the PNG of a local page
+   and of HTTPS ones; see below.
 5. **The browser**: a PM program with an address bar, tabs, input, clipboard
    and downloads, as a WPUrl object's browser on 64-bit machines. WebRS2
-   stays for 32-bit ones.
+   stays for 32-bit ones. **It ships with rs2** as the standard browser on
+   64-bit machines (decided 2026-12-19): on the live ISO and put there by the
+   installer, not only on the developer disk. PAGE64, which has all of Servo
+   in it, is 149 MB (110 MB without its symbols), so this stage has to settle where it lives: the boot
+   image that El Torito loads is limited to 128 MB, so probably in the ISO's
+   own file system beside it, opened from there by the live system; and what
+   stripping and compressing save.
+6. **JavaScript as a part of the system** (asked for on 2026-12-19; after
+   the browser works). SpiderMonkey as a 64-bit system DLL that ships with
+   rs2, for any 64-bit program to run scripts with, and a script host,
+   today's JS64, as its command. Outside the browser a script can load DLLs
+   and call their functions, so that whole programs, PM ones too, can be
+   written in JavaScript. To settle:
+   - the DLL's interface: SpiderMonkey's own is C++ and changes with each
+     version, so a small C interface of ours in front of it;
+   - calls into DLLs: argument and result types, structures and buffers,
+     callbacks (window procedures), which thread a call runs on, and
+     reaching 32-bit-only DLLs;
+   - Web pages never get DLL calls: the host adds them to its own global
+     object, the browser's does not have them. Checked by a test;
+   - size: about 42 MB with the JIT, 33 MB without. The live ISO, the
+     installer and El Torito's 128 MB limit have to be measured with it;
+   - whether the browser uses the same DLL or keeps its own copy.
 
-Stage 3 was the riskiest; what is left is larger but better known.
+   Checked by scripts that write a file through DOSCALLS and that show a PM
+   window with a window procedure in JavaScript.
 
 ## SpiderMonkey
 
@@ -146,6 +170,54 @@ point registers in 64-bit exception contexts, and a random value for
 The test's files are in `work/servo` (not in git): `probe/` the embedder,
 `probe-cc.sh`, `probe-cxx.sh` and `ld/ld.lld` the tools, `miss.sh` the symbol
 comparison.
+
+## PAGE64
+
+`userland-std/servo/page64` loads a page and saves a picture of it:
+
+```text
+userland-std/servo/cargo.sh build --release -p page64
+PAGE64 URL-or-file OUT.PNG [--size WxH] [--wait SECONDS] [--ca FILE] [--eval SCRIPT] [--profile DIR] [--log]
+```
+
+In a VM, with the program (copied as PAGE64.EXE) and the page in a folder of
+the Mac; `--virtio-net` for pages from the network:
+
+```text
+cargo xtask run --headless --mem 6G --virtio-net --virtfs FOLDER --init "F:\PAGE64.EXE F:\PAGE\TEST.HTM F:\OUT.PNG"
+```
+
+Servo's crates are used unchanged. What is ours:
+
+- **Drawing** (`page64/src/gl.rs`): a `RenderingContext` on rs2's EGL.DLL
+  (Mesa, llvmpipe), OpenGL 3.2 core into a framebuffer object. Surfman is not
+  used, so there is no WebGL yet.
+- **Fonts** (`servo/fontconfig`): the 16 fontconfig functions Servo calls,
+  over the TrueType fonts in PSFONTS. `bin/pkg-config` and an empty
+  `syslib/libfontconfig.a` tell the build that it is there.
+- **Root certificates** (`page64/src/roots.rs`): rs2 has no store of them
+  and Servo wants one, or a PEM file. PAGE64 writes one into the profile from
+  the `webpki-roots` crate (Mozilla's list). One root of the list that may only
+  vouch for `.tr` names is left out, as the file cannot say so.
+- **The profile**: a temporary folder beside the picture or in TEMP, unless
+  `--profile` names one. Its file names are long, so not on FAT.
+- rs2libc got `socketpair`, record locks and one `st_ino` for each file
+  (docs/STD64.md); it now comes first on the linker's line, since
+  SpiderMonkey has its own `getenv` in front of the C library's.
+
+Checked in QEMU: a local page with text in four scripts, grid, shadows,
+gradients, SVG, canvas, an image, a style sheet, promises and timers; the
+same from an HTTPS server with a certificate authority of its own, given with
+`--ca`; without `--ca`, Servo's certificate warning in place of the page; and
+https://servo.org/, with its web fonts.
+
+Times, in QEMU with 2 processors, which emulates the processor in software
+(real machines have not been tried): Servo has started after 1.0 s and the
+local page is loaded after 1.6 s; the first real frame takes 9 to 11 s, nearly
+all of it probably llvmpipe compiling WebRender's shaders; after that an
+animated page of 1024x768 takes 310 ms a frame. For stage 5: keep compiled
+shaders (WebRender's `ProgramCache` or Mesa's disk cache), and measure frames
+on a real machine.
 
 ## Sources
 

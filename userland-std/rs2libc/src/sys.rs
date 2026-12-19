@@ -223,6 +223,10 @@ unsafe extern "C" {
     /// [offset, length].
     #[link_name = "DOSCALLS.428"]
     pub fn DosSetFileLocks(hf: u32, unlock: *const [u32; 2], lock: *const [u32; 2], ms: u32, flags: u32) -> APIRET;
+    /// The same with 64-bit ranges.
+    #[cfg(target_arch = "x86_64")]
+    #[link_name = "DOSCALLS.986"]
+    pub fn DosSetFileLocksL(hf: u32, unlock: *const [i64; 2], lock: *const [i64; 2], ms: u32, flags: u32) -> APIRET;
     #[link_name = "DOSCALLS.318"]
     pub fn DosLoadModule(fail: *mut u8, cbfail: u32, name: *const u8, phmod: *mut u32) -> APIRET;
     #[link_name = "DOSCALLS.321"]

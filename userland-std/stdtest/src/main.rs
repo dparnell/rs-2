@@ -348,6 +348,8 @@ fn fs(t: &mut T, root: &str) {
         Ok(true)
     })();
     t.ok("File::lock, try_lock in another process", r);
+    #[cfg(target_pointer_width = "64")]
+    t.ok("fcntl record locks", record_locks(&pos));
     let r = (|| -> std::io::Result<bool> {
         let f = std::fs::OpenOptions::new().write(true).open(&pos)?;
         let when = SystemTime::UNIX_EPOCH + Duration::from_secs(1_500_000_000);
@@ -601,7 +603,101 @@ fn dlls(t: &mut T) {
     t.check("STDTRUST: a Rust DLL shared", matches!(&out, Ok(o) if o.status.success()), format!("{out:?}"));
 }
 
+#[cfg(target_pointer_width = "64")]
+const F_RDLCK: i16 = 0;
+#[cfg(target_pointer_width = "64")]
+const F_WRLCK: i16 = 1;
+#[cfg(target_pointer_width = "64")]
+const F_UNLCK: i16 = 2;
+#[cfg(target_pointer_width = "64")]
+const F_GETLK: i32 = 5;
+#[cfg(target_pointer_width = "64")]
+const F_SETLK: i32 = 6;
+
+/// fcntl with a lock: the type it has afterwards, as a letter.
+#[cfg(target_pointer_width = "64")]
+fn record_lock(f: &std::fs::File, cmd: i32, kind: i16, start: i64, len: i64) -> std::io::Result<char> {
+    use std::os::fd::AsRawFd;
+    #[repr(C)]
+    struct Flock {
+        kind: i16,
+        whence: i16,
+        start: i64,
+        len: i64,
+        pid: i32,
+    }
+    unsafe extern "C" {
+        fn fcntl(fd: i32, cmd: i32, arg: usize) -> i32;
+    }
+    let mut l = Flock { kind, whence: 0, start, len, pid: 0 };
+    match unsafe { fcntl(f.as_raw_fd(), cmd, (&raw mut l) as usize) } {
+        0 => Ok(match l.kind {
+            F_RDLCK => 'r',
+            F_WRLCK => 'w',
+            _ => '-',
+        }),
+        _ => Err(std::io::Error::last_os_error()),
+    }
+}
+
+/// What another process sees of our record locks on a file's ten bytes.
+#[cfg(target_pointer_width = "64")]
+fn record_locks(path: &str) -> std::io::Result<bool> {
+    let open = || std::fs::OpenOptions::new().read(true).write(true).open(path);
+    let exe = std::env::current_exe()?;
+    let seen = || std::process::Command::new(&exe).args(["child-records", path]).output().map(|o| {
+        format!("{} {}", String::from_utf8_lossy(&o.stdout), if o.status.success() { "readable" } else { "refused" })
+    });
+    let (a, b) = (open()?, open()?);
+    use std::os::unix::fs::MetadataExt;
+    let id = |m: std::fs::Metadata| (m.dev(), m.ino());
+    let mut ok = id(a.metadata()?) == id(b.metadata()?) && id(a.metadata()?) == id(std::fs::metadata(path)?);
+    let mut want = |what: &str, s: &str| -> std::io::Result<()> {
+        let got = seen()?;
+        if got != s {
+            println!("     {what}: {got}, expected {s}");
+            ok = false;
+        }
+        Ok(())
+    };
+    record_lock(&a, F_SETLK, F_RDLCK, 1, 7)?;
+    want("a shared lock", "-rrrrrrr-- readable")?;
+    record_lock(&a, F_SETLK, F_WRLCK, 3, 2)?;
+    want("an exclusive one in it", "-rrwwrrr-- refused")?;
+    record_lock(&b, F_SETLK, F_WRLCK, 4, 3)?;
+    want("one by another handle", "-rrwwwwr-- refused")?;
+    record_lock(&b, F_SETLK, F_UNLCK, 2, 4)?;
+    want("a hole", "-r----wr-- refused")?;
+    record_lock(&a, F_SETLK, F_RDLCK, 0, 0)?;
+    want("all shared", "rrrrrrrrrr readable")?;
+    let own = record_lock(&a, F_GETLK, F_WRLCK, 0, 0)? == '-';
+    drop(b);
+    want("after a close", "---------- readable")?;
+    // SQLite's, beyond the file's end.
+    record_lock(&a, F_SETLK, F_WRLCK, 0x4000_0000, 512)?;
+    want("beyond the end", "---------- readable")?;
+    Ok(ok && own)
+}
+
+/// socketpair: how event loops are woken.
+fn socket_pair(t: &mut T) {
+    use std::os::unix::net::UnixStream;
+    let p = UnixStream::pair();
+    t.check("UnixStream::pair", p.is_ok(), format!("{p:?}"));
+    let Ok((mut a, mut b)) = p else { return };
+    let mut buf = [0; 8];
+    let there = a.write_all(b"there").is_ok() && b.read(&mut buf).is_ok_and(|n| &buf[..n] == b"there");
+    let back = b.write_all(b"back").is_ok() && a.read(&mut buf).is_ok_and(|n| &buf[..n] == b"back");
+    t.check("socket pair, both ways", there && back, format!("{there} {back}"));
+    let r = a.set_nonblocking(true).and_then(|()| a.read(&mut buf));
+    t.check("socket pair, non-blocking", matches!(&r, Err(e) if e.kind() == std::io::ErrorKind::WouldBlock), format!("{r:?}"));
+    drop(a);
+    let r = b.read(&mut buf);
+    t.check("socket pair, closed", matches!(r, Ok(0)), format!("{r:?}"));
+}
+
 fn net(t: &mut T) {
+    socket_pair(t);
     use std::net::{TcpListener, TcpStream, UdpSocket};
     let l = TcpListener::bind("127.0.0.1:0");
     t.check("TcpListener::bind", l.is_ok(), format!("{l:?}"));
@@ -1097,6 +1193,12 @@ fn main() {
             std::io::stderr().write_all(&vec![b'e'; 300_000]).unwrap();
             print!("{}", "o".repeat(200_000));
             return;
+        }
+        #[cfg(target_pointer_width = "64")]
+        Some(&"child-records") => {
+            let f = std::fs::OpenOptions::new().read(true).write(true).open(want[1]).unwrap();
+            print!("{}", (0..10).map(|i| record_lock(&f, F_GETLK, F_WRLCK, i, 1).unwrap()).collect::<String>());
+            std::process::exit(record_lock(&f, F_SETLK, F_RDLCK, 0, 10).is_err() as i32);
         }
         #[cfg(target_pointer_width = "64")]
         Some(&"child-fault") => child_fault(want.get(1).copied().unwrap_or("")),

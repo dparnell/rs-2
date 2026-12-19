@@ -175,9 +175,63 @@ pub unsafe extern "C" fn socket(domain: c_int, ty: c_int, proto: c_int) -> c_int
     SOCK_BASE + s as c_int
 }
 
+/// Two connected sockets, through 127.0.0.1 (OS/2 has no Unix sockets):
+/// mio, tokio and the like wake their event loops with them.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn socketpair(_d: c_int, _t: c_int, _p: c_int, _sv: *mut c_int) -> c_int {
-    fail(libc::EOPNOTSUPP)
+pub unsafe extern "C" fn socketpair(d: c_int, ty: c_int, proto: c_int, sv: *mut c_int) -> c_int {
+    if d != libc::AF_UNIX && d != libc::AF_INET {
+        return fail(libc::EAFNOSUPPORT);
+    }
+    if ty & 0xf != libc::SOCK_STREAM || proto != 0 {
+        return fail(libc::EPROTONOSUPPORT);
+    }
+    let stream = libc::SOCK_STREAM;
+    let mut fds = [-1; 3];
+    let ok = unsafe {
+        let [listener, ours, theirs] = &mut fds;
+        let mut a: libc::sockaddr_in = core::mem::zeroed();
+        a.sin_family = libc::AF_INET as _;
+        a.sin_addr.s_addr = u32::from_ne_bytes([127, 0, 0, 1]);
+        let mut len = size_of::<libc::sockaddr_in>() as socklen_t;
+        let p = (&raw mut a).cast::<sockaddr>();
+        *listener = socket(libc::AF_INET, stream, 0);
+        *listener >= 0 && bind(*listener, p, len) == 0 && listen(*listener, 4) == 0 && getsockname(*listener, p, &mut len) == 0 && {
+            *ours = socket(libc::AF_INET, stream, 0);
+            *ours >= 0 && connect(*ours, p, len) == 0 && {
+                let mut me: libc::sockaddr_in = core::mem::zeroed();
+                let mut n = len;
+                getsockname(*ours, (&raw mut me).cast(), &mut n) == 0 && loop {
+                    // Others can connect to the port too: take our own.
+                    let mut peer: libc::sockaddr_in = core::mem::zeroed();
+                    let mut n = len;
+                    *theirs = accept(*listener, (&raw mut peer).cast(), &mut n);
+                    if *theirs < 0 || (peer.sin_port == me.sin_port && peer.sin_addr.s_addr == me.sin_addr.s_addr) {
+                        break *theirs >= 0;
+                    }
+                    crate::file::close(*theirs);
+                }
+            }
+        }
+    };
+    let e = unsafe { *crate::errno::__errno_location() };
+    unsafe {
+        if fds[0] >= 0 {
+            crate::file::close(fds[0]);
+        }
+        if !ok {
+            fds[1..].iter().filter(|f| **f >= 0).for_each(|f| _ = crate::file::close(*f));
+            return fail(e);
+        }
+        for (i, &fd) in fds[1..].iter().enumerate() {
+            let on: c_int = 1;
+            setsockopt(fd, libc::IPPROTO_TCP, libc::TCP_NODELAY, (&raw const on).cast(), 4);
+            if ty & libc::SOCK_NONBLOCK != 0 {
+                set_nonblocking((fd - SOCK_BASE) as u32, true);
+            }
+            *sv.add(i) = fd;
+        }
+    }
+    0
 }
 
 #[unsafe(no_mangle)]

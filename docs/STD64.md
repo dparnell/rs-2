@@ -226,11 +226,18 @@ always readable and writable.
   `\` and gives `/` (`current_dir`, `current_exe`, `canonicalize`), but
   `Path` does not split at `\` or know drives. `dir/C:/x`, from joining, is
   taken as `C:\x`.
-- `fork`, symbolic and hard links, Unix sockets, `socketpair`, signals
+- `fork`, symbolic and hard links, Unix sockets by name (`socketpair`
+  works: two TCP sockets on 127.0.0.1), signals
   other than faults (Ctrl+C ends the process), IPv6, `epoll` and `eventfd` (`poll` takes
   pipes and sockets together).
 - `mmap` of a file reads it into memory: writes do not reach the file, and
   what others write to it later is not seen.
+- Record locks (`fcntl` with `F_SETLK`, `F_SETLKW`, `F_GETLK`; SQLite uses
+  them) behave as POSIX has it, over OS/2's file locks, but OS/2 also keeps
+  other processes from reading and writing what is locked, changing a lock
+  lets go of it for a moment, and `F_GETLK` does not name the holder.
+- `st_ino` is made of the path, so that a file has one whichever way it is
+  asked for; a renamed file gets another.
 - Backtraces show no function names (`dl_iterate_phdr` finds nothing).
 
 ## Tests
@@ -241,12 +248,12 @@ cargo xtask run --headless --timeout 150 --mem 6G --init "RS2\STDCXX64.EXE"
 cargo xtask run --headless --timeout 60 --init "RS2\PMSTD64.EXE /SELFTEST C:\OS2"
 ```
 
-STDTST64 (userland-std/stdtest, also built as the 32-bit STDTEST) makes 162
+STDTST64 (userland-std/stdtest, also built as the 32-bit STDTEST) makes 167
 checks: threads, synchronisation, thread-locals and their destructors,
 files, directories, locks, times, the environment, panics, TCP and UDP,
 child processes, memory, DLLs (STDTDLL.DLL, and STDTRUST.EXE on
 STDTRLIB.DLL), `poll` on pipes and sockets and non-blocking pipes
-(`pipes`), mappings (`mapping`; three of its child processes end with an
+(`pipes`), `socketpair`, record locks, mappings (`mapping`; three of its child processes end with an
 access violation, as they should); its `mem64` section works with data above 4 GB
 (it needs `--mem 6G`). STDCXX64 (userland-std/stdcxx) tests C and C++ in a
 std program: 109 sizes, offsets and constants of the headers against the

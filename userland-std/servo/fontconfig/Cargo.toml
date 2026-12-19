@@ -1,0 +1,10 @@
+[package]
+name = "fontconfig"
+description = "The part of fontconfig's C interface Servo calls, on rs2's fonts (docs/SERVO.md)"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+ttf-parser = "0.25"
+rs2libc = { path = "../../rs2libc" }
