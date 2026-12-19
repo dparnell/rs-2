@@ -90,6 +90,9 @@
 //! and console devices legacy-only (virtio 0.9.5). `--boot-virtio` boots
 //! from the first virtio disk (no ESP directory).
 //!
+//! `iso --complete` fails when Mesa or the web browser, which scripts of
+//! their own build, are missing.
+//!
 //! `--net` adds a network adapter on QEMU's user-mode network (guest
 //! 10.0.2.15, gateway/host 10.0.2.2, DNS 10.0.2.3): an Intel 82540EM
 //! (`e1000`) unless a model follows (`--net vmxnet3|e1000|82545em|e1000e|pcnet|virtio|usb`:

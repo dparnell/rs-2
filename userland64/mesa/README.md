@@ -66,7 +66,8 @@ bison: `glslangValidator` (`brew install glslang`), and for iris and anv's
 OpenCL kernels `mesa_clc` and `vtn_bindgen2`, which build.sh builds for the
 build machine into `work/mesa/host-build` from Homebrew's LLVM (`brew
 install llvm spirv-llvm-translator libclc pkgconf`; HOST_LLVM_DIR for
-another LLVM 23 with clang).
+another LLVM with clang, such as Ubuntu 24.04's `/usr/lib/llvm-19`:
+`.github/workflows/build-iso.yml` has the packages).
 
 Mesa's AGENTS.md asks AI agents not to write code comments in Mesa and to
 label AI-written commits; rs2.patch has no comments beyond licence headers

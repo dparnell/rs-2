@@ -230,7 +230,9 @@ ready-built `rs2-live.iso` (and its SHA-256), made by
 when a `v*` tag is pushed (`git tag v0.0.2 && git push origin v0.0.2`
 creates the release). Every push is built too
 ([build-iso.yml](.github/workflows/build-iso.yml)); its run keeps the ISO
-for a week as the artifact `rs2-live`. To build one yourself, from the
+for a week as the artifact `rs2-live`. Mesa and the web browser are built
+there too, or taken from a cache; without them `--complete` makes the
+command below fail. To build one yourself, from the
 repository root:
 
 ```bash

@@ -230,7 +230,16 @@ WEB64 [URL-or-file] [--profile DIR] [--ca FILE] [--log]
 ISO as `\WEB64.EXE` beside C.IMG (C:, a disk in memory, has no room for its
 110 MB) and on disks of `disk --system` as `OS2\APPS\WEB64.EXE`. The installer
 copies it to `OS2\APPS` from the disc, also when it updates. An ISO built
-without it (GitHub's build has neither Mesa nor Servo) has WebRS2 alone.
+without it has WebRS2 alone; `cargo xtask iso --complete` fails instead when
+WEB64, EGL.DLL or VULKAN.DLL is missing.
+
+**GitHub's ISOs** (`.github/workflows/build-iso.yml`): Mesa and the browser
+are jobs of their own, whose results are cached by what goes into them; the
+ISO's job takes them from the cache, with `--complete`. They run on ARM
+machines: rs2's 64-bit programs have the triple of an x86-64 Linux, and on
+one, Servo's build scripts could not tell them from programs for the build
+machine. `CLANG` (clang-19 there), `HOST_CC`, `HOST_CXX` and `LIBCLANG_PATH`
+name the compilers where plain `clang` is too old.
 
 **As the desktop's browser.** A WPUrl object opens, if it names no browser of
 its own, `OS2\APPS\WEB64.EXE` on the boot drive, else `\WEB64.EXE` of a disc

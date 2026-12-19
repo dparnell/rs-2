@@ -75,8 +75,8 @@ checks and follow-ups:
   background layers, box-shadow, transforms, web fonts, :hover,
   persistent cookies; WEBTEXT's size with Boa (16 MB)
 - the 64-bit browser WEB64 (SERVO.md, stages 1 to 5 of 6 done): frames on a
-  real machine, fonts for more scripts, WebGL, media, printing, bookmarks;
-  GitHub's ISO build has neither Mesa nor WEB64. Stage 6: SpiderMonkey as a
+  real machine, fonts for more scripts, WebGL, media, printing, bookmarks.
+  Stage 6: SpiderMonkey as a
   system DLL whose scripts can call DLLs
 - Qt 5: fonts for non-Latin scripts, QtWebEngine on script-heavy sites,
   typing into pages and video; sound (uniaud)
