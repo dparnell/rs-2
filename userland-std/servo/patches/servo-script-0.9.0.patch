@@ -1,5 +1,6 @@
 A <select>'s list must go when the element loses the focus, not when it
-gets it (a click opens the list, then gives the focus).
+gets it (a click opens the list, then gives the focus). Tooltips show
+titles, not only the alternative text of images.
 sha256: 3fc8f877264cb7ff9371003223bbca36fee826d06a0c5937c930af57f3c95208
 
 --- a/dom/html/form_controls/htmlselectelement.rs
@@ -9,3 +10,47 @@ sha256: 3fc8f877264cb7ff9371003223bbca36fee826d06a0c5937c930af57f3c95208
 -            *event.upcast::<Event>().type_() != *"blur"
 +            *event.upcast::<Event>().type_() == *"blur"
          {
+--- a/dom/document/document_event_handler.rs
++++ b/dom/document/document_event_handler.rs
+@@ -956,7 +956,23 @@
+ 
+     /// Notify the embedder about the current image alt text, if found.
+     fn update_image_alt_text(&self, cx: &mut JSContext, current: Option<&Element>) {
++        // The title of the element or the nearest ancestor with one ("":
++        // none), else an image's alternative text.
++        let title_of = |element: Option<&Element>| {
++            element?
++                .upcast::<Node>()
++                .inclusive_ancestors(ShadowIncluding::Yes)
++                .filter_map(DomRoot::downcast::<Element>)
++                .find_map(|element| {
++                    element
++                        .get_attribute_string_ref(&local_name!("title"))
++                        .map(|title| title.value().to_string())
++                })
++        };
+         let alt_text_of = |element: Option<&Element>| {
++            if let Some(title) = title_of(element) {
++                return Some(title).filter(|title| !title.is_empty());
++            }
+             element
+                 .filter(|element| element.is::<HTMLImageElement>())
+                 .and_then(|image| image.get_attribute_string_ref(&local_name!("alt")))
+@@ -975,7 +991,7 @@
+ 
+         let (Some(alt_text), Some(image_element), Some(point)) = (
+             new_alt_text,
+-            current.and_then(|element| element.downcast::<HTMLImageElement>()),
++            current.and_then(|element| element.downcast::<HTMLElement>()),
+             self.most_recent_mousemove_point.get(),
+         ) else {
+             *last_tooltip = None;
+@@ -987,7 +1003,7 @@
+         embedder_controls.show_tooltip(
+             cx,
+             alt_text,
+-            image_element.upcast::<HTMLElement>(),
++            image_element,
+             point.cast_unit(),
+         );
+     }

@@ -472,7 +472,25 @@ impl App {
     }
 
     /// Run a dialog: others wait until it is done.
+    /// A menu or dialog comes up, which gets the mouse buttons' release
+    /// in the page's place: end the page's hold on the mouse.
+    fn let_go(&self) {
+        let held = self.buttons_down.replace(0);
+        if held == 0 {
+            return;
+        }
+        unsafe { WinSetCapture(HWND_DESKTOP, 0) };
+        let p = pm::pointer_in(self.view);
+        let at = DevicePoint::new(p.x as f32, (pm::size(self.view).1 - 1 - p.y) as f32);
+        for (n, b) in [(1, MouseButton::Primary), (2, MouseButton::Secondary), (4, MouseButton::Auxiliary)] {
+            if held & n != 0 {
+                self.input(InputEvent::MouseButton(MouseButtonEvent::new(MouseButtonAction::Up, b, at.into())));
+            }
+        }
+    }
+
     fn modal<T>(&self, f: impl FnOnce() -> T) -> T {
+        self.let_go();
         self.modal.set(true);
         let r = f();
         self.modal.set(false);
@@ -719,6 +737,7 @@ impl App {
         if e.image_url.is_some() {
             items.push(Item::Text(IDM_SAVE_IMAGE, "Save picture as...", true));
         }
+        self.let_go();
         let menu = pm::popup(self.client, pm::pointer_in(self.client), &items);
         drop(items);
         *self.menu.borrow_mut() = Some((m, menu));
@@ -1064,6 +1083,7 @@ impl App {
             (VK_F5, _) => ID_RELOAD,
             (VK_F11, _) => IDM_FULL,
             (VK_ESC, _) if self.full.get().is_some() => IDM_FULL,
+            (VK_ESC, _) if in_page && self.shown.borrow().loading => ID_RELOAD,
             (VK_F6, _) => 0,
             (VK_LEFT, _) if alt => ID_BACK,
             (VK_RIGHT, _) if alt => ID_FORWARD,
