@@ -119,7 +119,7 @@ jobs:
           ref: ${{ inputs.ref }}
 
       - id: key
-        run: echo "key=web64-${{ hashFiles('userland-std/servo/**', 'userland-std/*.sh', 'userland-std/*.rs', 'userland-std/link64.ld', 'userland-std/.cargo/**', 'userland-std/bin/**', 'userland-std/include64/**', 'userland-std/syslib/**', 'userland-std/rs2libc/**', 'userland-std/webcore/src/codepage.rs', 'userland64/rustc/build.sh', 'userland64/c/cc64.sh', 'userland64/os2/**', 'userland64/libc/**', 'userland64/include/**', 'userland64/cxx/**', 'tools/cc64/**', 'crates/timezone/**', 'crates/os2-rc/**', 'crates/pmwin/**', 'crates/gpi/**', 'crates/os2-exe/**') }}" >> "$GITHUB_OUTPUT"
+        run: echo "key=web64-${{ hashFiles('userland-std/servo/**', 'userland-std/*.sh', 'userland-std/*.rs', 'userland-std/link64.ld', 'userland-std/.cargo/**', 'userland-std/bin/**', 'userland-std/exports/**', 'userland-std/include64/**', 'userland-std/syslib/**', 'userland-std/rs2libc/**', 'userland-std/webcore/src/codepage.rs', 'userland64/rustc/build.sh', 'userland64/c/cc64.sh', 'userland64/os2/**', 'userland64/libc/**', 'userland64/include/**', 'userland64/cxx/**', 'tools/cc64/**', 'crates/timezone/**', 'crates/os2-rc/**', 'crates/pmwin/**', 'crates/gpi/**', 'crates/os2-exe/**') }}" >> "$GITHUB_OUTPUT"
 
       - id: built
         uses: actions/cache/restore@v5

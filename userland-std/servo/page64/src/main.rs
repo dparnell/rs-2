@@ -11,6 +11,7 @@
 
 extern crate rs2libc as _;
 
+use jsengine as _;
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;

@@ -927,9 +927,14 @@ file (docs/WIN32.md).
 - done: hybrid ISO/USB image (El Torito EFI + MBR ESP), live session
 - done: installer (GPT + EFI system partition, FAT32, copy, restart)
 - done: installer updates an existing installation in place (keeps CONFIG.SYS, INI files, MPTN\ETC; merges new CONFIG.SYS entries)
-- done: BIOS boot (`boot-bios/`): the live disc (El Torito BIOS entry), a stick written from it (MBR code) and installed disks (loader after the GPT) boot without UEFI, to the same kernel hand-off (tested with QEMU's SeaBIOS)- done: the browser WEB64 (docs/SERVO.md) on the live ISO beside C.IMG, put on
+- done: BIOS boot (`boot-bios/`): the live disc (El Torito BIOS entry), a stick written from it (MBR code) and installed disks (loader after the GPT) boot without UEFI, to the same kernel hand-off (tested with QEMU's SeaBIOS)
+- done: the browser WEB64 (docs/SERVO.md) on the live ISO beside C.IMG, put on
   the disk by the installer and by updates; the disc of an ISO written to a
   stick is a drive of its own (`iso9660::mount_hybrid`)
+- done: JavaScript as a part of the system (JAVASCRIPT.md): SpiderMonkey as
+  JSENGINE.DLL with a C interface, used by WEB64 too; JS64 and PMJS64 run
+  programs in JavaScript that call any DLL, with window procedures of their
+  own; a 64-bit DLL beside the program that imports it comes first
 
 ## LAN requester
 

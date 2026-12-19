@@ -327,8 +327,9 @@ to update one in place: the system files are replaced, while
 entries are merged into the existing `CONFIG.SYS`. On the command line,
 `INSTALL /LIST` shows the disks, and `INSTALL /DISK:1 /NEW:HPFS /YES` (or `/NEW:JFS`)
 or `INSTALL /DISK:1 /UPDATE /YES` (also `/NEW:FAT32`, `/NORESTART`)
-install without asking. The web browser (`userland-std/servo/web64.sh`
-builds it, docs/SERVO.md) is copied from the disc. Development builds (`cargo xtask run` without `--iso`) take extra
+install without asking. The web browser and the JavaScript engine
+(`userland-std/servo/web64.sh` builds them, docs/SERVO.md and
+docs/JAVASCRIPT.md) are copied from the disc. Development builds (`cargo xtask run` without `--iso`) take extra
 files for drive C: from `work/modules.txt`, which is how original OS/2
 programs are tested.
 

@@ -3783,6 +3783,7 @@ dependencies = [
  "dpi",
  "embed",
  "image",
+ "jsengine",
  "log",
  "rs2libc",
  "rustls",

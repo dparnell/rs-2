@@ -65,7 +65,7 @@ remove everything, delete the directory and take those entries out.
 | `sdk\bin` | clang, clang++, lld, llvm-ar, rustc, cargo, rc64, the linkers rustc runs |
 | `sdk\include`, `sdk\lib` | headers and libraries for C and C++; Rust's standard library for 64-bit programs, the 32-bit userland, the kernel and the boot loader |
 | `sdk\crates` | the `os2` crate (the OS/2 API for Rust) and the resource compiler |
-| `samples` | text, PM and DLL programs; `BUILD.CMD` builds them all |
+| `samples` | text, PM and DLL programs; `BUILD.CMD` builds them all; `js` has JavaScript ones for JS64 and PMJS64 (JAVASCRIPT.md) |
 | `docs`, `licenses` | |
 | `src` | rs2's sources with their dependencies (optional); `BUILD.CMD` makes the live ISO |
 

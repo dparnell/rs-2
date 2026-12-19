@@ -577,11 +577,12 @@ pub fn load_global64(name: &str) -> Result<Arc<Module>, u32> {
 
 /// The same for a module that the file `of` imports: one beside it comes
 /// first. The web browser and the JavaScript engine it was built with are
-/// together on the CD, and an older engine may be installed.
+/// together on the CD, and an older engine may be installed, or loaded.
 pub fn load_for64(name: &str, of: Option<&str>) -> Result<Arc<Module>, u32> {
     let _l = lock();
     let mname = module_name(name);
     let by_path = name.contains(['\\', '/', ':']);
+    let dir = of.filter(|_| !by_path).and_then(|f| f.rfind('\\').map(|i| &f[..i]));
     let found = {
         let r = REGISTRY.lock();
         r.modules
@@ -594,17 +595,26 @@ pub fn load_for64(name: &str, of: Option<&str>) -> Result<Arc<Module>, u32> {
             .cloned()
     }
     .or_else(|| if by_path { find_loaded_path(name).filter(|m| m.format == Format::Elf64) } else { None });
+    // One of that name is loaded: from another place than the one beside?
+    let mut another = false;
     if let Some(m) = found {
-        return Ok(m);
+        let beside = dir.filter(|_| m.format == Format::Elf64).map(|d| alloc::format!("{d}\\{mname}.DLL"));
+        match beside.filter(|b| !b.eq_ignore_ascii_case(&m.path) && crate::fs::exists(b)) {
+            Some(b) => match find_loaded_path(&b) {
+                Some(m) if m.format == Format::Elf64 => return Ok(m),
+                _ => another = true,
+            },
+            None => return Ok(m),
+        }
     }
-    let (path, data) = crate::fs::find_module64(name, of.and_then(|f| f.rfind('\\').map(|i| &f[..i]))).map_err(|e| {
+    let (path, data) = crate::fs::find_module64(name, dir).map_err(|e| {
         set_fail(name);
         if e == err::FILE_NOT_FOUND { err::MOD_NOT_FOUND } else { e }
     })?;
     if let Some(m) = find_loaded_path(&path).filter(|m| m.format == Format::Elf64) {
         return Ok(m);
     }
-    let m = elfload::load(&path, data, true, by_path, None).inspect_err(|e| crate::trace!("loader: {path}: error {e}"))?;
+    let m = elfload::load(&path, data, true, by_path || another, None).inspect_err(|e| crate::trace!("loader: {path}: error {e}"))?;
     register(m.clone());
     Ok(m)
 }

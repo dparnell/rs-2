@@ -97,26 +97,11 @@ Each ends in something that can be checked under QEMU.
    with rs2 as the standard browser (decided 2026-12-19): in the ISO's own
    file system beside the boot image, and put on the disk by the installer;
    see below. WebRS2 stays for machines with little memory.
-6. **JavaScript as a part of the system** (asked for on 2026-12-19; after
-   the browser works). SpiderMonkey as a 64-bit system DLL that ships with
-   rs2, for any 64-bit program to run scripts with, and a script host,
-   today's JS64, as its command. Outside the browser a script can load DLLs
-   and call their functions, so that whole programs, PM ones too, can be
-   written in JavaScript. To settle:
-   - the DLL's interface: SpiderMonkey's own is C++ and changes with each
-     version, so a small C interface of ours in front of it;
-   - calls into DLLs: argument and result types, structures and buffers,
-     callbacks (window procedures), which thread a call runs on, and
-     reaching 32-bit-only DLLs;
-   - Web pages never get DLL calls: the host adds them to its own global
-     object, the browser's does not have them. Checked by a test;
-   - size: about 42 MB with the JIT, 33 MB without. The live ISO, the
-     installer and El Torito's 128 MB limit have to be measured with it;
-   - the browser uses the same DLL instead of a copy of its own (asked for
-     on 2026-12-19).
-
-   Checked by scripts that write a file through DOSCALLS and that show a PM
-   window with a window procedure in JavaScript.
+6. **JavaScript as a part of the system** (done; asked for on 2026-12-19).
+   SpiderMonkey is a system DLL, JSENGINE.DLL, with a C interface for any
+   64-bit program. WEB64 uses it instead of an engine of its own. JS64 and
+   PMJS64 run programs in JavaScript that call DLLs; web pages cannot. See
+   [JAVASCRIPT.md](JAVASCRIPT.md).
 
 ## SpiderMonkey
 
@@ -125,8 +110,7 @@ other versions than WebRS2's). It builds the `mozjs` crate that Servo 0.9.0
 uses, from its own copy of Mozilla's source, with no change to it:
 
 ```text
-userland-std/servo/cargo.sh build --release -p js64
-userland-std/servo/cargo.sh build --release -p js64 --no-default-features   (no JIT)
+userland-std/servo/dyn.sh jsengine
 ```
 
 It needs clang, python3 (3.14 was used; 3.15 is not tried) and rustup's
@@ -134,18 +118,9 @@ llvm-tools. `cargo.sh` gives bindgen our headers, `userland-std/bin` has the
 `ld.lld`, `readelf` and `objcopy` that SpiderMonkey's configure looks for,
 and `rustc.sh` keeps our linker flags away from tools built for the Mac.
 
-JS64 is a JavaScript shell: `JS64` alone has a prompt, `JS64 file.js
-[arguments]` and `JS64 -e code` run scripts. It is 42 MB (33 MB without the
-JIT), so it is not on rs2's images; a folder of the Mac serves:
-
-```text
-cargo xtask run --headless --mem 6G --virtfs FOLDER --init "F:\JS64.EXE --test"
-```
-
-`--test` makes 60 checks (56 without the JIT): the language, Unicode and
-`Intl`, promises, garbage collection, errors and stack overflow, stopping a
-script that runs forever, runtimes in several threads, and WebAssembly with
-its traps. All pass, also four runs one after another with 4 processors.
+In stage 3 it was linked into JS64; since stage 6 it is JSENGINE.DLL
+([JAVASCRIPT.md](JAVASCRIPT.md)), and JS64 a small program on it. Measured in
+stage 3, with the JIT and without it (33 MB instead of 42):
 `--bench`, in milliseconds, in QEMU:
 
 | | no JIT | JIT |
@@ -223,14 +198,15 @@ what it shares with PAGE64 (the GL context, root certificates, the folder for
 temporary files).
 
 ```text
-userland-std/servo/web64.sh [--offline]     builds target/web64/WEB64.EXE
+userland-std/servo/web64.sh [--offline]     builds target/web64/WEB64.EXE and JSENGINE.DLL
 WEB64 [URL-or-file] [--profile DIR] [--ca FILE] [--log]
 ```
 
-**Shipping.** xtask puts `target/web64/WEB64.EXE`, if it is there, on the live
-ISO as `\WEB64.EXE` beside C.IMG (C:, a disk in memory, has no room for its
-110 MB) and on disks of `disk --system` as `OS2\APPS\WEB64.EXE`. The installer
-copies it to `OS2\APPS` from the disc, also when it updates. An ISO built
+**Shipping.** xtask puts WEB64.EXE (73 MB) and JSENGINE.DLL (45 MB), if they
+are in `target/web64`, in the root of the live ISO beside C.IMG (C:, a disk in
+memory, has no room for them) and on disks of `disk --system` in `OS2\APPS`
+and `RS2\DLL64`. The installer copies them there from the disc, also when it
+updates. An ISO built
 without it has WebRS2 alone; `cargo xtask iso --complete` fails instead when
 WEB64, EGL.DLL or VULKAN.DLL is missing.
 

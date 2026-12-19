@@ -40,10 +40,12 @@ printf '[workspace]\nresolver = "3"\nmembers = ["os2", "os2-rc", "os2-exe"]\n\n[
 # Samples, documentation, licences.
 cp -R "$here/files/." "$t/sdk/"
 cp userland64/c/samples/pmhello.c userland64/c/samples/pmhello.rc "$t/sdk/samples/c/"
+mkdir -p "$t/sdk/samples/js"
+cp userland64/js/*.JS userland64/c/samples/jsembed.c "$t/sdk/samples/js/"
 mkdir -p "$t/sdk/samples/rust/pmhello/src"
 grep -v 'use rs2libc as _;' userland-std/pmstd64/src/main.rs > "$t/sdk/samples/rust/pmhello/src/main.rs"
 mkdir -p "$t/sdk/docs" "$t/sdk/licenses/llvm" "$t/sdk/licenses/rust"
-for f in DEVDISK API64 LIBC64 CXX64 STD64 SELF-HOSTING; do cp "docs/$f.md" "$t/sdk/docs/"; done
+for f in DEVDISK API64 JAVASCRIPT LIBC64 CXX64 STD64 SELF-HOSTING; do cp "docs/$f.md" "$t/sdk/docs/"; done
 cp target/llvm64/LICENSE.TXT "$t/sdk/licenses/llvm/"
 cp target/rustc64/COPYRIGHT target/rustc64/LICENSE-* "$t/sdk/licenses/rust/"
 echo "rs2 $commit, $(rustc -V)" > "$t/sdk/VERSION.TXT"
