@@ -247,7 +247,9 @@ pub fn service_tlb() {
     let r = c.tlb_req.load(Ordering::Acquire);
     if c.tlb_done.load(Ordering::Relaxed) < r {
         unsafe { arch::write_cr3(arch::read_cr3()) };
-        c.tlb_done.store(r, Ordering::Release);
+        // (Not a store: the IPI may come in between and answer a later
+        // request, which this must not take back.)
+        c.tlb_done.fetch_max(r, Ordering::AcqRel);
     }
 }
 

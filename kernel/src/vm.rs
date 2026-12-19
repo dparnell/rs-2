@@ -12,7 +12,8 @@
 //! 0x20000000  end of the tiled region; high private arena, bottom up
 //!     ...
 //!             high shared arena, top down
-//! limit       VIRTUALADDRESSLIMIT (default 1 GB): nothing above
+//! limit       VIRTUALADDRESSLIMIT (default 1 GB): above it only big stacks of
+//!             64-bit programs' threads
 //! ```
 //!
 //! Every memory object starts on a 64 KB boundary. LDT entry `n` describes
@@ -569,26 +570,45 @@ impl AddressSpace {
         // Choose and record under the shared arena lock, so a shared
         // reservation made meanwhile cannot take the same range.
         let a = shared_arena().lock();
-        let ceiling = high_private_top().min(lowest_high_shared(&a));
         let span = size.next_multiple_of(TILE);
-        let mut base = HIGH_BASE;
-        let found = loop {
-            let Some(end) = base.checked_add(span) else { break None };
-            if end > ceiling {
-                break None;
-            }
-            match self.regions.range(..end).next_back() {
-                Some((_, r)) if r.reserved_end() > base => base = r.reserved_end().next_multiple_of(TILE),
-                _ => break Some(base),
-            }
-        };
-        let Some(base) = found else { return Err(VmError::NoMemory) };
+        let base = self.first_gap(HIGH_BASE, high_private_top().min(lowest_high_shared(&a)), span).ok_or(VmError::NoMemory)?;
         {
             let mut ends = high_private_ends().lock();
             let e = ends.entry(self.root).or_insert(0);
             *e = (*e).max(base + span);
         }
         drop(a);
+        self.insert_high(base, size, flags);
+        Ok(base)
+    }
+
+    /// Allocate a big stack of a 64-bit program's thread: between
+    /// VIRTUALADDRESSLIMIT and 4 GB, where nothing else is (the limit is
+    /// for 32-bit programs), else in the high arena.
+    pub fn alloc_stack64(&mut self, size: u32, flags: u32) -> Result<u32, VmError> {
+        let size = size.next_multiple_of(PAGE);
+        match self.first_gap(limit(), LIMIT_MAX_MB << 20, size.next_multiple_of(TILE)) {
+            Some(base) => {
+                self.insert_high(base, size, flags);
+                Ok(base)
+            }
+            None => self.alloc_high(size, flags),
+        }
+    }
+
+    /// The first free `span` bytes from `lo` on that end by `ceiling`.
+    fn first_gap(&self, lo: u32, ceiling: u32, span: u32) -> Option<u32> {
+        let mut base = lo;
+        loop {
+            let end = base.checked_add(span).filter(|&e| e <= ceiling)?;
+            match self.regions.range(..end).next_back() {
+                Some((_, r)) if r.reserved_end() > base => base = r.reserved_end().next_multiple_of(TILE),
+                _ => return Some(base),
+            }
+        }
+    }
+
+    fn insert_high(&mut self, base: u32, size: u32, flags: u32) {
         let state = if flags & pag::COMMIT != 0 {
             if flags & pag::GUARD != 0 { PageState::Guard } else { PageState::Committed }
         } else {
@@ -603,7 +623,6 @@ impl AddressSpace {
             seg: SegKind::None,
             seg_limit: None,
         });
-        Ok(base)
     }
 
     /// Free address space in one of the arenas, as DosQuerySysInfo's
@@ -651,7 +670,7 @@ impl AddressSpace {
         let a = shared_arena().lock();
         let end = self
             .regions
-            .range(HIGH_BASE..)
+            .range(HIGH_BASE..limit())
             .filter(|(_, r)| matches!(r.backing, Backing::Private) && !a.iter().any(|(&b, &s)| r.base < b + s && b < r.reserved_end()))
             .map(|(_, r)| r.reserved_end())
             .max();
@@ -1203,7 +1222,7 @@ impl AddressSpace {
         let Some(r) = self.region(addr) else {
             // Free memory: report up to the next region, within the arena
             // (the low one ends at 512 MB, the high one at the limit;
-            // nothing is above the limit).
+            // above it are only 64-bit programs' stacks).
             let arena_end = if addr < HIGH_BASE { TILED_TOP } else { limit() };
             if addr >= arena_end {
                 return None;

@@ -107,12 +107,17 @@ pub fn timer_start() {
 }
 
 fn icr(dest: u32, low: u32) {
-    // Wait for a previous IPI to be accepted (delivery status).
-    while lapic_read(0x300) & (1 << 12) != 0 {
-        core::hint::spin_loop();
-    }
-    lapic_write(0x310, dest << 24);
-    lapic_write(0x300, low);
+    // Wait for a previous IPI to be accepted (delivery status), then:
+    // destination and command are two writes: an interrupt between them
+    // whose handler sends an IPI (the timer wakes a thread) would send
+    // this one to its destination.
+    crate::arch::without_interrupts(|| {
+        while lapic_read(0x300) & (1 << 12) != 0 {
+            core::hint::spin_loop();
+        }
+        lapic_write(0x310, dest << 24);
+        lapic_write(0x300, low);
+    });
 }
 
 /// Fixed-delivery IPI.

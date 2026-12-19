@@ -502,12 +502,13 @@ fn mem64(t: &mut T) {
     let mut keep = Vec::new();
     let high = loop {
         let s = String::from("C:/STD64HI.TMP");
-        if s.as_ptr() as usize >= 1 << 32 || keep.len() > 100_000 {
+        if s.as_ptr() as usize >= 1 << 32 || keep.len() > 1_000_000 {
             break s;
         }
         keep.push(s);
     };
     t.check("small blocks above 4 GB", high.as_ptr() as usize >= 1 << 32, format!("{:p}", high.as_ptr()));
+    println!("     (after {} small blocks)", keep.len());
     let data: Vec<u8> = (0..3 << 20).map(|i: u32| (i % 253) as u8).collect();
     t.check("3 MB above 4 GB", data.as_ptr() as usize >= 1 << 32, format!("{:p}", data.as_ptr()));
     t.ok("file I/O from there", std::fs::write(&high, &data).and_then(|_| std::fs::read(&high)).map(|d| d == data));

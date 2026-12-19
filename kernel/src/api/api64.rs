@@ -427,10 +427,10 @@ fn dos_create_thread64(c: &mut Ctx) -> u32 {
     // At least 64 KB: 64-bit code has bigger frames.
     let size = cb.max(0x1_0000).next_multiple_of(vm::PAGE);
     // Big stacks (programs with Rust's or C's thread functions have them)
-    // go between 512 MB and 4 GB: below, a hundred of them do not fit.
+    // go between VIRTUALADDRESSLIMIT and 4 GB: below, a hundred of them do not fit.
     let base = {
         let mut sp = c.space();
-        let high = if size >= 0x10_0000 && c.process.is64() { sp.alloc_high(size, pag::READ | pag::WRITE) } else { Err(vm::VmError::NoMemory) };
+        let high = if size >= 0x10_0000 && c.process.is64() { sp.alloc_stack64(size, pag::READ | pag::WRITE) } else { Err(vm::VmError::NoMemory) };
         match high.or_else(|_| sp.alloc(size, pag::READ | pag::WRITE, SegKind::Data, None)) {
             Ok(b) => b,
             Err(e) => return e.code(),

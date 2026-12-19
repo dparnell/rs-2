@@ -1489,7 +1489,14 @@ fn build_userland32(only: &[String]) -> Option<image::FileList> {
             continue;
         }
         let elf = program(ul.join("target/i686-unknown-linux-gnu/release").join(bin));
-        let lx = out_dir.join(dest.rsplit('\\').next().unwrap());
+        let name = dest.rsplit('\\').next().unwrap();
+        let mut lx = out_dir.join(name);
+        // Two programs of one name in different folders (OS2\INSTALL.EXE
+        // and Selective Install, OS2\INSTALL\INSTALL.EXE).
+        if USER_PROGRAMS.iter().find(|(_, d)| d.rsplit('\\').next() == Some(name)).is_some_and(|(_, d)| d != dest) {
+            std::fs::create_dir_all(out_dir.join(bin)).unwrap();
+            lx = out_dir.join(bin).join(name);
+        }
         let mut cmd = Command::new(std::env::var("CARGO").unwrap_or("cargo".into()));
         cmd.current_dir(root()).args(["run", "-q", "--release", "-p", "elf2lx", "--"]).arg(&elf).arg(&lx);
         if PM_PROGRAMS.contains(bin) {
