@@ -370,6 +370,9 @@ pub fn start(p: &Process, t: &Thread, f: &mut TrapFrame, calls: Vec<InitCall>, a
     // from `start_term`) never returns to the frames on the stack, which
     // may be what ended the process (a stack overflow): from its top.
     let ending = !at_start && result_handle.is_none() && p.exit_info().is_some();
+    if ending && p.exe.format == loader::Format::Elf64 {
+        super::exceptions64::forget_handlers(p, t);
+    }
     let stack_top = if at_start || ending {
         t.stack_top.load(Ordering::Relaxed)
     } else {
@@ -690,6 +693,23 @@ pub fn app_type(data: &[u8]) -> Result<u32, u32> {
     }
 }
 
+/// `app_type` of a file. Of a 64-bit or a Windows program, which can be
+/// large, only the header is read.
+pub fn app_type_of(path: &str) -> Result<u32, u32> {
+    let h = crate::fs::read_range(path, 0, 64).ok_or(err::FILE_NOT_FOUND)?;
+    if crate::loader::is_elf64(&h) {
+        return app_type(&h);
+    }
+    if h.len() == 64 && h.starts_with(b"MZ") {
+        let at = u32::from_le_bytes([h[0x3c], h[0x3d], h[0x3e], h[0x3f]]);
+        if crate::fs::read_range(path, at as u64, 4).is_some_and(|s| s == b"PE\0\0") {
+            let head = crate::fs::read_range(path, 0, (at as usize).min(1 << 20) + 0x18).ok_or(err::FILE_NOT_FOUND)?;
+            return app_type(&head);
+        }
+    }
+    app_type(&crate::fs::read_module_file(path)?)
+}
+
 pub fn dos_query_app_type(c: &mut Ctx) -> u32 {
     let (pname, ptype) = if c.is16 { (c.ptr(0), c.ptr(1)) } else { (c.arg(0), c.arg(1)) };
     let Some(name) = c.read_str(pname, 260) else { return err::INVALID_ADDRESS };
@@ -702,9 +722,10 @@ pub fn dos_query_app_type(c: &mut Ctx) -> u32 {
             last.push_str(".EXE");
         }
     }
-    let Some(data) = crate::fs::read_file(&path.display()) else { return err::FILE_NOT_FOUND };
+    let full = path.display();
+    let Some(start) = crate::fs::read_range(&full, 0, 2) else { return err::FILE_NOT_FOUND };
     // .COM files are DOS programs.
-    let t = if path.file_name().to_ascii_uppercase().ends_with(".COM") && !data.starts_with(b"MZ") { Ok(0x0020) } else { app_type(&data) };
+    let t = if path.file_name().to_ascii_uppercase().ends_with(".COM") && start != b"MZ" { Ok(0x0020) } else { app_type_of(&full) };
     let t = match t {
         Ok(t) => t,
         Err(e) => return e,

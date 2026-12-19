@@ -1166,6 +1166,43 @@ fn mapping(t: &mut T) {
     }
 }
 
+/// What `free` takes must get back to the system, small blocks in between
+/// or not (the browser kept all of its memory after its pages were closed).
+#[cfg(target_pointer_width = "64")]
+fn heap_returns(t: &mut T) {
+    let available = || {
+        let mut v = 0u32;
+        unsafe { DosQuerySysInfo(19, 19, &mut v, 4) };
+        (v >> 20) as i64
+    };
+    let before = available();
+    let (mut small, mut large) = (Vec::new(), Vec::new());
+    for i in 0..300usize {
+        large.push(vec![i as u8 | 1; 1 << 20]);
+        small.push(Box::new([i; 16]));
+    }
+    let full = available();
+    let sound = large.iter().enumerate().all(|(i, b)| b.iter().all(|&x| x == i as u8 | 1));
+    drop(large);
+    unsafe extern "C" {
+        fn malloc_trim(pad: usize) -> i32;
+    }
+    // By itself once 64 MB have been freed; the rest now. (Up to 96 MB, the
+    // heap's part below 4 GB, stay.)
+    let by_itself = available();
+    unsafe { malloc_trim(0) };
+    let after = available();
+    t.check("freed memory goes back", before - full > 250 && by_itself - full > 40 && after - full > 180, format!("{before} {full} {by_itself} {after} MB"));
+    // What is left is whole, and what was given back can be used again.
+    let again: Vec<Vec<u8>> = (0..100usize).map(|i| vec![i as u8; 700_000]).collect();
+    let zero = std::hint::black_box(vec![0u8; 50 << 20]);
+    let sound = sound
+        && small.iter().enumerate().all(|(i, b)| b.iter().all(|&x| x == i))
+        && again.iter().enumerate().all(|(i, b)| b.iter().all(|&x| x == i as u8))
+        && zero.iter().all(|&x| x == 0);
+    t.check("the heap is whole after that", sound, String::new());
+}
+
 fn process(t: &mut T) {
     let out = std::process::Command::new("CMD.EXE").args(["/C", "ECHO", "hello"]).output();
     t.check(
@@ -1268,6 +1305,10 @@ fn main() {
     #[cfg(target_pointer_width = "64")]
     if on("mapping") {
         mapping(&mut t);
+    }
+    #[cfg(target_pointer_width = "64")]
+    if on("heap") {
+        heap_returns(&mut t);
     }
     #[cfg(target_pointer_width = "64")]
     if on("mem64") {

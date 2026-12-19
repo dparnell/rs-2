@@ -655,7 +655,7 @@ pub fn default_action(f: &mut TrapFrame, p: &Arc<Process>, t: &Arc<Thread>, code
     };
     if super::exceptions64::is64(f) {
         super::exceptions64::report(f, p, t, sys, what, code);
-        p.exit(2, 0xffff);
+        fatal(p, t);
         return;
     }
     crate::println!(
@@ -688,10 +688,16 @@ pub fn default_action(f: &mut TrapFrame, p: &Arc<Process>, t: &Arc<Thread>, code
     );
     crate::println!("DS={:04x} ES={:04x} FS={:04x} GS={:04x}", f.ds, f.es, f.fs, f.gs);
     dump_stack(f, p);
+    fatal(p, t);
+}
+
+/// End the process for an exception of thread `t` that nothing handled.
+fn fatal(p: &Arc<Process>, t: &Arc<Thread>) {
     if let Some(info) = p.exit_info() {
         // A fault in an exit list or DLL termination routine of a process
         // already ending: the rest are skipped and it ends now (going on
-        // would only fault again).
+        // would only fault again), without this thread's handlers.
+        t.exit_unwind.store(2, core::sync::atomic::Ordering::Relaxed);
         p.exitlist_tid.store(0, core::sync::atomic::Ordering::Relaxed);
         p.finish_exit(info);
         return;

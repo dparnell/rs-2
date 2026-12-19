@@ -284,6 +284,23 @@ fn dirty_max() -> usize {
     share() * 8 / 10
 }
 
+/// Free up to `n` frames for programs that have run out, least recently
+/// used blocks first; blocks not yet written stay, and so do busy volumes.
+/// Returns how many were freed. Not with a spin lock held.
+pub fn reclaim(n: u64) -> u64 {
+    let mut freed = 0;
+    for c in all() {
+        let Some(mut g) = c.inner.try_lock() else { continue };
+        while freed < n && g.count > MIN_BLOCKS {
+            let Some(i) = g.clean_tail(256) else { break };
+            phys::free(g.remove(i));
+            USED.fetch_sub(1, Ordering::Relaxed);
+            freed += 1;
+        }
+    }
+    freed
+}
+
 /// Frames from a volume over its share, if one is not busy.
 fn steal(me: *const Cache) -> Vec<u64> {
     let others: Vec<Arc<Cache>> = CACHES.lock().iter().filter_map(|w| w.upgrade()).filter(|c| Arc::as_ptr(c) != me).collect();
@@ -350,7 +367,7 @@ impl Cache {
         if let Some(f) = spare.pop() {
             return Some(f);
         }
-        if USED.load(Ordering::Relaxed) < budget() {
+        if USED.load(Ordering::Relaxed) < budget() && phys::free_count() > phys::low_water() {
             if let Some(f) = phys::alloc_user() {
                 USED.fetch_add(1, Ordering::Relaxed);
                 return Some(f);
@@ -809,6 +826,11 @@ pub fn sizes() -> (u16, u16) {
 pub fn start() {
     crate::task::kthread::spawn("lazywrite", || loop {
         crate::task::sched::sleep_ms(PERIOD);
+        // Ahead of the programs' need: not all of it can wait for this.
+        let (free, low) = (phys::free_count(), phys::low_water());
+        if free < low {
+            reclaim(low - free);
+        }
         if lazy_on() {
             for c in all() {
                 c.lazy_pass();

@@ -224,6 +224,14 @@ or stick if the machine has 1 GB of memory, else WebRS2 (`OS2\APPS\WEB.EXE`).
 The desktop has a Web Browser object. With less than 1 GB the installer leaves
 WEB64 out. WEB64 running already opens the address in a new tab.
 
+**Memory.** A page takes 50 to 200 MB, and Servo keeps the last 20 of each tab
+alive for going back; WEB64 keeps 0 to 5, by the machine's memory
+(`pages_kept`), and loads older ones again. Measured in QEMU with 1 GB: the
+BBC's, YouTube's, GitHub's, Reddit's, the Guardian's and Wikipedia's pages one
+after the other leave 130 to 250 MB free. rs2 has no swap file: when memory is
+used up all the same, the program that touches the next page ends with SYS3175,
+the log says "out of memory", and starting a program fails with SYS0008.
+
 **What it keeps** (cookies, stores of sites, settings, the cache) is in the
 folder `WEB64` beside the program, or the one `WEB64PROFILE` names. The names
 in it are long, so on a live system, where C: is FAT, nothing is kept: the

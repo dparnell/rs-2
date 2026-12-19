@@ -222,7 +222,7 @@ pub fn start_dos_session(c: &Ctx, path: &str, inputs: &str, env: Vec<String>) ->
 /// Start a DOS session: VDM.EXE leads it, running `path` (a .COM, .EXE
 /// or .BAT; none: COMMAND.COM) with `inputs`.
 fn start_dos(c: &Ctx, sd: &StartData, path: Option<String>, inputs: &str, env: Vec<String>) -> Result<(u32, u32, u32), u32> {
-    if crate::fs::read_file(crate::vdm::VDM_PATH).is_none() {
+    if !crate::fs::exists(crate::vdm::VDM_PATH) {
         return Err(ERROR_SMG_INVALID_PROGRAM_TYPE);
     }
     let prog = path.unwrap_or_else(|| String::from(crate::vdm::COMMAND_PATH));
@@ -355,12 +355,11 @@ fn start(c: &Ctx, sd: StartData) -> Result<(u32, u32, u32), u32> {
     if is_dos_file(&path) {
         return start_dos(c, &sd, Some(path), &inputs, env);
     }
-    let data = crate::fs::read_file(&path).unwrap_or_default();
     let program = path.rsplit('\\').next().unwrap_or(&path).to_string();
     let title = sd.title.clone().unwrap_or_else(|| program.clone());
     let caller_session = c.process.session.load(Ordering::Relaxed);
     let parent_pid = sd.related.then_some(c.process.pid);
-    let app = super::module::app_type(&data).unwrap_or(0);
+    let app = super::module::app_type_of(&path).unwrap_or(0);
     let mut windowed = wants_window(sd.session_type, app, caller_session);
     // The window needs the PM host; without it the session runs full
     // screen.

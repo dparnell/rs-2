@@ -200,6 +200,27 @@ pub fn alloc_user() -> Option<u64> {
     Some(p)
 }
 
+/// Allocate one zeroed frame for a large kernel block, under the same rule:
+/// what is kept back is for the small ones, which cannot fail.
+pub fn alloc_spare() -> Option<u64> {
+    let p = {
+        let mut g = FRAMES.lock();
+        let f = g.as_mut()?;
+        if f.free <= USER_RESERVE {
+            return None;
+        }
+        f.alloc()?
+    };
+    unsafe { core::ptr::write_bytes(phys_to_virt(p), 0, PAGE as usize) };
+    Some(p)
+}
+
+/// Fewer free frames than this: the disk cache gives some of its own back
+/// (fs::cache) and takes no more.
+pub fn low_water() -> u64 {
+    (total_frames() / 64).clamp(2 * USER_RESERVE, 16384)
+}
+
 /// Allocate `n` zeroed, physically contiguous frames below `limit`.
 pub fn alloc_contig(n: u64, limit: u64) -> Option<u64> {
     let p = FRAMES.lock().as_mut()?.alloc_contig(n, 1, limit)?;

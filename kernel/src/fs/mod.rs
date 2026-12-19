@@ -805,8 +805,8 @@ pub fn on_libpath(name: &str) -> bool {
 
 /// A program's or DLL's file: its image without a large PE file's
 /// overlay (see `load_module_file`).
-pub fn read_module_file(path: &str) -> Option<Arc<[u8]>> {
-    load_module_file(path).ok()
+pub fn read_module_file(path: &str) -> Result<Arc<[u8]>, u32> {
+    load_module_file(path)
 }
 
 /// Bytes of a file from `off` into `buf`: how many were read.
@@ -816,13 +816,28 @@ pub fn read_at(path: &str, off: u64, buf: &mut [u8]) -> Result<usize, u32> {
     fs_of(&p)?.open(&p.rel())?.read(off, buf)
 }
 
+/// Zeroed memory for `n` bytes of a file, or ERROR_NOT_ENOUGH_MEMORY: a
+/// program of 73 MB started when programs had used up the memory stopped
+/// the system.
+fn file_buffer(n: usize) -> Result<Arc<[u8]>, u32> {
+    const ARC_HEADER: usize = 16;
+    let size = n.checked_add(ARC_HEADER).ok_or(err::NOT_ENOUGH_MEMORY)?.next_multiple_of(8);
+    if !crate::mm::heap::prepare(size) {
+        cache::reclaim(size.div_ceil(4096) as u64);
+        if !crate::mm::heap::prepare(size) {
+            return Err(err::NOT_ENOUGH_MEMORY);
+        }
+    }
+    Ok(unsafe { Arc::<[u8]>::new_zeroed_slice(n).assume_init() })
+}
+
 /// [`read_file`], saying why it failed.
 fn load_file(path: &str) -> Result<Arc<[u8]>, u32> {
     let empty: [String; 26] = Default::default();
     let p = path::canonical(path, 2, &empty)?;
     let f = fs_of(&p)?.open(&p.rel())?;
     // Read straight into the Arc (a module is tens of MB: no second copy).
-    let mut a: Arc<[u8]> = unsafe { Arc::<[u8]>::new_zeroed_slice(f.size() as usize).assume_init() };
+    let mut a = file_buffer(f.size() as usize)?;
     let n = f.read(0, Arc::get_mut(&mut a).unwrap())?;
     if n < a.len() {
         return Ok(Arc::from(&a[..n]));
@@ -850,7 +865,7 @@ fn load_module_file(path: &str) -> Result<Arc<[u8]>, u32> {
             return Ok(a);
         }
     }
-    let mut a: Arc<[u8]> = unsafe { Arc::<[u8]>::new_zeroed_slice(size as usize).assume_init() };
+    let mut a = file_buffer(size as usize)?;
     let n = f.read(0, Arc::get_mut(&mut a).unwrap())?;
     if n < a.len() {
         return Ok(Arc::from(&a[..n]));
@@ -906,6 +921,7 @@ fn compact_pe(f: &dyn FsFile, h: &[u8]) -> Option<Arc<[u8]>> {
         let (new_raw, new_at) = if raw == 0 || at == 0 || (raw > HUGE_SECTION && !holds_dir) {
             (0u32, 0u32)
         } else {
+            out.try_reserve(raw as usize + 512).ok()?;
             out.resize(out.len().next_multiple_of(512), 0);
             let start = out.len();
             out.resize(start + raw as usize, 0);
@@ -916,7 +932,9 @@ fn compact_pe(f: &dyn FsFile, h: &[u8]) -> Option<Arc<[u8]>> {
         out[s + 16..s + 20].copy_from_slice(&new_raw.to_le_bytes());
         out[s + 20..s + 24].copy_from_slice(&new_at.to_le_bytes());
     }
-    Some(Arc::from(out))
+    let mut a = file_buffer(out.len()).ok()?;
+    Arc::get_mut(&mut a)?.copy_from_slice(&out);
+    Some(a)
 }
 
 /// Create or replace a whole file given a fully qualified path.

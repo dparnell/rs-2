@@ -23,7 +23,6 @@
 use alloc::collections::BTreeMap;
 use alloc::string::{String, ToString};
 use alloc::sync::Arc;
-use alloc::vec;
 use alloc::vec::Vec;
 
 use super::{err, Export, Format, Module, Object, Start, Target, Tls64};
@@ -95,9 +94,9 @@ struct Sym {
     ty: u8,
 }
 
-/// Where a segment's contents are built: a buffer (a program's segments,
-/// a DLL's writable ones) or, for a DLL's read-only segment, the shared
-/// frames themselves (no copy of tens of MB in the kernel heap).
+/// Where a segment's contents are built: a buffer (writable ones) or, for a
+/// read-only segment, the frames that the process maps themselves (no copy
+/// of tens of MB in the kernel heap).
 enum Store {
     Buf(Vec<u8>),
     Shared(Arc<SharedMem>),
@@ -182,7 +181,8 @@ pub fn resource(m: &Module, ty: u16, id: u16) -> Option<(u32, u32)> {
     let ord = *m.names.get("RS2_RESOURCES")?;
     let Some(Export::At(t)) = m.exports.get(ord as usize - 1) else { return None };
     let read = |at: u32, len: usize| -> Option<Vec<u8>> {
-        // A program's file, by link address.
+        // A program's file, by link address (kept only if the table is in
+        // a writable segment).
         if let Some(d) = m.image.as_deref() {
             let (segs, _) = segments(d);
             let delta = (m.objects.first()?.base as u64).wrapping_sub(segs.first()?.vaddr);
@@ -301,13 +301,13 @@ pub fn load(path: &str, data: Arc<[u8]>, dll: bool, specific: bool, mut space: O
         crate::trace!("    {path}: 64-bit image at {base:x} ({span:x} bytes)");
     }
 
-    // The segments, as linked: a DLL's read-only ones straight into the
-    // frames all processes share.
+    // The segments, as linked: read-only ones straight into the frames that
+    // are mapped (a DLL's are shared by all processes).
     let mut stores = Vec::with_capacity(segs.len());
     for s in &segs {
         let size = (s.memsz as u32).next_multiple_of(PAGE);
         let src = &d[s.offset as usize..(s.offset + s.filesz) as usize];
-        if dll && s.flags & PF_W == 0 {
+        if s.flags & PF_W == 0 {
             let sm = SharedMem::new(s.vaddr.wrapping_add(delta) as u32, size, seg_prot(s), None);
             for p in 0..(size / PAGE) as usize {
                 let fr = sm.frame(p).ok_or(err::NOT_ENOUGH_MEMORY)?;
@@ -318,7 +318,9 @@ pub fn load(path: &str, data: Arc<[u8]>, dll: bool, specific: bool, mut space: O
             }
             stores.push(Store::Shared(sm));
         } else {
-            let mut b = vec![0u8; size as usize];
+            let mut b = Vec::new();
+            b.try_reserve_exact(size as usize).map_err(|_| err::NOT_ENOUGH_MEMORY)?;
+            b.resize(size as usize, 0);
             b[..src.len()].copy_from_slice(src);
             stores.push(Store::Buf(b));
         }
@@ -564,7 +566,12 @@ pub fn load(path: &str, data: Arc<[u8]>, dll: bool, specific: bool, mut space: O
             pristine: None,
         };
         match store {
-            Store::Shared(sm) => obj.shared = Some(sm),
+            Store::Shared(sm) => {
+                if let Some(sp) = space.as_deref_mut() {
+                    sp.map_shared(sm.clone(), obj.prot, SegKind::Data);
+                }
+                obj.shared = Some(sm);
+            }
             Store::Buf(bytes) if dll => obj.pristine = Some(bytes),
             Store::Buf(bytes) => {
                 let sp = space.as_deref_mut().unwrap();
@@ -577,6 +584,8 @@ pub fn load(path: &str, data: Arc<[u8]>, dll: bool, specific: bool, mut space: O
         objects.push(obj);
     }
 
+    let table = syms.iter().find(|s| s.shndx != 0 && s.name == "RS2_RESOURCES").map(|s| s.value);
+    let table_writable = table.is_some_and(|t| segs.iter().any(|s| s.flags & PF_W != 0 && t >= s.vaddr && t < s.vaddr + s.memsz));
     let start = (!dll).then(|| Start {
         entry: Target::flat32(entry.wrapping_add(delta) as u32, true),
         ..Default::default()
@@ -601,7 +610,8 @@ pub fn load(path: &str, data: Arc<[u8]>, dll: bool, specific: bool, mut space: O
         per_process_term: init_term.is_some(),
         global_init_done: core::sync::atomic::AtomicBool::new(true),
         tls: Tls64 { module: tls_module, size: tls_size, align: tls_align, symbols: tls_symbols, thread_start },
-        // (A DLL's resources are read from its shared pages.)
-        image: (!dll).then(|| data.clone()),
+        // (Resources are read from the read-only segments' frames, where
+        // os2-rc puts them: the file, 73 MB for the web browser, can go.)
+        image: (!dll && table_writable).then(|| data.clone()),
     }))
 }

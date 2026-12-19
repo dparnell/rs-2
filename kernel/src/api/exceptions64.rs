@@ -88,6 +88,13 @@ fn head_slot(t: &Thread) -> u64 {
     (info64_base() + TIB64_0 + t.tid * info::TIB_STRIDE) as u64
 }
 
+/// The thread's frames are given up (the DLLs' termination routines start
+/// again at the top of its stack): so are the handlers registered in them.
+pub fn forget_handlers(p: &Process, t: &Thread) {
+    wr64(&mut p.space.lock(), head_slot(t), END);
+    t.xcpt.lock().clear();
+}
+
 /// A record address from the chain: None at its end (-1, or 0).
 fn link(v: u64) -> Option<u64> {
     if v == END || v == 0 || v == 0xffff_ffff { None } else { Some(v) }

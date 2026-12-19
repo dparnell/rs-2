@@ -1687,7 +1687,8 @@ fn run(hab: HAB) -> Result<(), String> {
     log::info!("{}", context.describe());
     let _ = a.context.set(Rc::new(context));
     let opts = Opts { certificate_path: Some(pem), config_dir: profile, ..Default::default() };
-    let servo = ServoBuilder::default().opts(opts).event_loop_waker(Box::new(Waker)).build();
+    let preferences = Preferences { session_history_max_length: pages_kept(), ..Default::default() };
+    let servo = ServoBuilder::default().opts(opts).preferences(preferences).event_loop_waker(Box::new(Waker)).build();
     *a.servo.borrow_mut() = Some(servo);
     let first = match &o.page {
         Some(p) => parse_address(p, &a.search()).unwrap_or_else(|| a.home()),
@@ -1723,6 +1724,21 @@ fn run(hab: HAB) -> Result<(), String> {
     drop(temporary);
     unsafe { WinDestroyWindow(frame) };
     Ok(())
+}
+
+/// How many pages before and after the one shown a tab keeps as they are, for
+/// going back to them at once; others are loaded again. Each takes 50 to 200
+/// MB, so it depends on the memory (Servo's own number is 20).
+fn pages_kept() -> i64 {
+    let mut total: ULONG = 0;
+    unsafe { DosQuerySysInfo(QSV_TOTPHYSMEM, QSV_TOTPHYSMEM, (&raw mut total).cast(), 4) };
+    match total >> 20 {
+        0..1536 => 0,
+        1536..3072 => 1,
+        3072..4095 => 2,
+        // (The call cannot say more than 4 GB.)
+        _ => 5,
+    }
 }
 
 fn main() {

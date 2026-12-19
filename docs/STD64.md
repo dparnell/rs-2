@@ -88,6 +88,9 @@ differs between the two:
   itself and uses a lot of memory has to keep what it passes below 4 GB
   (DosAllocMem without OBJ_ANY): the kernel and PMWIN refuse other
   pointers, they never truncate them.
+  What is freed above 4 GB goes back to the system, small blocks in between
+  or not: each time 64 to 128 MB have been freed, the pages inside free
+  blocks of 64 KB and more are discarded. `malloc_trim` does it at once.
 - **Stacks** are below 4 GB. Thread 1 has 4 MB, other threads 2 MB unless
   `std::thread::Builder` says otherwise; they are committed as they grow.
 - **Files** use the 64-bit calls (DosOpenL, DosSetFilePtrL,

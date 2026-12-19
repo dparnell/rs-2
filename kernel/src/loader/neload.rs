@@ -55,7 +55,7 @@ pub fn load(
                         .iter()
                         .filter(|d| !d.is_empty())
                         .map(|d| alloc::format!("{d}{m}.DLL"))
-                        .find(|f| crate::fs::read_file(f).is_some());
+                        .find(|f| crate::fs::exists(f));
                     (found.unwrap_or(m), 0)
                 }
                 r => r,

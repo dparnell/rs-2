@@ -1,8 +1,8 @@
 //! malloc and friends: dlmalloc (the `dlmalloc` crate) taking its memory
 //! from DosAllocMem in 1 MB steps (OS/2 memory objects start on 64 KB
-//! boundaries, so small steps would waste address space). Large blocks get
-//! objects of their own and go back to the system when freed. The memory
-//! is asked for with OBJ_ANY: above 512 MB when the system has high
+//! boundaries, so small steps would waste address space). The objects stay,
+//! but in 64-bit programs the pages of what is free in them go back to the
+//! system now and then ([`trim`]). The memory is asked for with OBJ_ANY: above 512 MB when the system has high
 //! memory (VIRTUALADDRESSLIMIT), so programs are not held to the 512 MB
 //! of the low arena.
 //!
@@ -107,6 +107,10 @@ pub struct Os2System;
 
 unsafe impl Allocator for Os2System {
     fn alloc(&self, size: usize) -> (*mut u8, usize, u32) {
+        #[cfg(target_arch = "x86_64")]
+        if TRIMMING.load(core::sync::atomic::Ordering::Relaxed) {
+            return (null_mut(), 0, 0);
+        }
         let size = (size + 0xffff) & !0xffff;
         let Ok(cb) = u32::try_from(size) else { return (null_mut(), 0, 0) };
         let mut p = null_mut();
@@ -142,12 +146,88 @@ static HEAP: SpinLock<Dlmalloc<Os2System>> = SpinLock::new({
     d
 });
 
+/// The heap (locked) must not grow: [`trim`] is collecting what is free.
+#[cfg(target_arch = "x86_64")]
+static TRIMMING: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+/// Bytes freed since the last [`trim`], and how many there must be for the
+/// next.
+#[cfg(target_arch = "x86_64")]
+static FREED: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+#[cfg(target_arch = "x86_64")]
+static TRIM_AT: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(TRIM_MIN);
+#[cfg(target_arch = "x86_64")]
+const TRIM_MIN: usize = 64 << 20;
+
+/// Give the memory of free blocks of 64 KB and more back to the system
+/// (above 4 GB); their addresses stay the heap's, and the pages are there
+/// again when they are touched. A browser frees hundreds of MB with a page
+/// but hardly ever a whole memory object. dlmalloc has no such call:
+/// the free blocks are allocated, emptied and freed again. Returns the
+/// bytes that were free.
+#[cfg(target_arch = "x86_64")]
+unsafe fn trim(heap: &mut Dlmalloc<Os2System>) -> usize {
+    use core::sync::atomic::Ordering::Relaxed;
+    const SMALLEST: usize = 64 << 10;
+    const PAGE: usize = 4096;
+    let mut list: *mut u8 = null_mut();
+    let (mut size, mut total) = (1usize << 30, 0);
+    TRIMMING.store(true, Relaxed);
+    while size >= SMALLEST {
+        let p = unsafe { heap.c_malloc(size) };
+        if p.is_null() {
+            size /= 2;
+            continue;
+        }
+        unsafe { *p.cast::<*mut u8>() = list };
+        list = p;
+        // The pages wholly inside, after the link.
+        let from = (p as usize + size_of::<usize>()).next_multiple_of(PAGE);
+        let to = (p as usize + size) & !(PAGE - 1);
+        if p as usize >= 1 << 32 && from < to {
+            unsafe { Rs2VmDiscard(from, to - from) };
+            total += to - from;
+        }
+    }
+    while !list.is_null() {
+        let next = unsafe { *list.cast::<*mut u8>() };
+        unsafe { heap.c_free(list) };
+        list = next;
+    }
+    TRIMMING.store(false, Relaxed);
+    FREED.store(0, Relaxed);
+    // The more there was to look through, the longer until the next time.
+    TRIM_AT.store((total / 8).clamp(TRIM_MIN, 2 * TRIM_MIN), Relaxed);
+    total
+}
+
+/// `malloc_trim`: 1 if memory was given back.
+#[cfg(target_arch = "x86_64")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn malloc_trim(_pad: size_t) -> c_int {
+    (unsafe { trim(&mut HEAP.lock()) } != 0) as c_int
+}
+
 pub unsafe fn memalign_raw(align: usize, size: usize) -> *mut u8 {
     unsafe { HEAP.lock().c_memalign(align, size) }
 }
 
+#[cfg(target_arch = "x86")]
 pub unsafe fn free_raw(p: *mut u8) {
     unsafe { HEAP.lock().c_free(p) }
+}
+
+#[cfg(target_arch = "x86_64")]
+pub unsafe fn free_raw(p: *mut u8) {
+    use core::sync::atomic::Ordering::Relaxed;
+    let size = unsafe { malloc_usable_size(p.cast()) };
+    let mut heap = HEAP.lock();
+    unsafe { heap.c_free(p) };
+    // (Counted under the lock.)
+    let freed = FREED.load(Relaxed) + size;
+    FREED.store(freed, Relaxed);
+    if freed >= TRIM_AT.load(Relaxed) {
+        unsafe { trim(&mut heap) };
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -183,7 +263,7 @@ pub unsafe extern "C" fn realloc(p: *mut c_void, size: size_t) -> *mut c_void {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn free(p: *mut c_void) {
-    unsafe { HEAP.lock().c_free(p as *mut u8) }
+    unsafe { free_raw(p as *mut u8) }
 }
 
 #[unsafe(no_mangle)]

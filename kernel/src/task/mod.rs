@@ -115,6 +115,27 @@ impl WaitQueue {
     }
 }
 
+/// A page fault's `resolve`, again once the disk cache has given memory
+/// back if there was none.
+fn retry(resolve: impl Fn() -> Fault) -> Fault {
+    const FRAMES: u64 = 1024;
+    match resolve() {
+        Fault::NoMemory if crate::fs::cache::reclaim(FRAMES) > 0 => resolve(),
+        r => r,
+    }
+}
+
+/// Say why a program is about to see an access violation in memory it has
+/// committed.
+fn no_memory(p: &process::Process, addr: u64) {
+    crate::println!(
+        "out of memory: no free page for {addr:#x}, committed memory of process {} ({}); {} MB in all",
+        p.pid,
+        p.exe.name,
+        crate::mm::phys::total_frames() >> 8
+    );
+}
+
 /// A user thread raised a CPU exception.
 pub fn user_exception(f: &mut TrapFrame) {
     let t = sched::current();
@@ -132,9 +153,10 @@ pub fn user_exception(f: &mut TrapFrame) {
         // default growth for a guard page (64-bit code has no exception
         // handlers yet).
         if crate::vm64::in_arena(addr) {
-            let r = p.space.lock().fault_in64(addr, write);
+            let r = retry(|| p.space.lock().fault_in64(addr, write));
             match r {
                 Fault::Resolved => return,
+                Fault::NoMemory => no_memory(&p, addr),
                 Fault::Guard => {
                     let mut sp = p.space.lock();
                     sp.guard_below64(addr & !(vm::PAGE as u64 - 1));
@@ -145,14 +167,12 @@ pub fn user_exception(f: &mut TrapFrame) {
                 _ => {}
             }
         } else if addr < vm::TILED_TOP as u64 * 8 {
-            let r = p.space.lock().fault_in(addr as u32, write);
+            let r = retry(|| p.space.lock().fault_in(addr as u32, write));
             match r {
                 Fault::Resolved => return,
                 // Committed memory with no frame left for it: the program
                 // sees an access violation, so say why.
-                Fault::NoMemory => {
-                    crate::trace!("out of memory: no free page for {addr:#x}, committed memory of process {} ({:x} free pages)", p.pid, crate::mm::phys::free_count());
-                }
+                Fault::NoMemory => no_memory(&p, addr),
                 Fault::Guard if f.cs as u16 == crate::arch::gdt::USER_CS64 => {
                     // 64-bit code: the stack grows without asking its
                     // exception handlers first (docs/API64.md).

@@ -128,7 +128,7 @@ fn alloc_big(size: usize) -> *mut u8 {
     let Some(va) = BIG_AREA.lock().take(size) else { return ptr::null_mut() };
     let root = paging::kernel_root();
     for i in 0..size / 4096 {
-        let ok = phys::alloc().is_some_and(|f| {
+        let ok = phys::alloc_spare().is_some_and(|f| {
             paging::map(root, va + i * 4096, f, WRITABLE | NO_EXEC) || {
                 phys::free(f);
                 false
@@ -240,6 +240,34 @@ impl Heap {
     }
 }
 
+/// A block made in advance by [`prepare`]: its address and pages.
+static PREPARED: SpinLock<(u64, u64)> = SpinLock::new((0, 0));
+
+/// Make sure that the next allocation of `size` bytes succeeds, for types
+/// that cannot say that theirs failed (`Arc<[u8]>`, a file's contents).
+/// False: there is not enough memory.
+pub fn prepare(size: usize) -> bool {
+    if size < BIG {
+        return true;
+    }
+    let p = alloc_big(size) as u64;
+    if p == 0 {
+        return false;
+    }
+    let old = core::mem::replace(&mut *PREPARED.lock(), (p, size.div_ceil(4096) as u64));
+    if old.0 != 0 {
+        // Another thread's, not yet taken: it allocates its own.
+        free_big(old.0, old.1);
+        BIG_AREA.lock().give(old.0, old.1 * 4096);
+    }
+    true
+}
+
+fn take_prepared(size: usize) -> Option<*mut u8> {
+    let mut g = PREPARED.lock();
+    (g.0 != 0 && g.1 == size.div_ceil(4096) as u64).then(|| core::mem::replace(&mut *g, (0, 0)).0 as *mut u8)
+}
+
 /// Bytes handed out (leak checks).
 static USED: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
 
@@ -252,7 +280,7 @@ pub struct KernelAllocator;
 unsafe impl GlobalAlloc for KernelAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         let p = if layout.size() >= BIG && layout.align() <= 4096 {
-            alloc_big(layout.size())
+            take_prepared(layout.size()).unwrap_or_else(|| alloc_big(layout.size()))
         } else {
             unsafe { HEAP.lock().alloc(layout) }
         };

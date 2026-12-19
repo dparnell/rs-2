@@ -301,7 +301,10 @@ pub struct ExecParams<'a> {
 pub fn exec(p: ExecParams<'_>) -> Result<Arc<Process>, u32> {
     // Until the process is listed (its modules count as in use from then).
     let _loading = loader::lock();
-    let data = crate::fs::read_module_file(p.path).ok_or(loader::err::FILE_NOT_FOUND)?;
+    let data = crate::fs::read_module_file(p.path).map_err(|e| match e {
+        loader::err::NOT_ENOUGH_MEMORY => e,
+        _ => loader::err::FILE_NOT_FOUND,
+    })?;
     let mut space = AddressSpace::new().ok_or(loader::err::NOT_ENOUGH_MEMORY)?;
     let exe = loader::load_exe_with(&p.env, p.path, data, &mut space)?;
     let start = exe.start.ok_or(loader::err::INVALID_MODULETYPE)?;
