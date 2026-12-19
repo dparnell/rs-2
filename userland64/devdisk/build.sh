@@ -61,9 +61,14 @@ done
 cp "$here/files-src/"* "$s/"
 # userland-std's configuration names shell scripts: the tools by name.
 cc=$s/userland-std/.cargo/config.toml
+# (cc64.sh's and cxx64.sh's flags, with the sources where rs2 has them.)
+flags64() {
+    sh userland-std/cflags64.sh "$@" | tr '\n' ' ' | sed -e "s|-B[^ ]*||" -e "s|$root/userland-std/\.\./|@UDIR@/src/|g" -e "s|$root/|@UDIR@/src/|g" -e 's| *$||'
+}
 sed -e 's|"\./lld\.sh"|"rs2-ld32.exe"|; s|"\./linker64\.sh"|"rs2-ld.exe"|' \
     -e 's|^CC_i686.*|CC_i686_unknown_linux_gnu = "@UDIR@/sdk/bin/CLANG.EXE --target=i686-unknown-linux-gnu -ffreestanding -fno-stack-protector -isystem @UDIR@/sdk/lib/rs2-32/include"|' \
-    -e 's|^CC_x86_64.*|CC_x86_64_unknown_linux_gnu = "@UDIR@/sdk/bin/CLANG.EXE --target=x86_64-unknown-linux-gnu -ffreestanding -fno-stack-protector -isystem @UDIR@/sdk/lib/rs2-32/include"|' \
+    -e "s|^CC_x86_64.*|CC_x86_64_unknown_linux_gnu = \"@UDIR@/sdk/bin/CLANG.EXE $(flags64)\"|" \
+    -e "s|^CXX_x86_64.*|CXX_x86_64_unknown_linux_gnu = \"@UDIR@/sdk/bin/CLANG.EXE --driver-mode=g++ $(flags64 c++)\"|" \
     -e 's|^AR_\([a-z0-9_]*\) = .*|AR_\1 = "@UDIR@/sdk/bin/LLVM-AR.EXE"|' "$cc" > "$cc.rs2in"
 rm "$cc"
 [ "$(grep -c '\.sh"' "$cc.rs2in")" = 0 ] || { echo "build.sh: shell scripts left in $cc" >&2; exit 1; }
