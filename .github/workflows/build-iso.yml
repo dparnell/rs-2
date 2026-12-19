@@ -201,6 +201,18 @@ jobs:
       - name: Install clang
         run: sudo apt-get update && sudo apt-get install -y clang clang-19
 
+      # Before Mesa and the browser are put there: when Cargo.lock has changed
+      # it deletes every file in target/ that is not cargo's.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            userland -> target
+            userland-std -> target
+            userland64 -> target
+          # Branches start from main's cache.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
       - name: Get Mesa
         uses: actions/cache/restore@v5
         with:
@@ -214,16 +226,6 @@ jobs:
           path: target/web64
           key: ${{ needs.web64.outputs.key }}
           fail-on-cache-miss: true
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: |
-            . -> target
-            userland -> target
-            userland-std -> target
-            userland64 -> target
-          # Branches start from main's cache.
-          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Build the live ISO
         run: cargo xtask iso --dist --release --complete -o rs2-live.iso
