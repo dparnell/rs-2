@@ -241,6 +241,7 @@ pub fn dos_shutdown(c: &mut Ctx) -> u32 {
     if r == 0 {
         // DHCP leases go back to their servers.
         crate::net::shutdown();
+        crate::swap::closing();
         // Mark journaled volumes clean.
         for d in 0..26 {
             if let Some(fs) = crate::fs::drive(d) {
@@ -326,7 +327,8 @@ pub fn dos16_qsys_info(c: &mut Ctx) -> u32 {
 /// Rs2QueryCounters(pulBuf, cb): free physical pages, live threads,
 /// processes, 32-bit and 16-bit semaphores, shared memory objects, open
 /// files, queues, timers, kernel heap use (KB), process objects not yet
-/// freed and file locks: for leak checks.
+/// freed, file locks, and the swap file's pages, those in use, written and
+/// read: for leak checks.
 pub fn rs2_query_counters(c: &mut Ctx) -> u32 {
     let procs = crate::task::process::all();
     let (s32, s16) = super::sem::counts();
@@ -334,6 +336,7 @@ pub fn rs2_query_counters(c: &mut Ctx) -> u32 {
         .iter()
         .map(|p| p.handles.lock().iter().filter(|h| matches!(h, Some(crate::fs::Handle::File(_)))).count() as u32)
         .sum();
+    let swap = crate::swap::counters();
     let v = [
         crate::mm::phys::free_count() as u32,
         crate::task::thread::LIVE.load(Ordering::Relaxed),
@@ -347,6 +350,10 @@ pub fn rs2_query_counters(c: &mut Ctx) -> u32 {
         (crate::mm::heap::used() / 1024) as u32,
         crate::task::process::LIVE.load(Ordering::Relaxed),
         super::filelock::count(),
+        swap[0],
+        swap[1],
+        swap[2],
+        swap[3],
     ];
     let n = (c.arg(1) as usize / 4).min(v.len());
     let mut b = alloc::vec::Vec::new();

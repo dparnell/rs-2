@@ -30,6 +30,10 @@ REM (HPFS, FAT and JFS: rs2 has no separate drivers, this line is for all of
 REM them). To choose drives list their letters, as /AUTOCHECK:CD; without the
 REM /AUTOCHECK parameter a dirty drive only gets a warning.
 IFS=C:\OS2\HPFS.IFS /AUTOCHECK:*
+REM The swap file SWAPPER.DAT, where programs' memory goes when the machine runs
+REM short of it: its directory, how much of the disk it leaves free and its
+REM size at the start, in KB. (The live system, which runs in memory, has none.)
+SWAPPATH=C:\OS2\SYSTEM 65536 65536
 REM Ctrl+Alt+W: the rescue screen (end a process that hangs, save a report).
 RUN=C:\OS2\RESCUE.EXE
 REM The QEMU guest agent (Proxmox, libvirt): shutdown, addresses, backups.

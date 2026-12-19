@@ -26,6 +26,7 @@ pub fn dos_alias_mem(c: &mut Ctx) -> u32 {
         let mut sp = c.space();
         // Every page must be committed; bring them in so they have frames.
         let mut frames = Vec::new();
+        sp.fix(first, end - first);
         let mut a = first;
         let mut ok = true;
         while a < end {
@@ -84,8 +85,8 @@ pub fn dos_alias_mem(c: &mut Ctx) -> u32 {
 }
 
 /// DosQueryMemState(pb, pcb, pFlag): the run of pages with the same
-/// state, as PAG_PRESENT (1) / PAG_NPOUT (0) plus PAG_RESIDENT (0x10) or
-/// PAG_INVALID (0) for uncommitted pages. Nothing is ever swapped out.
+/// state, as PAG_PRESENT (1) / PAG_NPOUT (0) plus PAG_RESIDENT (0x10),
+/// PAG_SWAPPABLE (0x20) or PAG_INVALID (0) for uncommitted pages.
 pub fn dos_query_mem_state(c: &mut Ctx) -> u32 {
     let (pb, pcb, pfl) = (c.arg(0), c.arg(1), c.arg(2));
     let Some(want) = c.read_u32(pcb) else { return err::INVALID_ADDRESS };
@@ -96,7 +97,8 @@ pub fn dos_query_mem_state(c: &mut Ctx) -> u32 {
         match sp.query(a, vm::PAGE) {
             Some((_, f)) if f & pag::COMMIT != 0 => {
                 let present = crate::mm::paging::translate(sp.root, a as u64).is_some();
-                if present { 0x11 } else { 0x10 }
+                let private = sp.region(a).is_some_and(|r| matches!(r.backing, vm::Backing::Private) && r.flags & pag::FIXED == 0);
+                present as u32 | if private && crate::swap::active() { 0x20 } else { 0x10 }
             }
             _ => 0,
         }

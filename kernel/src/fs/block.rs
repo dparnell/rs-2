@@ -31,6 +31,11 @@ pub trait BlockDev: Send + Sync {
     fn cache(&self) -> Option<&super::cache::Cache> {
         None
     }
+    /// The device without the cache in front of it, if there is one (the
+    /// swap file's blocks: swap.rs).
+    fn uncached(&self) -> Option<Arc<dyn BlockDev>> {
+        None
+    }
     /// The USB device holding the medium, if it is on one (removal).
     fn usb_device(&self) -> Option<crate::drivers::xhci::Handle> {
         None

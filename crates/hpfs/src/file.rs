@@ -223,6 +223,13 @@ impl<D: BlockDevice> Volume<D> {
         self.update_entry(e)
     }
 
+    /// Where the file's data is: (offset in the file, length, offset on the
+    /// volume), in bytes.
+    pub fn disk_runs(&mut self, e: &Entry) -> Result<Vec<(u64, u64, u64)>> {
+        let s = SECTOR as u64;
+        Ok(self.extents(e.fnode)?.iter().map(|x| (x.file as u64 * s, x.len as u64 * s, x.disk as u64 * s)).collect())
+    }
+
     /// Bytes allocated to a file.
     pub fn allocated(&mut self, e: &Entry) -> Result<u64> {
         if e.is_dir() {

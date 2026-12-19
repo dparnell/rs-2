@@ -722,3 +722,42 @@ fn name_cache_stays_true() {
         ok(&mut v);
     }
 }
+
+/// `disk_runs`, as the swap file uses it: the file grown in steps beside
+/// another, then written to where they say, reads back so.
+#[test]
+fn runs_are_where_the_data_is() {
+    let mut v = fresh(32);
+    let mut a = v.create_file("SWAPPER.DAT", 0, NOW).unwrap();
+    let mut b = v.create_file("OTHER.DAT", 0, NOW).unwrap();
+    const STEP: usize = 512 << 10;
+    for k in 1..=8usize {
+        v.set_size(&mut a, (k * STEP) as _, NOW).unwrap();
+        v.write(&mut b, ((k - 1) * 5000) as _, &[0xee; 5000], NOW).unwrap();
+    }
+    let runs = v.disk_runs(&a).unwrap();
+    assert!(runs.len() > 1);
+    let mut at = 0;
+    for &(off, len, disk) in &runs {
+        assert_eq!((off, (len | disk) % 512), (at, 0));
+        at += len;
+        let n = len.min((8 * STEP) as u64 - off) as usize;
+        let data: Vec<u8> = (0..n).map(|i| ((off as usize + i) / 7 + i) as u8).collect();
+        v.dev.write(disk / 512, &data).unwrap();
+    }
+    assert!(at >= (8 * STEP) as u64);
+    let mut back = std::vec![0u8; 8 * STEP];
+    assert_eq!(v.read(&a, 0, &mut back).unwrap(), 8 * STEP);
+    for &(off, len, _) in &runs {
+        let n = len.min((8 * STEP) as u64 - off) as usize;
+        assert!((0..n).all(|i| back[off as usize + i] == ((off as usize + i) / 7 + i) as u8));
+    }
+    let mut other = std::vec![0u8; 40000];
+    assert_eq!(v.read(&b, 0, &mut other).unwrap(), 40000);
+    assert!(other.iter().all(|&x| x == 0xee));
+    // Smaller and larger again: the same sizes, and zeros in the new part.
+    v.set_size(&mut a, STEP as _, NOW).unwrap();
+    v.set_size(&mut a, (3 * STEP) as _, NOW).unwrap();
+    assert_eq!(v.read(&a, 0, &mut back).unwrap(), 3 * STEP);
+    assert!(back[STEP..3 * STEP].iter().all(|&x| x == 0));
+}

@@ -8,7 +8,7 @@ pub fn kernel_fault(f: &mut TrapFrame) -> bool {
     if f.vector == 14 {
         let addr = crate::arch::read_cr2();
         if addr < 0x8000_0000_0000 {
-            return crate::task::resolve_user_fault(addr, f.error);
+            return crate::task::resolve_user_fault(addr, f.error, f.rflags & 1 << 9 != 0);
         }
     }
     false

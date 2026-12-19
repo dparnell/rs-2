@@ -38,6 +38,12 @@ impl<T> SpinLock<T> {
     pub fn lock(&self) -> SpinGuard<'_, T> {
         let irq = arch::interrupts_enabled();
         arch::disable_interrupts();
+        self.take();
+        SpinGuard { lock: self, irq }
+    }
+
+    /// Acquire it, interrupts being off.
+    fn take(&self) {
         if cfg!(debug_assertions) {
             crate::lockdep::spin_acquire(self as *const _ as *const u8 as usize, self.class, true);
         }
@@ -58,7 +64,25 @@ impl<T> SpinLock<T> {
         if cfg!(debug_assertions) {
             crate::lockdep::spin_acquired(self as *const _ as *const u8 as usize, self.class);
         }
-        SpinGuard { lock: self, irq }
+    }
+
+    /// Let go of the lock, run `f`, which may sleep, and take it again.
+    ///
+    /// # Safety
+    /// The calling thread holds the lock, and no other spin lock; what it
+    /// guards may be anything afterwards, so nothing looked up in it before
+    /// may be used any more.
+    pub unsafe fn relax<R>(&self, f: impl FnOnce() -> R) -> R {
+        if cfg!(debug_assertions) {
+            crate::lockdep::spin_release(self as *const _ as *const u8 as usize);
+        }
+        held().fetch_sub(1, Ordering::Relaxed);
+        self.locked.store(false, Ordering::Release);
+        arch::enable_interrupts();
+        let r = f();
+        arch::disable_interrupts();
+        self.take();
+        r
     }
 
     pub fn try_lock(&self) -> Option<SpinGuard<'_, T>> {

@@ -136,8 +136,11 @@ fn start16(c: &mut Ctx, repeat: bool) -> u32 {
         Action::ClearSys(hsem)
     } else {
         let lin = c.far16_to_flat(hsem);
-        // Fault the page in now (the timer fires in interrupt context).
-        if !c.space().check(lin, 4, true) {
+        // Fault the page in now, to stay (the timer fires in interrupt
+        // context).
+        let mut sp = c.space();
+        sp.fix(lin, 4);
+        if !sp.check(lin, 4, true) {
             return err::INVALID_HANDLE;
         }
         Action::ClearRam(c.process.pid, lin)

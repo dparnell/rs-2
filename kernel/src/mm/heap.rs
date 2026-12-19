@@ -280,7 +280,16 @@ pub struct KernelAllocator;
 unsafe impl GlobalAlloc for KernelAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         let p = if layout.size() >= BIG && layout.align() <= 4096 {
-            take_prepared(layout.size()).unwrap_or_else(|| alloc_big(layout.size()))
+            take_prepared(layout.size()).unwrap_or_else(|| {
+                let mut p = alloc_big(layout.size());
+                for _ in 0..3 {
+                    if !p.is_null() || !crate::swap::make_room_if_possible(layout.size() as u64) {
+                        break;
+                    }
+                    p = alloc_big(layout.size());
+                }
+                p
+            })
         } else {
             unsafe { HEAP.lock().alloc(layout) }
         };

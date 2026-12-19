@@ -370,7 +370,9 @@ pub fn recv(pid: u32, s: u32, len: usize, flags: u32) -> Result<(Vec<u8>, Endpoi
         let peer = stack_h(&h, |st, _| st.peer_endpoint(h.id))?.unwrap_or_default();
         return Ok((if len == 0 { alloc::vec![] } else { alloc::vec![b] }, peer));
     }
-    let mut buf = alloc::vec![0u8; len];
+    // (A program may ask for megabytes and get what there is: not a buffer
+    // of that size, which could fail.)
+    let mut buf = alloc::vec![0u8; len.min(256 << 10)];
     let (n, from) =
         blocking(nonblock(&h, flags), h.rcv_timeout, Some((pid, s, h.cancel, h.serial)), &[h.id], |st, now| st.recv_from(h.id, &mut buf, peek, now))?;
     buf.truncate(n);

@@ -45,6 +45,9 @@ pub struct Config {
     /// Driver statements (BASEDEV/DEVICE/IFS), as "KEY=VALUE": only the
     /// ones naming a `.KMD` module are loaded.
     pub drivers: Vec<String>,
+    /// SWAPPATH=path [minfree [initial]] (KB), unless MEMMAN=NOSWAP.
+    pub swappath: Option<String>,
+    pub noswap: bool,
     /// DISKCACHE=, whose block cache is the one under every volume.
     pub diskcache: Option<String>,
     /// POWERPLAN=PERFORMANCE|BALANCED|POWERSAVER (rs2): the power plan
@@ -130,6 +133,8 @@ pub fn parse(text: &str) -> Config {
             "CODEPAGE" => {
                 c.codepage = val.split(',').filter_map(|s| s.trim().parse().ok()).collect();
             }
+            "SWAPPATH" => c.swappath = Some(val.to_string()),
+            "MEMMAN" => c.noswap = val.split(',').any(|w| w.trim().eq_ignore_ascii_case("NOSWAP")),
             "COUNTRY" => c.country = val.split(',').next().and_then(|v| v.trim().parse().ok()),
             "DEVINFO" => {
                 let mut parts = val.split(',').map(str::trim);

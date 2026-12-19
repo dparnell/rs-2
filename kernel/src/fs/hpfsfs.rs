@@ -108,7 +108,12 @@ fn info_of(_v: &mut Vol, e: &hpfs::Entry) -> FileInfo {
 pub fn probe(dev: &Arc<dyn BlockDev>) -> bool {
     let mut b = alloc::vec![0u8; 512];
     let magic = |b: &[u8], a: u32, c: u32| b[0..4] == a.to_le_bytes() && b[4..8] == c.to_le_bytes();
+    // A FAT32 volume's reserved sectors are not written by formatting: what
+    // was an HPFS volume before still has its super block there.
+    let fat32 = |b: &[u8]| &b[82..90] == b"FAT32   " && b[510..512] == [0x55, 0xaa];
     dev.sector_size() == 512
+        && dev.read(0, &mut b).is_ok()
+        && !fat32(&b)
         && dev.read(16, &mut b).is_ok()
         && magic(&b, 0xf995_e849, 0xfa53_e9c5)
         && dev.read(17, &mut b).is_ok()
@@ -323,6 +328,11 @@ impl FsFile for HpfsFile {
         // The entry may predate an EA change: ask the F-node.
         i.ea_size = v.ea_info(e.fnode).map(|x| x.0).unwrap_or(0);
         i
+    }
+
+    fn disk_runs(&self) -> Result<Vec<(u64, u64, u64)>, u32> {
+        let e = self.entry.lock().clone();
+        self.fs.vol.lock().disk_runs(&e).map_err(map)
     }
 
     fn read_eas(&self) -> Result<Vec<Ea>, u32> {

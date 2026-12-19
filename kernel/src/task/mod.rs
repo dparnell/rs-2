@@ -115,16 +115,6 @@ impl WaitQueue {
     }
 }
 
-/// A page fault's `resolve`, again once the disk cache has given memory
-/// back if there was none.
-fn retry(resolve: impl Fn() -> Fault) -> Fault {
-    const FRAMES: u64 = 1024;
-    match resolve() {
-        Fault::NoMemory if crate::fs::cache::reclaim(FRAMES) > 0 => resolve(),
-        r => r,
-    }
-}
-
 /// Say why a program is about to see an access violation in memory it has
 /// committed.
 fn no_memory(p: &process::Process, addr: u64) {
@@ -153,7 +143,7 @@ pub fn user_exception(f: &mut TrapFrame) {
         // default growth for a guard page (64-bit code has no exception
         // handlers yet).
         if crate::vm64::in_arena(addr) {
-            let r = retry(|| p.space.lock().fault_in64(addr, write));
+            let r = p.space.lock().fault_in64(addr, write);
             match r {
                 Fault::Resolved => return,
                 Fault::NoMemory => no_memory(&p, addr),
@@ -167,7 +157,7 @@ pub fn user_exception(f: &mut TrapFrame) {
                 _ => {}
             }
         } else if addr < vm::TILED_TOP as u64 * 8 {
-            let r = retry(|| p.space.lock().fault_in(addr as u32, write));
+            let r = p.space.lock().fault_in(addr as u32, write);
             match r {
                 Fault::Resolved => return,
                 // Committed memory with no frame left for it: the program
@@ -248,7 +238,8 @@ pub fn fault_addr() -> u64 {
 }
 
 /// Resolve a page fault taken by the kernel while touching user memory.
-pub fn resolve_user_fault(addr: u64, error: u64) -> bool {
+/// With `wait`, it may have to come from the swap file.
+pub fn resolve_user_fault(addr: u64, error: u64, wait: bool) -> bool {
     if crate::mm::tlm::sync_fault(addr) || crate::mm::tlm::activate_fault(addr) {
         return true;
     }
@@ -258,7 +249,9 @@ pub fn resolve_user_fault(addr: u64, error: u64) -> bool {
         return false;
     }
     let mut sp = p.space.lock();
+    sp.no_wait = !wait;
     let r = sp.fault_in64(addr, error & 2 != 0);
+    sp.no_wait = false;
     if r == Fault::Guard {
         sp.guard_below64(addr & !(vm::PAGE as u64 - 1));
     }

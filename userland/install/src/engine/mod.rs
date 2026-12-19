@@ -146,8 +146,8 @@ fn kept_dir(dest: &str) -> bool {
 }
 
 /// CONFIG.SYS with what `new` adds to `old`: SET variables `old` does not
-/// set, the entries of its path lists that `old`'s lines lack, and RUN=
-/// programs `old` does not start.
+/// set, the entries of its path lists that `old`'s lines lack, RUN=
+/// programs `old` does not start, and SWAPPATH= (unless it says MEMMAN=).
 /// Returns the text and what was added.
 pub fn merge_config(old: &[u8], new: &[u8]) -> (Vec<u8>, Vec<String>) {
     let text = |b: &[u8]| -> Vec<String> { b.split(|&c| c == b'\n').map(|l| l.iter().map(|&c| c as char).collect::<String>().trim_end_matches('\r').to_string()).collect() };
@@ -178,6 +178,11 @@ pub fn merge_config(old: &[u8], new: &[u8]) -> (Vec<u8>, Vec<String>) {
                 lines.push(nl.trim().to_string());
             }
             continue;
+        }
+        let is = |l: &str, k: &str| l.split_once('=').is_some_and(|(a, _)| a.trim().eq_ignore_ascii_case(k));
+        if is(&nl, "SWAPPATH") && !lines.iter().any(|l| is(l, "SWAPPATH") || is(l, "MEMMAN")) {
+            notes.push(alloc::format!("added {}", nl.trim()));
+            lines.push(nl.trim().to_string());
         }
         let Some(k) = key(&nl) else { continue };
         let value = nl.split_once('=').map_or("", |x| x.1).trim().to_string();

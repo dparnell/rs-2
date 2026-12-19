@@ -486,6 +486,15 @@ impl Cache {
         }
     }
 
+    /// Forget `n` sectors from `lba`, written or not: what is there is
+    /// written and read without the cache from now on.
+    pub fn discard(&self, lba: u64, n: u64) {
+        if n != 0 {
+            let mut g = self.inner.lock();
+            self.forget(&mut g, lba, n);
+        }
+    }
+
     /// Write the dirty sectors of `blocks` (sorted), merging neighbours.
     fn write_blocks(&self, g: &mut Inner, blocks: &[u32]) -> Result<(), u32> {
         const MAX: usize = 128;
@@ -756,6 +765,10 @@ impl BlockDev for Cache {
     fn cache(&self) -> Option<&Cache> {
         Some(self)
     }
+
+    fn uncached(&self) -> Option<Arc<dyn BlockDev>> {
+        Some(self.dev.clone())
+    }
 }
 
 impl Drop for Cache {
@@ -822,6 +835,13 @@ pub fn sizes() -> (u16, u16) {
     (two_kb(budget() * 8 / 10), two_kb(budget()))
 }
 
+/// [`reclaim`], but leaving the caches a sixteenth of memory's eighth: with
+/// a swap file programs' idle pages go too, not all of the cache.
+pub fn trim(n: u64) -> u64 {
+    let floor = phys::total_frames() / 128;
+    reclaim(n.min(USED.load(Ordering::Relaxed).saturating_sub(floor)))
+}
+
 /// Start the lazy writer.
 pub fn start() {
     crate::task::kthread::spawn("lazywrite", || loop {
@@ -829,7 +849,7 @@ pub fn start() {
         // Ahead of the programs' need: not all of it can wait for this.
         let (free, low) = (phys::free_count(), phys::low_water());
         if free < low {
-            reclaim(low - free);
+            if crate::swap::active() { trim(low - free) } else { reclaim(low - free) };
         }
         if lazy_on() {
             for c in all() {

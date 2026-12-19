@@ -57,6 +57,7 @@ mod screen;
 mod serial;
 mod session;
 mod smp;
+mod swap;
 mod sync;
 mod task;
 mod touch;
@@ -159,6 +160,9 @@ extern "C" fn kernel_main(info: &'static BootInfo) -> ! {
     if let Some(n) = cmdline.split_whitespace().find_map(|w| w.strip_prefix("apitrace=")) {
         api::TRACE_NAME.set(n.to_ascii_uppercase());
     }
+    if cmdline.split_whitespace().any(|w| w == "swaptest") {
+        swap::test();
+    }
     if cmdline.split_whitespace().any(|w| w == "dbgtrace") {
         api::debug::TRACE.store(true, core::sync::atomic::Ordering::Relaxed);
     }
@@ -210,6 +214,8 @@ pub mod boot {
         checks: usize,
         /// What starts in the background once they are done.
         background: Vec<(String, String)>,
+        /// The swap file, then too.
+        swap: Option<crate::swap::Path>,
     }
 
     static STATE: SpinLock<Option<Boot>> = SpinLock::new(None);
@@ -332,7 +338,12 @@ pub mod boot {
         queue.extend(cfg.call.iter().map(|(p, a)| (find_program(p), a.clone())));
         queue.push_back((shell_path.clone(), shell.1.clone()));
         let restart = init.is_none();
-        *STATE.lock() = Some(Boot { env, queue, shell: (shell_path, shell.1), current: 0, restart, checks: checks.len(), background });
+        // "swappath=D:\,minfree,initial" (KB) on the command line wins.
+        let swap = match cmdline.split_whitespace().find_map(|w| w.strip_prefix("swappath=")) {
+            Some(s) => crate::swap::Path::parse(&s.replace(',', " ")),
+            None => cfg.swappath.as_deref().filter(|_| !cfg.noswap).and_then(crate::swap::Path::parse),
+        };
+        *STATE.lock() = Some(Boot { env, queue, shell: (shell_path, shell.1), current: 0, restart, checks: checks.len(), background, swap });
         crate::bootdiag::stage("starting programs");
         next();
         crate::bootdiag::stage("first program started");
@@ -374,19 +385,21 @@ pub mod boot {
     fn next() {
         let _chain = CHAIN.lock();
         loop {
-            let (item, env, last, background) = {
+            let (item, env, last, background, swap) = {
                 let mut g = STATE.lock();
                 let Some(b) = g.as_mut() else { return };
                 let last = b.queue.len() <= 1;
                 let background = if b.checks == 0 { core::mem::take(&mut b.background) } else { Vec::new() };
+                let swap = if b.checks == 0 { b.swap.take() } else { None };
                 b.checks = b.checks.saturating_sub(1);
                 if b.queue.is_empty() && !b.restart {
-                    (None, b.env.clone(), last, background)
+                    (None, b.env.clone(), last, background, swap)
                 } else {
                     let item = b.queue.pop_front().unwrap_or_else(|| b.shell.clone());
-                    (Some(item), b.env.clone(), last, background)
+                    (Some(item), b.env.clone(), last, background, swap)
                 }
             };
+            crate::swap::start(swap);
             for (p, a) in &background {
                 spawn(p, a, &env, true);
             }

@@ -128,6 +128,9 @@ pub mod pag {
     pub const SHARED: u32 = 0x2000;
     pub const FREE: u32 = 0x4000;
     pub const BASE: u32 = 0x10000;
+    /// rs2's own: the object is never swapped out (swap.rs). Something
+    /// knows its frames, or touches it where it cannot wait.
+    pub const FIXED: u32 = 0x8000_0000;
 }
 
 /// How the tiles of an object are described in the LDT.
@@ -420,6 +423,12 @@ pub struct AddressSpace {
     pub regions: BTreeMap<u32, Region>,
     /// Objects above 4 GB (64-bit processes only, vm64.rs).
     pub high64: BTreeMap<u64, crate::vm64::Region64>,
+    /// The lock this is in (its address; 0: none yet), which is let go while
+    /// a page comes back from the swap file.
+    home: usize,
+    /// The access now made must not wait (a fault in the kernel with
+    /// interrupts off).
+    pub no_wait: bool,
 }
 
 /// Load an address space on this CPU: page tables, LDT, and the CPU mask
@@ -468,7 +477,7 @@ impl AddressSpace {
     pub fn new() -> Option<Self> {
         let root = paging::new_root()?;
         let ldt: Box<[u64; LDT_ENTRIES]> = unsafe { Box::new_zeroed().assume_init() };
-        let mut s = AddressSpace { root, cpus: Arc::new(core::sync::atomic::AtomicU64::new(0)), ldt, regions: BTreeMap::new(), high64: BTreeMap::new() };
+        let mut s = AddressSpace { root, cpus: Arc::new(core::sync::atomic::AtomicU64::new(0)), ldt, regions: BTreeMap::new(), high64: BTreeMap::new(), home: 0, no_wait: false };
         s.map_gate();
         crate::infoseg::attach(&mut s);
         // The running thread's local information segment (mm::tlm), for
@@ -802,14 +811,14 @@ impl AddressSpace {
         if matches!(r.backing, Backing::Private) {
             crate::api::debug::memory_freed(self.root, r.base, r.base + r.size);
         }
-        let mut frames = Vec::new();
+        let mut frames = Freed::new(self);
         let mut unmapped = false;
         for i in 0..r.size / PAGE {
             let va = (r.base + i * PAGE) as u64;
             if let Some(old) = paging::unmap(self.root, va) {
                 unmapped = true;
                 if matches!(r.backing, Backing::Private) || old & paging::SW_COW != 0 {
-                    frames.push(old & paging::ADDR_MASK);
+                    frames.push(old);
                 }
             }
         }
@@ -818,9 +827,7 @@ impl AddressSpace {
         if unmapped {
             self.shootdown();
         }
-        for f in frames {
-            phys::free(f);
-        }
+        drop(frames);
         self.clear_descriptors(r.base, r.reserved_end());
         Ok(())
     }
@@ -828,13 +835,13 @@ impl AddressSpace {
     /// Commit or decommit pages (DosSetMem).
     pub fn set_mem(&mut self, addr: u32, size: u32, flags: u32) -> Result<(), VmError> {
         let root = self.root;
+        let mut frames = Freed::new(self);
         let r = self.region_mut(addr).ok_or(VmError::InvalidAddress)?;
         let first = (addr - r.base) / PAGE;
         let last = (addr + size - 1 - r.base) / PAGE;
         if r.base + (last + 1) * PAGE > r.base + r.size {
             return Err(VmError::InvalidAddress);
         }
-        let mut frames = Vec::new();
         let mut changed = false;
         for i in first..=last {
             let va = (r.base + i * PAGE) as u64;
@@ -843,7 +850,7 @@ impl AddressSpace {
                 if let Some(old) = paging::unmap(root, va) {
                     changed = true;
                     if matches!(r.backing, Backing::Private) || old & paging::SW_COW != 0 {
-                        frames.push(old & paging::ADDR_MASK);
+                        frames.push(old);
                     }
                 }
             } else if flags & pag::COMMIT != 0 {
@@ -872,7 +879,7 @@ impl AddressSpace {
             for i in first..=last {
                 let va = (r.base + i * PAGE) as u64;
                 if let Some(old) = paging::entry(root, va) {
-                    if old & PRESENT != 0 {
+                    if old & PRESENT != 0 || crate::swap::is_swapped(old) {
                         let mut e = old & !WRITABLE;
                         if flags & pag::WRITE != 0 {
                             e |= WRITABLE;
@@ -890,9 +897,7 @@ impl AddressSpace {
         if changed {
             self.shootdown();
         }
-        for f in frames {
-            phys::free(f);
-        }
+        drop(frames);
         Ok(())
     }
 
@@ -935,19 +940,165 @@ impl AddressSpace {
 
     /// Flush the TLBs of the other CPUs that have this space loaded.
     pub(crate) fn shootdown(&self) {
-        // The page-table stores before must be visible before the mask is
-        // read (a CPU joining sets its bit, then loads CR3 and walks the
-        // tables): a full fence, which a SeqCst load alone is not on x86.
-        core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
-        let mask = self.cpus.load(core::sync::atomic::Ordering::SeqCst);
-        if mask & !crate::smp::this().bit() != 0 {
-            crate::smp::tlb_shootdown(mask);
+        flush_others(&self.cpus);
+    }
+
+    /// The process is made: `lock` guards this from now on.
+    pub fn settle(lock: &SpinLock<AddressSpace>) {
+        lock.lock().home = lock as *const _ as usize;
+    }
+
+    /// Whether the calling thread may sleep: it holds no spin lock but this
+    /// address space's, and is not an interrupt handler.
+    fn can_wait(&self) -> bool {
+        !self.no_wait
+            && crate::sync::held_spin_locks() == (self.home != 0) as u32
+            && crate::smp::this().irq_depth.load(core::sync::atomic::Ordering::Relaxed) == 0
+            && crate::task::sched::current_opt().is_some_and(|t| !t.is_idle() && t.state() != crate::task::thread::State::Dead)
+    }
+
+    /// Run `f`, which sleeps, without the lock. Anything may have changed
+    /// afterwards.
+    fn relaxed<R>(&self, f: impl FnOnce() -> R) -> R {
+        match self.home {
+            0 => f(),
+            lock => unsafe { (*(lock as *const SpinLock<AddressSpace>)).relax(f) },
+        }
+    }
+
+    /// No frame was free: wait for some, if that helps and is possible.
+    #[inline(never)]
+    pub(crate) fn wait_for_memory(&mut self, va: u64) -> bool {
+        if !self.can_wait() {
+            if crate::swap::active() {
+                crate::swap::cannot_wait("memory for", va);
+            }
+            return false;
+        }
+        self.relaxed(crate::swap::wait_for_memory)
+    }
+
+    /// The page table bits a private page gets when it is mapped.
+    pub(crate) fn page_bits(&self, va: u64) -> u64 {
+        if va > u32::MAX as u64 {
+            return self.page_bits64(va);
+        }
+        let Some(r) = self.region(va as u32) else { return 0 };
+        match r.page_state(((va as u32 - r.base) / PAGE) as usize) {
+            PageState::Committed if r.flags & pag::WRITE != 0 => USER | WRITABLE,
+            PageState::Committed => USER,
+            _ => 0,
+        }
+    }
+
+    /// Read the page at `va`, whose page table entry `e` says that it is
+    /// swapped out, and those after it if they are next in the file. The
+    /// lock is let go meanwhile: on success the page was there when it was
+    /// taken again, or something else has happened to it.
+    #[inline(never)]
+    pub(crate) fn bring_in(&mut self, va: u64, e: u64) -> Result<(), Fault> {
+        use crate::swap;
+        if !self.can_wait() {
+            swap::cannot_wait("page", va);
+            return Err(Fault::NoMemory);
+        }
+        let mut n = 1;
+        if phys::free_count() > phys::low_water() {
+            // (Entries change only with the lock held.)
+            while n < swap::CLUSTER && paging::entry(self.root, va + n as u64 * PAGE as u64).is_some_and(|x| swap::follows(e, x, n)) {
+                n += 1;
+            }
+        }
+        let old: Vec<u64> = (0..n as u64).map(|k| paging::entry(self.root, va + k * PAGE as u64).unwrap_or(0)).collect();
+        let got = self.relaxed(|| {
+            let mut frames = Vec::new();
+            while frames.len() < n {
+                match phys::alloc_swapin() {
+                    Some(f) => frames.push(f),
+                    None if !frames.is_empty() => break,
+                    None if swap::wait_for_memory() => {}
+                    None => return Err(Fault::NoMemory),
+                }
+            }
+            match swap::read(e, &frames) {
+                Ok(n) => {
+                    frames.drain(n..).for_each(phys::free);
+                    Ok(frames)
+                }
+                Err(rc) => {
+                    crate::println!("swap: page {va:#x} cannot be read from the swap file (error {rc})");
+                    frames.into_iter().for_each(phys::free);
+                    Err(Fault::NoMemory)
+                }
+            }
+        })?;
+        for (k, f) in got.into_iter().enumerate() {
+            let at = va + k as u64 * PAGE as u64;
+            // Still the same entry: the same page of the same object.
+            let same = paging::entry(self.root, at) == Some(old[k]) && swap::is_swapped(old[k]);
+            // The one asked for counts as used, the others may go first.
+            let used = if k == 0 { paging::ACCESSED } else { 0 };
+            let bits = if at > u32::MAX as u64 { self.page_bits(at) } else { self.page_bits(at) & !WRITABLE | old[k] & WRITABLE };
+            if !same || !paging::map(self.root, at, f, bits | used) {
+                phys::free(f);
+            }
+        }
+        Ok(())
+    }
+
+    /// The frame of the page at `va`, committed and touched before, and the
+    /// offset in it: swapped out since, it comes back.
+    pub(crate) fn resident(&mut self, va: u64) -> Option<u64> {
+        loop {
+            let e = paging::entry(self.root, va).unwrap_or(0);
+            if e & PRESENT != 0 {
+                return Some((e & paging::ADDR_MASK) | (va & 0xfff));
+            }
+            if crate::swap::is_swapped(e) {
+                self.bring_in(va & !0xfff, e).ok()?;
+            } else if va > u32::MAX as u64 {
+                // (It was all zeros, which is not kept.)
+                if self.fault_in64(va, false) != Fault::Resolved {
+                    return None;
+                }
+            } else if !self.populate(va as u32 & !0xfff, PAGE) {
+                return None;
+            }
+        }
+    }
+
+    /// The objects with pages in `[addr, addr + len)` stay in memory from
+    /// now on: their frames get known elsewhere.
+    pub fn fix(&mut self, addr: u32, len: u32) {
+        let end = addr.saturating_add(len);
+        for r in self.regions.range_mut(..end).rev().map(|(_, r)| r).take_while(|r| r.base + r.size > addr) {
+            r.flags |= pag::FIXED;
         }
     }
 
     /// Bring the page containing `addr` in. `write` requests write access.
-    /// Returns the result for the fault handler.
+    /// Returns the result for the fault handler. Waits for memory or the
+    /// swap file if necessary, without the lock.
     pub fn fault_in(&mut self, addr: u32, write: bool) -> Fault {
+        let va = (addr & !(PAGE - 1)) as u64;
+        if cfg!(debug_assertions) && !self.can_wait() {
+            crate::swap::cannot_wait("(debug) page", va);
+        }
+        loop {
+            match self.fault_once(addr, write) {
+                Fault::Swapped => {
+                    let e = paging::entry(self.root, va).unwrap_or(0);
+                    if let Err(f) = self.bring_in(va, e) {
+                        return f;
+                    }
+                }
+                Fault::NoMemory if self.wait_for_memory(va) => {}
+                f => return f,
+            }
+        }
+    }
+
+    fn fault_once(&mut self, addr: u32, write: bool) -> Fault {
         let root = self.root;
         let Some(r) = self.region_mut(addr) else { return Fault::Invalid };
         let i = ((addr - r.base) / PAGE) as usize;
@@ -968,17 +1119,22 @@ impl AddressSpace {
             PageState::NoAccess => return Fault::Protection,
             PageState::Committed => {}
         }
-        if write && r.flags & pag::WRITE == 0 {
-            return Fault::Protection;
-        }
         if r.flags & (pag::READ | pag::WRITE | pag::EXECUTE) == 0 {
             return Fault::Protection;
         }
+        // (The object's access is that of its last DosSetMem, perhaps for
+        // another part of it: a page that was touched has its own.)
         if let Some(e) = paging::entry(root, va) {
             if e & PRESENT != 0 {
                 // Present but faulted: a protection problem.
                 return if write && e & WRITABLE == 0 { Fault::Protection } else { Fault::Resolved };
             }
+            if crate::swap::is_swapped(e) {
+                return Fault::Swapped;
+            }
+        }
+        if write && r.flags & pag::WRITE == 0 {
+            return Fault::Protection;
         }
         let frame = match &r.backing {
             Backing::Private => phys::alloc_user(),
@@ -1105,7 +1261,7 @@ impl AddressSpace {
         let mut done = 0usize;
         while done < data.len() {
             let va = addr as u64 + done as u64;
-            let Some(pa) = paging::translate(self.root, va) else { return false };
+            let Some(pa) = self.resident(va) else { return false };
             let n = (PAGE as usize - (va as usize & 0xfff)).min(data.len() - done);
             unsafe { core::ptr::copy_nonoverlapping(data[done..].as_ptr(), phys::phys_to_virt(pa), n) };
             done += n;
@@ -1134,7 +1290,7 @@ impl AddressSpace {
         let mut done = 0usize;
         while done < data.len() {
             let va = addr as u64 + done as u64;
-            let Some(pa) = paging::translate(self.root, va) else { return false };
+            let Some(pa) = self.resident(va) else { return false };
             let n = (PAGE as usize - (va as usize & 0xfff)).min(data.len() - done);
             unsafe { core::ptr::copy_nonoverlapping(data[done..].as_ptr(), phys::phys_to_virt(pa), n) };
             done += n;
@@ -1150,7 +1306,7 @@ impl AddressSpace {
         let mut done = 0usize;
         while done < out.len() {
             let va = addr as u64 + done as u64;
-            let Some(pa) = paging::translate(self.root, va) else { return false };
+            let Some(pa) = self.resident(va) else { return false };
             let n = (PAGE as usize - (va as usize & 0xfff)).min(out.len() - done);
             unsafe { core::ptr::copy_nonoverlapping(phys::phys_to_virt(pa), out[done..].as_mut_ptr(), n) };
             done += n;
@@ -1162,22 +1318,41 @@ impl AddressSpace {
     /// loader, regardless of user protection.
     pub fn populate(&mut self, base: u32, size: u32) -> bool {
         let root = self.root;
-        let Some(r) = self.region_mut(base) else { return false };
-        let first = ((base - r.base) / PAGE) as usize;
-        let n = size.div_ceil(PAGE) as usize;
-        for i in first..first + n {
+        let mut at = base & !(PAGE - 1);
+        let end = at as u64 + size.next_multiple_of(PAGE) as u64;
+        // (The object is looked up for each page: it may be gone after a
+        // wait.)
+        while (at as u64) < end {
+            let va = at as u64;
+            let Some(r) = self.region_mut(at) else { return false };
+            let i = ((at - r.base) / PAGE) as usize;
             if r.page_state(i) == PageState::Reserved {
                 r.set_page_state(i, PageState::Committed);
             }
-            let va = (r.base + i as u32 * PAGE) as u64;
-            if paging::translate(root, va).is_some() {
+            let e = paging::entry(root, va).unwrap_or(0);
+            if e & PRESENT != 0 {
+                at = at.wrapping_add(PAGE);
+                if at == 0 {
+                    break;
+                }
+                continue;
+            }
+            if crate::swap::is_swapped(e) {
+                if self.bring_in(va, e).is_err() {
+                    return false;
+                }
                 continue;
             }
             let frame = match &r.backing {
                 Backing::Private => phys::alloc_user(),
                 Backing::Shared(s) => s.frame(i),
             };
-            let Some(frame) = frame else { return false };
+            let Some(frame) = frame else {
+                if self.wait_for_memory(va) {
+                    continue;
+                }
+                return false;
+            };
             let mut flags = USER;
             if r.flags & pag::WRITE != 0 {
                 flags |= WRITABLE;
@@ -1328,6 +1503,7 @@ pub fn alias(src: &SpinLock<AddressSpace>, dst: &SpinLock<AddressSpace>, addr: u
     let end = addr.checked_add(len).ok_or(87u32)?.next_multiple_of(PAGE);
     let frames: Vec<u64> = {
         let mut s = src.lock();
+        s.fix(first, end - first);
         if !s.check(first, end - first, write) {
             return Err(487);
         }
@@ -1367,6 +1543,53 @@ pub fn alias(src: &SpinLock<AddressSpace>, dst: &SpinLock<AddressSpace>, addr: u
     Ok(base + (addr - first))
 }
 
+/// Flush the TLBs of the other CPUs that run the process (`cpus`).
+fn flush_others(cpus: &core::sync::atomic::AtomicU64) {
+    // The page-table stores before must be visible before the mask is
+    // read (a CPU joining sets its bit, then loads CR3 and walks the
+    // tables): a full fence, which a SeqCst load alone is not on x86.
+    core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+    let mask = cpus.load(core::sync::atomic::Ordering::SeqCst);
+    if mask & !crate::smp::this().bit() != 0 {
+        crate::smp::tlb_shootdown(mask);
+    }
+}
+
+/// Frames of pages just unmapped, to be freed once no CPU can reach them
+/// through its TLB any more. Some at a time: a list of all of a large
+/// object's would itself take memory, which there may be none of.
+pub(crate) struct Freed {
+    cpus: Arc<core::sync::atomic::AtomicU64>,
+    frames: Vec<u64>,
+}
+
+impl Freed {
+    pub fn new(space: &AddressSpace) -> Freed {
+        Freed { cpus: space.cpus.clone(), frames: Vec::new() }
+    }
+
+    /// The frame of the old entry `e`.
+    pub fn push(&mut self, e: u64) {
+        self.frames.push(e & paging::ADDR_MASK);
+        if self.frames.len() == 1024 {
+            self.flush();
+        }
+    }
+
+    pub fn flush(&mut self) {
+        if !self.frames.is_empty() {
+            flush_others(&self.cpus);
+            self.frames.drain(..).for_each(phys::free);
+        }
+    }
+}
+
+impl Drop for Freed {
+    fn drop(&mut self) {
+        self.flush();
+    }
+}
+
 impl Drop for AddressSpace {
     fn drop(&mut self) {
         // Never free the tables we are running on.
@@ -1401,6 +1624,8 @@ impl Drop for AddressSpace {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Fault {
     Resolved,
+    /// In the swap file (`fault_in` and `fault_in64` do not return it).
+    Swapped,
     Guard,
     Invalid,
     Protection,

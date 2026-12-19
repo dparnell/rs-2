@@ -18,6 +18,8 @@
 //! - `net`: loopback TCP (1 MB echoed), UDP, a refused connection, timeouts,
 //!   name lookup
 //! - `process`: Command with piped output (CMD /C ECHO)
+//! - `swap [MB [SECONDS [THREADS]]]`: fills so much memory, more than the
+//!   machine has, and checks its contents until the time is over
 //! - `host HOST:PORT`: an HTTP GET from a host server (tools/scripts:
 //!   `python3 -m http.server`)
 //!
@@ -978,6 +980,86 @@ mod map {
     pub const FAILED: *mut u8 = !0usize as *mut u8;
 }
 
+/// Memory that has to go to the swap file and come back: each thread has
+/// its share, in which every page says who wrote it and how often, and
+/// picks pages at random. Now and then the kernel reads and writes them
+/// (a file), and some become zero again.
+fn swap(t: &mut T, mb: usize, seconds: usize, threads: usize) {
+    const WORDS: usize = 1024;
+    // The contents of page `p` written for the `n`th time (0: never).
+    let word = |p: usize, n: u32, w: usize| (n as u64 * 0x9e37_79b9 + p as u64 * 0x85eb_ca6b + w as u64).wrapping_mul(0xc2b2_ae3d) as u32;
+    let start = Instant::now();
+    let (ops, bad, files) = (AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0));
+    std::thread::scope(|sc| {
+        for k in 0..threads {
+            let (ops, bad, files) = (&ops, &bad, &files);
+            sc.spawn(move || {
+                let each = mb * 256 / threads / 1024;
+                // In pieces of 4 MB, and not all of the address space.
+                let mut mem: Vec<Vec<u32>> = Vec::new();
+                for _ in 0..each {
+                    let mut v: Vec<u32> = Vec::new();
+                    if v.try_reserve_exact(1024 * WORDS).is_err() {
+                        println!("thread {k}: no more than {} MB", mem.len() * 4);
+                        break;
+                    }
+                    v.resize(1024 * WORDS, 0);
+                    mem.push(v);
+                }
+                let pages = mem.len() * 1024;
+                let mut times = vec![0u32; pages];
+                let path = format!("C:\\SWAPTST{k}.TMP");
+                let (mut x, mut n) = (k as u32 + 1, 0usize);
+                while pages != 0 && (n < 2 * pages || start.elapsed().as_secs() < seconds as u64) {
+                    // All of them once in a row, then at random.
+                    x ^= x << 13;
+                    x ^= x >> 17;
+                    x ^= x << 5;
+                    let p = if n < pages { n } else { x as usize % pages };
+                    n += 1;
+                    let page = &mut mem[p / 1024][p % 1024 * WORDS..][..WORDS];
+                    let is = times[p];
+                    if let Some(w) = (0..WORDS).find(|&w| page[w] != if is == 0 { 0 } else { word(p + (k << 24), is, w) }) {
+                        if bad.fetch_add(1, Ordering::Relaxed) < 5 {
+                            println!("thread {k} page {p} word {w}: {:#x} at {:p}, written {is} times", page[w], &page[w]);
+                        }
+                    }
+                    if x >> 24 < 8 {
+                        page.fill(0);
+                        times[p] = 0;
+                        continue;
+                    }
+                    if x >> 24 < 160 {
+                        times[p] += 1;
+                        for (w, v) in page.iter_mut().enumerate() {
+                            *v = word(p + (k << 24), is + 1, w);
+                        }
+                    }
+                    if x >> 12 & 0xfff == 0 {
+                        // 64 pages out to a file and in again over zeros.
+                        let first = p % 1024 / 64 * 64;
+                        let part = &mut mem[p / 1024][first * WORDS..][..64 * WORDS];
+                        let b = unsafe { std::slice::from_raw_parts_mut(part.as_mut_ptr() as *mut u8, 64 * 4096) };
+                        let r = std::fs::write(&path, &*b).and_then(|_| {
+                            b.fill(0);
+                            std::fs::File::open(&path)?.read_exact(b)
+                        });
+                        if let Err(e) = r {
+                            bad.fetch_add(1, Ordering::Relaxed);
+                            println!("thread {k}: file: {e}");
+                        }
+                        files.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+                let _ = std::fs::remove_file(&path);
+                ops.fetch_add(n, Ordering::Relaxed);
+            });
+        }
+    });
+    let (ops, bad, files) = (ops.into_inner(), bad.into_inner(), files.into_inner());
+    t.check(&format!("{mb} MB: {ops} pages checked, {files} files"), bad == 0, format!("{bad} wrong"));
+}
+
 /// A child process that touches memory it may not.
 #[cfg(target_pointer_width = "64")]
 fn child_fault(how: &str) -> ! {
@@ -1251,6 +1333,12 @@ fn main() {
             std::io::stderr().write_all(&vec![b'e'; 300_000]).unwrap();
             print!("{}", "o".repeat(200_000));
             return;
+        }
+        Some(&"swap") => {
+            let n = |i: usize, d: usize| want.get(i).and_then(|v| v.parse().ok()).unwrap_or(d);
+            swap(&mut t, n(1, 256), n(2, 30), n(3, 4));
+            println!("stdtest: {} passed, {} failed", t.pass, t.fail);
+            std::process::exit((t.fail != 0) as i32);
         }
         #[cfg(target_pointer_width = "64")]
         Some(&"child-records") => {

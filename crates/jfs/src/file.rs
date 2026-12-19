@@ -304,6 +304,15 @@ impl<D: BlockDevice> Volume<D> {
         Ok(())
     }
 
+    /// Where the file's data is: (offset in the file, length, offset on the
+    /// volume), in bytes. Blocks allocated but never written count as a gap.
+    pub fn disk_runs(&mut self, e: &Entry) -> Result<Vec<(u64, u64, u64)>> {
+        let i = self.read_inode(e.ino)?;
+        let (x, _) = self.xt_load(&i)?;
+        let l = self.l2bsize;
+        Ok(x.iter().filter(|e| e.flag & xad::NOTRECORDED == 0).map(|e| (e.off << l, (e.len as u64) << l, e.addr << l)).collect())
+    }
+
     /// Bytes allocated to a file's data.
     pub fn allocated(&mut self, e: &Entry) -> Result<u64> {
         let i = self.read_inode(e.ino)?;

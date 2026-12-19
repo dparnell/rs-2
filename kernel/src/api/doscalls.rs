@@ -932,7 +932,7 @@ fn dos16_free_seg(c: &mut Ctx) -> u32 {
 }
 
 fn dos16_mem_avail(c: &mut Ctx) -> u32 {
-    let free = crate::mm::phys::free_count() * 4096;
+    let free = (crate::mm::phys::free_count() + crate::swap::free_pages()) * 4096;
     c.write_u32(c.ptr(0), free.min(u32::MAX as u64) as u32);
     0
 }
@@ -1163,7 +1163,7 @@ fn dos16_get_mod_handle(c: &mut Ctx) -> u32 {
 
 fn sys_info_value(c: &Ctx, i: u32) -> u32 {
     let total = crate::mm::phys::total_frames() * 4096;
-    let free = crate::mm::phys::free_count() * 4096;
+    let free = (crate::mm::phys::free_count() + crate::swap::free_pages()) * 4096;
     match i {
         1 => 260,              // QSV_MAX_PATH_LENGTH
         2 => 16,               // QSV_MAX_TEXT_SESSIONS

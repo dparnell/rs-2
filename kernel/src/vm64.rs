@@ -19,7 +19,7 @@ use alloc::vec::Vec;
 
 use crate::mm::paging::{self, PRESENT, USER, WRITABLE};
 use crate::mm::phys;
-use crate::vm::{pag, AddressSpace, Fault, PageState, VmError, PAGE, TILE};
+use crate::vm::{pag, AddressSpace, Fault, Freed, PageState, VmError, PAGE, TILE};
 
 pub const ARENA64_BASE: u64 = 0x1_0000_0000;
 pub const ARENA64_TOP: u64 = 0x80_0000_0000;
@@ -253,7 +253,7 @@ impl AddressSpace {
 
     /// Unmap and free the frames of `[addr, end)`.
     fn drop_frames64(&mut self, addr: u64, end: u64) {
-        let mut frames = Vec::new();
+        let mut frames = Freed::new(self);
         for b in self.overlapping64(addr, end) {
             let r = &self.high64[&b];
             let mut va = addr.max(r.base);
@@ -261,18 +261,13 @@ impl AddressSpace {
             while va < stop {
                 if r.pages[((va - r.base) / PAGE64) as usize].state() != PageState::Reserved {
                     if let Some(old) = paging::unmap(self.root, va) {
-                        frames.push(old & paging::ADDR_MASK);
+                        frames.push(old);
                     }
                 }
                 va += PAGE64;
             }
         }
-        if !frames.is_empty() {
-            self.shootdown();
-        }
-        for f in frames {
-            phys::free(f);
-        }
+        drop(frames);
     }
 
     /// mprotect: the pages of `[addr, addr+size)` get access `prot` (0:
@@ -316,22 +311,17 @@ impl AddressSpace {
     /// DosFreeMem of an object in the 64-bit arena.
     pub fn free64(&mut self, base: u64) -> Result<(), VmError> {
         let r = self.high64.remove(&base).ok_or(VmError::InvalidAddress)?;
-        let mut frames = Vec::new();
+        let mut frames = Freed::new(self);
         for i in 0..r.size / PAGE64 {
             if r.pages[i as usize].state() == PageState::Reserved {
                 // Never mapped while reserved (set_mem64 unmaps on decommit).
                 continue;
             }
             if let Some(old) = paging::unmap(self.root, r.base + i * PAGE64) {
-                frames.push(old & paging::ADDR_MASK);
+                frames.push(old);
             }
         }
-        if !frames.is_empty() {
-            self.shootdown();
-        }
-        for f in frames {
-            phys::free(f);
-        }
+        drop(frames);
         Ok(())
     }
 
@@ -341,13 +331,13 @@ impl AddressSpace {
             return Err(VmError::InvalidParameter);
         }
         let root = self.root;
+        let mut frames = Freed::new(self);
         let r = self.region64_mut(addr).ok_or(VmError::InvalidAddress)?;
         let first = (addr - r.base) / PAGE64;
         let last = (addr + size - 1 - r.base) / PAGE64;
         if last >= r.size / PAGE64 {
             return Err(VmError::InvalidAddress);
         }
-        let mut frames = Vec::new();
         let mut changed = false;
         for i in first..=last {
             let va = r.base + i * PAGE64;
@@ -356,7 +346,7 @@ impl AddressSpace {
                 p.set_state(PageState::Reserved);
                 if let Some(old) = paging::unmap(root, va) {
                     changed = true;
-                    frames.push(old & paging::ADDR_MASK);
+                    frames.push(old);
                 }
                 continue;
             }
@@ -373,9 +363,7 @@ impl AddressSpace {
         if changed {
             self.shootdown();
         }
-        for f in frames {
-            phys::free(f);
-        }
+        drop(frames);
         Ok(())
     }
 
@@ -417,6 +405,27 @@ impl AddressSpace {
         if addr <= u32::MAX as u64 {
             return self.fault_in(addr as u32, write);
         }
+        let va = addr & !(PAGE64 - 1);
+        loop {
+            match self.fault_once64(addr, write) {
+                Fault::Swapped => {
+                    let e = paging::entry(self.root, va).unwrap_or(0);
+                    if let Err(f) = self.bring_in(va, e) {
+                        return f;
+                    }
+                }
+                Fault::NoMemory if self.wait_for_memory(va) => {}
+                f => return f,
+            }
+        }
+    }
+
+    /// `page_bits` in the 64-bit arena.
+    pub(crate) fn page_bits64(&self, va: u64) -> u64 {
+        self.region64(va).map_or(0, |r| r.pages[((va - r.base) / PAGE64) as usize].bits())
+    }
+
+    fn fault_once64(&mut self, addr: u64, write: bool) -> Fault {
         let root = self.root;
         let Some(r) = self.region64_mut(addr) else { return Fault::Invalid };
         let i = ((addr - r.base) / PAGE64) as usize;
@@ -438,6 +447,9 @@ impl AddressSpace {
         if let Some(e) = paging::entry(root, va) {
             if e & PRESENT != 0 {
                 return if write && e & WRITABLE == 0 { Fault::Protection } else { Fault::Resolved };
+            }
+            if crate::swap::is_swapped(e) {
+                return Fault::Swapped;
             }
         }
         let Some(frame) = phys::alloc_user() else { return Fault::NoMemory };
@@ -519,11 +531,11 @@ impl AddressSpace {
     }
 
     /// Walk the present pages of `[addr, addr+len)`, page by page.
-    fn copy64(&self, addr: u64, len: usize, mut f: impl FnMut(u64, usize, usize)) -> bool {
+    fn copy64(&mut self, addr: u64, len: usize, mut f: impl FnMut(u64, usize, usize)) -> bool {
         let mut done = 0usize;
         while done < len {
             let va = addr + done as u64;
-            let Some(pa) = paging::translate(self.root, va) else { return false };
+            let Some(pa) = self.resident(va) else { return false };
             let n = (PAGE as usize - (va as usize & 0xfff)).min(len - done);
             f(pa, done, n);
             done += n;

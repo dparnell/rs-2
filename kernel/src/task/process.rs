@@ -322,7 +322,8 @@ pub fn exec(p: ExecParams<'_>) -> Result<Arc<Process>, u32> {
 
     // Information area: PIB, TIBs, local infoseg.
     let info = space
-        .alloc_instance(info_base(), info::SIZE, pag::READ | pag::WRITE | pag::COMMIT, SegKind::Data)
+        // (The scheduler writes to it at every switch.)
+        .alloc_instance(info_base(), info::SIZE, pag::READ | pag::WRITE | pag::COMMIT | pag::FIXED, SegKind::Data)
         .map_err(|e| e.code())?;
     let pid = NEXT_PID.fetch_add(1, Ordering::Relaxed);
     let ppid = p.parent.as_ref().map_or(0, |q| q.pid);
@@ -531,6 +532,7 @@ pub fn exec(p: ExecParams<'_>) -> Result<Arc<Process>, u32> {
         w32_dispatch: AtomicU32::new(0),
         host64: AtomicBool::new(false),
     });
+    AddressSpace::settle(&proc.space);
     let stack_bottom = if is64 { stack_flat - STACK64 } else if is_w32 { w32_stack.1 } else { stack_flat.saturating_sub(start.stack.flat.min(0x10000).max(0x1000)) };
     let t = proc.new_thread(frame, stack_bottom, stack_flat)?;
     {

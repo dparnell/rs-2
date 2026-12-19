@@ -157,6 +157,12 @@ pub trait FsFile: Send + Sync {
     fn flush(&self) -> Result<(), u32> {
         Ok(())
     }
+    /// Where the data is on the volume's device: (offset in the file,
+    /// length, offset on the device), in bytes, without gaps. For the swap
+    /// file, on the file systems the system is installed on.
+    fn disk_runs(&self) -> Result<Vec<(u64, u64, u64)>, u32> {
+        Err(err::NOT_SUPPORTED)
+    }
     fn read_eas(&self) -> Result<Vec<Ea>, u32> {
         Ok(Vec::new())
     }
@@ -823,6 +829,7 @@ fn file_buffer(n: usize) -> Result<Arc<[u8]>, u32> {
     const ARC_HEADER: usize = 16;
     let size = n.checked_add(ARC_HEADER).ok_or(err::NOT_ENOUGH_MEMORY)?.next_multiple_of(8);
     if !crate::mm::heap::prepare(size) {
+        crate::swap::make_room(size as u64);
         cache::reclaim(size.div_ceil(4096) as u64);
         if !crate::mm::heap::prepare(size) {
             return Err(err::NOT_ENOUGH_MEMORY);
@@ -858,6 +865,8 @@ fn load_module_file(path: &str) -> Result<Arc<[u8]>, u32> {
     let f = fs_of(&p)?.open(&p.rel())?;
     let size = f.size();
     if size > LARGE_MODULE {
+        // The file and the program made of it.
+        crate::swap::make_room(2 * size);
         let mut h = alloc::vec![0u8; 64 << 10];
         let n = f.read(0, &mut h)?;
         h.truncate(n);

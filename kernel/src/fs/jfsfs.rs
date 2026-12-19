@@ -311,6 +311,11 @@ impl FsFile for JfsFile {
         i
     }
 
+    fn disk_runs(&self) -> Result<Vec<(u64, u64, u64)>, u32> {
+        let e = self.entry.lock().clone();
+        self.fs.vol.lock().disk_runs(&e).map_err(map)
+    }
+
     fn read_eas(&self) -> Result<Vec<Ea>, u32> {
         let e = self.entry.lock().clone();
         self.fs.vol.lock().read_eas(&e).map(from_hpfs).map_err(map)

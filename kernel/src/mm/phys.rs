@@ -182,16 +182,27 @@ pub fn alloc() -> Option<u64> {
 
 /// Frames kept back from user memory so the kernel (heap, page tables,
 /// DMA buffers) can still allocate when programs have used up the rest.
-const USER_RESERVE: u64 = 1024;
+pub const USER_RESERVE: u64 = 1024;
 
 /// Allocate one zeroed frame for user memory: fails (the program sees an
 /// exception or ERROR_NOT_ENOUGH_MEMORY) once only the kernel's reserve is
 /// left.
 pub fn alloc_user() -> Option<u64> {
+    alloc_above(USER_RESERVE)
+}
+
+/// [`alloc_user`] for a page coming back from the swap file: it may go
+/// further down, so that a program waiting for its own page gets on while
+/// others use up what there is.
+pub fn alloc_swapin() -> Option<u64> {
+    alloc_above(USER_RESERVE * 3 / 4)
+}
+
+fn alloc_above(reserve: u64) -> Option<u64> {
     let p = {
         let mut g = FRAMES.lock();
         let f = g.as_mut()?;
-        if f.free <= USER_RESERVE {
+        if f.free <= reserve {
             return None;
         }
         f.alloc_high()?
@@ -216,7 +227,7 @@ pub fn alloc_spare() -> Option<u64> {
 }
 
 /// Fewer free frames than this: the disk cache gives some of its own back
-/// (fs::cache) and takes no more.
+/// (fs::cache) and takes no more, and pages go to the swap file (swap.rs).
 pub fn low_water() -> u64 {
     (total_frames() / 64).clamp(2 * USER_RESERVE, 16384)
 }

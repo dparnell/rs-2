@@ -1603,7 +1603,8 @@ pub fn dos16_find_next(c: &mut Ctx) -> u32 {
 }
 
 pub fn dos_find_close(c: &mut Ctx) -> u32 {
-    match c.process.searches.lock().remove(&c.arg(0)) {
+    let h = c.arg(0);
+    match c.process.searches.lock().remove(&h) {
         Some(_) => 0,
         None => err::INVALID_HANDLE,
     }

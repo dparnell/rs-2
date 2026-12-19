@@ -62,6 +62,7 @@ pub fn map(root: u64, va: u64, pa: u64, flags: u64) -> bool {
     let inter = flags & USER;
     match walk(root, va, true, inter) {
         Some(e) => {
+            crate::swap::release(*e);
             *e = (pa & ADDR_MASK) | flags | PRESENT;
             if root == current_root() {
                 arch::invlpg(va);
@@ -72,11 +73,13 @@ pub fn map(root: u64, va: u64, pa: u64, flags: u64) -> bool {
     }
 }
 
-/// Remove a mapping; returns the old entry.
+/// Remove a mapping; returns the old entry if a page was there (one
+/// swapped out gives its place in the swap file back).
 pub fn unmap(root: u64, va: u64) -> Option<u64> {
     let e = walk(root, va, false, 0)?;
     let old = *e;
     *e = 0;
+    crate::swap::release(old);
     if root == current_root() {
         arch::invlpg(va);
     }

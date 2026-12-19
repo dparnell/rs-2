@@ -408,6 +408,14 @@ impl<D: BlockDevice> Volume<D> {
 
     fn fat_entry(&self, c: u32) -> Result<u32> {
         let bps = self.bps;
+        // Following a chain, the sector is mostly that of the last look.
+        if self.fat_type != FatType::Fat12 {
+            let off = c * if self.fat_type == FatType::Fat32 { 4 } else { 2 };
+            let (lba, i) = ((self.reserved + off / bps) as u64, (off % bps) as usize);
+            if let Some((_, sec)) = self.fat_cache.borrow().last().filter(|(l, _)| *l == lba) {
+                return Ok(if self.fat_type == FatType::Fat32 { rd32(sec, i) & 0x0fff_ffff } else { rd16(sec, i) as u32 });
+            }
+        }
         let mut sec = vec![0u8; bps as usize];
         match self.fat_type {
             FatType::Fat12 => {
@@ -539,8 +547,46 @@ impl<D: BlockDevice> Volume<D> {
         Ok(v)
     }
 
+    /// How many clusters a chain has, and its last one.
+    fn chain_end(&self, start: u32) -> Result<(u32, Option<u32>)> {
+        let (mut n, mut last, mut c) = (0, None, start);
+        while c >= 2 {
+            (n, last) = (n + 1, Some(c));
+            if n > self.clusters {
+                return Err(Error::Corrupt);
+            }
+            match self.next_cluster(c)? {
+                Some(x) => c = x,
+                None => break,
+            }
+        }
+        Ok((n, last))
+    }
+
     /// Allocate a zeroed cluster and link it after `prev` (if any).
     fn alloc_cluster(&mut self, prev: Option<u32>) -> Result<u32> {
+        let c = self.take_cluster(prev)?;
+        self.zero_clusters(c, 1)?;
+        Ok(c)
+    }
+
+    /// Zeros in `n` clusters from `c` on.
+    fn zero_clusters(&mut self, c: u32, n: u32) -> Result<()> {
+        if n == 0 {
+            return Ok(());
+        }
+        let (mut lba, mut left) = (self.cluster_lba(c), n as u64 * self.spc as u64);
+        let zero = vec![0u8; left.min(128) as usize * self.bps as usize];
+        while left != 0 {
+            let k = left.min(128);
+            self.dev.write(lba, &zero[..k as usize * self.bps as usize])?;
+            (lba, left) = (lba + k, left - k);
+        }
+        Ok(())
+    }
+
+    /// Allocate a cluster, with whatever is in it, and link it after `prev`.
+    fn take_cluster(&mut self, prev: Option<u32>) -> Result<u32> {
         let n = self.clusters;
         for i in 0..n {
             let c = 2 + (self.hint - 2 + i) % n;
@@ -548,10 +594,6 @@ impl<D: BlockDevice> Volume<D> {
                 self.set_fat_entry(c, self.eoc())?;
                 if let Some(p) = prev {
                     self.set_fat_entry(p, c)?;
-                }
-                let zero = vec![0u8; self.bps as usize];
-                for s in 0..self.spc as u64 {
-                    self.write_sector(self.cluster_lba(c) + s, &zero)?;
                 }
                 self.hint = c + 1;
                 if let Some(f) = self.free_count.as_mut() {
@@ -564,11 +606,16 @@ impl<D: BlockDevice> Volume<D> {
     }
 
     fn free_chain(&mut self, start: u32) -> Result<()> {
-        for c in self.chain(start)? {
+        // (The chain's end is found first: a damaged one stays as it is.)
+        let (n, _) = self.chain_end(start)?;
+        let mut c = start;
+        for _ in 0..n {
+            let next = self.next_cluster(c)?;
             self.set_fat_entry(c, 0)?;
             if let Some(f) = self.free_count.as_mut() {
                 *f += 1;
             }
+            c = next.unwrap_or(0);
         }
         Ok(())
     }
@@ -1189,20 +1236,59 @@ impl<D: BlockDevice> Volume<D> {
         Ok(done)
     }
 
+    /// Where the file's clusters are: (offset in the file, length, offset
+    /// on the volume), in bytes, neighbours joined.
+    pub fn disk_runs(&self, e: &Entry) -> Result<Vec<(u64, u64, u64)>> {
+        let cs = self.cluster_size() as u64;
+        let mut runs: Vec<(u64, u64, u64)> = Vec::new();
+        if e.cluster == 0 {
+            return Ok(runs);
+        }
+        let (mut c, mut at) = (e.cluster, 0);
+        loop {
+            let disk = self.cluster_lba(c) * self.bps as u64;
+            match runs.last_mut() {
+                Some(r) if r.2 + r.1 == disk => r.1 += cs,
+                _ => runs.push((at, cs, disk)),
+            }
+            at += cs;
+            match self.next_cluster(c)? {
+                Some(_) if at / cs > self.clusters as u64 => return Err(Error::Corrupt),
+                Some(n) => c = n,
+                None => return Ok(runs),
+            }
+        }
+    }
+
     /// Make sure the chain covers `len` bytes.
     fn ensure_clusters(&mut self, e: &mut Entry, len: u64) -> Result<()> {
         let cs = self.cluster_size() as u64;
-        let need = len.div_ceil(cs) as usize;
-        let chain = if e.cluster == 0 { Vec::new() } else { self.chain(e.cluster)? };
-        let mut last = chain.last().copied();
-        for _ in chain.len()..need {
-            let c = self.alloc_cluster(last)?;
+        let need = len.div_ceil(cs) as u32;
+        let (have, mut last) = self.chain_end(e.cluster)?;
+        // Clusters that follow one another get their zeros together.
+        let (mut first, mut n) = (0, 0);
+        for _ in have..need {
+            let c = match self.take_cluster(last) {
+                Ok(c) => c,
+                Err(x) => {
+                    self.zero_clusters(first, n)?;
+                    return Err(x);
+                }
+            };
             if e.cluster == 0 {
                 e.cluster = c;
             }
             last = Some(c);
+            if n != 0 && c != first + n {
+                self.zero_clusters(first, n)?;
+                n = 0;
+            }
+            if n == 0 {
+                first = c;
+            }
+            n += 1;
         }
-        Ok(())
+        self.zero_clusters(first, n)
     }
 
     /// Change the file size (truncate or extend with zeros).
@@ -1223,14 +1309,22 @@ impl<D: BlockDevice> Volume<D> {
                 self.write(&mut tmp, old as u64, &zeros[..n], now)?;
             }
         } else if e.cluster != 0 {
-            let keep = len.div_ceil(cs) as usize;
-            let chain = self.chain(e.cluster)?;
+            let keep = len.div_ceil(cs);
             if keep == 0 {
                 self.free_chain(e.cluster)?;
                 e.cluster = 0;
-            } else if keep < chain.len() {
-                self.free_chain(chain[keep])?;
-                self.set_fat_entry(chain[keep - 1], self.eoc())?;
+            } else {
+                let mut last = e.cluster;
+                for _ in 1..keep {
+                    match self.next_cluster(last)? {
+                        Some(c) => last = c,
+                        None => break,
+                    }
+                }
+                if let Some(c) = self.next_cluster(last)? {
+                    self.free_chain(c)?;
+                    self.set_fat_entry(last, self.eoc())?;
+                }
             }
         }
         e.size = len;
@@ -1689,6 +1783,49 @@ mod tests {
     #[test]
     fn fat12() {
         roundtrip(1_474_560, None, FatType::Fat12);
+    }
+
+    /// `disk_runs`, as the swap file uses it: the file grown in steps beside
+    /// another, then written to where they say, reads back so.
+    #[test]
+    fn runs_are_where_the_data_is() {
+        let mut v = {
+            let dev = Mem(RefCell::new(std::vec![0u8; 80 << 20]));
+            format(&dev, &FormatParams { label: "TEST", serial: 1, fat_type: Some(FatType::Fat32), hidden_sectors: 0 }).unwrap();
+            Volume::mount(dev).unwrap()
+        };
+        let mut a = v.create_file("SWAPPER.DAT", 0, Timestamp::new(2026, 12, 20, 12, 0, 0)).unwrap();
+        let mut b = v.create_file("OTHER.DAT", 0, Timestamp::new(2026, 12, 20, 12, 0, 0)).unwrap();
+        const STEP: usize = 512 << 10;
+        for k in 1..=8usize {
+            v.set_size(&mut a, (k * STEP) as _, Timestamp::new(2026, 12, 20, 12, 0, 0)).unwrap();
+            v.write(&mut b, ((k - 1) * 5000) as _, &[0xee; 5000], Timestamp::new(2026, 12, 20, 12, 0, 0)).unwrap();
+        }
+        let runs = v.disk_runs(&a).unwrap();
+        assert!(runs.len() > 1);
+        let mut at = 0;
+        for &(off, len, disk) in &runs {
+            assert_eq!((off, (len | disk) % 512), (at, 0));
+            at += len;
+            let n = len.min((8 * STEP) as u64 - off) as usize;
+            let data: Vec<u8> = (0..n).map(|i| ((off as usize + i) / 7 + i) as u8).collect();
+            v.dev.write(disk / 512, &data).unwrap();
+        }
+        assert!(at >= (8 * STEP) as u64);
+        let mut back = std::vec![0u8; 8 * STEP];
+        assert_eq!(v.read(&a, 0, &mut back).unwrap(), 8 * STEP);
+        for &(off, len, _) in &runs {
+            let n = len.min((8 * STEP) as u64 - off) as usize;
+            assert!((0..n).all(|i| back[off as usize + i] == ((off as usize + i) / 7 + i) as u8));
+        }
+        let mut other = std::vec![0u8; 40000];
+        assert_eq!(v.read(&b, 0, &mut other).unwrap(), 40000);
+        assert!(other.iter().all(|&x| x == 0xee));
+        // Smaller and larger again: the same sizes, and zeros in the new part.
+        v.set_size(&mut a, STEP as _, Timestamp::new(2026, 12, 20, 12, 0, 0)).unwrap();
+        v.set_size(&mut a, (3 * STEP) as _, Timestamp::new(2026, 12, 20, 12, 0, 0)).unwrap();
+        assert_eq!(v.read(&a, 0, &mut back).unwrap(), 3 * STEP);
+        assert!(back[STEP..3 * STEP].iter().all(|&x| x == 0));
     }
 
     #[test]

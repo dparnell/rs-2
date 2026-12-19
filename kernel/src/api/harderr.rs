@@ -246,6 +246,9 @@ impl BlockDev for HardErrDev {
     fn cache(&self) -> Option<&crate::fs::cache::Cache> {
         self.0.cache()
     }
+    fn uncached(&self) -> Option<Arc<dyn BlockDev>> {
+        self.0.uncached()
+    }
     fn usb_device(&self) -> Option<crate::drivers::xhci::Handle> {
         self.0.usb_device()
     }
