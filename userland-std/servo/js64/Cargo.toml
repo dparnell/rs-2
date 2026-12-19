@@ -1,0 +1,14 @@
+[package]
+name = "js64"
+description = "JS64.EXE: SpiderMonkey in a console program (docs/SERVO.md, stage 3)"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[features]
+# Machine code for JavaScript; without it everything is interpreted.
+jit = ["mozjs/jit"]
+
+[dependencies]
+rs2libc = { path = "../../rs2libc" }
+mozjs = { version = "=0.28.0", default-features = false, features = ["libz-sys", "intl"] }

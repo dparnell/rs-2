@@ -277,9 +277,22 @@ pub unsafe extern "C" fn _exit(code: c_int) -> ! {
     loop {}
 }
 
+/// `abort`, which a program may have its own of (SpiderMonkey's is in the
+/// way of the C library's): a weak symbol, which needs assembly.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn abort() -> ! {
+unsafe extern "C" fn __rs2_abort() -> ! {
     fatal("abnormal program termination\r\n");
+}
+core::arch::global_asm!(".pushsection .text.abort,\"ax\",@progbits", ".weak abort", ".type abort,@function", "abort: jmp {}", ".popsection", sym __rs2_abort);
+
+unsafe extern "C" {
+    pub fn abort() -> !;
+}
+
+/// Compiled in by -fstack-protector: the function's frame was overwritten.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn __stack_chk_fail() -> ! {
+    fatal("*** stack smashing detected ***: terminated\r\n");
 }
 
 /// The program's full path (DosQueryModuleName).

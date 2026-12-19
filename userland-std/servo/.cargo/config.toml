@@ -1,0 +1,13 @@
+# On top of ../.cargo/config.toml.
+[build]
+target = "x86_64-unknown-linux-gnu"
+rustc-wrapper = "./rustc.sh"
+
+[env]
+# SpiderMonkey is compiled with our headers, not downloaded ready-made.
+MOZJS_FROM_SOURCE = "1"
+# Its tools for the build itself.
+HOST_CC = "clang"
+HOST_CXX = "clang++"
+READELF_x86_64_unknown_linux_gnu = { value = "../bin/readelf", relative = true }
+OBJCOPY_x86_64_unknown_linux_gnu = { value = "../bin/objcopy", relative = true }

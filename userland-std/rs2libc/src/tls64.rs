@@ -88,6 +88,21 @@ impl Module {
 struct Head {
     self_ptr: *mut Head,
     tcb: *mut Tcb,
+    reserved: [usize; 3],
+    /// FS:28h, what -fstack-protector puts in front of return addresses.
+    canary: usize,
+}
+
+/// Random, with a zero byte that string functions stop at; the same in all
+/// threads.
+fn canary() -> usize {
+    static CANARY: AtomicUsize = AtomicUsize::new(0);
+    if CANARY.load(Ordering::Relaxed) == 0 {
+        let mut c = 0usize;
+        unsafe { crate::misc::getrandom(&raw mut c as *mut c_void, size_of::<usize>(), 0) };
+        let _ = CANARY.compare_exchange(0, (c | 1 << 8) & !0xff, Ordering::Relaxed, Ordering::Relaxed);
+    }
+    CANARY.load(Ordering::Relaxed)
 }
 
 pub struct Tcb {
@@ -207,7 +222,7 @@ unsafe fn setup_fs(t: *mut Tcb, m: &Module) {
         }
         (*t).fs_end = block.add(tp);
         let head = block.add(tp) as *mut Head;
-        *head = Head { self_ptr: head, tcb: t };
+        *head = Head { self_ptr: head, tcb: t, reserved: [0; 3], canary: canary() };
         let sel = Rs2Win16Selector(0, 0, 1);
         if sel == 0 || Rs2Win16Selector(3, sel, 0xffff_ffff) == 0 || Rs2Win16Selector(2, sel, head as usize as u32) == 0 {
             crate::start::fatal("rs2libc: no selector for thread-local storage\r\n");

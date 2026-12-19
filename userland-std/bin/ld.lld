@@ -1,0 +1,23 @@
+#!/bin/bash
+# ld.lld for clang, which looks here (-B in cflags64.sh). For configure
+# scripts: they ask for a linker, and find out which functions there are by
+# linking small programs. Those programs never run, so they get no start-up
+# code, the functions of rs2libc (and the unwinder's) as mere names, and
+# libc.a; not the C++ library. Programs for rs2 are linked by ../lld.sh.
+dir=$(cd "$(dirname "$0")/.." && pwd)
+lld="$(rustc --print sysroot)/lib/rustlib/$(rustc -vV | sed -n 's/^host: //p')/bin/rust-lld"
+args=()
+for a in "$@"; do
+    case "$a" in
+        --version | -v) exec "$lld" -flavor gnu "$@" ;;
+        *crt1.o | *crti.o | *crtn.o | *crtbegin*.o | *crtend*.o | -lgcc | -lgcc_s | -lc | -lstdc++ | -lm) ;;
+        *) args+=("$a") ;;
+    esac
+done
+std=$dir/../target/std64
+[ -f "$std/libstdc++.a" ] || env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS "$dir/../userland64/c/cc64.sh" --std >&2 || exit
+names=$(mktemp "${TMPDIR:-/tmp}/names.XXXXXX")
+trap 'rm -f "$names"' EXIT
+sed -nE 's/^ *pub (unsafe )?extern "C(-unwind)?" fn ([a-zA-Z_0-9]+).*/PROVIDE(\3 = 0);/p' "$dir"/rs2libc/src/*.rs > "$names"
+echo 'PROVIDE(abort = 0); PROVIDE(environ = 0); PROVIDE(_Unwind_Backtrace = 0); PROVIDE(_Unwind_GetIP = 0);' >> "$names"
+"$lld" -flavor gnu "${args[@]}" --entry=main -T "$names" "$std/libc.a"

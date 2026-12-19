@@ -1,0 +1,15 @@
+# The port of Servo (docs/SERVO.md): a workspace of its own, because
+# SpiderMonkey and webjs (Boa) want different versions of the same ICU
+# crates. The compilers and the linker are ../.cargo/config.toml's.
+[workspace]
+resolver = "3"
+members = ["js64"]
+
+[workspace.package]
+edition = "2024"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
+
+[profile.release]
+opt-level = 2
+debug = false

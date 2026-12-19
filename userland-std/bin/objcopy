@@ -1,0 +1,5 @@
+#!/bin/sh
+# objcopy for configure scripts: rustup's llvm-objcopy, else the one on PATH.
+objcopy="$(rustc --print sysroot)/lib/rustlib/$(rustc -vV | sed -n 's/^host: //p')/bin/llvm-objcopy"
+[ -x "$objcopy" ] || objcopy=llvm-objcopy
+exec "$objcopy" "$@"

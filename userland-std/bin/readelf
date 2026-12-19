@@ -1,0 +1,6 @@
+#!/bin/bash
+# readelf for configure scripts: rustup's llvm-readobj (llvm-tools), which
+# is readelf when called by that name; else llvm-readelf on PATH.
+bin="$(rustc --print sysroot)/lib/rustlib/$(rustc -vV | sed -n 's/^host: //p')/bin"
+[ -x "$bin/llvm-readobj" ] || exec llvm-readelf "$@"
+exec -a llvm-readelf "$bin/llvm-readobj" "$@"
