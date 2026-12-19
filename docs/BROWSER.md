@@ -17,8 +17,10 @@ usable on its own:
 4. **JavaScript** through Boa with a small DOM (`userland-std/webjs`):
    scripts run once while a page loads.
 
-Porting Servo whole was ruled out: it needs SpiderMonkey (C++), WebRender
-on OpenGL and a 64-bit address space.
+Porting Servo whole was ruled out for this 32-bit program: it needs
+SpiderMonkey (C++), WebRender on OpenGL and a 64-bit address space. rs2 has
+since gained 64-bit programs and Mesa: [SERVO.md](SERVO.md) is the plan for
+a 64-bit browser on it.
 
 ## Stage 1: std for rs2
 
