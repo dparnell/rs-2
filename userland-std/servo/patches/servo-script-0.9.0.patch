@@ -1,15 +1,149 @@
 A <select>'s list must go when the element loses the focus, not when it
 gets it (a click opens the list, then gives the focus). Tooltips show
-titles, not only the alternative text of images.
+titles, not only the alternative text of images. For the browser's developer
+tools (docs/SERVO.md): the debugger is made when they are first opened, runs
+devtools/debugger.js and describes what the console shows; the element of a
+context menu is kept; evaluations may be nested.
 sha256: 3fc8f877264cb7ff9371003223bbca36fee826d06a0c5937c930af57f3c95208
 
---- a/dom/html/form_controls/htmlselectelement.rs
-+++ b/dom/html/form_controls/htmlselectelement.rs
-@@ -1028,3 +1028,3 @@
-         if let Some(event) = event.downcast::<FocusEvent>() &&
--            *event.upcast::<Event>().type_() != *"blur"
-+            *event.upcast::<Event>().type_() == *"blur"
-         {
+--- a/dom/console.rs
++++ b/dom/console.rs
+@@ -38,6 +38,8 @@
+ #[cfg(feature = "devtools")]
+ use script_bindings::codegen::PrototypeList::proto_id_to_name;
+ use script_bindings::conversions::get_dom_class;
++#[cfg(feature = "devtools")]
++use servo_config::pref;
+ use script_bindings::js::{
+     GetPropertyKeys, JS_GetOwnPropertyDescriptorById, JS_GetPropertyById, JS_GetPrototype,
+     JS_IdToValue,
+@@ -91,25 +93,37 @@
+         global: &GlobalScope,
+         level: ConsoleLogLevel,
+         messages: Vec<HandleValue>,
++        text: String,
+         include_stacktrace: IncludeStackTrace,
+     ) {
+         #[cfg(feature = "devtools")]
+         if global.devtools_chan().is_some() {
+-            rooted_vec!(let mut seen);
+-            let devtools_arguments = if messages.first().is_none_or(|message| !message.is_string())
+-            {
+-                messages
+-                    .iter()
+-                    .map(|msg| devtools::console_argument_from_handle_value(cx, *msg, &mut seen))
+-                    .collect()
+-            } else {
++            // rs2: with the tools open the debugger describes the values
++            // (and keeps objects, to be looked into); without, the text does.
++            let Some(debugger) = pref!(devtools_server_enabled)
++                .then(|| global.debugger_global(cx))
++                .flatten()
++            else {
++                let message =
++                    Self::build_message(cx, level, vec![DebuggerValue::StringValue(text)], None);
++                return Console::send_to_devtools(global, message);
++            };
++            let consumed = if messages.first().is_some_and(|message| message.is_string()) {
+                 let (formatted, consumed) = apply_sprintf_substitutions(cx, &messages);
+-                std::iter::once(DebuggerValue::StringValue(formatted))
+-                    .chain(messages.iter().skip(consumed).map(|msg| {
+-                        devtools::console_argument_from_handle_value(cx, *msg, &mut seen)
+-                    }))
+-                    .collect()
++                Some((formatted, consumed))
++            } else {
++                None
+             };
++            let rest = consumed.as_ref().map_or(0, |consumed| consumed.1);
++            let mut devtools_arguments: Vec<DebuggerValue> = consumed
++                .into_iter()
++                .map(|(formatted, _)| DebuggerValue::StringValue(formatted))
++                .collect();
++            for message in messages.iter().skip(rest) {
++                let described = debugger.function_parameter_names(cx, *message);
++                let described = described.and_then(|mut names| names.pop()).unwrap_or_default();
++                devtools_arguments.push(DebuggerValue::StringValue(format!("\u{1}{described}")));
++            }
+ 
+             let stacktrace =
+                 (include_stacktrace == IncludeStackTrace::Yes).then_some(get_js_stack(cx));
+@@ -146,7 +160,14 @@
+             stringify_handle_values(cx, &messages)
+         };
+ 
+-        Console::method_for_devtools(cx, global, level, messages, include_stacktrace);
++        Console::method_for_devtools(
++            cx,
++            global,
++            level,
++            messages,
++            embedder_msg.to_string(),
++            include_stacktrace,
++        );
+ 
+         let prefix = global.current_group_label().unwrap_or_default();
+         let formatted_message = format!("{prefix}{embedder_msg}");
+--- a/dom/debugger/debuggerglobalscope.rs
++++ b/dom/debugger/debuggerglobalscope.rs
+@@ -13,7 +13,6 @@
+ };
+ use dom_struct::dom_struct;
+ use embedder_traits::ScriptToEmbedderChan;
+-use embedder_traits::resources::{self, Resource};
+ use js::context::JSContext;
+ use js::rust::HandleValue;
+ use js::rust::wrappers2::JS_DefineDebuggerObject;
+@@ -207,12 +206,11 @@
+         let mut realm = enter_auto_realm(cx, self);
+         let cx = &mut realm.current_realm();
+ 
+-        let bytes = resources::read_bytes(Resource::DebuggerJS);
++        // rs2: the debugger's side of the browser's own developer tools.
++        let script = include_str!("../../../../../devtools/debugger.js");
+         let _ = self.global_scope.evaluate_js_on_global(
+             cx,
+-            str::from_utf8(bytes.as_ref())
+-                .expect("Should have DebuggerJS resource")
+-                .into(),
++            script.into(),
+             "",
+             None,
+             None,
+@@ -254,11 +252,8 @@
+         eager: bool,
+         result_sender: GenericSender<EvaluateJSReply>,
+     ) {
+-        assert!(
+-            self.eval_result_sender
+-                .replace(Some(result_sender))
+-                .is_none()
+-        );
++        // rs2: an evaluation may stop at a breakpoint, and others run then.
++        let outer = self.eval_result_sender.replace(Some(result_sender));
+         let mut realm = enter_auto_realm(cx, self);
+         let cx = &mut realm;
+         let debuggee_pipeline_id =
+@@ -276,6 +271,7 @@
+             event.fire(cx, self.upcast()),
+             "Guaranteed by DebuggerEvalEvent::new"
+         );
++        self.eval_result_sender.replace(outer);
+     }
+ 
+     pub(crate) fn fire_get_possible_breakpoints(
+--- a/dom/document/document_embedder_controls.rs
++++ b/dom/document/document_embedder_controls.rs
+@@ -281,6 +281,9 @@
+             });
+         }
+ 
++        #[cfg(feature = "devtools")]
++        crate::event_loop::devtools::set_context_menu_node(&hit_test_result.node);
++
+         let mut anchor_element = None;
+         let mut image_element = None;
+         for node in hit_test_result
 --- a/dom/document/document_event_handler.rs
 +++ b/dom/document/document_event_handler.rs
 @@ -956,7 +956,23 @@
@@ -54,3 +188,345 @@ sha256: 3fc8f877264cb7ff9371003223bbca36fee826d06a0c5937c930af57f3c95208
              point.cast_unit(),
          );
      }
+--- a/dom/html/form_controls/htmlselectelement.rs
++++ b/dom/html/form_controls/htmlselectelement.rs
+@@ -1025,7 +1025,7 @@
+     fn handle_event(&self, cx: &mut js::context::JSContext, event: &Event) {
+         self.super_type().unwrap().handle_event(cx, event);
+         if let Some(event) = event.downcast::<FocusEvent>() &&
+-            *event.upcast::<Event>().type_() != *"blur"
++            *event.upcast::<Event>().type_() == *"blur"
+         {
+             self.owner_document()
+                 .embedder_controls()
+--- a/dom/workers/dedicatedworkerglobalscope.rs
++++ b/dom/workers/dedicatedworkerglobalscope.rs
+@@ -496,7 +496,10 @@
+                     cx,
+                     pipeline_id,
+                     &init.to_devtools_sender,
+-                    &init.from_devtools_sender,
++                    // rs2: only while the developer tools are open.
++                    &servo_config::pref!(devtools_server_enabled)
++                        .then(|| init.from_devtools_sender.clone())
++                        .flatten(),
+                     &init.mem_profiler_chan,
+                     &init.time_profiler_chan,
+                     &init.script_to_constellation_chan,
+--- a/event_loop/devtools.rs
++++ b/event_loop/devtools.rs
+@@ -22,6 +22,8 @@
+ use rustc_hash::FxHashMap;
+ use script_bindings::codegen::GenericBindings::CSSRuleBinding::CSSRuleMethods;
+ use script_bindings::codegen::GenericBindings::NodeBinding::NodeMethods;
++use script_bindings::codegen::GenericBindings::ShadowRootBinding::ShadowRootMethods;
++use script_bindings::num::Finite;
+ use script_bindings::root::Dom;
+ use servo_base::generic_channel::GenericSender;
+ use servo_base::id::PipelineId;
+@@ -52,6 +54,7 @@
+ use crate::dom::element::Element;
+ use crate::dom::iterators::ShadowIncluding;
+ use crate::dom::node::{Node, NodeTraits};
++use crate::dom::shadowroot::ShadowRoot;
+ use crate::dom::types::{
+     CSSGroupingRule, CSSLayerBlockRule, EventTarget, HTMLElement, TrustedHTML,
+ };
+@@ -716,12 +719,67 @@
+     reply.send(Some((computed_layout, auto_margins))).unwrap();
+ }
+ 
++thread_local!(static CONTEXT_MENU_PATH: RefCell<String> = const { RefCell::new(String::new()) });
++
++/// rs2: where an element is: at each level from the document its place among
++/// the elements, or "s" for the shadow root.
++fn element_path(node: &Node) -> String {
++    let mut steps: Vec<String> = node
++        .inclusive_ancestors(ShadowIncluding::Yes)
++        .filter_map(|ancestor| {
++            if ancestor.is::<ShadowRoot>() {
++                return Some("s".to_owned());
++            }
++            ancestor.downcast::<Element>()?;
++            let before = ancestor
++                .preceding_siblings()
++                .filter(|sibling| sibling.is::<Element>())
++                .count();
++            Some(before.to_string())
++        })
++        .collect();
++    steps.reverse();
++    steps.join("/")
++}
++
++/// rs2: the node a context menu was opened for, for "Inspect".
++pub(crate) fn set_context_menu_node(node: &Node) {
++    CONTEXT_MENU_PATH.set(element_path(node));
++}
++
+ pub(crate) fn handle_get_xpath(
++    cx: &mut JSContext,
+     state: &DevtoolsState,
++    documents: &DocumentCollection,
+     pipeline: PipelineId,
+     node_id: &str,
+     reply: GenericSender<String>,
+ ) {
++    if node_id == "rs2:context-menu" {
++        let _ = reply.send(CONTEXT_MENU_PATH.with_borrow(String::clone));
++        return;
++    }
++    // rs2: the element at a point, which is highlighted.
++    if let Some(point) = node_id.strip_prefix("rs2:at:") {
++        let mut point = point.split(',').filter_map(|number| number.parse::<f64>().ok());
++        let (x, y) = (point.next().unwrap_or(0.), point.next().unwrap_or(0.));
++        let (x, y) = (Finite::wrap(x), Finite::wrap(y));
++        let found = documents.find_document(pipeline).map(|document| {
++            let mut found = document.ElementFromPoint(cx, x, y);
++            while let Some(inner) = found
++                .as_ref()
++                .and_then(|element| element.shadow_root())
++                .and_then(|root| root.ElementFromPoint(cx, x, y))
++                .filter(|inner| Some(inner) != found.as_ref())
++            {
++                found = Some(inner);
++            }
++            document.highlight_dom_node(found.as_ref().map(|element| element.upcast()));
++            found.map(|element| element_path(element.upcast())).unwrap_or_default()
++        });
++        let _ = reply.send(found.unwrap_or_default());
++        return;
++    }
+     let Some(node) = state.find_node_by_unique_id(pipeline, node_id) else {
+         return reply.send(Default::default()).unwrap();
+     };
+@@ -920,9 +978,9 @@
+         );
+     };
+ 
+-    let elem = node
+-        .downcast::<HTMLElement>()
+-        .expect("This should be an HTMLElement");
++    let Some(elem) = node.downcast::<HTMLElement>() else {
++        return;
++    };
+     let style = elem.Style(cx);
+ 
+     for modification in modifications {
+--- a/event_loop/mod.rs
++++ b/event_loop/mod.rs
+@@ -3,7 +3,7 @@
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
+ #[cfg(feature = "devtools")]
+-mod devtools;
++pub(crate) mod devtools;
+ pub(crate) mod document_collection;
+ pub(crate) mod document_loader;
+ mod script_mutation_observers;
+--- a/event_loop/script_thread.rs
++++ b/event_loop/script_thread.rs
+@@ -132,7 +132,7 @@
+ };
+ use crate::dom::bindings::inheritance::Castable;
+ use crate::dom::bindings::refcounted::{LivePromiseReferences, Trusted};
+-use crate::dom::bindings::root::{Dom, DomRoot};
++use crate::dom::bindings::root::{DomRoot, MutNullableDom};
+ use crate::dom::bindings::str::DOMString;
+ use crate::dom::csp::{CspReporting, GlobalCspReporting, Violation};
+ use crate::dom::customelementregistry::{
+@@ -423,7 +423,7 @@
+     needs_rendering_update: Arc<AtomicBool>,
+ 
+     #[cfg(feature = "devtools")]
+-    debugger_global: Option<Dom<DebuggerGlobalScope>>,
++    debugger_global: MutNullableDom<DebuggerGlobalScope>,
+ 
+     debugger_paused: Cell<bool>,
+ 
+@@ -865,7 +865,7 @@
+ 
+         // SAFETY: We ensure that only one JSContext exists in this thread.
+         // This is the first one and the only one
+-        let mut cx = unsafe { runtime.cx() };
++        let cx = unsafe { runtime.cx() };
+ 
+         unsafe {
+             SetWindowProxyClass(&cx, GetWindowProxyClass());
+@@ -936,30 +936,6 @@
+         #[cfg(feature = "webgpu")]
+         let gpu_id_hub = Arc::new(IdentityHub::default());
+ 
+-        #[cfg(feature = "devtools")]
+-        let devtools_client_to_script_thread_sender = if pref!(devtools_server_enabled) {
+-            Some(&senders.devtools_client_to_script_thread_sender)
+-        } else {
+-            None
+-        }
+-        .cloned();
+-
+-        #[cfg(feature = "devtools")]
+-        let debugger_global = DebuggerGlobalScope::new_if_needed(
+-            &mut cx,
+-            PipelineId::new(),
+-            &senders.devtools_server_sender,
+-            &devtools_client_to_script_thread_sender,
+-            &senders.memory_profiler_sender,
+-            &senders.time_profiler_sender,
+-            &senders.pipeline_to_constellation_sender,
+-            &senders.pipeline_to_embedder_sender,
+-            &state.resource_threads,
+-            &state.storage_threads,
+-            #[cfg(feature = "webgpu")]
+-            &gpu_id_hub,
+-        );
+-
+         let shared_style_locks = Default::default();
+         let user_contents_for_manager_id =
+             FxHashMap::from_iter(state.user_contents_for_manager_id.into_iter().map(
+@@ -1016,8 +992,7 @@
+                     scheduled_update_the_rendering: Default::default(),
+                     needs_rendering_update: Arc::new(AtomicBool::new(false)),
+                     #[cfg(feature = "devtools")]
+-                    debugger_global: debugger_global
+-                        .map(|debugger_global| debugger_global.as_traced()),
++                    debugger_global: Default::default(),
+                     debugger_paused: Cell::new(false),
+                     privileged_urls: state.privileged_urls,
+                     this: weak_script_thread.clone(),
+@@ -2207,7 +2182,7 @@
+                 devtools::handle_get_layout(cx, &self.devtools_state, id, &node_id, reply)
+             },
+             DevtoolScriptControlMsg::GetXPath(id, node_id, reply) => {
+-                devtools::handle_get_xpath(&self.devtools_state, id, &node_id, reply)
++                devtools::handle_get_xpath(cx, &self.devtools_state, &documents, id, &node_id, reply)
+             },
+             DevtoolScriptControlMsg::GetBackgroundColor(id, node_id, reply) => {
+                 devtools::handle_get_background_color(cx, &self.devtools_state, id, &node_id, reply)
+@@ -2246,6 +2221,10 @@
+                 match documents.find_window(id) {
+                     Some(window) => {
+                         window.set_devtools_wants_updates(to_send);
++                        // rs2: a page from before the tools were opened.
++                        if to_send && let Some(debugger_global) = self.ensure_debugger_global(cx) {
++                            debugger_global.fire_add_debuggee(cx, window.upcast(), id, None);
++                        }
+                     },
+                     None => warn!("Message sent to closed pipeline {}.", id),
+                 }
+@@ -2293,7 +2272,7 @@
+                 )
+             },
+             DevtoolScriptControlMsg::Eval(code, id, frame_actor_id, eager, reply) => {
+-                if let Some(debugger_global) = &self.debugger_global {
++                if let Some(debugger_global) = self.debugger_global.get() {
+                     debugger_global.fire_eval(
+                         cx,
+                         code.into(),
+@@ -2306,7 +2285,7 @@
+                 }
+             },
+             DevtoolScriptControlMsg::GetPossibleBreakpoints(spidermonkey_id, result_sender) => {
+-                if let Some(debugger_global) = &self.debugger_global {
++                if let Some(debugger_global) = self.debugger_global.get() {
+                     debugger_global.fire_get_possible_breakpoints(
+                         cx,
+                         spidermonkey_id,
+@@ -2315,43 +2294,43 @@
+                 }
+             },
+             DevtoolScriptControlMsg::SetBreakpoint(spidermonkey_id, script_id, offset) => {
+-                if let Some(debugger_global) = &self.debugger_global {
++                if let Some(debugger_global) = self.debugger_global.get() {
+                     debugger_global.fire_set_breakpoint(cx, spidermonkey_id, script_id, offset);
+                 }
+             },
+             DevtoolScriptControlMsg::ClearBreakpoint(spidermonkey_id, script_id, offset) => {
+-                if let Some(debugger_global) = &self.debugger_global {
++                if let Some(debugger_global) = self.debugger_global.get() {
+                     debugger_global.fire_clear_breakpoint(cx, spidermonkey_id, script_id, offset);
+                 }
+             },
+             DevtoolScriptControlMsg::Interrupt => {
+-                if let Some(debugger_global) = &self.debugger_global {
++                if let Some(debugger_global) = self.debugger_global.get() {
+                     debugger_global.fire_interrupt(cx);
+                 }
+             },
+             DevtoolScriptControlMsg::ListFrames(pipeline_id, start, count, result_sender) => {
+-                if let Some(debugger_global) = &self.debugger_global {
++                if let Some(debugger_global) = self.debugger_global.get() {
+                     debugger_global.fire_list_frames(cx, pipeline_id, start, count, result_sender);
+                 }
+             },
+             DevtoolScriptControlMsg::GetEnvironment(request, result_sender) => {
+-                if let Some(debugger_global) = &self.debugger_global {
++                if let Some(debugger_global) = self.debugger_global.get() {
+                     debugger_global.fire_get_environment(cx, request, result_sender);
+                 }
+             },
+             DevtoolScriptControlMsg::Resume(resume_limit_type, frame_actor_id) => {
+-                if let Some(debugger_global) = &self.debugger_global {
++                if let Some(debugger_global) = self.debugger_global.get() {
+                     debugger_global.fire_resume(cx, resume_limit_type, frame_actor_id);
+                     self.debugger_paused.set(false);
+                 }
+             },
+             DevtoolScriptControlMsg::Blackbox(spidermonkey_id, coverage) => {
+-                if let Some(debugger_global) = &self.debugger_global {
++                if let Some(debugger_global) = self.debugger_global.get() {
+                     debugger_global.fire_blackbox(cx, spidermonkey_id, coverage);
+                 }
+             },
+             DevtoolScriptControlMsg::Unblackbox(spidermonkey_id, coverage) => {
+-                if let Some(debugger_global) = &self.debugger_global {
++                if let Some(debugger_global) = self.debugger_global.get() {
+                     debugger_global.fire_unblackbox(cx, spidermonkey_id, coverage);
+                 }
+             },
+@@ -2360,9 +2339,34 @@
+ 
+     #[cfg(feature = "devtools")]
+     pub(crate) fn debugger_global(&self) -> Option<DomRoot<DebuggerGlobalScope>> {
+-        self.debugger_global.as_ref().map(Dom::as_rooted)
++        self.debugger_global.get()
+     }
+ 
++    /// rs2: the debugger, which is made when the developer tools are first
++    /// opened.
++    #[cfg(feature = "devtools")]
++    fn ensure_debugger_global(&self, cx: &mut JSContext) -> Option<DomRoot<DebuggerGlobalScope>> {
++        if self.debugger_global.get().is_none() {
++            let senders = &self.senders;
++            let debugger_global = DebuggerGlobalScope::new_if_needed(
++                cx,
++                PipelineId::new(),
++                &senders.devtools_server_sender,
++                &Some(senders.devtools_client_to_script_thread_sender.clone()),
++                &senders.memory_profiler_sender,
++                &senders.time_profiler_sender,
++                &senders.pipeline_to_constellation_sender,
++                &senders.pipeline_to_embedder_sender,
++                &self.resource_threads,
++                &self.storage_threads,
++                #[cfg(feature = "webgpu")]
++                &self.gpu_id_hub,
++            );
++            self.debugger_global.set(debugger_global.as_deref());
++        }
++        self.debugger_global.get()
++    }
++
+     /// Enter a nested event loop for debugger pause.
+     /// TODO: This should also be called when manual pause is triggered.
+     #[cfg(feature = "devtools")]
+@@ -3641,7 +3645,8 @@
+         };
+         #[cfg(feature = "devtools")]
+         if self.senders.devtools_server_sender.is_some() &&
+-            let Some(debugger_global) = &self.debugger_global
++            pref!(devtools_server_enabled) &&
++            let Some(debugger_global) = self.ensure_debugger_global(cx)
+         {
+             debugger_global.fire_add_debuggee(cx, window.upcast(), incomplete.pipeline_id, None);
+         }

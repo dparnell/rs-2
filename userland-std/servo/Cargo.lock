@@ -4920,6 +4920,8 @@ dependencies = [
  "servo-constellation",
  "servo-constellation-traits",
  "servo-default-resources",
+ "servo-devtools",
+ "servo-devtools-traits",
  "servo-embedder-traits",
  "servo-fonts",
  "servo-geometry",
@@ -5119,6 +5121,7 @@ dependencies = [
  "servo-canvas-traits",
  "servo-config",
  "servo-constellation-traits",
+ "servo-devtools-traits",
  "servo-embedder-traits",
  "servo-fonts",
  "servo-layout-api",
@@ -5154,6 +5157,7 @@ dependencies = [
  "servo-base",
  "servo-canvas-traits",
  "servo-config",
+ "servo-devtools-traits",
  "servo-embedder-traits",
  "servo-fonts-traits",
  "servo-hyper-serde",
@@ -5188,6 +5192,40 @@ dependencies = [
  "proc-macro2",
  "syn 2.0.119",
  "synstructure 0.13.2",
+]
+
+[[package]]
+name = "servo-devtools"
+version = "0.9.0"
+dependencies = [
+ "crossbeam-channel",
+ "http",
+ "serde",
+ "serde_json",
+ "servo-base",
+ "servo-devtools-traits",
+ "servo-embedder-traits",
+ "servo-profile-traits",
+ "uuid",
+]
+
+[[package]]
+name = "servo-devtools-traits"
+version = "0.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b83307494ebb824ea1ba6e23063d547e75b4f4eea5dd5656e46f3f80fe492ba4"
+dependencies = [
+ "bytes",
+ "http",
+ "malloc_size_of_derive",
+ "serde",
+ "servo-base",
+ "servo-embedder-traits",
+ "servo-malloc-size-of",
+ "servo-net-traits",
+ "servo-profile-traits",
+ "servo-url",
+ "uuid",
 ]
 
 [[package]]
@@ -5369,8 +5407,6 @@ dependencies = [
 [[package]]
 name = "servo-layout"
 version = "0.9.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "14cae69b05fe40c703915e9ae7634e44979af661dcfe33df8ae0f82a0c1b04d1"
 dependencies = [
  "accesskit",
  "app_units",
@@ -5752,6 +5788,7 @@ dependencies = [
  "serde",
  "servo-base",
  "servo-config",
+ "servo-devtools-traits",
  "servo-embedder-traits",
  "servo-fonts",
  "servo-hyper-serde",
@@ -6011,6 +6048,7 @@ dependencies = [
  "servo-config",
  "servo-constellation-traits",
  "servo-deny-public-fields",
+ "servo-devtools-traits",
  "servo-dom-struct",
  "servo-embedder-traits",
  "servo-fonts",
@@ -6125,6 +6163,7 @@ dependencies = [
  "servo-canvas-traits",
  "servo-config",
  "servo-constellation-traits",
+ "servo-devtools-traits",
  "servo-embedder-traits",
  "servo-fonts-traits",
  "servo-malloc-size-of",
@@ -7713,6 +7752,7 @@ dependencies = [
 name = "web64"
 version = "0.1.0"
 dependencies = [
+ "cookie 0.18.4",
  "dpi",
  "embed",
  "jsengine",
@@ -7722,7 +7762,9 @@ dependencies = [
  "pmwin",
  "rs2libc",
  "rustls",
+ "serde_json",
  "servo",
+ "servo-devtools",
  "url",
  "webpki-roots",
 ]

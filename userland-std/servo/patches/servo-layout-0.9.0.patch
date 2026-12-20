@@ -1,0 +1,37 @@
+The developer tools' highlight must not end with the first box that is not
+the element's. The mark of a checked box is drawn: rs2's fonts have no
+character for it.
+sha256: 14cae69b05fe40c703915e9ae7634e44979af661dcfe33df8ae0f82a0c1b04d1
+
+--- a/display_list/mod.rs
++++ b/display_list/mod.rs
+@@ -866,8 +866,9 @@
+     fn visit_box(&mut self, state: &TraversalState, fragment: &BoxFragmentWithStyle<'_>) {
+         fragment.base.visit_fragment(self);
+ 
+-        if let Some(mut inspector_highlight) = self.inspector_highlight.take() &&
+-            fragment.base.tag == Some(inspector_highlight.tag)
++        if let Some(mut inspector_highlight) = self
++            .inspector_highlight
++            .take_if(|inspector_highlight| fragment.base.tag == Some(inspector_highlight.tag))
+         {
+             inspector_highlight.register_fragment_of_highlighted_dom_node(self, state, fragment);
+             self.inspector_highlight = Some(inspector_highlight);
+--- a/stylesheets/servo.css
++++ b/stylesheets/servo.css
+@@ -328,8 +328,14 @@
+   color: grey;
+ }
+ 
++/* Drawn: not every system's fonts have a character for it. */
+ input[type="checkbox"]:checked::before {
+-  content: "✔";
++  content: "";
++  width: 3px;
++  height: 7px;
++  border: solid;
++  border-width: 0 2px 2px 0;
++  transform: translate(-50%, -62%) rotate(45deg);
+ }
+ 
+ input[type="checkbox"]:indeterminate::before {

@@ -1,0 +1,21 @@
+[package]
+name = "servo-devtools"
+description = "The browser's developer tools, in place of Servo's server for Firefox (docs/SERVO.md, \"Developer tools\")"
+edition = "2024"
+# Servo's own crate's, which this one stands in for.
+version = "0.9.0"
+license.workspace = true
+
+[lib]
+name = "devtools"
+
+[dependencies]
+crossbeam-channel = "0.5"
+devtools_traits = { package = "servo-devtools-traits", version = "=0.9.0" }
+embedder_traits = { package = "servo-embedder-traits", version = "=0.9.0" }
+profile_traits = { package = "servo-profile-traits", version = "=0.9.0" }
+servo-base = "=0.9.0"
+serde = "1"
+serde_json = "1"
+uuid = "1"
+http = "1"

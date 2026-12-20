@@ -133,6 +133,26 @@ pub fn pointer_in(h: HWND) -> POINTL {
     p
 }
 
+/// The editing keys that PM's entry field does not know: Ctrl+A, C, X and V
+/// (it has Ctrl+Insert and the like). True: it was one.
+pub fn edit_key(h: HWND, mp1: MPARAM, mp2: MPARAM) -> bool {
+    let fl = low16(mp1);
+    if fl & KC_CTRL == 0 || fl & (KC_ALT | KC_VIRTUALKEY) != 0 {
+        return false;
+    }
+    let (m, a) = match (low16(mp2) as u8).to_ascii_lowercase() {
+        b'a' => (EM_SETSEL, mpfrom2short(0, 4000)),
+        b'c' => (EM_COPY, MPVOID),
+        b'x' => (EM_CUT, MPVOID),
+        b'v' => (EM_PASTE, MPVOID),
+        _ => return false,
+    };
+    if fl & KC_KEYUP == 0 {
+        send(h, m, a, MPVOID);
+    }
+    true
+}
+
 // ---- Dialogs ----
 
 /// A message box; true for OK or Yes.
@@ -239,6 +259,9 @@ pub fn ask(hab: HAB, owner: HWND, title: &str, text: &str, fields: &[(&str, &str
         let mut q = QMSG::default();
         while ANSWER.get().is_none() && WinGetMsg(hab, &mut q, 0, 0, 0) != 0 {
             if q.msg == WM_CHAR && WinIsChild(q.hwnd, frame) != 0 {
+                if entries.contains(&q.hwnd) && edit_key(q.hwnd, q.mp1, q.mp2) {
+                    continue;
+                }
                 let (fl, vk) = (low16(q.mp1), high16(q.mp2) as ULONG);
                 if fl & (KC_VIRTUALKEY | KC_KEYUP) == KC_VIRTUALKEY {
                     let at = stops.iter().position(|&s| s == q.hwnd).unwrap_or(0);

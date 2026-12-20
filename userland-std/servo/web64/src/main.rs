@@ -15,11 +15,14 @@
 //!
 //! Keys: Ctrl+T new tab, Ctrl+W close it, Ctrl+Tab the next one, Ctrl+L or F6
 //! the address, Alt+Left and Alt+Right back and forward, F5 or Ctrl+R reload,
-//! Ctrl with + - 0 the size of things, F11 the whole screen.
+//! Ctrl with + - 0 the size of things, F11 the whole screen. F12 or
+//! Ctrl+Shift+I the developer tools, Ctrl+Shift+J their console, Ctrl+Shift+C
+//! pick an element for them, Ctrl+U the page's source.
 
 mod download;
 mod keys;
 mod pm;
+mod tools;
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::VecDeque;
@@ -40,6 +43,7 @@ use url::Url;
 use download::Download;
 use embed::gl;
 use pm::{Item, Low, high16, low16, send, z};
+use tools::Tools;
 
 os2::app_type!(PM);
 os2::resources!();
@@ -56,6 +60,8 @@ const ID_VIEW: u16 = 107;
 const ID_TABS: u16 = 108;
 const ID_LIST: u16 = 109;
 const ID_TIP: u16 = 110;
+const ID_TOOLS: u16 = 111;
+const ID_BAR: u16 = 112;
 
 const IDM_NEW_TAB: u16 = 201;
 const IDM_CLOSE_TAB: u16 = 202;
@@ -69,10 +75,15 @@ const IDM_CLEAR: u16 = 209;
 const IDM_ABOUT: u16 = 210;
 const IDM_FULL: u16 = 211;
 const IDM_SAVE_PAGE: u16 = 212;
+const IDM_TOOLS: u16 = 213;
+const IDM_CONSOLE: u16 = 214;
+const IDM_PICK: u16 = 215;
+const IDM_SOURCE: u16 = 216;
 /// The items of a page's context menu.
 const IDM_CONTEXT: u16 = 1000;
 const IDM_SAVE_LINK: u16 = 1900;
 const IDM_SAVE_IMAGE: u16 = 1901;
+const IDM_INSPECT: u16 = 1902;
 
 const WMU_WAKE: ULONG = WM_USER + 1;
 /// A drop-down list closes (mp1: its choice counts).
@@ -108,13 +119,30 @@ enum Action {
     Download(Url),
     /// The page is Servo's notice that it cannot show this.
     Unshowable(WebView, Url),
+    /// The developer tools' panel says something.
+    Tools(String),
+}
+
+/// A window that a web view is shown in: the page's or the tools'.
+struct Pane {
+    hwnd: HWND,
+    cursor: Cell<HPOINTER>,
+    buttons_down: Cell<u32>,
+    inside: Cell<bool>,
+}
+
+impl Pane {
+    fn new(hwnd: HWND) -> Pane {
+        Pane { hwnd, cursor: Cell::new(pointer(Cursor::Default)), buttons_down: Cell::new(0), inside: Cell::new(false) }
+    }
 }
 
 struct App {
     hab: HAB,
     frame: HWND,
     client: HWND,
-    view: HWND,
+    page: Pane,
+    tools: Tools,
     strip: HWND,
     address: HWND,
     buttons: [HWND; 5],
@@ -132,11 +160,9 @@ struct App {
     dirty: Cell<bool>,
     chrome: Cell<bool>,
     shown: RefCell<Shown>,
-    cursor: Cell<HPOINTER>,
-    buttons_down: Cell<u32>,
-    inside: Cell<bool>,
     menu: RefCell<Option<(ContextMenu, HWND)>>,
-    list: RefCell<Option<(SelectElement, HWND, Vec<Option<usize>>)>>,
+    /// With the window of its page.
+    list: RefCell<Option<(SelectElement, HWND, Vec<Option<usize>>, HWND)>>,
     tooltip: Cell<Option<EmbedderControlId>>,
     downloads: RefCell<Vec<Arc<Download>>>,
     full: Cell<Option<SWP>>,
@@ -259,10 +285,7 @@ impl WebViewDelegate for Delegate {
         if let Some(a) = app()
             && a.tab().is_some_and(|t| t == v)
         {
-            a.cursor.set(pointer(c));
-            if a.inside.get() {
-                unsafe { WinSetPointer(HWND_DESKTOP, a.cursor.get()) };
-            }
+            a.cursor_changed(&a.page, c);
         }
     }
     fn notify_closed(&self, v: WebView) {
@@ -374,13 +397,7 @@ fn escape(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
-/// A page of ours.
-fn page(title: &str, body: &str) -> Url {
-    let html = format!(
-        "<!DOCTYPE html><meta charset=utf-8><title>{}</title><style>body{{font:16px sans-serif;max-width:44em;margin:3em auto;padding:0 1em;color:#222;background:#f4f7fb}}h1{{color:#0b5cad;font-size:1.7em}}\
-         input{{font:inherit;width:70%;padding:.5em;border:1px solid #99a;border-radius:6px}}button{{font:inherit;padding:.5em 1em}}a{{color:#0b5cad}}li{{margin:.4em 0}}kbd{{background:#fff;border:1px solid #bbc;border-radius:3px;padding:0 .3em}}</style>{body}",
-        escape(title)
-    );
+fn data_url(html: &str) -> Url {
     let mut s = String::from("data:text/html;charset=utf-8,");
     for b in html.bytes() {
         match b {
@@ -389,6 +406,16 @@ fn page(title: &str, body: &str) -> Url {
         }
     }
     Url::parse(&s).unwrap()
+}
+
+/// A page of ours.
+fn page(title: &str, body: &str) -> Url {
+    let html = format!(
+        "<!DOCTYPE html><meta charset=utf-8><title>{}</title><style>body{{font:16px sans-serif;max-width:44em;margin:3em auto;padding:0 1em;color:#222;background:#f4f7fb}}h1{{color:#0b5cad;font-size:1.7em}}\
+         input{{font:inherit;width:70%;padding:.5em;border:1px solid #99a;border-radius:6px}}button{{font:inherit;padding:.5em 1em}}a{{color:#0b5cad}}li{{margin:.4em 0}}kbd{{background:#fff;border:1px solid #bbc;border-radius:3px;padding:0 .3em}}</style>{body}",
+        escape(title)
+    );
+    data_url(&html)
 }
 
 const START: &str = "Start";
@@ -410,7 +437,8 @@ fn start_page(search: &str) -> Url {
         &format!(
             "<h1>Welcome to the web on rs2</h1>{form}<p>Type an address, a file name or words to look for in the field above.\
              <ul><li><kbd>Ctrl+T</kbd> opens a tab, <kbd>Ctrl+W</kbd> closes it, <kbd>Ctrl+Tab</kbd> goes to the next<li><kbd>Ctrl+L</kbd> goes to the address, <kbd>F5</kbd> loads the page again\
-             <li><kbd>Alt+Left</kbd> and <kbd>Alt+Right</kbd> go back and forward<li><kbd>Ctrl</kbd> with <kbd>+</kbd>, <kbd>-</kbd> or <kbd>0</kbd> changes the size</ul>\
+             <li><kbd>Alt+Left</kbd> and <kbd>Alt+Right</kbd> go back and forward<li><kbd>Ctrl</kbd> with <kbd>+</kbd>, <kbd>-</kbd> or <kbd>0</kbd> changes the size\
+             <li><kbd>F12</kbd> opens the developer tools</ul>\
              <p><small>Pages are shown by <a href=\"https://servo.org/\">Servo</a>.</small>"
         ),
     )
@@ -428,6 +456,24 @@ impl App {
         self.tabs.borrow().get(self.current.get()).cloned()
     }
 
+    /// The web view in this window.
+    fn web(&self, h: HWND) -> Option<WebView> {
+        if h == self.tools.pane.hwnd { self.tools.web() } else { self.tab() }
+    }
+    fn pane(&self, h: HWND) -> &Pane {
+        if h == self.tools.pane.hwnd { &self.tools.pane } else { &self.page }
+    }
+    fn pane_of(&self, v: &WebView) -> &Pane {
+        if self.tools.web().is_some_and(|t| t == *v) { &self.tools.pane } else { &self.page }
+    }
+
+    fn cursor_changed(&self, p: &Pane, c: Cursor) {
+        p.cursor.set(pointer(c));
+        if p.inside.get() && !(self.tools.picking.get() && p.hwnd == self.page.hwnd) {
+            unsafe { WinSetPointer(HWND_DESKTOP, p.cursor.get()) };
+        }
+    }
+
     fn search(&self) -> String {
         self.settings.borrow().search.clone().unwrap_or(SEARCH.into())
     }
@@ -438,7 +484,7 @@ impl App {
     }
 
     fn view_size(&self) -> PhysicalSize<u32> {
-        let (w, h) = pm::size(self.view);
+        let (w, h) = pm::size(self.page.hwnd);
         PhysicalSize { width: w.max(1) as u32, height: h.max(1) as u32 }
     }
 
@@ -455,8 +501,14 @@ impl App {
             let Some(a) = self.actions.borrow_mut().pop_front() else { break };
             self.act(a);
         }
+        self.tools_turn();
         if self.dirty.replace(false) {
             self.paint();
+        }
+        if self.tools.dirty.replace(false) {
+            self.spinning.set(true);
+            self.tools.paint();
+            self.spinning.set(false);
         }
         if self.chrome.replace(false) {
             self.show_chrome();
@@ -476,16 +528,18 @@ impl App {
     /// A menu or dialog comes up, which gets the mouse buttons' release
     /// in the page's place: end the page's hold on the mouse.
     fn let_go(&self) {
-        let held = self.buttons_down.replace(0);
-        if held == 0 {
-            return;
-        }
-        unsafe { WinSetCapture(HWND_DESKTOP, 0) };
-        let p = pm::pointer_in(self.view);
-        let at = DevicePoint::new(p.x as f32, (pm::size(self.view).1 - 1 - p.y) as f32);
-        for (n, b) in [(1, MouseButton::Primary), (2, MouseButton::Secondary), (4, MouseButton::Auxiliary)] {
-            if held & n != 0 {
-                self.input(InputEvent::MouseButton(MouseButtonEvent::new(MouseButtonAction::Up, b, at.into())));
+        for pane in [&self.page, &self.tools.pane] {
+            let held = pane.buttons_down.replace(0);
+            if held == 0 {
+                continue;
+            }
+            unsafe { WinSetCapture(HWND_DESKTOP, 0) };
+            let p = pm::pointer_in(pane.hwnd);
+            let at = DevicePoint::new(p.x as f32, (pm::size(pane.hwnd).1 - 1 - p.y) as f32);
+            for (n, b) in [(1, MouseButton::Primary), (2, MouseButton::Secondary), (4, MouseButton::Auxiliary)] {
+                if held & n != 0 {
+                    self.input(pane, InputEvent::MouseButton(MouseButtonEvent::new(MouseButtonAction::Up, b, at.into())));
+                }
             }
         }
     }
@@ -573,6 +627,7 @@ impl App {
                 self.download(url, None);
             }
             Action::Download(url) => self.download(url, None),
+            Action::Tools(m) => self.tools_say(&m),
         }
     }
 
@@ -580,7 +635,7 @@ impl App {
         log::info!("control {:?}", c.id());
         match c {
             EmbedderControl::SimpleDialog(d) => {
-                let title = format!("{} says", site(&v));
+                let title = if self.pane_of(&v).hwnd == self.page.hwnd { format!("{} says", site(&v)) } else { "Developer tools".into() };
                 let text = d.message().to_string();
                 match d {
                     SimpleDialog::Alert(d) => {
@@ -623,8 +678,8 @@ impl App {
                 }
                 p.submit();
             }
-            EmbedderControl::SelectElement(s) => self.open_list(s),
-            EmbedderControl::ContextMenu(m) => self.open_menu(m),
+            EmbedderControl::SelectElement(s) => self.open_list(s, self.pane_of(&v).hwnd),
+            EmbedderControl::ContextMenu(m) => self.open_menu(m, self.pane_of(&v).hwnd == self.page.hwnd),
             EmbedderControl::Tooltip(t) => {
                 pm::set_text(self.tip, &t.text.replace('\n', " "));
                 let p = pm::pointer_in(self.client);
@@ -640,7 +695,7 @@ impl App {
 
     // ---- The drop-down list of a <select> ----
 
-    fn open_list(&self, s: SelectElement) {
+    fn open_list(&self, s: SelectElement, pane: HWND) {
         self.close_list(false);
         let multiple = s.allow_select_multiple();
         let style = if multiple { LS_MULTIPLESEL } else { 0 } | LS_NOADJUSTPOS;
@@ -673,21 +728,23 @@ impl App {
         // Below the field, or above it where there is more room.
         let r = s.position();
         let (cw, _) = pm::size(self.client);
-        let vh = pm::size(self.view).1;
+        let vh = pm::size(pane).1;
+        let mut base = POINTL { x: 0, y: 0 };
+        unsafe { WinMapWindowPoints(pane, self.client, &mut base, 1) };
         let below = vh - r.max.y;
         let up = below < 100 && r.min.y > below;
         let h = (rows.len() as i32 * 18 + 6).clamp(60, 300).min(if up { r.min.y } else { below.max(60) });
         let y = if up { vh - r.min.y } else { vh - r.max.y - h };
         let w = r.width().max(120).min(cw);
-        pm::place(list, r.min.x.min(cw - w).max(0), self.status_height() + y, w, h);
+        pm::place(list, r.min.x.min(cw - w).max(0), base.y + y, w, h);
         LIST_PROC.set(unsafe { WinSubclassWindow(list, Some(list_proc)) });
         unsafe { WinSetWindowPos(list, HWND_TOP, 0, 0, 0, 0, SWP_ZORDER | SWP_SHOW) };
-        *self.list.borrow_mut() = Some((s, list, rows));
+        *self.list.borrow_mut() = Some((s, list, rows, pane));
         unsafe { WinSetFocus(HWND_DESKTOP, list) };
     }
 
     fn close_list(&self, choose: bool) {
-        let Some((mut s, list, rows)) = self.list.borrow_mut().take() else { return };
+        let Some((mut s, list, rows, pane)) = self.list.borrow_mut().take() else { return };
         log::info!("list closed, {choose}");
         if choose {
             let mut chosen = Vec::new();
@@ -708,7 +765,7 @@ impl App {
         }
         unsafe {
             if WinQueryFocus(HWND_DESKTOP) == list {
-                WinSetFocus(HWND_DESKTOP, self.view);
+                WinSetFocus(HWND_DESKTOP, pane);
             }
             WinDestroyWindow(list);
         }
@@ -717,7 +774,7 @@ impl App {
 
     // ---- Menus ----
 
-    fn open_menu(&self, m: ContextMenu) {
+    fn open_menu(&self, m: ContextMenu, page: bool) {
         self.drop_menu();
         let mut items: Vec<Item> = m
             .items()
@@ -738,6 +795,14 @@ impl App {
         if e.image_url.is_some() {
             items.push(Item::Text(IDM_SAVE_IMAGE, "Save picture as...", true));
         }
+        if page {
+            items.push(Item::Separator);
+            if e.link_url.is_none() && e.image_url.is_none() {
+                items.push(Item::Text(IDM_SAVE_PAGE, "Save page as...", self.can_save()));
+            }
+            items.push(Item::Text(IDM_SOURCE, "View page source\tCtrl+U", true));
+            items.push(Item::Text(IDM_INSPECT, "Inspect", true));
+        }
         self.let_go();
         let menu = pm::popup(self.client, pm::pointer_in(self.client), &items);
         drop(items);
@@ -753,6 +818,7 @@ impl App {
 
     fn menu_chosen(&self, id: u16) {
         let Some((m, w)) = self.menu.borrow_mut().take() else { return };
+        let frame = m.id().pipeline_id;
         let e = m.element_info().clone();
         match id {
             IDM_SAVE_LINK | IDM_SAVE_IMAGE => {
@@ -760,6 +826,10 @@ impl App {
                 if let Some(u) = if id == IDM_SAVE_LINK { e.link_url } else { e.image_url } {
                     self.download(u, None);
                 }
+            }
+            IDM_INSPECT => {
+                m.dismiss();
+                self.inspect(frame);
             }
             _ => match m.items().get((id - IDM_CONTEXT) as usize) {
                 Some(ContextMenuItem::Item { action, .. }) => {
@@ -772,6 +842,11 @@ impl App {
         unsafe { WinDestroyWindow(w) };
     }
 
+    /// Whether the page is one from the web, which can be saved.
+    fn can_save(&self) -> bool {
+        self.tab().and_then(|t| t.url()).is_some_and(|u| matches!(u.scheme(), "http" | "https"))
+    }
+
     fn main_menu(&self) {
         let running = self.downloads.borrow().iter().any(|d| d.running());
         let many = self.tabs.borrow().len() > 1;
@@ -779,7 +854,7 @@ impl App {
             Item::Text(IDM_NEW_TAB, "New tab\tCtrl+T", true),
             Item::Text(IDM_CLOSE_TAB, "Close tab\tCtrl+W", many),
             Item::Separator,
-            Item::Text(IDM_SAVE_PAGE, "Save page as...", self.tab().and_then(|t| t.url()).is_some_and(|u| matches!(u.scheme(), "http" | "https"))),
+            Item::Text(IDM_SAVE_PAGE, "Save page as...", self.can_save()),
             Item::Text(IDM_DOWNLOADS, "Downloads", !self.downloads.borrow().is_empty()),
             Item::Text(IDM_CANCEL_DOWNLOADS, "Cancel downloads", running),
             Item::Separator,
@@ -787,6 +862,10 @@ impl App {
             Item::Text(IDM_SMALLER, "Smaller\tCtrl+Minus", true),
             Item::Text(IDM_NORMAL, "Normal size\tCtrl+0", true),
             Item::Text(IDM_FULL, "Whole screen\tF11", true),
+            Item::Separator,
+            Item::Text(IDM_TOOLS, "Developer tools\tF12", true),
+            Item::Text(IDM_CONSOLE, "JavaScript console\tCtrl+Shift+J", true),
+            Item::Text(IDM_SOURCE, "View page source\tCtrl+U", true),
             Item::Separator,
             Item::Text(IDM_SET_HOME, "Make this the home page", true),
             Item::Text(IDM_CLEAR, "Clear browsing data...", true),
@@ -827,8 +906,9 @@ impl App {
         new.show();
         new.resize(self.view_size());
         new.set_focused(true);
-        self.cursor.set(pointer(new.cursor()));
+        self.page.cursor.set(pointer(new.cursor()));
         self.dirty.set(true);
+        self.tools_follow();
         self.show_chrome();
         Waker.wake();
     }
@@ -836,6 +916,7 @@ impl App {
     /// The tab's page is gone (or going).
     fn forget(&self, i: usize) {
         let v = self.tabs.borrow_mut().remove(i);
+        devtools::forget(v.id());
         drop(v);
         let left = self.tabs.borrow().len();
         if left == 0 {
@@ -849,10 +930,11 @@ impl App {
         if download::is_file(&url) {
             return self.download(url, None);
         }
+        devtools::resume();
         if let Some(t) = self.tab() {
             t.load(url);
         }
-        unsafe { WinSetFocus(HWND_DESKTOP, self.view) };
+        unsafe { WinSetFocus(HWND_DESKTOP, self.page.hwnd) };
     }
 
     // ---- Downloads ----
@@ -887,6 +969,12 @@ impl App {
         if self.full.get().is_some() { 0 } else { STATUS_H }
     }
 
+    /// The height that the page and the tools share.
+    fn page_room(&self) -> i32 {
+        let bars = if self.full.get().is_some() { 0 } else { TABS_H + TOOLBAR_H };
+        pm::size(self.client).1 - bars - self.status_height()
+    }
+
     fn layout(&self) {
         let (w, h) = pm::size(self.client);
         if w <= 0 || h <= 0 {
@@ -909,7 +997,16 @@ impl App {
             pm::show(c, !full);
         }
         self.close_list(false);
-        pm::place(self.view, 0, self.status_height(), w, top - self.status_height());
+        let mut low = self.status_height();
+        if let Some(t) = self.tools.web() {
+            let high = self.tools.height(top - low);
+            pm::place(self.tools.pane.hwnd, 0, low, w, high);
+            t.resize(PhysicalSize { width: w.max(1) as u32, height: high.max(1) as u32 });
+            low += high;
+            pm::place(self.tools.bar, 0, low, w, tools::BAR);
+            low += tools::BAR;
+        }
+        pm::place(self.page.hwnd, 0, low, w, top - low);
         if let Some(t) = self.tab() {
             t.resize(self.view_size());
             Waker.wake();
@@ -1005,6 +1102,9 @@ impl App {
 
     fn command(&self, id: u16) {
         let tab = self.tab();
+        if matches!(id, ID_BACK | ID_FORWARD | ID_RELOAD) {
+            devtools::resume();
+        }
         match (id, tab) {
             (ID_BACK, Some(t)) if t.can_go_back() => drop(t.go_back(1)),
             (ID_FORWARD, Some(t)) if t.can_go_forward() => drop(t.go_forward(1)),
@@ -1058,6 +1158,16 @@ impl App {
                 let text = format!("{NAME} for rs2, {}\n\nPages are shown by Servo 0.9.0 (servo.org), scripts run in SpiderMonkey.\n\n{}", env!("CARGO_PKG_VERSION"), self.context().describe());
                 self.modal(|| pm::message(self.frame, &format!("About {NAME}"), &text, MB_OK));
             }
+            (IDM_TOOLS, _) if self.tools.is_open() => self.close_tools(),
+            (IDM_TOOLS, _) => self.open_tools(None),
+            (IDM_CONSOLE, _) => self.open_tools(Some("console")),
+            (IDM_SOURCE, _) => self.page_source(),
+            (IDM_PICK, _) => {
+                if !self.tools.is_open() {
+                    self.open_tools(Some("elements"));
+                }
+                self.pick(!self.tools.picking.get());
+            }
             (IDM_CONTEXT.., _) => self.menu_chosen(id),
             _ => return,
         }
@@ -1077,14 +1187,23 @@ impl App {
         };
         let (ctrl, alt, shift) = (fl & KC_CTRL != 0, fl & KC_ALT != 0, fl & KC_SHIFT != 0);
         let key = if fl & KC_VIRTUALKEY != 0 { vk } else { 0 };
-        let edit = |a| if let Some(t) = self.tab() { drop(t.notify_input_event(InputEvent::EditingAction(a))) };
-        let in_page = unsafe { WinQueryFocus(HWND_DESKTOP) } == self.view;
+        let focus = unsafe { WinQueryFocus(HWND_DESKTOP) };
+        let edit = |a| if let Some(t) = self.web(focus) { drop(t.notify_input_event(InputEvent::EditingAction(a))) };
+        let in_tools = focus == self.tools.pane.hwnd;
+        let in_page = focus == self.page.hwnd || in_tools;
         let n = self.tabs.borrow().len();
         let id = match (key, ch) {
             (VK_F5, _) => ID_RELOAD,
-            (VK_F11, _) => IDM_FULL,
+            // (Steps into a function while the tools have stopped a page.)
+            (VK_F11, _) if !in_tools || shift || ctrl => IDM_FULL,
+            (VK_F12, _) => IDM_TOOLS,
+            (0, 'i') if ctrl && shift => IDM_TOOLS,
+            (0, 'j') if ctrl && shift => IDM_CONSOLE,
+            (0, 'c') if ctrl && shift => IDM_PICK,
+            (0, 'u') if ctrl && !alt => IDM_SOURCE,
+            (VK_ESC, _) if self.tools.picking.get() => IDM_PICK,
             (VK_ESC, _) if self.full.get().is_some() => IDM_FULL,
-            (VK_ESC, _) if in_page && self.shown.borrow().loading => ID_RELOAD,
+            (VK_ESC, _) if in_page && !in_tools && self.shown.borrow().loading => ID_RELOAD,
             (VK_F6, _) => 0,
             (VK_LEFT, _) if alt => ID_BACK,
             (VK_RIGHT, _) if alt => ID_FORWARD,
@@ -1135,8 +1254,8 @@ impl App {
         true
     }
 
-    fn input(&self, e: InputEvent) {
-        if let Some(t) = self.tab() {
+    fn input(&self, pane: &Pane, e: InputEvent) {
+        if let Some(t) = self.web(pane.hwnd) {
             t.notify_input_event(e);
             // Not through a message: the page should answer first.
             self.spin();
@@ -1144,8 +1263,14 @@ impl App {
     }
 
     fn leave(&self) {
-        if self.inside.replace(false) {
-            self.input(InputEvent::MouseLeftViewport(MouseLeftViewportEvent::default()));
+        for p in [&self.page, &self.tools.pane] {
+            self.leave_pane(p);
+        }
+    }
+
+    fn leave_pane(&self, p: &Pane) {
+        if p.inside.replace(false) {
+            self.input(p, InputEvent::MouseLeftViewport(MouseLeftViewportEvent::default()));
         }
     }
 }
@@ -1191,7 +1316,7 @@ unsafe extern "C" fn client_proc(h: HWND, m: ULONG, a: MPARAM, b: MPARAM) -> MRE
         }
         WM_SIZE => app.layout(),
         WM_SETFOCUS if low16(b) != 0 => unsafe {
-            WinSetFocus(HWND_DESKTOP, app.view);
+            WinSetFocus(HWND_DESKTOP, app.page.hwnd);
         },
         WM_COMMAND => app.command(low16(a) as u16),
         WM_MENUEND if app.menu.borrow().is_some() => {
@@ -1232,15 +1357,16 @@ unsafe extern "C" fn client_proc(h: HWND, m: ULONG, a: MPARAM, b: MPARAM) -> MRE
 unsafe extern "C" fn view_proc(h: HWND, m: ULONG, a: MPARAM, b: MPARAM) -> MRESULT {
     let def = || unsafe { WinDefWindowProc(h, m, a, b) };
     let Some(app) = app().filter(|a| a.servo.borrow().is_some()) else { return def() };
+    let pane = app.pane(h);
     let point = || {
         let (x, y) = pm::position(h, a);
         WebViewPoint::from(DevicePoint::new(x as f32, y as f32))
     };
     let done = 1 as MRESULT;
     let button = |n: u32, b: MouseButton, down: bool| {
-        let held = app.buttons_down.get();
+        let held = pane.buttons_down.get();
         if down {
-            app.buttons_down.set(held | n);
+            pane.buttons_down.set(held | n);
             unsafe {
                 WinSetFocus(HWND_DESKTOP, h);
                 WinSetCapture(HWND_DESKTOP, h);
@@ -1248,25 +1374,43 @@ unsafe extern "C" fn view_proc(h: HWND, m: ULONG, a: MPARAM, b: MPARAM) -> MRESU
         } else if held & n == 0 {
             return done;
         } else {
-            app.buttons_down.set(held & !n);
+            pane.buttons_down.set(held & !n);
             if held & !n == 0 {
                 unsafe { WinSetCapture(HWND_DESKTOP, 0) };
             }
         }
-        app.input(InputEvent::MouseButton(MouseButtonEvent::new(if down { MouseButtonAction::Down } else { MouseButtonAction::Up }, b, point())));
+        app.input(pane, InputEvent::MouseButton(MouseButtonEvent::new(if down { MouseButtonAction::Down } else { MouseButtonAction::Up }, b, point())));
         done
     };
+    // While an element is picked the page itself sees nothing of the mouse.
+    if h == app.page.hwnd && app.tools.picking.get() {
+        match m {
+            WM_MOUSEMOVE | WM_BUTTON1DOWN => {
+                let (x, y) = pm::position(h, a);
+                app.pick_at(x, y, m == WM_BUTTON1DOWN);
+                unsafe { WinSetPointer(HWND_DESKTOP, WinQuerySysPointer(HWND_DESKTOP, SPTR_MOVE as LONG, 0)) };
+                return done;
+            }
+            WM_BUTTON2DOWN => {
+                app.pick(false);
+                return done;
+            }
+            WM_BUTTON1UP | WM_BUTTON2UP | WM_BUTTON1DBLCLK | WM_BUTTON2DBLCLK => return done,
+            _ => {}
+        }
+    }
     match m {
         WM_PAINT => unsafe {
             WinEndPaint(WinBeginPaint(h, 0, null_mut()));
-            app.context().present();
+            if h == app.page.hwnd { app.context().present() } else { app.tools.present() }
             MPVOID
         },
         WM_ERASEBACKGROUND => MPVOID,
         WM_MOUSEMOVE => {
-            app.inside.set(true);
-            unsafe { WinSetPointer(HWND_DESKTOP, app.cursor.get()) };
-            app.input(InputEvent::MouseMove(MouseMoveEvent::new(point())));
+            app.leave_pane(if h == app.page.hwnd { &app.tools.pane } else { &app.page });
+            pane.inside.set(true);
+            unsafe { WinSetPointer(HWND_DESKTOP, pane.cursor.get()) };
+            app.input(pane, InputEvent::MouseMove(MouseMoveEvent::new(point())));
             done
         }
         WM_BUTTON1DOWN | WM_BUTTON1DBLCLK => button(1, MouseButton::Primary, true),
@@ -1288,14 +1432,14 @@ unsafe extern "C" fn view_proc(h: HWND, m: ULONG, a: MPARAM, b: MPARAM) -> MRESU
             let at = DevicePoint::new(p.x as f32, (pm::size(h).1 - 1 - p.y) as f32);
             let (x, y) = if m == WM_RS2_WHEEL { (0.0, notches * 76.0) } else { (-notches * 76.0, 0.0) };
             let delta = WheelDelta { x, y, z: 0.0, mode: WheelMode::DeltaPixel };
-            app.input(InputEvent::Wheel(WheelEvent::new(delta, at.into(), keys::modifiers(high16(b)))));
+            app.input(pane, InputEvent::Wheel(WheelEvent::new(delta, at.into(), keys::modifiers(high16(b)))));
             done
         }
         WM_CHAR => {
             if !app.shortcut(a, b)
                 && let Some(e) = keys::event(a, b)
             {
-                app.input(InputEvent::Keyboard(e));
+                app.input(pane, InputEvent::Keyboard(e));
             }
             done
         }
@@ -1303,7 +1447,7 @@ unsafe extern "C" fn view_proc(h: HWND, m: ULONG, a: MPARAM, b: MPARAM) -> MRESU
             // (A page without the focus closes its drop-down list.)
             let list = app.list.borrow().as_ref().map(|l| l.1);
             let on = low16(b) != 0;
-            if let Some(t) = app.tab()
+            if let Some(t) = app.web(h)
                 && (on || list != Some(a as usize as HWND))
             {
                 t.set_focused(on);
@@ -1406,14 +1550,14 @@ unsafe extern "C" fn address_proc(h: HWND, m: ULONG, a: MPARAM, b: MPARAM) -> MR
             if fl & KC_KEYUP == 0 {
                 if vk == VK_ESC {
                     pm::set_text(h, &app.shown.borrow().url);
-                    unsafe { WinSetFocus(HWND_DESKTOP, app.view) };
+                    unsafe { WinSetFocus(HWND_DESKTOP, app.page.hwnd) };
                 } else {
                     unsafe { WinPostMsg(app.client, WM_COMMAND, mpfromshort(ID_URL), MPVOID) };
                 }
             }
             return 1 as MRESULT;
         }
-        if app.shortcut(a, b) {
+        if app.shortcut(a, b) || pm::edit_key(h, a, b) {
             return 1 as MRESULT;
         }
     }
@@ -1613,8 +1757,8 @@ fn run(hab: HAB) -> Result<(), String> {
         }
     };
 
-    let classes: [(&std::ffi::CStr, PFNWP, ULONG); 3] =
-        [(c"Web64", Some(client_proc), CS_SIZEREDRAW | CS_CLIPCHILDREN), (c"Web64.View", Some(view_proc), CS_CLIPSIBLINGS), (c"Web64.Tabs", Some(tabs_proc), CS_SIZEREDRAW)];
+    let classes: [(&std::ffi::CStr, PFNWP, ULONG); 4] =
+        [(c"Web64", Some(client_proc), CS_SIZEREDRAW | CS_CLIPCHILDREN), (c"Web64.View", Some(view_proc), CS_CLIPSIBLINGS), (c"Web64.Tabs", Some(tabs_proc), CS_SIZEREDRAW), (c"Web64.Bar", Some(tools::bar_proc), CS_SIZEREDRAW)];
     let name = |i: usize| Low::new(classes[i].0.to_bytes());
     for (i, c) in classes.iter().enumerate() {
         unsafe { WinRegisterClass(hab, name(i).ptr(), c.1, c.2, 0) };
@@ -1635,7 +1779,8 @@ fn run(hab: HAB) -> Result<(), String> {
         hab,
         frame,
         client,
-        view: pm::child(client, name(1).ptr(), "", WS_VISIBLE | WS_CLIPSIBLINGS, ID_VIEW as ULONG),
+        page: Pane::new(pm::child(client, name(1).ptr(), "", WS_VISIBLE | WS_CLIPSIBLINGS, ID_VIEW as ULONG)),
+        tools: Tools::new(pm::child(client, name(1).ptr(), "", WS_CLIPSIBLINGS, ID_TOOLS as ULONG), pm::child(client, name(3).ptr(), "", 0, ID_BAR as ULONG)),
         strip: pm::child(client, name(2).ptr(), "", WS_VISIBLE, ID_TABS as ULONG),
         address: pm::child(client, WC_ENTRYFIELD, "", ES_MARGIN | ES_AUTOSCROLL | WS_VISIBLE, ID_URL as ULONG),
         buttons: [button("<", ID_BACK), button(">", ID_FORWARD), button("Reload", ID_RELOAD), button("Home", ID_HOME), button("Menu", ID_MENU)],
@@ -1650,9 +1795,6 @@ fn run(hab: HAB) -> Result<(), String> {
         dirty: Cell::new(false),
         chrome: Cell::new(false),
         shown: RefCell::default(),
-        cursor: Cell::new(pointer(Cursor::Default)),
-        buttons_down: Cell::new(0),
-        inside: Cell::new(false),
         menu: RefCell::default(),
         list: RefCell::default(),
         tooltip: Cell::new(None),
@@ -1677,19 +1819,21 @@ fn run(hab: HAB) -> Result<(), String> {
     unsafe {
         WinUpdateWindow(frame);
         // The page's part is Servo's, which paints first some time later.
-        let hps = WinGetPS(a.view);
-        let (w, h) = pm::size(a.view);
+        let hps = WinGetPS(a.page.hwnd);
+        let (w, h) = pm::size(a.page.hwnd);
         WinFillRect(hps, &mut RECTL { xLeft: 0, yBottom: 0, xRight: w, yTop: h }, CLR_WHITE);
         WinReleasePS(hps);
     }
 
-    let context = gl::Context::new(a.view_size(), Some(a.view))?;
+    let context = gl::Context::new(a.view_size(), Some(a.page.hwnd))?;
     log::info!("{}", context.describe());
     let _ = a.context.set(Rc::new(context));
     let opts = Opts { certificate_path: Some(pem), config_dir: profile, ..Default::default() };
-    let preferences = Preferences { session_history_max_length: pages_kept(), ..Default::default() };
+    let preferences = Preferences { session_history_max_length: pages_kept(), devtools_server_enabled: true, ..Default::default() };
     let servo = ServoBuilder::default().opts(opts).preferences(preferences).event_loop_waker(Box::new(Waker)).build();
     *a.servo.borrow_mut() = Some(servo);
+    // (On for a moment, so that Servo knows the tools are there.)
+    a.debugging(false);
     let first = match &o.page {
         Some(p) => parse_address(p, &a.search()).unwrap_or_else(|| a.home()),
         None => a.home(),
@@ -1698,7 +1842,7 @@ fn run(hab: HAB) -> Result<(), String> {
     if download::is_file(&first) {
         note(Action::Download(first));
     }
-    unsafe { WinSetFocus(HWND_DESKTOP, a.view) };
+    unsafe { WinSetFocus(HWND_DESKTOP, a.page.hwnd) };
     if let Some(l) = &a.letters {
         l.own(client);
     }
@@ -1710,6 +1854,7 @@ fn run(hab: HAB) -> Result<(), String> {
     if let Some(l) = &a.letters {
         l.own(0);
     }
+    a.close_tools();
     // Servo writes cookies and storage to the disk as it ends.
     unsafe { WinShowWindow(frame, 0) };
     a.downloads.borrow().iter().for_each(|d| d.cancelled.store(true, Ordering::Relaxed));

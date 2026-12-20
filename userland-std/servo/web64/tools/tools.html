@@ -1,0 +1,45 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><title>Developer tools</title><style>/*CSS*/</style></head><body>
+<div class="bar" id="tabs">
+ <button id="pick" title="Pick an element of the page (Ctrl+Shift+C)">Pick</button>
+ <button data-v="elements">Elements</button><button data-v="console">Console</button><button data-v="sources">Sources</button><button data-v="network">Network</button><button data-v="storage">Storage</button>
+ <span class="grow"></span><a id="errors"></a>
+ <select id="frame" title="The document that the tools look at"></select>
+ <button id="theme" style="display:none"></button><button id="close" title="Close (F12)">x</button>
+</div>
+<div class="view" id="elements">
+ <div class="col grow">
+  <div class="bar"><input id="find" class="grow" placeholder="Find: a selector or text"><span id="found"></span>
+   <button data-n="html">Edit HTML</button><button data-n="attr">Add attribute</button><button data-n="hide">Hide</button><button data-n="delete">Delete</button><button data-n="scroll">Scroll to</button><button data-n="copy">Copy HTML</button><button data-n="selector">Copy selector</button></div>
+  <div class="scroll"><div class="tree" id="tree"></div></div><div id="crumbs"></div>
+ </div>
+ <div class="col side">
+  <div class="bar" id="sides"><button data-s="styles">Styles</button><button data-s="computed">Computed</button><button data-s="layout">Layout</button><button data-s="events">Events</button><span class="grow"></span><button id="dark" title="What the page is told about colours">Colours: as set</button></div>
+  <div class="scroll" id="side"></div>
+ </div>
+</div>
+<div class="view" id="console"><div class="col grow">
+ <div class="bar"><button id="wipe">Clear</button><input id="cfilter" class="grow" placeholder="Filter">
+  <label><input type="checkbox" data-l="error" checked>Errors</label><label><input type="checkbox" data-l="warn" checked>Warnings</label><label><input type="checkbox" data-l="log" checked>Messages</label><label><input type="checkbox" data-l="debug">Debug</label><label><input type="checkbox" data-l="css">CSS</label>
+  <label><input type="checkbox" id="keep">Keep over pages</label></div>
+ <div class="scroll" id="log"></div><div id="guess"></div>
+ <div id="entry"><span>&gt;</span><textarea id="line" spellcheck="false" title="JavaScript. $0 is the element chosen in Elements, $_ the last result; Tab completes, Shift+Enter makes a line"></textarea></div>
+</div></div>
+<div class="view" id="sources">
+ <div id="files"></div>
+ <div class="col grow"><div class="bar"><span id="fname" class="grow" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></span><input id="sfind" placeholder="Find in file"><span id="scount"></span><input id="sline" placeholder="Line" style="width:50px"></div><div class="code" id="code" tabindex="0"></div></div>
+ <div class="col side" style="width:28%"><div class="bar"><button id="go">Pause</button><button id="over" title="F10">Step over</button><button id="in">Step in</button><button id="out">Step out</button></div>
+  <div id="stopped"></div>
+  <div class="scroll"><div class="pane"><div class="it"><label><input type="checkbox" id="onerror">Pause on exceptions</label></div></div>
+   <div class="pane"><h4>Call stack</h4><div id="stack"></div></div><div class="pane"><h4>Variables</h4><div id="scopes"></div></div><div class="pane"><h4>Breakpoints</h4><div id="bps"></div></div></div></div>
+</div>
+<div class="view" id="network">
+ <div class="col grow"><div class="bar"><button id="nclear">Clear</button><input id="nfilter" class="grow" placeholder="Filter"><span id="kinds"></span></div>
+  <div class="scroll"><table><thead><tr><th style="width:52px">Status</th><th style="width:58px">Method</th><th>Name</th><th style="width:20%">Host</th><th style="width:72px">Type</th><th style="width:66px">Size</th><th style="width:64px">Time</th><th style="width:18%">When</th></tr></thead><tbody id="reqs"></tbody></table></div>
+  <div id="facts"></div></div>
+ <div class="col side" id="detail" style="display:none;width:46%;max-width:none"><div class="bar" id="dtabs"><button data-d="heads">Headers</button><button data-d="posted">Sent</button><button data-d="body">Response</button><button data-d="security">Security</button><span class="grow"></span><button id="curl">Copy as cURL</button><button id="ntab">Open</button><button id="dclose">x</button></div><div class="col grow" id="dbody" style="min-height:0"></div></div>
+</div>
+<div class="view" id="storage"><div class="col grow">
+ <div class="bar"><span id="which"><button data-w="cookies">Cookies</button><button data-w="localStorage">Local storage</button><button data-w="sessionStorage">Session storage</button></span><input id="stfilter" class="grow" placeholder="Filter"><button id="stadd">Add</button><button id="stdel">Delete</button><button id="stall">Delete all</button><button id="stre">Refresh</button></div>
+ <div class="scroll" id="stbody"></div>
+</div></div>
+<script>/*JS*/</script></body></html>
