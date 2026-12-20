@@ -15,6 +15,7 @@ extern crate alloc;
 extern crate std;
 
 mod auth;
+pub mod config;
 mod host;
 mod info;
 mod pipe;
@@ -496,7 +497,7 @@ impl<H: Host> Conn<H> {
                 self.host.logged_off(id);
             }
         }
-        self.trees.clear();
+        self.leave(|_| true);
     }
 
     /// Who is logged on, and how many files are open.
@@ -504,9 +505,26 @@ impl<H: Host> Conn<H> {
         (self.sessions.values().filter_map(|s| s.user.as_ref()).map(|u| u.name.clone()).collect(), self.files.len())
     }
 
+    /// The system below, for what it does between messages.
+    pub fn host(&mut self) -> &mut H {
+        &mut self.host
+    }
+
     /// The SMB dialect in use.
     pub fn dialect(&self) -> u16 {
         self.dialect
+    }
+
+    /// Let go of trees whose files are closed.
+    fn leave(&mut self, which: impl Fn(&Tree) -> bool) {
+        let host = &mut self.host;
+        self.trees.retain(|_, t| {
+            let gone = which(t);
+            if let (true, Some(s)) = (gone, &t.share) {
+                host.disconnected(&s.name);
+            }
+            !gone
+        });
     }
 
     fn shut(&mut self, f: OpenFile) {
@@ -792,7 +810,7 @@ impl<H: Host> Conn<H> {
                 self.shut(f);
             }
         }
-        self.trees.retain(|_, t| t.session != r.session);
+        self.leave(|t| t.session == r.session);
         self.waiting.retain(|w| w.session != r.session);
         // The answer is signed with the session's key: without its user
         // the session is of no more use, but still there to sign.
@@ -833,6 +851,7 @@ impl<H: Host> Conn<H> {
             if a == Access::None {
                 return Err(ACCESS_DENIED);
             }
+            self.host.connected(&s.name)?;
             (Some(s), a)
         };
         let typ = match &share {
@@ -853,12 +872,14 @@ impl<H: Host> Conn<H> {
         if self.trees.get(&r.tree).is_none_or(|t| t.session != r.session) {
             return Err(NETWORK_NAME_DELETED);
         }
-        self.trees.remove(&r.tree);
         let gone: Vec<u64> = self.files.iter().filter(|f| f.1.tree == r.tree).map(|f| *f.0).collect();
         for f in gone {
             if let Some(f) = self.files.remove(&f) {
                 self.shut(f);
             }
+        }
+        if let Some(Tree { share: Some(s), .. }) = self.trees.remove(&r.tree) {
+            self.host.disconnected(&s.name);
         }
         ok(simple(4))
     }

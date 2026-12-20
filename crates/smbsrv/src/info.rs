@@ -161,6 +161,10 @@ pub fn volume(class: u8, v: &Volume) -> Result<Vec<u8>> {
         1 => {
             let l = utf16(&v.label);
             b.u64(0).u32(v.serial).u32(l.len() as u32).u16(0).bytes(&l);
+            // smbclient wants 24 bytes, as the C structure takes.
+            while b.0.len() < 24 {
+                b.u8(0);
+            }
         }
         3 => drop(b.u64(total).u64(free).u32(unit / 512).u32(512)),
         // A disk, remote.

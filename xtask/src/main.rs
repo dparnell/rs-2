@@ -1263,6 +1263,7 @@ const USER_PROGRAMS: &[(&str, &str)] =
         ("wifipm", "OS2\\WIFIPM.EXE"),
         ("keychain", "OS2\\KEYCHAIN.EXE"),
         ("net", "OS2\\NET.EXE"),
+        ("smbsrv", "OS2\\SMBSRV.EXE"),
         ("lantest", "RS2\\LANTEST.EXE"),
         ("netapi32", "OS2\\DLL\\NETAPI32.DLL"),
         ("netapi", "OS2\\DLL\\NETAPI.DLL"),

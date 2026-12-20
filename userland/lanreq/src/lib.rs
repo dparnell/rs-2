@@ -14,6 +14,7 @@ use alloc::vec::Vec;
 pub mod ini;
 pub mod msg;
 pub mod netapi;
+pub mod server;
 
 unsafe extern "C" {
     #[link_name = "RS2API.600"]

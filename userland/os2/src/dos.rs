@@ -210,6 +210,17 @@ unsafe extern "C" {
     pub fn DosSetFilePtr(hf: u32, off: i32, method: u32, actual: *mut u32) -> APIRET;
     #[link_name = "DOSCALLS.259"]
     pub fn DosDelete(name: *const u8) -> APIRET;
+    /// 64-bit file sizes and positions (LONGLONG arguments take two words).
+    #[link_name = "DOSCALLS.981"]
+    pub fn DosOpenL(name: *const u8, phf: *mut u32, action: *mut u32, cb: i64, attr: u32, flags: u32, mode: u32, peaop2: *mut u8) -> APIRET;
+    #[link_name = "DOSCALLS.986"]
+    pub fn DosSetFileLocksL(hf: u32, unlock: *const [i64; 2], lock: *const [i64; 2], timeout: u32, flags: u32) -> APIRET;
+    #[link_name = "DOSCALLS.988"]
+    pub fn DosSetFilePtrL(hf: u32, at: i64, method: u32, actual: *mut i64) -> APIRET;
+    #[link_name = "DOSCALLS.989"]
+    pub fn DosSetFileSizeL(hf: u32, cb: i64) -> APIRET;
+    #[link_name = "DOSCALLS.254"]
+    pub fn DosResetBuffer(hf: u32) -> APIRET;
     #[link_name = "DOSCALLS.270"]
     pub fn DosCreateDir(name: *const u8, eaop: *mut u8) -> APIRET;
     #[link_name = "DOSCALLS.226"]

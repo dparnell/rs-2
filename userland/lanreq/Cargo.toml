@@ -8,3 +8,9 @@ license.workspace = true
 [dependencies]
 os2 = { path = "../os2" }
 utils = { path = "../utils" }
+netapps = { path = "../netapps" }
+smb = { path = "../../crates/smb" }
+smbsrv = { path = "../../crates/smbsrv" }
+timezone = { path = "../../crates/timezone" }
+rs2crypto = { path = "../../crates/rs2crypto" }
+os2-backup = { path = "../../crates/os2-backup" }

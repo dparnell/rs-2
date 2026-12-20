@@ -147,6 +147,12 @@ pub trait Host {
 
     fn shares(&self) -> Vec<Share>;
     fn access(&self, share: &str, user: &str) -> Access;
+    /// A client connected to a share (refuse it when too many are), or
+    /// let it go.
+    fn connected(&mut self, _share: &str) -> Result<()> {
+        Ok(())
+    }
+    fn disconnected(&mut self, _share: &str) {}
 
     fn open(&mut self, o: &Open) -> Result<Opened>;
     /// Open a print job on a printer share.

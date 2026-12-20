@@ -7,10 +7,13 @@ NET2103E: The server cannot be found on the network.
 NET2105E: The network ran out of a resource it needs. Try again later.
 NET2106I: This command can only be used on a server.
 NET2107E: That device is not connected to a network resource.
+NET2114E: The Server service is not running.
 NET2117E: That path already goes through a network connection.
+NET2118E: That name is shared already.
 NET2123E: The buffer given is too small.
 NET2136E: A network error occurred.
 NET2138E: The Requester service is not running.
+NET2150E: There is no such print queue.
 NET2182E: That service is already running.
 NET2184E: That service is not running.
 NET2185E: That is not the name of a service.
@@ -18,7 +21,19 @@ NET2200E: This workstation is already logged on to the network.
 NET2201E: This workstation is not logged on to the network.
 NET2202E: That user name is not valid.
 NET2203E: That password is not valid.
+NET2220E: There is no such group.
+NET2221E: There is no such user.
+NET2222E: There are no permissions for that resource.
+NET2223E: The group exists already.
+NET2224E: The user exists already.
+NET2225E: That resource has permissions already.
+NET2234E: That cannot be done with this built-in group.
+NET2236E: The user is in this group already.
+NET2237E: The user is not in this group.
 NET2250E: There is no such network connection.
+NET2310E: There is no such share.
+NET2312E: That computer has no session with this server.
+NET2314E: There is no open file with that number.
 NET2341E: That device name cannot be used for this kind of resource.
 NET2401E: Files are open on this connection.
 NET2403E: The share name or its password is wrong.
@@ -38,6 +53,8 @@ NET3527I: The %1 service is stopping%0
 NET3528E: The %1 service could not be stopped.
 NET3529I: The %1 service was stopped.
 NET3532I: Stopping the Requester will log you off.
+NET3533I: Stopping the Server closes the files others have open here.
+NET3661I: These computers have files open on this server:
 NET3670I: These network connections are in use:
 NET3671I: Going on will cancel them.
 NET3672E: You are not logged on.
@@ -46,10 +63,15 @@ NET3689I: The Requester is already running; the options given were not used.
 NET3691I: Files are still open on the connection to %1.
 NET3716E: That kind of device is not known.
 NET3727E: That password is not valid.
+NET3737E: Permissions are letters of RWCXDAP (read, write, create, run, delete, attributes, permissions), N for none, or Y for a printer.
 NET4357I: Password for %1:%0
+NET4358I: Password for the new user:%0
 NET4360I: Your password:%0
+NET4361I: The password again:%0
 NET4377I: Shared resources on %1
 NET4378I: These running services can be configured:
+NET4379I: Shares of this computer
+NET4380I: User accounts on \\%1
 NET4450I: Computer name
 NET4451I: User name
 NET4452I: Software version
@@ -59,6 +81,7 @@ NET4455I: Requester domain
 NET4456I: Logon domain
 NET4457I: Other domains
 NET4650I: The connection %1 was deleted.
+NET4656I: %1 was shared.
 NET4700I: Server name            Remark
 NET4701I: Sharename    Type         Used as  Comment
 NET4702I: (UNC)
@@ -80,6 +103,18 @@ NET4724I: Remote name
 NET4725I: Resource type
 NET4726I: Open files
 NET4727I: Connections
+NET4958I: User %1 was changed.
+NET4959I: Group %1 was changed.
+NET4960I: User %1 was deleted.
+NET4961I: Group %1 was deleted.
+NET4962I: User %1 was added.
+NET4963I: Group %1 was added.
+NET4975I: The session of %1 was ended.
+NET4976I: %1 is no longer shared.
+NET4977I: File %1 was closed.
+NET4981I: Permissions for %1 were added.
+NET4982I: Permissions for %1 were changed.
+NET4983I: Permissions for %1 were deleted.
 NET5284I: Go on with this operation? (Y/N) [%1]:%0
 NET5286I: Go on with this operation? (Y/N) [%1]:%0
 NET5289I: Close them anyway? (Y/N) [%1]:%0
@@ -87,10 +122,26 @@ NET8800I: %1 is logged on to %2.
 NET8801I: %1 was logged off.
 NET8802I: Workgroup %1
 NET8803I: rs2 NET commands:
-NET8804I:   NET USE [d: | LPTn:] [\\server\share] [password | *] [/USER:name] [/DELETE]
+NET8804I:   NET USE [d: | LPTn:] [\\server\share] [password | *] [/USER:name] [/DELETE] [/PERSISTENT:YES | NO]
 NET8805I:   NET VIEW [\\server] [/DOMAIN[:name]]
 NET8806I:   NET START REQUESTER [/COMPUTERNAME:name] [/DOMAIN:name]
 NET8807I:   NET STOP REQUESTER
 NET8808I:   NET LOGON [user [password | *]] [/DOMAIN:name]
 NET8809I:   NET LOGOFF
 NET8810I:   NET CONFIG [REQUESTER]
+NET8811I:   NET START SERVER | NET STOP SERVER
+NET8812I:   NET SHARE [name[=directory | =queue]] [/REMARK:text] [/USERS:n | /UNLIMITED]
+NET8813I:             [/PERMISSIONS:letters] [/PERSISTENT:NO] [/DELETE]
+NET8814I:   NET USER [name [password | *]] [/ADD] [/PRIVILEGE:ADMIN | USER] [/ACTIVE:YES | NO]
+NET8815I:            [/COMMENT:text] [/DELETE]
+NET8816I:   NET GROUP [name [user ...]] [/ADD] [/COMMENT:text] [/DELETE]
+NET8817I:   NET ACCESS [resource [name:letters ...]] [/ADD] [/GRANT] [/REVOKE] [/DELETE]
+NET8818I:   NET SESSION [\\computer] [/DELETE]
+NET8819I:   NET FILE [number] [/CLOSE]
+NET8820I:   NET STATISTICS
+NET8821I: Nobody but administrators may use %1 yet. Give permissions with NET ACCESS.
+NET8822I: No user can log on yet. Add one with NET USER name * /ADD.
+NET8823I: The connection of %1 is saved and made again at logon.
+NET8824I: The two passwords differ.
+NET8825I: %1 could not be connected:
+NET8826I: The Server service is not running: %1 will be shared when it starts.

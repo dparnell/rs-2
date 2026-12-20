@@ -263,7 +263,13 @@ dependencies = [
 name = "lanreq"
 version = "0.1.0"
 dependencies = [
+ "netapps",
  "os2",
+ "os2-backup",
+ "rs2crypto",
+ "smb",
+ "smbsrv",
+ "timezone",
  "utils",
 ]
 
@@ -925,6 +931,20 @@ dependencies = [
 [[package]]
 name = "shlink"
 version = "0.1.0"
+
+[[package]]
+name = "smb"
+version = "0.1.0"
+dependencies = [
+ "rs2crypto",
+]
+
+[[package]]
+name = "smbsrv"
+version = "0.1.0"
+dependencies = [
+ "smb",
+]
 
 [[package]]
 name = "so32dll-dll"
