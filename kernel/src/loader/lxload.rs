@@ -3,13 +3,12 @@
 use alloc::collections::BTreeMap;
 use alloc::string::{String, ToString};
 use alloc::sync::Arc;
-use alloc::vec;
 use alloc::vec::Vec;
 
 use os2_exe::lx::{self, mflags, oflags, Entry, SourceKind};
 
 use super::{err, patch, Export, Format, ImportBy, Imports, Module, Object, Pending, Start, Target};
-use crate::vm::{self, pag, AddressSpace, PageState, SegKind, SharedMem, PAGE, TILE};
+use crate::vm::{self, pag, AddressSpace, SegKind, SharedMem, PAGE, TILE};
 
 fn s(b: &[u8]) -> String {
     String::from_utf8_lossy(b).into_owned()
@@ -135,19 +134,6 @@ pub fn load(
         crate::trace!("    {path}: objects at {:x?}", bases);
     }
 
-    // Decode pages into per-object images.
-    let ps = h.page_size as usize;
-    let mut images: Vec<Vec<u8>> = Vec::with_capacity(lxobjs.len());
-    for o in &lxobjs {
-        let len = (o.virtual_size as usize).max(o.page_count as usize * ps).next_multiple_of(PAGE as usize);
-        let mut img = vec![0u8; len.max(PAGE as usize)];
-        for i in 0..o.page_count {
-            let at = i as usize * ps;
-            m.load_page(o.page_index + i, &mut img[at..at + ps]).map_err(|_| err::BAD_EXE_FORMAT)?;
-        }
-        images.push(img);
-    }
-
     let is16 = |o: &lx::Object| o.flags & oflags::BIG == 0;
     let target_in = |obj: usize, off: u32| -> Target {
         let o = &lxobjs[obj];
@@ -214,8 +200,15 @@ pub fn load(
         }
     }
 
-    // Fixups.
-    for (oi, o) in lxobjs.iter().enumerate() {
+    // An object's contents, fixed up.
+    let ps = h.page_size as usize;
+    let contents = |oi: usize, o: &lx::Object| -> Result<Vec<u8>, u32> {
+        let len = (o.virtual_size as usize).max(o.page_count as usize * ps).next_multiple_of(PAGE as usize);
+        let mut img = super::zeroed(len.max(PAGE as usize))?;
+        for i in 0..o.page_count {
+            let at = i as usize * ps;
+            m.load_page(o.page_index + i, &mut img[at..at + ps]).map_err(|_| err::BAD_EXE_FORMAT)?;
+        }
         for pi in 0..o.page_count {
             let page = o.page_index + pi;
             let fixups = m.fixups(page).map_err(|_| err::BAD_EXE_FORMAT)?;
@@ -257,7 +250,6 @@ pub fn load(
                         add(t, f.additive)
                     }
                 };
-                let img = &mut images[oi];
                 let page_off = pi as isize * ps as isize;
                 if let (true, lx::Target::Internal { object, offset }) = (f.chained, f.target) {
                     let start = page_off as usize;
@@ -267,20 +259,22 @@ pub fn load(
                         let t = target_in(object as usize - 1, off.wrapping_add(f.additive));
                         let at = page_off + src as isize;
                         let src_flat = bases[oi].0 as i64 + at as i64;
-                        apply(img, at, f.kind, &t, src_flat as u32, f.alias);
+                        apply(&mut img, at, f.kind, &t, src_flat as u32, f.alias);
                     }
                     continue;
                 }
                 for &src in &f.sources {
                     let at = page_off + src as isize;
                     let src_flat = bases[oi].0 as i64 + at as i64;
-                    apply(img, at, f.kind, &t, src_flat as u32, f.alias);
+                    apply(&mut img, at, f.kind, &t, src_flat as u32, f.alias);
                 }
             }
         }
-    }
+        Ok(img)
+    };
 
-    // Place the objects.
+    // Place the objects, one after the other: a large one is in memory
+    // only once, and none while the imports load.
     let mut objects = Vec::with_capacity(lxobjs.len());
     for (i, o) in lxobjs.iter().enumerate() {
         let mut prot = 0;
@@ -305,7 +299,7 @@ pub fn load(
         let (base, size) = bases[i];
         let size = size.next_multiple_of(PAGE);
         let limit = if is16(o) && o.virtual_size <= 0x10000 { Some(o.virtual_size.max(1) - 1) } else { None };
-        let mut img = core::mem::take(&mut images[i]);
+        let mut img = contents(i, o)?;
         img.truncate(size as usize);
         let mut obj = Object {
             base,
@@ -321,22 +315,15 @@ pub fn load(
         if dll {
             let shared = o.flags & oflags::SHARED != 0 || o.flags & oflags::WRITE == 0;
             if shared {
-                let sm = SharedMem::new(base, size, prot, None);
-                for p in 0..(size / PAGE) as usize {
-                    let fr = sm.frame(p).ok_or(err::NOT_ENOUGH_MEMORY)?;
-                    let src = &img[p * PAGE as usize..(p + 1) * PAGE as usize];
-                    unsafe {
-                        core::ptr::copy_nonoverlapping(src.as_ptr(), crate::mm::phys::phys_to_virt(fr), PAGE as usize)
-                    };
-                    sm.pages.lock()[p] = PageState::Committed;
-                }
-                obj.shared = Some(sm);
                 // Writable shared data: its loaded contents, to start over
                 // from when the module is loaded again after it was let go
                 // everywhere (loader::load_global).
                 if o.flags & oflags::WRITE != 0 {
-                    obj.pristine = Some(img);
+                    let mut copy = super::zeroed(img.len())?;
+                    copy.copy_from_slice(&img);
+                    obj.pristine = Some(copy);
                 }
+                obj.shared = Some(SharedMem::filled(base, size, prot, img).ok_or(err::NOT_ENOUGH_MEMORY)?);
             } else {
                 obj.pristine = Some(img);
             }
@@ -365,6 +352,7 @@ pub fn load(
         windows: None,
     });
     let all16 = lxobjs.iter().all(|o| is16(o));
+    let (image, file_sum) = super::keep(&data, !m.resources().is_ok_and(|r| r.is_empty()));
     Ok(Arc::new(Module {
         hmte: super::alloc_hmte(),
         name: own,
@@ -385,7 +373,8 @@ pub fn load(
         specific,
         global_init_done: core::sync::atomic::AtomicBool::new(false),
         tls: Default::default(),
-        image: Some(data.clone()),
+        image,
+        file_sum,
     }))
 }
 

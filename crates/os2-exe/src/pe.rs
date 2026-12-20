@@ -306,8 +306,20 @@ impl<'a> Module<'a> {
     /// [`Module::image`] up to `limit` (an RVA): what is above it is left
     /// out (a loader that puts a huge section in place itself).
     pub fn image_below(&self, limit: u32) -> Result<Vec<u8>, Error> {
-        let size = (limit.min(self.header.image_size) as usize).next_multiple_of(0x1000);
-        let mut img = alloc::vec![0u8; size];
+        let mut img = alloc::vec![0u8; self.image_size_below(limit)];
+        self.fill_image(&mut img);
+        Ok(img)
+    }
+
+    /// The size of [`Module::image_below`].
+    pub fn image_size_below(&self, limit: u32) -> usize {
+        (limit.min(self.header.image_size) as usize).next_multiple_of(0x1000)
+    }
+
+    /// The headers and sections into `img`, zeros as large as the image or
+    /// its part below some RVA (a loader whose memory may run out makes it).
+    pub fn fill_image(&self, img: &mut [u8]) {
+        let size = img.len();
         let hs = (self.header.headers_size as usize).min(self.data.len()).min(size);
         img[..hs].copy_from_slice(&self.data[..hs]);
         for s in &self.sections {
@@ -320,7 +332,6 @@ impl<'a> Module<'a> {
             let n = n.min(size - at);
             img[at..at + n].copy_from_slice(&self.data[s.raw_offset as usize..s.raw_offset as usize + n]);
         }
-        Ok(img)
     }
 
     /// The import table.

@@ -3,13 +3,12 @@
 use alloc::collections::BTreeMap;
 use alloc::string::{String, ToString};
 use alloc::sync::Arc;
-use alloc::vec;
 use alloc::vec::Vec;
 
 use os2_exe::ne::{self, flags, sflags, target, Entry, SourceKind};
 
 use super::{err, Export, Format, ImportBy, Imports, Module, Object, Pending, Start, Target};
-use crate::vm::{self, pag, AddressSpace, PageState, SegKind, SharedMem, PAGE};
+use crate::vm::{self, pag, AddressSpace, SegKind, SharedMem, PAGE};
 
 fn s(b: &[u8]) -> String {
     String::from_utf8_lossy(b).into_owned()
@@ -121,7 +120,7 @@ pub fn load(
     // Segment images.
     let mut images: Vec<Vec<u8>> = Vec::with_capacity(segs.len());
     for (i, sg) in segs.iter().enumerate() {
-        let mut img = vec![0u8; (sizes[i] as usize).next_multiple_of(PAGE as usize)];
+        let mut img = super::zeroed((sizes[i] as usize).next_multiple_of(PAGE as usize))?;
         if sg.file_size > 0 {
             let raw = m.segment_data(sg).map_err(|_| err::BAD_EXE_FORMAT)?;
             if sg.flags & sflags::ITERATED != 0 {
@@ -307,18 +306,7 @@ pub fn load(
             // and its code may be written.
             let shared = !windows && (!data_seg || sg.flags & sflags::SHARED != 0 || prot & pag::WRITE == 0);
             if shared {
-                let sm = SharedMem::new(base, size, prot, None);
-                for p in 0..(size / PAGE) as usize {
-                    let fr = sm.frame(p).ok_or(err::NOT_ENOUGH_MEMORY)?;
-                    unsafe {
-                        core::ptr::copy_nonoverlapping(
-                            img[p * PAGE as usize..].as_ptr(),
-                            crate::mm::phys::phys_to_virt(fr),
-                            PAGE as usize,
-                        )
-                    };
-                    sm.pages.lock()[p] = PageState::Committed;
-                }
+                let sm = SharedMem::filled(base, size, prot, img).ok_or(err::NOT_ENOUGH_MEMORY)?;
                 obj.shared = Some(sm);
             } else {
                 obj.pristine = Some(img);
@@ -384,6 +372,7 @@ pub fn load(
         global_init_done: core::sync::atomic::AtomicBool::new(false),
         tls: Default::default(),
         image: Some(data.clone()),
+        file_sum: None,
     }))
 }
 

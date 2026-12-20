@@ -128,7 +128,8 @@ pub fn load(
     // the image is built below the first, they are read in when placed.
     let streamed = if dll { Vec::new() } else { streamed_sections(path, &m) };
     let cut = streamed.iter().map(|s| s.0).min().unwrap_or(h.image_size);
-    let mut img = m.image_below(cut).map_err(|_| err::BAD_EXE_FORMAT)?;
+    let mut img = super::zeroed(m.image_size_below(cut))?;
+    m.fill_image(&mut img);
     let size = (h.image_size as usize).next_multiple_of(0x1000) as u32;
     let relocs = m.relocations().map_err(|_| err::BAD_EXE_FORMAT)?;
     // A DLL without code (no entry point, imports or TLS: odbcint.dll,
@@ -374,6 +375,7 @@ pub fn load(
         global_init_done: core::sync::atomic::AtomicBool::new(true),
         tls: Default::default(),
         image: Some(data.clone()),
+        file_sum: None,
     }))
 }
 

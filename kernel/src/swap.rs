@@ -285,8 +285,8 @@ pub fn wait_for_memory() -> bool {
 /// `make_room` for the kernel's heap, whose callers may hold anything: true
 /// if it is worth another try.
 pub fn make_room_if_possible(bytes: u64) -> bool {
+    // (Not whether interrupts are on: API calls run with them off.)
     let may = crate::sync::held_spin_locks() == 0
-        && crate::arch::interrupts_enabled()
         && crate::smp::this().irq_depth.load(Ordering::Relaxed) == 0
         && active()
         && crate::task::sched::current_opt().is_some_and(|t| !t.is_idle() && t.state() != crate::task::thread::State::Dead)
@@ -532,8 +532,13 @@ fn swapper() {
         let low = phys::low_water();
         let want = WANT.load(Ordering::SeqCst);
         let free = phys::free_count();
+        // Only what this pass was about is done with: a larger request may
+        // come at any time, and who made it waits for it.
+        let done = || {
+            let _ = WANT.compare_exchange(want, 0, Ordering::SeqCst, Ordering::SeqCst);
+        };
         if free >= low.max(want) {
-            WANT.store(0, Ordering::SeqCst);
+            done();
             WAITERS.wake_all();
             continue;
         }
@@ -568,9 +573,7 @@ fn swapper() {
             said = true;
             crate::println!("swap: memory is short: programs' idle pages go to the swap file");
         }
-        if want <= target {
-            WANT.store(0, Ordering::SeqCst);
-        }
+        done();
         WAITERS.wake_all();
         if rounds == 4 {
             // Nothing to free: not at once again for those who ask.

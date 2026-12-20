@@ -176,6 +176,8 @@ pub struct Module {
     pub tls: Tls64,
     /// Kept for resources.
     pub image: Option<Arc<[u8]>>,
+    /// Of a large LX file, which is not kept in `image`.
+    pub file_sum: Option<FileSum>,
 }
 
 /// What a 64-bit module's thread-local storage needs (docs/STD64.md).
@@ -482,6 +484,7 @@ pub fn init() {
             global_init_done: core::sync::atomic::AtomicBool::new(true),
             tls: Default::default(),
             image: None,
+            file_sum: None,
         }));
     }
 }
@@ -647,11 +650,68 @@ fn reuse(m: Arc<Module>) -> Option<Arc<Module>> {
     Some(m)
 }
 
+/// `n` zeros for a part of a module, or ERROR_NOT_ENOUGH_MEMORY: the
+/// objects of a browser's DLLs are tens of MB (ICUDT.DLL's 28 MB stopped a
+/// system with 1 GB), and the system must go on without them.
+fn zeroed(n: usize) -> Result<Vec<u8>, u32> {
+    let mut v = Vec::new();
+    if v.try_reserve_exact(n).is_err() {
+        crate::fs::cache::reclaim(n.div_ceil(4096) as u64);
+        v.try_reserve_exact(n).map_err(|_| err::NOT_ENOUGH_MEMORY)?;
+    }
+    v.resize(n, 0);
+    Ok(v)
+}
+
+/// A module file whose contents are not kept: its size and a sum of them,
+/// to know whether it was written since.
+pub type FileSum = (u64, u64);
+
+/// LX files larger than this are not kept in memory once loaded.
+const KEEP: usize = 1 << 20;
+
+/// What a loaded LX module keeps of its file: the file if it is small or
+/// has resources (api::resource looks them up in it), else its sum.
+fn keep(data: &Arc<[u8]>, resources: bool) -> (Option<Arc<[u8]>>, Option<FileSum>) {
+    if resources || data.len() <= KEEP {
+        return (Some(data.clone()), None);
+    }
+    (None, Some((data.len() as u64, sum(0, data))))
+}
+
+/// The sum of some bytes after others with the sum `h`; all pieces but the
+/// last are whole 8 bytes.
+fn sum(h: u64, b: &[u8]) -> u64 {
+    b.chunks(8).fold(h, |h, c| {
+        let mut w = [0; 8];
+        w[..c.len()].copy_from_slice(c);
+        (h ^ u64::from_le_bytes(w)).wrapping_mul(0x9e37_79b9_7f4a_7c15).rotate_left(29)
+    })
+}
+
+/// The same of the file `path`; None: it cannot be read.
+fn file_sum(path: &str) -> Option<FileSum> {
+    let mut buf = zeroed(256 << 10).ok()?;
+    let (mut at, mut h) = (0u64, 0);
+    loop {
+        // (Only the last read is a short one.)
+        let n = crate::fs::read_at(path, at, &mut buf).ok()?;
+        h = sum(h, &buf[..n]);
+        at += n as u64;
+        if n < buf.len() {
+            return Some((at, h));
+        }
+    }
+}
+
 /// Is a loaded DLL's file no longer what was loaded (a 16-bit one, or any
 /// with `any`)?
 fn rewritten(m: &Module, any: bool) -> bool {
     if m.format != Format::Ne && !(any && m.format == Format::Lx) {
         return false;
+    }
+    if let Some(was) = m.file_sum {
+        return file_sum(&m.path).is_some_and(|now| now != was);
     }
     let Some(img) = &m.image else { return false };
     crate::fs::read_file(&m.path).is_some_and(|d| d[..] != img[..])
@@ -729,12 +789,14 @@ fn refresh_instance(m: &Arc<Module>, used: &[u16], seen: &mut Vec<u16>, space: &
         if !m.is_dll || space.region(o.base).is_none() {
             continue;
         }
-        let mut img = alloc::vec![0u8; o.size as usize];
-        if let Some(p) = &o.pristine {
-            let n = p.len().min(img.len());
-            img[..n].copy_from_slice(&p[..n]);
+        // (The object's contents, then zeros: not a copy of all of it.)
+        let p = o.pristine.as_deref().unwrap_or_default();
+        let n = p.len().min(o.size as usize);
+        space.poke_bytes(o.base, &p[..n]);
+        let zeros = [0u8; 1024];
+        for at in (n..o.size as usize).step_by(zeros.len()) {
+            space.poke_bytes(o.base + at as u32, &zeros[..zeros.len().min(o.size as usize - at)]);
         }
-        space.poke_bytes(o.base, &img);
     }
     for d in &m.deps() {
         refresh_instance(d, used, seen, space);

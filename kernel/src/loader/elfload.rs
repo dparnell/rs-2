@@ -310,7 +310,7 @@ pub fn load(path: &str, data: Arc<[u8]>, dll: bool, specific: bool, mut space: O
         if s.flags & PF_W == 0 {
             let sm = SharedMem::new(s.vaddr.wrapping_add(delta) as u32, size, seg_prot(s), None);
             for p in 0..(size / PAGE) as usize {
-                let fr = sm.frame(p).ok_or(err::NOT_ENOUGH_MEMORY)?;
+                let fr = sm.frame_or_wait(p).ok_or(err::NOT_ENOUGH_MEMORY)?;
                 let from = (p * PAGE as usize).min(src.len());
                 let part = &src[from..(from + PAGE as usize).min(src.len())];
                 unsafe { core::ptr::copy_nonoverlapping(part.as_ptr(), crate::mm::phys::phys_to_virt(fr), part.len()) };
@@ -318,9 +318,7 @@ pub fn load(path: &str, data: Arc<[u8]>, dll: bool, specific: bool, mut space: O
             }
             stores.push(Store::Shared(sm));
         } else {
-            let mut b = Vec::new();
-            b.try_reserve_exact(size as usize).map_err(|_| err::NOT_ENOUGH_MEMORY)?;
-            b.resize(size as usize, 0);
+            let mut b = super::zeroed(size as usize)?;
             b[..src.len()].copy_from_slice(src);
             stores.push(Store::Buf(b));
         }
@@ -613,5 +611,6 @@ pub fn load(path: &str, data: Arc<[u8]>, dll: bool, specific: bool, mut space: O
         // (Resources are read from the read-only segments' frames, where
         // os2-rc puts them: the file, 73 MB for the web browser, can go.)
         image: (!dll && table_writable).then(|| data.clone()),
+        file_sum: None,
     }))
 }

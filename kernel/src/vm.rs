@@ -185,6 +185,37 @@ impl SharedMem {
         })
     }
 
+    /// An object with the contents `img` (whole pages), all committed. The
+    /// memory of a large one becomes the object's. None: not enough memory.
+    pub fn filled(base: u32, size: u32, flags: u32, img: Vec<u8>) -> Option<Arc<Self>> {
+        let sm = Self::new(base, size, flags, None);
+        match crate::mm::heap::into_frames(img, (size / PAGE) as usize) {
+            Ok(f) => *sm.frames.lock() = f,
+            Err(img) => {
+                for (i, page) in img.chunks(PAGE as usize).take((size / PAGE) as usize).enumerate() {
+                    let fr = sm.frame_or_wait(i)?;
+                    unsafe { core::ptr::copy_nonoverlapping(page.as_ptr(), phys::phys_to_virt(fr), page.len()) };
+                }
+            }
+        }
+        sm.pages.lock().fill(PageState::Committed);
+        Some(sm)
+    }
+
+    /// [`SharedMem::frame`] for a caller who may sleep: when memory is
+    /// short, after others' idle pages went to the swap file.
+    pub fn frame_or_wait(&self, i: usize) -> Option<u64> {
+        for _ in 0..3 {
+            if let Some(f) = self.frame(i) {
+                return Some(f);
+            }
+            if !crate::swap::make_room_if_possible(1 << 20) {
+                break;
+            }
+        }
+        self.frame(i)
+    }
+
     /// An object over device memory starting at physical address `phys`.
     pub fn new_device(base: u32, size: u32, flags: u32, phys: u64) -> Arc<Self> {
         let n = (size / PAGE) as usize;

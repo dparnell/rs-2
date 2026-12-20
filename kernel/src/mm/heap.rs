@@ -123,18 +123,29 @@ fn free_big(va: u64, pages: u64) {
     }
 }
 
+/// A large block. When memory is short it waits, if the caller may, for
+/// idle pages to go to the swap file, keeping what it has: programs take
+/// what becomes free at the same time.
 fn alloc_big(size: usize) -> *mut u8 {
     let size = size.next_multiple_of(4096) as u64;
     let Some(va) = BIG_AREA.lock().take(size) else { return ptr::null_mut() };
     let root = paging::kernel_root();
-    for i in 0..size / 4096 {
+    // Tries in a row that brought less than a megabyte.
+    let (mut i, mut tries, mut last) = (0, 0, 0);
+    while i < size / 4096 {
         let ok = phys::alloc_spare().is_some_and(|f| {
             paging::map(root, va + i * 4096, f, WRITABLE | NO_EXEC) || {
                 phys::free(f);
                 false
             }
         });
-        if !ok {
+        if ok {
+            i += 1;
+            continue;
+        }
+        tries = if i - last >= 256 { 1 } else { tries + 1 };
+        last = i;
+        if tries > 3 || !crate::swap::make_room_if_possible(size - i * 4096) {
             free_big(va, i);
             BIG_AREA.lock().give(va, size);
             return ptr::null_mut();
@@ -240,6 +251,31 @@ impl Heap {
     }
 }
 
+/// The frames of a block with pages of its own, `n` of them, instead of a
+/// copy of its contents (a DLL's object, which would be in memory twice).
+/// Gives the block back if it is a small one.
+pub fn into_frames(v: alloc::vec::Vec<u8>, n: usize) -> Result<alloc::vec::Vec<u64>, alloc::vec::Vec<u8>> {
+    let size = v.capacity();
+    let mut frames = alloc::vec::Vec::new();
+    if size < BIG || v.len() < n * 4096 || frames.try_reserve_exact(n).is_err() {
+        return Err(v);
+    }
+    let va = core::mem::ManuallyDrop::new(v).as_ptr() as u64;
+    let (root, pages) = (paging::kernel_root(), size.div_ceil(4096) as u64);
+    for i in 0..n as u64 {
+        // (A block's pages are always all there.)
+        let at = va + i * 4096;
+        frames.push(paging::entry(root, at).unwrap_or(0) & paging::ADDR_MASK);
+        paging::set_entry(root, at, 0);
+        crate::arch::invlpg(at);
+    }
+    // This flushes the other CPUs' TLBs, for the pages above too.
+    free_big(va + n as u64 * 4096, pages - n as u64);
+    BIG_AREA.lock().give(va, pages * 4096);
+    USED.fetch_sub(size.next_multiple_of(MIN), core::sync::atomic::Ordering::Relaxed);
+    Ok(frames)
+}
+
 /// A block made in advance by [`prepare`]: its address and pages.
 static PREPARED: SpinLock<(u64, u64)> = SpinLock::new((0, 0));
 
@@ -280,16 +316,7 @@ pub struct KernelAllocator;
 unsafe impl GlobalAlloc for KernelAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         let p = if layout.size() >= BIG && layout.align() <= 4096 {
-            take_prepared(layout.size()).unwrap_or_else(|| {
-                let mut p = alloc_big(layout.size());
-                for _ in 0..3 {
-                    if !p.is_null() || !crate::swap::make_room_if_possible(layout.size() as u64) {
-                        break;
-                    }
-                    p = alloc_big(layout.size());
-                }
-                p
-            })
+            take_prepared(layout.size()).unwrap_or_else(|| alloc_big(layout.size()))
         } else {
             unsafe { HEAP.lock().alloc(layout) }
         };

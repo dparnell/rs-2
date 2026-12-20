@@ -833,7 +833,6 @@ fn file_buffer(n: usize) -> Result<Arc<[u8]>, u32> {
     const ARC_HEADER: usize = 16;
     let size = n.checked_add(ARC_HEADER).ok_or(err::NOT_ENOUGH_MEMORY)?.next_multiple_of(8);
     if !crate::mm::heap::prepare(size) {
-        crate::swap::make_room(size as u64);
         cache::reclaim(size.div_ceil(4096) as u64);
         if !crate::mm::heap::prepare(size) {
             return Err(err::NOT_ENOUGH_MEMORY);
