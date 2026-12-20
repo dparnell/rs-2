@@ -1274,7 +1274,8 @@ fn heap_returns(t: &mut T) {
     let by_itself = available();
     unsafe { malloc_trim(0) };
     let after = available();
-    t.check("freed memory goes back", before - full > 250 && by_itself - full > 40 && after - full > 180, format!("{before} {full} {by_itself} {after} MB"));
+    // (A swap file that grows meanwhile, by up to 128 MB, counts as available.)
+    t.check("freed memory goes back", before - full > 120 && by_itself - full > 40 && after - full > 180, format!("{before} {full} {by_itself} {after} MB"));
     // What is left is whole, and what was given back can be used again.
     let again: Vec<Vec<u8>> = (0..100usize).map(|i| vec![i as u8; 700_000]).collect();
     let zero = std::hint::black_box(vec![0u8; 50 << 20]);
