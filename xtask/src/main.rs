@@ -1305,6 +1305,8 @@ const USER_PROGRAMS: &[(&str, &str)] =
         ("w32rich", "OS2\\DLL\\W32RICH.DLL"),
         // MSXML: the XML DOM and XMLHTTP.
         ("w32xml", "OS2\\DLL\\W32XML.DLL"),
+        // SHDOCVW and IEFRAME: the WebBrowser control (its page is WEB.EXE's).
+        ("w32ie", "OS2\\DLL\\W32IE.DLL"),
         ("w32msi", "OS2\\DLL\\W32MSI.DLL"),
         // CABINET: FDI, taking files out of cabinets.
         ("w32cab", "OS2\\DLL\\W32CAB.DLL"),

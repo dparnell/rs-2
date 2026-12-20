@@ -444,6 +444,19 @@ persistent cookies, IPv6, frames, HTTP/2.
 Italic GPI faces look smaller than the upright ones at the same size (an
 rs2 font issue).
 
+### Embedded: `WEB.EXE -embed`
+
+`WEB.EXE -embed WINDOW PIPE` is the page of Win32's WebBrowser control
+(W32IE, [WIN32.md](WIN32.md) "The WebBrowser control"): no frame, toolbar
+or status bar; the page window is made a child of WINDOW (the control's,
+in the other process), and WebRS2 reads commands from and writes events to
+the named pipe PIPE, one tab-separated line each
+(`userland-std/web/src/embed.rs`): `nav`, `go`, `back`, `forward`,
+`reload`, `stop`, `size`, `focus` and `quit` in; `ready`, `begin`, `ask`
+(a link or a script's navigation, which the control may cancel),
+`status`, `title`, `done` and `cmds` out. Alerts show as message boxes of
+the control's window; keys the page does not use are passed to it.
+
 ## Third-party code
 
 All from crates.io, under permissive licences: rustls (Apache-2.0/ISC/MIT),

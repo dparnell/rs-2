@@ -157,7 +157,7 @@ Every program, with notes:
 | Excel 2000 | works | Formulas, charts, saving and opening again |
 | PowerPoint 2000 | works | Slides, the slide show, linked Excel cells |
 | Access 2000 | works | Tables, queries, forms, reports, VBA, the Northwind sample. No data access pages |
-| FrontPage 2000 | partly | Pages, pictures, themes, webs. No Preview tab |
+| FrontPage 2000 | partly | Pages, pictures, themes, webs, the Preview tab |
 | Outlook 2000 | partly | Setup in Internet Mail Only mode and the Inbox |
 | Office 97 | partly | Installs (as the qualifying product for Office 2000) |
 | Oracle 11.2 client | works | Its installer, SQL*Plus, TNSPING and ODBC against a real database |
@@ -367,6 +367,7 @@ OLE 2. IBM's Win-OS/2 also runs, from the user's own OS/2 CD
 | COMCTL32 | W32CCTL | list and tree views, toolbars, rebars, tabs, status bars, up-downs, trackbars, progress bars, tooltips, hot keys, date/time and month calendars, image lists, the animation control |
 | RICHED32, RICHED20 | W32RICH | the rich edit control (TRichEdit): formatted text, RTF in and out, printing |
 | MSXML, MSXML2, MSXML3 | W32XML | the XML DOM (TXMLDocument), XPath, XSLT, late binding and XMLHTTP, as a COM server |
+| SHDOCVW, IEFRAME | W32IE | Internet Explorer's WebBrowser control: pages drawn by WebRS2 in a helper process, navigation, its events and properties (no MSHTML DOM) |
 | ADVAPI32 | W32ADV | the registry (on rs2's REGISTRY.DLL), security calls, crypto |
 | OLE32, OLEAUT32 | W32OLE | COM with in-process (REGSVR32) and local servers, type libraries, IMalloc, BSTRs, VARIANTs, SAFEARRAYs |
 | SHELL32 | W32SHELL | the shell namespace (IShellFolder), SHGetFileInfo and system image lists, SHBrowseForFolder, SHFileOperation, ShellExecute |

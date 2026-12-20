@@ -1509,6 +1509,51 @@ be one of W32STUB's DLLs.
 HLINK32.EXE (hlink32.c) checks them: `hlink32 done: 0 failure(s) in 34
 checks`.
 
+### The WebBrowser control
+
+W32IE.DLL is SHDOCVW.DLL and IEFRAME.DLL: Internet Explorer's WebBrowser
+control (CLSID_WebBrowser and its version 1, `Shell.Explorer`), for
+programs that show a page in a window of their own (FrontPage's Preview
+tab, Delphi's TWebBrowser, help viewers, installers). The page is drawn by
+WebRS2 ([BROWSER.md](BROWSER.md)): the control starts `OS2\APPS\WEB.EXE
+-embed WINDOW PIPE`, whose page window is a PM child of the control's
+window in the other process, and the two talk over a named pipe
+(`\PIPE\RS2IE\...`), one tab-separated line per message (the list is in
+`userland-std/web/src/embed.rs`). `SET W32IEVIEW=` names another program
+for the page; `SET W32IE=1` traces the control and its lines with
+OutputDebugString.
+
+- Interfaces: IWebBrowser2 (and IWebBrowser, IWebBrowserApp) with
+  IDispatch (Navigate, Navigate2, GoBack, GoForward, GoHome, Refresh,
+  Stop, LocationURL, LocationName, ReadyState, Busy, Visible and the
+  other properties, PutProperty/GetProperty), IOleObject,
+  IOleInPlaceObject, IOleInPlaceActiveObject, IViewObject2,
+  IPersistStreamInit, IPersistPropertyBag, IPersistStorage (OleCreate's),
+  IOleControl, IProvideClassInfo2 and IConnectionPointContainer with
+  DWebBrowserEvents2 and DWebBrowserEvents.
+- Events (to DWebBrowserEvents2's sinks): BeforeNavigate2 (also for a
+  link clicked or a script's navigation: WebRS2 asks first, and Cancel
+  stops it), DownloadBegin, NavigateComplete2, DownloadComplete,
+  DocumentComplete, TitleChange, StatusTextChange, CommandStateChange
+  (Back and Forward).
+- A path (`D:\TMP\A.HTM`, `\\server\share\A.HTM`) is navigated to as its
+  `file:` URL, as Internet Explorer does.
+- Keys the page does not use go to the control's window, so the program's
+  own keys work while the page has the focus (Alt+F4, its accelerators).
+  WebRS2 ends when the control's window goes or the pipe closes.
+- Not here: the Document property (IHTMLDocument2, MSHTML's DOM),
+  `res://` and program-supplied HTML (IPersistStreamInit::Load of a
+  page, `about:` text), `window.external` (IDocHostUIHandler), the
+  NewWindow2 and dialog events, printing (ExecWB), and drawing into a
+  device context (IViewObject::Draw paints nothing): later stages.
+
+IE32.EXE (ie32.c, MinGW) is a container that hosts the control: `IE32
+URL` shows a page; `IE32 -test` writes five pages into the current
+directory and checks navigation, the properties, Back and Forward, a
+navigation cancelled in BeforeNavigate2 and a script's navigation:
+`IE32: PASS`. Tested also: FrontPage 2000's Preview tab (a typed page,
+edited and previewed again, Alt+F4 from the preview).
+
 ### ODBC
 
 W32ODBC.DLL is ODBC32.DLL, the driver manager; W32ODBCP.DLL is
@@ -2233,7 +2278,7 @@ programs load, whatever files land in SYSTEM32.
 | PowerPoint | slides (title, bullets, outline, notes), save, close, reopen, and the slide show: forwards, back, to its end; Excel cells by Paste Link (followed live, updated when the file is opened, double-click to edit, the Links dialog; drawn in Times New Roman where Word uses a sans serif: PowerPoint picks the font, why is not known). The show needs HLINK (see "Hyperlinks") |
 | Access | databases: made, opened, closed and reopened; tables, queries, forms (subforms, combo boxes, pictures, tab pages, calculated fields), VBA and its debugger, record navigation, copy and paste, report previews, design and printing. The Northwind, Contacts, Address Book and Inventory samples work. Embedded objects run in their servers: the charts of Northwind's Sales by Category report are drawn by Microsoft Graph, page by page, and the Sales Analysis form's PivotTable opens in Excel, is changed there and comes back. Not: data access pages (they need IE 5's MSHTML). It needs IE's Version in the registry |
 | Outlook | runs (Internet Mail Only) after IE 5's setup from the Office CD (F:\IE5\EN\IE5SETUP.EXE, run with `__COMPAT_LAYER=NT4SP5`) has installed Outlook Express: its account wizard, then the main window with the Inbox |
-| FrontPage | pages: typing and formatting, tables, hyperlinks, GIF and JPEG pictures, the HTML tab (coloured tags, edits kept on the way back to Normal), save, close, reopen, themes, print preview. Webs: a new One Page Web, its folder list, pages made and linked in it, reopened after a restart, and the Folders, Reports, Navigation, Hyperlinks and Tasks views. Not: the Preview tab (it needs IE's browser control, which rs2 lacks); publishing, forms, frames and the web wizards are untried |
+| FrontPage | pages: typing and formatting, tables, hyperlinks, GIF and JPEG pictures, the HTML tab (coloured tags, edits kept on the way back to Normal), save, close, reopen, themes, print preview. Webs: a new One Page Web, its folder list, pages made and linked in it, reopened after a restart, and the Folders, Reports, Navigation, Hyperlinks and Tasks views. the Preview tab (W32IE's WebBrowser control, the page drawn by WebRS2). Not: publishing, forms, frames and the web wizards are untried |
 
 A window of a CS_OWNDC class has one DC for as long as it lives
 (`gdi::own_dc`): GetDC and BeginPaint give the same handle, with the
@@ -2505,7 +2550,7 @@ its menu only when DefWindowProc sees it.
 | `W32EXC=1` | exceptions raised, with a .NET exception's message; faults with the calls that led there; 2 and 3 say more |
 | `W32OLE=1` | activations, marshaling, calls between apartments |
 | `W32FILE=1`, `W32WAIT=1`, `W32DBG=1` | files opened, waits, debug events |
-| `W32WIC=1`, `W32GDIP=1`, `REGTRACE=1`, `MSITRACE=1` | those parts |
+| `W32WIC=1`, `W32GDIP=1`, `W32IE=1`, `REGTRACE=1`, `MSITRACE=1` | those parts |
 
 `Rs2W32Stacks(pid)` (RS2API 446) writes where every thread of a process
 is, with the return addresses on its stack.

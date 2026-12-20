@@ -25,6 +25,7 @@
 //! address field.
 
 mod draw;
+mod embed;
 mod pm;
 mod script;
 
@@ -60,11 +61,47 @@ const WMU_IMAGES_DONE: u32 = WM_USER + 4;
 const WMU_JSUPDATE: u32 = WM_USER + 5;
 const WMU_JSREPLY: u32 = WM_USER + 6;
 const WMU_JSACTION: u32 = WM_USER + 7;
+/// A line from the control that WebRS2 is embedded in (embed.rs).
+const WMU_HOST: u32 = WM_USER + 8;
 
 const TIMER_RELAYOUT: u32 = 1;
 
 const TOOLBAR_H: i32 = 34;
 const STATUS_H: i32 = 22;
+
+/// The tool bar's and the status line's heights: none when embedded.
+fn toolbar_h() -> i32 {
+    if embedded() { 0 } else { TOOLBAR_H }
+}
+
+fn status_h() -> i32 {
+    if embedded() { 0 } else { STATUS_H }
+}
+
+/// Whether WebRS2 is another program's page view (`-embed`, embed.rs).
+static EMBEDDED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn embedded() -> bool {
+    EMBEDDED.load(Ordering::Relaxed)
+}
+
+/// The control's window WebRS2 is in, when embedded.
+static EMBED_PARENT: AtomicU32 = AtomicU32::new(0);
+
+/// The message queue of the window's thread.
+static HMQ: AtomicU32 = AtomicU32::new(0);
+
+/// A key the page did not use: when embedded it goes to the control's
+/// window, whose program turns it into its own key messages (its
+/// accelerators, Alt+F4), as Internet Explorer's control passes them on.
+fn other_key(hwnd: u32, msg: u32, mp1: u32, mp2: u32) -> u32 {
+    let parent = EMBED_PARENT.load(Ordering::Relaxed);
+    if parent != 0 {
+        unsafe { WinPostMsg(parent, msg, mp1, mp2) };
+        return 1;
+    }
+    unsafe { WinDefWindowProc(hwnd, msg, mp1, mp2) }
+}
 const HOME: &str = "about:home";
 
 struct App {
@@ -168,7 +205,9 @@ fn main() {
     RETRY.store(args.iter().any(|a| a.eq_ignore_ascii_case("-retry")), Ordering::Relaxed);
     // -nojs: do not run pages' scripts.
     NO_JS.store(args.iter().any(|a| a.eq_ignore_ascii_case("-nojs")), Ordering::Relaxed);
-    let start = args.iter().find(|a| !a.starts_with('-')).and_then(|a| webcore::parse_user_url(a)).unwrap_or_else(|| Url::parse(HOME).unwrap());
+    let embed = embed::args(&args);
+    EMBEDDED.store(embed.is_some(), Ordering::Relaxed);
+    let start = if embed.is_some() { None } else { Some(args.iter().find(|a| !a.starts_with('-')).and_then(|a| webcore::parse_user_url(a)).unwrap_or_else(|| Url::parse(HOME).unwrap())) };
     // The HTTP cache keeps what it can on disk, beside the program.
     if let Some(dir) = std::env::var_os("WEBCACHE").map(std::path::PathBuf::from).or_else(|| std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("WEBCACHE")))) {
         webcore::cache::set_dir(dir);
@@ -178,6 +217,7 @@ fn main() {
     if hmq == 0 {
         std::process::exit(1);
     }
+    HMQ.store(hmq, Ordering::Relaxed);
     unsafe {
         APP = Some(App {
             hab,
@@ -228,6 +268,32 @@ fn main() {
         WinRegisterClass(hab, class.as_ptr(), client_proc, CS_SIZEREDRAW, 0);
         WinRegisterClass(hab, view_class.as_ptr(), view_proc, 0, 0);
     }
+    if let Some((parent, pipe)) = embed {
+        // A child of the control's window, as big as it is.
+        let r = rect(parent);
+        let empty = z("");
+        let client = unsafe { WinCreateWindow(parent, class.as_ptr() as u32, empty.as_ptr(), WS_VISIBLE | WS_CLIPCHILDREN, 0, 0, r.r - r.l, r.t - r.b, parent, HWND_TOP, 1, core::ptr::null(), core::ptr::null()) };
+        if client == 0 || !embed::connect(&pipe, client, WMU_HOST) {
+            std::process::exit(1);
+        }
+        a.frame = client;
+        a.client = client;
+        EMBED_PARENT.store(parent, Ordering::Relaxed);
+        // PM sends no WM_SIZE for the size a window is made with.
+        layout_children();
+        embed::tell(&["ready", &client.to_string()]);
+        let mut msg = QMsg::default();
+        while unsafe { WinGetMsg(hab, &mut msg, 0, 0, 0) } != 0 {
+            unsafe { WinDispatchMsg(hab, &msg) };
+        }
+        unsafe {
+            WinDestroyWindow(client);
+            WinDestroyMsgQueue(hmq);
+            WinTerminate(hab);
+        }
+        std::process::exit(0);
+    }
+    let start = start.unwrap();
     let mut fcf = FCF_TITLEBAR | FCF_SYSMENU | FCF_SIZEBORDER | FCF_MINMAX | FCF_TASKLIST | FCF_SHELLPOSITION | FCF_NOBYTEALIGN;
     let title = z("WebRS2");
     let mut client = 0;
@@ -260,14 +326,15 @@ fn main() {
 
 fn create_children(client: u32) {
     let a = app();
+    let shown = if embedded() { 0 } else { WS_VISIBLE };
     let btn = |label: &str, id: u32| -> u32 {
         let t = z(label);
-        unsafe { WinCreateWindow(client, WC | WC_BUTTON as u32, t.as_ptr(), WS_VISIBLE | BS_PUSHBUTTON | BS_NOPOINTERFOCUS, 0, 0, 10, 10, client, HWND_TOP, id, core::ptr::null(), core::ptr::null()) }
+        unsafe { WinCreateWindow(client, WC | WC_BUTTON as u32, t.as_ptr(), shown | BS_PUSHBUTTON | BS_NOPOINTERFOCUS, 0, 0, 10, 10, client, HWND_TOP, id, core::ptr::null(), core::ptr::null()) }
     };
     a.buttons = [btn("<", ID_BACK), btn(">", ID_FORWARD), btn("Reload", ID_RELOAD), btn("Home", ID_HOME), btn("Go", ID_GO)];
     let empty = z("");
     a.url_field = unsafe {
-        WinCreateWindow(client, WC | WC_ENTRYFIELD as u32, empty.as_ptr(), WS_VISIBLE | ES_MARGIN | ES_AUTOSCROLL, 0, 0, 10, 10, client, HWND_TOP, ID_URL, core::ptr::null(), core::ptr::null())
+        WinCreateWindow(client, WC | WC_ENTRYFIELD as u32, empty.as_ptr(), shown | ES_MARGIN | ES_AUTOSCROLL, 0, 0, 10, 10, client, HWND_TOP, ID_URL, core::ptr::null(), core::ptr::null())
     };
     send(a.url_field, EM_SETTEXTLIMIT, 2000, 0);
     URL_FIELD_PROC.store(unsafe { WinSubclassWindow(a.url_field, url_field_proc) }, Ordering::Relaxed);
@@ -431,7 +498,7 @@ fn fire_with(kind: &str, target: NodeId, then: Then, value: Option<String>, chec
 fn run_default(d: Then) {
     match d {
         Then::None => {}
-        Then::Navigate(u) => navigate(u, true, None),
+        Then::Navigate(u) => follow(u),
         Then::SubmitFrom(node) => {
             if let Some(form) = form_of(node) {
                 fire("submit", form, Then::Submit(node));
@@ -458,7 +525,7 @@ fn layout_children() {
     let a = app();
     let r = rect(a.client);
     let (w, h) = (r.r, r.t);
-    let top = h - TOOLBAR_H;
+    let top = h - toolbar_h();
     let bh = TOOLBAR_H - 8;
     let mut x = 4;
     for (i, &b) in a.buttons[..4].iter().enumerate() {
@@ -470,9 +537,9 @@ fn layout_children() {
     move_window(a.url_field, x + 4, top + 6, w - x - go_w - 16, bh - 4);
     move_window(a.buttons[4], w - go_w - 4, top + 4, go_w, bh);
     let sbw = unsafe { WinQuerySysValue(HWND_DESKTOP, SV_CXVSCROLL) };
-    let vh = top - STATUS_H;
-    move_window(a.view, 0, STATUS_H, w - sbw, vh);
-    move_window(a.scrollbar, w - sbw, STATUS_H, sbw, vh);
+    let vh = top - status_h();
+    move_window(a.view, 0, status_h(), w - sbw, vh);
+    move_window(a.scrollbar, w - sbw, status_h(), sbw, vh);
     let new_w = w - sbw;
     let resized = new_w != a.view_w;
     a.view_w = new_w;
@@ -490,6 +557,10 @@ fn layout_children() {
 fn set_status(s: &str) {
     let a = app();
     a.status = s.to_string();
+    if embedded() {
+        embed::tell(&["status", s]);
+        return;
+    }
     let r = RectL::new(0, 0, rect(a.client).r, STATUS_H);
     unsafe { WinInvalidateRect(a.client, &r, 0) };
 }
@@ -525,6 +596,10 @@ fn navigate(url: Url, record: bool, body: Option<(String, Vec<u8>)>) {
     a.pending.clear();
     let mode = if std::mem::take(&mut a.reload) { webcore::http::CacheMode::Revalidate } else { webcore::http::CacheMode::Normal };
     set_text(a.url_field, url.as_str());
+    if embedded() {
+        embed::tell(&["begin", url.as_str()]);
+        tell_commands();
+    }
     a.loading = true;
     a.started = Some(std::time::Instant::now());
     a.pending_fragment = url.fragment().map(String::from);
@@ -613,6 +688,63 @@ fn navigate(url: Url, record: bool, body: Option<(String, Vec<u8>)>) {
     });
 }
 
+/// A link, a form or a script goes to `u`: when embedded, the control
+/// says whether (BeforeNavigate2), and answers `go`.
+fn follow(u: Url) {
+    if embedded() {
+        embed::tell(&["ask", u.as_str()]);
+    } else {
+        navigate(u, true, None);
+    }
+}
+
+/// Whether Back and Forward go anywhere, for the control.
+fn tell_commands() {
+    let a = app();
+    let back = a.hist_pos > 0;
+    let fwd = a.hist_pos + 1 < a.history.len();
+    embed::tell(&["cmds", if back { "1" } else { "0" }, if fwd { "1" } else { "0" }]);
+}
+
+/// A line from the control (embed.rs).
+fn host(line: String) {
+    let a = app();
+    let mut f = line.split('\t');
+    let verb = f.next().unwrap_or("");
+    let arg = f.next().unwrap_or("");
+    match verb {
+        "nav" | "go" => match Url::parse(arg).ok().or_else(|| webcore::parse_user_url(arg)) {
+            Some(u) => navigate(u, true, None),
+            None => embed::tell(&["done", arg, ""]),
+        },
+        "back" => command(ID_BACK),
+        "forward" => command(ID_FORWARD),
+        "reload" => command(ID_RELOAD),
+        "stop" => {
+            if a.loading {
+                // The page being fetched is forgotten.
+                GENERATION.fetch_add(1, Ordering::SeqCst);
+                a.loading = false;
+                unsafe { WinSetPointer(HWND_DESKTOP, WinQuerySysPointer(HWND_DESKTOP, SPTR_ARROW, 0)) };
+                let (u, t) = (a.page.as_ref().map(|p| p.url.to_string()).unwrap_or_default(), a.page.as_ref().map(|p| p.title.clone()).unwrap_or_default());
+                embed::tell(&["done", &u, &t]);
+            }
+        }
+        "size" => {
+            let h: i32 = f.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+            let w: i32 = arg.parse().unwrap_or(0);
+            move_window(a.client, 0, 0, w, h);
+        }
+        "focus" => unsafe {
+            WinSetFocus(HWND_DESKTOP, a.view);
+        },
+        "quit" => unsafe {
+            WinPostQueueMsg(HMQ.load(Ordering::Relaxed), WM_QUIT, 0, 0);
+        },
+        _ => {}
+    }
+}
+
 fn push_history(u: Url) {
     let a = app();
     if a.history.get(a.hist_pos).is_some_and(|h| *h == u) {
@@ -643,7 +775,11 @@ fn loaded(l: Loaded) {
         }
     };
     let title = format!("{} - WebRS2", page.title);
-    set_text(a.frame, &title);
+    if embedded() {
+        embed::tell(&["title", &page.title]);
+    } else {
+        set_text(a.frame, &title);
+    }
     if page.url.scheme() != "about" {
         set_text(a.url_field, page.url.as_str());
     }
@@ -669,6 +805,11 @@ fn loaded(l: Loaded) {
     invalidate(a.view);
     let took = a.started.map(|t| t.elapsed().as_secs_f32()).unwrap_or(0.0);
     let done = format!("Done ({took:.1} s; laid out in {} ms)", a.layout_ms);
+    if embedded() {
+        let (u, t) = (a.page.as_ref().map(|p| p.url.to_string()).unwrap_or_default(), a.page.as_ref().map(|p| p.title.clone()).unwrap_or_default());
+        embed::tell(&["done", &u, &t]);
+        tell_commands();
+    }
     let n = fetch_new_images();
     if n == 0 {
         set_status(&done);
@@ -746,8 +887,13 @@ fn js_update(u: Update) {
     let a = app();
     if let Some(page) = u.page {
         let page = *page;
-        let title = format!("{} - WebRS2", page.title);
-        set_text(a.frame, &title);
+        if embedded() {
+            if a.page.as_ref().is_none_or(|p| p.title != page.title) {
+                embed::tell(&["title", &page.title]);
+            }
+        } else {
+            set_text(a.frame, &format!("{} - WebRS2", page.title));
+        }
         init_controls(&page);
         a.page = Some(page);
         let scroll = a.scroll;
@@ -780,12 +926,13 @@ fn js_update(u: Update) {
 /// What the scripts asked for.
 fn js_action(act: webjs::Action) {
     match act {
-        webjs::Action::Navigate(u) => navigate(u, true, None),
+        webjs::Action::Navigate(u) => follow(u),
         webjs::Action::Reload => command(ID_RELOAD),
         webjs::Action::History(d) if d < 0 => command(ID_BACK),
         webjs::Action::History(d) if d > 0 => command(ID_FORWARD),
         webjs::Action::History(_) => command(ID_RELOAD),
         webjs::Action::Submit(form) => submit(form),
+        webjs::Action::Alert(t) if embedded() => message(app().client, &t, "Message from webpage"),
         webjs::Action::Alert(t) => set_status(&format!("Alert: {t}")),
     }
 }
@@ -1293,7 +1440,7 @@ fn key(mp1: u32, mp2: u32) -> bool {
         }
         return true;
     }
-    if fl & KC_CHAR != 0 && fl & KC_CTRL != 0 && matches!(lo(mp2), 0x0c | 0x6c | 0x4c) {
+    if fl & KC_CHAR != 0 && fl & KC_CTRL != 0 && matches!(lo(mp2), 0x0c | 0x6c | 0x4c) && !embedded() {
         unsafe { WinSetFocus(HWND_DESKTOP, a.url_field) };
         send(a.url_field, EM_SETSEL, mp(0, 2000), 0);
         return true;
@@ -1317,6 +1464,21 @@ extern "C" fn client_proc(hwnd: u32, msg: u32, mp1: u32, mp2: u32) -> u32 {
             0
         }
         WM_ERASEBACKGROUND => 0,
+        WMU_HOST => {
+            if mp1 == 0 {
+                // The control has gone.
+                unsafe { WinPostQueueMsg(HMQ.load(Ordering::Relaxed), WM_QUIT, 0, 0) };
+            } else {
+                host(*unsafe { Box::from_raw(mp1 as *mut String) });
+            }
+            0
+        }
+        WM_DESTROY if embedded() => {
+            // The control's window went (its program ended): a message to
+            // this window would not arrive any more.
+            unsafe { WinPostQueueMsg(HMQ.load(Ordering::Relaxed), WM_QUIT, 0, 0) };
+            0
+        }
         WM_COMMAND => {
             command(lo(mp1));
             0
@@ -1344,7 +1506,7 @@ extern "C" fn client_proc(hwnd: u32, msg: u32, mp1: u32, mp2: u32) -> u32 {
             if key(mp1, mp2) {
                 1
             } else {
-                unsafe { WinDefWindowProc(hwnd, msg, mp1, mp2) }
+                other_key(hwnd, msg, mp1, mp2)
             }
         }
         WMU_STATUS => {
@@ -1472,7 +1634,7 @@ extern "C" fn view_proc(hwnd: u32, msg: u32, mp1: u32, mp2: u32) -> u32 {
             if key(mp1, mp2) {
                 1
             } else {
-                unsafe { WinDefWindowProc(hwnd, msg, mp1, mp2) }
+                other_key(hwnd, msg, mp1, mp2)
             }
         }
         WM_VSCROLL => send(app().client, msg, mp1, mp2),

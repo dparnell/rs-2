@@ -21,7 +21,7 @@ wcl386 -q -bt=nt -bd -l=nt_dll -fe=W32DLL.DLL "$dir/w32dll.c"
 wlib -q -n w32dll.lib +W32DLL.DLL
 mv W32DLL.DLL "$dir/bin/"
 for src in "$dir"/*.c; do
-    case "$(basename "$src")" in mtest.c | gui32.c | adv32.c | regimp.c | regq.c | regbench.c | regsvr32.c | rundll32.c | control.c | tip32.c | gl32.c | msiexec.c | msi32.c | gdithr32.c | caps32.c | shlw32.c | mklnk.c | showwin.c | clip32.c | var32.c | odbc32.c | odbcad32.c | odbcdrv.c | pool32.c | sig32.c) continue ;; esac
+    case "$(basename "$src")" in mtest.c | gui32.c | adv32.c | regimp.c | regq.c | regbench.c | regsvr32.c | rundll32.c | control.c | tip32.c | gl32.c | msiexec.c | msi32.c | gdithr32.c | caps32.c | shlw32.c | mklnk.c | showwin.c | clip32.c | var32.c | odbc32.c | odbcad32.c | odbcdrv.c | pool32.c | sig32.c | ie32.c) continue ;; esac
     name=$(basename "$src" .c | tr a-z A-Z)
     imp=
     sys=nt
@@ -92,6 +92,8 @@ if command -v i686-w64-mingw32-gcc >/dev/null 2>&1; then
     i686-w64-mingw32-gcc -O1 -o "$dir/bin/SIG32.EXE" "$dir/sig32.c" -lcrypt32 -lwintrust
     # MKLNK: makes a .lnk through ShellLink (the desktop's shortcuts).
     i686-w64-mingw32-gcc -O1 -o "$dir/bin/MKLNK.EXE" "$dir/mklnk.c" -lole32 -luuid
+    # IE32: a container of the WebBrowser control (W32IE), and its test.
+    i686-w64-mingw32-gcc -O1 -o "$dir/bin/IE32.EXE" "$dir/ie32.c" -lole32 -loleaut32 -luuid
     # SHOWWIN: a window shown as started (a shortcut's "Run" setting).
     i686-w64-mingw32-gcc -O1 -mwindows -o "$dir/bin/SHOWWIN.EXE" "$dir/showwin.c"
     # ODBC32 (the driver manager's tests), its drivers: ODBC 3 with UTF-16

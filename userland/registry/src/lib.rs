@@ -122,6 +122,7 @@ fn ready() -> bool {
         seed_hlink(Hive::System);
         seed_wic(Hive::System);
         seed_msxml(Hive::System);
+        seed_webbrowser(Hive::System);
         seed_classes(Hive::System, &[(b"{00BB2763-6A77-11D0-A535-00C04FD7D062}", b"Microsoft AutoComplete")], b"shell32.dll", b"Apartment");
         seed_fonts();
         seed_no_ie_check();
@@ -135,6 +136,40 @@ fn ready() -> bool {
 fn seed_hlink(h: Hive) {
     let c = [(&b"{79EAC9D0-BAF9-11CE-8C82-00AA004BA90B}"[..], &b"StdHlink"[..]), (b"{79EAC9D1-BAF9-11CE-8C82-00AA004BA90B}", b"StdHlinkBrowseContext")];
     seed_classes(h, &c, b"hlink.dll", b"Apartment");
+}
+
+/// SHDOCVW.DLL's WebBrowser control (userland/w32ie), version 2 and 1,
+/// with the ProgIDs Shell.Explorer.2 and .1; W32IE's DllRegisterServer
+/// writes the same.
+fn seed_webbrowser(h: Hive) {
+    const V2: &[u8] = b"{8856F961-340A-11D0-A96B-00C04FD705A2}";
+    const V1: &[u8] = b"{EAB22AC3-30C1-11CF-A7EB-0000C05BAE0B}";
+    if store::value(&join(b"HKLM", b"SOFTWARE\\Classes\\Shell.Explorer\\CLSID"), b"").is_some() {
+        return;
+    }
+    seed_classes(h, &[(V2, b"Microsoft Web Browser"), (V1, b"Microsoft Web Browser Version 1")], b"shdocvw.dll", b"Apartment");
+    let set = |sub: &[u8], v: &[u8]| {
+        let key = [&b"SOFTWARE\\Classes\\"[..], sub].concat();
+        if create(h, b"HKLM", &key) {
+            store::set_value(&join(b"HKLM", &key), b"", REG_SZ, &z(v));
+        }
+    };
+    store::batch(|| {
+        for (clsid, progid) in [(V2, &b"Shell.Explorer.2"[..]), (V1, b"Shell.Explorer.1")] {
+            let c = [&b"CLSID\\"[..], clsid].concat();
+            set(&[&c[..], b"\\ProgID"].concat(), progid);
+            set(&[&c[..], b"\\VersionIndependentProgID"].concat(), b"Shell.Explorer");
+            set(&[&c[..], b"\\Control"].concat(), b"");
+            // OLEMISC_RECOMPOSEONRESIZE, CANTLINKINSIDE, INSIDEOUT,
+            // ACTIVATEWHENVISIBLE, SETCLIENTSITEFIRST.
+            set(&[&c[..], b"\\MiscStatus"].concat(), b"131473");
+            set(progid, b"Microsoft Web Browser");
+            set(&[progid, b"\\CLSID"].concat(), clsid);
+        }
+        set(b"Shell.Explorer", b"Microsoft Web Browser");
+        set(b"Shell.Explorer\\CurVer", b"Shell.Explorer.2");
+        set(b"Shell.Explorer\\CLSID", V2);
+    });
 }
 
 /// WINDOWSCODECS.DLL's (userland/w32wic).

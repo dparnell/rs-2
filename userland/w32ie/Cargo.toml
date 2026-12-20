@@ -1,0 +1,14 @@
+[package]
+name = "w32ie-dll"
+description = "W32IE.DLL: SHDOCVW and IEFRAME of rs2's Win32 layer: the WebBrowser control, its page WebRS2's (docs/WIN32.md)"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+autolib = false
+
+[[bin]]
+name = "w32ie"
+path = "src/lib.rs"
+
+[dependencies]
+os2 = { path = "../os2" }

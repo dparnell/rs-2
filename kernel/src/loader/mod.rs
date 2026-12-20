@@ -1188,6 +1188,10 @@ pub const WIN32_MODULES: &[(&str, &str)] = &[
     ("MSXML2", "W32XML"),
     ("MSXML3", "W32XML"),
     ("MSXML6", "W32XML"),
+    // The WebBrowser control (userland/w32ie): SHDOCVW before Internet
+    // Explorer 7, IEFRAME after.
+    ("SHDOCVW", "W32IE"),
+    ("IEFRAME", "W32IE"),
     // SHLWAPI's path and string calls (userland/w32shlw).
     ("SHLWAPI", "W32SHLW"),
     // Hyperlink objects and browse contexts (userland/w32hlink).

@@ -62,15 +62,11 @@ DLLS = [
     ("OLEPRO32", "olepro32"), ("IMAGEHLP", "imagehlp"),
     # Network DDE (Office 2000's SQLSTR.DLL refuses to load without it).
     ("NDDEAPI", "nddeapi"),
-    # (EXTRA below.)
-    ("IEFRAME", None),
 ]
 
 # Functions MinGW has no import library for: {DLL: {name: (argument bytes,
-# value)}}. IERefreshElevationPolicy makes a running Internet Explorer read
-# its policies again: there is none, so it is done (Java 8's set-up fails
-# without it on Windows Vista and later).
-EXTRA = {"IEFRAME": {"IERefreshElevationPolicy": (0, 0)}}
+# value)}}. (IEFRAME's are W32IE's own now.)
+EXTRA = {}
 
 IMPLEMENTED = {"KERNEL32", "USER32", "GDI32", "ADVAPI32", "COMDLG32", "MSIMG32", "OLE32", "OLEAUT32", "COMCTL32", "VERSION"}
 

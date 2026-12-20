@@ -921,6 +921,12 @@ file (docs/WIN32.md).
   Authenticode (crates/authenticode), ncalrpc RPC with MIDL's format
   strings, proxies between a process's apartments, registration-free COM,
   MSI's assembly cache, MSXML 6 and SAX.
+- done (2026-12-21): Internet Explorer's WebBrowser control (W32IE as
+  SHDOCVW and IEFRAME; docs/WIN32.md "The WebBrowser control"), its pages
+  drawn by WebRS2 (`WEB.EXE -embed`) in a helper process: navigation,
+  properties, events with cancelling, FrontPage 2000's Preview tab. IE32
+  passes its test. Later: MSHTML's DOM, program-supplied HTML,
+  window.external.
 
 ## Milestone 5: install media
 
