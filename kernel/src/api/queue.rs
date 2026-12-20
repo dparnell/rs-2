@@ -288,8 +288,9 @@ pub fn dos_peek_queue(c: &mut Ctx) -> u32 {
 }
 
 pub fn dos_purge_queue(c: &mut Ctx) -> u32 {
+    let h = c.arg(0);
     let mut qs = QUEUES.lock();
-    let Some(q) = qs.get_mut(&c.arg(0)) else { return err::QUE_INVALID_HANDLE };
+    let Some(q) = qs.get_mut(&h) else { return err::QUE_INVALID_HANDLE };
     if q.owner != c.process.pid {
         return err::QUE_PROC_NOT_OWNED;
     }
@@ -298,9 +299,10 @@ pub fn dos_purge_queue(c: &mut Ctx) -> u32 {
 }
 
 pub fn dos_query_queue(c: &mut Ctx) -> u32 {
+    let h = c.arg(0);
     let n = {
         let qs = QUEUES.lock();
-        let Some(q) = qs.get(&c.arg(0)) else { return err::QUE_INVALID_HANDLE };
+        let Some(q) = qs.get(&h) else { return err::QUE_INVALID_HANDLE };
         q.elements.len() as u32
     };
     if c.is16 { c.write_u16(c.ptr(1), n as u16) } else { c.write_u32(c.arg(1), n) };

@@ -726,7 +726,7 @@ fn grow_to(want: u64) -> bool {
             return true;
         }
         let size = (file.size() + GROW_STEP).min(want);
-        if room < f.path.min_free + GROW_STEP || file.set_size(size).is_err() {
+        if room < f.path.min_free + GROW_STEP || file.grow_raw(size).is_err() {
             f.full = true;
             crate::println!("swap: the swap file cannot grow beyond {} MB: the disk is full", file.size() >> 20);
         }
@@ -747,7 +747,7 @@ fn grow_to(want: u64) -> bool {
         end = off + len;
     }
     let slots = (end.min(file.size()) / PAGE64) as u32;
-    // The cache must not write its zeros over what the swapper writes.
+    // The cache must not write old data over what the swapper writes.
     let old = counters()[0] as u64 * PAGE64;
     if let Some(d) = f.fs.device() {
         if let Some(c) = d.cache() {

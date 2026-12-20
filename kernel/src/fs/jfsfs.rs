@@ -311,6 +311,11 @@ impl FsFile for JfsFile {
         i
     }
 
+    fn grow_raw(&self, size: u64) -> Result<(), u32> {
+        let mut e = self.entry.lock();
+        self.fs.vol.lock().grow_raw(&mut e, size, now()).map_err(map)
+    }
+
     fn disk_runs(&self) -> Result<Vec<(u64, u64, u64)>, u32> {
         let e = self.entry.lock().clone();
         self.fs.vol.lock().disk_runs(&e).map_err(map)

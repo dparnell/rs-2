@@ -1081,7 +1081,10 @@ impl AddressSpace {
     /// swap file if necessary, without the lock.
     pub fn fault_in(&mut self, addr: u32, write: bool) -> Fault {
         let va = (addr & !(PAGE - 1)) as u64;
-        if cfg!(debug_assertions) && !self.can_wait() {
+        if cfg!(debug_assertions)
+            && !self.can_wait()
+            && self.region(addr).is_some_and(|r| matches!(r.backing, Backing::Private) && r.flags & pag::FIXED == 0)
+        {
             crate::swap::cannot_wait("(debug) page", va);
         }
         loop {

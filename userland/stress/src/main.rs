@@ -175,6 +175,13 @@ pub fn counters() -> Counters {
     }
 }
 
+/// The pages of the swap file (0: there is none).
+pub fn swap_pages() -> u32 {
+    let mut v = [0u32; 16];
+    unsafe { api::Rs2QueryCounters(v.as_mut_ptr(), 64) };
+    v[12]
+}
+
 /// SYSDLLS, started at boot beside us, loads REXXINIT, which creates
 /// REXXAPI's semaphores and shared memory. With more than one processor
 /// that happens while we run: wait for its last object, or the leak checks

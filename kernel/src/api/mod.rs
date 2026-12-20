@@ -296,6 +296,15 @@ impl Ctx<'_> {
         self.process.space.lock()
     }
 
+    /// Bring `len` bytes of the program's memory in, to stay: they will be
+    /// touched with a spin lock held, where a page cannot come from the
+    /// swap file. False: the program may not write there.
+    pub fn pin(&self, addr: u32, len: u32) -> bool {
+        let mut sp = self.space();
+        sp.fix(addr, len);
+        sp.check(addr, len, true)
+    }
+
     /// Argument `i` of a 64-bit call, all 64 bits (32-bit calls: `arg`).
     pub fn arg64(&self, i: usize) -> u64 {
         if !self.is64 {

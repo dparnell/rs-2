@@ -180,6 +180,8 @@ pub struct Volume<D: BlockDevice> {
     hint: u32,
     free_count: Option<u32>,
     readonly: bool,
+    /// Files grow without zeros in the new part (`grow_raw`).
+    raw: bool,
     /// Recently read FAT sectors (lba, contents), most recent last: chain
     /// walks touch the same sector for many clusters in a row.
     fat_cache: core::cell::RefCell<Vec<(u64, Vec<u8>)>>,
@@ -279,6 +281,7 @@ impl<D: BlockDevice> Volume<D> {
             hint: 2,
             free_count: None,
             readonly: false,
+            raw: false,
             fat_cache: core::cell::RefCell::new(Vec::new()),
             dirty: core::cell::Cell::new(DirtyState::Untracked),
         };
@@ -572,7 +575,7 @@ impl<D: BlockDevice> Volume<D> {
 
     /// Zeros in `n` clusters from `c` on.
     fn zero_clusters(&mut self, c: u32, n: u32) -> Result<()> {
-        if n == 0 {
+        if n == 0 || self.raw {
             return Ok(());
         }
         let (mut lba, mut left) = (self.cluster_lba(c), n as u64 * self.spc as u64);
@@ -1291,6 +1294,15 @@ impl<D: BlockDevice> Volume<D> {
         self.zero_clusters(first, n)
     }
 
+    /// `set_size`, but a new part keeps what was on the disk there: for the
+    /// swap file, which reads nothing it has not written.
+    pub fn grow_raw(&mut self, e: &mut Entry, len: u32, now: Timestamp) -> Result<()> {
+        self.raw = true;
+        let r = self.set_size(e, len, now);
+        self.raw = false;
+        r
+    }
+
     /// Change the file size (truncate or extend with zeros).
     pub fn set_size(&mut self, e: &mut Entry, len: u32, now: Timestamp) -> Result<()> {
         if self.readonly {
@@ -1798,7 +1810,7 @@ mod tests {
         let mut b = v.create_file("OTHER.DAT", 0, Timestamp::new(2026, 12, 20, 12, 0, 0)).unwrap();
         const STEP: usize = 512 << 10;
         for k in 1..=8usize {
-            v.set_size(&mut a, (k * STEP) as _, Timestamp::new(2026, 12, 20, 12, 0, 0)).unwrap();
+            v.grow_raw(&mut a, (k * STEP) as _, Timestamp::new(2026, 12, 20, 12, 0, 0)).unwrap();
             v.write(&mut b, ((k - 1) * 5000) as _, &[0xee; 5000], Timestamp::new(2026, 12, 20, 12, 0, 0)).unwrap();
         }
         let runs = v.disk_runs(&a).unwrap();

@@ -163,6 +163,10 @@ pub trait FsFile: Send + Sync {
     fn disk_runs(&self) -> Result<Vec<(u64, u64, u64)>, u32> {
         Err(err::NOT_SUPPORTED)
     }
+    /// `set_size` for the swap file: what a new part holds does not matter.
+    fn grow_raw(&self, size: u64) -> Result<(), u32> {
+        self.set_size(size)
+    }
     fn read_eas(&self) -> Result<Vec<Ea>, u32> {
         Ok(Vec::new())
     }

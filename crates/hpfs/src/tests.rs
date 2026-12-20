@@ -866,7 +866,7 @@ fn runs_are_where_the_data_is() {
     let mut b = v.create_file("OTHER.DAT", 0, NOW).unwrap();
     const STEP: usize = 512 << 10;
     for k in 1..=8usize {
-        v.set_size(&mut a, (k * STEP) as _, NOW).unwrap();
+        v.grow_raw(&mut a, (k * STEP) as _, NOW).unwrap();
         v.write(&mut b, ((k - 1) * 5000) as _, &[0xee; 5000], NOW).unwrap();
     }
     let runs = v.disk_runs(&a).unwrap();

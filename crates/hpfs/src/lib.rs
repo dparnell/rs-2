@@ -202,6 +202,8 @@ pub struct Volume<D: BlockDevice> {
     pub serial: u32,
     pub label: [u8; 11],
     readonly: bool,
+    /// Files grow without zeros in the new part (`grow_raw`).
+    pub(crate) raw: bool,
     /// Extents of the most recently used file: (F-node, extents, ALSECs).
     pub(crate) cache: Option<(u32, Vec<Extent>, Vec<u32>)>,
     pub(crate) names: core::cell::RefCell<NameCache>,
@@ -267,6 +269,7 @@ impl<D: BlockDevice> Volume<D> {
             serial: 0,
             label: [b' '; 11],
             readonly: false,
+            raw: false,
             cache: None,
             names: Default::default(),
         };

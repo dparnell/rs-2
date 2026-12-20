@@ -109,7 +109,7 @@ impl<D: BlockDevice> Volume<D> {
             let p = self.alloc_blocks(goal, want, 1)?;
             // Zero what the write will not cover.
             let bs = self.bsize as u64;
-            for k in 0..p.len as u64 {
+            for k in 0..if self.raw { 0 } else { p.len as u64 } {
                 let (s, e) = ((fb + k) * bs, (fb + k + 1) * bs);
                 if s < keep.0 || e > keep.1 {
                     self.zero_blocks(p.addr + k, 1)?;
@@ -239,6 +239,15 @@ impl<D: BlockDevice> Volume<D> {
         e.modified = now;
         self.write_inode(&i)?;
         Ok(data.len())
+    }
+
+    /// `set_size`, but a new part keeps what was on the disk there: for the
+    /// swap file, which reads nothing it has not written.
+    pub fn grow_raw(&mut self, e: &mut Entry, len: u64, now: u32) -> Result<()> {
+        self.raw = true;
+        let r = self.set_size(e, len, now);
+        self.raw = false;
+        r
     }
 
     /// Change a file's size: shrinking frees the blocks past the end,

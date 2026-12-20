@@ -900,7 +900,13 @@ fn sem16(c: &Ctx, h: u32) -> Option<Sem16> {
         return SYS16.lock().contains_key(&idx).then_some(Sem16::Sys(idx));
     }
     let lin = c.far16_to_flat(h);
-    (lin != 0 && lin != 0xffff_ffff).then_some(Sem16::Ram(lin))
+    if lin == 0 || lin == 0xffff_ffff {
+        return None;
+    }
+    // Claimed with a lock held, and looked at while waiting. (A bad
+    // address fails there.)
+    c.pin(lin, 4);
+    Some(Sem16::Ram(lin))
 }
 
 fn ram_value(c: &Ctx, lin: u32) -> Option<u32> {

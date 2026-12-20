@@ -228,9 +228,12 @@ WEB64 out. WEB64 running already opens the address in a new tab.
 alive for going back; WEB64 keeps 0 to 5, by the machine's memory
 (`pages_kept`), and loads older ones again. Measured in QEMU with 1 GB: the
 BBC's, YouTube's, GitHub's, Reddit's, the Guardian's and Wikipedia's pages one
-after the other leave 130 to 250 MB free. rs2 has no swap file: when memory is
-used up all the same, the program that touches the next page ends with SYS3175,
-the log says "out of memory", and starting a program fails with SYS0008.
+after the other leave 130 to 250 MB free. On an installed system idle memory
+goes to the swap file (ARCHITECTURE.md, "Swapping"): with 640 MB the BBC's,
+YouTube's and the Guardian's pages are open in three tabs. The live system has
+none: when memory is used up there, the program that touches the next page ends
+with SYS3175, the log says "out of memory", and starting a program fails with
+SYS0008.
 
 **What it keeps** (cookies, stores of sites, settings, the cache) is in the
 folder `WEB64` beside the program, or the one `WEB64PROFILE` names. The names

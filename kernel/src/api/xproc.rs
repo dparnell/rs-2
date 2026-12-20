@@ -459,6 +459,7 @@ pub fn dos16_fsram_sem_request(c: &mut Ctx) -> u32 {
     if c.read_u16(p).is_none() {
         return err::INVALID_ADDRESS;
     }
+    c.pin(p, 14);
     if let Some(r) = try_take() {
         return r;
     }
@@ -482,6 +483,7 @@ pub fn dos16_fsram_sem_request(c: &mut Ctx) -> u32 {
 pub fn dos16_fsram_sem_clear(c: &mut Ctx) -> u32 {
     let p = c.ptr(0);
     let me = (c.process.pid as u16, c.thread.tid as u16);
+    c.pin(p, 14);
     let g = FSRSEM.lock();
     let (Some(pid), Some(tid), Some(n)) = (c.read_u16(p + 2), c.read_u16(p + 4), c.read_u16(p + 6)) else {
         return err::INVALID_ADDRESS;

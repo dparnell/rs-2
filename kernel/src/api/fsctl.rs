@@ -194,9 +194,15 @@ fn fsctl(c: &Ctx, io: &Io, func: u32, method: u32, proute: u32, hfile: u32) -> u
 static SEEN: crate::sync::SpinLock<Vec<(String, u32)>> = crate::sync::SpinLock::new(Vec::new());
 
 fn log_once(c: &Ctx, fsd: &str, func: u32, io: &Io) {
-    let mut s = SEEN.lock();
-    if !s.iter().any(|(n, f)| n == fsd && *f == func) {
-        s.push((String::from(fsd), func));
+    let new = {
+        let mut s = SEEN.lock();
+        let new = !s.iter().any(|(n, f)| n == fsd && *f == func);
+        if new {
+            s.push((String::from(fsd), func));
+        }
+        new
+    };
+    if new {
         let parm = c.read_vec(io.parm, io.cb_parm.min(16)).unwrap_or_default();
         crate::println!(
             "[DosFSCtl {:#x} for {} from {} (data {} bytes, parameters {:02x?}): not supported]",

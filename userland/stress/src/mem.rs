@@ -8,7 +8,7 @@ use core::sync::atomic::{AtomicU32, Ordering};
 use os2::*;
 
 use crate::api::*;
-use crate::{avail_mem, check, counters, join, run_child, start_child, thread, wait_child, Rng};
+use crate::{swap_pages, avail_mem, check, counters, join, run_child, start_child, thread, wait_child, Rng};
 
 /// One storm of `n` operations; returns false on any unexpected result.
 fn storm(seed: u32, n: u32) -> bool {
@@ -229,14 +229,16 @@ pub fn run() {
     // A child that touches more memory than the machine has: it fails
     // (an exception ends it, or DosAllocMem says no), the system goes on
     // and gets the memory back.
+    // With a swap file, what other programs have there changes meanwhile.
+    let limit = if swap_pages() != 0 { 2048 * 1024 } else { 256 * 1024 };
     let before = avail_mem();
     let (cause, code) = run_child("oom");
     unsafe { DosSleep(100) };
     let after = avail_mem();
-    if before.saturating_sub(after) > 256 * 1024 {
+    if before.saturating_sub(after) > limit {
         println!("  out-of-memory child: cause {cause} code {code}, {} KB not returned", before.saturating_sub(after) / 1024);
     }
-    check("out-of-memory child ends and its memory comes back", (cause == 2 || (cause == 0 && code == 0)) && before.saturating_sub(after) <= 256 * 1024);
+    check("out-of-memory child ends and its memory comes back", (cause == 2 || (cause == 0 && code == 0)) && before.saturating_sub(after) <= limit);
 
     // Physical memory comes back after processes end.
     let (_, _) = run_child("mem 1");

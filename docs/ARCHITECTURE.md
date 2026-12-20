@@ -648,6 +648,69 @@ only thread stacks of 1 MB and more of 64-bit programs. Programs that
 treat addresses above 2 GB as negative fail on IBM's kernel with 3072 as
 well.
 
+### Swapping
+
+When memory is short, programs' idle pages go to the swap file
+(`kernel/src/swap.rs`). CONFIG.SYS names it as in OS/2:
+
+```text
+SWAPPATH=C:\OS2\SYSTEM 65536 65536
+         directory      |     size at the start, KB
+                        KB of the disk to leave free
+```
+
+- The file is `SWAPPER.DAT`. It grows in 16 MB pieces ahead of need, up to
+  twice the machine's memory (at least 1 GB, at most 4 GB less 1 MB) or
+  until only the second number is free on the disk; the next start cuts it
+  back to the third. Nobody else can open it, and the drive cannot be locked
+  (CHKDSK /F, FORMAT) while it is in use.
+- `MEMMAN=NOSWAP` turns swapping off. `swappath=D:\,65536,65536` on the
+  kernel command line overrides CONFIG.SYS.
+- The drive has to be on a fixed disk (not USB, not the live system's C:,
+  which is in memory) with FAT, HPFS or JFS, and shut down cleanly: swapping
+  starts after the disk checks at start-up. The log says which file is used,
+  or why there is none. The installer adds the line to a CONFIG.SYS that has
+  neither SWAPPATH= nor MEMMAN=.
+
+**What is swapped**: private memory, of 32-bit programs and above 4 GB.
+Shared memory, DLLs' shared objects, the kernel's own memory, and objects
+whose frames something else knows (`pag::FIXED`: aliases, the memory of a
+16-bit RAM semaphore, the thread and process information) stay.
+
+**Out.** The swapper, a kernel thread, works when fewer frames are free than
+`phys::low_water` (1/64 of memory, 8 to 64 MB), until there are half as many
+again. It first takes from the disk cache, down to 1/128 of memory. Then it
+goes round the processes' page tables: a page whose "accessed" bit is set
+loses the bit, one without it goes. Pages go in batches of 32: with the
+address space locked they are unmapped, the other CPUs' TLBs flushed, the
+contents copied to a buffer, and the place in the file noted in the page
+table entry (not present, bit 11 set); the buffer is written with no lock
+held. Pages of zeros take no room: they become pages never touched.
+
+**In.** Whoever touches such a page, the program or the kernel for it, lets
+the lock of the address space go (`SpinLock::relax`), reads the page and up
+to seven that follow it both in memory and in the file, and maps them if the
+entries are still the same. The places in the file are free again then.
+
+Reads and writes go to the disk's driver directly, at the blocks the file
+system gave for the file (`FsFile::disk_runs`), so that swapping needs no
+file system lock and no cache memory.
+
+**For kernel code** this means that a program's memory must not be touched
+with a spin lock held other than the address space's own: the page could not
+be waited for, and the access fails (the log says "swap: page ... needed with
+2 spin lock(s) held" and where). Arguments count: `c.arg(i)` reads the
+program's stack. `Ctx::pin` is for memory that has to be touched so. In a
+checked build every such access is logged, whether the page is there or not.
+
+**Testing.** `swaptest` on the kernel command line swaps pages out all the
+time, used or not, so that everything meets swapped pages; the test programs
+must pass with it. `STDTEST swap MB SECONDS THREADS` (and STDTST64) fills
+memory with numbers that say which page they belong to and checks them.
+Rs2QueryCounters has the file's pages, those in use, written and read. Under
+`cargo xtask run` C: is the EFI partition: give the VM a disk (`--hdd`,
+formatted once) and `swappath=`.
+
 **The high arenas.** IBM gives each side an eighth of the high region
 (limit − 512 MB) for itself: the high private arena never reaches the top
 eighth, the high shared arena never the bottom one; between them the

@@ -207,6 +207,15 @@ impl<D: BlockDevice> Volume<D> {
         Ok(data.len())
     }
 
+    /// `set_size`, but a new part keeps what was on the disk there: for the
+    /// swap file, which reads nothing it has not written.
+    pub fn grow_raw(&mut self, e: &mut Entry, len: u32, now: u32) -> Result<()> {
+        self.raw = true;
+        let r = self.set_size(e, len, now);
+        self.raw = false;
+        r
+    }
+
     /// Change the file size (truncate, or extend with zeros).
     pub fn set_size(&mut self, e: &mut Entry, len: u32, now: u32) -> Result<()> {
         if e.is_dir() {
@@ -214,7 +223,7 @@ impl<D: BlockDevice> Volume<D> {
         }
         let old = e.size;
         let ext = self.reallocate(e.fnode, (len as u64).div_ceil(SECTOR as u64) as u32, len.min(old))?;
-        if len > old {
+        if len > old && !self.raw {
             self.zero_range(&ext, old as u64, len as u64)?;
         }
         e.size = len;

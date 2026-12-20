@@ -199,6 +199,8 @@ pub struct Volume<D: BlockDevice> {
     /// Volume label (up to 11 characters, code page bytes).
     pub label: String,
     pub(crate) readonly: bool,
+    /// Files grow without zeros in the new part (`grow_raw`).
+    pub(crate) raw: bool,
     /// Superblock marked mounted by us (cleared by mark_clean).
     pub(crate) marked: bool,
     /// What replaying the log did at mount.
@@ -262,6 +264,7 @@ impl<D: BlockDevice> Volume<D> {
             serial: 0,
             label: String::new(),
             readonly: false,
+            raw: false,
             marked: false,
             replayed: None,
         };

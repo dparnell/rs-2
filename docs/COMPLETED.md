@@ -931,6 +931,8 @@ file (docs/WIN32.md).
 - done: the browser WEB64 (docs/SERVO.md) on the live ISO beside C.IMG, put on
   the disk by the installer and by updates; the disc of an ISO written to a
   stick is a drive of its own (`iso9660::mount_hybrid`)
+- done: a swap file (SWAPPATH=, SWAPPER.DAT; ARCHITECTURE.md "Swapping"):
+  programs' idle private memory goes to the disk when the machine runs short
 - done: JavaScript as a part of the system (JAVASCRIPT.md): SpiderMonkey as
   JSENGINE.DLL with a C interface, used by WEB64 too; JS64 and PMJS64 run
   programs in JavaScript that call any DLL, with window procedures of their
