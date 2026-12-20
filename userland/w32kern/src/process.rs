@@ -68,6 +68,9 @@ pub fn init() {
         }
         cl.extend_from_slice(args);
     }
+    if let Some(more) = crate::misc::app_arguments(args) {
+        cl.extend_from_slice(more);
+    }
     let mut env = Vec::new();
     let mut p = pib.pchenv;
     loop {

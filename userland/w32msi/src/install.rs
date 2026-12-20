@@ -89,6 +89,10 @@ pub fn full_path(p: &str) -> String {
     if n == 0 || n as usize >= buf.len() { p.to_string() } else { from_wbuf(&buf) }
 }
 
+/// A file in the temporary directory for a custom action's program or DLL.
+/// Another installer may have files there in use (the JDK's setup starts
+/// the JRE's from a custom action), and earlier ones may have left some:
+/// the latter are replaced, the former passed over.
 fn temp_file(ext: &str) -> String {
     let mut buf = [0u16; 260];
     unsafe { GetTempPathW(260, buf.as_mut_ptr()) };
@@ -99,8 +103,13 @@ fn temp_file(ext: &str) -> String {
     if !d.ends_with('\\') {
         d.push('\\');
     }
-    let n = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    format!("{}MSI{:X}{:X}.{}", d, unsafe { GetCurrentThreadId() } & 0xffff, n, ext)
+    loop {
+        let n = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let path = format!("{}MSI{:X}{:X}.{}", d, unsafe { GetCurrentThreadId() } & 0xffff, n, ext);
+        if !host_exists(&path) || unsafe { DeleteFileW(wz(&path).as_ptr()) } != 0 || n > 0xffff {
+            return path;
+        }
+    }
 }
 
 fn checkout(sid: u32) -> Option<Box<Session>> {

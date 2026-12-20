@@ -182,6 +182,19 @@ pub fn set_allocator(a: &'static Allocator) {
     REPLACEMENT.store(a as *const Allocator as *mut Allocator, Ordering::Release);
 }
 
+/// A memory object for a large request: with tiles, as the 16-bit calls the
+/// memory may be passed to need them; when the memory below 512 MB has no
+/// such gap left, in the high memory.
+unsafe fn object(size: usize) -> *mut u8 {
+    for any in [0, OBJ_ANY] {
+        let mut p: *mut u8 = null_mut();
+        if unsafe { DosAllocMem(&mut p, size as u32, PAG_READ | PAG_WRITE | PAG_COMMIT | any) } == 0 {
+            return p;
+        }
+    }
+    null_mut()
+}
+
 /// Memory from the process's own heap even when the module's allocations
 /// go elsewhere (PMWIN allocates container records, which belong to the
 /// application, with it).
@@ -190,9 +203,7 @@ pub fn set_allocator(a: &'static Allocator) {
 /// Free it with [`free_private`] and the same size.
 pub unsafe fn alloc_private(size: usize) -> *mut u8 {
     if size >= LARGE {
-        let mut p: *mut u8 = null_mut();
-        let rc = unsafe { DosAllocMem(&mut p, size as u32, PAG_READ | PAG_WRITE | PAG_COMMIT) };
-        return if rc == 0 { p } else { null_mut() };
+        return unsafe { object(size) };
     }
     lock();
     let p = unsafe { (*ptr::addr_of_mut!(HEAP)).take(size, 16) };
@@ -221,9 +232,7 @@ unsafe impl GlobalAlloc for Os2Heap {
             return unsafe { ((*r).alloc)(l) };
         }
         if l.size() >= LARGE && l.align() <= 4096 {
-            let mut p: *mut u8 = null_mut();
-            let rc = unsafe { DosAllocMem(&mut p, l.size() as u32, PAG_READ | PAG_WRITE | PAG_COMMIT) };
-            return if rc == 0 { p } else { null_mut() };
+            return unsafe { object(l.size()) };
         }
         lock();
         let p = unsafe { (*ptr::addr_of_mut!(HEAP)).take(l.size(), l.align()) };

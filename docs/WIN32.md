@@ -1748,6 +1748,14 @@ Beyond `/s` that took:
   (REGISTRY.DLL makes the value).
 - The feature tree (SelectionTree) has its first feature selected, and
   publishes SelectionPath.
+- The public JRE is another bootstrapper, `jre.exe`, which the JDK's
+  package starts and whose failure it does not mention. Its window is a
+  page in an Internet Explorer control, which rs2 has none of, so W32KERN
+  adds `/s` when the JDK's setup starts it (`misc::app_arguments`, by the
+  program's version strings and `LAUNCHEDFROMJDK=1`; one started by hand
+  still needs `/s`). Its 60 MB package is opened without copies,
+  GetFileVersionInfo reads only a PE file's headers and version resource,
+  and the stub DLL IEFRAME has IERefreshElevationPolicy (nothing to do).
 
 Not yet: `INSTALLDIR=` on the bootstrapper's command line (its settings
 validator rejects the value; the default folder works), the installer's

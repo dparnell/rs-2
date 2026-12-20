@@ -56,6 +56,20 @@ fn app_layer() -> Option<&'static str> {
     APPS.iter().find(|a| a.0.as_bytes() == company && a.1.as_bytes() == internal).map(|a| a.2)
 }
 
+/// Arguments a program gets besides its own `args` (the other half of an
+/// application compatibility database). The JDK 8 setup starts the public
+/// JRE's installer, whose window is a page in an Internet Explorer control,
+/// and goes on without a word when that fails: `/s` installs the JRE
+/// without the window. One started by hand is left as it is.
+pub fn app_arguments(args: &[u8]) -> Option<&'static [u8]> {
+    let mut words = args.split(|c| c.is_ascii_whitespace());
+    if !words.clone().any(|w| w == b"LAUNCHEDFROMJDK=1") || words.any(|w| w.eq_ignore_ascii_case(b"/s")) {
+        return None;
+    }
+    let oracle = crate::version::program_string("CompanyName")? == b"Oracle Corporation";
+    (oracle && crate::version::program_string("InternalName")? == b"Setup Launcher").then_some(b" /s")
+}
+
 const XP: WinVer = WinVer { major: 5, minor: 1, build: 2600, platform: 2, csd: "Service Pack 3", sp: (3, 0) };
 
 /// The layer chosen (LAYERS' index + 1; 0 none), read once.

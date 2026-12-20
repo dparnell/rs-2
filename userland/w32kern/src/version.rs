@@ -39,18 +39,60 @@ fn read_file(path: &[u8]) -> Option<Vec<u8>> {
     Some(out)
 }
 
-fn u16_at(b: &[u8], o: usize) -> Option<u16> {
-    Some(u16::from_le_bytes(b.get(o..o + 2)?.try_into().ok()?))
+/// An open file, read through a window: the headers and resource
+/// directories are read a few bytes at a time.
+struct File {
+    hf: u32,
+    at: usize,
+    window: Vec<u8>,
 }
 
-fn u32_at(b: &[u8], o: usize) -> Option<u32> {
-    Some(u32::from_le_bytes(b.get(o..o + 4)?.try_into().ok()?))
+impl File {
+    fn open(path: &[u8]) -> Option<File> {
+        let p = crate::z(path);
+        let (mut hf, mut action) = (0u32, 0u32);
+        // As read_file.
+        (unsafe { os2::DosOpen(p.as_ptr(), &mut hf, &mut action, 0, 0, 1, 0x40, core::ptr::null_mut()) } == 0).then(|| File { hf, at: 0, window: Vec::new() })
+    }
+
+    /// `n` bytes at `o`; None past the end.
+    fn bytes(&mut self, o: usize, n: usize) -> Option<Vec<u8>> {
+        let end = o.checked_add(n)?;
+        if o < self.at || end > self.at + self.window.len() {
+            let (mut at, mut got) = (0u32, 0u32);
+            let mut w = alloc::vec![0u8; n.max(4096)];
+            // FILE_BEGIN.
+            if unsafe { os2::DosSetFilePtr(self.hf, i32::try_from(o).ok()?, 0, &mut at) } != 0
+                || unsafe { os2::DosRead(self.hf, w.as_mut_ptr(), w.len() as u32, &mut got) } != 0
+            {
+                return None;
+            }
+            w.truncate(got as usize);
+            (self.at, self.window) = (o, w);
+        }
+        Some(self.window.get(o - self.at..end - self.at)?.to_vec())
+    }
 }
 
-/// The RT_VERSION resource of a PE file's bytes.
-fn pe_version(f: &[u8]) -> Option<Vec<u8>> {
+impl Drop for File {
+    fn drop(&mut self) {
+        unsafe { os2::DosClose(self.hf) };
+    }
+}
+
+fn u16_at(f: &mut File, o: usize) -> Option<u16> {
+    Some(u16::from_le_bytes(f.bytes(o, 2)?.try_into().ok()?))
+}
+
+fn u32_at(f: &mut File, o: usize) -> Option<u32> {
+    Some(u32::from_le_bytes(f.bytes(o, 4)?.try_into().ok()?))
+}
+
+/// The RT_VERSION resource of a PE file. Only what leads to it is read:
+/// installers look at their own version, and can be hundreds of MB.
+fn pe_version(f: &mut File) -> Option<Vec<u8>> {
     let pe = u32_at(f, 0x3c)? as usize;
-    if f.get(pe..pe + 4)? != b"PE\0\0" {
+    if u32_at(f, pe)? != u32::from_le_bytes(*b"PE\0\0") {
         return None;
     }
     let nsec = u16_at(f, pe + 6)? as usize;
@@ -66,29 +108,30 @@ fn pe_version(f: &[u8]) -> Option<Vec<u8>> {
         return None;
     }
     let secs = opt + optsize;
-    let off = |rva: u32| -> Option<usize> {
+    let off = |f: &mut File, rva: u32| -> Option<usize> {
         (0..nsec).find_map(|i| {
             let s = secs + 40 * i;
             let (vs, va, raw, ptr) = (u32_at(f, s + 8)?, u32_at(f, s + 12)?, u32_at(f, s + 16)?, u32_at(f, s + 20)?);
             (rva >= va && rva < va + vs.max(raw)).then(|| (ptr + rva - va) as usize)
         })
     };
-    let root = off(rsrc)?;
+    let root = off(f, rsrc)?;
     // The first entry with id `want` (or the first of any) of a directory.
-    let entry = |dir: usize, want: Option<u32>| -> Option<u32> {
+    let entry = |f: &mut File, dir: usize, want: Option<u32>| -> Option<u32> {
         let n = u16_at(f, dir + 12)? as usize + u16_at(f, dir + 14)? as usize;
         (0..n).map(|i| dir + 16 + 8 * i).find_map(|e| {
             let id = u32_at(f, e)?;
             (want.is_none() || want == Some(id)).then(|| u32_at(f, e + 4)).flatten()
         })
     };
-    let t = entry(root, Some(RT_VERSION))?;
-    let n = entry(root + (t & 0x7fff_ffff) as usize, None)?;
-    let l = entry(root + (n & 0x7fff_ffff) as usize, None)?;
+    let t = entry(f, root, Some(RT_VERSION))?;
+    let n = entry(f, root + (t & 0x7fff_ffff) as usize, None)?;
+    let l = entry(f, root + (n & 0x7fff_ffff) as usize, None)?;
     let de = root + (l & 0x7fff_ffff) as usize;
     let (rva, size) = (u32_at(f, de)?, u32_at(f, de + 4)? as usize);
-    let o = off(rva)?;
-    Some(f.get(o..o + size)?.to_vec())
+    let o = off(f, rva)?;
+    // A version is a few KB.
+    (size <= 1 << 20).then(|| f.bytes(o, size)).flatten()
 }
 
 /// A VS_VERSIONINFO node (Unicode): key, value, children.
@@ -159,15 +202,15 @@ fn made_version(base: &[u8], ext: &str) -> Vec<u8> {
 /// LoadLibrary would).
 fn version_of(name: &[u8]) -> Option<Vec<u8>> {
     if name.contains(&b'\\') || name.contains(&b':') {
-        if let Some(f) = read_file(name) {
-            return pe_version(&f);
+        if let Some(mut f) = File::open(name) {
+            return pe_version(&mut f);
         }
     }
     let mut buf = [0u8; 300];
     let n = unsafe { crate::file::SearchPathA(core::ptr::null(), crate::z(name).as_ptr(), b".dll\0".as_ptr(), 300, buf.as_mut_ptr(), core::ptr::null_mut()) } as usize;
     if n > 0 && n < buf.len() {
-        if let Some(f) = read_file(&buf[..n]) {
-            return pe_version(&f);
+        if let Some(mut f) = File::open(&buf[..n]) {
+            return pe_version(&mut f);
         }
     }
     let base = crate::process::base_name(name);

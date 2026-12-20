@@ -213,34 +213,35 @@ fn int_at(b: &[u8], o: usize, w: usize) -> u32 {
 impl Database {
     pub fn open(bytes: &[u8]) -> Option<Database> {
         let st = cfb::read(bytes)?;
-        Database::from_storage(&st)
+        Database::from_storage(st)
     }
 
     /// The tables and streams of a storage (a package, or a transform).
-    pub fn from_storage(st: &Storage) -> Option<Database> {
-        let mut raw: BTreeMap<String, &Vec<u8>> = BTreeMap::new();
+    /// Takes the storage apart: a package's cabinet can be most of it.
+    pub fn from_storage(st: Storage) -> Option<Database> {
+        let mut raw: BTreeMap<String, Vec<u8>> = BTreeMap::new();
         let mut db = Database { clsid: st.clsid, ..Default::default() };
-        for (n, d) in &st.streams {
-            let (name, table) = cfb::decode_name(n);
+        for (n, d) in st.streams {
+            let (name, table) = cfb::decode_name(&n);
             if table {
                 raw.insert(name, d);
             } else if n.starts_with('\u{5}') {
                 if n == "\u{5}SummaryInformation" {
-                    db.summary = Summary::read(d).unwrap_or_default();
+                    db.summary = Summary::read(&d).unwrap_or_default();
                 }
             } else {
-                db.streams.insert(name, d.clone());
+                db.streams.insert(name, d);
             }
         }
-        for (n, s) in &st.storages {
-            db.storages.insert(cfb::decode_name(n).0, s.clone());
+        for (n, s) in st.storages {
+            db.storages.insert(cfb::decode_name(&n).0, s);
         }
         let empty = Vec::new();
-        let pool = Pool::read(raw.get("_StringPool").copied().unwrap_or(&empty), raw.get("_StringData").copied().unwrap_or(&empty))?;
+        let pool = Pool::read(raw.get("_StringPool").unwrap_or(&empty), raw.get("_StringData").unwrap_or(&empty))?;
         db.codepage = pool.codepage;
         let sw = pool.width();
         // _Columns: Table (string), Number (i2), Name (string), Type (i2).
-        let c = raw.get("_Columns").copied().unwrap_or(&empty);
+        let c = raw.get("_Columns").unwrap_or(&empty);
         let n = c.len() / (2 * sw + 4);
         let mut cols: BTreeMap<String, Vec<(u16, Column)>> = BTreeMap::new();
         for i in 0..n {
@@ -251,7 +252,7 @@ impl Database {
             cols.entry(pool.get(t).to_string()).or_default().push((num, Column { name: pool.get(name).to_string(), ty }));
         }
         // _Tables lists the tables, some with no columns of their own.
-        let t = raw.get("_Tables").copied().unwrap_or(&empty);
+        let t = raw.get("_Tables").unwrap_or(&empty);
         let mut names: Vec<String> = (0..t.len() / sw).map(|i| pool.get(int_at(t, i * sw, sw)).to_string()).collect();
         for k in cols.keys() {
             if !names.contains(k) {
@@ -263,7 +264,7 @@ impl Database {
             cs.sort_by_key(|(n, _)| *n);
             let cs: Vec<Column> = cs.into_iter().map(|(_, c)| c).collect();
             let mut table = Table { cols: cs, ..Default::default() };
-            let data = raw.get(name.as_str()).copied().unwrap_or(&empty);
+            let data = raw.get(name.as_str()).unwrap_or(&empty);
             let widths: Vec<usize> = table
                 .cols
                 .iter()

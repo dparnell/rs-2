@@ -7,6 +7,8 @@ use alloc::vec::Vec;
 use crate::{len, put, slice, Ch};
 
 unsafe extern "stdcall" {
+    #[link_name = "W32KERN.MultiByteToWideChar"]
+    fn MultiByteToWideChar(page: u32, flags: u32, src: *const u8, n: i32, dst: *mut u16, size: i32) -> i32;
     #[link_name = "W32KERN.FindFirstFileW"]
     fn FindFirstFileW(name: *const u16, data: *mut u16) -> u32;
     #[link_name = "W32KERN.FindNextFileW"]
@@ -95,6 +97,15 @@ pub unsafe extern "stdcall" fn PathIsNetworkPathW(path: *const u16) -> i32 {
         return 0;
     }
     (unsafe { GetDriveTypeW([s[0], s[1], b'\\' as u16, 0].as_ptr()) } == 4) as i32
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn PathIsDirectoryEmptyA(path: *const u8) -> i32 {
+    let mut w = [0u16; 260];
+    if path.is_null() || unsafe { MultiByteToWideChar(0, 0, path, -1, w.as_mut_ptr(), 260) } == 0 {
+        return 0;
+    }
+    unsafe { PathIsDirectoryEmptyW(w.as_ptr()) }
 }
 
 #[unsafe(no_mangle)]

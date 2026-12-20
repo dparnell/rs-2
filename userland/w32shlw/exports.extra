@@ -2,6 +2,7 @@
 ; number); the names after them are numbered on from there.
 ParseURLA @1
 ParseURLW @2
+SHCreateMemStream @12
 GetStringTypeExWrapW @88
 MLGetUILanguage @376
 IsOS @437

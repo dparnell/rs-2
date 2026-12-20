@@ -12561,3 +12561,4 @@ NDDEAPI.NDdeSpecialCommandA=__s12556 @12559
 NDDEAPI.NDdeSpecialCommandW=__s12557 @12560
 NDDEAPI.NDdeTrustedShareEnumA=__s12558 @12561
 NDDEAPI.NDdeTrustedShareEnumW=__s12559 @12562
+IEFRAME.IERefreshElevationPolicy=__s12560 @12563

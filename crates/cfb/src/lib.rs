@@ -101,8 +101,11 @@ pub fn read(d: &[u8]) -> Option<Storage> {
         Some(v)
     };
     let read_chain = |start: u32, size: Option<u64>| -> Option<Vec<u8>> {
-        let mut out = Vec::new();
-        for s in chain(start, &fat)? {
+        let secs = chain(start, &fat)?;
+        // All of it at once: growing a package's cabinet by doubling takes
+        // a block of twice its size next to the old one.
+        let mut out = Vec::with_capacity(size.map_or(secs.len() * ssz, |n| n as usize + ssz).min(secs.len() * ssz).min(d.len()));
+        for s in secs {
             out.extend_from_slice(sec(s)?);
             if let Some(sz) = size {
                 if out.len() as u64 >= sz {
