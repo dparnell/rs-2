@@ -268,6 +268,30 @@ fn find(block: *const u8, path: &[u16]) -> Option<(usize, usize, bool)> {
     Some((v, vlen, ty))
 }
 
+/// A string (CompanyName, InternalName...) of the version resource of
+/// this process's program, in its first language.
+pub fn program_string(name: &str) -> Option<Vec<u8>> {
+    use crate::res::{self, Name};
+    let ty = Name::Id(RT_VERSION as u16);
+    let n = res::names(0, &ty).into_iter().next()?;
+    let (p, size) = res::data(0, res::find(0, &ty, &n, None)?)?;
+    let b = p as *const u8;
+    // VS_VERSIONINFO: its length, within the resource.
+    if size < 6 || unsafe { (b as *const u16).read_unaligned() } as u32 > size {
+        return None;
+    }
+    // The first language's table: the first child of StringFileInfo, whose
+    // key follows the 6-byte header.
+    let (tables, _, _) = find(b, &to_wide(b"\\StringFileInfo"))?;
+    let lang = unsafe { wstr(b.add(tables + 6) as *const u16) };
+    let mut path = to_wide(b"\\StringFileInfo\\");
+    path.extend_from_slice(lang);
+    path.push(b'\\' as u16);
+    path.extend(name.encode_utf16());
+    let (v, len, _) = find(b, &path)?;
+    (len != 0).then(|| from_wide(unsafe { wstr(b.add(v) as *const u16) }))
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn VerQueryValueW(block: *const u8, sub: *const u16, out: *mut u32, len: *mut u32) -> i32 {
     if block.is_null() || sub.is_null() {

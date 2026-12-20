@@ -1034,10 +1034,14 @@ fn refresh(sid: u32, host: &mut Win32Host, p: *mut Dlg) {
                     unsafe { SendMessageW(hwnd, LB_ADDSTRING, 0, wz(&line).as_ptr() as u32) };
                     names.push(f.clone());
                 }
-                if sel != 0xffff_ffff {
-                    unsafe { SendMessageW(hwnd, LB_SETCURSEL, sel, 0) };
-                }
+                // The first feature is selected when the dialog comes up.
+                let sel = if sel == 0xffff_ffff { 0 } else { sel };
+                unsafe { SendMessageW(hwnd, LB_SETCURSEL, sel, 0) };
+                let f = names.get(sel as usize).cloned();
                 dl(p).ctls[i].values = names;
+                if let Some(f) = f {
+                    selected(sid, host, p, &prop, &f);
+                }
             }
             "VolumeSelectCombo" => unsafe {
                 let v = dir_value(sid, &prop);
@@ -1242,19 +1246,10 @@ fn control_changed(sid: u32, host: &mut Win32Host, p: *mut Dlg, i: usize, code: 
                 set_feature(sid, &f, !on);
                 host.log(&format!("feature {} set {}", f, if on { "absent" } else { "local" }));
             }
-            let fl = feature_list(sid);
-            if let Some((_, _, _, desc)) = fl.iter().find(|x| x.0 == f) {
-                let d = fmt(sid, host, desc);
-                publish(p, "SelectionDescription", &d);
-                publish(p, "SelectionSize", if feature_on(sid, &f) { "This feature will be installed on the local hard drive." } else { "This feature will not be available." });
-            }
-            // The feature's directory for SelectionBrowse.
-            let dir = rows(sid, "Feature", |r| r.s("Feature") == f).first().map(|r| col(r, "Directory_").to_string()).unwrap_or_default();
-            if !prop.is_empty() && !dir.is_empty() {
-                with_se(sid, |se| se.set(&prop, &dir));
-            }
             if code == 2 {
                 refresh(sid, host, p);
+            } else {
+                selected(sid, host, p, &prop, &f);
             }
             false
         }
@@ -1270,6 +1265,24 @@ fn control_changed(sid: u32, host: &mut Win32Host, p: *mut Dlg, i: usize, code: 
             false
         }
         _ => false,
+    }
+}
+
+/// The feature `f` is the one selected in a SelectionTree with property
+/// `prop`: what the dialog shows of it, and its directory's property in
+/// `prop`, for SelectionBrowse.
+fn selected(sid: u32, host: &mut Win32Host, p: *mut Dlg, prop: &str, f: &str) {
+    if let Some((_, _, _, desc)) = feature_list(sid).iter().find(|x| x.0 == f) {
+        let d = fmt(sid, host, desc);
+        publish(p, "SelectionDescription", &d);
+        publish(p, "SelectionSize", if feature_on(sid, f) { "This feature will be installed on the local hard drive." } else { "This feature will not be available." });
+    }
+    let dir = rows(sid, "Feature", |r| r.s("Feature") == f).first().map(|r| col(r, "Directory_").to_string()).unwrap_or_default();
+    // Nothing for a feature that is not installed or has no directory.
+    let path = if dir.is_empty() || !feature_on(sid, f) { String::new() } else { dir_value(sid, &dir) };
+    publish(p, "SelectionPath", &path);
+    if !prop.is_empty() && !dir.is_empty() {
+        with_se(sid, |se| se.set(prop, &dir));
     }
 }
 

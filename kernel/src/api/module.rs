@@ -710,6 +710,28 @@ pub fn app_type_of(path: &str) -> Result<u32, u32> {
     app_type(&crate::fs::read_module_file(path)?)
 }
 
+/// How the program at `path` runs, for the session manager: FAPPTYP's
+/// NOTWINDOWCOMPAT (1), WINDOWCOMPAT (2) or WINDOWAPI (3), 0 unknown. A
+/// Windows program's FAPPTYP does not say (it has FAPPTYP_WINDOWSPROT31
+/// only), its subsystem does: GUI programs are PM programs, console ones
+/// run in a text window (as the PE loader sets `Module::app_type`).
+pub fn window_type_of(path: &str) -> u32 {
+    let t = app_type_of(path).unwrap_or(0);
+    if t & 0x1000 == 0 {
+        return t & 7;
+    }
+    let word = |at: u64| Some(u16::from_le_bytes(crate::fs::read_range(path, at, 2)?.try_into().ok()?));
+    let pe = || {
+        let lo = word(0x3c)? as u64;
+        Some(lo | (word(0x3e)? as u64) << 16)
+    };
+    // The optional header's Subsystem, at the same place in PE32 and PE32+.
+    match pe().and_then(|at| word(at + 0x18 + 68)) {
+        Some(os2_exe::pe::subsystem::WINDOWS_GUI) => 3,
+        _ => 2,
+    }
+}
+
 pub fn dos_query_app_type(c: &mut Ctx) -> u32 {
     let (pname, ptype) = if c.is16 { (c.ptr(0), c.ptr(1)) } else { (c.arg(0), c.arg(1)) };
     let Some(name) = c.read_str(pname, 260) else { return err::INVALID_ADDRESS };

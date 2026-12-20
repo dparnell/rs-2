@@ -138,10 +138,16 @@ VerifyVersionInfo report Windows XP (5.1.2600, Service Pack 3) unless the enviro
 `__COMPAT_LAYER`, Windows' own variable for its compatibility modes,
 names another: `WIN95` (4.0.950, VER_PLATFORM_WIN32_WINDOWS), `WIN98`
 (4.10.1998), `NT4SP5` (4.0.1381, Service Pack 5), `WIN2000` (5.0.2195,
-SP3) or `WINXPSP2`. Child processes inherit it, so `SET
+SP3), `WINXPSP2`, `VISTASP2` (6.0.6002) or `WIN7RTM` (6.1.7600). Child processes inherit it, so `SET
 __COMPAT_LAYER=NT4SP5` before a setup program covers the programs it
-starts (IE 5's setup offers nothing above NT 4). The PEB's version and
-RtlGetVersion stay XP's.
+starts (IE 5's setup offers nothing above NT 4). The PEB's version stays
+XP's, and RtlGetVersion's too unless the layer is for a newer Windows.
+
+Without the variable, a program in W32KERN's small list (misc.rs, `APPS`,
+by its version resource's CompanyName and InternalName) gets a layer by
+itself, as Windows' compatibility database gives them, and sets the
+variable for the programs it starts: Java 8's installers, which take XP
+for too old, get `WIN7RTM`.
 
 A Win32 thread's **TEB is its OS/2 TIB**: `Thread::tib` is the TEB, FS
 (`TIB_SEL`) points at it, and DosGetInfoBlocks returns it. The first
@@ -1725,6 +1731,23 @@ it took:
   SET USERPROFILE=E:\P& SET ProgramFiles=E:\Program Files` before it
   (the temporary files and Application Data need long names, and C: too
   little room). Its log is `%TMP%\jusched.log`.
+
+A double click on it in the Workplace Shell does it all, with the
+package's wizard (needs a JFS or HPFS C:, as after a normal installation).
+Beyond `/s` that took:
+
+- The session manager takes a Windows program's kind from its subsystem
+  (`module::window_type_of`; its FAPPTYP does not say): a GUI program's
+  session, which never has a picture, is not put on the screen while the
+  program loads (20 seconds of black).
+- The Windows 7 layer (above): on XP the interactive installer warns, then
+  ends. It asks RtlGetVersion.
+- On Vista and later it wants SHGetKnownFolderPath (W32SHELL; the folders
+  are SHGetFolderPath's, and LocalAppDataLow, Downloads and Public) and
+  HKLM's `...\CurrentVersion\Installer` InstallerLocation, where MSIEXEC is
+  (REGISTRY.DLL makes the value).
+- The feature tree (SelectionTree) has its first feature selected, and
+  publishes SelectionPath.
 
 Not yet: `INSTALLDIR=` on the bootstrapper's command line (its settings
 validator rejects the value; the default folder works), the installer's

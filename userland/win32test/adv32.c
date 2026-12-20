@@ -1648,6 +1648,20 @@ static void shell(void)
     GetWindowsDirectoryA(buf, sizeof buf);
     check("SHGetSpecialFolderPath(CSIDL_WINDOWS)", SHGetSpecialFolderPathA(NULL, path, CSIDL_WINDOWS, FALSE) && lstrcmpiA(path, buf) == 0);
     check("SHGetFolderPath(CSIDL_SYSTEM)", SHGetFolderPathA(NULL, CSIDL_SYSTEM, NULL, 0, path) == S_OK && (GetFileAttributesA(path) & FILE_ATTRIBUTE_DIRECTORY));
+    {
+        /* Vista's: FOLDERID_Windows, FOLDERID_LocalAppDataLow (no CSIDL). */
+        static const GUID windows = {0xf38bf404, 0x1d43, 0x42f2, {0x93, 0x05, 0x67, 0xde, 0x0b, 0x28, 0xfc, 0x23}};
+        static const GUID low = {0xa520a1a4, 0x1780, 0x4ff6, {0xbd, 0x18, 0x16, 0x73, 0x43, 0xc5, 0xaf, 0x16}};
+        typedef HRESULT(WINAPI * KNOWN)(const GUID *, DWORD, HANDLE, WCHAR **);
+        KNOWN known = (KNOWN)(void *)GetProcAddress(GetModuleHandleA("shell32"), "SHGetKnownFolderPath");
+        WCHAR *w = NULL;
+        check("SHGetKnownFolderPath(FOLDERID_Windows)", known && known(&windows, 0, NULL, &w) == S_OK && w && WideCharToMultiByte(CP_ACP, 0, w, -1, path, sizeof path, NULL, NULL) && lstrcmpiA(path, buf) == 0);
+        CoTaskMemFree(w);
+        w = NULL;
+        check("SHGetKnownFolderPath(LocalAppDataLow)", known && known(&low, 0x4000, NULL, &w) == S_OK && w && lstrlenW(w) > 8);
+        CoTaskMemFree(w);
+        check("SHGetKnownFolderPath: an unknown ID", known && FAILED(known(&GUID_NULL, 0, NULL, &w)) && w == NULL);
+    }
     /* The user's folders are under USERPROFILE ("My Documents" needs a
      * file system with long names: not this VM's FAT boot disk). */
     if (SHGetSpecialFolderPathA(NULL, path, CSIDL_PERSONAL, TRUE))

@@ -442,6 +442,26 @@ static void t_proc(void)
         CloseHandle(pi.hProcess);
         CloseHandle(pi.hThread);
     }
+    /* One for a newer Windows reaches RtlGetVersion too (Java 8's
+     * installers ask there): 7, against XP without a layer. */
+    {
+        typedef LONG(WINAPI * GETVER)(OSVERSIONINFOW *);
+        GETVER get = (GETVER)(void *)GetProcAddress(GetModuleHandleA("ntdll"), "RtlGetVersion");
+        OSVERSIONINFOW v = {sizeof v};
+        check(get && get(&v) == 0 && v.dwMajorVersion == 5 && v.dwMinorVersion == 1, "RtlGetVersion: 5.1");
+    }
+    SetEnvironmentVariableA("__COMPAT_LAYER", "WIN7RTM");
+    GetModuleFileNameA(NULL, buf, sizeof buf);
+    strcat(buf, " RTLVERSION");
+    memset(&pi, 0, sizeof pi);
+    check(CreateProcessA(NULL, buf, NULL, NULL, TRUE, 0, NULL, NULL, &si, &pi), "CreateProcessA W32TEST RTLVERSION");
+    SetEnvironmentVariableA("__COMPAT_LAYER", NULL);
+    if (pi.hProcess) {
+        WaitForSingleObject(pi.hProcess, 30000);
+        check(GetExitCodeProcess(pi.hProcess, &code) && code == 61, "__COMPAT_LAYER=WIN7RTM: 6.1 from RtlGetVersion");
+        CloseHandle(pi.hProcess);
+        CloseHandle(pi.hThread);
+    }
 }
 
 /* ---- STR ---- */
@@ -752,6 +772,13 @@ int main(int argc, char **argv)
         GetVersionExA((OSVERSIONINFOA *)&x);
         return (int)((v & 0xff) * 1000 + ((v >> 8) & 0xff) * 100 + x.wServicePackMajor * 10
             + (x.dwBuildNumber == 1381 && (v >> 16) == 1381 && strcmp(x.szCSDVersion, "Service Pack 5") == 0));
+    }
+    /* W32TEST RTLVERSION: RtlGetVersion's, major * 10 + minor. */
+    if (argc == 2 && _stricmp(argv[1], "RTLVERSION") == 0) {
+        typedef LONG(WINAPI * GETVER)(OSVERSIONINFOW *);
+        GETVER get = (GETVER)(void *)GetProcAddress(GetModuleHandleA("ntdll"), "RtlGetVersion");
+        OSVERSIONINFOW v = {sizeof v};
+        return get && get(&v) == 0 ? (int)(v.dwMajorVersion * 10 + v.dwMinorVersion) : 0;
     }
     for (i = 0; groups[i].name; i++) {
         int run = argc < 2;

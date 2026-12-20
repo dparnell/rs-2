@@ -1416,11 +1416,26 @@ pub extern "stdcall" fn RtlMoveMemory(d: *mut u8, s: *const u8, n: usize) {
     unsafe { core::ptr::copy(s, d, n) };
 }
 
-/// RtlGetVersion(PRTL_OSVERSIONINFOW): Windows XP.
+unsafe extern "stdcall" {
+    #[link_name = "W32KERN.GetVersionExW"]
+    fn GetVersionExW(info: *mut u32) -> i32;
+}
+
+/// RtlGetVersion(PRTL_OSVERSIONINFOW): Windows XP, under a compatibility
+/// layer for an older Windows too (as on Windows, where they do not reach
+/// it). A layer for a newer one counts: it is there for programs XP is too
+/// old for, and Java 8's installer asks here.
 #[unsafe(no_mangle)]
 pub extern "stdcall" fn RtlGetVersion(info: *mut u32) -> u32 {
     unsafe {
         let size = info.read();
+        let mut v = [0u32; 71];
+        v[0] = 284;
+        if GetVersionExW(v.as_mut_ptr()) != 0 && v[1] > 5 {
+            let n = (size as usize).min(284);
+            core::ptr::copy_nonoverlapping((v.as_ptr() as *const u8).add(4), (info as *mut u8).add(4), n.saturating_sub(4));
+            return 0;
+        }
         info.add(1).write(5);
         info.add(2).write(1);
         info.add(3).write(2600);

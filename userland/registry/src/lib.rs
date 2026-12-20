@@ -117,6 +117,7 @@ fn ready() -> bool {
         }
         seed_windows_dirs();
         seed_windows_version();
+        seed_installer();
         seed_shell_link();
         seed_hlink(Hive::System);
         seed_wic(Hive::System);
@@ -226,6 +227,24 @@ fn seed_windows_dirs() {
         if create(Hive::System, b"HKLM", KEY) {
             store::set_value(&path, b"ProgramFilesDir", REG_SZ, &z(&pf));
             store::set_value(&path, b"CommonFilesDir", REG_SZ, &z(&common));
+        }
+    });
+}
+
+/// HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Installer's
+/// InstallerLocation: the directory of Windows Installer, MSIEXEC.EXE.
+/// Java's installers start it from there (on XP from the system
+/// directory) and end without a word when there is no value. Made when
+/// missing.
+fn seed_installer() {
+    const KEY: &[u8] = b"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Installer";
+    let path = join(b"HKLM", KEY);
+    if store::value(&path, b"INSTALLERLOCATION").is_some() {
+        return;
+    }
+    store::batch(|| {
+        if create(Hive::System, b"HKLM", KEY) {
+            store::set_value(&path, b"InstallerLocation", REG_SZ, &z(&[&[store::boot_drive()], &b":\\RS2"[..]].concat()));
         }
     });
 }

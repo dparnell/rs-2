@@ -107,13 +107,12 @@ fn read_start_data(c: &Ctx, at: u32) -> Result<StartData, u32> {
 }
 
 /// Whether a session started by a process of `caller` with `ty` for a
-/// program of FAPPTYP `app` runs in a PM window. As on OS/2: type 2
+/// program of type `app` (module::window_type_of) runs in a PM window. As on OS/2: type 2
 /// (windowable VIO) does, unless the program is not window compatible;
 /// type 0 (default) does for a window-compatible program started from
 /// PM or from a windowed session; full-screen (1) and PM (3) programs
 /// never do.
 fn wants_window(ty: u16, app: u32, caller: u32) -> bool {
-    let app = app & 7;
     let from_pm = (caller != 0 && caller == session::pm_session()) || session::is_windowed(caller);
     match ty {
         SSF_TYPE_WINDOWABLEVIO => app != 1 && app != 3,
@@ -359,7 +358,7 @@ fn start(c: &Ctx, sd: StartData) -> Result<(u32, u32, u32), u32> {
     let title = sd.title.clone().unwrap_or_else(|| program.clone());
     let caller_session = c.process.session.load(Ordering::Relaxed);
     let parent_pid = sd.related.then_some(c.process.pid);
-    let app = super::module::app_type_of(&path).unwrap_or(0);
+    let app = super::module::window_type_of(&path);
     let mut windowed = wants_window(sd.session_type, app, caller_session);
     // The window needs the PM host; without it the session runs full
     // screen.
@@ -400,7 +399,7 @@ fn start(c: &Ctx, sd: StartData) -> Result<(u32, u32, u32), u32> {
     if !sd.background {
         if !caller_in_front(caller_session) {
             rc = ERROR_SMG_START_IN_BACKGROUND;
-        } else if app & 7 == 3 {
+        } else if app == 3 {
             crate::display::post_started(child.pid);
             // A PM program joins the PM session when it maps the display
             // (Rs2MapDisplay brings PM to the front then): its own session

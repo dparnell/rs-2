@@ -461,6 +461,90 @@ pub unsafe extern "stdcall" fn SHGetFolderPathW(_h: u32, csidl: u32, _token: u32
     }
 }
 
+/// Vista's known folders (KNOWNFOLDERID, written as their GUIDs are) and
+/// their CSIDLs.
+const KNOWN: &[(u128, u32)] = &[
+    (0xb4bfcc3a_db2c_424c_b029_7fe99a87c641, 0x10), // Desktop
+    (0xfdd39ad0_238f_46af_adb4_6c85480369c7, 0x05), // Documents
+    (0xf1b32785_6fba_4fcf_9d55_7b8e7f157091, 0x1c), // LocalAppData
+    (0x3eb685db_65f9_4cf6_a03a_e3ef65729f3d, 0x1a), // RoamingAppData
+    (0x62ab5d82_fdc1_4dc3_a9dd_070d1d495d97, 0x23), // ProgramData
+    (0x905e63b6_c1bf_494e_b29c_65b732d3d21a, 0x26), // ProgramFiles
+    (0x7c5a40ef_a0fb_4bfc_874a_c0f2e0b9fa8e, 0x2a), // ProgramFilesX86
+    (0xf7f1ed05_9f6d_47a2_aaae_29d317c6f066, 0x2b), // ProgramFilesCommon
+    (0xde974d24_d9c6_4d3e_bf91_f4455120b917, 0x2c), // ProgramFilesCommonX86
+    (0xf38bf404_1d43_42f2_9305_67de0b28fc23, 0x24), // Windows
+    (0x1ac14e77_02e7_4e5d_b744_2eb1ae5198b7, 0x25), // System
+    (0xd65231b0_b2f1_4857_a4ce_a8e7c6ea7d27, 0x29), // SystemX86
+    (0xfd228cb7_ae11_4ae3_864c_16f3910ab8fe, 0x14), // Fonts
+    (0x5e6c858f_0e22_4760_9afe_ea3317b67173, 0x28), // Profile
+    (0x625b53c3_ab48_4ec1_ba1f_a1ef4146fc19, 0x0b), // StartMenu
+    (0xa77f5d77_2e2b_44c3_a6a2_aba601054a51, 0x02), // Programs
+    (0xb97d20bb_f46a_4c97_ba10_5e3608430854, 0x07), // Startup
+    (0xa4115719_d62e_491d_aa7c_e74b8be3b067, 0x16), // CommonStartMenu
+    (0x0139d44e_6afe_49f2_8690_3dafcae6ffb8, 0x17), // CommonPrograms
+    (0x82a5ea35_d9cd_47c5_9629_e15d2f714e6e, 0x18), // CommonStartup
+    (0xc4aa340d_f20f_4863_afef_f87ef2e6ba25, 0x19), // PublicDesktop
+    (0xed4824af_dce4_45a8_81e2_fc7965083634, 0x2e), // PublicDocuments
+    (0x1777f761_68ad_4d8a_87bd_30b759fa33dd, 0x06), // Favorites
+    (0x4bd8d571_6d19_48d3_be97_422220080e43, 0x0d), // Music
+    (0x33e28130_4e1e_4676_835a_98395c3bc3bb, 0x27), // Pictures
+    (0x18989b1d_99b5_455b_841c_ab7c74e4ddfc, 0x0e), // Videos
+    (0xae50c081_ebd2_438a_8655_8a092e34987a, 0x08), // Recent
+    (0x8983036c_27c0_404b_8f08_102d10dcfd74, 0x09), // SendTo
+    (0xa63293e8_664e_48db_a079_df759e0509f7, 0x15), // Templates
+    (0xb94237e7_57ac_4347_9151_b08c6c32d1f7, 0x2d), // CommonTemplates
+    (0x352481e8_33be_4251_ba85_6007caedcf9d, 0x20), // InternetCache
+    (0x2b0f765d_c0e9_4171_908e_08a611b84ff6, 0x21), // Cookies
+    (0xd9dc8a3b_b784_432e_a781_5a1130a75963, 0x22), // History
+];
+/// Those without a CSIDL.
+const KNOWN_LOCAL_LOW: u128 = 0xa520a1a4_1780_4ff6_bd18_167343c5af16;
+const KNOWN_DOWNLOADS: u128 = 0x374de290_123f_4565_9164_39c4925e467b;
+const KNOWN_PUBLIC: u128 = 0xdfdf76a2_c82a_4d63_906a_5644ac457385;
+
+/// SHGetKnownFolderPath(id, flags, token, ppath): Vista's SHGetFolderPath,
+/// the path in memory of CoTaskMemAlloc. KF_FLAG_CREATE (0x8000) and
+/// KF_FLAG_DONT_VERIFY (0x4000) are CSIDL_FLAG_*'s bits.
+#[unsafe(no_mangle)]
+pub unsafe extern "stdcall" fn SHGetKnownFolderPath(id: *const u8, flags: u32, _token: u32, out: *mut *mut u16) -> u32 {
+    if id.is_null() || out.is_null() {
+        return E_INVALIDARG;
+    }
+    unsafe { *out = core::ptr::null_mut() };
+    let b: [u8; 16] = unsafe { (id as *const [u8; 16]).read_unaligned() };
+    let (d1, d2, d3) = (u32::from_le_bytes([b[0], b[1], b[2], b[3]]), u16::from_le_bytes([b[4], b[5]]), u16::from_le_bytes([b[6], b[7]]));
+    let mut be = [0u8; 16];
+    be[..4].copy_from_slice(&d1.to_be_bytes());
+    be[4..6].copy_from_slice(&d2.to_be_bytes());
+    be[6..8].copy_from_slice(&d3.to_be_bytes());
+    be[8..].copy_from_slice(&b[8..]);
+    let id = u128::from_be_bytes(be);
+    let path = match id {
+        KNOWN_LOCAL_LOW | KNOWN_DOWNLOADS | KNOWN_PUBLIC => {
+            let p = match id {
+                KNOWN_LOCAL_LOW => join(&profile(), b"AppData\\LocalLow"),
+                KNOWN_DOWNLOADS => join(&profile(), b"Downloads"),
+                _ => all_users(),
+            };
+            // These are there on every Windows with known folders.
+            if !exists(&p) && flags & 0x4000 == 0 {
+                make_dirs(&p);
+            }
+            (flags & 0x4000 != 0 || exists(&p)).then_some(p)
+        }
+        _ => KNOWN.iter().find(|k| k.0 == id).and_then(|k| special_for(k.1 | flags & 0xc000, false)),
+    };
+    let Some(path) = path else { return E_FILE_NOT_FOUND };
+    let p = unsafe { CoTaskMemAlloc((path.len() as u32 + 1) * 2) } as *mut u16;
+    if p.is_null() {
+        return E_OUTOFMEMORY;
+    }
+    put_w(&path, p, path.len() + 1);
+    unsafe { *out = p };
+    S_OK
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "stdcall" fn SHGetPathFromIDListA(p: *const u8, buf: *mut u8) -> i32 {
     match items_path(&unsafe { decode(p) }) {

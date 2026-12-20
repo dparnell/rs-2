@@ -18,9 +18,9 @@ pub extern "stdcall" fn SetLastError(e: u32) {
 
 /// The Windows rs2 reports: Windows XP (5.1, build 2600, Service Pack 3), unless the
 /// environment's `__COMPAT_LAYER` (Windows' own compatibility modes,
-/// which child processes inherit) names an older one: WIN95, WIN98,
-/// NT4SP5, WIN2000 or WINXPSP2. IE 5's setup, for one, offers nothing
-/// above NT 4.
+/// which child processes inherit) names another: WIN95, WIN98, NT4SP5,
+/// WIN2000, WINXPSP2, VISTASP2 or WIN7RTM. IE 5's setup, for one, offers
+/// nothing above NT 4. Without one, a program of `APPS` gets its layer.
 pub struct WinVer {
     pub major: u32,
     pub minor: u32,
@@ -39,7 +39,22 @@ const LAYERS: &[(&str, WinVer)] = &[
     ("NT4SP5", WinVer { major: 4, minor: 0, build: 1381, platform: 2, csd: "Service Pack 5", sp: (5, 0) }),
     ("WIN2000", WinVer { major: 5, minor: 0, build: 2195, platform: 2, csd: "Service Pack 3", sp: (3, 0) }),
     ("WINXPSP2", WinVer { major: 5, minor: 1, build: 2600, platform: 2, csd: "Service Pack 2", sp: (2, 0) }),
+    ("VISTASP2", WinVer { major: 6, minor: 0, build: 6002, platform: 2, csd: "Service Pack 2", sp: (2, 0) }),
+    ("WIN7RTM", WinVer { major: 6, minor: 1, build: 7600, platform: 2, csd: "", sp: (0, 0) }),
 ];
+
+/// Programs that get a layer by themselves, as Windows' application
+/// compatibility database gives them one: CompanyName and InternalName of
+/// their version resource, and the layer. Java 8's installers warn that
+/// Java "requires a newer version of Windows" on XP, where it works.
+const APPS: &[(&str, &str, &str)] = &[("Oracle Corporation", "Setup Launcher", "WIN7RTM")];
+
+/// The layer `APPS` has for this process's program.
+fn app_layer() -> Option<&'static str> {
+    let company = crate::version::program_string("CompanyName")?;
+    let internal = crate::version::program_string("InternalName")?;
+    APPS.iter().find(|a| a.0.as_bytes() == company && a.1.as_bytes() == internal).map(|a| a.2)
+}
 
 const XP: WinVer = WinVer { major: 5, minor: 1, build: 2600, platform: 2, csd: "Service Pack 3", sp: (3, 0) };
 
@@ -49,7 +64,12 @@ static LAYER: AtomicU32 = AtomicU32::new(u32::MAX);
 pub fn winver() -> &'static WinVer {
     let mut l = LAYER.load(Ordering::Relaxed);
     if l == u32::MAX {
-        let v = crate::process::env_get(b"__COMPAT_LAYER").unwrap_or_default();
+        let v = crate::process::env_get(b"__COMPAT_LAYER").unwrap_or_else(|| {
+            let Some(a) = app_layer() else { return Vec::new() };
+            // The programs it starts run under the same one.
+            crate::process::env_set(b"__COMPAT_LAYER", Some(a.as_bytes()));
+            a.into()
+        });
         l = v
             .split(|&c| c == b' ')
             .find_map(|w| LAYERS.iter().position(|(n, _)| w.eq_ignore_ascii_case(n.as_bytes())))

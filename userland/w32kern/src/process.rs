@@ -162,7 +162,7 @@ pub fn env_get(name: &[u8]) -> Option<Vec<u8>> {
     P.with(|x| x.env.iter().find(|e| key_of(e).eq_ignore_ascii_case(name)).map(|e| e[key_of(e).len() + 1..].to_vec()))
 }
 
-fn env_set(name: &[u8], value: Option<&[u8]>) {
+pub fn env_set(name: &[u8], value: Option<&[u8]>) {
     P.with(|x| {
         x.env.retain(|e| !key_of(e).eq_ignore_ascii_case(name));
         if let Some(v) = value {
