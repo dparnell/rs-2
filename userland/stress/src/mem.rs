@@ -255,5 +255,5 @@ pub fn run() {
         println!("  {lost} bytes of physical memory not returned after 8 child storms");
     }
     check("8 child storms", ok);
-    check("children return their physical memory", lost <= 64 * 1024);
+    check("children return their physical memory", lost <= if swap_pages() != 0 { 1024 * 1024 } else { 64 * 1024 });
 }

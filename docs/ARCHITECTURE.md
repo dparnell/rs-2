@@ -703,6 +703,17 @@ be waited for, and the access fails (the log says "swap: page ... needed with
 program's stack. `Ctx::pin` is for memory that has to be touched so. In a
 checked build every such access is logged, whether the page is there or not.
 
+**Large kernel blocks** (1 MB and more: a module's file, its objects) wait
+for the swapper when memory is short, unless the caller holds a spin lock.
+Whether interrupts are on says nothing about that: API calls run with them
+off. Code that asks for a size out of a file must take no for an answer
+(`loader::zeroed`, ERROR_NOT_ENOUGH_MEMORY): an allocation that cannot fail
+stops the system. The LX loader makes a DLL's objects one at a time, after
+its imports are loaded, hands their pages over without a copy
+(`heap::into_frames`), and keeps no file larger than 1 MB without resources,
+only a sum to see whether it was written since. Dooble (QT5WEBC.DLL: a 92 MB
+file, a 142 MB object) starts with 640 MB and another program using 700 MB.
+
 **Testing.** `swaptest` on the kernel command line swaps pages out all the
 time, used or not, so that everything meets swapped pages; the test programs
 must pass with it. `STDTEST swap MB SECONDS THREADS` (and STDTST64) fills
