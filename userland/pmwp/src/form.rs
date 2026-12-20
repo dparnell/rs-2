@@ -87,9 +87,16 @@ pub fn enable(h: u32, id: u16, on: bool) {
     unsafe { WinEnableWindow(WinWindowFromID(h, id as u32), on as u32) };
 }
 
+/// Give a control the focus as the dialog opens.
+pub fn focus(h: u32, id: u16) -> bool {
+    unsafe { WinSetFocus(HWND_DESKTOP, WinWindowFromID(h, id as u32)) };
+    true
+}
+
 // ---- Modal dialogs ----
 
 pub enum Ev {
+    /// The controls are there (answer true after `focus`).
     Init,
     /// A button (DID_OK among them).
     Command(u16),
@@ -126,9 +133,13 @@ extern "C" fn form_proc(h: u32, msg: u32, a: u32, b: u32) -> u32 {
             return 0;
         }
         (*f).busy = true;
+        let init = matches!(ev, Ev::Init);
         let on: *mut dyn FnMut(u32, Ev) -> bool = &mut *(*f).on;
         let done = (*on)(h, ev);
         (*f).busy = false;
+        if init {
+            return done as u32;
+        }
         if done {
             WinDismissDlg(h, DID_OK);
         }

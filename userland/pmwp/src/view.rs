@@ -323,7 +323,7 @@ pub fn open_folder(folder: usize, _cnr: u32, view: u32, _param: u32) -> u32 {
         return f;
     }
     let desktop = view == OPEN_CONTENTS && wps::is(folder, "WPDesktop") && !wins().iter().any(|w| w.desktop);
-    let mut title = obj::title(folder);
+    let mut title = line_title(folder);
     if !desktop {
         title.extend_from_slice(view_suffix(view));
     }
@@ -412,6 +412,15 @@ fn make_view(folder: usize, view: u32, title: &[u8], desktop: bool, found: Optio
     }
     unsafe { WinSetFocus(HWND_DESKTOP, cnr) };
     frame
+}
+
+/// An object's title on one line, for a title bar (CR LF is one break).
+fn line_title(o: usize) -> Vec<u8> {
+    let mut t = obj::title(o);
+    let mut cr = false;
+    t.retain(|&b| !(core::mem::replace(&mut cr, b == b'\r') && b == b'\n'));
+    t.iter_mut().filter(|b| matches!(**b, b'\r' | b'\n')).for_each(|b| *b = b' ');
+    t
 }
 
 fn view_suffix(view: u32) -> &'static [u8] {
@@ -1194,7 +1203,7 @@ pub fn changed(o: usize) {
             send(cnr, CM_INVALIDATERECORD, list.as_ptr() as u32, mp(1, CMA_TEXTCHANGED));
         }
         if wins()[w].obj == o && !wins()[w].desktop {
-            let mut t = obj::title(o);
+            let mut t = line_title(o);
             t.extend_from_slice(view_suffix(wins()[w].view));
             let t = z(&t);
             unsafe { WinSetWindowText(wins()[w].frame, t.as_ptr()) };
@@ -1252,7 +1261,7 @@ pub fn open_settings(o: usize) -> u32 {
         activate(wins()[i].frame);
         return wins()[i].frame;
     }
-    let mut title = obj::title(o);
+    let mut title = line_title(o);
     title.extend_from_slice(b" - Properties");
     let (frame, client) = new_frame(&title, false);
     if frame == 0 {

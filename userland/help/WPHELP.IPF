@@ -635,12 +635,94 @@ in the Online Information Overview folder of the Information folder.
 :h1 res=0x7549 id=network.Network
 :i1.network
 :i1.Connections folder
-:p.The Network folder is in the Connections folder. On OS/2 a LAN
-requester fills it with the network groups and servers it finds.
-:p.rs2 has no LAN requester yet, so the folder holds only what you put
-in it, and its Network page says so. rs2 does have TCP/IP; network
-printers are reached through LPR and IPP ports, which a printer's Output
-port page sets up.
+:i1.network drives
+:p.The Network folder is in the Connections folder. It shows the other
+computers that share files and printers, such as Windows, macOS and
+Linux computers, NAS boxes and other rs2 computers.
+:p.Opening the folder starts the LAN requester. The folder holds a group
+for each workgroup, a group holds its servers, and a server holds the
+directories and printers it shares. Open a shared directory to use its
+files.
+:p.Menu items of these objects&colon.
+:ul.
+:li.:hp2.Logon:ehp2. and :hp2.Logoff:ehp2.&colon. who you are for the
+network, or for one server that knows you by another name. A server that
+does not know you asks by itself.
+:li.:hp2.Assign drive:ehp2. and :hp2.Unassign:ehp2. of a shared
+directory&colon. give it a drive letter, now or at every logon.
+:li.:hp2.Assign port:ehp2. of a network printer&colon. print to it
+through LPT1 to LPT3.
+:li.:hp2.Access another:ehp2.&colon. type a name the folder does not
+show.
+:li.:hp2.Access control:ehp2. of a shared directory&colon. what you may
+do there.
+:eul.
+:p.To share something of this computer, see
+:link reftype=hd res=0x9010.Shared Resources and Network Connections:elink..
+:p.See also
+:link reftype=hd res=0x9011.Network User Account:elink..
+.*
+:h1 res=0x9010 id=peer.Shared Resources and Network Connections
+:i1.sharing directories and printers
+:i1.server, LAN
+:i1.network connections
+:i1.user accounts
+:p.This object in the Connections folder sets up what this computer
+shares and which network drives and printers it uses. Its pages&colon.
+:dl tsize=15.
+:dt.Identity
+:dd.The computer's name, description and workgroup. Start or stop the
+server, log on or off, and choose whether the server starts with the
+desktop.
+:dt.Connections
+:dd.The network directories and printers in use. A connection can be made
+again at every logon.
+:dt.Shares
+:dd.The directories and printers others can use.
+:dt.Permissions
+:dd.Who may do what with a drive, directory or printer.
+:dt.Users
+:dd.The people who may log on to this computer.
+:dt.Groups
+:dd.Users who get the same permissions.
+:dt.Configuration
+:dd.Guests, signed and encrypted messages, being found by others, and the
+server's port.
+:edl.
+:p.:hp2.To share a directory&colon.:ehp2.
+:ol.
+:li.Create an account for each person on the Users page.
+:li.Choose :hp2.Start sharing:ehp2. in the menu of the directory, drive or
+printer.
+:li.Type the name others will see, and say who may use it.
+:eol.
+:p.The menu of something that is shared has :hp2.Stop sharing:ehp2.,
+:hp2.Update share:ehp2. and :hp2.Manage access:ehp2. instead.
+:p.The permissions are letters&colon. R read, W write, C create,
+X run programs, D delete, A change attributes, P change permissions, and
+N for no access. Administrators may use everything that is shared.
+:p.The object's menu also has :hp2.Statistics:ehp2.,
+:hp2.Open files:ehp2. (close one that someone left open) and
+:hp2.Active sessions:ehp2. (end one).
+:p.The NET command does the same from a command prompt&colon. NET SHARE,
+NET USE, NET USER, NET GROUP, NET ACCESS, NET SESSION, NET FILE and
+NET START SERVER.
+.*
+:h1 res=0x9011 id=netaccount.Network User Account
+:i1.password, network
+:i1.logon, network
+:p.This object in the Connections folder shows who is logged on to the
+network.
+:ul.
+:li.:hp2.Identity:ehp2.&colon. the user ID and, if this computer has an
+account of that name, its description, type and groups. Log on or off
+here.
+:li.:hp2.Password:ehp2.&colon. change the password of your account on
+this computer. The password of an account on another server is changed on
+that server.
+:eul.
+:p.See also
+:link reftype=hd res=0x9010.Shared Resources and Network Connections:elink..
 .*
 :h1 res=0x3d72 id=spooler.Spooler
 :i1.spooler

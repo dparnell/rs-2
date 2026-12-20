@@ -160,6 +160,10 @@ pub fn stop() {
     SERVERS.lock().clear();
     if let Some(c) = CONFIG.lock().as_mut() {
         c.started = false;
+        // Stopping logs the user off.
+        c.user.clear();
+        c.password.clear();
+        c.domain.clear();
     }
 }
 

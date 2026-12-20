@@ -304,7 +304,15 @@ extern "C" fn server_populate(obj: usize, r: u32, p: *const u8, folders_only: u3
     let mut want = Vec::new();
     let mut printers = Vec::new();
     let network = netpages::network_of(obj);
-    match lanreq::shares(&server) {
+    let mut found = lanreq::shares(&server);
+    if matches!(found, Err(5 | 86)) {
+        // The server does not know the user: ask who it does know.
+        if !netpages::logon(&Where { network: network.clone(), server: server.clone(), resource: String::new() }) {
+            return 1;
+        }
+        found = lanreq::shares(&server);
+    }
+    match found {
         Ok(v) => {
             for s in v.into_iter().filter(|s| !s.name.ends_with('$') && (s.typ & 0xFFFF) <= 1) {
                 let unc = alloc::format!("\\\\{}\\{}", server, s.name.to_ascii_uppercase());
@@ -327,7 +335,7 @@ extern "C" fn server_populate(obj: usize, r: u32, p: *const u8, folders_only: u3
                 }
             }
         }
-        Err(e) => message(&alloc::format!("The shares of \\\\{server} cannot be listed (error {e}).")),
+        Err(e) => message(&alloc::format!("The shares of \\\\{server} cannot be listed: {}", crate::sharing::why(e))),
     }
     set_net_content(obj, "WPSharedDir", want);
     set_net_content(obj, "WPRPrinter", printers);

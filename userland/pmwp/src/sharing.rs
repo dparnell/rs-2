@@ -43,10 +43,10 @@ const ID_LIST: u16 = 1200;
 const ID_ACT: u16 = 1210;
 
 /// What an error number means (NET.MSG's text, or the number).
-fn why(e: u32) -> String {
+pub fn why(e: u32) -> String {
     match e {
         5 => "Access is refused.".into(),
-        86 => "The password is wrong.".into(),
+        86 => "The user ID or password is wrong.".into(),
         3 | 2 => "The system cannot find it.".into(),
         53 | 67 => "The server or its resource was not found.".into(),
         85 => "That drive letter or port is in use.".into(),
@@ -598,6 +598,7 @@ pub fn connection(h: u32, old: Option<Saved>, to: Option<(&str, bool)>) -> bool 
                 check(h, ID_PROMPT, prompt);
                 set(h, ID_USER, user);
                 enable(h, ID_USER, prompt);
+                return focus(h, if to.is_some() { ID_LOCAL } else { ID_REMOTE });
             }
             Ev::Control(ID_DIR | ID_PRT, 1) => {
                 printer = checked(h, ID_PRT);
@@ -1650,11 +1651,11 @@ pub fn share_items(menu: u32, res: &str, printer: bool) {
     let s = shares_of(res, printer);
     // It can be shared again under another name.
     if s.is_empty() {
-        add(menu, ID_MSTARTSHARE, "Start s~haring...");
+        add(menu, ID_MSTARTSHARE, "Start sharin~g...");
     } else {
-        add(menu, ID_MSTOPSHARE, "Stop s~haring");
+        add(menu, ID_MSTOPSHARE, "Stop sharin~g");
         add(menu, ID_MUPDATESHARE, "Update share...");
-        add(menu, ID_MACCESS, "Mana~ge access...");
+        add(menu, ID_MACCESS, "Manage access...");
     }
 }
 
