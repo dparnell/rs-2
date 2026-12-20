@@ -111,7 +111,12 @@ fn canonical_in(path: &str, cur_drive: u8, cwd: &[String; 26]) -> Result<FullPat
         if t.chars().any(|c| matches!(c, '<' | '>' | '|' | '"' | ':') || (c as u32) < 0x20) {
             return Err(123); // ERROR_INVALID_NAME
         }
-        out.push(String::from(t.trim_end_matches(['.', ' '])));
+        let mut c = String::from(t.trim_end_matches(['.', ' ']));
+        // (*. asks for the names without an extension)
+        if t.ends_with('.') && has_wildcards(t) {
+            c.push('.');
+        }
+        out.push(c);
     }
     let fp = FullPath { drive, parts: out };
     if fp.display().len() >= MAX_PATH {

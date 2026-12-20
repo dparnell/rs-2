@@ -125,6 +125,8 @@ pub struct Process {
     pub thread_waiters: WaitQueue,
     /// BeginLIBPATH, EndLIBPATH, LIBPATHSTRICT.
     pub ext_libpath: SpinLock<(String, String, bool)>,
+    /// DosSetVerify. (Kept only: the drivers report failed writes.)
+    pub verify: AtomicU32,
     /// DLLs with per-process initialisation that have run it here.
     pub inited: SpinLock<Vec<u16>>,
     /// Exit list routines: (order, address, 16-bit).
@@ -507,6 +509,7 @@ pub fn exec(p: ExecParams<'_>) -> Result<Arc<Process>, u32> {
             Some(q) => q.ext_libpath.lock().clone(),
             None => (String::new(), String::new(), false),
         }),
+        verify: AtomicU32::new(p.parent.as_ref().map_or(0, |q| q.verify.load(Ordering::Relaxed))),
         exitlist: SpinLock::new(Vec::new()),
         exitlist_tid: AtomicU32::new(0),
         exitlist_next: core::sync::atomic::AtomicBool::new(false),

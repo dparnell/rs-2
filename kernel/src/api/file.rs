@@ -976,6 +976,12 @@ pub fn dos_delete_dir(c: &mut Ctx) -> u32 {
         if cur.iter().any(|(d, s)| *d == p.drive && *s == p.rel().to_ascii_uppercase()) {
             return Err(err::CURRENT_DIRECTORY);
         }
+        // (one that is not there is a missing path, a file is no directory)
+        match f.stat(&p.rel()) {
+            Err(err::FILE_NOT_FOUND) => return Err(err::PATH_NOT_FOUND),
+            Ok(i) if !i.is_dir() => return Err(err::ACCESS_DENIED),
+            _ => {}
+        }
         f.rmdir(&p.rel())
     })
 }
@@ -1114,6 +1120,7 @@ pub fn dos_query_path_info(c: &mut Ctx) -> u32 {
     };
     let info = match fsys.stat(&p.rel()) {
         Ok(i) => i,
+        Err(_) if device_in(&p) => FileInfo::default(),
         Err(e) => return e,
     };
     write_status(c, &info, level, buf, cb, || fsys.read_eas(&p.rel()))
@@ -1352,6 +1359,13 @@ pub struct Search {
     dir: FullPath,
 }
 
+/// Is this a device's name (NUL, COM1) in a directory that exists, where
+/// no file has that name?
+fn device_in(p: &FullPath) -> bool {
+    let here = || fs::fs_of(p).is_ok_and(|f| f.stat(&p.rel()).is_err() && (p.parts.len() == 1 || f.stat(&p.parent().rel()).is_ok_and(|d| d.is_dir())));
+    !p.parts.is_empty() && !p.is_unc() && fs::device_name(p.file_name()).is_some() && here()
+}
+
 /// Collect directory entries matching `spec` and the attribute rules.
 fn search(c: &Ctx, spec: &str, attrib: u32) -> Result<(Vec<FileInfo>, FullPath), u32> {
     if spec.is_empty() {
@@ -1380,6 +1394,11 @@ fn search(c: &Ctx, spec: &str, attrib: u32) -> Result<(Vec<FileInfo>, FullPath),
                 let i = FileInfo { name: pattern, attr: if is_dir { attr::DIRECTORY } else { 0 }, ..FileInfo::default() };
                 return if ok(&i) { Ok((alloc::vec![i], dir)) } else { Err(err::NO_MORE_FILES) };
             }
+        }
+        // The devices are in every directory.
+        if device_in(&p) {
+            let i = FileInfo { name: pattern, ..FileInfo::default() };
+            return if ok(&i) { Ok((alloc::vec![i], dir)) } else { Err(err::NO_MORE_FILES) };
         }
         let mut i = fsys.stat(&p.rel()).map_err(|e| if e == err::FILE_NOT_FOUND { err::NO_MORE_FILES } else { e })?;
         if i.name.is_empty() {

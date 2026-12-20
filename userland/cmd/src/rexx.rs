@@ -133,12 +133,12 @@ extern "C" fn subcom(cmd: *const RxString, flags: *mut u16, ret: *mut RxString) 
                 // REXX has a handler of its own for Ctrl+C; during the
                 // command it is CMD's turn. The program halts after it.
                 crate::brk::take();
-                crate::brk::guarded(|| sh.run_line(&line));
+                let rc = crate::brk::guarded(|| sh.run_line(&line));
                 if crate::brk::take() {
                     halt();
                 }
                 env_to_block(sh);
-                sh.rc
+                rc
             }
             None => 1,
         };

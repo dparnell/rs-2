@@ -1,5 +1,6 @@
-//! Command line parsing: quoting, escapes, pipes, command separators and
-//! redirection.
+//! Commands and redirections, and the line parser of the Windows mode
+//! (wincmd.rs): quoting, escapes, pipes and separators. OS/2's language is
+//! in lang.rs.
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -35,6 +36,8 @@ pub struct Simple {
     /// like ECHO and SET that take it verbatim.
     pub args: String,
     pub redirs: Vec<Redir>,
+    /// The text was directly behind the word (ECHO.TEXT, DIR/W).
+    pub glued: bool,
 }
 
 impl Simple {
@@ -92,7 +95,7 @@ pub fn parse(line: &str) -> Vec<(Pipeline, Sep)> {
             return;
         }
         let (name, args) = split_command(t);
-        p.stages.push(Simple { name, args, redirs: core::mem::take(redirs) });
+        p.stages.push(Simple { name, args, redirs: core::mem::take(redirs), glued: false });
         text.clear();
     };
 

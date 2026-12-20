@@ -8,7 +8,7 @@ use os2::*;
 
 use crate::parse::Simple;
 use crate::shell::Shell;
-use crate::brk::ERROR_INTERRUPT;
+use crate::files;
 use crate::util::*;
 
 const NAMES: &[&str] = &[
@@ -46,67 +46,55 @@ pub fn run(sh: &mut Shell, s: &Simple) -> Option<u32> {
         }
     }
     let rc = match up.as_str() {
-        "CD" | "CHDIR" => cd(s),
+        "CD" | "CHDIR" => cd(sh, s),
         "CLS" => {
             out("\x1b[2J");
             0
         }
-        "COPY" => copy(s),
-        "DATE" => {
-            outln(&alloc::format!("The current date is: {}", date_string()));
-            0
-        }
-        "TIME" => {
-            outln(&alloc::format!("The current time is: {}", time_string()));
-            0
-        }
-        "DEL" | "ERASE" => del(s),
-        "DIR" => crate::dir::dir(s),
+        "COPY" => files::copy(sh, s),
+        "DATE" => clock(s, false),
+        "TIME" => clock(s, true),
+        "DEL" | "ERASE" => files::del(sh, s),
+        "DIR" => crate::dir::dir(sh, s),
         "ECHO" => echo(sh, s),
         "EXIT" => {
+            // (IBM's CMD ends with 255 whatever is given.)
             let code = s.words().first().and_then(|w| w.parse().ok()).unwrap_or(sh.rc);
-            if sh.batch.is_empty() {
-                sh.exit = Some(code);
-            } else {
-                // EXIT in a batch file ends the batch and the interpreter.
-                sh.batch.clear();
-                sh.exit = Some(code);
-            }
+            // EXIT in a batch file ends the batch and the interpreter.
+            sh.batch.clear();
+            sh.exit = Some(code);
             code
         }
-        "MD" | "MKDIR" => dir_op(s, true),
-        "RD" | "RMDIR" => rd(s),
+        "MD" | "MKDIR" => files::make_dir(sh, s),
+        "RD" | "RMDIR" => files::remove_dir(sh, s),
         "PATH" | "DPATH" => path_cmd(sh, &up, s),
         "PROMPT" => {
             sh.set("PROMPT", s.args.trim());
             0
         }
-        "REN" | "RENAME" | "MOVE" => rename(s),
+        "REN" | "RENAME" => files::rename(sh, s),
+        "MOVE" => files::move_files(sh, s),
         "SET" => set(sh, s),
-        "TYPE" => type_cmd(s),
-        "VER" => {
-            outln("");
-            outln("The rs2 Version is 4.52");
-            0
-        }
+        "TYPE" => files::type_cmd(sh, s),
+        "VER" => ver(s),
         "VOL" => vol(s),
-        "REM" => 0,
+        "REM" | "EXTPROC" => 0,
         "PAUSE" => {
-            out("Press Enter to continue . . . ");
-            let _ = read_line();
+            wait_key();
             0
         }
-        "VERIFY" => {
-            outln("VERIFY is off.");
-            0
+        "VERIFY" => verify(s),
+        "GOTO" => crate::batch::goto(sh, s.args.trim_start_matches([' ', '\t'])),
+        "CALL" => crate::lang::call(sh, &s.args),
+        // (lang.rs and wincmd.rs read these themselves; from CALL)
+        "IF" | "FOR" if sh.win => sh.run_line(&alloc::format!("{up} {}", s.args)),
+        "IF" | "FOR" => {
+            sys_error(1003);
+            1
         }
-        "GOTO" => crate::batch::goto(sh, s.args.trim()),
-        "CALL" => crate::batch::call(sh, s),
-        "IF" => crate::batch::if_cmd(sh, s),
-        "FOR" => crate::batch::for_cmd(sh, s),
+        "DETACH" => crate::lang::run_text(sh, &alloc::format!("DETACH {}", s.args)),
         "SHIFT" => crate::batch::shift(sh),
         "START" => start_session(sh, s),
-        "DETACH" => start(sh, s),
         "SETLOCAL" => {
             sh.locals.push((sh.env.clone(), current_dir(0), sh.delayed));
             let up = s.args.to_ascii_uppercase();
@@ -124,7 +112,7 @@ pub fn run(sh: &mut Shell, s: &Simple) -> Option<u32> {
             outln("ANSI extended screen and keyboard control is on.");
             0
         }
-        "EXTPROC" | "KEYS" => 0,
+        "KEYS" => keys(sh, s),
         _ => return None,
     };
     Some(rc)
@@ -144,162 +132,147 @@ pub fn end_local(sh: &mut Shell) {
     }
 }
 
-fn cd(s: &Simple) -> u32 {
-    let arg = s.args.trim().trim_matches('"');
+fn cd(sh: &Shell, s: &Simple) -> u32 {
+    let arg = s.args.trim().replace('"', "");
+    let mut rc = 0;
     if arg.is_empty() {
         outln(&current_dir(0));
-        return 0;
+    } else if arg.contains('/') && !sh.win {
+        rc = 1003;
+    } else if !sh.win && s.words().len() > 1 {
+        rc = 3;
+    } else if arg.len() == 2 && arg.ends_with(':') {
+        // "CD X:" shows that drive's directory.
+        let d = (arg.as_bytes()[0].to_ascii_uppercase().wrapping_sub(b'A') + 1) as u32;
+        let (mut b, mut n) = ([0u8; 260], 260);
+        if unsafe { DosQueryCurrentDir(d, b.as_mut_ptr(), &mut n) } == 0 {
+            outln(&current_dir(d));
+        } else {
+            rc = 15;
+        }
+    } else {
+        rc = match unsafe { DosSetCurrentDir(cstr(&arg).as_ptr()) } {
+            2 | 5 | 123 | 206 => 3,
+            rc => rc,
+        };
     }
-    // "CD X:" shows that drive's directory.
-    if arg.len() == 2 && arg.ends_with(':') {
-        let d = arg.as_bytes()[0].to_ascii_uppercase();
-        outln(&current_dir((d - b'A' + 1) as u32));
-        return 0;
-    }
-    let c = cstr(arg);
-    let rc = unsafe { DosSetCurrentDir(c.as_ptr()) };
     if rc != 0 {
-        sys_error(if rc == 2 { 3 } else { rc });
+        sys_error(rc);
+        return 1;
     }
-    rc
+    0
 }
 
 /// CHCP [codepage]: show the code pages, or switch the process, screen
 /// and keyboard to one of the prepared ones (DosSetCp).
 fn chcp(s: &Simple) -> u32 {
-    let words = s.words();
-    if let Some(w) = words.first() {
+    let mut failed = 0;
+    if let Some(w) = s.words().first() {
         let Ok(cp) = w.parse::<u32>() else {
-            sys_error(87);
-            return 87;
+            sys_error_ins(1761, &[w]);
+            return 1;
         };
-        let rc = unsafe { DosSetCp(cp) };
-        if rc != 0 {
-            outln(&alloc::format!("SYS1767: Code page {cp} is not prepared for system."));
+        if unsafe { DosSetCp(cp) } == 0 {
+            return 0;
         }
-        return rc;
+        sys_msg_err(1767, &[w], &alloc::format!("Code page {cp} is not prepared."));
+        failed = 1;
     }
     let mut cps = [0u32; 3];
     let mut n = 0;
     unsafe { DosQueryCp(12, cps.as_mut_ptr(), &mut n) };
-    outln(&alloc::format!("Active code page: {}", cps[0]));
-    let prepared: Vec<String> = cps[1..(n as usize / 4).max(1)].iter().map(|c| c.to_string()).collect();
+    outln(&alloc::format!("Active code page: {:>6}", cps[0]));
+    let prepared: Vec<String> = cps[1..(n as usize / 4).max(1)].iter().map(|c| alloc::format!("{c:>6}")).collect();
     if !prepared.is_empty() {
-        outln(&alloc::format!("Prepared system code pages: {}", prepared.join(" ")));
+        outln(&alloc::format!("Prepared system code pages: {}", prepared.join(",")));
     }
-    0
+    failed
 }
 
 fn echo(sh: &mut Shell, s: &Simple) -> u32 {
     let a = s.args.as_str();
+    // ECHO.TEXT: whatever it is, it is shown.
+    if s.glued {
+        outln(&a[1..]);
+        return 0;
+    }
     let t = a.trim();
     match t.to_ascii_uppercase().as_str() {
         "" if !a.starts_with('.') => outln(if sh.echo { "ECHO is on." } else { "ECHO is off." }),
         "ON" => sh.echo = true,
         "OFF" => sh.echo = false,
-        _ => outln(a.strip_prefix('.').unwrap_or(a)),
+        _ if sh.win => outln(a.strip_prefix('.').unwrap_or(a)),
+        _ => outln(a),
     }
     0
 }
 
-fn dir_op(s: &Simple, make: bool) -> u32 {
-    let mut rc = 0;
-    let words = s.words();
-    if words.is_empty() {
-        sys_error(87);
-        return 87;
-    }
-    for w in words {
-        let c = cstr(&w);
-        let r = unsafe { if make { DosCreateDir(c.as_ptr(), core::ptr::null_mut()) } else { DosDeleteDir(c.as_ptr()) } };
-        if r != 0 {
-            sys_error(match (make, r) {
-                (true, 5) => 82,
-                (false, 5) => 16,
-                _ => r,
-            });
-            rc = r;
-        }
-    }
-    rc
+/// ON or OFF given to a command, or nothing.
+enum Switch {
+    Show,
+    Set(bool),
+    Other(String),
 }
 
-/// RD [/S [/Q]] dir...: /S removes the directory with all its files and
-/// subdirectories (after asking, unless /Q).
-fn rd(s: &Simple) -> u32 {
-    let words = s.words();
-    let switch = |c: &str| words.iter().any(|w| w.eq_ignore_ascii_case(c));
-    if !switch("/S") {
-        return dir_op(s, false);
+fn switch(s: &Simple) -> Switch {
+    let t = s.args.trim().to_ascii_uppercase();
+    match t.as_str() {
+        "" => Switch::Show,
+        "ON" => Switch::Set(true),
+        "OFF" => Switch::Set(false),
+        _ => Switch::Other(t),
     }
-    let dirs: Vec<&String> = words.iter().filter(|w| !w.starts_with('/')).collect();
-    if dirs.is_empty() {
-        sys_error(87);
-        return 87;
-    }
-    let mut rc = 0;
-    for d in dirs {
-        let d = d.trim_end_matches('\\');
-        if !is_dir(d) {
-            sys_error(3);
-            rc = 3;
-            continue;
-        }
-        if !switch("/Q") {
-            out(&alloc::format!("{d}, Are you sure (Y/N)? "));
-            let ans = read_line().unwrap_or_default();
-            if !ans.trim().eq_ignore_ascii_case("y") {
-                continue;
-            }
-        }
-        if let Err(e) = remove_tree(d) {
-            if crate::brk::hit() {
-                return e;
-            }
-            sys_error(e);
-            rc = e;
-        }
-    }
-    rc
 }
 
-/// Delete directory `d` and everything in it (read-only, hidden and
-/// system files too).
-fn remove_tree(d: &str) -> Result<(), u32> {
-    // Hidden, system and directories.
-    let all = FILE_HIDDEN | FILE_SYSTEM | FILE_DIRECTORY | FILE_READONLY | FILE_ARCHIVED;
-    for f in find(&alloc::format!("{d}\\*"), all).unwrap_or_default() {
-        if f.name == "." || f.name == ".." {
-            continue;
+fn verify(s: &Simple) -> u32 {
+    match switch(s) {
+        Switch::Show => {
+            let mut on = 0;
+            unsafe { DosQueryVerify(&mut on) };
+            show_msg(if on != 0 { 1077 } else { 1076 }, &[], if on != 0 { "VERIFY is on." } else { "VERIFY is off." });
+            0
         }
-        if crate::brk::hit() {
-            return Err(ERROR_INTERRUPT);
+        Switch::Set(on) => unsafe { DosSetVerify(on as u32) },
+        Switch::Other(_) => {
+            sys_error(1001);
+            1
         }
-        let p = alloc::format!("{d}\\{}", f.name);
-        if f.attr & FILE_DIRECTORY != 0 {
-            remove_tree(&p)?;
-            continue;
-        }
-        let c = cstr(&p);
-        let mut r = unsafe { DosDelete(c.as_ptr()) };
-        if r == 5 && f.attr & (FILE_READONLY | FILE_HIDDEN | FILE_SYSTEM) != 0 {
-            // FILESTATUS3 with the attributes cleared.
-            let mut fs = [0u8; 24];
-            if unsafe { DosQueryPathInfo(c.as_ptr(), 1, fs.as_mut_ptr(), 24) } == 0 {
-                fs[20..24].copy_from_slice(&0u32.to_le_bytes());
-                unsafe { DosSetPathInfo(c.as_ptr(), 1, fs.as_ptr(), 24, 0) };
+    }
+}
+
+/// KEYS [ON|OFF|LIST]. (The lines can be recalled either way.)
+fn keys(sh: &mut Shell, s: &Simple) -> u32 {
+    match switch(s) {
+        Switch::Show => show_msg(if sh.keys { 1673 } else { 1674 }, &[], if sh.keys { "KEYS is on." } else { "KEYS is off." }),
+        Switch::Set(on) => sh.keys = on,
+        Switch::Other(w) if w == "LIST" => {
+            for (i, l) in sh.typed.iter().enumerate() {
+                outln(&alloc::format!("{:>4}: {l}", i + 1));
             }
-            r = unsafe { DosDelete(c.as_ptr()) };
         }
-        if r != 0 {
-            return Err(r);
+        Switch::Other(_) => {
+            sys_error(1001);
+            return 1;
         }
     }
-    let c = cstr(d);
-    match unsafe { DosDeleteDir(c.as_ptr()) } {
-        0 => Ok(()),
-        r => Err(r),
+    0
+}
+
+/// VER [/R]: with the revision.
+fn ver(s: &Simple) -> u32 {
+    let t = s.args.trim();
+    if !t.is_empty() && !t.eq_ignore_ascii_case("/R") {
+        sys_error(1003);
+        err_out("\r\n");
+        return 1;
     }
+    outln("");
+    outln("The rs2 Version is 4.52 ");
+    if !t.is_empty() {
+        // (what the last Warp 4.52 kernels say, for scripts that compare it)
+        outln("Revision 14.089 ");
+    }
+    0
 }
 
 fn path_cmd(sh: &mut Shell, var: &str, s: &Simple) -> u32 {
@@ -315,319 +288,54 @@ fn path_cmd(sh: &mut Shell, var: &str, s: &Simple) -> u32 {
 }
 
 fn set(sh: &mut Shell, s: &Simple) -> u32 {
-    let a = s.args.trim();
-    if a.is_empty() {
+    let a = s.args.trim_start_matches([' ', '\t']);
+    if a.trim().is_empty() {
         for (k, v) in &sh.env {
             outln(&alloc::format!("{k}={v}"));
         }
         return 0;
     }
     match a.split_once('=') {
-        Some((k, v)) => {
-            sh.set(k.trim(), v);
-            0
+        Some(("", _)) => {
+            sys_error(1003);
+            return 1;
+        }
+        // (The value is taken with its blanks and quotes. IBM's CMD takes
+        // no second = outside quotes.)
+        Some((k, v)) => sh.set(if sh.win { k.trim() } else { k }, v),
+        // "SET NAME" shows that variable; Windows', those whose names
+        // start so.
+        None if sh.win => {
+            let up = a.trim().to_ascii_uppercase();
+            for (k, v) in sh.env.iter().filter(|(k, _)| k.starts_with(&up)) {
+                outln(&alloc::format!("{k}={v}"));
+            }
         }
         None => {
-            // "SET NAME" shows variables starting with NAME.
-            let up = a.to_ascii_uppercase();
-            for (k, v) in &sh.env {
-                if k.starts_with(&up) {
-                    outln(&alloc::format!("{k}={v}"));
-                }
-            }
-            0
+            let up = a.trim_end().to_ascii_uppercase();
+            let v = match crate::shell::ext_libpath(&up) {
+                Some(flag) => Some(crate::shell::query_ext_libpath(flag)).filter(|v| !v.is_empty()),
+                None => sh.get(&up).map(String::from),
+            };
+            outln(&alloc::format!("{up}={}", v.as_deref().unwrap_or("(null)")));
         }
     }
-}
-
-fn type_cmd(s: &Simple) -> u32 {
-    let mut rc = 0;
-    for w in s.words() {
-        let files: Vec<String> = if has_wildcards(&w) {
-            let (dir, _) = split_path(&w);
-            match find(&w, 0) {
-                Ok(v) => v.into_iter().map(|f| alloc::format!("{dir}{}", f.name)).collect(),
-                Err(e) => {
-                    sys_error(if e == 18 { 2 } else { e });
-                    rc = e;
-                    continue;
-                }
-            }
-        } else {
-            alloc::vec![w.clone()]
-        };
-        for f in files {
-            if crate::brk::hit() {
-                break;
-            }
-            if let Err(e) = type_file(&f) {
-                sys_error(e);
-                rc = e;
-            }
-        }
-    }
-    rc
-}
-
-fn type_file(path: &str) -> Result<(), u32> {
-    let c = cstr(path);
-    let (mut hf, mut act) = (0, 0);
-    let rc = unsafe {
-        DosOpen(c.as_ptr(), &mut hf, &mut act, 0, 0, OPEN_ACTION_OPEN_IF_EXISTS, OPEN_ACCESS_READONLY | OPEN_SHARE_DENYNONE, core::ptr::null_mut())
-    };
-    if rc != 0 {
-        return Err(rc);
-    }
-    let mut buf = [0u8; 4096];
-    loop {
-        let mut n = 0;
-        unsafe { DosRead(hf, buf.as_mut_ptr(), buf.len() as u32, &mut n) };
-        if n == 0 || crate::brk::hit() {
-            break;
-        }
-        // Stop at Ctrl+Z, like the system's TYPE.
-        let end = buf[..n as usize].iter().position(|&b| b == 0x1a).unwrap_or(n as usize);
-        os2::write(&buf[..end]);
-        if end < n as usize {
-            break;
-        }
-    }
-    unsafe { DosClose(hf) };
-    Ok(())
-}
-
-/// Expand a file argument into (source path, name) pairs.
-fn expand_files(spec: &str) -> Result<Vec<(String, String)>, u32> {
-    if is_dir(spec) && !has_wildcards(spec) {
-        let base = alloc::format!("{}\\*", spec.trim_end_matches('\\'));
-        let dir = alloc::format!("{}\\", spec.trim_end_matches('\\'));
-        return find(&base, 0).map(|v| v.into_iter().map(|f| (alloc::format!("{dir}{}", f.name), f.name)).collect());
-    }
-    let (dir, _) = split_path(spec);
-    find(spec, 0).map(|v| v.into_iter().map(|f| (alloc::format!("{dir}{}", f.name), f.name)).collect())
-}
-
-fn copy_file(from: &str, to: &str, append: bool) -> Result<(), u32> {
-    let (mut src, mut dst, mut act) = (0, 0, 0);
-    let cf = cstr(from);
-    let ct = cstr(to);
-    unsafe {
-        let rc = DosOpen(cf.as_ptr(), &mut src, &mut act, 0, 0, OPEN_ACTION_OPEN_IF_EXISTS, OPEN_ACCESS_READONLY | OPEN_SHARE_DENYWRITE, core::ptr::null_mut());
-        if rc != 0 {
-            return Err(rc);
-        }
-        let flags = if append { OPEN_ACTION_OPEN_IF_EXISTS | OPEN_ACTION_CREATE_IF_NEW } else { OPEN_ACTION_REPLACE_IF_EXISTS | OPEN_ACTION_CREATE_IF_NEW };
-        let rc = DosOpen(ct.as_ptr(), &mut dst, &mut act, 0, 0, flags, OPEN_ACCESS_WRITEONLY | OPEN_SHARE_DENYWRITE, core::ptr::null_mut());
-        if rc != 0 {
-            DosClose(src);
-            return Err(rc);
-        }
-        if append {
-            let mut p = 0;
-            DosSetFilePtr(dst, 0, FILE_END, &mut p);
-        }
-        let mut buf = alloc::vec![0u8; 32768];
-        let mut result = Ok(());
-        loop {
-            if crate::brk::hit() {
-                result = Err(ERROR_INTERRUPT);
-                break;
-            }
-            let mut n = 0;
-            if DosRead(src, buf.as_mut_ptr(), buf.len() as u32, &mut n) != 0 || n == 0 {
-                break;
-            }
-            let mut w = 0;
-            let rc = DosWrite(dst, buf.as_ptr(), n, &mut w);
-            if rc != 0 || w != n {
-                result = Err(if rc != 0 { rc } else { 112 });
-                break;
-            }
-        }
-        // Keep the source's time stamps.
-        let mut fs = FileStatus3::default();
-        if DosQueryFileInfo(src, FIL_STANDARD, &mut fs as *mut _ as *mut u8, core::mem::size_of::<FileStatus3>() as u32) == 0 {
-            let _ = fs;
-        }
-        DosClose(src);
-        DosClose(dst);
-        // No half of a file that looks like a whole one.
-        if result == Err(ERROR_INTERRUPT) && !append {
-            DosDelete(ct.as_ptr());
-        }
-        result
-    }
-}
-
-fn copy(s: &Simple) -> u32 {
-    let words: Vec<String> = s.words().into_iter().filter(|w| !w.starts_with('/')).collect();
-    if words.is_empty() {
-        sys_error(87);
-        return 87;
-    }
-    // "COPY a+b dest" concatenates.
-    let src_spec = &words[0];
-    let dest = words.get(1).cloned().unwrap_or_else(|| String::from("."));
-    let sources: Vec<String> = src_spec.split('+').map(|x| x.to_string()).collect();
-    let mut copied = 0;
-    if sources.len() > 1 {
-        for (i, f) in sources.iter().enumerate() {
-            if let Err(e) = copy_file(f, &dest, i > 0) {
-                if crate::brk::hit() {
-                    return e;
-                }
-                sys_error(e);
-                return e;
-            }
-        }
-        outln("        1 file(s) copied.");
-        return 0;
-    }
-    let files = match expand_files(src_spec) {
-        Ok(f) => f,
-        Err(e) => {
-            sys_error(if e == 18 { 2 } else { e });
-            return e;
-        }
-    };
-    let dest_is_dir = is_dir(&dest);
-    for (path, name) in &files {
-        if crate::brk::hit() {
-            break;
-        }
-        let target = if dest_is_dir { alloc::format!("{}\\{}", dest.trim_end_matches('\\'), name) } else { dest.clone() };
-        if full_path(path).eq_ignore_ascii_case(&full_path(&target)) {
-            err_out("The file cannot be copied onto itself.\r\n");
-            continue;
-        }
-        if files.len() > 1 {
-            outln(path);
-        }
-        match copy_file(path, &target, false) {
-            Ok(()) => copied += 1,
-            Err(e) => {
-                if !crate::brk::hit() {
-                    sys_error(e);
-                }
-                return e;
-            }
-        }
-    }
-    outln(&alloc::format!("{copied:>9} file(s) copied."));
     0
-}
-
-/// DEL/ERASE [/P] [/N] [/F]: /P asks about each file, /N does not ask
-/// before removing every file of a directory, /F frees the files at once
-/// (DosForceDelete) instead of keeping them for UNDELETE in DELDIR.
-fn del(s: &Simple) -> u32 {
-    let mut rc = 0;
-    let words = s.words();
-    let sw = |c: char| words.iter().any(|w| w.starts_with('/') && w[1..].chars().any(|x| x.eq_ignore_ascii_case(&c)));
-    let (ask_each, no_ask, force) = (sw('P'), sw('N'), sw('F'));
-    for w in words.iter().filter(|w| !w.starts_with('/')).cloned() {
-        let spec = if is_dir(&w) { alloc::format!("{}\\*", w.trim_end_matches('\\')) } else { w.clone() };
-        if !no_ask && !ask_each && (spec.ends_with("\\*") || spec == "*" || spec == "*.*") {
-            out("Are you sure (Y/N)? ");
-            let ans = read_line().unwrap_or_default();
-            if !ans.trim().eq_ignore_ascii_case("y") {
-                continue;
-            }
-        }
-        let (dir, _) = split_path(&spec);
-        match find(&spec, 0) {
-            Ok(files) => {
-                for f in files {
-                    if crate::brk::hit() {
-                        return rc;
-                    }
-                    let path = alloc::format!("{dir}{}", f.name);
-                    if ask_each {
-                        out(&alloc::format!("{path}, Delete (Y/N)? "));
-                        let ans = read_line().unwrap_or_default();
-                        if !ans.trim().eq_ignore_ascii_case("y") {
-                            continue;
-                        }
-                    }
-                    let c = cstr(&path);
-                    let r = unsafe { if force { DosForceDelete(c.as_ptr()) } else { DosDelete(c.as_ptr()) } };
-                    if r != 0 {
-                        sys_error(r);
-                        rc = r;
-                    }
-                }
-            }
-            Err(e) => {
-                sys_error(if e == 18 { 2 } else { e });
-                rc = e;
-            }
-        }
-    }
-    rc
-}
-
-fn rename(s: &Simple) -> u32 {
-    let w = s.words();
-    if w.len() < 2 {
-        sys_error(87);
-        return 87;
-    }
-    let (dir, _) = split_path(&w[0]);
-    // The new name is relative to the source directory unless it has a
-    // path of its own.
-    let to = if w[1].contains(['\\', ':']) { w[1].clone() } else { alloc::format!("{dir}{}", w[1]) };
-    let (cf, ct) = (cstr(&w[0]), cstr(&to));
-    let rc = unsafe { DosMove(cf.as_ptr(), ct.as_ptr()) };
-    if rc != 0 {
-        sys_error(rc);
-    }
-    rc
 }
 
 fn vol(s: &Simple) -> u32 {
-    let w = s.words();
-    let drive = w.first().map(|d| (d.as_bytes()[0].to_ascii_uppercase() - b'A' + 1) as u32).unwrap_or(0);
-    let d = if drive == 0 { current_drive() } else { drive };
-    let mut fi = FsInfo { serial: 0, cch_label: 0, label: [0; 12] };
-    let rc = unsafe { DosQueryFSInfo(d, FSIL_VOLSER, &mut fi as *mut _ as *mut u8, core::mem::size_of::<FsInfo>() as u32) };
-    if rc != 0 {
-        sys_error(rc);
-        return rc;
-    }
-    let letter = (b'A' + d as u8 - 1) as char;
-    outln("");
-    let label = os2::path::from_bytes(&fi.label[..fi.cch_label as usize]);
-    if label.is_empty() {
-        outln(&alloc::format!(" The volume in drive {letter} has no label."));
-    } else {
-        outln(&alloc::format!(" The volume label in drive {letter} is {label}."));
-    }
-    outln(&alloc::format!(" The Volume Serial Number is {:04X}:{:04X}.", fi.serial >> 16, fi.serial & 0xffff));
-    0
-}
-
-fn start(sh: &mut Shell, s: &Simple) -> u32 {
-    // DETACH: run the program in the background, without a session.
     let words = s.words();
-    let Some(prog) = words.iter().find(|w| !w.starts_with('/')) else { return 0 };
-    let rest = s.args.split_once(prog.as_str()).map(|(_, r)| r.trim()).unwrap_or("");
-    let Some(path) = crate::exec::find_program(sh, prog) else {
-        sys_error(2);
-        return 2;
+    let drives: Vec<u32> = match words.is_empty() {
+        true => alloc::vec![current_drive()],
+        false => words.iter().map(|d| (d.as_bytes()[0].to_ascii_uppercase().wrapping_sub(b'A') as u32).wrapping_add(1)).collect(),
     };
-    let mut block = Vec::new();
-    block.extend_from_slice(prog.as_bytes());
-    block.push(0);
-    block.extend_from_slice(rest.as_bytes());
-    block.extend_from_slice(&[0, 0]);
-    let env = sh.env_block();
-    let c = cstr(&path);
-    let mut res = ResultCodes { code_terminate: 0, code_result: 0 };
-    let rc = unsafe { DosExecPgm(core::ptr::null_mut(), 0, EXEC_BACKGROUND, block.as_ptr(), env.as_ptr(), &mut res, c.as_ptr()) };
-    if rc != 0 {
-        sys_error(rc);
-    } else {
-        outln(&alloc::format!("The process identification number is {}.", res.code_terminate));
+    let mut rc = 0;
+    for d in drives {
+        outln("");
+        if let Err(e) = crate::dir::volume(d) {
+            sys_error(e);
+            rc = 1;
+        }
     }
     rc
 }
@@ -658,8 +366,8 @@ fn start_session(sh: &mut Shell, s: &Simple) -> u32 {
             "PM" => session_type = 3,
             "DOS" | "I" | "MAX" | "MIN" | "PGM" => {}
             _ => {
-                sys_error(87);
-                return 87;
+                sys_error(1003);
+                return 1;
             }
         }
         rest = after.trim_start();
@@ -707,6 +415,97 @@ fn start_session(sh: &mut Shell, s: &Simple) -> u32 {
         return rc;
     }
     0
+}
+
+/// DATE and TIME: show, ask for and set the clock.
+fn clock(s: &Simple, time: bool) -> u32 {
+    let c = country();
+    let order = c.map_or(0, |c| c.date_fmt);
+    let sep = |b: [u8; 2], d: char| if b[0] == 0 { d } else { b[0] as char };
+    let dsep = c.map_or('-', |c| sep(c.date_sep, '-')).to_string();
+    let mut text = s.args.trim().to_string();
+    if text.is_empty() {
+        if time {
+            out(&alloc::format!("{}{}", sys_msg(1051, &[]).map_or("Current time: ".into(), |t| alloc::format!("{} ", t.trim_end())), time_string().trim_start()));
+        } else {
+            let d = date_string();
+            let (day, date) = d.split_once(' ').unwrap_or(("", &d));
+            out(&sys_msg(1050, &[day, date]).unwrap_or_else(|| alloc::format!("Current date: {d}")));
+        }
+    }
+    loop {
+        if !text.is_empty() {
+            if set_clock(&text, time, order) {
+                return 0;
+            }
+            sys_error(if time { 1044 } else { 1036 });
+        }
+        let (n, what) = match (time, order) {
+            (true, _) => (1070, ""),
+            (_, 1) => (1209, "dd-mm-yy"),
+            (_, 2) => (1208, "yy-mm-dd"),
+            _ => (1068, "mm-dd-yy"),
+        };
+        out(&sys_msg(n, &[&dsep]).unwrap_or_else(|| if time { "\r\nType the new time: ".into() } else { alloc::format!("\r\nType the new date: ({what}) ") }));
+        let Some(l) = read_line() else { return 0 };
+        if !at_keyboard() {
+            outln(&l);
+        }
+        text = l.trim().to_string();
+        if text.is_empty() {
+            return 0;
+        }
+    }
+}
+
+/// Set the date or time; false: it is none.
+fn set_clock(text: &str, time: bool, order: u32) -> bool {
+    let mut dt = DateTime::default();
+    unsafe { DosGetDateTime(&mut dt) };
+    let up = text.to_ascii_uppercase();
+    let (digits, half) = match up.trim_end_matches('M').strip_suffix(['A', 'P']) {
+        Some(t) if time => (t.trim().to_string(), up.trim_end_matches('M').chars().last()),
+        _ => (up, None),
+    };
+    let parts: Option<Vec<u32>> = digits.split(|c: char| !c.is_ascii_digit()).map(|p| p.parse().ok()).collect();
+    let Some(p) = parts else { return false };
+    if time {
+        let at = |i: usize| p.get(i).copied().unwrap_or(0);
+        let mut h = at(0);
+        if let Some(c) = half {
+            if h == 0 || h > 12 {
+                return false;
+            }
+            h = h % 12 + if c == 'P' { 12 } else { 0 };
+        }
+        if p.len() > 4 || h > 23 || at(1) > 59 || at(2) > 59 || at(3) > 99 {
+            return false;
+        }
+        (dt.hours, dt.minutes, dt.seconds, dt.hundredths) = (h as u8, at(1) as u8, at(2) as u8, at(3) as u8);
+    } else {
+        let [a, b, c] = p.as_slice() else { return false };
+        let (m, d, y) = match order {
+            1 => (*b, *a, *c),
+            2 => (*b, *c, *a),
+            _ => (*a, *b, *c),
+        };
+        let y = match y {
+            0..=79 => y + 2000,
+            80..=99 => y + 1900,
+            _ => y,
+        };
+        let leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
+        let days = match m {
+            2 => 28 + leap as u32,
+            4 | 6 | 9 | 11 => 30,
+            _ => 31,
+        };
+        if !(1980..=2079).contains(&y) || !(1..=12).contains(&m) || !(1..=days).contains(&d) {
+            return false;
+        }
+        (dt.month, dt.day, dt.year) = (m as u8, d as u8, y as u16);
+    }
+    unsafe { DosSetDateTime(&dt) == 0 }
 }
 
 pub fn date_string() -> String {

@@ -768,12 +768,20 @@ pub fn dos_set_ext_libpath(c: &mut Ctx) -> u32 {
     let Some(v) = c.read_str(p, 1024) else { return err::INVALID_ADDRESS };
     let mut x = c.process.ext_libpath.lock();
     match flags {
-        BEGIN_LIBPATH => x.0 = expand(&v, &x.0, &x.1),
-        END_LIBPATH => x.1 = expand(&v, &x.0, &x.1),
+        BEGIN_LIBPATH => x.0 = closed(expand(&v, &x.0, &x.1)),
+        END_LIBPATH => x.1 = closed(expand(&v, &x.0, &x.1)),
         LIBPATHSTRICT => x.2 = v.eq_ignore_ascii_case("T"),
         _ => return err::INVALID_PARAMETER,
     }
     0
+}
+
+/// A path setting is kept with a ; at its end, as OS/2 does.
+fn closed(mut v: alloc::string::String) -> alloc::string::String {
+    if !v.is_empty() && !v.ends_with(';') {
+        v.push(';');
+    }
+    v
 }
 
 /// Replace %BeginLIBPATH% and %EndLIBPATH% with their current values

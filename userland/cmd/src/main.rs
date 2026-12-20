@@ -10,6 +10,8 @@ mod brk;
 mod builtin;
 mod dir;
 mod exec;
+mod files;
+mod lang;
 mod parse;
 mod rexx;
 mod shell;

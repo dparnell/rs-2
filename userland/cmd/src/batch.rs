@@ -1,4 +1,4 @@
-//! Batch files (.CMD): GOTO, CALL, IF, FOR, SHIFT.
+//! Batch files (.CMD): starting and reading them, GOTO, SHIFT.
 
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -6,7 +6,6 @@ use alloc::vec::Vec;
 use os2::path::cstr;
 use os2::*;
 
-use crate::parse::Simple;
 use crate::shell::Shell;
 use crate::util::*;
 
@@ -61,27 +60,67 @@ pub fn read_text(path: &str) -> Option<String> {
     Some(data.iter().take_while(|&&b| b != 0x1a).map(|&b| b as char).collect())
 }
 
-/// Start running a batch file (replaces the current one unless CALLed).
-pub fn start(sh: &mut Shell, path: &str, args: &str) {
+/// Run a batch file started as `name`. One that a batch file starts
+/// without CALL ends that one; what is left of its line is still run, and
+/// `tail` says that there is nothing.
+pub fn start(sh: &mut Shell, path: &str, args: &str, name: &str, tail: bool) -> u32 {
     let Some(lines) = load(path) else {
         sys_error(2);
-        return;
+        return 2;
     };
-    // Running a batch file from a batch file (without CALL) ends the
-    // first one.
     if sh.win {
         crate::wincmd::leave(sh);
         sh.jumped = true;
-    } else {
-        sh.batch.pop();
+        push_lines(sh, lines, path, args, path);
+        return 0;
     }
-    push_lines(sh, lines, path, args, path);
+    if !sh.called {
+        if tail && !sh.batch.is_empty() {
+            // In its place: a batch file may start itself again for ever.
+            let saved = sh.batch[0].saved_echo;
+            leave(sh, false);
+            push_lines(sh, lines, path, args, name);
+            if sh.batch.len() == 1 {
+                sh.batch[0].saved_echo = saved;
+            }
+            sh.jumped = true;
+            return sh.status;
+        }
+        if let Some(b) = sh.batch.last_mut() {
+            b.pc = b.lines.len();
+        }
+    }
+    push_lines(sh, lines, path, args, name);
+    let called = core::mem::replace(&mut sh.called, false);
+    let depth = sh.batch.len();
+    run_from(sh, depth);
+    sh.called = called;
+    // (a syntax error ends all of them)
+    sh.jumped = sh.failed;
+    sh.status
+}
+
+/// The innermost batch file's end: its SETLOCALs end with it. ECHO is as
+/// it was before the first one (`whole`: no other takes its place).
+pub fn leave(sh: &mut Shell, whole: bool) {
+    let Some(b) = sh.batch.pop() else { return };
+    while sh.locals.len() > b.locals {
+        crate::builtin::end_local(sh);
+    }
+    if whole && sh.batch.is_empty() {
+        sh.echo = b.saved_echo;
+    }
 }
 
 fn push_lines(sh: &mut Shell, lines: Vec<String>, path: &str, args: &str, name: &str) {
     let mut a = alloc::vec![name.to_string()];
-    a.extend(if sh.win { crate::wincmd::raw_words(args) } else { crate::parse::split_words(args) });
+    a.extend(crate::wincmd::raw_words(args));
     let (saved_echo, locals) = (sh.echo, sh.locals.len());
+    // /Q: as with ECHO OFF in it.
+    if !sh.win && a[1..].iter().any(|w| w.eq_ignore_ascii_case("/Q")) {
+        a.retain(|w| !w.eq_ignore_ascii_case("/Q"));
+        sh.echo = false;
+    }
     sh.batch.push(Batch { lines, pc: 0, args: a, shift: 0, saved_echo, rest: args.trim().to_string(), path: path.to_string(), locals });
 }
 
@@ -95,10 +134,29 @@ pub fn push(sh: &mut Shell, path: &str, args: &str, name: &str) {
 
 /// Run the batch files from the `depth`th one in to their end.
 pub fn run_from(sh: &mut Shell, depth: usize) {
-    while sh.exit.is_none() && !crate::brk::hit() {
-        let Some(line) = next_line_from(sh, depth) else { break };
+    while sh.exit.is_none() && !crate::brk::hit() && step(sh, depth) {}
+}
+
+/// Run the next command of the batch files from the `depth`th one in;
+/// false when those have ended (a CALLed file's caller is not read).
+pub fn step(sh: &mut Shell, depth: usize) -> bool {
+    if sh.win {
+        let Some(line) = next_line_from(sh, depth) else { return false };
         sh.run_line(&line);
+        return true;
     }
+    loop {
+        if sh.batch.len() < depth {
+            return false;
+        }
+        match sh.batch.last() {
+            None => return false,
+            Some(b) if b.pc < b.lines.len() => break,
+            Some(_) => leave(sh, true),
+        }
+    }
+    sh.status = crate::lang::run_batch_line(sh);
+    true
 }
 
 /// A batch file of CMD's own: .CMD, and .BAT for a Win32 program (for
@@ -113,39 +171,27 @@ pub fn abort(sh: &mut Shell) {
     while !sh.batch.is_empty() {
         if sh.win {
             crate::wincmd::leave(sh);
-        } else if let Some(b) = sh.batch.pop() {
-            sh.echo = b.saved_echo;
+        } else {
+            leave(sh, true);
         }
     }
 }
 
-/// Next line of the innermost batch file, echoed if ECHO is on.
-pub fn next_line(sh: &mut Shell) -> Option<String> {
-    next_line_from(sh, 1)
-}
-
 /// Next line of the batch files from the `depth`th one in: None when
-/// those have ended (a CALLed file's caller is not read).
+/// those have ended (a CALLed file's caller is not read). Windows'.
 fn next_line_from(sh: &mut Shell, depth: usize) -> Option<String> {
     loop {
         if sh.batch.len() < depth {
             return None;
         }
         let b = sh.batch.last_mut()?;
-        if b.pc >= b.lines.len() && sh.win {
-            crate::wincmd::leave(sh);
-            continue;
-        }
         if b.pc >= b.lines.len() {
-            let done = sh.batch.pop().unwrap();
-            if sh.batch.is_empty() {
-                sh.echo = done.saved_echo;
-            }
+            crate::wincmd::leave(sh);
             continue;
         }
         let mut line = b.lines[b.pc].clone();
         b.pc += 1;
-        while sh.win && b.pc < b.lines.len() && !line.trim_start().starts_with(':') && crate::wincmd::unfinished(&line) {
+        while b.pc < b.lines.len() && !line.trim_start().starts_with(':') && crate::wincmd::unfinished(&line) {
             // A label in a block is passed over.
             if !b.lines[b.pc].trim_start().starts_with(':') {
                 line.push('\n');
@@ -170,48 +216,52 @@ fn next_line_from(sh: &mut Shell, depth: usize) -> Option<String> {
     }
 }
 
+/// GOTO: to the next such label after this line, or else the first in the
+/// file. OS/2's labels differ in their first 8 characters; one that is the
+/// same all through is taken before that.
 pub fn goto(sh: &mut Shell, label: &str) -> u32 {
     let label = label.trim_start_matches(':').to_ascii_uppercase();
+    let win = sh.win;
+    if win {
+        let Some(b) = sh.batch.last_mut() else { return 0 };
+        let found = b.lines.iter().position(|l| {
+            let t = l.trim();
+            t.starts_with(':') && t[1..].split_whitespace().next().is_some_and(|n| n.eq_ignore_ascii_case(&label))
+        });
+        match found {
+            Some(i) => {
+                b.pc = i + 1;
+                return 0;
+            }
+            None => {
+                sys_msg_err(1039, &[], &alloc::format!("Label {label} not found."));
+                sh.batch.pop();
+                return 1;
+            }
+        }
+    }
+    let ends = |c: char| matches!(c, ' ' | '\t' | ',' | ';' | '=' | '&' | ':');
+    let label: String = label.split(ends).next().unwrap_or("").into();
     let Some(b) = sh.batch.last_mut() else { return 0 };
-    let found = b.lines.iter().position(|l| {
-        let t = l.trim();
-        t.starts_with(':') && t[1..].split_whitespace().next().is_some_and(|n| n.eq_ignore_ascii_case(&label))
-    });
+    let n = b.lines.len();
+    let names: Vec<String> = b.lines.iter().map(|l| l.trim().strip_prefix(':').map_or(String::new(), |t| t.trim_start().split(ends).next().unwrap_or("").to_ascii_uppercase())).collect();
+    let short = |s: &str| s.chars().take(8).collect::<String>();
+    let order = || (0..n).map(|k| (b.pc + k) % n);
+    let found = if label.is_empty() { None } else { order().find(|&i| names[i] == label).or_else(|| order().find(|&i| short(&names[i]) == short(&label))) };
+    sh.jumped = true;
     match found {
         Some(i) => {
             b.pc = i + 1;
+            // (the label's line itself may have a command behind &)
+            if b.lines[i].contains('&') {
+                b.pc = i;
+            }
             0
         }
         None => {
+            b.pc = n;
             sys_msg_err(1039, &[], &alloc::format!("Label {label} not found."));
-            sh.batch.pop();
             1
-        }
-    }
-}
-
-pub fn call(sh: &mut Shell, s: &Simple) -> u32 {
-    let words = s.words();
-    let Some(name) = words.first() else { return 0 };
-    let rest = s.args.trim_start().strip_prefix(name.as_str()).unwrap_or("").trim().to_string();
-    match crate::exec::find_program(sh, name) {
-        Some(p) if p.to_ascii_uppercase().ends_with(".CMD") => {
-            // A REXX procedure (its first line starts with /*) runs in
-            // REXX, as when it is started without CALL.
-            if crate::rexx::run(sh, &p, &rest) {
-                return sh.rc;
-            }
-            let Some(lines) = load(&p) else { return 2 };
-            push_lines(sh, lines, &p, &rest, &p);
-            // It runs to its end before CALL returns, as OS/2's CMD does
-            // (in FOR or after & the next command waits for it).
-            let depth = sh.batch.len();
-            run_from(sh, depth);
-            sh.rc
-        }
-        _ => {
-            sh.run_line(&s.args);
-            sh.rc
         }
     }
 }
@@ -221,91 +271,4 @@ pub fn shift(sh: &mut Shell) -> u32 {
         b.shift += 1;
     }
     0
-}
-
-/// IF [NOT] ERRORLEVEL n | EXIST file | a==b  command
-pub fn if_cmd(sh: &mut Shell, s: &Simple) -> u32 {
-    let mut rest = s.args.trim();
-    let mut not = false;
-    if rest.len() > 4 && rest[..4].eq_ignore_ascii_case("NOT ") {
-        not = true;
-        rest = rest[4..].trim_start();
-    }
-    let up = rest.to_ascii_uppercase();
-    let (cond, cmd) = if up.starts_with("ERRORLEVEL ") {
-        let r = rest[11..].trim_start();
-        let (n, c) = r.split_once(' ').unwrap_or((r, ""));
-        (sh.rc >= n.parse::<u32>().unwrap_or(0), c)
-    } else if up.starts_with("EXIST ") {
-        let r = rest[6..].trim_start();
-        let (f, c) = r.split_once(' ').unwrap_or((r, ""));
-        let f = f.trim_matches('"');
-        let ok = if has_wildcards(f) { find(f, 0).is_ok() } else { exists(f) };
-        (ok, c)
-    } else if let Some(i) = rest.find("==") {
-        let a = rest[..i].trim();
-        let r = rest[i + 2..].trim_start();
-        let (b, c) = split_operand(r);
-        (a.trim_matches('"') == b.trim_matches('"'), c)
-    } else {
-        sys_msg_err(1003, &[], "Incorrect command syntax.");
-        return 1;
-    };
-    if cond != not {
-        sh.run_line(cmd.trim());
-    }
-    // (the command's code, or ERRORLEVEL as it was)
-    sh.rc
-}
-
-/// First operand (respecting quotes) and the rest.
-fn split_operand(s: &str) -> (&str, &str) {
-    if let Some(r) = s.strip_prefix('"') {
-        if let Some(e) = r.find('"') {
-            return (&s[..e + 2], &s[e + 2..]);
-        }
-    }
-    s.split_once(' ').unwrap_or((s, ""))
-}
-
-/// FOR %%v IN (set) DO command
-pub fn for_cmd(sh: &mut Shell, s: &Simple) -> u32 {
-    let a = s.args.trim();
-    let mut it = a.splitn(2, ' ');
-    let var = it.next().unwrap_or("").trim_start_matches('%').to_string();
-    let rest = it.next().unwrap_or("").trim_start();
-    if !rest.to_ascii_uppercase().starts_with("IN") {
-        sys_msg_err(1003, &[], "Incorrect command syntax.");
-        return 1;
-    }
-    let rest = rest[2..].trim_start();
-    let (Some(open), Some(close)) = (rest.find('('), rest.find(')')) else { return 1 };
-    let set = &rest[open + 1..close];
-    let after = rest[close + 1..].trim_start();
-    if !after.to_ascii_uppercase().starts_with("DO") {
-        sys_msg_err(1003, &[], "Incorrect command syntax.");
-        return 1;
-    }
-    let cmd = after[2..].trim_start();
-    let mut items = Vec::new();
-    for w in crate::parse::split_words(set) {
-        if has_wildcards(&w) {
-            let (dir, _) = split_path(&w);
-            if let Ok(f) = find(&w, 0) {
-                items.extend(f.into_iter().map(|x| alloc::format!("{dir}{}", x.name)));
-            }
-        } else {
-            items.push(w);
-        }
-    }
-    let pat1 = alloc::format!("%%{var}");
-    let pat2 = alloc::format!("%{var}");
-    for item in items {
-        let line = cmd.replace(&pat1, &item).replace(&pat2, &item);
-        sh.run_line(&line);
-        if sh.exit.is_some() || crate::brk::hit() {
-            break;
-        }
-    }
-    sh.rc
 }

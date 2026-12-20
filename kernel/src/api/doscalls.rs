@@ -496,7 +496,7 @@ pub fn handler(module: u8, ordinal: u16) -> Option<Handler> {
         (0, 292) => dos_set_date_time,
         (0, 40) => dos16_alloc_huge,
         (0, 41) => dos16_get_huge_shift,
-        (0, 210) => ok, // DosSetVerify
+        (0, 210) => dos_set_verify,
         (0, 110) | (0, 203) => file::dos_force_delete, // no DELDIR
         (0, 185) => file::dos16_mkdir2,
         (0, 201) | (0, 258) => file::dos_copy,
@@ -532,7 +532,7 @@ pub fn handler(module: u8, ordinal: u16) -> Option<Handler> {
         (0, 82) => file::dos_set_fh_state,
         (0, 83) => file::dos_set_file_info,
         (0, 84) => file::dos16_set_file_mode,
-        (0, 86) => ok, // DosSetVerify
+        (0, 86) => dos_set_verify,
         (0, 95) => file::dos16_open2,
         (0, 97) => file::dos_set_fs_info,
         (0, 98) => file::dos_query_path_info,
@@ -1214,15 +1214,22 @@ fn dos_query_sys_info(c: &mut Ctx) -> u32 {
 }
 
 fn dos16_qverify(c: &mut Ctx) -> u32 {
-    c.write_u16(c.ptr(0), 0);
-    0
+    let on = c.process.verify.load(core::sync::atomic::Ordering::Relaxed);
+    if c.write_u16(c.ptr(0), on as u16) { 0 } else { err::INVALID_ADDRESS }
 }
 
 fn dos_query_verify(c: &mut Ctx) -> u32 {
-    c.write_u32(c.arg(0), 0);
-    0
+    let on = c.process.verify.load(core::sync::atomic::Ordering::Relaxed);
+    if c.write_u32(c.arg(0), on) { 0 } else { err::INVALID_ADDRESS }
 }
 
+fn dos_set_verify(c: &mut Ctx) -> u32 {
+    if c.arg(0) > 1 {
+        return err::INVALID_VERIFY_SWITCH;
+    }
+    c.process.verify.store(c.arg(0), core::sync::atomic::Ordering::Relaxed);
+    0
+}
 
 // ---- Signals (16-bit) ----
 

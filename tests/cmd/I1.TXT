@@ -1,0 +1,19 @@
+echo typed
+set IV=1
+echo %IV% %NOSUCH% 100%
+for %a in (1 2) do echo %a
+for %%a in (1 2) do echo %%a
+goto x
+shift
+:label
+call s1 a
+s1 b
+nosuch
+@echo at
+echo off
+echo quiet
+echo on
+echo a & echo b
+
+exit 4
+echo not reached

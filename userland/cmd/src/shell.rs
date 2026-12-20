@@ -5,7 +5,6 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use crate::batch::Batch;
-use crate::parse::{self, Sep};
 use crate::util::*;
 
 pub struct Shell {
@@ -26,7 +25,18 @@ pub struct Shell {
     pub vars: Vec<(char, String)>,
     /// Started by a Win32 program: Windows' command language (wincmd.rs).
     pub win: bool,
-    /// (Windows) a GOTO or EXIT /B has left the line being run.
+    /// What the last command's success was for && and ||, and what CMD /C
+    /// returns; ERRORLEVEL is `rc`.
+    pub status: u32,
+    /// CALL runs the batch file being started.
+    pub called: bool,
+    /// A syntax error has ended the batch files.
+    pub failed: bool,
+    /// KEYS ON.
+    pub keys: bool,
+    /// The lines typed, for KEYS LIST.
+    pub typed: Vec<String>,
+    /// A GOTO (Windows: or EXIT /B) has left the line being run.
     pub jumped: bool,
     /// (Windows) PUSHD's directories.
     pub dirs: Vec<String>,
@@ -93,51 +103,55 @@ impl Shell {
         b
     }
 
-    /// Replace %NAME% with environment values and %0-%9 with batch
-    /// arguments; "%%" becomes "%".
+    /// Put in the values of %NAME%. In a batch file also the arguments
+    /// %0 to %9, %% is %, and what has no value is left out; elsewhere it
+    /// stays as it is.
     pub fn expand(&self, line: &str) -> String {
+        let batch = self.batch.last();
         let mut out = String::new();
-        let b = line.as_bytes();
-        let mut i = 0;
-        while i < b.len() {
-            if b[i] != b'%' {
-                let ch = line[i..].chars().next().unwrap_or('?');
-                out.push(ch);
-                i += ch.len_utf8();
-                continue;
-            }
-            if i + 1 < b.len() && b[i + 1] == b'%' {
-                out.push('%');
-                i += 2;
-                continue;
-            }
-            if i + 1 < b.len() && b[i + 1].is_ascii_digit() {
-                if let Some(bt) = self.batch.last() {
-                    out.push_str(&bt.arg((b[i + 1] - b'0') as usize));
-                    i += 2;
+        let mut rest = line;
+        while let Some(i) = rest.find('%') {
+            out.push_str(&rest[..i]);
+            rest = &rest[i + 1..];
+            if let Some(b) = batch {
+                let c = rest.as_bytes().first().copied().unwrap_or(0);
+                if c == b'%' {
+                    out.push('%');
+                    rest = &rest[1..];
                     continue;
                 }
-            }
-            if let Some(end) = line[i + 1..].find('%') {
-                let name = &line[i + 1..i + 1 + end];
-                if !name.is_empty() && !name.contains(' ') {
-                    if let Some(flag) = ext_libpath(&name.to_ascii_uppercase()) {
-                        out.push_str(&query_ext_libpath(flag));
-                    } else if let Some(v) = self.get(name) {
-                        out.push_str(v);
+                if c.is_ascii_digit() {
+                    if let Some(a) = b.args.get((c - b'0') as usize + b.shift) {
+                        out.push_str(a);
                     }
-                    i += end + 2;
+                    rest = &rest[1..];
                     continue;
                 }
             }
-            out.push('%');
-            i += 1;
+            let value = rest.find('%').and_then(|end| {
+                let name = &rest[..end];
+                let v = match ext_libpath(&name.to_ascii_uppercase()) {
+                    Some(flag) => Some(query_ext_libpath(flag)),
+                    None => self.get(name).map(String::from),
+                };
+                v.or(batch.map(|_| String::new())).map(|v| (v, end))
+            });
+            match value {
+                Some((v, end)) => {
+                    out.push_str(&v);
+                    rest = &rest[end + 1..];
+                }
+                // (a lone % in a batch file is left out)
+                None if batch.is_some() => {}
+                None => out.push('%'),
+            }
         }
+        out.push_str(rest);
         out
     }
 
     pub fn prompt(&self) {
-        let p = self.get("PROMPT").unwrap_or("$i[$p]").to_string();
+        let p = self.get("PROMPT").unwrap_or("[$p]").to_string();
         let mut s = String::new();
         let mut chars = p.chars();
         while let Some(c) = chars.next() {
@@ -155,7 +169,7 @@ impl Shell {
                 Some('$') => s.push('$'),
                 Some('_') => s.push_str("\r\n"),
                 Some('E') => s.push('\x1b'),
-                Some('H') => s.push('\x08'),
+                Some('H') => s.push_str("\x08 \x08"),
                 Some('S') => s.push(' '),
                 Some('A') => s.push('&'),
                 Some('C') => s.push('('),
@@ -183,36 +197,37 @@ impl Shell {
         out(&s);
     }
 
-    /// Run one input line.
-    pub fn run_line(&mut self, line: &str) {
+    /// Run one line that is not read from OS/2's batch files: what &&
+    /// makes of it.
+    pub fn run_line(&mut self, line: &str) -> u32 {
         if self.win {
-            return crate::wincmd::run(self, line);
+            crate::wincmd::run(self, line);
+            return self.rc;
         }
-        // "@" in front of a command only suppresses its echo.
-        let line = line.trim_start().strip_prefix('@').unwrap_or(line);
-        let line = self.expand(line);
-        let mut skip = false;
-        let mut last_sep = Sep::Always;
-        for (pipeline, sep) in parse::parse(&line) {
-            match last_sep {
-                Sep::And if self.rc != 0 => skip = true,
-                Sep::Or if self.rc == 0 => skip = true,
-                _ => {}
-            }
-            if !skip {
-                crate::exec::run_pipeline(self, &pipeline);
-            }
-            skip = false;
-            last_sep = sep;
-            if self.exit.is_some() || crate::brk::hit() {
-                break;
-            }
-        }
+        self.failed = false;
+        self.status = crate::lang::run_typed(self, line, None);
+        self.status
     }
 }
 
+/// The next line of a block that is being typed.
+fn more() -> Option<String> {
+    out("More? ");
+    typed_line()
+}
+
+/// A line typed at the prompt. One read from a file is shown, as if it
+/// had been typed.
+fn typed_line() -> Option<String> {
+    let line = read_line()?;
+    if !at_keyboard() {
+        outln(&line);
+    }
+    Some(line)
+}
+
 pub fn run(s: &os2::Startup) -> u32 {
-    let mut sh = Shell { env: Vec::new(), rc: 0, echo: true, batch: Vec::new(), exit: None, locals: Vec::new(), delayed: false, vars: Vec::new(), win: false, jumped: false, dirs: Vec::new() };
+    let mut sh = Shell { env: Vec::new(), rc: 0, echo: true, batch: Vec::new(), exit: None, locals: Vec::new(), delayed: false, vars: Vec::new(), win: false, jumped: false, dirs: Vec::new(), status: 0, called: false, failed: false, keys: false, typed: Vec::new() };
     // Inherit the environment.
     unsafe {
         let mut p = s.env;
@@ -230,8 +245,9 @@ pub fn run(s: &os2::Startup) -> u32 {
     let n = sh.env.len();
     sh.env.retain(|(k, _)| k != WINCMD);
     sh.win = sh.env.len() != n;
+    sh.keys = sh.get("KEYS").is_some_and(|v| v.eq_ignore_ascii_case("ON"));
     let args: String = s.args().iter().map(|&b| b as char).collect();
-    let args = args.trim();
+    let args = args.trim_start();
     // CMD /WIN ...: Windows' command language, for its batch files.
     let args = match args.get(..4) {
         Some(w) if w.eq_ignore_ascii_case("/WIN") && !args[4..].starts_with(|c: char| c.is_ascii_alphanumeric()) => {
@@ -243,53 +259,108 @@ pub fn run(s: &os2::Startup) -> u32 {
     let windows = if sh.win { crate::wincmd::command_line(args) } else { None };
     let given = windows.map(|(c, t)| alloc::format!("/{c}{t}").replacen("/R", "/C", 1));
     let args = given.as_deref().unwrap_or(args);
-    let up = args.to_ascii_uppercase();
-    if let Some(rest) = up.strip_prefix("/C").map(|_| &args[2..]) {
-        sh.run_line(rest.trim());
-        // A batch file named there runs to its end.
-        while sh.exit.is_none() && !crate::brk::hit() {
-            let Some(line) = crate::batch::next_line(&mut sh) else { break };
-            sh.run_line(&line);
+    // A command of a pipe, or DETACHed, that another CMD hands to this one.
+    if let Some(t) = args.strip_prefix("/|").filter(|t| t.len() > 1 && !sh.win) {
+        sh.echo = t.starts_with('1');
+        let rc = crate::lang::run_text(&mut sh, &t[1..]);
+        return sh.exit.unwrap_or(if sh.failed { 255 } else { rc });
+    }
+    let mut args = args.to_string();
+    let mut command = None;
+    // [path] [/Q] [/S] [/K command | /C command]: the path is where the
+    // command processor is.
+    loop {
+        let t = args.trim_start();
+        let up = t.to_ascii_uppercase();
+        if let Some(k) = ["/C", "/K"].iter().position(|k| up.starts_with(k)) {
+            command = Some((k == 0, t[2..].to_string()));
+            break;
         }
+        let (word, rest) = t.split_once([' ', '\t']).unwrap_or((t, ""));
+        if word.is_empty() {
+            break;
+        }
+        match word.strip_prefix('/') {
+            Some(w) => sh.echo &= !w.eq_ignore_ascii_case("Q"),
+            None => {
+                let w = word.replace('"', "");
+                let file = if is_dir(&w) { alloc::format!("{}\\CMD.EXE", w.trim_end_matches('\\')) } else { w };
+                if path_info(&file).is_some_and(|f| f.attr & os2::FILE_DIRECTORY == 0) && file.to_ascii_uppercase().ends_with(".EXE") {
+                    sh.set("COMSPEC", &full_path(&file));
+                } else {
+                    sys_error(1034);
+                }
+                // (What follows is not looked at, but for a switch.)
+                args = rest.trim_start().to_string();
+                if !args.starts_with('/') {
+                    break;
+                }
+                continue;
+            }
+        }
+        args = rest.to_string();
+    }
+    if let Some((true, text)) = &command {
+        let mut text = text.trim_start().to_string();
+        // "command" in quotes: without them.
+        let end = text.trim_end().len();
+        if !sh.win && end > 1 && text.matches('"').count() == 2 && text.starts_with('"') && text[..end].ends_with('"') {
+            text.remove(end - 1);
+            text.remove(0);
+        }
+        // (CMD /C alone does nothing.)
+        let rc = if text.is_empty() && !sh.win { 0 } else { sh.run_line(&text) };
+        // (Windows' batch file named there runs to its end.)
+        crate::batch::run_from(&mut sh, 1);
         if crate::brk::hit() {
             outln("^C");
             // (A MAKE that started it is to stop.)
             return sh.rc.max(1);
         }
-        return sh.exit.unwrap_or(sh.rc);
+        return sh.exit.unwrap_or(if sh.win { sh.rc } else if sh.failed { 255 } else { rc });
     }
-    let mut first = None;
-    if up.starts_with("/K") {
-        first = Some(args[2..].trim().to_string());
-    } else if !args.is_empty() && !up.starts_with('/') {
-        first = Some(args.to_string());
+    match command {
+        Some((_, text)) => {
+            sh.run_line(text.trim_start());
+            crate::batch::run_from(&mut sh, 1);
+        }
+        None => {
+            outln("rs2 Command Interpreter version 4.52");
+            outln(" ");
+        }
     }
-    outln("");
-    outln("rs2 Command Interpreter version 4.52");
-    outln("");
-    if let Some(f) = first {
-        sh.run_line(&f);
-    }
+    let mut blank = true;
     while sh.exit.is_none() {
         if crate::brk::take() {
             crate::batch::abort(&mut sh);
             outln("^C");
         }
-        if let Some(line) = crate::batch::next_line(&mut sh) {
-            sh.run_line(&line);
-            continue;
+        // (With ECHO OFF there is no prompt.)
+        if sh.echo {
+            if blank {
+                outln("");
+            }
+            sh.prompt();
         }
-        outln("");
-        sh.prompt();
-        let Some(line) = read_line() else {
+        blank = true;
+        let Some(line) = typed_line() else {
             if crate::brk::hit() {
                 continue;
             }
             break;
         };
-        if !line.trim().is_empty() {
-            sh.run_line(&line);
+        if line.trim().is_empty() {
+            blank = false;
+            continue;
         }
+        sh.typed.push(line.clone());
+        if sh.win {
+            sh.run_line(&line);
+        } else {
+            sh.failed = false;
+            sh.status = crate::lang::run_typed(&mut sh, &line, Some(more));
+        }
+        crate::batch::run_from(&mut sh, 1);
     }
     sh.exit.unwrap_or(sh.rc)
 }

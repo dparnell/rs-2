@@ -86,11 +86,15 @@ pub fn redirected(sh: &mut Shell, redirs: &[Redir], f: impl FnOnce(&mut Shell)) 
         }
         Err(rc) => {
             sys_error(rc);
-            sh.rc = 1;
+            // (OS/2's CMD leaves ERRORLEVEL as it was)
+            if sh.win {
+                sh.rc = 1;
+            }
         }
     }
 }
 
+/// Run a command of the Windows mode.
 pub fn run_pipeline(sh: &mut Shell, p: &Pipeline) {
     if p.stages.len() == 1 {
         run_simple(sh, &p.stages[0], false);
@@ -151,7 +155,7 @@ pub fn run_pipeline(sh: &mut Shell, p: &Pipeline) {
 /// A program ended as `how` (codeTerminate) says: one ended by Ctrl+C or
 /// another process takes the rest of its command and the batch file with
 /// it, as with IBM's CMD.
-fn ended(how: u32) {
+pub fn ended(how: u32) {
     match how {
         0 => {}
         crate::brk::TC_KILLPROCESS => {
@@ -254,15 +258,107 @@ fn run_program(sh: &mut Shell, name: &str, args: &str, async_: bool) -> Result<O
     };
     if crate::batch::is_batch(sh, &path) {
         if !crate::rexx::run(sh, &path, args) {
-            crate::batch::start(sh, &path, args);
+            crate::batch::start(sh, &path, args, &path, true);
         }
         return Ok(None);
     }
+    match launch(sh, &path, name, args, EXEC_ASYNCRESULT)? {
+        Some(pid) if !async_ => {
+            let (how, code) = crate::brk::wait(pid);
+            sh.rc = code;
+            ended(how);
+            Ok(None)
+        }
+        r => Ok(r),
+    }
+}
+
+/// The program a word of OS/2's language means, and its arguments: a \ in
+/// the word makes it a path, a / also starts its arguments (PROG/Q).
+fn locate(sh: &Shell, name: &str, rest: &str) -> Result<(String, String, String), u32> {
+    let plain = name.replace('"', "");
+    if let Some(p) = find_program(sh, &plain) {
+        return Ok((p, plain, rest.to_string()));
+    }
+    if let Some(i) = plain.find('/').filter(|&i| i > 0) {
+        if let Some(p) = find_program(sh, &plain[..i]) {
+            return Ok((p, plain[..i].to_string(), alloc::format!("{}{rest}", &plain[i..])));
+        }
+    }
+    // Its directory is not there, or it is not.
+    let (dir, _) = split_path(&plain);
+    if dir.contains('\\') && !is_dir(&dir) {
+        sys_error(3);
+        return Err(3);
+    }
+    // (NAME/X is NAME with a switch)
+    let name = name.split('/').next().filter(|n| !n.is_empty()).unwrap_or(name);
+    sys_msg_err(1041, &[name], &alloc::format!("{name} is not a command, program or batch file."));
+    Err(1041)
+}
+
+/// Run a program or a batch file of OS/2's language and wait for it.
+pub fn program(sh: &mut Shell, name: &str, rest: &str, tail: bool) -> u32 {
+    let (path, called, args) = match locate(sh, name, rest) {
+        Ok(v) => v,
+        Err(rc) => return rc,
+    };
+    if crate::batch::is_batch(sh, &path) {
+        if crate::rexx::run(sh, &path, &args) {
+            // (as with a batch file, its line is finished and the one
+            // that started it ends)
+            if !sh.called {
+                if let Some(b) = sh.batch.last_mut() {
+                    b.pc = b.lines.len();
+                }
+            }
+            return sh.rc;
+        }
+        return crate::batch::start(sh, &path, &args, name, tail);
+    }
+    match launch(sh, &path, &called, &args, EXEC_ASYNCRESULT) {
+        Ok(Some(pid)) => {
+            let (how, code) = crate::brk::wait(pid);
+            sh.rc = code;
+            ended(how);
+            code
+        }
+        Ok(None) => 0,
+        Err(rc) => {
+            sh.rc = rc;
+            rc
+        }
+    }
+}
+
+/// Start a program without waiting for it.
+pub fn start(sh: &mut Shell, name: &str, rest: &str, how: u32) -> Result<Option<u32>, u32> {
+    let (path, called, args) = locate(sh, name, rest)?;
+    launch(sh, &path, &called, &args, how)
+}
+
+/// Start another CMD with a command line.
+pub fn start_self(sh: &mut Shell, args: &str, how: u32) -> Result<u32, u32> {
+    let mut path = [0u8; 260];
+    let rc = unsafe {
+        let (mut tib, mut pib) = (core::ptr::null_mut(), core::ptr::null_mut());
+        DosGetInfoBlocks(&mut tib, &mut pib);
+        DosQueryModuleName((*pib).hmte, path.len() as u32, path.as_mut_ptr())
+    };
+    if rc != 0 {
+        sys_error(rc);
+        return Err(rc);
+    }
+    launch(sh, &os2::path::from_bytes(&path), "CMD", args, how).map(|p| p.unwrap_or(0))
+}
+
+/// Start the program at `path`: its process, or none for a DOS session.
+fn launch(sh: &mut Shell, path: &str, name: &str, args: &str, how: u32) -> Result<Option<u32>, u32> {
     // DOS programs (and .BAT files) run in a DOS session of their own,
     // full screen or in a window as this session is.
     let upper = path.to_ascii_uppercase();
     let mut ty = 0u32;
-    let cp = cstr(&path);
+    let cp = cstr(path);
     if upper.ends_with(".BAT") || (unsafe { DosQueryAppType(cp.as_ptr(), &mut ty) } == 0 && ty & 0x20 != 0) {
         let title = cstr(&name.rsplit(['\\', ':']).next().unwrap_or(name).to_ascii_uppercase());
         let cinputs = cstr(args.trim_start());
@@ -292,7 +388,7 @@ fn run_program(sh: &mut Shell, name: &str, args: &str, async_: bool) -> Result<O
     // that separated them from the name, as with the OS/2 CMD.EXE; some
     // programs (IBM LABEL) skip the first word otherwise.
     let mut block = Vec::new();
-    block.extend_from_slice(&os2::text_bytes(&name));
+    block.extend_from_slice(&os2::text_bytes(name));
     block.push(0);
     // IBM's CMD.EXE starts the argument string with the blank that
     // separated it from the program name; some IBM utilities (FIND, LABEL)
@@ -300,17 +396,17 @@ fn run_program(sh: &mut Shell, name: &str, args: &str, async_: bool) -> Result<O
     if !args.is_empty() && !args.starts_with([' ', '\t']) {
         block.push(b' ');
     }
-    block.extend_from_slice(&os2::text_bytes(&args));
+    block.extend_from_slice(&os2::text_bytes(args));
     block.push(0);
     block.push(0);
     let env = sh.env_block();
-    let cpath = cstr(&path);
+    let cpath = cstr(path);
     let mut fail = [0u8; 260];
     let mut res = ResultCodes { code_terminate: 0, code_result: 0 };
     // (Not EXEC_SYNC: when Ctrl+C interrupts that, nobody knows the
     // program to end.)
     let rc = unsafe {
-        DosExecPgm(fail.as_mut_ptr(), fail.len() as u32, EXEC_ASYNCRESULT, block.as_ptr(), env.as_ptr(), &mut res, cpath.as_ptr())
+        DosExecPgm(fail.as_mut_ptr(), fail.len() as u32, how, block.as_ptr(), env.as_ptr(), &mut res, cpath.as_ptr())
     };
     if rc != 0 {
         // %1: the module DosExecPgm names in its object buffer (a DLL that
@@ -320,11 +416,5 @@ fn run_program(sh: &mut Shell, name: &str, args: &str, async_: bool) -> Result<O
         sys_error_ins(rc, &[&object]);
         return Err(rc);
     }
-    if async_ {
-        return Ok(Some(res.code_terminate));
-    }
-    let (how, code) = crate::brk::wait(res.code_terminate);
-    sh.rc = code;
-    ended(how);
-    Ok(None)
+    Ok(Some(res.code_terminate))
 }

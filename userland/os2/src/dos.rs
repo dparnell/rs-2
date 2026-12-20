@@ -519,6 +519,10 @@ unsafe extern "C" {
     pub fn DosQueryFSInfo(disk: u32, level: u32, buf: *mut u8, cb: u32) -> APIRET;
     #[link_name = "DOSCALLS.271"]
     pub fn DosMove(from: *const u8, to: *const u8) -> APIRET;
+    #[link_name = "DOSCALLS.210"]
+    pub fn DosSetVerify(on: u32) -> APIRET;
+    #[link_name = "DOSCALLS.225"]
+    pub fn DosQueryVerify(on: *mut u32) -> APIRET;
     #[link_name = "DOSCALLS.292"]
     pub fn DosSetDateTime(dt: *const DateTime) -> APIRET;
     #[link_name = "DOSCALLS.224"]

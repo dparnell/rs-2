@@ -113,6 +113,8 @@ unsafe extern "C" {
     fn VIO16GETMODE();
     #[link_name = "VIOCALLS.22"]
     fn VIO16SETMODE();
+    #[link_name = "KBDCALLS.4"]
+    fn KBD16CHARIN();
 }
 
 pub fn vio_get_mode() -> Result<VioModeInfo, u16> {
@@ -129,4 +131,15 @@ pub fn vio_set_mode(m: &VioModeInfo) -> Result<(), u16> {
     let p = ptr_words(&a.0);
     let rc = unsafe { call16(VIO16SETMODE as *const () as usize, &[p[0], p[1], 0]) };
     if rc == 0 { Ok(()) } else { Err(rc) }
+}
+
+/// Wait for a key (KbdCharIn): its status byte, character and scan code.
+/// The status is 0 when a signal ended the wait.
+pub fn kbd_char_in() -> (u8, u8, u8) {
+    // KBDKEYINFO: character, scan code, status, NLS state, shift state, time.
+    let mut k = Aligned([0u8; 10]);
+    let p = ptr_words(&mut k.0 as *mut [u8; 10]);
+    let rc = unsafe { call16(KBD16CHARIN as *const () as usize, &[p[0], p[1], 0, 0]) };
+    let k = unsafe { core::ptr::read_volatile(&k.0) };
+    if rc == 0 { (k[2], k[0], k[1]) } else { (0x40, 0, 0) }
 }

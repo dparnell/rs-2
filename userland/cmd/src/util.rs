@@ -44,6 +44,51 @@ pub fn sys_msg_err(n: u32, ins: &[&str], fallback: &str) {
     err_out("\r\n");
 }
 
+/// The same for an error whose text is only in the message file.
+pub fn err_msg(n: u32, ins: &[&str], fallback: &str) {
+    err_out(&sys_msg(n, ins).unwrap_or_else(|| fallback.into()));
+    err_out("\r\n");
+}
+
+/// Show message `n`, or `fallback` without the message file.
+pub fn show_msg(n: u32, ins: &[&str], fallback: &str) {
+    outln(&sys_msg(n, ins).unwrap_or_else(|| fallback.into()));
+}
+
+/// The country's way to write dates, times and numbers.
+pub fn country() -> Option<os2::msg::CountryInfo> {
+    let cc = os2::msg::CountryCode::default();
+    let mut ci = os2::msg::CountryInfo::default();
+    let mut n = 0;
+    let rc = unsafe { os2::msg::DosQueryCtryInfo(core::mem::size_of_val(&ci) as u32, &cc, &mut ci, &mut n) };
+    (rc == 0).then_some(ci)
+}
+
+/// Is standard input the keyboard?
+pub fn at_keyboard() -> bool {
+    let (mut t, mut a) = (0, 0);
+    unsafe { DosQueryHType(0, &mut t, &mut a) == 0 && t & 0xff == 1 && a & 1 != 0 }
+}
+
+/// "Press any key", and wait for one.
+pub fn wait_key() {
+    out(&sys_msg(1032, &[]).map_or("Press any key to continue . . . ".into(), |t| alloc::format!("{} ", t.trim_end())));
+    if at_keyboard() {
+        while !crate::brk::hit() {
+            let k = os2::vio::kbd_char_in();
+            // (a key, not a signal's empty record)
+            if k.0 & 0x40 != 0 {
+                break;
+            }
+        }
+    } else {
+        // One character of the file.
+        let (mut b, mut n) = ([0u8; 1], 0);
+        unsafe { DosRead(0, b.as_mut_ptr(), 1, &mut n) };
+    }
+    outln("");
+}
+
 /// Print an error the way the system reports it: "SYSnnnn: text".
 pub fn sys_error(rc: u32) {
     sys_error_ins(rc, &[]);
@@ -52,6 +97,8 @@ pub fn sys_error(rc: u32) {
 /// The same, with the message's insertions (%1: the program or module a
 /// DosExecPgm error is about).
 pub fn sys_error_ins(rc: u32, ins: &[&str]) {
+    // A file that could not be opened is not there.
+    let rc = if rc == 110 { 2 } else { rc };
     // Short texts for when OSO001.MSG is missing.
     let text = match rc {
         2 => "File not found.",
@@ -76,6 +123,14 @@ pub fn sys_error_ins(rc: u32, ins: &[&str]) {
         191 => "This program does not run in OS/2 mode.",
         193 => "Not a valid OS/2 program.",
         206 => "The file name or extension is too long.",
+        1001 => "Invalid parameter.",
+        1003 => "The command's syntax is wrong.",
+        1034 => "The command processor was not found.",
+        1036 => "Invalid date.",
+        1044 => "Invalid time.",
+        1078 => "A file cannot be copied onto itself.",
+        1079 => "Something in the command is not expected there.",
+        1083 => "The name exists already, or the file is not there or in use.",
         _ => "Unexpected error.",
     };
     sys_msg_err(rc, ins, text);
@@ -231,15 +286,36 @@ pub fn fmt_time(t: u16) -> String {
 /// Read a whole line from standard input (without the line end); None at
 /// end of file and when Ctrl+C cancels the command ([`crate::brk`]).
 pub fn read_line() -> Option<String> {
-    let mut buf = [0u8; 512];
-    let mut n = 0;
-    let rc = unsafe { DosRead(0, buf.as_mut_ptr(), buf.len() as u32, &mut n) };
-    if crate::brk::hit() {
-        return None;
+    let mut buf = Vec::new();
+    if at_keyboard() {
+        buf.resize(512, 0u8);
+        let mut n = 0;
+        let rc = unsafe { DosRead(0, buf.as_mut_ptr(), buf.len() as u32, &mut n) };
+        if crate::brk::hit() || rc != 0 || n == 0 {
+            return None;
+        }
+        buf.truncate(n as usize);
+    } else {
+        // A file or a pipe: no more than the line, what follows may be for
+        // a program.
+        loop {
+            let (mut b, mut n) = ([0u8; 1], 0);
+            let rc = unsafe { DosRead(0, b.as_mut_ptr(), 1, &mut n) };
+            if crate::brk::hit() {
+                return None;
+            }
+            if rc != 0 || n == 0 || b[0] == 0x1a {
+                if buf.is_empty() {
+                    return None;
+                }
+                break;
+            }
+            buf.push(b[0]);
+            if b[0] == b'\n' {
+                break;
+            }
+        }
     }
-    if rc != 0 || n == 0 {
-        return None;
-    }
-    let s: String = buf[..n as usize].iter().map(|&b| b as char).collect();
+    let s: String = buf.iter().map(|&b| b as char).collect();
     Some(String::from(s.trim_end_matches(['\r', '\n'])))
 }
