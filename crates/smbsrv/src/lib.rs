@@ -416,6 +416,8 @@ impl<H: Host> Conn<H> {
         let r = Req { m, b: &m[64..], cmd, session, tree, related, sealed: sealed.is_some() };
         let mut wait = None;
         let done = match self.check(&r, sealed) {
+            // Nothing before it that it could be related to.
+            _ if related && out.is_empty() => Err(INVALID_PARAMETER),
             Err(e) => Err(e),
             // What the one before failed with fails those that need it.
             Ok(()) if related && chain.status != SUCCESS && chain.status & 0xC000_0000 == 0xC000_0000 => Err(chain.status),
@@ -907,6 +909,9 @@ impl<H: Host> Conn<H> {
             5 => Disposition::OverwriteIf,
             _ => return Err(INVALID_PARAMETER),
         };
+        if u32_at(r.b, 4) > 3 {
+            return Err(BAD_IMPERSONATION_LEVEL);
+        }
         let dir = match options & 0x41 {
             0 => None,
             1 => Some(true),
@@ -1100,6 +1105,7 @@ impl<H: Host> Conn<H> {
 
     fn lock(&mut self, r: &Req, chain: &mut Chain, wait: &mut Option<Waiting>) -> Done {
         let n = u16_at(r.b, 2) as usize;
+        self.file(r, 8, chain)?;
         let locks = r.b.get(24..24 + n * 24).filter(|_| n > 0).ok_or(INVALID_PARAMETER)?;
         let f = self.file(r, 8, chain)?;
         if !matches!(f.what, What::File) {
@@ -1297,6 +1303,15 @@ impl<H: Host> Conn<H> {
         };
         // Names at the end may be cut off, other things not.
         let cut = data.len() > max;
+        let fixed = match (typ, class) {
+            (1, 18) => 100,
+            (2, 1) => 24,
+            (2, 5) => 16,
+            _ => 8,
+        };
+        if cut && max < fixed {
+            return Err(INFO_LENGTH_MISMATCH);
+        }
         if cut && !matches!((typ, class), (1, 9 | 18 | 48) | (2, 1 | 5)) {
             return Err(if (typ, class) == (1, 15) { BUFFER_TOO_SMALL } else { INFO_LENGTH_MISMATCH });
         }

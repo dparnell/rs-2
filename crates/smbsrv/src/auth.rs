@@ -8,6 +8,7 @@ use smb::crypto::{hmac_md5, md4, md5, rc4};
 use smb::ntlm::*;
 use smb::wire::{slice, u16_at, u32_at, utf16, utf16_plain, Buf};
 
+const NEGOTIATE_VERSION: u32 = 0x0200_0000;
 const SIGNATURE: &[u8; 8] = b"NTLMSSP\0";
 const OID_SPNEGO: &[u8] = &[0x06, 0x06, 0x2b, 0x06, 0x01, 0x05, 0x05, 0x02];
 const OID_NTLMSSP: &[u8] = &[0x06, 0x0a, 0x2b, 0x06, 0x01, 0x04, 0x01, 0x82, 0x37, 0x02, 0x02, 0x0a];
@@ -139,7 +140,9 @@ impl Logon {
             return None;
         }
         let asked = u32_at(t.ntlm, 12);
-        let keep = NEGOTIATE_SIGN | NEGOTIATE_ALWAYS_SIGN | NEGOTIATE_EXTENDED_SESSIONSECURITY | NEGOTIATE_128 | NEGOTIATE_56 | NEGOTIATE_KEY_EXCH;
+        // SEAL (0x20) for clients that will encrypt: SMB does it itself, but
+        // they want to see it here.
+        let keep = 0x20 | NEGOTIATE_VERSION | NEGOTIATE_SIGN | NEGOTIATE_ALWAYS_SIGN | NEGOTIATE_EXTENDED_SESSIONSECURITY | NEGOTIATE_128 | NEGOTIATE_56 | NEGOTIATE_KEY_EXCH;
         self.flags = asked & keep | NEGOTIATE_UNICODE | NEGOTIATE_NTLM | NEGOTIATE_TARGET_INFO | REQUEST_TARGET | 0x0002_0000;
         let name = utf16(&smb::wire::upper(us.name));
         let domain = utf16(&smb::wire::upper(us.domain));
@@ -224,9 +227,14 @@ impl Logon {
         // The client's message integrity code, when it says there is one
         // (MsvAvFlags bit 1): nobody changed the negotiation.
         if target_flags(&nt[44..]) & 2 != 0 {
+            // After the version field, which macOS leaves out when it was
+            // not negotiated: then its first text starts 16 bytes after
+            // the flags.
+            let texts = [12, 20, 28, 36, 44, 52].iter().filter(|&&o| u16_at(m, o) != 0).map(|&o| u32_at(m, o + 4)).min()?;
+            let o = if flags & NEGOTIATE_VERSION == 0 && texts < 88 { 64 } else { 72 };
             let mut z = m.to_vec();
-            let mic: [u8; 16] = m.get(72..88)?.try_into().ok()?;
-            z[72..88].fill(0);
+            let mic: [u8; 16] = m.get(o..o + 16)?.try_into().ok()?;
+            z[o..o + 16].fill(0);
             if !same(&hmac_md5(&session, &[&self.first, &self.second, &z]), &mic) {
                 return None;
             }

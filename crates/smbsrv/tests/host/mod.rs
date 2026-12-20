@@ -334,6 +334,14 @@ pub fn prepare(dir: &PathBuf) {
     fs::write(dir.join("outside.txt"), "outside\n").unwrap();
 }
 
+/// DUMP=1 shows the messages.
+fn dump(what: &str, m: &[u8]) {
+    if std::env::var_os("DUMP").is_some() {
+        let h: String = m.iter().take(700).map(|b| format!("{b:02x}")).collect();
+        eprintln!("{what} cmd={} status={:08x} {h}", m.get(12).unwrap_or(&0), m.get(8..12).map_or(0, |b| u32::from_le_bytes(b.try_into().unwrap())));
+    }
+}
+
 fn serve(mut s: TcpStream, dir: PathBuf, global: Arc<Global>, opt: Options) {
     let host = StdHost { dir, global, stream: s.try_clone().unwrap(), files: HashMap::new() };
     let _ = s.set_nodelay(true);
@@ -352,9 +360,11 @@ fn serve(mut s: TcpStream, dir: PathBuf, global: Arc<Global>, opt: Options) {
             }
             let rest = inp.split_off(4 + n);
             let m = std::mem::replace(&mut inp, rest).split_off(4);
+            dump("in ", &m);
             match c.input(m) {
                 Ok(v) => {
                     for m in v {
+                        dump("out", &m);
                         if s.write_all(&frame(&m)).is_err() {
                             break 'all;
                         }
