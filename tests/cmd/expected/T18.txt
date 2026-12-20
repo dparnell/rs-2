@@ -1,0 +1,242 @@
+
+(0)C:\CT\@18>echo echo first 1>x1.cmd
+
+(0)C:\CT\@18>echo >f12 1>>x1.cmd
+
+(0)C:\CT\@18>echo echo next 1>>x1.cmd
+
+(0)C:\CT\@18>cmd /c x1
+
+(0)C:\CT\@18>echo first
+first
+
+(0)C:\CT\@18>>f12
+
+{SYS1003}
+
+(255)C:\CT\@18>echo echo a & & echo b 1>x1.cmd
+
+(255)C:\CT\@18>echo echo next 1>>x1.cmd
+
+(255)C:\CT\@18>cmd /c x1
+
+(0)C:\CT\@18>echo a & & echo b
+
+{SYS1079 &}
+
+(255)C:\CT\@18>echo if a==a 1>x1.cmd
+
+(255)C:\CT\@18>cmd /c x1
+
+(0)C:\CT\@18>if a==a
+
+{SYS1003}
+
+(255)C:\CT\@18>echo if not not a==a echo x 1>x1.cmd
+
+(255)C:\CT\@18>cmd /c x1
+
+(0)C:\CT\@18>if not not a==a echo x
+
+{SYS1079 not}
+
+(255)C:\CT\@18>echo if /i a==A echo x 1>x1.cmd
+
+(255)C:\CT\@18>cmd /c x1
+
+(0)C:\CT\@18>if /i a==A echo x
+
+{SYS1079 a==A}
+
+(255)C:\CT\@18>echo if errorlevel x echo x 1>x1.cmd
+
+(255)C:\CT\@18>echo echo next 1>>x1.cmd
+
+(255)C:\CT\@18>cmd /c x1
+
+(0)C:\CT\@18>if errorlevel x echo x
+{SYS1079 x}
+
+(0)C:\CT\@18>echo next
+next
+
+(0)C:\CT\@18>echo for %%a in (a b) echo %%a 1>x1.cmd
+
+(0)C:\CT\@18>cmd /c x1
+
+(0)C:\CT\@18>for %a in (a b) echo %a
+
+{SYS1079 echo}
+
+(255)C:\CT\@18>echo for %%ab in (1) do echo x 1>x1.cmd
+
+(255)C:\CT\@18>cmd /c x1
+
+(0)C:\CT\@18>for %ab in (1) do echo x
+
+{SYS1079 %ab}
+
+(255)C:\CT\@18>echo for %%a in a do echo x 1>x1.cmd
+
+(255)C:\CT\@18>cmd /c x1
+
+(0)C:\CT\@18>for %a in a do echo x
+
+{SYS1079 a}
+
+(255)C:\CT\@18>echo echo a | | sort 1>x1.cmd
+
+(255)C:\CT\@18>cmd /c x1
+
+(0)C:\CT\@18>echo a | | sort
+
+{SYS1079 |}
+
+(255)C:\CT\@18>echo echo a ) 1>x1.cmd
+
+(255)C:\CT\@18>cmd /c x1
+
+(0)C:\CT\@18>echo a )
+a )
+
+(0)C:\CT\@18>echo () 1>x1.cmd
+
+(0)C:\CT\@18>cmd /c x1
+
+(0)C:\CT\@18>()
+
+{SYS1079 )}
+
+(255)C:\CT\@18>echo ) 1>x1.cmd
+
+(255)C:\CT\@18>echo echo next 1>>x1.cmd
+
+(255)C:\CT\@18>cmd /c x1
+
+(0)C:\CT\@18>)
+{SYS1041 )}
+
+(0)C:\CT\@18>echo next
+next
+
+(0)C:\CT\@18>echo detach 1>x1.cmd
+
+(0)C:\CT\@18>cmd /c x1
+
+(0)C:\CT\@18>detach
+
+{SYS1003}
+
+(255)C:\CT\@18>echo call 1>x1.cmd
+
+(255)C:\CT\@18>echo echo next 1>>x1.cmd
+
+(255)C:\CT\@18>cmd /c x1
+
+(0)C:\CT\@18>call
+
+(0)C:\CT\@18>echo next
+next
+
+(0)C:\CT\@18>echo goto 1>x1.cmd
+
+(0)C:\CT\@18>echo echo next 1>>x1.cmd
+
+(0)C:\CT\@18>cmd /c x1
+
+(0)C:\CT\@18>goto
+{SYS1039}
+
+(1)C:\CT\@18>echo if a==a (echo y) echo z 1>x1.cmd
+
+(1)C:\CT\@18>cmd /c x1
+
+(0)C:\CT\@18>if a==a (echo y) echo z
+
+{SYS1079 echo}
+
+(255)C:\CT\@18>cmd /c if a==
+{SYS1003}
+
+(1)C:\CT\@18>cmd /c echo a & & b
+{SYS1079 &}
+
+(1)C:\CT\@18>cmd /c for %a in (1 2) do echo %a
+
+(0)C:\CT\@18>echo 1
+1
+
+(0)C:\CT\@18>echo 2
+2
+
+(0)C:\CT\@18>cmd /c for %%a in (1 2) do echo %%a
+{SYS1079 %%a}
+
+(1)C:\CT\@18>cmd /c echo %V% %NOSUCH%
+%V% %NOSUCH%
+
+(0)C:\CT\@18>set T=a&echo hi
+
+(0)C:\CT\@18>echo a  & echo hi
+a
+hi
+
+(0)C:\CT\@18>set T=a>xx
+
+(0)C:\CT\@18>echo a 1>xx
+
+(0)C:\CT\@18>set T="q
+
+(0)C:\CT\@18>echo "q & echo tail
+"q & echo tail
+
+(0)C:\CT\@18>set T=^
+
+(0)C:\CT\@18>echo &echo c
+&echo c
+
+(0)C:\CT\@18>echo a"b & c"d   & echo e
+a"b & c"d
+e
+
+(0)C:\CT\@18>echo "open & echo x
+"open & echo x
+
+(0)C:\CT\@18>if exist lblfile echo label made a file
+
+(0)C:\CT\@18> & echo after label
+after label
+
+(0)C:\CT\@18> & echo indented label
+indented label
+
+(0)C:\CT\@18>goto dup
+
+(0)C:\CT\@18>echo dup1
+dup1
+
+(0)C:\CT\@18>if "" == "1" goto over
+
+(0)C:\CT\@18>set DONE=1
+
+(0)C:\CT\@18>goto dup
+
+(0)C:\CT\@18>echo dup2
+dup2
+
+(0)C:\CT\@18>goto x3   & echo tail
+
+(0)C:\CT\@18>if a == a (goto x4   & echo no )
+
+(0)C:\CT\@18>for %a in (1 2) do (echo for%a   & goto x5 )
+
+(0)C:\CT\@18>(echo for1   & goto x5 )
+for1
+
+(0)C:\CT\@18>echo @echo own ver 1>ver.cmd
+
+(0)C:\CT\@18>call ver.cmd
+own ver
+
+(0)C:\CT\@18>call .\ver.cmd
+own ver

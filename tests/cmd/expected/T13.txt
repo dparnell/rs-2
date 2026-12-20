@@ -1,0 +1,188 @@
+
+(0)C:\CT\@13>cmd  0<i2.txt
+<BANNER>
+
+(0)C:\CT\@13>>f12
+{SYS1003}
+
+(0)C:\CT\@13>echo a & & echo b
+{SYS1079 &}
+
+(0)C:\CT\@13>echo a &
+a
+
+(0)C:\CT\@13>& echo a
+{SYS1079 &}
+
+(0)C:\CT\@13>| sort
+{SYS1079 |}
+
+(0)C:\CT\@13>echo a |
+{SYS1003}
+
+(0)C:\CT\@13>echo a | | sort
+{SYS1079 |}
+
+(0)C:\CT\@13>echo a &&
+{SYS1003}
+
+(0)C:\CT\@13>(echo a
+More? )
+a
+
+(0)C:\CT\@13>echo a )
+a )
+
+(0)C:\CT\@13>()
+{SYS1079 )}
+
+(0)C:\CT\@13>( )
+{SYS1079 )}
+
+(0)C:\CT\@13>if a==a
+{SYS1003}
+
+(0)C:\CT\@13>if
+{SYS1003}
+
+(0)C:\CT\@13>if a
+{SYS1003}
+
+(0)C:\CT\@13>if a=a echo x
+{SYS1079 =a}
+
+(0)C:\CT\@13>if a== echo x
+
+(0)C:\CT\@13>if exist
+{SYS1003}
+
+(0)C:\CT\@13>if errorlevel
+{SYS1003}
+
+(0)C:\CT\@13>if errorlevel x echo x
+{SYS1079 x}
+
+(0)C:\CT\@13>if not not a==a echo x
+{SYS1079 not}
+
+(0)C:\CT\@13>if /i a==A echo x
+{SYS1079 a==A}
+
+(0)C:\CT\@13>for in
+{SYS1079 in}
+
+(0)C:\CT\@13>for %a in (a b) echo %a
+{SYS1079 echo}
+
+(0)C:\CT\@13>for %a (a b) do echo %a
+{SYS1079 (}
+
+(0)C:\CT\@13>for %a in a b do echo %a
+{SYS1079 a}
+
+(0)C:\CT\@13>for %a in (a b) do
+{SYS1003}
+
+(0)C:\CT\@13>for %ab in (1) do echo %ab
+{SYS1079 %ab}
+
+(0)C:\CT\@13>for
+{SYS1003}
+
+(0)C:\CT\@13>call
+
+(0)C:\CT\@13>detach
+{SYS1003}
+
+(0)C:\CT\@13>exit 4 | sort
+
+(0)C:\CT\@13>echo >
+{SYS1003}
+
+(0)C:\CT\@13>echo <
+{SYS1003}
+
+(0)C:\CT\@13>echo > f1 f2
+
+(0)C:\CT\@13>type f1
+ f2
+
+(0)C:\CT\@13>goto
+
+(0)C:\CT\@13>shift
+
+(0)C:\CT\@13>else
+{SYS1041 else}
+
+(0)C:\CT\@13>in
+{SYS1041 in}
+
+(0)C:\CT\@13>do
+{SYS1041 do}
+
+(0)C:\CT\@13>"echo" x
+{SYS1041 "echo"}
+
+(0)C:\CT\@13>"echo x"
+{SYS1041 "echo x"}
+
+(0)C:\CT\@13>'echo' x
+{SYS1041 'echo'}
+
+(0)C:\CT\@13>echo"x"
+{SYS1041 echo"x"}
+
+(0)C:\CT\@13>echo\x
+x
+
+(0)C:\CT\@13>echo[x
+x
+
+(0)C:\CT\@13>echo+x
+x
+
+(0)C:\CT\@13>echo(x
+x
+
+(0)C:\CT\@13>cd..
+
+(0)C:\CT>cd i2x
+{SYS0003}
+
+(1)C:\CT>cd\
+
+(0)C:\>cd
+C:\
+
+(0)C:\>cd\ct
+
+(0)C:\ct>dir/b nosuch
+{SYS0002}
+
+(18)C:\ct>type/x
+{SYS1003}
+
+(1)C:\ct>md\
+{SYS1248 \}
+
+(1)C:\ct>set/x
+/X=(null)
+
+(0)C:\ct>set"a=b"
+{SYS1041 set"a=b"}
+
+(0)C:\ct>rem/x
+
+(0)C:\ct>rem.x
+
+(0)C:\ct>pause.x
+{SYS1032}
+
+(0)C:\ct>ls/x
+{SYS1041 ls}
+
+(0)C:\ct>ver/x
+{SYS1003}
+
+
+(0)C:\ct>exit

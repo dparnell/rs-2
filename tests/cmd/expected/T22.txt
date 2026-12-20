@@ -1,0 +1,159 @@
+
+(0)C:\CT\@22>copy i4.txt+i4.txt x1
+I4.TXT
+I4.TXT
+{SYS1049         1}
+
+(0)C:\CT\@22>copy /b i4.txt+i4.txt x2
+I4.TXT
+I4.TXT
+{SYS1049         1}
+
+(0)C:\CT\@22>copy /a i4.txt x3
+{SYS1049         1}
+
+(0)C:\CT\@22>copy i4.txt x4
+{SYS1049         1}
+
+(0)C:\CT\@22>copy i4.txt /b + i4.txt /b x5
+I4.TXT
+I4.TXT
+{SYS1049         1}
+
+(0)C:\CT\@22>dir x?
+
+{SYS1516}
+{SYS1243 SSSS:SSSS}
+{SYS1053 C:\CT\@22}
+
+X1                 11  DD-DD-DD  TT:TTx
+X2                 12  DD-DD-DD  TT:TTx
+X3                  6  DD-DD-DD  TT:TTx
+X4                  6  DD-DD-DD  TT:TTx
+X5                 12  DD-DD-DD  TT:TTx
+{SYS1060         5 47}
+{SYS3156  N}
+
+(0)C:\CT\@22>type x2
+one
+
+(0)C:\CT\@22>echo @setlocal 1>a.cmd
+
+(0)C:\CT\@22>echo @set ZZ= 1>>a.cmd
+
+(0)C:\CT\@22>set ZZ=0
+
+(0)C:\CT\@22>call a
+
+(0)C:\CT\@22>echo [0]
+[0]
+
+(0)C:\CT\@22>echo @setlocal 1>b.cmd
+
+(0)C:\CT\@22>echo @set ZZ= 2>>b.cmd
+@set ZZ=
+
+(0)C:\CT\@22>echo @c 1>>b.cmd
+
+(0)C:\CT\@22>echo @echo [%ZZ%] %1 [%*] 1>c.cmd
+
+(0)C:\CT\@22>call b x
+[0]  [*]
+
+(0)C:\CT\@22>echo [0]
+[0]
+
+(0)C:\CT\@22>echo @type nosuch 1>d.cmd
+
+(0)C:\CT\@22>echo @echo after 1>>d.cmd
+
+(0)C:\CT\@22>cmd /c d   && echo ok
+{SYS0002}
+after
+ok
+
+(0)C:\CT\@22>cmd /c d   || echo failed
+{SYS0002}
+after
+
+(0)C:\CT\@22>echo @echo first 1>e.cmd
+
+(0)C:\CT\@22>echo @type nosuch 1>>e.cmd
+
+(0)C:\CT\@22>cmd /c e   && echo ok
+first
+{SYS0002}
+
+(1)C:\CT\@22>cmd /c e   || echo failed
+first
+{SYS0002}
+failed
+
+(1)C:\CT\@22>call d   && echo ok
+{SYS0002}
+after
+
+(1)C:\CT\@22>call e   || echo failed
+first
+{SYS0002}
+failed
+
+(1)C:\CT\@22>call s1 a b  1>f1
+
+(1)C:\CT\@22>type f1
+[s1] [a] [b] [] [] []
+
+(0)C:\CT\@22>(call s1 c   & call s1 d ) 1>f2
+
+(0)C:\CT\@22>type f2
+[s1] [c] [] [] [] []
+[s1] [d] [] [] [] []
+
+(0)C:\CT\@22>echo @shift 1>g.cmd
+
+(0)C:\CT\@22>echo @echo [%0] [%1] 1>>g.cmd
+
+(0)C:\CT\@22>echo @exit 1>>g.cmd
+
+(0)C:\CT\@22>cmd /c g a b
+[a] [b]
+
+(0)C:\CT\@22>setlocal
+
+(0)C:\CT\@22>set ZZ=5
+
+(0)C:\CT\@22>endlocal
+
+(0)C:\CT\@22>echo [0]
+[0]
+
+(0)C:\CT\@22>endlocal
+
+(0)C:\CT\@22>echo *
+*
+
+(0)C:\CT\@22>echo 0ZZ0
+0ZZ0
+
+(0)C:\CT\@22>if [] == [] echo empty
+empty
+
+(0)C:\CT\@22>if exist i?.txt echo wild
+wild
+
+(0)C:\CT\@22>for %f in (i1.txt x1 nosuch.*) do @echo %f
+i1.txt
+x1
+
+(0)C:\CT\@22>echo @goto end 1>h.cmd
+
+(0)C:\CT\@22>echo @echo skipped 1>>h.cmd
+
+(0)C:\CT\@22>echo :end 1>>h.cmd
+
+(0)C:\CT\@22>call h
+
+(0)C:\CT\@22>call h   | sort
+
+(0)C:\CT\@22>echo shown
+shown

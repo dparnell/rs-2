@@ -1,0 +1,224 @@
+
+(0)C:\CT\@19>call s1 "a,b" c=d;e
+[s1] ["a,b"] [c] [d] [e] []
+
+(0)C:\CT\@19>call s1 a""b
+[s1] [a""b] [] [] [] []
+
+(0)C:\CT\@19>call s1 /a/b
+[s1] [/a/b] [] [] [] []
+
+(0)C:\CT\@19>call s1 %a
+[s1] [a] [] [] [] []
+
+(0)C:\CT\@19>call s1 a	b
+[s1] [a] [b] [] [] []
+
+(0)C:\CT\@19>call s1 "" x
+[s1] [""] [x] [] [] []
+
+(0)C:\CT\@19>call s1 a 1>o1
+
+(0)C:\CT\@19>type o1
+[s1] [a] [] [] [] []
+
+(0)C:\CT\@19>call s1  a b 1>o2
+
+(0)C:\CT\@19>type o2
+[s1] [a] [b] [] [] []
+
+(0)C:\CT\@19>for %a in (s1 s2.cmd) do echo [%a]
+
+(0)C:\CT\@19>echo [s1]
+[s1]
+
+(0)C:\CT\@19>echo [s2.cmd]
+[s2.cmd]
+
+(0)C:\CT\@19>for %a in (*.cmd) do @if %a == S1.CMD echo found
+found
+
+(0)C:\CT\@19>for %a in (a-b a+b a.b a/b a\b "x" 'y') do @echo %a
+a-b
+a+b
+a.b
+a/b
+a\b
+"x"
+'y'
+
+(0)C:\CT\@19>for %a in (a b) do set FV=%a
+
+(0)C:\CT\@19>set FV=a
+
+(0)C:\CT\@19>set FV=b
+
+(0)C:\CT\@19>echo b
+b
+
+(0)C:\CT\@19>for %a in (x y) do @call s1 %a
+[s1] [x] [] [] [] []
+[s1] [y] [] [] [] []
+
+(0)C:\CT\@19>set
+DPATH=<PATH>
+USER_INI=C:\OS2\OS2.INI
+SYSTEM_INI=C:\OS2\OS2SYS.INI
+ETC=C:\MPTN\ETC
+HELP=C:\OS2\HELP
+GLOSSARY=C:\OS2\HELP\GLOSS
+BOOKSHELF=C:\OS2\BOOK
+MMBASE=<PATH>
+SOMIR=<PATH>
+OS2_SHELL=C:\OS2\CMD.EXE
+PM_HANGTIME=2000
+SCKILLFEATUREENABLED=YES
+MENUSFOLLOWPOINTER=YES
+WORKPLACE__PROCESS=NO
+PATH=<PATH>
+COMSPEC=CMD
+PROMPT=($r)$p$g
+FV=b
+
+(0)C:\CT\@19>set path  1>nul
+
+(0)C:\CT\@19>echo <PATH> 1>nul
+
+(0)C:\CT\@19>echo T19.CMD
+T19.CMD
+
+(0)C:\CT\@19>cd .
+
+(0)C:\CT\@19>cd "."
+
+(0)C:\CT\@19>cd
+C:\CT\@19
+
+(0)C:\CT\@19>cd /
+{SYS1003}
+
+(1)C:\CT\@19>dir/w/b s1.cmd
+{SYS1003}
+
+(1)C:\CT\@19>dir/b/l s1.cmd
+s1.cmd
+
+(0)C:\CT\@19>type s1.cmd s2.cmd  1>o3
+
+S1.CMD
+
+
+S2.CMD
+
+
+(0)C:\CT\@19>type o3
+@echo [%0] [%1] [%2] [%3] [%4] [%9]
+@echo off
+:loop
+if "%1"=="" goto end
+echo %0 %1 %9
+shift
+goto loop
+:end
+
+(0)C:\CT\@19>type s1.cmd   | find "echo"
+@echo [%0] [%1] [%2] [%3] [%4] [%9]
+
+(0)C:\CT\@19>type *.non
+{SYS0002}
+
+(1)C:\CT\@19>copy s1.cmd+,, o4
+{SYS1049         1}
+
+(0)C:\CT\@19>copy s1.cmd+nosuch o5
+S1.CMD
+{SYS1049         1}
+
+(0)C:\CT\@19>dir /b o5
+O5
+
+(0)C:\CT\@19>copy nosuch+s1.cmd o6
+nosuch
+{SYS0002}
+{SYS1049         0}
+
+(1)C:\CT\@19>dir /b o6
+{SYS0002}
+
+(18)C:\CT\@19>md "a b"
+
+(0)C:\CT\@19>copy s1.cmd "a b"
+{SYS1049         1}
+
+(0)C:\CT\@19>dir /b "a b"
+S1.CMD
+
+(0)C:\CT\@19>cd "a b"
+
+(0)C:\CT\@19\a b>cd
+C:\CT\@19\a b
+
+(0)C:\CT\@19\a b>cd ..
+
+(0)C:\CT\@19>cd a b
+{SYS0003}
+
+(1)C:\CT\@19>cd
+C:\CT\@19
+
+(0)C:\CT\@19>rd "a b"
+{SYS0016}
+
+(1)C:\CT\@19>set dircmd=/b
+
+(0)C:\CT\@19>dir s1.cmd
+S1.CMD
+
+(0)C:\CT\@19>set dircmd=
+
+(0)C:\CT\@19>dir up s1.cmd
+
+{SYS1516}
+{SYS1243 SSSS:SSSS}
+{SYS1053 C:\CT\@19}
+
+{SYS0002}
+S1       CMD       37  DD-DD-DD  TT:TTx
+{SYS1060         1 37}
+{SYS3156  N}
+
+(0)C:\CT\@19>del "a b\*.*" /n
+
+(0)C:\CT\@19>rd "a b"
+
+(0)C:\CT\@19>del *.non
+{SYS0002}
+
+(1)C:\CT\@19>del s1.cmd, s2.cmd
+
+(0)C:\CT\@19>dir /b s*.cmd
+S3.CMD
+S4.CMD
+S5.CMD
+S6.CMD
+S7.CMD
+S8.CMD
+S9.CMD
+
+(0)C:\CT\@19>ren s3.cmd *.ren
+
+(0)C:\CT\@19>ren s4.cmd ?x.*
+
+(0)C:\CT\@19>dir /b s* ?x.*
+S3.REN
+SX.CMD
+S5.CMD
+S6.CMD
+S7.CMD
+S8.CMD
+S9.CMD
+SX.CMD
+
+(0)C:\CT\@19>del s5.cmd s6.cmd /p  0<nul
+C:\CT\@19\S5.CMD, Delete (Y/N)?
+C:\CT\@19\S6.CMD, Delete (Y/N)?

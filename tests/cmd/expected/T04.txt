@@ -1,0 +1,121 @@
+
+(0)C:\CT\@04>if a == a echo y1
+y1
+
+(0)C:\CT\@04>if a == a echo y2
+y2
+
+(0)C:\CT\@04>if a == b echo n1
+
+(0)C:\CT\@04>if not a == b echo y3
+y3
+
+(0)C:\CT\@04>if "a" == "a" echo y4
+y4
+
+(0)C:\CT\@04>if "a b" == "a b" echo y5
+y5
+
+(0)C:\CT\@04>if a == A echo n2
+
+(0)C:\CT\@04>if "" == "" echo y6
+y6
+
+(0)C:\CT\@04>if "" == "" echo y7
+y7
+
+(0)C:\CT\@04>if x == x echo y8
+y8
+
+(0)C:\CT\@04>if exist f1 echo n3
+
+(0)C:\CT\@04>echo x 1>f1
+
+(0)C:\CT\@04>if exist f1 echo y9
+y9
+
+(0)C:\CT\@04>if exist f? echo y10
+y10
+
+(0)C:\CT\@04>if not exist zz* echo y11
+y11
+
+(0)C:\CT\@04>if exist nul echo nul-exists
+nul-exists
+
+(0)C:\CT\@04>md d1
+
+(0)C:\CT\@04>if exist d1 echo dir-exists
+dir-exists
+
+(0)C:\CT\@04>if exist d1\nul echo dirnul-exists
+dirnul-exists
+
+(0)C:\CT\@04>if exist d1\. echo dirdot-exists
+dirdot-exists
+
+(0)C:\CT\@04>if exist d1\*.* echo dirstar-exists
+
+(0)C:\CT\@04>if exist "f1" echo quoted-exists
+quoted-exists
+
+(0)C:\CT\@04>if errorlevel 0 echo y12
+y12
+
+(0)C:\CT\@04>if errorlevel 1 echo n4
+
+(0)C:\CT\@04>if not errorlevel 1 echo y13
+y13
+
+(0)C:\CT\@04>call e5
+
+(5)C:\CT\@04>if errorlevel 5 echo y14
+y14
+
+(5)C:\CT\@04>call e5
+
+(5)C:\CT\@04>if errorlevel 6 echo n5
+
+(5)C:\CT\@04>call e5
+
+(5)C:\CT\@04>if errorlevel 5 if not errorlevel 6 echo exactly5
+exactly5
+
+(5)C:\CT\@04>if a == a if b == b echo y15
+y15
+
+(5)C:\CT\@04>if a == a if b == c echo n6
+
+(5)C:\CT\@04>if a == a (echo y16 )
+y16
+
+(5)C:\CT\@04>if a == a (echo y17   & echo y18 )
+y17
+y18
+
+(5)C:\CT\@04>if a == b (echo n7   & echo n8 )
+
+(5)C:\CT\@04>if a == b echo n9   & echo after-amp
+
+(5)C:\CT\@04>if a == a echo y19   & echo after-amp2
+y19
+after-amp2
+
+(5)C:\CT\@04>if a == b (echo n )  else echo else1
+else1
+
+(5)C:\CT\@04>if a == a echo y20 else echo z
+y20 else echo z
+
+(5)C:\CT\@04>IF NOT A == A ECHO n10
+
+(5)C:\CT\@04>if NOT EXIST f1 echo n11
+
+(5)C:\CT\@04>if a == a echo redirected 1>g
+
+(5)C:\CT\@04>type g
+redirected
+
+(0)C:\CT\@04>if a == b echo redirected 1>h
+
+(0)C:\CT\@04>if exist h echo h-made

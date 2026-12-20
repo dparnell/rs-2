@@ -1,0 +1,259 @@
+
+(0)C:\CT\@14>(echo a  & echo b )
+a
+b
+
+(0)C:\CT\@14>(echo c  & echo d )
+c
+d
+
+(0)C:\CT\@14>if a == a (echo e )  else (echo f )
+e
+
+(0)C:\CT\@14>if a == b (echo e )  else (echo f )
+f
+
+(0)C:\CT\@14>for %a in (1 2) do (echo g%a  & echo h%a )
+
+(0)C:\CT\@14>(echo g1  & echo h1 )
+g1
+h1
+
+(0)C:\CT\@14>(echo g2  & echo h2 )
+g2
+h2
+
+(0)C:\CT\@14>(echo i   & echo j  & echo k ) 1>g1
+
+(0)C:\CT\@14>type g1
+i
+j
+k
+
+(0)C:\CT\@14>echo one
+two
+one
+two
+
+(0)C:\CT\@14>echo a & b
+a & b
+
+(0)C:\CT\@14>echo a b
+a b
+
+(0)C:\CT\@14>set T=a&b
+
+(0)C:\CT\@14>set T
+T=a&b
+
+(0)C:\CT\@14>nosuch   || echo nosuch-failed
+{SYS1041 nosuch}
+nosuch-failed
+
+(0)C:\CT\@14>nosuch   && echo nosuch-ok
+{SYS1041 nosuch}
+
+(0)C:\CT\@14>echo rc
+rc
+
+(0)C:\CT\@14>type nosuch   & echo amp
+{SYS0002}
+amp
+
+(1)C:\CT\@14>cmd /c type nosuch
+{SYS0002}
+
+(1)C:\CT\@14>cmd /c cmd /c type nosuch
+{SYS0002}
+
+(1)C:\CT\@14>cmd /c type nosuch   || echo f1
+{SYS0002}
+f1
+
+(1)C:\CT\@14>cmd /c s4   || echo f2
+f2
+
+(3)C:\CT\@14>call s4
+
+(3)C:\CT\@14>call s4   || echo f3
+f3
+
+(3)C:\CT\@14>if a == a type nosuch
+{SYS0002}
+
+(1)C:\CT\@14>path
+PATH=<PATH>
+
+(0)C:\CT\@14>echo keeps
+keeps
+
+(0)C:\CT\@14>set  1>nul
+
+(0)C:\CT\@14>type nosuch
+{SYS0002}
+
+(1)C:\CT\@14>set X=1
+
+(0)C:\CT\@14>type nosuch
+{SYS0002}
+
+(1)C:\CT\@14>setlocal
+
+(1)C:\CT\@14>type nosuch
+{SYS0002}
+
+(1)C:\CT\@14>endlocal
+
+(1)C:\CT\@14>type nosuch
+{SYS0002}
+
+(1)C:\CT\@14>prompt ($r)$p$g
+
+(0)C:\CT\@14>type nosuch
+{SYS0002}
+
+(1)C:\CT\@14>path=c:\os2
+
+(0)C:\CT\@14>type nosuch
+{SYS0002}
+
+(1)C:\CT\@14>dpath=c:\os2
+
+(0)C:\CT\@14>type nosuch
+{SYS0002}
+
+(1)C:\CT\@14>cls  1>nul
+
+(0)C:\CT\@14>type nosuch
+{SYS0002}
+
+(1)C:\CT\@14>call echo x
+x
+
+(0)C:\CT\@14>type nosuch
+{SYS0002}
+
+(1)C:\CT\@14>for %a in (1) do echo x
+
+(1)C:\CT\@14>echo x
+x
+
+(1)C:\CT\@14>type nosuch
+{SYS0002}
+
+(1)C:\CT\@14>for %a in (1) do set X=1
+
+(1)C:\CT\@14>set X=1
+
+(0)C:\CT\@14>type nosuch
+{SYS0002}
+
+(1)C:\CT\@14>shift
+
+(1)C:\CT\@14>type nosuch
+{SYS0002}
+
+(1)C:\CT\@14>goto l
+
+(1)C:\CT\@14>type nosuch
+{SYS0002}
+
+(1)C:\CT\@14>(echo x )
+x
+
+(1)C:\CT\@14>type nosuch
+{SYS0002}
+
+(1)C:\CT\@14>echo x   | sort
+x
+
+(0)C:\CT\@14>type nosuch
+{SYS0002}
+
+(1)C:\CT\@14>keys
+{SYS1674}
+
+(1)C:\CT\@14>type nosuch
+{SYS0002}
+
+(1)C:\CT\@14>verify
+{SYS1076}
+
+(0)C:\CT\@14>type nosuch
+{SYS0002}
+
+(1)C:\CT\@14>pause  0<nul
+{SYS1032}
+
+(1)C:\CT\@14>type nosuch
+{SYS0002}
+
+(1)C:\CT\@14>ver
+
+<VERSION>
+
+(0)C:\CT\@14>type nosuch
+{SYS0002}
+
+(1)C:\CT\@14>vol  1>nul
+
+(0)C:\CT\@14>type nosuch
+{SYS0002}
+
+(1)C:\CT\@14>c:
+
+(1)C:\CT\@14>type nosuch
+{SYS0002}
+
+(1)C:\CT\@14>q:
+{SYS0015}
+
+(1)C:\CT\@14>echo after
+after
+
+(1)C:\CT\@14>type nosuch
+{SYS0002}
+
+(1)C:\CT\@14>dir /b s1.cmd
+S1.CMD
+
+(0)C:\CT\@14>type nosuch
+{SYS0002}
+
+(1)C:\CT\@14>nosuch
+{SYS1041 nosuch}
+
+(1)C:\CT\@14>type nosuch
+{SYS0002}
+
+(1)C:\CT\@14>chcp  1>nul
+
+(0)C:\CT\@14>type nosuch
+{SYS0002}
+
+(1)C:\CT\@14>echo x
+x
+
+(1)C:\CT\@14>type nosuch
+{SYS0002}
+
+(1)C:\CT\@14>detach nosuch
+{SYS1041 nosuch}
+
+(1041)C:\CT\@14>echo x
+x
+
+(1041)C:\CT\@14>type nosuch
+{SYS0002}
+
+(1)C:\CT\@14>echo x  1>\nosuch\y
+{SYS0003}
+
+(1)C:\CT\@14>echo x
+x
+
+(1)C:\CT\@14>find "x"  0<nosuch
+{SYS0002}
+
+(1)C:\CT\@14>echo x
+x

@@ -1,0 +1,70 @@
+quiet
+[s1] [x] [] [] [] []
+g1
+g2
+1
+2
+y
+
+(0)C:\CT\@12>echo loud
+loud
+
+(0)C:\CT\@12>for %a in (1 2) do echo %a
+
+(0)C:\CT\@12>echo 1
+1
+
+(0)C:\CT\@12>echo 2
+2
+
+(0)C:\CT\@12>for %a in (1 2) do @echo %a
+1
+2
+
+(0)C:\CT\@12>(echo g1   & echo g2 )
+g1
+g2
+
+(0)C:\CT\@12>if a == a echo y
+y
+
+(0)C:\CT\@12>if a == a (echo y )
+y
+
+(0)C:\CT\@12>if a == b echo n
+
+(0)C:\CT\@12>call s1 x
+[s1] [x] [] [] [] []
+
+(0)C:\CT\@12>echo a   & echo b
+a
+b
+
+(0)C:\CT\@12>echo a   && echo b
+a
+b
+
+(0)C:\CT\@12>echo a   | sort
+a
+
+(0)C:\CT\@12>echo   indent   spaces
+  indent   spaces
+
+(0)C:\CT\@12>echo x 1>nul
+
+(0)C:\CT\@12>echo x    1>nul
+
+(0)C:\CT\@12>echo x  2>nul
+x
+
+(0)C:\CT\@12>set V=v
+
+(0)C:\CT\@12>echo v
+v
+
+(0)C:\CT\@12>for %a in (*.x) do echo %a
+
+(0)C:\CT\@12>REM   Comment   case
+
+(0)C:\CT\@12>echo end
+end

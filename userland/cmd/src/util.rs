@@ -295,6 +295,10 @@ pub fn read_line() -> Option<String> {
             return None;
         }
         buf.truncate(n as usize);
+        // (Ctrl+Z ends what is typed)
+        if let Some(i) = buf.iter().position(|&b| b == 0x1a) {
+            buf.truncate(i);
+        }
     } else {
         // A file or a pipe: no more than the line, what follows may be for
         // a program.

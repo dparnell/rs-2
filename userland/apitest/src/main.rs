@@ -927,7 +927,7 @@ fn cmd_beginlibpath() {
         }
         DosDelete(b"C:\\RS2LP.CMD\0".as_ptr());
         DosDelete(b"C:\\RS2LP.TXT\0".as_ptr());
-        check("CMD: SET BEGINLIBPATH is the extended LIBPATH", rc == 0 && rc2 == 0 && buf[..got as usize].starts_with(b"C:\\RS2LP\r\n"));
+        check("CMD: SET BEGINLIBPATH is the extended LIBPATH", rc == 0 && rc2 == 0 && buf[..got as usize].starts_with(b"C:\\RS2LP;\r\n"));
     }
 }
 

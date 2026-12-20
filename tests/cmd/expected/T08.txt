@@ -1,0 +1,430 @@
+
+(0)C:\CT\@08>echo one 1>a1.x
+
+(0)C:\CT\@08>echo two 1>a2.x
+
+(0)C:\CT\@08>echo three 1>b1.y
+
+(0)C:\CT\@08>copy a1.x c1.x
+{SYS1049         1}
+
+(0)C:\CT\@08>type c1.x
+one
+
+(0)C:\CT\@08>copy a1.x c1.x
+{SYS1049         1}
+
+(0)C:\CT\@08>copy a?.x *.z
+A1.X
+A2.X
+{SYS1049         2}
+
+(0)C:\CT\@08>dir /b
+E3.CMD
+E5.CMD
+I1.TXT
+I2.TXT
+I3.TXT
+I4.TXT
+S1.CMD
+S2.CMD
+S3.CMD
+S4.CMD
+S5.CMD
+S6.CMD
+S7.CMD
+S8.CMD
+S9.CMD
+T08.CMD
+A1.X
+A2.X
+B1.Y
+C1.X
+A1.Z
+A2.Z
+
+(0)C:\CT\@08>copy a1.x+a2.x sum
+A1.X
+A2.X
+{SYS1049         1}
+
+(0)C:\CT\@08>type sum
+one
+two
+
+(0)C:\CT\@08>copy a1.x + a2.x sum2
+A1.X
+A2.X
+{SYS1049         1}
+
+(0)C:\CT\@08>type sum2
+one
+two
+
+(0)C:\CT\@08>copy *.x all
+A1.X
+A2.X
+C1.X
+{SYS1049         1}
+
+(0)C:\CT\@08>type all
+one
+two
+one
+
+(0)C:\CT\@08>copy a1.x+b1.y
+A1.X
+B1.Y
+{SYS1049         1}
+
+(0)C:\CT\@08>type a1.x
+one
+three
+
+(0)C:\CT\@08>md d1
+
+(0)C:\CT\@08>copy *.x d1
+A1.X
+A2.X
+C1.X
+{SYS1049         3}
+
+(0)C:\CT\@08>dir /b d1
+A1.X
+A2.X
+C1.X
+
+(0)C:\CT\@08>copy a1.x d1\
+{SYS1049         1}
+
+(0)C:\CT\@08>copy d1 d2
+d1\A1.X
+d1\A2.X
+d1\C1.X
+{SYS1049         1}
+
+(0)C:\CT\@08>md d2
+{SYS1248 d2}
+
+(1)C:\CT\@08>copy d1 d2
+d1\A1.X
+d1\A2.X
+d1\C1.X
+{SYS1049         1}
+
+(0)C:\CT\@08>dir /b d2
+D2
+
+(0)C:\CT\@08>copy d1\*.x
+d1\A1.X
+d1\A2.X
+d1\C1.X
+{SYS1049         3}
+
+(0)C:\CT\@08>copy nosuch x
+nosuch
+{SYS0002}
+{SYS1049         0}
+
+(1)C:\CT\@08>copy nosuch.* d1
+nosuch.*
+{SYS0002}
+{SYS1049         0}
+
+(1)C:\CT\@08>copy
+{SYS1003}
+
+(1)C:\CT\@08>copy a1.x a1.x
+{SYS1078}
+{SYS1049         0}
+
+(1)C:\CT\@08>copy a1.x nosuch\x
+{SYS0003}
+{SYS1049         0}
+
+(1)C:\CT\@08>copy a1.x a2.x a3.x
+{SYS1003}
+
+(1)C:\CT\@08>copy /b a1.x e1
+{SYS1049         1}
+
+(0)C:\CT\@08>copy a1.x /a e2
+{SYS1049         1}
+
+(0)C:\CT\@08>copy /v a1.x e3
+{SYS1049         1}
+
+(0)C:\CT\@08>copy a1.x nul
+{SYS1049         1}
+
+(0)C:\CT\@08>copy a1.x con
+{SYS1049         1}
+
+(0)C:\CT\@08>ren a2.x a3.x
+
+(0)C:\CT\@08>dir /b a*
+A1.X
+A3.X
+A1.Z
+A2.Z
+ALL
+
+(0)C:\CT\@08>ren *.z *.w
+
+(0)C:\CT\@08>dir /b *.w
+A1.W
+A2.W
+
+(0)C:\CT\@08>ren a3.x b1.y
+{SYS1083}
+
+(1)C:\CT\@08>ren nosuch x
+{SYS0002}
+
+(1)C:\CT\@08>ren a3.x
+{SYS1003}
+
+(1)C:\CT\@08>ren
+{SYS1003}
+
+(1)C:\CT\@08>rename a3.x a4.x
+
+(0)C:\CT\@08>ren d1 d9
+
+(0)C:\CT\@08>dir /b d*
+D9
+D2
+
+(0)C:\CT\@08>ren a?.* z?.*
+
+(0)C:\CT\@08>dir /b
+E3.CMD
+E5.CMD
+I1.TXT
+I2.TXT
+I3.TXT
+I4.TXT
+S1.CMD
+S2.CMD
+S3.CMD
+S4.CMD
+S5.CMD
+S6.CMD
+S7.CMD
+S8.CMD
+S9.CMD
+T08.CMD
+Z1.X
+Z4.X
+B1.Y
+C1.X
+Z1.W
+Z2.W
+SUM
+SUM2
+ALL
+D9
+D2
+E1
+E2
+E3
+
+(0)C:\CT\@08>move a1.x d2\moved
+{SYS0002}
+
+(1)C:\CT\@08>dir /b d2
+D2
+
+(0)C:\CT\@08>move c1.x d2
+{SYS1083}
+{SYS1907         0}
+
+(1083)C:\CT\@08>move nosuch d2
+{SYS0002}
+
+(1)C:\CT\@08>move d2 d3
+{SYS1907         1}
+
+(0)C:\CT\@08>move
+{SYS1003}
+
+(1)C:\CT\@08>type
+{SYS1003}
+
+(1)C:\CT\@08>type nosuch
+{SYS0002}
+
+(1)C:\CT\@08>type e1 e2
+
+E1
+
+one
+three
+
+E2
+
+one
+three
+
+(0)C:\CT\@08>type e?
+
+E1
+
+one
+three
+
+E2
+
+one
+three
+
+E3
+
+one
+three
+
+(0)C:\CT\@08>type nosuch e1
+{SYS0002}
+{SYS1249 nosuch}
+
+E1
+
+one
+three
+
+(1)C:\CT\@08>type d9
+{SYS0005}
+
+(1)C:\CT\@08>del e1
+
+(0)C:\CT\@08>dir /b e*
+E3.CMD
+E5.CMD
+E2
+E3
+
+(0)C:\CT\@08>del e2 e3
+
+(0)C:\CT\@08>dir /b e*
+E3.CMD
+E5.CMD
+
+(0)C:\CT\@08>del nosuch
+{SYS0002}
+
+(1)C:\CT\@08>del
+{SYS1003}
+
+(1)C:\CT\@08>del e?
+{SYS0002}
+
+(1)C:\CT\@08>del d9 /n
+
+(0)C:\CT\@08>dir /b d9
+
+{SYS0002}
+
+(0)C:\CT\@08>erase b1.y
+
+(0)C:\CT\@08>rd nosuch
+{SYS0003}
+
+(1)C:\CT\@08>rd d3
+{SYS0016}
+
+(1)C:\CT\@08>rd d9
+
+(0)C:\CT\@08>rd
+{SYS1003}
+
+(1)C:\CT\@08>md
+{SYS1003}
+
+(1)C:\CT\@08>md d1 d4
+
+(0)C:\CT\@08>md d1
+{SYS1248 d1}
+
+(1)C:\CT\@08>md m1\m2\m3
+{SYS0082}
+
+(1)C:\CT\@08>md n1
+
+(0)C:\CT\@08>md n1\n2
+
+(0)C:\CT\@08>dir /b
+E3.CMD
+E5.CMD
+I1.TXT
+I2.TXT
+I3.TXT
+I4.TXT
+S1.CMD
+S2.CMD
+S3.CMD
+S4.CMD
+S5.CMD
+S6.CMD
+S7.CMD
+S8.CMD
+S9.CMD
+T08.CMD
+Z1.X
+Z4.X
+D1
+C1.X
+Z1.W
+Z2.W
+SUM
+SUM2
+ALL
+D4
+D3
+N1
+
+(0)C:\CT\@08>rd d1 d4
+
+(0)C:\CT\@08>rd n1
+{SYS0016}
+
+(1)C:\CT\@08>rd n1\n2 n1
+
+(0)C:\CT\@08>dir /b
+E3.CMD
+E5.CMD
+I1.TXT
+I2.TXT
+I3.TXT
+I4.TXT
+S1.CMD
+S2.CMD
+S3.CMD
+S4.CMD
+S5.CMD
+S6.CMD
+S7.CMD
+S8.CMD
+S9.CMD
+T08.CMD
+Z1.X
+Z4.X
+C1.X
+Z1.W
+Z2.W
+SUM
+SUM2
+ALL
+D3
+
+(0)C:\CT\@08>mkdir q   & rmdir q
+
+(0)C:\CT\@08>cd n9
+{SYS0003}
+
+(1)C:\CT\@08>cd ..
+
+(0)C:\CT>cd
+C:\CT
+
+(0)C:\CT>cd V*
+{SYS0003}

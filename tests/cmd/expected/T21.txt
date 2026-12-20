@@ -1,0 +1,21 @@
+
+(0)C:\CT\@21>echo echo [%%1] 1>xq.cmd
+
+(0)C:\CT\@21>call xq /q
+[%1]
+a
+
+(0)C:\CT\@21>call xq /Q b
+[%1]
+b
+
+(0)C:\CT\@21>call xq /z
+
+(0)C:\CT\@21>echo [%1]
+[%1]
+
+(0)C:\CT\@21>xq 7   & echo not reached
+
+(0)C:\CT\@21>echo [%1]
+[%1]
+not reached

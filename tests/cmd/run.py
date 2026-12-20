@@ -2,6 +2,8 @@
 """Prepare, normalise and compare runs of the CMD.EXE comparison scripts.
 
   run.py prepare DIR            the scripts with CR LF, and GO.CMD, into DIR
+  run.py check DIR LETTER       the outputs against tests/cmd/expected
+  run.py expect DIR LETTER      keep the outputs as the expected ones
   run.py compare DIR A B [NN..] differences of the outputs A01.TXT and B01.TXT
 
 GO.CMD LETTER INTERPRETER SOURCE WORK: runs each script with INTERPRETER in
@@ -61,6 +63,7 @@ def numbers(t):
 def norm(p):
     t = open(p, 'rb').read().decode('cp850').replace('\r\n', '\n')
     t = re.sub(r'(?i)\b[A-Z]:\\[^\\\s>]*\\[A-Z](\d\d)(?!\d)', r'C:\\CT\\@\1', t)
+    t = re.sub(r'\b(?:Sun|Mon|Tue|Wed|Thu|Fri|Sat) +\d\d?-\d\d-\d{4}\b', 'Day DD-DD-DDDD', t)
     t = re.sub(r'\b\d\d?-\d\d-\d\d\b', 'DD-DD-DD', t)
     t = re.sub(r'(?i)\b(?:[A-Z]:\\[^;\s>]*;)+(?:[A-Z]:\\[^;\s>]*)?', '<PATH>', t)
     t = re.sub(r'\b\d\d?:\d\d:\d\d\.\d\d\b', 'TT:TT:TT', t)
@@ -74,7 +77,7 @@ def norm(p):
     t = re.sub(r'[ \d]\d:\d\d[ap]\b', 'TT:TTx', t)
     t = re.sub(r' +\d+ bytes free', ' N bytes free', t)
     t = re.sub(r'\b[0-9A-F]{4}:[0-9A-F]{4}\b', 'SSSS:SSSS', t)
-    t = numbers(t).replace('1><', '1>>').replace('((null))', '()')  # (IBM's CMD prints >> as ><)
+    t = re.sub(r'(\d)><', r'\1>>', numbers(t)).replace('((null))', '()')  # (IBM's CMD prints >> as ><)
     t = re.sub(r'(TXT N  DD-DD-DD  TT:TTx\n\{SYS1060 +\d+) \d+', r'\1 N', t)
     t = re.sub(r'\{SYS1516 .*\}', '{SYS1516}', t)
     return t.replace('\r', '<CR>').split('\n')
@@ -97,5 +100,24 @@ def compare(d, a, b, only):
     print(bad, 'difference(s)')
     return bad
 
+EXPECTED = os.path.join(HERE, 'expected')
+
+def expect(d, letter, save):
+    """Outputs of rs2's CMD against the ones kept in expected/ (save: keep these)."""
+    bad = 0
+    for n in sorted(n for n in os.listdir(HERE) if re.match(r'T\d\d\.CMD', n)):
+        f, t = os.path.join(EXPECTED, n[:3] + '.txt'), '\n'.join(norm(os.path.join(d, letter + n[1:3] + '.TXT')))
+        t = re.sub(r'(?m)[ \t]+$', '', t).rstrip() + '\n'
+        if len(t) < 2: sys.exit(n + ': no output')
+        if save:
+            os.makedirs(EXPECTED, exist_ok=True)
+            open(f, 'w').write(t)
+            continue
+        x = list(difflib.unified_diff(open(f).read().split('\n'), t.split('\n'), 'expected', 'now', lineterm='', n=2))
+        bad += bool(x)
+        print('\n'.join(x) if x else n[:3] + ' same')
+    return bad
+
 if sys.argv[1] == 'prepare': prepare(sys.argv[2])
+elif sys.argv[1] in ('check', 'expect'): sys.exit(expect(sys.argv[2], sys.argv[3], sys.argv[1] == 'expect') > 0)
 else: sys.exit(compare(sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5:]) > 0)

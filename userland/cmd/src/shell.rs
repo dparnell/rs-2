@@ -32,6 +32,8 @@ pub struct Shell {
     pub called: bool,
     /// A syntax error has ended the batch files.
     pub failed: bool,
+    /// The line typed had a syntax error.
+    pub bad: bool,
     /// KEYS ON.
     pub keys: bool,
     /// The lines typed, for KEYS LIST.
@@ -227,7 +229,7 @@ fn typed_line() -> Option<String> {
 }
 
 pub fn run(s: &os2::Startup) -> u32 {
-    let mut sh = Shell { env: Vec::new(), rc: 0, echo: true, batch: Vec::new(), exit: None, locals: Vec::new(), delayed: false, vars: Vec::new(), win: false, jumped: false, dirs: Vec::new(), status: 0, called: false, failed: false, keys: false, typed: Vec::new() };
+    let mut sh = Shell { env: Vec::new(), rc: 0, echo: true, batch: Vec::new(), exit: None, locals: Vec::new(), delayed: false, vars: Vec::new(), win: false, jumped: false, dirs: Vec::new(), status: 0, called: false, failed: false, bad: false, keys: false, typed: Vec::new() };
     // Inherit the environment.
     unsafe {
         let mut p = s.env;
@@ -335,14 +337,14 @@ pub fn run(s: &os2::Startup) -> u32 {
             crate::batch::abort(&mut sh);
             outln("^C");
         }
-        // (With ECHO OFF there is no prompt.)
+        // (With ECHO OFF there is no prompt. After an empty line there is no
+        // blank one until a command has run.)
         if sh.echo {
             if blank {
                 outln("");
             }
             sh.prompt();
         }
-        blank = true;
         let Some(line) = typed_line() else {
             if crate::brk::hit() {
                 continue;
@@ -353,13 +355,17 @@ pub fn run(s: &os2::Startup) -> u32 {
             blank = false;
             continue;
         }
-        sh.typed.push(line.clone());
+        if sh.typed.last() != Some(&line) {
+            sh.typed.push(line.clone());
+        }
         if sh.win {
             sh.run_line(&line);
         } else {
             sh.failed = false;
+            sh.bad = false;
             sh.status = crate::lang::run_typed(&mut sh, &line, Some(more));
         }
+        blank |= !core::mem::take(&mut sh.bad);
         crate::batch::run_from(&mut sh, 1);
     }
     sh.exit.unwrap_or(sh.rc)

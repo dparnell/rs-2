@@ -1,0 +1,106 @@
+
+(0)C:\CT\@11>cmd  0<i1.txt
+<BANNER>
+
+(0)C:\CT\@11>echo typed
+typed
+
+(0)C:\CT\@11>set IV=1
+
+(0)C:\CT\@11>echo %IV% %NOSUCH% 100%
+1 %NOSUCH% 100%
+
+(0)C:\CT\@11>for %a in (1 2) do echo %a
+
+(0)C:\CT\@11>echo 1
+1
+
+(0)C:\CT\@11>echo 2
+2
+
+(0)C:\CT\@11>for %%a in (1 2) do echo %%a
+{SYS1079 %%a}
+
+(0)C:\CT\@11>goto x
+
+(0)C:\CT\@11>shift
+
+(0)C:\CT\@11>:label
+{SYS1041 :label}
+
+(0)C:\CT\@11>call s1 a
+[s1] [a] [] [] [] []
+
+(0)C:\CT\@11>s1 b
+[s1] [b] [] [] [] []
+
+(0)C:\CT\@11>nosuch
+{SYS1041 nosuch}
+
+(0)C:\CT\@11>@echo at
+at
+
+(0)C:\CT\@11>echo off
+echo quiet
+quiet
+echo on
+
+(0)C:\CT\@11>echo a & echo b
+a
+b
+
+(0)C:\CT\@11>
+(0)C:\CT\@11>exit 4
+
+(0)C:\CT\@11>cmd /k echo first  0<i1.txt
+first
+
+(0)C:\CT\@11>echo typed
+typed
+
+(0)C:\CT\@11>set IV=1
+
+(0)C:\CT\@11>echo %IV% %NOSUCH% 100%
+1 %NOSUCH% 100%
+
+(0)C:\CT\@11>for %a in (1 2) do echo %a
+
+(0)C:\CT\@11>echo 1
+1
+
+(0)C:\CT\@11>echo 2
+2
+
+(0)C:\CT\@11>for %%a in (1 2) do echo %%a
+{SYS1079 %%a}
+
+(0)C:\CT\@11>goto x
+
+(0)C:\CT\@11>shift
+
+(0)C:\CT\@11>:label
+{SYS1041 :label}
+
+(0)C:\CT\@11>call s1 a
+[s1] [a] [] [] [] []
+
+(0)C:\CT\@11>s1 b
+[s1] [b] [] [] [] []
+
+(0)C:\CT\@11>nosuch
+{SYS1041 nosuch}
+
+(0)C:\CT\@11>@echo at
+at
+
+(0)C:\CT\@11>echo off
+echo quiet
+quiet
+echo on
+
+(0)C:\CT\@11>echo a & echo b
+a
+b
+
+(0)C:\CT\@11>
+(0)C:\CT\@11>exit 4

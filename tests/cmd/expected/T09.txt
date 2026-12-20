@@ -1,0 +1,1156 @@
+
+(0)C:\CT\@09>echo  1>bb.txt
+
+(0)C:\CT\@09>echo 22 1>aa.txt
+
+(0)C:\CT\@09>echo 333 1>cc.doc
+
+(0)C:\CT\@09>echo  4>noext
+{SYS1075}
+
+(0)C:\CT\@09>echo  5>"long file name.text"
+{SYS0206}
+
+(0)C:\CT\@09>md dd
+
+(0)C:\CT\@09>md zz.dir
+
+(0)C:\CT\@09>echo  6>dd\in.txt
+{SYS1075}
+
+(0)C:\CT\@09>attrib +r aa.txt  1>nul
+
+(0)C:\CT\@09>attrib +h cc.doc  1>nul
+
+(0)C:\CT\@09>dir
+
+{SYS1516}
+{SYS1243 SSSS:SSSS}
+{SYS1053 C:\CT\@09}
+
+.            <DIR>     DD-DD-DD  TT:TTx
+..           <DIR>     DD-DD-DD  TT:TTx
+E3       CMD       32  DD-DD-DD  TT:TTx
+E5       CMD       32  DD-DD-DD  TT:TTx
+I1       TXT      239  DD-DD-DD  TT:TTx
+I2       TXT      683  DD-DD-DD  TT:TTx
+I3       TXT        6  DD-DD-DD  TT:TTx
+I4       TXT        6  DD-DD-DD  TT:TTx
+S1       CMD       37  DD-DD-DD  TT:TTx
+S2       CMD       79  DD-DD-DD  TT:TTx
+S3       CMD       55  DD-DD-DD  TT:TTx
+S4       CMD       10  DD-DD-DD  TT:TTx
+S5       CMD       65  DD-DD-DD  TT:TTx
+S6       CMD       50  DD-DD-DD  TT:TTx
+S7       CMD       61  DD-DD-DD  TT:TTx
+S8       CMD       47  DD-DD-DD  TT:TTx
+S9       CMD       22  DD-DD-DD  TT:TTx
+T09      CMD      953  DD-DD-DD  TT:TTx
+BB       TXT       13  DD-DD-DD  TT:TTx
+AA       TXT        4  DD-DD-DD  TT:TTx
+NOEXT               0  DD-DD-DD  TT:TTx
+DD           <DIR>     DD-DD-DD  TT:TTx
+ZZ       DIR <DIR>     DD-DD-DD  TT:TTx
+{SYS1060        23 2394}
+{SYS3156  N}
+
+(0)C:\CT\@09>dir *.txt
+
+{SYS1516}
+{SYS1243 SSSS:SSSS}
+{SYS1053 C:\CT\@09}
+
+I1       TXT      239  DD-DD-DD  TT:TTx
+I2       TXT      683  DD-DD-DD  TT:TTx
+I3       TXT        6  DD-DD-DD  TT:TTx
+I4       TXT        6  DD-DD-DD  TT:TTx
+BB       TXT       13  DD-DD-DD  TT:TTx
+AA       TXT        4  DD-DD-DD  TT:TTx
+{SYS1060         6 951}
+{SYS3156  N}
+
+(0)C:\CT\@09>dir /w
+
+{SYS1516}
+{SYS1243 SSSS:SSSS}
+{SYS1053 C:\CT\@09}
+
+[.]             [..]            E3.CMD          E5.CMD          I1.TXT
+I2.TXT          I3.TXT          I4.TXT          S1.CMD          S2.CMD
+S3.CMD          S4.CMD          S5.CMD          S6.CMD          S7.CMD
+S8.CMD          S9.CMD          T09.CMD         BB.TXT          AA.TXT
+NOEXT           [DD]            [ZZ.DIR]
+{SYS1060        23 2394}
+{SYS3156  N}
+
+(0)C:\CT\@09>dir /b
+E3.CMD
+E5.CMD
+I1.TXT
+I2.TXT
+I3.TXT
+I4.TXT
+S1.CMD
+S2.CMD
+S3.CMD
+S4.CMD
+S5.CMD
+S6.CMD
+S7.CMD
+S8.CMD
+S9.CMD
+T09.CMD
+BB.TXT
+AA.TXT
+NOEXT
+DD
+ZZ.DIR
+
+(0)C:\CT\@09>dir /f
+C:\CT\@09\E3.CMD
+C:\CT\@09\E5.CMD
+C:\CT\@09\I1.TXT
+C:\CT\@09\I2.TXT
+C:\CT\@09\I3.TXT
+C:\CT\@09\I4.TXT
+C:\CT\@09\S1.CMD
+C:\CT\@09\S2.CMD
+C:\CT\@09\S3.CMD
+C:\CT\@09\S4.CMD
+C:\CT\@09\S5.CMD
+C:\CT\@09\S6.CMD
+C:\CT\@09\S7.CMD
+C:\CT\@09\S8.CMD
+C:\CT\@09\S9.CMD
+C:\CT\@09\T09.CMD
+C:\CT\@09\BB.TXT
+C:\CT\@09\AA.TXT
+C:\CT\@09\NOEXT
+C:\CT\@09\DD
+C:\CT\@09\ZZ.DIR
+
+(0)C:\CT\@09>dir /n
+
+{SYS1516}
+{SYS1243 SSSS:SSSS}
+{SYS1053 C:\CT\@09}
+
+DD-DD-DD  TT:TTx     <DIR>           0  .
+DD-DD-DD  TT:TTx     <DIR>           0  ..
+DD-DD-DD  TT:TTx        32           0  E3.CMD
+DD-DD-DD  TT:TTx        32           0  E5.CMD
+DD-DD-DD  TT:TTx       239           0  I1.TXT
+DD-DD-DD  TT:TTx       683           0  I2.TXT
+DD-DD-DD  TT:TTx         6           0  I3.TXT
+DD-DD-DD  TT:TTx         6           0  I4.TXT
+DD-DD-DD  TT:TTx        37           0  S1.CMD
+DD-DD-DD  TT:TTx        79           0  S2.CMD
+DD-DD-DD  TT:TTx        55           0  S3.CMD
+DD-DD-DD  TT:TTx        10           0  S4.CMD
+DD-DD-DD  TT:TTx        65           0  S5.CMD
+DD-DD-DD  TT:TTx        50           0  S6.CMD
+DD-DD-DD  TT:TTx        61           0  S7.CMD
+DD-DD-DD  TT:TTx        47           0  S8.CMD
+DD-DD-DD  TT:TTx        22           0  S9.CMD
+DD-DD-DD  TT:TTx       953           0  T09.CMD
+DD-DD-DD  TT:TTx        13           0  BB.TXT
+DD-DD-DD  TT:TTx         4           0  AA.TXT
+DD-DD-DD  TT:TTx         0           0  NOEXT
+DD-DD-DD  TT:TTx     <DIR>           0  DD
+DD-DD-DD  TT:TTx     <DIR>           0  ZZ.DIR
+{SYS1060        23 2394}
+{SYS3156  N}
+
+(0)C:\CT\@09>dir /l
+
+{SYS1516}
+{SYS1243 SSSS:SSSS}
+{SYS1053 C:\CT\@09}
+
+.            <DIR>     DD-DD-DD  TT:TTx
+..           <DIR>     DD-DD-DD  TT:TTx
+e3       cmd       32  DD-DD-DD  TT:TTx
+e5       cmd       32  DD-DD-DD  TT:TTx
+i1       txt      239  DD-DD-DD  TT:TTx
+i2       txt      683  DD-DD-DD  TT:TTx
+i3       txt        6  DD-DD-DD  TT:TTx
+i4       txt        6  DD-DD-DD  TT:TTx
+s1       cmd       37  DD-DD-DD  TT:TTx
+s2       cmd       79  DD-DD-DD  TT:TTx
+s3       cmd       55  DD-DD-DD  TT:TTx
+s4       cmd       10  DD-DD-DD  TT:TTx
+s5       cmd       65  DD-DD-DD  TT:TTx
+s6       cmd       50  DD-DD-DD  TT:TTx
+s7       cmd       61  DD-DD-DD  TT:TTx
+s8       cmd       47  DD-DD-DD  TT:TTx
+s9       cmd       22  DD-DD-DD  TT:TTx
+t09      cmd      953  DD-DD-DD  TT:TTx
+bb       txt       13  DD-DD-DD  TT:TTx
+aa       txt        4  DD-DD-DD  TT:TTx
+noext               0  DD-DD-DD  TT:TTx
+dd           <DIR>     DD-DD-DD  TT:TTx
+zz       dir <DIR>     DD-DD-DD  TT:TTx
+{SYS1060        23 2394}
+{SYS3156  N}
+
+(0)C:\CT\@09>dir /s
+
+{SYS1516}
+{SYS1243 SSSS:SSSS}
+
+{SYS1053 C:\CT\@09}
+
+.            <DIR>     DD-DD-DD  TT:TTx
+..           <DIR>     DD-DD-DD  TT:TTx
+E3       CMD       32  DD-DD-DD  TT:TTx
+E5       CMD       32  DD-DD-DD  TT:TTx
+I1       TXT      239  DD-DD-DD  TT:TTx
+I2       TXT      683  DD-DD-DD  TT:TTx
+I3       TXT        6  DD-DD-DD  TT:TTx
+I4       TXT        6  DD-DD-DD  TT:TTx
+S1       CMD       37  DD-DD-DD  TT:TTx
+S2       CMD       79  DD-DD-DD  TT:TTx
+S3       CMD       55  DD-DD-DD  TT:TTx
+S4       CMD       10  DD-DD-DD  TT:TTx
+S5       CMD       65  DD-DD-DD  TT:TTx
+S6       CMD       50  DD-DD-DD  TT:TTx
+S7       CMD       61  DD-DD-DD  TT:TTx
+S8       CMD       47  DD-DD-DD  TT:TTx
+S9       CMD       22  DD-DD-DD  TT:TTx
+T09      CMD      953  DD-DD-DD  TT:TTx
+BB       TXT       13  DD-DD-DD  TT:TTx
+AA       TXT        4  DD-DD-DD  TT:TTx
+NOEXT               0  DD-DD-DD  TT:TTx
+DD           <DIR>     DD-DD-DD  TT:TTx
+ZZ       DIR <DIR>     DD-DD-DD  TT:TTx
+{SYS1060        23 2394}
+
+{SYS1053 C:\CT\@09\DD}
+
+.            <DIR>     DD-DD-DD  TT:TTx
+..           <DIR>     DD-DD-DD  TT:TTx
+IN       TXT        0  DD-DD-DD  TT:TTx
+{SYS1060         3 0}
+
+{SYS1053 C:\CT\@09\ZZ.DIR}
+
+.            <DIR>     DD-DD-DD  TT:TTx
+..           <DIR>     DD-DD-DD  TT:TTx
+{SYS1060         2 0}
+{SYS3155}
+{SYS1060        28 2394}
+{SYS3156  N}
+
+(0)C:\CT\@09>dir /b /s
+C:\CT\@09\E3.CMD
+C:\CT\@09\E5.CMD
+C:\CT\@09\I1.TXT
+C:\CT\@09\I2.TXT
+C:\CT\@09\I3.TXT
+C:\CT\@09\I4.TXT
+C:\CT\@09\S1.CMD
+C:\CT\@09\S2.CMD
+C:\CT\@09\S3.CMD
+C:\CT\@09\S4.CMD
+C:\CT\@09\S5.CMD
+C:\CT\@09\S6.CMD
+C:\CT\@09\S7.CMD
+C:\CT\@09\S8.CMD
+C:\CT\@09\S9.CMD
+C:\CT\@09\T09.CMD
+C:\CT\@09\BB.TXT
+C:\CT\@09\AA.TXT
+C:\CT\@09\NOEXT
+C:\CT\@09\DD
+C:\CT\@09\ZZ.DIR
+C:\CT\@09\DD\IN.TXT
+
+(0)C:\CT\@09>dir /f /s
+C:\CT\@09\E3.CMD
+C:\CT\@09\E5.CMD
+C:\CT\@09\I1.TXT
+C:\CT\@09\I2.TXT
+C:\CT\@09\I3.TXT
+C:\CT\@09\I4.TXT
+C:\CT\@09\S1.CMD
+C:\CT\@09\S2.CMD
+C:\CT\@09\S3.CMD
+C:\CT\@09\S4.CMD
+C:\CT\@09\S5.CMD
+C:\CT\@09\S6.CMD
+C:\CT\@09\S7.CMD
+C:\CT\@09\S8.CMD
+C:\CT\@09\S9.CMD
+C:\CT\@09\T09.CMD
+C:\CT\@09\BB.TXT
+C:\CT\@09\AA.TXT
+C:\CT\@09\NOEXT
+C:\CT\@09\DD
+C:\CT\@09\ZZ.DIR
+C:\CT\@09\DD\IN.TXT
+
+(0)C:\CT\@09>dir /b /l
+e3.cmd
+e5.cmd
+i1.txt
+i2.txt
+i3.txt
+i4.txt
+s1.cmd
+s2.cmd
+s3.cmd
+s4.cmd
+s5.cmd
+s6.cmd
+s7.cmd
+s8.cmd
+s9.cmd
+t09.cmd
+bb.txt
+aa.txt
+noext
+dd
+zz.dir
+
+(0)C:\CT\@09>dir /o
+
+{SYS1516}
+{SYS1243 SSSS:SSSS}
+{SYS1053 C:\CT\@09}
+
+.            <DIR>     DD-DD-DD  TT:TTx
+..           <DIR>     DD-DD-DD  TT:TTx
+DD           <DIR>     DD-DD-DD  TT:TTx
+ZZ       DIR <DIR>     DD-DD-DD  TT:TTx
+AA       TXT        4  DD-DD-DD  TT:TTx
+BB       TXT       13  DD-DD-DD  TT:TTx
+E3       CMD       32  DD-DD-DD  TT:TTx
+E5       CMD       32  DD-DD-DD  TT:TTx
+I1       TXT      239  DD-DD-DD  TT:TTx
+I2       TXT      683  DD-DD-DD  TT:TTx
+I3       TXT        6  DD-DD-DD  TT:TTx
+I4       TXT        6  DD-DD-DD  TT:TTx
+NOEXT               0  DD-DD-DD  TT:TTx
+S1       CMD       37  DD-DD-DD  TT:TTx
+S2       CMD       79  DD-DD-DD  TT:TTx
+S3       CMD       55  DD-DD-DD  TT:TTx
+S4       CMD       10  DD-DD-DD  TT:TTx
+S5       CMD       65  DD-DD-DD  TT:TTx
+S6       CMD       50  DD-DD-DD  TT:TTx
+S7       CMD       61  DD-DD-DD  TT:TTx
+S8       CMD       47  DD-DD-DD  TT:TTx
+S9       CMD       22  DD-DD-DD  TT:TTx
+T09      CMD      953  DD-DD-DD  TT:TTx
+{SYS1060        23 2394}
+{SYS3156  N}
+
+(0)C:\CT\@09>dir /on
+
+{SYS1516}
+{SYS1243 SSSS:SSSS}
+{SYS1053 C:\CT\@09}
+
+.            <DIR>     DD-DD-DD  TT:TTx
+..           <DIR>     DD-DD-DD  TT:TTx
+AA       TXT        4  DD-DD-DD  TT:TTx
+BB       TXT       13  DD-DD-DD  TT:TTx
+DD           <DIR>     DD-DD-DD  TT:TTx
+E3       CMD       32  DD-DD-DD  TT:TTx
+E5       CMD       32  DD-DD-DD  TT:TTx
+I1       TXT      239  DD-DD-DD  TT:TTx
+I2       TXT      683  DD-DD-DD  TT:TTx
+I3       TXT        6  DD-DD-DD  TT:TTx
+I4       TXT        6  DD-DD-DD  TT:TTx
+NOEXT               0  DD-DD-DD  TT:TTx
+S1       CMD       37  DD-DD-DD  TT:TTx
+S2       CMD       79  DD-DD-DD  TT:TTx
+S3       CMD       55  DD-DD-DD  TT:TTx
+S4       CMD       10  DD-DD-DD  TT:TTx
+S5       CMD       65  DD-DD-DD  TT:TTx
+S6       CMD       50  DD-DD-DD  TT:TTx
+S7       CMD       61  DD-DD-DD  TT:TTx
+S8       CMD       47  DD-DD-DD  TT:TTx
+S9       CMD       22  DD-DD-DD  TT:TTx
+T09      CMD      953  DD-DD-DD  TT:TTx
+ZZ       DIR <DIR>     DD-DD-DD  TT:TTx
+{SYS1060        23 2394}
+{SYS3156  N}
+
+(0)C:\CT\@09>dir /o-n
+
+{SYS1516}
+{SYS1243 SSSS:SSSS}
+{SYS1053 C:\CT\@09}
+
+ZZ       DIR <DIR>     DD-DD-DD  TT:TTx
+T09      CMD      953  DD-DD-DD  TT:TTx
+S9       CMD       22  DD-DD-DD  TT:TTx
+S8       CMD       47  DD-DD-DD  TT:TTx
+S7       CMD       61  DD-DD-DD  TT:TTx
+S6       CMD       50  DD-DD-DD  TT:TTx
+S5       CMD       65  DD-DD-DD  TT:TTx
+S4       CMD       10  DD-DD-DD  TT:TTx
+S3       CMD       55  DD-DD-DD  TT:TTx
+S2       CMD       79  DD-DD-DD  TT:TTx
+S1       CMD       37  DD-DD-DD  TT:TTx
+NOEXT               0  DD-DD-DD  TT:TTx
+I4       TXT        6  DD-DD-DD  TT:TTx
+I3       TXT        6  DD-DD-DD  TT:TTx
+I2       TXT      683  DD-DD-DD  TT:TTx
+I1       TXT      239  DD-DD-DD  TT:TTx
+E5       CMD       32  DD-DD-DD  TT:TTx
+E3       CMD       32  DD-DD-DD  TT:TTx
+DD           <DIR>     DD-DD-DD  TT:TTx
+BB       TXT       13  DD-DD-DD  TT:TTx
+AA       TXT        4  DD-DD-DD  TT:TTx
+..           <DIR>     DD-DD-DD  TT:TTx
+.            <DIR>     DD-DD-DD  TT:TTx
+{SYS1060        23 2394}
+{SYS3156  N}
+
+(0)C:\CT\@09>dir /oe
+
+{SYS1516}
+{SYS1243 SSSS:SSSS}
+{SYS1053 C:\CT\@09}
+
+.            <DIR>     DD-DD-DD  TT:TTx
+..           <DIR>     DD-DD-DD  TT:TTx
+NOEXT               0  DD-DD-DD  TT:TTx
+DD           <DIR>     DD-DD-DD  TT:TTx
+E3       CMD       32  DD-DD-DD  TT:TTx
+E5       CMD       32  DD-DD-DD  TT:TTx
+S1       CMD       37  DD-DD-DD  TT:TTx
+S2       CMD       79  DD-DD-DD  TT:TTx
+S3       CMD       55  DD-DD-DD  TT:TTx
+S4       CMD       10  DD-DD-DD  TT:TTx
+S5       CMD       65  DD-DD-DD  TT:TTx
+S6       CMD       50  DD-DD-DD  TT:TTx
+S7       CMD       61  DD-DD-DD  TT:TTx
+S8       CMD       47  DD-DD-DD  TT:TTx
+S9       CMD       22  DD-DD-DD  TT:TTx
+T09      CMD      953  DD-DD-DD  TT:TTx
+ZZ       DIR <DIR>     DD-DD-DD  TT:TTx
+I1       TXT      239  DD-DD-DD  TT:TTx
+I2       TXT      683  DD-DD-DD  TT:TTx
+I3       TXT        6  DD-DD-DD  TT:TTx
+I4       TXT        6  DD-DD-DD  TT:TTx
+BB       TXT       13  DD-DD-DD  TT:TTx
+AA       TXT        4  DD-DD-DD  TT:TTx
+{SYS1060        23 2394}
+{SYS3156  N}
+
+(0)C:\CT\@09>dir /o:s
+
+{SYS1516}
+{SYS1243 SSSS:SSSS}
+{SYS1053 C:\CT\@09}
+
+.            <DIR>     DD-DD-DD  TT:TTx
+..           <DIR>     DD-DD-DD  TT:TTx
+NOEXT               0  DD-DD-DD  TT:TTx
+DD           <DIR>     DD-DD-DD  TT:TTx
+ZZ       DIR <DIR>     DD-DD-DD  TT:TTx
+AA       TXT        4  DD-DD-DD  TT:TTx
+I3       TXT        6  DD-DD-DD  TT:TTx
+I4       TXT        6  DD-DD-DD  TT:TTx
+S4       CMD       10  DD-DD-DD  TT:TTx
+BB       TXT       13  DD-DD-DD  TT:TTx
+S9       CMD       22  DD-DD-DD  TT:TTx
+E3       CMD       32  DD-DD-DD  TT:TTx
+E5       CMD       32  DD-DD-DD  TT:TTx
+S1       CMD       37  DD-DD-DD  TT:TTx
+S8       CMD       47  DD-DD-DD  TT:TTx
+S6       CMD       50  DD-DD-DD  TT:TTx
+S3       CMD       55  DD-DD-DD  TT:TTx
+S7       CMD       61  DD-DD-DD  TT:TTx
+S5       CMD       65  DD-DD-DD  TT:TTx
+S2       CMD       79  DD-DD-DD  TT:TTx
+I1       TXT      239  DD-DD-DD  TT:TTx
+I2       TXT      683  DD-DD-DD  TT:TTx
+T09      CMD      953  DD-DD-DD  TT:TTx
+{SYS1060        23 2394}
+{SYS3156  N}
+
+(0)C:\CT\@09>dir /og
+
+{SYS1516}
+{SYS1243 SSSS:SSSS}
+{SYS1053 C:\CT\@09}
+
+.            <DIR>     DD-DD-DD  TT:TTx
+..           <DIR>     DD-DD-DD  TT:TTx
+DD           <DIR>     DD-DD-DD  TT:TTx
+ZZ       DIR <DIR>     DD-DD-DD  TT:TTx
+E3       CMD       32  DD-DD-DD  TT:TTx
+E5       CMD       32  DD-DD-DD  TT:TTx
+I1       TXT      239  DD-DD-DD  TT:TTx
+I2       TXT      683  DD-DD-DD  TT:TTx
+I3       TXT        6  DD-DD-DD  TT:TTx
+I4       TXT        6  DD-DD-DD  TT:TTx
+S1       CMD       37  DD-DD-DD  TT:TTx
+S2       CMD       79  DD-DD-DD  TT:TTx
+S3       CMD       55  DD-DD-DD  TT:TTx
+S4       CMD       10  DD-DD-DD  TT:TTx
+S5       CMD       65  DD-DD-DD  TT:TTx
+S6       CMD       50  DD-DD-DD  TT:TTx
+S7       CMD       61  DD-DD-DD  TT:TTx
+S8       CMD       47  DD-DD-DD  TT:TTx
+S9       CMD       22  DD-DD-DD  TT:TTx
+T09      CMD      953  DD-DD-DD  TT:TTx
+BB       TXT       13  DD-DD-DD  TT:TTx
+AA       TXT        4  DD-DD-DD  TT:TTx
+NOEXT               0  DD-DD-DD  TT:TTx
+{SYS1060        23 2394}
+{SYS3156  N}
+
+(0)C:\CT\@09>dir /ogn
+
+{SYS1516}
+{SYS1243 SSSS:SSSS}
+{SYS1053 C:\CT\@09}
+
+.            <DIR>     DD-DD-DD  TT:TTx
+..           <DIR>     DD-DD-DD  TT:TTx
+DD           <DIR>     DD-DD-DD  TT:TTx
+ZZ       DIR <DIR>     DD-DD-DD  TT:TTx
+AA       TXT        4  DD-DD-DD  TT:TTx
+BB       TXT       13  DD-DD-DD  TT:TTx
+E3       CMD       32  DD-DD-DD  TT:TTx
+E5       CMD       32  DD-DD-DD  TT:TTx
+I1       TXT      239  DD-DD-DD  TT:TTx
+I2       TXT      683  DD-DD-DD  TT:TTx
+I3       TXT        6  DD-DD-DD  TT:TTx
+I4       TXT        6  DD-DD-DD  TT:TTx
+NOEXT               0  DD-DD-DD  TT:TTx
+S1       CMD       37  DD-DD-DD  TT:TTx
+S2       CMD       79  DD-DD-DD  TT:TTx
+S3       CMD       55  DD-DD-DD  TT:TTx
+S4       CMD       10  DD-DD-DD  TT:TTx
+S5       CMD       65  DD-DD-DD  TT:TTx
+S6       CMD       50  DD-DD-DD  TT:TTx
+S7       CMD       61  DD-DD-DD  TT:TTx
+S8       CMD       47  DD-DD-DD  TT:TTx
+S9       CMD       22  DD-DD-DD  TT:TTx
+T09      CMD      953  DD-DD-DD  TT:TTx
+{SYS1060        23 2394}
+{SYS3156  N}
+
+(0)C:\CT\@09>dir /a
+
+{SYS1516}
+{SYS1243 SSSS:SSSS}
+{SYS1053 C:\CT\@09}
+
+.            <DIR>     DD-DD-DD  TT:TTx
+..           <DIR>     DD-DD-DD  TT:TTx
+E3       CMD       32  DD-DD-DD  TT:TTx
+E5       CMD       32  DD-DD-DD  TT:TTx
+I1       TXT      239  DD-DD-DD  TT:TTx
+I2       TXT      683  DD-DD-DD  TT:TTx
+I3       TXT        6  DD-DD-DD  TT:TTx
+I4       TXT        6  DD-DD-DD  TT:TTx
+S1       CMD       37  DD-DD-DD  TT:TTx
+S2       CMD       79  DD-DD-DD  TT:TTx
+S3       CMD       55  DD-DD-DD  TT:TTx
+S4       CMD       10  DD-DD-DD  TT:TTx
+S5       CMD       65  DD-DD-DD  TT:TTx
+S6       CMD       50  DD-DD-DD  TT:TTx
+S7       CMD       61  DD-DD-DD  TT:TTx
+S8       CMD       47  DD-DD-DD  TT:TTx
+S9       CMD       22  DD-DD-DD  TT:TTx
+T09      CMD      953  DD-DD-DD  TT:TTx
+BB       TXT       13  DD-DD-DD  TT:TTx
+AA       TXT        4  DD-DD-DD  TT:TTx
+CC       DOC        5  DD-DD-DD  TT:TTx
+NOEXT               0  DD-DD-DD  TT:TTx
+DD           <DIR>     DD-DD-DD  TT:TTx
+ZZ       DIR <DIR>     DD-DD-DD  TT:TTx
+{SYS1060        24 2399}
+{SYS3156  N}
+
+(0)C:\CT\@09>dir /a:d
+
+{SYS1516}
+{SYS1243 SSSS:SSSS}
+{SYS1053 C:\CT\@09}
+
+.            <DIR>     DD-DD-DD  TT:TTx
+..           <DIR>     DD-DD-DD  TT:TTx
+DD           <DIR>     DD-DD-DD  TT:TTx
+ZZ       DIR <DIR>     DD-DD-DD  TT:TTx
+{SYS1060         4 0}
+{SYS3156  N}
+
+(0)C:\CT\@09>dir /a:-d
+
+{SYS1516}
+{SYS1243 SSSS:SSSS}
+{SYS1053 C:\CT\@09}
+
+E3       CMD       32  DD-DD-DD  TT:TTx
+E5       CMD       32  DD-DD-DD  TT:TTx
+I1       TXT      239  DD-DD-DD  TT:TTx
+I2       TXT      683  DD-DD-DD  TT:TTx
+I3       TXT        6  DD-DD-DD  TT:TTx
+I4       TXT        6  DD-DD-DD  TT:TTx
+S1       CMD       37  DD-DD-DD  TT:TTx
+S2       CMD       79  DD-DD-DD  TT:TTx
+S3       CMD       55  DD-DD-DD  TT:TTx
+S4       CMD       10  DD-DD-DD  TT:TTx
+S5       CMD       65  DD-DD-DD  TT:TTx
+S6       CMD       50  DD-DD-DD  TT:TTx
+S7       CMD       61  DD-DD-DD  TT:TTx
+S8       CMD       47  DD-DD-DD  TT:TTx
+S9       CMD       22  DD-DD-DD  TT:TTx
+T09      CMD      953  DD-DD-DD  TT:TTx
+BB       TXT       13  DD-DD-DD  TT:TTx
+AA       TXT        4  DD-DD-DD  TT:TTx
+CC       DOC        5  DD-DD-DD  TT:TTx
+NOEXT               0  DD-DD-DD  TT:TTx
+{SYS1060        20 2399}
+{SYS3156  N}
+
+(0)C:\CT\@09>dir /ah
+
+{SYS1516}
+{SYS1243 SSSS:SSSS}
+{SYS1053 C:\CT\@09}
+
+CC       DOC        5  DD-DD-DD  TT:TTx
+{SYS1060         1 5}
+{SYS3156  N}
+
+(0)C:\CT\@09>dir /a:h /b
+CC.DOC
+
+(0)C:\CT\@09>dir /b /ad
+DD
+ZZ.DIR
+
+(0)C:\CT\@09>dir /b /a-d
+E3.CMD
+E5.CMD
+I1.TXT
+I2.TXT
+I3.TXT
+I4.TXT
+S1.CMD
+S2.CMD
+S3.CMD
+S4.CMD
+S5.CMD
+S6.CMD
+S7.CMD
+S8.CMD
+S9.CMD
+T09.CMD
+BB.TXT
+AA.TXT
+CC.DOC
+NOEXT
+
+(0)C:\CT\@09>dir /ar
+
+{SYS1516}
+{SYS1243 SSSS:SSSS}
+{SYS1053 C:\CT\@09}
+
+AA       TXT        4  DD-DD-DD  TT:TTx
+{SYS1060         1 4}
+{SYS3156  N}
+
+(0)C:\CT\@09>dir /v
+
+{SYS1516}
+{SYS1243 SSSS:SSSS}
+{SYS1053 C:\CT\@09}
+
+.            <DIR>         DD-DD-DD TT:TTx
+..           <DIR>         DD-DD-DD TT:TTx
+E3       CMD            32 DD-DD-DD TT:TTx
+E5       CMD            32 DD-DD-DD TT:TTx
+I1       TXT           239 DD-DD-DD TT:TTx
+I2       TXT           683 DD-DD-DD TT:TTx
+I3       TXT             6 DD-DD-DD TT:TTx
+I4       TXT             6 DD-DD-DD TT:TTx
+S1       CMD            37 DD-DD-DD TT:TTx
+S2       CMD            79 DD-DD-DD TT:TTx
+S3       CMD            55 DD-DD-DD TT:TTx
+S4       CMD            10 DD-DD-DD TT:TTx
+S5       CMD            65 DD-DD-DD TT:TTx
+S6       CMD            50 DD-DD-DD TT:TTx
+S7       CMD            61 DD-DD-DD TT:TTx
+S8       CMD            47 DD-DD-DD TT:TTx
+S9       CMD            22 DD-DD-DD TT:TTx
+T09      CMD           953 DD-DD-DD TT:TTx
+BB       TXT            13 DD-DD-DD TT:TTx
+AA       TXT             4 DD-DD-DD TT:TTx
+NOEXT                    0 DD-DD-DD TT:TTx
+DD           <DIR>         DD-DD-DD TT:TTx
+ZZ       DIR <DIR>         DD-DD-DD TT:TTx
+{SYS1060        23 2,394}
+{SYS3156  N}
+
+(0)C:\CT\@09>dir /w *.txt
+
+{SYS1516}
+{SYS1243 SSSS:SSSS}
+{SYS1053 C:\CT\@09}
+
+I1.TXT          I2.TXT          I3.TXT          I4.TXT          BB.TXT
+AA.TXT
+{SYS1060         6 951}
+{SYS3156  N}
+
+(0)C:\CT\@09>dir dd
+
+{SYS1516}
+{SYS1243 SSSS:SSSS}
+{SYS1053 C:\CT\@09\dd}
+
+.            <DIR>     DD-DD-DD  TT:TTx
+..           <DIR>     DD-DD-DD  TT:TTx
+IN       TXT        0  DD-DD-DD  TT:TTx
+{SYS1060         3 0}
+{SYS3156  N}
+
+(0)C:\CT\@09>dir dd\
+
+{SYS1516}
+{SYS1243 SSSS:SSSS}
+{SYS1053 C:\CT\@09\dd}
+
+.            <DIR>     DD-DD-DD  TT:TTx
+..           <DIR>     DD-DD-DD  TT:TTx
+IN       TXT        0  DD-DD-DD  TT:TTx
+{SYS1060         3 0}
+{SYS3156  N}
+
+(0)C:\CT\@09>dir dd\*.*
+
+{SYS1516}
+{SYS1243 SSSS:SSSS}
+{SYS1053 C:\CT\@09\dd}
+
+.            <DIR>     DD-DD-DD  TT:TTx
+..           <DIR>     DD-DD-DD  TT:TTx
+IN       TXT        0  DD-DD-DD  TT:TTx
+{SYS1060         3 0}
+{SYS3156  N}
+
+(0)C:\CT\@09>dir .
+
+{SYS1516}
+{SYS1243 SSSS:SSSS}
+{SYS1053 C:\CT\@09}
+
+.            <DIR>     DD-DD-DD  TT:TTx
+..           <DIR>     DD-DD-DD  TT:TTx
+E3       CMD       32  DD-DD-DD  TT:TTx
+E5       CMD       32  DD-DD-DD  TT:TTx
+I1       TXT      239  DD-DD-DD  TT:TTx
+I2       TXT      683  DD-DD-DD  TT:TTx
+I3       TXT        6  DD-DD-DD  TT:TTx
+I4       TXT        6  DD-DD-DD  TT:TTx
+S1       CMD       37  DD-DD-DD  TT:TTx
+S2       CMD       79  DD-DD-DD  TT:TTx
+S3       CMD       55  DD-DD-DD  TT:TTx
+S4       CMD       10  DD-DD-DD  TT:TTx
+S5       CMD       65  DD-DD-DD  TT:TTx
+S6       CMD       50  DD-DD-DD  TT:TTx
+S7       CMD       61  DD-DD-DD  TT:TTx
+S8       CMD       47  DD-DD-DD  TT:TTx
+S9       CMD       22  DD-DD-DD  TT:TTx
+T09      CMD      953  DD-DD-DD  TT:TTx
+BB       TXT       13  DD-DD-DD  TT:TTx
+AA       TXT        4  DD-DD-DD  TT:TTx
+NOEXT               0  DD-DD-DD  TT:TTx
+DD           <DIR>     DD-DD-DD  TT:TTx
+ZZ       DIR <DIR>     DD-DD-DD  TT:TTx
+{SYS1060        23 2394}
+{SYS3156  N}
+
+(0)C:\CT\@09>dir ..
+
+{SYS1516}
+{SYS1243 SSSS:SSSS}
+{SYS1053 C:\CT}
+
+.            <DIR>     DD-DD-DD  TT:TTx
+..           <DIR>     DD-DD-DD  TT:TTx
+@            <DIR>     DD-DD-DD  TT:TTx
+@01          <DIR>     DD-DD-DD  TT:TTx
+@01      TXT N  DD-DD-DD  TT:TTx
+@02          <DIR>     DD-DD-DD  TT:TTx
+@02      TXT N  DD-DD-DD  TT:TTx
+@03          <DIR>     DD-DD-DD  TT:TTx
+@03      TXT N  DD-DD-DD  TT:TTx
+@04          <DIR>     DD-DD-DD  TT:TTx
+@04      TXT N  DD-DD-DD  TT:TTx
+@05          <DIR>     DD-DD-DD  TT:TTx
+@05      TXT N  DD-DD-DD  TT:TTx
+@06          <DIR>     DD-DD-DD  TT:TTx
+@06      TXT N  DD-DD-DD  TT:TTx
+@07          <DIR>     DD-DD-DD  TT:TTx
+@07      TXT N  DD-DD-DD  TT:TTx
+@08          <DIR>     DD-DD-DD  TT:TTx
+@08      TXT N  DD-DD-DD  TT:TTx
+@09          <DIR>     DD-DD-DD  TT:TTx
+@09      TXT N  DD-DD-DD  TT:TTx
+{SYS1060        21 N}
+{SYS3156  N}
+
+(0)C:\CT\@09>dir nosuch
+
+{SYS1516}
+{SYS1243 SSSS:SSSS}
+{SYS1053 C:\CT\@09}
+
+{SYS0002}
+
+(18)C:\CT\@09>dir nosuch /b
+{SYS0002}
+
+(18)C:\CT\@09>dir nosuch\x
+
+{SYS1516}
+{SYS1243 SSSS:SSSS}
+
+{SYS0002}
+
+(2)C:\CT\@09>dir *.txt *.doc
+
+{SYS1516}
+{SYS1243 SSSS:SSSS}
+{SYS1053 C:\CT\@09}
+
+I1       TXT      239  DD-DD-DD  TT:TTx
+I2       TXT      683  DD-DD-DD  TT:TTx
+I3       TXT        6  DD-DD-DD  TT:TTx
+I4       TXT        6  DD-DD-DD  TT:TTx
+BB       TXT       13  DD-DD-DD  TT:TTx
+AA       TXT        4  DD-DD-DD  TT:TTx
+{SYS1060         6 951}
+{SYS3156  N}
+
+(0)C:\CT\@09>dir /b aa.txt bb.txt
+AA.TXT
+BB.TXT
+
+(0)C:\CT\@09>dir /b *.
+NOEXT
+DD
+
+(0)C:\CT\@09>dir /b *
+E3.CMD
+E5.CMD
+I1.TXT
+I2.TXT
+I3.TXT
+I4.TXT
+S1.CMD
+S2.CMD
+S3.CMD
+S4.CMD
+S5.CMD
+S6.CMD
+S7.CMD
+S8.CMD
+S9.CMD
+T09.CMD
+BB.TXT
+AA.TXT
+NOEXT
+DD
+ZZ.DIR
+
+(0)C:\CT\@09>dir /b *.*
+E3.CMD
+E5.CMD
+I1.TXT
+I2.TXT
+I3.TXT
+I4.TXT
+S1.CMD
+S2.CMD
+S3.CMD
+S4.CMD
+S5.CMD
+S6.CMD
+S7.CMD
+S8.CMD
+S9.CMD
+T09.CMD
+BB.TXT
+AA.TXT
+NOEXT
+DD
+ZZ.DIR
+
+(0)C:\CT\@09>dir .txt
+
+{SYS1516}
+{SYS1243 SSSS:SSSS}
+{SYS1053 C:\CT\@09}
+
+I1       TXT      239  DD-DD-DD  TT:TTx
+I2       TXT      683  DD-DD-DD  TT:TTx
+I3       TXT        6  DD-DD-DD  TT:TTx
+I4       TXT        6  DD-DD-DD  TT:TTx
+BB       TXT       13  DD-DD-DD  TT:TTx
+AA       TXT        4  DD-DD-DD  TT:TTx
+{SYS1060         6 951}
+{SYS3156  N}
+
+(0)C:\CT\@09>dir q:
+
+{SYS0015}
+
+(1)C:\CT\@09>dir "long file name.text"
+
+{SYS1516}
+{SYS1243 SSSS:SSSS}
+{SYS1053 C:\CT\@09}
+
+{SYS0002}
+
+(18)C:\CT\@09>dir long*
+
+{SYS1516}
+{SYS1243 SSSS:SSSS}
+{SYS1053 C:\CT\@09}
+
+{SYS0002}
+
+(18)C:\CT\@09>dir *.txt/b
+I1.TXT
+I2.TXT
+I3.TXT
+I4.TXT
+BB.TXT
+AA.TXT
+
+(0)C:\CT\@09>dir/w
+
+{SYS1516}
+{SYS1243 SSSS:SSSS}
+{SYS1053 C:\CT\@09}
+
+[.]             [..]            E3.CMD          E5.CMD          I1.TXT
+I2.TXT          I3.TXT          I4.TXT          S1.CMD          S2.CMD
+S3.CMD          S4.CMD          S5.CMD          S6.CMD          S7.CMD
+S8.CMD          S9.CMD          T09.CMD         BB.TXT          AA.TXT
+NOEXT           [DD]            [ZZ.DIR]
+{SYS1060        23 2394}
+{SYS3156  N}
+
+(0)C:\CT\@09>dir /n /w
+
+{SYS1516}
+{SYS1243 SSSS:SSSS}
+{SYS1053 C:\CT\@09}
+
+[.]             [..]            E3.CMD          E5.CMD          I1.TXT
+I2.TXT          I3.TXT          I4.TXT          S1.CMD          S2.CMD
+S3.CMD          S4.CMD          S5.CMD          S6.CMD          S7.CMD
+S8.CMD          S9.CMD          T09.CMD         BB.TXT          AA.TXT
+NOEXT           [DD]            [ZZ.DIR]
+{SYS1060        23 2394}
+{SYS3156  N}
+
+(0)C:\CT\@09>dir /f /b
+E3.CMD
+E5.CMD
+I1.TXT
+I2.TXT
+I3.TXT
+I4.TXT
+S1.CMD
+S2.CMD
+S3.CMD
+S4.CMD
+S5.CMD
+S6.CMD
+S7.CMD
+S8.CMD
+S9.CMD
+T09.CMD
+BB.TXT
+AA.TXT
+NOEXT
+DD
+ZZ.DIR
+
+(0)C:\CT\@09>dir /x
+{SYS1003}
+
+(1)C:\CT\@09>dir /a /w
+
+{SYS1516}
+{SYS1243 SSSS:SSSS}
+{SYS1053 C:\CT\@09}
+
+[.]             [..]            E3.CMD          E5.CMD          I1.TXT
+I2.TXT          I3.TXT          I4.TXT          S1.CMD          S2.CMD
+S3.CMD          S4.CMD          S5.CMD          S6.CMD          S7.CMD
+S8.CMD          S9.CMD          T09.CMD         BB.TXT          AA.TXT
+CC.DOC          NOEXT           [DD]            [ZZ.DIR]
+{SYS1060        24 2399}
+{SYS3156  N}
+
+(0)C:\CT\@09>dir /p /b
+E3.CMD
+E5.CMD
+I1.TXT
+I2.TXT
+I3.TXT
+I4.TXT
+S1.CMD
+S2.CMD
+S3.CMD
+S4.CMD
+S5.CMD
+S6.CMD
+S7.CMD
+S8.CMD
+S9.CMD
+T09.CMD
+BB.TXT
+AA.TXT
+NOEXT
+DD
+ZZ.DIR
+
+(0)C:\CT\@09>dir aa.txt, bb.txt
+
+{SYS1516}
+{SYS1243 SSSS:SSSS}
+{SYS1053 C:\CT\@09}
+
+AA       TXT        4  DD-DD-DD  TT:TTx
+{SYS1060         1 4}
+BB       TXT       13  DD-DD-DD  TT:TTx
+{SYS1060         1 13}
+{SYS3156  N}
+
+(0)C:\CT\@09>dir /v /a cc.doc
+
+{SYS1516}
+{SYS1243 SSSS:SSSS}
+{SYS1053 C:\CT\@09}
+
+CC       DOC             5 DD-DD-DD TT:TTx
+{SYS1060         1 5}
+{SYS3156  N}
+
+(0)C:\CT\@09>dir dd zz.dir
+
+{SYS1516}
+{SYS1243 SSSS:SSSS}
+{SYS1053 C:\CT\@09\dd}
+
+.            <DIR>     DD-DD-DD  TT:TTx
+..           <DIR>     DD-DD-DD  TT:TTx
+IN       TXT        0  DD-DD-DD  TT:TTx
+{SYS1060         3 0}
+
+{SYS1053 C:\CT\@09\zz.dir}
+
+.            <DIR>     DD-DD-DD  TT:TTx
+..           <DIR>     DD-DD-DD  TT:TTx
+{SYS1060         2 0}
+{SYS3156  N}
+
+(0)C:\CT\@09>dir /b dd zz.dir
+IN.TXT
+
+(0)C:\CT\@09>dir /s in.txt
+
+{SYS1516}
+{SYS1243 SSSS:SSSS}
+
+{SYS1053 C:\CT\@09\DD}
+
+IN       TXT        0  DD-DD-DD  TT:TTx
+{SYS1060         1 0}
+{SYS3155}
+{SYS1060         1 0}
+{SYS3156  N}
+
+(0)C:\CT\@09>dir /s nosuch
+
+{SYS1516}
+{SYS1243 SSSS:SSSS}
+
+{SYS0002}
+
+(0)C:\CT\@09>dir /s /b in.txt
+C:\CT\@09\DD\IN.TXT
+
+(0)C:\CT\@09>dir /od /b
+E3.CMD
+E5.CMD
+I1.TXT
+I2.TXT
+I3.TXT
+I4.TXT
+S1.CMD
+S2.CMD
+S3.CMD
+S4.CMD
+S5.CMD
+S6.CMD
+S7.CMD
+S8.CMD
+S9.CMD
+T09.CMD
+BB.TXT
+AA.TXT
+NOEXT
+DD
+ZZ.DIR
+
+(0)C:\CT\@09>dir /w dd
+
+{SYS1516}
+{SYS1243 SSSS:SSSS}
+{SYS1053 C:\CT\@09\dd}
+
+[.]             [..]            IN.TXT
+{SYS1060         3 0}
+{SYS3156  N}
+
+(0)C:\CT\@09>dir /a:d /b /s
+C:\CT\@09\DD
+C:\CT\@09\ZZ.DIR
+
+(0)C:\CT\@09>dir zz.dir\nosuch
+
+{SYS1516}
+{SYS1243 SSSS:SSSS}
+{SYS1053 C:\CT\@09\zz.dir}
+
+{SYS0002}
+
+(18)C:\CT\@09>dir aa.txt nosuch
+
+{SYS1516}
+{SYS1243 SSSS:SSSS}
+{SYS1053 C:\CT\@09}
+
+AA       TXT        4  DD-DD-DD  TT:TTx
+{SYS1060         1 4}
+{SYS0002}
+{SYS3156  N}
+
+(18)C:\CT\@09>dir nosuch aa.txt
+
+{SYS1516}
+{SYS1243 SSSS:SSSS}
+{SYS1053 C:\CT\@09}
+
+{SYS0002}
+AA       TXT        4  DD-DD-DD  TT:TTx
+{SYS1060         1 4}
+{SYS3156  N}

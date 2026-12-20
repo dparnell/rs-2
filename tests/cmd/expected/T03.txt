@@ -1,0 +1,116 @@
+
+(0)C:\CT\@03>echo a   & echo b
+a
+b
+
+(0)C:\CT\@03>echo a  & echo b
+a
+b
+
+(0)C:\CT\@03>echo a   && echo b
+a
+b
+
+(0)C:\CT\@03>echo a   || echo b
+a
+
+(0)C:\CT\@03>type nosuch   && echo b
+{SYS0002}
+
+(1)C:\CT\@03>type nosuch   || echo b
+{SYS0002}
+b
+
+(1)C:\CT\@03>type nosuch   2>nul  & echo c
+c
+
+(1)C:\CT\@03>type nosuch   2>nul  && echo b   || echo c
+c
+
+(1)C:\CT\@03>echo a   && type nosuch   2>nul  || echo d
+a
+d
+
+(1)C:\CT\@03>echo a   || echo b   & echo c
+a
+c
+
+(1)C:\CT\@03>(echo a )
+a
+
+(1)C:\CT\@03>(echo a   & echo b )
+a
+b
+
+(1)C:\CT\@03>(echo a   & echo b ) 1>g1
+
+(1)C:\CT\@03>type g1
+a
+b
+
+(0)C:\CT\@03>(echo b   & echo a )  | sort
+a
+b
+
+(0)C:\CT\@03>echo b   & echo a   | sort
+b
+a
+
+(0)C:\CT\@03>(type nosuch   2>nul  && echo no )  || echo yes
+yes
+
+(1)C:\CT\@03>((echo n1 )  & (echo n2 ) )
+n1
+n2
+
+(1)C:\CT\@03>echo (x)
+(x)
+
+(1)C:\CT\@03>echo x)
+x)
+
+(1)C:\CT\@03>(echo x )
+x
+
+(1)C:\CT\@03>echo b  | sort
+b
+
+(0)C:\CT\@03>type g1   | sort   | find "a"
+a
+
+(0)C:\CT\@03>type g1   | find "zz"
+
+(1)C:\CT\@03>type g1   | find "zz"   && echo found
+
+(1)C:\CT\@03>type g1   | find "zz"   || echo not found
+not found
+
+(1)C:\CT\@03>type g1   | find "a"   && echo found
+a
+found
+
+(0)C:\CT\@03>dir /b g1   | sort
+G1
+
+(0)C:\CT\@03>set QX=1
+
+(0)C:\CT\@03>set   | find "QX"
+QX=1
+
+(0)C:\CT\@03>echo x   | nosuchprog
+{SYS1041 nosuchprog}
+
+(1041)C:\CT\@03>nosuchprog   | sort
+{SYS1041 nosuchprog}
+
+(1041)C:\CT\@03>(echo a  & echo b )
+a
+b
+
+(1041)C:\CT\@03>echo after
+after
+
+(1041)C:\CT\@03>echo a
+echo after2
+a
+echo after2

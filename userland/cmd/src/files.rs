@@ -129,7 +129,21 @@ fn pour(from: &str, dst: u32, text: bool) -> Result<(), u32> {
     result
 }
 
-/// Copy `from` one after the other into `to`.
+/// What a text file copied or put together as one ends with.
+fn end_mark(to: &str, dst: u32) -> Result<(), u32> {
+    if is_device(to) {
+        return Ok(());
+    }
+    let mut n = 0;
+    match unsafe { DosWrite(dst, b"\x1a".as_ptr(), 1, &mut n) } {
+        0 if n == 0 => Err(112),
+        0 => Ok(()),
+        e => Err(e),
+    }
+}
+
+/// Copy `from` one after the other into `to`; `text`: each up to its end
+/// mark (Ctrl+Z), with one at the end.
 fn join_files(from: &[String], to: &str, text: bool) -> Result<(), u32> {
     let (mut dst, mut act) = (0, 0);
     let ct = cstr(to);
@@ -139,7 +153,7 @@ fn join_files(from: &[String], to: &str, text: bool) -> Result<(), u32> {
     if rc != 0 {
         return Err(rc);
     }
-    let r = from.iter().try_for_each(|f| pour(f, dst, text));
+    let r = from.iter().try_for_each(|f| pour(f, dst, text)).and_then(|_| if text { end_mark(to, dst) } else { Ok(()) });
     unsafe { DosClose(dst) };
     // No half of a file that looks like a whole one.
     if r == Err(ERROR_INTERRUPT) && !is_device(to) {
@@ -338,13 +352,20 @@ fn touch(to: &str) -> Result<(), u32> {
 fn append(names: &[String], to: &str, text: bool) -> Result<(), u32> {
     let (mut dst, mut act, mut pos) = (0, 0, 0);
     unsafe {
-        let rc = DosOpen(cstr(to).as_ptr(), &mut dst, &mut act, 0, 0, OPEN_ACTION_OPEN_IF_EXISTS, OPEN_ACCESS_WRITEONLY | OPEN_SHARE_DENYWRITE, core::ptr::null_mut());
+        let rc = DosOpen(cstr(to).as_ptr(), &mut dst, &mut act, 0, 0, OPEN_ACTION_OPEN_IF_EXISTS, OPEN_ACCESS_READWRITE | OPEN_SHARE_DENYWRITE, core::ptr::null_mut());
         if rc != 0 {
             return Err(rc);
         }
         DosSetFilePtr(dst, 0, FILE_END, &mut pos);
+        // (over its end mark)
+        if text && pos > 0 {
+            let (mut b, mut n) = ([0u8; 1], 0);
+            DosSetFilePtr(dst, -1, FILE_END, &mut pos);
+            DosRead(dst, b.as_mut_ptr(), 1, &mut n);
+            DosSetFilePtr(dst, if b[0] == 0x1a { -1 } else { 0 }, FILE_END, &mut pos);
+        }
     }
-    let r = names.iter().try_for_each(|f| pour(f, dst, text));
+    let r = names.iter().try_for_each(|f| pour(f, dst, text)).and_then(|_| if text { end_mark(to, dst) } else { Ok(()) });
     unsafe { DosClose(dst) };
     r
 }
@@ -623,6 +644,14 @@ pub fn make_dir(sh: &mut Shell, s: &Simple) -> u32 {
         let w = if sh.win { w.replace('/', "\\") } else { w };
         let d = w.trim_end_matches('\\');
         let d = if d.is_empty() || d.ends_with(':') { w.as_str() } else { d };
+        // Windows' MD makes the directories above it too.
+        if sh.win {
+            for (i, _) in d.match_indices('\\').filter(|&(i, _)| i > 0 && !d[..i].ends_with([':', '\\'])) {
+                if !exists(&d[..i]) {
+                    unsafe { DosCreateDir(cstr(&d[..i]).as_ptr(), core::ptr::null_mut()) };
+                }
+            }
+        }
         let r = if exists(d) { 80 } else { unsafe { DosCreateDir(cstr(d).as_ptr(), core::ptr::null_mut()) } };
         if r == 0 {
             continue;

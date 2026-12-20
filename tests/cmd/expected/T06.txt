@@ -1,0 +1,65 @@
+
+(0)C:\CT\@06>goto l1
+
+(0)C:\CT\@06>echo at-l1
+at-l1
+
+(0)C:\CT\@06>goto :l2
+
+(0)C:\CT\@06>echo at-l2
+at-l2
+
+(0)C:\CT\@06>goto LONGLABEXYZ
+
+(0)C:\CT\@06>echo at-longlabel
+at-longlabel
+
+(0)C:\CT\@06>goto l3 extra words
+
+(0)C:\CT\@06>echo at-l3
+at-l3
+
+(0)C:\CT\@06>call s1
+[s1] [] [] [] [] []
+
+(0)C:\CT\@06>call s1 a b c
+[s1] [a] [b] [c] [] []
+
+(0)C:\CT\@06>call s1.cmd a,b;c=d
+[s1.cmd] [a] [b] [c] [d] []
+
+(0)C:\CT\@06>call s1 "a b" c
+[s1] ["a b"] [c] [] [] []
+
+(0)C:\CT\@06>call s1 1 2 3 4 5 6 7 8 9 10 11
+[s1] [1] [2] [3] [4] [9]
+
+(0)C:\CT\@06>call s1 a  b   c
+[s1] [a] [b] [c] [] []
+
+(0)C:\CT\@06>call s1 a/b /c
+[s1] [a/b] [/c] [] [] []
+
+(0)C:\CT\@06>call s2 1 2 3 4 5 6 7 8 9 10 11
+s2 1 9
+1 2 10
+2 3 11
+3 4
+4 5
+5 6
+6 7
+7 8
+8 9
+9 10
+10 11
+in-s3
+{SYS1039}
+after-s3
+failed
+{SYS1041 nosuch}
+called
+x
+indirect x
+arg0=T06.CMD arg1= arg2=[] all=[3x
+arg0= arg1=
+[s1] [chained] [] [] [] []

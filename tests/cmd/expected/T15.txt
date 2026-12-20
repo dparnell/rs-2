@@ -1,0 +1,80 @@
+
+(0)C:\CT\@15>md p1
+
+(0)C:\CT\@15>md p2
+
+(0)C:\CT\@15>echo @echo p1-a [%1] [%2] 1>p1\xa.cmd
+
+(0)C:\CT\@15>echo @echo p2-a 1>p2\xa.cmd
+
+(0)C:\CT\@15>echo @echo p2-b 1>p2\xb.cmd
+
+(0)C:\CT\@15>echo @echo here 1>xc.cmd
+
+(0)C:\CT\@15>echo @echo p1-c 1>p1\xc.cmd
+
+(0)C:\CT\@15>set OP=<PATH>
+
+(0)C:\CT\@15>set PATH=p1;p2;<PATH>
+
+(0)C:\CT\@15>call xa 1 2
+p1-a [1] [2]
+
+(0)C:\CT\@15>call xb
+p2-b
+
+(0)C:\CT\@15>call xc
+here
+
+(0)C:\CT\@15>call xc.cmd
+here
+
+(0)C:\CT\@15>call .\xc
+here
+
+(0)C:\CT\@15>call p1\xa x y
+p1-a [x] [y]
+
+(0)C:\CT\@15>call p1\xa.cmd x y
+p1-a [x] [y]
+
+(0)C:\CT\@15>call p1/xa x
+p1-a [x] []
+
+(0)C:\CT\@15>call "p1\xa" "a b" c
+p1-a ["a b"] [c]
+
+(0)C:\CT\@15>call "p1\xa.cmd" z
+p1-a [z] []
+
+(0)C:\CT\@15>call xa /z
+p1-a [/z] []
+
+(0)C:\CT\@15>call xa,b;c
+p1-a [b] [c]
+
+(0)C:\CT\@15>call xa=b
+p1-a [b] []
+
+(0)C:\CT\@15>call xa"b"
+{SYS1041 xa"b"}
+
+(1041)C:\CT\@15>call xa.x
+{SYS1041 xa.x}
+
+(1041)C:\CT\@15>call xa.
+{SYS1041 xa.}
+
+(1041)C:\CT\@15>call xa:b
+{SYS1041 xa:b}
+
+(1041)C:\CT\@15>call XA 5
+p1-a [5] []
+
+(1041)C:\CT\@15>call xa 6   & echo amp
+p1-a [6] []
+amp
+
+(1041)C:\CT\@15>xa 7   & echo not reached
+p1-a [7] []
+not reached

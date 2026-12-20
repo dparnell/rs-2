@@ -872,9 +872,10 @@ pub fn call(sh: &mut Shell, args: &str) -> u32 {
     let rc = simple(sh, name, rest, false);
     sh.called = before;
     // A batch file's commands have set ERRORLEVEL, or not.
-    if !batch {
-        sh.rc = rc;
+    if batch {
+        return sh.rc;
     }
+    sh.rc = rc;
     rc
 }
 
@@ -994,6 +995,7 @@ pub fn run_typed(sh: &mut Shell, line: &str, ask: Option<fn() -> Option<String>>
             }
             Err(b) => {
                 complain(&b);
+                sh.bad = true;
                 return 1;
             }
         }

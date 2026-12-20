@@ -1,0 +1,127 @@
+
+(0)C:\CT\@02>echo one 1>f1
+
+(0)C:\CT\@02>type f1
+one
+
+(0)C:\CT\@02>echo two 1>>f1
+
+(0)C:\CT\@02>type f1
+one
+two
+
+(0)C:\CT\@02>echo three  1>f1
+
+(0)C:\CT\@02>type f1
+three
+
+(0)C:\CT\@02>echo first 1>f2
+
+(0)C:\CT\@02>type f2
+first
+
+(0)C:\CT\@02>echo a5 1>f3
+
+(0)C:\CT\@02>type f3
+a5
+
+(0)C:\CT\@02>echo  5>f4
+{SYS1075}
+
+(0)C:\CT\@02>type f4
+
+(0)C:\CT\@02>echo 2  1>f5
+
+(0)C:\CT\@02>type f5
+2
+
+(0)C:\CT\@02>echo x  y 1>f6
+
+(0)C:\CT\@02>type f6
+x  y
+
+(0)C:\CT\@02>echo x 1>"f 7"
+
+(0)C:\CT\@02>type "f 7"
+x
+
+(0)C:\CT\@02>type nosuch  2>e1
+
+(1)C:\CT\@02>type e1
+{SYS0002}
+
+(0)C:\CT\@02>type nosuch  1>e2 2>&1
+
+(1)C:\CT\@02>type e2
+{SYS0002}
+
+(0)C:\CT\@02>type nosuch  2>&1 1>e3
+{SYS0002}
+
+(1)C:\CT\@02>type e3
+
+(0)C:\CT\@02>echo err  1>&2
+err
+
+(0)C:\CT\@02>echo err  1>&2 2>e4
+err
+
+(0)C:\CT\@02>find "two"  0<nosuch
+{SYS0002}
+
+(0)C:\CT\@02>find "o"  0<f1
+
+(1)C:\CT\@02>find "o"  0<f1 1>f8
+
+(1)C:\CT\@02>type f8
+
+(0)C:\CT\@02>echo x  1>\nosuch\f
+{SYS0003}
+
+(0)C:\CT\@02>echo x  1>f10
+
+(0)C:\CT\@02>type f9
+{SYS0002}
+
+(1)C:\CT\@02>type f10
+x
+
+(0)C:\CT\@02>echo x 1>>f11
+
+(0)C:\CT\@02>type f11
+x
+
+(0)C:\CT\@02>dir /b f1 f2 f1?  1>f13
+
+(0)C:\CT\@02>type f13
+F1
+F2
+F1
+F10
+F11
+F13
+
+(0)C:\CT\@02>echo a  1>f14  & echo b 1>>f14
+
+(0)C:\CT\@02>type f14
+a
+b
+
+(0)C:\CT\@02>echo a;b 1>f15
+
+(0)C:\CT\@02>type f15
+a;b
+
+(0)C:\CT\@02>echo1>f16
+
+(0)C:\CT\@02>type f16
+{SYS1075}
+
+(0)C:\CT\@02>echo.1>f17
+
+(0)C:\CT\@02>type f17
+
+
+(0)C:\CT\@02>echo x 1>nul
+
+(0)C:\CT\@02>echo con  1>con

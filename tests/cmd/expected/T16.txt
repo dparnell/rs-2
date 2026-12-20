@@ -1,0 +1,33 @@
+s5-one
+s5-other
+amp
+
+(0)C:\CT\@16>call s1 1
+[s1] [1] [] [] [] []
+
+(0)C:\CT\@16>call s1 2
+[s1] [2] [] [] [] []
+[s1] [a] [] [] [] []
+[s1] [b] [] [] [] []
+[s1] [inner] [] [] [] []
+[s1] [chained] [] [] [] []
+back
+rc-kept
+rc-kept2
+s7 1
+s7 2
+s7-two
+[x]
+
+(0)C:\CT\@16>echo s9-on
+s9-on
+
+(0)C:\CT\@16>echo on
+
+(0)C:\CT\@16>call s8
+
+(0)C:\CT\@16>echo [x]
+[x]
+
+(0)C:\CT\@16>cd
+C:\CT\@16

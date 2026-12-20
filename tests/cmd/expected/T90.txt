@@ -1,0 +1,49 @@
+
+(0)C:\CT\@90>dir /r /b in.txt
+{SYS1003}
+
+(1)C:\CT\@90>call s1 ^x &y
+[s1] [x] [
+{SYS1041 y]}
+
+(1)C:\CT\@90>cmd /c exit 5
+
+(5)C:\CT\@90>echo.1>z0
+
+(5)C:\CT\@90>echo  2>z1
+{SYS1075}
+
+(5)C:\CT\@90>copy z1 z2
+{SYS1049         1}
+
+(0)C:\CT\@90>set AX=a=b
+
+(0)C:\CT\@90>echo a=b
+a=b
+
+(0)C:\CT\@90>set T=if a==a
+
+(0)C:\CT\@90>if a == a echo run
+run
+
+(0)C:\CT\@90>md up
+
+(0)C:\CT\@90>cd up
+
+(0)C:\CT\@90\up>cd ..\
+
+(0)C:\CT\@90>cd
+C:\CT\@90
+
+(0)C:\CT\@90>goto longlabel2
+
+(0)C:\CT\@90>echo label length
+label length
+
+(0)C:\CT\@90>echo (echo a 1>x1.cmd
+
+(0)C:\CT\@90>cmd /c x1
+
+(0)C:\CT\@90>(echo a
+
+{SYS1003}

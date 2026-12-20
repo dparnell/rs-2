@@ -1,0 +1,113 @@
+
+(0)C:\CT\@01>echo hello
+hello
+
+(0)C:\CT\@01>echo   two  spaces
+  two  spaces
+
+(0)C:\CT\@01>echo.
+
+
+(0)C:\CT\@01>echo.x
+x
+
+(0)C:\CT\@01>echo;x
+x
+
+(0)C:\CT\@01>echo,x
+x
+
+(0)C:\CT\@01>echo/x
+x
+
+(0)C:\CT\@01>echo=x
+x
+
+(0)C:\CT\@01>echo:x
+x
+
+(0)C:\CT\@01>echo
+{SYS1075}
+
+(0)C:\CT\@01>echo "a & b | c > d"
+"a & b | c > d"
+
+(0)C:\CT\@01>echo a&b
+a&b
+
+(0)C:\CT\@01>echo a^b
+a^b
+
+(0)C:\CT\@01>echo a>b
+a>b
+
+(0)C:\CT\@01>echo a|b
+a|b
+
+(0)C:\CT\@01>echo "a^&b"
+"a^&b"
+
+(0)C:\CT\@01>echo 100
+100
+
+(0)C:\CT\@01>echo 100%
+100%
+
+(0)C:\CT\@01>echo x
+x
+
+(0)C:\CT\@01>set V=val
+
+(0)C:\CT\@01>echo valval val [val]
+valval val [val]
+
+(0)C:\CT\@01>echo V
+V
+
+(0)C:\CT\@01>echo V
+V
+
+(0)C:\CT\@01>echo val  val
+val  val
+
+(0)C:\CT\@01>echo trailing    1>E1
+
+(0)C:\CT\@01>type E1
+trailing
+
+(0)C:\CT\@01>echo indented
+indented
+
+(0)C:\CT\@01>ECHO Upper
+Upper
+
+(0)C:\CT\@01>Echo;
+{SYS1075}
+
+(0)C:\CT\@01>echo On
+
+(0)C:\CT\@01>echo on
+
+(0)C:\CT\@01>echo off
+silent
+{SYS1074}
+off x
+on x
+quiet
+twice
+
+(0)C:\CT\@01>echo a'b`c!d~e@f#g$h*i(j)k-l_m+n{o}p[q]r\s:t?u
+a'b`c!d~e@f#g$h*i(j)k-l_m+n{o}p[q]r\s:t?u
+
+(0)C:\CT\@01>echo off 1>nul
+still
+
+(0)C:\CT\@01>echo a	tab
+a	tab
+
+(0)C:\CT\@01>echo
+echo x
+echo last  caret
+
+echo x
+echo last  caret

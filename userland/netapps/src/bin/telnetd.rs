@@ -501,7 +501,9 @@ fn serve_pipes(s: &Sock, inp: &mut Input) {
                             last = b;
                             continue;
                         }
-                        let _ = s.send(b"\r\n");
+                        // (CMD shows a line that it reads from a pipe: it
+                        // takes the place of the one shown here.)
+                        let _ = s.send(&b"\x08 \x08".repeat(line.len()));
                         line.extend_from_slice(b"\r\n");
                         let mut w = 0;
                         unsafe { DosWrite(child.stdin, line.as_ptr(), line.len() as u32, &mut w) };

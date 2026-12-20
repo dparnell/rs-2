@@ -1,0 +1,190 @@
+
+(0)C:\CT\@07>set AX=1
+
+(0)C:\CT\@07>echo 1
+1
+
+(0)C:\CT\@07>set ax=2
+
+(0)C:\CT\@07>echo 2
+2
+
+(0)C:\CT\@07>set AX
+AX=2
+
+(0)C:\CT\@07>set AX=
+
+(0)C:\CT\@07>echo []
+[]
+
+(0)C:\CT\@07>set A B=space name
+
+(0)C:\CT\@07>echo space name
+space name
+
+(0)C:\CT\@07>set AX= lead
+
+(0)C:\CT\@07>echo [ lead]
+[ lead]
+
+(0)C:\CT\@07>set AX =trail
+
+(0)C:\CT\@07>echo [ lead] [trail]
+[ lead] [trail]
+
+(0)C:\CT\@07>set AX="q v"
+
+(0)C:\CT\@07>echo "q v"
+"q v"
+
+(0)C:\CT\@07>set AX=val
+
+(0)C:\CT\@07>echo [val   ]
+[val   ]
+
+(0)C:\CT\@07>set
+DPATH=<PATH>
+USER_INI=C:\OS2\OS2.INI
+SYSTEM_INI=C:\OS2\OS2SYS.INI
+ETC=C:\MPTN\ETC
+HELP=C:\OS2\HELP
+GLOSSARY=C:\OS2\HELP\GLOSS
+BOOKSHELF=C:\OS2\BOOK
+MMBASE=<PATH>
+SOMIR=<PATH>
+OS2_SHELL=C:\OS2\CMD.EXE
+PM_HANGTIME=2000
+SCKILLFEATUREENABLED=YES
+MENUSFOLLOWPOINTER=YES
+WORKPLACE__PROCESS=NO
+PATH=<PATH>
+COMSPEC=CMD
+PROMPT=($r)$p$g
+A B=space name
+AX =trail
+AX=val
+
+(0)C:\CT\@07>set NOEQ
+NOEQ=(null)
+
+(0)C:\CT\@07>set AX=1
+
+(0)C:\CT\@07>setlocal
+
+(0)C:\CT\@07>set AX=2
+
+(0)C:\CT\@07>md d1
+
+(0)C:\CT\@07>cd d1
+
+(0)C:\CT\@07\d1>echo 2
+2
+
+(0)C:\CT\@07\d1>cd
+C:\CT\@07\d1
+
+(0)C:\CT\@07\d1>endlocal
+
+(0)C:\CT\@07>echo 1
+1
+
+(0)C:\CT\@07>cd
+C:\CT\@07
+
+(0)C:\CT\@07>endlocal
+
+(0)C:\CT\@07>setlocal
+
+(0)C:\CT\@07>setlocal
+
+(0)C:\CT\@07>set AX=3
+
+(0)C:\CT\@07>endlocal
+
+(0)C:\CT\@07>echo 1
+1
+
+(0)C:\CT\@07>cmd /c set AX=9
+
+(0)C:\CT\@07>echo 1
+1
+
+(0)C:\CT\@07>path
+PATH=<PATH>
+
+(0)C:\CT\@07>path <PATH>
+
+(0)C:\CT\@07>path
+PATH=<PATH>
+
+(0)C:\CT\@07>set PATH
+PATH=<PATH>
+
+(0)C:\CT\@07>path ;
+
+(0)C:\CT\@07>path
+PATH=
+
+(0)C:\CT\@07>set PATH=C:\OS2
+
+(0)C:\CT\@07>path=<PATH>
+
+(0)C:\CT\@07>path
+PATH=<PATH>
+
+(0)C:\CT\@07>dpath
+DPATH=<PATH>
+
+(0)C:\CT\@07>dpath c:\os2
+
+(0)C:\CT\@07>dpath
+DPATH=c:\os2
+
+(0)C:\CT\@07>dpath ;
+
+(0)C:\CT\@07>dpath
+DPATH=
+
+(0)C:\CT\@07>prompt $n$g
+
+C>echo x
+x
+
+C>prompt [$q$l$g$b$$$a$c$f$s$h]
+
+[=<>|$&()  ]echo x
+x
+
+[=<>|$&()  ]prompt ($r)$p$g
+
+(0)C:\CT\@07>echo x
+x
+
+(0)C:\CT\@07>prompt
+
+[C:\CT\@07]echo x
+x
+
+[C:\CT\@07]prompt ($r)$p$g
+
+(0)C:\CT\@07>set X=1  & echo a
+a
+
+(0)C:\CT\@07>echo [1]
+[1]
+
+(0)C:\CT\@07>set Y=1   & echo a
+a
+
+(0)C:\CT\@07>echo [1 ]
+[1 ]
+
+(0)C:\CT\@07>set beginlibpath=c:\x
+
+(0)C:\CT\@07>set beginlibpath
+BEGINLIBPATH=<PATH>
+
+(0)C:\CT\@07>echo <PATH>
+<PATH>
+
+(0)C:\CT\@07>set beginlibpath=

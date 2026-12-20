@@ -560,8 +560,9 @@ pub fn inject(sid: u32, bytes: &[u8]) {
 
 // ---- Line input ----
 
-/// Read a line with the editing keys: Left/Right, Home/End, Ins (insert
-/// or overwrite), Del, Backspace, Esc (clear), F1/F3 (copy one/the rest
+/// Read a line with the editing keys: Left/Right (with Ctrl: by word),
+/// Home/End (with Ctrl: delete to there), Ins (insert or overwrite), Del,
+/// Backspace, Esc (clear), F1/F3 (copy one/the rest
 /// from the previous line); with `history`, Up and Down step through the
 /// lines read before (as DOSKEY does: what CMD and other programs read
 /// from CON). Ends at `turnaround` (CR), which is not stored. None if
@@ -612,12 +613,43 @@ pub fn read_line(sid: u32, max: usize, echo: bool, turnaround: u8, history: bool
                 let n = ed.buf.len();
                 ed.move_to(n);
             }
+            // Ctrl+Left / Ctrl+Right: to a word's start.
+            (_, 0x73) => {
+                let word = |i: usize| ed.buf[i] != b' ' && (i == 0 || ed.buf[i - 1] == b' ');
+                let to = (0..ed.pos).rev().find(|&i| word(i)).unwrap_or(0);
+                ed.move_to(to);
+            }
+            (_, 0x74) => {
+                let word = |i: usize| ed.buf[i] != b' ' && ed.buf[i - 1] == b' ';
+                let to = (ed.pos + 1..ed.buf.len()).find(|&i| word(i)).unwrap_or(ed.buf.len());
+                ed.move_to(to);
+            }
+            // Ctrl+End / Ctrl+Home: delete to the end / to the start.
+            (_, 0x75) => {
+                for _ in ed.pos..ed.buf.len() {
+                    ed.delete();
+                }
+            }
+            (_, 0x77) => {
+                for _ in 0..ed.pos {
+                    ed.backspace();
+                }
+            }
             (_, 0x52) => insert = !insert,
             (_, 0x53) => ed.delete(),
             // Up / Down: the previous / next line of the history.
             (_, 0x48 | 0x50) if history => {
-                let next = if k.scan == 0x48 { at.checked_sub(1) } else { (at < lines.len()).then_some(at + 1) };
-                let Some(next) = next else { continue };
+                // (round in a circle, as CMD's on OS/2)
+                let n = lines.len();
+                if n == 0 {
+                    continue;
+                }
+                let next = match (k.scan, at) {
+                    (0x48, 0) => n - 1,
+                    (0x48, _) => at - 1,
+                    (_, i) if i == n => 0,
+                    _ => at + 1,
+                };
                 if at == lines.len() {
                     typed = ed.buf.clone();
                 }
