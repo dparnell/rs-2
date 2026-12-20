@@ -1,12 +1,17 @@
-# rs2's LAN requester
+# rs2 on a LAN: the requester and the server
 
 rs2 reaches files and printers on network shares the way OS/2 Warp 4's
 File and Print Client (the IBM LAN Server requester) does: network
 drives and printer ports with NET USE, `\\SERVER\SHARE` names in every
 file call, NET VIEW, the LAN Server API (NETAPI.DLL, NETAPI32.DLL), and
 the Workplace Shell's Network folder. The servers are today's: SMB 2.0.2
-and 2.1 with NTLMv2 logons (Windows 10 and later, Samba, macOS), and
-SMB1 (NT LM 0.12) for servers that speak nothing newer.
+to 3.1.1 with NTLMv2 logons, signing and encryption (Windows 10 and
+later, Samba, macOS), and SMB1 (NT LM 0.12) for servers that speak
+nothing newer.
+
+rs2 is also a server, as IBM's Peer services made Warp 4 one: it shares
+its directories and print queues with Windows, macOS, Linux and other rs2
+computers ("The server" below).
 
 ```
  NET.EXE   OS/2 programs ── NETAPI32.DLL (32-bit)   PMWP: Network folder,
@@ -26,9 +31,9 @@ SMB1 (NT LM 0.12) for servers that speak nothing newer.
 ## crates/smb
 
 A `no_std` + `alloc` crate with no kernel dependencies, tested on the
-host (`cargo test -p smb`: unit tests with the MS-NLMP NTLMv2 vectors
-and RFC hash vectors, and six live tests that start
-`tools/scripts/smbhost.py` and run a whole session over TCP). Messages go
+host (`cargo test -p smb`: unit tests with the MS-NLMP NTLMv2, RFC and
+MS-SMB2 key vectors, live tests that start `tools/scripts/smbhost.py`, and
+with `SAMBA=1` tests against real Samba servers). Messages go
 through a `Transport` (a connected byte stream); time and random numbers
 come from an `Env`.
 
@@ -37,7 +42,9 @@ come from an `Env`.
 | `crypto` | MD4, MD5, SHA-256, HMAC, RC4 |
 | `ntlm` | NTLMSSP NEGOTIATE/CHALLENGE/AUTHENTICATE with NTLMv2 and LMv2 responses, key exchange (the exported session key), anonymous logons; SPNEGO NegTokenInit/NegTokenResp |
 | `netbios` | RFC 1001/1002 names, the session service's SESSION REQUEST, NBNS name queries and node status, LMHOSTS (`#DOM:` tags) |
-| `smb2` | SMB 2.0.2 and 2.1: NEGOTIATE (also the answer to an SMB1 multi-protocol negotiate, with the 2.??? wildcard), SESSION_SETUP, TREE_CONNECT, CREATE, CLOSE, READ, WRITE, FLUSH, QUERY_DIRECTORY (FileFullDirectoryInformation), QUERY_INFO and SET_INFO (basic, end of file, rename, disposition, full EA list, file system size), IOCTL (pipe transceive), ECHO, LOGOFF; HMAC-SHA256 signing when the server requires it |
+| `smb2` | SMB 2.0.2, 2.1, 3.0, 3.0.2 and 3.1.1: negotiation (with the preauthentication hash of 3.1.1 and the signed validation of 3.0), sessions, trees, files, directories, EAs, pipes; large reads and writes as several requests in flight at once, within the server's credits (up to 256 KB each from 2.1 on); a path's open, query and close in one compound message; read leases, lease breaks and byte-range locks |
+| `secure` | signatures (HMAC-SHA256; AES-CMAC from 3.0), encryption (AES-128/256 in GCM or CCM mode), key derivation; used by the client and the server. A signed or encrypted request needs a signed or encrypted response |
+| `discover`, `announce` | mDNS and WS-Discovery: asking for servers, and answering those who ask |
 | `smb1` | NT LM 0.12: extended security (NTLMSSP) or NTLMv2 in the password fields, TREE_CONNECT_ANDX, NT_CREATE_ANDX, READ_ANDX/WRITE_ANDX, TRANS2 FIND_FIRST2/NEXT2, QUERY/SET_PATH/FILE_INFORMATION (EAs as OS/2 FEA lists), QUERY_FS_INFORMATION, DELETE, RENAME, (DELETE_)CREATE_DIRECTORY, TRANSACTION on `\PIPE\LANMAN`; MD5 signing |
 | `rpc` | DCE/RPC (NDR) BIND and srvsvc NetrShareEnum level 1 for SMB2 servers; RAP NetShareEnum and NetServerEnum2 for SMB1 servers |
 | `connect` | the NetBIOS session request (port 139), the SMB1 negotiate that offers SMB 2.002 and 2.???, then SMB2 or SMB1 and the logon |
@@ -45,8 +52,7 @@ come from an `Env`.
 
 Both dialects implement one `Session` trait (open, read, write, list,
 stat, set attributes and times, mkdir, rmdir, delete, rename, EAs, free
-space, share and server lists). Requests are one at a time, at most
-64 KB each (one SMB2 credit); names are converted between OS/2's code
+space, share and server lists). Names are converted between OS/2's code
 page 850 and Unicode.
 
 ## The redirector: `kernel/src/fs/redir.rs`
@@ -78,6 +84,16 @@ The kernel's "LAN" file system, the role of IBM's NETWKSTA.200.
   EA lists, SMB1 FEA lists; replacing a list removes names no longer in
   it). FILETIMEs (UTC) become FDATE/FTIME in local time by the system's
   time zone (ARCHITECTURE.md "Time zone").
+* **Cache** (`redircache.rs`): an open asks for a read lease. While the
+  server lets it last, blocks of 64 KB read from the file are kept (32 per
+  file, 16 MB in all), and a file read from front to back is read ahead
+  (up to 1 MB). The server takes the lease back when another computer
+  changes the file, which empties the cache. Writes go to the server at
+  once. All opens of a file on this computer share one lease.
+* **Locks and sharing modes** are the server's: DosSetFileLocks and the
+  deny modes of DosOpen hold against other computers too. After a
+  reconnect an open file is opened and locked again.
+* **This computer's own name** leads to its own server over loopback.
 * **UNC paths**: `path::canonical` maps `\\SERVER\SHARE\...` to a
   pseudo-drive from 32 up (one per share named), whose `FullPath`
   displays as the UNC name again; `fs::drive` makes a RedirFs for it. A
@@ -113,33 +129,101 @@ Lists are text, one entry per line, fields separated by tabs.
 ## Browsing
 
 NetServerEnum2 (NET VIEW, the Network folder) lists the LMHOSTS
-entries, the servers sessions were set up with, the master browser of
-the workgroup when NBNS knows one (`WORKGROUP<1D>`, then a node status
-for its name), and what the browse lists of SMB1 servers among them add
-(RAP NetServerEnum2). Each server's workgroup comes from LMHOSTS
-(`#DOM:`), else from its NTLM challenge (the NetBIOS domain name), else
-the requester's own. SMB2 servers keep no browse list, and WS-Discovery
-and mDNS are not used.
+entries, the servers sessions were set up with, this computer when its
+server runs, and what answers to these questions, asked side by side:
+
+* **mDNS** (`_smb._tcp.local`): macOS, NAS boxes, Samba with Avahi, rs2.
+* **WS-Discovery**: Windows 10 and later, Samba with wsdd, rs2. The
+  computer's name and workgroup come from its metadata, asked over HTTP.
+* **NetBIOS**: the workgroup's master browser (`WORKGROUP<1D>`) and the
+  browse lists of SMB1 servers (RAP NetServerEnum2).
+
+Answers are awaited for 1.3 s and believed for 10 minutes; a list younger
+than 30 s is not asked for again. `discovery = no` turns mDNS and
+WS-Discovery off. Each server's workgroup comes from LMHOSTS (`#DOM:`),
+WS-Discovery or its NTLM challenge, else it is the requester's own. A name
+found this way is also resolved this way.
 
 ## Configuration: IBMLAN.INI
 
 `\IBMLAN\IBMLAN.INI` on the boot drive (rs2 ships a default):
 
-```
-[requester]
-  computername = RS2
-  domain = WORKGROUP
-  othdomains =
-  wins =                 rs2: address[:port] of a WINS server (NBNS)
-  smbport = 445          rs2: the SMB ports (for test servers)
-  nbport = 139
-  lmhosts =              rs2: default %ETC%\LMHOSTS
-```
+| `[requester]` | |
+|---|---|
+| `computername`, `domain`, `othdomains` | this computer's name, its workgroup, others to show |
+| `wins` | rs2: address[:port] of a WINS server (NBNS) |
+| `smbport`, `nbport` | rs2: the ports of servers (445, 139; for test servers) |
+| `lmhosts` | rs2: default `%ETC%\LMHOSTS` |
+| `encrypt` | rs2: `yes` uses only encrypted sessions (SMB 3) |
+| `discovery` | rs2: `no` asks nobody with mDNS and WS-Discovery |
+
+| `[server]` | |
+|---|---|
+| `autostart` | `yes`: the desktop starts the server as it starts |
+| `port` | 445 |
+| `guest` | `yes` lets in users without an account, as \*GUESTS |
+| `signing` | `required` accepts only signed messages |
+| `encrypt` | `yes` accepts only encrypted ones (SMB 3) |
+| `announce` | `no`: others do not find this computer by themselves |
+| `srvcomment` | what is told about it |
 
 NET START REQUESTER switches (`/COMPUTERNAME:x`, `/DOMAIN:x`,
 `/OTHDOMAINS:a,b`) take precedence; the computer name defaults to
 %HOSTNAME%. NETAPI's NetConfigGet(2)/GetAll(2) read the file and
 Net32ConfigSet writes it.
+
+## The server
+
+`OS2\SMBSRV.EXE` (`userland/lanreq/src/bin/smbsrv.rs`), started by NET
+START SERVER, NetServiceInstall, the notebook or the desktop. The protocol
+is `crates/smbsrv`: SMB 2.0.2 to 3.1.1 without an operating system (frames
+in, frames out, files behind a `Host` trait), so the same code runs under
+`cargo test`. It has NTLMv2 logons, signing, encryption, sharing modes,
+byte-range locks, EAs, print shares (a file written there becomes a job of
+the queue) and the share list (srvsvc). It grants no oplocks or leases, so
+clients do not cache.
+
+Each client has a thread, at most 64. Files are used with the server's own
+rights; what a client may do is decided by the access control profiles:
+
+* An **account** has a name, a password and perhaps the type
+  administrator. Administrators may use everything that is shared.
+* An **access control profile** gives users and groups letters for a
+  resource: R read, W write, C create, X run, D delete, A attributes, P
+  permissions, N nothing, Y print. The nearest profile above a file
+  counts. Without one only administrators get in.
+* What the letters amount to for a share is read only or read and write,
+  as SMB clients are told.
+
+| File | What |
+|------|------|
+| `\IBMLAN\LSSHARE.INI` | the shares (those "shared whenever the server starts") |
+| `\IBMLAN\LSUSE.INI` | the saved connections |
+| `\IBMLAN\ACCOUNTS\ACCOUNTS.INI` | users, groups, access control profiles |
+
+The names are IBM's, the contents text. ACCOUNTS.INI holds the NT hashes of
+the passwords, which NTLM needs and which are as good as the passwords: the
+server never shares that directory, whatever the permissions say. Keep it
+off backups others can read.
+
+The server answers mDNS, WS-Discovery and NetBIOS name queries, so Windows'
+Network folder, macOS's Finder and NET VIEW show the computer.
+
+NET.EXE, NETAPI and the desktop talk to it through a named pipe
+(`userland/lanreq/src/server.rs` describes the commands). NET STOP SERVER
+ends it.
+
+### To share a directory
+
+```
+NET USER DANIEL * /ADD
+NET SHARE DATA=C:\DATA
+NET ACCESS C:\DATA /ADD DANIEL:RWCXDA
+NET START SERVER
+```
+
+or Start sharing... in the directory's menu. From elsewhere:
+`\\RS2\DATA` (Windows, OS/2), `smb://rs2.local/DATA` (macOS).
 
 ## NET.EXE
 
@@ -154,6 +238,8 @@ USE and VIEW start the requester when it is not running.
   [/USER:name]`, `NET USE LPTn: \\server\queue`, `NET USE \\server\share`
   (deviceless); `NET USE d: /DELETE` (asks before closing open files;
   `/YES`, `/NO`).
+* `NET USE d: \\server\share /PERSISTENT:YES` saves a connection; NET
+  LOGON makes the saved ones again.
 * `NET VIEW` (servers and remarks), `NET VIEW \\server` (shares, types,
   the local names they are used as), `/DOMAIN[:name]`.
 * `NET START [REQUESTER [/switches]]`, `NET STOP REQUESTER` (lists the
@@ -161,6 +247,10 @@ USE and VIEW start the requester when it is not running.
 * `NET LOGON [user [password|*]] [/DOMAIN:name]`, `NET LOGOFF` (IBM's
   are LOGON.EXE and LOGOFF.EXE of UPM; rs2 has them in NET).
 * `NET CONFIG [REQUESTER]`.
+* The server: `NET START SERVER`, `NET STOP SERVER`, `NET SHARE
+  [name[=directory | =queue]] [/REMARK:text] [/USERS:n | /UNLIMITED]
+  [/PERMISSIONS:letters] [/PERSISTENT:NO] [/DELETE]`, `NET USER`, `NET GROUP`, `NET ACCESS`, `NET
+  SESSION`, `NET FILE`, `NET STATISTICS`. `NET HELP` lists them.
 
 ## NETAPI.DLL and NETAPI32.DLL
 
@@ -177,17 +267,18 @@ ERROR_MORE_DATA or NERR_BufTooSmall as LAN Server gives them.
 | Call | Levels / what |
 |------|---------------|
 | NetUseAdd, NetUseDel, NetUseEnum, NetUseGetInfo | use_info_0/1 |
-| NetShareEnum, NetShareGetInfo | share_info_0/1 of a remote server |
+| NetShareEnum, NetShareGetInfo | share_info_0/1 of a server; 0/1/2 of this computer |
+| NetShareAdd, NetShareDel | this computer's shares, until the server stops (share_info_2) |
 | NetServerEnum2, NetServerGetInfo | server_info_0/1; SV_TYPE_DOMAIN_ENUM lists the workgroups |
 | NetWkstaGetInfo | wksta_info_10 (computer, user, workgroup, logon domain, other domains) |
 | NetWkstaSetUID2 | logon and logoff (what UPM's LAN logon calls) |
 | NetUserValidate2 | accepted (the server checks the password at connection time) |
-| NetServiceInstall, NetServiceControl, NetServiceEnum, NetServiceGetInfo | the REQUESTER service (start, interrogate, stop) |
+| NetServiceInstall, NetServiceControl, NetServiceEnum, NetServiceGetInfo | the REQUESTER and SERVER services (start, interrogate, stop) |
 | NetConfigGet, NetConfigGetAll, NetConfigGet2, NetConfigGetAll2, Net32ConfigSet | IBMLAN.INI |
 | NetAccessGetUserPerms | full rights on a resource that can be reached (the server checks each operation) |
 | NetGetDCName | NERR_DCNotFound (workgroups have no domain controller) |
 
-Everything else (server administration, users and groups on a domain
+Everything else (administration of other servers, users and groups on a domain
 controller, auditing, messaging and aliases, mailslots, remote IPL,
 DASD limits) returns ERROR_NOT_SUPPORTED.
 
@@ -197,12 +288,12 @@ DASD limits) returns ERROR_NOT_SUPPORTED.
 starts the requester and holds a network group (WPNetgrp, real name
 `\\GROUP`) per workgroup; a group holds its servers (WPServer,
 `\\SERVER`), a server its disk shares and print queues (WPSharedDir,
-`\\SERVER\SHARE`: a folder on the UNC name, so opening a disk share shows
-its files and subfolders). A share's menu has Assign drive (the next
-free letter from Z: down; the drive appears in the Drives folder, which
-is refreshed) or, for a print queue, Assign port (LPT3, LPT2 or LPT1:
-a printer object on that port prints to the server's queue through
-rs2's spooler), and Unassign. The Network page shows the requester's
+`\\SERVER\SHARE`: a folder on the UNC name, so opening a disk share its files and subfolders). A share's menu has Assign drive (a dialog:
+the letter, and whether to connect again at logon; the drive appears in
+the Drives folder, which is refreshed) or, for a print queue, Assign port
+(LPT3, LPT2 or LPT1: a printer object on that port prints to the server's
+queue through rs2's spooler), and Unassign. A server that refuses the user
+asks for a logon. The Network page shows the requester's
 state.
 
 Print queues show in a server's folder as **network printers**
@@ -223,6 +314,29 @@ shared directory's Access control (what the user may do there, tried on
 the server). Groups, servers, shares and network printers have rs2's own
 icons.
 
+### Sharing (`userland/pmwp/src/sharing.rs`)
+
+IBM's Peer services added two objects and menu items to the desktop. rs2
+has them too, modelled on IBM's (LSPRWPS.DLL's dialogs, menus and help,
+studied, not copied):
+
+* **Shared Resources and Network Connections** (`<PEER_WKST>`, in the
+  Connections folder): a notebook with the pages Identity, Connections,
+  Shares, Permissions, Users, Groups and Configuration, and Statistics,
+  Open files, Active sessions and Start or Stop server in its menu.
+* **Network User Account** (`<PEER_USER>`): who is logged on, and the
+  password of their account on this computer.
+* Directories, drives and printers have **Start sharing...** in their
+  menus, or Stop sharing, Update share... and Manage access....
+
+When the desktop starts, it starts the server if `autostart` says so, and
+asks for a logon if connections are saved; the logon makes them again.
+
+Different from IBM's: a directory's settings have no "Shares" page (its
+menu does the same), there are no Applications and Assignments pages (they
+need a domain controller), and the Configuration page has rs2's few options
+instead of the sizes of IBM's tables.
+
 ## Testing
 
 ```
@@ -230,6 +344,11 @@ cargo test -p smb                       # host: unit tests and live sessions wit
 tools/scripts/lantest.sh [seconds]      # QEMU: LANTEST.EXE and LANTEST.CMD against smbhost.py
 tools/scripts/lanwps.sh                 # QEMU desktop: the Network folder down to a share, Drives
 tools/scripts/lanprint.sh               # QEMU desktop: a network printer, a job on the server's queue
+cargo test -p smbsrv                    # host: the server, with crates/smb as its client
+tools/scripts/lanserver.sh              # QEMU: SMBSRV and the NET commands; clients: crates/smb, smbclient, a second rs2
+tools/samba/matrix.sh up                # real Samba servers in containers (Apple's `container`)
+SAMBA=1 cargo test -p smb --test samba  # host: the client against them
+tools/scripts/lansamba.sh               # QEMU: LANTEST.EXE against them, one machine per configuration
 ```
 
 `tools/scripts/smbhost.py` is a standard-library SMB server for the
@@ -256,7 +375,8 @@ tools/lantest/LMHOSTS -> MPTN\ETC\LMHOSTS
 tools/lantest/LANTEST.CMD -> RS2\LANTEST.CMD
 ```
 
-`RS2\LANTEST.EXE` (56 checks): starting the requester, logon, the server
+`RS2\LANTEST.EXE` (`/LOCAL`: the NETAPI calls about this computer's
+server; else the checks of a server): starting the requester, logon, the server
 and share lists, NET USE X: (twice: ERROR_ALREADY_ASSIGNED; a missing
 share: ERROR_BAD_NET_NAME), NETAPI32's NetWkstaGetInfo, NetUseEnum
 (and ERROR_MORE_DATA with a small buffer), NetUseGetInfo, NetShareEnum,
@@ -283,28 +403,33 @@ cut short: the boot loader kept only 255 bytes of the kernel command
 line, so WPSTEST ran out of commands and waited for PMSHELL. It keeps
 1023 bytes now, and `xtask run` refuses a longer `--init`.)
 
-Results (2026-11-04): `cargo test -p smb` 18 passed; LANTEST 56 of 56
-and the host checks (7) pass; `lanwps.sh` shows WORKGROUP in the Network
+Results (2026-12-20): `cargo test -p smb` 18 unit tests and 8 against
+Samba (2.1, 3.0, 3.1.1, signed, encrypted); `cargo test -p smbsrv` 11;
+LANTEST 57 of 57 against smbhost.py with the host checks (7), 73 of 73
+against each of three Samba configurations, 72 of 72 from one rs2 to
+another's server; Samba's smbclient against rs2 with every dialect. macOS
+logs on to rs2 and mounts a share; its file access was not checked. Not
+tried: a Windows client or server, and being found by another real
+computer.
+
+Results (2026-11-04): `lanwps.sh` shows WORKGROUP in the Network
 folder, SMBHOST in it, the DATA, PUBLIC and LASER (printer) shares, DATA's
 files, and drive Y: in the Drives folder. APITEST and NETTEST (its
 loopback, DHCP, ping and DNS checks) still pass with the requester in.
 
 ## Gaps
 
-* SMB 3.x (encryption, AES signing) is not offered: servers that
-  require it (Windows with "Reject unencrypted access") refuse rs2. Kerberos
-  is not used (NTLMv2 only), nor DFS referrals.
-* One request at a time per server, 64 KB each; no oplocks or leases (no
-  client-side caching), byte-range locks (DosSetFileLocks on network
-  files) are not sent to the server (they are checked between this
-  machine's opens only, as local files' locks), sharing modes are checked locally
-  only.
+* Logons are NTLMv2 only: no Kerberos, so no Active Directory members that
+  refuse NTLM. No DFS referrals.
+* SMB3's multichannel, persistent handles and compression are not used.
+* The server grants no oplocks, leases or durable handles, sends no change
+  notifications (clients refresh by themselves), and tells read only from
+  read and write, not each letter. It has no SMB1.
 * LAN Manager dialects older than NT LM 0.12 (LANMAN2.1 and before) are
   not spoken.
-* Browsing knows only LMHOSTS, the servers used, NBNS master browsers and
-  SMB1 browse lists; no WS-Discovery or mDNS.
-* NETAPI: the server-side and domain administration calls are not there;
-  IBM's NET.EXE (16-bit) needs NETAPI internals (NetIMakeLMFileName,
-  NetISort, I_NetPathType) rs2 does not provide.
+* NETAPI: administration of other servers and domains is not there; users,
+  groups, access profiles, sessions and files of this computer are only in
+  NET.EXE and the notebook. IBM's NET.EXE (16-bit) needs NETAPI internals
+  (NetIMakeLMFileName, NetISort, I_NetPathType) rs2 does not provide.
 * Without a time zone (`SET TZ=` in CONFIG.SYS) servers' times are shown
   in UTC.

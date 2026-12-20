@@ -681,17 +681,22 @@ Configuration notebook (TCPCFG2),
 so none of IBM's are needed ([NETWORK.md](NETWORK.md#rs2s-tcpip-applications));
 IBM's above still run in their place.
 
-## LAN requester
+## LAN requester and server
 
 rs2's own NET.EXE, NETAPI.DLL and NETAPI32.DLL ([LAN.md](LAN.md)) take
-the place of IBM's File and Print Client.
+the place of IBM's File and Print Client, and SMBSRV.EXE that of Peer's
+server.
 
 | Server or program | Status | Notes |
 |-------------------|--------|-------|
 | tools/scripts/smbhost.py (SMB 2.1, 2.0.2, SMB1) | works | All dialects, signing, the NetBIOS session service and NBNS (host tests, and LANTEST/LANTEST.CMD in QEMU: NET USE, DIR, COPY, XCOPY, COMP, MD/RD, REN, ATTRIB, DEL, 5 MB files byte for byte, EAs, printing to a redirected LPT). |
 | IBM's XCOPY.EXE, CMD.EXE's COPY/DIR/MD/RD/REN/DEL | works | On a network drive (LANTEST.CMD). |
 | IBM NET.EXE (LAN Server 5.0 requester, 16-bit) | not working | Needs NETAPI internals rs2 does not provide (NetIMakeLMFileName for its NET.MSG path, NetISort, I_NetPathType) and IBM's NET.MSG. |
-| Windows, Samba, macOS servers | not tried | No real SMB server was reachable from the tests. |
+| Samba 4 as the server (SMB 2.0.2-3.1.1, signed, encrypted) | works | tools/scripts/lansamba.sh: 73 checks for each of three configurations. |
+| Windows and macOS as the server | not tried | Windows computers are found with WS-Discovery and shown in the Network folder. |
+| rs2's own server from rs2, smbclient | works | tools/scripts/lanserver.sh; smbclient with every dialect from 2.0.2. |
+| rs2's own server from macOS | partly tried | Logon and mount; file access not checked. |
+| rs2's own server from Windows | not tried | |
 
 ## Messages and national language support
 

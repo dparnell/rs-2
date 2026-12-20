@@ -943,3 +943,11 @@ file (docs/WIN32.md).
 - done: first version (docs/LAN.md): SMB 2.0.2/2.1 and SMB1 client with
   NTLMv2 and signing, NetBIOS over TCP, the redirector (network drives,
   UNC paths, LPTn), NET.EXE, NETAPI/NETAPI32, the Network folder
+- done (2026-12-20): SMB 3.0 to 3.1.1 (signing, encryption), requests in
+  flight together, a cache with leases and read-ahead, locks and sharing
+  modes on the server, servers found with mDNS and WS-Discovery, saved
+  connections
+- done (2026-12-20): the server (SMBSRV.EXE) for Windows, macOS, Linux and
+  rs2: shares, accounts, groups, access control, NET commands, the Shared
+  Resources and Network Connections notebook, sharing in the menus of
+  directories, drives and printers

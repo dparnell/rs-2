@@ -24,7 +24,7 @@ programs (IBM FTP, TELNET, FINGER, RXSOCK, the Toolkit samples) run.
                                        USBNET.KMD (USB CDC ECM/NCM, over xhci)
 ```
 
-The LAN requester (SMB file and print sharing: network drives, UNC
+The LAN requester and server (SMB file and print sharing: network drives, UNC
 names, NET.EXE, NETAPI, the Network folder) is described in
 [LAN.md](LAN.md); it uses the kernel socket calls below.
 
@@ -370,10 +370,16 @@ way to the guest.
 `PING [-c count] [-s size] [-w ms] host` (`OS2\PING.EXE`) uses a raw ICMP
 socket.
 
+## Multicast
+
+A socket joins and leaves groups with IP_ADD_MEMBERSHIP and
+IP_DROP_MEMBERSHIP; the stack reports them with IGMP, and the drivers then
+take all multicast frames. SMBSRV.EXE uses it to be found (mDNS and
+WS-Discovery, [LAN.md](LAN.md)).
+
 ## Gaps
 
-* No multicast/IGMP (the NICs' multicast filters are empty; NetBIOS
-  over TCP/IP's name service uses broadcasts, which work), no IPv6, no
+* No IPv6, no
   ICMP redirects or path MTU discovery, no routing protocols (RIP).
 * Interrupts of PCI devices other than the NICs still come through MSI
   only; the AML walker runs no methods, so routing tables computed at
@@ -422,7 +428,7 @@ result buffers are too.
   loopback sockets; `accept_and_recv()` and `send_file()` are composed
   of the basic calls. Raw sockets of protocol 0 (opened just for ioctls)
   are IPPROTO_RAW. Options the stack lacks but programs set in passing
-  (IP TTL/TOS/multicast, SO_DEBUG, TCP_MAXSEG) are accepted and ignored.
+  (IP TTL/TOS, SO_DEBUG, TCP_MAXSEG) are accepted and ignored.
 * **ioctl/os2_ioctl**: FIONBIO, FIONREAD, FIOASYNC, SIOCATMARK; the
   interface queries SIOCGIFCONF, SIOCGIFADDR, SIOCGIFFLAGS,
   SIOCGIFBRDADDR, SIOCGIFNETMASK, SIOCGIFDSTADDR, SIOCGIFMETRIC,

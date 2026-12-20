@@ -147,8 +147,8 @@ WIN16's USER and GDI core (plan: docs/WIN32.md).
 
 ## Later
 
-- LAN requester (docs/LAN.md): SMB 3 (encryption), oplocks and caching,
-  byte-range locks, IBM's NET.EXE on rs2's NETAPI, NFS
+- LAN (docs/LAN.md): leases and change notification in the server, checks
+  with Windows, Kerberos, IBM's NET.EXE on rs2's NETAPI, NFS
 - MMPM/2: MPEG and Indeo video, IBM's Ultimotion codebook (rs2 draws
   those blocks flat), multiple images per file, compound files (RIFF CF)
 - self-hosting: rs2 builds its own ISO; left: rustdoc, cargo's network
