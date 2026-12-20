@@ -25,6 +25,10 @@ pub struct Options {
     /// Do not offer SMB2 (testing the SMB1 path).
     pub smb1_only: bool,
     pub client_guid: [u8; 16],
+    /// The newest SMB2 dialect to offer (0: the newest there is).
+    pub max_dialect: u16,
+    /// Encrypt everything, and refuse a server that cannot.
+    pub encrypt: bool,
 }
 
 /// Negotiate and log on over a connected transport.
@@ -33,8 +37,8 @@ pub fn connect(mut t: Box<dyn Transport + Send>, env: Box<dyn Env + Send>, o: &O
         crate::netbios_session(&mut *t, &o.server, &o.calling)?;
     }
     if o.smb2_only {
-        let mut s = Smb2::new(t, env, &o.server, 0);
-        s.negotiate(o.client_guid)?;
+        let mut s = Smb2::new(t, env, o, 0);
+        s.negotiate()?;
         s.session_setup(&o.cred)?;
         return Ok(Box::new(s));
     }
@@ -49,13 +53,16 @@ pub fn connect(mut t: Box<dyn Transport + Send>, env: Box<dyn Env + Send>, o: &O
     crate::send_frame(&mut *t, &neg)?;
     let m = crate::recv_frame(&mut *t)?;
     if m.len() >= 64 && &m[..4] == b"\xfeSMB" {
-        let mut s = Smb2::new(t, env, &o.server, 1);
+        let mut s = Smb2::new(t, env, o, 1);
         s.negotiated(&m)?;
         if s.dialect == smb2::DIALECT_WILDCARD {
-            s.negotiate(o.client_guid)?;
+            s.negotiate()?;
         }
         s.session_setup(&o.cred)?;
         return Ok(Box::new(s));
+    }
+    if o.encrypt {
+        return Err(Error::NoDialect);
     }
     if m.len() >= 35 && &m[..4] == b"\xffSMB" {
         if m[5] != 0 || m[32] == 1 {

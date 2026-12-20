@@ -11,7 +11,7 @@ use crate::ntlm::{self, Credentials};
 use crate::status as st;
 use crate::wire::{from_utf16, slice, u16_at, u32_at, u64_at, utf16, Buf};
 use crate::{
-    Action, DirEntry, Ea, Env, Error, FileAttrs, FileId, FsSize, OpenArgs, Result, ServerInfo, SetBasic, ShareInfo, ShareKind, Transport, Tree,
+    Action, DirEntry, Ea, Env, Error, FileAttrs, FileId, FsSize, OpenArgs, Opened, Result, ServerInfo, SetBasic, ShareInfo, ShareKind, Transport, Tree,
 };
 
 pub const CREATE_DIRECTORY: u8 = 0x00;
@@ -22,6 +22,9 @@ pub const DELETE: u8 = 0x06;
 pub const RENAME: u8 = 0x07;
 pub const TRANSACTION: u8 = 0x25;
 pub const ECHO: u8 = 0x2B;
+pub const LOCKING_ANDX: u8 = 0x24;
+/// LOCKING_ANDX type: 64-bit ranges.
+const LOCK_LARGE: u8 = 0x10;
 pub const READ_ANDX: u8 = 0x2E;
 pub const WRITE_ANDX: u8 = 0x2F;
 pub const TRANSACTION2: u8 = 0x32;
@@ -439,6 +442,18 @@ pub fn parse_fealist(b: &[u8]) -> Vec<Ea> {
     v
 }
 
+impl Smb1 {
+    /// LOCKING_ANDX with one 64-bit range, without waiting.
+    fn locking(&mut self, tid: u32, f: FileId, off: u64, len: u64, typ: u8, unlocks: u16, locks: u16) -> Result<()> {
+        let mut w = Buf::new();
+        w.u8(0xFF).u8(0).u16(0).u16(Self::fid(f)).u8(typ).u8(0).u32(0).u16(unlocks).u16(locks);
+        let mut b = Buf::new();
+        b.u16(0xFEFF).u16(0).u32((off >> 32) as u32).u32(off as u32).u32((len >> 32) as u32).u32(len as u32);
+        self.call(LOCKING_ANDX, tid as u16, &w.0, &b.0)?;
+        Ok(())
+    }
+}
+
 impl crate::Session for Smb1 {
     fn dialect(&self) -> &'static str {
         "NT LM 0.12"
@@ -476,7 +491,7 @@ impl crate::Session for Smb1 {
         Ok(())
     }
 
-    fn open(&mut self, tid: u32, path: &str, a: &OpenArgs) -> Result<(FileId, FileAttrs, Action)> {
+    fn open(&mut self, tid: u32, path: &str, a: &OpenArgs) -> Result<Opened> {
         let mut access = 0x80 | 0x100000; // READ_ATTRIBUTES | SYNCHRONIZE
         if a.read {
             access |= 0x1 | 0x8 | 0x20000;
@@ -517,7 +532,7 @@ impl crate::Session for Smb1 {
             size: r.w64(55),
             ea_size: 0,
         };
-        Ok((f, at, action))
+        Ok(Opened { file: f, attrs: at, action, leased: false })
     }
 
     fn close(&mut self, tid: u32, f: FileId) -> Result<()> {
@@ -550,6 +565,14 @@ impl crate::Session for Smb1 {
         b.u8(0).bytes(data);
         let r = self.call(WRITE_ANDX, tid as u16, &w.0, &b.0)?;
         Ok(r.w(4) as u32 | (r.w(8) as u32) << 16)
+    }
+
+    fn lock(&mut self, tid: u32, f: FileId, off: u64, len: u64, shared: bool) -> Result<()> {
+        self.locking(tid, f, off, len, LOCK_LARGE | shared as u8, 0, 1)
+    }
+
+    fn unlock(&mut self, tid: u32, f: FileId, off: u64, len: u64) -> Result<()> {
+        self.locking(tid, f, off, len, LOCK_LARGE, 1, 0)
     }
 
     fn flush(&mut self, tid: u32, f: FileId) -> Result<()> {

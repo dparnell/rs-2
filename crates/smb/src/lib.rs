@@ -8,7 +8,9 @@
 //! * [`crypto`]: MD4, MD5, SHA-256, HMAC, RC4.
 //! * [`ntlm`]: NTLMSSP with NTLMv2 and SPNEGO.
 //! * [`netbios`]: names, the session service, NBNS, LMHOSTS.
-//! * [`smb2`]: SMB 2.0.2 and 2.1 (MS-SMB2), signing.
+//! * [`smb2`]: SMB 2.0.2 to 3.1.1 (MS-SMB2): pipelined I/O, read leases,
+//!   locks.
+//! * [`secure`]: SMB2 and SMB3 signing, encryption and key derivation.
 //! * [`smb1`]: SMB1 with the NT LM 0.12 dialect (MS-CIFS/MS-SMB) for
 //!   servers that speak nothing newer.
 //! * [`rpc`]: share lists: DCE/RPC srvsvc NetrShareEnum (SMB2) and RAP
@@ -24,6 +26,7 @@ pub mod crypto;
 pub mod netbios;
 pub mod ntlm;
 pub mod rpc;
+pub mod secure;
 pub mod smb1;
 pub mod smb2;
 pub mod status;
@@ -82,6 +85,10 @@ pub trait Transport {
     fn send(&mut self, data: &[u8]) -> Result<()>;
     /// Read into `buf`, returning at least one byte (0 = closed).
     fn recv(&mut self, buf: &mut [u8]) -> Result<usize>;
+    /// Something can be read without waiting.
+    fn pending(&mut self) -> bool {
+        false
+    }
 }
 
 /// Time and randomness.
@@ -236,6 +243,8 @@ pub struct OpenArgs {
     /// Sharing: allow others to read, write, delete.
     pub share_read: bool,
     pub share_write: bool,
+    /// Ask for a lease to cache reads under this key (one per file).
+    pub lease: Option<[u8; 16]>,
 }
 
 impl OpenArgs {
@@ -249,6 +258,7 @@ impl OpenArgs {
             attr: 0,
             share_read: true,
             share_write: true,
+            lease: None,
         }
     }
     /// Just the attributes (stat, delete, rename).
@@ -269,6 +279,17 @@ pub enum Action {
 /// in the first two bytes).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct FileId(pub [u8; 16]);
+
+/// What an open gives.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Opened {
+    pub file: FileId,
+    pub attrs: FileAttrs,
+    pub action: Action,
+    /// The lease asked for was granted: what is read may be kept until
+    /// [`Session::broken_leases`] names its key.
+    pub leased: bool,
+}
 
 /// A connected share.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -315,21 +336,35 @@ pub struct FsSize {
 /// are relative to the share, `\`-separated, without a leading `\`
 /// (empty = the share's root).
 pub trait Session: Send {
-    /// "SMB 2.1", "SMB 2.0.2", "NT LM 0.12".
+    /// "SMB 3.1.1", "SMB 2.1", "NT LM 0.12"...
     fn dialect(&self) -> &'static str;
     /// The server's NetBIOS domain/workgroup from the logon.
     fn server_domain(&self) -> String;
-    /// The largest read or write the session does in one request.
+    /// Messages are encrypted (on every share, or on some).
+    fn encrypted(&self) -> bool {
+        false
+    }
+    /// The largest read or write of one call (the session may split it
+    /// into several requests in flight together).
     fn max_io(&self) -> u32;
     fn tree_connect(&mut self, share: &str) -> Result<Tree>;
     fn tree_disconnect(&mut self, tid: u32) -> Result<()>;
-    fn open(&mut self, tid: u32, path: &str, a: &OpenArgs) -> Result<(FileId, FileAttrs, Action)>;
+    fn open(&mut self, tid: u32, path: &str, a: &OpenArgs) -> Result<Opened>;
     fn close(&mut self, tid: u32, f: FileId) -> Result<()>;
     /// Read up to `len` bytes (at most max_io); empty at the end.
     fn read(&mut self, tid: u32, f: FileId, off: u64, len: u32) -> Result<Vec<u8>>;
     /// Write (at most max_io bytes); the count written.
     fn write(&mut self, tid: u32, f: FileId, off: u64, data: &[u8]) -> Result<u32>;
     fn flush(&mut self, tid: u32, f: FileId) -> Result<()>;
+    /// Lock `len` bytes at `off`, failing at once if another open holds a
+    /// lock in the way.
+    fn lock(&mut self, tid: u32, f: FileId, off: u64, len: u64, shared: bool) -> Result<()>;
+    fn unlock(&mut self, tid: u32, f: FileId, off: u64, len: u64) -> Result<()>;
+    /// The keys of leases the server has taken back since the last call,
+    /// including what has arrived but not been read yet.
+    fn broken_leases(&mut self) -> Result<Vec<[u8; 16]>> {
+        Ok(Vec::new())
+    }
     fn stat(&mut self, tid: u32, f: FileId) -> Result<FileAttrs>;
     fn stat_path(&mut self, tid: u32, path: &str) -> Result<FileAttrs>;
     /// The entries of directory `dir` matching `pattern` (`*` for all),

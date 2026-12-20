@@ -1,43 +1,16 @@
 //! The client against tools/scripts/smbhost.py over real TCP: each test
 //! starts its own server on a free port (skipped when python3 is missing).
 
-use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU16, Ordering};
 use std::time::Duration;
 
-use smb::{connect, Credentials, Disposition, Ea, Env, OpenArgs, Options, Session, SetBasic, Transport};
+mod common;
+use common::{HostEnv, Tcp};
 
-struct Tcp(TcpStream);
-
-impl Transport for Tcp {
-    fn send(&mut self, d: &[u8]) -> smb::Result<()> {
-        self.0.write_all(d).map_err(|_| smb::Error::Io(32))
-    }
-    fn recv(&mut self, b: &mut [u8]) -> smb::Result<usize> {
-        self.0.read(b).map_err(|_| smb::Error::Io(54))
-    }
-}
-
-struct HostEnv;
-
-impl Env for HostEnv {
-    fn now(&self) -> u64 {
-        let d = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap();
-        smb::FILETIME_1970 + d.as_nanos() as u64 / 100
-    }
-    fn random(&self, b: &mut [u8]) {
-        let mut x = std::time::Instant::now().elapsed().as_nanos() as u64 ^ 0x9e3779b97f4a7c15 ^ (b.as_ptr() as u64);
-        for v in b.iter_mut() {
-            x ^= x << 13;
-            x ^= x >> 7;
-            x ^= x << 17;
-            *v = x as u8;
-        }
-    }
-}
+use smb::{connect, Credentials, Disposition, Ea, OpenArgs, Options, Session, SetBasic};
 
 static PORT: AtomicU16 = AtomicU16::new(0);
 
@@ -127,7 +100,8 @@ fn exercise(s: &Server, sess: &mut dyn Session) {
     assert_eq!(sess.list(tid, "sub", "*").unwrap()[0].name, "a.dat");
 
     // Read a host file.
-    let (f, a, _) = sess.open(tid, "HELLO.TXT", &OpenArgs::read()).unwrap();
+    let o = sess.open(tid, "HELLO.TXT", &OpenArgs::read()).unwrap();
+    let (f, a) = (o.file, o.attrs);
     assert_eq!(a.size, 21);
     assert_eq!(sess.read(tid, f, 0, 100).unwrap(), b"Hello from the host\r\n");
     assert!(sess.read(tid, f, 21, 100).unwrap().is_empty());
@@ -139,7 +113,7 @@ fn exercise(s: &Server, sess: &mut dyn Session) {
     w.write = true;
     w.disposition = Disposition::OverwriteIf;
     w.directory = Some(false);
-    let (f, _, _) = sess.open(tid, "sub\\big.bin", &w).unwrap();
+    let f = sess.open(tid, "sub\\big.bin", &w).unwrap().file;
     let step = sess.max_io() as usize;
     let mut off = 0;
     while off < big.len() {
@@ -205,7 +179,7 @@ fn exercise(s: &Server, sess: &mut dyn Session) {
     w.read = false;
     w.write = true;
     w.disposition = Disposition::OverwriteIf;
-    let (f, _, _) = sess.open(p.id, "rs2job", &w).unwrap();
+    let f = sess.open(p.id, "rs2job", &w).unwrap().file;
     sess.write(p.id, f, 0, b"%!PS\nshowpage\n").unwrap();
     sess.close(p.id, f).unwrap();
     std::thread::sleep(Duration::from_millis(200));

@@ -1,0 +1,42 @@
+# Samba for rs2's SMB tests: tools/samba/samba.sh writes @MIN@, @MAX@,
+# @SIGN@ and @ENC@.
+[global]
+  workgroup = WORKGROUP
+  netbios name = SAMBA
+  server string = Samba for rs2
+  server role = standalone server
+  map to guest = never
+  server min protocol = @MIN@
+  server max protocol = @MAX@
+  server signing = @SIGN@
+  server smb encrypt = @ENC@
+  smb ports = 445
+  log level = 2
+  log file = /var/log/samba/log.%m
+  ea support = yes
+  store dos attributes = yes
+  vfs objects = streams_xattr
+  load printers = no
+  disable spoolss = no
+  printing = bsd
+  printcap name = /dev/null
+  print command = cp %s /srv/spool/; rm %s
+  lpq command = true
+[DATA]
+  comment = Test data
+  path = /srv/data
+  read only = no
+[CRYPT]
+  comment = Encrypted only
+  path = /srv/data
+  read only = no
+  smb encrypt = required
+[RO]
+  comment = Read only
+  path = /srv/data
+  read only = yes
+[LASER]
+  comment = A printer
+  path = /var/tmp
+  printable = yes
+  printer name = laser
