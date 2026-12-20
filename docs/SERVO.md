@@ -243,7 +243,54 @@ deletes that file at its start and end.
 
 **Changes to Servo** (`userland-std/servo/patches`, applied by `cargo.sh`):
 a drop-down list closes when it loses the focus; tooltips show `title`, not
-only images' `alt`; without a folder for long names stores are in memory.
+only images' `alt`; without a folder for long names stores are in memory; a
+checked box has its mark (drawn: rs2's fonts have no check mark); the outline
+of an element pointed at in the developer tools is shown (Servo dropped it at
+the first box that was another element's); and what the developer tools ask of
+pages (`devtools/debugger.js`, put into servo-script).
+
+### Developer tools
+
+| Keys | |
+| --- | --- |
+| F12, Ctrl+Shift+I | open and close the tools |
+| Ctrl+Shift+J | the JavaScript console |
+| Ctrl+Shift+C | pick an element with the mouse (Esc: do not) |
+| Ctrl+U | the page's source |
+| F8, F10, F11, Shift+F11 | in the tools, while a page is stopped: go on, step over, in, out |
+
+They are in the main menu, too, and the menu of the right mouse button has
+"Inspect" and "View page source". The tools are below the page:
+
+- **Elements**: the tree with shadow roots; attributes, HTML and styles can be
+  changed, declarations switched off; computed styles, the box, event
+  listeners; search by selector or text; the page in dark or light colours.
+- **Console**: messages (those from before the tools were opened, too, as
+  text), errors with a link to their line, objects that open, and a line for
+  JavaScript: `$0` is the chosen element, `$_` the last result, Tab completes.
+  While a page is stopped the line sees the function's variables.
+- **Sources**: breakpoints (Ctrl+click: with a condition), stop on
+  exceptions, steps, the call stack and variables.
+- **Network**: requests with headers, what was sent, the answer, times, "Copy
+  as cURL". Bodies are kept only while the tools are open, 1 MB of each.
+- **Storage**: cookies, local and session storage, which can be changed.
+
+A list chooses the document where a page has frames.
+
+How it works: Servo's `devtools` feature is on, but its crate
+`servo-devtools`, a server for Firefox's tools, is replaced by ours
+(`userland-std/servo/devtools`): it gathers the news of pages and asks them
+questions, in JSON, within the process. The panel (`web64/tools`) is a web page
+in a second web view, which a page cannot reach; `web64/src/tools.rs` carries
+messages between the two. Servo's preference `devtools_server_enabled` stands
+for "the tools are open": while they are closed a page takes no more memory
+than without them (181 MB against 180 MB measured); open, about 90 MB more.
+The first time, the panel takes some seconds more in QEMU, for its shaders.
+
+Not done: break on DOM changes or requests, source maps, a profiler, editing
+scripts, the browser's own style rules in the list of styles, debugging
+workers. A page that was gone back to shows its HTML source only after a
+reload.
 
 **What it needed of rs2**: thread stacks of 64-bit programs above
 VIRTUALADDRESSLIMIT (a hundred threads with 8 MB each), Mesa's shader cache,
@@ -265,6 +312,8 @@ Not done:
   for them
 - IndexedDB (off in Servo 0.9.0), WebGL, video and sound, printing,
   bookmarks and a list of past pages
+- a style sheet within a shadow tree is sometimes left out when a page is the
+  first one loaded (seen before the developer tools, too); a reload shows it
 - Servo itself does not do CSS masks: Wikipedia's icons are black squares
 - logins and passwords are asked for again at each start
 

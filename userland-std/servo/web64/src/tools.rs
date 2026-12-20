@@ -291,6 +291,7 @@ impl App {
                 self.tools.first.take().into_iter().for_each(devtools::ask);
             }
             "close" => self.close_tools(),
+            "full" => self.fullscreen(self.full.get().is_none()),
             "view" => *self.tools.view.borrow_mut() = text("view").into(),
             "pick" => self.pick(m["on"] == true),
             "copy" => pm::set_clipboard(self.hab, Some(text("text"))),

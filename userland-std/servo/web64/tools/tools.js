@@ -67,12 +67,13 @@ const news = {
         unpause();
         page = null;
         setFrames(m.frames, true);
+        follow();
         logAll(m.console);
         for (const r of m.requests) requests.set(r.n, r);
         drawRequests();
         drawFiles();
     },
-    frames(m) { setFrames(m.frames, m.top); },
+    frames(m) { setFrames(m.frames, m.top); if (m.top) { later(follow, 700); } },
     sources(m) { sources = m.sources; drawFiles(); },
     leaves() {
         unpause();
@@ -245,7 +246,7 @@ function drawNode(n, depth, out) {
         row.append(el("span", "tag", "<" + name));
         for (const [a, v] of i.attrs) {
             const s = el("span", "", " ", el("span", "an", a), v === "" ? "" : "=", v === "" ? "" : el("span", "av", '"' + cut(v, 200) + '"'));
-            s.ondblclick = e => { e.stopPropagation(); editAttribute(n, s, a, v); };
+            s.edit = () => editAttribute(n, s, a, v);
             row.append(s);
         }
         row.append(el("span", "tag", ">"));
@@ -293,7 +294,13 @@ async function toggle(n, open = !n.open) {
     drawTree();
 }
 $("tree").onclick = e => { const n = e.target.closest(".row")?.node; if (n) select(n); };
-$("tree").ondblclick = e => { const n = e.target.closest(".row")?.node; if (n && isOpenable(n)) toggle(n); };
+$("tree").ondblclick = e => {
+    const row = e.target.closest(".row");
+    // (The row is higher than its text.)
+    const at = [...row?.children ?? []].find(s => { const r = s.getBoundingClientRect(); return s.edit && r.left <= e.clientX && e.clientX < r.right; });
+    if (at) at.edit();
+    else if (row?.node && isOpenable(row.node)) toggle(row.node);
+};
 $("tree").onmousemove = e => {
     const n = e.target.closest(".row")?.node;
     if (n !== $("tree").over) {
@@ -372,9 +379,11 @@ const setAttribute = (n, name, value) => { ask({ c: "attribute", page, node: n.i
 function editAttribute(n, place, name, value) {
     editor(place, name ? `${name}="${value}"` : "", t => {
         if (t === null) return drawTree();
-        const m = t.trim().match(/^([^\s=]+)(?:\s*=\s*(?:"([^]*)"|'([^]*)'|([^]*)))?$/);
-        if (name && (!m || m[1] !== name)) setAttribute(n, name, null);
-        if (m) setAttribute(n, m[1], m[2] ?? m[3] ?? m[4] ?? "");
+        // (One or several, read as HTML reads them.)
+        const now = [...new DOMParser().parseFromString(`<i ${t}></i>`, "text/html").body.firstChild?.attributes ?? []];
+        if (name && !now.some(x => x.name === name)) setAttribute(n, name, null);
+        for (const x of now) setAttribute(n, x.name, x.value);
+        if (!name && !now.length) drawTree();
     });
 }
 async function nodeAct(act) {
@@ -493,7 +502,7 @@ const sides = {
                 }); };
                 return el("div", "decl" + (isOff ? " off" : won.get(name) !== d ? " lost" : ""), r.system ? null : c, el("span", "pn", name), ": ", v, ";");
             };
-            const src = el("span", "src", r.own ? "" : r.system ? "browser" : r.href ? fileOf(r.href) : "<style>");
+            const src = el("span", "src", r.own ? "" : r.system ? "browser" : r.href && !path(n).includes("s") ? fileOf(r.href) : "<style>");
             const add = el("div", "", "}");
             if (!r.system) {
                 add.title = "Click to add a declaration";
@@ -777,13 +786,13 @@ async function drawFiles() {
         }
     }
     const mine = drawFiles.n = (drawFiles.n ?? 0) + 1;
+    empty(box, ...out);
     let sheets = [];
     try { sheets = page ? await ask({ c: "sheets", page }) : []; } catch (e) { }
     if (mine !== drawFiles.n) return;
     const own = sheets.filter(s => !s.system);
-    if (own.length) out.push(el("h4", "", "Style sheets"));
-    for (const s of own) out.push(item(s.url ? fileOf(s.url) : s.title || `<style> ${s.n + 1}`, s.url ?? "", "css" + s.n, () => openSheet(s)));
-    empty(box, ...out);
+    if (own.length) box.append(el("h4", "", "Style sheets"));
+    for (const s of own) box.append(item(s.url ? fileOf(s.url) : s.title || `<style> ${s.n + 1}`, s.url ?? "", "css" + s.n, () => openSheet(s)));
 }
 
 async function open(key, url, get, line) {
@@ -815,12 +824,27 @@ function openDocument(p = page) {
     const f = frames.find(f => f.page === p);
     return open("html" + p, f?.url, () => ask({ c: "html", page: p }));
 }
+// Another page: the same file of it is shown if it has one.
+async function follow() {
+    if (!file) return;
+    if (file.key.startsWith("html") ? frames.some(f => "html" + f.page === file.key) : file.key.startsWith("js") && sources.some(s => "js" + s.n === file.key && frames.some(f => f.page === s.page))) return;
+    const url = file.url, at = $("code").scrollTop;
+    const known = /^(html|js)/.test(file.key) && (frames.some(f => f.url === url) || sources.some(s => s.url === url && frames.some(f => f.page === s.page)));
+    file = null;
+    if (known && view === "sources") {
+        await openSource(url);
+        $("code").scrollTop = at;
+        return drawCode();
+    }
+    $("fname").textContent = "";
+    if (view === "sources") { drawFiles(); drawCode(); }
+}
 const openSheet = s => open("css" + s.n, s.url, () => ask({ c: "sheet", page, sheet: s.n }));
 function openSource(url, line, n) {
     const f = frames.find(f => f.url === url);
     const s = n !== undefined ? sources.find(s => s.n === n) : sources.find(s => s.url === url);
     if (f && n === undefined) return open("html" + f.page, url, () => ask({ c: "html", page: f.page }), line);
-    if (s) return open("js" + s.n, url, () => ask({ c: "source", source: s.n }), line);
+    if (s) return open("js" + s.n, url, () => ask({ c: "source", source: s.n }).catch(e => js({ op: "text", url }).then(t => { if (t === null) throw e; return t; })), line);
     show("sources");
     const r = [...requests.values()].find(r => r.url === url);
     if (r) return open("net" + r.n, url, async () => (await ask({ c: "body", request: r.n }))?.text ?? "(not kept)", line);
@@ -940,6 +964,7 @@ function unpause() {
     stopped = null;
     $("stopped").style.display = "none";
     $("go").textContent = "Pause";
+    $("scount").textContent = "";
     empty($("stack"), el("div", "none", "Not stopped"));
     empty($("scopes"));
     buttons();
@@ -966,7 +991,10 @@ $("over").onclick = () => go("next");
 $("in").onclick = () => go("step");
 $("out").onclick = () => go("finish");
 document.addEventListener("keydown", e => {
-    if (!stopped) return;
+    if (!stopped) {
+        if (e.key === "F11") { e.preventDefault(); say({ a: "full" }); }
+        return;
+    }
     if (e.key === "F8") go();
     else if (e.key === "F10") go("next");
     else if (e.key === "F11") go(e.shiftKey ? "finish" : "step");
@@ -996,6 +1024,7 @@ $("nfilter").oninput = () => drawRequests();
 $("nclear").onclick = () => { ask({ c: "clear", what: "net" }); requests.clear(); request = null; $("detail").style.display = "none"; drawRequests(); };
 function drawRequests() {
     if (view !== "network") return;
+    $("network").classList.toggle("slim", $("detail").style.display !== "none");
     const t = $("nfilter").value.toLowerCase(), list = [...requests.values()];
     const start = Math.min(...list.map(r => r.start)), end = Math.max(...list.map(r => r.start + (r.time ?? r.wait ?? 0)), start + 1);
     const out = [];

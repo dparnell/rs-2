@@ -636,6 +636,9 @@ const ops = {
         for (const s of scriptsOf(url)) try { for (const b of s.getPossibleBreakpoints()) lines.add(b.lineNumber); } catch (e) { }
         return [...lines];
     },
+    text({ url }) {
+        return scriptsOf(url).find(s => s.source?.text)?.source.text ?? null;
+    },
     errors({ on }) {
         watchErrors(on);
         return true;

@@ -13,7 +13,7 @@
 //! While the panel is closed only the last messages and requests are kept,
 //! as texts and without the bodies, and Servo's debugger does not run.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -88,6 +88,8 @@ struct State {
     contexts: HashMap<BrowsingContextId, BrowsingContextId>,
     /// The document each browsing context shows.
     shown: HashMap<BrowsingContextId, PipelineId>,
+    /// The frames of pages that were left: Servo keeps pages to go back to.
+    left: HashMap<PipelineId, Vec<(BrowsingContextId, PipelineId)>>,
     requests: HashMap<Uuid, Request>,
     next: u64,
     /// The tab the panel shows.
@@ -189,9 +191,6 @@ impl State {
                 self.requests.remove(&r);
             }
         }
-        // Its frames go with it.
-        let frames: Vec<PipelineId> = self.shown.extract_if(|c, _| *c != tab && self.contexts.get(c) == Some(&tab)).map(|(_, p)| p).collect();
-        frames.into_iter().for_each(|p| self.let_go(p, tab));
         if self.is_open(tab) {
             self.tell(json!({"k": "leaves"}));
         }
@@ -216,6 +215,21 @@ impl State {
     fn arrives(&mut self, context: BrowsingContextId, p: PipelineId) {
         let Some(&tab) = self.contexts.get(&context) else { return };
         let old = self.shown.insert(context, p).filter(|o| *o != p);
+        if let Some(o) = old.filter(|_| context == tab) {
+            // The page that goes takes its frames with it; one that comes
+            // back brings them.
+            let frames: Vec<_> = self.shown.extract_if(|c, _| *c != tab && self.contexts.get(c) == Some(&tab)).collect();
+            frames.iter().for_each(|(_, f)| self.let_go(*f, tab));
+            if !frames.is_empty() {
+                self.left.insert(o, frames);
+            }
+            for (c, f) in self.left.remove(&p).unwrap_or_default() {
+                self.shown.insert(c, f);
+                if let Some(page) = self.pages.get(&f).filter(|_| self.is_open(tab)) {
+                    let _ = page.sender.send(DevtoolScriptControlMsg::WantsLiveNotifications(f, true));
+                }
+            }
+        }
         if context == tab {
             let t = self.tabs.entry(tab).or_default();
             t.top = Some(p);
@@ -555,6 +569,8 @@ pub fn forget(view: WebViewId) {
     let contexts = &s.contexts;
     s.pages.retain(|_, p| contexts.get(&p.context) != Some(&tab));
     s.shown.retain(|c, _| contexts.get(c) != Some(&tab));
+    let pages = &s.pages;
+    s.left.retain(|p, _| pages.contains_key(p));
     s.contexts.retain(|_, t| *t != tab);
 }
 
@@ -724,7 +740,12 @@ fn answer(q: &Value) -> Answer {
             let matched = page_says(p, |r| M::GetSelectors(p, node.clone(), r))?.unwrap_or_default();
             let sheets = page_says(p, |r| M::GetStyleSheets(p, r))?;
             let mut rules = Vec::new();
+            let mut seen = HashSet::new();
             for m in matched {
+                // (Servo lists a rule a second time for what is !important in it.)
+                if !seen.insert(m.clone()) {
+                    continue;
+                }
                 let body = page_says(p, |r| M::GetStylesheetStyle(p, node.clone(), m.clone(), r))?.unwrap_or_default();
                 let sheet = sheets.get(m.stylesheet_index);
                 let layers: Vec<String> = m.ancestor_data.iter().map(|AncestorData::Layer { value, .. }| value.clone().unwrap_or_default()).collect();

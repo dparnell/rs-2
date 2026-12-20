@@ -166,6 +166,8 @@ struct App {
     tooltip: Cell<Option<EmbedderControlId>>,
     downloads: RefCell<Vec<Arc<Download>>>,
     full: Cell<Option<SWP>>,
+    /// The page itself asked for the whole screen.
+    page_full: Cell<bool>,
     letters: Option<Letterbox>,
     settings: RefCell<Settings>,
     ca: Option<String>,
@@ -608,7 +610,10 @@ impl App {
                 }
             }
             Action::Crashed(v, reason) => v.load(page("The page has crashed", &format!("<h1>The page has crashed</h1><p>{}<p>Reload it or go to another one.", escape(&reason)))),
-            Action::Fullscreen(on) => self.fullscreen(on),
+            Action::Fullscreen(on) => {
+                self.page_full.set(on);
+                self.fullscreen(on);
+            }
             Action::Loaded(v) => {
                 // Servo shows a notice in place of what it cannot show.
                 let Some(url) = v.url().filter(|u| matches!(u.scheme(), "http" | "https")) else { return };
@@ -810,7 +815,10 @@ impl App {
     }
 
     fn drop_menu(&self) {
-        if let Some((m, w)) = self.menu.borrow_mut().take() {
+        // (Not within the `if`: destroying the window sends WM_MENUEND, which
+        // looks at `menu`.)
+        let old = self.menu.borrow_mut().take();
+        if let Some((m, w)) = old {
             m.dismiss();
             unsafe { WinDestroyWindow(w) };
         }
@@ -1028,7 +1036,9 @@ impl App {
             Some(old) if !on => {
                 self.full.set(None);
                 unsafe { WinSetWindowPos(self.frame, HWND_TOP, old.x, old.y, old.cx, old.cy, SWP_MOVE | SWP_SIZE) };
-                if let Some(t) = self.tab() {
+                if self.page_full.take()
+                    && let Some(t) = self.tab()
+                {
                     t.exit_fullscreen();
                 }
             }
@@ -1800,6 +1810,7 @@ fn run(hab: HAB) -> Result<(), String> {
         tooltip: Cell::new(None),
         downloads: RefCell::default(),
         full: Cell::new(None),
+        page_full: Cell::new(false),
         letters,
         settings: RefCell::new(Settings::load(profile.as_deref())),
         ca: o.ca.clone(),
