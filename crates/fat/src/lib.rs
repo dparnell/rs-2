@@ -99,6 +99,10 @@ pub enum Dir {
     /// The fixed root directory of FAT12/16.
     FixedRoot,
     Cluster(u32),
+    /// A damaged directory: it has no cluster. Not the root, as whose
+    /// cluster number 0 stands elsewhere: RD /S on such a directory would
+    /// empty the drive.
+    Nowhere,
 }
 
 /// Location of a directory entry (for updates).
@@ -694,8 +698,13 @@ impl<D: BlockDevice> Volume<D> {
         Entry::root(if self.fat_type == FatType::Fat32 { self.root_cluster } else { 0 })
     }
 
-    fn dir_of(&self, e: &Entry) -> Dir {
-        if e.cluster == 0 { self.root_dir() } else { Dir::Cluster(e.cluster) }
+    /// Where the entries of the directory `e` are.
+    pub fn dir_of(&self, e: &Entry) -> Dir {
+        match e.cluster {
+            0 if e.slot.is_some() => Dir::Nowhere,
+            0 => self.root_dir(),
+            c => Dir::Cluster(c),
+        }
     }
 
     /// Sector LBA and byte offset of entry `index` in `dir`, None past the
@@ -728,6 +737,7 @@ impl<D: BlockDevice> Volume<D> {
             return Ok(Some((self.cluster_lba(c) + (within / per_sector) as u64, (within % per_sector * 32) as usize)));
         }
         match dir {
+            Dir::Nowhere => Ok(None),
             Dir::FixedRoot => {
                 if index >= self.root_entries {
                     return Ok(None);
@@ -981,6 +991,7 @@ impl<D: BlockDevice> Volume<D> {
         let mut last_cluster = match dir {
             Dir::Cluster(c) => Some(c),
             Dir::FixedRoot => None,
+            Dir::Nowhere => return Err(Error::Corrupt),
         };
         loop {
             match self.entry_pos(dir, index)? {
@@ -1003,7 +1014,7 @@ impl<D: BlockDevice> Volume<D> {
         }
     }
 
-    fn create_entry(&mut self, path: &str, attr: u8, now: Timestamp) -> Result<Entry> {
+    fn create_entry(&mut self, path: &str, attr: u8, cluster: u32, now: Timestamp) -> Result<Entry> {
         if self.readonly {
             return Err(Error::ReadOnly);
         }
@@ -1019,7 +1030,7 @@ impl<D: BlockDevice> Volume<D> {
             short,
             attr,
             size: 0,
-            cluster: 0,
+            cluster,
             created: now,
             accessed: now.date,
             modified: now,
@@ -1033,17 +1044,29 @@ impl<D: BlockDevice> Volume<D> {
 
     /// Create an empty file. Fails if it exists.
     pub fn create_file(&mut self, path: &str, attr: u8, now: Timestamp) -> Result<Entry> {
-        self.create_entry(path, attr | attr::ARCHIVE, now)
+        self.create_entry(path, attr | attr::ARCHIVE, 0, now)
     }
 
     pub fn mkdir(&mut self, path: &str, now: Timestamp) -> Result<Entry> {
         let (parent, _) = self.parent(path)?;
-        let mut e = self.create_entry(path, attr::DIRECTORY, now)?;
+        if self.readonly {
+            return Err(Error::ReadOnly);
+        }
+        // The cluster first: on a full disk no entry without one is left.
         let c = self.alloc_cluster(None)?;
-        e.cluster = c;
-        self.update_entry(&e)?;
-        // "." and ".."
-        let mut dot = e.clone();
+        match self.new_dir(path, parent, c, now) {
+            Ok(e) => Ok(e),
+            Err(e) => {
+                self.free_chain(c)?;
+                Err(e)
+            }
+        }
+    }
+
+    /// The directory `path` in the zeroed cluster `c`: "." and "..", then
+    /// its entry.
+    fn new_dir(&mut self, path: &str, parent: Entry, c: u32, now: Timestamp) -> Result<Entry> {
+        let mut dot = Entry { cluster: c, attr: attr::DIRECTORY, created: now, accessed: now.date, modified: now, ..Entry::root(c) };
         dot.slot = Some(Slot { dir: Dir::Cluster(c), index: 0 });
         let raw = self.raw_entry(&dot, b".          ");
         self.write_entry_raw(Slot { dir: Dir::Cluster(c), index: 0 }, &raw)?;
@@ -1059,7 +1082,7 @@ impl<D: BlockDevice> Volume<D> {
         dotdot.nt_flags = 0;
         let raw = self.raw_entry(&dotdot, b"..         ");
         self.write_entry_raw(Slot { dir: Dir::Cluster(c), index: 1 }, &raw)?;
-        Ok(e)
+        self.create_entry(path, attr::DIRECTORY, c, now)
     }
 
     fn mark_deleted(&mut self, slot: Slot) -> Result<()> {
@@ -1108,11 +1131,13 @@ impl<D: BlockDevice> Volume<D> {
             return Err(Error::NotADirectory);
         }
         let slot = e.slot.ok_or(Error::AccessDenied)?;
-        if !self.read_dir(Dir::Cluster(e.cluster))?.is_empty() {
+        if !self.read_dir(self.dir_of(&e))?.is_empty() {
             return Err(Error::DirectoryNotEmpty);
         }
         self.drop_eas(&e)?;
-        self.free_chain(e.cluster)?;
+        if e.cluster != 0 {
+            self.free_chain(e.cluster)?;
+        }
         self.mark_deleted(slot)
     }
 
@@ -1666,6 +1691,35 @@ mod tests {
         c.scan().unwrap();
         c.recover(true, Timestamp::default()).unwrap();
         (c.findings.clone(), c.totals.clone())
+    }
+
+    /// On a full disk MD must leave nothing: a directory without a cluster
+    /// was the root, and RD /S on it emptied the drive.
+    #[test]
+    fn no_directory_on_a_full_disk() {
+        for (ty, size) in [(FatType::Fat16, 32 << 20), (FatType::Fat32, 80 << 20)] {
+            let mut v = sample(ty, size);
+            let now = Timestamp::new(2026, 12, 20, 12, 0, 0);
+            let mut e = v.create_file("FULL", 0, now).unwrap();
+            let free = v.info().unwrap().free_clusters;
+            let cs = v.cluster_size();
+            v.set_size(&mut e, free * cs, now).unwrap();
+            assert_eq!(v.info().unwrap().free_clusters, 0);
+            assert_eq!(v.mkdir("NEW", now).unwrap_err(), Error::DiskFull);
+            assert_eq!(v.lookup("NEW").unwrap_err(), Error::NotFound);
+            // One that a disk has from before is empty, not the root.
+            let old = v.create_entry("OLD", attr::DIRECTORY, 0, now).unwrap();
+            assert!(v.read_dir(v.dir_of(&old)).unwrap().is_empty());
+            assert_eq!(v.lookup("OLD\\A.TXT").unwrap_err(), Error::NotFound);
+            assert!(v.create_file("OLD\\X", 0, now).is_err());
+            v.rmdir("OLD").unwrap();
+            v.lookup("A.TXT").unwrap();
+            // A name that cannot be made costs no cluster.
+            v.delete("FULL").unwrap();
+            let free = v.info().unwrap().free_clusters;
+            assert_eq!(v.mkdir("DIR", now).unwrap_err(), Error::Exists);
+            assert_eq!(v.info().unwrap().free_clusters, free);
+        }
     }
 
     /// Code page characters in 8.3 names (rs2's paths hold them one per

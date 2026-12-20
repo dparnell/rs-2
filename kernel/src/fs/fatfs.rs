@@ -74,7 +74,7 @@ fn from_fat(eas: Vec<fat::ea::Ea>) -> Vec<Ea> {
 fn slot_key(e: &fat::Entry) -> Option<(u32, u32)> {
     let s = e.slot?;
     let d = match s.dir {
-        fat::Dir::FixedRoot => 0,
+        fat::Dir::FixedRoot | fat::Dir::Nowhere => 0,
         fat::Dir::Cluster(c) => c,
     };
     Some((d, s.index))
@@ -133,7 +133,7 @@ impl FileSystem for FatFs {
         if !e.is_dir() {
             return Err(err::PATH_NOT_FOUND);
         }
-        let d = if e.cluster == 0 { v.root_dir() } else { fat::Dir::Cluster(e.cluster) };
+        let d = v.dir_of(&e);
         let cs = v.cluster_size();
         // FAT32 keeps EAs in "NAME EA. SF" files, which OS/2 does not show.
         let fat32 = v.fat_type == fat::FatType::Fat32;
