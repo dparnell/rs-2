@@ -2,7 +2,7 @@
 # @SIGN@ and @ENC@.
 [global]
   workgroup = WORKGROUP
-  netbios name = SAMBA
+  netbios name = SMBHOST
   server string = Samba for rs2
   server role = standalone server
   map to guest = never
@@ -35,8 +35,8 @@
   comment = Read only
   path = /srv/data
   read only = yes
-[LASER]
+[LPT]
   comment = A printer
   path = /var/tmp
   printable = yes
-  printer name = laser
+  printer name = lpt

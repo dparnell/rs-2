@@ -206,13 +206,29 @@ impl FileLocks {
 
     /// Remove the locks matching `f`; whether any went.
     fn release(&self, mut f: impl FnMut(&Lock) -> bool) -> bool {
+        // (The open files are let go after the spin lock.)
+        let mut remote: Vec<(Arc<OpenFile>, u64, u64)> = Vec::new();
         let gone = {
             let mut st = self.state.lock();
             let n = st.locks.len();
-            st.locks.retain(|l| l.owner.strong_count() > 0 && !f(l));
+            st.locks.retain(|l| {
+                let Some(of) = l.owner.upgrade() else { return false };
+                let go = f(l);
+                remote.push((of, l.start, l.end));
+                if !go {
+                    // Kept: only its reference is to go.
+                    remote.last_mut().unwrap().2 = u64::MAX;
+                }
+                !go
+            });
             n - st.locks.len()
         };
         self.add_held(-(gone as isize));
+        for (of, start, end) in remote {
+            if end != u64::MAX {
+                of.file.unlock(start, end - start + 1);
+            }
+        }
         gone > 0
     }
 }
@@ -341,6 +357,7 @@ fn set_locks(c: &Ctx, hf: u32, unlock: Range, lock: Range, timeout: u32, flags: 
             return ERROR_LOCK_VIOLATION;
         }
         let Some((start, end)) = span(l.0, l.1, limit) else { return ERROR_LOCK_VIOLATION };
+        let mut old = flags & FL_SHARED != 0;
         let r = {
             let mut st = fl.state.lock();
             let gone = st.prune();
@@ -350,11 +367,29 @@ fn set_locks(c: &Ctx, hf: u32, unlock: Range, lock: Range, timeout: u32, flags: 
             if st.locks.iter().any(|x| overlaps(x, start, end) && !(x.start == start && x.end == end)) {
                 ERROR_LOCK_VIOLATION
             } else if let Some(i) = st.find_own(&of, pid, start, end) {
+                old = st.locks[i].shared;
                 st.locks[i].shared = flags & FL_SHARED != 0;
                 0
             } else {
                 ERROR_LOCK_VIOLATION
             }
+        };
+        // A server has no call that changes a lock in place.
+        let r = if r == 0 && old != (flags & FL_SHARED != 0) {
+            of.file.unlock(start, end - start + 1);
+            match of.file.lock(start, end - start + 1, !old) {
+                Ok(()) => 0,
+                Err(e) => {
+                    let _ = of.file.lock(start, end - start + 1, old);
+                    let mut st = fl.state.lock();
+                    if let Some(i) = st.find_own(&of, pid, start, end) {
+                        st.locks[i].shared = old;
+                    }
+                    e
+                }
+            }
+        } else {
+            r
         };
         if r == 0 {
             RELEASED.wake_all();
@@ -378,6 +413,7 @@ fn set_locks(c: &Ctx, hf: u32, unlock: Range, lock: Range, timeout: u32, flags: 
             return ERROR_LOCK_VIOLATION;
         }
         fl.add_held(-1);
+        of.file.unlock(start, end - start + 1);
         RELEASED.wake_all();
         unlocked = true;
     }
@@ -391,32 +427,62 @@ fn set_locks(c: &Ctx, hf: u32, unlock: Range, lock: Range, timeout: u32, flags: 
     }
 }
 
+/// How often to ask a server again for a lock another machine holds.
+const REMOTE_RETRY_MS: u64 = 100;
+
 /// Take a lock of [start, end], waiting up to `timeout` ms for
-/// conflicting locks to go (IBM's Set_Block).
+/// conflicting locks to go (IBM's Set_Block). On a network file the
+/// server has to agree as well.
 fn acquire(c: &Ctx, hf: u32, of: &Arc<OpenFile>, start: u64, end: u64, shared: bool, timeout: u32) -> u32 {
     let pid = c.process.pid;
     let fl = &of.locks;
     let deadline = if timeout == u32::MAX { None } else { Some(crate::irq::ticks() + (timeout as u64 * crate::irq::HZ).div_ceil(1000)) };
     loop {
         let id = NEXT_WAITER.fetch_add(1, Ordering::Relaxed);
-        {
+        let granted = {
             let mut st = fl.state.lock();
             let gone = st.prune();
             fl.add_held(-(gone as isize));
-            if !st.blocks_lock(start, end, shared) {
+            let free = !st.blocks_lock(start, end, shared);
+            if free {
                 st.locks.insert(0, Lock { owner: Arc::downgrade(of), pid, start, end, shared });
                 fl.add_held(1);
-                return 0;
-            }
-            if timeout == 0 {
+            } else if timeout == 0 {
                 return ERROR_LOCK_VIOLATION;
+            } else {
+                st.waiters.push(Waiter { id, pid, hf, start, end, cancelled: false });
             }
-            st.waiters.push(Waiter { id, pid, hf, start, end, cancelled: false });
+            free
+        };
+        let mut ok = true;
+        if granted {
+            let Err(e) = of.file.lock(start, end - start + 1, shared) else { return 0 };
+            {
+                let mut st = fl.state.lock();
+                if let Some(i) = st.find_own(of, pid, start, end) {
+                    st.locks.remove(i);
+                    fl.add_held(-1);
+                }
+                st.waiters.push(Waiter { id, pid, hf, start, end, cancelled: false });
+            }
+            RELEASED.wake_all();
+            let now = crate::irq::ticks();
+            if e != ERROR_LOCK_VIOLATION || deadline.is_some_and(|d| now >= d) {
+                fl.state.lock().waiters.retain(|w| w.id != id);
+                return e;
+            }
+            // Another machine's: the server does not tell when it goes.
+            let next = now + (REMOTE_RETRY_MS * crate::irq::HZ).div_ceil(1000);
+            RELEASED.wait_until(Some(deadline.map_or(next, |d| d.min(next))), || fl.state.lock().cancelled(id));
+            if c.thread.exit_requested() || c.thread.interrupted() {
+                ok = false;
+            }
+        } else {
+            ok = RELEASED.wait_until(deadline, || {
+                let st = fl.state.lock();
+                st.cancelled(id) || !st.blocks_lock(start, end, shared)
+            });
         }
-        let ok = RELEASED.wait_until(deadline, || {
-            let st = fl.state.lock();
-            st.cancelled(id) || !st.blocks_lock(start, end, shared)
-        });
         let cancelled = {
             let mut st = fl.state.lock();
             let x = st.cancelled(id);

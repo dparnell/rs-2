@@ -9,7 +9,10 @@
 //!   operation is a request/response pair on it, so the I/O sleeps in the
 //!   socket layer and other threads run meanwhile. A transport failure
 //!   (or a session the server dropped) reconnects once and retries; open
-//!   files reopen themselves after a reconnect.
+//!   files reopen themselves, and take their locks again, after a
+//!   reconnect. Sharing modes and byte-range locks are the server's.
+//! * Files are opened with a read lease where the server gives one, and
+//!   what is read is kept as long as it lasts (redircache.rs).
 //! * [`RedirFs`] is the file system of one share: mounted on a drive by
 //!   NET USE, or made for `\\SERVER\SHARE` paths (path.rs maps each share
 //!   named in a UNC path to a pseudo-drive from [`UNC_BASE`] up).
@@ -22,14 +25,15 @@
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::string::{String, ToString};
-use alloc::sync::Arc;
+use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use smb::{Credentials, Disposition, OpenArgs, Session, Transport};
 use tcpip::{Endpoint, Ipv4};
 
-use super::{attr, Ea, FileInfo, FileSystem, FsFile, SetInfo, Stamp, VolumeInfo};
+use super::redircache::{FileCache, BLOCK};
+use super::{attr, mode, Ea, FileInfo, FileSystem, FsFile, SetInfo, Stamp, VolumeInfo};
 use crate::net::socket;
 use crate::sync::{Mutex, SpinLock};
 
@@ -55,6 +59,8 @@ pub const NERR_NAME_NOT_FOUND: u32 = 2273;
 /// How long connecting to a server may take, and a request.
 const CONNECT_MS: u64 = 6000;
 const REQUEST_S: u32 = 45;
+/// TCP buffers of a connection.
+const WINDOW: u32 = 512 << 10;
 
 // ---- Configuration ----
 
@@ -75,6 +81,8 @@ pub struct Config {
     pub nb_port: u16,
     /// The LMHOSTS file.
     pub lmhosts: String,
+    /// Use only encrypted sessions (SMB 3).
+    pub encrypt: bool,
     /// Extra workgroups to browse (OTHDOMAINS).
     pub other_domains: Vec<String>,
 }
@@ -123,6 +131,7 @@ pub fn start(computer: &str, workgroup: &str, opts: &str) -> Result<(), u32> {
             "smbport" => c.smb_port = v.parse().unwrap_or(445),
             "nbport" => c.nb_port = v.parse().unwrap_or(139),
             "lmhosts" if !v.is_empty() => c.lmhosts = v.to_string(),
+            "encrypt" => c.encrypt = matches!(v.to_ascii_lowercase().as_str(), "yes" | "1" | "on" | "required"),
             "othdomains" => c.other_domains = v.split(',').map(|s| smb::wire::upper(s.trim())).filter(|s| !s.is_empty()).collect(),
             _ => {}
         }
@@ -186,6 +195,9 @@ impl Transport for Tcp {
         b[..v.len()].copy_from_slice(&v);
         Ok(v.len())
     }
+    fn pending(&mut self) -> bool {
+        socket::select(OWNER, &mut [self.0], 1, 0, 0).is_ok_and(|n| n > 0)
+    }
 }
 
 impl Drop for Tcp {
@@ -223,6 +235,11 @@ fn tcp_connect(ep: Endpoint) -> Result<Tcp, u32> {
     let s = socket::create(OWNER, socket::AF_INET, socket::SOCK_STREAM, 0)?;
     let t = Tcp(s);
     socket::ioctl(OWNER, s, socket::FIONBIO, 1)?;
+    // Several requests and answers are under way at once.
+    for opt in [socket::SO_RCVBUF, socket::SO_SNDBUF] {
+        socket::set_option(OWNER, s, socket::SOL_SOCKET, opt, &WINDOW.to_le_bytes())?;
+    }
+    socket::set_option(OWNER, s, socket::IPPROTO_TCP, socket::TCP_NODELAY, &1u32.to_le_bytes())?;
     match socket::connect(OWNER, s, ep) {
         Ok(()) => {}
         Err(socket::EINPROGRESS) => {
@@ -359,6 +376,8 @@ pub struct Server {
     conn: Mutex<Conn>,
     /// A session was set up with it once (it exists).
     seen: core::sync::atomic::AtomicBool,
+    /// The files open on it, by upper-case `SHARE\path`.
+    caches: SpinLock<BTreeMap<String, Weak<FileCache>>>,
 }
 
 static SERVERS: SpinLock<BTreeMap<String, Arc<Server>>> = SpinLock::new(BTreeMap::new());
@@ -372,6 +391,7 @@ pub fn server(name: &str) -> Arc<Server> {
                 name: key,
                 conn: Mutex::new(Conn { sess: None, trees: BTreeMap::new(), generation: 0, cred: None }),
                 seen: core::sync::atomic::AtomicBool::new(false),
+                caches: SpinLock::new(BTreeMap::new()),
             }))
         .clone()
 }
@@ -392,7 +412,7 @@ impl Server {
         let mut guid = [0u8; 16];
         smb::Env::random(&KEnv, &mut guid);
         let is_ip = smb::netbios::parse_ipv4(&self.name).is_some();
-        let mut o = smb::Options { server: self.name.clone(), calling: c.computer.clone(), cred: cred.clone(), client_guid: guid, ..Default::default() };
+        let mut o = smb::Options { server: self.name.clone(), calling: c.computer.clone(), cred: cred.clone(), client_guid: guid, encrypt: c.encrypt, ..Default::default() };
         let mut last = ERROR_BAD_NETPATH;
         // Port 445, then the NetBIOS session service.
         for (port, netbios) in [(c.smb_port, false), (c.nb_port, true)] {
@@ -439,6 +459,7 @@ impl Server {
                 g.sess = Some(self.open_session(&cred)?);
                 self.seen.store(true, Ordering::Relaxed);
                 g.trees.clear();
+                self.leases_gone();
                 g.generation = g.generation.wrapping_add(1);
             }
             let generation = g.generation;
@@ -461,11 +482,15 @@ impl Server {
                 };
                 f(&mut **sess, tid, generation)
             })();
+            if !matches!(&r, Err(e) if session_lost(e)) {
+                self.take_breaks(&mut g);
+            }
             match r {
                 Ok(v) => return Ok(v),
                 Err(e) if session_lost(&e) => {
                     crate::trace!("requester: {} session lost ({:?})", self.name, e);
                     g.sess = None;
+                    self.leases_gone();
                     if attempt == 1 {
                         return Err(ERROR_UNEXP_NET_ERR);
                     }
@@ -474,6 +499,67 @@ impl Server {
             }
         }
         Err(ERROR_UNEXP_NET_ERR)
+    }
+
+    /// The cache shared by every open of `path`.
+    fn cache(&self, share: &str, path: &str) -> Arc<FileCache> {
+        let name = smb::wire::upper(&alloc::format!("{share}\\{path}"));
+        let mut key = [0u8; 16];
+        smb::Env::random(&KEnv, &mut key);
+        let mut m = self.caches.lock();
+        if let Some(c) = m.get(&name).and_then(Weak::upgrade) {
+            return c;
+        }
+        m.retain(|_, w| w.strong_count() > 0);
+        let c = FileCache::new(key);
+        m.insert(name, Arc::downgrade(&c));
+        c
+    }
+
+    /// `path` becomes another file: later opens take a lease of their own.
+    fn forget_cache(&self, share: &str, path: &str) {
+        let name = smb::wire::upper(&alloc::format!("{share}\\{path}"));
+        self.caches.lock().remove(&name);
+    }
+
+    fn all_caches(&self) -> Vec<Arc<FileCache>> {
+        let v = self.caches.lock().values().filter_map(Weak::upgrade).collect();
+        v
+    }
+
+    /// The session ended, and the leases with it.
+    fn leases_gone(&self) {
+        for c in self.all_caches() {
+            c.broken();
+        }
+    }
+
+    /// Act on the lease breaks that have arrived.
+    fn take_breaks(&self, g: &mut Conn) {
+        let Some(s) = g.sess.as_mut() else { return };
+        match s.broken_leases() {
+            Ok(v) if v.is_empty() => {}
+            Ok(v) => {
+                for c in self.all_caches() {
+                    if v.contains(&c.key) {
+                        c.broken();
+                    }
+                }
+            }
+            Err(e) => {
+                crate::trace!("requester: {} session lost ({:?})", self.name, e);
+                g.sess = None;
+                self.leases_gone();
+            }
+        }
+    }
+
+    /// Before using what is cached: has the server said anything? (If a
+    /// request is under way, its answer brings the news.)
+    fn listen(&self) {
+        if let Some(mut g) = self.conn.try_lock() {
+            self.take_breaks(&mut g);
+        }
     }
 
     /// The share's tree kind (connecting it).
@@ -492,6 +578,7 @@ impl Server {
                 let _ = s.logoff();
             }
             g.trees.clear();
+            self.leases_gone();
         }
     }
 
@@ -501,6 +588,7 @@ impl Server {
             let _ = s.logoff();
         }
         g.trees.clear();
+        self.leases_gone();
     }
 
     pub fn dialect(&self) -> Option<&'static str> {
@@ -581,18 +669,36 @@ impl RedirFs {
         alloc::format!("\\\\{}\\{}", self.server.name, self.share)
     }
 
-    fn open_file(&self, path: &str, args: OpenArgs, writable: bool) -> Result<Arc<dyn FsFile>, u32> {
-        let (fid, a, generation) = self.with(|s, tid, g| s.open(tid, path, &args).map(|(f, a, _)| (f, a, g)))?;
-        let mut reopen = args.clone();
-        reopen.disposition = Disposition::Open;
+    fn open_file(&self, path: &str, mut args: OpenArgs, writable: bool) -> Result<Arc<dyn FsFile>, u32> {
+        let cache = self.server.cache(&self.share, path);
+        args.lease = Some(cache.key);
+        let epoch = cache.epoch();
+        let (o, generation) = self.with(|s, tid, g| s.open(tid, path, &args).map(|o| (o, g)))?;
+        cache.opened(epoch, o.leased, o.attrs.size);
+        args.disposition = Disposition::Open;
+        let name = path.rsplit('\\').next().unwrap_or("").to_string();
         Ok(Arc::new(RemoteFile {
             fs: RedirFs { server: self.server.clone(), share: self.share.clone() },
             path: path.to_string(),
-            args: reopen,
+            args,
             writable,
-            state: SpinLock::new(FileState { fid, generation, attrs: a, name: path.rsplit('\\').next().unwrap_or("").to_string() }),
+            cache,
+            state: SpinLock::new(FileState { fid: o.file, generation, attrs: o.attrs, name, locks: Vec::new(), written: false }),
         }))
     }
+}
+
+/// The access and sharing an OS/2 open mode asks of the server.
+fn args_of(omode: u32) -> OpenArgs {
+    let mut a = OpenArgs::read();
+    let access = omode & mode::ACCESS_MASK;
+    a.read = access != mode::WRITEONLY;
+    a.write = access != mode::READONLY;
+    a.directory = Some(false);
+    let share = omode & mode::SHARE_MASK;
+    a.share_read = !matches!(share, mode::DENYREADWRITE | mode::DENYREAD);
+    a.share_write = !matches!(share, mode::DENYREADWRITE | mode::DENYWRITE);
+    a
 }
 
 impl FileSystem for RedirFs {
@@ -635,7 +741,7 @@ impl FileSystem for RedirFs {
         a.directory = Some(false);
         a.write = true;
         match self.open_file(path, a.clone(), true) {
-            Err(ERROR_ACCESS_DENIED) => {
+            Err(ERROR_ACCESS_DENIED | crate::api::err::SHARING_VIOLATION) => {
                 a.write = false;
                 self.open_file(path, a, false)
             }
@@ -643,10 +749,20 @@ impl FileSystem for RedirFs {
         }
     }
 
+    fn open_mode(&self, path: &str, omode: u32) -> Result<Arc<dyn FsFile>, u32> {
+        let a = args_of(omode);
+        let w = a.write;
+        self.open_file(path, a, w)
+    }
+
     fn create(&self, path: &str, at: u32) -> Result<Arc<dyn FsFile>, u32> {
-        let mut a = OpenArgs::read();
-        a.write = true;
-        a.directory = Some(false);
+        self.create_mode(path, at, mode::READWRITE | mode::DENYNONE)
+    }
+
+    fn create_mode(&self, path: &str, at: u32, omode: u32) -> Result<Arc<dyn FsFile>, u32> {
+        // Writable whatever the mode says: its size and attributes are set
+        // through this handle.
+        let mut a = args_of(omode & !mode::ACCESS_MASK | mode::READWRITE);
         a.disposition = Disposition::Create;
         a.attr = (at & (attr::READONLY | attr::HIDDEN | attr::SYSTEM | attr::ARCHIVED)) | smb::attr::ARCHIVE;
         // A read-only file is created writable for this open, then marked.
@@ -672,7 +788,10 @@ impl FileSystem for RedirFs {
     }
 
     fn rename(&self, from: &str, to: &str) -> Result<(), u32> {
-        self.with(|s, tid, _| s.rename(tid, from, to))
+        self.with(|s, tid, _| s.rename(tid, from, to))?;
+        self.server.forget_cache(&self.share, from);
+        self.server.forget_cache(&self.share, to);
+        Ok(())
     }
 
     fn set_info(&self, path: &str, info: &SetInfo) -> Result<(), u32> {
@@ -724,6 +843,10 @@ struct FileState {
     generation: u32,
     attrs: smb::FileAttrs,
     name: String,
+    /// Byte-range locks held: (offset, length, shared).
+    locks: Vec<(u64, u64, bool)>,
+    /// Something was written since the last commit.
+    written: bool,
 }
 
 /// An open file on a share.
@@ -732,6 +855,7 @@ struct RemoteFile {
     path: String,
     args: OpenArgs,
     writable: bool,
+    cache: Arc<FileCache>,
     state: SpinLock<FileState>,
 }
 
@@ -744,14 +868,25 @@ impl RemoteFile {
         };
         let path = self.path.clone();
         let args = self.args.clone();
-        let mut fresh = None;
+        let mut fresh: Option<(smb::FileId, u32)> = None;
         let r = self.fs.with(|s, tid, g| {
-            let fid = if g != generation {
-                let (nf, _, _) = s.open(tid, &path, &args)?;
-                fresh = Some((nf, g));
-                nf
-            } else {
-                fid
+            let fid = match fresh {
+                Some((nf, ng)) if ng == g => nf,
+                _ if g == generation => fid,
+                _ => {
+                    // What was cached went with the old session, and the
+                    // new handle has no say in the lease.
+                    let nf = s.open(tid, &path, &OpenArgs { lease: None, ..args.clone() })?.file;
+                    let locks = self.state.lock().locks.clone();
+                    for (off, len, shared) in locks {
+                        if let Err(e) = s.lock(tid, nf, off, len, shared) {
+                            let _ = s.close(tid, nf);
+                            return Err(e);
+                        }
+                    }
+                    fresh = Some((nf, g));
+                    nf
+                }
             };
             f(s, tid, fid)
         });
@@ -766,14 +901,39 @@ impl RemoteFile {
 
 impl FsFile for RemoteFile {
     fn read(&self, off: u64, buf: &mut [u8]) -> Result<usize, u32> {
+        if self.cache.leased() {
+            self.fs.server.listen();
+        }
         let mut done = 0;
         while done < buf.len() {
-            let want = (buf.len() - done) as u32;
             let at = off + done as u64;
-            let v = self.with(|s, tid, f| {
-                let n = want.min(s.max_io());
-                s.read(tid, f, at, n)
-            })?;
+            let (b, skip) = (at / BLOCK, (at % BLOCK) as usize);
+            if let Some(d) = self.cache.block(b) {
+                let n = d.len().saturating_sub(skip).min(buf.len() - done);
+                buf[done..done + n].copy_from_slice(&d[skip.min(d.len())..][..n]);
+                done += n;
+                if (d.len() as u64) < BLOCK {
+                    break;
+                }
+                continue;
+            }
+            // A small piece of a leased file: read a block or more, and
+            // keep it. Otherwise straight from the server.
+            let want = buf.len() - done;
+            if self.cache.leased() && (want as u64) < BLOCK {
+                let (epoch, ask) = (self.cache.epoch(), self.cache.plan(b));
+                let d = self.with(|s, tid, f| s.read(tid, f, b * BLOCK, (ask as u32).min(s.max_io())).map(|d| (d, s.max_io())))?;
+                let (d, ask) = (d.0, ask.min(d.1 as u64));
+                self.cache.keep(epoch, b, ask, &d);
+                let n = d.len().saturating_sub(skip).min(want);
+                buf[done..done + n].copy_from_slice(&d[skip.min(d.len())..][..n]);
+                done += n;
+                if (d.len() as u64) < ask || n == 0 {
+                    break;
+                }
+                continue;
+            }
+            let v = self.with(|s, tid, f| s.read(tid, f, at, (want as u32).min(s.max_io())))?;
             if v.is_empty() {
                 break;
             }
@@ -787,6 +947,8 @@ impl FsFile for RemoteFile {
         if !self.writable {
             return Err(ERROR_ACCESS_DENIED);
         }
+        self.cache.writing(off, off + data.len() as u64);
+        self.state.lock().written = true;
         let mut done = 0;
         while done < data.len() {
             let at = off + done as u64;
@@ -798,6 +960,7 @@ impl FsFile for RemoteFile {
             if n == 0 {
                 return Err(crate::api::err::DISK_FULL);
             }
+            self.cache.written(at, at + n as u64);
             done += n;
         }
         let mut s = self.state.lock();
@@ -806,11 +969,16 @@ impl FsFile for RemoteFile {
     }
 
     fn size(&self) -> u64 {
-        self.state.lock().attrs.size
+        if let Some(n) = self.cache.size() {
+            return n;
+        }
+        // Another machine may have changed it.
+        self.info().size
     }
 
     fn set_size(&self, size: u64) -> Result<(), u32> {
         self.with(|s, tid, f| s.set_size(tid, f, size))?;
+        self.cache.resized(size);
         self.state.lock().attrs.size = size;
         Ok(())
     }
@@ -825,11 +993,38 @@ impl FsFile for RemoteFile {
 
     fn set_info(&self, info: &SetInfo) -> Result<(), u32> {
         let b = basic_of(info);
-        self.with(|s, tid, f| s.set_basic(tid, f, &b))
+        match self.with(|s, tid, f| s.set_basic(tid, f, &b)) {
+            // A handle opened for reading may not; the user may.
+            Err(ERROR_ACCESS_DENIED) if !self.writable => self.fs.set_info(&self.path, info),
+            r => r,
+        }
     }
 
-    fn flush(&self) -> Result<(), u32> {
+    fn commit(&self) -> Result<(), u32> {
+        if !core::mem::take(&mut self.state.lock().written) {
+            return Ok(());
+        }
+        self.with(|s, tid, f| s.flush(tid, f))
+    }
+
+    fn lock(&self, off: u64, len: u64, shared: bool) -> Result<(), u32> {
+        match self.with(|s, tid, f| s.lock(tid, f, off, len, shared)) {
+            // A server without locks: they hold on this machine only.
+            Err(ERROR_NOT_SUPPORTED) => return Ok(()),
+            r => r?,
+        }
+        self.state.lock().locks.push((off, len, shared));
+        self.cache.locked();
         Ok(())
+    }
+
+    fn unlock(&self, off: u64, len: u64) {
+        {
+            let mut s = self.state.lock();
+            let Some(i) = s.locks.iter().position(|l| (l.0, l.1) == (off, len)) else { return };
+            s.locks.remove(i);
+        }
+        let _ = self.with(|s, tid, f| s.unlock(tid, f, off, len));
     }
 
     fn read_eas(&self) -> Result<Vec<Ea>, u32> {

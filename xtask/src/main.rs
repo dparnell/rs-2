@@ -13,7 +13,7 @@
 //!                  [--virtio-legacy] [--boot-virtio] [--virtfs DIR[,TAG]]... [--virtiofs DIR[,TAG]]...
 //!                  [--net [MODEL]] [--virtio-net] [--net-model MODEL] [--hostfwd RULE]... [--guestfwd RULE]... [--tftp DIR]
 //!                  [--sound [hda|ac97|es1370]] [--sound-wav FILE] [--sound-in FILE|tone:HZ]
-//!                  [--smp N] [--mem SIZE] [--bare] [--cmdline 'WORDS']
+//!                  [--smp N] [--mem SIZE] [--bare] [--cmdline 'WORDS'] [--built]
 //!                  [-- QEMU ARGS]
 //! cargo xtask iso [--release] [-o FILE]    build the hybrid install/live ISO
 //! cargo xtask fetch                         only download what a build does
@@ -103,7 +103,7 @@
 //! names any QEMU device; `--virtio-net` is short for `--net virtio`,
 //! `--usb-net` for `--net usb` (id `usbnet` for `--monitor` device_del;
 //! `device_add usb-net,netdev=n0,bus=xhci.0` plugs one in again). Host port 5555 is forwarded to
-//! guest port 23 (when free), and each `--hostfwd tcp::HOSTPORT-:GUESTPORT` adds a
+//! guest port 23 (when free; not with --built), and each `--hostfwd tcp::HOSTPORT-:GUESTPORT` adds a
 //! rule; `--guestfwd tcp:10.0.2.100:79-tcp:127.0.0.1:7979` sends the guest's
 //! connections to that address to a host port (servers on ports a user
 //! cannot bind); `--tftp DIR` has QEMU serve DIR by TFTP at 10.0.2.2. Without
@@ -186,6 +186,9 @@ struct Opts {
     /// The directory with what to use instead of building it:
     /// rs2-boot.efi and rs2-kernel, and in userland/ the 32-bit programs.
     prebuilt: Option<PathBuf>,
+    /// `run`: build nothing, start a copy of the tree the last build left
+    /// in work/ (several machines at once, each with its RS2_RUN_DIR).
+    built: bool,
     fat32: bool,
     /// `run`: add an xHCI controller with a USB keyboard / mouse.
     usb_kbd: bool,
@@ -277,6 +280,7 @@ fn parse(args: &[String]) -> Opts {
         complete: false,
         hpfs: false,
         prebuilt: None,
+        built: false,
         fat32: false,
         usb_kbd: false,
         bare: false,
@@ -358,6 +362,7 @@ fn parse(args: &[String]) -> Opts {
             "--dist" => o.dist = true,
             "--complete" => o.complete = true,
             "--hpfs" => o.hpfs = true,
+            "--built" => o.built = true,
             "--prebuilt" => {
                 i += 1;
                 o.prebuilt = Some(PathBuf::from(&args[i]));
@@ -692,7 +697,36 @@ fn copy(from: &Path, to: &Path) {
 /// CMDLINE_MAX).
 const CMDLINE_MAX: usize = 1024;
 
+/// `--built`: the tree of the last build, with this run's command line.
+fn built(o: &Opts) -> Option<PathBuf> {
+    let from = root().join("work/esp");
+    if !from.join("RS2/KERNEL").exists() {
+        eprintln!("--built: nothing in {} (cargo xtask build)", from.display());
+        return None;
+    }
+    let esp = run_dir().join("esp");
+    if run_dir() != root().join("work") {
+        let _ = std::fs::remove_dir_all(&esp);
+        std::fs::create_dir_all(run_dir()).unwrap();
+        // Copy on write where the file system can (APFS).
+        let flags = if cfg!(target_os = "macos") { "-Rc" } else { "-R" };
+        if !Command::new("cp").arg(flags).arg(&from).arg(&esp).status().is_ok_and(|s| s.success()) {
+            eprintln!("--built: cannot copy {}", from.display());
+            return None;
+        }
+        let bios = root().join("work/biosboot.bin");
+        if bios.exists() {
+            copy(&bios, &bios_image());
+        }
+    }
+    command_line(o, &esp)?;
+    Some(esp)
+}
+
 fn build(o: &Opts) -> Option<PathBuf> {
+    if o.built {
+        return built(o);
+    }
     let (boot, kernel) = match &o.prebuilt {
         Some(d) if d.join("rs2-kernel").exists() => (d.clone(), d.clone()),
         _ => (
@@ -724,6 +758,21 @@ fn build(o: &Opts) -> Option<PathBuf> {
             return None;
         }
     }
+    command_line(o, &esp)?;
+    // Drive C: as a FAT image built from work/modules.txt (development)
+    // or dist/manifest.txt (distribution: rs2's own files only).
+    if let Some(files) = boot_volume(o, &esp) {
+        let img = image::build(&files?, "RS2", 16, None);
+        let out = esp.join("RS2/MODULES/C.IMG");
+        std::fs::create_dir_all(out.parent().unwrap()).unwrap();
+        std::fs::write(&out, img).unwrap();
+    }
+    Some(esp)
+}
+
+/// The kernel's command line, \RS2\CMDLINE: work/cmdline.txt with the
+/// program of `--init` / `--desktop` and the words of `--cmdline`.
+fn command_line(o: &Opts, esp: &Path) -> Option<()> {
     let cmdline = root().join("work/cmdline.txt");
     if (o.desktop || o.init.is_some()) && !o.dist {
         let old = std::fs::read_to_string(&cmdline).unwrap_or_default();
@@ -773,15 +822,7 @@ fn build(o: &Opts) -> Option<PathBuf> {
         std::fs::create_dir_all(esp.join("RS2")).unwrap();
         std::fs::write(f, line).unwrap();
     }
-    // Drive C: as a FAT image built from work/modules.txt (development)
-    // or dist/manifest.txt (distribution: rs2's own files only).
-    if let Some(files) = boot_volume(o, &esp) {
-        let img = image::build(&files?, "RS2", 16, None);
-        let out = esp.join("RS2/MODULES/C.IMG");
-        std::fs::create_dir_all(out.parent().unwrap()).unwrap();
-        std::fs::write(&out, img).unwrap();
-    }
-    Some(esp)
+    Some(())
 }
 
 /// Build the loadable kernel modules (docs/MODULES.md): every crate under
@@ -2432,7 +2473,7 @@ fn net_devices(o: &Opts, c: &mut Command) {
     // Host port 5555 to guest port 23, unless another machine (a parallel
     // run) has the port already.
     let mut netdev = String::from("user,id=n0");
-    if std::net::TcpListener::bind("0.0.0.0:5555").is_ok() {
+    if !o.built && std::net::TcpListener::bind("0.0.0.0:5555").is_ok() {
         netdev.push_str(",hostfwd=tcp::5555-:23");
     } else {
         eprintln!("xtask: host port 5555 is in use; not forwarding it to guest port 23");

@@ -45,7 +45,7 @@ fn rw(d: Disposition) -> OpenArgs {
 fn exercise(sess: &mut dyn Session, share: &str, dir: &str) {
     let shares = sess.shares().unwrap();
     assert!(shares.iter().any(|x| x.name == "DATA" && x.typ == 0 && x.remark == "Test data"), "{shares:?}");
-    assert!(shares.iter().any(|x| x.name == "LASER" && x.typ == 1), "{shares:?}");
+    assert!(shares.iter().any(|x| x.name == "LPT" && x.typ == 1), "{shares:?}");
     assert_eq!(sess.tree_connect("NOSUCH").unwrap_err().os2(), st::ERROR_BAD_NET_NAME);
     let tid = sess.tree_connect(share).unwrap().id;
     let p = |n: &str| format!("{dir}\\{n}");
@@ -146,7 +146,7 @@ fn smb311() {
     if !enabled() {
         return;
     }
-    let mut s = login(ANY, "Secret1", |_| {}).unwrap();
+    let mut s = login(ANY, "secret", |_| {}).unwrap();
     assert_eq!(s.dialect(), "SMB 3.1.1");
     assert!(!s.encrypted());
     exercise(&mut *s, "DATA", "t311");
@@ -157,7 +157,7 @@ fn smb311_encrypted_share() {
     if !enabled() {
         return;
     }
-    let mut s = login(ANY, "Secret1", |_| {}).unwrap();
+    let mut s = login(ANY, "secret", |_| {}).unwrap();
     exercise(&mut *s, "CRYPT", "tshare");
 }
 
@@ -166,11 +166,11 @@ fn smb311_encrypted_session() {
     if !enabled() {
         return;
     }
-    let mut s = login(ENCRYPTED, "Secret1", |_| {}).unwrap();
+    let mut s = login(ENCRYPTED, "secret", |_| {}).unwrap();
     assert!(s.encrypted());
     exercise(&mut *s, "DATA", "tenc");
     // Our own choice, over the SMB2-only negotiation.
-    let mut s = login(ANY, "Secret1", |o| (o.encrypt, o.smb2_only) = (true, true)).unwrap();
+    let mut s = login(ANY, "secret", |o| (o.encrypt, o.smb2_only) = (true, true)).unwrap();
     assert!(s.encrypted());
     exercise(&mut *s, "DATA", "tenc");
 }
@@ -180,10 +180,10 @@ fn smb30_signed_and_ccm() {
     if !enabled() {
         return;
     }
-    let mut s = login(SMB30, "Secret1", |_| {}).unwrap();
+    let mut s = login(SMB30, "secret", |_| {}).unwrap();
     assert_eq!(s.dialect(), "SMB 3.0");
     exercise(&mut *s, "DATA", "t30");
-    let mut s = login(SMB30, "Secret1", |_| {}).unwrap();
+    let mut s = login(SMB30, "secret", |_| {}).unwrap();
     exercise(&mut *s, "CRYPT", "t30c");
 }
 
@@ -192,10 +192,10 @@ fn smb2_signed() {
     if !enabled() {
         return;
     }
-    let mut s = login(SMB21, "Secret1", |_| {}).unwrap();
+    let mut s = login(SMB21, "secret", |_| {}).unwrap();
     assert_eq!(s.dialect(), "SMB 2.1");
     exercise(&mut *s, "DATA", "t21");
-    let mut s = login(SMB21, "Secret1", |o| o.max_dialect = 0x0202).unwrap();
+    let mut s = login(SMB21, "secret", |o| o.max_dialect = 0x0202).unwrap();
     assert_eq!(s.dialect(), "SMB 2.0.2");
     exercise(&mut *s, "DATA", "t202");
 }
@@ -206,8 +206,8 @@ fn refusals() {
         return;
     }
     assert_eq!(login(ANY, "wrong", |_| {}).err().unwrap().os2(), st::ERROR_INVALID_PASSWORD);
-    assert!(login(SMB21, "Secret1", |o| o.encrypt = true).is_err());
-    let mut s = login(ANY, "Secret1", |_| {}).unwrap();
+    assert!(login(SMB21, "secret", |o| o.encrypt = true).is_err());
+    let mut s = login(ANY, "secret", |_| {}).unwrap();
     let t = s.tree_connect("RO").unwrap().id;
     assert_eq!(s.open(t, "new.txt", &rw(Disposition::Create)).unwrap_err().os2(), st::ERROR_ACCESS_DENIED);
 }
@@ -218,8 +218,8 @@ fn leases_locks_and_sharing() {
         return;
     }
     for (port, share) in [(ANY, "DATA"), (ENCRYPTED, "DATA"), (SMB21, "DATA")] {
-        let mut a = login(port, "Secret1", |o| o.client_guid = [1; 16]).unwrap();
-        let mut b = login(port, "Secret1", |o| o.client_guid = [2; 16]).unwrap();
+        let mut a = login(port, "secret", |o| o.client_guid = [1; 16]).unwrap();
+        let mut b = login(port, "secret", |o| o.client_guid = [2; 16]).unwrap();
         let (ta, tb) = (a.tree_connect(share).unwrap().id, b.tree_connect(share).unwrap().id);
         let name = "lease.dat";
         let f = a.open(ta, name, &rw(Disposition::OverwriteIf)).unwrap().file;
@@ -272,7 +272,7 @@ fn many_files() {
     if !enabled() {
         return;
     }
-    let mut s = login(ANY, "Secret1", |_| {}).unwrap();
+    let mut s = login(ANY, "secret", |_| {}).unwrap();
     let t = s.tree_connect("DATA").unwrap().id;
     clean(&mut *s, t, "many");
     s.mkdir(t, "many").unwrap();

@@ -413,7 +413,7 @@ pub fn dos_reset_buffer(c: &mut Ctx) -> u32 {
     }
     match get(c, hf) {
         Some(Handle::File(f)) => {
-            let r = f.file.flush().err().unwrap_or(0);
+            let r = f.file.commit().err().unwrap_or(0);
             crate::drivers::flush_disks();
             r
         }
@@ -489,7 +489,7 @@ fn open(c: &Ctx, name: &str, size: u64, attrib: u32, flags: u32, omode: u32, eas
                     if info.attr & attr::READONLY != 0 && access != mode::READONLY {
                         return Err(err::ACCESS_DENIED);
                     }
-                    (fsys.open(&rel)?, 1)
+                    (fsys.open_mode(&rel, omode)?, 1)
                 }
                 2 => {
                     if info.attr & attr::READONLY != 0 {
@@ -500,7 +500,7 @@ fn open(c: &Ctx, name: &str, size: u64, attrib: u32, flags: u32, omode: u32, eas
                         return Err(err::SHARING_VIOLATION);
                     }
                     new_eas = read_eas()?;
-                    let f = fsys.open(&rel)?;
+                    let f = fsys.open_mode(&rel, omode & !mode::ACCESS_MASK | mode::READWRITE)?;
                     f.set_size(size)?;
                     f.set_info(&SetInfo { attr: Some(attrib | attr::ARCHIVED), ..Default::default() })?;
                     (f, 3)
@@ -512,7 +512,7 @@ fn open(c: &Ctx, name: &str, size: u64, attrib: u32, flags: u32, omode: u32, eas
             0 => return Err(err::OPEN_FAILED),
             0x10 => {
                 new_eas = read_eas()?;
-                let f = fsys.create(&rel, attrib)?;
+                let f = fsys.create_mode(&rel, attrib, omode)?;
                 if size > 0 {
                     f.set_size(size)?;
                 }
@@ -1970,7 +1970,7 @@ pub fn copy_path(src: &FullPath, dst: &FullPath, opt: u32) -> Result<(), u32> {
     if super::filelock::path_blocked(&key(src), 0, info.size, false) {
         return Err(super::filelock::ERROR_LOCK_VIOLATION);
     }
-    let from = sfs.open(&src.rel())?;
+    let from = sfs.open_mode(&src.rel(), mode::READONLY | mode::DENYNONE)?;
     let existing = dfs.stat(&dst.rel()).ok();
     if let Some(d) = existing.as_ref().filter(|d| !d.is_dir()) {
         let at = if opt & DCPY_APPEND != 0 { d.size } else { 0 };

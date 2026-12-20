@@ -21,6 +21,7 @@ pub mod jfsfs;
 pub mod ntfsfs;
 pub mod path;
 pub mod redir;
+mod redircache;
 pub mod removable;
 pub mod unicode;
 
@@ -100,6 +101,17 @@ pub trait FileSystem: Send + Sync {
     fn open(&self, path: &str) -> Result<Arc<dyn FsFile>, u32>;
     /// Create a new, empty file; fails if it exists.
     fn create(&self, path: &str, attr: u32) -> Result<Arc<dyn FsFile>, u32>;
+    /// [`FileSystem::open`] for an open mode's access and sharing mode
+    /// (`mode::*`). Opens on this machine are checked against each other by
+    /// [`OpenFile`]; a network file system passes the mode on, so that the
+    /// server checks other machines'.
+    fn open_mode(&self, path: &str, _omode: u32) -> Result<Arc<dyn FsFile>, u32> {
+        self.open(path)
+    }
+    /// [`FileSystem::create`] with the open mode's sharing mode.
+    fn create_mode(&self, path: &str, attr: u32, _omode: u32) -> Result<Arc<dyn FsFile>, u32> {
+        self.create(path, attr)
+    }
     fn delete(&self, path: &str) -> Result<(), u32>;
     fn mkdir(&self, path: &str) -> Result<(), u32>;
     fn rmdir(&self, path: &str) -> Result<(), u32>;
@@ -157,6 +169,17 @@ pub trait FsFile: Send + Sync {
     fn flush(&self) -> Result<(), u32> {
         Ok(())
     }
+    /// DosResetBuffer: what was written is to be on the disk.
+    fn commit(&self) -> Result<(), u32> {
+        self.flush()
+    }
+    /// A byte-range lock this machine has granted: a network file system
+    /// asks the server too (ERROR_LOCK_VIOLATION, without waiting, if
+    /// another machine is in the way).
+    fn lock(&self, _off: u64, _len: u64, _shared: bool) -> Result<(), u32> {
+        Ok(())
+    }
+    fn unlock(&self, _off: u64, _len: u64) {}
     /// Where the data is on the volume's device: (offset in the file,
     /// length, offset on the device), in bytes, without gaps. For the swap
     /// file, on the file systems the system is installed on.
@@ -819,11 +842,14 @@ pub fn read_module_file(path: &str) -> Result<Arc<[u8]>, u32> {
     load_module_file(path)
 }
 
+/// The kernel reading a file for itself.
+const READING: u32 = mode::READONLY | mode::DENYNONE;
+
 /// Bytes of a file from `off` into `buf`: how many were read.
 pub fn read_at(path: &str, off: u64, buf: &mut [u8]) -> Result<usize, u32> {
     let empty: [String; 26] = Default::default();
     let p = path::canonical(path, 2, &empty)?;
-    fs_of(&p)?.open(&p.rel())?.read(off, buf)
+    fs_of(&p)?.open_mode(&p.rel(), READING)?.read(off, buf)
 }
 
 /// Zeroed memory for `n` bytes of a file, or ERROR_NOT_ENOUGH_MEMORY: a
@@ -845,7 +871,7 @@ fn file_buffer(n: usize) -> Result<Arc<[u8]>, u32> {
 fn load_file(path: &str) -> Result<Arc<[u8]>, u32> {
     let empty: [String; 26] = Default::default();
     let p = path::canonical(path, 2, &empty)?;
-    let f = fs_of(&p)?.open(&p.rel())?;
+    let f = fs_of(&p)?.open_mode(&p.rel(), READING)?;
     // Read straight into the Arc (a module is tens of MB: no second copy).
     let mut a = file_buffer(f.size() as usize)?;
     let n = f.read(0, Arc::get_mut(&mut a).unwrap())?;
@@ -865,7 +891,7 @@ fn load_file(path: &str) -> Result<Arc<[u8]>, u32> {
 fn load_module_file(path: &str) -> Result<Arc<[u8]>, u32> {
     let empty: [String; 26] = Default::default();
     let p = path::canonical(path, 2, &empty)?;
-    let f = fs_of(&p)?.open(&p.rel())?;
+    let f = fs_of(&p)?.open_mode(&p.rel(), READING)?;
     let size = f.size();
     if size > LARGE_MODULE {
         // The file and the program made of it.
@@ -976,7 +1002,7 @@ pub fn read_range(path: &str, off: u64, n: usize) -> Option<Vec<u8>> {
     let empty: [String; 26] = Default::default();
     let p = path::canonical(path, 2, &empty).ok()?;
     let fs = fs_of(&p).ok()?;
-    let f = fs.open(&p.rel()).ok()?;
+    let f = fs.open_mode(&p.rel(), READING).ok()?;
     let mut v = alloc::vec![0u8; n];
     let k = f.read(off, &mut v).ok()?;
     v.truncate(k);

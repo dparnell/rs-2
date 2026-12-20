@@ -1,7 +1,7 @@
 //! IBMLAN.INI: `[section]` lines and `key = value` lines, as IBM's
 //! requester keeps its settings (`\IBMLAN\IBMLAN.INI` on the boot drive).
 //! rs2 reads `[requester]` computername, domain, othdomains, and its own
-//! wins, lmhosts, smbport and nbport.
+//! wins, lmhosts, smbport, nbport and encrypt.
 
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;

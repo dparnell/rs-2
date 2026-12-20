@@ -1,8 +1,11 @@
 //! LANTEST: checks of the LAN requester against an SMB server
 //! (tools/scripts/smbhost.py; tools/scripts/lantest.sh runs it all).
 //! `LANTEST [server [share [printshare [user password]]]]`, by default
-//! SMBHOST DATA LPT rs2 secret. Prints PASS/FAIL lines and a summary;
-//! leaves FROMRS2.BIN (the pattern of `pattern()`) and a print job on the
+//! SMBHOST DATA LPT rs2 secret. Prints PASS/FAIL lines and a summary.
+//! `/PORT:n` is the server's SMB port; `/PEER:name` another name of the
+//! same server, which makes this machine two clients of it: what one
+//! caches, locks and denies is tested against the other. Prints how fast
+//! the reads and writes were. Leaves FROMRS2.BIN (the pattern of `pattern()`) and a print job on the
 //! server for the host side to compare.
 #![no_std]
 #![no_main]
@@ -107,14 +110,152 @@ fn netapi32_checks(server: &str, share: &str, unc: &str) {
     check("Net32ConfigGet2", rc == 0 && buf.starts_with(b"RS2TEST\0"), &alloc::format!("{rc}"));
 }
 
+fn ms() -> u32 {
+    let mut t = 0;
+    unsafe { DosQuerySysInfo(14, 14, &mut t, 4) };
+    t
+}
+
+fn speed(what: &str, bytes: usize, since: u32) {
+    let t = ms().wrapping_sub(since).max(1);
+    utils::outln(&alloc::format!("SPEED {what}: {bytes} bytes in {t} ms ({} KB/s)", bytes as u64 * 1000 / 1024 / t as u64));
+}
+
+const READ: u32 = 0;
+const RDWR: u32 = 2;
+const DENY_WRITE: u32 = 0x20;
+const DENY_NONE: u32 = 0x40;
+
+/// Open an existing file with an access and sharing mode.
+fn open(path: &str, mode: u32) -> Result<u32, u32> {
+    let (mut h, mut action) = (0, 0);
+    let rc = unsafe { DosOpen(cstr(path).as_ptr(), &mut h, &mut action, 0, 0, 1, mode, core::ptr::null_mut()) };
+    if rc == 0 { Ok(h) } else { Err(rc) }
+}
+
+fn read_at(h: u32, off: u32, n: u32) -> Result<Vec<u8>, u32> {
+    let (mut at, mut got) = (0, 0);
+    let mut b = alloc::vec![0u8; n as usize];
+    let mut rc = unsafe { DosSetFilePtr(h, off as i32, 0, &mut at) };
+    if rc == 0 {
+        rc = unsafe { DosRead(h, b.as_mut_ptr(), n, &mut got) };
+    }
+    b.truncate(got as usize);
+    if rc == 0 { Ok(b) } else { Err(rc) }
+}
+
+fn write_at(h: u32, off: u32, d: &[u8]) -> u32 {
+    let (mut at, mut put) = (0, 0);
+    let rc = unsafe { DosSetFilePtr(h, off as i32, 0, &mut at) };
+    if rc != 0 { rc } else { unsafe { DosWrite(h, d.as_ptr(), d.len() as u32, &mut put) } }
+}
+
+fn locks(h: u32, unlock: Option<[u32; 2]>, lock: Option<[u32; 2]>, timeout: u32, shared: bool) -> u32 {
+    let p = |r: &Option<[u32; 2]>| r.as_ref().map_or(core::ptr::null(), |r| r.as_ptr());
+    unsafe { SetFileLocks(h, p(&unlock), p(&lock), timeout, shared as u32) }
+}
+
+unsafe extern "C" {
+    #[link_name = "DOSCALLS.428"]
+    fn SetFileLocks(h: u32, unlock: *const u32, lock: *const u32, timeout: u32, flags: u32) -> u32;
+}
+
+/// This machine as two clients: `a` and `b` are the same directory.
+fn two_clients(a: &str, b: &str) {
+    let (fa, fb) = (alloc::format!("{a}\\TWO.DAT"), alloc::format!("{b}\\TWO.DAT"));
+    let old = pattern(300_000, 5);
+    let _ = files::write_file(&fa, &old);
+    let ha = open(&fa, RDWR | DENY_NONE);
+    let hb = open(&fb, RDWR | DENY_NONE);
+    check("two clients open", ha.is_ok() && hb.is_ok(), &alloc::format!("{ha:?} {hb:?}"));
+    let (Ok(ha), Ok(hb)) = (ha, hb) else { return };
+
+    // Cached data must go when the other writes.
+    let warm = (0..50).all(|i| read_at(ha, i * 1000, 100).as_deref() == Ok(&old[i as usize * 1000..][..100]));
+    check("small reads", warm, "");
+    let mut late = 0;
+    let mut wrong = 0;
+    for i in 0..50u32 {
+        let d = [i as u8; 16];
+        if write_at(hb, 500, &d) != 0 {
+            wrong += 1;
+        }
+        // The server's notice may be under way for a moment.
+        let t = ms();
+        while read_at(ha, 500, 16).as_deref() != Ok(&d) {
+            late += 1;
+            if ms().wrapping_sub(t) > 2000 {
+                wrong += 1;
+                break;
+            }
+            unsafe { DosSleep(1) };
+        }
+    }
+    check("other client's writes are seen", wrong == 0, &alloc::format!("{wrong} wrong"));
+    utils::outln(&alloc::format!("NOTE {late} of 50 reads needed another look"));
+    let rc = write_at(hb, 300_000, b"tail");
+    let mut end = 0;
+    let rs = unsafe { DosSetFilePtr(ha, 0, 2, &mut end) };
+    check("other client's growth is seen", rc == 0 && rs == 0 && end == 300_004, &alloc::format!("{rc} {rs} {end}"));
+
+    // Locks.
+    let e = locks(ha, None, Some([1000, 10]), 0, false);
+    check("lock", e == 0, &alloc::format!("{e}"));
+    let e = locks(hb, None, Some([1005, 10]), 0, false);
+    check("other client's lock refused", e == 33, &alloc::format!("{e}"));
+    let t = ms();
+    let e = locks(hb, None, Some([1005, 10]), 500, false);
+    let t = ms().wrapping_sub(t);
+    check("lock waits for its time", e == 33 && (400..3000).contains(&t), &alloc::format!("{e} after {t} ms"));
+    let e = read_at(hb, 1000, 4);
+    check("other client cannot read it", e == Err(33), &alloc::format!("{:?}", e.map(|v| v.len())));
+    check("the owner can", read_at(ha, 1000, 4).as_deref() == Ok(&old[1000..1004]), "");
+    let e = (locks(ha, Some([1000, 10]), None, 0, false), locks(hb, None, Some([1005, 10]), 0, true));
+    check("unlock lets it in", e == (0, 0), &alloc::format!("{e:?}"));
+    let e = (locks(ha, None, Some([1005, 10]), 0, true), locks(ha, None, Some([1006, 1]), 0, false));
+    check("shared locks share", e == (0, 33), &alloc::format!("{e:?}"));
+    unsafe { DosClose(hb) };
+    let e = locks(ha, None, Some([1012, 1]), 0, true);
+    check("closing unlocks", e == 0, &alloc::format!("{e}"));
+    unsafe { DosClose(ha) };
+
+    // Sharing modes.
+    let ha = open(&fa, READ | DENY_WRITE);
+    let e = open(&fb, RDWR | DENY_NONE);
+    check("deny-write holds", ha.is_ok() && e == Err(32), &alloc::format!("{ha:?} {e:?}"));
+    let hb = open(&fb, READ | DENY_NONE);
+    check("readers may share", hb.is_ok(), &alloc::format!("{hb:?}"));
+    for h in [ha, hb].into_iter().flatten() {
+        unsafe { DosClose(h) };
+    }
+    let rc = unsafe { DosDelete(cstr(&fb).as_ptr()) };
+    check("delete after closing", rc == 0 && !files::exists(&fa), &alloc::format!("{rc}"));
+}
+
 fn main(s: &os2::Startup) -> u32 {
-    let a = utils::args(s);
+    let (mut opts, mut peer) = (Vec::new(), None);
+    let mut a = utils::args(s);
+    a.retain(|x| match x.strip_prefix('/').and_then(|o| o.split_once(':')) {
+        Some((k, v)) if k.eq_ignore_ascii_case("PORT") => {
+            opts.push(alloc::format!("/SMBPORT:{v}"));
+            false
+        }
+        Some((k, v)) if k.eq_ignore_ascii_case("PEER") => {
+            peer = Some(String::from(v));
+            false
+        }
+        Some((k, v)) if k.eq_ignore_ascii_case("ENCRYPT") => {
+            opts.push(alloc::format!("/ENCRYPT:{v}"));
+            false
+        }
+        _ => true,
+    });
     let arg = |i: usize, d: &str| a.get(i).cloned().unwrap_or_else(|| String::from(d));
     let (server, share, pshare, user, pw) = (arg(0, "SMBHOST"), arg(1, "DATA"), arg(2, "LPT"), arg(3, "rs2"), arg(4, "secret"));
     let unc = alloc::format!("\\\\{server}\\{share}");
 
     // The requester.
-    let r = lanreq::ensure_started(&[]);
+    let r = lanreq::ensure_started(&opts);
     check("requester starts", r.is_ok(), &alloc::format!("{r:?}"));
     let st = lanreq::status();
     check("requester status", st.started && !st.computer.is_empty(), &alloc::format!("{st:?}"));
@@ -144,12 +285,31 @@ fn main(s: &os2::Startup) -> u32 {
     check("read host file", hello.as_deref() == Ok(b"Hello from the host\r\n".as_slice()), &alloc::format!("{hello:?}"));
     let unc_hello = files::read_file(&alloc::format!("{unc}\\hello.txt"));
     check("read by UNC name", unc_hello == hello, "");
+    let t = ms();
     let host = files::read_file("X:\\HOSTDATA.BIN").unwrap_or_default();
+    speed("read", host.len(), t);
     check("read 5 MB host file", host == pattern(5 * 1024 * 1024, 7), &alloc::format!("len {}", host.len()));
 
     // A large file written and read back.
     let big = pattern(5 * 1024 * 1024 + 123, 42);
+    let t = ms();
     check("write 5 MB", files::write_file("X:\\FROMRS2.BIN", &big).is_ok(), "");
+    speed("write", big.len(), t);
+    if let Ok(h) = open("X:\\FROMRS2.BIN", READ | DENY_NONE) {
+        let t = ms();
+        let mut ok = true;
+        for i in 0..4096u32 {
+            ok &= read_at(h, i * 512, 512).is_ok_and(|d| d == big[i as usize * 512..][..512]);
+        }
+        unsafe { DosClose(h) };
+        speed("read by 512 bytes", 2 << 20, t);
+        check("read by 512 bytes", ok, "");
+    }
+    if let Some(p) = &peer {
+        let _ = lanreq::use_add("", &alloc::format!("\\\\{p}\\{share}"), Some(&pw), Some(&user));
+        two_clients("X:", &alloc::format!("\\\\{p}\\{share}"));
+        let _ = lanreq::use_del(&alloc::format!("\\\\{p}\\{share}"), true);
+    }
     let st = files::status("X:\\FROMRS2.BIN");
     check("size", st.as_ref().is_some_and(|s| s.cb_file as usize == big.len()), "");
     check("read back", files::read_file("X:\\FROMRS2.BIN").is_ok_and(|d| d == big), "");

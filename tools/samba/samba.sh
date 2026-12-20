@@ -3,7 +3,7 @@
 # `container`; `container system start` first).
 #   samba.sh start [NAME MIN MAX SIGN ENC PORT]   defaults: rs2samba SMB2_02 SMB3_11 default default 4455
 #   samba.sh stop [NAME]
-# The account is rs2 / Secret1 (a test account of the container only). The
+# The account is rs2 / secret (a test account of the container only). The
 # server is 127.0.0.1:PORT on the host, 10.0.2.2:PORT for a QEMU guest.
 here=$(cd "$(dirname "$0")" && pwd)
 cmd=$1; shift
