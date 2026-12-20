@@ -86,7 +86,10 @@ pub fn wait_key() {
         let (mut b, mut n) = ([0u8; 1], 0);
         unsafe { DosRead(0, b.as_mut_ptr(), 1, &mut n) };
     }
-    outln("");
+    // (^C goes behind the message)
+    if !crate::brk::hit() {
+        outln("");
+    }
 }
 
 /// Print an error the way the system reports it: "SYSnnnn: text".

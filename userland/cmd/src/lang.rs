@@ -769,11 +769,12 @@ pub fn exec(sh: &mut Shell, n: &Node, tail: bool) -> u32 {
                     if has_wildcards(&f) { find(&f, 0).is_ok() } else { exists(&f) }
                 }
                 Cond::ErrorLevel(_, n) => {
-                    let Ok(n) = n.parse::<u32>() else {
+                    let Ok(n) = n.parse::<u16>() else {
                         sys_error_ins(1079, &[n]);
                         return 1;
                     };
-                    sh.rc >= n
+                    // (a code is a signed 16-bit number)
+                    sh.rc as i16 as i32 >= n as i32
                 }
             };
             if yes != not.is_some() {

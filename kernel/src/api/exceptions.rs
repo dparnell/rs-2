@@ -206,8 +206,9 @@ fn load_context(sp: &mut vm::AddressSpace, at: u32, f: &mut TrapFrame) {
 /// The flat stack pointer for exception records when 32-bit code faulted:
 /// ESP, or, on a 16-bit stack (32-bit code in the middle of a thunk, as
 /// kLIBC's 16-bit call path), the flat address of SS:SP.
-fn flat_stack(sp: &vm::AddressSpace, f: &TrapFrame) -> Option<u32> {
-    if !vm::desc_big(sp.descriptor(f.cs as u16)) {
+/// `signal`: in 16-bit code too.
+fn flat_stack(sp: &vm::AddressSpace, f: &TrapFrame, signal: bool) -> Option<u32> {
+    if !signal && !vm::desc_big(sp.descriptor(f.cs as u16)) {
         return None;
     }
     let ss = sp.descriptor(f.ss as u16);
@@ -296,9 +297,10 @@ pub fn raise(f: &mut TrapFrame, p: &Arc<Process>, t: &Arc<Thread>, code: u32, fl
     }
     let tib = t.tib();
     let mut sp = p.space.lock();
-    let Some(stack) = flat_stack(&sp, f) else {
-        // Exceptions in 16-bit code are not dispatched to 32-bit handlers
-        // here; 16-bit programs use DosSetVec.
+    let Some(stack) = flat_stack(&sp, f, code == xcpt::SIGNAL) else {
+        // Faults in 16-bit code are not dispatched to 32-bit handlers
+        // here; 16-bit programs use DosSetVec. (Signals are: the thread
+        // may wait in a 16-bit call, as KbdCharIn.)
         return false;
     };
     let Some(head) = rd(&mut sp, tib) else { return false };
@@ -348,7 +350,7 @@ fn build_records(sp: &mut vm::AddressSpace, f: &TrapFrame, stack: u32, code: u32
 /// and Len), on the stack of 32-bit code; None for 16-bit code.
 pub fn records(p: &Arc<Process>, t: &Arc<Thread>, f: &TrapFrame, code: u32, info: &[u32], address: u32) -> Option<(u32, u32)> {
     let mut sp = p.space.lock();
-    let stack = flat_stack(&sp, f)?;
+    let stack = flat_stack(&sp, f, false)?;
     let nested = !t.xcpt.lock().is_empty();
     build_records(&mut sp, f, stack, code, if nested { xcpt::EH_NESTED_CALL } else { 0 }, info, address)
 }
@@ -589,7 +591,7 @@ pub fn exit_unwind(f: &mut TrapFrame, p: &Arc<Process>, t: &Arc<Thread>) -> bool
         return super::exceptions64::exit_unwind(f, p, t);
     }
     let mut sp = p.space.lock();
-    let Some(stack) = flat_stack(&sp, f) else {
+    let Some(stack) = flat_stack(&sp, f, false) else {
         return false;
     };
     let Some(head) = rd(&mut sp, tib) else { return false };

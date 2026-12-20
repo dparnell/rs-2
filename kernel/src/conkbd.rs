@@ -441,6 +441,13 @@ pub fn dispatch_key(sc: u8, ext: bool, before: u16, after: u16, ev: Option<KeyIn
         return;
     }
     // Monitors see every make and break, with the raw scan code.
+    let ev = match ev {
+        Some(k) => match kbd::program_key(k) {
+            None => return,
+            k => k,
+        },
+        None => None,
+    };
     let (k, flags) = match ev {
         Some(k) => (k, if ext { dd::SECONDARY } else { 0 }),
         None => {
@@ -484,6 +491,16 @@ pub fn inject_key(sid: u32, k: KeyInfo, up: bool) {
         k.status &= !0x40;
     }
     let raw = k.scan | if up { 0x80 } else { 0 };
+    if is_shift_key(k.scan, ext) {
+        // (no key for the program but in shift report mode)
+        flags |= dd::SHIFT_KEY;
+        k.ch = 0;
+        k.status = 0x01;
+    } else if !up && !crate::session::is_pty(sid) {
+        // (TELNETD's keys are a program's already)
+        let Some(t) = kbd::program_key(k) else { return };
+        k = t;
+    }
     let packet = crate::monitor::key_packet(raw, &k, flags);
     if crate::monitor::input(crate::monitor::Dev::Kbd, sid, &packet) {
         return;

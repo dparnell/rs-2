@@ -176,7 +176,7 @@ impl Shell {
                 Some('A') => s.push('&'),
                 Some('C') => s.push('('),
                 Some('F') => s.push(')'),
-                Some('R') => s.push_str(&self.rc.to_string()),
+                Some('R') => s.push_str(&(self.rc as i16).to_string()),
                 Some('V') => s.push_str("rs2 Version 4.52"),
                 Some('D') => s.push_str(&crate::builtin::date_string()),
                 Some('T') => s.push_str(&crate::builtin::time_string()),

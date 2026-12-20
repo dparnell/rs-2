@@ -161,6 +161,70 @@ pub fn push(sid: u32, k: KeyInfo) {
     WAITERS.wake_all();
 }
 
+/// The key as a program reads it: with Shift, Ctrl and Alt the function
+/// keys and the cursor pad have scan codes of their own, Alt gives no
+/// character, and Ctrl gives some other keys a control character. None: a
+/// key that gives nothing. (The codes are Warp 4.52's.)
+pub fn program_key(mut k: KeyInfo) -> Option<KeyInfo> {
+    let ctrl = k.shift & shift::CONTROL != 0;
+    let alt = k.shift & shift::ALT != 0;
+    let shifted = k.shift & (shift::LEFTSHIFT | shift::RIGHTSHIFT) != 0;
+    let grey = k.status & 0x02 != 0 && k.ch == 0xe0;
+    let by = |plain: u8, s: u8, c: u8, a: u8| if alt { a } else if ctrl { c } else if shifted { s } else { plain };
+    match k.scan {
+        0x3b..=0x44 if k.ch == 0 || grey => k.scan = k.scan - 0x3b + by(0x3b, 0x54, 0x5e, 0x68),
+        0x57 | 0x58 if k.ch == 0 || grey => k.scan = k.scan - 0x57 + by(0x85, 0x87, 0x89, 0x8b),
+        0x47..=0x53 if (k.ch == 0 || grey) && ctrl && !alt => {
+            k.scan = match k.scan {
+                0x47 => 0x77,
+                0x48 => 0x8d,
+                0x49 => 0x84,
+                0x4a => 0x8e,
+                0x4b => 0x73,
+                0x4c => 0x8f,
+                0x4d => 0x74,
+                0x4e => 0x90,
+                0x4f => 0x75,
+                0x50 => 0x91,
+                0x51 => 0x76,
+                0x52 => 0x92,
+                _ => 0x93,
+            }
+        }
+        // (Alt with the numeric pad types a character's number)
+        0x47..=0x53 if grey && alt => {
+            k.scan += 0x50;
+            k.ch = 0;
+        }
+        // Alt+1 .. Alt+=
+        0x02..=0x0d if alt && !ctrl && k.ch == 0 => k.scan += 0x76,
+        0x0f if ctrl && !alt => (k.ch, k.scan) = (0, 0x94),
+        0x0f if shifted && !alt => k.ch = 0,
+        // Ctrl with a key that is no letter (and no AltGr character).
+        0x02..=0x0d | 0x0e | 0x1a | 0x1b | 0x1c | 0x2b | 0x35 if ctrl && !alt && (k.ch >= 0x20 || matches!(k.ch, 0 | 8 | 13)) => {
+            k.ch = match k.scan {
+                0x03 => 0,
+                0x07 => 0x1e,
+                0x0c => 0x1f,
+                0x0e => 0x7f,
+                0x1a => 0x1b,
+                0x1b => 0x1d,
+                0x1c => 0x0a,
+                0x2b => 0x1c,
+                _ => return None,
+            }
+        }
+        _ if k.ch == 0 => {}
+        _ => return Some(k),
+    }
+    if k.ch == 0 {
+        k.status |= 0x02;
+    } else if !grey {
+        k.status &= !0x02;
+    }
+    Some(k)
+}
+
 /// Put a key event back at the front of the queue of session `sid`.
 pub fn unget(sid: u32, k: KeyInfo) {
     STATE.lock().queues.entry(sid).or_default().push_front(k);

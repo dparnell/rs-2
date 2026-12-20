@@ -399,7 +399,8 @@ pub extern "C" fn rexx_start(
         Ok(v) => {
             if !rc.is_null() {
                 let n = v.as_ref().and_then(|v| core::str::from_utf8(v).ok()).and_then(|s| s.trim().parse::<i32>().ok());
-                unsafe { *rc = n.filter(|n| (-32768..=32767).contains(n)).unwrap_or(0) as i16 };
+                // (its low 16 bits, as Warp's: 40000 is -25536)
+                unsafe { *rc = n.unwrap_or(0) as i16 };
             }
             if !result.is_null() {
                 let r = unsafe { &mut *result };
