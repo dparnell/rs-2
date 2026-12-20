@@ -71,6 +71,16 @@ unsafe extern "C" {
     fn Net32UseGetInfo(server: *const u8, name: *const u8, level: u32, buf: *mut u8, cb: u32, ptotal: *mut u32) -> u32;
     #[link_name = "NETAPI32.122"]
     fn Net32ShareEnum(server: *const u8, level: u32, buf: *mut u8, cb: u32, pread: *mut u32, ptotal: *mut u32) -> u32;
+    #[link_name = "NETAPI32.119"]
+    fn Net32ShareAdd(server: *const u8, level: u32, buf: *const u8, cb: u32) -> u32;
+    #[link_name = "NETAPI32.121"]
+    fn Net32ShareDel(server: *const u8, name: *const u8, r: u32) -> u32;
+    #[link_name = "NETAPI32.123"]
+    fn Net32ShareGetInfo(server: *const u8, name: *const u8, level: u32, buf: *mut u8, cb: u32, ptotal: *mut u32) -> u32;
+    #[link_name = "NETAPI32.102"]
+    fn Net32ServerGetInfo(server: *const u8, level: u32, buf: *mut u8, cb: u32, ptotal: *mut u32) -> u32;
+    #[link_name = "NETAPI32.107"]
+    fn Net32ServiceEnum(server: *const u8, level: u32, buf: *mut u8, cb: u32, pread: *mut u32, ptotal: *mut u32) -> u32;
     #[link_name = "NETAPI32.101"]
     fn Net32ServerEnum2(server: *const u8, level: u32, buf: *mut u8, cb: u32, pread: *mut u32, ptotal: *mut u32, typ: u32, domain: *const u8) -> u32;
     #[link_name = "NETAPI32.39"]
@@ -109,6 +119,39 @@ fn netapi32_checks(server: &str, share: &str, unc: &str) {
     check("Net32ServerEnum2 domains", rc == 0 && ours, &alloc::format!("{rc} {read}"));
     let rc = unsafe { Net32ConfigGet2(core::ptr::null(), core::ptr::null(), cstr("requester").as_ptr(), cstr("computername").as_ptr(), buf.as_mut_ptr(), 4096, &mut total) };
     check("Net32ConfigGet2", rc == 0 && buf.starts_with(b"RS2TEST\0"), &alloc::format!("{rc}"));
+}
+
+/// `LANTEST /LOCAL`: the calls about this computer's own server, which
+/// runs.
+fn local_checks() -> u32 {
+    let mut buf = alloc::vec![0u8; 4096];
+    let (mut read, mut total) = (0u32, 0u32);
+    let null = core::ptr::null();
+    let (path, remark, name) = (cstr("c:\\os2\\dll\\"), cstr("By the API"), cstr("APISHARE"));
+    let mut b = [0u8; 40];
+    b[..9].copy_from_slice(&name);
+    b[16..20].copy_from_slice(&(remark.as_ptr() as u32).to_le_bytes());
+    b[22..24].copy_from_slice(&5u16.to_le_bytes());
+    b[26..30].copy_from_slice(&(path.as_ptr() as u32).to_le_bytes());
+    let rc = unsafe { Net32ShareAdd(null, 2, b.as_ptr(), 40) };
+    check("Net32ShareAdd", rc == 0, &alloc::format!("{rc}"));
+    let rc = unsafe { Net32ShareAdd(null, 2, b.as_ptr(), 40) };
+    check("Net32ShareAdd twice", rc == 2118, &alloc::format!("{rc}"));
+    let rc = unsafe { Net32ShareGetInfo(null, name.as_ptr(), 2, buf.as_mut_ptr(), 4096, &mut total) };
+    let w = |b: &[u8], o: usize| u16::from_le_bytes([b[o], b[o + 1]]);
+    check("Net32ShareGetInfo 2", rc == 0 && w(&buf, 14) == 0 && w(&buf, 22) == 5 && w(&buf, 24) == 0 && ptr_str(&buf, 16) == "By the API" && ptr_str(&buf, 26) == "C:\\OS2\\DLL", &alloc::format!("{rc} {}", ptr_str(&buf, 26)));
+    let rc = unsafe { Net32ShareEnum(null, 2, buf.as_mut_ptr(), 4096, &mut read, &mut total) };
+    let names: Vec<String> = (0..read as usize).map(|i| buf[i * 40..i * 40 + 13].iter().take_while(|&&b| b != 0).map(|&b| b as char).collect()).collect();
+    check("Net32ShareEnum 2", rc == 0 && names.iter().any(|n| n == "APISHARE") && names.iter().any(|n| n == "IPC$"), &alloc::format!("{rc} {names:?}"));
+    let rc = unsafe { Net32ShareDel(null, name.as_ptr(), 0) };
+    let rc2 = unsafe { Net32ShareDel(null, name.as_ptr(), 0) };
+    check("Net32ShareDel", (rc, rc2) == (0, 2310), &alloc::format!("{rc} {rc2}"));
+    let rc = unsafe { Net32ServerGetInfo(null, 1, buf.as_mut_ptr(), 4096, &mut total) };
+    let n: String = buf[..16].iter().take_while(|&&b| b != 0).map(|&b| b as char).collect();
+    check("Net32ServerGetInfo", rc == 0 && n == lanreq::status().computer, &alloc::format!("{rc} {n}"));
+    let rc = unsafe { Net32ServiceEnum(null, 0, buf.as_mut_ptr(), 4096, &mut read, &mut total) };
+    check("Net32ServiceEnum", rc == 0 && read == 2 && buf.starts_with(b"REQUESTER\0") && buf[16..].starts_with(b"SERVER\0"), &alloc::format!("{rc} {read}"));
+    0
 }
 
 fn ms() -> u32 {
@@ -236,6 +279,9 @@ fn two_clients(a: &str, b: &str) {
 fn main(s: &os2::Startup) -> u32 {
     let (mut opts, mut peer, mut found) = (Vec::new(), None, None);
     let mut a = utils::args(s);
+    if a.first().is_some_and(|x| x.eq_ignore_ascii_case("/LOCAL")) {
+        return local_checks();
+    }
     a.retain(|x| match x.strip_prefix('/').and_then(|o| o.split_once(':')) {
         Some((k, v)) if k.eq_ignore_ascii_case("PORT") => {
             opts.push(alloc::format!("/SMBPORT:{v}"));

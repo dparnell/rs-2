@@ -24,7 +24,7 @@ use crate::{clsmgr, obj, wps};
 const APP_OBJECTS: &[u8] = b"PM_InstallObject";
 const APP_CLASSES: &[u8] = b"PM_InstallClass";
 /// `PM_Workplace` `Rs2Desktop`: the version of rs2's desktop made.
-const DESKTOP_VERSION: &[u8] = b"21";
+const DESKTOP_VERSION: &[u8] = b"22";
 
 pub fn boot_drive() -> u8 {
     let mut d = 3u32;
@@ -79,6 +79,8 @@ fn defaults() -> Vec<(Vec<u8>, Vec<u8>)> {
         // printer template.
         (b"Connections;WPFolder;<WP_DESKTOP>;PRESERVEOLD", b"OBJECTID=<WP_CONNECTIONSFOLDER>"),
         (b"Network;WPNetwork;<WP_CONNECTIONSFOLDER>;PRESERVEOLD", b"NODELETE=YES;DEFAULTVIEW=ICON;OBJECTID=<WP_NETWORK>"),
+        (b"Shared Resources and^Network Connections;RS2PeerWorkstation;<WP_CONNECTIONSFOLDER>;PRESERVEOLD", b"NOCOPY=YES;OBJECTID=<PEER_WKST>"),
+        (b"Network^User Account;RS2PeerUser;<WP_CONNECTIONSFOLDER>;PRESERVEOLD", b"NOCOPY=YES;OBJECTID=<PEER_USER>"),
         (b"Printers;WPFolder;<WP_CONNECTIONSFOLDER>;PRESERVEOLD", b"DEFAULTVIEW=ICON;OBJECTID=<WP_PRINTERSFOLDER>"),
         (b"Printer;WPPrinter;<WP_PRINTERSFOLDER>;PRESERVEOLD", b"TEMPLATE=YES;OBJECTID=<WP_NEWPRINTER>"),
         (b"Templates;WPTemplates;<WP_DESKTOP>;PRESERVEOLD", b"NODELETE=YES;OBJECTID=<WP_TEMPS>"),
@@ -322,6 +324,7 @@ pub fn run() {
     // classes; version 15 the Hardware Manager; version 16 4OS2's
     // prompts and book; version 17 WiFi; version 18 the WarpCenter;
     // version 19 the BonusPak installer; version 20 Hoop Flyer;
+    // version 22 the Shared Resources and Network Connections notebook;
     // PRESERVEOLD leaves what an earlier version made.
     if prf_read(HINI_USER, b"PM_Workplace", b"Rs2Desktop").is_none_or(|v| v.strip_suffix(&[0]).unwrap_or(&v) != DESKTOP_VERSION) {
         // rs2's multimedia classes (mm.rs) in the class table, unless

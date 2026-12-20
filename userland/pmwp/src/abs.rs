@@ -691,11 +691,15 @@ fn root_drive(o: usize) -> u32 {
 extern "C" fn disk_modify_menu(o: usize, menu: u32, cnr: u32, pos: u32) -> u32 {
     som::call_parent(wps::ccd("WPDisk"), wps::cd("WPObject"), m::WPObject::wpModifyPopupMenu, &[o, menu as usize, cnr as usize, pos as usize]);
     disk_items(menu, dd(o).drive);
+    if let Some(r) = crate::sharing::local_resource(&[b'@' + dd(o).drive as u8, b':']) {
+        crate::sharing::share_items(menu, &r, false);
+    }
     1
 }
 
 extern "C" fn disk_menu_selected(o: usize, frame: u32, id: u32) -> u32 {
-    if disk_item_selected(dd(o).drive, id) {
+    let share = || crate::sharing::local_resource(&[b'@' + dd(o).drive as u8, b':']).is_some_and(|r| crate::sharing::share_item_selected(&r, false, id));
+    if disk_item_selected(dd(o).drive, id) || share() {
         return 1;
     }
     som::call_parent(wps::ccd("WPDisk"), wps::cd("WPObject"), m::WPObject::wpMenuItemSelected, &[o, frame as usize, id as usize]) as u32

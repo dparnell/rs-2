@@ -907,6 +907,8 @@ methods! {
     __m_wpDeleteFromContent => wpDeleteFromContent, 2;
     __m_wpSetFldrFlags => wpSetFldrFlags, 2;
     __m_wpQueryFldrFlags => wpQueryFldrFlags, 1;
+    __m_folder_modify_menu => folder_modify_menu, 4;
+    __m_folder_menu_selected => folder_menu_selected, 3;
     __m_folder_uninit => folder_uninit, 1;
     __m_folder_query_default_view => folder_query_default_view, 1;
     __m_folder_open => folder_open, 4;
@@ -1045,6 +1047,30 @@ pub fn impl_program_file() -> Impl {
     }
 }
 
+/// A directory of this computer that can be shared: not the desktop or
+/// the folders of the shell's own classes.
+fn sharable(o: usize) -> Option<alloc::string::String> {
+    if !matches!(crate::som::class_name(crate::som::class_of(o)), b"WPFolder" | b"WPRootFolder") {
+        return None;
+    }
+    crate::sharing::local_resource(&wps::path_of(o)?)
+}
+
+extern "C" fn folder_modify_menu(o: usize, menu: u32, cnr: u32, pos: u32) -> u32 {
+    som::call_parent(wps::ccd("WPFolder"), wps::cd("WPObject"), m::WPObject::wpModifyPopupMenu, &[o, menu as usize, cnr as usize, pos as usize]);
+    if let Some(r) = sharable(o) {
+        crate::sharing::share_items(menu, &r, false);
+    }
+    1
+}
+
+extern "C" fn folder_menu_selected(o: usize, frame: u32, id: u32) -> u32 {
+    if sharable(o).is_some_and(|r| crate::sharing::share_item_selected(&r, false, id)) {
+        return 1;
+    }
+    som::call_parent(wps::ccd("WPFolder"), wps::cd("WPObject"), m::WPObject::wpMenuItemSelected, &[o, frame as usize, id as usize]) as u32
+}
+
 pub fn impl_folder() -> Impl {
     Impl {
         data: core::mem::size_of::<FolderData>() as u32,
@@ -1070,6 +1096,8 @@ pub fn impl_folder() -> Impl {
             ("wpSaveState", __m_folder_save_state as usize),
             ("wpRestoreState", __m_folder_restore_state as usize),
             ("wpSetup", __m_folder_setup as usize),
+            ("wpModifyPopupMenu", __m_folder_modify_menu as usize),
+            ("wpMenuItemSelected", __m_folder_menu_selected as usize),
         ]
         .into_iter()
         .chain(crate::dnd::overrides("WPFolder"))

@@ -75,6 +75,8 @@ fn implementation(name: &str) -> Impl {
         "WPMinWinViewer" => crate::minwin::impl_viewer(),
         "RS2Shutdown" => crate::rs2obj::impl_shutdown(),
         "RS2WindowList" => crate::rs2obj::impl_window_list(),
+        "RS2PeerWorkstation" => crate::sharing::impl_workstation(),
+        "RS2PeerUser" => crate::sharing::impl_user(),
         "RS2System" => crate::system::impl_rs2_system(),
         "WPSystem" => crate::system::impl_system(),
         "WPDesktop" => crate::desktop::impl_desktop(),

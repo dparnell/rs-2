@@ -1015,6 +1015,7 @@ extern "C" fn printer_modify_menu(o: usize, menu: u32, _cnr: u32, _pos: u32) -> 
     if info.flags & 4 == 0 {
         add(ID_MDEFAULT, b"Set de~fault");
     }
+    crate::sharing::share_items(menu, &crate::form::text(&queue_of(o)), true);
     1
 }
 
@@ -1033,6 +1034,7 @@ extern "C" fn printer_menu_selected(o: usize, frame: u32, id: u32) -> u32 {
             }
         }
         ID_MDEFAULT => set_default(&queue_of(o)),
+        _ if crate::sharing::share_item_selected(&crate::form::text(&queue_of(o)), true, id) => return 1,
         _ => return som::call_parent(wps::ccd("WPPrinter"), wps::cd("WPObject"), m::WPObject::wpMenuItemSelected, &[o, frame as usize, id as usize]) as u32,
     }
     jobs_changed(o);

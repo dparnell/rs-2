@@ -128,9 +128,9 @@ aligned! {
     __a_Net32SessionDel => crate::stubs::Net32SessionDel, 0;
     __a_Net32SessionEnum => crate::stubs::Net32SessionEnum, 0;
     __a_Net32SessionGetInfo => crate::stubs::Net32SessionGetInfo, 0;
-    __a_Net32ShareAdd => crate::stubs::Net32ShareAdd, 0;
+    __a_Net32ShareAdd => crate::Net32ShareAdd, 4;
     __a_Net32ShareCheck => crate::stubs::Net32ShareCheck, 0;
-    __a_Net32ShareDel => crate::stubs::Net32ShareDel, 0;
+    __a_Net32ShareDel => crate::Net32ShareDel, 3;
     __a_Net32ShareSetInfo => crate::stubs::Net32ShareSetInfo, 0;
     __a_Net32StatisticsGet2 => crate::stubs::Net32StatisticsGet2, 0;
     __a_Net32UserAdd => crate::stubs::Net32UserAdd, 0;

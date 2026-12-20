@@ -32,6 +32,19 @@ impl Ini {
         }
     }
 
+    /// IBMLAN.INI with these values.
+    pub fn save(&self) -> Result<(), u32> {
+        utils::files::write_file(&path(), &self.text().chars().map(|c| c as u32 as u8).collect::<Vec<u8>>())
+    }
+
+    /// A yes or no.
+    pub fn yes(&self, section: &str, key: &str, default: bool) -> bool {
+        match self.get(section, key) {
+            Some(v) if !v.is_empty() => matches!(v.to_ascii_lowercase().as_str(), "yes" | "y" | "on" | "1" | "true" | "required"),
+            _ => default,
+        }
+    }
+
     fn section_of(line: &str) -> Option<String> {
         let t = line.trim();
         t.strip_prefix('[').and_then(|s| s.strip_suffix(']')).map(|s| s.trim().to_ascii_lowercase())

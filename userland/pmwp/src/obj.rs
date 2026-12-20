@@ -1016,6 +1016,8 @@ fn class_title(name: &[u8]) -> Option<&'static [u8]> {
         b"WPMinWindow" => b"Minimized Window\0",
         b"RS2Shutdown" => b"Shut Down\0",
         b"RS2WindowList" => b"Window List\0",
+        b"RS2PeerWorkstation" => b"Shared Resources and Network Connections\0",
+        b"RS2PeerUser" => b"Network User Account\0",
         b"RS2System" => b"System\0",
         b"WPMouse" => b"Mouse\0",
         b"WPKeyboard" => b"Keyboard\0",
@@ -1102,6 +1104,11 @@ extern "C" fn wpclsQueryIcon(cls: usize) -> u32 {
     }
     let mut id = SPTR_APPICON;
     for c in ancestors_of(cls) {
+        match som::class_name(c) {
+            b"RS2PeerWorkstation" => return crate::rprinter::net_icon(pmwin::neticons::SHARING),
+            b"RS2PeerUser" => return crate::rprinter::net_icon(pmwin::neticons::ACCOUNT),
+            _ => {}
+        }
         // rs2's own icons for the classes that have one (icons.rs).
         let own = match som::class_name(c) {
             b"WPDrives" => crate::icons::DRIVES,

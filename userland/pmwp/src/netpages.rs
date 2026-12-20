@@ -299,7 +299,12 @@ pub fn logon(w: &Where) -> bool {
         lanreq::use_add("", &ipc(&w.server), Some(&password), Some(&user))
     };
     match r {
-        Ok(()) => true,
+        Ok(()) => {
+            if whole {
+                crate::sharing::reconnect(0);
+            }
+            true
+        }
         Err(e) => {
             note(&alloc::format!("{} could not log on to {} (error {e}): the user ID or password may be wrong.", user, if whole { &w.network } else { &w.server }), b"Logon");
             false

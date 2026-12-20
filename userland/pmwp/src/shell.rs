@@ -205,6 +205,7 @@ pub extern "C" fn ShlStartWorkplace(hab: u32, _hmq: u32) -> u32 {
     if startup_wanted() {
         run_startup();
         run_startup_cmd();
+        crate::sharing::at_startup();
     }
     crate::desktop::started();
     1

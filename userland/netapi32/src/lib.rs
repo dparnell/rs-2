@@ -2,7 +2,8 @@
 //! rs2's LAN requester, with the ordinals of IBM's NETAPI32.DLL (File
 //! and Print Client / LAN Server 5.0 requester). The work is in
 //! `lanreq::netapi`, which NETAPI.DLL (16-bit) shares: uses, shares,
-//! servers, the workstation and logon, the REQUESTER service, IBMLAN.INI.
+//! servers, the workstation and logon, the REQUESTER and
+//! SERVER services, IBMLAN.INI.
 //! Calls rs2 has nothing for (server administration, users and groups
 //! on a domain controller, messaging, mailslots, remote IPL...) are in
 //! `stubs.rs` and return ERROR_NOT_SUPPORTED.
@@ -54,6 +55,16 @@ pub extern "C" fn Net32UseGetInfo(server: *const u8, name: *const u8, level: u32
 #[unsafe(no_mangle)]
 pub extern "C" fn Net32ShareEnum(server: *const u8, level: u32, buf: *mut u8, cb: u32, pread: *mut u8, ptotal: *mut u8) -> u32 {
     unsafe { netapi::share_enum(ABI32, s(server), level, buf, cb, pread, ptotal) }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn Net32ShareAdd(server: *const u8, level: u32, buf: *const u8, cb: u32) -> u32 {
+    unsafe { netapi::share_add(ABI32, s(server), level, buf, cb) }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn Net32ShareDel(server: *const u8, name: *const u8, _reserved: u32) -> u32 {
+    netapi::share_del(s(server), s(name))
 }
 
 #[unsafe(no_mangle)]

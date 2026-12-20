@@ -408,7 +408,7 @@ struct MenuItem {
     item: u32,
 }
 
-fn add_menu_item(menu: u32, id: u32, t: &str) {
+pub fn add_menu_item(menu: u32, id: u32, t: &str) {
     let mi = MenuItem { pos: -1, style: 0x0001, attr: 0, id: id as u16, sub: 0, item: 0 };
     let t = z(t.as_bytes());
     crate::pm::send(menu, 0x0180, &mi as *const MenuItem as u32, t.as_ptr() as u32);
@@ -425,7 +425,7 @@ extern "C" fn shared_modify_menu(o: usize, menu: u32, cnr: u32, pos: u32) -> u32
     let printer = share_type(&unc) == 1;
     match assigned(&unc) {
         Some(l) => add_menu_item(menu, ID_UNASSIGN, &alloc::format!("Unassign {l}")),
-        None => add_menu_item(menu, ID_ASSIGN, if printer { "Assign port" } else { "Assign drive" }),
+        None => add_menu_item(menu, ID_ASSIGN, if printer { "Assign port..." } else { "Assign drive..." }),
     }
     add_menu_item(menu, netpages::ID_LOGON, "Log~on...");
     add_menu_item(menu, netpages::ID_LOGOFF, "Log~off");
@@ -436,42 +436,24 @@ extern "C" fn shared_modify_menu(o: usize, menu: u32, cnr: u32, pos: u32) -> u32
     1
 }
 
-/// A free drive letter (from Z: down) or printer port (LPT3 down).
-fn free_local(printer: bool) -> Option<String> {
-    let used: Vec<String> = lanreq::uses().unwrap_or_default().into_iter().map(|u| u.local).collect();
-    if printer {
-        return ["LPT3", "LPT2", "LPT1"].iter().find(|p| !used.iter().any(|u| u == *p)).map(|p| String::from(*p));
-    }
-    let (mut cur, mut map) = (0u32, 0u32);
-    unsafe { os2::DosQueryCurrentDisk(&mut cur, &mut map) };
-    (b'D'..=b'Z').rev().find(|&l| map & (1 << (l - b'A')) == 0).map(|l| alloc::format!("{}", l as char))
-}
-
 extern "C" fn shared_menu_selected(o: usize, frame: u32, id: u32) -> u32 {
     let unc = path_text(o);
     match id {
         ID_ASSIGN => {
             let printer = share_type(&unc) == 1;
-            let Some(local) = free_local(printer) else {
-                message("No drive letter or printer port is free.");
-                return 1;
-            };
-            match lanreq::use_add(&local, &unc, None, None) {
-                Ok(()) => {
-                    if printer {
-                        message(&alloc::format!("{unc} is now on {local}. A printer whose port is {local} prints to it."));
-                    } else {
-                        crate::fs::refresh_drives();
-                    }
-                }
-                Err(e) => message(&alloc::format!("{unc} could not be assigned (error {e}).")),
+            if crate::sharing::connection(0, None, Some((&unc, printer))) && printer {
+                let local = assigned(&unc).unwrap_or_default();
+                message(&alloc::format!("{unc} is now on {local}. A printer whose port is {local} prints to it."));
             }
             1
         }
         ID_UNASSIGN => {
             if let Some(l) = assigned(&unc) {
                 match lanreq::use_del(l.trim_end_matches(':'), false) {
-                    Ok(()) => crate::fs::refresh_drives(),
+                    Ok(()) => {
+                        crate::sharing::forget_connection(0, &l);
+                        crate::fs::refresh_drives();
+                    }
                     Err(e) => message(&alloc::format!("{l} could not be unassigned (error {e}): files may be open on it.")),
                 }
             }

@@ -45,8 +45,8 @@ fn s(p: *mut u8) -> Option<String> {
 
 extern "C" fn dispatch16(ord: u32, args: *const u8) -> u32 {
     let size = match ord {
-        73 => 12,
-        74 => 10,
+        73 | 64 => 12,
+        74 | 66 => 10,
         75 | 76 | 67 | 68 | 58 | 116 => 20,
         363 => 28,
         55 | 84 | 172 => 16,
@@ -83,6 +83,16 @@ extern "C" fn dispatch16(ord: u32, args: *const u8) -> u32 {
             67 => {
                 let (srv, lvl, buf, cb, pr, pt) = (a.p(), a.i(), a.p(), a.w(), a.p(), a.p());
                 netapi::share_enum(ABI16, s(srv), lvl as u32, buf, cb as u32, pr, pt)
+            }
+            // NetShareAdd(server, sLevel, buf, cbBuf)
+            64 => {
+                let (srv, lvl, buf, cb) = (a.p(), a.i(), a.p(), a.w());
+                netapi::share_add(ABI16, s(srv), lvl as u32, buf, cb as u32)
+            }
+            // NetShareDel(server, netname, usReserved)
+            66 => {
+                let (srv, name) = (a.p(), a.p());
+                netapi::share_del(s(srv), s(name))
             }
             // NetShareGetInfo(server, netname, sLevel, buf, cbBuf, pcbTotalAvail)
             68 => {

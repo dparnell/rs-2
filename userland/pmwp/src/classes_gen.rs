@@ -970,6 +970,24 @@ pub static CLASSES: &[ClassDef] = &[
         ords: (0, 0, 0),
     },
     ClassDef {
+        name: "RS2PeerUser",
+        parents: &["WPAbstract"],
+        meta: None,
+        major: 1,
+        minor: 1,
+        methods: &[],
+        ords: (0, 0, 0),
+    },
+    ClassDef {
+        name: "RS2PeerWorkstation",
+        parents: &["WPAbstract"],
+        meta: None,
+        major: 1,
+        minor: 1,
+        methods: &[],
+        ords: (0, 0, 0),
+    },
+    ClassDef {
         name: "RS2Shutdown",
         parents: &["WPAbstract"],
         meta: None,
@@ -2232,6 +2250,10 @@ pub mod m {
     pub mod M_WPWinConfig {
     }
     pub mod Mindex {
+    }
+    pub mod RS2PeerUser {
+    }
+    pub mod RS2PeerWorkstation {
     }
     pub mod RS2Shutdown {
     }

@@ -1778,6 +1778,10 @@ extern "C" fn client_proc(h: u32, msg: u32, a: u32, b: u32) -> u32 {
             crate::minwin::check();
             0
         }
+        WM_TIMER if a == crate::sharing::TID_LOGON => {
+            crate::sharing::logon_due();
+            0
+        }
         WM_TIMER if a == crate::fs::TID_SYNC => {
             crate::fs::sync_open_folders();
             crate::launch::tick();

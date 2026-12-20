@@ -765,6 +765,7 @@ dependencies = [
  "os2",
  "pmwin",
  "shlink",
+ "smbsrv",
 ]
 
 [[package]]

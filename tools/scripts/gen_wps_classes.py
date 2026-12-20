@@ -89,6 +89,11 @@ EXTRA = {
     'RS2Shutdown': ['WPAbstract'],
     'RS2WindowList': ['WPAbstract'],
     'RS2System': ['WPAbstract'],
+    # The Shared Resources and Network Connections notebook and the
+    # Network User Account (what IBM's peer services add: LSPRWPS.DLL's
+    # LSPeerWorkstation and LSPeerUser).
+    'RS2PeerWorkstation': ['WPAbstract'],
+    'RS2PeerUser': ['WPAbstract'],
     # SCENTER.DLL's WarpCenter (IBM's class name; no IDL in the Toolkit).
     'SmartCenter': ['WPLaunchPad'],
     # WPCONFIG.DLL's settings objects (the IDL describes them).

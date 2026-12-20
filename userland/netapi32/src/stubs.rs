@@ -442,17 +442,7 @@ pub extern "C" fn Net32SessionGetInfo() -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn Net32ShareAdd() -> u32 {
-    ERROR_NOT_SUPPORTED
-}
-
-#[unsafe(no_mangle)]
 pub extern "C" fn Net32ShareCheck() -> u32 {
-    ERROR_NOT_SUPPORTED
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn Net32ShareDel() -> u32 {
     ERROR_NOT_SUPPORTED
 }
 

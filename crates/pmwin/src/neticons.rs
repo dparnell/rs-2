@@ -18,7 +18,12 @@ pub const SHARED_DIR: u32 = 3;
 pub const NET_PRINTER: u32 = 4;
 /// A network printer that cannot be reached: greyed, with a red cross.
 pub const NET_PRINTER_OFF: u32 = 5;
-pub const LAST: u32 = 5;
+/// This computer's shares and connections: a computer and a folder on
+/// one network cable.
+pub const SHARING: u32 = 6;
+/// The user's network account: a person in front of a ring.
+pub const ACCOUNT: u32 = 7;
+pub const LAST: u32 = 7;
 
 const CABLE: u32 = 0xff20_6030;
 
@@ -91,6 +96,22 @@ fn draw(id: u32, size: i32) -> Option<Image> {
             let red = rgb(0xd02020);
             p.line((18.0, 14.0), (30.0, 26.0), 3.0, red);
             p.line((18.0, 26.0), (30.0, 14.0), 3.0, red);
+        }
+        SHARING => {
+            cable(&mut p, 8.0, 12.0);
+            p.line((23.0, 9.0), (23.0, 3.5), 1.6, CABLE);
+            p.rect(1.5, 14.0, 17.0, 27.0, FACE);
+            p.frame(1.5, 14.0, 17.0, 27.0, DARK);
+            p.rect(3.5, 16.0, 15.0, 25.0, rgb(0x2e6e8e));
+            p.rect(4.0, 10.5, 14.5, 14.0, GREY);
+            p.frame(4.0, 10.5, 14.5, 14.0, DARK);
+            p.polygon(&[(14.5, 8.0), (31.0, 8.0), (31.0, 18.0), (23.0, 18.0), (21.5, 20.0), (15.5, 20.0), (14.5, 18.5)], rgb(0xf0c040), rgb(0x806020));
+            p.rect(15.5, 15.8, 30.0, 16.6, rgb(0xc09030));
+        }
+        ACCOUNT => {
+            p.disc(16.0, 16.0, 14.5, rgb(0xd8e8f8), NAVY);
+            p.polygon(&[(6.5, 5.5), (25.5, 5.5), (23.5, 12.0), (19.5, 14.5), (12.5, 14.5), (8.5, 12.0)], rgb(0x2e6e8e), NAVY);
+            p.disc(16.0, 20.0, 5.5, rgb(0xf0c8a0), rgb(0x806040));
         }
         _ => return None,
     }

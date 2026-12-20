@@ -10,6 +10,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::*;
+use smbsrv::config::ShareDef;
 
 /// How the caller's pointers look.
 #[derive(Clone, Copy)]
@@ -272,14 +273,21 @@ pub unsafe fn share_enum(abi: Abi, server: Option<String>, level: u32, buf: *mut
     let fixed = match level {
         0 => 13,
         1 => 20,
+        2 => 40,
         _ => return ERROR_INVALID_LEVEL,
     };
-    let Some(srv) = server.filter(|_| true) else { return NERR_NET_NOT_STARTED };
-    if is_local(&Some(srv.clone())) {
-        // rs2 has no server.
-        return NERR_SERVER_NOT_STARTED;
+    if is_local(&server) {
+        let v = match own_shares() {
+            Ok(v) => v,
+            Err(e) => return e,
+        };
+        return unsafe { enumerate(abi, buf, cb, pread, ptotal, &v, fixed, |s| own_strings(s, level), |p, s| own_record(p, s, level)) };
     }
-    let v = match shares(&server_name(&srv)) {
+    if level == 2 {
+        // What a server's resources are, SMB does not tell.
+        return ERROR_NOT_SUPPORTED;
+    }
+    let v = match shares(&server_name(&server.unwrap_or_default())) {
         Ok(v) => v,
         Err(e) => return e,
     };
@@ -299,14 +307,101 @@ fn share_record(p: &mut Packer, s: &Share, level: u32) -> Vec<u8> {
     r
 }
 
+/// This computer's shares, and IPC$ as IBM's server has it.
+fn own_shares() -> Result<Vec<(ShareDef, u32)>, u32> {
+    let mut v = server::active()?;
+    v.push((ShareDef { name: "IPC$".into(), resource: String::new(), printer: false, remark: String::new(), max_uses: None, auto: false }, 0));
+    Ok(v)
+}
+
+fn own_strings(s: &(ShareDef, u32), level: u32) -> Vec<String> {
+    match level {
+        0 => Vec::new(),
+        1 => alloc::vec![s.0.remark.clone()],
+        _ => alloc::vec![s.0.remark.clone(), s.0.resource.clone()],
+    }
+}
+
+/// share_info_0, _1 and _2 of a share of this computer.
+fn own_record(p: &mut Packer, (d, uses): &(ShareDef, u32), level: u32) -> Vec<u8> {
+    let typ = if d.name == "IPC$" { TYPE_IPC } else if d.printer { TYPE_PRINT } else { TYPE_DISK };
+    let mut r = share_record(p, &Share { name: d.name.clone(), typ, remark: d.remark.clone() }, level.min(1));
+    if level == 2 {
+        // shi2_permissions (share-level security's: none here), max_uses
+        // (SHI_USES_UNLIMITED), current_uses, path, passwd, pad2.
+        le16(&mut r, 0);
+        le16(&mut r, d.max_uses.map_or(0xffff, |n| n as u16));
+        le16(&mut r, *uses as u16);
+        let path = p.string(&d.resource);
+        le32(&mut r, path);
+        r.extend_from_slice(&[0; 10]);
+    }
+    r
+}
+
+/// NetShareAdd with share_info_2: share a directory or print queue of
+/// this computer until the server stops.
+pub unsafe fn share_add(abi: Abi, server: Option<String>, level: u32, buf: *const u8, cb: u32) -> u32 {
+    if !is_local(&server) {
+        return ERROR_NOT_SUPPORTED;
+    }
+    if level != 2 {
+        return ERROR_INVALID_LEVEL;
+    }
+    if buf.is_null() || cb < 40 {
+        return NERR_BUF_TOO_SMALL;
+    }
+    let b = unsafe { core::slice::from_raw_parts(buf, 40) };
+    let w = |o: usize| u16::from_le_bytes([b[o], b[o + 1]]);
+    let s = |o: usize| unsafe { str_at((abi.inp)(u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]])) as *const u8) }.unwrap_or_default();
+    let name: String = b[..13].iter().take_while(|&&c| c != 0).map(|&c| c as char).collect();
+    if !smbsrv::config::share_name_ok(&name) {
+        return ERROR_INVALID_PARAMETER;
+    }
+    let printer = w(14) as u32 == TYPE_PRINT;
+    let resource = if printer { s(26).to_ascii_uppercase() } else { server::resource(&s(26)).0 };
+    let d = ShareDef { name: name.to_ascii_uppercase(), resource, printer, remark: s(16), max_uses: Some(w(22)).filter(|&n| n != 0xffff).map(|n| n as u32), auto: false };
+    match server::add(&d, false) {
+        Ok(()) => NERR_SUCCESS,
+        Err(e) => e,
+    }
+}
+
+/// NetShareDel: stop sharing.
+pub fn share_del(server: Option<String>, name: Option<String>) -> u32 {
+    if !is_local(&server) {
+        return ERROR_NOT_SUPPORTED;
+    }
+    let Some(n) = name else { return ERROR_INVALID_PARAMETER };
+    if !server::running() {
+        return NERR_SERVER_NOT_STARTED;
+    }
+    match server::remove(&n) {
+        Ok(()) => NERR_SUCCESS,
+        Err(e) => e,
+    }
+}
+
 pub unsafe fn share_get_info(abi: Abi, server: Option<String>, netname: Option<String>, level: u32, buf: *mut u8, cb: u32, ptotal: *mut u8) -> u32 {
     let fixed = match level {
         0 => 13,
         1 => 20,
+        2 => 40,
         _ => return ERROR_INVALID_LEVEL,
     };
-    let (Some(srv), Some(name)) = (server, netname) else { return ERROR_INVALID_PARAMETER };
-    let v = match shares(&server_name(&srv)) {
+    let Some(name) = netname else { return ERROR_INVALID_PARAMETER };
+    if is_local(&server) {
+        let v = match own_shares() {
+            Ok(v) => v,
+            Err(e) => return e,
+        };
+        let Some(s) = v.iter().find(|s| s.0.name.eq_ignore_ascii_case(&name)) else { return NERR_NET_NAME_NOT_FOUND };
+        return unsafe { info(abi, buf, cb, ptotal, fixed, &own_strings(s, level), |p| own_record(p, s, level)) };
+    }
+    if level == 2 {
+        return ERROR_NOT_SUPPORTED;
+    }
+    let v = match shares(&server_name(&server.unwrap_or_default())) {
         Ok(v) => v,
         Err(e) => return e,
     };
@@ -369,7 +464,12 @@ pub unsafe fn server_get_info(abi: Abi, server: Option<String>, level: u32, buf:
         _ => return ERROR_INVALID_LEVEL,
     };
     if is_local(&server) {
-        return NERR_SERVER_NOT_STARTED;
+        if !server::running() {
+            return NERR_SERVER_NOT_STARTED;
+        }
+        let comment = String::from(ini::Ini::load(&ini::path()).get("server", "srvcomment").unwrap_or(""));
+        let name = status().computer;
+        return unsafe { info(abi, buf, cb, ptotal, fixed, &[comment.clone()], |p| server_record(p, &name, SV_TYPE_SERVER | SV_TYPE_WORKSTATION, &comment, level)) };
     }
     let name = server_name(&server.unwrap_or_default());
     // The server must answer.
@@ -429,8 +529,12 @@ fn is_requester(s: &str) -> bool {
     matches!(s.to_ascii_uppercase().as_str(), "REQUESTER" | "WORKSTATION" | "WKSTA")
 }
 
-fn service_info(level: u32, running: bool) -> Vec<u8> {
-    let mut r = fixed_str("REQUESTER", 16);
+fn is_server(s: &str) -> bool {
+    matches!(s.to_ascii_uppercase().as_str(), "SERVER" | "PEER")
+}
+
+fn service_info(name: &str, level: u32, running: bool) -> Vec<u8> {
+    let mut r = fixed_str(name, 16);
     if level >= 1 {
         le16(&mut r, if running { 3 } else { 0 });
         le32(&mut r, 0);
@@ -453,6 +557,16 @@ fn put_record(buf: *mut u8, cb: u32, r: &[u8]) -> u32 {
 /// NetServiceInstall("REQUESTER", args): start the requester.
 pub fn service_install(service: Option<String>, args: &[String], buf: *mut u8, cb: u32) -> u32 {
     let s = service.unwrap_or_default();
+    if is_server(&s) {
+        // The server needs the requester.
+        if let Err(e) = ensure_started(&[]).and_then(|_| server::start()) {
+            return e;
+        }
+        if !buf.is_null() {
+            let _ = put_record(buf, cb, &service_info("SERVER", 2, true));
+        }
+        return NERR_SUCCESS;
+    }
     if !is_requester(&s) {
         return NERR_BAD_SERVICE_NAME;
     }
@@ -463,31 +577,34 @@ pub fn service_install(service: Option<String>, args: &[String], buf: *mut u8, c
         return e;
     }
     if !buf.is_null() {
-        let _ = put_record(buf, cb, &service_info(2, true));
+        let _ = put_record(buf, cb, &service_info("REQUESTER", 2, true));
     }
     NERR_SUCCESS
 }
 
-/// NetServiceControl: INTERROGATE (0) and UNINSTALL (3) of the requester.
+/// NetServiceControl: INTERROGATE (0) and UNINSTALL (3) of the requester
+/// and the server.
 pub fn service_control(service: Option<String>, opcode: u32, buf: *mut u8, cb: u32) -> u32 {
-    if !is_requester(&service.unwrap_or_default()) {
+    let service = service.unwrap_or_default();
+    let srv = is_server(&service);
+    if !srv && !is_requester(&service) {
         return NERR_BAD_SERVICE_NAME;
     }
-    let running = status().started;
+    let running = if srv { server::running() } else { status().started };
     if !running {
         return NERR_SERVICE_NOT_INSTALLED;
     }
     match opcode {
         0 => {}
         3 => {
-            if let Err(e) = stop(true) {
+            if let Err(e) = if srv { server::stop() } else { stop(true) } {
                 return e;
             }
         }
         _ => return NERR_SERVICE_CTL_NOT_VALID,
     }
     if !buf.is_null() {
-        let _ = put_record(buf, cb, &service_info(2, opcode != 3));
+        let _ = put_record(buf, cb, &service_info(if srv { "SERVER" } else { "REQUESTER" }, 2, opcode != 3));
     }
     NERR_SUCCESS
 }
@@ -496,36 +613,33 @@ pub unsafe fn service_enum(abi: Abi, level: u32, buf: *mut u8, cb: u32, pread: *
     if level > 2 {
         return ERROR_INVALID_LEVEL;
     }
-    let running = status().started;
-    let r = service_info(level, true);
-    let n = running as u32;
-    unsafe {
-        put_count(abi, ptotal, n);
-        if n == 0 {
-            put_count(abi, pread, 0);
-            return NERR_SUCCESS;
-        }
-        if buf.is_null() || (cb as usize) < r.len() {
-            put_count(abi, pread, 0);
-            return ERROR_MORE_DATA;
-        }
-        core::ptr::copy_nonoverlapping(r.as_ptr(), buf, r.len());
-        put_count(abi, pread, 1);
+    let mut v = Vec::new();
+    if status().started {
+        v.push("REQUESTER");
     }
-    NERR_SUCCESS
+    if server::running() {
+        v.push("SERVER");
+    }
+    let fixed = service_info("", level, true).len();
+    unsafe { enumerate(abi, buf, cb, pread, ptotal, &v, fixed, |_| Vec::new(), |_, n| service_info(n, level, true)) }
 }
 
 pub unsafe fn service_get_info(abi: Abi, service: Option<String>, level: u32, buf: *mut u8, cb: u32, ptotal: *mut u8) -> u32 {
     if level > 2 {
         return ERROR_INVALID_LEVEL;
     }
-    if !is_requester(&service.unwrap_or_default()) {
+    let service = service.unwrap_or_default();
+    let (name, up) = if is_server(&service) {
+        ("SERVER", server::running())
+    } else if is_requester(&service) {
+        ("REQUESTER", status().started)
+    } else {
         return NERR_BAD_SERVICE_NAME;
-    }
-    if !status().started {
+    };
+    if !up {
         return NERR_SERVICE_NOT_INSTALLED;
     }
-    let r = service_info(level, true);
+    let r = service_info(name, level, true);
     unsafe { put_count(abi, ptotal, r.len() as u32) };
     put_record(buf, cb, &r)
 }
