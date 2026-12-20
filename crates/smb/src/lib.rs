@@ -23,6 +23,7 @@
 
 extern crate alloc;
 
+pub mod announce;
 pub mod crypto;
 pub mod discover;
 pub mod netbios;

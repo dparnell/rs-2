@@ -86,8 +86,14 @@ pub fn ask(words: &[&str]) -> Result<Vec<Vec<String>>, u32> {
     }
     let mut buf = alloc::vec![0u8; 60_000];
     let mut n = 0;
-    if unsafe { os2::DosCallNPipe(PIPE.as_ptr(), q.as_ptr(), q.len() as u32, buf.as_mut_ptr(), buf.len() as u32, &mut n, 5000) } != 0 {
-        return Err(super::NERR_SERVER_NOT_STARTED);
+    // Between two callers the pipe is not there to connect to.
+    for i in 0.. {
+        match unsafe { os2::DosCallNPipe(PIPE.as_ptr(), q.as_ptr(), q.len() as u32, buf.as_mut_ptr(), buf.len() as u32, &mut n, 5000) } {
+            0 => break,
+            2 | 3 => return Err(super::NERR_SERVER_NOT_STARTED),
+            _ if i == 100 => return Err(super::NERR_SERVER_NOT_STARTED),
+            _ => unsafe { os2::DosSleep(20) },
+        };
     }
     let t: String = buf[..n as usize].iter().map(|&b| b as char).collect();
     let (code, rest) = t.split_once('\n').unwrap_or((&t, ""));

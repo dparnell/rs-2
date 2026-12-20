@@ -883,6 +883,157 @@ fn options() -> Options {
     o
 }
 
+// ---- Being found ----
+
+/// The interfaces' addresses, masks and adapter numbers.
+fn interfaces() -> Vec<IfInfo> {
+    (1..8)
+        .filter_map(|i| {
+            let mut f = IfInfo::default();
+            (unsafe { Rs2NetQueryIface(i, &mut f, core::mem::size_of::<IfInfo>() as u32) } == 0 && f.addr != [0; 4] && f.flags & 1 != 0).then_some(f)
+        })
+        .collect()
+}
+
+/// Which of our addresses is on `peer`'s network. Nobody else is
+/// answered: these protocols are for neighbours.
+fn facing(v: &[IfInfo], peer: [u8; 4]) -> Option<[u8; 4]> {
+    v.iter().find(|f| (0..4).all(|i| f.addr[i] & f.mask[i] == peer[i] & f.mask[i])).map(|f| f.addr)
+}
+
+fn new_uuid() -> String {
+    let mut r = [0; 16];
+    random(&mut r);
+    smb::discover::uuid(r)
+}
+
+/// Answer those who look for servers (smb::announce): mDNS, WS-Discovery
+/// and NetBIOS names. A port another program has is left to it.
+unsafe extern "C" fn announce(_: u32) {
+    use smb::announce as an;
+    use smb::discover::{MDNS_GROUP, WSD_GROUP};
+    let mut ifs = interfaces();
+    // DHCP may take a while after the start.
+    while ifs.is_empty() && !STOP.load(Relaxed) {
+        unsafe { DosSleep(1000) };
+        ifs = interfaces();
+    }
+    let Some(first) = ifs.first() else { return };
+    let i = lanreq::ini::Ini::load(&lanreq::ini::path());
+    let (name, workgroup) = names();
+    let mut id = name.clone().into_bytes();
+    id.extend_from_slice(&first.mac);
+    let d = utils::files::now();
+    let me = an::Me {
+        uuid: smb::discover::uuid(rs2crypto::md5(&id)),
+        name,
+        workgroup,
+        comment: i.get("server", "srvcomment").unwrap_or("").into(),
+        smb_port: PORT.load(Relaxed) as u16,
+        instance: (timezone::days_from_civil(d.year as i64, d.month as i64, d.day as i64) * DAY) as u32 + d.hours as u32 * 3600 + d.minutes as u32 * 60 + d.seconds as u32,
+    };
+    let udp = |port: u16| -> Option<Sock> {
+        let s = Sock::udp().ok()?;
+        s.reuse();
+        s.bind([0; 4], port).ok()?;
+        Some(s)
+    };
+    let web = Sock::tcp().ok().and_then(|s| {
+        s.reuse();
+        s.bind([0; 4], an::WSD_PORT).and_then(|_| s.listen(4)).ok().map(|_| s)
+    });
+    let (dns, wsd, nb) = (udp(MDNS_GROUP.1), web.as_ref().and_then(|_| udp(WSD_GROUP.1)), udp(137));
+    let mut buf = alloc::vec![0u8; 9000];
+    let (mut joined, mut told, mut looked): (Vec<[u8; 4]>, u32, u32) = (Vec::new(), 0, ms());
+    let tell = |gone: bool, addr: [u8; 4]| {
+        if let Some(s) = &dns {
+            let _ = s.send_to(&an::mdns_hello(&me, addr, gone), SockAddrIn::new(MDNS_GROUP.0, MDNS_GROUP.1));
+        }
+        if let Some(s) = &wsd {
+            let _ = s.send_to(an::wsd_hello(&me, addr, &new_uuid(), gone).as_bytes(), SockAddrIn::new(WSD_GROUP.0, WSD_GROUP.1));
+        }
+    };
+    while !STOP.load(Relaxed) {
+        // New addresses: join there and say hello, twice.
+        if joined.len() < ifs.len() || told < 2 || ms().wrapping_sub(looked) > 30_000 {
+            looked = ms();
+            ifs = interfaces();
+            for f in &ifs {
+                if joined.contains(&f.addr) {
+                    continue;
+                }
+                for (s, g) in [(&dns, MDNS_GROUP.0), (&wsd, WSD_GROUP.0)] {
+                    if let Some(s) = s {
+                        let mut m = [0u8; 8];
+                        m[..4].copy_from_slice(&g);
+                        m[4..].copy_from_slice(&f.addr);
+                        // IP_ADD_MEMBERSHIP.
+                        unsafe { Rs2SockSetOpt(s.0, 0, 5, m.as_ptr(), 8) };
+                    }
+                }
+                joined.push(f.addr);
+                told = 0;
+            }
+            joined.retain(|a| ifs.iter().any(|f| f.addr == *a));
+            if told < 2 {
+                told += 1;
+                for f in &ifs {
+                    tell(false, f.addr);
+                }
+            }
+        }
+        let mut v: Vec<u32> = [&dns, &wsd, &nb, &web].into_iter().flatten().map(|s| s.0).collect();
+        let (n, mut ready) = (v.len() as u32, 0);
+        if n == 0 {
+            return;
+        }
+        if unsafe { Rs2SockSelect(v.as_mut_ptr(), n, 0, 0, 1000, &mut ready) } != 0 {
+            unsafe { DosSleep(1000) };
+            continue;
+        }
+        for s in [&dns, &wsd, &nb].into_iter().flatten().filter(|s| s.readable(0)) {
+            let Ok((n, from)) = s.recv_from(&mut buf) else { continue };
+            let Some(addr) = facing(&ifs, from.addr) else { continue };
+            let q = &buf[..n];
+            let is = |x: &Option<Sock>| x.as_ref().is_some_and(|x| x.0 == s.0);
+            if is(&dns) {
+                if let Some((a, alone)) = an::mdns(q, from.port(), &me, addr) {
+                    let _ = s.send_to(&a, if alone { from } else { SockAddrIn::new(MDNS_GROUP.0, MDNS_GROUP.1) });
+                }
+            } else if is(&wsd) {
+                if let Some(a) = an::wsd(&String::from_utf8_lossy(q), &me, addr, &new_uuid()) {
+                    let _ = s.send_to(a.as_bytes(), from);
+                }
+            } else if let Some(a) = an::nbns(q, &me, addr) {
+                let _ = s.send_to(&a, from);
+            }
+        }
+        if let Some((c, peer)) = web.as_ref().filter(|w| w.readable(0)).and_then(|w| w.accept().ok()) {
+            if facing(&ifs, peer.addr).is_none() {
+                continue;
+            }
+            let (mut r, start) = (Vec::new(), ms());
+            while ms().wrapping_sub(start) < 2000 && an::http_whole(&r) == Some(false) && c.readable(500) {
+                match c.recv(&mut buf) {
+                    Ok(n) if n > 0 => r.extend_from_slice(&buf[..n]),
+                    _ => break,
+                }
+            }
+            if an::http_whole(&r) == Some(true) {
+                let _ = c.send(&an::wsd_http(&r, &me, &new_uuid()));
+                c.shutdown_write();
+            }
+        }
+    }
+    for f in &ifs {
+        tell(true, f.addr);
+    }
+    TOLD.store(true, Relaxed);
+}
+
+/// The goodbyes are said (or nothing was announced).
+static TOLD: AtomicBool = AtomicBool::new(true);
+
 // ---- The pipe ----
 
 fn answer(q: &str) -> core::result::Result<String, u32> {
@@ -1030,7 +1181,7 @@ unsafe extern "C" fn pipe(_: u32) {
         if STOP.load(Relaxed) {
             // Let the clients' threads close their files.
             for _ in 0..50 {
-                if with(|s| s.clients.is_empty()) {
+                if with(|s| s.clients.is_empty()) && TOLD.load(Relaxed) {
                     break;
                 }
                 unsafe { DosSleep(100) };
@@ -1070,6 +1221,9 @@ fn main(_: &os2::Startup) -> u32 {
     }
     if thread(pipe, 0).is_err() {
         return 2;
+    }
+    if !i.get("server", "announce").is_some_and(|v| v.eq_ignore_ascii_case("no")) {
+        TOLD.store(thread(announce, 0).is_err(), Relaxed);
     }
     utils::outln(&alloc::format!("SMBSRV: {} on port {port}", names().0));
     while !STOP.load(Relaxed) {

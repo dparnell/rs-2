@@ -15,10 +15,10 @@ use crate::wire::upper;
 pub const MDNS_GROUP: ([u8; 4], u16) = ([224, 0, 0, 251], 5353);
 pub const WSD_GROUP: ([u8; 4], u16) = ([239, 255, 255, 250], 3702);
 
-const A: u16 = 1;
-const PTR: u16 = 12;
+pub(crate) const A: u16 = 1;
+pub(crate) const PTR: u16 = 12;
 const SRV: u16 = 33;
-const SMB_SERVICE: &str = "_smb._tcp.local";
+pub(crate) const SMB_SERVICE: &str = "_smb._tcp.local";
 
 /// A server found.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -73,12 +73,12 @@ struct Record {
     len: usize,
 }
 
-fn be16(p: &[u8], at: usize) -> Option<u16> {
+pub(crate) fn be16(p: &[u8], at: usize) -> Option<u16> {
     Some(u16::from_be_bytes([*p.get(at)?, *p.get(at + 1)?]))
 }
 
 /// The labels of the name at `at`, and where it ends.
-fn name_at(p: &[u8], mut at: usize) -> Option<(Vec<String>, usize)> {
+pub(crate) fn name_at(p: &[u8], mut at: usize) -> Option<(Vec<String>, usize)> {
     let (mut v, mut end) = (Vec::new(), None);
     // A name has at most 127 labels; more is a loop of pointers.
     for _ in 0..128 {
@@ -124,7 +124,7 @@ fn records(p: &[u8], id: u16) -> Option<Vec<Record>> {
     Some(v)
 }
 
-fn same(a: &[String], b: &[String]) -> bool {
+pub(crate) fn same(a: &[String], b: &[String]) -> bool {
     a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.eq_ignore_ascii_case(y))
 }
 
@@ -305,15 +305,15 @@ fn elements<'a>(xml: &'a str, local: &str) -> Vec<&'a str> {
     v
 }
 
-fn element<'a>(xml: &'a str, local: &str) -> Option<&'a str> {
+pub(crate) fn element<'a>(xml: &'a str, local: &str) -> Option<&'a str> {
     elements(xml, local).into_iter().next()
 }
 
-fn unescape(s: &str) -> String {
+pub(crate) fn unescape(s: &str) -> String {
     s.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&")
 }
 
-fn escape(s: &str) -> String {
+pub(crate) fn escape(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
 

@@ -353,6 +353,10 @@ pub fn resolve(c: &Config, name: &str) -> Result<Ipv4, u32> {
         return Ok(Ipv4(a));
     }
     let up = smb::wire::upper(name);
+    // This machine's own server.
+    if up == c.computer || up == "LOCALHOST" {
+        return Ok(Ipv4([127, 0, 0, 1]));
+    }
     if let Some(h) = lmhosts(c).into_iter().find(|h| h.name == up) {
         return Ok(Ipv4(h.addr));
     }

@@ -2,7 +2,8 @@
 # rs2's LAN server (SMBSRV.EXE) in a virtual machine, with the client of
 # crates/smb on this side (tests/rs2server.rs) and, if the container
 # image of tools/samba is there, Samba's smbclient. Build first (cargo
-# xtask build). KEEP=1 leaves the machine running (PORT, 4460).
+# xtask build). KEEP=1 leaves the machine running (PORT, 4460),
+# GUEST=1 does only that.
 port=${PORT:-4460}
 root=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$root" || exit 1
@@ -27,6 +28,7 @@ while ! grep -qa "^READY" "$run/serial.log" 2>/dev/null; do
     sleep 1
 done
 sed -n '/Command Interpreter/,$p' "$run/serial.log"
+[ -n "$GUEST" ] && exit
 RS2SRV=$port cargo test -q -p smb --test rs2server 2>&1 | tail -40
 # Files LANTEST looks for, put there by Samba's client.
 python3 -I tools/scripts/lantest_check.py prepare "$tmp"
