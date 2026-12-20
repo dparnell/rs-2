@@ -180,7 +180,7 @@ pub fn selector(c: &mut Ctx) -> u32 {
     if op == 11 {
         let Some(name) = c.read_str(value, 260) else { return 0 };
         let name = crate::loader::module_name(&name);
-        let mut todo = alloc::vec![c.process.exe.clone()];
+        let mut todo = alloc::vec![c.process.exe()];
         todo.extend(c.process.loaded.lock().iter().map(|(m, _)| m.clone()));
         let mut seen: alloc::vec::Vec<u16> = alloc::vec::Vec::new();
         while let Some(m) = todo.pop() {
@@ -198,7 +198,7 @@ pub fn selector(c: &mut Ctx) -> u32 {
         // This process's program or a DLL: another program's segments may
         // have the same selectors in its own LDT.
         let s = sel | 7;
-        let exe = c.process.exe.clone();
+        let exe = c.process.exe();
         return crate::loader::all_modules()
             .iter()
             .find(|m| (m.is_dll || Arc::ptr_eq(m, &exe)) && m.objects.iter().any(|o| o.selector() == s))

@@ -24,7 +24,7 @@ const ERROR_KBD_DETACHED: u32 = 464;
 /// TCPSERV polls for its 'q' key and, detached, took the line typed at the
 /// prompt it was started from.
 fn detached(c: &Ctx) -> bool {
-    c.process.background.load(core::sync::atomic::Ordering::Relaxed) && c.process.exe.app_type & 7 != 3
+    c.process.background.load(core::sync::atomic::Ordering::Relaxed) && c.process.exe().app_type & 7 != 3
 }
 
 const ERROR_KBD_EXTENDED_SG: u32 = 504;
@@ -38,7 +38,7 @@ const ERROR_KBD_EXTENDED_SG: u32 = 504;
 pub fn refused(c: &Ctx) -> Option<u32> {
     if detached(c) {
         Some(ERROR_KBD_DETACHED)
-    } else if c.process.exe.app_type & 7 == 3 {
+    } else if c.process.exe().app_type & 7 == 3 {
         Some(ERROR_KBD_EXTENDED_SG)
     } else {
         None

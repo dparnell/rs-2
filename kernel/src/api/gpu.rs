@@ -182,7 +182,7 @@ pub fn open(c: &mut Ctx) -> u32 {
     if !gpu::virgl().0 {
         return err::NOT_SUPPORTED;
     }
-    let name: Vec<u8> = c.process.exe.name.bytes().take(64).collect();
+    let name: Vec<u8> = c.process.exe().name.bytes().take(64).collect();
     let h = {
         let mut s = STATE.lock();
         let h = s.next_handle;

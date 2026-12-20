@@ -211,7 +211,7 @@ pub fn uses(p: &Process, hmte: u16) -> bool {
         m.imports.iter().any(|i| visit(i, hmte, seen)) || m.cyclic.lock().clone().iter().any(|i| visit(i, hmte, seen))
     }
     let mut seen = alloc::collections::BTreeSet::new();
-    if visit(&p.exe, hmte, &mut seen) {
+    if visit(&p.exe(), hmte, &mut seen) {
         return true;
     }
     let loaded: Vec<Arc<Module>> = p.loaded.lock().iter().map(|(m, _)| m.clone()).collect();
@@ -221,7 +221,7 @@ pub fn uses(p: &Process, hmte: u16) -> bool {
 /// The modules a process uses (its program, what it loaded, their imports),
 /// imports first.
 fn in_use(p: &Process) -> Vec<Arc<Module>> {
-    let mut roots = alloc::vec![p.exe.clone()];
+    let mut roots = alloc::vec![p.exe()];
     roots.extend(p.loaded.lock().iter().map(|(m, _)| m.clone()));
     let mut seen: Vec<u16> = Vec::new();
     let mut order: Vec<Arc<Module>> = Vec::new();
@@ -370,7 +370,7 @@ pub fn start(p: &Process, t: &Thread, f: &mut TrapFrame, calls: Vec<InitCall>, a
     // from `start_term`) never returns to the frames on the stack, which
     // may be what ended the process (a stack overflow): from its top.
     let ending = !at_start && result_handle.is_none() && p.exit_info().is_some();
-    if ending && p.exe.format == loader::Format::Elf64 {
+    if ending && p.exe().format == loader::Format::Elf64 {
         super::exceptions64::forget_handlers(p, t);
     }
     let stack_top = if at_start || ending {
@@ -551,7 +551,7 @@ pub fn dos_free_module(c: &mut Ctx) -> u32 {
 
 fn module_by_handle(c: &Ctx, h: u32) -> Option<Arc<Module>> {
     if h == 0 {
-        return Some(c.process.exe.clone());
+        return Some(c.process.exe());
     }
     loader::by_handle(h as u16)
 }

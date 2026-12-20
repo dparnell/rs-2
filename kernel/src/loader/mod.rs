@@ -196,6 +196,45 @@ pub struct Tls64 {
 }
 
 impl Module {
+    /// A module without contents (the kernel's API modules).
+    fn empty(hmte: u16, name: String, path: String) -> Module {
+        Module {
+            hmte,
+            name,
+            path,
+            specific: false,
+            format: Format::Virtual,
+            is_dll: true,
+            is16: false,
+            app_type: 0,
+            objects: Vec::new(),
+            exports: Vec::new(),
+            names: BTreeMap::new(),
+            imports: Vec::new(),
+            cyclic: SpinLock::new(Vec::new()),
+            start: None,
+            init: None,
+            per_process_init: false,
+            per_process_term: false,
+            global_init_done: core::sync::atomic::AtomicBool::new(true),
+            tls: Default::default(),
+            image: None,
+            file_sum: None,
+        }
+    }
+
+    /// What is still asked about the program of an ended process (its name,
+    /// path and type), without its image and the DLLs it imports.
+    pub fn stand_in(&self) -> Module {
+        Module {
+            format: self.format,
+            is_dll: self.is_dll,
+            is16: self.is16,
+            app_type: self.app_type,
+            ..Module::empty(self.hmte, self.name.clone(), self.path.clone())
+        }
+    }
+
     /// The modules this one imports: its import table's, and those of a
     /// circular reference that were added later.
     pub fn deps(&self) -> Vec<Arc<Module>> {
@@ -366,7 +405,7 @@ pub fn find_in_process(name: &str) -> Option<Arc<Module>> {
     }
     let p = crate::task::sched::current_opt().and_then(|t| t.process())?;
     let mut seen = Vec::new();
-    find(&p.exe, name, &mut seen).or_else(|| {
+    find(&p.exe(), name, &mut seen).or_else(|| {
         let loaded: Vec<Arc<Module>> = p.loaded.lock().iter().map(|(m, _)| m.clone()).collect();
         loaded.iter().find_map(|m| find(m, name, &mut seen))
     })
@@ -463,29 +502,7 @@ pub fn init() {
     // Thread-local memory's range, kept free in every address space.
     crate::vm::reserve_shared(crate::mm::tlm::TLM_SIZE, Some(crate::mm::tlm::TLM_BASE)).expect("thread-local memory range");
     for name in gate::MODULES {
-        register(Arc::new(Module {
-            hmte: alloc_hmte(),
-            name: name.to_string(),
-            path: alloc::format!("<kernel>\\{name}"),
-            specific: false,
-            format: Format::Virtual,
-            is_dll: true,
-            is16: false,
-            app_type: 0,
-            objects: Vec::new(),
-            exports: Vec::new(),
-            names: BTreeMap::new(),
-            imports: Vec::new(),
-            cyclic: SpinLock::new(Vec::new()),
-            start: None,
-            init: None,
-            per_process_init: false,
-            per_process_term: false,
-            global_init_done: core::sync::atomic::AtomicBool::new(true),
-            tls: Default::default(),
-            image: None,
-            file_sum: None,
-        }));
+        register(Arc::new(Module::empty(alloc_hmte(), name.to_string(), alloc::format!("<kernel>\\{name}"))));
     }
 }
 
@@ -732,7 +749,7 @@ fn in_use(m: &Arc<Module>) -> bool {
     }
     crate::task::process::all().iter().any(|p| {
         let mut seen = Vec::new();
-        uses(&p.exe, m, &mut seen) || p.loaded.lock().iter().any(|(x, _)| uses(x, m, &mut seen))
+        uses(&p.exe(), m, &mut seen) || p.loaded.lock().iter().any(|(x, _)| uses(x, m, &mut seen))
     })
 }
 

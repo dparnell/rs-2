@@ -131,7 +131,7 @@ fn caller_in_front(caller: u32) -> bool {
     // OS/2. rs2's PM server (a PM program started in the background) is
     // the window list's owner and counts as PM's.
     if let Some(p) = crate::task::sched::current().process() {
-        if p.background.load(Ordering::Relaxed) && p.exe.app_type & 7 != 3 {
+        if p.background.load(Ordering::Relaxed) && p.exe().app_type & 7 != 3 {
             return false;
         }
     }

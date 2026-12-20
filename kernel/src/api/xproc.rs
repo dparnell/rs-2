@@ -307,7 +307,7 @@ pub fn dos_set_rel_max_fh(c: &mut Ctx) -> u32 {
 /// process: (handle, object index, offset, module name).
 pub fn module_at(p: &Process, a: u32) -> Option<(u16, u32, u32, String)> {
     let mut mods = crate::loader::all_modules();
-    mods.insert(0, p.exe.clone());
+    mods.insert(0, p.exe());
     for m in mods {
         for (i, o) in m.objects.iter().enumerate() {
             if o.size != 0 && a >= o.base && a - o.base < o.size {
@@ -376,9 +376,9 @@ pub fn dos_dump_process(c: &mut Ctx) -> u32 {
 fn write_dump(p: &Arc<Process>, drive: u8) -> u32 {
     use core::fmt::Write;
     let mut s = String::new();
-    let _ = writeln!(s, "rs2 process dump: process {} ({}), parent {}", p.pid, p.exe.path, p.ppid);
+    let _ = writeln!(s, "rs2 process dump: process {} ({}), parent {}", p.pid, p.exe().path, p.ppid);
     let _ = writeln!(s, "modules:");
-    for m in core::iter::once(p.exe.clone()).chain(p.loaded.lock().iter().map(|(m, _)| m.clone())) {
+    for m in core::iter::once(p.exe()).chain(p.loaded.lock().iter().map(|(m, _)| m.clone())) {
         let _ = writeln!(s, "  {:04x} {}", m.hmte, m.path);
         for (i, o) in m.objects.iter().enumerate() {
             let _ = writeln!(s, "    object {} {:08x} size {:08x} flags {:x}", i + 1, o.base, o.size, o.prot);

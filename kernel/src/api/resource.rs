@@ -64,7 +64,7 @@ pub fn find(m: &Module, ty: u16, name: u16) -> Option<(u32, u32)> {
 }
 
 fn module(c: &Ctx, h: u32) -> Option<Arc<Module>> {
-    if h == 0 { Some(c.process.exe.clone()) } else { loader::by_handle(h as u16) }
+    if h == 0 { Some(c.process.exe()) } else { loader::by_handle(h as u16) }
 }
 
 pub fn dos_get_resource(c: &mut Ctx) -> u32 {

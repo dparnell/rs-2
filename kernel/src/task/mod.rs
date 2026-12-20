@@ -121,7 +121,7 @@ fn no_memory(p: &process::Process, addr: u64) {
     crate::println!(
         "out of memory: no free page for {addr:#x}, committed memory of process {} ({}); {} MB in all",
         p.pid,
-        p.exe.name,
+        p.exe().name,
         crate::mm::phys::total_frames() >> 8
     );
 }

@@ -22,7 +22,7 @@ pub fn rs2_map_display(c: &mut Ctx) -> u32 {
     // front. A text-mode program that only initialises PM (REXXUTIL's
     // SysIni calls WinInitialize) stays in its session: moving it took its
     // keyboard away, and CMD.EXE never saw another key.
-    if c.process.exe.app_type == 3 {
+    if c.process.exe().app_type == 3 {
         // Joining and the end of the PM session's last process are
         // decided under the session lock.
         let _g = session::SWITCH.lock();
@@ -162,7 +162,7 @@ pub fn rs2_query_processes(c: &mut Ctx) -> u32 {
     for p in crate::task::process::all() {
         let n = p.threads.lock().len();
         let flags = alloc::format!("{}{}", if crate::display::is_pm(p.pid) { "P" } else { "-" }, if lock == Some(p.pid) { "L" } else { "-" });
-        let line = alloc::format!("{} {} {} {} {}\n", p.pid, p.ppid, n, flags, p.exe.name);
+        let line = alloc::format!("{} {} {} {} {}\n", p.pid, p.ppid, n, flags, p.exe().name);
         if out.len() + line.len() > cb {
             break;
         }
@@ -189,7 +189,7 @@ pub fn rs2_kill_process(c: &mut Ctx) -> u32 {
     if p.exit_info().is_some() || p.pid == c.process.pid {
         return err::INVALID_PROCID;
     }
-    crate::trace!("rescue: process {} ({}) ended by process {}", p.pid, p.exe.name, c.process.pid);
+    crate::trace!("rescue: process {} ({}) ended by process {}", p.pid, p.exe().name, c.process.pid);
     p.exit(3, 0); // TC_KILLPROCESS
     0
 }

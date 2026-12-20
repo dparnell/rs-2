@@ -192,7 +192,7 @@ pub fn dos_sys_ctl(c: &mut Ctx) -> u32 {
         return super::debug::connected(&c.process) as u32;
     }
     if f < 32 && SYSCTL_SEEN.fetch_or(1 << f, Ordering::Relaxed) & (1 << f) == 0 {
-        crate::println!("[DosSysCtl function {} from {} not supported]", f, c.process.exe.name);
+        crate::println!("[DosSysCtl function {} from {} not supported]", f, c.process.exe().name);
     }
     if (11..=20).contains(&f) { err::ACCESS_DENIED } else { err::INVALID_FUNCTION }
 }

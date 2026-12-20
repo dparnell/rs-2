@@ -100,7 +100,8 @@ pub struct Process {
     pub cpus: Arc<AtomicU64>,
     /// Per-CPU page tables for thread-local memory, once it is used.
     pub tlm: crate::sync::Once<crate::mm::tlm::Tlm>,
-    pub exe: Arc<Module>,
+    /// The program ([`Process::exe`]); a stand-in once the process ended.
+    module: SpinLock<Arc<Module>>,
     pub threads: SpinLock<Vec<Arc<Thread>>>,
     next_tid: AtomicU32,
     pub handles: SpinLock<Vec<Option<Handle>>>,
@@ -138,6 +139,9 @@ pub struct Process {
     pub critsec: SpinLock<(u32, u32)>,
     /// Started with EXEC_ASYNC: nobody will collect the result.
     pub detached: core::sync::atomic::AtomicBool,
+    /// Its DosExecPgm(EXEC_SYNC) was interrupted: the caller has neither
+    /// its result nor its process id, so nobody will collect it either.
+    pub abandoned: core::sync::atomic::AtomicBool,
     /// A detached process (EXEC_BACKGROUND, `DETACH`), or one it started:
     /// it has no session of its own in front.
     pub background: core::sync::atomic::AtomicBool,
@@ -483,7 +487,7 @@ pub fn exec(p: ExecParams<'_>) -> Result<Arc<Process>, u32> {
         cpus: space.cpus.clone(),
         tlm: crate::sync::Once::new(),
         space: SpinLock::new(space),
-        exe: exe.clone(),
+        module: SpinLock::new(exe.clone()),
         threads: SpinLock::new(Vec::new()),
         next_tid: AtomicU32::new(1),
         handles: SpinLock::new(handles),
@@ -508,6 +512,7 @@ pub fn exec(p: ExecParams<'_>) -> Result<Arc<Process>, u32> {
         exitlist_next: core::sync::atomic::AtomicBool::new(false),
         terms_started: core::sync::atomic::AtomicBool::new(false),
         detached: core::sync::atomic::AtomicBool::new(p.detached),
+        abandoned: core::sync::atomic::AtomicBool::new(false),
         background: core::sync::atomic::AtomicBool::new(false),
         start_control: AtomicU32::new(0),
         loaded: SpinLock::new(Vec::new()),
@@ -707,7 +712,7 @@ impl Process {
             let i64 = sp
                 .alloc_instance(info64_base(), INFO64_SIZE, pag::READ | pag::WRITE | pag::COMMIT, SegKind::Data)
                 .map_err(|e| e.code())?;
-            write_u32s(&mut sp, i64, &[self.pid, self.ppid, self.exe.hmte as u32, 0]);
+            write_u32s(&mut sp, i64, &[self.pid, self.ppid, self.exe().hmte as u32, 0]);
             write_u64s(&mut sp, i64 + 16, &[self.cmdline as u64, self.env as u64]);
             write_u32s(&mut sp, i64 + 32, &[0, u32::from_le_bytes(ty)]);
             // (Threads made from now on get theirs in create_thread.)
@@ -725,7 +730,7 @@ impl Process {
 
     /// A 64-bit program (docs/API64.md).
     pub fn is64(&self) -> bool {
-        self.exe.format == loader::Format::Elf64
+        self.exe().format == loader::Format::Elf64
     }
 
     pub fn main_thread(&self) -> Option<Arc<Thread>> {
@@ -773,7 +778,7 @@ impl Process {
     }
 
     pub fn is_16bit(&self) -> bool {
-        self.exe.is16
+        self.exe().is16
     }
 
     /// Terminate the whole process: records the result and makes every
@@ -900,14 +905,22 @@ impl Process {
         crate::api::gpu3d::process_ended(self.pid);
         crate::api::debug::process_ended(self);
         // The program's module (and the file image it keeps).
-        loader::unregister_exe(&self.exe);
+        loader::unregister_exe(&self.exe());
         crate::session::process_ended(self.pid, self.exit_info().map_or(0, |e| e.code));
         // Its byte-range file locks go, then its handles (pipes see
         // their writers disappear).
         crate::api::filelock::process_ended(self.pid);
         let hs = core::mem::take(&mut *self.handles.lock());
         drop(hs);
-        self.finished.store(true, Ordering::Release);
+        // Its memory and the DLLs it loaded go now, not when its result is
+        // collected: that may be much later or never.
+        self.release_memory();
+        let loaded = core::mem::take(&mut *self.loaded.lock());
+        drop(loaded);
+        let stand_in = Arc::new(self.exe().stand_in());
+        let exe = core::mem::replace(&mut *self.module.lock(), stand_in);
+        drop(exe);
+        self.finished.store(true, Ordering::SeqCst);
         self.exit_waiters.wake_all();
         let parent = by_pid(self.ppid);
         match &parent {
@@ -915,7 +928,7 @@ impl Process {
             None => {}
         }
         // Kept for DosWaitChild only while the parent is alive to collect it.
-        let keep = parent.as_ref().is_some_and(|pp| pp.exit_info().is_none()) && !self.detached.load(Ordering::Relaxed);
+        let keep = parent.as_ref().is_some_and(|pp| pp.exit_info().is_none()) && !self.detached.load(Ordering::Relaxed) && !self.abandoned.load(Ordering::SeqCst);
         // Our own children that ended and were never collected go now.
         for q in all() {
             if q.ppid == self.pid && q.finished.load(Ordering::Acquire) {
@@ -924,13 +937,34 @@ impl Process {
         }
         if self.ppid == 0 && !crate::viowin::started_host(self.pid) {
             let code = self.exit_info().map_or(0, |e| e.code);
-            crate::println!("[process {} ({}) ended, code {}]", self.pid, self.exe.name, code);
+            crate::println!("[process {} ({}) ended, code {}]", self.pid, self.exe().name, code);
         }
         if !keep {
             reap(self.pid);
         }
         if self.ppid == 0 {
             crate::boot::process_ended(self.pid);
+        }
+    }
+
+    /// The program this process runs.
+    pub fn exe(&self) -> Arc<Module> {
+        self.module.lock().clone()
+    }
+
+    /// Free every memory object of an ended process. The address space
+    /// itself (now empty) stays as long as the process object.
+    fn release_memory(&self) {
+        // One object per turn of the lock: there may be hundreds of MB.
+        loop {
+            let mut sp = self.space.lock();
+            if let Some(b) = sp.regions.keys().next().copied() {
+                let _ = sp.free(b);
+            } else if let Some(b) = sp.high64.keys().next().copied() {
+                let _ = sp.free64(b);
+            } else {
+                break;
+            }
         }
     }
 

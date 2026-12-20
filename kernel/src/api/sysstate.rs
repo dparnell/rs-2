@@ -235,7 +235,7 @@ pub fn dos_query_sys_state(c: &mut Ctx) -> u32 {
             } else {
                 // Without module records the process name goes here
                 // (PSTAT /C shows it).
-                o.str(&p.exe.path);
+                o.str(&p.exe().path);
             }
             o.align();
             // Private 32-bit semaphores, 16-bit system semaphores open and
@@ -312,7 +312,7 @@ pub fn dos_query_sys_state(c: &mut Ctx) -> u32 {
             let ptype = if p.detached.load(core::sync::atomic::Ordering::Relaxed) {
                 4
             } else {
-                match p.exe.app_type & 7 {
+                match p.exe().app_type & 7 {
                     3 => 3, // PM
                     2 => 2, // windowable VIO
                     _ => 0, // full screen
@@ -325,7 +325,7 @@ pub fn dos_query_sys_state(c: &mut Ctx) -> u32 {
             o.put32(rec + 12, ptype);
             o.put32(rec + 16, 0); // status
             o.put32(rec + 20, 1); // screen group
-            o.put16(rec + 24, p.exe.hmte);
+            o.put16(rec + 24, p.exe().hmte);
             o.put16(rec + 26, threads.len() as u16);
             o.put32(rec + 28, private.len() as u32); // c32PSem
             o.put32(rec + 32, if private.is_empty() { 0 } else { o.ptr(sem32_at) }); // p32SemRec

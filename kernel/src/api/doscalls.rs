@@ -1071,7 +1071,7 @@ fn dos_unset_exception_handler(c: &mut Ctx) -> u32 {
 
 fn module_name_for(c: &Ctx, hmod: u32) -> Option<String> {
     if hmod == 0 {
-        return Some(c.process.exe.path.clone());
+        return Some(c.process.exe().path.clone());
     }
     loader::by_handle(hmod as u16).map(|m| m.path.clone())
 }
@@ -1123,7 +1123,7 @@ fn query_module_handle(c: &mut Ctx, pname: u32, phmod: u32) -> u32 {
     let Some(name) = c.read_str(pname, 260) else { return err::INVALID_PARAMETER };
     // The caller's own program before another process's run from the
     // same file.
-    let own = &c.process.exe;
+    let own = &c.process.exe();
     let mine = if name.contains(['\\', '/', ':']) {
         own.path.replace('/', "\\").eq_ignore_ascii_case(&name.replace('/', "\\"))
     } else {

@@ -40,7 +40,8 @@ pub fn init() {
 
 fn is_target(p: &Process) -> bool {
     let Some(t) = TARGET.try_lock() else { return false };
-    let name = p.exe.name.rsplit(['\\', '/']).next().unwrap_or("");
+    let exe = p.exe();
+    let name = exe.name.rsplit(['\\', '/']).next().unwrap_or("");
     let stem = name.split('.').next().unwrap_or("");
     stem.eq_ignore_ascii_case(&t) || name.eq_ignore_ascii_case(&t)
 }
@@ -106,7 +107,7 @@ pub fn process_ended(p: &Process) {
     }
     let total_user: u32 = user.values().sum();
     let total_kernel: u32 = kernel.values().sum();
-    crate::println!("prof: process {} ({}): {} samples in user code, {} in the kernel", p.pid, p.exe.name, total_user, total_kernel);
+    crate::println!("prof: process {} ({}): {} samples in user code, {} in the kernel", p.pid, p.exe().name, total_user, total_kernel);
     let top = |m: BTreeMap<u64, u32>, k: usize| -> Vec<(u64, u32)> {
         let mut v: Vec<(u64, u32)> = m.into_iter().collect();
         v.sort_by(|a, b| b.1.cmp(&a.1));

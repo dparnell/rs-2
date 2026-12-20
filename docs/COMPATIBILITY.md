@@ -1539,6 +1539,17 @@ open-source browsers](BROWSER.md#os2-open-source-browsers).
   program touching more memory than the machine has could starve the
   kernel heap (user pages now leave a 4 MB reserve); 16-bit timers wrote
   to the physical frame of a RAM semaphore even after it was freed.
+- A program ended with Ctrl+C in its command window gave none of its
+  memory back (the browser: 300 MB). CMD.EXE stops waiting for it and
+  never collects its result, and an uncollected child kept everything
+  until its parent ended. Now a process's memory, its DLLs and its
+  program's image go when its last thread has ended; `DosWaitChild` finds
+  a record with the result (about 1 MB for a program of that size, mostly
+  page tables). The child of a `DosExecPgm(EXEC_SYNC)` that a signal
+  interrupted leaves no record: its caller has no process id to ask for.
+  A process killed with a thread that was created suspended and never ran
+  is freed too. `STRESS.EXE procs` checks all three; Ctrl+Alt+F12 reports
+  the process and thread objects that exist and the free memory.
 
 ## Missing or incomplete
 

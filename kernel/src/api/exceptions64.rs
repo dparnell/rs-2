@@ -432,7 +432,7 @@ pub fn dos_unwind_exception(c: &mut Ctx) -> u32 {
 pub fn report(f: &TrapFrame, p: &Process, t: &Thread, sys: &str, what: &str, code: u32) {
     crate::println!(
         "\n{sys}: A program generated an {what} at {:016x}.\n{} - {code:08x}, process {}, thread {} (64-bit).",
-        f.rip, p.exe.name, p.pid, t.tid
+        f.rip, p.exe().name, p.pid, t.tid
     );
     crate::println!("TRAP {:04x} ERRCD={:04x} CS:RIP={:04x}:{:016x} RSP={:016x} CR2={:016x}", f.vector, f.error, f.cs, f.rip, f.rsp, crate::arch::read_cr2());
     crate::println!("RAX={:016x} RBX={:016x} RCX={:016x} RDX={:016x}", f.rax, f.rbx, f.rcx, f.rdx);
@@ -456,6 +456,6 @@ pub fn report(f: &TrapFrame, p: &Process, t: &Thread, sys: &str, what: &str, cod
             }
         }
     }
-    let msg = alloc::format!("\r\n{sys}: A program generated an {what}.\r\n{} at {:#x}\r\n", p.exe.name, f.rip);
+    let msg = alloc::format!("\r\n{sys}: A program generated an {what}.\r\n{} at {:#x}\r\n", p.exe().name, f.rip);
     crate::console::write(msg.as_bytes());
 }

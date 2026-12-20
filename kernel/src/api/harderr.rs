@@ -108,7 +108,7 @@ fn popup_at(e: u32, place: Option<String>) -> Action {
         let sid = crate::session::current();
         crate::session::list().into_iter().find(|(i, _)| *i == sid).map_or(String::from("OS/2 Window"), |(_, t)| t)
     };
-    let prog = crate::task::sched::current_opt().and_then(|t| t.process()).map(|p| p.exe.name.clone()).unwrap_or_default();
+    let prog = crate::task::sched::current_opt().and_then(|t| t.process()).map(|p| p.exe().name.clone()).unwrap_or_default();
     let mut sel = 1;
     let action = loop {
         draw(e, place.as_deref(), &title, &prog, sel);

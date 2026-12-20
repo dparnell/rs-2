@@ -588,7 +588,7 @@ pub fn lpt_spool_open(n: u8) -> Option<alloc::sync::Arc<SpoolConn>> {
         Err(_) => return None,
     };
     // A DOS session's document is its title, other programs' their name.
-    let mut prog: alloc::string::String = p.exe.name.rsplit(['\\', '/']).next().unwrap_or("").into();
+    let mut prog: alloc::string::String = p.exe().name.rsplit(['\\', '/']).next().unwrap_or("").into();
     if prog.eq_ignore_ascii_case("VDM.EXE") || prog.eq_ignore_ascii_case("VDM") {
         if let Some((_, t)) = crate::session::info(crate::session::current()) {
             prog = t;

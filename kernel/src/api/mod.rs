@@ -497,7 +497,7 @@ pub static TRACE_NAME: crate::sync::Once<alloc::string::String> = crate::sync::O
 /// Whether `apitrace=NAME` names this process's program.
 fn traced(p: &Process) -> bool {
     TRACE_NAME.get().is_some_and(|n| {
-        let name = &p.exe.name;
+        let name = &p.exe().name;
         let base = name[name.rfind('\\').map_or(0, |i| i + 1)..].to_ascii_uppercase();
         n.split(',').map(|n| n.strip_suffix(".EXE").or_else(|| n.strip_suffix(".COM")).unwrap_or(n)).any(|n| !n.is_empty() && base.starts_with(n))
     })
@@ -631,7 +631,7 @@ pub fn dispatch_with(f: &mut TrapFrame, route: bool, forced: Option<u32>) {
         let name = names::display(module as u8, ordinal as u16);
         crate::println!(
             "SYS3175: {} called 16-bit {}.{} ({}) which has no known signature",
-            process.exe.name,
+            process.exe().name,
             gate::MODULES[module as usize],
             ordinal,
             name
@@ -692,7 +692,7 @@ pub fn dispatch_with(f: &mut TrapFrame, route: bool, forced: Option<u32>) {
                 gate::MODULES[module as usize],
                 ordinal,
                 names::display(module as u8, ordinal as u16),
-                process.exe.name
+                process.exe().name
             );
         }
     }
@@ -709,7 +709,7 @@ pub fn dispatch_with(f: &mut TrapFrame, route: bool, forced: Option<u32>) {
                     gate::MODULES[module as usize],
                     ordinal,
                     names::display(module as u8, ordinal as u16),
-                    process.exe.name
+                    process.exe().name
                 );
             }
             err::CALL_NOT_IMPLEMENTED

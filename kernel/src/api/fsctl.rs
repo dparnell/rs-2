@@ -206,7 +206,7 @@ fn log_once(c: &Ctx, fsd: &str, func: u32, io: &Io) {
         let parm = c.read_vec(io.parm, io.cb_parm.min(16)).unwrap_or_default();
         crate::println!(
             "[DosFSCtl {:#x} for {} from {} (data {} bytes, parameters {:02x?}): not supported]",
-            func, fsd, c.process.exe.name, io.cb_data, parm
+            func, fsd, c.process.exe().name, io.cb_data, parm
         );
     }
 }

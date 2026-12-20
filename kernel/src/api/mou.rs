@@ -16,7 +16,7 @@ const ERROR_MOU_EXTENDED_SG: u32 = 505;
 /// IBM's _MouCheckProcType (DOSCALL1, before every MOU call): a detached
 /// process gets ERROR_MOU_DETACHED, a PM program ERROR_MOU_EXTENDED_SG.
 pub fn refused(c: &Ctx) -> Option<u32> {
-    if c.process.exe.app_type & 7 == 3 {
+    if c.process.exe().app_type & 7 == 3 {
         Some(ERROR_MOU_EXTENDED_SG)
     } else if c.process.background.load(core::sync::atomic::Ordering::Relaxed) {
         Some(ERROR_MOU_DETACHED)

@@ -164,6 +164,12 @@ fn exec(c: &mut Ctx) -> u32 {
         // process: its threads went on on freed page tables (closing the
         // command window a PM program was started from wedged a CPU).
         if !child.finished.load(Ordering::Acquire) {
+            // (Looked at again: it may have ended just now, before it
+            // could see that nobody waits.)
+            child.abandoned.store(true, Ordering::SeqCst);
+            if child.finished.load(Ordering::SeqCst) {
+                process::reap(child.pid);
+            }
             return err::INTERRUPT;
         }
         let info = child.exit_info().unwrap_or(process::ExitInfo { cause: 0, code: 0 });

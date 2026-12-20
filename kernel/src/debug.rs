@@ -131,6 +131,13 @@ pub fn thread_report() -> alloc::string::String {
         crate::smp::SHOOTDOWNS.load(core::sync::atomic::Ordering::Relaxed),
         crate::smp::SHOOTDOWN_CYCLES.load(core::sync::atomic::Ordering::Relaxed) / 1_000_000
     );
+    // (Objects not yet freed: more than the lists below show is a leak.)
+    emit!(
+        "objects: {} processes, {} threads; {} MB free",
+        crate::task::process::LIVE.load(core::sync::atomic::Ordering::Relaxed),
+        crate::task::thread::LIVE.load(core::sync::atomic::Ordering::Relaxed),
+        crate::mm::phys::free_count() >> 8
+    );
     let Some(procs) = crate::task::process::try_all() else {
         emit!("process list busy");
         crate::smp::dump_all();
@@ -141,7 +148,7 @@ pub fn thread_report() -> alloc::string::String {
             emit!("pid {}: thread list busy", p.pid);
             continue;
         };
-        let name = &p.exe.name;
+        let name = &p.exe().name;
         let name = &name[name.rfind('\\').map_or(0, |i| i + 1)..];
         for t in threads {
             let state = t.state();

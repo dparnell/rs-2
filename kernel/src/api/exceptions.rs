@@ -661,7 +661,7 @@ pub fn default_action(f: &mut TrapFrame, p: &Arc<Process>, t: &Arc<Thread>, code
     crate::println!(
         "\n{sys}: A program generated an {what} at {:08x}.\n{} - {:08x}, process {}, thread {}.",
         f.rip as u32,
-        p.exe.name,
+        p.exe().name,
         code,
         p.pid,
         t.tid
@@ -746,7 +746,8 @@ fn dump_stack(f: &TrapFrame, p: &Arc<Process>) {
             let mods = crate::loader::all_modules();
             let mut shown = 0;
             for (at, w) in words {
-                let hit = core::iter::once(&p.exe).chain(mods.iter().filter(|m| m.is_dll)).find_map(|m| {
+                let exe = p.exe();
+                let hit = core::iter::once(&exe).chain(mods.iter().filter(|m| m.is_dll)).find_map(|m| {
                     m.objects.first().filter(|o| w >= o.base && w < o.base + o.size).map(|o| (m, w - o.base))
                 });
                 if let Some((m, off)) = hit {
@@ -768,7 +769,7 @@ fn dump_stack(f: &TrapFrame, p: &Arc<Process>) {
         // This process's executable, then the DLLs (other processes'
         // executables share its addresses).
         let mods = crate::loader::all_modules();
-        for m in core::iter::once(&p.exe).chain(mods.iter().filter(|m| m.is_dll)) {
+        for m in core::iter::once(&p.exe()).chain(mods.iter().filter(|m| m.is_dll)) {
             if let Some((i, o)) = m.objects.iter().enumerate().find(|(_, o)| a >= o.base && a < o.base + o.size) {
                 crate::trace!("  {a:08x}: {} object {} + {:x}", m.name, i + 1, a - o.base);
                 break;

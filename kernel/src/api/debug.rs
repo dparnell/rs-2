@@ -305,9 +305,9 @@ fn modules_of(p: &Process) -> Vec<Arc<Module>> {
         }
         out.push(m.clone());
     }
-    let mut out = alloc::vec![p.exe.clone()];
-    let mut seen = alloc::vec![p.exe.hmte];
-    for imp in &p.exe.deps() {
+    let mut out = alloc::vec![p.exe()];
+    let mut seen = alloc::vec![p.exe().hmte];
+    for imp in &p.exe().deps() {
         visit(imp, &mut seen, &mut out);
     }
     let loaded: Vec<Arc<Module>> = p.loaded.lock().iter().map(|(m, _)| m.clone()).collect();
@@ -549,13 +549,15 @@ pub fn hold(t: &Arc<Thread>, p: &Arc<Process>, f: &mut TrapFrame) {
 /// suspended and resuming it).
 #[unsafe(no_mangle)]
 pub extern "C" fn first_user_return(f: &mut TrapFrame) {
-    let t = sched::current();
-    let Some(p) = t.process() else { return };
-    let held = t.suspend.load(Ordering::Relaxed) > 0 || p.critsec.lock().0 != 0;
-    if !p.debugged.load(Ordering::Relaxed) && !held {
-        return;
-    }
-    if crate::task::before_user_return(f) {
+    // `exit_current` never returns: what this frame still held then would
+    // stay (a reference to the process keeps all its memory).
+    let check = {
+        let t = sched::current();
+        let Some(p) = t.process() else { return };
+        let held = t.suspend.load(Ordering::Relaxed) > 0 || p.critsec.lock().0 != 0;
+        p.debugged.load(Ordering::Relaxed) || held
+    };
+    if check && crate::task::before_user_return(f) {
         crate::task::sched::exit_current();
     }
 }
@@ -971,7 +973,7 @@ fn put_seg(u: &mut Udb, block: usize, space: &vm::AddressSpace, sel: u16, base: 
 fn read_regs(p: &Process, t: &Thread, u: &mut Udb) -> bool {
     let Some(f) = with_frame(p, t, |f| *f) else { return false };
     u.set(udb::TID, t.tid);
-    u.set(udb::MTE, p.exe.hmte as u32);
+    u.set(udb::MTE, p.exe().hmte as u32);
     for (o, v) in [
         (udb::EAX, f.rax),
         (udb::ECX, f.rcx),
@@ -1251,7 +1253,7 @@ fn command(c: &mut Ctx, u: &mut Udb, cmd: i32) {
             u.error(err::INVALID_PROCID);
             return;
         };
-        let exe = p.exe.hmte;
+        let exe = p.exe().hmte;
         // A debugger reconnecting drops what it had of an ended session.
         DEBUGGEES.lock().retain(|d| !(d.debugger == me && d.ended));
         let ok = with(pid, |d| {

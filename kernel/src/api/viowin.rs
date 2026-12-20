@@ -140,7 +140,7 @@ pub fn query_sessions(c: &mut Ctx) -> u32 {
         // A PM program's own session (DosStartSession of a PM program,
         // CMD's START) shows nothing: it is PM's, not a full-screen one
         // ("WORKSHOP (full screen)" stood in the window list).
-        if crate::task::process::by_pid(leader).is_some_and(|p| p.exe.app_type & 7 == 3) {
+        if crate::task::process::by_pid(leader).is_some_and(|p| p.exe().app_type & 7 == 3) {
             f |= VS_PM;
         }
         let mut e = Vec::with_capacity(SESSION_SIZE as usize);

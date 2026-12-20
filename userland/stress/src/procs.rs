@@ -6,6 +6,7 @@ use core::ptr::{null, null_mut};
 use os2::*;
 
 
+use crate::api::*;
 use crate::{check, counters, run_child, start_child, wait_child};
 
 pub fn my_pid() -> u32 {
@@ -34,6 +35,8 @@ pub fn child(args: &[String]) -> u32 {
         "killcont" => crate::signals::child_killcont(),
         "crash" => crate::xcpt::child_crash(),
         "raise" => crate::xcpt::child_raise(),
+        "hold" => hold(),
+        "interrupted" => crate::signals::child_interrupted(),
         "block" => block(rest.first().map(String::as_str).unwrap_or("")),
         "tree" => tree(num(rest, 0)),
         "tree-block" => tree_block(num(rest, 0)),
@@ -92,10 +95,41 @@ fn block(what: &str) -> u32 {
                 }
                 forever(0);
             }
+            "suspended" => {
+                let mut tid = 0;
+                DosCreateThread(&mut tid, forever, 0, 1, 16384);
+                forever(0);
+            }
             _ => forever(0),
         }
     }
     100
+}
+
+/// Pages a "hold" child takes (32 MB).
+const HELD: u32 = 8192;
+
+/// Take memory, keep it a moment, end.
+fn hold() -> u32 {
+    let mut p = null_mut();
+    unsafe {
+        if DosAllocMem(&mut p, HELD * 4096, PAG_COMMIT | PAG_READ | PAG_WRITE | OBJ_ANY) != 0 {
+            return 1;
+        }
+        for i in 0..HELD as usize {
+            (p as *mut u8).add(i * 4096).write_volatile(1);
+        }
+        DosSleep(700);
+    }
+    77
+}
+
+/// Whether the free pages come to be as `ok` says, within 5 s.
+fn free_pages_become(ok: impl Fn(u32) -> bool) -> bool {
+    (0..100).any(|_| {
+        unsafe { DosSleep(50) };
+        ok(counters().free_pages)
+    })
 }
 
 /// A binary tree of processes `depth` deep; returns the number of nodes.
@@ -174,6 +208,40 @@ pub fn run() {
     // A tree of processes, each waiting for its own children.
     let (cause, code) = run_child("tree 3");
     check("process tree of 15", cause == 0 && code == 15);
+
+    // A child that ended keeps its result until it is collected, not its
+    // memory (WEB64 ended with Ctrl+C: 300 MB stayed).
+    let free = counters().free_pages;
+    let pid = start_child("hold");
+    let taken = free_pages_become(|n| n + HELD * 3 / 4 < free);
+    let back = free_pages_become(|n| n + HELD / 4 > free);
+    check("an ended child's memory is free before it is collected", taken && back);
+    let (rc, cause, code, _) = wait_child(pid);
+    check("its result is still there", rc == 0 && cause == 0 && code == 77);
+
+    // DosExecPgm(EXEC_SYNC) interrupted by a signal: nobody will collect
+    // that child.
+    let pid = start_child("interrupted");
+    unsafe { DosSleep(300) };
+    let rc = unsafe { DosSendSignalException(pid, XCPT_SIGNAL_INTR) };
+    let (_, cause, code, _) = wait_child(pid);
+    if code != 128 {
+        println!("  child result {code}");
+    }
+    check("the child of an interrupted EXEC_SYNC leaves nothing behind", rc == 0 && cause == 0 && code == 128);
+
+    // Killed with a thread that never ran (suspended).
+    let objects = counters().process_objects;
+    let pid = start_child("block suspended");
+    unsafe {
+        DosSleep(300);
+        DosKillProcess(1, pid);
+    }
+    wait_child(pid);
+    check("killed with a suspended thread", (0..40).any(|_| {
+        unsafe { DosSleep(50) };
+        counters().process_objects == objects
+    }));
 
     // Children whose parent never waits for them must not stay behind.
     let (cause, _) = run_child("orphans");

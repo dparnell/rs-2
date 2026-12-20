@@ -66,6 +66,32 @@ pub fn child_sigsem() -> u32 {
     }
 }
 
+/// Child: a signal interrupts its DosExecPgm(EXEC_SYNC) of a program that
+/// runs on a while. Once that has ended there is no child to wait for:
+/// the exit code is DosWaitChild's, ERROR_WAIT_NO_CHILDREN (128).
+pub fn child_interrupted() -> u32 {
+    let mut rec = ExceptionRegistrationRecord { prev: null_mut(), handler: sig_handler };
+    unsafe {
+        DosSetExceptionHandler(&mut rec);
+        let (cause, rc) = crate::run_child("hold");
+        let mut last = 1000 + rc;
+        if cause == 0xffff && rc == ERROR_INTERRUPT {
+            for _ in 0..50 {
+                let mut res = ResultCodes { code_terminate: 0, code_result: 0 };
+                let mut got = 0;
+                last = DosWaitChild(DCWA_PROCESS, DCWW_NOWAIT, &mut res, &mut got, 0);
+                // ERROR_CHILD_NOT_COMPLETE
+                if last != 129 {
+                    break;
+                }
+                DosSleep(100);
+            }
+        }
+        DosUnsetExceptionHandler(&mut rec);
+        last
+    }
+}
+
 static KILLS: AtomicU32 = AtomicU32::new(0);
 
 /// Continues XCPT_SIGNAL_KILLPROC without acknowledging it, as libcx's

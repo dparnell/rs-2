@@ -528,7 +528,7 @@ pub fn modules(p: &Process) -> Vec<Arc<Module>> {
     }
     let mut out = Vec::new();
     let mut seen = alloc::collections::BTreeSet::new();
-    walk(&p.exe, &mut out, &mut seen);
+    walk(&p.exe(), &mut out, &mut seen);
     let loaded: Vec<Arc<Module>> = p.loaded.lock().iter().map(|(m, _)| m.clone()).collect();
     for m in &loaded {
         walk(m, &mut out, &mut seen);
@@ -682,7 +682,7 @@ pub fn stacks(c: &mut Ctx) -> u32 {
     let Some(p) = crate::task::process::by_pid(c.arg(0)) else { return super::err::INVALID_PROCID };
     let mut map: Vec<(u32, u32, alloc::string::String)> = Vec::new();
     let mut seen = alloc::collections::BTreeSet::new();
-    let mut todo = alloc::vec![p.exe.clone()];
+    let mut todo = alloc::vec![p.exe()];
     todo.extend(p.loaded.lock().iter().map(|(m, _)| m.clone()));
     while let Some(m) = todo.pop() {
         if !seen.insert(m.hmte) {
