@@ -9,6 +9,7 @@ use crate::Ipv4;
 
 pub const HEADER: usize = 20;
 pub const PROTO_ICMP: u8 = 1;
+pub const PROTO_IGMP: u8 = 2;
 pub const PROTO_TCP: u8 = 6;
 pub const PROTO_UDP: u8 = 17;
 pub const DEFAULT_TTL: u8 = 64;

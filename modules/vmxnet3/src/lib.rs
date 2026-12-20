@@ -131,6 +131,7 @@ const RXF_MODE: usize = 0;
 const RXF_VFTABLE: usize = 16;
 const RXM_UCAST: u32 = 1;
 const RXM_BCAST: u32 = 4;
+const RXM_ALL_MULTI: u32 = 8;
 
 /// The queue descriptor table follows the shared area in the same page
 /// (128-byte alignment): one transmit queue descriptor, then one receive
@@ -411,7 +412,7 @@ fn probe(d: &pci::Device) -> bool {
         write_volatile(s.ptr(DS_INTR + INTR_MOD_LEVELS), 0);
     }
     put32(s, DS_INTR + INTR_CTRL, if irq.is_some() { 0 } else { IC_DISABLE_ALL });
-    put32(s, DS_RXFILTER + RXF_MODE, RXM_UCAST | RXM_BCAST);
+    put32(s, DS_RXFILTER + RXF_MODE, RXM_UCAST | RXM_BCAST | RXM_ALL_MULTI);
     // VLAN 0: untagged frames.
     put32(s, DS_RXFILTER + RXF_VFTABLE, 1);
 

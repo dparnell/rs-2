@@ -25,11 +25,13 @@ python3 -I "$root/tools/scripts/smbhost.py" --share "DATA=$dir/data" --printer "
 srv=$!
 trap 'kill $srv 2>/dev/null' EXIT INT TERM
 cd "$root" || exit 1
+rm -f "${RS2_RUN_DIR:-work}/serial.log"
 cargo xtask run --headless --timeout "$secs" --net --init "OS2\\CMD.EXE /C C:\\RS2\\LANTEST.CMD" "$@" > "$dir/guest.log" 2>&1 &
 vm=$!
+serial=${RS2_RUN_DIR:-work}/serial.log
 # Stop the machine when the script is through, not at the timeout.
 while kill -0 $vm 2>/dev/null; do
-    if grep -qa "^=== LANTEST.CMD done" "$dir/guest.log"; then
+    if grep -qa "^=== LANTEST.CMD done" "$serial"; then
         echo quit | nc -U -w 1 "${RS2_RUN_DIR:-work}/qemu-monitor.sock" > /dev/null 2>&1
         break
     fi

@@ -16,7 +16,7 @@ image)
 start)
     container image list | grep -q '^rs2samba ' || "$0" image || exit 1
     container rm -f "$name" >/dev/null 2>&1
-    container run -d --name "$name" -p "127.0.0.1:${6:-4455}:445" \
+    container run -d --cap-add CAP_NET_ADMIN --name "$name" -p "127.0.0.1:${6:-4455}:445" \
         -e MIN="${2:-SMB2_02}" -e MAX="${3:-SMB3_11}" -e SIGN="${4:-default}" -e ENC="${5:-default}" rs2samba ;;
 stop) container rm -f "$name" ;;
 *) echo "usage: samba.sh image|start|stop"; exit 1 ;;

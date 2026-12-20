@@ -105,7 +105,8 @@ fn netapi32_checks(server: &str, share: &str, unc: &str) {
     let names: Vec<String> = (0..read as usize).map(|i| buf[i * 26..i * 26 + 16].iter().take_while(|&&b| b != 0).map(|&b| b as char).collect()).collect();
     check("Net32ServerEnum2 1", rc == 0 && names.iter().any(|n| n.eq_ignore_ascii_case(server)), &alloc::format!("{rc} {names:?}"));
     let rc = unsafe { Net32ServerEnum2(core::ptr::null(), 0, buf.as_mut_ptr(), 4096, &mut read, &mut total, 0x8000_0000, core::ptr::null()) };
-    check("Net32ServerEnum2 domains", rc == 0 && read >= 1 && buf.starts_with(b"WORKGROUP\0"), &alloc::format!("{rc} {read}"));
+    let ours = (0..read as usize).any(|i| buf[i * 16..].starts_with(b"WORKGROUP\0"));
+    check("Net32ServerEnum2 domains", rc == 0 && ours, &alloc::format!("{rc} {read}"));
     let rc = unsafe { Net32ConfigGet2(core::ptr::null(), core::ptr::null(), cstr("requester").as_ptr(), cstr("computername").as_ptr(), buf.as_mut_ptr(), 4096, &mut total) };
     check("Net32ConfigGet2", rc == 0 && buf.starts_with(b"RS2TEST\0"), &alloc::format!("{rc}"));
 }
@@ -233,7 +234,7 @@ fn two_clients(a: &str, b: &str) {
 }
 
 fn main(s: &os2::Startup) -> u32 {
-    let (mut opts, mut peer) = (Vec::new(), None);
+    let (mut opts, mut peer, mut found) = (Vec::new(), None, None);
     let mut a = utils::args(s);
     a.retain(|x| match x.strip_prefix('/').and_then(|o| o.split_once(':')) {
         Some((k, v)) if k.eq_ignore_ascii_case("PORT") => {
@@ -242,6 +243,11 @@ fn main(s: &os2::Startup) -> u32 {
         }
         Some((k, v)) if k.eq_ignore_ascii_case("PEER") => {
             peer = Some(String::from(v));
+            false
+        }
+        // NAME/GROUP: a machine that WS-Discovery must find.
+        Some((k, v)) if k.eq_ignore_ascii_case("FIND") => {
+            found = Some(String::from(v));
             false
         }
         Some((k, v)) if k.eq_ignore_ascii_case("ENCRYPT") => {
@@ -265,6 +271,9 @@ fn main(s: &os2::Startup) -> u32 {
     // Browsing.
     let servers = lanreq::servers(None).unwrap_or_default();
     check("server list", servers.iter().any(|x| x.name.eq_ignore_ascii_case(&server)), &alloc::format!("{servers:?}"));
+    if let Some((name, group)) = found.as_deref().and_then(|f| f.split_once('/')) {
+        check("machine found", servers.iter().any(|x| x.name == name && x.workgroup == group), &alloc::format!("{servers:?}"));
+    }
     let shares = lanreq::shares(&server);
     let ok = shares.as_ref().is_ok_and(|v| v.iter().any(|x| x.name.eq_ignore_ascii_case(&share) && x.typ == 0) && v.iter().any(|x| x.name.eq_ignore_ascii_case(&pshare) && x.typ == 1));
     check("share list", ok, &alloc::format!("{shares:?}"));

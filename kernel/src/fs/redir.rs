@@ -83,6 +83,8 @@ pub struct Config {
     pub lmhosts: String,
     /// Use only encrypted sessions (SMB 3).
     pub encrypt: bool,
+    /// Do not ask with mDNS and WS-Discovery.
+    pub no_discovery: bool,
     /// Extra workgroups to browse (OTHDOMAINS).
     pub other_domains: Vec<String>,
 }
@@ -101,7 +103,7 @@ pub fn config() -> Option<Config> {
 }
 
 /// Start the requester. `opts`: `key=value` separated by `;`: wins=a.b.c.d[:port],
-/// smbport=, nbport=, lmhosts=path, othdomains=a,b.
+/// smbport=, nbport=, lmhosts=path, othdomains=a,b, encrypt=, discovery=.
 pub fn start(computer: &str, workgroup: &str, opts: &str) -> Result<(), u32> {
     let _a = ADMIN.lock();
     let mut c = Config {
@@ -132,6 +134,7 @@ pub fn start(computer: &str, workgroup: &str, opts: &str) -> Result<(), u32> {
             "nbport" => c.nb_port = v.parse().unwrap_or(139),
             "lmhosts" if !v.is_empty() => c.lmhosts = v.to_string(),
             "encrypt" => c.encrypt = matches!(v.to_ascii_lowercase().as_str(), "yes" | "1" | "on" | "required"),
+            "discovery" => c.no_discovery = matches!(v.to_ascii_lowercase().as_str(), "no" | "0" | "off"),
             "othdomains" => c.other_domains = v.split(',').map(|s| smb::wire::upper(s.trim())).filter(|s| !s.is_empty()).collect(),
             _ => {}
         }
@@ -314,7 +317,8 @@ pub fn nbns_query(c: &Config, name: &str, typ: u8) -> Option<Ipv4> {
     };
     let q = smb::netbios::name_query(id, name, typ, bcast);
     for _ in 0..3 {
-        let r = nbns(&q, to, 800, false, |p, _| smb::netbios::parse_query_response(p, id).and_then(|v| v.first().copied()));
+        // RFC 1002: BCAST_REQ_RETRY_TIMEOUT is 250 ms.
+        let r = nbns(&q, to, if bcast { 250 } else { 800 }, false, |p, _| smb::netbios::parse_query_response(p, id).and_then(|v| v.first().copied()));
         if let Some(a) = r.first() {
             return Some(Ipv4(*a));
         }
@@ -352,12 +356,188 @@ pub fn resolve(c: &Config, name: &str) -> Result<Ipv4, u32> {
     if let Some(h) = lmhosts(c).into_iter().find(|h| h.name == up) {
         return Ok(Ipv4(h.addr));
     }
+    {
+        let f = FOUND.lock();
+        if crate::irq::uptime_ms() < f.0 + KNOWN_MS {
+            if let Some(f) = f.1.iter().find(|f| f.name == up) {
+                return Ok(Ipv4(f.addr));
+            }
+        }
+    }
     if !name.contains('.') {
         if let Some(a) = nbns_query(c, name, smb::netbios::SERVER) {
             return Ok(a);
         }
     }
-    socket::resolve(name).ok().and_then(|v| v.first().copied()).ok_or(ERROR_BAD_NETPATH)
+    let local = up.ends_with(".LOCAL");
+    if !local {
+        if let Some(a) = socket::resolve(name).ok().and_then(|v| v.first().copied()) {
+            return Ok(a);
+        }
+    }
+    if !c.no_discovery && (local || !name.contains('.')) {
+        if let Some(a) = mdns_query(name) {
+            return Ok(a);
+        }
+    }
+    Err(ERROR_BAD_NETPATH)
+}
+
+// ---- Discovery ----
+
+/// The servers the last round of [`discover`] found, and when (uptime).
+static FOUND: SpinLock<(u64, Vec<smb::discover::Found>)> = SpinLock::new((0, Vec::new()));
+/// One round at a time: who waited takes its result.
+static DISCOVERY: crate::sync::Mutex<()> = crate::sync::Mutex::new(());
+/// How long a round's answers stand for another NET VIEW.
+const FRESH_MS: u64 = 30_000;
+/// How long they stand for the machines' addresses.
+const KNOWN_MS: u64 = 600_000;
+/// How long answers are waited for; both protocols let the answering
+/// machine wait up to half a second (so that not all talk at once).
+const ANSWERS_MS: u64 = 1300;
+/// Devices asked for their description in one round, and the time for all.
+const MAX_DEVICES: usize = 64;
+const DESCRIBE_MS: u64 = 4000;
+
+fn udp() -> Option<Tcp> {
+    socket::create(OWNER, socket::AF_INET, socket::SOCK_DGRAM, 0).ok().map(Tcp)
+}
+
+fn group((a, port): ([u8; 4], u16)) -> Endpoint {
+    Endpoint::new(Ipv4(a), port)
+}
+
+/// mDNS: the address of `name`.local.
+fn mdns_query(name: &str) -> Option<Ipv4> {
+    let id = nb_id();
+    let q = smb::discover::mdns_host(id, name);
+    let to = group(smb::discover::MDNS_GROUP);
+    (0..2).find_map(|_| nbns(&q, to, 500, false, |p, _| smb::discover::mdns_addr(p, id, name)).first().map(|a| Ipv4(*a)))
+}
+
+fn new_uuid() -> String {
+    let mut b = [0u8; 16];
+    smb::Env::random(&KEnv, &mut b);
+    smb::discover::uuid(b)
+}
+
+/// Ask a WS-Discovery device what it is, until uptime `end`.
+fn describe(d: &smb::discover::Device, me: &str, end: u64) -> Option<smb::discover::Found> {
+    let s = socket::create(OWNER, socket::AF_INET, socket::SOCK_STREAM, 0).ok()?;
+    let t = Tcp(s);
+    let ready = |write: bool| {
+        let left = end.min(crate::irq::uptime_ms() + 1000).saturating_sub(crate::irq::uptime_ms());
+        socket::select(OWNER, &mut [s], !write as usize, write as usize, left as i32).is_ok_and(|n| n > 0)
+    };
+    socket::ioctl(OWNER, s, socket::FIONBIO, 1).ok()?;
+    match socket::connect(OWNER, s, Endpoint::new(Ipv4(d.addr), d.port)) {
+        Err(socket::EINPROGRESS) if ready(true) => {}
+        Ok(()) => {}
+        _ => return None,
+    }
+    let q = smb::discover::wsd_get(d, &new_uuid(), me);
+    socket::send(OWNER, t.0, q.as_bytes(), 0, None).ok().filter(|&n| n == q.len())?;
+    let mut answer = Vec::new();
+    while answer.len() < 64 << 10 && ready(false) {
+        match socket::recv(OWNER, s, 4096, 0) {
+            Ok((v, _)) if !v.is_empty() => answer.extend_from_slice(&v),
+            _ => break,
+        }
+        if let Some(f) = smb::discover::wsd_computer(&answer, d.addr) {
+            return Some(f);
+        }
+    }
+    smb::discover::wsd_computer(&answer, d.addr)
+}
+
+/// The file servers that answer mDNS and WS-Discovery: Windows, Macs,
+/// Samba with Avahi or wsdd. Nothing is logged on to.
+pub fn discover(c: &Config) -> Vec<smb::discover::Found> {
+    if c.no_discovery {
+        return Vec::new();
+    }
+    let _one = DISCOVERY.lock();
+    {
+        let f = FOUND.lock();
+        if f.0 != 0 && crate::irq::uptime_ms() < f.0 + FRESH_MS {
+            return f.1.clone();
+        }
+    }
+    wait_network();
+    let mut found: Vec<smb::discover::Found> = Vec::new();
+    let mut add = |f: smb::discover::Found| match found.iter_mut().find(|x| x.name == f.name) {
+        Some(x) => {
+            if x.workgroup.is_empty() {
+                x.workgroup = f.workgroup;
+            }
+            if x.comment.is_empty() {
+                x.comment = f.comment;
+            }
+        }
+        None => found.push(f),
+    };
+    let (id, me) = (nb_id(), new_uuid());
+    // The ids of what WS-Discovery was asked: the probe, then a Resolve
+    // for each device that did not say where it is.
+    let mut messages = alloc::vec![new_uuid()];
+    let mut devices: Vec<smb::discover::Device> = Vec::new();
+    if let (Some(m), Some(w)) = (udp(), udp()) {
+        let (browse, probe) = (smb::discover::mdns_browse(id), smb::discover::wsd_probe(&messages[0]));
+        let start = crate::irq::uptime_ms();
+        // Twice: datagrams get lost, and the first may wait for nothing.
+        let mut sent = 0;
+        loop {
+            let at = crate::irq::uptime_ms() - start;
+            if at >= ANSWERS_MS {
+                break;
+            }
+            if at >= sent * 250 && sent < 2 {
+                sent += 1;
+                let _ = socket::send(OWNER, m.0, &browse, 0, Some(group(smb::discover::MDNS_GROUP)));
+                let _ = socket::send(OWNER, w.0, probe.as_bytes(), 0, Some(group(smb::discover::WSD_GROUP)));
+            }
+            let next = if sent < 2 { 250 } else { ANSWERS_MS };
+            let mut set = [m.0, w.0];
+            if socket::select(OWNER, &mut set, 2, 0, next.saturating_sub(at).max(1) as i32).unwrap_or(0) == 0 {
+                continue;
+            }
+            if set[0] != u32::MAX {
+                if let Ok((p, from)) = socket::recv(OWNER, m.0, 9000, 0) {
+                    smb::discover::mdns_servers(&p, id, from.addr.0).into_iter().for_each(&mut add);
+                }
+            }
+            if set[1] != u32::MAX {
+                if let Ok((p, from)) = socket::recv(OWNER, w.0, 9000, 0) {
+                    for d in smb::discover::wsd_devices(&String::from_utf8_lossy(&p), &messages, from.addr.0) {
+                        match devices.iter().position(|x| x.id == d.id) {
+                            Some(i) if devices[i].port == 0 && d.port != 0 => devices[i] = d,
+                            Some(_) => {}
+                            None if devices.len() < MAX_DEVICES => {
+                                if d.port == 0 {
+                                    let m = new_uuid();
+                                    let q = smb::discover::wsd_resolve(&m, &d.id);
+                                    let _ = socket::send(OWNER, w.0, q.as_bytes(), 0, Some(group(smb::discover::WSD_GROUP)));
+                                    messages.push(m);
+                                }
+                                devices.push(d);
+                            }
+                            None => {}
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let end = crate::irq::uptime_ms() + DESCRIBE_MS;
+    for d in devices.iter().filter(|d| d.port != 0) {
+        if crate::irq::uptime_ms() >= end {
+            break;
+        }
+        describe(d, &me, end).into_iter().for_each(&mut add);
+    }
+    *FOUND.lock() = (crate::irq::uptime_ms(), found.clone());
+    found
 }
 
 // ---- Servers ----
@@ -1253,7 +1433,7 @@ pub struct Seen {
 }
 
 /// The servers of `domain` (None: all known): LMHOSTS entries, servers
-/// with sessions, and the browse lists of SMB1 servers among them.
+/// with sessions, those that answer mDNS and WS-Discovery, and the browse lists of SMB1 servers among them.
 pub fn servers(domain: Option<&str>) -> Result<Vec<Seen>, u32> {
     let c = config().ok_or(NERR_WKSTA_NOT_STARTED)?;
     let mut seen: BTreeMap<String, Seen> = BTreeMap::new();
@@ -1289,8 +1469,7 @@ pub fn servers(domain: Option<&str>) -> Result<Vec<Seen>, u32> {
         let srv = server(&n);
         if let Ok(list) = srv.with(None, |s, _, _| s.servers(None, 0xFFFF_FFFF)) {
             for x in list {
-                let wg = if x.name == n { String::new() } else { String::new() };
-                add(&mut seen, Seen { name: x.name, workgroup: wg, comment: x.comment, typ: x.typ });
+                add(&mut seen, Seen { name: x.name, workgroup: String::new(), comment: x.comment, typ: x.typ });
             }
         }
         let wg = srv.with(None, |s, _, _| Ok(s.server_domain())).unwrap_or_default();
@@ -1299,6 +1478,9 @@ pub fn servers(domain: Option<&str>) -> Result<Vec<Seen>, u32> {
                 e.workgroup = wg;
             }
         }
+    }
+    for f in discover(&c) {
+        add(&mut seen, Seen { name: f.name, workgroup: f.workgroup, comment: f.comment, typ: 3 });
     }
     let mut v: Vec<Seen> = seen.into_values().collect();
     for s in v.iter_mut() {

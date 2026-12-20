@@ -107,6 +107,8 @@ const CTRL_VME: u32 = 1 << 30;
 const CTRL_PHY_RST: u32 = 1 << 31;
 const STATUS_LU: u32 = 1 << 1;
 const RCTL_EN: u32 = 1 << 1;
+/// All multicast: the stack picks its groups.
+const RCTL_MPE: u32 = 1 << 4;
 const RCTL_BAM: u32 = 1 << 15;
 const RCTL_SECRC: u32 = 1 << 26;
 const TCTL_EN: u32 = 1 << 1;
@@ -391,7 +393,7 @@ fn probe(d: &pci::Device) -> bool {
     regs.w(RDLEN, (RX_DESCS * 16) as u32);
     regs.w(RDH, 0);
     regs.w(RDT, (RX_DESCS - 1) as u32);
-    regs.w(RCTL, RCTL_EN | RCTL_BAM | RCTL_SECRC);
+    regs.w(RCTL, RCTL_EN | RCTL_MPE | RCTL_BAM | RCTL_SECRC);
     regs.w(TDBAL, tx.base as u32);
     regs.w(TDBAH, (tx.base >> 32) as u32);
     regs.w(TDLEN, (TX_DESCS * 16) as u32);

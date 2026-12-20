@@ -604,6 +604,12 @@ pub const SO_SNDTIMEO: u32 = 0x1005;
 pub const SO_RCVTIMEO: u32 = 0x1006;
 pub const SO_ERROR: u32 = 0x1007;
 pub const SO_TYPE: u32 = 0x1008;
+// Level IPPROTO_IP (the toolkit's netinet/in.h).
+pub const IP_MULTICAST_IF: u32 = 2;
+pub const IP_MULTICAST_TTL: u32 = 3;
+pub const IP_MULTICAST_LOOP: u32 = 4;
+pub const IP_ADD_MEMBERSHIP: u32 = 5;
+pub const IP_DROP_MEMBERSHIP: u32 = 6;
 pub const TCP_NODELAY: u32 = 1;
 pub const TCP_MAXSEG: u32 = 2;
 
@@ -650,6 +656,17 @@ pub fn set_option(pid: u32, s: u32, level: u32, opt: u32, val: &[u8]) -> Result<
         }
         (SOL_SOCKET, SO_DONTROUTE | SO_SNDLOWAT | SO_RCVLOWAT) => Ok(()),
         (IPPROTO_TCP, TCP_MAXSEG) if h.kind == Kind::Tcp => Ok(()),
+        (IPPROTO_IP, IP_ADD_MEMBERSHIP | IP_DROP_MEMBERSHIP) if h.kind != Kind::Tcp => {
+            // struct ip_mreq: the group, the interface's address.
+            let a = |o: usize| val.get(o..o + 4).map(|b| Ipv4([b[0], b[1], b[2], b[3]])).ok_or(EINVAL);
+            let (group, on) = (a(0)?, a(4)?);
+            stack_h(&h, |st, now| st.set_group(h.id, group, on, opt == IP_ADD_MEMBERSHIP, now))?.map_err(Error::errno)
+        }
+        (IPPROTO_IP, IP_MULTICAST_LOOP) if h.kind != Kind::Tcp => {
+            let on = *val.first().ok_or(EINVAL)? != 0;
+            stack_h(&h, |st, _| st.set_multicast_loop(h.id, on))?.map_err(Error::errno)
+        }
+        (IPPROTO_IP, IP_MULTICAST_IF | IP_MULTICAST_TTL) if h.kind != Kind::Tcp => Ok(()),
         _ => Err(ENOPROTOOPT),
     }
 }

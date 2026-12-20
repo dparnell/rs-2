@@ -673,3 +673,46 @@ fn new_syn_reuses_a_connection_in_time_wait() {
     let mut buf = [0u8; 8];
     assert_eq!(n.b.recv(s2, &mut buf, false, n.now), Ok(5));
 }
+
+#[test]
+fn multicast() {
+    let g = Ipv4::new(239, 255, 255, 250);
+    let mut n = Net::new();
+    let srv = n.b.socket(Kind::Udp).unwrap();
+    n.b.bind(srv, ep(Ipv4::UNSPECIFIED, 3702)).unwrap();
+    let cli = n.a.socket(Kind::Udp).unwrap();
+    let mut buf = [0u8; 64];
+    // Not joined: nothing comes in, and nobody is told so.
+    n.a.send_to(cli, b"probe", ep(g, 3702), 0).unwrap();
+    n.run();
+    assert_eq!(n.b.recv_from(srv, &mut buf, false, 0).unwrap_err(), Error::WouldBlock);
+    n.b.set_group(srv, g, Ipv4::UNSPECIFIED, true, 0).unwrap();
+    assert_eq!(n.b.set_group(srv, g, Ipv4::UNSPECIFIED, true, 0), Err(Error::AddrInUse));
+    // The report of the group: to it, at its Ethernet address.
+    let (_, f) = n.b.take_frame().unwrap();
+    assert_eq!(&f[..6], &[1, 0, 0x5e, 0x7f, 0xff, 0xfa]);
+    let h = ipv4::parse(&f[14..]).unwrap();
+    assert_eq!((h.dst, h.proto), (g, ipv4::PROTO_IGMP));
+    n.a.send_to(cli, b"probe", ep(g, 3702), 0).unwrap();
+    n.run();
+    let (len, from) = n.b.recv_from(srv, &mut buf, false, 0).unwrap();
+    assert_eq!((&buf[..len], from.addr), (&b"probe"[..], ip_a()));
+    // The answer goes to the one that asked.
+    n.b.send_to(srv, b"here", from, 0).unwrap();
+    n.run();
+    assert_eq!(n.a.recv(cli, &mut buf, false, 0).unwrap(), 4);
+    // A program on the same machine hears it too, once.
+    let own = n.b.socket(Kind::Udp).unwrap();
+    n.b.send_to(own, b"self", ep(g, 3702), 0).unwrap();
+    n.run();
+    let (len, from) = n.b.recv_from(srv, &mut buf, false, 0).unwrap();
+    assert_eq!((&buf[..len], from.addr), (&b"self"[..], ip_b()));
+    assert_eq!(n.b.recv_from(srv, &mut buf, false, 0).unwrap_err(), Error::WouldBlock);
+    n.b.set_group(srv, g, Ipv4::UNSPECIFIED, false, 0).unwrap();
+    n.a.send_to(cli, b"probe", ep(g, 3702), 0).unwrap();
+    n.run();
+    assert_eq!(n.b.recv_from(srv, &mut buf, false, 0).unwrap_err(), Error::WouldBlock);
+    // No TCP to a group.
+    let t = n.a.socket(Kind::Tcp).unwrap();
+    assert_eq!(n.a.connect(t, ep(g, 80), 0), Err(Error::NetUnreach));
+}

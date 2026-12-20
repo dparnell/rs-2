@@ -256,6 +256,11 @@ struct Listener {
     ready: VecDeque<usize>,
 }
 
+/// The Ethernet address of a multicast group (RFC 1112).
+fn multicast_mac(g: Ipv4) -> Mac {
+    [1, 0, 0x5e, g.0[1] & 0x7f, g.0[2], g.0[3]]
+}
+
 struct Socket {
     kind: Kind,
     local: Endpoint,
@@ -274,6 +279,10 @@ struct Socket {
     shut_wr: bool,
     reuse_addr: bool,
     broadcast: bool,
+    /// Multicast groups joined, with the interface of each.
+    groups: Vec<(Ipv4, usize)>,
+    /// Own multicasts come back to groups joined here (IP_MULTICAST_LOOP).
+    multicast_loop: bool,
     nodelay: bool,
     keepalive: bool,
     oobinline: bool,
@@ -301,6 +310,8 @@ impl Socket {
             shut_wr: false,
             reuse_addr: false,
             broadcast: false,
+            groups: Vec::new(),
+            multicast_loop: true,
             nodelay: false,
             keepalive: false,
             oobinline: false,
@@ -804,15 +815,15 @@ impl Stack {
             return Ok(Route { iface: LOOPBACK, next_hop: dst, src, broadcast: false });
         }
         let usable = |i: &Iface| !i.loopback && i.up && i.link;
-        if dst.is_broadcast() {
-            // Limited broadcast: the interface of the source address, else
-            // the first one.
+        if dst.is_broadcast() || dst.is_multicast() {
+            // Limited broadcast, and multicast: the interface of the source
+            // address, else the first one.
             let i = (0..self.ifaces.len())
                 .find(|&n| usable(&self.ifaces[n]) && !src_hint.is_unspecified() && self.ifaces[n].has_addr(src_hint))
                 .or_else(|| (0..self.ifaces.len()).find(|&n| usable(&self.ifaces[n])))
                 .ok_or(Error::NetUnreach)?;
             let src = if self.ifaces[i].has_addr(src_hint) { src_hint } else { self.ifaces[i].addr };
-            return Ok(Route { iface: i, next_hop: dst, src, broadcast: true });
+            return Ok(Route { iface: i, next_hop: dst, src, broadcast: dst.is_broadcast() });
         }
         // Longest prefix; an interface's own network beats a route of the
         // same length, then the lower metric wins.
@@ -1038,6 +1049,11 @@ impl Stack {
             self.send_frame(route.iface, f);
             return;
         }
+        if route.next_hop.is_multicast() {
+            let f = eth::build(multicast_mac(route.next_hop), mac, eth::TYPE_IPV4, &datagram);
+            self.send_frame(route.iface, f);
+            return;
+        }
         match self.arp.lookup(route.iface, route.next_hop, now) {
             Some(dst) => {
                 let f = eth::build(dst, mac, eth::TYPE_IPV4, &datagram);
@@ -1104,7 +1120,8 @@ impl Stack {
         }
         let Some(f) = eth::parse(frame) else { return };
         let mac = self.ifaces[iface].mac;
-        if f.dst != mac && f.dst != MAC_BROADCAST {
+        // Group addresses are told apart by the IP address (`accepts`).
+        if f.dst != mac && f.dst[0] & 1 == 0 {
             return;
         }
         match f.ethertype {
@@ -1147,7 +1164,12 @@ impl Stack {
         if i.loopback {
             return true;
         }
-        i.has_addr(dst) || i.is_broadcast(dst) || (!i.configured() && i.dhcp.is_some())
+        i.has_addr(dst) || i.is_broadcast(dst) || dst == Ipv4::new(224, 0, 0, 1) || self.joined(iface, dst) || (!i.configured() && i.dhcp.is_some())
+    }
+
+    /// Whether a socket is in the group `dst` on `iface`.
+    fn joined(&self, iface: usize, dst: Ipv4) -> bool {
+        dst.is_multicast() && self.sockets.iter().flatten().any(|s| s.groups.contains(&(dst, iface)))
     }
 
     fn ip_input(&mut self, iface: usize, b: &[u8], now: u64) {
@@ -1183,6 +1205,7 @@ impl Stack {
         match h.proto {
             ipv4::PROTO_ICMP => self.icmp_input(&h, payload, broadcast, now),
             ipv4::PROTO_UDP => self.udp_input(iface, &h, b, payload, broadcast, now),
+            ipv4::PROTO_IGMP => self.igmp_input(iface, payload, now),
             ipv4::PROTO_TCP if !broadcast => self.tcp_input(&h, payload, now),
             ipv4::PROTO_TCP => {}
             _ => {
@@ -1350,6 +1373,9 @@ impl Stack {
                 continue;
             }
             if !s.local.addr.is_unspecified() && s.local.addr != h.dst && !broadcast {
+                continue;
+            }
+            if h.dst.is_multicast() && !s.groups.iter().any(|g| g.0 == h.dst && (g.1 == iface || iface == LOOPBACK)) {
                 continue;
             }
             if s.remote.is_some_and(|r| r != from) {
@@ -1913,7 +1939,7 @@ impl Stack {
                 if let Some(t) = &s.tcb {
                     return Err(if t.is_connecting() { Error::Already } else { Error::IsConnected });
                 }
-                if route.broadcast {
+                if route.broadcast || to.addr.is_multicast() {
                     return Err(Error::NetUnreach);
                 }
                 if s.local.addr.is_unspecified() {
@@ -2029,6 +2055,11 @@ impl Stack {
                 let src = if local.addr.is_unspecified() || local.addr.is_broadcast() { route.src } else { local.addr };
                 let u = udp::build(src, local.port, to.addr, to.port, data);
                 self.ip_send(src, to.addr, ipv4::PROTO_UDP, &u, now)?;
+                // Programs here that are in the group hear it too.
+                if to.addr.is_multicast() && self.sock(id)?.multicast_loop && self.joined(route.iface, to.addr) {
+                    let d = ipv4::build(src, to.addr, ipv4::PROTO_UDP, self.ip_id, &u);
+                    self.loopq.push_back(d);
+                }
                 self.counters.udp_sent += 1;
                 self.finish(now);
                 Ok(data.len())
@@ -2247,6 +2278,67 @@ impl Stack {
     pub fn set_reuse_addr(&mut self, id: usize, on: bool) -> Result<()> {
         self.sock(id)?.reuse_addr = on;
         Ok(())
+    }
+
+    /// Join (or leave) a multicast group on the interface with address
+    /// `on` (unspecified: the one multicasts go out of).
+    pub fn set_group(&mut self, id: usize, group: Ipv4, on: Ipv4, join: bool, now: u64) -> Result<()> {
+        self.now = now;
+        if !group.is_multicast() {
+            return Err(Error::InvalidArg);
+        }
+        let route = self.route(group, on)?;
+        if !on.is_unspecified() && route.src != on {
+            return Err(Error::AddrNotAvail);
+        }
+        let key = (group, route.iface);
+        let s = self.sock(id)?;
+        let have = s.groups.contains(&key);
+        match (join, have) {
+            (true, true) => return Err(Error::AddrInUse),
+            (false, false) => return Err(Error::AddrNotAvail),
+            (true, false) if s.groups.len() >= 20 => return Err(Error::InvalidArg),
+            (true, false) => s.groups.push(key),
+            (false, true) => s.groups.retain(|g| *g != key),
+        }
+        if join {
+            self.igmp_report(route.iface, group, now);
+            self.finish(now);
+        }
+        Ok(())
+    }
+
+    pub fn set_multicast_loop(&mut self, id: usize, on: bool) -> Result<()> {
+        self.sock(id)?.multicast_loop = on;
+        Ok(())
+    }
+
+    /// Tell switches and routers about a group: IGMPv2 (RFC 2236)
+    /// membership report. 224.0.0.1 (every host) is not reported.
+    fn igmp_report(&mut self, iface: usize, group: Ipv4, now: u64) {
+        if group == Ipv4::new(224, 0, 0, 1) {
+            return;
+        }
+        let mut m = [0x16u8, 0, 0, 0, 0, 0, 0, 0];
+        m[4..].copy_from_slice(&group.0);
+        let c = crate::wire::checksum(&m);
+        m[2..4].copy_from_slice(&c.to_be_bytes());
+        let src = self.ifaces[iface].addr;
+        let _ = self.ip_send(src, group, ipv4::PROTO_IGMP, &m, now);
+    }
+
+    /// An IGMP query: report the groups joined on the interface.
+    fn igmp_input(&mut self, iface: usize, b: &[u8], now: u64) {
+        if b.len() < 8 || b[0] != 0x11 {
+            return;
+        }
+        let asked = Ipv4([b[4], b[5], b[6], b[7]]);
+        let mut groups: Vec<Ipv4> = self.sockets.iter().flatten().flat_map(|s| &s.groups).filter(|g| g.1 == iface && (asked.is_unspecified() || g.0 == asked)).map(|g| g.0).collect();
+        groups.sort_by_key(|g| g.0);
+        groups.dedup();
+        for g in groups {
+            self.igmp_report(iface, g, now);
+        }
     }
 
     pub fn set_broadcast(&mut self, id: usize, on: bool) -> Result<()> {

@@ -18,7 +18,7 @@
 //! hardware reset leaves it (QEMU's software reset leaves it too).
 //!
 //! Software style 2 (BCR20) selects 32-bit descriptors and the 32-bit
-//! initialisation block, which gives the MAC address, an empty multicast
+//! initialisation block, which gives the MAC address, a multicast
 //! filter and the addresses and sizes of a receive ring of [`RX_DESCS`]
 //! and a transmit ring of [`TX_DESCS`] descriptors, each with a fixed 2 KB
 //! buffer. A descriptor belongs to the chip while its OWN bit is set; the
@@ -344,12 +344,12 @@ fn probe(d: &pci::Device) -> bool {
         put32(&rings.tx, i * 16 + 12, 0);
     }
     // Initialisation block, software style 2: mode, ring lengths, MAC,
-    // logical address filter (no multicast), ring addresses.
+    // logical address filter (all multicast: the stack picks its groups), ring addresses.
     put32(&init, 0, (RX_LOG2 << 20) | (TX_LOG2 << 28));
     put32(&init, 4, u32::from_le_bytes([mac[0], mac[1], mac[2], mac[3]]));
     put32(&init, 8, u16::from_le_bytes([mac[4], mac[5]]) as u32);
-    put32(&init, 12, 0);
-    put32(&init, 16, 0);
+    put32(&init, 12, !0);
+    put32(&init, 16, !0);
     put32(&init, 20, rings.rx.base as u32);
     put32(&init, 24, rings.tx.base as u32);
     fence(Ordering::SeqCst);

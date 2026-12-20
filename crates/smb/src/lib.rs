@@ -6,6 +6,7 @@
 //! `tools/scripts/smbhost.py`.
 //!
 //! * [`crypto`]: MD4, MD5, SHA-256, HMAC, RC4.
+//! * [`discover`]: servers found with mDNS and WS-Discovery.
 //! * [`ntlm`]: NTLMSSP with NTLMv2 and SPNEGO.
 //! * [`netbios`]: names, the session service, NBNS, LMHOSTS.
 //! * [`smb2`]: SMB 2.0.2 to 3.1.1 (MS-SMB2): pipelined I/O, read leases,
@@ -23,6 +24,7 @@
 extern crate alloc;
 
 pub mod crypto;
+pub mod discover;
 pub mod netbios;
 pub mod ntlm;
 pub mod rpc;
