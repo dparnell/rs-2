@@ -7,9 +7,8 @@ use std::net::TcpStream;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-/// Ask `group` from one of the containers (a host's firewall may drop
-/// answers from an address nothing was sent to); every answer and who
-/// gave it.
+/// Ask `group` from one of the containers (a program on macOS did not get
+/// the containers' answers); every answer and who gave it.
 fn ask(q: &[u8], group: ([u8; 4], u16)) -> Vec<(Vec<u8>, [u8; 4])> {
     let to = std::net::Ipv4Addr::from(group.0).to_string();
     let mut c = Command::new("container")

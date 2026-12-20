@@ -340,6 +340,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "smbsrv"
+version = "0.1.0"
+dependencies = [
+ "smb",
+]
+
+[[package]]
 name = "szdd"
 version = "0.1.0"
 

@@ -1,0 +1,9 @@
+[package]
+name = "smbsrv"
+description = "no_std SMB server: SMB 2.0.2 to 3.1.1 with NTLMv2, signing and encryption, srvsvc"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+smb = { path = "../smb" }
