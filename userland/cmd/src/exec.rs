@@ -135,11 +135,35 @@ pub fn run_pipeline(sh: &mut Shell, p: &Pipeline) {
             DosClose(w);
         }
     }
-    for pid in children {
-        let mut res = ResultCodes { code_terminate: 0, code_result: 0 };
-        let mut got = 0;
-        unsafe { DosWaitChild(DCWA_PROCESS, DCWW_WAIT, &mut res, &mut got, pid) };
-        sh.rc = res.code_result;
+    // The last one first: Ctrl+C goes to it, and then the others (which
+    // may wait for anything) end as well.
+    let mut last = None;
+    for pid in children.into_iter().rev() {
+        let (how, code) = crate::brk::wait(pid);
+        ended(how);
+        last.get_or_insert(code);
+    }
+    if let Some(code) = last {
+        sh.rc = code;
+    }
+}
+
+/// A program ended as `how` (codeTerminate) says: one ended by Ctrl+C or
+/// another process takes the rest of its command and the batch file with
+/// it, as with IBM's CMD.
+fn ended(how: u32) {
+    match how {
+        0 => {}
+        crate::brk::TC_KILLPROCESS => {
+            if !crate::brk::told() {
+                sys_msg_err(1813, &[], "Ctrl+Break or another process cancelled the external process.");
+            }
+            crate::brk::cancel();
+        }
+        _ => {
+            outln("");
+            outln("The program ended abnormally.");
+        }
     }
 }
 
@@ -283,9 +307,10 @@ fn run_program(sh: &mut Shell, name: &str, args: &str, async_: bool) -> Result<O
     let cpath = cstr(&path);
     let mut fail = [0u8; 260];
     let mut res = ResultCodes { code_terminate: 0, code_result: 0 };
-    let flags = if async_ { EXEC_ASYNCRESULT } else { EXEC_SYNC };
+    // (Not EXEC_SYNC: when Ctrl+C interrupts that, nobody knows the
+    // program to end.)
     let rc = unsafe {
-        DosExecPgm(fail.as_mut_ptr(), fail.len() as u32, flags, block.as_ptr(), env.as_ptr(), &mut res, cpath.as_ptr())
+        DosExecPgm(fail.as_mut_ptr(), fail.len() as u32, EXEC_ASYNCRESULT, block.as_ptr(), env.as_ptr(), &mut res, cpath.as_ptr())
     };
     if rc != 0 {
         // %1: the module DosExecPgm names in its object buffer (a DLL that
@@ -298,10 +323,8 @@ fn run_program(sh: &mut Shell, name: &str, args: &str, async_: bool) -> Result<O
     if async_ {
         return Ok(Some(res.code_terminate));
     }
-    sh.rc = res.code_result;
-    if res.code_terminate != 0 {
-        outln("");
-        outln("The program ended abnormally.");
-    }
+    let (how, code) = crate::brk::wait(res.code_terminate);
+    sh.rc = code;
+    ended(how);
     Ok(None)
 }

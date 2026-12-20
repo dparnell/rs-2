@@ -42,6 +42,9 @@ pub fn dir(s: &Simple) -> u32 {
     }
     let mut rc = 0;
     for spec in specs {
+        if crate::brk::hit() {
+            break;
+        }
         let r = list(&spec, &o);
         if r != 0 {
             rc = r;
@@ -99,6 +102,9 @@ fn list(spec: &str, o: &Opts) -> u32 {
     let mut col = 0;
     let mut lines = 0;
     for f in &files {
+        if crate::brk::hit() {
+            return 0;
+        }
         count += 1;
         bytes += f.size as u64;
         let is_dir = f.attr & FILE_DIRECTORY != 0;
@@ -128,6 +134,9 @@ fn list(spec: &str, o: &Opts) -> u32 {
             }
         }
     }
+    if crate::brk::hit() {
+        return 0;
+    }
     if o.wide && col != 0 {
         outln("");
     }
@@ -140,6 +149,9 @@ fn list(spec: &str, o: &Opts) -> u32 {
         let subs = find(&alloc::format!("{dir}*"), FILE_DIRECTORY).unwrap_or_default();
         let (_, name) = split_path(&full);
         for d in subs {
+            if crate::brk::hit() {
+                return 0;
+            }
             if d.attr & FILE_DIRECTORY != 0 && d.name != "." && d.name != ".." {
                 if !o.bare {
                     outln("");

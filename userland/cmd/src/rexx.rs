@@ -130,7 +130,13 @@ extern "C" fn subcom(cmd: *const RxString, flags: *mut u16, ret: *mut RxString) 
         let rc = match SHELL.as_mut() {
             Some(sh) => {
                 env_from_block(sh);
-                sh.run_line(&line);
+                // REXX has a handler of its own for Ctrl+C; during the
+                // command it is CMD's turn. The program halts after it.
+                crate::brk::take();
+                crate::brk::guarded(|| sh.run_line(&line));
+                if crate::brk::take() {
+                    halt();
+                }
                 env_to_block(sh);
                 sh.rc
             }
@@ -146,6 +152,16 @@ extern "C" fn subcom(cmd: *const RxString, flags: *mut u16, ret: *mut RxString) 
         }
     }
     0
+}
+
+/// Halt the REXX program (its HALT condition).
+fn halt() {
+    let Some(f) = proc_addr(b"REXX\0", b"RexxSetHalt\0") else { return };
+    let f: extern "C" fn(pid: u32, tid: u32) -> u32 = unsafe { core::mem::transmute(f) };
+    let p = pib();
+    if !p.is_null() {
+        f(unsafe { (*p).pid }, 0);
+    }
 }
 
 fn is_rexx(path: &str) -> bool {
@@ -199,6 +215,10 @@ pub fn run(sh: &mut Shell, path: &str, args: &str) -> bool {
     env_to_block(sh);
     let r = unsafe { start(1, &mut arg, name.as_ptr(), null_mut(), b"CMD\0".as_ptr(), RXCOMMAND, null_mut(), &mut rc, &mut result) };
     unsafe { SHELL = prev };
+    // Halted by Ctrl+C (error 4) and not caught: what called it ends too.
+    if r == -4 && (!prev.is_null() || !sh.batch.is_empty()) {
+        crate::brk::cancel();
+    }
     env_from_block(sh);
     if !result.ptr.is_null() {
         unsafe { DosFreeMem(result.ptr) };

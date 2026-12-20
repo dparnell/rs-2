@@ -171,8 +171,100 @@ pub fn run() {
         let (_, cause, _, _) = wait_child(pid);
         check("unhandled signal ends the child", rc == 0 && cause == 3);
 
+        let (_, good) = crate::run_child("cmd");
+        if good != 15 {
+            println!("  CMD and Ctrl+C: {good:04b}");
+        }
+        check("CMD: Ctrl+C at the prompt, in batch files, then EXIT", good == 15);
+
         check("bad signal number fails", DosSendSignalException(pid, 2) != 0);
     }
+}
+
+const CMD_EXE: &[u8] = b"C:\\OS2\\CMD.EXE\0";
+const CMD_BATCH: &[u8] = b"C:\\STRESSB.CMD\0";
+
+/// Child: CMD.EXE reading its commands from a pipe, and Ctrl+C: at its
+/// prompt, and while a batch file waits for a program (that CMD gets the
+/// signal for, as for a PM program, or that a signal ended itself).
+/// The exit code has a bit for each thing that went as it should.
+pub fn child_cmd() -> u32 {
+    let mut good = 0;
+    unsafe {
+        let (mut r, mut w) = (0, 0);
+        DosCreatePipe(&mut r, &mut w, 512);
+        DosSetFHState(w, OPEN_FLAGS_NOINHERIT);
+        let (mut nul, mut act) = (0, 0);
+        DosOpen(b"NUL\0".as_ptr(), &mut nul, &mut act, 0, 0, OPEN_ACTION_OPEN_IF_EXISTS, OPEN_ACCESS_WRITEONLY | OPEN_SHARE_DENYNONE, null_mut());
+        for (from, to) in [(r, 0), (nul, 1), (nul, 2)] {
+            let mut h = to;
+            DosDupHandle(from, &mut h);
+        }
+        DosClose(r);
+        DosClose(nul);
+        let mut res = ResultCodes { code_terminate: 0, code_result: 0 };
+        let mut fail = [0u8; 64];
+        if DosExecPgm(fail.as_mut_ptr(), 64, EXEC_ASYNCRESULT, b"CMD\0\0".as_ptr(), null(), &mut res, CMD_EXE.as_ptr()) != 0 {
+            return 0;
+        }
+        let pid = res.code_terminate;
+        let mut result = || {
+            let mut got = 0;
+            let rc = DosWaitChild(DCWA_PROCESS, DCWW_NOWAIT, &mut res, &mut got, pid);
+            (rc, res.code_result)
+        };
+        let say = |t: &[u8]| {
+            let mut n = 0;
+            DosWrite(w, t.as_ptr(), t.len() as u32, &mut n);
+        };
+        let batch = |line: &str| {
+            let (mut h, mut act, mut n) = (0, 0, 0);
+            DosOpen(CMD_BATCH.as_ptr(), &mut h, &mut act, 0, 0, OPEN_ACTION_REPLACE_IF_EXISTS | OPEN_ACTION_CREATE_IF_NEW, OPEN_ACCESS_WRITEONLY | OPEN_SHARE_DENYNONE, null_mut());
+            let t = alloc::format!("@C:\\RS2\\STRESS.EXE -child {line}\r\n@exit 9\r\n");
+            DosWrite(h, t.as_ptr(), t.len() as u32, &mut n);
+            DosClose(h);
+            say(b"C:\\STRESSB\r\n");
+        };
+        // ERROR_CHILD_NOT_COMPLETE: it runs on.
+        DosSleep(500);
+        DosSendSignalException(pid, XCPT_SIGNAL_INTR);
+        DosSleep(300);
+        good |= (result().0 == 129) as u32;
+        batch("selfkill");
+        DosSleep(700);
+        good |= ((result().0 == 129) as u32) << 1;
+        batch("block event");
+        DosSleep(700);
+        DosSendSignalException(pid, XCPT_SIGNAL_INTR);
+        DosSleep(300);
+        good |= ((result().0 == 129) as u32) << 2;
+        say(b"exit 42\r\n");
+        for _ in 0..30 {
+            match result() {
+                (129, _) => DosSleep(100),
+                (rc, code) => {
+                    good |= ((rc == 0 && code == 42) as u32) << 3;
+                    break;
+                }
+            };
+        }
+        if good & 8 == 0 {
+            DosKillProcess(0, pid);
+        }
+        DosDelete(CMD_BATCH.as_ptr());
+    }
+    good
+}
+
+/// Child: ended as by a signal.
+pub fn child_selfkill() -> u32 {
+    let mut tib: *mut Tib = null_mut();
+    let mut pib: *mut Pib = null_mut();
+    unsafe {
+        DosGetInfoBlocks(&mut tib, &mut pib);
+        DosKillProcess(1, (*pib).pid);
+    }
+    1
 }
 
 /// `STRESS ctrlc`: wait in a pipe read for Ctrl+C.

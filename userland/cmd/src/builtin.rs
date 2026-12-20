@@ -8,6 +8,7 @@ use os2::*;
 
 use crate::parse::Simple;
 use crate::shell::Shell;
+use crate::brk::ERROR_INTERRUPT;
 use crate::util::*;
 
 const NAMES: &[&str] = &[
@@ -252,6 +253,9 @@ fn rd(s: &Simple) -> u32 {
             }
         }
         if let Err(e) = remove_tree(d) {
+            if crate::brk::hit() {
+                return e;
+            }
             sys_error(e);
             rc = e;
         }
@@ -267,6 +271,9 @@ fn remove_tree(d: &str) -> Result<(), u32> {
     for f in find(&alloc::format!("{d}\\*"), all).unwrap_or_default() {
         if f.name == "." || f.name == ".." {
             continue;
+        }
+        if crate::brk::hit() {
+            return Err(ERROR_INTERRUPT);
         }
         let p = alloc::format!("{d}\\{}", f.name);
         if f.attr & FILE_DIRECTORY != 0 {
@@ -350,6 +357,9 @@ fn type_cmd(s: &Simple) -> u32 {
             alloc::vec![w.clone()]
         };
         for f in files {
+            if crate::brk::hit() {
+                break;
+            }
             if let Err(e) = type_file(&f) {
                 sys_error(e);
                 rc = e;
@@ -372,7 +382,7 @@ fn type_file(path: &str) -> Result<(), u32> {
     loop {
         let mut n = 0;
         unsafe { DosRead(hf, buf.as_mut_ptr(), buf.len() as u32, &mut n) };
-        if n == 0 {
+        if n == 0 || crate::brk::hit() {
             break;
         }
         // Stop at Ctrl+Z, like the system's TYPE.
@@ -419,6 +429,10 @@ fn copy_file(from: &str, to: &str, append: bool) -> Result<(), u32> {
         let mut buf = alloc::vec![0u8; 32768];
         let mut result = Ok(());
         loop {
+            if crate::brk::hit() {
+                result = Err(ERROR_INTERRUPT);
+                break;
+            }
             let mut n = 0;
             if DosRead(src, buf.as_mut_ptr(), buf.len() as u32, &mut n) != 0 || n == 0 {
                 break;
@@ -437,6 +451,10 @@ fn copy_file(from: &str, to: &str, append: bool) -> Result<(), u32> {
         }
         DosClose(src);
         DosClose(dst);
+        // No half of a file that looks like a whole one.
+        if result == Err(ERROR_INTERRUPT) && !append {
+            DosDelete(ct.as_ptr());
+        }
         result
     }
 }
@@ -455,6 +473,9 @@ fn copy(s: &Simple) -> u32 {
     if sources.len() > 1 {
         for (i, f) in sources.iter().enumerate() {
             if let Err(e) = copy_file(f, &dest, i > 0) {
+                if crate::brk::hit() {
+                    return e;
+                }
                 sys_error(e);
                 return e;
             }
@@ -471,6 +492,9 @@ fn copy(s: &Simple) -> u32 {
     };
     let dest_is_dir = is_dir(&dest);
     for (path, name) in &files {
+        if crate::brk::hit() {
+            break;
+        }
         let target = if dest_is_dir { alloc::format!("{}\\{}", dest.trim_end_matches('\\'), name) } else { dest.clone() };
         if full_path(path).eq_ignore_ascii_case(&full_path(&target)) {
             err_out("The file cannot be copied onto itself.\r\n");
@@ -482,7 +506,9 @@ fn copy(s: &Simple) -> u32 {
         match copy_file(path, &target, false) {
             Ok(()) => copied += 1,
             Err(e) => {
-                sys_error(e);
+                if !crate::brk::hit() {
+                    sys_error(e);
+                }
                 return e;
             }
         }
@@ -512,6 +538,9 @@ fn del(s: &Simple) -> u32 {
         match find(&spec, 0) {
             Ok(files) => {
                 for f in files {
+                    if crate::brk::hit() {
+                        return rc;
+                    }
                     let path = alloc::format!("{dir}{}", f.name);
                     if ask_each {
                         out(&alloc::format!("{path}, Delete (Y/N)? "));

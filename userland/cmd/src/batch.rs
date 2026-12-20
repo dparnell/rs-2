@@ -95,7 +95,7 @@ pub fn push(sh: &mut Shell, path: &str, args: &str, name: &str) {
 
 /// Run the batch files from the `depth`th one in to their end.
 pub fn run_from(sh: &mut Shell, depth: usize) {
-    while sh.exit.is_none() {
+    while sh.exit.is_none() && !crate::brk::hit() {
         let Some(line) = next_line_from(sh, depth) else { break };
         sh.run_line(&line);
     }
@@ -106,6 +106,17 @@ pub fn run_from(sh: &mut Shell, depth: usize) {
 pub fn is_batch(sh: &Shell, path: &str) -> bool {
     let up = path.to_ascii_uppercase();
     up.ends_with(".CMD") || (sh.win && up.ends_with(".BAT"))
+}
+
+/// Ctrl+C: leave all batch files.
+pub fn abort(sh: &mut Shell) {
+    while !sh.batch.is_empty() {
+        if sh.win {
+            crate::wincmd::leave(sh);
+        } else if let Some(b) = sh.batch.pop() {
+            sh.echo = b.saved_echo;
+        }
+    }
 }
 
 /// Next line of the innermost batch file, echoed if ECHO is on.
@@ -292,7 +303,7 @@ pub fn for_cmd(sh: &mut Shell, s: &Simple) -> u32 {
     for item in items {
         let line = cmd.replace(&pat1, &item).replace(&pat2, &item);
         sh.run_line(&line);
-        if sh.exit.is_some() {
+        if sh.exit.is_some() || crate::brk::hit() {
             break;
         }
     }

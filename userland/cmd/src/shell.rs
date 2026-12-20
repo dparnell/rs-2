@@ -204,7 +204,7 @@ impl Shell {
             }
             skip = false;
             last_sep = sep;
-            if self.exit.is_some() {
+            if self.exit.is_some() || crate::brk::hit() {
                 break;
             }
         }
@@ -247,9 +247,14 @@ pub fn run(s: &os2::Startup) -> u32 {
     if let Some(rest) = up.strip_prefix("/C").map(|_| &args[2..]) {
         sh.run_line(rest.trim());
         // A batch file named there runs to its end.
-        while sh.exit.is_none() {
+        while sh.exit.is_none() && !crate::brk::hit() {
             let Some(line) = crate::batch::next_line(&mut sh) else { break };
             sh.run_line(&line);
+        }
+        if crate::brk::hit() {
+            outln("^C");
+            // (A MAKE that started it is to stop.)
+            return sh.rc.max(1);
         }
         return sh.exit.unwrap_or(sh.rc);
     }
@@ -266,13 +271,22 @@ pub fn run(s: &os2::Startup) -> u32 {
         sh.run_line(&f);
     }
     while sh.exit.is_none() {
+        if crate::brk::take() {
+            crate::batch::abort(&mut sh);
+            outln("^C");
+        }
         if let Some(line) = crate::batch::next_line(&mut sh) {
             sh.run_line(&line);
             continue;
         }
         outln("");
         sh.prompt();
-        let Some(line) = read_line() else { break };
+        let Some(line) = read_line() else {
+            if crate::brk::hit() {
+                continue;
+            }
+            break;
+        };
         if !line.trim().is_empty() {
             sh.run_line(&line);
         }

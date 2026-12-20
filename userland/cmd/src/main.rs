@@ -6,6 +6,7 @@
 extern crate alloc;
 
 mod batch;
+mod brk;
 mod builtin;
 mod dir;
 mod exec;
@@ -18,5 +19,5 @@ mod wincmd;
 os2::entry!(main);
 
 fn main(s: &os2::Startup) -> u32 {
-    shell::run(s)
+    brk::guarded(|| shell::run(s))
 }

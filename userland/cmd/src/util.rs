@@ -191,7 +191,7 @@ fn find_level(spec: &str, attr: u32, level: u32) -> Result<Vec<Found>, u32> {
         }
         count = 64;
         rc = unsafe { DosFindNext(hdir, buf.as_mut_ptr(), buf.len() as u32, &mut count) };
-        if rc != 0 {
+        if rc != 0 || crate::brk::hit() {
             break;
         }
     }
@@ -229,11 +229,14 @@ pub fn fmt_time(t: u16) -> String {
 }
 
 /// Read a whole line from standard input (without the line end); None at
-/// end of file.
+/// end of file and when Ctrl+C cancels the command ([`crate::brk`]).
 pub fn read_line() -> Option<String> {
     let mut buf = [0u8; 512];
     let mut n = 0;
     let rc = unsafe { DosRead(0, buf.as_mut_ptr(), buf.len() as u32, &mut n) };
+    if crate::brk::hit() {
+        return None;
+    }
     if rc != 0 || n == 0 {
         return None;
     }

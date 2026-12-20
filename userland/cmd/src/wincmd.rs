@@ -342,7 +342,7 @@ fn exec(sh: &mut Shell, node: &Node) {
                     exec(sh, n);
                 }
                 last = *sep;
-                if sh.exit.is_some() || sh.jumped {
+                if sh.exit.is_some() || sh.jumped || crate::brk::hit() {
                     return;
                 }
             }
@@ -393,7 +393,7 @@ fn exec(sh: &mut Shell, node: &Node) {
                 sh.vars.extend(item);
                 exec(sh, body);
                 sh.vars.truncate(n);
-                if sh.exit.is_some() || sh.jumped {
+                if sh.exit.is_some() || sh.jumped || crate::brk::hit() {
                     return;
                 }
             }

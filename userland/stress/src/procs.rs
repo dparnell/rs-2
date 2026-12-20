@@ -36,6 +36,8 @@ pub fn child(args: &[String]) -> u32 {
         "crash" => crate::xcpt::child_crash(),
         "raise" => crate::xcpt::child_raise(),
         "hold" => hold(),
+        "cmd" => crate::signals::child_cmd(),
+        "selfkill" => crate::signals::child_selfkill(),
         "interrupted" => crate::signals::child_interrupted(),
         "block" => block(rest.first().map(String::as_str).unwrap_or("")),
         "tree" => tree(num(rest, 0)),
