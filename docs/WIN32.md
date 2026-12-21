@@ -1601,7 +1601,12 @@ kind, click(), innerHTML, style, createElement and appendChild,
 execScript and the page script's variables and functions by IDispatch,
 and the program's handlers by onclick and attachEvent reading
 window.event: `IE32: PASS`. Tested also: FrontPage 2000's Preview tab (a typed page,
-edited and previewed again, Alt+F4 from the preview).
+edited and previewed again, Alt+F4 from the preview); Delphi 7's
+TWebBrowser: a control made at run time (events, LocationName, the
+Document through MSHTML.pas's interfaces and through Variants, execScript,
+Script's members, click(), a TInterfacedObject as onclick and attachEvent
+handler) and one from the form designer (its ControlData in the .dfm,
+shown in the designer, built and run with F9 under the IDE's debugger).
 
 ### ODBC
 
