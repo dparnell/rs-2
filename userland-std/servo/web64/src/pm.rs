@@ -95,6 +95,11 @@ pub fn show(h: HWND, on: bool) {
     unsafe { WinShowWindow(h, on as BOOL) };
 }
 
+/// Whether the window itself is shown (whatever its parent is).
+pub fn visible(h: HWND) -> bool {
+    unsafe { WinQueryWindowULong(h, QWL_STYLE) & WS_VISIBLE != 0 }
+}
+
 pub fn invalidate(h: HWND) {
     unsafe { WinInvalidateRect(h, null_mut(), 0) };
 }

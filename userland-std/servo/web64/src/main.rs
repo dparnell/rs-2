@@ -19,7 +19,9 @@
 //! Ctrl+Shift+I the developer tools, Ctrl+Shift+J their console, Ctrl+Shift+C
 //! pick an element for them, Ctrl+U the page's source.
 
+mod buttons;
 mod download;
+mod icons;
 mod keys;
 mod pm;
 mod tools;
@@ -40,6 +42,7 @@ use servo::*;
 use std::println;
 use url::Url;
 
+use buttons::Icon;
 use download::Download;
 use embed::gl;
 use pm::{Item, Low, high16, low16, send, z};
@@ -62,6 +65,8 @@ const ID_LIST: u16 = 109;
 const ID_TIP: u16 = 110;
 const ID_TOOLS: u16 = 111;
 const ID_BAR: u16 = 112;
+const ID_VBAR: u16 = 113;
+const ID_HBAR: u16 = 114;
 
 const IDM_NEW_TAB: u16 = 201;
 const IDM_CLOSE_TAB: u16 = 202;
@@ -102,7 +107,9 @@ const SPTR_RS2_HAND: ULONG = 43;
 const TIMER_MENU: ULONG = 1;
 
 const TABS_H: i32 = 26;
-const TOOLBAR_H: i32 = 34;
+const TOOLBAR_H: i32 = 36;
+/// The scroll bars' width.
+const SCROLL_W: i32 = 16;
 const STATUS_H: i32 = 20;
 
 /// What Servo asked for while it ran.
@@ -147,6 +154,15 @@ struct App {
     address: HWND,
     buttons: [HWND; 5],
     tip: HWND,
+    /// The page's scroll bars, down and across.
+    bars: [HWND; 2],
+    scroll: Cell<Scrolled>,
+    /// The page has been asked how far it is scrolled; ask again after.
+    measuring: Cell<bool>,
+    measure_again: Cell<bool>,
+    scroll_news: Cell<bool>,
+    /// A scroll bar's slider is being dragged.
+    dragging: Cell<bool>,
     servo: RefCell<Option<Servo>>,
     context: OnceCell<Rc<gl::Context>>,
     tabs: RefCell<Vec<WebView>>,
@@ -184,6 +200,40 @@ struct Shown {
     loading: bool,
     tabs: Vec<(String, bool)>,
     current: usize,
+}
+
+/// How far the page is scrolled, how big it is and its window (CSS pixels),
+/// and whether it does not scroll down or across of its own will.
+#[derive(Default, PartialEq, Clone, Copy, Debug)]
+struct Scrolled {
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    vw: f64,
+    vh: f64,
+    fixed_x: bool,
+    fixed_y: bool,
+}
+
+impl Scrolled {
+    fn down(&self) -> bool {
+        !self.fixed_y && self.h > self.vh + 1.0
+    }
+    fn across(&self) -> bool {
+        !self.fixed_x && self.w > self.vw + 1.0
+    }
+}
+
+/// Asks the page for a [`Scrolled`].
+const MEASURE: &str = "(function(){var d=document,e=d.scrollingElement||d.documentElement;if(!e)return '';\
+var c=[d.documentElement,d.body].map(function(n){return n?getComputedStyle(n):null});\
+function f(p){return c.some(function(s){return s&&(s[p]=='hidden'||s[p]=='clip')})?1:0}\
+return [scrollX,scrollY,e.scrollWidth,e.scrollHeight,innerWidth,innerHeight,f('overflowX'),f('overflowY')].join(',')})()";
+
+/// What a scroll bar's numbers are in pixels (they are 16-bit).
+fn scroll_unit(total: f64) -> f64 {
+    (total / 30000.0).ceil().max(1.0)
 }
 
 #[derive(Default)]
@@ -506,6 +556,14 @@ impl App {
         self.tools_turn();
         if self.dirty.replace(false) {
             self.paint();
+            self.measure_again.set(true);
+        }
+        if self.measure_again.get() && !self.measuring.get() {
+            self.measure_again.set(false);
+            self.measure();
+        }
+        if self.scroll_news.replace(false) {
+            self.show_scroll();
         }
         if self.tools.dirty.replace(false) {
             self.spinning.set(true);
@@ -524,6 +582,95 @@ impl App {
             self.spinning.set(false);
             self.context().present();
         }
+    }
+
+    // ---- Scroll bars ----
+
+    /// Ask the page how far it is scrolled (the answer comes in a later
+    /// turn of Servo's).
+    fn measure(&self) {
+        let Some(t) = self.tab() else { return };
+        self.measuring.set(true);
+        let id = t.id();
+        t.evaluate_javascript(MEASURE, move |r| {
+            let Some(a) = app() else { return };
+            a.measuring.set(false);
+            if a.tab().is_none_or(|t| t.id() != id) {
+                a.measure_again.set(true);
+                return;
+            }
+            let n: Vec<f64> = match &r {
+                Ok(JSValue::String(s)) => s.split(',').filter_map(|v| v.parse().ok()).collect(),
+                _ => Vec::new(),
+            };
+            let new = match n[..] {
+                [x, y, w, h, vw, vh, fx, fy] => Scrolled { x, y, w, h, vw, vh, fixed_x: fx != 0.0, fixed_y: fy != 0.0 },
+                _ => Scrolled::default(),
+            };
+            if new != a.scroll.get() {
+                a.scroll.set(new);
+                a.scroll_news.set(true);
+            }
+            Waker.wake();
+        });
+    }
+
+    /// Show the scroll bars that the page needs, and where it is.
+    fn show_scroll(&self) {
+        let s = self.scroll.get();
+        let shown = [pm::visible(self.bars[0]), pm::visible(self.bars[1])];
+        if shown != [s.down(), s.across()] {
+            self.layout();
+        }
+        for (bar, on, at, total, window) in [(self.bars[0], s.down(), s.y, s.h, s.vh), (self.bars[1], s.across(), s.x, s.w, s.vw)] {
+            if !on {
+                continue;
+            }
+            let k = scroll_unit(total);
+            let last = ((total - window) / k).round().max(0.0) as u16;
+            if !self.dragging.get() {
+                send(bar, SBM_SETSCROLLBAR, mpfromshort((at / k).round() as u16), mpfrom2short(0, last));
+            }
+            send(bar, SBM_SETTHUMBSIZE, mpfrom2short((window / k).round() as u16, (total / k).round() as u16), MPVOID);
+        }
+    }
+
+    /// A scroll bar was used.
+    fn scrolled(&self, down: bool, what: u32, at: i32) {
+        let Some(t) = self.tab() else { return };
+        let s = self.scroll.get();
+        let (window, k) = if down { (s.vh, scroll_unit(s.h)) } else { (s.vw, scroll_unit(s.w)) };
+        let step = match what {
+            SB_LINEUP => Some(-40.0),
+            SB_LINEDOWN => Some(40.0),
+            SB_PAGEUP => Some(-(window - 40.0).max(40.0)),
+            SB_PAGEDOWN => Some((window - 40.0).max(40.0)),
+            _ => None,
+        };
+        let script = match (what, step) {
+            (_, Some(d)) => {
+                if down { format!("window.scrollBy(0,{d})") } else { format!("window.scrollBy({d},0)") }
+            }
+            (SB_SLIDERTRACK | SB_SLIDERPOSITION, _) => {
+                self.dragging.set(what == SB_SLIDERTRACK);
+                let to = at as f64 * k;
+                if down { format!("window.scrollTo(scrollX,{to})") } else { format!("window.scrollTo({to},scrollY)") }
+            }
+            _ => {
+                // (A click on the bar takes the focus: back to the page.)
+                // What was measured while the slider was dragged is shown
+                // now, and asked again.
+                self.dragging.set(false);
+                self.scroll_news.set(true);
+                self.measure_again.set(true);
+                unsafe { WinSetFocus(HWND_DESKTOP, self.page.hwnd) };
+                Waker.wake();
+                return;
+            }
+        };
+        t.evaluate_javascript(script, |_| {});
+        self.measure_again.set(true);
+        Waker.wake();
     }
 
     /// Run a dialog: others wait until it is done.
@@ -992,14 +1139,14 @@ impl App {
         let top = if full { h } else { h - TABS_H - TOOLBAR_H };
         if !full {
             pm::place(self.strip, 0, h - TABS_H, w, TABS_H);
-            let mut x = 4;
-            for (i, &b) in self.buttons[..4].iter().enumerate() {
-                let bw = if i < 2 { 30 } else { 64 };
-                pm::place(b, x, top + 4, bw, TOOLBAR_H - 8);
-                x += bw + 4;
+            let (bw, bh) = (34, TOOLBAR_H - 6);
+            let mut x = 6;
+            for &b in &self.buttons[..4] {
+                pm::place(b, x, top + 3, bw, bh);
+                x += bw + 2;
             }
-            pm::place(self.buttons[4], w - 60, top + 4, 56, TOOLBAR_H - 8);
-            pm::place(self.address, x + 6, top + 8, w - x - 78, TOOLBAR_H - 16);
+            pm::place(self.buttons[4], w - bw - 6, top + 3, bw, bh);
+            pm::place(self.address, x + 8, top + 9, w - x - bw - 26, TOOLBAR_H - 18);
         }
         for &c in self.buttons.iter().chain([&self.strip, &self.address]) {
             pm::show(c, !full);
@@ -1014,7 +1161,20 @@ impl App {
             pm::place(self.tools.bar, 0, low, w, tools::BAR);
             low += tools::BAR;
         }
-        pm::place(self.page.hwnd, 0, low, w, top - low);
+        // The scroll bars, right and below the page.
+        let s = self.scroll.get();
+        let (down, across) = (s.down(), s.across());
+        let right = if down { w - SCROLL_W } else { w };
+        if across {
+            pm::place(self.bars[1], 0, low, right, SCROLL_W);
+            low += SCROLL_W;
+        }
+        if down {
+            pm::place(self.bars[0], right, low, SCROLL_W, top - low);
+        }
+        pm::show(self.bars[0], down);
+        pm::show(self.bars[1], across);
+        pm::place(self.page.hwnd, 0, low, right, top - low);
         if let Some(t) = self.tab() {
             t.resize(self.view_size());
             Waker.wake();
@@ -1094,6 +1254,7 @@ impl App {
         }
         if new.loading != old.loading {
             pm::set_text(self.buttons[2], if new.loading { "Stop" } else { "Reload" });
+            buttons::set_icon(self.buttons[2], if new.loading { Icon::Stop } else { Icon::Reload });
         }
         pm::enable(self.buttons[0], new.back);
         pm::enable(self.buttons[1], new.forward);
@@ -1273,6 +1434,7 @@ impl App {
     }
 
     fn leave(&self) {
+        buttons::leave();
         for p in [&self.page, &self.tools.pane] {
             self.leave_pane(p);
         }
@@ -1329,6 +1491,7 @@ unsafe extern "C" fn client_proc(h: HWND, m: ULONG, a: MPARAM, b: MPARAM) -> MRE
             WinSetFocus(HWND_DESKTOP, app.page.hwnd);
         },
         WM_COMMAND => app.command(low16(a) as u16),
+        WM_VSCROLL | WM_HSCROLL => app.scrolled(m == WM_VSCROLL, high16(b), low16(b) as i16 as i32),
         WM_MENUEND if app.menu.borrow().is_some() => {
             // Its WM_COMMAND, if something was chosen, is still to come.
             unsafe { WinStartTimer(app.hab, h, TIMER_MENU, 300) };
@@ -1354,6 +1517,12 @@ unsafe extern "C" fn client_proc(h: HWND, m: ULONG, a: MPARAM, b: MPARAM) -> MRE
             let (w, hh) = pm::size(h);
             let mut r = RECTL { xLeft: 0, yBottom: 0, xRight: w, yTop: hh };
             WinFillRect(hps, &mut r, CLR_PALEGRAY);
+            if app.full.get().is_none() {
+                // The toolbar, as light as the tab in front, a line below.
+                let top = hh - TABS_H;
+                WinFillRect(hps, &mut RECTL { xLeft: 0, yBottom: top - TOOLBAR_H, xRight: w, yTop: top }, CLR_WHITE);
+                WinFillRect(hps, &mut RECTL { xLeft: 0, yBottom: top - TOOLBAR_H, xRight: w, yTop: top - TOOLBAR_H + 1 }, CLR_PALEGRAY);
+            }
             let t = pm::encode(&app.shown.borrow().status);
             let mut r = RECTL { xLeft: 6, yBottom: 0, xRight: w - 6, yTop: STATUS_H };
             WinDrawText(hps, t.len() as LONG, Low::new(&t).ptr(), &mut r, CLR_BLACK, CLR_PALEGRAY, (DT_LEFT | DT_VCENTER) as ULONG);
@@ -1417,6 +1586,7 @@ unsafe extern "C" fn view_proc(h: HWND, m: ULONG, a: MPARAM, b: MPARAM) -> MRESU
         },
         WM_ERASEBACKGROUND => MPVOID,
         WM_MOUSEMOVE => {
+            buttons::leave();
             app.leave_pane(if h == app.page.hwnd { &app.tools.pane } else { &app.page });
             pane.inside.set(true);
             unsafe { WinSetPointer(HWND_DESKTOP, pane.cursor.get()) };
@@ -1784,7 +1954,9 @@ fn run(hab: HAB) -> Result<(), String> {
     if icon != 0 {
         send(frame, WM_SETICON, mpfromlong(icon), MPVOID);
     }
-    let button = |t: &str, id: u16| pm::child(client, WC_BUTTON, t, BS_PUSHBUTTON | BS_NOPOINTERFOCUS | WS_VISIBLE, id as ULONG);
+    buttons::register(hab);
+    let button = |t: &str, id: u16, i: Icon| buttons::create(client, t, id, i);
+    let bar = |style: ULONG, id: u16| pm::child(client, WC_SCROLLBAR, "", style | SBS_AUTOTRACK | SBS_THUMBSIZE, id as ULONG);
     let a: &'static App = Box::leak(Box::new(App {
         hab,
         frame,
@@ -1793,7 +1965,13 @@ fn run(hab: HAB) -> Result<(), String> {
         tools: Tools::new(pm::child(client, name(1).ptr(), "", WS_CLIPSIBLINGS, ID_TOOLS as ULONG), pm::child(client, name(3).ptr(), "", 0, ID_BAR as ULONG)),
         strip: pm::child(client, name(2).ptr(), "", WS_VISIBLE, ID_TABS as ULONG),
         address: pm::child(client, WC_ENTRYFIELD, "", ES_MARGIN | ES_AUTOSCROLL | WS_VISIBLE, ID_URL as ULONG),
-        buttons: [button("<", ID_BACK), button(">", ID_FORWARD), button("Reload", ID_RELOAD), button("Home", ID_HOME), button("Menu", ID_MENU)],
+        buttons: [button("Back", ID_BACK, Icon::Back), button("Forward", ID_FORWARD, Icon::Forward), button("Reload", ID_RELOAD, Icon::Reload), button("Home", ID_HOME, Icon::Home), button("Menu", ID_MENU, Icon::Menu)],
+        bars: [bar(SBS_VERT, ID_VBAR), bar(SBS_HORZ, ID_HBAR)],
+        scroll: Cell::default(),
+        measuring: Cell::new(false),
+        measure_again: Cell::new(false),
+        scroll_news: Cell::new(false),
+        dragging: Cell::new(false),
         tip: pm::child(client, WC_STATIC, "", SS_TEXT | (DT_CENTER | DT_VCENTER) as ULONG, ID_TIP as ULONG),
         servo: RefCell::default(),
         context: OnceCell::new(),
