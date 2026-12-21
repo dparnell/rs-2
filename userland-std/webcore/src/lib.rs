@@ -72,7 +72,7 @@ pub fn parse_user_url(s: &str) -> Option<Url> {
         return Url::parse(&format!("file:///{p}")).ok();
     }
     if let Ok(u) = Url::parse(s) {
-        if u.has_host() || matches!(u.scheme(), "file" | "data" | "about") {
+        if u.has_host() || matches!(u.scheme(), "file" | "data" | "about" | "res") {
             return Some(u);
         }
     }

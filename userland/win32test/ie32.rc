@@ -1,0 +1,4 @@
+// IE32's pages for res://IE32.EXE/... (RT_HTML).
+RES.HTM 23 "ie32res.htm"
+RES.JS 23 "ie32res.js"
+DOT.PNG 23 "ie32dot.png"

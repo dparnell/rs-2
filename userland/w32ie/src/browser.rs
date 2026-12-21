@@ -77,6 +77,13 @@ pub struct State {
     pub next_cookie: u32,
     /// HIMETRIC.
     pub extent: (i32, i32),
+    /// Pages of HTML from the program sent to WebRS2 whose loading fires no
+    /// events.
+    pub quiet: u32,
+    /// The document object (document.rs), with a reference of ours.
+    pub doc: u32,
+    /// ICustomDoc::SetUIHandler's, before the site's own.
+    pub ui_handler: Option<Ref>,
 }
 
 impl Browser {
@@ -165,7 +172,9 @@ fn rel(b: &Browser) -> u32 {
         // Kept alive while it lets go of everything.
         b.refs.store(1, Ordering::SeqCst);
         view::close(b);
+        crate::document::detach(b);
         let st = b.st();
+        st.ui_handler = None;
         st.sinks.clear();
         st.frame = None;
         st.ipsite = None;
@@ -289,9 +298,38 @@ pub fn fire_text(b: &Browser, dispid: i32, s: &[u16]) {
 // ---- Navigation ----
 
 /// Navigate and Navigate2: BeforeNavigate2, then WebRS2.
+/// `res://C:\\DIR\\X.DLL/NAME`: the module's path in the URL's host
+/// percent-encoded (res://C%3A%5CDIR%5CX.DLL/NAME), so that it is a URL.
+fn res_url(url: Wide) -> Wide {
+    let s = show(&url);
+    if !s.get(..6).is_some_and(|p| p.eq_ignore_ascii_case("res://")) {
+        return url;
+    }
+    let rest = &s[6..];
+    let lower = rest.to_ascii_lowercase();
+    let Some(end) = [".dll/", ".exe/", ".ocx/", ".cpl/", ".mui/"].iter().filter_map(|e| lower.find(e)).min().map(|i| i + 4) else { return url };
+    let module = &rest[..end];
+    if !module.contains([':', '\\', '/']) {
+        return url;
+    }
+    let mut o = alloc::string::String::from("res://");
+    for c in module.chars() {
+        match c {
+            ':' => o.push_str("%3A"),
+            '\\' => o.push_str("%5C"),
+            '/' => o.push_str("%2F"),
+            ' ' => o.push_str("%20"),
+            c => o.push(c),
+        }
+    }
+    o.push_str(&rest[end..]);
+    w(&o)
+}
+
 /// A file's path as a URL, as Internet Explorer takes one (D:\TMP\A.HTM is
 /// file:///D:/TMP/A.HTM, \\server\share\A.HTM file://server/share/A.HTM).
 fn file_url(url: Wide) -> Wide {
+    let url = res_url(url);
     let letter = url.len() >= 2 && (url[0] as u8 as char).is_ascii_alphabetic() && url[0] < 0x80 && url[1] == b':' as u16;
     let drive = letter && (url.len() == 2 || url[2] == b'\\' as u16 || url[2] == b'/' as u16);
     let unc = url.len() > 2 && url[0] == b'\\' as u16 && url[1] == b'\\' as u16;
@@ -302,6 +340,11 @@ fn file_url(url: Wide) -> Wide {
     let mut out: Wide = head.encode_utf16().collect();
     out.extend(rest.iter().map(|&c| if c == b'\\' as u16 { b'/' as u16 } else { c }));
     out
+}
+
+/// Navigate as Navigate does (the document's URL property).
+pub fn navigate_to(b: &Browser, url: Wide) -> u32 {
+    navigate(b, url)
 }
 
 fn navigate(b: &Browser, url: Wide) -> u32 {
@@ -423,8 +466,12 @@ unsafe extern "C" fn invoke(this: u32, id: i32, _iid: u32, _lcid: u32, flags: u3
             out = Variant::of(VT_DISPATCH, b.unk());
             S_OK
         }
-        202 | 203 => {
+        202 => {
             out = Variant::of(VT_DISPATCH, 0);
+            S_OK
+        }
+        203 => {
+            out = Variant::of(VT_DISPATCH, document(b));
             S_OK
         }
         205 => {
@@ -613,6 +660,23 @@ unsafe extern "C" fn get_self(this: u32, out: *mut u32) -> u32 {
     S_OK
 }
 
+/// The document: none before the first page (as Internet Explorer's).
+fn document(b: &Browser) -> u32 {
+    let st = b.st();
+    if st.url.is_empty() && st.fired == 0 && st.quiet == 0 && st.doc == 0 && !st.busy {
+        return 0;
+    }
+    crate::document::get(b)
+}
+
+unsafe extern "C" fn get_document(this: u32, out: *mut u32) -> u32 {
+    if out.is_null() {
+        return E_POINTER;
+    }
+    put(out, document(obj(this, 0)));
+    S_OK
+}
+
 unsafe extern "C" fn get_null(_this: u32, out: *mut u32) -> u32 {
     put(out, 0);
     S_OK
@@ -788,6 +852,7 @@ com_thunks! {
     __wb_stop => stop, 4;
     __wb_self => get_self, 8;
     __wb_null => get_null, 8;
+    __wb_doc => get_document, 8;
     __wb_true => get_true, 8;
     __wb_type => get_type, 8;
     __wb_gl => get_left, 8;
@@ -846,7 +911,7 @@ static WB_VTBL: Vtbl<71> = Vtbl([
     __wb_tic, __wb_ti, __wb_ids, __wb_inv,
     // IWebBrowser
     __wb_back, __wb_fwd, __wb_home, __ok4, __wb_nav, __wb_refresh, __wb_refresh2, __wb_stop,
-    __wb_self, __wb_self, __wb_null, __wb_null, __wb_true, __wb_type,
+    __wb_self, __wb_self, __wb_null, __wb_doc, __wb_true, __wb_type,
     __wb_gl, __wb_pl, __wb_gt, __wb_pt, __wb_gw, __wb_pw, __wb_gh, __wb_ph,
     __wb_lname, __wb_lurl, __wb_busy,
     // IWebBrowserApp

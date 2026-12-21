@@ -22,6 +22,8 @@ extern crate alloc;
 extern crate os2;
 
 mod browser;
+mod document;
+mod host;
 pub mod com;
 mod thunks;
 mod view;

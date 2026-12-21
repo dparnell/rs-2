@@ -451,11 +451,14 @@ rs2 font issue).
 or status bar; the page window is made a child of WINDOW (the control's,
 in the other process), and WebRS2 reads commands from and writes events to
 the named pipe PIPE, one tab-separated line each
-(`userland-std/web/src/embed.rs`): `nav`, `go`, `back`, `forward`,
-`reload`, `stop`, `size`, `focus` and `quit` in; `ready`, `begin`, `ask`
-(a link or a script's navigation, which the control may cancel),
-`status`, `title`, `done` and `cmds` out. Alerts show as message boxes of
-the control's window; keys the page does not use are passed to it.
+(`userland-std/web/src/embed.rs`): `nav`, `go`, `html` (a document the
+program gives), `back`, `forward`, `reload`, `stop`, `size`, `focus` and
+`quit` in; `ready`, `begin`, `ask` (a link or a script's navigation,
+which the control may cancel), `status`, `title`, `done` and `cmds` out.
+Questions wait for the control's answer: `res:` resources (through
+webcore's `http::set_handler`), `alert`, `confirm`, `prompt` and
+`window.external` (through webjs's `set_host`). Keys the page does not
+use are passed to the control's window.
 
 ## Third-party code
 

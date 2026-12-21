@@ -93,7 +93,8 @@ if command -v i686-w64-mingw32-gcc >/dev/null 2>&1; then
     # MKLNK: makes a .lnk through ShellLink (the desktop's shortcuts).
     i686-w64-mingw32-gcc -O1 -o "$dir/bin/MKLNK.EXE" "$dir/mklnk.c" -lole32 -luuid
     # IE32: a container of the WebBrowser control (W32IE), and its test.
-    i686-w64-mingw32-gcc -O1 -o "$dir/bin/IE32.EXE" "$dir/ie32.c" -lole32 -loleaut32 -luuid
+    (cd "$dir" && i686-w64-mingw32-windres ie32.rc -o obj/ie32res.o)
+    i686-w64-mingw32-gcc -O1 -o "$dir/bin/IE32.EXE" "$dir/ie32.c" "$dir/obj/ie32res.o" -lole32 -loleaut32 -luuid
     # SHOWWIN: a window shown as started (a shortcut's "Run" setting).
     i686-w64-mingw32-gcc -O1 -mwindows -o "$dir/bin/SHOWWIN.EXE" "$dir/showwin.c"
     # ODBC32 (the driver manager's tests), its drivers: ODBC 3 with UTF-16

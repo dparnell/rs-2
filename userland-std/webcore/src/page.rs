@@ -149,7 +149,7 @@ pub fn from_dom_cached(url: Url, dom: Dom, size: (f32, f32), progress: &dyn Fn(&
                 return None;
             };
             let u = base.join(src.trim()).ok()?;
-            matches!(u.scheme(), "http" | "https" | "file" | "data").then_some((n, u))
+            matches!(u.scheme(), "http" | "https" | "file" | "data" | "res").then_some((n, u))
         })
         .collect();
     let title = dom.title().unwrap_or_else(|| url.to_string());

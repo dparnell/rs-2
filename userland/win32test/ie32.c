@@ -11,7 +11,14 @@
  * page the BeforeNavigate2 handler cancels, D (its script goes on to E)
  * and E. It checks LocationURL, LocationName, ReadyState and Busy through
  * the vtable and IDispatch, GoBack, CommandStateChange, cancelling, and a
- * script's navigation, which WebRS2 asks the control about.
+ * script's navigation, which WebRS2 asks the control about. Then stage 2:
+ * res://IE32.EXE/RES.HTM (ie32.rc: a page, a script and a picture), whose
+ * script calls window.external (IDocHostUIHandler::GetExternal), confirm
+ * and alert (IDocHostShowUI::ShowMessage) and prompt (the control's
+ * dialog, which a timer answers); HTML given through the Document's
+ * IHTMLDocument2::write and IPersistStreamInit::Load (no navigation
+ * events), and an about: address with HTML after it. Those pages report
+ * back through window.external.Report.
  */
 #define COBJMACROS
 #include <windows.h>
@@ -19,6 +26,12 @@
 #include <olectl.h>
 #include <exdisp.h>
 #include <exdispid.h>
+#include <mshtml.h>
+#include <mshtmhst.h>
+
+/* Not in MinGW's libuuid. */
+static const IID IID_IDocHostShowUI_ = { 0xc4d244b0, 0xd43e, 0x11cf, { 0x89, 0x3b, 0x00, 0xaa, 0x00, 0xbd, 0xce, 0x1a } };
+#define IID_IDocHostShowUI IID_IDocHostShowUI_
 #include <stddef.h>
 #include <stdio.h>
 #include <string.h>
@@ -33,6 +46,8 @@ static int completes;
 static int cancels;
 static int asked_e;
 static int back_enabled = -1, forward_enabled = -1;
+static int alerts, confirms, hello_ok, version_put, reports, completes_before;
+static char alert_text[256], report[600];
 static char dir[MAX_PATH];
 static FILE *logf;
 
@@ -66,6 +81,9 @@ typedef struct {
     IOleInPlaceSite inplace;
     IOleInPlaceFrame frame;
     IDispatch events;
+    IDocHostUIHandler ui;
+    IDocHostShowUI showui;
+    IDispatch external;
 } Site;
 
 static Site site;
@@ -82,6 +100,10 @@ static HRESULT site_qi(Site *s, REFIID iid, void **out)
         *out = &s->frame;
     else if (IsEqualIID(iid, &IID_IDispatch) || IsEqualIID(iid, &DIID_DWebBrowserEvents2))
         *out = &s->events;
+    else if (IsEqualIID(iid, &IID_IDocHostUIHandler))
+        *out = &s->ui;
+    else if (IsEqualIID(iid, &IID_IDocHostShowUI))
+        *out = &s->showui;
     else {
         *out = NULL;
         return E_NOINTERFACE;
@@ -228,6 +250,109 @@ static HRESULT STDMETHODCALLTYPE ev_invoke(IDispatch *p, DISPID id, REFIID iid, 
 
 static IDispatchVtbl ev_vtbl = { ev_qi, (void *)one, (void *)one, ev_count, ev_info, ev_ids, ev_invoke };
 
+/* ---- IDocHostUIHandler: window.external is the site's "external" ---- */
+
+static HRESULT STDMETHODCALLTYPE ui_qi(IDocHostUIHandler *p, REFIID iid, void **out) { return site_qi(SITE_OF(p, ui), iid, out); }
+static HRESULT STDMETHODCALLTYPE ui_menu(IDocHostUIHandler *p, DWORD id, POINT *pt, IUnknown *c, IDispatch *r) { return S_FALSE; }
+static HRESULT STDMETHODCALLTYPE ui_info(IDocHostUIHandler *p, DOCHOSTUIINFO *i) { i->dwFlags = 0; i->dwDoubleClick = 0; return S_OK; }
+static HRESULT STDMETHODCALLTYPE ui_show(IDocHostUIHandler *p, DWORD id, IOleInPlaceActiveObject *a, IOleCommandTarget *c, IOleInPlaceFrame *f, IOleInPlaceUIWindow *d) { return S_FALSE; }
+static HRESULT STDMETHODCALLTYPE ui_none(IDocHostUIHandler *p) { return S_OK; }
+static HRESULT STDMETHODCALLTYPE ui_bool(IDocHostUIHandler *p, BOOL f) { return S_OK; }
+static HRESULT STDMETHODCALLTYPE ui_border(IDocHostUIHandler *p, LPCRECT r, IOleInPlaceUIWindow *w, BOOL f) { return S_OK; }
+static HRESULT STDMETHODCALLTYPE ui_accel(IDocHostUIHandler *p, LPMSG m, const GUID *g, DWORD id) { return S_FALSE; }
+static HRESULT STDMETHODCALLTYPE ui_key(IDocHostUIHandler *p, LPOLESTR *k, DWORD r) { *k = NULL; return S_FALSE; }
+static HRESULT STDMETHODCALLTYPE ui_drop(IDocHostUIHandler *p, IDropTarget *d, IDropTarget **o) { *o = NULL; return E_NOTIMPL; }
+static HRESULT STDMETHODCALLTYPE ui_external(IDocHostUIHandler *p, IDispatch **d) { *d = &site.external; return S_OK; }
+static HRESULT STDMETHODCALLTYPE ui_url(IDocHostUIHandler *p, DWORD t, LPWSTR in, LPWSTR *out) { *out = NULL; return S_FALSE; }
+static HRESULT STDMETHODCALLTYPE ui_data(IDocHostUIHandler *p, IDataObject *in, IDataObject **out) { *out = NULL; return S_FALSE; }
+
+static IDocHostUIHandlerVtbl ui_vtbl = {
+    ui_qi, (void *)one, (void *)one, ui_menu, ui_info, ui_show, ui_none, ui_none, ui_bool, ui_bool, ui_bool,
+    ui_border, ui_accel, ui_key, ui_drop, ui_external, ui_url, ui_data
+};
+
+/* IDocHostShowUI: confirm() is answered OK here; alert() is counted. */
+static HRESULT STDMETHODCALLTYPE su_qi(IDocHostShowUI *p, REFIID iid, void **out) { return site_qi(SITE_OF(p, showui), iid, out); }
+static HRESULT STDMETHODCALLTYPE su_message(IDocHostShowUI *p, HWND h, LPOLESTR text, LPOLESTR caption, DWORD type, LPOLESTR help, DWORD ctx, LRESULT *result)
+{
+    char t[256];
+    WideCharToMultiByte(CP_ACP, 0, text, -1, t, sizeof t, NULL, NULL);
+    say("ShowMessage %s (type %lx)", t, type);
+    if ((type & 0xF) == MB_OKCANCEL)
+        confirms++;
+    else {
+        alerts++;
+        strcpy(alert_text, t);
+    }
+    *result = IDOK;
+    return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE su_help(IDocHostShowUI *p, HWND h, LPOLESTR f, UINT c, DWORD d, POINT pt, IDispatch *x) { return E_NOTIMPL; }
+static IDocHostShowUIVtbl su_vtbl = { su_qi, (void *)one, (void *)one, su_message, su_help };
+
+/* The external object: Hello(s, n, b), Version (5, then what is put),
+ * Report(text). */
+static HRESULT STDMETHODCALLTYPE ex_qi(IDispatch *p, REFIID iid, void **out)
+{
+    if (IsEqualIID(iid, &IID_IUnknown) || IsEqualIID(iid, &IID_IDispatch)) {
+        *out = p;
+        return S_OK;
+    }
+    *out = NULL;
+    return E_NOINTERFACE;
+}
+static HRESULT STDMETHODCALLTYPE ex_ids(IDispatch *p, REFIID iid, LPOLESTR *names, UINT n, LCID l, DISPID *ids)
+{
+    if (wcscmp(names[0], L"Hello") == 0)
+        ids[0] = 1;
+    else if (wcscmp(names[0], L"Version") == 0)
+        ids[0] = 2;
+    else if (wcscmp(names[0], L"Report") == 0)
+        ids[0] = 3;
+    else {
+        ids[0] = DISPID_UNKNOWN;
+        return DISP_E_UNKNOWNNAME;
+    }
+    return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE ex_invoke(IDispatch *p, DISPID id, REFIID iid, LCID l, WORD flags, DISPPARAMS *dp, VARIANT *res, EXCEPINFO *ex, UINT *err)
+{
+    say("external: %ld flags %d, %u argument(s)", id, flags, dp->cArgs);
+    switch (id) {
+    case 1:
+        /* Arguments come last first. */
+        hello_ok = dp->cArgs == 3 && V_VT(&dp->rgvarg[2]) == VT_BSTR && wcscmp(V_BSTR(&dp->rgvarg[2]), L"text") == 0
+                   && V_VT(&dp->rgvarg[1]) == VT_I4 && V_I4(&dp->rgvarg[1]) == 2 && V_VT(&dp->rgvarg[0]) == VT_BOOL && V_BOOL(&dp->rgvarg[0]);
+        if (res) {
+            V_VT(res) = VT_BSTR;
+            V_BSTR(res) = SysAllocString(L"hello-ok");
+        }
+        return S_OK;
+    case 2:
+        if (flags & DISPATCH_PROPERTYPUT) {
+            if (dp->cArgs == 1 && V_VT(&dp->rgvarg[0]) == VT_I4)
+                version_put = V_I4(&dp->rgvarg[0]);
+            return S_OK;
+        }
+        if (res) {
+            V_VT(res) = VT_I4;
+            V_I4(res) = 5;
+        }
+        return S_OK;
+    case 3:
+        report[0] = 0;
+        if (dp->cArgs == 1 && V_VT(&dp->rgvarg[0]) == VT_BSTR)
+            WideCharToMultiByte(CP_ACP, 0, V_BSTR(&dp->rgvarg[0]), -1, report, sizeof report, NULL, NULL);
+        say("Report: %s", report);
+        reports++;
+        if (testing)
+            PostMessage(main_wnd, WM_APP + 1, 0, 0);
+        return S_OK;
+    }
+    return DISP_E_MEMBERNOTFOUND;
+}
+static IDispatchVtbl ex_vtbl = { ex_qi, (void *)one, (void *)one, ev_count, ev_info, ex_ids, ex_invoke };
+
 /* ---- The test ---- */
 
 static void page(const char *name, const char *body)
@@ -298,6 +423,28 @@ static void url_by_dispatch(char *out)
     VariantClear(&v);
 }
 
+static void go_url(const WCHAR *u)
+{
+    BSTR b = SysAllocString(u);
+    VARIANT e;
+    VariantInit(&e);
+    say("Navigate %ls: %08lx", u, IWebBrowser2_Navigate(web, b, &e, &e, &e, &e));
+    SysFreeString(b);
+}
+
+static IHTMLDocument2 *document(void)
+{
+    IDispatch *d = NULL;
+    IHTMLDocument2 *doc = NULL;
+    HRESULT r = IWebBrowser2_get_Document(web, &d);
+    say("  Document: %08lx %p", r, d);
+    if (d) {
+        IDispatch_QueryInterface(d, &IID_IHTMLDocument2, (void **)&doc);
+        IDispatch_Release(d);
+    }
+    return doc;
+}
+
 static void finish(void)
 {
     if (failures)
@@ -356,6 +503,82 @@ static void next_step(void)
         location(url, title);
         check(asked_e == 1, "BeforeNavigate2 for the script's navigation");
         check(strstr(url, "IE32E.HTM") != NULL && strcmp(title, "Page E") == 0, "on page E");
+        SetTimer(main_wnd, 3, 500, NULL);
+        go_url(L"res://IE32.EXE/RES.HTM");
+        break;
+    case 7: {
+        /* The resource page has reported. */
+        location(url, title);
+        say("  %s, %s", url, title);
+        check(strcmp(report, "hello-ok|v5|def|js") == 0, "res: page, its script from a resource, window.external, prompt's answer");
+        check(hello_ok, "window.external.Hello's arguments");
+        check(version_put == 7, "window.external.Version = 7");
+        check(confirms == 1 && alerts == 1 && strcmp(alert_text, "yes js") == 0, "confirm and alert through IDocHostShowUI");
+        check(strncmp(url, "res://", 6) == 0 && strcmp(title, "Res page") == 0, "LocationURL and LocationName of the res: page");
+        KillTimer(main_wnd, 3);
+        go_url(L"about:blank");
+        break;
+    }
+    case 8: {
+        IHTMLDocument2 *doc = document();
+        SAFEARRAY *sa;
+        VARIANT *v;
+        check(doc != NULL, "Document gives IHTMLDocument2");
+        if (!doc) {
+            finish();
+            break;
+        }
+        completes_before = completes;
+        sa = SafeArrayCreateVector(VT_VARIANT, 0, 1);
+        SafeArrayAccessData(sa, (void **)&v);
+        V_VT(v) = VT_BSTR;
+        V_BSTR(v) = SysAllocString(L"<html><head><title>Written</title></head><body><h1>Written</h1>"
+                                   L"<script>window.external.Report('written:' + document.title)</script></body></html>");
+        SafeArrayUnaccessData(sa);
+        say("  write: %08lx", IHTMLDocument2_write(doc, sa));
+        say("  close: %08lx", IHTMLDocument2_close(doc));
+        SafeArrayDestroy(sa);
+        IHTMLDocument2_Release(doc);
+        break;
+    }
+    case 9: {
+        IHTMLDocument2 *doc;
+        IPersistStreamInit *psi = NULL;
+        IStream *st = NULL;
+        HGLOBAL g;
+        static const char html[] = "<html><head><title>Loaded</title></head><body><h1>Loaded</h1>"
+                                   "<script>window.external.Report('loaded:' + document.title)</script></body></html>";
+        location(url, title);
+        check(strcmp(report, "written:Written") == 0, "IHTMLDocument2::write shows the HTML");
+        check(completes == completes_before, "no DocumentComplete for written HTML");
+        check(strcmp(title, "Written") == 0, "LocationName of the written page");
+        doc = document();
+        if (doc) {
+            IHTMLDocument2_QueryInterface(doc, &IID_IPersistStreamInit, (void **)&psi);
+            IHTMLDocument2_Release(doc);
+        }
+        check(psi != NULL, "the Document's IPersistStreamInit");
+        if (!psi) {
+            finish();
+            break;
+        }
+        g = GlobalAlloc(GMEM_MOVEABLE, sizeof html - 1);
+        memcpy(GlobalLock(g), html, sizeof html - 1);
+        GlobalUnlock(g);
+        CreateStreamOnHGlobal(g, TRUE, &st);
+        say("  Load: %08lx", IPersistStreamInit_Load(psi, st));
+        IStream_Release(st);
+        IPersistStreamInit_Release(psi);
+        break;
+    }
+    case 10:
+        location(url, title);
+        check(strcmp(report, "loaded:Loaded") == 0, "IPersistStreamInit::Load shows the HTML");
+        check(strcmp(title, "Loaded") == 0, "LocationName of the loaded page");
+        go_url(L"about:<title>About</title><script>window.external.Report('about:'+document.title)</script>");
+        break;
+    case 11:
+        check(strcmp(report, "about:About") == 0, "about: with HTML");
         finish();
         break;
     }
@@ -381,12 +604,28 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT m, WPARAM wp, LPARAM lp)
         place();
         return 0;
     case WM_APP:
-        if (step != 3)
+        /* DocumentComplete: the steps that wait for it. */
+        if ((step <= 5 && step != 3) || step == 7)
             next_step();
         return 0;
+    case WM_APP + 1:
+        /* A page reported: a moment later, so that its "done" has come. */
+        SetTimer(h, 4, 1000, NULL);
+        return 0;
     case WM_TIMER:
-        KillTimer(h, 1);
-        if (step == 3)
+        if (wp == 3) {
+            /* Answer prompt()'s dialog with what it offers. */
+            HWND d = FindWindow(NULL, "Explorer User Prompt");
+            if (d) {
+                say("prompt dialog: OK");
+                PostMessage(d, WM_COMMAND, IDOK, 0);
+            }
+            return 0;
+        }
+        KillTimer(h, wp);
+        if (wp == 1 && step == 3)
+            next_step();
+        else if (wp == 4)
             next_step();
         else if (wp == 2) {
             say("IE32: FAIL (timed out at step %d)", step);
@@ -432,6 +671,9 @@ int main(int argc, char **argv)
     site.inplace.lpVtbl = &ip_vtbl;
     site.frame.lpVtbl = &fr_vtbl;
     site.events.lpVtbl = &ev_vtbl;
+    site.ui.lpVtbl = &ui_vtbl;
+    site.showui.lpVtbl = &su_vtbl;
+    site.external.lpVtbl = &ex_vtbl;
 
     memset(&wc, 0, sizeof wc);
     wc.lpfnWndProc = wnd_proc;

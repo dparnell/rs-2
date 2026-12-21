@@ -256,8 +256,22 @@ pub fn fetch_once(url: &Url, body: Option<&Body>) -> Result<Response, Error> {
     send(if body.is_some() { "POST" } else { "GET" }, url, &[], body, CacheMode::Normal)
 }
 
+/// A program's own source of documents, asked before any other: Some(...)
+/// for an address it serves (the WebBrowser control's `res:` resources and
+/// the HTML a program gives it), None for the rest.
+pub type Handler = fn(&Url) -> Option<Result<Response, Error>>;
+
+static HANDLER: std::sync::OnceLock<Handler> = std::sync::OnceLock::new();
+
+pub fn set_handler(h: Handler) {
+    let _ = HANDLER.set(h);
+}
+
 /// One request through the cache.
 fn send(method: &str, url: &Url, headers: &[(String, String)], body: Option<&Body>, mode: CacheMode) -> Result<Response, Error> {
+    if let Some(r) = HANDLER.get().and_then(|h| h(url)) {
+        return r;
+    }
     match url.scheme() {
         "file" => return file(url),
         "data" => return data(url),

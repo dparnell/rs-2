@@ -457,8 +457,24 @@
   g.performance = { now: function () { return __now_ms(); }, timeOrigin: Date.now(), mark: function () {}, measure: function () {}, getEntriesByType: function () { return []; }, getEntriesByName: function () { return []; } };
 
   g.alert = function (m) { __alert(m === undefined ? "" : String(m)); };
-  g.confirm = function () { return false; };
-  g.prompt = function () { return null; };
+  g.confirm = function (m) { return __confirm(m === undefined ? "" : String(m)); };
+  g.prompt = function (m, d) { return __prompt(m === undefined ? "" : String(m), d === undefined || d === null ? "" : String(d)); };
+  // The program's object (IDocHostUIHandler::GetExternal) when the page is
+  // in a WebBrowser control. A member read gives a function that calls the
+  // method; used as a value (compared, joined to a string) it reads the
+  // property.
+  if (__has_host()) {
+    g.external = new Proxy({}, {
+      get: function (t, n) {
+        if (typeof n !== "string" || n === "then" || n === "toJSON") return undefined;
+        var f = function () { return __external(0, n, Array.prototype.slice.call(arguments)); };
+        f[Symbol.toPrimitive] = function () { return __external(1, n, []); };
+        f.toString = f.valueOf = function () { return __external(1, n, []); };
+        return f;
+      },
+      set: function (t, n, v) { if (typeof n === "string") __external(2, n, [v]); return true; }
+    });
+  }
   g.getComputedStyle = function (el) { return el.style; };
   g.matchMedia = function (q) {
     var w = __viewport()[0], m = /\((min|max)-width:\s*([\d.]+)px\)/.exec(q || ""), r = false;

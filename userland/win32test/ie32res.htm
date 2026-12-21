@@ -1,0 +1,10 @@
+<html><head><title>Res page</title><script src="RES.JS"></script></head>
+<body><h1>From a resource</h1><p><img src="DOT.PNG" width="40" height="40"> A picture from IE32.EXE's resources.</p>
+<script>
+var r = window.external.Hello("text", 2, true);
+var v = "v" + window.external.Version;
+window.external.Version = 7;
+if (confirm("Sure?")) alert("yes " + resjs);
+var p = prompt("Your name", "def");
+window.external.Report(r + "|" + v + "|" + p + "|" + resjs);
+</script></body></html>

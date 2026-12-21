@@ -279,6 +279,7 @@ fn main() {
         a.frame = client;
         a.client = client;
         EMBED_PARENT.store(parent, Ordering::Relaxed);
+        embed::install();
         // PM sends no WM_SIZE for the size a window is made with.
         layout_children();
         embed::tell(&["ready", &client.to_string()]);
@@ -707,12 +708,19 @@ fn tell_commands() {
 }
 
 /// A line from the control (embed.rs).
-fn host(line: String) {
+fn host(fields: Vec<String>) {
     let a = app();
-    let mut f = line.split('\t');
+    let mut f = fields.iter().map(String::as_str);
     let verb = f.next().unwrap_or("");
     let arg = f.next().unwrap_or("");
     match verb {
+        "html" => {
+            let ctype = f.next().unwrap_or("text/html");
+            let data = embed::base64(f.next().unwrap_or(""));
+            let url = Url::parse(arg).unwrap_or_else(|_| Url::parse("about:blank").unwrap());
+            embed::give(url.clone(), ctype.to_string(), data);
+            navigate(url, false, None);
+        }
         "nav" | "go" => match Url::parse(arg).ok().or_else(|| webcore::parse_user_url(arg)) {
             Some(u) => navigate(u, true, None),
             None => embed::tell(&["done", arg, ""]),
@@ -1469,7 +1477,7 @@ extern "C" fn client_proc(hwnd: u32, msg: u32, mp1: u32, mp2: u32) -> u32 {
                 // The control has gone.
                 unsafe { WinPostQueueMsg(HMQ.load(Ordering::Relaxed), WM_QUIT, 0, 0) };
             } else {
-                host(*unsafe { Box::from_raw(mp1 as *mut String) });
+                host(*unsafe { Box::from_raw(mp1 as *mut Vec<String>) });
             }
             0
         }

@@ -98,6 +98,8 @@ const WM_ERASEBKGND: u32 = 0x0014;
 /// A line from WebRS2: wParam the pipe it came on, lParam a boxed
 /// Vec<u8> (0: the pipe ended).
 const WM_LINE: u32 = 0x8000 + 0x1E1;
+/// What the program wrote into the document goes to the page.
+const WM_FLUSH: u32 = 0x8000 + 0x1E2;
 
 fn class_name() -> Wide {
     wz(&w("Shell Embedding"))
@@ -347,8 +349,50 @@ fn write(pipe: u32, s: &str) -> bool {
 }
 
 /// Tell WebRS2 something (when it is ready; until then the lines wait).
+/// A field of a line: backslash, tab, line feed and carriage return as
+/// `\\`, `\t`, `\n`, `\r` (WebRS2's embed.rs).
+fn escape(s: &str) -> String {
+    let mut o = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '\\' => o.push_str("\\\\"),
+            '\t' => o.push_str("\\t"),
+            '\n' => o.push_str("\\n"),
+            '\r' => o.push_str("\\r"),
+            c => o.push(c),
+        }
+    }
+    o
+}
+
+fn unescape(s: &str) -> String {
+    let mut o = String::with_capacity(s.len());
+    let mut it = s.chars();
+    while let Some(c) = it.next() {
+        if c != '\\' {
+            o.push(c);
+            continue;
+        }
+        match it.next() {
+            Some('t') => o.push('\t'),
+            Some('n') => o.push('\n'),
+            Some('r') => o.push('\r'),
+            Some(c) => o.push(c),
+            None => {}
+        }
+    }
+    o
+}
+
+/// Have the window send what was written to the page once the program's
+/// writes of this moment are done; false without a window.
+pub fn post_flush(b: &Browser) -> bool {
+    let h = b.st().view.hwnd;
+    h != 0 && unsafe { PostMessageW(h, WM_FLUSH, 0, 0) } != 0
+}
+
 pub fn send(b: &Browser, fields: &[&str]) {
-    let mut line: String = fields.iter().map(|f| f.replace(['\t', '\n', '\r'], " ")).collect::<Vec<_>>().join("\t");
+    let mut line: String = fields.iter().map(|f| escape(f)).collect::<Vec<_>>().join("\t");
     line.push('\n');
     let st = b.st();
     if st.view.page != 0 && st.view.pipe != 0 {
@@ -403,13 +447,22 @@ pub extern "stdcall" fn Rs2IeProc(h: u32, m: u32, wp: u32, lp: u32) -> u32 {
             let line = (lp != 0).then(|| *unsafe { Box::from_raw(lp as *mut Vec<u8>) });
             if wp == b.st().view.pipe {
                 match line {
-                    Some(l) => on_line(b, &String::from_utf8_lossy(&l)),
+                    Some(l) => {
+                        let text = String::from_utf8_lossy(&l);
+                        log!("< {}", text.chars().take(200).collect::<String>());
+                        let f: Vec<String> = text.split('\t').map(unescape).collect();
+                        on_line(b, &f);
+                    }
                     None => {
                         log!("WebRS2 ended");
                         stop(b);
                     }
                 }
             }
+            0
+        }
+        WM_FLUSH => {
+            crate::document::flush(b);
             0
         }
         WM_SIZE => {
@@ -441,13 +494,18 @@ pub extern "stdcall" fn Rs2IeProc(h: u32, m: u32, wp: u32, lp: u32) -> u32 {
 }
 
 /// What WebRS2 said (embed.rs lists it).
-fn on_line(b: &Browser, line: &str) {
-    log!("< {line}");
-    let mut f = line.split('\t');
-    let verb = f.next().unwrap_or("");
-    let a1 = f.next().unwrap_or("");
-    let a2 = f.next().unwrap_or("");
+fn on_line(b: &Browser, f: &[String]) {
+    let verb = f.first().map_or("", |s| s.as_str());
+    let a1 = f.get(1).map_or("", |s| s.as_str());
+    let a2 = f.get(2).map_or("", |s| s.as_str());
     match verb {
+        "q" => {
+            let answer = crate::host::answer(b, &f[2.min(f.len())..]);
+            let mut line = alloc::vec![String::from("a"), String::from(a1)];
+            line.extend(answer);
+            let refs: Vec<&str> = line.iter().map(String::as_str).collect();
+            send(b, &refs);
+        }
         "ready" => {
             let st = b.st();
             st.view.page = a1.parse().unwrap_or(0);
@@ -460,6 +518,14 @@ fn on_line(b: &Browser, line: &str) {
             }
         }
         "begin" => {
+            let st = b.st();
+            if st.quiet > 0 {
+                // HTML from the program: no events.
+                st.busy = true;
+                st.ready = READYSTATE_LOADING;
+                return;
+            }
+            crate::document::reset(b);
             let st = b.st();
             if st.fired > 0 {
                 st.fired -= 1;
@@ -495,6 +561,10 @@ fn on_line(b: &Browser, line: &str) {
             st.title = w(a2);
             st.busy = false;
             st.ready = READYSTATE_COMPLETE;
+            if st.quiet > 0 {
+                st.quiet -= 1;
+                return;
+            }
             let url = st.url.clone();
             browser::fire_url(b, 252, &url);
             browser::fire(b, 104, &[]);

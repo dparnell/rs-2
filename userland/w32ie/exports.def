@@ -5,3 +5,4 @@ DllRegisterServer=__w32t_DllRegisterServer @102
 DllUnregisterServer=__w32t_DllUnregisterServer @103
 IERefreshElevationPolicy=__w32t_IERefreshElevationPolicy @104
 Rs2IeProc=__w32t_Rs2IeProc @105
+Rs2IePromptProc=__w32t_Rs2IePromptProc @106

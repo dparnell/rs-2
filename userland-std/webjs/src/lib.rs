@@ -40,6 +40,77 @@ pub struct Outcome {
     pub errors: usize,
 }
 
+/// A value passed between a page's scripts and the program the page is in.
+#[derive(Debug, Clone, PartialEq)]
+pub enum HostValue {
+    Undefined,
+    Null,
+    Bool(bool),
+    Num(f64),
+    Str(String),
+}
+
+/// How a script uses a member of `window.external`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ExtKind {
+    Call,
+    Get,
+    Put,
+}
+
+/// What a script asks of the program its browser is in, waiting for the
+/// answer (WebRS2 as the page of a Win32 WebBrowser control).
+#[derive(Debug, Clone, PartialEq)]
+pub enum HostCall {
+    Alert(String),
+    Confirm(String),
+    /// The question and the answer offered.
+    Prompt(String, String),
+    /// A member of `window.external`: kind, name, arguments.
+    External(ExtKind, String, Vec<HostValue>),
+}
+
+/// The host's answer, or the message of the error the script gets.
+pub type Host = Arc<dyn Fn(HostCall) -> Result<HostValue, String> + Send + Sync>;
+
+static HOST: std::sync::OnceLock<Host> = std::sync::OnceLock::new();
+
+/// Make dialogs and `window.external` go to the host (for every page from
+/// now on).
+pub fn set_host(h: Host) {
+    let _ = HOST.set(h);
+}
+
+fn host_call(c: HostCall) -> Option<Result<HostValue, String>> {
+    HOST.get().map(|h| h(c))
+}
+
+fn to_host(v: &JsValue, ctx: &mut Context) -> HostValue {
+    if v.is_undefined() {
+        HostValue::Undefined
+    } else if v.is_null() {
+        HostValue::Null
+    } else if let Some(b) = v.as_boolean() {
+        HostValue::Bool(b)
+    } else if let Some(n) = v.as_number() {
+        HostValue::Num(n)
+    } else if v.is_object() && v.as_callable().is_some() {
+        HostValue::Undefined
+    } else {
+        HostValue::Str(v.to_string(ctx).map(|s| s.to_std_string_escaped()).unwrap_or_default())
+    }
+}
+
+fn from_host(v: HostValue) -> JsValue {
+    match v {
+        HostValue::Undefined => JsValue::undefined(),
+        HostValue::Null => JsValue::null(),
+        HostValue::Bool(b) => JsValue::from(b),
+        HostValue::Num(n) => JsValue::from(n),
+        HostValue::Str(s) => js_string!(s).into(),
+    }
+}
+
 /// What a script asks of the browser.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
@@ -1084,12 +1155,50 @@ fn register_host(ctx: &mut Context) {
         }, 1;
         "__alert" => |_, a, c| {
             let t = string(a, 0, c)?;
+            if host_call(HostCall::Alert(t.clone())).is_some() {
+                return Ok(JsValue::undefined());
+            }
             with(|s| {
                 s.log.push(format!("alert: {t}"));
                 s.actions.push(Action::Alert(t));
             });
             Ok(JsValue::undefined())
         }, 1;
+        "__confirm" => |_, a, c| {
+            let t = string(a, 0, c)?;
+            Ok(JsValue::from(matches!(host_call(HostCall::Confirm(t)), Some(Ok(HostValue::Bool(true))))))
+        }, 1;
+        "__prompt" => |_, a, c| {
+            let t = string(a, 0, c)?;
+            let d = string(a, 1, c)?;
+            Ok(match host_call(HostCall::Prompt(t, d)) {
+                Some(Ok(HostValue::Str(s))) => js_string!(s).into(),
+                _ => JsValue::null(),
+            })
+        }, 2;
+        "__has_host" => |_, _, _| Ok(JsValue::from(HOST.get().is_some())), 0;
+        "__external" => |_, a, c| {
+            let kind = match num(a, 0, c)? {
+                1 => ExtKind::Get,
+                2 => ExtKind::Put,
+                _ => ExtKind::Call,
+            };
+            let name = string(a, 1, c)?;
+            let list = a.get_or_undefined(2).clone();
+            let mut args = Vec::new();
+            if let Some(o) = list.as_object() {
+                let n = o.get(js_string!("length"), c)?.to_u32(c)?;
+                for i in 0..n {
+                    let v = o.get(i, c)?;
+                    args.push(to_host(&v, c));
+                }
+            }
+            match host_call(HostCall::External(kind, name, args)) {
+                Some(Ok(v)) => Ok(from_host(v)),
+                Some(Err(m)) => Err(boa_engine::JsNativeError::typ().with_message(m).into()),
+                None => Err(boa_engine::JsNativeError::typ().with_message("window.external is not there").into()),
+            }
+        }, 3;
         "__cookie" => |_, _, _| Ok(js_string!(with(|s| webcore::http::cookie_header(&s.url)).unwrap_or_default()).into()), 0;
         "__set_cookie" => |_, a, c| {
             let v = string(a, 0, c)?;

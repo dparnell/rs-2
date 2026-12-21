@@ -925,8 +925,12 @@ file (docs/WIN32.md).
   SHDOCVW and IEFRAME; docs/WIN32.md "The WebBrowser control"), its pages
   drawn by WebRS2 (`WEB.EXE -embed`) in a helper process: navigation,
   properties, events with cancelling, FrontPage 2000's Preview tab. IE32
-  passes its test. Later: MSHTML's DOM, program-supplied HTML,
-  window.external.
+  passes its test.
+- done (2026-12-21): the WebBrowser control's stage 2: res:// pages and
+  their parts from modules' resources, HTML from the program
+  (IHTMLDocument2::write, IPersistStreamInit::Load, about: HTML),
+  window.external through IDocHostUIHandler, alert/confirm through
+  IDocHostShowUI and prompt's dialog. Later: MSHTML's DOM.
 
 ## Milestone 5: install media
 

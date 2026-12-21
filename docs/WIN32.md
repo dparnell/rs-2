@@ -1538,20 +1538,41 @@ OutputDebugString.
   (Back and Forward).
 - A path (`D:\TMP\A.HTM`, `\\server\share\A.HTM`) is navigated to as its
   `file:` URL, as Internet Explorer does.
+- `res://MODULE/[TYPE/]NAME` pages come from a module's resources (RT_HTML,
+  23, unless TYPE is given; `#n` for numbers), and so do their scripts,
+  style sheets and pictures; MODULE may be a path
+  (`res://C:\DIR\X.DLL/A.HTM`). `about:` followed by HTML shows that HTML.
+- HTML from the program: the Document property is an IHTMLDocument2
+  whose `write`, `writeln`, `open` and `close` (also by IDispatch) and
+  whose IPersistStreamInit::Load show the HTML given as the page at the
+  current address (about:blank if none), with no navigation events, as
+  Internet Explorer's. ICustomDoc::SetUIHandler is there too.
+- Scripts: `window.external` is the object of the program's
+  IDocHostUIHandler::GetExternal (the site's, or SetUIHandler's): calling
+  a member invokes the method, reading one as a value reads the property,
+  setting one puts it; strings, numbers (whole ones as VT_I4), booleans
+  and null go both ways. `alert` and `confirm` go to the site's
+  IDocHostShowUI::ShowMessage, else a message box titled Microsoft
+  Internet Explorer; `prompt` shows the Explorer User Prompt dialog.
+  WebRS2 asks these of the control over the pipe and waits for the
+  answer.
 - Keys the page does not use go to the control's window, so the program's
   own keys work while the page has the focus (Alt+F4, its accelerators).
   WebRS2 ends when the control's window goes or the pipe closes.
-- Not here: the Document property (IHTMLDocument2, MSHTML's DOM),
-  `res://` and program-supplied HTML (IPersistStreamInit::Load of a
-  page, `about:` text), `window.external` (IDocHostUIHandler), the
-  NewWindow2 and dialog events, printing (ExecWB), and drawing into a
-  device context (IViewObject::Draw paints nothing): later stages.
+- Not here: MSHTML's DOM (the Document's body, all, forms,
+  parentWindow and the rest say E_NOTIMPL; objects from window.external
+  come back to scripts as undefined), the host's other IDocHostUIHandler
+  services (GetHostInfo's flags, ShowContextMenu, TranslateUrl), NewWindow2,
+  printing (ExecWB), and drawing into a device context (IViewObject::Draw
+  paints nothing).
 
 IE32.EXE (ie32.c, MinGW) is a container that hosts the control: `IE32
 URL` shows a page; `IE32 -test` writes five pages into the current
 directory and checks navigation, the properties, Back and Forward, a
-navigation cancelled in BeforeNavigate2 and a script's navigation:
-`IE32: PASS`. Tested also: FrontPage 2000's Preview tab (a typed page,
+navigation cancelled in BeforeNavigate2 and a script's navigation; then
+`res://IE32.EXE/RES.HTM` (ie32.rc), whose script uses window.external,
+confirm, alert and prompt, HTML given by IHTMLDocument2::write and by
+IPersistStreamInit::Load, and an `about:` page of HTML: `IE32: PASS`. Tested also: FrontPage 2000's Preview tab (a typed page,
 edited and previewed again, Alt+F4 from the preview).
 
 ### ODBC
