@@ -23,6 +23,8 @@ extern crate os2;
 
 mod browser;
 mod document;
+mod dom;
+mod dom_gen;
 mod host;
 pub mod com;
 mod thunks;

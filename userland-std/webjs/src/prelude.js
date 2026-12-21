@@ -331,6 +331,12 @@
   }
   // Fire an event; false if its default action was prevented.
   function dispatch(target, ev) {
+    // window.event (Internet Explorer's) while the handlers run.
+    var outer = g.event;
+    g.event = ev;
+    try { return dispatch1(target, ev); } finally { g.event = outer; }
+  }
+  function dispatch1(target, ev) {
     ev.target = target;
     var path = [];
     if (target !== g) {
@@ -459,21 +465,137 @@
   g.alert = function (m) { __alert(m === undefined ? "" : String(m)); };
   g.confirm = function (m) { return __confirm(m === undefined ? "" : String(m)); };
   g.prompt = function (m, d) { return __prompt(m === undefined ? "" : String(m), d === undefined || d === null ? "" : String(d)); };
-  // The program's object (IDocHostUIHandler::GetExternal) when the page is
-  // in a WebBrowser control. A member read gives a function that calls the
-  // method; used as a value (compared, joined to a string) it reads the
-  // property.
+  // In a WebBrowser control (__has_host): the program's objects in the
+  // page and the page's objects in the program, as Internet Explorer's
+  // MSHTML shows them.
+  //
+  // A host object (window.external is host object 0, IDocHostUIHandler::
+  // GetExternal's; others are IDispatch objects the program passed in, such
+  // as event handlers): reading a member gives a function that calls the
+  // method, which used as a value (compared, joined to a string) reads the
+  // property; setting one puts the property; calling the object itself
+  // calls its default member.
+  //
+  // The page's objects the program holds are numbered (__ie_invoke's
+  // first argument): 0 is the document, 1 the window. Values cross as
+  // {__obj: n, kind} and {__host: id}.
   if (__has_host()) {
-    g.external = new Proxy({}, {
-      get: function (t, n) {
-        if (typeof n !== "string" || n === "then" || n === "toJSON") return undefined;
-        var f = function () { return __external(0, n, Array.prototype.slice.call(arguments)); };
-        f[Symbol.toPrimitive] = function () { return __external(1, n, []); };
-        f.toString = f.valueOf = function () { return __external(1, n, []); };
-        return f;
-      },
-      set: function (t, n, v) { if (typeof n === "string") __external(2, n, [v]); return true; }
-    });
+    var ieObjs = [g.document, g], ieIds = new Map([[g.document, 0], [g, 1]]), hosts = new Map(), hostIds = new WeakMap();
+    var ieKind = function (o) {
+      if (o === g.document) return "document";
+      if (o === g) return "window";
+      if (Array.isArray(o)) return "collection";
+      if (typeof o === "function") return "function";
+      if (o === g.location) return "location";
+      if (o instanceof g.Event) return "event";
+      if (o.nodeType === 1) return "element:" + o.tagName;
+      if (o.nodeType === 3) return "text";
+      if (typeof o.setProperty === "function" && o.cssText !== undefined) return "style";
+      return "object";
+    };
+    var ieOut = function (v) {
+      if (v === null || v === undefined) return v;
+      var t = typeof v;
+      if (t !== "object" && t !== "function") return v;
+      if (hostIds.has(v)) return { __host: hostIds.get(v) };
+      var i = ieIds.get(v);
+      if (i === undefined) { i = ieObjs.length; ieObjs.push(v); ieIds.set(v, i); }
+      return { __obj: i, kind: ieKind(v) };
+    };
+    var ieIn = function (v) {
+      if (v && typeof v === "object") {
+        if (v.__obj !== undefined) return ieObjs[v.__obj];
+        if (v.__host !== undefined) return hostObj(v.__host);
+      }
+      return v;
+    };
+    var hostCall = function (kind, id, name, args) { return ieIn(__external(kind, id, name, Array.prototype.map.call(args, ieOut))); };
+    var hostObj = function (id) {
+      var h = hosts.get(id);
+      if (h) return h;
+      h = new Proxy(function () {}, {
+        get: function (t, n) {
+          if (typeof n !== "string" || n === "then" || n === "toJSON") return undefined;
+          // As a function (handler.call(target, event)): itself.
+          if (n === "call" || n === "apply" || n === "bind") return Function.prototype[n];
+          var f = function () { return hostCall(0, id, n, arguments); };
+          f[Symbol.toPrimitive] = f.toString = f.valueOf = function () { return hostCall(1, id, n, []); };
+          return f;
+        },
+        set: function (t, n, v) { if (typeof n === "string") hostCall(2, id, n, [v]); return true; },
+        // As an event handler: Internet Explorer calls it with no arguments.
+        apply: function () { return hostCall(0, id, "", []); }
+      });
+      hosts.set(id, h);
+      hostIds.set(h, id);
+      return h;
+    };
+    g.external = hostObj(0);
+    var byName = function (list, n) { return list.filter(function (e) { return e.id === n || e.getAttribute("name") === n; }); };
+    // A collection's item(name or index[, index]) and tags(tag).
+    var item = function (list, a, b) {
+      if (typeof a === "number") return list[a] || null;
+      var m = byName(list, String(a));
+      if (typeof b === "number") return m[b] || null;
+      return m.length === 0 ? null : m.length === 1 ? m[0] : m;
+    };
+    var ieName = function (o, n) {
+      if (typeof o !== "object" && typeof o !== "function") return n;
+      if (n in o) return n;
+      var l = n.charAt(0).toLowerCase() + n.slice(1);
+      if (l in o) return l;
+      return n;
+    };
+    // MSHTML's names that the DOM does not have.
+    var ieGet = function (o, n) {
+      if (Array.isArray(o)) {
+        if (n === "item" || n === "namedItem") return function (a, b) { return item(o, a, b); };
+        if (n === "tags") return function (t) { t = String(t).toUpperCase(); return o.filter(function (e) { return e.tagName === t; }); };
+        if (n === "length") return o.length;
+      }
+      if (o === g.document) {
+        if (n === "parentWindow" || n === "Script") return g;
+        if (n === "all") return g.document.getElementsByTagName("*");
+      }
+      if (o === g && n === "execScript") return function (code) { return (0, eval)(String(code)); };
+      if ((n === "attachEvent" || n === "detachEvent") && o && (o === g || o.nodeType)) {
+        var add = n === "attachEvent";
+        return function (t, f) { t = String(t).replace(/^on/i, ""); if (add) o.addEventListener(t, f); else o.removeEventListener(t, f); return true; };
+      }
+      if (o && o.nodeType === 1) {
+        if (n === "all") return o.getElementsByTagName("*");
+        if (n === "document" || n === "ownerDocument") return g.document;
+        if (n === "innerText" && !("innerText" in o)) return o.textContent;
+        if (n === "sourceIndex") return g.document.getElementsByTagName("*").indexOf(o);
+      }
+      return o[ieName(o, n)];
+    };
+    var ieSet = function (o, n, v) {
+      if (o && o.nodeType === 1 && n === "innerText" && !("innerText" in o)) n = "textContent";
+      o[ieName(o, n)] = v;
+    };
+    // kind: 0 call, 1 get, 2 put, 3 get or call (a method called with no
+    // arguments, a property read).
+    g.__ie_invoke = function (h, kind, name, args) {
+      var o = ieObjs[h];
+      if (o === undefined) throw new Error("the object is not there any more");
+      args = Array.prototype.map.call(args, ieIn);
+      if (kind === 2) { ieSet(o, name, args[0]); return undefined; }
+      var r;
+      if (name === "") {
+        if (typeof o === "function") r = o.apply(null, args);
+        else if (Array.isArray(o) && args.length) r = item(o, args[0], args[1]);
+        else r = o;
+      } else {
+        var v = ieGet(o, name);
+        if (kind === 1) r = v;
+        else if (typeof v === "function") r = v.apply(o, args);
+        else if (kind === 3 && args.length === 0) r = v;
+        else if (Array.isArray(v) && args.length) r = item(v, args[0], args[1]);
+        else throw new Error("Object doesn't support this property or method: " + name);
+      }
+      return ieOut(r);
+    };
   }
   g.getComputedStyle = function (el) { return el.style; };
   g.matchMedia = function (q) {

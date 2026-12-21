@@ -48,7 +48,26 @@ pub enum HostValue {
     Bool(bool),
     Num(f64),
     Str(String),
+    /// A page object the host holds (`__ie_invoke`'s numbers) and its kind
+    /// ("document", "window", "element:INPUT", "collection"...).
+    Obj(u32, String),
+    /// An object of the host's (0: window.external).
+    Host(u32),
 }
+
+/// The host asks something of the page's objects: a member of object
+/// `handle` (0 the document, 1 the window); kind 0 calls it, 1 reads it, 2
+/// sets it, 3 reads it or calls it with no arguments.
+#[derive(Debug, Clone)]
+pub struct Invoke {
+    pub handle: u32,
+    pub kind: u8,
+    pub name: String,
+    pub args: Vec<HostValue>,
+}
+
+/// Answers the host's requests while a script waits for the host.
+pub type Serve<'s> = &'s mut dyn FnMut(&Invoke) -> Result<HostValue, String>;
 
 /// How a script uses a member of `window.external`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -66,12 +85,23 @@ pub enum HostCall {
     Confirm(String),
     /// The question and the answer offered.
     Prompt(String, String),
-    /// A member of `window.external`: kind, name, arguments.
-    External(ExtKind, String, Vec<HostValue>),
+    /// A member of a host object (0 is `window.external`): kind, object,
+    /// name ("" for the object itself), arguments.
+    External(ExtKind, u32, String, Vec<HostValue>),
 }
 
-/// The host's answer, or the message of the error the script gets.
-pub type Host = Arc<dyn Fn(HostCall) -> Result<HostValue, String> + Send + Sync>;
+/// The host's answer, or the message of the error the script gets. While
+/// it waits, the host may ask things of the page (the second argument
+/// answers them).
+pub type Host = Arc<dyn Fn(HostCall, Serve) -> Result<HostValue, String> + Send + Sync>;
+
+static ALWAYS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Every page gets a runtime, scripts or not (its host reaches the DOM
+/// through it).
+pub fn always_run() {
+    ALWAYS.store(true, std::sync::atomic::Ordering::Relaxed);
+}
 
 static HOST: std::sync::OnceLock<Host> = std::sync::OnceLock::new();
 
@@ -81,11 +111,38 @@ pub fn set_host(h: Host) {
     let _ = HOST.set(h);
 }
 
-fn host_call(c: HostCall) -> Option<Result<HostValue, String>> {
-    HOST.get().map(|h| h(c))
+fn host_call(c: HostCall, ctx: &mut Context) -> Option<Result<HostValue, String>> {
+    let h = HOST.get()?;
+    Some(h(c, &mut |i: &Invoke| invoke_js(ctx, i)))
+}
+
+/// Run a host's request: `__ie_invoke` in the prelude.
+fn invoke_js(ctx: &mut Context, i: &Invoke) -> Result<HostValue, String> {
+    let f = ctx.global_object().get(js_string!("__ie_invoke"), ctx).map_err(|e| e.to_string())?;
+    let f = f.as_callable().ok_or_else(|| String::from("no page objects"))?.clone();
+    let args: Vec<JsValue> = i.args.iter().cloned().map(|v| from_host(v, ctx)).collect();
+    let list = JsArray::from_iter(args, ctx);
+    let r = f.call(&JsValue::undefined(), &[JsValue::from(i.handle), JsValue::from(i.kind as i32), js_string!(i.name.as_str()).into(), list.into()], ctx);
+    match r {
+        Ok(v) => Ok(to_host(&v, ctx)),
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 fn to_host(v: &JsValue, ctx: &mut Context) -> HostValue {
+    if let Some(o) = v.as_object() {
+        if let Ok(n) = o.get(js_string!("__obj"), ctx) {
+            if let Some(n) = n.as_number() {
+                let kind = o.get(js_string!("kind"), ctx).ok().map(|k| k.to_string(ctx).map(|s| s.to_std_string_escaped()).unwrap_or_default()).unwrap_or_default();
+                return HostValue::Obj(n as u32, kind);
+            }
+        }
+        if let Ok(n) = o.get(js_string!("__host"), ctx) {
+            if let Some(n) = n.as_number() {
+                return HostValue::Host(n as u32);
+            }
+        }
+    }
     if v.is_undefined() {
         HostValue::Undefined
     } else if v.is_null() {
@@ -101,13 +158,22 @@ fn to_host(v: &JsValue, ctx: &mut Context) -> HostValue {
     }
 }
 
-fn from_host(v: HostValue) -> JsValue {
+/// A host value for the prelude (whose `ieIn` turns the markers of
+/// objects into the objects).
+fn from_host(v: HostValue, ctx: &mut Context) -> JsValue {
+    let marker = |k: &str, n: u32, ctx: &mut Context| -> JsValue {
+        let o = boa_engine::JsObject::with_object_proto(ctx.intrinsics());
+        let _ = o.set(js_string!(k), JsValue::from(n), false, ctx);
+        o.into()
+    };
     match v {
         HostValue::Undefined => JsValue::undefined(),
         HostValue::Null => JsValue::null(),
         HostValue::Bool(b) => JsValue::from(b),
         HostValue::Num(n) => JsValue::from(n),
         HostValue::Str(s) => js_string!(s).into(),
+        HostValue::Obj(n, _) => marker("__obj", n, ctx),
+        HostValue::Host(n) => marker("__host", n, ctx),
     }
 }
 
@@ -250,7 +316,7 @@ fn is_js(e: &Element) -> bool {
 /// Does the document have anything for scripts to do: a script, or an
 /// event handler attribute?
 pub fn has_scripts(dom: &Dom) -> bool {
-    dom.descendants(Dom::DOCUMENT).any(|n| dom.element(n).is_some_and(|e| (e.is("script") && is_js(e)) || e.attrs.iter().any(|(k, _)| k.starts_with("on"))))
+    ALWAYS.load(std::sync::atomic::Ordering::Relaxed) || dom.descendants(Dom::DOCUMENT).any(|n| dom.element(n).is_some_and(|e| (e.is("script") && is_js(e)) || e.attrs.iter().any(|(k, _)| k.starts_with("on"))))
 }
 
 impl<'a> Runtime<'a> {
@@ -473,6 +539,14 @@ impl<'a> Runtime<'a> {
         if let Some(last) = last {
             self.call("__fire_timer", &[JsValue::from(id), JsValue::from(last)]);
         }
+    }
+
+    /// A request of the host's for the page's objects.
+    pub fn invoke(&mut self, i: &Invoke) -> Result<HostValue, String> {
+        let r = invoke_js(&mut self.ctx, i);
+        self.ctx.run_jobs().ok();
+        self.run_new_scripts();
+        r
     }
 
     /// An answer to a request.
@@ -1155,7 +1229,7 @@ fn register_host(ctx: &mut Context) {
         }, 1;
         "__alert" => |_, a, c| {
             let t = string(a, 0, c)?;
-            if host_call(HostCall::Alert(t.clone())).is_some() {
+            if host_call(HostCall::Alert(t.clone()), c).is_some() {
                 return Ok(JsValue::undefined());
             }
             with(|s| {
@@ -1166,12 +1240,12 @@ fn register_host(ctx: &mut Context) {
         }, 1;
         "__confirm" => |_, a, c| {
             let t = string(a, 0, c)?;
-            Ok(JsValue::from(matches!(host_call(HostCall::Confirm(t)), Some(Ok(HostValue::Bool(true))))))
+            Ok(JsValue::from(matches!(host_call(HostCall::Confirm(t), c), Some(Ok(HostValue::Bool(true))))))
         }, 1;
         "__prompt" => |_, a, c| {
             let t = string(a, 0, c)?;
             let d = string(a, 1, c)?;
-            Ok(match host_call(HostCall::Prompt(t, d)) {
+            Ok(match host_call(HostCall::Prompt(t, d), c) {
                 Some(Ok(HostValue::Str(s))) => js_string!(s).into(),
                 _ => JsValue::null(),
             })
@@ -1183,8 +1257,9 @@ fn register_host(ctx: &mut Context) {
                 2 => ExtKind::Put,
                 _ => ExtKind::Call,
             };
-            let name = string(a, 1, c)?;
-            let list = a.get_or_undefined(2).clone();
+            let id = num(a, 1, c)? as u32;
+            let name = string(a, 2, c)?;
+            let list = a.get_or_undefined(3).clone();
             let mut args = Vec::new();
             if let Some(o) = list.as_object() {
                 let n = o.get(js_string!("length"), c)?.to_u32(c)?;
@@ -1193,12 +1268,12 @@ fn register_host(ctx: &mut Context) {
                     args.push(to_host(&v, c));
                 }
             }
-            match host_call(HostCall::External(kind, name, args)) {
-                Some(Ok(v)) => Ok(from_host(v)),
+            match host_call(HostCall::External(kind, id, name, args), c) {
+                Some(Ok(v)) => Ok(from_host(v, c)),
                 Some(Err(m)) => Err(boa_engine::JsNativeError::typ().with_message(m).into()),
                 None => Err(boa_engine::JsNativeError::typ().with_message("window.external is not there").into()),
             }
-        }, 3;
+        }, 4;
         "__cookie" => |_, _, _| Ok(js_string!(with(|s| webcore::http::cookie_header(&s.url)).unwrap_or_default()).into()), 0;
         "__set_cookie" => |_, a, c| {
             let v = string(a, 0, c)?;

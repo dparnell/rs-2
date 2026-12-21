@@ -29,10 +29,19 @@
 //! | `alert TEXT` | `ok` |
 //! | `confirm TEXT` | `ok b1` (OK) or `ok b0` |
 //! | `prompt TEXT DEFAULT` | `ok sANSWER`, or `ok n` (Cancel) |
-//! | `ext KIND NAME ARG...` | `ok VALUE`: KIND 0 calls `window.external`'s method NAME, 1 reads its property, 2 sets it |
+//! | `ext KIND ID NAME ARG...` | `ok VALUE`: KIND 0 calls the method NAME of the program's object ID (0: `window.external`; NAME "" the object itself), 1 reads its property, 2 sets it |
 //!
-//! A VALUE is `u` (undefined), `n` (null), `b0`/`b1`, `d` and a number, or
-//! `s` and a string.
+//! A VALUE is `u` (undefined), `n` (null), `b0`/`b1`, `d` and a number, `s`
+//! and a string, `oN:KIND` a page object the program may hold (N: 0 the
+//! document, 1 the window; KIND as `document`, `window`, `element:INPUT`,
+//! `collection`, `style`, `text`, `function`, `object`), or `hN` an object of
+//! the program's.
+//!
+//! The control asks the page's objects too: `d ID KIND N NAME ARG...`
+//! (KIND 0 calls the member NAME of object N, 1 reads it, 2 sets it, 3
+//! reads it or calls it with no arguments); WebRS2 answers `r ID ok
+//! VALUE` or `r ID err MESSAGE`. The page's script thread answers, also
+//! while it waits for an answer of the control's.
 //!
 //! | From the control | |
 //! | --- | --- |
@@ -91,6 +100,14 @@ pub fn connect(name: &str, client: u32, msg: u32) -> bool {
                 Ok(0) | Err(_) => break,
                 Ok(_) => {
                     let f: Vec<String> = line.trim_end_matches(['\r', '\n']).split('\t').map(unescape).collect();
+                    if f[0] == "d" && f.len() >= 5 {
+                        if let Ok(mut q) = DOMQ.lock() {
+                            q.push_back(f);
+                        }
+                        answers().1.notify_all();
+                        crate::pm::post(client, msg, Box::into_raw(Box::new(vec![String::from("dom")])) as u32, 0);
+                        continue;
+                    }
                     if f[0] == "a" && f.len() >= 3 {
                         let id = f[1].parse().unwrap_or(0);
                         let (m, cv) = answers();
@@ -168,10 +185,34 @@ fn answers() -> &'static Answers {
     A.get_or_init(|| (Mutex::new(HashMap::new()), Condvar::new()))
 }
 
+/// The control's requests for the page's objects, waiting for the
+/// script thread.
+static DOMQ: Mutex<std::collections::VecDeque<Vec<String>>> = Mutex::new(std::collections::VecDeque::new());
+
+/// Answer the control's waiting requests with `serve` (the page's
+/// runtime).
+pub fn serve(serve: webjs::Serve) {
+    loop {
+        let Some(f) = DOMQ.lock().ok().and_then(|mut q| q.pop_front()) else { return };
+        let inv = webjs::Invoke { kind: f[2].parse().unwrap_or(0), handle: f[3].parse().unwrap_or(u32::MAX), name: f[4].clone(), args: f[5..].iter().map(|v| parse_value(v)).collect() };
+        match serve(&inv) {
+            Ok(v) => tell(&["r", &f[1], "ok", &value(&v)]),
+            Err(e) => tell(&["r", &f[1], "err", &e]),
+        }
+    }
+}
+
+/// No page to answer them.
+pub fn refuse() {
+    serve(&mut |_| Err("there is no page".into()));
+}
+
 /// Ask the control and wait for its answer: Ok(fields after `ok`) or
-/// Err(message). Not from the window's thread (the control may be
-/// sending it a message meanwhile).
-pub fn ask(what: &[&str]) -> Result<Vec<String>, String> {
+/// Err(message), answering its requests for the page's objects meanwhile.
+/// Not from the window's thread (the control may be sending it a message
+/// meanwhile).
+pub fn ask_serving(what: &[&str], srv: Option<webjs::Serve>) -> Result<Vec<String>, String> {
+    let mut srv = srv;
     static NEXT: AtomicU32 = AtomicU32::new(1);
     let id = NEXT.fetch_add(1, Ordering::SeqCst);
     let (m, cv) = answers();
@@ -193,8 +234,20 @@ pub fn ask(what: &[&str]) -> Result<Vec<String>, String> {
             g.remove(&id);
             return Err("the program has gone".into());
         }
+        if let Some(s) = srv.as_mut() {
+            if DOMQ.lock().is_ok_and(|q| !q.is_empty()) {
+                drop(g);
+                serve(*s);
+                g = m.lock().map_err(|_| String::new())?;
+                continue;
+            }
+        }
         g = cv.wait(g).map_err(|_| String::new())?;
     }
+}
+
+pub fn ask(what: &[&str]) -> Result<Vec<String>, String> {
+    ask_serving(what, None)
 }
 
 fn value(v: &HostValue) -> String {
@@ -204,6 +257,8 @@ fn value(v: &HostValue) -> String {
         HostValue::Bool(b) => format!("b{}", *b as u8),
         HostValue::Num(n) => format!("d{n}"),
         HostValue::Str(s) => format!("s{s}"),
+        HostValue::Obj(n, k) => format!("o{n}:{k}"),
+        HostValue::Host(n) => format!("h{n}"),
     }
 }
 
@@ -214,26 +269,33 @@ fn parse_value(s: &str) -> HostValue {
         "b" => HostValue::Bool(rest == "1"),
         "d" => HostValue::Num(rest.parse().unwrap_or(f64::NAN)),
         "s" => HostValue::Str(rest.to_string()),
+        "o" => {
+            let (n, k) = rest.split_once(':').unwrap_or((rest, ""));
+            HostValue::Obj(n.parse().unwrap_or(u32::MAX), k.to_string())
+        }
+        "h" => HostValue::Host(rest.parse().unwrap_or(u32::MAX)),
         _ => HostValue::Undefined,
     }
 }
 
 /// Scripts' dialogs and `window.external` go to the control.
-fn host(c: HostCall) -> Result<HostValue, String> {
+fn host(c: HostCall, srv: webjs::Serve) -> Result<HostValue, String> {
+    let srv = Some(srv);
     let a = match &c {
-        HostCall::Alert(t) => ask(&["alert", t]),
-        HostCall::Confirm(t) => ask(&["confirm", t]),
-        HostCall::Prompt(t, d) => ask(&["prompt", t, d]),
-        HostCall::External(kind, name, args) => {
+        HostCall::Alert(t) => ask_serving(&["alert", t], srv),
+        HostCall::Confirm(t) => ask_serving(&["confirm", t], srv),
+        HostCall::Prompt(t, d) => ask_serving(&["prompt", t, d], srv),
+        HostCall::External(kind, id, name, args) => {
             let k = match kind {
                 ExtKind::Call => "0",
                 ExtKind::Get => "1",
                 ExtKind::Put => "2",
             };
             let vals: Vec<String> = args.iter().map(value).collect();
-            let mut f = vec!["ext", k, name.as_str()];
+            let ids = id.to_string();
+            let mut f = vec!["ext", k, ids.as_str(), name.as_str()];
             f.extend(vals.iter().map(String::as_str));
-            ask(&f)
+            ask_serving(&f, srv)
         }
     }?;
     Ok(a.first().map_or(HostValue::Undefined, |v| parse_value(v)))
@@ -322,4 +384,5 @@ pub fn base64(s: &str) -> Vec<u8> {
 pub fn install() {
     webcore::http::set_handler(source);
     webjs::set_host(std::sync::Arc::new(host));
+    webjs::always_run();
 }

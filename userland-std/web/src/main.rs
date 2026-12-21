@@ -714,6 +714,11 @@ fn host(fields: Vec<String>) {
     let verb = f.next().unwrap_or("");
     let arg = f.next().unwrap_or("");
     match verb {
+        "dom" => match &a.js {
+            // (No thread when the page failed to load.)
+            Some(tx) if tx.send(JsMsg::Dom).is_ok() => {}
+            _ => embed::refuse(),
+        },
         "html" => {
             let ctype = f.next().unwrap_or("text/html");
             let data = embed::base64(f.next().unwrap_or(""));

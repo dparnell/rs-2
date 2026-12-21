@@ -1556,15 +1556,38 @@ OutputDebugString.
   Internet Explorer; `prompt` shows the Explorer User Prompt dialog.
   WebRS2 asks these of the control over the pipe and waits for the
   answer.
+- The page's DOM, as MSHTML gives it (`w32ie/src/dom.rs`): the
+  Document's other members and interfaces (IHTMLDocument3, IHTMLDOMNode),
+  its elements, collections, styles, events, location and window
+  (`parentWindow`, `Script`), by IDispatch (any name: late binding, as
+  scripting languages and Delphi's Variants call them) and by MSHTML's
+  typed interfaces: IHTMLDocument2/3, IHTMLElement/2, IHTMLDOMNode,
+  IHTMLElementCollection, IHTMLWindow2, IHTMLStyle, IHTMLEventObj,
+  IHTMLLocation and the input, textarea, select, option, form, anchor,
+  image and body elements' (`userland/w32ie/src/dom_gen.rs`, made by
+  `tools/scripts/gen_w32ie_dom.py` from MinGW-w64's mshtml.h; an element
+  answers QueryInterface for its own kind's only). Each object stands for
+  one of the page's script objects in WebRS2: a member's call, read or
+  write is asked over the pipe, and webjs's prelude does it with MSHTML's
+  names (`all`, `item(name or index)`, `tags`, `innerText`,
+  `execScript`, `attachEvent`/`detachEvent`, `window.event`,
+  `srcElement`). The caller waits, and the page may call back into the
+  program meanwhile (alert, window.external, the program's handlers).
+  Objects of a page are gone once another is shown (calls on them fail).
+- The program's objects in the page: an IDispatch given to the page (as
+  `element.onclick = obj`, to attachEvent, as an argument) or returned
+  by window.external's members is one of the page's objects; calling it
+  as a function (an event handler) invokes its DISPID_VALUE.
 - Keys the page does not use go to the control's window, so the program's
   own keys work while the page has the focus (Alt+F4, its accelerators).
   WebRS2 ends when the control's window goes or the pipe closes.
-- Not here: MSHTML's DOM (the Document's body, all, forms,
-  parentWindow and the rest say E_NOTIMPL; objects from window.external
-  come back to scripts as undefined), the host's other IDocHostUIHandler
-  services (GetHostInfo's flags, ShowContextMenu, TranslateUrl), NewWindow2,
-  printing (ExecWB), and drawing into a device context (IViewObject::Draw
-  paints nothing).
+- Not here: calls from a thread other than the control's window's (they
+  fail), enumerating collections (`_newEnum`), typed members whose
+  objects are of interfaces not listed above (E_NOTIMPL; their IDispatch
+  members work), the DOM's layout numbers (offsetWidth and the like are
+  0), the host's other IDocHostUIHandler services (GetHostInfo's flags,
+  ShowContextMenu, TranslateUrl), NewWindow2, printing (ExecWB), and
+  drawing into a device context (IViewObject::Draw paints nothing).
 
 IE32.EXE (ie32.c, MinGW) is a container that hosts the control: `IE32
 URL` shows a page; `IE32 -test` writes five pages into the current
@@ -1572,7 +1595,12 @@ directory and checks navigation, the properties, Back and Forward, a
 navigation cancelled in BeforeNavigate2 and a script's navigation; then
 `res://IE32.EXE/RES.HTM` (ie32.rc), whose script uses window.external,
 confirm, alert and prompt, HTML given by IHTMLDocument2::write and by
-IPersistStreamInit::Load, and an `about:` page of HTML: `IE32: PASS`. Tested also: FrontPage 2000's Preview tab (a typed page,
+IPersistStreamInit::Load, and an `about:` page of HTML; then the DOM of a
+form page: body, all and item, getElementById, values, QueryInterface by
+kind, click(), innerHTML, style, createElement and appendChild,
+execScript and the page script's variables and functions by IDispatch,
+and the program's handlers by onclick and attachEvent reading
+window.event: `IE32: PASS`. Tested also: FrontPage 2000's Preview tab (a typed page,
 edited and previewed again, Alt+F4 from the preview).
 
 ### ODBC

@@ -27,6 +27,8 @@ pub enum JsMsg {
     /// The last update has been laid out.
     Ack,
     Xhr(webjs::XhrDone),
+    /// The control has asked for the page's objects (embed.rs).
+    Dom,
     Quit,
 }
 
@@ -57,6 +59,8 @@ pub fn run(mut rt: webjs::Runtime<'static>, rx: Receiver<JsMsg>, client: u32, ge
     let mut awaiting = false;
     let mut logged = 0usize;
     loop {
+        // Requests of the control's that came before this page's thread.
+        crate::embed::serve(&mut |i| rt.invoke(i));
         let wait = rt.next_timer().map(|t| t.saturating_duration_since(Instant::now()));
         let msg = match wait {
             Some(d) => match rx.recv_timeout(d) {
@@ -89,6 +93,7 @@ pub fn run(mut rt: webjs::Runtime<'static>, rx: Receiver<JsMsg>, client: u32, ge
                 }
             }
             Some(JsMsg::Xhr(d)) => rt.xhr_done(d),
+            Some(JsMsg::Dom) => crate::embed::serve(&mut |i| rt.invoke(i)),
             None => {}
         }
         rt.run_timers(Instant::now());

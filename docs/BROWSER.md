@@ -457,8 +457,13 @@ program gives), `back`, `forward`, `reload`, `stop`, `size`, `focus` and
 which the control may cancel), `status`, `title`, `done` and `cmds` out.
 Questions wait for the control's answer: `res:` resources (through
 webcore's `http::set_handler`), `alert`, `confirm`, `prompt` and
-`window.external` (through webjs's `set_host`). Keys the page does not
-use are passed to the control's window.
+`window.external` and the program's other objects (through webjs's
+`set_host`). The control asks the page's objects too (`d` lines: a
+member's call, read or write of a numbered object, the program's view of
+the DOM), which the page's script thread answers, also while it waits for
+the control; every embedded page has a script runtime for this
+(`webjs::always_run`). Keys the page does not use are passed to the
+control's window.
 
 ## Third-party code
 

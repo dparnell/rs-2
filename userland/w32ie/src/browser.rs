@@ -84,6 +84,8 @@ pub struct State {
     pub doc: u32,
     /// ICustomDoc::SetUIHandler's, before the site's own.
     pub ui_handler: Option<Ref>,
+    /// The page's objects the program holds (dom.rs).
+    pub dom: crate::dom::DomState,
 }
 
 impl Browser {

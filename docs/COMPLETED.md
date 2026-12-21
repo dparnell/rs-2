@@ -930,7 +930,13 @@ file (docs/WIN32.md).
   their parts from modules' resources, HTML from the program
   (IHTMLDocument2::write, IPersistStreamInit::Load, about: HTML),
   window.external through IDocHostUIHandler, alert/confirm through
-  IDocHostShowUI and prompt's dialog. Later: MSHTML's DOM.
+  IDocHostShowUI and prompt's dialog.
+- done (2026-12-21): the WebBrowser control's stage 3, MSHTML's DOM: the
+  page's document, elements, collections, styles, events and window for
+  programs by IDispatch and 19 typed MSHTML interfaces (generated from
+  mshtml.h), each a stand-in for the page script's object in WebRS2;
+  execScript, the page's script by IDispatch, the program's objects as
+  event handlers (onclick, attachEvent) with window.event. IE32 passes.
 
 ## Milestone 5: install media
 

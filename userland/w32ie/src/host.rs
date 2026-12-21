@@ -74,7 +74,7 @@ pub fn answer(b: &Browser, q: &[String]) -> Vec<String> {
             Some(s) => ok(&[&alloc::format!("s{s}")]),
             None => ok(&["n"]),
         },
-        "ext" => match external(b, arg(1), arg(2), &q[3.min(q.len())..]) {
+        "ext" => match external(b, arg(1), arg(2), arg(3), &q[4.min(q.len())..]) {
             Ok(v) => ok(&[&v]),
             Err(e) => err(&e),
         },
@@ -337,63 +337,38 @@ fn ui_handler(b: &Browser) -> Option<Ref> {
     st.site.as_ref().and_then(|s| query(s.get(), &IID_IDOCHOSTUIHANDLER))
 }
 
-fn to_variant(v: &str) -> Variant {
-    let (k, rest) = v.split_at(v.len().min(1));
-    match k {
-        "n" => Variant::of(1, 0),
-        "b" => Variant::bool(rest == "1"),
-        "d" => match rest.parse::<f64>() {
-            // Whole numbers as VT_I4, as JScript passes them.
-            Ok(n) if n >= i32::MIN as f64 && n <= i32::MAX as f64 && (n as i32) as f64 == n => Variant::of(VT_I4, n as i32 as u32),
-            Ok(n) => {
-                let bits = n.to_bits();
-                Variant { vt: 5, r: [0; 3], lo: bits as u32, hi: (bits >> 32) as u32 }
-            }
-            Err(_) => Variant::default(),
-        },
-        "s" => Variant::str(&w(rest)),
-        _ => Variant::default(),
-    }
-}
-
-fn from_variant(v: &Variant) -> String {
-    match v.vt {
-        0 => "u".into(),
-        1 => "n".into(),
-        VT_BOOL => alloc::format!("b{}", (v.lo as u16 != 0) as u8),
-        VT_BSTR => alloc::format!("s{}", show(&bstr_text(v.lo))),
-        VT_DISPATCH | 13 => "u".into(),
-        _ => {
-            if let Some(d) = convert(v, 5) {
-                return alloc::format!("d{}", f64::from_bits(d.lo as u64 | (d.hi as u64) << 32));
-            }
-            match var_text(v) {
-                Some(t) => alloc::format!("s{}", show(&t)),
-                None => "u".into(),
-            }
-        }
-    }
-}
-
-/// A call, read or write of a member of the program's external object.
-fn external(b: &Browser, kind: &str, name: &str, args: &[String]) -> Result<String, String> {
-    const NOT: &str = "Object doesn't support this property or method";
-    let h = ui_handler(b).ok_or_else(|| String::from(NOT))?;
+/// window.external: IDocHostUIHandler::GetExternal's object.
+fn external_object(b: &Browser) -> Option<Ref> {
+    let h = ui_handler(b)?;
     let mut disp = 0u32;
     // GetExternal(IDispatch**)
-    if failed(call(h.get(), 15, &[&mut disp as *mut u32 as u32])) || disp == 0 {
-        return Err(NOT.into());
+    if failed(call(h.get(), 15, &[&mut disp as *mut u32 as u32])) {
+        return None;
     }
-    let disp = Ref::take(disp).ok_or_else(|| String::from(NOT))?;
-    let n = wz(&w(name));
-    let names = [n.as_ptr() as u32];
+    Ref::take(disp)
+}
+
+/// A call, read or write of a member of one of the program's objects
+/// (`id` 0: window.external; name "": the object's default member, as an
+/// event handler is called).
+fn external(b: &Browser, kind: &str, id: &str, name: &str, args: &[String]) -> Result<String, String> {
+    const NOT: &str = "Object doesn't support this property or method";
+    let disp = match id.parse::<usize>().unwrap_or(usize::MAX) {
+        0 => external_object(b),
+        n => crate::dom::host(b, n),
+    };
+    let disp = disp.ok_or_else(|| String::from(NOT))?;
     let mut id: i32 = 0;
-    // GetIDsOfNames(riid, names, 1, lcid, ids)
-    if failed(call(disp.get(), 5, &[IID_NULL.as_ptr() as u32, names.as_ptr() as u32, 1, 0x0409, &mut id as *mut i32 as u32])) {
-        return Err(NOT.into());
+    if !name.is_empty() {
+        let n = wz(&w(name));
+        let names = [n.as_ptr() as u32];
+        // GetIDsOfNames(riid, names, 1, lcid, ids)
+        if failed(call(disp.get(), 5, &[IID_NULL.as_ptr() as u32, names.as_ptr() as u32, 1, 0x0409, &mut id as *mut i32 as u32])) {
+            return Err(NOT.into());
+        }
     }
     // DISPPARAMS take the arguments last first.
-    let mut vars: Vec<Variant> = args.iter().rev().map(|a| to_variant(a)).collect();
+    let mut vars: Vec<Variant> = args.iter().rev().map(|a| crate::dom::variant(b, a)).collect();
     let mut put_id: i32 = -3;
     let (flags, named) = match kind {
         "1" => (2u32, 0u32),
@@ -420,7 +395,7 @@ fn external(b: &Browser, kind: &str, name: &str, args: &[String]) -> Result<Stri
         }
         return Err(msg);
     }
-    let v = from_variant(&result);
+    let v = crate::dom::token(b, &result);
     unsafe { VariantClear(&mut result) };
     Ok(v)
 }

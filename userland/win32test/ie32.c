@@ -18,7 +18,13 @@
  * dialog, which a timer answers); HTML given through the Document's
  * IHTMLDocument2::write and IPersistStreamInit::Load (no navigation
  * events), and an about: address with HTML after it. Those pages report
- * back through window.external.Report.
+ * back through window.external.Report. Then stage 3, the page's DOM, on
+ * page F (a form): body, all, item, getElementById (IHTMLDocument3),
+ * innerText/innerHTML, IHTMLInputElement's value, QueryInterface by the
+ * element's kind, click(), style, createElement and appendChild
+ * (IHTMLDOMNode), parentWindow's execScript and the page's script by
+ * IDispatch (Script), the Document by IDispatch, and an event handler of
+ * the program's (onclick and attachEvent) that reads window.event.
  */
 #define COBJMACROS
 #include <windows.h>
@@ -192,6 +198,7 @@ static void text_of(VARIANT *v, char *out, int n)
 }
 
 static void next_step(void);
+static IHTMLDocument2 *document(void);
 
 static HRESULT STDMETHODCALLTYPE ev_qi(IDispatch *p, REFIID iid, void **out) { return site_qi(SITE_OF(p, events), iid, out); }
 static HRESULT STDMETHODCALLTYPE ev_count(IDispatch *p, UINT *n) { *n = 0; return S_OK; }
@@ -352,6 +359,280 @@ static HRESULT STDMETHODCALLTYPE ex_invoke(IDispatch *p, DISPID id, REFIID iid, 
     return DISP_E_MEMBERNOTFOUND;
 }
 static IDispatchVtbl ex_vtbl = { ex_qi, (void *)one, (void *)one, ev_count, ev_info, ex_ids, ex_invoke };
+
+/* ---- An event handler (stage 3): the page calls it with DISPID 0 ---- */
+
+static int clicks;
+static char click_src[100];
+static IHTMLDocument2 *handler_doc;
+
+static HRESULT get_prop(IDispatch *d, const WCHAR *name, VARIANT *out)
+{
+    DISPID id;
+    DISPPARAMS none = { NULL, NULL, 0, 0 };
+    LPOLESTR n = (LPOLESTR)name;
+    HRESULT r = IDispatch_GetIDsOfNames(d, &IID_NULL, &n, 1, 0, &id);
+    VariantInit(out);
+    if (FAILED(r))
+        return r;
+    return IDispatch_Invoke(d, id, &IID_NULL, 0, DISPATCH_PROPERTYGET, &none, out, NULL, NULL);
+}
+
+static HRESULT STDMETHODCALLTYPE hd_qi(IDispatch *p, REFIID iid, void **out)
+{
+    if (IsEqualIID(iid, &IID_IUnknown) || IsEqualIID(iid, &IID_IDispatch)) {
+        *out = p;
+        return S_OK;
+    }
+    *out = NULL;
+    return E_NOINTERFACE;
+}
+
+static HRESULT STDMETHODCALLTYPE hd_invoke(IDispatch *p, DISPID id, REFIID iid, LCID l, WORD flags, DISPPARAMS *dp, VARIANT *res, EXCEPINFO *ex, UINT *err)
+{
+    IHTMLWindow2 *win = NULL;
+    VARIANT ev, src, sid;
+    clicks++;
+    /* Back into the page while it waits for us: window.event.srcElement.id. */
+    if (handler_doc && SUCCEEDED(IHTMLDocument2_get_parentWindow(handler_doc, &win)) && win) {
+        if (SUCCEEDED(get_prop((IDispatch *)win, L"event", &ev)) && V_VT(&ev) == VT_DISPATCH && V_DISPATCH(&ev)) {
+            if (SUCCEEDED(get_prop(V_DISPATCH(&ev), L"srcElement", &src)) && V_VT(&src) == VT_DISPATCH && V_DISPATCH(&src)) {
+                if (SUCCEEDED(get_prop(V_DISPATCH(&src), L"id", &sid)))
+                    text_of(&sid, click_src, sizeof click_src);
+                VariantClear(&sid);
+            }
+            VariantClear(&src);
+        }
+        VariantClear(&ev);
+        IHTMLWindow2_Release(win);
+    }
+    say("handler: click %d from %s", clicks, click_src);
+    if (res)
+        VariantInit(res);
+    return S_OK;
+}
+
+static IDispatchVtbl hd_vtbl = { hd_qi, (void *)one, (void *)one, ev_count, ev_info, ev_ids, hd_invoke };
+static IDispatch handler = { &hd_vtbl };
+
+/* A BSTR property's text. */
+static void bstr_text(HRESULT r, BSTR b, char *out, int n)
+{
+    out[0] = 0;
+    if (SUCCEEDED(r) && b)
+        WideCharToMultiByte(CP_ACP, 0, b, -1, out, n, NULL, NULL);
+    SysFreeString(b);
+}
+
+static IHTMLElement *by_id(IHTMLDocument3 *d3, const WCHAR *id)
+{
+    IHTMLElement *e = NULL;
+    BSTR b = SysAllocString(id);
+    IHTMLDocument3_getElementById(d3, b, &e);
+    SysFreeString(b);
+    return e;
+}
+
+static void inner_text(IHTMLElement *e, char *out, int n)
+{
+    BSTR b = NULL;
+    HRESULT r = e ? IHTMLElement_get_innerText(e, &b) : E_POINTER;
+    bstr_text(r, b, out, n);
+}
+
+/* A call of the page script's function or a read of its variable. */
+static HRESULT script_member(IHTMLDocument2 *doc, const WCHAR *name, WORD flags, VARIANT *args, int nargs, VARIANT *out)
+{
+    IDispatch *script = NULL;
+    DISPID id;
+    LPOLESTR n = (LPOLESTR)name;
+    DISPPARAMS dp = { args, NULL, nargs, 0 };
+    HRESULT r = IHTMLDocument2_get_Script(doc, &script);
+    VariantInit(out);
+    if (FAILED(r) || !script)
+        return FAILED(r) ? r : E_POINTER;
+    r = IDispatch_GetIDsOfNames(script, &IID_NULL, &n, 1, 0, &id);
+    if (SUCCEEDED(r))
+        r = IDispatch_Invoke(script, id, &IID_NULL, 0, flags, &dp, out, NULL, NULL);
+    IDispatch_Release(script);
+    return r;
+}
+
+/* Stage 3: page F's DOM. */
+static void dom_test(void)
+{
+    IHTMLDocument2 *doc = document();
+    IHTMLDocument3 *d3 = NULL;
+    IHTMLElement *body = NULL, *h = NULL, *btn = NULL, *out = NULL, *p = NULL;
+    IHTMLElementCollection *all = NULL;
+    IHTMLInputElement *input = NULL, *not_input = NULL;
+    IHTMLWindow2 *win = NULL;
+    IHTMLStyle *style = NULL;
+    IHTMLDOMNode *bnode = NULL, *pnode = NULL, *added = NULL;
+    IHTMLElement2 *out2 = NULL;
+    IDispatch *item = NULL;
+    VARIANT v, v2, args[2];
+    BSTR b = NULL;
+    long len = 0;
+    char t[300];
+    HRESULT r;
+    VARIANT_BOOL ok;
+
+    check(doc != NULL, "Document of page F");
+    if (!doc)
+        return;
+    handler_doc = doc;
+    r = IHTMLDocument2_get_body(doc, &body);
+    if (body)
+        r = IHTMLElement_get_tagName(body, &b);
+    bstr_text(r, b, t, sizeof t);
+    say("  body: %s", t);
+    check(strcmp(t, "BODY") == 0, "IHTMLDocument2::get_body, IHTMLElement::get_tagName");
+
+    r = IHTMLDocument2_get_all(doc, &all);
+    if (all)
+        IHTMLElementCollection_get_length(all, &len);
+    say("  all: %08lx, %ld elements", r, len);
+    check(len >= 10, "document.all's length");
+    VariantInit(&v);
+    V_VT(&v) = VT_BSTR;
+    V_BSTR(&v) = SysAllocString(L"name");
+    VariantInit(&v2);
+    V_VT(&v2) = VT_ERROR;
+    V_ERROR(&v2) = DISP_E_PARAMNOTFOUND;
+    if (all)
+        IHTMLElementCollection_item(all, v, v2, &item);
+    VariantClear(&v);
+    if (item) {
+        IDispatch_QueryInterface(item, &IID_IHTMLInputElement, (void **)&input);
+        IDispatch_Release(item);
+    }
+    check(input != NULL, "all.item('name') is an IHTMLInputElement");
+    if (input) {
+        r = IHTMLInputElement_get_value(input, &b);
+        bstr_text(r, b, t, sizeof t);
+        check(strcmp(t, "Ann") == 0, "IHTMLInputElement::get_value");
+        b = SysAllocString(L"Bob");
+        IHTMLInputElement_put_value(input, b);
+        SysFreeString(b);
+    }
+
+    IHTMLDocument2_QueryInterface(doc, &IID_IHTMLDocument3, (void **)&d3);
+    check(d3 != NULL, "the Document's IHTMLDocument3");
+    if (!d3)
+        goto done;
+    h = by_id(d3, L"h");
+    inner_text(h, t, sizeof t);
+    check(strcmp(t, "Form") == 0, "getElementById, get_innerText");
+    if (h)
+        IHTMLElement_QueryInterface(h, &IID_IHTMLInputElement, (void **)&not_input);
+    check(h && not_input == NULL, "a heading is no IHTMLInputElement");
+
+    btn = by_id(d3, L"btn");
+    if (btn)
+        say("  click: %08lx", IHTMLElement_click(btn));
+    inner_text(h, t, sizeof t);
+    say("  after click: %s", t);
+    check(strcmp(t, "clicked:Bob") == 0, "click() runs the page's handler, which sees the value put");
+
+    b = SysAllocString(L"<b>New</b> text");
+    if (h)
+        IHTMLElement_put_innerHTML(h, b);
+    SysFreeString(b);
+    inner_text(h, t, sizeof t);
+    check(strcmp(t, "New text") == 0, "put_innerHTML");
+
+    if (h)
+        IHTMLElement_get_style(h, &style);
+    if (style) {
+        VariantInit(&v);
+        V_VT(&v) = VT_BSTR;
+        V_BSTR(&v) = SysAllocString(L"red");
+        IHTMLStyle_put_color(style, v);
+        VariantClear(&v);
+        IHTMLStyle_get_color(style, &v);
+        text_of(&v, t, sizeof t);
+        VariantClear(&v);
+    }
+    check(style && strcmp(t, "red") == 0, "IHTMLStyle color");
+
+    b = SysAllocString(L"p");
+    IHTMLDocument2_createElement(doc, b, &p);
+    SysFreeString(b);
+    if (p && body) {
+        b = SysAllocString(L"added here");
+        IHTMLElement_put_innerText(p, b);
+        SysFreeString(b);
+        IHTMLElement_QueryInterface(body, &IID_IHTMLDOMNode, (void **)&bnode);
+        IHTMLElement_QueryInterface(p, &IID_IHTMLDOMNode, (void **)&pnode);
+        if (bnode && pnode)
+            IHTMLDOMNode_appendChild(bnode, pnode, &added);
+    }
+    inner_text(body, t, sizeof t);
+    check(added != NULL && strstr(t, "added here") != NULL, "createElement, IHTMLDOMNode::appendChild");
+
+    r = IHTMLDocument2_get_parentWindow(doc, &win);
+    if (win) {
+        BSTR code = SysAllocString(L"counter = add(counter, 4)"), lang = SysAllocString(L"JavaScript");
+        VariantInit(&v);
+        say("  execScript: %08lx", IHTMLWindow2_execScript(win, code, lang, &v));
+        VariantClear(&v);
+        SysFreeString(code);
+        SysFreeString(lang);
+    }
+    script_member(doc, L"counter", DISPATCH_PROPERTYGET, NULL, 0, &v);
+    say("  counter: vt %d, %ld", V_VT(&v), V_VT(&v) == VT_I4 ? V_I4(&v) : -1);
+    check(V_VT(&v) == VT_I4 && V_I4(&v) == 7, "parentWindow.execScript, Script's variable");
+    VariantClear(&v);
+    VariantInit(&args[0]);
+    VariantInit(&args[1]);
+    V_VT(&args[0]) = VT_I4;
+    V_I4(&args[0]) = 3;
+    V_VT(&args[1]) = VT_I4;
+    V_I4(&args[1]) = 2;
+    script_member(doc, L"add", DISPATCH_METHOD, args, 2, &v);
+    check(V_VT(&v) == VT_I4 && V_I4(&v) == 5, "Script's function called by IDispatch");
+    VariantClear(&v);
+
+    get_prop((IDispatch *)doc, L"title", &v);
+    text_of(&v, t, sizeof t);
+    VariantClear(&v);
+    check(strcmp(t, "Page F") == 0, "the Document's title by IDispatch");
+
+    out = by_id(d3, L"out");
+    if (out) {
+        VariantInit(&v);
+        V_VT(&v) = VT_DISPATCH;
+        V_DISPATCH(&v) = &handler;
+        say("  put_onclick: %08lx", IHTMLElement_put_onclick(out, v));
+        IHTMLElement_QueryInterface(out, &IID_IHTMLElement2, (void **)&out2);
+        if (out2) {
+            b = SysAllocString(L"onclick");
+            say("  attachEvent: %08lx", IHTMLElement2_attachEvent(out2, b, &handler, &ok));
+            SysFreeString(b);
+        }
+        IHTMLElement_click(out);
+    }
+    check(clicks == 2 && strcmp(click_src, "out") == 0, "the program's handlers (onclick, attachEvent) and window.event");
+
+done:
+    handler_doc = NULL;
+    if (added) IHTMLDOMNode_Release(added);
+    if (pnode) IHTMLDOMNode_Release(pnode);
+    if (bnode) IHTMLDOMNode_Release(bnode);
+    if (out2) IHTMLElement2_Release(out2);
+    if (out) IHTMLElement_Release(out);
+    if (p) IHTMLElement_Release(p);
+    if (style) IHTMLStyle_Release(style);
+    if (win) IHTMLWindow2_Release(win);
+    if (btn) IHTMLElement_Release(btn);
+    if (h) IHTMLElement_Release(h);
+    if (input) IHTMLInputElement_Release(input);
+    if (all) IHTMLElementCollection_Release(all);
+    if (body) IHTMLElement_Release(body);
+    if (d3) IHTMLDocument3_Release(d3);
+    IHTMLDocument2_Release(doc);
+}
 
 /* ---- The test ---- */
 
@@ -579,6 +860,12 @@ static void next_step(void)
         break;
     case 11:
         check(strcmp(report, "about:About") == 0, "about: with HTML");
+        go("IE32F.HTM");
+        break;
+    case 12:
+        location(url, title);
+        check(strcmp(title, "Page F") == 0, "on page F");
+        dom_test();
         finish();
         break;
     }
@@ -605,7 +892,7 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT m, WPARAM wp, LPARAM lp)
         return 0;
     case WM_APP:
         /* DocumentComplete: the steps that wait for it. */
-        if ((step <= 5 && step != 3) || step == 7)
+        if ((step <= 5 && step != 3) || step == 7 || step == 11)
             next_step();
         return 0;
     case WM_APP + 1:
@@ -665,6 +952,11 @@ int main(int argc, char **argv)
         page("IE32B.HTM", "<html><head><title>Page B</title></head><body><h1>Page B</h1><p>The second page.</p></body></html>");
         page("IE32D.HTM", "<html><head><title>Page D</title></head><body><h1>Page D</h1><script>setTimeout(function(){location.href='IE32E.HTM';},300);</script></body></html>");
         page("IE32E.HTM", "<html><head><title>Page E</title></head><body><h1>Page E</h1><p>A script brought you here.</p></body></html>");
+        page("IE32F.HTM", "<html><head><title>Page F</title></head><body><h1 id=\"h\">Form</h1>"
+                          "<form id=\"f\"><input id=\"name\" name=\"name\" value=\"Ann\"> <input type=\"checkbox\" id=\"cb\">"
+                          "<button id=\"btn\" type=\"button\" onclick=\"document.getElementById('h').innerText='clicked:'+document.getElementById('name').value\">Go</button></form>"
+                          "<div id=\"out\">Click here</div>"
+                          "<script>function add(a, b) { return a + b; } var counter = 3;</script></body></html>");
     }
     OleInitialize(NULL);
     site.client.lpVtbl = &cs_vtbl;

@@ -97,7 +97,7 @@ const WM_PAINT: u32 = 0x000F;
 const WM_ERASEBKGND: u32 = 0x0014;
 /// A line from WebRS2: wParam the pipe it came on, lParam a boxed
 /// Vec<u8> (0: the pipe ended).
-const WM_LINE: u32 = 0x8000 + 0x1E1;
+pub const WM_LINE: u32 = 0x8000 + 0x1E1;
 /// What the program wrote into the document goes to the page.
 const WM_FLUSH: u32 = 0x8000 + 0x1E2;
 
@@ -384,6 +384,11 @@ fn unescape(s: &str) -> String {
     o
 }
 
+/// Whether WebRS2 is there to ask.
+pub fn connected(b: &Browser) -> bool {
+    b.st().view.pipe != 0
+}
+
 /// Have the window send what was written to the page once the program's
 /// writes of this moment are done; false without a window.
 pub fn post_flush(b: &Browser) -> bool {
@@ -506,6 +511,7 @@ fn on_line(b: &Browser, f: &[String]) {
             let refs: Vec<&str> = line.iter().map(String::as_str).collect();
             send(b, &refs);
         }
+        "r" => crate::dom::answered(b, f),
         "ready" => {
             let st = b.st();
             st.view.page = a1.parse().unwrap_or(0);
@@ -518,6 +524,7 @@ fn on_line(b: &Browser, f: &[String]) {
             }
         }
         "begin" => {
+            crate::dom::new_page(b);
             let st = b.st();
             if st.quiet > 0 {
                 // HTML from the program: no events.

@@ -130,7 +130,7 @@ unsafe extern "stdcall" {
     #[link_name = "W32OLE.VariantCopy"]
     pub fn VariantCopy(d: *mut Variant, s: *const Variant) -> u32;
     #[link_name = "W32OLE.VariantCopyInd"]
-    fn VariantCopyInd(d: *mut Variant, s: *const Variant) -> u32;
+    pub fn VariantCopyInd(d: *mut Variant, s: *const Variant) -> u32;
     #[link_name = "W32OLE.VariantChangeType"]
     fn VariantChangeType(d: *mut Variant, s: *const Variant, flags: u16, vt: u16) -> u32;
     #[link_name = "W32KERN.OutputDebugStringA"]

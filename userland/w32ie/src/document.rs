@@ -1,8 +1,9 @@
-//! The document of the WebBrowser control's page (its Document property):
-//! for now what programs use to give it HTML of their own:
-//! IHTMLDocument2's write, writeln, open and close (and by IDispatch),
-//! IPersistStreamInit::Load, and ICustomDoc::SetUIHandler. The page's DOM
-//! is not here: the members that would need it say E_NOTIMPL.
+//! The document of the WebBrowser control's page (its Document property).
+//! What programs use to give it HTML of their own is here: IHTMLDocument2's
+//! write, writeln, open and close (and by IDispatch), URL, readyState,
+//! IPersistStreamInit::Load, and ICustomDoc::SetUIHandler. Its other
+//! members, and its other interfaces (IHTMLDocument3...), are the page's
+//! document's (dom.rs).
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
@@ -63,7 +64,7 @@ pub fn get(b: &Browser) -> u32 {
     let st = b.st();
     if st.doc == 0 {
         let d = Box::new(Doc {
-            vtbls: [DOC_VTBL.0.as_ptr(), PSI_VTBL.0.as_ptr(), CUSTOM_VTBL.0.as_ptr()],
+            vtbls: [crate::dom_gen::VT_DOC.0.as_ptr(), PSI_VTBL.0.as_ptr(), CUSTOM_VTBL.0.as_ptr()],
             refs: AtomicU32::new(1),
             browser: AtomicU32::new(b.unk()),
             st: UnsafeCell::new(DocState::default()),
@@ -72,6 +73,16 @@ pub fn get(b: &Browser) -> u32 {
     }
     add_ref(st.doc);
     st.doc
+}
+
+/// Whether an interface pointer is a Document's IHTMLDocument2.
+pub fn is_doc(p: u32) -> bool {
+    p != 0 && unsafe { *(p as *const *const Fp) } == crate::dom_gen::VT_DOC.0.as_ptr()
+}
+
+/// The browser of a Document's IHTMLDocument2.
+pub fn browser_of<'a>(p: u32) -> Option<&'a Browser> {
+    if is_doc(p) { obj(p, 0).browser() } else { None }
 }
 
 /// The browser goes.
@@ -129,6 +140,14 @@ fn qi(d: &Doc, iid: *const Guid, out: *mut u32) -> u32 {
         OFF_PSI
     } else if g == IID_ICUSTOMDOC {
         OFF_CUSTOM
+    } else if let (Some(i), Some(b)) = (crate::dom::iface_of(&g), d.browser()) {
+        if i == crate::dom_gen::I_IHTMLDOCUMENT3 || i == crate::dom_gen::I_IHTMLDOMNODE {
+            put(out, crate::dom::object(b, 0, "document", i));
+            return S_OK;
+        }
+        log!("Document QueryInterface {}: no", crate::guid_str(&g));
+        put(out, 0);
+        return E_NOINTERFACE;
     } else {
         log!("Document QueryInterface {}: no", crate::guid_str(&g));
         put(out, 0);
@@ -185,10 +204,6 @@ fn bstr_out(out: *mut u32, s: &[u16]) -> u32 {
     S_OK
 }
 
-fn title(d: &Doc) -> Wide {
-    d.browser().map(|b| b.st().title.clone()).unwrap_or_default()
-}
-
 fn url(d: &Doc) -> Wide {
     d.browser().map(|b| b.st().url.clone()).unwrap_or_default()
 }
@@ -199,14 +214,6 @@ fn ready(d: &Doc) -> &'static str {
         Some(browser::READYSTATE_LOADING) => "loading",
         _ => "uninitialized",
     }
-}
-
-unsafe extern "C" fn get_title(this: u32, out: *mut u32) -> u32 {
-    bstr_out(out, &title(obj(this, 0)))
-}
-
-unsafe extern "C" fn put_title(_this: u32, _t: u32) -> u32 {
-    S_OK
 }
 
 unsafe extern "C" fn get_ready(this: u32, out: *mut u32) -> u32 {
@@ -246,7 +253,7 @@ fn write(d: &Doc, text: &[u16], line: bool) -> u32 {
 }
 
 /// The strings of a SAFEARRAY of VARIANTs, one after the other.
-fn array_text(sa: u32) -> Wide {
+pub fn array_text(sa: u32) -> Wide {
     let mut t = Wide::new();
     if sa == 0 {
         return t;
@@ -308,7 +315,7 @@ unsafe extern "C" fn doc_close(this: u32) -> u32 {
 
 // ---- IDispatch ----
 
-const NAMES: &[(&str, i32)] = &[("write", 1054), ("writeln", 1055), ("open", 1056), ("close", 1057), ("clear", 1058), ("title", 1012), ("URL", 1025), ("readyState", 1018)];
+const NAMES: &[(&str, i32)] = &[("write", 1054), ("writeln", 1055), ("open", 1056), ("close", 1057), ("clear", 1058), ("URL", 1025), ("readyState", 1018)];
 
 unsafe extern "C" fn doc_tic(_this: u32, n: *mut u32) -> u32 {
     put(n, 0);
@@ -316,22 +323,24 @@ unsafe extern "C" fn doc_tic(_this: u32, n: *mut u32) -> u32 {
 }
 
 unsafe extern "C" fn doc_ids(_this: u32, _iid: u32, names: *const u32, n: u32, _lcid: u32, ids: *mut i32) -> u32 {
-    let mut r = S_OK;
     for i in 0..n as usize {
         let name = show(&wide(unsafe { *names.add(i) }));
-        let id = NAMES.iter().find(|(k, _)| k.eq_ignore_ascii_case(&name)).map(|p| p.1);
-        if id.is_none() {
-            log!("Document GetIDsOfNames {name}: unknown");
-            r = DISP_E_UNKNOWNNAME;
-        }
-        unsafe { ids.add(i).write(id.unwrap_or(-1)) };
+        // The others are the page's document's.
+        let id = NAMES.iter().find(|(k, _)| k.eq_ignore_ascii_case(&name)).map_or_else(|| crate::dom::dispid(&name), |p| p.1);
+        unsafe { ids.add(i).write(id) };
     }
-    r
+    S_OK
 }
 
 #[allow(clippy::too_many_arguments)]
-unsafe extern "C" fn doc_inv(this: u32, id: i32, _iid: u32, _lcid: u32, flags: u32, params: *const [u32; 4], result: *mut Variant, _exc: u32, _argerr: u32) -> u32 {
+unsafe extern "C" fn doc_inv(this: u32, id: i32, _iid: u32, _lcid: u32, flags: u32, params: *const [u32; 4], result: *mut Variant, exc: *mut u32, _argerr: u32) -> u32 {
     let d = obj(this, 0);
+    if !NAMES.iter().any(|n| n.1 == id) {
+        return match d.browser() {
+            Some(b) => crate::dom::invoke(b, u32::MAX, 0, id, flags, params, result, exc),
+            None => DISP_E_MEMBERNOTFOUND,
+        };
+    }
     let (args, count) = if params.is_null() { (0, 0) } else { unsafe { ((*params)[0], (*params)[2]) } };
     // The arguments in the order given (DISPPARAMS has them last first).
     let arg = |i: u32| (args + (count - 1 - i) * 16) as *const Variant;
@@ -355,11 +364,6 @@ unsafe extern "C" fn doc_inv(this: u32, id: i32, _iid: u32, _lcid: u32, flags: u
         }
         1057 => close(d),
         1058 => S_OK,
-        1012 if put_prop => S_OK,
-        1012 => {
-            out = Variant::str(&title(d));
-            S_OK
-        }
         1025 if put_prop => match (d.browser(), var_text(arg(0))) {
             (Some(b), Some(u)) if count > 0 => browser::navigate_to(b, u),
             _ => E_INVALIDARG,
@@ -450,8 +454,6 @@ com_thunks! {
     __doc_ti => notimpl, 16;
     __doc_ids => doc_ids, 24;
     __doc_inv => doc_inv, 36;
-    __doc_ptitle => put_title, 8;
-    __doc_title => get_title, 8;
     __doc_rs => get_ready, 8;
     __doc_purl => put_url, 8;
     __doc_url => get_url, 8;
@@ -459,13 +461,8 @@ com_thunks! {
     __doc_writeln => doc_writeln, 8;
     __doc_open => doc_open, 60;
     __doc_close => doc_close, 4;
-    __dn_ok4 => ok, 4;
+    __doc_clear => ok, 4;
     __dn8 => notimpl, 8;
-    __dn12 => notimpl, 12;
-    __dn16 => notimpl, 16;
-    __dn20 => notimpl, 20;
-    __dn32 => notimpl, 32;
-    __dn60 => notimpl, 60;
     __dpsi_qi => dpsi_qi, 12;
     __dpsi_ar => dpsi_ar, 4;
     __dpsi_rel => dpsi_rel, 4;
@@ -479,25 +476,6 @@ com_thunks! {
     __cd_rel => cd_rel, 4;
     __cd_set => cd_set, 8;
 }
-
-/// IHTMLDocument2 (IDispatch, IHTMLDocument's get_Script, then its own).
-static DOC_VTBL: Vtbl<116> = Vtbl([
-    __doc_qi, __doc_ar, __doc_rel, __doc_tic, __doc_ti, __doc_ids, __doc_inv, __dn8,
-    __dn8, __dn8, __dn8, __dn8, __dn8, __dn8, __dn8, __dn8,
-    __doc_ptitle, __doc_title, __dn8, __dn8, __dn8, __dn8, __doc_rs, __dn8,
-    __dn8, __dn8, __dn20, __dn8, __dn20, __dn8, __dn20, __dn8,
-    __dn20, __dn8, __dn20, __dn8, __dn8, __dn8, __dn8, __doc_purl,
-    __doc_url, __dn8, __dn8, __dn8, __dn8, __dn8, __dn8, __dn8,
-    __dn8, __dn8, __dn8, __dn8, __dn8, __dn8, __dn8, __dn8,
-    __dn8, __dn8, __dn8, __doc_write, __doc_writeln, __doc_open, __doc_close, __dn_ok4,
-    __dn12, __dn12, __dn12, __dn12, __dn12, __dn12, __dn32, __dn12,
-    __dn12, __dn20, __dn8, __dn20, __dn8, __dn20, __dn8, __dn20,
-    __dn8, __dn20, __dn8, __dn20, __dn8, __dn20, __dn8, __dn20,
-    __dn8, __dn20, __dn8, __dn20, __dn8, __dn20, __dn8, __dn20,
-    __dn8, __dn20, __dn8, __dn20, __dn8, __dn20, __dn8, __dn20,
-    __dn8, __dn20, __dn8, __dn16, __dn8, __dn8, __dn20, __dn8,
-    __dn20, __dn8, __dn8, __dn16,
-]);
 
 static PSI_VTBL: Vtbl<9> = Vtbl([__dpsi_qi, __dpsi_ar, __dpsi_rel, __dpsi_cid, __dpsi_dirty, __dpsi_load, __dpsi_save, __dn8, __dpsi_ok4]);
 
