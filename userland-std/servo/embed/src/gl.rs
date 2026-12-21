@@ -130,7 +130,13 @@ pub struct Context {
     glow: Arc<glow::Context>,
     size: Cell<PhysicalSize<u32>>,
     target: RefCell<Target>,
+    overlay: RefCell<Vec<Patch>>,
 }
+
+/// A rectangle drawn over the picture when it is shown (not into it): x and
+/// y of its top left corner, width and height, in pixels from the top left,
+/// and its colour, 0xRRGGBB.
+pub type Patch = [i32; 5];
 
 impl Context {
     /// `window`: the PM window that `present` draws in, if any.
@@ -163,8 +169,13 @@ impl Context {
             if status != gl::FRAMEBUFFER_COMPLETE {
                 return Err(format!("incomplete framebuffer: {status:#x}"));
             }
-            Ok(Context { egl, display, context, surface, gleam, glow, size: Cell::new(size), target: RefCell::new(target) })
+            Ok(Context { egl, display, context, surface, gleam, glow, size: Cell::new(size), target: RefCell::new(target), overlay: RefCell::default() })
         }
+    }
+
+    /// What is drawn over the picture from the next `present` on.
+    pub fn set_overlay(&self, patches: Vec<Patch>) {
+        *self.overlay.borrow_mut() = patches;
     }
 
     /// "OpenGL version on renderer".
@@ -227,6 +238,19 @@ impl RenderingContext for Context {
         gl.bind_framebuffer(gl::READ_FRAMEBUFFER, self.target.borrow().framebuffer);
         gl.bind_framebuffer(gl::DRAW_FRAMEBUFFER, 0);
         gl.blit_framebuffer(0, 0, w, h, 0, 0, w, h, gl::COLOR_BUFFER_BIT, gl::NEAREST);
+        let overlay = self.overlay.borrow();
+        if !overlay.is_empty() {
+            gl.enable(gl::SCISSOR_TEST);
+            for &[x, y, pw, ph, c] in overlay.iter() {
+                if pw > 0 && ph > 0 {
+                    // (OpenGL counts rows from the bottom.)
+                    gl.scissor(x, h - y - ph, pw, ph);
+                    gl.clear_color(((c >> 16) & 255) as f32 / 255.0, ((c >> 8) & 255) as f32 / 255.0, (c & 255) as f32 / 255.0, 1.0);
+                    gl.clear(gl::COLOR_BUFFER_BIT);
+                }
+            }
+            gl.disable(gl::SCISSOR_TEST);
+        }
         unsafe { (self.egl.swap_buffers)(self.display, self.surface) };
         self.prepare_for_rendering();
     }

@@ -19,6 +19,7 @@ webpki-roots = "1"
 dpi = "0.1"
 url = "2"
 log = { version = "0.4", features = ["std"] }
+stylo_static_prefs = "0.25"
 
 [build-dependencies]
 os2-rc = { path = "../../../crates/os2-rc", features = ["host"] }

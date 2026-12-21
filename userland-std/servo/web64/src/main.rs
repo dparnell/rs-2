@@ -24,6 +24,7 @@ mod download;
 mod icons;
 mod keys;
 mod pm;
+mod scrollers;
 mod tools;
 
 use std::cell::{Cell, OnceCell, RefCell};
@@ -46,6 +47,7 @@ use buttons::Icon;
 use download::Download;
 use embed::gl;
 use pm::{Item, Low, high16, low16, send, z};
+use scrollers::{Bar, Part, Scrolled};
 use tools::Tools;
 
 os2::app_type!(PM);
@@ -105,6 +107,8 @@ const WM_RS2_HWHEEL: ULONG = 0x0ffa;
 const SPTR_RS2_HAND: ULONG = 43;
 
 const TIMER_MENU: ULONG = 1;
+/// The page is being searched for elements that scroll: measure again.
+const TIMER_MEASURE: ULONG = 2;
 
 const TABS_H: i32 = 26;
 const TOOLBAR_H: i32 = 36;
@@ -163,6 +167,12 @@ struct App {
     scroll_news: Cell<bool>,
     /// A scroll bar's slider is being dragged.
     dragging: Cell<bool>,
+    /// The bars of elements in the page, the one under the mouse, and the
+    /// one whose thumb is dragged: where the mouse took it (along the bar)
+    /// and how far its element was scrolled then and is now.
+    inner: RefCell<Vec<Bar>>,
+    hot: Cell<Option<usize>>,
+    grab: RefCell<Option<Grab>>,
     servo: RefCell<Option<Servo>>,
     context: OnceCell<Rc<gl::Context>>,
     tabs: RefCell<Vec<WebView>>,
@@ -202,38 +212,17 @@ struct Shown {
     current: usize,
 }
 
-/// How far the page is scrolled, how big it is and its window (CSS pixels),
-/// and whether it does not scroll down or across of its own will.
-#[derive(Default, PartialEq, Clone, Copy, Debug)]
-struct Scrolled {
-    x: f64,
-    y: f64,
-    w: f64,
-    h: f64,
-    vw: f64,
-    vh: f64,
-    fixed_x: bool,
-    fixed_y: bool,
-}
-
-impl Scrolled {
-    fn down(&self) -> bool {
-        !self.fixed_y && self.h > self.vh + 1.0
-    }
-    fn across(&self) -> bool {
-        !self.fixed_x && self.w > self.vw + 1.0
-    }
-}
-
-/// Asks the page for a [`Scrolled`].
-const MEASURE: &str = "(function(){var d=document,e=d.scrollingElement||d.documentElement;if(!e)return '';\
-var c=[d.documentElement,d.body].map(function(n){return n?getComputedStyle(n):null});\
-function f(p){return c.some(function(s){return s&&(s[p]=='hidden'||s[p]=='clip')})?1:0}\
-return [scrollX,scrollY,e.scrollWidth,e.scrollHeight,innerWidth,innerHeight,f('overflowX'),f('overflowY')].join(',')})()";
-
 /// What a scroll bar's numbers are in pixels (they are 16-bit).
 fn scroll_unit(total: f64) -> f64 {
     (total / 30000.0).ceil().max(1.0)
+}
+
+struct Grab {
+    index: usize,
+    bar: Bar,
+    from: i32,
+    at: f64,
+    to: f64,
 }
 
 #[derive(Default)]
@@ -521,7 +510,8 @@ impl App {
 
     fn cursor_changed(&self, p: &Pane, c: Cursor) {
         p.cursor.set(pointer(c));
-        if p.inside.get() && !(self.tools.picking.get() && p.hwnd == self.page.hwnd) {
+        let on_bar = p.hwnd == self.page.hwnd && (self.hot.get().is_some() || self.grab.borrow().is_some());
+        if p.inside.get() && !on_bar && !(self.tools.picking.get() && p.hwnd == self.page.hwnd) {
             unsafe { WinSetPointer(HWND_DESKTOP, p.cursor.get()) };
         }
     }
@@ -592,31 +582,123 @@ impl App {
         let Some(t) = self.tab() else { return };
         self.measuring.set(true);
         let id = t.id();
-        t.evaluate_javascript(MEASURE, move |r| {
+        t.evaluate_javascript(scrollers::MEASURE, move |r| {
             let Some(a) = app() else { return };
             a.measuring.set(false);
             if a.tab().is_none_or(|t| t.id() != id) {
                 a.measure_again.set(true);
                 return;
             }
-            let n: Vec<f64> = match &r {
-                Ok(JSValue::String(s)) => s.split(',').filter_map(|v| v.parse().ok()).collect(),
-                _ => Vec::new(),
+            let m = match &r {
+                Ok(JSValue::String(s)) => scrollers::parse(s),
+                _ => scrollers::Measured::default(),
             };
-            let new = match n[..] {
-                [x, y, w, h, vw, vh, fx, fy] => Scrolled { x, y, w, h, vw, vh, fixed_x: fx != 0.0, fixed_y: fy != 0.0 },
-                _ => Scrolled::default(),
-            };
-            if new != a.scroll.get() {
-                a.scroll.set(new);
+            if m.page != a.scroll.get() {
+                a.scroll.set(m.page);
                 a.scroll_news.set(true);
+            }
+            let changed = {
+                let old = a.inner.borrow();
+                old.len() != m.bars.len() || old.iter().zip(&m.bars).any(|(x, y)| x.track != y.track || x.clip != y.clip || x.at != y.at || x.max != y.max || x.thumb_colour != y.thumb_colour || x.track_colour != y.track_colour)
+            };
+            if changed {
+                *a.inner.borrow_mut() = m.bars;
+                a.scroll_news.set(true);
+            }
+            if m.scanning {
+                unsafe { WinStartTimer(a.hab, a.client, TIMER_MEASURE, 150) };
             }
             Waker.wake();
         });
     }
 
+    /// Draw the bars of elements over the page as they are now.
+    fn show_inner(&self) {
+        let grab = self.grab.borrow().as_ref().map(|g| (g.index, g.to));
+        let patches = scrollers::overlay(&self.inner.borrow(), self.hot.get(), grab);
+        let ctx = self.context();
+        ctx.set_overlay(patches);
+        ctx.present();
+    }
+
+    /// The mouse in the page: true if a bar of an element takes it.
+    fn inner_mouse(&self, m: ULONG, x: i32, y: i32) -> bool {
+        // (The thumb follows the mouse also off the bar.)
+        let dragging = self.grab.borrow().as_ref().map(|g| (g.bar.down, g.from, g.at, g.bar.per_pixel(), g.bar.max));
+        if let Some((down, from, at, per, max)) = dragging {
+            let along = if down { y } else { x };
+            let to = (at + (along - from) as f64 * per).clamp(0.0, max);
+            let up = m == WM_BUTTON1UP;
+            if m == WM_MOUSEMOVE || up {
+                let script = {
+                    let mut g = self.grab.borrow_mut();
+                    let g = g.as_mut().unwrap();
+                    g.to = to;
+                    scrollers::scroll_script(&g.bar, if up { SB_SLIDERPOSITION } else { SB_SLIDERTRACK }, to)
+                };
+                if up {
+                    self.grab.replace(None);
+                    unsafe { WinSetCapture(HWND_DESKTOP, 0) };
+                    self.measure_again.set(true);
+                }
+                if let (Some(t), Some(sc)) = (self.tab(), script) {
+                    t.evaluate_javascript(sc, |_| {});
+                }
+                self.show_inner();
+                unsafe { WinSetPointer(HWND_DESKTOP, WinQuerySysPointer(HWND_DESKTOP, SPTR_ARROW as LONG, 0)) };
+                Waker.wake();
+            }
+            return true;
+        }
+        let found = scrollers::at(&self.inner.borrow(), x, y);
+        let hot = found.map(|f| f.0);
+        if self.hot.replace(hot) != hot {
+            self.show_inner();
+        }
+        let Some((i, part)) = found else {
+            if m == WM_MOUSEMOVE {
+                // (Off a bar: the page's own pointer again.)
+                if hot.is_none() && self.page.inside.get() {
+                    unsafe { WinSetPointer(HWND_DESKTOP, self.page.cursor.get()) };
+                }
+            }
+            return false;
+        };
+        unsafe { WinSetPointer(HWND_DESKTOP, WinQuerySysPointer(HWND_DESKTOP, SPTR_ARROW as LONG, 0)) };
+        match m {
+            WM_BUTTON1DOWN | WM_BUTTON1DBLCLK => {
+                let bar = self.inner.borrow()[i].clone();
+                unsafe {
+                    WinSetFocus(HWND_DESKTOP, self.page.hwnd);
+                }
+                match part {
+                    Part::Thumb if bar.max > 0.0 => {
+                        unsafe { WinSetCapture(HWND_DESKTOP, self.page.hwnd) };
+                        let from = if bar.down { y } else { x };
+                        *self.grab.borrow_mut() = Some(Grab { index: i, from, at: bar.at, to: bar.at, bar });
+                        self.show_inner();
+                    }
+                    Part::Thumb => {}
+                    Part::Before | Part::After => {
+                        let what = if part == Part::Before { SB_PAGEUP } else { SB_PAGEDOWN };
+                        if let (Some(t), Some(sc)) = (self.tab(), scrollers::scroll_script(&bar, what, 0.0)) {
+                            t.evaluate_javascript(sc, |_| {});
+                            self.measure_again.set(true);
+                            Waker.wake();
+                        }
+                    }
+                }
+                true
+            }
+            // (Moves go to the page too, which may follow the mouse, and a
+            // release, which may end a press in the page.)
+            _ => false,
+        }
+    }
+
     /// Show the scroll bars that the page needs, and where it is.
     fn show_scroll(&self) {
+        self.show_inner();
         let s = self.scroll.get();
         let shown = [pm::visible(self.bars[0]), pm::visible(self.bars[1])];
         if shown != [s.down(), s.across()] {
@@ -1058,6 +1140,11 @@ impl App {
             t.hide();
         }
         self.current.set(i);
+        self.inner.borrow_mut().clear();
+        self.hot.set(None);
+        self.grab.replace(None);
+        self.context().set_overlay(Vec::new());
+        self.measure_again.set(true);
         new.show();
         new.resize(self.view_size());
         new.set_focused(true);
@@ -1441,6 +1528,13 @@ impl App {
     }
 
     fn leave_pane(&self, p: &Pane) {
+        if p.hwnd == self.page.hwnd {
+            // (Servo may not say so when the mouse has gone.)
+            pm::show(self.tip, false);
+        }
+        if p.hwnd == self.page.hwnd && self.grab.borrow().is_none() && self.hot.take().is_some() {
+            self.show_inner();
+        }
         if p.inside.replace(false) {
             self.input(p, InputEvent::MouseLeftViewport(MouseLeftViewportEvent::default()));
         }
@@ -1495,6 +1589,11 @@ unsafe extern "C" fn client_proc(h: HWND, m: ULONG, a: MPARAM, b: MPARAM) -> MRE
         WM_MENUEND if app.menu.borrow().is_some() => {
             // Its WM_COMMAND, if something was chosen, is still to come.
             unsafe { WinStartTimer(app.hab, h, TIMER_MENU, 300) };
+        }
+        WM_TIMER if low16(a) == TIMER_MEASURE => {
+            unsafe { WinStopTimer(app.hab, h, TIMER_MEASURE) };
+            app.measure_again.set(true);
+            Waker.wake();
         }
         WM_TIMER if low16(a) == TIMER_MENU => {
             unsafe { WinStopTimer(app.hab, h, TIMER_MENU) };
@@ -1578,6 +1677,12 @@ unsafe extern "C" fn view_proc(h: HWND, m: ULONG, a: MPARAM, b: MPARAM) -> MRESU
             _ => {}
         }
     }
+    if h == app.page.hwnd && matches!(m, WM_MOUSEMOVE | WM_BUTTON1DOWN | WM_BUTTON1DBLCLK | WM_BUTTON1UP) {
+        let (x, y) = pm::position(h, a);
+        if app.inner_mouse(m, x, y) {
+            return done;
+        }
+    }
     match m {
         WM_PAINT => unsafe {
             WinEndPaint(WinBeginPaint(h, 0, null_mut()));
@@ -1602,6 +1707,7 @@ unsafe extern "C" fn view_proc(h: HWND, m: ULONG, a: MPARAM, b: MPARAM) -> MRESU
         // (What PM makes of a click of button 2; Servo has made its own.)
         WM_CONTEXTMENU => done,
         WM_RS2_WHEEL | WM_RS2_HWHEEL => {
+            pm::show(app.tip, false);
             let notches = low16(b) as i16 as f64 / 120.0;
             if high16(b) & KC_CTRL != 0 {
                 app.zoom(Some(if notches > 0.0 { 1.1 } else { 1.0 / 1.1 }));
@@ -1972,6 +2078,9 @@ fn run(hab: HAB) -> Result<(), String> {
         measure_again: Cell::new(false),
         scroll_news: Cell::new(false),
         dragging: Cell::new(false),
+        inner: RefCell::default(),
+        hot: Cell::new(None),
+        grab: RefCell::new(None),
         tip: pm::child(client, WC_STATIC, "", SS_TEXT | (DT_CENTER | DT_VCENTER) as ULONG, ID_TIP as ULONG),
         servo: RefCell::default(),
         context: OnceCell::new(),
@@ -2019,6 +2128,8 @@ fn run(hab: HAB) -> Result<(), String> {
     let _ = a.context.set(Rc::new(context));
     let opts = Opts { certificate_path: Some(pem), config_dir: profile, ..Default::default() };
     let preferences = Preferences { session_history_max_length: pages_kept(), devtools_server_enabled: true, ..Default::default() };
+    // (So that pages' scrollbar-width and scrollbar-color count.)
+    stylo_static_prefs::set_pref!("layout.css.scrollbar-styling.enabled", true);
     let servo = ServoBuilder::default().opts(opts).preferences(preferences).event_loop_waker(Box::new(Waker)).build();
     *a.servo.borrow_mut() = Some(servo);
     // (On for a moment, so that Servo knows the tools are there.)

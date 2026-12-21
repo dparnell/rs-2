@@ -7765,6 +7765,7 @@ dependencies = [
  "serde_json",
  "servo",
  "servo-devtools",
+ "stylo_static_prefs",
  "url",
  "webpki-roots",
 ]

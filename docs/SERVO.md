@@ -224,17 +224,34 @@ or stick if the machine has 1 GB of memory, else WebRS2 (`OS2\APPS\WEB.EXE`).
 The desktop has a Web Browser object. With less than 1 GB the installer leaves
 WEB64 out. WEB64 running already opens the address in a new tab.
 
-**Scroll bars and buttons.** Servo draws no scroll bars, so WEB64 puts PM
-scroll bars to the right of the page and below it when the page is taller or
-wider than its window. They are hidden when the root or body element has
-`overflow: hidden` or `clip`. After each new frame WEB64 asks the page with a
-short script how far it is scrolled and how big it is. The bars scroll the
-page with `scrollBy` and `scrollTo`. Their numbers are 16-bit, so long pages
-count in steps of several pixels. Scrolling elements inside a page still have
-no bars of their own; the wheel and keys scroll them. The toolbar's buttons
-are windows of WEB64's own (`buttons.rs`). Their icons (`icons.rs`) are drawn
-smoothed, pixel by pixel, with a shaded field under the mouse and while
-pressed.
+**Scroll bars.** Servo draws none, so WEB64 does (`scrollers.rs`). The page's
+own are PM scroll bars to the right of it and below it. Elements inside it
+that scroll get bars drawn over Servo's picture at the right and bottom edges
+of their padding box, as with overlay scroll bars. WEB64 handles their mouse
+input itself: dragging the thumb, clicking the track to move a page, and
+showing a darker thumb under the mouse. Either kind follows CSS:
+`overflow: scroll` always shows a bar, without a thumb if there is nothing to
+scroll. `auto` shows one when the content is bigger than the box. `hidden`,
+`clip` and `visible` never do. `scrollbar-width: none` hides it, `thin` makes
+it narrower, and `scrollbar-color` colours it (Stylo's
+`layout.css.scrollbar-styling.enabled` is switched on for these). The
+page's overflow is the root element's, or the body's when the root's is
+`visible`.
+
+After each frame a script asks the page where everything is. It leaves out
+bars cut off by boxes that clip, and bars under another element (tested at
+one point of each bar). Finding the elements that may scroll means reading
+every element's style. On Wikipedia that takes 1.1 s in QEMU, so it runs in
+25 ms slices. It runs again only when a MutationObserver reports a change or
+the window has another size, and at most every 2 s. A new scrolling element
+can therefore take a few seconds to get its bar. Not covered: elements in
+frames, overflow that changes on `:hover` alone, and arrows at the ends of
+the bars drawn over the page. PM scroll bars have 16-bit numbers, so on long
+pages the page's own bar moves in steps of a few pixels.
+
+**Buttons.** The toolbar's buttons are windows of WEB64's own
+(`buttons.rs`). Their icons (`icons.rs`) are drawn smoothed, pixel by pixel,
+with a shaded field under the mouse and while pressed.
 
 **Memory.** A page takes 50 to 200 MB, and Servo keeps the last 20 of each tab
 alive for going back; WEB64 keeps 0 to 5, by the machine's memory
