@@ -1965,6 +1965,91 @@ static int child(void)
     return 7;
 }
 
+/* "ADV32 odschild": two threads say 300 things each with
+ * OutputDebugString at the same time (Delphi's IDE hung on that). */
+static DWORD WINAPI ods_thread(LPVOID arg)
+{
+    char b[40];
+    int i;
+    for (i = 1; i <= 300; i++) {
+        snprintf(b, sizeof b, "ods %s %d", (const char *)arg, i);
+        OutputDebugStringA(b);
+    }
+    return 0;
+}
+
+static int ods_child(void)
+{
+    HANDLE t = CreateThread(NULL, 0, ods_thread, "two", 0, NULL);
+    ods_thread("one");
+    WaitForSingleObject(t, INFINITE);
+    return 9;
+}
+
+/* A debugger of that, as Delphi's: each string read from the process,
+ * the thread's registers asked for. */
+static void debugging_threads(void)
+{
+    char self[MAX_PATH], cmd[MAX_PATH + 16], text[40];
+    STARTUPINFOA si;
+    PROCESS_INFORMATION pi;
+    DEBUG_EVENT ev;
+    HANDLE process = NULL, threads[8][2];
+    int nthreads = 0, said = 0, read_ok = 0, ctx_ok = 0, code = -1, n = 0, i;
+    SIZE_T got;
+
+    GetModuleFileNameA(NULL, self, sizeof self);
+    snprintf(cmd, sizeof cmd, "\"%s\" odschild", self);
+    memset(&si, 0, sizeof si);
+    si.cb = sizeof si;
+    if (!CreateProcessA(NULL, cmd, NULL, NULL, FALSE, DEBUG_ONLY_THIS_PROCESS, NULL, NULL, &si, &pi)) {
+        check("CreateProcess(DEBUG_ONLY_THIS_PROCESS), two threads", 0);
+        return;
+    }
+    while (n++ < 2000 && WaitForDebugEvent(&ev, 20000)) {
+        DWORD status = DBG_CONTINUE;
+        if (ev.dwDebugEventCode == CREATE_PROCESS_DEBUG_EVENT) {
+            process = ev.u.CreateProcessInfo.hProcess;
+            threads[nthreads][0] = (HANDLE)(UINT_PTR)ev.dwThreadId;
+            threads[nthreads++][1] = ev.u.CreateProcessInfo.hThread;
+            if (ev.u.CreateProcessInfo.hFile)
+                CloseHandle(ev.u.CreateProcessInfo.hFile);
+        } else if (ev.dwDebugEventCode == CREATE_THREAD_DEBUG_EVENT && nthreads < 8) {
+            threads[nthreads][0] = (HANDLE)(UINT_PTR)ev.dwThreadId;
+            threads[nthreads++][1] = ev.u.CreateThread.hThread;
+        } else if (ev.dwDebugEventCode == LOAD_DLL_DEBUG_EVENT) {
+            if (ev.u.LoadDll.hFile)
+                CloseHandle(ev.u.LoadDll.hFile);
+        } else if (ev.dwDebugEventCode == EXCEPTION_DEBUG_EVENT) {
+            if (ev.u.Exception.ExceptionRecord.ExceptionCode != EXCEPTION_BREAKPOINT)
+                status = DBG_EXCEPTION_NOT_HANDLED;
+        } else if (ev.dwDebugEventCode == OUTPUT_DEBUG_STRING_EVENT) {
+            said++;
+            memset(text, 0, sizeof text);
+            if (ReadProcessMemory(process, ev.u.DebugString.lpDebugStringData, text, 39, &got) && strncmp(text, "ods ", 4) == 0)
+                read_ok++;
+            for (i = 0; i < nthreads; i++) {
+                CONTEXT ctx;
+                ctx.ContextFlags = CONTEXT_FULL;
+                if ((DWORD)(UINT_PTR)threads[i][0] == ev.dwThreadId && GetThreadContext(threads[i][1], &ctx) && ctx.Eip)
+                    ctx_ok++;
+            }
+        } else if (ev.dwDebugEventCode == EXIT_PROCESS_DEBUG_EVENT) {
+            code = ev.u.ExitProcess.dwExitCode;
+            ContinueDebugEvent(ev.dwProcessId, ev.dwThreadId, status);
+            break;
+        }
+        ContinueDebugEvent(ev.dwProcessId, ev.dwThreadId, status);
+    }
+    checkv("two threads' OutputDebugString under a debugger: 600 events", said == 600, said);
+    checkv("each string read, each thread's registers", read_ok == 600 && ctx_ok == 600, read_ok * 1000 + ctx_ok);
+    checkv("then EXIT_PROCESS_DEBUG_EVENT", code == 9, code);
+    if (code != 9)
+        TerminateProcess(pi.hProcess, 1);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+}
+
 static void debugging(void)
 {
     char self[MAX_PATH], cmd[MAX_PATH + 16], text[32];
@@ -6345,6 +6430,22 @@ int main(int argc, char **argv)
         return logon_child(argv[2]);
     if (argc > 1 && strcmp(argv[1], "child") == 0)
         return child();
+    if (argc > 1 && strcmp(argv[1], "odschild") == 0)
+        return ods_child();
+    if (argc > 2 && strcmp(argv[1], "only") == 0) {
+        int i;
+#define ONLY(f) if (strcmp(argv[i], #f) == 0) RUN(f)
+        for (i = 2; i < argc; i++) {
+            ONLY(debugging);
+            ONLY(debugging_threads);
+            ONLY(hw_breakpoints);
+            ONLY(attaching);
+            ONLY(suspended_thread);
+        }
+        snprintf(b, sizeof b, "adv32 done: %d failure(s) in %d checks", failures, checks);
+        say(b);
+        return failures;
+    }
     if (argc > 1 && strcmp(argv[1], "hwchild") == 0)
         return hwchild();
     if (argc > 1 && strcmp(argv[1], "attachchild") == 0)
@@ -6383,6 +6484,7 @@ int main(int argc, char **argv)
     RUN(shell);
     RUN(kernel_more);
     RUN(debugging);
+    RUN(debugging_threads);
     RUN(hw_breakpoints);
     RUN(attaching);
     RUN(named_objects);

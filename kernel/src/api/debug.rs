@@ -490,7 +490,12 @@ pub fn hold(t: &Arc<Thread>, p: &Arc<Process>, f: &mut TrapFrame) {
     }
     let tid = t.tid;
     loop {
-        if t.exit_requested() {
+        // A thread in a must-complete section (PMWIN holding the PM lock
+        // every PM program shares) is not stopped before it leaves it:
+        // the debugger, drawing or posting before it continues, would
+        // wait for that lock for ever. It is held when DosExitMustComplete
+        // returns.
+        if t.exit_requested() || t.must_complete.load(Ordering::Relaxed) > 0 {
             return;
         }
         let mods = modules_of(p);

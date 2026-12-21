@@ -681,7 +681,10 @@ pub fn dos16_get_prty(c: &mut Ctx) -> u32 {
 /// the process's critical section. Called before returning to user mode.
 pub fn hold_if_needed(t: &Arc<crate::task::thread::Thread>, p: &Arc<Process>) {
     let blocked = || {
-        if t.exit_requested() || p.exitlist_tid.load(Ordering::Relaxed) == t.tid {
+        // In a must-complete section (the PM lock held) it goes on to
+        // DosExitMustComplete and is held there: a thread that suspended
+        // it, or holds the critical section, may need that lock.
+        if t.exit_requested() || p.exitlist_tid.load(Ordering::Relaxed) == t.tid || t.must_complete.load(Ordering::Relaxed) > 0 {
             return false;
         }
         let cs = p.critsec.lock().0;

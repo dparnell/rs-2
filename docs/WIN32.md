@@ -2718,6 +2718,15 @@ its time out); the session waits for ContinueDebugEvent before the
 debuggee goes on, as Windows keeps a debuggee stopped from an event to
 its continue.
 
+A stopped debuggee's other threads stop on their way back to user mode,
+except a thread in a must-complete section (DosEnterMustComplete): PMWIN
+holds the PM lock, which every PM program shares, in one, and a debugger
+that posts or draws before it continues would wait for that lock for
+ever (Delphi 7 did, with a debuggee whose threads posted messages and
+called OutputDebugString). Such a thread stops when DosExitMustComplete
+returns. SuspendThread and another thread's critical section wait for it
+the same way. ADV32 checks two threads' OutputDebugString under a debugger.
+
 | DosDebug | Windows |
 |----------|---------|
 | the program's DBG_N_ModuleLoad | CREATE_PROCESS_DEBUG_EVENT (a handle to the file, the process and thread 1, the image base, the TEB, the entry point, lpImageName) |

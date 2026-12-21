@@ -132,6 +132,10 @@ What is already done, by milestone. What is still to do is in
   select() checks its socket handles with the stack locked; DosDebug
   stops a running debuggee thread before it reads or writes its
   registers (STRESS smp, NETTEST race, APITEST check them)
+- done: a debuggee thread holding the PM lock (in a must-complete
+  section) is not stopped for its debugger, SuspendThread or another
+  thread's critical section before it lets the lock go; Delphi 7's
+  debugger hung on it (ADV32 debugging_threads)
 
 ## Milestone 2: storage and installed systems
 
