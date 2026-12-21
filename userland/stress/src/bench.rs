@@ -1,0 +1,321 @@
+//! Kernel microbenchmarks (`STRESS bench`): the time each core path takes,
+//! in microseconds per operation (DosTmrQueryTime), for comparing kernel
+//! builds. Checks nothing; prints one `BENCH name: N.NN us/op (count)`
+//! line per measurement.
+
+use core::ptr::{null, null_mut};
+use core::sync::atomic::{AtomicU32, Ordering};
+
+use os2::*;
+
+use crate::{join, run_child, thread};
+
+fn now() -> u64 {
+    let mut t = 0u64;
+    unsafe { DosTmrQueryTime(&mut t) };
+    t
+}
+
+fn freq() -> u64 {
+    let mut f = 0u32;
+    unsafe { DosTmrQueryFreq(&mut f) };
+    f.max(1) as u64
+}
+
+/// The part of a name that selects benchmarks (empty: all of them).
+struct Filter(AtomicU32, AtomicU32);
+
+impl Filter {
+    fn set(&self, f: &str) {
+        let f = alloc::string::String::from(f).leak();
+        self.0.store(f.as_ptr() as u32, Ordering::Relaxed);
+        self.1.store(f.len() as u32, Ordering::Relaxed);
+    }
+
+    fn wants(&self, name: &str) -> bool {
+        let (p, n) = (self.0.load(Ordering::Relaxed), self.1.load(Ordering::Relaxed));
+        if n == 0 {
+            return true;
+        }
+        let f = unsafe { core::slice::from_raw_parts(p as *const u8, n as usize) };
+        name.as_bytes().windows(f.len()).any(|w| w.eq_ignore_ascii_case(f))
+    }
+}
+
+static FILTER: Filter = Filter(AtomicU32::new(0), AtomicU32::new(0));
+
+/// Time `n` runs of `f` (after a few warm-up runs) and print the result.
+fn bench(name: &str, n: u32, mut f: impl FnMut(u32)) {
+    if !FILTER.wants(name) {
+        return;
+    }
+    for i in 0..(n / 16).clamp(1, 8) {
+        f(i);
+    }
+    let t0 = now();
+    for i in 0..n {
+        f(i);
+    }
+    let dt = now().wrapping_sub(t0);
+    report(name, n, dt);
+}
+
+fn report(name: &str, n: u32, ticks: u64) {
+    // Hundredths of a microsecond per operation.
+    let c = ticks * 100_000_000 / freq() / n.max(1) as u64;
+    println!("BENCH {name}: {}.{:02} us/op ({n})", c / 100, c % 100);
+}
+
+static PING: AtomicU32 = AtomicU32::new(0);
+static PONG: AtomicU32 = AtomicU32::new(0);
+static ROUNDS: AtomicU32 = AtomicU32::new(0);
+
+/// The other side of the semaphore ping-pong.
+unsafe extern "C" fn ponger(_: u32) {
+    let (ping, pong) = (PING.load(Ordering::Relaxed), PONG.load(Ordering::Relaxed));
+    for _ in 0..ROUNDS.load(Ordering::Relaxed) {
+        let mut c = 0;
+        unsafe {
+            DosWaitEventSem(ping, SEM_INDEFINITE_WAIT);
+            DosResetEventSem(ping, &mut c);
+            DosPostEventSem(pong);
+        }
+    }
+}
+
+unsafe extern "C" fn nothing(_: u32) {}
+
+static SHARED: AtomicU32 = AtomicU32::new(0);
+
+unsafe extern "C" fn mutex_hammer(n: u32) {
+    let m = SHARED.load(Ordering::Relaxed);
+    for _ in 0..n {
+        unsafe {
+            DosRequestMutexSem(m, SEM_INDEFINITE_WAIT);
+            DosReleaseMutexSem(m);
+        }
+    }
+}
+
+const FILE: &[u8] = b"C:\\BENCH.TMP\0";
+
+/// Only the benchmarks whose names contain `filter`; with `forever`,
+/// again and again.
+pub fn run_some(filter: &str, forever: bool) {
+    FILTER.set(filter);
+    loop {
+        run();
+        if !forever {
+            break;
+        }
+    }
+}
+
+pub fn run() {
+    // Calls that do (almost) nothing: the gate, dispatch and return.
+    bench("null call (DosQueryCurrentDisk)", 20000, |_| {
+        let (mut d, mut m) = (0, 0);
+        unsafe { DosQueryCurrentDisk(&mut d, &mut m) };
+    });
+    bench("DosQuerySysInfo", 20000, |_| {
+        let mut v = 0u32;
+        unsafe { DosQuerySysInfo(14, 14, &mut v, 4) };
+    });
+    bench("DosSleep(0)", 5000, |_| unsafe {
+        DosSleep(0);
+    });
+
+    // Semaphores without contention.
+    let mut ev = 0;
+    unsafe { DosCreateEventSem(null(), &mut ev, 0, 0) };
+    bench("event post+reset", 20000, |_| {
+        let mut c = 0;
+        unsafe {
+            DosPostEventSem(ev);
+            DosResetEventSem(ev, &mut c);
+        }
+    });
+    let mut mtx = 0;
+    unsafe { DosCreateMutexSem(null(), &mut mtx, 0, 0) };
+    bench("mutex request+release", 20000, |_| unsafe {
+        DosRequestMutexSem(mtx, SEM_INDEFINITE_WAIT);
+        DosReleaseMutexSem(mtx);
+    });
+
+    if FILTER.wants("sem ping-pong round trip") {
+        ping_pong();
+    }
+    if FILTER.wants("mutex, 2 threads") {
+        contended();
+    }
+    unsafe {
+        DosCloseEventSem(ev);
+        DosCloseMutexSem(mtx);
+    }
+    rest();
+}
+
+fn ping_pong() {
+    // Two threads handing a token back and forth: two switches a round.
+    let (mut ping, mut pong) = (0, 0);
+    unsafe {
+        DosCreateEventSem(null(), &mut ping, 0, 0);
+        DosCreateEventSem(null(), &mut pong, 0, 0);
+    }
+    PING.store(ping, Ordering::Relaxed);
+    PONG.store(pong, Ordering::Relaxed);
+    let rounds = 5000;
+    ROUNDS.store(rounds, Ordering::Relaxed);
+    let t = thread(ponger, 0);
+    let t0 = now();
+    for _ in 0..rounds {
+        let mut c = 0;
+        unsafe {
+            DosPostEventSem(ping);
+            DosWaitEventSem(pong, SEM_INDEFINITE_WAIT);
+            DosResetEventSem(pong, &mut c);
+        }
+    }
+    report("sem ping-pong round trip", rounds, now().wrapping_sub(t0));
+    join(t);
+    unsafe {
+        DosCloseEventSem(ping);
+        DosCloseEventSem(pong);
+    }
+}
+
+fn contended() {
+    let mut mtx = 0;
+    unsafe { DosCreateMutexSem(null(), &mut mtx, 0, 0) };
+
+    // Contended mutex: two threads taking turns.
+    SHARED.store(mtx, Ordering::Relaxed);
+    let per = 5000;
+    let t0 = now();
+    let (a, b) = (thread(mutex_hammer, per), thread(mutex_hammer, per));
+    join(a);
+    join(b);
+    report("mutex, 2 threads", per * 2, now().wrapping_sub(t0));
+    unsafe { DosCloseMutexSem(mtx) };
+}
+
+fn rest() {
+
+    // Threads.
+    bench("thread create+exit+wait", 300, |_| {
+        join(thread(nothing, 0));
+    });
+
+    // Memory.
+    bench("DosAllocMem+DosFreeMem 64 KB", 5000, |_| {
+        let mut p = null_mut();
+        unsafe {
+            DosAllocMem(&mut p, 65536, PAG_READ | PAG_WRITE | PAG_COMMIT);
+            DosFreeMem(p);
+        }
+    });
+    if FILTER.wants("commit + first touch + decommit, per page") {
+        commit();
+    }
+    if FILTER.wants("first touch of committed page (fault)") {
+        touch();
+    }
+    files();
+    bench("DosExecPgm sync (STRESS -child exit)", 40, |_| {
+        run_child("exit 0");
+    });
+}
+
+fn commit() {
+    let pages = 1024u32;
+    let mut p = null_mut();
+    unsafe { DosAllocMem(&mut p, pages * 4096, PAG_READ | PAG_WRITE) };
+    let t0 = now();
+    for _ in 0..4 {
+        unsafe {
+            DosSetMem(p, pages * 4096, PAG_COMMIT | PAG_READ | PAG_WRITE);
+            for i in 0..pages {
+                p.add((i * 4096) as usize).write_volatile(1);
+            }
+            DosSetMem(p, pages * 4096, PAG_DECOMMIT);
+        }
+    }
+    report("commit + first touch + decommit, per page", pages * 4, now().wrapping_sub(t0));
+    unsafe { DosFreeMem(p) };
+}
+
+fn touch() {
+    let mut p = null_mut();
+    unsafe { DosAllocMem(&mut p, 16 << 20, PAG_READ | PAG_WRITE | PAG_COMMIT) };
+    let t0 = now();
+    for i in 0..4096u32 {
+        unsafe { p.add((i * 4096) as usize).write_volatile(1) };
+    }
+    report("first touch of committed page (fault)", 4096, now().wrapping_sub(t0));
+    unsafe { DosFreeMem(p) };
+}
+
+fn files() {
+    if !["open+close", "DosQueryPathInfo", "read 512", "read 64", "write 4"].iter().any(|n| FILTER.wants(n)) {
+        return;
+    }
+    // Files: a 256 KB file read through the cache.
+    let mut buf = alloc::vec![0x5au8; 65536];
+    let mut hf = 0;
+    let mut action = 0;
+    let rc = unsafe {
+        DosOpen(
+            FILE.as_ptr(),
+            &mut hf,
+            &mut action,
+            0,
+            FILE_NORMAL,
+            OPEN_ACTION_CREATE_IF_NEW | OPEN_ACTION_REPLACE_IF_EXISTS,
+            OPEN_ACCESS_READWRITE | OPEN_SHARE_DENYNONE,
+            null_mut(),
+        )
+    };
+    if rc != 0 {
+        println!("BENCH files skipped: DosOpen rc {rc}");
+    } else {
+        let mut n = 0;
+        for _ in 0..4 {
+            unsafe { DosWrite(hf, buf.as_ptr(), 65536, &mut n) };
+        }
+        unsafe { DosClose(hf) };
+        bench("open+close", 2000, |_| unsafe {
+            let (mut h, mut a) = (0, 0);
+            DosOpen(FILE.as_ptr(), &mut h, &mut a, 0, 0, OPEN_ACTION_OPEN_IF_EXISTS, OPEN_SHARE_DENYNONE, null_mut());
+            DosClose(h);
+        });
+        let mut st = [0u8; 64];
+        bench("DosQueryPathInfo", 2000, |_| unsafe {
+            DosQueryPathInfo(FILE.as_ptr(), 1, st.as_mut_ptr(), 24);
+        });
+        let (mut h, mut a) = (0, 0);
+        unsafe { DosOpen(FILE.as_ptr(), &mut h, &mut a, 0, 0, OPEN_ACTION_OPEN_IF_EXISTS, OPEN_SHARE_DENYNONE, null_mut()) };
+        bench("read 512 B (cached)", 10000, |i| unsafe {
+            let mut got = 0;
+            if i % 512 == 0 {
+                DosSetFilePtr(h, 0, FILE_BEGIN, &mut got);
+            }
+            DosRead(h, buf.as_mut_ptr(), 512, &mut got);
+        });
+        bench("read 64 KB (cached)", 400, |_| unsafe {
+            let mut got = 0;
+            DosSetFilePtr(h, 0, FILE_BEGIN, &mut got);
+            DosRead(h, buf.as_mut_ptr(), 65536, &mut got);
+        });
+        bench("write 4 KB (cached)", 2000, |i| unsafe {
+            let mut got = 0;
+            if i % 64 == 0 {
+                DosSetFilePtr(h, 0, FILE_BEGIN, &mut got);
+            }
+            DosWrite(h, buf.as_ptr(), 4096, &mut got);
+        });
+        unsafe {
+            DosClose(h);
+            DosDelete(FILE.as_ptr());
+        }
+    }
+}

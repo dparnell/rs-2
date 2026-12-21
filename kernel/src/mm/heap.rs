@@ -326,6 +326,16 @@ unsafe impl GlobalAlloc for KernelAllocator {
         p
     }
 
+    /// Large blocks are made of freshly zeroed frames (`phys::alloc_spare`):
+    /// they need no second pass.
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        let p = unsafe { self.alloc(layout) };
+        if !p.is_null() && !(layout.size() >= BIG && layout.align() <= 4096) {
+            unsafe { p.write_bytes(0, layout.size()) };
+        }
+        p
+    }
+
     unsafe fn dealloc(&self, p: *mut u8, layout: Layout) {
         let size = layout.size().max(MIN).next_multiple_of(MIN);
         USED.fetch_sub(size, core::sync::atomic::Ordering::Relaxed);

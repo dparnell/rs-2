@@ -10,6 +10,7 @@
 extern crate alloc;
 
 mod api;
+mod bench;
 mod corner;
 mod files;
 mod ipc;
@@ -238,6 +239,9 @@ const SECTIONS: &[(&str, fn())] = &[
     ("corner", corner::run),
 ];
 
+/// Sections that run only when named.
+const EXTRA: &[(&str, fn())] = &[("bench", bench::run)];
+
 fn words(s: &[u8]) -> Vec<String> {
     core::str::from_utf8(s).unwrap_or("").split_ascii_whitespace().map(String::from).collect()
 }
@@ -247,6 +251,12 @@ fn main(s: &Startup) -> u32 {
     if args.first().map(String::as_str) == Some("-child") {
         return procs::child(&args[1..]);
     }
+    // `STRESS bench FILTER [loop]`: only the benchmarks whose names
+    // contain FILTER, repeated for ever with `loop` (for profiling).
+    if args.len() > 1 && args[0].eq_ignore_ascii_case("bench") {
+        bench::run_some(&args[1], args.get(2).is_some_and(|a| a == "loop"));
+        return 0;
+    }
     if args.first().map(String::as_str) == Some("ctrlc") {
         return signals::ctrlc();
     }
@@ -255,8 +265,9 @@ fn main(s: &Startup) -> u32 {
     wait_for_boot_programs();
     let before = counters();
     let mem0 = avail_mem();
-    for (i, (name, f)) in SECTIONS.iter().enumerate() {
-        if !args.is_empty() && !args.iter().any(|a| a.eq_ignore_ascii_case(name)) {
+    for (i, (name, f)) in SECTIONS.iter().chain(EXTRA).enumerate() {
+        let named = args.iter().any(|a| a.eq_ignore_ascii_case(name));
+        if (!args.is_empty() || i >= SECTIONS.len()) && !named {
             continue;
         }
         SECTION.store(i as u32, Ordering::Relaxed);

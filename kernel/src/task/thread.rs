@@ -28,6 +28,23 @@ pub enum State {
 #[repr(C, align(16))]
 struct KStack([u8; KSTACK_SIZE]);
 
+impl KStack {
+    /// A stack whose lowest bytes are zero (the overflow canary,
+    /// [`Thread::kstack_intact`]). The rest is left as it was: whatever a
+    /// thread reads there it wrote first, and zeroing 128 KB made up much
+    /// of the cost of creating a thread.
+    fn new() -> Box<KStack> {
+        let mut b = Box::<KStack>::new_uninit();
+        unsafe {
+            (b.as_mut_ptr() as *mut u8).write_bytes(0, CANARY);
+            b.assume_init()
+        }
+    }
+}
+
+/// Bytes at the bottom of a kernel stack that must stay zero.
+const CANARY: usize = 64;
+
 /// FXSAVE area: x87, MMX and SSE state.
 #[repr(C, align(16))]
 pub struct FpuState(pub [u8; 512]);
@@ -150,7 +167,7 @@ impl Thread {
             id,
             tid,
             process,
-            kstack: unsafe { Box::new_zeroed().assume_init() },
+            kstack: KStack::new(),
             rsp: UnsafeCell::new(0),
             state: AtomicU8::new(state as u8),
             priority: AtomicU32::new(priority),
@@ -241,10 +258,11 @@ impl Thread {
         t
     }
 
-    /// The lowest word of the kernel stack is still zero (it is allocated
-    /// zeroed and only an almost-overflowing stack reaches it).
+    /// The lowest bytes of the kernel stack are still zero (they are
+    /// zeroed when it is made and only an almost-overflowing stack reaches
+    /// them).
     pub fn kstack_intact(&self) -> bool {
-        self.kstack.0[..8].iter().all(|&b| b == 0)
+        self.kstack.0[..CANARY].iter().all(|&b| b == 0)
     }
 
     pub fn kstack_top(&self) -> u64 {
