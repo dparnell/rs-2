@@ -647,11 +647,17 @@ pub fn dos_query_proc_type(c: &mut Ctx) -> u32 {
     }
 }
 
+/// The optional header's Subsystem, from the PE signature.
+const PE_SUBSYSTEM: usize = 0x18 + 68;
+
 /// The program type DosQueryAppType reports, as IBM's _LDRQAppType: an
 /// LX or NE module's own type; a DOS program (FAPPTYP_DOS) for an MZ
-/// executable with no NE/LX/LE/PE header behind it; FAPPTYP_32BIT |
-/// FAPPTYP_WINDOWSPROT31 (and FAPPTYP_DLL for a DLL) for a Win32 PE
-/// file (docs/WIN32.md); ERROR_INVALID_EXE_SIGNATURE for
+/// executable with no NE/LX/LE/PE header behind it; for a Win32 PE
+/// program, which rs2 runs itself (docs/WIN32.md), what an OS/2 program
+/// of its kind has: FAPPTYP_32BIT and WINDOWAPI (GUI) or WINDOWCOMPAT
+/// (console). IBM's says FAPPTYP_WINDOWSPROT31 (a Win32s program for
+/// Win-OS/2), as rs2 does for a PE DLL; 4OS2 started such programs with
+/// WINOS2.COM in a full-screen DOS session. ERROR_INVALID_EXE_SIGNATURE for
 /// an LE file (DOS extender programs, VxDs), which OS/2 does not run
 /// either, and for anything else.
 pub fn app_type(data: &[u8]) -> Result<u32, u32> {
@@ -682,11 +688,16 @@ pub fn app_type(data: &[u8]) -> Result<u32, u32> {
             }
             Err(_) => Err(ERROR_INVALID_EXE_SIGNATURE),
         },
-        // FAPPTYP_32BIT | FAPPTYP_WINDOWSPROT31, and FAPPTYP_DLL for a DLL.
+        // A DLL: FAPPTYP_32BIT | FAPPTYP_WINDOWSPROT31 | FAPPTYP_DLL.
         // (IMAGE_FILE_DLL is 0x2000 in the file header's characteristics.)
+        // A program: FAPPTYP_32BIT and WINDOWAPI or WINDOWCOMPAT by the
+        // optional header's Subsystem (at the same place in PE32 and PE32+).
         Ok(Format::Pe { header }) => Ok(match data.get(header + 0x17) {
             Some(c) if c & 0x20 != 0 => 0x5010,
-            _ => 0x5000,
+            _ => match data.get(header + PE_SUBSYSTEM..header + PE_SUBSYSTEM + 2) {
+                Some(s) if u16::from_le_bytes([s[0], s[1]]) == os2_exe::pe::subsystem::WINDOWS_GUI => 0x4003,
+                _ => 0x4002,
+            },
         }),
         Ok(Format::Mz) => Ok(0x0020), // FAPPTYP_DOS
         Ok(Format::Le { .. }) | Err(_) => Err(ERROR_INVALID_EXE_SIGNATURE),
@@ -703,7 +714,7 @@ pub fn app_type_of(path: &str) -> Result<u32, u32> {
     if h.len() == 64 && h.starts_with(b"MZ") {
         let at = u32::from_le_bytes([h[0x3c], h[0x3d], h[0x3e], h[0x3f]]);
         if crate::fs::read_range(path, at as u64, 4).is_some_and(|s| s == b"PE\0\0") {
-            let head = crate::fs::read_range(path, 0, (at as usize).min(1 << 20) + 0x18).ok_or(err::FILE_NOT_FOUND)?;
+            let head = crate::fs::read_range(path, 0, (at as usize).min(1 << 20) + PE_SUBSYSTEM + 2).ok_or(err::FILE_NOT_FOUND)?;
             return app_type(&head);
         }
     }
@@ -711,25 +722,9 @@ pub fn app_type_of(path: &str) -> Result<u32, u32> {
 }
 
 /// How the program at `path` runs, for the session manager: FAPPTYP's
-/// NOTWINDOWCOMPAT (1), WINDOWCOMPAT (2) or WINDOWAPI (3), 0 unknown. A
-/// Windows program's FAPPTYP does not say (it has FAPPTYP_WINDOWSPROT31
-/// only), its subsystem does: GUI programs are PM programs, console ones
-/// run in a text window (as the PE loader sets `Module::app_type`).
+/// NOTWINDOWCOMPAT (1), WINDOWCOMPAT (2) or WINDOWAPI (3), 0 unknown.
 pub fn window_type_of(path: &str) -> u32 {
-    let t = app_type_of(path).unwrap_or(0);
-    if t & 0x1000 == 0 {
-        return t & 7;
-    }
-    let word = |at: u64| Some(u16::from_le_bytes(crate::fs::read_range(path, at, 2)?.try_into().ok()?));
-    let pe = || {
-        let lo = word(0x3c)? as u64;
-        Some(lo | (word(0x3e)? as u64) << 16)
-    };
-    // The optional header's Subsystem, at the same place in PE32 and PE32+.
-    match pe().and_then(|at| word(at + 0x18 + 68)) {
-        Some(os2_exe::pe::subsystem::WINDOWS_GUI) => 3,
-        _ => 2,
-    }
+    app_type_of(path).unwrap_or(0) & 7
 }
 
 pub fn dos_query_app_type(c: &mut Ctx) -> u32 {

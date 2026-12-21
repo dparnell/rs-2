@@ -988,7 +988,7 @@ fn libpath_errors() {
 /// Executables OS/2 does not run itself, as IBM's loader judges them
 /// (_ldrOpenNewExe, LDRQAppType): a DOS extender's LE program (DOS/4GW's)
 /// fails with ERROR_INVALID_EXE_SIGNATURE in DosQueryAppType and
-/// DosExecPgm, a Win32 PE program is 0x5000, a plain MZ program a DOS one.
+/// DosExecPgm, a Win32 PE program is 0x4002 or 0x4003, a plain MZ program a DOS one.
 fn exe_formats() {
     unsafe {
         let make = |name: &[u8], sig: &[u8]| {
@@ -1010,7 +1010,7 @@ fn exe_formats() {
         let rc = DosQueryAppType(b"C:\\APITLE.EXE\0".as_ptr(), &mut t);
         check("DosQueryAppType of an LE (DOS extender) program fails with 191", rc == 191);
         let rc = DosQueryAppType(b"C:\\APITPE.EXE\0".as_ptr(), &mut t);
-        check("DosQueryAppType of a PE program is 0x5000", rc == 0 && t == 0x5000);
+        check("DosQueryAppType of a PE program is 0x4002", rc == 0 && t == 0x4002);
         let rc = DosQueryAppType(b"C:\\APITMZ.EXE\0".as_ptr(), &mut t);
         check("DosQueryAppType of an MZ program is FAPPTYP_DOS", rc == 0 && t == 0x20);
         let mut res = ResultCodes { code_terminate: 0, code_result: 0 };
@@ -1148,9 +1148,11 @@ unsafe extern "C" {
 
 /// DosQueryAppType and DosExecPgm of files that are not OS/2 programs, as
 /// IBM's loader (_LDRQAppType, _ldrOpenNewExe): a plain MZ program is a
-/// DOS program, a PE file FAPPTYP_32BIT | FAPPTYP_WINDOWSPROT31, an LE file
+/// DOS program, an LE file
 /// (a DOS/4GW program) ERROR_INVALID_EXE_SIGNATURE, and DosExecPgm of
-/// the LE and PE files fails with that error (rs2 called LE a virtual device driver).
+/// the LE and PE files fails with that error (rs2 called LE a virtual device
+/// driver). Unlike IBM's, a PE program (rs2 runs them) has the type of an
+/// OS/2 one: FAPPTYP_32BIT and WINDOWCOMPAT or, for a GUI one, WINDOWAPI.
 fn app_types() {
     let mk = |name: &[u8], sig: &[u8], extra: &[(usize, u8)]| {
         let mut img = [0u8; 0x100];
@@ -1170,10 +1172,11 @@ fn app_types() {
             DosClose(hf);
         }
     };
-    let files: [(&[u8], &[u8], &[(usize, u8)], Result<u32, u32>); 4] = [
+    let files: [(&[u8], &[u8], &[(usize, u8)], Result<u32, u32>); 5] = [
         (b"C:\\AT_DOS.EXE\0", b"", &[], Ok(0x20)),
         (b"C:\\AT_LE.EXE\0", b"LE\0\0", &[], Err(191)),
-        (b"C:\\AT_PE.EXE\0", b"PE\0\0", &[], Ok(0x5000)),
+        (b"C:\\AT_PE.EXE\0", b"PE\0\0", &[(0x80 + 0x5c, 3)], Ok(0x4002)),
+        (b"C:\\AT_PEG.EXE\0", b"PE\0\0", &[(0x80 + 0x5c, 2)], Ok(0x4003)),
         (b"C:\\AT_PED.DLL\0", b"PE\0\0", &[(0x80 + 0x17, 0x20)], Ok(0x5010)),
     ];
     for (name, sig, extra, want) in files {

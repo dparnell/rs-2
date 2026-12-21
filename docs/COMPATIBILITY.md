@@ -1073,7 +1073,8 @@ Fixed for it:
   recursed until its stack overflowed: wdw stayed at its splash screen
   (PMXTEST).
 - `DosQueryAppType` as IBM's `_LDRQAppType`: FAPPTYP_DLL is 10h (rs2 gave
-  08h, FAPPTYP_BOUND); a PE file is FAPPTYP_32BIT | FAPPTYP_WINDOWSPROT31;
+  08h, FAPPTYP_BOUND); a PE DLL is FAPPTYP_32BIT | FAPPTYP_WINDOWSPROT31
+  (a PE program, which rs2 runs, 0x4002 or 0x4003: docs/WIN32.md);
   an LE file (a DOS/4GW program) gives ERROR_INVALID_EXE_SIGNATURE (rs2
   called it a virtual device driver), and `DosExecPgm` of LE and PE files
   fails with that error as IBM's `_ldrOpenNewExe`; CMD names the program
@@ -1242,8 +1243,8 @@ Fixed for it:
 - Loader, as IBM's `_ldrOpenNewExe` and `LDRQAppType` (OS2KRNLB, studied
   with Ghidra): an LE executable (a DOS extender's program) fails
   DosQueryAppType and DosExecPgm with ERROR_INVALID_EXE_SIGNATURE (191),
-  as a DOS one does, instead of FAPPTYP_VIRTDRV and 193; a PE executable is
-  0x5000; CMD names the program in SYS0191 and SYS0193 ("An OS/2 session
+  as a DOS one does, instead of FAPPTYP_VIRTDRV and 193; a PE executable
+  was 0x5000 (now 0x4002 or 0x4003, docs/WIN32.md); CMD names the program in SYS0191 and SYS0193 ("An OS/2 session
   cannot run D:\FMATHX.EXE.", it showed `%1`) (APITEST).
 - WIN16: KERNEL's `__0000H` ... `__F000H` are selectors for the segments
   of an image of the first megabyte (the BIOS data area at 400h, the top of

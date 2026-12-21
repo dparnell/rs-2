@@ -118,9 +118,14 @@ them. A program also gets W32NTDLL, whose `Rs2W32Start` the kernel starts
 it at.
 
 The kernel runs no initialisation for PE modules (their `init` is none):
-DllMain and TLS are W32NTDLL's business. `DosQueryAppType` reports
-FAPPTYP_32BIT | FAPPTYP_WINDOWSPROT31 (and FAPPTYP_DLL); the subsystem
-makes a GUI program a PM process and a console program a text one. A
+DllMain and TLS are W32NTDLL's business. The subsystem
+makes a GUI program a PM process and a console program a text one, and
+`DosQueryAppType` reports them as OS/2 programs of that kind:
+FAPPTYP_32BIT | WINDOWAPI (0x4003) or WINDOWCOMPAT (0x4002). IBM's
+kernel says FAPPTYP_32BIT | FAPPTYP_WINDOWSPROT31 (0x5000, a Win32s
+program for Win-OS/2), which rs2 keeps for a DLL (0x5010): 4OS2 starts
+such a program with WINOS2.COM in a full-screen DOS session, so `java`
+at its prompt only flashed the screen black. A
 file with a PE signature that is not a PE32 i386 image is
 ERROR_INVALID_EXE_SIGNATURE, as OS/2 says of all of them.
 
