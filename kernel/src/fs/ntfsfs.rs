@@ -54,6 +54,22 @@ struct Inner {
     vol: Mutex<Vol>,
     /// Open files by MFT record.
     open: SpinLock<BTreeMap<u64, Weak<NtfsFile>>>,
+    /// The name cache epoch last seen: a physical disk write since makes
+    /// the volume forget the names it found.
+    epoch: core::sync::atomic::AtomicU64,
+}
+
+impl Inner {
+    /// The volume, having forgotten what it remembered of the disk if a
+    /// disk was written behind it (DosPhysicalDisk).
+    fn vol(&self) -> crate::sync::MutexGuard<'_, Vol> {
+        let mut v = self.vol.lock();
+        let e = super::namecache::epoch();
+        if self.epoch.swap(e, core::sync::atomic::Ordering::Relaxed) != e {
+            v.forget_lookups();
+        }
+        v
+    }
 }
 
 fn map(e: ntfs::Error) -> u32 {
@@ -125,7 +141,7 @@ impl NtfsFs {
         if vol.enable_write().is_err() {
             crate::println!("ntfs: \"{}\" is read-only: {}", from_uni(&vol.label), vol.read_only_reason().unwrap_or(""));
         }
-        Ok(Arc::new(NtfsFs { inner: Arc::new(Inner { vol: Mutex::new(vol), open: SpinLock::new(BTreeMap::new()) }) }))
+        Ok(Arc::new(NtfsFs { inner: Arc::new(Inner { vol: Mutex::new(vol), open: SpinLock::new(BTreeMap::new()), epoch: core::sync::atomic::AtomicU64::new(super::namecache::epoch()) }) }))
     }
 
     /// The one file object of a record. Callers hold the volume lock
@@ -174,7 +190,7 @@ impl FileSystem for NtfsFs {
 
     fn stat(&self, path: &str) -> Result<FileInfo, u32> {
         let p = to_uni(path)?;
-        let mut v = self.inner.vol.lock();
+        let mut v = self.inner.vol();
         let e = v.lookup(&p).map_err(map)?;
         let mut i = info_of(&e, cs(&mut v));
         if p.is_empty() {
@@ -185,7 +201,7 @@ impl FileSystem for NtfsFs {
 
     fn list(&self, dir: &str) -> Result<Vec<FileInfo>, u32> {
         let p = to_uni(dir)?;
-        let mut v = self.inner.vol.lock();
+        let mut v = self.inner.vol();
         let e = v.lookup(&p).map_err(map)?;
         if !e.is_dir() {
             return Err(err::PATH_NOT_FOUND);
@@ -196,7 +212,7 @@ impl FileSystem for NtfsFs {
 
     fn open(&self, path: &str) -> Result<Arc<dyn FsFile>, u32> {
         let p = to_uni(path)?;
-        let mut v = self.inner.vol.lock();
+        let mut v = self.inner.vol();
         let e = v.lookup(&p).map_err(map)?;
         if e.is_dir() {
             return Err(err::ACCESS_DENIED);
@@ -207,34 +223,34 @@ impl FileSystem for NtfsFs {
 
     fn create(&self, path: &str, a: u32) -> Result<Arc<dyn FsFile>, u32> {
         let p = to_uni(path)?;
-        let mut v = self.inner.vol.lock();
+        let mut v = self.inner.vol();
         let e = v.create_file(&p, a & 0x27, now()).map_err(|e| if e == ntfs::Error::Exists { err::FILE_EXISTS } else { map(e) })?;
         Ok(self.file_for(e))
     }
 
     fn delete(&self, path: &str) -> Result<(), u32> {
         let p = to_uni(path)?;
-        self.inner.vol.lock().delete(&p).map_err(map)
+        self.inner.vol().delete(&p).map_err(map)
     }
 
     fn mkdir(&self, path: &str) -> Result<(), u32> {
         let p = to_uni(path)?;
-        self.inner.vol.lock().mkdir(&p, now()).map(|_| ()).map_err(map)
+        self.inner.vol().mkdir(&p, now()).map(|_| ()).map_err(map)
     }
 
     fn rmdir(&self, path: &str) -> Result<(), u32> {
         let p = to_uni(path)?;
-        self.inner.vol.lock().rmdir(&p).map_err(map)
+        self.inner.vol().rmdir(&p).map_err(map)
     }
 
     fn rename(&self, from: &str, to: &str) -> Result<(), u32> {
         let (f, t) = (to_uni(from)?, to_uni(to)?);
         // An open file's entry is locked before the volume (the order of
         // its writes) and given its new name and directory.
-        let n = self.inner.vol.lock().lookup(&f).ok().map(|e| e.mft);
+        let n = self.inner.vol().lookup(&f).ok().map(|e| e.mft);
         let file = n.and_then(|n| self.open_file(n));
         let mut fe = file.as_ref().map(|f| f.entry.lock());
-        let mut v = self.inner.vol.lock();
+        let mut v = self.inner.vol();
         v.rename(&f, &t).map_err(map)?;
         if let (Some(fe), Ok(e)) = (fe.as_mut(), v.lookup(&t)) {
             fe.name = e.name;
@@ -245,18 +261,18 @@ impl FileSystem for NtfsFs {
 
     fn set_info(&self, path: &str, info: &SetInfo) -> Result<(), u32> {
         let p = to_uni(path)?;
-        let n = self.inner.vol.lock().lookup(&p).map_err(map)?.mft;
+        let n = self.inner.vol().lookup(&p).map_err(map)?.mft;
         if let Some(f) = self.open_file(n) {
             return f.set_info(info);
         }
-        let mut v = self.inner.vol.lock();
+        let mut v = self.inner.vol();
         let mut e = v.lookup(&p).map_err(map)?;
         apply(&mut e, info);
         v.update_entry(&e, now()).map_err(map)
     }
 
     fn volume(&self) -> Result<VolumeInfo, u32> {
-        let mut v = self.inner.vol.lock();
+        let mut v = self.inner.vol();
         let i = v.info().map_err(map)?;
         Ok(VolumeInfo {
             serial: i.serial as u32,
@@ -270,7 +286,7 @@ impl FileSystem for NtfsFs {
 
     fn set_label(&self, label: &str) -> Result<(), u32> {
         let l = to_uni(label)?;
-        self.inner.vol.lock().set_label(&l).map_err(map)
+        self.inner.vol().set_label(&l).map_err(map)
     }
 
     fn shutdown(&self) {
@@ -278,23 +294,23 @@ impl FileSystem for NtfsFs {
         for f in files {
             let _ = f.flush();
         }
-        let _ = self.inner.vol.lock().mark_clean();
+        let _ = self.inner.vol().mark_clean();
     }
 
     fn device(&self) -> Option<Arc<dyn BlockDev>> {
-        Some(self.inner.vol.lock().dev.0.clone())
+        Some(self.inner.vol().dev.0.clone())
     }
 
     fn read_eas(&self, path: &str) -> Result<Vec<Ea>, u32> {
         let p = to_uni(path)?;
-        let mut v = self.inner.vol.lock();
+        let mut v = self.inner.vol();
         let e = v.lookup(&p).map_err(map)?;
         eas(&mut v, &e)
     }
 
     fn write_eas(&self, path: &str, list: &[Ea]) -> Result<(), u32> {
         let p = to_uni(path)?;
-        let mut v = self.inner.vol.lock();
+        let mut v = self.inner.vol();
         let e = v.lookup(&p).map_err(map)?;
         v.write_eas(&e, &to_crate(list)).map_err(map)
     }
@@ -317,12 +333,12 @@ impl NtfsFile {
 impl FsFile for NtfsFile {
     fn read(&self, off: u64, buf: &mut [u8]) -> Result<usize, u32> {
         let e = self.entry.lock().clone();
-        self.fs.vol.lock().read(&e, off, buf).map_err(map)
+        self.fs.vol().read(&e, off, buf).map_err(map)
     }
 
     fn write(&self, off: u64, data: &[u8]) -> Result<usize, u32> {
         let mut e = self.entry.lock();
-        let n = self.fs.vol.lock().write(&mut e, off, data).map_err(map)?;
+        let n = self.fs.vol().write(&mut e, off, data).map_err(map)?;
         self.touch(&mut e);
         Ok(n)
     }
@@ -333,21 +349,21 @@ impl FsFile for NtfsFile {
 
     fn set_size(&self, size: u64) -> Result<(), u32> {
         let mut e = self.entry.lock();
-        self.fs.vol.lock().set_size(&mut e, size).map_err(map)?;
+        self.fs.vol().set_size(&mut e, size).map_err(map)?;
         self.touch(&mut e);
         Ok(())
     }
 
     fn info(&self) -> FileInfo {
         let e = self.entry.lock().clone();
-        let c = cs(&mut self.fs.vol.lock());
+        let c = cs(&mut self.fs.vol());
         info_of(&e, c)
     }
 
     fn set_info(&self, info: &SetInfo) -> Result<(), u32> {
         let mut e = self.entry.lock();
         apply(&mut e, info);
-        self.fs.vol.lock().update_entry(&e, now()).map_err(map)?;
+        self.fs.vol().update_entry(&e, now()).map_err(map)?;
         *self.changed.lock() = false;
         Ok(())
     }
@@ -357,17 +373,17 @@ impl FsFile for NtfsFile {
             return Ok(());
         }
         let e = self.entry.lock();
-        self.fs.vol.lock().update_entry(&e, now()).map_err(map)
+        self.fs.vol().update_entry(&e, now()).map_err(map)
     }
 
     fn read_eas(&self) -> Result<Vec<Ea>, u32> {
         let e = self.entry.lock().clone();
-        eas(&mut self.fs.vol.lock(), &e)
+        eas(&mut self.fs.vol(), &e)
     }
 
     fn write_eas(&self, list: &[Ea]) -> Result<(), u32> {
         let e = self.entry.lock().clone();
-        self.fs.vol.lock().write_eas(&e, &to_crate(list)).map_err(map)
+        self.fs.vol().write_eas(&e, &to_crate(list)).map_err(map)
     }
 }
 

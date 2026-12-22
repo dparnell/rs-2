@@ -426,7 +426,25 @@ pub struct Volume<D: BlockDevice> {
     pub(crate) free: Option<u64>,
     pub(crate) records: BTreeMap<u64, Vec<u8>>,
     pub(crate) wr: write::State,
+    /// Device writes so far (`write_at`): what `kept` remembers is good
+    /// while this has not moved since.
+    pub(crate) writes: core::cell::Cell<u64>,
+    pub(crate) kept: Kept,
 }
+
+/// Lookups remembered between writes.
+#[derive(Default)]
+pub(crate) struct Kept {
+    /// `Volume::writes` when these were found.
+    at: u64,
+    /// (directory, name up-cased) → (record, name as stored), or not there.
+    pub(crate) names: BTreeMap<(u64, Vec<u16>), Option<(u64, String)>>,
+    /// What `entry_of` made of a record (name and parent aside).
+    entries: BTreeMap<u64, Entry>,
+}
+
+/// Names and entries kept before starting again.
+const KEPT: usize = 4096;
 
 pub(crate) fn components(path: &str) -> Vec<&str> {
     path.split(['\\', '/']).filter(|s| !s.is_empty() && *s != ".").collect()
@@ -475,6 +493,8 @@ impl<D: BlockDevice> Volume<D> {
             label: String::new(),
             free: None,
             records: BTreeMap::new(),
+            writes: core::cell::Cell::new(0),
+            kept: Kept::default(),
             wr: write::State::default(),
             dev,
         };
@@ -710,7 +730,34 @@ impl<D: BlockDevice> Volume<D> {
     }
 
     /// The entry for record `n`, from its own attributes.
+    /// Forget what was found and the records kept (the disk may have been
+    /// written behind the volume's back).
+    pub fn forget_lookups(&mut self) {
+        self.records.clear();
+        self.writes.set(self.writes.get() + 1);
+    }
+
+    /// What is kept, after forgetting it if anything was written since.
+    pub(crate) fn kept(&mut self) -> &mut Kept {
+        let w = self.writes.get();
+        if self.kept.at != w || self.kept.names.len() >= KEPT || self.kept.entries.len() >= KEPT {
+            self.kept.names.clear();
+            self.kept.entries.clear();
+            self.kept.at = w;
+        }
+        &mut self.kept
+    }
+
     pub(crate) fn entry_of(&mut self, n: u64, parent: u64, name: String) -> Result<Entry> {
+        if let Some(e) = self.kept().entries.get(&n) {
+            return Ok(Entry { name, parent, ..e.clone() });
+        }
+        let e = self.entry_read(n, parent, name)?;
+        self.kept().entries.insert(n, e.clone());
+        Ok(e)
+    }
+
+    fn entry_read(&mut self, n: u64, parent: u64, name: String) -> Result<Entry> {
         let attrs = self.all_attrs(n)?;
         let r = self.record(n)?;
         let is_dir = rd16(&r, 22) & 2 != 0;

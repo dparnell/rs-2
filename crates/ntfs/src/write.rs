@@ -479,6 +479,7 @@ impl<D: BlockDevice> Volume<D> {
     // ---- The device ----
 
     pub(crate) fn write_at(&self, off: u64, buf: &[u8]) -> Result<()> {
+        self.writes.set(self.writes.get() + 1);
         let ss = self.ss as u64;
         if off % ss == 0 && buf.len() as u64 % ss == 0 {
             return self.dev.write(off / ss, buf);

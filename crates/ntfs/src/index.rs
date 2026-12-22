@@ -121,6 +121,16 @@ impl<D: BlockDevice> Volume<D> {
     /// Find `name` (case ignored) in directory `dir`: its record number
     /// and its name as stored (the long one, if `name` was the DOS name).
     pub fn find(&mut self, dir: u64, name: &[u16]) -> Result<Option<(u64, String)>> {
+        let key = (dir, name.iter().map(|&c| self.up[c as usize]).collect::<Vec<u16>>());
+        if let Some(r) = self.kept().names.get(&key) {
+            return Ok(r.clone());
+        }
+        let r = self.find_in_index(dir, name)?;
+        self.kept().names.insert(key, r.clone());
+        Ok(r)
+    }
+
+    fn find_in_index(&mut self, dir: u64, name: &[u16]) -> Result<Option<(u64, String)>> {
         let (root, alloc) = self.index_of(dir)?;
         let mut node = node_entries(&root, 16)?;
         for _ in 0..MAX_DEPTH {
