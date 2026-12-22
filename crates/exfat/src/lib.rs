@@ -256,6 +256,12 @@ pub struct Volume<D: BlockDevice> {
     pub(crate) dir_bytes: usize,
     /// FAT chains as runs (first cluster -> (cluster, count) runs).
     pub(crate) runs: BTreeMap<u32, Vec<(u32, u32)>>,
+    /// Device writes so far: `names` is good while this has not moved.
+    pub(crate) writes: core::cell::Cell<u64>,
+    /// (directory's first cluster, name up-cased) → the entry, or not
+    /// there; as of `names_at` writes.
+    pub(crate) names: BTreeMap<(u32, Vec<u16>), Option<Entry>>,
+    pub(crate) names_at: u64,
     pub(crate) readonly: bool,
     /// VolumeDirty set by us (cleared by mark_clean).
     pub(crate) marked: bool,
@@ -317,6 +323,9 @@ impl<D: BlockDevice> Volume<D> {
             dir_chains: BTreeMap::new(),
             dir_bytes: 0,
             runs: BTreeMap::new(),
+            writes: core::cell::Cell::new(0),
+            names: BTreeMap::new(),
+            names_at: 0,
             readonly: nfats != 1,
             marked: false,
             dev,
@@ -452,6 +461,7 @@ impl<D: BlockDevice> Volume<D> {
     }
 
     pub(crate) fn write_at(&self, off: u64, data: &[u8]) -> Result<()> {
+        self.writes.set(self.writes.get() + 1);
         let ss = self.ss as u64;
         if off % ss == 0 && data.len() as u64 % ss == 0 {
             return self.dev.write(off / ss, data);
@@ -535,6 +545,16 @@ impl<D: BlockDevice> Volume<D> {
         self.readonly
     }
 
+    /// Forget the directories, chains and names kept and the clean FAT
+    /// sectors (the disk may have been written behind the volume's back).
+    pub fn forget_lookups(&mut self) {
+        self.dirs.clear();
+        self.dir_bytes = 0;
+        self.runs.clear();
+        self.fat_cache.retain(|_, v| v.1);
+        self.writes.set(self.writes.get() + 1);
+    }
+
     /// Write out the FAT and bitmap pieces changed.
     pub fn flush(&mut self) -> Result<()> {
         let ss = self.ss as u64;
@@ -542,6 +562,7 @@ impl<D: BlockDevice> Volume<D> {
         for s in dirty {
             let e = self.fat_cache.get_mut(&s).unwrap();
             e.1 = false;
+            self.writes.set(self.writes.get() + 1);
             self.dev.write(s, &e.0)?;
         }
         if self.fat_cache.len() > 1024 {

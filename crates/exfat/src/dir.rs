@@ -172,6 +172,23 @@ impl<D: BlockDevice> Volume<D> {
     /// The entry named `name` (case ignored) in directory `d`.
     pub fn find(&mut self, d: &Chain, name: &[u16]) -> Result<Option<Entry>> {
         let d = self.current(*d);
+        // Answers kept until the next write.
+        let w = self.writes.get();
+        if self.names_at != w || self.names.len() >= 4096 {
+            self.names.clear();
+            self.names_at = w;
+        }
+        let key = (d.cluster, name.iter().map(|&c| self.up.up(c)).collect::<Vec<u16>>());
+        if let Some(e) = self.names.get(&key) {
+            return Ok(e.clone());
+        }
+        let r = self.find_scan(d, name)?;
+        // (Reading the directory in writes nothing.)
+        self.names.insert(key, r.clone());
+        Ok(r)
+    }
+
+    fn find_scan(&mut self, d: Chain, name: &[u16]) -> Result<Option<Entry>> {
         self.load_dir(d)?;
         let hash = self.up.hash(name);
         let data = &self.dirs[&d.cluster].data;

@@ -294,3 +294,27 @@ fn write_image() {
     v.unmount().unwrap();
     std::fs::write(out, dev.data.borrow().as_slice()).unwrap();
 }
+
+/// Lookups are kept until the next write (`Volume::names`): sizes,
+/// new names, renames and deletes must be seen at once.
+#[test]
+fn kept_names_follow_changes() {
+    let mut v = linux();
+    let now = 0x5a21_6000;
+    assert_eq!(v.lookup("kept.dat").unwrap_err(), Error::NotFound);
+    let mut e = v.create_file("kept.dat", 0, now).unwrap();
+    assert_eq!(v.lookup("KEPT.DAT").unwrap().size, 0);
+    v.write(&mut e, 0, &[1u8; 5000], now).unwrap();
+    assert_eq!(v.lookup("kept.dat").unwrap().size, 5000);
+    v.set_size(&mut e, 10, now).unwrap();
+    assert_eq!(v.lookup("kept.dat").unwrap().size, 10);
+    v.rename("kept.dat", "moved.dat").unwrap();
+    assert_eq!(v.lookup("kept.dat").unwrap_err(), Error::NotFound);
+    assert_eq!(v.lookup("moved.dat").unwrap().size, 10);
+    v.delete("moved.dat").unwrap();
+    assert_eq!(v.lookup("moved.dat").unwrap_err(), Error::NotFound);
+    v.mkdir("sub", now).unwrap();
+    v.create_file("sub\\x.txt", 0, now).unwrap();
+    assert!(v.lookup("SUB\\X.TXT").is_ok());
+    assert!(v.check().unwrap().problems.is_empty());
+}

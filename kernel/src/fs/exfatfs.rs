@@ -47,6 +47,22 @@ struct Inner {
     /// Open files by entry set (directory cluster, position).
     open: SpinLock<BTreeMap<(u32, u64), Weak<ExfatFile>>>,
     dirty_at_mount: bool,
+    /// The name cache epoch last seen: a physical disk write since makes
+    /// the volume forget what it kept.
+    epoch: core::sync::atomic::AtomicU64,
+}
+
+impl Inner {
+    /// The volume, having forgotten what it remembered of the disk if a
+    /// disk was written behind it (DosPhysicalDisk).
+    fn vol(&self) -> crate::sync::MutexGuard<'_, Vol> {
+        let mut v = self.vol.lock();
+        let e = super::namecache::epoch();
+        if self.epoch.swap(e, core::sync::atomic::Ordering::Relaxed) != e {
+            v.forget_lookups();
+        }
+        v
+    }
 }
 
 fn map(e: exfat::Error) -> u32 {
@@ -111,7 +127,7 @@ impl ExfatFs {
         let vol = exfat::Volume::mount(ExDev(dev)).map_err(map)?;
         let dirty = vol.was_dirty();
         Ok(Arc::new(ExfatFs {
-            inner: Arc::new(Inner { vol: Mutex::new(vol), open: SpinLock::new(BTreeMap::new()), dirty_at_mount: dirty }),
+            inner: Arc::new(Inner { vol: Mutex::new(vol), open: SpinLock::new(BTreeMap::new()), dirty_at_mount: dirty, epoch: core::sync::atomic::AtomicU64::new(super::namecache::epoch()) }),
         }))
     }
 
@@ -145,7 +161,7 @@ impl FileSystem for ExfatFs {
 
     fn stat(&self, path: &str) -> Result<FileInfo, u32> {
         let p = to_uni(path)?;
-        let mut v = self.inner.vol.lock();
+        let mut v = self.inner.vol();
         let e = v.lookup(&p).map_err(map)?;
         let mut i = info_of(&e, Self::cs(&v));
         if p.is_empty() {
@@ -156,7 +172,7 @@ impl FileSystem for ExfatFs {
 
     fn list(&self, dir: &str) -> Result<Vec<FileInfo>, u32> {
         let p = to_uni(dir)?;
-        let mut v = self.inner.vol.lock();
+        let mut v = self.inner.vol();
         let e = v.lookup(&p).map_err(map)?;
         if !e.is_dir() {
             return Err(err::PATH_NOT_FOUND);
@@ -167,7 +183,7 @@ impl FileSystem for ExfatFs {
 
     fn open(&self, path: &str) -> Result<Arc<dyn FsFile>, u32> {
         let p = to_uni(path)?;
-        let mut v = self.inner.vol.lock();
+        let mut v = self.inner.vol();
         let e = v.lookup(&p).map_err(map)?;
         if e.is_dir() {
             return Err(err::ACCESS_DENIED);
@@ -177,7 +193,7 @@ impl FileSystem for ExfatFs {
 
     fn create(&self, path: &str, a: u32) -> Result<Arc<dyn FsFile>, u32> {
         let p = to_uni(path)?;
-        let mut v = self.inner.vol.lock();
+        let mut v = self.inner.vol();
         let e = v.create_file(&p, a as u16 & 0x27, now()).map_err(|e| {
             if e == exfat::Error::Exists { err::FILE_EXISTS } else { map(e) }
         })?;
@@ -186,17 +202,17 @@ impl FileSystem for ExfatFs {
 
     fn delete(&self, path: &str) -> Result<(), u32> {
         let p = to_uni(path)?;
-        self.inner.vol.lock().delete(&p).map_err(map)
+        self.inner.vol().delete(&p).map_err(map)
     }
 
     fn mkdir(&self, path: &str) -> Result<(), u32> {
         let p = to_uni(path)?;
-        self.inner.vol.lock().mkdir(&p, now()).map(|_| ()).map_err(map)
+        self.inner.vol().mkdir(&p, now()).map(|_| ()).map_err(map)
     }
 
     fn rmdir(&self, path: &str) -> Result<(), u32> {
         let p = to_uni(path)?;
-        self.inner.vol.lock().rmdir(&p).map_err(map)
+        self.inner.vol().rmdir(&p).map_err(map)
     }
 
     fn rename(&self, from: &str, to: &str) -> Result<(), u32> {
@@ -204,10 +220,10 @@ impl FileSystem for ExfatFs {
         // The entry set moves: an open file's entry is locked before the
         // volume (the order of its writes) and pointed at the new set in
         // the same critical section.
-        let key = self.inner.vol.lock().lookup(&f).ok().map(|e| e.key());
+        let key = self.inner.vol().lookup(&f).ok().map(|e| e.key());
         let file = key.and_then(|k| self.inner.open.lock().get(&k).and_then(|w| w.upgrade()));
         let mut fe = file.as_ref().map(|f| f.entry.lock());
-        let mut v = self.inner.vol.lock();
+        let mut v = self.inner.vol();
         v.rename(&f, &t).map_err(map)?;
         if let (Some(fe), Ok(e)) = (fe.as_mut(), v.lookup(&t)) {
             fe.name = e.name;
@@ -223,7 +239,7 @@ impl FileSystem for ExfatFs {
 
     fn set_info(&self, path: &str, info: &SetInfo) -> Result<(), u32> {
         let p = to_uni(path)?;
-        let mut v = self.inner.vol.lock();
+        let mut v = self.inner.vol();
         let mut e = v.lookup(&p).map_err(map)?;
         if e.slot.is_none() {
             return Ok(());
@@ -233,7 +249,7 @@ impl FileSystem for ExfatFs {
     }
 
     fn volume(&self) -> Result<VolumeInfo, u32> {
-        let v = self.inner.vol.lock();
+        let v = self.inner.vol();
         let i = v.info();
         Ok(VolumeInfo {
             serial: i.serial,
@@ -247,7 +263,7 @@ impl FileSystem for ExfatFs {
 
     fn set_label(&self, label: &str) -> Result<(), u32> {
         let l = to_uni(label)?;
-        self.inner.vol.lock().set_label(&l).map_err(map)
+        self.inner.vol().set_label(&l).map_err(map)
     }
 
     fn needs_check(&self) -> bool {
@@ -255,11 +271,11 @@ impl FileSystem for ExfatFs {
     }
 
     fn shutdown(&self) {
-        let _ = self.inner.vol.lock().mark_clean();
+        let _ = self.inner.vol().mark_clean();
     }
 
     fn device(&self) -> Option<Arc<dyn BlockDev>> {
-        Some(self.inner.vol.lock().dev.0.clone())
+        Some(self.inner.vol().dev.0.clone())
     }
 }
 
@@ -286,12 +302,12 @@ pub struct ExfatFile {
 impl FsFile for ExfatFile {
     fn read(&self, off: u64, buf: &mut [u8]) -> Result<usize, u32> {
         let e = self.entry.lock().clone();
-        self.fs.vol.lock().read(&e, off, buf).map_err(map)
+        self.fs.vol().read(&e, off, buf).map_err(map)
     }
 
     fn write(&self, off: u64, data: &[u8]) -> Result<usize, u32> {
         let mut e = self.entry.lock();
-        self.fs.vol.lock().write(&mut e, off, data, now()).map_err(map)
+        self.fs.vol().write(&mut e, off, data, now()).map_err(map)
     }
 
     fn size(&self) -> u64 {
@@ -300,18 +316,18 @@ impl FsFile for ExfatFile {
 
     fn set_size(&self, size: u64) -> Result<(), u32> {
         let mut e = self.entry.lock();
-        self.fs.vol.lock().set_size(&mut e, size, now()).map_err(map)
+        self.fs.vol().set_size(&mut e, size, now()).map_err(map)
     }
 
     fn info(&self) -> FileInfo {
         let e = self.entry.lock().clone();
-        let cs = ExfatFs::cs(&self.fs.vol.lock());
+        let cs = ExfatFs::cs(&self.fs.vol());
         info_of(&e, cs)
     }
 
     fn set_info(&self, info: &SetInfo) -> Result<(), u32> {
         let mut e = self.entry.lock();
         apply(&mut e, info);
-        self.fs.vol.lock().update_entry(&e).map_err(map)
+        self.fs.vol().update_entry(&e).map_err(map)
     }
 }
