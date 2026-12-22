@@ -333,8 +333,24 @@ pub fn load(
             if let Some(l) = limit {
                 sp.set_seg_limit(base, l);
             }
-            if !sp.poke_bytes(base, &img) {
-                return Err(err::NOT_ENOUGH_MEMORY);
+            // Pages that are all zeros (uninitialised data, the stack
+            // object) are left to come in on first use: the object is
+            // committed, so they are zero-filled then. Filling them now cost
+            // a zeroed frame and a copy of zeros for every page of them.
+            let pages = img.chunks(PAGE as usize).collect::<Vec<_>>();
+            let mut i = 0;
+            while i < pages.len() {
+                if pages[i].iter().all(|&b| b == 0) {
+                    i += 1;
+                    continue;
+                }
+                let run = pages[i..].iter().take_while(|p| p.iter().any(|&b| b != 0)).count();
+                let at = i * PAGE as usize;
+                let end = (at + run * PAGE as usize).min(img.len());
+                if !sp.poke_bytes(base + at as u32, &img[at..end]) {
+                    return Err(err::NOT_ENOUGH_MEMORY);
+                }
+                i += run;
             }
         }
         objects.push(obj);

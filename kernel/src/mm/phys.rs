@@ -198,6 +198,16 @@ pub fn alloc_swapin() -> Option<u64> {
     alloc_above(USER_RESERVE * 3 / 4)
 }
 
+/// [`alloc_user`] without zeroing: for a page the caller fills entirely.
+pub fn alloc_user_unzeroed() -> Option<u64> {
+    let mut g = FRAMES.lock();
+    let f = g.as_mut()?;
+    if f.free <= USER_RESERVE {
+        return None;
+    }
+    f.alloc_high()
+}
+
 fn alloc_above(reserve: u64) -> Option<u64> {
     let p = {
         let mut g = FRAMES.lock();

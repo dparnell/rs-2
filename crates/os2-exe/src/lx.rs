@@ -181,13 +181,77 @@ pub struct Fixup {
     pub alias: bool,
     /// Offsets within the page being fixed up. May be negative when a fixup
     /// straddles the page boundary from the previous page.
-    pub sources: Vec<i16>,
+    pub sources: Sources,
     pub target: Target,
     pub additive: u32,
     /// An internal fixup chain (target flag 0x08, from Warp 4.5's linker):
     /// `sources[0]` is the first location, the rest follow from the page
     /// contents (see [`fixup_chain`]).
     pub chained: bool,
+}
+
+/// A fixup record's source offsets, used as a slice. Almost every record
+/// has one or a few: those are kept inline, so parsing a page's fixups
+/// allocates no memory per record (the kernel loads every program so).
+#[derive(Clone)]
+pub struct Sources {
+    len: u16,
+    inline: [i16; Sources::INLINE],
+    more: Vec<i16>,
+}
+
+impl Sources {
+    const INLINE: usize = 6;
+
+    pub fn new() -> Self {
+        Sources { len: 0, inline: [0; Self::INLINE], more: Vec::new() }
+    }
+
+    pub fn push(&mut self, s: i16) {
+        let n = self.len as usize;
+        if n < Self::INLINE {
+            self.inline[n] = s;
+        } else {
+            if n == Self::INLINE {
+                self.more.extend_from_slice(&self.inline);
+            }
+            self.more.push(s);
+        }
+        self.len += 1;
+    }
+}
+
+impl Default for Sources {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl core::ops::Deref for Sources {
+    type Target = [i16];
+    fn deref(&self) -> &[i16] {
+        if (self.len as usize) <= Self::INLINE { &self.inline[..self.len as usize] } else { &self.more }
+    }
+}
+
+impl<'a> IntoIterator for &'a Sources {
+    type Item = &'a i16;
+    type IntoIter = core::slice::Iter<'a, i16>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+impl core::fmt::Debug for Sources {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_list().entries(self.iter()).finish()
+    }
+}
+
+impl PartialEq<Vec<i16>> for Sources {
+    fn eq(&self, other: &Vec<i16>) -> bool {
+        **self == other[..]
+    }
 }
 
 /// An entry point exported through the entry table.
@@ -362,7 +426,8 @@ impl<'a> Module<'a> {
         let base = self.rel(self.header.fixup_records);
         let mut pos = base + start;
         let end = base + end;
-        let mut out = Vec::new();
+        // (Records take at least 7 bytes: one allocation for the page.)
+        let mut out = Vec::with_capacity(end.saturating_sub(pos) / 7);
         while pos < end {
             let (fixup, next) = parse_fixup(&r, pos)?;
             out.push(fixup);
@@ -529,7 +594,7 @@ fn parse_fixup(r: &Reader<'_>, mut pos: usize) -> Result<(Fixup, usize), Error> 
     let kind = SourceKind::from_raw(src)?;
     let alias = src & 0x10 != 0;
     let list = src & 0x20 != 0;
-    let mut sources = Vec::new();
+    let mut sources = Sources::new();
     let mut count = 0;
     if list {
         count = r.u8(pos)?;

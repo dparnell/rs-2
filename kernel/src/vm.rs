@@ -1306,29 +1306,55 @@ impl AddressSpace {
     /// Kernel-privileged write (loader): commits the pages and ignores the
     /// user protection.
     pub fn poke_bytes(&mut self, addr: u32, data: &[u8]) -> bool {
-        if data.is_empty() {
-            return true;
-        }
-        let first = addr & !(PAGE - 1);
-        let end = addr + data.len() as u32;
-        let mut p = first;
-        while p < end {
-            let Some(r) = self.region(p) else { return false };
-            let run_end = r.end().min(end);
-            let base = p;
-            if !self.populate(base, run_end - base) {
+        let end = addr as u64 + data.len() as u64;
+        let mut va = addr as u64 & !(PAGE as u64 - 1);
+        while va < end {
+            let lo = va.max(addr as u64);
+            let hi = (va + PAGE as u64).min(end);
+            let chunk = &data[(lo - addr as u64) as usize..(hi - addr as u64) as usize];
+            if !self.poke_page(va, (lo - va) as usize, chunk) {
                 return false;
             }
-            p = run_end.next_multiple_of(PAGE);
+            va += PAGE as u64;
         }
-        let mut done = 0usize;
-        while done < data.len() {
-            let va = addr as u64 + done as u64;
-            let Some(pa) = self.resident(va) else { return false };
-            let n = (PAGE as usize - (va as usize & 0xfff)).min(data.len() - done);
-            unsafe { core::ptr::copy_nonoverlapping(data[done..].as_ptr(), phys::phys_to_virt(pa), n) };
-            done += n;
+        true
+    }
+
+    /// [`poke_bytes`] for one page: `data` goes to `off` in the page at `va`.
+    fn poke_page(&mut self, va: u64, off: usize, data: &[u8]) -> bool {
+        // A private page not there yet is made with its contents: a frame
+        // filled once, instead of zeroed and then copied over (the loader
+        // writes every page of a program so).
+        let root = self.root;
+        let e = paging::entry(root, va).unwrap_or(0);
+        if e & PRESENT == 0 && !crate::swap::is_swapped(e) {
+            if let Some(r) = self.region_mut(va as u32).filter(|r| matches!(r.backing, Backing::Private)) {
+                let i = ((va as u32 - r.base) / PAGE) as usize;
+                let writable = r.flags & pag::WRITE != 0;
+                if let Some(frame) = phys::alloc_user_unzeroed() {
+                    if r.page_state(i) == PageState::Reserved {
+                        r.set_page_state(i, PageState::Committed);
+                    }
+                    let page = phys::phys_to_virt(frame);
+                    unsafe {
+                        page.write_bytes(0, off);
+                        core::ptr::copy_nonoverlapping(data.as_ptr(), page.add(off), data.len());
+                        page.add(off + data.len()).write_bytes(0, PAGE as usize - off - data.len());
+                    }
+                    let flags = if writable { USER | WRITABLE } else { USER };
+                    if !paging::map(root, va, frame, flags) {
+                        phys::free(frame);
+                        return false;
+                    }
+                    return true;
+                }
+            }
         }
+        if !self.populate(va as u32, PAGE) {
+            return false;
+        }
+        let Some(pa) = self.resident(va + off as u64) else { return false };
+        unsafe { core::ptr::copy_nonoverlapping(data.as_ptr(), phys::phys_to_virt(pa), data.len()) };
         true
     }
 
