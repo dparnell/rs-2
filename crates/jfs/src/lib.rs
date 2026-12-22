@@ -623,6 +623,13 @@ impl<D: BlockDevice> Volume<D> {
         Ok(r)
     }
 
+    /// Forget what was found in directories and the clean metadata blocks
+    /// kept (the disk may have been written behind the volume's back).
+    pub fn forget_lookups(&mut self) {
+        self.names.clear();
+        self.cache.retain(|_, b| b.dirty);
+    }
+
     /// Forget the names cached for directory `dir` (its tree changes).
     pub(crate) fn names_forget(&mut self, dir: u32) {
         let keys: Vec<NameKey> = self.names.range((dir, Vec::new())..(dir + 1, Vec::new())).map(|(k, _)| k.clone()).collect();

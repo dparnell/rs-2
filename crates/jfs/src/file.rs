@@ -64,10 +64,13 @@ impl<D: BlockDevice> Volume<D> {
                         self.dev_read(pb << self.l2bsize, &mut buf[done..done + bytes])?;
                         done += bytes;
                     } else {
-                        tmp.resize(bs as usize, 0);
-                        self.dev_read(pb << self.l2bsize, &mut tmp)?;
+                        // Part of a block: only the sectors holding it.
                         let n = (bs as usize - o).min(len - done);
-                        buf[done..done + n].copy_from_slice(&tmp[o..o + n]);
+                        let ss = self.ss as usize;
+                        let from = o / ss * ss;
+                        tmp.resize((o + n).next_multiple_of(ss) - from, 0);
+                        self.dev_read((pb << self.l2bsize) + from as u64, &mut tmp)?;
+                        buf[done..done + n].copy_from_slice(&tmp[o - from..o - from + n]);
                         done += n;
                     }
                 }

@@ -173,7 +173,10 @@ write speed, scrolled lines). `STRESS bench` times the kernel's core paths
 from a program (an API call, semaphores, a thread switch, creating threads,
 memory and faults, file open and cached reads and writes, DosExecPgm) in
 microseconds per operation; `STRESS bench FILTER loop` repeats the ones
-whose names contain FILTER, to profile them. The `profile=NAME` sampler
+whose names contain FILTER, to profile them; `STRESS bench D:` runs the
+file ones on drive D: (`D:FILTER` some of them), to compare file systems,
+and `STRESS D:` runs the tests themselves with D: as the current drive.
+The `profile=NAME` sampler
 runs from the timer interrupt, which API calls (interrupts off) hold
 back: it sees user code only, and the kernel's time lands just after the
 gate. Under QEMU's TCG, samples taken from outside (`info registers` on

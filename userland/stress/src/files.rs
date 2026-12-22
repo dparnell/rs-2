@@ -8,10 +8,12 @@ use os2::*;
 use crate::api::*;
 use crate::{check, counters, run_child};
 
-const DIR: &[u8] = b"C:\\STRESSF\0";
+// On the current drive (`STRESS D: files` runs them on D:; children
+// inherit it).
+const DIR: &[u8] = b"\\STRESSF\0";
 
 fn name(i: u32) -> alloc::vec::Vec<u8> {
-    let mut v = alloc::format!("C:\\STRESSF\\F{i:05}.DAT").into_bytes();
+    let mut v = alloc::format!("\\STRESSF\\F{i:05}.DAT").into_bytes();
     v.push(0);
     v
 }

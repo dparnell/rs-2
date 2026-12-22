@@ -247,7 +247,16 @@ fn words(s: &[u8]) -> Vec<String> {
 }
 
 fn main(s: &Startup) -> u32 {
-    let args = words(s.args());
+    let mut args = words(s.args());
+    // A drive (`D:`) first: the current drive for the tests that use one.
+    if let Some(d) = args.first().map(|a| a.as_bytes()).filter(|a| a.len() == 2 && a[1] == b':' && a[0].is_ascii_alphabetic()) {
+        let rc = unsafe { DosSetDefaultDisk((d[0].to_ascii_uppercase() - b'A' + 1) as u32) };
+        if rc != 0 {
+            println!("STRESS: drive {}: rc {rc}", d[0] as char);
+            return 1;
+        }
+        args.remove(0);
+    }
     if args.first().map(String::as_str) == Some("-child") {
         return procs::child(&args[1..]);
     }

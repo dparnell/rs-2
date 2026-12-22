@@ -434,6 +434,13 @@ impl<D: BlockDevice> Volume<D> {
         Ok(b)
     }
 
+    /// Forget what was found in directories and the extents kept (the disk
+    /// may have been written behind the volume's back).
+    pub fn forget_lookups(&mut self) {
+        self.names.borrow_mut().clear();
+        self.cache = None;
+    }
+
     pub(crate) fn check_writable(&self) -> Result<()> {
         if self.readonly { Err(Error::ReadOnly) } else { Ok(()) }
     }

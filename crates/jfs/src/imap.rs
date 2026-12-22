@@ -69,9 +69,15 @@ impl<D: BlockDevice> Volume<D> {
 
     /// Device byte offset of fileset inode `ino`.
     pub(crate) fn inode_off(&mut self, ino: u32) -> Result<u64> {
-        let p = self.iag_read(ino >> L2INOSPERIAG)?;
+        let n = ino >> L2INOSPERIAG;
+        if n >= self.iag_count() {
+            return Err(corrupt!());
+        }
+        // Only the extent's descriptor, not the whole 4 KB IAG (every
+        // inode read, so every lookup, comes here).
         let ext = ((ino >> 5) & (EXTSPERIAG - 1)) as usize;
-        let x = Pxd::read(&p, iag::INOEXT + 8 * ext);
+        let at = (self.imap_block(n as u64 + 1)? << self.l2bsize) + (iag::INOEXT + 8 * ext) as u64;
+        let x = Pxd::read(&self.meta_read(at, 8)?, 0);
         if x.addr == 0 {
             return Err(corrupt!());
         }

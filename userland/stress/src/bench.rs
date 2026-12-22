@@ -97,11 +97,28 @@ unsafe extern "C" fn mutex_hammer(n: u32) {
     }
 }
 
-const FILE: &[u8] = b"C:\\BENCH.TMP\0";
+/// The file the file benchmarks use: `X:\BENCH.TMP`, on drive C: unless
+/// `STRESS bench X:` names another (to compare file systems).
+static DRIVE: AtomicU32 = AtomicU32::new(b'C' as u32);
+
+fn bench_file() -> [u8; 13] {
+    let mut f = *b"C:\\BENCH.TMP\0";
+    f[0] = DRIVE.load(Ordering::Relaxed) as u8;
+    f
+}
 
 /// Only the benchmarks whose names contain `filter`; with `forever`,
 /// again and again.
 pub fn run_some(filter: &str, forever: bool) {
+    // A drive first (`D:` or `D:PathInfo`): only file benchmarks, with
+    // their file on that drive.
+    let b = filter.as_bytes();
+    let filter = if b.len() >= 2 && b[1] == b':' && b[0].is_ascii_alphabetic() {
+        DRIVE.store(b[0].to_ascii_uppercase() as u32, Ordering::Relaxed);
+        if b.len() == 2 { "file:" } else { &filter[2..] }
+    } else {
+        filter
+    };
     FILTER.set(filter);
     loop {
         run();
@@ -256,16 +273,17 @@ fn touch() {
 }
 
 fn files() {
-    if !["open+close", "DosQueryPathInfo", "read 512", "read 64", "write 4"].iter().any(|n| FILTER.wants(n)) {
+    if !["file: open+close", "file: DosQueryPathInfo", "file: read 512", "file: read 64", "file: write 4"].iter().any(|n| FILTER.wants(n)) {
         return;
     }
+    let file = bench_file();
     // Files: a 256 KB file read through the cache.
     let mut buf = alloc::vec![0x5au8; 65536];
     let mut hf = 0;
     let mut action = 0;
     let rc = unsafe {
         DosOpen(
-            FILE.as_ptr(),
+            file.as_ptr(),
             &mut hf,
             &mut action,
             0,
@@ -283,30 +301,30 @@ fn files() {
             unsafe { DosWrite(hf, buf.as_ptr(), 65536, &mut n) };
         }
         unsafe { DosClose(hf) };
-        bench("open+close", 2000, |_| unsafe {
+        bench("file: open+close", 2000, |_| unsafe {
             let (mut h, mut a) = (0, 0);
-            DosOpen(FILE.as_ptr(), &mut h, &mut a, 0, 0, OPEN_ACTION_OPEN_IF_EXISTS, OPEN_SHARE_DENYNONE, null_mut());
+            DosOpen(file.as_ptr(), &mut h, &mut a, 0, 0, OPEN_ACTION_OPEN_IF_EXISTS, OPEN_SHARE_DENYNONE, null_mut());
             DosClose(h);
         });
         let mut st = [0u8; 64];
-        bench("DosQueryPathInfo", 2000, |_| unsafe {
-            DosQueryPathInfo(FILE.as_ptr(), 1, st.as_mut_ptr(), 24);
+        bench("file: DosQueryPathInfo", 2000, |_| unsafe {
+            DosQueryPathInfo(file.as_ptr(), 1, st.as_mut_ptr(), 24);
         });
         let (mut h, mut a) = (0, 0);
-        unsafe { DosOpen(FILE.as_ptr(), &mut h, &mut a, 0, 0, OPEN_ACTION_OPEN_IF_EXISTS, OPEN_SHARE_DENYNONE, null_mut()) };
-        bench("read 512 B (cached)", 10000, |i| unsafe {
+        unsafe { DosOpen(file.as_ptr(), &mut h, &mut a, 0, 0, OPEN_ACTION_OPEN_IF_EXISTS, OPEN_SHARE_DENYNONE, null_mut()) };
+        bench("file: read 512 B (cached)", 10000, |i| unsafe {
             let mut got = 0;
             if i % 512 == 0 {
                 DosSetFilePtr(h, 0, FILE_BEGIN, &mut got);
             }
             DosRead(h, buf.as_mut_ptr(), 512, &mut got);
         });
-        bench("read 64 KB (cached)", 400, |_| unsafe {
+        bench("file: read 64 KB (cached)", 400, |_| unsafe {
             let mut got = 0;
             DosSetFilePtr(h, 0, FILE_BEGIN, &mut got);
             DosRead(h, buf.as_mut_ptr(), 65536, &mut got);
         });
-        bench("write 4 KB (cached)", 2000, |i| unsafe {
+        bench("file: write 4 KB (cached)", 2000, |i| unsafe {
             let mut got = 0;
             if i % 64 == 0 {
                 DosSetFilePtr(h, 0, FILE_BEGIN, &mut got);
@@ -315,7 +333,7 @@ fn files() {
         });
         unsafe {
             DosClose(h);
-            DosDelete(FILE.as_ptr());
+            DosDelete(file.as_ptr());
         }
     }
 }
