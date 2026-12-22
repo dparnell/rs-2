@@ -128,6 +128,40 @@ impl<D: BlockDevice> Volume<D> {
         Ok(Inode { ino, off, b })
     }
 
+    /// Inode `ino` for reading, kept between calls while nothing is
+    /// written (`Volume::files`).
+    pub(crate) fn inode_kept(&mut self, ino: u32) -> Result<Inode> {
+        if let Some((g, i, _)) = self.files.get(&ino) {
+            if *g == self.writes {
+                return Ok(i.clone());
+            }
+        }
+        let i = self.read_inode(ino)?;
+        self.keep_file(i.clone(), None);
+        Ok(i)
+    }
+
+    /// A file's inode and extents for reading, kept like [`inode_kept`].
+    pub(crate) fn file_kept(&mut self, ino: u32) -> Result<(Inode, alloc::sync::Arc<Vec<Xad>>)> {
+        if let Some((g, i, Some(x))) = self.files.get(&ino) {
+            if *g == self.writes {
+                return Ok((i.clone(), x.clone()));
+            }
+        }
+        let i = self.inode_kept(ino)?;
+        let x = alloc::sync::Arc::new(self.xt_load(&i)?.0);
+        self.keep_file(i.clone(), Some(x.clone()));
+        Ok((i, x))
+    }
+
+    fn keep_file(&mut self, i: Inode, x: Option<alloc::sync::Arc<Vec<Xad>>>) {
+        const KEPT: usize = 256;
+        if self.files.len() >= KEPT && !self.files.contains_key(&i.ino) {
+            self.files.clear();
+        }
+        self.files.insert(i.ino, (self.writes, i, x));
+    }
+
     pub(crate) fn write_inode(&mut self, i: &Inode) -> Result<()> {
         self.meta_write(i.off, &i.b)
     }

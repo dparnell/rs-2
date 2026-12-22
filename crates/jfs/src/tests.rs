@@ -761,3 +761,30 @@ fn runs_are_where_the_data_is() {
     assert_eq!(v.read(&a, 0, &mut back).unwrap(), 3 * STEP);
     assert!(back[STEP..3 * STEP].iter().all(|&x| x == 0));
 }
+
+/// Reads keep the inode and extents between calls (`Volume::files`): a
+/// write, growth or truncation in between must be seen by the next read.
+#[test]
+fn kept_extents_follow_changes() {
+    let mut v = fresh(16);
+    let mut e = v.create_file("K.DAT", 0, 1).unwrap();
+    let mut b = vec![0u8; 512];
+    v.write(&mut e, 0, &[1u8; 4096], 2).unwrap();
+    assert_eq!(v.read(&e, 0, &mut b).unwrap(), 512);
+    assert!(b.iter().all(|&c| c == 1));
+    // Grown by another extent far away: the kept extents were one short.
+    v.write(&mut e, 1 << 20, &[2u8; 8192], 3).unwrap();
+    assert_eq!(v.read(&e, (1 << 20) + 4000, &mut b).unwrap(), 512);
+    assert!(b.iter().all(|&c| c == 2));
+    // Overwritten in place, then read through the kept extents.
+    v.write(&mut e, 0, &[3u8; 512], 4).unwrap();
+    v.read(&e, 0, &mut b).unwrap();
+    assert!(b.iter().all(|&c| c == 3));
+    // Truncated: the size the read sees is the new one.
+    v.set_size(&mut e, 100, 5).unwrap();
+    assert_eq!(v.read(&e, 0, &mut b).unwrap(), 100);
+    assert_eq!(v.read(&e, 4000, &mut b).unwrap(), 0);
+    let e2 = v.lookup("K.DAT").unwrap();
+    assert_eq!(e2.size, 100);
+    ok(&mut v);
+}

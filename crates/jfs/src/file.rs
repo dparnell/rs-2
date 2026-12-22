@@ -38,7 +38,7 @@ fn hole_len(x: &[Xad], fb: u64) -> u64 {
 impl<D: BlockDevice> Volume<D> {
     /// Read from a file; returns the bytes read (short at end of file).
     pub fn read(&mut self, e: &Entry, offset: u64, buf: &mut [u8]) -> Result<usize> {
-        let i = self.read_inode(e.ino)?;
+        let i = self.inode_kept(e.ino)?;
         if i.is_dir() {
             return Err(Error::IsADirectory);
         }
@@ -47,7 +47,7 @@ impl<D: BlockDevice> Volume<D> {
             return Ok(0);
         }
         let len = ((size - offset).min(buf.len() as u64)) as usize;
-        let (x, _) = self.xt_load(&i)?;
+        let (_, x) = self.file_kept(e.ino)?;
         let bs = self.bsize as u64;
         let mut done = 0usize;
         let mut tmp = Vec::new();

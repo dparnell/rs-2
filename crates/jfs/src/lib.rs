@@ -185,6 +185,12 @@ pub struct Volume<D: BlockDevice> {
     cache: BTreeMap<u64, CBlock>,
     /// Lookups answered: the stored name and inode, or not there.
     names: BTreeMap<NameKey, Option<(Vec<u16>, u32)>>,
+    /// Bumped by every write (metadata or device) and every forgetting:
+    /// what is kept in `files` is good while it has not moved.
+    pub(crate) writes: u64,
+    /// Recently used inodes, with their files' extents once loaded, as of
+    /// `writes` (reads do not need the inode map or the xtree again).
+    pub(crate) files: BTreeMap<u32, (u64, Inode, Option<alloc::sync::Arc<Vec<Xad>>>)>,
     pub(crate) bmap: bmap::Bmap,
     pub(crate) imap: imap::Imap,
     /// The fileset inode map's inode (FILESYSTEM_I).
@@ -253,6 +259,8 @@ impl<D: BlockDevice> Volume<D> {
             dir_index: flags & flag::DIR_INDEX != 0,
             cache: BTreeMap::new(),
             names: BTreeMap::new(),
+            writes: 0,
+            files: BTreeMap::new(),
             bmap: bmap::Bmap::default(),
             imap: imap::Imap::default(),
             fsi: Inode::empty(),
@@ -278,6 +286,7 @@ impl<D: BlockDevice> Volume<D> {
             }
             v.cache.clear();
             v.names.clear();
+            v.writes += 1;
         }
         v.readonly = !v.can_write()?;
         v.read_label()?;
@@ -351,10 +360,11 @@ impl<D: BlockDevice> Volume<D> {
         self.dev.read(off / self.ss as u64, buf)
     }
 
-    pub(crate) fn dev_write(&self, off: u64, buf: &[u8]) -> Result<()> {
+    pub(crate) fn dev_write(&mut self, off: u64, buf: &[u8]) -> Result<()> {
         if self.readonly {
             return Err(Error::ReadOnly);
         }
+        self.writes += 1;
         self.dev.write(off / self.ss as u64, buf)
     }
 
@@ -388,6 +398,7 @@ impl<D: BlockDevice> Volume<D> {
         if self.readonly {
             return Err(Error::ReadOnly);
         }
+        self.writes += 1;
         let bs = self.bsize as u64;
         let mut done = 0;
         while done < data.len() {
@@ -417,6 +428,7 @@ impl<D: BlockDevice> Volume<D> {
 
     /// Drop blocks that stopped being metadata (freed, or now file data).
     pub(crate) fn forget(&mut self, blk: u64, n: u64) {
+        self.writes += 1;
         if n > 64 {
             let keys: Vec<u64> = self.cache.range(blk..blk + n).map(|(k, _)| *k).collect();
             for k in keys {
@@ -461,6 +473,7 @@ impl<D: BlockDevice> Volume<D> {
         }
         if self.cache.len() > CACHE_KEEP {
             self.cache.clear();
+            self.writes += 1;
         }
         Ok(())
     }
@@ -579,7 +592,7 @@ impl<D: BlockDevice> Volume<D> {
 
     /// The root directory.
     pub fn root_entry(&mut self) -> Result<Entry> {
-        let r = self.read_inode(ROOT_I)?;
+        let r = self.inode_kept(ROOT_I)?;
         Ok(self.entry_of(&r, String::new(), ROOT_I))
     }
 
@@ -599,7 +612,7 @@ impl<D: BlockDevice> Volume<D> {
         let Ok(u) = self.encode(name) else { return Ok(None) };
         match self.dt_find(dir.ino, &u)? {
             Some((stored, ino)) => {
-                let i = self.read_inode(ino)?;
+                let i = self.inode_kept(ino)?;
                 let n = self.cp.decode(&stored);
                 Ok(Some(self.entry_of(&i, n, dir.ino)))
             }
@@ -628,6 +641,7 @@ impl<D: BlockDevice> Volume<D> {
     pub fn forget_lookups(&mut self) {
         self.names.clear();
         self.cache.retain(|_, b| b.dirty);
+        self.writes += 1;
     }
 
     /// Forget the names cached for directory `dir` (its tree changes).
