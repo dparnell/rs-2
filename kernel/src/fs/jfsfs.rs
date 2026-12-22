@@ -318,6 +318,10 @@ impl FsFile for JfsFile {
         self.fs.vol().set_size(&mut e, size, now()).map_err(map)
     }
 
+    fn attr(&self) -> u32 {
+        self.entry.lock().attr as u32 & 0x37
+    }
+
     fn info(&self) -> FileInfo {
         let e = self.entry.lock().clone();
         let mut v = self.fs.vol();

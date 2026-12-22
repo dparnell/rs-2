@@ -450,15 +450,23 @@ impl Ctx<'_> {
         if addr == 0 {
             return None;
         }
+        // A piece at a time, never across a page (so it fails where a byte
+        // at a time would: at the first page that cannot be read).
         let mut s = Vec::new();
         let mut a = addr;
-        while s.len() < max {
-            let b = self.read_u8(a)?;
-            if b == 0 {
-                break;
+        let mut piece = [0u8; 128];
+        'read: while s.len() < max {
+            let n = (4096 - (a as usize & 4095)).min(max - s.len()).min(piece.len());
+            if !self.read(a, &mut piece[..n]) {
+                return None;
             }
-            s.push(b);
-            a += 1;
+            for &b in &piece[..n] {
+                if b == 0 {
+                    break 'read;
+                }
+                s.push(b);
+            }
+            a = a.wrapping_add(n as u32);
         }
         Some(s.iter().map(|&b| b as char).collect())
     }

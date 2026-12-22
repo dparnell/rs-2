@@ -478,49 +478,65 @@ fn open(c: &Ctx, name: &str, size: u64, attrib: u32, flags: u32, omode: u32, eas
         a => eaop_changes(c, a, eas.ptr16, eas.list16).map(Some),
     };
     let mut new_eas = None;
-    let (file, action) = match fsys.stat(&rel) {
-        Ok(info) => {
-            if info.is_dir() {
-                return Err(err::ACCESS_DENIED);
-            }
-            match flags & 0x0f {
-                0 => return Err(err::OPEN_FAILED),
-                1 => {
-                    if info.attr & attr::READONLY != 0 && access != mode::READONLY {
-                        return Err(err::ACCESS_DENIED);
-                    }
-                    (fsys.open_mode(&rel, omode)?, 1)
-                }
-                2 => {
-                    if info.attr & attr::READONLY != 0 {
-                        return Err(err::ACCESS_DENIED);
-                    }
-                    // Not a running program's file (before it is cut).
-                    if crate::loader::image_in_use(&p.display()) {
-                        return Err(err::SHARING_VIOLATION);
-                    }
-                    new_eas = read_eas()?;
-                    let f = fsys.open_mode(&rel, omode & !mode::ACCESS_MASK | mode::READWRITE)?;
-                    f.set_size(size)?;
-                    f.set_info(&SetInfo { attr: Some(attrib | attr::ARCHIVED), ..Default::default() })?;
-                    (f, 3)
-                }
-                _ => return Err(err::INVALID_PARAMETER),
-            }
-        }
-        Err(e) if e == err::FILE_NOT_FOUND => match flags & 0xf0 {
-            0 => return Err(err::OPEN_FAILED),
+    let create = |new_eas: &mut Option<_>| -> Result<(Arc<dyn fs::FsFile>, u32), u32> {
+        match flags & 0xf0 {
+            0 => Err(err::OPEN_FAILED),
             0x10 => {
-                new_eas = read_eas()?;
+                *new_eas = read_eas()?;
                 let f = fsys.create_mode(&rel, attrib, omode)?;
                 if size > 0 {
                     f.set_size(size)?;
                 }
-                (f, 2)
+                Ok((f, 2))
             }
-            _ => return Err(err::INVALID_PARAMETER),
+            _ => Err(err::INVALID_PARAMETER),
+        }
+    };
+    // Opening a file that is there, on a local volume: one lookup (the
+    // file's attributes come from it). Any error goes the long way below,
+    // which gives the codes it always gave.
+    let quick = if flags & 0x0f == 1 && fsys.remote_name().is_none() { fsys.open_mode(&rel, omode).ok() } else { None };
+    let (file, action) = match quick {
+        Some(f) => {
+            let a = f.attr();
+            if a & attr::DIRECTORY != 0 || a & attr::READONLY != 0 && access != mode::READONLY {
+                return Err(err::ACCESS_DENIED);
+            }
+            (f, 1)
+        }
+        None => match fsys.stat(&rel) {
+            Ok(info) => {
+                if info.is_dir() {
+                    return Err(err::ACCESS_DENIED);
+                }
+                match flags & 0x0f {
+                    0 => return Err(err::OPEN_FAILED),
+                    1 => {
+                        if info.attr & attr::READONLY != 0 && access != mode::READONLY {
+                            return Err(err::ACCESS_DENIED);
+                        }
+                        (fsys.open_mode(&rel, omode)?, 1)
+                    }
+                    2 => {
+                        if info.attr & attr::READONLY != 0 {
+                            return Err(err::ACCESS_DENIED);
+                        }
+                        // Not a running program's file (before it is cut).
+                        if crate::loader::image_in_use(&p.display()) {
+                            return Err(err::SHARING_VIOLATION);
+                        }
+                        new_eas = read_eas()?;
+                        let f = fsys.open_mode(&rel, omode & !mode::ACCESS_MASK | mode::READWRITE)?;
+                        f.set_size(size)?;
+                        f.set_info(&SetInfo { attr: Some(attrib | attr::ARCHIVED), ..Default::default() })?;
+                        (f, 3)
+                    }
+                    _ => return Err(err::INVALID_PARAMETER),
+                }
+            }
+            Err(e) if e == err::FILE_NOT_FOUND => create(&mut new_eas)?,
+            Err(e) => return Err(e),
         },
-        Err(e) => return Err(e),
     };
     // A created or replaced file gets the EAs passed (replacing any it
     // had); without a list a replaced file keeps its EAs.

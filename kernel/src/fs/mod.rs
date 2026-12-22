@@ -165,6 +165,10 @@ pub trait FsFile: Send + Sync {
     fn size(&self) -> u64;
     fn set_size(&self, size: u64) -> Result<(), u32>;
     fn info(&self) -> FileInfo;
+    /// `info().attr` alone (where `info` has more to find out).
+    fn attr(&self) -> u32 {
+        self.info().attr
+    }
     fn set_info(&self, info: &SetInfo) -> Result<(), u32>;
     fn flush(&self) -> Result<(), u32> {
         Ok(())
@@ -709,28 +713,30 @@ fn allows(share: u32, access: u32) -> bool {
 impl OpenFile {
     /// Register a new open, enforcing OS/2 sharing rules.
     pub fn new(path: FullPath, file: Arc<dyn FsFile>, open_mode: u32) -> Result<Arc<OpenFile>, u32> {
-        let key = path.display().to_ascii_uppercase();
+        let mut key = path.display();
         let access = open_mode & mode::ACCESS_MASK;
         let share = open_mode & mode::SHARE_MASK;
-        if access != mode::READONLY && crate::loader::image_in_use(&path.display()) {
+        if access != mode::READONLY && crate::loader::image_in_use(&key) {
             return Err(err::SHARING_VIOLATION);
         }
+        key.make_ascii_uppercase();
         {
             let mut s = SHARES.lock();
             // Checked again with SHARES held (see lock_drive).
             if locked_by_other(path.drive) {
                 return Err(err::DRIVE_LOCKED);
             }
-            let v = s.entry(key.clone()).or_default();
-            for &(oa, os) in v.iter() {
-                if !allows(os, access) || !allows(share, oa) {
-                    if v.is_empty() {
-                        s.remove(&key);
+            match s.get_mut(&key) {
+                Some(v) => {
+                    if v.iter().any(|&(oa, os)| !allows(os, access) || !allows(share, oa)) {
+                        return Err(err::SHARING_VIOLATION);
                     }
-                    return Err(err::SHARING_VIOLATION);
+                    v.push((access, share));
+                }
+                None => {
+                    s.insert(key.clone(), alloc::vec![(access, share)]);
                 }
             }
-            v.push((access, share));
         }
         let locks = crate::api::filelock::for_file(&key);
         Ok(Arc::new(OpenFile { path, file, pos: crate::sync::Mutex::new(0), mode: AtomicU32::new(open_mode), share_key: key, locks }))
