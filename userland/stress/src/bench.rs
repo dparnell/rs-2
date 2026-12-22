@@ -241,6 +241,60 @@ fn rest() {
     bench("DosExecPgm sync (STRESS -child exit)", 40, |_| {
         run_child("exit 0");
     });
+    if FILTER.wants("DosExecPgm sync (NE: IBM ATTRIB)") {
+        exec_ne();
+    }
+}
+
+/// Start of a 16-bit (NE) program: IBM's ATTRIB, when the test disk has
+/// it, with its output to NUL.
+fn exec_ne() {
+    let prog = b"C:\\IBM\\ATTRIB.EXE\0";
+    let block = b"ATTRIB\0C:\\NONE.XYZ\0\0";
+    let (mut nul, mut action) = (0, 0);
+    let rc = unsafe {
+        DosOpen(b"NUL\0".as_ptr(), &mut nul, &mut action, 0, 0, OPEN_ACTION_OPEN_IF_EXISTS, OPEN_ACCESS_READWRITE | OPEN_SHARE_DENYNONE, null_mut())
+    };
+    if rc != 0 {
+        println!("BENCH NE exec skipped: NUL rc {rc}");
+        return;
+    }
+    // Keep stdout and stderr, then point them at NUL.
+    let (mut out, mut err) = (0xffff_ffffu32, 0xffff_ffffu32);
+    let (mut one, mut two) = (1u32, 2u32);
+    unsafe {
+        DosDupHandle(1, &mut out);
+        DosDupHandle(2, &mut err);
+        DosDupHandle(nul, &mut one);
+        DosDupHandle(nul, &mut two);
+    }
+    let mut res = ResultCodes { code_terminate: 0, code_result: 0 };
+    let mut fail = [0u8; 64];
+    let mut first = 0;
+    let n = 40;
+    let mut t0 = 0;
+    for i in 0..n + 2 {
+        // (Two warm-up runs.)
+        if i == 2 {
+            t0 = now();
+        }
+        let rc = unsafe { DosExecPgm(fail.as_mut_ptr(), 64, EXEC_SYNC, block.as_ptr(), null(), &mut res, prog.as_ptr()) };
+        if first == 0 {
+            first = rc + 1;
+        }
+    }
+    let dt = now().wrapping_sub(t0);
+    unsafe {
+        DosDupHandle(out, &mut one);
+        DosDupHandle(err, &mut two);
+        DosClose(out);
+        DosClose(err);
+        DosClose(nul);
+    }
+    report("DosExecPgm sync (NE: IBM ATTRIB)", n, dt);
+    if first != 1 {
+        println!("BENCH NE exec: DosExecPgm rc {}", first.wrapping_sub(1));
+    }
 }
 
 fn commit() {

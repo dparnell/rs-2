@@ -446,17 +446,18 @@ fn add(t: Target, additive: u32) -> Target {
 
 /// An import as a fixup names it.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
-enum ImportKey {
+pub(super) enum ImportKey {
     Ordinal(u32),
     Name(String),
 }
 
-/// The fixed-up code objects of a program loaded before, for its next
-/// instances (OS/2 shares an EXE's code between its instances too). They
+/// The fixed-up code objects (LX) or segments (NE) of a program loaded
+/// before, for its next instances (OS/2 shares an EXE's code between its
+/// instances too). They
 /// are what loading would make again as long as the file, the objects'
 /// addresses and what each import the fixups use resolves to are the
 /// same (a DLL loaded again may be elsewhere).
-struct KeptExe {
+pub(super) struct KeptExe {
     path: String,
     file: Arc<[u8]>,
     bases: Vec<(u32, u32)>,
@@ -470,7 +471,7 @@ static KEPT_EXES: crate::sync::SpinLock<Vec<KeptExe>> = crate::sync::SpinLock::n
 const KEPT_MAX: usize = 32;
 
 impl KeptExe {
-    fn new(path: &str, data: &Arc<[u8]>, bases: &[(u32, u32)], used: BTreeMap<(u16, ImportKey), Target>, objects: Vec<(usize, Arc<SharedMem>)>) -> KeptExe {
+    pub(super) fn new(path: &str, data: &Arc<[u8]>, bases: &[(u32, u32)], used: BTreeMap<(u16, ImportKey), Target>, objects: Vec<(usize, Arc<SharedMem>)>) -> KeptExe {
         let pages = objects.iter().map(|(_, s)| (s.size / PAGE) as usize).sum();
         KeptExe {
             path: path.to_ascii_uppercase(),
@@ -484,7 +485,7 @@ impl KeptExe {
 
     /// What was kept of the program `path` if it can be used for this
     /// load; what cannot is dropped.
-    fn take(path: &str, data: &Arc<[u8]>, bases: &[(u32, u32)], imports: &Imports) -> Option<KeptExe> {
+    pub(super) fn take(path: &str, data: &Arc<[u8]>, bases: &[(u32, u32)], imports: &Imports) -> Option<KeptExe> {
         let k = {
             let mut l = KEPT_EXES.lock();
             let i = l.iter().position(|k| k.path.eq_ignore_ascii_case(path))?;
@@ -502,13 +503,13 @@ impl KeptExe {
         same.then_some(k)
     }
 
-    fn object(&self, i: usize) -> Option<Arc<SharedMem>> {
+    pub(super) fn object(&self, i: usize) -> Option<Arc<SharedMem>> {
         self.objects.iter().find(|o| o.0 == i).map(|o| o.1.clone())
     }
 
     /// Keep it, the last used, within the limits (programs, and frames:
     /// 1/64 of memory).
-    fn put(self) {
+    pub(super) fn put(self) {
         let mut l = KEPT_EXES.lock();
         l.push(self);
         let cap = (phys::total_frames() / 64) as usize;
@@ -654,7 +655,7 @@ impl Image for Frames {
 }
 
 /// Copy the pages of `img` that are not all zeros to `base`.
-fn poke_nonzero(sp: &mut AddressSpace, base: u32, img: &[u8]) -> Result<(), u32> {
+pub(super) fn poke_nonzero(sp: &mut AddressSpace, base: u32, img: &[u8]) -> Result<(), u32> {
     for (i, page) in img.chunks(PAGE as usize).enumerate() {
         if page.iter().any(|&b| b != 0) && !sp.poke_bytes(base + i as u32 * PAGE, page) {
             return Err(err::NOT_ENOUGH_MEMORY);

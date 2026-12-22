@@ -8,6 +8,7 @@ use alloc::vec::Vec;
 use os2_exe::ne::{self, flags, sflags, target, Entry, SourceKind};
 
 use super::{err, Export, Format, ImportBy, Imports, Module, Object, Pending, Start, Target};
+use super::lxload::{ImportKey, KeptExe};
 use crate::vm::{self, pag, AddressSpace, SegKind, SharedMem, PAGE};
 
 fn s(b: &[u8]) -> String {
@@ -117,9 +118,49 @@ pub fn load(
     }
     let sel_of = |seg: usize| vm::tile_selector(bases[seg]);
 
+    // Exports.
+    let seg_target = |seg: u8, off: u16| -> Option<Target> {
+        let i = (seg as usize).checked_sub(1)?;
+        (i < segs.len()).then(|| Target::far16(sel_of(i), off, bases[i] + off as u32))
+    };
+    let mut exports = Vec::new();
+    for e in m.entries().map_err(|_| err::BAD_EXE_FORMAT)? {
+        exports.push(match e {
+            Entry::Unused => Export::None,
+            Entry::Fixed { segment, offset, .. } | Entry::Movable { segment, offset, .. } => {
+                seg_target(segment, offset).map_or(Export::None, Export::At)
+            }
+            Entry::Constant { value, .. } => Export::At(Target::constant(value)),
+        });
+    }
+    let mut names = BTreeMap::new();
+    for (n, ord) in m.exported_names().map_err(|_| err::BAD_EXE_FORMAT)? {
+        names.insert(s(n), ord);
+    }
+
+    // The imported modules; DLLs may import each other (loader::Pending).
+    let own = m.name().map(s).unwrap_or_else(|_| super::module_name(path)).to_ascii_uppercase();
+    // A DLL loaded by its path is not what imports of its name mean, but
+    // what imports of that path mean (loader::PENDING).
+    let _pending = dll.then(|| Pending::add(&own, path, specific, &exports, &names));
+    let imports = Imports::load(&own, &load_names)?;
+
+    // An OS/2 program's code segments, shared by its instances: kept from
+    // an earlier load if nothing they were made from has changed, else
+    // made now (lxload::KeptExe). A Windows program's code is written to.
+    let shareable = |i: usize| !dll && !windows && segs[i].flags & sflags::DATA == 0;
+    let spans: Vec<(u32, u32)> = bases.iter().zip(&sizes).map(|(&b, &z)| (b, z)).collect();
+    let mut kept = if dll || windows { None } else { KeptExe::take(path, &data, &spans, &imports) };
+    // The imports the relocations of the code made now use.
+    let mut used = BTreeMap::<(u16, ImportKey), Target>::new();
+
     // Segment images.
     let mut images: Vec<Vec<u8>> = Vec::with_capacity(segs.len());
     for (i, sg) in segs.iter().enumerate() {
+        if kept.as_ref().is_some_and(|k| k.object(i).is_some()) {
+            images.push(Vec::new());
+            continue;
+        }
         let mut img = super::zeroed((sizes[i] as usize).next_multiple_of(PAGE as usize))?;
         if sg.file_size > 0 {
             let raw = m.segment_data(sg).map_err(|_| err::BAD_EXE_FORMAT)?;
@@ -161,35 +202,13 @@ pub fn load(
         }
     }
 
-    // Exports.
-    let seg_target = |seg: u8, off: u16| -> Option<Target> {
-        let i = (seg as usize).checked_sub(1)?;
-        (i < segs.len()).then(|| Target::far16(sel_of(i), off, bases[i] + off as u32))
-    };
-    let mut exports = Vec::new();
-    for e in m.entries().map_err(|_| err::BAD_EXE_FORMAT)? {
-        exports.push(match e {
-            Entry::Unused => Export::None,
-            Entry::Fixed { segment, offset, .. } | Entry::Movable { segment, offset, .. } => {
-                seg_target(segment, offset).map_or(Export::None, Export::At)
-            }
-            Entry::Constant { value, .. } => Export::At(Target::constant(value)),
-        });
-    }
-    let mut names = BTreeMap::new();
-    for (n, ord) in m.exported_names().map_err(|_| err::BAD_EXE_FORMAT)? {
-        names.insert(s(n), ord);
-    }
-
-    // The imported modules; DLLs may import each other (loader::Pending).
-    let own = m.name().map(s).unwrap_or_else(|_| super::module_name(path)).to_ascii_uppercase();
-    // A DLL loaded by its path is not what imports of its name mean, but
-    // what imports of that path mean (loader::PENDING).
-    let _pending = dll.then(|| Pending::add(&own, path, specific, &exports, &names));
-    let imports = Imports::load(&own, &load_names)?;
 
     // Relocations.
     for (i, sg) in segs.iter().enumerate() {
+        if images[i].is_empty() {
+            continue;
+        }
+        let record = shareable(i);
         for r in m.relocs(sg).map_err(|_| err::BAD_EXE_FORMAT)? {
             let t = match r.target {
                 ne::Target::Internal { segment, offset } => {
@@ -217,7 +236,12 @@ pub fn load(
                         let found = imports.target(module, ImportBy::Ordinal(base + ordinal as u32));
                         let mname = import_names.get(module as usize - 1).map(|s| s.as_str()).unwrap_or("?");
                         match found {
-                            Ok(t) => t,
+                            Ok(t) => {
+                                if record {
+                                    used.insert((module, ImportKey::Ordinal(base + ordinal as u32)), t);
+                                }
+                                t
+                            }
                             // A Windows module's import WIN16 does not have:
                             // as on Windows, the program loads and a call
                             // to it ends the program ("Call to Undefined
@@ -237,7 +261,12 @@ pub fn load(
                 ne::Target::ImportName { module, name_offset } => {
                     let name = m.imported_name(name_offset).map(s).map_err(|_| err::BAD_EXE_FORMAT)?;
                     match imports.target(module, ImportBy::Name(&name)) {
-                        Ok(t) => t,
+                        Ok(t) => {
+                            if record {
+                                used.insert((module, ImportKey::Name(name.clone())), t);
+                            }
+                            t
+                        }
                         Err(_) if ord_bases.get(module as usize - 1).is_some_and(|&b| b != 0) => {
                             crate::trace!("loader: {path}: import {name} not found: undefined dynalink");
                             imports.target(module, ImportBy::Ordinal(super::WIN16_UNDEFINED))?
@@ -277,6 +306,7 @@ pub fn load(
 
     // Place segments.
     let mut objects = Vec::with_capacity(segs.len());
+    let mut made: Vec<(usize, Arc<SharedMem>)> = Vec::new();
     for (i, sg) in segs.iter().enumerate() {
         let data_seg = sg.flags & sflags::DATA != 0;
         let mut prot = pag::READ;
@@ -311,17 +341,39 @@ pub fn load(
             } else {
                 obj.pristine = Some(img);
             }
+        } else if shareable(i) {
+            let sm = match kept.as_ref().and_then(|k| k.object(i)) {
+                Some(sm) => sm,
+                None => {
+                    let mut sm = SharedMem::filled(base, size, prot, img).ok_or(err::NOT_ENOUGH_MEMORY)?;
+                    // At an address of each process's own, not in the
+                    // shared arena.
+                    Arc::get_mut(&mut sm).unwrap().arena = false;
+                    made.push((i, sm.clone()));
+                    sm
+                }
+            };
+            let sp = space.as_deref_mut().unwrap();
+            sp.free(base).map_err(|_| err::NOT_ENOUGH_MEMORY)?;
+            sp.map_shared(sm, prot, seg);
+            sp.set_seg_limit(base, sizes[i] - 1);
         } else {
             let sp = space.as_deref_mut().unwrap();
             // Replace the placeholder reservation with the real protection.
             sp.free(base).map_err(|_| err::NOT_ENOUGH_MEMORY)?;
             sp.alloc(size, prot | pag::COMMIT, seg, Some(base)).map_err(|_| err::NOT_ENOUGH_MEMORY)?;
             sp.set_seg_limit(base, sizes[i] - 1);
-            if !sp.poke_bytes(base, &img) {
-                return Err(err::NOT_ENOUGH_MEMORY);
-            }
+            // Pages of zeros (the heap and stack of DGROUP) come in on
+            // first use.
+            super::lxload::poke_nonzero(sp, base, &img)?;
         }
         objects.push(obj);
+    }
+    if !made.is_empty() {
+        kept = Some(KeptExe::new(path, &data, &spans, used, made));
+    }
+    if let Some(k) = kept {
+        k.put();
     }
 
     let start = seg_target(h.cs as u8, h.ip).map(|entry| {
