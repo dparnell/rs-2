@@ -1320,6 +1320,24 @@ impl AddressSpace {
         true
     }
 
+    /// Make `frame`, filled by the loader, the page at `va` of a private
+    /// region where no page is yet (the frame is the region's then); false
+    /// if it cannot be, and the frame is still the caller's.
+    pub fn give_page(&mut self, va: u32, frame: u64) -> bool {
+        let root = self.root;
+        let e = paging::entry(root, va as u64).unwrap_or(0);
+        if e & PRESENT != 0 || crate::swap::is_swapped(e) {
+            return false;
+        }
+        let Some(r) = self.region_mut(va).filter(|r| matches!(r.backing, Backing::Private)) else { return false };
+        let i = ((va - r.base) / PAGE) as usize;
+        let writable = r.flags & pag::WRITE != 0;
+        if r.page_state(i) == PageState::Reserved {
+            r.set_page_state(i, PageState::Committed);
+        }
+        paging::map(root, va as u64, frame, if writable { USER | WRITABLE } else { USER })
+    }
+
     /// [`poke_bytes`] for one page: `data` goes to `off` in the page at `va`.
     fn poke_page(&mut self, va: u64, off: usize, data: &[u8]) -> bool {
         // A private page not there yet is made with its contents: a frame

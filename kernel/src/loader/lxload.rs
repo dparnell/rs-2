@@ -7,7 +7,8 @@ use alloc::vec::Vec;
 
 use os2_exe::lx::{self, mflags, oflags, Entry, SourceKind};
 
-use super::{err, patch, Export, Format, ImportBy, Imports, Module, Object, Pending, Start, Target};
+use super::{err, Export, Format, ImportBy, Imports, Module, Object, Pending, Start, Target};
+use crate::mm::phys;
 use crate::vm::{self, pag, AddressSpace, SegKind, SharedMem, PAGE, TILE};
 
 fn s(b: &[u8]) -> String {
@@ -200,14 +201,14 @@ pub fn load(
         }
     }
 
-    // An object's contents, fixed up.
+    // An object's contents, fixed up, into `img` (`img_len` bytes, zeros
+    // past its loaded pages).
     let ps = h.page_size as usize;
-    let contents = |oi: usize, o: &lx::Object| -> Result<Vec<u8>, u32> {
-        let len = (o.virtual_size as usize).max(o.page_count as usize * ps).next_multiple_of(PAGE as usize);
-        let mut img = super::zeroed(len.max(PAGE as usize))?;
+    let img_len = |o: &lx::Object| (o.virtual_size as usize).max(o.page_count as usize * ps).next_multiple_of(PAGE as usize).max(PAGE as usize);
+    let contents = |oi: usize, o: &lx::Object, img: &mut dyn Image| -> Result<(), u32> {
         for i in 0..o.page_count {
             let at = i as usize * ps;
-            m.load_page(o.page_index + i, &mut img[at..at + ps]).map_err(|_| err::BAD_EXE_FORMAT)?;
+            m.load_page(o.page_index + i, img.span(at, ps)).map_err(|_| err::BAD_EXE_FORMAT)?;
         }
         for pi in 0..o.page_count {
             let page = o.page_index + pi;
@@ -253,24 +254,24 @@ pub fn load(
                 let page_off = pi as isize * ps as isize;
                 if let (true, lx::Target::Internal { object, offset }) = (f.chained, f.target) {
                     let start = page_off as usize;
-                    let page = &img[start.min(img.len())..(start + ps as usize).min(img.len())];
+                    let page = img.span(start, ps);
                     let first = f.sources.first().copied().unwrap_or(-1);
                     for (src, off) in lx::fixup_chain(page, first, offset) {
                         let t = target_in(object as usize - 1, off.wrapping_add(f.additive));
                         let at = page_off + src as isize;
                         let src_flat = bases[oi].0 as i64 + at as i64;
-                        apply(&mut img, at, f.kind, &t, src_flat as u32, f.alias);
+                        apply(img, at, f.kind, &t, src_flat as u32, f.alias);
                     }
                     continue;
                 }
                 for &src in &f.sources {
                     let at = page_off + src as isize;
                     let src_flat = bases[oi].0 as i64 + at as i64;
-                    apply(&mut img, at, f.kind, &t, src_flat as u32, f.alias);
+                    apply(img, at, f.kind, &t, src_flat as u32, f.alias);
                 }
             }
         }
-        Ok(img)
+        Ok(())
     };
 
     // Place the objects, one after the other: a large one is in memory
@@ -299,8 +300,6 @@ pub fn load(
         let (base, size) = bases[i];
         let size = size.next_multiple_of(PAGE);
         let limit = if is16(o) && o.virtual_size <= 0x10000 { Some(o.virtual_size.max(1) - 1) } else { None };
-        let mut img = contents(i, o)?;
-        img.truncate(size as usize);
         let mut obj = Object {
             base,
             size,
@@ -313,6 +312,9 @@ pub fn load(
             pristine: None,
         };
         if dll {
+            let mut img = super::zeroed(img_len(o))?;
+            contents(i, o, &mut img)?;
+            img.truncate(size as usize);
             let shared = o.flags & oflags::SHARED != 0 || o.flags & oflags::WRITE == 0;
             if shared {
                 // Writable shared data: its loaded contents, to start over
@@ -333,24 +335,23 @@ pub fn load(
             if let Some(l) = limit {
                 sp.set_seg_limit(base, l);
             }
-            // Pages that are all zeros (uninitialised data, the stack
-            // object) are left to come in on first use: the object is
-            // committed, so they are zero-filled then. Filling them now cost
-            // a zeroed frame and a copy of zeros for every page of them.
-            let pages = img.chunks(PAGE as usize).collect::<Vec<_>>();
-            let mut i = 0;
-            while i < pages.len() {
-                if pages[i].iter().all(|&b| b == 0) {
-                    i += 1;
-                    continue;
+            // Built in frames of their own, which become the process's
+            // pages as they are, instead of in a buffer copied there. Pages
+            // that are all zeros (uninitialised data, the stack object) are
+            // left to come in on first use: the object is committed, so they
+            // are zero-filled then.
+            let len = img_len(o);
+            match Frames::new(len / PAGE as usize, o.page_count as usize).filter(|_| ps == PAGE as usize) {
+                Some(mut fr) => {
+                    contents(i, o, &mut fr)?;
+                    fr.hand_over(sp, base, size)?;
                 }
-                let run = pages[i..].iter().take_while(|p| p.iter().any(|&b| b != 0)).count();
-                let at = i * PAGE as usize;
-                let end = (at + run * PAGE as usize).min(img.len());
-                if !sp.poke_bytes(base + at as u32, &img[at..end]) {
-                    return Err(err::NOT_ENOUGH_MEMORY);
+                None => {
+                    let mut img = super::zeroed(len)?;
+                    contents(i, o, &mut img)?;
+                    img.truncate(size as usize);
+                    poke_nonzero(sp, base, &img)?;
                 }
-                i += run;
             }
         }
         objects.push(obj);
@@ -401,27 +402,131 @@ fn add(t: Target, additive: u32) -> Target {
     Target { flat: t.flat.wrapping_add(additive), off: t.off.wrapping_add(additive as u16), ..t }
 }
 
-fn apply(img: &mut [u8], at: isize, kind: SourceKind, t: &Target, src_flat: u32, alias: bool) {
+/// Where an object is built: a buffer, or the frames that become its pages.
+trait Image {
+    /// `len` bytes at `at`, within one page.
+    fn span(&mut self, at: usize, len: usize) -> &mut [u8];
+    fn patch(&mut self, at: isize, bytes: &[u8]);
+}
+
+impl Image for Vec<u8> {
+    fn span(&mut self, at: usize, len: usize) -> &mut [u8] {
+        let n = self.len();
+        &mut self[at.min(n)..(at + len).min(n)]
+    }
+    fn patch(&mut self, at: isize, bytes: &[u8]) {
+        super::patch(self, at, bytes)
+    }
+}
+
+/// An object's pages, each in a frame of its own (not mapped in the
+/// kernel: seen through the direct map).
+struct Frames(Vec<Option<u64>>);
+
+impl Frames {
+    /// `pages` pages, the first `loaded` of them with frames (not zeroed:
+    /// load_page fills them); None when memory is short.
+    fn new(pages: usize, loaded: usize) -> Option<Frames> {
+        let mut fr = Frames(Vec::new());
+        fr.0.try_reserve_exact(pages).ok()?;
+        for i in 0..pages {
+            let f = if i < loaded { Some(phys::alloc_user_unzeroed()?) } else { None };
+            fr.0.push(f);
+        }
+        Some(fr)
+    }
+
+    fn page(&self, i: usize) -> Option<&mut [u8]> {
+        let f = (*self.0.get(i)?)?;
+        Some(unsafe { core::slice::from_raw_parts_mut(phys::phys_to_virt(f), PAGE as usize) })
+    }
+
+    /// The pages that are not all zeros become the process's at `base`
+    /// (`size` bytes); the rest are freed.
+    fn hand_over(mut self, sp: &mut AddressSpace, base: u32, size: u32) -> Result<(), u32> {
+        for i in 0..self.0.len() {
+            let Some(f) = self.0[i] else { continue };
+            let page = self.page(i).unwrap();
+            if i as u32 * PAGE >= size || page.iter().all(|&b| b == 0) {
+                continue;
+            }
+            let va = base + i as u32 * PAGE;
+            if sp.give_page(va, f) {
+                self.0[i] = None;
+            } else if !sp.poke_bytes(va, page) {
+                return Err(err::NOT_ENOUGH_MEMORY);
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Frames {
+    fn drop(&mut self) {
+        for f in self.0.iter().flatten() {
+            phys::free(*f);
+        }
+    }
+}
+
+impl Image for Frames {
+    fn span(&mut self, at: usize, len: usize) -> &mut [u8] {
+        let (i, off) = (at / PAGE as usize, at % PAGE as usize);
+        match self.page(i) {
+            Some(p) => &mut p[off..(off + len).min(PAGE as usize)],
+            None => &mut [],
+        }
+    }
+    fn patch(&mut self, at: isize, bytes: &[u8]) {
+        for (k, &b) in bytes.iter().enumerate() {
+            let p = at + k as isize;
+            if p < 0 || p as usize >= self.0.len() * PAGE as usize {
+                continue;
+            }
+            let i = p as usize / PAGE as usize;
+            // (A fixup that runs over into a page past the loaded ones.)
+            if self.0[i].is_none() {
+                match phys::alloc_user() {
+                    Some(f) => self.0[i] = Some(f),
+                    None => continue,
+                }
+            }
+            self.page(i).unwrap()[p as usize % PAGE as usize] = b;
+        }
+    }
+}
+
+/// Copy the pages of `img` that are not all zeros to `base`.
+fn poke_nonzero(sp: &mut AddressSpace, base: u32, img: &[u8]) -> Result<(), u32> {
+    for (i, page) in img.chunks(PAGE as usize).enumerate() {
+        if page.iter().any(|&b| b != 0) && !sp.poke_bytes(base + i as u32 * PAGE, page) {
+            return Err(err::NOT_ENOUGH_MEMORY);
+        }
+    }
+    Ok(())
+}
+
+fn apply(img: &mut dyn Image, at: isize, kind: SourceKind, t: &Target, src_flat: u32, alias: bool) {
     match kind {
-        SourceKind::Byte => patch(img, at, &[t.off as u8]),
+        SourceKind::Byte => img.patch(at, &[t.off as u8]),
         // A selector fixup to a 32-bit object means its flat selector
         // (thunks load FLAT DS this way); with the alias flag, its tile.
-        SourceKind::Selector16 if !t.is16 && !alias && t.flat_sel != 0 => patch(img, at, &t.flat_sel.to_le_bytes()),
-        SourceKind::Selector16 => patch(img, at, &t.sel.to_le_bytes()),
+        SourceKind::Selector16 if !t.is16 && !alias && t.flat_sel != 0 => img.patch(at, &t.flat_sel.to_le_bytes()),
+        SourceKind::Selector16 => img.patch(at, &t.sel.to_le_bytes()),
         SourceKind::Pointer1616 => {
-            patch(img, at, &t.off.to_le_bytes());
-            patch(img, at + 2, &t.sel.to_le_bytes());
+            img.patch(at, &t.off.to_le_bytes());
+            img.patch(at + 2, &t.sel.to_le_bytes());
         }
-        SourceKind::Offset16 => patch(img, at, &t.off.to_le_bytes()),
+        SourceKind::Offset16 => img.patch(at, &t.off.to_le_bytes()),
         SourceKind::Pointer1632 => {
             let (off, sel) = if t.is16 { (t.off as u32, t.sel) } else { (t.flat, t.flat_sel) };
-            patch(img, at, &off.to_le_bytes());
-            patch(img, at + 4, &sel.to_le_bytes());
+            img.patch(at, &off.to_le_bytes());
+            img.patch(at + 4, &sel.to_le_bytes());
         }
-        SourceKind::Offset32 => patch(img, at, &t.flat.to_le_bytes()),
+        SourceKind::Offset32 => img.patch(at, &t.flat.to_le_bytes()),
         SourceKind::Relative32 => {
             let rel = t.flat.wrapping_sub(src_flat.wrapping_add(4));
-            patch(img, at, &rel.to_le_bytes());
+            img.patch(at, &rel.to_le_bytes());
         }
     }
 }

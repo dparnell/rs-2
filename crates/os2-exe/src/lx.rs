@@ -386,7 +386,6 @@ impl<'a> Module<'a> {
     /// bytes long. Bytes beyond the stored data are zeroed.
     pub fn load_page(&self, page: u32, out: &mut [u8]) -> Result<(), Error> {
         let p = self.page(page)?;
-        out.fill(0);
         let file_off = |p: &Page| -> usize {
             let base = match p.kind {
                 PageKind::Iterated if self.header.iter_pages != 0 => self.header.iter_pages,
@@ -395,22 +394,33 @@ impl<'a> Module<'a> {
             base as usize + ((p.offset as usize) << self.header.page_shift)
         };
         match p.kind {
-            PageKind::Zeroed | PageKind::Invalid => Ok(()),
+            PageKind::Zeroed | PageKind::Invalid => {
+                out.fill(0);
+                Ok(())
+            }
+            // (Each byte of `out` written once: the loader builds pages in
+            // the frames a program gets, where writes are not free.)
             PageKind::Legal => {
                 let src = self.r().bytes(file_off(&p), p.size as usize)?;
                 let n = src.len().min(out.len());
                 out[..n].copy_from_slice(&src[..n]);
+                out[n..].fill(0);
                 Ok(())
             }
             PageKind::Iterated => {
+                out.fill(0);
                 let src = self.r().bytes(file_off(&p), p.size as usize)?;
                 expand_iterated(src, out)
             }
             PageKind::Compressed => {
+                out.fill(0);
                 let src = self.r().bytes(file_off(&p), p.size as usize)?;
                 expand_exepack2(src, out).map(|_| ())
             }
-            PageKind::Range => Err(Error::Unsupported("range pages")),
+            PageKind::Range => {
+                out.fill(0);
+                Err(Error::Unsupported("range pages"))
+            }
         }
     }
 
