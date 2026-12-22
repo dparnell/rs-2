@@ -441,6 +441,8 @@ pub(crate) struct Kept {
     pub(crate) names: BTreeMap<(u64, Vec<u16>), Option<(u64, String)>>,
     /// What `entry_of` made of a record (name and parent aside).
     entries: BTreeMap<u64, Entry>,
+    /// Files' data streams, as `read` found them.
+    streams: BTreeMap<u64, alloc::sync::Arc<Stream>>,
 }
 
 /// Names and entries kept before starting again.
@@ -722,14 +724,20 @@ impl<D: BlockDevice> Volume<D> {
         Ok(s)
     }
 
-    /// Read a file at `off` (opens its data stream each time; keep a
-    /// [`Stream`] from [`Volume::data`] to read a file often).
+    /// Read a file at `off` (its data stream is kept until the next
+    /// write).
     pub fn read(&mut self, e: &Entry, off: u64, buf: &mut [u8]) -> Result<usize> {
-        let s = self.data(e)?;
+        let s = match self.kept().streams.get(&e.mft) {
+            Some(s) if !e.is_dir() && e.attr & attr::ENCRYPTED == 0 => s.clone(),
+            _ => {
+                let s = alloc::sync::Arc::new(self.data(e)?);
+                self.kept().streams.insert(e.mft, s.clone());
+                s
+            }
+        };
         self.read_stream(&s, off, buf)
     }
 
-    /// The entry for record `n`, from its own attributes.
     /// Forget what was found and the records kept (the disk may have been
     /// written behind the volume's back).
     pub fn forget_lookups(&mut self) {
@@ -740,14 +748,17 @@ impl<D: BlockDevice> Volume<D> {
     /// What is kept, after forgetting it if anything was written since.
     pub(crate) fn kept(&mut self) -> &mut Kept {
         let w = self.writes.get();
-        if self.kept.at != w || self.kept.names.len() >= KEPT || self.kept.entries.len() >= KEPT {
+        let k = &self.kept;
+        if k.at != w || k.names.len() >= KEPT || k.entries.len() >= KEPT || k.streams.len() >= KEPT {
             self.kept.names.clear();
             self.kept.entries.clear();
+            self.kept.streams.clear();
             self.kept.at = w;
         }
         &mut self.kept
     }
 
+    /// The entry for record `n`, from its own attributes.
     pub(crate) fn entry_of(&mut self, n: u64, parent: u64, name: String) -> Result<Entry> {
         if let Some(e) = self.kept().entries.get(&n) {
             return Ok(Entry { name, parent, ..e.clone() });

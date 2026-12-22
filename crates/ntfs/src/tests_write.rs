@@ -675,3 +675,32 @@ fn full_while_spilling() {
     v.delete("b").unwrap();
     check(&mut v);
 }
+
+/// Reads keep a file's data stream and lookups their answers until the
+/// next write: growth (resident to non-resident), overwrites, truncation,
+/// a new name and a delete must all be seen.
+#[test]
+fn kept_streams_follow_changes() {
+    let mut v = mounted();
+    let mut e = v.create_file("kept.dat", 0, T).unwrap();
+    let mut b = vec![0u8; 512];
+    v.write(&mut e, 0, &[1u8; 100]).unwrap();
+    assert_eq!(v.read(&e, 0, &mut b).unwrap(), 100);
+    assert!(b[..100].iter().all(|&c| c == 1));
+    // Out of the record into clusters.
+    v.write(&mut e, 0, &[2u8; 20000]).unwrap();
+    assert_eq!(v.read(&e, 19800, &mut b).unwrap(), 200);
+    assert!(b[..200].iter().all(|&c| c == 2));
+    v.write(&mut e, 4096, &[3u8; 512]).unwrap();
+    v.read(&e, 4096, &mut b).unwrap();
+    assert!(b.iter().all(|&c| c == 3));
+    v.set_size(&mut e, 300).unwrap();
+    assert_eq!(v.read(&e, 0, &mut b).unwrap(), 300);
+    assert_eq!(v.lookup("kept.dat").unwrap().size, 300);
+    assert_eq!(v.lookup("other.dat").unwrap_err(), Error::NotFound);
+    v.create_file("other.dat", 0, T).unwrap();
+    assert!(v.lookup("OTHER.DAT").is_ok());
+    v.delete("kept.dat").unwrap();
+    assert_eq!(v.lookup("kept.dat").unwrap_err(), Error::NotFound);
+    check(&mut v);
+}
