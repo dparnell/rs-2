@@ -462,6 +462,7 @@ fn resource_create(c: &mut Ctx, h: u32, arg: u64) -> R {
         frames: SpinLock::new(frames.clone()),
         pages: SpinLock::new(alloc::vec![PageState::Committed; n]),
         device: false,
+        arena: true,
     });
     let Some(res) = gpu::resource_create_3d(&cr, &frames) else {
         return Err(err::INVALID_PARAMETER);
@@ -791,6 +792,7 @@ fn alloc_pages(size: u64) -> Result<(Vec<u64>, Arc<SharedMem>), u32> {
         frames: SpinLock::new(frames.clone()),
         pages: SpinLock::new(alloc::vec![PageState::Committed; n]),
         device: false,
+        arena: true,
     });
     Ok((frames, mem))
 }

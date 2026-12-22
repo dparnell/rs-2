@@ -61,6 +61,7 @@ pub fn dos_alias_mem(c: &mut Ctx) -> u32 {
                         frames: SpinLock::new(frames),
                         pages: SpinLock::new(alloc::vec![PageState::Committed; n]),
                         device: true,
+                        arena: true,
                     });
                     let prot = sp.region(pb).map_or(pag::READ, |r| r.flags & (pag::READ | pag::WRITE | pag::EXECUTE));
                     let kind = match (fl & SEL_CODE != 0, fl & SEL_USE32 != 0) {

@@ -539,6 +539,7 @@ fn gem_create(c: &mut Ctx, h: u32, arg: u64, ext: bool) -> R {
         frames: SpinLock::new(frames.clone()),
         pages: SpinLock::new(alloc::vec![PageState::Committed; n]),
         device: false,
+        arena: true,
     });
     let gpu = GpuBo::wrap(frames, shared.clone());
     let handle = with(h, |cl| {

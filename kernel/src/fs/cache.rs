@@ -298,6 +298,11 @@ pub fn reclaim(n: u64) -> u64 {
             freed += 1;
         }
     }
+    // Then the code of programs kept for their next start (what no
+    // instance still uses).
+    if freed < n {
+        freed += crate::loader::drop_kept_exes() as u64;
+    }
     freed
 }
 

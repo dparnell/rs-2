@@ -169,6 +169,9 @@ pub struct SharedMem {
     pub pages: SpinLock<Vec<PageState>>,
     /// The frames belong to a device (the framebuffer), not to the object.
     pub device: bool,
+    /// Its address is reserved in the shared arena (not: a program's code
+    /// shared by its instances, at an address of each process's own).
+    pub arena: bool,
 }
 
 impl SharedMem {
@@ -182,6 +185,7 @@ impl SharedMem {
             frames: SpinLock::new(vec![0; n]),
             pages: SpinLock::new(vec![PageState::Reserved; n]),
             device: false,
+            arena: true,
         })
     }
 
@@ -227,6 +231,7 @@ impl SharedMem {
             frames: SpinLock::new((0..n).map(|i| phys + (i as u64) * PAGE as u64).collect()),
             pages: SpinLock::new(vec![PageState::Committed; n]),
             device: true,
+            arena: true,
         })
     }
 
@@ -249,7 +254,7 @@ impl Drop for SharedMem {
         }
         // Device objects and aliases sit in a private arena (never reserved
         // here): their base may be another object's reservation by now.
-        if !self.device {
+        if !self.device && self.arena {
             shared_arena().lock().remove(&self.base);
         }
     }
@@ -865,6 +870,14 @@ impl AddressSpace {
 
     /// Commit or decommit pages (DosSetMem).
     pub fn set_mem(&mut self, addr: u32, size: u32, flags: u32) -> Result<(), VmError> {
+        // Shared code made writable (a DLL's, or a program's, which its
+        // instances share): this process's own copy of all of it first, so
+        // that its writes are its own.
+        if flags & pag::WRITE != 0 && flags & pag::DECOMMIT == 0 {
+            if let Some((b, n)) = self.region(addr).map(|r| (r.base, r.size)) {
+                self.patch_code(b, n, None);
+            }
+        }
         let root = self.root;
         let mut frames = Freed::new(self);
         let r = self.region_mut(addr).ok_or(VmError::InvalidAddress)?;
@@ -1608,6 +1621,7 @@ pub fn alias(src: &SpinLock<AddressSpace>, dst: &SpinLock<AddressSpace>, addr: u
         frames: SpinLock::new(frames),
         pages: SpinLock::new(vec![PageState::Committed; n]),
         device: true,
+        arena: true,
     });
     d.insert(Region {
         base,

@@ -205,6 +205,10 @@ pub fn load(
     // past its loaded pages).
     let ps = h.page_size as usize;
     let img_len = |o: &lx::Object| (o.virtual_size as usize).max(o.page_count as usize * ps).next_multiple_of(PAGE as usize).max(PAGE as usize);
+    // The imports the fixups of an EXE's shared code use, while it is built
+    // (KeptExe::imports).
+    let recording = core::cell::Cell::new(false);
+    let used = core::cell::RefCell::new(BTreeMap::<(u16, ImportKey), Target>::new());
     let contents = |oi: usize, o: &lx::Object, img: &mut dyn Image| -> Result<(), u32> {
         for i in 0..o.page_count {
             let at = i as usize * ps;
@@ -239,6 +243,9 @@ pub fn load(
                             super::set_fail(import_names.get(module as usize - 1).map(|s| s.as_str()).unwrap_or("?"));
                             e
                         })?;
+                        if recording.get() {
+                            used.borrow_mut().insert((module, ImportKey::Ordinal(ordinal)), t);
+                        }
                         add(t, f.additive)
                     }
                     lx::Target::ImportName { module, name_offset } => {
@@ -248,6 +255,9 @@ pub fn load(
                             super::set_fail(import_names.get(module as usize - 1).map(|s| s.as_str()).unwrap_or("?"));
                             e
                         })?;
+                        if recording.get() {
+                            used.borrow_mut().insert((module, ImportKey::Name(name)), t);
+                        }
                         add(t, f.additive)
                     }
                 };
@@ -277,6 +287,10 @@ pub fn load(
     // Place the objects, one after the other: a large one is in memory
     // only once, and none while the imports load.
     let mut objects = Vec::with_capacity(lxobjs.len());
+    // An EXE's code objects, shared by its instances: kept from an earlier
+    // load if nothing they were made from has changed, else made now.
+    let mut kept = if dll { None } else { KeptExe::take(path, &data, &bases, &imports) };
+    let mut made: Vec<(usize, Arc<SharedMem>)> = Vec::new();
     for (i, o) in lxobjs.iter().enumerate() {
         let mut prot = 0;
         if o.flags & oflags::READ != 0 {
@@ -329,6 +343,27 @@ pub fn load(
             } else {
                 obj.pristine = Some(img);
             }
+        } else if let Some(sm) = (o.flags & (oflags::EXEC | oflags::WRITE) == oflags::EXEC && ps == PAGE as usize)
+            .then(|| -> Result<Arc<SharedMem>, u32> {
+                if let Some(sm) = kept.as_ref().and_then(|k| k.object(i)) {
+                    return Ok(sm);
+                }
+                let mut fr = Frames::new(img_len(o) / PAGE as usize, o.page_count as usize).ok_or(err::NOT_ENOUGH_MEMORY)?;
+                recording.set(true);
+                let r = contents(i, o, &mut fr);
+                recording.set(false);
+                r?;
+                let sm = fr.into_shared(base, size, prot);
+                made.push((i, sm.clone()));
+                Ok(sm)
+            })
+            .transpose()?
+        {
+            let sp = space.as_deref_mut().unwrap();
+            sp.map_shared(sm, prot, seg);
+            if let Some(l) = limit {
+                sp.set_seg_limit(base, l);
+            }
         } else {
             let sp = space.as_deref_mut().unwrap();
             sp.alloc(size, prot | pag::COMMIT, seg, Some(base)).map_err(|_| err::NOT_ENOUGH_MEMORY)?;
@@ -355,6 +390,13 @@ pub fn load(
             }
         }
         objects.push(obj);
+    }
+
+    if !made.is_empty() {
+        kept = Some(KeptExe::new(path, &data, &bases, used.take(), made));
+    }
+    if let Some(k) = kept {
+        k.put();
     }
 
     let target_of = |obj: u32, off: u32| -> Option<Target> {
@@ -402,6 +444,99 @@ fn add(t: Target, additive: u32) -> Target {
     Target { flat: t.flat.wrapping_add(additive), off: t.off.wrapping_add(additive as u16), ..t }
 }
 
+/// An import as a fixup names it.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum ImportKey {
+    Ordinal(u32),
+    Name(String),
+}
+
+/// The fixed-up code objects of a program loaded before, for its next
+/// instances (OS/2 shares an EXE's code between its instances too). They
+/// are what loading would make again as long as the file, the objects'
+/// addresses and what each import the fixups use resolves to are the
+/// same (a DLL loaded again may be elsewhere).
+struct KeptExe {
+    path: String,
+    file: Arc<[u8]>,
+    bases: Vec<(u32, u32)>,
+    imports: Vec<((u16, ImportKey), Target)>,
+    objects: Vec<(usize, Arc<SharedMem>)>,
+    pages: usize,
+}
+
+/// Programs kept, the one used last at the end.
+static KEPT_EXES: crate::sync::SpinLock<Vec<KeptExe>> = crate::sync::SpinLock::new(Vec::new());
+const KEPT_MAX: usize = 32;
+
+impl KeptExe {
+    fn new(path: &str, data: &Arc<[u8]>, bases: &[(u32, u32)], used: BTreeMap<(u16, ImportKey), Target>, objects: Vec<(usize, Arc<SharedMem>)>) -> KeptExe {
+        let pages = objects.iter().map(|(_, s)| (s.size / PAGE) as usize).sum();
+        KeptExe {
+            path: path.to_ascii_uppercase(),
+            file: data.clone(),
+            bases: bases.to_vec(),
+            imports: used.into_iter().collect(),
+            objects,
+            pages,
+        }
+    }
+
+    /// What was kept of the program `path` if it can be used for this
+    /// load; what cannot is dropped.
+    fn take(path: &str, data: &Arc<[u8]>, bases: &[(u32, u32)], imports: &Imports) -> Option<KeptExe> {
+        let k = {
+            let mut l = KEPT_EXES.lock();
+            let i = l.iter().position(|k| k.path.eq_ignore_ascii_case(path))?;
+            l.remove(i)
+        };
+        let same = k.bases == bases
+            && same_bytes(&k.file, data)
+            && k.imports.iter().all(|((m, by), t)| {
+                let r = match by {
+                    ImportKey::Ordinal(o) => imports.target(*m, ImportBy::Ordinal(*o)),
+                    ImportKey::Name(n) => imports.target(*m, ImportBy::Name(n)),
+                };
+                r.is_ok_and(|r| r == *t)
+            });
+        same.then_some(k)
+    }
+
+    fn object(&self, i: usize) -> Option<Arc<SharedMem>> {
+        self.objects.iter().find(|o| o.0 == i).map(|o| o.1.clone())
+    }
+
+    /// Keep it, the last used, within the limits (programs, and frames:
+    /// 1/64 of memory).
+    fn put(self) {
+        let mut l = KEPT_EXES.lock();
+        l.push(self);
+        let cap = (phys::total_frames() / 64) as usize;
+        while l.len() > KEPT_MAX || (l.len() > 1 && l.iter().map(|k| k.pages).sum::<usize>() > cap) {
+            l.remove(0);
+        }
+    }
+}
+
+/// Forget the programs kept (memory is short).
+pub fn drop_kept_exes() -> usize {
+    let gone = core::mem::take(&mut *KEPT_EXES.lock());
+    gone.iter().map(|k| k.pages).sum()
+}
+
+fn same_bytes(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    if core::ptr::eq(a, b) {
+        return true;
+    }
+    a.chunks(8).zip(b.chunks(8)).all(|(x, y)| match (<[u8; 8]>::try_from(x), <[u8; 8]>::try_from(y)) {
+        (Ok(x), Ok(y)) => u64::from_ne_bytes(x) == u64::from_ne_bytes(y),
+        _ => x == y,
+    })
+}
+
 /// Where an object is built: a buffer, or the frames that become its pages.
 trait Image {
     /// `len` bytes at `at`, within one page.
@@ -439,6 +574,28 @@ impl Frames {
     fn page(&self, i: usize) -> Option<&mut [u8]> {
         let f = (*self.0.get(i)?)?;
         Some(unsafe { core::slice::from_raw_parts_mut(phys::phys_to_virt(f), PAGE as usize) })
+    }
+
+    /// A shared object of these pages (`size` bytes at `base`): pages of
+    /// zeros get a frame when first touched.
+    fn into_shared(mut self, base: u32, size: u32, prot: u32) -> Arc<SharedMem> {
+        let n = (size / PAGE) as usize;
+        let mut frames = alloc::vec![0u64; n];
+        for i in 0..n.min(self.0.len()) {
+            if self.page(i).is_some_and(|p| p.iter().any(|&b| b != 0)) {
+                frames[i] = self.0[i].take().unwrap();
+            }
+        }
+        Arc::new(SharedMem {
+            base,
+            size,
+            name: None,
+            flags: prot,
+            frames: crate::sync::SpinLock::new(frames),
+            pages: crate::sync::SpinLock::new(alloc::vec![vm::PageState::Committed; n]),
+            device: false,
+            arena: false,
+        })
     }
 
     /// The pages that are not all zeros become the process's at `base`

@@ -1834,6 +1834,28 @@ fn debugging() {
     b.buffer = &raw mut byte as u32;
     b.len = 1;
     check("DBG_C_ReadMemBuf code", dbg(&mut b, DBG_C_READ_MEM_BUF) == 0 && byte == 0xcc);
+    // The child runs this program's code too, which its instances share:
+    // a debugger's write goes to the child's copy only, and code this
+    // process makes writable and writes is its own (a function neither
+    // runs here).
+    let at = debug_spin_child as usize as u32;
+    let mine = unsafe { (at as *const u8).read_volatile() };
+    let mut other = mine ^ 0xff;
+    b.addr = at;
+    b.buffer = &raw mut other as u32;
+    b.len = 1;
+    let wrote = dbg(&mut b, DBG_C_WRITE_MEM_BUF) == 0;
+    other = 0;
+    b.addr = at;
+    let read = dbg(&mut b, DBG_C_READ_MEM_BUF) == 0 && other == mine ^ 0xff;
+    check("shared code: a debugger's write is the child's", wrote && read && unsafe { (at as *const u8).read_volatile() } == mine);
+    let page = (at & !0xfff) as *mut u8;
+    let rc = unsafe { DosSetMem(page, 0x1000, PAG_READ | PAG_WRITE | PAG_EXECUTE) };
+    unsafe { (at as *mut u8).write_volatile(mine ^ 0x55) };
+    b.addr = at;
+    let read = dbg(&mut b, DBG_C_READ_MEM_BUF) == 0 && other == mine ^ 0xff;
+    unsafe { (at as *mut u8).write_volatile(mine) };
+    check("shared code: made writable, this process's own", rc == 0 && read);
     // Memory: the child's copy of DEBUG_VAR.
     let var = &raw mut DEBUG_VAR as u32;
     let mut v = 0u32;

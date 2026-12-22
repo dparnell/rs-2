@@ -11,6 +11,7 @@
 pub mod gate;
 mod elfload;
 mod lxload;
+pub use lxload::drop_kept_exes;
 mod neload;
 pub mod peload;
 

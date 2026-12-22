@@ -338,6 +338,7 @@ fn new_pages(size: u64) -> Result<Arc<SharedMem>, u32> {
         frames: SpinLock::new(frames),
         pages: SpinLock::new(alloc::vec![PageState::Committed; n]),
         device: false,
+        arena: true,
     }))
 }
 
