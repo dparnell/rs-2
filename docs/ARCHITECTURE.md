@@ -134,7 +134,12 @@ zone fields hold the minutes west of UTC now. Without `TZ` they are -1
 - The C libraries, Win32 (WIN32.md), TCP/IP's gettimeofday and the guest
   agent report UTC from the same offset.
 
-**Interrupts.** The LAPIC timer drives the scheduler tick on every
+**Interrupts.** The local APICs run in x2APIC mode where the processor
+has it (registers as MSRs: an IPI is one write without waiting for the
+last one to be accepted, and hypervisors virtualise EOIs and IPIs that
+way instead of trapping MMIO); `nox2apic` on the kernel command line
+keeps the xAPIC page, and x2APIC mode that firmware left on is kept.
+The LAPIC timer drives the scheduler tick on every
 CPU; legacy ISA interrupts (keyboard, mouse, serial, the parallel
 ports' acknowledge) go through the IOAPIC to vectors 0x20-0x2F; IPIs use 0xF0-0xF2. PCI INTx cannot be
 routed without ACPI's AML (_PRT), so PCI devices interrupt through MSI

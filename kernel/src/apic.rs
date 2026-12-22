@@ -5,6 +5,14 @@
 //! interrupts are routed through the IOAPIC to the same vectors the PIC used
 //! (IRQ_BASE + irq), so the rest of the kernel does not care which is
 //! active.
+//!
+//! Where the processor has it, the local APIC runs in x2APIC mode: its
+//! registers are MSRs instead of a memory page, an IPI is one write with no
+//! wait for the previous one to be accepted, and in a virtual machine an
+//! EOI or IPI costs far less than an emulated MMIO access (hypervisors
+//! virtualise the MSRs). `nox2apic` on the kernel command line keeps the
+//! xAPIC page; firmware that left x2APIC on is followed (there is no way
+//! back without turning the APIC off).
 
 use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -20,16 +28,56 @@ static TIMER_COUNT: AtomicU64 = AtomicU64::new(0);
 
 pub const SPURIOUS: u8 = 0xff;
 
+/// The local APICs are in x2APIC mode (all of them: the boot processor
+/// decides, the others follow in [`init_ap`]).
+static X2: AtomicBool = AtomicBool::new(false);
+const MSR_APIC_BASE: u32 = 0x1b;
+const APIC_BASE_ENABLE: u64 = 1 << 11;
+const APIC_BASE_X2: u64 = 1 << 10;
+/// An xAPIC register's MSR in x2APIC mode.
+const fn x2_msr(off: usize) -> u32 {
+    0x800 + (off >> 4) as u32
+}
+
+pub fn x2apic() -> bool {
+    X2.load(Ordering::Relaxed)
+}
+
 fn lapic_reg(off: usize) -> *mut u32 {
     (LAPIC.load(Ordering::Relaxed) as usize + off) as *mut u32
 }
 
 fn lapic_read(off: usize) -> u32 {
+    if x2apic() {
+        return unsafe { crate::arch::rdmsr(x2_msr(off)) } as u32;
+    }
     unsafe { read_volatile(lapic_reg(off)) }
 }
 
 fn lapic_write(off: usize, v: u32) {
+    if x2apic() {
+        return unsafe { crate::arch::wrmsr(x2_msr(off), v as u64) };
+    }
     unsafe { write_volatile(lapic_reg(off), v) }
+}
+
+/// Turn x2APIC mode on for this processor (the boot processor decides
+/// with `choose`; the others do as it did).
+fn enter_x2(choose: bool) {
+    let base = unsafe { crate::arch::rdmsr(MSR_APIC_BASE) };
+    if choose {
+        let has = crate::arch::cpuid(1, 0).2 & (1 << 21) != 0;
+        let off = crate::boot_info().cmdline().split_whitespace().any(|w| w.eq_ignore_ascii_case("nox2apic"));
+        // (Firmware may have turned it on already: then it stays.)
+        X2.store(base & APIC_BASE_X2 != 0 || (has && !off), Ordering::Relaxed);
+    }
+    if x2apic() && base & APIC_BASE_X2 == 0 {
+        // From xAPIC mode (enabled first), never straight from disabled.
+        unsafe {
+            crate::arch::wrmsr(MSR_APIC_BASE, base | APIC_BASE_ENABLE);
+            crate::arch::wrmsr(MSR_APIC_BASE, base | APIC_BASE_ENABLE | APIC_BASE_X2);
+        }
+    }
 }
 
 fn ioapic_write(reg: u32, v: u32) {
@@ -57,6 +105,10 @@ pub fn eoi() {
 }
 
 pub fn id() -> u8 {
+    if x2apic() {
+        // (The whole register is the ID; MADT IDs are 8 bits.)
+        return lapic_read(0x20) as u8;
+    }
     (lapic_read(0x20) >> 24) as u8
 }
 
@@ -87,6 +139,7 @@ pub fn route_irq(irq: u8) {
 /// Enable this application processor's LAPIC with the same periodic
 /// timer as the boot processor.
 pub fn init_ap() {
+    enter_x2(false);
     lapic_write(0x80, 0);
     lapic_write(0xf0, 0x100 | SPURIOUS as u32);
     lapic_write(0x3e0, 0x3);
@@ -107,6 +160,16 @@ pub fn timer_start() {
 }
 
 fn icr(dest: u32, low: u32) {
+    if x2apic() {
+        // One write, nothing to wait for. WRMSR to the ICR does not order
+        // the memory writes before it (Intel SDM 10.12.3): fence them, as
+        // the target reads what they wrote (TLB shootdown counters).
+        unsafe {
+            core::arch::asm!("mfence", "lfence", options(nostack, preserves_flags));
+            crate::arch::wrmsr(x2_msr(0x300), (dest as u64) << 32 | low as u64);
+        }
+        return;
+    }
     // Wait for a previous IPI to be accepted (delivery status), then:
     // destination and command are two writes: an interrupt between them
     // whose handler sends an IPI (the timer wakes a thread) would send
@@ -181,6 +244,7 @@ pub fn init() -> bool {
         return false;
     }
     LAPIC.store(crate::mm::mmio::map(info.lapic, 4096) as u64, Ordering::Relaxed);
+    enter_x2(true);
     IOAPIC.store(crate::mm::mmio::map(info.ioapics[0].address, 4096) as u64, Ordering::Relaxed);
     // Mask every IOAPIC input first.
     let max = (ioapic_read(1) >> 16) & 0xff;
@@ -237,6 +301,11 @@ pub fn init() -> bool {
         route_irq(irq);
     }
     crate::arch::enable_interrupts();
-    crate::println!("apic: lapic timer {} counts/tick, ioapic {} inputs", per_tick, max + 1);
+    crate::println!(
+        "apic: {} mode, lapic timer {} counts/tick, ioapic {} inputs",
+        if x2apic() { "x2APIC" } else { "xAPIC" },
+        per_tick,
+        max + 1
+    );
     true
 }
