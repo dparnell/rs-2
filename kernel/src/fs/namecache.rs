@@ -18,6 +18,11 @@ use crate::sync::SpinLock;
 /// Bumped when a disk changed behind the file systems (DosPhysicalDisk).
 static EPOCH: AtomicU64 = AtomicU64::new(0);
 
+/// The number of [`clear_all`]s so far.
+pub fn epoch() -> u64 {
+    EPOCH.load(Ordering::Relaxed)
+}
+
 /// Everything anyone remembers may be wrong now.
 pub fn clear_all() {
     EPOCH.fetch_add(1, Ordering::Relaxed);

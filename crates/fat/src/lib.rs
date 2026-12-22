@@ -189,6 +189,11 @@ pub struct Volume<D: BlockDevice> {
     /// Recently read FAT sectors (lba, contents), most recent last: chain
     /// walks touch the same sector for many clusters in a row.
     fat_cache: core::cell::RefCell<Vec<(u64, Vec<u8>)>>,
+    /// Names found by `find_in`, by directory (0: the fixed root) and the
+    /// name as asked for: a program's files are looked up again and again
+    /// (DosOpen asks for the file's information, then opens it). Forgotten
+    /// on every write through the volume, so an entry is never stale.
+    found: core::cell::RefCell<alloc::collections::BTreeMap<(u32, String), Entry>>,
     dirty: core::cell::Cell<DirtyState>,
 }
 
@@ -287,6 +292,7 @@ impl<D: BlockDevice> Volume<D> {
             readonly: false,
             raw: false,
             fat_cache: core::cell::RefCell::new(Vec::new()),
+            found: core::cell::RefCell::new(alloc::collections::BTreeMap::new()),
             dirty: core::cell::Cell::new(DirtyState::Untracked),
         };
         // The label proper is the root directory entry; the boot sector
@@ -386,10 +392,17 @@ impl<D: BlockDevice> Volume<D> {
         self.write_dirty(false)
     }
 
+    /// Forget the names `find_in` remembers (the disk changed, or may have
+    /// behind the volume's back).
+    pub fn forget_lookups(&self) {
+        self.found.borrow_mut().clear();
+    }
+
     fn write_sector(&self, lba: u64, buf: &[u8]) -> Result<()> {
         if self.readonly {
             return Err(Error::ReadOnly);
         }
+        self.forget_lookups();
         if self.dirty.get() == DirtyState::Clean {
             self.mark_dirty()?;
         }
@@ -582,6 +595,7 @@ impl<D: BlockDevice> Volume<D> {
         if n == 0 || self.raw {
             return Ok(());
         }
+        self.forget_lookups();
         let (mut lba, mut left) = (self.cluster_lba(c), n as u64 * self.spc as u64);
         let zero = vec![0u8; left.min(128) as usize * self.bps as usize];
         while left != 0 {
@@ -861,6 +875,28 @@ impl<D: BlockDevice> Volume<D> {
     }
 
     fn find_in(&self, dir: Dir, component: &str) -> Result<Option<Entry>> {
+        let key = match dir {
+            Dir::FixedRoot => Some(0),
+            Dir::Cluster(c) => Some(c),
+            Dir::Nowhere => None,
+        };
+        if let Some(k) = key {
+            if let Some(e) = self.found.borrow().get(&(k, String::from(component))) {
+                return Ok(Some(e.clone()));
+            }
+        }
+        let found = self.find_in_dir(dir, component)?;
+        if let (Some(k), Some(e)) = (key, &found) {
+            let mut m = self.found.borrow_mut();
+            if m.len() >= 512 {
+                m.clear();
+            }
+            m.insert((k, String::from(component)), e.clone());
+        }
+        Ok(found)
+    }
+
+    fn find_in_dir(&self, dir: Dir, component: &str) -> Result<Option<Entry>> {
         let want83 = to_83(component);
         let mut found = None;
         self.scan_dir(dir, |d, lfn, index| {
@@ -1189,15 +1225,31 @@ impl<D: BlockDevice> Volume<D> {
 
     /// Read file data at `offset`; returns bytes read.
     pub fn read(&self, e: &Entry, offset: u64, buf: &mut [u8]) -> Result<usize> {
+        self.read_from(e, offset, buf, &mut None)
+    }
+
+    /// [`read`](Self::read) that starts following the file's clusters at
+    /// `at`, a place in its chain an earlier read reached (its first
+    /// cluster, the cluster's number in the chain and the cluster), and
+    /// leaves the place it reaches there: reading a file in order then
+    /// costs no walk from its start each time. The caller forgets `at`
+    /// when the file's clusters change.
+    pub fn read_from(&self, e: &Entry, offset: u64, buf: &mut [u8], at: &mut Option<(u32, u32, u32)>) -> Result<usize> {
         if offset >= e.size as u64 {
             return Ok(0);
         }
         let len = buf.len().min((e.size as u64 - offset) as usize);
         let cs = self.cluster_size() as u64;
-        let mut c = e.cluster;
-        for _ in 0..offset / cs {
+        let want = (offset / cs) as u32;
+        let (mut ci, mut c) = match *at {
+            Some((first, ci, c)) if first == e.cluster && ci <= want => (ci, c),
+            _ => (0, e.cluster),
+        };
+        while ci < want {
             c = self.next_cluster(c)?.ok_or(Error::Corrupt)?;
+            ci += 1;
         }
+        *at = Some((e.cluster, ci, c));
         let mut done = 0usize;
         let mut pos = offset;
         let mut sec = vec![0u8; self.bps as usize];
@@ -1212,6 +1264,8 @@ impl<D: BlockDevice> Volume<D> {
             pos += n as u64;
             if pos % cs == 0 && done < len {
                 c = self.next_cluster(c)?.ok_or(Error::Corrupt)?;
+                ci += 1;
+                *at = Some((e.cluster, ci, c));
             }
         }
         Ok(done)

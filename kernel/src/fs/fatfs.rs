@@ -20,6 +20,9 @@ struct Inner {
     vol: Mutex<Vol>,
     /// Open files by directory slot so all handles share one entry.
     open: SpinLock<BTreeMap<(u32, u32), Weak<FatFile>>>,
+    /// The name cache epoch last seen: a physical disk write since makes
+    /// the volume forget the names it found (`fat::Volume::forget_lookups`).
+    epoch: core::sync::atomic::AtomicU64,
 }
 
 fn map(e: fat::Error) -> u32 {
@@ -81,12 +84,23 @@ fn slot_key(e: &fat::Entry) -> Option<(u32, u32)> {
 }
 
 impl FatFs {
+    /// The volume, having forgotten its found names if a disk was written
+    /// behind it.
+    fn vol(&self) -> crate::sync::MutexGuard<'_, Vol> {
+        let v = self.inner.vol.lock();
+        let e = super::namecache::epoch();
+        if self.inner.epoch.swap(e, core::sync::atomic::Ordering::Relaxed) != e {
+            v.forget_lookups();
+        }
+        v
+    }
+
     pub fn mount(dev: Arc<dyn BlockDev>) -> Result<Arc<dyn FileSystem>, u32> {
         let mut vol = fat::Volume::mount(FatDev(dev.clone())).map_err(map)?;
         if dev.cache().is_some_and(|c| c.allow_lazy()) {
             vol.track_dirty();
         }
-        Ok(Arc::new(FatFs { inner: Arc::new(Inner { vol: Mutex::new(vol), open: SpinLock::new(BTreeMap::new()) }) }))
+        Ok(Arc::new(FatFs { inner: Arc::new(Inner { vol: Mutex::new(vol), open: SpinLock::new(BTreeMap::new()), epoch: core::sync::atomic::AtomicU64::new(super::namecache::epoch()) }) }))
     }
 
     /// The one file object of a directory entry. Callers hold the volume
@@ -95,13 +109,13 @@ impl FatFs {
     fn file_for(&self, e: fat::Entry) -> Arc<FatFile> {
         let key = slot_key(&e);
         let Some(k) = key else {
-            return Arc::new(FatFile { fs: self.inner.clone(), entry: Mutex::new(e) });
+            return Arc::new(FatFile::new(self.inner.clone(), e));
         };
         let mut o = self.inner.open.lock();
         if let Some(f) = o.get(&k).and_then(|w| w.upgrade()) {
             return f;
         }
-        let f = Arc::new(FatFile { fs: self.inner.clone(), entry: Mutex::new(e) });
+        let f = Arc::new(FatFile::new(self.inner.clone(), e));
         o.retain(|_, w| w.strong_count() > 0);
         o.insert(k, Arc::downgrade(&f));
         f
@@ -118,7 +132,7 @@ impl FileSystem for FatFs {
     }
 
     fn stat(&self, path: &str) -> Result<FileInfo, u32> {
-        let v = self.inner.vol.lock();
+        let v = self.vol();
         let e = v.lookup(path).map_err(map)?;
         let mut i = info_of(&e, v.cluster_size());
         if path.is_empty() {
@@ -128,7 +142,7 @@ impl FileSystem for FatFs {
     }
 
     fn list(&self, dir: &str) -> Result<Vec<FileInfo>, u32> {
-        let v = self.inner.vol.lock();
+        let v = self.vol();
         let e = v.lookup(dir).map_err(map)?;
         if !e.is_dir() {
             return Err(err::PATH_NOT_FOUND);
@@ -146,7 +160,7 @@ impl FileSystem for FatFs {
     }
 
     fn open(&self, path: &str) -> Result<Arc<dyn FsFile>, u32> {
-        let v = self.inner.vol.lock();
+        let v = self.vol();
         let e = v.lookup(path).map_err(map)?;
         if e.is_dir() {
             return Err(err::ACCESS_DENIED);
@@ -155,7 +169,7 @@ impl FileSystem for FatFs {
     }
 
     fn create(&self, path: &str, attr: u32) -> Result<Arc<dyn FsFile>, u32> {
-        let mut v = self.inner.vol.lock();
+        let mut v = self.vol();
         let e = v.create_file(path, attr as u8 & 0x27, now()).map_err(|e| {
             if e == fat::Error::Exists { err::FILE_EXISTS } else { map(e) }
         })?;
@@ -163,30 +177,30 @@ impl FileSystem for FatFs {
     }
 
     fn delete(&self, path: &str) -> Result<(), u32> {
-        self.inner.vol.lock().delete(path).map_err(map)
+        self.vol().delete(path).map_err(map)
     }
 
     fn mkdir(&self, path: &str) -> Result<(), u32> {
-        self.inner.vol.lock().mkdir(path, now()).map(|_| ()).map_err(map)
+        self.vol().mkdir(path, now()).map(|_| ()).map_err(map)
     }
 
     fn rmdir(&self, path: &str) -> Result<(), u32> {
-        self.inner.vol.lock().rmdir(path).map_err(map)
+        self.vol().rmdir(path).map_err(map)
     }
 
     fn rename(&self, from: &str, to: &str) -> Result<(), u32> {
-        self.inner.vol.lock().rename(from, to).map_err(map)
+        self.vol().rename(from, to).map_err(map)
     }
 
     fn set_info(&self, path: &str, info: &SetInfo) -> Result<(), u32> {
-        let mut v = self.inner.vol.lock();
+        let mut v = self.vol();
         let mut e = v.lookup(path).map_err(map)?;
         apply(&mut e, info);
         v.update_entry(&e).map_err(map)
     }
 
     fn volume(&self) -> Result<VolumeInfo, u32> {
-        let mut v = self.inner.vol.lock();
+        let mut v = self.vol();
         let i = v.info().map_err(map)?;
         let label: String = v.label.iter().map(|&c| c as char).collect::<String>().trim_end().into();
         Ok(VolumeInfo {
@@ -200,12 +214,12 @@ impl FileSystem for FatFs {
     }
 
     fn needs_check(&self) -> bool {
-        self.inner.vol.lock().is_dirty().unwrap_or(false)
+        self.vol().is_dirty().unwrap_or(false)
     }
 
     /// Everything out, then the volume is clean.
     fn shutdown(&self) {
-        let mut v = self.inner.vol.lock();
+        let mut v = self.vol();
         if let Some(c) = v.dev.0.cache() {
             let _ = c.sync();
         }
@@ -213,21 +227,21 @@ impl FileSystem for FatFs {
     }
 
     fn set_label(&self, label: &str) -> Result<(), u32> {
-        self.inner.vol.lock().set_label(label).map_err(map)
+        self.vol().set_label(label).map_err(map)
     }
 
     fn device(&self) -> Option<Arc<dyn BlockDev>> {
-        Some(self.inner.vol.lock().dev.0.clone())
+        Some(self.vol().dev.0.clone())
     }
 
     fn read_eas(&self, path: &str) -> Result<Vec<Ea>, u32> {
-        let v = self.inner.vol.lock();
+        let v = self.vol();
         let e = v.lookup(path).map_err(map)?;
         v.read_eas(&e).map(from_fat).map_err(map)
     }
 
     fn write_eas(&self, path: &str, eas: &[Ea]) -> Result<(), u32> {
-        let mut v = self.inner.vol.lock();
+        let mut v = self.vol();
         let e = v.lookup(path).map_err(map)?;
         v.write_eas(&e, &to_fat(eas), now()).map_err(map)
     }
@@ -257,16 +271,31 @@ fn apply(e: &mut fat::Entry, info: &SetInfo) {
 pub struct FatFile {
     fs: Arc<Inner>,
     entry: Mutex<fat::Entry>,
+    /// Where the last read got to in the file's cluster chain
+    /// (`fat::Volume::read_from`). Held through a read, and through every
+    /// change to the file, which forgets it: a read that raced a change
+    /// cannot leave a place in the old chain behind.
+    at: Mutex<Option<(u32, u32, u32)>>,
+}
+
+impl FatFile {
+    fn new(fs: Arc<Inner>, e: fat::Entry) -> FatFile {
+        FatFile { fs, entry: Mutex::new(e), at: Mutex::new(None) }
+    }
 }
 
 impl FsFile for FatFile {
     fn read(&self, off: u64, buf: &mut [u8]) -> Result<usize, u32> {
         let e = self.entry.lock().clone();
-        self.fs.vol.lock().read(&e, off, buf).map_err(map)
+        let mut at = self.at.lock();
+        self.fs.vol.lock().read_from(&e, off, buf, &mut at).map_err(map)
     }
 
     fn write(&self, off: u64, data: &[u8]) -> Result<usize, u32> {
         let mut e = self.entry.lock();
+        // Held: no read meanwhile keeps a place in the old chain.
+        let mut at = self.at.lock();
+        *at = None;
         self.fs.vol.lock().write(&mut e, off, data, now()).map_err(map)
     }
 
@@ -279,6 +308,9 @@ impl FsFile for FatFile {
             return Err(err::DISK_FULL);
         }
         let mut e = self.entry.lock();
+        // Held: no read meanwhile keeps a place in the old chain.
+        let mut at = self.at.lock();
+        *at = None;
         self.fs.vol.lock().set_size(&mut e, size as u32, now()).map_err(map)
     }
 
@@ -295,6 +327,9 @@ impl FsFile for FatFile {
             return Err(err::DISK_FULL);
         }
         let mut e = self.entry.lock();
+        // Held: no read meanwhile keeps a place in the old chain.
+        let mut at = self.at.lock();
+        *at = None;
         self.fs.vol.lock().grow_raw(&mut e, size as u32, now()).map_err(map)
     }
 
@@ -316,6 +351,9 @@ impl FsFile for FatFile {
     fn set_info(&self, info: &SetInfo) -> Result<(), u32> {
         let mut e = self.entry.lock();
         apply(&mut e, info);
+        // Held: no read meanwhile keeps a place in the old chain.
+        let mut at = self.at.lock();
+        *at = None;
         self.fs.vol.lock().update_entry(&e).map_err(map)
     }
 }
