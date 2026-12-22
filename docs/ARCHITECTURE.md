@@ -164,7 +164,17 @@ probe with interrupts still off. Idle CPUs halt and only look at the
 run queues when woken for a reason. `diskbench` on the kernel command
 line measures idle CPU time, the tick's own cost and disk throughput
 and latency; `conbench` measures the text console (framebuffer read and
-write speed, scrolled lines). The text screens never read the
+write speed, scrolled lines). `STRESS bench` times the kernel's core paths
+from a program (an API call, semaphores, a thread switch, creating threads,
+memory and faults, file open and cached reads and writes, DosExecPgm) in
+microseconds per operation; `STRESS bench FILTER loop` repeats the ones
+whose names contain FILTER, to profile them. The `profile=NAME` sampler
+runs from the timer interrupt, which API calls (interrupts off) hold
+back: it sees user code only, and the kernel's time lands just after the
+gate. Under QEMU's TCG, samples taken from outside (`info registers` on
+the monitor) gather at instructions that cross a page, MMIO writes and
+`rep` string instructions, whatever they really cost: compare benchmark
+times, not sample shares. The text screens never read the
 framebuffer (uncached or write-combined on real hardware, where a read
 costs far more than a write): scrolling redraws the cells that differ
 from what was last drawn, and one TTY write draws once at its end
