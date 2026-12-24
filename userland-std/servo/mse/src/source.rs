@@ -305,6 +305,7 @@ struct State {
     ended: bool,
     position: i64,
     wake: Option<Arc<dyn Fn() + Send + Sync>>,
+    live: Option<Range<f64>>,
 }
 
 #[derive(Default)]
@@ -506,6 +507,28 @@ impl Source {
 
     pub fn duration(&self) -> Option<f64> {
         self.lock().duration
+    }
+
+    /// Where a live stream can be played, whatever is buffered.
+    pub fn set_live(&self, range: Option<Range<f64>>) {
+        self.lock().live = range;
+    }
+
+    /// Where the player may be sent to.
+    pub fn seekable(&self) -> Vec<Range<f64>> {
+        match self.duration() {
+            Some(d) if d.is_finite() => (d > 0.0).then_some(0.0..d).into_iter().collect(),
+            Some(_) => {
+                let live = self.lock().live.clone();
+                let ranges = self.ranges();
+                let end = ranges.last().map(|r| r.end);
+                match live {
+                    Some(l) => vec![end.map_or(l.start, |_| l.start.min(ranges[0].start))..end.map_or(l.end, |e| e.max(l.end))],
+                    None => end.map(|e| 0.0..e).into_iter().collect(),
+                }
+            }
+            None => Vec::new(),
+        }
     }
 
     /// The end of all buffered frames, in seconds.

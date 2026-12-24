@@ -842,14 +842,11 @@ impl servo_media_player::Player for Player {
     }
 
     fn seekable(&self) -> Vec<Range<f64>> {
-        match (self.shared.duration(), &self.shared.input) {
-            (Some(d), _) if d > 0 => vec![0.0..seconds(d)],
-            // Without an end: as far as there is something.
-            (None, Input::Source(m)) => match m.ranges().last() {
-                Some(r) => vec![0.0..r.end],
-                None => Vec::new(),
-            },
-            _ => Vec::new(),
+        match &self.shared.input {
+            Input::File(_) => {
+                self.shared.duration().filter(|d| *d > 0).map(|d| 0.0..seconds(d)).into_iter().collect()
+            }
+            Input::Source(m) => m.seekable(),
         }
     }
 

@@ -6049,6 +6049,7 @@ dependencies = [
  "mime_guess",
  "mozangle",
  "mozjs",
+ "mse",
  "nom-rfc8288",
  "num-traits",
  "num_cpus",
@@ -6121,8 +6122,6 @@ dependencies = [
 [[package]]
 name = "servo-script-bindings"
 version = "0.9.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "09ad82fec7474c9eb617084276fa3e85ea10bbe33cd50e76b7c57f11b37eb423"
 dependencies = [
  "atomic_refcell",
  "bitflags 2.13.2",
