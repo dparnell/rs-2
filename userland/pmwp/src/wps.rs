@@ -256,8 +256,11 @@ pub fn register(obj: usize, handle: u32, path: &[u8]) {
         if handle != 0 {
             e.handle = handle;
         }
-        if !path.is_empty() {
-            e.path = path.to_vec();
+        if !path.is_empty() && e.path != path {
+            let old = core::mem::replace(&mut e.path, path.to_vec());
+            if !old.is_empty() {
+                crate::reader::touched(&old);
+            }
         }
         return;
     }
@@ -265,6 +268,9 @@ pub fn register(obj: usize, handle: u32, path: &[u8]) {
 }
 
 pub fn unregister(obj: usize) {
+    if let Some(p) = path_of(obj) {
+        crate::reader::touched(&p);
+    }
     awake().retain(|e| e.obj != obj);
 }
 

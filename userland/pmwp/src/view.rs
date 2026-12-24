@@ -515,9 +515,15 @@ fn visible(o: usize) -> bool {
 }
 
 /// The objects a folder view shows (not the invisible ones, only those
-/// its Include page lets in), in its sort order.
+/// its Include page lets in), in its sort order. While it is still being
+/// read: those there are.
 fn visible_content(folder: usize) -> Vec<usize> {
     let mut v = Vec::new();
+    if crate::reader::ensure(folder) {
+        v.extend(crate::fs::content_now(folder).iter().copied().filter(|&o| visible(o) && crate::sortinc::included(folder, o)));
+        crate::sortinc::order(crate::fs::sort_of(folder).0, &mut v);
+        return v;
+    }
     let mut o = wps::call("WPFolder", m::WPFolder::wpQueryContent, &[folder, 0, 0]);
     while o != 0 && v.len() < 10000 {
         if visible(o) && crate::sortinc::included(folder, o) {
@@ -575,11 +581,7 @@ fn details_of(o: usize) -> (Vec<u8>, Vec<u8>, u32, u32, u32) {
     let Some(p) = wps::path_of(o) else { return (class, Vec::new(), 0, 0, 0) };
     let mut real = util::split_path(&p).1;
     real.push(0);
-    let c = util::z(&p);
-    let mut st = os2::FileStatus3::default();
-    if unsafe { os2::DosQueryPathInfo(c.as_ptr(), 1, &mut st as *mut _ as *mut u8, core::mem::size_of::<os2::FileStatus3>() as u32) } != 0 {
-        return (class, real, 0, 0, 0);
-    }
+    let Some(st) = crate::reader::stat(&p) else { return (class, real, 0, 0, 0) };
     // FDATE: day 0-4, month 5-8, year-1980 9-15; FTIME: seconds/2 0-4,
     // minutes 5-10, hours 11-15.
     let (d, t) = (st.fdate_write as u32, st.ftime_write as u32);
@@ -825,7 +827,13 @@ fn identity(o: usize) -> Vec<u8> {
 
 fn positions(folder: usize) -> Vec<(Vec<u8>, i32, i32)> {
     let Some(path) = wps::path_of(folder) else { return Vec::new() };
-    let Some((_, b)) = util::ea_read(&path, b".ICONPOS") else { return Vec::new() };
+    let b = match crate::reader::iconpos(&path) {
+        Some(v) => v.get(4..).unwrap_or(&[]).to_vec(),
+        None => match util::ea_read(&path, b".ICONPOS") {
+            Some((_, b)) => b,
+            None => return Vec::new(),
+        },
+    };
     let mut out = Vec::new();
     let mut i = 0;
     while i + 9 <= b.len() {
@@ -844,6 +852,11 @@ pub fn save_positions(w: usize) {
     if wins()[w].view != OPEN_CONTENTS {
         return;
     }
+    // Not without the places of icons that are still to come.
+    if crate::reader::reading(wins()[w].obj) {
+        crate::reader::placed(wins()[w].obj);
+        return;
+    }
     let Some(path) = wps::path_of(wins()[w].obj) else { return };
     let mut b = Vec::new();
     let mut put = |name: &[u8], x: i32, y: i32| {
@@ -857,6 +870,7 @@ pub fn save_positions(w: usize) {
         put(&identity(r.obj), rd(r.rec, R_X) as i32, rd(r.rec, R_Y) as i32);
     }
     util::ea_write(&path, b".ICONPOS", Some((util::EAT_BINARY, &b)));
+    crate::reader::iconpos_written(&path, &b);
 }
 
 /// The grid cell of a view. Titles break only at their line ends (as
@@ -1121,15 +1135,92 @@ pub fn added(folder: usize, o: usize) {
             insert(w, &[o]);
         } else if wins()[w].view == OPEN_TREE && tree_folder(o) != 0 {
             // Under the folder's record, if it is open.
-            let parent = wins()[w].recs.iter().find(|r| r.obj == folder).map(|r| r.rec);
-            if let Some(p) = parent {
-                if !wins()[w].recs.iter().any(|r| r.parent == p && r.obj == 0) && !wins()[w].recs.iter().any(|r| r.parent == p && r.obj == o) {
-                    let made = insert_recs(w, &[(o, p)]);
-                    let ph: Vec<(usize, u32)> = made.iter().map(|&r| (0, r)).collect();
-                    insert_recs(w, &ph);
-                }
+            add_to_tree(w, folder, o);
+        }
+    }
+}
+
+/// A folder's (or, in a tree that shows all, any) object goes under its
+/// folder's records that are open.
+fn add_to_tree(w: usize, folder: usize, o: usize) {
+    let parents: Vec<u32> = wins()[w].recs.iter().filter(|r| r.obj == folder || r.obj != 0 && stands_for(r.obj, folder)).map(|r| r.rec).collect();
+    for p in parents {
+        if !wins()[w].recs.iter().any(|r| r.parent == p && (r.obj == 0 || r.obj == o)) {
+            let made = insert_recs(w, &[(o, p)]);
+            if tree_folder(o) != 0 {
+                let ph: Vec<(usize, u32)> = made.iter().map(|&r| (0, r)).collect();
+                insert_recs(w, &ph);
             }
         }
+    }
+}
+
+/// Whether a tree record of `o` opens into `folder`, which is awake: a
+/// drive or a shadow (nothing is woken to find out).
+fn stands_for(o: usize, folder: usize) -> bool {
+    if wps::is(o, "WPDisk") {
+        wps::is(folder, "WPRootFolder") && wps::path_of(folder).is_some_and(|p| p.first() == abs::drive_letter(o).as_ref())
+    } else {
+        wps::is(o, "WPShadow") && abs::linked(o) == folder
+    }
+}
+
+/// Whether a view shows a folder's content (a tree view: its record is
+/// there).
+pub fn shows(folder: usize) -> bool {
+    wins().iter().any(|w| w.view != OPEN_SETTINGS && (w.obj == folder || w.view == OPEN_TREE && w.recs.iter().any(|r| r.obj == folder || r.obj != 0 && stands_for(r.obj, folder))))
+}
+
+/// Objects read from a folder come to its views (reader.rs).
+pub fn added_many(folder: usize, objs: &[usize]) {
+    let mut objs: Vec<usize> = objs.iter().copied().filter(|&o| visible(o) && crate::sortinc::included(folder, o)).collect();
+    if objs.is_empty() {
+        return;
+    }
+    crate::sortinc::order(crate::fs::sort_of(folder).0, &mut objs);
+    for w in 0..wins().len() {
+        if wins()[w].view == OPEN_SETTINGS {
+            continue;
+        }
+        if wins()[w].view == OPEN_TREE {
+            let all = crate::fs::shows_all_in_tree(wins()[w].obj);
+            for &o in objs.iter().filter(|&&o| all || tree_folder(o) != 0) {
+                add_to_tree(w, folder, o);
+            }
+        } else if wins()[w].obj == folder {
+            let new: Vec<usize> = objs.iter().copied().filter(|&o| !wins()[w].recs.iter().any(|r| r.obj == o)).collect();
+            insert(w, &new);
+        }
+    }
+}
+
+/// All of a folder has been read, after its views were shown. They are
+/// filled again if they are kept sorted, or `refill`; `placed`: icons
+/// got new places, which are kept now.
+pub fn read_done(folder: usize, refill: bool, placed: bool) {
+    let (by, always) = crate::fs::sort_of(folder);
+    for w in 0..wins().len() {
+        if wins()[w].obj != folder || matches!(wins()[w].view, OPEN_SETTINGS | OPEN_TREE) {
+            continue;
+        }
+        if refill || always || by != 0 && wins()[w].view == OPEN_DETAILS {
+            fill(w);
+        } else if placed {
+            save_positions(w);
+        }
+    }
+}
+
+/// A folder's windows say that it is being read.
+pub fn show_reading(folder: usize, on: bool) {
+    for w in wins().iter().filter(|w| w.obj == folder && w.view != OPEN_SETTINGS && !w.desktop) {
+        let mut t = line_title(folder);
+        t.extend_from_slice(view_suffix(w.view));
+        if on {
+            t.extend_from_slice(b" (reading)");
+        }
+        let t = z(&t);
+        unsafe { WinSetWindowText(w.frame, t.as_ptr()) };
     }
 }
 
@@ -1213,7 +1304,9 @@ pub fn changed(o: usize) {
 
 /// Refresh a folder's views (its content read again).
 pub fn refresh(folder: usize) {
-    wps::call("WPFolder", m::WPFolder::wpPopulate, &[folder, 0, 0, 0]);
+    if crate::reader::refresh(folder).is_none() {
+        wps::call("WPFolder", m::WPFolder::wpPopulate, &[folder, 0, 0, 0]);
+    }
     for w in 0..wins().len() {
         if wins()[w].obj == folder && wins()[w].view != OPEN_SETTINGS {
             fill(w);
@@ -1789,6 +1882,10 @@ extern "C" fn client_proc(h: u32, msg: u32, a: u32, b: u32) -> u32 {
         }
         WM_TIMER if a == crate::sharing::TID_LOGON => {
             crate::sharing::logon_due();
+            0
+        }
+        WM_TIMER if a == crate::reader::TID_READ => {
+            crate::reader::tick();
             0
         }
         WM_TIMER if a == crate::fs::TID_SYNC => {

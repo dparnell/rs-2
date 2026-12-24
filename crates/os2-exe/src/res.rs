@@ -108,6 +108,27 @@ fn pe_table(data: &[u8], header: usize, ty: u16) -> Option<Vec<(u16, &[u8])>> {
     Some(v)
 }
 
+/// Where a PE file's section with the resource directory is in the file
+/// (offset and length), from the file's first bytes (its headers). None
+/// for another kind of file, or one without resources.
+pub fn pe_section(data: &[u8]) -> Option<(u32, u32)> {
+    let Ok(crate::Format::Pe { header }) = crate::detect(data) else { return None };
+    let w = |o: usize| Some(u16::from_le_bytes([*data.get(o)?, *data.get(o + 1)?]));
+    let d = |o: usize| Some(u32::from_le_bytes([*data.get(o)?, *data.get(o + 1)?, *data.get(o + 2)?, *data.get(o + 3)?]));
+    let opt = header + 24;
+    let dirs = opt + if w(opt)? == 0x20b { 112 } else { 96 };
+    let rva = d(dirs + 2 * 8)?;
+    if rva == 0 {
+        return None;
+    }
+    let sections = opt + w(header + 20)? as usize;
+    (0..w(header + 6)? as usize).find_map(|i| {
+        let s = sections + i * 40;
+        let (vsize, va, raw, ptr) = (d(s + 8)?, d(s + 12)?, d(s + 16)?, d(s + 20)?);
+        (rva >= va && rva - va < vsize.max(raw)).then_some((ptr, raw))
+    })
+}
+
 fn windows_table(data: &[u8], ty: u16) -> Option<Vec<(u16, &[u8])>> {
     let w = |o: usize| Some(u16::from_le_bytes([*data.get(o)?, *data.get(o + 1)?]));
     let Ok(Format::Ne { header }) = crate::detect(data) else { return None };

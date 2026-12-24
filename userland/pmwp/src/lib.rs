@@ -65,6 +65,7 @@ mod printobj;
 #[path = "../../rs2shell/src/pm.rs"]
 #[allow(dead_code, unused_imports, clippy::all)]
 mod pm;
+mod reader;
 mod rprinter;
 mod rs2obj;
 mod screen;

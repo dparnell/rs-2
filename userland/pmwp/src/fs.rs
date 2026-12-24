@@ -227,8 +227,7 @@ extern "C" fn fs_query_icon(obj: usize) -> u32 {
         if c != 0 && ea_read(&path(obj), b".ICON").is_none() {
             return c;
         }
-        let p = z(&path(obj));
-        od.icon = unsafe { Rs2LoadFileIcon(p.as_ptr(), 0) };
+        od.icon = crate::reader::file_icon(&path(obj));
     }
     if obj::d(obj).icon != 0 {
         return obj::d(obj).icon;
@@ -633,6 +632,8 @@ fn content<'a>(obj: usize) -> &'a mut Vec<usize> {
 /// The objects of the folder: its directory's files and directories,
 /// and the abstract objects kept as its content.
 extern "C" fn wpPopulate(obj: usize, _reserved: u32, _path: *const u8, folders_only: u32) -> u32 {
+    // All of it, now.
+    let was_reading = crate::reader::end(obj);
     let p = path(obj);
     let mut list: Vec<usize> = Vec::new();
     if !p.is_empty() {
@@ -665,6 +666,11 @@ extern "C" fn wpPopulate(obj: usize, _reserved: u32, _path: *const u8, folders_o
     }
     *content(obj) = list;
     fo(obj).populated = if folders_only != 0 { 1 } else { 2 };
+    if was_reading {
+        crate::view::added_many(obj, &content(obj).clone());
+        crate::view::read_done(obj, false, true);
+        crate::view::show_reading(obj, false);
+    }
     1
 }
 
@@ -674,6 +680,7 @@ extern "C" fn wpPopulate(obj: usize, _reserved: u32, _path: *const u8, folders_o
 // folders' directories (the desktop's among them): a file that came
 // joins the folder's content and views, one that went leaves them, as
 // IBM's shell shows what a command line or a Windows installer did.
+// The directories are read in the background (reader.rs).
 
 pub const TID_SYNC: u32 = 0x5732;
 pub const SYNC_MS: u32 = 2000;
@@ -682,39 +689,48 @@ pub fn sync_open_folders() {
     let mut folders: Vec<usize> = crate::view::wins().iter().filter(|w| w.found.is_none() && w.view != obj::OPEN_SETTINGS && w.obj != 0).map(|w| w.obj).collect();
     folders.sort_unstable();
     folders.dedup();
+    folders.retain(|&f| wps::is(f, "WPFolder"));
+    crate::reader::prune(&folders);
     for f in folders {
-        if wps::is(f, "WPFolder") && fo(f).populated == 2 {
-            sync_folder(f);
+        if fo(f).populated == 2 {
+            crate::reader::sync(f);
         }
     }
 }
 
-fn sync_folder(folder: usize) {
-    let p = path(folder);
-    if p.is_empty() || !is_dir(&p) {
-        return;
+/// A folder's content as it is now, without reading it.
+pub fn content_now<'a>(folder: usize) -> &'a [usize] {
+    content(folder)
+}
+
+pub fn populated(folder: usize) -> bool {
+    fo(folder).populated == 2
+}
+
+pub fn set_populated(folder: usize) {
+    fo(folder).populated = 2;
+}
+
+/// An object read from a folder's directory joins its content (reader.rs
+/// tells the views). False if it was in it.
+pub fn take_in(folder: usize, o: usize) -> bool {
+    obj::d(o).folder = folder;
+    let c = content(folder);
+    if c.contains(&o) {
+        return false;
     }
-    let names: Vec<Vec<u8>> = list_dir(&p).into_iter().filter(|(_, attr)| attr & 0x02 == 0).map(|(n, _)| join(&p, &n)).collect();
-    // Gone: file system objects of this directory whose file is not there.
-    let gone: Vec<usize> = content(folder)
-        .iter()
-        .copied()
-        .filter(|&o| wps::path_of(o).is_some_and(|q| eq_nocase(&split_path(&q).0, &p) && !names.iter().any(|n| eq_nocase(n, &q))))
-        .collect();
-    for o in gone {
-        wps::call("WPFolder", m::WPFolder::wpDeleteFromContent, &[folder, o]);
-        wps::unregister(o);
-    }
-    // Come: names without an object in the content.
-    for n in names {
-        if wps::by_path(&n).is_some_and(|o| content(folder).contains(&o)) {
-            continue;
-        }
-        let o = wps::object_from_path(&n);
-        if o != 0 && !content(folder).contains(&o) {
-            wps::call("WPFolder", m::WPFolder::wpAddToContent, &[folder, o]);
-        }
-    }
+    c.push(o);
+    true
+}
+
+/// The abstract objects kept as a folder's content.
+pub fn abstract_objects(folder: usize) -> Vec<usize> {
+    wps::abstract_content(obj::handle(folder)).into_iter().map(wps::object_from_handle).filter(|&o| o != 0).collect()
+}
+
+/// WPFolder's own wpPopulate.
+pub fn populate_method() -> usize {
+    __m_wpPopulate as usize
 }
 
 /// Put back into a folder's content an object that its populate does
@@ -744,7 +760,7 @@ extern "C" fn wpQueryContent(obj: usize, prev: usize, option: u32) -> usize {
 }
 
 extern "C" fn wpAddToContent(obj: usize, o: usize) -> u32 {
-    if fo(obj).populated != 0 {
+    if fo(obj).populated != 0 || crate::reader::reading(obj) {
         let c = content(obj);
         if !c.contains(&o) {
             c.push(o);

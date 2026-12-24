@@ -93,11 +93,7 @@ pub fn included(folder: usize, o: usize) -> bool {
 /// A file system object's size (SORT_SIZE) or one of its dates and times.
 fn file_info(o: usize, by: u32) -> u32 {
     let Some(p) = wps::path_of(o) else { return 0 };
-    let c = z(&p);
-    let mut st = os2::FileStatus3::default();
-    if unsafe { os2::DosQueryPathInfo(c.as_ptr(), 1, &mut st as *mut _ as *mut u8, core::mem::size_of::<os2::FileStatus3>() as u32) } != 0 {
-        return 0;
-    }
+    let Some(st) = crate::reader::stat(&p) else { return 0 };
     let at = |d: u16, t: u16| (d as u32) << 16 | t as u32;
     match by {
         SORT_SIZE => st.cb_file,

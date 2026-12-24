@@ -496,6 +496,12 @@ extern "C" fn wpQueryLogicalDrive(obj: usize) -> u32 {
     dd(obj).drive
 }
 
+/// A drive object's letter.
+pub fn drive_letter(obj: usize) -> Option<u8> {
+    let d = dd(obj).drive;
+    (1..=26).contains(&d).then(|| b'A' + d as u8 - 1)
+}
+
 pub fn root_of(obj: usize) -> usize {
     let d = dd(obj).drive;
     if d == 0 || d > 26 {

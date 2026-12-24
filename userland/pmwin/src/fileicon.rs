@@ -101,6 +101,9 @@ fn read_file(path: &[u8]) -> Option<Mem> {
     read_head(path, false)
 }
 
+/// How much of a file is read first.
+const HEADERS: u32 = 4096;
+
 /// The file, or with `head` its first 8 MB when it is longer (an
 /// executable with data appended, such as the Open Watcom installer's
 /// ZIP archive, keeps its resources in front).
@@ -120,8 +123,20 @@ fn read_head(path: &[u8], head: bool) -> Option<Mem> {
         size = size.min(8 << 20);
     }
     let r = (size > 0 && size <= 8 << 20).then(|| Mem::new(size as usize)).flatten().and_then(|m| {
-        let mut got = 0u32;
-        let ok = unsafe { os2::DosRead(hf, m.p, size, &mut got) } == 0 && got == size;
+        let read = |at: u32, cb: u32| {
+            let (mut pos, mut got) = (0u32, 0u32);
+            unsafe { os2::DosSetFilePtr(hf, at as i32, 0, &mut pos) == 0 && os2::DosRead(hf, m.p.add(at as usize), cb, &mut got) == 0 && got == cb }
+        };
+        // Of a Windows program only the headers and the section with the
+        // resources are needed: the file may be on a slow network. The
+        // rest stays zero.
+        let front = size.min(HEADERS);
+        let ok = read(0, front)
+            && match head.then(|| os2_exe::res::pe_section(&m.slice()[..front as usize])).flatten() {
+                Some((at, _)) if at >= size => true,
+                Some((at, cb)) => read(at, cb.min(size - at)),
+                None => front == size || read(front, size - front),
+            };
         ok.then_some(m)
     });
     unsafe { os2::DosClose(hf) };

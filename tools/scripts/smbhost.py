@@ -36,7 +36,7 @@ usage: python3 -I smbhost.py --share DATA=/tmp/smbdata --user rs2:secret
            [--printer LPT=/tmp/spool] [--guest] [--require-signing] [--smb1]
            [--max-dialect 0202|0210] [--max-io 1048576] [--name SMBHOST]
            [--workgroup WORKGROUP] [--ip 127.0.0.1] [--bind 127.0.0.1]
-           [--port 4445] [--nbport 4139] [--nbns-port 4137]
+           [--port 4445] [--nbport 4139] [--nbns-port 4137] [--delay MS]
 """
 import argparse, collections, hashlib, hmac, json, os, re, socket, struct
 import sys, threading, time, traceback, uuid, zlib
@@ -1514,6 +1514,8 @@ class Conn:
         return bytes(buf)
 
     def send(self, payload, typ=0):
+        if self.srv.delay:
+            time.sleep(self.srv.delay / 1000)
         self.sock.sendall(bytes([typ]) + len(payload).to_bytes(3, 'big') + payload)
 
     def run(self):
@@ -3279,6 +3281,7 @@ class Server:
         self.workgroup = a.workgroup.upper()
         self.comment = a.comment
         self.ip = a.ip
+        self.delay = a.delay
         self.mac = bytes(int(x, 16) for x in a.mac.split(':'))
         self.guest = a.guest
         self.require_signing = a.require_signing
@@ -3353,6 +3356,7 @@ def main():
     ap.add_argument('--smb1', action='store_true', help='speak only SMB1 NT LM 0.12')
     ap.add_argument('--max-dialect', default='0210', choices=['0202', '0210'])
     ap.add_argument('--max-io', type=int, default=1048576, help='MaxRead/MaxWrite for SMB 2.1')
+    ap.add_argument('--delay', type=int, default=0, metavar='MS', help='wait before each answer (a slow network)')
     ap.add_argument('--tag', help=argparse.SUPPRESS)
     a = ap.parse_args()
     srv = Server(a)

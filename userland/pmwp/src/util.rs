@@ -194,6 +194,14 @@ pub fn ea_read(path: &[u8], name: &[u8]) -> Option<(u16, Vec<u8>)> {
 
 /// An EA's whole value (from its type word on), as for EAT_MVMT values.
 pub fn ea_read_raw(path: &[u8], name: &[u8]) -> Option<Vec<u8>> {
+    match crate::reader::known_ea(path, name) {
+        Some(v) => (!v.is_empty()).then_some(v),
+        None => ea_read_now(path, name),
+    }
+}
+
+/// The same, always asked of the file system.
+pub fn ea_read_now(path: &[u8], name: &[u8]) -> Option<Vec<u8>> {
     let path = &ea_holder(path);
     let gl = (4 + 5 + name.len() + 1 + 3) & !3;
     let mut gea = alloc::vec![0u8; gl];
@@ -256,6 +264,11 @@ pub fn ea_write_raw(path: &[u8], name: &[u8], value: Option<&[u8]>) -> bool {
 
 /// A path's attributes (FILESTATUS3), if it exists.
 pub fn attributes(path: &[u8]) -> Option<u32> {
+    crate::reader::known_attr(path).or_else(|| attributes_now(path))
+}
+
+/// The same, always asked of the file system.
+pub fn attributes_now(path: &[u8]) -> Option<u32> {
     let p = z(path);
     let mut fs3 = [0u8; 24];
     (unsafe { os2::DosQueryPathInfo(p.as_ptr(), FIL_STANDARD, fs3.as_mut_ptr(), 24) } == 0)

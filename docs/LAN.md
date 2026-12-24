@@ -359,6 +359,9 @@ queues whose jobs land in a directory, srvsvc and RAP share lists, the
 NetBIOS session service, and NBNS name queries and node status. It was
 checked against impacket's client (all three dialects, signing, 5 MB
 transfers byte for byte).
+`--delay MS` makes it wait before each answer, as a slow network does:
+the Workplace Shell's folders (WPS.md, `reader.rs`) were tested with 15
+and 60 ms.
 
 `lantest.sh` starts it with a `DATA` share and an `LPT` queue on
 `work/lantest`, runs QEMU with `--init "OS2\CMD.EXE /C
