@@ -73,6 +73,9 @@ pub struct Data {
     /// "ICONRESOURCE=..."), kept with the object so the icon is there
     /// again after a restart.
     pub icon_from: Str,
+    /// Its file has no .ICON (fs::no_own_icon): not asked for again until
+    /// its folder is read again.
+    pub no_icon: bool,
 }
 
 pub const CCVIEW_DEFAULT: u32 = 0;
@@ -567,6 +570,7 @@ extern "C" fn wpQueryStyle(obj: usize) -> u32 {
 
 extern "C" fn wpSetIcon(obj: usize, icon: u32) -> u32 {
     d(obj).icon = icon;
+    d(obj).no_icon = false;
     crate::view::changed(obj);
     1
 }

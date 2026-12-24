@@ -673,8 +673,11 @@ fn reveal(h: u32, r: u32) {
     let rr = p.rect;
     let dx = if rr.left < vp.left { rr.left - vp.left } else if rr.right > vp.right { (rr.right - vp.right).min(rr.left - vp.left) } else { 0 };
     let dy = if rr.top > vp.top { vp.top - rr.top } else if rr.bottom < vp.bottom { (vp.bottom - rr.bottom).min(vp.top - rr.top) } else { 0 };
+    // A row of the details view is as wide as all its columns: what is
+    // seen of it stays.
+    let dx = if l.view == View::Detail { 0 } else { dx };
     if dx != 0 || dy != 0 {
-        scroll_by(h, dx, -dy);
+        scroll_by(h, dx, dy);
     }
 }
 

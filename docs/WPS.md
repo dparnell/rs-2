@@ -843,6 +843,11 @@ shell's process, on its PM thread.
     (`PM_Workplace`, `ExplorerTree`).
   - The menu bar is for the folder shown, whose path is the title. When
     that folder is deleted, the nearest one above it is shown.
+  - A share's root folder is read by a worker while the window's messages
+    go on (`reader.rs`, remote_root). What is known of a share's folder
+    is kept when it is no longer shown: coming back shows it at once and
+    reads it again. That a folder has no icon of its own is remembered
+    (`fs.rs`, no_own_icon), not asked of the server each time.
 - **Shadows' titles** are grey on light backgrounds (in the details view
   their class too) and as any other's on dark ones. A shadow shows its
   object's title, and renaming it renames the object, unless it has one

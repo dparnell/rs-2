@@ -504,11 +504,20 @@ pub fn drive_letter(obj: usize) -> Option<u8> {
 
 pub fn root_of(obj: usize) -> usize {
     let d = dd(obj).drive;
-    if d == 0 || d > 26 {
+    if !has_root(obj) {
         return 0;
     }
     let path = [b'A' + d as u8 - 1, b':', b'\\'];
+    // A share's: its server is asked while the shell's windows go on.
+    if crate::icons::is_remote(d) {
+        return crate::reader::remote_root(&path);
+    }
     wps::object_from_path(&path)
+}
+
+/// Whether there is one (it is not woken to find out).
+pub fn has_root(obj: usize) -> bool {
+    (1..=26).contains(&dd(obj).drive)
 }
 
 extern "C" fn wpQueryRootFolder(obj: usize) -> usize {
@@ -556,7 +565,8 @@ pub fn ask_ready(obj: usize, owner: u32) -> bool {
     const MB_ERROR: u32 = 0x0040;
     const MBID_RETRY: u32 = 4;
     let drive = dd(obj).drive;
-    while drive != 0 && drive <= 26 && not_ready(drive) {
+    // (A share always is, and its server would have to be asked.)
+    while drive != 0 && drive <= 26 && !crate::icons::is_remote(drive) && not_ready(drive) {
         let t = alloc::format!("The disk drive {}: is not ready. Put a disk in the drive, or choose Cancel.", (b'@' + drive as u8) as char);
         if crate::pm::message(owner, t.as_bytes(), &obj::title(obj), MB_RETRYCANCEL | MB_ERROR) != MBID_RETRY {
             return false;

@@ -156,7 +156,7 @@ pub const EAT_ASCII: u16 = 0xfffd;
 /// Where a path's EAs are: a drive's root has no directory entry to
 /// hold them, so, as in IBM's shell, they are on the hidden file
 /// `WP ROOT. SF` in it.
-fn ea_holder(path: &[u8]) -> Vec<u8> {
+pub fn ea_holder(path: &[u8]) -> Vec<u8> {
     let p = normalize(path);
     if p.len() <= 3 && p.get(1) == Some(&b':') {
         let mut r = p[..2].to_vec();

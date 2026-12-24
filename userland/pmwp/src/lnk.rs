@@ -217,6 +217,7 @@ fn save(o: usize, path: &[u8], h: u32) {
     }
     if new_target {
         obj::d(o).icon = 0;
+        obj::d(o).no_icon = false;
         crate::view::changed(o);
     }
 }

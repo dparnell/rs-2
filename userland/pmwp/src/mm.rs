@@ -246,7 +246,7 @@ extern "C" fn df_open(obj: usize, cnr: u32, view: u32, param: u32) -> u32 {
 }
 
 extern "C" fn df_icon(obj: usize) -> u32 {
-    if obj::d(obj).icon == 0 && ea_read(&wps::path_of(obj).unwrap_or_default(), b".ICON").is_none() {
+    if obj::d(obj).icon == 0 && crate::fs::no_own_icon(obj) {
         return icon_of(media_of(obj, false));
     }
     som::call_parent(wps::ccd("MMDataFile"), wps::cd("WPDataFile"), m::WPObject::wpQueryIcon, &[obj]) as u32
@@ -291,7 +291,7 @@ pub fn open_items(o: usize) -> Vec<(u16, &'static [u8])> {
 // ---- MMFolder ----
 
 extern "C" fn folder_icon(obj: usize) -> u32 {
-    if obj::d(obj).icon == 0 && ea_read(&wps::path_of(obj).unwrap_or_default(), b".ICON").is_none() {
+    if obj::d(obj).icon == 0 && crate::fs::no_own_icon(obj) {
         return icon(mi::FOLDER);
     }
     som::call_parent(wps::ccd("MMFolder"), wps::cd("WPFolder"), m::WPObject::wpQueryIcon, &[obj]) as u32

@@ -369,6 +369,9 @@ struct Cache {
     /// When it was looked at last (`sync`) and how long that took (ms).
     read: u32,
     took: u32,
+    /// A view shows the folder. Once none does, what is known of a
+    /// share's folder may be old: it is shown, and read again (`ensure`).
+    open: bool,
 }
 
 static mut CACHES: Vec<Cache> = Vec::new();
@@ -383,7 +386,7 @@ fn cache_find(dir: &[u8]) -> Option<&'static mut Cache> {
 
 fn cache(dir: &[u8]) -> &'static mut Cache {
     if cache_find(dir).is_none() {
-        caches().push(Cache { dir: dir.to_vec(), stats: BTreeMap::new(), iconpos: None, read: 0, took: 0 });
+        caches().push(Cache { dir: dir.to_vec(), stats: BTreeMap::new(), iconpos: None, read: 0, took: 0, open: true });
     }
     cache_find(dir).unwrap()
 }
@@ -400,6 +403,10 @@ pub fn stat(path: &[u8]) -> Option<os2::FileStatus3> {
     if let Some(s) = cache_find(&dir).and_then(|c| c.stats.get(&name.to_ascii_uppercase())) {
         unsafe { core::ptr::copy_nonoverlapping(s.as_ptr(), &mut st as *mut _ as *mut u8, s.len()) };
         return Some(st);
+    }
+    // It comes with the rest of its folder.
+    if reads().iter().any(|r| !r.job.sync && eq_nocase(&r.job.dir, &dir)) {
+        return None;
     }
     let c = z(path);
     (unsafe { os2::DosQueryPathInfo(c.as_ptr(), 1, &mut st as *mut _ as *mut u8, core::mem::size_of::<os2::FileStatus3>() as u32) } == 0).then_some(st)
@@ -505,6 +512,9 @@ fn begin(folder: usize, sync: bool) -> bool {
             }
         }
     }
+    if !sync {
+        cache(&dir).open = true;
+    }
     let job = Arc::new(Job { dir, sync, known, stop: AtomicBool::new(false), got: Lock::new(Got::default()) });
     let param = Arc::into_raw(job.clone()) as u32;
     let mut tid = 0;
@@ -563,8 +573,14 @@ pub fn ensure(folder: usize) -> bool {
     if reading(folder) {
         return true;
     }
-    if !wps::is(folder, "WPFolder") || fs::populated(folder) {
+    if !wps::is(folder, "WPFolder") {
         return false;
+    }
+    if fs::populated(folder) {
+        // The files of a share that has not been shown for a while: their
+        // sizes and dates are not asked for one by one.
+        let dir = fs::path(folder);
+        return on_server(&dir) && plain(folder) && cache_find(&dir).is_none_or(|c| !c.open) && refresh(folder) == Some(true);
     }
     if let Some(w) = network(folder) {
         ask(folder, w, false);
@@ -574,6 +590,13 @@ pub fn ensure(folder: usize) -> bool {
         return false;
     }
     begin(folder, false) && quick(folder)
+}
+
+fn on_server(path: &[u8]) -> bool {
+    match path {
+        [d, b':', ..] => crate::icons::is_remote((d.to_ascii_uppercase().wrapping_sub(b'A') as u32).wrapping_add(1)),
+        _ => network_depth(path) > 1,
+    }
 }
 
 /// Read a folder again. None: this module does not do it; else whether
@@ -694,6 +717,27 @@ pub fn meanwhile<R: 'static>(f: impl FnOnce() -> R + 'static) -> R {
     r
 }
 
+/// The root folder of a drive that is a server's share (0: none). What
+/// waking it needs is read by a worker, as `meanwhile`.
+pub fn remote_root(path: &[u8]) -> usize {
+    if let Some(o) = wps::by_path(path) {
+        return o;
+    }
+    let p = path.to_vec();
+    let eas = meanwhile(move || eas_of(&ea_holder(&p), &gea_list())).unwrap_or_else(|| alloc::vec![Vec::new(); EAS.len()]);
+    let mut stat = [0u8; 24];
+    stat[20] = FILE_DIRECTORY as u8;
+    let mut map = BTreeMap::new();
+    map.insert(path.to_ascii_uppercase(), Ahead { stat, has_icon: !eas[ICON].is_empty(), eas: Some(eas), icon: 0 });
+    let old = KNOWN.with(|k| core::mem::replace(k, map));
+    let o = wps::object_from_path(path);
+    if o != 0 {
+        obj::call(m::WPObject::wpQueryIcon, &[o]);
+    }
+    KNOWN.with(|k| *k = old);
+    o
+}
+
 fn network(folder: usize) -> Option<What> {
     if view::desktop_client() == 0 {
         return None;
@@ -767,10 +811,15 @@ fn step_net(folder: usize, show: bool) {
     }
 }
 
-/// Forget the caches of folders without a view (`open`: the others).
+/// Forget the caches of folders without a view (`open`: the others),
+/// but for those of servers.
 pub fn prune(open: &[usize]) {
     let dirs: Vec<Vec<u8>> = open.iter().map(|&f| fs::path(f)).collect();
-    caches().retain(|c| dirs.iter().any(|d| eq_nocase(d, &c.dir)) || reads().iter().any(|r| eq_nocase(&r.job.dir, &c.dir)));
+    caches().retain_mut(|c| {
+        let open = dirs.iter().any(|d| eq_nocase(d, &c.dir)) || reads().iter().any(|r| eq_nocase(&r.job.dir, &c.dir));
+        c.open &= open;
+        open || on_server(&c.dir)
+    });
 }
 
 /// End a folder's reading as it is. True if all of it was being read.
@@ -879,6 +928,9 @@ fn step(folder: usize, show: bool, slice: u32) {
                 let o = wps::object_from_path(p);
                 if o != 0 && fs::take_in(folder, o) {
                     new.push(o);
+                } else if o != 0 && obj::d(o).no_icon {
+                    // (It may have got an icon since.)
+                    fs::no_own_icon(o);
                 }
             }
             for &o in &new {

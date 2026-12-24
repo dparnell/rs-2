@@ -217,11 +217,24 @@ extern "C" fn fs_query_handle(obj: usize) -> u32 {
     obj::d(obj).handle
 }
 
+/// Whether an object's file has no .ICON. That there is none is kept: a
+/// folder's icon is asked for each time it is shown somewhere, and its
+/// file may be on a slow server.
+pub fn no_own_icon(obj: usize) -> bool {
+    let p = wps::path_of(obj).unwrap_or_default();
+    match crate::reader::known_ea(&p, b".ICON") {
+        Some(v) => obj::d(obj).no_icon = v.is_empty(),
+        None if !obj::d(obj).no_icon => obj::d(obj).no_icon = ea_read(&p, b".ICON").is_none(),
+        None => {}
+    }
+    obj::d(obj).no_icon
+}
+
 extern "C" fn fs_query_icon(obj: usize) -> u32 {
     let od = obj::d(obj);
     // A folder has its own icon only through its .ICON EA (or one set up
     // for it); otherwise the one for its object ID or its class's.
-    if od.icon == 0 && wps::is(obj, "WPFolder") && ea_read(&path(obj), b".ICON").is_none() {
+    if od.icon == 0 && wps::is(obj, "WPFolder") && no_own_icon(obj) {
         let i = crate::icons::of_object_id(&obj::object_id(obj));
         if i != 0 {
             return i;
@@ -232,7 +245,7 @@ extern "C" fn fs_query_icon(obj: usize) -> u32 {
         // A class's own icon (MMPARTS's sound and image classes) for a
         // file without its .ICON.
         let c = obj::class_icon_from_data(som::class_of(obj));
-        if c != 0 && ea_read(&path(obj), b".ICON").is_none() {
+        if c != 0 && no_own_icon(obj) {
             return c;
         }
         od.icon = crate::reader::file_icon(&path(obj));

@@ -819,6 +819,19 @@ pub fn fill(w: usize) {
 
 // ---- Tree views ----
 
+/// Whether a tree record of `o` can be opened (a drive's root folder is
+/// not woken to find out).
+fn in_tree(o: usize) -> bool {
+    if wps::is(o, "WPDisk") {
+        abs::has_root(o)
+    } else if wps::is(o, "WPShadow") {
+        let t = abs::linked(o);
+        t != 0 && in_tree(t)
+    } else {
+        wps::is(o, "WPFolder")
+    }
+}
+
 /// What a tree record opens into: a folder, or a drive's root folder.
 pub fn tree_folder(o: usize) -> usize {
     if wps::is(o, "WPFolder") {
@@ -860,14 +873,14 @@ fn add_subfolders(w: usize, folder: usize, parent: u32) {
     }
     // A tree whose folder says SHOWALLINTREEVIEW=YES shows every object.
     let all = crate::fs::shows_all_in_tree(wins()[w].obj);
-    let kids: Vec<usize> = visible_content(folder).into_iter().filter(|&o| all || tree_folder(o) != 0).collect();
+    let kids: Vec<usize> = visible_content(folder).into_iter().filter(|&o| all || in_tree(o)).collect();
     // Those made while the folder populated (the Drives folder's drives)
     // are there already.
     let kids: Vec<usize> = kids.into_iter().filter(|&o| !wins()[w].recs.iter().any(|r| r.parent == parent && r.obj == o)).collect();
     let list: Vec<(usize, u32)> = kids.iter().map(|&o| (o, parent)).collect();
     let made = insert_recs(w, &list);
     // A placeholder under each folder: it may have objects of its own.
-    let ph: Vec<(usize, u32)> = kids.iter().zip(made.iter()).filter(|(o, _)| tree_folder(**o) != 0).map(|(_, &r)| (0, r)).collect();
+    let ph: Vec<(usize, u32)> = kids.iter().zip(made.iter()).filter(|(o, _)| in_tree(**o)).map(|(_, &r)| (0, r)).collect();
     insert_recs(w, &ph);
 }
 
@@ -880,7 +893,10 @@ fn expand(w: usize, rec: u32) {
     let arr = [prec];
     send(wins()[w].child, CM_REMOVERECORD, arr.as_ptr() as u32, mp(1, CMA_FREE | CMA_INVALIDATE));
     let o = rd(rec, R_KEY) as usize;
+    let client = wins()[w].client;
     let f = tree_folder(o);
+    // A share's root is waited for with the messages going on.
+    let Some(w) = find_client(client).filter(|&w| wins()[w].recs.iter().any(|r| r.rec == rec)) else { return };
     if f != 0 {
         add_subfolders(w, f, rec);
     }
@@ -1208,7 +1224,7 @@ pub fn added(folder: usize, o: usize) {
                 continue;
             }
             insert(w, &[o]);
-        } else if wins()[w].view == OPEN_TREE && tree_folder(o) != 0 {
+        } else if wins()[w].view == OPEN_TREE && in_tree(o) {
             // Under the folder's record, if it is open.
             add_to_tree(w, folder, o);
         }
@@ -1222,7 +1238,7 @@ fn add_to_tree(w: usize, folder: usize, o: usize) {
     for p in parents {
         if !wins()[w].recs.iter().any(|r| r.parent == p && (r.obj == 0 || r.obj == o)) {
             let made = insert_recs(w, &[(o, p)]);
-            if tree_folder(o) != 0 {
+            if in_tree(o) {
                 let ph: Vec<(usize, u32)> = made.iter().map(|&r| (0, r)).collect();
                 insert_recs(w, &ph);
             }
@@ -1259,7 +1275,7 @@ pub fn added_many(folder: usize, objs: &[usize]) {
         }
         if wins()[w].view == OPEN_TREE {
             let all = crate::fs::shows_all_in_tree(wins()[w].obj);
-            for &o in objs.iter().filter(|&&o| all || tree_folder(o) != 0) {
+            for &o in objs.iter().filter(|&&o| all || in_tree(o)) {
                 add_to_tree(w, folder, o);
             }
         } else if wins()[w].obj == folder {
@@ -1397,7 +1413,7 @@ pub fn refresh(folder: usize) {
             fill(w);
         } else if wins()[w].host != 0 && wins()[w].view == OPEN_TREE && !crate::reader::reading(folder) {
             // Folders other programs made in it.
-            for &o in crate::fs::content_now(folder).to_vec().iter().filter(|&&o| visible(o) && tree_folder(o) != 0) {
+            for &o in crate::fs::content_now(folder).to_vec().iter().filter(|&&o| visible(o) && in_tree(o)) {
                 add_to_tree(w, folder, o);
             }
         }

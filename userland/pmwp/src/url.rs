@@ -117,7 +117,7 @@ extern "C" fn url_open(obj: usize, cnr: u32, view: u32, param: u32) -> u32 {
 
 /// The globe, unless the object has an icon of its own.
 extern "C" fn url_icon(obj: usize) -> u32 {
-    if obj::d(obj).icon == 0 && ea_read(&wps::path_of(obj).unwrap_or_default(), b".ICON").is_none() {
+    if obj::d(obj).icon == 0 && crate::fs::no_own_icon(obj) {
         return crate::icons::shell(crate::icons::INTERNET);
     }
     som::call_parent(wps::ccd("WPUrl"), wps::cd("WPDataFile"), m::WPObject::wpQueryIcon, &[obj]) as u32

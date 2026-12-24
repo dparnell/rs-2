@@ -52,6 +52,8 @@ struct Exp {
     left: i32,
     /// The bar is dragged: the pointer's distance from its left edge.
     drag: Option<i32>,
+    /// Counts where the user went (follow).
+    seq: u32,
 }
 
 static mut EXPS: Vec<Exp> = Vec::new();
@@ -110,7 +112,7 @@ pub fn open(folder: usize) -> u32 {
     let left = prf_read(HINI_USER, b"PM_Workplace", b"ExplorerTree")
         .and_then(|v| Some(i32::from_le_bytes(v.get(..4)?.try_into().ok()?)))
         .unwrap_or(ui(200));
-    exps().push(Exp { frame, host, tree, list, active: tree, left, drag: None });
+    exps().push(Exp { frame, host, tree, list, active: tree, left, drag: None, seq: 0 });
     let (sw, sh) = screen();
     view::place(frame, wins().len() as i32, sw * 3 / 4, sh * 3 / 5);
     layout(host);
@@ -234,7 +236,15 @@ fn in_place(folder: usize) -> bool {
 /// Go into an object: a folder, a drive, or a shadow of one. False if it
 /// is something else.
 fn follow(host: u32, o: usize) -> bool {
+    let Some(e) = exp(host) else { return true };
+    e.seq = e.seq.wrapping_add(1);
+    let seq = e.seq;
     let f = view::tree_folder(o);
+    // A share's root is waited for with the messages going on: the window
+    // may be closed, or the user on to something else.
+    if exp(host).is_none_or(|e| e.seq != seq) {
+        return true;
+    }
     if f == 0 || !in_place(f) {
         return false;
     }
