@@ -640,6 +640,9 @@ fn disk_items(menu: u32, drive: u32) {
     }
     if drive <= 2 {
         add_menu_item(menu, MENUID_COPYDISK, b"Cop~y disk...\0");
+    } else if cd && os2::image::path_of(drive as u8 - 1).is_some() {
+        // An image file has no door to lock.
+        add_menu_item(menu, MENUID_EJECTDISK, b"E~ject disk\0");
     } else if cd {
         let on = unsafe { LOCKED } & 1 << (drive - 1) != 0;
         add_menu_item(menu, MENUID_LOCKDISK, if on { b"Unloc~k disk\0" } else { b"Loc~k disk\0" });
@@ -667,13 +670,21 @@ fn disk_item_selected(drive: u32, id: u32) -> bool {
             let rc = medium(drive, what);
             if rc == 0 {
                 unsafe { LOCKED = if what == Medium::Lock { LOCKED | bit } else { LOCKED & !bit } };
+                // An image that was ejected is a drive no more.
+                crate::fs::watch_drives();
             } else {
                 let (verb, title): (&str, &[u8]) = match what {
                     Medium::Eject => ("ejected", b"Eject Disk"),
                     Medium::Lock => ("locked", b"Lock Disk"),
                     Medium::Unlock => ("unlocked", b"Unlock Disk"),
                 };
-                let t = alloc::format!("The disk in drive {}: could not be {verb} (error {rc}).", d[0] as char);
+                let letter = d[0] as char;
+                // ERROR_DRIVE_LOCKED
+                let t = if rc == 108 {
+                    alloc::format!("The disk in drive {letter}: could not be {verb}: files on it are open, or a program from it is running.")
+                } else {
+                    alloc::format!("The disk in drive {letter}: could not be {verb} (error {rc}).")
+                };
                 // MB_OK | MB_ERROR | MB_MOVEABLE
                 crate::pm::message(0, t.as_bytes(), title, 0x4040);
             }

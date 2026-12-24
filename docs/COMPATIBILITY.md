@@ -68,7 +68,7 @@ level 4.
 | COMP.COM | works | Including the Y/N prompts. |
 | DISKCOMP.COM | works | Reports that it cannot use a hard disk (no diskette drive). |
 | EAUTIL.EXE | works | Splits a file's EAs into a hold file (`/S`) and joins them back (`/J`) on FAT16, FAT32 and HPFS (16-bit `DosEnumAttribute`, `DosQFileInfo` level 3, `DosSetFileInfo` level 2). |
-| EJECT.EXE | works | Usage text. |
+| EJECT.EXE | works | Usage text; ejects (unmounts) a disc image. |
 | EXECMODE.EXE | works | Usage text. |
 | FIND.EXE | works | |
 | HELPMSG.EXE | works | Message and explanation from OSO001.MSG/OSO001H.MSG. |
@@ -830,7 +830,7 @@ it is checked (`rs2\apitest` runs the VIO/KBD/monitor/device checks;
   is refused: rs2 has no ring-0 pointer draw routine to give a mouse
   driver); 4 all; 7 all of IBM MOUSE.SYS's on the session's mouse state
   (MOU_VER answers without data, as IBM's does); 8 all but
-  DSK_UNLOCKEJECTMEDIA and DSK_DISKETTECONTROL, also on handle -1 with
+  DSK_UNLOCKEJECTMEDIA (CD drives only) and DSK_DISKETTECONTROL, also on handle -1 with
   the drive in the parameters, and on diskette drives as IBM's OS2DASD
   answers them over IBM1FLPY.ADD (see "Diskettes" below); 9 lock, unlock,
   verify, the track functions and the kernel's rediscover (0x6A, which

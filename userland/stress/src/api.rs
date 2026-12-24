@@ -70,19 +70,6 @@ unsafe extern "C" {
     pub fn DosErrClass(code: u32, class: *mut u32, action: *mut u32, locus: *mut u32) -> APIRET;
     #[link_name = "DOSCALLS.876"]
     pub fn DosSysCtl(func: u32, p: *mut u8) -> APIRET;
-    #[link_name = "DOSCALLS.285"]
-    pub fn DosFSCtl(
-        data: *mut u8,
-        cb_data: u32,
-        pcb_data: *mut u32,
-        parm: *mut u8,
-        cb_parm: u32,
-        pcb_parm: *mut u32,
-        func: u32,
-        route: *const u8,
-        hfile: u32,
-        method: u32,
-    ) -> APIRET;
     #[link_name = "DOSCALLS.428"]
     pub fn DosSetFileLocks(hf: u32, unlock: *const u32, lock: *const u32, timeout: u32, flags: u32) -> APIRET;
     #[link_name = "DOSCALLS.429"]

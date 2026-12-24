@@ -14,6 +14,7 @@ extern crate alloc;
 
 mod eas;
 mod highmem;
+mod images;
 mod klibc;
 mod t16;
 mod zone;
@@ -90,6 +91,7 @@ fn main(s: &Startup) -> u32 {
     suballoc();
     files();
     eas::run();
+    images::run();
     threads_and_sems();
     t16::run();
     klibc::run();

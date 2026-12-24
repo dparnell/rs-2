@@ -38,6 +38,9 @@ const HPFS_CACHE_GET: u32 = 0x9003;
 /// rs2's own: `CACHE -STATS:RESET` and `-STATS:SHOW` (fs/iostat.rs).
 const RS2_IOSTAT_RESET: u32 = 0x9f00;
 const RS2_IOSTAT_SHOW: u32 = 0x9f01;
+/// rs2's own, routed by path: the image file a drive is (fs/image.rs), as
+/// a NUL-terminated path; ERROR_INVALID_DRIVE for other drives.
+const RS2_IMAGE_PATH: u32 = 0x9f02;
 
 /// The file system names a request can be routed to (FSCTL_FSDNAME),
 /// as DosQueryFSAttach reports them.
@@ -146,6 +149,13 @@ fn fsctl(c: &Ctx, io: &Io, func: u32, method: u32, proute: u32, hfile: u32) -> u
             crate::fs::iostat::reset();
             0
         }
+        RS2_IMAGE_PATH if method == FSCTL_PATHNAME => {
+            let drive = c.read_str(proute, 260).and_then(|p| super::file::resolve(c, &p).ok()).map(|p| p.drive);
+            match drive.and_then(crate::fs::image::path_of) {
+                Some(p) => io.reply(c, &super::os2_bytes(&p).into_iter().chain([0]).collect::<Vec<u8>>()),
+                None => err::INVALID_DRIVE,
+            }
+        }
         RS2_IOSTAT_SHOW => {
             crate::fs::iostat::show();
             0
@@ -242,25 +252,35 @@ pub fn dos16_fsctl(c: &mut Ctx) -> u32 {
     fsctl(c, &io, func, method, proute, hfile)
 }
 
-/// DosFSAttach(pszDevice, pszFilesystem, pData, cbData, flag): attaching
-/// installable file systems or remote drives (NFS, LAN) needs an FSD,
-/// which rs2 does not load. Detaching a built-in drive is not allowed.
+/// DosFSAttach(pszDevice, pszFilesystem, pData, cbData, flag). What can be
+/// attached is a CD or DVD image: a free drive letter, the file system
+/// CDFS and the image file's path as the data (fs/image.rs). Other
+/// installable file systems and remote drives need an FSD, which rs2 does
+/// not load. Detaching works for images only, not for built-in drives.
 pub fn dos_fs_attach(c: &mut Ctx) -> u32 {
-    let (pdev, pfs, flag) = if c.is16 { (c.ptr(0), c.ptr(1), c.arg(4)) } else { (c.arg(0), c.arg(1), c.arg(4)) };
+    let (pdev, pfs, pdata, cb, flag) =
+        if c.is16 { (c.ptr(0), c.ptr(1), c.ptr(2), c.arg(3), c.arg(4)) } else { (c.arg(0), c.arg(1), c.arg(2), c.arg(3), c.arg(4)) };
     let Some(dev) = c.read_str(pdev, 260) else { return err::INVALID_ADDRESS };
     let fsd = c.read_str(pfs, 64).unwrap_or_default().to_ascii_uppercase();
+    let letter = match dev.as_bytes() {
+        [d, b':'] if d.is_ascii_alphabetic() => Some(d.to_ascii_uppercase() - b'A'),
+        _ => None,
+    };
     match flag {
         0 => {
             // FS_ATTACH
-            if dev.len() == 2 && dev.ends_with(':') {
-                let d = dev.as_bytes()[0].to_ascii_uppercase();
-                if (b'A'..=b'Z').contains(&d) && crate::fs::drive(d - b'A').is_some() {
-                    return ERROR_ALREADY_ASSIGNED;
-                }
+            if letter.is_some_and(|d| crate::fs::drive_map() & 1 << d != 0) {
+                return ERROR_ALREADY_ASSIGNED;
             }
-            if FSD_NAMES.contains(&fsd.as_str()) { err::NOT_SUPPORTED } else { ERROR_INVALID_FSD_NAME }
+            if !FSD_NAMES.contains(&fsd.as_str()) {
+                return ERROR_INVALID_FSD_NAME;
+            }
+            let Some(d) = letter.filter(|_| fsd == "CDFS" && pdata != 0 && cb != 0) else { return err::NOT_SUPPORTED };
+            let Some(path) = c.read_str(pdata, cb.min(260) as usize) else { return err::INVALID_ADDRESS };
+            super::file::resolve(c, &path).and_then(|p| crate::fs::image::attach(d, p)).err().unwrap_or(0)
         }
-        1 => err::INVALID_DRIVE, // FS_DETACH
+        // FS_DETACH
+        1 => letter.ok_or(err::INVALID_DRIVE).and_then(crate::fs::image::detach).err().unwrap_or(0),
         2 | 3 => err::NOT_SUPPORTED, // spooler devices
         _ => err::INVALID_LEVEL,
     }

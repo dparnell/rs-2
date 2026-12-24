@@ -618,6 +618,18 @@ cache and the path cache are not in the way. The drives come after the
 disks and CD drives, labelled with the mount tag
 (docs/formats/host-folders.md; `cargo xtask run --virtfs DIR`).
 
+## Disc images
+
+A CD or DVD image is a drive (`fs/image.rs`): DosFSAttach with a free drive
+letter, the file system `CDFS` and the image file's path as the data opens
+the file, denying writes, and mounts what is in it as for a CD drive (UDF,
+else ISO 9660); one that is neither gives ERROR_NOT_DOS_DISK. FS_DETACH, or
+ejecting the drive (IOCtl 0x80/0x44 or 8/0x40), takes it away, but not
+while files on it are open or programs run from it (ERROR_DRIVE_LOCKED).
+DosFSCtl 0x9f02, routed by path, gives a drive's image file. `os2::image`
+wraps these for MOUNT and the shell. The drive answers the CD-ROM IOCtls
+as a disc with one data track.
+
 ## Memory layout
 
 A process's address space (`kernel/src/vm.rs`) is the user half of its

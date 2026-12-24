@@ -594,6 +594,21 @@ unsafe extern "C" {
     pub fn DosSetFSInfo(disk: u32, level: u32, buf: *const u8, cb: u32) -> APIRET;
     #[link_name = "DOSCALLS.277"]
     pub fn DosQueryFSAttach(dev: *const u8, ordinal: u32, level: u32, buf: *mut u8, pcb: *mut u32) -> APIRET;
+    #[link_name = "DOSCALLS.269"]
+    pub fn DosFSAttach(dev: *const u8, fsd: *const u8, data: *const u8, cb: u32, flag: u32) -> APIRET;
+    #[link_name = "DOSCALLS.285"]
+    pub fn DosFSCtl(
+        data: *mut u8,
+        cb_data: u32,
+        pcb_data: *mut u32,
+        parms: *mut u8,
+        cb_parms: u32,
+        pcb_parms: *mut u32,
+        function: u32,
+        route: *const u8,
+        hf: u32,
+        method: u32,
+    ) -> APIRET;
 }
 
 // Memory suballocation.

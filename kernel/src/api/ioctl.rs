@@ -229,6 +229,10 @@ fn dispatch(c: &mut Ctx, r: &Req) -> u32 {
     match (h, r.category) {
         (Handle::PhysDisk(_, d), 9) => phys(c, d, r),
         (Handle::Drive(d), 8) => logical(c, &d, r),
+        // Ejecting a drive that is an image file unmounts it.
+        (Handle::Drive(d), 0x80) if r.function == 0x44 && crate::fs::image::is_image(d.drive) => {
+            crate::fs::image::detach(d.drive).err().unwrap_or(0)
+        }
         (Handle::Drive(d), 0x80 | 0x81) => super::cdioctl::ioctl(c, &d.dev, r),
         (_, 0xd5) => dos_dev(c, r),
         (Handle::Kbd | Handle::Con, 4) => kbd(c, r),
@@ -453,6 +457,19 @@ fn logical(c: &Ctx, d: &crate::fs::Dasd, r: &Req) -> u32 {
         }
     }
     match r.function {
+        // DSK_UNLOCKEJECTMEDIA on a CD drive (parameter: 0 unlock, 1
+        // lock, 2 eject, 3 close the tray), as IBM's EJECT asks.
+        0x40 if d.dev.sector_size() == 2048 => {
+            use crate::fs::{cdaudio, image};
+            let Some(cmd) = c.read_u8(r.params) else { return err::INVALID_ADDRESS };
+            let res = match cmd {
+                2 if image::is_image(d.drive) => image::detach(d.drive),
+                0 | 1 => cdaudio::lock(&*d.dev, cmd == 1),
+                2 | 3 => cdaudio::eject(&*d.dev, cmd == 2),
+                _ => Err(err::INVALID_PARAMETER),
+            };
+            res.err().unwrap_or(0)
+        }
         // DSK_LOCKDRIVE / DSK_UNLOCKDRIVE
         0x00 => match crate::fs::lock_drive(d.drive) {
             Ok(()) => {

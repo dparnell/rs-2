@@ -15,6 +15,7 @@ pub mod extfs;
 pub mod fatfs;
 pub mod hostfs;
 pub mod hpfsfs;
+pub mod image;
 pub mod iso9660;
 pub mod udffs;
 pub mod jfsfs;
@@ -430,6 +431,12 @@ pub fn remount(d: u8) -> Result<(), u32> {
         // A diskette drive mounts the medium itself when next used.
         cur.forget_medium();
         crate::trace!("drive {}: medium forgotten", (b'A' + d) as char);
+        return Ok(());
+    }
+    if matches!(cur.name(), "CDFS" | "UDF") {
+        // A disc (or its image) cannot have been rewritten; a CD drive
+        // looks at the disc in it again when next used.
+        cur.forget_medium();
         return Ok(());
     }
     let dev = cur.device().ok_or(err::INVALID_DRIVE)?;

@@ -19,7 +19,8 @@ both ways.
 | COMP | Compares files byte by byte | Wildcards, ten differences per pair, Y/N questions as IBM's |
 | DISKCOPY, DISKCOMP | Whole diskettes | rs2 has no diskette drives: either side may be a diskette image file (`DISKCOPY A: DISK1.IMG`), a drive any volume of diskette size; hard disks are refused (SYS1231) |
 | EAUTIL | Splits EAs into a hold file (/S) and joins them back (/J) | Hold files are 16-bit FEALISTs, as IBM's; /R /O /M /P; default hold file `EAS\name` |
-| EJECT | Ejects removable media | CD-ROM category 0x80/0x44, else category 8/0x40 |
+| EJECT | Ejects removable media | CD-ROM category 0x80/0x44, else category 8/0x40; a drive that is a mounted image is unmounted |
+| MOUNT | CD and DVD images (.ISO files) as drives (rs2's own) | `MOUNT [d:] image` mounts one, on the first free letter without `d:`; `MOUNT /D d:` or `/D image` (or `EJECT d:`) unmounts it; without arguments the images mounted. The drive is read-only, UDF or ISO 9660 with Joliet names. An image stays open while it is mounted: it cannot be changed or deleted; a drive with open files or running programs cannot be unmounted. Mounts end with the system: a line in STARTUP.CMD makes them again. DosFSAttach (ARCHITECTURE.md "Disc images") |
 | FORMAT | (earlier) | /P for PMFORMAT (below); also installed as FORMAT.COM; `/FS:EXFAT` (cluster size by volume size, as Windows: 4 KB to 256 MB, 32 KB to 32 GB, 128 KB above; [formats/exfat.md](formats/exfat.md)) |
 | HELPMSG | HELP's message help under IBM's name | (HELP.CMD calls it) |
 | LINK, LINK386 | The OMF linkers: LINK makes 16-bit segmented (NE) programs and DLLs, LINK386 32-bit linear (LX) ones | IBM's command line, prompts, response files and options, .DEF files, map files; output laid out as IBM's (below) |

@@ -1792,6 +1792,7 @@ extern "C" fn client_proc(h: u32, msg: u32, a: u32, b: u32) -> u32 {
             0
         }
         WM_TIMER if a == crate::fs::TID_SYNC => {
+            crate::fs::watch_drives();
             crate::fs::sync_open_folders();
             crate::launch::tick();
             0

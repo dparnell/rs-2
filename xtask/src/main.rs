@@ -1198,6 +1198,7 @@ const USER_PROGRAMS: &[(&str, &str)] =
         ("comp", "OS2\\COMP.EXE"),
         ("ansi", "OS2\\ANSI.EXE"),
         ("eject", "OS2\\EJECT.EXE"),
+        ("mount", "OS2\\MOUNT.EXE"),
         ("bldlevel", "OS2\\BLDLEVEL.EXE"),
         ("syslevel", "OS2\\SYSLEVEL.EXE"),
         ("patch", "OS2\\PATCH.EXE"),

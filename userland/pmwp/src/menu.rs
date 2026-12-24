@@ -89,6 +89,8 @@ pub const MENUID_ALLJOBSVIEW: u32 = 0x6437;
 const MENUID_OPENWITH: u32 = 0x64c0;
 const OPENWITH_MAX: u32 = 24;
 const MENUID_OPENEDITOR: u32 = MENUID_OPENWITH + OPENWITH_MAX;
+/// Open as for .ISO files: mount it as a drive, or open the drive it is.
+const MENUID_MOUNT: u32 = 0x643c;
 /// Create another's Default, and from the class's templates.
 const MENUID_CREATEDEFAULT: u32 = 0x6440;
 const MENUID_CREATEFROM: u32 = 0x6441;
@@ -300,6 +302,10 @@ fn file_items(t: usize) -> Vec<Menu<'static>> {
     unsafe { PROGRAMS = progs.iter().map(|&x| obj::title(x).into_iter().map(|c| if c == b'\n' { b' ' } else { c }).collect()).collect() };
     for (i, name) in unsafe { PROGRAMS.iter() }.enumerate() {
         v.push(Menu::Item((MENUID_OPENWITH + i as u32) as u16, name.as_slice(), true));
+    }
+    if crate::iso::is_iso(&p) {
+        let on = os2::image::drive_of(&p).is_some();
+        v.push(Menu::Item(MENUID_MOUNT as u16, if on { &b"~Mounted drive"[..] } else { b"~Mount as a drive..." }, true));
     }
     let up = p.to_ascii_uppercase();
     if v.is_empty() && (!is(t, "WPProgramFile") || up.ends_with(b".CMD") || up.ends_with(b".BAT")) {
@@ -826,6 +832,7 @@ extern "C" fn wpMenuItemSelected(o: usize, frame: u32, id: u32) -> u32 {
         WPMENUID_TREE => view_of(o, OPEN_TREE),
         WPMENUID_DETAILS => view_of(o, OPEN_DETAILS),
         WPMENUID_PROGRAM => view_of(o, OPEN_RUNNING),
+        MENUID_MOUNT => crate::iso::open(&wps::path_of(behind(o)).unwrap_or_default()),
         MENUID_OPENEDITOR => crate::fs::open_in_editor(behind(o)),
         _ if (MENUID_OPENWITH..MENUID_OPENEDITOR).contains(&id) => {
             let t = behind(o);

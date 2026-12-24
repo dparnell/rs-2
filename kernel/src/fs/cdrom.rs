@@ -138,6 +138,10 @@ impl FileSystem for CdDrive {
     fn device(&self) -> Option<Arc<dyn BlockDev>> {
         Some(self.dev.clone())
     }
+    fn forget_medium(&self) {
+        let old = self.volume.lock().take();
+        drop(old);
+    }
     fn read_eas(&self, path: &str) -> Result<Vec<Ea>, u32> {
         self.with(|v| v.read_eas(path))
     }

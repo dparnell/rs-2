@@ -752,7 +752,12 @@ shell's process, on its PM thread.
   All jobs views. Drives: Check disk... and Format disk..., Copy disk...
   for A: and B:, Lock disk (or Unlock disk) and Eject disk for CD drives
   (`abs.rs`; on the drive's root window too); the Drives folder: Manage
-  volumes... (`LVM.EXE`). The Minimized Window Viewer, the clock and the
+  volumes... (`LVM.EXE`). An .ISO file no program is associated with is
+  mounted as a drive when it is opened (Open as: Mount as a drive...;
+  `iso.rs`), after a question, and its drive opens; Eject disk unmounts it
+  (an image has no Lock disk). The Drives folder follows drives that come
+  and go by themselves (MOUNT, a USB stick, NET USE; `fs::watch_drives`,
+  every 2 seconds), and windows on a drive that is gone close. The Minimized Window Viewer, the clock and the
   WarpCenter are neither copied nor deleted. A folder window's background has
   Open parent, View (the other views, Select all, Deselect all, Refresh
   now), Sort, Arrange, the Window submenu and Close instead of the last

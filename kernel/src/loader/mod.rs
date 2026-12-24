@@ -468,6 +468,14 @@ pub fn image_in_use(path: &str) -> bool {
     find_loaded_path(path).is_some_and(|m| m.format != Format::Ne && in_use(&m))
 }
 
+/// Whether a live process runs a program or uses a DLL from drive `d`
+/// (0: A:), which therefore cannot be taken away.
+pub fn drive_in_use(d: u8) -> bool {
+    let on = |m: &Arc<Module>| matches!(m.path.as_bytes(), [l, b':', ..] if l.to_ascii_uppercase() == b'A' + d);
+    let here: Vec<Arc<Module>> = REGISTRY.lock().modules.iter().filter(|m| on(m)).cloned().collect();
+    here.iter().any(in_use)
+}
+
 /// A running program's executable by the path of its file, the newest
 /// when several processes run it.
 pub fn find_loaded_exe_path(path: &str) -> Option<Arc<Module>> {

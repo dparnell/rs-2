@@ -393,6 +393,11 @@ extern "C" fn df_open(obj: usize, cnr: u32, view: u32, param: u32) -> u32 {
             crate::lnk::open(obj, &p);
             return 0;
         }
+        // An .ISO nothing is associated with: mounted as a drive.
+        if crate::iso::is_iso(&p) && programs_for(obj).is_empty() {
+            crate::iso::open(&p);
+            return 0;
+        }
         // No association: the System Editor.
         if !programs_for(obj).into_iter().any(|prog| open_with(obj, prog)) {
             open_in_editor(obj);
@@ -855,8 +860,50 @@ pub fn refresh_drives() {
         })
         .collect();
     for o in gone {
+        // A settings notebook of the drive's goes first.
+        let frames: Vec<u32> = crate::view::wins().iter().filter(|w| w.obj == o).map(|w| w.frame).collect();
+        for f in frames {
+            crate::view::close_frame(f);
+        }
+        // The user may not delete a drive (NODELETE=YES), which wpFree
+        // heeds too.
+        obj::d(o).style &= !obj::OBJSTYLE_NODELETE;
         obj::call(m::WPObject::wpFree, &[o]);
     }
+}
+
+/// The drives there were when last looked (bit 0: A).
+static mut DRIVES_SEEN: u32 = 0;
+
+/// Drives that came or went without the shell's doing (MOUNT, a USB
+/// stick, NET USE at a command line): the Drives folder follows, and the
+/// windows of folders on drives that are gone close. What the shell knows
+/// of such a drive's files is forgotten: the letter's next disc is
+/// another.
+pub fn watch_drives() {
+    let (mut cur, mut map) = (0u32, 0u32);
+    unsafe { os2::DosQueryCurrentDisk(&mut cur, &mut map) };
+    let old = unsafe { core::mem::replace(&mut *(&raw mut DRIVES_SEEN), map) };
+    if old == map || old == 0 {
+        return;
+    }
+    let lost = old & !map;
+    let on_lost = |p: &[u8]| p.len() >= 2 && p[1] == b':' && p[0].is_ascii_alphabetic() && lost & 1 << (p[0].to_ascii_uppercase() - b'A') != 0;
+    if lost != 0 {
+        let frames: Vec<u32> = crate::view::wins()
+            .iter()
+            .filter(|w| !w.desktop && w.obj != 0 && wps::path_of(w.obj).is_some_and(|p| on_lost(&p)))
+            .map(|w| w.frame)
+            .collect();
+        for f in frames {
+            crate::view::close_frame(f);
+        }
+        let objs: Vec<usize> = wps::awake().iter().filter(|e| on_lost(&e.path)).map(|e| e.obj).collect();
+        for o in objs {
+            wps::unregister(o);
+        }
+    }
+    refresh_drives();
 }
 
 // ---- The desktop ----
