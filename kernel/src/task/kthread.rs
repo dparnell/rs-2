@@ -24,6 +24,11 @@ pub fn try_all() -> Option<alloc::vec::Vec<Arc<Thread>>> {
     Some(l.iter().filter_map(|w| w.upgrade()).collect())
 }
 
+/// The kernel threads still alive.
+pub fn all() -> alloc::vec::Vec<Arc<Thread>> {
+    ALL.lock().iter().filter_map(|w| w.upgrade()).collect()
+}
+
 /// Start a kernel thread running `f`.
 pub fn spawn(name: &'static str, f: impl FnOnce() + Send + 'static) -> Arc<Thread> {
     let t = Thread::new_kernel(name, Box::new(f));

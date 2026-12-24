@@ -91,6 +91,38 @@ pub fn entry(root: u64, va: u64) -> Option<u64> {
     walk(root, va, false, 0).map(|e| *e)
 }
 
+/// The pages from `lo` to `hi` that are in memory and those in the swap
+/// file.
+pub fn count(root: u64, lo: u64, hi: u64) -> (u64, u64) {
+    let (mut present, mut swapped) = (0, 0);
+    let mut va = lo;
+    'next: while va < hi {
+        let mut t = root;
+        for level in (1..4).rev() {
+            let e = table(t)[idx(va, level)];
+            if e & PRESENT == 0 || e & HUGE != 0 {
+                // No tables for all this entry spans.
+                let span = 1u64 << (12 + 9 * level);
+                let end = (va & !(span - 1)) + span;
+                if e & PRESENT != 0 {
+                    present += (end.min(hi) - va) >> 12;
+                }
+                va = end;
+                continue 'next;
+            }
+            t = e & ADDR_MASK;
+        }
+        let end = ((va | 0x1f_ffff) + 1).min(hi);
+        while va < end {
+            let e = table(t)[idx(va, 0)];
+            present += (e & PRESENT != 0) as u64;
+            swapped += crate::swap::is_swapped(e) as u64;
+            va += 4096;
+        }
+    }
+    (present, swapped)
+}
+
 /// Update flags of an existing mapping.
 pub fn set_entry(root: u64, va: u64, value: u64) -> bool {
     match walk(root, va, false, 0) {

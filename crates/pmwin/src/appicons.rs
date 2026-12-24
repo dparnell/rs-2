@@ -80,6 +80,16 @@ fn draw(name: &str, size: i32) -> Option<Image> {
                 p.line(w[0], w[1], 1.6, rgb(0x40f040));
             }
         }
+        // Task Manager: a window with a bar for each program.
+        "TASKMGR" => {
+            p.rect(2.0, 3.0, 30.0, 29.0, WHITE);
+            p.rect(2.0, 24.0, 30.0, 29.0, rgb(0x000080));
+            p.frame(2.0, 3.0, 30.0, 29.0, DARK);
+            for (i, (w, c)) in [(20.0, 0xd04030), (13.0, 0xe0a020), (8.0, 0x30a040), (4.0, 0x30a040)].into_iter().enumerate() {
+                let y = 19.0 - 4.5 * i as f64;
+                p.rect(5.0, y, 5.0 + w, y + 3.0, rgb(c));
+            }
+        }
         // Check Disk: a drive and a check mark.
         "PMCHKDSK" => {
             disk(&mut p);
@@ -331,7 +341,7 @@ fn draw(name: &str, size: i32) -> Option<Image> {
 
 /// The names of the programs with an icon here.
 pub const PROGRAMS: &[&str] = &[
-    "CLIPOS2", "MPCPUMON", "PMCHKDSK", "PMFORMAT", "PICVIEW", "PMSEEK", "PKGMGR", "ICONEDIT", "GLOCALE", "KLONDIKE", "MAHJONGG", "OS2CHESS", "MPPM", "WEPM",
+    "CLIPOS2", "MPCPUMON", "TASKMGR", "PMCHKDSK", "PMFORMAT", "PICVIEW", "PMSEEK", "PKGMGR", "ICONEDIT", "GLOCALE", "KLONDIKE", "MAHJONGG", "OS2CHESS", "MPPM", "WEPM",
     "CDPM", "MMVOLUME", "STPM", "TCPCFG2", "E", "VIEW", "APPINST", "PMINSTAL", "BONUSPAK", "DISPLAY", "WEB", "WEBTEXT", "WIFIPM", "HOOPFLY",
     "INSTALL", "UNINSTAL", "CALIBRAT",
 ];

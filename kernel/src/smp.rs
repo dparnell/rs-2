@@ -48,6 +48,9 @@ pub struct PerCpu {
     pub irq_depth: AtomicU32,
     pub need_resched: AtomicBool,
     pub slice_end: AtomicU64,
+    /// Time-stamp count up to which this CPU's time was charged to the
+    /// threads it ran (api/procinfo.rs).
+    pub charged: AtomicU64,
     /// Run queue index (class * 32 + level) of the running thread, for
     /// preemption decisions made on other CPUs.
     pub cur_class: AtomicU8,
@@ -87,6 +90,7 @@ impl PerCpu {
             irq_depth: AtomicU32::new(0),
             need_resched: AtomicBool::new(false),
             slice_end: AtomicU64::new(0),
+            charged: AtomicU64::new(0),
             cur_class: AtomicU8::new(IDLE_CLASS),
             space_root: AtomicU64::new(0),
             dr7_loaded: AtomicBool::new(false),

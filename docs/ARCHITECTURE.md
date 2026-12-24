@@ -799,6 +799,19 @@ memory's per-CPU page-table copies pick up page directories added above
 1 GB on the first fault there, as they do below. `cargo xtask run --mem
 SIZE` sets QEMU's memory (512 MB by default).
 
+### Processor time and memory of processes
+
+`api/procinfo.rs` counts processor time in time-stamp counter cycles: at
+each timer tick, and where the scheduler leaves a thread, the time since
+the last count goes to the thread and to its process (`charge`, two atomic
+additions), which so keeps the time of threads that have ended. An
+interrupt's time counts to the thread it interrupts; idle time to nobody.
+Memory is counted when asked: the private regions' committed pages, those
+in memory and in the swap file by a walk of the page tables, 16 MB of
+addresses at a time so that the address space's lock is not held long.
+`Rs2QueryProcessInfo` and `Rs2QueryThreadInfo` (PM.md) give both to the
+Task Manager.
+
 ## Power management
 
 `kernel/src/cpupower.rs`. A **power plan** (Performance, Balanced,

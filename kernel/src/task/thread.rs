@@ -66,6 +66,10 @@ pub struct Thread {
     /// OS/2 thread ordinal within its process (1 = main thread).
     pub tid: u32,
     process: Option<Weak<Process>>,
+    /// Processor time used, in time-stamp counts (api/procinfo.rs), and its
+    /// process's sum of all threads' (None: a kernel thread).
+    pub cpu: AtomicU64,
+    pub process_cpu: Option<Arc<AtomicU64>>,
     kstack: Box<KStack>,
     rsp: UnsafeCell<u64>,
     state: AtomicU8,
@@ -166,7 +170,9 @@ impl Thread {
         Thread {
             id,
             tid,
+            process_cpu: process.as_ref().and_then(|p| p.upgrade()).map(|p| p.cpu.clone()),
             process,
+            cpu: AtomicU64::new(0),
             kstack: KStack::new(),
             rsp: UnsafeCell::new(0),
             state: AtomicU8::new(state as u8),

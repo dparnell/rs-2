@@ -530,6 +530,14 @@ pub fn mono_scaled(freq: u64) -> u64 {
     (MONO0.load(Ordering::Relaxed) + d / per) * freq / 1000 + d % per * freq / (per * 1000)
 }
 
+/// Time-stamp counts as microseconds (0 until the counter is measured).
+pub fn cycles_us(n: u64) -> u64 {
+    match tsc_per_ms() {
+        0 => 0,
+        per => n / per * 1000 + n % per * 1000 / per,
+    }
+}
+
 /// Day of week, 0 = Sunday (Sakamoto's method).
 pub fn weekday(y: u16, m: u8, d: u8) -> u8 {
     const T: [u16; 12] = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4];

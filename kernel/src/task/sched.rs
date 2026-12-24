@@ -357,6 +357,9 @@ pub fn is_sleeper(t: &Arc<Thread>) -> Option<bool> {
 pub fn tick() {
     let now = irq::ticks();
     let c = smp::this();
+    if let Some(t) = c.current().as_ref() {
+        crate::api::procinfo::charge(c, t);
+    }
     if now >= c.slice_end.load(Ordering::Relaxed) {
         c.need_resched.store(true, Ordering::Relaxed);
         // A starvation boost lasts until the time slice ends (or the
@@ -538,6 +541,7 @@ pub fn schedule() {
         panic!("kernel stack overflow in thread {} (tid {})", me.id, me.tid);
     }
     if !Arc::ptr_eq(&me, &next) {
+        crate::api::procinfo::charge(c, &me);
         crate::api::perf::switched(c.index(), me.is_idle(), next.is_idle());
         next.set_state(State::Running);
         prepare_switch(&me, &next);

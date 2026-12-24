@@ -290,6 +290,11 @@ impl Region {
         (self.base + self.size).next_multiple_of(TILE)
     }
 
+    /// Committed pages of private memory.
+    pub fn committed(&self) -> usize {
+        self.pages.iter().filter(|p| **p != PageState::Reserved).count()
+    }
+
     fn page_state(&self, i: usize) -> PageState {
         match &self.backing {
             Backing::Private => self.pages[i],

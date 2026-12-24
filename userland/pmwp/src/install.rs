@@ -24,7 +24,7 @@ use crate::{clsmgr, obj, wps};
 const APP_OBJECTS: &[u8] = b"PM_InstallObject";
 const APP_CLASSES: &[u8] = b"PM_InstallClass";
 /// `PM_Workplace` `Rs2Desktop`: the version of rs2's desktop made.
-const DESKTOP_VERSION: &[u8] = b"22";
+const DESKTOP_VERSION: &[u8] = b"23";
 
 pub fn boot_drive() -> u8 {
     let mut d = 3u32;
@@ -132,6 +132,8 @@ fn defaults() -> Vec<(Vec<u8>, Vec<u8>)> {
         (b"OS2\\APPS\\PMSEEK.EXE", b"Seek and Scan Files", b"<WP_SEEK>", b"<WP_TOOLS>", b"HELPPANEL=20285;"),
         (b"OS2\\ICONEDIT.EXE", b"Icon Editor", b"<WP_ICON>", b"<WP_TOOLS>", b"ASSOCFILTER=*.BMP,*.PTR,*.ICO;HELPPANEL=20279;"),
         (b"OS2\\MPCPUMON.EXE", b"Pulse", b"<WP_PULSE>", b"<WP_TOOLS>", b"HELPPANEL=20284;"),
+        // Version 23: the Task Manager, rs2's own.
+        (b"OS2\\TASKMGR.EXE", b"Task Manager", b"<RS2_TASKMGR>", b"<WP_TOOLS>", b""),
         (b"OS2\\CLIPOS2.EXE", b"Clipboard Viewer", b"<WP_CLIPV>", b"<WP_TOOLS>", b"HELPPANEL=20274;"),
         (b"OS2\\GLOCALE.EXE", b"Locale", b"<WP_LOCALE>", b"<WP_CONFIG>", b""),
         (b"OS2\\APPS\\KLONDIKE.EXE", b"Klondike Solitaire", b"<WP_KLDK>", b"<WP_GAMES>", b"STARTUPDIR=?:\\OS2\\APPS;HELPPANEL=20295;"),
@@ -325,6 +327,7 @@ pub fn run() {
     // prompts and book; version 17 WiFi; version 18 the WarpCenter;
     // version 19 the BonusPak installer; version 20 Hoop Flyer;
     // version 22 the Shared Resources and Network Connections notebook;
+    // version 23 the Task Manager;
     // PRESERVEOLD leaves what an earlier version made.
     if prf_read(HINI_USER, b"PM_Workplace", b"Rs2Desktop").is_none_or(|v| v.strip_suffix(&[0]).unwrap_or(&v) != DESKTOP_VERSION) {
         // rs2's multimedia classes (mm.rs) in the class table, unless

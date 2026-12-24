@@ -40,6 +40,7 @@ pub mod nls;
 pub mod perf;
 pub mod npipe;
 pub mod proc;
+pub mod procinfo;
 pub mod pty;
 pub mod queue;
 pub mod resource;

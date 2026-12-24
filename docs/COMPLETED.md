@@ -964,6 +964,8 @@ file (docs/WIN32.md).
   images"): MOUNT, and opening an .ISO file in the Workplace Shell
 - done (2026-12-24): an Explorer view for the Workplace Shell's folders: tree
   and details in one window (WPS.md)
+- done (2026-12-25): a Task Manager (PM.md) and, behind it, the kernel's
+  accounting of processor time and memory for every process and thread
 
 ## LAN requester
 

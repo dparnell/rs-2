@@ -102,8 +102,15 @@ rs2's own DLLs (applications never import it):
   set, 2 daylight saving time now, 4 the hardware clock keeps UTC), a LONG
   of minutes west of UTC now, the `TZ` string. 1 sets the zone from a
   `TZ` string (empty: none), with flag 4 for the hardware clock.
+- `Rs2QueryProcessInfo(pBuf, cbBuf, pcbNeeded)` (30) and
+  `Rs2QueryThreadInfo(pid, pBuf, cbBuf, pcbNeeded)` (31): every process
+  with its processor time, memory, threads, handles and kind, and a
+  process's threads (`kernel/src/api/procinfo.rs` has the records;
+  process 0 is the kernel's own threads). For the
+  [Task Manager](#task-manager-taskmgrexe); where the numbers come from is
+  in ARCHITECTURE.md "Processor time and memory of processes".
 
-RS2API ordinals: 1-7 and 20-29 PM (above), 10-16 windowed VIO sessions
+RS2API ordinals: 1-7 and 20-31 PM (above), 10-16 windowed VIO sessions
 (see [Windowed VIO sessions](#windowed-vio-sessions-os2-window)), 100
 performance counters, 200-221 sockets (docs/NETWORK.md), 500-501 AVIO
 (see [AVIO](#avio-vio-presentation-spaces-in-windows)).
@@ -2841,6 +2848,38 @@ testing of lines and bars, a counter block per processor
 (QSV_NUMPROCESSORS) and that the busy time and load rise while the test
 thread works.
 
+### Task Manager (TASKMGR.EXE)
+
+`userland/taskmgr`, `\OS2\TASKMGR.EXE`: rs2's own, OS/2 has no such
+program. The object is "Task Manager" (`<RS2_TASKMGR>`) in the Utilities
+folder (desktop version 23). Three pages (Ctrl+1 to Ctrl+3, Tab):
+
+- Applications: the programs' entries in the switch list
+  (`WinQuerySwitchList`), with the program, process, load and memory.
+- Processes: every process, those without a window too, with CPU %, CPU
+  time, memory (private, in memory now), committed and shared memory,
+  threads, handles, priority, type (PM, windowed, full screen, detached,
+  Win32, 64-bit, 16-bit) and its window's title or its path. "(system)",
+  process 0, is the kernel's threads and heap.
+- Performance: a graph of each processor and one of memory (the last 120
+  samples), with the totals.
+
+A click on a column's title sorts, a drag of its edge sizes it. The
+Selected menu, also the pop-up menu of a row, has Switch to, Close window
+(`WM_CLOSE`), Go to process, End process (`Rs2KillProcess`, after a
+question that warns of programs the system needs; its default is No), Set priority and
+Details: command line, times, threads, open files and libraries
+(`DosQuerySysState`). File > Run a program starts one as START does. View
+has the update speed (paused, or up to twice a second). CPU % is of all
+processors together, as in Windows: one busy thread on two processors is
+50%.
+
+A second start brings the first window to the front. The window's place,
+page, sorting, column widths and speed are kept in OS2.INI (`TASKMGR`).
+`TASKMGR /SELFTEST` checks the kernel's numbers (a busy and a sleeping
+process, memory written to and given back, the processes' time against the
+processors') and the list.
+
 ### Check Disk and Format (PMCHKDSK.EXE, PMFORMAT.EXE)
 
 `userland/pmchkdsk` and `userland/pmformat`, the windows a drive's
@@ -3663,7 +3702,8 @@ bar, PnlDrawViewportRules); IBM's compiler does not write them.
 **Message boxes.** WinMessageBox's MB_HELP adds a Help button
 (MBID_HELP, BS_HELP | BS_NOPOINTERFOCUS, as IBM's MboxInit) and the box
 has idWindow as its id, so Help and F1 reach the help hook as HLPM_WINDOW
-help for that id.
+help for that id. MB_DEFBUTTON2 and MB_DEFBUTTON3 make that button the
+default, with the focus.
 
 **VIEW.EXE** `book[+book...] [topic]` opens the books (along BOOKSHELF,
 then HELP; `.INF` added when there is no extension) at the first panel

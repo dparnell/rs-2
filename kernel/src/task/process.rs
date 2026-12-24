@@ -98,6 +98,11 @@ pub struct Process {
     pub cr3: u64,
     pub ldt_base: u64,
     pub cpus: Arc<AtomicU64>,
+    /// Processor time its threads used, ended ones too, in time-stamp
+    /// counts (api/procinfo.rs), and when it started: microseconds since
+    /// boot.
+    pub cpu: Arc<AtomicU64>,
+    pub started: u64,
     /// Per-CPU page tables for thread-local memory, once it is used.
     pub tlm: crate::sync::Once<crate::mm::tlm::Tlm>,
     /// The program ([`Process::exe`]); a stand-in once the process ended.
@@ -487,6 +492,8 @@ pub fn exec(p: ExecParams<'_>) -> Result<Arc<Process>, u32> {
         cr3: space.root,
         ldt_base: space.ldt.as_ptr() as u64,
         cpus: space.cpus.clone(),
+        cpu: Arc::new(AtomicU64::new(0)),
+        started: crate::rtc::mono_scaled(1_000_000),
         tlm: crate::sync::Once::new(),
         space: SpinLock::new(space),
         module: SpinLock::new(exe.clone()),

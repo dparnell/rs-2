@@ -1025,6 +1025,14 @@ name = "szdd"
 version = "0.1.0"
 
 [[package]]
+name = "taskmgr"
+version = "0.1.0"
+dependencies = [
+ "os2",
+ "pmkit",
+]
+
+[[package]]
 name = "tcp32dll-dll"
 version = "0.1.0"
 dependencies = [
