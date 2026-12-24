@@ -2408,6 +2408,54 @@ static COLORREF pixel_at(HWND w, int x, int y)
 }
 
 /* What Delphi 1.0's installer (Borland's INSTALL.EXE, INSTRUN) needs. */
+/* A WH_CBT hook sees windows and dialogs being created, as Borland's
+ * installer (INSTRUN.EXE) does to centre its message boxes. */
+static HHOOK cbt_hook;
+static int cbt_window, cbt_dialog, cbt_destroyed, cbt_refuse;
+
+LRESULT CALLBACK _export CbtHook(int code, WPARAM wp, LPARAM lp)
+{
+    if (code == HCBT_CREATEWND) {
+        CBT_CREATEWND FAR *c = (CBT_CREATEWND FAR *)lp;
+        CREATESTRUCT FAR *cs = c->lpcs;
+        if (cs->lpszClass == (LPCSTR)MAKELP(0, 0x8002))
+            cbt_dialog++;
+        else if (HIWORD(cs->lpszClass) && lstrcmpi(cs->lpszClass, "STATIC") == 0 && lstrcmp(cs->lpszName, "cbt") == 0 &&
+                 cs->x == 11 && cs->y == 12 && cs->cx == 130 && cs->cy == 40 && cs->hInstance == hInstance &&
+                 cs->lpCreateParams == (void FAR *)0x12345678L && IsWindow((HWND)wp))
+            cbt_window++;
+        if (cbt_refuse)
+            return 1;
+    } else if (code == HCBT_DESTROYWND)
+        cbt_destroyed++;
+    return CallNextHookEx(cbt_hook, code, wp, lp);
+}
+
+static void cbt_tests(HINSTANCE hInst)
+{
+    HWND h;
+    FARPROC f = MakeProcInstance((FARPROC)CbtHook, hInst), d = MakeProcInstance((FARPROC)ModalDlgProc, hInst);
+
+    hInstance = hInst;
+    cbt_hook = SetWindowsHookEx(WH_CBT, (HOOKPROC)f, hInst, GetCurrentTask());
+    h = CreateWindow("STATIC", "cbt", WS_POPUP, 11, 12, 130, 40, NULL, NULL, hInst, (void FAR *)0x12345678L);
+    check(h != NULL && cbt_window == 1, "WH_CBT HCBT_CREATEWND: the 16-bit CBT_CREATEWND and CREATESTRUCT");
+    DestroyWindow(h);
+    check(cbt_destroyed == 1, "WH_CBT HCBT_DESTROYWND");
+    cbt_refuse = 1;
+    h = CreateWindow("STATIC", "cbt", WS_POPUP, 11, 12, 130, 40, NULL, NULL, hInst, (void FAR *)0x12345678L);
+    cbt_refuse = 0;
+    check(h == NULL, "WH_CBT: a nonzero answer refuses the window");
+    DialogBoxParam(hInst, "TestDlg", NULL, (DLGPROC)d, 7);
+    check(cbt_dialog == 1, "WH_CBT: a dialog's class is WC_DIALOG (8002h)");
+    UnhookWindowsHookEx(cbt_hook);
+    h = CreateWindow("STATIC", "cbt", WS_POPUP, 11, 12, 130, 40, NULL, NULL, hInst, (void FAR *)0x12345678L);
+    check(h != NULL && cbt_window == 2, "WH_CBT: not called once removed");
+    DestroyWindow(h);
+    FreeProcInstance(f);
+    FreeProcInstance(d);
+}
+
 static void installer_tests(HINSTANCE hInst)
 {
     BYTE FAR *bda = (BYTE FAR *)MAKELP(0x40, 0x40);
@@ -4151,6 +4199,8 @@ static void stage2b_tests(HINSTANCE hInst)
         dll2_tests();
     if (want("INI"))
         ini2_tests();
+    if (only && *only && want("CBT"))
+        cbt_tests(hInst);
     if (want("STRESS"))
         stress_tests(hInst);
 }
@@ -4175,6 +4225,7 @@ int PASCAL WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR cmd, int show)
     palette_tests(hInst);
     delphi_tests(hInst);
     toolhelp_tests(hInst);
+    cbt_tests(hInst);
     installer_tests(hInst);
     notebook_tests(hInst);
     nomove_tests(hInst);

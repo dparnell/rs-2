@@ -579,25 +579,7 @@ pub fn to16(h: u16, m: u32, wp: u32, lp: u32, f: &mut dyn FnMut(u16, u16, u32) -
             f(0x0220, wp as u16, far16)
         }
         0x0081 | 0x0001 if lp != 0 => {
-            let (far16, q) = s.get(34);
-            let cs: [u32; 12] = core::array::from_fn(|i| rd32(p, 4 * i));
-            let mut params = cs[0];
-            if cs[3] != 0 && kind(cs[3] as u16) == K_MDICLIENT && params != 0 {
-                let (mf, mq) = s.get(26);
-                mdicreate32to16(params as *const u8, mq, &s);
-                params = mf;
-            }
-            wr32(q, 0, params);
-            wr16(q, 4, cs[1] as u16);
-            wr16(q, 6, cs[2] as u16);
-            wr16(q, 8, cs[3] as u16);
-            for i in 0..4 {
-                wr16(q, 10 + 2 * i, cs[4 + i] as u16);
-            }
-            wr32(q, 18, cs[8]);
-            wr32(q, 22, str16(cs[9], &s));
-            wr32(q, 26, str16(cs[10], &s));
-            wr32(q, 30, cs[11]);
+            let far16 = createstruct32to16(p, &s);
             f(m as u16, wp as u16, far16)
         }
         0x0024 if lp != 0 => {
@@ -907,6 +889,31 @@ fn enum_font16(p: u32, lf: u32, tm: u32, ty: u32, data: u32) -> u32 {
     PascalCall::new().l(lf16).l(tm16).w(ty as u16).l(data).call(p) & 0xffff
 }
 
+/// CREATESTRUCT 32 to 16 (an MDI child's lpCreateParams is an
+/// MDICREATESTRUCT): its 16:16 address.
+fn createstruct32to16(p: *const u8, s: &Scratch) -> u32 {
+    let (far16, q) = s.get(34);
+    let cs: [u32; 12] = core::array::from_fn(|i| rd32(p, 4 * i));
+    let mut params = cs[0];
+    if cs[3] != 0 && kind(cs[3] as u16) == K_MDICLIENT && params != 0 {
+        let (mf, mq) = s.get(26);
+        mdicreate32to16(params as *const u8, mq, s);
+        params = mf;
+    }
+    wr32(q, 0, params);
+    wr16(q, 4, cs[1] as u16);
+    wr16(q, 6, cs[2] as u16);
+    wr16(q, 8, cs[3] as u16);
+    for i in 0..4 {
+        wr16(q, 10 + 2 * i, cs[4 + i] as u16);
+    }
+    wr32(q, 18, cs[8]);
+    wr32(q, 22, str16(cs[9], s));
+    wr32(q, 26, str16(cs[10], s));
+    wr32(q, 30, cs[11]);
+    far16
+}
+
 /// A 16-bit hook procedure (code, wParam, lParam) with its 32-bit
 /// structures as 16-bit ones.
 fn hook16(p: u32, kind: i32, code: i32, wp: u32, lp: u32) -> u32 {
@@ -936,6 +943,21 @@ fn hook16(p: u32, kind: i32, code: i32, wp: u32, lp: u32) -> u32 {
                 wr32(lp as *mut u8, 4 * i, *v);
             }
             r
+        }
+        // WH_CBT's HCBT_CREATEWND: CBT_CREATEWND (the CREATESTRUCT, the
+        // window it goes after). A dialog's class is WC_DIALOG, the atom
+        // 0x8002, which hooks compare with (Borland's installer).
+        5 if code == 3 && lp != 0 => {
+            let p32 = lp as *const u8;
+            let cs = createstruct32to16(rd32(p32, 0) as *const u8, &s);
+            let mut name = [0u8; 8];
+            if unsafe { crate::w32::GetClassNameA(wp, name.as_mut_ptr() as u32, 8) } == 6 && &name[..6] == b"#32770" {
+                wr32(flat(cs), 26, 0x8002);
+            }
+            let (far16, q) = s.get(6);
+            wr32(q, 0, cs);
+            wr16(q, 4, rd32(p32, 4) as u16);
+            call(far16)
         }
         _ => call(lp),
     }

@@ -1212,7 +1212,17 @@ dropped on Form1, F9).
 
 ![The installer done](images/rs2-win16-delphi-installed.png)
 
+The CD can also be an image: `MOUNT image.iso`, or a double click on it
+(docs/WPS.md), and SETUP.EXE from the drive it gets.
+
 What the installer needed (each has a W16TEST check):
+
+- **A `WH_CBT` hook with 16-bit structures**: INSTRUN hooks window
+  creation to centre its message boxes. HCBT_CREATEWND gives it a
+  CBT_CREATEWND with a 16-bit CREATESTRUCT, whose class for a dialog is
+  WC_DIALOG (8002h), which it compares with. (Between 2026-12-14, when
+  W32USER began to call these hooks, and 2026-12-24 it got the 32-bit
+  structure's address and faulted at 0001:10E3 as it started.)
 
 - **A writable BIOS data area** (it writes 40:40, the floppy motor's
   count).
