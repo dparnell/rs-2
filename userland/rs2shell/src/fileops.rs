@@ -1,12 +1,14 @@
 //! File operations of the shell, free of its windows (DESKTEST includes
 //! this file): directory listings, sizes of trees, copying (DosCopy for
-//! each file, so its EAs, attributes and dates come along; directories
-//! are made one by one with their EAs, so a copy reports each file),
+//! each file, so its EAs, attributes and dates come along, or rs2's
+//! variant of it that can be watched and stopped; directories are made
+//! one by one with their EAs, so a copy reports each file),
 //! moving (DosMove on one drive, else copy and delete), deleting trees.
 
 #![allow(dead_code)]
 
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicU32, Ordering};
 
 use crate::pm::z;
 
@@ -45,11 +47,13 @@ pub fn name_of(p: &[u8]) -> &[u8] {
 }
 
 /// (attributes, size) of a path, if it exists.
-pub fn stat(p: &[u8]) -> Option<(u32, u32)> {
+pub fn stat(p: &[u8]) -> Option<(u32, u64)> {
     let c = z(strip(p));
-    let mut st = os2::FileStatus3::default();
-    let rc = unsafe { os2::DosQueryPathInfo(c.as_ptr(), 1, &mut st as *mut _ as *mut u8, core::mem::size_of::<os2::FileStatus3>() as u32) };
-    (rc == 0).then_some((st.attr, st.cb_file))
+    // FIL_STANDARDL, a FILESTATUS3L: dates and times, cbFile and
+    // cbFileAlloc (64 bits), attrFile.
+    let mut st = [0u32; 8];
+    let rc = unsafe { os2::DosQueryPathInfo(c.as_ptr(), 11, st.as_mut_ptr() as *mut u8, 32) };
+    (rc == 0).then_some((st[7], st[3] as u64 | (st[4] as u64) << 32))
 }
 
 pub fn exists(p: &[u8]) -> bool {
@@ -99,20 +103,21 @@ pub fn long_names(p: &[u8]) -> bool {
 }
 
 /// (name, is a directory, size) of a directory's entries.
-pub fn listing(dir: &[u8]) -> Vec<(Vec<u8>, bool, u32)> {
+pub fn listing(dir: &[u8]) -> Vec<(Vec<u8>, bool, u64)> {
     let spec = z(&join(dir, b"*"));
     let mut buf = alloc::vec![0u8; 4096];
     let mut hdir = 0xffff_ffffu32;
     let mut count = 32u32;
     let mut out = Vec::new();
-    let mut rc = unsafe { os2::DosFindFirst(spec.as_ptr(), &mut hdir, 0x37, buf.as_mut_ptr(), buf.len() as u32, &mut count, 1) };
+    // FIL_STANDARDL: FILEFINDBUF3Ls, with 64-bit sizes.
+    let mut rc = unsafe { os2::DosFindFirst(spec.as_ptr(), &mut hdir, 0x37, buf.as_mut_ptr(), buf.len() as u32, &mut count, 11) };
     while rc == 0 && count > 0 {
         let mut at = 0usize;
         for _ in 0..count {
             let u = |o: usize| u32::from_le_bytes([buf[at + o], buf[at + o + 1], buf[at + o + 2], buf[at + o + 3]]);
-            let (next, size, attr) = (u(0), u(16), u(24));
-            let n = buf[at + 28] as usize;
-            let name = buf[at + 29..at + 29 + n].to_vec();
+            let (next, size, attr) = (u(0), u(16) as u64 | (u(20) as u64) << 32, u(32));
+            let n = buf[at + 36] as usize;
+            let name = buf[at + 37..at + 37 + n].to_vec();
             if name != b"." && name != b".." {
                 out.push((name, attr & 0x10 != 0, size));
             }
@@ -178,12 +183,12 @@ pub fn measure(p: &[u8]) -> Totals {
                 t.bytes += s.bytes;
             } else {
                 t.files += 1;
-                t.bytes += size as u64;
+                t.bytes += size;
             }
         }
     } else if let Some((_, size)) = stat(p) {
         t.files = 1;
-        t.bytes = size as u64;
+        t.bytes = size;
     }
     t
 }
@@ -279,13 +284,54 @@ pub fn delete_tree(dir: &[u8]) -> u32 {
 
 /// What a copy reports: a file about to be copied (its path and size);
 /// the callback returns false to stop (ERROR_INTERRUPT).
-pub type Progress<'a> = &'a mut dyn FnMut(&[u8], u32) -> bool;
+pub type Progress<'a> = &'a mut dyn FnMut(&[u8], u64) -> bool;
+
+/// How far the file being copied is, for another thread to look at while
+/// it is copied, and to stop it (Rs2CopyFile's pState).
+#[repr(C)]
+#[derive(Default)]
+pub struct Live {
+    kb: AtomicU32,
+    stop: AtomicU32,
+}
+
+impl Live {
+    /// Bytes of the current file copied so far (rounded down to a KB).
+    pub fn bytes(&self) -> u64 {
+        (self.kb.load(Ordering::Relaxed) as u64) << 10
+    }
+
+    /// Another file begins.
+    pub fn reset(&self) {
+        self.kb.store(0, Ordering::Relaxed);
+    }
+
+    /// Stop the copy, in the middle of a file too (ERROR_INTERRUPT).
+    pub fn stop(&self) {
+        self.stop.store(1, Ordering::Relaxed);
+    }
+
+    pub fn stopped(&self) -> bool {
+        self.stop.load(Ordering::Relaxed) != 0
+    }
+}
+
+unsafe extern "C" {
+    /// DosCopy that reports to and obeys a [`Live`].
+    #[link_name = "RS2API.640"]
+    fn Rs2CopyFile(source: *const u8, target: *const u8, options: u32, state: *const Live) -> u32;
+}
 
 pub const ERROR_INTERRUPT: u32 = 95;
 
 /// Copy a file or a tree to `dst` (which must not exist, or, with
 /// `replace`, is replaced).
 pub fn copy_tree(src: &[u8], dst: &[u8], replace: bool, f: Progress) -> u32 {
+    copy_tree_live(src, dst, replace, f, &Live::default())
+}
+
+/// [`copy_tree`] that keeps `live` up to date within each file.
+pub fn copy_tree_live(src: &[u8], dst: &[u8], replace: bool, f: Progress, live: &Live) -> u32 {
     if is_within(dst, src) {
         // ERROR_CURRENT_DIRECTORY... a folder into itself.
         return 16;
@@ -296,17 +342,17 @@ pub fn copy_tree(src: &[u8], dst: &[u8], replace: bool, f: Progress) -> u32 {
             return rc;
         }
     }
-    copy_inner(src, dst, f)
+    copy_inner(src, dst, f, live)
 }
 
-fn copy_inner(src: &[u8], dst: &[u8], f: Progress) -> u32 {
+fn copy_inner(src: &[u8], dst: &[u8], f: Progress, live: &Live) -> u32 {
     if !is_dir(src) {
         let size = stat(src).map_or(0, |s| s.1);
         if !f(src, size) {
             return ERROR_INTERRUPT;
         }
         let (a, b) = (z(src), z(dst));
-        return unsafe { os2::DosCopy(a.as_ptr(), b.as_ptr(), 0) };
+        return unsafe { Rs2CopyFile(a.as_ptr(), b.as_ptr(), 0, live) };
     }
     let d = z(strip(dst));
     let rc = unsafe { os2::DosCreateDir(d.as_ptr(), core::ptr::null_mut()) };
@@ -332,7 +378,7 @@ fn copy_inner(src: &[u8], dst: &[u8], f: Progress) -> u32 {
         }
     }
     for (name, _, _) in listing(src) {
-        let rc = copy_inner(&join(src, &name), &join(dst, &name), f);
+        let rc = copy_inner(&join(src, &name), &join(dst, &name), f, live);
         if rc != 0 {
             return rc;
         }
@@ -343,6 +389,11 @@ fn copy_inner(src: &[u8], dst: &[u8], f: Progress) -> u32 {
 /// Move a file or tree to `dst`: renamed on the same drive, else copied
 /// and deleted.
 pub fn move_path(src: &[u8], dst: &[u8], replace: bool, f: Progress) -> u32 {
+    move_path_live(src, dst, replace, f, &Live::default())
+}
+
+/// [`move_path`] that keeps `live` up to date within each file copied.
+pub fn move_path_live(src: &[u8], dst: &[u8], replace: bool, f: Progress, live: &Live) -> u32 {
     if is_within(dst, src) {
         return 16;
     }
@@ -360,7 +411,7 @@ pub fn move_path(src: &[u8], dst: &[u8], replace: bool, f: Progress) -> u32 {
         let (a, b) = (z(strip(src)), z(strip(dst)));
         return unsafe { os2::DosMove(a.as_ptr(), b.as_ptr()) };
     }
-    let rc = copy_tree(src, dst, replace, f);
+    let rc = copy_tree_live(src, dst, replace, f, live);
     if rc != 0 {
         return rc;
     }

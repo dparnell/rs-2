@@ -2402,8 +2402,9 @@ and dates come along; directories are made one by one with their EAs
 file is reported; a move within a drive is `DosMove`, across drives a
 copy and a delete. A progress window (shown when the job takes longer
 than half a second) names the file and the target and shows files and
-megabytes done of the total, with a bar; Cancel stops after the
-current file. When the target has an object of that name (also when
+megabytes done of the total, with a bar, which also move within a
+large file; Cancel stops at once, and the part of a file copied is
+deleted. When the target has an object of that name (also when
 copying into the same folder) the **name collision dialog** asks, as
 the Workplace Shell's does: Rename (a free name is offered: `NAME
 (2).EXT` on file systems with long names, `NAME~2.EXT` on FAT),

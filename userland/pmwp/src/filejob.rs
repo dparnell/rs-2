@@ -1,10 +1,10 @@
 //! Copying and moving file system objects as the Workplace Shell does
 //! it when the user asks (drag and drop, the Copy... and Move... menu
 //! items): on a worker thread, with a progress window (shown when the
-//! job takes longer than half a second; Cancel stops it after the
-//! current file) and the name collision dialog when the target folder
+//! job takes longer than half a second; it moves within a large file
+//! too, and Cancel stops in the middle of one, which then goes) and the name collision dialog when the target folder
 //! has an object of that name (Rename, with a free name offered;
-//! Replace; Skip; Cancel). Each file goes through DosCopy, so its EAs
+//! Replace; Skip; Cancel). Each file is copied as by DosCopy, so its EAs
 //! come along (RS2SHELL's fileops.rs). The worker touches only files;
 //! when it is done, the shell's thread moves the objects (paths,
 //! handles, folders) and wakes the copies. Ported from RS2SHELL's
@@ -76,7 +76,9 @@ struct Status {
     file: Vec<u8>,
     to: Vec<u8>,
     files: u32,
+    /// The bytes of the files before the current one, and its size.
     bytes: u64,
+    current: u64,
     total: fileops::Totals,
     question: Option<Question>,
     answer: Option<Answer>,
@@ -89,7 +91,8 @@ struct Job {
     items: Vec<JobItem>,
     window: AtomicU32,
     sem: u32,
-    cancel: AtomicBool,
+    /// How far the current file is, and Cancel.
+    live: fileops::Live,
     status: Lock<Status>,
 }
 
@@ -97,6 +100,8 @@ const WM_JOB_PROGRESS: u32 = WM_USER + 20;
 const WM_JOB_ASK: u32 = WM_USER + 21;
 const WM_JOB_DONE: u32 = WM_USER + 22;
 const TID_SHOW: u32 = 7;
+/// Looks at how far the current file is.
+const TID_LIVE: u32 = 8;
 
 const ID_ACTION: u16 = 501;
 const ID_FILE: u16 = 502;
@@ -129,7 +134,7 @@ pub fn start(op: Op, items: Vec<JobItem>) {
     }
     let mut sem = 0;
     unsafe { os2::DosCreateEventSem(core::ptr::null(), &mut sem, 0, 0) };
-    let job = Box::into_raw(Box::new(Job { op, items, window: AtomicU32::new(0), sem, cancel: AtomicBool::new(false), status: Lock::new(Status::default()) }));
+    let job = Box::into_raw(Box::new(Job { op, items, window: AtomicU32::new(0), sem, live: fileops::Live::default(), status: Lock::new(Status::default()) }));
     let win = progress_window(unsafe { &*job });
     unsafe { (*job).window.store(win, Ordering::Release) };
     let mut tid = 0;
@@ -159,7 +164,7 @@ extern "C" fn worker(param: u32) {
     job.status.with(|s| s.total = total);
     let win = job.window.load(Ordering::Acquire);
     for (i, it) in job.items.iter().enumerate() {
-        if job.cancel.load(Ordering::Relaxed) {
+        if job.live.stopped() {
             break;
         }
         let (src, dir) = (&it.src, &it.dir);
@@ -195,7 +200,7 @@ extern "C" fn worker(param: u32) {
                     break;
                 }
                 Answer::Cancel => {
-                    job.cancel.store(true, Ordering::Relaxed);
+                    job.live.stop();
                     name.clear();
                     break;
                 }
@@ -208,19 +213,21 @@ extern "C" fn worker(param: u32) {
         if job.op == Op::Move && fileops::same_path(src, &dst) {
             continue;
         }
-        let mut progress = |f: &[u8], size: u32| {
+        let mut progress = |f: &[u8], size: u64| {
             job.status.with(|s| {
                 s.file = f.to_vec();
                 s.to = dir.clone();
                 s.files += 1;
-                s.bytes += size as u64;
+                s.bytes += s.current;
+                s.current = size;
+                job.live.reset();
             });
             post(win, WM_JOB_PROGRESS, 0, 0);
-            !job.cancel.load(Ordering::Relaxed)
+            !job.live.stopped()
         };
         let rc = match job.op {
-            Op::Copy => fileops::copy_tree(src, &dst, replace, &mut progress),
-            Op::Move => fileops::move_path(src, &dst, replace, &mut progress),
+            Op::Copy => fileops::copy_tree_live(src, &dst, replace, &mut progress, &job.live),
+            Op::Move => fileops::move_path_live(src, &dst, replace, &mut progress, &job.live),
         };
         if rc == 0 {
             job.status.with(|s| s.done.push((i, dst.clone())));
@@ -327,6 +334,7 @@ fn progress_window(job: &Job) -> u32 {
             WinStartTimer(hab(), dlg, TID_SHOW, 500);
         }
     }
+    unsafe { WinStartTimer(hab(), dlg, TID_LIVE, 250) };
     center(dlg);
     dlg
 }
@@ -336,19 +344,30 @@ fn mb(n: u64) -> alloc::string::String {
     alloc::format!("{}.{} MB", tenths / 10, tenths % 10)
 }
 
+/// Another file: its name, and how far the job is.
 fn update(dlg: u32, job: &Job) {
-    let (file, to, files, bytes, total) = job.status.with(|s| (s.file.clone(), s.to.clone(), s.files, s.bytes, s.total));
+    let (file, to) = job.status.with(|s| (s.file.clone(), s.to.clone()));
     set_item_text(dlg, ID_FILE as u32, &file);
     let mut t = b"To: ".to_vec();
     t.extend_from_slice(&to);
     set_item_text(dlg, ID_TO as u32, &t);
+    update_count(dlg, job);
+}
+
+/// How far the job is, within the current file too: the count and the bar.
+fn update_count(dlg: u32, job: &Job) {
+    let (files, bytes, total) = job.status.with(|s| (s.files, s.bytes + job.live.bytes().min(s.current), s.total));
     let c = alloc::format!("File {} of {} ({} of {})", files, total.files.max(files), mb(bytes), mb(total.bytes.max(bytes)));
-    set_item_text(dlg, ID_COUNT as u32, c.as_bytes());
+    if item_text(dlg, ID_COUNT as u32) != c.as_bytes() {
+        set_item_text(dlg, ID_COUNT as u32, c.as_bytes());
+    }
     let permille = if total.bytes > 0 { (bytes * 1000 / total.bytes).min(1000) as u32 } else if total.files > 0 { files * 1000 / total.files } else { 0 };
     let bar = unsafe { WinWindowFromID(dlg, 600) };
     unsafe {
-        WinSetWindowULong(bar, QWL_USER, permille);
-        WinInvalidateRect(bar, core::ptr::null(), 0);
+        if WinQueryWindowULong(bar, QWL_USER) != permille {
+            WinSetWindowULong(bar, QWL_USER, permille);
+            WinInvalidateRect(bar, core::ptr::null(), 0);
+        }
     }
 }
 
@@ -358,6 +377,12 @@ extern "C" fn progress_proc(h: u32, m: u32, a: u32, b: u32) -> u32 {
             unsafe {
                 WinStopTimer(hab(), h, TID_SHOW);
                 WinSetWindowPos(h, HWND_TOP, 0, 0, 0, 0, SWP_SHOW | SWP_ZORDER | SWP_ACTIVATE);
+            }
+            0
+        }
+        WM_TIMER if a == TID_LIVE => {
+            if let Some(job) = job_of(h) {
+                update_count(h, job);
             }
             0
         }
@@ -393,21 +418,22 @@ extern "C" fn progress_proc(h: u32, m: u32, a: u32, b: u32) -> u32 {
             unsafe {
                 os2::DosCloseEventSem(job.sem);
                 WinStopTimer(hab(), h, TID_SHOW);
+                WinStopTimer(hab(), h, TID_LIVE);
                 WinDestroyWindow(h);
             }
             0
         }
         WM_COMMAND if a & 0xffff == DID_CANCEL => {
             if let Some(job) = job_of(h) {
-                job.cancel.store(true, Ordering::Relaxed);
-                set_item_text(h, ID_ACTION as u32, b"Stopping after this file...");
+                job.live.stop();
+                set_item_text(h, ID_ACTION as u32, b"Stopping...");
             }
             0
         }
         // Closing it is cancelling.
         WM_CLOSE => {
             if let Some(job) = job_of(h) {
-                job.cancel.store(true, Ordering::Relaxed);
+                job.live.stop();
             }
             0
         }
@@ -426,13 +452,14 @@ extern "C" fn bar_proc(h: u32, m: u32, a: u32, b: u32) -> u32 {
         let mut all = RectL::default();
         WinQueryWindowRect(h, &mut all);
         let permille = WinQueryWindowULong(h, QWL_USER).min(1000) as i32;
-        // CLR_WHITE, CLR_DARKBLUE, CLR_DARKGRAY
-        WinFillRect(hps, &all, -2);
+        // CLR_WHITE, CLR_DARKBLUE, CLR_DARKGRAY; no part is painted twice,
+        // so the bar does not flicker.
         let w = (all.r - all.l - 2) * permille / 1000;
+        WinFillRect(hps, &RectL { l: all.l + 1 + w, b: all.b + 1, r: all.r - 1, t: all.t - 1 }, -2);
         let done = RectL { l: all.l + 1, b: all.b + 1, r: all.l + 1 + w, t: all.t - 1 };
         WinFillRect(hps, &done, 9);
         for e in [RectL { l: all.l, b: all.b, r: all.r, t: all.b + 1 }, RectL { l: all.l, b: all.t - 1, r: all.r, t: all.t }, RectL { l: all.l, b: all.b, r: all.l + 1, t: all.t }, RectL { l: all.r - 1, b: all.b, r: all.r, t: all.t }] {
-            WinFillRect(hps, &e, 10);
+            WinFillRect(hps, &e, 8);
         }
         WinEndPaint(hps);
     }

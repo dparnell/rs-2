@@ -268,7 +268,7 @@ fn restore(dir: &[u8]) -> bool {
     let arch_desk = fileops::join(dir, b"DESKTOP");
     if fileops::is_dir(&arch_desk) {
         let desk = alloc::format!("{drive}:\\DESKTOP").into_bytes();
-        let mut nothing = |_: &[u8], _: u32| true;
+        let mut nothing = |_: &[u8], _: u64| true;
         // The desktop goes aside (moved on one drive, else copied), then
         // the archive's copy takes its place.
         if fileops::exists(&desk) {

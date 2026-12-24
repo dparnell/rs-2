@@ -346,6 +346,7 @@ pub fn handler(module: u8, ordinal: u16) -> Option<Handler> {
         (8, 633) => super::keychain::delete,
         (8, 634) => super::keychain::unlock,
         (8, 635) => super::keychain::set_password,
+        (8, 640) => super::file::rs2_copy_file,
         (8, 201) => super::sockets::create,
         (8, 202) => super::sockets::bind,
         (8, 203) => super::sockets::listen,

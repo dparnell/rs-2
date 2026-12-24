@@ -1979,6 +1979,14 @@ fn child(p: &FullPath, name: &str) -> FullPath {
 
 /// Copy a file or a directory tree.
 pub fn copy_path(src: &FullPath, dst: &FullPath, opt: u32) -> Result<(), u32> {
+    copy_reporting(src, dst, opt, &mut |_| true)
+}
+
+/// [`copy_path`] that calls `report` with the bytes of the current file
+/// copied so far, after each piece. When it returns false, the copy ends
+/// with ERROR_INTERRUPT and the file it was making is deleted (one that
+/// was appended to gets its old size back).
+fn copy_reporting(src: &FullPath, dst: &FullPath, opt: u32, report: &mut dyn FnMut(u64) -> bool) -> Result<(), u32> {
     let sfs = fs::fs_of(src)?;
     let dfs = fs::fs_of(dst)?;
     let info = sfs.stat(&src.rel())?;
@@ -1995,7 +2003,7 @@ pub fn copy_path(src: &FullPath, dst: &FullPath, opt: u32) -> Result<(), u32> {
             if e.name == "." || e.name == ".." || crate::keychain::protected(&child(src, &e.name)) {
                 continue;
             }
-            copy_path(&child(src, &e.name), &child(dst, &e.name), opt)?;
+            copy_reporting(&child(src, &e.name), &child(dst, &e.name), opt, report)?;
         }
         return Ok(());
     }
@@ -2014,7 +2022,7 @@ pub fn copy_path(src: &FullPath, dst: &FullPath, opt: u32) -> Result<(), u32> {
         }
     }
     if existing.as_ref().is_some_and(|d| d.is_dir()) {
-        return copy_path(src, &child(dst, src.file_name()), opt);
+        return copy_reporting(src, &child(dst, src.file_name()), opt, report);
     }
     let (to, mut at) = match existing {
         Some(_) if opt & DCPY_APPEND != 0 => {
@@ -2033,6 +2041,7 @@ pub fn copy_path(src: &FullPath, dst: &FullPath, opt: u32) -> Result<(), u32> {
         Some(_) => return Err(err::ACCESS_DENIED),
         None => (dfs.create(&dst.rel(), info.attr & 0x27)?, 0),
     };
+    let start = at;
     let mut buf = alloc::vec![0u8; 0x10000];
     let mut off = 0u64;
     loop {
@@ -2043,6 +2052,17 @@ pub fn copy_path(src: &FullPath, dst: &FullPath, opt: u32) -> Result<(), u32> {
         to.write(at, &buf[..n])?;
         off += n as u64;
         at += n as u64;
+        if !report(off) {
+            if opt & DCPY_APPEND != 0 && start != 0 {
+                to.set_size(start)?;
+            } else {
+                // A read-only file could not be deleted.
+                let _ = to.set_info(&SetInfo { attr: Some(0), ..Default::default() });
+                drop(to);
+                dfs.delete(&dst.rel())?;
+            }
+            return Err(err::INTERRUPT);
+        }
     }
     if opt & DCPY_APPEND == 0 {
         copy_eas(sfs.as_ref(), src, dfs.as_ref(), dst, opt)?;
@@ -2058,6 +2078,32 @@ pub fn copy_path(src: &FullPath, dst: &FullPath, opt: u32) -> Result<(), u32> {
 
 /// DosCopy(pszSource, pszTarget, ulOptions)
 pub fn dos_copy(c: &mut Ctx) -> u32 {
+    copy_call(c, &mut |_, _| true)
+}
+
+/// Rs2CopyFile(pszSource, pszTarget, ulOptions, PULONG pState) (RS2API
+/// 640): DosCopy that another thread can watch and stop. pState[0] is set
+/// to the KB of the current file copied so far; when pState[1] is not 0,
+/// the copy ends with ERROR_INTERRUPT and leaves no part of that file.
+pub fn rs2_copy_file(c: &mut Ctx) -> u32 {
+    let state = c.arg(3);
+    if c.read_u32(state).is_none() || c.read_u32(state + 4).is_none() {
+        return err::INVALID_ADDRESS;
+    }
+    let mut rested = 0u64;
+    copy_call(c, &mut |c, done| {
+        c.write_u32(state, (done >> 10) as u32);
+        // Files in the cache copy without ever waiting, with interrupts
+        // off: let the watching thread run now and then.
+        if done < rested || done - rested >= 4 << 20 {
+            rested = done;
+            crate::task::sched::sleep_ms(1);
+        }
+        c.read_u32(state + 4) == Some(0)
+    })
+}
+
+fn copy_call(c: &Ctx, report: &mut dyn FnMut(&Ctx, u64) -> bool) -> u32 {
     let (ps, pd, opt) = if c.is16 { (c.ptr(0), c.ptr(1), c.arg(2)) } else { (c.arg(0), c.arg(1), c.arg(2)) };
     let (src, dst) = match (read_path(c, ps), read_path(c, pd)) {
         (Ok(s), Ok(d)) => (s, d),
@@ -2073,7 +2119,7 @@ pub fn dos_copy(c: &mut Ctx) -> u32 {
     if super::tracing() {
         crate::trace!("    copy {} -> {}", s.display(), d.display());
     }
-    copy_path(&s, &d, opt).err().unwrap_or(0)
+    copy_reporting(&s, &d, opt, &mut |done| report(c, done)).err().unwrap_or(0)
 }
 
 /// DosReplaceModule(pszOld, pszNew, pszBackup): modules are not locked

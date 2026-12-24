@@ -119,6 +119,18 @@ pub fn checks() {
         false
     });
     check("a copy stops when the progress says so", rc == fileops::ERROR_INTERRUPT && stopped == 1);
+    // A large file: how far it is, and stopping within it.
+    let big = join(a, b"BIG.BIN");
+    check("a file of 5 MB", write(&big, &alloc::vec![0x5au8; 5 << 20]));
+    let live = fileops::Live::default();
+    let to = join(b, b"BIG.BIN");
+    check("the bytes copied are reported", fileops::copy_tree_live(&big, &to, false, &mut |_, _| true, &live) == 0 && live.bytes() == 5 << 20 && fileops::stat(&to).is_some_and(|s| s.1 == 5 << 20));
+    fileops::delete_path(&to);
+    live.reset();
+    live.stop();
+    let rc = fileops::copy_tree_live(&big, &to, false, &mut |_, _| true, &live);
+    check("a copy stopped within a file leaves no part of it", rc == fileops::ERROR_INTERRUPT && live.bytes() > 0 && live.bytes() < 5 << 20 && !fileops::exists(&to));
+    fileops::delete_path(&big);
     fileops::delete_path(c);
     check("move_path on the drive (DosMove)", fileops::move_path(b, c, false, &mut |_, _| true) == 0 && !fileops::exists(b) && fileops::is_dir(c) && ea_names(&join(c, b"SUB")).iter().any(|n| n == b".LONGNAME"));
     check("is_within", fileops::is_within(b"C:\\A\\B", b"C:\\A") && !fileops::is_within(b"C:\\AB", b"C:\\A") && fileops::is_within(b"C:\\A", b"C:\\A\\"));

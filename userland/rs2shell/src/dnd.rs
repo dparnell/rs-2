@@ -183,7 +183,7 @@ pub fn render(_client: u32, x: u32) -> u32 {
     if dest.is_empty() || !fileops::exists(&src) {
         return 0;
     }
-    let mut ok = |_: &[u8], _: u32| true;
+    let mut ok = |_: &[u8], _: u64| true;
     let rc = if op == DO_MOVE { fileops::move_path(&src, &dest, false, &mut ok) } else { fileops::copy_tree(&src, &dest, false, &mut ok) };
     unsafe { DrgPostTransferMsg(to_win, DM_RENDERCOMPLETE, x, if rc == 0 { DMFL_RENDEROK } else { DMFL_RENDERFAIL }, 0, 0) };
     if op == DO_MOVE && rc == 0 {

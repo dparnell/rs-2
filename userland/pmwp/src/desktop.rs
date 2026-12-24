@@ -1008,7 +1008,7 @@ pub fn archive_at_startup() {
     }
     let desk = alloc::format!("{drive}:\\DESKTOP").into_bytes();
     if crate::fileops::exists(&desk) {
-        let mut nothing = |_: &[u8], _: u32| true;
+        let mut nothing = |_: &[u8], _: u64| true;
         crate::fileops::copy_tree(&desk, &crate::fileops::join(&dir, b"DESKTOP"), true, &mut nothing);
     }
     let mut dt = os2::DateTime::default();
