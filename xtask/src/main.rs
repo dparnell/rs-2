@@ -699,13 +699,15 @@ const CMDLINE_MAX: usize = 1024;
 
 /// `--built`: the tree of the last build, with this run's command line.
 fn built(o: &Opts) -> Option<PathBuf> {
-    let from = root().join("work/esp");
+    // (RS2_BUILT: the run directory of another build.)
+    let built = std::env::var_os("RS2_BUILT").filter(|d| !d.is_empty()).map_or_else(|| root().join("work"), PathBuf::from);
+    let from = built.join("esp");
     if !from.join("RS2/KERNEL").exists() {
         eprintln!("--built: nothing in {} (cargo xtask build)", from.display());
         return None;
     }
     let esp = run_dir().join("esp");
-    if run_dir() != root().join("work") {
+    if run_dir() != built {
         let _ = std::fs::remove_dir_all(&esp);
         std::fs::create_dir_all(run_dir()).unwrap();
         // Copy on write where the file system can (APFS).
@@ -714,7 +716,7 @@ fn built(o: &Opts) -> Option<PathBuf> {
             eprintln!("--built: cannot copy {}", from.display());
             return None;
         }
-        let bios = root().join("work/biosboot.bin");
+        let bios = built.join("biosboot.bin");
         if bios.exists() {
             copy(&bios, &bios_image());
         }
