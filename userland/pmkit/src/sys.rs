@@ -195,7 +195,7 @@ pub struct SwCntrl {
     pub session: u32,
     pub visibility: u32,
     pub jump: u32,
-    pub title: [u8; 60],
+    pub title: [u8; 64],
     pub prog_type: u32,
 }
 

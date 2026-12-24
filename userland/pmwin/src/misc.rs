@@ -330,6 +330,12 @@ pub extern "C" fn WinMessageBox(parent: u32, owner: u32, text: *const u8, title:
     };
     const MB_HELP: u32 = 0x2000;
     const MBID_HELP: u32 = 8;
+    // MB_DEFBUTTON2 (0x0100), MB_DEFBUTTON3 (0x0200): that button is the
+    // default one and has the focus at first.
+    let def = match (style >> 8 & 3) as usize {
+        d if d < buttons.len() => d,
+        _ => 0,
+    };
     let mut buttons: Vec<(u32, &[u8])> = buttons.to_vec();
     if style & MB_HELP != 0 {
         buttons.push((MBID_HELP, b"Help"));
@@ -396,9 +402,9 @@ pub extern "C" fn WinMessageBox(parent: u32, owner: u32, text: *const u8, title:
     }
     let total = buttons.len() as i32 * (bw + 10) - 10;
     for (i, (id, label)) in buttons.iter().enumerate() {
-        // BS_PUSHBUTTON (the first one BS_DEFAULT), WS_TABSTOP, the first
-        // one WS_GROUP, visible.
-        let mut bs = 0x8000_0000 | 0x0002_0000 | if i == 0 { 0x0001_0400 } else { 0 };
+        // BS_PUSHBUTTON (the default one BS_DEFAULT), WS_TABSTOP, the
+        // first one WS_GROUP, visible.
+        let mut bs = 0x8000_0000 | 0x0002_0000 | if i == 0 { 0x0001_0000 } else { 0 } | if i == def { 0x0400 } else { 0 };
         if *id == MBID_HELP {
             // BS_HELP | BS_NOPOINTERFOCUS.
             bs |= 0x0100 | 0x0800;
@@ -425,6 +431,9 @@ pub extern "C" fn WinMessageBox(parent: u32, owner: u32, text: *const u8, title:
     let dlg = crate::dlg::create_from(parent, owner, 0, &t, 0);
     if dlg == 0 {
         return 0xffff;
+    }
+    if def != 0 {
+        win::WinSetFocus(pmwin::HWND_DESKTOP, win::WinWindowFromID(dlg, buttons[def].0));
     }
     let r = crate::dlg::process(dlg, crate::hooks::MSGF_MESSAGEBOX);
     win::WinDestroyWindow(dlg);

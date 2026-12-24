@@ -315,7 +315,7 @@ fn fill_main(h: u32) {
 fn add_switch_entry(h: u32) {
     let (mut pid, mut tid) = (0, 0);
     unsafe { WinQueryWindowProcess(h, &mut pid, &mut tid) };
-    let mut sw = SwCntrl { hwnd: h, icon: 0, program: 0, pid, session: 0, visibility: 0, jump: 2, title: [0; 60], prog_type: 0 };
+    let mut sw = SwCntrl { hwnd: h, icon: 0, program: 0, pid, session: 0, visibility: 0, jump: 2, title: [0; 64], prog_type: 0 };
     let t = window_text(h);
     let n = t.len().min(59);
     sw.title[..n].copy_from_slice(&t[..n]);
