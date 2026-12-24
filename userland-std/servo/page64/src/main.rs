@@ -4,6 +4,7 @@
 //!
 //!   --size WxH       the window's size (1024x768)
 //!   --wait SECONDS   the longest to wait for the page (60)
+//!   --until TITLE    wait (as long as --wait says) until the page is called so
 //!   --ca FILE        trust the certificates in this PEM file, not Mozilla's
 //!   --eval SCRIPT    run this in the loaded page and print its value
 //!   --profile DIR    keep cookies, local storage and the like there
@@ -90,11 +91,12 @@ struct Options {
     wait: u64,
     ca: Option<String>,
     script: Option<String>,
+    until: Option<String>,
     profile: Option<PathBuf>,
 }
 
 fn options() -> Result<Options, String> {
-    let mut o = Options { url: url::Url::parse("about:blank").unwrap(), out: String::new(), size: (1024, 768), wait: 60, ca: None, script: None, profile: None };
+    let mut o = Options { url: url::Url::parse("about:blank").unwrap(), out: String::new(), size: (1024, 768), wait: 60, ca: None, script: None, until: None, profile: None };
     let mut plain = Vec::new();
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -106,6 +108,7 @@ fn options() -> Result<Options, String> {
             }
             "--wait" => o.wait = value()?.parse().map_err(|_| "--wait needs a number")?,
             "--ca" => o.ca = Some(value()?),
+            "--until" => o.until = Some(value()?),
             "--eval" => o.script = Some(value()?),
             "--profile" => o.profile = Some(value()?.into()),
             "--log" => {
@@ -168,6 +171,10 @@ fn run(o: Options) -> Result<(), String> {
         return Err(format!("the page crashed: {reason}"));
     }
     took(if loaded { "loaded" } else { "not loaded in time" });
+    if let Some(title) = o.until {
+        let there = spin(&|| page.title.borrow().as_ref() == Some(&title));
+        took(if there { "title" } else { "no such title in time" });
+    }
     if let Some(script) = o.script {
         let value = Rc::new(RefCell::new(None));
         let v = value.clone();

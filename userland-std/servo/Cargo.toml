@@ -3,7 +3,7 @@
 # crates. The compilers and the linker are ../.cargo/config.toml's.
 [workspace]
 resolver = "3"
-members = ["devtools", "embed", "fontconfig", "jsengine", "page64", "web64"]
+members = ["devtools", "embed", "fontconfig", "jsengine", "media", "mse", "page64", "web64"]
 
 [workspace.package]
 edition = "2024"
@@ -17,6 +17,7 @@ debug = false
 # Made from the registry's by cargo.sh.
 [patch.crates-io]
 servo-devtools = { path = "devtools" }
+servo-media-dummy = { path = "media" }
 servo-layout = { path = "target/patched/servo-layout-0.9.0" }
 servo-script = { path = "target/patched/servo-script-0.9.0" }
 servo-storage = { path = "target/patched/servo-storage-0.9.0" }

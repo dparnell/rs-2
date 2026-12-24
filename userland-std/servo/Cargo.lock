@@ -3347,6 +3347,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "mse"
+version = "0.1.0"
+
+[[package]]
 name = "multiversion"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5628,10 +5632,11 @@ dependencies = [
 [[package]]
 name = "servo-media-dummy"
 version = "0.9.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "08b1a54fb588e04735d4d6efc0bb9261b87cf50004f50cb40b9f2ffb1082d21d"
 dependencies = [
+ "libc",
+ "log",
  "malloc_size_of_derive",
+ "mse",
  "servo-base",
  "servo-malloc-size-of",
  "servo-media",

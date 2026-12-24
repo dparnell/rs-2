@@ -582,7 +582,7 @@ fn main() -> ExitCode {
                 walk(&esp, "", &mut files);
                 files.retain(|(_, d)| !d.ends_with("C.IMG"));
                 for (name, p) in web64() {
-                    files.push((p, format!("{}\\{name}", if name.ends_with(".DLL") { "RS2\\DLL64" } else { "OS2\\APPS" })));
+                    files.push((p, format!("{}\\{name}", if name.ends_with(".EXE") { "OS2\\APPS" } else { "RS2\\DLL64" })));
                 }
                 match boot_volume(&o, &esp) {
                     Some(Some(v)) => files.extend(v),
@@ -2953,8 +2953,15 @@ fn walk(dir: &Path, rel: &str, out: &mut image::FileList) {
 /// built them. On the ISO they are files of the disc, which costs a live
 /// system no memory; C.IMG would.
 fn web64() -> Vec<(&'static str, PathBuf)> {
-    let list: Vec<_> = ["JSENGINE.DLL", "WEB64.EXE"].map(|f| (f, root().join("target/web64").join(f))).into();
+    let mut list: Vec<_> = ["JSENGINE.DLL", "WEB64.EXE"].map(|f| (f, root().join("target/web64").join(f))).into();
     if list.iter().all(|(_, p)| p.exists()) {
+        // Film and sound for it (docs/MEDIA64.md), with FFmpeg's licence.
+        let media = ["MEDIA64.DLL", "MEDIA64.TXT"].map(|f| (f, root().join("target/media64").join(f)));
+        if media.iter().all(|(_, p)| p.exists()) {
+            list.extend(media);
+        } else {
+            eprintln!("the web browser will be silent: userland64/ffmpeg/build.sh builds MEDIA64.DLL");
+        }
         return list;
     }
     eprintln!("no web browser and no JavaScript: userland-std/servo/web64.sh builds them");
@@ -2970,6 +2977,7 @@ fn parts() -> bool {
         ("target/mesa64/VULKAN.DLL", "userland64/mesa/build.sh"),
         ("target/web64/WEB64.EXE", "userland-std/servo/web64.sh"),
         ("target/web64/JSENGINE.DLL", "userland-std/servo/web64.sh"),
+        ("target/media64/MEDIA64.DLL", "userland64/ffmpeg/build.sh"),
     ]
     .into_iter()
     .filter(|(f, _)| !root().join(f).exists())

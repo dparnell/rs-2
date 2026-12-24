@@ -77,6 +77,15 @@ const RS2API_PTR_ARGS: &[(u16, u16)] = &[
     (4, 0b1),          // Rs2DebugTrace(psz): a line on the serial port
     (421, 0),          // Rs2Win16Selector(op, sel, value): no pointers but op 11's
     (710, 0),          // Rs2GpuOpen(phgpu) (api/gpu.rs: any address)
+    (300, 0),          // Rs2AudioQuery(pulDevices) (api/audio.rs: any address)
+    (301, 0),          // Rs2AudioOpen(rate, channels, bits, phStream)
+    (302, 0),          // Rs2AudioWrite(hStream, pData, cb)
+    (303, 0),          // Rs2AudioQueryPos(hStream, pulBytes)
+    (304, 0),          // Rs2AudioDrain(hStream, ms)
+    (305, 0),          // Rs2AudioStop(hStream)
+    (306, 0),          // Rs2AudioClose(hStream)
+    (307, 0),          // Rs2AudioSetVolume(hStream, volume)
+    (308, 0),          // Rs2AudioPause(hStream, fPause)
     (711, 0),          // Rs2GpuClose(hgpu)
     (712, 0),          // Rs2GpuIoctl(hgpu, request, arg)
     (713, 0),          // Rs2SvgaOpen(phsvga) (api/svga.rs: any address)

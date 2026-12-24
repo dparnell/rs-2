@@ -381,9 +381,12 @@ fn copy_tree(vol: &mut Vol, src: &str, dest: &str, files: &mut u32, update: bool
 /// the live disc itself, not in the system copied from C: (which a live
 /// system holds in memory). With the memory each needs, as does reading it
 /// here: the file, where it goes, megabytes, what is said without them.
-const ON_DISC: [(&str, &str, u32, &str); 2] = [
+const ON_DISC: [(&str, &str, u32, &str); 4] = [
     ("JSENGINE.DLL", "RS2\\DLL64\\JSENGINE.DLL", 230, "JavaScript programs need 256 MB of memory: their engine was left out."),
     ("WEB64.EXE", "OS2\\APPS\\WEB64.EXE", 600, "The 64-bit web browser needs 1 GB of memory: it was left out (WebRS2 is there)."),
+    // Its film and sound, and the licence.
+    ("MEDIA64.DLL", "RS2\\DLL64\\MEDIA64.DLL", 600, "The 64-bit web browser's film and sound were left out with it."),
+    ("MEDIA64.TXT", "RS2\\DLL64\\MEDIA64.TXT", 0, ""),
 ];
 
 fn on_disc(vol: &mut Vol, files: &mut u32, p: &mut dyn Progress) {

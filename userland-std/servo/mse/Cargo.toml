@@ -1,0 +1,8 @@
+# Media Source Extensions' data (docs/SERVO.md "Media"): what the patched
+# servo-script appends and the player (../media) plays. No dependencies, so
+# that its tests run on the build machine too: ./test.sh.
+[package]
+name = "mse"
+edition.workspace = true
+version.workspace = true
+license.workspace = true

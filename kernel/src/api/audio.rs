@@ -1,6 +1,7 @@
 //! RS2API audio entries (ordinals 300-308): PCM output through the
 //! kernel mixer (`crate::audio`), for rs2's MDM.DLL. 32-bit `_System`
-//! calls returning OS/2 error codes.
+//! calls returning OS/2 error codes. 64-bit programs can call the output
+//! entries, 300-308, with data anywhere.
 //!
 //! | Ord | Entry |
 //! |-----|-------|
@@ -67,7 +68,7 @@ pub fn query(c: &mut Ctx) -> u32 {
     if !audio::present() {
         return err::NOT_SUPPORTED;
     }
-    if !c.write_u32(c.arg(0), 1) {
+    if !c.uwrite_u32(c.uptr(0), 1) {
         return err::INVALID_PARAMETER;
     }
     0
@@ -75,7 +76,7 @@ pub fn query(c: &mut Ctx) -> u32 {
 
 /// Rs2AudioOpen.
 pub fn open(c: &mut Ctx) -> u32 {
-    let (rate, channels, bits, ph) = (c.arg(0), c.arg(1), c.arg(2), c.arg(3));
+    let (rate, channels, bits, ph) = (c.arg(0), c.arg(1), c.arg(2), c.uptr(3));
     if !audio::present() {
         return err::NOT_SUPPORTED;
     }
@@ -84,7 +85,7 @@ pub fn open(c: &mut Ctx) -> u32 {
     }
     let pid = c.process.pid;
     let Some(h) = MIXER.lock().open(pid, rate, channels, bits) else { return err::TOO_MANY_OPEN_FILES };
-    if !c.write_u32(ph, h) {
+    if !c.uwrite_u32(ph, h) {
         MIXER.lock().close(h, pid);
         return err::INVALID_PARAMETER;
     }
@@ -93,7 +94,7 @@ pub fn open(c: &mut Ctx) -> u32 {
 
 /// Rs2AudioWrite.
 pub fn write(c: &mut Ctx) -> u32 {
-    let (h, data, cb) = (c.arg(0), c.arg(1), c.arg(2));
+    let (h, data, cb) = (c.arg(0), c.uptr(1), c.arg(2));
     let pid = c.process.pid;
     let generation = match MIXER.lock().stream(h, pid) {
         Some(s) => s.generation,
@@ -111,7 +112,7 @@ pub fn write(c: &mut Ctx) -> u32 {
             return err::INTERRUPT;
         }
         let n = ((cb - done) as usize).min(PIECE);
-        if !c.read(data + done, &mut buf[..n]) {
+        if !c.uread(data + done as u64, &mut buf[..n]) {
             return err::INVALID_PARAMETER;
         }
         let mut m = MIXER.lock();
@@ -127,7 +128,7 @@ pub fn write(c: &mut Ctx) -> u32 {
 
 /// Rs2AudioQueryPos.
 pub fn query_pos(c: &mut Ctx) -> u32 {
-    let (h, p) = (c.arg(0), c.arg(1));
+    let (h, p) = (c.arg(0), c.uptr(1));
     let played = {
         let mut m = MIXER.lock();
         match m.stream(h, c.process.pid) {
@@ -138,7 +139,7 @@ pub fn query_pos(c: &mut Ctx) -> u32 {
             },
         }
     };
-    if !c.write_u32(p, played as u32) {
+    if !c.uwrite_u32(p, played as u32) {
         return err::INVALID_PARAMETER;
     }
     0
