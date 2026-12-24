@@ -17,6 +17,9 @@
 //! Who opens a folder waits for up to QUICK_MS: a folder read by then
 //! comes up complete, as it always did.
 //!
+//! What the Network folder and those in it show (groups, servers, shares:
+//! connections.rs) is asked for in the same way, all at once.
+//!
 //! There are two kinds of reading: `ensure` and `refresh` read all of a
 //! folder; `sync` looks what other programs made or deleted in the open
 //! folders (fs::sync_open_folders). A program that asks for a folder's
@@ -29,7 +32,8 @@ use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use crate::classes_gen::m;
-use crate::pm::{WinDestroyPointer, WinQuerySysPointer, WinStartTimer, WinStopTimer};
+use crate::connections::{self, Found, What};
+use crate::pm::{QMsg, WinDispatchMsg, WinPeekMsg, WinDestroyPointer, WinQuerySysPointer, WinStartTimer, WinStopTimer};
 use crate::util::*;
 use crate::{fs, obj, view, wps};
 
@@ -388,6 +392,10 @@ fn cache(dir: &[u8]) -> &'static mut Cache {
 /// last, else asked for now.
 pub fn stat(path: &[u8]) -> Option<os2::FileStatus3> {
     let (dir, name) = split_path(path);
+    // A server or share has none (and would have to be asked).
+    if matches!(network_depth(path), 1 | 2) {
+        return None;
+    }
     let mut st = os2::FileStatus3::default();
     if let Some(s) = cache_find(&dir).and_then(|c| c.stats.get(&name.to_ascii_uppercase())) {
         unsafe { core::ptr::copy_nonoverlapping(s.as_ptr(), &mut st as *mut _ as *mut u8, s.len()) };
@@ -460,7 +468,7 @@ fn plain(folder: usize) -> bool {
 /// Whether all of `folder` is being read (some of its objects are not
 /// there yet).
 pub fn reading(folder: usize) -> bool {
-    reads().iter().any(|r| r.folder == folder && !r.job.sync)
+    reads().iter().any(|r| r.folder == folder && !r.job.sync) || nets().iter().any(|n| n.folder == folder)
 }
 
 /// Icons got places in a view of a folder that is being read: they are
@@ -555,7 +563,14 @@ pub fn ensure(folder: usize) -> bool {
     if reading(folder) {
         return true;
     }
-    if !wps::is(folder, "WPFolder") || fs::populated(folder) || !plain(folder) {
+    if !wps::is(folder, "WPFolder") || fs::populated(folder) {
+        return false;
+    }
+    if let Some(w) = network(folder) {
+        ask(folder, w, false);
+        return quick_net(folder);
+    }
+    if !plain(folder) {
         return false;
     }
     begin(folder, false) && quick(folder)
@@ -564,8 +579,19 @@ pub fn ensure(folder: usize) -> bool {
 /// Read a folder again. None: this module does not do it; else whether
 /// it goes on.
 pub fn refresh(folder: usize) -> Option<bool> {
-    if !plain(folder) || reading(folder) {
-        return reading(folder).then_some(true);
+    if reading(folder) {
+        return Some(true);
+    }
+    if let Some(w) = network(folder) {
+        ask(folder, w, false);
+        let on = quick_net(folder);
+        if let Some(n) = nets().iter_mut().find(|n| n.folder == folder) {
+            n.refill = true;
+        }
+        return Some(on);
+    }
+    if !plain(folder) {
+        return None;
     }
     end(folder);
     if !begin(folder, false) {
@@ -583,7 +609,7 @@ pub fn refresh(folder: usize) -> Option<bool> {
 /// Look for what other programs did in a folder's directory. One that
 /// takes long to read is looked at less often.
 pub fn sync(folder: usize) {
-    if reads().iter().any(|r| r.folder == folder) || fs::path(folder).is_empty() {
+    if reads().iter().any(|r| r.folder == folder) || fs::path(folder).is_empty() || network_depth(&fs::path(folder)) == 1 {
         return;
     }
     if cache_find(&fs::path(folder)).is_some_and(|c| c.took > 100 && ms().wrapping_sub(c.read) < c.took.saturating_mul(8).min(SYNC_MAX_MS)) {
@@ -591,6 +617,153 @@ pub fn sync(folder: usize) {
     }
     if begin(folder, true) {
         start_timer();
+    }
+}
+
+// ---- Network folders ----
+//
+// The Network folder's groups, a group's servers and a server's shares
+// (connections.rs): one question each, whose answer comes all at once.
+
+struct NetJob {
+    what: What,
+    found: Lock<Option<Found>>,
+}
+
+struct Net {
+    folder: usize,
+    job: Arc<NetJob>,
+    refill: bool,
+    /// The user has been asked to log on.
+    asked: bool,
+}
+
+static mut NETS: Vec<Net> = Vec::new();
+
+fn nets() -> &'static mut Vec<Net> {
+    unsafe { &mut *(&raw mut NETS) }
+}
+
+unsafe extern "C" fn net_worker(param: u32) {
+    let job = unsafe { Arc::from_raw(param as *const NetJob) };
+    let found = connections::fetch(&job.what);
+    job.found.with(|f| *f = Some(found));
+}
+
+/// Run `f`, a call that may take long (a server's answer to a logon), on
+/// a thread of its own while this one goes on with its messages, as it
+/// does for a dialog. `f` touches neither objects nor windows.
+pub fn meanwhile<R: 'static>(f: impl FnOnce() -> R + 'static) -> R {
+    type Work = alloc::boxed::Box<dyn FnOnce()>;
+    unsafe extern "C" fn run(param: u32) {
+        (unsafe { alloc::boxed::Box::from_raw(param as *mut Work) })()
+    }
+    const PM_REMOVE: u32 = 1;
+    const WM_QUIT: u32 = 0x002a;
+    let out = Arc::new(Lock::new(None));
+    let put = out.clone();
+    let work: Work = alloc::boxed::Box::new(move || {
+        let r = f();
+        put.with(|o| *o = Some(r));
+    });
+    let param = alloc::boxed::Box::into_raw(alloc::boxed::Box::new(work)) as u32;
+    let mut tid = 0;
+    if unsafe { os2::DosCreateThread(&mut tid, run, param, 0, 64 * 1024) } != 0 {
+        unsafe { run(param) };
+    }
+    let hab = unsafe { WinQueryAnchorBlock(1) };
+    let mut quit = false;
+    let r = loop {
+        if let Some(r) = out.with(|o| o.take()) {
+            break r;
+        }
+        let mut q = QMsg::default();
+        if !quit && unsafe { WinPeekMsg(hab, &mut q, 0, 0, 0, PM_REMOVE) } != 0 {
+            if q.msg == WM_QUIT {
+                quit = true;
+            } else {
+                unsafe { WinDispatchMsg(hab, &q) };
+            }
+        } else {
+            unsafe { os2::DosSleep(10) };
+        }
+    };
+    if quit {
+        unsafe { crate::pm::WinPostMsg(0, WM_QUIT, 0, 0) };
+    }
+    r
+}
+
+fn network(folder: usize) -> Option<What> {
+    if view::desktop_client() == 0 {
+        return None;
+    }
+    connections::what(folder, unsafe { somResolveByName(folder, b"wpPopulate\0".as_ptr()) })
+}
+
+/// Ask the network for a folder's objects.
+fn ask(folder: usize, what: What, asked: bool) {
+    if !fs::populated(folder) {
+        if matches!(what, What::Groups) {
+            connections::own_content(folder);
+            // Not all of it yet.
+            fs::set_populated(folder, false);
+        } else {
+            for o in fs::abstract_objects(folder) {
+                fs::take_in(folder, o);
+            }
+        }
+    }
+    let job = Arc::new(NetJob { what, found: Lock::new(None) });
+    let param = Arc::into_raw(job.clone()) as u32;
+    let mut tid = 0;
+    if unsafe { os2::DosCreateThread(&mut tid, net_worker, param, 0, 64 * 1024) } != 0 {
+        unsafe { net_worker(param) };
+    }
+    nets().push(Net { folder, job, refill: false, asked });
+}
+
+fn quick_net(folder: usize) -> bool {
+    let began = ms();
+    let Some(job) = nets().iter().find(|n| n.folder == folder).map(|n| n.job.clone()) else { return false };
+    while job.found.with(|f| f.is_none()) && ms().wrapping_sub(began) < QUICK_MS {
+        unsafe { os2::DosSleep(4) };
+    }
+    step_net(folder, false);
+    if !nets().iter().any(|n| n.folder == folder) {
+        return false;
+    }
+    start_timer();
+    view::show_reading(folder, true);
+    true
+}
+
+/// The answer for a network folder, if it is there. Without `show` (its
+/// window is about to come up) one that asks the user something waits.
+fn step_net(folder: usize, show: bool) {
+    let Some(i) = nets().iter().position(|n| n.folder == folder) else { return };
+    if !view::shows(folder) || !wps::awake().iter().any(|e| e.obj == folder) {
+        nets().remove(i);
+        return;
+    }
+    let Some(found) = nets()[i].job.found.with(|f| if !show && f.as_ref().is_some_and(|f| f.asks()) { None } else { f.take() }) else { return };
+    // Off the list first: a dialog lets the timer go on.
+    let n = nets().remove(i);
+    fs::set_populated(folder, true);
+    if !connections::apply(folder, found, n.asked) {
+        if view::shows(folder) && !reading(folder) {
+            ask(folder, n.job.what.clone(), true);
+            nets().last_mut().unwrap().refill = n.refill;
+            start_timer();
+            view::show_reading(folder, true);
+        }
+        return;
+    }
+    if show {
+        if !reading(folder) {
+            view::show_reading(folder, false);
+        }
+        view::read_done(folder, n.refill, false);
     }
 }
 
@@ -602,7 +775,9 @@ pub fn prune(open: &[usize]) {
 
 /// End a folder's reading as it is. True if all of it was being read.
 pub fn end(folder: usize) -> bool {
-    let mut whole = false;
+    let asking = nets().len();
+    nets().retain(|n| n.folder != folder);
+    let mut whole = nets().len() != asking;
     while let Some(i) = reads().iter().position(|r| r.folder == folder) {
         let r = reads().remove(i);
         whole |= !r.job.sync;
@@ -636,7 +811,11 @@ pub fn tick() {
     for f in folders {
         step(f, true, SLICE_MS);
     }
-    if reads().is_empty() {
+    let folders: Vec<usize> = nets().iter().map(|n| n.folder).collect();
+    for f in folders {
+        step_net(f, true);
+    }
+    if reads().is_empty() && nets().is_empty() {
         let c = view::desktop_client();
         unsafe { WinStopTimer(WinQueryAnchorBlock(c), c, TID_READ) };
     }
@@ -809,7 +988,7 @@ fn complete(folder: usize, r: Read, show: bool) {
         wps::call("WPFolder", m::WPFolder::wpDeleteFromContent, &[folder, o]);
     }
     let new: Vec<usize> = kept.into_iter().filter(|&o| fs::take_in(folder, o)).collect();
-    fs::set_populated(folder);
+    fs::set_populated(folder, true);
     let (late, refill, placed) = (r.late, r.refill, r.placed);
     finish(r);
     if show {

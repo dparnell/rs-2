@@ -356,6 +356,12 @@ pub fn normalize(path: &[u8]) -> Vec<u8> {
     p
 }
 
+/// 1 for `\\GROUP` or `\\SERVER`, 2 for `\\SERVER\SHARE`, more for what is
+/// in a share; 0 for a path on a drive.
+pub fn network_depth(path: &[u8]) -> usize {
+    path.strip_prefix(b"\\\\").map_or(0, |p| p.split(|&c| c == b'\\').filter(|s| !s.is_empty()).count())
+}
+
 pub fn file_exists(path: &[u8]) -> bool {
     attributes(path).is_some()
 }

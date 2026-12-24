@@ -79,7 +79,7 @@ fn net_object(class: &str, path: &str, title: &str, folder: usize) -> usize {
         return 0;
     }
     wps::register(o, 0, &p);
-    crate::fs::set_real_name_raw(o, &p);
+    crate::fs::set_network_name(o, &p);
     obj::wake(o, folder, Vec::new());
     obj::d(o).title = str_new(&bytes(title));
     o
@@ -144,43 +144,119 @@ extern "C" fn network_add_pages(o: usize, nb: u32) -> u32 {
     1
 }
 
-/// The network groups: the workgroups of the servers seen, the
-/// requester's own and its other domains.
-extern "C" fn network_populate(obj: usize, r: u32, p: *const u8, folders_only: u32) -> u32 {
-    som::call_parent(wps::ccd("WPNetwork"), wps::cd("WPFolder"), m::WPFolder::wpPopulate, &[obj, r as usize, p as usize, folders_only as usize]);
-    if lanreq::ensure_started(&[]).is_err() {
-        return 1;
+// ---- What the network folders show ----
+//
+// Asking the network takes seconds (servers have time to answer), so a
+// folder that is opened asks on a worker thread (reader.rs): `fetch`
+// touches neither objects nor windows, `apply` makes the objects on the
+// shell's thread. wpPopulate does both at once.
+
+/// What a network folder's objects come from.
+#[derive(Clone)]
+pub enum What {
+    Groups,
+    /// The servers of a group.
+    Servers(String),
+    /// The shares of a server.
+    Shares(String),
+}
+
+pub enum Found {
+    /// None: the requester cannot be started.
+    Groups(Option<Vec<String>>),
+    Servers(Vec<lanreq::Server>),
+    Shares(Result<Vec<lanreq::Share>, u32>),
+}
+
+impl Found {
+    /// Whether `apply` will have a question or a message.
+    pub fn asks(&self) -> bool {
+        matches!(self, Found::Shares(Err(_)))
     }
-    let st = lanreq::status();
-    let mut groups: Vec<String> = lanreq::servers(None).unwrap_or_default().into_iter().map(|s| s.workgroup).collect();
-    groups.push(st.workgroup.clone());
-    groups.extend(st.other_domains.split(',').map(String::from).filter(|s| !s.is_empty()));
-    groups.sort();
-    groups.dedup();
-    let want: Vec<usize> = groups.iter().map(|g| net_object("WPNetgrp", &alloc::format!("\\\\{g}"), g, obj)).filter(|&o| o != 0).collect();
-    set_net_content(obj, "WPNetgrp", want);
+}
+
+/// What a folder asks the network for; None: it is no network folder, or
+/// of a class that fills it itself (`populate`: its wpPopulate).
+pub fn what(obj: usize, populate: usize) -> Option<What> {
+    let name = || path_text(obj).trim_start_matches('\\').to_ascii_uppercase();
+    if populate == __m_network_populate as usize {
+        Some(What::Groups)
+    } else if populate == __m_netgrp_populate as usize {
+        Some(What::Servers(name()))
+    } else if populate == __m_server_populate as usize {
+        Some(What::Shares(name()))
+    } else {
+        None
+    }
+}
+
+pub fn fetch(what: &What) -> Found {
+    match what {
+        // The workgroups of the servers seen, the requester's own and its
+        // other domains.
+        What::Groups => {
+            if lanreq::ensure_started(&[]).is_err() {
+                return Found::Groups(None);
+            }
+            let st = lanreq::status();
+            let mut groups: Vec<String> = lanreq::servers(None).unwrap_or_default().into_iter().map(|s| s.workgroup).collect();
+            groups.push(st.workgroup.clone());
+            groups.extend(st.other_domains.split(',').map(String::from).filter(|s| !s.is_empty()));
+            groups.sort();
+            groups.dedup();
+            Found::Groups(Some(groups))
+        }
+        What::Servers(group) => Found::Servers(lanreq::servers(Some(group)).unwrap_or_default()),
+        What::Shares(server) => Found::Shares(lanreq::shares(server)),
+    }
+}
+
+/// The folder's objects, from what was found. False: the user has logged
+/// on to the server, and it is to be asked again (not if `asked`).
+pub fn apply(obj: usize, found: Found, asked: bool) -> bool {
+    match found {
+        Found::Groups(None) => {}
+        Found::Groups(Some(groups)) => {
+            let want = groups.iter().map(|g| net_object("WPNetgrp", &alloc::format!("\\\\{g}"), g, obj)).filter(|&o| o != 0).collect();
+            set_net_content(obj, "WPNetgrp", want);
+        }
+        Found::Servers(v) => {
+            let want = v.into_iter().map(|s| net_object("WPServer", &alloc::format!("\\\\{}", s.name), &s.name, obj)).filter(|&o| o != 0).collect();
+            set_net_content(obj, "WPServer", want);
+        }
+        // The server does not know the user: ask who it does know.
+        Found::Shares(Err(5 | 86)) if !asked => {
+            let server = path_text(obj).trim_start_matches('\\').to_ascii_uppercase();
+            return !netpages::logon(&Where { network: netpages::network_of(obj), server, resource: String::new() });
+        }
+        Found::Shares(found) => show_shares(obj, found),
+    }
+    true
+}
+
+/// A network folder's wpPopulate: all of it, now.
+fn populate_now(obj: usize, r: u32, p: *const u8, folders_only: u32, class: &str, what: What) -> u32 {
+    som::call_parent(wps::ccd(class), wps::cd("WPFolder"), m::WPFolder::wpPopulate, &[obj, r as usize, p as usize, folders_only as usize]);
+    if !apply(obj, fetch(&what), false) {
+        apply(obj, fetch(&what), true);
+    }
     1
+}
+
+/// The Network folder's own directory, before it asks the network.
+pub fn own_content(obj: usize) {
+    som::call_parent(wps::ccd("WPNetwork"), wps::cd("WPFolder"), m::WPFolder::wpPopulate, &[obj, 0, 0, 0]);
+}
+
+extern "C" fn network_populate(obj: usize, r: u32, p: *const u8, folders_only: u32) -> u32 {
+    populate_now(obj, r, p, folders_only, "WPNetwork", What::Groups)
 }
 
 // ---- Network groups ----
 
 extern "C" fn netgrp_populate(obj: usize, r: u32, p: *const u8, folders_only: u32) -> u32 {
-    fo_reset(obj, r, p, folders_only, "WPNetgrp");
     let group = path_text(obj).trim_start_matches('\\').to_ascii_uppercase();
-    let want: Vec<usize> = lanreq::servers(Some(&group))
-        .unwrap_or_default()
-        .into_iter()
-        .map(|s| net_object("WPServer", &alloc::format!("\\\\{}", s.name), &s.name, obj))
-        .filter(|&o| o != 0)
-        .collect();
-    set_net_content(obj, "WPServer", want);
-    1
-}
-
-/// The folder's own content (abstract objects only: a network path has
-/// no directory to list).
-fn fo_reset(obj: usize, r: u32, p: *const u8, folders_only: u32, class: &str) {
-    som::call_parent(wps::ccd(class), wps::cd("WPFolder"), m::WPFolder::wpPopulate, &[obj, r as usize, p as usize, folders_only as usize]);
+    populate_now(obj, r, p, folders_only, "WPNetgrp", What::Servers(group))
 }
 
 /// The strings wpQueryNetIdentity and wpQuerySrvrIdentity hand out (PSZ
@@ -299,19 +375,15 @@ extern "C" fn m_shared_icon(_c: usize) -> u32 {
 // ---- Servers ----
 
 extern "C" fn server_populate(obj: usize, r: u32, p: *const u8, folders_only: u32) -> u32 {
-    fo_reset(obj, r, p, folders_only, "WPServer");
+    let server = path_text(obj).trim_start_matches('\\').to_ascii_uppercase();
+    populate_now(obj, r, p, folders_only, "WPServer", What::Shares(server))
+}
+
+fn show_shares(obj: usize, found: Result<Vec<lanreq::Share>, u32>) {
     let server = path_text(obj).trim_start_matches('\\').to_ascii_uppercase();
     let mut want = Vec::new();
     let mut printers = Vec::new();
     let network = netpages::network_of(obj);
-    let mut found = lanreq::shares(&server);
-    if matches!(found, Err(5 | 86)) {
-        // The server does not know the user: ask who it does know.
-        if !netpages::logon(&Where { network: network.clone(), server: server.clone(), resource: String::new() }) {
-            return 1;
-        }
-        found = lanreq::shares(&server);
-    }
     match found {
         Ok(v) => {
             for s in v.into_iter().filter(|s| !s.name.ends_with('$') && (s.typ & 0xFFFF) <= 1) {
@@ -339,7 +411,6 @@ extern "C" fn server_populate(obj: usize, r: u32, p: *const u8, folders_only: u3
     }
     set_net_content(obj, "WPSharedDir", want);
     set_net_content(obj, "WPRPrinter", printers);
-    1
 }
 
 /// wpQuerySrvrIdentity: `\\SERVER`.

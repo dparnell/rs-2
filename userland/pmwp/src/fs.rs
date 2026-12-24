@@ -59,6 +59,14 @@ pub fn set_real_name_raw(obj: usize, p: &[u8]) {
     wps::register(obj, 0, &p);
 }
 
+/// The path of an object of the network, which gets its title from the
+/// caller: its server is not asked for a .LONGNAME.
+pub fn set_network_name(obj: usize, p: &[u8]) {
+    let p = normalize(p);
+    fd(obj).real = str_new(&p);
+    wps::register(obj, 0, &p);
+}
+
 /// An 8.3 name for a long one, not yet used in the directory.
 pub fn short_name(dir: &[u8], name: &[u8]) -> Vec<u8> {
     let keep = |c: &u8| c.is_ascii_alphanumeric() || b"_-$#!@%&".contains(c);
@@ -636,7 +644,9 @@ extern "C" fn wpPopulate(obj: usize, _reserved: u32, _path: *const u8, folders_o
     let was_reading = crate::reader::end(obj);
     let p = path(obj);
     let mut list: Vec<usize> = Vec::new();
-    if !p.is_empty() {
+    // `\\GROUP` and `\\SERVER` have no directory: a listing would look for
+    // a share.
+    if !p.is_empty() && network_depth(&p) != 1 {
         for (name, attr) in list_dir(&p) {
             if folders_only != 0 && attr & FILE_DIRECTORY == 0 {
                 continue;
@@ -707,8 +717,8 @@ pub fn populated(folder: usize) -> bool {
     fo(folder).populated == 2
 }
 
-pub fn set_populated(folder: usize) {
-    fo(folder).populated = 2;
+pub fn set_populated(folder: usize, on: bool) {
+    fo(folder).populated = if on { 2 } else { 0 };
 }
 
 /// An object read from a folder's directory joins its content (reader.rs

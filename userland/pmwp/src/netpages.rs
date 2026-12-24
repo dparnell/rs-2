@@ -292,12 +292,15 @@ pub fn logon(w: &Where) -> bool {
         note("The LAN requester could not be started.", b"Logon");
         return false;
     }
-    let r = if whole {
-        lanreq::logon(&user, &password, &domain)
-    } else {
-        let _ = lanreq::use_del(&ipc(&w.server), true);
-        lanreq::use_add("", &ipc(&w.server), Some(&password), Some(&user))
-    };
+    let (who, share) = (user.clone(), ipc(&w.server));
+    let r = crate::reader::meanwhile(move || {
+        if whole {
+            lanreq::logon(&who, &password, &domain)
+        } else {
+            let _ = lanreq::use_del(&share, true);
+            lanreq::use_add("", &share, Some(&password), Some(&who))
+        }
+    });
     match r {
         Ok(()) => {
             if whole {
