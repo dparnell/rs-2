@@ -354,6 +354,21 @@ fn make() {
     unsafe { WinSetObjectData(p, t.as_ptr()) };
     let d = create(b"WPDataFile", b"notes.txt", b"", b"<RS2_TESTFLDR>");
     check("data file made", d >> 16 == 3 && exists(&path(d)));
+    // A Windows shortcut shows no .lnk, and keeps it when it is renamed or
+    // made anew.
+    let l = create(b"WPDataFile", b"My Program.lnk", b"", b"<RS2_TESTFLDR>");
+    let lo = object(l);
+    // (A volume with short names only keeps the long one in .LONGNAME.)
+    let is_lnk = |p: &[u8]| p.to_ascii_uppercase().ends_with(b".LNK");
+    check("a shortcut's title has no .lnk", l != 0 && title(lo) == b"My Program" && is_lnk(&path(l)));
+    let t = z(b"TITLE=Other v1.2");
+    let ok = unsafe { WinSetObjectData(l, t.as_ptr()) } != 0;
+    let lp = path(l);
+    check("a renamed shortcut keeps its .lnk", ok && title(lo) == b"Other v1.2" && is_lnk(&lp) && exists(&lp));
+    let t = z(b"TITLE=Third.LNK");
+    let ok = unsafe { WinSetObjectData(l, t.as_ptr()) } != 0;
+    check("... and gets no second one", ok && title(lo) == b"Third" && is_lnk(&path(l)) && !path(l).to_ascii_uppercase().ends_with(b".LNK.LNK"));
+    unsafe { WinDestroyObject(l) };
     let fo = object(f);
     let c = titles(&contents(fo));
     check("folder content", c.iter().any(|t| t == b"Edit 2") && c.iter().any(|t| t == b"notes.txt"));

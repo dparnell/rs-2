@@ -21,6 +21,27 @@ pub fn is_shortcut(path: &[u8]) -> bool {
     extension(path) == b"LNK"
 }
 
+/// The title of a file called `name`: a shortcut's goes without its
+/// `.lnk`, as Windows shows it. (The name string in the file is no title:
+/// installers put a comment there, "Create and edit text and graphics in
+/// letters, reports..." in Word's.)
+pub fn shown_name(path: &[u8], mut name: Vec<u8>) -> Vec<u8> {
+    if is_shortcut(path) && is_shortcut(&name) && name.len() > 4 {
+        name.truncate(name.len() - 4);
+    }
+    name
+}
+
+/// The file name for the title given to the file at `path`: a shortcut
+/// keeps its extension, which its title does not show.
+pub fn file_name(path: &[u8], title: &[u8]) -> Vec<u8> {
+    let mut n = title.to_vec();
+    if is_shortcut(path) && !is_shortcut(title) {
+        n.extend_from_slice(b".lnk");
+    }
+    n
+}
+
 fn read(path: &[u8]) -> Option<Vec<u8>> {
     let c = z(path);
     let (mut hf, mut act) = (0u32, 0u32);
@@ -82,10 +103,7 @@ fn owner() -> u32 {
 
 /// Open a shortcut (the data file's default view).
 pub fn open(obj: usize, path: &[u8]) {
-    let mut title = obj::title(obj);
-    if title.len() > 4 && is_shortcut(&title) {
-        title.truncate(title.len() - 4);
-    }
+    let title = obj::title(obj);
     let Some(l) = target(path) else {
         message(owner(), b"This is not a shortcut that rs2 can read.", &title, MB_OK | MB_ERROR);
         return;

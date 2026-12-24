@@ -43,7 +43,7 @@ fn title_for(path: &[u8]) -> Vec<u8> {
     if path.len() == 3 {
         return [&b"Drive "[..], &path[..1]].concat();
     }
-    split_path(path).1
+    crate::lnk::shown_name(path, split_path(path).1)
 }
 
 /// Set the path (and the title from it: its .LONGNAME if it has one)
@@ -52,7 +52,7 @@ pub fn set_real_name_raw(obj: usize, p: &[u8]) {
     let p = normalize(p);
     fd(obj).real = str_new(&p);
     let title = match ea_read(&p, b".LONGNAME") {
-        Some((EAT_ASCII, t)) if !t.is_empty() => t,
+        Some((EAT_ASCII, t)) if !t.is_empty() => crate::lnk::shown_name(&p, t),
         _ => title_for(&p),
     };
     obj::d(obj).title = str_new(&title);
@@ -187,7 +187,7 @@ extern "C" fn fs_set_title(obj: usize, title: *const u8) -> u32 {
     let t = cstr(title);
     let p = path(obj);
     if !obj::restoring(obj) && p.len() > 3 && t != str_bytes(&obj::d(obj).title) {
-        let n = z(t);
+        let n = z(&crate::lnk::file_name(&p, t));
         if wpSetRealName(obj, n.as_ptr()) != 0 {
             return 1;
         }

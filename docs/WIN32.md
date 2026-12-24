@@ -2059,7 +2059,11 @@ program with the shortcut's arguments and working directory, or opens a
 folder or document as its object does, or says the target is missing.
 Its Shortcut settings page edits the target, parameters, working
 directory, comment and Run state (normal window, maximized, minimized;
-written back into the file; a new target brings its icon).
+written back into the file; a new target brings its icon). Its title is
+the file's name without `.lnk`, as in Windows, and renaming it keeps the
+extension. The name string inside the file is not used: it is a comment
+("Create and edit text and graphics in letters, reports..." in the one
+Office 2000 makes for Word).
 
 A shortcut's Run state is STARTDATA's PgmControl: PMWP starts the
 target with SSF_CONTROL_MAXIMIZE or SSF_CONTROL_MINIMIZE (as it starts a

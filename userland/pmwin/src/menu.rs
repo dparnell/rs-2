@@ -41,6 +41,10 @@ const MIS_SUBMENU: u16 = 0x0010;
 const MIS_SYSCOMMAND: u16 = 0x0040;
 const MIS_HELP: u16 = 0x0080;
 const MIS_STATIC: u16 = 0x0100;
+/// rs2's own: an item with a small icon before its text (hItem is its
+/// pointer handle, 0 for none), as the WarpCenter's folder menus have
+/// (pmwp/warpcenter.rs). A menu with one sets all its texts further in.
+const MIS_RS2ICON: u16 = 0x4000;
 const MIA_CHECKED: u16 = 0x2000;
 const MIA_DISABLED: u16 = 0x4000;
 const MIA_HILITED: u16 = 0x8000;
@@ -73,6 +77,10 @@ const MIT_NONE: u32 = 0xffff;
 
 fn item_h() -> i32 {
     crate::scale::px(20)
+}
+/// Where a vertical menu's texts start.
+fn text_x(m: &Menu) -> i32 {
+    crate::scale::px(if m.items.iter().any(|it| it.style & MIS_RS2ICON != 0) { 26 } else { 20 })
 }
 fn sep_h() -> i32 {
     crate::scale::px(8)
@@ -314,7 +322,7 @@ fn popup_size(h: u32) -> (i32, i32) {
         wr = wr.max(draw::font_of(h).text_width(r));
         hh += item_h();
     }
-    let text_w = if wl > 0 || wr > 0 { 6 + px(22) + wl + if wr > 0 { px(24) + wr } else { 0 } + px(22) } else { 0 };
+    let text_w = if wl > 0 || wr > 0 { 6 + text_x(m) + px(2) + wl + if wr > 0 { px(24) + wr } else { 0 } + px(22) } else { 0 };
     // As IBM's MenuFormatMenu: an owner-drawn item is as wide as the
     // owner measured it plus the check mark's column (SBMP_MENUCHECK's
     // width), and the menu's right-hand column is at least as wide as
@@ -452,6 +460,7 @@ fn paint(h: u32) {
     let default = conditional(h);
     let maximized = ctl::style(ctl::parent(h)) & ws::MAXIMIZED != 0;
     let icon = if k == MS_TITLEBUTTON { frame::icon(ctl::parent(h)) } else { 0 };
+    let tx = text_x(m);
     let hps = win::WinBeginPaint(h, 0, core::ptr::null_mut());
     let mut owner: Vec<(Rect, u16, u16, u16, u32)> = Vec::new();
     let col = MenuColors::of(h);
@@ -477,7 +486,12 @@ fn paint(h: u32) {
                     owner.push((*r, *style, if hilite { attr | MIA_HILITED } else { *attr }, *id, *handle));
                 }
                 _ => {
-                    item(c, *r, k, *attr, text, *has_sub, hilite, &col);
+                    item(c, *r, k, *attr, text, *has_sub, hilite, &col, tx);
+                    if style & MIS_RS2ICON != 0 && *handle != 0 {
+                        let left = r.left + crate::scale::px(4);
+                        let at = Rect::new(left, r.bottom, left + crate::pointer::mini_size(), r.top);
+                        crate::pointer::draw_in(c, at, *handle, true, attr & MIA_DISABLED != 0);
+                    }
                     if k == 0 && cond[i] {
                         // The arrow on a button of its own.
                         let b = arrow_button(*r);
@@ -546,7 +560,7 @@ impl MenuColors {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn item(c: &mut Canvas, r: Rect, k: u32, attr: u16, text: &[u8], has_sub: bool, hilite: bool, col: &MenuColors) {
+fn item(c: &mut Canvas, r: Rect, k: u32, attr: u16, text: &[u8], has_sub: bool, hilite: bool, col: &MenuColors, text_x: i32) {
     let disabled = attr & MIA_DISABLED != 0;
     let fg = if disabled {
         col.disabled
@@ -566,7 +580,7 @@ fn item(c: &mut Canvas, r: Rect, k: u32, attr: u16, text: &[u8], has_sub: bool, 
         c.mnemonic_text(r.left + px(8), y, l, fg, r);
         return;
     }
-    c.mnemonic_text(r.left + px(20), y, l, fg, r);
+    c.mnemonic_text(r.left + text_x, y, l, fg, r);
     if !rt.is_empty() {
         c.text(r.right - px(20) - f.text_width(rt), y, rt, fg, r);
     }

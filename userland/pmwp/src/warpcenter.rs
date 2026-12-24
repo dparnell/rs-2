@@ -43,7 +43,8 @@
 //! WCPRETTYCLOCK=YES|NO, WCDRIVES=ALL|C,D,... (the disks the monitor
 //! offers, chosen on the Monitors page as on IBM's); Lockup asks first (IBM's only asks before shut
 //! down, though its setting is "confirm lockup and shutdown"); the Desktop
-//! and Assistance menus cascade into nested folders (up to eight deep).
+//! and Assistance menus cascade into nested folders (up to eight deep) and
+//! show each object's small icon before its title.
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
@@ -1479,7 +1480,7 @@ fn node_items(nodes: &[Node]) -> Vec<Menu<'_>> {
                     s.push(Menu::Sep);
                     s.extend(node_items(kids));
                 }
-                Menu::Sub(&n.title, s)
+                Menu::SubId(n.id, &n.title, s)
             }
             None => Menu::Item(n.id, &n.title, true),
         })
@@ -1509,9 +1510,68 @@ fn follow_pointer(on: bool) {
     }
 }
 
+/// MENUITEM: iPosition, afStyle, afAttribute, id, hwndSubMenu, hItem.
+#[repr(C)]
+#[derive(Default)]
+struct MenuItem {
+    pos: i16,
+    style: u16,
+    attr: u16,
+    id: u16,
+    sub: u32,
+    item: u32,
+}
+
+/// An item with a small icon before its text, whose pointer handle is its
+/// hItem (rs2's own style: pmwin/menu.rs).
+const MIS_RS2ICON: u16 = 0x4000;
+const MM_QUERYITEM: u32 = 0x0182;
+const MM_SETITEM: u32 = 0x0183;
+const MM_QUERYITEMCOUNT: u32 = 0x0184;
+const MM_SETITEMHANDLE: u32 = 0x018d;
+const MM_ITEMIDFROMPOSITION: u32 = 0x0190;
+const WM_INITMENU: u32 = 0x0033;
+
+/// The items of a menu that stand for objects (not of its submenus).
+fn object_items(menu: u32) -> Vec<MenuItem> {
+    let mut v = Vec::new();
+    for i in 0..send(menu, MM_QUERYITEMCOUNT, 0, 0) {
+        let id = send(menu, MM_ITEMIDFROMPOSITION, i, 0) & 0xffff;
+        let mut mi = MenuItem::default();
+        if (CMD_LIST..CMD_SWITCH).contains(&id) && send(menu, MM_QUERYITEM, mp(id, 0), &mut mi as *mut MenuItem as u32) != 0 {
+            v.push(mi);
+        }
+    }
+    v
+}
+
+/// Give the object items of a folder menu and its submenus room for icons.
+fn icon_items(menu: u32) {
+    for mut mi in object_items(menu) {
+        mi.style |= MIS_RS2ICON;
+        send(menu, MM_SETITEM, 0, &mi as *const MenuItem as u32);
+        if mi.sub != 0 {
+            icon_items(mi.sub);
+        }
+    }
+}
+
+/// A folder menu is about to show (WM_INITMENU): its objects' icons, which
+/// are read only now, not those of all the folders below at once.
+fn load_icons(b: usize, menu: u32) {
+    let list = bars()[b].list.clone();
+    for mi in object_items(menu).iter().filter(|mi| mi.style & MIS_RS2ICON != 0 && mi.item == 0) {
+        if let Some(&x) = list.get((mi.id as u32 - CMD_LIST) as usize) {
+            let icon = obj::call(m::WPObject::wpQueryIcon, &[x]) as u32;
+            send(menu, MM_SETITEMHANDLE, mi.id as u32, icon);
+        }
+    }
+}
+
 /// Pop up `items` at item `it`'s edge away from the screen's.
 fn popup(b: usize, items: &[Menu], it: Hit) {
     let menu = popup_menu(items);
+    icon_items(menu);
     if menu == 0 {
         return;
     }
@@ -2046,6 +2106,10 @@ extern "C" fn wc_proc(h: u32, msg: u32, a: u32, b: u32) -> u32 {
             let (x, y) = pos(a);
             context_menu(w, x, y);
             1
+        }
+        WM_INITMENU if b != 0 => {
+            load_icons(w, b);
+            unsafe { WinDefWindowProc(h, msg, a, b) }
         }
         WM_MENUEND => {
             bars()[w].menu_up = false;

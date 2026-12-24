@@ -192,6 +192,10 @@ pub fn confirm_rename(o: usize, new: &[u8]) -> Vec<u8> {
         return new.to_vec();
     }
     let Some(p) = wps::path_of(o) else { return new.to_vec() };
+    // A shortcut keeps it anyway (fs_set_title).
+    if crate::lnk::is_shortcut(&p) {
+        return new.to_vec();
+    }
     let old = crate::util::extension(&crate::util::split_path(&p).1);
     if old.is_empty() || crate::util::extension(new).eq_ignore_ascii_case(&old) {
         return new.to_vec();

@@ -1847,6 +1847,9 @@ space clipped to the item and in RGB mode; what the owner does not draw
   attributes (`MIA_HILITED` while highlighted) as fsAttribute; an item
   left `MIA_HILITED` is inverted. The notifications go up the chain of
   menus to the first owner that is not a menu.
+- Menu items with an icon (rs2's own style 0x4000 on a text item): hItem
+  is a pointer handle, drawn small before the text (0: only the room for
+  it). The WarpCenter's folder menus use it (`pmwp/warpcenter.rs`).
 - Buttons (`BS_USERBUTTON`): `WM_CONTROL` (id, `BN_PAINT`) with a
   USERBUTTON (hwnd, hps, fsState, fsStateOld: `BDS_HILITED`,
   `BDS_DISABLED`, `BDS_DEFAULT`); the button draws nothing itself.

@@ -34,6 +34,7 @@ pub fn create_from(o: usize, folder: usize, title: Option<&[u8]>) -> usize {
             // A name for the copy (FAT: a short one, the title in
             // .LONGNAME).
             let clean: Vec<u8> = t.iter().map(|&c| if c == b'\n' || c == b'\r' { b' ' } else if b"\\/:*?\"<>|".contains(&c) { b'_' } else { c }).collect();
+            let clean = crate::lnk::file_name(&src, &clean);
             let long = fileops::long_names(&dir);
             let name = if long { pmwin::drag::unique_name(&clean, true, |n| fileops::exists(&join(&dir, n))) } else { crate::fs::short_name(&dir, &clean) };
             let dst = join(&dir, &name);
