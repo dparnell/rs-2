@@ -75,7 +75,7 @@ checks and follow-ups:
   background layers, box-shadow, transforms, web fonts, :hover,
   persistent cookies; WEBTEXT's size with Boa (16 MB)
 - the 64-bit browser WEB64 (SERVO.md, done): frames on a
-  real machine, fonts for more scripts, WebGL, media, printing, history
+  real machine, fonts for more scripts, WebGL, media, printing
 - JavaScript programs (JAVASCRIPT.md, "Not done"): callbacks from other
   threads, structures by value
 - Qt 5: fonts for non-Latin scripts, QtWebEngine on script-heavy sites,

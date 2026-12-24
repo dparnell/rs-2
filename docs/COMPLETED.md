@@ -959,7 +959,7 @@ file (docs/WIN32.md).
   own; a 64-bit DLL beside the program that imports it comes first
 - done (2026-12-24): a debugger for them (`JS64 --debug`, `--pm` for programs
   with windows; JSENGINE's JsDebug and JsBreak), Ctrl+C as SIGINT in 64-bit
-  std programs, bookmarks in WEB64
+  std programs, bookmarks and history in WEB64
 
 ## LAN requester
 

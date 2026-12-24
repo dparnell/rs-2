@@ -291,6 +291,14 @@ ends; `WEB64PROFILE` can name a folder on another drive. The page's links have
 a random word in them that web pages do not know, so those cannot change
 anything (`bookmarks.rs`, and "Bookmarks" in `main.rs`).
 
+**History.** Ctrl+H shows the pages visited, the newest first, each once a
+day, 300 at a time, with a field that looks for words in titles and addresses.
+They are in `HISTORY.TXT` beside the bookmarks (on FAT, too), a line of text
+for each visit, for 90 days and at most 5000 visits. User names and passwords
+in addresses are left out. A page can be removed for a day, or all cleared
+there or with "Clear browsing data" (`history.rs`, and "History" in
+`main.rs`).
+
 ### Developer tools
 
 | Keys | |
@@ -352,8 +360,7 @@ Not done:
 - no real machine has been tried, and no 3D hardware under the browser
 - Arabic, Chinese, Japanese and Korean text shows boxes: rs2 has no fonts
   for them
-- IndexedDB (off in Servo 0.9.0), WebGL, video and sound, printing,
-  a list of past pages
+- IndexedDB (off in Servo 0.9.0), WebGL, video and sound, printing
 - a style sheet within a shadow tree is sometimes left out when a page is the
   first one loaded (seen before the developer tools, too); a reload shows it
 - Servo itself does not do CSS masks: Wikipedia's icons are black squares

@@ -18,11 +18,12 @@
 //! Ctrl with + - 0 the size of things, F11 the whole screen. F12 or
 //! Ctrl+Shift+I the developer tools, Ctrl+Shift+J their console, Ctrl+Shift+C
 //! pick an element for them, Ctrl+U the page's source. Ctrl+D bookmarks the
-//! page, Ctrl+Shift+O shows all bookmarks.
+//! page, Ctrl+Shift+O shows all bookmarks, Ctrl+H the pages visited.
 
 mod bookmarks;
 mod buttons;
 mod download;
+mod history;
 mod icons;
 mod keys;
 mod pm;
@@ -49,6 +50,7 @@ use bookmarks::Bookmarks;
 use buttons::Icon;
 use download::Download;
 use embed::gl;
+use history::History;
 use pm::{Item, Low, high16, low16, send, z};
 use scrollers::{Bar, Part, Scrolled};
 use tools::Tools;
@@ -97,6 +99,7 @@ const IDM_MARK_REMOVE: u16 = 218;
 const IDM_MARKS_ALL: u16 = 219;
 const IDM_MARKS_IMPORT: u16 = 220;
 const IDM_MARKS_EXPORT: u16 = 221;
+const IDM_HISTORY: u16 = 222;
 /// The items of a page's context menu.
 const IDM_CONTEXT: u16 = 1000;
 const IDM_SAVE_LINK: u16 = 1900;
@@ -107,6 +110,9 @@ const IDM_INSPECT: u16 = 1902;
 const IDM_MARK: u16 = 4000;
 /// More of one folder's are on the page of all.
 const MENU_MARKS: usize = 30;
+
+/// The rows of the page of history, and how many "More" adds.
+const HISTORY_ROWS: usize = 300;
 
 const WMU_WAKE: ULONG = WM_USER + 1;
 /// A drop-down list closes (mp1: its choice counts).
@@ -150,6 +156,12 @@ enum Action {
     Tools(String),
     /// A link of the page of bookmarks: "edit/3".
     Bookmark(WebView, String),
+    /// One of the page of history.
+    History(WebView, String),
+    /// The view shows another address.
+    Visit(WebView, Url),
+    /// The page's title is known, or another.
+    Titled(WebView),
 }
 
 /// A window that a web view is shown in: the page's or the tools'.
@@ -217,7 +229,11 @@ struct App {
     bookmarks: RefCell<Bookmarks>,
     /// Those in the menu that was opened last.
     listed: RefCell<Vec<u32>>,
-    /// In the links of our page of bookmarks, which no other page knows.
+    history: RefCell<History>,
+    /// What the page of history shows: pages with these words, so many.
+    found: RefCell<String>,
+    rows: Cell<usize>,
+    /// In the links of our pages of bookmarks and history, which no other page knows.
     secret: String,
     ca: Option<String>,
 }
@@ -329,11 +345,16 @@ impl WebViewDelegate for Delegate {
             a.dirty.set(true);
         }
     }
-    fn notify_url_changed(&self, _: WebView, _: Url) {
+    fn notify_url_changed(&self, v: WebView, url: Url) {
         chrome_changed();
+        note(Action::Visit(v, url));
     }
-    fn notify_page_title_changed(&self, _: WebView, _: Option<String>) {
+    fn notify_page_title_changed(&self, v: WebView, _: Option<String>) {
         chrome_changed();
+        // (Before that the view may still have the last page's address.)
+        if matches!(v.load_status(), LoadStatus::Complete) {
+            note(Action::Titled(v));
+        }
     }
     fn notify_status_text_changed(&self, _: WebView, _: Option<String>) {
         chrome_changed();
@@ -343,6 +364,9 @@ impl WebViewDelegate for Delegate {
     }
     fn notify_load_status_changed(&self, v: WebView, status: LoadStatus) {
         chrome_changed();
+        if matches!(status, LoadStatus::HeadParsed | LoadStatus::Complete) {
+            note(Action::Titled(v.clone()));
+        }
         if matches!(status, LoadStatus::Complete) {
             note(Action::Loaded(v));
         }
@@ -367,7 +391,11 @@ impl WebViewDelegate for Delegate {
     fn request_navigation(&self, v: WebView, r: NavigationRequest) {
         if let Some(what) = r.url.as_str().strip_prefix("web64:") {
             if let Some(what) = app().and_then(|a| what.strip_prefix(&a.secret)) {
-                note(Action::Bookmark(v, what.trim_start_matches('/').to_string()));
+                let what = what.trim_start_matches('/');
+                note(match what.strip_prefix("history/") {
+                    Some(what) => Action::History(v, what.to_string()),
+                    None => Action::Bookmark(v, what.to_string()),
+                });
             }
             r.deny();
         } else if download::is_file(&r.url) {
@@ -875,6 +903,9 @@ impl App {
                 self.fullscreen(on);
             }
             Action::Loaded(v) => {
+                if self.is_history_page(&v) {
+                    return self.show_history_in(&v);
+                }
                 if self.is_marks_page(&v) {
                     // (Loaded again, or gone back to: as they are now.)
                     return self.show_marks_in(&v);
@@ -898,6 +929,22 @@ impl App {
             Action::Download(url) => self.download(url, None),
             Action::Tools(m) => self.tools_say(&m),
             Action::Bookmark(v, what) => self.marks_page_says(&v, &what),
+            Action::History(v, what) => self.history_page_says(&v, &what),
+            Action::Visit(v, url) => {
+                // (The developer tools have a view, too.)
+                if self.tabs.borrow().contains(&v)
+                    && let Some(url) = history::address(&url)
+                {
+                    self.history.borrow_mut().visit(&now(), &url);
+                }
+            }
+            Action::Titled(v) => {
+                if self.tabs.borrow().contains(&v)
+                    && let (Some(url), Some(title)) = (v.url().and_then(|u| history::address(&u)), v.page_title())
+                {
+                    self.history.borrow_mut().title(&url, &title);
+                }
+            }
         }
     }
 
@@ -1128,6 +1175,7 @@ impl App {
             Item::Text(IDM_CLOSE_TAB, "Close tab\tCtrl+W", many),
             Item::Separator,
             Item::Text(IDM_MARKS_ALL, "All bookmarks\tCtrl+Shift+O", true),
+            Item::Text(IDM_HISTORY, "History\tCtrl+H", true),
             Item::Text(IDM_SAVE_PAGE, "Save page as...", self.can_save()),
             Item::Text(IDM_DOWNLOADS, "Downloads", !self.downloads.borrow().is_empty()),
             Item::Text(IDM_CANCEL_DOWNLOADS, "Cancel downloads", running),
@@ -1273,7 +1321,7 @@ impl App {
     }
 
     fn is_marks_page(&self, v: &WebView) -> bool {
-        v.url().is_some_and(|u| u.scheme() == "data" && u.as_str().contains(&self.secret))
+        v.url().is_some_and(|u| u.scheme() == "data" && u.as_str().contains(&self.secret)) && !self.is_history_page(v)
     }
 
     /// The page of all bookmarks: its body.
@@ -1331,6 +1379,124 @@ impl App {
             }
             "import" => self.import_marks(),
             "export" => self.export_marks(),
+            _ => {}
+        }
+    }
+
+    // ---- History ----
+
+    fn is_history_page(&self, v: &WebView) -> bool {
+        v.url().is_some_and(|u| u.scheme() == "data" && u.as_str().contains(&format!("{}/history/find", self.secret)))
+    }
+
+    /// The page of history, without the list, which comes when it is loaded.
+    fn history_page(&self) -> Url {
+        let s = &self.secret;
+        page(
+            "History",
+            &format!(
+                "<style>.act{{font-size:.8em;margin-left:.6em}}h2{{font-size:1.2em}}small{{color:#667}}time{{color:#667;margin-right:.6em}}li{{list-style:none}}ul{{padding:0}}</style>\
+                 <h1>History</h1><form><input id=words aria-label=\"Words to look for\"> <button>Find</button></form>\
+                 <script>document.forms[0].onsubmit=function(){{location.href='web64:{s}/history/find/'+encodeURIComponent(document.getElementById('words').value);return false}}</script><div id=all></div>"
+            ),
+        )
+    }
+
+    fn history_list(&self) -> String {
+        let h = self.history.borrow();
+        let found = self.found.borrow();
+        let link = |what: &str, text: &str| format!("<a class=act href=\"web64:{}/history/{what}\">{text}</a>", self.secret);
+        let mut t = String::new();
+        if !h.kept() {
+            t += "<p>No drive here can keep it: it lasts until the browser ends.";
+        }
+        if h.list.is_empty() {
+            return t + "<p>No page has been visited yet.";
+        }
+        t += &format!("<p>{}", link("clear", "Clear history..."));
+        if !found.trim().is_empty() {
+            t += &format!(" {}<p>Pages with \"{}\":", link("find/", "Show all"), escape(&found));
+        }
+        let today = history::day(&now());
+        let rows = self.rows.get();
+        let mut last = "";
+        let mut n = 0;
+        for v in h.find(&found) {
+            if n == rows {
+                t += &format!("</ul><p>{}", link("more", "More..."));
+                break;
+            }
+            n += 1;
+            let (day, time) = (&v.time[..10], &v.time[11..16]);
+            if day != last {
+                let name = match today.zip(history::day(day)).map(|(t, d)| t - d) {
+                    Some(0) => "Today, ",
+                    Some(1) => "Yesterday, ",
+                    _ => "",
+                };
+                t += &format!("{}<h2>{name}{day}</h2><ul>", if last.is_empty() { "" } else { "</ul>" });
+                last = day;
+            }
+            let short: String = v.url.chars().take(100).collect();
+            // (A page like this one may not open files itself.)
+            let href = if v.url.starts_with("http") { escape(&v.url) } else { format!("web64:{}/history/open/{}", self.secret, v.id) };
+            t += &format!(
+                "<li><time>{time}</time><a href=\"{href}\">{}</a> {}<br><small>{}</small>",
+                escape(if v.title.is_empty() { &short } else { &v.title }),
+                link(&format!("remove/{}", v.id), "Remove"),
+                escape(&short)
+            );
+        }
+        if n == 0 {
+            t += "<p>None.";
+        }
+        t
+    }
+
+    fn show_history_in(&self, v: &WebView) {
+        v.evaluate_javascript(format!("document.getElementById('all').innerHTML = {}", serde_json::Value::from(self.history_list())), |_| {});
+        Waker.wake();
+    }
+
+    fn history_changed(&self, r: std::io::Result<()>) {
+        if let Err(e) = r {
+            self.modal(|| pm::message(self.frame, NAME, &format!("The history could not be changed on the drive:\n\n{e}"), MB_OK | MB_ICONEXCLAMATION));
+        }
+        let tabs = self.tabs.borrow().clone();
+        tabs.iter().filter(|t| self.is_history_page(t)).for_each(|t| self.show_history_in(t));
+    }
+
+    fn history_page_says(&self, v: &WebView, what: &str) {
+        let (what, rest) = what.split_once('/').unwrap_or((what, ""));
+        let id = rest.parse().unwrap_or(0);
+        match what {
+            "find" => {
+                // (As a query's value, to have it decoded.)
+                let words = url::form_urlencoded::parse(format!("q={rest}").as_bytes()).next().map(|(_, v)| v.into_owned());
+                *self.found.borrow_mut() = words.unwrap_or_default();
+                self.rows.set(HISTORY_ROWS);
+                self.show_history_in(v);
+            }
+            "more" => {
+                self.rows.set(self.rows.get() + HISTORY_ROWS);
+                self.show_history_in(v);
+            }
+            "open" => {
+                let url = self.history.borrow().get(id).and_then(|o| Url::parse(&o.url).ok());
+                if let Some(u) = url {
+                    v.load(u);
+                }
+            }
+            "remove" => {
+                let r = self.history.borrow_mut().remove(id);
+                self.history_changed(r);
+            }
+            "clear" => {
+                if self.modal(|| pm::message(self.frame, NAME, "Forget all pages that were visited?", MB_OKCANCEL | MB_ICONQUESTION)) {
+                    let r = self.history.borrow_mut().clear();
+                    self.history_changed(r);
+                }
+            }
             _ => {}
         }
     }
@@ -1652,7 +1818,7 @@ impl App {
             (IDM_NORMAL, _) => self.zoom(None),
             (IDM_FULL, _) => self.fullscreen(self.full.get().is_none()),
             (IDM_CLEAR, _) => {
-                if self.modal(|| pm::message(self.frame, NAME, "Clear all cookies, stored data of sites and the cache?", MB_OKCANCEL | MB_ICONQUESTION)) {
+                if self.modal(|| pm::message(self.frame, NAME, "Clear all cookies, stored data of sites, the cache and the history of visited pages?", MB_OKCANCEL | MB_ICONQUESTION)) {
                     let servo = self.servo();
                     let sites = servo.site_data_manager();
                     let all = StorageType::all();
@@ -1660,6 +1826,8 @@ impl App {
                     sites.clear_site_data(&names.iter().map(String::as_str).collect::<Vec<_>>(), all);
                     sites.clear_cookies(None);
                     self.servo().network_manager().clear_cache();
+                    let r = self.history.borrow_mut().clear();
+                    self.history_changed(r);
                 }
             }
             (IDM_ABOUT, _) => {
@@ -1689,6 +1857,11 @@ impl App {
                 }
             }
             (IDM_MARKS_ALL, _) => self.open_tab(self.marks_page()),
+            (IDM_HISTORY, _) => {
+                self.found.borrow_mut().clear();
+                self.rows.set(HISTORY_ROWS);
+                self.open_tab(self.history_page());
+            }
             (IDM_MARKS_IMPORT, _) => self.import_marks(),
             (IDM_MARKS_EXPORT, _) => self.export_marks(),
             (IDM_MARK.., _) => {
@@ -1733,6 +1906,7 @@ impl App {
             (0, 'u') if ctrl && !alt => IDM_SOURCE,
             (0, 'd') if ctrl && !alt && !shift => ID_STAR,
             (0, 'o') if ctrl && shift => IDM_MARKS_ALL,
+            (0, 'h') if ctrl && !alt && !shift => IDM_HISTORY,
             (VK_ESC, _) if self.tools.picking.get() => IDM_PICK,
             (VK_ESC, _) if self.full.get().is_some() => IDM_FULL,
             (VK_ESC, _) if in_page && !in_tools && self.shown.borrow().loading => ID_RELOAD,
@@ -2281,13 +2455,23 @@ fn folder_for(name: &str) -> Option<PathBuf> {
     })
 }
 
-/// Where the bookmarks are kept: with the rest, or, where there are no long
+/// Where the bookmarks and the history are kept: with the rest, or, where there are no long
 /// file names, in the same folder without the rest.
 fn marks_folder(profile: Option<&PathBuf>) -> Option<PathBuf> {
     if let Some(p) = profile {
         return Some(p.clone());
     }
     folder_for("TEST.TMP")
+}
+
+/// The local time, as the history has it.
+fn now() -> String {
+    let d = Low::new(&[0u8; size_of::<DATETIME>()]);
+    let d = unsafe {
+        DosGetDateTime(d.ptr());
+        d.ptr::<DATETIME>().read_unaligned()
+    };
+    format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02}", { d.year }, d.month, d.day, d.hours, d.minutes, d.seconds)
 }
 
 /// A word that no page can guess.
@@ -2320,7 +2504,8 @@ fn run(hab: HAB) -> Result<(), String> {
             return Ok(());
         }
     }
-    let marks_file = marks_folder(profile.as_ref().filter(|_| temporary.is_none())).map(|d| d.join(bookmarks::FILE));
+    let kept = marks_folder(profile.as_ref().filter(|_| temporary.is_none()));
+    let marks_file = kept.as_ref().map(|d| d.join(bookmarks::FILE));
     let logins = profile.clone();
     forget_logins(&logins);
     let pem = match (&o.ca, &profile) {
@@ -2340,6 +2525,7 @@ fn run(hab: HAB) -> Result<(), String> {
     };
 
     let (marks, wrong) = Bookmarks::load(marks_file);
+    let (past, wrong_too) = History::load(kept.map(|d| d.join(history::FILE)), &now());
 
     let classes: [(&std::ffi::CStr, PFNWP, ULONG); 4] =
         [(c"Web64", Some(client_proc), CS_SIZEREDRAW | CS_CLIPCHILDREN), (c"Web64.View", Some(view_proc), CS_CLIPSIBLINGS), (c"Web64.Tabs", Some(tabs_proc), CS_SIZEREDRAW), (c"Web64.Bar", Some(tools::bar_proc), CS_SIZEREDRAW)];
@@ -2400,6 +2586,9 @@ fn run(hab: HAB) -> Result<(), String> {
         settings: RefCell::new(Settings::load(profile.as_deref())),
         bookmarks: RefCell::new(marks),
         listed: RefCell::default(),
+        history: RefCell::new(past),
+        found: RefCell::default(),
+        rows: Cell::new(HISTORY_ROWS),
         secret: secret(),
         ca: o.ca.clone(),
     }));
@@ -2449,6 +2638,9 @@ fn run(hab: HAB) -> Result<(), String> {
     }
     if let Some(e) = wrong {
         a.modal(|| pm::message(frame, NAME, &format!("The bookmarks cannot be read, and new ones will not be kept:\n\n{e}"), MB_OK | MB_ICONEXCLAMATION));
+    }
+    if let Some(e) = wrong_too {
+        a.modal(|| pm::message(frame, NAME, &format!("The history cannot be read, and will not be kept:\n\n{e}"), MB_OK | MB_ICONEXCLAMATION));
     }
 
     let mut q = QMSG::default();
