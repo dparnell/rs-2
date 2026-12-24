@@ -9,6 +9,10 @@ pub enum Icon {
     Stop,
     Home,
     Menu,
+    /// The page is no bookmark, or is one.
+    Star,
+    StarFull,
+    Bookmarks,
 }
 
 /// The toolbar's colour.
@@ -115,6 +119,23 @@ impl Shape {
                     ((5.0, 17.0), (15.0, 17.0)),
                 ];
                 s.boxes = vec![(8.5, 12.0, 11.5, 17.0)];
+            }
+            Icon::Star | Icon::StarFull => {
+                s.width = 1.7;
+                let point = |i: i32| {
+                    let r = if i % 2 == 0 { 8.6 } else { 3.7 };
+                    let a = i as f32 * std::f32::consts::PI / 5.0;
+                    (10.0 + r * a.sin(), 10.6 - r * a.cos())
+                };
+                s.lines = (0..10).map(|i| (point(i), point(i + 1))).collect();
+                if icon == Icon::StarFull {
+                    s.triangles = (0..10).map(|i| [(10.0, 10.6), point(i), point(i + 1)]).collect();
+                }
+            }
+            Icon::Bookmarks => {
+                s.width = 2.0;
+                let p = [(5.5, 3.0), (14.5, 3.0), (14.5, 17.0), (10.0, 12.8), (5.5, 17.0), (5.5, 3.0)];
+                s.lines = p.windows(2).map(|w| (w[0], w[1])).collect();
             }
             Icon::Menu => {
                 s.lines = vec![((4.0, 5.0), (16.0, 5.0)), ((4.0, 10.0), (16.0, 10.0)), ((4.0, 15.0), (16.0, 15.0))];

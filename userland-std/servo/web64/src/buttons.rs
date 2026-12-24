@@ -19,6 +19,8 @@ const HOVER: u32 = 0xe6e9ee;
 const PRESSED: u32 = 0xd2d7df;
 const INK: u32 = 0x3a4250;
 const GREYED: u32 = 0xa8adb5;
+/// A bookmark's star.
+const GOLD: u32 = 0xe09b00;
 
 thread_local! {
     /// The button under the mouse, and the one held down.
@@ -136,7 +138,11 @@ unsafe extern "C" fn button_proc(h: HWND, m: ULONG, a: MPARAM, b: MPARAM) -> MRE
             } else {
                 None
             };
-            let ink = if enabled() { INK } else { GREYED };
+            let ink = match icon(h) {
+                _ if !enabled() => GREYED,
+                Icon::StarFull => GOLD,
+                _ => INK,
+            };
             let px = render(w, hh, icon(h), back, ink);
             blit(hps, w, hh, &px);
             WinEndPaint(hps);

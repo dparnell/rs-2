@@ -295,23 +295,34 @@ pub fn ask(hab: HAB, owner: HWND, title: &str, text: &str, fields: &[(&str, &str
 pub enum Item<'a> {
     Text(u16, &'a str, bool),
     Separator,
+    /// A menu of its own.
+    Sub(&'a str, Vec<Item<'a>>),
+}
+
+/// A menu window, not shown.
+fn menu(owner: HWND, items: &[Item]) -> HWND {
+    unsafe {
+        let menu = WinCreateWindow(HWND_DESKTOP, WC_MENU, z("").ptr(), 0, 0, 0, 0, 0, owner, HWND_TOP, 0, null_mut(), null_mut());
+        for i in items {
+            let (style, id, label, on, sub) = match i {
+                Item::Text(id, label, on) => (MIS_TEXT, *id, *label, *on, 0),
+                Item::Separator => (MIS_SEPARATOR, 0, "", true, 0),
+                Item::Sub(label, items) => (MIS_TEXT, 0, *label, true, self::menu(owner, items)),
+            };
+            let m = MENUITEM { iPosition: MIT_END, afStyle: style as USHORT, afAttribute: if on { 0 } else { MIA_DISABLED as USHORT }, id, hwndSubMenu: sub, hItem: 0 };
+            // (A tilde would mark a key.)
+            let (m, label) = (Low::new(std::slice::from_raw_parts((&raw const m).cast(), size_of::<MENUITEM>())), z(&label.replace('~', "~~")));
+            send(menu, MM_INSERTITEM, m.ptr(), label.ptr());
+        }
+        menu
+    }
 }
 
 /// A pop-up menu at the pointer; what is chosen comes to `owner` as
 /// WM_COMMAND.
 pub fn popup(owner: HWND, at: POINTL, items: &[Item]) -> HWND {
     unsafe {
-        let menu = WinCreateWindow(HWND_DESKTOP, WC_MENU, z("").ptr(), 0, 0, 0, 0, 0, owner, HWND_TOP, 0, null_mut(), null_mut());
-        for i in items {
-            let (style, id, label, on) = match i {
-                Item::Text(id, label, on) => (MIS_TEXT, *id, *label, *on),
-                Item::Separator => (MIS_SEPARATOR, 0, "", true),
-            };
-            let m = MENUITEM { iPosition: MIT_END, afStyle: style as USHORT, afAttribute: if on { 0 } else { MIA_DISABLED as USHORT }, id, hwndSubMenu: 0, hItem: 0 };
-            // (A tilde would mark a key.)
-            let (m, label) = (Low::new(std::slice::from_raw_parts((&raw const m).cast(), size_of::<MENUITEM>())), z(&label.replace('~', "~~")));
-            send(menu, MM_INSERTITEM, m.ptr(), label.ptr());
-        }
+        let menu = menu(owner, items);
         WinPopupMenu(owner, owner, menu, at.x, at.y, 0, PU_HCONSTRAIN | PU_VCONSTRAIN | PU_KEYBOARD | PU_MOUSEBUTTON1 | PU_MOUSEBUTTON2);
         menu
     }

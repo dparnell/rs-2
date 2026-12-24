@@ -17,8 +17,10 @@
 //! the address, Alt+Left and Alt+Right back and forward, F5 or Ctrl+R reload,
 //! Ctrl with + - 0 the size of things, F11 the whole screen. F12 or
 //! Ctrl+Shift+I the developer tools, Ctrl+Shift+J their console, Ctrl+Shift+C
-//! pick an element for them, Ctrl+U the page's source.
+//! pick an element for them, Ctrl+U the page's source. Ctrl+D bookmarks the
+//! page, Ctrl+Shift+O shows all bookmarks.
 
+mod bookmarks;
 mod buttons;
 mod download;
 mod icons;
@@ -43,6 +45,7 @@ use servo::*;
 use std::println;
 use url::Url;
 
+use bookmarks::Bookmarks;
 use buttons::Icon;
 use download::Download;
 use embed::gl;
@@ -70,6 +73,9 @@ const ID_BAR: u16 = 112;
 const ID_VBAR: u16 = 113;
 const ID_HBAR: u16 = 114;
 
+const ID_STAR: u16 = 115;
+const ID_MARKS: u16 = 116;
+
 const IDM_NEW_TAB: u16 = 201;
 const IDM_CLOSE_TAB: u16 = 202;
 const IDM_SET_HOME: u16 = 203;
@@ -86,11 +92,21 @@ const IDM_TOOLS: u16 = 213;
 const IDM_CONSOLE: u16 = 214;
 const IDM_PICK: u16 = 215;
 const IDM_SOURCE: u16 = 216;
+const IDM_MARK_EDIT: u16 = 217;
+const IDM_MARK_REMOVE: u16 = 218;
+const IDM_MARKS_ALL: u16 = 219;
+const IDM_MARKS_IMPORT: u16 = 220;
+const IDM_MARKS_EXPORT: u16 = 221;
 /// The items of a page's context menu.
 const IDM_CONTEXT: u16 = 1000;
 const IDM_SAVE_LINK: u16 = 1900;
 const IDM_SAVE_IMAGE: u16 = 1901;
 const IDM_INSPECT: u16 = 1902;
+
+/// The bookmarks in their menu, in the order of `App::listed`.
+const IDM_MARK: u16 = 4000;
+/// More of one folder's are on the page of all.
+const MENU_MARKS: usize = 30;
 
 const WMU_WAKE: ULONG = WM_USER + 1;
 /// A drop-down list closes (mp1: its choice counts).
@@ -132,6 +148,8 @@ enum Action {
     Unshowable(WebView, Url),
     /// The developer tools' panel says something.
     Tools(String),
+    /// A link of the page of bookmarks: "edit/3".
+    Bookmark(WebView, String),
 }
 
 /// A window that a web view is shown in: the page's or the tools'.
@@ -156,7 +174,7 @@ struct App {
     tools: Tools,
     strip: HWND,
     address: HWND,
-    buttons: [HWND; 5],
+    buttons: [HWND; 7],
     tip: HWND,
     /// The page's scroll bars, down and across.
     bars: [HWND; 2],
@@ -196,6 +214,11 @@ struct App {
     page_full: Cell<bool>,
     letters: Option<Letterbox>,
     settings: RefCell<Settings>,
+    bookmarks: RefCell<Bookmarks>,
+    /// Those in the menu that was opened last.
+    listed: RefCell<Vec<u32>>,
+    /// In the links of our page of bookmarks, which no other page knows.
+    secret: String,
     ca: Option<String>,
 }
 
@@ -208,6 +231,8 @@ struct Shown {
     back: bool,
     forward: bool,
     loading: bool,
+    /// The page is a bookmark.
+    marked: bool,
     tabs: Vec<(String, bool)>,
     current: usize,
 }
@@ -339,8 +364,13 @@ impl WebViewDelegate for Delegate {
     fn notify_fullscreen_state_changed(&self, _: WebView, on: bool) {
         note(Action::Fullscreen(on));
     }
-    fn request_navigation(&self, _: WebView, r: NavigationRequest) {
-        if download::is_file(&r.url) {
+    fn request_navigation(&self, v: WebView, r: NavigationRequest) {
+        if let Some(what) = r.url.as_str().strip_prefix("web64:") {
+            if let Some(what) = app().and_then(|a| what.strip_prefix(&a.secret)) {
+                note(Action::Bookmark(v, what.trim_start_matches('/').to_string()));
+            }
+            r.deny();
+        } else if download::is_file(&r.url) {
             note(Action::Download(r.url.clone()));
             r.deny();
         } else {
@@ -479,6 +509,7 @@ fn start_page(search: &str) -> Url {
             "<h1>Welcome to the web on rs2</h1>{form}<p>Type an address, a file name or words to look for in the field above.\
              <ul><li><kbd>Ctrl+T</kbd> opens a tab, <kbd>Ctrl+W</kbd> closes it, <kbd>Ctrl+Tab</kbd> goes to the next<li><kbd>Ctrl+L</kbd> goes to the address, <kbd>F5</kbd> loads the page again\
              <li><kbd>Alt+Left</kbd> and <kbd>Alt+Right</kbd> go back and forward<li><kbd>Ctrl</kbd> with <kbd>+</kbd>, <kbd>-</kbd> or <kbd>0</kbd> changes the size\
+             <li><kbd>Ctrl+D</kbd> or the star makes the page a bookmark, <kbd>Ctrl+Shift+O</kbd> shows them all\
              <li><kbd>F12</kbd> opens the developer tools</ul>\
              <p><small>Pages are shown by <a href=\"https://servo.org/\">Servo</a>.</small>"
         ),
@@ -844,6 +875,10 @@ impl App {
                 self.fullscreen(on);
             }
             Action::Loaded(v) => {
+                if self.is_marks_page(&v) {
+                    // (Loaded again, or gone back to: as they are now.)
+                    return self.show_marks_in(&v);
+                }
                 // Servo shows a notice in place of what it cannot show.
                 let Some(url) = v.url().filter(|u| matches!(u.scheme(), "http" | "https")) else { return };
                 let view = v.clone();
@@ -862,6 +897,7 @@ impl App {
             }
             Action::Download(url) => self.download(url, None),
             Action::Tools(m) => self.tools_say(&m),
+            Action::Bookmark(v, what) => self.marks_page_says(&v, &what),
         }
     }
 
@@ -1091,6 +1127,7 @@ impl App {
             Item::Text(IDM_NEW_TAB, "New tab\tCtrl+T", true),
             Item::Text(IDM_CLOSE_TAB, "Close tab\tCtrl+W", many),
             Item::Separator,
+            Item::Text(IDM_MARKS_ALL, "All bookmarks\tCtrl+Shift+O", true),
             Item::Text(IDM_SAVE_PAGE, "Save page as...", self.can_save()),
             Item::Text(IDM_DOWNLOADS, "Downloads", !self.downloads.borrow().is_empty()),
             Item::Text(IDM_CANCEL_DOWNLOADS, "Cancel downloads", running),
@@ -1109,16 +1146,219 @@ impl App {
             Item::Separator,
             Item::Text(IDM_ABOUT, "About", true),
         ];
+        self.toolbar_menu(4, &items);
+    }
+
+    /// A menu below one of the toolbar's buttons.
+    fn toolbar_menu(&self, button: usize, items: &[Item]) {
         thread_local!(static OLD: Cell<HWND> = const { Cell::new(0) });
         let mut at = RECTL::default();
         unsafe {
-            WinQueryWindowRect(self.buttons[4], &mut at);
-            WinMapWindowPoints(self.buttons[4], self.client, (&raw mut at).cast(), 2);
+            WinQueryWindowRect(self.buttons[button], &mut at);
+            WinMapWindowPoints(self.buttons[button], self.client, (&raw mut at).cast(), 2);
         }
-        let menu = pm::popup(self.client, POINTL { x: at.xLeft, y: at.yBottom }, &items);
+        let menu = pm::popup(self.client, POINTL { x: at.xLeft, y: at.yBottom }, items);
         let old = OLD.replace(menu);
         if old != 0 {
             unsafe { WinDestroyWindow(old) };
+        }
+    }
+
+    // ---- Bookmarks ----
+
+    /// Write them down after a change, and show it.
+    fn marks_changed(&self) {
+        let r = self.bookmarks.borrow().save();
+        if let Err(e) = r {
+            self.modal(|| pm::message(self.frame, NAME, &format!("The bookmarks could not be saved:\n\n{e}"), MB_OK | MB_ICONEXCLAMATION));
+        }
+        self.show_chrome();
+        let tabs = self.tabs.borrow().clone();
+        tabs.iter().filter(|t| self.is_marks_page(t)).for_each(|t| self.show_marks_in(t));
+    }
+
+    /// The star: make the page a bookmark, or ask what to do with it.
+    fn star(&self) {
+        let url = self.shown.borrow().url.clone();
+        let old = self.bookmarks.borrow().find(&url).map(|b| b.id);
+        if old.is_some() {
+            return self.toolbar_menu(5, &[Item::Text(IDM_MARK_EDIT, "Edit bookmark...", true), Item::Text(IDM_MARK_REMOVE, "Remove bookmark", true)]);
+        }
+        if !bookmarks::allowed(&url) {
+            return;
+        }
+        let title = self.tab().and_then(|t| t.page_title()).unwrap_or_default();
+        let folders = self.bookmarks.borrow().folders()[1..].join(", ");
+        let mut text = String::from("A folder is optional.");
+        if !folders.is_empty() {
+            text += &format!(" There are: {}.", folders.chars().take(200).collect::<String>());
+        }
+        if !self.bookmarks.borrow().kept() {
+            text += "\nNo drive here can keep bookmarks: they last until the browser ends.";
+        }
+        if let Some(v) = self.modal(|| pm::ask(self.hab, self.frame, "Add bookmark", &text, &[("Name:", &title, false), ("Folder:", "", false)])) {
+            self.bookmarks.borrow_mut().put(None, &v[0], &url, &v[1]);
+            self.marks_changed();
+        }
+    }
+
+    fn edit_mark(&self, id: u32) {
+        let Some(b) = self.bookmarks.borrow().get(id).cloned() else { return };
+        let fields = [("Name:", b.title.as_str(), false), ("Address:", b.url.as_str(), false), ("Folder:", b.folder.as_str(), false)];
+        let Some(v) = self.modal(|| pm::ask(self.hab, self.frame, "Edit bookmark", "A bookmark without a folder is in the menu itself.", &fields)) else { return };
+        // (Unchanged as it is; else as an address that is typed, no words to
+        // look for.)
+        let url = if v[1] == b.url { Some(b.url) } else { parse_address(&v[1], "none:").map(|u| u.to_string()).filter(|u| bookmarks::allowed(u)) };
+        let Some(url) = url else {
+            self.modal(|| pm::message(self.frame, NAME, &format!("This is not the address of a page:\n\n{}", v[1]), MB_OK | MB_ICONEXCLAMATION));
+            return;
+        };
+        // (The dialog shows only what the code page has: a name or folder
+        // that was not touched stays as it was.)
+        let kept = |old: &str, new: &str| if pm::decode(&pm::encode(old)) == new { old.to_string() } else { new.to_string() };
+        self.bookmarks.borrow_mut().put(Some(id), &kept(&b.title, &v[0]), &url, &kept(&b.folder, &v[2]));
+        self.marks_changed();
+    }
+
+    fn remove_mark(&self, id: u32) {
+        self.bookmarks.borrow_mut().remove(id);
+        self.marks_changed();
+    }
+
+    /// The page shown is this bookmark.
+    fn this_mark(&self) -> Option<u32> {
+        self.bookmarks.borrow().find(&self.shown.borrow().url).map(|b| b.id)
+    }
+
+    fn marks_menu(&self) {
+        let marks = self.bookmarks.borrow();
+        let mut listed = Vec::new();
+        // The rows (id in the menu, label) of each folder, "" first.
+        let folders: Vec<(String, Vec<(u16, String)>)> = marks
+            .folders()
+            .into_iter()
+            .map(|f| {
+                let mut rows: Vec<(u16, String)> = marks
+                    .within(&f)
+                    .take(MENU_MARKS)
+                    .map(|b| {
+                        listed.push(b.id);
+                        let label: String = if b.title.chars().count() > 50 { b.title.chars().take(48).chain("..".chars()).collect() } else { b.title.clone() };
+                        (IDM_MARK + listed.len() as u16 - 1, label)
+                    })
+                    .collect();
+                if marks.within(&f).nth(MENU_MARKS).is_some() {
+                    rows.push((IDM_MARKS_ALL, "More...".into()));
+                }
+                (f, rows)
+            })
+            .take(MENU_MARKS)
+            .collect();
+        let page = bookmarks::allowed(&self.shown.borrow().url);
+        let mut items = vec![
+            Item::Text(ID_STAR, if self.shown.borrow().marked { "Edit this bookmark\tCtrl+D" } else { "Bookmark this page\tCtrl+D" }, page),
+            Item::Text(IDM_MARKS_ALL, "All bookmarks\tCtrl+Shift+O", true),
+            Item::Text(IDM_MARKS_IMPORT, "Import...", true),
+            Item::Text(IDM_MARKS_EXPORT, "Export...", !marks.list.is_empty()),
+        ];
+        if !marks.list.is_empty() {
+            items.push(Item::Separator);
+        }
+        for (name, rows) in folders.iter().skip(1) {
+            items.push(Item::Sub(name, rows.iter().map(|(i, t)| Item::Text(*i, t, true)).collect()));
+        }
+        items.extend(folders[0].1.iter().map(|(i, t)| Item::Text(*i, t, true)));
+        *self.listed.borrow_mut() = listed;
+        self.toolbar_menu(6, &items);
+    }
+
+    fn is_marks_page(&self, v: &WebView) -> bool {
+        v.url().is_some_and(|u| u.scheme() == "data" && u.as_str().contains(&self.secret))
+    }
+
+    /// The page of all bookmarks: its body.
+    fn marks_body(&self) -> String {
+        let marks = self.bookmarks.borrow();
+        let link = |what: &str, text: &str| format!("<a class=act href=\"web64:{}/{what}\">{text}</a>", self.secret);
+        let mut t = format!("<h1>Bookmarks</h1><p>{} {}", link("import", "Import..."), if marks.list.is_empty() { String::new() } else { link("export", "Export...") });
+        if marks.list.is_empty() {
+            t += "<p>There are none yet. The star beside the address, or <kbd>Ctrl+D</kbd>, makes one of the page that is shown.";
+        }
+        if !marks.kept() {
+            t += "<p>No drive here can keep them: they last until the browser ends.";
+        }
+        for f in marks.folders() {
+            if !f.is_empty() {
+                t += &format!("<h2>{}</h2>", escape(&f));
+            }
+            t += "<ul>";
+            for b in marks.within(&f) {
+                // (A page like this one may not open files itself.)
+                let href = if b.url.starts_with("http") { escape(&b.url) } else { format!("web64:{}/open/{}", self.secret, b.id) };
+                t += &format!(
+                    "<li><a href=\"{href}\">{}</a> {} {}<br><small>{}</small>",
+                    escape(&b.title),
+                    link(&format!("edit/{}", b.id), "Edit"),
+                    link(&format!("remove/{}", b.id), "Remove"),
+                    escape(&b.url.chars().take(100).collect::<String>())
+                );
+            }
+            t += "</ul>";
+        }
+        t
+    }
+
+    fn marks_page(&self) -> Url {
+        page("Bookmarks", &format!("<style>.act{{font-size:.8em;margin-left:.6em}}h2{{font-size:1.2em}}small{{color:#667}}</style><div id=all>{}</div>", self.marks_body()))
+    }
+
+    fn show_marks_in(&self, v: &WebView) {
+        v.evaluate_javascript(format!("document.getElementById('all').innerHTML = {}", serde_json::Value::from(self.marks_body())), |_| {});
+        Waker.wake();
+    }
+
+    fn marks_page_says(&self, v: &WebView, what: &str) {
+        let (what, id) = what.split_once('/').unwrap_or((what, ""));
+        let id = id.parse().unwrap_or(0);
+        match what {
+            "edit" => self.edit_mark(id),
+            "remove" => self.remove_mark(id),
+            "open" => {
+                let url = self.bookmarks.borrow().get(id).and_then(|b| Url::parse(&b.url).ok());
+                if let Some(u) = url {
+                    v.load(u);
+                }
+            }
+            "import" => self.import_marks(),
+            "export" => self.export_marks(),
+            _ => {}
+        }
+    }
+
+    fn import_marks(&self) {
+        let Some(f) = self.modal(|| pm::file_dialog(self.frame, "Import another browser's bookmarks (HTML)", "*.htm*", false)) else { return };
+        let text = match std::fs::read(f.replace('\\', "/")) {
+            Ok(t) => {
+                let n = self.bookmarks.borrow_mut().merge(bookmarks::parse(&String::from_utf8_lossy(&t)));
+                if n > 0 {
+                    self.marks_changed();
+                }
+                match n {
+                    0 => "There were no new bookmarks in this file.".into(),
+                    1 => "One bookmark was added.".into(),
+                    n => format!("{n} bookmarks were added."),
+                }
+            }
+            Err(e) => format!("{f}: {e}"),
+        };
+        self.modal(|| pm::message(self.frame, "Import bookmarks", &text, MB_OK));
+    }
+
+    fn export_marks(&self) {
+        let Some(f) = self.modal(|| pm::file_dialog(self.frame, "Export bookmarks", bookmarks::FILE, true)) else { return };
+        let r = self.bookmarks.borrow().export(Path::new(&f.replace('\\', "/")));
+        if let Err(e) = r {
+            self.modal(|| pm::message(self.frame, "Export bookmarks", &format!("{f}: {e}"), MB_OK | MB_ICONEXCLAMATION));
         }
     }
 
@@ -1232,8 +1472,13 @@ impl App {
                 pm::place(b, x, top + 3, bw, bh);
                 x += bw + 2;
             }
-            pm::place(self.buttons[4], w - bw - 6, top + 3, bw, bh);
-            pm::place(self.address, x + 8, top + 9, w - x - bw - 26, TOOLBAR_H - 18);
+            // The menu's, the bookmarks' and the star, from the right.
+            let mut right = w - 4;
+            for i in [4, 6, 5] {
+                right -= bw + 2;
+                pm::place(self.buttons[i], right, top + 3, bw, bh);
+            }
+            pm::place(self.address, x + 8, top + 9, right - x - 16, TOOLBAR_H - 18);
         }
         for &c in self.buttons.iter().chain([&self.strip, &self.address]) {
             pm::show(c, !full);
@@ -1306,6 +1551,7 @@ impl App {
             if s.url.starts_with("data:") {
                 s.url.clear();
             }
+            s.marked = self.bookmarks.borrow().find(&s.url).is_some();
             s.back = t.can_go_back();
             s.forward = t.can_go_forward();
             s.loading = busy(t);
@@ -1343,6 +1589,10 @@ impl App {
             pm::set_text(self.buttons[2], if new.loading { "Stop" } else { "Reload" });
             buttons::set_icon(self.buttons[2], if new.loading { Icon::Stop } else { Icon::Reload });
         }
+        if new.marked != old.marked {
+            buttons::set_icon(self.buttons[5], if new.marked { Icon::StarFull } else { Icon::Star });
+        }
+        pm::enable(self.buttons[5], bookmarks::allowed(&new.url));
         pm::enable(self.buttons[0], new.back);
         pm::enable(self.buttons[1], new.forward);
         if new.tabs != old.tabs || new.current != old.current {
@@ -1426,6 +1676,28 @@ impl App {
                 }
                 self.pick(!self.tools.picking.get());
             }
+            (ID_STAR, _) => self.star(),
+            (ID_MARKS, _) => self.marks_menu(),
+            (IDM_MARK_EDIT, _) => {
+                if let Some(id) = self.this_mark() {
+                    self.edit_mark(id);
+                }
+            }
+            (IDM_MARK_REMOVE, _) => {
+                if let Some(id) = self.this_mark() {
+                    self.remove_mark(id);
+                }
+            }
+            (IDM_MARKS_ALL, _) => self.open_tab(self.marks_page()),
+            (IDM_MARKS_IMPORT, _) => self.import_marks(),
+            (IDM_MARKS_EXPORT, _) => self.export_marks(),
+            (IDM_MARK.., _) => {
+                let id = self.listed.borrow().get((id - IDM_MARK) as usize).copied();
+                let url = id.and_then(|i| self.bookmarks.borrow().get(i).and_then(|b| Url::parse(&b.url).ok()));
+                if let Some(u) = url {
+                    self.go(u);
+                }
+            }
             (IDM_CONTEXT.., _) => self.menu_chosen(id),
             _ => return,
         }
@@ -1459,6 +1731,8 @@ impl App {
             (0, 'j') if ctrl && shift => IDM_CONSOLE,
             (0, 'c') if ctrl && shift => IDM_PICK,
             (0, 'u') if ctrl && !alt => IDM_SOURCE,
+            (0, 'd') if ctrl && !alt && !shift => ID_STAR,
+            (0, 'o') if ctrl && shift => IDM_MARKS_ALL,
             (VK_ESC, _) if self.tools.picking.get() => IDM_PICK,
             (VK_ESC, _) if self.full.get().is_some() => IDM_FULL,
             (VK_ESC, _) if in_page && !in_tools && self.shown.borrow().loading => ID_RELOAD,
@@ -1991,14 +2265,35 @@ fn system_folder() -> PathBuf {
 /// Where cookies, storage and settings are kept: a folder that takes long
 /// file names, beside the program.
 fn profile() -> Option<PathBuf> {
+    folder_for("long file name.test")
+}
+
+/// The folder for what is kept that takes a file of such a name: the one that
+/// WEB64PROFILE names or the one beside the program.
+fn folder_for(name: &str) -> Option<PathBuf> {
     let set = std::env::var_os("WEB64PROFILE").map(PathBuf::from);
     let beside = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("WEB64")));
     set.into_iter().chain(beside).find(|d| {
-        let test = d.join("long file name.test");
+        let test = d.join(name);
         let ok = std::fs::create_dir_all(d).is_ok() && std::fs::write(&test, "").is_ok();
         let _ = std::fs::remove_file(test);
         ok
     })
+}
+
+/// Where the bookmarks are kept: with the rest, or, where there are no long
+/// file names, in the same folder without the rest.
+fn marks_folder(profile: Option<&PathBuf>) -> Option<PathBuf> {
+    if let Some(p) = profile {
+        return Some(p.clone());
+    }
+    folder_for("TEST.TMP")
+}
+
+/// A word that no page can guess.
+fn secret() -> String {
+    use std::hash::{BuildHasher, RandomState};
+    (0..2u8).map(|i| format!("{:016x}", RandomState::new().hash_one(i))).collect()
 }
 
 fn run(hab: HAB) -> Result<(), String> {
@@ -2025,6 +2320,7 @@ fn run(hab: HAB) -> Result<(), String> {
             return Ok(());
         }
     }
+    let marks_file = marks_folder(profile.as_ref().filter(|_| temporary.is_none())).map(|d| d.join(bookmarks::FILE));
     let logins = profile.clone();
     forget_logins(&logins);
     let pem = match (&o.ca, &profile) {
@@ -2042,6 +2338,8 @@ fn run(hab: HAB) -> Result<(), String> {
             .ok_or("no folder for the certificates: set TEMP to one")?
         }
     };
+
+    let (marks, wrong) = Bookmarks::load(marks_file);
 
     let classes: [(&std::ffi::CStr, PFNWP, ULONG); 4] =
         [(c"Web64", Some(client_proc), CS_SIZEREDRAW | CS_CLIPCHILDREN), (c"Web64.View", Some(view_proc), CS_CLIPSIBLINGS), (c"Web64.Tabs", Some(tabs_proc), CS_SIZEREDRAW), (c"Web64.Bar", Some(tools::bar_proc), CS_SIZEREDRAW)];
@@ -2071,7 +2369,7 @@ fn run(hab: HAB) -> Result<(), String> {
         tools: Tools::new(pm::child(client, name(1).ptr(), "", WS_CLIPSIBLINGS, ID_TOOLS as ULONG), pm::child(client, name(3).ptr(), "", 0, ID_BAR as ULONG)),
         strip: pm::child(client, name(2).ptr(), "", WS_VISIBLE, ID_TABS as ULONG),
         address: pm::child(client, WC_ENTRYFIELD, "", ES_MARGIN | ES_AUTOSCROLL | WS_VISIBLE, ID_URL as ULONG),
-        buttons: [button("Back", ID_BACK, Icon::Back), button("Forward", ID_FORWARD, Icon::Forward), button("Reload", ID_RELOAD, Icon::Reload), button("Home", ID_HOME, Icon::Home), button("Menu", ID_MENU, Icon::Menu)],
+        buttons: [button("Back", ID_BACK, Icon::Back), button("Forward", ID_FORWARD, Icon::Forward), button("Reload", ID_RELOAD, Icon::Reload), button("Home", ID_HOME, Icon::Home), button("Menu", ID_MENU, Icon::Menu), button("Bookmark", ID_STAR, Icon::Star), button("Bookmarks", ID_MARKS, Icon::Bookmarks)],
         bars: [bar(SBS_VERT, ID_VBAR), bar(SBS_HORZ, ID_HBAR)],
         scroll: Cell::default(),
         measuring: Cell::new(false),
@@ -2100,6 +2398,9 @@ fn run(hab: HAB) -> Result<(), String> {
         page_full: Cell::new(false),
         letters,
         settings: RefCell::new(Settings::load(profile.as_deref())),
+        bookmarks: RefCell::new(marks),
+        listed: RefCell::default(),
+        secret: secret(),
         ca: o.ca.clone(),
     }));
     send(a.address, EM_SETTEXTLIMIT, mpfromlong(2000), MPVOID);
@@ -2145,6 +2446,9 @@ fn run(hab: HAB) -> Result<(), String> {
     unsafe { WinSetFocus(HWND_DESKTOP, a.page.hwnd) };
     if let Some(l) = &a.letters {
         l.own(client);
+    }
+    if let Some(e) = wrong {
+        a.modal(|| pm::message(frame, NAME, &format!("The bookmarks cannot be read, and new ones will not be kept:\n\n{e}"), MB_OK | MB_ICONEXCLAMATION));
     }
 
     let mut q = QMSG::default();

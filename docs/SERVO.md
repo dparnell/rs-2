@@ -1,7 +1,7 @@
 # A modern 64-bit browser: Servo
 
 An investigation (2026-12-19) into running a current web engine as a native
-64-bit rs2 program. **Recommendation: port Servo.** Stages 1 to 5 are done:
+64-bit rs2 program. **Recommendation: port Servo.** All six stages are done:
 WEB64 ("WEB64" below) is a PM browser on Servo, and rs2's standard browser.
 
 Where rs2 is today: WebRS2 ([BROWSER.md](BROWSER.md)) is our own 32-bit
@@ -278,6 +278,19 @@ of an element pointed at in the developer tools is shown (Servo dropped it at
 the first box that was another element's); and what the developer tools ask of
 pages (`devtools/debugger.js`, put into servo-script).
 
+**Bookmarks.** The star beside the address, or Ctrl+D, makes the page a
+bookmark, with a name and, if wanted, a folder; on a page that is one it
+offers to edit or remove it. The button next to it has the bookmarks, folders
+as submenus (30 of each, the rest on the page of all). Ctrl+Shift+O shows that
+page, to edit and remove, import and export. They are in `BOOKMARK.HTM`, in
+the bookmark file format that other browsers import and export; folders in
+folders of an imported file become one, "outer / inner". The name fits FAT, so
+bookmarks are kept in the folder `WEB64` also where the rest is not. If no
+drive can be written, as for a browser started from the CD, they last until it
+ends; `WEB64PROFILE` can name a folder on another drive. The page's links have
+a random word in them that web pages do not know, so those cannot change
+anything (`bookmarks.rs`, and "Bookmarks" in `main.rs`).
+
 ### Developer tools
 
 | Keys | |
@@ -340,7 +353,7 @@ Not done:
 - Arabic, Chinese, Japanese and Korean text shows boxes: rs2 has no fonts
   for them
 - IndexedDB (off in Servo 0.9.0), WebGL, video and sound, printing,
-  bookmarks and a list of past pages
+  a list of past pages
 - a style sheet within a shadow tree is sometimes left out when a page is the
   first one loaded (seen before the developer tools, too); a reload shows it
 - Servo itself does not do CSS masks: Wikipedia's icons are black squares
