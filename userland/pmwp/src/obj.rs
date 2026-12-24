@@ -45,6 +45,8 @@ pub const OPEN_SETTINGS: u32 = 2;
 pub const OPEN_RUNNING: u32 = 4;
 pub const OPEN_TREE: u32 = 101;
 pub const OPEN_DETAILS: u32 = 102;
+/// rs2's own: a folder's Explorer view (explorer.rs).
+pub const OPEN_EXPLORER: u32 = 0x6400;
 
 const F_RESTORING: u32 = 1;
 const F_DELETED: u32 = 2;
@@ -680,6 +682,7 @@ fn view_from_name(v: &[u8]) -> Option<u32> {
         b"RUNNING" => OPEN_RUNNING,
         b"TREE" => OPEN_TREE,
         b"DETAILS" => OPEN_DETAILS,
+        b"EXPLORER" => OPEN_EXPLORER,
         _ => parse_dec(v)?,
     })
 }

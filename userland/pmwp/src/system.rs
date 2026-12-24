@@ -718,14 +718,16 @@ extern "C" fn wpAddSysFdrMenuPage(o: usize, nb: u32) -> u32 {
 const ID_DEFICON: u16 = 1304;
 const ID_DEFTREE: u16 = 1305;
 const ID_DEFDETAILS: u16 = 1306;
+const ID_DEFEXPLORER: u16 = 1308;
 
 /// The view folders open in when they have no default of their own
-/// (`PM_Workplace` `DefFolderView`: ICON, TREE or DETAILS).
+/// (`PM_Workplace` `DefFolderView`: ICON, TREE, DETAILS or EXPLORER).
 pub fn default_folder_view() -> u32 {
     let v: Vec<u8> = prf_read(HINI_USER, b"PM_Workplace", b"DefFolderView").unwrap_or_default().into_iter().take_while(|&c| c != 0).collect();
     match v.as_slice() {
         b"TREE" => obj::OPEN_TREE,
         b"DETAILS" => obj::OPEN_DETAILS,
+        b"EXPLORER" => obj::OPEN_EXPLORER,
         _ => obj::OPEN_CONTENTS,
     }
 }
@@ -734,6 +736,7 @@ pub fn set_default_folder_view(view: u32) {
     let t: &[u8] = match view {
         obj::OPEN_TREE => b"TREE\0",
         obj::OPEN_DETAILS => b"DETAILS\0",
+        obj::OPEN_EXPLORER => b"EXPLORER\0",
         _ => b"ICON\0",
     };
     prf_write(HINI_USER, b"PM_Workplace", b"DefFolderView", Some(t));
@@ -743,6 +746,7 @@ fn defview_init(h: u32) {
     check(h, match default_folder_view() {
         obj::OPEN_TREE => ID_DEFTREE,
         obj::OPEN_DETAILS => ID_DEFDETAILS,
+        obj::OPEN_EXPLORER => ID_DEFEXPLORER,
         _ => ID_DEFICON,
     }, true);
 }
@@ -758,6 +762,7 @@ extern "C" fn defview_page_proc(h: u32, msg: u32, a: u32, b: u32) -> u32 {
                 ID_DEFICON => set_default_folder_view(obj::OPEN_CONTENTS),
                 ID_DEFTREE => set_default_folder_view(obj::OPEN_TREE),
                 ID_DEFDETAILS => set_default_folder_view(obj::OPEN_DETAILS),
+                ID_DEFEXPLORER => set_default_folder_view(obj::OPEN_EXPLORER),
                 _ => {}
             }
             0
@@ -775,10 +780,11 @@ extern "C" fn defview_page_proc(h: u32, msg: u32, a: u32, b: u32) -> u32 {
 
 extern "C" fn wpAddSysFdrDefViewPage(o: usize, nb: u32) -> u32 {
     let tpl = crate::pm::template(book::page_frame(), alloc::vec![
-        group(b"Default folder view", (4, 58, 120, 58)),
+        group(b"Default folder view", (4, 44, 120, 72)),
         radio(b"~Icon", (10, 94, 100), ID_DEFICON, true),
         radio(b"~Tree", (10, 80, 100), ID_DEFTREE, false),
         radio(b"~Details", (10, 66, 100), ID_DEFDETAILS, false),
+        radio(b"~Explorer", (10, 52, 100), ID_DEFEXPLORER, false),
         push(b"~Default", (4, 2), ID_DEFAULT),
     ]);
     let page = book::make_page(nb, defview_page_proc, &tpl, o);

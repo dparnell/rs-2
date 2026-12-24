@@ -26,6 +26,7 @@ mod connections;
 mod delete;
 mod desktop;
 mod dnd;
+mod explorer;
 mod exports;
 mod filejob;
 #[path = "../../rs2shell/src/fileops.rs"]

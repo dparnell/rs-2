@@ -10,7 +10,7 @@ use alloc::vec::Vec;
 use crate::classes_gen::m;
 use crate::methods;
 use crate::obj::{self, OBJSTYLE_NOCOPY, OBJSTYLE_NODELETE, OBJSTYLE_NOLINK, OBJSTYLE_NOMOVE, OBJSTYLE_NOSETTINGS};
-use crate::obj::{OPEN_CONTENTS, OPEN_DEFAULT, OPEN_DETAILS, OPEN_RUNNING, OPEN_SETTINGS, OPEN_TREE};
+use crate::obj::{OPEN_CONTENTS, OPEN_DEFAULT, OPEN_DETAILS, OPEN_EXPLORER, OPEN_RUNNING, OPEN_SETTINGS, OPEN_TREE};
 use crate::pm::*;
 use crate::view;
 use crate::wps::{self, Impl};
@@ -91,6 +91,9 @@ const OPENWITH_MAX: u32 = 24;
 const MENUID_OPENEDITOR: u32 = MENUID_OPENWITH + OPENWITH_MAX;
 /// Open as for .ISO files: mount it as a drive, or open the drive it is.
 const MENUID_MOUNT: u32 = 0x643c;
+/// rs2's own view: Open as Explorer view, and a window changed to it.
+pub const MENUID_EXPLORER: u32 = 0x643d;
+pub const MENUID_CHANGETOEXPLORER: u32 = 0x643e;
 /// Create another's Default, and from the class's templates.
 const MENUID_CREATEDEFAULT: u32 = 0x6440;
 const MENUID_CREATEFROM: u32 = 0x6441;
@@ -324,6 +327,7 @@ fn open_menu(o: usize, flags: u32) -> Option<Menu<'static>> {
             (CTXT_ICON, WPMENUID_ICON, &b"~Icon view"[..]),
             (CTXT_TREE, WPMENUID_TREE, b"~Tree view"),
             (CTXT_DETAILS, WPMENUID_DETAILS, b"~Details view"),
+            (CTXT_TREE, MENUID_EXPLORER, b"~Explorer view"),
         ] {
             if flags & bit != 0 {
                 open.push(Menu::Item(id as u16, text, true));
@@ -386,6 +390,7 @@ fn open_menu(o: usize, flags: u32) -> Option<Menu<'static>> {
     let view = match obj::call(m::WPObject::wpQueryDefaultView, &[t]) as u32 {
         OPEN_TREE => WPMENUID_TREE,
         OPEN_DETAILS => WPMENUID_DETAILS,
+        OPEN_EXPLORER => MENUID_EXPLORER,
         OPEN_RUNNING => WPMENUID_PROGRAM,
         _ => WPMENUID_ICON,
     } as u16;
@@ -551,13 +556,14 @@ pub fn popup_items(o: usize, kind: u32) -> Vec<Menu<'static>> {
     }
     if in_view && views {
         let w = view::find_client(crate::arrange::menu_client());
-        let now = w.map_or(0, |w| view::wins()[w].view);
+        let now = w.map_or(0, view::shown_view);
         let mut v = Vec::new();
         if folder {
             for (bit, view, id, text) in [
                 (CTXT_ICON, OPEN_CONTENTS, WPMENUID_CHANGETOICON, &b"~Icon view"[..]),
                 (CTXT_TREE, OPEN_TREE, WPMENUID_CHANGETOTREE, b"~Tree view"),
                 (CTXT_DETAILS, OPEN_DETAILS, WPMENUID_CHANGETODETAILS, b"~Details view"),
+                (CTXT_TREE, OPEN_EXPLORER, MENUID_CHANGETOEXPLORER, b"~Explorer view"),
             ] {
                 if flags & bit != 0 && now != view {
                     v.push(Menu::Item(id as u16, text, true));
@@ -671,7 +677,7 @@ fn help_items() -> Vec<Menu<'static>> {
 
 /// The items of a pull-down of a folder window's menu bar: `folder` is
 /// the window's folder, `sel` the objects selected in it, `view` its
-/// view (OPEN_CONTENTS, OPEN_TREE or OPEN_DETAILS).
+/// view (OPEN_CONTENTS, OPEN_TREE, OPEN_DETAILS or OPEN_EXPLORER).
 pub fn pulldown_items(id: u32, folder: usize, sel: &[usize], view: u32) -> Vec<Menu<'static>> {
     let ff = filter_flags(folder);
     let style = obj::call(m::WPObject::wpQueryStyle, &[folder]) as u32;
@@ -738,6 +744,7 @@ pub fn pulldown_items(id: u32, folder: usize, sel: &[usize], view: u32) -> Vec<M
                 Menu::Item(WPMENUID_CHANGETOICON as u16, b"~Icon view", view != OPEN_CONTENTS),
                 Menu::Item(WPMENUID_CHANGETOTREE as u16, b"~Tree view", view != OPEN_TREE),
                 Menu::Item(WPMENUID_CHANGETODETAILS as u16, b"~Details view", view != OPEN_DETAILS),
+                Menu::Item(MENUID_CHANGETOEXPLORER as u16, b"~Explorer view", view != OPEN_EXPLORER),
                 Menu::Sep,
             ];
             if ff & CTXT_SORT != 0 {
@@ -817,7 +824,7 @@ pub fn append(menu: u32, items: &[Menu]) {
 /// The selected objects of the view the menu came from (or the object
 /// alone).
 fn selection(o: usize, frame: u32) -> Vec<usize> {
-    view::wins().iter().position(|w| w.frame == frame).map_or(alloc::vec![o], |w| view::selected(w, o))
+    view::by_frame(frame).map_or(alloc::vec![o], |w| view::selected(w, o))
 }
 
 fn view_of(o: usize, view: u32) {
@@ -831,6 +838,7 @@ extern "C" fn wpMenuItemSelected(o: usize, frame: u32, id: u32) -> u32 {
         WPMENUID_ICON => view_of(o, OPEN_CONTENTS),
         WPMENUID_TREE => view_of(o, OPEN_TREE),
         WPMENUID_DETAILS => view_of(o, OPEN_DETAILS),
+        MENUID_EXPLORER => view_of(o, OPEN_EXPLORER),
         WPMENUID_PROGRAM => view_of(o, OPEN_RUNNING),
         MENUID_MOUNT => crate::iso::open(&wps::path_of(behind(o)).unwrap_or_default()),
         MENUID_OPENEDITOR => crate::fs::open_in_editor(behind(o)),
@@ -859,7 +867,7 @@ extern "C" fn wpMenuItemSelected(o: usize, frame: u32, id: u32) -> u32 {
             post(HWND_DESKTOP, WM_RS2_WINLIST, 0, 0);
         }
         MENUID_RENAME => {
-            if let Some(w) = view::wins().iter().position(|w| w.frame == frame && frame != 0) {
+            if let Some(w) = view::by_frame(frame) {
                 view::rename(w, o);
             }
         }

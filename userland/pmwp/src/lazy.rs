@@ -86,7 +86,7 @@ fn op_of(pdinfo: u32) -> u32 {
 /// The view a menu acts in: the one whose frame is `frame`, else one
 /// showing `o` (or its folder).
 pub fn view_for(o: usize, frame: u32) -> Option<usize> {
-    if let Some(w) = wins().iter().position(|w| w.frame == frame && w.view != obj::OPEN_SETTINGS) {
+    if let Some(w) = view::by_frame(frame).filter(|&w| wins()[w].view != obj::OPEN_SETTINGS) {
         return Some(w);
     }
     let f = obj::folder_of(o);

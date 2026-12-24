@@ -743,6 +743,11 @@ pub fn populate_method() -> usize {
     __m_wpPopulate as usize
 }
 
+/// WPFolder's own wpOpen.
+pub fn open_method() -> usize {
+    __m_folder_open as usize
+}
+
 /// Put back into a folder's content an object that its populate does
 /// not find (on disk or among its abstract objects), without telling the
 /// views: they are filled again after a populate.
@@ -916,14 +921,7 @@ pub fn watch_drives() {
     let lost = old & !map;
     let on_lost = |p: &[u8]| p.len() >= 2 && p[1] == b':' && p[0].is_ascii_alphabetic() && lost & 1 << (p[0].to_ascii_uppercase() - b'A') != 0;
     if lost != 0 {
-        let frames: Vec<u32> = crate::view::wins()
-            .iter()
-            .filter(|w| !w.desktop && w.obj != 0 && wps::path_of(w.obj).is_some_and(|p| on_lost(&p)))
-            .map(|w| w.frame)
-            .collect();
-        for f in frames {
-            crate::view::close_frame(f);
-        }
+        crate::view::close_lost(&|o| wps::path_of(o).is_some_and(|p| on_lost(&p)));
         let objs: Vec<usize> = wps::awake().iter().filter(|e| on_lost(&e.path)).map(|e| e.obj).collect();
         for o in objs {
             wps::unregister(o);

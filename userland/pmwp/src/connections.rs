@@ -118,6 +118,11 @@ fn share_type(unc: &str) -> u32 {
     unsafe { SHARE_TYPES.iter().find(|(u, _)| u.eq_ignore_ascii_case(unc)).map_or(0, |x| x.1) }
 }
 
+/// Whether a share's folder is a print queue: it has no files to show.
+pub fn is_queue(o: usize) -> bool {
+    share_type(&path_text(o)) == 1
+}
+
 // ---- Network ----
 
 extern "C" fn network_page_proc(h: u32, msg: u32, a: u32, b: u32) -> u32 {

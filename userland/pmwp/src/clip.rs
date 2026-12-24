@@ -580,7 +580,7 @@ pub fn keys(w: usize, a: u32, b: u32) -> bool {
                 unsafe { WinAlarm(HWND_DESKTOP, 2) };
             }
         }
-        _ => paste(wins()[w].obj),
+        _ => paste(view::shown_folder(w)),
     }
     true
 }

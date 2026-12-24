@@ -281,7 +281,7 @@ pub fn selected(folder: usize, frame: u32, id: u32) -> bool {
     if !arrange_ids.contains(&id) && !undo_ids.contains(&id) {
         return false;
     }
-    let views: Vec<usize> = match wins().iter().position(|w| w.frame == frame && w.obj == folder) {
+    let views: Vec<usize> = match view::by_frame(frame).filter(|&w| wins()[w].obj == folder) {
         Some(w) => alloc::vec![w],
         None => (0..wins().len()).filter(|&w| wins()[w].obj == folder && wins()[w].view == OPEN_CONTENTS).collect(),
     };

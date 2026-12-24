@@ -210,6 +210,10 @@ fn target(w: usize, rec: u32) -> usize {
         return wins()[w].obj;
     }
     let o = view::obj_of_rec(w, rec);
+    // Beside an Explorer's tree is no folder.
+    if o == 0 && wins()[w].host != 0 && wins()[w].view == obj::OPEN_TREE {
+        return 0;
+    }
     let dragged = source().is_some_and(|s| s.client == wins()[w].client && s.objs == [o]);
     if o != 0 && !dragged { o } else { wins()[w].obj }
 }
@@ -233,6 +237,10 @@ pub fn drag_over(w: usize, cdi: u32, between: bool) -> u32 {
     let r = if repositioning(w, pdinfo, to) {
         let locked = source().is_some_and(|s| s.objs.iter().any(|&o| locked(o)));
         mp(if locked { DOR_NODROP } else { DOR_DROP }, DO_MOVE)
+    } else if to == 0 && wins()[w].host != 0 {
+        // Beside an Explorer's tree: not here ("never" would be for all of
+        // the tree).
+        mp(DOR_NODROP, 0)
     } else if to == 0 {
         // Find Results' background takes nothing.
         mp(DOR_NEVERDROP, 0)
@@ -352,7 +360,7 @@ extern "C" fn wpDrop(_o: usize, _cnr: u32, _pdinfo: u32, _item: u32) -> u32 {
 
 /// Whether `inner` is `outer` or within it (folders by path, the others
 /// by their folders).
-fn within(inner: usize, outer: usize) -> bool {
+pub fn within(inner: usize, outer: usize) -> bool {
     let mut o = inner;
     for _ in 0..64 {
         if o == 0 {

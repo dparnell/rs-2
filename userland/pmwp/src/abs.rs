@@ -549,22 +549,30 @@ fn not_ready(drive: u32) -> bool {
     (unsafe { os2::DosQueryFSInfo(drive, 1, a.as_mut_ptr(), 18) }) == 21
 }
 
-/// A drive's settings are its own; its other views are its root
-/// folder's (icon, tree or details view).
-extern "C" fn disk_open(obj: usize, cnr: u32, view: u32, param: u32) -> u32 {
-    if view == obj::OPEN_SETTINGS {
-        return som::call_parent(wps::ccd("WPDisk"), wps::cd("WPObject"), m::WPObject::wpOpen, &[obj, cnr as usize, view as usize, param as usize]) as u32;
-    }
-    // An empty drive: say so, rather than open an empty window.
+/// An empty drive: say so, rather than show an empty window. False if the
+/// user gives up. `owner`: the window that waits for the answer (0: none).
+pub fn ask_ready(obj: usize, owner: u32) -> bool {
     const MB_RETRYCANCEL: u32 = 0x0002;
     const MB_ERROR: u32 = 0x0040;
     const MBID_RETRY: u32 = 4;
     let drive = dd(obj).drive;
     while drive != 0 && drive <= 26 && not_ready(drive) {
         let t = alloc::format!("The disk drive {}: is not ready. Put a disk in the drive, or choose Cancel.", (b'@' + drive as u8) as char);
-        if crate::pm::message(0, t.as_bytes(), &obj::title(obj), MB_RETRYCANCEL | MB_ERROR) != MBID_RETRY {
-            return 0;
+        if crate::pm::message(owner, t.as_bytes(), &obj::title(obj), MB_RETRYCANCEL | MB_ERROR) != MBID_RETRY {
+            return false;
         }
+    }
+    true
+}
+
+/// A drive's settings are its own; its other views are its root
+/// folder's (icon, tree or details view).
+extern "C" fn disk_open(obj: usize, cnr: u32, view: u32, param: u32) -> u32 {
+    if view == obj::OPEN_SETTINGS {
+        return som::call_parent(wps::ccd("WPDisk"), wps::cd("WPObject"), m::WPObject::wpOpen, &[obj, cnr as usize, view as usize, param as usize]) as u32;
+    }
+    if !ask_ready(obj, 0) {
+        return 0;
     }
     let root = root_of(obj);
     if root == 0 {

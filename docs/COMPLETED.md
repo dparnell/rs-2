@@ -962,6 +962,8 @@ file (docs/WIN32.md).
   std programs, bookmarks and history in WEB64
 - done (2026-12-24): CD and DVD images as drives (ARCHITECTURE.md "Disc
   images"): MOUNT, and opening an .ISO file in the Workplace Shell
+- done (2026-12-24): an Explorer view for the Workplace Shell's folders: tree
+  and details in one window (WPS.md)
 
 ## LAN requester
 

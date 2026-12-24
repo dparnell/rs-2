@@ -18,7 +18,7 @@ use alloc::vec::Vec;
 use crate::book;
 use crate::classes_gen::m;
 use crate::methods;
-use crate::obj::{self, OPEN_CONTENTS, OPEN_DEFAULT, OPEN_DETAILS, OPEN_TREE};
+use crate::obj::{self, OPEN_CONTENTS, OPEN_DEFAULT, OPEN_DETAILS, OPEN_EXPLORER, OPEN_TREE};
 use crate::pm::*;
 
 
@@ -99,7 +99,7 @@ fn owner(h: u32) -> usize {
 
 // ---- Page 1: icon view ----
 
-const ID_OPEN: u16 = 521; // .. 523: icon, details, tree
+const ID_OPEN: u16 = 521; // .. 524: icon, details, tree, Explorer
 const ID_FORMAT: u16 = 530; // .. 532
 const ID_SIZE: u16 = 533; // .. 535
 const ID_FONTNAME: u16 = 536;
@@ -117,7 +117,7 @@ extern "C" fn view1_proc(h: u32, msg: u32, a: u32, b: u32) -> u32 {
             unsafe { WinSetWindowULong(h, QWL_USER, b) };
             let o = b as usize;
             let v = obj::call(m::WPObject::wpQueryDefaultView, &[o]) as u32;
-            check(h, match v { OPEN_DETAILS => ID_OPEN + 1, OPEN_TREE => ID_OPEN + 2, _ => ID_OPEN }, true);
+            check(h, match v { OPEN_DETAILS => ID_OPEN + 1, OPEN_TREE => ID_OPEN + 2, OPEN_EXPLORER => ID_OPEN + 3, _ => ID_OPEN }, true);
             let f = crate::fs::view_flags(o);
             check(h, ID_FORMAT + icon_format(f).min(2) as u16, true);
             check(h, ID_SIZE + icon_size(f).min(2) as u16, true);
@@ -152,8 +152,8 @@ extern "C" fn view1_proc(h: u32, msg: u32, a: u32, b: u32) -> u32 {
             if o == 0 {
                 return 0;
             }
-            if (ID_OPEN..ID_OPEN + 3).contains(&id) {
-                let v = [OPEN_CONTENTS, OPEN_DETAILS, OPEN_TREE][(id - ID_OPEN) as usize];
+            if (ID_OPEN..ID_OPEN + 4).contains(&id) {
+                let v = [OPEN_CONTENTS, OPEN_DETAILS, OPEN_TREE, OPEN_EXPLORER][(id - ID_OPEN) as usize];
                 obj::call(m::WPObject::wpSetDefaultView, &[o, v as usize]);
             } else if (ID_FORMAT..ID_FORMAT + 3).contains(&id) {
                 set_flags(o, 3, (id - ID_FORMAT) as u32);
@@ -169,14 +169,15 @@ extern "C" fn view1_proc(h: u32, msg: u32, a: u32, b: u32) -> u32 {
 
 extern "C" fn wpAddFolderView1Page(o: usize, nb: u32) -> u32 {
     let tpl = template(book::page_frame(), alloc::vec![
-        book::label(b"Open the folder in:", (6, 106, 110)),
-        radio(b"~Icon view", (10, 94, 100), ID_OPEN, true),
-        radio(b"~Details view", (10, 82, 100), ID_OPEN + 1, false),
-        radio(b"~Tree view", (10, 70, 100), ID_OPEN + 2, false),
-        book::label(b"Icon view format:", (120, 106, 110)),
-        radio(b"~As placed", (124, 94, 100), ID_FORMAT, true),
-        radio(b"~Flowed", (124, 82, 100), ID_FORMAT + 1, false),
-        radio(b"~Non-flowed", (124, 70, 100), ID_FORMAT + 2, false),
+        book::label(b"Open the folder in:", (6, 114, 110)),
+        radio(b"~Icon view", (10, 102, 100), ID_OPEN, true),
+        radio(b"~Details view", (10, 90, 100), ID_OPEN + 1, false),
+        radio(b"~Tree view", (10, 78, 100), ID_OPEN + 2, false),
+        radio(b"~Explorer view", (10, 66, 100), ID_OPEN + 3, false),
+        book::label(b"Icon view format:", (120, 114, 110)),
+        radio(b"~As placed", (124, 102, 100), ID_FORMAT, true),
+        radio(b"~Flowed", (124, 90, 100), ID_FORMAT + 1, false),
+        radio(b"~Non-flowed", (124, 78, 100), ID_FORMAT + 2, false),
         book::label(b"Icons:", (6, 50, 110)),
         radio(b"~Normal size", (10, 38, 70), ID_SIZE, true),
         radio(b"~Small size", (84, 38, 70), ID_SIZE + 1, false),

@@ -4,7 +4,8 @@
 //!   folder's objects in icon or details view (each record keeps its
 //!   object in R_KEY), or its folders in tree view (expanding as they
 //!   are opened); the desktop (WPDesktop's view) covers the screen below
-//!   every other window;
+//!   every other window; an Explorer window (explorer.rs) has two of
+//!   them, each in a client window of its own;
 //! - settings notebooks: a frame with a notebook (WC_NOTEBOOK) the
 //!   object fills with wpAddSettingsPages.
 //!
@@ -24,9 +25,9 @@
 use alloc::vec::Vec;
 
 use crate::classes_gen::m;
-use crate::obj::{self, OPEN_CONTENTS, OPEN_DEFAULT, OPEN_DETAILS, OPEN_SETTINGS, OPEN_TREE};
+use crate::obj::{self, OPEN_CONTENTS, OPEN_DEFAULT, OPEN_DETAILS, OPEN_EXPLORER, OPEN_SETTINGS, OPEN_TREE};
 use crate::pm::*;
-use crate::{abs, som, util, wps};
+use crate::{abs, explorer, som, util, wps};
 use crate::util::ui;
 
 unsafe extern "C" {
@@ -73,6 +74,9 @@ pub struct Win {
     /// A window of found objects that belongs to an object (a printer's
     /// job view): its pop-up menu is that object's.
     pub owner: usize,
+    /// A pane of an Explorer window: that window (the frame's client;
+    /// 0: a window of its own).
+    pub host: u32,
 }
 
 static mut WINS: Vec<Win> = Vec::new();
@@ -86,6 +90,7 @@ static mut OLD_CNR: usize = 0;
 const CLASS: &[u8] = b"WPS_View\0";
 pub const ID_CHILD: u32 = 100;
 const CN_EXPANDTREE_: u32 = 117;
+const CN_COLLAPSETREE: u32 = 116;
 const CN_HELP: u32 = 118;
 const CMA_ICON: u32 = 0x0800;
 const CM_SETANIMATIONICON: u32 = 0x0365;
@@ -110,7 +115,7 @@ pub fn wins() -> &'static mut Vec<Win> {
     unsafe { &mut WINS }
 }
 
-fn hab() -> u32 {
+pub fn hab() -> u32 {
     unsafe { WinQueryAnchorBlock(HWND_DESKTOP) }
 }
 
@@ -132,7 +137,28 @@ fn find_cnr(cnr: u32) -> Option<usize> {
 }
 
 pub fn find(obj: usize, view: u32) -> Option<usize> {
-    wins().iter().position(|w| w.obj == obj && w.view == view)
+    if view == OPEN_EXPLORER {
+        return wins().iter().position(|w| w.host != 0 && w.obj == obj && w.view == OPEN_DETAILS);
+    }
+    wins().iter().position(|w| w.host == 0 && w.obj == obj && w.view == view)
+}
+
+/// The view menus and commands of a frame are for (of an Explorer
+/// window: the pane the user works in).
+pub fn by_frame(frame: u32) -> Option<usize> {
+    let w = wins().iter().position(|w| frame != 0 && w.frame == frame)?;
+    if wins()[w].host != 0 { explorer::active_of(wins()[w].host) } else { Some(w) }
+}
+
+/// The view a window is to the user.
+pub fn shown_view(w: usize) -> u32 {
+    if wins()[w].host != 0 { OPEN_EXPLORER } else { wins()[w].view }
+}
+
+/// The folder a window is about: an Explorer's tree is part of the
+/// window that shows the folder beside it.
+pub fn shown_folder(w: usize) -> usize {
+    if wins()[w].host != 0 { explorer::shown(wins()[w].host) } else { wins()[w].obj }
 }
 
 /// The window an object's view has (0: none).
@@ -148,20 +174,20 @@ pub fn activate(frame: u32) {
     }
 }
 
-fn new_frame(title: &[u8], desktop: bool) -> (u32, u32) {
+pub fn new_frame(title: &[u8], desktop: bool, class: &[u8]) -> (u32, u32) {
     ensure_class();
     let t = z(title);
     let mut fcf = if desktop { 0 } else { FCF_TITLEBAR | FCF_SYSMENU | FCF_SIZEBORDER | FCF_MINMAX | FCF_TASKLIST };
     let mut client = 0;
     let frame = unsafe {
-        WinCreateStdWindow(HWND_DESKTOP, 0, &mut fcf, CLASS.as_ptr(), if desktop { b"\0".as_ptr() } else { t.as_ptr() }, WS_CLIPCHILDREN, 0, 1, &mut client)
+        WinCreateStdWindow(HWND_DESKTOP, 0, &mut fcf, class.as_ptr(), if desktop { b"\0".as_ptr() } else { t.as_ptr() }, WS_CLIPCHILDREN, 0, 1, &mut client)
     };
     // F1 in the view: the help manager tells the client (HM_ERROR).
     crate::help::associate(frame);
     (frame, client)
 }
 
-fn place(frame: u32, n: i32, w: i32, h: i32) {
+pub fn place(frame: u32, n: i32, w: i32, h: i32) {
     let (sw, sh) = screen();
     let (cx, cy) = (w.min(sw - 40), h.min(sh - 40));
     let x = (40 + n * 28) % (sw - cx).max(1);
@@ -312,7 +338,7 @@ pub fn desktop_client() -> u32 {
 
 pub fn open_folder(folder: usize, _cnr: u32, view: u32, _param: u32) -> u32 {
     let view = match view {
-        OPEN_DETAILS | OPEN_TREE => view,
+        OPEN_DETAILS | OPEN_TREE | OPEN_EXPLORER => view,
         _ => OPEN_CONTENTS,
     };
     if let Some(i) = find(folder, view) {
@@ -321,6 +347,9 @@ pub fn open_folder(folder: usize, _cnr: u32, view: u32, _param: u32) -> u32 {
             activate(f);
         }
         return f;
+    }
+    if view == OPEN_EXPLORER {
+        return explorer::open(folder);
     }
     let desktop = view == OPEN_CONTENTS && wps::is(folder, "WPDesktop") && !wins().iter().any(|w| w.desktop);
     let mut title = line_title(folder);
@@ -365,7 +394,7 @@ pub fn set_results(w: usize, title: &[u8], found: Vec<usize>) {
 /// A view window (a frame with a container) of a folder or of found
 /// objects.
 fn make_view(folder: usize, view: u32, title: &[u8], desktop: bool, found: Option<Vec<usize>>, owner: usize) -> u32 {
-    let (frame, client) = new_frame(title, desktop);
+    let (frame, client) = new_frame(title, desktop, CLASS);
     if frame == 0 {
         return 0;
     }
@@ -374,22 +403,8 @@ fn make_view(folder: usize, view: u32, title: &[u8], desktop: bool, found: Optio
     if !desktop && folder != 0 && crate::usermenu::menu_bar(folder) {
         add_menu_bar(frame);
     }
-    let cnr = unsafe {
-        WinCreateWindow(client, WC_CONTAINER, b"\0".as_ptr(), WS_VISIBLE | CCS_EXTENDSEL, 0, 0, 10, 10, client, HWND_TOP, ID_CHILD, core::ptr::null(), core::ptr::null())
-    };
-    unsafe { OLD_CNR = WinSubclassWindow(cnr, cnr_proc) as usize };
-    wins().push(Win { obj: folder, view, frame, client, child: cnr, recs: Vec::new(), desktop, fields: false, height: 0, found, owner });
-    let w = wins().len() - 1;
-    let mut ci = [0u32; 23];
-    ci[0] = 92;
-    // Owner drawing: shadows' titles (see draw_item); the rest as the
-    // folder's View settings say.
-    ci[5] = CA_OWNERDRAW | crate::viewset::attr(folder, view, desktop);
-    send(cnr, CM_SETCNRINFO, ci.as_ptr() as u32, CMA_FLWINDOWATTR);
-    if view == OPEN_DETAILS {
-        add_fields(w);
-    }
-    set_colors(w);
+    let w = add_container(folder, view, frame, client, desktop, found, owner, 0);
+    let cnr = wins()[w].child;
     let (sw, sh) = screen();
     if desktop {
         unsafe {
@@ -414,8 +429,49 @@ fn make_view(folder: usize, view: u32, title: &[u8], desktop: bool, found: Optio
     frame
 }
 
+/// The container of a view, in its client window.
+fn add_container(folder: usize, view: u32, frame: u32, client: u32, desktop: bool, found: Option<Vec<usize>>, owner: usize, host: u32) -> usize {
+    // One folder at a time in an Explorer's tree.
+    let select = if host != 0 && view == OPEN_TREE { CCS_SINGLESEL } else { CCS_EXTENDSEL };
+    let cnr = unsafe {
+        WinCreateWindow(client, WC_CONTAINER, b"\0".as_ptr(), WS_VISIBLE | select, 0, 0, 10, 10, client, HWND_TOP, ID_CHILD, core::ptr::null(), core::ptr::null())
+    };
+    unsafe { OLD_CNR = WinSubclassWindow(cnr, cnr_proc) as usize };
+    wins().push(Win { obj: folder, view, frame, client, child: cnr, recs: Vec::new(), desktop, fields: false, height: 0, found, owner, host });
+    let w = wins().len() - 1;
+    let mut ci = [0u32; 23];
+    ci[0] = 92;
+    // Owner drawing: shadows' titles (see draw_item); the rest as the
+    // folder's View settings say.
+    ci[5] = CA_OWNERDRAW | crate::viewset::attr(folder, view, desktop);
+    send(cnr, CM_SETCNRINFO, ci.as_ptr() as u32, CMA_FLWINDOWATTR);
+    if view == OPEN_DETAILS {
+        add_fields(w);
+    }
+    set_colors(w);
+    w
+}
+
+/// A pane of an Explorer window (`host`): its client window. It is not
+/// filled yet.
+pub fn add_pane(frame: u32, host: u32, id: u32, folder: usize, view: u32) -> u32 {
+    ensure_class();
+    let client = unsafe { WinCreateWindow(host, CLASS.as_ptr() as u32, b"\0".as_ptr(), WS_VISIBLE | WS_CLIPCHILDREN, 0, 0, 10, 10, host, HWND_TOP, id, core::ptr::null(), core::ptr::null()) };
+    add_container(folder, view, frame, client, false, None, 0, host);
+    client
+}
+
+/// The details pane of an Explorer window has another folder: its
+/// columns, colours and content.
+pub fn show_content(w: usize) {
+    send(wins()[w].child, CM_REMOVEDETAILFIELDINFO, 0, mp(0, CMA_FREE | CMA_INVALIDATE));
+    add_fields(w);
+    set_colors(w);
+    fill(w);
+}
+
 /// An object's title on one line, for a title bar (CR LF is one break).
-fn line_title(o: usize) -> Vec<u8> {
+pub fn line_title(o: usize) -> Vec<u8> {
     let mut t = obj::title(o);
     let mut cr = false;
     t.retain(|&b| !(core::mem::replace(&mut cr, b == b'\r') && b == b'\n'));
@@ -427,6 +483,7 @@ fn view_suffix(view: u32) -> &'static [u8] {
     match view {
         OPEN_DETAILS => b" - Details View",
         OPEN_TREE => b" - Tree View",
+        OPEN_EXPLORER => b" - Explorer View",
         OPEN_SETTINGS => b" - Properties",
         _ => b" - Icon View",
     }
@@ -489,9 +546,10 @@ fn add_fields(w: usize) {
     wins()[w].fields = true;
 }
 
+const CM_REMOVEDETAILFIELDINFO: u32 = 0x0345;
+
 /// A folder's View settings changed: its open views take them.
 pub fn restyle(folder: usize) {
-    const CM_REMOVEDETAILFIELDINFO: u32 = 0x0345;
     for w in 0..wins().len() {
         let win = &wins()[w];
         if win.obj != folder || win.view == OPEN_SETTINGS || win.desktop {
@@ -591,7 +649,7 @@ fn details_of(o: usize) -> (Vec<u8>, Vec<u8>, u32, u32, u32) {
 }
 
 /// Insert records (each under its parent, or at the top level).
-fn insert_recs(w: usize, list: &[(usize, u32)]) -> Vec<u32> {
+pub fn insert_recs(w: usize, list: &[(usize, u32)]) -> Vec<u32> {
     let cnr = wins()[w].child;
     let mut made = Vec::new();
     for &(o, parent) in list {
@@ -625,7 +683,13 @@ fn insert_recs(w: usize, list: &[(usize, u32)]) -> Vec<u32> {
         let ri: [u32; 6] = [24, if parent == 0 { next_after(w, r) } else { CMA_END }, parent, 0, 1, 1];
         send(cnr, CM_INSERTRECORD, r, ri.as_ptr() as u32);
     }
-    unsafe { WinInvalidateRect(cnr, core::ptr::null(), 1) };
+    if wins()[w].view == OPEN_CONTENTS {
+        // (Icons get their places first: place_icons.)
+        unsafe { WinInvalidateRect(cnr, core::ptr::null(), 1) };
+    } else {
+        // The records were inserted without it: the scroll bars follow.
+        send(cnr, CM_INVALIDATERECORD, 0, mp(0, CMA_REPOSITION));
+    }
     made
 }
 
@@ -647,7 +711,7 @@ fn insert(w: usize, objs: &[usize]) {
 /// Whether an object is in use: a view of it is open, or its program
 /// runs.
 fn in_use(o: usize) -> bool {
-    wins().iter().any(|w| w.obj == o && !w.desktop) || crate::launch::is_running(o) || obj::call(m::WPObject::wpFindUseItem, &[o, obj::USAGE_OPENVIEW as usize, 0]) != 0
+    wins().iter().any(|w| w.obj == o && !w.desktop && w.host == 0) || crate::launch::is_running(o) || obj::call(m::WPObject::wpFindUseItem, &[o, obj::USAGE_OPENVIEW as usize, 0]) != 0
 }
 
 /// A folder's record shows its open icon while a view of it is open, its
@@ -722,11 +786,19 @@ fn menu_emphasis(w: usize, objs: &[usize], on: bool) {
     }
 }
 
+/// Empty a view.
+pub fn clear(w: usize) {
+    send(wins()[w].child, CM_REMOVERECORD, 0, mp(0, CMA_FREE | CMA_INVALIDATE));
+    wins()[w].recs.clear();
+}
+
 /// Fill a folder view from the folder's content.
 pub fn fill(w: usize) {
-    let cnr = wins()[w].child;
-    send(cnr, CM_REMOVERECORD, 0, mp(0, CMA_FREE | CMA_INVALIDATE));
-    wins()[w].recs.clear();
+    clear(w);
+    if wins()[w].view == OPEN_TREE && wins()[w].host != 0 {
+        explorer::fill_tree(w);
+        return;
+    }
     if wins()[w].view == OPEN_TREE {
         fill_tree(w);
         return;
@@ -748,7 +820,7 @@ pub fn fill(w: usize) {
 // ---- Tree views ----
 
 /// What a tree record opens into: a folder, or a drive's root folder.
-fn tree_folder(o: usize) -> usize {
+pub fn tree_folder(o: usize) -> usize {
     if wps::is(o, "WPFolder") {
         o
     } else if wps::is(o, "WPDisk") {
@@ -789,6 +861,9 @@ fn add_subfolders(w: usize, folder: usize, parent: u32) {
     // A tree whose folder says SHOWALLINTREEVIEW=YES shows every object.
     let all = crate::fs::shows_all_in_tree(wins()[w].obj);
     let kids: Vec<usize> = visible_content(folder).into_iter().filter(|&o| all || tree_folder(o) != 0).collect();
+    // Those made while the folder populated (the Drives folder's drives)
+    // are there already.
+    let kids: Vec<usize> = kids.into_iter().filter(|&o| !wins()[w].recs.iter().any(|r| r.parent == parent && r.obj == o)).collect();
     let list: Vec<(usize, u32)> = kids.iter().map(|&o| (o, parent)).collect();
     let made = insert_recs(w, &list);
     // A placeholder under each folder: it may have objects of its own.
@@ -1157,7 +1232,7 @@ fn add_to_tree(w: usize, folder: usize, o: usize) {
 
 /// Whether a tree record of `o` opens into `folder`, which is awake: a
 /// drive or a shadow (nothing is woken to find out).
-fn stands_for(o: usize, folder: usize) -> bool {
+pub fn stands_for(o: usize, folder: usize) -> bool {
     if wps::is(o, "WPDisk") {
         wps::is(folder, "WPRootFolder") && wps::path_of(folder).is_some_and(|p| p.first() == abs::drive_letter(o).as_ref())
     } else {
@@ -1214,6 +1289,12 @@ pub fn read_done(folder: usize, refill: bool, placed: bool) {
 /// A folder's windows say that it is being read.
 pub fn show_reading(folder: usize, on: bool) {
     for w in wins().iter().filter(|w| w.obj == folder && w.view != OPEN_SETTINGS && !w.desktop) {
+        if w.host != 0 {
+            if w.view == OPEN_DETAILS {
+                explorer::set_title(w.host, on);
+            }
+            continue;
+        }
         let mut t = line_title(folder);
         t.extend_from_slice(view_suffix(w.view));
         if on {
@@ -1259,8 +1340,9 @@ pub fn removed(folder: usize, o: usize) {
         send(wins()[w].child, CM_REMOVERECORD, tops.as_ptr() as u32, mp(tops.len() as u32, CMA_FREE | CMA_INVALIDATE));
         wins()[w].recs.retain(|r| !gone.contains(&r.rec));
     }
-    // Its own views close.
-    let own: Vec<u32> = wins().iter().filter(|w| w.obj == o && !w.desktop).map(|w| w.frame).collect();
+    // Its own views close; an Explorer window goes to another folder.
+    explorer::removed(folder, o);
+    let own: Vec<u32> = wins().iter().filter(|w| w.obj == o && !w.desktop && w.host == 0).map(|w| w.frame).collect();
     for f in own {
         close_frame(f);
     }
@@ -1293,12 +1375,15 @@ pub fn changed(o: usize) {
             let list = [rec.rec];
             send(cnr, CM_INVALIDATERECORD, list.as_ptr() as u32, mp(1, CMA_TEXTCHANGED));
         }
-        if wins()[w].obj == o && !wins()[w].desktop {
+        if wins()[w].obj == o && !wins()[w].desktop && wins()[w].host == 0 {
             let mut t = line_title(o);
             t.extend_from_slice(view_suffix(wins()[w].view));
             let t = z(&t);
             unsafe { WinSetWindowText(wins()[w].frame, t.as_ptr()) };
         }
+    }
+    if wps::is(o, "WPFolder") {
+        explorer::retitle();
     }
 }
 
@@ -1310,20 +1395,43 @@ pub fn refresh(folder: usize) {
     for w in 0..wins().len() {
         if wins()[w].obj == folder && wins()[w].view != OPEN_SETTINGS {
             fill(w);
+        } else if wins()[w].host != 0 && wins()[w].view == OPEN_TREE && !crate::reader::reading(folder) {
+            // Folders other programs made in it.
+            for &o in crate::fs::content_now(folder).to_vec().iter().filter(|&&o| visible(o) && tree_folder(o) != 0) {
+                add_to_tree(w, folder, o);
+            }
         }
     }
 }
 
+/// Close the windows of folders `gone` says are going (their drive is);
+/// an Explorer window shows the drives instead.
+pub fn close_lost(gone: &dyn Fn(usize) -> bool) {
+    let lost: Vec<(u32, u32)> = wins().iter().filter(|w| !w.desktop && w.obj != 0 && gone(w.obj)).map(|w| (w.frame, w.host)).collect();
+    for (frame, host) in lost {
+        if host != 0 { explorer::leave(host, 0) } else { close_frame(frame) }
+    }
+}
+
 pub fn close_frame(frame: u32) {
-    if let Some(i) = wins().iter().position(|w| w.frame == frame) {
+    let mut objs = Vec::new();
+    // (An Explorer window has two views.)
+    while let Some(i) = wins().iter().position(|w| w.frame == frame) {
         let w = wins().remove(i);
         crate::arrange::forget(w.client);
         crate::lazy::view_closing(w.client);
         if w.view != OPEN_SETTINGS {
             send(w.child, CM_REMOVERECORD, 0, mp(0, CMA_FREE));
         }
-        unsafe { WinDestroyWindow(w.frame) };
-        update_use(w.obj);
+        objs.push(w.obj);
+    }
+    if objs.is_empty() {
+        return;
+    }
+    explorer::forget(frame);
+    unsafe { WinDestroyWindow(frame) };
+    for o in objs {
+        update_use(o);
     }
 }
 
@@ -1356,7 +1464,7 @@ pub fn open_settings(o: usize) -> u32 {
     }
     let mut title = line_title(o);
     title.extend_from_slice(b" - Properties");
-    let (frame, client) = new_frame(&title, false);
+    let (frame, client) = new_frame(&title, false, CLASS);
     if frame == 0 {
         return 0;
     }
@@ -1364,7 +1472,7 @@ pub fn open_settings(o: usize) -> u32 {
     let nb = unsafe {
         WinCreateWindow(client, WC_NOTEBOOK, b"\0".as_ptr(), WS_VISIBLE | 0x0001 | 0x0010, 0, 0, 10, 10, client, HWND_TOP, ID_CHILD, core::ptr::null(), core::ptr::null())
     };
-    wins().push(Win { obj: o, view: OPEN_SETTINGS, frame, client, child: nb, recs: Vec::new(), desktop: false, fields: false, height: 0, found: None, owner: 0 });
+    wins().push(Win { obj: o, view: OPEN_SETTINGS, frame, client, child: nb, recs: Vec::new(), desktop: false, fields: false, height: 0, found: None, owner: 0, host: 0 });
     let w = wins().len() - 1;
     let (sw, sh) = screen();
     unsafe { send(frame, 0x0047, obj::call(m::WPObject::wpQueryIcon, &[o]) as u32, 0) };
@@ -1484,6 +1592,9 @@ extern "C" fn cnr_proc(h: u32, msg: u32, a: u32, b: u32) -> u32 {
     if msg == WM_CHAR && a & KC_VIRTUALKEY != 0 && a & KC_KEYUP == 0 {
         if let Some(w) = find_cnr(h) {
             let vk = b >> 16;
+            if wins()[w].host != 0 && a & KC_ALT == 0 && explorer::key(w, vk) {
+                return 1;
+            }
             let cur = send(h, CM_QUERYRECORDEMPHASIS, CMA_FIRST, CRA_CURSORED);
             let o = if cur != 0 && cur != 0xffff_ffff { obj_of_rec(w, cur) } else { 0 };
             let frame = wins()[w].frame;
@@ -1498,7 +1609,7 @@ extern "C" fn cnr_proc(h: u32, msg: u32, a: u32, b: u32) -> u32 {
                     return 1;
                 }
                 VK_F5 => {
-                    let f = wins()[w].obj;
+                    let f = shown_folder(w);
                     if f != 0 {
                         refresh(f);
                     } else {
@@ -1507,7 +1618,10 @@ extern "C" fn cnr_proc(h: u32, msg: u32, a: u32, b: u32) -> u32 {
                     return 1;
                 }
                 VK_F10 if a & KC_SHIFT != 0 && (o != 0 || wins()[w].obj != 0) => {
-                    let (target, kind) = if o != 0 { (o, crate::menu::MENU_OBJECTPOPUP) } else { (wins()[w].obj, crate::menu::MENU_OPENVIEWPOPUP) };
+                    if wins()[w].host != 0 {
+                        explorer::set_active(wins()[w].host, wins()[w].client);
+                    }
+                    let (target, kind) = if o != 0 { (o, crate::menu::MENU_OBJECTPOPUP) } else { (shown_folder(w), crate::menu::MENU_OPENVIEWPOPUP) };
                     let mut p = [PointL { x: 40, y: 40 }];
                     if cur != 0 && cur != 0xffff_ffff {
                         // QUERYRECORDRECT: cb, pRecord, fRightSplitWindow, fsExtent.
@@ -1526,6 +1640,11 @@ extern "C" fn cnr_proc(h: u32, msg: u32, a: u32, b: u32) -> u32 {
             }
         }
     }
+    if msg == WM_SETFOCUS && b & 0xffff != 0 {
+        if let Some(w) = find_cnr(h).filter(|&w| wins()[w].host != 0) {
+            explorer::set_active(wins()[w].host, wins()[w].client);
+        }
+    }
     let old: WndProc = unsafe { core::mem::transmute(OLD_CNR) };
     old(h, msg, a, b)
 }
@@ -1535,11 +1654,11 @@ extern "C" fn cnr_proc(h: u32, msg: u32, a: u32, b: u32) -> u32 {
 /// The pull-down of a folder window's menu bar that dropped last: its
 /// client, the pull-down's id and the objects selected then.
 static mut BAR: (u32, u32, Vec<usize>) = (0, 0, Vec::new());
-const WM_INITMENU: u32 = 0x0033;
-const WM_MENUEND: u32 = 0x0035;
+pub const WM_INITMENU: u32 = 0x0033;
+pub const WM_MENUEND: u32 = 0x0035;
 const WS_MAXIMIZED: u32 = 0x0080_0000;
 
-fn add_menu_bar(frame: u32) {
+pub fn add_menu_bar(frame: u32) {
     let tpl = crate::menu::menu_bar_template();
     unsafe { WinCreateMenu(frame, tpl.as_ptr()) };
     send(frame, WM_UPDATEFRAME, FCF_MENU, 0);
@@ -1580,7 +1699,8 @@ pub fn update_menu_bars() {
         if win.desktop || win.obj == 0 || !matches!(win.view, OPEN_CONTENTS | OPEN_DETAILS | OPEN_TREE) {
             continue;
         }
-        let on = crate::usermenu::menu_bar(win.obj);
+        // An Explorer window goes from folder to folder: the system's.
+        let on = if win.host != 0 { crate::usermenu::system_menu_bar() } else { crate::usermenu::menu_bar(win.obj) };
         set_menu_bar(w, on);
     }
 }
@@ -1594,9 +1714,12 @@ fn selection(w: usize) -> Vec<usize> {
 /// A pull-down of the menu bar drops: its items for the folder and the
 /// selected objects.
 fn init_pulldown(w: usize, id: u32, menu: u32) {
+    if wins()[w].host != 0 {
+        explorer::set_active(wins()[w].host, wins()[w].client);
+    }
     let sel = selection(w);
     crate::arrange::set_menu_client(wins()[w].client);
-    let items = crate::menu::pulldown_items(id, wins()[w].obj, &sel, wins()[w].view);
+    let items = crate::menu::pulldown_items(id, wins()[w].obj, &sel, shown_view(w));
     crate::menu::fill_menu(menu, &items);
     let o = sel.first().copied().unwrap_or(0);
     if id == crate::menu::WPMENUID_SELECTEDPULLDOWN && o != 0 {
@@ -1614,7 +1737,7 @@ fn init_pulldown(w: usize, id: u32, menu: u32) {
 /// Change a folder window to another view (the View pull-down): the new
 /// view takes the old window's place.
 fn change_view(w: usize, view: u32) {
-    if wins()[w].view == view {
+    if shown_view(w) == view {
         return;
     }
     // The desktop stays; the view gets a window of its own.
@@ -1622,17 +1745,19 @@ fn change_view(w: usize, view: u32) {
         obj::call(m::WPObject::wpViewObject, &[wins()[w].obj, 0, view as usize, 0]);
         return;
     }
-    let (folder, old) = (wins()[w].obj, wins()[w].frame);
+    let (folder, old) = (shown_folder(w), wins()[w].frame);
     let mut swp = Swp::default();
     unsafe { WinQueryWindowPos(old, &mut swp) };
     let f = open_folder(folder, 0, view, 0);
-    if f != 0 && f != old {
+    if is_desktop(f) {
+        close_frame(old);
+    } else if f != 0 && f != old {
         unsafe { WinSetWindowPos(f, HWND_TOP, swp.x, swp.y, swp.cx, swp.cy, SWP_MOVE | SWP_SIZE | SWP_ZORDER | SWP_ACTIVATE | SWP_SHOW) };
         close_frame(old);
     }
 }
 
-fn select_all(w: usize, on: bool) {
+pub fn select_all(w: usize, on: bool) {
     let cnr = wins()[w].child;
     for r in wins()[w].recs.iter() {
         send(cnr, CM_SETRECORDEMPHASIS, r.rec, mp(on as u32, CRA_SELECTED as u32));
@@ -1642,12 +1767,16 @@ fn select_all(w: usize, on: bool) {
 /// Commands of a folder's view, from its menu bar or its pop-up menu.
 fn view_command(w: usize, id: u32) -> bool {
     use crate::menu::*;
+    // An Explorer window's commands are for the folder it shows.
+    let w = if wins()[w].host != 0 { explorer::list_of(wins()[w].host).unwrap_or(w) } else { w };
     match id {
         WPMENUID_SELALL => select_all(w, true),
         WPMENUID_DESELALL => select_all(w, false),
         WPMENUID_CHANGETOICON => change_view(w, OPEN_CONTENTS),
         WPMENUID_CHANGETOTREE => change_view(w, OPEN_TREE),
         WPMENUID_CHANGETODETAILS => change_view(w, OPEN_DETAILS),
+        MENUID_CHANGETOEXPLORER => change_view(w, OPEN_EXPLORER),
+        WPMENUID_OPENPARENT if wins()[w].host != 0 => explorer::up(wins()[w].host),
         WPMENUID_OPENPARENT => {
             let p = obj::folder_of(wins()[w].obj);
             if p != 0 {
@@ -1667,7 +1796,7 @@ pub fn locate(o: usize) {
         return;
     }
     obj::call(m::WPObject::wpViewObject, &[f, 0, OPEN_DEFAULT as usize, 0]);
-    let Some(w) = wins().iter().position(|w| w.obj == f && w.view != OPEN_SETTINGS) else { return };
+    let Some(w) = wins().iter().position(|w| w.obj == f && w.view != OPEN_SETTINGS && (w.host == 0 || w.view == OPEN_DETAILS)) else { return };
     let r = record_of(w, o);
     if r != 0 {
         let cnr = wins()[w].child;
@@ -1767,7 +1896,11 @@ extern "C" fn client_proc(h: u32, msg: u32, a: u32, b: u32) -> u32 {
                 CN_ENTER => {
                     // NOTIFYRECORDENTER: hwndCnr, fKey, pRecord.
                     let o = obj_of_rec(w, rd(b, 8));
-                    if o != 0 {
+                    if o != 0 && wins()[w].host != 0 {
+                        if !explorer::enter(w, rd(b, 8), o) {
+                            obj::call(m::WPObject::wpViewObject, &[o, wins()[w].child as usize, OPEN_DEFAULT as usize, 0]);
+                        }
+                    } else if o != 0 {
                         let (folder, frame) = (wins()[w].obj, wins()[w].frame);
                         obj::call(m::WPObject::wpViewObject, &[o, wins()[w].child as usize, OPEN_DEFAULT as usize, 0]);
                         // The folder's self-close setting.
@@ -1782,6 +1915,14 @@ extern "C" fn client_proc(h: u32, msg: u32, a: u32, b: u32) -> u32 {
                     if o == 0 && wins()[w].obj == 0 {
                         return 0;
                     }
+                    // Beside an Explorer's tree: the menu of the folder
+                    // the window shows.
+                    let host = wins()[w].host;
+                    let w = if host != 0 && o == 0 { explorer::list_of(host).unwrap_or(w) } else { w };
+                    let h = wins()[w].client;
+                    if host != 0 {
+                        explorer::set_active(host, h);
+                    }
                     let (target, kind) = if o != 0 { (o, crate::menu::MENU_OBJECTPOPUP) } else { (wins()[w].obj, crate::menu::MENU_OPENVIEWPOPUP) };
                     let p = pointer_pos();
                     obj::call(m::WPObject::wpDisplayMenu, &[target, wins()[w].frame as usize, h as usize, &p as *const PointL as usize, kind as usize, 0]);
@@ -1789,6 +1930,15 @@ extern "C" fn client_proc(h: u32, msg: u32, a: u32, b: u32) -> u32 {
                 }
                 CN_EXPANDTREE_ => {
                     expand(w, b);
+                    0
+                }
+                CN_COLLAPSETREE if wins()[w].host != 0 => {
+                    explorer::collapsed(w, b);
+                    0
+                }
+                // NOTIFYRECORDEMPHASIS: hwndCnr, pRecord, fEmphasisMask.
+                CN_EMPHASIS if wins()[w].host != 0 => {
+                    explorer::emphasis(w, rd(b, 4), rd(b, 8));
                     0
                 }
                 // F1: help on the object with the cursor, or the folder.
@@ -1852,7 +2002,7 @@ extern "C" fn client_proc(h: u32, msg: u32, a: u32, b: u32) -> u32 {
             }
             if o != 0 {
                 let w = find_client(h);
-                if w.is_some_and(|w| wins()[w].obj == o && view_command(w, a & 0xffff)) {
+                if w.is_some_and(|w| shown_folder(w) == o && view_command(w, a & 0xffff)) {
                     return 0;
                 }
                 let frame = w.map_or(0, |w| wins()[w].frame);
@@ -1941,7 +2091,9 @@ extern "C" fn client_proc(h: u32, msg: u32, a: u32, b: u32) -> u32 {
 
 /// Start editing a record's title in place.
 pub fn rename(w: usize, o: usize) {
-    let rec = record_of(w, o);
+    // The one with the cursor, where a tree has the object twice.
+    let cur = send(wins()[w].child, CM_QUERYRECORDEMPHASIS, CMA_FIRST, CRA_CURSORED);
+    let rec = if obj_of_rec(w, cur) == o { cur } else { record_of(w, o) };
     if rec == 0 {
         return;
     }
