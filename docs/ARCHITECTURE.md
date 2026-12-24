@@ -540,7 +540,11 @@ spare block's dirty flag as IBM does: set and flushed before the first write
 of a mount, cleared by DosShutdown after everything is out, and left alone if
 it was set at mount (CHKDSK /F clears it). FAT keeps the boot sector's flag
 the same way, on volumes that write lazily: bit 0 of byte 25h, where OS/2's
-kernel has it (FatDirtyBitToggle), byte 41h on FAT32. exFAT has VolumeDirty
+kernel has it (FatDirtyBitToggle), byte 41h on FAT32. FAT32's FSInfo sector,
+from which other systems take the number of free clusters, says "not known"
+from a mount's first change of the FAT on (so a stick pulled out has no wrong
+count, and the next system counts), and gets the count at DosShutdown if it is
+known by then. exFAT has VolumeDirty
 in its boot sector (outside the boot checksum), set at the first change and
 cleared at DosShutdown. JFS mounts such a volume
 read-only. A JFS log another system left in use is replayed at mount

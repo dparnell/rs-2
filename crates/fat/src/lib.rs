@@ -183,6 +183,12 @@ pub struct Volume<D: BlockDevice> {
     /// Next cluster to try when allocating.
     hint: u32,
     free_count: Option<u32>,
+    /// FAT32's FSInfo sector, which has the number of free clusters for the
+    /// next system that mounts the volume (0: none).
+    fsinfo: u32,
+    /// This mount has marked FSInfo's count as not known, before its first
+    /// change of the FAT.
+    fsinfo_unknown: bool,
     readonly: bool,
     /// Files grow without zeros in the new part (`grow_raw`).
     raw: bool,
@@ -289,6 +295,8 @@ impl<D: BlockDevice> Volume<D> {
             label,
             hint: 2,
             free_count: None,
+            fsinfo: if fat_type == FatType::Fat32 && (1..reserved).contains(&(rd16(&bs, 48) as u32)) { rd16(&bs, 48) as u32 } else { 0 },
+            fsinfo_unknown: false,
             readonly: false,
             raw: false,
             fat_cache: core::cell::RefCell::new(Vec::new()),
@@ -377,9 +385,32 @@ impl<D: BlockDevice> Volume<D> {
         Ok(())
     }
 
-    /// Everything is on the disk: clear the flag, if this mount set it. A
-    /// later write sets it again.
+    /// Put the number of free clusters and the next one to try into
+    /// FAT32's FSInfo sector, if it has one (0xffffffff: not known).
+    fn write_fsinfo(&self, free: u32, next: u32) -> Result<()> {
+        let mut b = vec![0u8; self.bps as usize];
+        self.dev.read(self.fsinfo as u64, &mut b)?;
+        if rd32(&b, 0) != 0x4161_5252 || rd32(&b, 484) != 0x6141_7272 {
+            return Ok(());
+        }
+        if (rd32(&b, 488), rd32(&b, 492)) != (free, next) {
+            b[488..492].copy_from_slice(&free.to_le_bytes());
+            b[492..496].copy_from_slice(&next.to_le_bytes());
+            self.write_sector(self.fsinfo as u64, &b)?;
+        }
+        Ok(())
+    }
+
+    /// Everything is on the disk: FSInfo gets the count of free clusters,
+    /// if this mount changed it and knows it, and the dirty flag is
+    /// cleared, if this mount set it. A later write undoes both.
     pub fn mark_clean(&mut self) -> Result<()> {
+        if let (true, Some(free)) = (self.fsinfo_unknown, self.free_count) {
+            let next = if self.hint < self.clusters + 2 { self.hint } else { 2 };
+            self.write_fsinfo(free, next)?;
+            self.fsinfo_unknown = false;
+            self.dev.sync()?;
+        }
         if self.dirty.get() == DirtyState::Marked {
             self.write_dirty(false)?;
             self.dirty.set(DirtyState::Clean);
@@ -468,6 +499,12 @@ impl<D: BlockDevice> Volume<D> {
     }
 
     fn set_fat_entry(&mut self, c: u32, v: u32) -> Result<()> {
+        // A count that is wrong is worse than none: a disk taken out, or a
+        // power failure, leaves one that others count again.
+        if self.fsinfo != 0 && !self.fsinfo_unknown {
+            self.write_fsinfo(u32::MAX, u32::MAX)?;
+            self.fsinfo_unknown = true;
+        }
         let bps = self.bps;
         let mut sec = vec![0u8; bps as usize];
         for copy in 0..self.fats {
@@ -1819,6 +1856,47 @@ mod tests {
             w.clear_dirty().unwrap();
             assert!(!w.is_dirty().unwrap());
         }
+    }
+
+    /// FAT32's FSInfo: the count is right after a clean shutdown and not
+    /// known while the volume is in use.
+    #[test]
+    fn fsinfo_follows_the_mount() {
+        let count = |v: &Volume<Mem>| rd32(&v.dev.0.borrow()[512..1024], 488);
+        let mut v = sample(FatType::Fat32, 80 << 20);
+        let now = Timestamp::new(2026, 12, 24, 12, 0, 0);
+        assert_eq!(count(&v), u32::MAX);
+        // Not counted: it stays unknown.
+        v.mark_clean().unwrap();
+        assert_eq!(count(&v), u32::MAX);
+        let free = v.info().unwrap().free_clusters;
+        v.mark_clean().unwrap();
+        assert_eq!(count(&v), free);
+        // Another mount (another system's count is there): only a change
+        // of the FAT makes it unknown.
+        let mut w = Volume::mount(v.dev).unwrap();
+        w.track_dirty();
+        w.create_file("EMPTY", 0, now).unwrap();
+        assert_eq!(count(&w), free);
+        w.delete("A.TXT").unwrap();
+        assert_eq!(count(&w), u32::MAX);
+        let more = w.info().unwrap().free_clusters;
+        assert!(more > free);
+        w.mark_clean().unwrap();
+        assert_eq!(count(&w), more);
+        assert_eq!(w.count_free().unwrap(), more);
+        assert!(!w.is_dirty().unwrap());
+        // Written to again after that.
+        w.delete("C.TXT").unwrap();
+        assert_eq!(count(&w), u32::MAX);
+        // No FSInfo sector: nothing is written where it would be.
+        w.dev.0.borrow_mut()[48..50].copy_from_slice(&[0xff, 0xff]);
+        w.dev.0.borrow_mut()[512..1024].fill(0);
+        let mut x = Volume::mount(w.dev).unwrap();
+        x.delete("DIR\\B.TXT").unwrap();
+        x.info().unwrap();
+        x.mark_clean().unwrap();
+        assert!(x.dev.0.borrow()[512..1024].iter().all(|&b| b == 0));
     }
 
     #[test]
