@@ -13,7 +13,10 @@
 //! the ELF way (`DT_NEEDED`, the DLL's module name) has plain undefined
 //! symbols too: those are looked up in the needed DLLs, in order (C++
 //! programs and LIBCXX64, docs/CXX64.md). A data symbol `RS2_APPTYPE` (a u32)
-//! gives a program's type (3 = PM; 2, window compatible, by default).
+//! gives a program's type (3 = PM; 2, window compatible, by default); so do
+//! the ELF header's flags, if not 0.
+//! A program (not a DLL) may also be an `ET_EXEC` file, for its link
+//! address only: Go's linker writes those (docs/GO.md).
 //! A DLL that exports `_DLL_InitTerm` has it called as
 //! `unsigned long _DLL_InitTerm(unsigned long hmod, unsigned long flag)`
 //! (System V), once per process: flag 0 when the process starts using
@@ -27,6 +30,9 @@ use alloc::vec::Vec;
 
 use super::{err, Export, Format, Module, Object, Start, Target, Tls64};
 use crate::vm::{self, pag, AddressSpace, PageState, SegKind, SharedMem, PAGE, TILE};
+
+const ET_EXEC: u16 = 2;
+const ET_DYN: u16 = 3;
 
 const PT_LOAD: u32 = 1;
 const PT_DYNAMIC: u32 = 2;
@@ -246,7 +252,8 @@ fn static_tls(imports: &[Arc<Module>], size: u64, align: u64) -> Vec<(Arc<Module
 
 pub fn load(path: &str, data: Arc<[u8]>, dll: bool, specific: bool, mut space: Option<&mut AddressSpace>) -> Result<Arc<Module>, u32> {
     let d = &data[..];
-    if !is_elf64(d) || u16le(d, 16) != 3 {
+    let fixed = u16le(d, 16) == ET_EXEC;
+    if !is_elf64(d) || !(u16le(d, 16) == ET_DYN || fixed && !dll) {
         return Err(err::BAD_EXE_FORMAT);
     }
     let entry = u64le(d, 24);
@@ -273,8 +280,8 @@ pub fn load(path: &str, data: Arc<[u8]>, dll: bool, specific: bool, mut space: O
         }
     }
 
-    // Choose the base: the link address when it is free, else anywhere
-    // (the image is position independent).
+    // Choose the base: the link address when it is free, else anywhere (if
+    // the image is position independent).
     let base: u32 = if dll {
         match vm::reserve_shared(span, Some(lo as u32)) {
             Some(b) => b,
@@ -285,6 +292,9 @@ pub fn load(path: &str, data: Arc<[u8]>, dll: bool, specific: bool, mut space: O
         let fits = |b: u32| segs.iter().all(|s| sp.is_free(b + (s.vaddr - lo) as u32, s.memsz as u32));
         if fits(lo as u32) {
             lo as u32
+        } else if fixed {
+            crate::println!("{path}: the program's fixed address {lo:#x} is not free");
+            return Err(err::NOT_ENOUGH_MEMORY);
         } else {
             let mut b = vm::ARENA_START;
             while !fits(b) {
@@ -367,7 +377,10 @@ pub fn load(path: &str, data: Arc<[u8]>, dll: bool, specific: bool, mut space: O
     // Exports: the defined global symbols, numbered in symbol order.
     let mut exports = Vec::new();
     let mut names = BTreeMap::new();
-    let mut app_type = 2;
+    let mut app_type = match u32le(d, 48) {
+        t @ 1..=3 => t,
+        _ => 2,
+    };
     let mut init_term = None;
     let mut tls_module = None;
     let mut tls_symbols = BTreeMap::new();
