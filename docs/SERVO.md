@@ -184,7 +184,7 @@ same from an HTTPS server with a certificate authority of its own, given with
 https://servo.org/, with its web fonts.
 
 Times, in QEMU with 2 processors, which emulates the processor in software
-(real machines have not been tried): Servo has started after 1.0 s and the
+(no times have been taken on a real machine): Servo has started after 1.0 s and the
 local page is loaded after 1.6 s; the first real frame takes 9 to 11 s, nearly
 all of it probably llvmpipe compiling WebRender's shaders; after that an
 animated page of 1024x768 takes 310 ms a frame. Since stage 5 Mesa keeps
@@ -357,7 +357,9 @@ after 14 s, the next after 6 s (the processor is emulated).
 
 Not done:
 
-- no real machine has been tried, and no 3D hardware under the browser
+- it works on a real machine (a Surface, from the live USB stick,
+  2026-12-24), but its speed there has not been measured, and there is no 3D
+  hardware under the browser
 - Arabic, Chinese, Japanese and Korean text shows boxes: rs2 has no fonts
   for them
 - IndexedDB (off in Servo 0.9.0), WebGL, video and sound, printing
