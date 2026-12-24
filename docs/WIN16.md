@@ -1204,7 +1204,7 @@ files), WIN.INI ([IDAPI], [Borland Language Drivers], [Interbase],
 [Extensions]...), DELPHI.INI, RPTSMITH.INI, ODBC.INI, PROGMAN.INI and
 REG.DAT. The installed Delphi then starts from `C:\DELPHI\BIN`, designs,
 compiles and runs programs (checked on a system disk with only rs2's
-own files: `cargo xtask disk --system --size 300`, booted with
+own files: `cargo xtask disk --system --size 700`, booted with
 `--hdd IMG --boot-hdd` and the CD: install, reboot, Delphi, a button
 dropped on Form1, F9).
 
