@@ -85,6 +85,10 @@ int sigaltstack(const stack_t *__restrict, stack_t *__restrict);
 #define SA_RESTART 0x10000000
 #define SA_NODEFER 0x40000000
 #define SA_RESETHAND 0x80000000
+/* si_code of SIGSEGV. */
+#define SEGV_MAPERR 1
+#define SEGV_ACCERR 2
+
 #define SIG_BLOCK 0
 #define SIG_UNBLOCK 1
 #define SIG_SETMASK 2

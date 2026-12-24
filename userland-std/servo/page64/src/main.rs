@@ -151,7 +151,7 @@ fn run(o: Options) -> Result<(), String> {
         (ca, _) => ca,
     };
     let opts = Opts { certificate_path: ca, config_dir: profile, ..Default::default() };
-    let servo = ServoBuilder::default().opts(opts).event_loop_waker(Box::new(waker.clone())).build();
+    let servo = ServoBuilder::default().opts(opts).preferences(embed::preferences()).event_loop_waker(Box::new(waker.clone())).build();
     took("Servo started");
     let page = Rc::new(Page::default());
     let view = WebViewBuilder::new(&servo, context.clone()).url(o.url).delegate(page.clone()).build();

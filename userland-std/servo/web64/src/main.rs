@@ -2617,7 +2617,7 @@ fn run(hab: HAB) -> Result<(), String> {
     log::info!("{}", context.describe());
     let _ = a.context.set(Rc::new(context));
     let opts = Opts { certificate_path: Some(pem), config_dir: profile, ..Default::default() };
-    let preferences = Preferences { session_history_max_length: pages_kept(), devtools_server_enabled: true, ..Default::default() };
+    let preferences = Preferences { session_history_max_length: pages_kept(), devtools_server_enabled: true, ..embed::preferences() };
     // (So that pages' scrollbar-width and scrollbar-color count.)
     stylo_static_prefs::set_pref!("layout.css.scrollbar-styling.enabled", true);
     let servo = ServoBuilder::default().opts(opts).preferences(preferences).event_loop_waker(Box::new(Waker)).build();

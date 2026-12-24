@@ -233,10 +233,10 @@ index 6db8c42..0891c71 100644
  
 diff --git a/src/egl/drivers/rs2/egl_rs2.c b/src/egl/drivers/rs2/egl_rs2.c
 new file mode 100644
-index 0000000..73b8e6a
+index 0000000..cc58d50
 --- /dev/null
 +++ b/src/egl/drivers/rs2/egl_rs2.c
-@@ -0,0 +1,488 @@
+@@ -0,0 +1,592 @@
 +/*
 + * Copyright 2014-2023 Haiku, Inc.; 2026 rs2 authors
 + * SPDX-License-Identifier: MIT
@@ -262,6 +262,9 @@ index 0000000..73b8e6a
 +#include "pipe/p_defines.h"
 +#include "state_tracker/st_context.h"
 +#include "main/glthread.h"
++#include "main/mtypes.h"
++#include "main/texobj.h"
++#include "util/u_inlines.h"
 +#include "util/u_atomic.h"
 +
 +#include "rs2/rs2_sw_winsys.h"
@@ -300,6 +303,12 @@ index 0000000..73b8e6a
 +   _EGLSurface base;
 +   struct hgl_buffer *fb;
 +   struct pipe_fence_handle *throttle_fence;
++};
++
++struct rs2_egl_image {
++   _EGLImage base;
++   struct pipe_resource *texture;
++   GLenum internal_format;
 +};
 +
 +static void
@@ -465,6 +474,94 @@ index 0000000..73b8e6a
 +   return EGL_TRUE;
 +}
 +
++/* EGLImages of 2D textures (EGL_KHR_gl_texture_2D_image): the image keeps
++ * a reference to the texture's resource, which all contexts of the display
++ * can use, as they have one pipe_screen.
++ */
++static _EGLImage *
++rs2_create_image(_EGLDisplay *disp, _EGLContext *ctx, EGLenum target,
++                 EGLClientBuffer buffer, const EGLint *attr_list)
++{
++   if (target != EGL_GL_TEXTURE_2D_KHR) {
++      _eglError(EGL_BAD_PARAMETER, "eglCreateImageKHR");
++      return NULL;
++   }
++   if (!ctx) {
++      _eglError(EGL_BAD_CONTEXT, "eglCreateImageKHR");
++      return NULL;
++   }
++   _EGLImageAttribs attrs;
++   if (!_eglParseImageAttribList(&attrs, disp, attr_list))
++      return NULL;
++
++   struct st_context *st = rs2_egl_context(ctx)->ctx->st;
++   _mesa_glthread_finish(st->ctx);
++   struct gl_texture_object *obj =
++      _mesa_lookup_texture(st->ctx, (GLuint)(uintptr_t)buffer);
++   if (!obj || obj->Target != GL_TEXTURE_2D) {
++      _eglError(EGL_BAD_PARAMETER, "eglCreateImageKHR");
++      return NULL;
++   }
++   _mesa_test_texobj_completeness(st->ctx, obj);
++   struct gl_texture_image *glimg = obj->Image[0][0];
++   if (attrs.GLTextureLevel != 0 || !glimg || !glimg->pt) {
++      _eglError(EGL_BAD_MATCH, "eglCreateImageKHR");
++      return NULL;
++   }
++
++   struct rs2_egl_image *img = calloc(1, sizeof(*img));
++   if (!img) {
++      _eglError(EGL_BAD_ALLOC, "eglCreateImageKHR");
++      return NULL;
++   }
++   _eglInitImage(&img->base, disp);
++   img->internal_format = glimg->InternalFormat;
++   pipe_resource_reference(&img->texture, glimg->pt);
++   st->pipe->flush_resource(st->pipe, glimg->pt);
++   st_context_flush(st, 0, NULL, NULL, NULL);
++   st->ctx->Shared->HasExternallySharedImages = true;
++   return &img->base;
++}
++
++static EGLBoolean
++rs2_destroy_image(_EGLDisplay *disp, _EGLImage *image)
++{
++   struct rs2_egl_image *img = (struct rs2_egl_image *)image;
++   if (_eglPutImage(image)) {
++      pipe_resource_reference(&img->texture, NULL);
++      free(img);
++   }
++   return EGL_TRUE;
++}
++
++static bool
++rs2_get_egl_image(struct pipe_frontend_screen *fscreen, void *egl_image,
++                  struct st_egl_image *out)
++{
++   _EGLDisplay *disp = fscreen->frontend_private;
++   simple_mtx_lock(&disp->Mutex);
++   struct rs2_egl_image *img =
++      (struct rs2_egl_image *)_eglLookupImage(egl_image, disp);
++   if (img) {
++      out->texture = NULL;
++      pipe_resource_reference(&out->texture, img->texture);
++      out->format = img->texture->format;
++      out->internalformat = img->internal_format;
++   }
++   simple_mtx_unlock(&disp->Mutex);
++   return img != NULL;
++}
++
++static bool
++rs2_validate_egl_image(struct pipe_frontend_screen *fscreen, void *egl_image)
++{
++   _EGLDisplay *disp = fscreen->frontend_private;
++   simple_mtx_lock(&disp->Mutex);
++   bool valid = _eglLookupImage(egl_image, disp) != NULL;
++   simple_mtx_unlock(&disp->Mutex);
++   return valid;
++}
++
 +static EGLBoolean
 +rs2_add_config(_EGLDisplay *disp, EGLint id, EGLint alpha, EGLint depth,
 +               EGLint stencil)
@@ -562,6 +659,9 @@ index 0000000..73b8e6a
 +   dpy->ref_count = 1;
 +   dpy->disp = hgl_create_display(screen);
 +   disp->DriverData = dpy;
++   dpy->disp->fscreen->frontend_private = disp;
++   dpy->disp->fscreen->get_egl_image = rs2_get_egl_image;
++   dpy->disp->fscreen->validate_egl_image = rs2_validate_egl_image;
 +
 +   disp->ClientAPIs = 0;
 +   if (_eglIsApiValid(EGL_OPENGL_API))
@@ -584,6 +684,8 @@ index 0000000..73b8e6a
 +      disp->Extensions.KHR_gl_colorspace = EGL_TRUE;
 +   disp->Extensions.KHR_create_context = EGL_TRUE;
 +   disp->Extensions.KHR_reusable_sync = EGL_TRUE;
++   disp->Extensions.KHR_image_base = EGL_TRUE;
++   disp->Extensions.KHR_gl_texture_2D_image = EGL_TRUE;
 +
 +   rs2_add_config(disp, 1, 8, 24, 8);
 +   rs2_add_config(disp, 2, 0, 24, 8);
@@ -724,6 +826,8 @@ index 0000000..73b8e6a
 +   .CreatePbufferSurface = rs2_create_pbuffer_surface,
 +   .DestroySurface = rs2_destroy_surface,
 +   .SwapBuffers = rs2_swap_buffers,
++   .CreateImageKHR = rs2_create_image,
++   .DestroyImageKHR = rs2_destroy_image,
 +};
 diff --git a/src/egl/drivers/rs2/rs2_gl_public.c b/src/egl/drivers/rs2/rs2_gl_public.c
 new file mode 100644
@@ -1271,6 +1375,20 @@ index d40223f..ee3f589 100644
  #if defined(LVP_USE_WSI_PLATFORM) && !defined(VK_USE_PLATFORM_WIN32_KHR)
     .EXT_headless_surface                     = true,
  #endif
+diff --git a/src/gallium/include/frontend/api.h b/src/gallium/include/frontend/api.h
+index d589952..f145c50 100644
+--- a/src/gallium/include/frontend/api.h
++++ b/src/gallium/include/frontend/api.h
+@@ -299,6 +299,9 @@ struct pipe_frontend_drawable
+  */
+ struct pipe_frontend_screen
+ {
++   /* Private to the frontend (rs2: the _EGLDisplay). */
++   void *frontend_private;
++
+    struct pipe_screen *screen;
+ 
+    /**
 diff --git a/src/gallium/meson.build b/src/gallium/meson.build
 index 25e9511..b120c8a 100644
 --- a/src/gallium/meson.build

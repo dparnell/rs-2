@@ -1,8 +1,9 @@
 //! An OpenGL context for Servo to draw with, in a PM window or without one:
 //! a framebuffer object in a context of rs2's EGL.DLL (Mesa), which keeps
 //! the last picture for when the window is uncovered. Servo's own
-//! SoftwareRenderingContext goes through surfman, which looks for Wayland
-//! and X11 first and does not go on without them. WebGL would need surfman.
+//! SoftwareRenderingContext cannot draw in a window. WebGL's contexts are
+//! surfman's (patches/surfman-0.14.0.patch), on the same EGL display; their
+//! pictures become textures of this context through EGLImages.
 
 use std::cell::{Cell, RefCell};
 use std::ffi::{CStr, CString, c_char, c_void};
@@ -14,7 +15,8 @@ use dpi::PhysicalSize;
 use gleam::gl;
 use image::RgbaImage;
 use servo::{DeviceIntRect, RenderingContext};
-use surfman::{Error, WindowingApiError};
+use surfman::mesa_surfaceless::context::NativeContext;
+use surfman::{Adapter, Connection, Device, Error, Surface, SurfaceTexture, WindowingApiError};
 
 type Handle = *mut c_void;
 
@@ -131,6 +133,24 @@ pub struct Context {
     size: Cell<PhysicalSize<u32>>,
     target: RefCell<Target>,
     overlay: RefCell<Vec<Patch>>,
+    webgl: Option<Webgl>,
+}
+
+/// What surfman needs to make WebGL's pictures textures of this context.
+struct Webgl {
+    device: Device,
+    /// This context, as surfman sees it.
+    context: RefCell<surfman::Context>,
+}
+
+impl Webgl {
+    fn new(context: Handle, surface: Handle) -> Result<Webgl, Error> {
+        let connection = Connection::new()?;
+        let device = connection.create_device(&connection.create_adapter()?)?;
+        let native = NativeContext { egl_context: context, egl_read_surface: surface, egl_draw_surface: surface };
+        let context = unsafe { device.create_context_from_native_context(native)? };
+        Ok(Webgl { device, context: RefCell::new(context) })
+    }
 }
 
 /// A rectangle drawn over the picture when it is shown (not into it): x and
@@ -169,7 +189,15 @@ impl Context {
             if status != gl::FRAMEBUFFER_COMPLETE {
                 return Err(format!("incomplete framebuffer: {status:#x}"));
             }
-            Ok(Context { egl, display, context, surface, gleam, glow, size: Cell::new(size), target: RefCell::new(target), overlay: RefCell::default() })
+            let webgl = match Webgl::new(context, surface) {
+                Ok(w) => Some(w),
+                Err(e) => {
+                    log::warn!("no WebGL: {e:?}");
+                    None
+                }
+            };
+            let (size, target) = (Cell::new(size), RefCell::new(target));
+            Ok(Context { egl, display, context, surface, gleam, glow, size, target, overlay: RefCell::default(), webgl })
         }
     }
 
@@ -188,6 +216,9 @@ impl Drop for Context {
     fn drop(&mut self) {
         if self.make_current().is_ok() {
             self.target.borrow().delete(&*self.gleam);
+        }
+        if let Some(w) = &self.webgl {
+            let _ = w.device.destroy_context(&mut w.context.borrow_mut());
         }
         unsafe {
             (self.egl.make_current)(self.display, null_mut(), null_mut(), null_mut());
@@ -268,5 +299,26 @@ impl RenderingContext for Context {
 
     fn glow_gl_api(&self) -> Arc<glow::Context> {
         self.glow.clone()
+    }
+
+    fn create_texture(&self, surface: Surface) -> Option<(SurfaceTexture, u32, euclid::default::Size2D<i32>)> {
+        let w = self.webgl.as_ref()?;
+        let size = w.device.surface_info(&surface).size;
+        let texture = w.device.create_surface_texture(&mut w.context.borrow_mut(), surface).ok()?;
+        let name = w.device.surface_texture_object(&texture).map_or(0, |t| t.0.get());
+        Some((texture, name, size))
+    }
+
+    fn destroy_texture(&self, texture: SurfaceTexture) -> Option<Surface> {
+        let w = self.webgl.as_ref()?;
+        w.device.destroy_surface_texture(&mut w.context.borrow_mut(), texture).map_err(|(e, _)| e).ok()
+    }
+
+    fn connection(&self) -> Option<Connection> {
+        self.webgl.as_ref().map(|w| w.device.connection())
+    }
+
+    fn adapter(&self) -> Option<Adapter> {
+        self.webgl.as_ref().map(|w| w.device.adapter())
     }
 }

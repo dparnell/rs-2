@@ -7,16 +7,18 @@ license.workspace = true
 
 [dependencies]
 fontconfig = { path = "../fontconfig" }
-servo = { version = "=0.9.0", default-features = false, features = ["bundled", "js_jit"] }
+servo = { version = "=0.9.0", default-features = false, features = ["bundled", "js_jit", "webgl"] }
 # Servo's parts are threads of one process here.
 ipc-channel = { version = "0.23", features = ["force-inprocess"] }
 servo-fonts = { version = "=0.9.0", features = ["harfrust"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 dpi = "0.1"
+euclid = "0.22"
 gleam = "0.15"
 glow = "0.17"
 image = { version = "0.25", default-features = false, features = ["png"] }
 libc = "0.2"
+log = "0.4"
 surfman = "0.14"
 tempfile = "3"
 webpki-roots = "1"

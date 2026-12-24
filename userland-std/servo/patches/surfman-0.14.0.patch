@@ -1,0 +1,115 @@
+On rs2: surfaces are EGLImages of EGL.DLL's default display, as the windows'
+contexts are, and a surface is finished before another context reads it.
+sha256: 7fe194717def845ecb64e7aeda3e2108c4b3b1584a01aa6e545e702cedca2a00
+
+--- a/src/base/egl/context.rs	2026-12-25 09:52:10
++++ b/src/base/egl/context.rs	2026-12-25 09:52:10
+@@ -253,8 +253,9 @@
+         gl: &Gl,
+         egl_display: EGLDisplay,
+     ) -> Result<Option<EGLBackedSurface>, Error> {
+-        // Flush to avoid races on Mesa/Intel and possibly other GPUs.
+-        gl.flush();
++        // Another context reads the surface next: llvmpipe's threads must be
++        // done with it.
++        gl.finish();
+ 
+         match self.framebuffer {
+             Framebuffer::None => return Ok(None),
+--- a/src/base/egl/device.rs	2026-12-25 09:52:10
++++ b/src/base/egl/device.rs	2026-12-25 09:52:10
+@@ -27,7 +27,7 @@
+ static EGL_POTENTIAL_SO_NAMES: [&CStr; 1] = [c"libEGL.so"];
+ 
+ #[cfg(not(any(target_os = "windows", target_os = "macos", target_env = "ohos")))]
+-static EGL_POTENTIAL_SO_NAMES: [&CStr; 2] = [c"libEGL.so.1", c"libEGL.so"];
++static EGL_POTENTIAL_SO_NAMES: [&CStr; 1] = [c"EGL"];
+ 
+ #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+ static EGL_LIBRARY: LazyLock<EGLLibraryWrapper> = LazyLock::new(|| {
+--- a/src/lib.rs	2026-12-25 09:52:10
++++ b/src/lib.rs	2026-12-25 09:52:10
+@@ -50,9 +50,9 @@
+ #[cfg(any(android_platform, ohos_platform))]
+ pub use hardware_buffer as default;
+ #[cfg(all(x11_platform, not(wayland_default)))]
+-pub use unix as default;
++pub use mesa_surfaceless as default;
+ #[cfg(wayland_default)]
+-pub use wayland as default;
++pub use mesa_surfaceless as default;
+ #[cfg(all(windows_platform, not(angle_default)))]
+ pub use wgl as default;
+ 
+--- a/src/mesa_surfaceless/connection.rs	2026-12-25 09:52:10
++++ b/src/mesa_surfaceless/connection.rs	2026-12-25 09:52:10
+@@ -3,9 +3,8 @@
+ use super::device::{Adapter, Device, NativeDevice};
+ use super::surface::NativeWidget;
+ use crate::base::egl::device::EGL_FUNCTIONS;
+-use crate::base::egl::ffi::EGL_PLATFORM_SURFACELESS_MESA;
+ use crate::egl;
+-use crate::egl::types::{EGLAttrib, EGLDisplay};
++use crate::egl::types::EGLDisplay;
+ use crate::info::GLApi;
+ use crate::Error;
+ 
+@@ -38,12 +37,9 @@
+     pub fn new() -> Result<Connection, Error> {
+         unsafe {
+             EGL_FUNCTIONS.with(|egl| {
+-                let egl_display_attributes = [egl::NONE as EGLAttrib];
+-                let egl_display = egl.GetPlatformDisplay(
+-                    EGL_PLATFORM_SURFACELESS_MESA,
+-                    egl::DEFAULT_DISPLAY as *mut c_void,
+-                    egl_display_attributes.as_ptr(),
+-                );
++                // The same display as the windows' contexts: only so can
++                // they share EGLImages.
++                let egl_display = egl.GetDisplay(egl::DEFAULT_DISPLAY);
+                 if egl_display == egl::NO_DISPLAY {
+                     return Err(Error::ConnectionFailed);
+                 }
+--- a/src/mesa_surfaceless/device.rs	2026-12-25 09:52:10
++++ b/src/mesa_surfaceless/device.rs	2026-12-25 09:52:10
+@@ -14,13 +14,9 @@
+ use crate::{Error, GLApi, SurfaceAccess, SurfaceType};
+ use euclid::default::Size2D;
+ use glow::Texture;
+-use std::env;
+ use std::os::raw::c_void;
+ use std::sync::Arc;
+ 
+-static MESA_SOFTWARE_RENDERING_ENV_VAR: &str = "LIBGL_ALWAYS_SOFTWARE";
+-static MESA_DRI_PRIME_ENV_VAR: &str = "DRI_PRIME";
+-
+ // FIXME(pcwalton): Is this right, or should it be `TEXTURE_EXTERNAL_OES`?
+ const SURFACE_GL_TEXTURE_TARGET: u32 = gl::TEXTURE_2D;
+ 
+@@ -53,25 +49,8 @@
+         Adapter::Software
+     }
+ 
++    /// rs2: which driver draws is the user's choice.
+     pub(crate) fn set_environment_variables(&self) {
+-        match *self {
+-            Adapter::Hardware | Adapter::HardwarePrime => {
+-                env::remove_var(MESA_SOFTWARE_RENDERING_ENV_VAR);
+-            }
+-            Adapter::Software => {
+-                env::set_var(MESA_SOFTWARE_RENDERING_ENV_VAR, "1");
+-            }
+-        }
+-
+-        match *self {
+-            Adapter::Software => {}
+-            Adapter::Hardware => {
+-                env::remove_var(MESA_DRI_PRIME_ENV_VAR);
+-            }
+-            Adapter::HardwarePrime => {
+-                env::set_var(MESA_DRI_PRIME_ENV_VAR, "1");
+-            }
+-        }
+     }
+ }
+ 

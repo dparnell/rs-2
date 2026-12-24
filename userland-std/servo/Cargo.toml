@@ -20,3 +20,4 @@ servo-devtools = { path = "devtools" }
 servo-layout = { path = "target/patched/servo-layout-0.9.0" }
 servo-script = { path = "target/patched/servo-script-0.9.0" }
 servo-storage = { path = "target/patched/servo-storage-0.9.0" }
+surfman = { path = "target/patched/surfman-0.14.0" }

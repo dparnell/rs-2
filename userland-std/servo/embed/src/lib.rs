@@ -7,6 +7,11 @@ pub mod roots;
 
 use std::path::{Path, PathBuf};
 
+/// Servo's settings, with what it has but leaves off by itself.
+pub fn preferences() -> servo::Preferences {
+    servo::Preferences { dom_webgl2_enabled: true, ..Default::default() }
+}
+
 /// A folder for Servo's files while it runs. Their names are long, which FAT
 /// drives do not take: TEMP, TMP, /tmp or else `beside`.
 pub fn temporary_folder(beside: Option<&Path>) -> Result<tempfile::TempDir, String> {
