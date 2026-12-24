@@ -491,7 +491,7 @@ impl Source {
 
     pub fn buffer_ranges(&self, id: u32) -> Vec<Range<f64>> {
         let ended = self.lock().ended;
-        self.with(id, |b| b.ranges(ended)).unwrap_or_default().into_iter().map(|r| seconds(r.start)..seconds(r.end)).collect()
+        self.with(id, |b| b.ranges(ended)).unwrap_or_default().into_iter().filter(|r| r.end > 0).map(|r| seconds(r.start.max(0))..seconds(r.end)).collect()
     }
 
     /// The kinds of a buffer's tracks, once there are any.
@@ -592,7 +592,7 @@ impl Source {
                 None => r,
             });
         }
-        all.unwrap_or_default().into_iter().map(|r| seconds(r.start)..seconds(r.end)).collect()
+        all.unwrap_or_default().into_iter().filter(|r| r.end > 0).map(|r| seconds(r.start.max(0))..seconds(r.end)).collect()
     }
 
     /// How much there is to play from `time` on; everything if that goes

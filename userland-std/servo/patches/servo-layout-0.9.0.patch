@@ -17,6 +17,65 @@ sha256: 14cae69b05fe40c703915e9ae7634e44979af661dcfe33df8ae0f82a0c1b04d1
          {
              inspector_highlight.register_fragment_of_highlighted_dom_node(self, state, fragment);
              self.inspector_highlight = Some(inspector_highlight);
+--- a/replaced.rs
++++ b/replaced.rs
+@@ -299,6 +299,12 @@
+             Some(svg_source_result) => svg_source_result.ok(),
+         };
+ 
++        let colored = svg_source.as_ref().and_then(|source| {
++            with_current_color(source, &node.style(&context.style_context))
++        });
++        let is_colored = colored.is_some();
++        let svg_source = colored.or(svg_source);
++
+         let cached_image = svg_source.and_then(|svg_source| {
+             context
+                 .image_resolver
+@@ -313,7 +319,8 @@
+ 
+         let vector_image = cached_image.map(|image| match image {
+             Image::Vector(mut vector_image) => {
+-                vector_image.svg_id = Some(svg_data.svg_id);
++                // (An element whose colour changes has several.)
++                vector_image.svg_id = (!is_colored).then_some(svg_data.svg_id);
+                 vector_image
+             },
+             _ => unreachable!("SVG element can't contain a raster image."),
+@@ -855,4 +862,33 @@
+     }
+ 
+     Url::parse(string).ok()
++}
++
++/// The `data:` address of an inline SVG with the element's colour in it, for `currentColor`: the
++/// SVG's text, base64, begins with [`COLOR`] if it uses that.
++fn with_current_color(source: &ServoUrl, style: &ComputedValues) -> Option<ServoUrl> {
++    /// `<svg color='#000000' `, and the same as base64.
++    const COLOR: &str = "<svg color='#000000' ";
++    const ENCODED: &str = "PHN2ZyBjb2xvcj0nIzAwMDAwMCcg";
++
++    let (head, rest) = source.as_str().split_once(ENCODED)?;
++    if !head.ends_with("base64,") {
++        return None;
++    }
++    let color = style.get_inherited_text().color.into_srgb_legacy();
++    let part = |c: f32| (c.clamp(0.0, 1.0) * 255.0).round() as u8;
++    let [red, green, blue, _] = *color.raw_components();
++    let text = COLOR.replace(
++        "000000",
++        &format!("{:02x}{:02x}{:02x}", part(red), part(green), part(blue)),
++    );
++    let digits = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
++    let mut encoded = String::with_capacity(ENCODED.len());
++    for bytes in text.as_bytes().chunks_exact(3) {
++        let bits = (bytes[0] as usize) << 16 | (bytes[1] as usize) << 8 | bytes[2] as usize;
++        for shift in [18, 12, 6, 0] {
++            encoded.push(digits[bits >> shift & 63] as char);
++        }
++    }
++    ServoUrl::parse(&format!("{head}{encoded}{rest}")).ok()
+ }
 --- a/stylesheets/servo.css
 +++ b/stylesheets/servo.css
 @@ -328,8 +328,14 @@

@@ -4,6 +4,7 @@
 //!
 //!   --size WxH       the window's size (1024x768)
 //!   --wait SECONDS   the longest to wait for the page (60)
+//!   --before FILE    a script that each page runs before its own
 //!   --until TITLE    wait (as long as --wait says) until the page is called so
 //!   --ca FILE        trust the certificates in this PEM file, not Mozilla's
 //!   --eval SCRIPT    run this in the loaded page and print its value
@@ -92,11 +93,12 @@ struct Options {
     ca: Option<String>,
     script: Option<String>,
     until: Option<String>,
+    before: Option<String>,
     profile: Option<PathBuf>,
 }
 
 fn options() -> Result<Options, String> {
-    let mut o = Options { url: url::Url::parse("about:blank").unwrap(), out: String::new(), size: (1024, 768), wait: 60, ca: None, script: None, until: None, profile: None };
+    let mut o = Options { url: url::Url::parse("about:blank").unwrap(), out: String::new(), size: (1024, 768), wait: 60, ca: None, script: None, until: None, before: None, profile: None };
     let mut plain = Vec::new();
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -109,6 +111,7 @@ fn options() -> Result<Options, String> {
             "--wait" => o.wait = value()?.parse().map_err(|_| "--wait needs a number")?,
             "--ca" => o.ca = Some(value()?),
             "--until" => o.until = Some(value()?),
+            "--before" => o.before = Some(value()?),
             "--eval" => o.script = Some(value()?),
             "--profile" => o.profile = Some(value()?.into()),
             "--log" => {
@@ -120,7 +123,7 @@ fn options() -> Result<Options, String> {
             _ => plain.push(a),
         }
     }
-    let [page, out] = <[String; 2]>::try_from(plain).map_err(|_| "usage: PAGE64 URL-or-file OUT.PNG [--size WxH] [--wait SECONDS] [--ca FILE] [--eval SCRIPT] [--profile DIR] [--log]")?;
+    let [page, out] = <[String; 2]>::try_from(plain).map_err(|_| "usage: PAGE64 URL-or-file OUT.PNG [--size WxH] [--wait SECONDS] [--ca FILE] [--before FILE] [--eval SCRIPT] [--profile DIR] [--log]")?;
     o.out = out;
     // "C:\X.HTM" parses as a URL with the scheme c.
     o.url = match url::Url::parse(&page) {
@@ -157,10 +160,17 @@ fn run(o: Options) -> Result<(), String> {
     let servo = ServoBuilder::default().opts(opts).preferences(embed::preferences()).event_loop_waker(Box::new(waker.clone())).build();
     took("Servo started");
     let page = Rc::new(Page::default());
-    let view = WebViewBuilder::new(&servo, context.clone()).url(o.url).delegate(page.clone()).build();
-    let until = start + Duration::from_secs(o.wait);
+    let mut view = WebViewBuilder::new(&servo, context.clone()).url(o.url).delegate(page.clone());
+    if let Some(file) = &o.before {
+        let script = std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?;
+        let all = Rc::new(servo::UserContentManager::new(&servo));
+        all.add_script(Rc::new(servo::UserScript::new(script, None)));
+        view = view.user_content_manager(all);
+    }
+    let view = view.build();
+    let until = Cell::new(start + Duration::from_secs(o.wait));
     let spin = |done: &dyn Fn() -> bool| {
-        while !done() && page.crashed.borrow().is_none() && Instant::now() < until {
+        while !done() && page.crashed.borrow().is_none() && Instant::now() < until.get() {
             servo.spin_event_loop();
             waker.wait(Duration::from_millis(50));
         }
@@ -175,6 +185,8 @@ fn run(o: Options) -> Result<(), String> {
         let there = spin(&|| page.title.borrow().as_ref() == Some(&title));
         took(if there { "title" } else { "no such title in time" });
     }
+    // (These have time of their own.)
+    until.set(until.get().max(Instant::now() + Duration::from_secs(20)));
     if let Some(script) = o.script {
         let value = Rc::new(RefCell::new(None));
         let v = value.clone();

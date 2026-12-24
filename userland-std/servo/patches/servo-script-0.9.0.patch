@@ -1345,6 +1345,49 @@ sha256: 3fc8f877264cb7ff9371003223bbca36fee826d06a0c5937c930af57f3c95208
 +    // <https://www.w3.org/TR/media-source-2/#dom-sourcebufferlist-onremovesourcebuffer>
 +    event_handler!(removesourcebuffer, GetOnremovesourcebuffer, SetOnremovesourcebuffer);
 +}
+--- a/dom/svg/svgsvgelement.rs
++++ b/dom/svg/svgsvgelement.rs
+@@ -104,12 +104,39 @@
+ 
+         self.process_use_elements(cx, &cloned_node);
+ 
++        // The serializer writes the elements' namespaces itself: with an `xmlns` of the page's
++        // too there would be two, which is no XML.
++        let elements: Vec<DomRoot<Element>> = cloned_node
++            .traverse_preorder(ShadowIncluding::No)
++            .filter_map(DomRoot::downcast::<Element>)
++            .collect();
++        for element in elements {
++            let name = LocalName::from("xmlns");
++            // (The parser's is in a namespace, a script's setAttribute()'s is not.)
++            element.remove_attribute(cx, &ns!(xmlns), &name);
++            element.remove_attribute(cx, &ns!(), &name);
++        }
++
+         let Ok(xml_source) = cloned_node.xml_serialize(TraversalScope::IncludeNode) else {
+             *self.cached_serialized_data_url.borrow_mut() = Some(Err(()));
+             return;
+         };
+ 
+-        let xml_source: String = xml_source.into();
++        let mut xml_source: String = xml_source.into();
++        // HTML knows this prefix without a word.
++        let start = xml_source.find('>').unwrap_or(0);
++        if xml_source.contains(" xlink:") && !xml_source[..start].contains("xmlns:xlink") {
++            let at = xml_source.find([' ', '>']).unwrap_or(0);
++            xml_source.insert_str(at, " xmlns:xlink=\"http://www.w3.org/1999/xlink\"");
++        }
++        // Layout knows the colour, and puts it in the place of this one: this is so long that it
++        // has a part of the base64 text of its own (servo-layout's `with_current_color`).
++        if xml_source.to_ascii_lowercase().contains("currentcolor") &&
++            xml_source.starts_with("<svg") &&
++            !xml_source[..start].contains(" color=")
++        {
++            xml_source.replace_range(..4, "<svg color='#000000' ");
++        }
+         let base64_encoded_source = base64::engine::general_purpose::STANDARD.encode(xml_source);
+         let data_url = format!("data:image/svg+xml;base64,{base64_encoded_source}");
+         match ServoUrl::parse(&data_url) {
 --- a/dom/url/url.rs
 +++ b/dom/url/url.rs
 @@ -22,6 +22,7 @@
