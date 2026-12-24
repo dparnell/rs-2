@@ -3,13 +3,17 @@
 //!     JS64 file.js [args]    run a program, a module (its arguments: `args`)
 //!     JS64                   read and run JavaScript line by line
 //!     JS64 -e code           run the code and print its value
+//!     JS64 --debug file.js [args]        run it in the debugger
+//!     JS64 --debug --pm file.js [args]   the same with PMJS64, for programs
+//!                                        with windows
 //!     JS64 --test            test JSENGINE.DLL: PASS/FAIL lines, a summary
+//!                            (--test PART: engine, interface, debugger, many)
 //!     JS64 --bench           time a few loops
 //!
 //! Its scripts can call DLLs: import "os2" or "ffi". After -e and in typed
 //! lines both are there as `os2` and `ffi`.
 
-use js64::{Engine, Js, PRELOAD};
+use js64::{Engine, Js, PRELOAD, debug};
 use os2::*;
 use rs2libc as _;
 // (os2 has a println of its own.)
@@ -59,11 +63,12 @@ fn complain(e: &Engine, why: &str) {
 
 fn run(js: &Js, args: &[String]) -> Result<bool, String> {
     match args.first().map(String::as_str) {
-        Some("--test") => return Ok(tests::all(js)),
+        Some("--test") => return Ok(tests::all(js, args.get(1).map(String::as_str))),
         Some("-?" | "/?" | "--help") => {
-            println!("JS64 file.js [arguments]\nJS64 -e code\nJS64\n\nPrograms can import \"os2\" (OS/2's functions) and \"ffi\" (any DLL's).");
+            println!("JS64 file.js [arguments]\nJS64 --debug [--pm] file.js [arguments]\nJS64 -e code\nJS64\n\nPrograms can import \"os2\" (OS/2's functions) and \"ffi\" (any DLL's).");
             return Ok(true);
         }
+        Some("--debug") if args.get(1).is_some_and(|a| a == "--pm") => return debug::window_program(),
         _ => {}
     }
     let e = Engine::new(js, ALL)?;
@@ -73,6 +78,15 @@ fn run(js: &Js, args: &[String]) -> Result<bool, String> {
             e.set_args(&[]);
             e.eval(PRELOAD, c"JS64", JSE_MODULE)?;
             show(&e, &args[1..].join(" "), c"-e").and_then(|()| e.run_loop())
+        }
+        Some("--debug") => {
+            let file = args.get(1).ok_or("JS64 --debug file.js [arguments]")?;
+            e.set_args(&args[2..]);
+            let r = debug::console(&e).and_then(|()| e.run_file(file));
+            if r.is_ok() {
+                debug::say("The program has ended.\n");
+            }
+            r
         }
         Some(file) => {
             e.set_args(&args[1..]);

@@ -12,6 +12,7 @@ pub use mozjs;
 use rs2libc as _;
 
 mod codepage;
+mod debug;
 mod engine;
 mod ffi;
 mod host;
@@ -157,6 +158,13 @@ pub extern "C" fn JsRunLoop(h: HJS) -> APIRET {
                 if e.stopping() {
                     return Err(JSERR_EXCEPTION);
                 }
+                if e.breaking() {
+                    if !e.debugged(cx) {
+                        return Err(JSERR_EXCEPTION);
+                    }
+                    // (Timers may be others now.)
+                    break;
+                }
                 std::thread::sleep(left.min(std::time::Duration::from_millis(50)));
             }
         }
@@ -166,6 +174,16 @@ pub extern "C" fn JsRunLoop(h: HJS) -> APIRET {
 #[unsafe(no_mangle)]
 pub extern "C" fn JsInterrupt(h: HJS) -> APIRET {
     Engine::interrupt(h as usize)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn JsDebug(h: HJS, pfn: PFNJSDEBUG, user: PVOID) -> APIRET {
+    api(h, |e, cx| debug::start(e, cx, pfn, user))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn JsBreak(h: HJS) -> APIRET {
+    Engine::break_in(h as usize)
 }
 
 #[unsafe(no_mangle)]

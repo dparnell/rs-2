@@ -57,6 +57,11 @@ pub struct Engine {
     /// host.js's function that runs the timers that are due.
     pub timers: Box<Heap<Value>>,
     stop: AtomicBool,
+    /// JsDebug's function, and the debugger's own that stops a script.
+    pub debug_host: Cell<Option<crate::debug::Host>>,
+    pub debug: Box<Heap<Value>>,
+    /// JsBreak was called.
+    breaking: AtomicBool,
     pub callbacks: Cell<u32>,
 }
 
@@ -128,6 +133,9 @@ impl Engine {
             has_late: Cell::new(false),
             timers: Heap::boxed(UndefinedValue()),
             stop: AtomicBool::new(false),
+            debug_host: Cell::new(None),
+            debug: Heap::boxed(UndefinedValue()),
+            breaking: AtomicBool::new(false),
             callbacks: Cell::new(0),
         }));
         let data = e as *const Engine as *mut c_void;
@@ -175,6 +183,7 @@ impl Engine {
         self.held.set(UndefinedValue());
         self.late.set(UndefinedValue());
         self.timers.set(UndefinedValue());
+        self.debug.set(UndefinedValue());
         self.global.set(ptr::null_mut());
         let mut reg = Registration::new();
         unsafe { reg.install() };
@@ -192,6 +201,33 @@ impl Engine {
         unsafe { &*(h as *const Engine) }.stop.store(true, Ordering::SeqCst);
         cx.request_interrupt_callback();
         0
+    }
+
+    /// Ask the engine `h` to stop in the debugger, from any thread.
+    pub fn break_in(h: usize) -> u32 {
+        let all = ALL.lock().unwrap();
+        let Some((_, cx)) = all.iter().find(|(e, _)| *e == h) else { return JSERR_HANDLE };
+        unsafe { &*(h as *const Engine) }.breaking.store(true, Ordering::SeqCst);
+        cx.request_interrupt_callback();
+        0
+    }
+
+    pub fn breaking(&self) -> bool {
+        self.breaking.load(Ordering::SeqCst)
+    }
+
+    /// JsBreak was called since the last time: the debugger's turn. False:
+    /// the script is to end.
+    pub fn debugged(&self, cx: Cx) -> bool {
+        !self.breaking.swap(false, Ordering::SeqCst) || crate::debug::interrupt(self, cx)
+    }
+
+    /// End everything that runs, from the script's own thread.
+    pub fn stop_now(&self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some((_, cx)) = ALL.lock().unwrap().iter().find(|(e, _)| *e == self as *const Engine as usize) {
+            cx.request_interrupt_callback();
+        }
     }
 
     /// JsInterrupt was called: everything ends that runs.
@@ -244,7 +280,9 @@ impl Engine {
     /// and from where it was called.
     fn take_exception(&self) -> (u32, String) {
         let cx = self.cx;
-        if !unsafe { jsapi::JS_IsExceptionPending(cx) } {
+        // (A module that is stopped ends with an exception, undefined.)
+        if self.stopping() || !unsafe { jsapi::JS_IsExceptionPending(cx) } {
+            unsafe { jsapi::JS_ClearPendingException(cx) };
             return (JSERR_STOPPED, "stopped".into());
         }
         rooted!(in(cx) let mut v = UndefinedValue());
@@ -412,16 +450,18 @@ impl Engine {
 
     // ---- Promises ----
 
-    /// Run the jobs of promises until there are none.
-    pub fn jobs(&self, cx: Cx) -> Res<()> {
+    /// Run the jobs of promises until there are none. Whether there were any.
+    pub fn jobs(&self, cx: Cx) -> Res<bool> {
         use mozjs::rust::wrappers2::{DequeueNextRegularMicroTask, HasRegularMicroTasks, RunJSMicroTask};
         let mut c = cx2(cx);
+        let mut any = false;
         while unsafe { HasRegularMicroTasks(&mut c) } {
             rooted!(in(cx) let job = unsafe { DequeueNextRegularMicroTask(&mut c) });
             rooted!(in(cx) let job = unsafe { jsapi::ToMaybeWrappedJSMicroTask(&job.get()) });
+            any = true;
             done(unsafe { RunJSMicroTask(&mut c, job.handle()) })?;
         }
-        Ok(())
+        Ok(any)
     }
 
     /// Throw what a promise was rejected with that nobody looks after.
@@ -446,8 +486,12 @@ impl Engine {
         rooted!(in(cx) let f = self.timers.get());
         rooted!(in(cx) let mut v = UndefinedValue());
         call(cx, ptr::null_mut(), f.handle(), &[], v.handle_mut())?;
-        self.jobs(cx)?;
+        let any = self.jobs(cx)?;
         self.check_rejected(cx)?;
+        if any {
+            // (They may have set timers that `v` does not know.)
+            return Ok(0);
+        }
         let next = v.get();
         Ok(if next.is_number() { next.to_number() as i32 } else { -1 })
     }
@@ -461,6 +505,7 @@ unsafe extern "C" fn trace(trc: *mut JSTracer, data: *mut c_void) {
         e.held.trace(trc);
         e.late.trace(trc);
         e.timers.trace(trc);
+        e.debug.trace(trc);
         (*e.values.as_ptr()).iter().flatten().for_each(|v| v.trace(trc));
         (*e.modules.as_ptr()).values().for_each(|v| v.trace(trc));
         (*e.rejected.as_ptr()).iter().for_each(|v| v.trace(trc));
@@ -468,8 +513,8 @@ unsafe extern "C" fn trace(trc: *mut JSTracer, data: *mut c_void) {
     }
 }
 
-unsafe extern "C" fn interrupted(_cx: Cx) -> bool {
-    Engine::current().is_none_or(|e| !e.stop.load(Ordering::SeqCst))
+unsafe extern "C" fn interrupted(cx: Cx) -> bool {
+    Engine::current().is_none_or(|e| !e.stopping() && e.debugged(cx) && !e.stopping())
 }
 
 unsafe extern "C" fn rejection(_cx: Cx, _muted: bool, p: Raw<*mut JSObject>, state: jsapi::PromiseRejectionHandlingState, data: *mut c_void) {

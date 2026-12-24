@@ -34,6 +34,9 @@ pub const JST_FUNCTION: ULONG = 6;
 pub const JST_BIGINT: ULONG = 7;
 pub const JST_SYMBOL: ULONG = 8;
 pub type PFNJS = Option<unsafe extern "C" fn(HJS, JSVAL, ULONG, PCJSVAL, PVOID) -> JSVAL>;
+pub const JSD_TEXT: ULONG = 0;
+pub const JSD_ASK: ULONG = 1;
+pub type PFNJSDEBUG = Option<unsafe extern "C" fn(HJS, ULONG, PCSZ, PVOID) -> PCSZ>;
 unsafe extern "C" {
     #[link_name = "JSENGINE.JsCreate"]
     pub fn JsCreate(flags: ULONG, phjs: PHJS) -> APIRET;
@@ -53,6 +56,10 @@ unsafe extern "C" {
     pub fn JsRunLoop(hjs: HJS) -> APIRET;
     #[link_name = "JSENGINE.JsInterrupt"]
     pub fn JsInterrupt(hjs: HJS) -> APIRET;
+    #[link_name = "JSENGINE.JsDebug"]
+    pub fn JsDebug(hjs: HJS, pfn: PFNJSDEBUG, user: PVOID) -> APIRET;
+    #[link_name = "JSENGINE.JsBreak"]
+    pub fn JsBreak(hjs: HJS) -> APIRET;
     #[link_name = "JSENGINE.JsCollect"]
     pub fn JsCollect(hjs: HJS) -> APIRET;
     #[link_name = "JSENGINE.JsGlobal"]

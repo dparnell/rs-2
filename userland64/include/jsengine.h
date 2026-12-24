@@ -35,6 +35,9 @@ typedef PCSZ *PPCSZ;
 #define JST_BIGINT 7
 #define JST_SYMBOL 8
 typedef JSVAL (*PFNJS)(HJS, JSVAL, ULONG, PCJSVAL, PVOID);
+#define JSD_TEXT 0
+#define JSD_ASK 1
+typedef PCSZ (*PFNJSDEBUG)(HJS, ULONG, PCSZ, PVOID);
 APIRET APIENTRY JsCreate(ULONG flags, PHJS phjs) __asm__("JSENGINE.JsCreate");
 APIRET APIENTRY JsDestroy(HJS hjs) __asm__("JSENGINE.JsDestroy");
 PCSZ APIENTRY JsError(HJS hjs) __asm__("JSENGINE.JsError");
@@ -44,6 +47,8 @@ APIRET APIENTRY JsRunFile(HJS hjs, PCSZ file) __asm__("JSENGINE.JsRunFile");
 APIRET APIENTRY JsRunJobs(HJS hjs, PLONG next) __asm__("JSENGINE.JsRunJobs");
 APIRET APIENTRY JsRunLoop(HJS hjs) __asm__("JSENGINE.JsRunLoop");
 APIRET APIENTRY JsInterrupt(HJS hjs) __asm__("JSENGINE.JsInterrupt");
+APIRET APIENTRY JsDebug(HJS hjs, PFNJSDEBUG pfn, PVOID user) __asm__("JSENGINE.JsDebug");
+APIRET APIENTRY JsBreak(HJS hjs) __asm__("JSENGINE.JsBreak");
 APIRET APIENTRY JsCollect(HJS hjs) __asm__("JSENGINE.JsCollect");
 JSVAL APIENTRY JsGlobal(HJS hjs) __asm__("JSENGINE.JsGlobal");
 JSVAL APIENTRY JsNull(HJS hjs) __asm__("JSENGINE.JsNull");

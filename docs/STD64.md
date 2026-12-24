@@ -198,10 +198,10 @@ with glibc's `siginfo_t` (`si_addr`) and `ucontext_t`. What the function
 changes in the registers there, floating point ones included, holds when it
 returns; it may also leave with `siglongjmp`. Without a function set, OS/2's
 handling goes on as always: the next handler, then the SYS317x message.
-`raise` calls functions too.
+`raise` calls functions too. Ctrl+C and Ctrl+Break are SIGINT, on thread 1:
+with a function set the program goes on after it, else it ends.
 
-Not there: signals between processes or to a thread, Ctrl+C as SIGINT,
-signal masks, and `sigaltstack`: functions run on the stack that faulted,
+Not there: signals between processes or to a thread, signal masks, and `sigaltstack`: functions run on the stack that faulted,
 so none runs when that stack is full. For SIGSEGV and SIGBUS `sigaction`
 reports SIG_IGN where SIG_DFL is meant, to keep std from setting up its own.
 Threads that rs2libc did not start (a DLL called from another program's

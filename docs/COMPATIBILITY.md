@@ -548,7 +548,8 @@ PMWP.DLL ([WPS.md](WPS.md#rs2s-workplace-shell-classes)).
 
 rs2's own web browsers, WEBTEXT and WebRS2 (WEB.EXE), are described in
 [BROWSER.md](BROWSER.md): HTTPS sites such as example.com and Wikipedia
-load and render (no JavaScript).
+load and render. WEB64, the standard browser, is Servo with SpiderMonkey and
+runs pages' JavaScript ([SERVO.md](SERVO.md)).
 
 On rs2's TCPIP32/SO32DLL/TCP32DLL/TNLS32/PMSHAPI DLLs (see
 [NETWORK.md](NETWORK.md#the-os2-socket-api)), QEMU user networking

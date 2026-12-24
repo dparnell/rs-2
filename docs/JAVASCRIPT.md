@@ -18,6 +18,7 @@ JS64 file.js [arguments]      a program in a text window
 JS64                          a prompt; quit() or Ctrl-Z ends it
 JS64 -e code                  run the code and print its value
 PMJS64 file.js [arguments]    a program with windows; errors in a message box
+JS64 --debug [--pm] file.js   run it in the debugger ("Debugging", below)
 ```
 
 After `-e` and at the prompt the modules below are there as `os2` and `ffi`.
@@ -128,6 +129,43 @@ thread; `JsInterrupt` stops a script from another thread. Text is UTF-8.
 [jsengine.api](../userland64/api/jsengine.api) describes every function;
 `userland-std/js64/src/lib.rs` loads the DLL from Rust.
 
+## Debugging
+
+```text
+JS64 --debug file.js [arguments]        a program in a text window
+JS64 --debug --pm file.js [arguments]   a program with windows
+```
+
+The program stops at its first statement and the debugger asks what to do:
+
+| | |
+| --- | --- |
+| `continue`, `step`, `next`, `finish`, `until LINE` | go on: freely, into functions, over them, to the function's end, to a line |
+| `break LINE`, `break FILE:LINE`, `break NAME` | a breakpoint, `if CONDITION` after it; alone it lists them; one in a file that is not loaded yet waits for it |
+| `delete N`, `delete all` | remove breakpoints |
+| `catch uncaught`, `catch all`, `catch off` | stop on exceptions |
+| `where`, `up`, `down`, `frame N` | the functions that run |
+| `locals`, `print EXPRESSION` | variables and values; `$` is the last one |
+| `list [LINE]`, `files`, `help`, `quit` | |
+
+The first letter is enough for most. An empty line does the last step again,
+and anything else is evaluated where the program stands, so `x = 3` changes a
+variable. `next` goes over an `await`. Ctrl+C in the debugger's window stops
+the program while it runs or waits.
+
+With `--pm` JS64 starts PMJS64 and talks to it through a named pipe,
+`\PIPE\JSDEBUG\<process>`. The program's windows do not answer while it is
+stopped, and PM says so in their titles; the other programs' do. If one of
+its windows was active, the debugger's becomes the active one.
+
+The debugger is a script in the DLL
+(`userland-std/servo/jsengine/js/debugger.js`) on SpiderMonkey's `Debugger`
+interface, in a global object of its own that the program cannot see. For a
+program with an engine of its own there are `JsDebug`, called before the first
+script, with a function that shows text (`JSD_TEXT`) and reads a command
+(`JSD_ASK`), and `JsBreak`, which any thread may call to stop the program.
+Web pages have the browser's developer tools instead ([SERVO.md](SERVO.md)).
+
 ## The DLL
 
 `userland-std/servo/jsengine`, a Rust `dylib` of 45 MB. It holds the engine,
@@ -155,11 +193,14 @@ userland-std/servo/dyn.sh PACKAGE  one package on the DLL, in servo/target/dyn
 
 ## Checked
 
-In QEMU: `JS64 --test`, 108 checks (language, WebAssembly, 64- and 32-bit
+In QEMU: `JS64 --test`, 118 checks (language, WebAssembly, 64- and 32-bit
 DLLs, callbacks, structures, files, timers, the C interface, engines in
-several threads, and that without `JSF_DLLS` there is no `ffi` or `os2`); the
+several threads, the debugger, and that without `JSF_DLLS` there is no `ffi` or `os2`); the
 sizes of os2's 35 structures against a C compiler's; a web page that tries to
-import `ffi` and `os2` and is refused; CLOCK.JS and jsembed.c.
+import `ffi` and `os2` and is refused; CLOCK.JS, also in the
+debugger, and jsembed.c. `--test engine`, `interface`, `debugger` or `many`
+runs one part.
 
-Not done: callbacks from other threads, structures passed by value, functions
-with a variable number of arguments, and a debugger.
+Not done: callbacks from other threads, structures passed by value, and
+functions with a variable number of arguments. The debugger knows the threads'
+engines only one at a time, and has no window of its own.

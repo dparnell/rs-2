@@ -7,6 +7,8 @@ use std::ptr::null_mut;
 use os2::*;
 use rs2libc as _;
 
+pub mod debug;
+
 macro_rules! functions {
     ($($name:ident: fn($($t:ty),*) -> $r:ty;)*) => {
         /// The DLL's functions (userland64/api/jsengine.api).
@@ -31,6 +33,8 @@ functions! {
     JsRunFile: fn(HJS, PCSZ) -> APIRET;
     JsRunLoop: fn(HJS) -> APIRET;
     JsInterrupt: fn(HJS) -> APIRET;
+    JsDebug: fn(HJS, PFNJSDEBUG, PVOID) -> APIRET;
+    JsBreak: fn(HJS) -> APIRET;
     JsCollect: fn(HJS) -> APIRET;
     JsGlobal: fn(HJS) -> JSVAL;
     JsNull: fn(HJS) -> JSVAL;

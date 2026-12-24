@@ -2,8 +2,8 @@
 # interface (docs/JAVASCRIPT.md). C: #include <jsengine.h>.
 #
 # An HJS is an engine with a global object of its own. It belongs to the
-# thread that made it, which can have one at a time; only JsInterrupt may be
-# called from others. Text is UTF-8, unlike the rest of the API's.
+# thread that made it, which can have one at a time; only JsInterrupt and
+# JsBreak may be called from others. Text is UTF-8, unlike the rest of the API's.
 #
 # A JSVAL is a reference to a value, which lives until JsFree (or
 # JsDestroy). 0 stands for undefined where a value is given. Functions with
@@ -55,6 +55,14 @@ const JST_SYMBOL 8
 # by the engine (0: undefined). JsThrow makes the call throw.
 fnptr PFNJS JSVAL (HJS, JSVAL, ULONG, PCJSVAL, PVOID)
 
+# Whom the debugger talks to: JSD_TEXT gives text to show (the result does
+# not matter), JSD_ASK shows a prompt and wants a line, which stays valid
+# until the next call; 0: nobody is there, and the script goes on without the
+# debugger.
+const JSD_TEXT 0
+const JSD_ASK 1
+fnptr PFNJSDEBUG PCSZ (HJS, ULONG, PCSZ, PVOID)
+
 fn JSENGINE APIRET JsCreate(ULONG flags, PHJS phjs)
 fn JSENGINE APIRET JsDestroy(HJS hjs)
 fn JSENGINE PCSZ JsError(HJS hjs)
@@ -68,6 +76,11 @@ fn JSENGINE APIRET JsRunJobs(HJS hjs, PLONG next)
 # The same until there is nothing left to wait for.
 fn JSENGINE APIRET JsRunLoop(HJS hjs)
 fn JSENGINE APIRET JsInterrupt(HJS hjs)
+# Debug the engine's scripts: call it before they are run. The first one
+# stops before its first statement.
+fn JSENGINE APIRET JsDebug(HJS hjs, PFNJSDEBUG pfn, PVOID user)
+# Stop in the debugger, wherever the script is; from any thread.
+fn JSENGINE APIRET JsBreak(HJS hjs)
 fn JSENGINE APIRET JsCollect(HJS hjs)
 
 fn JSENGINE JSVAL JsGlobal(HJS hjs)

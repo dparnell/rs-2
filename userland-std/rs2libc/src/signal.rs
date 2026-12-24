@@ -1,12 +1,13 @@
 //! Signals in 64-bit programs: those of faults (SIGSEGV, SIGBUS, SIGILL,
-//! SIGFPE, SIGTRAP) and `raise`. Each thread starts with an OS/2 exception
-//! handler, which calls the function `sigaction` set with glibc's
-//! `siginfo_t` and `ucontext_t`; registers the function changes there are
-//! the thread's when it goes on (JIT compilers use that). With no function
-//! set, the next handler, then OS/2's error message, as always.
+//! SIGFPE, SIGTRAP), Ctrl+C and Ctrl+Break (SIGINT, on thread 1) and
+//! `raise`. Each thread starts with an OS/2 exception handler, which calls
+//! the function `sigaction` set with glibc's `siginfo_t` and `ucontext_t`;
+//! registers the function changes there are the thread's when it goes on
+//! after a fault (JIT compilers use that). With no function set, the next
+//! handler, then OS/2's error message, as always.
 //!
-//! Not here: signals from other processes and to threads, Ctrl+C, masks,
-//! and `sigaltstack` (functions run on the faulting stack).
+//! Not here: signals from other processes and to threads, masks, and
+//! `sigaltstack` (functions run on the faulting stack).
 
 use core::ffi::{c_int, c_void};
 use core::ptr::null_mut;
@@ -156,6 +157,24 @@ const GREGS: [c_int; 18] = [
 unsafe extern "C" fn exception(report: *const Report, _reg: *mut Registration, context: *mut Context, _: *mut c_void) -> u32 {
     let (r, c) = unsafe { (&*report, &mut *context) };
     let (sig, code) = match r.number {
+        // XCPT_SIGNAL: Ctrl+C, Ctrl+Break. The next one comes when this one
+        // is acknowledged.
+        0xc001_0003 if r.flags & NOT_A_FAULT == 0 && matches!(r.info[0], 1 | 4) => {
+            unsafe {
+                let mut info: libc::siginfo_t = core::mem::zeroed();
+                info.si_signo = libc::SIGINT;
+                let mut u: libc::ucontext_t = core::mem::zeroed();
+                let errno = crate::errno::__errno_location();
+                let saved = *errno;
+                let ignored = ACTIONS[libc::SIGINT as usize].function.load(Ordering::SeqCst) == libc::SIG_IGN;
+                if !call(libc::SIGINT, &mut info, (&raw mut u).cast()) && !ignored {
+                    return CONTINUE_SEARCH;
+                }
+                *errno = saved;
+                crate::sys::DosAcknowledgeSignalException(r.info[0] as u32);
+            }
+            return CONTINUE_EXECUTION;
+        }
         // Access violation, privileged instruction.
         0xc000_0005 => (libc::SIGSEGV, 1),
         0xc000_009d => (libc::SIGSEGV, 0x80),

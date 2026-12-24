@@ -957,6 +957,9 @@ file (docs/WIN32.md).
   JSENGINE.DLL with a C interface, used by WEB64 too; JS64 and PMJS64 run
   programs in JavaScript that call any DLL, with window procedures of their
   own; a 64-bit DLL beside the program that imports it comes first
+- done (2026-12-24): a debugger for them (`JS64 --debug`, `--pm` for programs
+  with windows; JSENGINE's JsDebug and JsBreak), Ctrl+C as SIGINT in 64-bit
+  std programs, bookmarks in WEB64
 
 ## LAN requester
 
