@@ -94,6 +94,10 @@ typedef struct {
 } _rs2_lock_t;
 HIDDEN void _rs2_lock(_rs2_lock_t *);
 HIDDEN void _rs2_unlock(_rs2_lock_t *);
+/* Starting a child with other standard handles changes this process's for a
+ * moment: other threads' writes to them stay out of it (io.c). */
+HIDDEN void _rs2_std_change(void);
+HIDDEN void _rs2_std_changed(void);
 HIDDEN void _rs2_spin_lock(volatile int *);
 HIDDEN void _rs2_spin_unlock(volatile int *);
 

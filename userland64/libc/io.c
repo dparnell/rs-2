@@ -65,7 +65,42 @@ long _rs2_rawread(int fd, void *buf, size_t n) {
     return got;
 }
 
+static int std_writers, std_changes;
+static struct _rs2_thread *volatile std_changer;
+static _rs2_lock_t std_lock;
+
+void _rs2_std_change(void) {
+    _rs2_lock(&std_lock);
+    std_changer = _rs2_self();
+    __atomic_store_n(&std_changes, 1, __ATOMIC_SEQ_CST);
+    /* A write that waits (for a pipe's reader, say) is not waited for. */
+    for (int i = 0; i < 20 && __atomic_load_n(&std_writers, __ATOMIC_SEQ_CST); i++)
+        DosSleep(1);
+}
+
+void _rs2_std_changed(void) {
+    __atomic_store_n(&std_changes, 0, __ATOMIC_SEQ_CST);
+    std_changer = 0;
+    _rs2_unlock(&std_lock);
+}
+
+static long raw_write(int fd, const void *buf, size_t n);
 long _rs2_rawwrite(int fd, const void *buf, size_t n) {
+    if ((unsigned)fd > 2)
+        return raw_write(fd, buf, n);
+    for (;;) {
+        __atomic_add_fetch(&std_writers, 1, __ATOMIC_SEQ_CST);
+        if (!__atomic_load_n(&std_changes, __ATOMIC_SEQ_CST) || std_changer == _rs2_self())
+            break;
+        __atomic_sub_fetch(&std_writers, 1, __ATOMIC_SEQ_CST);
+        DosSleep(1);
+    }
+    long r = raw_write(fd, buf, n);
+    __atomic_sub_fetch(&std_writers, 1, __ATOMIC_SEQ_CST);
+    return r;
+}
+
+static long raw_write(int fd, const void *buf, size_t n) {
     if (_rs2_fdflag(fd) & _RS2_FD_APPEND) {
         LONGLONG pos;
         DosSetFilePtrL((HFILE)fd, 0, FILE_END, &pos);

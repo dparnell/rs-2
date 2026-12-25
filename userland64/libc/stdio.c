@@ -880,6 +880,7 @@ FILE *popen(const char *cmd, const char *mode) {
         return 0;
     int child = reading ? fds[1] : fds[0], mine = reading ? fds[0] : fds[1], target = reading ? 1 : 0;
     fflush(0);
+    _rs2_std_change();
     int saved = dup(target);
     fcntl(mine, F_SETFD, FD_CLOEXEC);
     if (saved >= 0)
@@ -914,6 +915,7 @@ FILE *popen(const char *cmd, const char *mode) {
         dup2(saved, target);
         close(saved);
     }
+    _rs2_std_changed();
     close(child);
     if (pid < 0) {
         close(mine);

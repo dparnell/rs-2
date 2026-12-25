@@ -1,0 +1,8 @@
+@echo off
+rem Builds Free Pascal's samples. In a window: fpc starts its compiler, a
+rem program for windows and full screens alike, but gets no result of it in a
+rem full-screen session.
+@DRIVE@
+cd @DIR@\samples\pascal
+fpc -v0 -O2 -XX -CX hello.pas
+fpc -v0 pmhello.pas

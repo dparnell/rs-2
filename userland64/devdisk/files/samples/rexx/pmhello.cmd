@@ -1,13 +1,18 @@
 /* REXX in a Presentation Manager window:  pmrexx pmhello.cmd
-   RxMessageBox is PMREXX's own; PMHELLO /T does without the question.   */
-parse upper arg option
+   SAY writes into the window, PULL reads its input line. PMHELLO /T asks
+   nothing.                                                               */
+parse arg option
 say 'Hello from REXX!'
-if option = '/T' then exit 0
-if RxFuncQuery('RxMessageBox') then do
-    say 'Start this with PMREXX: pmrexx pmhello.cmd'
-    exit 1
-end
-answer = RxMessageBox('Do you like it?', 'REXX', 'YesNo', 'Question')
-if answer = 6 then say 'Good.'      /* 6: Yes, 7: No */
-else say 'A pity.'
+if translate(option) = '/T' then exit 0
+say 'What is your name?'
+parse pull name
+if name = '' then name = 'nobody'
+say 'Good' part_of_day()',' name'.'
 exit 0
+
+part_of_day: procedure
+    select
+        when time('H') < 12 then return 'morning'
+        when time('H') < 18 then return 'afternoon'
+        otherwise return 'evening'
+    end

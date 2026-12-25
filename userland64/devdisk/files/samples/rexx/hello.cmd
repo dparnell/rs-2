@@ -16,13 +16,14 @@ numeric digits 30
 say '2 ** 90 =' 2 ** 90
 
 /* Stems are arrays with any index: the letters of a text, counted. */
-text = 'the quick brown fox jumps over the lazy dog'
+text = 'THE QUICK BROWN FOX JUMPS OVER THE LAZY DOG'
 count. = 0
 do i = 1 to length(text)
     c = substr(text, i, 1)
     count.c = count.c + 1
 end
-say 'o:' count.o 'times, e:' count.e 'times'
+letter = 'O'
+say 'O:' count.letter 'times'
 
 /* The other commands' output, by way of the queue. */
 '@ver | rxqueue'

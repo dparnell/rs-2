@@ -987,6 +987,48 @@ static int ask_child(const char *self) {
     return (int)spawnv(P_WAIT, self, (char *const *)a);
 }
 
+/* A thread writes to handle 2, while children start whose handle 2 is a
+ * pipe: nothing of the thread's may come out there. */
+static volatile int noisy;
+static void *noise(void *arg) {
+    while (noisy)
+        write(2, "x", 1);
+    return arg;
+}
+static int spawn_writes(const char *self) {
+    int fds[2], real = dup(2), f = open("clibtest.tmp", O_RDWR | O_CREAT | O_TRUNC, 0666), ok = 1;
+    pthread_t t;
+    dup2(f, 2);
+    close(f);
+    noisy = 1;
+    pthread_create(&t, 0, noise, 0);
+    for (int i = 0; i < 20 && ok; i++) {
+        char *a[] = {(char *)self, "childlock", 0};
+        char c;
+        pid_t pid;
+        posix_spawn_file_actions_t fa;
+        pipe(fds);
+        fcntl(fds[0], F_SETFD, FD_CLOEXEC);
+        fcntl(fds[1], F_SETFD, FD_CLOEXEC);
+        posix_spawn_file_actions_init(&fa);
+        posix_spawn_file_actions_adddup2(&fa, fds[1], 2);
+        extern char **environ;
+        ok = !posix_spawn(&pid, self, &fa, 0, a, environ);
+        posix_spawn_file_actions_destroy(&fa);
+        close(fds[1]);
+        if (ok)
+            waitpid(pid, 0, 0);
+        ok = ok && read(fds[0], &c, 1) == 0;
+        close(fds[0]);
+    }
+    noisy = 0;
+    pthread_join(t, 0);
+    dup2(real, 2);
+    close(real);
+    unlink("clibtest.tmp");
+    return ok;
+}
+
 static void test_languages(const char *self) {
     check("atanh", fabs(atanh(0.9) - 1.4722194895832204) < 1e-15 && fabs(atanh(-0.999) + 3.8002011672501994) < 1e-14);
     check("fma: one rounding", fma(1 + 0x1p-30, 1 + 0x1p-30, -(1 + 0x1p-29)) == 0x1p-60 && fma(0x1p-1074, 0x1p-1, 0x1p-1074) == 0x1p-1073 &&
@@ -1053,6 +1095,7 @@ static void test_languages(const char *self) {
     check("F_UNLCK of everything", !try_lock(fd, F_UNLCK, 0, 0) && ask_child(self) == 15);
     close(fd);
     unlink("clibtest.lck");
+    check("a child's handles and other threads' writes", spawn_writes(self));
     check("system: the command as it is", system("if \"a b\"==\"a b\" exit 7") >> 8 == 7 || system("if \"a b\"==\"a b\" exit 7") == 7);
 }
 

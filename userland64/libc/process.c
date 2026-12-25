@@ -298,6 +298,8 @@ static int spawn(pid_t *pid, const char *path, const posix_spawn_file_actions_t 
         env = _rs2_env_block();
     }
     _rs2_lock(&lock);
+    if (fa && fa->count)
+        _rs2_std_change();
     struct action *v = fa ? fa->actions : 0;
     int n = fa ? fa->count : 0, err = 0;
     int saved[16], fds[16], ns = 0, moved = 0;
@@ -352,6 +354,8 @@ static int spawn(pid_t *pid, const char *path, const posix_spawn_file_actions_t 
             close(fds[ns]);
         }
     }
+    if (fa && fa->count)
+        _rs2_std_changed();
     _rs2_unlock(&lock);
     if (!err && pid)
         *pid = r;

@@ -25,10 +25,8 @@ cd @DIR@\samples\fortran
 echo Fortran
 flang -O2 hello.f90 -o HELLO.EXE
 flang -O2 pmhello.f90 -o PMHELLO.EXE
-cd @DIR@\samples\pascal
 echo Free Pascal
-fpc -v0 -O2 -XX -CX hello.pas
-fpc -v0 pmhello.pas
+call @DIR@\samples\pascal\BUILD
 cd @DIR@\samples\zig
 echo Zig
 zig build-exe hello.zig
