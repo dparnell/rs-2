@@ -138,7 +138,7 @@ jobs:
 
       - name: Build FFmpeg
         if: steps.built.outputs.cache-hit != 'true'
-        run: userland64/ffmpeg/build.sh
+        run: tools/scripts/ci-errors.sh userland64/ffmpeg/build.sh
 
       - uses: actions/cache/save@v5
         if: steps.built.outputs.cache-hit != 'true'
@@ -206,7 +206,7 @@ jobs:
           HOST_CC: clang-19
           HOST_CXX: clang++-19
           LIBCLANG_PATH: /usr/lib/llvm-19/lib
-        run: userland-std/servo/web64.sh --locked
+        run: tools/scripts/ci-errors.sh userland-std/servo/web64.sh --locked
 
       - uses: actions/cache/save@v5
         if: always() && steps.built.outputs.cache-hit != 'true'
