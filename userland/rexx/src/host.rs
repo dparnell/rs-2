@@ -51,7 +51,7 @@ fn set_queue_name(n: Vec<u8>) {
     unsafe { QUEUE = Some(n) };
 }
 
-fn cz(s: &[u8]) -> Vec<u8> {
+pub fn cz(s: &[u8]) -> Vec<u8> {
     let mut v = s.to_vec();
     v.push(0);
     v
@@ -869,6 +869,10 @@ impl Host for OsHost {
 
     fn beep(&mut self, freq: u32, ms: u32) {
         unsafe { DosBeep(freq, ms) };
+    }
+
+    fn message_box(&mut self, text: &[u8], title: Option<&[u8]>, style: u32) -> Option<u32> {
+        crate::msgbox::show(text, title, style)
     }
 
     fn message(&mut self, num: u32) -> Option<Vec<u8>> {

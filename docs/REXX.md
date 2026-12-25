@@ -85,6 +85,21 @@ Strings are byte strings, one character per byte.
   (`kernel/src/rtc.rs`: the CMOS clock read at boot, put in phase with
   its second edge, plus the time-stamp counter), so `TIME('E')` around
   `SysSleep 1` gives 1.
+- **RXMESSAGEBOX(text, [title], [button], [icon])** (`userland/rexx/src/msgbox.rs`,
+  in both REXXes) shows a PM message box and returns the MBID_* of the
+  button pressed. As in IBM's `os2_messagebox` (REXX.DLL) and
+  `sysMessageBox` (OREXX.DLL), it is there only in a Presentation Manager
+  process (PIB type 3: PMREXX, or a PM program that calls RexxStart);
+  anywhere else, and for a missing text, more than four arguments or a
+  name not in the lists, it is error 40. PMWIN is loaded at the first
+  call. The names, in any case but whole: OK (the default), OKCANCEL,
+  CANCEL, ENTER, ENTERCANCEL, RETRYCANCEL, ABORTRETRYIGNORE, YESNO,
+  YESNOCANCEL; NONE (the default), HAND or ERROR, QUESTION or QUERY,
+  EXCLAMATION or WARNING, ASTERISK or INFORMATION. A null string is not a
+  name (error 40); an omitted title gives PM's caption, `Error!`. Enter
+  returns 9 (MBID_ENTER) on Warp 4.52 too, not the 8 of REXX.INF. The
+  procedure's thread gets a message queue for the box if it has none; a
+  thread that has one keeps it (IBM's calls WinTerminate there too).
 - **Streams.** CHARIN, CHAROUT, CHARS, LINEIN, LINEOUT, LINES and STREAM
   (OPEN [READ|WRITE], CLOSE, SEEK =/</+/-, QUERY EXISTS/SIZE/DATETIME,
   'S' and 'D' states READY/NOTREADY/ERROR/UNKNOWN). Streams open on first
@@ -527,6 +542,10 @@ directory) and on rs2's REXX with IBM's CMD and with rs2's CMD:
 `cargo xtask run --init "CMD.EXE /C RXLANG.CMD"`, with
 `tests/rexx/rxlang.cmd -> RXLANG.CMD` and
 `tests/rexx/rxlang2.cmd -> RXLANG2.CMD` in work/modules.txt.
+`tests/rexx/RXMBOX.CMD` checks RXMESSAGEBOX: run by CMD, every call is
+error 40 (11 checks); `PMREXX /Q RXMBOX.CMD PM OUT.TXT` shows ten boxes,
+each saying which key to press, and writes 19 checks to the file. IBM's
+classic REXX on Warp 4.52 and both of rs2's pass it.
 `tests/rexx/RXUTEST.CMD` (REXXUTIL) and `RXQTEST.CMD` (RXQUEUE,
 RXSUBCOM) are described above; `cargo test -p rexx` runs the
 interpreter's own tests on the host.
