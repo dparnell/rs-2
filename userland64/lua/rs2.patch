@@ -1,0 +1,52 @@
+--- orig/src/loadlib.c
++++ lua-5.5.1/src/loadlib.c
+@@ -121,6 +121,29 @@
+   return f;
+ }
+ 
++#if defined(__RS2__)
++
++#include <unistd.h>
++
++#undef setprogdir
++
++/* As for Windows, below: LUA_EXEC_DIR is the program's directory. */
++static void setprogdir (lua_State *L) {
++  char buff[264];
++  char *lb;
++  strncpy(buff, getexecname(), sizeof(buff) - 1);
++  buff[sizeof(buff) - 1] = '\0';
++  if ((lb = strrchr(buff, '\\')) == NULL)
++    luaL_error(L, "unable to get the program's name");
++  else {
++    *lb = '\0';
++    luaL_gsub(L, lua_tostring(L, -1), LUA_EXEC_DIR, buff);
++    lua_remove(L, -2);
++  }
++}
++
++#endif
++
+ /* }====================================================== */
+ 
+ 
+--- orig/src/luaconf.h
++++ lua-5.5.1/src/luaconf.h
+@@ -215,7 +215,7 @@
+ */
+ 
+ #define LUA_VDIR	LUA_VERSION_MAJOR "." LUA_VERSION_MINOR
+-#if defined(_WIN32)	/* { */
++#if defined(_WIN32) || defined(__RS2__)	/* { */
+ /*
+ ** In Windows, any exclamation mark ('!') in the path is replaced by the
+ ** path of the directory of the executable file of the current process.
+@@ -267,7 +267,7 @@
+ */
+ #if !defined(LUA_DIRSEP)
+ 
+-#if defined(_WIN32)
++#if defined(_WIN32) || defined(__RS2__)
+ #define LUA_DIRSEP	"\\"
+ #else
+ #define LUA_DIRSEP	"/"

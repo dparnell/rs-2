@@ -325,6 +325,7 @@ pub const LOAD_MODULE32: u16 = 2040;
 fn dos_load_module64(c: &mut Ctx) -> u32 {
     let (fail, cbfail, pname, phmod) = (c.ptr(0), c.arg(1), c.ptr(2), c.ptr(3));
     let Some(name) = c.read_str(pname, 260) else { return err::INVALID_ADDRESS };
+    let name = super::module::load_name(c, name);
     let loading = crate::loader::lock();
     let used = super::module::in_use_handles(&c.process);
     let m = match crate::loader::load_global64(&name) {
@@ -375,6 +376,7 @@ pub fn rs2_load_module64(c: &mut Ctx) -> u32 {
     }
     let (fail, cbfail, pname, phmod) = (c.ptr(0), c.arg(1), c.ptr(2), c.ptr(3));
     let Some(name) = c.read_str(pname, 260) else { return err::INVALID_ADDRESS };
+    let name = super::module::load_name(c, name);
     if let Err(e) = c.process.host64() {
         return e;
     }

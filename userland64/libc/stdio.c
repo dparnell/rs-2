@@ -601,7 +601,7 @@ static int release(FILE *f) {
         r = EOF;
     if (f->flags & F_MYBUF)
         free(f->buf);
-    f->buf = 0;
+    f->buf = f->rpos = f->rend = f->wpos = 0;   /* freopen reads on with the FILE */
     f->flags &= ~F_MYBUF;
     f->mode = M_NONE;
     f->nub = 0;

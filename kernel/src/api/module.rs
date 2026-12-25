@@ -448,8 +448,19 @@ pub fn returned(f: &mut TrapFrame, p: &Arc<Process>, t: &Arc<Thread>) {
 
 // ---- APIs ----
 
+/// The name DosLoadModule got: a path is relative to the process's current
+/// directory (the loader itself knows none), a bare name is looked for
+/// along the LIBPATH.
+pub(super) fn load_name(c: &Ctx, name: alloc::string::String) -> alloc::string::String {
+    if !name.contains(['\\', '/', ':']) {
+        return name;
+    }
+    super::file::resolve(c, &name).map_or(name, |p| p.display())
+}
+
 pub(super) fn load(c: &mut Ctx, fail: u32, cbfail: u32, pname: u32, phmod: u32) -> u32 {
     let Some(name) = c.read_str(pname, 260) else { return err::INVALID_ADDRESS };
+    let name = load_name(c, name);
     if super::tracing() {
         crate::trace!("    load {name}");
     }
