@@ -743,6 +743,71 @@ fn rewritten(m: &Module, any: bool) -> bool {
     crate::fs::read_file(&m.path).is_some_and(|d| d[..] != img[..])
 }
 
+/// DLLs whose objects take this much or more are discarded once nothing uses
+/// them ([`discard_unused`]).
+const LARGE: u64 = 1 << 20;
+
+fn is_large_dll(m: &Module) -> bool {
+    m.is_dll && matches!(m.format, Format::Elf64 | Format::Lx) && m.objects.iter().map(|o| o.size as u64).sum::<u64>() >= LARGE
+}
+
+/// Discard the large DLLs no process uses any more, as OS/2 does with every
+/// DLL. rs2 keeps the small ones for the next program, but the browser's
+/// (EGL.DLL, JSENGINE.DLL...) took over 100 MB of memory and, worse, of the
+/// shared arena below 512 MB, which 32-bit programs need for their own
+/// memory: yum had too little left after the browser had run. A DLL that a
+/// process let go of but still has mapped stays until that process ends.
+pub fn discard_unused() {
+    let _l = lock();
+    loop {
+        // Only the registry knows it: no process, no importing module, and
+        // nobody about to use it (they would hold a reference).
+        let idle = |m: &Arc<Module>| is_large_dll(m) && Arc::strong_count(m) == 1;
+        let candidates: Vec<(u16, Vec<u32>)> = {
+            let r = REGISTRY.lock();
+            r.modules.iter().filter(|m| idle(m)).map(|m| (m.hmte, m.objects.iter().map(|o| o.base).collect())).collect()
+        };
+        if candidates.is_empty() {
+            return;
+        }
+        let processes = crate::task::process::all();
+        let mapped = |bases: &[u32]| {
+            processes.iter().any(|p| {
+                let sp = p.space.lock();
+                bases.iter().any(|&b| sp.region(b).is_some())
+            })
+        };
+        let free: Vec<u16> = candidates.iter().filter(|(_, b)| !mapped(b)).map(|c| c.0).collect();
+        let gone: Vec<Arc<Module>> = {
+            let mut r = REGISTRY.lock();
+            let (gone, keep) = core::mem::take(&mut r.modules).into_iter().partition(|m| free.contains(&m.hmte) && idle(m));
+            r.modules = keep;
+            gone
+        };
+        if gone.is_empty() {
+            return;
+        }
+        for m in gone {
+            crate::trace!("loader: {} ({}) discarded: nothing uses it", m.name, m.path);
+            // Shared objects give their addresses back themselves.
+            let own: Vec<u32> = m.objects.iter().filter(|o| o.shared.is_none()).map(|o| o.base).collect();
+            drop(m);
+            for b in own {
+                crate::vm::release_shared(b);
+            }
+        }
+        // (What only those imported may be unused now.)
+    }
+}
+
+/// How many large DLLs are loaded, and their objects' MB (for the thread
+/// report).
+pub fn large_dlls() -> (usize, u64) {
+    let r = REGISTRY.lock();
+    let l = r.modules.iter().filter(|m| is_large_dll(m));
+    l.fold((0, 0), |(n, mb), m| (n + 1, mb + (m.objects.iter().map(|o| o.size as u64).sum::<u64>() >> 20)))
+}
+
 /// Whether a live process uses `m`: its program, a DLL it loaded, or
 /// what they import.
 fn in_use(m: &Arc<Module>) -> bool {

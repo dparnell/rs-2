@@ -60,6 +60,9 @@ fn main(s: &Startup) -> u32 {
         println!("apitest done: {n} failure(s)");
         return n;
     }
+    if s.args().trim_ascii().eq_ignore_ascii_case(b"arenas") {
+        return highmem::arenas();
+    }
     if s.args().trim_ascii().starts_with(b"highchild") {
         return highmem::child(s.args().trim_ascii());
     }

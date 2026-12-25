@@ -795,6 +795,18 @@ needs 16:16 aliases (OBJALIAS16) or is a resource; everything else, and
 every EXE object, stays low. `elf2lx --highmem` marks rs2 DLLs so
 (APITEST's TESTDLLH).
 
+**Large DLLs.** OS/2 discards a DLL when no process uses it any more. rs2
+keeps the small ones for the next program, but discards those whose objects
+take 1 MB or more (`loader::discard_unused`, when a process has ended): the
+browser's EGL.DLL and JSENGINE.DLL otherwise kept over 100 MB of memory and
+of the shared arena, which is the address space of every 32-bit program's
+private memory too. A DLL that a process let go of but still has mapped stays
+until that process ends. While they are in use, 64-bit DLLs of that size are
+in the high shared arena if there is room (`elfload.rs`), so that the browser
+leaves the low arena to 32-bit programs. `APITEST arenas` prints the free
+address space and how much DosAllocMem gives; Ctrl+Alt+F12 reports the shared
+arena's free space and the large DLLs loaded.
+
 **Physical memory.** The frame allocator is a bitmap over all RAM (more
 than 4 GB is fine). User pages come from frames above 4 GB first, so the
 low ones stay for devices that can only address 32 bits. Thread-local

@@ -449,6 +449,14 @@ pub fn release_shared(base: u32) {
     shared_arena().lock().remove(&base);
 }
 
+/// Free address space in the low shared arena, which every 32-bit
+/// program's private memory shares.
+pub fn shared_avail() -> u32 {
+    let a = shared_arena().lock();
+    let used: u32 = a.range(SHARED_FLOOR..GATE_BASE).map(|(_, &s)| s).sum();
+    GATE_BASE - SHARED_FLOOR - used
+}
+
 fn shared_overlaps(base: u32, size: u32) -> bool {
     shared_arena().lock().iter().any(|(&b, &s)| base < b + s && b < base + size)
 }

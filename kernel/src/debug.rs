@@ -138,6 +138,8 @@ pub fn thread_report() -> alloc::string::String {
         crate::task::thread::LIVE.load(core::sync::atomic::Ordering::Relaxed),
         crate::mm::phys::free_count() >> 8
     );
+    let (n, mb) = crate::loader::large_dlls();
+    emit!("shared arena: {} MB free; {n} DLLs of 1 MB or more, {mb} MB", crate::vm::shared_avail() >> 20);
     let Some(procs) = crate::task::process::try_all() else {
         emit!("process list busy");
         crate::smp::dump_all();

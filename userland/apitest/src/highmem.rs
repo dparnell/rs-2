@@ -51,6 +51,29 @@ fn unhex(s: &[u8]) -> u32 {
     s.iter().take(8).fold(0, |a, &c| a << 4 | (c as char).to_digit(16).unwrap_or(0))
 }
 
+/// `APITEST arenas`: the free address space of each arena and how much a
+/// program gets from DosAllocMem without OBJ_ANY, in MB. To compare before
+/// and after another program ran.
+pub fn arenas() -> u32 {
+    let v = sys_info();
+    let (mut n, mut last) = (0, 0);
+    while n < 512 {
+        last = unsafe { DosAllocMem(&mut null_mut(), 0x10_0000, PAG_READ | PAG_WRITE | PAG_COMMIT) };
+        if last != 0 {
+            break;
+        }
+        n += 1;
+    }
+    println!(
+        "arenas, MB free: private {} shared {} high private {} high shared {}; low memory allocated {n} (then error {last})",
+        v[0] >> 20,
+        v[1] >> 20,
+        v[7] >> 20,
+        v[8] >> 20
+    );
+    0
+}
+
 pub fn run() {
     let v = sys_info();
     let (prmem, shmem, hprmem, hshmem, limit_mb) = (v[0], v[1], v[7], v[8], v[10]);

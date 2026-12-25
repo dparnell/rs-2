@@ -283,7 +283,11 @@ pub fn load(path: &str, data: Arc<[u8]>, dll: bool, specific: bool, mut space: O
     // Choose the base: the link address when it is free, else anywhere (if
     // the image is position independent).
     let base: u32 = if dll {
-        match vm::reserve_shared(span, Some(lo as u32)) {
+        // A large one goes above 512 MB if there is room: nothing in it needs
+        // LDT tiles, and below, while the browser runs, its DLLs would leave
+        // over 100 MB less to every 32-bit program.
+        let high = (span as u64 >= super::LARGE).then(|| vm::reserve_shared_high(span)).flatten();
+        match high.or_else(|| vm::reserve_shared(span, Some(lo as u32))) {
             Some(b) => b,
             None => vm::reserve_shared(span, None).ok_or(err::NOT_ENOUGH_MEMORY)?,
         }

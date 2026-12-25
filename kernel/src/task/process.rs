@@ -937,6 +937,8 @@ impl Process {
             Some(pp) => pp.child_waiters.wake_all(),
             None => {}
         }
+        // (After the waiters: this waits for a module being loaded.)
+        loader::discard_unused();
         // Kept for DosWaitChild only while the parent is alive to collect it.
         let keep = parent.as_ref().is_some_and(|pp| pp.exit_info().is_none()) && !self.detached.load(Ordering::Relaxed) && !self.abandoned.load(Ordering::SeqCst);
         // Our own children that ended and were never collected go now.

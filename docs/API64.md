@@ -196,7 +196,8 @@ keeps the 32-bit chain in its 32-bit TIB.
 
 A 64-bit process has the OS/2 address space below 4 GB (the arenas of
 ARCHITECTURE.md "Memory layout": the program in the private arena at its
-link address, 64-bit DLLs in the shared arena, thread stacks in the
+link address, 64-bit DLLs in the shared arena (those of 1 MB and more in
+the high one, above 512 MB, if there is room), thread stacks in the
 private arena, those of 1 MB and more between VIRTUALADDRESSLIMIT and 4 GB) and, above it, the **64-bit arena**:
 
 ```text
