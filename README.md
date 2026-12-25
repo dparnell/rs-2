@@ -230,7 +230,7 @@ ready-built `rs2-live.iso` (and its SHA-256), made by
 when a `v*` tag is pushed (`git tag v0.0.2 && git push origin v0.0.2`
 creates the release). Every push is built too
 ([build-iso.yml](.github/workflows/build-iso.yml)); its run keeps the ISO
-for a week as the artifact `rs2-live`. Mesa and the web browser are built
+for a week as the artifact `rs2-live`. Mesa and the web browsers are built
 there too, or taken from a cache; without them `--complete` makes the
 command below fail. To build one yourself, from the
 repository root:
@@ -241,7 +241,8 @@ cargo xtask iso --dist --release -o rs2.iso
 
 This builds everything in release mode (loader, kernel, the OS/2
 programs and DLLs listed in `dist/manifest.txt`) and writes `rs2.iso`,
-about 77 MB. Without `-o` it goes to `work/rs2.iso`. The first build
+about 77 MB, or 480 MB with
+Mesa and the two 64-bit browsers. Without `-o` it goes to `work/rs2.iso`. The first build
 takes a few minutes; later ones only rebuild what changed.
 
 The image is a hybrid: attach it to a virtual machine as a CD (see
@@ -329,7 +330,8 @@ entries are merged into the existing `CONFIG.SYS`. On the command line,
 or `INSTALL /DISK:1 /UPDATE /YES` (also `/NEW:FAT32`, `/NORESTART`)
 install without asking. The web browser and the JavaScript engine
 (`userland-std/servo/web64.sh` builds them, docs/SERVO.md and
-docs/JAVASCRIPT.md) are copied from the disc. Development builds (`cargo xtask run` without `--iso`) take extra
+docs/JAVASCRIPT.md) and the browser Ombrine
+(`userland64/ombrine/build.sh`, docs/GO.md) are copied from the disc. Development builds (`cargo xtask run` without `--iso`) take extra
 files for drive C: from `work/modules.txt`, which is how original OS/2
 programs are tested.
 

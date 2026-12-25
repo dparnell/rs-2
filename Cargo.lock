@@ -438,4 +438,5 @@ dependencies = [
  "rs2-ddk",
  "rs2crypto",
  "smb",
+ "wic",
 ]

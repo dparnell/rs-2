@@ -96,3 +96,22 @@ What fails there is known and is about Unix (log/syslog's sockets).
 runs on rs2 with a Presentation Manager backend: branch `rs2` of
 [dparnell/ombrine](https://github.com/dparnell/ombrine/tree/rs2), "rs2
 (OS/2)" in its docs/building.md.
+
+It is on the live ISO, with an object on the desktop beside the Web Browser
+(WEB64, which stays the one that opens URLs):
+
+```text
+userland64/ombrine/build.sh     builds target/ombrine (OMBRINE_SRC=DIR: from DIR)
+```
+
+builds the commit named in the script, with Go for rs2 (which it builds first
+if it is not there). xtask puts OMBRINE.EXE (69 MB), CACERT.PEM and
+OMBRINE.TXT (the licences) in the root of the disc, as it does WEB64
+([SERVO.md](SERVO.md) "Shipping"), and the installer copies them into
+`OS2\APPS` on machines with 1 GB or more. `cargo xtask iso --complete` fails
+without it. For a newer Ombrine change the commit in the script.
+
+The profile (bookmarks, history, cookies) is in `Ombrine` in the home
+directory and needs long file names. On a live system, or one installed on
+FAT, there are none: Ombrine then opens a private window and saves nothing.
+Downloads with long names need an HPFS, JFS, NTFS or exFAT drive too.

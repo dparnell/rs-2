@@ -24,7 +24,7 @@ use crate::{clsmgr, obj, wps};
 const APP_OBJECTS: &[u8] = b"PM_InstallObject";
 const APP_CLASSES: &[u8] = b"PM_InstallClass";
 /// `PM_Workplace` `Rs2Desktop`: the version of rs2's desktop made.
-const DESKTOP_VERSION: &[u8] = b"23";
+const DESKTOP_VERSION: &[u8] = b"24";
 
 pub fn boot_drive() -> u8 {
     let mut d = 3u32;
@@ -158,6 +158,15 @@ fn defaults() -> Vec<(Vec<u8>, Vec<u8>)> {
         s.extend_from_slice(b"OBJECTID=");
         s.extend_from_slice(id);
         out.push((k, s));
+    }
+    // Version 24: Ombrine (docs/GO.md), beside the Web Browser. On a live
+    // system the program is on the disc (launch.rs finds it there); its
+    // icon is on C: in every system that has it.
+    if file_exists(&boot(b"?:\\OS2\\APPS\\OMBRINE.ICO")) {
+        out.push((
+            b"Ombrine;WPProgram;<WP_DESKTOP>;PRESERVEOLD".to_vec(),
+            b"EXENAME=?:\\OS2\\APPS\\OMBRINE.EXE;PROGTYPE=PM;ICONFILE=?:\\OS2\\APPS\\OMBRINE.ICO;OBJECTID=<RS2_OMBRINE>".to_vec(),
+        ));
     }
     // The TCP/IP folder in Programs (version 13), as IBM's TCP/IP puts
     // its programs in one: (file, title, object ID, program type).
@@ -327,7 +336,7 @@ pub fn run() {
     // prompts and book; version 17 WiFi; version 18 the WarpCenter;
     // version 19 the BonusPak installer; version 20 Hoop Flyer;
     // version 22 the Shared Resources and Network Connections notebook;
-    // version 23 the Task Manager;
+    // version 23 the Task Manager; version 24 Ombrine;
     // PRESERVEOLD leaves what an earlier version made.
     if prf_read(HINI_USER, b"PM_Workplace", b"Rs2Desktop").is_none_or(|v| v.strip_suffix(&[0]).unwrap_or(&v) != DESKTOP_VERSION) {
         // rs2's multimedia classes (mm.rs) in the class table, unless

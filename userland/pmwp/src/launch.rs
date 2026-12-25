@@ -154,7 +154,22 @@ struct StartDataCtl {
     init: [u16; 4],
 }
 
+/// `exe`, or, when it is a program in the boot drive's \OS2\APPS that is
+/// not there, the one of its name in another drive's root: the live disc
+/// has the big programs there, as C: is in memory then.
+pub fn on_disc(exe: &[u8]) -> Vec<u8> {
+    let up = exe.to_ascii_uppercase();
+    let apps = [&[crate::desktop::boot_drive()][..], b":\\OS2\\APPS\\"].concat();
+    match up.strip_prefix(&apps[..]) {
+        Some(name) if !name.contains(&b'\\') && !file_exists(exe) => {
+            (b'C'..=b'Z').map(|d| [&[d][..], b":\\", name].concat()).find(|p| file_exists(p)).unwrap_or(exe.to_vec())
+        }
+        _ => exe.to_vec(),
+    }
+}
+
 pub fn start_session(exe: &[u8], params: &[u8], dir: &[u8], title: &[u8], progc: u32, env: &[u8], control: u16) -> u32 {
+    let exe = &on_disc(exe)[..];
     let up = exe.to_ascii_uppercase();
     let dos = progc == PROG_VDM || progc == PROG_WINDOWEDVDM;
     let batch = !dos && (up.ends_with(b".CMD") || up.ends_with(b".BAT"));

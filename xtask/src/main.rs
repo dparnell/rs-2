@@ -581,8 +581,8 @@ fn main() -> ExitCode {
                 files.clear();
                 walk(&esp, "", &mut files);
                 files.retain(|(_, d)| !d.ends_with("C.IMG"));
-                for (name, p) in web64() {
-                    files.push((p, format!("{}\\{name}", if name.ends_with(".EXE") { "OS2\\APPS" } else { "RS2\\DLL64" })));
+                for (name, p) in on_disc() {
+                    files.push((p, format!("{}\\{name}", if name.ends_with(".DLL") || name == "MEDIA64.TXT" { "RS2\\DLL64" } else { "OS2\\APPS" })));
                 }
                 match boot_volume(&o, &esp) {
                     Some(Some(v)) => files.extend(v),
@@ -1730,6 +1730,12 @@ fn build_userland64() -> Option<image::FileList> {
             return None;
         }
         files.push((out, dest.to_string()));
+    }
+    // The icon of Ombrine's program object.
+    if !ombrine().is_empty() {
+        let ico = out_dir.join("OMBRINE.ICO");
+        std::fs::write(&ico, ombrine_icon()?).ok()?;
+        files.push((ico, "OS2\\APPS\\OMBRINE.ICO".to_string()));
     }
     // Mesa (docs/GPU.md), when userland64/mesa/build.sh has built it: EGL.DLL
     // and GLDEMO64, an OpenGL ES program that uses it; VULKAN.DLL below.
@@ -2971,6 +2977,49 @@ fn web64() -> Vec<(&'static str, PathBuf)> {
     Vec::new()
 }
 
+/// Ombrine, a second browser (docs/GO.md), when userland64/ombrine/build.sh
+/// has built it: a file of the disc too, with its root certificates and
+/// licences.
+fn ombrine() -> Vec<(&'static str, PathBuf)> {
+    let list: Vec<_> = ["OMBRINE.EXE", "CACERT.PEM", "OMBRINE.TXT"].map(|f| (f, root().join("target/ombrine").join(f))).into();
+    if list.iter().all(|(_, p)| p.exists()) {
+        return list;
+    }
+    eprintln!("no Ombrine: userland64/ombrine/build.sh builds it");
+    Vec::new()
+}
+
+/// What lies in the live disc's root, beside C.IMG.
+fn on_disc() -> Vec<(&'static str, PathBuf)> {
+    let mut list = web64();
+    list.extend(ombrine());
+    list
+}
+
+/// Ombrine's icon as an OS/2 icon file, for its program object (ICONFILE=:
+/// it has to be on C:, the program itself is on the disc).
+fn ombrine_icon() -> Option<Vec<u8>> {
+    let mut images = Vec::new();
+    for f in ["ICON32.PNG", "ICON16.PNG"] {
+        let (_, frames) = wic::codec::decode(&std::fs::read(root().join("target/ombrine").join(f)).ok()?).ok()?;
+        let p = frames.first()?.to(wic::format::BGRA32, &[])?;
+        let (w, h) = (p.w as i32, p.h as i32);
+        let mut img = gpi::icon::Image::new(w, h);
+        for y in 0..h {
+            for x in 0..w {
+                let at = y as usize * p.stride + x as usize * 4;
+                let c = u32::from_le_bytes(p.data[at..at + 4].try_into().unwrap());
+                // (Bottom-up, and a pixel is there or not.)
+                if c >> 24 >= 0x80 {
+                    img.set(x, h - 1 - y, c | gpi::icon::OPAQUE);
+                }
+            }
+        }
+        images.push(img);
+    }
+    Some(gpi::icon::to_array(&images))
+}
+
 /// Are the parts of the system there that take too long to be built with the
 /// rest? An ISO can do without them (WebRS2 is the browser then), but one
 /// for others must not lack them by accident: `iso --complete` fails.
@@ -2981,6 +3030,7 @@ fn parts() -> bool {
         ("target/web64/WEB64.EXE", "userland-std/servo/web64.sh"),
         ("target/web64/JSENGINE.DLL", "userland-std/servo/web64.sh"),
         ("target/media64/MEDIA64.DLL", "userland64/ffmpeg/build.sh"),
+        ("target/ombrine/OMBRINE.EXE", "userland64/ombrine/build.sh"),
     ]
     .into_iter()
     .filter(|(f, _)| !root().join(f).exists())
@@ -3027,7 +3077,7 @@ Boot this disc (or a USB stick it was written to) on a UEFI or BIOS machine.\r\n
     }
     // After the modules: files the loader leaves alone.
     let modules = extra.len() - 1;
-    for (name, p) in web64() {
+    for (name, p) in on_disc() {
         extra.push((name.to_string(), std::fs::read(p).expect(name)));
     }
     // MODULES.LOC at a fixed size, so that the boot volume can be built,

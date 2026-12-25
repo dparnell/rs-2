@@ -377,29 +377,42 @@ fn copy_tree(vol: &mut Vol, src: &str, dest: &str, files: &mut u32, update: bool
     Ok(())
 }
 
-/// The JavaScript engine and the 64-bit web browser, which uses it, lie on
+/// The JavaScript engine, the 64-bit web browser, which uses it, and Ombrine lie on
 /// the live disc itself, not in the system copied from C: (which a live
 /// system holds in memory). With the memory each needs, as does reading it
 /// here: the file, where it goes, megabytes, what is said without them.
-const ON_DISC: [(&str, &str, u32, &str); 4] = [
+const ON_DISC: [(&str, &str, u32, &str); 7] = [
     ("JSENGINE.DLL", "RS2\\DLL64\\JSENGINE.DLL", 230, "JavaScript programs need 256 MB of memory: their engine was left out."),
     ("WEB64.EXE", "OS2\\APPS\\WEB64.EXE", 600, "The 64-bit web browser needs 1 GB of memory: it was left out (WebRS2 is there)."),
     // Its film and sound, and the licence.
     ("MEDIA64.DLL", "RS2\\DLL64\\MEDIA64.DLL", 600, "The 64-bit web browser's film and sound were left out with it."),
     ("MEDIA64.TXT", "RS2\\DLL64\\MEDIA64.TXT", 0, ""),
+    // The other browser, its root certificates and licences.
+    ("OMBRINE.EXE", "OS2\\APPS\\OMBRINE.EXE", 600, "The web browser Ombrine needs 1 GB of memory: it was left out."),
+    ("CACERT.PEM", "OS2\\APPS\\CACERT.PEM", 600, ""),
+    ("OMBRINE.TXT", "OS2\\APPS\\OMBRINE.TXT", 600, ""),
 ];
 
 fn on_disc(vol: &mut Vol, files: &mut u32, p: &mut dyn Progress) {
     // QSV_TOTPHYSMEM
     let mut memory = 0u32;
     unsafe { os2::DosQuerySysInfo(17, 17, &mut memory, 4) };
+    // Whether a file of WEB64's (true) or Ombrine's could not be copied: the
+    // rest of that browser is no use then.
+    let mut failed = [false; 2];
     for (name, dest, needs, without) in ON_DISC {
+        let which = matches!(name, "OMBRINE.EXE" | "CACERT.PEM" | "OMBRINE.TXT") as usize;
+        if failed[which] {
+            continue;
+        }
         if read_size(&alloc::format!("C:\\{dest}")).is_some() {
             continue; // copied already
         }
         let Some(src) = (b'C'..=b'Z').map(|d| alloc::format!("{}:\\{name}", d as char)).find(|s| read_size(s).is_some()) else { continue };
         if memory < needs << 20 {
-            p.note(without);
+            if !without.is_empty() {
+                p.note(without);
+            }
             continue;
         }
         let done = read_file(&src).filter(|d| Some(d.len()) == read_size(&src)).ok_or_else(|| alloc::format!("cannot read {src}")).and_then(|d| vol.put(dest, &d));
@@ -411,8 +424,7 @@ fn on_disc(vol: &mut Vol, files: &mut u32, p: &mut dyn Progress) {
             Err(e) => {
                 let _ = vol.delete(dest);
                 p.note(&alloc::format!("{name} was left out: {e}"));
-                // (The browser is no use without its engine.)
-                break;
+                failed[which] = true;
             }
         }
     }

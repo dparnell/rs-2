@@ -3,7 +3,8 @@
 # change that breaks the build from a clean checkout shows at once. The
 # ISO is kept for a week as the run's artifact "rs2-live".
 #
-# Mesa (EGL.DLL, VULKAN.DLL) and the browser WEB64 (docs/SERVO.md) are jobs
+# Mesa (EGL.DLL, VULKAN.DLL), the browser WEB64 (docs/SERVO.md) and the
+# browser Ombrine with the Go it is built with (docs/GO.md) are jobs
 # of their own, as they take long. Their results are cached by
 # what goes into them, so most runs only look them up; the C and C++ objects
 # are cached by ccache for the others.
@@ -223,8 +224,47 @@ jobs:
           path: target/web64
           key: ${{ steps.key.outputs.key }}
 
+  # Go for rs2 and Ombrine, which is built with it. A few minutes.
+  ombrine:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    outputs:
+      key: ${{ steps.key.outputs.key }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+
+      - id: key
+        run: echo "key=ombrine-${{ hashFiles('userland64/ombrine/**', 'userland64/go/**') }}" >> "$GITHUB_OUTPUT"
+
+      - id: built
+        uses: actions/cache/restore@v5
+        with:
+          path: target/ombrine
+          key: ${{ steps.key.outputs.key }}
+          lookup-only: true
+
+      # The Go that Go for rs2 is built with.
+      - uses: actions/setup-go@v6
+        if: steps.built.outputs.cache-hit != 'true'
+        with:
+          go-version: stable
+          cache: false
+
+      - name: Build Ombrine
+        if: steps.built.outputs.cache-hit != 'true'
+        run: tools/scripts/ci-errors.sh userland64/ombrine/build.sh
+
+      - uses: actions/cache/save@v5
+        if: steps.built.outputs.cache-hit != 'true'
+        with:
+          path: target/ombrine
+          key: ${{ steps.key.outputs.key }}
+
   iso:
-    needs: [mesa, media, web64]
+    needs: [mesa, media, web64, ombrine]
     # A pull request from this repository was built when it was pushed.
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     # Not ubuntu-latest: the clang-19 package must be there.
@@ -277,6 +317,13 @@ jobs:
         with:
           path: target/web64
           key: ${{ needs.web64.outputs.key }}
+          fail-on-cache-miss: true
+
+      - name: Get Ombrine
+        uses: actions/cache/restore@v5
+        with:
+          path: target/ombrine
+          key: ${{ needs.ombrine.outputs.key }}
           fail-on-cache-miss: true
 
       - name: Build the live ISO

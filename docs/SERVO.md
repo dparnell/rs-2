@@ -214,7 +214,7 @@ memory, has no room for them) and on disks of `disk --system` in `OS2\APPS`
 and `RS2\DLL64`. The installer copies them there from the disc, also when it
 updates. An ISO built
 without it has WebRS2 alone; `cargo xtask iso --complete` fails instead when
-WEB64, EGL.DLL or VULKAN.DLL is missing.
+WEB64, EGL.DLL, VULKAN.DLL or Ombrine ([GO.md](GO.md)) is missing.
 
 **GitHub's ISOs** (`.github/workflows/build-iso.yml`): Mesa and the browser
 are jobs of their own, whose results are cached by what goes into them; the

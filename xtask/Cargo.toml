@@ -14,6 +14,7 @@ fat = { path = "../crates/fat" }
 lvm = { path = "../crates/lvm" }
 ipf = { path = "../crates/ipf" }
 gpi = { path = "../crates/gpi" }
+wic = { path = "../crates/wic" }
 pmwin = { path = "../crates/pmwin" }
 msgf = { path = "../crates/msgf" }
 smb = { path = "../crates/smb" }
