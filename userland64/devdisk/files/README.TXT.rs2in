@@ -2,15 +2,21 @@ rs2 developer disk, installed in @DIR@
 
   DEVENV.CMD   sets up a command prompt (after the restart that follows the
                installation every command prompt has the settings)
-  sdk          the compilers: bin, include, lib; crates: the OS/2 API for Rust
+  sdk          the compilers of C, C++, Rust and Fortran: bin, include, lib;
+               crates: the OS/2 API for Rust
   go           Go: bin, the standard library's sources
-  samples      C, C++, Rust and Go programs; BUILD.CMD there builds them all
+  python       Python, with pip
+  lua          Lua; include and lib are for C programs
+  zig          Zig, with its standard library's sources
+  fpc          Free Pascal, which makes 32-bit OS/2 programs
+  samples      programs in each language; BUILD.CMD there builds them all
   docs         the 64-bit API, the C and C++ libraries, std, self-hosting
   cargo        cargo's own directory (CARGO_HOME)
   src          rs2's sources, if they were installed
   licenses     the compilers' licences
   tmp          temporary files
   gopath, gocache, go.env   made by go: modules, what it has built, settings
+  zigcache     made by zig: what it has built
 
 C and C++:
 
@@ -32,6 +38,31 @@ Go:
   go mod init example.com/hello
   go build
   go build -ldflags=-H=rs2pm   (a Presentation Manager program)
+
+Fortran:
+
+  flang -O2 hello.f90 -o HELLO.EXE
+
+Python, Lua, REXX (REXX is a part of rs2, not of this disk):
+
+  python hello.py              python alone is the prompt
+  pythonw pmhello.py           a Presentation Manager program
+  python -m pip install NAME   packages from PyPI that are Python code
+  lua hello.lua
+  hello.cmd                    in samples\rexx
+
+Zig:
+
+  zig run hello.zig            the first time takes a while
+  zig build-exe hello.zig
+  zig init                     a project; "zig build" builds it
+
+Free Pascal:
+
+  fpc hello.pas
+  fpc -Sd hello.pas            Delphi's language
+
+docs has a text about each: PYTHON.md, LUA.md, ZIG.md, FORTRAN.md, PASCAL.md.
 
 Rust programs that call the OS/2 API name the os2 crate in Cargo.toml:
 

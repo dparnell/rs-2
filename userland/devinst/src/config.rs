@@ -25,7 +25,6 @@ fn value(line: &[u8]) -> &[u8] {
 /// earlier one elsewhere gone). Bytes: other lines stay as they are, in
 /// whatever code page.
 pub fn edit(text: &[u8], dir: &str) -> Vec<u8> {
-    let bin = format!("{dir}\\sdk\\bin");
     let mut lines: Vec<Vec<u8>> =
         text.split(|&c| c == b'\n').map(|l| l.strip_suffix(b"\r").unwrap_or(l).to_vec()).collect();
     if lines.last().is_some_and(|l| l.is_empty()) {
@@ -37,16 +36,25 @@ pub fn edit(text: &[u8], dir: &str) -> Vec<u8> {
     }
     let find = |lines: &[Vec<u8>], k: &str| lines.iter().position(|l| key(l).as_deref() == Some(k));
     // Where an earlier installation was: CARGO_HOME is its DIR\cargo.
-    let old_bin = find(&lines, "SET CARGO_HOME").and_then(|i| {
+    let old_dir = find(&lines, "SET CARGO_HOME").and_then(|i| {
         let v = String::from_utf8_lossy(value(&lines[i])).to_string();
-        Some(format!("{}\\sdk\\bin", v.strip_suffix("\\cargo")?))
+        Some(v.strip_suffix("\\cargo")?.to_string())
     });
-    // (Go is in a directory of its own.)
-    let go = format!("{dir}\\go\\bin");
-    let old_go = old_bin.as_ref().map(|b| b.replace("\\sdk\\bin", "\\go\\bin"));
-    for (k, what, bin, old_bin) in
-        [("LIBPATH", "LIBPATH=", &bin, &old_bin), ("SET PATH", "SET PATH=", &bin, &old_bin), ("SET PATH", "SET PATH=", &go, &old_go)]
-    {
+    // (The other languages are in directories of their own.)
+    for (k, sub) in [
+        ("LIBPATH", "\\sdk\\bin"),
+        ("LIBPATH", "\\python\\bin"),
+        ("LIBPATH", "\\lua\\bin"),
+        ("LIBPATH", "\\fpc\\dll"),
+        ("SET PATH", "\\sdk\\bin"),
+        ("SET PATH", "\\go\\bin"),
+        ("SET PATH", "\\python\\bin"),
+        ("SET PATH", "\\lua\\bin"),
+        ("SET PATH", "\\zig"),
+        ("SET PATH", "\\fpc\\bin\\os2"),
+    ] {
+        let bin = &format!("{dir}{sub}");
+        let old_bin = old_dir.as_ref().map(|d| format!("{d}{sub}"));
         match find(&lines, k) {
             Some(i) => {
                 let old = &lines[i];
@@ -65,26 +73,28 @@ pub fn edit(text: &[u8], dir: &str) -> Vec<u8> {
                 l.extend_from_slice(bin.as_bytes());
                 lines[i] = l;
             }
-            None => lines.push(format!("{what}{bin}").into_bytes()),
+            None => lines.push(format!("{k}={bin}").into_bytes()),
         }
     }
     // cargo's own directory, and, unless they are set already, where the
-    // compilers' temporary files go and go keeps modules, what it has built
-    // and its settings (the home directory may be on a FAT drive, which has
-    // no room for their names).
+    // compilers' temporary files go, where go keeps modules, what it has
+    // built and its settings (the home directory may be on a FAT drive, which
+    // has no room for their names), the same for zig, and where Free Pascal is.
     for (k, sub, ours) in [
         ("SET CARGO_HOME", "\\cargo", true),
         ("SET TMPDIR", "\\tmp", false),
         ("SET GOPATH", "\\gopath", false),
         ("SET GOCACHE", "\\gocache", false),
         ("SET GOENV", "\\go.env", false),
+        ("SET ZIG_GLOBAL_CACHE_DIR", "\\zigcache", false),
+        ("SET FPCDIR", "\\fpc", false),
     ] {
         let v = format!("{dir}{sub}");
         let line = format!("{k}={v}").into_bytes();
         match find(&lines, k) {
             Some(i) => {
                 let old = String::from_utf8_lossy(value(&lines[i])).to_string();
-                let earlier = old_bin.as_ref().is_some_and(|b| old.eq_ignore_ascii_case(&b.replace("\\sdk\\bin", sub)));
+                let earlier = old_dir.as_ref().is_some_and(|d| old.eq_ignore_ascii_case(&format!("{d}{sub}")));
                 if (ours || earlier) && !old.eq_ignore_ascii_case(&v) {
                     lines[i] = line;
                 }

@@ -29,6 +29,7 @@ get() {     # FILE SHA256 [URL]
 case $(uname -s)-$(uname -m) in
 Darwin-arm64)  h=zig-aarch64-macos-$v sum=75f1bc7a1e9852f17ec9a0c1895f767c4ec56d46bc8a834920eece1d0359dd8d ;;
 Linux-x86_64)  h=zig-x86_64-linux-$v sum=3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a ;;
+Linux-aarch64) h=zig-aarch64-linux-$v sum=a1546d5646eb184437918d6635ca6b762a0e889eac09cef720ee7a1ed3fe7795 ;;
 *) echo "No Zig compiler is known here for $(uname -s) $(uname -m)" >&2; exit 1 ;;
 esac
 get "$h.tar.xz" "$sum"

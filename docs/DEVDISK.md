@@ -2,7 +2,8 @@
 
 An optional CD image, `rs2-dev.iso` (about 390 MB), with the compilers that
 run on rs2 ([SELF-HOSTING.md](SELF-HOSTING.md)): everything to develop
-64-bit programs there in Rust, C, C++ and Go, and to build rs2 itself. Nothing
+programs there in Rust, C, C++, Go, Zig, Fortran, Python, Lua and Pascal, and
+to build rs2 itself. Nothing
 on it is needed to run rs2; the compilers are not rs2's code, so they are
 not on the live ISO.
 
@@ -14,13 +15,18 @@ the artifact `rs2-dev` of its run. (The compilers take hours to build the
 first time; later runs use cached results unless something that goes into
 them changed. It can also be started by hand.)
 
-To build it, after the four compilers' build scripts:
+To build it, after the build scripts of the languages:
 
 ```text
 userland64/llvm/build.sh
 userland64/rustc/build.sh
 userland64/cargo/build.sh
 userland64/go/build.sh
+userland64/flang/build.sh
+userland64/python/build.sh             (needs a Python 3.15: $PYTHON)
+userland64/lua/build.sh
+userland64/zig/build.sh
+userland64/fpc/build.sh
 userland64/devdisk/build.sh [ISO]      (work/rs2-dev.iso)
 ```
 
@@ -51,10 +57,12 @@ one is kept as CONFIG.DEV):
 
 | Setting | Gets |
 | --- | --- |
-| `SET PATH`, `LIBPATH` | `C:\RS2DEV\sdk\bin` at the end, and in PATH `C:\RS2DEV\go\bin` |
+| `SET PATH` | at the end `C:\RS2DEV\sdk\bin`, and `go\bin`, `python\bin`, `lua\bin`, `zig` and `fpc\bin\os2` there |
+| `LIBPATH` | at the end `C:\RS2DEV\sdk\bin`, and `python\bin`, `lua\bin` and `fpc\dll` there |
 | `SET CARGO_HOME` | `C:\RS2DEV\cargo` (its config.toml: no network, no git) |
 | `SET TMPDIR` | `C:\RS2DEV\tmp`, if it is not set already |
 | `SET GOPATH`, `GOCACHE`, `GOENV` | `C:\RS2DEV\gopath`, `gocache` and `go.env`, if they are not set already |
+| `SET ZIG_GLOBAL_CACHE_DIR`, `FPCDIR` | `C:\RS2DEV\zigcache` and `fpc`, if they are not set already |
 
 Restart the computer for that. `C:\RS2DEV\DEVENV.CMD` sets the same for one
 command prompt without it; the Developer folder's command prompt runs it. To
@@ -64,11 +72,15 @@ remove everything, delete the directory and take those entries out.
 
 | Directory | |
 | --- | --- |
-| `sdk\bin` | clang, clang++, lld, llvm-ar, rustc, cargo, rc64, the linkers rustc runs |
+| `sdk\bin` | clang, clang++, flang ([FORTRAN.md](FORTRAN.md)), lld, llvm-ar, rustc, cargo, rc64, the linkers rustc runs |
 | `sdk\include`, `sdk\lib` | headers and libraries for C and C++; Rust's standard library for 64-bit programs, the 32-bit userland, the kernel and the boot loader |
 | `sdk\crates` | the `os2` crate (the OS/2 API for Rust) and the resource compiler |
 | `go` | Go ([GO.md](GO.md)): `bin`, its tools and the standard library's sources |
-| `samples` | text, PM and DLL programs; `BUILD.CMD` builds them all; `js` has JavaScript ones for JS64 and PMJS64 (JAVASCRIPT.md) |
+| `python` | Python and pip ([PYTHON.md](PYTHON.md)) |
+| `lua` | Lua, and what C programs need to embed it ([LUA.md](LUA.md)) |
+| `zig` | Zig and its standard library's sources ([ZIG.md](ZIG.md)) |
+| `fpc` | Free Pascal, which makes 32-bit programs ([PASCAL.md](PASCAL.md)) |
+| `samples` | text, PM and DLL programs in each language, and REXX ones (REXX is a part of rs2: [REXX.md](REXX.md)); `BUILD.CMD` builds them all; `js` has JavaScript ones for JS64 and PMJS64 (JAVASCRIPT.md) |
 | `docs`, `licenses` | |
 | `src` | rs2's sources with their dependencies (optional); `BUILD.CMD` makes the live ISO |
 

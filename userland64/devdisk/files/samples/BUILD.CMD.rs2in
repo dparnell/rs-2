@@ -21,4 +21,20 @@ echo Go
 go build
 cd @DIR@\samples\go\pmhello
 go build -ldflags=-H=rs2pm
+cd @DIR@\samples\fortran
+echo Fortran
+flang -O2 hello.f90 -o HELLO.EXE
+flang -O2 pmhello.f90 -o PMHELLO.EXE
+cd @DIR@\samples\pascal
+echo Free Pascal
+fpc -v0 -O2 -XX -CX hello.pas
+fpc -v0 pmhello.pas
+cd @DIR@\samples\zig
+echo Zig
+zig build-exe hello.zig
+zig build-exe -OReleaseSmall pmhello.zig
+cd @DIR@\samples\lua
+echo Lua (a module in C)
+clang -O2 -shared -I @DIR@\lua\include os2info.c @DIR@\lua\lib\LUA55.DLL -o OS2INFO.DLL
+rem Python's and REXX's samples are run as they are.
 cd @DIR@\samples

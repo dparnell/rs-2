@@ -1,13 +1,15 @@
 @echo off
 rem The developer disk's settings, for this command prompt. DEVENV DIRECTORY
 rem also goes to a directory of @DIR@.
-set PATH=@DIR@\sdk\bin;@DIR@\go\bin;%PATH%
-set BEGINLIBPATH=@DIR@\sdk\bin
+set PATH=@DIR@\sdk\bin;@DIR@\go\bin;@DIR@\python\bin;@DIR@\lua\bin;@DIR@\zig;@DIR@\fpc\bin\os2;%PATH%
+set BEGINLIBPATH=@DIR@\sdk\bin;@DIR@\python\bin;@DIR@\lua\bin;@DIR@\fpc\dll
 set CARGO_HOME=@DIR@\cargo
 if "%TMPDIR%"=="" set TMPDIR=@DIR@\tmp
 if "%GOPATH%"=="" set GOPATH=@DIR@\gopath
 if "%GOCACHE%"=="" set GOCACHE=@DIR@\gocache
 if "%GOENV%"=="" set GOENV=@DIR@\go.env
+if "%ZIG_GLOBAL_CACHE_DIR%"=="" set ZIG_GLOBAL_CACHE_DIR=@DIR@\zigcache
+if "%FPCDIR%"=="" set FPCDIR=@DIR@\fpc
 @DRIVE@
 cd @DIR@
 if not "%1"=="" cd @DIR@\%1

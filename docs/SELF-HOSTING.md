@@ -8,8 +8,9 @@ API, including PM: see [API64.md](API64.md). They can use memory above
 4 GB (API64.md, "Memory"), and C programs have a C library of their own
 ([LIBC64.md](LIBC64.md)) and C++ with libc++ ([CXX64.md](CXX64.md)),
 the base route B needs. Rust programs have std, threads, sockets and
-processes included ([STD64.md](STD64.md)). Go runs there too
-([GO.md](GO.md)), though nothing of rs2 needs it.
+processes included ([STD64.md](STD64.md)). Go,
+Zig, Fortran, Python, Lua and Free Pascal run there too
+([DEVDISK.md](DEVDISK.md)), though nothing of rs2 needs them.
 
 ## What the build needs
 

@@ -4,6 +4,8 @@
 #
 #   build.sh      (results in target/flang64: bin/FLANG.EXE, the modules of
 #                  the language in include/flang, lib/libflang_rt.runtime.a)
+#   build.sh host only the first half: a Flang and tools for this machine, in
+#                  $FLANG_DIR/host/bin; host/done there tells later runs so
 #
 # Needs CMake, Ninja, clang and about 15 GB; an hour or two on a fast
 # computer: a Flang that runs here is built first, to compile the modules.
@@ -36,8 +38,12 @@ common="-G Ninja -S $src/llvm -DLLVM_TARGETS_TO_BUILD=X86 -DLLVM_ENABLE_PROJECTS
     -DLLVM_INCLUDE_TESTS=OFF -DFLANG_INCLUDE_TESTS=OFF -DMLIR_INCLUDE_TESTS=OFF -DLLVM_INCLUDE_BENCHMARKS=OFF
     -DLLVM_INCLUDE_EXAMPLES=OFF -DLLVM_INCLUDE_DOCS=OFF -DLLVM_ENABLE_ZLIB=OFF -DLLVM_ENABLE_ZSTD=OFF -DLLVM_ENABLE_LIBXML2=OFF
     -DLLVM_APPEND_VC_REV=OFF -DLLVM_FORCE_VC_REVISION=llvmorg-$ver -DLLVM_FORCE_VC_REPOSITORY=llvm -DLLVM_PARALLEL_LINK_JOBS=2"
-[ -f "$dir/host/build.ninja" ] || cmake $common -B "$dir/host" -DCMAKE_BUILD_TYPE=Release
-$ninja -C "$dir/host" llvm-tblgen llvm-min-tblgen clang-tblgen mlir-tblgen mlir-linalg-ods-yaml-gen flang
+if [ "$(cat "$dir/host/done" 2> /dev/null)" != "$patch" ]; then
+    [ -f "$dir/host/build.ninja" ] || cmake $common -B "$dir/host" -DCMAKE_BUILD_TYPE=Release
+    $ninja -C "$dir/host" llvm-tblgen llvm-min-tblgen clang-tblgen mlir-tblgen mlir-linalg-ods-yaml-gen llvm-ar flang
+    echo "$patch" > "$dir/host/done"
+fi
+[ "$1" != host ] || exit 0
 "$root/userland64/c/cc64.sh" --libcxx
 triple=x86_64-unknown-rs2
 [ -f "$dir/rs2/build.ninja" ] || cmake $common -B "$dir/rs2" -DCMAKE_TOOLCHAIN_FILE="$root/userland64/cmake/rs2.cmake" \
@@ -81,7 +87,6 @@ ls "$rt"/*.cpp "$rt"/*.c "$src"/flang/lib/Decimal/*.cpp |
     xargs -P "${JOBS:-$(getconf _NPROCESSORS_ONLN)}" -n 1 sh "$dir/rtcc.sh" "$root/userland64/c/cc64.sh" "$dir/rt" "$src" "$dir/rs2"
 $flang -cpp -O2 -c -module-dir "$dir/rt" -o "$dir/rt/iso_fortran_env_impl.o" "$mods/iso_fortran_env_impl.f90"
 ar=${LLVM_AR:-$dir/host/bin/llvm-ar}
-[ -x "$ar" ] || { $ninja -C "$dir/host" llvm-ar; ar=$dir/host/bin/llvm-ar; }
 rm -f "$out/lib/libflang_rt.runtime.a"
 "$ar" crs "$out/lib/libflang_rt.runtime.a" "$dir"/rt/*.o
 cp "$src/flang/include/flang/ISO_Fortran_binding.h" "$out/include/flang/"

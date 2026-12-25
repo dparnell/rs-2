@@ -1,0 +1,8 @@
+Free Pascal (GPL; its libraries: LGPL with an exception for programs that
+are linked with them) is here as its project released it for OS/2. The
+sources of this very release, 3.2.4:
+
+  https://downloads.sourceforge.net/project/freepascal/Source/3.2.4/fpcbuild-3.2.4.source.tar.gz
+
+The assembler, the linker and EMX's files in fpc\bin\os2 come with the same
+release; EMX's sources are emx 0.9d's, at https://www.hobbesarchive.com.

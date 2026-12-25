@@ -47,7 +47,27 @@ say 'dir rust\pmhello\target\release\pmhello.exe'
 say 'go\hello\hello'
 say 'go\pmhello\pmhello test'
 say 'if not errorlevel 1 echo pmhello in Go done'
+for l in fortran pascal zig; do
+    say "$l\\hello one"
+    say "$l\\pmhello /T"
+    say "if not errorlevel 1 echo pmhello in $l done"
+done
+say 'cd lua'
+say 'lua hello.lua'
+say 'cd ..\python'
+say 'python hello.py'
+say 'pythonw pmhello.py /T'
+say 'if not errorlevel 1 echo pmhello in python done'
+say 'cd ..\rexx'
+say 'call hello.cmd one "two"'
+say 'pmrexx pmhello.cmd /T'
+say 'call shortcut.cmd'
 say 'cd D:\RS2DEV'
+say 'md zigfresh'
+say 'cd zigfresh'
+say 'zig init'
+say 'zig build run'
+say 'cd ..'
 say 'md gofresh'
 say 'cd gofresh'
 say 'go mod init example.com/gofresh'
@@ -89,8 +109,10 @@ has() { grep -aq "$1" "$t/log" || { echo "run.sh: missing: $1" >&2; exit 1; }; }
 has 'C: is not an HPFS or JFS drive'
 [ "$(grep -ac 'The developer disk is installed' "$t/log")" = 2 ]
 [ "$(grep -ac '^SET CARGO_HOME=D:.RS2DEV.cargo' "$t/log")" = 1 ]
+[ "$(grep -ac '^SET FPCDIR=D:.RS2DEV.fpc' "$t/log")" = 1 ]
+[ "$(grep -ac '^SET ZIG_GLOBAL_CACHE_DIR=D:.RS2DEV.zigcache' "$t/log")" = 1 ]
 [ "$(grep -ac '^SET GOCACHE=D:.RS2DEV.gocache' "$t/log")" = 1 ]
-[ "$(grep -ac '^LIBPATH=.*;D:.RS2DEV.sdk.bin' "$t/log")" = 1 ]
+[ "$(grep -ac '^LIBPATH=.*;D:.RS2DEV.sdk.bin;D:.RS2DEV.python.bin;D:.RS2DEV.lua.bin;D:.RS2DEV.fpc.dll' "$t/log")" = 1 ]
 has 'D:/RS2DEV/sdk/bin/CLANG.EXE'
 has 'Hello from C, 64-bit, on OS/2 20.45 (2 arguments)'
 has 'MYLIB.DLL says 42'
@@ -99,9 +121,18 @@ has 'Hello C++ on rs2'
 has 'exceptions work'
 has 'Hello from Rust, 64-bit: 5050'
 has 'PMHELLO.EXE\|pmhello.exe'
-[ "$(grep -ac '^SET PATH=.*;D:.RS2DEV.sdk.bin;D:.RS2DEV.go.bin' "$t/log")" = 1 ]
+[ "$(grep -ac '^SET PATH=.*;D:.RS2DEV.sdk.bin;D:.RS2DEV.go.bin;D:.RS2DEV.python.bin;D:.RS2DEV.lua.bin;D:.RS2DEV.zig;D:.RS2DEV.fpc.bin.os2' "$t/log")" = 1 ]
 [ "$(grep -ac 'Hello from Go, rs2/amd64: 5050' "$t/log")" = 2 ]
 has 'pmhello in Go done'
+for l in fortran pascal zig python; do has "pmhello in $l done"; done
+has 'Hello from Fortran'
+has 'Hello from Free Pascal'
+has 'Hello from Zig 0.17.1 on OS/2 20.45: 5050'
+has 'Hello from Lua 5.5 on OS/2: 5050'
+has 'Hello from Python 3.15'
+has 'Hello from REXX'
+has '^shortcut PROGRAM'
+has 'All your codebase are belong to us'
 has 'Hello, world!'
 has '^end'
 if grep -aqE '^error' "$t/log"; then exit 1; fi

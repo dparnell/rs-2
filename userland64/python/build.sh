@@ -83,6 +83,10 @@ cp -R "$src/Include/." "$out/include/python$v/"
 cp pyconfig.h "$out/include/python$v/"
 echo "Extension modules (.pyd) of Python itself: all are in PYTH315.DLL." > "$out/lib/python$v/lib-dynload/README.TXT"
 cp "$src/LICENSE" "$out/doc/"
+for f in zlib-1.3.1/LICENSE bzip2-1.0.8/LICENSE xz-5.8.1/COPYING.0BSD libffi-3.4.8/LICENSE openssl-3.5.4/LICENSE.txt; do
+    printf '\n\n%s\n\n' "${f%%/*}:"
+    cat "$dir/deps/$f"
+done >> "$out/doc/LICENSE"
 # OS/2's functions for Python programs, and the time zones' data, which
 # Python takes from the package tzdata where the system has none.
 cp "$here/os2.py" "$out/lib/python$v/"
