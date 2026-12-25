@@ -1,0 +1,3169 @@
+--- orig/lib/compiler/Maker/Step/FindProgram.zig
++++ zig-0.17.1/lib/compiler/Maker/Step/FindProgram.zig
+@@ -87,8 +87,8 @@
+         else => |e| return step.fail(maker, "failed accessing {s}: {t}", .{ full_path, e }),
+     }
+ 
+-    if (builtin.os.tag == .windows) {
+-        if (graph.environ_map.get("PATHEXT")) |PATHEXT| {
++    if (builtin.os.tag == .windows or builtin.os.tag == .rs2) {
++        if (graph.environ_map.get("PATHEXT") orelse @as(?[]const u8, if (builtin.os.tag == .rs2) ".exe;.cmd" else null)) |PATHEXT| {
+             var it = std.mem.tokenizeScalar(u8, PATHEXT, Io.Dir.path.delimiter);
+             while (it.next()) |ext| {
+                 if (!supportedWindowsProgramExtension(ext)) continue;
+--- orig/lib/compiler/aro/aro/Attribute/Map.zig
++++ zig-0.17.1/lib/compiler/aro/aro/Attribute/Map.zig
+@@ -41,6 +41,7 @@
+         always_inline,
+         gnu_inline,
+         section,
++        asm_label,
+         weak,
+         selectany,
+         internal_linkage,
+@@ -172,6 +173,12 @@
+             try map.extra.append(gpa, attribute.tok);
+             try map.putString(gpa, name);
+         },
++        .asm_label => |name| {
++            repr.tag = .asm_label;
++            repr.data = @intCast(map.extra.items.len);
++            try map.extra.append(gpa, attribute.tok);
++            try map.putString(gpa, name);
++        },
+         else => @panic("TODO"),
+     }
+ 
+@@ -269,6 +276,11 @@
+             res.tok = map.extra.items[repr.data];
+             const name, _ = map.getString(repr.data + 1);
+             res.args = .{ .section = name };
++        },
++        .asm_label => {
++            res.tok = map.extra.items[repr.data];
++            const name, _ = map.getString(repr.data + 1);
++            res.args = .{ .asm_label = name };
+         },
+     }
+     return res;
+--- orig/lib/compiler/aro/aro/Attribute/Wip.zig
++++ zig-0.17.1/lib/compiler/aro/aro/Attribute/Wip.zig
+@@ -538,6 +538,7 @@
+                 => try wip.applyCallingConvention(),
+                 .noreturn => try wip.applyNoreturn(),
+                 ._forceinline, .__forceinline => try wip.applyAlwaysInline(),
++                .asm_label => if (try wip.arg([]const u8)) |label| try wip.add(.{ .asm_label = label }),
+                 else => {
+                     try wip.err(.unimplemented, .{attr});
+                 },
+--- orig/lib/compiler/aro/aro/Attribute.zig
++++ zig-0.17.1/lib/compiler/aro/aro/Attribute.zig
+@@ -262,9 +262,7 @@
+             };
+         },
+     },
+-    asm_label: struct {
+-        name: Value,
+-    },
++    asm_label: []const u8,
+     unaligned,
+     // TODO cannot be combined with weak or selectany
+     internal_linkage,
+--- orig/lib/compiler/aro/aro/Compilation.zig
++++ zig-0.17.1/lib/compiler/aro/aro/Compilation.zig
+@@ -510,6 +510,10 @@
+         .wasi => try define(w, "__wasi__"),
+         .emscripten => try define(w, "__EMSCRIPTEN__"),
+         .serenity => try define(w, "__serenity__"),
++        .rs2 => {
++            try define(w, "__RS2__");
++            try define(w, "__OS2__");
++        },
+         .@"switch" => try define(w, "__SWITCH__"),
+         .@"3ds" => try define(w, "__3DS__"),
+         .gba => try define(w, "__GBA__"),
+--- orig/lib/compiler/aro/aro/Target.zig
++++ zig-0.17.1/lib/compiler/aro/aro/Target.zig
+@@ -1318,6 +1318,7 @@
+         .ps5 => "ps5",
+         .rtems => "rtems",
+         .serenity => "serenity",
++        .rs2 => "rs2",
+         .tvos => "tvos",
+         .uefi => "windows",
+         .visionos => "xros",
+--- orig/lib/compiler/translate-c/Translator.zig
++++ zig-0.17.1/lib/compiler/translate-c/Translator.zig
+@@ -745,6 +745,13 @@
+     }
+ }
+ 
++/// The symbol of a declaration, from `asm("symbol")` after it.
++fn asmLabel(t: *Translator, decl_node: Node.Index) ?[]const u8 {
++    const attr = t.tree.attr_map.getAttribute(decl_node, .asm_label) orelse return null;
++    const label = std.mem.trimEnd(u8, attr.args.asm_label, "\x00");
++    return if (label.len == 0) null else label;
++}
++
+ fn transFnDecl(t: *Translator, scope: *Scope, function: Node.Function, decl_node: Node.Index) Error!void {
+     const func_ty = function.qt.get(t.comp, .func).?;
+ 
+@@ -799,6 +806,15 @@
+             try scope.appendNode(wrapped);
+             try bs.discardVariable(mangled_name);
+             return;
++        }
++        if (t.asmLabel(decl_node)) |label| {
++            // The function has another symbol: `pub const name = @"symbol";`
++            proto_payload.data.name = label;
++            try t.addTopLevelDecl(label, proto_node);
++            return t.addTopLevelDecl(fn_name, try ZigTag.pub_var_simple.create(t.arena, .{
++                .name = fn_name,
++                .init = try ZigTag.identifier.create(t.arena, label),
++            }));
+         }
+         try t.global_scope.addMemberFunction(func_ty, proto_payload);
+         return t.addTopLevelDecl(fn_name, proto_node);
+--- orig/lib/compiler_rt/rs2_tls.zig
++++ zig-0.17.1/lib/compiler_rt/rs2_tls.zig
+@@ -0,0 +1,55 @@
++//! Thread-local variables on rs2, for objects of the self-hosted backend:
++//! `__rs2_tls_block` returns the calling thread's block of the module's
++//! .tdata and .tbss (rs2's link64.ld names them). Objects of other compilers
++//! use emulated thread-local storage, which the C library has.
++const std = @import("std");
++const builtin = @import("builtin");
++const symbol = @import("../compiler_rt.zig").symbol;
++
++comptime {
++    if (builtin.os.tag == .rs2 and builtin.object_format == .elf) {
++        symbol(&__rs2_tls_block, "__rs2_tls_block");
++    }
++}
++
++const script = struct {
++    const tdata_start = @extern([*]const u8, .{ .name = "__tdata_start", .visibility = .hidden });
++    const tdata_end = @extern([*]const u8, .{ .name = "__tdata_end", .visibility = .hidden });
++    const tbss_end = @extern([*]const u8, .{ .name = "__tbss_end", .visibility = .hidden });
++};
++
++/// The key + 1, or 0.
++var key: std.atomic.Value(u32) = .init(0);
++/// link64.ld aligns the block to this.
++const alignment = 64;
++
++fn blockKey() c_uint {
++    const known = key.load(.acquire);
++    if (known != 0) return known - 1;
++    var new: c_uint = undefined;
++    if (std.c.pthread_key_create(&new, &free) != .SUCCESS) std.c.abort();
++    if (key.cmpxchgStrong(0, new + 1, .acq_rel, .acquire)) |other| {
++        _ = std.c.pthread_key_delete(new);
++        return other - 1;
++    }
++    return new;
++}
++
++fn free(block: *anyopaque) callconv(.c) void {
++    std.c.free(block);
++}
++
++fn __rs2_tls_block() callconv(.c) *anyopaque {
++    const k = blockKey();
++    if (std.c.pthread_getspecific(k)) |block| return block;
++    const start = @intFromPtr(script.tdata_start);
++    const data = @intFromPtr(script.tdata_end) - start;
++    const size = @max(@intFromPtr(script.tbss_end) - start, 1);
++    var memory: ?*anyopaque = null;
++    if (std.c.posix_memalign(&memory, alignment, size) != 0) std.c.abort();
++    const block: [*]u8 = @ptrCast(memory.?);
++    for (0..data) |i| block[i] = script.tdata_start[i];
++    for (data..size) |i| block[i] = 0;
++    if (std.c.pthread_setspecific(k, block) != 0) std.c.abort();
++    return block;
++}
+--- orig/lib/compiler_rt.zig
++++ zig-0.17.1/lib/compiler_rt.zig
+@@ -138,6 +138,7 @@
+     // extra
+     _ = @import("compiler_rt/os_version_check.zig");
+     _ = @import("compiler_rt/emutls.zig");
++    _ = @import("compiler_rt/rs2_tls.zig");
+     _ = @import("compiler_rt/arm.zig");
+     _ = @import("compiler_rt/aulldiv.zig");
+     _ = @import("compiler_rt/aullrem.zig");
+--- orig/lib/std/Build/Configuration.zig
++++ zig-0.17.1/lib/std/Build/Configuration.zig
+@@ -2420,6 +2420,7 @@
+         plan9,
+         rtems,
+         serenity,
++        rs2,
+         dragonfly,
+         freebsd,
+         netbsd,
+--- orig/lib/std/Build.zig
++++ zig-0.17.1/lib/std/Build.zig
+@@ -1668,8 +1668,8 @@
+         else => |e| return panic("failed accessing {s}: {t}", .{ full_path, e }),
+     }
+ 
+-    if (builtin.os.tag == .windows) {
+-        if (b.graph.environ_map.get("PATHEXT")) |PATHEXT| {
++    if (builtin.os.tag == .windows or builtin.os.tag == .rs2) {
++        if (b.graph.environ_map.get("PATHEXT") orelse @as(?[]const u8, if (builtin.os.tag == .rs2) ".exe;.cmd" else null)) |PATHEXT| {
+             var it = mem.tokenizeScalar(u8, PATHEXT, fs.path.delimiter);
+ 
+             const extended_path_buf = arena.alloc(u8, full_path.len + 1 + std.process.WindowsExtension.max_len) catch @panic("OOM");
+--- orig/lib/std/Io/Dir.zig
++++ zig-0.17.1/lib/std/Io/Dir.zig
+@@ -31,7 +31,7 @@
+ /// * On other platforms, `[]u8` file paths are opaque sequences of bytes with
+ ///   no particular encoding.
+ pub const max_path_bytes = switch (native_os) {
+-    .linux, .driverkit, .ios, .maccatalyst, .macos, .tvos, .visionos, .watchos, .freebsd, .openbsd, .netbsd, .dragonfly, .haiku, .illumos, .plan9, .emscripten, .wasi, .serenity => std.posix.PATH_MAX,
++    .linux, .driverkit, .ios, .maccatalyst, .macos, .tvos, .visionos, .watchos, .freebsd, .openbsd, .netbsd, .dragonfly, .haiku, .illumos, .plan9, .emscripten, .wasi, .serenity, .rs2 => std.posix.PATH_MAX,
+     // Each WTF-16LE code unit may be expanded to 3 WTF-8 bytes.
+     // If it would require 4 WTF-8 bytes, then there would be a surrogate
+     // pair in the WTF-16LE, and we (over)account 3 bytes for it that way.
+@@ -52,7 +52,7 @@
+ /// On WASI, file name components are encoded as valid UTF-8.
+ /// On other platforms, `[]u8` components are an opaque sequence of bytes with no particular encoding.
+ pub const max_name_bytes = switch (native_os) {
+-    .linux, .driverkit, .ios, .maccatalyst, .macos, .tvos, .visionos, .watchos, .freebsd, .openbsd, .netbsd, .dragonfly, .illumos, .serenity, .psp => std.posix.NAME_MAX,
++    .linux, .driverkit, .ios, .maccatalyst, .macos, .tvos, .visionos, .watchos, .freebsd, .openbsd, .netbsd, .dragonfly, .illumos, .serenity, .rs2, .psp => std.posix.NAME_MAX,
+     // Haiku's NAME_MAX includes the null terminator, so subtract one.
+     .haiku => std.posix.NAME_MAX - 1,
+     // Each WTF-16LE character may be expanded to 3 WTF-8 bytes.
+--- orig/lib/std/Io/Threaded.zig
++++ zig-0.17.1/lib/std/Io/Threaded.zig
+@@ -1320,7 +1320,9 @@
+         // released by the store that made `thread` available to us.
+ 
+         switch (status.cancelation) {
+-            .blocked_canceling => if (std.Thread.use_pthreads) {
++            .blocked_canceling => if (native_os == .rs2) {
++                return false; // nothing interrupts a blocked system call
++            } else if (std.Thread.use_pthreads) {
+                 return switch (std.c.pthread_kill(thread.handle, .IO)) {
+                     0 => true,
+                     else => false,
+@@ -2021,7 +2023,7 @@
+     else => false,
+ };
+ const have_fcntl = switch (native_os) {
+-    .linux, .dragonfly, .freebsd, .netbsd, .openbsd, .illumos, .driverkit, .ios, .maccatalyst, .macos, .tvos, .visionos, .watchos => true,
++    .linux, .dragonfly, .freebsd, .netbsd, .openbsd, .illumos, .driverkit, .ios, .maccatalyst, .macos, .tvos, .visionos, .watchos, .rs2 => true,
+     else => false,
+ };
+ const have_fcopyfile = is_darwin;
+@@ -2049,7 +2051,7 @@
+ 
+ const have_wait4 = switch (native_os) {
+     .linux => @hasField(std.os.linux.SYS, "wait4"),
+-    .dragonfly, .freebsd, .netbsd, .openbsd, .illumos, .driverkit, .ios, .maccatalyst, .macos, .tvos, .visionos, .watchos => true,
++    .dragonfly, .freebsd, .netbsd, .openbsd, .illumos, .driverkit, .ios, .maccatalyst, .macos, .tvos, .visionos, .watchos, .rs2 => true,
+     else => false,
+ };
+ 
+@@ -5656,7 +5658,7 @@
+     .linux => dirReadLinux,
+     .driverkit, .ios, .maccatalyst, .macos, .tvos, .visionos, .watchos => dirReadDarwin,
+     .freebsd, .netbsd, .dragonfly, .openbsd => dirReadBsd,
+-    .illumos => dirReadIllumos,
++    .illumos, .rs2 => dirReadIllumos,
+     .haiku => dirReadHaiku,
+     .windows => dirReadWindows,
+     .wasi => dirReadWasi,
+@@ -5965,7 +5967,7 @@
+                 switch (posix.errno(rc)) {
+                     .SUCCESS => {
+                         syscall.finish();
+-                        break rc;
++                        break @intCast(rc);
+                     },
+                     .INTR => {
+                         try syscall.checkCancel();
+@@ -5997,6 +5999,20 @@
+         const name = std.mem.sliceTo(@as([*:0]u8, @ptrCast(&entry.name)), 0);
+         if (std.mem.eql(u8, name, ".") or std.mem.eql(u8, name, "..")) continue;
+ 
++        if (native_os == .rs2) {
++            buffer[buffer_index] = .{
++                .name = name,
++                .kind = switch (entry.type) {
++                    posix.DT.DIR => .directory,
++                    posix.DT.CHR => .character_device,
++                    else => .file,
++                },
++                .inode = entry.ino,
++            };
++            buffer_index += 1;
++            continue;
++        }
++
+         // illumos dirent doesn't expose type, so we have to call stat to get it.
+         const stat = try posixStatFile(dr.dir.handle, name, posix.AT.SYMLINK_NOFOLLOW);
+ 
+@@ -6395,6 +6411,7 @@
+ }
+ 
+ const dirRealPathFile = switch (native_os) {
++    .rs2 => dirRealPathFileRs2,
+     .windows => dirRealPathFileWindows,
+     else => dirRealPathFilePosix,
+ };
+@@ -7091,6 +7108,39 @@
+     return realPathPosix(fd, out_buffer);
+ }
+ 
++fn dirRealPathFileRs2(userdata: ?*anyopaque, dir: Dir, sub_path: []const u8, out_buffer: []u8) Dir.RealPathFileError!usize {
++    const t: *Threaded = @ptrCast(@alignCast(userdata));
++    _ = t;
++    var path_buffer: [2 * posix.PATH_MAX:0]u8 = undefined;
++    var len: usize = 0;
++    if (dir.handle != posix.AT.FDCWD and !Dir.path.isAbsolute(sub_path)) {
++        len = try realPathPosix(dir.handle, path_buffer[0..posix.PATH_MAX]);
++        path_buffer[len] = '\\';
++        len += 1;
++    }
++    if (sub_path.len > path_buffer.len - len) return error.NameTooLong;
++    if (std.mem.findScalar(u8, sub_path, 0) != null) return error.BadPathName;
++    @memcpy(path_buffer[len..][0..sub_path.len], sub_path);
++    path_buffer[len + sub_path.len] = 0;
++    var resolved: [posix.PATH_MAX]u8 = undefined;
++    const syscall: Syscall = try .start();
++    const result = std.c.realpath(&path_buffer, &resolved);
++    syscall.finish();
++    const path = std.mem.span(result orelse switch (@as(posix.E, @fromBackingInt(@intCast(std.c._errno().*)))) {
++        .NOENT => return error.FileNotFound,
++        .NOTDIR => return error.NotDir,
++        .ACCES => return error.AccessDenied,
++        .NAMETOOLONG, .RANGE => return error.NameTooLong,
++        .INVAL => return error.BadPathName,
++        .IO => return error.InputOutput,
++        .NOMEM => return error.SystemResources,
++        else => |err| return posix.unexpectedErrno(err),
++    });
++    if (path.len > out_buffer.len) return error.NameTooLong;
++    @memcpy(out_buffer[0..path.len], path);
++    return path.len;
++}
++
+ const dirRealPath = switch (native_os) {
+     .windows => dirRealPathWindows,
+     else => dirRealPathPosix,
+@@ -7135,7 +7185,7 @@
+         error.PathExceedsLimit => return error.NameTooLong,
+     };
+     switch (native_os) {
+-        .dragonfly, .driverkit, .ios, .maccatalyst, .macos, .tvos, .visionos, .watchos => {
++        .dragonfly, .driverkit, .ios, .maccatalyst, .macos, .tvos, .visionos, .watchos, .rs2 => {
+             var sufficient_buffer: [posix.PATH_MAX]u8 = undefined;
+             @memset(&sufficient_buffer, 0);
+             const syscall: Syscall = try .start();
+@@ -10691,6 +10741,12 @@
+                 else => |e| return e,
+             };
+         },
++        .rs2 => {
++            const path = std.mem.span(std.c.rs2.getexecname());
++            if (path.len > out_buffer.len) return error.NameTooLong;
++            @memcpy(out_buffer[0..path.len], path);
++            return path.len;
++        },
+         .linux, .serenity => return Io.Dir.readLinkAbsolute(io(t), "/proc/self/exe", out_buffer) catch |err| switch (err) {
+             error.UnsupportedReparsePointType => unreachable, // Windows-only
+             error.NetworkNotFound => unreachable, // Windows-only
+@@ -15364,12 +15420,133 @@
+ }
+ 
+ const processSpawn = switch (native_os) {
++    .rs2 => processSpawnRs2,
+     .wasi, .emscripten, .tvos, .watchos => processSpawnUnsupported,
+     .windows => processSpawnWindows,
+     .driverkit, .ios, .maccatalyst, .macos, .visionos => processSpawnDarwin,
+     else => processSpawnPosix,
+ };
+ 
++/// There is no fork: posix_spawn, whose file actions the C library does (and
++/// undoes) around DosExecPgm.
++fn processSpawnRs2(userdata: ?*anyopaque, options: process.SpawnOptions) process.SpawnError!process.Child {
++    const t: *Threaded = @ptrCast(@alignCast(userdata));
++    const c = std.c.rs2;
++
++    if (options.uid != null) return error.InvalidUserId;
++    if (options.gid != null) return error.InvalidUserId;
++    if (options.pgid != null) return error.InvalidProcessGroupId;
++    if (options.start_suspended) return error.OperationUnsupported;
++
++    const pipe_flags: posix.O = .{ .CLOEXEC = true };
++    const stdin_pipe = if (options.stdin == .pipe) try pipe2(pipe_flags) else undefined;
++    errdefer if (options.stdin == .pipe) destroyPipe(stdin_pipe);
++    const stdout_pipe = if (options.stdout == .pipe) try pipe2(pipe_flags) else undefined;
++    errdefer if (options.stdout == .pipe) destroyPipe(stdout_pipe);
++    const stderr_pipe = if (options.stderr == .pipe) try pipe2(pipe_flags) else undefined;
++    errdefer if (options.stderr == .pipe) destroyPipe(stderr_pipe);
++    const any_ignore = (options.stdin == .ignore or options.stdout == .ignore or options.stderr == .ignore);
++    const dev_null_fd = if (any_ignore) try getDevNullFd(t) else undefined;
++
++    var arena_allocator = std.heap.ArenaAllocator.init(t.allocator);
++    defer arena_allocator.deinit();
++    const arena = arena_allocator.allocator();
++
++    const argv_buf = try arena.allocSentinel(?[*:0]const u8, options.argv.len, null);
++    for (options.argv, 0..) |arg, i| argv_buf[i] = (try arena.dupeSentinel(u8, arg, 0)).ptr;
++    // (No progress pipe: a child would have to inherit it.)
++    const env_block = if (options.environ_map) |environ_map|
++        try environ_map.createPosixBlock(arena, .{ .zig_progress_fd = -1 })
++    else
++        try t.environ.process_environ.createPosixBlock(arena, .{ .zig_progress_fd = -1 });
++
++    var actions: c.posix_spawn_file_actions_t = .{};
++    _ = c.posix_spawn_file_actions_init(&actions);
++    defer _ = c.posix_spawn_file_actions_destroy(&actions);
++    const out_of_memory = error.SystemResources;
++
++    switch (options.cwd) {
++        .inherit => {},
++        .dir => |dir| if (dir.handle != posix.AT.FDCWD) {
++            var buffer: [posix.PATH_MAX + 1]u8 = undefined;
++            const n = realPathPosix(dir.handle, buffer[0..posix.PATH_MAX]) catch return error.FileNotFound;
++            buffer[n] = 0;
++            if (c.posix_spawn_file_actions_addchdir_np(&actions, buffer[0..n :0]) != 0) return out_of_memory;
++        },
++        .path => |path| {
++            const path_z = try arena.dupeSentinel(u8, path, 0);
++            if (c.posix_spawn_file_actions_addchdir_np(&actions, path_z) != 0) return out_of_memory;
++        },
++    }
++    for (
++        [_]process.SpawnOptions.StdIo{ options.stdin, options.stdout, options.stderr },
++        [_]posix.fd_t{ stdin_pipe[0], stdout_pipe[1], stderr_pipe[1] },
++        [_]posix.fd_t{ posix.STDIN_FILENO, posix.STDOUT_FILENO, posix.STDERR_FILENO },
++    ) |stdio, pipe_fd, std_fd| {
++        const rc = switch (stdio) {
++            .pipe => c.posix_spawn_file_actions_adddup2(&actions, pipe_fd, std_fd),
++            .close => c.posix_spawn_file_actions_addclose(&actions, std_fd),
++            .inherit => 0,
++            .ignore => c.posix_spawn_file_actions_adddup2(&actions, dev_null_fd, std_fd),
++            .file => |file| c.posix_spawn_file_actions_adddup2(&actions, file.handle, std_fd),
++        };
++        if (rc != 0) return out_of_memory;
++    }
++
++    // `inherit_dirs` and `inherit_files` lose CLOEXEC, as they do in a child
++    // of fork; here other children may get them too.
++    for (options.inherit_files) |file| _ = posix.system.fcntl(file.handle, posix.F.SETFD, @as(c_int, 0));
++
++    // The C library looks along PATH and adds .EXE, unless there is a
++    // directory in the name.
++    const exe: [*:0]const u8 = exe: {
++        const dir: Dir, const path: []const u8 = switch (options.exe) {
++            .detect, .search => break :exe argv_buf[0].?,
++            .path => |dir| .{ dir, options.argv[0] },
++            .explicit => |explicit| .{ explicit.dir, explicit.path },
++            .file => return error.OperationUnsupported,
++        };
++        if (Dir.path.isAbsolute(path)) break :exe try arena.dupeSentinel(u8, path, 0);
++        var buffer: [posix.PATH_MAX]u8 = undefined;
++        const dir_path = if (dir.handle == posix.AT.FDCWD) "." else buffer[0 .. realPathPosix(dir.handle, &buffer) catch return error.FileNotFound];
++        break :exe try std.mem.joinZ(arena, "\\", &.{ dir_path, path });
++    };
++    var pid: posix.pid_t = undefined;
++    const syscall: Syscall = try .start();
++    const rc = c.posix_spawnp(&pid, exe, &actions, null, argv_buf.ptr, env_block.slice.ptr);
++    syscall.finish();
++    switch (@as(posix.E, @fromBackingInt(@intCast(rc)))) {
++        .SUCCESS => {},
++        .NOENT => return error.FileNotFound,
++        .NOTDIR => return error.NotDir,
++        .ISDIR => return error.IsDir,
++        .ACCES => return error.AccessDenied,
++        .PERM => return error.PermissionDenied,
++        .NOMEM, .AGAIN => return error.SystemResources,
++        .@"2BIG" => return error.SystemResources,
++        .NOEXEC => return error.InvalidExe,
++        .NAMETOOLONG => return error.NameTooLong,
++        .TXTBSY, .BUSY => return error.FileBusy,
++        .MFILE => return error.ProcessFdQuotaExceeded,
++        .NFILE => return error.SystemFdQuotaExceeded,
++        .IO => return error.FileSystem,
++        else => |err| return posix.unexpectedErrno(err),
++    }
++
++    if (options.stdin == .pipe) closeFd(stdin_pipe[0]);
++    if (options.stdout == .pipe) closeFd(stdout_pipe[1]);
++    if (options.stderr == .pipe) closeFd(stderr_pipe[1]);
++
++    return .{
++        .id = pid,
++        .thread_handle = {},
++        .stdin = if (options.stdin == .pipe) .{ .handle = stdin_pipe[1], .flags = .{ .nonblocking = false } } else null,
++        .stdout = if (options.stdout == .pipe) .{ .handle = stdout_pipe[0], .flags = .{ .nonblocking = false } } else null,
++        .stderr = if (options.stderr == .pipe) .{ .handle = stderr_pipe[0], .flags = .{ .nonblocking = false } } else null,
++        .request_resource_usage_statistics = options.request_resource_usage_statistics,
++    };
++}
++
+ fn processSpawnUnsupported(userdata: ?*anyopaque, options: process.SpawnOptions) process.SpawnError!process.Child {
+     _ = userdata;
+     _ = options;
+@@ -15593,7 +15770,7 @@
+     const mode: u32 = 0;
+     const syscall: Syscall = try .start();
+     while (true) {
+-        const rc = open_sym("/dev/null", .{ .ACCMODE = .RDWR }, mode);
++        const rc = open_sym(if (native_os == .rs2) "NUL" else "/dev/null", .{ .ACCMODE = .RDWR }, mode);
+         switch (posix.errno(rc)) {
+             .SUCCESS => {
+                 syscall.finish();
+@@ -18290,6 +18467,7 @@
+     .windows => true, // RtlWaitOnAddress is a userland implementation anyway
+     .netbsd => true, // NetBSD has `futex(2)`, but it's historically been quite buggy. TODO: evaluate whether it's okay to use now.
+     .illumos => true, // Illumos has no futex mechanism
++    .rs2 => true, // Nothing interrupts a thread that waits for a futex; a parked one can be canceled
+     .haiku => true, // Haiku has no futex mechanism
+     else => false,
+ };
+@@ -18310,6 +18488,8 @@
+     .illumos,
+     => true,
+ 
++    .rs2 => true,
++
+     else => false,
+ };
+ 
+@@ -18818,10 +18998,14 @@
+ 
+ const ParkTid = switch (native_os) {
+     .haiku => std.c.sem_id,
++    .rs2 => *std.atomic.Value(u32),
+     else => std.Thread.Id,
+ };
+ 
+ threadlocal var park_sem: std.c.sem_id = -1;
++/// rs2: 1 is an unpark not yet consumed. (Futex waiters are found by address
++/// alone: waking one whose thread has ended since is harmless.)
++threadlocal var park_word: std.atomic.Value(u32) = .init(0);
+ 
+ fn getParkTid() ParkTid {
+     switch (native_os) {
+@@ -18833,6 +19017,7 @@
+             }
+             return park_sem;
+         },
++        .rs2 => return &park_word,
+         else => {
+             return if (Thread.current) |thread| thread.id else std.Thread.getCurrentId();
+         },
+@@ -18908,6 +19093,22 @@
+             }
+         },
+         .illumos => @panic("TODO: illumos lwp_park"),
++        .rs2 => {
++            const clock: Io.Clock, const deadline: ?Io.Timestamp = switch (timeout) {
++                .none => .{ .awake, null },
++                .deadline => |d| .{ d.clock, d.raw },
++                .duration => |d| .{ d.clock, nowPosix(d.clock).addDuration(d.raw) },
++            };
++            const word = &park_word;
++            while (word.swap(0, .acquire) == 0) {
++                const ms: c_long = if (deadline) |end| ms: {
++                    const left = nowPosix(clock).durationTo(end).nanoseconds;
++                    if (left <= 0) return error.Timeout;
++                    break :ms @intCast(@min(@divTrunc(left + std.time.ns_per_ms - 1, std.time.ns_per_ms), std.math.maxInt(i32)));
++                } else -1;
++                _ = std.c.rs2.__rs2_wait(&word.raw, 0, 4, ms);
++            }
++        },
+         .haiku => {
+             const timeout_flags: u32, const timeout_us = switch (timeout) {
+                 .none => .{ 0, 0 },
+@@ -18971,6 +19172,11 @@
+             }
+         },
+         .illumos => @panic("TODO: illumos lwp_unpark"),
++        .rs2 => for (tids) |word| {
++            const address = &word.raw;
++            word.store(1, .release);
++            _ = std.c.rs2.__rs2_wake(address, 1);
++        },
+         .haiku => {
+             for (tids) |tid| {
+                 switch (std.c._kern_release_sem_etc(tid, 1, 0)) {
+--- orig/lib/std/Progress.zig
++++ zig-0.17.1/lib/std/Progress.zig
+@@ -817,14 +817,16 @@
+     }
+ }
+ 
+-const start_sync = "\x1b[?2026h";
+-const up_one_line = "\x1bM";
+-const clear = "\x1b[J";
++/// rs2's console knows OS/2's ANSI sequences, and `\x1b[0J`.
++const is_rs2 = builtin.os.tag == .rs2;
++const start_sync = if (is_rs2) "" else "\x1b[?2026h";
++const up_one_line = if (is_rs2) "\x1b[A" else "\x1bM";
++const clear = if (is_rs2) "\x1b[0J" else "\x1b[J";
+ const save = "\x1b7";
+ const restore = "\x1b8";
+-const finish_sync = "\x1b[?2026l";
++const finish_sync = if (is_rs2) "" else "\x1b[?2026l";
+ 
+-const progress_remove = "\x1b]9;4;0\x1b\\";
++const progress_remove = if (is_rs2) "" else "\x1b]9;4;0\x1b\\";
+ const @"progress_normal {d}" = "\x1b]9;4;1;{d}\x1b\\";
+ const @"progress_error {d}" = "\x1b]9;4;2;{d}\x1b\\";
+ const progress_pulsing = "\x1b]9;4;3\x1b\\";
+@@ -891,6 +893,11 @@
+     switch (global_progress.terminal_mode) {
+         .off => unreachable,
+         .ansi_escape_codes => {
++            if (is_rs2) {
++                const bytes = symbol.bytes(.code_page_437);
++                @memcpy(buf[start_i..][0..bytes.len], bytes);
++                return start_i + bytes.len;
++            }
+             const bytes = symbol.escapeSeq();
+             buf[start_i..][0..bytes.len].* = bytes.*;
+             return start_i + bytes.len;
+@@ -1341,7 +1348,7 @@
+     i, const nl_n = computeNode(buf, i, 0, serialized, children, root_node_index);
+ 
+     if (global_progress.terminal_mode == .ansi_escape_codes) {
+-        {
++        if (!is_rs2) {
+             // Set progress state https://conemu.github.io/en/AnsiEscapeCodes.html#ConEmu_specific_OSC
+             const root_storage = &serialized.storage[0];
+             const storage = if (root_storage.name[0] != 0 or children[0].child == .none) root_storage else &serialized.storage[@backingInt(children[0].child)];
+--- orig/lib/std/Target.zig
++++ zig-0.17.1/lib/std/Target.zig
+@@ -31,6 +31,8 @@
+         plan9,
+         rtems,
+         serenity,
++        /// rs2 (https://github.com/dparnell/rs2): an OS/2, with 64-bit programs.
++        rs2,
+ 
+         dragonfly,
+         freebsd,
+@@ -100,7 +102,7 @@
+ 
+         pub fn exeFileExt(tag: Tag, arch: Cpu.Arch) [:0]const u8 {
+             return switch (tag) {
+-                .windows => ".exe",
++                .windows, .rs2 => ".exe",
+                 .uefi => ".efi",
+                 .plan9 => arch.plan9Ext(),
+                 else => switch (arch) {
+@@ -123,7 +125,7 @@
+ 
+         pub fn dynamicLibSuffix(tag: Tag) [:0]const u8 {
+             return switch (tag) {
+-                .windows, .uefi => ".dll",
++                .windows, .uefi, .rs2 => ".dll",
+                 .driverkit,
+                 .ios,
+                 .maccatalyst,
+@@ -140,7 +142,7 @@
+             return switch (abi) {
+                 .msvc, .itanium => "",
+                 else => switch (tag) {
+-                    .windows, .uefi => "",
++                    .windows, .uefi, .rs2 => "",
+                     else => "lib",
+                 },
+             };
+@@ -163,7 +165,7 @@
+                 .haiku,
+                 .illumos,
+                 .plan9,
+-                .serenity,
++                .serenity, .rs2,
+ 
+                 .psx,
+                 .ps3,
+@@ -404,7 +406,7 @@
+                 .haiku,
+                 .illumos,
+                 .plan9,
+-                .serenity,
++                .serenity, .rs2,
+ 
+                 .psx,
+                 .ps3,
+@@ -962,7 +964,7 @@
+             .illumos,
+             .managarm,
+             .plan9,
+-            .serenity,
++            .serenity, .rs2,
+             .dragonfly,
+             .driverkit,
+             .ios,
+@@ -2313,7 +2315,7 @@
+         .visionos,
+         .dragonfly,
+         .haiku,
+-        .serenity,
++        .serenity, .rs2,
+         .emscripten,
+         => true,
+ 
+@@ -2534,6 +2536,7 @@
+ 
+             .tios,
+             .ashetos,
++            .rs2,
+             => .none,
+         };
+     }
+@@ -2861,6 +2864,9 @@
+             else
+                 none, // Not a known Linux libc.
+ 
++            // The kernel is the loader.
++            .rs2 => none,
++
+             .serenity => switch (cpu.arch) {
+                 .aarch64,
+                 .riscv64,
+@@ -3341,7 +3347,7 @@
+         .linux,
+         .plan9,
+         .rtems,
+-        .serenity,
++        .serenity, .rs2,
+ 
+         .freebsd,
+         .dragonfly,
+--- orig/lib/std/Thread.zig
++++ zig-0.17.1/lib/std/Thread.zig
+@@ -707,7 +707,7 @@
+                 };
+                 return @as(usize, @intCast(count));
+             },
+-            .illumos, .serenity => {
++            .illumos, .serenity, .rs2 => {
+                 // The "proper" way to get the cpu count would be to query
+                 // /dev/kstat via ioctls, and traverse a linked list for each
+                 // cpu. (illumos)
+@@ -1748,6 +1748,8 @@
+         // some target-specific inline assembly to swap the stack pointer.
+         .windows => return,
+         .wasi => return,
++        // Exceptions are always handled on the thread's own stack.
++        .rs2 => return,
+         else => {},
+     }
+     const global = struct {
+--- orig/lib/std/c/rs2.zig
++++ zig-0.17.1/lib/std/c/rs2.zig
+@@ -0,0 +1,742 @@
++//! rs2 (a new implementation of OS/2): the C library LIBC64.DLL, whose
++//! headers are rs2's userland64/include.
++const std = @import("../std.zig");
++const assert = std.debug.assert;
++const builtin = @import("builtin");
++const linux = std.os.linux;
++
++comptime {
++    assert(builtin.os.tag == .rs2); // Prevent access of std.c symbols on wrong OS.
++}
++
++pub const ino_t = u64;
++pub const off_t = i64;
++pub const dev_t = u32;
++pub const mode_t = u32;
++pub const nlink_t = u32;
++pub const uid_t = u32;
++pub const gid_t = u32;
++pub const blksize_t = c_long;
++pub const blkcnt_t = c_long;
++pub const fd_t = c_int;
++pub const pid_t = c_int;
++pub const time_t = c_long;
++pub const suseconds_t = c_long;
++pub const clock_t = c_long;
++pub const nfds_t = c_ulong;
++pub const rlim_t = c_ulong;
++pub const socklen_t = u32;
++pub const sa_family_t = u16;
++pub const sig_atomic_t = c_int;
++
++pub const UTIME = struct {
++    pub const NOW: timespec = .{ .sec = 0, .nsec = (1 << 30) - 1 };
++    pub const OMIT: timespec = .{ .sec = 0, .nsec = (1 << 30) - 2 };
++};
++
++pub const timespec = extern struct {
++    sec: time_t,
++    nsec: c_long,
++};
++
++pub const timeval = extern struct {
++    sec: time_t,
++    usec: suseconds_t,
++};
++
++pub const passwd = extern struct {
++    name: ?[*:0]const u8,
++    passwd: ?[*:0]const u8,
++    gecos: ?[*:0]const u8,
++    dir: ?[*:0]const u8,
++    shell: ?[*:0]const u8,
++    uid: uid_t,
++    gid: gid_t,
++};
++
++pub const clockid_t = enum(c_int) {
++    REALTIME = 0,
++    MONOTONIC = 1,
++    PROCESS_CPUTIME_ID = 2,
++    THREAD_CPUTIME_ID = 3,
++    _,
++};
++
++/// The numbers are Linux's.
++pub const E = linux.E;
++
++pub const F = struct {
++    pub const DUPFD = 0;
++    pub const GETFD = 1;
++    pub const SETFD = 2;
++    pub const GETFL = 3;
++    pub const SETFL = 4;
++    pub const GETLK = 5;
++    pub const SETLK = 6;
++    pub const SETLKW = 7;
++    pub const DUPFD_CLOEXEC = 1030;
++    /// A directory's path.
++    pub const GETPATH = 50;
++
++    pub const RDLCK = 0;
++    pub const WRLCK = 1;
++    pub const UNLCK = 2;
++};
++
++pub const Flock = extern struct {
++    type: c_short,
++    whence: c_short,
++    start: off_t,
++    len: off_t,
++    pid: pid_t,
++};
++
++pub const HOST_NAME_MAX = 64;
++pub const IOV_MAX = 1024;
++pub const NAME_MAX = 255;
++pub const PATH_MAX = 260;
++
++pub const MADV = struct {
++    pub const NORMAL = 0;
++    pub const RANDOM = 1;
++    pub const SEQUENTIAL = 2;
++    pub const WILLNEED = 3;
++    pub const DONTNEED = 4;
++};
++
++pub const MSF = struct {
++    pub const ASYNC = 1;
++    pub const INVALIDATE = 2;
++    pub const SYNC = 4;
++};
++
++pub const POLL = struct {
++    pub const IN = 0x001;
++    pub const PRI = 0x002;
++    pub const OUT = 0x004;
++    pub const ERR = 0x008;
++    pub const HUP = 0x010;
++    pub const NVAL = 0x020;
++    pub const RDNORM = 0x040;
++    pub const RDBAND = 0x080;
++    pub const WRNORM = 0x100;
++    pub const WRBAND = 0x200;
++};
++
++pub const pollfd = extern struct {
++    fd: fd_t,
++    events: c_short,
++    revents: c_short = undefined,
++};
++
++pub const PROT = packed struct(u32) {
++    READ: bool = false,
++    WRITE: bool = false,
++    EXEC: bool = false,
++    _: u29 = 0,
++};
++
++pub const MAP = packed struct(c_int) {
++    TYPE: enum(u4) {
++        SHARED = 0x01,
++        PRIVATE = 0x02,
++    },
++    FIXED: bool = false,
++    ANONYMOUS: bool = false,
++    _: @Int(.unsigned, @bitSizeOf(c_int) - 6) = 0,
++};
++
++pub const RLIM = struct {
++    pub const INFINITY: rlim_t = ~@as(rlim_t, 0);
++    pub const SAVED_MAX = INFINITY;
++    pub const SAVED_CUR = INFINITY;
++};
++
++pub const rlimit_resource = enum(c_int) {
++    CPU = 0,
++    FSIZE = 1,
++    DATA = 2,
++    STACK = 3,
++    CORE = 4,
++    NOFILE = 7,
++    AS = 9,
++    _,
++};
++
++pub const rusage = extern struct {
++    utime: timeval,
++    stime: timeval,
++    maxrss: c_long,
++    minflt: c_long,
++    majflt: c_long,
++    nvcsw: c_long,
++    nivcsw: c_long,
++
++    pub const SELF = 0;
++    pub const CHILDREN = -1;
++};
++
++pub const S = struct {
++    pub const IFMT = 0o170000;
++    pub const IFDIR = 0o040000;
++    pub const IFCHR = 0o020000;
++    pub const IFBLK = 0o060000;
++    pub const IFREG = 0o100000;
++    pub const IFIFO = 0o010000;
++    pub const IFLNK = 0o120000;
++    pub const IFSOCK = 0o140000;
++
++    pub const ISUID = 0o4000;
++    pub const ISGID = 0o2000;
++    pub const ISVTX = 0o1000;
++    pub const IRUSR = 0o400;
++    pub const IWUSR = 0o200;
++    pub const IXUSR = 0o100;
++    pub const IRWXU = 0o700;
++    pub const IRGRP = 0o040;
++    pub const IWGRP = 0o020;
++    pub const IXGRP = 0o010;
++    pub const IRWXG = 0o070;
++    pub const IROTH = 0o004;
++    pub const IWOTH = 0o002;
++    pub const IXOTH = 0o001;
++    pub const IRWXO = 0o007;
++
++    pub fn ISREG(m: u32) bool {
++        return m & IFMT == IFREG;
++    }
++    pub fn ISLNK(m: u32) bool {
++        return m & IFMT == IFLNK;
++    }
++    pub fn ISBLK(m: u32) bool {
++        return m & IFMT == IFBLK;
++    }
++    pub fn ISDIR(m: u32) bool {
++        return m & IFMT == IFDIR;
++    }
++    pub fn ISCHR(m: u32) bool {
++        return m & IFMT == IFCHR;
++    }
++    pub fn ISFIFO(m: u32) bool {
++        return m & IFMT == IFIFO;
++    }
++    pub fn ISSOCK(m: u32) bool {
++        return m & IFMT == IFSOCK;
++    }
++};
++
++pub const Stat = extern struct {
++    /// The drive: 0 = A:.
++    dev: dev_t,
++    ino: ino_t,
++    mode: mode_t,
++    nlink: nlink_t,
++    uid: uid_t,
++    gid: gid_t,
++    rdev: dev_t,
++    size: off_t,
++    atim: timespec,
++    mtim: timespec,
++    ctim: timespec,
++    blksize: blksize_t,
++    blocks: blkcnt_t,
++    /// The OS/2 attributes.
++    attr: u32,
++
++    pub fn atime(self: @This()) timespec {
++        return self.atim;
++    }
++    pub fn mtime(self: @This()) timespec {
++        return self.mtim;
++    }
++    pub fn ctime(self: @This()) timespec {
++        return self.ctim;
++    }
++};
++
++pub const SA = struct {
++    pub const NOCLDSTOP = 1;
++    pub const SIGINFO = 4;
++    pub const ONSTACK = 0x08000000;
++    pub const RESTART = 0x10000000;
++    pub const NODEFER = 0x40000000;
++    pub const RESETHAND = 0x80000000;
++};
++
++/// OS/2 raises INT, BREAK, TERM, SEGV, ILL and FPE; none can be blocked.
++pub const SIG = enum(u32) {
++    pub const DFL: ?Sigaction.handler_fn = @ptrFromInt(0);
++    pub const ERR: ?Sigaction.handler_fn = @ptrFromInt(std.math.maxInt(usize));
++    pub const IGN: ?Sigaction.handler_fn = @ptrFromInt(1);
++
++    pub const BLOCK = 0;
++    pub const UNBLOCK = 1;
++    pub const SETMASK = 2;
++
++    pub const IOT: SIG = .ABRT;
++
++    HUP = 1,
++    INT = 2,
++    QUIT = 3,
++    ILL = 4,
++    TRAP = 5,
++    ABRT = 6,
++    BUS = 7,
++    FPE = 8,
++    KILL = 9,
++    USR1 = 10,
++    SEGV = 11,
++    USR2 = 12,
++    PIPE = 13,
++    ALRM = 14,
++    TERM = 15,
++    CHLD = 17,
++    BREAK = 21,
++    XCPU = 24,
++    XFSZ = 25,
++    SYS = 31,
++    _,
++};
++
++pub const NSIG = 32;
++pub const sigset_t = c_ulong;
++
++pub const Sigaction = extern struct {
++    pub const handler_fn = *align(1) const fn (SIG) callconv(.c) void;
++    pub const sigaction_fn = *const fn (SIG, *const siginfo_t, ?*anyopaque) callconv(.c) void;
++
++    handler: extern union {
++        handler: ?handler_fn,
++        sigaction: ?sigaction_fn,
++    },
++    mask: sigset_t,
++    flags: c_uint,
++};
++
++pub const sigval = extern union {
++    int: c_int,
++    ptr: ?*anyopaque,
++};
++
++pub const siginfo_t = extern struct {
++    signo: SIG,
++    errno: c_int,
++    code: c_int,
++    pid: pid_t,
++    addr: ?*anyopaque,
++    value: sigval,
++};
++
++pub const SEEK = struct {
++    pub const SET = 0;
++    pub const CUR = 1;
++    pub const END = 2;
++};
++
++pub const _SC = enum(c_int) {
++    ARG_MAX = 0,
++    CLK_TCK = 2,
++    OPEN_MAX = 4,
++    PAGESIZE = 30,
++    GETPW_R_SIZE_MAX = 70,
++    NPROCESSORS_CONF = 83,
++    NPROCESSORS_ONLN = 84,
++    PHYS_PAGES = 85,
++    AVPHYS_PAGES = 86,
++    _,
++};
++
++pub const T = struct {
++    pub const IOCGWINSZ = 0x5413;
++    pub const FIONREAD = 0x4004667f;
++    pub const FIONBIO = 0x8004667e;
++};
++
++pub const W = struct {
++    pub const NOHANG = 1;
++    pub const UNTRACED = 2;
++
++    pub fn EXITSTATUS(s: u32) u8 {
++        return @intCast((s & 0xff00) >> 8);
++    }
++    pub fn TERMSIG(s: u32) SIG {
++        return @fromBackingInt(s & 0x7f);
++    }
++    pub fn STOPSIG(s: u32) SIG {
++        return @fromBackingInt(@as(u32, EXITSTATUS(s)));
++    }
++    pub fn IFEXITED(s: u32) bool {
++        return s & 0x7f == 0;
++    }
++    pub fn IFSTOPPED(_: u32) bool {
++        return false;
++    }
++    pub fn IFSIGNALED(s: u32) bool {
++        return s & 0x7f != 0;
++    }
++};
++
++pub const AT = struct {
++    pub const FDCWD = -100;
++    pub const SYMLINK_NOFOLLOW = 0x100;
++    pub const REMOVEDIR = 0x200;
++    pub const EACCESS = 0x200;
++    pub const SYMLINK_FOLLOW = 0x400;
++    pub const EMPTY_PATH = 0x1000;
++};
++
++pub const O = packed struct(c_int) {
++    ACCMODE: std.posix.ACCMODE = .RDONLY,
++    _2: u1 = 0,
++    APPEND: bool = false,
++    _4: u4 = 0,
++    CREAT: bool = false,
++    TRUNC: bool = false,
++    EXCL: bool = false,
++    CLOEXEC: bool = false,
++    _12: u2 = 0,
++    TEXT: bool = false,
++    BINARY: bool = false,
++    NONBLOCK: bool = false,
++    DIRECTORY: bool = false,
++    /// There are no symbolic links: the C library ignores it.
++    NOFOLLOW: bool = false,
++    _: @Int(.unsigned, @bitSizeOf(c_int) - 19) = 0,
++};
++
++/// What `getdents` writes.
++pub const dirent = extern struct {
++    ino: ino_t,
++    off: off_t,
++    reclen: c_ushort,
++    type: u8,
++    name: [255:0]u8,
++};
++
++pub const DT = struct {
++    pub const UNKNOWN = 0;
++    pub const FIFO = 1;
++    pub const CHR = 2;
++    pub const DIR = 4;
++    pub const BLK = 6;
++    pub const REG = 8;
++    pub const LNK = 10;
++    pub const SOCK = 12;
++};
++
++pub const RTLD = packed struct(c_int) {
++    LAZY: bool = false,
++    NOW: bool = false,
++    _2: u6 = 0,
++    GLOBAL: bool = false,
++    _: @Int(.unsigned, @bitSizeOf(c_int) - 9) = 0,
++};
++
++pub const utsname = extern struct {
++    sysname: [15:0]u8,
++    nodename: [63:0]u8,
++    release: [15:0]u8,
++    version: [15:0]u8,
++    machine: [15:0]u8,
++};
++
++pub const linger = extern struct {
++    onoff: i32,
++    linger: i32,
++};
++
++pub const msghdr = extern struct {
++    name: ?*sockaddr,
++    namelen: socklen_t,
++    iov: [*]std.posix.iovec,
++    iovlen: usize,
++    control: ?*anyopaque,
++    controllen: usize,
++    flags: c_int,
++};
++
++pub const msghdr_const = extern struct {
++    name: ?*const sockaddr,
++    namelen: socklen_t,
++    iov: [*]const std.posix.iovec_const,
++    iovlen: usize,
++    control: ?*const anyopaque,
++    controllen: usize,
++    flags: c_int,
++};
++
++pub const sockaddr = extern struct {
++    family: sa_family_t,
++    data: [14]u8,
++
++    pub const storage = extern struct {
++        family: sa_family_t align(8),
++        padding: [126]u8 = undefined,
++    };
++    pub const in = extern struct {
++        family: sa_family_t = AF.INET,
++        port: std.c.in_port_t,
++        addr: u32,
++        zero: [8]u8 = @splat(0),
++    };
++    pub const in6 = extern struct {
++        family: sa_family_t = AF.INET6,
++        port: std.c.in_port_t,
++        flowinfo: u32,
++        addr: [16]u8,
++        scope_id: u32,
++    };
++    pub const un = extern struct {
++        family: sa_family_t = AF.UNIX,
++        path: [108]u8,
++    };
++};
++
++/// IPv4 only: sockets of the others fail with AFNOSUPPORT.
++pub const AF = struct {
++    pub const UNSPEC = 0;
++    pub const UNIX = 1;
++    pub const LOCAL = 1;
++    pub const INET = 2;
++    pub const INET6 = 10;
++};
++pub const PF = AF;
++
++pub const MSG = struct {
++    pub const OOB = 0x1;
++    pub const PEEK = 0x2;
++    pub const DONTROUTE = 0x4;
++    pub const TRUNC = 0x10;
++    pub const CTRUNC = 0x20;
++    /// Not known.
++    pub const EOR = 0;
++    pub const WAITALL = 0x40;
++    pub const DONTWAIT = 0x80;
++    pub const NOSIGNAL = 0x4000;
++};
++
++pub const SOCK = struct {
++    pub const STREAM = 1;
++    pub const DGRAM = 2;
++    pub const RAW = 3;
++    /// Not supported, as RDM.
++    pub const RDM = 4;
++    pub const SEQPACKET = 5;
++    pub const NONBLOCK = 0x800;
++    pub const CLOEXEC = 0x80000;
++};
++
++pub const TCP = struct {
++    pub const NODELAY = 1;
++};
++
++pub const IPPROTO = struct {
++    pub const IP = 0;
++    pub const ICMP = 1;
++    pub const IGMP = 2;
++    pub const TCP = 6;
++    pub const UDP = 17;
++    pub const IPV6 = 41;
++    pub const RAW = 255;
++};
++
++pub const IP = struct {
++    pub const MULTICAST_IF = 2;
++    pub const MULTICAST_TTL = 3;
++    pub const MULTICAST_LOOP = 4;
++    pub const ADD_MEMBERSHIP = 5;
++    pub const DROP_MEMBERSHIP = 6;
++    pub const TTL = 0x104;
++};
++
++pub const SOL = struct {
++    pub const SOCKET = 0xffff;
++};
++
++pub const SO = struct {
++    pub const DEBUG = 0x0001;
++    pub const REUSEADDR = 0x0004;
++    pub const KEEPALIVE = 0x0008;
++    pub const DONTROUTE = 0x0010;
++    pub const BROADCAST = 0x0020;
++    pub const LINGER = 0x0080;
++    pub const OOBINLINE = 0x0100;
++    pub const SNDBUF = 0x1001;
++    pub const RCVBUF = 0x1002;
++    pub const SNDLOWAT = 0x1003;
++    pub const RCVLOWAT = 0x1004;
++    pub const SNDTIMEO = 0x1005;
++    pub const RCVTIMEO = 0x1006;
++    pub const ERROR = 0x1007;
++    pub const TYPE = 0x1008;
++};
++
++pub const SOMAXCONN = 1024;
++
++pub const addrinfo = extern struct {
++    flags: AI,
++    family: c_int,
++    socktype: c_int,
++    protocol: c_int,
++    addrlen: socklen_t,
++    addr: ?*sockaddr,
++    canonname: ?[*:0]u8,
++    next: ?*addrinfo,
++};
++
++pub const AI = packed struct(c_int) {
++    PASSIVE: bool = false,
++    CANONNAME: bool = false,
++    NUMERICHOST: bool = false,
++    _3: u2 = 0,
++    ADDRCONFIG: bool = false,
++    _6: u4 = 0,
++    NUMERICSERV: bool = false,
++    _: @Int(.unsigned, @bitSizeOf(c_int) - 11) = 0,
++};
++
++pub const NI = packed struct(c_int) {
++    NUMERICHOST: bool = false,
++    NUMERICSERV: bool = false,
++    NOFQDN: bool = false,
++    NAMEREQD: bool = false,
++    DGRAM: bool = false,
++    _: @Int(.unsigned, @bitSizeOf(c_int) - 5) = 0,
++};
++
++pub const EAI = enum(c_int) {
++    BADFLAGS = -1,
++    NONAME = -2,
++    AGAIN = -3,
++    FAIL = -4,
++    NODATA = -5,
++    FAMILY = -6,
++    SOCKTYPE = -7,
++    SERVICE = -8,
++    ADDRFAMILY = -9,
++    MEMORY = -10,
++    SYSTEM = -11,
++    OVERFLOW = -12,
++    _,
++};
++
++pub const dl_phdr_info = extern struct {
++    addr: usize,
++    name: ?[*:0]const u8,
++    phdr: [*]std.elf.ElfN.Phdr,
++    phnum: std.elf.Half,
++};
++
++pub const pthread_mutex_t = extern struct {
++    state: c_int = 0,
++    type: c_int = 0,
++    count: c_int = 0,
++    pad: c_int = 0,
++    owner: ?*anyopaque = null,
++};
++
++pub const pthread_cond_t = extern struct {
++    seq: c_int = 0,
++    clock: c_int = 0,
++};
++
++pub const pthread_rwlock_t = extern struct {
++    state: c_int = 0,
++    waiters: c_int = 0,
++};
++
++pub const pthread_attr_t = extern struct {
++    stack: usize = 0,
++    detached: c_int = 0,
++};
++
++pub const pthread_key_t = c_uint;
++
++pub const TIMER = packed struct(u32) {
++    ABSTIME: bool,
++    _: u31 = 0,
++};
++
++extern "c" fn __errno() *c_int;
++pub const _errno = __errno;
++
++pub extern "c" fn getentropy(buffer: [*]u8, size: usize) c_int;
++pub extern "c" fn malloc_usable_size(?*const anyopaque) usize;
++pub extern "c" fn posix_memalign(memptr: *?*anyopaque, alignment: usize, size: usize) c_int;
++pub extern "c" fn getdents(fd: c_int, buf_ptr: [*]u8, nbytes: usize) isize;
++
++/// Waits while `addr.*` (`size` bytes) is `expected`, at most `ms`
++/// milliseconds, or forever if that is negative: 0, AGAIN (it was not) or
++/// TIMEDOUT. May wake without reason.
++pub extern "c" fn __rs2_wait(addr: *const volatile anyopaque, expected: c_ulonglong, size: c_int, ms: c_long) c_int;
++/// Wakes up to `n` waiters.
++pub extern "c" fn __rs2_wake(addr: *const volatile anyopaque, n: c_int) c_int;
++
++pub const posix_spawn_file_actions_t = extern struct {
++    count: c_int = 0,
++    actions: ?*anyopaque = null,
++};
++pub extern "c" fn posix_spawn_file_actions_init(actions: *posix_spawn_file_actions_t) c_int;
++pub extern "c" fn posix_spawn_file_actions_destroy(actions: *posix_spawn_file_actions_t) c_int;
++pub extern "c" fn posix_spawn_file_actions_adddup2(actions: *posix_spawn_file_actions_t, fd: fd_t, to: fd_t) c_int;
++pub extern "c" fn posix_spawn_file_actions_addclose(actions: *posix_spawn_file_actions_t, fd: fd_t) c_int;
++pub extern "c" fn posix_spawn_file_actions_addchdir_np(actions: *posix_spawn_file_actions_t, path: [*:0]const u8) c_int;
++pub extern "c" fn posix_spawnp(
++    pid: *pid_t,
++    file: [*:0]const u8,
++    actions: ?*const posix_spawn_file_actions_t,
++    attr: ?*const anyopaque,
++    argv: [*:null]const ?[*:0]const u8,
++    env: [*:null]const ?[*:0]const u8,
++) c_int;
++
++/// The program's file.
++pub extern "c" fn getexecname() [*:0]const u8;
++
++/// What the linker script says of the program itself: its headers are not
++/// in memory. (DLLs are left out.)
++pub fn dl_iterate_phdr(
++    callback: *const fn (info: *dl_phdr_info, size: usize, data: ?*anyopaque) callconv(.c) c_int,
++    data: ?*anyopaque,
++) c_int {
++    const script = struct {
++        extern const __text_start: u8;
++        extern const __init_array_start: u8;
++        extern const __eh_frame_hdr_start: u8;
++        extern const __eh_frame_hdr_end: u8;
++    };
++    const base = @intFromPtr(&script.__text_start) - 0x10000;
++    const text = @intFromPtr(&script.__text_start) - base;
++    const text_end = @intFromPtr(&script.__init_array_start) - base;
++    const hdr = @intFromPtr(&script.__eh_frame_hdr_start) - base;
++    const hdr_len = @intFromPtr(&script.__eh_frame_hdr_end) - base - hdr;
++    var phdrs = [2]std.elf.ElfN.Phdr{
++        .{
++            .type = .LOAD,
++            .flags = .{ .R = true, .X = true },
++            .offset = 0,
++            .vaddr = text,
++            .paddr = text,
++            .filesz = text_end - text,
++            .memsz = text_end - text,
++            .@"align" = 0x10000,
++        },
++        .{
++            .type = .GNU_EH_FRAME,
++            .flags = .{ .R = true },
++            .offset = 0,
++            .vaddr = hdr,
++            .paddr = hdr,
++            .filesz = hdr_len,
++            .memsz = hdr_len,
++            .@"align" = 4,
++        },
++    };
++    var info: dl_phdr_info = .{ .addr = base, .name = "", .phdr = &phdrs, .phnum = phdrs.len };
++    return callback(&info, @sizeOf(dl_phdr_info), data);
++}
++
++/// The mode of a file: with `O_TEXT`, line ends are CR LF there and LF here.
++pub extern "c" fn setmode(fd: fd_t, mode: c_int) c_int;
++pub const O_TEXT = 0x4000;
++pub const O_BINARY = 0x8000;
+--- orig/lib/std/c.zig
++++ zig-0.17.1/lib/std/c.zig
+@@ -22,6 +22,7 @@
+ const haiku = @import("c/haiku.zig");
+ const openbsd = @import("c/openbsd.zig");
+ const serenity = @import("c/serenity.zig");
++pub const rs2 = @import("c/rs2.zig");
+ 
+ // These constants are shared among all operating systems even when not linking
+ // libc.
+@@ -78,6 +79,7 @@
+ }
+ 
+ pub const ino_t = switch (native_os) {
++    .rs2 => rs2.ino_t,
+     .linux => linux.ino_t,
+     .emscripten => emscripten.ino_t,
+     .wasi => wasi.inode_t,
+@@ -88,6 +90,7 @@
+ };
+ 
+ pub const off_t = switch (native_os) {
++    .rs2 => rs2.off_t,
+     .linux => linux.off_t,
+     .emscripten => emscripten.off_t,
+     // https://github.com/SerenityOS/serenity/blob/b98f537f117b341788023ab82e0c11ca9ae29a57/Kernel/API/POSIX/sys/types.h#L39
+@@ -96,6 +99,7 @@
+ 
+ /// For use with `utimensat` and `futimens`.
+ pub const UTIME = switch (native_os) {
++    .rs2 => rs2.UTIME,
+     .dragonfly, .freebsd, .illumos, .driverkit, .ios, .maccatalyst, .macos, .tvos, .visionos, .watchos, .wasi => struct {
+         pub const NOW: timespec = .{ .sec = 0, .nsec = -1 };
+         pub const OMIT: timespec = .{ .sec = 0, .nsec = -2 };
+@@ -118,6 +122,7 @@
+ };
+ 
+ pub const timespec = switch (native_os) {
++    .rs2 => rs2.timespec,
+     .linux => linux.timespec,
+     .emscripten => emscripten.timespec,
+     // lib/libc/include/wasm-wasi-musl/__struct_timespec.h
+@@ -148,6 +153,7 @@
+ };
+ 
+ pub const dev_t = switch (native_os) {
++    .rs2 => rs2.dev_t,
+     .emscripten => emscripten.dev_t,
+     .wasi => wasi.device_t,
+     .openbsd, .haiku, .illumos, .driverkit, .ios, .maccatalyst, .macos, .tvos, .visionos, .watchos => i32,
+@@ -158,6 +164,7 @@
+ };
+ 
+ pub const mode_t = switch (native_os) {
++    .rs2 => rs2.mode_t,
+     .linux => linux.mode_t,
+     .emscripten => emscripten.mode_t,
+     .openbsd, .haiku, .netbsd, .illumos, .windows => u32,
+@@ -168,6 +175,7 @@
+ };
+ 
+ pub const nlink_t = switch (native_os) {
++    .rs2 => rs2.nlink_t,
+     .linux => linux.nlink_t,
+     .emscripten => emscripten.nlink_t,
+     .wasi => c_ulonglong,
+@@ -180,6 +188,7 @@
+ };
+ 
+ pub const uid_t = switch (native_os) {
++    .rs2 => rs2.uid_t,
+     .linux => linux.uid_t,
+     .emscripten => emscripten.uid_t,
+     // https://github.com/SerenityOS/serenity/blob/b98f537f117b341788023ab82e0c11ca9ae29a57/Kernel/API/POSIX/sys/types.h#L28
+@@ -187,6 +196,7 @@
+ };
+ 
+ pub const gid_t = switch (native_os) {
++    .rs2 => rs2.gid_t,
+     .linux => linux.gid_t,
+     .emscripten => emscripten.gid_t,
+     // https://github.com/SerenityOS/serenity/blob/b98f537f117b341788023ab82e0c11ca9ae29a57/Kernel/API/POSIX/sys/types.h#L29
+@@ -194,6 +204,7 @@
+ };
+ 
+ pub const blksize_t = switch (native_os) {
++    .rs2 => rs2.blksize_t,
+     .linux => linux.blksize_t,
+     .emscripten => emscripten.blksize_t,
+     .wasi => c_long,
+@@ -203,6 +214,7 @@
+ };
+ 
+ pub const passwd = switch (native_os) {
++    .rs2 => rs2.passwd,
+     // https://github.com/SerenityOS/serenity/blob/7442cfb5072b74a62c0e061e6e9ff44fda08780d/Userland/Libraries/LibC/pwd.h#L15-L23
+     .linux, .serenity => extern struct {
+         name: ?[*:0]const u8, // username
+@@ -252,6 +264,7 @@
+ };
+ 
+ pub const blkcnt_t = switch (native_os) {
++    .rs2 => rs2.blkcnt_t,
+     .linux => linux.blkcnt_t,
+     .emscripten => emscripten.blkcnt_t,
+     .wasi => c_longlong,
+@@ -261,6 +274,7 @@
+ };
+ 
+ pub const fd_t = switch (native_os) {
++    .rs2 => rs2.fd_t,
+     .linux => linux.fd_t,
+     .wasi => wasi.fd_t,
+     .windows => windows.HANDLE,
+@@ -292,6 +306,7 @@
+ 
+ pub const CLOCK = clockid_t;
+ pub const clockid_t = switch (native_os) {
++    .rs2 => rs2.clockid_t,
+     .linux, .emscripten => linux.clockid_t,
+     .wasi => wasi.clockid_t,
+     .driverkit, .ios, .maccatalyst, .macos, .tvos, .visionos, .watchos => enum(u32) {
+@@ -384,6 +399,7 @@
+     else => void,
+ };
+ pub const E = switch (native_os) {
++    .rs2 => rs2.E,
+     .linux => linux.E,
+     .emscripten => emscripten.E,
+     .wasi => wasi.errno_t,
+@@ -843,6 +859,7 @@
+ };
+ /// Command flags for fcntl(2).
+ pub const F = switch (native_os) {
++    .rs2 => rs2.F,
+     .linux => linux.F,
+     .emscripten => emscripten.F,
+     .wasi => struct {
+@@ -1260,6 +1277,7 @@
+ };
+ 
+ pub const Flock = switch (native_os) {
++    .rs2 => rs2.Flock,
+     .linux => linux.Flock,
+     .emscripten => emscripten.Flock,
+     .openbsd, .dragonfly, .netbsd, .driverkit, .ios, .maccatalyst, .macos, .tvos, .visionos, .watchos => extern struct {
+@@ -1312,6 +1330,7 @@
+     else => void,
+ };
+ pub const HOST_NAME_MAX = switch (native_os) {
++    .rs2 => rs2.HOST_NAME_MAX,
+     .linux => linux.HOST_NAME_MAX,
+     .driverkit, .ios, .maccatalyst, .macos, .tvos, .visionos, .watchos => 72,
+     .openbsd, .haiku, .dragonfly, .netbsd, .illumos, .freebsd => 255,
+@@ -1320,6 +1339,7 @@
+     else => {},
+ };
+ pub const IOV_MAX = switch (native_os) {
++    .rs2 => rs2.IOV_MAX,
+     .linux => linux.IOV_MAX,
+     .emscripten => emscripten.IOV_MAX,
+     // https://github.com/SerenityOS/serenity/blob/098af0f846a87b651731780ff48420205fd33754/Kernel/API/POSIX/sys/uio.h#L16
+@@ -1700,6 +1720,7 @@
+     else => void,
+ };
+ pub const MADV = switch (native_os) {
++    .rs2 => rs2.MADV,
+     .linux => linux.MADV,
+     .emscripten => emscripten.MADV,
+     .driverkit, .ios, .maccatalyst, .macos, .tvos, .visionos, .watchos => struct {
+@@ -1807,6 +1828,7 @@
+     else => void,
+ };
+ pub const MSF = switch (native_os) {
++    .rs2 => rs2.MSF,
+     .linux => linux.MSF,
+     .emscripten => emscripten.MSF,
+     .driverkit, .ios, .maccatalyst, .macos, .tvos, .visionos, .watchos => struct {
+@@ -1842,6 +1864,7 @@
+     else => void,
+ };
+ pub const NAME_MAX = switch (native_os) {
++    .rs2 => rs2.NAME_MAX,
+     .linux => linux.NAME_MAX,
+     .emscripten => emscripten.NAME_MAX,
+     // Haiku's headers make this 256, to contain room for the terminating null
+@@ -1852,6 +1875,7 @@
+     else => {},
+ };
+ pub const PATH_MAX = switch (native_os) {
++    .rs2 => rs2.PATH_MAX,
+     .linux => linux.PATH_MAX,
+     .emscripten => emscripten.PATH_MAX,
+     .wasi => 4096,
+@@ -1861,6 +1885,7 @@
+ };
+ 
+ pub const POLL = switch (native_os) {
++    .rs2 => rs2.POLL,
+     .linux => linux.POLL,
+     .emscripten => emscripten.POLL,
+     .wasi => struct {
+@@ -2007,6 +2032,7 @@
+ 
+ /// Basic memory protection flags
+ pub const PROT = switch (native_os) {
++    .rs2 => rs2.PROT,
+     .linux => linux.PROT,
+     .emscripten => emscripten.PROT,
+     // https://github.com/SerenityOS/serenity/blob/6d59d4d3d9e76e39112842ec487840828f1c9bfe/Kernel/API/POSIX/sys/mman.h#L28-L31
+@@ -2021,6 +2047,7 @@
+ };
+ 
+ pub const RLIM = switch (native_os) {
++    .rs2 => rs2.RLIM,
+     .linux => linux.RLIM,
+     .emscripten => emscripten.RLIM,
+     // https://github.com/SerenityOS/serenity/blob/aae106e37b48f2158e68902293df1e4bf7b80c0f/Userland/Libraries/LibC/sys/resource.h#L52
+@@ -2040,6 +2067,7 @@
+     else => void,
+ };
+ pub const S = switch (native_os) {
++    .rs2 => rs2.S,
+     .linux => linux.S,
+     .emscripten => emscripten.S,
+     .wasi => struct {
+@@ -2574,6 +2602,7 @@
+     else => void,
+ };
+ pub const SA = switch (native_os) {
++    .rs2 => rs2.SA,
+     .linux => linux.SA,
+     .emscripten => emscripten.SA,
+     .driverkit, .ios, .maccatalyst, .macos, .tvos, .visionos, .watchos => struct {
+@@ -2682,6 +2711,7 @@
+     PAGESIZE = 39,
+     NPROCESSORS_ONLN = 97,
+ } else switch (native_os) {
++    .rs2 => rs2._SC,
+     .driverkit, .ios, .maccatalyst, .macos, .tvos, .visionos, .watchos => enum(c_int) {
+         PAGESIZE = 29,
+     },
+@@ -2734,6 +2764,7 @@
+ };
+ 
+ pub const SEEK = switch (native_os) {
++    .rs2 => rs2.SEEK,
+     .linux => linux.SEEK,
+     .emscripten => emscripten.SEEK,
+     .wasi => struct {
+@@ -2769,6 +2800,7 @@
+ 
+ /// Signal types
+ pub const SIG = switch (native_os) {
++    .rs2 => rs2.SIG,
+     .linux => linux.SIG,
+     .emscripten => emscripten.SIG,
+     .windows => enum(u32) {
+@@ -3329,6 +3361,7 @@
+ 
+ /// Renamed from `sigaction` to `Sigaction` to avoid conflict with function name.
+ pub const Sigaction = switch (native_os) {
++    .rs2 => rs2.Sigaction,
+     .linux => if (builtin.abi.isAndroid() and builtin.target.ptrBitWidth() == 64) extern struct {
+         pub const handler_fn = *align(1) const fn (SIG) callconv(.c) void;
+         pub const sigaction_fn = *const fn (SIG, *const siginfo_t, ?*anyopaque) callconv(.c) void;
+@@ -3487,6 +3520,7 @@
+     else => void,
+ };
+ pub const T = switch (native_os) {
++    .rs2 => rs2.T,
+     .linux => linux.T,
+     .driverkit, .ios, .maccatalyst, .macos, .tvos, .visionos, .watchos => struct {
+         pub const IOCGWINSZ = ior(0x40000000, 't', 104, @sizeOf(winsize));
+@@ -3892,6 +3926,7 @@
+     else => void,
+ };
+ pub const W = switch (native_os) {
++    .rs2 => rs2.W,
+     .linux => linux.W,
+     .emscripten => emscripten.W,
+     .driverkit, .ios, .maccatalyst, .macos, .tvos, .visionos, .watchos => struct {
+@@ -4161,6 +4196,7 @@
+     else => void,
+ };
+ pub const clock_t = switch (native_os) {
++    .rs2 => rs2.clock_t,
+     .linux => linux.clock_t,
+     .emscripten => emscripten.clock_t,
+     .driverkit, .ios, .maccatalyst, .macos, .tvos, .visionos, .watchos => c_ulong,
+@@ -4178,6 +4214,7 @@
+     else => void,
+ };
+ pub const dl_phdr_info = switch (native_os) {
++    .rs2 => rs2.dl_phdr_info,
+     .linux => linux.dl_phdr_info,
+     .emscripten => emscripten.dl_phdr_info,
+     .freebsd => extern struct {
+@@ -4281,6 +4318,7 @@
+     else => void,
+ };
+ pub const linger = switch (native_os) {
++    .rs2 => rs2.linger,
+     .linux => linux.linger,
+     // https://github.com/freebsd/freebsd-src/blob/46347b3619757e3d683a87ca03efaf2ae242335f/sys/sys/socket.h#L200
+     .freebsd,
+@@ -4312,6 +4350,7 @@
+ };
+ 
+ pub const msghdr = switch (native_os) {
++    .rs2 => rs2.msghdr,
+     .linux => if (@bitSizeOf(usize) > @bitSizeOf(i32) and builtin.abi.isMusl()) posix_msghdr else linux.msghdr,
+     .openbsd,
+     .emscripten,
+@@ -4375,6 +4414,7 @@
+ };
+ 
+ pub const msghdr_const = switch (native_os) {
++    .rs2 => rs2.msghdr_const,
+     .linux => if (@bitSizeOf(usize) > @bitSizeOf(i32) and builtin.abi.isMusl()) posix_msghdr_const else linux.msghdr_const,
+     .openbsd,
+     .emscripten,
+@@ -4519,6 +4559,7 @@
+ }
+ 
+ pub const nfds_t = switch (native_os) {
++    .rs2 => rs2.nfds_t,
+     .linux => linux.nfds_t,
+     .emscripten => emscripten.nfds_t,
+     .haiku, .illumos, .wasi => usize,
+@@ -4533,6 +4574,7 @@
+     else => void,
+ };
+ pub const pid_t = switch (native_os) {
++    .rs2 => rs2.pid_t,
+     .linux => linux.pid_t,
+     .emscripten => emscripten.pid_t,
+     .windows => windows.HANDLE,
+@@ -4541,6 +4583,7 @@
+     else => i32,
+ };
+ pub const pollfd = switch (native_os) {
++    .rs2 => rs2.pollfd,
+     .linux => linux.pollfd,
+     .emscripten => emscripten.pollfd,
+     .windows => ws2_32.pollfd,
+@@ -4557,6 +4600,7 @@
+     },
+ };
+ pub const rlim_t = switch (native_os) {
++    .rs2 => rs2.rlim_t,
+     .linux => linux.rlim_t,
+     .emscripten => emscripten.rlim_t,
+     .openbsd, .netbsd, .illumos, .driverkit, .ios, .maccatalyst, .macos, .tvos, .visionos, .watchos => u64,
+@@ -4577,6 +4621,7 @@
+     },
+ };
+ pub const rlimit_resource = switch (native_os) {
++    .rs2 => rs2.rlimit_resource,
+     .linux => linux.rlimit_resource,
+     .emscripten => emscripten.rlimit_resource,
+     .openbsd, .driverkit, .ios, .maccatalyst, .macos, .tvos, .visionos, .watchos => enum(c_int) {
+@@ -4684,6 +4729,7 @@
+     else => void,
+ };
+ pub const rusage = switch (native_os) {
++    .rs2 => rs2.rusage,
+     .linux => linux.rusage,
+     .emscripten => emscripten.rusage,
+     .driverkit, .ios, .maccatalyst, .macos, .tvos, .visionos, .watchos => extern struct {
+@@ -4798,6 +4844,7 @@
+ };
+ 
+ pub const siginfo_t = switch (native_os) {
++    .rs2 => rs2.siginfo_t,
+     .linux => linux.siginfo_t,
+     .emscripten => emscripten.siginfo_t,
+     .driverkit, .ios, .maccatalyst, .macos, .tvos, .visionos, .watchos => extern struct {
+@@ -4978,6 +5025,7 @@
+     else => void,
+ };
+ pub const sigset_t = switch (native_os) {
++    .rs2 => rs2.sigset_t,
+     // glibc and musl present a 1024-bit sigset_t, while kernel's (and bionic's) is 128-bit or less.
+     .linux => if (builtin.abi.isAndroid()) c_ulong else [1024 / @bitSizeOf(c_ulong)]c_ulong,
+     .emscripten => emscripten.sigset_t,
+@@ -4992,6 +5040,7 @@
+ };
+ 
+ pub const sigval = switch (native_os) {
++    .rs2 => rs2.sigval,
+     .linux => linux.sigval,
+     // https://github.com/SerenityOS/serenity/blob/ec492a1a0819e6239ea44156825c4ee7234ca3db/Kernel/API/POSIX/signal.h#L22-L25
+     .openbsd, .dragonfly, .freebsd, .serenity => extern union {
+@@ -5011,6 +5060,7 @@
+     addr: ?*sockaddr,
+     next: ?*addrinfo,
+ } else switch (native_os) {
++    .rs2 => rs2.addrinfo,
+     .linux, .emscripten => linux.addrinfo,
+     .windows => ws2_32.addrinfo,
+     .freebsd, .driverkit, .ios, .maccatalyst, .macos, .tvos, .visionos, .watchos => extern struct {
+@@ -5077,6 +5127,7 @@
+     else => void,
+ };
+ pub const sockaddr = switch (native_os) {
++    .rs2 => rs2.sockaddr,
+     .linux, .emscripten => linux.sockaddr,
+     .windows => ws2_32.sockaddr,
+     .driverkit, .ios, .maccatalyst, .macos, .tvos, .visionos, .watchos => extern struct {
+@@ -5412,6 +5463,7 @@
+     else => void,
+ };
+ pub const socklen_t = switch (native_os) {
++    .rs2 => rs2.socklen_t,
+     .linux, .emscripten => linux.socklen_t,
+     .windows => ws2_32.socklen_t,
+     // https://github.com/SerenityOS/serenity/blob/b98f537f117b341788023ab82e0c11ca9ae29a57/Kernel/API/POSIX/sys/types.h#L57
+@@ -5419,6 +5471,7 @@
+ };
+ pub const in_port_t = u16;
+ pub const sa_family_t = switch (native_os) {
++    .rs2 => rs2.sa_family_t,
+     .linux, .emscripten => linux.sa_family_t,
+     .windows => ws2_32.ADDRESS_FAMILY,
+     .openbsd, .haiku, .dragonfly, .netbsd, .freebsd, .driverkit, .ios, .maccatalyst, .macos, .tvos, .visionos, .watchos => u8,
+@@ -5472,6 +5525,7 @@
+     pub const QIPCRTR = 42;
+     pub const MAX = 43;
+ } else switch (native_os) {
++    .rs2 => rs2.AF,
+     .linux, .emscripten => linux.AF,
+     .windows => ws2_32.AF,
+     .driverkit, .ios, .maccatalyst, .macos, .tvos, .visionos, .watchos => struct {
+@@ -5759,6 +5813,7 @@
+     pub const PF_QIPCRTR = AF.QIPCRTR;
+     pub const PF_MAX = AF.MAX;
+ } else switch (native_os) {
++    .rs2 => rs2.PF,
+     .linux, .emscripten => linux.PF,
+     .driverkit, .ios, .maccatalyst, .macos, .tvos, .visionos, .watchos => struct {
+         pub const UNSPEC = AF.UNSPEC;
+@@ -5992,6 +6047,7 @@
+     else => void,
+ };
+ pub const DT = switch (native_os) {
++    .rs2 => rs2.DT,
+     .linux => linux.DT,
+     // https://github.com/SerenityOS/serenity/blob/1262a7d1424d0d2e89d80644409721cbf056ab17/Kernel/API/POSIX/dirent.h#L16-L35
+     .netbsd, .freebsd, .openbsd, .driverkit, .ios, .maccatalyst, .macos, .tvos, .visionos, .watchos, .serenity => struct {
+@@ -6020,6 +6076,7 @@
+     else => void,
+ };
+ pub const MSG = switch (native_os) {
++    .rs2 => rs2.MSG,
+     .linux => linux.MSG,
+     .emscripten => emscripten.MSG,
+     .windows => ws2_32.MSG,
+@@ -6137,6 +6194,7 @@
+     else => void,
+ };
+ pub const SOCK = switch (native_os) {
++    .rs2 => rs2.SOCK,
+     .linux => linux.SOCK,
+     .emscripten => emscripten.SOCK,
+     .windows => ws2_32.SOCK,
+@@ -6241,6 +6299,7 @@
+     else => void,
+ };
+ pub const TCP = switch (native_os) {
++    .rs2 => rs2.TCP,
+     .driverkit, .ios, .maccatalyst, .macos, .tvos, .visionos, .watchos => darwin.TCP,
+     .linux => linux.TCP,
+     .freebsd => freebsd.TCP,
+@@ -6259,6 +6318,7 @@
+     else => void,
+ };
+ pub const IPPROTO = switch (native_os) {
++    .rs2 => rs2.IPPROTO,
+     .linux, .emscripten => linux.IPPROTO,
+     .windows => ws2_32.IPPROTO,
+     .driverkit, .ios, .maccatalyst, .macos, .tvos, .visionos, .watchos => struct {
+@@ -6858,6 +6918,7 @@
+     else => void,
+ };
+ pub const IP = switch (native_os) {
++    .rs2 => rs2.IP,
+     .linux => linux.IP,
+     .freebsd => freebsd.IP,
+     .dragonfly => dragonfly.IP,
+@@ -6894,6 +6955,7 @@
+     else => void,
+ };
+ pub const SOL = switch (native_os) {
++    .rs2 => rs2.SOL,
+     .linux => linux.SOL,
+     .emscripten => emscripten.SOL,
+     .windows => ws2_32.SOL,
+@@ -6913,6 +6975,7 @@
+     else => void,
+ };
+ pub const SO = switch (native_os) {
++    .rs2 => rs2.SO,
+     .linux => linux.SO,
+     .emscripten => emscripten.SO,
+     .windows => ws2_32.SO,
+@@ -7153,6 +7216,7 @@
+     else => void,
+ };
+ pub const SOMAXCONN = switch (native_os) {
++    .rs2 => rs2.SOMAXCONN,
+     .linux => linux.SOMAXCONN,
+     .windows => ws2_32.SOMAXCONN,
+     // https://github.com/SerenityOS/serenity/blob/ac44ec5ebc707f9dd0c3d4759a1e17e91db5d74f/Kernel/API/POSIX/sys/socket.h#L128
+@@ -7254,6 +7318,7 @@
+     },
+ };
+ pub const time_t = switch (native_os) {
++    .rs2 => rs2.time_t,
+     .linux => linux.time_t,
+     .dragonfly, .illumos, .driverkit, .ios, .maccatalyst, .macos, .tvos, .visionos, .watchos => c_long,
+     .emscripten => emscripten.time_t,
+@@ -7264,6 +7329,7 @@
+     else => void,
+ };
+ pub const suseconds_t = switch (native_os) {
++    .rs2 => rs2.suseconds_t,
+     .dragonfly, .freebsd, .openbsd, .illumos => c_long,
+     .netbsd, .haiku, .driverkit, .ios, .maccatalyst, .macos, .tvos, .visionos, .watchos => c_int,
+     // https://github.com/SerenityOS/serenity/blob/b98f537f117b341788023ab82e0c11ca9ae29a57/Kernel/API/POSIX/sys/types.h#L49
+@@ -7272,6 +7338,7 @@
+ };
+ 
+ pub const timeval = switch (native_os) {
++    .rs2 => rs2.timeval,
+     .linux => linux.timeval,
+     .emscripten => emscripten.timeval,
+     .windows => extern struct {
+@@ -7303,6 +7370,7 @@
+     else => void,
+ };
+ pub const utsname = switch (native_os) {
++    .rs2 => rs2.utsname,
+     .linux => linux.utsname,
+     .emscripten => emscripten.utsname,
+     .wasi => extern struct {
+@@ -7345,6 +7413,7 @@
+     else => void,
+ };
+ pub const _errno = switch (native_os) {
++    .rs2 => rs2._errno,
+     .linux => switch (native_abi) {
+         .android, .androideabi => private.__errno,
+         else => private.__errno_location,
+@@ -7362,6 +7431,7 @@
+ };
+ 
+ pub const RTLD = switch (native_os) {
++    .rs2 => rs2.RTLD,
+     .linux, .emscripten => packed struct(u32) {
+         LAZY: bool = false,
+         NOW: bool = false,
+@@ -7448,6 +7518,7 @@
+ };
+ 
+ pub const dirent = switch (native_os) {
++    .rs2 => rs2.dirent,
+     .linux, .emscripten => extern struct {
+         ino: ino_t,
+         off: off_t,
+@@ -7557,6 +7628,7 @@
+     V4MAPPED: bool = false,
+     _: u20 = 0,
+ } else switch (native_os) {
++    .rs2 => rs2.AI,
+     .linux, .emscripten => linux.AI,
+     .dragonfly, .haiku, .freebsd => packed struct(u32) {
+         PASSIVE: bool = false,
+@@ -7628,6 +7700,7 @@
+ };
+ 
+ pub const NI = switch (native_os) {
++    .rs2 => rs2.NI,
+     .linux, .emscripten => packed struct(u32) {
+         NUMERICHOST: bool = false,
+         NUMERICSERV: bool = false,
+@@ -7731,6 +7804,7 @@
+ 
+     _,
+ } else switch (native_os) {
++    .rs2 => rs2.EAI,
+     .linux, .emscripten => enum(c_int) {
+         BADFLAGS = -1,
+         NONAME = -2,
+@@ -7868,6 +7942,7 @@
+ pub const dl_iterate_phdr_callback = *const fn (info: *dl_phdr_info, size: usize, data: ?*anyopaque) callconv(.c) c_int;
+ 
+ pub const Stat = switch (native_os) {
++    .rs2 => rs2.Stat,
+     .emscripten => emscripten.Stat,
+     .wasi => extern struct {
+         // Match wasi-libc's `struct stat` in lib/libc/include/wasm-wasi-musl/__struct_stat.h
+@@ -8170,6 +8245,7 @@
+ };
+ 
+ pub const pthread_mutex_t = switch (native_os) {
++    .rs2 => rs2.pthread_mutex_t,
+     .linux => extern struct {
+         data: [data_len]u8 align(@alignOf(usize)) = @splat(0),
+ 
+@@ -8239,6 +8315,7 @@
+ };
+ 
+ pub const pthread_cond_t = switch (native_os) {
++    .rs2 => rs2.pthread_cond_t,
+     .linux => extern struct {
+         data: [48]u8 align(@alignOf(usize)) = @splat(0),
+     },
+@@ -8287,6 +8364,7 @@
+ };
+ 
+ pub const pthread_rwlock_t = switch (native_os) {
++    .rs2 => rs2.pthread_rwlock_t,
+     .linux => switch (native_abi) {
+         .android, .androideabi => switch (@sizeOf(usize)) {
+             4 => extern struct {
+@@ -8349,6 +8427,7 @@
+ };
+ 
+ pub const pthread_attr_t = switch (native_os) {
++    .rs2 => rs2.pthread_attr_t,
+     .linux, .emscripten, .dragonfly => extern struct {
+         __size: [56]u8,
+         __align: c_long,
+@@ -8380,6 +8459,7 @@
+ };
+ 
+ pub const pthread_key_t = switch (native_os) {
++    .rs2 => rs2.pthread_key_t,
+     .linux, .emscripten => c_uint,
+     .driverkit, .ios, .maccatalyst, .macos, .tvos, .visionos, .watchos => c_ulong,
+     // https://github.com/SerenityOS/serenity/blob/b98f537f117b341788023ab82e0c11ca9ae29a57/Kernel/API/POSIX/sys/types.h#L65
+@@ -8533,6 +8613,7 @@
+ };
+ 
+ pub const AT = switch (native_os) {
++    .rs2 => rs2.AT,
+     .linux => linux.AT,
+     .windows => struct {
+         /// Remove directory instead of unlinking file
+@@ -8659,6 +8740,7 @@
+ };
+ 
+ pub const O = switch (native_os) {
++    .rs2 => rs2.O,
+     .linux => linux.O,
+     .emscripten => packed struct(u32) {
+         ACCMODE: std.posix.ACCMODE = .RDONLY,
+@@ -8902,6 +8984,7 @@
+ };
+ 
+ pub const MAP = switch (native_os) {
++    .rs2 => rs2.MAP,
+     .linux => linux.MAP,
+     .emscripten => packed struct(u32) {
+         TYPE: enum(u4) {
+@@ -9944,6 +10027,7 @@
+ pub const whence_t = if (native_os == .wasi) std.os.wasi.whence_t else c_int;
+ 
+ pub const sig_atomic_t = switch (native_os) {
++    .rs2 => rs2.sig_atomic_t,
+     // https://github.com/SerenityOS/serenity/blob/ec492a1a0819e6239ea44156825c4ee7234ca3db/Kernel/API/POSIX/signal.h#L20
+     .serenity => u32,
+     else => c_int,
+@@ -9951,6 +10035,7 @@
+ 
+ /// maximum signal number + 1
+ pub const NSIG = switch (native_os) {
++    .rs2 => rs2.NSIG,
+     .linux => linux.NSIG,
+     .windows => 23,
+     .haiku => 65,
+@@ -10665,6 +10750,7 @@
+     else => {},
+ };
+ pub const getentropy = switch (native_os) {
++    .rs2 => rs2.getentropy,
+     .linux => if (builtin.abi.isAndroid() and versionCheck(.{ .major = 28, .minor = 0, .patch = 0 })) private.getentropy else {},
+     .emscripten => private.getentropy,
+     else => {},
+@@ -10845,7 +10931,10 @@
+     else => struct {},
+ };
+ 
+-pub extern "c" fn dl_iterate_phdr(callback: dl_iterate_phdr_callback, data: ?*anyopaque) c_int;
++pub const dl_iterate_phdr = switch (native_os) {
++    .rs2 => rs2.dl_iterate_phdr,
++    else => private.dl_iterate_phdr,
++};
+ 
+ pub const sigaltstack = switch (native_os) {
+     .netbsd => private.__sigaltstack14,
+@@ -10884,6 +10973,7 @@
+ };
+ 
+ pub const getdents = switch (native_os) {
++    .rs2 => rs2.getdents,
+     .netbsd => private.__getdents30,
+     else => private.getdents,
+ };
+@@ -11037,10 +11127,12 @@
+     else => {},
+ };
+ pub const malloc_usable_size = switch (native_os) {
++    .rs2 => rs2.malloc_usable_size,
+     .freebsd, .linux, .serenity => private.malloc_usable_size,
+     else => {},
+ };
+ pub const posix_memalign = switch (native_os) {
++    .rs2 => rs2.posix_memalign,
+     .dragonfly, .netbsd, .freebsd, .illumos, .openbsd, .linux, .driverkit, .ios, .maccatalyst, .macos, .tvos, .visionos, .watchos, .serenity => private.posix_memalign,
+     else => {},
+ };
+@@ -11538,6 +11630,7 @@
+ pub extern "c" fn pthread_get_name_np(thread: pthread_t, name: [*:0]u8, len: usize) void;
+ 
+ pub const TIMER = switch (native_os) {
++    .rs2 => rs2.TIMER,
+     .linux, .emscripten => std.os.linux.TIMER,
+     .openbsd, .netbsd, .wasi, .windows, .freebsd, .serenity => packed struct(u32) {
+         ABSTIME: bool,
+@@ -11991,6 +12084,7 @@
+ 
+ /// External definitions shared by two or more operating systems.
+ const private = struct {
++    extern "c" fn dl_iterate_phdr(callback: dl_iterate_phdr_callback, data: ?*anyopaque) c_int;
+     pub extern "c" fn strdup(s: [*:0]const c_char) ?[*:0]c_char;
+     pub extern "c" fn _strdup(s: [*:0]const c_char) ?[*:0]c_char;
+     pub extern "c" fn wcsdup(s: [*:0]const wchar_t) ?[*:0]wchar_t;
+--- orig/lib/std/crypto/Certificate/Bundle.zig
++++ zig-0.17.1/lib/std/crypto/Certificate/Bundle.zig
+@@ -66,7 +66,8 @@
+     cb.* = undefined;
+ }
+ 
+-pub const RescanError = RescanLinuxError || RescanMacError || RescanWithPathError || RescanWindowsError;
++pub const RescanError = RescanLinuxError || RescanMacError || RescanWithPathError || RescanWindowsError ||
++    (if (builtin.os.tag == .rs2) RescanRs2Error else error{});
+ 
+ /// Clears the set of certificates and then scans the host operating system
+ /// file system standard locations for certificates.
+@@ -84,12 +85,46 @@
+         // https://github.com/SerenityOS/serenity/blob/222acc9d389bc6b490d4c39539761b043a4bfcb0/Ports/ca-certificates/package.sh#L19
+         .serenity => return rescanWithPath(cb, gpa, io, now, "/etc/ssl/certs/ca-certificates.crt"),
+         .windows => return rescanWindows(cb, gpa, io, now),
++        .rs2 => return rescanRs2(cb, gpa, io, now),
+         else => {},
+     }
+ }
+ 
+ const rescanMac = @import("Bundle/macos.zig").rescanMac;
+ const RescanMacError = @import("Bundle/macos.zig").RescanMacError;
++
++const RescanRs2Error = RescanWithPathError || std.process.ExecutablePathError;
++
++/// The system has no store of its own: `cacert.pem` is in the TCP/IP
++/// configuration's directory, beside the program or in a directory of PATH
++/// (Zig's own has one).
++fn rescanRs2(cb: *Bundle, gpa: Allocator, io: Io, now: Io.Timestamp) RescanRs2Error!void {
++    if (std.c.getenv("SSL_CERT_FILE")) |path| return rescanWithPath(cb, gpa, io, now, std.mem.span(path));
++    var buffer: [std.posix.PATH_MAX]u8 = undefined;
++    if (std.c.getenv("ETC")) |etc| etc: {
++        const path = std.mem.print(&buffer, "{s}\\cacert.pem", .{std.mem.span(etc)}) catch break :etc;
++        return rescanWithPath(cb, gpa, io, now, path) catch |err| switch (err) {
++            error.FileNotFound => break :etc,
++            else => |e| return e,
++        };
++    }
++    const n = try std.process.executableDirPath(io, buffer[0 .. buffer.len - 11]);
++    @memcpy(buffer[n..][0..11], "\\cacert.pem");
++    if (rescanWithPath(cb, gpa, io, now, buffer[0 .. n + 11])) return else |err| switch (err) {
++        error.FileNotFound => {},
++        else => |e| return e,
++    }
++    var dirs = std.mem.tokenizeScalar(u8, if (std.c.getenv("PATH")) |path| std.mem.span(path) else "", ';');
++    while (dirs.next()) |dir| {
++        const path = std.mem.print(&buffer, "{s}\\cacert.pem", .{dir}) catch continue;
++        if (!std.fs.path.isAbsolute(path)) continue;
++        return rescanWithPath(cb, gpa, io, now, path) catch |err| switch (err) {
++            error.FileNotFound => continue,
++            else => |e| return e,
++        };
++    }
++    return error.FileNotFound;
++}
+ 
+ const RescanLinuxError = AddCertsFromFilePathError || AddCertsFromDirPathError;
+ 
+--- orig/lib/std/debug/SelfInfo/Elf.zig
++++ zig-0.17.1/lib/std/debug/SelfInfo/Elf.zig
+@@ -152,6 +152,9 @@
+             .x86,
+             .x86_64,
+         },
++        .rs2 => &.{
++            .x86_64,
++        },
+         .serenity => &.{
+             .aarch64,
+             .x86_64,
+--- orig/lib/std/debug.zig
++++ zig-0.17.1/lib/std/debug.zig
+@@ -1513,7 +1513,7 @@
+ pub const have_segfault_handling_support = switch (native_os) {
+     .haiku,
+     .linux,
+-    .serenity,
++    .serenity, .rs2,
+ 
+     .dragonfly,
+     .freebsd,
+@@ -1616,7 +1616,7 @@
+             }
+         }
+         const addr: usize = switch (native_os) {
+-            .serenity,
++            .serenity, .rs2,
+             .dragonfly,
+             .freebsd,
+             .driverkit,
+--- orig/lib/std/fs/path.zig
++++ zig-0.17.1/lib/std/fs/path.zig
+@@ -14,6 +14,8 @@
+ 
+ const builtin = @import("builtin");
+ const native_os = builtin.target.os.tag;
++/// Drive letters and backslashes. (rs2 is an OS/2.)
++const is_dos = native_os == .windows or native_os == .rs2;
+ 
+ const std = @import("../std.zig");
+ const assert = std.debug.assert;
+@@ -26,25 +28,25 @@
+ pub const sep_windows: u8 = '\\';
+ pub const sep_posix: u8 = '/';
+ pub const sep = switch (native_os) {
+-    .windows, .uefi => sep_windows,
++    .windows, .uefi, .rs2 => sep_windows,
+     else => sep_posix,
+ };
+ 
+ pub const sep_str_windows = "\\";
+ pub const sep_str_posix = "/";
+ pub const sep_str = switch (native_os) {
+-    .windows, .uefi => sep_str_windows,
++    .windows, .uefi, .rs2 => sep_str_windows,
+     else => sep_str_posix,
+ };
+ 
+ pub const delimiter_windows: u8 = ';';
+ pub const delimiter_posix: u8 = ':';
+-pub const delimiter = if (native_os == .windows) delimiter_windows else delimiter_posix;
++pub const delimiter = if (is_dos) delimiter_windows else delimiter_posix;
+ 
+ /// Returns if the given byte is a valid path separator
+ pub fn isSep(byte: u8) bool {
+     return switch (native_os) {
+-        .windows => byte == '/' or byte == '\\',
++        .windows, .rs2 => byte == '/' or byte == '\\',
+         .uefi => byte == '\\',
+         else => byte == '/',
+     };
+@@ -264,7 +266,7 @@
+ }
+ 
+ pub fn isAbsoluteZ(path_c: [*:0]const u8) bool {
+-    if (native_os == .windows) {
++    if (is_dos) {
+         return isAbsoluteWindowsZ(path_c);
+     } else {
+         return isAbsolutePosixZ(path_c);
+@@ -272,7 +274,7 @@
+ }
+ 
+ pub fn isAbsolute(path: []const u8) bool {
+-    if (native_os == .windows) {
++    if (is_dos) {
+         return isAbsoluteWindows(path);
+     } else {
+         return isAbsolutePosix(path);
+@@ -472,11 +474,11 @@
+ /// like `C:\`, `\\server\share\`, etc for Windows paths).
+ /// If the path is of kind `.relative`, then `root` will be zero-length.
+ pub fn parsePath(path: []const u8) switch (native_os) {
+-    .windows => WindowsPath2(u8),
++    .windows, .rs2 => WindowsPath2(u8),
+     else => PosixPath,
+ } {
+     switch (native_os) {
+-        .windows => return parsePathWindows(u8, path),
++        .windows, .rs2 => return parsePathWindows(u8, path),
+         else => return parsePathPosix(path),
+     }
+ }
+@@ -689,7 +691,7 @@
+ 
+ /// Deprecated; use `parsePath`
+ pub fn diskDesignator(path: []const u8) []const u8 {
+-    if (native_os == .windows) {
++    if (is_dos) {
+         return diskDesignatorWindows(path);
+     } else {
+         return "";
+@@ -880,7 +882,7 @@
+ /// `resolveAppend`
+ pub fn resolveAlloc(gpa: Allocator, paths: []const []const u8) Allocator.Error![]u8 {
+     switch (native_os) {
+-        .windows => return resolveAllocWindows(gpa, paths),
++        .windows, .rs2 => return resolveAllocWindows(gpa, paths),
+         else => return resolveAllocPosix(gpa, paths),
+     }
+ }
+@@ -891,7 +893,7 @@
+ /// `resolveAlloc`
+ pub fn resolveAppend(gpa: Allocator, al: *std.ArrayList(u8), paths: []const []const u8) Allocator.Error!void {
+     switch (native_os) {
+-        .windows => return resolveAppendWindows(gpa, al, paths),
++        .windows, .rs2 => return resolveAppendWindows(gpa, al, paths),
+         else => return resolveAppendPosix(gpa, al, paths),
+     }
+ }
+@@ -1422,7 +1424,7 @@
+ ///
+ /// If the path is the root directory, returns null.
+ pub fn dirname(path: []const u8) ?[]const u8 {
+-    if (native_os == .windows) {
++    if (is_dos) {
+         return dirnameWindows(path);
+     } else {
+         return dirnamePosix(path);
+@@ -1523,7 +1525,7 @@
+ }
+ 
+ pub fn basename(path: []const u8) []const u8 {
+-    if (native_os == .windows) {
++    if (is_dos) {
+         return basenameWindows(path);
+     } else {
+         return basenamePosix(path);
+@@ -1558,7 +1560,7 @@
+     try testBasename("/a/b", "b");
+ 
+     // For Windows, this is a UNC path that only has a server name component.
+-    try testBasename("//a", if (native_os == .windows) "" else "a");
++    try testBasename("//a", if (is_dos) "" else "a");
+ 
+     try testBasenamePosix("\\dir\\basename.ext", "\\dir\\basename.ext");
+     try testBasenamePosix("\\basename.ext", "\\basename.ext");
+@@ -1621,7 +1623,7 @@
+     from: []const u8,
+     to: []const u8,
+ ) Allocator.Error![]u8 {
+-    if (native_os == .windows) {
++    if (is_dos) {
+         return relativeAllocWindows(gpa, cwd, environ_map, from, to);
+     } else {
+         return relativeAllocPosix(gpa, cwd, from, to);
+@@ -1649,7 +1651,7 @@
+     from: []const u8,
+     to: []const u8,
+ ) Allocator.Error!void {
+-    if (native_os == .windows) {
++    if (is_dos) {
+         return relativeAppendWindows(gpa, al, cwd, environ_map, from, to);
+     } else {
+         return relativeAppendPosix(gpa, al, cwd, from, to);
+@@ -2332,7 +2334,7 @@
+ }
+ 
+ pub const NativeComponentIterator = ComponentIterator(switch (native_os) {
+-    .windows => .windows,
++    .windows, .rs2 => .windows,
+     .uefi => .uefi,
+     else => .posix,
+ }, u8);
+--- orig/lib/std/heap/PageAllocator.zig
++++ zig-0.17.1/lib/std/heap/PageAllocator.zig
+@@ -108,7 +108,8 @@
+     }
+ 
+     const page_aligned_len = mem.alignForward(usize, n, page_size);
+-    const max_drop_len = alignment_bytes -| page_size;
++    // (rs2's memory objects are aligned to 64 KB.)
++    const max_drop_len = if (native_os == .rs2 and alignment_bytes <= 64 * 1024) 0 else alignment_bytes -| page_size;
+     const overalloc_len = page_aligned_len + max_drop_len;
+ 
+     const maybe_unaligned_hint, const hint = blk: {
+--- orig/lib/std/heap.zig
++++ zig-0.17.1/lib/std/heap.zig
+@@ -166,7 +166,7 @@
+         .tvos,
+         .visionos,
+         .watchos,
+-        .serenity,
++        .serenity, .rs2,
+         => true,
+         else => false,
+     };
+@@ -645,7 +645,7 @@
+         else => null,
+     },
+     // https://github.com/SerenityOS/serenity/blob/62b938b798dc009605b5df8a71145942fc53808b/Kernel/API/POSIX/sys/limits.h#L11-L13
+-    .serenity => 4 << 10,
++    .serenity, .rs2 => 4 << 10,
+     .haiku => switch (builtin.cpu.arch) {
+         // haiku/headers/posix/arch/*/limits.h
+         .thumb, .thumbeb, .arm, .armeb => 4 << 10,
+@@ -809,7 +809,7 @@
+         else => null,
+     },
+     // https://github.com/SerenityOS/serenity/blob/62b938b798dc009605b5df8a71145942fc53808b/Kernel/API/POSIX/sys/limits.h#L11-L13
+-    .serenity => 4 << 10,
++    .serenity, .rs2 => 4 << 10,
+     .haiku => switch (builtin.cpu.arch) {
+         // haiku/headers/posix/arch/*/limits.h
+         .thumb, .thumbeb, .arm, .armeb => 4 << 10,
+--- orig/lib/std/process/Child.zig
++++ zig-0.17.1/lib/std/process/Child.zig
+@@ -44,7 +44,7 @@
+     /// if available.
+     pub inline fn getMaxRss(rus: ResourceUsageStatistics) ?usize {
+         switch (native_os) {
+-            .dragonfly, .freebsd, .netbsd, .openbsd, .illumos, .linux, .serenity => {
++            .dragonfly, .freebsd, .netbsd, .openbsd, .illumos, .linux, .serenity, .rs2 => {
+                 if (rus.rusage) |ru| {
+                     return @as(usize, @intCast(ru.maxrss)) * 1024;
+                 } else {
+@@ -77,7 +77,7 @@
+         .openbsd,
+         .illumos,
+         .linux,
+-        .serenity,
++        .serenity, .rs2,
+         .driverkit,
+         .ios,
+         .maccatalyst,
+--- orig/lib/std/process.zig
++++ zig-0.17.1/lib/std/process.zig
+@@ -116,7 +116,7 @@
+         .openbsd,
+         .haiku,
+         .illumos,
+-        .serenity,
++        .serenity, .rs2,
+         => posixGetUserInfo(io, name),
+         else => @compileError("Unsupported OS"),
+     };
+@@ -254,7 +254,7 @@
+ /// process image. If this is `false` then calling `replace` or `replaceFile`
+ /// functions will return `error.OperationUnsupported`.
+ pub const can_replace = switch (native_os) {
+-    .windows, .haiku, .wasi, .tvos, .watchos => false,
++    .windows, .haiku, .wasi, .tvos, .watchos, .rs2 => false,
+     else => true,
+ };
+ 
+--- orig/lib/std/start.zig
++++ zig-0.17.1/lib/std/start.zig
+@@ -748,6 +748,13 @@
+             std.debug.maybeEnableSegfaultHandler();
+             return callMain(std.os.windows.peb().ProcessParameters.CommandLine.slice(), .global);
+         },
++        .rs2 => {
++            // The C library starts with these as text (CR LF): right for the
++            // screen, not for files and pipes.
++            for (0..3) |fd| {
++                if (std.c.isatty(@intCast(fd)) == 0) _ = std.c.rs2.setmode(@intCast(fd), std.c.rs2.O_BINARY);
++            }
++        },
+         else => {},
+     }
+ 
+--- orig/lib/std/zig/LibCDirs.zig
++++ zig-0.17.1/lib/std/zig/LibCDirs.zig
+@@ -35,6 +35,20 @@
+         return detectFromInstallation(arena, target, lci);
+     }
+ 
++    // rs2's SDK (its C headers, start-up code and import library): %RS2SDK%,
++    // or beside Zig's own directory.
++    if (target.os.tag == .rs2) {
++        const sdk = environ_map.get("RS2SDK") orelse
++            try std.fs.path.resolve(arena, &.{ try zig_lib_dir.toString(arena), "..", "..", "sdk" });
++        const libc = try arena.create(LibCInstallation);
++        libc.* = .{
++            .include_dir = try std.fs.path.join(arena, &.{ sdk, "include" }),
++            .sys_include_dir = try std.fs.path.join(arena, &.{ sdk, "include" }),
++            .crt_dir = try std.fs.path.join(arena, &.{ sdk, "lib" }),
++        };
++        return detectFromInstallation(arena, target, libc);
++    }
++
+     // If linking system libraries and targeting the native abi, default to
+     // using the system libc installation.
+     if (is_native_abi and !target.isMinGW()) {
+--- orig/lib/std/zig/llvm/Builder.zig
++++ zig-0.17.1/lib/std/zig/llvm/Builder.zig
+@@ -280,6 +280,7 @@
+         .driverkit => "driverkit",
+         .visionos => "xros",
+         .serenity => "serenity",
++        .rs2 => "rs2",
+         .vulkan => "vulkan",
+         .managarm => "managarm",
+ 
+--- orig/lib/std/zig/target.zig
++++ zig-0.17.1/lib/std/zig/target.zig
+@@ -489,6 +489,17 @@
+             return true;
+     }
+ 
++    if (target.os.tag == .rs2) {
++        if (eqlIgnoreCase(true, name, "libc64"))
++            return true;
++        if (eqlIgnoreCase(ignore_case, name, "dl"))
++            return true;
++        if (eqlIgnoreCase(ignore_case, name, "m"))
++            return true;
++        if (eqlIgnoreCase(ignore_case, name, "pthread"))
++            return true;
++    }
++
+     if (target.os.tag == .serenity) {
+         if (eqlIgnoreCase(ignore_case, name, "dl"))
+             return true;
+--- orig/lib/std/zig.zig
++++ zig-0.17.1/lib/std/zig.zig
+@@ -197,13 +197,18 @@
+             .Obj => return std.fmt.allocPrint(allocator, "{s}.obj", .{root_name}),
+         },
+         .elf => switch (options.output_mode) {
+-            .Exe => return allocator.dupe(u8, root_name),
++            .Exe => return std.fmt.allocPrint(allocator, "{s}{s}", .{
++                root_name,
++                if (options.os_tag == .rs2) ".exe" else "",
++            }),
+             .Lib => {
+                 switch (options.link_mode orelse .static) {
+                     .static => return std.fmt.allocPrint(allocator, "{s}{s}.a", .{
+                         options.os_tag.libPrefix(options.abi), root_name,
+                     }),
+                     .dynamic => {
++                        if (options.os_tag == .rs2)
++                            return std.fmt.allocPrint(allocator, "{s}.dll", .{root_name});
+                         if (options.version) |ver| {
+                             return std.fmt.allocPrint(allocator, "{s}{s}.so.{d}.{d}.{d}", .{
+                                 options.os_tag.libPrefix(options.abi), root_name, ver.major, ver.minor, ver.patch,
+--- orig/src/Compilation/Config.zig
++++ zig-0.17.1/src/Compilation/Config.zig
+@@ -200,7 +200,8 @@
+ 
+     // Make a decision on whether to use Clang or Aro for translate-c and compiling C files.
+     const c_frontend: CFrontend = b: {
+-        if (!build_options.have_llvm) {
++        // rs2: CLANG.EXE of the SDK compiles C.
++        if (!build_options.have_llvm and !(target.os.tag == .rs2 and options.use_clang != false)) {
+             if (options.use_clang == true) return error.ClangUnavailable;
+             break :b .aro;
+         }
+--- orig/src/Compilation.zig
++++ zig-0.17.1/src/Compilation.zig
+@@ -3050,7 +3050,7 @@
+             // Work around windows `AccessDenied` if any files within this
+             // directory are open by closing and reopening the file handles.
+             const need_writable_dance: enum { no, lf_only, lf_and_debug } = w: {
+-                if (builtin.os.tag == .windows) {
++                if (builtin.os.tag == .windows or builtin.os.tag == .rs2) {
+                     if (comp.bin_file) |lf| {
+                         // We cannot just call `makeExecutable` as it makes a false
+                         // assumption that we have a file handle open only when linking
+@@ -3326,7 +3326,7 @@
+             // On Windows, rename fails with `AccessDenied` rather than `PathAlreadyExists`.
+             // See https://github.com/ziglang/zig/issues/8362
+             error.AccessDenied => switch (builtin.os.tag) {
+-                .windows => {
++                .windows, .rs2 => {
+                     if (seen_eaccess) return error.AccessDenied;
+                     seen_eaccess = true;
+                     try cache_directory.handle.deleteTree(io, o_sub_path);
+@@ -5470,7 +5470,8 @@
+     if (comp.config.c_frontend == .aro) {
+         return comp.failCObj(c_object, "aro does not support compiling C objects yet", .{});
+     }
+-    if (!build_options.have_llvm) {
++    const rs2 = comp.root_mod.resolved_target.result.os.tag == .rs2;
++    if (!build_options.have_llvm and !rs2) {
+         return comp.failCObj(c_object, "clang not available: compiler built without LLVM extensions", .{});
+     }
+     const self_exe_path = comp.self_exe_path orelse
+@@ -5557,6 +5558,9 @@
+         const ext = c_object.src.ext orelse classifyFileExt(c_object.src.src_path);
+ 
+         try argv.appendSlice(&[_][]const u8{ self_exe_path, "clang" });
++        if (rs2 and !build_options.have_llvm) argv.items[0..2].* = .{
++            try @import("link/Rs2.zig").tool(comp, arena, "RS2_CLANG", "CLANG.EXE"), "--driver-mode=gcc",
++        };
+         // if "ext" is explicit, add "-x <lang>". Otherwise let clang do its thing.
+         if (c_object.src.ext != null or ext.clangNeedsLanguageOverride()) {
+             try argv.appendSlice(&[_][]const u8{ "-x", switch (ext) {
+@@ -6392,6 +6396,7 @@
+                 .illumos => try argv.append("-D__illumos__"),
+                 // This macro has not yet been upstreamed by SerenityOS to Clang.
+                 .serenity => try argv.append("-D__serenity__"),
++                .rs2 => try argv.appendSlice(&.{ "-D__RS2__", "-D__OS2__" }),
+                 // Homebrew targets without LLVM support; use communities's preferred macros.
+                 .@"3ds" => try argv.append("-D__3DS__"),
+                 .wiiu => try argv.append("-D__WIIU__"),
+@@ -6680,6 +6685,11 @@
+     const llvm_triple = try std.zig.llvm.Builder.tripleForTarget(arena, target);
+     try argv.appendSlice(&[_][]const u8{ "-target", llvm_triple });
+ 
++    // As cc64 and rs2's CLANG have it.
++    if (target.os.tag == .rs2 and ext != .assembly and ext != .assembly_with_cpp) try argv.appendSlice(&.{
++        "-femulated-tls", "-fno-plt", "-fvisibility=hidden", "-Xclang", "-fstack-clash-protection",
++    });
++
+     if (target.cpu.arch.isThumb()) {
+         try argv.append(switch (ext) {
+             .assembly, .assembly_with_cpp => "-Wa,-mthumb",
+@@ -6818,6 +6828,12 @@
+                             (target.cpu.arch.isX86() and std.mem.startsWith(u8, llvm_name, "x32")) or
+                             (target.cpu.arch == .s390x and std.mem.eql(u8, llvm_name, "backchain")))
+                             continue;
++
++                        // rs2's CLANG is of LLVM 21, which does not know these yet.
++                        if (target.os.tag == .rs2 and !is_enabled) {
++                            if (std.mem.eql(u8, llvm_name, "avx10.1") or std.mem.eql(u8, llvm_name, "avx10.2") or
++                                std.mem.eql(u8, llvm_name, "prefer-legacy-setcc") or std.mem.eql(u8, llvm_name, "slow-pmullq")) continue;
++                        }
+ 
+                         // Ignore these until we figure out how to handle the concept of omitting features.
+                         // See https://github.com/ziglang/zig/issues/23539
+--- orig/src/Module.zig
++++ zig-0.17.1/src/Module.zig
+@@ -277,7 +277,8 @@
+         }
+         if (options.inherited.stack_check) |x| break :b x;
+         if (options.parent) |p| break :b p.stack_check;
+-        break :b is_safe_mode;
++        // (rs2's stacks grow over a guard page, which no frame may skip.)
++        break :b is_safe_mode or target.os.tag == .rs2;
+     };
+ 
+     const stack_protector: u32 = sp: {
+--- orig/src/codegen/x86_64/Emit.zig
++++ zig-0.17.1/src/codegen/x86_64/Emit.zig
+@@ -290,8 +290,10 @@
+                         if (emit.pic) switch (lowered_inst.encoding.mnemonic) {
+                             .lea, .mov => {
+                                 // Here, we currently assume local dynamic TLS vars, and so
+-                                // we emit LD model.
+-                                try emit.encodeInst(try .new(.none, .lea, &.{
++                                // we emit LD model. (rs2: `__rs2_tls_block` of
++                                // compiler_rt, which knows the module.)
++                                const rs2 = emit.lower.target.os.tag == .rs2;
++                                if (!rs2) try emit.encodeInst(try .new(.none, .lea, &.{
+                                     .{ .reg = .rdi },
+                                     .{ .mem = .initRip(.none, 0) },
+                                 }, emit.lower.target), &.{.{
+@@ -304,8 +306,8 @@
+                                     .op_index = 0,
+                                     .target = .{ .branch = .{
+                                         .symbol = if (emit.bin_file.cast(.elf)) |elf_file| @fromBackingInt(@intCast(try elf_file.getGlobalSymbol(
+-                                            "__tls_get_addr",
+-                                            if (comp.config.link_libc) "c" else null,
++                                            if (rs2) "__rs2_tls_block" else "__tls_get_addr",
++                                            if (comp.config.link_libc and !rs2) "c" else null,
+                                         ))) else if (emit.bin_file.cast(.elf2)) |elf| try elf.externSymbol(.{
+                                             .name = "__tls_get_addr",
+                                             .lib_name = if (comp.config.link_libc) "c" else null,
+--- orig/src/link/Elf.zig
++++ zig-0.17.1/src/link/Elf.zig
+@@ -102,6 +102,11 @@
+ /// Initialized on creation, appended to as inputs are added, printed during `flush`.
+ dump_argv_list: std.ArrayList([]const u8),
+ 
++/// rs2: this linker's own output is an object file beside `base.emit`, which
++/// LLD makes of it and of these.
++rs2_object: bool = false,
++rs2_inputs: std.ArrayList(Path) = .empty,
++
+ const SectionIndexes = struct {
+     copy_rel: ?u32 = null,
+     dynamic: ?u32 = null,
+@@ -246,7 +251,8 @@
+         else => 0x1000,
+     };
+ 
+-    const is_dyn_lib = output_mode == .Lib and link_mode == .dynamic;
++    const rs2 = Rs2.uses(comp);
++    const is_dyn_lib = output_mode == .Lib and link_mode == .dynamic and !rs2;
+     const default_sym_version: elf.Versym = if (is_dyn_lib or comp.config.rdynamic) .GLOBAL else .LOCAL;
+ 
+     var rpath_table: std.array_hash_map.String(void) = .empty;
+@@ -306,13 +312,14 @@
+     // --verbose-link
+     if (comp.verbose_link) try dumpArgvInit(self, arena);
+ 
+-    const is_obj = output_mode == .Obj;
++    const is_obj = output_mode == .Obj or rs2;
+     const is_obj_or_ar = is_obj or (output_mode == .Lib and link_mode == .static);
+ 
+     const io = comp.io;
+ 
+     // What path should this ELF linker code output to?
+-    const sub_path = emit.sub_path;
++    const sub_path = if (rs2) try std.fmt.allocPrint(arena, "{s}.o", .{emit.sub_path}) else emit.sub_path;
++    self.rs2_object = rs2;
+     self.base.file = try emit.root_dir.handle.createFile(io, sub_path, .{
+         .truncate = true,
+         .read = true,
+@@ -706,6 +713,11 @@
+     return res;
+ }
+ 
++pub fn rs2ObjectPath(self: *const Elf, arena: Allocator) Allocator.Error!?[]const u8 {
++    if (!self.rs2_object) return null;
++    return try std.fmt.allocPrint(arena, "{s}.o", .{self.base.emit.sub_path});
++}
++
+ pub fn loadInput(self: *Elf, input: link.Input) !void {
+     const comp = self.base.comp;
+     const gpa = comp.gpa;
+@@ -728,6 +740,24 @@
+         }
+     }
+ 
++    if (self.rs2_object) {
++        const path = switch (input) {
++            .res, .tbd => unreachable,
++            .object, .archive => |obj| path: {
++                obj.file.close(io);
++                break :path obj.path;
++            },
++            .dso => |dso| path: {
++                dso.file.close(io);
++                break :path dso.path;
++            },
++        };
++        return self.rs2_inputs.append(gpa, .{
++            .root_dir = path.root_dir,
++            .sub_path = try gpa.dupe(u8, path.sub_path),
++        });
++    }
++
+     switch (input) {
+         .res => unreachable,
+         .tbd => unreachable,
+@@ -761,7 +791,6 @@
+ }
+ 
+ fn flushInner(self: *Elf, arena: Allocator, tid: Zcu.PerThread.Id) !void {
+-    _ = arena;
+ 
+     const comp = self.base.comp;
+     const gpa = comp.gpa;
+@@ -769,6 +798,26 @@
+ 
+     if (self.zigObjectPtr()) |zig_object| try zig_object.flush(self, tid);
+ 
++    if (self.rs2_object) {
++        const object: Path = .{
++            .root_dir = self.base.emit.root_dir,
++            .sub_path = (try self.rs2ObjectPath(arena)).?,
++        };
++        try relocatable.flushObject(self, comp);
++        // (On rs2, files that are open cannot be deleted.)
++        if (!comp.config.incremental) if (self.base.file) |f| {
++            f.close(comp.io);
++            self.base.file = null;
++        };
++        defer if (!comp.config.incremental) object.root_dir.handle.deleteFile(comp.io, object.sub_path) catch {};
++        return Rs2.run(comp, arena, .{
++            .out = self.base.emit,
++            .object = if (self.zig_object_index != null) object else null,
++            .inputs = self.rs2_inputs.items,
++            .gc_sections = self.base.gc_sections,
++        });
++    }
++
+     switch (comp.config.output_mode) {
+         .Obj => return relocatable.flushObject(self, comp),
+         .Lib => switch (comp.config.link_mode) {
+@@ -1564,7 +1613,7 @@
+ 
+     const output_mode = comp.config.output_mode;
+     const link_mode = comp.config.link_mode;
+-    const elf_type: elf.ET = switch (output_mode) {
++    const elf_type: elf.ET = if (self.rs2_object) .REL else switch (output_mode) {
+         .Exe => if (comp.config.pie or target.os.tag == .haiku) .DYN else .EXEC,
+         .Obj => .REL,
+         .Lib => switch (link_mode) {
+@@ -4422,6 +4471,7 @@
+ const musl = @import("../libs/musl.zig");
+ const link = @import("../link.zig");
+ const relocatable = @import("Elf/relocatable.zig");
++const Rs2 = @import("Rs2.zig");
+ const relocation = @import("Elf/relocation.zig");
+ const target_util = @import("../target.zig");
+ const trace = @import("../tracy.zig").trace;
+--- orig/src/link/Rs2.zig
++++ zig-0.17.1/src/link/Rs2.zig
+@@ -0,0 +1,157 @@
++//! Links programs and DLLs for rs2: the self-hosted ELF linker writes the Zig
++//! code as an object file, and LLD (of rs2's SDK) does the rest, as rs2's
++//! CLANG and cc64 have it do.
++const std = @import("std");
++const builtin = @import("builtin");
++const Allocator = std.mem.Allocator;
++const Path = std.Build.Cache.Path;
++
++const Compilation = @import("../Compilation.zig");
++const link = @import("../link.zig");
++
++/// Is the output of this compilation made by LLD?
++pub fn uses(comp: *const Compilation) bool {
++    if (comp.root_mod.resolved_target.result.os.tag != .rs2) return false;
++    return switch (comp.config.output_mode) {
++        .Exe => true,
++        .Lib => comp.config.link_mode == .dynamic,
++        .Obj => false,
++    };
++}
++
++/// A program of the SDK, or the one an environment variable names (for a
++/// compiler that does not run on rs2).
++pub fn tool(comp: *const Compilation, arena: Allocator, variable: []const u8, name: []const u8) Allocator.Error![]const u8 {
++    if (comp.environ_map.get(variable)) |path| return path;
++    const lci = comp.libc_installation orelse return name;
++    return std.fs.path.join(arena, &.{ std.fs.path.dirname(lci.crt_dir.?) orelse ".", "bin", name });
++}
++
++pub const Options = struct {
++    out: Path,
++    /// What the ELF linker has written.
++    object: ?Path,
++    /// Objects, archives and DLLs, in their order.
++    inputs: []const Path,
++    gc_sections: bool,
++};
++
++pub fn run(comp: *Compilation, arena: Allocator, options: Options) link.Error!void {
++    const io = comp.io;
++    const diags = &comp.link_diags;
++    const lci = comp.libc_installation orelse return diags.fail("rs2's SDK is not known", .{});
++    const lib = lci.crt_dir.?;
++    const is_dll = comp.config.output_mode == .Lib;
++
++    var argv: std.ArrayList([]const u8) = .empty;
++    // (On another system: rust-lld, or any that understands `-flavor gnu`.)
++    const lld = try tool(comp, arena, "RS2_LLD", "LLD.EXE");
++    try argv.appendSlice(arena, &.{ lld, "-flavor", "gnu" });
++
++    var args: std.ArrayList([]const u8) = .empty;
++    try args.appendSlice(arena, &.{
++        "-shared",           "-T",
++        try std.fs.path.join(arena, &.{ lib, "link64.ld" }),
++        "--no-rosegment",    "-nostdlib",
++        "-z",                "now",
++        "-z",                "norelro",
++        "-Bsymbolic",        "--hash-style=sysv",
++        "--eh-frame-hdr",    "--as-needed",
++        "--error-limit=0",   "--exclude-libs=ALL",
++        "--export-dynamic-symbol=RS2_APPTYPE",
++        "--export-dynamic-symbol=RS2_RESOURCES",
++        // rs2's loader finds "DLL.name"; `missing` tells of the others.
++        "-z",                "defs",
++        "--warn-unresolved-symbols",
++        "--no-demangle",
++        "--gc-sections",
++    });
++    if (!options.gc_sections) args.items.len -= 1;
++    if (comp.config.debug_format == .strip) try args.append(arena, "-s");
++    try args.appendSlice(arena, &.{ "-o", try options.out.toString(arena) });
++    if (is_dll) {
++        // The module's name, without .DLL.
++        const name = std.fs.path.stem(options.out.sub_path);
++        const upper = try std.ascii.allocUpperString(arena, name);
++        try args.append(arena, try std.fmt.allocPrint(arena, "-soname={s}", .{upper}));
++        try args.append(arena, "--entry=_DLL_InitTerm"); // (unused, but LLD wants one)
++    }
++    try args.append(arena, try std.fs.path.join(arena, &.{ lib, if (is_dll) "crtdll.o" else "crt1.o" }));
++    if (options.object) |object| try args.append(arena, try object.toString(arena));
++    for (options.inputs) |input| try args.append(arena, try input.toString(arena));
++    try args.append(arena, try std.fs.path.join(arena, &.{ lib, "libc64.a" }));
++
++    if (comp.verbose_link) {
++        try argv.appendSlice(arena, args.items);
++        Compilation.dumpArgv(io, argv.items) catch return error.AlreadyReported;
++        argv.items.len = 3;
++    }
++
++    // rs2's command lines are at most 32 KB.
++    var length: usize = 0;
++    for (args.items) |arg| length += arg.len + 3;
++    var response: ?[]const u8 = null;
++    if (length < 16000) {
++        try argv.appendSlice(arena, args.items);
++    } else {
++        var text: std.ArrayList(u8) = .empty;
++        for (args.items) |arg| {
++            try text.append(arena, '"');
++            for (arg) |c| {
++                if (c == '\\' or c == '"') try text.append(arena, '\\');
++                try text.append(arena, c);
++            }
++            try text.appendSlice(arena, "\"\n");
++        }
++        var random: u64 = undefined;
++        io.random(@ptrCast(&random));
++        const sub_path = try std.fmt.allocPrint(arena, "tmp" ++ std.fs.path.sep_str ++ "{x}.rsp", .{random});
++        comp.dirs.local_cache.handle.writeFile(io, .{ .sub_path = sub_path, .data = text.items }) catch |err|
++            return diags.fail("cannot write {s}: {t}", .{ sub_path, err });
++        response = sub_path;
++        try argv.append(arena, try std.fmt.allocPrint(arena, "@{s}", .{
++            try comp.dirs.local_cache.join(arena, &.{sub_path}),
++        }));
++    }
++    defer if (response) |sub_path| comp.dirs.local_cache.handle.deleteFile(io, sub_path) catch {};
++
++    const result = std.process.run(arena, io, .{ .argv = argv.items }) catch |err| switch (err) {
++        error.OutOfMemory => |e| return e,
++        else => |e| return diags.fail("cannot run {s}: {t}", .{ lld, e }),
++    };
++    const ok = result.term == .exited and result.term.exited == 0;
++    if (!ok) {
++        diags.lockAndParseLldStderr("ld.lld", result.stderr);
++        diags.lockAndParseLldStderr("lld", result.stderr);
++        return diags.fail("LLD failed:\n{s}{s}", .{ result.stdout, result.stderr });
++    }
++    var undefined_symbols: std.ArrayList(u8) = .empty;
++    var others: std.ArrayList(u8) = .empty;
++    var into: ?*std.ArrayList(u8) = null;
++    var lines = std.mem.tokenizeAny(u8, result.stderr, "\r\n");
++    while (lines.next()) |line| {
++        const mark = "undefined symbol: ";
++        if (std.mem.find(u8, line, mark)) |at| {
++            const name = line[at + mark.len ..];
++            into = if (isImport(name)) null else &undefined_symbols;
++            if (into) |list| try list.appendSlice(arena, try std.fmt.allocPrint(arena, "undefined symbol: {s}\n", .{name}));
++            continue;
++        }
++        if (!std.mem.startsWith(u8, line, ">>>")) into = &others;
++        if (into) |list| {
++            try list.appendSlice(arena, line);
++            try list.append(arena, '\n');
++        }
++    }
++    if (undefined_symbols.items.len > 0) {
++        options.out.root_dir.handle.deleteFile(io, options.out.sub_path) catch {};
++        return diags.fail("{s}", .{std.mem.trimEnd(u8, undefined_symbols.items, "\n")});
++    }
++    if (others.items.len > 0) std.log.warn("{s}", .{others.items});
++}
++
++/// "DLL.name" or "DLL.ordinal".
++fn isImport(name: []const u8) bool {
++    const dot = std.mem.findScalar(u8, name, '.') orelse return false;
++    return dot > 0 and !std.mem.startsWith(u8, name, "__emutls_");
++}
+--- orig/src/link.zig
++++ zig-0.17.1/src/link.zig
+@@ -613,7 +613,7 @@
+                 if (base.file != null) return;
+                 const emit = base.emit;
+                 if (base.child_pid) |pid| {
+-                    if (builtin.os.tag == .windows) {
++                    if (builtin.os.tag == .windows or builtin.os.tag == .rs2) {
+                         return error.HotSwapUnavailableOnHostOperatingSystem;
+                     } else {
+                         // If we try to open the output file in write mode while it is running,
+@@ -646,7 +646,8 @@
+                         }
+                     }
+                 }
+-                base.file = try emit.root_dir.handle.openFile(io, emit.sub_path, .{ .mode = .read_write });
++                const sub_path = if (base.cast(.elf)) |elf| try elf.rs2ObjectPath(comp.arena) else null;
++                base.file = try emit.root_dir.handle.openFile(io, sub_path orelse emit.sub_path, .{ .mode = .read_write });
+             },
+             .elf2, .coff, .macho2 => if (base.file == null) {
+                 const mf = if (base.cast(.elf2)) |elf|
+@@ -1435,11 +1436,13 @@
+     }
+ 
+     pub fn isObject(self: File) bool {
++        if (@import("link/Rs2.zig").uses(self.comp)) return true; // LLD does the rest
+         const output_mode = self.comp.config.output_mode;
+         return output_mode == .Obj;
+     }
+ 
+     pub fn isExe(self: File) bool {
++        if (@import("link/Rs2.zig").uses(self.comp)) return false;
+         const output_mode = self.comp.config.output_mode;
+         return output_mode == .Exe;
+     }
+@@ -1454,6 +1457,7 @@
+     }
+ 
+     pub fn isDynLib(self: File) bool {
++        if (@import("link/Rs2.zig").uses(self.comp)) return false;
+         const output_mode = self.comp.config.output_mode;
+         return output_mode == .Lib and !self.isStatic();
+     }
+--- orig/src/main.zig
++++ zig-0.17.1/src/main.zig
+@@ -165,6 +165,20 @@
+ });
+ 
+ pub fn main(init: std.process.Init.Minimal) anyerror!void {
++    if (native_os != .rs2) return mainOnThread(init);
++    // The first thread's stack is 4 MB on rs2.
++    const wrapper = struct {
++        var result: anyerror!void = {};
++        fn run(i: std.process.Init.Minimal) void {
++            result = mainOnThread(i);
++        }
++    };
++    const thread = try std.Thread.spawn(.{ .stack_size = thread_stack_size }, wrapper.run, .{init});
++    thread.join();
++    return wrapper.result;
++}
++
++fn mainOnThread(init: std.process.Init.Minimal) anyerror!void {
+     const root_gpa = if (use_safe_allocator)
+         safe_allocator.allocator()
+     else if (native_os == .wasi)
+--- orig/src/target.zig
++++ zig-0.17.1/src/target.zig
+@@ -104,7 +104,7 @@
+ 
+ pub fn defaultPie(target: *const std.Target) bool {
+     return switch (target.os.tag) {
+-        .openbsd, .serenity => true,
++        .openbsd, .serenity, .rs2 => true,
+         else => target.os.tag.isDarwin(),
+     };
+ }
+@@ -129,7 +129,7 @@
+     }
+     if (target.abi.isOpenHarmony()) return true;
+     return switch (target.os.tag) {
+-        .openbsd => true,
++        .openbsd, .rs2 => true,
+         else => false,
+     };
+ }
+@@ -359,6 +359,7 @@
+ }
+ 
+ pub fn clangSupportsStackProtector(target: *const std.Target) bool {
++    if (target.os.tag == .rs2) return false;
+     return switch (target.cpu.arch) {
+         .spirv32, .spirv64 => return false,
+         else => true,
