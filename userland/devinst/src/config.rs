@@ -68,14 +68,23 @@ pub fn edit(text: &[u8], dir: &str) -> Vec<u8> {
             None => lines.push(format!("{what}{bin}").into_bytes()),
         }
     }
-    // cargo's own directory, and where the compilers' temporary files go,
-    // unless that is set already.
-    for (k, v, ours) in [("SET CARGO_HOME", format!("{dir}\\cargo"), true), ("SET TMPDIR", format!("{dir}\\tmp"), false)] {
+    // cargo's own directory, and, unless they are set already, where the
+    // compilers' temporary files go and go keeps modules, what it has built
+    // and its settings (the home directory may be on a FAT drive, which has
+    // no room for their names).
+    for (k, sub, ours) in [
+        ("SET CARGO_HOME", "\\cargo", true),
+        ("SET TMPDIR", "\\tmp", false),
+        ("SET GOPATH", "\\gopath", false),
+        ("SET GOCACHE", "\\gocache", false),
+        ("SET GOENV", "\\go.env", false),
+    ] {
+        let v = format!("{dir}{sub}");
         let line = format!("{k}={v}").into_bytes();
         match find(&lines, k) {
             Some(i) => {
                 let old = String::from_utf8_lossy(value(&lines[i])).to_string();
-                let earlier = old_bin.as_ref().is_some_and(|b| old.eq_ignore_ascii_case(&b.replace("\\sdk\\bin", "\\tmp")));
+                let earlier = old_bin.as_ref().is_some_and(|b| old.eq_ignore_ascii_case(&b.replace("\\sdk\\bin", sub)));
                 if (ours || earlier) && !old.eq_ignore_ascii_case(&v) {
                     lines[i] = line;
                 }

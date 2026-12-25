@@ -34,7 +34,9 @@ downloads Go's sources, applies `userland64/go/rs2.patch` and leaves
   in `%ETC%`, beside the program, or in `..\lib` from there (Go's own is in
   `go\lib`); `SSL_CERT_FILE` names another.
 - The home directory is `HOME`, else `\HOME\DEFAULT` on the boot drive; the
-  build cache (`.cache\go-build`) and `GOPATH` (`go`) are in it.
+  build cache (`.cache\go-build`) and `GOPATH` (`go`) are in it unless
+  `GOCACHE` and `GOPATH` say otherwise. They need long file names: the
+  developer disk's installer sets them (and `GOENV`) to its directory.
 - The time zone comes from `TZ` in OS/2's form.
 - No cgo, plugins, race detector or shared-library build modes. There are no other
   toolchains for rs2 to download, so `GOTOOLCHAIN` is `local`.

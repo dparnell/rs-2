@@ -89,6 +89,7 @@ has() { grep -aq "$1" "$t/log" || { echo "run.sh: missing: $1" >&2; exit 1; }; }
 has 'C: is not an HPFS or JFS drive'
 [ "$(grep -ac 'The developer disk is installed' "$t/log")" = 2 ]
 [ "$(grep -ac '^SET CARGO_HOME=D:.RS2DEV.cargo' "$t/log")" = 1 ]
+[ "$(grep -ac '^SET GOCACHE=D:.RS2DEV.gocache' "$t/log")" = 1 ]
 [ "$(grep -ac '^LIBPATH=.*;D:.RS2DEV.sdk.bin' "$t/log")" = 1 ]
 has 'D:/RS2DEV/sdk/bin/CLANG.EXE'
 has 'Hello from C, 64-bit, on OS/2 20.45 (2 arguments)'

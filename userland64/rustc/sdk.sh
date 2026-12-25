@@ -20,6 +20,8 @@ t=x86_64-unknown-linux-gnu
 "$root/userland64/llvm/sdk.sh" "$out" > /dev/null
 bin=$(ls -d "$(rustc --print sysroot)"/lib/rustlib/*/bin | head -1)
 (cd "$std" && cargo build -q --release --target $t -p rs2libc -p rs2ld)
+rlibs=$(cd "$std" && cargo build -q --release --target $t -p rs2libc --message-format json |
+    grep '"reason":"compiler-artifact"' | grep -o '"[^"]*\.rlib"' | tr -d '"')
 "$bin/llvm-objcopy" --strip-all "$root/target/rustc64/RUSTC.EXE" "$out/bin/RUSTC.EXE"
 "$bin/llvm-objcopy" --strip-all "$std/target/$t/release/rs2-ld" "$out/bin/RS2-LD.EXE"
 "$bin/llvm-objcopy" --strip-all "$root/target/rustc64/RSLLVM.DLL" "$out/bin/RSLLVM.DLL"
@@ -35,7 +37,9 @@ mkdir -p "$r"
 cp "$std"/syslib/*.a "$r/"
 rm "$r/libc.a"
 for c in rs2libc timezone libc libm dlmalloc unwinding gimli cfg_if; do
-    f=$(find "$std/target/$t/release" -name "lib$c-*.rlib" | xargs ls -t | head -1)
+    # (Other programs' builds may have variants of the same crates.)
+    f=$(echo "$rlibs" | grep -E "/lib$c(-[0-9a-f]+)?\.rlib$" | head -1)
+    [ -n "$f" ] || { echo "sdk.sh: no rlib of $c" >&2; exit 1; }
     mkdir "$tmp/$c"
     (cd "$tmp/$c" && "$bin/llvm-ar" x "$f" && rm -f lib.rmeta)
 done

@@ -5,6 +5,9 @@ set PATH=@DIR@\sdk\bin;@DIR@\go\bin;%PATH%
 set BEGINLIBPATH=@DIR@\sdk\bin
 set CARGO_HOME=@DIR@\cargo
 if "%TMPDIR%"=="" set TMPDIR=@DIR@\tmp
+if "%GOPATH%"=="" set GOPATH=@DIR@\gopath
+if "%GOCACHE%"=="" set GOCACHE=@DIR@\gocache
+if "%GOENV%"=="" set GOENV=@DIR@\go.env
 @DRIVE@
 cd @DIR@
 if not "%1"=="" cd @DIR@\%1

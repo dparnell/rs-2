@@ -54,6 +54,7 @@ one is kept as CONFIG.DEV):
 | `SET PATH`, `LIBPATH` | `C:\RS2DEV\sdk\bin` at the end, and in PATH `C:\RS2DEV\go\bin` |
 | `SET CARGO_HOME` | `C:\RS2DEV\cargo` (its config.toml: no network, no git) |
 | `SET TMPDIR` | `C:\RS2DEV\tmp`, if it is not set already |
+| `SET GOPATH`, `GOCACHE`, `GOENV` | `C:\RS2DEV\gopath`, `gocache` and `go.env`, if they are not set already |
 
 Restart the computer for that. `C:\RS2DEV\DEVENV.CMD` sets the same for one
 command prompt without it; the Developer folder's command prompt runs it. To
