@@ -18,6 +18,9 @@ system, test runner, formatter and C translator. It is on the developer disk
 The first command of a kind takes a while (tens of seconds), as it compiles
 Zig's own run-time code; the results are kept in the cache.
 
+It needs an rs2 as new as the developer disk: older ones fail when two
+threads create one file at the same moment ("PathAlreadyExists").
+
 ## Settings
 
 - `PATH` has `\zig` and the SDK's `\sdk\bin`.
