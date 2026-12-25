@@ -301,6 +301,10 @@ int pthread_attr_setstacksize(pthread_attr_t *a, size_t n) {
     a->stack = n;
     return 0;
 }
+/* Every stack has a guard page; its size is the
+ * system's business. */
+int pthread_attr_setguardsize(pthread_attr_t *a, size_t n) { (void)a; (void)n; return 0; }
+int pthread_attr_getguardsize(const pthread_attr_t *a, size_t *n) { (void)a; *n = 4096; return 0; }
 int pthread_attr_getstacksize(const pthread_attr_t *a, size_t *n) {
     *n = a->stack ? a->stack : 1 << 20;
     return 0;

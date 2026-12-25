@@ -178,10 +178,12 @@ written (DosOpenL, DosSetFilePtrL, DosSetFileSizeL). `char` is signed.
   pop-up: start-up calls `DosError(FERR_DISABLEHARDERR)`.
 - **More of POSIX.** `mmap` gives memory above 4 GB; a file is read into
   it whole, and a shared writable mapping is written back by `msync` and
-  `munmap` (which takes whole mappings). `posix_spawn` does the file
-  actions in the parent around DosExecPgm, and `waitpid` gives its status
+  `munmap`, which can also free parts of mappings. `posix_spawn` does the file
+  actions (also `addchdir_np`) in the parent around DosExecPgm, and `waitpid` gives its status
   in Unix's form; `exec*` runs the program and ends with its result;
-  `fork` fails. `st_ino` is a hash of the full path, kept for open handles.
+  `fork` fails. `open` of a directory gives a descriptor for `fstat`,
+  `fchdir`, `fdopendir`, `getdents`, `fcntl(F_GETPATH)` and the `*at`
+  functions. `st_ino` is a hash of the full path, kept for open handles.
   `sigaction` is `signal`; signals cannot be blocked. `fcntl` locks are
   DosSetFileLocks, which keep others from reading too: a table in the
   process turns ranges of the process, which may change their type and be
@@ -265,7 +267,7 @@ sockets, multicast. No other library is needed.
 and CLIBTEST in QEMU.
 
 `C:\RS2\CLIBTEST.EXE` (userland64/c/samples/clibtest.c, with LIBC64.DLL)
-and `C:\RS2\CLIBTSTS.EXE` (the same program, `--static`) make about 230 checks:
+and `C:\RS2\CLIBTSTS.EXE` (the same program, `--static`) make about 240 checks:
 strings, conversions, printf (including exact float output), scanf,
 strtod round trips, the heap under a random load and in large blocks,
 sorting, math against known values, setjmp, SIGSEGV, SIGFPE and SIGINT
@@ -282,7 +284,7 @@ loads one DLL and imports the other leaves both files when it calls
 `C:\RS2\DLL64\CLIBTDLL.DLL` (clibtdll.c, a C DLL), frees a string the
 DLL malloc'd, has the DLL print into the same `stdout` buffer, and sees
 the `errno` the DLL set. It prints one line per check and
-`clibtest: N checks, M failures` (195 and 191), and exits with M:
+`clibtest: N checks, M failures` (241 and 237), and exits with M:
 
 ```text
 cargo xtask run --headless --timeout 120 --init "RS2\CLIBTEST.EXE"

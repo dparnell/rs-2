@@ -755,6 +755,18 @@ int fcntl(int fd, int cmd, ...) {
         errno = EMFILE;
         return -1;
     }
+    case F_GETPATH: {
+        va_list ap;
+        va_start(ap, cmd);
+        char *to = va_arg(ap, char *);
+        va_end(ap);
+        if (!is_dirfd(fd)) {
+            errno = ENOTDIR;
+            return -1;
+        }
+        strlcpy(to, dirs[fd].path, PATH_MAX);
+        return 0;
+    }
     case F_GETFD:
         if (DosQueryFHState((HFILE)fd, &st))
             return _rs2_oserr(ERROR_INVALID_HANDLE);

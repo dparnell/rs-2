@@ -20,6 +20,7 @@ _RS2_BEGIN
 #define O_NONBLOCK 0x10000   /* pipes and sockets, with F_SETFL */
 #define F_DUPFD 0
 #define F_DUPFD_CLOEXEC 1030
+#define F_GETPATH 50   /* a directory's path, into a char[PATH_MAX] */
 #define F_GETFD 1
 #define F_SETFD 2
 #define F_GETFL 3

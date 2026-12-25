@@ -11,6 +11,7 @@
 #include <arpa/inet.h>
 #include <ctype.h>
 #include <fcntl.h>
+#include <net/if.h>
 #include <netdb.h>
 #include <netinet/tcp.h>
 #include <poll.h>
@@ -881,4 +882,28 @@ int getnameinfo(const struct sockaddr *__restrict a, socklen_t len, char *__rest
             return EAI_OVERFLOW;
     }
     return 0;
+}
+
+/* Interfaces have numbers for IPv6's scopes, which are not here: the loopback
+ * interface is 1 and lan0, lan1... follow. */
+unsigned if_nametoindex(const char *name) {
+    if (!strcmp(name, "lo") || !strcmp(name, "lo0"))
+        return 1;
+    if (!strncmp(name, "lan", 3) && name[3] >= '0' && name[3] <= '9' && !name[4])
+        return 2 + (name[3] - '0');
+    errno = ENXIO;
+    return 0;
+}
+
+char *if_indextoname(unsigned i, char *name) {
+    if (i < 1 || i > 11) {
+        errno = ENXIO;
+        return 0;
+    }
+    strcpy(name, "lo");
+    if (i > 1) {
+        strcpy(name, "lan0");
+        name[3] += i - 2;
+    }
+    return name;
 }

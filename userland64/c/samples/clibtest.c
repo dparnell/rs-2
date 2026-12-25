@@ -27,6 +27,7 @@
 #include <sys/wait.h>
 #include <sys/resource.h>
 #include <spawn.h>
+#include <net/if.h>
 #include <dlfcn.h>
 #include <pthread.h>
 #include <syslog.h>
@@ -616,6 +617,11 @@ static void test_posix(const char *self) {
     close(fd);
     m = mmap(0, 1 << 20, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     check("mmap anonymous", m != MAP_FAILED && m[12345] == 0 && (m[12345] = 1) && munmap(m, 1 << 20) == 0);
+    /* Parts: the ends, then the middle (after which it is all gone). */
+    m = mmap(0, 1 << 18, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    ok = m != MAP_FAILED && !munmap(m, 8192) && !munmap(m + (1 << 17), 1 << 17);
+    ok = ok && (m[8192] = 5) == 5 && (m[(1 << 17) - 1] = 6) == 6 && !munmap(m + 8192, (1 << 17) - 8192);
+    check("munmap of parts", ok);
     remove(name);
 
     struct sigaction sa = {0}, old;
@@ -637,6 +643,23 @@ static void test_posix(const char *self) {
     if (f)
         fclose(f);
     remove(name);
+    /* A child in another directory. */
+    char dir[PATH_MAX], self_path[PATH_MAX];
+    snprintf(self_path, sizeof self_path, "%s", getexecname());
+    mkdir("spawn.d", 0755);
+    int sd = open("spawn.d", O_RDONLY | O_DIRECTORY);
+    check("fcntl F_GETPATH", sd >= 0 && !fcntl(sd, F_GETPATH, dir) && strstr(dir, "spawn.d") && access(dir, 0) == 0);
+    close(sd);
+    posix_spawn_file_actions_init(&fa);
+    posix_spawn_file_actions_addchdir_np(&fa, "spawn.d");
+    posix_spawn_file_actions_addopen(&fa, 1, "here.txt", O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    r = posix_spawn(&pid, self_path, &fa, 0, argv, 0);
+    posix_spawn_file_actions_destroy(&fa);
+    check("posix_spawn chdir", r == 0 && waitpid(pid, &st, 0) == pid && access("spawn.d/here.txt", 0) == 0 && access("here.txt", 0) != 0);
+    remove("spawn.d/here.txt");
+    remove("spawn.d/CLIBTDL2.FIN");   /* (a DLL's destructor left it) */
+    check("rmdir", rmdir("spawn.d") == 0);
+    check("if_nametoindex", if_nametoindex("lan0") == 2 && !if_nametoindex("eth0") && !strcmp(if_indextoname(2, buf), "lan0"));
     check("posix_spawn missing", posix_spawn(&pid, "NOSUCH.EXE", 0, 0, argv, 0) == ENOENT);
     void *h = dlopen("CLIBTDLL", RTLD_NOW);
     check("dlopen and dlsym", h && dlsym(h, "dll_ctor_count") && !dlsym(h, "nothing") && dlclose(h) == 0);

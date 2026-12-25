@@ -29,6 +29,19 @@ SECTIONS {
     .rela.dyn : { *(.rela.dyn) *(.rela.plt) }
     . = ALIGN(0x10000);
     .data : { *(.data .data.*) }
+    /* Thread-local variables of Zig's own backend: what each thread gets a
+       copy of (userland64/zig, __rs2_tls_block; Rust's std and Go have
+       their own ways, and C has emulated ones). */
+    . = ALIGN(64);
+    .tdata : {
+        PROVIDE_HIDDEN(__tdata_start = .);
+        *(.tdata .tdata.*)
+        PROVIDE_HIDDEN(__tdata_end = .);
+    }
+    .tbss : {
+        *(.tbss .tbss.*)
+        PROVIDE_HIDDEN(__tbss_end = .);
+    }
     /* C constructors and destructors (the C library runs them). */
     .init_array : {
         PROVIDE_HIDDEN(__init_array_start = .);

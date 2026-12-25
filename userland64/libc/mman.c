@@ -7,15 +7,50 @@
 #include <string.h>
 #include <unistd.h>
 
+/* The mappings, by address: munmap may free a part of one, or several. */
 struct map {
-    struct map *next;
     char *addr;
-    size_t len;
-    int fd;
+    size_t len;             /* whole pages */
+    size_t size;            /* as asked for */
+    int fd;                 /* to write back to, or -1 */
     off_t off;
 };
 static struct map *maps;
+static size_t nmaps, room;
 static volatile int lock;
+
+/* The first mapping that ends after `addr` (with the lock). */
+static size_t find(const char *addr) {
+    size_t a = 0, b = nmaps;
+    while (a < b) {
+        size_t m = (a + b) / 2;
+        if (maps[m].addr + maps[m].len <= addr)
+            a = m + 1;
+        else
+            b = m;
+    }
+    return a;
+}
+
+static int add(struct map m) {
+    _rs2_spin_lock(&lock);
+    if (nmaps == room) {
+        size_t n = room ? room * 2 : 64;
+        struct map *t = realloc(maps, n * sizeof *t);
+        if (!t) {
+            _rs2_spin_unlock(&lock);
+            return -1;
+        }
+        maps = t;
+        room = n;
+    }
+    size_t i = find(m.addr);
+    memmove(maps + i + 1, maps + i, (nmaps - i) * sizeof *maps);
+    maps[i] = m;
+    nmaps++;
+    _rs2_spin_unlock(&lock);
+    return 0;
+}
 
 void *mmap(void *hint, size_t len, int prot, int flags, int fd, off_t off) {
     (void)hint;
@@ -33,6 +68,7 @@ void *mmap(void *hint, size_t len, int prot, int flags, int fd, off_t off) {
         _rs2_oserr(rc);
         return MAP_FAILED;
     }
+    int back = -1;
     if (!(flags & MAP_ANONYMOUS)) {
         char *d = p;
         size_t n = 0;
@@ -46,28 +82,29 @@ void *mmap(void *hint, size_t len, int prot, int flags, int fd, off_t off) {
                 break;
             n += (size_t)k;
         }
-        if (flags & MAP_SHARED && prot & PROT_WRITE) {
-            struct map *m = malloc(sizeof *m);
-            int h = dup(fd);
-            if (!m || h < 0) {
-                free(m);
-                DosFreeMem(p);
-                return MAP_FAILED;
-            }
-            *m = (struct map){0, d, len, h, off};
-            _rs2_spin_lock(&lock);
-            m->next = maps;
-            maps = m;
-            _rs2_spin_unlock(&lock);
+        if (flags & MAP_SHARED && prot & PROT_WRITE)
+            back = dup(fd);
+        if (back < 0 && flags & MAP_SHARED && prot & PROT_WRITE) {
+            DosFreeMem(p);
+            return MAP_FAILED;
         }
+    }
+    if (add((struct map){p, cb, len, back, off})) {
+        if (back >= 0)
+            close(back);
+        DosFreeMem(p);
+        errno = ENOMEM;
+        return MAP_FAILED;
     }
     return p;
 }
 
-static int write_back(struct map *m) {
-    size_t n = 0;
-    while (n < m->len) {
-        size_t k = m->len - n > 1 << 20 ? 1 << 20 : m->len - n;
+/* The part [from, to) of a mapping, to its file. */
+static int write_back(const struct map *m, size_t from, size_t to) {
+    if (to > m->size)
+        to = m->size;
+    for (size_t n = from; m->fd >= 0 && n < to;) {
+        size_t k = to - n > 1 << 20 ? 1 << 20 : to - n;
         if (pwrite(m->fd, m->addr + n, k, m->off + (off_t)n) != (ssize_t)k)
             return -1;
         n += k;
@@ -76,34 +113,79 @@ static int write_back(struct map *m) {
 }
 
 int msync(void *addr, size_t len, int flags) {
-    (void)len;
     (void)flags;
-    struct map *m;
+    char *a = addr;
+    struct map m = {0};
     _rs2_spin_lock(&lock);
-    for (m = maps; m && m->addr != addr; m = m->next)
-        ;
+    size_t i = find(a);
+    if (i < nmaps && maps[i].addr <= a)
+        m = maps[i];
     _rs2_spin_unlock(&lock);
-    return m ? write_back(m) : 0;
+    if (!m.addr)
+        return 0;
+    return write_back(&m, (size_t)(a - m.addr), (size_t)(a - m.addr) + len);
+}
+
+/* Is none of a mapping's memory committed any more? */
+static int empty(const struct map *m) {
+    for (size_t n = 0; n < m->len;) {
+        ULONG cb = (ULONG)(m->len - n), fl = 0;
+        if (DosQueryMem(m->addr + n, &cb, &fl) || !cb)
+            return 0;
+        if (fl & PAG_COMMIT)
+            return 0;
+        n += cb;
+    }
+    return 1;
 }
 
 int munmap(void *addr, size_t len) {
-    (void)len;
-    int r = 0;
-    _rs2_spin_lock(&lock);
-    struct map **pp = &maps, *m;
-    while (*pp && (*pp)->addr != addr)
-        pp = &(*pp)->next;
-    m = *pp;
-    if (m)
-        *pp = m->next;
-    _rs2_spin_unlock(&lock);
-    if (m) {
-        r = write_back(m);
-        close(m->fd);
-        free(m);
+    char *a = addr, *end = a + ((len + 4095) & ~4095UL);
+    int r = 0, any = 0;
+    if ((size_t)a & 4095 || !len) {
+        errno = EINVAL;
+        return -1;
     }
+    while (a < end) {
+        _rs2_spin_lock(&lock);
+        size_t i = find(a);
+        if (i == nmaps || maps[i].addr >= end) {
+            _rs2_spin_unlock(&lock);
+            break;
+        }
+        any = 1;
+        struct map m = maps[i];
+        size_t from = a > m.addr ? (size_t)(a - m.addr) : 0;
+        size_t to = end < m.addr + m.len ? (size_t)(end - m.addr) : m.len;
+        int whole = !from && to == m.len, part = !whole;
+        if (part) {
+            /* Its address space goes when the last part does. */
+            if (write_back(&m, from, to))
+                r = -1;
+            DosSetMem(m.addr + from, (ULONG)(to - from), PAG_DECOMMIT);
+            whole = empty(&m);
+        }
+        if (whole) {
+            nmaps--;
+            memmove(maps + i, maps + i + 1, (nmaps - i) * sizeof *maps);
+        }
+        _rs2_spin_unlock(&lock);
+        if (!part && write_back(&m, from, to))
+            r = -1;
+        if (whole) {
+            if (m.fd >= 0)
+                close(m.fd);
+            APIRET rc = DosFreeMem(m.addr);
+            if (rc)
+                r = _rs2_oserr(rc);
+        }
+        a = m.addr + to;
+    }
+    if (any)
+        return r;
+    /* (Memory of DosAllocMem.) */
     APIRET rc = DosFreeMem(addr);
-    return rc ? _rs2_oserr(rc) : r;
+    return rc ? _rs2_oserr(rc) : 0;
 }
 
 int mprotect(void *addr, size_t len, int prot) {

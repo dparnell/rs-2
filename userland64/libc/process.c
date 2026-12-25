@@ -225,6 +225,7 @@ pid_t wait4(pid_t pid, int *status, int options, struct rusage *ru) {
 /* posix_spawn: the child inherits the parent's handles, so the file
  * actions are done here around DosExecPgm, and undone. */
 #include <spawn.h>
+#include <limits.h>
 #include <fcntl.h>
 
 struct action {
@@ -263,6 +264,9 @@ int posix_spawn_file_actions_adddup2(posix_spawn_file_actions_t *a, int fd, int 
 int posix_spawn_file_actions_addclose(posix_spawn_file_actions_t *a, int fd) {
     return add(a, (struct action){2, fd, 0, 0, 0, 0});
 }
+int posix_spawn_file_actions_addchdir_np(posix_spawn_file_actions_t *__restrict a, const char *__restrict path) {
+    return add(a, (struct action){3, -1, 0, 0, 0, strdup(path)});
+}
 int posix_spawnattr_init(posix_spawnattr_t *a) { a->flags = 0; return 0; }
 int posix_spawnattr_destroy(posix_spawnattr_t *a) { (void)a; return 0; }
 int posix_spawnattr_setpgroup(posix_spawnattr_t *a, pid_t g) { (void)a; (void)g; return ENOTSUP; }
@@ -270,9 +274,7 @@ int posix_spawnattr_setflags(posix_spawnattr_t *a, short f) { a->flags = f; retu
 
 static int spawn(pid_t *pid, const char *path, const posix_spawn_file_actions_t *fa, char *const *argv, char *const *envp, int find) {
     static _rs2_lock_t lock;
-    char found[264];
-    if (find ? search(path, found, sizeof found) : access(path, F_OK))
-        return errno;
+    char found[264], cwd[PATH_MAX];
     char *env;
     if (envp) {
         size_t n = 2;
@@ -287,9 +289,16 @@ static int spawn(pid_t *pid, const char *path, const posix_spawn_file_actions_t 
     _rs2_lock(&lock);
     struct action *v = fa ? fa->actions : 0;
     int n = fa ? fa->count : 0, err = 0;
-    int saved[16], fds[16], ns = 0;
+    int saved[16], fds[16], ns = 0, moved = 0;
     for (int i = 0; i < n && !err; i++) {
         int seen = 0;
+        if (v[i].kind == 3) {   /* (the process's other threads see it too) */
+            if (!moved && !getcwd(cwd, sizeof cwd))
+                err = errno;
+            else if (moved = 1, chdir(v[i].path))
+                err = errno;
+            continue;
+        }
         for (int k = 0; k < ns; k++)
             seen |= fds[k] == v[i].fd;
         if (!seen && ns < 16) {
@@ -314,12 +323,16 @@ static int spawn(pid_t *pid, const char *path, const posix_spawn_file_actions_t 
             }
         }
     }
+    if (!err && (find ? search(path, found, sizeof found) : access(path, F_OK)))
+        err = errno;
     if (err) {
         free(env);
     }
     int r = err ? -1 : run_env(P_NOWAIT, find ? found : path, argv, env);
     if (!err && r < 0)
         err = errno;
+    if (moved)
+        chdir(cwd);
     while (ns--) {
         if (saved[ns] >= 0) {
             dup2(saved[ns], fds[ns]);
