@@ -924,7 +924,97 @@ static void test_mesa_needs(void) {
     sync();
 }
 
+/* What the languages of the developer disk need. */
+static volatile int turn;
+static pthread_mutex_t tm_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t tm_cond = PTHREAD_COND_INITIALIZER;
+
+static void *impatient(void *arg) {
+    /* Its time is always up already; the other has to get the mutex. */
+    struct timespec past = {1, 0};
+    (void)arg;
+    pthread_mutex_lock(&tm_lock);
+    while (!turn)
+        pthread_cond_timedwait(&tm_cond, &tm_lock, &past);
+    pthread_mutex_unlock(&tm_lock);
+    return 0;
+}
+
+static int try_lock(int fd, int type, long start, long len) {
+    struct flock l = {0};
+    l.l_type = (short)type;
+    l.l_start = start;
+    l.l_len = len;
+    return fcntl(fd, F_SETLK, &l);
+}
+
+/* "childlock": can another process have these locks? One letter each. */
+static int lock_child(void) {
+    int fd = open("clibtest.lck", O_RDWR | O_BINARY), n = 0;
+    n |= (try_lock(fd, F_RDLCK, 0, 10) == 0) << 0;
+    n |= (try_lock(fd, F_WRLCK, 0, 10) == 0) << 1;
+    n |= (try_lock(fd, F_WRLCK, 20, 10) == 0) << 2;
+    n |= (try_lock(fd, F_WRLCK, 30, 10) == 0) << 3;
+    close(fd);
+    return n;
+}
+
+static int ask_child(const char *self) {
+    const char *a[] = {self, "childlock", 0};
+    return (int)spawnv(P_WAIT, self, (char *const *)a);
+}
+
+static void test_languages(const char *self) {
+    check("atanh", fabs(atanh(0.9) - 1.4722194895832204) < 1e-15 && fabs(atanh(-0.999) + 3.8002011672501994) < 1e-14);
+    check("fma: one rounding", fma(1 + 0x1p-30, 1 + 0x1p-30, -(1 + 0x1p-29)) == 0x1p-60 && fma(0x1p-1074, 0x1p-1, 0x1p-1074) == 0x1p-1073 &&
+                                   fma(0x1.fffffffffffffp1023, 2, -0x1.fffffffffffffp1023) == 0x1.fffffffffffffp1023);
+    check("-0", signbit(tanh(-0.0)) && signbit(erf(-0.0)) && signbit(asinh(-0.0)) && signbit(fma(-0.0, 1, -0.0)));
+
+    pthread_t t;
+    pthread_create(&t, 0, impatient, 0);
+    DosSleep(20);
+    pthread_mutex_lock(&tm_lock);
+    turn = 1;
+    pthread_mutex_unlock(&tm_lock);
+    pthread_join(t, 0);
+    check("pthread_cond_timedwait lets the mutex go", 1);
+
+    ULONG cur, map;
+    struct stat st;
+    char root[4] = "?:\\";
+    DosQueryCurrentDisk(&cur, &map);
+    int bad = 0;
+    for (int d = 2; d < 26; d++) {
+        root[0] = (char)('A' + d);
+        if (!(map >> d & 1))
+            bad += stat(root, &st) == 0 || access(root, 0) == 0;
+        else
+            stat(root, &st);    /* (an empty CD drive: no pop-up) */
+    }
+    root[0] = (char)('A' + cur - 1);
+    check("the roots of drives", !bad && !stat(root, &st) && S_ISDIR(st.st_mode));
+    errno = 0;
+    check("dup2 of no handle", dup2(-1, 5) == -1 && errno == EBADF);
+    errno = 0;
+    check("unsetenv of no name", unsetenv("") == -1 && errno == EINVAL);
+    check("dlerror", !dlopen("NOSUCHXX", RTLD_NOW) && strstr(dlerror(), "NOSUCHXX") && !dlerror());
+
+    /* fcntl's locks: changed in place, unlocked in part. */
+    int fd = open("clibtest.lck", O_RDWR | O_CREAT | O_TRUNC | O_BINARY, 0644);
+    check("F_SETLK", !try_lock(fd, F_RDLCK, 0, 10) && !try_lock(fd, F_WRLCK, 20, 20) && !try_lock(fd, F_UNLCK, 30, 10));
+    int n = ask_child(self);
+    check("its locks in another process", n == (1 | 8));
+    check("F_SETLK: read to write", !try_lock(fd, F_WRLCK, 0, 10) && ask_child(self) == 8);
+    check("F_SETLK: write to read", !try_lock(fd, F_RDLCK, 0, 10) && ask_child(self) == (1 | 8));
+    check("F_UNLCK of everything", !try_lock(fd, F_UNLCK, 0, 0) && ask_child(self) == 15);
+    close(fd);
+    unlink("clibtest.lck");
+    check("system: the command as it is", system("if \"a b\"==\"a b\" exit 7") >> 8 == 7 || system("if \"a b\"==\"a b\" exit 7") == 7);
+}
+
 int main(int argc, char **argv) {
+    if (argc > 1 && !strcmp(argv[1], "childlock"))
+        return lock_child();
     if (argc > 1 && !strncmp(argv[1], "child", 5))
         return child(argc, argv);
 #ifdef _RS2_LIBC_DLL
@@ -948,6 +1038,7 @@ int main(int argc, char **argv) {
     test_cxx_dll();
     test_high(argv[0]);
     test_mesa_needs();
+    test_languages(argv[0]);
     printf("clibtest: %d checks, %d failures\n", checks, failures);
     return failures;
 }

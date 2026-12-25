@@ -10,6 +10,7 @@ struct rlimit {
 struct rusage {
     struct timeval ru_utime, ru_stime;
     long ru_maxrss, ru_minflt, ru_majflt, ru_nvcsw, ru_nivcsw;
+    long ru_ixrss, ru_idrss, ru_isrss, ru_nswap, ru_inblock, ru_oublock, ru_msgsnd, ru_msgrcv, ru_nsignals;
 };
 #define RLIM_INFINITY (~0UL)
 #define RLIMIT_CPU 0
@@ -19,6 +20,7 @@ struct rusage {
 #define RLIMIT_CORE 4
 #define RLIMIT_NOFILE 7
 #define RLIMIT_AS 9
+#define RLIM_NLIMITS 10
 #define RUSAGE_SELF 0
 #define RUSAGE_CHILDREN (-1)
 int getrlimit(int, struct rlimit *);

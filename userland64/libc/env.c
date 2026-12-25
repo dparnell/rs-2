@@ -118,6 +118,10 @@ int setenv(const char *name, const char *value, int replace) {
 }
 
 int unsetenv(const char *name) {
+    if (!name || !*name || strchr(name, '=')) {
+        errno = EINVAL;
+        return -1;
+    }
     _rs2_lock(&env_lock);
     adopt();
     char **e = find(name, strlen(name));

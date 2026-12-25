@@ -40,9 +40,11 @@ int raise(int sig) {
     if (h == SIG_DFL) {
         if (sig == SIGABRT)
             return 0;   /* abort() goes on to end the process */
-        static const char msg[] = "Program ended by a signal\r\n";
-        ULONG n;
-        DosWrite(2, msg, sizeof msg - 1, &n);
+        if (sig != SIGINT && sig != SIGTERM) {
+            static const char msg[] = "Program ended by a signal\r\n";
+            ULONG n;
+            DosWrite(2, msg, sizeof msg - 1, &n);
+        }
         DosExit(EXIT_PROCESS, 3);
     }
     h(sig);

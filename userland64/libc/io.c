@@ -201,7 +201,7 @@ int open(const char *path, int flags, ...) {
         if (rc == ERROR_ACCESS_DENIED) {
             FILESTATUS3 st;
             if (DosQueryPathInfo(LOW(path), FIL_STANDARD, &st, sizeof st) == 0 && (st.attrFile & FILE_DIRECTORY)) {
-                errno = EISDIR;
+                errno = (flags & (O_CREAT | O_EXCL)) == (O_CREAT | O_EXCL) ? EEXIST : EISDIR;
                 return -1;
             }
         }
@@ -236,9 +236,12 @@ int creat(const char *path, mode_t mode) {
     return open(path, O_WRONLY | O_CREAT | O_TRUNC, mode);
 }
 
+static void forget_locks(int fd);
+
 int close(int fd) {
     if (_rs2_is_sock(fd))
         return _rs2_sock_close(fd);
+    forget_locks(fd);
     APIRET rc = DosClose((HFILE)fd);
     setflags(fd, 0);
     return rc ? _rs2_oserr(rc) : 0;
@@ -294,11 +297,178 @@ int fsync(int fd) {
 /* All of the process's files (DosResetBuffer with handle 0xFFFF). */
 void sync(void) { DosResetBuffer((HFILE)0xFFFF); }
 
+/* Locks a range for this open file, as DosSetFileLocks does. */
+static int lock_handle(int fd, int cmd, const struct flock *l) {
+    FILELOCK none = {0, 0};
+    FILELOCK r = {(LONG)l->l_start, l->l_len ? (LONG)l->l_len : 0x7fffffff};
+    if (l->l_type == F_UNLCK) {
+        APIRET rc = DosSetFileLocks((HFILE)fd, &r, &none, 0, 0);
+        return rc && rc != 33 ? _rs2_oserr(rc) : 0;
+    }
+    for (;;) {
+        APIRET rc = DosSetFileLocks((HFILE)fd, &none, &r, cmd == F_SETLK ? 0 : 1000, l->l_type == F_RDLCK);
+        if (!rc)
+            return 0;
+        if (rc != 33 && rc != 232 && rc != 640)
+            return _rs2_oserr(rc);
+        if (cmd == F_SETLK) {
+            errno = EACCES;
+            return -1;
+        }
+        DosSleep(10);
+    }
+}
+
+/* fcntl's locks belong to the process: a range it has locked may change
+ * its type, and may be unlocked in part, with any descriptor of the file.
+ * OS/2's belong to the open file and are unlocked as they were made, so
+ * this keeps the list of them. */
+struct plock {
+    struct plock *next;
+    dev_t dev;
+    ino_t ino;
+    int fd, type;
+    long start, end;        /* end is not in it */
+};
+static struct plock *plocks;
+static _rs2_lock_t plock_lock;
+
+static int plock_set(int fd, int cmd, int type, long start, long end) {
+    struct flock l = {0, 0, 0, 0, 0};
+    l.l_type = (short)type;
+    l.l_start = start;
+    l.l_len = end - start;
+    return lock_handle(fd, cmd, &l);
+}
+
+static int plock_add(struct stat *st, int fd, int type, long start, long end) {
+    struct plock *p = malloc(sizeof *p);
+    if (!p) {
+        errno = ENOLCK;
+        return -1;
+    }
+    *p = (struct plock){plocks, st->st_dev, st->st_ino, fd, type, start, end};
+    plocks = p;
+    return 0;
+}
+
+static int lock_process(int fd, int cmd, struct flock *l) {
+    struct stat st;
+    if (fstat(fd, &st))
+        return -1;
+    long start = l->l_start;
+    if (l->l_whence == SEEK_CUR)
+        start += tell(fd);
+    else if (l->l_whence == SEEK_END)
+        start += st.st_size;
+    long end = l->l_len ? start + l->l_len : 0x7fffffff;
+    if (end < start) {
+        long t = end;
+        end = start;
+        start = t;
+    }
+    if (start < 0 || end > 0x7fffffff) {
+        errno = start < 0 ? EINVAL : EOVERFLOW;
+        return -1;
+    }
+    int r = 0;
+    _rs2_lock(&plock_lock);
+    if (cmd == F_GETLK) {
+        /* Whether another's lock is in the way: by trying. */
+        struct plock *p = plocks;
+        while (p && !(p->dev == st.st_dev && p->ino == st.st_ino && p->start < end && p->end > start))
+            p = p->next;
+        if (p || plock_set(fd, F_SETLK, l->l_type, start, end) == 0) {
+            if (!p)
+                plock_set(fd, F_SETLK, F_UNLCK, start, end);
+            l->l_type = F_UNLCK;
+        } else if (errno == EACCES) {
+            l->l_type = F_WRLCK;
+            l->l_whence = SEEK_SET;
+            l->l_start = start;
+            l->l_len = end - start;
+            l->l_pid = -1;      /* OS/2 does not tell */
+        } else {
+            r = -1;
+        }
+        _rs2_unlock(&plock_lock);
+        return r;
+    }
+    struct plock **pp = &plocks, *p;
+    while ((p = *pp)) {
+        if (p->dev != st.st_dev || p->ino != st.st_ino || p->start >= end || p->end <= start) {
+            pp = &p->next;
+            continue;
+        }
+        if (l->l_type != F_UNLCK && p->start == start && p->end == end) {
+            /* The same range. (LOCK_ATOMIC would change it in place, but
+             * without a look at others' shared locks of just this range.) */
+            if (p->type != l->l_type) {
+                int e;
+                plock_set(p->fd, F_SETLK, F_UNLCK, start, end);
+                while ((r = plock_set(p->fd, F_SETLK, l->l_type, start, end)) && errno == EACCES && cmd == F_SETLKW) {
+                    plock_set(p->fd, F_SETLKW, p->type, start, end);
+                    DosSleep(10);
+                    plock_set(p->fd, F_SETLK, F_UNLCK, start, end);
+                }
+                e = errno;
+                if (!r)
+                    p->type = l->l_type;
+                else if (plock_set(p->fd, F_SETLKW, p->type, start, end))
+                    *pp = p->next, free(p);
+                errno = e;
+            }
+            _rs2_unlock(&plock_lock);
+            return r;
+        }
+        /* Unlocked; the parts outside the range are locked again. */
+        struct plock o = *p;
+        plock_set(o.fd, F_SETLK, F_UNLCK, o.start, o.end);
+        *pp = p->next;
+        free(p);
+        if (o.start < start && !plock_set(o.fd, F_SETLK, o.type, o.start, start))
+            r |= plock_add(&st, o.fd, o.type, o.start, start);
+        if (o.end > end && !plock_set(o.fd, F_SETLK, o.type, end, o.end))
+            r |= plock_add(&st, o.fd, o.type, end, o.end);
+        pp = &plocks;
+    }
+    if (!r && l->l_type != F_UNLCK) {
+        _rs2_unlock(&plock_lock);       /* (it may wait) */
+        r = plock_set(fd, cmd, l->l_type, start, end);
+        _rs2_lock(&plock_lock);
+        if (!r)
+            r = plock_add(&st, fd, l->l_type, start, end);
+    }
+    _rs2_unlock(&plock_lock);
+    return r;
+}
+
+/* The locks made with a descriptor end when it is closed. */
+static void forget_locks(int fd) {
+    if (!plocks)
+        return;
+    _rs2_lock(&plock_lock);
+    for (struct plock **pp = &plocks, *p; (p = *pp);) {
+        if (p->fd == fd) {
+            *pp = p->next;
+            free(p);
+        } else {
+            pp = &p->next;
+        }
+    }
+    _rs2_unlock(&plock_lock);
+}
+
 /* flock (<sys/file.h>): whole-file locks with DosSetFileLocks. */
 int flock(int fd, int op) {
     struct flock l = {0, 0, 0, 0, 0};
     l.l_type = (op & 8) ? F_UNLCK : (op & 1) ? F_RDLCK : F_WRLCK;
-    return fcntl(fd, (op & 4) ? F_SETLK : F_SETLKW, &l);
+    if (!(op & 8)) {    /* one it has already is replaced */
+        struct flock u = {0, 0, 0, 0, 0};
+        u.l_type = F_UNLCK;
+        lock_handle(fd, F_SETLK, &u);
+    }
+    return lock_handle(fd, (op & 4) ? F_SETLK : F_SETLKW, &l);
 }
 
 int setmode(int fd, int mode) {
@@ -329,6 +499,10 @@ int dup2(int fd, int to) {
     if (_rs2_is_sock(fd) || _rs2_is_sock(to)) {
         /* A socket cannot take a file's place. */
         errno = EOPNOTSUPP;
+        return -1;
+    }
+    if (fd < 0 || to < 0) {      /* (-1 asks DosDupHandle for a new handle) */
+        errno = EBADF;
         return -1;
     }
     HFILE h = (HFILE)to;
@@ -426,30 +600,14 @@ int fcntl(int fd, int cmd, ...) {
             setflags(fd, on ? _rs2_fdflag(fd) | _RS2_FD_NONBLOCK : _rs2_fdflag(fd) & ~_RS2_FD_NONBLOCK);
         return 0;
     }
+    case F_GETLK:
     case F_SETLK:
     case F_SETLKW: {
         va_list ap;
         va_start(ap, cmd);
         struct flock *l = va_arg(ap, struct flock *);
         va_end(ap);
-        FILELOCK none = {0, 0};
-        FILELOCK r = {(LONG)l->l_start, l->l_len ? (LONG)l->l_len : 0x7fffffff};
-        if (l->l_type == F_UNLCK) {
-            APIRET rc = DosSetFileLocks((HFILE)fd, &r, &none, 0, 0);
-            return rc && rc != 33 ? _rs2_oserr(rc) : 0;
-        }
-        for (;;) {
-            APIRET rc = DosSetFileLocks((HFILE)fd, &none, &r, cmd == F_SETLK ? 0 : 1000, l->l_type == F_RDLCK);
-            if (!rc)
-                return 0;
-            if (rc != 33 && rc != 232 && rc != 640)
-                return _rs2_oserr(rc);
-            if (cmd == F_SETLK) {
-                errno = EACCES;
-                return -1;
-            }
-            DosSleep(10);
-        }
+        return lock_process(fd, cmd, l);
     }
     }
     errno = EINVAL;
@@ -472,12 +630,22 @@ int isatty(int fd) {
     return 0;
 }
 
+/* The root of a drive (it has no directory entry) that there is. */
+static int is_root(const char *path) {
+    ULONG cur, map = 0;
+    int d = (path[0] | 0x20) - 'a';
+    if (d < 0 || d > 25 || path[1] != ':' || (path[2] && ((path[2] != '\\' && path[2] != '/') || path[3])))
+        return 0;
+    DosQueryCurrentDisk(&cur, &map);
+    return map >> d & 1;
+}
+
 int access(const char *path, int mode) {
     FILESTATUS3 st;
     APIRET rc = DosQueryPathInfo(LOW(path), FIL_STANDARD, &st, sizeof st);
     if (rc) {
         /* The root of a drive has no directory entry. */
-        if (path[0] && path[1] == ':' && (!path[2] || ((path[2] == '\\' || path[2] == '/') && !path[3]))) {
+        if (is_root(path)) {
             return 0;
         }
         return _rs2_oserr(rc);
@@ -625,7 +793,7 @@ int stat(const char *path, struct stat *s) {
     int drive = path_drive(path);
     APIRET rc = DosQueryPathInfo(LOW(path), FIL_STANDARD, &st, sizeof st);
     if (rc) {
-        if (path[0] && path[1] == ':' && (!path[2] || ((path[2] == '\\' || path[2] == '/') && !path[3]))) {
+        if (is_root(path)) {
             memset(s, 0, sizeof *s);
             s->st_mode = S_IFDIR | 0755;
             s->st_dev = drive;

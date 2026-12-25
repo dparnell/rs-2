@@ -1,6 +1,7 @@
 /* Locale handles, clocks and the POSIX file calls libc++ uses. */
 #include "libc.h"
 #include <locale.h>
+#include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
 #include <fcntl.h>
@@ -218,7 +219,10 @@ int utimensat(int dir, const char *path, const struct timespec ts[2], int flags)
     return rc ? _rs2_oserr(rc) : 0;
 }
 
-int fstatvfs(int fd, struct statvfs *s) { (void)fd; return statvfs(".", s); }
+int fstatvfs(int fd, struct statvfs *s) {
+    struct stat st;
+    return fstat(fd, &st) ? -1 : statvfs(".", s);
+}
 int getpagesize(void) { return 4096; }
 uid_t getuid(void) { return 0; }
 uid_t geteuid(void) { return 0; }
@@ -226,8 +230,14 @@ gid_t getgid(void) { return 0; }
 gid_t getegid(void) { return 0; }
 unsigned alarm(unsigned s) { (void)s; return 0; }
 pid_t setsid(void) { return none(EPERM); }
-int chown(const char *p, uid_t u, gid_t g) { (void)p; (void)u; (void)g; return 0; }
-int fchown(int fd, uid_t u, gid_t g) { (void)fd; (void)u; (void)g; return 0; }
+/* (Files have no owners.) */
+int chown(const char *p, uid_t u, gid_t g) { (void)u; (void)g; return access(p, 0); }
+int fchown(int fd, uid_t u, gid_t g) {
+    struct stat st;
+    (void)u;
+    (void)g;
+    return fstat(fd, &st);
+}
 int gethostname(char *b, size_t n) {
     const char *h = getenv("HOSTNAME");
     strlcpy(b, h ? h : "rs2", n);
@@ -244,8 +254,32 @@ int uname(struct utsname *u) {
     return 0;
 }
 
-struct passwd *getpwuid(uid_t u) { (void)u; errno = ENOENT; return 0; }
-struct passwd *getpwnam(const char *n) { (void)n; errno = ENOENT; return 0; }
+/* The one who is there: %USER% and %HOME%. */
+struct passwd *getpwuid(uid_t u) {
+    static struct passwd p;
+    if (u) {
+        errno = ENOENT;
+        return 0;
+    }
+    p.pw_name = getenv("USER");
+    p.pw_dir = getenv("HOME");
+    if (!p.pw_name || !*p.pw_name)
+        p.pw_name = "user";
+    if (!p.pw_dir || !*p.pw_dir)
+        p.pw_dir = "\\";
+    p.pw_passwd = p.pw_gecos = "";
+    p.pw_shell = getenv("COMSPEC");
+    if (!p.pw_shell)
+        p.pw_shell = "CMD.EXE";
+    return &p;
+}
+struct passwd *getpwnam(const char *n) {
+    struct passwd *p = getpwuid(0);
+    if (!strcmp(p->pw_name, n))
+        return p;
+    errno = ENOENT;
+    return 0;
+}
 
 int getrlimit(int what, struct rlimit *r) {
     r->rlim_cur = r->rlim_max = what == RLIMIT_STACK ? 4 << 20 : what == RLIMIT_NOFILE ? 4096 : RLIM_INFINITY;
@@ -328,14 +362,25 @@ static HMODULE dl_loaded[DL_MAX];
 static int dl_count;
 static volatile int dl_lock;
 
+static char dl_error[320];
+static int dl_failed;
+
+/* What dlerror says, once: what was not found, and why. */
+static void *dl_fail(const char *what, const char *why) {
+    snprintf(dl_error, sizeof dl_error, "%s: not found%s%s", what, why ? ": " : "", why ? why : "");
+    dl_failed = 1;
+    return 0;
+}
+
 void *dlopen(const char *name, int flags) {
     (void)flags;
     if (!name)
         return DL_SELF;
     char fail[260];
     HMODULE h;
+    fail[0] = 0;
     if (DosLoadModule((PSZ)fail, sizeof fail, LOW(name), &h))
-        return 0;
+        return dl_fail(name, fail[0] && strcasecmp(fail, name) ? fail : 0);
     _rs2_spin_lock(&dl_lock);
     int known = 0;
     for (int i = 0; i < dl_count; i++)
@@ -352,8 +397,10 @@ static void *dl_find(HMODULE h, const char *name) {
 }
 
 void *dlsym(void *__restrict h, const char *__restrict name) {
-    if (h && h != DL_SELF)
-        return dl_find((HMODULE)(unsigned long)h, name);
+    if (h && h != DL_SELF) {
+        void *f = dl_find((HMODULE)(unsigned long)h, name);
+        return f ? f : dl_fail(name, 0);
+    }
     PTIB tib;
     PPIB pib;
     void *p = 0;
@@ -369,7 +416,7 @@ void *dlsym(void *__restrict h, const char *__restrict name) {
         if (!DosQueryModuleHandle(libs[i], &m))
             p = dl_find(m, name);
     }
-    return p;
+    return p ? p : dl_fail(name, 0);
 }
 
 int dlclose(void *h) {
@@ -385,7 +432,13 @@ int dlclose(void *h) {
     _rs2_spin_unlock(&dl_lock);
     return DosFreeModule(m) != 0;
 }
-char *dlerror(void) { return "not found"; }
+
+char *dlerror(void) {
+    if (!dl_failed)
+        return 0;
+    dl_failed = 0;
+    return dl_error;
+}
 
 int statvfs(const char *__restrict path, struct statvfs *__restrict s) {
     ULONG drive = path[0] && path[1] == ':' ? (ULONG)((path[0] | 0x20) - 'a' + 1) : 0;

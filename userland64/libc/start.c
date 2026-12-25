@@ -72,6 +72,9 @@ void __rs2_start(const struct _rs2_startup *st) {
     _rs2_environment = env;
     _rs2_cmdline = cmdline;
     DosQuerySysInfo(QSV_MS_COUNT, QSV_MS_COUNT, &_rs2_start_ms, sizeof _rs2_start_ms);
+    /* "Drive not ready" and the like are errors that calls return, not
+     * pop-ups (open asks for that too). DosError(1) brings them back. */
+    DosError(FERR_DISABLEHARDERR);
     /* The environment: pointers into the block (setenv adds to them). */
     int ne = 0;
     for (const char *e = (const char *)env; *e; e += strlen(e) + 1)

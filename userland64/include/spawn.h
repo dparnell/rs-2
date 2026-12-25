@@ -21,5 +21,9 @@ int posix_spawn_file_actions_addclose(posix_spawn_file_actions_t *, int);
 int posix_spawnattr_init(posix_spawnattr_t *);
 int posix_spawnattr_destroy(posix_spawnattr_t *);
 int posix_spawnattr_setflags(posix_spawnattr_t *, short);
+/* No process groups (ENOTSUP) and no user IDs (nothing to reset). */
+#define POSIX_SPAWN_RESETIDS 1
+#define POSIX_SPAWN_SETPGROUP 2
+int posix_spawnattr_setpgroup(posix_spawnattr_t *, pid_t);
 _RS2_END
 #endif

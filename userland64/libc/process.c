@@ -8,6 +8,16 @@
 
 /* "prog\0arg1 arg2 ...\0\0", quoting arguments with blanks or quotes so
  * that the child's C runtime splits them back the same way. */
+/* CMD.EXE: "/C" and a command, which it gets as it is. */
+static int is_command(const char *prog, char *const argv[]) {
+    const char *b = prog;
+    for (const char *p = prog; *p; p++)
+        if (*p == '\\' || *p == '/' || *p == ':')
+            b = p + 1;
+    return (!strcasecmp(b, "CMD.EXE") || !strcasecmp(b, "CMD")) && argv && argv[1] && argv[2] && !argv[3] &&
+           (!strcasecmp(argv[1], "/C") || !strcasecmp(argv[1], "/K"));
+}
+
 char *_rs2_build_args(const char *prog, char *const argv[]) {
     size_t len = strlen(prog) + 4;
     for (int i = 1; argv && argv[i]; i++)
@@ -16,6 +26,13 @@ char *_rs2_build_args(const char *prog, char *const argv[]) {
     if (!b)
         return 0;
     p = stpcpy(p, prog) + 1;
+    if (is_command(prog, argv)) {
+        p = stpcpy(p, argv[1]);
+        *p++ = ' ';
+        p = stpcpy(p, argv[2]) + 1;
+        *p = 0;
+        return b;
+    }
     for (int i = 1; argv && argv[i]; i++) {
         const char *a = argv[i];
         if (i > 1)
@@ -248,6 +265,7 @@ int posix_spawn_file_actions_addclose(posix_spawn_file_actions_t *a, int fd) {
 }
 int posix_spawnattr_init(posix_spawnattr_t *a) { a->flags = 0; return 0; }
 int posix_spawnattr_destroy(posix_spawnattr_t *a) { (void)a; return 0; }
+int posix_spawnattr_setpgroup(posix_spawnattr_t *a, pid_t g) { (void)a; (void)g; return ENOTSUP; }
 int posix_spawnattr_setflags(posix_spawnattr_t *a, short f) { a->flags = f; return 0; }
 
 static int spawn(pid_t *pid, const char *path, const posix_spawn_file_actions_t *fa, char *const *argv, char *const *envp, int find) {
@@ -350,7 +368,16 @@ pid_t fork(void) {
 int kill(pid_t pid, int sig) {
     if (sig == 0)
         return 0;
-    APIRET rc = DosKillProcess(DKP_PROCESS, (PID)pid);
+    if (pid == getpid())
+        return raise(sig);
+    /* SIGINT and SIGBREAK reach the process's handlers; these end it; there
+     * is no way to send others. */
+    if (sig != SIGINT && sig != SIGBREAK && sig != SIGTERM && sig != SIGKILL && sig != SIGHUP && sig != SIGQUIT && sig != SIGABRT) {
+        errno = EINVAL;
+        return -1;
+    }
+    APIRET rc = sig == SIGINT || sig == SIGBREAK ? DosSendSignalException((PID)pid, sig == SIGINT ? XCPT_SIGNAL_INTR : XCPT_SIGNAL_BREAK)
+                                                 : DosKillProcess(DKP_PROCESS, (PID)pid);
     if (rc) {
         errno = ESRCH;
         return -1;

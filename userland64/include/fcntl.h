@@ -29,6 +29,9 @@ _RS2_BEGIN
 #define F_WRLCK 1
 #define F_UNLCK 2
 #define FD_CLOEXEC 1
+#ifndef AT_SYMLINK_NOFOLLOW
+#define AT_SYMLINK_NOFOLLOW 0x100 /* (there are no symbolic links) */
+#endif
 #define AT_FDCWD (-100)
 /* Locks are OS/2's (DosSetFileLocks): they keep other processes from
  * reading and writing what is locked. l_whence is SEEK_SET. */

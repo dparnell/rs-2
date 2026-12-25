@@ -40,6 +40,8 @@ wchar_t *wcsncpy(wchar_t *__restrict, const wchar_t *__restrict, size_t);
 wchar_t *wcscat(wchar_t *__restrict, const wchar_t *__restrict);
 wchar_t *wcsncat(wchar_t *__restrict, const wchar_t *__restrict, size_t);
 int wcscmp(const wchar_t *, const wchar_t *);
+int wcscasecmp(const wchar_t *, const wchar_t *);
+int wcsncasecmp(const wchar_t *, const wchar_t *, size_t);
 int wcsncmp(const wchar_t *, const wchar_t *, size_t);
 int wcscoll(const wchar_t *, const wchar_t *);
 size_t wcsxfrm(wchar_t *__restrict, const wchar_t *__restrict, size_t);

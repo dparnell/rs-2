@@ -7,7 +7,7 @@ struct passwd {
     uid_t pw_uid;
     gid_t pw_gid;
 };
-/* There are no users: not found. */
+/* There is one user, 0: %USER% and %HOME%. */
 struct passwd *getpwuid(uid_t);
 struct passwd *getpwnam(const char *);
 _RS2_END

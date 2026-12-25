@@ -2,6 +2,8 @@
 #define _UNISTD_H
 #include <sys/types.h>
 _RS2_BEGIN
+#define _POSIX_THREADS 200809L
+#define _POSIX_THREAD_ATTR_STACKSIZE 200809L
 #define STDIN_FILENO 0
 #define STDOUT_FILENO 1
 #define STDERR_FILENO 2
@@ -22,6 +24,7 @@ int dup(int);
 int dup2(int, int);
 int pipe(int[2]);
 int isatty(int);
+int pause(void);
 int access(const char *, int);
 int unlink(const char *);
 int rmdir(const char *);

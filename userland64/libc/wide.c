@@ -160,6 +160,17 @@ int wcsncmp(const wchar_t *a, const wchar_t *b, size_t n) {
     return 0;
 }
 int wcscmp(const wchar_t *a, const wchar_t *b) { return wcsncmp(a, b, (size_t)-1); }
+int wcsncasecmp(const wchar_t *a, const wchar_t *b, size_t n) {
+    for (; n; a++, b++, n--) {
+        wint_t x = towlower(*a), y = towlower(*b);
+        if (x != y)
+            return x < y ? -1 : 1;
+        if (!x)
+            break;
+    }
+    return 0;
+}
+int wcscasecmp(const wchar_t *a, const wchar_t *b) { return wcsncasecmp(a, b, (size_t)-1); }
 int wcscoll(const wchar_t *a, const wchar_t *b) { return wcscmp(a, b); }
 size_t wcsxfrm(wchar_t *__restrict d, const wchar_t *__restrict s, size_t n) {
     size_t k = wcslen(s);

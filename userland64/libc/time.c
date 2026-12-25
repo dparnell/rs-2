@@ -304,13 +304,30 @@ unsigned sleep(unsigned s) {
     return 0;
 }
 
+int pause(void) {
+    DosSleep(0xffffffff);
+    errno = EINTR;
+    return -1;
+}
+
 int usleep(unsigned long us) {
     DosSleep((ULONG)((us + 999) / 1000));
     return 0;
 }
 
 int nanosleep(const struct timespec *req, struct timespec *rem) {
-    DosSleep((ULONG)(req->tv_sec * 1000 + (req->tv_nsec + 999999) / 1000000));
+    ULONG ms = (ULONG)(req->tv_sec * 1000 + (req->tv_nsec + 999999) / 1000000), start, now;
+    DosQuerySysInfo(QSV_MS_COUNT, QSV_MS_COUNT, &start, sizeof start);
+    if (DosSleep(ms) == 95 /* ERROR_INTERRUPT */) {   /* a signal */
+        DosQuerySysInfo(QSV_MS_COUNT, QSV_MS_COUNT, &now, sizeof now);
+        ULONG left = now - start < ms ? ms - (now - start) : 0;
+        if (rem) {
+            rem->tv_sec = left / 1000;
+            rem->tv_nsec = left % 1000 * 1000000L;
+        }
+        errno = EINTR;
+        return -1;
+    }
     if (rem)
         rem->tv_sec = rem->tv_nsec = 0;
     return 0;

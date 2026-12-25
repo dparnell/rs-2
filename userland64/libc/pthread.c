@@ -499,8 +499,14 @@ int pthread_cond_timedwait(pthread_cond_t *c, pthread_mutex_t *m, const struct t
         clock_gettime(c->clock, &now);
         long s = until->tv_sec - now.tv_sec;
         long ms = s > 1000000 ? 1000000000L : s * 1000 + (until->tv_nsec - now.tv_nsec + 999999) / 1000000;
-        if (ms <= 0)
-            return ETIMEDOUT;
+        if (ms <= 0) {
+            /* The mutex is let go also when the time is up already: who
+             * waits in a loop would keep it from the others. One of them
+             * gets the time to take it. */
+            int wanted = __atomic_load_n(&m->state, __ATOMIC_RELAXED) == 2;
+            int e = cond_wait(c, m, wanted ? 1 : 0);
+            return e == ETIMEDOUT ? e : 0;
+        }
         int r = cond_wait(c, m, ms);
         if (r != ETIMEDOUT)
             return r;

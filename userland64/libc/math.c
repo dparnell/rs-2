@@ -1,6 +1,7 @@
 /* <math.h>. The transcendental functions use the x87 unit, computing in
  * 80-bit precision; the float and long double forms use the double ones
  * (long double results are double precision). */
+#include <string.h>
 #include "libc.h"
 #include <math.h>
 #include <stdint.h>
@@ -341,7 +342,7 @@ double cosh(double x) {
 }
 
 double tanh(double x) {
-    if (x != x)
+    if (x != x || x == 0)
         return x;
     if (fabs(x) > 23)
         return x > 0 ? 1 : -1;
@@ -351,6 +352,8 @@ double tanh(double x) {
 }
 
 double asinh(double x) {
+    if (x == 0)
+        return x;       /* (the sign) */
     double a = fabs(x);
     ld r;
     if (a > 1e10)
@@ -375,13 +378,15 @@ double atanh(double x) {
         return domain(), __builtin_nan("");
     if (x == 1 || x == -1)
         return range(copysign(__builtin_inf(), x));
-    return (double)(0.5L * x87_lnp1(2 * (ld)x / (1 - (ld)x)));
+    if (fabs(x) < 0.1)       /* fyl2xp1 takes up to 1 - sqrt(1/2) */
+        return x == 0 ? x : (double)(0.5L * x87_lnp1(2 * (ld)x / (1 - (ld)x)));
+    return (double)(0.5L * x87_ln((1 + (ld)x) / (1 - (ld)x)));
 }
 
 /* ---- error and gamma functions ---- */
 
 double erf(double x) {
-    if (x != x)
+    if (x != x || x == 0)
         return x;
     double a = fabs(x);
     if (a > 6)
@@ -629,7 +634,105 @@ double nextafter(double x, double y) {
 double fdim(double x, double y) { return x > y ? x - y : (x != x || y != y) ? x + y : 0; }
 double fmax(double x, double y) { return x != x ? y : y != y ? x : x > y ? x : y; }
 double fmin(double x, double y) { return x != x ? y : y != y ? x : x < y ? x : y; }
-double fma(double x, double y, double z) { return (double)((ld)x * y + z); }
+/* fma: the product and the sum in integers, rounded once (after musl's,
+ * Copyright (C) 2005-2020 Rich Felker, et al., MIT licence). */
+struct num {
+    uint64_t m;
+    int e, sign;
+};
+#define ZEROINFNAN (0x7ff - 0x3ff - 52 - 1)
+
+static struct num normalize(double x) {
+    uint64_t ix;
+    memcpy(&ix, &x, 8);
+    int e = (int)(ix >> 52), sign = e & 0x800;
+    e &= 0x7ff;
+    if (!e) {
+        x *= 0x1p63;
+        memcpy(&ix, &x, 8);
+        e = ix >> 52 & 0x7ff;
+        e = e ? e - 63 : 0x800;
+    }
+    ix = ((ix & ((1ULL << 52) - 1)) | 1ULL << 52) << 1;
+    return (struct num){ix, e - (0x3ff + 52 + 1), sign};
+}
+
+double fma(double x, double y, double z) {
+    struct num nx = normalize(x), ny = normalize(y), nz = normalize(z);
+    if (nx.e >= ZEROINFNAN || ny.e >= ZEROINFNAN)
+        return x * y + z;
+    if (nz.e >= ZEROINFNAN)
+        return nz.e > ZEROINFNAN ? x * y : z;    /* z is 0, or infinite or NaN */
+    unsigned __int128 p = (unsigned __int128)nx.m * ny.m;
+    uint64_t rhi = (uint64_t)(p >> 64), rlo = (uint64_t)p, zhi, zlo;
+    int e = nx.e + ny.e, d = nz.e - e;
+    if (d > 0) {
+        if (d < 64) {
+            zlo = nz.m << d;
+            zhi = nz.m >> (64 - d);
+        } else {
+            zlo = 0;
+            zhi = nz.m;
+            e = nz.e - 64;
+            d -= 64;
+            if (d > 0 && d < 64) {
+                rlo = rhi << (64 - d) | rlo >> d | !!(rlo << (64 - d));
+                rhi >>= d;
+            } else if (d) {
+                rlo = 1;
+                rhi = 0;
+            }
+        }
+    } else {
+        zhi = 0;
+        d = -d;
+        zlo = d == 0 ? nz.m : d < 64 ? nz.m >> d | !!(nz.m << (64 - d)) : 1;
+    }
+    int sign = nx.sign ^ ny.sign, nonzero = 1;
+    if (sign == nz.sign) {
+        rlo += zlo;
+        rhi += zhi + (rlo < zlo);
+    } else {
+        uint64_t t = rlo;
+        rlo -= zlo;
+        rhi = rhi - zhi - (t < rlo);
+        if (rhi >> 63) {
+            rlo = -rlo;
+            rhi = -rhi - !!rlo;
+            sign = !sign;
+        }
+        nonzero = !!rhi;
+    }
+    if (nonzero) {
+        e += 64;
+        d = __builtin_clzll(rhi) - 1;
+        rhi = d ? rhi << d | rlo >> (64 - d) | !!(rlo << d) : rhi | !!rlo;
+    } else if (rlo) {
+        d = __builtin_clzll(rlo) - 1;
+        rhi = d < 0 ? rlo >> 1 | (rlo & 1) : rlo << d;
+    } else {
+        return x * y + z;       /* an exact zero */
+    }
+    e -= d;
+    int64_t i = (int64_t)rhi;   /* 2^62 .. 2^63 - 1 */
+    double r = (double)(sign ? -i : i);
+    if (e < -1022 - 62) {
+        /* Subnormal before rounding: rounded once, when it is scaled. */
+        if (e == -1022 - 63) {
+            double c = sign ? -0x1p63 : 0x1p63;
+            if (r == c)
+                return sign ? -0x1p-1022 : 0x1p-1022;
+            if (rhi << 53) {
+                i = (int64_t)(rhi >> 1 | (rhi & 1) | 1ULL << 62);
+                r = 2 * (double)(sign ? -i : i) - c;
+            }
+        } else {
+            i = (int64_t)((rhi >> 10 | !!(rhi << 54)) << 10);
+            r = (double)(sign ? -i : i);
+        }
+    }
+    return scalbn(r, e);
+}
 float fmaf(float x, float y, float z) { return (float)((double)x * y + z); }
 
 double nan(const char *s) { (void)s; return __builtin_nan(""); }

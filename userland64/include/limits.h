@@ -28,4 +28,7 @@
 #define PATH_MAX 260
 #define _MAX_PATH 260
 #define NAME_MAX 255
+#ifndef SSIZE_MAX
+#define SSIZE_MAX LONG_MAX
+#endif
 #endif

@@ -9,4 +9,5 @@ struct timeval {
 int utimes(const char *, const struct timeval[2]);
 int gettimeofday(struct timeval *__restrict, void *__restrict);
 _RS2_END
+#include <sys/select.h>
 #endif
