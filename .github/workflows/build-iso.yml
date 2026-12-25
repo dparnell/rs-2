@@ -206,6 +206,9 @@ jobs:
           HOST_CC: clang-19
           HOST_CXX: clang++-19
           LIBCLANG_PATH: /usr/lib/llvm-19/lib
+          # bindgen takes the headers of the clang it finds: the runner has
+          # clang 18 as well, whose do not go with libclang 19.
+          CLANG_PATH: /usr/bin/clang-19
         run: tools/scripts/ci-errors.sh userland-std/servo/web64.sh --locked
 
       - uses: actions/cache/save@v5
