@@ -10,7 +10,8 @@
 # Needs CMake, Ninja, clang and about 15 GB; an hour or two on a fast
 # computer: a Flang that runs here is built first, to compile the modules.
 # LLVM's source comes from GitHub into $FLANG_DIR (work/flang).
-# JOBS: how many compilers at once (all processors).
+# JOBS: how many compilers at once (all processors); FLANG_JOBS: how many for
+# Flang's own files, which take up to 4 GB of memory each.
 set -e
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
@@ -37,7 +38,8 @@ fi
 common="-G Ninja -S $src/llvm -DLLVM_TARGETS_TO_BUILD=X86 -DLLVM_ENABLE_PROJECTS=clang;mlir;flang
     -DLLVM_INCLUDE_TESTS=OFF -DFLANG_INCLUDE_TESTS=OFF -DMLIR_INCLUDE_TESTS=OFF -DLLVM_INCLUDE_BENCHMARKS=OFF
     -DLLVM_INCLUDE_EXAMPLES=OFF -DLLVM_INCLUDE_DOCS=OFF -DLLVM_ENABLE_ZLIB=OFF -DLLVM_ENABLE_ZSTD=OFF -DLLVM_ENABLE_LIBXML2=OFF
-    -DLLVM_APPEND_VC_REV=OFF -DLLVM_FORCE_VC_REVISION=llvmorg-$ver -DLLVM_FORCE_VC_REPOSITORY=llvm -DLLVM_PARALLEL_LINK_JOBS=2"
+    -DLLVM_APPEND_VC_REV=OFF -DLLVM_FORCE_VC_REVISION=llvmorg-$ver -DLLVM_FORCE_VC_REPOSITORY=llvm -DLLVM_PARALLEL_LINK_JOBS=2
+    -DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON ${FLANG_JOBS:+-DFLANG_PARALLEL_COMPILE_JOBS=$FLANG_JOBS}"
 if [ "$(cat "$dir/host/done" 2> /dev/null)" != "$patch" ]; then
     [ -f "$dir/host/build.ninja" ] || cmake $common -B "$dir/host" -DCMAKE_BUILD_TYPE=Release
     $ninja -C "$dir/host" llvm-tblgen llvm-min-tblgen clang-tblgen mlir-tblgen mlir-linalg-ods-yaml-gen llvm-ar flang
