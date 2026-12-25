@@ -16,7 +16,7 @@ src=${GO_DIR:-$root/work/go}/go
 t=$root/work/go64test
 rm -rf "$t"
 mkdir -p "$t/tests" "$t/src/bad"
-cp -R userland64/devdisk/files/samples/go/* "$t/src/"
+cp -R userland64/devdisk/files/samples/go/* "$here/spawn" "$t/src/"
 printf 'package main\nimport "fmt"\nfunc main() {\nfmt.Printf("%%d\\n", "x")\n}\n' > "$t/src/bad/bad.go"
 printf 'module bad\n\ngo 1.27\n' > "$t/src/bad/go.mod"
 printf 'package main\n\nimport "testing"\n\nfunc TestTen(t *testing.T) {\n\tif 5+5 != 10 {\n\t\tt.Fail()\n\t}\n}\n' > "$t/src/hello/hello_test.go"
@@ -40,6 +40,8 @@ say 'go build'
 say 'hello'
 say 'go run .'
 say 'go test -v'
+say 'cd \src\spawn'
+say 'go test -timeout 60s'
 say 'cd \src\pmhello'
 say 'go build -ldflags=-H=rs2pm'
 say 'pmhello test'
@@ -82,6 +84,6 @@ has '^pmhello done'
 has 'fmt.Printf format %d has arg "x" of wrong type string'
 has '^+	fmt.Printf'
 has '^end'
-[ "$(grep -ac '^PASS' "$t/out")" = $(($(echo "$pkgs" | wc -w) + 1)) ]
+[ "$(grep -ac '^PASS' "$t/out")" = $(($(echo "$pkgs" | wc -w) + 2)) ]
 if grep -aqE '^(--- FAIL|panic|fatal error)' "$t/out"; then exit 1; fi
 echo "Go: all passed"

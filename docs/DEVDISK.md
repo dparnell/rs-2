@@ -1,6 +1,6 @@
 # The developer disk
 
-An optional CD image, `rs2-dev.iso` (about 350 MB), with the compilers that
+An optional CD image, `rs2-dev.iso` (about 390 MB), with the compilers that
 run on rs2 ([SELF-HOSTING.md](SELF-HOSTING.md)): everything to develop
 64-bit programs there in Rust, C, C++ and Go, and to build rs2 itself. Nothing
 on it is needed to run rs2; the compilers are not rs2's code, so they are
