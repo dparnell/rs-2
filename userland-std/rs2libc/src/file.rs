@@ -958,11 +958,14 @@ pub unsafe extern "C" fn fchdir(fd: c_int) -> c_int {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn realpath(path: *const c_char, resolved: *mut c_char) -> *mut c_char {
     let p = unsafe { c_path(path) };
-    if let Err(rc) = query_path(&p) {
+    let zone = if unsafe { cstr(path) } == crate::time::LOCALTIME { crate::time::localtime_link() } else { None };
+    if zone.is_none()
+        && let Err(rc) = query_path(&p)
+    {
         fail_os2(rc);
         return core::ptr::null_mut();
     }
-    let mut full = if p == b"NUL\0" { b"NUL".to_vec() } else { std_path(full_path(&p)) };
+    let mut full = if let Some(z) = zone { z.into_bytes() } else if p == b"NUL\0" { b"NUL".to_vec() } else { std_path(full_path(&p)) };
     full.push(0);
     unsafe {
         let out = if resolved.is_null() { crate::malloc::malloc(full.len()) as *mut c_char } else { resolved };
@@ -980,6 +983,13 @@ pub unsafe extern "C" fn readlink(path: *const c_char, buf: *mut c_char, size: s
         let exe = std_path(crate::start::program_path());
         let n = exe.len().min(size);
         unsafe { core::ptr::copy_nonoverlapping(exe.as_ptr(), buf as *mut u8, n) };
+        return n as ssize_t;
+    }
+    if p == crate::time::LOCALTIME
+        && let Some(z) = crate::time::localtime_link()
+    {
+        let n = z.len().min(size);
+        unsafe { core::ptr::copy_nonoverlapping(z.as_ptr(), buf as *mut u8, n) };
         return n as ssize_t;
     }
     // OS/2 file systems have no symbolic links.

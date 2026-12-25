@@ -149,7 +149,7 @@ comparison.
 
 ```text
 userland-std/servo/cargo.sh build --release -p page64
-PAGE64 URL-or-file OUT.PNG [--size WxH] [--wait SECONDS] [--ca FILE] [--eval SCRIPT] [--profile DIR] [--log]
+PAGE64 URL-or-file OUT.PNG [--size WxH] [--wait SECONDS] [--ca FILE] [--until TITLE] [--before FILE] [--eval SCRIPT] [--profile DIR] [--log]
 ```
 
 In a VM, with the program (copied as PAGE64.EXE) and the page in a folder of
@@ -159,11 +159,17 @@ the Mac; `--virtio-net` for pages from the network:
 cargo xtask run --headless --mem 6G --virtio-net --virtfs FOLDER --init "F:\PAGE64.EXE F:\PAGE\TEST.HTM F:\OUT.PNG"
 ```
 
-Servo's crates are used unchanged. What is ours:
+`--until` waits for a title, which a test page sets when it is done; `--before`
+runs a script in each page before the page's own (pages with frames never
+finish loading with it: for tests of single pages only).
+
+The crates of Servo that we change are in `patches/` (`cargo.sh` applies them
+into `target/patched`; `mkpatch.sh NAME-VERSION` writes a patch anew from
+there). What is ours:
 
 - **Drawing** (`page64/src/gl.rs`): a `RenderingContext` on rs2's EGL.DLL
-  (Mesa, llvmpipe), OpenGL 3.2 core into a framebuffer object. Surfman is not
-  used, so there is no WebGL yet.
+  (Mesa, llvmpipe), OpenGL 3.2 core into a framebuffer object. Surfman is
+  used for WebGL only (below).
 - **Fonts** (`servo/fontconfig`): the 16 fontconfig functions Servo calls,
   over the TrueType fonts in PSFONTS. `bin/pkg-config` and an empty
   `syslib/libfontconfig.a` tell the build that it is there.
@@ -362,11 +368,60 @@ Not done:
   hardware under the browser
 - Arabic, Chinese, Japanese and Korean text shows boxes: rs2 has no fonts
   for them
-- IndexedDB (off in Servo 0.9.0), WebGL, video and sound, printing
+- printing; encrypted video; whole films on YouTube, and sites behind
+  Cloudflare's check ("Film and sound")
 - a style sheet within a shadow tree is sometimes left out when a page is the
   first one loaded (seen before the developer tools, too); a reload shows it
 - Servo itself does not do CSS masks: Wikipedia's icons are black squares
 - logins and passwords are asked for again at each start
+
+## WebGL
+
+WebGL 1 and 2 are Servo's `webgl` feature. Its surfman (patched) makes contexts
+on Mesa's surfaceless platform; a canvas's picture is a texture that the
+window's context sees through an EGLImage (GPU.md). Checked with a page like
+Shadertoy's shaders: a ray marcher in GLSL ES 3.00 that keeps its state in
+float framebuffers. Without 3D hardware the processor draws: under QEMU's
+emulation 0.4 frames a second.
+
+## Film and sound
+
+Servo plays media with GStreamer, or not at all. rs2 has a third way:
+
+- **MEDIA64.DLL** (`userland64/ffmpeg`, MEDIA64.md): FFmpeg's decoders. It is
+  loaded when a page first asks what can be played; without it nothing can.
+- **`servo/media`** takes the place of the crate `servo-media-dummy`: files over
+  HTTP with ranges, the player (one thread each for pictures, sound and the
+  whole; the sound device is the clock), WebAudio's output and
+  `decodeAudioData`. The sound goes to the kernel's mixer (RS2API 300-308);
+  without a sound card a clock stands in for it.
+- **`servo/mse`**: Media Source Extensions' data: the MP4 and WebM parsers, and
+  the buffers with their ranges, removal, quota and changes of quality. It
+  depends on nothing: `mse/test.sh` runs its tests on the Mac against
+  ffprobe's list of frames. The classes MediaSource, SourceBuffer and
+  SourceBufferList are in servo-script's patch, their interfaces in
+  servo-script-bindings'. The element hands its source to the player through
+  `mse::with_source`, since Servo's interface has no place for it.
+
+Played: H.264, VP8, VP9 (AAC, Opus, Vorbis, MP3, FLAC) in MP4 and WebM. AV1 and
+HEVC are refused, so that sites send something the processor can keep up with.
+
+Checked in QEMU: MP4 and WebM files and MediaSource (a buffer that runs dry and
+goes on, seeking into a gap that is filled later, remove, abort,
+`timestampOffset`, damaged data, `srcObject`, detaching); a 440 Hz tone, from a
+film and from WebAudio, in the emulated card's recording. Not done:
+`SourceBuffer.audioTracks` and `videoTracks` are empty lists, encrypted media
+(EME), MediaSource in workers, recording.
+
+**YouTube** works for the first minute of each film: pages, comments, icons and
+the player, at the right speed even under emulation. Then YouTube's media
+server wants the result of its check for robots ("attestation"; part 58 of its
+answers goes from status 2 to 3) and sends nothing more; the player says
+"Something went wrong". Its script for that runs here without an error that a
+page could see. rs2 does not try to get around such checks.
+
+**shadertoy.com** answers with Cloudflare's "Performing security verification"
+page, also for its /embed/ addresses, and stays there.
 
 ## Sources
 

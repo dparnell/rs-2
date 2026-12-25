@@ -7,7 +7,7 @@
 
 use core::ffi::c_int;
 
-use timezone::Zone;
+use timezone::{Zone, ZONES};
 
 use crate::errno::fail;
 use crate::sys::*;
@@ -50,6 +50,32 @@ pub fn zone() -> Zone {
     let mut dt = DateTime::default();
     unsafe { DosGetDateTime(&mut dt) };
     Zone::fixed(if dt.timezone != -1 { dt.timezone as i32 * 60 } else { 0 })
+}
+
+/// Where Unix has a link that tells the time zone's name.
+pub const LOCALTIME: &[u8] = b"/etc/localtime";
+
+/// What [`LOCALTIME`] would point to: ICU, which knows the zones of the time
+/// zone database and none of TZ's rules, asks there (without an answer it
+/// guessed: Melbourne's rules became GMT+9). The name is that of a zone with
+/// the same rules, or of its offset alone; none for a TZ it knows itself.
+pub fn localtime_link() -> Option<alloc::string::String> {
+    let tz = unsafe { crate::misc::getenv(c"TZ".as_ptr()) };
+    let tz = if tz.is_null() { "" } else { unsafe { core::ffi::CStr::from_ptr(tz) }.to_str().unwrap_or("") };
+    let zone = zone();
+    // The same text first: London's and Lisbon's rules differ in names only.
+    let named = ZONES.iter().find(|z| z.tz.eq_ignore_ascii_case(tz)).or_else(|| {
+        let same = |z: &Zone| z.west == zone.west && z.dst.map(|d| (d.west, d.start, d.end)) == zone.dst.map(|d| (d.west, d.start, d.end));
+        let all = || ZONES.iter().filter(|z| Zone::parse(z.tz).is_some_and(|z| same(&z)));
+        all().find(|z| Zone::parse(z.tz).is_some_and(|z| z.name.as_str() == zone.name.as_str())).or_else(|| all().next())
+    });
+    let hours = zone.west / 3600;
+    let name = match named {
+        Some(z) => z.id.into(),
+        None if zone.west == 0 => "Etc/UTC".into(),
+        None => alloc::format!("Etc/GMT{hours:+}"),
+    };
+    Some(alloc::format!("/usr/share/zoneinfo/{name}"))
 }
 
 /// (seconds, nanoseconds) since 1970 UTC.

@@ -960,6 +960,8 @@ file (docs/WIN32.md).
 - done (2026-12-24): a debugger for them (`JS64 --debug`, `--pm` for programs
   with windows; JSENGINE's JsDebug and JsBreak), Ctrl+C as SIGINT in 64-bit
   std programs, bookmarks and history in WEB64
+- done: WebGL 1 and 2, video and sound, WebAudio and Media Source Extensions in
+  WEB64 (docs/SERVO.md "Film and sound", docs/MEDIA64.md)
 - done (2026-12-24): CD and DVD images as drives (ARCHITECTURE.md "Disc
   images"): MOUNT, and opening an .ISO file in the Workplace Shell
 - done (2026-12-24): an Explorer view for the Workplace Shell's folders: tree

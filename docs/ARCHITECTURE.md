@@ -131,6 +131,9 @@ zone fields hold the minutes west of UTC now. Without `TZ` they are -1
 - File systems that store UTC (NTFS, ext4, host folders, LAN shares, exFAT
   with an offset) are shown in local time with the offset of the file's
   own date. FAT, HPFS and JFS hold local time, as OS/2 writes them.
+- 64-bit programs that ask for a zone's IANA name (ICU, in the browser) read
+  `/etc/localtime`'s link: rs2libc answers with the listed zone that has `TZ`'s
+  rules.
 - The C libraries, Win32 (WIN32.md), TCP/IP's gettimeofday and the guest
   agent report UTC from the same offset.
 

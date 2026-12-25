@@ -140,7 +140,9 @@ screen; an rs2 DIVE.DLL would use the same path.
   (softpipe is there too: `GALLIUM_DRIVER=softpipe`). One DLL holds EGL
   1.4 and the GL 4.6 / GLES 3.2 entry points (extensions through
   eglGetProcAddress). Contexts: OpenGL ES 2 to 3.1, desktop OpenGL 4.6
-  compatibility (and core when asked for).
+  compatibility (and core when asked for). A texture of one context can be
+  another's through an EGLImage (EGL_KHR_image_base,
+  EGL_KHR_gl_texture_2D_image): WEB64's WebGL.
 - **Shader cache**: EGL.DLL keeps compiled shaders in
   `OS2\SYSTEM\GLCACHE` on the boot drive (Mesa's database format, 8.3
   names; `MESA_SHADER_CACHE_DIR` names another folder,

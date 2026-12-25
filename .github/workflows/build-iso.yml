@@ -104,6 +104,48 @@ jobs:
           path: target/mesa64
           key: ${{ steps.key.outputs.key }}
 
+  # FFmpeg's decoders for the browser. A few minutes.
+  media:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    outputs:
+      key: ${{ steps.key.outputs.key }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+
+      - id: key
+        run: echo "key=media64-${{ hashFiles('userland64/ffmpeg/**', 'userland64/mesa/rs2cc', 'userland64/api/**', 'userland64/os2/**', 'userland64/c/cc64.sh', 'userland64/libc/**', 'userland64/include/**', 'userland64/link64.ld', 'tools/cc64/**') }}" >> "$GITHUB_OUTPUT"
+
+      - id: built
+        uses: actions/cache/restore@v5
+        with:
+          path: target/media64
+          key: ${{ steps.key.outputs.key }}
+          lookup-only: true
+
+      - name: Install the tools
+        if: steps.built.outputs.cache-hit != 'true'
+        run: |
+          v=$(sed -n 's/^ver=//p' userland64/rustc/build.sh)
+          rustup toolchain install "$v" --profile minimal \
+            --target x86_64-unknown-none,x86_64-unknown-linux-gnu --component llvm-tools
+          rustup default "$v"
+          sudo apt-get update
+          sudo apt-get install -y clang-19 nasm
+
+      - name: Build FFmpeg
+        if: steps.built.outputs.cache-hit != 'true'
+        run: userland64/ffmpeg/build.sh
+
+      - uses: actions/cache/save@v5
+        if: steps.built.outputs.cache-hit != 'true'
+        with:
+          path: target/media64
+          key: ${{ steps.key.outputs.key }}
+
   # On an ARM machine: rs2's programs have the triple of an x86-64 Linux, and
   # there Servo's build scripts (SpiderMonkey's configure above all) could not
   # tell them from programs for the build machine.
@@ -179,7 +221,7 @@ jobs:
           key: ${{ steps.key.outputs.key }}
 
   iso:
-    needs: [mesa, web64]
+    needs: [mesa, media, web64]
     # A pull request from this repository was built when it was pushed.
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     # Not ubuntu-latest: the clang-19 package must be there.
@@ -218,6 +260,13 @@ jobs:
         with:
           path: target/mesa64
           key: ${{ needs.mesa.outputs.key }}
+          fail-on-cache-miss: true
+
+      - name: Get the browser's film and sound
+        uses: actions/cache/restore@v5
+        with:
+          path: target/media64
+          key: ${{ needs.media.outputs.key }}
           fail-on-cache-miss: true
 
       - name: Get the browser
