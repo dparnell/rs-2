@@ -1,5 +1,5 @@
 # Build the developer disk (docs/DEVDISK.md): an optional CD image with the
-# compilers that run on rs2 (clang, lld, rustc, cargo), samples, rs2's
+# compilers that run on rs2 (clang, lld, rustc, cargo, Go), samples, rs2's
 # sources and an installer. Kept for two weeks as the run's artifact
 # "rs2-dev".
 #
@@ -36,14 +36,15 @@ env:
 
 jobs:
   # clang, lld and llvm-ar for rs2 (userland64/llvm), and rustc with its own
-  # LLVM and cargo (userland64/rustc, userland64/cargo).
+  # LLVM and cargo (userland64/rustc, userland64/cargo), and Go
+  # (userland64/go), which takes minutes.
   compilers:
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     strategy:
       fail-fast: false
       matrix:
-        part: [llvm, rust]
+        part: [llvm, rust, go]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -54,6 +55,7 @@ jobs:
           {
             echo "llvm=${{ hashFiles('userland64/llvm/**', 'userland64/cmake/**', 'userland64/c/cc64.sh', 'userland64/libc/**', 'userland64/include/**', 'userland64/cxx/**', 'userland64/link64.ld', 'tools/cc64/**') }}"
             echo "rust=${{ hashFiles('userland64/rustc/**', 'userland64/cargo/**', 'userland64/cmake/**', 'userland64/c/cc64.sh', 'userland64/libc/**', 'userland64/include/**', 'userland64/cxx/**', 'userland64/link64.ld', 'tools/cc64/**', 'userland-std/*.sh', 'userland-std/*.rs', 'userland-std/link64.ld', 'userland-std/.cargo/**', 'userland-std/include/**', 'userland-std/syslib/**', 'userland-std/rs2libc/**', 'crates/timezone/**', 'userland64/os2/**') }}"
+            echo "go=${{ hashFiles('userland64/go/**') }}"
           } >> "$GITHUB_OUTPUT"
 
       - id: built
@@ -63,17 +65,18 @@ jobs:
             target/llvm64
             target/rustc64
             target/cargo64
+            target/go64
           key: devdisk-${{ matrix.part }}-${{ steps.key.outputs[matrix.part] }}
 
       - name: Room on the disk
-        if: steps.built.outputs.cache-hit != 'true'
+        if: matrix.part != 'go' && steps.built.outputs.cache-hit != 'true'
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup
           df -h /
 
       # rustc for rs2 uses the very std of the installed rustc: its version.
       - name: Install Rust
-        if: steps.built.outputs.cache-hit != 'true'
+        if: matrix.part != 'go' && steps.built.outputs.cache-hit != 'true'
         run: |
           v=$(sed -n 's/^ver=//p' userland64/rustc/build.sh)
           rustup toolchain install "$v" --profile minimal \
@@ -81,7 +84,7 @@ jobs:
           rustup default "$v"
 
       - name: Install clang, CMake, Ninja and ccache
-        if: steps.built.outputs.cache-hit != 'true'
+        if: matrix.part != 'go' && steps.built.outputs.cache-hit != 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y clang clang-19 cmake ninja-build ccache
@@ -91,7 +94,7 @@ jobs:
           echo "$HOME/ccache-bin" >> "$GITHUB_PATH"
 
       - uses: actions/cache/restore@v5
-        if: steps.built.outputs.cache-hit != 'true'
+        if: matrix.part != 'go' && steps.built.outputs.cache-hit != 'true'
         with:
           path: ~/.ccache
           key: devdisk-ccache-${{ matrix.part }}-${{ github.run_id }}
@@ -107,9 +110,20 @@ jobs:
           userland64/rustc/build.sh
           userland64/cargo/build.sh
 
+      # (Go is built with Go.)
+      - uses: actions/setup-go@v6
+        if: matrix.part == 'go' && steps.built.outputs.cache-hit != 'true'
+        with:
+          go-version: stable
+          cache: false
+
+      - name: Build Go
+        if: matrix.part == 'go' && steps.built.outputs.cache-hit != 'true'
+        run: userland64/go/build.sh
+
       # Also after a failure: the next run goes on from there.
       - uses: actions/cache/save@v5
-        if: always() && steps.built.outputs.cache-hit != 'true'
+        if: always() && matrix.part != 'go' && steps.built.outputs.cache-hit != 'true'
         with:
           path: ~/.ccache
           key: devdisk-ccache-${{ matrix.part }}-${{ github.run_id }}-${{ github.run_attempt }}
@@ -121,6 +135,7 @@ jobs:
             target/llvm64
             target/rustc64
             target/cargo64
+            target/go64
           if-no-files-found: error
           retention-days: 1
 

@@ -16,4 +16,9 @@ echo Rust
 cargo build --release
 cd @DIR@\samples\rust\pmhello
 cargo build --release
+cd @DIR@\samples\go\hello
+echo Go
+go build
+cd @DIR@\samples\go\pmhello
+go build -ldflags=-H=rs2pm
 cd @DIR@\samples

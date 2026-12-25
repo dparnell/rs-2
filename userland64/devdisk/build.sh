@@ -1,6 +1,6 @@
 #!/bin/sh
 # The developer disk (docs/DEVDISK.md): a CD image with the compilers that
-# run on rs2 (userland64/{llvm,rustc,cargo}/build.sh have to have run; their
+# run on rs2 (userland64/{llvm,rustc,cargo,go}/build.sh have to have run; their
 # results in target/ are enough), samples, documentation, rs2's sources with
 # their dependencies, and the installers.
 #
@@ -15,8 +15,8 @@ cd "$root"
 iso=${1:-$root/work/rs2-dev.iso}
 t=$root/target/devdisk
 for f in llvm64/CLANG.EXE llvm64/LLD.EXE llvm64/LLVM-AR.EXE llvm64/clang/version rustc64/RUSTC.EXE rustc64/RSLLVM.DLL rustc64/LICENSE-MIT \
-    cargo64/CARGO.EXE cargo64/RSCARGO.DLL; do
-    [ -f "target/$f" ] || { echo "build.sh: no target/$f: run userland64/{llvm,rustc,cargo}/build.sh first" >&2; exit 1; }
+    cargo64/CARGO.EXE cargo64/RSCARGO.DLL go64/go/bin/go.exe; do
+    [ -f "target/$f" ] || { echo "build.sh: no target/$f: run userland64/{llvm,rustc,cargo,go}/build.sh first" >&2; exit 1; }
 done
 rm -rf "$t"
 mkdir -p "$t/sdk" "$t/source/src" "$t/disk"
@@ -31,6 +31,8 @@ bin=$(ls -d "$(rustc --print sysroot)"/lib/rustlib/*/bin | head -1)
 for o in x86_64-unknown-none x86_64-unknown-uefi i686-unknown-linux-gnu; do
     [ -d "$t/sdk/sdk/lib/rustlib/$o" ] || { echo "build.sh: rustup target add $o" >&2; exit 1; }
 done
+# Go, whose tree is as its tools want it.
+cp -R target/go64/go "$t/sdk/go"
 # The OS/2 API for Rust programs.
 c=$t/sdk/sdk/crates
 mkdir -p "$c"
@@ -44,11 +46,12 @@ mkdir -p "$t/sdk/samples/js"
 cp userland64/js/*.JS userland64/c/samples/jsembed.c "$t/sdk/samples/js/"
 mkdir -p "$t/sdk/samples/rust/pmhello/src"
 grep -v 'use rs2libc as _;' userland-std/pmstd64/src/main.rs > "$t/sdk/samples/rust/pmhello/src/main.rs"
-mkdir -p "$t/sdk/docs" "$t/sdk/licenses/llvm" "$t/sdk/licenses/rust"
-for f in DEVDISK API64 JAVASCRIPT LIBC64 CXX64 STD64 SELF-HOSTING; do cp "docs/$f.md" "$t/sdk/docs/"; done
+mkdir -p "$t/sdk/docs" "$t/sdk/licenses/llvm" "$t/sdk/licenses/rust" "$t/sdk/licenses/go"
+for f in DEVDISK API64 JAVASCRIPT LIBC64 CXX64 STD64 GO SELF-HOSTING; do cp "docs/$f.md" "$t/sdk/docs/"; done
 cp target/llvm64/LICENSE.TXT "$t/sdk/licenses/llvm/"
 cp target/rustc64/COPYRIGHT target/rustc64/LICENSE-* "$t/sdk/licenses/rust/"
-echo "rs2 $commit, $(rustc -V)" > "$t/sdk/VERSION.TXT"
+cp target/go64/go/LICENSE "$t/sdk/licenses/go/"
+echo "rs2 $commit, $(rustc -V), $(head -1 target/go64/go/VERSION)" > "$t/sdk/VERSION.TXT"
 
 # rs2's sources, with what the build would download.
 s=$t/source/src

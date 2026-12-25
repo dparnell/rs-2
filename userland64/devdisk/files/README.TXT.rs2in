@@ -3,7 +3,8 @@ rs2 developer disk, installed in @DIR@
   DEVENV.CMD   sets up a command prompt (after the restart that follows the
                installation every command prompt has the settings)
   sdk          the compilers: bin, include, lib; crates: the OS/2 API for Rust
-  samples      C, C++ and Rust programs; BUILD.CMD there builds them all
+  go           Go: bin, the standard library's sources
+  samples      C, C++, Rust and Go programs; BUILD.CMD there builds them all
   docs         the 64-bit API, the C and C++ libraries, std, self-hosting
   cargo        cargo's own directory (CARGO_HOME)
   src          rs2's sources, if they were installed
@@ -24,7 +25,14 @@ Rust:
   cargo new hello          (no network: cargo is offline, and crates from
   cargo build --release     crates.io have to be vendored)
 
-Programs that call the OS/2 API name the os2 crate in Cargo.toml:
+Go:
+
+  go run hello.go
+  go mod init example.com/hello
+  go build
+  go build -ldflags=-H=rs2pm   (a Presentation Manager program)
+
+Rust programs that call the OS/2 API name the os2 crate in Cargo.toml:
 
   os2 = { path = "@UDIR@/sdk/crates/os2", default-features = false }
 

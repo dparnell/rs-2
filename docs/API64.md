@@ -319,7 +319,7 @@ fn main(s: &Startup) -> u32 {
 ```
 
 `C:\RS2\HELLO64.EXE` and `C:\RS2\PMDEMO64.EXE` (below) are the Rust
-examples. Programs with Rust's standard library: [STD64.md](STD64.md).
+examples. Programs with Rust's standard library: [STD64.md](STD64.md). Go: [GO.md](GO.md).
 
 ### C
 

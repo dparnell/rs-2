@@ -41,13 +41,18 @@ pub fn edit(text: &[u8], dir: &str) -> Vec<u8> {
         let v = String::from_utf8_lossy(value(&lines[i])).to_string();
         Some(format!("{}\\sdk\\bin", v.strip_suffix("\\cargo")?))
     });
-    for (k, what) in [("LIBPATH", "LIBPATH="), ("SET PATH", "SET PATH=")] {
+    // (Go is in a directory of its own.)
+    let go = format!("{dir}\\go\\bin");
+    let old_go = old_bin.as_ref().map(|b| b.replace("\\sdk\\bin", "\\go\\bin"));
+    for (k, what, bin, old_bin) in
+        [("LIBPATH", "LIBPATH=", &bin, &old_bin), ("SET PATH", "SET PATH=", &bin, &old_bin), ("SET PATH", "SET PATH=", &go, &old_go)]
+    {
         match find(&lines, k) {
             Some(i) => {
                 let old = &lines[i];
                 let head = old.len() - old.iter().position(|&c| c == b'=').map_or(0, |p| old.len() - p - 1);
                 let is = |e: &[u8], b: &str| e.trim_ascii().eq_ignore_ascii_case(b.as_bytes());
-                if value(old).split(|&c| c == b';').any(|e| is(e, &bin)) {
+                if value(old).split(|&c| c == b';').any(|e| is(e, bin)) {
                     continue;
                 }
                 let mut l = old[..head].to_vec();

@@ -1,7 +1,7 @@
 @echo off
 rem The developer disk's settings, for this command prompt. DEVENV DIRECTORY
 rem also goes to a directory of @DIR@.
-set PATH=@DIR@\sdk\bin;%PATH%
+set PATH=@DIR@\sdk\bin;@DIR@\go\bin;%PATH%
 set BEGINLIBPATH=@DIR@\sdk\bin
 set CARGO_HOME=@DIR@\cargo
 if "%TMPDIR%"=="" set TMPDIR=@DIR@\tmp

@@ -1,8 +1,8 @@
 # The developer disk
 
-An optional CD image, `rs2-dev.iso` (about 300 MB), with the compilers that
+An optional CD image, `rs2-dev.iso` (about 350 MB), with the compilers that
 run on rs2 ([SELF-HOSTING.md](SELF-HOSTING.md)): everything to develop
-64-bit programs there in Rust, C and C++, and to build rs2 itself. Nothing
+64-bit programs there in Rust, C, C++ and Go, and to build rs2 itself. Nothing
 on it is needed to run rs2; the compilers are not rs2's code, so they are
 not on the live ISO.
 
@@ -14,12 +14,13 @@ the artifact `rs2-dev` of its run. (The compilers take hours to build the
 first time; later runs use cached results unless something that goes into
 them changed. It can also be started by hand.)
 
-To build it, after the three compilers' build scripts:
+To build it, after the four compilers' build scripts:
 
 ```text
 userland64/llvm/build.sh
 userland64/rustc/build.sh
 userland64/cargo/build.sh
+userland64/go/build.sh
 userland64/devdisk/build.sh [ISO]      (work/rs2-dev.iso)
 ```
 
@@ -41,7 +42,7 @@ JFS: the compilers' file names need it. With the disk in the drive:
   compilers only unless there is `/SOURCE` as well.
 
 The directory is `C:\RS2DEV`, unless the boot drive is not HPFS or JFS or is
-too full. The compilers take about 760 MB, the sources 260 MB more and a
+too full. The compilers take about 950 MB, the sources 260 MB more and a
 build of rs2 about 2.5 GB. Running an installer again, with a newer disk for
 example, replaces the files; with another directory, CONFIG.SYS follows.
 
@@ -50,7 +51,7 @@ one is kept as CONFIG.DEV):
 
 | Setting | Gets |
 | --- | --- |
-| `SET PATH`, `LIBPATH` | `C:\RS2DEV\sdk\bin` at the end |
+| `SET PATH`, `LIBPATH` | `C:\RS2DEV\sdk\bin` at the end, and in PATH `C:\RS2DEV\go\bin` |
 | `SET CARGO_HOME` | `C:\RS2DEV\cargo` (its config.toml: no network, no git) |
 | `SET TMPDIR` | `C:\RS2DEV\tmp`, if it is not set already |
 
@@ -65,6 +66,7 @@ remove everything, delete the directory and take those entries out.
 | `sdk\bin` | clang, clang++, lld, llvm-ar, rustc, cargo, rc64, the linkers rustc runs |
 | `sdk\include`, `sdk\lib` | headers and libraries for C and C++; Rust's standard library for 64-bit programs, the 32-bit userland, the kernel and the boot loader |
 | `sdk\crates` | the `os2` crate (the OS/2 API for Rust) and the resource compiler |
+| `go` | Go ([GO.md](GO.md)): `bin`, its tools and the standard library's sources |
 | `samples` | text, PM and DLL programs; `BUILD.CMD` builds them all; `js` has JavaScript ones for JS64 and PMJS64 (JAVASCRIPT.md) |
 | `docs`, `licenses` | |
 | `src` | rs2's sources with their dependencies (optional); `BUILD.CMD` makes the live ISO |

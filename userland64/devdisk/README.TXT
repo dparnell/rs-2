@@ -1,6 +1,6 @@
 rs2 developer disk
 
-Compilers that run on rs2: Rust (rustc, cargo), C and C++ (clang, lld), for
+Compilers that run on rs2: Rust (rustc, cargo), C and C++ (clang, lld) and Go, for
 64-bit OS/2 programs and for building rs2 itself.
 
 To install, with rs2 running from an HPFS or JFS disk:
@@ -18,5 +18,5 @@ README.TXT in that directory.
 
 The computer needs 4 GB of memory or more, 8 GB to build rs2.
 
-The compilers are LLVM's and the Rust project's, under their own licences
+The compilers are LLVM's, the Rust project's and Go's, under their own licences
 (the directory "licenses" after the installation).
