@@ -423,7 +423,10 @@ fn probe(d: &pci::Device) -> bool {
     let name: String = config(&dev, CFG_ID_NAME, 0).iter().take_while(|&&c| c != 0).map(|&c| c as char).collect();
     let abs_bits = config(&dev, CFG_EV_BITS, EV_ABS as u8);
     let mt = has_bit(&abs_bits, ABS_MT_POSITION_X);
-    let kind = if mt || has_bit(&config(&dev, CFG_EV_BITS, EV_KEY as u8), BTN_TOUCH) && has_bit(&abs_bits, ABS_X) {
+    // (QEMU's tablet has BTN_TOUCH besides its mouse buttons.)
+    let keys = config(&dev, CFG_EV_BITS, EV_KEY as u8);
+    let panel = has_bit(&keys, BTN_TOUCH) && !has_bit(&keys, BTN_LEFT);
+    let kind = if mt || panel && has_bit(&abs_bits, ABS_X) {
         Kind::Touch
     } else if has_bit(&abs_bits, ABS_X) {
         Kind::Tablet
