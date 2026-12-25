@@ -21,10 +21,15 @@
 //! ERROR_INVALID_ADDRESS before it runs, so a 32-bit implementation never
 //! sees a truncated pointer.
 
+use alloc::sync::Arc;
+
 use super::{err, Ctx, Handler};
 use crate::arch::gdt::{TIB_SEL, USER_CS64, USER_DS};
 use crate::arch::idt::TrapFrame;
+use crate::smp;
 use crate::task::process::{self, info64_base, TIB64_0};
+use crate::task::thread::{State, Thread};
+use crate::task::Process;
 use crate::vm::{self, pag, SegKind};
 
 /// DOSCALLS entries whose 32-bit implementation is right for 64-bit
@@ -57,6 +62,7 @@ const RS2API: u8 = 8;
 /// their pointer arguments that must be below 4 GB. The buffers of the
 /// socket transfers may be anywhere.
 const RS2API_PTR_ARGS: &[(u16, u16)] = &[
+    (200, 0b10),       // Rs2NetQueryIface(index, info, cb)
     (201, 0b1000),     // Rs2SockCreate(domain, type, protocol, ps)
     (202, 0b10),       // Rs2SockBind(s, addr, cb)
     (203, 0),          // Rs2SockListen(s, backlog)
@@ -97,6 +103,7 @@ const RS2API_PTR_ARGS: &[(u16, u16)] = &[
     (723, 0),          // Rs2VmUnmap(pv, cb)
     (724, 0),          // Rs2VmProtect(pv, cb, prot)
     (725, 0),          // Rs2VmDiscard(pv, cb)
+    (726, 0),          // Rs2InterruptThread(tid)
 ];
 
 /// Entries that return a pointer through argument `n`: the 32-bit
@@ -590,6 +597,47 @@ pub fn vm_protect(c: &mut Ctx) -> u32 {
 pub fn vm_discard(c: &mut Ctx) -> u32 {
     let r = c.space().discard64(c.arg64(0), c.arg64(1));
     r.map_or_else(|e| e.code(), |()| 0)
+}
+
+/// Rs2InterruptThread(tid), RS2API 726: another thread of the process gets
+/// the exception XCPT_RS2_INTERRUPT in its 64-bit code, wherever that is.
+/// A wait goes on; the exception comes after it. Several requests before
+/// it is raised are one. (How a garbage collector or a scheduler stops a
+/// thread that is in a loop: Go's asynchronous preemption.)
+pub fn interrupt_thread(c: &mut Ctx) -> u32 {
+    use core::sync::atomic::Ordering;
+    let tid = c.arg(0);
+    let t = c.process.threads.lock().iter().find(|t| t.tid == tid && t.state() != State::Dead && !t.exit_requested()).cloned();
+    let Some(t) = t else { return err::INVALID_THREADID };
+    if !c.process.is64() {
+        return err::INVALID_PARAMETER;
+    }
+    if !t.async_xcpt.swap(true, Ordering::AcqRel) && t.on_cpu.load(Ordering::Acquire) {
+        // It is running: its CPU comes by the kernel now, not at its next
+        // timer tick.
+        for cpu in smp::online().filter(|c| c.cur_class.load(Ordering::Relaxed) != smp::IDLE_CLASS) {
+            smp::kick(cpu);
+        }
+    }
+    0
+}
+
+/// The thread is in a handler of Rs2InterruptThread's exception. Such a
+/// handler may be on a stack of its own and has to return; no signal and no
+/// other interrupt is raised until then.
+pub fn in_interrupt(t: &Thread) -> bool {
+    t.xcpt.lock().iter().any(|d| d.code == super::exceptions::xcpt::RS2_INTERRUPT)
+}
+
+/// On the way back to user mode: raise what Rs2InterruptThread asked for.
+pub fn deliver_interrupt(t: &Arc<Thread>, p: &Arc<Process>, f: &mut TrapFrame) {
+    use core::sync::atomic::Ordering;
+    if !t.async_xcpt.load(Ordering::Acquire) || !super::exceptions64::is64(f) || t.must_complete.load(Ordering::Relaxed) > 0 || in_interrupt(t) {
+        return;
+    }
+    t.async_xcpt.store(false, Ordering::Release);
+    let rip = f.rip;
+    super::exceptions64::raise(f, p, t, super::exceptions::xcpt::RS2_INTERRUPT, 0, &[], rip);
 }
 
 /// DosQueryMem(pb, pcb, pfl), anywhere.

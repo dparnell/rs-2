@@ -426,11 +426,13 @@ fn bsd_opt(level: c_int, opt: c_int) -> Option<(u32, u32)> {
         (libc::SOL_SOCKET, libc::SO_ERROR) => (0xffff, 0x1007),
         (libc::SOL_SOCKET, libc::SO_TYPE) => (0xffff, 0x1008),
         (libc::IPPROTO_TCP, libc::TCP_NODELAY) => (6, 1),
-        (libc::IPPROTO_IP, libc::IP_TTL) => (0, 4),
-        (libc::IPPROTO_IP, libc::IP_MULTICAST_TTL) => (0, 10),
-        (libc::IPPROTO_IP, libc::IP_MULTICAST_LOOP) => (0, 11),
-        (libc::IPPROTO_IP, libc::IP_ADD_MEMBERSHIP) => (0, 12),
-        (libc::IPPROTO_IP, libc::IP_DROP_MEMBERSHIP) => (0, 13),
+        // The toolkit's numbers for level IPPROTO_IP. It has none for the
+        // TTL: 0x104 is not known, so it is accepted (below).
+        (libc::IPPROTO_IP, libc::IP_TTL) => (0, 0x104),
+        (libc::IPPROTO_IP, libc::IP_MULTICAST_TTL) => (0, 3),
+        (libc::IPPROTO_IP, libc::IP_MULTICAST_LOOP) => (0, 4),
+        (libc::IPPROTO_IP, libc::IP_ADD_MEMBERSHIP) => (0, 5),
+        (libc::IPPROTO_IP, libc::IP_DROP_MEMBERSHIP) => (0, 6),
         _ => return None,
     })
 }

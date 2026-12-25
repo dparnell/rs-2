@@ -312,6 +312,7 @@ pub fn before_user_return(f: &mut TrapFrame) -> bool {
     }
     if !crate::api::signal::deliver(&t, &p, f) {
         crate::api::proc::deliver_kill(&t, &p, f);
+        crate::api::api64::deliver_interrupt(&t, &p, f);
     }
     if t.exit_requested() {
         return true;

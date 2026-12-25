@@ -1120,7 +1120,17 @@ impl Tcb {
                 self.stats.urgent_received += 1;
             }
         }
-        // 7. Data.
+        // 7. Data. Nobody will read it once the socket is closed: the peer is
+        // told so with a reset (RFC 1122 4.2.2.13), or it would fill the
+        // window and wait.
+        if !data.is_empty() && receiving && self.orphaned {
+            let mut s = self.segment(self.snd_nxt, RST | ACK);
+            s.window = 0;
+            s.ts = None;
+            self.pending_rst = Some(s);
+            self.state = State::Closed;
+            return;
+        }
         if !data.is_empty() && receiving {
             if seq == self.rcv_nxt {
                 let n = self.deliver(data);

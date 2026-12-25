@@ -224,6 +224,19 @@ fn tcp_reset_on_close_with_unread_data() {
 }
 
 #[test]
+fn tcp_reset_on_data_after_close() {
+    let mut n = Net::new();
+    let (c, _l, s) = tcp_pair(&mut n, 2324);
+    n.b.close(s, n.now).unwrap();
+    n.tick(1);
+    // The client has not closed: it may write, but nobody is there.
+    let _ = n.a.send(c, b"anybody?", n.now);
+    n.tick(1);
+    n.tick(1);
+    assert_eq!(n.a.send(c, b"hello?", n.now), Err(Error::ConnReset));
+}
+
+#[test]
 fn loopback_tcp_and_select() {
     let mut st = Stack::new(9, "rs2");
     let l = st.socket(Kind::Tcp).unwrap();

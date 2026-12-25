@@ -43,6 +43,8 @@ pub mod xcpt {
     pub const PROCESS_TERMINATE: u32 = 0xC001_0001;
     pub const ASYNC_PROCESS_TERMINATE: u32 = 0xC001_0002;
     pub const SIGNAL: u32 = 0xC001_0003;
+    /// rs2's own: Rs2InterruptThread (api/api64.rs).
+    pub const RS2_INTERRUPT: u32 = 0x4001_F001;
 
     pub const CONTINUE_SEARCH: u32 = 0;
     pub const CONTINUE_EXECUTION: u32 = 0xFFFF_FFFF;
@@ -620,6 +622,9 @@ pub fn exit_unwind(f: &mut TrapFrame, p: &Arc<Process>, t: &Arc<Thread>) -> bool
 
 /// No handler took the exception: what OS/2 does by default.
 pub fn default_action(f: &mut TrapFrame, p: &Arc<Process>, t: &Arc<Thread>, code: u32) {
+    if code == xcpt::RS2_INTERRUPT {
+        return;
+    }
     // A fatal exception ends a must-complete section: the thread cannot
     // go on with it.
     if code != xcpt::SIGNAL {

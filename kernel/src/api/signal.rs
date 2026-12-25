@@ -96,7 +96,7 @@ pub fn deliver(t: &Arc<Thread>, p: &Arc<Process>, f: &mut TrapFrame) -> bool {
     // signal of this kind has not been acknowledged yet. It stays pending;
     // waits are not interrupted meanwhile.
     let held = p.sig_held.load(Ordering::Relaxed) & (1 << peek) != 0;
-    if t.must_complete.load(Ordering::Relaxed) > 0 || (!p.is_16bit() && held) {
+    if t.must_complete.load(Ordering::Relaxed) > 0 || (!p.is_16bit() && held) || super::api64::in_interrupt(t) {
         t.clear_interrupt();
         return false;
     }

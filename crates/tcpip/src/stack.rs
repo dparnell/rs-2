@@ -1896,7 +1896,7 @@ impl Stack {
         if s.tcb.is_some() {
             return Err(Error::IsConnected);
         }
-        let backlog = backlog.clamp(1, 64);
+        let backlog = backlog.clamp(1, 1024);
         if let Some(l) = &mut s.listen {
             l.backlog = backlog;
             return Ok(());

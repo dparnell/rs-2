@@ -120,6 +120,9 @@ pub struct Thread {
     pub lis_page: AtomicU64,
     /// DosEnterMustComplete nesting: signals wait while it is non-zero.
     pub must_complete: AtomicU32,
+    /// Rs2InterruptThread asked for an exception at the next return to
+    /// 64-bit code (api/api64.rs).
+    pub async_xcpt: AtomicBool,
     /// Watchpoints (debug register numbers, bits 0-3) the thread hit and
     /// has not reported to its debugger yet (api/debug.rs).
     pub watch_hits: AtomicU8,
@@ -199,6 +202,7 @@ impl Thread {
             tlm_page: AtomicU64::new(0),
             lis_page: AtomicU64::new(0),
             must_complete: AtomicU32::new(0),
+            async_xcpt: AtomicBool::new(false),
             watch_hits: AtomicU8::new(0),
             win16_hi: crate::sync::SpinLock::new(alloc::vec::Vec::new()),
             exit_unwind: AtomicU8::new(0),

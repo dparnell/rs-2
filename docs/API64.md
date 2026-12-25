@@ -166,6 +166,15 @@ ULONG handler(PEXCEPTIONREPORTRECORD, PEXCEPTIONREGISTRATIONRECORD,
               PCONTEXTRECORD, PVOID);             /* System V */
 ```
 
+RS2API 726, `ULONG Rs2InterruptThread(TID tid)`, raises the exception
+XCPT_RS2_INTERRUPT (0x4001F001) in another thread of the process, at once
+if that is running and in its 64-bit code (after a wait or a 32-bit call
+otherwise). A handler that returns XCPT_CONTINUE_EXECUTION may change the
+context, so a scheduler or a garbage collector can stop a thread that is
+in a loop (Go's asynchronous preemption). It may use a stack of its own
+but has to return; signals and further interrupts wait until it has.
+Without a handler nothing happens.
+
 The dispatch is the 32-bit one's: the kernel puts the records below the
 faulting stack pointer (past the red zone) and calls each handler in long
 mode, returning through the API gate; XCPT_CONTINUE_EXECUTION resumes
