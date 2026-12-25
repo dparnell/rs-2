@@ -89,7 +89,7 @@ say 'echo end'
 [ ! -f work/disk.txt ] || cp work/disk.txt "$t/disk.save"
 trap '[ ! -f $t/disk.save ] || cp $t/disk.save work/disk.txt' EXIT
 printf '%s -> t.cmd\n' "$cmd" > work/disk.txt
-cargo xtask disk --hpfs --size 4000 -o "$t/d.img" > /dev/null
+cargo xtask disk --hpfs --size 6000 -o "$t/d.img" > /dev/null
 # (A run directory of its own, so that other machines are left alone.)
 export RS2_RUN_DIR=$t/run
 mkdir -p "$RS2_RUN_DIR"

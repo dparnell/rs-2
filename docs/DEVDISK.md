@@ -1,6 +1,6 @@
 # The developer disk
 
-An optional CD image, `rs2-dev.iso` (about 390 MB), with the compilers that
+An optional CD image, `rs2-dev.iso` (about 500 MB), with the compilers that
 run on rs2 ([SELF-HOSTING.md](SELF-HOSTING.md)): everything to develop
 programs there in Rust, C, C++, Go, Zig, Fortran, Python, Lua and Pascal, and
 to build rs2 itself. Nothing
@@ -48,7 +48,7 @@ JFS: the compilers' file names need it. With the disk in the drive:
   compilers only unless there is `/SOURCE` as well.
 
 The directory is `C:\RS2DEV`, unless the boot drive is not HPFS or JFS or is
-too full. The compilers take about 950 MB, the sources 260 MB more and a
+too full. The compilers take about 1.3 GB, the sources 460 MB more and a
 build of rs2 about 2.5 GB. Running an installer again, with a newer disk for
 example, replaces the files; with another directory, CONFIG.SYS follows.
 
