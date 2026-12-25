@@ -20,6 +20,10 @@ pub struct MemHost {
     pub shares: BTreeMap<u32, (bool, Share)>,
     pub env: BTreeMap<Vec<u8>, Vec<u8>>,
     pub cmds: Vec<String>,
+    /// The answer of RXMESSAGEBOX (None: not a PM process) and the boxes
+    /// shown.
+    pub button: Option<u32>,
+    pub boxes: Vec<(Vec<u8>, Option<Vec<u8>>, u32)>,
     /// Object REXX activities on threads (one runs at a time).
     pub gil: Option<std::sync::Arc<Gil>>,
     /// Output of all activities.
@@ -176,6 +180,11 @@ impl Host for MemHost {
         false
     }
     fn beep(&mut self, _f: u32, _ms: u32) {}
+    fn message_box(&mut self, text: &[u8], title: Option<&[u8]>, style: u32) -> Option<u32> {
+        let b = self.button?;
+        self.boxes.push((text.to_vec(), title.map(|t| t.to_vec()), style));
+        Some(b)
+    }
     fn message(&mut self, num: u32) -> Option<Vec<u8>> {
         Some(alloc::format!("message {num}").into_bytes())
     }
@@ -429,6 +438,32 @@ fn builtins() {
     assert_eq!(say("x2b('0f') b2x('1111 0000') bitand('ab','  ') bitor('a',' ') bitxor('A',' ')"), "00001111 F0    a a");
     assert_eq!(say("symbol('x') symbol('1a') symbol('a+') value('x') wordpos('b c','a b c') wordindex('a  b',2) wordlength('a bcd',2)"), "LIT LIT BAD X 2 4 3");
     assert_eq!(say("length(xrange('a','e')) filespec('d','C:\\x\\y.z') filespec('p','C:\\x\\y.z') filespec('n','C:\\x\\y.z')"), "5 C: \\x\\ y.z");
+}
+
+#[test]
+fn message_box() {
+    let go = |src: &str, button| {
+        let mut h = MemHost { button, ..Default::default() };
+        let out = run_with(src, &mut h).0;
+        (out, h.boxes)
+    };
+    let src = "say rxmessagebox('Go on?',, 'YesNo', 'Query') RxMessageBox('t','c') RxMessageBox('t',,,)";
+    let (out, boxes) = go(src, Some(7));
+    assert_eq!(out.join(","), "7 7 7");
+    assert_eq!(boxes, [
+        (b"Go on?".to_vec(), None, 0x14),
+        (b"t".to_vec(), Some(b"c".to_vec()), 0),
+        (b"t".to_vec(), None, 0),
+    ]);
+    // every name, in any case, and wrong calls: the test program in PM
+    // (its boxes all answer 7: only the last expects that) and outside
+    let script = include_str!("../../../tests/rexx/rxmbox.cmd").replace("mode = 'PM'", "1");
+    let (out, boxes) = go(&script.replace("mode \\= 'PM'", "0"), Some(7));
+    assert_eq!(out.last().unwrap(), "RXMBOX: 10 passed, 9 failed");
+    assert_eq!(boxes.iter().map(|b| b.2).collect::<Vec<_>>(), [0, 0x11, 0x42, 0x23, 0x14, 0x35, 6, 0x37, 0x28, 0x44]);
+    let (out, boxes) = go(include_str!("../../../tests/rexx/rxmbox.cmd"), None);
+    assert_eq!(out.last().unwrap(), "RXMBOX: 11 passed, 0 failed");
+    assert!(boxes.is_empty());
 }
 
 #[test]

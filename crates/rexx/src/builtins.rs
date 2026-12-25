@@ -14,6 +14,32 @@ fn e40<T>() -> R<T> {
     Err(Err::new(40))
 }
 
+/// RXMESSAGEBOX's button names and their MB_* styles.
+const MB_BUTTONS: &[(&[u8], u32)] = &[
+    (b"OK", 0),
+    (b"OKCANCEL", 1),
+    (b"RETRYCANCEL", 2),
+    (b"ABORTRETRYIGNORE", 3),
+    (b"YESNO", 4),
+    (b"YESNOCANCEL", 5),
+    (b"CANCEL", 6),
+    (b"ENTER", 7),
+    (b"ENTERCANCEL", 8),
+];
+
+/// RXMESSAGEBOX's icon names.
+const MB_ICONS: &[(&[u8], u32)] = &[
+    (b"NONE", 0),
+    (b"QUESTION", 0x10),
+    (b"QUERY", 0x10),
+    (b"EXCLAMATION", 0x20),
+    (b"WARNING", 0x20),
+    (b"ASTERISK", 0x30),
+    (b"INFORMATION", 0x30),
+    (b"HAND", 0x40),
+    (b"ERROR", 0x40),
+];
+
 /// Argument access with REXX's checks (error 40 on misuse).
 struct A<'a> {
     a: &'a [Option<Val>],
@@ -75,6 +101,13 @@ impl<'a> A<'a> {
                 if allowed.contains(&c) { Ok(c) } else { e40() }
             }
             _ => e40(),
+        }
+    }
+    /// A whole word out of a table, in any case (0 when omitted).
+    fn style(&self, i: usize, names: &[(&[u8], u32)]) -> R<u32> {
+        match self.opt(i) {
+            None => Ok(0),
+            Some(o) => names.iter().find(|(n, _)| n.eq_ignore_ascii_case(o)).map(|x| x.1).ok_or(Err::new(40)),
         }
     }
     fn num(&self, i: usize) -> R<Num> {
@@ -1348,6 +1381,14 @@ pub fn call(it: &mut Interp, f: &mut Frame, name: &[u8], args: &[Option<Val>]) -
             b"RXFUNCQUERY" => {
                 a.count(1, 1)?;
                 int_str(it.host.rxfunc(b'Q', a.s(0), b"", b"") as i64)
+            }
+            b"RXMESSAGEBOX" => {
+                a.count(1, 4)?;
+                let style = a.style(2, MB_BUTTONS)? | a.style(3, MB_ICONS)?;
+                match it.host.message_box(a.s(0), a.opt(1), style) {
+                    Some(id) => int_str(id as i64),
+                    None => return e40(),
+                }
             }
             b"RXQUEUE" => {
                 a.count(1, 2)?;

@@ -224,6 +224,12 @@ pub trait Host {
         None
     }
     fn beep(&mut self, freq: u32, ms: u32);
+    /// RXMESSAGEBOX: a Presentation Manager message box with the MB_*
+    /// `style`; the MBID_* of the button pressed, or None where there can
+    /// be none (the process is not a PM one).
+    fn message_box(&mut self, _text: &[u8], _title: Option<&[u8]>, _style: u32) -> Option<u32> {
+        None
+    }
     /// A message from REX.MSG (text only, no prefix), for ERRORTEXT.
     fn message(&mut self, num: u32) -> Option<Vec<u8>>;
     /// Report an error ending the program: `REXnnnn: Error n running

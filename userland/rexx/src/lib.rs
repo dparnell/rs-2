@@ -22,6 +22,7 @@ extern crate os2;
 
 mod api;
 mod host;
+mod msgbox;
 #[cfg(orexx)]
 mod oohost;
 #[cfg(orexx)]

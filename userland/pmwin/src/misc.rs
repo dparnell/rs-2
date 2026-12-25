@@ -342,7 +342,8 @@ pub extern "C" fn WinMessageBox(parent: u32, owner: u32, text: *const u8, title:
     }
     let font = gpi::font::system();
     let text = cstr(text);
-    let title = cstr(title);
+    // Without a caption (NULL), IBM's says "Error!".
+    let title = if title.is_null() { b"Error!".to_vec() } else { cstr(title) };
     // Lines longer than the box are broken at blanks (IBM's MboxScaleSize
     // draws the text with DT_WORDBREAK in a field of fixed width, the box
     // growing downwards up to 2/3 of the screen).
