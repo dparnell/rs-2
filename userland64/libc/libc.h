@@ -57,6 +57,7 @@ struct _rs2_thread {
     /* malloc.c: a few free chunks of each small size. shared: the block is
      * not one thread's own, so it keeps none. */
     int shared;
+    void *netdb;   /* net.c */
     void *cache[_RS2_CACHE_BINS];
     unsigned char cached[_RS2_CACHE_BINS];
 };
@@ -101,10 +102,21 @@ HIDDEN void _rs2_spin_unlock(volatile int *);
 #define _RS2_FD_EOF 4
 #define _RS2_FD_PEEK 8
 #define _RS2_FD_NOINHERIT 16
+#define _RS2_FD_NONBLOCK 32
 HIDDEN extern unsigned char _rs2_fdflags[_RS2_FD_MAX];
 HIDDEN int _rs2_fdflag(int fd);
 HIDDEN long _rs2_rawread(int fd, void *buf, size_t n);
 HIDDEN long _rs2_rawwrite(int fd, const void *buf, size_t n);
+
+/* Socket descriptors (net.c). */
+#define _RS2_SOCK_BASE 0x8000
+#define _rs2_is_sock(fd) ((unsigned)(fd) - _RS2_SOCK_BASE < 4096)
+HIDDEN extern unsigned char _rs2_nonblock[4096 / 8];
+HIDDEN int _rs2_sock_close(int fd);
+HIDDEN int _rs2_sock_dup(int fd);
+HIDDEN int _rs2_sock_fcntl(int fd, int cmd, int arg);
+HIDDEN int _rs2_sock_ioctl(int fd, unsigned long req, void *arg);
+HIDDEN int _rs2_sock_valid(int fd);
 
 /* A module's code and unwind tables (frames.c); link64.ld's symbols. */
 struct _rs2_frames {

@@ -15,7 +15,7 @@ _RS2_BEGIN
 #define O_BINARY 0x8000
 #define O_CLOEXEC O_NOINHERIT
 #define O_NOCTTY 0
-#define O_NONBLOCK 0
+#define O_NONBLOCK 0x10000   /* pipes and sockets, with F_SETFL */
 #define F_DUPFD 0
 #define F_DUPFD_CLOEXEC 1030
 #define F_GETFD 1

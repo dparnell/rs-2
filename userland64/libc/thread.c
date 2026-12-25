@@ -46,6 +46,7 @@ void _rs2_thread_done(void) {
     if (s && *s) {
         PVOID p = (PVOID)(uintptr_t)*s;
         HEV ev = ((struct _rs2_thread *)p)->event;
+        free(((struct _rs2_thread *)p)->netdb);
         _rs2_cache_done(p);
         *s = 0;
         DosFreeMem(p);

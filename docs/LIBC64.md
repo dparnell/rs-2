@@ -213,6 +213,25 @@ and are freed, with their destructors run, when a thread ends by
 `_endthread` or `pthread_exit` or returns. C++ is in
 [CXX64.md](CXX64.md).
 
+## Sockets, poll, select
+
+`<sys/socket.h>`, `<netdb.h>`, `<arpa/inet.h>`, `<poll.h>` and
+`<sys/select.h>` are BSD's, on the kernel's own sockets
+(`userland64/libc/net.c`; RS2API 201-217, 720): IPv4, TCP, UDP and raw
+sockets, multicast. No other library is needed.
+
+- A socket is a descriptor of the library's, from 0x8000 on, not an OS/2
+  file handle. `read`, `write`, `close`, `dup`, `fcntl`, `ioctl`, `fstat`,
+  `poll` and `select` take it; `dup2` onto a file's number does not work,
+  and other processes do not inherit it. `fd_set` has room for 0x9000
+  descriptors (4.5 KB).
+- `O_NONBLOCK` (with `F_SETFL`) and `FIONBIO` work for sockets and pipes.
+  `poll` waits for pipes and sockets together; files are always ready.
+- `socketpair` makes two TCP sockets connected through 127.0.0.1.
+- Names come from the system's resolver (HOSTS, then DNS), services from
+  `%ETC%\\SERVICES`. There is no reverse lookup but for `localhost`.
+- Errors are the usual `errno` values; there is no SIGPIPE.
+
 ## Not there yet
 
 - other locales than "C": multibyte text is single bytes, and wide
@@ -225,10 +244,13 @@ and are freed, with their destructors run, when a thread ends by
   functions is safe, but changing a structure's layout (`FILE` is opaque;
   `struct stat`, `struct tm` and `jmp_buf` are not) means rebuilding
   programs.
-- `select`, sockets; `fork` and users (there are none on OS/2).
+- `fork` and users (there are none on OS/2), IPv6 and Unix sockets.
 - `long double` functions in full precision.
 
 ## Tests
+
+`tests/lang64/net.sh` runs the socket checks (`tests/lang64/src/nettest.c`)
+and CLIBTEST in QEMU.
 
 `C:\RS2\CLIBTEST.EXE` (userland64/c/samples/clibtest.c, with LIBC64.DLL)
 and `C:\RS2\CLIBTSTS.EXE` (the same program, `--static`) make 175 checks:

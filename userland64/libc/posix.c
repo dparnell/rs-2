@@ -267,38 +267,20 @@ int getrusage(int who, struct rusage *r) {
 int ioctl(int fd, unsigned long req, ...) {
     va_list ap;
     va_start(ap, req);
-    struct winsize *w = va_arg(ap, struct winsize *);
+    void *arg = va_arg(ap, void *);
     va_end(ap);
+    if (_rs2_is_sock(fd))
+        return _rs2_sock_ioctl(fd, req, arg);
+    if (req == FIONBIO)
+        return fcntl(fd, F_SETFL, *(int *)arg ? O_NONBLOCK : 0);
     if (req == TIOCGWINSZ && isatty(fd)) {
+        struct winsize *w = arg;
         memset(w, 0, sizeof *w);
         w->ws_row = 25;
         w->ws_col = 80;
         return 0;
     }
     return none(ENOTTY);
-}
-
-int poll(struct pollfd *fds, nfds_t n, int timeout) {
-    int ready = 0;
-    for (nfds_t i = 0; i < n; i++) {
-        struct stat st;
-        fds[i].revents = 0;
-        if (fds[i].fd < 0)
-            continue;
-        if (fstat(fds[i].fd, &st))
-            fds[i].revents = POLLNVAL;
-        else
-            fds[i].revents = fds[i].events & (POLLIN | POLLOUT | POLLRDNORM | POLLWRNORM);
-        if (fds[i].revents)
-            ready++;
-    }
-    if (ready)
-        return ready;
-    if (timeout < 0)
-        return none(EINVAL);
-    if (timeout)
-        DosSleep((ULONG)timeout);
-    return 0;
 }
 
 int ppoll(struct pollfd *fds, nfds_t n, const struct timespec *ts, const void *sigmask) {

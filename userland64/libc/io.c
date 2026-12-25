@@ -12,6 +12,9 @@
 #include <limits.h>
 #include <dirent.h>
 #include <sys/stat.h>
+#include <sys/socket.h>
+
+extern APIRET Rs2PipeNowait(ULONG hf, ULONG on) __asm__("RS2API.721");
 
 /* stdin, stdout and stderr start in text mode. */
 unsigned char _rs2_fdflags[_RS2_FD_MAX] = {_RS2_FD_TEXT, _RS2_FD_TEXT, _RS2_FD_TEXT};
@@ -85,6 +88,8 @@ long _rs2_rawwrite(int fd, const void *buf, size_t n) {
 }
 
 ssize_t read(int fd, void *buf, size_t n) {
+    if (_rs2_is_sock(fd))
+        return recv(fd, buf, n, 0);
     int fl = _rs2_fdflag(fd);
     if (!(fl & _RS2_FD_TEXT))
         return _rs2_rawread(fd, buf, n);
@@ -139,6 +144,8 @@ ssize_t read(int fd, void *buf, size_t n) {
 }
 
 ssize_t write(int fd, const void *buf, size_t n) {
+    if (_rs2_is_sock(fd))
+        return send(fd, buf, n, 0);
     if (!(_rs2_fdflag(fd) & _RS2_FD_TEXT))
         return _rs2_rawwrite(fd, buf, n);
     const char *s = buf;
@@ -230,12 +237,18 @@ int creat(const char *path, mode_t mode) {
 }
 
 int close(int fd) {
+    if (_rs2_is_sock(fd))
+        return _rs2_sock_close(fd);
     APIRET rc = DosClose((HFILE)fd);
     setflags(fd, 0);
     return rc ? _rs2_oserr(rc) : 0;
 }
 
 off_t lseek(int fd, off_t off, int whence) {
+    if (_rs2_is_sock(fd) && _rs2_sock_valid(fd)) {
+        errno = ESPIPE;
+        return -1;
+    }
     LONGLONG pos = 0;
     APIRET rc = DosSetFilePtrL((HFILE)fd, off, (ULONG)whence, &pos);
     if (rc)
@@ -298,6 +311,8 @@ int setmode(int fd, int mode) {
 }
 
 int dup(int fd) {
+    if (_rs2_is_sock(fd))
+        return _rs2_sock_dup(fd);
     HFILE h = (HFILE)-1;
     APIRET rc = DosDupHandle((HFILE)fd, &h);
     if (rc)
@@ -311,6 +326,11 @@ int dup(int fd) {
 int dup2(int fd, int to) {
     if (fd == to)
         return to;
+    if (_rs2_is_sock(fd) || _rs2_is_sock(to)) {
+        /* A socket cannot take a file's place. */
+        errno = EOPNOTSUPP;
+        return -1;
+    }
     HFILE h = (HFILE)to;
     APIRET rc = DosDupHandle((HFILE)fd, &h);
     if (rc)
@@ -333,6 +353,13 @@ int pipe(int fds[2]) {
 
 int fcntl(int fd, int cmd, ...) {
     ULONG st;
+    if (_rs2_is_sock(fd)) {
+        va_list ap;
+        va_start(ap, cmd);
+        int arg = va_arg(ap, int);
+        va_end(ap);
+        return cmd == F_DUPFD || cmd == F_DUPFD_CLOEXEC ? _rs2_sock_dup(fd) : _rs2_sock_fcntl(fd, cmd, arg);
+    }
     switch (cmd) {
     case F_DUPFD:
     case F_DUPFD_CLOEXEC: {
@@ -381,11 +408,24 @@ int fcntl(int fd, int cmd, ...) {
         int f = st & 3;
         if (_rs2_fdflag(fd) & _RS2_FD_APPEND)
             f |= O_APPEND;
+        if (_rs2_fdflag(fd) & _RS2_FD_NONBLOCK)
+            f |= O_NONBLOCK;
         f |= _rs2_fdflag(fd) & _RS2_FD_TEXT ? O_TEXT : O_BINARY;
         return f;
     }
-    case F_SETFL:
+    case F_SETFL: {
+        /* Pipes have a mode that does not wait; for files it means nothing. */
+        va_list ap;
+        va_start(ap, cmd);
+        int on = (va_arg(ap, int) & O_NONBLOCK) != 0;
+        va_end(ap);
+        APIRET rc = Rs2PipeNowait((ULONG)fd, (ULONG)on);
+        if (rc == ERROR_INVALID_HANDLE)
+            return _rs2_oserr(rc);
+        if (!rc)
+            setflags(fd, on ? _rs2_fdflag(fd) | _RS2_FD_NONBLOCK : _rs2_fdflag(fd) & ~_RS2_FD_NONBLOCK);
         return 0;
+    }
     case F_SETLK:
     case F_SETLKW: {
         va_list ap;
@@ -417,6 +457,10 @@ int fcntl(int fd, int cmd, ...) {
 }
 
 int isatty(int fd) {
+    if (_rs2_is_sock(fd) && _rs2_sock_valid(fd)) {
+        errno = ENOTTY;
+        return 0;
+    }
     ULONG type, attr;
     if (DosQueryHType((HFILE)fd, &type, &attr)) {
         errno = EBADF;
@@ -601,6 +645,15 @@ int lstat(const char *path, struct stat *s) {
 }
 
 int fstat(int fd, struct stat *s) {
+    if (_rs2_is_sock(fd)) {
+        if (!_rs2_sock_valid(fd))
+            return -1;
+        memset(s, 0, sizeof *s);
+        s->st_mode = S_IFSOCK | 0666;
+        s->st_nlink = 1;
+        s->st_ino = (ino_t)fd;
+        return 0;
+    }
     ULONG type, attr;
     APIRET rc = DosQueryHType((HFILE)fd, &type, &attr);
     if (rc)

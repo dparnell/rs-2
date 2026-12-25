@@ -6,6 +6,9 @@ struct winsize {
     unsigned short ws_row, ws_col, ws_xpixel, ws_ypixel;
 };
 #define TIOCGWINSZ 0x5413
+/* Sockets (FIONBIO: pipes too). */
+#define FIONREAD 0x4004667fUL
+#define FIONBIO 0x8004667eUL
 /* Request numbers in Linux's layout (number, type, size, direction), for
  * interfaces modelled on Linux's (DRM: Rs2GpuIoctl). */
 #define _IOC_NRBITS 8

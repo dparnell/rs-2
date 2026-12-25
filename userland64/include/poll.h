@@ -17,10 +17,9 @@ struct pollfd {
     int fd;
     short events, revents;
 };
-/* Files and pipes are always ready (as regular files are in POSIX); a
- * descriptor that is not open gets POLLNVAL; negative ones are skipped.
- * With nothing ready, poll sleeps for the timeout (milliseconds; a
- * negative timeout with nothing to wait for fails with EINVAL). */
+/* Files are always ready; pipes, sockets and named pipes are when a read
+ * or a write would not wait. A descriptor that is not open gets POLLNVAL;
+ * negative ones are skipped. */
 int poll(struct pollfd *, nfds_t, int);
 /* ppoll: poll with a timespec (NULL: wait forever); the signal mask is
  * ignored. */
