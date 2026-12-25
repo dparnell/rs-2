@@ -152,8 +152,14 @@ pub fn to_i16(samples: impl IntoIterator<Item = f32>) -> impl Iterator<Item = i1
     samples.into_iter().map(|s| (s.clamp(-1.0, 1.0) * 32767.0) as i16)
 }
 
-/// Milliseconds of WebAudio's sound that wait in the mixer, and here.
-const AHEAD_MS: u32 = 60;
+/// Milliseconds of WebAudio's sound that were written and not heard yet. The
+/// kernel mixes 100 ms ahead of the hardware (LEAD_MS in kernel/src/audio.rs),
+/// and they count: with less than that here the mixer runs dry each time, and
+/// WebAudio's clock, which is what was rendered, is slow. The rest is for
+/// this thread being late.
+const AHEAD_MS: u32 = 150;
+/// Milliseconds rendered that wait here.
+const READY_MS: u32 = 30;
 
 struct Queue {
     samples: VecDeque<i16>,
@@ -182,7 +188,7 @@ impl Drop for Sink {
 impl AudioSink for Sink {
     fn init(&self, rate: f32, graph: Sender<AudioRenderThreadMsg>) -> Result<(), AudioSinkError> {
         let rate = (rate as u32).clamp(4000, 96000);
-        self.0.0.lock().unwrap().enough = (rate * AHEAD_MS / 1000 * 2) as usize;
+        self.0.0.lock().unwrap().enough = (rate * READY_MS / 1000 * 2) as usize;
         let shared = self.0.clone();
         let run = move || {
             let mut out: Option<Output> = None;

@@ -394,7 +394,9 @@ Servo plays media with GStreamer, or not at all. rs2 has a third way:
   HTTP with ranges, the player (one thread each for pictures, sound and the
   whole; the sound device is the clock), WebAudio's output and
   `decodeAudioData`. The sound goes to the kernel's mixer (RS2API 300-308);
-  without a sound card a clock stands in for it.
+  without a sound card a clock stands in for it. WebAudio keeps 150 ms written ahead:
+  it must be more than the 100 ms the kernel mixes ahead, or the sound has gaps
+  and `currentTime` is slow.
 - **`servo/mse`**: Media Source Extensions' data: the MP4 and WebM parsers, and
   the buffers with their ranges, removal, quota and changes of quality. It
   depends on nothing: `mse/test.sh` runs its tests on the Mac against
