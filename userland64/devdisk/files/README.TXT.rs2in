@@ -10,6 +10,7 @@ rs2 developer disk, installed in @DIR@
   src          rs2's sources, if they were installed
   licenses     the compilers' licences
   tmp          temporary files
+  gopath, gocache, go.env   made by go: modules, what it has built, settings
 
 C and C++:
 

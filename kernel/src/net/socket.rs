@@ -63,6 +63,9 @@ pub const EMFILE: u32 = 24;
 const MAX_SOCKETS: usize = 2048;
 /// Time a name lookup may take.
 const RESOLVE_TIMEOUT_MS: u64 = 12_000;
+/// How long resolve() waits for a DHCP lease, and until when it does.
+const LEASE_TIMEOUT_MS: u64 = 10_000;
+const LEASE_UPTIME_MS: u64 = 60_000;
 
 #[derive(Clone, Copy)]
 struct Handle {
@@ -734,6 +737,24 @@ pub fn name(pid: u32, s: u32, peer: bool) -> Result<Endpoint> {
 /// Resolve a host name to IPv4 addresses; the error is an h_errno value
 /// (1 HOST_NOT_FOUND, 2 TRY_AGAIN, 4 NO_DATA).
 pub fn resolve(name: &str) -> core::result::Result<Vec<Ipv4>, u32> {
+    let r = resolve_now(name);
+    if r != Err(2) || crate::irq::uptime_ms() > LEASE_UPTIME_MS {
+        return r;
+    }
+    // A program that runs as the system starts can be ahead of DHCP.
+    let mut waited = false;
+    let _ = blocking(false, Some(LEASE_TIMEOUT_MS), None, &[super::ANY], |st, _| {
+        let pending = |f: &tcpip::stack::Iface| f.up && f.link && f.dhcp.as_ref().is_some_and(|c| c.lease.is_none());
+        if st.dns_servers().is_empty() && st.ifaces.iter().any(pending) {
+            waited = true;
+            return Err(Error::WouldBlock);
+        }
+        Ok(())
+    });
+    if waited { resolve_now(name) } else { r }
+}
+
+fn resolve_now(name: &str) -> core::result::Result<Vec<Ipv4>, u32> {
     let q = stack(|st, now| st.resolve_start(name, now)).map_err(|_| 2u32)?.map_err(|e| e.h_errno())?;
     let r = blocking(false, Some(RESOLVE_TIMEOUT_MS), None, &[super::ANY], |st, _| match st.resolve_result(q) {
         Some(r) => Ok(r),

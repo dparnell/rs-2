@@ -13,7 +13,7 @@ rs2's sources are optional: SETUP has a check box for them and INSTALL asks
 
 Both unpack SDK.ZIP (and SOURCE.ZIP, the sources) into a directory, C:\RS2DEV
 unless you choose another, and add it to PATH and LIBPATH in CONFIG.SYS, with
-CARGO_HOME and TMPDIR. The old CONFIG.SYS is kept as CONFIG.DEV. Then read
+CARGO_HOME, TMPDIR, GOPATH, GOCACHE and GOENV. The old CONFIG.SYS is kept as CONFIG.DEV. Then read
 README.TXT in that directory.
 
 The computer needs 4 GB of memory or more, 8 GB to build rs2.

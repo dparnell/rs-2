@@ -2276,10 +2276,10 @@ index 6e749882..482bcc28 100644
  		//
 diff --git a/src/net/dnsconfig_rs2.go b/src/net/dnsconfig_rs2.go
 new file mode 100644
-index 00000000..259c998f
+index 00000000..deb38dfa
 --- /dev/null
 +++ b/src/net/dnsconfig_rs2.go
-@@ -0,0 +1,35 @@
+@@ -0,0 +1,100 @@
 +// Copyright 2026 The Go Authors. All rights reserved.
 +// Use of this source code is governed by a BSD-style
 +// license that can be found in the LICENSE file.
@@ -2287,33 +2287,98 @@ index 00000000..259c998f
 +package net
 +
 +import (
++	"net/netip"
++	"os"
 +	"syscall"
 +	"time"
 +)
 +
-+// dnsReadConfig returns the interfaces' DNS servers.
++// dnsReadConfig returns the name servers and search domains of RESOLV2 (or
++// RESOLV) in the directory ETC names, which has resolv.conf's lines. Without
++// servers there they are the interfaces', from DHCP or CONFIG.SYS.
 +func dnsReadConfig(ignoredFilename string) *dnsConfig {
 +	conf := &dnsConfig{
 +		ndots:    1,
 +		timeout:  5 * time.Second,
 +		attempts: 2,
 +	}
-+	for i := 0; ; i++ {
-+		info, ok := syscall.NetInterface(i)
-+		if !ok {
++	if etc := os.Getenv("ETC"); etc != "" {
++		file, err := open(etc + `\RESOLV2`)
++		if err != nil {
++			file, err = open(etc + `\RESOLV`)
++		}
++		if err == nil {
++			conf.readRESOLV2(file)
++			file.close()
++		}
++	}
++	// Until the DHCP server has answered, shortly after the system's
++	// start, no interface has servers: wait for it, as the system's own
++	// resolver does.
++	for deadline := time.Now().Add(10 * time.Second); len(conf.servers) == 0; time.Sleep(100 * time.Millisecond) {
++		waiting := false
++		for i := 0; ; i++ {
++			info, ok := syscall.NetInterface(i)
++			if !ok {
++				break
++			}
++			if info.Flags&syscall.IFF_LOOPBACK != 0 {
++				continue
++			}
++			if info.Addr == [4]byte{} {
++				waiting = true
++			}
++			if info.Flags&syscall.IFF_UP == 0 {
++				continue
++			}
++			for _, d := range info.DNS {
++				conf.servers = append(conf.servers, JoinHostPort(IPv4(d[0], d[1], d[2], d[3]).String(), "53"))
++			}
++		}
++		if !waiting || time.Now().After(deadline) {
 +			break
-+		}
-+		if info.Flags&syscall.IFF_UP == 0 {
-+			continue
-+		}
-+		for _, d := range info.DNS {
-+			conf.servers = append(conf.servers, JoinHostPort(IPv4(d[0], d[1], d[2], d[3]).String(), "53"))
 +		}
 +	}
 +	if len(conf.servers) == 0 {
 +		conf.servers = defaultNS
 +	}
 +	return conf
++}
++
++func (conf *dnsConfig) readRESOLV2(file *file) {
++	for line, ok := file.readLine(); ok; line, ok = file.readLine() {
++		if len(line) > 0 && (line[0] == ';' || line[0] == '#') {
++			continue
++		}
++		f := getFields(line)
++		if len(f) < 2 {
++			continue
++		}
++		switch f[0] {
++		case "nameserver":
++			if len(conf.servers) < 3 {
++				if _, err := netip.ParseAddr(f[1]); err == nil {
++					conf.servers = append(conf.servers, JoinHostPort(f[1], "53"))
++				}
++			}
++		case "domain":
++			conf.search = []string{ensureDNSRooted(f[1])}
++		case "search":
++			conf.search = nil
++			for _, name := range f[1:] {
++				if name != "." {
++					conf.search = append(conf.search, ensureDNSRooted(name))
++				}
++			}
++		}
++	}
++}
++
++func ensureDNSRooted(s string) string {
++	if s[len(s)-1] == '.' {
++		return s
++	}
++	return s + "."
 +}
 diff --git a/src/net/dnsconfig_unix.go b/src/net/dnsconfig_unix.go
 index 0fcf2c6c..02bb11df 100644
@@ -9461,10 +9526,10 @@ index 00000000..748dfc58
 +}
 diff --git a/src/syscall/exec_rs2.go b/src/syscall/exec_rs2.go
 new file mode 100644
-index 00000000..adddc606
+index 00000000..6caccb8a
 --- /dev/null
 +++ b/src/syscall/exec_rs2.go
-@@ -0,0 +1,503 @@
+@@ -0,0 +1,512 @@
 +// Copyright 2026 The Go Authors. All rights reserved.
 +// Use of this source code is governed by a BSD-style
 +// license that can be found in the LICENSE file.
@@ -9734,14 +9799,15 @@ index 00000000..adddc606
 +
 +func closeHandle(h uint32) { os2call(abi.FuncPCABI0(dosClose_trampoline), uintptr(h)) }
 +
-+// redirect makes handle i of this process files[i], or closes it if that is
-+// not a file or i is a standard handle beyond files, and returns a function
++// redirect makes handle i of this process files[i], or keeps it from children if that
++// is not a file or i is a standard handle beyond files, and returns a function
 +// that puts back what was there.
 +func redirect(files []uintptr) (restore func(), e Errno) {
 +	n := max(len(files), 3)
 +	saved := make([]uint32, n)
 +	from := make([]uint32, n)
 +	changed := make([]bool, n)
++	var hidden []int
 +	for i := range n {
 +		saved[i], from[i] = noHandle, noHandle
 +	}
@@ -9755,6 +9821,9 @@ index 00000000..adddc606
 +	}
 +	restore = func() {
 +		closeCopies()
++		for _, i := range hidden {
++			setInherit(i, true)
++		}
 +		for i, h := range saved {
 +			if !changed[i] {
 +				continue
@@ -9795,6 +9864,15 @@ index 00000000..adddc606
 +		rc := os2quick(abi.FuncPCABI0(dosQueryFHState_trampoline), uintptr(i), addr(&b.n[0]))
 +		st := b.n[0]
 +		b.put()
++		if from[i] == noHandle {
++			// Kept from the child, not closed: another thread's next file
++			// would get the number, and lose it again.
++			if rc == 0 && st&openNoInherit == 0 {
++				setInherit(i, false)
++				hidden = append(hidden, i)
++			}
++			continue
++		}
 +		if rc == 0 {
 +			h, rc := highDup(uint32(i), uint32(n))
 +			if rc != 0 {
@@ -9806,10 +9884,6 @@ index 00000000..adddc606
 +			saved[i] = h
 +		}
 +		changed[i] = true
-+		if from[i] == noHandle {
-+			closeHandle(uint32(i))
-+			continue
-+		}
 +		if _, rc := dupHandle(from[i], uint32(i)); rc != 0 {
 +			return restore, errnoOf(rc)
 +		}
@@ -10640,10 +10714,10 @@ index 00000000..2943b7d6
 +}
 diff --git a/src/syscall/syscall_rs2.go b/src/syscall/syscall_rs2.go
 new file mode 100644
-index 00000000..a981a9c4
+index 00000000..2d5812fc
 --- /dev/null
 +++ b/src/syscall/syscall_rs2.go
-@@ -0,0 +1,1938 @@
+@@ -0,0 +1,1946 @@
 +// Copyright 2026 The Go Authors. All rights reserved.
 +// Use of this source code is governed by a BSD-style
 +// license that can be found in the LICENSE file.
@@ -11632,6 +11706,11 @@ index 00000000..a981a9c4
 +	if len(p) == 0 {
 +		return 0, nil
 +	}
++	if !i.device && !i.pipe {
++		// Not while atOffset has moved the file pointer.
++		i.pos.Lock()
++		defer i.pos.Unlock()
++	}
 +	n, e := readFile(fd, i, p)
 +	if e != 0 {
 +		return -1, errnoErr(e)
@@ -11693,9 +11772,12 @@ index 00000000..a981a9c4
 +		spawnLock.RLock()
 +		defer spawnLock.RUnlock()
 +	}
-+	if i.append {
++	if !i.device && !i.pipe {
++		// Not while atOffset has moved the file pointer.
 +		i.pos.Lock()
 +		defer i.pos.Unlock()
++	}
++	if i.append {
 +		if _, e := seek(fd, 0, 2); e != 0 {
 +			return -1, errnoErr(e)
 +		}

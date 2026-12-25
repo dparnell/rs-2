@@ -44,7 +44,16 @@ say 'cd ..'
 say 'cpp\HELLO'
 say 'rust\hello\target\release\hello'
 say 'dir rust\pmhello\target\release\pmhello.exe'
+say 'go\hello\hello'
+say 'go\pmhello\pmhello test'
+say 'if not errorlevel 1 echo pmhello in Go done'
 say 'cd D:\RS2DEV'
+say 'md gofresh'
+say 'cd gofresh'
+say 'go mod init example.com/gofresh'
+say 'copy D:\RS2DEV\samples\go\hello\hello.go .'
+say 'go run .'
+say 'cd ..'
 say 'cargo new fresh'
 say 'cd fresh'
 say 'cargo run'
@@ -61,22 +70,26 @@ say 'echo end'
 trap '[ ! -f $t/disk.save ] || cp $t/disk.save work/disk.txt' EXIT
 printf '%s -> t.cmd\n' "$cmd" > work/disk.txt
 cargo xtask disk --hpfs --size 4000 -o "$t/d.img" > /dev/null
+# (A run directory of its own, so that other machines are left alone.)
+export RS2_RUN_DIR=$t/run
+mkdir -p "$RS2_RUN_DIR"
 # QEMU is stopped when the script has ended.
 (
-    while ! grep -aq '^end' work/serial.log 2> /dev/null || [ ! -f "$t/started" ]; do
+    while ! grep -aq '^end' "$RS2_RUN_DIR/serial.log" 2> /dev/null || [ ! -f "$t/started" ]; do
         sleep 10
         touch "$t/started"
     done
     sleep 5
     pkill -f "qemu-system-x86_64 .*$t/d.img"
 ) > /dev/null 2>&1 &
-: > work/serial.log
+: > "$RS2_RUN_DIR/serial.log"
 cargo xtask run --headless --timeout "${TIMEOUT:-3600}" --mem 8G --smp "${SMP:-4}" --hdd "$t/d.img" --virtio-cd "$iso" --init 'OS2\CMD.EXE /C D:\t.cmd' > "$t/log" 2>&1 || true
 sed -n '/^begin/,$p' "$t/log" | tr '\r' '\n' | grep -av Building | tail -150
 has() { grep -aq "$1" "$t/log" || { echo "run.sh: missing: $1" >&2; exit 1; }; }
 has 'C: is not an HPFS or JFS drive'
 [ "$(grep -ac 'The developer disk is installed' "$t/log")" = 2 ]
 [ "$(grep -ac '^SET CARGO_HOME=D:.RS2DEV.cargo' "$t/log")" = 1 ]
+[ "$(grep -ac '^SET GOCACHE=D:.RS2DEV.gocache' "$t/log")" = 1 ]
 [ "$(grep -ac '^LIBPATH=.*;D:.RS2DEV.sdk.bin' "$t/log")" = 1 ]
 has 'D:/RS2DEV/sdk/bin/CLANG.EXE'
 has 'Hello from C, 64-bit, on OS/2 20.45 (2 arguments)'
@@ -86,6 +99,9 @@ has 'Hello C++ on rs2'
 has 'exceptions work'
 has 'Hello from Rust, 64-bit: 5050'
 has 'PMHELLO.EXE\|pmhello.exe'
+[ "$(grep -ac '^SET PATH=.*;D:.RS2DEV.sdk.bin;D:.RS2DEV.go.bin' "$t/log")" = 1 ]
+[ "$(grep -ac 'Hello from Go, rs2/amd64: 5050' "$t/log")" = 2 ]
+has 'pmhello in Go done'
 has 'Hello, world!'
 has '^end'
 if grep -aqE '^error' "$t/log"; then exit 1; fi

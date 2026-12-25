@@ -1,6 +1,6 @@
 # The developer disk
 
-An optional CD image, `rs2-dev.iso` (about 350 MB), with the compilers that
+An optional CD image, `rs2-dev.iso` (about 390 MB), with the compilers that
 run on rs2 ([SELF-HOSTING.md](SELF-HOSTING.md)): everything to develop
 64-bit programs there in Rust, C, C++ and Go, and to build rs2 itself. Nothing
 on it is needed to run rs2; the compilers are not rs2's code, so they are
@@ -54,6 +54,7 @@ one is kept as CONFIG.DEV):
 | `SET PATH`, `LIBPATH` | `C:\RS2DEV\sdk\bin` at the end, and in PATH `C:\RS2DEV\go\bin` |
 | `SET CARGO_HOME` | `C:\RS2DEV\cargo` (its config.toml: no network, no git) |
 | `SET TMPDIR` | `C:\RS2DEV\tmp`, if it is not set already |
+| `SET GOPATH`, `GOCACHE`, `GOENV` | `C:\RS2DEV\gopath`, `gocache` and `go.env`, if they are not set already |
 
 Restart the computer for that. `C:\RS2DEV\DEVENV.CMD` sets the same for one
 command prompt without it; the Developer folder's command prompt runs it. To
