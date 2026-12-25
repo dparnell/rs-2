@@ -25,7 +25,9 @@ struct rusage {
 #define RUSAGE_CHILDREN (-1)
 int getrlimit(int, struct rlimit *);
 int setrlimit(int, const struct rlimit *);
-/* ru_utime: the time since the program's start. */
-int getrusage(int, struct rusage *);
+/* ru_utime: the time since the program's start. (The structure once ended
+ * with ru_nivcsw: the function named getrusage writes that much, for the
+ * programs that were compiled then.) */
+int getrusage(int, struct rusage *) __asm__("getrusage_full");
 _RS2_END
 #endif

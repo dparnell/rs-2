@@ -313,9 +313,8 @@ int getrlimit(int what, struct rlimit *r) {
     return 0;
 }
 int setrlimit(int what, const struct rlimit *r) { (void)what; (void)r; return 0; }
-int getrusage(int who, struct rusage *r) {
-    (void)who;
-    memset(r, 0, sizeof *r);
+static int usage(struct rusage *r, size_t size) {
+    memset(r, 0, size);
     ULONG ms = 0;
     DosQuerySysInfo(QSV_MS_COUNT, QSV_MS_COUNT, &ms, sizeof ms);
     ms -= _rs2_start_ms;
@@ -323,6 +322,9 @@ int getrusage(int who, struct rusage *r) {
     r->ru_utime.tv_usec = ms % 1000 * 1000;
     return 0;
 }
+int getrusage(int who, struct rusage *r) { (void)who; return usage(r, sizeof *r); }
+int getrusage_short(int who, struct rusage *r) __asm__("getrusage");
+int getrusage_short(int who, struct rusage *r) { (void)who; return usage(r, offsetof(struct rusage, ru_ixrss)); }
 int ioctl(int fd, unsigned long req, ...) {
     va_list ap;
     va_start(ap, req);

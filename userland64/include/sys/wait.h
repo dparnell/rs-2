@@ -14,6 +14,6 @@ _RS2_BEGIN
 struct rusage;
 pid_t wait(int *);
 pid_t waitpid(pid_t, int *, int);
-pid_t wait4(pid_t, int *, int, struct rusage *);
+pid_t wait4(pid_t, int *, int, struct rusage *) __asm__("wait4_full");   /* (see <sys/resource.h>) */
 _RS2_END
 #endif

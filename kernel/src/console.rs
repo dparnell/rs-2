@@ -211,6 +211,16 @@ fn ansi(t: &mut Tty, s: &mut screen::Screen, seq: &[u8]) -> Option<alloc::string
         b'n' if n > 0 && p[0] == 6 => {
             return Some(alloc::format!("\x1b[{:02};{:02}R\r", s.cur_row + 1, s.cur_col.min(s.cols - 1) + 1));
         }
+        // To the end of the screen, for programs from other systems: OS/2
+        // clears all of it with or without a number, and none writes 0.
+        b'J' if seq == b"[0J" => {
+            let fill = 0x20 | (t.attr as u16) << 8;
+            for r in s.cur_row..s.rows {
+                for c in if r == s.cur_row { s.cur_col.min(s.cols) } else { 0 }..s.cols {
+                    s.put(r, c, fill);
+                }
+            }
+        }
         b'J' => {
             let fill = 0x20 | (t.attr as u16) << 8;
             for r in 0..s.rows {

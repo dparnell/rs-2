@@ -654,7 +654,10 @@ int flock(int fd, int op) {
         u.l_type = F_UNLCK;
         lock_handle(fd, F_SETLK, &u);
     }
-    return lock_handle(fd, (op & 4) ? F_SETLK : F_SETLKW, &l);
+    int r = lock_handle(fd, (op & 4) ? F_SETLK : F_SETLKW, &l);
+    if (r && op & 4 && errno == EACCES)     /* (fcntl's code; flock has its own) */
+        errno = EWOULDBLOCK;
+    return r;
 }
 
 int setmode(int fd, int mode) {

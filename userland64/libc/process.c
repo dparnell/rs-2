@@ -1,5 +1,7 @@
 /* Running programs: system, spawn, wait. */
 #include "libc.h"
+#include <sys/resource.h>
+#include <sys/wait.h>
 #include <process.h>
 #include <stdlib.h>
 #include <string.h>
@@ -216,9 +218,16 @@ pid_t waitpid(pid_t pid, int *status, int options) {
     return (pid_t)done;
 }
 
-struct rusage;
+/* What a child used is not known. */
 pid_t wait4(pid_t pid, int *status, int options, struct rusage *ru) {
-    (void)ru;
+    if (ru)
+        memset(ru, 0, sizeof *ru);
+    return waitpid(pid, status, options);
+}
+pid_t wait4_short(pid_t pid, int *status, int options, struct rusage *ru) __asm__("wait4");
+pid_t wait4_short(pid_t pid, int *status, int options, struct rusage *ru) {
+    if (ru)
+        memset(ru, 0, offsetof(struct rusage, ru_ixrss));
     return waitpid(pid, status, options);
 }
 
@@ -280,7 +289,9 @@ static int spawn(pid_t *pid, const char *path, const posix_spawn_file_actions_t 
         size_t n = 2;
         for (char *const *e = envp; *e; e++)
             n += strlen(*e) + 1;
-        char *p = env = calloc(1, n);
+        char *p = env = _rs2_low_alloc(n);   /* (for DosExecPgm) */
+        if (p)
+            memset(p, 0, n);
         for (char *const *e = envp; p && *e; e++)
             p = stpcpy(p, *e) + 1;
     } else {

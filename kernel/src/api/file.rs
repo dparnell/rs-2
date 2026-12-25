@@ -534,7 +534,14 @@ fn open(c: &Ctx, name: &str, size: u64, attrib: u32, flags: u32, omode: u32, eas
                     _ => return Err(err::INVALID_PARAMETER),
                 }
             }
-            Err(e) if e == err::FILE_NOT_FOUND => create(&mut new_eas)?,
+            Err(e) if e == err::FILE_NOT_FOUND => match create(&mut new_eas) {
+                // Another thread or process has just created it.
+                Err(err::FILE_EXISTS) if flags & 0x0f == 1 => {
+                    new_eas = None;
+                    (fsys.open_mode(&rel, omode)?, 1)
+                }
+                r => r?,
+            },
             Err(e) => return Err(e),
         },
     };
